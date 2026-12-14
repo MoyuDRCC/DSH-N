@@ -1,0 +1,613 @@
+#include "ui/views/settings/models_editor.h"
+
+#include "base/utf.h"
+#include "el/widgets/interaction.h"
+#include "ui/theme/dsh_icons.h"
+#include "ui/views/settings/models_form_sections.h"
+#include "ui/widgets/view_common.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+namespace dsh::ui {
+
+namespace {
+
+std::string trimUtf8(std::string s) {
+  while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
+    s.erase(s.begin());
+  }
+  while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
+    s.pop_back();
+  }
+  return s;
+}
+
+bool parseDecimalStrict(std::wstring_view raw, double& out_val) {
+  std::string s = trimUtf8(utf::wideToUtf8(raw));
+  if (s.empty()) return false;
+  char* end = nullptr;
+  const double v = std::strtod(s.c_str(), &end);
+  if (end != s.c_str() + s.size() || !std::isfinite(v)) return false;
+  out_val = v;
+  return true;
+}
+
+void populateRetryDraft(ProviderEditorDraft& d, const compat::RetryPolicyConfig& rp) {
+  d.retry_mode = utf::utf8ToWide(rp.mode);
+  d.retry_max_retries_text = rp.max_retries.has_value() ? std::to_wstring(*rp.max_retries) : L"";
+  d.retry_selected_codes = rp.retryable_codes;
+  d.retry_codes_customized = !rp.retryable_codes.empty();
+  d.retry_initial_delay_text = rp.initial_delay_ms.has_value() ? std::to_wstring(*rp.initial_delay_ms) : L"";
+  d.retry_max_delay_text = rp.max_delay_ms.has_value() ? std::to_wstring(*rp.max_delay_ms) : L"";
+  if (rp.jitter_ratio.has_value()) {
+    std::string js = std::to_string(*rp.jitter_ratio);
+    while (js.find('.') != std::string::npos && (js.back() == '0' || js.back() == '.')) {
+      const bool dot = (js.back() == '.');
+      js.pop_back();
+      if (dot) break;
+    }
+    d.retry_jitter_text = utf::utf8ToWide(js);
+  }
+  d.retry_backoff_open =
+      rp.initial_delay_ms.has_value() || rp.max_delay_ms.has_value() || rp.jitter_ratio.has_value();
+}
+
+}  // namespace
+
+void syncDraftCapacityTexts(ProviderEditorDraft& d) {
+  if (d.model_capacity_texts.size() != d.models.size()) {
+    d.model_capacity_texts.resize(d.models.size());
+    for (size_t i = 0; i < d.models.size(); ++i) {
+      if (d.model_capacity_texts[i].first.empty() && d.models[i].context_window > 0) {
+        d.model_capacity_texts[i].first = formatCapacityShort(d.models[i].context_window);
+      }
+      if (d.model_capacity_texts[i].second.empty() && d.models[i].max_tokens > 0) {
+        d.model_capacity_texts[i].second = formatCapacityShort(d.models[i].max_tokens);
+      }
+    }
+  }
+  while (d.model_row_uids.size() < d.models.size()) {
+    d.model_row_uids.push_back(d.next_model_row_uid++);
+  }
+  if (d.model_row_uids.size() > d.models.size()) {
+    d.model_row_uids.resize(d.models.size());
+  }
+}
+
+ProviderEditorDraft makeDraftFromProvider(const compat::ModelRouteProfile& p) {
+  ProviderEditorDraft d;
+  d.target_id = p.provider_id;
+  d.route_id = utf::utf8ToWide(p.provider_id);
+  d.display_name = utf::utf8ToWide(p.display_name);
+  d.protocol = utf::utf8ToWide(p.protocol.empty() ? "openai-completions" : p.protocol);
+  d.base_url = utf::utf8ToWide(p.base_url);
+  d.key_ref = p.api_key_env.empty() ? deriveKeyRefFromRoute(p.provider_id) : p.api_key_env;
+  d.models_overridden = p.models_overridden;
+  d.models = p.models;
+  populateRetryDraft(d, p.retry_policy);
+  syncDraftCapacityTexts(d);
+  return d;
+}
+
+ProviderEditorDraft makeDraftForDeepSeek(const compat::NativeUiConfig& cfg) {
+  ProviderEditorDraft d;
+  d.target_id = "deepseek-official";
+  d.route_id = L"deepseek-official";
+  d.display_name = L"DeepSeek API";
+  d.protocol = L"deepseek-messages";
+  d.base_url = utf::utf8ToWide(cfg.deepseek_base_url);
+  d.key_ref = "DEEPSEEK_API_KEY";
+  d.models_overridden = cfg.deepseek_models_overridden;
+  d.models = cfg.deepseek_models_overridden ? cfg.deepseek_models : defaultDeepSeekCatalog();
+  populateRetryDraft(d, cfg.deepseek_retry_policy);
+  syncDraftCapacityTexts(d);
+  return d;
+}
+
+RetryPolicyDraftValidation evaluateRetryPolicyDraft(const ProviderEditorDraft& d,
+                                                    bool is_english,
+                                                    compat::RetryPolicyConfig* out_cfg) {
+  compat::RetryPolicyConfig cfg;
+  if (d.retry_mode.empty()) {
+    if (out_cfg) *out_cfg = cfg;
+    return {};
+  }
+  cfg.mode = utf::wideToUtf8(d.retry_mode);
+
+  if (cfg.mode == "normal") {
+    const std::string mr_s = trimUtf8(utf::wideToUtf8(d.retry_max_retries_text));
+    if (!mr_s.empty()) {
+      double v = 0.0;
+      if (!parseDecimalStrict(d.retry_max_retries_text, v)) {
+        return {false, is_english ? L"Enter a number." : L"请输入数字。", "maxRetries"};
+      }
+      if (std::floor(v) != v) {
+        return {false, is_english ? L"Enter a whole number." : L"请输入整数。", "maxRetries"};
+      }
+      if (v < 0.0) {
+        return {false, is_english ? L"Must be at least 0." : L"不能小于 0。", "maxRetries"};
+      }
+      cfg.max_retries = static_cast<int>(v);
+    }
+    if (d.retry_codes_customized) {
+      if (d.retry_selected_codes.empty()) {
+        return {false, is_english ? L"Error codes must be non-empty text." : L"错误码必须是非空文本。", "retryableCodes"};
+      }
+      cfg.retryable_codes = d.retry_selected_codes;
+    }
+  }
+
+  double init_val = 500.0;
+  double max_val = 10'000.0;
+  if (!trimUtf8(utf::wideToUtf8(d.retry_initial_delay_text)).empty()) {
+    if (!parseDecimalStrict(d.retry_initial_delay_text, init_val)) {
+      return {false, is_english ? L"Enter a number." : L"请输入数字。", "initialDelayMs"};
+    }
+    if (init_val <= 0.0) {
+      return {false, is_english ? L"Must be greater than 0." : L"必须大于 0。", "initialDelayMs"};
+    }
+    cfg.initial_delay_ms = static_cast<int>(std::llround(init_val));
+  }
+  if (!trimUtf8(utf::wideToUtf8(d.retry_max_delay_text)).empty()) {
+    if (!parseDecimalStrict(d.retry_max_delay_text, max_val)) {
+      return {false, is_english ? L"Enter a number." : L"请输入数字。", "maxDelayMs"};
+    }
+    if (max_val <= 0.0) {
+      return {false, is_english ? L"Must be greater than 0." : L"必须大于 0。", "maxDelayMs"};
+    }
+    cfg.max_delay_ms = static_cast<int>(std::llround(max_val));
+  }
+  if (init_val > max_val) {
+    return {false, is_english ? L"Initial delay cannot exceed max delay." : L"初始延迟不能大于最大延迟。", "initialDelayMs"};
+  }
+  if (!trimUtf8(utf::wideToUtf8(d.retry_jitter_text)).empty()) {
+    double jv = 0.0;
+    if (!parseDecimalStrict(d.retry_jitter_text, jv)) {
+      return {false, is_english ? L"Enter a number." : L"请输入数字。", "jitterRatio"};
+    }
+    if (jv < 0.0) {
+      return {false, is_english ? L"Must be at least 0." : L"不能小于 0。", "jitterRatio"};
+    }
+    if (jv > 1.0) {
+      return {false, is_english ? L"Must be at most 1." : L"不能大于 1。", "jitterRatio"};
+    }
+    cfg.jitter_ratio = jv;
+  }
+
+  if (out_cfg) *out_cfg = std::move(cfg);
+  return {};
+}
+
+void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
+                              const DshPalette& pal,
+                              el::State<ProviderEditorDraft> draft_st,
+                              el::State<std::string> open_editor_id,
+                              el::State<std::wstring> saved_banner,
+                              bool is_deepseek,
+                              bool is_custom_declared,
+                              bool is_create_mode,
+                              bool nested_in_card,
+                              bool show_editor_title,
+                              std::function<void()> on_close_override) {
+  const auto snap = draft_st.get();
+  const bool en = ctrl->isEnglish();
+  const std::string proto_u = utf::wideToUtf8(snap.protocol);
+  const auto reasoning_rule = protocolReasoningRule(proto_u);
+  const bool is_create_custom = is_create_mode && is_custom_declared;
+
+  // 实时校验状态（决定底部提交按钮禁用态与下一步提示 hint，严格对齐 ProviderEditor / CustomProviderCard）
+  const std::string route_u = utf::wideToUtf8(snap.route_id);
+  const bool route_invalid = is_create_custom && !route_u.empty() && !isValidRouteId(route_u);
+  bool route_taken = false;
+  if (is_create_custom && !route_u.empty()) {
+    if (route_u == "deepseek-official" || route_u == "deepseek-account") route_taken = true;
+    for (const auto& existing : ctrl->config().custom_providers) {
+      if (existing.provider_id == route_u) {
+        route_taken = true;
+        break;
+      }
+    }
+  }
+
+  const std::string base_u = trimUtf8(utf::wideToUtf8(snap.base_url));
+  const bool base_url_invalid = !base_u.empty() && !isValidHttpUrl(base_u);
+  const std::wstring key_err = validateApiKeyDraft(snap.key_input, is_create_custom, en);
+
+  const auto cred_info = ctrl->describeCredentialRef(snap.key_ref);
+  const bool has_existing_key =
+      !is_create_custom && cred_info.configured && !snap.clear_saved_key;
+  const bool has_typed_key = !trimUtf8(utf::wideToUtf8(snap.key_input)).empty();
+  const bool needs_key = !is_deepseek && protocolNeedsKey(proto_u);
+  // 仅当清除本地密钥后进程环境变量中仍有对应凭据回退时才豁免必填校验（防止 Gemini 无密钥保存）
+  const bool env_fallback_exists =
+      !snap.key_ref.empty() && (std::getenv(snap.key_ref.c_str()) != nullptr);
+  const bool allow_clear_saved = !is_create_custom && snap.clear_saved_key && env_fallback_exists;
+  const bool proto_key_missing = needs_key && !has_existing_key && !has_typed_key && !allow_clear_saved;
+
+  const auto retry_val = evaluateRetryPolicyDraft(snap, en);
+  const auto models_val = validateModelsList(
+      snap.models, snap.model_capacity_texts, !is_deepseek, reasoning_rule, en);
+
+  bool submit_disabled = !key_err.empty() || proto_key_missing || !retry_val.ok || !models_val.ok || base_url_invalid;
+  if (is_create_custom) {
+    if (route_u.empty() || route_invalid || route_taken || base_u.empty() || snap.models.empty()) {
+      submit_disabled = true;
+    }
+  }
+
+  // 计算底部引导提示（未满足前置条件时温和提示下一步，不打印多余空行）
+  std::wstring bottom_hint;
+  if (snap.error_msg.empty() && key_err.empty() && !proto_key_missing &&
+      !route_invalid && !route_taken && !base_url_invalid) {
+    if (is_create_custom && !route_u.empty() && base_u.empty()) {
+      bottom_hint = std::wstring(ctrl->tr(L"自定义模型 API 需要填写 API 地址。", L"A custom provider needs a base URL."));
+    } else if (!models_val.ok) {
+      bottom_hint = std::wstring(ctrl->tr(L"模型 ", L"Model ")) + std::to_wstring(models_val.index + 1) +
+                    L": " + models_val.message;
+    } else if (is_create_custom && !route_u.empty() && snap.models.empty()) {
+      bottom_hint = std::wstring(ctrl->tr(L"自定义模型 API 至少需要一个模型。", L"A custom provider needs at least one model."));
+    }
+  }
+
+  const bool probe_blocked = base_url_invalid || !key_err.empty() || snap.clear_saved_key;
+  std::wstring probe_blocked_tip;
+  if (base_url_invalid) probe_blocked_tip = std::wstring(ctrl->tr(L"请输入有效的 HTTP 或 HTTPS 地址。", L"Enter a valid HTTP or HTTPS URL."));
+  else if (snap.clear_saved_key) probe_blocked_tip = std::wstring(ctrl->tr(L"保存以清除已保存的 API key。", L"Apply to clear the saved API key."));
+  else probe_blocked_tip = key_err;
+
+  el::Modifier root_mod = el::Mod().fillMaxWidth().gapSize(14.f);
+  if (!nested_in_card) {
+    // 对齐原版 .editor：浅色 #F5F6F7 / 深色 #353638（比弹窗底亮一层），16px 圆角
+    root_mod.background(pal.bg_module_platform).radius(16.f).padding(16.f, 14.f);
+  }
+
+  el::ui::Column(root_mod, [&]() {
+    if (show_editor_title) {
+      el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+        const std::wstring title_w = snap.display_name.empty() ? snap.route_id : snap.display_name;
+        el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
+        tf.size = 14.f;
+        tf.weight = 500;
+        el::ui::TextProps tp{title_w, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+        tp.fontSpec = &tf;
+        el::ui::Text(tp);
+
+        if (!snap.route_id.empty() && snap.route_id != title_w) {
+          el::FontSpec rf = el::Tok::font(el::Tk::kFontBase);
+          rf.size = 12.f;
+          el::ui::TextProps rp{snap.route_id, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+          rp.fontSpec = &rf;
+          el::ui::Text(rp);
+        }
+      });
+    }
+
+    // 分支 A：新建自定义模型 API（严格单列垂直堆叠，对齐 CustomProviderCard.tsx）
+    if (is_create_custom) {
+      el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
+        renderModelsFieldLabel(L"Provider ID", pal);
+        el::ui::InputProps rid_in;
+        rid_in.value = snap.route_id;
+        rid_in.placeholder = L"acme-gateway";
+        rid_in.size = el::ControlSize::Md;
+        rid_in.invalid = route_invalid || route_taken;
+        rid_in.onChange = [draft_st](std::wstring v) mutable {
+          auto d = draft_st.peek();
+          d.route_id = std::move(v);
+          d.key_ref = deriveKeyRefFromRoute(utf::wideToUtf8(d.route_id));
+          d.error_msg.clear();
+          draft_st.set(std::move(d));
+        };
+        el::ui::Input(rid_in, el::Mod().fillMaxWidth());
+
+        const std::wstring route_msg =
+            route_invalid
+                ? std::wstring(ctrl->tr(L"需以小写字母开头，之后可用小写字母、数字和短横线。",
+                                        L"Start with a lowercase letter; then lowercase letters, digits, and dashes."))
+                : route_taken
+                      ? std::wstring(ctrl->tr(L"已有提供商使用了这个 ID。", L"A provider already uses this ID."))
+                      : std::wstring(ctrl->tr(L"以小写字母开头的标识，在请求中唯一标识该提供商，并用于派生凭据名。",
+                                              L"Lowercase identifier, starting with a letter, that uniquely names this provider."));
+        el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
+        hf.size = 12.f;
+        el::ui::TextProps hp{route_msg, el::Tk::kFontBase,
+                             (route_invalid || route_taken) ? el::Tk::kColorDanger : el::Tk::kColorTextPlaceholder};
+        hp.fontSpec = &hf;
+        el::ui::Text(hp, el::Mod().fillMaxWidth());
+      });
+
+      el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
+        renderModelsFieldLabel(ctrl->tr(L"显示名称", L"Display name"), pal);
+        el::ui::InputProps dn_in;
+        dn_in.value = snap.display_name;
+        dn_in.placeholder = snap.route_id.empty() ? ctrl->tr(L"显示名称", L"Display name") : snap.route_id;
+        dn_in.size = el::ControlSize::Md;
+        dn_in.onChange = [draft_st](std::wstring v) mutable {
+          auto d = draft_st.peek();
+          d.display_name = std::move(v);
+          draft_st.set(std::move(d));
+        };
+        el::ui::Input(dn_in, el::Mod().fillMaxWidth());
+      });
+
+      el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
+        renderModelsFieldLabel(ctrl->tr(L"API 地址", L"Base URL"), pal);
+        const std::wstring url_ph = protocolBaseUrlPlaceholder(proto_u);
+        el::ui::InputProps bu_in;
+        bu_in.value = snap.base_url;
+        bu_in.placeholder = url_ph;
+        bu_in.size = el::ControlSize::Md;
+        bu_in.invalid = base_url_invalid;
+        bu_in.onChange = [draft_st](std::wstring v) mutable {
+          auto d = draft_st.peek();
+          d.base_url = std::move(v);
+          draft_st.set(std::move(d));
+        };
+        el::ui::Input(bu_in, el::Mod().fillMaxWidth());
+
+        if (base_url_invalid) {
+          el::FontSpec ef = el::Tok::font(el::Tk::kFontBase);
+          ef.size = 12.f;
+          el::ui::TextProps ep{ctrl->tr(L"请输入有效的 HTTP 或 HTTPS 地址。", L"Enter a valid HTTP or HTTPS URL."),
+                               el::Tk::kFontBase, el::Tk::kColorDanger};
+          ep.fontSpec = &ef;
+          el::ui::Text(ep, el::Mod().fillMaxWidth());
+        }
+      });
+
+      el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
+        renderModelsFieldLabel(ctrl->tr(L"API 协议", L"API protocol"), pal);
+        el::ui::SelectProps ps;
+        ps.options = &supportedModelProtocolOptions();
+        ps.value = snap.protocol;
+        ps.size = el::ControlSize::Md;
+        ps.onChange = [draft_st](std::wstring v) mutable {
+          auto d = draft_st.peek();
+          d.protocol = std::move(v);
+          draft_st.set(std::move(d));
+        };
+        el::ui::Select(ps, el::Mod().fixedWidth(240.f));
+      });
+
+      renderApiKeyField(ctrl, pal, draft_st, false, true, needs_key, key_err);
+      renderModelCatalogEditor(ctrl, pal, draft_st, false, true, true, reasoning_rule,
+                               probe_blocked, probe_blocked_tip);
+    } else {
+      // 分支 B：编辑已有提供商或添加内置目录提供商（对齐 ProviderEditor.tsx：API Key -> 模型目录默认展开 -> 自定义高级折叠）
+      renderApiKeyField(ctrl, pal, draft_st, is_deepseek, false, needs_key, key_err);
+
+      // 模型目录编辑器置于顶层默认展开，无需先展开“自定义设置”
+      renderModelCatalogEditor(ctrl, pal, draft_st, is_deepseek, is_custom_declared, false,
+                               reasoning_rule, probe_blocked, probe_blocked_tip);
+
+      el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
+      renderHoverSurface(
+          el::LayoutKind::Row,
+          el::Mod().padding(4.f, 2.f).gapSize(6.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+          el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f,
+          el::ui::makeActivatableHandler([draft_st]() mutable {
+            auto d = draft_st.peek();
+            d.customized_open = !d.customized_open;
+            draft_st.set(std::move(d));
+          }),
+          [&]() {
+            renderDshIcon(snap.customized_open ? DshIcon::ChevronDown : DshIcon::ChevronRight,
+                          12.5f, pal.text_secondary);
+            el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
+            cf.size = 12.f;
+            cf.weight = 500;
+            el::ui::TextProps cp{ctrl->tr(L"自定义设置", L"Customized settings"),
+                                 el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+            cp.fontSpec = &cf;
+            el::ui::Text(cp);
+          },
+          pal.bg_active, true);
+
+      el::ui::Key(0x63757374ULL, [&]() {
+      if (snap.customized_open) {
+        el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
+          if (is_custom_declared) {
+            el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
+              renderModelsFieldLabel(ctrl->tr(L"显示名称", L"Display name"), pal);
+              el::ui::InputProps dn_in;
+              dn_in.value = snap.display_name;
+              dn_in.placeholder = snap.route_id;
+              dn_in.size = el::ControlSize::Md;
+              dn_in.onChange = [draft_st](std::wstring v) mutable {
+                auto d = draft_st.peek();
+                d.display_name = std::move(v);
+                draft_st.set(std::move(d));
+              };
+              el::ui::Input(dn_in, el::Mod().fillMaxWidth());
+            });
+          }
+
+          el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
+            renderModelsFieldLabel(ctrl->tr(L"API 地址", L"Base URL"), pal);
+            std::wstring url_ph = protocolBaseUrlPlaceholder(proto_u);
+            if (is_deepseek) {
+              url_ph = std::wstring(ctrl->tr(
+                  L"https://api.deepseek.com/anthropic（默认使用环境 DEEPSEEK_BASE_URL）",
+                  L"https://api.deepseek.com/anthropic (Default to use DEEPSEEK_BASE_URL)"));
+            } else if (const auto* spec = findCatalogProviderSpec(
+                           snap.target_id == "__add__" ? snap.catalog_choice_id : snap.target_id)) {
+              if (!spec->profile.base_url.empty()) url_ph = utf::utf8ToWide(spec->profile.base_url);
+            }
+            el::ui::InputProps bu_in;
+            bu_in.value = snap.base_url;
+            bu_in.placeholder = url_ph;
+            bu_in.size = el::ControlSize::Md;
+            bu_in.invalid = base_url_invalid;
+            bu_in.onChange = [draft_st](std::wstring v) mutable {
+              auto d = draft_st.peek();
+              d.base_url = std::move(v);
+              draft_st.set(std::move(d));
+            };
+            el::ui::Input(bu_in, el::Mod().fillMaxWidth());
+
+            if (base_url_invalid) {
+              el::FontSpec ef = el::Tok::font(el::Tk::kFontBase);
+              ef.size = 12.f;
+              el::ui::TextProps ep{ctrl->tr(L"请输入有效的 HTTP 或 HTTPS 地址。", L"Enter a valid HTTP or HTTPS URL."),
+                                   el::Tk::kFontBase, el::Tk::kColorDanger};
+              ep.fontSpec = &ef;
+              el::ui::Text(ep, el::Mod().fillMaxWidth());
+            } else if (is_deepseek) {
+              el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
+              hf.size = 12.f;
+              el::ui::TextProps hp{
+                  ctrl->tr(L"请填写兼容 Anthropic Messages 协议的 API 地址。",
+                           L"Use an API endpoint compatible with Anthropic Messages."),
+                  el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+              hp.fontSpec = &hf;
+              el::ui::Text(hp, el::Mod().fillMaxWidth());
+            }
+          });
+
+          // 自定义声明路由展示 API 协议选择（紧跟 API 地址下方，宽限 240px，四协议完全对齐原版）
+          if (is_custom_declared) {
+            el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
+              renderModelsFieldLabel(ctrl->tr(L"API 协议", L"API protocol"), pal);
+              el::ui::SelectProps ps;
+              ps.options = &supportedModelProtocolOptions();
+              ps.value = snap.protocol;
+              ps.size = el::ControlSize::Md;
+              ps.onChange = [draft_st](std::wstring v) mutable {
+                auto d = draft_st.peek();
+                d.protocol = std::move(v);
+                draft_st.set(std::move(d));
+              };
+              el::ui::Select(ps, el::Mod().fixedWidth(240.f));
+            });
+          }
+
+          // 重试策略：DeepSeek 官方与第三方/自定义均提供完整配置
+          renderRetryPolicyEditor(ctrl, pal, draft_st, retry_val, true);
+        });
+      }
+      });
+    }
+
+    if (!snap.error_msg.empty()) {
+      el::FontSpec ef = el::Tok::font(el::Tk::kFontBase);
+      ef.size = 12.f;
+      el::ui::TextProps ep{snap.error_msg, el::Tk::kFontBase, el::Tk::kColorDanger};
+      ep.fontSpec = &ef;
+      el::ui::Text(ep, el::Mod().fillMaxWidth());
+    } else if (base_url_invalid && !snap.customized_open && !is_create_custom) {
+      el::FontSpec ef = el::Tok::font(el::Tk::kFontBase);
+      ef.size = 12.f;
+      el::ui::TextProps ep{ctrl->tr(L"自定义设置中的 API 地址格式无效，请展开修正。",
+                                    L"Invalid Base URL in Customized settings. Expand to fix."),
+                           el::Tk::kFontBase, el::Tk::kColorDanger};
+      ep.fontSpec = &ef;
+      el::ui::Text(ep, el::Mod().fillMaxWidth());
+    } else if (!retry_val.ok && !snap.customized_open && !is_create_custom) {
+      el::FontSpec ef = el::Tok::font(el::Tk::kFontBase);
+      ef.size = 12.f;
+      el::ui::TextProps ep{retry_val.message, el::Tk::kFontBase, el::Tk::kColorDanger};
+      ep.fontSpec = &ef;
+      el::ui::Text(ep, el::Mod().fillMaxWidth());
+    } else if (!bottom_hint.empty()) {
+      el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
+      hf.size = 12.f;
+      el::ui::TextProps hp{bottom_hint, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+      hp.fontSpec = &hf;
+      el::ui::Text(hp, el::Mod().fillMaxWidth());
+    }
+
+    // 底部操作行（对齐 EditorFooter.tsx：左侧轮廓「取消」，右侧高对比主按钮「保存 / 创建提供商」）
+    el::ui::Row(el::Mod().fillMaxWidth().justifyContent(el::Justify::End).gapSize(8.f), [&]() {
+      renderSecondaryOutlineBtn(pal, ctrl->tr(L"取消", L"Cancel"), false, false,
+                                [open_editor_id, on_close_override]() mutable {
+                                  if (on_close_override) on_close_override();
+                                  else open_editor_id.set("");
+                                });
+
+      renderPrimaryActionBtn(
+          pal,
+          is_create_custom ? ctrl->tr(L"创建提供商", L"Create provider") : ctrl->tr(L"保存", L"Apply"),
+          submit_disabled,
+          [ctrl, draft_st, open_editor_id, saved_banner, is_deepseek, is_custom_declared,
+           is_create_mode, on_close_override]() mutable {
+            auto d = draft_st.peek();
+            const bool en_now = ctrl->isEnglish();
+            const auto rule = protocolReasoningRule(utf::wideToUtf8(d.protocol));
+            const auto mval = validateModelsList(d.models, d.model_capacity_texts, !is_deepseek, rule, en_now);
+            if (!mval.ok) {
+              d.error_msg = std::wstring(ctrl->tr(L"模型 ", L"Model ")) +
+                            std::to_wstring(mval.index + 1) + L": " + mval.message;
+              draft_st.set(std::move(d));
+              return;
+            }
+            compat::RetryPolicyConfig rp_cfg;
+            const auto rval = evaluateRetryPolicyDraft(d, en_now, &rp_cfg);
+            if (!rval.ok) {
+              d.error_msg = rval.message;
+              draft_st.set(std::move(d));
+              return;
+            }
+
+            for (auto& m : d.models) {
+              m.id = trimUtf8(m.id);
+              if (m.name.empty()) m.name = m.id;
+            }
+
+            const std::string key_val = trimUtf8(utf::wideToUtf8(d.key_input));
+            if (is_deepseek) {
+              if (d.clear_saved_key) ctrl->unsetCredentialRef("DEEPSEEK_API_KEY");
+              else if (!key_val.empty()) ctrl->saveCredentialRef("DEEPSEEK_API_KEY", key_val);
+              ctrl->saveDeepSeekOfficialSettings(trimUtf8(utf::wideToUtf8(d.base_url)),
+                                                 d.models_overridden, d.models, rp_cfg);
+              saved_banner.set(std::wstring(ctrl->tr(L"已保存 DeepSeek。", L"Saved DeepSeek.")));
+              if (on_close_override) on_close_override();
+              else open_editor_id.set("");
+              return;
+            }
+
+            const std::string pid = trimUtf8(utf::wideToUtf8(d.route_id));
+            if (!isValidRouteId(pid)) {
+              d.error_msg = en_now
+                                ? L"Start with a lowercase letter; then lowercase letters, digits, and dashes."
+                                : L"需以小写字母开头，之后可用小写字母、数字和短横线。";
+              draft_st.set(std::move(d));
+              return;
+            }
+
+            compat::ModelRouteProfile prof;
+            prof.provider_id = pid;
+            const std::string dname_u = trimUtf8(utf::wideToUtf8(d.display_name));
+            prof.display_name = dname_u.empty() ? pid : dname_u;
+            prof.protocol = utf::wideToUtf8(d.protocol);
+            prof.base_url = trimUtf8(utf::wideToUtf8(d.base_url));
+            // 对齐原版 CustomProviderCard.tsx：无密钥自定义提供商留空 api_key_env，不误显红点
+            const bool custom_keyless =
+                is_custom_declared && key_val.empty() &&
+                (is_create_mode || d.clear_saved_key || !ctrl->describeCredentialRef(d.key_ref).configured);
+            if (custom_keyless) {
+              if (d.clear_saved_key && !d.key_ref.empty()) ctrl->unsetCredentialRef(d.key_ref);
+              prof.api_key_env.clear();
+            } else {
+              prof.api_key_env = d.key_ref.empty() ? deriveKeyRefFromRoute(pid) : d.key_ref;
+              if (d.clear_saved_key) ctrl->unsetCredentialRef(prof.api_key_env);
+              else if (!key_val.empty()) ctrl->saveCredentialRef(prof.api_key_env, key_val);
+            }
+            prof.retry_policy = std::move(rp_cfg);
+            prof.is_catalog = !is_custom_declared;
+            prof.models_overridden = is_custom_declared ? true : d.models_overridden;
+            prof.models = std::move(d.models);
+
+            ctrl->addOrUpdateCustomProvider(prof);
+            saved_banner.set(en_now ? (L"Saved " + utf::utf8ToWide(prof.display_name) + L".")
+                                    : (L"已保存 " + utf::utf8ToWide(prof.display_name) + L"。"));
+            if (on_close_override) on_close_override();
+            else open_editor_id.set("");
+          });
+    });
+  });
+}
+
+}  // namespace dsh::ui

@@ -1,0 +1,92 @@
+#pragma once
+
+#include "base/result.h"
+#include "compat/attachments.h"
+#include "compat/session_types.h"
+#include "llm/provider.h"
+#include "llm/types.h"
+
+#include <cstdint>
+#include <optional>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace dsh::agent {
+
+struct ContextGovConfig {
+  int64_t max_inline_tool_tokens = 12'500;   // SpillPolicy 内联预算
+  size_t prune_threshold_chars = 8192;       // ToolResultPruner 码点阈值
+  size_t prune_head_chars = 4096;
+  size_t prune_tail_chars = 1024;
+  int64_t auto_compact_trigger_tokens = 0;   // 0 表示由 computeAutoCompactTrigger 按模型上下文窗口动态计算
+  int64_t retain_recent_tokens = 20'000;     // 常规压力压缩尾部保留预算
+  int summary_max_tokens = 4096;             // 流式摘要最大输出 Token
+};
+
+enum class CompactionTrigger : uint8_t {
+  Pressure,
+  ContextOverflow,
+  Manual,
+};
+
+struct BalancedCompactionSpan {
+  size_t start_idx = 0;
+  size_t end_idx = 0;
+  compat::SessionSeq start_seq = 0;
+  compat::SessionSeq end_seq = 0;
+  std::vector<compat::SessionSeq> shadowed_seqs;
+  int64_t shadowed_tokens = 0;
+};
+
+// 1. SpillPolicy：超长单次工具输出自动落盘 $DSH_HOME/spill/ 并按码点边界填充内联头尾预览（豁免 read 工具；
+// 扣减 spill 提示与伴随图片块的 token 预算，确保总内联体积不超标）
+std::string applySpillPolicy(std::string_view raw_output,
+                             const compat::AttachmentStore& attachments,
+                             const ContextGovConfig& cfg = {},
+                             std::string_view tool_name = {},
+                             size_t inline_image_count = 0);
+
+// 2. ToolResultPruner：按 Unicode 码点安全切分早期超大 tool/result，每条替换前紧邻产出标准 compaction/prune 事件
+std::vector<compat::SessionEvent> buildToolResultPruneEvents(
+    const std::vector<compat::SessionEvent>& existing_events,
+    compat::SessionSeq next_seq,
+    int64_t now_ms,
+    const ContextGovConfig& cfg = {});
+
+// 3. 配对平衡边界搜索：跳过首节点 system/message，保留尾部 retain_tokens，且绝不拆散同组 tool-call 与 tool/result
+std::optional<BalancedCompactionSpan> findBalancedCompactionSpan(
+    const std::vector<compat::SessionEvent>& existing_events,
+    int64_t retain_tokens);
+
+// 4. 构造确定性 V4 压缩事务事件序列：[compaction/start, compaction/summary, user/message(compact-checkpoint), compaction/end]
+std::vector<compat::SessionEvent> buildCompactionEvents(
+    const std::vector<compat::SessionEvent>& existing_events,
+    std::string_view summary_markdown,
+    compat::SessionSeq next_seq,
+    int64_t now_ms,
+    size_t keep_recent_surface_nodes = 4,
+    std::optional<int> open_turn = std::nullopt,
+    std::optional<std::string> source_command_id = std::nullopt);
+
+// 5. 复用当前会话前缀 KV Cache 的流式 LLM 8 段结构化检查点摘要生成与事务组装
+Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
+    const std::vector<compat::SessionEvent>& existing_events,
+    const BalancedCompactionSpan& span,
+    const std::shared_ptr<llm::ProviderRegistry>& providers,
+    const llm::ModelSelection& fallback_selection,
+    const std::vector<llm::ToolSchema>& active_tools,
+    const compat::AttachmentStore* attachments,
+    compat::SessionSeq next_seq,
+    int64_t now_ms,
+    std::optional<int> open_turn,
+    std::optional<std::string> source_command_id,
+    int summary_max_tokens,
+    std::stop_token stop,
+    std::string_view session_id = {});
+
+// 估算当前 Surface 总 token 数
+int64_t estimateSurfaceTokens(const std::vector<compat::SessionEvent>& events);
+
+}  // namespace dsh::agent

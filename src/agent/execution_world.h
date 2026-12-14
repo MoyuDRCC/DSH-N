@@ -1,0 +1,217 @@
+#pragma once
+
+#include "agent/managed_process.h"
+#include "base/result.h"
+#include "base/utf.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace dsh::agent {
+
+enum class SandboxMode : uint8_t {
+  ReadOnly,
+  WorkspaceWrite,
+  DangerFullAccess,
+};
+
+inline SandboxMode parseSandboxMode(std::string_view s) noexcept {
+  if (s == "read-only") return SandboxMode::ReadOnly;
+  if (s == "danger-full-access" || s == "auto") return SandboxMode::DangerFullAccess;
+  return SandboxMode::WorkspaceWrite;
+}
+
+inline constexpr std::string_view sandboxModeName(SandboxMode m) noexcept {
+  switch (m) {
+    case SandboxMode::ReadOnly:         return "read-only";
+    case SandboxMode::WorkspaceWrite:   return "workspace-write";
+    case SandboxMode::DangerFullAccess: return "danger-full-access";
+  }
+  return "workspace-write";
+}
+
+inline constexpr int sandboxModeRank(SandboxMode m) noexcept {
+  switch (m) {
+    case SandboxMode::ReadOnly:         return 0;
+    case SandboxMode::WorkspaceWrite:   return 1;
+    case SandboxMode::DangerFullAccess: return 2;
+  }
+  return 1;
+}
+
+// 判断调用请求的 sandbox_permissions 是否严格宽于当前生效沙箱模式（对齐原版 approveEscalation：等于或弱于当前模式免审批）
+inline bool isStrictlyWiderSandboxRequest(std::string_view requested_sp,
+                                          SandboxMode effective) noexcept {
+  if (requested_sp.empty() || requested_sp == "use_default") return false;
+  if (requested_sp == "danger-full-access" || requested_sp == "require_escalated") {
+    return sandboxModeRank(SandboxMode::DangerFullAccess) > sandboxModeRank(effective);
+  }
+  if (requested_sp == "workspace-write") {
+    return sandboxModeRank(SandboxMode::WorkspaceWrite) > sandboxModeRank(effective);
+  }
+  return false;
+}
+
+inline std::string normalizePermissionPreset(std::string_view preset) {
+  if (preset == "read-only" || preset == "workspace-write" ||
+      preset == "danger-full-access" || preset == "auto") {
+    return std::string(preset);
+  }
+  return "workspace-write";
+}
+
+// 对齐原版 permission-presets：auto 预设解除 OS 沙箱限制（danger-full-access），改由 AutoReview 逐条裁决
+inline SandboxMode sandboxModeForPermissionPreset(std::string_view preset) noexcept {
+  if (preset == "read-only") return SandboxMode::ReadOnly;
+  if (preset == "danger-full-access" || preset == "auto") return SandboxMode::DangerFullAccess;
+  return SandboxMode::WorkspaceWrite;
+}
+
+inline std::string approvalPolicyForPermissionPreset(std::string_view preset) {
+  return (preset == "auto") ? "auto" : "on-request";
+}
+
+struct FsReadRequest {
+  std::string path;
+  int start_line = 1;       // 1-based inclusive
+  int end_line = 0;         // 0 = until EOF (bounded by max_bytes)
+  size_t max_bytes = 256u * 1024u;
+  std::string session_id;   // 非空时登记文件观测快照
+};
+
+struct FsReadResult {
+  std::string resolved_path;
+  std::string content;
+  int total_lines = 0;
+  bool truncated = false;
+};
+
+struct FsWriteRequest {
+  std::string path;
+  std::string content;
+  bool create_dirs = true;
+  std::string session_id;   // 非空时执行先读后覆写门禁
+};
+
+struct FsEditRequest {
+  std::string path;
+  std::string target;
+  std::string replacement;
+  bool replace_all = false;
+  std::string session_id;   // 非空时执行文件观测 CAS 校验
+};
+
+struct FsEditResult {
+  std::string resolved_path;
+  int replacements = 0;
+  std::string unified_diff;
+  std::string old_normalized;
+  std::string new_normalized;
+  std::string before_text;
+  std::string after_text;
+};
+
+struct DirEntry {
+  std::string name;
+  std::string path;
+  bool is_dir = false;
+  uint64_t size_bytes = 0;
+};
+
+struct SearchRequest {
+  std::string pattern;
+  std::string sub_path;          // 相对或绝对子路径，空表示工作区根
+  bool case_sensitive = true;
+  bool is_glob = false;
+  size_t max_results = 200;
+  std::string file_glob;         // grep 模式可选文件名过滤
+  int context_lines = 0;         // grep 模式可选上下文行数
+  bool use_regex = true;         // grep 模式启用正则匹配
+};
+
+struct SearchMatch {
+  std::string path;
+  int line = 0;
+  std::string snippet;
+};
+
+struct ProcessRequest {
+  std::string command;
+  std::string cwd;               // 空则使用工作区根
+  int64_t timeout_ms = 60'000;
+  size_t max_output_bytes = 512u * 1024u;
+  bool allow_network = true;
+  std::string sandbox_temp_dir;                   // 会话私有沙箱临时目录（空则按需分配单次私有目录）
+  std::vector<std::string> extra_writable_dirs;   // 沙箱额外可写目录（如 linked git worktree 共享目录）
+  std::vector<std::string> extra_readonly_subpaths;  // 强制只读子路径（如 Linux bwrap 下的 .git/hooks）
+};
+
+struct ProcessResult {
+  int exit_code = -1;
+  std::string stdout_text;
+  std::string stderr_text;
+  bool timed_out = false;
+  bool cancelled = false;
+};
+
+// 执行世界宿主 Shell 与沙箱事实（供 session-log-deepseek environment 字段上报，避免反向依赖 dsh_exec）
+struct WorldExecutionFacts {
+  std::string shell_impl;           // "pwsh-7" | "pwsh-5" | "gnu-bash" | "other"
+  std::string shell_version;        // 例如 "7.4.6"（异步就绪前可为空）
+  std::string sandbox_runner;       // "windows-acl" | "bwrap" | "landlock"
+  std::string sandbox_enforcement;  // "full" | "partial"
+};
+
+// 执行世界依赖倒置契约（由 dsh::agent 定义，上层 LocalWorld 或远端执行世界实现）
+class IExecutionWorld {
+public:
+  virtual ~IExecutionWorld() = default;
+  virtual std::string worldId() const = 0;
+  virtual std::string workspaceRoot() const = 0;
+  virtual bool isRemote() const noexcept { return false; }
+  virtual SandboxMode sandboxMode() const = 0;
+  virtual void setSandboxMode(SandboxMode mode) = 0;
+  virtual WorldExecutionFacts executionFacts() const { return {}; }
+
+  virtual Result<std::filesystem::path> resolveWorkspacePath(std::string_view raw_path, bool for_write) const = 0;
+  virtual Result<std::string> resolveWorldPath(std::string_view raw_path, bool for_write) const {
+    auto p = resolveWorkspacePath(raw_path, for_write);
+    if (!p) return p.error();
+    return utf::wideToUtf8(p->wstring());
+  }
+  virtual Result<WorldFileStamp> statFile(std::string_view /*resolved_world_path*/) {
+    return Error::make(ErrorDomain::Tool, "STAT_UNSUPPORTED", "statFile is not implemented by this world");
+  }
+  virtual Result<std::shared_ptr<ManagedProcess>> spawnProcess(const ProcessRequest& /*req*/,
+                                                               std::stop_token /*stop*/ = {}) {
+    return Error::make(ErrorDomain::Tool, "SPAWN_UNSUPPORTED", "spawnProcess is not implemented by this world");
+  }
+  virtual Result<std::unique_ptr<IWorldPtySession>> openPtySession(
+      std::string_view /*cwd*/,
+      int /*cols*/,
+      int /*rows*/,
+      IWorldPtySession::DataCallback /*on_data*/,
+      IWorldPtySession::ExitCallback /*on_exit*/) {
+    return Error::make(ErrorDomain::Tool, "PTY_UNSUPPORTED", "openPtySession is not implemented by this world");
+  }
+
+  virtual Result<FsReadResult> readFile(const FsReadRequest& req) = 0;
+  virtual Result<std::string> readBinaryFile(std::string_view /*raw_path*/, size_t /*max_bytes*/) {
+    return Error::make(ErrorDomain::Tool, "BINARY_READ_UNSUPPORTED",
+                       "readBinaryFile is not implemented by this world");
+  }
+  virtual Result<std::string> writeFile(const FsWriteRequest& req) = 0;
+  virtual Result<FsEditResult> editFile(const FsEditRequest& req) = 0;
+  virtual Result<std::vector<DirEntry>> listDir(std::string_view path) = 0;
+  virtual Result<std::vector<SearchMatch>> searchFiles(const SearchRequest& req, std::stop_token stop) = 0;
+  virtual Result<ProcessResult> runCommand(const ProcessRequest& req, std::stop_token stop) = 0;
+  virtual Result<std::string> gitDiff(std::string_view extra_args, std::stop_token stop) = 0;
+};
+
+}  // namespace dsh::agent

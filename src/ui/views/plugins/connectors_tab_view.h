@@ -1,0 +1,33 @@
+#pragma once
+
+#include "ui/state/app_controller.h"
+#include "ui/state/connectors_controller.h"
+#include "ui/theme/dsh_theme.h"
+
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace dsh::ui {
+
+// 渲染「插件 -> 连接器」标签页主体：官方连接器列表、导入/添加按钮及下方自定义 MCP 列表区块
+void renderConnectorsTabView(
+    const std::shared_ptr<AppController>& ctrl,
+    const std::shared_ptr<ConnectorsController>& conn,
+    const DshPalette& pal,
+    std::function<void(const std::string& id)> on_open_installed_detail,
+    std::function<void(const std::string& id)> on_open_preview,
+    std::function<void(const std::string& row_id)> on_open_custom_detail,
+    std::function<void()> on_open_add_custom,
+    std::function<void()> on_open_import);
+
+// 渲染未安装官方连接器预览页（含顶部返回面包屑、实时安装态过渡按钮、Outline 未安装标签与 2× PNG 预览图）
+void renderConnectorPreviewPage(
+    const std::shared_ptr<AppController>& ctrl,
+    const std::shared_ptr<ConnectorsController>& conn,
+    const std::string& connector_id,
+    const DshPalette& pal,
+    std::function<void()> on_back,
+    std::function<void(const std::string& id)> on_open_installed_detail);
+
+}  // namespace dsh::ui

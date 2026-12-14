@@ -1,0 +1,42 @@
+add_library(dsh_compat STATIC
+  paths.cpp
+  locks.cpp
+  zstd_frames.cpp
+  session_codec.cpp
+  session_store.cpp
+  session_export.cpp
+  storage_json.cpp
+  credentials_yaml_internal.cpp
+  credentials.cpp
+  credential_template.cpp
+  cordis_yaml_utils.cpp
+  cordis_profile_loader.cpp
+  cordis_patch_sync.cpp
+  cordis_mcp_patch.cpp
+  mcp_server_validation.cpp
+  config_store.cpp
+  attachments.cpp
+  ds_session_log_slice.cpp
+  ssh_host_store.cpp
+  xlsx_reader.cpp
+  zip_archive.cpp
+  tar_gz_archive.cpp
+)
+add_library(dsh::compat ALIAS dsh_compat)
+
+target_include_directories(dsh_compat
+  PUBLIC
+    "${CMAKE_SOURCE_DIR}/src"
+)
+target_link_libraries(dsh_compat
+  PUBLIC
+    dsh::base
+    dsh::json
+  PRIVATE
+    dsh::zstd
+    dsh::zlib
+    dsh_compile_flags
+)
+if (WIN32)
+  target_link_libraries(dsh_compat PRIVATE advapi32)
+endif()

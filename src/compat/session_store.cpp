@@ -1,0 +1,1051 @@
+#include "compat/session_store.h"
+
+#include "base/log.h"
+#include "base/utf.h"
+#include "compat/zstd_frames.h"
+
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+
+#if defined(_WIN32)
+#  include <malloc.h>
+#  include <windows.h>
+#else
+#  include <fcntl.h>
+#  include <unistd.h>
+#endif
+
+namespace dsh::compat {
+
+namespace {
+
+Result<std::vector<uint8_t>> readAllBytes(const std::filesystem::path& raw_path) {
+  const auto path = toNativeLongPath(raw_path);
+  std::ifstream in(path, std::ios::binary | std::ios::ate);
+  if (!in.is_open()) {
+    return Error::make(ErrorDomain::Io, "FILE_NOT_FOUND",
+                       "Failed to open session file: " + utf::wideToUtf8(raw_path.wstring()));
+  }
+  const auto sz = in.tellg();
+  if (sz < 0) {
+    return Error::make(ErrorDomain::Io, "STAT_FAILED", "Failed to determine file size");
+  }
+  std::vector<uint8_t> buf(static_cast<size_t>(sz));
+  in.seekg(0, std::ios::beg);
+  if (!buf.empty()) {
+    in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+    if (!in) {
+      return Error::make(ErrorDomain::Io, "READ_FAILED", "Failed to read session file");
+    }
+  }
+  return buf;
+}
+
+Result<std::vector<uint8_t>> readPrefixBytes(const std::filesystem::path& raw_path, size_t max_bytes) {
+  const auto path = toNativeLongPath(raw_path);
+  std::ifstream in(path, std::ios::binary);
+  if (!in.is_open()) {
+    return Error::make(ErrorDomain::Io, "FILE_NOT_FOUND",
+                       "Failed to open session file: " + utf::wideToUtf8(raw_path.wstring()));
+  }
+  std::vector<uint8_t> buf(max_bytes);
+  in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(max_bytes));
+  const auto got = in.gcount();
+  buf.resize(static_cast<size_t>(got < 0 ? 0 : got));
+  return buf;
+}
+
+Result<void> appendBytesDurable(const std::filesystem::path& raw_path, std::string_view bytes) {
+  const auto path = toNativeLongPath(raw_path);
+#if defined(_WIN32)
+  HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                         OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    return Error::make(ErrorDomain::Io, "APPEND_OPEN_FAILED", "Failed to open session log for append");
+  }
+  size_t done = 0;
+  while (done < bytes.size()) {
+    const DWORD chunk = static_cast<DWORD>(std::min<size_t>(bytes.size() - done, 1u << 24));
+    DWORD written = 0;
+    if (!WriteFile(h, bytes.data() + done, chunk, &written, nullptr)) {
+      CloseHandle(h);
+      return Error::make(ErrorDomain::Io, "APPEND_WRITE_FAILED", "Failed appending to session log");
+    }
+    done += written;
+  }
+  FlushFileBuffers(h);
+  CloseHandle(h);
+  return Result<void>::success();
+#else
+  const int fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_APPEND | O_CLOEXEC, 0600);
+  if (fd < 0) {
+    return Error::make(ErrorDomain::Io, "APPEND_OPEN_FAILED", "Failed to open session log for append");
+  }
+  size_t done = 0;
+  while (done < bytes.size()) {
+    const ssize_t n = ::write(fd, bytes.data() + done, bytes.size() - done);
+    if (n <= 0) {
+      ::close(fd);
+      return Error::make(ErrorDomain::Io, "APPEND_WRITE_FAILED", "Failed appending to session log");
+    }
+    done += static_cast<size_t>(n);
+  }
+  ::fsync(fd);
+  ::close(fd);
+  return Result<void>::success();
+#endif
+}
+
+Result<void> truncateFileTo(const std::filesystem::path& raw_path, size_t new_size) {
+  std::error_code ec;
+  std::filesystem::resize_file(toNativeLongPath(raw_path), new_size, ec);
+  if (ec) {
+    return Error::make(ErrorDomain::Io, "TRUNCATE_FAILED", "Failed truncating torn tail: " + ec.message());
+  }
+  return Result<void>::success();
+}
+
+int64_t fileTimeToMs(std::filesystem::file_time_type ft) {
+  const auto sys = std::chrono::time_point_cast<std::chrono::milliseconds>(
+      ft - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now());
+  return sys.time_since_epoch().count();
+}
+
+std::optional<std::pair<int, std::filesystem::path>> findLatestGenerationInDir(
+    const std::filesystem::path& raw_dir) {
+  std::error_code ec;
+  const auto dir = toNativeLongPath(raw_dir);
+  if (!std::filesystem::is_directory(dir, ec)) return std::nullopt;
+
+  std::optional<std::pair<int, std::filesystem::path>> best;
+  for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+    if (!entry.is_regular_file(ec)) continue;
+    const std::string name = utf::wideToUtf8(entry.path().filename().wstring());
+    LogCompression comp = LogCompression::Zstd;
+    auto ver = parseGenerationLogFilename(name, comp);
+    if (!ver.has_value()) continue;
+    if (!best.has_value() || *ver > best->first ||
+        (*ver == best->first && comp == LogCompression::Zstd)) {
+      best = std::make_pair(*ver, stripNativeLongPathPrefix(entry.path()));
+    }
+  }
+  return best;
+}
+
+}  // namespace
+
+Result<void> SessionWriteHandle::appendEvents(const std::vector<SessionEvent>& events) {
+  if (!valid()) {
+    return Error::make(ErrorDomain::LockContention, "WRITE_HANDLE_CLOSED",
+                       "Session write handle is closed");
+  }
+  if (events.empty()) return Result<void>::success();
+
+  std::string batch;
+  SessionSeq expected = next_seq_;
+  for (const auto& ev : events) {
+    if (ev.seq != expected) {
+      return Error::make(ErrorDomain::Format, "NON_CONTIGUOUS_SEQ",
+                         "Expected seq " + std::to_string(expected) +
+                             " but got " + std::to_string(ev.seq));
+    }
+    if (isSurfaceEventType(ev.type) && std::holds_alternative<std::monostate>(ev.surface_op)) {
+      return Error::make(ErrorDomain::Format, "MISSING_SURFACE_OP",
+                         "Surface event missing surfaceOp: " + ev.type);
+    }
+    batch.append(SessionStore::serializeEvent(ev).dump());
+    batch.push_back('\n');
+    ++expected;
+  }
+
+  if (compression_ == LogCompression::Zstd) {
+    auto frame = compressZstdFrame(batch);
+    if (!frame) return frame.error();
+    auto res = appendBytesDurable(log_path_, frame.value());
+    if (!res) return res.error();
+  } else {
+    auto res = appendBytesDurable(log_path_, batch);
+    if (!res) return res.error();
+  }
+
+  next_seq_ = expected;
+  return Result<void>::success();
+}
+
+SessionStore::SessionStore(std::filesystem::path sessions_root, LogCompression default_compression)
+    : root_(std::move(sessions_root)), compression_(default_compression) {}
+
+Result<SessionSummary> SessionStore::readHeader(const std::filesystem::path& log_path) const {
+  std::error_code ec;
+  const auto native_path = toNativeLongPath(log_path);
+  const std::string fname = utf::wideToUtf8(log_path.filename().wstring());
+  LogCompression comp = LogCompression::Zstd;
+  auto phys_ver = parseGenerationLogFilename(fname, comp);
+  if (!phys_ver.has_value()) {
+    return Error::make(ErrorDomain::Format, "INVALID_LOG_FILENAME", "Non-canonical session log filename: " + fname);
+  }
+
+  std::string header_line;
+  if (comp == LogCompression::Zstd) {
+    // 首帧 Zstd Header 体积仅数百字节，先读 4 KB 前缀；首帧不完整时再回退读取完整文件
+    auto prefix = readPrefixBytes(native_path, 4096);
+    if (!prefix) return prefix.error();
+    auto first = decompressFirstZstdFrame(prefix.value());
+    if (!first) {
+      auto all = readAllBytes(native_path);
+      if (!all) return all.error();
+      first = decompressFirstZstdFrame(all.value());
+      if (!first) return first.error();
+    }
+    header_line = std::move(first.value());
+  } else {
+    std::ifstream in(native_path, std::ios::binary);
+    if (!in.is_open()) {
+      return Error::make(ErrorDomain::Io, "FILE_NOT_FOUND", "Failed to open session log");
+    }
+    std::getline(in, header_line);
+  }
+
+  auto parsed = parseHeaderLine(header_line);
+  if (!parsed) return parsed.error();
+
+  SessionSummary s;
+  s.header = std::move(parsed.value());
+  s.log_path = stripNativeLongPathPrefix(log_path);
+  s.physical_version = *phys_ver;
+  s.file_bytes = std::filesystem::file_size(native_path, ec);
+  if (auto mt = std::filesystem::last_write_time(native_path, ec); !ec) {
+    s.modified_ms = fileTimeToMs(mt);
+  }
+  return s;
+}
+
+SessionListPreview SessionStore::readListPreview(const std::filesystem::path& log_path, size_t max_bytes) const {
+  SessionListPreview out;
+  const auto native_path = toNativeLongPath(log_path);
+  const std::string fname = utf::wideToUtf8(log_path.filename().wstring());
+  LogCompression comp = LogCompression::Zstd;
+  if (!parseGenerationLogFilename(fname, comp).has_value()) return out;
+
+  auto prefix = readPrefixBytes(native_path, 65536);
+  if (!prefix || prefix.value().empty()) return out;
+
+  std::string explicit_title;
+  std::string first_user;
+
+  // 精确对齐原版 sessionListMetadata：turn/start 判定非空白，user/message(source.kind=="user") 更新 lastPromptAt
+  auto inspectLine = [&](std::string_view line) -> bool {
+    if (line.find("\"session/title\"") == std::string_view::npos &&
+        line.find("\"user/message\"") == std::string_view::npos &&
+        line.find("\"turn/start\"") == std::string_view::npos) {
+      return true;
+    }
+    auto ev = parseEventLine(line, kSessionFormatVersion);
+    if (!ev) return true;
+    if (ev.value().type == "turn/start") {
+      out.has_turn_start = true;
+      return true;
+    }
+    const auto& d = ev.value().data;
+    if (ev.value().type == "session/title" && d.is_object() && d.contains("title") && d["title"].is_string()) {
+      explicit_title = d["title"].get<std::string>();
+      return true;
+    }
+    if (ev.value().type == "user/message" && d.is_object()) {
+      std::string kind = "user";
+      if (d.contains("source") && d["source"].is_object()) {
+        kind = d["source"].value("kind", std::string{"user"});
+      }
+      if (kind == "user") {
+        if (ev.value().time_ms > out.last_prompt_at_ms) {
+          out.last_prompt_at_ms = ev.value().time_ms;
+        }
+        if (first_user.empty() && d.contains("content") && d["content"].is_array() && !d["content"].empty() &&
+            d["content"][0].is_object() && d["content"][0].contains("text") && d["content"][0]["text"].is_string()) {
+          const std::string txt = d["content"][0]["text"].get<std::string>();
+          if (!txt.starts_with("<system-reminder>") && !txt.starts_with("Time sampled while preparing turn ")) {
+            first_user = txt;
+          }
+        }
+      }
+    }
+    return true;
+  };
+
+  if (comp == LogCompression::Zstd) {
+    (void)forEachZstdFrame(prefix.value(), [&](size_t frame_idx, std::string_view text, bool) {
+      if (frame_idx == 0) return true;
+      size_t start = 0;
+      while (start < text.size()) {
+        size_t end = text.find('\n', start);
+        if (end == std::string_view::npos) end = text.size();
+        if (end > start && !inspectLine(text.substr(start, end - start))) {
+          return false;
+        }
+        start = end + 1;
+      }
+      return true;
+    });
+  } else {
+    const std::string_view text(reinterpret_cast<const char*>(prefix.value().data()), prefix.value().size());
+    size_t start = text.find('\n');
+    start = (start == std::string_view::npos) ? text.size() : (start + 1);
+    while (start < text.size()) {
+      const size_t end = text.find('\n', start);
+      if (end == std::string_view::npos) break;
+      if (end > start && !inspectLine(text.substr(start, end - start))) break;
+      start = end + 1;
+    }
+  }
+
+  const std::string& raw_title = !explicit_title.empty() ? explicit_title : first_user;
+  out.title = raw_title.empty() ? std::string{} : utf::truncateUtf8Safe(raw_title, max_bytes);
+  return out;
+}
+
+std::string SessionStore::readTitlePreview(const std::filesystem::path& log_path, size_t max_bytes) const {
+  return readListPreview(log_path, max_bytes).title;
+}
+
+Result<std::vector<SessionSummary>> SessionStore::listSessions() const {
+  std::vector<SessionSummary> out;
+  std::error_code ec;
+  const auto native_root = toNativeLongPath(root_);
+  if (!std::filesystem::exists(native_root, ec)) {
+    return out;
+  }
+
+  for (const auto& proj_entry : std::filesystem::directory_iterator(native_root, ec)) {
+    if (!proj_entry.is_directory(ec)) continue;
+    for (const auto& sess_entry : std::filesystem::directory_iterator(toNativeLongPath(proj_entry.path()), ec)) {
+      if (!sess_entry.is_directory(ec)) continue;
+      auto latest = findLatestGenerationInDir(sess_entry.path());
+      if (!latest.has_value()) continue;
+      auto hdr = readHeader(latest->second);
+      if (hdr) {
+        out.push_back(std::move(hdr.value()));
+      }
+    }
+  }
+
+  std::sort(out.begin(), out.end(), [](const SessionSummary& a, const SessionSummary& b) {
+    return a.modified_ms > b.modified_ms;
+  });
+  return out;
+}
+
+std::optional<SessionSummary> SessionStore::findSessionById(std::string_view session_id) const {
+  if (session_id.empty()) return std::nullopt;
+  std::error_code ec;
+  const auto native_root = toNativeLongPath(root_);
+  if (!std::filesystem::exists(native_root, ec) || ec) return std::nullopt;
+
+  // 按与 sessionDir() 一致的段编码在各工作区键下纯 stat 探测单会话目录，避免全盘扫描
+  const std::wstring seg_w = utf::utf8ToWide(encodeSegment(session_id));
+  for (const auto& proj_entry : std::filesystem::directory_iterator(native_root, ec)) {
+    std::error_code pec;
+    if (!proj_entry.is_directory(pec) || pec) continue;
+    const auto cand_dir = toNativeLongPath(proj_entry.path() / seg_w);
+    std::error_code dec;
+    if (!std::filesystem::is_directory(cand_dir, dec) || dec) continue;
+    auto latest = findLatestGenerationInDir(cand_dir);
+    if (!latest.has_value()) continue;
+    auto hdr = readHeader(latest->second);
+    if (hdr && hdr.value().header.id == session_id) {
+      return std::move(hdr.value());
+    }
+  }
+  return std::nullopt;
+}
+
+Result<ScanSessionMeta> SessionStore::scanSession(
+    const std::filesystem::path& log_path,
+    const std::function<bool(SessionEvent&&)>& on_event) const {
+  const auto native_path = toNativeLongPath(log_path);
+  const std::string fname = utf::wideToUtf8(log_path.filename().wstring());
+  LogCompression comp = LogCompression::Zstd;
+  auto phys_ver = parseGenerationLogFilename(fname, comp);
+  if (!phys_ver.has_value()) {
+    return Error::make(ErrorDomain::Format, "INVALID_LOG_FILENAME", "Non-canonical session log: " + fname);
+  }
+
+  auto raw = readAllBytes(native_path);
+  if (!raw) return raw.error();
+  const size_t raw_size = raw.value().size();
+
+  ScanSessionMeta meta;
+  meta.committed_bytes = raw_size;
+  bool header_parsed = false;
+  std::optional<Error> fatal_err;
+
+  bool caller_stopped = false;
+  auto consumeEventLine = [&](std::string_view line, bool ignore_error = false) -> bool {
+    auto ev = parseEventLine(line, meta.source_version);
+    if (!ev) {
+      if (!ignore_error) fatal_err = ev.error();
+      return false;
+    }
+    const SessionSeq expected_seq = meta.event_count;
+    if (meta.source_version == kSessionFormatVersion && ev.value().seq != expected_seq) {
+      if (!ignore_error) {
+        fatal_err = Error::make(ErrorDomain::Format, "NON_CONTIGUOUS_SEQ",
+                                "Session log seq gap at index " + std::to_string(expected_seq));
+      }
+      return false;
+    }
+    ev.value().seq = expected_seq;
+    if (ev.value().type == "session/end-seed" && ev.value().data.is_object() &&
+        ev.value().data.value("inherited", false)) {
+      meta.inherited_event_count = expected_seq;
+    }
+    ++meta.event_count;
+    if (on_event && !on_event(std::move(ev.value()))) {
+      caller_stopped = true;
+      return false;
+    }
+    return true;
+  };
+
+  if (comp == LogCompression::Zstd) {
+    uint64_t count_before_last_frame = 0;
+    auto zsum = forEachZstdFrame(raw.value(), [&](size_t frame_idx, std::string_view text, bool is_salvaged_tail) -> bool {
+      if (frame_idx == 0) {
+        const size_t first_nl = text.find('\n');
+        if (text.empty() || first_nl == std::string_view::npos || first_nl != text.size() - 1) {
+          fatal_err = Error::make(ErrorDomain::Format, "CORRUPT_HEADER_FRAME",
+                                  "First Zstd frame must contain exactly one header line");
+          return false;
+        }
+        auto hdr = parseHeaderLine(text.substr(0, first_nl));
+        if (!hdr) {
+          fatal_err = hdr.error();
+          return false;
+        }
+        meta.source_version = hdr.value().version;
+        meta.header = std::move(hdr.value());
+        meta.header.version = kSessionFormatVersion;
+        header_parsed = true;
+        return true;
+      }
+
+      count_before_last_frame = meta.event_count;
+      size_t start = 0;
+      while (start < text.size()) {
+        size_t end = text.find('\n', start);
+        if (end == std::string_view::npos) end = text.size();
+        if (end > start) {
+          if (!consumeEventLine(text.substr(start, end - start), is_salvaged_tail)) {
+            return is_salvaged_tail && !caller_stopped;
+          }
+        }
+        start = end + 1;
+      }
+      return true;
+    });
+    if (!zsum) {
+      raw.value().clear();
+      raw.value().shrink_to_fit();
+      return zsum.error();
+    }
+    meta.had_torn_tail = zsum.value().has_torn_tail;
+    meta.committed_bytes = zsum.value().committed_bytes;
+    meta.committed_event_count = zsum.value().salvaged_tail_frame ? count_before_last_frame : meta.event_count;
+  } else {
+    const std::string_view text(reinterpret_cast<const char*>(raw.value().data()), raw_size);
+    size_t start = 0;
+    size_t line_idx = 0;
+    while (start < text.size()) {
+      const size_t end = text.find('\n', start);
+      if (end == std::string_view::npos) {
+        meta.had_torn_tail = true;
+        meta.committed_bytes = start;
+        break;
+      }
+      if (end > start) {
+        const std::string_view ln = text.substr(start, end - start);
+        if (line_idx == 0) {
+          auto hdr = parseHeaderLine(ln);
+          if (!hdr) {
+            fatal_err = hdr.error();
+            break;
+          }
+          meta.source_version = hdr.value().version;
+          meta.header = std::move(hdr.value());
+          meta.header.version = kSessionFormatVersion;
+          header_parsed = true;
+        } else {
+          if (!consumeEventLine(ln)) break;
+        }
+        ++line_idx;
+      }
+      start = end + 1;
+    }
+    meta.committed_event_count = meta.event_count;
+  }
+
+  raw.value().clear();
+  raw.value().shrink_to_fit();
+
+  if (fatal_err.has_value()) {
+    return *fatal_err;
+  }
+  if (!header_parsed) {
+    return Error::make(ErrorDomain::Format, "EMPTY_LOG", "Session log has no header");
+  }
+  return meta;
+}
+
+Result<std::shared_ptr<SessionLogIndex>> SessionStore::scanSessionIndexed(
+    const std::filesystem::path& log_path,
+    const std::function<bool(const SessionEventEnvelope& env,
+                             std::string_view raw_line,
+                             uint32_t frame_index,
+                             int source_version)>& on_line) const {
+  const auto native_path = toNativeLongPath(log_path);
+  const auto clean_path = stripNativeLongPathPrefix(log_path);
+  const std::string fname = utf::wideToUtf8(log_path.filename().wstring());
+  LogCompression comp = LogCompression::Zstd;
+  auto phys_ver = parseGenerationLogFilename(fname, comp);
+  if (!phys_ver.has_value()) {
+    return Error::make(ErrorDomain::Format, "INVALID_LOG_FILENAME", "Non-canonical session log: " + fname);
+  }
+
+  std::error_code ec;
+  const uint64_t fsize = std::filesystem::file_size(native_path, ec);
+  const auto mtime = std::filesystem::last_write_time(native_path, ec);
+  const int64_t mtime_ns = ec ? 0 : mtime.time_since_epoch().count();
+
+  auto raw = readAllBytes(native_path);
+  if (!raw) return raw.error();
+  const size_t raw_size = raw.value().size();
+
+  auto index = std::make_shared<SessionLogIndex>();
+  index->log_path = clean_path;
+  index->file_size = fsize;
+  index->mtime_ns = mtime_ns;
+  index->is_zstd = (comp == LogCompression::Zstd);
+  index->committed_bytes = raw_size;
+
+  bool header_parsed = false;
+  std::optional<Error> fatal_err;
+  bool caller_stopped = false;
+  int cur_turn = 0;
+  uint32_t pending_pre_turn_frame = UINT32_MAX;
+  uint64_t pending_pre_turn_seq = UINT64_MAX;
+  bool in_turn = false;
+
+  auto consumeEnvelopeLine = [&](std::string_view line, uint32_t frame_idx, bool ignore_error) -> bool {
+    SessionEventEnvelope env;
+    // 托管降级解析产出的 type 字符串生命周期，避免 env.type 成为悬空 string_view
+    std::string fallback_type_storage;
+    if (!scanEventEnvelope(line, env)) {
+      if (!ignore_error) {
+        // 回退至完整 parseEventLine 以便兼容孤立代理对转义行或产出标准错误码
+        auto parsed = parseEventLine(line, index->source_version);
+        if (!parsed) {
+          fatal_err = parsed.error();
+          return false;
+        }
+        fallback_type_storage = std::move(parsed.value().type);
+        env.type = fallback_type_storage;
+        env.seq = parsed.value().seq;
+        env.has_seq = true;
+        env.time_ms = parsed.value().time_ms;
+        env.ignorable = parsed.value().ignorable;
+        env.needs_full_parse = true;
+      } else {
+        return false;
+      }
+    }
+
+    const SessionSeq expected_seq = index->event_count;
+    if (index->source_version == kSessionFormatVersion) {
+      if (!env.has_seq || env.seq != expected_seq) {
+        if (!ignore_error) {
+          fatal_err = Error::make(ErrorDomain::Format, "NON_CONTIGUOUS_SEQ",
+                                  "Session log seq gap at index " + std::to_string(expected_seq));
+        }
+        return false;
+      }
+      if (!isKnownSessionEventType(env.type) && !isPluginRecordType(env.type) && !env.ignorable) {
+        if (!ignore_error) {
+          fatal_err = Error::make(ErrorDomain::Format, "UNKNOWN_REQUIRED_EVENT",
+                                  "Unrecognized non-ignorable session event type: " + std::string(env.type));
+        }
+        return false;
+      }
+    }
+    env.seq = expected_seq;
+
+    if (env.type == "session/end-seed" && env.data_raw.find("\"inherited\":true") != std::string_view::npos) {
+      index->inherited_event_count = expected_seq;
+    }
+
+    // 同步维护轮次边界表（含紧邻前导轮间事件，如压缩检查点，确保按轮范围加载不丢边界节点）
+    if (env.type == "turn/start") {
+      in_turn = true;
+      cur_turn = env.has_data_turn ? env.data_turn : (cur_turn + 1);
+      LogTurnIndexEntry te;
+      te.turn = cur_turn;
+      te.start_seq = (pending_pre_turn_seq != UINT64_MAX) ? pending_pre_turn_seq : expected_seq;
+      te.end_seq = expected_seq;
+      te.start_frame = (pending_pre_turn_frame != UINT32_MAX) ? pending_pre_turn_frame : frame_idx;
+      te.end_frame = frame_idx;
+      te.event_count = 1;
+      te.raw_bytes = static_cast<uint32_t>(std::min<size_t>(line.size(), UINT32_MAX));
+      index->turns.push_back(te);
+      pending_pre_turn_frame = UINT32_MAX;
+      pending_pre_turn_seq = UINT64_MAX;
+    } else if (!in_turn && !index->turns.empty()) {
+      // 轮间事件（turn/end 之后、下一 turn/start 之前）挂入下一轮前导锚点
+      if (pending_pre_turn_frame == UINT32_MAX) {
+        pending_pre_turn_frame = frame_idx;
+        pending_pre_turn_seq = expected_seq;
+      }
+    } else if (!index->turns.empty()) {
+      auto& back = index->turns.back();
+      back.end_seq = expected_seq;
+      back.end_frame = frame_idx;
+      ++back.event_count;
+      const uint64_t next_b = static_cast<uint64_t>(back.raw_bytes) + line.size();
+      back.raw_bytes = static_cast<uint32_t>(std::min<uint64_t>(next_b, UINT32_MAX));
+      if (env.type == "turn/end") {
+        in_turn = false;
+      }
+    } else {
+      // 第 1 轮开始前的首部事件挂为第 1 轮前导
+      if (pending_pre_turn_frame == UINT32_MAX) {
+        pending_pre_turn_frame = frame_idx;
+        pending_pre_turn_seq = expected_seq;
+      }
+    }
+
+    ++index->event_count;
+    if (on_line && !on_line(env, line, frame_idx, index->source_version)) {
+      caller_stopped = true;
+      return false;
+    }
+    return true;
+  };
+
+  if (comp == LogCompression::Zstd) {
+    uint64_t count_before_last_frame = 0;
+    const size_t est_frames = std::min<size_t>(raw_size / 512u + 8u, 32768u);
+    index->frames.reserve(est_frames);
+    index->frame_first_seq.reserve(est_frames);
+    auto zsum = forEachZstdFrameWithSpan(
+        raw.value(), [&](size_t frame_idx, const ZstdFrameSpan& span, std::string_view text) -> bool {
+          index->frames.push_back(span);
+          index->frame_first_seq.push_back(index->event_count);
+          if (frame_idx == 0) {
+            const size_t first_nl = text.find('\n');
+            if (text.empty() || first_nl == std::string_view::npos || first_nl != text.size() - 1) {
+              fatal_err = Error::make(ErrorDomain::Format, "CORRUPT_HEADER_FRAME",
+                                      "First Zstd frame must contain exactly one header line");
+              return false;
+            }
+            auto hdr = parseHeaderLine(text.substr(0, first_nl));
+            if (!hdr) {
+              fatal_err = hdr.error();
+              return false;
+            }
+            index->source_version = hdr.value().version;
+            index->header = std::move(hdr.value());
+            index->header.version = kSessionFormatVersion;
+            header_parsed = true;
+            return true;
+          }
+
+          count_before_last_frame = index->event_count;
+          size_t start = 0;
+          while (start < text.size()) {
+            size_t end = text.find('\n', start);
+            if (end == std::string_view::npos) end = text.size();
+            if (end > start) {
+              if (!consumeEnvelopeLine(text.substr(start, end - start),
+                                       static_cast<uint32_t>(frame_idx), span.is_salvaged_tail)) {
+                return span.is_salvaged_tail && !caller_stopped;
+              }
+            }
+            start = end + 1;
+          }
+          return true;
+        });
+    if (!zsum) {
+      return zsum.error();
+    }
+    index->had_torn_tail = zsum.value().has_torn_tail;
+    index->committed_bytes = zsum.value().committed_bytes;
+    index->committed_event_count =
+        zsum.value().salvaged_tail_frame ? count_before_last_frame : index->event_count;
+  } else {
+    // 纯文本 .jsonl 按 64KB 逻辑分块记录偏移，统一复用帧表按区间 seek 逻辑
+    const std::string_view text(reinterpret_cast<const char*>(raw.value().data()), raw_size);
+    size_t start = 0;
+    size_t line_idx = 0;
+    size_t chunk_start = 0;
+    constexpr size_t kPlainChunkBytes = 64u * 1024u;
+    index->frames.push_back(ZstdFrameSpan{0u, 0u, false});
+    index->frame_first_seq.push_back(0u);
+    while (start < text.size()) {
+      const size_t end = text.find('\n', start);
+      if (end == std::string_view::npos) {
+        index->had_torn_tail = true;
+        index->committed_bytes = start;
+        break;
+      }
+      if (end > start) {
+        const std::string_view ln = text.substr(start, end - start);
+        if (line_idx == 0) {
+          auto hdr = parseHeaderLine(ln);
+          if (!hdr) {
+            fatal_err = hdr.error();
+            break;
+          }
+          index->source_version = hdr.value().version;
+          index->header = std::move(hdr.value());
+          index->header.version = kSessionFormatVersion;
+          header_parsed = true;
+          index->frames[0].compressed_size = static_cast<uint32_t>(end + 1);
+          chunk_start = end + 1;
+          index->frames.push_back(ZstdFrameSpan{chunk_start, 0u, false});
+          index->frame_first_seq.push_back(0u);
+        } else {
+          if (start - chunk_start >= kPlainChunkBytes && index->frames.back().compressed_size > 0) {
+            chunk_start = start;
+            index->frames.push_back(ZstdFrameSpan{chunk_start, 0u, false});
+            index->frame_first_seq.push_back(index->event_count);
+          }
+          index->frames.back().compressed_size = static_cast<uint32_t>((end + 1) - chunk_start);
+          const uint32_t cur_chunk = static_cast<uint32_t>(index->frames.size() - 1);
+          if (!consumeEnvelopeLine(ln, cur_chunk, false)) break;
+        }
+        ++line_idx;
+      }
+      start = end + 1;
+    }
+    index->committed_event_count = index->event_count;
+  }
+
+  // 若末尾存在轮后残留事件（如 turn/end 后的 feedback/message-put），并入末轮范围
+  if (!index->turns.empty() && pending_pre_turn_frame != UINT32_MAX) {
+    index->turns.back().end_seq = index->event_count > 0 ? (index->event_count - 1) : index->turns.back().end_seq;
+    index->turns.back().end_frame = static_cast<uint32_t>(index->frames.size() - 1);
+  }
+
+  raw.value().clear();
+  raw.value().shrink_to_fit();
+
+  if (fatal_err.has_value()) return *fatal_err;
+  if (caller_stopped) {
+    return Error::make(ErrorDomain::Cancelled, "SESSION_LOAD_SUPERSEDED", "Session scan cancelled");
+  }
+  if (!header_parsed) {
+    return Error::make(ErrorDomain::Format, "EMPTY_LOG", "Session log has no header");
+  }
+  return index;
+}
+
+Result<void> SessionStore::readSessionTurnRange(
+    const SessionLogIndex& index,
+    int from_turn,
+    int to_turn,
+    const std::function<bool(SessionEvent&&)>& on_event) const {
+  if (index.turns.empty() || index.frames.empty() || from_turn > to_turn) {
+    return {};
+  }
+
+  uint64_t range_start_seq = UINT64_MAX;
+  uint64_t range_end_seq = 0;
+  uint32_t start_frame = UINT32_MAX;
+  uint32_t end_frame = 0;
+  for (const auto& t : index.turns) {
+    if (t.turn < from_turn || t.turn > to_turn) continue;
+    range_start_seq = std::min(range_start_seq, t.start_seq);
+    range_end_seq = std::max(range_end_seq, t.end_seq);
+    start_frame = std::min(start_frame, t.start_frame);
+    end_frame = std::max(end_frame, t.end_frame);
+  }
+  if (range_start_seq == UINT64_MAX || start_frame >= index.frames.size()) {
+    return {};
+  }
+  end_frame = std::min<uint32_t>(end_frame, static_cast<uint32_t>(index.frames.size() - 1));
+
+  const auto native_path = toNativeLongPath(index.log_path);
+  const int src_ver = index.source_version;
+  std::optional<Error> fatal_err;
+  bool stopped = false;
+  uint64_t running_seq = (start_frame < index.frame_first_seq.size()) ? index.frame_first_seq[start_frame] : 0u;
+
+  auto handleFrameText = [&](std::string_view text) -> bool {
+    size_t pos = 0;
+    while (pos < text.size()) {
+      size_t end = text.find('\n', pos);
+      if (end == std::string_view::npos) end = text.size();
+      if (end > pos) {
+        const std::string_view ln = text.substr(pos, end - pos);
+        const uint64_t cur_seq = running_seq++;
+        if (cur_seq < range_start_seq) {
+          pos = end + 1;
+          continue;
+        }
+        if (cur_seq > range_end_seq) {
+          stopped = true;
+          return false;
+        }
+        auto parsed = parseEventLine(ln, src_ver);
+        if (!parsed) {
+          fatal_err = parsed.error();
+          return false;
+        }
+        parsed.value().seq = cur_seq;
+        if (on_event && !on_event(std::move(parsed.value()))) {
+          stopped = true;
+          return false;
+        }
+      }
+      pos = end + 1;
+    }
+    return true;
+  };
+
+  if (index.is_zstd) {
+    const std::span<const ZstdFrameSpan> slice(
+        index.frames.data() + start_frame, static_cast<size_t>(end_frame - start_frame + 1));
+    auto res = decompressZstdFileFrameRange(
+        native_path, slice, [&](size_t, std::string_view frame_text) -> bool {
+          return handleFrameText(frame_text);
+        });
+    if (!res) return res.error();
+  } else {
+    const uint64_t start_off = index.frames[start_frame].file_offset;
+    const uint64_t end_off = index.frames[end_frame].file_offset + index.frames[end_frame].compressed_size;
+    if (end_off > start_off) {
+      std::ifstream in(native_path, std::ios::binary);
+      if (!in.is_open()) {
+        return Error::make(ErrorDomain::Io, "FILE_NOT_FOUND", "Failed to open plain session log for range read");
+      }
+      std::string buf(static_cast<size_t>(end_off - start_off), '\0');
+      in.seekg(static_cast<std::streamoff>(start_off), std::ios::beg);
+      in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+      if (!in) {
+        return Error::make(ErrorDomain::Io, "READ_FAILED", "Failed to read plain session log range");
+      }
+      (void)handleFrameText(buf);
+    }
+  }
+
+  if (fatal_err.has_value() && !stopped) return *fatal_err;
+  return {};
+}
+
+Result<LoadedSession> SessionStore::readSession(const std::filesystem::path& log_path) const {
+  std::error_code ec;
+  const auto native_path = toNativeLongPath(log_path);
+  const auto clean_path = stripNativeLongPathPrefix(log_path);
+  const uint64_t fsize = std::filesystem::file_size(native_path, ec);
+  const auto mtime = std::filesystem::last_write_time(native_path, ec);
+  const int64_t mtime_ns = ec ? 0 : mtime.time_since_epoch().count();
+
+  {
+    std::scoped_lock lk(memo_mu_);
+    for (const auto& entry : cold_memo_) {
+      if (entry.path == clean_path && entry.file_size == fsize && entry.mtime_ns == mtime_ns) {
+        return entry.loaded;
+      }
+    }
+  }
+
+  LoadedSession loaded;
+  auto meta = scanSession(native_path, [&](SessionEvent&& ev) {
+    loaded.events.push_back(std::move(ev));
+    return true;
+  });
+  if (!meta) return meta.error();
+
+  loaded.header = std::move(meta.value().header);
+  loaded.source_version = meta.value().source_version;
+  loaded.inherited_event_count = meta.value().inherited_event_count;
+  loaded.committed_event_count = meta.value().committed_event_count;
+  loaded.had_torn_tail = meta.value().had_torn_tail;
+  loaded.committed_bytes = meta.value().committed_bytes;
+  loaded.log_path = clean_path;
+
+  if (fsize <= 256u * 1024u && loaded.events.size() <= 800) {
+    std::scoped_lock lk(memo_mu_);
+    if (cold_memo_.size() >= 2) {
+      cold_memo_.pop_front();
+    }
+    cold_memo_.push_back(MemoEntry{clean_path, fsize, mtime_ns, loaded});
+  }
+  return loaded;
+}
+
+Result<LoadedSession> SessionStore::readSessionById(const std::optional<std::string>& cwd,
+                                                    std::string_view session_id) const {
+  const auto dir = sessionDir(root_, cwd, session_id);
+  auto latest = findLatestGenerationInDir(dir);
+  if (!latest.has_value()) {
+    return Error::make(ErrorDomain::Io, "SESSION_NOT_FOUND",
+                       "Session not found: " + std::string(session_id));
+  }
+  return readSession(latest->second);
+}
+
+Result<SessionWriteHandle> SessionStore::createSession(const SessionHeader& header,
+                                                       const std::vector<SessionEvent>& initial_events) {
+  if (header.id.empty()) {
+    return Error::make(ErrorDomain::Format, "INVALID_SESSION_ID", "Session id cannot be empty");
+  }
+
+  const auto dir = sessionDir(root_, header.cwd, header.id);
+  auto lease = SessionWriteLease::tryAcquire(dir);
+  if (!lease) return lease.error();
+
+  const auto log_path = dir / generationLogFilename(kSessionFormatVersion, compression_);
+  std::error_code ec;
+  if (std::filesystem::exists(toNativeLongPath(log_path), ec)) {
+    return Error::make(ErrorDomain::Io, "SESSION_ALREADY_EXISTS",
+                       "Session log already exists: " + header.id);
+  }
+
+  SessionHeader normalized = header;
+  normalized.version = kSessionFormatVersion;
+  const std::string header_line = serializeHeader(normalized).dump() + "\n";
+
+  std::string initial_bytes;
+  if (compression_ == LogCompression::Zstd) {
+    auto f0 = compressZstdFrame(header_line);
+    if (!f0) return f0.error();
+    initial_bytes = std::move(f0.value());
+  } else {
+    initial_bytes = header_line;
+  }
+
+  auto wr = writeFileAtomic(log_path, initial_bytes, false);
+  if (!wr) return wr.error();
+
+  SessionWriteHandle handle;
+  handle.header_ = std::move(normalized);
+  handle.log_path_ = log_path;
+  handle.compression_ = compression_;
+  handle.lease_ = std::move(lease.value());
+  handle.next_seq_ = 0;
+
+  if (!initial_events.empty()) {
+    auto app = handle.appendEvents(initial_events);
+    if (!app) return app.error();
+  }
+
+  return handle;
+}
+
+Result<SessionWriteHandle> SessionStore::openForWrite(
+    const std::filesystem::path& log_path,
+    const std::function<bool(SessionEvent&&)>& on_event,
+    uint64_t* out_inherited_event_count) {
+  const auto dir = log_path.parent_path();
+  auto lease = SessionWriteLease::tryAcquire(dir);
+  if (!lease) return lease.error();
+
+  // 单遍流式校验并可选转发给调用方 on_event（如 attachForWrite 边扫边瘦身）；
+  // 仅在旧版本迁移或尾部断帧抢救时才回退 readSession 完成磁盘重写，不重复回调 on_event。
+  auto meta = scanSession(log_path, on_event);
+  if (!meta) return meta.error();
+  if (out_inherited_event_count) {
+    *out_inherited_event_count = meta.value().inherited_event_count;
+  }
+
+  const std::string fname = utf::wideToUtf8(log_path.filename().wstring());
+  LogCompression comp = LogCompression::Zstd;
+  (void)parseGenerationLogFilename(fname, comp);
+
+  if (meta.value().source_version >= kSessionFormatVersion && !meta.value().had_torn_tail) {
+    SessionWriteHandle handle;
+    handle.header_ = std::move(meta.value().header);
+    handle.log_path_ = stripNativeLongPathPrefix(log_path);
+    handle.compression_ = comp;
+    handle.lease_ = std::move(lease.value());
+    handle.next_seq_ = static_cast<SessionSeq>(meta.value().event_count);
+    DSH_LOG_DEBUG("compat", "Opened session for write id=" + handle.header_.id +
+                                " next_seq=" + std::to_string(handle.next_seq_));
+    return handle;
+  }
+
+  auto loaded = readSession(log_path);
+  if (!loaded) return loaded.error();
+
+  if (loaded.value().source_version < kSessionFormatVersion) {
+    const auto v4_path = dir / generationLogFilename(kSessionFormatVersion, compression_);
+    const std::string hline = serializeHeader(loaded.value().header).dump() + "\n";
+    std::string payload;
+    if (compression_ == LogCompression::Zstd) {
+      auto f0 = compressZstdFrame(hline);
+      if (!f0) return f0.error();
+      payload = std::move(f0.value());
+      if (!loaded.value().events.empty()) {
+        std::string ev_lines;
+        for (const auto& ev : loaded.value().events) {
+          ev_lines.append(serializeEvent(ev).dump());
+          ev_lines.push_back('\n');
+        }
+        auto f1 = compressZstdFrame(ev_lines);
+        if (!f1) return f1.error();
+        payload.append(f1.value());
+      }
+    } else {
+      payload = hline;
+      for (const auto& ev : loaded.value().events) {
+        payload.append(serializeEvent(ev).dump());
+        payload.push_back('\n');
+      }
+    }
+    auto wr = writeFileAtomic(v4_path, payload, false);
+    if (!wr) return wr.error();
+
+    SessionWriteHandle handle;
+    handle.header_ = std::move(loaded.value().header);
+    handle.log_path_ = v4_path;
+    handle.compression_ = compression_;
+    handle.lease_ = std::move(lease.value());
+    handle.next_seq_ = static_cast<SessionSeq>(loaded.value().events.size());
+    return handle;
+  }
+
+  SessionWriteHandle handle;
+  handle.header_ = std::move(loaded.value().header);
+  handle.log_path_ = log_path;
+  handle.compression_ = comp;
+  handle.lease_ = std::move(lease.value());
+
+  if (loaded.value().had_torn_tail) {
+    DSH_LOG_WARN("compat", "Truncating torn session tail to committed_bytes=" +
+                               std::to_string(loaded.value().committed_bytes) +
+                               " id=" + handle.header_.id);
+    auto tr = truncateFileTo(log_path, loaded.value().committed_bytes);
+    if (!tr) return tr.error();
+    {
+      std::scoped_lock lk(memo_mu_);
+      cold_memo_.clear();
+    }
+    // 截断至最后一个完整校验帧后，将残帧内已抢救出的完整行重压为合法 Zstd 帧落盘，保证磁盘与内存 seq 严格连续
+    handle.next_seq_ = static_cast<SessionSeq>(loaded.value().committed_event_count);
+    if (loaded.value().events.size() > loaded.value().committed_event_count) {
+      std::vector<SessionEvent> salvaged(
+          loaded.value().events.begin() +
+              static_cast<std::ptrdiff_t>(loaded.value().committed_event_count),
+          loaded.value().events.end());
+      auto reapp = handle.appendEvents(salvaged);
+      if (!reapp) return reapp.error();
+    }
+  } else {
+    handle.next_seq_ = static_cast<SessionSeq>(loaded.value().events.size());
+  }
+
+  DSH_LOG_DEBUG("compat", "Opened session for write id=" + handle.header_.id +
+                              " next_seq=" + std::to_string(handle.next_seq_));
+  return handle;
+}
+
+}  // namespace dsh::compat

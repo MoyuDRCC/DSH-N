@@ -1,0 +1,201 @@
+#pragma once
+
+#include "base/result.h"
+
+#include <nlohmann/json.hpp>
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace dsh::llm {
+
+// 安全读取可能为 null 或类型不匹配的 JSON 字段，避免 nlohmann::json::type_error
+inline std::string jsonStrOr(const nlohmann::json& j, const char* key, std::string_view def = {}) {
+  if (!j.is_object()) return std::string(def);
+  auto it = j.find(key);
+  return (it != j.end() && it->is_string()) ? it->get<std::string>() : std::string(def);
+}
+
+inline int64_t jsonInt64Or(const nlohmann::json& j, const char* key, int64_t def = 0) noexcept {
+  if (!j.is_object()) return def;
+  auto it = j.find(key);
+  if (it == j.end()) return def;
+  if (it->is_number_integer()) return it->get<int64_t>();
+  if (it->is_number_unsigned()) return static_cast<int64_t>(it->get<uint64_t>());
+  return def;
+}
+
+inline int jsonIntOr(const nlohmann::json& j, const char* key, int def = 0) noexcept {
+  return static_cast<int>(jsonInt64Or(j, key, def));
+}
+
+inline bool jsonBoolOr(const nlohmann::json& j, const char* key, bool def = false) noexcept {
+  if (!j.is_object()) return def;
+  auto it = j.find(key);
+  return (it != j.end() && it->is_boolean()) ? it->get<bool>() : def;
+}
+
+// 将各协议 SSE 流内错误码归一化为标准可重试错误码（RATE_LIMIT / SERVER）
+inline Error classifySseStreamError(std::string_view raw_code, std::string msg) {
+  if (raw_code == "rate_limit_error" || raw_code == "rate_limit_exceeded" ||
+      raw_code == "RESOURCE_EXHAUSTED") {
+    return Error::make(ErrorDomain::Llm, "RATE_LIMIT", std::move(msg), true);
+  }
+  if (raw_code == "overloaded_error" || raw_code == "api_error" ||
+      raw_code == "server_error" || raw_code == "internal_error" ||
+      raw_code == "UNAVAILABLE" || raw_code == "INTERNAL") {
+    return Error::make(ErrorDomain::Llm, "SERVER", std::move(msg), true);
+  }
+  std::string code = raw_code.empty() ? std::string{"SSE_STREAM_ERROR"} : std::string(raw_code);
+  return Error::make(ErrorDomain::Llm, std::move(code), std::move(msg), false);
+}
+
+struct ContentBlock {
+  enum class Type : uint8_t {
+    Text,
+    Reasoning,
+    ToolCall,
+    Image,
+    File,
+    ToolAddition,
+    ToolRemoval,
+  };
+  Type type = Type::Text;
+  std::string text;               // Text / Reasoning body
+  std::string signature;          // Optional thinking replay signature
+  std::string tool_call_id;       // ToolCall
+  std::string tool_name;          // ToolCall / ToolAddition / ToolRemoval
+  std::string tool_arguments;     // ToolCall raw JSON string
+  std::string image_hash;         // Attachment sha256 / attachmentId
+  std::string image_media_type;   // e.g. "image/png" or file mediaType
+  std::string file_name;          // Attachment display file name
+  int64_t file_bytes = 0;         // Attachment byte size
+  int image_width = 0;            // Intrinsic image width in pixels
+  int image_height = 0;           // Intrinsic image height in pixels
+  bool image_offloaded = false;   // Marked offloaded by image/offload projection
+};
+
+struct Message {
+  enum class Role : uint8_t { System, Developer, User, Assistant, Tool };
+  Role role = Role::User;
+  std::string id;
+  nlohmann::json source = nullptr;
+  std::vector<ContentBlock> content;
+  std::string tool_call_id;  // Tool role only
+  std::string tool_name;     // Tool role optional
+  bool is_error = false;     // Tool role only
+};
+
+struct ToolSchema {
+  std::string name;
+  std::string description;
+  nlohmann::json input_schema = nlohmann::json::object();
+  bool defer_loading = false;  // 为真时通过顶层延迟声明 + 对话内 tool_addition 激活，保护前缀 KV Cache
+};
+
+struct TokenUsage {
+  int64_t input_tokens = 0;
+  int64_t output_tokens = 0;
+  int64_t cache_read_tokens = 0;
+  int64_t cache_write_tokens = 0;
+  int64_t reasoning_tokens = 0;
+};
+
+struct ModelSelection {
+  std::string provider = "deepseek-official";
+  std::string model = "deepseek-chat";
+  std::string reasoning_effort = "off";  // "off" | "low" | "high" | "max"
+  int max_tokens = 8192;
+  std::optional<double> temperature;
+};
+
+struct DeepSeekHarnessExt {
+  std::string user_id;
+  std::string session_id;
+  std::string session_type;                      // 子代理会话填写 "subagent"
+  std::string parent_session_id;                 // 子代理父会话 ID
+  bool is_compact = false;                       // 压缩请求置 true（仅发 x-deepseek-harness-compact: 1，不带日志块）
+  nlohmann::json session_log_payload = nullptr;  // 普通对话请求携带 <= 8 MiB 增量事件切片
+  std::function<void()> on_delivery_accepted;    // HTTP 2xx 响应确认后回调一次写入水位事件
+};
+
+struct GenerateRequest {
+  ModelSelection selection;
+  std::string system_prompt;
+  std::vector<Message> messages;
+  std::vector<ToolSchema> tools;
+  int64_t idle_timeout_ms = 60'000;
+  bool disable_internal_retry = false;  // 由 AgentLoop 顶层接管并落盘单次尝试与重试事件时置 true
+  DeepSeekHarnessExt deepseek_ext;
+  std::function<void(std::string)> on_prefix_digest;  // Anthropic Messages 请求前缀摘要回调（用于签名绑定）
+};
+
+struct StreamChunk {
+  enum class Kind : uint8_t {
+    TextDelta,
+    ReasoningDelta,
+    ReasoningSignature,
+    ToolCallStart,
+    ToolCallDelta,
+    ToolCallEnd,
+    Usage,
+    FinishReason,
+  };
+  Kind kind = Kind::TextDelta;
+  int64_t time_ms = 0;
+  int index = 0;
+  std::string text;
+  std::string call_id;
+  std::string tool_name;
+  std::optional<TokenUsage> usage;
+  std::string finish_reason;
+  bool replace_signature = false;
+};
+
+// 精确对齐 dsh AssistantStreamAccumulator：把流式增量折叠成紧凑无损的 AssistantStreamRecord JSON 数组
+class AssistantStreamAccumulator {
+public:
+  void push(const StreamChunk& chunk);
+
+  nlohmann::json compactRecordsJson() const;
+  std::vector<ContentBlock> assembledBlocks() const;
+  std::optional<TokenUsage> usage() const noexcept { return usage_; }
+  const std::string& finishReason() const noexcept { return finish_reason_; }
+  bool hasVisibleContent() const noexcept;
+
+private:
+  struct CompactRun {
+    std::string type;  // "text-chunks" | "reasoning-chunks" | "tool-call-chunks" | "chunk"
+    int64_t time0 = 0;
+    int64_t last_time = 0;
+    int index = 0;
+    std::string id;
+    std::string name;
+    std::vector<int64_t> dt;
+    std::vector<std::string> items;
+    nlohmann::json raw_chunk;
+  };
+
+  std::vector<CompactRun> runs_;
+  std::vector<ContentBlock> blocks_;
+  std::optional<TokenUsage> usage_;
+  std::string finish_reason_;
+};
+
+// 快速 token 估算（兼顾 ASCII ~4 char/token、CJK ~1.5 char/token 与多模态图片像素分块估算）
+int64_t estimateTokens(std::string_view text) noexcept;
+int64_t estimateImageBlockTokens(const ContentBlock& b, bool model_supports_images = true) noexcept;
+int64_t estimateMessageTokens(const Message& msg, bool model_supports_images = true) noexcept;
+
+// 从紧凑或散装 AssistantStreamRecord 数组提取首 Token 到达时刻（对齐原版 assistantStreamFirstTokenTime）
+int64_t extractStreamFirstTokenMs(const nlohmann::json& stream) noexcept;
+
+nlohmann::json messageToJson(const Message& msg);
+Message messageFromJson(const nlohmann::json& j);
+nlohmann::json usageToJson(const TokenUsage& u);
+
+}  // namespace dsh::llm

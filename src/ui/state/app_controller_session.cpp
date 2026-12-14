@@ -1,0 +1,1473 @@
+#include "ui/state/app_controller.h"
+
+#include "agent/agent_loop.h"
+#include "agent/preset_registry.h"
+#include "agent/session_manager.h"
+#include "base/crypto.h"
+#include "base/time_utils.h"
+#include "base/utf.h"
+#include "compat/paths.h"
+#include "compat/session_export.h"
+#include "compat/session_store.h"
+#include "plugin/services/action_cards_service.h"
+#include "plugin/services/observability_services.h"
+#include "plugin/services/worktree_service.h"
+#include "ui/model/session_projector.h"
+#include "ui/state/session_log_ops.h"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cwctype>
+#include <fstream>
+
+#ifdef _WIN32
+#  include <malloc.h>
+#endif
+
+namespace dsh::ui {
+
+void AppController::upsertSessionRow(SessionListRow row, bool move_to_front) {
+  if (row.id.empty()) return;
+  auto it = std::find_if(sessions_.begin(), sessions_.end(),
+                         [&](const SessionListRow& r) { return r.id == row.id; });
+  if (it == sessions_.end()) {
+    if (move_to_front) {
+      sessions_.insert(sessions_.begin(), std::move(row));
+    } else {
+      sessions_.push_back(std::move(row));
+    }
+    return;
+  }
+  // 合并新元数据并保留已有条目的运行态/置顶/归档标记，防止竞态插入重复会话行
+  if (!row.title.empty()) it->title = std::move(row.title);
+  if (!row.cwd.empty()) it->cwd = std::move(row.cwd);
+  if (!row.agent_preset.empty()) it->agent_preset = std::move(row.agent_preset);
+  if (!row.origin.empty()) it->origin = std::move(row.origin);
+  if (!row.parent_session_id.empty()) it->parent_session_id = std::move(row.parent_session_id);
+  if (!row.workspace_label.empty()) it->workspace_label = std::move(row.workspace_label);
+  if (!row.log_path.empty()) it->log_path = std::move(row.log_path);
+  if (row.created_ms > 0) it->created_ms = row.created_ms;
+  if (row.modified_ms > it->modified_ms) it->modified_ms = row.modified_ms;
+  it->blank = row.blank;
+  it->is_seeded = it->is_seeded || row.is_seeded;
+  it->title_hydrated = it->title_hydrated || row.title_hydrated;
+  if (move_to_front && it != sessions_.begin()) {
+    std::rotate(sessions_.begin(), it, it + 1);
+  }
+}
+
+void AppController::rebuildWorkspaceGroups(const std::vector<compat::WorkspaceRecord>& known_workspaces) {
+  workspace_groups_.clear();
+
+  // 对齐原版 ui-workspace (tree.ts sessionVisible)：隐藏从属子会话，空白会话仅当前选中项可见
+  auto shouldIncludeInSidebar = [&](const SessionListRow& row) -> bool {
+    if (compat::isHiddenChildOrigin(row.origin)) return false;
+    if (row.blank && row.id != active_session_id_) return false;
+    if (session_filter_mode_ == SessionFilterMode::Active && row.archived) return false;
+    if (session_filter_mode_ == SessionFilterMode::Archived && !row.archived) return false;
+    return true;
+  };
+
+  std::unordered_map<std::string, std::unordered_map<std::string, size_t>> ws_default_order;
+  for (const auto& ws : known_workspaces) {
+    if (ws.path.empty() || ws.session_ids.empty()) continue;
+    auto& ord = ws_default_order[normalizeWorkspacePathKey(ws.path)];
+    for (size_t idx = 0; idx < ws.session_ids.size(); ++idx) {
+      ord.emplace(ws.session_ids[idx], idx);
+    }
+  }
+
+  // 按当前排序模式（置顶优先，其后手动顺序或最近更新倒序）整理单组内的会话索引
+  auto sortGroupSessions = [&](const std::string& scope_key, std::vector<size_t>& indices) {
+    if (session_order_mode_ == SessionOrderMode::Manual) {
+      std::unordered_map<std::string, size_t> rank;
+      if (auto it = config_.manual_session_orders.find(scope_key);
+          it != config_.manual_session_orders.end()) {
+        for (size_t i = 0; i < it->second.size(); ++i) rank[it->second[i]] = i;
+      } else if (auto wit = ws_default_order.find(scope_key); wit != ws_default_order.end()) {
+        rank = wit->second;
+      }
+      std::stable_sort(indices.begin(), indices.end(), [&](size_t ia, size_t ib) {
+        const auto& a = sessions_[ia];
+        const auto& b = sessions_[ib];
+        if (a.pinned != b.pinned) return a.pinned > b.pinned;
+        const auto ra = rank.find(a.id);
+        const auto rb = rank.find(b.id);
+        const bool ha = (ra != rank.end());
+        const bool hb = (rb != rank.end());
+        if (ha != hb) return ha > hb;
+        if (ha && hb && ra->second != rb->second) return ra->second < rb->second;
+        return a.modified_ms > b.modified_ms;
+      });
+    } else {
+      std::stable_sort(indices.begin(), indices.end(), [&](size_t ia, size_t ib) {
+        const auto& a = sessions_[ia];
+        const auto& b = sessions_[ib];
+        if (a.pinned != b.pinned) return a.pinned > b.pinned;
+        return a.modified_ms > b.modified_ms;
+      });
+    }
+  };
+
+  // 单列表模式（Flat）：不渲染虚拟工作区头，直接展示扁平会话列表
+  if (session_group_mode_ == SessionGroupMode::Flat) {
+    WorkspaceGroup flat_group;
+    flat_group.key = "__flat__";
+    flat_group.expanded = true;
+    for (size_t i = 0; i < sessions_.size(); ++i) {
+      if (shouldIncludeInSidebar(sessions_[i])) {
+        flat_group.session_indices.push_back(i);
+      }
+    }
+    sortGroupSessions(flat_group.key, flat_group.session_indices);
+    workspace_groups_.push_back(std::move(flat_group));
+    schedulePublishWorkspacesEvent();
+    return;
+  }
+
+  std::vector<WorkspaceGroup> raw_groups;
+  std::unordered_map<std::string, size_t> key_to_idx;
+  std::unordered_map<std::string, size_t> session_owner_group;
+  for (const auto& ws : known_workspaces) {
+    if (ws.path.empty()) continue;
+    const std::string key = normalizeWorkspacePathKey(ws.path);
+    if (key_to_idx.contains(key)) continue;
+    const size_t g_idx = raw_groups.size();
+    WorkspaceGroup g;
+    g.key = key;
+    g.workspace_id = ws.id;
+    g.created_ms = ws.created_at_ms;
+    g.path = ws.path;
+    if (!ws.title.empty()) {
+      g.name = utf::utf8ToWide(ws.title);
+    } else {
+      g.name = formatWorkspaceDisplayLabel(ws.path);
+      if (g.name.empty()) g.name = utf::utf8ToWide(ws.path);
+    }
+    for (const auto& sid : ws.session_ids) {
+      session_owner_group.emplace(sid, g_idx);
+    }
+    key_to_idx[key] = g_idx;
+    raw_groups.push_back(std::move(g));
+  }
+
+  // 对齐原版 ui-workspace (tree.ts groupByWorkspace)：工作区成员严格以 workspace.json 的 sessionIds 为准，
+  // 未登记在任何工作区 sessionIds 内的散落会话归入尾部「未分组」，避免按 cwd 强行塞入工作区
+  const bool strict_known_ws = workspace_snapshot_.initialized || !known_workspaces.empty();
+  for (size_t i = 0; i < sessions_.size(); ++i) {
+    const auto& row = sessions_[i];
+    if (!shouldIncludeInSidebar(row)) continue;
+    if (strict_known_ws) {
+      if (auto oit = session_owner_group.find(row.id); oit != session_owner_group.end()) {
+        raw_groups[oit->second].session_indices.push_back(i);
+        continue;
+      }
+      auto uit = key_to_idx.find("__ungrouped__");
+      if (uit == key_to_idx.end()) {
+        WorkspaceGroup g;
+        g.key = "__ungrouped__";
+        g.name = std::wstring(tr(L"未分组", L"Ungrouped"));
+        key_to_idx[g.key] = raw_groups.size();
+        raw_groups.push_back(std::move(g));
+        uit = key_to_idx.find("__ungrouped__");
+      }
+      raw_groups[uit->second].session_indices.push_back(i);
+      continue;
+    }
+
+    const std::string key = row.cwd.empty() ? std::string("__ungrouped__") : normalizeWorkspacePathKey(row.cwd);
+    auto it = key_to_idx.find(key);
+    if (it == key_to_idx.end()) {
+      WorkspaceGroup g;
+      g.key = key;
+      g.path = (key == "__ungrouped__") ? std::string{} : row.cwd;
+      g.created_ms = (key == "__ungrouped__") ? 0 : row.created_ms;
+      g.name = (key == "__ungrouped__") ? std::wstring(tr(L"未分组", L"Ungrouped")) : row.workspace_label;
+      key_to_idx[key] = raw_groups.size();
+      raw_groups.push_back(std::move(g));
+      it = key_to_idx.find(key);
+    }
+    raw_groups[it->second].session_indices.push_back(i);
+  }
+
+  // 仅显示已归档模式下移除无匹配会话的空工作区（对齐原版 tree.ts archivedFilter === 'only'）
+  if (session_filter_mode_ == SessionFilterMode::Archived) {
+    raw_groups.erase(
+        std::remove_if(raw_groups.begin(), raw_groups.end(),
+                       [](const WorkspaceGroup& g) { return g.session_indices.empty(); }),
+        raw_groups.end());
+  }
+
+  // 确保「未分组」始终排在真实工作区之后（对齐原版 UNGROUPED_KEY 尾部规则）
+  std::stable_partition(raw_groups.begin(), raw_groups.end(),
+                        [](const WorkspaceGroup& g) { return g.key != "__ungrouped__"; });
+
+  const std::string active_ws_key =
+      active_workspace_w_.empty() ? std::string{} : normalizeWorkspacePathKey(utf::wideToUtf8(active_workspace_w_));
+
+  // 工作区树模式下先建立父子关系，再计算展开态，保证活动工作区的祖先节点能自动展开
+  std::unordered_map<std::string, std::vector<size_t>> children_map;
+  std::vector<size_t> roots;
+  if (session_group_mode_ == SessionGroupMode::WorkspaceTree) {
+    auto isStrictParentPath = [](const std::string& parent, const std::string& child) -> bool {
+      if (parent.empty() || parent == "__ungrouped__" || child.size() <= parent.size()) return false;
+      if (!child.starts_with(parent)) return false;
+      return child[parent.size()] == '/';
+    };
+    for (size_t i = 0; i < raw_groups.size(); ++i) {
+      size_t best_parent = std::string::npos;
+      size_t best_len = 0;
+      for (size_t j = 0; j < raw_groups.size(); ++j) {
+        if (i == j) continue;
+        if (isStrictParentPath(raw_groups[j].key, raw_groups[i].key) &&
+            raw_groups[j].key.size() > best_len) {
+          best_parent = j;
+          best_len = raw_groups[j].key.size();
+        }
+      }
+      if (best_parent != std::string::npos) {
+        raw_groups[i].parent_key = raw_groups[best_parent].key;
+        children_map[raw_groups[best_parent].key].push_back(i);
+      } else {
+        roots.push_back(i);
+      }
+    }
+  }
+
+  // 计算展开状态：优先读取持久化配置；未记录的工作区默认折叠（仅自动展开当前活动工作区及其未记录祖先）
+  std::unordered_map<std::string_view, std::string_view> parent_of;
+  if (session_group_mode_ == SessionGroupMode::WorkspaceTree) {
+    parent_of.reserve(raw_groups.size());
+    for (const auto& g : raw_groups) {
+      if (!g.parent_key.empty()) parent_of.emplace(g.key, g.parent_key);
+    }
+  }
+  std::unordered_set<std::string_view> active_ancestor_keys;
+  bool any_expanded = false;
+  for (auto& g : raw_groups) {
+    sortGroupSessions(g.key, g.session_indices);
+    bool contains_active = (!active_ws_key.empty() && g.key == active_ws_key) ||
+                           (!active_session_id_.empty() &&
+                            std::any_of(g.session_indices.begin(), g.session_indices.end(),
+                                        [&](size_t idx) { return sessions_[idx].id == active_session_id_; }));
+    if (contains_active) {
+      for (std::string_view anc = g.parent_key; !anc.empty(); ) {
+        active_ancestor_keys.insert(anc);
+        auto pit = parent_of.find(anc);
+        anc = (pit != parent_of.end()) ? pit->second : std::string_view{};
+      }
+    }
+    auto eit = config_.workspace_expanded.find(g.key);
+    g.expanded = (eit != config_.workspace_expanded.end()) ? eit->second : contains_active;
+    if (g.expanded) any_expanded = true;
+  }
+  for (auto& g : raw_groups) {
+    // 仅自动展开未在配置中显式记录折叠状态的祖先目录，尊重用户手动折叠操作
+    if (active_ancestor_keys.contains(g.key) && !config_.workspace_expanded.contains(g.key)) {
+      g.expanded = true;
+      any_expanded = true;
+    }
+  }
+  if (!any_expanded && !raw_groups.empty() && config_.workspace_expanded.empty()) {
+    raw_groups.front().expanded = true;
+  }
+
+  if (session_group_mode_ == SessionGroupMode::WorkspaceTree) {
+    auto emitTree = [&](auto&& self_fn, size_t idx, int depth) -> void {
+      const std::string cur_key = raw_groups[idx].key;
+      raw_groups[idx].depth = depth;
+      workspace_groups_.push_back(std::move(raw_groups[idx]));
+      if (auto cit = children_map.find(cur_key); cit != children_map.end()) {
+        for (size_t child_idx : cit->second) {
+          self_fn(self_fn, child_idx, depth + 1);
+        }
+      }
+    };
+    for (size_t r : roots) emitTree(emitTree, r, 0);
+    schedulePublishWorkspacesEvent();
+    return;
+  }
+
+  workspace_groups_ = std::move(raw_groups);
+  schedulePublishWorkspacesEvent();
+}
+
+void AppController::startInitialLoad(std::string initial_session_id) {
+  auto self = shared_from_this();
+  pool_.post([self, initial_session_id = std::move(initial_session_id)]() {
+    auto ws_snap = self->workspace_store_->load();
+    auto list_res = self->session_store_->listSessions();
+    // 启动扫描结果直接灌入 SessionManager 内存索引，避免后续按 ID 查询回落磁盘
+    if (list_res && self->session_mgr_) {
+      self->session_mgr_->seedSummaries(list_res.value());
+    }
+    auto cred_refs = self->cred_store_->listManagedRefs();
+
+    compat::WorkspaceSnapshot snap_copy;
+    std::vector<compat::WorkspaceRecord> known_ws;
+    std::string default_ws_path;
+    std::vector<SessionListRow> rows;
+    if (ws_snap) {
+      snap_copy = ws_snap.value();
+      if (snap_copy.default_workspace_id.has_value()) {
+        auto dit = snap_copy.workspaces.find(*snap_copy.default_workspace_id);
+        if (dit != snap_copy.workspaces.end()) default_ws_path = dit->second.path;
+      }
+      for (const auto& wid : snap_copy.workspace_ids) {
+        if (auto it = snap_copy.workspaces.find(wid); it != snap_copy.workspaces.end()) {
+          known_ws.push_back(it->second);
+        }
+      }
+      if (known_ws.empty()) {
+        for (const auto& [_, rec] : snap_copy.workspaces) known_ws.push_back(rec);
+      }
+      if (default_ws_path.empty() && !known_ws.empty()) default_ws_path = known_ws.front().path;
+    }
+
+    if (list_res) {
+      std::unordered_map<std::string, bool> pinned_set;
+      std::unordered_map<std::string, bool> archived_set;
+      for (const auto& id : snap_copy.pinned_session_ids) pinned_set[id] = true;
+      for (const auto& id : snap_copy.archived_session_ids) archived_set[id] = true;
+
+      rows.reserve(list_res.value().size());
+      size_t cold_title_reads = 0;
+      for (const auto& s : list_res.value()) {
+        SessionListRow r;
+        r.id = s.header.id;
+        r.cwd = s.header.cwd.value_or("");
+        r.agent_preset = s.header.agent_preset.value_or("");
+        r.origin = s.header.origin.value_or("");
+        r.parent_session_id = s.header.parent_session.value_or("");
+        r.is_seeded = s.header.is_seeded;
+        r.log_path = s.log_path;
+        r.version = s.physical_version;
+        r.file_bytes = s.file_bytes;
+        r.created_ms = s.header.created_at_ms;
+        r.pinned = pinned_set.contains(r.id);
+        r.archived = archived_set.contains(r.id);
+
+        // 对齐原版 session-controller (list.ts)：updatedAt = max(createdAt, lastPromptAt)，blank 来自 sessionListMetadata
+        int64_t updated_ms = r.created_ms;
+        const auto cached = self->workspace_store_->readCachedSessionMeta(r.id);
+        const bool has_cached_blank = cached.has_value() && cached->blank.has_value();
+        const bool has_cached_prompt_at = cached.has_value() && cached->last_prompt_at_ms.has_value();
+        if (has_cached_blank) r.blank = *cached->blank;
+        if (has_cached_prompt_at) updated_ms = std::max(updated_ms, *cached->last_prompt_at_ms);
+
+        if (cached.has_value() && cached->title.has_value() && !cached->title->empty()) {
+          r.title = utf::utf8ToWide(*cached->title);
+          r.title_hydrated = true;
+        } else {
+          r.title_hydrated = false;
+        }
+
+        const bool need_small_meta = (!has_cached_blank && r.file_bytes <= 65536u);
+        const bool should_hydrate_title = !compat::isHiddenChildOrigin(r.origin) || compat::isSideOrigin(r.origin);
+        if (should_hydrate_title && (!r.title_hydrated || need_small_meta) && cold_title_reads < 64) {
+          ++cold_title_reads;
+          const auto preview = self->session_store_->readListPreview(r.log_path);
+          if (!r.title_hydrated) {
+            r.title = !preview.title.empty()
+                          ? utf::utf8ToWide(preview.title)
+                          : utf::utf8ToWide(r.id.size() > 28 ? r.id.substr(0, 28) : r.id);
+            r.title_hydrated = true;
+          }
+          if (!has_cached_blank && r.file_bytes <= 65536u) {
+            r.blank = !preview.has_turn_start;
+          }
+          if (!has_cached_prompt_at && preview.last_prompt_at_ms > 0) {
+            updated_ms = std::max(updated_ms, preview.last_prompt_at_ms);
+          }
+        } else if (!r.title_hydrated) {
+          r.title = utf::utf8ToWide(r.id.size() > 28 ? r.id.substr(0, 28) : r.id);
+        }
+
+        r.modified_ms = (updated_ms > 0) ? updated_ms : (s.modified_ms > 0 ? s.modified_ms : r.created_ms);
+
+        if (!r.cwd.empty()) {
+          r.workspace_label = formatWorkspaceDisplayLabel(r.cwd);
+          if (r.workspace_label.empty()) r.workspace_label = utf::utf8ToWide(r.cwd);
+        } else {
+          r.workspace_label = L"未分组";
+        }
+        rows.push_back(std::move(r));
+      }
+      std::stable_sort(rows.begin(), rows.end(), [](const SessionListRow& a, const SessionListRow& b) {
+        if (a.pinned != b.pinned) return a.pinned > b.pinned;
+        return a.modified_ms > b.modified_ms;
+      });
+    }
+
+    std::vector<std::string> refs_list;
+    if (cred_refs) refs_list = std::move(cred_refs.value());
+
+    self->postUi([self, snap_copy = std::move(snap_copy), rows = std::move(rows),
+                  known_ws = std::move(known_ws), default_ws_path = std::move(default_ws_path),
+                  refs = std::move(refs_list), initial_session_id]() mutable {
+      self->workspace_snapshot_ = std::move(snap_copy);
+      self->sessions_ = std::move(rows);
+      self->known_workspaces_ = std::move(known_ws);
+      self->syncScheduledItemsFromService();
+      if (!default_ws_path.empty()) {
+        self->active_workspace_w_ = utf::utf8ToWide(default_ws_path);
+        self->resolveActiveWorld();
+      }
+      self->workspace_initial_scan_done_ = true;
+      self->rebuildWorkspaceGroups(self->known_workspaces_);
+      self->managed_cred_refs_ = std::move(refs);
+      self->dock_state_.setDefaultExpandedDir(L"src", true);
+      self->loading_sessions_ = false;
+      self->refreshWorkspaceFiles();
+      self->hydrateColdSessionTitlesAsync();
+      if (self->account_ctrl_->snapshot().signed_in) {
+        self->refreshAccountDetails();
+      }
+      self->status_banner_ = L"就绪";
+      if (!initial_session_id.empty()) {
+        self->selectSession(initial_session_id);
+      }
+    }, el::PostScope::Recompose);
+  });
+}
+
+void AppController::hydrateColdSessionTitlesAsync() {
+  std::vector<std::pair<std::string, std::filesystem::path>> pending;
+  for (const auto& r : sessions_) {
+    const bool want_title = !compat::isHiddenChildOrigin(r.origin) || compat::isSideOrigin(r.origin);
+    if (!r.title_hydrated && want_title && !r.log_path.empty()) {
+      pending.emplace_back(r.id, r.log_path);
+    }
+  }
+  if (pending.empty()) return;
+
+  auto self = shared_from_this();
+  hydrateColdTitlesAsync(
+      pool_, session_store_, workspace_store_, std::move(pending), app_stop_.get_token(),
+      [self](std::vector<std::pair<std::string, std::wstring>> batch) {
+        self->postUi([self, batch = std::move(batch)]() {
+          std::unordered_map<std::string, std::wstring> map_w;
+          for (const auto& [id, t] : batch) map_w[id] = t;
+          for (auto& r : self->sessions_) {
+            if (auto it = map_w.find(r.id); it != map_w.end()) {
+              r.title = it->second;
+              r.title_hydrated = true;
+            }
+          }
+        }, el::PostScope::Recompose);
+      });
+}
+
+bool AppController::isSessionActivelyExecuting(const std::string& session_id) const noexcept {
+  if (session_id.empty()) return false;
+  if (auto run = findRunState(session_id)) {
+    std::scoped_lock rlk(run->mu);
+    if (run->running) return true;
+  }
+  if (session_mgr_) {
+    if (auto live = session_mgr_->findLiveSession(session_id)) {
+      if (live->isActivelyRunning()) {
+        return true;
+      }
+    }
+  }
+  for (const auto& r : sessions_) {
+    if (r.id == session_id) return r.running_bg;
+  }
+  return false;
+}
+
+void AppController::refreshSubagentLineageAsync(const std::string& session_id) {
+  auto it = std::find_if(sessions_.begin(), sessions_.end(),
+                         [&](const SessionListRow& r) { return r.id == session_id; });
+  if (it == sessions_.end() || it->origin != "subagent" || it->parent_session_id.empty()) {
+    active_subagent_lineage_ = SubagentLineageView{};
+    return;
+  }
+
+  SubagentLineageView init_lin;
+  init_lin.is_subagent = true;
+  init_lin.parent_session_id = it->parent_session_id;
+  init_lin.self_role = it->title;
+  auto pit = std::find_if(sessions_.begin(), sessions_.end(),
+                          [&](const SessionListRow& r) { return r.id == init_lin.parent_session_id; });
+  std::filesystem::path parent_log;
+  if (pit != sessions_.end()) {
+    init_lin.parent_title = pit->title;
+    parent_log = pit->log_path;
+  } else {
+    init_lin.parent_title = std::wstring(tr(L"主会话", L"Parent Session"));
+  }
+  active_subagent_lineage_ = init_lin;
+  if (parent_log.empty()) return;
+
+  const std::string parent_id = init_lin.parent_session_id;
+  const std::string ws_utf8 = utf::wideToUtf8(active_workspace_w_);
+  auto self = shared_from_this();
+  pool_.post([self, session_id, parent_id, parent_log, ws_utf8]() mutable {
+    auto res = self->projectSessionLogFile(parent_log, parent_id, ws_utf8, false);
+    if (!res) return;
+    auto& pview = res.value();
+    self->postUi([self, session_id, parent_id, ptitle = pview.title,
+                  spawns = std::move(pview.spawned_subagents)]() mutable {
+      if (self->active_session_id_ != session_id) return;
+      self->active_subagent_lineage_.is_subagent = true;
+      self->active_subagent_lineage_.parent_session_id = parent_id;
+      if (!ptitle.empty()) self->active_subagent_lineage_.parent_title = ptitle;
+      const bool parent_live = self->isSessionActivelyExecuting(parent_id);
+      for (auto& sp : spawns) {
+        if (sp.running && !parent_live && !self->isSessionActivelyExecuting(sp.child_session_id)) {
+          sp.running = false;
+        }
+        if (sp.child_session_id == session_id) {
+          if (!sp.role_title.empty()) self->active_subagent_lineage_.self_role = sp.role_title;
+          self->active_subagent_lineage_.self_agent_type = sp.agent_type;
+          self->active_subagent_lineage_.self_running = sp.running;
+          self->active_subagent_lineage_.continuable =
+              (sp.agent_type == L"team" || sp.agent_type == L"teammate" || sp.agent_type == L"persistent");
+        }
+      }
+      self->active_subagent_lineage_.siblings = std::move(spawns);
+    }, el::PostScope::Recompose);
+  });
+}
+
+void AppController::saveCurrentSessionDraft() {
+  const std::string key = active_session_id_.empty() ? "__hero__" : active_session_id_;
+  if (composer_draft_.empty() && pending_attachments_.empty() && !pending_quote_chip_.has_value()) {
+    session_drafts_.erase(key);
+  } else {
+    session_drafts_[key] = SessionDraftState{composer_draft_, pending_attachments_, pending_quote_chip_};
+  }
+  persistUiPrefsJsonAsync();
+}
+
+void AppController::restoreSessionDraft(std::string_view session_id) {
+  const std::string key = session_id.empty() ? "__hero__" : std::string(session_id);
+  if (auto it = session_drafts_.find(key); it != session_drafts_.end()) {
+    composer_draft_ = it->second.draft;
+    pending_attachments_ = it->second.attachments;
+    pending_quote_chip_ = it->second.quote_chip;
+  } else {
+    composer_draft_.clear();
+    pending_attachments_.clear();
+    pending_quote_chip_.reset();
+  }
+}
+
+void AppController::offloadActiveSessionBuffersAsync() {
+  if (active_items_.empty() && collapsed_groups_.empty() && active_turn_nav_.empty() &&
+      active_todos_.empty() && trajectory_rows_.empty() && active_spawned_subagents_.empty() &&
+      user_collapsed_overrides_.empty()) {
+    return;
+  }
+  struct OldSessionBuffers {
+    std::vector<ChatDisplayItem> items;
+    std::unordered_map<uint64_t, bool> collapsed;
+    std::vector<TurnNavItem> nav;
+    std::vector<TodoItemView> todos;
+    std::vector<TrajectoryRow> traj;
+    std::vector<SubagentSpawnRecord> subs;
+    std::unordered_map<uint64_t, bool> overrides;
+  };
+  auto trash = std::make_shared<OldSessionBuffers>();
+  trash->items = std::move(active_items_);
+  trash->collapsed = std::move(collapsed_groups_);
+  trash->nav = std::move(active_turn_nav_);
+  trash->todos = std::move(active_todos_);
+  trash->traj = std::move(trajectory_rows_);
+  trash->subs = std::move(active_spawned_subagents_);
+  trash->overrides = std::move(user_collapsed_overrides_);
+  active_items_.clear();
+  collapsed_groups_.clear();
+  active_turn_nav_.clear();
+  active_todos_.clear();
+  active_goal_.reset();
+  trajectory_rows_.clear();
+  active_spawned_subagents_.clear();
+  user_collapsed_overrides_.clear();
+  live_turn_prefix_.valid = false;
+  ++trajectory_load_gen_;
+  trajectory_loading_ = false;
+  pool_.post([trash = std::move(trash)]() mutable {
+    trash.reset();
+  });
+  scheduleDeferredHeapTrim();
+}
+
+void AppController::selectSession(const std::string& session_id) {
+  // 点击当前已选中的会话时直接切回对话页，避免重复重放引起界面闪烁
+  if (session_id == active_session_id_ && active_page_ == MainPage::Chat &&
+      !loading_active_session_ && active_session_load_error_.empty()) {
+    if (conversation_tab_ != ConversationTab::Chat) {
+      conversation_tab_ = ConversationTab::Chat;
+      offloadTrajectoryRowsAsync();
+      notifyUiChanged();
+    }
+    return;
+  }
+
+  auto it = std::find_if(sessions_.begin(), sessions_.end(),
+                         [&](const SessionListRow& r) { return r.id == session_id; });
+  if (it == sessions_.end() && session_mgr_) {
+    // 支持点击刚由当前运行期派生的子代理会话动态登记并打开只读记录
+    if (auto hdr = session_mgr_->findKnownHeader(session_id)) {
+      SessionListRow dyn;
+      dyn.id = hdr->id;
+      dyn.title = utf::utf8ToWide(hdr->id);
+      dyn.cwd = hdr->cwd.value_or(utf::wideToUtf8(active_workspace_w_));
+      dyn.agent_preset = hdr->agent_preset.value_or("");
+      dyn.origin = hdr->origin.value_or(std::string{});
+      dyn.parent_session_id = hdr->parent_session.value_or(std::string{});
+      dyn.is_seeded = hdr->is_seeded;
+      dyn.log_path = compat::generationLogPath(dsh_home_ / "sessions", hdr->cwd, hdr->id, 4);
+      dyn.created_ms = hdr->created_at_ms;
+      dyn.modified_ms = hdr->created_at_ms;
+      sessions_.push_back(std::move(dyn));
+      it = sessions_.end() - 1;
+    }
+  }
+  if (it == sessions_.end()) return;
+
+  // 对齐原版：已归档会话点击时拦截打开，提示用户先取消归档
+  if (it->archived) {
+    showSidebarToast(
+        std::wstring(tr(L"已归档对话暂时无法查看，请取消归档后查看",
+                        L"Archived sessions cannot be viewed until unarchived")),
+        ToastTone::Warning);
+    return;
+  }
+
+  cacheCurrentSessionTailSnapshot();
+  saveCurrentSessionDraft();
+  // 离开运行中会话时关闭其增量前缀快径，后续切回直接走全量尾窗对齐，免去无效增量计算与二次重载
+  if (!active_session_id_.empty() && active_session_id_ != session_id) {
+    if (auto prev_run = findRunState(active_session_id_)) {
+      std::scoped_lock rlk(prev_run->mu);
+      prev_run->use_incremental_tail = false;
+    }
+  }
+  it->unread = false;
+  it->failed = false;
+  active_page_ = MainPage::Chat;
+  conversation_tab_ = ConversationTab::Chat;
+  session_panel_overlay_open_ = false;
+  active_session_id_ = it->id;
+  publishHostEvent("active_session_changed", buildActiveSessionJson());
+  if (reveal_session_id_ != active_session_id_) reveal_session_id_.clear();
+  if (reveal_flash_session_id_ != active_session_id_) {
+    reveal_flash_session_id_.clear();
+    reveal_flash_start_ms_ = -1.0;
+  }
+  active_log_path_ = it->log_path;
+  active_session_title_ = it->title;
+  active_session_origin_ = it->origin;
+  active_session_recorded_preset_ =
+      it->agent_preset.empty() ? std::nullopt : std::optional<std::string>(it->agent_preset);
+  active_session_preset_id_ = it->agent_preset.empty() ? defaultAgentPreset() : it->agent_preset;
+  // 加载未完成前保守置 false，待真实日志投影完成后再显露输入框模式选择器，消除切会话闪烁
+  active_session_preset_selectable_ = false;
+  active_side_conversation_ids_.clear();
+  staged_permission_mode_.reset();
+  if (auto pit = pending_session_permission_overrides_.find(active_session_id_);
+      pit != pending_session_permission_overrides_.end()) {
+    active_session_permission_mode_ = pit->second;
+  } else if (session_mgr_) {
+    if (auto live = session_mgr_->findLiveSession(active_session_id_)) {
+      active_session_permission_mode_ = live->permissionPreset();
+    } else {
+      active_session_permission_mode_.clear();
+    }
+  } else {
+    active_session_permission_mode_.clear();
+  }
+  restoreSessionDraft(active_session_id_);
+  // 自动展开所属工作区及其在工作区树中的祖先目录（优先匹配实际包含当前会话的分组）
+  std::string ws_key;
+  for (const auto& g : workspace_groups_) {
+    const bool has_cur = std::any_of(g.session_indices.begin(), g.session_indices.end(),
+                                     [&](size_t idx) { return sessions_[idx].id == active_session_id_; });
+    if (has_cur) {
+      ws_key = g.key;
+      break;
+    }
+  }
+  if (ws_key.empty()) {
+    ws_key = it->cwd.empty() ? "__ungrouped__" : normalizeWorkspacePathKey(it->cwd);
+  }
+  bool expanded_changed = false;
+  std::string cur_key = ws_key;
+  while (!cur_key.empty()) {
+    std::string next_parent;
+    for (auto& g : workspace_groups_) {
+      if (g.key == cur_key) {
+        if (!g.expanded) {
+          g.expanded = true;
+          config_.workspace_expanded[g.key] = true;
+          expanded_changed = true;
+        }
+        next_parent = g.parent_key;
+        break;
+      }
+    }
+    cur_key = next_parent;
+  }
+  if (expanded_changed) persistConfigAsync();
+  dock_state_.switchSession(active_session_id_);
+  staged_preset_id_.reset();
+  staged_preset_introduce_ = false;
+  staged_team_mode_.reset();
+  pending_team_disable_session_id_.reset();
+  active_team_projection_ = {};
+  if (!isPlanModeAllowed()) plan_mode_ = false;
+  if (!it->cwd.empty()) {
+    const std::string prev_ws_key = normalizeWorkspacePathKey(utf::wideToUtf8(active_workspace_w_));
+    const std::string next_ws_key = normalizeWorkspacePathKey(it->cwd);
+    active_workspace_w_ = utf::utf8ToWide(it->cwd);
+    resolveActiveWorld();
+    if (prev_ws_key != next_ws_key) {
+      refreshWorkspaceFiles();
+    }
+  } else {
+    resolveActiveWorld();
+  }
+  session_stats_ = {};
+  context_meter_ = {};
+  active_turn_start_ms_ = 0;
+  queued_prompts_.clear();
+  plan_mode_ = false;
+  auto target_run = findRunState(session_id);
+  if (target_run) {
+    std::scoped_lock rlk(target_run->mu);
+    target_run->use_incremental_tail = false;
+  }
+  if (auto live = findLiveAgentFor(session_id)) {
+    plan_mode_ = live->planMode();
+    // 回填活体会话收件箱中尚未被认领的排队项（含附件元数据恢复）
+    std::unordered_map<std::string, std::vector<std::wstring>> att_map;
+    if (target_run) {
+      std::scoped_lock rlk(target_run->mu);
+      att_map = target_run->queued_attachments;
+    }
+    for (auto& item : live->pendingInboxSnapshot()) {
+      QueuedPromptItem qi;
+      qi.id = std::move(item.id);
+      qi.text = utf::utf8ToWide(item.text);
+      qi.steering = item.steering;
+      if (auto ait = att_map.find(qi.id); ait != att_map.end()) {
+        qi.attachments = std::move(ait->second);
+      }
+      queued_prompts_.push_back(std::move(qi));
+    }
+  }
+  if (target_run) {
+    std::scoped_lock rlk(target_run->mu);
+    for (const auto& pre : target_run->pre_attach_inbox) {
+      QueuedPromptItem qi;
+      qi.id = pre.id;
+      qi.text = pre.display_text;
+      qi.steering = (pre.target == agent::InboxTarget::Steering);
+      qi.attachments = pre.attachments;
+      queued_prompts_.push_back(std::move(qi));
+    }
+  }
+  if (!isPlanModeAllowed()) plan_mode_ = false;
+  last_esc_stop_ms_ = 0;  // 切换会话时重置双击 Esc 停止计时
+  streaming_text_.clear();
+  streaming_reasoning_.clear();
+  viewport_stream_epoch_ = 0;
+  viewport_synced_text_bytes_ = 0;
+  viewport_synced_reasoning_bytes_ = 0;
+  live_reasoning_open_ = false;
+  active_session_load_error_.clear();
+  clearFocusedChatNode();
+  loading_active_session_ = true;
+  session_load_skeleton_visible_ = false;
+  active_history_window_turns_ = kDefaultHistoryWindowTurns;
+  active_unloaded_turn_count_ = 0;
+  active_loaded_from_turn_ = 1;
+  loading_older_turns_ = false;
+  refreshSubagentLineageAsync(session_id);
+  status_banner_ = L"正在加载会话…";
+
+  const uint64_t load_epoch = nextProjectionEpoch();
+  applied_projection_epoch_ = load_epoch;
+  bindLiveBackgroundSessionIfActive(session_id);
+  if (session_mgr_) {
+    session_mgr_->evictIdleSessions();
+  }
+
+  const auto path = it->log_path;
+  const std::string ws_utf8 = utf::wideToUtf8(active_workspace_w_);
+  const bool live_now = isSessionActivelyExecuting(session_id);
+
+  // 预分配 ID 的全新会话尚未完成磁盘建档时直接渲染内存首轮提问气泡，避免秒切回误报文件不存在
+  if (target_run) {
+    std::wstring init_prompt;
+    std::vector<std::wstring> init_atts;
+    int64_t init_start_ms = 0;
+    {
+      std::scoped_lock rlk(target_run->mu);
+      if (target_run->running && !target_run->pending_initial_prompt.empty()) {
+        init_prompt = target_run->pending_initial_prompt;
+        init_atts = target_run->pending_initial_attachments;
+        init_start_ms = target_run->started_at_ms;
+      }
+    }
+    std::error_code ec;
+    if (!init_prompt.empty() && (path.empty() || !std::filesystem::exists(compat::toNativeLongPath(path), ec))) {
+      offloadActiveSessionBuffersAsync();
+      loading_active_session_ = false;
+      session_load_skeleton_visible_ = false;
+      last_switch_was_instant_ = true;
+      active_turn_start_ms_ = init_start_ms > 0 ? init_start_ms : nowEpochMs();
+      ChatDisplayItem user_item;
+      user_item.stable_id = static_cast<uint64_t>(active_turn_start_ms_);
+      user_item.turn = 1;
+      user_item.kind = ChatDisplayItem::Kind::User;
+      user_item.title = std::wstring(tr(L"用户", L"User"));
+      user_item.body = init_prompt;
+      for (const auto& p : init_atts) {
+        UserAttachmentItem ua;
+        const std::filesystem::path fp(p);
+        ua.type = isSupportedVisionImagePath(p) ? UserAttachmentItem::Type::Image : UserAttachmentItem::Type::File;
+        ua.file_name = fp.filename().wstring();
+        user_item.attachments.push_back(std::move(ua));
+      }
+      active_items_.push_back(std::move(user_item));
+      TurnNavItem nav;
+      nav.turn = 1;
+      nav.prompt = utf::utf8ToWide(collapsePreviewUtf8(utf::wideToUtf8(init_prompt), 50));
+      nav.anchor_item_index = 0;
+      nav.loaded = true;
+      active_turn_nav_.push_back(std::move(nav));
+      ++session_switch_seq_;
+      ++chat_view_generation_;
+      syncActiveViewportFromRun(target_run);
+      notifyUiChanged();
+      return;
+    }
+  }
+
+  // 热缓存命中快径：非运行中会话且磁盘 size/mtime 与展示偏好均未变时，毫秒级同步切换上屏
+  if (!live_now) {
+    if (auto cached = lookupCachedTailView(session_id, path)) {
+      offloadActiveSessionBuffersAsync();
+      loading_active_session_ = false;
+      session_load_skeleton_visible_ = false;
+      last_switch_was_instant_ = true;
+      active_session_index_ = std::move(cached->index);
+      const std::wstring extracted_title = cached->view.title;
+      if (!extracted_title.empty() && extracted_title != L"Untitled Session" && extracted_title != L"新会话") {
+        active_session_title_ = extracted_title;
+      }
+      ++session_switch_seq_;
+      applyProjectedSessionView(std::move(cached->view), load_epoch);
+      status_banner_ = L"就绪";
+      notifyUiChanged();
+      return;
+    }
+  }
+
+  last_switch_was_instant_ = false;
+  active_session_index_.reset();
+  // 仅当旧会话本身极其庞大时立即异步卸载，避免切会话期两份超大视图双峰叠堆；普通会话保留 140ms 防闪烁
+  if (active_items_.size() > 1500) {
+    offloadActiveSessionBuffersAsync();
+    ++chat_view_generation_;
+  }
+  notifyUiChanged();
+
+  auto self = shared_from_this();
+
+  // 延迟 140ms 阈值：普通会话在阈值内完成加载时不闪出骨架屏；超大历史加载超时后再卸载旧内容并平滑淡入骨架屏
+  el::postDelayed(0.140, [self, sid = session_id, load_epoch]() {
+    if (!self->ui_alive_->load(std::memory_order_acquire)) return;
+    if (!self->loading_active_session_ || self->active_session_id_ != sid ||
+        self->projection_epoch_.load(std::memory_order_acquire) != load_epoch) {
+      return;
+    }
+    self->offloadActiveSessionBuffersAsync();
+    ++self->chat_view_generation_;
+    self->session_load_skeleton_visible_ = true;
+    self->notifyUiChanged();
+  });
+
+  const int initial_window = active_history_window_turns_;
+  const auto load_t0 = std::chrono::steady_clock::now();
+  pool_.post([self, path, sid = session_id, ws_utf8, live_now, load_epoch, initial_window, load_t0]() mutable {
+    auto res = self->projectSessionLogFileIndexed(path, sid, ws_utf8, live_now, load_epoch, false, initial_window);
+    if (!res) {
+      if (res.error().code == "SESSION_LOAD_SUPERSEDED") return;
+      const auto msg = utf::utf8ToWide("加载失败 [" + res.error().code + "]: " + res.error().message);
+      self->postUi([self, sid, load_epoch, msg]() {
+        if (self->active_session_id_ == sid &&
+            self->projection_epoch_.load(std::memory_order_acquire) == load_epoch) {
+          self->offloadActiveSessionBuffersAsync();
+          self->loading_active_session_ = false;
+          self->session_load_skeleton_visible_ = false;
+          self->active_session_load_error_ = msg;
+          ++self->session_switch_seq_;
+          ++self->chat_view_generation_;
+        }
+        self->status_banner_ = msg;
+      }, el::PostScope::Recompose);
+      return;
+    }
+
+    auto loaded = std::move(res.value());
+    const double elapsed_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - load_t0).count();
+
+    self->postUi([self, sid, load_epoch, elapsed_ms, loaded = std::move(loaded)]() mutable {
+      if (self->active_session_id_ != sid ||
+          self->projection_epoch_.load(std::memory_order_acquire) != load_epoch) {
+        return;
+      }
+      self->offloadActiveSessionBuffersAsync();
+      self->loading_active_session_ = false;
+      self->session_load_skeleton_visible_ = false;
+      self->last_switch_was_instant_ = (elapsed_ms < 60.0);
+      self->active_session_index_ = std::move(loaded.index);
+      const std::wstring extracted_title = loaded.view.title;
+      if (!extracted_title.empty() && extracted_title != L"Untitled Session" && extracted_title != L"新会话") {
+        self->active_session_title_ = extracted_title;
+      }
+      ++self->session_switch_seq_;
+      self->applyProjectedSessionView(std::move(loaded.view), load_epoch);
+      // 节流温裁剪冷文本布局与高亮缓存（每 4 次冷切执行一次），避免来回切会话频繁清空热缓存
+      if ((++self->session_switch_trim_counter_ % 4u) == 0u) {
+        el::trimWindowCaches(false);
+      }
+      if (auto live_run = self->findRunState(sid)) {
+        bool still_running = false;
+        {
+          std::scoped_lock rlk(live_run->mu);
+          still_running = live_run->running;
+        }
+        if (still_running) {
+          self->syncActiveViewportFromRun(live_run);
+        } else {
+          self->status_banner_ = L"就绪";
+        }
+      } else {
+        self->status_banner_ = L"就绪";
+      }
+      for (auto& r : self->sessions_) {
+        if (r.id == sid) {
+          if (!extracted_title.empty() && extracted_title != L"Untitled Session" && extracted_title != L"新会话") {
+            r.title = extracted_title;
+            r.title_hydrated = true;
+          }
+          break;
+        }
+      }
+    }, el::PostScope::Recompose);
+  });
+}
+
+void AppController::createNewSession() {
+  cacheCurrentSessionTailSnapshot();
+  saveCurrentSessionDraft();
+  if (!active_session_id_.empty()) {
+    if (auto prev_run = findRunState(active_session_id_)) {
+      std::scoped_lock rlk(prev_run->mu);
+      prev_run->use_incremental_tail = false;
+    }
+  }
+  active_page_ = MainPage::Chat;
+  conversation_tab_ = ConversationTab::Chat;
+  active_session_id_.clear();
+  publishHostEvent("active_session_changed", buildActiveSessionJson());
+  active_session_index_.reset();
+  active_plugin_records_.clear();
+  active_feedback_by_msg_id_.clear();
+  active_compaction_shadows_.clear();
+  active_max_human_turn_ = 0;
+  last_switch_was_instant_ = true;
+  reveal_session_id_.clear();
+  reveal_flash_session_id_.clear();
+  reveal_flash_start_ms_ = -1.0;
+  active_log_path_.clear();
+  send_error_notices_.erase(std::string{});
+  restoreSessionDraft({});
+  plan_mode_ = false;
+  ++session_switch_seq_;
+  dock_state_.resetToNewDraftSession();
+  staged_preset_id_.reset();
+  staged_preset_introduce_ = false;
+  staged_team_mode_.reset();
+  staged_permission_mode_.reset();
+  active_session_permission_mode_.clear();
+  pending_team_disable_session_id_.reset();
+  active_session_origin_.clear();
+  active_session_recorded_preset_.reset();
+  active_session_preset_selectable_ = true;
+  active_side_conversation_ids_.clear();
+  active_session_preset_id_ = defaultAgentPreset();
+  resolveActiveWorld();
+  if (session_mgr_) {
+    session_mgr_->evictIdleSessions();
+  }
+  offloadActiveSessionBuffersAsync();
+  queued_prompts_.clear();
+  active_turn_start_ms_ = 0;
+  applied_projection_epoch_ = nextProjectionEpoch();
+  clearFocusedChatNode();
+  active_subagent_lineage_ = SubagentLineageView{};
+  active_team_projection_ = {};
+  active_team_projection_.enabled = defaultTeamModeEnabled();
+  el::trimWindowCaches(false);
+  ++chat_view_generation_;
+  active_turn_count_ = 0;
+  active_step_count_ = 0;
+  active_history_window_turns_ = kDefaultHistoryWindowTurns;
+  active_unloaded_turn_count_ = 0;
+  active_loaded_from_turn_ = 1;
+  loading_older_turns_ = false;
+  total_session_tokens_ = 0;
+  cache_hit_percent_ = 0;
+  session_duration_ms_ = 0;
+  streaming_text_.clear();
+  streaming_reasoning_.clear();
+  viewport_stream_epoch_ = 0;
+  viewport_synced_text_bytes_ = 0;
+  viewport_synced_reasoning_bytes_ = 0;
+  loading_active_session_ = false;
+  session_load_skeleton_visible_ = false;
+  last_esc_stop_ms_ = 0;  // 新建会话时重置双击 Esc 停止计时
+  last_turn_stats_ = {};
+  session_stats_ = {};
+  context_meter_ = {};
+  dock_focused_ = false;
+  if (auto mdef = providers_->findModelDefinition(config_.default_provider, config_.default_model)) {
+    if (mdef->context_window > 0) context_meter_.context_window = mdef->context_window;
+  }
+  active_session_title_ = L"新会话";
+  status_banner_ = L"就绪";
+  notifyUiChanged();
+}
+
+void AppController::createNewSessionInWorkspace(const std::string& workspace_path) {
+  if (!workspace_path.empty()) {
+    setWorkspaceGroupExpanded(normalizeWorkspacePathKey(workspace_path), true);
+    switchActiveWorkspace(workspace_path);
+  }
+  createNewSession();
+}
+
+void AppController::forkActiveSession() {
+  if (!active_session_id_.empty()) forkSessionAtSeq(UINT64_MAX, 0);
+}
+
+void AppController::forkSessionById(const std::string& session_id) {
+  if (session_id == active_session_id_) {
+    forkSessionAtSeq(UINT64_MAX, 0);
+    return;
+  }
+  auto it = std::find_if(sessions_.begin(), sessions_.end(),
+                         [&](const SessionListRow& r) { return r.id == session_id; });
+  if (it == sessions_.end() || it->log_path.empty()) return;
+  const std::string cwd_utf8 = it->cwd.empty() ? utf::wideToUtf8(active_workspace_w_) : it->cwd;
+  forkSessionFromLog(it->id, it->log_path, cwd_utf8, it->title, UINT64_MAX, 0);
+}
+
+// 按指定轮次结束位点 end_seq 精确截断创建分叉会话（end_seq == UINT64_MAX 时完整复制）
+void AppController::forkSessionAtSeq(uint64_t end_seq, int turn_num) {
+  if (active_session_id_.empty() || active_log_path_.empty()) {
+    status_banner_ = L"当前会话尚无历史事件可分叉";
+    notifyUiChanged();
+    return;
+  }
+  forkSessionFromLog(active_session_id_, active_log_path_,
+                     utf::wideToUtf8(active_workspace_w_), active_session_title_,
+                     end_seq, turn_num);
+}
+
+void AppController::forkSessionFromLog(std::string parent_id,
+                                       std::filesystem::path src_log_path,
+                                       std::string cwd_utf8,
+                                       std::wstring base_title,
+                                       uint64_t end_seq,
+                                       int turn_num) {
+  auto self = shared_from_this();
+  pool_.post([self,
+              parent_id = std::move(parent_id),
+              src_log_path = std::move(src_log_path),
+              cwd_utf8 = std::move(cwd_utf8),
+              base_title = std::move(base_title),
+              end_seq,
+              turn_num]() mutable {
+    auto res = createForkedSessionOnDisk(*self->session_store_, *self->workspace_store_, self->dsh_home_,
+                                         parent_id, src_log_path, cwd_utf8, base_title,
+                                         end_seq, turn_num, self->liveProjectionPrefs().english);
+    if (!res) {
+      const auto err = (res.error().code == "EMPTY_SOURCE_SESSION")
+                           ? utf::utf8ToWide(res.error().message)
+                           : utf::utf8ToWide("分叉会话失败: " + res.error().message);
+      self->postUi([self, err]() { self->status_banner_ = err; }, el::PostScope::Recompose);
+      return;
+    }
+
+    // 分叉落盘后即时同步元数据至 SessionManager 索引，免去后续冷查定位
+    if (self->session_mgr_) {
+      const auto& frow = res.value().row;
+      compat::SessionSummary sum;
+      sum.header.version = compat::kSessionFormatVersion;
+      sum.header.id = frow.id;
+      sum.header.created_at_ms = frow.created_ms;
+      if (!frow.cwd.empty()) sum.header.cwd = frow.cwd;
+      if (!frow.agent_preset.empty()) sum.header.agent_preset = frow.agent_preset;
+      if (!frow.parent_session_id.empty()) sum.header.parent_session = frow.parent_session_id;
+      if (!frow.origin.empty()) sum.header.origin = frow.origin;
+      sum.header.is_seeded = frow.is_seeded;
+      sum.log_path = frow.log_path;
+      sum.physical_version = compat::kSessionFormatVersion;
+      sum.modified_ms = frow.modified_ms;
+      sum.title = utf::wideToUtf8(frow.title);
+      self->session_mgr_->upsertSummary(std::move(sum));
+    }
+
+    self->postUi([self, forked = std::move(res.value())]() mutable {
+      self->active_page_ = MainPage::Chat;
+      self->conversation_tab_ = ConversationTab::Chat;
+      self->loading_active_session_ = false;
+      self->session_load_skeleton_visible_ = false;
+      self->active_session_id_ = forked.row.id;
+      self->publishHostEvent("active_session_changed", self->buildActiveSessionJson());
+      self->active_log_path_ = forked.row.log_path;
+      self->active_session_title_ = forked.row.title;
+      self->active_session_origin_ = forked.row.origin;
+      compat::SessionHeader fork_hdr;
+      if (!forked.row.agent_preset.empty()) fork_hdr.agent_preset = forked.row.agent_preset;
+      const auto fork_ps = compat::resolveSessionPresetState(fork_hdr, forked.seed_events);
+      self->active_session_recorded_preset_ =
+          fork_ps.recorded_preset.empty() ? std::nullopt : std::optional<std::string>(fork_ps.recorded_preset);
+      self->active_session_preset_id_ =
+          fork_ps.recorded_preset.empty() ? self->defaultAgentPreset() : fork_ps.recorded_preset;
+      self->active_session_preset_selectable_ = fork_ps.selectable;
+      self->restoreSessionDraft(forked.row.id);
+      self->composer_caret_pos_ = 0;
+      self->requestComposerCaretAt(0);
+      self->active_side_conversation_ids_.clear();
+      self->active_subagent_lineage_ = SubagentLineageView{};
+      self->user_collapsed_overrides_.clear();
+      self->last_esc_stop_ms_ = 0;
+      ++self->session_switch_seq_;
+      self->dock_state_.switchSession(self->active_session_id_);
+      self->staged_preset_id_.reset();
+      self->staged_preset_introduce_ = false;
+      self->staged_team_mode_.reset();
+      self->pending_team_disable_session_id_.reset();
+      if (!self->isPlanModeAllowed()) self->plan_mode_ = false;
+      const std::string forked_id = forked.row.id;
+      const std::string forked_cwd = forked.row.cwd;
+      self->upsertSessionRow(std::move(forked.row), true);
+      self->attachSessionToWorkspace(forked_id, forked_cwd);
+      self->workspace_initial_scan_done_ = true;
+      self->rebuildWorkspaceGroups(self->known_workspaces_);
+      self->rebuildDisplayItemsFromEvents(forked.seed_events);
+      self->status_banner_ = std::wstring(self->tr(L"已创建新分支会话", L"Branched session created"));
+    }, el::PostScope::Recompose);
+  });
+}
+
+void AppController::inspectToolCallInTrajectory(const std::string& call_id, uint64_t fallback_seq) {
+  focused_trajectory_call_id_ = call_id;
+  focused_trajectory_seq_ = fallback_seq;
+  ++trajectory_focus_rev_;
+  conversation_tab_ = ConversationTab::Trajectory;
+  loadActiveTrajectoryAsync();
+  notifyUiChanged();
+}
+
+void AppController::openCompactionInDock(const ChatDisplayItem& item) {
+  CompactionPreviewTab tab;
+  // 按会话前缀隔离压缩摘要页签键，防止跨会话 seq 冲突互相覆盖
+  tab.tab_key = utf::utf8ToWide(active_session_id_) + L":compact-" + std::to_wstring(item.seq);
+  tab.title = item.title;
+  tab.summary_markdown = utf::utf8ToWide(item.compaction_summary_utf8);
+  tab.shadowed_event_count = item.shadowed_event_count;
+  tab.shadowed_tokens = item.shadowed_tokens;
+  tab.manual = item.manual_compaction;
+
+  active_page_ = MainPage::Chat;
+  dock_state_.setExpanded(true);
+  dock_focused_ = true;
+  dock_state_.openCompactionPreviewTab(std::move(tab));
+  notifyUiChanged();
+}
+
+void AppController::openPlanInDock(std::wstring title, std::wstring markdown) {
+  CompactionPreviewTab tab;
+  tab.tab_key = utf::utf8ToWide(active_session_id_) + L":plan-preview";
+  tab.title = title.empty() ? std::wstring(tr(L"实施方案", L"Implementation Plan")) : std::move(title);
+  tab.summary_markdown = std::move(markdown);
+  tab.manual = false;
+
+  active_page_ = MainPage::Chat;
+  dock_state_.setExpanded(true);
+  dock_focused_ = true;
+  dock_state_.openCompactionPreviewTab(std::move(tab));
+  notifyUiChanged();
+}
+
+void AppController::openSkillInDock(std::wstring_view skill_name) {
+  if (skill_name.empty()) return;
+  const std::string target = utf::wideToUtf8(skill_name);
+  std::optional<std::filesystem::path> ws_opt;
+  if (!active_workspace_w_.empty() && active_workspace_w_.find(L"://") == std::wstring::npos) {
+    std::error_code ec;
+    std::filesystem::path wp(active_workspace_w_);
+    if (std::filesystem::exists(wp, ec)) ws_opt = std::move(wp);
+  }
+  for (const auto& sk : compat::discoverSkills(dsh_home_, ws_opt)) {
+    if (sk.name == target && !sk.skill_md_path.empty()) {
+      openWorkspaceFileInDock(sk.skill_md_path.wstring());
+      return;
+    }
+  }
+  showSidebarToast(std::wstring(tr(L"未找到技能定义文件：", L"Skill definition not found: ")) + std::wstring(skill_name),
+                   ToastTone::Warning);
+}
+
+void AppController::openTurnDiffInDock(int turn, const std::vector<ChangedFileEntry>& files, size_t initial_idx) {
+  if (files.empty()) return;
+  TurnDiffReviewTab tab;
+  // 按会话前缀隔离轮次变更审查页签键，防止跨会话 turn 号冲突
+  tab.tab_key = utf::utf8ToWide(active_session_id_) + L":diff-turn-" + std::to_wstring(turn);
+  tab.turn = turn;
+  tab.selected_file_idx = std::min(initial_idx, files.size() - 1);
+  tab.side_by_side = true;
+  tab.files = files;
+
+  active_page_ = MainPage::Chat;
+  dock_state_.setExpanded(true);
+  dock_focused_ = true;
+  dock_state_.openTurnDiffReviewTab(std::move(tab));
+  notifyUiChanged();
+}
+
+void AppController::selectTurnDiffFile(std::wstring_view content_id, size_t file_idx) {
+  if (auto* mut = dock_state_.findTurnDiffReviewMut(content_id)) {
+    if (file_idx < mut->files.size()) {
+      mut->selected_file_idx = file_idx;
+      notifyUiChanged();
+    }
+  }
+}
+
+void AppController::toggleTurnDiffSideBySide(std::wstring_view content_id) {
+  if (auto* mut = dock_state_.findTurnDiffReviewMut(content_id)) {
+    mut->side_by_side = !mut->side_by_side;
+    notifyUiChanged();
+  }
+}
+
+void AppController::toggleTurnDiffWordWrap(std::wstring_view content_id) {
+  if (auto* mut = dock_state_.findTurnDiffReviewMut(content_id)) {
+    mut->word_wrap = !mut->word_wrap;
+    notifyUiChanged();
+  }
+}
+
+std::wstring AppController::renameModalTargetTitle() const {
+  if (!rename_target_session_id_.empty()) {
+    for (const auto& r : sessions_) {
+      if (r.id == rename_target_session_id_) return r.title.empty() ? active_session_title_ : r.title;
+    }
+  }
+  return active_session_title_;
+}
+
+void AppController::setRenameModalOpen(bool open) {
+  if (open && rename_target_session_id_.empty()) {
+    rename_target_session_id_ = active_session_id_;
+  } else if (!open) {
+    rename_target_session_id_.clear();
+  }
+  rename_modal_open_ = open;
+  notifyUiChanged();
+}
+
+void AppController::openRenameForSession(const std::string& session_id) {
+  rename_target_session_id_ = session_id;
+  rename_modal_open_ = true;
+  notifyUiChanged();
+}
+
+void AppController::renameSessionDirect(const std::string& session_id, std::wstring new_title) {
+  if (session_id.empty() || new_title.empty()) return;
+  if (session_id == active_session_id_) {
+    active_session_title_ = new_title;
+  }
+  std::filesystem::path log_path;
+  for (auto& r : sessions_) {
+    if (r.id == session_id) {
+      r.title = new_title;
+      r.title_hydrated = true;
+      log_path = r.log_path;
+      break;
+    }
+  }
+  const std::string title_utf8 = utf::wideToUtf8(new_title);
+  auto self = shared_from_this();
+  pool_.submit([self, session_id, title_utf8, log_path]() {
+    (void)self->workspace_store_->updateCachedSessionTitle(session_id, title_utf8);
+    std::shared_ptr<agent::AgentLoop> live = self->findLiveAgentFor(session_id);
+    if (live) {
+      (void)live->updateSessionTitle(title_utf8, "user");
+      return;
+    }
+    if (!log_path.empty()) {
+      auto wh = self->session_store_->openForWrite(log_path);
+      if (wh) {
+        compat::SessionEvent tev;
+        tev.seq = wh.value().nextSeq();
+        tev.time_ms = nowEpochMs();
+        tev.type = "session/title";
+        tev.data = {{"title", title_utf8}, {"messageSeqs", nlohmann::json::array()}, {"source", {{"kind", "user"}}}};
+        (void)wh.value().appendEvents({std::move(tev)});
+        wh.value().close();
+      }
+    }
+  });
+  status_banner_ = std::wstring(tr(L"会话标题已更新", L"Session renamed"));
+  notifyUiChanged();
+}
+
+void AppController::renameActiveSession(std::wstring new_title) {
+  const std::string target_id = rename_target_session_id_.empty() ? active_session_id_ : rename_target_session_id_;
+  rename_target_session_id_.clear();
+  rename_modal_open_ = false;
+  if (target_id.empty() || new_title.empty()) {
+    notifyUiChanged();
+    return;
+  }
+  renameSessionDirect(target_id, std::move(new_title));
+}
+
+std::optional<AppController::PendingPlanReview> AppController::pendingPlanReview() const {
+  if (isAgentRunning() || active_items_.empty()) return std::nullopt;
+  // 查找最后一轮之后是否产生尚未审阅/忽略的实施方案卡片（兼容顶层 cardType=="plan_review" 与嵌套 planReview 载荷）
+  for (auto it = active_items_.rbegin(); it != active_items_.rend(); ++it) {
+    if (it->kind == ChatDisplayItem::Kind::User) break;
+    if (!it->tool_has_plan_review || !it->hasToolMeta()) continue;
+    const nlohmann::json meta = it->parseToolMeta();
+    const nlohmann::json* prj = nullptr;
+    if (it->tool_card_type == "plan_review") {
+      prj = &meta;
+    } else if (meta.contains("planReview") && meta["planReview"].is_object()) {
+      prj = &meta["planReview"];
+    }
+    if (!prj) continue;
+    if (auto dit = dismissed_plan_ids_.find(active_session_id_);
+        dit != dismissed_plan_ids_.end() && dit->second == it->stable_id) {
+      return std::nullopt;
+    }
+    PendingPlanReview pr;
+    pr.item_stable_id = it->stable_id;
+    pr.title = utf::utf8ToWide(prj->value("title", std::string{"Implementation Plan"}));
+    pr.markdown = utf::utf8ToWide(prj->value("plan", std::string{}));
+    return pr;
+  }
+  return std::nullopt;
+}
+
+void AppController::dismissPlanReview(uint64_t stable_id) {
+  if (!active_session_id_.empty()) {
+    dismissed_plan_ids_[active_session_id_] = stable_id;
+  }
+  for (auto& r : sessions_) {
+    if (r.id == active_session_id_ && r.pending_interaction == "plan") {
+      r.pending_interaction.clear();
+      break;
+    }
+  }
+  notifyUiChanged();
+}
+
+bool AppController::canRetryLastTurn() const noexcept {
+  if (isAgentRunning() || active_items_.empty()) return false;
+  bool has_err = false;
+  for (auto it = active_items_.rbegin(); it != active_items_.rend(); ++it) {
+    if (it->kind == ChatDisplayItem::Kind::TurnError) {
+      has_err = true;
+      continue;
+    }
+    if (it->kind == ChatDisplayItem::Kind::User && !it->body.empty()) {
+      return has_err;
+    }
+    if (it->kind == ChatDisplayItem::Kind::Assistant && !has_err) return false;
+  }
+  return false;
+}
+
+void AppController::retryLastTurn() {
+  if (!canRetryLastTurn()) return;
+  regenerateLastResponse();
+}
+
+// 导出当前活跃会话的明文 JSONL 日志（解压 Zstd V4 帧并按标准单行 Header + Events 序列化输出）
+void AppController::exportActiveSessionLog() {
+  if (active_log_path_.empty()) {
+    showSidebarToast(std::wstring(tr(L"当前会话尚未产生可导出的日志", L"No session log available to export")),
+                     ToastTone::Neutral);
+    return;
+  }
+  el::ui::FileDialogOptions opt;
+  opt.mode = el::ui::FileDialogMode::SaveFile;
+  opt.multiple = false;
+  opt.title = std::wstring(tr(L"导出会话日志", L"Export session log"));
+  opt.defaultName = (active_session_id_.empty() ? L"session" : utf::utf8ToWide(active_session_id_)) + L".jsonl";
+  if (!active_workspace_w_.empty() && !active_workspace_w_.starts_with(L"ssh://")) {
+    opt.initialDir = active_workspace_w_;
+  }
+  opt.filters = {
+      {L"JSONL (*.jsonl)", L"jsonl"},
+      {L"Markdown (*.md)", L"md"},
+      {L"JSON (*.json)", L"json"},
+  };
+  auto chosen = el::ui::showFileDialog(opt);
+  if (chosen.empty() || chosen.front().empty()) return;
+
+  const auto src_log = active_log_path_;
+  const std::filesystem::path dst_path(chosen.front());
+  auto self = shared_from_this();
+  pool_.submit([self, src_log, dst_path]() {
+    auto loaded = self->session_store_->readSession(src_log);
+    if (!loaded) {
+      const std::string err = loaded.error().message;
+      self->postUi([self, err]() {
+        self->showSidebarToast(
+            std::wstring(self->tr(L"导出会话日志失败: ", L"Failed to export session log: ")) + utf::utf8ToWide(err),
+            ToastTone::Warning);
+      }, el::PostScope::Recompose);
+      return;
+    }
+    auto ext = dst_path.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    compat::SessionExportFormat fmt = compat::SessionExportFormat::Jsonl;
+    if (ext == ".md" || ext == ".markdown") fmt = compat::SessionExportFormat::Markdown;
+    else if (ext == ".json") fmt = compat::SessionExportFormat::Json;
+
+    const std::string payload = compat::exportSessionLog(loaded.value().header, loaded.value().events, fmt);
+    std::ofstream out(compat::toNativeLongPath(dst_path), std::ios::binary | std::ios::trunc);
+    bool ok = out.is_open();
+    if (ok) {
+      out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+      out.flush();
+      ok = static_cast<bool>(out);
+    }
+    self->postUi([self, ok]() {
+      self->showSidebarToast(
+          ok ? std::wstring(self->tr(L"已导出会话日志", L"Session log exported"))
+             : std::wstring(self->tr(L"写入导出文件失败", L"Failed to write exported session log")),
+          ok ? ToastTone::Success : ToastTone::Warning);
+    }, el::PostScope::Recompose);
+  });
+}
+
+}  // namespace dsh::ui

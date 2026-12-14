@@ -1,0 +1,917 @@
+#include "agent/agent_loop.h"
+#include "agent/interaction.h"
+#include "agent/session_manager.h"
+#include "agent/surface.h"
+#include "base/crypto.h"
+#include "base/utf.h"
+#include "compat/attachments.h"
+#include "compat/config_store.h"
+#include "compat/credentials.h"
+#include "compat/session_store.h"
+#include "exec/tools/builtin_tools.h"
+#include "exec/world/local_world.h"
+#include "exec/world/world_registry.h"
+#include "llm/provider.h"
+#include "net/http_transport.h"
+#include "plugin/desktop/desktop_builtins.h"
+#include "plugin/plugin_manager.h"
+#include "plugin/services/cua_service.h"
+
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#  include <psapi.h>
+#endif
+
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <numeric>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+
+#define CHECK(expr)                                                                     \
+  do {                                                                                  \
+    if (!(expr)) {                                                                      \
+      std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << " -> " << #expr << '\n'; \
+      ++g_failures;                                                                     \
+    }                                                                                   \
+  } while (0)
+
+struct TempDir {
+  std::filesystem::path path;
+  TempDir() {
+    path = std::filesystem::temp_directory_path() /
+           ("dsh_cua_t_" + dsh::crypto::randomUuidV4().substr(0, 8));
+    std::filesystem::create_directories(path);
+  }
+  ~TempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+};
+
+// 可编程的用户交互门禁桩：用于精准验证三种授权选项与弹窗次数
+class MockInteractionGate final : public dsh::agent::IUserInteractionGate {
+public:
+  std::string reply_label;
+  bool cancel_next = false;
+  int ask_count = 0;
+  std::vector<dsh::agent::UserQuestionItem> last_questions;
+
+  dsh::agent::UserQuestionResponse askQuestions(
+      std::string_view /*session_id*/,
+      std::string_view /*call_id*/,
+      const std::vector<dsh::agent::UserQuestionItem>& questions,
+      std::stop_token /*stop*/) override {
+    ++ask_count;
+    last_questions = questions;
+    dsh::agent::UserQuestionResponse r;
+    if (cancel_next) {
+      r.cancelled = true;
+      return r;
+    }
+    r.answers.push_back({reply_label});
+    return r;
+  }
+};
+
+struct CuaTestHarness {
+  TempDir tmp;
+  dsh::ThreadPool pool{2};
+  std::shared_ptr<dsh::EventBus> bus = std::make_shared<dsh::EventBus>();
+  std::shared_ptr<dsh::net::IHttpTransport> http = dsh::net::createDefaultHttpTransport();
+  std::shared_ptr<dsh::compat::SessionStore> session_store;
+  std::shared_ptr<dsh::compat::AttachmentStore> att_store;
+  std::shared_ptr<dsh::compat::CredentialStore> cred_store;
+  std::shared_ptr<dsh::llm::ProviderRegistry> providers;
+  std::shared_ptr<dsh::agent::ToolRegistry> tools = std::make_shared<dsh::agent::ToolRegistry>();
+  std::shared_ptr<dsh::agent::SlashCommandRegistry> slash_cmds =
+      std::make_shared<dsh::agent::SlashCommandRegistry>();
+  std::shared_ptr<dsh::exec::WorldRegistry> worlds =
+      std::make_shared<dsh::exec::WorldRegistry>(dsh::agent::SandboxMode::DangerFullAccess);
+  std::shared_ptr<dsh::agent::SessionManager> session_mgr;
+  std::unique_ptr<dsh::plugin::PluginManager> plugin_mgr;
+  std::filesystem::path ws_dir;
+
+  explicit CuaTestHarness(bool load_real_user_providers = false) {
+    session_store = std::make_shared<dsh::compat::SessionStore>(tmp.path / "sessions");
+    att_store = std::make_shared<dsh::compat::AttachmentStore>(tmp.path);
+
+    if (load_real_user_providers) {
+      const char* up = std::getenv("USERPROFILE");
+      const std::filesystem::path real_home =
+          up ? (std::filesystem::path(up) / ".dsh") : tmp.path;
+      cred_store = std::make_shared<dsh::compat::CredentialStore>(real_home);
+      providers = std::make_shared<dsh::llm::ProviderRegistry>(http, cred_store);
+      dsh::compat::ConfigStore cfg_store(real_home);
+      auto cfg_res = cfg_store.load();
+      if (cfg_res) providers->loadFromConfig(cfg_res.value());
+    } else {
+      cred_store = std::make_shared<dsh::compat::CredentialStore>(tmp.path);
+      providers = std::make_shared<dsh::llm::ProviderRegistry>(http, cred_store);
+    }
+
+    ws_dir = tmp.path / "workspace";
+    std::filesystem::create_directories(ws_dir);
+    auto base_world =
+        std::make_shared<dsh::exec::LocalWorld>(ws_dir, dsh::agent::SandboxMode::DangerFullAccess);
+    dsh::exec::registerBuiltinTools(*tools, base_world, http);
+
+    session_mgr = std::make_shared<dsh::agent::SessionManager>(
+        session_store, providers, tools, att_store, bus, 4);
+    session_mgr->setWorldResolver([w = worlds](std::string_view sid, std::string_view ws) {
+      return w->resolve(sid, ws);
+    });
+
+    dsh::plugin::PluginHostServices phost;
+    phost.dsh_home = tmp.path;
+    phost.bus = bus;
+    phost.tools = tools;
+    phost.slash_commands = slash_cmds;
+    phost.worlds = worlds;
+    phost.session_mgr = session_mgr;
+    phost.session_store = session_store;
+    phost.cred_store = cred_store;
+    phost.providers = providers;
+    phost.http = http;
+    phost.thread_pool = &pool;
+    plugin_mgr = std::make_unique<dsh::plugin::PluginManager>(std::move(phost));
+    dsh::plugin::registerDesktopBuiltinPlugins(*plugin_mgr);
+    plugin_mgr->startAll();
+  }
+
+  ~CuaTestHarness() {
+    if (plugin_mgr) plugin_mgr->shutdownAll();
+  }
+
+  dsh::agent::ToolExecutionContext makeCtx(std::string_view sid,
+                                           dsh::agent::IUserInteractionGate* gate,
+                                           int delegation_depth = 0) {
+    dsh::agent::ToolExecutionContext ctx;
+    ctx.session_id = std::string(sid);
+    ctx.workspace_root = dsh::utf::wideToUtf8(ws_dir.wstring());
+    ctx.call_id = "call-" + dsh::crypto::randomUuidV4().substr(0, 6);
+    ctx.delegation_depth = delegation_depth;
+    ctx.dsh_home = tmp.path;
+    ctx.attachments = att_store;
+    ctx.interaction = gate;
+    ctx.model_supports_images = true;
+    ctx.for_program = true;
+    return ctx;
+  }
+
+  dsh::agent::ToolResult callCua(const nlohmann::json& args,
+                                 std::string_view sid,
+                                 dsh::agent::IUserInteractionGate* gate,
+                                 int delegation_depth = 0) {
+    auto tool = tools->find("computer_use");
+    CHECK(tool != nullptr);
+    if (!tool) return {"TOOL_MISSING", true};
+    auto ctx = makeCtx(sid, gate, delegation_depth);
+    return tool->execute(args, ctx);
+  }
+};
+
+std::string currentExeName() {
+#ifdef _WIN32
+  wchar_t buf[MAX_PATH]{};
+  DWORD len = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+  if (len > 0) return std::filesystem::path(buf).filename().string();
+#endif
+  return "dsh_cua_tests.exe";
+}
+
+// 1) 验证插件激活、能力探测、应用发现与本进程自保护
+void testCapabilitiesAndSelfGuard() {
+  std::cout << "[TEST 1] Capabilities, discovery & self-protection...\n";
+  CuaTestHarness h;
+  CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
+
+  auto tool = h.tools->find("computer_use");
+  CHECK(tool != nullptr);
+  CHECK(!tool->promptGuidance().empty());
+
+  auto svc = h.plugin_mgr->services().get<dsh::plugin::CuaAccessService>();
+  CHECK(svc != nullptr);
+
+  MockInteractionGate gate;
+  auto cap_res = h.callCua({{"action", "get_capabilities"}}, "s1", &gate);
+  CHECK(!cap_res.is_error);
+  CHECK(cap_res.program_value.has_value());
+  const auto cap = nlohmann::json::parse(cap_res.output);
+  CHECK(cap.value("desktop_interactive", false));
+  CHECK(cap.value("uia_available", false));
+  CHECK(cap.contains("virtual_screen") && cap["virtual_screen"].value("width", 0) > 0);
+  CHECK(cap.contains("virtual_screen") && cap["virtual_screen"].value("height", 0) > 0);
+  CHECK(cap.contains("virtual_screen") && cap["virtual_screen"].value("monitors", 0) >= 1);
+  // 默认关闭系统级键鼠注入（block_system_input=true）：仅暴露 14 个 UIA/截图动作，开启后展开至 24 个
+  CHECK(!cap.value("systemInput", true));
+  CHECK(tool->schema().input_schema["properties"]["action"]["enum"].size() == 14);
+  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", false}}).ok());
+  CHECK(tool->schema().input_schema["properties"]["action"]["enum"].size() == 24);
+  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", true}}).ok());
+  std::cout << "  env: wgc=" << cap.value("wgc_available", false)
+            << " uia=" << cap.value("uia_available", false)
+            << " desk=" << cap["virtual_screen"].value("width", 0) << "x"
+            << cap["virtual_screen"].value("height", 0)
+            << " monitors=" << cap["virtual_screen"].value("monitors", 0) << "\n";
+
+  // list_apps 绝不包含当前测试进程自身
+  auto apps_res = h.callCua({{"action", "list_apps"}}, "s1", &gate);
+  CHECK(!apps_res.is_error);
+  const auto apps = nlohmann::json::parse(apps_res.output);
+  CHECK(apps.contains("apps") && apps["apps"].is_array() && !apps["apps"].empty());
+  const std::string self_exe = currentExeName();
+  for (const auto& a : apps["apps"]) {
+    const std::string ex = a.value("exe_path", std::string{});
+    CHECK(ex.find(self_exe) == std::string::npos);
+  }
+
+  // 即使开启 allow_all_apps，尝试操控自身进程也必须被 SELF_CONTROL_FORBIDDEN 硬拦截
+  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"allow_all_apps", true}}).ok());
+  auto self_res = h.callCua({{"action", "get_app"}, {"selector", self_exe}}, "s1", &gate);
+  CHECK(self_res.is_error);
+  CHECK(self_res.output.find("SELF_CONTROL_FORBIDDEN") != std::string::npos);
+  CHECK(gate.ask_count == 0);
+}
+
+// 2) 验证三选项授权状态机（拒绝/单应用允许/会话全放行）、配置全放行、黑名单、撤销与子代理拦截
+void testConsentModesAndBlacklist() {
+  std::cout << "[TEST 2] Consent state machine, allow-all, blacklist & subagent guard...\n";
+  CuaTestHarness h;
+  CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
+  auto svc = h.plugin_mgr->services().get<dsh::plugin::CuaAccessService>();
+  CHECK(svc != nullptr);
+
+  // 选取两个真实存在的桌面应用（从 list_apps 选前两个非空 selector，确保环境无关）
+  MockInteractionGate gate;
+  auto apps_res = h.callCua({{"action", "list_apps"}}, "s-consent", &gate);
+  CHECK(!apps_res.is_error);
+  const auto apps = nlohmann::json::parse(apps_res.output)["apps"];
+  CHECK(apps.size() >= 2);
+  if (apps.size() < 2) return;
+
+  const auto pickSelector = [](const nlohmann::json& a) -> std::string {
+    if (!a.value("selector", std::string{}).empty()) return a["selector"].get<std::string>();
+    if (!a.value("aumid", std::string{}).empty()) return a["aumid"].get<std::string>();
+    if (!a.value("exe_path", std::string{}).empty()) return a["exe_path"].get<std::string>();
+    return a.value("name", std::string{});
+  };
+  const std::string app1_sel = pickSelector(apps[0]);
+  const std::string app1_id = apps[0].value("app_id", std::string{});
+  const std::string app1_name = apps[0].value("name", std::string{});
+  const std::string app2_sel = pickSelector(apps[1]);
+  std::cout << "  app1=" << app1_name << " | app2=" << apps[1].value("name", std::string{}) << "\n";
+
+  // 2a) 子智能体不允许直接弹应用授权卡
+  auto sub_res = h.callCua({{"action", "get_app"}, {"selector", app1_sel}}, "s-sub", &gate, 1);
+  CHECK(sub_res.is_error && sub_res.output.find("APP_APPROVAL_UNAVAILABLE") != std::string::npos);
+  CHECK(gate.ask_count == 0);
+
+  // 2b) 用户选择「拒绝（本次会话）」-> 缓存拒绝结果不重复弹窗 -> clearRefusal 后重新询问
+  gate.reply_label = "拒绝（本次会话）";
+  auto deny1 = h.callCua({{"action", "get_app"}, {"selector", app1_sel}}, "s-deny", &gate);
+  CHECK(deny1.is_error && deny1.output.find("APP_ACCESS_DENIED") != std::string::npos);
+  CHECK(gate.ask_count == 1);
+  CHECK(gate.last_questions.size() == 1 && gate.last_questions[0].options.size() == 5);
+
+  auto deny2 = h.callCua({{"action", "get_app"}, {"selector", app1_sel}}, "s-deny", &gate);
+  CHECK(deny2.is_error && deny2.output.find("APP_ACCESS_DENIED") != std::string::npos);
+  CHECK(gate.ask_count == 1);  // 绝不重复弹窗
+
+  auto rows_deny = svc->listSessionDecisions("s-deny");
+  CHECK(rows_deny.size() == 1 && rows_deny[0].state == dsh::plugin::CuaAppDecisionState::Denied);
+  svc->clearRefusal("s-deny", app1_id);
+  CHECK(svc->listSessionDecisions("s-deny").empty());
+
+  // 2c) 用户选择「允许此应用（本次会话）」-> 颁发 handle -> revokeApp 立即失效
+  gate.reply_label = "允许此应用（本次会话）";
+  auto allow1 = h.callCua({{"action", "get_app"}, {"selector", app1_sel}}, "s-deny", &gate);
+  CHECK(!allow1.is_error);
+  CHECK(gate.ask_count == 2);
+  const std::string handle1 = nlohmann::json::parse(allow1.output).value("app_handle", std::string{});
+  CHECK(!handle1.empty());
+  auto rows_allow = svc->listSessionDecisions("s-deny");
+  CHECK(rows_allow.size() == 1 && rows_allow[0].state == dsh::plugin::CuaAppDecisionState::Allowed);
+
+  svc->revokeApp("s-deny", app1_id);
+  auto after_revoke = h.callCua({{"action", "list_windows"}, {"app_handle", handle1}}, "s-deny", &gate);
+  CHECK(after_revoke.is_error && after_revoke.output.find("APP_ACCESS_DENIED") != std::string::npos);
+
+  // 2d) 用户在弹窗中选择「允许所有应用（本次会话不再询问）」-> 第二个应用免询问放行 -> 可撤销
+  gate.ask_count = 0;
+  gate.reply_label = "允许所有应用（本次会话不再询问）";
+  auto all1 = h.callCua({{"action", "get_app"}, {"selector", app1_sel}}, "s-all", &gate);
+  CHECK(!all1.is_error);
+  CHECK(gate.ask_count == 1);
+  CHECK(svc->isSessionAllowAll("s-all"));
+
+  auto all2 = h.callCua({{"action", "get_app"}, {"selector", app2_sel}}, "s-all", &gate);
+  CHECK(!all2.is_error);
+  CHECK(gate.ask_count == 1);  // 第二个应用不再弹窗
+
+  svc->setSessionAllowAll("s-all", false);
+  CHECK(!svc->isSessionAllowAll("s-all"));
+
+  // 2e) 全局配置 allow_all_apps=true + blocked_apps 硬黑名单始终优先
+  CHECK(h.plugin_mgr->updatePluginConfig(
+                        "computer-use",
+                        {{"allow_all_apps", true}, {"blocked_apps", nlohmann::json::array({app1_name})}})
+            .ok());
+  gate.ask_count = 0;
+  auto blk_res = h.callCua({{"action", "get_app"}, {"selector", app1_sel}}, "s-cfg", &gate);
+  CHECK(blk_res.is_error && blk_res.output.find("APP_ACCESS_DENIED") != std::string::npos);
+  CHECK(gate.ask_count == 0);
+
+  auto pass_res = h.callCua({{"action", "get_app"}, {"selector", app2_sel}}, "s-cfg", &gate);
+  CHECK(!pass_res.is_error);
+  CHECK(gate.ask_count == 0);
+}
+
+// 在 UIA 树文本中查找匹配指定角色与关键词的元素 ID
+std::string findTreeElementByRole(const std::string& tree_text,
+                                  std::string_view role_prefix,
+                                  std::initializer_list<std::string_view> hints = {}) {
+  std::istringstream iss(tree_text);
+  std::string line;
+  while (std::getline(iss, line)) {
+    const size_t lb = line.find("[e");
+    if (lb == std::string::npos) continue;
+    const size_t rb = line.find(']', lb);
+    if (rb == std::string::npos) continue;
+    if (!role_prefix.empty() && line.find(role_prefix) == std::string::npos) continue;
+    if (hints.size() == 0) return line.substr(lb + 1, rb - lb - 1);
+    for (auto tok : hints) {
+      if (line.find(tok) != std::string::npos) {
+        return line.substr(lb + 1, rb - lb - 1);
+      }
+    }
+  }
+  return {};
+}
+
+// 3) 实机 Win32 应用（charmap.exe）端到端：启动 -> 窗口枚举 -> 激活 -> UIA 树 -> set_value / list_actions / invoke -> 截图 -> 键鼠与按住释放
+void testRealDesktopWin32UiaWgcAndInput(const std::filesystem::path& save_shot_path) {
+  std::cout << "[TEST 3] Real Win32 App charmap.exe (UIA + Capture + Input + HeldKeys)...\n";
+  CuaTestHarness h;
+  CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
+  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"allow_all_apps", true}}).ok());
+
+  MockInteractionGate gate;
+  const std::string target_exe = "C:\\Windows\\System32\\charmap.exe";
+
+  auto app_res = h.callCua({{"action", "get_app"}, {"selector", target_exe}}, "s-win32", &gate);
+  if (app_res.is_error) std::cerr << "  get_app failed: " << app_res.output << "\n";
+  CHECK(!app_res.is_error);
+  if (app_res.is_error) return;
+  const std::string handle = nlohmann::json::parse(app_res.output).value("app_handle", std::string{});
+
+  auto lw_res = h.callCua({{"action", "list_windows"}, {"app_handle", handle}}, "s-win32", &gate);
+  CHECK(!lw_res.is_error);
+  auto wins = nlohmann::json::parse(lw_res.output)["windows"];
+  if (wins.empty()) {
+    auto launch_res = h.callCua({{"action", "launch_app"}, {"app_handle", handle}}, "s-win32", &gate);
+    if (launch_res.is_error) std::cerr << "  launch_app failed: " << launch_res.output << "\n";
+    CHECK(!launch_res.is_error);
+    lw_res = h.callCua({{"action", "list_windows"}, {"app_handle", handle}}, "s-win32", &gate);
+    CHECK(!lw_res.is_error);
+    wins = nlohmann::json::parse(lw_res.output)["windows"];
+  }
+  std::cout << "  charmap windows found: " << wins.size() << "\n";
+  CHECK(!wins.empty());
+  if (wins.empty()) return;
+
+  const std::string wid = wins[0].value("window_id", std::string{});
+  const uint64_t hwnd_val = std::stoull(wid, nullptr, 0);
+
+  // 确保测试结束时关闭测试目标窗口
+  struct WinCloser {
+    uint64_t hv;
+    ~WinCloser() {
+#ifdef _WIN32
+      if (hv != 0) PostMessageW(reinterpret_cast<HWND>(static_cast<uintptr_t>(hv)), WM_CLOSE, 0, 0);
+#endif
+    }
+  } closer{hwnd_val};
+
+  auto act_res = h.callCua({{"action", "activate"}, {"app_handle", handle}, {"window_id", wid}}, "s-win32", &gate);
+  const bool activated = !act_res.is_error;
+  if (!activated) {
+    // 非活跃隔离测试桌面（如 exebox）无前景锁时，activate 必须 fail-closed 返回 FOREGROUND_DENIED
+    std::cout << "  activate returned expected non-active-desktop guard: " << act_res.output << "\n";
+    CHECK(act_res.output.find("FOREGROUND_DENIED") != std::string::npos);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+  // 读取 UIA 语义树
+  auto st_res = h.callCua({{"action", "get_state"}, {"app_handle", handle}, {"window_id", wid}, {"details", true}},
+                          "s-win32", &gate);
+  if (st_res.is_error) std::cerr << "  get_state failed: " << st_res.output << "\n";
+  CHECK(!st_res.is_error);
+  if (st_res.is_error) return;
+  CHECK(st_res.program_value.has_value());
+  const std::string snap_id = st_res.program_value->value("snapshot_id", std::string{});
+  const int el_count = st_res.program_value->value("element_count", 0);
+  const std::string tree = st_res.program_value->value("tree", std::string{});
+  std::cout << "  UIA snapshot=" << snap_id << " elements=" << el_count << "\n";
+  CHECK(!snap_id.empty() && el_count > 5);
+
+  // 通过 UIA set_value 向「要复制的字符」Edit 控件写入文本并复核回读
+  const std::string edit_id = findTreeElementByRole(tree, "Edit", {"要复制", "Characters to copy", "copy"});
+  const std::string edit_fallback = edit_id.empty() ? findTreeElementByRole(tree, "Edit") : edit_id;
+  std::cout << "  edit_id=" << edit_fallback << "\n";
+  CHECK(!edit_fallback.empty());
+  if (!edit_fallback.empty()) {
+    auto set_res = h.callCua({{"action", "set_value"},
+                              {"app_handle", handle},
+                              {"window_id", wid},
+                              {"snapshot_id", snap_id},
+                              {"element_id", edit_fallback},
+                              {"value", "DSH-CUA-OK"}},
+                             "s-win32", &gate);
+    if (set_res.is_error) std::cerr << "  set_value failed: " << set_res.output << "\n";
+    CHECK(!set_res.is_error);
+
+    auto st2 = h.callCua({{"action", "get_state"}, {"app_handle", handle}, {"window_id", wid}, {"details", true}},
+                         "s-win32", &gate);
+    const std::string tree2 = st2.program_value->value("tree", std::string{});
+    CHECK(tree2.find("DSH-CUA-OK") != std::string::npos);
+    std::cout << "  UIA set_value verified: DSH-CUA-OK present in tree\n";
+  }
+
+  // 验证 list_actions 与 checkbox toggle / button invoke
+  const std::string chk_id = findTreeElementByRole(tree, "CheckBox");
+  const std::string btn_id = findTreeElementByRole(tree, "Button", {"复制", "Copy", "选择", "Select"});
+  std::cout << "  chk_id=" << chk_id << " btn_id=" << btn_id << "\n";
+  if (!btn_id.empty()) {
+    auto la = h.callCua({{"action", "list_actions"}, {"snapshot_id", snap_id}, {"element_id", btn_id}},
+                        "s-win32", &gate);
+    CHECK(!la.is_error);
+    std::cout << "  button actions: " << la.output << "\n";
+  }
+  if (!chk_id.empty()) {
+    auto pa = h.callCua({{"action", "perform_action"},
+                         {"snapshot_id", snap_id},
+                         {"element_id", chk_id},
+                         {"uia_action", "toggle"}},
+                        "s-win32", &gate);
+    if (pa.is_error) std::cerr << "  toggle failed: " << pa.output << "\n";
+    CHECK(!pa.is_error);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  }
+
+  // 验证过期 snapshot_id 被拒绝
+  auto stale = h.callCua(
+      {{"action", "invoke"}, {"app_handle", handle}, {"window_id", wid}, {"snapshot_id", "snap-bogus"}, {"element_id", "e1"}},
+      "s-win32", &gate);
+  CHECK(stale.is_error && stale.output.find("STALE_SNAPSHOT") != std::string::npos);
+
+  // 验证不支持视觉输入模型时明确拦截 screenshot
+  {
+    auto tool = h.tools->find("computer_use");
+    auto ctx_no_img = h.makeCtx("s-win32", &gate);
+    ctx_no_img.model_supports_images = false;
+    auto no_img_res = tool->execute({{"action", "screenshot"}, {"app_handle", handle}, {"window_id", wid}}, ctx_no_img);
+    CHECK(no_img_res.is_error && no_img_res.output.find("MODEL_DOES_NOT_SUPPORT_IMAGES") != std::string::npos);
+  }
+
+  // 实机单窗口截图（WGC 优先，必要时回退 PrintWindow）并校验归一化图像与附件落盘
+  auto shot_res = h.callCua({{"action", "screenshot"}, {"app_handle", handle}, {"window_id", wid}}, "s-win32", &gate);
+  if (shot_res.is_error) std::cerr << "  screenshot failed: " << shot_res.output << "\n";
+  CHECK(!shot_res.is_error);
+  if (!shot_res.is_error) {
+    CHECK(shot_res.meta.has_value() && (*shot_res.meta)["cardType"] == "computer_use_screenshot");
+    const std::string method = shot_res.meta->value("captureMethod", std::string{});
+    const int sw = shot_res.meta->value("width", 0);
+    const int sh = shot_res.meta->value("height", 0);
+    std::cout << "  screenshot: method=" << method << " size=" << sw << "x" << sh << "\n";
+    CHECK(sw > 0 && sh > 0);
+    CHECK(method == "wgc" || method == "print_window" || method == "bitblt");
+    CHECK(!shot_res.extra_blocks.empty() && !shot_res.extra_blocks[0].image_hash.empty());
+
+    if (!save_shot_path.empty() && !shot_res.extra_blocks.empty()) {
+      auto bytes = h.att_store->getBytes(shot_res.extra_blocks[0].image_hash);
+      if (bytes) {
+        std::ofstream ofs(save_shot_path, std::ios::binary);
+        ofs.write(reinterpret_cast<const char*>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
+        std::cout << "  saved screenshot -> " << save_shot_path.string() << " (" << bytes->size() << " bytes)\n";
+      }
+    }
+  }
+
+  // 默认阻断系统键鼠注入：send_key_event 必须返回 SYSTEM_INPUT_BLOCKED
+  auto blocked_res = h.callCua(
+      {{"action", "send_key_event"}, {"app_handle", handle}, {"window_id", wid}, {"key", "Shift"}, {"direction", "down"}},
+      "s-win32", &gate);
+  CHECK(blocked_res.is_error && blocked_res.output.find("SYSTEM_INPUT_BLOCKED") != std::string::npos);
+
+  // 允许系统键鼠输入（block_system_input=false）后验证 send_key_event：前景激活态测试按住提醒与释放，非活跃桌面态测试 FOREGROUND_REQUIRED 护栏
+  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", false}}).ok());
+  auto hold_res = h.callCua(
+      {{"action", "send_key_event"}, {"app_handle", handle}, {"window_id", wid}, {"key", "Shift"}, {"direction", "down"}},
+      "s-win32", &gate);
+  if (activated) {
+    CHECK(!hold_res.is_error);
+    CHECK(!hold_res.deferred_messages.empty() &&
+          hold_res.deferred_messages[0].content[0].text.find("<system-reminder>") != std::string::npos);
+
+    auto rel_res = h.callCua({{"action", "release_held_inputs"}}, "s-win32", &gate);
+    CHECK(!rel_res.is_error);
+    CHECK(nlohmann::json::parse(rel_res.output).value("released", 0) == 1);
+    CHECK(rel_res.deferred_messages.empty());
+  } else {
+    CHECK(hold_res.is_error && hold_res.output.find("FOREGROUND_REQUIRED") != std::string::npos);
+    std::cout << "  foreground guard verified on non-active desktop: " << hold_res.output << "\n";
+  }
+}
+
+// 4) 使用本地已配置的真实模型 API 跑一次聊天区 AgentLoop 端到端桌面操控
+void testLiveAgentE2E(const std::filesystem::path& save_shot_path) {
+  std::cout << "[TEST 4] Live AgentLoop E2E with configured LLM API...\n";
+  CuaTestHarness h(/*load_real_user_providers=*/true);
+  CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
+  // 默认开启逐应用授权模式，验证真实 AgentLoop 中的授权弹窗闭环
+  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"allow_all_apps", false}}).ok());
+
+  const char* up = std::getenv("USERPROFILE");
+  dsh::compat::ConfigStore cfg_store(up ? (std::filesystem::path(up) / ".dsh") : h.tmp.path);
+  auto cfg_res = cfg_store.load();
+  CHECK(cfg_res.ok());
+  if (!cfg_res) return;
+  const std::string provider = cfg_res->default_provider.empty() ? "k40" : cfg_res->default_provider;
+  const std::string model = cfg_res->default_model.empty() ? "deepseek-v4.1-flash" : cfg_res->default_model;
+  std::cout << "  Using provider=" << provider << " model=" << model << "\n";
+
+  MockInteractionGate gate;
+  gate.reply_label = "允许此应用（本次会话）";
+
+  const std::string ws = dsh::utf::wideToUtf8(h.ws_dir.wstring());
+  dsh::compat::SessionHeader hdr;
+  hdr.id = "sess-cua-e2e";
+  hdr.created_at_ms = 1000;
+  hdr.cwd = ws;
+  dsh::agent::AgentOptions opts;
+  opts.selection = {provider, model, "off", 4096};
+  opts.workspace_root = ws;
+  opts.approval_policy = "auto";
+  opts.max_steps_per_turn = 16;
+
+  auto loop_res = h.session_mgr->createAndAttach(hdr, opts);
+  CHECK(loop_res.ok());
+  if (!loop_res) return;
+  auto loop = loop_res.value();
+  loop->setInteractionGate(&gate);
+
+  loop->enqueueMessage(
+      "请使用 computer_use 工具操作 Windows 字符映射表（路径 C:\\Windows\\System32\\charmap.exe）："
+      "1) 调用 get_app 获取授权，如未运行则调用 launch_app 启动；"
+      "2) 调用 get_state(details=true) 读取窗口 UI 树（无需等待前景激活）；"
+      "3) 找到「复制字符」Edit 输入框并调用 set_value 填入 DSH-CUA-2026；"
+      "4) 重新读取 UI 树确认文本已写入，并调用 screenshot 截取一张窗口截图；"
+      "5) 最后简洁汇报写入结果与截屏状态。");
+  auto turn_res = loop->runPendingTurns();
+  if (!turn_res) {
+    std::cerr << "  runPendingTurns failed: " << turn_res.error().code << " " << turn_res.error().message << "\n";
+  }
+  CHECK(turn_res.ok());
+
+  int cua_calls = 0;
+  bool used_set_value = false;
+  bool took_screenshot = false;
+  std::string last_shot_hash;
+  std::string final_text;
+
+  const auto msgs = dsh::agent::deriveMessages(loop->eventsSnapshot());
+  for (const auto& m : msgs) {
+    for (const auto& b : m.content) {
+      if (b.type == dsh::llm::ContentBlock::Type::ToolCall && b.tool_name == "computer_use") {
+        ++cua_calls;
+        std::cout << "  [ToolCall #" << cua_calls << "] " << b.tool_arguments << "\n";
+        if (b.tool_arguments.find("\"set_value\"") != std::string::npos) used_set_value = true;
+        if (b.tool_arguments.find("\"screenshot\"") != std::string::npos) took_screenshot = true;
+      } else if (m.role == dsh::llm::Message::Role::Tool && b.type == dsh::llm::ContentBlock::Type::Image) {
+        last_shot_hash = b.image_hash;
+      } else if (m.role == dsh::llm::Message::Role::Assistant && b.type == dsh::llm::ContentBlock::Type::Text &&
+                 !b.text.empty()) {
+        final_text = b.text;
+      }
+    }
+  }
+
+  std::cout << "  Consent prompts triggered: " << gate.ask_count << "\n";
+  std::cout << "  Total computer_use calls: " << cua_calls
+            << " (set_value=" << used_set_value << ", screenshot=" << took_screenshot << ")\n";
+  std::cout << "  Final Assistant Answer:\n" << final_text << "\n";
+
+  if (!save_shot_path.empty() && !last_shot_hash.empty()) {
+    auto bytes = h.att_store->getBytes(last_shot_hash);
+    if (bytes) {
+      std::ofstream ofs(save_shot_path, std::ios::binary);
+      ofs.write(reinterpret_cast<const char*>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
+      std::cout << "  Saved Agent screenshot -> " << save_shot_path.string() << "\n";
+    }
+  }
+
+  CHECK(gate.ask_count == 1);
+  CHECK(cua_calls >= 4);
+  CHECK(used_set_value);
+  CHECK(took_screenshot && !last_shot_hash.empty());
+  CHECK(final_text.find("DSH-CUA-2026") != std::string::npos);
+
+  // 关闭测试期间打开的字符映射表窗口
+#ifdef _WIN32
+  if (HWND cm = FindWindowW(nullptr, L"字符映射表")) PostMessageW(cm, WM_CLOSE, 0, 0);
+  if (HWND cm2 = FindWindowW(nullptr, L"Character Map")) PostMessageW(cm2, WM_CLOSE, 0, 0);
+#endif
+}
+
+// 5) 性能基准与 50 轮资源/内存泄漏压测（--perf-bench）
+void runPerfBench() {
+  using Clock = std::chrono::steady_clock;
+  auto msOf = [](Clock::time_point a, Clock::time_point b) {
+    return std::chrono::duration<double, std::milli>(b - a).count();
+  };
+  auto report = [](const char* label, std::vector<double> samples) {
+    if (samples.empty()) return;
+    const double cold = samples.front();
+    std::sort(samples.begin(), samples.end());
+    const double sum = std::accumulate(samples.begin(), samples.end(), 0.0);
+    const double mean = sum / static_cast<double>(samples.size());
+    const double p50 = samples[samples.size() / 2];
+    const double p95 = samples[std::min(samples.size() - 1, (samples.size() * 95) / 100)];
+    const double mx = samples.back();
+    std::cout << std::left << std::setw(28) << label << " n=" << std::setw(3) << samples.size()
+              << std::fixed << std::setprecision(2)
+              << " cold=" << std::setw(7) << cold << "ms"
+              << " mean=" << std::setw(7) << mean << "ms"
+              << " p50=" << std::setw(7) << p50 << "ms"
+              << " p95=" << std::setw(7) << p95 << "ms"
+              << " max=" << std::setw(7) << mx << "ms\n";
+  };
+
+  struct ProcSnap {
+    double ws_mb = 0, priv_mb = 0;
+    DWORD gdi = 0, user = 0, handles = 0;
+  };
+  auto snapProc = []() -> ProcSnap {
+    ProcSnap s;
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) {
+      s.ws_mb = static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0);
+      s.priv_mb = static_cast<double>(pmc.PrivateUsage) / (1024.0 * 1024.0);
+    }
+    s.gdi = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    s.user = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    GetProcessHandleCount(GetCurrentProcess(), &s.handles);
+#endif
+    return s;
+  };
+
+  std::cout << std::unitbuf << "=== CUA Performance & Soak Benchmark ===\n";
+  CuaTestHarness h;
+  CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
+  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"allow_all_apps", true}}).ok());
+  auto svc = h.plugin_mgr->services().get<dsh::plugin::CuaAccessService>();
+  MockInteractionGate gate;
+
+  // 1) queryEnvStatus (UI 设置页重绘路径)
+  {
+    std::vector<double> v;
+    for (int i = 0; i < 30; ++i) {
+      auto t0 = Clock::now();
+      auto st = svc->queryEnvStatus();
+      auto t1 = Clock::now();
+      (void)st;
+      v.push_back(msOf(t0, t1));
+    }
+    report("queryEnvStatus (UI path)", std::move(v));
+  }
+
+  // 2) list_apps
+  {
+    std::vector<double> v;
+    for (int i = 0; i < 10; ++i) {
+      auto t0 = Clock::now();
+      auto r = h.callCua({{"action", "list_apps"}}, "s-perf", &gate);
+      auto t1 = Clock::now();
+      CHECK(!r.is_error);
+      v.push_back(msOf(t0, t1));
+    }
+    report("list_apps", std::move(v));
+  }
+
+  // 启动实机目标窗口 charmap.exe
+  const std::string target_exe = "C:\\Windows\\System32\\charmap.exe";
+  auto app_res = h.callCua({{"action", "get_app"}, {"selector", target_exe}}, "s-perf", &gate);
+  CHECK(!app_res.is_error);
+  const std::string handle = nlohmann::json::parse(app_res.output).value("app_handle", std::string{});
+  auto lw = nlohmann::json::parse(h.callCua({{"action", "list_windows"}, {"app_handle", handle}}, "s-perf", &gate).output)["windows"];
+  if (lw.empty()) {
+    CHECK(!h.callCua({{"action", "launch_app"}, {"app_handle", handle}}, "s-perf", &gate).is_error);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    lw = nlohmann::json::parse(h.callCua({{"action", "list_windows"}, {"app_handle", handle}}, "s-perf", &gate).output)["windows"];
+  }
+  CHECK(!lw.empty());
+  if (lw.empty()) return;
+  const std::string wid = lw[0].value("window_id", std::string{});
+  const uint64_t hwnd_val = std::stoull(wid, nullptr, 0);
+  struct Closer {
+    uint64_t hv;
+    ~Closer() {
+#ifdef _WIN32
+      if (hv != 0) PostMessageW(reinterpret_cast<HWND>(static_cast<uintptr_t>(hv)), WM_CLOSE, 0, 0);
+#endif
+    }
+  } closer{hwnd_val};
+
+  // 触发一次 activate（BringWindowToTop）确保测试目标窗口控件完成初始布局（避免 offscreen）
+  (void)h.callCua({{"action", "activate"}, {"app_handle", handle}, {"window_id", wid}}, "s-perf", &gate);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+  // 3) get_app (cached consent)
+  {
+    std::vector<double> v;
+    for (int i = 0; i < 10; ++i) {
+      auto t0 = Clock::now();
+      auto r = h.callCua({{"action", "get_app"}, {"selector", target_exe}}, "s-perf", &gate);
+      auto t1 = Clock::now();
+      CHECK(!r.is_error);
+      v.push_back(msOf(t0, t1));
+    }
+    report("get_app (cached)", std::move(v));
+  }
+
+  // 4) list_windows
+  {
+    std::vector<double> v;
+    for (int i = 0; i < 30; ++i) {
+      auto t0 = Clock::now();
+      auto r = h.callCua({{"action", "list_windows"}, {"app_handle", handle}}, "s-perf", &gate);
+      auto t1 = Clock::now();
+      CHECK(!r.is_error);
+      v.push_back(msOf(t0, t1));
+    }
+    report("list_windows", std::move(v));
+  }
+
+  // 5) get_state (compact & details)
+  std::string snap_id, edit_id, btn_id;
+  {
+    std::vector<double> v_compact, v_details;
+    for (int i = 0; i < 30; ++i) {
+      auto t0 = Clock::now();
+      auto r = h.callCua({{"action", "get_state"}, {"app_handle", handle}, {"window_id", wid}}, "s-perf", &gate);
+      auto t1 = Clock::now();
+      CHECK(!r.is_error);
+      v_compact.push_back(msOf(t0, t1));
+    }
+    for (int i = 0; i < 30; ++i) {
+      auto t0 = Clock::now();
+      auto r = h.callCua({{"action", "get_state"}, {"app_handle", handle}, {"window_id", wid}, {"details", true}},
+                         "s-perf", &gate);
+      auto t1 = Clock::now();
+      CHECK(!r.is_error);
+      v_details.push_back(msOf(t0, t1));
+      if (i == 29 && r.program_value) {
+        snap_id = r.program_value->value("snapshot_id", std::string{});
+        const std::string tree = r.program_value->value("tree", std::string{});
+        std::cout << "  [UIA elements=" << r.program_value->value("element_count", 0) << "] tree=" << tree.substr(0, 120) << "\n";
+        edit_id = findTreeElementByRole(tree, "Edit", {"复制", "Characters to copy", "copy"});
+        if (edit_id.empty()) edit_id = findTreeElementByRole(tree, "Edit");
+        btn_id = findTreeElementByRole(tree, "Button", {"复制", "Copy", "选择", "Select"});
+        std::cout << "  [targets edit_id=" << edit_id << " btn_id=" << btn_id << "]\n";
+      }
+    }
+    report("get_state (compact)", std::move(v_compact));
+    report("get_state (details=true)", std::move(v_details));
+  }
+
+  // 6) set_value & list_actions
+  if (!edit_id.empty()) {
+    std::vector<double> v;
+    for (int i = 0; i < 5; ++i) {
+      auto t0 = Clock::now();
+      auto r = h.callCua({{"action", "set_value"},
+                          {"app_handle", handle},
+                          {"window_id", wid},
+                          {"snapshot_id", snap_id},
+                          {"element_id", edit_id},
+                          {"value", "PERF-" + std::to_string(i)}},
+                         "s-perf", &gate);
+      auto t1 = Clock::now();
+      if (r.is_error) std::cerr << "  set_value[" << i << "] err: " << r.output << "\n";
+      CHECK(!r.is_error);
+      v.push_back(msOf(t0, t1));
+    }
+    report("set_value (UIA)", std::move(v));
+  }
+  if (!btn_id.empty()) {
+    std::vector<double> v;
+    for (int i = 0; i < 30; ++i) {
+      auto t0 = Clock::now();
+      auto r = h.callCua({{"action", "list_actions"}, {"snapshot_id", snap_id}, {"element_id", btn_id}},
+                         "s-perf", &gate);
+      auto t1 = Clock::now();
+      CHECK(!r.is_error);
+      v.push_back(msOf(t0, t1));
+    }
+    report("list_actions (UIA)", std::move(v));
+  }
+
+  // 7) screenshot (采集 + PNG 编码 + 归一化 + 落盘)
+  {
+    std::vector<double> v;
+    std::string last_method;
+    for (int i = 0; i < 20; ++i) {
+      auto t0 = Clock::now();
+      auto r = h.callCua({{"action", "screenshot"}, {"app_handle", handle}, {"window_id", wid}}, "s-perf", &gate);
+      auto t1 = Clock::now();
+      CHECK(!r.is_error);
+      if (r.meta) last_method = r.meta->value("captureMethod", std::string{});
+      v.push_back(msOf(t0, t1));
+    }
+    std::cout << "  [screenshot method=" << last_method << "]\n";
+    report("screenshot (full pipeline)", std::move(v));
+  }
+
+  // 8) 50 轮连续压测检查内存 / GDI / USER / 内核句柄泄漏（分别统计 get_state 与 screenshot 贡献）
+  const ProcSnap b_uia = snapProc();
+  for (int i = 0; i < 50; ++i) {
+    auto st = h.callCua({{"action", "get_state"}, {"app_handle", handle}, {"window_id", wid}}, "s-perf", &gate);
+    CHECK(!st.is_error);
+  }
+  const ProcSnap a_uia = snapProc();
+  std::cout << "[SOAK 50x get_state] Handles: " << b_uia.handles << " -> " << a_uia.handles
+            << " | GDI: " << b_uia.gdi << " -> " << a_uia.gdi << "\n";
+
+  const ProcSnap before = snapProc();
+  for (int i = 0; i < 50; ++i) {
+    auto st = h.callCua({{"action", "get_state"}, {"app_handle", handle}, {"window_id", wid}}, "s-perf", &gate);
+    CHECK(!st.is_error);
+    auto sh = h.callCua({{"action", "screenshot"}, {"app_handle", handle}, {"window_id", wid}}, "s-perf", &gate);
+    CHECK(!sh.is_error);
+  }
+  const ProcSnap after = snapProc();
+  std::cout << std::fixed << std::setprecision(2)
+            << "[SOAK 50x] WS: " << before.ws_mb << " -> " << after.ws_mb << " MB (delta "
+            << (after.ws_mb - before.ws_mb) << " MB)\n"
+            << "[SOAK 50x] Priv: " << before.priv_mb << " -> " << after.priv_mb << " MB (delta "
+            << (after.priv_mb - before.priv_mb) << " MB)\n"
+            << "[SOAK 50x] GDI: " << before.gdi << " -> " << after.gdi
+            << " | USER: " << before.user << " -> " << after.user
+            << " | Handles: " << before.handles << " -> " << after.handles << "\n";
+  // 严格防泄漏护栏：50 轮复合操作后 GDI/USER 零增长（容忍 <= 4），句柄增量 <= 16，私有内存增量 <= 25 MB
+  CHECK(after.gdi <= before.gdi + 4);
+  CHECK(after.user <= before.user + 4);
+  CHECK(after.handles <= before.handles + 16);
+  CHECK(after.priv_mb - before.priv_mb <= 25.0);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+#ifdef _WIN32
+  SetConsoleOutputCP(CP_UTF8);
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+#endif
+  bool live_e2e = false;
+  bool perf_bench = false;
+  std::filesystem::path save_shot;
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view a = argv[i];
+    if (a == "--live-agent-e2e") live_e2e = true;
+    else if (a == "--perf-bench") perf_bench = true;
+    else if (a == "--save-screenshot" && i + 1 < argc) save_shot = argv[++i];
+  }
+
+  if (perf_bench) {
+    runPerfBench();
+  } else if (live_e2e) {
+    testLiveAgentE2E(save_shot);
+  } else {
+    testCapabilitiesAndSelfGuard();
+    testConsentModesAndBlacklist();
+    testRealDesktopWin32UiaWgcAndInput(save_shot);
+  }
+
+  if (g_failures == 0) {
+    std::cout << "[PASS] All CUA checks passed!\n";
+    return 0;
+  }
+  std::cerr << "[SUMMARY] " << g_failures << " check(s) failed.\n";
+  return 1;
+}

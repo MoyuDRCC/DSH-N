@@ -1,0 +1,209 @@
+#pragma once
+
+#include "agent/tool.h"
+#include "compat/attachments.h"
+#include "compat/session_types.h"
+#include "llm/types.h"
+
+#include <nlohmann/json.hpp>
+
+#include <functional>
+#include <optional>
+#include <shared_mutex>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace dsh::agent {
+
+// 贯穿所有插件钩子的轻量会话上下文标识
+struct SessionRef {
+  std::string session_id;
+  std::string workspace_uri;
+  int delegation_depth = 0;
+  bool plan_mode = false;
+  std::string origin;
+};
+
+// 首轮会话启动时由插件注入的结构化上下文条目
+struct SessionBootstrapItem {
+  // 对齐原版 DSH 三类上下文通道：
+  // - SystemPrompt: 合并进 system/message 系统提示词段落（MCP 服务指令、Timeline 指引、目录插件提示词）
+  // - RuntimeContext: 合并进单条 runtime-context 环境快照（subagent:identity、tool:subagent:depth 等）
+  // - ContextMessage: 作为独立 user/message 上下文注入条目
+  enum class Target { SystemPrompt, RuntimeContext, ContextMessage };
+
+  std::string kind;     // 如 "plugin-context" / "mcp-instructions" / "runtime-context"
+  std::string name;     // 段落或条目唯一标识，如 "subagent:identity" / "mcp:dbx"
+  std::string content;  // 正文内容
+  nlohmann::json metadata = nlohmann::json::object();
+  Target target = Target::ContextMessage;
+  int order = 0;
+  bool required = false;
+};
+
+// 钩子 1：每步前会话上下文与工具遮蔽收集器（Waterfall）
+struct SessionBootstrapContext {
+  SessionRef session;
+  bool enable_default_agents_md = true;
+  bool enable_default_skills = true;
+  std::vector<compat::SkillDescriptor> extra_skills;
+  std::vector<SessionBootstrapItem> extra_items;
+  int turn = 0;
+  int step = 0;
+  std::unordered_set<std::string> masked_tools;
+};
+
+// 钩子 2：单步模型请求前准备上下文（Waterfall）
+// 注意：为保护前缀 KV Cache，仅在会话/回合级裁剪 tool_schemas，动态提醒追加至尾部
+struct StepPrepareContext {
+  SessionRef session;
+  int turn = 0;
+  int step = 0;
+  llm::ModelSelection selection;
+  std::vector<llm::ToolSchema> tool_schemas;
+  std::vector<std::string> tail_reminders;
+  std::vector<llm::Message> injected_user_messages;  // 需落盘为标准 user/message 的插件回执消息
+};
+
+// 钩子 4：工具执行后拦截上下文（Waterfall，位于 SpillPolicy 落盘前）
+struct ToolPostExecuteContext {
+  SessionRef session;
+  int turn = 0;
+  int step = 0;
+  std::string tool_name;
+  std::string call_id;
+  nlohmann::json parsed_args;
+  ToolResult result;
+};
+
+// 钩子 4b：轮次自然收尾前检查点（Waterfall，允许插件注入后续引导消息继续进入 step + 1）
+struct TurnStoppingContext {
+  SessionRef session;
+  int turn = 0;
+  int step = 0;
+  std::string finish_reason;
+  std::vector<llm::Message> continuation_messages;
+};
+
+// 钩子 5a：会话事件落盘广播通知（Broadcast）
+struct SessionEventNotice {
+  SessionRef session;
+  compat::SessionEvent event;
+};
+
+// 钩子 5b：新会话创建广播通知（供插件初始化会话级默认选择）
+struct SessionCreatedNotice {
+  std::string session_id;
+  bool is_subagent = false;
+};
+
+// 钩子 5c：常驻会话淘汰或关闭广播通知（供维护会话态缓存的插件回收内存）
+struct SessionDisposedNotice {
+  std::string session_id;
+};
+
+// 会话标题更新事件（供动态标题插件通知 UI 刷新会话列表）
+struct SessionTitleUpdatedNotice {
+  std::string session_id;
+  std::string title;
+};
+
+// 后台异步唤醒轮次状态通知（供桌面端与协议栈感知冷会话激活与完成）
+struct BackgroundTurnStateNotice {
+  std::string session_id;
+  bool running = false;
+};
+
+// 前台/RPC 轮次退出后收件箱仍有待消费唤醒消息的通知（供 SessionTurnPump 无缝接力）
+struct SessionIdlePendingWorkNotice {
+  std::string session_id;
+};
+
+// 斜杠命令定义与执行结果（区分本地即时处理与改写提示词提交模型）
+struct SlashCommandSpec {
+  std::string name;         // 不含前导 '/'，如 "worktree" / "timeline"
+  std::string plugin_id;
+  std::string summary_zh;
+  std::string summary_en;
+  std::string usage_hint;   // 如 "/worktree [branch-name]"
+};
+
+struct SlashCommandInvocation {
+  SessionRef session;
+  std::string raw_args;
+};
+
+struct SlashCommandOutcome {
+  enum class Kind : uint8_t {
+    HandledLocally,  // 本地已处理完毕（message 可选展示在状态横幅），不发起 LLM Turn
+    SubmitPrompt,    // 将 message_or_prompt 作为展开后的用户消息提交给 AgentLoop
+  };
+  Kind kind = Kind::HandledLocally;
+  std::string message_or_prompt;
+};
+
+using SlashCommandHandler = std::function<Result<SlashCommandOutcome>(const SlashCommandInvocation&)>;
+
+// 线程安全的全局斜杠命令注册表（支持插件热启停自动注册与注销）
+class SlashCommandRegistry {
+public:
+  void registerCommand(SlashCommandSpec spec, SlashCommandHandler handler) {
+    if (spec.name.empty() || !handler) return;
+    const std::string key = spec.name;
+    std::unique_lock lk(mu_);
+    entries_[key] = Entry{std::move(spec), std::move(handler)};
+  }
+
+  void unregisterCommand(std::string_view name) {
+    std::unique_lock lk(mu_);
+    entries_.erase(std::string(name));
+  }
+
+  std::vector<SlashCommandSpec> list() const {
+    std::shared_lock lk(mu_);
+    std::vector<SlashCommandSpec> out;
+    out.reserve(entries_.size());
+    for (const auto& [_, e] : entries_) {
+      out.push_back(e.spec);
+    }
+    std::sort(out.begin(), out.end(),
+              [](const SlashCommandSpec& a, const SlashCommandSpec& b) { return a.name < b.name; });
+    return out;
+  }
+
+  std::optional<Result<SlashCommandOutcome>> tryDispatch(std::string_view input,
+                                                         const SessionRef& session) const {
+    if (input.empty() || input.front() != '/') return std::nullopt;
+    std::string_view body = input.substr(1);
+    const size_t sp = body.find_first_of(" \t\r\n");
+    const std::string cmd_name(sp == std::string_view::npos ? body : body.substr(0, sp));
+    if (cmd_name.empty()) return std::nullopt;
+
+    std::string_view args_view = (sp == std::string_view::npos) ? std::string_view{} : body.substr(sp + 1);
+    while (!args_view.empty() && (args_view.front() == ' ' || args_view.front() == '\t')) {
+      args_view.remove_prefix(1);
+    }
+
+    SlashCommandHandler fn;
+    {
+      std::shared_lock lk(mu_);
+      auto it = entries_.find(cmd_name);
+      if (it == entries_.end()) return std::nullopt;
+      fn = it->second.handler;
+    }
+    return fn(SlashCommandInvocation{session, std::string(args_view)});
+  }
+
+private:
+  struct Entry {
+    SlashCommandSpec spec;
+    SlashCommandHandler handler;
+  };
+  mutable std::shared_mutex mu_;
+  std::unordered_map<std::string, Entry> entries_;
+};
+
+}  // namespace dsh::agent

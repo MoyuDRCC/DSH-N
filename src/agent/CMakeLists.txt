@@ -1,0 +1,48 @@
+add_library(dsh_agent STATIC
+  managed_process.cpp
+  surface.cpp
+  session_repair.cpp
+  session_reference.cpp
+  latest_reminder.cpp
+  agents_instructions_tracker.cpp
+  agent_inbox.cpp
+  token_meter.cpp
+  goal_state.cpp
+  team_state.cpp
+  preset_registry.cpp
+  dynamic_skill_registry.cpp
+  tool.cpp
+  ptc_executor.cpp
+  tool_batch.cpp
+  context_gov.cpp
+  system_prompt.cpp
+  request_header_tracker.cpp
+  todo_reminder.cpp
+  workspace_changes.cpp
+  turn_maintenance.cpp
+  agent_loop.cpp
+  session_manager.cpp
+  multi/subagent.cpp
+  multi/async_agents.cpp
+  multi/team_service.cpp
+  multi/session_turn_pump.cpp
+  multi/tz_zoneinfo.cpp
+  multi/rrule_eval.cpp
+  multi/cron_rrule.cpp
+  multi/schedule_service.cpp
+)
+add_library(dsh::agent ALIAS dsh_agent)
+
+target_include_directories(dsh_agent
+  PUBLIC
+    "${CMAKE_SOURCE_DIR}/src"
+)
+target_link_libraries(dsh_agent
+  PUBLIC
+    dsh::llm
+    dsh::compat
+    dsh::base
+    dsh::json
+  PRIVATE
+    dsh_compile_flags
+)

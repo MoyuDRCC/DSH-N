@@ -1,0 +1,200 @@
+#pragma once
+
+#include "base/result.h"
+#include "compat/locks.h"
+#include "compat/paths.h"
+#include "compat/session_types.h"
+#include "compat/zstd_frames.h"
+
+#include <deque>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace dsh::compat {
+
+// 单轮在磁盘日志中的事件与帧边界元数据（用于自适应尾窗预算与 O(页) 精准按轮解码）
+struct LogTurnIndexEntry {
+  int turn = 0;
+  uint64_t start_seq = 0;
+  uint64_t end_seq = 0;
+  uint32_t start_frame = 0;
+  uint32_t end_frame = 0;
+  uint32_t event_count = 0;
+  uint32_t raw_bytes = 0;
+};
+
+// 轻量级磁盘会话帧与轮次索引（不含明文与 JSON DOM，万帧级会话仅占约 300KB）
+struct SessionLogIndex {
+  std::filesystem::path log_path;
+  uint64_t file_size = 0;
+  int64_t mtime_ns = 0;
+  bool is_zstd = true;
+  int source_version = kSessionFormatVersion;
+  SessionHeader header;
+  uint64_t event_count = 0;
+  uint64_t committed_event_count = 0;
+  uint64_t inherited_event_count = 0;
+  size_t committed_bytes = 0;
+  bool had_torn_tail = false;
+  std::vector<ZstdFrameSpan> frames;
+  std::vector<uint64_t> frame_first_seq;  // 与 frames 等长，记录每帧首条事件的全局 seq（兼容旧版无 seq 字段日志）
+  std::vector<LogTurnIndexEntry> turns;
+};
+
+struct LoadedSession {
+  SessionHeader header;
+  std::vector<SessionEvent> events;
+  uint64_t inherited_event_count = 0;
+  uint64_t committed_event_count = 0;
+  std::filesystem::path log_path;
+  int source_version = kSessionFormatVersion;
+  bool had_torn_tail = false;
+  size_t committed_bytes = 0;
+};
+
+struct SessionListPreview {
+  std::string title;
+  bool has_turn_start = false;
+  int64_t last_prompt_at_ms = 0;
+};
+
+struct ScanSessionMeta {
+  SessionHeader header;
+  uint64_t event_count = 0;
+  uint64_t committed_event_count = 0;
+  uint64_t inherited_event_count = 0;
+  int source_version = kSessionFormatVersion;
+  bool had_torn_tail = false;
+  size_t committed_bytes = 0;
+};
+
+// 已持有 Protocol B 写租约的活跃会话写句柄
+class SessionWriteHandle {
+public:
+  SessionWriteHandle() = default;
+  ~SessionWriteHandle() = default;
+  SessionWriteHandle(const SessionWriteHandle&) = delete;
+  SessionWriteHandle& operator=(const SessionWriteHandle&) = delete;
+  SessionWriteHandle(SessionWriteHandle&&) noexcept = default;
+  SessionWriteHandle& operator=(SessionWriteHandle&&) noexcept = default;
+
+  const SessionHeader& header() const noexcept { return header_; }
+  const std::filesystem::path& logPath() const noexcept { return log_path_; }
+  SessionSeq nextSeq() const noexcept { return next_seq_; }
+  bool valid() const noexcept { return lease_.held(); }
+
+  // 校验 seq 连续性并以多帧带校验和 Zstd 原子追加到日志
+  Result<void> appendEvents(const std::vector<SessionEvent>& events);
+
+  void close() noexcept { lease_.release(); }
+
+private:
+  friend class SessionStore;
+  SessionHeader header_;
+  std::filesystem::path log_path_;
+  LogCompression compression_ = LogCompression::Zstd;
+  SessionWriteLease lease_;
+  SessionSeq next_seq_ = 0;
+};
+
+// $DSH_HOME/sessions 读写存储引擎（完全兼容 dsh session-persistence-jsonl）
+class SessionStore {
+public:
+  explicit SessionStore(std::filesystem::path sessions_root,
+                        LogCompression default_compression = LogCompression::Zstd);
+
+  const std::filesystem::path& root() const noexcept { return root_; }
+
+  // 仅读取首帧 Header 快速列举所有会话（零全文件解压）
+  Result<std::vector<SessionSummary>> listSessions() const;
+
+  // 按 session_id 经安全段编码直接定位单会话目录并读取最新代首帧 Header（零全盘扫描）
+  std::optional<SessionSummary> findSessionById(std::string_view session_id) const;
+
+  // 解析会话目录并读取首帧元数据
+  Result<SessionSummary> readHeader(const std::filesystem::path& log_path) const;
+
+  // 仅读取头部 64KB Zstd 前缀快速提取会话标题、是否已开始首轮与最后人工提问时间
+  SessionListPreview readListPreview(const std::filesystem::path& log_path, size_t max_bytes = 72) const;
+
+  // 仅读取头部 64KB Zstd 前缀快速提取会话标题（避免启动阶段对数十 MB 历史会话全量解压）
+  std::string readTitlePreview(const std::filesystem::path& log_path, size_t max_bytes = 72) const;
+
+  // 零全量驻留流式扫描会话事件（单帧解压 + 逐条回调即销毁，峰值内存与事件总数解耦）；
+  // 若 on_event 返回 false 则提前终止扫描。
+  Result<ScanSessionMeta> scanSession(
+      const std::filesystem::path& log_path,
+      const std::function<bool(SessionEvent&&)>& on_event) const;
+
+  // 单遍流式扫描并同步产出 SessionLogIndex；每条事件以零分配信封视图 + 原始行切片回调，
+  // 供调用方跳过非尾窗重型事件 JSON 解析，仅对必要元数据与尾部窗口按需物化。
+  Result<std::shared_ptr<SessionLogIndex>> scanSessionIndexed(
+      const std::filesystem::path& log_path,
+      const std::function<bool(const SessionEventEnvelope& env,
+                               std::string_view raw_line,
+                               uint32_t frame_index,
+                               int source_version)>& on_line) const;
+
+  // 依据 SessionLogIndex 仅 seek 读取并解码 [from_turn .. to_turn] 区间对应的帧（O(页) I/O 与解析）
+  Result<void> readSessionTurnRange(
+      const SessionLogIndex& index,
+      int from_turn,
+      int to_turn,
+      const std::function<bool(SessionEvent&&)>& on_event) const;
+
+  // 冷读完整会话（无需写锁；自动支持 v0-v4 升维与尾帧截断恢复；内置轻量会话 2 槽位 ColdLogMemo）
+  Result<LoadedSession> readSession(const std::filesystem::path& log_path) const;
+  Result<LoadedSession> readSessionById(const std::optional<std::string>& cwd,
+                                        std::string_view session_id) const;
+
+  // 创建全新 v4 会话并获取 Protocol B 写租约（首帧强制单行 SessionHeader）
+  Result<SessionWriteHandle> createSession(const SessionHeader& header,
+                                           const std::vector<SessionEvent>& initial_events = {});
+
+  // 打开已有会话以续写：获取 Protocol B 写租约，自动修复截断尾帧，若源为 v0-v3 则原子发布 v4；
+  // 可选传入 on_event 在校验扫描同遍流式消费事件，避免挂载大历史会话时二次全量解压。
+  Result<SessionWriteHandle> openForWrite(
+      const std::filesystem::path& log_path,
+      const std::function<bool(SessionEvent&&)>& on_event = nullptr,
+      uint64_t* out_inherited_event_count = nullptr);
+
+  // 构造 Fork 种子事件列表（精确截断至 inherited_count 并追加 session/end-seed { inherited: true }）
+  static std::vector<SessionEvent> buildForkSeed(const std::vector<SessionEvent>& source_events,
+                                                 uint64_t inherited_count,
+                                                 int64_t now_ms);
+
+  // 零分配顶层信封与轻量字段提取（用于跳过历史大载荷 JSON DOM 解析）
+  static bool scanEventEnvelope(std::string_view line, SessionEventEnvelope& out) noexcept;
+  static void extractAssistantLightSummary(std::string_view data_raw, AssistantLightSummary& out);
+  static std::string_view peekJsonStringField(std::string_view obj_raw,
+                                              std::string_view key1,
+                                              std::string_view key2 = {}) noexcept;
+  static size_t peekRequestHeaderToolsBytes(std::string_view data_raw) noexcept;
+
+  // 单行 Header / Event 序列化（公开供测试与诊断调用）
+  static Result<SessionHeader> parseHeaderLine(std::string_view line);
+  static nlohmann::json serializeHeader(const SessionHeader& header);
+  static Result<SessionEvent> parseEventLine(std::string_view line, int source_version);
+  static nlohmann::json serializeEvent(const SessionEvent& ev);
+
+private:
+  struct MemoEntry {
+    std::filesystem::path path;
+    uint64_t file_size = 0;
+    int64_t mtime_ns = 0;
+    LoadedSession loaded;
+  };
+
+  std::filesystem::path root_;
+  LogCompression compression_;
+  mutable std::mutex memo_mu_;
+  mutable std::deque<MemoEntry> cold_memo_;  // 最多保留 2 槽位，对齐 COLD_LOG_MEMO_MAX_ENTRIES
+};
+
+}  // namespace dsh::compat

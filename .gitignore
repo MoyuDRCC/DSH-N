@@ -1,0 +1,23 @@
+# Build outputs
+/build/
+/out/
+/dist/
+/cmake-build-*/
+
+# IDE & Editor
+/.vs/
+/.vscode/
+/.idea/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+
+# Local agent notes
+AGENTS.md
+
+# OS & Crash dumps
+Thumbs.db
+.DS_Store
+*.dmp
+*.log

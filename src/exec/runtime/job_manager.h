@@ -1,0 +1,152 @@
+#pragma once
+
+#include "base/result.h"
+#include "agent/execution_world.h"
+
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace dsh::exec {
+
+using RingStreamBuffer = agent::RingStreamBuffer;
+using ManagedProcess = agent::ManagedProcess;
+
+// 平台沙箱受控进程启动原语（由 sandbox_win.cpp / sandbox_linux.cpp 实现）
+Result<std::shared_ptr<ManagedProcess>> spawnSandboxedManagedProcess(
+    const agent::ProcessRequest& req,
+    std::string_view workspace_root,
+    agent::SandboxMode mode,
+    std::stop_token stop = {});
+
+struct JobView {
+  std::string job_id;
+  std::string session_id;
+  std::string command;
+  std::string description;
+  std::string cwd;
+  bool running = true;
+  bool killed = false;
+  int exit_code = 0;
+  int64_t started_at_ms = 0;
+  int64_t finished_at_ms = 0;
+  std::string combined_output_preview;
+};
+
+struct JobOutputChunk {
+  JobView view;
+  std::string stdout_delta;
+  std::string stderr_delta;
+  bool timed_out_waiting = false;
+};
+
+// 进程内异步任务（如后台 workflow）挂载到 BackgroundJobManager 的控制句柄
+class VirtualJobHandle {
+public:
+  void appendStdout(std::string_view chunk);
+  void appendStderr(std::string_view chunk);
+  void complete(int exit_code, std::string preview = {});
+  std::stop_token stopToken() const noexcept { return stop_src_.get_token(); }
+  void requestCancel() noexcept;
+  bool isRunning() const noexcept;
+  int exitCode() const noexcept;
+  bool waitForExit(int64_t timeout_ms, std::stop_token caller_stop) const;
+  RingStreamBuffer& stdoutBuffer() noexcept { return stdout_buf_; }
+  RingStreamBuffer& stderrBuffer() noexcept { return stderr_buf_; }
+  void setOnCompleteCallback(std::function<void(int, std::string)> cb);
+
+private:
+  mutable std::mutex mu_;
+  mutable std::condition_variable cv_;
+  std::stop_source stop_src_;
+  RingStreamBuffer stdout_buf_;
+  RingStreamBuffer stderr_buf_;
+  bool running_ = true;
+  int exit_code_ = 0;
+  std::string preview_;
+  std::function<void(int, std::string)> on_complete_;
+};
+
+// 前后台统一后台作业管理器（支持前台命令超时零拷贝无缝提升为后台 Job 及进程内后台任务）
+class BackgroundJobManager {
+public:
+  using CompletionNotifier = std::function<void(const JobView&)>;
+  using StateChangeNotifier = std::function<void(std::string_view session_id)>;
+  using OutputReadHook = std::function<void(std::string_view session_id, std::string_view job_id, bool settled)>;
+
+  BackgroundJobManager() = default;
+  ~BackgroundJobManager();
+
+  void setCompletionNotifier(CompletionNotifier cb);
+  void setStateChangeNotifier(StateChangeNotifier cb);
+  void setOutputReadHook(OutputReadHook cb);
+
+  // 将正在运行的 ManagedProcess 注册为受管后台作业并返回唯一 job_id
+  std::string adoptProcess(std::string session_id,
+                           std::string command,
+                           std::string description,
+                           std::string cwd,
+                           std::shared_ptr<ManagedProcess> proc,
+                           uint64_t initial_out_cursor = 0,
+                           uint64_t initial_err_cursor = 0);
+
+  // 注册进程内受管后台作业（如 run_in_background 的 workflow），返回 {job_id, handle}
+  std::pair<std::string, std::shared_ptr<VirtualJobHandle>> createVirtualJob(
+      std::string session_id,
+      std::string command,
+      std::string description,
+      std::string cwd);
+
+  Result<JobOutputChunk> readOutput(std::string_view job_id,
+                                    bool wait,
+                                    int64_t timeout_ms,
+                                    bool from_start,
+                                    std::stop_token stop,
+                                    std::string_view caller_session_id = {});
+
+  // 只读快照预览（不推进 out_cursor/err_cursor、不触发 output_read_hook，供 UI 面板安全展示）
+  Result<JobOutputChunk> peekOutput(std::string_view job_id,
+                                    std::string_view caller_session_id = {}) const;
+
+  std::vector<JobView> listJobs(std::string_view session_id = {}) const;
+  Result<JobView> killJob(std::string_view job_id,
+                          std::string_view caller_session_id = {},
+                          bool* out_was_running = nullptr);
+  void killSessionJobs(std::string_view session_id);
+  void shutdownAll();
+
+  static BackgroundJobManager& shared();
+
+private:
+  struct JobRecord {
+    JobView meta;
+    std::shared_ptr<ManagedProcess> proc;
+    std::shared_ptr<VirtualJobHandle> vjob;
+    uint64_t out_cursor = 0;
+    uint64_t err_cursor = 0;
+  };
+
+  void notifyStateChanged(std::string_view session_id);
+
+  mutable std::mutex mu_;
+  std::condition_variable notifier_cv_;
+  uint64_t active_notifier_calls_ = 0;
+  uint64_t next_id_ = 1;
+  CompletionNotifier notifier_;
+  StateChangeNotifier state_notifier_;
+  OutputReadHook output_read_hook_;
+  std::unordered_map<std::string, std::shared_ptr<JobRecord>> jobs_;
+};
+
+}  // namespace dsh::exec

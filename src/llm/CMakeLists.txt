@@ -1,0 +1,28 @@
+add_library(dsh_llm STATIC
+  types.cpp
+  replay_transform.cpp
+  messages_protocol.cpp
+  openai_protocol.cpp
+  gemini_protocol.cpp
+  provider_registry.cpp
+  deepseek/image_normalizer.cpp
+  deepseek/ds_files_service.cpp
+  deepseek/ds_models_catalog.cpp
+)
+add_library(dsh::llm ALIAS dsh_llm)
+
+target_include_directories(dsh_llm
+  PUBLIC
+    "${CMAKE_SOURCE_DIR}/src"
+)
+target_link_libraries(dsh_llm
+  PUBLIC
+    dsh::account
+    dsh::compat
+    dsh::net
+    dsh::base
+    dsh::json
+  PRIVATE
+    dsh::stb
+    dsh_compile_flags
+)

@@ -1,0 +1,326 @@
+<div align="center">
+
+<img src="res/icons/dsh-native-256.png" alt="DSH-N Logo" width="96" height="96" />
+
+# DSH-N (DeepSeek Harness Native)
+
+**A high-performance native C++20 desktop application & headless CLI for DeepSeek Harness**
+
+Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private RAM · `10.9 MB` Installer · Shared `$DSH_HOME` Ecosystem with DSH `0.3.0-rc.1`
+
+[中文](README.md) | **English**
+
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white)](CMakeLists.txt)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20x64-2ea44f?style=flat-square)](CMakePresets.json)
+[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.3.0--rc.1-4D6BFE?style=flat-square)](src/compat)
+[![GPU UI](https://img.shields.io/badge/UI%20Engine-elcpp%20(D2D%20%7C%20Vulkan%20%7C%20Cairo)-6E56CF?style=flat-square)](https://github.com/MoyuDRCC/elcpp)
+[![CTest](https://img.shields.io/badge/CTest-18%2F18%20Passing-brightgreen?style=flat-square)](tests/CMakeLists.txt)
+
+[Features](#features) · [Benchmarks](#benchmarks) · [Screenshots](#screenshots) · [Plugin System vs DSH](#plugin-differences) · [Connectors & MCP](#connectors) · [Architecture](#architecture) · [Quick Start](#quickstart)
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/chat-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/chat-light.png" />
+  <img src="docs/screenshots/chat-dark.png" alt="DSH-N Native Desktop Workbench" width="100%" />
+</picture>
+
+</div>
+
+---
+
+<a id="features"></a>
+## ✨ Why DSH-N?
+
+**DSH-N** is an independent, community-built native C++20 implementation of [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), shipping both a GPU-accelerated desktop application and a zero-UI headless CLI. It aligns with official DSH `0.3.0-rc.1` capabilities, UI interactions, 7 official Connectors, and the MCP ecosystem while eliminating the Electron, Chromium, and Node.js memory and disk overhead.
+
+### Key Highlights
+
+- **⚡ Ultra-Lightweight & Zero Idle CPU**: The complete Windows x64 release folder (desktop + CLI + CUA sandbox agent + icons) is **`41.86 MB`** and the NSIS installer is **`10.90 MB`** (a **96.3%** reduction vs. the `1,120.1 MB` Electron install directory). Cold startup to first frame takes **`160.6 ms`**, steady private memory is **`57.2 MB`**, and idle CPU usage over 1.5 s is **`0.00 ms` (0.0%)**.
+- **🔄 Seamless Bidirectional `$DSH_HOME` Interop**: Directly shares Zstd incremental session logs (`session.v4.jsonl.zstd`), layered `cordis.patch.yml`, and `.credentials.yaml` (with 30 s cross-process file locking) under `~/.dsh`, allowing instant switching between DSH-N and official DSH.
+- **🎨 Native GPU Declarative UI ([elcpp](https://github.com/MoyuDRCC/elcpp))**: Direct2D / DirectComposition on Windows and Vulkan / Cairo on Linux. Compact **`416-byte`** UI nodes, `Scope` localized hover recomposition, multi-dirty-rect partial repaint, and 120 Hz spring animations stay smooth across 800+ sessions. Ships built-in zero-hash `zh-CN` / `en` strings plus external locale JSON support for 6 additional languages (`ja/de/es/fr/pt/ru`).
+- **🧩 Isolated Native Plugin Architecture (`.dshn`)**: Replaces Node.js / Cordis with a topological C++20 `PluginManager` supporting **QuickJS sandboxed scripts**, **native C++ binaries** (`sdk/dsh_plugin_sdk`), and **external commands** over Stdio NDJSON JSON-RPC 2.0, paired with declarative native UI slots and a built-in `PluginUiGateway` (WebView2 DirectComposition + multiplexed SSE).
+- **🔌 7 Official Connectors & Full MCP Ecosystem**: Native support for Feishu, WeCom, DingTalk, Tencent Meeting, Notion, Tencent Docs, and Linear (21 SHA-256 checksums, mirror race probing, 5-phase account management), plus custom MCP servers (`stdio` / `Streamable HTTP` / `SSE`), OAuth 2.1 (RFC 9728 / 8414 / 9207 / 7591), `on-demand` tool loading, and one-click Codex / Claude Code config import.
+- **🧠 Complete Agent Engineering Workbench**: Multi-protocol LLM routing (DeepSeek Messages, OpenAI Completions & Responses, Anthropic Messages, Google Gemini), 3-lane Trajectory Inspector, Win32 ConPTY persistent shell, QuickJS PTC orchestration runtime, multi-level Subagents & Agent Team DAGs, scheduled jobs, Git Worktree, SSH remote workspaces, and Computer Use automation (local, Windows Sandbox, and remote agent backends).
+
+---
+
+<a id="benchmarks"></a>
+## 📊 Measured Performance & Footprint
+
+> Environment: Windows 11 x64 (MSVC Release `/O2`), measured on `dist/DSH-N-win64-0.3.0-rc.1`, a real `~/.dsh/sessions` corpus of 813 sessions, `dsh_desktop --budget`, and `dsh_perf_bench`.
+
+### 1. Distribution Size (Apples-to-Apples)
+
+| Artifact | DSH-N (Native C++20) | Official DSH (Electron / Node.js) | Comparison |
+| --- | --- | --- | --- |
+| Complete Windows x64 release folder | **`41.86 MB`** (7 files: desktop + CLI + CUA agent + icons) | `1,120.1 MB` (measured install dir) | **-96.3% (~26.8× smaller)** |
+| Windows graphical installer (NSIS) | **`10.90 MB`** (`DSH-N-Setup-0.3.0-rc.1-win64.exe`) | — | Single lightweight installer |
+| Desktop binary (`dsh_desktop.exe`) | **`29.91 MB`** | Bundles Chromium + Node.js runtime | Self-contained native binary |
+| Headless CLI (`dsh_cli.exe`) | **`11.09 MB`** | Requires Node.js + `node_modules` | Zero GUI dependencies |
+
+### 2. Runtime Resource Budget & 813-Session Real Corpus
+
+| Metric | Measured Result | Mechanism |
+| --- | --- | --- |
+| Cold startup to first frame (`--budget`) | **`160.61 ms`** | Pure native binary, zero JS bundle parse |
+| Steady startup memory (`--budget`) | **`57.2 MB`** Private / **`75.2 MB`** Working Set | `elcpp` **`416-byte`** retained UI nodes |
+| Pure idle 1500 ms window CPU time | **`0.00 ms`** (0.0% background load) | Event-driven frame scheduling |
+| 813-session steady 5 s disk read rate | **`0.000 MB/s`** (`ReadOps = 0`) | Directory `mtime` cache + `session_index.json` |
+| 813-session steady frame render time | Avg **`0.81 ms`** (max `1.96 ms`) | Zero main-thread disk I/O + async projection |
+| 2 s continuous sidebar hover sweep | Avg **`2.26 ms`** (P95 `5.85 ms`, `0 MB` disk read) | `el::ui::Scope` per-row localized hover isolation |
+
+### 3. Core Engine Microbenchmarks (`dsh_perf_bench`)
+
+| Benchmark (12,508 events / 250 turns) | Result | Notes |
+| --- | --- | --- |
+| Full session projection (`SessionViewProjector`) | **`88.88 ms`** | **`140,730 events/sec`** (9,504 trajectory rows) |
+| Zstd cold session streaming load (96 KB `.jsonl.zst`) | **`109.51 ms`** | Single-pass streaming decompress + project |
+| Visible chat row filter (5,250 → 3,000 rows) | **`14.79 µs`** | **`0.000 µs`** on cached frames (**341.9×** faster than O(M²)) |
+| `TurnNavigator` binary jump lookup (100,000 ops) | **`16.18 ns/op`** | O(log T) across compacted history |
+| 37-node plugin topological boot benchmark | **`4.07 ms`** | Hot enable+disable cycle: **`25.41 µs/cycle`** |
+| 10-way rolling read-only tool pool (100 calls) | **`1.64 ms`** | Amortized **`16.39 µs/call`** |
+| Win32 ConPTY persistent shell warm command | **`10.66 ms/cmd`** | **10×+** faster than cold `pwsh.exe` (~120–250 ms) |
+| Footprint after 23,500-event + plugin/PTY stress | **`55.82 MB`** Private | Working Set `68.26 MB`, Peak `88.23 MB` |
+
+---
+
+<a id="screenshots"></a>
+## 🖼️ Screenshots
+
+> Captured at 1600×1000 from Windows x64 Release in an isolated synthetic demo `$DSH_HOME` with zero personal data.
+
+### Dark & Light Desktop Workbench
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/chat-dark.png" alt="Dark Theme Workbench" />
+      <br /><sub><b>Dark Workbench</b> (syntax-highlighted code, Markdown tables, diffs & deliverables)</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/chat-light.png" alt="Light Theme Workbench" />
+      <br /><sub><b>Light Workbench</b> (native custom chrome & clean light typography)</sub>
+    </td>
+  </tr>
+</table>
+
+### 3-Lane Trajectory Inspector
+
+Visualizes turns, steps, token usage, and millisecond latencies across **Input / Model / Tool** swimlanes with instant search:
+
+<img src="docs/screenshots/trajectory-dark.png" alt="3-Lane Trajectory Inspector" width="100%" />
+
+### Official Connectors, Custom MCP & Plugins Center
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/connectors-light.png" alt="Connectors and Custom MCP Tab" />
+      <br /><sub><b>Connectors Tab</b> (7 official brand SVGs, Import/Add & Custom MCP list)</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/connector-detail-dark.png" alt="Notion Official Connector Detail" />
+      <br /><sub><b>Connector Detail</b> (2× preview artwork, 5-phase Account section & MCP status)</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary><b>Expand: Plugins Center Overview (Built-in & Experimental Plugins)</b></summary>
+<br />
+<img src="docs/screenshots/plugins-overview-light.png" alt="Plugins Center Overview" width="100%" />
+</details>
+
+---
+
+<a id="plugin-differences"></a>
+## 🧩 Plugin System & Architectural Differences vs. Official DSH
+
+Because DSH-N eliminates Node.js and Chromium completely, its plugin system is natively redesigned while staying compatible at the data, MCP, and skill layers:
+
+| Dimension | Official DeepSeek Harness (DSH) | DSH-N (Native C++20) |
+| --- | --- | --- |
+| **Host Framework** | Node.js + **Cordis** DI runtime + `pnpm` | Native C++20 **Topological `PluginManager`**, zero Node/npm/pnpm |
+| **Package Format** | npm packages (`@deepseek-ai/dsh-*`) under profile `node_modules` | Built-in C++ plugins (39 CLI + desktop CUA/Voice) + external **`.dshn` archives** (`$DSH_HOME/plugins/<id>/plugin.json`) |
+| **External Runtimes** | In-process Node.js ESM / CJS modules | **3 isolated runtimes**: ① **`script`** (embedded **QuickJS** sandbox); ② **`native`** (`bin/<win-x64\|linux-x64>/` + header-only C++ SDK `sdk/dsh_plugin_sdk`); ③ **`command`** (any executable); unified over **Stdio NDJSON full-duplex JSON-RPC 2.0** |
+| **UI Extensions** | Bundled **React** components sharing host DOM / Store | **Dual-track Native + Sandboxed Web UI**: ① declarative native slots (sidebar pages, context menus, composer/message buttons, QuickPick / FormModal / Confirm dialogs); ② built-in **`PluginUiGateway`** (`127.0.0.1:0`, WebView2 DirectComposition, multiplexed SSE, auto-injected `/__dsh/theme.css` & `window.dsh`) |
+| **Isolation & Fault Tolerance** | Shares host Node/Electron process memory | Capability allowlist (`agent_hooks`, `host_ui`, `host_workspaces`, `host_sessions`), hook timeout circuit breaker, per-component toggles, automatic request cancellation on crash |
+| **Creation Mode** | Cordis dynamic hot-reloader (`dsh-cordis-host-runner`) | Built-in `plugin-dev-tools`: Agent can scaffold, pack, hot-install `.dshn` QuickJS / Native plugins and inspect runtime logs |
+| **Ecosystem Compatibility** | Runs third-party npm Cordis plugins & experimental IM packages | ✅ **100% Interoperable**: All MCP servers (`stdio`/HTTP/SSE/OAuth 2.1), `SKILL.md` skill packages, 7 official Connectors, and official built-in features<br />⚠️ **Not directly runnable**: Third-party npm Cordis plugins requiring Node.js/React host APIs must be ported to `.dshn` (QuickJS/Native) or exposed via MCP; unshipped experimental IM bot bundles are excluded |
+
+<details>
+<summary><b>Expand: `.dshn` Archive Layout & Minimal C++ Native Plugin Example</b></summary>
+
+```text
+my-plugin.dshn (ZIP archive)
+├── plugin.json                 # Manifest: id, runtime(script|native|command), capabilities, UI slots & config_schema
+├── main.js                     # script mode: QuickJS sandbox entry (zero external deps)
+├── bin/
+│   ├── win-x64/my_plugin.exe   # native mode: Windows x64 binary
+│   └── linux-x64/my_plugin     # native mode: Linux x64 binary
+└── web/
+    └── index.html              # Optional web view (auto-injects /__dsh/theme.css & window.dsh.invoke)
+```
+
+Using the header-only SDK [plugin_app.hpp](sdk/dsh_plugin_sdk/include/dsh_sdk/plugin_app.hpp):
+
+```cpp
+#include <dsh_sdk/plugin_app.hpp>
+
+int main() {
+  dsh::sdk::PluginApp app("my-plugin", "1.0.0");
+  app.addTool({"ping", "Health check", {{"type", "object"}}, /*read_only=*/true},
+              [](const nlohmann::json&) { return R"({"ok":true})"; });
+  app.addUiMethod("status", [](const nlohmann::json&) { return nlohmann::json{{"ready", true}}; });
+  return app.run();
+}
+```
+
+</details>
+
+---
+
+<a id="connectors"></a>
+## 🔌 Official Connectors & MCP Ecosystem
+
+### 7 Official Connectors
+
+| Connector | Type | Highlights |
+| --- | --- | --- |
+| **Feishu (`feishu`)** | CLI Connector | Official CLI download (SHA-256 verified), embedded `SKILL.md`, 5-phase account lifecycle |
+| **WeCom (`wecom`)** | CLI Connector | Docs / Calendar / Meetings / Todos / Messages, mirror-raced binary & upstream skills download |
+| **DingTalk (`dingtalk`)** | CLI Connector | Calendar / Todos / Docs / AI Tables / Chats, configurable `releaseUrls` mirrors & timeouts |
+| **Tencent Meeting (`tencent-meeting`)** | CLI Connector | Meetings / Recordings / Minutes / Reports, non-blocking async CLI runner |
+| **Notion (`notion`)** | Managed OAuth MCP | Streamable HTTP, RFC 9728 path-priority discovery, one-click browser OAuth |
+| **Tencent Docs (`tencent-docs`)** | Managed OAuth MCP | Path-scoped protected resource discovery, 5-phase account projection, `on-demand` tools |
+| **Linear (`linear`)** | Managed OAuth MCP | Issues / Projects / Comments, 30 s cross-process locked passive token refresh |
+
+### Custom MCP & Security
+
+- **All Transports**: `stdio` (Windows overlapped named pipes with 0% idle CPU; POSIX async-signal-safe pre-built `argv`/`envp`/`PATH` + `FD_CLOEXEC` + `setpgid` process group cleanup), `Streamable HTTP`, and `Legacy SSE` (strict same-origin endpoint validation).
+- **OAuth 2.1 + PKCE S256**: RFC 9728 §3.1 path-priority discovery, RFC 8414, RFC 9207 `iss` verification, RFC 7591 dynamic client registration (isolated per loopback `redirect_uri` and deferred until commit), atomic `can_commit` guard inside the 30 s file lock, and grant-only sign-out.
+- **Layered Patch & One-Click Import**: Dual-layer `cordis.patch.yml` (`$DSH_HOME` inherited layer + `profiles/desktop` override layer) with optimistic `revision` conflict protection and byte-exact preservation of `!!js` / unknown blocks; imports existing MCP configs from **Codex** and **Claude Code** with cross-source deduplication and `stdio` risk confirmation.
+
+---
+
+<a id="architecture"></a>
+## 🏗️ Architecture
+
+DSH-N enforces a strict acyclic static-library DAG (585 C/C++ source files), keeping business logic cleanly separated from the desktop UI:
+
+```mermaid
+flowchart TD
+  base["dsh_base<br/>Logging / UTF-8 / SHA-256 / Secure Wipe / ThreadPool"]
+  net["dsh_net<br/>HTTP/1.1 / SSE / URL & SSRF Guard"]
+  compat["dsh_compat<br/>Zstd Sessions / cordis.patch.yml / .credentials.yaml"]
+  account["dsh_account<br/>DeepSeek Account / PKCE / Loopback Callback Server"]
+  llm["dsh_llm<br/>Multi-Protocol Gateway (DeepSeek / OpenAI / Anthropic / Gemini)"]
+  agent["dsh_agent<br/>AgentLoop / Compaction / Subagents / Team DAG / Dynamic Skills"]
+  exec["dsh_exec<br/>ConPTY / Worktree / SSH / QuickJS PTC / Built-in Tools"]
+  proto["dsh_proto<br/>MCP (stdio/SSE/HTTP/OAuth 2.1) / LSP / SDK & ACP RPC"]
+  plugin["dsh_plugin<br/>Topological Plugin Runtime / QuickJS & Native Host / Connectors / CUA"]
+  uimodel["dsh_ui_model<br/>Zero-UI Session Projector / Trajectory Lanes / Tool Card Models"]
+  cli["dsh_cli<br/>Headless CLI (headless / sdk / acp / plugin)"]
+  ui["dsh_ui + elcpp<br/>Declarative GPU UI (D2D / Vulkan / Cairo) + PluginUiGateway"]
+  desktop["dsh_desktop<br/>Native Desktop App (Custom Chrome / Tray / Crash Guard)"]
+
+  base --> net & compat
+  net & compat --> account & llm
+  compat & llm --> agent
+  agent & net --> exec & proto
+  account --> proto
+  agent & exec & proto --> plugin
+  agent & compat --> uimodel
+  plugin & uimodel --> cli & ui
+  ui --> desktop
+```
+
+---
+
+<a id="quickstart"></a>
+## 🚀 Quick Start & Building
+
+### Platform Support & Prerequisites
+
+- **Supported Platforms**: **Windows x64** (Direct2D / DirectComposition) and **Linux x64** (Vulkan / Cairo)
+- **Unsupported**: macOS (explicitly rejected by [CMakeLists.txt](CMakeLists.txt))
+- **Toolchain**: C++20 compiler (MSVC VS 2022/2026 on Windows; GCC 11+ / Clang 16+ on Linux), CMake ≥ 3.25, Ninja
+- **UI Dependency**: [elcpp](https://github.com/MoyuDRCC/elcpp) — automatically reuses sibling `../elcpp` when present, or automatically downloads `MoyuDRCC/elcpp` via CMake `FetchContent` when absent (also configurable via `DSH_ELCPP_DIR` or `DSH_ELCPP_MODE=SDK`).
+
+### Build, Test & Package on Windows x64
+
+Run inside a Visual Studio Developer PowerShell / `vcvars64.bat` shell:
+
+```powershell
+# 1) Clone and build Release (auto-fetches MoyuDRCC/elcpp if ../elcpp is not present)
+git clone https://github.com/MoyuDRCC/DSH-N.git
+cd DSH-N
+cmake --preset win-x64-release
+cmake --build --preset win-x64-release
+
+# 2) Run all 18 CTest regression suites (including cordis.patch.yml & MCP OAuth 2.1 state machine tests)
+ctest --preset win-x64-release
+
+# 3) Run core & UI hot-path benchmarks
+.\build\win-x64\release\tests\dsh_perf_bench.exe
+
+# 4) Launch desktop app or print cold-start / memory / idle-CPU budget telemetry
+.\build\win-x64\release\src\app_desktop\dsh_desktop.exe
+.\build\win-x64\release\src\app_desktop\dsh_desktop.exe --budget
+
+# 5) Package portable ZIP & NSIS graphical installer into dist/
+.\tools\package_release.ps1
+```
+
+### Build on Linux x64 (Native or Windows Cross-Compile)
+
+```bash
+# Native Linux build (auto-fetches MoyuDRCC/elcpp if ../elcpp is absent)
+git clone https://github.com/MoyuDRCC/DSH-N.git
+cd DSH-N
+cmake --preset linux-x64-release
+cmake --build --preset linux-x64-release
+
+# Cross-compile Linux x64 from Windows via zig c++ (requires sibling ../elcpp & EL_CROSS_ROOT)
+cmake --preset cross-linux-x64-release
+cmake --build --preset cross-linux-x64-release
+```
+
+### Headless CLI Usage
+
+```bash
+dsh_cli --version
+dsh_cli --list-models
+dsh_cli --profile headless --permission-mode workspace-write "Analyze build bottlenecks in this repository"
+dsh_cli --profile sdk
+dsh_cli --profile acp
+dsh_cli --plugins list
+dsh_cli --plugins install feishu
+dsh_cli --plugins pack ./my-plugin -o my-plugin.dshn
+dsh_cli --test-mcp
+```
+
+---
+
+## 📂 `$DSH_HOME` Interoperability with Official DSH
+
+DSH-N reads and writes `$DSH_HOME` (`~/.dsh` by default, or isolated via `--dsh-home <path>`):
+
+| Path | Sharing | Purpose |
+| --- | --- | --- |
+| `sessions/` | **Fully Shared** | `session.v4.jsonl.zstd` event logs & directory index |
+| `cordis.patch.yml` & `profiles/desktop/cordis.patch.yml` | **Fully Shared** | Model routes, general settings, official connectors & custom MCP layered config |
+| `.credentials.yaml` | **Fully Shared** | API keys, DeepSeek account & MCP OAuth grants / client records (POSIX `0600`) |
+| `plugins/<id>/` | DSH-N Specific | Unpacked `.dshn` external plugins (QuickJS / native binaries / web assets) |
+| `dsh-native/config.json` | DSH-N Specific | Native window layout, custom shortcuts, LSP & desktop preferences |
+
+---
+
+## 📄 License & Acknowledgements
+
+- Licensed under the [Apache License 2.0](LICENSE).
+- Independent community native C++20 implementation — not an official DeepSeek release. Data formats, config schemas, and official connectors align with [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.1`.
+- Powered by the native C++20 declarative GPU UI framework [elcpp](https://github.com/MoyuDRCC/elcpp).

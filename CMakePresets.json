@@ -1,0 +1,112 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "_base",
+      "hidden": true,
+      "generator": "Ninja",
+      "cacheVariables": {
+        "DSH_ELCPP_MODE": "SUBDIRECTORY",
+        "DSH_ELCPP_DIR": "${sourceDir}/../elcpp"
+      }
+    },
+    {
+      "name": "_win",
+      "hidden": true,
+      "inherits": "_base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
+      "name": "win-x64-debug",
+      "displayName": "Windows x64 (Debug)",
+      "inherits": "_win",
+      "binaryDir": "${sourceDir}/build/win-x64/debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "win-x64-release",
+      "displayName": "Windows x64 (Release)",
+      "inherits": "_win",
+      "binaryDir": "${sourceDir}/build/win-x64/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "win-x64-sdk-release",
+      "displayName": "Windows x64 via elcpp SDK (Release)",
+      "inherits": "_win",
+      "binaryDir": "${sourceDir}/build/win-x64/sdk-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "DSH_ELCPP_MODE": "SDK",
+        "CMAKE_PREFIX_PATH": "${sourceDir}/../elcpp/dist/win-x64/sdk"
+      }
+    },
+    {
+      "name": "cross-linux-x64-release",
+      "displayName": "Linux x64 Cross-Compile from Windows (Release)",
+      "inherits": "_win",
+      "toolchainFile": "${sourceDir}/../elcpp/cmake/toolchains/linux-x64.cmake",
+      "binaryDir": "${sourceDir}/build/cross-linux-x64/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "DSH_BUILD_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "_linux",
+      "hidden": true,
+      "inherits": "_base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    },
+    {
+      "name": "linux-x64-debug",
+      "displayName": "Linux x64 (Debug)",
+      "inherits": "_linux",
+      "binaryDir": "${sourceDir}/build/linux-x64/debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "linux-x64-release",
+      "displayName": "Linux x64 (Release)",
+      "inherits": "_linux",
+      "binaryDir": "${sourceDir}/build/linux-x64/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "win-x64-debug", "configurePreset": "win-x64-debug" },
+    { "name": "win-x64-release", "configurePreset": "win-x64-release" },
+    { "name": "win-x64-sdk-release", "configurePreset": "win-x64-sdk-release" },
+    { "name": "cross-linux-x64-release", "configurePreset": "cross-linux-x64-release" },
+    { "name": "linux-x64-debug", "configurePreset": "linux-x64-debug" },
+    { "name": "linux-x64-release", "configurePreset": "linux-x64-release" }
+  ],
+  "testPresets": [
+    {
+      "name": "win-x64-release",
+      "configurePreset": "win-x64-release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "win-x64-debug",
+      "configurePreset": "win-x64-debug",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

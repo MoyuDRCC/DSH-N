@@ -1,0 +1,56 @@
+#pragma once
+
+#include "agent/execution_world.h"
+
+#include <atomic>
+#include <filesystem>
+#include <mutex>
+#include <vector>
+
+namespace dsh::exec {
+
+class LocalWorld final : public agent::IExecutionWorld {
+public:
+  explicit LocalWorld(std::filesystem::path workspace_root,
+                      agent::SandboxMode mode = agent::SandboxMode::WorkspaceWrite);
+  ~LocalWorld() override;
+
+  std::string worldId() const override { return "local"; }
+  std::string workspaceRoot() const override;
+  agent::SandboxMode sandboxMode() const override { return mode_.load(std::memory_order_acquire); }
+  void setSandboxMode(agent::SandboxMode mode) override { mode_.store(mode, std::memory_order_release); }
+  agent::WorldExecutionFacts executionFacts() const override;
+  void addWritableRoot(std::filesystem::path root_dir);
+  // 按目标沙箱模式构造单次放宽克隆并保留附加可写目录，避免修改共享/缓存的常驻 World
+  std::shared_ptr<LocalWorld> cloneWithSandboxMode(agent::SandboxMode new_mode) const;
+  // 按工具参数 sandbox_permissions 解析单次放宽后的本地执行世界（仅放宽、绝不收窄）
+  static std::shared_ptr<agent::IExecutionWorld> resolveEscalated(
+      const std::shared_ptr<agent::IExecutionWorld>& base,
+      std::string_view sandbox_permissions);
+
+  Result<std::filesystem::path> resolveWorkspacePath(std::string_view raw_path, bool for_write) const override;
+  Result<agent::WorldFileStamp> statFile(std::string_view resolved_world_path) override;
+  Result<std::shared_ptr<agent::ManagedProcess>> spawnProcess(const agent::ProcessRequest& req,
+                                                              std::stop_token stop = {}) override;
+  Result<agent::FsReadResult> readFile(const agent::FsReadRequest& req) override;
+  Result<std::string> readBinaryFile(std::string_view raw_path, size_t max_bytes) override;
+  Result<std::string> writeFile(const agent::FsWriteRequest& req) override;
+  Result<agent::FsEditResult> editFile(const agent::FsEditRequest& req) override;
+  Result<std::vector<agent::DirEntry>> listDir(std::string_view path) override;
+  Result<std::vector<agent::SearchMatch>> searchFiles(const agent::SearchRequest& req, std::stop_token stop) override;
+  Result<agent::ProcessResult> runCommand(const agent::ProcessRequest& req, std::stop_token stop) override;
+  Result<std::string> gitDiff(std::string_view extra_args, std::stop_token stop) override;
+
+private:
+  agent::ProcessRequest enrichSandboxProcessRequest(const agent::ProcessRequest& req) const;
+
+  std::filesystem::path root_;
+  std::filesystem::path sandbox_temp_dir_;
+  std::vector<std::filesystem::path> worktree_writable_dirs_;
+  std::vector<std::filesystem::path> worktree_readonly_subpaths_;
+  std::atomic<agent::SandboxMode> mode_;
+  mutable std::mutex extra_roots_mu_;
+  std::vector<std::filesystem::path> additional_writable_roots_;
+};
+
+}  // namespace dsh::exec

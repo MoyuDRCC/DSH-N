@@ -1,0 +1,840 @@
+#include "plugin/services/browser_service.h"
+
+#include "base/utf.h"
+#include "ui/plugin_ui/ui_plugin_host.h"
+#include "ui/state/app_controller.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace dsh::ui {
+
+namespace {
+
+plugin::DockBrowserTabInfo makeTabInfo(const BrowserTabState& b, bool active) {
+  plugin::DockBrowserTabInfo info;
+  info.tab_id = utf::wideToUtf8(b.tab_key);
+  info.url = utf::wideToUtf8(b.url);
+  info.title = utf::wideToUtf8(b.title);
+  info.active = active;
+  info.loading = b.loading;
+  info.can_go_back = b.can_go_back;
+  info.can_go_forward = b.can_go_forward;
+  return info;
+}
+
+bool ensureHostReadyOnUi(AppController& ctrl, BrowserTabState& b) {
+  ensureBrowserPersistentCallbacks(ctrl, b);
+  el::WebViewConfig cfg;
+  cfg.devTools = true;
+  return b.controller && b.controller->ensureHost(el::currentWindow(), cfg, el::currentWindowPostToken()) != nullptr;
+}
+
+// 跨线程安全桥接右侧内置 WebView2 浏览器：按会话隔离持久化 WebViewController，
+// 收起右侧栏或切换会话时底层 ICoreWebView2 仍在离屏 1280x800 视口中稳定运行
+class DockBrowserBridgeImpl final : public plugin::DockBrowserBridgeService,
+                                    public std::enable_shared_from_this<DockBrowserBridgeImpl> {
+public:
+  DockBrowserBridgeImpl(std::shared_ptr<std::atomic<bool>> host_alive, std::thread::id ui_tid)
+      : host_alive_(std::move(host_alive)), ui_thread_id_(ui_tid) {}
+
+  void setController(const std::shared_ptr<AppController>& ctrl) {
+    std::scoped_lock lk(ctrl_mu_);
+    ctrl_ = ctrl;
+  }
+
+  void beginShutdown() { shutdown_stop_.request_stop(); }
+
+  Result<std::vector<plugin::DockBrowserTabInfo>> listTabs(std::string_view session_id,
+                                                           std::stop_token stop) override {
+    std::optional<Result<std::vector<plugin::DockBrowserTabInfo>>> out;
+    const std::string sid(session_id);
+    if (!runOnUiSync(stop, [&](AppController& ctrl) {
+          std::vector<plugin::DockBrowserTabInfo> list;
+          for (const auto& ref : ctrl.dockState().listSessionBrowsers(sid)) {
+            if (ref.state) list.push_back(makeTabInfo(*ref.state, ref.active));
+          }
+          out = std::move(list);
+        })) {
+      return Error::make(ErrorDomain::Internal, "BROWSER_HOST_UNAVAILABLE", "Desktop UI host is unavailable");
+    }
+    return out.value_or(Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "Cancelled"));
+  }
+
+  Result<plugin::DockBrowserTabInfo> ensureTab(std::string_view session_id,
+                                               std::string_view tab_id,
+                                               bool create_new,
+                                               bool auto_open_dock,
+                                               std::stop_token stop) override {
+    std::optional<Result<plugin::DockBrowserTabInfo>> out;
+    const std::string sid(session_id);
+    const std::wstring tid_w = utf::utf8ToWide(tab_id);
+    if (!runOnUiSync(stop, [&](AppController& ctrl) {
+          bool newly_opened = false;
+          BrowserTabState* b =
+              prepareSessionBrowserOnUi(ctrl, sid, tid_w, create_new, {}, auto_open_dock, &newly_opened);
+          if (!b) {
+            out = Error::make(ErrorDomain::Internal, "BROWSER_OPEN_FAILED",
+                              "Failed to create or locate session browser tab");
+            return;
+          }
+          out = makeTabInfo(*b, true);
+        })) {
+      return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "Browser operation cancelled");
+    }
+    return out.value_or(Error::make(ErrorDomain::Internal, "BROWSER_OPEN_FAILED", "Failed to ensure browser tab"));
+  }
+
+  Result<plugin::DockBrowserNavResult> navigate(std::string_view session_id,
+                                                std::string_view tab_id,
+                                                std::string_view url,
+                                                bool auto_open_dock,
+                                                int64_t timeout_ms,
+                                                std::stop_token stop) override {
+    const std::string sid(session_id);
+    const std::string url_s(url);
+    const std::wstring tid_w = utf::utf8ToWide(tab_id);
+    const std::wstring url_w = utf::utf8ToWide(url);
+
+    // 同一会话内统一按 session 串行化，避免空 tab_id 与显式 tab_id 并发操作同一页签；跨会话完全并行
+    auto lock = acquireSessionLock(sid);
+    std::scoped_lock op_lk(*lock);
+
+    struct NavWait {
+      std::mutex mu;
+      std::condition_variable cv;
+      bool done = false;
+      bool ok = false;
+      int err_code = 0;
+      std::wstring err_text;
+      std::wstring final_url;
+    };
+    auto waiter = std::make_shared<NavWait>();
+    std::weak_ptr<el::ui::WebViewController> weak_wv;
+    std::string resolved_tab_id;
+    bool newly_opened = false;
+    uint64_t listener_id = 0;
+    std::optional<Error> init_err;
+
+    if (!runOnUiSync(stop, [&](AppController& ctrl) {
+          BrowserTabState* b = prepareSessionBrowserOnUi(ctrl, sid, tid_w, false, {}, auto_open_dock, &newly_opened);
+          if (!b || !b->controller) {
+            init_err = Error::make(ErrorDomain::Internal, "BROWSER_OPEN_FAILED",
+                                   "Failed to prepare built-in browser tab");
+            return;
+          }
+          resolved_tab_id = utf::wideToUtf8(b->tab_key);
+          weak_wv = b->controller;
+
+          std::weak_ptr<NavWait> weak_w = waiter;
+          listener_id = b->controller->addNavigationListener(
+              [weak_w](const std::wstring& u, bool ok, int code, const std::wstring& err) {
+                if (auto w = weak_w.lock()) {
+                  std::scoped_lock lk(w->mu);
+                  if (!w->done) {
+                    w->done = true;
+                    w->ok = ok;
+                    w->err_code = code;
+                    w->err_text = err;
+                    w->final_url = u;
+                    w->cv.notify_all();
+                  }
+                }
+              });
+
+          ctrl.dockState().navigateBrowser(b->tab_key, url_w);
+          el::requestCompose();
+        })) {
+      return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "Navigation cancelled");
+    }
+    if (init_err) return *init_err;
+
+    const int64_t eff_timeout = std::clamp<int64_t>(timeout_ms, 1000, 120'000);
+    bool timed_out = false;
+    bool cancelled = false;
+    {
+      auto wake = [waiter]() {
+        std::scoped_lock lk(waiter->mu);
+        waiter->cv.notify_all();
+      };
+      std::stop_callback scb(stop, wake);
+      std::stop_callback shut_cb(shutdown_stop_.get_token(), wake);
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(eff_timeout);
+      std::unique_lock lk(waiter->mu);
+      while (!waiter->done) {
+        if (stop.stop_requested() || !isAlive()) {
+          cancelled = true;
+          break;
+        }
+        if (waiter->cv.wait_until(lk, deadline) == std::cv_status::timeout) {
+          timed_out = !waiter->done;
+          break;
+        }
+      }
+    }
+
+    const std::wstring resolved_w = utf::utf8ToWide(resolved_tab_id);
+    if (listener_id != 0 || cancelled || timed_out) {
+      const bool stop_nav = cancelled || timed_out;
+      postUiFireAndForget([weak_wv, weak_c = weakController(), listener_id, resolved_w, stop_nav]() {
+        if (auto wv = weak_wv.lock()) {
+          if (listener_id != 0) wv->removeNavigationListener(listener_id);
+          if (stop_nav) wv->stop();
+        }
+        if (stop_nav) {
+          if (auto c = weak_c.lock()) {
+            if (auto* b = c->dockState().findBrowser(resolved_w)) {
+              b->loading = false;
+              el::requestCompose();
+            }
+          }
+        }
+      });
+    }
+
+    if (cancelled) {
+      return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "Navigation cancelled");
+    }
+    if (timed_out) {
+      return Error::make(ErrorDomain::Network, "BROWSER_NAV_TIMEOUT",
+                         "Timed out waiting for page navigation: " + url_s, true);
+    }
+
+    bool nav_ok = true;
+    int nav_err_code = 0;
+    std::string nav_err_msg;
+    std::string nav_final_url;
+    {
+      std::scoped_lock lk(waiter->mu);
+      nav_ok = waiter->ok;
+      nav_err_code = waiter->err_code;
+      nav_err_msg = utf::wideToUtf8(waiter->err_text);
+      nav_final_url = utf::wideToUtf8(waiter->final_url);
+    }
+    if (!nav_ok) {
+      return Error::make(ErrorDomain::Network, "BROWSER_NAV_FAILED",
+                         nav_err_msg.empty()
+                             ? ("Navigation failed (code " + std::to_string(nav_err_code) + ")")
+                             : nav_err_msg);
+    }
+
+    plugin::DockBrowserNavResult res;
+    res.tab_id = resolved_tab_id;
+    res.newly_opened = newly_opened;
+    (void)runOnUiSync(stop, [&](AppController& ctrl) {
+      if (const auto* b = ctrl.dockState().findBrowser(resolved_w)) {
+        res.url = utf::wideToUtf8(b->url);
+        res.title = utf::wideToUtf8(b->title);
+      }
+    });
+    if (res.url.empty()) res.url = nav_final_url.empty() ? url_s : nav_final_url;
+    return res;
+  }
+
+  Result<plugin::DockBrowserTabInfo> selectTab(std::string_view session_id,
+                                               std::string_view tab_id,
+                                               std::stop_token stop) override {
+    std::optional<Result<plugin::DockBrowserTabInfo>> out;
+    const std::string sid(session_id);
+    const std::wstring tid_w = utf::utf8ToWide(tab_id);
+    if (!runOnUiSync(stop, [&](AppController& ctrl) {
+          BrowserTabState* b = ctrl.dockState().selectSessionBrowser(sid, tid_w);
+          if (!b) {
+            out = Error::make(ErrorDomain::Tool, "BROWSER_TAB_NOT_FOUND",
+                              "Browser tab not found in this session: " + std::string(tab_id));
+            return;
+          }
+          el::requestCompose();
+          out = makeTabInfo(*b, true);
+        })) {
+      return Error::make(ErrorDomain::Internal, "BROWSER_HOST_UNAVAILABLE", "Desktop UI host is unavailable");
+    }
+    return out.value_or(Error::make(ErrorDomain::Tool, "BROWSER_TAB_NOT_FOUND", "Tab not found"));
+  }
+
+  Result<plugin::DockBrowserNavResult> goBack(std::string_view session_id,
+                                              std::string_view tab_id,
+                                              int64_t timeout_ms,
+                                              std::stop_token stop) override {
+    return runHistoryAction(session_id, tab_id, HistoryAction::Back, timeout_ms, stop);
+  }
+
+  Result<plugin::DockBrowserNavResult> goForward(std::string_view session_id,
+                                                 std::string_view tab_id,
+                                                 int64_t timeout_ms,
+                                                 std::stop_token stop) override {
+    return runHistoryAction(session_id, tab_id, HistoryAction::Forward, timeout_ms, stop);
+  }
+
+  Result<plugin::DockBrowserNavResult> reload(std::string_view session_id,
+                                              std::string_view tab_id,
+                                              int64_t timeout_ms,
+                                              std::stop_token stop) override {
+    return runHistoryAction(session_id, tab_id, HistoryAction::Reload, timeout_ms, stop);
+  }
+
+  Result<void> closeTab(std::string_view session_id, std::string_view tab_id, std::stop_token stop) override {
+    const std::string sid(session_id);
+    const std::wstring tid_w = utf::utf8ToWide(tab_id);
+    bool closed = false;
+    if (!runOnUiSync(stop, [&](AppController& ctrl) {
+          if (tid_w.empty()) {
+            auto list = ctrl.dockState().listSessionBrowsers(sid);
+            for (const auto& ref : list) {
+              if (ref.active) {
+                closed = ctrl.dockState().closeSessionBrowser(sid, ref.content_id);
+                break;
+              }
+            }
+            if (!closed && !list.empty()) {
+              closed = ctrl.dockState().closeSessionBrowser(sid, list.back().content_id);
+            }
+          } else {
+            closed = ctrl.dockState().closeSessionBrowser(sid, tid_w);
+          }
+          if (closed) el::requestCompose();
+        })) {
+      return Error::make(ErrorDomain::Internal, "BROWSER_HOST_UNAVAILABLE", "Desktop UI host is unavailable");
+    }
+    if (!closed) {
+      return Error::make(ErrorDomain::Tool, "BROWSER_TAB_NOT_FOUND", "No matching browser tab to close");
+    }
+    return Result<void>::success();
+  }
+
+  void disposeSession(std::string_view session_id) override {
+    if (session_id.empty()) return;
+    const std::string sid(session_id);
+    {
+      std::scoped_lock lk(session_locks_mu_);
+      session_locks_.erase(sid);
+    }
+    postUiFireAndForget([weak_c = weakController(), sid]() {
+      if (auto ctrl = weak_c.lock()) {
+        ctrl->dockState().disposeSessionBrowsers(sid);
+        el::requestCompose();
+      }
+    });
+  }
+
+  Result<std::string> evalJs(std::string_view session_id,
+                             std::string_view tab_id,
+                             std::string_view script,
+                             int64_t timeout_ms,
+                             std::stop_token stop) override {
+    const std::string sid(session_id);
+    const std::wstring tid_w = utf::utf8ToWide(tab_id);
+    const std::wstring script_w = utf::utf8ToWide(script);
+
+    auto lock = acquireSessionLock(sid);
+    std::scoped_lock op_lk(*lock);
+
+    struct JsWait {
+      std::mutex mu;
+      std::condition_variable cv;
+      bool done = false;
+      std::wstring result;
+    };
+    auto waiter = std::make_shared<JsWait>();
+    std::optional<Error> init_err;
+
+    if (!runOnUiSync(stop, [&](AppController& ctrl) {
+          BrowserTabState* b = resolveExistingSessionBrowserOnUi(ctrl, sid, tid_w);
+          if (!b || !b->controller) {
+            init_err = Error::make(ErrorDomain::Tool, "BROWSER_NO_TAB",
+                                   "No active browser tab in this session. Call browser_navigate first.");
+            return;
+          }
+          if (!ensureHostReadyOnUi(ctrl, *b)) {
+            init_err = Error::make(ErrorDomain::Internal, "BROWSER_HOST_UNAVAILABLE",
+                                   "Unable to attach built-in WebView host to desktop window");
+            return;
+          }
+          std::weak_ptr<JsWait> weak_w = waiter;
+          b->controller->evalJs(script_w, [weak_w](const std::wstring& json_res) {
+            if (auto w = weak_w.lock()) {
+              std::scoped_lock lk(w->mu);
+              if (!w->done) {
+                w->done = true;
+                w->result = json_res;
+                w->cv.notify_all();
+              }
+            }
+          });
+        })) {
+      return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "evalJs cancelled");
+    }
+    if (init_err) return *init_err;
+
+    const int64_t eff_timeout = std::clamp<int64_t>(timeout_ms, 1000, 120'000);
+    auto wake = [waiter]() {
+      std::scoped_lock lk(waiter->mu);
+      waiter->cv.notify_all();
+    };
+    std::stop_callback scb(stop, wake);
+    std::stop_callback shut_cb(shutdown_stop_.get_token(), wake);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(eff_timeout);
+    std::unique_lock lk(waiter->mu);
+    while (!waiter->done) {
+      if (stop.stop_requested() || !isAlive()) {
+        return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "evalJs cancelled");
+      }
+      if (waiter->cv.wait_until(lk, deadline) == std::cv_status::timeout) {
+        if (!waiter->done) {
+          return Error::make(ErrorDomain::Tool, "BROWSER_JS_TIMEOUT", "JavaScript evaluation timed out", true);
+        }
+        break;
+      }
+    }
+    return utf::wideToUtf8(waiter->result);
+  }
+
+  Result<std::string> callCdp(std::string_view session_id,
+                              std::string_view tab_id,
+                              std::string_view method,
+                              std::string_view params_json,
+                              int64_t timeout_ms,
+                              std::stop_token stop) override {
+    const std::string sid(session_id);
+    const std::wstring tid_w = utf::utf8ToWide(tab_id);
+    const std::wstring method_w = utf::utf8ToWide(method);
+    const std::wstring params_w = utf::utf8ToWide(params_json.empty() ? "{}" : params_json);
+
+    auto lock = acquireSessionLock(sid);
+    std::scoped_lock op_lk(*lock);
+
+    struct CdpWait {
+      std::mutex mu;
+      std::condition_variable cv;
+      bool done = false;
+      bool ok = false;
+      std::wstring payload;
+    };
+    auto waiter = std::make_shared<CdpWait>();
+    std::optional<Error> init_err;
+
+    if (!runOnUiSync(stop, [&](AppController& ctrl) {
+          BrowserTabState* b = resolveExistingSessionBrowserOnUi(ctrl, sid, tid_w);
+          if (!b || !b->controller) {
+            init_err = Error::make(ErrorDomain::Tool, "BROWSER_NO_TAB",
+                                   "No active browser tab in this session. Call browser_navigate first.");
+            return;
+          }
+          if (!ensureHostReadyOnUi(ctrl, *b)) {
+            init_err = Error::make(ErrorDomain::Internal, "BROWSER_HOST_UNAVAILABLE",
+                                   "Unable to attach built-in WebView host to desktop window");
+            return;
+          }
+          std::weak_ptr<CdpWait> weak_w = waiter;
+          b->controller->callDevToolsProtocol(method_w, params_w, [weak_w](bool ok, const std::wstring& res) {
+            if (auto w = weak_w.lock()) {
+              std::scoped_lock lk(w->mu);
+              if (!w->done) {
+                w->done = true;
+                w->ok = ok;
+                w->payload = res;
+                w->cv.notify_all();
+              }
+            }
+          });
+        })) {
+      return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "CDP call cancelled");
+    }
+    if (init_err) return *init_err;
+
+    const int64_t eff_timeout = std::clamp<int64_t>(timeout_ms, 1000, 120'000);
+    auto wake = [waiter]() {
+      std::scoped_lock lk(waiter->mu);
+      waiter->cv.notify_all();
+    };
+    std::stop_callback scb(stop, wake);
+    std::stop_callback shut_cb(shutdown_stop_.get_token(), wake);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(eff_timeout);
+    std::unique_lock lk(waiter->mu);
+    while (!waiter->done) {
+      if (stop.stop_requested() || !isAlive()) {
+        return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "CDP call cancelled");
+      }
+      if (waiter->cv.wait_until(lk, deadline) == std::cv_status::timeout) {
+        if (!waiter->done) {
+          return Error::make(ErrorDomain::Tool, "BROWSER_CDP_TIMEOUT",
+                             "CDP method timed out: " + std::string(method), true);
+        }
+        break;
+      }
+    }
+    if (!waiter->ok) {
+      return Error::make(ErrorDomain::Tool, "BROWSER_CDP_FAILED", utf::wideToUtf8(waiter->payload));
+    }
+    return utf::wideToUtf8(waiter->payload);
+  }
+
+private:
+  enum class HistoryAction : uint8_t { Back, Forward, Reload };
+
+  Result<plugin::DockBrowserNavResult> runHistoryAction(std::string_view session_id,
+                                                        std::string_view tab_id,
+                                                        HistoryAction action,
+                                                        int64_t timeout_ms,
+                                                        std::stop_token stop) {
+    const std::string sid(session_id);
+    const std::wstring tid_w = utf::utf8ToWide(tab_id);
+    auto lock = acquireSessionLock(sid);
+    std::scoped_lock op_lk(*lock);
+
+    struct NavWait {
+      std::mutex mu;
+      std::condition_variable cv;
+      bool done = false;
+      bool ok = false;
+      std::wstring err_text;
+      std::wstring final_url;
+    };
+    auto waiter = std::make_shared<NavWait>();
+    std::weak_ptr<el::ui::WebViewController> weak_wv;
+    std::string resolved_tab_id;
+    uint64_t listener_id = 0;
+    std::optional<Error> init_err;
+
+    if (!runOnUiSync(stop, [&](AppController& ctrl) {
+          BrowserTabState* b = resolveExistingSessionBrowserOnUi(ctrl, sid, tid_w);
+          if (!b || !b->controller) {
+            init_err = Error::make(ErrorDomain::Tool, "BROWSER_NO_TAB", "No active browser tab in this session");
+            return;
+          }
+          if (!ensureHostReadyOnUi(ctrl, *b)) {
+            init_err = Error::make(ErrorDomain::Internal, "BROWSER_HOST_UNAVAILABLE",
+                                   "Unable to attach built-in WebView host to desktop window");
+            return;
+          }
+          if (action == HistoryAction::Back && !b->controller->canGoBack()) {
+            init_err = Error::make(ErrorDomain::Tool, "BROWSER_NO_HISTORY", "Cannot go back: no previous page");
+            return;
+          }
+          if (action == HistoryAction::Forward && !b->controller->canGoForward()) {
+            init_err = Error::make(ErrorDomain::Tool, "BROWSER_NO_HISTORY", "Cannot go forward: no next page");
+            return;
+          }
+          resolved_tab_id = utf::wideToUtf8(b->tab_key);
+          weak_wv = b->controller;
+          std::weak_ptr<NavWait> weak_w = waiter;
+          listener_id = b->controller->addNavigationListener(
+              [weak_w](const std::wstring& u, bool ok, int, const std::wstring& err) {
+                if (auto w = weak_w.lock()) {
+                  std::scoped_lock lk(w->mu);
+                  if (!w->done) {
+                    w->done = true;
+                    w->ok = ok;
+                    w->err_text = err;
+                    w->final_url = u;
+                    w->cv.notify_all();
+                  }
+                }
+              });
+          b->load_error.clear();
+          b->loading = true;
+          if (action == HistoryAction::Back) b->controller->goBack();
+          else if (action == HistoryAction::Forward) b->controller->goForward();
+          else b->controller->reload();
+          el::requestCompose();
+        })) {
+      return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "History navigation cancelled");
+    }
+    if (init_err) return *init_err;
+
+    const int64_t eff_timeout = std::clamp<int64_t>(timeout_ms, 1000, 120'000);
+    bool timed_out = false;
+    bool cancelled = false;
+    {
+      auto wake = [waiter]() {
+        std::scoped_lock lk(waiter->mu);
+        waiter->cv.notify_all();
+      };
+      std::stop_callback scb(stop, wake);
+      std::stop_callback shut_cb(shutdown_stop_.get_token(), wake);
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(eff_timeout);
+      std::unique_lock lk(waiter->mu);
+      while (!waiter->done) {
+        if (stop.stop_requested() || !isAlive()) {
+          cancelled = true;
+          break;
+        }
+        if (waiter->cv.wait_until(lk, deadline) == std::cv_status::timeout) {
+          timed_out = !waiter->done;
+          break;
+        }
+      }
+    }
+
+    const std::wstring resolved_w = utf::utf8ToWide(resolved_tab_id);
+    if (listener_id != 0 || cancelled || timed_out) {
+      const bool stop_nav = cancelled || timed_out;
+      postUiFireAndForget([weak_wv, weak_c = weakController(), listener_id, resolved_w, stop_nav]() {
+        if (auto wv = weak_wv.lock()) {
+          if (listener_id != 0) wv->removeNavigationListener(listener_id);
+          if (stop_nav) wv->stop();
+        }
+        if (stop_nav) {
+          if (auto c = weak_c.lock()) {
+            if (auto* b = c->dockState().findBrowser(resolved_w)) {
+              b->loading = false;
+              el::requestCompose();
+            }
+          }
+        }
+      });
+    }
+    if (cancelled) return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "Cancelled");
+    if (timed_out) return Error::make(ErrorDomain::Network, "BROWSER_NAV_TIMEOUT", "History navigation timed out", true);
+
+    {
+      std::scoped_lock lk(waiter->mu);
+      if (!waiter->ok) {
+        return Error::make(ErrorDomain::Network, "BROWSER_NAV_FAILED",
+                           waiter->err_text.empty() ? "Navigation failed" : utf::wideToUtf8(waiter->err_text));
+      }
+    }
+    plugin::DockBrowserNavResult res;
+    res.tab_id = resolved_tab_id;
+    (void)runOnUiSync(stop, [&](AppController& ctrl) {
+      if (const auto* b = ctrl.dockState().findBrowser(resolved_w)) {
+        res.url = utf::wideToUtf8(b->url);
+        res.title = utf::wideToUtf8(b->title);
+      }
+    });
+    return res;
+  }
+
+  bool isAlive() const noexcept {
+    return host_alive_ && host_alive_->load(std::memory_order_acquire) && !shutdown_stop_.stop_requested();
+  }
+
+  std::weak_ptr<AppController> weakController() const {
+    std::scoped_lock lk(ctrl_mu_);
+    return ctrl_;
+  }
+
+  std::shared_ptr<std::mutex> acquireSessionLock(const std::string& sid) {
+    std::scoped_lock lk(session_locks_mu_);
+    auto& ptr = session_locks_[sid];
+    if (!ptr) ptr = std::make_shared<std::mutex>();
+    return ptr;
+  }
+
+  static bool isCurrentSessionOnUi(AppController& ctrl, std::string_view sid) {
+    const std::string key = sid.empty() ? "__draft__" : std::string(sid);
+    return ctrl.dockState().currentSessionKey() == key;
+  }
+
+  BrowserTabState* resolveExistingSessionBrowserOnUi(AppController& ctrl,
+                                                     std::string_view session_id,
+                                                     std::wstring_view preferred_cid) {
+    auto list = ctrl.dockState().listSessionBrowsers(session_id);
+    if (!preferred_cid.empty()) {
+      for (const auto& ref : list) {
+        if (ref.content_id == preferred_cid && ref.state) return ref.state;
+      }
+      return nullptr;
+    }
+    for (const auto& ref : list) {
+      if (ref.active && ref.state) return ref.state;
+    }
+    return list.empty() ? nullptr : list.back().state;
+  }
+
+  BrowserTabState* prepareSessionBrowserOnUi(AppController& ctrl,
+                                             std::string_view session_id,
+                                             std::wstring_view preferred_cid,
+                                             bool create_new,
+                                             std::wstring initial_url,
+                                             bool auto_open_dock,
+                                             bool* out_newly_opened) {
+    const bool had_browser_before = !ctrl.dockState().listSessionBrowsers(session_id).empty();
+    bool newly_opened = false;
+    BrowserTabState* b = ctrl.dockState().ensureSessionBrowser(
+        session_id, preferred_cid, create_new, std::move(initial_url), &newly_opened);
+    if (!b || !ensureHostReadyOnUi(ctrl, *b)) return nullptr;
+    // 仅在当前用户正在查看该会话且首次创建浏览器页签时自动展开右侧栏；手动收起后再开新页签不反复弹窗打扰
+    if (!had_browser_before && newly_opened && auto_open_dock && isCurrentSessionOnUi(ctrl, session_id) &&
+        !ctrl.isDockOpen()) {
+      ctrl.setDockOpen(true);
+    }
+    if (out_newly_opened) *out_newly_opened = newly_opened;
+    el::requestCompose();
+    return b;
+  }
+
+  void postUiFireAndForget(std::function<void()> fn) const {
+    auto ctrl = weakController().lock();
+    if (!ctrl || !isAlive()) return;
+    if (std::this_thread::get_id() == ui_thread_id_) {
+      fn();
+      return;
+    }
+    static_cast<IUiHostBridge&>(*ctrl).postUi(std::move(fn));
+  }
+
+  // 带 abandoned/running 屏障的同步切 UI 线程：调用方取消返回前确保正在运行的 lambda 退出，彻底杜绝栈帧 UAF
+  bool runOnUiSync(std::stop_token stop, const std::function<void(AppController&)>& fn) const {
+    auto ctrl = weakController().lock();
+    if (!ctrl || !isAlive() || stop.stop_requested()) return false;
+    if (std::this_thread::get_id() == ui_thread_id_) {
+      fn(*ctrl);
+      return true;
+    }
+    struct WaitState {
+      std::mutex mu;
+      std::condition_variable cv;
+      bool done = false;
+      bool running = false;
+      bool abandoned = false;
+    };
+    auto st = std::make_shared<WaitState>();
+    static_cast<IUiHostBridge&>(*ctrl).postUi([st, weak_c = std::weak_ptr<AppController>(ctrl), fn]() {
+      {
+        std::scoped_lock lk(st->mu);
+        if (st->abandoned) return;
+        st->running = true;
+      }
+      if (auto c = weak_c.lock()) fn(*c);
+      std::scoped_lock lk(st->mu);
+      st->running = false;
+      st->done = true;
+      st->cv.notify_all();
+    });
+    auto wake = [st]() {
+      std::scoped_lock lk(st->mu);
+      st->cv.notify_all();
+    };
+    std::stop_callback scb(stop, wake);
+    std::stop_callback shut_cb(shutdown_stop_.get_token(), wake);
+    std::unique_lock lk(st->mu);
+    while (!st->done) {
+      if (stop.stop_requested() || !isAlive()) {
+        st->abandoned = true;
+        st->cv.wait(lk, [&]() { return !st->running; });
+        return false;
+      }
+      st->cv.wait_for(lk, std::chrono::milliseconds(50));
+    }
+    return true;
+  }
+
+  mutable std::mutex ctrl_mu_;
+  std::weak_ptr<AppController> ctrl_;
+  std::shared_ptr<std::atomic<bool>> host_alive_;
+  std::thread::id ui_thread_id_;
+  std::stop_source shutdown_stop_;
+
+  std::mutex session_locks_mu_;
+  std::unordered_map<std::string, std::shared_ptr<std::mutex>> session_locks_;
+};
+
+}  // namespace
+
+void ensureBrowserPersistentCallbacks(AppController& ctrl, BrowserTabState& b) {
+  if (!b.controller) b.controller = el::ui::WebViewController::create();
+  if (b.persistent_callbacks_bound) return;
+  b.persistent_callbacks_bound = true;
+
+  const std::wstring cid = b.tab_key;
+  std::weak_ptr<AppController> weak_ctrl = ctrl.shared_from_this();
+
+  el::WebViewCallbacks cbs;
+  cbs.onUrlChanged = [weak_ctrl, cid](const std::wstring& u) {
+    if (auto c = weak_ctrl.lock()) {
+      static_cast<IUiHostBridge&>(*c).postUi([weak_ctrl, cid, u]() {
+        if (auto live = weak_ctrl.lock()) {
+          live->updateBrowserMeta(cid, &u, nullptr, nullptr, nullptr, nullptr);
+        }
+      });
+    }
+  };
+  cbs.onTitleChanged = [weak_ctrl, cid](const std::wstring& t) {
+    if (auto c = weak_ctrl.lock()) {
+      static_cast<IUiHostBridge&>(*c).postUi([weak_ctrl, cid, t]() {
+        if (auto live = weak_ctrl.lock()) {
+          live->updateBrowserMeta(cid, nullptr, &t, nullptr, nullptr, nullptr);
+        }
+      });
+    }
+  };
+  cbs.onNavStateChanged = [weak_ctrl, cid](bool back, bool fwd, bool loading) {
+    if (auto c = weak_ctrl.lock()) {
+      static_cast<IUiHostBridge&>(*c).postUi([weak_ctrl, cid, back, fwd, loading]() {
+        if (auto live = weak_ctrl.lock()) {
+          if (loading) {
+            if (auto* mb = live->dockState().findBrowser(cid)) mb->load_error.clear();
+          }
+          live->updateBrowserMeta(cid, nullptr, nullptr, &back, &fwd, &loading);
+        }
+      });
+    }
+  };
+  cbs.onNavigationFailed = [weak_ctrl, cid](const std::wstring&, int code, const std::wstring& msg) {
+    if (auto c = weak_ctrl.lock()) {
+      static_cast<IUiHostBridge&>(*c).postUi([weak_ctrl, cid, code, msg]() {
+        if (auto live = weak_ctrl.lock()) {
+          if (auto* mb = live->dockState().findBrowser(cid)) {
+            const std::wstring fallback =
+                (live->isEnglish() ? L"Navigation failed (" : L"页面加载失败 (") + std::to_wstring(code) + L")";
+            mb->load_error = msg.empty() ? fallback : msg;
+            mb->loading = false;
+            el::requestCompose();
+          }
+        }
+      });
+    }
+  };
+  // 动态读取归属会话 ID（兼容草稿会话转正），并在同会话后台新开页签时初始化宿主，不强行弹开已收起的侧栏
+  cbs.onNewWindowRequested = [weak_ctrl, cid](const std::wstring& u) {
+    if (auto c = weak_ctrl.lock()) {
+      static_cast<IUiHostBridge&>(*c).postUi([weak_ctrl, cid, u]() {
+        if (auto live = weak_ctrl.lock()) {
+          std::string owner_sid = live->dockState().currentSessionKey();
+          if (const auto* src = live->dockState().findBrowser(cid); src && !src->owner_session_id.empty()) {
+            owner_sid = src->owner_session_id;
+          }
+          if (auto* popup = live->dockState().ensureSessionBrowser(owner_sid, {}, true, u)) {
+            ensureHostReadyOnUi(*live, *popup);
+            el::requestCompose();
+          }
+        }
+      });
+    }
+  };
+  b.controller->setPersistentCallbacks(std::move(cbs));
+}
+
+std::shared_ptr<plugin::DockBrowserBridgeService> createDockBrowserBridge(
+    std::shared_ptr<std::atomic<bool>> host_alive,
+    std::thread::id ui_tid) {
+  return std::make_shared<DockBrowserBridgeImpl>(std::move(host_alive), ui_tid);
+}
+
+void bindDockBrowserBridgeController(const std::shared_ptr<plugin::DockBrowserBridgeService>& svc,
+                                     const std::shared_ptr<AppController>& ctrl) {
+  if (auto impl = std::dynamic_pointer_cast<DockBrowserBridgeImpl>(svc)) {
+    impl->setController(ctrl);
+  }
+}
+
+void shutdownDockBrowserBridge(const std::shared_ptr<plugin::DockBrowserBridgeService>& svc) {
+  if (auto impl = std::dynamic_pointer_cast<DockBrowserBridgeImpl>(svc)) {
+    impl->beginShutdown();
+  }
+}
+
+}  // namespace dsh::ui

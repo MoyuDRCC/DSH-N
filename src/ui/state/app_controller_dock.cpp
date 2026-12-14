@@ -1,0 +1,578 @@
+// AppController 右侧多标签工作台（Dock）领域动作委托
+#include "ui/state/app_controller.h"
+
+#include "agent/agent_loop.h"
+#include "agent/multi/session_turn_pump.h"
+#include "agent/session_manager.h"
+#include "base/time_utils.h"
+#include "base/utf.h"
+#include "compat/paths.h"
+#include "compat/session_store.h"
+#include "plugin/services/forge_service.h"
+
+#include <chrono>
+#include <filesystem>
+#include <thread>
+
+namespace dsh::ui {
+
+void AppController::setFileTreeFilter(std::wstring text, el::dock::PaneId pane_id) {
+  dock_state_.setFileTreeFilter(pane_id, std::move(text));
+  notifyUiChanged();
+}
+
+void AppController::toggleFilesSearch(el::dock::PaneId pane_id) {
+  dock_state_.toggleFilesSearch(pane_id);
+  notifyUiChanged();
+}
+
+void AppController::setFilesSearchOpen(bool open, el::dock::PaneId pane_id) {
+  dock_state_.setFilesSearchOpen(pane_id, open);
+  notifyUiChanged();
+}
+
+void AppController::setPaneNavigatorOpen(el::dock::PaneId pane_id, bool open) {
+  dock_state_.setPaneNavigatorOpen(pane_id, open);
+  notifyUiChanged();
+}
+
+void AppController::setPaneNavigatorWidth(el::dock::PaneId pane_id, float width, bool persist) {
+  dock_state_.setPaneNavigatorWidth(pane_id, width);
+  if (persist && !splitterLiveDraggingFlag()) dock_state_.persistCurrentSessionLayout();
+  notifyUiChanged();
+}
+
+void AppController::toggleShowHiddenFiles() {
+  dock_state_.toggleShowHiddenFiles();
+  notifyUiChanged();
+}
+
+void AppController::setRespectGitignore(bool respect) {
+  dock_state_.setRespectGitignore(respect);
+  notifyUiChanged();
+}
+
+void AppController::addFileExclusionRule(std::wstring pattern) {
+  dock_state_.addExclusionRule(std::move(pattern));
+  notifyUiChanged();
+}
+
+void AppController::toggleFileExclusionRule(size_t index) {
+  dock_state_.toggleExclusionRule(index);
+  notifyUiChanged();
+}
+
+void AppController::removeFileExclusionRule(size_t index) {
+  dock_state_.removeExclusionRule(index);
+  notifyUiChanged();
+}
+
+void AppController::setGuideCardPinned(std::wstring card_id, bool pinned) {
+  dock_state_.setGuideCardPinned(card_id, pinned);
+  notifyUiChanged();
+}
+
+void AppController::handleDockLayoutChanged() {
+  dock_state_.handleLayoutChanged();
+  if (!dock_state_.isExpanded()) dock_focused_ = false;
+  notifyUiChanged();
+}
+
+void AppController::persistDockLayout() {
+  dock_state_.persistCurrentSessionLayout();
+}
+
+void AppController::pollLocalOpenFilesExternalChanges() {
+  if (dock_state_.pollLocalOpenFilesExternalChanges()) {
+    notifyUiChanged();
+  }
+}
+
+void AppController::setPreferredShell(std::wstring shell_kind) {
+  dock_state_.setPreferredShell(std::move(shell_kind));
+  notifyUiChanged();
+}
+
+void AppController::openGuideInDockPane(el::dock::PaneId pane_id) {
+  active_page_ = MainPage::Chat;
+  dock_state_.setExpanded(true);
+  dock_focused_ = true;
+  dock_state_.openGuideInPane(pane_id);
+  notifyUiChanged();
+}
+
+void AppController::openFilesInDock(el::dock::PaneId pane_id, el::dock::TabId replace_tab) {
+  active_page_ = MainPage::Chat;
+  dock_state_.setExpanded(true);
+  dock_focused_ = true;
+  dock_state_.openFilesTab(pane_id, replace_tab);
+  refreshWorkspaceFiles();
+  notifyUiChanged();
+}
+
+void AppController::openTerminalInDock(std::wstring shell_kind, el::dock::PaneId pane_id, el::dock::TabId replace_tab) {
+  active_page_ = MainPage::Chat;
+  dock_state_.setExpanded(true);
+  dock_focused_ = true;
+  dock_state_.openTerminalTab(active_workspace_w_, makeSafePostUi(), std::move(shell_kind), pane_id, replace_tab);
+  notifyUiChanged();
+}
+
+void AppController::openBrowserInDock(std::wstring initial_url, el::dock::PaneId pane_id, el::dock::TabId replace_tab) {
+  active_page_ = MainPage::Chat;
+  dock_state_.setExpanded(true);
+  dock_focused_ = true;
+  dock_state_.openBrowserTab(std::move(initial_url), pane_id, replace_tab);
+  notifyUiChanged();
+}
+
+void AppController::openPluginDockTab(std::wstring_view kind,
+                                      std::wstring_view title,
+                                      el::dock::PaneId pane_id,
+                                      el::dock::TabId replace_tab) {
+  active_page_ = MainPage::Chat;
+  dock_state_.setExpanded(true);
+  dock_focused_ = true;
+  if (kind == L"guide") {
+    dock_state_.openGuideInPane(pane_id);
+  } else if (kind == L"files") {
+    dock_state_.openFilesTab(pane_id, replace_tab);
+    refreshWorkspaceFiles();
+  } else if (kind == L"terminal") {
+    dock_state_.openTerminalTab(active_workspace_w_, makeSafePostUi(), {}, pane_id, replace_tab);
+  } else if (kind == L"browser") {
+    dock_state_.openBrowserTab({}, pane_id, replace_tab);
+  } else {
+    dock_state_.openPluginTab(kind, title, pane_id, replace_tab);
+  }
+  notifyUiChanged();
+}
+
+void AppController::openForgeReviewTab(std::string pr_url,
+                                       std::wstring title,
+                                       el::dock::PaneId pane_id) {
+  while (!pr_url.empty() && std::isspace(static_cast<unsigned char>(pr_url.front()))) pr_url.erase(pr_url.begin());
+  while (!pr_url.empty() && std::isspace(static_cast<unsigned char>(pr_url.back()))) pr_url.pop_back();
+  if (pr_url.empty()) return;
+  active_page_ = MainPage::Chat;
+  dock_state_.setExpanded(true);
+  dock_focused_ = true;
+  dock_state_.openForgeReviewTab(utf::utf8ToWide(pr_url), std::move(title), pane_id);
+  if (plugin_mgr_) {
+    if (auto fsvc = plugin_mgr_->services().get<plugin::ForgeService>()) {
+      fsvc->requestInspectUrl(active_session_id_, pr_url);
+    }
+  }
+  notifyUiChanged();
+}
+
+void AppController::splitDockPane(el::dock::PaneId pane_id) {
+  active_page_ = MainPage::Chat;
+  dock_state_.setExpanded(true);
+  dock_focused_ = true;
+  dock_state_.splitPaneWithGuide(pane_id);
+  notifyUiChanged();
+}
+
+void AppController::handleDockTabClosed(const el::dock::DockTab& tab) {
+  std::string closed_side_sid;
+  if (tab.kind == L"session" && !tab.contentId.empty()) {
+    const std::wstring_view raw = tab.contentId.starts_with(L"session:")
+                                      ? std::wstring_view(tab.contentId).substr(8)
+                                      : std::wstring_view(tab.contentId);
+    closed_side_sid = utf::wideToUtf8(raw);
+  }
+  dock_state_.handleTabClosed(tab);
+  if (!closed_side_sid.empty()) {
+    archiveUnusedSidechatIfClosed(closed_side_sid);
+  }
+  if (!dock_state_.isExpanded()) dock_focused_ = false;
+  notifyUiChanged();
+}
+
+void AppController::closeActiveDockTab() {
+  std::string closing_side_sid;
+  if (auto dm = dock_state_.dockModel()) {
+    if (const auto* pane = dm->findPane(dm->state().focusedPane); pane && pane->activeTab.valid()) {
+      if (const auto* t = dm->findTab(pane->activeTab); t && t->kind == L"session" && !t->contentId.empty()) {
+        const std::wstring_view raw = t->contentId.starts_with(L"session:")
+                                          ? std::wstring_view(t->contentId).substr(8)
+                                          : std::wstring_view(t->contentId);
+        closing_side_sid = utf::wideToUtf8(raw);
+      }
+    }
+  }
+  if (isDockVisibleOnCurrentPage() && dock_state_.closeActiveTab()) {
+    if (!closing_side_sid.empty()) archiveUnusedSidechatIfClosed(closing_side_sid);
+    if (!dock_state_.isExpanded()) dock_focused_ = false;
+    notifyUiChanged();
+  }
+}
+
+void AppController::refreshActiveDockTab() {
+  if (!isDockVisibleOnCurrentPage()) return;
+  auto dm = dock_state_.dockModel();
+  if (!dm) return;
+  const el::dock::DockPane* pane = dm->findPane(dm->state().focusedPane);
+  if (!pane || !pane->activeTab.valid()) return;
+  const el::dock::DockTab* tab = dm->findTab(pane->activeTab);
+  if (!tab) return;
+  if (tab->kind == L"files") {
+    refreshWorkspaceFiles();
+  } else if (tab->kind == L"file") {
+    reloadOpenFileInDock(tab->contentId);
+  } else if (tab->kind == L"browser") {
+    if (auto* b = dock_state_.findBrowser(tab->contentId); b && b->controller) {
+      b->controller->reload();
+    }
+  } else if (tab->kind == L"forge" && plugin_mgr_) {
+    if (auto fsvc = plugin_mgr_->services().get<plugin::ForgeService>()) {
+      fsvc->requestRefresh(active_session_id_, utf::wideToUtf8(active_workspace_w_));
+    }
+  } else if (tab->kind == L"forge-review" && plugin_mgr_) {
+    if (auto fsvc = plugin_mgr_->services().get<plugin::ForgeService>()) {
+      fsvc->requestRefresh(active_session_id_, utf::wideToUtf8(tab->contentId));
+    }
+  }
+}
+
+bool AppController::canFindInActiveDockFile() const noexcept {
+  if (!isDockVisibleOnCurrentPage()) return false;
+  auto dm = dock_state_.dockModel();
+  if (!dm) return false;
+  const el::dock::DockPane* pane = dm->findPane(dm->state().focusedPane);
+  if (!pane || !pane->activeTab.valid()) return false;
+  const el::dock::DockTab* tab = dm->findTab(pane->activeTab);
+  if (!tab || tab->kind != L"file") return false;
+  const OpenFileTab* ft = dock_state_.findOpenFile(tab->contentId);
+  if (!ft || !ft->controller) return false;
+  if (ft->preview_kind == FilePreviewKind::Code) return true;
+  if (ft->preview_kind == FilePreviewKind::Markdown || ft->preview_kind == FilePreviewKind::Html ||
+      ft->preview_kind == FilePreviewKind::Spreadsheet) {
+    return !ft->preview_mode && !ft->binary_spreadsheet;
+  }
+  return false;
+}
+
+void AppController::openFindInActiveDockFile() {
+  if (!canFindInActiveDockFile()) return;
+  auto dm = dock_state_.dockModel();
+  if (!dm) return;
+  const el::dock::DockPane* pane = dm->findPane(dm->state().focusedPane);
+  if (!pane || !pane->activeTab.valid()) return;
+  const el::dock::DockTab* tab = dm->findTab(pane->activeTab);
+  if (!tab || tab->kind != L"file") return;
+  if (const OpenFileTab* ft = dock_state_.findOpenFile(tab->contentId); ft && ft->controller) {
+    ft->controller->openSearch(false);
+    notifyUiChanged();
+  }
+}
+
+void AppController::toggleDirExpanded(const std::wstring& rel_dir) {
+  dock_state_.toggleDirExpanded(rel_dir);
+  notifyUiChanged();
+}
+
+void AppController::openWorkspaceFileInDock(std::wstring_view rel_or_abs_path,
+                                            size_t flash_line,
+                                            el::dock::PaneId preferred_pane,
+                                            el::dock::TabId replace_tab) {
+  if (world_ && world_->isRemote()) {
+    status_banner_ = std::wstring(tr(L"正在通过 SFTP 读取远端文件…", L"Loading remote file via SFTP…"));
+    notifyUiChanged();
+  }
+  std::weak_ptr<AppController> weak_self = shared_from_this();
+  dock_state_.openWorkspaceFileAsync(
+      pool_, world_, rel_or_abs_path, flash_line, preferred_pane, makeSafePostUi(),
+      [weak_self](Result<void> res) {
+        auto self = weak_self.lock();
+        if (!self) return;
+        if (!res) {
+          self->status_banner_ = std::wstring(self->tr(L"打开文件失败: ", L"Failed to open file: ")) +
+                                 utf::utf8ToWide(res.error().message);
+        } else {
+          self->active_page_ = MainPage::Chat;
+          self->dock_state_.setExpanded(true);
+          self->dock_focused_ = true;
+          if (self->world_ && self->world_->isRemote()) {
+            self->status_banner_ = std::wstring(self->tr(L"就绪", L"Ready"));
+          }
+        }
+        self->notifyUiChanged();
+      },
+      replace_tab);
+}
+
+void AppController::reloadOpenFileInDock(std::wstring_view content_id) {
+  std::weak_ptr<AppController> weak_self = shared_from_this();
+  dock_state_.reloadOpenFileAsync(
+      pool_, world_, content_id, makeSafePostUi(),
+      [weak_self](Result<void> res) {
+        auto self = weak_self.lock();
+        if (!self) return;
+        if (!res) {
+          self->status_banner_ = std::wstring(self->tr(L"刷新文件失败: ", L"Failed to reload file: ")) +
+                                 utf::utf8ToWide(res.error().message);
+        }
+        self->notifyUiChanged();
+      });
+}
+
+void AppController::toggleOpenFilePreviewMode(std::wstring_view content_id) {
+  dock_state_.toggleOpenFilePreviewMode(content_id);
+  notifyUiChanged();
+}
+
+void AppController::setOpenFilePreviewMode(std::wstring_view content_id, bool preview_mode) {
+  dock_state_.setOpenFilePreviewMode(content_id, preview_mode);
+  notifyUiChanged();
+}
+
+void AppController::toggleOpenFileWordWrap(std::wstring_view content_id) {
+  dock_state_.toggleOpenFileWordWrap(content_id);
+  notifyUiChanged();
+}
+
+void AppController::openConfigFileInDock() {
+  auto res = dock_state_.openConfigFile(dsh_home_, *config_store_, config_);
+  if (!res) {
+    const std::wstring err = std::wstring(tr(L"无法打开配置文件: ", L"Could not open configuration file: ")) +
+                             utf::utf8ToWide(res.error().message);
+    status_banner_ = err;
+    showSidebarToast(err, ToastTone::Warning);
+  } else {
+    settings_open_ = false;
+    active_page_ = MainPage::Chat;
+    dock_state_.setExpanded(true);
+    dock_focused_ = true;
+  }
+  notifyUiChanged();
+}
+
+void AppController::updateOpenFileContent(std::wstring_view content_id, std::wstring new_content) {
+  if (dock_state_.updateOpenFileContent(content_id, std::move(new_content))) {
+    notifyUiChanged();
+  }
+}
+
+void AppController::saveOpenFile(std::wstring_view content_id) {
+  std::weak_ptr<AppController> weak_self = shared_from_this();
+  dock_state_.saveOpenFileAsync(
+      pool_, world_, content_id, makeSafePostUi(),
+      [weak_self](Result<void> res) {
+        auto self = weak_self.lock();
+        if (!self) return;
+        self->status_banner_ =
+            res ? std::wstring(self->tr(L"文件已保存", L"File saved"))
+                : (std::wstring(self->tr(L"保存失败: ", L"Failed to save file: ")) +
+                   utf::utf8ToWide(res.error().message));
+        self->notifyUiChanged();
+      });
+}
+
+void AppController::refreshWorkspaceFiles() {
+  dock_state_.refreshWorkspaceFilesAsync(pool_, world_, app_stop_.get_token(), makeSafePostUi());
+}
+
+void AppController::ensureTerminalStarted(std::wstring_view content_id) {
+  dock_state_.ensureTerminalStarted(content_id, active_workspace_w_, makeSafePostUi());
+}
+
+void AppController::restartTerminal(std::wstring_view content_id) {
+  dock_state_.restartTerminal(content_id, makeSafePostUi());
+  notifyUiChanged();
+}
+
+void AppController::setBrowserDraft(std::wstring_view content_id, std::wstring draft) {
+  dock_state_.setBrowserDraft(content_id, std::move(draft));
+  notifyUiChanged();
+}
+
+void AppController::setBrowserAddressFocused(std::wstring_view content_id, bool focused) {
+  dock_state_.setBrowserAddressFocused(content_id, focused);
+}
+
+void AppController::navigateBrowser(std::wstring_view content_id, std::wstring raw_url) {
+  dock_state_.navigateBrowser(content_id, std::move(raw_url));
+  notifyUiChanged();
+}
+
+void AppController::restoreBrowserTab(std::wstring_view content_id) {
+  dock_state_.restoreBrowserTab(content_id);
+  notifyUiChanged();
+}
+
+void AppController::updateBrowserMeta(std::wstring_view content_id, const std::wstring* url, const std::wstring* title,
+                                      const bool* can_back, const bool* can_forward, const bool* loading) {
+  dock_state_.updateBrowserMeta(content_id, url, title, can_back, can_forward, loading);
+  notifyUiChanged();
+}
+
+void AppController::openExternalPath(std::wstring_view path_or_url) {
+  DockWorkbenchState::openExternal(path_or_url);
+}
+
+void AppController::openSessionInDock(std::string_view session_id,
+                                      std::wstring title,
+                                      el::dock::PaneId pane) {
+  if (session_id.empty()) return;
+  if (title.empty()) {
+    for (const auto& s : sessions_) {
+      if (s.id == session_id) {
+        title = s.title;
+        break;
+      }
+    }
+  }
+  active_page_ = MainPage::Chat;
+  dock_state_.setExpanded(true);
+  dock_focused_ = true;
+  dock_state_.openSessionTab(session_id, std::move(title), pane);
+  notifyUiChanged();
+}
+
+void AppController::openChatLinkInFloat(std::wstring_view url, std::wstring_view base_dir) {
+  openChatLink(url, base_dir);
+  if (dock_state_.floatActiveTab()) {
+    notifyUiChanged();
+  }
+}
+
+Result<std::vector<compat::SessionEvent>> AppController::loadSessionEventsSnapshot(
+    std::string_view session_id) const {
+  if (session_id.empty()) {
+    return Error::make(ErrorDomain::Format, "EMPTY_SESSION_ID", "Session id is empty");
+  }
+  // 优先从持久化磁盘日志读取完整原始事件（含 stream 与历史 PTC 遥测），避免受内存精简策略影响
+  std::filesystem::path log_path;
+  if (session_id == active_session_id_ && !active_log_path_.empty()) {
+    log_path = active_log_path_;
+  } else {
+    for (const auto& s : sessions_) {
+      if (s.id == session_id) {
+        log_path = s.log_path;
+        break;
+      }
+    }
+  }
+  if (!log_path.empty() && session_store_) {
+    auto loaded = session_store_->readSession(log_path);
+    if (loaded) return std::move(loaded.value().events);
+  }
+  if (auto live = findLiveAgentFor(session_id)) {
+    return live->eventsSnapshot();
+  }
+  return Error::make(ErrorDomain::Io, "SESSION_NOT_FOUND", "Session log path not found");
+}
+
+void AppController::loadSessionEventsSnapshotAsync(
+    std::string session_id,
+    std::function<void(Result<std::vector<compat::SessionEvent>>)> on_done) {
+  if (!on_done) return;
+  if (session_id.empty()) {
+    on_done(Error::make(ErrorDomain::Format, "EMPTY_SESSION_ID", "Session id is empty"));
+    return;
+  }
+  std::filesystem::path log_path;
+  if (session_id == active_session_id_ && !active_log_path_.empty()) {
+    log_path = active_log_path_;
+  } else {
+    for (const auto& s : sessions_) {
+      if (s.id == session_id) {
+        log_path = s.log_path;
+        break;
+      }
+    }
+  }
+  if (!log_path.empty() && session_store_) {
+    auto self = shared_from_this();
+    pool_.submit([self, log_path, cb = std::move(on_done)]() mutable {
+      auto loaded = self->session_store_->readSession(log_path);
+      Result<std::vector<compat::SessionEvent>> res =
+          loaded ? Result<std::vector<compat::SessionEvent>>(std::move(loaded.value().events))
+                 : Result<std::vector<compat::SessionEvent>>(loaded.error());
+      self->postUi([cb = std::move(cb), res = std::move(res)]() mutable {
+        cb(std::move(res));
+      }, el::PostScope::Recompose);
+    });
+    return;
+  }
+  if (auto live = findLiveAgentFor(session_id)) {
+    on_done(live->eventsSnapshot());
+    return;
+  }
+  on_done(Error::make(ErrorDomain::Io, "SESSION_NOT_FOUND", "Session log path not found"));
+}
+
+void AppController::sendFollowUpToSession(std::string_view session_id,
+                                          std::string message,
+                                          std::function<void(bool)> on_done) {
+  if (session_id.empty() || message.empty()) return;
+  if (session_id == active_session_id_) {
+    dispatchPromptTurn(std::move(message), {}, false);
+    if (on_done) on_done(true);
+    return;
+  }
+  const std::string sid(session_id);
+  auto self = shared_from_this();
+  pool_.submit([self, sid, msg = std::move(message), cb = std::move(on_done)]() mutable {
+    bool ok = false;
+    if (self->turn_pump_) {
+      auto r = self->turn_pump_->wakeSession(
+          sid, std::move(msg), {{"kind", "dock_followup"}}, agent::InboxTarget::NextTurn);
+      ok = static_cast<bool>(r);
+    }
+    self->postUi([self, ok, cb = std::move(cb)]() mutable {
+      self->showSidebarToast(
+          ok ? std::wstring(self->tr(L"已向该会话发送跟进消息", L"Follow-up sent to session"))
+             : std::wstring(self->tr(L"无法向目标会话投递消息", L"Failed to deliver message to session")),
+          ok ? ToastTone::Success : ToastTone::Warning);
+      if (cb) cb(ok);
+    }, el::PostScope::Recompose);
+  });
+}
+
+void AppController::bindLiveBackgroundSessionIfActive(const std::string& session_id) {
+  if (session_id.empty() || active_session_id_ != session_id || !session_mgr_) return;
+
+  // 若该会话已有活跃运行槽（前台发起或已绑定后台泵），直接同步视口状态，严禁重复订阅流
+  if (auto existing = findRunState(session_id)) {
+    bool running = false;
+    {
+      std::scoped_lock rlk(existing->mu);
+      running = existing->running;
+    }
+    if (running) {
+      syncActiveViewportFromRun(existing);
+      return;
+    }
+  }
+
+  auto live = session_mgr_->findLiveSession(session_id);
+  if (!live || !live->isActivelyRunning()) {
+    return;
+  }
+
+  // 为纯后台泵（SessionTurnPump）拉起的会话建立统一观测槽，复用同一套单流订阅与节流投影
+  auto run = std::make_shared<SessionRunState>();
+  run->session_id = session_id;
+  run->log_path = active_log_path_.empty() ? live->logPath() : active_log_path_;
+  run->workspace_utf8 = utf::wideToUtf8(active_workspace_w_);
+  run->running = true;
+  run->is_foreground_driver = false;
+  run->primary_enqueued = true;
+  run->started_at_ms = nowEpochMs();
+  run->status_banner = std::wstring(tr(L"正在执行后台轮次…", L"Running background turn…"));
+  {
+    std::scoped_lock lk(active_runs_mu_);
+    auto [it, inserted] = active_runs_.emplace(session_id, run);
+    if (!inserted) {
+      run = it->second;
+    }
+  }
+
+  attachRunStreamObserver(run, live, /*use_incremental_tail=*/false, 0, false);
+  syncActiveViewportFromRun(run);
+}
+
+}  // namespace dsh::ui

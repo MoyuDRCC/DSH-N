@@ -1,0 +1,976 @@
+#include "ui/views/shell/shell_views.h"
+#include "ui/views/plugins/plugins_views.h"
+
+#include "agent/preset_registry.h"
+#include "base/utf.h"
+#include "ui/state/connectors_controller.h"
+#include "ui/views/plugins/connector_account_view.h"
+#include "ui/views/plugins/connector_preview_image.h"
+#include "ui/views/plugins/connectors_tab_view.h"
+#include "ui/views/plugins/custom_mcp_views.h"
+#include "ui/views/plugins/plugin_install_modal.h"
+#include "ui/views/plugins/plugins_header_bar.h"
+#include "ui/widgets/form_controls.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cwctype>
+#include <string>
+#include <vector>
+
+namespace dsh::ui {
+namespace {
+
+struct DiscoverFilterState {
+  std::wstring query;
+  std::string filter = "all";
+  std::string source;
+  std::string category;
+  std::string sort = "default";
+  bool sort_asc = true;
+};
+
+template <typename Fn>
+void updateDiscover(const el::State<DiscoverFilterState>& st, Fn&& fn) { fn(st.mutate()); st.touch(); }
+
+uint64_t fnv1a64(std::string_view s) noexcept {
+  uint64_t h = 14695981039346656037ULL;
+  for (unsigned char c : s) { h ^= static_cast<uint64_t>(c); h *= 1099511628211ULL; }
+  return h;
+}
+
+std::string trimAscii(std::string_view sv) {
+  while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
+  while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
+  return std::string(sv);
+}
+
+std::wstring toLowerW(std::wstring_view s) {
+  std::wstring out;
+  out.reserve(s.size());
+  for (wchar_t ch : s) out.push_back(static_cast<wchar_t>(std::towlower(ch)));
+  return out;
+}
+
+bool stopRowClickBubble(el::Event& ev) {
+  if (((ev.type == el::EventType::PointerDown || ev.type == el::EventType::PointerUp) && ev.button == 0) ||
+      (ev.type == el::EventType::KeyDown && (ev.vk == el::Key::kEnter || ev.vk == el::Key::kSpace))) {
+    ev.stop();
+    return true;
+  }
+  return false;
+}
+
+void renderViewText(std::wstring_view text, float size, int weight, el::TokenId color_tok,
+                    el::Modifier mod = {}, bool mono = false, bool one_line = false, bool selectable = false) {
+  const el::TokenId ftok = mono ? el::Tk::kFontMono : el::Tk::kFontBase;
+  el::FontSpec f = el::Tok::font(ftok);
+  f.size = size; f.weight = weight; f.lineHeight = 0.f;
+  el::ui::TextProps tp{text, ftok, color_tok};
+  tp.fontSpec = &f; tp.selectable = selectable;
+  if (one_line) { tp.maxLines = 1; tp.ellipsis = true; }
+  el::ui::Text(tp, std::move(mod));
+}
+
+void emitPluginBtn(std::wstring_view label, std::function<void()> on_click,
+                   el::ui::ButtonType type = el::ui::ButtonType::Default,
+                   el::ControlSize sz = el::ControlSize::Md, bool disabled = false) {
+  el::ui::ButtonProps b;
+  b.label = label; b.type = type; b.size = sz; b.disabled = disabled; b.onClick = std::move(on_click);
+  el::ui::Button(b);
+}
+
+// 内置插件配置固定显示顺序（对齐原版 PluginManagerPage.tsx）
+int builtinSettingRank(std::string_view id) noexcept {
+  if (id == "shell") return 0;
+  if (id == "agent-loop") return 1;
+  if (id == "subagent") return 2;
+  if (id == "web-search") return 3;
+  return 100;
+}
+
+// 官方实验性与按需可选插件固定显示顺序（connectors 紧随 forge 之后）
+int optionalPluginRank(std::string_view id) noexcept {
+  static constexpr std::string_view kOrder[] = {
+      "computer-use", "voice-input", "plugin-market", "forge", "connectors",
+      "session-inspector", "auto-review", "timeline", "terminal-tools", "cot-translation", "session-search",
+      "session-titles", "badge-skill", "ralph", "session-auto-resume", "subagent-codex", "subagent-claude-code",
+      "browser-use", "sidechat", "deepseek-chat-import",
+  };
+  for (size_t i = 0; i < std::size(kOrder); ++i) {
+    if (kOrder[i] == id) return static_cast<int>(i);
+  }
+  return 1000;
+}
+
+bool isEligibleOptionalPlugin(const plugin::PluginRuntimeInfo& p) noexcept {
+  if (p.manifest.hidden_from_manager || p.manifest.official_connector ||
+      p.manifest.source != plugin::PluginSource::Builtin) {
+    return false;
+  }
+  if (!(p.manifest.experimental || p.manifest.on_demand_official)) return false;
+  return !(p.manifest.hidden_until_enabled && p.state != plugin::PluginState::Active && !p.enabled_intent);
+}
+
+// 无边框轻盈悬停插件行（官方连接器无实验性角标、16px 图标框，行内开启时触发激活引导弹窗）
+void renderPluginListCard(const std::shared_ptr<AppController>& ctrl,
+                          const plugin::PluginRuntimeInfo& p,
+                          const DshPalette& pal,
+                          bool show_switch,
+                          std::function<void()> on_open) {
+  const bool en = ctrl->isEnglish();
+  const auto conn = ctrl->connectorsController();
+  const bool is_official = p.manifest.official_connector;
+  const bool sw_busy = is_official && conn && conn->isOfficialConnectorBusy(p.manifest.id);
+  const std::wstring title = utf::utf8ToWide(en ? p.manifest.name_en : p.manifest.name_zh);
+  const std::wstring desc = utf::utf8ToWide(en ? p.manifest.desc_en : p.manifest.desc_zh);
+  const bool is_problem = (p.state == plugin::PluginState::Failed || p.state == plugin::PluginState::BlockedByDependency);
+
+  el::ui::Key(fnv1a64("plug_card:" + p.manifest.id), [&]() {
+    renderHoverSurface(
+        el::LayoutKind::Column,
+        el::Mod().fillMaxWidth().padding(10.f, 9.f).gapSize(4.f).cursorShape(el::CursorShape::Hand),
+        el::Color(0u), pal.bg_hover, 20.f, el::Color(0u), 0.f,
+        el::ui::makeActivatableHandler(std::move(on_open)),
+        [&]() {
+          el::ui::Row(el::Mod().fillMaxWidth().gapSize(14.f).alignItems(el::Align::Center), [&]() {
+            renderPluginArtworkTile(p.manifest.id, p.manifest.icon, pal, 48.f, 36.f, 16.f);
+            el::ui::Column(el::Mod().growWeight(1.f).gapSize(4.f), [&]() {
+              el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+                renderViewText(title, 14.f, 500, el::Tk::kColorTextPrimary, {}, false, true);
+                if (p.manifest.experimental && !is_official) {
+                  renderPluginStatusTag(ctrl->tr(L"实验性", L"Experimental"), PluginTagTone::Info, pal);
+                }
+                if (is_problem) {
+                  renderPluginStatusTag(
+                      p.state == plugin::PluginState::BlockedByDependency
+                          ? ctrl->tr(L"未运行", L"Not running") : ctrl->tr(L"异常", L"Problem"),
+                      PluginTagTone::Danger, pal);
+                }
+              });
+              el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
+              df.size = 13.f; df.lineHeight = 18.f;
+              el::ui::TextProps dtp{desc, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+              dtp.fontSpec = &df; dtp.maxLines = 1; dtp.ellipsis = true;
+              el::ui::Text(dtp, el::Mod().fillMaxWidth());
+            });
+
+            if (show_switch) {
+              el::ui::Box(
+                  el::Mod().padding(2.f, 2.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+                  &stopRowClickBubble,
+                  [&]() {
+                    // 绑定 enabled_intent 而非运行态 Active；官方连接器在已安装列表开启时触发激活引导
+                    renderMonochromeSwitch(
+                        pal, p.enabled_intent, sw_busy,
+                        [ctrl, conn, is_official, pid = p.manifest.id](bool next_on) {
+                          if (is_official) {
+                            if (conn) conn->setOfficialConnectorEnabledAsync(pid, next_on, /*trigger_activation=*/true);
+                          } else {
+                            ctrl->setPluginEnabledUi(pid, next_on);
+                          }
+                        });
+                  });
+            }
+          });
+
+          if (is_problem && !p.last_error.empty()) {
+            renderViewText(utf::utf8ToWide(p.last_error), 12.f, 400, el::Tk::kColorDanger,
+                           el::Mod().padding(62.f, 0.f, 0.f, 0.f), false, true);
+          }
+        },
+        pal.bg_active, true);
+  });
+}
+
+// 渲染「已安装」主列表中的单个分组（内置插件配置 / 实验性插件 / 已安装插件）
+void renderInstalledPluginGroup(const std::shared_ptr<AppController>& ctrl,
+                                const DshPalette& pal,
+                                std::string_view key,
+                                std::wstring_view heading,
+                                const std::vector<const plugin::PluginRuntimeInfo*>& items,
+                                bool show_switch,
+                                const std::function<void(const std::string&)>& on_open_pkg,
+                                std::function<void()> on_more = {}) {
+  el::ui::Key(fnv1a64(key), [&]() {
+    el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
+      el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Center), [&]() {
+        renderViewText(heading, 14.f, 500, el::Tk::kColorTextPrimary, el::Mod().growWeight(1.f));
+        if (on_more) {
+          renderHoverSurface(
+              el::LayoutKind::Row,
+              el::Mod().padding(8.f, 4.f).gapSize(3.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+              el::Color(0u), pal.bg_hover, 8.f, el::Color(0u), 0.f,
+              [cb = std::move(on_more)](el::Event& ev) {
+                if (ev.type == el::EventType::PointerDown && ev.button == 0) { cb(); return true; }
+                return false;
+              },
+              [&]() {
+                renderViewText(ctrl->tr(L"更多", L"More"), 13.5f, 400, el::Tk::kColorTextSecondary);
+                renderDshIcon(DshIcon::ChevronRight, 13.f, pal.text_tertiary);
+              });
+        }
+      });
+      el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), [&]() {
+        for (const auto* item : items) {
+          renderPluginListCard(ctrl, *item, pal, show_switch,
+                               [on_open_pkg, pid = item->manifest.id]() { on_open_pkg(pid); });
+        }
+      });
+    });
+  });
+}
+
+// 按原版三段结构渲染「已安装」标签页（内置配置 / 实验性插件 / 已安装插件含已安装官方连接器）
+void renderInstalledTabList(const std::shared_ptr<AppController>& ctrl,
+                            const std::vector<plugin::PluginRuntimeInfo>& all_plugins,
+                            const DshPalette& pal,
+                            const std::function<void(const std::string&)>& open_pkg,
+                            el::State<PluginViewRoute> route) {
+  const bool en = ctrl->isEnglish();
+  std::vector<const plugin::PluginRuntimeInfo*> basics, pinned_exps, bundles;
+  size_t eligible_exps_count = 0;
+
+  for (const auto& p : all_plugins) {
+    if (p.manifest.hidden_from_manager) continue;
+    // 未安装官方连接器隐藏；已安装官方连接器归入「已安装插件」分组
+    if (p.manifest.official_connector) {
+      if (p.installed) bundles.push_back(&p);
+      continue;
+    }
+    if (p.manifest.source == plugin::PluginSource::Bundle) {
+      bundles.push_back(&p);
+    } else if (!p.manifest.experimental && !p.manifest.on_demand_official &&
+               p.manifest.listed_by_default && p.manifest.source == plugin::PluginSource::Builtin) {
+      basics.push_back(&p);
+    } else if (isEligibleOptionalPlugin(p)) {
+      ++eligible_exps_count;
+      if (p.manifest.listed_by_default || p.state == plugin::PluginState::Active || p.enabled_intent) {
+        pinned_exps.push_back(&p);
+      }
+    }
+  }
+
+  std::stable_sort(basics.begin(), basics.end(), [](const auto* a, const auto* b) {
+    return builtinSettingRank(a->manifest.id) < builtinSettingRank(b->manifest.id);
+  });
+  std::stable_sort(pinned_exps.begin(), pinned_exps.end(), [](const auto* a, const auto* b) {
+    return optionalPluginRank(a->manifest.id) < optionalPluginRank(b->manifest.id);
+  });
+  std::stable_sort(bundles.begin(), bundles.end(), [en](const auto* a, const auto* b) {
+    const std::wstring na = toLowerW(utf::utf8ToWide(en ? a->manifest.name_en : a->manifest.name_zh));
+    const std::wstring nb = toLowerW(utf::utf8ToWide(en ? b->manifest.name_en : b->manifest.name_zh));
+    return (na != nb) ? (na < nb) : (a->manifest.id < b->manifest.id);
+  });
+
+  el::ui::Column(el::Mod().fillMaxWidth().gapSize(28.f), [&]() {
+    if (!basics.empty()) {
+      renderInstalledPluginGroup(ctrl, pal, "plugins_list:basics",
+                                 ctrl->tr(L"内置插件配置", L"Built-in plugin settings"), basics, false, open_pkg);
+    }
+    if (eligible_exps_count > 0) {
+      renderInstalledPluginGroup(ctrl, pal, "plugins_list:exps",
+                                 ctrl->tr(L"实验性插件", L"Experimental plugins"), pinned_exps, true, open_pkg,
+                                 [route]() mutable { route.set({PluginViewRoute::Kind::More, {}, false, {}}); });
+    }
+    if (!bundles.empty()) {
+      renderInstalledPluginGroup(ctrl, pal, "plugins_list:bundles",
+                                 ctrl->tr(L"已安装插件", L"Installed plugins"), bundles, true, open_pkg);
+    }
+  });
+}
+
+std::string extractMarketSourceUrl(const plugin::MarketCatalogEntry& entry) {
+  if (entry.bundle_manifest.is_object()) {
+    if (auto it = entry.bundle_manifest.find("repository"); it != entry.bundle_manifest.end()) {
+      if (it->is_string() && !it->get_ref<const std::string&>().empty()) return it->get<std::string>();
+      if (it->is_object() && it->contains("url") && (*it)["url"].is_string() && !(*it)["url"].get_ref<const std::string&>().empty()) {
+        return (*it)["url"].get<std::string>();
+      }
+    }
+    if (auto it = entry.bundle_manifest.find("homepage");
+        it != entry.bundle_manifest.end() && it->is_string() && !it->get_ref<const std::string&>().empty()) {
+      return it->get<std::string>();
+    }
+  }
+  return entry.source_registry;
+}
+
+std::vector<std::string> extractEntryCategories(const plugin::MarketCatalogEntry& entry) {
+  std::vector<std::string> out;
+  if (!entry.bundle_manifest.is_object()) return out;
+  auto pushCat = [&](const nlohmann::json& v) {
+    if (!v.is_string()) return;
+    const std::string s = trimAscii(v.get_ref<const std::string&>());
+    if (!s.empty() && std::find(out.begin(), out.end(), s) == out.end()) out.push_back(s);
+  };
+  auto scanObj = [&](const nlohmann::json& obj) {
+    if (!obj.is_object()) return;
+    if (obj.contains("category")) pushCat(obj["category"]);
+    if (obj.contains("categories") && obj["categories"].is_array()) {
+      for (const auto& x : obj["categories"]) pushCat(x);
+    }
+  };
+  scanObj(entry.bundle_manifest);
+  if (entry.bundle_manifest.contains("metadata")) scanObj(entry.bundle_manifest["metadata"]);
+  return out;
+}
+
+std::string extractEntryPublishedKey(const plugin::MarketCatalogEntry& entry) {
+  if (!entry.bundle_manifest.is_object()) return {};
+  for (const char* k : {"published_at", "publishedAt", "updated_at", "updatedAt", "date", "created_at"}) {
+    auto it = entry.bundle_manifest.find(k);
+    if (it == entry.bundle_manifest.end()) continue;
+    if (it->is_string() && !it->get_ref<const std::string&>().empty()) return it->get<std::string>();
+    if (it->is_number_integer()) return std::to_string(it->get<int64_t>());
+  }
+  return {};
+}
+
+std::wstring shortenRegistryLabel(std::string_view url) {
+  std::string s(url);
+  if (s.starts_with("git+")) s.erase(0, 4);
+  if (const size_t scheme = s.find("://"); scheme != std::string::npos) s.erase(0, scheme + 3);
+  if (const size_t q = s.find('?'); q != std::string::npos) s.erase(q);
+  if (s.size() > 38) s = s.substr(0, 35) + "...";
+  return utf::utf8ToWide(s);
+}
+
+void renderFilterPill(std::wstring_view label, bool on, const DshPalette& pal, std::function<void()> on_click) {
+  renderHoverSurface(
+      el::LayoutKind::Row,
+      el::Mod().fixedHeight(24.f).padding(10.f, 0.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+      on ? pal.bg_preview_badge : pal.bg_module_platform,
+      on ? pal.bg_preview_badge : pal.bg_hover,
+      999.f, on ? pal.border_card : el::Color(0u), on ? 1.f : 0.f,
+      [cb = std::move(on_click)](el::Event& ev) {
+        if (ev.type == el::EventType::PointerDown && ev.button == 0) { if (cb) cb(); return true; }
+        return false;
+      },
+      [&]() { renderViewText(label, 11.5f, on ? 600 : 400, on ? el::Tk::kColorPrimary : el::Tk::kColorTextSecondary); });
+}
+
+// 渲染「发现」插件安装二次确认弹窗（展示名称、ID、版本、简介与来源地址）
+void renderMarketInstallConfirmModal(const std::shared_ptr<AppController>& ctrl,
+                                     const DshPalette& pal,
+                                     el::State<std::optional<plugin::MarketCatalogEntry>> confirm_install_entry) {
+  const auto pending = confirm_install_entry.get();
+  const plugin::MarketCatalogEntry* target = pending.has_value() ? &(*pending) : nullptr;
+  const std::string pid = target ? target->id : std::string{};
+  const bool en = ctrl->isEnglish();
+  const std::wstring title = target ? utf::utf8ToWide(en ? target->name_en : target->name_zh) : std::wstring{};
+  const std::wstring dlg_title = en ? (L"Install " + title) : (L"安装 " + title);
+
+  el::ui::Key(fnv1a64("mkt_install_confirm_dlg"), [&]() {
+    el::ui::DialogProps dp;
+    dp.title = dlg_title;
+    dp.width = 460.f;
+    dp.onClose = [confirm_install_entry]() mutable { confirm_install_entry.set(std::nullopt); };
+
+    el::ui::Dialog(
+        dp,
+        [&]() {
+          if (!target) return;
+          const std::wstring desc = utf::utf8ToWide(en ? target->desc_en : target->desc_zh);
+          const std::string ver = target->bundle_manifest.value("version", std::string{"1.0.0"});
+          const std::wstring ver_w = (ver.starts_with("v") || ver.starts_with("V")) ? utf::utf8ToWide(ver) : (L"v" + utf::utf8ToWide(ver));
+          const std::string src_url = extractMarketSourceUrl(*target);
+          const std::string icon = target->bundle_manifest.value("icon", std::string{"puzzle"});
+
+          el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
+            el::ui::Row(el::Mod().fillMaxWidth().gapSize(12.f).alignItems(el::Align::Center), [&]() {
+              renderPluginArtworkTile(target->id, icon, pal, 42.f, 30.f, 9.f);
+              el::ui::Column(el::Mod().growWeight(1.f).gapSize(3.f), [&]() {
+                el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+                  renderViewText(title, 14.5f, 600, el::Tk::kColorTextPrimary);
+                  renderPluginStatusTag(ver_w, PluginTagTone::Neutral, pal);
+                });
+                renderViewText(utf::utf8ToWide(target->id), 11.5f, 400, el::Tk::kColorTextPlaceholder, {}, true);
+              });
+            });
+            if (!desc.empty()) renderViewText(desc, 13.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth());
+            if (!target->author.empty() || !src_url.empty()) {
+              el::ui::Column(
+                  el::Mod().fillMaxWidth().background(pal.bg_subtle).border(pal.border_hairline, 1.f).radius(8.f).padding(12.f, 8.f).gapSize(6.f),
+                  [&]() {
+                    if (!target->author.empty()) {
+                      el::ui::Row(el::Mod().fillMaxWidth().gapSize(10.f).alignItems(el::Align::Center), [&]() {
+                        renderViewText(ctrl->tr(L"作者", L"Author"), 12.f, 400, el::Tk::kColorTextSecondary, el::Mod().growWeight(1.f));
+                        renderViewText(utf::utf8ToWide(target->author), 12.f, 400, el::Tk::kColorTextPrimary);
+                      });
+                    }
+                    if (!src_url.empty()) {
+                      el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), [&]() {
+                        renderViewText(ctrl->tr(L"来源地址", L"Source"), 12.f, 400, el::Tk::kColorTextSecondary);
+                        renderViewText(utf::utf8ToWide(src_url), 11.5f, 400, el::Tk::kColorTextPrimary, el::Mod().fillMaxWidth(), true, false, true);
+                      });
+                    }
+                  });
+            }
+            el::ui::Row(
+                el::Mod().fillMaxWidth().background(pal.bg_subtle).border(pal.border_hairline, 1.f).radius(8.f).padding(10.f, 8.f).gapSize(8.f).alignItems(el::Align::Start),
+                [&]() {
+                  renderDshIcon(DshIcon::InfoCircle, 14.f, pal.warning);
+                  renderViewText(ctrl->tr(L"请确认插件来源可信。插件将在本机以你的权限运行。", L"Verify the plugin source. Plugins run locally with your permissions."),
+                                 11.5f, 400, el::Tk::kColorTextSecondary, el::Mod().growWeight(1.f));
+                });
+          });
+        },
+        target != nullptr,
+        [&]() {
+          el::ui::Row(el::Mod().gapSize(8.f), [&]() {
+            emitPluginBtn(ctrl->tr(L"取消", L"Cancel"), [confirm_install_entry]() mutable { confirm_install_entry.set(std::nullopt); });
+            emitPluginBtn(ctrl->tr(L"安装", L"Install"), [ctrl, confirm_install_entry, pid]() mutable {
+              confirm_install_entry.set(std::nullopt);
+              if (!pid.empty()) ctrl->installMarketPluginUi(pid);
+            }, el::ui::ButtonType::Primary);
+          });
+        });
+  });
+}
+
+// 渲染「发现」插件市场标签页（0 源引导 + 多源筛选 + 分类胶囊 + 排序与升降序 + 索引源弹窗）
+void renderDiscoverTab(const std::shared_ptr<AppController>& ctrl,
+                       const DshPalette& pal,
+                       el::State<PluginViewRoute> route,
+                       el::State<std::string> active_tab,
+                       el::State<DiscoverFilterState> df_state,
+                       el::State<std::optional<plugin::MarketCatalogEntry>> confirm_install_entry,
+                       el::State<bool> sources_modal_open) {
+  auto msvc = ctrl->pluginManager().services().get<plugin::PluginMarketService>();
+  if (!msvc) return;
+  const auto msnap = msvc->snapshot();
+  const bool en = ctrl->isEnglish();
+  const DiscoverFilterState df = df_state.get();
+
+  el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
+    if (msnap->registry_urls.empty()) {
+      el::ui::Column(
+          el::Mod().fillMaxWidth().background(pal.bg_surface).border(pal.border_card, 1.f).radius(12.f)
+              .padding(28.f, 36.f).gapSize(10.f).alignItems(el::Align::Center),
+          [&]() {
+            renderDshIcon(DshIcon::Compass, 26.f, pal.text_muted);
+            renderViewText(ctrl->tr(L"还没有插件索引", L"No plugin indexes yet"), 15.f, 500, el::Tk::kColorTextPrimary);
+            renderViewText(ctrl->tr(L"添加 JSON 索引地址或 Git 仓库后，即可在此浏览和安装扩展插件。",
+                                    L"Add a JSON index URL or Git repository to browse and install plugins."),
+                           13.f, 400, el::Tk::kColorTextSecondary);
+            el::ui::Box(el::Mod().padding(0.f, 6.f, 0.f, 0.f), [&]() {
+              renderPrimaryActionBtn(pal, ctrl->tr(L"+ 添加索引源", L"+ Add index source"), false,
+                                     [sources_modal_open]() mutable { sources_modal_open.set(true); });
+            });
+          });
+      return;
+    }
+
+    el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+      el::ui::InputProps si;
+      si.value = df.query; si.clearable = true; si.size = el::ControlSize::Sm;
+      si.placeholder = ctrl->tr(L"搜索插件名称、作者或功能…", L"Search plugins by name, author, or description…");
+      si.onChange = [df_state](std::wstring v) mutable {
+        updateDiscover(df_state, [&](DiscoverFilterState& s) { s.query = std::move(v); });
+      };
+      el::ui::Input(si, el::Mod().growWeight(1.f));
+      emitPluginBtn(ctrl->tr(L"管理索引源", L"Sources"), [sources_modal_open]() mutable { sources_modal_open.set(true); },
+                    el::ui::ButtonType::Default, el::ControlSize::Sm);
+      emitPluginBtn(msnap->fetching ? ctrl->tr(L"刷新中…", L"Refreshing…") : ctrl->tr(L"刷新索引", L"Refresh"),
+                    [msvc]() { msvc->refreshCatalogAsync(); }, el::ui::ButtonType::Default, el::ControlSize::Sm, msnap->fetching);
+    });
+
+    std::vector<std::string> categories;
+    for (const auto& entry : msnap->entries) {
+      for (const auto& cat : extractEntryCategories(entry)) {
+        if (std::find(categories.begin(), categories.end(), cat) == categories.end()) categories.push_back(cat);
+      }
+    }
+    std::string cur_src = df.source, cur_cat = df.category;
+    if (!cur_src.empty() && std::find(msnap->registry_urls.begin(), msnap->registry_urls.end(), cur_src) == msnap->registry_urls.end()) cur_src.clear();
+    if (!cur_cat.empty() && std::find(categories.begin(), categories.end(), cur_cat) == categories.end()) cur_cat.clear();
+
+    el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+      el::ui::Row(el::Mod().gapSize(6.f).alignItems(el::Align::Center), [&]() {
+        for (const auto& [fkey, flbl] : std::initializer_list<std::pair<const char*, std::wstring_view>>{
+                 {"all", ctrl->tr(L"全部", L"All")}, {"available", ctrl->tr(L"可安装", L"Available")}, {"installed", ctrl->tr(L"已安装", L"Installed")}}) {
+          el::ui::Key(fnv1a64(std::string("mkt_flt:") + fkey), [&]() {
+            renderFilterPill(flbl, df.filter == fkey, pal, [df_state, k = std::string(fkey)]() mutable {
+              updateDiscover(df_state, [&](DiscoverFilterState& s) { s.filter = k; });
+            });
+          });
+        }
+      });
+      el::ui::Box(el::Mod().growWeight(1.f));
+
+      if (msnap->registry_urls.size() > 1) {
+        el::ui::Key(fnv1a64("discover:src_select"), [&]() {
+          std::vector<el::ui::SelectOption> opts = {{std::wstring(ctrl->tr(L"全部来源", L"All sources")), L""}};
+          for (const auto& u : msnap->registry_urls) opts.push_back({shortenRegistryLabel(u), utf::utf8ToWide(u)});
+          el::ui::SelectProps sp; sp.options = &opts; sp.value = utf::utf8ToWide(cur_src); sp.size = el::ControlSize::Sm;
+          sp.onChange = [df_state](std::wstring v) mutable {
+            updateDiscover(df_state, [&](DiscoverFilterState& s) { s.source = utf::wideToUtf8(v); });
+          };
+          el::ui::Select(sp, el::Mod().fixedWidth(170.f));
+        });
+      }
+
+      static const std::vector<el::ui::SelectOption> kSortZh = {{L"默认顺序", L"default"}, {L"名称", L"name"}, {L"发布时间", L"published"}};
+      static const std::vector<el::ui::SelectOption> kSortEn = {{L"Default order", L"default"}, {L"Name", L"name"}, {L"Published date", L"published"}};
+      el::ui::Key(fnv1a64("discover:sort_select"), [&]() {
+        el::ui::SelectProps sp; sp.options = en ? &kSortEn : &kSortZh; sp.value = utf::utf8ToWide(df.sort); sp.size = el::ControlSize::Sm;
+        sp.onChange = [df_state](std::wstring v) mutable {
+          const std::string next_s = utf::wideToUtf8(v);
+          updateDiscover(df_state, [&](DiscoverFilterState& s) { s.sort = next_s; s.sort_asc = (next_s != "published"); });
+        };
+        el::ui::Select(sp, el::Mod().fixedWidth(en ? 136.f : 112.f));
+      });
+
+      el::ui::Key(fnv1a64("discover:sort_dir"), [&]() {
+        renderDshTooltip(
+            df.sort_asc ? ctrl->tr(L"升序（点击切换降序）", L"Ascending (click for descending)")
+                        : ctrl->tr(L"降序（点击切换升序）", L"Descending (click for ascending)"),
+            el::Placement::AboveCenter,
+            [&]() {
+              renderHoverSurface(
+                  el::LayoutKind::Row,
+                  el::Mod().fixedWidth(28.f).fixedHeight(28.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center).cursorShape(el::CursorShape::Hand),
+                  el::Color(0u), pal.bg_hover, 7.f, pal.border_card, 1.f,
+                  [df_state](el::Event& ev) mutable {
+                    if (ev.type == el::EventType::PointerDown && ev.button == 0) {
+                      updateDiscover(df_state, [](DiscoverFilterState& s) { s.sort_asc = !s.sort_asc; });
+                      return true;
+                    }
+                    return false;
+                  },
+                  [&]() { renderDshIcon(df.sort_asc ? DshIcon::ArrowUp : DshIcon::ArrowDown, 13.f, pal.text_secondary); });
+            }, {}, 250);
+      });
+    });
+
+    if (!categories.empty()) {
+      el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center).wrapItems(true), [&]() {
+        renderFilterPill(ctrl->tr(L"全部分类", L"All categories"), cur_cat.empty(), pal, [df_state]() mutable {
+          updateDiscover(df_state, [](DiscoverFilterState& s) { s.category.clear(); });
+        });
+        for (const auto& cat : categories) {
+          el::ui::Key(fnv1a64("mkt_cat:" + cat), [&]() {
+            renderFilterPill(utf::utf8ToWide(cat), cur_cat == cat, pal, [df_state, cat]() mutable {
+              updateDiscover(df_state, [&](DiscoverFilterState& s) { s.category = cat; });
+            });
+          });
+        }
+      });
+    }
+
+    if (!msnap->last_error.empty()) renderViewText(utf::utf8ToWide(msnap->last_error), 12.5f, 400, el::Tk::kColorDanger);
+
+    struct MarketRowItem {
+      const plugin::MarketCatalogEntry* entry = nullptr;
+      bool installed = false;
+      size_t raw_index = 0;
+      std::wstring name_key;
+      std::string pub_key;
+    };
+    std::vector<MarketRowItem> shown;
+    for (size_t idx = 0; idx < msnap->entries.size(); ++idx) {
+      const auto& entry = msnap->entries[idx];
+      const bool installed = ctrl->pluginManager().getPluginInfo(entry.id).has_value();
+      if ((df.filter == "available" && installed) || (df.filter == "installed" && !installed)) continue;
+      if (!cur_src.empty() && entry.source_registry != cur_src) continue;
+      if (!cur_cat.empty()) {
+        const auto cats = extractEntryCategories(entry);
+        if (std::find(cats.begin(), cats.end(), cur_cat) == cats.end()) continue;
+      }
+      if (!df.query.empty()) {
+        const bool hit = containsInsensitiveW(utf::utf8ToWide(entry.name_zh), df.query) ||
+                         containsInsensitiveW(utf::utf8ToWide(entry.name_en), df.query) ||
+                         containsInsensitiveW(utf::utf8ToWide(entry.desc_zh), df.query) ||
+                         containsInsensitiveW(utf::utf8ToWide(entry.desc_en), df.query) ||
+                         containsInsensitiveW(utf::utf8ToWide(entry.author), df.query) ||
+                         containsInsensitiveW(utf::utf8ToWide(entry.id), df.query);
+        if (!hit) continue;
+      }
+      const std::wstring title_w = utf::utf8ToWide(en ? entry.name_en : entry.name_zh);
+      shown.push_back({&entry, installed, idx, toLowerW(title_w.empty() ? utf::utf8ToWide(entry.id) : title_w),
+                       extractEntryPublishedKey(entry)});
+    }
+
+    std::stable_sort(shown.begin(), shown.end(), [&](const MarketRowItem& a, const MarketRowItem& b) {
+      if (df.sort == "name") {
+        if (a.name_key != b.name_key) return df.sort_asc ? (a.name_key < b.name_key) : (a.name_key > b.name_key);
+        return a.raw_index < b.raw_index;
+      }
+      if (df.sort == "published") {
+        if (a.pub_key.empty() != b.pub_key.empty()) return !a.pub_key.empty();
+        if (a.pub_key != b.pub_key) return df.sort_asc ? (a.pub_key < b.pub_key) : (a.pub_key > b.pub_key);
+        return a.name_key < b.name_key;
+      }
+      return df.sort_asc ? (a.raw_index < b.raw_index) : (a.raw_index > b.raw_index);
+    });
+
+    if (shown.empty()) {
+      const bool has_filter = !df.query.empty() || df.filter != "all" || !cur_src.empty() || !cur_cat.empty();
+      renderViewText(
+          !has_filter ? ctrl->tr(L"当前索引源暂无可用插件，可点击「刷新索引」或「管理索引源」配置。",
+                                 L"No plugins available in current registry. Refresh or configure sources.")
+                      : ctrl->tr(L"没有匹配的插件。", L"No matching plugins."),
+          13.f, 400, el::Tk::kColorTextSecondary, el::Mod().padding(0.f, 16.f));
+      return;
+    }
+
+    el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), [&]() {
+      for (const auto& item : shown) {
+        const auto* entry = item.entry;
+        const bool installed = item.installed;
+        const std::wstring title = utf::utf8ToWide(en ? entry->name_en : entry->name_zh);
+        const std::wstring desc = utf::utf8ToWide(en ? entry->desc_en : entry->desc_zh);
+        const std::string ver = entry->bundle_manifest.value("version", std::string{"1.0.0"});
+        const std::string icon = entry->bundle_manifest.value("icon", std::string{"puzzle"});
+        std::wstring meta = (ver.starts_with("v") || ver.starts_with("V")) ? utf::utf8ToWide(ver) : (L"v" + utf::utf8ToWide(ver));
+        if (!entry->author.empty()) meta += L" · " + utf::utf8ToWide(entry->author);
+        if (!item.pub_key.empty()) meta += L" · " + utf::utf8ToWide(item.pub_key.substr(0, 10));
+
+        el::ui::Key(fnv1a64("mkt:" + entry->source_registry + ":" + entry->id + "#" + std::to_string(item.raw_index)), [&]() {
+          renderHoverSurface(
+              el::LayoutKind::Row,
+              el::Mod().fillMaxWidth().padding(10.f, 9.f).gapSize(14.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+              el::Color(0u), pal.bg_hover, 20.f, el::Color(0u), 0.f,
+              el::ui::makeActivatableHandler([route, mkey = entry->source_registry + "\n" + entry->id]() mutable {
+                route.set({PluginViewRoute::Kind::MarketDetail, mkey, false, "discover"});
+              }),
+              [&]() {
+                renderPluginArtworkTile(entry->id, icon, pal, 48.f, 36.f, 16.f);
+                el::ui::Column(el::Mod().growWeight(1.f).gapSize(3.f), [&]() {
+                  renderViewText(title, 14.f, 500, el::Tk::kColorTextPrimary, {}, false, true);
+                  renderViewText(desc, 13.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth(), false, true);
+                  renderViewText(meta, 11.5f, 400, el::Tk::kColorTextPlaceholder);
+                });
+                el::ui::Box(el::Mod().alignItems(el::Align::Center), &stopRowClickBubble, [&]() {
+                  emitPluginBtn(
+                      installed ? ctrl->tr(L"已安装", L"Installed") : ctrl->tr(L"安装", L"Install"),
+                      [ctrl, route, active_tab, confirm_install_entry, entry_copy = *entry, installed]() mutable {
+                        if (installed) {
+                          if (auto conn = ctrl->connectorsController()) conn->clearActivationPrompt();
+                          active_tab.set("installed");
+                          route.set({PluginViewRoute::Kind::PackageDetail, entry_copy.id, false, "discover"});
+                        } else {
+                          confirm_install_entry.set(std::move(entry_copy));
+                        }
+                      },
+                      installed ? el::ui::ButtonType::Text : el::ui::ButtonType::Default, el::ControlSize::Sm);
+                });
+              },
+              pal.bg_active, true);
+        });
+      }
+    });
+  });
+}
+
+}  // namespace
+
+void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<double> last_drag_click) {
+  (void)last_drag_click;
+  const DshPalette pal = dshPalette(ctrl->isDarkTheme());
+  const auto conn = ctrl->connectorsController();
+
+  auto route = el::ui::UseState(PluginViewRoute{});
+  auto active_tab = el::ui::UseState(std::string{"installed"});
+  auto header_scroll_y = el::ui::UseState<float>(0.f);
+  auto install_modal_open = el::ui::UseState(false);
+  auto sources_modal_open = el::ui::UseState(false);
+  auto confirm_uninstall_id = el::ui::UseState(std::string{});
+  auto last_uninstall_official = el::ui::UseState(false);
+  auto confirm_install_entry = el::ui::UseState(std::optional<plugin::MarketCatalogEntry>{});
+  auto discover_filter = el::ui::UseState(DiscoverFilterState{});
+
+  // 进入插件页时检测外部 cordis.patch.yml 变更并刷新空闲连接器账号态；离开插件主面板时清理局部瞬态弹窗并归还预览图共享预算
+  el::ui::UseEffectCleanup(0u, [weak_conn = std::weak_ptr<ConnectorsController>(conn)]() {
+    if (auto c = weak_conn.lock()) {
+      c->checkExternalPatchReload();
+      c->refreshAllIdleAccounts();
+    }
+    return [weak_conn]() {
+      if (auto c = weak_conn.lock()) c->onLeavePluginsPage();
+      releaseAllConnectorPreviewImages();
+    };
+  });
+
+  const bool show_connectors_tab = ctrl->pluginManager().isActive("connectors");
+  const bool show_market_tab = ctrl->pluginManager().isActive("plugin-market");
+
+  // 统一进入插件详情页入口：先清激活引导弹窗防叠窗，打开官方连接器详情时顺带刷新空闲账号态
+  auto openPackageDetail = [ctrl, route, conn](std::string pid, bool from_more, std::string return_tab) mutable {
+    if (conn) {
+      conn->clearActivationPrompt();
+      const auto info = ctrl->pluginManager().getPluginInfo(pid);
+      if (info.has_value() && info->manifest.official_connector) {
+        conn->refreshAllIdleAccounts();
+      }
+    }
+    route.set({PluginViewRoute::Kind::PackageDetail, std::move(pid), from_more, std::move(return_tab)});
+  };
+
+  // 响应外部深链聚焦（支持实验性列表、连接器、发现页及官方连接器预览/详情直达）
+  if (const std::string focus_id = ctrl->consumePendingFocusPluginId(); !focus_id.empty()) {
+    header_scroll_y.set(0.f);
+    if (focus_id == "__more__") {
+      active_tab.set("installed");
+      route.set({PluginViewRoute::Kind::More, {}, false, {}});
+    } else if (focus_id == "__discover__" && show_market_tab) {
+      active_tab.set("discover");
+      route.set({PluginViewRoute::Kind::List, {}, false, {}});
+    } else if (focus_id == "__connectors__" && show_connectors_tab) {
+      active_tab.set("connectors");
+      route.set({PluginViewRoute::Kind::List, {}, false, {}});
+    } else {
+      const auto info = ctrl->pluginManager().getPluginInfo(focus_id);
+      if (info.has_value() && info->manifest.official_connector && !info->installed) {
+        if (show_connectors_tab) active_tab.set("connectors");
+        route.set({PluginViewRoute::Kind::ConnectorPreview, focus_id, false,
+                   show_connectors_tab ? std::string{"connectors"} : std::string{}});
+      } else {
+        active_tab.set("installed");
+        openPackageDetail(focus_id, false, {});
+      }
+    }
+  }
+
+  // 若连接器或发现标签页被停用，自动回退至「已安装」并退出依赖该标签页的子路由
+  if (!show_connectors_tab && active_tab.peek() == "connectors") {
+    active_tab.set("installed");
+    header_scroll_y.set(0.f);
+    const auto k = route.peek().kind;
+    if (k == PluginViewRoute::Kind::ConnectorPreview || k == PluginViewRoute::Kind::CustomServerDetail) {
+      route.set({PluginViewRoute::Kind::List, {}, false, {}});
+    }
+  }
+  if (!show_market_tab && active_tab.peek() == "discover") {
+    active_tab.set("installed");
+    header_scroll_y.set(0.f);
+    if (route.peek().kind == PluginViewRoute::Kind::MarketDetail) route.set({PluginViewRoute::Kind::List, {}, false, {}});
+  }
+
+  const auto all_plugins = ctrl->pluginManager().listPlugins();
+  PluginViewRoute cur_route = route.get();
+  std::string cur_tab = active_tab.get();
+
+  // 详情页存活校验：已卸载的外部包或未安装的官方连接器立即安全回退至列表页
+  const plugin::PluginRuntimeInfo* open_pkg = nullptr;
+  if (cur_route.kind == PluginViewRoute::Kind::PackageDetail) {
+    for (const auto& p : all_plugins) {
+      if (p.manifest.id == cur_route.target_id && (!p.manifest.official_connector || p.installed)) {
+        open_pkg = &p;
+        break;
+      }
+    }
+    if (!open_pkg) {
+      if ((cur_route.return_tab == "connectors" && show_connectors_tab) ||
+          (cur_route.return_tab == "discover" && show_market_tab)) {
+        active_tab.set(cur_route.return_tab);
+        cur_tab = cur_route.return_tab;
+      }
+      route.set({PluginViewRoute::Kind::List, {}, false, {}});
+      cur_route = {PluginViewRoute::Kind::List, {}, false, {}};
+    }
+  }
+
+  const bool on_installed = (cur_tab == "installed");
+  const bool on_connectors = (cur_tab == "connectors" && show_connectors_tab);
+  const float collapse_dist = pluginHeaderCollapseDistance(show_connectors_tab || show_market_tab);
+  if (cur_route.kind != PluginViewRoute::Kind::List && header_scroll_y.peek() != 0.f) header_scroll_y.mutate() = 0.f;
+
+  // 离开含预览图页面时立即释放 2× PNG 缓存，保护 ImageStore 32 MiB 共享预算
+  const bool preview_route_active =
+      (cur_route.kind == PluginViewRoute::Kind::ConnectorPreview ||
+       (cur_route.kind == PluginViewRoute::Kind::PackageDetail && open_pkg && hasConnectorPreviewImage(open_pkg->manifest.id)));
+  el::ui::UseEffect(preview_route_active ? 1u : 0u, [preview_route_active]() {
+    if (!preview_route_active) releaseAllConnectorPreviewImages();
+  });
+
+  auto backToConnectorsList = [route, active_tab, show_connectors_tab]() mutable {
+    if (!active_tab.valid() || !route.valid()) return;
+    active_tab.set(show_connectors_tab ? "connectors" : "installed");
+    route.set({PluginViewRoute::Kind::List, {}, false, {}});
+  };
+
+  el::ui::Column(el::Mod().fillMaxHeight().growWeight(1.f).background(pal.bg_canvas).clipContent(), [&]() {
+    // 仅主列表态渲染吸顶折叠 pageBar（详情/预览/自定义 MCP 表单/更多页均不渲染顶栏）
+    if (cur_route.kind == PluginViewRoute::Kind::List) {
+      el::ui::Key(fnv1a64("plugins_route:header"), [&]() {
+        PluginsHeaderBarProps hp;
+        hp.title = ctrl->tr(L"插件", L"Plugins");
+        hp.intro = ctrl->tr(L"安装、启用和配置插件", L"Install, enable, and configure plugins");
+        hp.intro_tooltip = ctrl->tr(L"在这里配置官方插件，安装、管理和配置其他插件。",
+                                    L"Configure official plugins, and install, manage, and configure other plugins.");
+        hp.scroll_y = header_scroll_y.get();
+        hp.show_connectors_tab = show_connectors_tab;
+        hp.show_market_tab = show_market_tab;
+        hp.active_tab = cur_tab;
+        hp.has_active_install_task = conn && conn->isInstallPending();
+        hp.creator_available =
+            agent::AgentPresetRegistry::shared().isHealthySelectable("cordis", ctrl->config().show_code_work_view) ||
+            agent::AgentPresetRegistry::shared().isHealthySelectable("creator", ctrl->config().show_code_work_view);
+        hp.on_tab_change = [active_tab, route, header_scroll_y](const std::string& next_tab) mutable {
+          active_tab.set(next_tab);
+          route.set({PluginViewRoute::Kind::List, {}, false, {}});
+          header_scroll_y.set(0.f);
+        };
+        hp.on_refresh = [ctrl]() { ctrl->refreshPluginsUi(); };
+        hp.on_open_add_modal = [conn, install_modal_open]() mutable {
+          if (conn && conn->isInstallPending()) conn->reopenInstallWizard();
+          else install_modal_open.set(true);
+        };
+        hp.on_create_plugin = [ctrl]() { ctrl->startCreatePluginDraft(); };
+        renderPluginsHeaderBar(ctrl, hp, pal);
+      });
+    }
+
+    if (on_installed && cur_route.kind == PluginViewRoute::Kind::More) {
+      el::ui::Key(fnv1a64("plugins_more_topbar"), [&]() {
+        el::ui::Column(el::Mod().fillMaxWidth().padding(24.f, 24.f, 24.f, 8.f), [&]() {
+          renderCenteredColumn(ctrl, 960.f, 48.f, 0.f, [&]() {
+            el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+              renderSmallIconBtn(28.f, [&]() { renderDshIcon(DshIcon::ChevronLeft, 18.f, pal.text_secondary); },
+                                 [route]() mutable { route.set({PluginViewRoute::Kind::List, {}, false, {}}); }, false, 8.f);
+              renderViewText(ctrl->tr(L"实验性插件", L"Experimental plugins"), 20.f, 500, el::Tk::kColorTextPrimary);
+            });
+          });
+        });
+      });
+    }
+
+    const std::string scroll_key =
+        (cur_route.kind == PluginViewRoute::Kind::List)
+            ? ("plugins_scroll:list:" + cur_tab)
+            : ("plugins_scroll:sub:" + std::to_string(static_cast<int>(cur_route.kind)) + ":" + cur_route.target_id);
+
+    el::ui::Key(fnv1a64(scroll_key), [&]() {
+      const float scroll_top_pad =
+          (cur_route.kind == PluginViewRoute::Kind::List || (on_installed && cur_route.kind == PluginViewRoute::Kind::More)) ? 20.f : 28.f;
+      el::ui::ScrollProps sp;
+      if (cur_route.kind == PluginViewRoute::Kind::List) {
+        sp.onOffsetObserved = [header_scroll_y, collapse_dist](float raw_offset) mutable {
+          if (!header_scroll_y.valid()) return;
+          const float prev = header_scroll_y.peek();
+          const float next = clampPluginHeaderScroll(raw_offset, prev, collapse_dist);
+          if (next != prev) header_scroll_y.set(next);
+        };
+      }
+      el::ui::Scroll(std::move(sp), el::Mod().fillMaxWidth().growWeight(1.f), [&]() {
+        el::ui::Column(el::Mod().fillMaxWidth().padding(24.f, scroll_top_pad, 24.f, 48.f), [&]() {
+          renderCenteredColumn(ctrl, 960.f, 48.f, 28.f, [&]() {
+            if (cur_route.kind == PluginViewRoute::Kind::PackageDetail && open_pkg) {
+              el::ui::Key(fnv1a64("plugins_route:pkg_detail"), [&]() {
+                renderPluginDetailPage(ctrl, *open_pkg, pal, route, active_tab, confirm_uninstall_id);
+              });
+              return;
+            }
+            if (cur_route.kind == PluginViewRoute::Kind::ConnectorPreview) {
+              el::ui::Key(fnv1a64("plugins_route:conn_preview"), [&]() {
+                renderConnectorPreviewPage(
+                    ctrl, conn, cur_route.target_id, pal, backToConnectorsList,
+                    [openPackageDetail](const std::string& id) mutable { openPackageDetail(id, false, "connectors"); });
+              });
+              return;
+            }
+            if (cur_route.kind == PluginViewRoute::Kind::CustomServerDetail) {
+              el::ui::Key(fnv1a64("plugins_route:custom_mcp_detail"), [&]() {
+                renderCustomMcpServerDetailPage(ctrl, conn, cur_route.target_id, pal, backToConnectorsList);
+              });
+              return;
+            }
+            if (cur_route.kind == PluginViewRoute::Kind::MarketDetail && show_market_tab) {
+              if (auto msvc = ctrl->pluginManager().services().get<plugin::PluginMarketService>()) {
+                const auto msnap = msvc->snapshot();
+                const size_t sep = cur_route.target_id.find('\n');
+                const std::string want_src = (sep != std::string::npos) ? cur_route.target_id.substr(0, sep) : "";
+                const std::string want_id = (sep != std::string::npos) ? cur_route.target_id.substr(sep + 1) : cur_route.target_id;
+                for (const auto& entry : msnap->entries) {
+                  if (entry.id == want_id && (want_src.empty() || entry.source_registry == want_src)) {
+                    el::ui::Key(fnv1a64("plugins_route:mkt_detail"), [&]() {
+                      renderMarketEntryDetailPage(ctrl, entry, pal, route, active_tab, confirm_install_entry);
+                    });
+                    return;
+                  }
+                }
+              }
+              route.set({PluginViewRoute::Kind::List, {}, false, {}});
+              return;
+            }
+            if (on_installed && cur_route.kind == PluginViewRoute::Kind::More) {
+              el::ui::Key(fnv1a64("plugins_route:more"), [&]() {
+                std::vector<const plugin::PluginRuntimeInfo*> all_exps;
+                for (const auto& p : all_plugins) if (isEligibleOptionalPlugin(p)) all_exps.push_back(&p);
+                std::stable_sort(all_exps.begin(), all_exps.end(), [](const auto* a, const auto* b) {
+                  return optionalPluginRank(a->manifest.id) < optionalPluginRank(b->manifest.id);
+                });
+                el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), [&]() {
+                  for (const auto* p : all_exps) {
+                    renderPluginListCard(ctrl, *p, pal, true,
+                                         [openPackageDetail, pid = p->manifest.id]() mutable { openPackageDetail(pid, true, {}); });
+                  }
+                });
+              });
+              return;
+            }
+            if (on_connectors) {
+              el::ui::Key(fnv1a64("plugins_route:connectors"), [&]() {
+                renderConnectorsTabView(
+                    ctrl, conn, pal,
+                    [openPackageDetail](const std::string& id) mutable { openPackageDetail(id, false, "connectors"); },
+                    [route](const std::string& id) mutable { route.set({PluginViewRoute::Kind::ConnectorPreview, id, false, "connectors"}); },
+                    [route](const std::string& row_id) mutable { route.set({PluginViewRoute::Kind::CustomServerDetail, row_id, false, "connectors"}); },
+                    [route]() mutable { route.set({PluginViewRoute::Kind::CustomServerDetail, {}, false, "connectors"}); },
+                    [ctrl]() { ctrl->setMcpImportModalOpen(true); });
+              });
+              return;
+            }
+            if (cur_tab == "discover" && show_market_tab) {
+              el::ui::Key(fnv1a64("plugins_route:discover"), [&]() {
+                renderDiscoverTab(ctrl, pal, route, active_tab, discover_filter, confirm_install_entry, sources_modal_open);
+              });
+              return;
+            }
+            el::ui::Key(fnv1a64("plugins_route:list"), [&]() {
+              renderInstalledTabList(
+                  ctrl, all_plugins, pal,
+                  [openPackageDetail](const std::string& pid) mutable { openPackageDetail(pid, false, {}); }, route);
+            });
+          });
+        });
+      });
+    });
+
+    // 统一挂载弹窗（独立 Key 隔离）
+    el::ui::Key(fnv1a64("host_install_modal"), [&]() { renderPluginInstallModal(ctrl, pal, install_modal_open, route, active_tab); });
+    el::ui::Key(fnv1a64("host_official_install_modal"), [&]() { renderOfficialConnectorInstallModal(ctrl, conn, pal); });
+    el::ui::Key(fnv1a64("host_market_sources_modal"), [&]() { renderMarketSourcesModal(ctrl, pal, sources_modal_open); });
+    el::ui::Key(fnv1a64("host_market_confirm_modal"), [&]() { renderMarketInstallConfirmModal(ctrl, pal, confirm_install_entry); });
+
+    // 卸载弹窗分流：记住最近待卸载归属，避免关闭弹窗瞬间切换组件打断退场动画
+    if (const std::string uninstall_pid = confirm_uninstall_id.get(); !uninstall_pid.empty()) {
+      const auto info = ctrl->pluginManager().getPluginInfo(uninstall_pid);
+      const bool is_off = info.has_value() && info->manifest.official_connector;
+      if (last_uninstall_official.peek() != is_off) last_uninstall_official.mutate() = is_off;
+    }
+    el::ui::Key(fnv1a64("host_uninstall_modal"), [&]() {
+      if (last_uninstall_official.peek()) {
+        renderOfficialConnectorUninstallModal(
+            ctrl, conn, pal, confirm_uninstall_id,
+            [route, active_tab, show_connectors_tab, cur_route](const std::string&) mutable {
+              if (!active_tab.valid() || !route.valid()) return;
+              if (cur_route.return_tab == "connectors" && show_connectors_tab) active_tab.set("connectors");
+              route.set({PluginViewRoute::Kind::List, {}, false, {}});
+            });
+      } else {
+        renderPluginUninstallModal(ctrl, pal, confirm_uninstall_id, route);
+      }
+    });
+
+    el::ui::Key(fnv1a64("host_connector_account_modals"), [&]() {
+      renderConnectorActivationAndConfirmModals(
+          ctrl, conn, pal,
+          [openPackageDetail, active_tab](const std::string& pid) mutable { openPackageDetail(pid, false, active_tab.peek()); });
+    });
+  });
+}
+
+}  // namespace dsh::ui

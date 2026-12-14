@@ -1,0 +1,539 @@
+#include "compat/config_store.h"
+
+#include "compat/cordis_mcp_patch.h"
+#include "compat/cordis_patch_sync.h"
+#include "compat/cordis_profile_loader.h"
+#include "compat/locks.h"
+#include "compat/paths.h"
+
+#include <algorithm>
+#include <fstream>
+#include <sstream>
+#include <unordered_set>
+#include <utility>
+
+namespace dsh::compat {
+
+namespace {
+
+struct OfficialPackageMapping {
+  const char* plugin_id;
+  const char* package_name;
+};
+
+constexpr OfficialPackageMapping kDesktopPackageInheritedPlugins[] = {
+    {"connectors", "@deepseek-ai/dsh-client-ui-connectors"},
+    {"feishu", "@deepseek-ai/dsh-feishu"},
+    {"wecom", "@deepseek-ai/dsh-wecom"},
+    {"dingtalk", "@deepseek-ai/dsh-dingtalk"},
+    {"tencent-meeting", "@deepseek-ai/dsh-tencent-meeting"},
+    {"notion", "@deepseek-ai/dsh-notion"},
+    {"tencent-docs", "@deepseek-ai/dsh-tencent-docs"},
+    {"linear", "@deepseek-ai/dsh-linear"},
+};
+
+// 重置归属原版 cordis.patch.yml 的公共字段为默认值，同时完整保留所有 DSH-N 独有配置与本地安装/开关状态
+void resetSharedFieldsToDefaults(NativeUiConfig& cfg) {
+  const NativeUiConfig def;
+  cfg.dark_theme = def.dark_theme;
+  cfg.language = def.language;
+  cfg.font_size = def.font_size;
+  cfg.code_font_size = def.code_font_size;
+  cfg.terminal_font_size = def.terminal_font_size;
+  cfg.text_font_family = def.text_font_family;
+  cfg.code_font_family = def.code_font_family;
+  cfg.terminal_font_family = def.terminal_font_family;
+  cfg.busy_enter_behavior = def.busy_enter_behavior;
+  cfg.link_opening = def.link_opening;
+  cfg.show_usage_stats = def.show_usage_stats;
+  cfg.action_cards_enabled = def.action_cards_enabled;
+  cfg.session_log_upload_enabled = def.session_log_upload_enabled;
+  cfg.max_subagent_depth = def.max_subagent_depth;
+  cfg.show_code_work_view = def.show_code_work_view;
+  cfg.theme_preference = def.theme_preference;
+  cfg.step_display_mode = def.step_display_mode;
+  cfg.step_collapse_timing = def.step_collapse_timing;
+  cfg.folded_replies = def.folded_replies;
+  cfg.default_provider = def.default_provider;
+  cfg.default_model = def.default_model;
+  cfg.default_reasoning_effort = def.default_reasoning_effort;
+  cfg.default_permission_mode = def.default_permission_mode;
+  cfg.default_agent_preset = def.default_agent_preset;
+  cfg.deepseek_base_url.clear();
+  cfg.deepseek_models_overridden = false;
+  cfg.deepseek_models.clear();
+  cfg.deepseek_retry_policy = {};
+  cfg.custom_providers.clear();
+  cfg.mcp_servers.clear();
+  for (auto it = cfg.plugins.begin(); it != cfg.plugins.end();) {
+    if (isSharedCordisBasePluginId(it->first)) {
+      it = cfg.plugins.erase(it);
+    } else if (isSharedCordisConfigPluginId(it->first) || isSharedConnectorConfigSectionId(it->first)) {
+      // 实验性共享配置插件与 7 个官方连接器：仅重置来自 cordis.patch.yml 的 config，保留本地 installed/enabled 决策
+      it->second.config = nlohmann::json::object();
+      ++it;
+    } else if (it->first == "computer-use" && it->second.config.is_object()) {
+      it->second.config.erase("block_system_input");
+      it->second.config.erase("block_preview");
+      it->second.config.erase("block_animations");
+      ++it;
+    } else {
+      ++it;
+    }
+  }
+}
+
+void loadSharedCordisLayers(const std::filesystem::path& home_patch_path,
+                            const std::filesystem::path& desktop_patch_path,
+                            NativeUiConfig& cfg,
+                            std::unordered_set<std::string>* out_disabled_connectors) {
+  mergeCordisProfileFiles(desktop_patch_path, cfg);
+  parseOfficialConnectorConfigsFromPatch(home_patch_path, cfg, out_disabled_connectors);
+  parseOfficialConnectorConfigsFromPatch(desktop_patch_path, cfg, out_disabled_connectors);
+  if (auto snap = loadLayeredMcpPatch(home_patch_path, desktop_patch_path); snap.ok()) {
+    cfg.mcp_servers = std::move(snap.value().rows);
+  }
+}
+
+// 只读解析原版 $DSH_HOME/profiles/desktop/package.json（若存在）：
+// 仅对 dsh-native/config.json 尚未记录本地决策（!has_value()）的 connectors 与 7 个官方连接器继承 installed/enabled
+void inheritDesktopPackageJsonStateReadOnly(const std::filesystem::path& package_json_path,
+                                            const std::unordered_set<std::string>& disabled_in_patch,
+                                            NativeUiConfig& cfg) {
+  std::error_code ec;
+  if (package_json_path.empty() ||
+      !std::filesystem::is_regular_file(toNativeLongPath(package_json_path), ec) || ec) {
+    return;
+  }
+  std::ifstream in(toNativeLongPath(package_json_path), std::ios::binary);
+  if (!in.is_open()) return;
+  std::ostringstream ss;
+  ss << in.rdbuf();
+
+  nlohmann::json j;
+  try {
+    j = nlohmann::json::parse(ss.str());
+  } catch (...) {
+    return;
+  }
+  if (!j.is_object()) return;
+
+  std::unordered_set<std::string> bundles;
+  if (j.contains("dsh") && j["dsh"].is_object() &&
+      j["dsh"].contains("profile") && j["dsh"]["profile"].is_object() &&
+      j["dsh"]["profile"].contains("bundles") && j["dsh"]["profile"]["bundles"].is_array()) {
+    for (const auto& item : j["dsh"]["profile"]["bundles"]) {
+      if (item.is_string() && !item.get_ref<const std::string&>().empty()) {
+        bundles.insert(item.get<std::string>());
+      }
+    }
+  }
+
+  std::unordered_set<std::string> deps;
+  if (j.contains("dependencies") && j["dependencies"].is_object()) {
+    for (auto it = j["dependencies"].begin(); it != j["dependencies"].end(); ++it) {
+      deps.insert(it.key());
+    }
+  }
+
+  for (const auto& entry : kDesktopPackageInheritedPlugins) {
+    const bool in_bundles = bundles.contains(entry.package_name);
+    const bool in_deps = deps.contains(entry.package_name);
+    if (!in_bundles && !in_deps) continue;
+
+    auto& dst = cfg.plugins[entry.plugin_id];
+    if (!dst.installed.has_value()) {
+      dst.installed = true;
+    }
+    if (!dst.enabled.has_value()) {
+      dst.enabled = in_bundles && !disabled_in_patch.contains(entry.plugin_id);
+    }
+  }
+}
+
+}  // namespace
+
+ConfigStore::FileStamp ConfigStore::readFileStamp(const std::filesystem::path& path) {
+  FileStamp stamp;
+  std::error_code ec;
+  const auto native = toNativeLongPath(path);
+  if (path.empty() || !std::filesystem::is_regular_file(native, ec) || ec) {
+    return stamp;
+  }
+  stamp.exists = true;
+  stamp.mtime_ms = readFileMtimeMs(path);
+  const uint64_t sz = std::filesystem::file_size(native, ec);
+  if (!ec) stamp.file_size = sz;
+  return stamp;
+}
+
+ConfigStore::ConfigStore(std::filesystem::path dsh_home)
+    : dsh_home_(std::move(dsh_home)),
+      native_config_path_(nativeDataDir(dsh_home_) / "config.json"),
+      home_cordis_patch_path_(dsh_home_ / "cordis.patch.yml"),
+      cordis_patch_path_(dsh_home_ / "profiles" / "desktop" / "cordis.patch.yml"),
+      desktop_package_json_path_(dsh_home_ / "profiles" / "desktop" / "package.json") {}
+
+void ConfigStore::mergeCordisProfileDefaults(NativeUiConfig& cfg) const {
+  loadSharedCordisLayers(home_cordis_patch_path_, cordis_patch_path_, cfg, nullptr);
+}
+
+Result<NativeUiConfig> ConfigStore::load() const {
+  // 1. 公共配置唯一来源：双层 cordis.patch.yml（$DSH_HOME 继承层 + profiles/desktop 覆盖层）
+  NativeUiConfig cfg;
+  std::unordered_set<std::string> disabled_connectors;
+  {
+    std::scoped_lock lk(state_mu_);
+    const FileStamp home_stamp = readFileStamp(home_cordis_patch_path_);
+    const FileStamp desktop_stamp = readFileStamp(cordis_patch_path_);
+    loadSharedCordisLayers(home_cordis_patch_path_, cordis_patch_path_, cfg, &disabled_connectors);
+    shared_baseline_ = cfg;
+    has_shared_baseline_ = true;
+    last_home_patch_stamp_ = home_stamp;
+    last_desktop_patch_stamp_ = desktop_stamp;
+  }
+
+  // 2. DSH-N 特有配置唯一来源：dsh-native/config.json（绝不读取或覆盖原版共享字段）
+  std::ifstream in(toNativeLongPath(native_config_path_), std::ios::binary);
+  if (in.is_open()) {
+    std::ostringstream ss;
+    ss << in.rdbuf();
+
+    nlohmann::json j;
+    try {
+      j = nlohmann::json::parse(ss.str());
+    } catch (const std::exception& e) {
+      return Error::make(ErrorDomain::Format, "CONFIG_PARSE_FAILED",
+                         std::string("Invalid dsh-native/config.json: ") + e.what());
+    }
+
+    auto getVal = [&](const char* camel, const char* snake, auto fallback) {
+      using T = decltype(fallback);
+      auto tryRead = [&](const char* k) -> std::optional<T> {
+        if (!k || !j.contains(k) || j[k].is_null()) return std::nullopt;
+        try {
+          return j[k].get<T>();
+        } catch (...) {
+          return std::nullopt;
+        }
+      };
+      if (auto v = tryRead(camel); v.has_value()) return *v;
+      if (auto v = tryRead(snake); v.has_value()) return *v;
+      return fallback;
+    };
+
+    cfg.tray_notice_shown = getVal("trayNoticeShown", "tray_notice_shown", cfg.tray_notice_shown);
+    cfg.composer_preset_notice_dismissed =
+        getVal("composerPresetNoticeDismissed", "composer_preset_notice_dismissed", cfg.composer_preset_notice_dismissed);
+    cfg.worktree_use_branch_prefix =
+        getVal("worktreeUseBranchPrefix", "worktree_use_branch_prefix", cfg.worktree_use_branch_prefix);
+    cfg.update_channel = getVal("updateChannel", "update_channel", cfg.update_channel);
+    if (cfg.update_channel != "stable" && cfg.update_channel != "nightly") {
+      cfg.update_channel = "stable";
+    }
+    if (j.contains("customShortcuts") && j["customShortcuts"].is_object()) {
+      for (auto it = j["customShortcuts"].begin(); it != j["customShortcuts"].end(); ++it) {
+        if (it.value().is_string()) {
+          cfg.custom_shortcuts[it.key()] = it.value().get<std::string>();
+        }
+      }
+    }
+    cfg.max_agent_steps = getVal("maxAgentSteps", "max_agent_steps", cfg.max_agent_steps);
+    if (cfg.max_agent_steps < 0) cfg.max_agent_steps = 0;
+    cfg.auto_compact_tokens = getVal("autoCompactTokens", "auto_compact_tokens", cfg.auto_compact_tokens);
+    if (cfg.auto_compact_tokens < 0) cfg.auto_compact_tokens = 0;
+    cfg.graphics_backend = getVal("graphicsBackend", "graphics_backend", cfg.graphics_backend);
+    cfg.sidebar_width = getVal("sidebarWidth", "sidebar_width", cfg.sidebar_width);
+    cfg.dock_width = getVal("dockWidth", "dock_width", cfg.dock_width);
+    cfg.chat_content_width = getVal("chatContentWidth", "chat_content_width", cfg.chat_content_width);
+    cfg.dock_visible = getVal("dockVisible", "dock_visible", cfg.dock_visible);
+    cfg.sidebar_group_by = getVal("sidebarGroupBy", "sidebar_group_by", cfg.sidebar_group_by);
+    if (cfg.sidebar_group_by != "workspace" && cfg.sidebar_group_by != "workspace-tree" &&
+        cfg.sidebar_group_by != "flat" && !cfg.sidebar_group_by.starts_with("plugin:")) {
+      cfg.sidebar_group_by = "workspace";
+    }
+    cfg.sidebar_order_by = getVal("sidebarOrderBy", "sidebar_order_by", cfg.sidebar_order_by);
+    if (cfg.sidebar_order_by != "updated" && cfg.sidebar_order_by != "manual") {
+      cfg.sidebar_order_by = "updated";
+    }
+    cfg.sidebar_group_view = getVal("sidebarGroupView", "sidebar_group_view", cfg.sidebar_group_view);
+    if (cfg.sidebar_group_view != "tree" && cfg.sidebar_group_view != "drill") {
+      cfg.sidebar_group_view = "tree";
+    }
+    cfg.sidebar_group_nested = getVal("sidebarGroupNested", "sidebar_group_nested", cfg.sidebar_group_nested);
+    if (j.contains("sidebarGroupDrill") && j["sidebarGroupDrill"].is_object()) {
+      for (auto it = j["sidebarGroupDrill"].begin(); it != j["sidebarGroupDrill"].end(); ++it) {
+        if (it.value().is_string()) cfg.sidebar_group_drill[it.key()] = it.value().get<std::string>();
+      }
+    }
+    if (j.contains("sidebarGroupCollapsed") && j["sidebarGroupCollapsed"].is_object()) {
+      for (auto it = j["sidebarGroupCollapsed"].begin(); it != j["sidebarGroupCollapsed"].end(); ++it) {
+        if (it.value().is_boolean()) cfg.sidebar_group_collapsed[it.key()] = it.value().get<bool>();
+      }
+    }
+    if (j.contains("workspaceExpanded") && j["workspaceExpanded"].is_object()) {
+      for (auto it = j["workspaceExpanded"].begin(); it != j["workspaceExpanded"].end(); ++it) {
+        if (it.value().is_boolean()) {
+          cfg.workspace_expanded[it.key()] = it.value().get<bool>();
+        }
+      }
+    }
+    if (j.contains("manualSessionOrders") && j["manualSessionOrders"].is_object()) {
+      for (auto it = j["manualSessionOrders"].begin(); it != j["manualSessionOrders"].end(); ++it) {
+        if (!it.value().is_array()) continue;
+        std::vector<std::string> ids;
+        for (const auto& sid : it.value()) {
+          if (sid.is_string() && !sid.get_ref<const std::string&>().empty()) {
+            ids.push_back(sid.get<std::string>());
+          }
+        }
+        if (!ids.empty()) {
+          cfg.manual_session_orders[it.key()] = std::move(ids);
+        }
+      }
+    }
+    if (j.contains("unpinnedSidebarPanels") && j["unpinnedSidebarPanels"].is_array()) {
+      for (const auto& item : j["unpinnedSidebarPanels"]) {
+        if (item.is_string() && !item.get_ref<const std::string&>().empty()) {
+          cfg.unpinned_sidebar_panels.push_back(item.get<std::string>());
+        }
+      }
+    }
+    if (j.contains("pinnedSidebarPanels") && j["pinnedSidebarPanels"].is_array()) {
+      for (const auto& item : j["pinnedSidebarPanels"]) {
+        if (item.is_string() && !item.get_ref<const std::string&>().empty()) {
+          cfg.pinned_sidebar_panels.push_back(item.get<std::string>());
+        }
+      }
+    }
+
+    if (j.contains("lspServers") && j["lspServers"].is_array()) {
+      for (const auto& l : j["lspServers"]) {
+        if (!l.is_object()) continue;
+        LspServerConfig s;
+        s.language_id = l.value("languageId", std::string{});
+        s.command = l.value("command", std::string{});
+        if (l.contains("args") && l["args"].is_array()) {
+          for (const auto& a : l["args"]) {
+            if (a.is_string()) s.args.push_back(a.get<std::string>());
+          }
+        }
+        if (!s.language_id.empty() && !s.command.empty()) {
+          cfg.lsp_servers.push_back(std::move(s));
+        }
+      }
+    }
+
+    if (j.contains("plugins") && j["plugins"].is_object()) {
+      for (auto it = j["plugins"].begin(); it != j["plugins"].end(); ++it) {
+        if (isSharedCordisBasePluginId(it.key()) || !it.value().is_object()) continue;
+        auto& dst = cfg.plugins[it.key()];
+        if (it.value().contains("installed") && it.value()["installed"].is_boolean()) {
+          dst.installed = it.value()["installed"].get<bool>();
+        }
+        if (it.value().contains("enabled") && it.value()["enabled"].is_boolean()) {
+          dst.enabled = it.value()["enabled"].get<bool>();
+        }
+        const bool shared_cfg_only =
+            isSharedCordisConfigPluginId(it.key()) || isSharedConnectorConfigSectionId(it.key());
+        if (!shared_cfg_only && it.value().contains("config") && it.value()["config"].is_object()) {
+          if (it.key() == "computer-use") {
+            if (!dst.config.is_object()) dst.config = nlohmann::json::object();
+            for (auto cit = it.value()["config"].begin(); cit != it.value()["config"].end(); ++cit) {
+              if ((cit.key() == "block_system_input" || cit.key() == "block_preview" ||
+                   cit.key() == "block_animations") &&
+                  dst.config.contains(cit.key())) {
+                continue;
+              }
+              if (cit.key() == "blockPreview" || cit.key() == "blockAnimations") continue;
+              dst.config[cit.key()] = cit.value();
+            }
+          } else {
+            dst.config = it.value()["config"];
+          }
+        }
+      }
+    }
+  }
+
+  // 3. 只读感知原版 profiles/desktop/package.json（仅填充尚未落盘本地决策的 connectors 与 7 个官方连接器）
+  inheritDesktopPackageJsonStateReadOnly(desktop_package_json_path_, disabled_connectors, cfg);
+  return cfg;
+}
+
+Result<McpPatchSnapshot> ConfigStore::loadMcpPatchSnapshot() const {
+  std::scoped_lock lk(state_mu_);
+  return loadLayeredMcpPatch(home_cordis_patch_path_, cordis_patch_path_);
+}
+
+Result<McpPatchSnapshot> ConfigStore::mutateMcpPatch(
+    std::string_view expected_revision,
+    std::function<Result<void>(std::vector<McpServerConfig>& rows)> mutator) const {
+  if (!mutator) {
+    return Error::make(ErrorDomain::Internal, "INVALID_MUTATOR", "MCP patch mutator must not be empty");
+  }
+  std::scoped_lock lk(state_mu_);
+
+  auto lock = FileLock::acquire(cordis_patch_path_, 30'000);
+  if (!lock) return lock.error();
+
+  auto current_snap = loadLayeredMcpPatch(home_cordis_patch_path_, cordis_patch_path_);
+  if (!current_snap) return current_snap.error();
+  if (current_snap.value().revision != expected_revision) {
+    return Error::make(ErrorDomain::LockContention, "CONFLICT",
+                       "MCP configuration changed on disk; reload and retry");
+  }
+
+  auto mut_res = mutator(current_snap.value().rows);
+  if (!mut_res) return mut_res.error();
+
+  auto write_res = writeLayeredMcpPatch(home_cordis_patch_path_, cordis_patch_path_, current_snap.value().rows);
+  if (!write_res) return write_res.error();
+
+  auto next_snap = loadLayeredMcpPatch(home_cordis_patch_path_, cordis_patch_path_);
+  if (!next_snap) return next_snap.error();
+
+  // 同步刷新 shared_baseline_ 与双文件签名，确保自身写入不触发伪外部热重载
+  resetSharedFieldsToDefaults(shared_baseline_);
+  mergeCordisProfileFiles(cordis_patch_path_, shared_baseline_);
+  parseOfficialConnectorConfigsFromPatch(home_cordis_patch_path_, shared_baseline_);
+  parseOfficialConnectorConfigsFromPatch(cordis_patch_path_, shared_baseline_);
+  shared_baseline_.mcp_servers = next_snap.value().rows;
+  has_shared_baseline_ = true;
+  last_home_patch_stamp_ = readFileStamp(home_cordis_patch_path_);
+  last_desktop_patch_stamp_ = readFileStamp(cordis_patch_path_);
+  return next_snap;
+}
+
+Result<bool> ConfigStore::reloadSharedIfModified(NativeUiConfig& cfg) const {
+  std::scoped_lock lk(state_mu_);
+  const FileStamp home_stamp = readFileStamp(home_cordis_patch_path_);
+  const FileStamp desktop_stamp = readFileStamp(cordis_patch_path_);
+  if (has_shared_baseline_ &&
+      home_stamp == last_home_patch_stamp_ &&
+      desktop_stamp == last_desktop_patch_stamp_) {
+    return false;
+  }
+  resetSharedFieldsToDefaults(cfg);
+  loadSharedCordisLayers(home_cordis_patch_path_, cordis_patch_path_, cfg, nullptr);
+  shared_baseline_ = cfg;
+  has_shared_baseline_ = true;
+  last_home_patch_stamp_ = home_stamp;
+  last_desktop_patch_stamp_ = desktop_stamp;
+  return true;
+}
+
+Result<void> ConfigStore::save(const NativeUiConfig& cfg) const {
+  std::scoped_lock lk(state_mu_);
+
+  // 1. 按脏段原位回写非 MCP 共享配置至原版 profiles/desktop/cordis.patch.yml（无共享变更时零写入）
+  const bool had_baseline = has_shared_baseline_;
+  const FileStamp pre_stamp = readFileStamp(cordis_patch_path_);
+  const NativeUiConfig baseline = had_baseline ? shared_baseline_ : NativeUiConfig{};
+  auto sync_res = syncSharedSettingsToCordisPatch(cordis_patch_path_, cfg, baseline);
+  if (!sync_res) {
+    return sync_res.error();
+  }
+  const bool written = sync_res.value();
+  if (!had_baseline) {
+    shared_baseline_ = cfg;
+    has_shared_baseline_ = true;
+    last_home_patch_stamp_ = readFileStamp(home_cordis_patch_path_);
+    last_desktop_patch_stamp_ = readFileStamp(cordis_patch_path_);
+  } else if (written) {
+    const auto preserved_mcp = shared_baseline_.mcp_servers;
+    shared_baseline_ = cfg;
+    shared_baseline_.mcp_servers = preserved_mcp;
+    // 仅当写前磁盘签名未被外部修改且本次确有写盘时推进签名，防止静默吞掉外部修改
+    if (pre_stamp == last_desktop_patch_stamp_) {
+      last_desktop_patch_stamp_ = readFileStamp(cordis_patch_path_);
+    }
+  }
+
+  // 2. 仅持久化 DSH-N 特有配置至 dsh-native/config.json（绝不重复落盘任何原版共享字段）
+  auto lock = FileLock::acquire(native_config_path_, 5'000);
+  if (!lock) return lock.error();
+
+  nlohmann::json lsps = nlohmann::json::array();
+  for (const auto& l : cfg.lsp_servers) {
+    lsps.push_back({{"languageId", l.language_id}, {"command", l.command}, {"args", l.args}});
+  }
+
+  nlohmann::json plugins_obj = nlohmann::json::object();
+  for (const auto& [pid, ps] : cfg.plugins) {
+    if (isSharedCordisBasePluginId(pid)) continue;
+    nlohmann::json entry = nlohmann::json::object();
+    if (ps.installed.has_value()) entry["installed"] = *ps.installed;
+    if (ps.enabled.has_value()) entry["enabled"] = *ps.enabled;
+    const bool shared_cfg_only =
+        isSharedCordisConfigPluginId(pid) || isSharedConnectorConfigSectionId(pid);
+    if (!shared_cfg_only) {
+      nlohmann::json local_cfg = ps.config.is_object() ? ps.config : nlohmann::json::object();
+      if (pid == "computer-use") {
+        local_cfg.erase("blockPreview");
+        local_cfg.erase("blockAnimations");
+      }
+      entry["config"] = std::move(local_cfg);
+    } else if (entry.empty()) {
+      continue;
+    }
+    plugins_obj[pid] = std::move(entry);
+  }
+
+  nlohmann::json shortcuts_obj = nlohmann::json::object();
+  for (const auto& [cid, binding] : cfg.custom_shortcuts) {
+    shortcuts_obj[cid] = binding;
+  }
+
+  nlohmann::json ws_exp_obj = nlohmann::json::object();
+  for (const auto& [k, v] : cfg.workspace_expanded) {
+    ws_exp_obj[k] = v;
+  }
+
+  nlohmann::json manual_orders_obj = nlohmann::json::object();
+  for (const auto& [k, ids] : cfg.manual_session_orders) {
+    if (!ids.empty()) manual_orders_obj[k] = ids;
+  }
+
+  nlohmann::json j = nlohmann::json::object();
+  j["version"] = 1;
+  j["trayNoticeShown"] = cfg.tray_notice_shown;
+  j["composerPresetNoticeDismissed"] = cfg.composer_preset_notice_dismissed;
+  j["worktreeUseBranchPrefix"] = cfg.worktree_use_branch_prefix;
+  j["updateChannel"] = cfg.update_channel;
+  j["customShortcuts"] = std::move(shortcuts_obj);
+  j["maxAgentSteps"] = cfg.max_agent_steps;
+  j["autoCompactTokens"] = cfg.auto_compact_tokens;
+  j["graphicsBackend"] = cfg.graphics_backend;
+  j["sidebarWidth"] = cfg.sidebar_width;
+  j["dockWidth"] = cfg.dock_width;
+  j["chatContentWidth"] = cfg.chat_content_width;
+  j["dockVisible"] = cfg.dock_visible;
+  nlohmann::json grp_drill_obj = nlohmann::json::object();
+  for (const auto& [k, v] : cfg.sidebar_group_drill) {
+    if (!v.empty()) grp_drill_obj[k] = v;
+  }
+  nlohmann::json grp_coll_obj = nlohmann::json::object();
+  for (const auto& [k, v] : cfg.sidebar_group_collapsed) {
+    grp_coll_obj[k] = v;
+  }
+
+  j["sidebarGroupBy"] = cfg.sidebar_group_by;
+  j["sidebarOrderBy"] = cfg.sidebar_order_by;
+  j["sidebarGroupView"] = cfg.sidebar_group_view;
+  j["sidebarGroupNested"] = cfg.sidebar_group_nested;
+  if (!grp_drill_obj.empty()) j["sidebarGroupDrill"] = std::move(grp_drill_obj);
+  if (!grp_coll_obj.empty()) j["sidebarGroupCollapsed"] = std::move(grp_coll_obj);
+  j["workspaceExpanded"] = std::move(ws_exp_obj);
+  j["manualSessionOrders"] = std::move(manual_orders_obj);
+  j["unpinnedSidebarPanels"] = cfg.unpinned_sidebar_panels;
+  if (!cfg.pinned_sidebar_panels.empty()) j["pinnedSidebarPanels"] = cfg.pinned_sidebar_panels;
+  if (!lsps.empty()) {
+    j["lspServers"] = std::move(lsps);
+  }
+  j["plugins"] = std::move(plugins_obj);
+
+  return writeFileAtomic(native_config_path_, j.dump(2) + "\n", false);
+}
+
+}  // namespace dsh::compat

@@ -1,0 +1,716 @@
+#include "ui/views/chat/chat_views.h"
+#include "ui/views/chat/session_panel_view.h"
+
+#include "base/utf.h"
+#include "ui/theme/dsh_theme.h"
+#include "ui/theme/motion_primitives.h"
+#include "ui/theme/shortcut_catalog.h"
+#include "ui/views/inspect/inspect_views.h"
+#include "ui/widgets/view_common.h"
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace dsh::ui {
+
+namespace {
+
+// 构造顶栏「更多操作 (...)」与「标题右键」分离菜单（对齐原版 HeaderActions vs SessionTitleContextMenu）
+struct SessionHeaderMenuData {
+  std::vector<el::ui::DropdownItem> dd_items;
+  std::vector<el::ui::ContextMenuItem> ctx_items;
+  std::unordered_map<std::wstring, DshIcon> icons;
+  std::unordered_map<std::wstring, std::wstring> shortcuts;
+  std::function<void(const std::wstring&)> on_command;
+};
+
+struct SessionHeaderMeta {
+  std::string sid;
+  std::string cwd;
+  bool pinned = false;
+  bool unread = false;
+  bool archived = false;
+};
+
+SessionHeaderMeta resolveSessionHeaderMeta(const std::shared_ptr<AppController>& ctrl,
+                                           std::string target_sid = {}) {
+  SessionHeaderMeta meta;
+  meta.sid = target_sid.empty() ? ctrl->activeSessionId() : std::move(target_sid);
+  meta.cwd = ctrl->activeWorkspaceUtf8();
+  for (const auto& s : ctrl->sessions()) {
+    if (s.id == meta.sid) {
+      meta.pinned = s.pinned;
+      meta.unread = s.unread;
+      meta.archived = s.archived;
+      if (!s.cwd.empty()) meta.cwd = s.cwd;
+      break;
+    }
+  }
+  return meta;
+}
+
+SessionHeaderMenuData buildSessionHeaderMenu(const std::shared_ptr<AppController>& ctrl,
+                                             const SessionHeaderMeta& meta) {
+  SessionHeaderMenuData m;
+  const std::string& sid = meta.sid;
+  const bool is_pinned = meta.pinned;
+  const bool is_unread = meta.unread;
+  const bool is_archived = meta.archived;
+  const std::string& sess_cwd = meta.cwd;
+  const bool is_local_ws = !sess_cwd.empty() && !sess_cwd.starts_with("ssh://");
+
+  auto pushDd = [&](std::wstring key, std::wstring label, DshIcon ic,
+                    bool disabled = false, bool divided = false, bool danger = false,
+                    std::vector<el::ui::DropdownItem> kids = {}) {
+    m.icons[key] = ic;
+    m.dd_items.push_back({std::move(key), std::move(label), {}, disabled, divided, danger, false, std::move(kids)});
+  };
+  auto pushCtx = [&](std::wstring key, std::wstring label, DshIcon ic,
+                     bool disabled = false, bool divided = false, bool danger = false,
+                     std::wstring sc = {}, std::vector<el::ui::ContextMenuItem> kids = {}) {
+    m.icons[key] = ic;
+    if (!sc.empty()) m.shortcuts[key] = sc;
+    m.ctx_items.push_back({std::move(key), std::move(label), {}, std::move(sc), disabled, divided, danger, std::move(kids)});
+  };
+
+  // 共享「在应用中打开 >」二级子菜单
+  const auto dir_apps = ctrl->detectInstalledDirectoryApps();
+  std::vector<el::ui::DropdownItem> open_dd_kids;
+  std::vector<el::ui::ContextMenuItem> open_ctx_kids;
+  for (const auto& app : dir_apps) {
+    const std::wstring akey = L"open_app:" + utf::utf8ToWide(app.id);
+    m.icons[akey] = (app.id == "explorer") ? DshIcon::FolderOpen : DshIcon::ExternalLink;
+    open_dd_kids.push_back({akey, app.label, {}, !is_local_ws, false, false});
+    open_ctx_kids.push_back({akey, app.label, {}, {}, !is_local_ws, false, false});
+  }
+
+  // 右上角「...」菜单：复制为 Markdown / 下载会话日志 / 复制 Session ID / 在应用中打开 > / 提交反馈
+  pushDd(L"copy_md", std::wstring(ctrl->tr(L"复制为 Markdown", L"Copy as Markdown")), DshIcon::Copy,
+         ctrl->activeItems().empty(), false, false);
+  pushDd(L"export_log", std::wstring(ctrl->tr(L"下载会话日志", L"Download session log")), DshIcon::ArrowDown,
+         sid.empty(), false, false);
+  pushDd(L"copy_id", std::wstring(ctrl->tr(L"复制 Session ID", L"Copy Session ID")), DshIcon::Copy,
+         sid.empty(), false, false);
+  pushDd(L"open_in", std::wstring(ctrl->tr(L"在应用中打开", L"Open in")), DshIcon::ExternalLink,
+         !is_local_ws, true, false, std::move(open_dd_kids));
+  pushDd(L"feedback", std::wstring(ctrl->tr(L"提交反馈", L"Feedback")), DshIcon::InfoCircle,
+         false, true, false);
+
+  // 标题右键菜单：置顶 / 重命名 / 未读 / 分叉 / 复制 ID / 在应用中打开 > / 归档
+  if (!is_archived) {
+    pushCtx(L"pin",
+            is_pinned ? std::wstring(ctrl->tr(L"取消置顶", L"Unpin session"))
+                      : std::wstring(ctrl->tr(L"置顶会话", L"Pin session")),
+            is_pinned ? DshIcon::PinFilled : DshIcon::PinOutline);
+  }
+  pushCtx(L"rename", std::wstring(ctrl->tr(L"重命名", L"Rename")), DshIcon::EditPen,
+          false, false, false, formatShortcutDisplay(ctrl->config(), "session.rename"));
+  if (!is_archived) {
+    pushCtx(L"unread",
+            is_unread ? std::wstring(ctrl->tr(L"标为已读", L"Mark as read"))
+                      : std::wstring(ctrl->tr(L"标为未读", L"Mark as unread")),
+            is_unread ? DshIcon::MailRead : DshIcon::MailUnread);
+  }
+  pushCtx(L"fork", std::wstring(ctrl->tr(L"分叉会话", L"Fork session")), DshIcon::GitFork,
+          false, false, false, formatShortcutDisplay(ctrl->config(), "session.fork"));
+  pushCtx(L"copy_id", std::wstring(ctrl->tr(L"复制 Session ID", L"Copy Session ID")),
+          DshIcon::Copy, sid.empty(), true, false);
+  pushCtx(L"open_in", std::wstring(ctrl->tr(L"在应用中打开", L"Open in")), DshIcon::ExternalLink,
+          !is_local_ws, false, false, {}, std::move(open_ctx_kids));
+  pushCtx(L"archive",
+          is_archived ? std::wstring(ctrl->tr(L"取消归档", L"Unarchive"))
+                      : std::wstring(ctrl->tr(L"归档会话", L"Archive session")),
+          is_archived ? DshIcon::Unarchive : DshIcon::ArchiveBox,
+          sid.empty(), true, false, formatShortcutDisplay(ctrl->config(), "session.archive"));
+
+  m.on_command = [ctrl, sid, sess_cwd, is_archived](const std::wstring& cmd) {
+    if (cmd.starts_with(L"open_app:")) {
+      ctrl->openWorkspaceInApp(utf::wideToUtf8(cmd.substr(9)), sess_cwd);
+    } else if (cmd == L"copy_md") {
+      ctrl->copyActiveSessionAsMarkdown();
+    } else if (cmd == L"feedback") {
+      ctrl->openFeedbackDialog(0u, 0);
+    } else if (cmd == L"rename" && !sid.empty()) {
+      ctrl->openRenameForSession(sid);
+    } else if (cmd == L"fork" && !sid.empty()) {
+      if (sid == ctrl->activeSessionId()) ctrl->forkActiveSession();
+      else ctrl->forkSessionById(sid);
+    } else if (cmd == L"pin" && !sid.empty()) {
+      ctrl->togglePinSession(sid);
+    } else if (cmd == L"unread" && !sid.empty()) {
+      ctrl->toggleSessionUnread(sid);
+    } else if (cmd == L"copy_id" && !sid.empty()) {
+      ctrl->copySessionId(sid);
+    } else if (cmd == L"export_log" && !sid.empty()) {
+      ctrl->exportActiveSessionLog();
+    } else if (cmd == L"archive" && !sid.empty()) {
+      if (is_archived) ctrl->setSessionArchived(sid, false);
+      else ctrl->requestArchiveSession(sid);
+    }
+  };
+  return m;
+}
+
+void renderSessionHeaderMenuRow(const DshPalette& pal,
+                                const std::shared_ptr<SessionHeaderMenuData>& meta,
+                                std::wstring_view key,
+                                std::wstring_view label,
+                                bool danger,
+                                bool disabled,
+                                bool has_children) {
+  DshIcon ic = DshIcon::EditPen;
+  if (auto it = meta->icons.find(std::wstring(key)); it != meta->icons.end()) ic = it->second;
+  std::wstring_view sc;
+  if (auto it = meta->shortcuts.find(std::wstring(key)); it != meta->shortcuts.end()) sc = it->second;
+
+  el::ui::Row(
+      el::Mod().fillMaxWidth().fillMaxHeight().padding(8.f, 0.f).gapSize(6.f).alignItems(el::Align::Center),
+      [&]() {
+        const el::Color ic_col = disabled ? pal.text_muted : (danger ? pal.danger : pal.text_secondary);
+        const auto txt_tok = disabled ? el::Tk::kColorTextDisabled
+                                      : (danger ? el::Tk::kColorDanger : el::Tk::kColorTextPrimary);
+        renderDshIcon(ic, 14.f, ic_col);
+        el::FontSpec mf = el::Tok::font(el::Tk::kFontBase);
+        mf.size = 13.f;
+        el::ui::TextProps tp{label, el::Tk::kFontBase, txt_tok};
+        tp.fontSpec = &mf;
+        tp.wrap = false;
+        tp.maxLines = 1;
+        el::ui::Text(tp, el::Mod().growWeight(1.f));
+        if (!sc.empty()) {
+          el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
+          sf.size = 11.5f;
+          el::ui::TextProps sp{sc, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+          sp.fontSpec = &sf;
+          sp.wrap = false;
+          sp.maxLines = 1;
+          el::ui::Text(sp);
+        }
+        if (has_children) {
+          renderVecIcon(L"chevron-right", 12.f, disabled ? pal.text_muted : pal.text_tertiary);
+        }
+      });
+}
+
+// 顶栏当前会话定时任务快捷入口（对齐原版 ScheduleCatalogAction：28x28 纯图标圆钮，仅 1 条时直开详情，多条展示 336px 浮层）
+void renderSessionSchedulesHeaderBtn(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
+  const std::string& sid = ctrl->activeSessionId();
+  if (sid.empty()) return;
+  std::vector<const ScheduledItemView*> mine;
+  for (const auto& s : ctrl->scheduledItems()) {
+    if (s.session_id == sid && !s.finished && s.status != L"completed" && s.status != L"cancelled") {
+      mine.push_back(&s);
+    }
+  }
+  if (mine.empty()) return;
+
+  auto formatIntervalLabel = [ctrl](int sec, bool recurring) -> std::wstring {
+    const std::wstring prefix = recurring ? std::wstring(ctrl->tr(L"每 ", L"Every "))
+                                          : std::wstring(ctrl->tr(L"延迟 ", L"In "));
+    if (sec >= 86400 && (sec % 86400) == 0) {
+      return prefix + std::to_wstring(sec / 86400) + std::wstring(ctrl->tr(L" 天", L"d"));
+    }
+    if (sec >= 3600 && (sec % 3600) == 0) {
+      return prefix + std::to_wstring(sec / 3600) + std::wstring(ctrl->tr(L" 小时", L"h"));
+    }
+    if (sec >= 60 && (sec % 60) == 0) {
+      return prefix + std::to_wstring(sec / 60) + std::wstring(ctrl->tr(L" 分钟", L"m"));
+    }
+    return prefix + std::to_wstring(sec) + std::wstring(ctrl->tr(L" 秒", L"s"));
+  };
+
+  if (mine.size() == 1) {
+    el::ui::Key(0xD5081u, [&]() {
+      renderDshTooltip(
+          ctrl->tr(L"查看会话定时任务", L"Open session schedule"),
+          el::Placement::BelowEnd,
+          [&]() {
+            renderHoverSurface(
+                el::LayoutKind::Row,
+                el::Mod().fixedWidth(28.f).fixedHeight(28.f).alignItems(el::Align::Center)
+                    .justifyContent(el::Justify::Center).cursorShape(el::CursorShape::Hand),
+                el::Color(0u), pal.bg_hover, 14.f, el::Color(0u), 0.f,
+                [ctrl](el::Event& ev) {
+                  if (ev.type == el::EventType::PointerDown && ev.button == 0) {
+                    ctrl->setActivePage(MainPage::Schedules);
+                    ev.stop();
+                    return true;
+                  }
+                  return false;
+                },
+                [&]() { renderDshIcon(DshIcon::CalendarClock, 16.f, pal.text_secondary); });
+          },
+          {}, 400);
+    });
+    return;
+  }
+
+  el::ui::Key(0xD508u, [&]() {
+    auto open_st = el::ui::UseState(false);
+    auto hide_fn = el::ui::UseState(std::make_shared<std::function<void()>>());
+    el::ui::PopoverProps pp;
+    pp.trigger = el::ui::PopoverTrigger::Click;
+    pp.placement = el::Placement::BelowEnd;
+    pp.showArrow = false;
+    pp.menuSurface = true;
+    pp.paddingX = 4.f;
+    pp.paddingY = 4.f;
+    pp.anchorMargin = 4.f;
+    pp.autoClose = true;
+    pp.width = 336.f;
+    pp.onReady = [hide_fn](std::function<void()> h) {
+      if (hide_fn.peek()) *hide_fn.peek() = std::move(h);
+    };
+    pp.onOpenChange = [open_st](bool v) mutable { open_st.set(v); };
+    el::ui::Popover(
+        pp,
+        [&]() {
+          renderDshTooltip(
+              ctrl->tr(L"当前会话的定时任务", L"Session schedules"),
+              el::Placement::BelowEnd,
+              [&]() {
+                renderHoverSurface(
+                    el::LayoutKind::Row,
+                    el::Mod().fixedWidth(28.f).fixedHeight(28.f).alignItems(el::Align::Center)
+                        .justifyContent(el::Justify::Center).cursorShape(el::CursorShape::Hand),
+                    open_st.get() ? pal.bg_hover : el::Color(0u),
+                    pal.bg_hover, 14.f, el::Color(0u), 0.f, {},
+                    [&]() { renderDshIcon(DshIcon::CalendarClock, 16.f, pal.text_secondary); });
+              },
+              {}, 400, open_st.get());
+        },
+        [&]() {
+          el::ui::Column(el::Mod().fillMaxWidth().padding(8.f).gapSize(6.f), [&]() {
+            el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Center), [&]() {
+              el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
+              hf.size = 13.f;
+              hf.lineHeight = 20.f;
+              hf.weight = 500;
+              el::ui::TextProps hp{ctrl->tr(L"会话定时任务", L"Session schedules"), el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+              hp.fontSpec = &hf;
+              el::ui::Text(hp, el::Mod().growWeight(1.f));
+              renderHoverSurface(
+                  el::LayoutKind::Row,
+                  el::Mod().fixedHeight(24.f).padding(6.f, 0.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+                  el::Color(0u), pal.bg_hover, 8.f, el::Color(0u), 0.f,
+                  [ctrl, hide_fn](el::Event& ev) {
+                    if (ev.type == el::EventType::PointerDown && ev.button == 0) {
+                      if (hide_fn.peek() && *hide_fn.peek()) (*hide_fn.peek())();
+                      ctrl->setActivePage(MainPage::Schedules);
+                      ev.stop();
+                      return true;
+                    }
+                    return false;
+                  },
+                  [&]() {
+                    el::FontSpec lf = el::Tok::font(el::Tk::kFontBase);
+                    lf.size = 12.f;
+                    lf.lineHeight = 18.f;
+                    el::ui::TextProps lp{ctrl->tr(L"管理全部", L"Manage all"), el::Tk::kFontBase, el::Tk::kColorPrimary};
+                    lp.fontSpec = &lf;
+                    el::ui::Text(lp);
+                  });
+            });
+            for (const auto* s : mine) {
+              const std::string tid = s->id;
+              const bool paused = s->paused;
+              el::ui::Key(std::hash<std::string>{}("hdr_sched:" + tid), [&]() {
+                el::ui::Row(
+                    el::Mod().fillMaxWidth().padding(8.f, 6.f).radius(12.f).background(pal.bg_hover).gapSize(6.f).alignItems(el::Align::Center),
+                    [&]() {
+                      el::ui::Column(el::Mod().growWeight(1.f).gapSize(2.f), [&]() {
+                        el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
+                        tf.size = 13.f;
+                        tf.lineHeight = 20.f;
+                        tf.weight = 500;
+                        const std::wstring title = !s->title.empty() ? s->title : s->prompt;
+                        el::ui::TextProps tp{title, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                        tp.fontSpec = &tf;
+                        tp.maxLines = 1;
+                        tp.ellipsis = true;
+                        el::ui::Text(tp);
+                        el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
+                        sf.size = 12.f;
+                        sf.lineHeight = 18.f;
+                        const std::wstring sub = s->interval_sec > 0 ? formatIntervalLabel(s->interval_sec, s->recurring) : s->status;
+                        el::ui::TextProps sp{sub, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+                        sp.fontSpec = &sf;
+                        sp.maxLines = 1;
+                        sp.ellipsis = true;
+                        el::ui::Text(sp);
+                      });
+                      renderSmallIconBtn(
+                          24.f,
+                          [&]() {
+                            if (paused) {
+                              renderDshIcon(DshIcon::TriangleRight, 11.f, pal.text_secondary);
+                            } else {
+                              el::ui::Row(el::Mod().gapSize(2.5f).alignItems(el::Align::Center), [&]() {
+                                el::ui::Box(el::Mod().fixedWidth(2.f).fixedHeight(9.5f).radius(1.f).background(pal.text_secondary));
+                                el::ui::Box(el::Mod().fixedWidth(2.f).fixedHeight(9.5f).radius(1.f).background(pal.text_secondary));
+                              });
+                            }
+                          },
+                          [ctrl, tid]() { ctrl->togglePauseScheduledTask(tid); });
+                    });
+              });
+            }
+          });
+        });
+  });
+}
+
+// 顶栏子代理血缘面包屑与同级子代理切换器（对齐原版 SubagentHeaderLineage.tsx + 标题右键菜单）
+void renderSessionTitleOrLineage(const std::shared_ptr<AppController>& ctrl,
+                                 const DshPalette& pal,
+                                 const std::shared_ptr<SessionHeaderMenuData>& hdr_menu) {
+  el::ui::ContextMenuProps title_ctx;
+  title_ctx.items = &hdr_menu->ctx_items;
+  title_ctx.minWidth = 216.f;
+  title_ctx.onCommand = hdr_menu->on_command;
+  title_ctx.itemSlot = [pal, hdr_menu](const el::ui::ContextMenuItem& item) {
+    renderSessionHeaderMenuRow(pal, hdr_menu, item.key, item.label, item.danger, item.disabled, !item.children.empty());
+  };
+
+  const auto& lin = ctrl->activeSubagentLineage();
+  if (!lin.is_subagent) {
+    el::ui::ContextMenu(title_ctx, [&]() {
+      el::ui::Box(el::Mod().padding(8.f, 4.f).minSize(0.f, 20.f), [&]() {
+        el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
+        tf.size = 14.f;
+        tf.lineHeight = 20.f;
+        tf.weight = 500;
+        el::ui::TextProps tp{ctrl->activeSessionTitle(), el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+        tp.fontSpec = &tf;
+        tp.maxLines = 1;
+        tp.ellipsis = true;
+        const float title_max_w = std::max(120.f, std::min(420.f, resolveCenterPaneWidth(ctrl) - 180.f));
+        el::ui::Text(tp, el::Mod().maxSize(title_max_w, 20.f));
+      });
+    });
+
+    renderSessionTeamAndSubagentsChip(ctrl, pal);
+    return;
+  }
+
+  el::ui::Row(el::Mod().gapSize(6.f).alignItems(el::Align::Center), [&]() {
+    // 父会话面包屑绑定到父会话 ID 的专属右键菜单，避免在子代理页右键父标题误操作子代理
+    const SessionHeaderMeta parent_meta = resolveSessionHeaderMeta(ctrl, lin.parent_session_id);
+    auto parent_menu = std::make_shared<SessionHeaderMenuData>(
+        buildSessionHeaderMenu(ctrl, parent_meta));
+    el::ui::ContextMenuProps parent_ctx;
+    parent_ctx.items = &parent_menu->ctx_items;
+    parent_ctx.minWidth = 216.f;
+    parent_ctx.onCommand = parent_menu->on_command;
+    parent_ctx.itemSlot = [pal, parent_menu](const el::ui::ContextMenuItem& it) {
+      renderSessionHeaderMenuRow(pal, parent_menu, it.key, it.label, it.danger, it.disabled,
+                                 !it.children.empty());
+    };
+    el::ui::ContextMenu(parent_ctx, [&]() {
+      renderHoverSurface(
+          el::LayoutKind::Row,
+          el::Mod().fixedHeight(28.f).padding(6.f, 0.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+          el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f,
+          [ctrl, pid = lin.parent_session_id](el::Event& ev) {
+            if (ev.type == el::EventType::PointerDown && ev.button == 0) {
+              if (!pid.empty()) ctrl->selectSession(pid);
+              ev.stop();
+              return true;
+            }
+            return false;
+          },
+          [&]() {
+            el::FontSpec pf = el::Tok::font(el::Tk::kFontBase);
+            pf.size = 13.5f;
+            el::ui::TextProps pp{lin.parent_title, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+            pp.fontSpec = &pf;
+            pp.maxLines = 1;
+            pp.ellipsis = true;
+            el::ui::Text(pp, el::Mod().maxSize(220.f, 22.f));
+          });
+    });
+
+    el::FontSpec sepf = el::Tok::font(el::Tk::kFontBase);
+    sepf.size = 13.5f;
+    el::ui::TextProps sepp{L"/", el::Tk::kFontBase, el::Tk::kColorTextDisabled};
+    sepp.fontSpec = &sepf;
+    el::ui::Text(sepp);
+
+    std::vector<el::ui::DropdownItem> sib_items;
+    for (const auto& sb : lin.siblings) {
+      if (sb.child_session_id.empty()) continue;
+      std::wstring lbl = !sb.role_title.empty() ? sb.role_title : (!sb.agent_type.empty() ? sb.agent_type : L"subagent");
+      if (sb.child_session_id == ctrl->activeSessionId()) lbl = L"✓ " + lbl;
+      sib_items.push_back({utf::utf8ToWide(sb.child_session_id), std::move(lbl)});
+    }
+
+    const std::wstring cur_lbl = !lin.self_role.empty() ? lin.self_role : ctrl->activeSessionTitle();
+    if (sib_items.size() > 1) {
+      el::ui::Key(0xD505u, [&]() {
+        auto sub_open = el::ui::UseState(false);
+        el::ui::DropdownProps dp;
+        dp.items = &sib_items;
+        dp.placement = el::Placement::BelowStart;
+        dp.onVisibleChange = [sub_open](bool o) mutable { sub_open.set(o); };
+        dp.onCommand = [ctrl](std::wstring cid) { ctrl->selectSession(utf::wideToUtf8(cid)); };
+        el::ui::ContextMenu(title_ctx, [&]() {
+          el::ui::Dropdown(dp, [&]() {
+            // 对齐原版 SubagentHeaderLineage：28px 无框透明触发器 + ChevronsUpDown 双箭头
+            renderHoverSurface(
+                el::LayoutKind::Row,
+                el::Mod().fixedHeight(28.f).padding(6.f, 0.f).gapSize(4.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+                sub_open.get() ? pal.bg_hover : el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f, {},
+                [&]() {
+                  el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
+                  cf.size = 14.f;
+                  cf.weight = 500;
+                  el::ui::TextProps cp{cur_lbl, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                  cp.fontSpec = &cf;
+                  cp.maxLines = 1;
+                  cp.ellipsis = true;
+                  el::ui::Text(cp, el::Mod().maxSize(220.f, 22.f));
+                  renderDshIcon(DshIcon::ChevronsUpDown, 13.f, pal.text_tertiary);
+                });
+          });
+        });
+      });
+    } else {
+      el::ui::ContextMenu(title_ctx, [&]() {
+        el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
+        cf.size = 14.f;
+        cf.weight = 500;
+        el::ui::TextProps cp{cur_lbl, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+        cp.fontSpec = &cf;
+        cp.maxLines = 1;
+        cp.ellipsis = true;
+        el::ui::Text(cp, el::Mod().maxSize(220.f, 24.f));
+      });
+    }
+  });
+}
+
+}  // namespace
+
+void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
+                             const DshPalette& pal,
+                             const std::wstring& dock_shortcut) {
+  // 单次解析活跃会话元数据并按依赖键记忆化顶栏菜单数据，避免滚动/流式帧重复重建 20+ 菜单项
+  const SessionHeaderMeta cur_meta = resolveSessionHeaderMeta(ctrl);
+  uint64_t menu_key = 14695981039346656037ULL;
+  auto mixMenu = [&](uint64_t v) noexcept {
+    menu_key ^= v + 0x9E3779B97F4A7C15ULL + (menu_key << 6) + (menu_key >> 2);
+  };
+  mixMenu(std::hash<std::string>{}(cur_meta.sid));
+  mixMenu(std::hash<std::string>{}(cur_meta.cwd));
+  mixMenu(static_cast<uint64_t>(cur_meta.pinned) |
+          (static_cast<uint64_t>(cur_meta.unread) << 1) |
+          (static_cast<uint64_t>(cur_meta.archived) << 2) |
+          (static_cast<uint64_t>(ctrl->activeItems().empty()) << 3) |
+          (static_cast<uint64_t>(ctrl->isEnglish()) << 4));
+  mixMenu(std::hash<std::wstring>{}(formatShortcutDisplay(ctrl->config(), "session.rename")));
+  mixMenu(std::hash<std::wstring>{}(formatShortcutDisplay(ctrl->config(), "session.fork")));
+  mixMenu(std::hash<std::wstring>{}(formatShortcutDisplay(ctrl->config(), "session.archive")));
+  const auto hdr_menu = el::ui::UseMemo<std::shared_ptr<SessionHeaderMenuData>>(
+      menu_key, [&]() { return std::make_shared<SessionHeaderMenuData>(buildSessionHeaderMenu(ctrl, cur_meta)); });
+  const bool show_tabs = ctrl->config().show_code_work_view;
+
+  // 活跃会话顶栏第 1 行（总高 76px：10px 顶距 + 30px 标题行 + 10px 间距 + 25px 标签栏 + 0.5px 底线）
+  el::ui::Row(
+      el::Mod()
+          .fillMaxWidth()
+          .fixedHeight(show_tabs ? 40.f : 50.f)
+          .padding(20.f, 10.f, 12.f, show_tabs ? 0.f : 10.f)
+          .gapSize(10.f)
+          .alignItems(el::Align::Center),
+      [&]() {
+        el::ui::Row(
+            el::Mod().growWeight(1.f).minSize(0.f, 28.f).gapSize(10.f).alignItems(el::Align::Center).clipContent(),
+            [&]() {
+              renderSessionTitleOrLineage(ctrl, pal, hdr_menu);
+
+              const auto& rec_preset = ctrl->activeSessionRecordedPreset();
+              if (!ctrl->isActiveSessionPresetSelectable() && rec_preset.has_value() && !rec_preset->empty()) {
+                const std::string& sess_preset = *rec_preset;
+                const bool compact_preset = (resolveCenterPaneWidth(ctrl) < 460.f);
+                el::ui::Key(0xD507u, [&]() {
+                  const std::wstring sess_preset_lbl = ctrl->presetDisplayLabel(sess_preset);
+                  const std::wstring sess_preset_desc = ctrl->presetDisplayDescription(sess_preset);
+                  const std::wstring tip_text =
+                      compact_preset
+                          ? (sess_preset_desc.empty()
+                                 ? sess_preset_lbl
+                                 : (sess_preset_lbl + L" · " + sess_preset_desc))
+                          : (sess_preset_desc.empty()
+                                 ? std::wstring(ctrl->tr(L"本任务的 Agent 预设，在任务开始时确定",
+                                                         L"The agent preset chosen when this task started"))
+                                 : sess_preset_desc);
+                  renderDshTooltip(
+                      tip_text,
+                      el::Placement::BelowStart,
+                      [&]() {
+                        // 对齐原版 AgentPresetLabel.module.css：窄于 460px 时收拢为纯图标并保留 Tooltip
+                        el::ui::Row(
+                            el::Mod()
+                                .fixedHeight(22.f)
+                                .maxSize(compact_preset ? 22.f : 180.f, 22.f)
+                                .padding(0.f, 0.f, compact_preset ? 0.f : 2.f, 0.f)
+                                .gapSize(4.f)
+                                .alignItems(el::Align::Center),
+                            [&]() {
+                              renderDshIcon(DshIcon::BotPreset, 14.f, pal.text_tertiary);
+                              if (!compact_preset) {
+                                el::FontSpec pf = el::Tok::font(el::Tk::kFontBase);
+                                pf.size = 12.f;
+                                pf.lineHeight = 22.f;
+                                el::ui::TextProps pp{sess_preset_lbl, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+                                pp.fontSpec = &pf;
+                                pp.maxLines = 1;
+                                pp.ellipsis = true;
+                                el::ui::Text(pp, el::Mod().maxSize(156.f, 22.f));
+                              }
+                            });
+                      },
+                      {}, 400);
+                });
+              }
+            });
+
+        el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+          el::ui::Key(0xD509u, [&]() { renderSessionIslandToggle(ctrl, pal); });
+          renderSessionSchedulesHeaderBtn(ctrl, pal);
+
+          el::ui::Key(0xD504u, [&]() {
+            auto more_open = el::ui::UseState(false);
+            el::ui::DropdownProps sdp;
+            sdp.items = &hdr_menu->dd_items;
+            sdp.placement = el::Placement::BelowEnd;
+            sdp.minWidth = 216.f;
+            sdp.onVisibleChange = [more_open](bool o) mutable { more_open.set(o); };
+            sdp.itemSlot = [pal, hdr_menu](const el::ui::DropdownItem& item) {
+              renderSessionHeaderMenuRow(pal, hdr_menu, item.key, item.label, item.danger, item.disabled, !item.children.empty());
+            };
+            sdp.onCommand = hdr_menu->on_command;
+            renderDshTooltip(
+                ctrl->tr(L"更多操作", L"More actions"),
+                el::Placement::BelowEnd,
+                [&]() {
+                  el::ui::Dropdown(sdp, [&]() {
+                    renderHoverSurface(
+                        el::LayoutKind::Row,
+                        el::Mod()
+                            .fixedWidth(28.f)
+                            .fixedHeight(28.f)
+                            .alignItems(el::Align::Center)
+                            .justifyContent(el::Justify::Center)
+                            .cursorShape(el::CursorShape::Hand),
+                        more_open.get() ? pal.bg_hover : el::Color(0u),
+                        pal.bg_hover, 8.f, el::Color(0u), 0.f, {},
+                        [&]() { renderDshIcon(DshIcon::MoreHorizontal, 15.f, pal.text_secondary); });
+                  });
+                },
+                {}, 500, more_open.get());
+          });
+
+          if (!ctrl->isDockOpen()) {
+            el::ui::Key(0xD503u, [&]() {
+              renderDshTooltip(
+                  ctrl->tr(L"打开侧边栏", L"Open sidebar"),
+                  el::Placement::BelowEnd,
+                  [&]() {
+                    renderSmallIconBtn(
+                        28.f,
+                        [&]() { renderDshIcon(DshIcon::PanelRight, 15.f, pal.text_secondary); },
+                        [ctrl]() { ctrl->toggleDock(); });
+                  },
+                  dock_shortcut, 500);
+            });
+          }
+        });
+      });
+
+  // 活跃会话顶栏第 2 行（对齐原版 ConversationSession.tsx：仅「对话」「轨迹」+ 「...」更多视图菜单）
+  if (show_tabs) {
+    el::ui::Row(
+        el::Mod()
+            .fillMaxWidth()
+            .fixedHeight(35.f)
+            .padding(28.f, 0.f, 20.f, 0.f)
+            .gapSize(20.f)
+            .alignItems(el::Align::Center),
+        [&]() {
+          const int cur_tab = (ctrl->activeConversationTab() == ConversationTab::Trajectory)
+                                  ? static_cast<int>(ConversationTab::Trajectory)
+                                  : static_cast<int>(ConversationTab::Chat);
+          const std::vector<SlidingTabItem> tabs = {
+              {static_cast<int>(ConversationTab::Chat), ctrl->tr(L"对话", L"Chat")},
+              {static_cast<int>(ConversationTab::Trajectory), ctrl->tr(L"轨迹", L"Trajectory")},
+          };
+          renderSlidingUnderlineTabs(
+              tabs,
+              cur_tab,
+              pal.accent,
+              35.f,
+              32.f,
+              13.f,
+              [ctrl](int k) { ctrl->setConversationTab(static_cast<ConversationTab>(k)); });
+
+          // 原版 ViewsMoreMenu：22×22 触发器 + 13px 横三点，展开「浏览更多插件 / 创建你的插件」
+          el::ui::Key(0xD50Bu, [&]() {
+            auto views_open = el::ui::UseState(false);
+            std::vector<el::ui::DropdownItem> view_items = {
+                {L"browse_plugins", std::wstring(ctrl->tr(L"浏览更多插件", L"Browse other plugins"))},
+                {L"create_plugin", std::wstring(ctrl->tr(L"创建你的插件", L"Create your plugin"))},
+            };
+            el::ui::DropdownProps vdp;
+            vdp.items = &view_items;
+            vdp.placement = el::Placement::BelowStart;
+            vdp.minWidth = 220.f;
+            vdp.onVisibleChange = [views_open](bool o) mutable { views_open.set(o); };
+            vdp.itemSlot = [pal](const el::ui::DropdownItem& item) {
+              const DshIcon ic = (item.key == L"create_plugin") ? DshIcon::PlusThin : DshIcon::Puzzle;
+              el::ui::Row(
+                  el::Mod().fillMaxWidth().fillMaxHeight().padding(8.f, 0.f).gapSize(8.f).alignItems(el::Align::Center),
+                  [&]() {
+                    renderDshIcon(ic, 15.f, pal.text_secondary);
+                    el::FontSpec mf = el::Tok::font(el::Tk::kFontBase);
+                    mf.size = 13.f;
+                    mf.lineHeight = 20.f;
+                    el::ui::TextProps tp{item.label, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                    tp.fontSpec = &mf;
+                    el::ui::Text(tp, el::Mod().growWeight(1.f));
+                  });
+            };
+            vdp.onCommand = [ctrl](std::wstring cmd) {
+              if (cmd == L"browse_plugins") ctrl->openPluginsPage();
+              else if (cmd == L"create_plugin") ctrl->startCreatePluginDraft();
+            };
+
+            renderDshTooltip(
+                ctrl->tr(L"更多视图", L"More views"),
+                el::Placement::BelowStart,
+                [&]() {
+                  el::ui::Dropdown(vdp, [&]() {
+                    renderHoverSurface(
+                        el::LayoutKind::Row,
+                        el::Mod()
+                            .fixedWidth(22.f)
+                            .fixedHeight(22.f)
+                            .alignItems(el::Align::Center)
+                            .justifyContent(el::Justify::Center)
+                            .cursorShape(el::CursorShape::Hand),
+                        views_open.get() ? pal.bg_hover : el::Color(0u),
+                        pal.bg_hover, 6.f, el::Color(0u), 0.f, {},
+                        [&]() { renderDshIcon(DshIcon::MoreHorizontal, 13.f, pal.text_secondary); });
+                  });
+                },
+                {}, 400, views_open.get());
+          });
+        });
+  }
+  el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
+}
+
+}  // namespace dsh::ui

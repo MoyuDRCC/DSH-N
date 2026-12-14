@@ -1,0 +1,252 @@
+#pragma once
+
+#include "compat/session_types.h"
+#include "el/ui.h"
+#include "plugin/plugin_manager.h"
+#include "plugin/services/observability_services.h"
+#include "ui/model/chat_models.h"
+#include "ui/model/view_types.h"
+#include "ui/theme/dsh_theme.h"
+
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace dsh::plugin {
+class CotTranslationService;
+class DockBrowserBridgeService;
+class ExternalPluginHostActions;
+class UiContributionStore;
+class UserTerminalInspectorService;
+}  // namespace dsh::plugin
+
+namespace dsh::ui {
+
+class AppController;
+struct ChatImportModalState;
+class PluginModalHost;
+class PluginUiGateway;
+
+// 窄桥接接口：切断 UI 插件宿主对巨石 AppController 的反向编译耦合
+class IUiHostBridge {
+public:
+  virtual ~IUiHostBridge() = default;
+
+  virtual bool isDarkTheme() const noexcept = 0;
+  virtual bool isEnglish() const noexcept = 0;
+  virtual const std::string& activeSessionId() const noexcept = 0;
+  virtual uint64_t chatViewGeneration() const noexcept = 0;
+  virtual std::string activeWorkspaceUtf8() const = 0;
+  virtual std::vector<compat::SessionEvent> activeSessionEvents() const = 0;
+  virtual MainPage currentMainPage() const noexcept = 0;
+  virtual std::string currentPluginPageId() const = 0;
+
+  virtual void postUi(std::function<void()> fn) = 0;
+  virtual void requestRecompose() = 0;
+  virtual void navigateMainPage(MainPage page, std::string plugin_page_id = {}) = 0;
+  virtual void openDockTab(std::wstring_view kind, std::wstring_view title = {}) = 0;
+  virtual bool isDockTabVisible(std::wstring_view kind) const {
+    (void)kind;
+    return false;
+  }
+  virtual void toggleDockTab(std::wstring_view kind, std::wstring_view title = {}) {
+    openDockTab(kind, title);
+  }
+  virtual bool isSessionRunning() const noexcept { return false; }
+  virtual bool isSessionBlankState() const noexcept { return false; }
+  virtual bool isSessionIdleForDraft() const noexcept { return isSessionBlankState() && !isSessionRunning(); }
+  virtual float windowWidth() const noexcept { return 1440.f; }
+  // 返回正文内容字号（默认 13px，对齐原版 --dsh-content-font-size）
+  virtual float contentFontSizePx() const noexcept { return 13.f; }
+  virtual bool sendTimelineFollowUp(std::string message_utf8) {
+    (void)message_utf8;
+    return false;
+  }
+  virtual void openFileInDock(std::wstring_view path, size_t line = 0) = 0;
+  virtual void appendComposerDraft(std::wstring_view text) = 0;
+  virtual void showBanner(std::wstring text) = 0;
+  virtual void savePluginConfig(std::string_view plugin_id, nlohmann::json patch) = 0;
+  virtual void pickAndImportDeepSeekChat() = 0;
+  virtual bool hasCredentialRef(std::string_view ref) const = 0;
+  virtual void onWorktreeRootChanged(const std::string& new_workspace_utf8) = 0;
+  virtual plugin::PluginManager* hostPluginManager() noexcept { return nullptr; }
+  virtual void openLink(std::wstring_view url) { (void)url; }
+  virtual void onCuaStateChanged() {}
+  virtual bool isModalObscuringWebView() const noexcept { return false; }
+  virtual void openSessionById(std::string_view session_id) { (void)session_id; }
+  virtual void showToast(std::wstring msg, bool warning = false) {
+    (void)warning;
+    showBanner(std::move(msg));
+  }
+  virtual void restartPlugin(std::string_view plugin_id) { (void)plugin_id; }
+  virtual void loadActiveSessionEventsAsync(
+      std::function<void(std::string session_id, uint64_t gen, std::vector<compat::SessionEvent> events)> on_loaded) {
+    (void)on_loaded;
+  }
+};
+
+struct PluginDockTabDescriptor {
+  std::wstring kind;
+  std::wstring title_zh;
+  std::wstring title_en;
+  std::wstring desc_zh;
+  std::wstring desc_en;
+  DshIcon icon = DshIcon::CubePlaceholder;
+};
+
+struct PluginNavDescriptor {
+  std::string page_id;
+  std::wstring title_zh;
+  std::wstring title_en;
+  DshIcon icon = DshIcon::Sparkle;
+  std::string icon_svg;
+  bool default_pinned = true;
+};
+
+// 桌面端 elcpp 插件扩展槽协调器：
+// 统一管理导航/主页面、右侧 Dock、对话流富媒体卡片、思考块实时翻译、Composer 上下左右槽位、对话导入弹窗与自动 Schema 表单
+class UiPluginHost {
+public:
+  UiPluginHost(std::shared_ptr<plugin::PluginManager> plugin_mgr, IUiHostBridge& bridge);
+  ~UiPluginHost();
+
+  // 将原版 @deepseek-ai/dsh-* 包名或别名归一化为 DSH-N 插件 ID
+  static std::string resolveOfficialPluginId(const plugin::PluginManager& mgr, std::string_view raw_name);
+
+  // 绑定顶层控制器以导出用户侧栏终端只读检查服务
+  void bindHostController(const std::shared_ptr<AppController>& ctrl);
+
+  // 停机前期立即唤醒所有阻塞在 UI 桥接上的后台线程，防止 shutdown 死锁
+  void beginShutdown();
+
+  // 聊天区相关插件视觉态代际号（思考翻译回填、ActionCard 决策变更、插件启停时递增，供消息行 MemoScope 精确失效）
+  uint64_t chatPluginUiGeneration() const noexcept {
+    return chat_plugin_gen_ ? chat_plugin_gen_->load(std::memory_order_acquire) : 0;
+  }
+
+  // 为所有活跃后台插件服务绑定线程安全的 UI 重绘通知
+  void bindServiceNotifications();
+
+  // 宿主深浅主题或中英语言切换时同步通知统一 UI 网关与外部原生插件
+  void notifyUiContextChanged();
+
+  // 查询指定工具调用由拦截器附加的审批拦截原因
+  std::wstring approvalReasonForCall(std::string_view call_id) const;
+
+  // 1) 左侧导航与全屏主页面槽位
+  std::vector<PluginNavDescriptor> activeNavPages() const;
+  void renderPluginMainPage(std::string_view page_id, const DshPalette& pal, el::State<double> last_drag_click);
+
+  // 2) 右侧 Dock 标签页槽位
+  std::vector<PluginDockTabDescriptor> activeDockTabs() const;
+  bool renderDockTab(std::wstring_view tab_kind, const DshPalette& pal);
+
+  // 3) 对话消息流结构化工具卡片槽位（读取 ChatDisplayItem::tool_meta）
+  bool renderToolMetaCard(const ChatDisplayItem& item, const DshPalette& pal);
+
+  // 4) 展开思考块的原位机器翻译与原文/译文切换槽位（返回 true 表示已接管思考正文渲染）
+  bool renderReasoningBody(const ChatDisplayItem& item, const DshPalette& pal, float body_fs);
+  void renderReasoningTranslationSlot(const ChatDisplayItem& item, const DshPalette& pal, float body_fs);
+
+  // 5) Composer 顶部时间线任务条、Hero 新会话工作树开关与左右扩展槽位（工作树分支胶囊、原生麦克风语音输入）
+  void renderHeroWorktreeSlot(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);
+  void renderComposerTopDockSlot(const DshPalette& pal);
+  void renderComposerLeftSlot(const DshPalette& pal);
+  void renderComposerRightSlot(const DshPalette& pal);
+  void renderMessageActionsSlot(std::wstring_view message_text, const DshPalette& pal);
+
+  // 6) 侧边栏对话导入弹窗与外部插件通用原生弹窗 / 浮窗 / 槽位事件分发
+  void openChatImportModal();
+  void closeChatImportModal();
+  bool isChatImportModalOpen() const noexcept;
+  void renderChatImportModal(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);
+  bool hasActivePluginModal() const noexcept;
+  bool closeTopmostPluginModal();
+  void renderPluginModals(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);
+  std::shared_ptr<plugin::UiContributionStore> uiContributions() const;
+  void dispatchSlotAction(std::string_view plugin_id,
+                          std::string_view slot,
+                          std::string_view action,
+                          const nlohmann::json& payload = nlohmann::json::object());
+  void openExternalOverlay(std::string_view plugin_id, std::string_view overlay_id);
+
+  // 7) 通用 ConfigFieldSpec 声明式设置表单自动渲染器
+  void renderSchemaConfigForm(const plugin::PluginRuntimeInfo& info, const DshPalette& pal);
+
+private:
+  struct AliveGuard {
+    std::mutex mu;
+    std::atomic<bool> alive{true};
+    IUiHostBridge* bridge = nullptr;
+  };
+
+  struct ExternalWebViewSlot {
+    std::string plugin_id;
+    std::shared_ptr<el::ui::WebViewController> ctrl;
+  };
+
+  bool ensureCotHydratedAsync(const std::string& sid, uint64_t gen);
+  void ensureTimelineMinuteClock();
+  void initExternalPluginSupport();
+  void shutdownExternalPluginSupport();
+  void releaseExternalWebViewsForPlugin(std::string_view plugin_id);
+  void appendExternalDockTabs(std::vector<PluginDockTabDescriptor>& out) const;
+  bool renderExternalDockTab(std::wstring_view tab_kind, const DshPalette& pal);
+
+  const std::thread::id ui_thread_id_ = std::this_thread::get_id();
+  std::shared_ptr<plugin::PluginManager> mgr_;
+  IUiHostBridge& bridge_;
+  std::shared_ptr<AliveGuard> alive_guard_;
+  Subscription will_disable_sub_;
+  Subscription state_changed_sub_;
+  Subscription contrib_changed_sub_;
+  Subscription pre_exec_sub_;
+
+  std::unique_ptr<PluginUiGateway> ui_gateway_;
+  std::unique_ptr<PluginModalHost> modal_host_;
+  std::shared_ptr<plugin::ExternalPluginHostActions> external_host_actions_;
+  mutable std::mutex external_wv_mu_;
+  std::unordered_map<std::string, ExternalWebViewSlot> external_webviews_;
+
+  mutable std::mutex approval_reasons_mu_;
+  std::unordered_map<std::string, std::string> approval_reasons_;
+
+  std::unordered_map<std::string, std::vector<el::ui::SelectOption>> select_options_cache_;
+
+  // 会话诊断事件异步缓存：在后台线程池解析事件列表，避免 UI 帧同步读盘
+  mutable std::mutex inspector_mu_;
+  std::string inspector_req_sid_;
+  uint64_t inspector_req_gen_ = UINT64_MAX;
+  bool inspector_loading_ = false;
+  std::shared_ptr<const std::vector<plugin::InspectorEventRow>> inspector_cache_rows_;
+
+  // 按会话去重的思考翻译异步历史回放与时间线侧栏自动展开记录
+  const void* cot_svc_ = nullptr;
+  std::string cot_requested_sid_;
+  uint64_t cot_requested_gen_ = UINT64_MAX;
+  std::string cot_ready_sid_;
+  uint64_t cot_ready_gen_ = UINT64_MAX;
+  std::shared_ptr<std::atomic<uint64_t>> timeline_clock_gen_;
+  std::shared_ptr<std::atomic<uint64_t>> chat_plugin_gen_;
+
+  std::shared_ptr<plugin::UserTerminalInspectorService> user_term_inspector_;
+  std::shared_ptr<plugin::DockBrowserBridgeService> dock_browser_bridge_;
+  std::shared_ptr<ChatImportModalState> import_modal_;
+  std::weak_ptr<AppController> host_ctrl_;
+};
+
+std::shared_ptr<plugin::DockBrowserBridgeService> createDockBrowserBridge(
+    std::shared_ptr<std::atomic<bool>> host_alive,
+    std::thread::id ui_tid);
+void bindDockBrowserBridgeController(const std::shared_ptr<plugin::DockBrowserBridgeService>& svc,
+                                     const std::shared_ptr<AppController>& ctrl);
+void shutdownDockBrowserBridge(const std::shared_ptr<plugin::DockBrowserBridgeService>& svc);
+void ensureBrowserPersistentCallbacks(AppController& ctrl, struct BrowserTabState& b);
+
+}  // namespace dsh::ui

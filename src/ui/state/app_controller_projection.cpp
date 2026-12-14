@@ -1,0 +1,2421 @@
+#include "ui/state/app_controller.h"
+
+#include "ui/widgets/markdown_image_cache.h"
+
+#include "agent/agent_loop.h"
+#include "agent/preset_registry.h"
+#include "agent/session_manager.h"
+#include "base/crypto.h"
+#include "base/time_utils.h"
+#include "base/utf.h"
+#include "compat/paths.h"
+#include "compat/session_store.h"
+#include "plugin/services/action_cards_service.h"
+#include "plugin/services/observability_services.h"
+#include "plugin/services/worktree_service.h"
+#include "ui/model/session_projector.h"
+#include "ui/model/trajectory_projector.h"
+#include "ui/theme/dsh_theme.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cwctype>
+#include <sstream>
+#include <unordered_set>
+
+#ifdef _WIN32
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <malloc.h>
+#  include <windows.h>
+#  include <shellapi.h>
+#endif
+
+namespace dsh::ui {
+
+namespace {
+
+SessionViewProjector::Options makeOptsFromPrefs(const AppController::LiveProjectionPrefs& prefs,
+                                                std::string session_id,
+                                                std::string workspace_utf8,
+                                                const agent::ToolRegistry* tools,
+                                                bool session_live,
+                                                bool include_trajectory,
+                                                bool skip_initial_system_prompt = false,
+                                                int max_materialized_turns = 0,
+                                                std::string session_origin = {},
+                                                std::optional<std::string> initial_header_preset = std::nullopt) {
+  SessionViewProjector::Options opts;
+  opts.session_id = std::move(session_id);
+  opts.workspace_utf8 = std::move(workspace_utf8);
+  opts.session_origin = std::move(session_origin);
+  opts.initial_header_preset = initial_header_preset.value_or("");
+  opts.step_display_mode = prefs.step_display_mode;
+  opts.step_collapse_timing = prefs.step_collapse_timing;
+  opts.folded_replies = prefs.folded_replies;
+  opts.english = prefs.english;
+  opts.session_live = session_live;
+  opts.include_trajectory = include_trajectory;
+  opts.skip_initial_system_prompt = skip_initial_system_prompt;
+  opts.max_materialized_turns = max_materialized_turns;
+  opts.tools = tools;
+  return opts;
+}
+
+}  // namespace
+
+std::string AppController::resolveSessionOriginForId(std::string_view sid) const {
+  if (sid.empty()) return {};
+  if (sid == active_session_id_ && !active_session_origin_.empty()) return active_session_origin_;
+  for (const auto& r : sessions_) {
+    if (r.id == sid) return r.origin;
+  }
+  return {};
+}
+
+std::optional<std::string> AppController::resolveHeaderPresetForId(std::string_view sid) const {
+  if (sid.empty()) return std::nullopt;
+  for (const auto& r : sessions_) {
+    if (r.id == sid) {
+      return r.agent_preset.empty() ? std::nullopt : std::optional<std::string>(r.agent_preset);
+    }
+  }
+  return std::nullopt;
+}
+
+void AppController::syncLiveProjectionPrefs() {
+  LiveProjectionPrefs next;
+  next.step_display_mode = config_.step_display_mode;
+  next.step_collapse_timing = config_.step_collapse_timing;
+  next.folded_replies = config_.folded_replies;
+  next.english = !config_.language.starts_with("zh");
+  bool changed = false;
+  {
+    std::scoped_lock lk(proj_prefs_mu_);
+    changed = !(live_proj_prefs_ == next);
+    live_proj_prefs_ = std::move(next);
+  }
+  // 展示密度、折叠时机或语言变更时清空尾窗视图缓存，同时保留展示无关的帧索引缓存
+  if (changed) {
+    cached_tail_views_.clear();
+  }
+}
+
+AppController::LiveProjectionPrefs AppController::liveProjectionPrefs() const {
+  std::scoped_lock lk(proj_prefs_mu_);
+  return live_proj_prefs_;
+}
+
+uint64_t AppController::nextProjectionEpoch() noexcept {
+  return projection_epoch_.fetch_add(1, std::memory_order_acq_rel) + 1;
+}
+
+void AppController::scheduleDeferredHeapTrim() {
+#if defined(_WIN32)
+  const uint64_t gen = ++deferred_heap_trim_gen_;
+  auto self = shared_from_this();
+  // 防抖延迟 2 秒后再执行后台堆整理，绝不阻塞切会话与向上翻页关键路径
+  el::postDelayed(2.0, [self, gen]() {
+    if (!self->ui_alive_->load(std::memory_order_acquire)) return;
+    if (self->deferred_heap_trim_gen_ != gen) return;
+    self->pool_.post([]() {
+      _heapmin();
+    });
+  });
+#endif
+}
+
+std::shared_ptr<compat::SessionLogIndex> AppController::findCachedSessionIndex(
+    const std::filesystem::path& log_path) const {
+  if (log_path.empty()) return nullptr;
+  std::error_code ec;
+  const auto native_path = compat::toNativeLongPath(log_path);
+  const auto clean_path = compat::stripNativeLongPathPrefix(log_path);
+  const uint64_t fsize = std::filesystem::file_size(native_path, ec);
+  if (ec) return nullptr;
+  const auto mtime = std::filesystem::last_write_time(native_path, ec);
+  const int64_t mtime_ns = ec ? 0 : mtime.time_since_epoch().count();
+
+  std::scoped_lock lk(session_index_cache_mu_);
+  for (auto it = session_index_cache_.begin(); it != session_index_cache_.end(); ++it) {
+    if (*it && (*it)->log_path == clean_path) {
+      if ((*it)->file_size == fsize && (*it)->mtime_ns == mtime_ns) {
+        auto hit = *it;
+        if (it != session_index_cache_.begin()) {
+          session_index_cache_.erase(it);
+          session_index_cache_.push_front(hit);
+        }
+        return hit;
+      }
+      session_index_cache_.erase(it);
+      return nullptr;
+    }
+  }
+  return nullptr;
+}
+
+void AppController::storeCachedSessionIndex(std::shared_ptr<compat::SessionLogIndex> index) const {
+  if (!index || index->log_path.empty()) return;
+  std::scoped_lock lk(session_index_cache_mu_);
+  for (auto it = session_index_cache_.begin(); it != session_index_cache_.end(); ++it) {
+    if (*it && (*it)->log_path == index->log_path) {
+      session_index_cache_.erase(it);
+      break;
+    }
+  }
+  session_index_cache_.push_front(std::move(index));
+  while (session_index_cache_.size() > kSessionIndexCacheCapacity) {
+    session_index_cache_.pop_back();
+  }
+}
+
+bool AppController::isSessionIndexFresh(const compat::SessionLogIndex& index,
+                                        const std::filesystem::path& log_path,
+                                        bool allow_append_growth) const {
+  if (log_path.empty()) return false;
+  std::error_code ec;
+  const auto native_path = compat::toNativeLongPath(log_path);
+  const auto clean_path = compat::stripNativeLongPathPrefix(log_path);
+  if (index.log_path != clean_path) return false;
+  const uint64_t fsize = std::filesystem::file_size(native_path, ec);
+  if (ec) return false;
+  if (allow_append_growth) {
+    // 运行中仅允许日志只追加增长（已落盘历史轮帧不可变），若发生截断或压缩重写则强制失效
+    return fsize >= index.file_size;
+  }
+  const auto mtime = std::filesystem::last_write_time(native_path, ec);
+  const int64_t mtime_ns = ec ? 0 : mtime.time_since_epoch().count();
+  return fsize == index.file_size && mtime_ns == index.mtime_ns;
+}
+
+void AppController::invalidateCachedSessionIndex(const std::filesystem::path& log_path) const {
+  if (log_path.empty()) return;
+  const auto clean_path = compat::stripNativeLongPathPrefix(log_path);
+  std::scoped_lock lk(session_index_cache_mu_);
+  for (auto it = session_index_cache_.begin(); it != session_index_cache_.end(); ++it) {
+    if (*it && (*it)->log_path == clean_path) {
+      session_index_cache_.erase(it);
+      return;
+    }
+  }
+}
+
+void AppController::invalidateCachedTailView(const std::string& session_id) {
+  if (session_id.empty()) return;
+  for (auto it = cached_tail_views_.begin(); it != cached_tail_views_.end(); ++it) {
+    if (it->session_id == session_id) {
+      cached_tail_views_.erase(it);
+      return;
+    }
+  }
+}
+
+void AppController::cacheCurrentSessionTailSnapshot() {
+  if (active_session_id_.empty() || active_log_path_.empty() ||
+      loading_active_session_ || !active_session_load_error_.empty() ||
+      isSessionActivelyExecuting(active_session_id_) || active_items_.empty()) {
+    return;
+  }
+
+  std::error_code ec;
+  const auto native_path = compat::toNativeLongPath(active_log_path_);
+  const auto clean_path = compat::stripNativeLongPathPrefix(active_log_path_);
+  const uint64_t fsize = std::filesystem::file_size(native_path, ec);
+  if (ec) return;
+  const auto mtime = std::filesystem::last_write_time(native_path, ec);
+  const int64_t mtime_ns = ec ? 0 : mtime.time_since_epoch().count();
+
+  ProjectedSessionView snap;
+  snap.title = active_session_title_;
+  snap.todos = active_todos_;
+  snap.spawned_subagents = active_spawned_subagents_;
+  snap.agent_team = active_team_projection_;
+  snap.active_goal = active_goal_;
+  snap.turn_count = active_turn_count_;
+  snap.step_count = active_step_count_;
+  snap.total_session_tokens = total_session_tokens_;
+  snap.cache_hit_percent = cache_hit_percent_;
+  snap.session_duration_ms = session_duration_ms_;
+  snap.environment_id = active_environment_id_;
+  snap.environment_cwd = active_environment_cwd_;
+  snap.permission_preset = active_session_permission_mode_;
+  snap.recorded_preset = active_session_recorded_preset_.value_or("");
+  snap.preset_selectable = active_session_preset_selectable_;
+  snap.side_conversation_ids = active_side_conversation_ids_;
+  snap.estimated_context_tokens = context_meter_.estimated_tokens;
+  snap.reported_context_window = context_meter_.context_window;
+  snap.stats = session_stats_;
+  snap.context_breakdown = context_meter_.breakdown;
+  snap.plugin_records = active_plugin_records_;
+  snap.max_human_turn = active_max_human_turn_;
+  snap.feedback_by_msg_id = active_feedback_by_msg_id_;
+  snap.compaction_shadows = active_compaction_shadows_;
+  snap.turn_nav_items = active_turn_nav_;
+
+  // 若用户在离开前向前展开了大量历史轮次，入缓存时自动裁剪至末尾窗口，严控 4 槽热缓存常驻内存
+  size_t keep_from_idx = 0;
+  int keep_from_turn = active_loaded_from_turn_;
+  if (active_items_.size() > 600 && active_turn_nav_.size() > static_cast<size_t>(kDefaultHistoryWindowTurns)) {
+    int loaded_tail_turns = 0;
+    for (auto it = active_turn_nav_.rbegin(); it != active_turn_nav_.rend(); ++it) {
+      if (!it->loaded) continue;
+      ++loaded_tail_turns;
+      keep_from_turn = it->turn;
+      if (loaded_tail_turns >= kDefaultHistoryWindowTurns) break;
+    }
+    for (size_t i = 0; i < active_items_.size(); ++i) {
+      if (active_items_[i].turn >= keep_from_turn) {
+        keep_from_idx = i;
+        break;
+      }
+    }
+    // 保留紧贴窗口起点之前的轮间压缩分隔条（turn == 0），避免裁剪丢失边界压缩提示
+    while (keep_from_idx > 0 && active_items_[keep_from_idx - 1].turn == 0 &&
+           active_items_[keep_from_idx - 1].kind == ChatDisplayItem::Kind::Compaction) {
+      --keep_from_idx;
+    }
+  }
+
+  snap.items.assign(active_items_.begin() + static_cast<std::ptrdiff_t>(keep_from_idx), active_items_.end());
+  int unloaded = 0;
+  int first_loaded = INT_MAX;
+  for (auto& nav : snap.turn_nav_items) {
+    if (nav.loaded && nav.turn >= keep_from_turn && nav.anchor_item_index >= keep_from_idx) {
+      nav.anchor_item_index -= keep_from_idx;
+      first_loaded = std::min(first_loaded, nav.turn);
+    } else {
+      nav.loaded = false;
+      nav.anchor_item_index = 0;
+      ++unloaded;
+    }
+  }
+  snap.loaded_from_turn = (first_loaded == INT_MAX) ? 1 : first_loaded;
+  snap.unloaded_turn_count = unloaded;
+  if (keep_from_idx > 0) {
+    // 已裁回尾部窗口时清除旧深翻滚动位点，避免回访命中缓存时错位或立即触发自动上翻
+    session_scroll_memory_.erase(active_session_id_);
+  }
+
+  CachedTailViewEntry entry;
+  entry.session_id = active_session_id_;
+  entry.log_path = clean_path;
+  entry.file_size = fsize;
+  entry.mtime_ns = mtime_ns;
+  entry.prefs = liveProjectionPrefs();
+  entry.view = std::move(snap);
+  entry.index = active_session_index_;
+
+  invalidateCachedTailView(entry.session_id);
+  cached_tail_views_.push_front(std::move(entry));
+  bool evicted = false;
+  while (cached_tail_views_.size() > kCachedTailViewCapacity) {
+    cached_tail_views_.pop_back();
+    evicted = true;
+  }
+  if (evicted) {
+    scheduleDeferredHeapTrim();
+  }
+}
+
+std::optional<AppController::CachedTailViewEntry> AppController::lookupCachedTailView(
+    const std::string& session_id,
+    const std::filesystem::path& log_path) {
+  if (session_id.empty() || log_path.empty()) return std::nullopt;
+  std::error_code ec;
+  const auto native_path = compat::toNativeLongPath(log_path);
+  const auto clean_path = compat::stripNativeLongPathPrefix(log_path);
+  const uint64_t fsize = std::filesystem::file_size(native_path, ec);
+  if (ec) return std::nullopt;
+  const auto mtime = std::filesystem::last_write_time(native_path, ec);
+  const int64_t mtime_ns = ec ? 0 : mtime.time_since_epoch().count();
+  const auto prefs = liveProjectionPrefs();
+
+  for (auto it = cached_tail_views_.begin(); it != cached_tail_views_.end(); ++it) {
+    if (it->session_id != session_id) continue;
+    if (it->log_path == clean_path && it->file_size == fsize &&
+        it->mtime_ns == mtime_ns && it->prefs == prefs) {
+      CachedTailViewEntry copy = *it;
+      if (it != cached_tail_views_.begin()) {
+        CachedTailViewEntry moved = std::move(*it);
+        cached_tail_views_.erase(it);
+        cached_tail_views_.push_front(std::move(moved));
+      }
+      return copy;
+    }
+    cached_tail_views_.erase(it);
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+ProjectedSessionView AppController::projectSessionEvents(const std::vector<compat::SessionEvent>& events,
+                                                         std::string session_id,
+                                                         std::string workspace_utf8,
+                                                         bool session_live,
+                                                         bool include_trajectory,
+                                                         bool skip_initial_system_prompt,
+                                                         int max_materialized_turns) const {
+  auto origin = resolveSessionOriginForId(session_id);
+  auto hdr_preset = resolveHeaderPresetForId(session_id);
+  const auto opts = makeOptsFromPrefs(liveProjectionPrefs(), std::move(session_id),
+                                      std::move(workspace_utf8), tools_.get(), session_live,
+                                      include_trajectory, skip_initial_system_prompt, max_materialized_turns,
+                                      std::move(origin), std::move(hdr_preset));
+  return SessionViewProjector::projectEvents(events, opts);
+}
+
+Result<SessionViewProjector::IndexedLoadResult> AppController::projectSessionLogFileIndexed(
+    const std::filesystem::path& log_path,
+    std::string session_id,
+    std::string workspace_utf8,
+    bool session_live,
+    uint64_t expected_epoch,
+    bool include_trajectory,
+    int max_materialized_turns) const {
+  auto origin = resolveSessionOriginForId(session_id);
+  auto hdr_preset = resolveHeaderPresetForId(session_id);
+  auto opts = makeOptsFromPrefs(liveProjectionPrefs(), std::move(session_id),
+                                std::move(workspace_utf8), tools_.get(), session_live,
+                                include_trajectory, false, max_materialized_turns,
+                                std::move(origin), std::move(hdr_preset));
+  auto should_cancel = [this, expected_epoch]() -> bool {
+    return expected_epoch != 0 &&
+           projection_epoch_.load(std::memory_order_acquire) != expected_epoch;
+  };
+  auto res = SessionViewProjector::projectIndexedLogFile(*session_store_, log_path, std::move(opts), should_cancel);
+  if (!res) return res.error();
+  if (res.value().index) {
+    storeCachedSessionIndex(res.value().index);
+  }
+  return res;
+}
+
+Result<ProjectedSessionView> AppController::projectSessionLogFile(const std::filesystem::path& log_path,
+                                                                  std::string session_id,
+                                                                  std::string workspace_utf8,
+                                                                  bool session_live,
+                                                                  uint64_t expected_epoch,
+                                                                  bool include_trajectory,
+                                                                  int max_materialized_turns) const {
+  auto res = projectSessionLogFileIndexed(log_path, std::move(session_id), std::move(workspace_utf8),
+                                          session_live, expected_epoch, include_trajectory,
+                                          max_materialized_turns);
+  if (!res) return res.error();
+  return std::move(res.value().view);
+}
+
+void AppController::loadTrajectoryInspectorDetailAsync(
+    uint64_t seq,
+    uint64_t result_seq,
+    std::function<void(TrajectoryRowDetail)> on_done) {
+  if (!on_done) return;
+  auto self = shared_from_this();
+
+  // 每条已提交事件在广播前均已持久化落盘，优先流式扫盘以避免对大历史内存事件表加锁或拷贝
+  const auto log_path = active_log_path_;
+  if (!log_path.empty() && session_store_) {
+    pool_.post([self, log_path, seq, result_seq, on_done = std::move(on_done)]() mutable {
+      TrajectoryRowDetail detail;
+      (void)self->session_store_->scanSession(log_path, [&](compat::SessionEvent&& ev) -> bool {
+        return TrajectoryProjector::collectRowDetail(ev, seq, result_seq, detail);
+      });
+      self->postUi([on_done = std::move(on_done), detail = std::move(detail)]() mutable {
+        on_done(std::move(detail));
+      }, el::PostScope::Recompose);
+    });
+    return;
+  }
+
+  if (auto ag = findLiveAgentFor(active_session_id_)) {
+    pool_.post([self, seq, result_seq, ag = std::move(ag), on_done = std::move(on_done)]() mutable {
+      TrajectoryRowDetail detail;
+      ag->withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+        for (const auto& ev : evs) {
+          if (!TrajectoryProjector::collectRowDetail(ev, seq, result_seq, detail)) break;
+        }
+      });
+      self->postUi([on_done = std::move(on_done), detail = std::move(detail)]() mutable {
+        on_done(std::move(detail));
+      }, el::PostScope::Recompose);
+    });
+    return;
+  }
+
+  on_done(TrajectoryRowDetail{});
+}
+
+bool AppController::isItemHiddenByFold(const ChatDisplayItem& item) const noexcept {
+  if (item.parent_turn_process_id != 0) {
+    const auto oit = collapsed_groups_.find(item.parent_turn_process_id);
+    if (oit != collapsed_groups_.end() && oit->second) return true;
+  }
+  if (item.parent_group_id != 0) {
+    const auto iit = collapsed_groups_.find(item.parent_group_id);
+    if (iit != collapsed_groups_.end() && iit->second) return true;
+  }
+  return false;
+}
+
+namespace {
+
+bool isDefaultExpandedToolItem(const ChatDisplayItem& it) {
+  if (it.kind != ChatDisplayItem::Kind::ToolCall) return false;
+  if (it.tool_variant == ToolVariant::Question) return true;
+  return it.tool_has_plan_review;
+}
+
+}  // namespace
+
+void AppController::resetChildrenUnderTurnProcess(uint64_t turn_process_id) {
+  for (auto& child : active_items_) {
+    if (child.parent_turn_process_id != turn_process_id) continue;
+    user_collapsed_overrides_.erase(child.stable_id);
+    if (child.kind == ChatDisplayItem::Kind::ProcessGroup) {
+      if (!child.group_header_hidden) {
+        child.collapsed = true;
+        collapsed_groups_[child.stable_id] = true;
+        ++child.revision;
+      }
+    } else if (child.kind == ChatDisplayItem::Kind::Reasoning ||
+               child.kind == ChatDisplayItem::Kind::ToolCall ||
+               child.kind == ChatDisplayItem::Kind::ContextInjection ||
+               child.kind == ChatDisplayItem::Kind::SystemPrompt ||
+               child.kind == ChatDisplayItem::Kind::ModelRetry) {
+      const bool default_collapsed = !isDefaultExpandedToolItem(child);
+      if (child.collapsed != default_collapsed) {
+        child.collapsed = default_collapsed;
+        ++child.revision;
+      }
+    }
+  }
+}
+
+void AppController::applyProjectedSessionView(ProjectedSessionView&& view, uint64_t epoch) {
+  // 单调投影代次守卫：丢弃在并发重投影中晚到达的过期快照，防止旧设置或旧事件覆写新状态
+  if (epoch != 0) {
+    if (epoch < applied_projection_epoch_) return;
+    applied_projection_epoch_ = epoch;
+  }
+
+  // 记录变更前处于展开状态的 TurnProcess 与尚无 TurnProcess 的运行中轮次（供实时→完成自动收起联动复位内层展开态）
+  std::unordered_set<uint64_t> prev_open_tps;
+  std::unordered_set<int> prev_turns_with_tp;
+  std::unordered_set<int> prev_turns_seen;
+  for (const auto& old_it : active_items_) {
+    if (old_it.turn > 0) prev_turns_seen.insert(old_it.turn);
+    if (old_it.kind == ChatDisplayItem::Kind::TurnProcess) {
+      prev_turns_with_tp.insert(old_it.turn);
+      if (!old_it.collapsed) prev_open_tps.insert(old_it.stable_id);
+    }
+  }
+
+  if (plugin_mgr_ && !active_session_id_.empty()) {
+    auto& svcs = plugin_mgr_->services();
+    if (auto tl = svcs.get<plugin::TimelineService>()) {
+      tl->restoreSessionRecords(active_session_id_, view.plugin_records, view.turn_count > 0);
+    }
+    if (auto wt = svcs.get<plugin::WorktreeService>()) {
+      wt->restoreSessionRecords(active_session_id_, view.plugin_records);
+    }
+    if (auto ac = svcs.get<plugin::ActionCardsService>()) {
+      ac->restoreSessionRecords(active_session_id_, view.plugin_records);
+    }
+  }
+
+  active_plugin_records_ = view.plugin_records;
+  active_max_human_turn_ = view.max_human_turn;
+  active_feedback_by_msg_id_ = std::move(view.feedback_by_msg_id);
+  active_compaction_shadows_ = std::move(view.compaction_shadows);
+
+  // 替换大历史视图时异步销毁旧容器，并走延迟防抖堆整理，避免 UI 卡顿与关键路径锁堆
+  if (active_items_.size() >= 256) {
+    auto old_items = std::make_shared<std::vector<ChatDisplayItem>>(std::move(active_items_));
+    pool_.post([old_items = std::move(old_items)]() mutable {
+      old_items.reset();
+    });
+    scheduleDeferredHeapTrim();
+  }
+  active_items_ = std::move(view.items);
+  live_turn_prefix_.valid = false;
+  const bool session_live = isSessionActivelyExecuting(active_session_id_);
+  if (view.active_turn_start_ms > 0) {
+    active_turn_start_ms_ = view.active_turn_start_ms;
+  } else if (!session_live) {
+    active_turn_start_ms_ = 0;
+  }
+
+  std::unordered_set<uint64_t> auto_folded_tps;
+  bool needs_idle_reproject = false;
+  for (auto& it : active_items_) {
+    const bool locked_open =
+        (it.kind == ChatDisplayItem::Kind::TurnProcess && !it.turn_foldable) ||
+        (it.kind == ChatDisplayItem::Kind::ProcessGroup && it.group_header_hidden);
+    if (!locked_open) {
+      if (auto ov = user_collapsed_overrides_.find(it.stable_id); ov != user_collapsed_overrides_.end()) {
+        it.collapsed = ov->second;
+      }
+    }
+    if (it.kind == ChatDisplayItem::Kind::TurnProcess && it.collapsed) {
+      const bool was_live_without_tp =
+          prev_turns_seen.contains(it.turn) && !prev_turns_with_tp.contains(it.turn);
+      if (prev_open_tps.contains(it.stable_id) || was_live_without_tp) {
+        auto_folded_tps.insert(it.stable_id);
+      }
+    }
+    if (!session_live) {
+      if ((it.kind == ChatDisplayItem::Kind::ToolCall || it.kind == ChatDisplayItem::Kind::Command) &&
+          !it.tool_done) {
+        it.interrupted = true;
+      }
+      if (it.kind == ChatDisplayItem::Kind::ProcessGroup && it.group_live) {
+        it.group_live = false;
+        it.group_live_detail.clear();
+        needs_idle_reproject = true;
+      }
+      for (auto& sc : it.sub_calls) {
+        if (sc.running) sc.running = false;
+      }
+    }
+  }
+
+  for (uint64_t tp_id : auto_folded_tps) {
+    resetChildrenUnderTurnProcess(tp_id);
+  }
+  if (needs_idle_reproject && !active_log_path_.empty()) {
+    reloadActiveSessionProjectionAsync();
+  }
+
+  collapsed_groups_.clear();
+  for (const auto& it : active_items_) {
+    if (it.kind == ChatDisplayItem::Kind::TurnProcess ||
+        it.kind == ChatDisplayItem::Kind::ProcessGroup) {
+      collapsed_groups_[it.stable_id] = it.collapsed;
+    }
+  }
+
+  active_turn_nav_ = std::move(view.turn_nav_items);
+  if (!session_live) {
+    for (auto& nav : active_turn_nav_) nav.running = false;
+  }
+  active_todos_ = std::move(view.todos);
+  active_goal_ = std::move(view.active_goal);
+  active_environment_id_ = std::move(view.environment_id);
+  active_environment_cwd_ = std::move(view.environment_cwd);
+  // 同步会话级预设三态（Unrecorded/Recorded/Started）与侧边对话关联列表，导入或历史未锁定会话可于输入框内选定
+  active_session_recorded_preset_ = view.recorded_preset.empty()
+                                        ? std::nullopt
+                                        : std::optional<std::string>(view.recorded_preset);
+  active_session_preset_selectable_ = view.preset_selectable && !session_live;
+  active_session_preset_id_ = !view.recorded_preset.empty()
+                                  ? view.recorded_preset
+                                  : defaultAgentPreset();
+  active_side_conversation_ids_ = std::move(view.side_conversation_ids);
+  if (!isPlanModeAllowed()) plan_mode_ = false;
+  if (!active_session_id_.empty() &&
+      !pending_session_permission_overrides_.contains(active_session_id_)) {
+    // 已有会话无权限事件时显式落定基线 workspace-write，不随全局默认权限漂移
+    const std::string projected_perm =
+        view.permission_preset.empty() ? std::string{"workspace-write"} : view.permission_preset;
+    if (active_session_permission_mode_ != projected_perm) {
+      active_session_permission_mode_ = projected_perm;
+    }
+    resolveActiveWorld();
+  }
+  if (conversation_tab_ == ConversationTab::Trajectory) {
+    if (!view.trajectory_rows.empty()) {
+      trajectory_rows_ = std::move(view.trajectory_rows);
+    } else {
+      loadActiveTrajectoryAsync();
+    }
+  } else if (!trajectory_rows_.empty()) {
+    offloadTrajectoryRowsAsync();
+  }
+  active_spawned_subagents_ = std::move(view.spawned_subagents);
+  if (!active_session_id_.empty()) {
+    int running_sub = 0;
+    for (auto& sp : active_spawned_subagents_) {
+      if (sp.running && !session_live && !isSessionActivelyExecuting(sp.child_session_id)) {
+        sp.running = false;
+      }
+      if (sp.running) ++running_sub;
+    }
+    for (auto& r : sessions_) {
+      if (r.id == active_session_id_) {
+        r.running_subagents = running_sub;
+        break;
+      }
+    }
+  }
+  active_team_projection_ = std::move(view.agent_team);
+  active_turn_count_ = view.turn_count;
+  active_step_count_ = view.step_count;
+  active_unloaded_turn_count_ = view.unloaded_turn_count;
+  active_loaded_from_turn_ = view.loaded_from_turn;
+  total_session_tokens_ = view.total_session_tokens;
+  cache_hit_percent_ = view.cache_hit_percent;
+  session_duration_ms_ = view.session_duration_ms;
+  session_stats_ = view.stats;
+  ++chat_view_generation_;
+
+  int64_t ctx_win = view.reported_context_window > 0 ? view.reported_context_window : 128000;
+  if (view.reported_context_window <= 0) {
+    if (auto mdef = providers_->findModelDefinition(config_.default_provider, config_.default_model)) {
+      if (mdef->context_window > 0) ctx_win = mdef->context_window;
+    }
+  }
+  context_meter_.estimated_tokens = view.estimated_context_tokens;
+  context_meter_.context_window = ctx_win;
+  context_meter_.breakdown = view.context_breakdown;
+  context_meter_.percent = ctx_win > 0
+                               ? static_cast<int>(std::min<int64_t>(100, (view.estimated_context_tokens * 100 + ctx_win / 2) / ctx_win))
+                               : 0;
+}
+
+void AppController::captureLiveTurnPrefixSnapshot() {
+  live_turn_prefix_.valid = true;
+  live_turn_prefix_.session_id = active_session_id_;
+  live_turn_prefix_.item_count = active_items_.size();
+  live_turn_prefix_.nav_count = active_turn_nav_.size();
+  live_turn_prefix_.turn_count = active_turn_count_;
+  live_turn_prefix_.step_count = active_step_count_;
+  live_turn_prefix_.stats = session_stats_;
+  live_turn_prefix_.duration_ms = session_duration_ms_;
+}
+
+void AppController::applyIncrementalTurnTailView(ProjectedSessionView&& tail_view,
+                                                 uint64_t epoch,
+                                                 bool finalize_turn) {
+  if (epoch != 0) {
+    if (epoch < applied_projection_epoch_) return;
+    applied_projection_epoch_ = epoch;
+  }
+
+  // 若冻结前缀失效（如中途发生全量重载或切换会话），平滑回落至单次流式扫盘全量对齐
+  if (!live_turn_prefix_.valid ||
+      (!live_turn_prefix_.session_id.empty() && live_turn_prefix_.session_id != active_session_id_) ||
+      live_turn_prefix_.item_count > active_items_.size() ||
+      live_turn_prefix_.nav_count > active_turn_nav_.size()) {
+    if (!active_log_path_.empty()) {
+      reloadActiveSessionProjectionAsync();
+    }
+    return;
+  }
+
+  const size_t prefix_items = live_turn_prefix_.item_count;
+  const size_t prefix_navs = live_turn_prefix_.nav_count;
+
+  // 仅扫描当前活跃轮次的旧尾部切片，判断是否有 TurnProcess 从展开转为自动折叠
+  std::unordered_set<uint64_t> prev_open_tps;
+  std::unordered_set<int> prev_turns_with_tp;
+  std::unordered_set<int> prev_turns_seen;
+  for (size_t i = prefix_items; i < active_items_.size(); ++i) {
+    const auto& old_it = active_items_[i];
+    if (old_it.turn > 0) prev_turns_seen.insert(old_it.turn);
+    if (old_it.kind == ChatDisplayItem::Kind::TurnProcess) {
+      prev_turns_with_tp.insert(old_it.turn);
+      if (!old_it.collapsed) prev_open_tps.insert(old_it.stable_id);
+    }
+    if (old_it.kind == ChatDisplayItem::Kind::TurnProcess ||
+        old_it.kind == ChatDisplayItem::Kind::ProcessGroup) {
+      collapsed_groups_.erase(old_it.stable_id);
+    }
+  }
+
+  // 运行期 Timeline / ActionCards / Worktree 等插件服务已通过 EventBus 或工具自身增量更新，
+  // 切勿用仅含本轮尾部的 tail_view.plugin_records 调用全量覆写式的 restoreSessionRecords，以免清空历史轮次状态。
+
+  const bool session_live = isSessionActivelyExecuting(active_session_id_);
+  if (tail_view.active_turn_start_ms > 0) {
+    active_turn_start_ms_ = tail_view.active_turn_start_ms;
+  } else if (!session_live) {
+    active_turn_start_ms_ = 0;
+  }
+
+  std::unordered_set<uint64_t> auto_folded_tps;
+  for (auto& it : tail_view.items) {
+    const bool locked_open =
+        (it.kind == ChatDisplayItem::Kind::TurnProcess && !it.turn_foldable) ||
+        (it.kind == ChatDisplayItem::Kind::ProcessGroup && it.group_header_hidden);
+    if (!locked_open) {
+      if (auto ov = user_collapsed_overrides_.find(it.stable_id); ov != user_collapsed_overrides_.end()) {
+        it.collapsed = ov->second;
+      }
+    }
+    if (it.kind == ChatDisplayItem::Kind::TurnProcess && it.collapsed) {
+      const bool was_live_without_tp =
+          prev_turns_seen.contains(it.turn) && !prev_turns_with_tp.contains(it.turn);
+      if (prev_open_tps.contains(it.stable_id) || was_live_without_tp) {
+        auto_folded_tps.insert(it.stable_id);
+      }
+    }
+    if (!session_live) {
+      if ((it.kind == ChatDisplayItem::Kind::ToolCall || it.kind == ChatDisplayItem::Kind::Command) &&
+          !it.tool_done) {
+        it.interrupted = true;
+      }
+      if (it.kind == ChatDisplayItem::Kind::ProcessGroup && it.group_live) {
+        it.group_live = false;
+        it.group_live_detail.clear();
+      }
+      for (auto& sc : it.sub_calls) {
+        if (sc.running) sc.running = false;
+      }
+    }
+  }
+
+  active_items_.resize(prefix_items);
+  active_items_.reserve(prefix_items + tail_view.items.size());
+  for (auto& it : tail_view.items) {
+    if (it.kind == ChatDisplayItem::Kind::TurnProcess ||
+        it.kind == ChatDisplayItem::Kind::ProcessGroup) {
+      collapsed_groups_[it.stable_id] = it.collapsed;
+    }
+    active_items_.push_back(std::move(it));
+  }
+  // 更新旧尾部最后一项的 is_final_turn（若旧前缀末尾曾是 TurnTail，新轮开始后不再是末尾轮）
+  if (prefix_items > 0 && active_items_.size() > prefix_items &&
+      active_items_[prefix_items - 1].kind == ChatDisplayItem::Kind::TurnTail) {
+    active_items_[prefix_items - 1].is_final_turn = false;
+  }
+
+  for (uint64_t tp_id : auto_folded_tps) {
+    resetChildrenUnderTurnProcess(tp_id);
+  }
+
+  active_turn_nav_.resize(prefix_navs);
+  for (auto& nav : tail_view.turn_nav_items) {
+    nav.anchor_item_index += prefix_items;
+    if (!session_live) nav.running = false;
+    active_turn_nav_.push_back(std::move(nav));
+  }
+
+  if (!tail_view.todos.empty()) active_todos_ = std::move(tail_view.todos);
+  if (tail_view.active_goal.has_value()) active_goal_ = std::move(tail_view.active_goal);
+  if (!tail_view.environment_id.empty()) {
+    active_environment_id_ = std::move(tail_view.environment_id);
+    active_environment_cwd_ = std::move(tail_view.environment_cwd);
+  }
+  if (!tail_view.recorded_preset.empty()) {
+    active_session_recorded_preset_ = tail_view.recorded_preset;
+    active_session_preset_id_ = tail_view.recorded_preset;
+  }
+  if (!tail_view.preset_selectable || session_live) {
+    active_session_preset_selectable_ = false;
+  }
+  for (const auto& sc_id : tail_view.side_conversation_ids) {
+    if (std::find(active_side_conversation_ids_.begin(), active_side_conversation_ids_.end(), sc_id) ==
+        active_side_conversation_ids_.end()) {
+      active_side_conversation_ids_.push_back(sc_id);
+    }
+  }
+  if (!tail_view.permission_preset.empty() &&
+      !pending_session_permission_overrides_.contains(active_session_id_) &&
+      active_session_permission_mode_ != tail_view.permission_preset) {
+    active_session_permission_mode_ = tail_view.permission_preset;
+    resolveActiveWorld();
+  }
+  for (auto& sp : tail_view.spawned_subagents) {
+    if (sp.running && !session_live && !isSessionActivelyExecuting(sp.child_session_id)) {
+      sp.running = false;
+    }
+    auto it = std::find_if(active_spawned_subagents_.begin(), active_spawned_subagents_.end(),
+                           [&](const SubagentSpawnRecord& r) { return r.child_session_id == sp.child_session_id; });
+    if (it != active_spawned_subagents_.end()) *it = std::move(sp);
+    else active_spawned_subagents_.push_back(std::move(sp));
+  }
+  if (!active_session_id_.empty()) {
+    int running_sub = 0;
+    for (const auto& sp : active_spawned_subagents_) {
+      if (sp.running) ++running_sub;
+    }
+    for (auto& r : sessions_) {
+      if (r.id == active_session_id_) {
+        r.running_subagents = running_sub;
+        break;
+      }
+    }
+  }
+  if (tail_view.agent_team.enabled || !tail_view.agent_team.tasks.empty()) {
+    active_team_projection_ = std::move(tail_view.agent_team);
+  }
+
+  // 将前缀统计与本轮增量统计叠加，避免重扫全部历史轮次
+  SessionStatsSummary merged = live_turn_prefix_.stats;
+  merged.llm_ms += tail_view.stats.llm_ms;
+  merged.tool_ms += tail_view.stats.tool_ms;
+  merged.ttft_ms += tail_view.stats.ttft_ms;
+  merged.ttft_steps += tail_view.stats.ttft_steps;
+  merged.decode_ms += tail_view.stats.decode_ms;
+  merged.decode_tokens += tail_view.stats.decode_tokens;
+  merged.uncached_input_tokens += tail_view.stats.uncached_input_tokens;
+  merged.cache_read_tokens += tail_view.stats.cache_read_tokens;
+  merged.cache_write_tokens += tail_view.stats.cache_write_tokens;
+  merged.output_tokens += tail_view.stats.output_tokens;
+  const int max_nav_turn = active_turn_nav_.empty() ? 0 : active_turn_nav_.back().turn;
+  active_turn_count_ = std::max(live_turn_prefix_.turn_count + tail_view.turn_count, max_nav_turn);
+  active_step_count_ = live_turn_prefix_.step_count + tail_view.step_count;
+  merged.turns = active_turn_count_;
+  merged.steps = active_step_count_;
+  session_stats_ = merged;
+
+  const int64_t billed_in =
+      merged.uncached_input_tokens + merged.cache_read_tokens + merged.cache_write_tokens;
+  total_session_tokens_ = billed_in + merged.output_tokens;
+  if (billed_in > 0) {
+    cache_hit_percent_ = static_cast<int>(
+        std::min<int64_t>(100, (merged.cache_read_tokens * 100 + billed_in / 2) / billed_in));
+  }
+  if (tail_view.session_duration_ms > 0) {
+    session_duration_ms_ = live_turn_prefix_.duration_ms + tail_view.session_duration_ms;
+  }
+
+  if (tail_view.estimated_context_tokens > 0) {
+    int64_t ctx_win = tail_view.reported_context_window > 0
+                          ? tail_view.reported_context_window
+                          : (context_meter_.context_window > 0 ? context_meter_.context_window : 128000);
+    context_meter_.estimated_tokens = tail_view.estimated_context_tokens;
+    context_meter_.context_window = ctx_win;
+    if (tail_view.context_breakdown.system_tokens > 0) {
+      context_meter_.breakdown.system_tokens = tail_view.context_breakdown.system_tokens;
+    }
+    if (tail_view.context_breakdown.tools_tokens > 0) {
+      context_meter_.breakdown.tools_tokens = tail_view.context_breakdown.tools_tokens;
+    }
+    if (tail_view.context_breakdown.message_tokens > 0) {
+      context_meter_.breakdown.message_tokens =
+          std::max<int64_t>(0, tail_view.estimated_context_tokens -
+                                   context_meter_.breakdown.system_tokens -
+                                   context_meter_.breakdown.tools_tokens);
+    }
+    context_meter_.percent = ctx_win > 0
+                                 ? static_cast<int>(std::min<int64_t>(100, (tail_view.estimated_context_tokens * 100 + ctx_win / 2) / ctx_win))
+                                 : 0;
+  }
+  if ((active_session_title_.empty() || active_session_title_ == L"新会话" ||
+       active_session_title_ == L"Untitled Session") &&
+      !tail_view.title.empty() && tail_view.title != L"新会话" && tail_view.title != L"Untitled Session") {
+    active_session_title_ = tail_view.title;
+  }
+
+  if (finalize_turn) {
+    live_turn_prefix_.valid = false;
+    invalidateCachedTailView(active_session_id_);
+    active_session_index_.reset();
+  }
+  if (conversation_tab_ == ConversationTab::Trajectory) {
+    loadActiveTrajectoryAsync();
+  }
+  ++chat_view_generation_;
+}
+
+void AppController::offloadTrajectoryRowsAsync() {
+  ++trajectory_load_gen_;
+  trajectory_loading_ = false;
+  if (trajectory_rows_.empty()) return;
+  auto old_traj = std::make_shared<std::vector<TrajectoryRow>>(std::move(trajectory_rows_));
+  trajectory_rows_.clear();
+  pool_.post([old_traj = std::move(old_traj)]() mutable {
+    old_traj.reset();
+  });
+  scheduleDeferredHeapTrim();
+}
+
+void AppController::loadActiveTrajectoryAsync() {
+  if (active_session_id_.empty()) return;
+  const uint64_t gen = ++trajectory_load_gen_;
+  const std::string sid = active_session_id_;
+  const std::string ws_utf8 = utf::wideToUtf8(active_workspace_w_);
+  const auto path = active_log_path_;
+  const bool live_now = isSessionActivelyExecuting(sid);
+  if (path.empty()) return;
+  trajectory_loading_ = true;
+
+  auto self = shared_from_this();
+  pool_.post([self, gen, sid, ws_utf8, path, live_now]() mutable {
+    // 轨迹页只消费 trajectory_rows，限制展示窗口为 1 轮以避免临时物化全部历史聊天气泡
+    auto res = self->projectSessionLogFile(path, sid, ws_utf8, live_now, 0, /*include_trajectory=*/true, 1);
+    std::vector<TrajectoryRow> rows;
+    if (res) {
+      rows = std::move(res.value().trajectory_rows);
+      res.value().items.clear();
+      res.value().items.shrink_to_fit();
+    }
+    self->postUi([self, gen, sid, rows = std::move(rows)]() mutable {
+      if (self->trajectory_load_gen_ != gen || self->active_session_id_ != sid ||
+          self->conversation_tab_ != ConversationTab::Trajectory) {
+        return;
+      }
+      self->trajectory_loading_ = false;
+      self->trajectory_rows_ = std::move(rows);
+      self->scheduleDeferredHeapTrim();
+    }, el::PostScope::Recompose);
+  });
+}
+
+void AppController::rebuildDisplayItemsFromEvents(const std::vector<compat::SessionEvent>& events) {
+  const uint64_t ep = nextProjectionEpoch();
+  const bool live = isSessionActivelyExecuting(active_session_id_);
+  const bool want_traj = (conversation_tab_ == ConversationTab::Trajectory);
+  applyProjectedSessionView(
+      projectSessionEvents(events, active_session_id_, utf::wideToUtf8(active_workspace_w_), live, want_traj), ep);
+}
+
+void AppController::reloadActiveSessionProjectionAsync() {
+  if (active_session_id_.empty()) return;
+  const auto sid = active_session_id_;
+  const std::string ws_utf8 = utf::wideToUtf8(active_workspace_w_);
+  const uint64_t ep = nextProjectionEpoch();
+  const bool live_now = isAgentRunning();
+  const bool want_traj = (conversation_tab_ == ConversationTab::Trajectory);
+  const int window_turns = active_history_window_turns_;
+  auto self = shared_from_this();
+
+  // 优先单遍索引流式投影：事件广播前已持久化落盘，同时刷新 SessionLogIndex 供后续按页前插
+  if (!active_log_path_.empty()) {
+    invalidateCachedTailView(sid);
+    const auto path = active_log_path_;
+    pool_.post([self, path, sid, ws_utf8, ep, live_now, want_traj, window_turns]() mutable {
+      auto res = self->projectSessionLogFileIndexed(path, sid, ws_utf8, live_now, ep, want_traj, window_turns);
+      if (!res) return;
+      self->postUi([self, sid, ep, loaded = std::move(res.value())]() mutable {
+        if (self->active_session_id_ != sid) return;
+        self->active_session_index_ = std::move(loaded.index);
+        self->applyProjectedSessionView(std::move(loaded.view), ep);
+      }, el::PostScope::Recompose);
+    });
+    return;
+  }
+
+  if (live_now) {
+    auto ag = findLiveAgentFor(sid);
+    if (!ag) return;
+    pool_.post([self, sid, ws_utf8, ep, want_traj, window_turns, ag = std::move(ag)]() mutable {
+      auto view = ag->withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+        return self->projectSessionEvents(evs, sid, ws_utf8, true, want_traj, false, window_turns);
+      });
+      self->postUi([self, sid, ep, view = std::move(view)]() mutable {
+        if (self->active_session_id_ != sid) return;
+        self->applyProjectedSessionView(std::move(view), ep);
+      }, el::PostScope::Recompose);
+    });
+  }
+}
+
+void AppController::prependProjectedHistorySlice(SessionViewProjector::TurnRangeSlice&& slice,
+                                                 int from_turn,
+                                                 int to_turn,
+                                                 int focus_target_turn) {
+  const size_t added = slice.items.size();
+  if (added > 0) {
+    // 继承用户已有的折叠覆盖并将新增历史轮的过程容器登记到 collapsed_groups_，不触碰已有尾部节点
+    for (auto& it : slice.items) {
+      const bool locked_open =
+          (it.kind == ChatDisplayItem::Kind::TurnProcess && !it.turn_foldable) ||
+          (it.kind == ChatDisplayItem::Kind::ProcessGroup && it.group_header_hidden);
+      if (!locked_open) {
+        if (auto ov = user_collapsed_overrides_.find(it.stable_id); ov != user_collapsed_overrides_.end()) {
+          it.collapsed = ov->second;
+        }
+      }
+      if ((it.kind == ChatDisplayItem::Kind::ToolCall || it.kind == ChatDisplayItem::Kind::Command) &&
+          !it.tool_done) {
+        it.interrupted = true;
+      }
+      if (it.kind == ChatDisplayItem::Kind::ProcessGroup && it.group_live) {
+        it.group_live = false;
+        it.group_live_detail.clear();
+      }
+      for (auto& sc : it.sub_calls) {
+        if (sc.running) sc.running = false;
+      }
+      if (it.kind == ChatDisplayItem::Kind::TurnProcess ||
+          it.kind == ChatDisplayItem::Kind::ProcessGroup) {
+        collapsed_groups_[it.stable_id] = it.collapsed;
+      }
+    }
+
+    slice.items.reserve(added + active_items_.size());
+    for (auto& old_it : active_items_) {
+      slice.items.push_back(std::move(old_it));
+    }
+    active_items_ = std::move(slice.items);
+  }
+
+  int first_loaded = INT_MAX;
+  int unloaded = 0;
+  for (auto& nav : active_turn_nav_) {
+    if (nav.loaded) {
+      nav.anchor_item_index += added;
+      first_loaded = std::min(first_loaded, nav.turn);
+    } else if (nav.turn >= from_turn && nav.turn <= to_turn) {
+      if (auto ait = slice.turn_anchor_offsets.find(nav.turn); ait != slice.turn_anchor_offsets.end()) {
+        nav.loaded = true;
+        nav.anchor_item_index = ait->second;
+        nav.running = false;
+        first_loaded = std::min(first_loaded, nav.turn);
+      } else {
+        ++unloaded;
+      }
+    } else {
+      ++unloaded;
+    }
+  }
+  active_loaded_from_turn_ = (first_loaded == INT_MAX) ? std::min(active_loaded_from_turn_, from_turn) : first_loaded;
+  active_unloaded_turn_count_ = unloaded;
+
+  // 若当前会话正在流式输出，仅平移冻结历史前缀项数，保持运行期增量通道不退化
+  if (live_turn_prefix_.valid && live_turn_prefix_.session_id == active_session_id_) {
+    live_turn_prefix_.item_count += added;
+  }
+  ++chat_view_generation_;
+
+  if (focus_target_turn > 0) {
+    for (const auto& nav : active_turn_nav_) {
+      if (nav.turn == focus_target_turn && nav.loaded && nav.anchor_item_index < active_items_.size()) {
+        setFocusedChatNodeId(active_items_[nav.anchor_item_index].stable_id, /*instant=*/false);
+        break;
+      }
+    }
+  }
+}
+
+void AppController::loadEarlierTurnRangeAsync(int from_turn,
+                                              int to_turn,
+                                              uint64_t preserve_anchor_stable_id,
+                                              int focus_target_turn) {
+  const bool live_now = isSessionActivelyExecuting(active_session_id_);
+  auto idx = active_session_index_;
+  if (idx && !isSessionIndexFresh(*idx, active_log_path_, live_now)) {
+    active_session_index_.reset();
+    idx.reset();
+  }
+  if (!idx) idx = findCachedSessionIndex(active_log_path_);
+  if (!idx || from_turn > to_turn) {
+    expandHistoryWindowAsync(0, preserve_anchor_stable_id, focus_target_turn);
+    return;
+  }
+
+  loading_older_turns_ = true;
+  const std::string sid = active_session_id_;
+  const auto path = active_log_path_;
+  const std::string ws_utf8 = utf::wideToUtf8(active_workspace_w_);
+  const uint64_t switch_seq = session_switch_seq_;
+  const uint64_t expected_epoch = applied_projection_epoch_;
+  const auto prefs = liveProjectionPrefs();
+  const int max_human = active_max_human_turn_;
+  auto feedback_copy = active_feedback_by_msg_id_;
+  auto compactions_copy = active_compaction_shadows_;
+  const auto origin_copy = active_session_origin_;
+  const auto hdr_preset_copy = resolveHeaderPresetForId(sid);
+  notifyUiChanged();
+
+  auto self = shared_from_this();
+  pool_.post([self, idx = std::move(idx), path, sid, ws_utf8, switch_seq, expected_epoch, prefs,
+              max_human, feedback_copy = std::move(feedback_copy),
+              compactions_copy = std::move(compactions_copy), origin_copy, hdr_preset_copy, from_turn, to_turn,
+              preserve_anchor_stable_id, focus_target_turn]() mutable {
+    auto opts = makeOptsFromPrefs(prefs, sid, ws_utf8, self->tools_.get(), false, false, from_turn > 1, 0,
+                                  origin_copy, hdr_preset_copy);
+    opts.forced_max_human_turn = max_human;
+    opts.preset_feedback_by_msg_id = &feedback_copy;
+    opts.preset_compaction_shadows = &compactions_copy;
+    auto res = SessionViewProjector::projectTurnRangeFromIndex(
+        *self->session_store_, *idx, from_turn, to_turn, std::move(opts));
+    self->postUi([self, path, sid, switch_seq, expected_epoch, from_turn, to_turn,
+                  preserve_anchor_stable_id, focus_target_turn, res = std::move(res)]() mutable {
+      // 同时校验会话 ID、切换序号与投影代次，防止并发重载/切换偏好后把旧切片错误前插到新视图
+      if (self->active_session_id_ != sid ||
+          self->session_switch_seq_ != switch_seq ||
+          self->applied_projection_epoch_ != expected_epoch) {
+        return;
+      }
+      self->loading_older_turns_ = false;
+      if (!res) {
+        // 若磁盘日志在翻页前被重写导致旧索引失效，清理索引并自动回退到单遍重扫重建
+        self->active_session_index_.reset();
+        self->invalidateCachedSessionIndex(path);
+        self->expandHistoryWindowAsync(0, preserve_anchor_stable_id, focus_target_turn);
+        return;
+      }
+      self->prependProjectedHistorySlice(std::move(res.value()), from_turn, to_turn, focus_target_turn);
+    }, el::PostScope::Recompose);
+  });
+}
+
+void AppController::expandHistoryWindowAsync(int next_window,
+                                             uint64_t preserve_anchor_stable_id,
+                                             int focus_target_turn) {
+  active_history_window_turns_ = next_window;
+  loading_older_turns_ = true;
+  const std::string sid = active_session_id_;
+  const std::string ws_utf8 = utf::wideToUtf8(active_workspace_w_);
+  const auto path = active_log_path_;
+  const uint64_t ep = nextProjectionEpoch();
+  const bool live_now = isSessionActivelyExecuting(sid);
+  const bool want_traj = (conversation_tab_ == ConversationTab::Trajectory);
+  notifyUiChanged();
+
+  auto self = shared_from_this();
+  pool_.post([self, path, sid, ws_utf8, ep, live_now, want_traj, next_window,
+              preserve_anchor_stable_id, focus_target_turn]() mutable {
+    auto res = self->projectSessionLogFileIndexed(path, sid, ws_utf8, live_now, ep, want_traj, next_window);
+    self->postUi([self, sid, ep, preserve_anchor_stable_id, focus_target_turn, res = std::move(res)]() mutable {
+      if (self->active_session_id_ != sid) return;
+      self->loading_older_turns_ = false;
+      if (!res || ep < self->applied_projection_epoch_) {
+        self->notifyUiChanged();
+        return;
+      }
+      self->active_session_index_ = std::move(res.value().index);
+      // 运行中扩窗前保留冻结前缀统计，应用视图后按运行轮边界精确重建前缀，避免续跑退化回全盘重扫
+      const LiveTurnPrefixSnapshot prev_prefix = self->live_turn_prefix_;
+      const bool keep_live_prefix =
+          prev_prefix.valid && prev_prefix.session_id == sid && self->isSessionActivelyExecuting(sid);
+
+      self->applyProjectedSessionView(std::move(res.value().view), ep);
+
+      if (keep_live_prefix) {
+        const int running_turn = (!self->active_turn_nav_.empty() && self->active_turn_nav_.back().running)
+                                     ? self->active_turn_nav_.back().turn
+                                     : (prev_prefix.turn_count + 1);
+        size_t prefix_items = self->active_items_.size();
+        for (size_t i = 0; i < self->active_items_.size(); ++i) {
+          if (self->active_items_[i].turn >= running_turn) {
+            prefix_items = i;
+            break;
+          }
+        }
+        size_t prefix_navs = 0;
+        for (const auto& nav : self->active_turn_nav_) {
+          if (nav.turn < running_turn) ++prefix_navs;
+        }
+        self->live_turn_prefix_ = prev_prefix;
+        self->live_turn_prefix_.item_count = prefix_items;
+        self->live_turn_prefix_.nav_count = prefix_navs;
+      }
+
+      if (focus_target_turn > 0) {
+        for (const auto& nav : self->active_turn_nav_) {
+          if (nav.turn == focus_target_turn && nav.loaded && nav.anchor_item_index < self->active_items_.size()) {
+            self->setFocusedChatNodeId(self->active_items_[nav.anchor_item_index].stable_id, /*instant=*/false);
+            break;
+          }
+        }
+      } else if (preserve_anchor_stable_id != 0) {
+        self->setFocusedChatNodeId(preserve_anchor_stable_id, /*instant=*/true);
+      }
+    }, el::PostScope::Recompose);
+  });
+}
+
+namespace {
+
+struct EarlierPageRange {
+  int from_turn = 1;
+  int picked_turns = 0;
+};
+
+// 按单页轮数/原始字节/事件数三重预算反推本次增量前插的起始轮次，供按钮文案与实际加载共用
+EarlierPageRange computeEarlierPageRange(const compat::SessionLogIndex& index,
+                                         int to_turn,
+                                         int max_turns) noexcept {
+  EarlierPageRange out{to_turn, 0};
+  if (to_turn < 1 || index.turns.empty()) return out;
+  if (max_turns <= 0) {
+    out.from_turn = 1;
+    for (const auto& t : index.turns) {
+      if (t.turn <= to_turn) ++out.picked_turns;
+    }
+    return out;
+  }
+
+  constexpr size_t kPageByteBudget = 1536u * 1024u;
+  constexpr size_t kPageEventBudget = 600u;
+  size_t acc_bytes = 0;
+  size_t acc_events = 0;
+  for (auto it = index.turns.rbegin(); it != index.turns.rend(); ++it) {
+    if (it->turn > to_turn) continue;
+    if (out.picked_turns > 0 &&
+        (out.picked_turns >= max_turns ||
+         acc_bytes + it->raw_bytes > kPageByteBudget ||
+         acc_events + it->event_count > kPageEventBudget)) {
+      break;
+    }
+    out.from_turn = it->turn;
+    ++out.picked_turns;
+    acc_bytes += it->raw_bytes;
+    acc_events += it->event_count;
+  }
+  return out;
+}
+
+}  // namespace
+
+int AppController::nextEarlierBatchTurnCount(int max_turns) const noexcept {
+  if (active_unloaded_turn_count_ <= 0) return 0;
+  const int fallback = (max_turns > 0) ? std::min(active_unloaded_turn_count_, max_turns)
+                                       : active_unloaded_turn_count_;
+  const int to_turn = active_loaded_from_turn_ - 1;
+  if (!active_session_index_ || active_session_index_->turns.empty() || to_turn < 1) {
+    return fallback;
+  }
+  const auto page = computeEarlierPageRange(*active_session_index_, to_turn, max_turns);
+  return (page.picked_turns > 0) ? std::min(page.picked_turns, active_unloaded_turn_count_) : fallback;
+}
+
+void AppController::loadEarlierTurns(int extra_turns, uint64_t preserve_anchor_stable_id) {
+  if (loading_older_turns_ || active_unloaded_turn_count_ <= 0 ||
+      active_session_id_.empty() || active_log_path_.empty()) {
+    return;
+  }
+
+  // 优先走基于 SessionLogIndex 的 O(页) 帧区间精准解码与真增量前插（先核验磁盘文件是否仍与索引一致）
+  const bool live_now = isSessionActivelyExecuting(active_session_id_);
+  if (active_session_index_ && !isSessionIndexFresh(*active_session_index_, active_log_path_, live_now)) {
+    active_session_index_.reset();
+  }
+  if (!active_session_index_) {
+    active_session_index_ = findCachedSessionIndex(active_log_path_);
+  }
+  const int to_turn = active_loaded_from_turn_ - 1;
+  if (active_session_index_ && !active_session_index_->turns.empty() && to_turn >= 1) {
+    const auto page = computeEarlierPageRange(*active_session_index_, to_turn, extra_turns);
+    loadEarlierTurnRangeAsync(page.from_turn, to_turn, preserve_anchor_stable_id, 0);
+    return;
+  }
+
+  int next_window = 0;
+  if (extra_turns > 0 && active_unloaded_turn_count_ > extra_turns) {
+    const int base_loaded = std::max(active_history_window_turns_,
+                                     static_cast<int>(active_turn_nav_.size()) - active_unloaded_turn_count_);
+    next_window = base_loaded + extra_turns;
+  }
+  expandHistoryWindowAsync(next_window, preserve_anchor_stable_id, 0);
+}
+
+void AppController::loadEarlierTurnsToTurn(int target_turn) {
+  if (loading_older_turns_ || active_session_id_.empty() || active_log_path_.empty() || target_turn <= 0) {
+    return;
+  }
+  if (target_turn >= active_loaded_from_turn_) {
+    for (const auto& nav : active_turn_nav_) {
+      if (nav.turn == target_turn && nav.loaded && nav.anchor_item_index < active_items_.size()) {
+        setFocusedChatNodeId(active_items_[nav.anchor_item_index].stable_id, /*instant=*/false);
+        break;
+      }
+    }
+    return;
+  }
+
+  const bool live_now = isSessionActivelyExecuting(active_session_id_);
+  if (active_session_index_ && !isSessionIndexFresh(*active_session_index_, active_log_path_, live_now)) {
+    active_session_index_.reset();
+  }
+  if (!active_session_index_) {
+    active_session_index_ = findCachedSessionIndex(active_log_path_);
+  }
+  const int to_turn = active_loaded_from_turn_ - 1;
+  if (active_session_index_ && !active_session_index_->turns.empty() && to_turn >= target_turn) {
+    const int from_turn = (target_turn <= 3) ? 1 : std::max(1, target_turn - 2);
+    loadEarlierTurnRangeAsync(from_turn, to_turn, 0, target_turn);
+    return;
+  }
+
+  int turns_from_end = 0;
+  for (auto it = active_turn_nav_.rbegin(); it != active_turn_nav_.rend(); ++it) {
+    ++turns_from_end;
+    if (it->turn <= target_turn) break;
+  }
+  const int next_window =
+      (target_turn <= 3 || turns_from_end + 2 >= static_cast<int>(active_turn_nav_.size()))
+          ? 0
+          : std::max(active_history_window_turns_, turns_from_end + 2);
+  expandHistoryWindowAsync(next_window, 0, target_turn);
+}
+
+void AppController::toggleItemCollapsed(uint64_t stable_id) {
+  bool toggled = false;
+  bool collapsed_turn_process = false;
+  for (auto& item : active_items_) {
+    if (item.stable_id == stable_id) {
+      if (item.kind == ChatDisplayItem::Kind::TurnProcess && !item.turn_foldable) return;
+      if (item.kind == ChatDisplayItem::Kind::ProcessGroup && item.group_header_hidden) return;
+      item.collapsed = !item.collapsed;
+      user_collapsed_overrides_[stable_id] = item.collapsed;
+      if (item.kind == ChatDisplayItem::Kind::TurnProcess ||
+          item.kind == ChatDisplayItem::Kind::ProcessGroup) {
+        collapsed_groups_[stable_id] = item.collapsed;
+      }
+      collapsed_turn_process = (item.kind == ChatDisplayItem::Kind::TurnProcess && item.collapsed);
+      ++item.revision;
+      toggled = true;
+      break;
+    }
+  }
+  if (!toggled) return;
+
+  if (collapsed_turn_process) {
+    resetChildrenUnderTurnProcess(stable_id);
+  }
+  ++chat_view_generation_;
+  notifyUiChanged();
+}
+
+void AppController::setItemCollapsed(uint64_t stable_id, bool collapsed) {
+  bool changed = false;
+  bool collapsed_turn_process = false;
+  for (auto& item : active_items_) {
+    if (item.stable_id == stable_id) {
+      if (item.kind == ChatDisplayItem::Kind::TurnProcess && !item.turn_foldable) return;
+      if (item.kind == ChatDisplayItem::Kind::ProcessGroup && item.group_header_hidden) return;
+      item.collapsed = collapsed;
+      user_collapsed_overrides_[stable_id] = collapsed;
+      if (item.kind == ChatDisplayItem::Kind::TurnProcess ||
+          item.kind == ChatDisplayItem::Kind::ProcessGroup) {
+        collapsed_groups_[stable_id] = collapsed;
+      }
+      collapsed_turn_process = (item.kind == ChatDisplayItem::Kind::TurnProcess && collapsed);
+      ++item.revision;
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return;
+  if (collapsed_turn_process) {
+    resetChildrenUnderTurnProcess(stable_id);
+  }
+  ++chat_view_generation_;
+  notifyUiChanged();
+}
+
+bool AppController::hasUserCollapsedOverride(uint64_t stable_id) const {
+  return user_collapsed_overrides_.find(stable_id) != user_collapsed_overrides_.end();
+}
+
+MarkdownImageCache& AppController::markdownImageCache() {
+  if (!md_image_cache_) {
+    md_image_cache_ = std::make_unique<MarkdownImageCache>();
+  }
+  return *md_image_cache_;
+}
+
+void AppController::markSettledJobsCleared(const std::string& session_id,
+                                           const std::vector<std::string>& job_ids) {
+  auto& set = cleared_settled_jobs_[session_id];
+  for (const auto& id : job_ids) {
+    if (!id.empty()) set.insert(id);
+  }
+  notifyUiChanged();
+}
+
+bool AppController::isSettledJobCleared(const std::string& session_id,
+                                        const std::string& job_id) const {
+  auto it = cleared_settled_jobs_.find(session_id);
+  return it != cleared_settled_jobs_.end() && it->second.contains(job_id);
+}
+
+void AppController::foldPreviousTurnsForNextInput() {
+  // 下次有新消息时收起：发送瞬间即时折起上一轮延迟展开的 TurnProcess，并将 detailed 模式下平铺的上一轮转为历史分组
+  if (config_.step_collapse_timing != "next_input" || config_.step_display_mode == "verbose") return;
+
+  std::unordered_set<uint64_t> folded_tps;
+  for (auto& it : active_items_) {
+    if (it.kind == ChatDisplayItem::Kind::TurnProcess && it.turn_foldable &&
+        !it.collapsed && !user_collapsed_overrides_.contains(it.stable_id)) {
+      it.collapsed = true;
+      collapsed_groups_[it.stable_id] = true;
+      folded_tps.insert(it.stable_id);
+      ++it.revision;
+    }
+  }
+
+  const bool is_detailed = (config_.step_display_mode == "detailed");
+  for (auto& it : active_items_) {
+    const bool under_folded_tp = folded_tps.contains(it.parent_turn_process_id);
+    if (it.kind == ChatDisplayItem::Kind::ProcessGroup && (under_folded_tp || (is_detailed && it.group_header_hidden))) {
+      it.group_header_hidden = false;
+      it.bounded_scroll_when_expanded = true;
+      it.collapsed = true;
+      collapsed_groups_[it.stable_id] = true;
+      user_collapsed_overrides_.erase(it.stable_id);
+      ++it.revision;
+    } else if (under_folded_tp &&
+               (it.kind == ChatDisplayItem::Kind::Reasoning ||
+                it.kind == ChatDisplayItem::Kind::ToolCall ||
+                it.kind == ChatDisplayItem::Kind::ContextInjection ||
+                it.kind == ChatDisplayItem::Kind::ModelRetry)) {
+      user_collapsed_overrides_.erase(it.stable_id);
+      const bool default_collapsed = !isDefaultExpandedToolItem(it);
+      if (it.collapsed != default_collapsed) {
+        it.collapsed = default_collapsed;
+        ++it.revision;
+      }
+    }
+  }
+}
+
+void AppController::setLanguage(std::string lang) {
+  config_.language = std::move(lang);
+  I18nCatalog::shared().configure(dsh_home_, config_.language);
+  syncLiveProjectionPrefs();
+  dock_state_.setEnglish(isEnglish());
+  rebuildModelAndEffortOptions();
+  rebuildWorkspaceGroups(known_workspaces_);
+  reloadActiveSessionProjectionAsync();
+  if (ui_plugin_host_) ui_plugin_host_->notifyUiContextChanged();
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setFontSize(std::string sz) {
+  config_.font_size = std::move(sz);
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setTextFontSize(int px) {
+  config_.font_size = std::to_string(std::clamp(px, 10, 22));
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setCodeFontSize(int px) {
+  config_.code_font_size = std::clamp(px, 10, 16);
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setTerminalFontSize(int px) {
+  config_.terminal_font_size = std::clamp(px, 10, 20);
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::adjustFontSize(int delta) {
+  // 对齐原版 ui-theme：Ctrl+= / Ctrl+- 仅调整正文字号，避免同步改变代码与终端字号
+  config_.font_size = std::to_string(std::clamp(textFontSizePx() + delta, 10, 22));
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setTextFontFamily(std::string family_list) {
+  config_.text_font_family = normalizeFontFamilyList(family_list);
+  applyDshThemeTokens(config_.dark_theme, config_.text_font_family, config_.code_font_family);
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setCodeFontFamily(std::string family_list) {
+  config_.code_font_family = normalizeFontFamilyList(family_list);
+  applyDshThemeTokens(config_.dark_theme, config_.text_font_family, config_.code_font_family);
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setTerminalFontFamily(std::string family_list) {
+  config_.terminal_font_family = normalizeFontFamilyList(family_list);
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setLinkOpening(std::string mode) {
+  config_.link_opening = (mode == "new-tab") ? "new-tab" : "sidebar";
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setBusyEnterBehavior(std::string mode) {
+  config_.busy_enter_behavior = (mode == "steer") ? "steer" : "queue";
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setActionCardsEnabled(bool enabled) {
+  config_.action_cards_enabled = enabled;
+  if (plugin_mgr_) {
+    if (auto ac = plugin_mgr_->services().get<plugin::ActionCardsService>()) {
+      ac->setEnabled(enabled);
+    }
+  }
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setSessionLogUploadEnabled(bool enabled) {
+  config_.session_log_upload_enabled = enabled;
+  if (auto ag = findLiveAgentFor(active_session_id_)) ag->setSessionLogUploadEnabled(enabled);
+  if (session_mgr_) {
+    auto def = session_mgr_->defaultAgentOptions();
+    def.session_log_upload_enabled = enabled;
+    session_mgr_->setDefaultAgentOptions(std::move(def));
+  }
+  showSidebarToast(std::wstring(tr(L"设置已保存", L"Preference saved")), ToastTone::Success);
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setUpdateChannel(std::string channel) {
+  config_.update_channel = (channel == "nightly") ? "nightly" : "stable";
+  showSidebarToast(std::wstring(tr(L"更新渠道已切换", L"Update channel changed")), ToastTone::Success);
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setStepDisplayMode(std::string mode) {
+  if (mode == "normal" || mode == "expanded") mode = "detailed";
+  else if (mode != "compact" && mode != "standard" && mode != "detailed" && mode != "verbose") mode = "standard";
+  config_.step_display_mode = std::move(mode);
+  syncLiveProjectionPrefs();
+  reloadActiveSessionProjectionAsync();
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setStepCollapseTiming(std::string timing) {
+  if (timing == "next-input" || timing == "next_input") timing = "next_input";
+  else timing = "after_turn";
+  config_.step_collapse_timing = std::move(timing);
+  syncLiveProjectionPrefs();
+  reloadActiveSessionProjectionAsync();
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setFoldedReplies(std::string mode) {
+  if (mode == "final" || mode == "final-only" || mode == "final_only") mode = "final_only";
+  else mode = "all";
+  config_.folded_replies = std::move(mode);
+  syncLiveProjectionPrefs();
+  reloadActiveSessionProjectionAsync();
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setShowCodeWorkView(bool show) {
+  config_.show_code_work_view = show;
+  if (!show) {
+    conversation_tab_ = ConversationTab::Chat;
+    const auto& reg = agent::AgentPresetRegistry::shared();
+    if (staged_preset_id_.has_value()) {
+      if (auto d = reg.find(*staged_preset_id_); d && d->requires_coding_tools) {
+        staged_preset_id_.reset();
+        staged_preset_introduce_ = false;
+      }
+    }
+    if (auto def_d = reg.find(config_.default_agent_preset);
+        def_d && def_d->isBuiltIn() && def_d->requires_coding_tools) {
+      config_.default_agent_preset = "standard";
+    }
+  }
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setShowUsageStats(bool show) {
+  config_.show_usage_stats = show;
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+namespace {
+
+std::string trimAsciiCopy(std::string_view s) {
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+  return std::string(s);
+}
+
+bool isCanonicalFeedbackCategory(std::string_view c) {
+  return c == "task-result" || c == "instruction-following" || c == "product-interaction" ||
+         c == "service-stability" || c == "resource-cost" || c == "security-privacy-permission" ||
+         c == "other";
+}
+
+// 计算包裹内容所需的最小安全反引号围栏长度（避免正文内 ``` 破坏导出的 Markdown）
+std::wstring minFenceFor(std::wstring_view text) {
+  size_t max_run = 2;
+  size_t run = 0;
+  for (wchar_t ch : text) {
+    if (ch == L'`') {
+      ++run;
+      if (run > max_run) max_run = run;
+    } else {
+      run = 0;
+    }
+  }
+  return std::wstring(max_run + 1, L'`');
+}
+
+// 转义可能提前闭合外层 <details>/<summary> 的 HTML 标签
+std::wstring escapeDetailsTags(std::wstring s) {
+  auto replaceAll = [&](std::wstring_view from, std::wstring_view to) {
+    size_t pos = 0;
+    while ((pos = s.find(from, pos)) != std::wstring::npos) {
+      s.replace(pos, from.size(), to);
+      pos += to.size();
+    }
+  };
+  replaceAll(L"</details>", L"&lt;/details&gt;");
+  replaceAll(L"<summary>", L"&lt;summary&gt;");
+  replaceAll(L"</summary>", L"&lt;/summary&gt;");
+  return s;
+}
+
+}  // namespace
+
+// 统一异步写入非 Surface 会话领域事件：优先复用活体 AgentLoop（含 LRU 驻留实例避免 LEASE_HELD），走线程池免队头阻塞
+void AppController::appendSessionEventAsync(std::string session_id,
+                                            std::filesystem::path log_path,
+                                            std::string event_type,
+                                            nlohmann::json data,
+                                            std::function<void(bool)> on_done,
+                                            std::function<void(bool, compat::SessionSeq)> on_persisted) {
+  auto self = shared_from_this();
+  pool_.submit([self, sid = std::move(session_id), lp = std::move(log_path),
+                et = std::move(event_type), payload = std::move(data), cb = std::move(on_done),
+                persisted_cb = std::move(on_persisted)]() mutable {
+    bool ok = false;
+    compat::SessionSeq assigned_seq = 0;
+    std::shared_ptr<agent::AgentLoop> live = self->findLiveAgentFor(sid);
+    if (live) {
+      if (auto r = live->appendDomainEventWithSeq(et, std::move(payload)); r) {
+        ok = true;
+        assigned_seq = r.value();
+      }
+    } else if (!lp.empty() && self->session_store_) {
+      if (auto wh = self->session_store_->openForWrite(lp); wh) {
+        const compat::SessionSeq seq = wh.value().nextSeq();
+        compat::SessionEvent ev{et, seq, nowEpochMs(), std::move(payload)};
+        ok = static_cast<bool>(wh.value().appendEvents({std::move(ev)}));
+        if (ok) assigned_seq = seq;
+        wh.value().close();
+      }
+    }
+    if (persisted_cb) {
+      persisted_cb(ok, assigned_seq);
+    }
+    if (cb) {
+      self->postUi([cb = std::move(cb), ok]() { cb(ok); }, el::PostScope::Recompose);
+    }
+  });
+}
+
+// 将当前活跃会话导出为安全转义的 Markdown 文本（动态围栏长度、保留引用/附件/工具入参与结果、剥离 action-card）
+void AppController::copyActiveSessionAsMarkdown() {
+  std::wstring body_md;
+  for (const auto& item : active_items_) {
+    if (item.kind == ChatDisplayItem::Kind::User || item.kind == ChatDisplayItem::Kind::Steering) {
+      std::wstring sec;
+      if (!item.quoted_text.empty()) {
+        std::wistringstream qss(item.quoted_text);
+        std::wstring qline;
+        while (std::getline(qss, qline)) {
+          if (!qline.empty() && qline.back() == L'\r') qline.pop_back();
+          sec += L"> " + qline + L"\n";
+        }
+        sec += L"\n";
+      }
+      if (!item.body.empty()) sec += item.body + L"\n\n";
+      if (!item.attachments.empty()) {
+        for (const auto& att : item.attachments) {
+          const std::wstring label = !att.file_name.empty() ? att.file_name : L"attachment";
+          sec += L"- [" + label + L"]\n";
+        }
+        sec += L"\n";
+      }
+      if (!sec.empty()) body_md += L"## User\n\n" + sec;
+    } else if (item.kind == ChatDisplayItem::Kind::Assistant) {
+      if (item.body.empty()) continue;
+      const auto extracted = plugin::extractActionCardFences(utf::wideToUtf8(item.body), "export", false);
+      const std::wstring cleaned = utf::utf8ToWide(extracted.cleaned_markdown);
+      if (cleaned.empty()) continue;
+      body_md += L"## Assistant\n\n" + cleaned + L"\n\n";
+    } else if (item.kind == ChatDisplayItem::Kind::ToolCall) {
+      const std::wstring summary = !item.tool_summary.empty() ? item.tool_summary : item.title;
+      if (summary.empty()) continue;
+      const std::wstring status_tag = item.is_error ? L" [ERROR]" : L"";
+      body_md += L"<details>\n<summary>" + escapeDetailsTags(summary + status_tag) + L"</summary>\n\n";
+      if (!item.tool_args_utf8.empty()) {
+        const std::wstring args_w = escapeDetailsTags(utf::utf8ToWide(item.tool_args_utf8));
+        const std::wstring fence = minFenceFor(args_w);
+        body_md += fence + L"json\n" + args_w + L"\n" + fence + L"\n\n";
+      }
+      if (!item.tool_output_utf8.empty()) {
+        const std::wstring out_w = escapeDetailsTags(utf::utf8ToWide(utf::capUtf8Prefix(item.tool_output_utf8, 16384)));
+        const std::wstring fence = minFenceFor(out_w);
+        body_md += fence + L"\n" + out_w + L"\n" + fence + L"\n\n";
+      }
+      body_md += L"</details>\n\n";
+    }
+  }
+  if (body_md.empty()) {
+    showSidebarToast(std::wstring(tr(L"当前会话暂无可复制的正文内容", L"No conversation content to copy")),
+                     ToastTone::Neutral);
+    return;
+  }
+  std::wstring md;
+  if (!active_session_title_.empty()) {
+    md += L"# " + active_session_title_ + L"\n\n";
+  }
+  if (!active_log_path_.empty()) {
+    md += L"> Session file: `" + active_log_path_.wstring() + L"`\n\n";
+  }
+  md += body_md;
+  copyTextWithToast(md, std::wstring(tr(L"已复制为 Markdown", L"Copied as Markdown")));
+}
+
+// 在系统文件管理器中定位并选中目标文件（canonical 失败时保留工作区拼接路径并规范分隔符）
+void AppController::revealPathInFileManager(std::wstring_view path) {
+  if (path.empty()) return;
+  std::filesystem::path target(path);
+  if (target.is_relative() && !active_workspace_w_.empty() && !active_workspace_w_.starts_with(L"ssh://")) {
+    target = std::filesystem::path(active_workspace_w_) / target;
+  }
+  std::error_code ec;
+  const auto canonical = std::filesystem::weakly_canonical(target, ec);
+  if (!ec && !canonical.empty()) target = canonical;
+  target.make_preferred();
+#ifdef _WIN32
+  std::wstring arg = L"/select,\"" + target.wstring() + L"\"";
+  ::ShellExecuteW(nullptr, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+#else
+  openExternalPath(target.parent_path().wstring());
+#endif
+}
+
+// 记录会话级反馈（校验合法分类枚举、空会话拒绝假成功，并通过统一持久化通道写入 feedback/record）
+void AppController::recordSessionFeedback(std::vector<std::string> categories, std::string note) {
+  if (active_session_id_.empty() && active_log_path_.empty()) {
+    showSidebarToast(std::wstring(tr(L"请先打开或发送一个会话后再提交反馈",
+                                     L"Start or open a session before submitting feedback")),
+                     ToastTone::Neutral);
+    return;
+  }
+  const std::string trimmed = utf::capUtf8Prefix(trimAsciiCopy(note), 8192);
+  nlohmann::json data = nlohmann::json::object();
+  if (!trimmed.empty()) data["text"] = trimmed;
+  if (!categories.empty() && isCanonicalFeedbackCategory(categories.front())) {
+    data["category"] = categories.front();
+  }
+  auto self = shared_from_this();
+  appendSessionEventAsync(
+      active_session_id_, active_log_path_, "feedback/record", std::move(data),
+      [self](bool ok) {
+        self->showSidebarToast(
+            ok ? std::wstring(self->tr(L"感谢您的反馈", L"Thank you for your feedback"))
+               : std::wstring(self->tr(L"反馈保存失败，请稍后重试", L"Failed to save feedback")),
+            ok ? ToastTone::Success : ToastTone::Warning);
+      });
+}
+
+// 创建或更新当前活跃目标（线程池内基于最新事件重建目标再追加，避免覆盖运行中的轮次进度）
+void AppController::createOrUpdateActiveGoal(std::string objective) {
+  objective = trimAsciiCopy(objective);
+  if (objective.empty()) return;
+  if (active_session_id_.empty() && active_log_path_.empty()) {
+    showSidebarToast(std::wstring(tr(L"请先发送首条消息以创建会话目标",
+                                     L"Start a session before setting a goal")),
+                     ToastTone::Neutral);
+    return;
+  }
+  const auto prev_ui_goal = active_goal_;
+  const int64_t ts_ms = nowEpochMs();
+  const bool creating_fresh = !active_goal_.has_value() || active_goal_->status == "completed";
+  agent::GoalRecord next = creating_fresh ? agent::GoalRecord{} : *active_goal_;
+  if (creating_fresh) {
+    next.id = "goal-" + crypto::randomUuidV4().substr(0, 8);
+    next.status = "active";
+    next.revision = 1;
+    next.rounds_used = 0;
+    next.created_at_ms = ts_ms;
+    next.updated_at_ms = ts_ms;
+  } else {
+    ++next.revision;
+    next.updated_at_ms = std::max(next.updated_at_ms, ts_ms);
+  }
+  next.objective = objective;
+  active_goal_ = next;
+  notifyUiChanged();
+
+  auto self = shared_from_this();
+  const std::string sid = active_session_id_;
+  const auto lp = active_log_path_;
+  goalStrandFor(sid)->post([self, sid, lp, creating_fresh, objective = std::move(objective),
+                            fallback = std::move(next), prev_ui_goal]() mutable {
+    const int64_t now_ms = nowEpochMs();
+    auto computeNext = [creating_fresh, objective, fallback, now_ms](const std::optional<agent::GoalRecord>& cur)
+        -> std::pair<agent::GoalRecord, nlohmann::json> {
+      agent::GoalRecord merged = fallback;
+      std::string op;
+      if (cur.has_value() && cur->status != "completed") {
+        merged = *cur;
+        merged.objective = objective;
+        ++merged.revision;
+        merged.updated_at_ms = std::max(merged.updated_at_ms, now_ms);
+        op = "edit";
+      } else {
+        merged.id = creating_fresh ? fallback.id : ("goal-" + crypto::randomUuidV4().substr(0, 8));
+        merged.objective = objective;
+        merged.status = "active";
+        merged.revision = 1;
+        merged.rounds_used = 0;
+        merged.created_at_ms = std::min(fallback.created_at_ms, now_ms);
+        merged.updated_at_ms = std::max(merged.created_at_ms, now_ms);
+        op = "create";
+      }
+      return {merged, agent::buildGoalChangeSnapshotData(op, merged, merged.updated_at_ms)};
+    };
+
+    auto commitOnUi = [self, sid, prev_ui_goal](bool ok,
+                                                std::optional<agent::GoalRecord> merged,
+                                                std::optional<agent::GoalRecord> cur) {
+      self->postUi([self, sid, prev_ui_goal, ok, merged, cur]() {
+        if (self->active_session_id_ != sid) return;
+        if (ok && merged.has_value()) {
+          self->active_goal_ = merged;
+        } else {
+          self->active_goal_ = cur.has_value() ? cur : prev_ui_goal;
+          self->showSidebarToast(
+              std::wstring(self->tr(L"目标保存失败，请稍后重试", L"Failed to save goal")),
+              ToastTone::Warning);
+        }
+      }, el::PostScope::Recompose);
+    };
+
+    if (auto live = self->findLiveAgentFor(sid)) {
+      std::optional<agent::GoalRecord> cur_out;
+      std::optional<agent::GoalRecord> merged_out;
+      auto r = live->mutateGoalEvent([&](const std::optional<agent::GoalRecord>& cur)
+                                         -> std::optional<std::pair<int64_t, nlohmann::json>> {
+        cur_out = cur;
+        auto [m, payload] = computeNext(cur);
+        merged_out = m;
+        return std::make_pair(m.updated_at_ms, std::move(payload));
+      });
+      commitOnUi(r.ok() && r.value(), merged_out, cur_out);
+    } else if (!lp.empty() && self->session_store_ && !self->shut_down_.load(std::memory_order_acquire)) {
+      // 冷会话经由 sessionStrandFor(sid) 串行获取写租约，避免与 dispatchPromptTurn 的 attachForWrite 竞争 SESSION_LOCKED
+      self->sessionStrandFor(sid)->post([self, sid, lp, computeNext = std::move(computeNext),
+                                         commitOnUi = std::move(commitOnUi)]() mutable {
+        std::optional<agent::GoalRecord> cur_out;
+        std::optional<agent::GoalRecord> merged_out;
+        bool ok = false;
+        if (auto live2 = self->findLiveAgentFor(sid)) {
+          auto r = live2->mutateGoalEvent([&](const std::optional<agent::GoalRecord>& cur)
+                                              -> std::optional<std::pair<int64_t, nlohmann::json>> {
+            cur_out = cur;
+            auto [m, payload] = computeNext(cur);
+            merged_out = m;
+            return std::make_pair(m.updated_at_ms, std::move(payload));
+          });
+          ok = r.ok() && r.value();
+        } else {
+          std::vector<compat::SessionEvent> goal_evs;
+          (void)self->session_store_->scanSession(lp, [&](compat::SessionEvent&& ev) {
+            if (ev.type == "goal/change" || ev.type == "goal/update" || ev.type == "user/message") {
+              goal_evs.push_back(std::move(ev));
+            }
+            return true;
+          });
+          cur_out = agent::reconstructActiveGoal(goal_evs);
+          auto [m, payload] = computeNext(cur_out);
+          merged_out = m;
+          if (auto wh = self->session_store_->openForWrite(lp); wh) {
+            compat::SessionEvent ev{"goal/change", wh.value().nextSeq(), m.updated_at_ms, std::move(payload)};
+            ok = wh.value().appendEvents({std::move(ev)}).ok();
+            wh.value().close();
+          }
+        }
+        commitOnUi(ok, merged_out, cur_out);
+      });
+    } else {
+      commitOnUi(false, std::nullopt, std::nullopt);
+    }
+  });
+}
+
+void AppController::editActiveGoal(std::string objective) {
+  if (!active_goal_.has_value()) return;
+  createOrUpdateActiveGoal(std::move(objective));
+}
+
+// 暂停或恢复活跃目标：暂停时立即取消运行轮次并写盘，恢复时若会话空闲则立即唤醒推进
+void AppController::setActiveGoalPaused(bool paused) {
+  if (!active_goal_.has_value()) return;
+  if (paused && active_goal_->status != "active") return;
+  if (!paused && active_goal_->status != "paused" && active_goal_->status != "blocked") return;
+  if (!paused && active_goal_->rounds_used >= active_goal_->max_rounds) return;
+  const auto prev_ui_goal = active_goal_;
+  const int64_t ts_ms = nowEpochMs();
+  active_goal_->status = paused ? "paused" : "active";
+  ++active_goal_->revision;
+  active_goal_->updated_at_ms = std::max(active_goal_->updated_at_ms, ts_ms);
+  const bool was_running = isAgentRunning();
+  const std::string sid = active_session_id_;
+  if (paused && was_running) {
+    if (interaction_gate_) interaction_gate_->cancelPendingForSession(sid);
+    // 覆盖 pre-attach 窗口（尚未挂载 live AgentLoop 时置位 stop_before_attach 阻止后续启动）
+    if (auto run = findRunState(sid)) {
+      std::scoped_lock rlk(run->mu);
+      run->stop_before_attach = true;
+    }
+  }
+  notifyUiChanged();
+
+  auto self = shared_from_this();
+  const auto lp = active_log_path_;
+  goalStrandFor(sid)->post([self, sid, lp, paused, was_running, prev_ui_goal]() {
+    const int64_t now_ms = nowEpochMs();
+    const std::string op = paused ? "pause" : "resume";
+    auto computeTransition = [paused, now_ms, op](const std::optional<agent::GoalRecord>& cur)
+        -> std::optional<std::pair<agent::GoalRecord, nlohmann::json>> {
+      const bool valid =
+          cur.has_value() &&
+          ((paused && cur->status == "active") ||
+           (!paused && (cur->status == "paused" || cur->status == "blocked") && cur->rounds_used < cur->max_rounds));
+      if (!valid) return std::nullopt;
+      agent::GoalRecord merged = *cur;
+      merged.status = paused ? "paused" : "active";
+      ++merged.revision;
+      merged.updated_at_ms = std::max(merged.updated_at_ms, now_ms);
+      return std::make_pair(merged, agent::buildGoalChangeSnapshotData(op, merged, merged.updated_at_ms));
+    };
+
+    auto finishOnUi = [self, sid, paused, was_running, prev_ui_goal](
+                          bool write_ok, bool valid, std::optional<agent::GoalRecord> merged,
+                          std::optional<agent::GoalRecord> cur) {
+      self->postUi([self, sid, paused, was_running, prev_ui_goal, write_ok, valid, merged, cur]() {
+        if (self->active_session_id_ != sid) return;
+        if (write_ok && merged.has_value()) {
+          self->active_goal_ = merged;
+          if (!paused && !was_running && !self->isAgentRunning() && self->active_goal_->status == "active") {
+            const std::string prefix = self->isEnglish() ? "Continue working on the current goal: "
+                                                         : "继续推进当前目标：";
+            self->sendQuickPrompt(utf::utf8ToWide(prefix + merged->objective));
+          }
+        } else {
+          self->active_goal_ = cur.has_value() ? cur : prev_ui_goal;
+          if (valid && !write_ok) {
+            self->showSidebarToast(
+                std::wstring(self->tr(L"目标状态更新失败，请稍后重试", L"Failed to update goal state")),
+                ToastTone::Warning);
+          }
+        }
+      }, el::PostScope::Recompose);
+    };
+
+    if (auto live = self->findLiveAgentFor(sid)) {
+      std::optional<agent::GoalRecord> cur_out;
+      std::optional<agent::GoalRecord> next_out;
+      bool valid_out = false;
+      auto r = live->mutateGoalEvent([&](const std::optional<agent::GoalRecord>& cur)
+                                         -> std::optional<std::pair<int64_t, nlohmann::json>> {
+        cur_out = cur;
+        auto tr = computeTransition(cur);
+        valid_out = tr.has_value();
+        if (!tr) return std::nullopt;
+        next_out = tr->first;
+        return std::make_pair(tr->first.updated_at_ms, std::move(tr->second));
+      });
+      const bool write_ok = r.ok() && r.value();
+      if (write_ok && paused && was_running) {
+        live->cancel({agent::AgentCancelCause::Kind::User, "goal paused"});
+      }
+      finishOnUi(write_ok, valid_out, next_out, cur_out);
+    } else if (!lp.empty() && self->session_store_ && !self->shut_down_.load(std::memory_order_acquire)) {
+      self->sessionStrandFor(sid)->post([self, sid, lp, paused, was_running,
+                                         computeTransition = std::move(computeTransition),
+                                         finishOnUi = std::move(finishOnUi)]() mutable {
+        bool write_ok = false;
+        std::optional<agent::GoalRecord> cur_out;
+        std::optional<agent::GoalRecord> next_out;
+        bool valid_out = false;
+        if (auto live2 = self->findLiveAgentFor(sid)) {
+          auto r = live2->mutateGoalEvent([&](const std::optional<agent::GoalRecord>& cur)
+                                              -> std::optional<std::pair<int64_t, nlohmann::json>> {
+            cur_out = cur;
+            auto tr = computeTransition(cur);
+            valid_out = tr.has_value();
+            if (!tr) return std::nullopt;
+            next_out = tr->first;
+            return std::make_pair(tr->first.updated_at_ms, std::move(tr->second));
+          });
+          write_ok = r.ok() && r.value();
+          if (write_ok && paused && was_running) {
+            live2->cancel({agent::AgentCancelCause::Kind::User, "goal paused"});
+          }
+        } else {
+          std::vector<compat::SessionEvent> goal_evs;
+          (void)self->session_store_->scanSession(lp, [&](compat::SessionEvent&& ev) {
+            if (ev.type == "goal/change" || ev.type == "goal/update" || ev.type == "user/message") {
+              goal_evs.push_back(std::move(ev));
+            }
+            return true;
+          });
+          cur_out = agent::reconstructActiveGoal(goal_evs);
+          auto tr = computeTransition(cur_out);
+          valid_out = tr.has_value();
+          if (tr) {
+            next_out = tr->first;
+            if (auto wh = self->session_store_->openForWrite(lp); wh) {
+              compat::SessionEvent ev{"goal/change", wh.value().nextSeq(), tr->first.updated_at_ms,
+                                      std::move(tr->second)};
+              write_ok = wh.value().appendEvents({std::move(ev)}).ok();
+              wh.value().close();
+            }
+          }
+        }
+        finishOnUi(write_ok, valid_out, next_out, cur_out);
+      });
+    } else {
+      finishOnUi(false, false, std::nullopt, std::nullopt);
+    }
+  });
+}
+
+// 清除活跃目标：活跃会话经 goalStrandFor 原子落盘并立即中止轮次，冷会话经 sessionStrandFor 串行写盘防租约冲突
+void AppController::clearActiveGoal() {
+  if (!active_goal_.has_value()) return;
+  const auto prev_ui_goal = active_goal_;
+  const bool was_running = isAgentRunning();
+  const std::string sid = active_session_id_;
+  if (was_running) {
+    if (interaction_gate_) interaction_gate_->cancelPendingForSession(sid);
+    if (auto run = findRunState(sid)) {
+      std::scoped_lock rlk(run->mu);
+      run->stop_before_attach = true;
+    }
+  }
+  active_goal_.reset();
+  notifyUiChanged();
+
+  auto self = shared_from_this();
+  const auto lp = active_log_path_;
+  goalStrandFor(sid)->post([self, sid, lp, was_running, prev_ui_goal]() {
+    const int64_t now_ms = nowEpochMs();
+    auto buildClear = [now_ms](const std::optional<agent::GoalRecord>& cur)
+        -> std::optional<std::pair<int64_t, nlohmann::json>> {
+      if (!cur.has_value()) return std::nullopt;
+      agent::GoalRecord cleared = *cur;
+      cleared.status = "cancelled";
+      ++cleared.revision;
+      const int64_t cleared_at = std::max(cleared.updated_at_ms, now_ms);
+      cleared.updated_at_ms = cleared_at;
+      return std::make_pair(cleared_at, agent::buildGoalClearData(cleared, cleared_at));
+    };
+
+    auto rollbackIfFailed = [self, sid, prev_ui_goal](bool ok, std::optional<agent::GoalRecord> cur) {
+      if (ok || !cur.has_value()) return;
+      self->postUi([self, sid, cur, prev_ui_goal]() {
+        if (self->active_session_id_ != sid) return;
+        self->active_goal_ = cur.has_value() ? cur : prev_ui_goal;
+        self->showSidebarToast(
+            std::wstring(self->tr(L"清除目标失败，请稍后重试", L"Failed to clear goal")),
+            ToastTone::Warning);
+      }, el::PostScope::Recompose);
+    };
+
+    if (auto live = self->findLiveAgentFor(sid)) {
+      std::optional<agent::GoalRecord> latest_cur;
+      auto r = live->mutateGoalEvent([&](const std::optional<agent::GoalRecord>& c) {
+        latest_cur = c;
+        return buildClear(c);
+      });
+      const bool ok = r.ok() && r.value();
+      if (ok && was_running) {
+        live->cancel({agent::AgentCancelCause::Kind::User, "goal cleared"});
+      }
+      rollbackIfFailed(ok, latest_cur);
+    } else if (!lp.empty() && self->session_store_ && !self->shut_down_.load(std::memory_order_acquire)) {
+      self->sessionStrandFor(sid)->post([self, sid, lp, was_running, buildClear,
+                                         rollbackIfFailed = std::move(rollbackIfFailed)]() {
+        std::optional<agent::GoalRecord> latest_cur;
+        bool ok = false;
+        if (auto live2 = self->findLiveAgentFor(sid)) {
+          auto r = live2->mutateGoalEvent([&](const std::optional<agent::GoalRecord>& c) {
+            latest_cur = c;
+            return buildClear(c);
+          });
+          ok = r.ok() && r.value();
+          if (ok && was_running) {
+            live2->cancel({agent::AgentCancelCause::Kind::User, "goal cleared"});
+          }
+        } else {
+          std::vector<compat::SessionEvent> goal_evs;
+          (void)self->session_store_->scanSession(lp, [&](compat::SessionEvent&& ev) {
+            if (ev.type == "goal/change" || ev.type == "goal/update" || ev.type == "user/message") {
+              goal_evs.push_back(std::move(ev));
+            }
+            return true;
+          });
+          latest_cur = agent::reconstructActiveGoal(goal_evs);
+          if (auto built = buildClear(latest_cur); built.has_value()) {
+            if (auto wh = self->session_store_->openForWrite(lp); wh) {
+              compat::SessionEvent ev{"goal/change", wh.value().nextSeq(), built->first, std::move(built->second)};
+              ok = wh.value().appendEvents({std::move(ev)}).ok();
+              wh.value().close();
+            }
+          }
+        }
+        rollbackIfFailed(ok, latest_cur);
+      });
+    } else {
+      rollbackIfFailed(false, prev_ui_goal);
+    }
+  });
+}
+
+// 响应 /goal [<objective>|pause|resume|clear|edit <objective>] 斜杠命令
+void AppController::handleGoalSlashCommand(std::string_view raw_args) {
+  const std::string args = trimAsciiCopy(raw_args);
+  if (args.empty()) {
+    if (active_goal_.has_value()) {
+      showSidebarToast(
+          std::wstring(tr(L"当前目标：", L"Current goal: ")) + utf::utf8ToWide(active_goal_->objective),
+          ToastTone::Neutral);
+    } else {
+      showSidebarToast(
+          std::wstring(tr(L"用法：/goal <目标描述> | /goal pause | resume | clear",
+                          L"Usage: /goal <objective> | /goal pause | resume | clear")),
+          ToastTone::Neutral);
+    }
+    return;
+  }
+  if (args == "pause") {
+    if (active_goal_.has_value()) setActiveGoalPaused(true);
+    else showSidebarToast(std::wstring(tr(L"当前没有活跃目标", L"No active goal")), ToastTone::Neutral);
+    return;
+  }
+  if (args == "resume") {
+    if (active_goal_.has_value()) setActiveGoalPaused(false);
+    else showSidebarToast(std::wstring(tr(L"当前没有活跃目标", L"No active goal")), ToastTone::Neutral);
+    return;
+  }
+  if (args == "clear") {
+    if (active_goal_.has_value()) clearActiveGoal();
+    else showSidebarToast(std::wstring(tr(L"当前没有活跃目标", L"No active goal")), ToastTone::Neutral);
+    return;
+  }
+  if (args.starts_with("edit ")) {
+    const std::string next = trimAsciiCopy(args.substr(5));
+    if (!next.empty()) createOrUpdateActiveGoal(next);
+    return;
+  }
+  createOrUpdateActiveGoal(args);
+}
+
+void AppController::pickAndAddAttachments() {
+  el::ui::FileDialogOptions opt;
+  opt.mode = el::ui::FileDialogMode::OpenFile;
+  opt.multiple = true;
+  opt.title = std::wstring(tr(L"选择附件文件", L"Select attachment files"));
+  opt.initialDir = active_workspace_w_;
+  auto chosen = el::ui::showFileDialog(opt);
+  for (auto& p : chosen) {
+    addPendingAttachment(std::move(p));
+  }
+}
+
+void AppController::addPendingAttachment(std::wstring path) {
+  if (path.empty()) return;
+  if (std::find(pending_attachments_.begin(), pending_attachments_.end(), path) != pending_attachments_.end()) return;
+  const bool is_img = isSupportedVisionImagePath(path);
+  std::error_code ec;
+  const auto fsz = std::filesystem::file_size(compat::toNativeLongPath(std::filesystem::path(path)), ec);
+  if (is_img) {
+    // 对齐原版 InputBar：草稿栏阶段按张数/体积预检并允许先贴图后切模型，模型能力在提交时最终拦截
+    size_t img_count = 0;
+    uint64_t img_bytes = 0;
+    for (const auto& existing : pending_attachments_) {
+      if (!isSupportedVisionImagePath(existing)) continue;
+      ++img_count;
+      std::error_code e2;
+      const auto esz = std::filesystem::file_size(compat::toNativeLongPath(std::filesystem::path(existing)), e2);
+      if (!e2) img_bytes += esz;
+    }
+    if (img_count >= 10u) {
+      showSidebarToast(std::wstring(tr(L"单条消息最多附加 10 张图片", L"Up to 10 images per message")),
+                       ToastTone::Warning);
+      return;
+    }
+    if (!ec && fsz > 20ull * 1024ull * 1024ull) {
+      showSidebarToast(std::wstring(tr(L"单张图片不能超过 20 MB", L"Image exceeds 20 MB limit")),
+                       ToastTone::Warning);
+      return;
+    }
+    if (!ec && (img_bytes + fsz) > 40ull * 1024ull * 1024ull) {
+      showSidebarToast(std::wstring(tr(L"单条消息图片总大小不能超过 40 MB",
+                                       L"Total image size exceeds 40 MB limit")),
+                       ToastTone::Warning);
+      return;
+    }
+    llm::ModelSelection sel;
+    sel.provider = config_.default_provider;
+    sel.model = config_.default_model;
+    if (!agent::modelSupportsImages(providers_, sel)) {
+      showSidebarToast(std::wstring(tr(L"当前模型不支持图片输入，发送前请切换多模态模型",
+                                       L"Current model does not support images; switch models before sending")),
+                       ToastTone::Neutral);
+    }
+  } else {
+    if (pending_attachments_.size() >= 10u) {
+      showSidebarToast(std::wstring(tr(L"单次最多添加 10 个附件", L"Up to 10 attachments per message")),
+                       ToastTone::Warning);
+      return;
+    }
+    if (!ec && fsz > 32ull * 1024ull * 1024ull) {
+      showSidebarToast(std::wstring(tr(L"单个附件不能超过 32 MB", L"Attachment exceeds 32 MB limit")),
+                       ToastTone::Warning);
+      return;
+    }
+  }
+  pending_attachments_.push_back(std::move(path));
+  notifyUiChanged();
+}
+
+// 拖放/粘贴文件入口（对齐原版 InputBar intakeFiles + runtime insertFileReferences）：
+// 1) 子代理按能力校验（只读全拒；可续写子代理拒绝非图片/目录混合批次）；
+// 2) 图片批次整批原子预检（张数 ≤ 10、单张 ≤ 20 MB、总计 ≤ 40 MB），任一超限整批拒绝仅弹一次提示；
+// 3) 非图片在当前光标处插入 @路径 并将光标落至引用之后。
+void AppController::addDroppedFiles(const std::vector<std::wstring>& paths) {
+  if (paths.empty()) return;
+  if (active_subagent_lineage_.is_subagent && !active_subagent_lineage_.continuable) return;
+  const bool continuable_subagent = active_subagent_lineage_.is_subagent && active_subagent_lineage_.continuable;
+  const bool is_remote = active_workspace_w_.starts_with(L"ssh://");
+  const std::filesystem::path ws_root(active_workspace_w_);
+
+  if (continuable_subagent) {
+    for (const auto& p : paths) {
+      if (p.empty()) continue;
+      std::error_code ec;
+      const bool is_dir = std::filesystem::is_directory(compat::toNativeLongPath(std::filesystem::path(p)), ec);
+      if (is_dir || !isSupportedVisionImagePath(p)) {
+        showSidebarToast(std::wstring(tr(L"子代理会话仅支持附加图片",
+                                         L"Subagent sessions only support image attachments")),
+                         ToastTone::Warning);
+        return;
+      }
+    }
+  }
+
+  std::vector<std::wstring> batch_imgs;
+  std::vector<std::wstring> batch_refs;
+  for (const auto& p : paths) {
+    if (p.empty()) continue;
+    std::error_code ec;
+    const bool is_dir = std::filesystem::is_directory(compat::toNativeLongPath(std::filesystem::path(p)), ec);
+    if (!is_dir && isSupportedVisionImagePath(p)) {
+      if (std::find(pending_attachments_.begin(), pending_attachments_.end(), p) == pending_attachments_.end() &&
+          std::find(batch_imgs.begin(), batch_imgs.end(), p) == batch_imgs.end()) {
+        batch_imgs.push_back(p);
+      }
+    } else {
+      batch_refs.push_back(p);
+    }
+  }
+
+  // 图片批次整批原子预检（与原版 InputBar.tsx 一致）
+  bool staged_any_img = false;
+  if (!batch_imgs.empty()) {
+    size_t existing_img_count = 0;
+    uint64_t total_img_bytes = 0;
+    for (const auto& existing : pending_attachments_) {
+      if (!isSupportedVisionImagePath(existing)) continue;
+      ++existing_img_count;
+      std::error_code e2;
+      const auto esz = std::filesystem::file_size(compat::toNativeLongPath(std::filesystem::path(existing)), e2);
+      if (!e2) total_img_bytes += esz;
+    }
+    if (existing_img_count + batch_imgs.size() > 10u) {
+      showSidebarToast(std::wstring(tr(L"单条消息最多附加 10 张图片", L"Up to 10 images per message")),
+                       ToastTone::Warning);
+      return;
+    }
+    for (const auto& img_p : batch_imgs) {
+      std::error_code e2;
+      const auto fsz = std::filesystem::file_size(compat::toNativeLongPath(std::filesystem::path(img_p)), e2);
+      if (!e2 && fsz > 20ull * 1024ull * 1024ull) {
+        showSidebarToast(std::wstring(tr(L"单张图片不能超过 20 MB", L"Image exceeds 20 MB limit")),
+                         ToastTone::Warning);
+        return;
+      }
+      if (!e2) total_img_bytes += fsz;
+    }
+    if (total_img_bytes > 40ull * 1024ull * 1024ull) {
+      showSidebarToast(std::wstring(tr(L"单条消息图片总大小不能超过 40 MB",
+                                       L"Total image size exceeds 40 MB limit")),
+                       ToastTone::Warning);
+      return;
+    }
+    for (auto& img_p : batch_imgs) pending_attachments_.push_back(std::move(img_p));
+    staged_any_img = true;
+    llm::ModelSelection sel;
+    sel.provider = config_.default_provider;
+    sel.model = config_.default_model;
+    if (!agent::modelSupportsImages(providers_, sel)) {
+      showSidebarToast(std::wstring(tr(L"当前模型不支持图片输入，发送前请切换多模态模型",
+                                       L"Current model does not support images; switch models before sending")),
+                       ToastTone::Neutral);
+    }
+  }
+
+  std::wstring batch_tokens;
+  for (const auto& p : batch_refs) {
+    if (is_remote) {
+      showSidebarToast(std::wstring(tr(L"远程 SSH 会话不支持直接引用本机路径",
+                                       L"Local file paths cannot be referenced in remote SSH sessions")),
+                       ToastTone::Warning);
+      continue;
+    }
+    std::filesystem::path fp(p);
+    std::error_code ec;
+    const bool is_dir = std::filesystem::is_directory(compat::toNativeLongPath(fp), ec);
+    std::wstring ref_path = p;
+    if (!active_workspace_w_.empty()) {
+      std::error_code rel_ec;
+      auto rel = std::filesystem::relative(fp, ws_root, rel_ec);
+      if (!rel_ec && !rel.empty()) {
+        std::wstring rw = rel.generic_wstring();
+        if (rw != L".." && !rw.starts_with(L"../")) ref_path = std::move(rw);
+      }
+    }
+    for (wchar_t& ch : ref_path) {
+      if (ch == L'\\') ch = L'/';
+    }
+    if (is_dir && !ref_path.empty() && ref_path.back() != L'/') ref_path.push_back(L'/');
+    const bool has_space = (ref_path.find(L' ') != std::wstring::npos);
+    if (!batch_tokens.empty()) batch_tokens.push_back(L' ');
+    batch_tokens += has_space ? (L"@\"" + ref_path + L"\"") : (L"@" + ref_path);
+  }
+
+  if (!batch_tokens.empty()) {
+    // 在当前光标位置就地插入 @路径（自动补前导与尾随空格并将光标移至插入段后，对齐原版 runtime.ts）
+    const size_t pos = (composer_caret_pos_ >= 0 &&
+                        static_cast<size_t>(composer_caret_pos_) <= composer_draft_.size())
+                           ? static_cast<size_t>(composer_caret_pos_)
+                           : composer_draft_.size();
+    std::wstring ins;
+    if (pos > 0 && std::iswspace(static_cast<wint_t>(composer_draft_[pos - 1])) == 0) ins.push_back(L' ');
+    ins += batch_tokens;
+    if (pos == composer_draft_.size() || std::iswspace(static_cast<wint_t>(composer_draft_[pos])) == 0) {
+      ins.push_back(L' ');
+    }
+    composer_draft_.insert(pos, ins);
+    const int new_caret = static_cast<int>(pos + ins.size());
+    composer_caret_pos_ = new_caret;
+    requestComposerCaretAt(new_caret);
+    notifyUiChanged();
+  } else if (staged_any_img) {
+    notifyUiChanged();
+  }
+}
+
+void AppController::removePendingAttachment(size_t index) {
+  if (index < pending_attachments_.size()) {
+    pending_attachments_.erase(pending_attachments_.begin() + static_cast<ptrdiff_t>(index));
+    notifyUiChanged();
+  }
+}
+
+}  // namespace dsh::ui

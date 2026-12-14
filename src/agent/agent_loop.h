@@ -1,0 +1,280 @@
+#pragma once
+
+#include "agent/agent_hooks.h"
+#include "agent/agent_inbox.h"
+#include "agent/context_gov.h"
+#include "agent/goal_state.h"
+#include "agent/tool.h"
+#include "base/event_bus.h"
+#include "base/result.h"
+#include "base/thread_pool.h"
+#include "compat/attachments.h"
+#include "compat/session_store.h"
+#include "agent/execution_world.h"
+#include "llm/provider.h"
+
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <shared_mutex>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace dsh::agent {
+
+enum class AgentStatus : uint8_t { Idle, Running, Maintenance };
+enum class InboxTarget : uint8_t { NextTurn, Steering, Inject };
+
+struct AgentCancelCause {
+  enum class Kind : uint8_t { User, Parent, Hook, Disposed };
+  Kind kind = Kind::User;
+  std::string reason;
+};
+
+// 收件箱中待执行的排队项轻量快照（供 UI 切换会话时回填 QueueDock）
+struct PendingInboxItem {
+  std::string id;
+  std::string text;
+  bool steering = false;
+};
+
+// 实时流式推送给 UI / CLI 的轻量不可变通知帧
+struct StreamUpdate {
+  enum class Kind : uint8_t {
+    StatusChanged,
+    EventAppended,
+    TextDelta,
+    ReasoningDelta,
+    ToolCallStarted,
+    ToolCallFinished,
+    TurnEnded,
+    ErrorRaised,
+  };
+  Kind kind = Kind::TextDelta;
+  std::string session_id;
+  int turn = 0;
+  int step = 0;
+  AgentStatus status = AgentStatus::Idle;
+  std::string text;
+  std::string call_id;
+  std::string tool_name;
+  bool is_error = false;
+  std::optional<compat::SessionEvent> event;
+  std::optional<Error> error;
+};
+
+using StreamListener = std::function<void(const StreamUpdate&)>;
+
+// 审批回调（返回 true 允许，false 拒绝并附理由）
+using ApprovalCallback = std::function<bool(const ToolPreExecuteContext&, std::string& deny_reason)>;
+
+// 按会话标识与工作区动态解析隔离执行世界的回调
+using SessionWorldResolver =
+    std::function<std::shared_ptr<IExecutionWorld>(std::string_view session_id, std::string_view workspace_root)>;
+
+struct AgentOptions {
+  llm::ModelSelection selection;
+  std::string system_prompt;        // 为空时自动采用 AgentPresetRegistry 中对应预设的人设模板（含 {{model}} 替换）
+  std::string preset = "standard";  // "standard" | "chat" | "cordis" | "ptc" | "minimal" | 自定义预设 ID
+  std::string workspace_root;
+  std::string subagent_role;        // 子智能体委派角色（注入 runtime-context 而非 system_prompt，保持前缀缓存一致）
+  std::string ui_locale = "zh-CN";  // 界面语言（供 chat 预设 latest-reminder 8 语种日期行生成）
+  int max_steps_per_turn = 0;       // 0 表示对齐原版不设硬步数上限；正整数表示显式上限
+  bool plan_mode = false;
+  bool session_log_upload_enabled = false;
+  bool memory_compacted = false;
+  uint64_t inherited_event_count = 0;
+  SandboxMode sandbox_mode = SandboxMode::WorkspaceWrite;
+  std::string approval_policy = "on-request";
+  std::string permission_preset;  // "read-only" | "workspace-write" | "danger-full-access" | "auto"（空则由 sandbox/policy 推导）
+  ContextGovConfig context_gov;
+  ScopedToolFilter tool_filter;
+  IUserInteractionGate* interaction_gate = nullptr;
+  std::shared_ptr<IExecutionWorld> world;
+  SessionWorldResolver world_resolver;
+};
+
+class AgentLoop {
+public:
+  AgentLoop(compat::SessionWriteHandle write_handle,
+            std::vector<compat::SessionEvent> initial_events,
+            std::shared_ptr<llm::ProviderRegistry> providers,
+            std::shared_ptr<ToolRegistry> tools,
+            std::shared_ptr<compat::AttachmentStore> attachments,
+            std::shared_ptr<EventBus> bus,
+            AgentOptions options);
+
+  const std::string& sessionId() const noexcept { return write_handle_.header().id; }
+  const compat::SessionHeader& sessionHeader() const noexcept { return write_handle_.header(); }
+  const std::filesystem::path& logPath() const noexcept { return write_handle_.logPath(); }
+  AgentStatus status() const noexcept { return status_.load(std::memory_order_seq_cst); }
+  bool planMode() const noexcept { return plan_mode_.load(std::memory_order_acquire); }
+  SandboxMode sandboxMode() const noexcept;
+  std::string approvalPolicy() const;
+  std::string permissionPreset() const;
+
+  void setPlanMode(bool enabled);
+  void setSessionLogUploadEnabled(bool enabled);
+  void setSandboxMode(SandboxMode mode);
+  void setApprovalPolicy(std::string policy);
+  void setPermissionPreset(std::string preset, bool force_persist = false);
+  void setPreset(std::string preset);
+  // 切换尚未锁定预设会话的活动预设，并按原版 V4 规范追加 agent-preset/selected（绝不改写首行 SessionHeader）
+  Result<bool> selectPresetForSession(std::string preset);
+  void setInteractionGate(IUserInteractionGate* gate);
+  void setModelSelection(const llm::ModelSelection& sel);
+  void setWorkspaceRoot(std::string workspace_root);
+  void setListener(StreamListener listener);
+  uint64_t subscribeStream(StreamListener listener);
+  void unsubscribeStream(uint64_t sub_id);
+  void setApprovalCallback(ApprovalCallback cb);
+  ApprovalCallback approvalCallback() const;
+
+  // 向当前会话写入插件命名空间事件（按原版规范强制 "plugin:<plugin_id>/<name>" 与 ignorable: true）
+  Result<void> appendPluginEvent(std::string_view plugin_id,
+                                 std::string_view event_name,
+                                 nlohmann::json data);
+  Result<compat::SessionSeq> appendPluginEventWithSeq(std::string_view plugin_id,
+                                                      std::string_view event_name,
+                                                      nlohmann::json data);
+
+  // 向当前会话写入已知非 Surface 领域事件（如 team/mode、team/task、subagent/spawn、subagent/end、action-cards/decision）
+  Result<void> appendDomainEvent(std::string_view event_type, nlohmann::json data);
+  Result<compat::SessionSeq> appendDomainEventWithSeq(std::string_view event_type, nlohmann::json data);
+  Result<void> appendTeamEvent(std::string_view event_type, nlohmann::json data);
+
+  // 更新会话标题事件（严格遵循 V4 messageSeqs 约束）
+  Result<void> updateSessionTitle(std::string title, std::string_view source_kind = "plugin");
+
+  // 写入或删除消息点赞/点踩反馈事件（支持携带问题分类与补充说明）
+  Result<void> recordMessageFeedback(std::string message_id,
+                                     int rating,
+                                     std::vector<std::string> categories = {},
+                                     std::string note = {});
+
+  // 投递用户输入（NextTurn 排队 / Steering 下一步引导 / Inject 合成上下文；返回分配的 message_id）
+  std::string enqueueMessage(std::string text,
+                             InboxTarget target = InboxTarget::NextTurn,
+                             std::vector<llm::ContentBlock> extra_blocks = {});
+  std::string enqueueMessageWithSource(std::string text,
+                                       nlohmann::json source,
+                                       InboxTarget target = InboxTarget::NextTurn,
+                                       std::vector<llm::ContentBlock> extra_blocks = {});
+
+  // 按 message_id 撤回或原位编辑尚未被认领的排队消息，并写入 agent/inbox/spliced 审计事件
+  Result<bool> removeQueuedMessage(std::string_view message_id);
+  Result<bool> replaceQueuedMessage(std::string_view message_id,
+                                    std::string new_text,
+                                    std::vector<llm::ContentBlock> extra_blocks = {});
+  bool hasPendingTurnWork() const;
+  // 判断循环是否真正处于活跃执行态（运行/维护中，或未取消且仍有待自动续跑的排队轮次）
+  bool isActivelyRunning() const;
+  // 读取当前收件箱中尚未被认领的用户排队项与插话项快照
+  std::vector<PendingInboxItem> pendingInboxSnapshot() const;
+
+  // 驱动所有待执行的排队轮次（每轮认领至多 1 条 NextTurn 提问与全部待注入 NextStep 项）
+  Result<void> runPendingTurns(std::stop_token external_stop = {});
+
+  // 显式手动 /compact 压缩历史（Maintenance 阶段；支持 stop_token 与 cancel() 实时中断）
+  Result<void> compactHistory(std::string_view summary_markdown = "", std::stop_token external_stop = {});
+
+  // 取消当前正在运行的 Turn（记录精确原因并保留已流式输出的可见前缀；默认清空排队收件箱，keep_inbox=true 时保留）
+  void cancel(AgentCancelCause cause = {AgentCancelCause::Kind::User, {}}, bool keep_inbox = false);
+  bool wasLastTurnCancelled() const noexcept { return last_turn_cancelled_.load(std::memory_order_acquire); }
+
+  // 控制当前进程生命周期内 Goal 自动推进是否武装（冷重载/错误/中断后自动解除，防止旧会话意外自启）
+  void setGoalArmed(bool armed) noexcept { goal_armed_.store(armed, std::memory_order_release); }
+  bool isGoalArmed() const noexcept { return goal_armed_.load(std::memory_order_acquire); }
+
+  // 原子化串行执行 Goal 变更（与 runPendingTurns 自动续航/封顶严格互斥，避免 revision 竞争与非法回放顺序）
+  Result<bool> mutateGoalEvent(
+      const std::function<std::optional<std::pair<int64_t, nlohmann::json>>(
+          const std::optional<GoalRecord>& cur)>& builder);
+
+  std::vector<compat::SessionEvent> eventsSnapshot() const;
+  // 零拷贝只读访问内存事件表（持共享叶锁，回调内仅允许纯内存只读操作，严禁回调 AgentLoop 写锁或做 IO）
+  template <typename Fn>
+  decltype(auto) withEventsRead(Fn&& fn) const {
+    std::shared_lock<std::shared_mutex> lk(events_mu_);
+    return fn(events_);
+  }
+  size_t eventCount() const noexcept;
+  compat::SessionSeq nextSeq() const noexcept;
+  // 仅拷贝 seq >= min_seq 的尾部增量事件（供活跃轮次增量投影使用，避免全量深拷贝历史事件）
+  std::vector<compat::SessionEvent> eventsSnapshotFromSeq(compat::SessionSeq min_seq) const;
+  SessionRef makeSessionRef() const;
+  AgentOptions options() const;
+
+private:
+  struct StepLlmOutcome;
+  struct StepRuntimeBundle;
+
+  Result<void> appendEvent(compat::SessionEvent ev);
+  Result<std::vector<compat::SessionSeq>> appendEventBatch(std::vector<compat::SessionEvent> batch);
+  void emit(StreamUpdate upd);
+  void setStatus(AgentStatus next);
+  Result<void> recoverOrphanedTurnIfNeeded();
+  Result<bool> runCompactionPass(const StepRuntimeBundle& ctx,
+                                 int64_t retain_tok,
+                                 size_t fallback_keep,
+                                 const llm::ModelSelection& comp_sel,
+                                 const std::vector<llm::ToolSchema>& comp_tools,
+                                 bool reconcile_after,
+                                 std::stop_token turn_stop);
+  Result<void> reconcileStepRequestHeader(const StepRuntimeBundle& ctx);
+  Result<StepLlmOutcome> executeStepLlmWithRetry(const StepRuntimeBundle& ctx,
+                                                 const std::shared_ptr<llm::ILlmProvider>& provider,
+                                                 std::stop_token turn_stop);
+  Result<bool> runSingleTurn(std::vector<llm::Message> claimed_inputs,
+                             std::vector<compat::SessionEvent> claim_splices,
+                             std::stop_token turn_stop);
+
+  compat::SessionWriteHandle write_handle_;
+  std::shared_ptr<llm::ProviderRegistry> providers_;
+  std::shared_ptr<ToolRegistry> tools_;
+  std::shared_ptr<compat::AttachmentStore> attachments_;
+  std::shared_ptr<EventBus> bus_;
+  AgentOptions options_;
+
+  mutable std::mutex run_turn_mu_;
+  mutable std::mutex goal_mu_;  // 串行保护 Goal 读写与续跑判定（锁序：goal_mu_ -> mu_ / events_mu_ / cancel_mu_）
+  mutable std::mutex mu_;
+  mutable std::shared_mutex events_mu_;  // 叶锁：仅保护 events_，持锁期间禁止再获取 mu_ 或执行外部回调
+  std::vector<compat::SessionEvent> events_;
+  size_t initial_event_count_ = 0;
+  bool events_compacted_ = false;
+  bool resumed_header_pending_ = false;
+  AgentInbox inbox_;
+  StreamListener listener_;
+  uint64_t next_stream_sub_id_ = 1;
+  std::vector<std::pair<uint64_t, StreamListener>> stream_subscribers_;
+  ApprovalCallback approval_cb_;
+  RepeatToolReminder repeat_reminder_;
+
+  std::atomic<AgentStatus> status_{AgentStatus::Idle};
+  std::atomic<bool> plan_mode_{false};
+  std::atomic<bool> goal_armed_{false};
+  std::atomic<bool> last_turn_cancelled_{false};
+  int last_turn_ = 0;
+
+  std::mutex cancel_mu_;
+  std::stop_source turn_stop_src_;
+  std::stop_source step_steer_src_;
+  AgentCancelCause cancel_cause_{AgentCancelCause::Kind::User, {}};
+};
+
+// 判断当前选定模型是否支持多模态图像输入块
+bool modelSupportsImages(const std::shared_ptr<llm::ProviderRegistry>& providers,
+                         const llm::ModelSelection& sel);
+
+// 内存中精简已完成 assistant/message 的冗余 stream 逐块数组（磁盘日志原样保留），同时无损提取 usage/firstTokenMs；返回是否实际发生裁剪
+bool compactEventForMemory(compat::SessionEvent& ev, bool keep_stream);
+
+// 判断事件是否为仅用于 UI/审计的纯遥测事件（AgentLoop 内核逻辑永不读取，历史冷挂载时无需常驻内存）
+bool isNonKernelTelemetryEvent(std::string_view type) noexcept;
+
+}  // namespace dsh::agent

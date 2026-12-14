@@ -1,0 +1,27 @@
+add_executable(dsh_cli
+  main.cpp
+  cmd_chat_mcp.cpp
+  cmd_headless.cpp
+  cmd_rpc_servers.cpp
+  cmd_inspect_audit.cpp
+)
+target_include_directories(dsh_cli
+  PRIVATE
+    "${CMAKE_SOURCE_DIR}/src"
+)
+target_link_libraries(dsh_cli
+  PRIVATE
+    dsh::plugin
+    dsh::proto
+    dsh::exec
+    dsh::agent
+    dsh::llm
+    dsh::account
+    dsh::compat
+    dsh::net
+    dsh::base
+    dsh_compile_flags
+)
+if(WIN32)
+  target_link_libraries(dsh_cli PRIVATE shell32 psapi)
+endif()
