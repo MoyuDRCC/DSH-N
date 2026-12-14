@@ -148,7 +148,10 @@ struct NativeUiConfig {
   bool tray_notice_shown = false;           // 首次最小化至托盘的系统通知是否已展示
   bool composer_preset_notice_dismissed = false;  // 未记录预设会话的底部模式切换引导气泡是否已关闭
   bool worktree_use_branch_prefix = false;        // Worktree 自动新建分支是否附加前缀
-  std::string update_channel = "stable";    // "stable" 正式版 | "nightly" 开发版
+  std::string update_channel;               // 空串表示沿用构建默认渠道；显式值支持 "stable" | "develop" | "nightly"
+  bool update_channel_unlocked = false;     // 是否已通过 5 连击确认解锁每日构建 (nightly) 渠道
+  std::string update_mirror_url;            // 可选 HTTPS 下载镜像前缀（为空时直连 GitHub Releases）
+  std::string update_config_error;          // 运行期瞬态字段（不落盘）：非空表示配置文件中的更新字段非法 ("channel" | "format")
   std::unordered_map<std::string, std::string> custom_shortcuts;  // commandId -> 快捷键串（空串表示移除）
   int max_agent_steps = 0;               // 单轮 Agent 最大步数（0 表示对齐原版不设硬上限）
   int64_t auto_compact_tokens = 0;       // 自动压缩覆盖阈值（0 表示按模型可用窗口 80% 动态计算）
@@ -202,6 +205,8 @@ public:
 
   Result<NativeUiConfig> load() const;
   Result<void> save(const NativeUiConfig& cfg) const;
+  // 仅原位更新 dsh-native/config.json 中的更新渠道与解锁标志（线程安全、不触碰其他字段或 cordis.patch.yml）
+  Result<void> saveNativeUpdateFields(std::string_view channel, bool unlocked) const;
 
   // 层叠读取 $DSH_HOME/cordis.patch.yml 与 profiles/desktop/cordis.patch.yml 的自定义 MCP 快照与 revision
   Result<McpPatchSnapshot> loadMcpPatchSnapshot() const;

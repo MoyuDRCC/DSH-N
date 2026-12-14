@@ -507,6 +507,10 @@ void AppController::loadSessionEventsSnapshotAsync(
 void AppController::sendFollowUpToSession(std::string_view session_id,
                                           std::string message,
                                           std::function<void(bool)> on_done) {
+  if (update_install_locked_) {
+    if (on_done) on_done(false);
+    return;
+  }
   if (session_id.empty() || message.empty()) return;
   if (session_id == active_session_id_) {
     dispatchPromptTurn(std::move(message), {}, false);

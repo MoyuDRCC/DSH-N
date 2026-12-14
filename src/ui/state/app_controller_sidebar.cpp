@@ -202,6 +202,24 @@ void AppController::showSidebarToast(std::wstring message,
   notifyUiChanged();
 }
 
+void AppController::showActionToast(std::wstring message,
+                                    ToastTone tone,
+                                    std::wstring action_label,
+                                    std::function<void()> on_action,
+                                    int duration_ms) {
+  SidebarToastNotice notice;
+  notice.id = ++sidebar_toast_seq_;
+  notice.message = std::move(message);
+  notice.tone = tone;
+  notice.action_label = std::move(action_label);
+  notice.action_callback = std::move(on_action);
+  const int64_t ttl_ms = (duration_ms > 0) ? static_cast<int64_t>(duration_ms)
+                                           : static_cast<int64_t>(computeToastHoldMs(notice.message.size()));
+  notice.expires_ms = nowEpochMs() + ttl_ms;
+  sidebar_toast_ = std::move(notice);
+  notifyUiChanged();
+}
+
 void AppController::dismissSidebarToast() {
   if (!sidebar_toast_.has_value()) return;
   sidebar_toast_.reset();
@@ -1128,7 +1146,7 @@ std::wstring AppController::addScheduledTaskTyped(std::string title,
 }
 
 void AppController::runScheduledTaskNow(const std::string& task_id) {
-  if (task_id.empty() || !schedule_service_) return;
+  if (update_install_locked_ || task_id.empty() || !schedule_service_) return;
   auto self = shared_from_this();
   pool_.post([self, task_id]() {
     auto res = self->schedule_service_->runNow(task_id);

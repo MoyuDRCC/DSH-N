@@ -85,9 +85,17 @@ bool SessionTurnPump::isPumpingSession(std::string_view session_id) const {
   return pumping_sessions_.contains(std::string(session_id));
 }
 
+bool SessionTurnPump::hasActivePumps() const {
+  std::scoped_lock lk(mu_);
+  return !pumping_sessions_.empty();
+}
+
 void SessionTurnPump::ensurePumpWorkerScheduled(const std::shared_ptr<AgentLoop>& loop,
                                                 bool allow_wake_cancelled) {
-  if (!loop || stopped_.load(std::memory_order_acquire)) return;
+  if (!loop || stopped_.load(std::memory_order_acquire) ||
+      admission_locked_.load(std::memory_order_acquire)) {
+    return;
+  }
   const std::string sid = loop->sessionId();
 
   // 若会话已处于 Running 状态（如正在由桌面端或另一个泵线程驱动），入队消息会被该轮自动消费
@@ -148,6 +156,10 @@ Result<WakeupDeliveryOutcome> SessionTurnPump::wakeSession(
   if (stopped_.load(std::memory_order_acquire) || !session_mgr_) {
     return Error::make(ErrorDomain::Cancelled, "PUMP_STOPPED", "SessionTurnPump is stopped");
   }
+  if (admission_locked_.load(std::memory_order_acquire)) {
+    return Error::make(ErrorDomain::Cancelled, "UPDATE_INSTALL_LOCKED",
+                       "New turns are blocked while preparing update installation");
+  }
   if (session_id.empty()) {
     return Error::make(ErrorDomain::Internal, "EMPTY_SESSION_ID", "Target session_id is empty");
   }
@@ -172,6 +184,10 @@ Result<WakeupDeliveryOutcome> SessionTurnPump::wakeOrCreateSession(
     nlohmann::json source) {
   if (stopped_.load(std::memory_order_acquire) || !session_mgr_) {
     return Error::make(ErrorDomain::Cancelled, "PUMP_STOPPED", "SessionTurnPump is stopped");
+  }
+  if (admission_locked_.load(std::memory_order_acquire)) {
+    return Error::make(ErrorDomain::Cancelled, "UPDATE_INSTALL_LOCKED",
+                       "New turns are blocked while preparing update installation");
   }
 
   const std::string sid = reserved_session_id.empty()
@@ -221,7 +237,8 @@ void SessionTurnPump::notifyBackgroundJobExited(
     int exit_code,
     std::string_view description,
     std::string_view combined_output) {
-  if (stopped_.load(std::memory_order_acquire) || session_id.empty() || job_id.empty() || !session_mgr_) {
+  if (stopped_.load(std::memory_order_acquire) || admission_locked_.load(std::memory_order_acquire) ||
+      session_id.empty() || job_id.empty() || !session_mgr_) {
     return;
   }
 

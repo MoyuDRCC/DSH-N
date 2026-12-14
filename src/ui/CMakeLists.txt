@@ -93,6 +93,7 @@ add_library(dsh_ui STATIC
   state/app_controller_sidebar.cpp
   state/app_controller_ssh.cpp
   state/app_controller_turn.cpp
+  state/app_controller_update.cpp
   state/connectors_controller.cpp
   state/dock_file_ops.cpp
   state/dock_workbench_persist.cpp
@@ -132,6 +133,7 @@ add_library(dsh_ui STATIC
   views/shell/dock_review_view.cpp
   views/shell/modals_view.cpp
   views/shell/ssh_workspace_modal.cpp
+  views/shell/update_views.cpp
   views/chat/action_card_view.cpp
   views/chat/chat_cards_view.cpp
   views/chat/chat_center_view.cpp
@@ -212,6 +214,7 @@ target_link_libraries(dsh_ui
     dsh::agent
     dsh::llm
     dsh::compat
+    dsh::update
     dsh::net
     dsh::base
     elcpp::elcpp

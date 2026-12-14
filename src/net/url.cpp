@@ -159,6 +159,11 @@ void ensureWinsock() {
 }  // namespace
 
 Result<ParsedUrl> parseHttpUrl(std::string_view raw_url) {
+  for (unsigned char ch : raw_url) {
+    if (ch <= 0x20 || ch == 0x7F) {
+      return Error::make(ErrorDomain::Network, "INVALID_URL", "URL contains control characters or whitespace");
+    }
+  }
   const size_t scheme_end = raw_url.find("://");
   if (scheme_end == std::string_view::npos) {
     return Error::make(ErrorDomain::Network, "INVALID_URL", "URL missing scheme");

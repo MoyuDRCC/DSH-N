@@ -111,6 +111,9 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
       schedule_service_(std::make_shared<agent::ScheduleService>(dsh_home_ / "storages", bus_)) {
   if (auto loaded_cfg = config_store_->load(); loaded_cfg) {
     config_ = std::move(loaded_cfg.value());
+  } else {
+    config_.update_config_error = (loaded_cfg.error().domain == ErrorDomain::Format) ? "format" : "read";
+    initial_update_config_error_detail_ = loaded_cfg.error().message;
   }
   I18nCatalog::shared().configure(dsh_home_, config_.language);
   loadPersistedUiState();
@@ -269,6 +272,7 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
   dock_state_.initDefaultTabs();
   schedule_service_->loadFromDisk(active_session_id_);
   syncScheduledItemsFromService();
+  initUpdater();
   // 启动时在后台线程池异步清理过期 spill 与临时粘贴图片，避免目录无限膨胀
   if (att_store_) {
     pool_.post([store = att_store_, home = dsh_home_]() {
@@ -375,6 +379,7 @@ void AppController::shutdown() {
   }
   if (ui_plugin_host_) ui_plugin_host_->beginShutdown();
   if (connectors_ctrl_) connectors_ctrl_->shutdown();
+  if (updater_) updater_->shutdown();
   sidebar_search_stop_.request_stop();
   app_stop_.request_stop();
   md_image_cache_.reset();
@@ -520,7 +525,10 @@ void AppController::applySystemPreferences(const el::Platform::SystemPreferences
 }
 
 void AppController::bindWindow(el::WindowPostToken token) {
-  win_token_ = std::move(token);
+  {
+    std::scoped_lock lk(win_token_mu_);
+    win_token_ = std::move(token);
+  }
 
   std::weak_ptr<AppController> weak_self = shared_from_this();
   if (el::Platform* plat = el::platformOrNull()) {
@@ -926,13 +934,23 @@ void AppController::editQueuedPrompt(const std::string& id, std::wstring new_tex
 }
 
 void AppController::postUi(el::Slot fn, el::PostScope scope) {
-  if (win_token_.valid()) {
-    el::postToWindow(win_token_, std::move(fn), scope);
+  el::WindowPostToken tok;
+  {
+    std::scoped_lock lk(win_token_mu_);
+    tok = win_token_;
+  }
+  if (tok.valid()) {
+    el::postToWindow(tok, std::move(fn), scope);
   }
 }
 
 void AppController::notifyUiChanged() {
-  if (!win_token_.valid()) return;
+  bool valid = false;
+  {
+    std::scoped_lock lk(win_token_mu_);
+    valid = win_token_.valid();
+  }
+  if (!valid) return;
   auto weak = weak_from_this();
   postUi([weak]() {
     if (auto self = weak.lock()) {
@@ -946,7 +964,12 @@ void AppController::notifyUiChanged() {
 }
 
 void AppController::notifyChatStreamChanged() {
-  if (!win_token_.valid()) return;
+  bool valid = false;
+  {
+    std::scoped_lock lk(win_token_mu_);
+    valid = win_token_.valid();
+  }
+  if (!valid) return;
   if (chat_stream_rev_state_.has_value() && chat_stream_rev_state_->valid() &&
       el::currentWindow() != nullptr && !el::detail::isComposing()) {
     chat_stream_rev_state_->set(chat_stream_rev_state_->peek() + 1u);
@@ -1011,7 +1034,7 @@ float AppController::windowWidth() const noexcept {
 }
 
 bool AppController::sendTimelineFollowUp(std::string message_utf8) {
-  if (message_utf8.empty() || active_session_id_.empty()) return false;
+  if (update_install_locked_ || message_utf8.empty() || active_session_id_.empty()) return false;
   // 运行中走 Steering 立即在当前步骤后注入（对齐原版 actions.ts prompt(..., 'steer')），空闲时直接发起新轮次
   if (tryEnqueueRunningTurn(message_utf8, agent::InboxTarget::Steering, {})) {
     notifyUiChanged();
@@ -1537,9 +1560,15 @@ void AppController::togglePlanMode() {
 void AppController::persistConfigAsync() {
   auto cfg_copy = config_;
   auto store = config_store_;
+  auto strand_upd = strand_update_fields_;
   auto self = shared_from_this();
   pending_config_saves_.fetch_add(1, std::memory_order_acq_rel);
-  persist_strand_->post([self, store, cfg_copy = std::move(cfg_copy)]() {
+  persist_strand_->post([self, store, strand_upd, cfg_copy = std::move(cfg_copy)]() mutable {
+    // 严格复用 persist_strand_ 已提交的最新更新渠道，杜绝设置保存与渠道切换并发覆写
+    if (strand_upd && strand_upd->active) {
+      cfg_copy.update_channel = strand_upd->channel;
+      cfg_copy.update_channel_unlocked = strand_upd->unlocked;
+    }
     (void)store->save(cfg_copy);
     self->pending_config_saves_.fetch_sub(1, std::memory_order_acq_rel);
   });

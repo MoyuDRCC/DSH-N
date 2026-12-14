@@ -8,8 +8,10 @@ project(dsh_native VERSION 0.3.0 LANGUAGES C CXX)
 set(DSH_APP_VERSION_PRERELEASE "rc.1")
 if (DSH_APP_VERSION_PRERELEASE)
   set(DSH_APP_VERSION "${PROJECT_VERSION}-${DSH_APP_VERSION_PRERELEASE}")
+  set(DSH_DEFAULT_UPDATE_CHANNEL "develop")
 else()
   set(DSH_APP_VERSION "${PROJECT_VERSION}")
+  set(DSH_DEFAULT_UPDATE_CHANNEL "stable")
 endif()
 
 if (APPLE)
@@ -38,6 +40,7 @@ if (MSVC)
   target_compile_definitions(dsh_compile_flags INTERFACE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
     DSH_APP_VERSION="${DSH_APP_VERSION}"
+    DSH_DEFAULT_UPDATE_CHANNEL="${DSH_DEFAULT_UPDATE_CHANNEL}"
     DSH_APP_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
     DSH_APP_VERSION_MINOR=${PROJECT_VERSION_MINOR}
     DSH_APP_VERSION_PATCH=${PROJECT_VERSION_PATCH}
@@ -49,6 +52,7 @@ elseif (UNIX AND NOT APPLE)
   )
   target_compile_definitions(dsh_compile_flags INTERFACE
     DSH_APP_VERSION="${DSH_APP_VERSION}"
+    DSH_DEFAULT_UPDATE_CHANNEL="${DSH_DEFAULT_UPDATE_CHANNEL}"
     DSH_APP_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
     DSH_APP_VERSION_MINOR=${PROJECT_VERSION_MINOR}
     DSH_APP_VERSION_PATCH=${PROJECT_VERSION_PATCH}
@@ -62,6 +66,7 @@ endif()
 add_subdirectory(src/base)
 add_subdirectory(src/net)
 add_subdirectory(src/compat)
+add_subdirectory(src/update)
 add_subdirectory(src/account)
 add_subdirectory(src/llm)
 add_subdirectory(src/agent)

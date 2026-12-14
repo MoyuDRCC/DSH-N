@@ -20,6 +20,7 @@
 #include "ui/state/dock_workbench_state.h"
 #include "ui/state/interaction_gate.h"
 #include "ui/theme/i18n_catalog.h"
+#include "update/update_coordinator.h"
 
 #include <atomic>
 #include <deque>
@@ -479,6 +480,11 @@ public:
                         std::string undo_archive_session_id = {},
                         bool show_filter_archived = false,
                         int duration_ms = 0);
+  void showActionToast(std::wstring message,
+                       ToastTone tone,
+                       std::wstring action_label,
+                       std::function<void()> on_action,
+                       int duration_ms = 0);
   void showPluginToast(std::wstring message,
                        ToastTone tone,
                        std::wstring action_label,
@@ -533,6 +539,49 @@ public:
   void setActionCardsEnabled(bool enabled);
   void setSessionLogUploadEnabled(bool enabled);
   void setUpdateChannel(std::string channel);
+  void selectUpdateChannel(std::string channel, bool unlock_nightly = false);
+  void bindUpdateHostCallbacks(std::function<void()> on_focus,
+                               std::function<void()> on_quit,
+                               std::function<bool()> is_window_visible = {});
+  void startUpdateSchedule();
+  void onWindowActivatedForUpdateCheck();
+  void openUpdatePrompt(bool manual = false);
+  void startUpdateDownload();
+  void confirmInstallAndRestart();
+  void dismissUpdateDialog();
+  void toggleUpdateDialogDetails();
+  void reloadUpdateSettingsFromDisk();
+  void revealUpdateConfigFile();
+  bool hasActiveUpdateBlockingTasks() const;
+  std::optional<update::PendingUpdateHandoff> takePendingUpdateHandoff();
+
+  struct UpdateDialogState {
+    enum class Kind : uint8_t {
+      None,
+      Checking,
+      UpToDate,
+      Available,
+      DownloadingInfo,
+      ReadyConfirm,
+      ActiveTasksConfirm,
+      Failure,
+      ConfigError,
+    };
+    Kind kind = Kind::None;
+    uint64_t generation = 0;
+    std::string version;
+    bool had_active_tasks = false;
+    update::UpdateFailureKind failure_kind = update::UpdateFailureKind::None;
+    std::string config_error;
+    std::string config_file_path;
+    std::string technical_details;
+    bool details_expanded = false;
+    bool reloading = false;
+  };
+  const update::UpdateSnapshot& updateSnapshot() const noexcept { return update_snapshot_; }
+  const UpdateDialogState& updateDialog() const noexcept { return update_dialog_; }
+  bool isUpdateDialogOpen() const noexcept { return update_dialog_.kind != UpdateDialogState::Kind::None; }
+  bool isUpdateInstallLocked() const noexcept { return update_install_locked_; }
   void setDefaultPermissionMode(std::string mode);
   void setShortcutsModalOpen(bool open);
   void setCustomShortcut(std::string command_id, const el::KeyChord& chord);
@@ -1175,6 +1224,7 @@ private:
   std::shared_ptr<agent::ScheduleService> schedule_service_;
   std::vector<ScheduledItemView> scheduled_items_view_;
 
+  mutable std::mutex win_token_mu_;
   el::WindowPostToken win_token_;
   std::optional<el::State<uint64_t>> ui_rev_state_;
   std::optional<el::State<uint64_t>> chat_stream_rev_state_;
@@ -1393,6 +1443,29 @@ private:
   void syncLiveProjectionPrefs();
   void applyCurrentThemeToUi();
   void scanCrashDumpsOnStartup();
+  void initUpdater();
+  void openUpdateReadyOrActiveDialog(const std::string& version, uint64_t generation);
+  void openUpdateFailureDialog(const update::UpdateSnapshot& snap);
+
+  std::unique_ptr<update::UpdateCoordinator> updater_;
+  update::UpdateSnapshot update_snapshot_;
+  UpdateDialogState update_dialog_;
+  std::string initial_update_config_error_detail_;
+  struct StrandUpdateFields {
+    bool active = false;
+    std::string channel;
+    bool unlocked = false;
+  };
+  std::shared_ptr<StrandUpdateFields> strand_update_fields_ = std::make_shared<StrandUpdateFields>();
+  bool update_install_locked_ = false;
+  uint64_t update_prompt_check_seq_ = 0;
+  uint64_t update_prompt_check_token_ = 0;
+  bool update_prompt_after_download_ = false;
+  bool pending_ready_prompt_ = false;
+  std::optional<update::PendingUpdateHandoff> pending_update_handoff_;
+  std::function<void()> update_focus_handler_;
+  std::function<void()> update_quit_handler_;
+  std::function<bool()> update_window_visible_handler_;
 
   std::atomic<int> pending_config_saves_{0};
 

@@ -1008,3 +1008,20 @@ extern "C" __declspec(dllexport) int __cdecl InstallerCleanUninstallPath(LPCWSTR
     RegCloseKey(hk);
     return changed ? 1 : 0;
 }
+
+// 静默在线更新阶段等待旧主进程优雅退出（严格校验纯 ASCII 十进制 PID，超时交由 InstallerTerminateDirProcesses 清理）。
+extern "C" __declspec(dllexport) int __cdecl InstallerWaitProcessExit(LPCWSTR pidStr, unsigned int timeoutMs) {
+    if (!pidStr || !*pidStr) return 0;
+    unsigned long long parsed = 0;
+    for (const wchar_t* p = pidStr; *p; ++p) {
+        if (*p < L'0' || *p > L'9') return 0;
+        parsed = parsed * 10ULL + static_cast<unsigned long long>(*p - L'0');
+        if (parsed > 0xFFFFFFFFULL) return 0;
+    }
+    if (parsed == 0) return 0;
+    HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(parsed));
+    if (!proc) return 0;
+    const DWORD waitRes = WaitForSingleObject(proc, static_cast<DWORD>(timeoutMs));
+    CloseHandle(proc);
+    return waitRes == WAIT_OBJECT_0 ? 0 : 1;
+}

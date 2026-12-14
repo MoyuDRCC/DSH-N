@@ -21,6 +21,7 @@
 namespace dsh::ui {
 
 bool AppController::closeTopmostModal() {
+  if (isUpdateDialogOpen()) { dismissUpdateDialog(); return true; }
   if (ui_plugin_host_ && ui_plugin_host_->closeTopmostPluginModal()) return true;
   if (mcp_import_modal_open_) {
     // 导入进行中阻断关闭，避免绕过弹窗 beforeClose 锁闭保护

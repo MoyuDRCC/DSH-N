@@ -308,6 +308,7 @@ bool AppController::isModalObscuringWebView() const noexcept {
          isCreateScheduleModalOpen() || isSshWorkspaceModalOpen() ||
          pendingSshTofuQuestion().has_value() ||
          isSignInModalOpen() || isSignOutModalOpen() || isQuitConfirmModalOpen() ||
+         isUpdateDialogOpen() ||
          isMcpImportModalOpen() || isChatImportModalOpen() ||
          has_plugins_connector_modal ||
          (ui_plugin_host_ && ui_plugin_host_->hasActivePluginModal());

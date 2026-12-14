@@ -2,6 +2,7 @@
 
 #include "base/utf.h"
 #include "ui/theme/dsh_icons.h"
+#include "ui/theme/motion_primitives.h"
 #include "ui/views/settings/settings_views.h"
 #include "ui/widgets/view_common.h"
 
@@ -196,11 +197,13 @@ void renderPillSelector(const DshPalette& pal,
                         const std::vector<PillOption>& options,
                         std::wstring_view current_value,
                         std::function<void(std::wstring)> on_select,
-                        float menu_width) {
+                        float menu_width,
+                        bool busy,
+                        std::wstring_view fallback_label) {
   auto open_st = el::ui::UseState(false);
   auto hide_fn = el::ui::UseState(std::make_shared<std::function<void()>>());
 
-  std::wstring active_label(current_value);
+  std::wstring active_label(fallback_label.empty() ? current_value : fallback_label);
   for (const auto& opt : options) {
     if (opt.value == current_value) {
       active_label = opt.label;
@@ -208,9 +211,15 @@ void renderPillSelector(const DshPalette& pal,
     }
   }
 
+  if (busy && open_st.peek()) {
+    if (hide_fn.peek() && *hide_fn.peek()) (*hide_fn.peek())();
+    open_st.mutate() = false;
+  }
+
   el::ui::PopoverProps pp;
   pp.placement = el::Placement::BelowEnd;
   pp.trigger = el::ui::PopoverTrigger::Click;
+  pp.disabled = busy;
   pp.showArrow = false;
   pp.menuSurface = true;
   pp.paddingX = 4.f;
@@ -225,15 +234,17 @@ void renderPillSelector(const DshPalette& pal,
   el::ui::Popover(
       pp,
       [&]() {
+        el::Modifier trig_mod = el::Mod()
+                                    .fixedHeight(36.f)
+                                    .padding(14.f, 0.f)
+                                    .gapSize(12.f)
+                                    .alignItems(el::Align::Center)
+                                    .cursorShape(busy ? el::CursorShape::Arrow : el::CursorShape::Hand);
+        if (busy) trig_mod.opacity(0.75f);
         renderHoverSurface(
             el::LayoutKind::Row,
-            el::Mod()
-                .fixedHeight(36.f)
-                .padding(14.f, 0.f)
-                .gapSize(12.f)
-                .alignItems(el::Align::Center)
-                .cursorShape(el::CursorShape::Hand),
-            pal.bg_module_platform, pal.bg_hover, 12.f, el::Color(0u), 0.f, {},
+            std::move(trig_mod),
+            pal.bg_module_platform, busy ? pal.bg_module_platform : pal.bg_hover, 12.f, el::Color(0u), 0.f, {},
             [&]() {
               el::FontSpec lf = el::Tok::font(el::Tk::kFontBase);
               lf.size = 14.f;
@@ -244,7 +255,11 @@ void renderPillSelector(const DshPalette& pal,
               lp.maxLines = 1;
               el::ui::Text(lp);
 
-              renderAnimatedChevron(open_st.get(), 14.f, pal.text_primary);
+              if (busy) {
+                renderStateDot(SessionDotState::Ongoing, pal.text_primary, 14.f);
+              } else {
+                renderAnimatedChevron(open_st.get(), 14.f, pal.text_primary);
+              }
             });
       },
       [&]() {

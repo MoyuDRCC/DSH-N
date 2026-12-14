@@ -29,6 +29,11 @@ public:
   ~SessionTurnPump() override;
 
   void stop();
+  // 更新安装确认期准入锁：锁定后拒绝后台定时任务/子代理唤醒新轮次，避免重启移交前再启任务
+  void setAdmissionLocked(bool locked) noexcept {
+    admission_locked_.store(locked, std::memory_order_release);
+  }
+  bool hasActivePumps() const;
 
   // 当用户在某会话主动发送消息时重置后台作业连续唤醒熔断计数
   void resetJobWakeCounter(std::string_view session_id);
@@ -74,6 +79,7 @@ private:
   ThreadPool& pool_;
   std::stop_source stop_src_;
   std::atomic<bool> stopped_{false};
+  std::atomic<bool> admission_locked_{false};
   std::shared_ptr<SubGuard> sub_guard_;
   Subscription event_sub_;
   Subscription idle_pending_sub_;

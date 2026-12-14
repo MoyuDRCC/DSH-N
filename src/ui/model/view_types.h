@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,7 @@ struct SidebarToastNotice {
   std::string action_plugin_id;
   std::string action_id;
   nlohmann::json action_payload = nlohmann::json::object();
+  std::function<void()> action_callback;
 };
 
 struct SidebarActionModal {

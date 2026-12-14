@@ -376,7 +376,7 @@ std::vector<llm::ContentBlock> AppController::encodeImageAttachmentBlocks(
 }
 
 void AppController::steerQueuedPrompt(const std::string& id) {
-  if (id.empty()) return;
+  if (update_install_locked_ || id.empty()) return;
   if (!isAgentRunning()) {
     // 停止后处于空闲态时，将选中排队项作为首轮立即发出，其余保留项按原序重新挂入新轮次队列
     std::optional<QueuedPromptItem> chosen;
@@ -413,7 +413,7 @@ void AppController::steerQueuedPrompt(const std::string& id) {
 }
 
 void AppController::steerAllQueuedPrompts() {
-  if (queued_prompts_.empty()) return;
+  if (update_install_locked_ || queued_prompts_.empty()) return;
   if (!isAgentRunning()) {
     for (const auto& q : queued_prompts_) {
       if (!q.steering) {
@@ -520,7 +520,7 @@ SessionPanelSnapshot AppController::buildActiveSessionPanelSnapshot() const {
 }
 
 void AppController::forkSideSession(std::string initial_prompt, el::dock::PaneId target_pane) {
-  if (!isSidechatEnabled()) return;
+  if (update_install_locked_ || !isSidechatEnabled()) return;
   if (active_session_id_.empty() || active_log_path_.empty()) {
     showSidebarToast(std::wstring(tr(L"请先开始对话后再使用 /side 侧边对话",
                                      L"Start a conversation before opening a side chat")),

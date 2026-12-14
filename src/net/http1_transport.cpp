@@ -720,6 +720,12 @@ public:
                                "Cross-origin redirect blocked: " + next_url);
           }
 
+          if (initial_req.on_redirect) {
+            if (auto vr = initial_req.on_redirect(next_url); !vr) {
+              return vr.error();
+            }
+          }
+
           if (!same_origin) {
             std::erase_if(cur_headers, [](const auto& kv) {
               return isSensitiveRedirectHeader(toLowerAscii(kv.first));

@@ -151,6 +151,7 @@ bool noBlockingModal(const std::shared_ptr<AppController>& ctrl) {
          !ctrl->isRenameModalOpen() &&
          !ctrl->isCreateScheduleModalOpen() &&
          !ctrl->isQuitConfirmModalOpen() &&
+         !ctrl->isUpdateDialogOpen() &&
          !ctrl->isSignInModalOpen() &&
          !ctrl->isSignOutModalOpen() &&
          !ctrl->isSshWorkspaceModalOpen() &&

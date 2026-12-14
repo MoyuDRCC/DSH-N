@@ -36,7 +36,7 @@
 namespace dsh::ui {
 
 void AppController::regenerateLastResponse() {
-  if (isAgentRunning()) return;
+  if (update_install_locked_ || isAgentRunning()) return;
   std::wstring last_prompt;
   int last_turn = 0;
   for (auto it = active_items_.rbegin(); it != active_items_.rend(); ++it) {
@@ -165,7 +165,7 @@ void AppController::setItemFeedback(uint64_t stable_id,
 }
 
 void AppController::sendQuickPrompt(std::wstring prompt) {
-  if (isAgentRunning() || prompt.empty()) return;
+  if (update_install_locked_ || isAgentRunning() || prompt.empty()) return;
   dispatchPromptTurn(utf::wideToUtf8(prompt), {}, false);
 }
 
@@ -308,6 +308,7 @@ bool AppController::tryExecuteBareSlashCommand(std::wstring_view cmd_name) {
 }
 
 void AppController::sendPrompt(bool use_complementary) {
+  if (update_install_locked_) return;
   std::string prompt = utf::wideToUtf8(composer_draft_);
   auto trimAscii = [](std::string& s) {
     size_t b = 0;
@@ -482,6 +483,7 @@ void AppController::sendPrompt(bool use_complementary) {
 
 void AppController::dispatchQueuedSequenceFromIdle(QueuedPromptItem first,
                                                    std::vector<QueuedPromptItem> rest) {
+  if (update_install_locked_) return;
   // 一次性摘除旧收件箱条目并清空 UI 队列，避免逐条 removeQueuedPrompt 触发多次加锁与重绘
   std::vector<std::string> ids_to_remove;
   ids_to_remove.reserve(queued_prompts_.size());
@@ -1000,6 +1002,11 @@ void AppController::dismissActiveSendErrorNotice() {
 void AppController::dispatchPromptTurn(std::string prompt,
                                        std::vector<std::wstring> attached_paths,
                                        bool use_complementary) {
+  if (update_install_locked_) {
+    status_banner_ = std::wstring(tr(L"正在准备重启安装更新…", L"Preparing to restart for update…"));
+    notifyUiChanged();
+    return;
+  }
   send_error_notices_.erase(active_session_id_);
   const std::string user_visible_prompt = prompt;
 
@@ -1729,7 +1736,7 @@ void AppController::stopActiveTurn() {
 }
 
 void AppController::compactActiveSession() {
-  if (isAgentRunning() || active_session_id_.empty()) return;
+  if (update_install_locked_ || isAgentRunning() || active_session_id_.empty()) return;
   const std::string target_sid = active_session_id_;
   std::shared_ptr<agent::AgentLoop> ag = findLiveAgentFor(target_sid);
   if (!ag) {
@@ -1848,7 +1855,7 @@ void AppController::resolveSshTofuQuestion(bool trust) {
 }
 
 void AppController::approvePlanAndExecute() {
-  if (isAgentRunning()) return;
+  if (update_install_locked_ || isAgentRunning()) return;
   if (auto pr = pendingPlanReview(); pr.has_value() && !active_session_id_.empty()) {
     dismissed_plan_ids_[active_session_id_] = pr->item_stable_id;
   }
@@ -1871,6 +1878,7 @@ void AppController::approvePlanAndExecute() {
 }
 
 void AppController::requestPlanRevision(std::wstring feedback) {
+  if (update_install_locked_) return;
   if (!plan_mode_) {
     plan_mode_ = true;
     if (auto ag = findLiveAgentFor(active_session_id_)) ag->setPlanMode(true);

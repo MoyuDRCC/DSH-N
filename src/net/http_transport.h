@@ -34,6 +34,7 @@ struct HttpRequest {
   int max_redirects = 5;
   bool enforce_public_ip = false;           // web_fetch 必须为 true（全路径公网 IP 校验与 Socket 级钉扎）
   bool block_cloud_metadata = false;        // 跨重定向与 DNS 解析全链路阻断云厂商元数据 IMDS 端点
+  std::function<Result<void>(std::string_view next_url)> on_redirect;  // 可选逐跳重定向目标校验钩子
   std::function<void(const HttpResponseMeta&)> on_headers;  // 最终响应头到达即回调（早于首个正文分片）
 };
 

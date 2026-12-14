@@ -194,10 +194,23 @@ Result<NativeUiConfig> ConfigStore::load() const {
   }
 
   // 2. DSH-N 特有配置唯一来源：dsh-native/config.json（绝不读取或覆盖原版共享字段）
+  std::error_code cfg_ec;
+  const bool native_exists = std::filesystem::exists(toNativeLongPath(native_config_path_), cfg_ec);
+  if (cfg_ec) {
+    return Error::make(ErrorDomain::Io, "CONFIG_READ_FAILED",
+                       "Cannot access dsh-native/config.json: " + cfg_ec.message());
+  }
   std::ifstream in(toNativeLongPath(native_config_path_), std::ios::binary);
+  if (native_exists && !in.is_open()) {
+    return Error::make(ErrorDomain::Io, "CONFIG_READ_FAILED",
+                       "Cannot open dsh-native/config.json for reading");
+  }
   if (in.is_open()) {
     std::ostringstream ss;
     ss << in.rdbuf();
+    if (in.bad()) {
+      return Error::make(ErrorDomain::Io, "CONFIG_READ_FAILED", "I/O error reading dsh-native/config.json");
+    }
 
     nlohmann::json j;
     try {
@@ -205,6 +218,10 @@ Result<NativeUiConfig> ConfigStore::load() const {
     } catch (const std::exception& e) {
       return Error::make(ErrorDomain::Format, "CONFIG_PARSE_FAILED",
                          std::string("Invalid dsh-native/config.json: ") + e.what());
+    }
+    if (!j.is_object()) {
+      return Error::make(ErrorDomain::Format, "CONFIG_PARSE_FAILED",
+                         "Invalid dsh-native/config.json: root must be a JSON object");
     }
 
     auto getVal = [&](const char* camel, const char* snake, auto fallback) {
@@ -227,9 +244,38 @@ Result<NativeUiConfig> ConfigStore::load() const {
         getVal("composerPresetNoticeDismissed", "composer_preset_notice_dismissed", cfg.composer_preset_notice_dismissed);
     cfg.worktree_use_branch_prefix =
         getVal("worktreeUseBranchPrefix", "worktree_use_branch_prefix", cfg.worktree_use_branch_prefix);
-    cfg.update_channel = getVal("updateChannel", "update_channel", cfg.update_channel);
-    if (cfg.update_channel != "stable" && cfg.update_channel != "nightly") {
-      cfg.update_channel = "stable";
+    cfg.update_config_error.clear();
+    const bool has_channel_key = j.contains("updateChannel") || j.contains("update_channel");
+    if (has_channel_key) {
+      const auto& cv = j.contains("updateChannel") ? j["updateChannel"] : j["update_channel"];
+      if (!cv.is_string()) {
+        cfg.update_config_error = "channel";
+      } else {
+        const std::string ch = cv.get<std::string>();
+        if (ch.empty() || ch == "stable" || ch == "develop" || ch == "nightly") {
+          cfg.update_channel = ch;
+        } else {
+          cfg.update_config_error = "channel";
+        }
+      }
+    }
+    const bool has_unlock_key = j.contains("updateChannelUnlocked") || j.contains("update_channel_unlocked");
+    if (has_unlock_key) {
+      const auto& uv = j.contains("updateChannelUnlocked") ? j["updateChannelUnlocked"] : j["update_channel_unlocked"];
+      if (!uv.is_boolean()) {
+        if (cfg.update_config_error.empty()) cfg.update_config_error = "format";
+      } else {
+        cfg.update_channel_unlocked = uv.get<bool>();
+      }
+    }
+    const bool has_mirror_key = j.contains("updateMirrorUrl") || j.contains("update_mirror_url");
+    if (has_mirror_key) {
+      const auto& mv = j.contains("updateMirrorUrl") ? j["updateMirrorUrl"] : j["update_mirror_url"];
+      if (!mv.is_string()) {
+        if (cfg.update_config_error.empty()) cfg.update_config_error = "format";
+      } else {
+        cfg.update_mirror_url = mv.get<std::string>();
+      }
     }
     if (j.contains("customShortcuts") && j["customShortcuts"].is_object()) {
       for (auto it = j["customShortcuts"].begin(); it != j["customShortcuts"].end(); ++it) {
@@ -500,7 +546,9 @@ Result<void> ConfigStore::save(const NativeUiConfig& cfg) const {
   j["trayNoticeShown"] = cfg.tray_notice_shown;
   j["composerPresetNoticeDismissed"] = cfg.composer_preset_notice_dismissed;
   j["worktreeUseBranchPrefix"] = cfg.worktree_use_branch_prefix;
-  j["updateChannel"] = cfg.update_channel;
+  if (!cfg.update_channel.empty()) j["updateChannel"] = cfg.update_channel;
+  if (cfg.update_channel_unlocked) j["updateChannelUnlocked"] = true;
+  if (!cfg.update_mirror_url.empty()) j["updateMirrorUrl"] = cfg.update_mirror_url;
   j["customShortcuts"] = std::move(shortcuts_obj);
   j["maxAgentSteps"] = cfg.max_agent_steps;
   j["autoCompactTokens"] = cfg.auto_compact_tokens;
@@ -532,6 +580,49 @@ Result<void> ConfigStore::save(const NativeUiConfig& cfg) const {
     j["lspServers"] = std::move(lsps);
   }
   j["plugins"] = std::move(plugins_obj);
+
+  return writeFileAtomic(native_config_path_, j.dump(2) + "\n", false);
+}
+
+Result<void> ConfigStore::saveNativeUpdateFields(std::string_view channel, bool unlocked) const {
+  std::scoped_lock lk(state_mu_);
+  auto lock = FileLock::acquire(native_config_path_, 5'000);
+  if (!lock) return lock.error();
+  nlohmann::json j = nlohmann::json::object();
+  std::error_code ec;
+  const bool exists = std::filesystem::exists(toNativeLongPath(native_config_path_), ec);
+  if (ec) {
+    return Error::make(ErrorDomain::Io, "CONFIG_READ_FAILED",
+                       "Cannot access dsh-native/config.json: " + ec.message());
+  }
+  if (exists) {
+    std::ifstream in(toNativeLongPath(native_config_path_), std::ios::binary);
+    if (!in.is_open()) {
+      return Error::make(ErrorDomain::Io, "CONFIG_READ_FAILED",
+                         "Cannot open dsh-native/config.json for reading");
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    try {
+      j = nlohmann::json::parse(ss.str());
+    } catch (const std::exception& e) {
+      return Error::make(ErrorDomain::Format, "CONFIG_PARSE_FAILED",
+                         std::string("Invalid dsh-native/config.json: ") + e.what());
+    }
+    if (!j.is_object()) {
+      return Error::make(ErrorDomain::Format, "CONFIG_PARSE_FAILED",
+                         "Invalid dsh-native/config.json: root must be a JSON object");
+    }
+  } else {
+    j["version"] = 1;
+  }
+
+  j.erase("update_channel");
+  j.erase("update_channel_unlocked");
+  if (!channel.empty()) j["updateChannel"] = std::string(channel);
+  else j.erase("updateChannel");
+  if (unlocked) j["updateChannelUnlocked"] = true;
+  else j.erase("updateChannelUnlocked");
 
   return writeFileAtomic(native_config_path_, j.dump(2) + "\n", false);
 }

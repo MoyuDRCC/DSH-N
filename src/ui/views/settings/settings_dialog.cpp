@@ -65,7 +65,8 @@ void renderSettingsDialog(const std::shared_ptr<AppController>& ctrl) {
   os.margin = 0.f;
   os.dismissOnOutsideClick = false;
   os.onDismiss = [ctrl]() {
-    if (!ctrl->isShortcutsModalOpen() && !ctrl->pendingSshTofuQuestion().has_value()) {
+    if (!ctrl->isShortcutsModalOpen() && !ctrl->isUpdateDialogOpen() &&
+        !ctrl->pendingSshTofuQuestion().has_value()) {
       ctrl->setSettingsOpen(false);
     }
   };

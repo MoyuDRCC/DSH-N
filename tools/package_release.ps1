@@ -14,6 +14,7 @@ param(
   [switch]$NoInstaller,
   [switch]$NoZip,
   [string]$Version = "",
+  [string]$Channel = "",
   [string]$BuildDir = "",
   [string]$VcVarsPath = "",
   [string]$MakeNsisPath = ""
@@ -43,6 +44,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = if ($gitHash) { "$stamp-$gitHash" } else { $stamp }
   }
 }
+$Version = $Version.TrimStart('v', 'V')
 
 $StageName = "DSH-N-win64-$Version"
 $StageDir = Join-Path $DistRoot $StageName
@@ -270,11 +272,85 @@ if (-not $NoZip) {
   Write-Host "[5/5] 跳过便携压缩包..."
 }
 
+# 自动推导发行渠道（支持 -Channel 覆盖），产出 GitHub Releases 在线更新清单 release-manifest.json 与顶层 SHA256SUMS.txt
+if ([string]::IsNullOrWhiteSpace($Channel)) {
+  if ($Version -match '(?i)(^|[-.])nightly([-.]|$)') {
+    $Channel = "nightly"
+  } elseif ($Version -match '-') {
+    $Channel = "develop"
+  } else {
+    $Channel = "stable"
+  }
+}
+$ReleaseTag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
+$ManifestPath = Join-Path $DistRoot "release-manifest.json"
+$DistSumsPath = Join-Path $DistRoot "SHA256SUMS.txt"
+$Targets = [ordered]@{}
+$UploadFiles = @()
+
+if ($builtSetup -and (Test-Path $SetupPath)) {
+  $fi = Get-Item $SetupPath
+  $h = (Get-FileHash -Path $SetupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  $Targets["win-x64-setup"] = [ordered]@{
+    file   = $fi.Name
+    size   = [int64]$fi.Length
+    sha256 = $h
+  }
+  $UploadFiles += $SetupPath
+}
+if (-not $NoZip -and (Test-Path $ZipPath)) {
+  $fi = Get-Item $ZipPath
+  $h = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  $Targets["win-x64-portable"] = [ordered]@{
+    file   = $fi.Name
+    size   = [int64]$fi.Length
+    sha256 = $h
+  }
+  $UploadFiles += $ZipPath
+}
+
+if ($Targets.Count -gt 0) {
+  # 若 dist/release-manifest.json 已包含同版本的非 Windows 平台（如 linux-x64），保留合并且不复活本次跳过的 Windows 目标
+  if (Test-Path $ManifestPath) {
+    try {
+      $existing = Get-Content -Path $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($existing.version -eq $Version -and $existing.targets) {
+        foreach ($prop in $existing.targets.PSObject.Properties) {
+          if ($prop.Name -notlike "win-x64-*" -and -not $Targets.Contains($prop.Name)) {
+            $Targets[$prop.Name] = [ordered]@{
+              file   = [string]$prop.Value.file
+              size   = [int64]$prop.Value.size
+              sha256 = [string]$prop.Value.sha256
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  # 按全部合并目标统一产出 2 空格 LF 格式化 JSON 与顶层 SHA256SUMS.txt（避免覆盖 linux-x64 校验行）
+  $publishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+  $targetJsonBlocks = @()
+  $mergedSumLines = @()
+  foreach ($k in $Targets.Keys) {
+    $t = $Targets[$k]
+    $escFile = $t.file.Replace('\', '\\').Replace('"', '\"')
+    $targetJsonBlocks += "    `"$k`": {`n      `"file`": `"$escFile`",`n      `"size`": $($t.size),`n      `"sha256`": `"$($t.sha256)`"`n    }"
+    $mergedSumLines += "$($t.sha256)  $($t.file)"
+  }
+  $manifestJson = "{`n  `"version`": `"$Version`",`n  `"channel`": `"$Channel`",`n  `"published_at`": `"$publishedAt`",`n  `"tag`": `"$ReleaseTag`",`n  `"targets`": {`n" + ($targetJsonBlocks -join ",`n") + "`n  }`n}`n"
+  Write-Utf8NoBom $ManifestPath $manifestJson
+  Write-Utf8NoBom $DistSumsPath (($mergedSumLines -join "`n") + "`n")
+  $UploadFiles += $ManifestPath
+  $UploadFiles += $DistSumsPath
+}
+
 $appSizeMb = [math]::Round((Get-Item (Join-Path $StageDir "dsh_desktop.exe")).Length / 1MB, 2)
 $agentSizeKb = [math]::Round((Get-Item (Join-Path $StageDir "dsh_cua_agent.exe")).Length / 1KB, 1)
 $cliSizeMb = [math]::Round((Get-Item (Join-Path $StageDir "dsh_cli.exe")).Length / 1MB, 2)
 Write-Host ""
 Write-Host "打包完成:"
+Write-Host "  版本 / 渠道 : $Version ($Channel)"
 Write-Host "  主程序     : dsh_desktop.exe ($appSizeMb MB)"
 Write-Host "  命令行工具 : dsh_cli.exe ($cliSizeMb MB)"
 Write-Host "  隔离代理   : dsh_cua_agent.exe ($agentSizeKb KB)"
@@ -285,4 +361,13 @@ if ($builtSetup) {
 if (-not $NoZip) {
   $zipSizeMb = [math]::Round((Get-Item $ZipPath).Length / 1MB, 2)
   Write-Host "  便携压缩包 : $ZipPath ($zipSizeMb MB)"
+}
+if ($Targets.Count -gt 0) {
+  Write-Host "  更新清单   : $ManifestPath"
+  Write-Host "  顶层校验   : $DistSumsPath"
+  $preFlag = if ($Channel -eq "stable") { "" } else { " --prerelease" }
+  $quoted = ($UploadFiles | ForEach-Object { "`"$_`"" }) -join " "
+  Write-Host ""
+  Write-Host "发布到 GitHub Releases 参考命令:"
+  Write-Host "  gh release create $ReleaseTag $quoted --title `"DSH-N $Version`"$preFlag --generate-notes"
 }

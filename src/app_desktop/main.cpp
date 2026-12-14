@@ -9,6 +9,7 @@
 #include "ui/state/app_controller.h"
 #include "ui/theme/dsh_theme.h"
 #include "ui/views/shell/shell_views.h"
+#include "update/update_installer.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -278,6 +279,11 @@ void emergencyReleaseInputsOnCrash() noexcept {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // 便携版/Linux 自替换模式必须在抢占单实例互斥锁之前拦截执行并退出
+  if (auto update_rc = dsh::update::tryRunPortableSelfUpdateFromArgs(argc, argv)) {
+    return *update_rc;
+  }
+
   const auto t_start = std::chrono::steady_clock::now();
 #if !defined(_WIN32)
   inheritLoginShellEnvironment();
@@ -399,6 +405,9 @@ int main(int argc, char** argv) {
       }
       const auto post_token = el::currentWindowPostToken();
       ctrl->bindWindow(post_token);
+      if (!smoke_exit && !budget_mode) {
+        ctrl->startUpdateSchedule();
+      }
       {
         bool need_activate = false;
         {
@@ -456,10 +465,21 @@ int main(int argc, char** argv) {
   // 常规桌面启动时创建常驻系统托盘，采用无角标高对比托盘专用图标
   tray_host.main_window = win;
   if (win && !smoke_exit && !budget_mode) {
-    // 主窗重获前台焦点时轻量检测原版 cordis.patch.yml 外部变更（单次 stat，未变零开销），实现与原版 DSH 实时互通
+    ctrl->bindUpdateHostCallbacks(
+        [&app, win]() {
+          app.post(win, [win]() { activateMainWindow(win); });
+        },
+        [&app]() { app.quit(); },
+        [win]() {
+          return win && win->isVisible() && win->windowState() != el::WindowState::Minimized;
+        });
+    // 主窗重获前台焦点时轻量检测原版 cordis.patch.yml 外部变更，并经节流器触发后台更新检查
     win->setActivationChangedHandler([&app, win, ctrl](bool active) {
       if (!active) return;
-      app.post(win, [ctrl]() { ctrl->syncExternalSharedConfigIfNeeded(); });
+      app.post(win, [ctrl]() {
+        ctrl->syncExternalSharedConfigIfNeeded();
+        ctrl->onWindowActivatedForUpdateCheck();
+      });
     });
   }
   el::Tray* tray = nullptr;
@@ -590,5 +610,13 @@ int main(int argc, char** argv) {
   ctrl->shutdown();
   // 在后台任务、会话锁与持久化完全排空后再释放单实例锁，防止新实例抢占未落盘文件
   single.release();
+  // 所有数据已落盘且单实例锁已释放，在进程退出最后一步移交 NSIS 安装器或便携自替换器
+  if (auto handoff = ctrl->takePendingUpdateHandoff()) {
+    if (auto lr = dsh::update::launchUpdateHandoff(*handoff); !lr) {
+      dsh::log::error("update", "launchUpdateHandoff failed: " + lr.error().message);
+      dsh::update::writeInstallFailureRecord(
+          handoff->error_file, handoff->version, lr.error().code, lr.error().message, handoff->installer_exe);
+    }
+  }
   return rc;
 }

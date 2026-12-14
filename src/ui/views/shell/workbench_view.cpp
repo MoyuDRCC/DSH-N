@@ -8,6 +8,7 @@
 #include "ui/views/chat/chat_views.h"
 #include "ui/views/plugins/mcp_import_modal.h"
 #include "ui/views/settings/settings_views.h"
+#include "ui/views/shell/update_views.h"
 #include "ui/widgets/view_common.h"
 
 #include <algorithm>
@@ -363,6 +364,7 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
         el::ui::Key(0x534554u, [&]() { renderSettingsDialog(ctrl); });
         el::ui::Key(0x534843u, [&]() { renderShortcutsModal(ctrl); });
         el::ui::Key(0x415558u, [&]() { renderAuxModals(ctrl); });
+        el::ui::Key(0x5550444Du, [&]() { renderUpdateModals(ctrl); });
         el::ui::Key(0x494D50u, [&]() {
           ctrl->uiPluginHost().bindHostController(ctrl);
           ctrl->uiPluginHost().renderChatImportModal(ctrl, pal);

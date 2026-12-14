@@ -1555,13 +1555,6 @@ void AppController::setSessionLogUploadEnabled(bool enabled) {
   persistConfigAsync();
 }
 
-void AppController::setUpdateChannel(std::string channel) {
-  config_.update_channel = (channel == "nightly") ? "nightly" : "stable";
-  showSidebarToast(std::wstring(tr(L"更新渠道已切换", L"Update channel changed")), ToastTone::Success);
-  notifyUiChanged();
-  persistConfigAsync();
-}
-
 void AppController::setStepDisplayMode(std::string mode) {
   if (mode == "normal" || mode == "expanded") mode = "detailed";
   else if (mode != "compact" && mode != "standard" && mode != "detailed" && mode != "verbose") mode = "standard";

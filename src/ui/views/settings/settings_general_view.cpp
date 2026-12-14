@@ -170,7 +170,12 @@ void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshP
   auto confirm_auto_review = el::ui::UseState(false);
   auto auto_risk_acked = el::ui::UseState(false);
   auto fonts_expanded = el::ui::UseState(false);
+  auto nightly_clicks = el::ui::UseState(0);
+  auto confirm_nightly = el::ui::UseState(false);
   const auto& cfg = ctrl->config();
+  const auto& upd = ctrl->updateSnapshot();
+  const bool ch_error = !upd.config_error.empty();
+  const bool can_unlock_nightly = !upd.channel_unlocked && !upd.channel_changing && !ch_error;
 
   el::ui::Column(el::Mod().fillMaxWidth().padding(0.f, 8.f).gapSize(28.f), [&]() {
     // 顶部页面标题（18/500 lh28，与首张分组卡片保持 24px 视觉间距）
@@ -674,19 +679,97 @@ void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshP
       renderCliPathRow(ctrl, pal, false);
     });
 
-    // 分组五：版本与更新（当前版本）
+    // 分组五：版本与更新（对齐原版 DesktopChannelRow + CurrentVersionRow，含 5 连击解锁每日构建彩蛋）
     renderSettingsGroupCard(pal, ctrl->tr(L"版本与更新", L"Version and updates"), [&]() {
+      const std::wstring cur_channel_w = ch_error ? std::wstring{}
+                                                  : utf::utf8ToWide(update::channelToString(upd.channel));
+
+      el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
+        el::ui::Row(
+            el::Mod()
+                .fillMaxWidth()
+                .padding(0.f, 16.f)
+                .gapSize(24.f)
+                .alignItems(el::Align::Center),
+            [&]() {
+              el::ui::Column(el::Mod().growWeight(1.f).gapSize(4.f), [&]() {
+                el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
+                tf.size = 14.f;
+                tf.weight = 400;
+                tf.lineHeight = 22.f;
+                el::ui::TextProps tp{ctrl->tr(L"更新渠道", L"Update channel"),
+                                     el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                tp.fontSpec = &tf;
+                el::ui::Text(tp);
+
+                el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
+                df.size = 12.f;
+                df.weight = 400;
+                df.lineHeight = 18.f;
+                el::ui::TextProps dp{
+                    ctrl->tr(L"正式版适合日常使用；开发版可提前体验新功能，但可能不稳定。",
+                             L"Stable is suitable for everyday use. Development offers early access to new features but may be unstable."),
+                    el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+                dp.fontSpec = &df;
+                el::ui::Text(dp, el::Mod().fillMaxWidth());
+
+                if (ch_error) {
+                  el::FontSpec ef = el::Tok::font(el::Tk::kFontBase);
+                  ef.size = 12.f;
+                  ef.lineHeight = 18.f;
+                  el::ui::TextProps ep{
+                      ctrl->tr(L"未能应用更新配置。请点击桌面更新入口查看原因。",
+                               L"Could not apply update settings. Open the desktop update indicator for details."),
+                      el::Tk::kFontBase, el::Tk::kColorDanger};
+                  ep.fontSpec = &ef;
+                  el::ui::Text(ep, el::Mod().fillMaxWidth());
+                }
+              });
+
+              std::vector<PillOption> channels = {
+                  {L"stable", std::wstring(ctrl->tr(L"正式版", L"Stable"))},
+                  {L"develop", std::wstring(ctrl->tr(L"开发版", L"Development"))},
+              };
+              if (upd.channel_unlocked) {
+                channels.push_back({L"nightly", std::wstring(ctrl->tr(L"每日构建", L"Nightly"))});
+              }
+              renderPillSelector(
+                  pal, channels, cur_channel_w,
+                  [ctrl](std::wstring v) { ctrl->selectUpdateChannel(utf::wideToUtf8(v), false); },
+                  164.f,
+                  upd.channel_changing,
+                  ctrl->tr(L"配置不可用", L"Configuration unavailable"));
+            });
+        renderSettingsHairline(pal);
+      });
+
       const std::wstring version_line =
           std::wstring(ctrl->tr(L"当前版本：", L"Current version: ")) + utf::utf8ToWide(DSH_APP_VERSION);
-      el::ui::Box(el::Mod().fillMaxWidth().padding(0.f, 16.f), [&]() {
-        el::FontSpec vf = el::Tok::font(el::Tk::kFontBase);
-        vf.size = 14.f;
-        vf.weight = 400;
-        vf.lineHeight = 22.f;
-        el::ui::TextProps vp{version_line, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
-        vp.fontSpec = &vf;
-        el::ui::Text(vp);
-      });
+      el::ui::Box(
+          el::Mod().fillMaxWidth().padding(0.f, 16.f),
+          [can_unlock_nightly, nightly_clicks, confirm_nightly](el::Event& ev) mutable {
+            if (can_unlock_nightly && ev.type == el::EventType::PointerDown && ev.button == 0) {
+              const int next = nightly_clicks.peek() + 1;
+              if (next >= 5) {
+                nightly_clicks.set(0);
+                confirm_nightly.set(true);
+              } else {
+                nightly_clicks.set(next);
+              }
+              ev.stop();
+              return true;
+            }
+            return false;
+          },
+          [&]() {
+            el::FontSpec vf = el::Tok::font(el::Tk::kFontBase);
+            vf.size = 14.f;
+            vf.weight = 400;
+            vf.lineHeight = 22.f;
+            el::ui::TextProps vp{version_line, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+            vp.fontSpec = &vf;
+            el::ui::Text(vp);
+          });
     });
   });
 
@@ -741,6 +824,49 @@ void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshP
               ctrl->setDefaultPermissionMode("auto");
             };
             el::ui::Button(ok);
+          });
+        });
+  });
+
+  // 隐藏 5 连击解锁每日构建 (nightly) 风险确认弹窗（对齐原版 CurrentVersionRow.tsx）
+  el::ui::Key(0x6E990003ULL, [&]() {
+    el::ui::DialogProps ndp;
+    ndp.title = ctrl->tr(L"切换到每日构建更新渠道？", L"Switch to nightly updates?");
+    ndp.width = 440.f;
+    ndp.titleWeight = 600;
+    ndp.onClose = [confirm_nightly]() mutable { confirm_nightly.set(false); };
+    el::ui::Dialog(
+        ndp,
+        [&]() {
+          el::ui::Row(el::Mod().fillMaxWidth().gapSize(10.f).alignItems(el::Align::Start), [&]() {
+            renderDshIcon(DshIcon::WarningTriangle, 18.f, pal.warning);
+            el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
+            df.size = 13.f;
+            df.lineHeight = 20.f;
+            el::ui::TextProps dp{
+                ctrl->tr(L"每日构建包含未经充分验证的改动，可能出现崩溃、功能异常，以及会话或本地数据与其他版本不兼容的情况。建议先备份重要数据，再切换。",
+                         L"Nightly builds contain changes that have not been fully tested. They may crash, behave unexpectedly, or make sessions and local data incompatible with other versions. Back up important data before switching."),
+                el::Tk::kFontBase, el::Tk::kColorTextRegular};
+            dp.fontSpec = &df;
+            el::ui::Text(dp, el::Mod().growWeight(1.f));
+          });
+        },
+        confirm_nightly.get() && can_unlock_nightly,
+        [&]() {
+          el::ui::Row(el::Mod().gapSize(8.f), [&]() {
+            el::ui::ButtonProps cancel;
+            cancel.label = ctrl->tr(L"取消", L"Cancel");
+            cancel.onClick = [confirm_nightly]() mutable { confirm_nightly.set(false); };
+            el::ui::Button(cancel);
+
+            el::ui::ButtonProps confirm;
+            confirm.label = ctrl->tr(L"切换到每日构建", L"Switch to nightly");
+            confirm.type = el::ui::ButtonType::Primary;
+            confirm.onClick = [ctrl, confirm_nightly]() mutable {
+              confirm_nightly.set(false);
+              ctrl->selectUpdateChannel("nightly", true);
+            };
+            el::ui::Button(confirm);
           });
         });
   });

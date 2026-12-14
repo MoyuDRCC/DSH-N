@@ -6,6 +6,7 @@
 #include "el/core/animation.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/shortcut_catalog.h"
+#include "ui/views/shell/update_views.h"
 #include "ui/widgets/markdown_image_cache.h"
 
 #include <algorithm>
@@ -467,15 +468,41 @@ void renderWindowsTitleBar(const std::shared_ptr<AppController>& ctrl,
       [&]() {
         // 左侧固定 28×28 侧栏展开/收起按钮（对齐原版 SidebarRoot.module.css left: 12px + 快捷键键帽 Tooltip）
         el::ui::Key(0x54425342u, [&]() {
-          renderDshTooltip(
+          const bool show_update_badge = !ctrl->isSidebarOpen() && hasDesktopUpdateBadge(ctrl);
+          std::wstring toggle_tip(
               ctrl->isSidebarOpen() ? ctrl->tr(L"收起侧边栏", L"Collapse sidebar")
-                                    : ctrl->tr(L"展开侧边栏", L"Open sidebar"),
+                                    : ctrl->tr(L"展开侧边栏", L"Open sidebar"));
+          if (show_update_badge) {
+            const std::wstring upd_detail = formatDesktopUpdateDetail(ctrl);
+            if (!upd_detail.empty()) {
+              toggle_tip += L"\n" + upd_detail;
+            }
+          }
+          renderDshTooltip(
+              toggle_tip,
               el::Placement::BelowStart,
               [&]() {
-                renderSmallIconBtn(
-                    28.f,
-                    [&]() { renderDshIcon(DshIcon::PanelLeft, 16.f, pal.text_secondary); },
-                    [ctrl]() { ctrl->toggleSidebar(); });
+                el::ui::Stack(el::Mod().fixedWidth(28.f).fixedHeight(28.f), [&]() {
+                  renderSmallIconBtn(
+                      28.f,
+                      [&]() { renderDshIcon(DshIcon::PanelLeft, 16.f, pal.text_secondary); },
+                      [ctrl]() { ctrl->toggleSidebar(); });
+                  if (show_update_badge) {
+                    el::EmitSpec badge_wrap;
+                    badge_wrap.kind = el::ComponentKind::Box;
+                    badge_wrap.layout = el::LayoutKind::Row;
+                    badge_wrap.hitTestable = false;
+                    el::Emit(badge_wrap,
+                             el::Mod()
+                                 .fillMaxSize()
+                                 .padding(0.f, 2.f, 2.f, 0.f)
+                                 .justifyContent(el::Justify::End)
+                                 .alignItems(el::Align::Start),
+                             [&]() {
+                               el::ui::Box(el::Mod().fixedWidth(6.f).fixedHeight(6.f).radius(3.f).background(pal.accent));
+                             });
+                  }
+                });
               },
               formatShortcutDisplay(ctrl->config(), "workbench.toggleSidebar"), 450);
         });
@@ -599,6 +626,7 @@ void renderWindowsTitleBar(const std::shared_ptr<AppController>& ctrl,
           app_items = {
               {L"new_session", std::wstring(ctrl->tr(L"新会话", L"New Session"))},
               {L"settings", std::wstring(ctrl->tr(L"设置…", L"Settings…")), {}, false, true},
+              {L"check_updates", std::wstring(ctrl->tr(L"检查更新…", L"Check for Updates…")), {}, false, true},
               {L"shortcuts", std::wstring(ctrl->tr(L"快捷键速查", L"Keyboard Shortcuts"))},
               {L"toggle_theme",
                std::wstring(ctrl->isDarkTheme() ? ctrl->tr(L"切换到浅色主题", L"Switch to Light Theme")
@@ -614,6 +642,7 @@ void renderWindowsTitleBar(const std::shared_ptr<AppController>& ctrl,
                 [ctrl](std::wstring cmd) {
                   if (cmd == L"new_session") ctrl->createNewSession();
                   else if (cmd == L"settings") ctrl->setSettingsOpen(true);
+                  else if (cmd == L"check_updates") ctrl->openUpdatePrompt(true);
                   else if (cmd == L"shortcuts") ctrl->setShortcutsModalOpen(true);
                   else if (cmd == L"toggle_theme") ctrl->toggleDarkTheme();
                   else if (cmd == L"quit") el::windowClose();

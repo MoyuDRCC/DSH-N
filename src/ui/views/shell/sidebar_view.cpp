@@ -8,6 +8,7 @@
 #include "ui/views/plugins/plugins_views.h"
 #include "ui/views/shell/account_notifications_view.h"
 #include "ui/views/shell/sidebar_internal.h"
+#include "ui/views/shell/update_views.h"
 #include "ui/widgets/view_common.h"
 
 #include <algorithm>
@@ -265,6 +266,9 @@ void renderAccountMenuDropdown(const std::shared_ptr<AppController>& ctrl,
                 sf.size = 14.f;
                 el::ui::TextProps tp{ctrl->tr(L"更多", L"More"), el::Tk::kFontBase, el::Tk::kColorTextPrimary};
                 tp.fontSpec = &sf;
+                tp.wrap = false;
+                tp.maxLines = 1;
+                tp.ellipsis = true;
                 el::ui::Text(tp, el::Mod().growWeight(1.f));
               }
             });
@@ -485,13 +489,22 @@ void renderFloatingToastOverlay(const std::shared_ptr<AppController>& ctrl, cons
             });
       }
 
-      if (!toast.action_label.empty() && !toast.action_plugin_id.empty() && !toast.action_id.empty()) {
+      if (!toast.action_label.empty() &&
+          (toast.action_callback || (!toast.action_plugin_id.empty() && !toast.action_id.empty()))) {
         el::ui::Row(
             el::Mod().cursorShape(el::CursorShape::Hand).padding(4.f, 0.f),
-            [ctrl, pid = toast.action_plugin_id, aid = toast.action_id, payload = toast.action_payload](el::Event& ev) {
+            [ctrl,
+             cb = toast.action_callback,
+             pid = toast.action_plugin_id,
+             aid = toast.action_id,
+             payload = toast.action_payload](el::Event& ev) {
               if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                ctrl->uiPluginHost().dispatchSlotAction(pid, "toast", aid, payload);
                 ctrl->dismissSidebarToast();
+                if (cb) {
+                  cb();
+                } else {
+                  ctrl->uiPluginHost().dispatchSlotAction(pid, "toast", aid, payload);
+                }
                 ev.stop();
                 return true;
               }
@@ -898,9 +911,16 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
                       : 0.f;
             });
 
-        // 5) 账号站内公告与底部账号入口（同步联动 HoverCard 抑制与静默滚动条）
+        // 5) 账号站内公告与底部账号入口 + 更新状态胶囊（264px 窄侧栏下账号项弹性省略、胶囊不换行挤压）
         renderAccountNotificationsStack(ctrl, pal);
-        renderAccountMenuDropdown(ctrl, pal, quiet_bar, hc_group);
+        el::ui::Row(
+            el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center),
+            [&]() {
+              el::ui::Box(el::Mod().growWeight(1.f).minSize(0.f, 0.f).clipContent(), [&]() {
+                renderAccountMenuDropdown(ctrl, pal, quiet_bar, hc_group);
+              });
+              renderDesktopUpdateIndicator(ctrl, pal);
+            });
         hc_group->endFrame();
       });
 }

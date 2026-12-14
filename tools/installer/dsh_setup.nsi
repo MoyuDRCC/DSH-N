@@ -119,6 +119,9 @@ LangString STR_UNINST_SHORTCUT ${LANG_ENGLISH} "Uninstall ${APP_NAME}"
 ; 置于 MUI_PAGE_INSTFILES 与 LangString 之后，确保 $mui.InstFilesPage 等变量已声明
 !include "${__FILEDIR__}\dsh_pages.nsh"
 
+Var UpdateWaitPid
+Var UpdateRelaunch
+
 !macro PublishInstallStage STAGE
   System::Call 'user32::SetPropW(p $HWNDPARENT, w "DshInstaller.Stage", p ${STAGE})'
 !macroend
@@ -135,7 +138,19 @@ Function .onInit
 
   StrCpy $InstallerPath $INSTDIR
   StrCpy $InstallerTheme "auto"
+  StrCpy $UpdateWaitPid ""
+  StrCpy $UpdateRelaunch "0"
   ${GetParameters} $0
+  ${GetOptions} $0 "/WAITPID=" $1
+  ${IfNot} ${Errors}
+    StrCpy $UpdateWaitPid $1
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $0 "/RELAUNCH" $1
+  ${IfNot} ${Errors}
+    StrCpy $UpdateRelaunch "1"
+  ${EndIf}
+  ClearErrors
   ${GetOptions} $0 "/THEME=" $1
   ${IfNot} ${Errors}
     ${If} $1 == "light"
@@ -176,6 +191,12 @@ FunctionEnd
 Section "-Core"
   SetShellVarContext current
   !insertmacro PublishInstallStage 0
+
+  ; 在线静默更新模式先优雅等待旧主进程排空退出（通过寄存器传宽串避免命令行注入，最长 15s）
+  ${If} $UpdateWaitPid != ""
+    StrCpy $1 $UpdateWaitPid
+    System::Call '$PLUGINSDIR\installer_ui.dll::InstallerWaitProcessExit(w r1, i 15000) i.r0 ?c'
+  ${EndIf}
 
   ; 仅终止当前目标安装目录下的旧进程；若存在无法终止的高权限占用进程则明确提示并退出
   System::Call '$PLUGINSDIR\installer_ui.dll::InstallerTerminateDirProcesses(w "$INSTDIR") i.r0 ?c'
@@ -222,6 +243,15 @@ Section "-Core"
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${UNINST_REG_KEY}" "EstimatedSize" "$0"
 SectionEnd
+
+; 静默在线更新安装完成后按 /RELAUNCH 自动拉起新版应用
+Function .onInstSuccess
+  ${If} ${Silent}
+  ${AndIf} $UpdateRelaunch == "1"
+    SetOutPath "$INSTDIR"
+    Exec '"$INSTDIR\${APP_EXE}"'
+  ${EndIf}
+FunctionEnd
 
 ; ---- 卸载流程（仅清理程序文件、快捷方式与关联 PATH，保留 %USERPROFILE%\.dsh 用户数据） ----
 Section "Uninstall"
