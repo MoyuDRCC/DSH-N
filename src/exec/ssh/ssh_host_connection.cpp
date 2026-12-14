@@ -1,5 +1,7 @@
 #include "exec/ssh/ssh_host_connection_impl.h"
 
+#include <dsh_libssh2_session_io.h>
+
 namespace dsh::exec::ssh {
 
 namespace {
@@ -428,8 +430,19 @@ void SshHostConnection::Impl::pumpActiveChannels() {
   }
 }
 
+bool SshHostConnection::Impl::pumpIdleTransport() {
+  // 空闲时没有通道读取来消费协议包。通过 libssh2 排空可用数据，
+  // 让水平触发的可读事件复位，同时由协议层处理远端断开和密钥更新。
+  int rc;
+  do {
+    rc = driveEagain([&]() { return dsh_libssh2_session_read_packet(session); });
+  } while (rc > 0 && !stopping.load(std::memory_order_acquire));
+  return rc >= 0;
+}
+
 void SshHostConnection::Impl::runLoop() {
-  libssh2_keepalive_config(session, 1, static_cast<unsigned int>(std::max(5, keepalive_sec)));
+  // 保活只负责维持连接。客户端不轮询保活应答，避免应答留在 libssh2 的全局包队列中。
+  libssh2_keepalive_config(session, 0, static_cast<unsigned int>(std::max(5, keepalive_sec)));
   auto next_keepalive = std::chrono::steady_clock::now() + std::chrono::seconds(keepalive_sec);
 
   while (!stopping.load(std::memory_order_acquire) && healthy.load(std::memory_order_acquire)) {
@@ -455,12 +468,16 @@ void SshHostConnection::Impl::runLoop() {
       next_keepalive = now + std::chrono::seconds(std::max(5, sec_to_next));
     }
 
+    // 仅等待本地接入的跳板监听器没有 SSH 通道，仍按空闲连接处理协议包。
     const bool has_active_streams = !exec_slots.empty() || !pty_slots.empty() ||
-                                    !jump_slots.empty() || !forward_relays.empty();
+        !forward_relays.empty() || std::ranges::any_of(jump_slots, [](const auto& slot) {
+          return slot->client_sock != kInvalidSock;
+        });
     const int poll_ms = has_active_streams ? 20 : 1000;
 
     short ssh_ev = POLLIN;
-    if ((libssh2_session_block_directions(session) & LIBSSH2_SESSION_BLOCK_OUTBOUND) != 0) {
+    if (has_active_streams &&
+        (libssh2_session_block_directions(session) & LIBSSH2_SESSION_BLOCK_OUTBOUND) != 0) {
       ssh_ev = static_cast<short>(ssh_ev | POLLOUT);
     }
 
@@ -487,14 +504,8 @@ void SshHostConnection::Impl::runLoop() {
         pfds.push_back(WSAPOLLFD{relay->client_sock, ev, 0});
       }
     }
-    const int prc = ::WSAPoll(pfds.data(), static_cast<ULONG>(pfds.size()), poll_ms);
-    if (prc < 0 || (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
-      if ((pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
-        healthy.store(false, std::memory_order_release);
-        break;
-      }
-    }
-    if (has_wake && (pfds[1].revents & POLLIN) != 0) wake.drain();
+    const int ready = ::WSAPoll(pfds.data(), static_cast<ULONG>(pfds.size()), poll_ms);
+    if (ready < 0 && WSAGetLastError() != WSAEINTR) break;
 #else
     std::vector<pollfd> pfds;
     pfds.reserve(2 + jump_slots.size() + forward_rules.size() + forward_relays.size());
@@ -518,17 +529,13 @@ void SshHostConnection::Impl::runLoop() {
         pfds.push_back(pollfd{relay->client_sock, ev, 0});
       }
     }
-    const int prc = ::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), poll_ms);
-    if (prc < 0 && errno != EINTR) {
-      healthy.store(false, std::memory_order_release);
-      break;
-    }
-    if ((pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
-      healthy.store(false, std::memory_order_release);
-      break;
-    }
-    if (has_wake && (pfds[1].revents & POLLIN) != 0) wake.drain();
+    const int ready = ::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), poll_ms);
+    if (ready < 0 && errno != EINTR) break;
 #endif
+    if (ready <= 0) continue;
+    if ((pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) break;
+    if (has_wake && (pfds[1].revents & POLLIN) != 0) wake.drain();
+    if (!has_active_streams && (pfds[0].revents & POLLIN) != 0 && !pumpIdleTransport()) break;
   }
 
   healthy.store(false, std::memory_order_release);

@@ -298,6 +298,7 @@ struct SshHostConnection::Impl {
   void syncRuntimeSnapshots();
   void teardownResources() noexcept;
   void pumpActiveChannels();
+  bool pumpIdleTransport();
   void runLoop();
 };
 

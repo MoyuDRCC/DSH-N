@@ -7,6 +7,7 @@ set(DSH_LIBSSH2_SRCS
   src/cipher-chachapoly.c
   src/crypt.c
   src/crypto.c
+  src/dsh_session_io.c
   src/global.c
   src/hostkey.c
   src/keepalive.c
