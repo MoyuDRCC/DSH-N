@@ -11,6 +11,20 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <span>
+
+#ifdef _WIN32
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <limits>
+#  include <windows.h>
+#  include <objbase.h>
+#  include <wincodec.h>
+#endif
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -50,6 +64,7 @@ constexpr int64_t kMaxRawImageBytes = 32LL * 1024 * 1024;
 constexpr int64_t kMaxNormalizedBytes = 20LL * 1024 * 1024;
 constexpr int64_t kMaxDecodePixels = 36'000'000;
 constexpr int kMaxGridTokens = 1024;
+constexpr int kMaxDeepSeekDimension = 4096;
 
 void appendStbiBytes(void* context, void* data, int size) {
   if (size <= 0 || data == nullptr || context == nullptr) return;
@@ -139,21 +154,169 @@ std::vector<uint8_t> downsampleRgba8(const uint8_t* src, int sw, int sh, int dw,
   return out;
 }
 
-std::pair<int, int> computeTargetDimensions(int width, int height) noexcept {
-  if (computeV41ImageGridTokens(width, height) <= kMaxGridTokens) {
+bool satisfiesDimensionPolicy(int width, int height, const ImageNormalizePolicy& policy) noexcept {
+  if (width <= 0 || height <= 0) return false;
+  if (policy.max_width > 0 && width > policy.max_width) return false;
+  if (policy.max_height > 0 && height > policy.max_height) return false;
+  if (policy.max_pixels > 0 &&
+      static_cast<int64_t>(width) * static_cast<int64_t>(height) > policy.max_pixels) {
+    return false;
+  }
+  if (policy.max_grid_tokens > 0 &&
+      computeV41ImageGridTokens(width, height) > policy.max_grid_tokens) {
+    return false;
+  }
+  return true;
+}
+
+// 按单边上限、总像素预算与 v41 网格块预算计算等比下采样后的目标尺寸
+std::pair<int, int> computeTargetDimensions(int width, int height,
+                                            const ImageNormalizePolicy& policy) noexcept {
+  if (satisfiesDimensionPolicy(width, height, policy)) {
     return {width, height};
   }
-  const int cur_tokens = computeV41ImageGridTokens(width, height);
-  double scale = std::sqrt(static_cast<double>(kMaxGridTokens) / static_cast<double>(cur_tokens));
+  double scale = 1.0;
+  if (policy.max_width > 0 && width > policy.max_width) {
+    scale = std::min(scale, static_cast<double>(policy.max_width) / static_cast<double>(width));
+  }
+  if (policy.max_height > 0 && height > policy.max_height) {
+    scale = std::min(scale, static_cast<double>(policy.max_height) / static_cast<double>(height));
+  }
+  if (policy.max_pixels > 0) {
+    const double cur_pixels = static_cast<double>(width) * static_cast<double>(height);
+    if (cur_pixels > static_cast<double>(policy.max_pixels)) {
+      scale = std::min(scale, std::sqrt(static_cast<double>(policy.max_pixels) / cur_pixels));
+    }
+  }
+  if (policy.max_grid_tokens > 0) {
+    const int cur_tokens = computeV41ImageGridTokens(width, height);
+    if (cur_tokens > policy.max_grid_tokens) {
+      scale = std::min(scale, std::sqrt(static_cast<double>(policy.max_grid_tokens) /
+                                        static_cast<double>(cur_tokens)));
+    }
+  }
   int tw = std::max(1, static_cast<int>(std::floor(width * scale)));
   int th = std::max(1, static_cast<int>(std::floor(height * scale)));
-  while (computeV41ImageGridTokens(tw, th) > kMaxGridTokens && (tw > 1 || th > 1)) {
+  while (!satisfiesDimensionPolicy(tw, th, policy) && (tw > 1 || th > 1)) {
     scale *= 0.97;
     tw = std::max(1, static_cast<int>(std::floor(width * scale)));
     th = std::max(1, static_cast<int>(std::floor(height * scale)));
   }
   return {tw, th};
 }
+
+// 将 RGBA8 图像按指定质量梯度编码为 JPEG 并收敛至字节上限；composite_white 为 true 时按白底合成 Alpha
+bool encodeRgbaAsJpeg(const std::vector<uint8_t>& rgba,
+                      int width,
+                      int height,
+                      bool composite_white,
+                      int64_t max_bytes,
+                      std::vector<uint8_t>& out_bytes,
+                      std::span<const int> qualities) {
+  std::vector<uint8_t> rgb(static_cast<size_t>(width) * static_cast<size_t>(height) * 3u);
+  for (size_t px = 0, dst = 0; px + 3 < rgba.size(); px += 4, dst += 3) {
+    if (composite_white && rgba[px + 3] < 255) {
+      const uint32_t a = rgba[px + 3];
+      const uint32_t inv_a = 255u - a;
+      rgb[dst + 0] = static_cast<uint8_t>((static_cast<uint32_t>(rgba[px + 0]) * a + 255u * inv_a + 127u) / 255u);
+      rgb[dst + 1] = static_cast<uint8_t>((static_cast<uint32_t>(rgba[px + 1]) * a + 255u * inv_a + 127u) / 255u);
+      rgb[dst + 2] = static_cast<uint8_t>((static_cast<uint32_t>(rgba[px + 2]) * a + 255u * inv_a + 127u) / 255u);
+    } else {
+      rgb[dst + 0] = rgba[px + 0];
+      rgb[dst + 1] = rgba[px + 1];
+      rgb[dst + 2] = rgba[px + 2];
+    }
+  }
+  for (int quality : qualities) {
+    out_bytes.clear();
+    if (stbi_write_jpg_to_func(&appendStbiBytes, &out_bytes, width, height, 3, rgb.data(), quality) != 0 &&
+        !out_bytes.empty() && static_cast<int64_t>(out_bytes.size()) <= max_bytes) {
+      return true;
+    }
+  }
+  return !out_bytes.empty();
+}
+
+#ifdef _WIN32
+// 通过 Windows 原生 WIC 解码系统支持的图像格式（如 WebP）为 RGBA8，本地定义标准 GUID 避免额外链接 windowscodecs
+bool decodeImageWithWicRgba8(std::span<const uint8_t> raw_bytes,
+                             int& out_w,
+                             int& out_h,
+                             std::vector<uint8_t>& out_rgba) {
+  if (raw_bytes.empty() || raw_bytes.size() > static_cast<size_t>((std::numeric_limits<DWORD>::max)())) {
+    return false;
+  }
+  constexpr CLSID kClsidWicImagingFactory = {
+      0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
+  constexpr GUID kWicPixelFormat32bppRgba = {
+      0xf5c7ad2d, 0x6a8d, 0x43dd, {0xa7, 0xa8, 0xa2, 0x99, 0x35, 0x26, 0x1a, 0xe9}};
+
+  const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  if (FAILED(com_hr) && com_hr != RPC_E_CHANGED_MODE) {
+    return false;
+  }
+
+  // 局部 RAII 守卫确保任意早退或缓冲分配抛异常时均逆序释放 COM 接口并反初始化 COM
+  struct ComInitGuard {
+    bool owned = false;
+    ~ComInitGuard() {
+      if (owned) CoUninitialize();
+    }
+  } com_guard{SUCCEEDED(com_hr)};
+
+  struct WicResources {
+    IWICImagingFactory* factory = nullptr;
+    IWICStream* stream = nullptr;
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICFormatConverter* converter = nullptr;
+    ~WicResources() {
+      if (converter) converter->Release();
+      if (frame) frame->Release();
+      if (decoder) decoder->Release();
+      if (stream) stream->Release();
+      if (factory) factory->Release();
+    }
+  } wic;
+
+  if (SUCCEEDED(CoCreateInstance(kClsidWicImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                 IID_PPV_ARGS(&wic.factory))) &&
+      wic.factory &&
+      SUCCEEDED(wic.factory->CreateStream(&wic.stream)) && wic.stream &&
+      SUCCEEDED(wic.stream->InitializeFromMemory(
+          const_cast<BYTE*>(reinterpret_cast<const BYTE*>(raw_bytes.data())),
+          static_cast<DWORD>(raw_bytes.size()))) &&
+      SUCCEEDED(wic.factory->CreateDecoderFromStream(
+          wic.stream, nullptr, WICDecodeMetadataCacheOnLoad, &wic.decoder)) &&
+      wic.decoder &&
+      SUCCEEDED(wic.decoder->GetFrame(0, &wic.frame)) && wic.frame) {
+    UINT w = 0, h = 0;
+    // 无符号先判单边与总像素及步长上限，避免乘法溢出与 UINT 步长截断
+    if (SUCCEEDED(wic.frame->GetSize(&w, &h)) && w > 0 && h > 0 &&
+        w <= static_cast<UINT>(kMaxDecodePixels) &&
+        h <= static_cast<UINT>(kMaxDecodePixels) &&
+        static_cast<uint64_t>(w) * static_cast<uint64_t>(h) <= static_cast<uint64_t>(kMaxDecodePixels) &&
+        static_cast<uint64_t>(w) * 4ull <= static_cast<uint64_t>((std::numeric_limits<UINT>::max)()) &&
+        SUCCEEDED(wic.factory->CreateFormatConverter(&wic.converter)) && wic.converter &&
+        SUCCEEDED(wic.converter->Initialize(wic.frame, kWicPixelFormat32bppRgba, WICBitmapDitherTypeNone,
+                                            nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+      const uint64_t stride = static_cast<uint64_t>(w) * 4ull;
+      const uint64_t total_bytes = stride * static_cast<uint64_t>(h);
+      if (total_bytes <= static_cast<uint64_t>((std::numeric_limits<UINT>::max)())) {
+        out_rgba.resize(static_cast<size_t>(total_bytes));
+        if (SUCCEEDED(wic.converter->CopyPixels(nullptr, static_cast<UINT>(stride),
+                                                static_cast<UINT>(total_bytes), out_rgba.data()))) {
+          out_w = static_cast<int>(w);
+          out_h = static_cast<int>(h);
+          return true;
+        }
+        out_rgba.clear();
+      }
+    }
+  }
+  return false;
+}
+#endif
 
 }  // namespace
 
@@ -172,20 +335,22 @@ int computeV41ImageGridTokens(int width, int height) noexcept {
   if (width <= 0 || height <= 0) return 0;
   const int64_t gx = (static_cast<int64_t>(width) + 41) / 42;
   const int64_t gy = (static_cast<int64_t>(height) + 41) / 42;
-  const int64_t prod = gx * gy;
-  return prod > INT32_MAX ? INT32_MAX : static_cast<int>(prod);
+  // 按原版 v41 视觉编码行换行符与起止标记计费公式：gy * (gx + 1) + 2
+  const int64_t tokens = gy * (gx + 1) + 2;
+  return tokens > INT32_MAX ? INT32_MAX : static_cast<int>(tokens);
 }
 
-Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
+Result<NormalizedImageVariant> normalizeRequestImage(
     std::string_view attachment_hash,
     std::span<const uint8_t> raw_bytes,
+    const ImageNormalizePolicy& policy,
     const std::filesystem::path& dsh_home) {
   if (raw_bytes.empty()) {
     return Error::make(ErrorDomain::Llm, "INVALID_REQUEST", "Image attachment payload is empty");
   }
   if (static_cast<int64_t>(raw_bytes.size()) > kMaxRawImageBytes) {
     return Error::make(ErrorDomain::Llm, "INVALID_REQUEST",
-                       "DeepSeek image exceeds the 32 MiB per-image limit");
+                       "Image exceeds the 32 MiB per-image limit");
   }
 
   // 先用零依赖文件头检查器拦截超大像素解压炸弹
@@ -204,12 +369,15 @@ Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
     bare_hex = crypto::toHexLower(crypto::sha256(raw_bytes));
   }
   const std::string att_id = "sha256:" + bare_hex;
+  const std::string_view ns =
+      policy.cache_namespace.empty() ? std::string_view("std") : std::string_view(policy.cache_namespace);
+  const int64_t max_bytes = (policy.max_bytes > 0) ? policy.max_bytes : kMaxNormalizedBytes;
 
   const bool passthrough_format =
       (meta->media_type == "image/png" || meta->media_type == "image/jpeg" || meta->media_type == "image/webp");
   if (passthrough_format &&
-      computeV41ImageGridTokens(meta->width, meta->height) <= kMaxGridTokens &&
-      static_cast<int64_t>(raw_bytes.size()) <= kMaxNormalizedBytes) {
+      satisfiesDimensionPolicy(meta->width, meta->height, policy) &&
+      static_cast<int64_t>(raw_bytes.size()) <= max_bytes) {
     int info_w = 0, info_h = 0, info_comp = 0;
     bool has_alpha = false;
     if (stbi_info_from_memory(raw_bytes.data(), static_cast<int>(raw_bytes.size()), &info_w, &info_h, &info_comp) != 0) {
@@ -217,7 +385,7 @@ Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
     }
     NormalizedImageVariant out;
     out.attachment_id = att_id;
-    out.variant_id = "sha256:" + crypto::sha256Hex("v41:passthrough:" + bare_hex);
+    out.variant_id = "sha256:" + crypto::sha256Hex(std::string(ns) + ":passthrough:" + bare_hex);
     out.media_type = meta->media_type;
     out.width = meta->width;
     out.height = meta->height;
@@ -226,9 +394,19 @@ Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
     return out;
   }
 
-  const auto [target_w, target_h] = computeTargetDimensions(meta->width, meta->height);
-  const std::string variant_hex = crypto::sha256Hex(
-      "v41:norm:" + bare_hex + ":" + std::to_string(target_w) + "x" + std::to_string(target_h));
+  const auto [target_w, target_h] = computeTargetDimensions(meta->width, meta->height, policy);
+  // DeepSeek 默认 v41 策略沿用既有缓存键以稳定复用历史磁盘缓存；其余策略附带命名空间与字节上限避免串缓存
+  const bool use_legacy_v41_key =
+      (ns == "v41" && policy.max_grid_tokens == kMaxGridTokens &&
+       (policy.max_width == 0 || policy.max_width == kMaxDeepSeekDimension) &&
+       (policy.max_height == 0 || policy.max_height == kMaxDeepSeekDimension) &&
+       policy.max_pixels <= 0 && policy.max_bytes == kMaxNormalizedBytes);
+  const std::string cache_key =
+      use_legacy_v41_key
+          ? ("v41:norm:" + bare_hex + ":" + std::to_string(target_w) + "x" + std::to_string(target_h))
+          : (std::string(ns) + ":norm:" + bare_hex + ":" + std::to_string(target_w) + "x" +
+             std::to_string(target_h) + ":" + std::to_string(max_bytes));
+  const std::string variant_hex = crypto::sha256Hex(cache_key);
   const std::string variant_id = "sha256:" + variant_hex;
 
   std::filesystem::path cache_bin;
@@ -245,7 +423,7 @@ Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
         std::string mtxt((std::istreambuf_iterator<char>(in_meta)), std::istreambuf_iterator<char>());
         auto mj = nlohmann::json::parse(mtxt);
         std::vector<uint8_t> cbytes((std::istreambuf_iterator<char>(in_bin)), std::istreambuf_iterator<char>());
-        if (!cbytes.empty() && mj.is_object()) {
+        if (!cbytes.empty() && static_cast<int64_t>(cbytes.size()) <= max_bytes && mj.is_object()) {
           NormalizedImageVariant cached;
           cached.attachment_id = att_id;
           cached.variant_id = variant_id;
@@ -264,25 +442,30 @@ Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
   int dec_w = 0, dec_h = 0, dec_comp = 0;
   stbi_uc* decoded = stbi_load_from_memory(
       raw_bytes.data(), static_cast<int>(raw_bytes.size()), &dec_w, &dec_h, &dec_comp, 4);
-  if (decoded == nullptr) {
-    // WebP 超限图像若当前构建未附带 WebP 解码器且体积未超 20 MiB，原样透传由服务端处理
-    if (meta->media_type == "image/webp" && static_cast<int64_t>(raw_bytes.size()) <= kMaxNormalizedBytes) {
-      NormalizedImageVariant wp;
-      wp.attachment_id = att_id;
-      wp.variant_id = "sha256:" + crypto::sha256Hex("v41:passthrough:" + bare_hex);
-      wp.media_type = "image/webp";
-      wp.width = meta->width;
-      wp.height = meta->height;
-      wp.bytes.assign(raw_bytes.begin(), raw_bytes.end());
-      return wp;
+  struct StbiFreeGuard {
+    stbi_uc* p;
+    ~StbiFreeGuard() {
+      if (p) stbi_image_free(p);
+    }
+  } guard{decoded};
+
+  const uint8_t* decoded_rgba = decoded;
+#ifdef _WIN32
+  std::vector<uint8_t> wic_rgba;
+  if (decoded_rgba == nullptr && meta->media_type == "image/webp") {
+    if (decodeImageWithWicRgba8(raw_bytes, dec_w, dec_h, wic_rgba)) {
+      decoded_rgba = wic_rgba.data();
+    }
+  }
+#endif
+  if (decoded_rgba == nullptr) {
+    // 走到此处意味着图像已超出目标尺寸或字节预算，无法解码时拒绝静默违规透传
+    if (meta->media_type == "image/webp") {
+      return Error::make(ErrorDomain::Llm, "UNSUPPORTED_CONTENT",
+                         "WebP image exceeds target size/dimension limits and cannot be transcoded");
     }
     return Error::make(ErrorDomain::Llm, "UNSUPPORTED_CONTENT", "Failed to decode image bytes for normalization");
   }
-
-  struct StbiFreeGuard {
-    stbi_uc* p;
-    ~StbiFreeGuard() { stbi_image_free(p); }
-  } guard{decoded};
 
   if (dec_w <= 0 || dec_h <= 0 ||
       static_cast<int64_t>(dec_w) * static_cast<int64_t>(dec_h) > kMaxDecodePixels) {
@@ -290,8 +473,8 @@ Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
                        "Decoded image dimensions exceed 36M pixel safety threshold");
   }
 
-  const auto [final_w, final_h] = computeTargetDimensions(dec_w, dec_h);
-  const std::vector<uint8_t> resized = downsampleRgba8(decoded, dec_w, dec_h, final_w, final_h);
+  auto [final_w, final_h] = computeTargetDimensions(dec_w, dec_h, policy);
+  const std::vector<uint8_t> resized = downsampleRgba8(decoded_rgba, dec_w, dec_h, final_w, final_h);
 
   bool has_alpha = false;
   for (size_t i = 3; i < resized.size(); i += 4) {
@@ -300,6 +483,9 @@ Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
       break;
     }
   }
+
+  static constexpr int kInitialJpegQualities[] = {85, 75, 60};
+  static constexpr int kIterJpegQualities[] = {80, 65};
 
   std::vector<uint8_t> encoded;
   std::string out_mime;
@@ -310,29 +496,58 @@ Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
         encoded.empty()) {
       return Error::make(ErrorDomain::Internal, "IMAGE_ENCODE_FAILED", "PNG normalization encode failed");
     }
-  } else {
-    out_mime = "image/jpeg";
-    std::vector<uint8_t> rgb(static_cast<size_t>(final_w) * static_cast<size_t>(final_h) * 3u);
-    for (size_t px = 0, dst = 0; px + 3 < resized.size(); px += 4, dst += 3) {
-      rgb[dst + 0] = resized[px + 0];
-      rgb[dst + 1] = resized[px + 1];
-      rgb[dst + 2] = resized[px + 2];
-    }
-    for (int quality : {85, 75, 60}) {
-      encoded.clear();
-      if (stbi_write_jpg_to_func(&appendStbiBytes, &encoded, final_w, final_h, 3, rgb.data(), quality) != 0 &&
-          !encoded.empty() && static_cast<int64_t>(encoded.size()) <= kMaxNormalizedBytes) {
-        break;
+    // 透明 PNG 超出字节上限时，回退为白底合成 JPEG（85/75/60）
+    if (static_cast<int64_t>(encoded.size()) > max_bytes) {
+      std::vector<uint8_t> jpeg_bytes;
+      if (encodeRgbaAsJpeg(resized, final_w, final_h, /*composite_white=*/true,
+                           max_bytes, jpeg_bytes, kInitialJpegQualities) &&
+          !jpeg_bytes.empty()) {
+        encoded = std::move(jpeg_bytes);
+        out_mime = "image/jpeg";
+        has_alpha = false;
       }
     }
-    if (encoded.empty()) {
+  } else {
+    out_mime = "image/jpeg";
+    if (!encodeRgbaAsJpeg(resized, final_w, final_h, /*composite_white=*/false,
+                          max_bytes, encoded, kInitialJpegQualities)) {
       return Error::make(ErrorDomain::Internal, "IMAGE_ENCODE_FAILED", "JPEG normalization encode failed");
     }
   }
 
-  if (static_cast<int64_t>(encoded.size()) > kMaxNormalizedBytes) {
+  // 若仍超字节上限，按最多 10 轮迭代从原始解码缓冲重新下采样并转 JPEG（80/65）收敛
+  constexpr int kMaxByteConvergenceRounds = 10;
+  for (int round = 0;
+       round < kMaxByteConvergenceRounds &&
+       static_cast<int64_t>(encoded.size()) > max_bytes &&
+       (final_w > 1 || final_h > 1);
+       ++round) {
+    const double shrink = std::clamp(
+        std::sqrt(static_cast<double>(max_bytes) * 0.88 / static_cast<double>(encoded.size())),
+        0.35, 0.88);
+    int next_w = std::max(1, static_cast<int>(std::floor(final_w * shrink)));
+    int next_h = std::max(1, static_cast<int>(std::floor(final_h * shrink)));
+    // 每轮至少缩减 1 像素（直至 1x1），防止小尺寸取整停滞
+    if (next_w == final_w && final_w > 1) --next_w;
+    if (next_h == final_h && final_h > 1) --next_h;
+    final_w = next_w;
+    final_h = next_h;
+
+    const std::vector<uint8_t> shrunk = downsampleRgba8(decoded_rgba, dec_w, dec_h, final_w, final_h);
+    std::vector<uint8_t> shrunk_jpeg;
+    if (!encodeRgbaAsJpeg(shrunk, final_w, final_h, /*composite_white=*/true,
+                          max_bytes, shrunk_jpeg, kIterJpegQualities) ||
+        shrunk_jpeg.empty()) {
+      return Error::make(ErrorDomain::Internal, "IMAGE_ENCODE_FAILED", "JPEG normalization encode failed");
+    }
+    encoded = std::move(shrunk_jpeg);
+    out_mime = "image/jpeg";
+    has_alpha = false;
+  }
+
+  if (static_cast<int64_t>(encoded.size()) > max_bytes) {
     return Error::make(ErrorDomain::Llm, "INVALID_REQUEST",
-                       "Normalized image still exceeds 20 MiB budget");
+                       "Normalized image still exceeds " + std::to_string(max_bytes) + " byte budget");
   }
 
   if (!cache_bin.empty()) {
@@ -358,6 +573,19 @@ Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
   res.has_alpha = has_alpha;
   res.bytes = std::move(encoded);
   return res;
+}
+
+Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
+    std::string_view attachment_hash,
+    std::span<const uint8_t> raw_bytes,
+    const std::filesystem::path& dsh_home) {
+  ImageNormalizePolicy policy;
+  policy.cache_namespace = "v41";
+  policy.max_grid_tokens = kMaxGridTokens;
+  policy.max_width = kMaxDeepSeekDimension;
+  policy.max_height = kMaxDeepSeekDimension;
+  policy.max_bytes = kMaxNormalizedBytes;
+  return normalizeRequestImage(attachment_hash, raw_bytes, policy, dsh_home);
 }
 
 }  // namespace dsh::llm

@@ -55,6 +55,7 @@ bool sameProvider(const ModelRouteProfile& a, const ModelRouteProfile& b) {
   if (a.provider_id != b.provider_id || a.display_name != b.display_name ||
       a.protocol != b.protocol || a.base_url != b.base_url ||
       a.api_key_env != b.api_key_env || a.thinking_format != b.thinking_format ||
+      a.request_image_max_dimension != b.request_image_max_dimension ||
       a.models_overridden != b.models_overridden ||
       !sameRetryPolicy(a.retry_policy, b.retry_policy) ||
       !sameCompat(a.compat, b.compat) ||
@@ -196,6 +197,10 @@ void appendSingleProviderYaml(std::vector<std::string>& out,
   }
   if (!p.base_url.empty()) {
     out.push_back(yaml::indentStr(fi) + "baseURL: " + yaml::formatScalar(p.base_url));
+  }
+  if (p.request_image_max_dimension > 0) {
+    out.push_back(yaml::indentStr(fi) + "requestImageMaxDimension: " +
+                  std::to_string(p.request_image_max_dimension));
   }
   auto isSupportedThinkingFormat = [](std::string_view tf) noexcept {
     return tf == "openai" || tf == "deepseek" || tf == "openrouter" || tf == "together" ||
@@ -386,16 +391,22 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
   const bool dirty_web = !sameBasePluginSavedState(cfg, baseline, "web-search");
   const bool dirty_cot = !samePluginConfigOnly(cfg, baseline, "cot-translation");
   const bool dirty_market = !samePluginConfigOnly(cfg, baseline, "plugin-market");
+  auto cuaEnabled = [](const NativeUiConfig& c) {
+    const auto* st = findPluginState(c, "computer-use");
+    return (st && st->enabled.has_value()) ? *st->enabled : false;
+  };
   auto cuaSharedBool = [](const NativeUiConfig& c, const char* key, bool fallback) {
     const auto* st = findPluginState(c, "computer-use");
     if (!st || !st->config.is_object() || !st->config.contains(key) || !st->config[key].is_boolean()) return fallback;
     return st->config[key].get<bool>();
   };
+  const bool cua_enabled = cuaEnabled(cfg);
   const bool cua_block_input = cuaSharedBool(cfg, "block_system_input", true);
   const bool cua_block_preview = cuaSharedBool(cfg, "block_preview", false);
   const bool cua_block_animations = cuaSharedBool(cfg, "block_animations", false);
   const bool dirty_ui_cua =
-      (cua_block_input != cuaSharedBool(baseline, "block_system_input", true) ||
+      (cua_enabled != cuaEnabled(baseline) ||
+       cua_block_input != cuaSharedBool(baseline, "block_system_input", true) ||
        cua_block_preview != cuaSharedBool(baseline, "block_preview", false) ||
        cua_block_animations != cuaSharedBool(baseline, "block_animations", false));
 
@@ -718,16 +729,13 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
   }
 
   if (dirty_ui_cua) {
-    // 严守零孤立段红线：仅当原版 cordis.patch.yml 已存在 ui-cua 段时原位同步，避免原版未装 CUA 包时报错
-    size_t cua_s = 0;
-    size_t cua_e = 0;
-    if (yaml::findSectionRange(lines, "ui-cua", cua_s, cua_e)) {
-      any_changed |= yaml::patchSectionInPlace(lines, {"ui-cua", "@deepseek-ai/dsh-cua", {
-          {"blockSystemInput", cua_block_input ? "true" : "false", cua_block_input, true, false},
-          {"blockPreview", cua_block_preview ? "true" : "false", !cua_block_preview, true, false},
-          {"blockAnimations", cua_block_animations ? "true" : "false", !cua_block_animations, true, false},
-      }});
-    }
+    // ui-cua 为桌面 profile 内置项，4 项跨端共享键恢复默认时移除对应键并在段空时清理空段
+    any_changed |= yaml::patchSectionInPlace(lines, {"ui-cua", "@deepseek-ai/dsh-cua", {
+        {"enabled", cua_enabled ? "true" : "false", !cua_enabled, true, true},
+        {"blockSystemInput", cua_block_input ? "true" : "false", cua_block_input, true, true},
+        {"blockPreview", cua_block_preview ? "true" : "false", !cua_block_preview, true, true},
+        {"blockAnimations", cua_block_animations ? "true" : "false", !cua_block_animations, true, true},
+    }});
   }
 
   if (!any_changed) {

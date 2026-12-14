@@ -1,26 +1,32 @@
 #include "plugin/desktop/desktop_builtins.h"
 
-#include "agent/tool.h"
-#include "compat/attachments.h"
-#include "compat/paths.h"
-#include "llm/types.h"
-#include "plugin/desktop/cua/cua_runtime_hub.h"
-#include "plugin/desktop/cua/cua_skill.h"
 #include "plugin/plugin_context.h"
 #include "plugin/plugin_manager.h"
 
-#include <algorithm>
-#include <filesystem>
-#include <fstream>
 #include <memory>
-#include <optional>
-#include <string>
-#include <string_view>
+#include <utility>
+
+#ifdef _WIN32
+#  include "agent/tool.h"
+#  include "compat/attachments.h"
+#  include "compat/paths.h"
+#  include "llm/types.h"
+#  include "plugin/desktop/cua/cua_runtime_hub.h"
+#  include "plugin/desktop/cua/cua_skill.h"
+
+#  include <algorithm>
+#  include <filesystem>
+#  include <fstream>
+#  include <optional>
+#  include <string>
+#  include <string_view>
+#endif
 
 namespace dsh::plugin {
 
 namespace {
 
+#ifdef _WIN32
 using namespace cua;
 
 bool isSystemInputAction(std::string_view act) noexcept {
@@ -323,10 +329,16 @@ public:
 private:
   std::shared_ptr<CuaRuntimeHub> hub_;
 };
+#endif
 
 class ComputerUsePlugin final : public IPlugin {
 public:
   Result<void> activate(PluginContext& ctx) override {
+#ifndef _WIN32
+    // 桌面操控仅支持 Windows；非 Windows 平台共用开启 ui-cua 的 $DSH_HOME 时跳过注册工具、技能与服务
+    (void)ctx;
+    return Result<void>::success();
+#else
     hub_ = std::make_shared<CuaRuntimeHub>(ctx.dshHome());
     hub_->applyConfig(parseCuaConfig(ctx.config()));
 
@@ -345,7 +357,7 @@ public:
       return cur;
     });
 
-    // 注册随附 computer-use 技能（对齐原版 packages/experimental/cua/assets/computer-use.md）
+    // 注册随附 computer-use 技能（对齐原版 packages/computer-use/cua/assets/computer-use.md）
     {
       std::error_code ec;
       const auto skill_dir = compat::nativeDataDir(ctx.dshHome()) / "skills" / "computer-use";
@@ -392,16 +404,24 @@ public:
 
     ctx.registerTool(std::make_shared<ComputerUseTool>(hub_));
     return Result<void>::success();
+#endif
   }
 
   bool onConfigChanged(const nlohmann::json& new_cfg) override {
+#ifndef _WIN32
+    (void)new_cfg;
+    return true;
+#else
     if (!hub_) return false;
     hub_->applyConfig(parseCuaConfig(new_cfg));
     return true;
+#endif
   }
 
+#ifdef _WIN32
 private:
   std::shared_ptr<CuaRuntimeHub> hub_;
+#endif
 };
 
 constexpr const char* kCuaDetailZh = R"MD(## 功能说明
@@ -427,7 +447,7 @@ Pure native C++20 Windows Computer Use plugin with local anti-contention mode an
 void registerComputerUsePlugin(PluginManager& mgr) {
   PluginManifest m;
   m.id = "computer-use";
-  m.package_name = "@deepseek-ai/dsh-cua-bundle";
+  m.package_name = "@deepseek-ai/dsh-cua";
   m.name_zh = "Computer Use";
   m.name_en = "Computer Use";
   m.desc_zh = "允许智能体直接操作电脑上的应用程序。";
@@ -435,9 +455,12 @@ void registerComputerUsePlugin(PluginManager& mgr) {
   m.detail_zh = kCuaDetailZh;
   m.detail_en = kCuaDetailEn;
   m.icon = "computer-use";
-  m.experimental = true;
+  m.experimental = false;
   m.listed_by_default = true;
   m.default_enabled = false;
+#ifndef _WIN32
+  m.hidden_from_manager = true;
+#endif
   m.config_schema = {
       {"block_system_input", "禁止请求使用系统鼠标和键盘", "Block system mouse and keyboard input requests",
        "默认开启（禁止请求系统键鼠，仅允许 UI Automation 与截屏）；关闭后允许在会话中申请系统鼠标和键盘控制（对应 ui-cua.blockSystemInput）。",

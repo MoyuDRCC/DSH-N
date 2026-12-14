@@ -84,6 +84,7 @@ struct ModelRouteProfile {
   std::string thinking_format;  // 对齐原版 SUPPORTED_THINKING_FORMATS（如 "deepseek"|"openai"|"qwen"|"zai" 等）
   RetryPolicyConfig retry_policy;
   OpenAiCompatConfig compat;    // OpenAI 协议兼容选项（对齐 llm-pi-ai compat）
+  int request_image_max_dimension = 0;  // 第三方路由请求图片单边像素上限（<=0 采用默认 2000px）
   bool is_catalog = false;      // 内置第三方目录提供商标识（区分自定义标签）
   bool models_overridden = false;
   std::vector<ModelDefinition> models;

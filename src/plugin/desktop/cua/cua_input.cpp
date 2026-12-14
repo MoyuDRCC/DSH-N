@@ -39,6 +39,7 @@ bool isExtendedVk(uint16_t vk) noexcept {
     case VK_PRIOR: case VK_NEXT: case VK_LEFT: case VK_RIGHT:
     case VK_UP: case VK_DOWN: case VK_RCONTROL: case VK_RMENU:
     case VK_LWIN: case VK_RWIN: case VK_APPS: case VK_DIVIDE:
+    case VK_NUMLOCK:
       return true;
     default:
       return false;
@@ -52,32 +53,51 @@ std::optional<KeySpec> resolveKeyToken(std::string_view raw, HWND target_hwnd) {
 
   struct Named { const char* alias; uint16_t vk; };
   static constexpr Named kNamed[] = {
-      {"ctrl", VK_CONTROL},     {"control", VK_CONTROL},  {"lctrl", VK_LCONTROL}, {"rctrl", VK_RCONTROL},
-      {"alt", VK_MENU},         {"option", VK_MENU},      {"lalt", VK_LMENU},     {"ralt", VK_RMENU},
-      {"shift", VK_SHIFT},      {"lshift", VK_LSHIFT},    {"rshift", VK_RSHIFT},
-      {"win", VK_LWIN},         {"meta", VK_LWIN},        {"cmd", VK_LWIN},       {"super", VK_LWIN},
-      {"enter", VK_RETURN},     {"return", VK_RETURN},    {"tab", VK_TAB},        {"space", VK_SPACE},
-      {"esc", VK_ESCAPE},       {"escape", VK_ESCAPE},    {"backspace", VK_BACK}, {"bs", VK_BACK},
-      {"delete", VK_DELETE},    {"del", VK_DELETE},       {"insert", VK_INSERT},  {"ins", VK_INSERT},
-      {"home", VK_HOME},        {"end", VK_END},          {"pageup", VK_PRIOR},   {"pgup", VK_PRIOR},
-      {"pagedown", VK_NEXT},    {"pgdn", VK_NEXT},        {"up", VK_UP},          {"arrowup", VK_UP},
-      {"down", VK_DOWN},        {"arrowdown", VK_DOWN},   {"left", VK_LEFT},      {"arrowleft", VK_LEFT},
-      {"right", VK_RIGHT},      {"arrowright", VK_RIGHT}, {"capslock", VK_CAPITAL}, {"printscreen", VK_SNAPSHOT},
-      {"apps", VK_APPS},        {"contextmenu", VK_APPS}, {"plus", VK_OEM_PLUS},  {"minus", VK_OEM_MINUS},
+      {"ctrl", VK_CONTROL},      {"control", VK_CONTROL},    {"lctrl", VK_LCONTROL},   {"rctrl", VK_RCONTROL},
+      {"alt", VK_MENU},          {"option", VK_MENU},        {"lalt", VK_LMENU},       {"ralt", VK_RMENU},
+      {"shift", VK_SHIFT},       {"lshift", VK_LSHIFT},      {"rshift", VK_RSHIFT},
+      {"win", VK_LWIN},          {"meta", VK_LWIN},          {"cmd", VK_LWIN},         {"super", VK_LWIN},
+      {"enter", VK_RETURN},      {"return", VK_RETURN},      {"tab", VK_TAB},          {"space", VK_SPACE},
+      {"esc", VK_ESCAPE},        {"escape", VK_ESCAPE},      {"backspace", VK_BACK},   {"bs", VK_BACK},
+      {"delete", VK_DELETE},     {"del", VK_DELETE},         {"forwarddelete", VK_DELETE},
+      {"insert", VK_INSERT},     {"ins", VK_INSERT},
+      {"home", VK_HOME},         {"end", VK_END},            {"pageup", VK_PRIOR},     {"pgup", VK_PRIOR},
+      {"pagedown", VK_NEXT},     {"pgdn", VK_NEXT},          {"up", VK_UP},            {"arrowup", VK_UP},
+      {"down", VK_DOWN},         {"arrowdown", VK_DOWN},     {"left", VK_LEFT},        {"arrowleft", VK_LEFT},
+      {"right", VK_RIGHT},       {"arrowright", VK_RIGHT},   {"capslock", VK_CAPITAL}, {"numlock", VK_NUMLOCK},
+      {"scrolllock", VK_SCROLL}, {"printscreen", VK_SNAPSHOT},
+      {"apps", VK_APPS},         {"contextmenu", VK_APPS},   {"minus", VK_OEM_MINUS},
   };
   for (const auto& n : kNamed) {
     if (low == n.alias) return KeySpec{n.vk, isExtendedVk(n.vk), 0, low};
   }
-  if (low.size() >= 2 && low[0] == 'f' &&
+  if (low.size() >= 2 && low.size() <= 3 && low[0] == 'f' &&
       std::all_of(low.begin() + 1, low.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
     const int fn = std::stoi(low.substr(1));
     if (fn >= 1 && fn <= 24) return KeySpec{static_cast<uint16_t>(VK_F1 + fn - 1), false, 0, low};
   }
-  if (low.starts_with("kp_") && low.size() == 4 && std::isdigit(static_cast<unsigned char>(low[3]))) {
-    return KeySpec{static_cast<uint16_t>(VK_NUMPAD0 + (low[3] - '0')), false, 0, low};
+  if (low.starts_with("kp_")) {
+    if (low.size() == 4 && std::isdigit(static_cast<unsigned char>(low[3]))) {
+      return KeySpec{static_cast<uint16_t>(VK_NUMPAD0 + (low[3] - '0')), false, 0, low};
+    }
+    if (low == "kp_enter") return KeySpec{VK_RETURN, true, 0, low};
+    if (low == "kp_add" || low == "kp_plus") return KeySpec{VK_ADD, false, 0, low};
+    if (low == "kp_subtract" || low == "kp_minus") return KeySpec{VK_SUBTRACT, false, 0, low};
+    if (low == "kp_multiply") return KeySpec{VK_MULTIPLY, false, 0, low};
+    if (low == "kp_divide") return KeySpec{VK_DIVIDE, true, 0, low};
+    if (low == "kp_decimal" || low == "kp_period") return KeySpec{VK_DECIMAL, false, 0, low};
   }
 
-  const std::wstring wt = utf::utf8ToWide(t);
+  // "plus" 对应 '+'；单 ASCII 大写字母统一转小写（对齐原版 Input.cs），避免 Ctrl+S 等快捷键被 VkKeyScanExW 附加隐式 Shift
+  std::string char_tok;
+  if (low == "plus") {
+    char_tok = "+";
+  } else if (t.size() == 1 && t[0] >= 'A' && t[0] <= 'Z') {
+    char_tok.push_back(static_cast<char>(t[0] - 'A' + 'a'));
+  } else {
+    char_tok = t;
+  }
+  const std::wstring wt = utf::utf8ToWide(char_tok);
   if (wt.size() == 1) {
     const wchar_t ch = wt[0];
     const DWORD tid = target_hwnd ? GetWindowThreadProcessId(target_hwnd, nullptr) : 0;
@@ -86,7 +106,7 @@ std::optional<KeySpec> resolveKeyToken(std::string_view raw, HWND target_hwnd) {
     if (scanned != -1) {
       const uint16_t vk = static_cast<uint16_t>(scanned & 0xFF);
       const uint8_t mods = static_cast<uint8_t>((scanned >> 8) & 0x07);
-      return KeySpec{vk, isExtendedVk(vk), mods, t};
+      return KeySpec{vk, isExtendedVk(vk), mods, char_tok};
     }
   }
   return std::nullopt;
@@ -306,7 +326,10 @@ Result<nlohmann::json> CuaInputEngine::click(std::string_view session_id,
     if (impl_->hasHeldKey(session_id, sp->vk)) {
       return Error::make(ErrorDomain::Tool, "INPUT_BUSY", "Modifier key '" + m + "' is currently held down");
     }
-    mod_specs.push_back(*sp);
+    // 按虚拟键码去重，避免别名重复（如 ["ctrl", "control"]）重复下发按压
+    if (std::none_of(mod_specs.begin(), mod_specs.end(), [&](const KeySpec& k) { return k.vk == sp->vk; })) {
+      mod_specs.push_back(*sp);
+    }
   }
 
   std::vector<KeySpec> pressed_mods;
@@ -377,14 +400,14 @@ Result<nlohmann::json> CuaInputEngine::toggleMouse(std::string_view session_id,
   if (dir != "down" && dir != "up") {
     return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "direction must be 'down' or 'up'");
   }
-  auto fg = requireWindowForeground(win);
-  if (!fg) return fg.error();
 
   const std::string sid(session_id);
   if (dir == "down") {
     if (impl_->hasHeldMouse(sid, norm_btn)) {
       return Error::make(ErrorDomain::Tool, "INPUT_BUSY", "Mouse button already held down");
     }
+    auto fg = requireWindowForeground(win);
+    if (!fg) return fg.error();
     POINT cur{};
     if (GetCursorPos(&cur)) {
       if (auto obs = requirePointUnobscured(*fg, cur.x, cur.y); !obs) return obs.error();
@@ -394,13 +417,20 @@ Result<nlohmann::json> CuaInputEngine::toggleMouse(std::string_view session_id,
     if (auto r = dispatchInputs(seq); !r) return r.error();
     impl_->held_by_session[sid].push_back(CuaHeldInput{true, "mouse:" + norm_btn, 0, false, norm_btn});
   } else {
+    // 仅允许释放当前会话持有的按键；确认持有后跳过前台窗口校验，避免切出后台导致粘滞按键
+    if (!impl_->hasHeldMouse(sid, norm_btn)) {
+      return Error::make(ErrorDomain::Tool, "INPUT_NOT_HELD", "Mouse button is not currently held by this session");
+    }
     INPUT up{}; up.type = INPUT_MOUSE; up.mi.dwFlags = up_f;
     std::vector<INPUT> seq{up};
     if (auto r = dispatchInputs(seq); !r) return r.error();
-    auto& vec = impl_->held_by_session[sid];
-    vec.erase(std::remove_if(vec.begin(), vec.end(),
-                             [&](const CuaHeldInput& h) { return h.is_mouse && h.mouse_button == norm_btn; }),
-              vec.end());
+    if (auto it = impl_->held_by_session.find(sid); it != impl_->held_by_session.end()) {
+      auto& vec = it->second;
+      vec.erase(std::remove_if(vec.begin(), vec.end(),
+                               [&](const CuaHeldInput& h) { return h.is_mouse && h.mouse_button == norm_btn; }),
+                vec.end());
+      if (vec.empty()) impl_->held_by_session.erase(it);
+    }
   }
   return nlohmann::json{{"dispatched", true}, {"button", norm_btn}, {"direction", dir}};
 }
@@ -435,7 +465,13 @@ Result<nlohmann::json> CuaInputEngine::drag(std::string_view session_id,
   for (const auto& m : modifiers) {
     auto sp = resolveKeyToken(m, hwnd);
     if (!sp) return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "Unknown modifier key: " + m);
-    mod_specs.push_back(*sp);
+    if (impl_->hasHeldKey(session_id, sp->vk)) {
+      return Error::make(ErrorDomain::Tool, "INPUT_BUSY", "Modifier key '" + m + "' is currently held down");
+    }
+    // 按虚拟键码去重，避免别名重复（如 ["ctrl", "control"]）重复下发按压
+    if (std::none_of(mod_specs.begin(), mod_specs.end(), [&](const KeySpec& k) { return k.vk == sp->vk; })) {
+      mod_specs.push_back(*sp);
+    }
   }
 
   std::vector<KeySpec> pressed_mods;
@@ -539,13 +575,17 @@ Result<nlohmann::json> CuaInputEngine::typeText(std::string_view session_id,
   auto fg = requireWindowForeground(win);
   if (!fg) return fg.error();
 
-  // 按 64 字符分批投递 KEYEVENTF_UNICODE，防止超长文本溢出目标窗口消息队列
+  // 按 64 UTF-16 码元分批投递 KEYEVENTF_UNICODE，防止超长文本溢出目标窗口消息队列
   const std::wstring wt = utf::utf8ToWide(text);
   constexpr size_t kChunk = 64;
   for (size_t i = 0; i < wt.size();) {
     if (stop.stop_requested()) return Error::make(ErrorDomain::Cancelled, "CANCELLED", "type_text cancelled");
     std::vector<INPUT> batch;
-    const size_t end = std::min(wt.size(), i + kChunk);
+    size_t end = std::min(wt.size(), i + kChunk);
+    // 禁止在 UTF-16 代理对高代理与低代理之间切分批次，保证辅助平面字符（如 Emoji）完整投递
+    if (end < wt.size() && end > i + 1 && wt[end - 1] >= 0xD800 && wt[end - 1] <= 0xDBFF) {
+      --end;
+    }
     for (; i < end; ++i) {
       const wchar_t ch = wt[i];
       if (ch == L'\r' || ch == L'\n') {
@@ -608,28 +648,37 @@ Result<nlohmann::json> CuaInputEngine::pressKey(std::string_view session_id,
   HWND hwnd = reinterpret_cast<HWND>(win.hwnd_val);
 
   std::vector<KeySpec> mods;
+  // 按虚拟键码去重，避免修饰键别名重复（如 ["ctrl", "control"] 或 "Ctrl+Control+C"）重复压栈与下发
+  auto appendModUnique = [&](const KeySpec& sp) {
+    if (std::none_of(mods.begin(), mods.end(), [&](const KeySpec& k) { return k.vk == sp.vk; })) {
+      mods.push_back(sp);
+    }
+  };
   for (const auto& m : modifiers) {
     auto sp = resolveKeyToken(m, hwnd);
     if (!sp) return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "Unknown modifier key: " + m);
-    mods.push_back(*sp);
+    appendModUnique(*sp);
   }
-  // 同时兼容把组合键写在 key 字符串内（如 "Ctrl+Shift+S"）
-  std::string main_tok(key);
-  if (modifiers.empty() && key.find('+') != std::string_view::npos && key.size() > 1) {
+  // 同时兼容把组合键写在 key 字符串内（如 "Ctrl+Shift+S"、"Ctrl + +"）
+  const std::string trimmed_key = trimAscii(key);
+  std::string_view key_sv(trimmed_key);
+  std::string main_tok(key_sv);
+  if (modifiers.empty() && key_sv.find('+') != std::string_view::npos && key_sv.size() > 1) {
     size_t pos = 0;
-    while (pos <= key.size()) {
-      size_t plus = key.find('+', pos);
-      const bool trailing_plus = (plus == pos && plus + 1 == key.size());
-      std::string_view part = (plus == std::string_view::npos) ? key.substr(pos)
+    while (pos <= key_sv.size()) {
+      while (pos < key_sv.size() && std::isspace(static_cast<unsigned char>(key_sv[pos]))) ++pos;
+      size_t plus = key_sv.find('+', pos);
+      const bool trailing_plus = (plus == pos && plus + 1 == key_sv.size());
+      std::string_view part = (plus == std::string_view::npos) ? key_sv.substr(pos)
                                                                : (trailing_plus ? std::string_view("+")
-                                                                                : key.substr(pos, plus - pos));
+                                                                                : key_sv.substr(pos, plus - pos));
       if (plus == std::string_view::npos || trailing_plus) {
         main_tok = std::string(part);
         break;
       }
       auto sp = resolveKeyToken(part, hwnd);
       if (!sp) return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "Unknown key token: " + std::string(part));
-      mods.push_back(*sp);
+      appendModUnique(*sp);
       pos = plus + 1;
     }
   }
@@ -637,15 +686,10 @@ Result<nlohmann::json> CuaInputEngine::pressKey(std::string_view session_id,
   if (!main_spec) {
     return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "Unrecognized key: " + std::string(key));
   }
-  // 补齐 VkKeyScanExW 解析出的隐式修饰位（如 '!' 需要 Shift）
-  auto addImplicit = [&](uint16_t vk) {
-    if (std::none_of(mods.begin(), mods.end(), [vk](const KeySpec& k) { return k.vk == vk; })) {
-      mods.push_back(KeySpec{vk, false, 0, ""});
-    }
-  };
-  if (main_spec->implicit_mods & 1) addImplicit(VK_SHIFT);
-  if (main_spec->implicit_mods & 2) addImplicit(VK_CONTROL);
-  if (main_spec->implicit_mods & 4) addImplicit(VK_MENU);
+  // 补齐 VkKeyScanExW 解析出的隐式修饰位（如 '!' 或 '+' 需要 Shift）
+  if (main_spec->implicit_mods & 1) appendModUnique(KeySpec{VK_SHIFT, false, 0, ""});
+  if (main_spec->implicit_mods & 2) appendModUnique(KeySpec{VK_CONTROL, false, 0, ""});
+  if (main_spec->implicit_mods & 4) appendModUnique(KeySpec{VK_MENU, false, 0, ""});
 
   for (const auto& m : mods) {
     if (impl_->hasHeldKey(session_id, m.vk)) {
@@ -675,28 +719,57 @@ Result<nlohmann::json> CuaInputEngine::sendKeyEvent(std::string_view session_id,
   if (dir != "down" && dir != "up") {
     return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "direction must be 'down' or 'up'");
   }
-  auto fg = requireWindowForeground(win);
-  if (!fg) return fg.error();
-  auto sp = resolveKeyToken(key, reinterpret_cast<HWND>(win.hwnd_val));
-  if (!sp) return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "Unrecognized key: " + std::string(key));
 
   const std::string sid(session_id);
   if (dir == "down") {
+    auto fg = requireWindowForeground(win);
+    if (!fg) return fg.error();
+    auto sp = resolveKeyToken(key, reinterpret_cast<HWND>(win.hwnd_val));
+    if (!sp) return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "Unrecognized key: " + std::string(key));
+    if (sp->implicit_mods != 0) {
+      return Error::make(ErrorDomain::Tool, "UNSUPPORTED",
+                         "send_key_event requires an unshifted physical key; hold Shift separately or use press_key/type_text");
+    }
     if (impl_->hasHeldKey(sid, sp->vk)) {
       return Error::make(ErrorDomain::Tool, "INPUT_BUSY", "Key already held down: " + sp->norm_label);
     }
     std::vector<INPUT> seq{makeKeyInput(sp->vk, sp->extended, false)};
     if (auto r = dispatchInputs(seq); !r) return r.error();
     impl_->held_by_session[sid].push_back(CuaHeldInput{false, sp->norm_label, sp->vk, sp->extended, {}});
-  } else {
-    std::vector<INPUT> seq{makeKeyInput(sp->vk, sp->extended, true)};
-    if (auto r = dispatchInputs(seq); !r) return r.error();
-    auto& vec = impl_->held_by_session[sid];
-    vec.erase(std::remove_if(vec.begin(), vec.end(),
-                             [&](const CuaHeldInput& h) { return !h.is_mouse && h.vk == sp->vk; }),
-              vec.end());
+    return nlohmann::json{{"dispatched", true}, {"key", sp->norm_label}, {"direction", dir}};
   }
-  return nlohmann::json{{"dispatched", true}, {"key", sp->norm_label}, {"direction", dir}};
+
+  // 释放键仅针对当前会话已按住的键，跳过前台窗口校验并沿用按下时记录的 vk/extended 防止粘滞键
+  const std::string trimmed_key = trimAscii(key);
+  const std::string low_key = toLowerAscii(trimmed_key);
+  const auto sp = resolveKeyToken(key, reinterpret_cast<HWND>(win.hwnd_val));
+  if (sp.has_value() && sp->implicit_mods != 0) {
+    return Error::make(ErrorDomain::Tool, "UNSUPPORTED",
+                       "send_key_event requires an unshifted physical key; hold Shift separately or use press_key/type_text");
+  }
+  const std::string norm_key = sp ? sp->norm_label : trimmed_key;
+
+  auto sit = impl_->held_by_session.find(sid);
+  if (sit != impl_->held_by_session.end()) {
+    auto& vec = sit->second;
+    auto hit = std::find_if(vec.begin(), vec.end(), [&](const CuaHeldInput& h) {
+      if (h.is_mouse) return false;
+      if (h.label == norm_key || toLowerAscii(h.label) == low_key) return true;
+      return sp.has_value() && sp->implicit_mods == 0 && h.vk == sp->vk;
+    });
+    if (hit != vec.end()) {
+      const CuaHeldInput held = *hit;
+      std::vector<INPUT> seq{makeKeyInput(held.vk, held.extended, true)};
+      if (auto r = dispatchInputs(seq); !r) return r.error();
+      vec.erase(hit);
+      if (vec.empty()) impl_->held_by_session.erase(sit);
+      return nlohmann::json{{"dispatched", true}, {"key", held.label}, {"direction", dir}};
+    }
+  }
+  if (!sp) {
+    return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "Unrecognized key: " + std::string(key));
+  }
+  return Error::make(ErrorDomain::Tool, "INPUT_NOT_HELD", "Key is not currently held by this session");
 }
 
 std::vector<std::string> CuaInputEngine::heldLabels(std::string_view session_id) const {

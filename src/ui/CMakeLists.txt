@@ -145,6 +145,7 @@ add_library(dsh_ui STATIC
   views/chat/chat_turn_tail_view.cpp
   views/chat/chat_context_view.cpp
   views/chat/chat_process_view.cpp
+  views/chat/composer_add_menu_view.cpp
   views/chat/composer_dock_view.cpp
   views/chat/composer_preset_notice.cpp
   views/chat/composer_prompts_view.cpp
@@ -153,6 +154,7 @@ add_library(dsh_ui STATIC
   views/chat/composer_view.cpp
   views/chat/cua_action_row.cpp
   views/chat/hero_controls_view.cpp
+  views/chat/hero_headline_view.cpp
   views/chat/hero_whale_view.cpp
   views/chat/plugin_recommendation_card.cpp
   views/chat/tool_card_blocks.cpp

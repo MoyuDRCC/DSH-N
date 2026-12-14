@@ -26,3 +26,7 @@ target_link_libraries(dsh_llm
     dsh::stb
     dsh_compile_flags
 )
+
+if (WIN32)
+  target_link_libraries(dsh_llm PRIVATE ole32)
+endif()

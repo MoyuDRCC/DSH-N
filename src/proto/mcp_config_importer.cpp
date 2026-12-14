@@ -54,6 +54,94 @@ std::filesystem::path resolveAbsolutePath(const std::filesystem::path& p) {
   return ec ? p : abs_p.lexically_normal();
 }
 
+std::string normalizeMcpTransport(std::string_view transport) {
+  const std::string t = trimAsciiWhitespace(transport);
+  if (t == "http" || t == "streamable-http") return "streamable-http";
+  return t;
+}
+
+// 将原始候选条目构造成白名单导入草稿，并执行条目自身合法性校验（不含撞名与项目目录检查）
+std::optional<compat::McpServerDraft> buildCandidateDraft(
+    const FoundRawServer& raw,
+    std::optional<McpImportBlock>& out_block) {
+  out_block = raw.blocked;
+  if (out_block.has_value()) return std::nullopt;
+
+  compat::McpServerDraft draft = compat::makeEmptyMcpServerDraft();
+  draft.name = raw.name;
+  draft.transport = (raw.transport == "stdio") ? "stdio" : "streamable-http";
+  draft.auth = "none";
+  if (draft.transport == "stdio") {
+    draft.command = raw.command;
+    draft.args = raw.args;
+    draft.cwd = raw.cwd;
+  } else {
+    draft.url = raw.url;
+  }
+
+  // 1) 参数含空串或首尾空白阻断（防止表单保存 trim 改变命令语义）
+  for (const auto& a : draft.args) {
+    if (a.empty() || trimAsciiWhitespace(a) != a) {
+      out_block = McpImportBlock{"entry", "args", {}};
+      return std::nullopt;
+    }
+  }
+
+  // 2) 模板表达式注入阻断（command / args / cwd / url 任一含 ${...}）
+  bool has_tpl = compat::containsTemplateExpr(draft.command) ||
+                 compat::containsTemplateExpr(draft.cwd) ||
+                 compat::containsTemplateExpr(draft.url);
+  for (size_t i = 0; !has_tpl && i < draft.args.size(); ++i) {
+    has_tpl = compat::containsTemplateExpr(draft.args[i]);
+  }
+  if (has_tpl) {
+    out_block = McpImportBlock{"template", {}, {}};
+    return std::nullopt;
+  }
+
+  // 3) 零环复用 compat::validateMcpServerDraft 执行表单校验
+  const auto problems = compat::validateMcpServerDraft(draft, {}, {});
+  if (!problems.empty()) {
+    McpImportBlock b;
+    b.kind = "draft";
+    for (const auto& p : problems) b.draft_problems.push_back(p.code);
+    b.detail = b.draft_problems.front();
+    out_block = std::move(b);
+    return std::nullopt;
+  }
+
+  return draft;
+}
+
+// 判定候选条目是否已被现有可编辑 MCP 行完整持有（归一化同名且导入写入的 5 个核心连接字段完全一致；
+// headers / env / auth_mode / disabled / tool_loading 等后续可调字段不参与判定）
+bool isAlreadyHeldByExistingRow(
+    const std::vector<compat::McpServerConfig>& existing_rows,
+    const FoundRawServer& raw) {
+  std::optional<McpImportBlock> ignored_block;
+  const auto draft = buildCandidateDraft(raw, ignored_block);
+  if (!draft.has_value()) return false;
+
+  const std::string target_ref = compat::makeMcpCredentialRef(draft->name, "");
+  const std::string target_transport = normalizeMcpTransport(draft->transport);
+  const std::string target_url = trimAsciiWhitespace(draft->url);
+  const std::string target_command = trimAsciiWhitespace(draft->command);
+  const std::string target_cwd = trimAsciiWhitespace(draft->cwd);
+
+  for (const auto& row : existing_rows) {
+    if (row.uneditable) continue;
+    if (compat::makeMcpCredentialRef(row.name, "") != target_ref) continue;
+    if (normalizeMcpTransport(row.transport) == target_transport &&
+        row.url == target_url &&
+        row.command == target_command &&
+        row.args == draft->args &&
+        row.cwd == target_cwd) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // 通用安全阻断规则评估（直接复用 compat::containsTemplateExpr 与 compat::validateMcpServerDraft）
 McpImportResolvedItem evaluateRawServer(
     McpImportSource source,
@@ -74,77 +162,34 @@ McpImportResolvedItem evaluateRawServer(
       raw.name,
   }).dump();
 
-  std::optional<compat::McpServerDraft> draft_opt;
-  std::optional<McpImportBlock> block = raw.blocked;
+  std::optional<McpImportBlock> block;
+  std::optional<compat::McpServerDraft> draft_opt = buildCandidateDraft(raw, block);
 
-  if (!block.has_value()) {
-    compat::McpServerDraft draft = compat::makeEmptyMcpServerDraft();
-    draft.name = raw.name;
-    draft.transport = (raw.transport == "stdio") ? "stdio" : "streamable-http";
-    draft.auth = "none";
-    if (draft.transport == "stdio") {
-      draft.command = raw.command;
-      draft.args = raw.args;
-      draft.cwd = raw.cwd;
-    } else {
-      draft.url = raw.url;
-    }
-
-    // 1) 参数含空串或首尾空白阻断（防止表单保存 trim 改变命令语义）
-    for (const auto& a : draft.args) {
-      if (a.empty() || trimAsciiWhitespace(a) != a) {
-        block = McpImportBlock{"entry", "args", {}};
-        break;
-      }
-    }
-
-    // 2) 模板表达式注入阻断（command / args / cwd / url 任一含 ${...}）
-    if (!block.has_value()) {
-      bool has_tpl = compat::containsTemplateExpr(draft.command) ||
-                     compat::containsTemplateExpr(draft.cwd) ||
-                     compat::containsTemplateExpr(draft.url);
-      for (size_t i = 0; !has_tpl && i < draft.args.size(); ++i) {
-        has_tpl = compat::containsTemplateExpr(draft.args[i]);
-      }
-      if (has_tpl) block = McpImportBlock{"template", {}, {}};
-    }
-
-    // 3) 零环复用 compat::validateMcpServerDraft 执行表单校验
-    if (!block.has_value()) {
-      const auto problems = compat::validateMcpServerDraft(draft, {}, {});
-      if (!problems.empty()) {
-        McpImportBlock b;
-        b.kind = "draft";
-        for (const auto& p : problems) b.draft_problems.push_back(p.code);
-        b.detail = b.draft_problems.front();
-        block = std::move(b);
-      }
-    }
-
+  if (draft_opt.has_value()) {
     // 4) 与已有 MCP 行及官方保留名按 makeMcpCredentialRef(name, "") 归一化撞名检测
-    if (!block.has_value()) {
-      const std::string norm_prefix = compat::makeMcpCredentialRef(draft.name, "");
-      if (auto it = taken_holders.find(norm_prefix); it != taken_holders.end()) {
-        block = McpImportBlock{"name-taken", it->second, {}};
-      }
+    const std::string norm_prefix = compat::makeMcpCredentialRef(draft_opt->name, "");
+    if (auto it = taken_holders.find(norm_prefix); it != taken_holders.end()) {
+      block = McpImportBlock{"name-taken", it->second, {}};
+      draft_opt.reset();
     }
+  }
 
+  if (draft_opt.has_value() && check_project_dirs && draft_opt->transport == "stdio" &&
+      !raw.project_scope.empty()) {
     // 5) Claude Code 本地项目 stdio 命令：校验项目目录存在且可访问
-    if (!block.has_value() && check_project_dirs && draft.transport == "stdio" &&
-        !raw.project_scope.empty()) {
-      bool ok_dir = false;
-      if (auto it = dir_exists_cache.find(raw.project_scope); it != dir_exists_cache.end()) {
-        ok_dir = it->second;
-      } else {
-        std::error_code ec;
-        const std::filesystem::path dir_path(utf::utf8ToWide(raw.project_scope));
-        ok_dir = std::filesystem::is_directory(compat::toNativeLongPath(dir_path), ec) && !ec;
-        dir_exists_cache.emplace(raw.project_scope, ok_dir);
-      }
-      if (!ok_dir) block = McpImportBlock{"directory", {}, {}};
+    bool ok_dir = false;
+    if (auto it = dir_exists_cache.find(raw.project_scope); it != dir_exists_cache.end()) {
+      ok_dir = it->second;
+    } else {
+      std::error_code ec;
+      const std::filesystem::path dir_path(utf::utf8ToWide(raw.project_scope));
+      ok_dir = std::filesystem::is_directory(compat::toNativeLongPath(dir_path), ec) && !ec;
+      dir_exists_cache.emplace(raw.project_scope, ok_dir);
     }
-
-    if (!block.has_value()) draft_opt = std::move(draft);
+    if (!ok_dir) {
+      block = McpImportBlock{"directory", {}, {}};
+      draft_opt.reset();
+    }
   }
 
   preview.blocked = block;
@@ -198,6 +243,7 @@ McpImportResolvedItem evaluateRawServer(
 McpImportSourceScan scanSingleSourceFile(
     McpImportSource source,
     const std::filesystem::path& path,
+    const std::vector<compat::McpServerConfig>& existing_rows,
     const std::unordered_map<std::string, std::string>& taken_holders,
     std::unordered_map<std::string, bool>& dir_exists_cache,
     std::string_view hmac_key) {
@@ -254,6 +300,10 @@ McpImportSourceScan scanSingleSourceFile(
   scan.resolved.reserve(parsed.servers.size());
   scan.items.reserve(parsed.servers.size());
   for (const auto& raw : parsed.servers) {
+    if (isAlreadyHeldByExistingRow(existing_rows, raw)) {
+      ++scan.held_count;
+      continue;
+    }
     auto item = evaluateRawServer(source, raw, taken_holders, dir_exists_cache,
                                   /*check_project_dirs=*/true, hmac_key);
     scan.items.push_back(item.preview);
@@ -313,9 +363,9 @@ McpImportAllScan discoverAllExternalMcpServers(
       claude_override_path.empty() ? locateExternalMcpConfig(McpImportSource::ClaudeCode) : claude_override_path;
 
   McpImportAllScan result;
-  result.codex = scanSingleSourceFile(McpImportSource::Codex, codex_path,
+  result.codex = scanSingleSourceFile(McpImportSource::Codex, codex_path, existing_rows,
                                       taken_holders, dir_exists_cache, hmac_key);
-  result.claude_code = scanSingleSourceFile(McpImportSource::ClaudeCode, claude_path,
+  result.claude_code = scanSingleSourceFile(McpImportSource::ClaudeCode, claude_path, existing_rows,
                                             taken_holders, dir_exists_cache, hmac_key);
 
   // 统计跨两来源可导入项的归一化名称频次（>= 2 标 same_name_conflict）并计算默认勾选态

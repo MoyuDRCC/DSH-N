@@ -72,10 +72,14 @@ void resetSharedFieldsToDefaults(NativeUiConfig& cfg) {
       // 实验性共享配置插件与 7 个官方连接器：仅重置来自 cordis.patch.yml 的 config，保留本地 installed/enabled 决策
       it->second.config = nlohmann::json::object();
       ++it;
-    } else if (it->first == "computer-use" && it->second.config.is_object()) {
-      it->second.config.erase("block_system_input");
-      it->second.config.erase("block_preview");
-      it->second.config.erase("block_animations");
+    } else if (it->first == "computer-use") {
+      // ui-cua 跨端共享 4 项（enabled 与三项偏好）归属 cordis.patch.yml，重载前清除避免残留状态反向覆盖
+      it->second.enabled.reset();
+      if (it->second.config.is_object()) {
+        it->second.config.erase("block_system_input");
+        it->second.config.erase("block_preview");
+        it->second.config.erase("block_animations");
+      }
       ++it;
     } else {
       ++it;
@@ -377,7 +381,9 @@ Result<NativeUiConfig> ConfigStore::load() const {
         if (it.value().contains("installed") && it.value()["installed"].is_boolean()) {
           dst.installed = it.value()["installed"].get<bool>();
         }
-        if (it.value().contains("enabled") && it.value()["enabled"].is_boolean()) {
+        // computer-use 的 enabled 与三项 ui-cua 偏好唯一归属 cordis.patch.yml，避免本地 config.json 反向覆盖
+        if (it.key() != "computer-use" &&
+            it.value().contains("enabled") && it.value()["enabled"].is_boolean()) {
           dst.enabled = it.value()["enabled"].get<bool>();
         }
         const bool shared_cfg_only =
@@ -386,12 +392,11 @@ Result<NativeUiConfig> ConfigStore::load() const {
           if (it.key() == "computer-use") {
             if (!dst.config.is_object()) dst.config = nlohmann::json::object();
             for (auto cit = it.value()["config"].begin(); cit != it.value()["config"].end(); ++cit) {
-              if ((cit.key() == "block_system_input" || cit.key() == "block_preview" ||
-                   cit.key() == "block_animations") &&
-                  dst.config.contains(cit.key())) {
+              if (cit.key() == "block_system_input" || cit.key() == "block_preview" ||
+                  cit.key() == "block_animations" || cit.key() == "blockSystemInput" ||
+                  cit.key() == "blockPreview" || cit.key() == "blockAnimations") {
                 continue;
               }
-              if (cit.key() == "blockPreview" || cit.key() == "blockAnimations") continue;
               dst.config[cit.key()] = cit.value();
             }
           } else {
@@ -441,9 +446,7 @@ Result<McpPatchSnapshot> ConfigStore::mutateMcpPatch(
 
   // 同步刷新 shared_baseline_ 与双文件签名，确保自身写入不触发伪外部热重载
   resetSharedFieldsToDefaults(shared_baseline_);
-  mergeCordisProfileFiles(cordis_patch_path_, shared_baseline_);
-  parseOfficialConnectorConfigsFromPatch(home_cordis_patch_path_, shared_baseline_);
-  parseOfficialConnectorConfigsFromPatch(cordis_patch_path_, shared_baseline_);
+  loadSharedCordisLayers(home_cordis_patch_path_, cordis_patch_path_, shared_baseline_, nullptr);
   shared_baseline_.mcp_servers = next_snap.value().rows;
   has_shared_baseline_ = true;
   last_home_patch_stamp_ = readFileStamp(home_cordis_patch_path_);
@@ -510,12 +513,17 @@ Result<void> ConfigStore::save(const NativeUiConfig& cfg) const {
     if (isSharedCordisBasePluginId(pid)) continue;
     nlohmann::json entry = nlohmann::json::object();
     if (ps.installed.has_value()) entry["installed"] = *ps.installed;
-    if (ps.enabled.has_value()) entry["enabled"] = *ps.enabled;
+    if (pid != "computer-use" && ps.enabled.has_value()) entry["enabled"] = *ps.enabled;
     const bool shared_cfg_only =
         isSharedCordisConfigPluginId(pid) || isSharedConnectorConfigSectionId(pid);
     if (!shared_cfg_only) {
       nlohmann::json local_cfg = ps.config.is_object() ? ps.config : nlohmann::json::object();
       if (pid == "computer-use") {
+        // 4 项跨端共享键唯一归属 cordis.patch.yml，本地 config.json 仅持久化沙盒/黑名单等原生独有字段
+        local_cfg.erase("block_system_input");
+        local_cfg.erase("block_preview");
+        local_cfg.erase("block_animations");
+        local_cfg.erase("blockSystemInput");
         local_cfg.erase("blockPreview");
         local_cfg.erase("blockAnimations");
       }

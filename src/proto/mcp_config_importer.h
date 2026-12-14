@@ -67,6 +67,7 @@ struct McpImportSourceScan {
   std::string access_error;  // 仅 UnreadableAccess 携带简短文件系统原因；UnreadableSyntax 严格为空
   std::vector<McpImportPreviewItem> items;
   std::vector<McpImportResolvedItem> resolved;
+  size_t held_count = 0;     // 与已有可编辑行同名且核心连接配置完全一致而被隐藏的服务器数量
 };
 
 // 单次全源扫描结果（同步覆盖 Codex 与 Claude Code 并完成跨来源同名冲突与 HMAC 计算）

@@ -12,7 +12,11 @@ namespace dsh::plugin {
 
 namespace {
 
-constexpr std::string_view kOfficialBundleVersion = "0.3.0-rc.1";
+#ifdef DSH_APP_VERSION
+constexpr std::string_view kOfficialBundleVersion = DSH_APP_VERSION;
+#else
+constexpr std::string_view kOfficialBundleVersion = "0.3.0-rc.2";
+#endif
 constexpr int64_t kMirrorProbeTimeoutMs = 1'500;
 constexpr auto kMirrorProbeCacheTtl = std::chrono::minutes(5);
 

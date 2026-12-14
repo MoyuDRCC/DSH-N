@@ -11,17 +11,16 @@
 #include <mutex>
 #include <vector>
 
-#if defined(_MSC_VER)
-#  pragma warning(push, 0)
-#endif
-#define STB_IMAGE_WRITE_STATIC
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#include <stb/stb_image_write.h>
-#if defined(_MSC_VER)
-#  pragma warning(pop)
-#endif
-
 #ifdef _WIN32
+#  if defined(_MSC_VER)
+#    pragma warning(push, 0)
+#  endif
+#  define STB_IMAGE_WRITE_STATIC
+#  define STB_IMAGE_WRITE_IMPLEMENTATION
+#  include <stb/stb_image_write.h>
+#  if defined(_MSC_VER)
+#    pragma warning(pop)
+#  endif
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #  endif
@@ -41,6 +40,8 @@ namespace dsh::plugin::cua {
 
 namespace {
 
+#ifdef _WIN32
+
 void stbWriteVecCallback(void* context, void* data, int size) {
   if (!context || !data || size <= 0) return;
   auto* vec = static_cast<std::vector<uint8_t>*>(context);
@@ -58,8 +59,6 @@ std::vector<uint8_t> encodeRgbToPng(const uint8_t* rgb, int w, int h) {
   stbi_write_png_to_func(&stbWriteVecCallback, &out, w, h, 3, rgb, w * 3);
   return out;
 }
-
-#ifdef _WIN32
 
 struct WinMetrics {
   int left = 0, top = 0, width = 0, height = 0;

@@ -724,11 +724,13 @@ void renderModelCatalogEditor(const std::shared_ptr<AppController>& ctrl,
               .alignItems(el::Align::Center)
               .cursorShape(el::CursorShape::Hand),
           el::Color(0u), pal.bg_hover, 10.f, pal.border_card, 1.f,
-          el::ui::makeActivatableHandler([draft_st]() mutable {
+          el::ui::makeActivatableHandler([draft_st, is_deepseek]() mutable {
             auto d = draft_st.peek();
             syncDraftCapacityTexts(d);
             compat::ModelDefinition nm;
-            nm.input_modalities = {"text"};
+            // DeepSeek 新增模型行默认开启文本与图片输入，其余提供商默认纯文本
+            nm.input_modalities =
+                is_deepseek ? std::vector<std::string>{"text", "image"} : std::vector<std::string>{"text"};
             d.models.push_back(std::move(nm));
             d.model_capacity_texts.emplace_back(L"", L"");
             d.model_row_uids.push_back(d.next_model_row_uid++);

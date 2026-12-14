@@ -10,7 +10,7 @@
 
 namespace dsh::ui {
 
-// 新会话页顶部标题行（34px 鲸鱼标识 + 26/32 标题 + 右上角「预览版•Native」上标胶囊）
+// 空白首页顶部标题行（34px 鲸鱼标识 + 26/32「探索未至之境」/分时段欢迎语 + 「预览版」胶囊角标）
 void renderHeroHeadline(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);
 
 // 新会话工作区选择器（带搜索过滤、同名路径后缀消歧、当前勾选态与吸底“添加工作区”）

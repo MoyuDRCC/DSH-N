@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -127,6 +128,9 @@ void upsertProviderProfile(std::vector<ModelRouteProfile>& list, ModelRouteProfi
       if (p.base_url.empty() && !existing.base_url.empty()) p.base_url = existing.base_url;
       if (p.api_key_env.empty() && !existing.api_key_env.empty()) p.api_key_env = existing.api_key_env;
       if (p.thinking_format.empty() && !existing.thinking_format.empty()) p.thinking_format = existing.thinking_format;
+      if (p.request_image_max_dimension <= 0 && existing.request_image_max_dimension > 0) {
+        p.request_image_max_dimension = existing.request_image_max_dimension;
+      }
 
       if (!p.models_overridden && p.models.empty() && !existing.models.empty()) {
         p.models = std::move(existing.models);
@@ -332,7 +336,9 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
         if (splitKeyValue(rest, k, v) && k == "id") {
           current_top_id = v;
           if (current_top_id == "ui-cua") {
-            // 原版 ui-cua 存在时预填三项标准默认值，确保省略的默认键不被本地 config.json 反向覆盖
+            // 原版 ui-cua 存在时预填 4 项跨端共享默认值，确保省略的默认键保持单一事实源语义
+            auto& cua_state = cfg.plugins["computer-use"];
+            if (!cua_state.enabled.has_value()) cua_state.enabled = false;
             auto& cua_cfg = ensurePluginCfgObj("computer-use");
             if (!cua_cfg.contains("block_system_input")) cua_cfg["block_system_input"] = true;
             if (!cua_cfg.contains("block_preview")) cua_cfg["block_preview"] = false;
@@ -605,11 +611,13 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
       if (indent != section_field_indent) continue;
       std::string k, v;
       if (splitKeyValue(t, k, v)) {
-        if (k == "blockSystemInput") {
+        if (k == "enabled" && (v == "true" || v == "false")) {
+          cfg.plugins["computer-use"].enabled = (v == "true");
+        } else if (k == "blockSystemInput" && (v == "true" || v == "false")) {
           ensurePluginCfgObj("computer-use")["block_system_input"] = (v == "true");
-        } else if (k == "blockPreview") {
+        } else if (k == "blockPreview" && (v == "true" || v == "false")) {
           ensurePluginCfgObj("computer-use")["block_preview"] = (v == "true");
-        } else if (k == "blockAnimations") {
+        } else if (k == "blockAnimations" && (v == "true" || v == "false")) {
           ensurePluginCfgObj("computer-use")["block_animations"] = (v == "true");
         }
       }
@@ -864,7 +872,12 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
         else if (k == "apiKeyEnv") cur_provider.api_key_env = v;
         else if (k == "api") cur_provider.protocol = v;
         else if (k == "baseURL") cur_provider.base_url = v;
-        else if (k == "models") {
+        else if (k == "requestImageMaxDimension") {
+          const int64_t val = parseInt64Or(v, 0);
+          if (val > 0 && val <= std::numeric_limits<int>::max()) {
+            cur_provider.request_image_max_dimension = static_cast<int>(val);
+          }
+        } else if (k == "models") {
           cur_provider.models_overridden = true;
           if (v != "[]") {
             models_list_indent = indent;

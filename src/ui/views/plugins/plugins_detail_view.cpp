@@ -371,6 +371,7 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl,
                                     p.manifest.listed_by_default);
     const bool show_enable_switch = (is_official_connector || p.manifest.experimental ||
                                      p.manifest.on_demand_official ||
+                                     !p.manifest.default_enabled ||
                                      p.manifest.source == plugin::PluginSource::Bundle);
     const bool show_uninstall_btn = (is_official_connector ||
                                      p.manifest.source == plugin::PluginSource::Bundle);
@@ -451,14 +452,15 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl,
                 renderPluginStatusTag(ver_tag, PluginTagTone::Neutral, pal);
               }
               if (p.manifest.experimental) renderPluginStatusTag(ctrl->tr(L"实验性", L"Experimental"), PluginTagTone::Info, pal);
-              if (p.state == plugin::PluginState::Failed) {
-                renderPluginStatusTag(ctrl->tr(L"异常", L"Problem"), PluginTagTone::Danger, pal);
-              } else if (p.state == plugin::PluginState::BlockedByDependency) {
-                renderPluginStatusTag(ctrl->tr(L"未运行", L"Not running"), PluginTagTone::Danger, pal);
-              }
               if (connector_account.has_value()) {
                 renderConnectorAccountBadge(*connector_account, en, pal);
               }
+            }
+            // 运行异常与依赖阻塞状态对内置配置项同样可见，避免故障状态被隐藏
+            if (p.state == plugin::PluginState::Failed) {
+              renderPluginStatusTag(ctrl->tr(L"异常", L"Problem"), PluginTagTone::Danger, pal);
+            } else if (p.state == plugin::PluginState::BlockedByDependency) {
+              renderPluginStatusTag(ctrl->tr(L"未运行", L"Not running"), PluginTagTone::Danger, pal);
             }
           });
 

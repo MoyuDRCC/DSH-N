@@ -119,12 +119,15 @@ void AppController::addOrUpdateCustomProvider(compat::ModelRouteProfile profile)
   bool replaced = false;
   for (auto& p : config_.custom_providers) {
     if (p.provider_id == profile.provider_id) {
-      // 保留设置页 UI 未暴露的高级路由字段（如 cordis.patch.yml 配置的 compat / thinking_format）
+      // 保留设置页 UI 未暴露的高级路由字段（如 cordis.patch.yml 配置的 compat / thinking_format / request_image_max_dimension）
       if (profile.thinking_format.empty() && !p.thinking_format.empty()) {
         profile.thinking_format = p.thinking_format;
       }
       if (profile.compat.isDefault() && !p.compat.isDefault()) {
         profile.compat = p.compat;
+      }
+      if (profile.request_image_max_dimension <= 0 && p.request_image_max_dimension > 0) {
+        profile.request_image_max_dimension = p.request_image_max_dimension;
       }
       p = profile;
       replaced = true;
@@ -715,23 +718,33 @@ void AppController::syncExternalSharedConfigIfNeeded() {
     }
   }
 
-  // 4. 共享插件热同步：常驻基础插件同步开关与配置，实验性共享配置插件仅同步 config（保留本地启停开关）
+  // 4. 共享插件热同步：常驻基础插件同步开关与配置，实验性共享配置插件仅同步 config（保留本地启停开关），
+  //    computer-use 同步启用意图与 3 个跨端共享偏好键（保留沙盒/黑名单等本地独有键）
   if (plugin_mgr_) {
     bool shared_plugin_changed = false;
-    auto syncPlugin = [&](std::string_view pid, bool sync_enabled) {
+    auto syncEnabledIntent = [&](std::string_view pid) {
+      const auto info = plugin_mgr_->getPluginInfo(pid);
+      if (!info) return;
       const std::string key(pid);
       const auto prev_it = prev.plugins.find(key);
       const auto next_it = config_.plugins.find(key);
-      if (sync_enabled) {
-        const bool prev_en =
-            (prev_it != prev.plugins.end() && prev_it->second.enabled.has_value()) ? *prev_it->second.enabled : true;
-        const bool next_en =
-            (next_it != config_.plugins.end() && next_it->second.enabled.has_value()) ? *next_it->second.enabled : true;
-        if (prev_en != next_en) {
-          (void)plugin_mgr_->setPluginEnabled(pid, next_en);
-          shared_plugin_changed = true;
-        }
+      const bool default_en = info->manifest.default_enabled;
+      const bool prev_en = (prev_it != prev.plugins.end() && prev_it->second.enabled.has_value())
+                               ? *prev_it->second.enabled
+                               : default_en;
+      const bool next_en = (next_it != config_.plugins.end() && next_it->second.enabled.has_value())
+                               ? *next_it->second.enabled
+                               : default_en;
+      if (prev_en != next_en || info->enabled_intent != next_en) {
+        (void)plugin_mgr_->setPluginEnabled(pid, next_en);
+        shared_plugin_changed = true;
       }
+    };
+    auto syncPlugin = [&](std::string_view pid, bool sync_enabled) {
+      if (sync_enabled) syncEnabledIntent(pid);
+      const std::string key(pid);
+      const auto prev_it = prev.plugins.find(key);
+      const auto next_it = config_.plugins.find(key);
       const nlohmann::json prev_cfg =
           (prev_it != prev.plugins.end() && prev_it->second.config.is_object()) ? prev_it->second.config
                                                                                 : nlohmann::json::object();
@@ -747,6 +760,36 @@ void AppController::syncExternalSharedConfigIfNeeded() {
     syncPlugin("web-search", true);
     syncPlugin("cot-translation", false);
     syncPlugin("plugin-market", false);
+
+    // 同步 computer-use：启用意图 + 3 个跨端共享偏好键（缺失键置 null 以清除旧 user_config 并触发热更新）
+    syncEnabledIntent("computer-use");
+    if (const auto cua_info = plugin_mgr_->getPluginInfo("computer-use")) {
+      const auto prev_it = prev.plugins.find("computer-use");
+      const auto next_it = config_.plugins.find("computer-use");
+      const nlohmann::json prev_cfg =
+          (prev_it != prev.plugins.end() && prev_it->second.config.is_object()) ? prev_it->second.config
+                                                                                : nlohmann::json::object();
+      const nlohmann::json next_cfg =
+          (next_it != config_.plugins.end() && next_it->second.config.is_object()) ? next_it->second.config
+                                                                                   : nlohmann::json::object();
+      nlohmann::json cua_patch = nlohmann::json::object();
+      bool cua_cfg_changed = false;
+      for (const char* k : {"block_system_input", "block_preview", "block_animations"}) {
+        const bool prev_has = prev_cfg.contains(k);
+        const bool next_has = next_cfg.contains(k);
+        const bool cur_has = cua_info->user_config.is_object() && cua_info->user_config.contains(k);
+        cua_patch[k] = next_has ? next_cfg[k] : nlohmann::json(nullptr);
+        if (prev_has != next_has || (prev_has && prev_cfg[k] != next_cfg[k]) ||
+            cur_has != next_has || (cur_has && cua_info->user_config[k] != next_cfg[k])) {
+          cua_cfg_changed = true;
+        }
+      }
+      if (cua_cfg_changed) {
+        (void)plugin_mgr_->updatePluginConfig("computer-use", std::move(cua_patch));
+        shared_plugin_changed = true;
+      }
+    }
+
     if (shared_plugin_changed && ui_plugin_host_) {
       ui_plugin_host_->bindServiceNotifications();
     }

@@ -5,7 +5,7 @@ endif()
 
 project(dsh_native VERSION 0.3.0 LANGUAGES C CXX)
 # 与原版 DSH 发布版本号保持一致（prerelease 为空时自动退化为纯三段版本号）
-set(DSH_APP_VERSION_PRERELEASE "rc.1")
+set(DSH_APP_VERSION_PRERELEASE "rc.2")
 if (DSH_APP_VERSION_PRERELEASE)
   set(DSH_APP_VERSION "${PROJECT_VERSION}-${DSH_APP_VERSION_PRERELEASE}")
   set(DSH_DEFAULT_UPDATE_CHANNEL "develop")

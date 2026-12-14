@@ -108,7 +108,7 @@ nlohmann::json buildWireEnvironment(const WireExecutionFacts& facts) {
 #ifdef DSH_APP_VERSION
       DSH_APP_VERSION;
 #else
-      "0.3.0-rc.1";
+      "0.3.0-rc.2";
 #endif
   nlohmann::json env = {
       {"appVersion", app_ver},

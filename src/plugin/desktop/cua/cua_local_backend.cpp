@@ -12,17 +12,16 @@
 #include <thread>
 #include <vector>
 
-#if defined(_MSC_VER)
-#  pragma warning(push, 0)
-#endif
-#define STB_IMAGE_WRITE_STATIC
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#include <stb/stb_image_write.h>
-#if defined(_MSC_VER)
-#  pragma warning(pop)
-#endif
-
 #ifdef _WIN32
+#  if defined(_MSC_VER)
+#    pragma warning(push, 0)
+#  endif
+#  define STB_IMAGE_WRITE_STATIC
+#  define STB_IMAGE_WRITE_IMPLEMENTATION
+#  include <stb/stb_image_write.h>
+#  if defined(_MSC_VER)
+#    pragma warning(pop)
+#  endif
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #  endif
@@ -58,6 +57,7 @@ void attachMarker(CuaBackendResponse& resp, const CuaWindowInfo& win, int px, in
   resp.meta = std::move(m);
 }
 
+#ifdef _WIN32
 void jpegVecCallback(void* ctx, void* data, int size) {
   if (!ctx || !data || size <= 0) return;
   auto* out = static_cast<std::vector<uint8_t>*>(ctx);
@@ -74,6 +74,7 @@ uint64_t hashSamplePixels(const uint8_t* rgb, size_t len) noexcept {
   }
   return h;
 }
+#endif
 
 std::vector<std::string> jsonStringVec(const nlohmann::json& j, const char* key) {
   std::vector<std::string> out;
@@ -507,41 +508,81 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     return makeOkJson({{"ok", true}, {"bytes", text.size()}});
   }
 
+  // 归一化方向参数，供键鼠静默探针豁免与释放闭环共用
+  const std::string dir_norm = toLowerAscii(trimAscii(llm::jsonStrOr(args, "direction")));
+  const bool is_release_up =
+      (act == "toggle_mouse" || act == "send_key_event") && dir_norm == "up";
+  const bool is_physical_input = isPhysicalInputAction(act);
+
   // 本机物理键鼠礼让守卫：仅对物理输入类动作按需开启，检测到用户介入立即释放按键并暂停
   struct YieldScope {
     CuaUserYieldGuard* g = nullptr;
     ~YieldScope() { if (g) g->endInputScope(); }
   } yscope;
 
-  const bool check_yield = (yield_ && isPhysicalInputAction(act));
+  // 物理输入作用域守卫：作为异常安全兜底，未显式解除时在离开作用域前自动释放本会话按住的键鼠
+  struct HeldInputGuard {
+    CuaInputEngine* input = nullptr;
+    std::string_view sid;
+    bool active = false;
+    bool disarm = false;
+    ~HeldInputGuard() {
+      if (active && !disarm && input) {
+        (void)input->releaseHeldInputs(sid);
+      }
+    }
+  } held_guard{&input_, sid, is_physical_input, false};
+
+  // 物理输入动作失败或任意动作被取消早退时，显式释放按住键并把自动释放计数附带给模型；普通非物理失败保持按住态
+  struct {
+    CuaInputEngine& input;
+    std::string_view sid;
+    bool is_physical;
+    std::stop_token stop;
+    HeldInputGuard& guard;
+    CuaBackendResponse operator()(const std::string& code, const std::string& msg, int extra_released = 0) const {
+      CuaBackendResponse r = makeFail(code, msg);
+      if (is_physical || stop.stop_requested()) {
+        guard.disarm = true;
+        const int rel = extra_released + input.releaseHeldInputs(sid);
+        if (rel > 0) r.output += "\n(Auto-released " + std::to_string(rel) + " held input(s).)";
+      }
+      return r;
+    }
+    CuaBackendResponse operator()(const Error& err, int extra_released = 0) const {
+      return (*this)(err.code, err.message, extra_released);
+    }
+  } failPhysical{input_, sid, is_physical_input, stop, held_guard};
+
+  // 记录暂停回调等前置阶段已自动释放的按键数量，确保最终回报总数完整
+  int pre_released = 0;
+  const bool check_yield = (yield_ && is_physical_input);
   if (check_yield) {
-    const auto pre_wait = yield_->waitIfPaused(stop, [&]() { input_.releaseHeldInputs(sid); });
+    const auto pre_wait = yield_->waitIfPaused(stop, [&]() { pre_released += input_.releaseHeldInputs(sid); });
     if (pre_wait == CuaUserYieldGuard::PauseOutcome::EmergencyStopped) {
-      input_.releaseHeldInputs(sid);
-      return makeFail("USER_INTERRUPTED", "User stopped Computer Use automation");
+      return failPhysical("USER_INTERRUPTED", "User stopped Computer Use automation", pre_released);
     }
     if (pre_wait == CuaUserYieldGuard::PauseOutcome::ResumedReobserve) {
-      return makeFail("USER_RESUMED_REOBSERVE",
-                      "User paused and resumed automation; re-check window state via get_state or screenshot before acting");
+      return failPhysical("USER_RESUMED_REOBSERVE",
+                          "User paused and resumed automation; re-check window state via get_state or screenshot before acting",
+                          pre_released);
     }
     // 物理键鼠静默探针（对齐原版 inputGap）：区分 USER_ACTIVE 与 INPUT_GAP_TIMEOUT，释放键动作不阻断
-    const bool is_release_up =
-        (act == "toggle_mouse" || act == "send_key_event") && llm::jsonStrOr(args, "direction") == "up";
     if (cfg.yield_on_user_input && !is_release_up) {
       CuaInputGapPolicy gap_pol;
       gap_pol.quiet_for_ms = (act == "activate") ? 300 : 180;
       gap_pol.max_wait_ms = (act == "activate") ? 1500 : 900;
       const auto gap = waitForUserInputGap(gap_pol, yield_.get(), stop);
       if (gap == CuaInputGapOutcome::Cancelled) {
-        return makeFail("CANCELLED", "Operation cancelled while waiting for user input gap");
+        return failPhysical("CANCELLED", "Operation cancelled while waiting for user input gap");
       }
       if (gap == CuaInputGapOutcome::UserActive) {
-        return makeFail("USER_ACTIVE",
-                        "User is actively using mouse or keyboard; pause and retry when the user is idle");
+        return failPhysical("USER_ACTIVE",
+                            "User is actively using mouse or keyboard; pause and retry when the user is idle");
       }
       if (gap == CuaInputGapOutcome::InputGapTimeout) {
-        return makeFail("INPUT_GAP_TIMEOUT",
-                        "Timed out waiting for a quiet user input gap before sending system input");
+        return failPhysical("INPUT_GAP_TIMEOUT",
+                            "Timed out waiting for a quiet user input gap before sending system input");
       }
     }
     if (cfg.yield_on_user_input) {
@@ -639,7 +680,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
   } else if (act == "launch_app") {
     if (!req.authorized_app) return makeFail("APP_ACCESS_DENIED", "Authorized application required");
     auto launched = launchDesktopApp(*req.authorized_app, cfg.timeout_ms, stop);
-    if (!launched) return makeFail(launched.error());
+    if (!launched) return failPhysical(launched.error());
     auto wins = listAppWindows(req.authorized_app->app_id);
     nlohmann::json warr = nlohmann::json::array();
     for (const auto& w : wins) {
@@ -658,9 +699,9 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     res = makeOkJson({{"count", warr.size()}, {"windows", std::move(warr)}});
   } else if (act == "activate" || act == "show") {
     auto win = resolveWin();
-    if (!win) return makeFail(win.error());
+    if (!win) return failPhysical(win.error());
     auto updated = (act == "activate") ? activateAppWindow(*win) : showAppWindow(*win);
-    if (!updated) return makeFail(updated.error());
+    if (!updated) return failPhysical(updated.error());
     coords_.observeWindow(sid, *updated);
     res = makeOkJson(windowToJson(*updated));
   } else if (act == "get_state") {
@@ -670,7 +711,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     const int max_el = static_cast<int>(llm::jsonIntOr(args, "max_elements", cfg.max_elements));
     const int max_d = static_cast<int>(llm::jsonIntOr(args, "max_depth", cfg.max_depth));
     auto st = uia_.getState(sid, *win, details, max_el, max_d, cfg.timeout_ms, stop);
-    if (!st) return makeFail(st.error());
+    if (!st) return failPhysical(st.error());
     coords_.observeWindow(sid, st->window);
     std::ostringstream ss;
     ss << "Snapshot: " << st->snapshot_id << " | Window: " << st->window.window_id
@@ -706,10 +747,10 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
         if (invoke_hwnd != 0) border_.showForWindow(invoke_hwnd, sid);
         const auto fl = pointer_.flyTo(sid, invoke_hwnd, false, pt->screen_x, pt->screen_y, 0, yield_.get(), stop);
         if (fl == CuaPointerFlightOutcome::UserActive) {
-          return makeFail("USER_ACTIVE", "User input interrupted element invoke");
+          return failPhysical("USER_ACTIVE", "User input interrupted element invoke");
         }
         if (fl == CuaPointerFlightOutcome::Cancelled) {
-          return makeFail("CANCELLED", "Element invoke cancelled");
+          return failPhysical("CANCELLED", "Element invoke cancelled");
         }
         invoke_pt = std::make_pair(pt->screen_x, pt->screen_y);
       }
@@ -743,7 +784,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     auto win = resolveWin();
     if (!win) return makeFail(win.error());
     auto cap = capture_.captureWindow(*win, req.dsh_home, cfg.timeout_ms, stop);
-    if (!cap) return makeFail(cap.error());
+    if (!cap) return failPhysical(cap.error());
     coords_.recordScreenshot(sid, cap->window, cap->width, cap->height);
 
     // 若绑定了悬浮窗预览回调，同步推送本次窗口截图供小窗实时刷新
@@ -794,20 +835,20 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     res.program_value = std::move(out);
   } else if (act == "mouse_move") {
     auto win = resolveWin();
-    if (!win) return makeFail(win.error());
+    if (!win) return failPhysical(win.error());
     auto pt = resolvePt(*win);
-    if (!pt) return makeFail(pt.error());
+    if (!pt) return failPhysical(pt.error());
     maybeNudgePip(pt->first, pt->second);
     if (!cfg.sandbox_enabled) {
       const auto fl = pointer_.flyTo(sid, win->hwnd_val, true, pt->first, pt->second, 0, yield_.get(), stop);
       if (fl == CuaPointerFlightOutcome::WindowChanged) {
-        return makeFail("WINDOW_CHANGED", "Target window lost focus or closed during pointer movement");
+        return failPhysical("WINDOW_CHANGED", "Target window lost focus or closed during pointer movement");
       }
       if (fl == CuaPointerFlightOutcome::UserActive) {
-        return makeFail("USER_ACTIVE", "User input interrupted pointer movement");
+        return failPhysical("USER_ACTIVE", "User input interrupted pointer movement");
       }
       if (fl == CuaPointerFlightOutcome::Cancelled) {
-        return makeFail("CANCELLED", "Pointer movement cancelled");
+        return failPhysical("CANCELLED", "Pointer movement cancelled");
       }
     }
     auto r = input_.mouseMove(sid, *win, pt->first, pt->second);
@@ -815,20 +856,20 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     attachMarker(res, *win, pt->first, pt->second, "mouse_move");
   } else if (act == "click") {
     auto win = resolveWin();
-    if (!win) return makeFail(win.error());
+    if (!win) return failPhysical(win.error());
     auto pt = resolvePt(*win);
-    if (!pt) return makeFail(pt.error());
+    if (!pt) return failPhysical(pt.error());
     maybeNudgePip(pt->first, pt->second);
     if (!cfg.sandbox_enabled) {
       const auto fl = pointer_.flyTo(sid, win->hwnd_val, true, pt->first, pt->second, 0, yield_.get(), stop);
       if (fl == CuaPointerFlightOutcome::WindowChanged) {
-        return makeFail("WINDOW_CHANGED", "Target window lost focus or closed before click");
+        return failPhysical("WINDOW_CHANGED", "Target window lost focus or closed before click");
       }
       if (fl == CuaPointerFlightOutcome::UserActive) {
-        return makeFail("USER_ACTIVE", "User input interrupted click");
+        return failPhysical("USER_ACTIVE", "User input interrupted click");
       }
       if (fl == CuaPointerFlightOutcome::Cancelled) {
-        return makeFail("CANCELLED", "Click cancelled");
+        return failPhysical("CANCELLED", "Click cancelled");
       }
     }
     const std::string btn = llm::jsonStrOr(args, "button", "left");
@@ -841,34 +882,42 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     res = r ? makeOkJson(*r) : makeFail(r.error());
     attachMarker(res, *win, pt->first, pt->second, "click");
   } else if (act == "toggle_mouse") {
-    auto win = resolveWin();
-    if (!win) return makeFail(win.error());
-    auto r = input_.toggleMouse(sid, *win, llm::jsonStrOr(args, "button", "left"), llm::jsonStrOr(args, "direction"));
-    res = r ? makeOkJson(*r) : makeFail(r.error());
+    if (is_release_up) {
+      // 释放鼠标按键不依赖目标窗口存活或前景状态，且不触发窗口监控/边框/投屏，保证按住态始终可闭合
+      auto r = input_.toggleMouse(sid, CuaWindowInfo{}, llm::jsonStrOr(args, "button", "left"), dir_norm);
+      res = r ? makeOkJson(*r) : makeFail(r.error());
+    } else {
+      auto win = resolveWin();
+      if (!win) return failPhysical(win.error());
+      auto r = input_.toggleMouse(sid, *win, llm::jsonStrOr(args, "button", "left"), dir_norm);
+      res = r ? makeOkJson(*r) : makeFail(r.error());
+    }
   } else if (act == "drag") {
     auto win = resolveWin();
-    if (!win) return makeFail(win.error());
+    if (!win) return failPhysical(win.error());
     const bool rel = llm::jsonBoolOr(args, "relative", false);
-    if (!args.contains("from_x") || !args.contains("from_y") || !args.contains("to_x") || !args.contains("to_y")) {
-      return makeFail("INVALID_ARGUMENT", "drag requires from_x, from_y, to_x, to_y");
+    if (!args.contains("from_x") || !args.contains("from_y") || !args.contains("to_x") || !args.contains("to_y") ||
+        !args["from_x"].is_number() || !args["from_y"].is_number() || !args["to_x"].is_number() ||
+        !args["to_y"].is_number()) {
+      return failPhysical("INVALID_ARGUMENT", "drag requires numeric from_x, from_y, to_x, to_y");
     }
     auto p1 = coords_.mapToDesktopPixel(sid, *win, args["from_x"].get<double>(), args["from_y"].get<double>(), rel);
-    if (!p1) return makeFail(p1.error());
+    if (!p1) return failPhysical(p1.error());
     auto p2 = coords_.mapToDesktopPixel(sid, *win, args["to_x"].get<double>(), args["to_y"].get<double>(), rel);
-    if (!p2) return makeFail(p2.error());
+    if (!p2) return failPhysical(p2.error());
     maybeNudgePip(p1->first, p1->second);
     maybeNudgePip(p2->first, p2->second);
     const bool show_ptr = !cfg.sandbox_enabled;
     if (show_ptr) {
       const auto fl = pointer_.flyTo(sid, win->hwnd_val, true, p1->first, p1->second, 0, yield_.get(), stop);
       if (fl == CuaPointerFlightOutcome::WindowChanged) {
-        return makeFail("WINDOW_CHANGED", "Target window lost focus or closed before drag");
+        return failPhysical("WINDOW_CHANGED", "Target window lost focus or closed before drag");
       }
       if (fl == CuaPointerFlightOutcome::UserActive) {
-        return makeFail("USER_ACTIVE", "User input interrupted drag");
+        return failPhysical("USER_ACTIVE", "User input interrupted drag");
       }
       if (fl == CuaPointerFlightOutcome::Cancelled) {
-        return makeFail("CANCELLED", "Drag cancelled");
+        return failPhysical("CANCELLED", "Drag cancelled");
       }
       pointer_.triggerClickRipple(sid, win->hwnd_val, p1->first, p1->second);
     }
@@ -889,21 +938,21 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     attachMarker(res, *win, p2->first, p2->second, "drag");
   } else if (act == "scroll") {
     auto win = resolveWin();
-    if (!win) return makeFail(win.error());
+    if (!win) return failPhysical(win.error());
     auto pt = resolvePt(*win);
-    if (!pt) return makeFail(pt.error());
+    if (!pt) return failPhysical(pt.error());
     maybeNudgePip(pt->first, pt->second);
     const bool show_ptr = !cfg.sandbox_enabled;
     if (show_ptr) {
       const auto fl = pointer_.flyTo(sid, win->hwnd_val, true, pt->first, pt->second, 0, yield_.get(), stop);
       if (fl == CuaPointerFlightOutcome::WindowChanged) {
-        return makeFail("WINDOW_CHANGED", "Target window lost focus or closed before scroll");
+        return failPhysical("WINDOW_CHANGED", "Target window lost focus or closed before scroll");
       }
       if (fl == CuaPointerFlightOutcome::UserActive) {
-        return makeFail("USER_ACTIVE", "User input interrupted scroll");
+        return failPhysical("USER_ACTIVE", "User input interrupted scroll");
       }
       if (fl == CuaPointerFlightOutcome::Cancelled) {
-        return makeFail("CANCELLED", "Scroll cancelled");
+        return failPhysical("CANCELLED", "Scroll cancelled");
       }
     }
     const double dx = args.contains("delta_x") && args["delta_x"].is_number() ? args["delta_x"].get<double>() : 0.0;
@@ -916,25 +965,37 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     attachMarker(res, *win, pt->first, pt->second, "scroll");
   } else if (act == "type_text") {
     auto win = resolveWin();
-    if (!win) return makeFail(win.error());
+    if (!win) return failPhysical(win.error());
     auto r = input_.typeText(sid, *win, llm::jsonStrOr(args, "text"), stop);
     res = r ? makeOkJson(*r) : makeFail(r.error());
   } else if (act == "paste") {
     auto win = resolveWin();
-    if (!win) return makeFail(win.error());
+    if (!win) return failPhysical(win.error());
     auto r = input_.pasteText(sid, *win, llm::jsonStrOr(args, "text"), llm::jsonStrOr(args, "format", "text"),
                               stop, cfg.preserve_clipboard);
     res = r ? makeOkJson(*r) : makeFail(r.error());
   } else if (act == "press_key") {
     auto win = resolveWin();
-    if (!win) return makeFail(win.error());
+    if (!win) return failPhysical(win.error());
     auto r = input_.pressKey(sid, *win, llm::jsonStrOr(args, "key"), jsonStringVec(args, "modifiers"));
     res = r ? makeOkJson(*r) : makeFail(r.error());
   } else if (act == "send_key_event") {
-    auto win = resolveWin();
-    if (!win) return makeFail(win.error());
-    auto r = input_.sendKeyEvent(sid, *win, llm::jsonStrOr(args, "key"), llm::jsonStrOr(args, "direction"));
-    res = r ? makeOkJson(*r) : makeFail(r.error());
+    if (is_release_up) {
+      // 释放按键尽量非致命地获取目标窗口句柄以辅助键盘布局映射，窗口缺失时不点亮边框也不阻断释放
+      CuaWindowInfo win_or_empty;
+      if (req.authorized_app) {
+        if (auto win = resolveAppWindow(req.authorized_app->app_id, llm::jsonStrOr(args, "window_id"))) {
+          win_or_empty = *win;
+        }
+      }
+      auto r = input_.sendKeyEvent(sid, win_or_empty, llm::jsonStrOr(args, "key"), dir_norm);
+      res = r ? makeOkJson(*r) : makeFail(r.error());
+    } else {
+      auto win = resolveWin();
+      if (!win) return failPhysical(win.error());
+      auto r = input_.sendKeyEvent(sid, *win, llm::jsonStrOr(args, "key"), dir_norm);
+      res = r ? makeOkJson(*r) : makeFail(r.error());
+    }
   } else if (act == "release_held_inputs") {
     const int n = input_.releaseHeldInputs(sid);
     res = makeOkJson({{"released", n}});
@@ -942,9 +1003,10 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     return makeFail("INVALID_ARGUMENT", "Unknown computer_use action '" + act + "'");
   }
 
-  // 失败或取消时自动逆序释放按住键；成功时携带当前按住键列表供跨轮提醒
-  if (!res.ok || stop.stop_requested()) {
-    const int rel = input_.releaseHeldInputs(sid);
+  // 仅物理输入动作失败或收到取消信号时自动逆序释放按住键，避免非物理 UIA 动作失败误释放键鼠；其余情况携带按住键列表供跨轮提醒
+  held_guard.disarm = true;
+  if ((is_physical_input && !res.ok) || stop.stop_requested()) {
+    const int rel = pre_released + input_.releaseHeldInputs(sid);
     if (rel > 0) res.output += "\n(Auto-released " + std::to_string(rel) + " held input(s).)";
   } else {
     res.held_labels = input_.heldLabels(sid);

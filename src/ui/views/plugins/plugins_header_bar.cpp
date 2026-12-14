@@ -266,7 +266,8 @@ void renderPluginsHeaderBar(const std::shared_ptr<AppController>& ctrl,
                 if (on_installed) renderInstalledToolbar(ctrl, props, pal, compact_icons_only);
               });
               if (intro_h > 0.5f && intro_alpha > 0.01f) {
-                el::ui::Box(
+                // 使用 Column 默认左对齐承载副标题行，避免子 Row 的 alignItems(Center) 被 Box(Stack) 解释为水平居中
+                el::ui::Column(
                     el::Mod().fillMaxWidth().fixedHeight(intro_h).padding(0.f, 4.f, 0.f, 0.f)
                         .opacity(intro_alpha).clipContent(),
                     [&]() { renderHeadingIntroRow(props, pal); });

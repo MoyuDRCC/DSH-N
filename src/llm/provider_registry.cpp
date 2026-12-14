@@ -365,9 +365,22 @@ public:
       cur_cat->revalidateInBackgroundIfStale(profile_.base_url, auth_headers, on_catalog_updated_);
     }
 
-    // 统一读取并按 v41 图像预算归一化未展开的附件图像
+    // 按路由策略读取并归一化未展开的附件图像（DeepSeek 沿用 v41 网格策略，非 DeepSeek 默认单边上限 2000px）
     std::unordered_map<std::string, NormalizedImageVariant> normalized_variants;
     if (cur_att != nullptr) {
+      ImageNormalizePolicy non_deepseek_policy;
+      if (!is_deepseek_messages) {
+        const int max_dim =
+            (profile_.request_image_max_dimension > 0) ? profile_.request_image_max_dimension : 2000;
+        non_deepseek_policy.cache_namespace = "std";
+        non_deepseek_policy.max_grid_tokens = 0;
+        non_deepseek_policy.max_width = max_dim;
+        non_deepseek_policy.max_height = max_dim;
+        non_deepseek_policy.max_pixels = 2048LL * 2048;
+        // 整次请求 Base64 总预算 20 MiB 均摊 20 张图，按 Base64 4/3 膨胀换算单图原始字节上限（786,432 字节）
+        constexpr int64_t kPiAiDefaultMaxRawImageBytes = (20LL * 1024 * 1024 / 20 / 4) * 3;
+        non_deepseek_policy.max_bytes = kPiAiDefaultMaxRawImageBytes;
+      }
       for (auto& msg : effective_req.messages) {
         for (auto& blk : msg.content) {
           if (blk.type != ContentBlock::Type::Image || blk.image_offloaded ||
@@ -379,17 +392,14 @@ public:
           if (it == normalized_variants.end()) {
             auto raw_res = cur_att->getBytes(bareSha256Hex(blk.image_hash));
             if (!raw_res) return raw_res.error();
-            auto norm_res = normalizeDeepSeekRequestImage(blk.image_hash, raw_res.value(), cur_home);
+            auto norm_res =
+                is_deepseek_messages
+                    ? normalizeDeepSeekRequestImage(blk.image_hash, raw_res.value(), cur_home)
+                    : normalizeRequestImage(blk.image_hash, raw_res.value(), non_deepseek_policy, cur_home);
             if (!norm_res) return norm_res.error();
             it = normalized_variants.emplace(att_id, std::move(norm_res.value())).first;
           }
           if (!is_deepseek_messages) {
-            constexpr size_t kAnthropicMaxImageBytes = 5u * 1024u * 1024u;
-            if (profile_.protocol == "anthropic-messages" &&
-                it->second.bytes.size() > kAnthropicMaxImageBytes) {
-              return Error::make(ErrorDomain::Llm, "INVALID_REQUEST",
-                                 "Image exceeds Anthropic 5 MiB size limit");
-            }
             blk.image_media_type = it->second.media_type;
             blk.text = crypto::toBase64(it->second.bytes);
           }

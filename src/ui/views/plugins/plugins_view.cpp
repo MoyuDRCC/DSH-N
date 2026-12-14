@@ -86,14 +86,15 @@ int builtinSettingRank(std::string_view id) noexcept {
   if (id == "agent-loop") return 1;
   if (id == "subagent") return 2;
   if (id == "web-search") return 3;
+  if (id == "computer-use") return 4;
   return 100;
 }
 
-// 官方实验性与按需可选插件固定显示顺序（connectors 紧随 forge 之后）
+// 官方实验性与按需可选插件固定显示顺序（对齐原版 EXTENSION_BUNDLES 排列）
 int optionalPluginRank(std::string_view id) noexcept {
   static constexpr std::string_view kOrder[] = {
-      "computer-use", "voice-input", "plugin-market", "forge", "connectors",
-      "session-inspector", "auto-review", "timeline", "terminal-tools", "cot-translation", "session-search",
+      "voice-input", "plugin-market", "auto-review", "forge", "connectors",
+      "session-inspector", "timeline", "terminal-tools", "cot-translation", "session-search",
       "session-titles", "badge-skill", "ralph", "session-auto-resume", "subagent-codex", "subagent-claude-code",
       "browser-use", "sidechat", "deepseek-chat-import",
   };
@@ -155,7 +156,8 @@ void renderPluginListCard(const std::shared_ptr<AppController>& ctrl,
               el::ui::Text(dtp, el::Mod().fillMaxWidth());
             });
 
-            if (show_switch) {
+            // 默认关闭的可选启停内置插件（如 Computer Use）在内置配置分组中也提供行尾一键开关
+            if (show_switch || !p.manifest.default_enabled) {
               el::ui::Box(
                   el::Mod().padding(2.f, 2.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center),
                   &stopRowClickBubble,
@@ -722,13 +724,18 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
       route.set({PluginViewRoute::Kind::List, {}, false, {}});
     } else {
       const auto info = ctrl->pluginManager().getPluginInfo(focus_id);
-      if (info.has_value() && info->manifest.official_connector && !info->installed) {
-        if (show_connectors_tab) active_tab.set("connectors");
-        route.set({PluginViewRoute::Kind::ConnectorPreview, focus_id, false,
-                   show_connectors_tab ? std::string{"connectors"} : std::string{}});
+      if (info.has_value() && !info->manifest.hidden_from_manager) {
+        if (info->manifest.official_connector && !info->installed) {
+          if (show_connectors_tab) active_tab.set("connectors");
+          route.set({PluginViewRoute::Kind::ConnectorPreview, focus_id, false,
+                     show_connectors_tab ? std::string{"connectors"} : std::string{}});
+        } else {
+          active_tab.set("installed");
+          openPackageDetail(focus_id, false, {});
+        }
       } else {
         active_tab.set("installed");
-        openPackageDetail(focus_id, false, {});
+        route.set({PluginViewRoute::Kind::List, {}, false, {}});
       }
     }
   }
@@ -752,11 +759,12 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
   PluginViewRoute cur_route = route.get();
   std::string cur_tab = active_tab.get();
 
-  // 详情页存活校验：已卸载的外部包或未安装的官方连接器立即安全回退至列表页
+  // 详情页存活校验：已卸载、隐藏管理入口或未安装的官方连接器立即安全回退至列表页
   const plugin::PluginRuntimeInfo* open_pkg = nullptr;
   if (cur_route.kind == PluginViewRoute::Kind::PackageDetail) {
     for (const auto& p : all_plugins) {
-      if (p.manifest.id == cur_route.target_id && (!p.manifest.official_connector || p.installed)) {
+      if (p.manifest.id == cur_route.target_id && !p.manifest.hidden_from_manager &&
+          (!p.manifest.official_connector || p.installed)) {
         open_pkg = &p;
         break;
       }

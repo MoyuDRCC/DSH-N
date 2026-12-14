@@ -594,7 +594,7 @@ void registerAutoReviewPlugin(PluginManager& mgr) {
   m.detail_en = kAutoReviewDetailEn;
   m.icon = "shield";
   m.experimental = true;
-  m.listed_by_default = false;
+  m.listed_by_default = true;
   m.default_enabled = false;
   m.config_schema = {};
   m.declared_components = {

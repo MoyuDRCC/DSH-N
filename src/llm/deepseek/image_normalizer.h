@@ -21,14 +21,31 @@ struct NormalizedImageVariant {
   std::vector<uint8_t> bytes;
 };
 
+// 图像归一化策略：DeepSeek 默认沿用 v41 42px 网格预算，第三方路由可按单边上限、总像素与硬字节上限收敛
+struct ImageNormalizePolicy {
+  std::string cache_namespace = "v41";        // 缓存命名空间（DeepSeek 固定 "v41"，非 DeepSeek 路由使用 "std"）
+  int max_grid_tokens = 1024;                 // > 0 时启用 v41 42px 网格块预算；0 表示关闭
+  int max_width = 0;                          // > 0 时限制最大宽度（px）
+  int max_height = 0;                         // > 0 时限制最大高度（px）
+  int64_t max_pixels = 0;                     // > 0 时限制总像素数（width * height）
+  int64_t max_bytes = 20LL * 1024 * 1024;     // 编码后硬字节上限
+};
+
 // 规范化哈希串为 "sha256:<64hex>" 与裸 "<64hex>"
 std::string canonicalAttachmentId(std::string_view hash_or_id);
 std::string bareSha256Hex(std::string_view hash_or_id);
 
-// 计算 v41 网格 Token 数：ceil(w / 42) * ceil(h / 42)
+// 计算 v41 图像网格 Token 数：gy * (gx + 1) + 2（其中 gx = ceil(w / 42), gy = ceil(h / 42)）
 int computeV41ImageGridTokens(int width, int height) noexcept;
 
-// 按 v41 图像预算（<= 1024 网格块且 <= 20 MiB）校验或下采样重编码，结果缓存至 $DSH_HOME/cache/attachments/request-images
+// 按策略校验或下采样重编码请求图像，结果缓存至 $DSH_HOME/cache/attachments/request-images
+Result<NormalizedImageVariant> normalizeRequestImage(
+    std::string_view attachment_hash,
+    std::span<const uint8_t> raw_bytes,
+    const ImageNormalizePolicy& policy,
+    const std::filesystem::path& dsh_home = {});
+
+// 按 v41 图像预算（单边 <= 4096px、<= 1024 网格 Token 且 <= 20 MiB）校验或下采样重编码，结果缓存至 $DSH_HOME/cache/attachments/request-images
 Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
     std::string_view attachment_hash,
     std::span<const uint8_t> raw_bytes,

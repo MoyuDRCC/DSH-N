@@ -221,7 +221,10 @@ std::wstring formatBlockReason(const proto::McpImportBlock& block, bool en) {
 
 std::vector<RowTag> buildRowTags(const proto::McpImportPreviewItem& item, bool clash, bool en) {
   if (item.blocked.has_value()) {
-    return {{"blocked", en ? L"Can’t import" : L"无法导入", formatBlockReason(*item.blocked, en)}};
+    const std::wstring label = (item.blocked->kind == "name-taken")
+                                   ? (en ? L"Name taken" : L"名称冲突")
+                                   : (en ? L"Can’t import" : L"无法导入");
+    return {{"blocked", label, formatBlockReason(*item.blocked, en)}};
   }
   std::vector<RowTag> tags;
   if (item.in_source_disabled) {
@@ -256,7 +259,11 @@ std::wstring formatFileStateMessage(const proto::McpImportSourceScan& source, bo
     case proto::McpImportFileState::Missing: return en ? (L"Couldn’t find " + path + L".") : (L"没有找到 " + path);
     case proto::McpImportFileState::UnreadableAccess: return en ? (L"Couldn’t read " + path + L".") : (L"无法读取 " + path);
     case proto::McpImportFileState::UnreadableSyntax: return en ? (L"Couldn’t parse " + path + L".") : (L"无法解析 " + path);
-    case proto::McpImportFileState::Read: return en ? L"No MCP servers." : L"没有 MCP 服务器";
+    case proto::McpImportFileState::Read:
+      if (source.held_count > 0) {
+        return en ? L"Every MCP server here is already imported." : L"这里的 MCP 服务器都已导入";
+      }
+      return en ? L"No MCP servers." : L"没有 MCP 服务器";
   }
   return {};
 }
@@ -437,11 +444,15 @@ void renderServerCheckbox(const DshPalette& pal, std::wstring_view name_w, bool 
           .opacity(disabled ? 0.5f : 1.f).cursorShape(disabled ? el::CursorShape::Arrow : el::CursorShape::Hand),
       [&]() {
         el::ui::PaintBoxProps pb;
-        pb.paint = [pal, checked](el::Canvas& cv, const el::Rect& r) {
+        pb.paint = [pal, checked, disabled](el::Canvas& cv, const el::Rect& r) {
           if (checked) {
             cv.fillRoundRect(r, 4.f, pal.btn_primary_fill);
             cv.drawLine({r.x + 3.6f, r.y + 8.2f}, {r.x + 6.6f, r.y + 11.2f}, pal.btn_primary_fg, 1.7f);
             cv.drawLine({r.x + 6.6f, r.y + 11.2f}, {r.x + 12.4f, r.y + 4.9f}, pal.btn_primary_fg, 1.7f);
+          } else if (disabled) {
+            // 禁用行整体叠有 0.5 透明度，提高未勾选框边框对比度并配柔和底色，保持清晰可见且区别于可勾选态
+            cv.fillRoundRect(r, 4.f, pal.bg_subtle);
+            cv.strokeRoundRect(r, 4.f, pal.text_secondary.withAlpha(0.70f), 1.f);
           } else {
             cv.fillRoundRect(r, 4.f, pal.bg_surface);
             cv.strokeRoundRect(r, 4.f, pal.border_l4, 0.5f);
