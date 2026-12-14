@@ -59,17 +59,13 @@ mkdir -p "$STAGE_DIR/icons"
 cp "$APP_BIN" "$STAGE_DIR/dsh_desktop"
 cp "$CLI_BIN" "$STAGE_DIR/dsh_cli"
 
-# 剥离未压缩调试符号以显著缩小 Linux 发行归档体积（兼容原生 strip / llvm-strip / 交叉工具链 zig objcopy）
+# 剥离未压缩调试符号以缩小 Linux 发行归档体积（交叉编译建议链接阶段传入 -s）
 strip_elf() {
   local f="$1"
   if [[ -n "${STRIP:-}" ]] && command -v "$STRIP" >/dev/null 2>&1; then
     "$STRIP" --strip-all "$f"
   elif command -v llvm-strip >/dev/null 2>&1; then
     llvm-strip --strip-all "$f"
-  elif [[ -n "${ZIG_EXE:-}" ]] && [[ -x "$ZIG_EXE" ]]; then
-    "$ZIG_EXE" objcopy --strip-all "$f" "${f}.stripped" && mv -f "${f}.stripped" "$f"
-  elif command -v zig >/dev/null 2>&1; then
-    zig objcopy --strip-all "$f" "${f}.stripped" && mv -f "${f}.stripped" "$f"
   elif [[ "$(uname -s)" == "Linux" ]] && command -v strip >/dev/null 2>&1; then
     strip --strip-all "$f"
   fi
