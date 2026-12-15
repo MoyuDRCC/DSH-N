@@ -254,21 +254,27 @@ void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshP
               {"dark", DshIcon::Moon, L"深色", L"Dark"},
               {"system", DshIcon::Monitor, L"跟随系统", L"System"},
           };
+          const bool dark = ctrl->isDarkTheme();
+          // 对齐原版 AppearanceRow.module.css：默认无边框中性底色，选中态加深填充 + 0.5px 边框
+          const el::Color selected_fill = dark ? el::Color(0xFF43454Au) : el::Color(0xFFEBEEF2u);
+          const el::Color selected_border = dark ? el::Color(0xFF979DA6u) : el::Color(0xFF61666Bu);
           for (const auto& c : kCubes) {
             const bool active = (cfg.theme_preference == c.key);
-            const el::Color rest_bg = active ? pal.bg_module_platform : el::Color(0u);
-            const el::Color hover_bg = active ? pal.bg_module_platform : pal.bg_hover;
-            const el::Color border_col = active ? pal.border_selected : pal.border_l4;
+            const el::Color rest_bg = active ? selected_fill : pal.bg_module_platform;
+            const el::Color hover_bg = active ? selected_fill : pal.bg_hover;
+            const el::Color border_col = active ? selected_border : el::Color(0u);
 
             renderHoverSurface(
-                el::LayoutKind::Row,
+                el::LayoutKind::Column,
                 el::Mod()
                     .growWeight(1.f)
                     .fixedHeight(82.f)
+                    .padding(12.f, 20.f)
+                    .gapSize(4.f)
                     .alignItems(el::Align::Center)
                     .justifyContent(el::Justify::Center)
                     .cursorShape(el::CursorShape::Hand),
-                rest_bg, hover_bg, 16.f, border_col, 0.5f,
+                rest_bg, hover_bg, 16.f, border_col, active ? 0.5f : 0.f,
                 [ctrl, k = std::string(c.key)](el::Event& ev) {
                   if (ev.type == el::EventType::PointerDown && ev.button == 0) {
                     ctrl->setThemePreference(k);
@@ -278,20 +284,16 @@ void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshP
                   return false;
                 },
                 [&]() {
-                  el::ui::Column(
-                      el::Mod().gapSize(4.f).alignItems(el::Align::Center),
-                      [&]() {
-                        renderDshIcon(c.icon, 16.f, pal.text_primary);
-                        el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
-                        cf.size = 14.f;
-                        cf.weight = 400;
-                        cf.lineHeight = 22.f;
-                        el::ui::TextProps cp{ctrl->tr(c.zh, c.en), el::Tk::kFontBase, el::Tk::kColorTextPrimary};
-                        cp.fontSpec = &cf;
-                        cp.wrap = false;
-                        cp.align = el::Align::Center;
-                        el::ui::Text(cp);
-                      });
+                  renderDshIcon(c.icon, 16.f, pal.text_primary);
+                  el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
+                  cf.size = 14.f;
+                  cf.weight = 400;
+                  cf.lineHeight = 22.f;
+                  el::ui::TextProps cp{ctrl->tr(c.zh, c.en), el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                  cp.fontSpec = &cf;
+                  cp.wrap = false;
+                  cp.align = el::Align::Center;
+                  el::ui::Text(cp);
                 });
           }
         });
