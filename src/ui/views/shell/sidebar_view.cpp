@@ -174,7 +174,7 @@ void renderAccountMenuDropdown(const std::shared_ptr<AppController>& ctrl,
   std::vector<el::ui::DropdownItem> items;
   items.reserve(3);
   items.push_back({L"settings", std::wstring(ctrl->tr(L"设置", L"Settings"))});
-  items.push_back({L"contact", std::wstring(ctrl->tr(L"联系我们", L"Contact us"))});
+  items.push_back({L"contact", std::wstring(ctrl->tr(L"意见反馈", L"Feedback"))});
   if (signed_in) {
     items.push_back({L"sign_out", std::wstring(ctrl->tr(L"退出登录", L"Sign out"))});
   } else {
@@ -741,7 +741,7 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
                   if (sched_pinned) {
                     el::ui::Key(0x4E415602u, [&]() {
                       renderSidebarNavRow(ctrl, pal, DshIcon::CalendarClock,
-                                          ctrl->tr(L"自动化任务", L"Automations"),
+                                          ctrl->tr(L"自动化任务", L"Automation tasks"),
                                           ctrl->activePage() == MainPage::Schedules,
                                           [ctrl]() { ctrl->setActivePage(MainPage::Schedules); },
                                           "automations");
@@ -776,7 +776,7 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
                   bool has_unpinned_section = false;
                   if (!sched_pinned) {
                     more_items.push_back({L"unpinned:automations",
-                                          std::wstring(ctrl->tr(L"自动化任务", L"Automations"))});
+                                          std::wstring(ctrl->tr(L"自动化任务", L"Automation tasks"))});
                     (*more_meta)[L"unpinned:automations"] = {DshIcon::CalendarClock, "automations", {}};
                     has_unpinned_section = true;
                   }

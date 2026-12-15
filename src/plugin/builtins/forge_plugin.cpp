@@ -1065,7 +1065,8 @@ void registerForgePlugin(PluginManager& mgr) {
   m.desc_en =
       "Keep linked change requests beside your conversation, both GitHub pull requests and GitLab merge requests: "
       "follow checks and reviews, inspect diffs, and send feedback to the agent. Review local changes and use a "
-      "separate worktree to isolate each task.";
+      "separate worktree to isolate each task. GitHub features require the gh CLI installed and signed in on the host. "
+      "GitLab merge requests require the glab CLI signed in on the host.";
   m.detail_zh = kForgeDetailZh;
   m.detail_en = kForgeDetailEn;
   m.icon = "forge";

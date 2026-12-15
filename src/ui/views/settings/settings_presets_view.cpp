@@ -153,12 +153,12 @@ const BuiltInGuideCopy* findBuiltInGuide(std::string_view id) {
       },
       {
           "chat",
-          L"对话模式",
+          L"聊天模式",
           L"Chat mode",
-          L"新建任务或继续导入的官网对话时选择「对话模式」，专注直接问答、写作、分析与联网检索，不读写本地文件。",
+          L"新建任务或继续导入的官网对话时选择「聊天模式」，专注直接问答、写作、分析与联网检索，不读写本地文件。",
           L"Choose Chat mode for direct Q&A, writing, brainstorming, and web research without touching local workspace files.",
           L"### 工作方式\n\n"
-          L"对话模式采用面向通用对话的独立人设与精简上下文，**不注入工作区目录、终端环境与开发技能**，仅保留联网搜索（`web_search`）与网页抓取（`web_fetch`）能力。\n\n"
+          L"聊天模式采用面向通用对话的独立人设与精简上下文，**不注入工作区目录、终端环境与开发技能**，仅保留联网搜索（`web_search`）与网页抓取（`web_fetch`）能力。\n\n"
           L"### 什么时候选\n\n"
           L"适合知识问答、文档润色、思路头脑风暴、资料查证，以及无缝承接从 DeepSeek 官网导入的历史对话。",
           L"### How it works\n\n"

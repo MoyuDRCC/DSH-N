@@ -264,7 +264,7 @@ void CuaPipController::syncWithController(const std::shared_ptr<AppController>& 
 
   const bool is_sandbox = snap.sandbox_enabled;
   el::WindowConfig wcfg;
-  wcfg.title = L"Computer Use";
+  wcfg.title = std::wstring(ctrl->tr(L"自动电脑操作", L"Computer use"));
   // 对齐原版 360px 初始长边（沙盒接管模式 480x340）
   wcfg.size = is_sandbox ? el::Size{480.f, 340.f} : el::Size{360.f, 232.f};
   wcfg.resizable = true;

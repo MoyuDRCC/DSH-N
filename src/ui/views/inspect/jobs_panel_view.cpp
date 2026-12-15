@@ -85,8 +85,8 @@ void renderJobsSection(const std::shared_ptr<AppController>& ctrl,
       hf.size = 12.f;
       hf.weight = 500;
       const std::wstring hdr = ctrl->isEnglish()
-                                   ? (L"Background Jobs (" + std::to_wstring(live.size()) + L" live)")
-                                   : (L"后台作业（" + std::to_wstring(live.size()) + L" 运行中）");
+                                   ? (L"Background jobs (" + std::to_wstring(live.size()) + L" live)")
+                                   : (L"后台任务（" + std::to_wstring(live.size()) + L" 运行中）");
       el::ui::TextProps hp{hdr, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
       hp.fontSpec = &hf;
       el::ui::Text(hp, el::Mod().growWeight(1.f));
@@ -137,7 +137,7 @@ void renderJobsSection(const std::shared_ptr<AppController>& ctrl,
     if (live.empty() && settled.empty()) {
       el::FontSpec ef = el::Tok::font(el::Tk::kFontBase);
       ef.size = 12.f;
-      el::ui::TextProps ep{ctrl->tr(L"当前会话无后台作业", L"No background jobs in this session"),
+      el::ui::TextProps ep{ctrl->tr(L"当前会话无后台任务", L"No background jobs in this session"),
                            el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
       ep.fontSpec = &ef;
       el::ui::Text(ep, el::Mod().padding(6.f, 4.f));
@@ -209,14 +209,14 @@ void renderJobsSection(const std::shared_ptr<AppController>& ctrl,
                         el::FontSpec kf = el::Tok::font(el::Tk::kFontBase);
                         kf.size = 11.f;
                         kf.weight = 600;
-                        el::ui::TextProps kp{ctrl->tr(L"确认终止", L"Confirm?"), el::Tk::kFontBase, el::Tk::kColorDanger};
+                        el::ui::TextProps kp{ctrl->tr(L"再次点击停止", L"Click again to stop"), el::Tk::kFontBase, el::Tk::kColorDanger};
                         kp.fontSpec = &kf;
                         el::ui::Text(kp);
                       },
                       pal.danger.withAlpha(0.30f), true);
                 } else {
                   renderDshTooltip(
-                      ctrl->tr(L"终止后台作业", L"Stop job"), el::Placement::AboveCenter,
+                      ctrl->tr(L"停止任务", L"Stop job"), el::Placement::AboveCenter,
                       [&]() {
                         renderRowInlineIconBtn(
                             20.f, DshIcon::StopSquare, 12.f, pal.text_tertiary, pal.danger,

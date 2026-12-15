@@ -685,12 +685,12 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
                       const bool is_allow = (r.state == plugin::CuaAppDecisionState::Allowed);
                       renderPluginStatusTag(
                           is_allow
-                              ? (r.persistent ? ctrl->tr(L"始终允许", L"Always allowed") : ctrl->tr(L"已允许", L"Allowed"))
-                              : (r.persistent ? ctrl->tr(L"始终拒绝", L"Always denied") : ctrl->tr(L"已拒绝", L"Denied")),
+                              ? (r.persistent ? ctrl->tr(L"始终允许", L"Always allow") : ctrl->tr(L"已允许", L"Allowed"))
+                              : (r.persistent ? ctrl->tr(L"始终拒绝", L"Always deny") : ctrl->tr(L"已拒绝", L"Denied")),
                           is_allow ? PluginTagTone::Success : PluginTagTone::Danger, pal);
                       renderLinkTextBtn(
                           pal,
-                          is_allow ? ctrl->tr(L"撤销", L"Revoke") : ctrl->tr(L"允许重试", L"Allow retry"),
+                          ctrl->tr(L"再次询问", L"Ask again"),
                           false, {},
                           [cua_svc, sid, aid = r.app_id, is_allow]() {
                             if (is_allow) cua_svc->revokeApp(sid, aid);

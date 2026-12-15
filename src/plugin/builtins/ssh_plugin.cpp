@@ -144,7 +144,7 @@ void registerSshBuiltinPlugin(PluginManager& mgr) {
   m.name_zh = "SSH 远程工作区与跨机工具";
   m.name_en = "SSH Remote Workspaces & Tools";
   m.desc_zh = "零远端部署连接远程 Linux/POSIX 服务器：支持直接打开远程 SSH 工作区，并在常规本地会话中通过 ssh_* 工具访问已授权主机";
-  m.desc_en = "Zero- footprint SSH remote workspaces (SFTP + Exec + PTY) and cross-host ssh_* tools for local sessions";
+  m.desc_en = "Zero-footprint SSH remote workspaces (SFTP + Exec + PTY) and cross-host ssh_* tools for local sessions";
   m.icon = "terminal";
   m.experimental = false;
   m.listed_by_default = false;

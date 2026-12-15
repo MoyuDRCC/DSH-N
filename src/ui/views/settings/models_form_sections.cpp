@@ -118,13 +118,13 @@ void renderApiKeyField(const std::shared_ptr<AppController>& ctrl,
         hint_txt = ctrl->isEnglish()
                        ? (L"Apply to clear the saved API key. Environment authentication will be used (" +
                           utf::utf8ToWide(snap.key_ref) + L").")
-                       : (L"保存以清除已保存的 API key。之后使用环境认证（" +
+                       : (L"保存以清除已保存的 API 密钥。之后使用环境认证（" +
                           utf::utf8ToWide(snap.key_ref) + L"）。");
         hint_tok = el::Tk::kColorWarning;
       } else if (!snap.key_input.empty() && has_saved_file_key) {
-        hint_txt = std::wstring(ctrl->tr(L"保存以替换已保存的 API key。", L"Apply to replace the saved API key."));
+        hint_txt = std::wstring(ctrl->tr(L"保存以替换已保存的 API 密钥。", L"Apply to replace the saved API key."));
       } else if (has_saved_file_key) {
-        hint_txt = std::wstring(ctrl->tr(L"使用已保存的 API key。", L"Use the existing saved API key."));
+        hint_txt = std::wstring(ctrl->tr(L"使用已保存的 API 密钥。", L"Use the existing saved API key."));
         hint_tok = el::Tk::kColorSuccess;
       } else if (cred_info.configured) {
         hint_txt = ctrl->isEnglish()

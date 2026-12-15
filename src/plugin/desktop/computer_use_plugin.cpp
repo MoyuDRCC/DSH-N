@@ -448,8 +448,8 @@ void registerComputerUsePlugin(PluginManager& mgr) {
   PluginManifest m;
   m.id = "computer-use";
   m.package_name = "@deepseek-ai/dsh-cua";
-  m.name_zh = "Computer Use";
-  m.name_en = "Computer Use";
+  m.name_zh = "自动电脑操作";
+  m.name_en = "Computer use";
   m.desc_zh = "允许智能体直接操作电脑上的应用程序。";
   m.desc_en = "Allow the agent to directly control applications on your computer.";
   m.detail_zh = kCuaDetailZh;

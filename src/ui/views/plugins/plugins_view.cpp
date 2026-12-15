@@ -80,12 +80,12 @@ void emitPluginBtn(std::wstring_view label, std::function<void()> on_click,
   el::ui::Button(b);
 }
 
-// 内置插件配置固定显示顺序（对齐原版 PluginManagerPage.tsx）
+// 内置插件配置固定显示顺序（对齐原版 plugins.item 注册 order：10/20/30/40/50）
 int builtinSettingRank(std::string_view id) noexcept {
-  if (id == "shell") return 0;
-  if (id == "agent-loop") return 1;
-  if (id == "subagent") return 2;
-  if (id == "web-search") return 3;
+  if (id == "subagent") return 0;
+  if (id == "web-search") return 1;
+  if (id == "agent-loop") return 2;
+  if (id == "shell") return 3;
   if (id == "computer-use") return 4;
   return 100;
 }

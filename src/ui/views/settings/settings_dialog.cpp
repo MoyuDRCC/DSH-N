@@ -156,7 +156,7 @@ void renderSettingsDialog(const std::shared_ptr<AppController>& ctrl) {
                         {SettingsSection::General, DshIcon::SettingsGear, L"通用设置", L"General"},
                         {SettingsSection::Models, DshIcon::DatabaseModels, L"模型", L"Models"},
                         {SettingsSection::Ssh, DshIcon::TerminalPrompt, L"SSH 远程", L"SSH Remotes"},
-                        {SettingsSection::Presets, DshIcon::BotPreset, L"Agent 预设", L"Agent Presets"},
+                        {SettingsSection::Presets, DshIcon::BotPreset, L"Agent 预设", L"Agent presets"},
                     };
                     const SettingsSection cur = ctrl->activeSettingsSection();
                     for (const auto& item : kNav) {

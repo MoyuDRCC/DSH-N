@@ -84,7 +84,7 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
     SessionPanelSection sec;
     sec.id = "forge";
     sec.order = 100;
-    sec.label = en ? L"Change Request" : L"变更请求";
+    sec.label = en ? L"Change requests" : L"变更请求";
     SessionPanelRow row;
     row.id = "pr-" + std::to_string(in.forge_pr_number);
     row.title = L"#" + std::to_wstring(in.forge_pr_number) + L" " + utf::utf8ToWide(in.forge_pr_title);
@@ -128,14 +128,14 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
     SessionPanelSection sec;
     sec.id = "sidechats";
     sec.order = 220;
-    sec.label = en ? L"Side Chats" : L"侧栏对话";
+    sec.label = en ? L"Side conversations" : L"侧边对话";
     for (const auto& s : *in.all_sessions) {
       // 未发过消息的空白侧边对话不展示在会话面板中（对齐原版 client-ui-sidechat）
       if (s.archived || s.blank || s.origin != "side" || s.parent_session_id != in.session_id) continue;
       SessionPanelRow row;
       row.id = s.id;
       row.target_id = s.id;
-      row.title = s.title.empty() ? (en ? L"Side chat" : L"侧边对话") : s.title;
+      row.title = s.title.empty() ? (en ? L"Side conversation" : L"侧边对话") : s.title;
       // 等待用户交互优先于运行中，驱动会话面板琥珀色警示点与会话岛提醒
       if (!s.pending_interaction.empty()) {
         row.status = SessionActivityStatus::Queued;
@@ -161,7 +161,7 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
     SessionPanelSection sec;
     sec.id = "team";
     sec.order = 250;
-    sec.label = en ? L"Shared Tasks" : L"共享任务";
+    sec.label = en ? L"Shared tasks" : L"共享任务";
     int n_done = 0, n_active = 0, n_pending = 0;
     for (const auto& tk : in.team->tasks) {
       if (tk.status == "deleted") continue;
@@ -219,7 +219,7 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
     SessionPanelSection sec;
     sec.id = "jobs";
     sec.order = 300;
-    sec.label = en ? L"Background Jobs" : L"后台任务";
+    sec.label = en ? L"Background jobs" : L"后台任务";
     for (const auto& jb : *in.jobs) {
       SessionPanelRow row;
       row.id = jb.id;
@@ -252,7 +252,7 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
     SessionPanelSection sec;
     sec.id = "cua";
     sec.order = 400;
-    sec.label = en ? L"Computer Use" : L"桌面应用";
+    sec.label = en ? L"Computer use" : L"自动电脑操作";
     for (const auto& app : *in.cua_apps) {
       SessionPanelRow row;
       row.id = app.app_id;

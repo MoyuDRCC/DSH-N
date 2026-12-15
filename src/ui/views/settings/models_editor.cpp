@@ -255,7 +255,7 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
   const bool probe_blocked = base_url_invalid || !key_err.empty() || snap.clear_saved_key;
   std::wstring probe_blocked_tip;
   if (base_url_invalid) probe_blocked_tip = std::wstring(ctrl->tr(L"请输入有效的 HTTP 或 HTTPS 地址。", L"Enter a valid HTTP or HTTPS URL."));
-  else if (snap.clear_saved_key) probe_blocked_tip = std::wstring(ctrl->tr(L"保存以清除已保存的 API key。", L"Apply to clear the saved API key."));
+  else if (snap.clear_saved_key) probe_blocked_tip = std::wstring(ctrl->tr(L"保存以清除已保存的 API 密钥。", L"Apply to clear the saved API key."));
   else probe_blocked_tip = key_err;
 
   el::Modifier root_mod = el::Mod().fillMaxWidth().gapSize(14.f);

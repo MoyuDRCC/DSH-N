@@ -36,8 +36,8 @@ void renderCredentialDot(bool configured,
                          bool show_missing_label = true) {
   el::ui::Row(el::Mod().gapSize(6.f).alignItems(el::Align::Center), [&]() {
     renderDshTooltip(
-        configured ? ctrl->tr(L"已配置 API Key", L"API key configured")
-                   : ctrl->tr(L"尚未配置 API Key", L"API key missing"),
+        configured ? ctrl->tr(L"API 密钥已配置", L"API key configured")
+                   : ctrl->tr(L"未配置 API 密钥", L"API key missing"),
         el::Placement::AboveCenter,
         [&]() {
           el::ui::Box(
@@ -51,7 +51,7 @@ void renderCredentialDot(bool configured,
     if (!configured && show_missing_label) {
       el::FontSpec mf = el::Tok::font(el::Tk::kFontBase);
       mf.size = 12.f;
-      el::ui::TextProps mp{ctrl->tr(L"缺少 API Key", L"API key missing"),
+      el::ui::TextProps mp{ctrl->tr(L"缺少 API 密钥", L"API key missing"),
                            el::Tk::kFontBase, el::Tk::kColorDanger};
       mp.fontSpec = &mf;
       el::ui::Text(mp);

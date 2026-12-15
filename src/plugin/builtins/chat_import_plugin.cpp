@@ -998,8 +998,8 @@ void registerChatImportPlugin(PluginManager& mgr) {
   m.package_name = "@deepseek-ai/dsh-deepseek-chat-import";
   m.name_zh = "DeepSeek 会话导入";
   m.name_en = "DeepSeek chat import";
-  m.desc_zh = "从已登录 DeepSeek 账号直接拉取或上传官网导出 ZIP，批量导入聊天记录到所选工作区。";
-  m.desc_en = "Import DeepSeek Chat history directly from your signed-in account or from a local export ZIP into a workspace.";
+  m.desc_zh = "在“设置 → 通用设置”中从已登录的 DeepSeek 账号导入聊天记录，或上传 DeepSeek 官网导出的 ZIP 文件，每段对话都会成为所选工作区中的一个会话。";
+  m.desc_en = "Import your chats in Settings → General, from your signed-in DeepSeek account or a chat export ZIP from the DeepSeek website; each conversation becomes a session in the workspace you choose.";
   m.detail_zh = "支持从 DeepSeek 账号一键导出拉取或上传本地 `deepseek_data-*.zip`（支持最大 5 GiB ZIP64 归档），保留时间戳、深度思考、图片附件及搜索步骤。";
   m.detail_en = "Supports direct DeepSeek account export or local `deepseek_data-*.zip` upload (up to 5 GiB ZIP64), preserving timestamps, reasoning, images, and search steps.";
   m.icon = "folder";

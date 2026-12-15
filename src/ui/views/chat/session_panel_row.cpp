@@ -44,13 +44,13 @@ el::Color dotColorForStatus(SessionActivityStatus st, const DshPalette& pal) noe
 std::wstring_view statusLabelFor(SessionActivityStatus st, const std::shared_ptr<AppController>& ctrl) noexcept {
   switch (st) {
     case SessionActivityStatus::Running:  return ctrl->tr(L"运行中", L"Running");
-    case SessionActivityStatus::Stopping: return ctrl->tr(L"停止中", L"Stopping");
-    case SessionActivityStatus::Queued:   return ctrl->tr(L"排队中", L"Waiting");
+    case SessionActivityStatus::Stopping: return ctrl->tr(L"正在停止", L"Stopping");
+    case SessionActivityStatus::Queued:   return ctrl->tr(L"等待中", L"Waiting");
     case SessionActivityStatus::Done:     return ctrl->tr(L"已完成", L"Done");
-    case SessionActivityStatus::Failed:   return ctrl->tr(L"已失败", L"Failed");
-    case SessionActivityStatus::Inactive: return ctrl->tr(L"未活跃", L"Inactive");
+    case SessionActivityStatus::Failed:   return ctrl->tr(L"失败", L"Failed");
+    case SessionActivityStatus::Inactive: return ctrl->tr(L"未运行", L"Inactive");
   }
-  return ctrl->tr(L"未活跃", L"Inactive");
+  return ctrl->tr(L"未运行", L"Inactive");
 }
 
 DshIcon mapExternalActionIcon(std::string_view name) noexcept {
@@ -85,7 +85,7 @@ void triggerSectionRowAction(const std::shared_ptr<AppController>& ctrl,
   if (sec.id == "environment" && !row.target_id.empty()) {
     ctrl->revealWorkspaceInExplorer(row.target_id);
   } else if (sec.id == "forge") {
-    ctrl->openDockTab(L"forge", ctrl->tr(L"变更请求", L"Forge"));
+    ctrl->openDockTab(L"forge", ctrl->tr(L"变更请求", L"Change requests"));
   } else if (sec.id == "subagents" && !row.target_id.empty()) {
     ctrl->selectSession(row.target_id);
   } else if (sec.id == "sidechats" && !row.target_id.empty()) {
@@ -383,7 +383,7 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
 
                       std::wstring trail = row.trailing;
                       if (row.status == SessionActivityStatus::Stopping) {
-                        trail = std::wstring(ctrl->tr(L"停止中", L"Stopping"));
+                        trail = std::wstring(ctrl->tr(L"正在停止", L"Stopping"));
                       } else if (is_jobs_sec && row.started_at_ms > 0) {
                         trail = formatJobElapsedCompact(row.started_at_ms, row.finished_at_ms, row_running);
                       }
@@ -538,7 +538,7 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                                   el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
                                                   sf.size = 11.f;
                                                   sf.weight = stop_armed ? 600 : 400;
-                                                  el::ui::TextProps sp{stop_armed ? ctrl->tr(L"确认停止", L"Confirm")
+                                                  el::ui::TextProps sp{stop_armed ? ctrl->tr(L"再次点击停止", L"Click again to stop")
                                                                                   : ctrl->tr(L"停止", L"Stop"),
                                                                        el::Tk::kFontBase,
                                                                        stop_armed ? el::Tk::kColorDanger : el::Tk::kColorTextSecondary};

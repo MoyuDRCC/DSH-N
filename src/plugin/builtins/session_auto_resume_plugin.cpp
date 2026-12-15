@@ -572,10 +572,15 @@ void registerSessionAutoResumePlugin(PluginManager& mgr) {
   PluginManifest m;
   m.id = "session-auto-resume";
   m.package_name = "@deepseek-ai/dsh-session-auto-resume";
-  m.name_zh = "会话自动续跑";
-  m.name_en = "Session Auto-Resume";
-  m.desc_zh = "在进程正常重启或意外崩溃后，自动续跑被中断的普通会话；短时反复崩溃时先弹窗确认。";
-  m.desc_en = "Automatically resume ordinary sessions interrupted by restart or crash, with crash-loop confirmation guard.";
+  m.name_zh = "会话续跑";
+  m.name_en = "Session auto-resume";
+  m.desc_zh =
+      "重启后，继续退出前智能体仍在工作的会话。每个会话各开始一个新回合，会产生模型调用，因此退出并不会终止这些工作。"
+      "如果上次启动后很快就退出，右上角会先弹出卡片，询问要继续哪些会话。";
+  m.desc_en =
+      "After a restart, continues the sessions whose agents were still working when the app quit. Each one starts a "
+      "new turn, which uses model calls, so quitting does not stop the work. If the app quit soon after starting, a "
+      "card at the top right first asks which ones to continue.";
   m.icon = "refresh";
   m.experimental = true;
   m.listed_by_default = false;

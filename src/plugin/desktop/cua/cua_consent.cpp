@@ -300,7 +300,7 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
   static constexpr std::string_view kOptDenyAlways = "始终拒绝此应用（跨会话）";
 
   agent::UserQuestionItem q;
-  q.header = "Computer Use 应用授权";
+  q.header = "自动电脑操作 · 应用授权";
   q.question = "允许智能体控制应用「" + app.display_name + "」？" +
                (app.exe_path.empty() ? "" : ("\n路径：" + app.exe_path)) +
                "\n（授权后智能体可读取该应用界面结构与截屏；系统鼠键输入需在插件页额外开启。）";
