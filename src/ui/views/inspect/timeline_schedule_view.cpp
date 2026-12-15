@@ -731,6 +731,7 @@ void renderTimelineScheduleTab(IUiHostBridge& bridge,
       el::ui::ScrollProps hsp;
       hsp.axis = el::Orientation::Horizontal;
       hsp.showBar = true;
+      hsp.gutter = el::ScrollbarGutter::Overlay;
       hscroll_ref = el::ui::Scroll(hsp, el::Mod().fillMaxSize(), [&]() {
         el::Modifier table_mod = has_hview
             ? el::Mod().fixedWidth(table_w).fixedHeight(total_frame_h)

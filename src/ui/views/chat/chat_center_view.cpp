@@ -581,6 +581,7 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
             cvl.smoothStick = true;
             cvl.stickSmoothingMs = 68.f;
             cvl.stickThreshold = 25.f;
+            cvl.scrollbarGutter = el::ScrollbarGutter::Stable;
             cvl.onScroll = [ctrl, chat_vl](float next_off) mutable {
               // 仅在用户主动向上滚动进入顶部预取带（<= min(720px, maxScroll * 40%)）或顶到 0 时静默按页加载，
               // 直接挂载在非受控滚动回调上，彻底消除 overscan / 高卡片区间内 onVisibleRange 不触发的盲区

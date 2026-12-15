@@ -1034,11 +1034,11 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
     sp.contentExtent = list_total_h;
     sp.onScroll = [scroll_st](float v) mutable { scroll_st.set(v); };
     el::ui::Scroll(sp, el::Mod().fixedWidth(inner_w).fixedHeight(list_view_h), [&]() {
-      el::ui::Column(el::Mod().fixedWidth(inner_w), [&]() {
+      el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
         for (size_t i = 0; i < rows.size(); ++i) {
           const auto& opt = rows[i];
           if (isGroupStart(i)) {
-            el::ui::Row(el::Mod().fixedWidth(inner_w).fixedHeight(kGroupH).padding(7.f, 4.f, 7.f, 2.f)
+            el::ui::Row(el::Mod().fillMaxWidth().fixedHeight(kGroupH).padding(7.f, 4.f, 7.f, 2.f)
                             .alignItems(el::Align::Center),
                         [&]() {
                           renderDockLabel(opt.group_label, 11.f, el::Tk::kColorTextPlaceholder, 500);
@@ -1048,7 +1048,7 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
           const uint64_t row_key = std::hash<std::string>{}(opt.provider_id + ":" + opt.id) ^ 0xD59100ull;
           el::ui::Key(row_key, [&]() {
             el::ui::Row(
-                el::Mod().fixedWidth(inner_w).fixedHeight(kRowH).padding(8.f, 0.f).gapSize(6.f)
+                el::Mod().fillMaxWidth().fixedHeight(kRowH).padding(8.f, 0.f).gapSize(6.f)
                     .radius(12.f).background(is_active ? pal.bg_hover : el::Color(0u))
                     .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
                 [active_st, applyIndex, idx = static_cast<int>(i)](el::Event& ev) mutable {

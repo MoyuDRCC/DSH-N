@@ -236,13 +236,13 @@ void registerDshCodeThemesOnce() {
 void registerDshDynamicSurfaceTokensOnce() {
   static const bool registered = []() {
     auto& th = el::Theme::current();
-    // 对齐原版 Modal 28px 圆角无分割线/无硬边框、5px l1/l2 滚动条与毛玻璃菜单表面
+    // 对齐原版 Modal 28px 圆角无分割线/无硬边框、5px 通透中性墨色滚动条与毛玻璃菜单表面
     th.registerNumberToken("dialog.radius", "28", "28");
     th.registerNumberToken("dialog.border", "0", "0");
     th.registerNumberToken("dialog.dividers", "0", "0");
     th.registerNumberToken("scrollbar.width", "5", "5");
-    th.registerColorToken("scrollbar.thumb", "#E5E5E5", "#3C3C3D");
-    th.registerColorToken("scrollbar.thumb.hover", "#D4D4D4", "#545557");
+    th.registerColorToken("scrollbar.thumb", "#0F111547", "#FFFFFF3D");
+    th.registerColorToken("scrollbar.thumb.hover", "#0F111573", "#FFFFFF66");
     th.registerNumberToken("menu.backdrop.blur", "16", "16");
     th.registerColorToken("menu.surface.fill", "#FCFDFEB3", "#303136A3");
     return true;

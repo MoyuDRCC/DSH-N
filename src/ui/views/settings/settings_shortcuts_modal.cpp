@@ -317,8 +317,10 @@ void renderShortcutsModal(const std::shared_ptr<AppController>& ctrl) {
           const size_t customized = countCustomizedShortcuts(cfg, sidechat_on);
           constexpr float kFooterH = 54.f;
           const float list_h = std::max(180.f, panel_h - 56.f - 52.f - kFooterH);
-          el::ui::Scroll(el::ui::ScrollProps{}, el::Mod().fixedWidth(panel_w).fixedHeight(list_h).clipContent(), [&]() {
-            el::ui::Column(el::Mod().fixedWidth(panel_w).padding(24.f, 0.f, 24.f, 16.f).gapSize(14.f), [&]() {
+          el::ui::ScrollProps list_sp;
+          list_sp.gutter = el::ScrollbarGutter::Stable;
+          el::ui::Scroll(list_sp, el::Mod().fixedWidth(panel_w).fixedHeight(list_h).clipContent(), [&]() {
+            el::ui::Column(el::Mod().fillMaxWidth().padding(24.f, 0.f, 15.f, 16.f).gapSize(14.f), [&]() {
               static constexpr ShortcutGroup kGroups[] = {
                   ShortcutGroup::Application,
                   ShortcutGroup::Input,

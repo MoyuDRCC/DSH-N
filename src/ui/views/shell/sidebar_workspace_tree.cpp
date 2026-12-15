@@ -756,8 +756,9 @@ void renderSidebarWorkspaceTree(const std::shared_ptr<AppController>& ctrl,
   const bool is_flat = active_plugin_mode.empty() && (ctrl->sessionGroupMode() == SessionGroupMode::Flat);
 
   el::ui::ScrollProps sp;
-  sp.showBar = (scrollbar_opacity > 0.01f);
+  sp.showBar = true;  // 始终由 barOpacity 驱动静默淡出，配合 Stable 槽位避免显隐引发行宽抖动
   sp.barOpacity = scrollbar_opacity;
+  sp.gutter = el::ScrollbarGutter::Stable;
 
   // 捕获阶段监听列表区 PointerDown 以确保行节点消费点击后仍能激活 AnimatedRows 动画，同时跟踪指针归属驱动 HoverCardGroup
   el::EmitSpec list_wrap_spec;
@@ -776,8 +777,8 @@ void renderSidebarWorkspaceTree(const std::shared_ptr<AppController>& ctrl,
       el::Mod().fillMaxWidth().growWeight(1.f).clipContent(),
       [&]() {
         scroll_node.mutate() = el::ui::Scroll(sp, el::Mod().fillMaxSize(), [&]() {
-          // 右侧预留 10px 独立滚动条安全槽位，避免滚动条遮挡行内最右侧操作按钮
-          content_node.mutate() = el::ui::Column(el::Mod().fillMaxWidth().padding(0.f, 0.f, 10.f, 20.f).gapSize(2.f), [&]() {
+          // 滚动条已由 Stable 槽位独立占宽，内层仅保留 2px 视觉呼吸间距
+          content_node.mutate() = el::ui::Column(el::Mod().fillMaxWidth().padding(0.f, 0.f, 2.f, 20.f).gapSize(2.f), [&]() {
             if (ctrl->isLoadingSessions()) {
               flip->resetMotion();
               el::ui::Key(0x534B30u, [&]() { renderSearchSkeletonRow(pal.bg_hover); });

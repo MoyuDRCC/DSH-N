@@ -244,8 +244,10 @@ void renderSettingsDialog(const std::shared_ptr<AppController>& ctrl) {
                       [&]() { renderVecIcon(L"close", 14.f, pal.text_primary); });
                 });
 
-            el::ui::Scroll(el::ui::ScrollProps{}, el::Mod().fixedWidth(content_w).fixedHeight(body_h).clipContent(), [&]() {
-              el::ui::Column(el::Mod().fixedWidth(content_w).padding(24.f, 0.f, 24.f, 24.f), [&]() {
+            el::ui::ScrollProps body_sp;
+            body_sp.gutter = el::ScrollbarGutter::Stable;
+            el::ui::Scroll(body_sp, el::Mod().fixedWidth(content_w).fixedHeight(body_h).clipContent(), [&]() {
+              el::ui::Column(el::Mod().fillMaxWidth().padding(24.f, 0.f, 15.f, 24.f), [&]() {
                 const auto sec = ctrl->activeSettingsSection();
                 el::ui::Key(0x5E770000ULL + static_cast<uint64_t>(sec), [&]() {
                   switch (sec) {
