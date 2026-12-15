@@ -572,8 +572,8 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
     const std::string sid = ctrl->activeSessionId();
 
     // 说明文案 + 3 项正向「偏好设置」即时保存卡片（独立于下方高级配置草稿区，切换即生效）
-    el::ui::Column(el::Mod().fillMaxWidth().gapSize(16.f), [&]() {
-      renderCuaGuidanceAndPreferencesSection(ctrl, pal, env, eff_prefs);
+    el::ui::Column(el::Mod().fillMaxWidth().gapSize(24.f), [&]() {
+      renderCuaGuidanceAndPreferencesSection(ctrl, pal, env, eff_prefs, cua_svc != nullptr);
 
       fx.frame(
         dirty, el_ok && dp_ok,

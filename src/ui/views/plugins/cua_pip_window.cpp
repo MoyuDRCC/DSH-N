@@ -617,17 +617,49 @@ void renderCuaGuidanceAndPreferencesSection(
     const std::shared_ptr<AppController>& ctrl,
     const DshPalette& pal,
     const plugin::CuaEnvStatus& env,
-    const CuaPreferencesViewState& prefs) {
-  // 对齐原版 PermissionPanel.tsx WindowsGuidance：功能说明 + 风险强调 + 桌面提示 + PTC 推荐
-  el::ui::Column(el::Mod().fillMaxWidth().gapSize(10.f), [&]() {
-    el::ui::Row(el::Mod().fillMaxWidth().wrapItems(true).alignItems(el::Align::Center).gapSize(4.f), [&]() {
-      emitPipText(ctrl->tr(L"自动化操作你选定的应用程序，且大多数情况下无需将应用切到前台。",
-                           L"Automate actions in apps you choose, often in the background without bringing them to the foreground."),
-                  13.f, 400, el::Tk::kColorTextSecondary, el::Mod(), false, false);
-      emitPipText(ctrl->tr(L"请确保目标应用允许自动化操作，并注意操作风险。",
-                           L"Make sure the app allows automation, and use caution."),
-                  13.f, 500, el::Tk::kColorTextPrimary, el::Mod(), false, false);
-    });
+    const CuaPreferencesViewState& prefs,
+    bool cua_active) {
+  auto renderEnvNotice = [&](bool is_danger, std::wstring_view title, std::wstring_view body) {
+    const el::Color bg = is_danger ? pal.danger.withAlpha(0.08f) : pal.warning.withAlpha(0.10f);
+    const el::Color icon_col = is_danger ? pal.danger : pal.warning;
+    el::ui::Row(
+        el::Mod().fillMaxWidth().background(bg).radius(10.f).padding(14.f, 12.f).gapSize(8.f).alignItems(el::Align::Start),
+        [&]() {
+          el::ui::Box(el::Mod().padding(0.f, 2.f, 0.f, 0.f), [&]() {
+            renderDshIcon(DshIcon::InfoCircle, 14.f, icon_col);
+          });
+          el::ui::Column(el::Mod().growWeight(1.f).gapSize(4.f), [&]() {
+            emitPipText(title, 13.f, 500, el::Tk::kColorTextPrimary, el::Mod().fillMaxWidth(), false, false);
+            emitPipText(body, 13.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth(), false, false);
+          });
+        });
+  };
+
+  // 对齐原版 PermissionPanel.tsx WindowsGuidance：桌面异常提示 + 功能说明 + 风险强调 + 桌面/权限提示 + PTC 推荐
+  el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
+    if (!env.desktop_interactive) {
+      renderEnvNotice(
+          true,
+          ctrl->tr(L"桌面已锁定", L"Desktop is locked"),
+          ctrl->tr(L"请解锁桌面，以便智能体查看并操作应用。",
+                   L"Unlock the desktop so the agent can view and operate apps."));
+    } else if (cua_active && !env.wgc_available) {
+      renderEnvNotice(
+          false,
+          ctrl->tr(L"窗口截图不可用", L"Window screenshots unavailable"),
+          ctrl->tr(L"当前环境不支持窗口截图。请检查或更新系统版本与显卡驱动后重试。DeepSeek Harness 仍可通过辅助功能操作应用，但识别与操作能力会受限。",
+                   L"Window capture is unavailable in this environment. Check or update your OS version and graphics driver, then try again. DeepSeek Harness can still operate apps through accessibility, with reduced capability."));
+    }
+    el::ui::Row(
+        el::Mod().fillMaxWidth().wrapItems(true).alignItems(el::Align::Center).gapSize(ctrl->isEnglish() ? 4.f : 0.f),
+        [&]() {
+          emitPipText(ctrl->tr(L"自动化操作你选定的应用程序，且大多数情况下无需将应用切到前台。",
+                               L"Automate actions in apps you choose, often in the background without bringing them to the foreground."),
+                      13.f, 400, el::Tk::kColorTextSecondary, el::Mod(), false, false);
+          emitPipText(ctrl->tr(L"请确保目标应用允许自动化操作，并注意操作风险。",
+                               L"Make sure the app allows automation, and use caution."),
+                      13.f, 500, el::Tk::kColorTextPrimary, el::Mod(), false, false);
+        });
     emitPipText(ctrl->tr(L"使用时请保持桌面处于解锁状态。部分操作需要将目标应用切到前台。",
                          L"Keep the desktop unlocked while in use. Some actions require bringing the target app to the front."),
                 13.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth(), false, false);

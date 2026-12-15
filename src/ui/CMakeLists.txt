@@ -69,6 +69,9 @@ embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/connectors
 embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/connectors/previews/tencent-docs.zh.png" conn_preview_tencent_docs_zh_png kConnPreviewTencentDocsZhPng)
 embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/connectors/previews/linear.png" conn_preview_linear_png kConnPreviewLinearPng)
 embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/connectors/previews/linear.zh.png" conn_preview_linear_zh_png kConnPreviewLinearZhPng)
+# 自动电脑操作 2× 预览横幅（中英双语）
+embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/plugins/previews/computer-use.png" plugin_preview_computer_use_png kPluginPreviewComputerUsePng)
+embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/plugins/previews/computer-use.zh.png" plugin_preview_computer_use_zh_png kPluginPreviewComputerUseZhPng)
 
 add_library(dsh_ui STATIC
   "${WHALE_ATLAS_CPP}"

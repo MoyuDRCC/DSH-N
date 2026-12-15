@@ -41,6 +41,8 @@ DSH_DECL_PREVIEW(TencentMeeting);
 DSH_DECL_PREVIEW(Notion);
 DSH_DECL_PREVIEW(TencentDocs);
 DSH_DECL_PREVIEW(Linear);
+DSH_DECL_ASSET(kPluginPreviewComputerUsePng);
+DSH_DECL_ASSET(kPluginPreviewComputerUseZhPng);
 
 #undef DSH_DECL_PREVIEW
 #undef DSH_DECL_ASSET
@@ -502,10 +504,10 @@ void paintSubagentArtwork(el::Canvas& cv, const el::Rect& r) {
       el::LinearGradient::vertical(tl, el::Color(0xCC69B9FFu), el::Color(0xCC324DE2u)));
 }
 
-// 连接器静态资源统一表（connectors + 7 大官方连接器，零拷贝引用只读段字节，规避 SIOF）
+// 插件静态预览资源统一表（连接器 + 自动电脑操作，零拷贝引用只读段字节，规避 SIOF）
 struct ConnectorAssetSpec {
   std::string_view plugin_id;
-  const char* svg_key;  // 非空为 36×36 矢量 SVG，空为 connectors 2× PNG 图标
+  const char* svg_key;  // 非空为 36×36 矢量 SVG，空则走独立图标分支
   const uint8_t* svg_data;
   size_t svg_size;
   const uint8_t* preview_en;
@@ -514,8 +516,8 @@ struct ConnectorAssetSpec {
   size_t preview_zh_size;
 };
 
-const std::array<ConnectorAssetSpec, 8>& connectorAssetTable() noexcept {
-  static const std::array<ConnectorAssetSpec, 8> kTable = {{
+const std::array<ConnectorAssetSpec, 9>& connectorAssetTable() noexcept {
+  static const std::array<ConnectorAssetSpec, 9> kTable = {{
       {"connectors", nullptr, nullptr, 0u, kConnPreviewConnectorsPng, kConnPreviewConnectorsPngSize,
        kConnPreviewConnectorsZhPng, kConnPreviewConnectorsZhPngSize},
       {"feishu", "art_conn_feishu", kConnIconFeishuSvg, kConnIconFeishuSvgSize, kConnPreviewFeishuPng,
@@ -534,6 +536,8 @@ const std::array<ConnectorAssetSpec, 8>& connectorAssetTable() noexcept {
        kConnPreviewTencentDocsZhPngSize},
       {"linear", "art_conn_linear", kConnIconLinearSvg, kConnIconLinearSvgSize, kConnPreviewLinearPng,
        kConnPreviewLinearPngSize, kConnPreviewLinearZhPng, kConnPreviewLinearZhPngSize},
+      {"computer-use", nullptr, nullptr, 0u, kPluginPreviewComputerUsePng, kPluginPreviewComputerUsePngSize,
+       kPluginPreviewComputerUseZhPng, kPluginPreviewComputerUseZhPngSize},
   }};
   return kTable;
 }

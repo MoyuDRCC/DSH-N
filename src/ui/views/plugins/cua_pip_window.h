@@ -46,7 +46,8 @@ void renderCuaGuidanceAndPreferencesSection(
     const std::shared_ptr<AppController>& ctrl,
     const DshPalette& pal,
     const plugin::CuaEnvStatus& env,
-    const CuaPreferencesViewState& prefs);
+    const CuaPreferencesViewState& prefs,
+    bool cua_active);
 
 // 渲染 Computer Use 设置页中的「运行模式、防抢占与隔离沙盒」区块（控制 plugins_schema_form.cpp 行数）
 struct CuaModeDraftState {

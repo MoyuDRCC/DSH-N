@@ -424,22 +424,22 @@ private:
 #endif
 };
 
-constexpr const char* kCuaDetailZh = R"MD(## 功能说明
+constexpr const char* kCuaDetailZh = R"MD(### 当前版本说明（DSH-N 原生实现）
 
-原生 C++20 零外部依赖的 Windows 桌面操控插件（支持本机防抢占与可选隔离沙盒双模式）：
+当前版本基于原生 Windows C++20 实现，不依赖外部 Node/Electron 辅助进程，并提供以下扩展能力：
 
-- **默认本机增强模式**：优先通过独立 MTA `IUIAutomation2` 语义树后台操控控件，配合目标窗口钴蓝光晕边框、平滑虚拟指针、剪贴板无损恢复、物理键鼠自动礼让暂停与多窗口实时悬浮小窗，避免与用户抢鼠标。
-- **可选隔离沙盒模式（默认关闭，需手动开启）**：支持 **Windows Sandbox**（零开放端口映射目录通信，免防火墙弹窗、免疫 VPN）与 **持久化 Hyper-V VM / 远程 Windows 代理**，前台悬浮画中画小窗实时围观并可随时点击人工接管，100% 不抢占宿主机鼠标与焦点。
-- **按应用显式授权**：支持「允许此应用」「始终允许」「允许所有应用」「拒绝」及「始终拒绝（跨会话）」，子代理自动继承根会话授权，黑名单与自身窗口保护始终生效。
+- **本机防抢占（默认）**：优先通过 `IUIAutomation2` 语义树与 WGC 窗口捕获在后台操控应用，配合目标窗口光晕边框、虚拟指针、剪贴板无损恢复、物理键鼠自动礼让与实时预览浮窗。
+- **隔离沙盒（可选，默认关闭）**：支持 Windows Sandbox（免端口目录通信）与 Hyper-V VM / 远程 Windows 代理，运行时完全不抢占宿主机键鼠与焦点。
+- **权限与安全**：支持按应用显式授权（允许一次 / 始终允许 / 拒绝 / 始终拒绝）、子代理继承、全局黑名单及自身窗口保护。
 )MD";
 
-constexpr const char* kCuaDetailEn = R"MD(## Overview
+constexpr const char* kCuaDetailEn = R"MD(### Current Version Notes (DSH-N Native)
 
-Pure native C++20 Windows Computer Use plugin with local anti-contention mode and opt-in isolated sandbox execution:
+This build uses a pure native Windows C++20 implementation with no external helper runtime, adding the following capabilities:
 
-- **Default Local Mode**: UI Automation first, cobalt-blue target window border glow, smooth virtual pointer, lossless clipboard preservation, physical input yield guard, and multi-window PiP preview.
-- **Opt-In Sandbox Mode (off by default)**: Supports Windows Sandbox (zero-port MappedFolder IPC, firewall & VPN proof) and persistent Hyper-V VM / Remote Windows agent, streamed to an interactive PiP window with 100% zero host input contention.
-- **Per-Application Consent**: Allow once, always allow, allow all apps in session, deny, or always deny across sessions, with delegated subagent root inheritance and hard blacklist/self-protection.
+- **Local Anti-Contention Mode (Default)**: Uses `IUIAutomation2` and WGC window capture in the background with target window glow, smooth virtual pointer, lossless clipboard restoration, physical input yield guard, and floating live preview.
+- **Isolated Sandbox Mode (Opt-In, Off by Default)**: Supports Windows Sandbox (zero-port MappedFolder IPC) and Hyper-V VM / Remote Windows agents with zero host input contention.
+- **Permissions & Safety**: Per-application consent (allow once / always allow / deny / always deny), delegated subagent inheritance, global blocklist, and self-window protection.
 )MD";
 
 }  // namespace
