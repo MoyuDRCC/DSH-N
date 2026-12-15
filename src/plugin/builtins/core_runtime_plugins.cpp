@@ -238,8 +238,8 @@ void registerCoreRuntimeBuiltinPlugins(PluginManager& mgr, const compat::NativeU
          "How long one command may run before it is terminated.",
          ConfigFieldKind::Int, 120000, 5000, 600000, {}},
         {"max_output_bytes", "单流输出上限（字节）", "Output cap per stream (bytes)",
-         "超出部分会转存到临时文件，并保留尾部输出。",
-         "Output beyond this spills to a temporary file while retaining the tail.",
+         "超出部分会转存到临时文件，而不是被丢弃。",
+         "Output beyond this spills to a temporary file rather than being lost.",
          ConfigFieldKind::Int, 64000, 4096, 1048576, {}},
     };
     m.declared_components = {

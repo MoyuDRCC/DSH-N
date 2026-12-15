@@ -28,6 +28,15 @@ SubagentMountConfig parseSubagentConfig(const nlohmann::json& raw) {
           : 8;
   cfg.max_depth = static_cast<int>(std::max<int64_t>(0, raw_depth));
   cfg.max_active = static_cast<size_t>(std::max<int64_t>(1, raw_active));
+  if (raw.is_object() && raw.contains("default_model")) {
+    if (raw["default_model"].is_string()) {
+      cfg.default_model = raw["default_model"].get<std::string>();
+    } else if (raw["default_model"].is_object()) {
+      const std::string p = raw["default_model"].value("provider", std::string{});
+      const std::string m = raw["default_model"].value("model", std::string{});
+      if (!p.empty() && !m.empty()) cfg.default_model = p + "/" + m;
+    }
+  }
   cfg.allow_model_selection = raw.value("allow_model_selection", false);
   if (raw.contains("allowed_models") && raw["allowed_models"].is_array()) {
     for (const auto& item : raw["allowed_models"]) {
@@ -277,6 +286,10 @@ void registerSubagentBuiltinPlugin(PluginManager& mgr, const compat::NativeUiCon
        "同一会话下最多同时存活的子智能体总数；达到上限时会拒绝创建新的子智能体。",
        "Maximum total live subagents under the same root session; new spawns are rejected when reached.",
        ConfigFieldKind::Int, 8, 1, 0, {}},
+      {"default_model", "子智能体默认模型", "Default Subagent model",
+       "父智能体未指定模型时使用此项；留空表示与父 Agent 相同。",
+       "Used when an agent starts a Subagent without choosing a model; leave blank to inherit the parent agent.",
+       ConfigFieldKind::String, std::string{}, 0, 0, {}},
       {"allow_model_selection", "允许 Agent 为子智能体选择模型", "Allow Agent to choose subagent model",
        "开启后，Agent 可从允许的模型列表中为子智能体指定模型。",
        "When enabled, the Agent may pick a model for each subagent from the allowed list.",

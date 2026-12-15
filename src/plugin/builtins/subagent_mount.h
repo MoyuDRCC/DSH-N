@@ -13,6 +13,7 @@ namespace dsh::plugin {
 struct SubagentMountConfig {
   int max_depth = 1;
   size_t max_active = 8;
+  std::string default_model;
   bool allow_model_selection = false;
   std::vector<std::string> allowed_models;
   bool allow_fork = true;

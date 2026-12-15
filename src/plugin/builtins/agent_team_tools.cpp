@@ -269,6 +269,18 @@ public:
         }
         child_opts.selection.provider = req_prov;
         child_opts.selection.model = req_mod;
+      } else if (!cfg.default_model.empty()) {
+        // 对齐原版 SubagentModelSelectionConfig.defaultRoute()：未显式指定路由时优先使用配置的默认子智能体模型
+        const size_t slash = cfg.default_model.find('/');
+        if (slash != std::string::npos && slash > 0 && slash + 1 < cfg.default_model.size()) {
+          const std::string def_prov = cfg.default_model.substr(0, slash);
+          const std::string def_mod = cfg.default_model.substr(slash + 1);
+          if (def_prov != child_opts.selection.provider || def_mod != child_opts.selection.model) {
+            route_changed = true;
+          }
+          child_opts.selection.provider = def_prov;
+          child_opts.selection.model = def_mod;
+        }
       }
 
       std::string req_preset = args.value("agent_preset", args.value("agent_type", std::string{}));

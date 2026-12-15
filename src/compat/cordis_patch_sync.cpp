@@ -660,6 +660,21 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
                                                "@deepseek-ai/dsh-tool-subagent/model-selection-settings",
                                                "allowedModels", am_blk);
     }
+    {
+      std::vector<std::string> dm_blk;
+      const std::string dm = (pc.contains("default_model") && pc["default_model"].is_string())
+                                 ? pc["default_model"].get<std::string>()
+                                 : std::string{};
+      const size_t slash = dm.find('/');
+      if (slash != std::string::npos && slash > 0 && slash + 1 < dm.size()) {
+        dm_blk.push_back("    defaultModel:");
+        dm_blk.push_back("      provider: " + yaml::formatScalar(dm.substr(0, slash)));
+        dm_blk.push_back("      model: " + yaml::formatScalar(dm.substr(slash + 1)));
+      }
+      any_changed |= yaml::patchConfigSubBlock(lines, "subagent-model-selection-settings",
+                                               "@deepseek-ai/dsh-tool-subagent/model-selection-settings",
+                                               "defaultModel", dm_blk);
+    }
   }
 
   if (dirty_web) {

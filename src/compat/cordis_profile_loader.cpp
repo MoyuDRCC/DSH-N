@@ -207,6 +207,9 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
   int allowed_models_indent = -1;
   std::string cur_allowed_prov;
   std::string cur_allowed_mod;
+  int default_model_indent = -1;
+  std::string cur_default_prov;
+  std::string cur_default_mod;
   int market_indexes_indent = -1;
   bool saw_selected_default = false;
 
@@ -260,6 +263,13 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
     cur_allowed_prov.clear();
     cur_allowed_mod.clear();
   };
+  auto flushDefaultModelItem = [&]() {
+    if (!cur_default_prov.empty() && !cur_default_mod.empty()) {
+      ensurePluginCfgObj("subagent")["default_model"] = cur_default_prov + "/" + cur_default_mod;
+    }
+    cur_default_prov.clear();
+    cur_default_mod.clear();
+  };
   auto flushDsModel = [&]() {
     if (has_ds_model && !ds_cur_model.id.empty()) {
       if (ds_cur_model.name.empty()) ds_cur_model.name = ds_cur_model.id;
@@ -310,7 +320,9 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
     // 顶层数组项（indent == 0, "- ..."）
     if (indent == 0 && t.starts_with("- ")) {
       flushAllowedModelItem();
+      flushDefaultModelItem();
       allowed_models_indent = -1;
+      default_model_indent = -1;
       market_indexes_indent = -1;
       flushDsModel();
       ds_config_indent = -1;
@@ -532,6 +544,17 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
     }
 
     if (current_top_id == "subagent-model-selection-settings") {
+      if (default_model_indent >= 0 && indent > default_model_indent) {
+        std::string k, v;
+        if (splitKeyValue(t, k, v)) {
+          if (k == "provider") cur_default_prov = v;
+          else if (k == "model") cur_default_mod = v;
+        }
+        continue;
+      }
+      flushDefaultModelItem();
+      default_model_indent = -1;
+
       if (allowed_models_indent >= 0 &&
           (indent > allowed_models_indent || (indent == allowed_models_indent && t.starts_with("- ")))) {
         if (t.starts_with("- ")) {
@@ -560,6 +583,12 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
         } else if (k == "allowedModels") {
           ensurePluginCfgObj("subagent")["allowed_models"] = nlohmann::json::array();
           if (v != "[]") allowed_models_indent = indent;
+        } else if (k == "defaultModel") {
+          if (v.empty()) {
+            default_model_indent = indent;
+          } else if (v == "null" || v == "~") {
+            ensurePluginCfgObj("subagent").erase("default_model");
+          }
         }
       }
       continue;
@@ -897,6 +926,7 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
   }
 
   flushAllowedModelItem();
+  flushDefaultModelItem();
   flushDsModel();
   flushProvider();
 }

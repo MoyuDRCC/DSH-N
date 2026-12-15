@@ -264,6 +264,7 @@ struct PluginFormCtx {
 struct SubagentCardDraft {
   std::string sig;
   std::wstring depth_text, active_text;
+  std::string default_model;
   bool allow_model_selection = false;
   std::set<std::string> selected_models;
   std::vector<std::string> initial_saved_models;
@@ -284,6 +285,7 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
     }
     const int64_t eff_depth = cfgInt(p, "max_depth", def_depth);
     const int64_t eff_active = cfgInt(p, "max_active", def_active);
+    const std::string eff_default_model = cfgStr(p, "default_model", "");
     const bool eff_allow_sel = cfgBool(p, "allow_model_selection", false);
 
     std::set<std::string> committed_models;
@@ -298,6 +300,7 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
       d.sig = cur_sig;
       d.depth_text = std::to_wstring(eff_depth);
       d.active_text = std::to_wstring(eff_active);
+      d.default_model = eff_default_model;
       d.allow_model_selection = eff_allow_sel;
       d.selected_models = committed_models;
       d.initial_saved_models.assign(committed_models.begin(), committed_models.end());
@@ -309,6 +312,7 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
       auto d = draft_st.peek();
       if (key == "max_depth") d.depth_text = std::to_wstring(def_depth);
       else if (key == "max_active") d.active_text = std::to_wstring(def_active);
+      else if (key == "default_model") d.default_model.clear();
       else if (key == "allow_model_selection") d.allow_model_selection = false;
       else if (key == "allowed_models") d.selected_models.clear();
       d.reset_keys.emplace(key);
@@ -319,6 +323,14 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
     nlohmann::json patch = nlohmann::json::object();
     const bool depth_ok = evaluateStagedInt(snap.depth_text, 0, 0, false, p, "max_depth", eff_depth, snap.reset_keys, dirty, patch);
     const bool active_ok = evaluateStagedInt(snap.active_text, 1, 0, false, p, "max_active", eff_active, snap.reset_keys, dirty, patch);
+    if (snap.reset_keys.contains("default_model") && isFieldOverridden(p, "default_model")) {
+      dirty = true;
+      patch["default_model"] = nullptr;
+    } else if (snap.default_model != eff_default_model) {
+      dirty = true;
+      if (snap.default_model.empty()) patch["default_model"] = nullptr;
+      else patch["default_model"] = snap.default_model;
+    }
     if (snap.reset_keys.contains("allow_model_selection") && isFieldOverridden(p, "allow_model_selection")) {
       dirty = true;
       patch["allow_model_selection"] = nullptr;
@@ -375,6 +387,32 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
 
       el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
         renderStyledText(ctrl->tr(L"模型选择", L"Model selection"), 14.f, 600, el::Tk::kColorTextPrimary);
+
+        static constexpr std::string_view kInheritRoute = "__inherit__";
+        std::vector<el::ui::SelectOption> default_opts;
+        default_opts.push_back({std::wstring(ctrl->tr(L"与父 Agent 相同", L"Same as parent agent")), L"__inherit__"});
+        for (const auto& g : groups) {
+          for (const auto& m : g.models) {
+            const std::string rk = m.provider_id + "/" + m.model_id;
+            default_opts.push_back({m.display_name + L" · " + g.provider_name, utf::utf8ToWide(rk)});
+          }
+        }
+        if (!snap.default_model.empty() && !available_keys.contains(snap.default_model)) {
+          default_opts.push_back({utf::utf8ToWide(snap.default_model) +
+                                      std::wstring(ctrl->tr(L"（当前不可用）", L" (Currently unavailable)")),
+                                  utf::utf8ToWide(snap.default_model)});
+        }
+        fx.select("default_model", ctrl->tr(L"子智能体默认模型", L"Default Subagent model"), default_opts,
+                  snap.default_model.empty() ? kInheritRoute : std::string_view(snap.default_model),
+                  ctrl->tr(L"父智能体未指定模型时使用此项。",
+                           L"Used when an agent starts a Subagent without choosing a model. A delegation tool with its own configured model keeps that model."),
+                  [draft_st](std::string v) mutable {
+                    auto d = draft_st.peek();
+                    d.default_model = (v == "__inherit__") ? std::string{} : std::move(v);
+                    d.reset_keys.erase("default_model");
+                    draft_st.set(std::move(d));
+                  });
+
         fx.toggle("allow_model_selection", ctrl->tr(L"允许 Agent 为子智能体选择模型", L"Allow agents to choose models for Subagents"),
                   snap.allow_model_selection
                       ? ctrl->tr(L"开启后，Agent 可以从下方授权模型中，为每个子智能体选择提供方、模型和推理强度。修改会立即对所有会话生效。",

@@ -23,8 +23,11 @@ namespace dsh::ui {
 
 #define DSH_DECL_ASSET(name) extern const uint8_t name[]; extern const size_t name##Size
 #define DSH_DECL_PREVIEW(stem) DSH_DECL_ASSET(kConnPreview##stem##Png); DSH_DECL_ASSET(kConnPreview##stem##ZhPng)
+#define DSH_DECL_PLUGIN_PREVIEW(stem) \
+  DSH_DECL_ASSET(kPluginPreview##stem##Png); \
+  DSH_DECL_ASSET(kPluginPreview##stem##ZhPng)
 
-// 由 src/ui/CMakeLists.txt 经 EmbedBinary.cmake 嵌入的 8 个连接器图标与 16 张 2× 预览图
+// 由 src/ui/CMakeLists.txt 经 EmbedBinary.cmake 嵌入的插件图标与 2× 预览图
 DSH_DECL_ASSET(kConnIconConnectorsPng);
 DSH_DECL_ASSET(kConnIconFeishuSvg);
 DSH_DECL_ASSET(kConnIconWecomSvg);
@@ -41,9 +44,22 @@ DSH_DECL_PREVIEW(TencentMeeting);
 DSH_DECL_PREVIEW(Notion);
 DSH_DECL_PREVIEW(TencentDocs);
 DSH_DECL_PREVIEW(Linear);
-DSH_DECL_ASSET(kPluginPreviewComputerUsePng);
-DSH_DECL_ASSET(kPluginPreviewComputerUseZhPng);
+DSH_DECL_PLUGIN_PREVIEW(ComputerUse);
+DSH_DECL_PLUGIN_PREVIEW(AutoReview);
+DSH_DECL_PLUGIN_PREVIEW(BadgeSkill);
+DSH_DECL_PLUGIN_PREVIEW(CotTranslation);
+DSH_DECL_PLUGIN_PREVIEW(Forge);
+DSH_DECL_PLUGIN_PREVIEW(PluginMarket);
+DSH_DECL_PLUGIN_PREVIEW(Ralph);
+DSH_DECL_PLUGIN_PREVIEW(SessionAutoResume);
+DSH_DECL_PLUGIN_PREVIEW(SessionInspector);
+DSH_DECL_PLUGIN_PREVIEW(SessionSearch);
+DSH_DECL_PLUGIN_PREVIEW(SessionTitles);
+DSH_DECL_PLUGIN_PREVIEW(TerminalTools);
+DSH_DECL_PLUGIN_PREVIEW(Timeline);
+DSH_DECL_PLUGIN_PREVIEW(VoiceInput);
 
+#undef DSH_DECL_PLUGIN_PREVIEW
 #undef DSH_DECL_PREVIEW
 #undef DSH_DECL_ASSET
 
@@ -516,8 +532,8 @@ struct ConnectorAssetSpec {
   size_t preview_zh_size;
 };
 
-const std::array<ConnectorAssetSpec, 9>& connectorAssetTable() noexcept {
-  static const std::array<ConnectorAssetSpec, 9> kTable = {{
+const std::array<ConnectorAssetSpec, 22>& connectorAssetTable() noexcept {
+  static const std::array<ConnectorAssetSpec, 22> kTable = {{
       {"connectors", nullptr, nullptr, 0u, kConnPreviewConnectorsPng, kConnPreviewConnectorsPngSize,
        kConnPreviewConnectorsZhPng, kConnPreviewConnectorsZhPngSize},
       {"feishu", "art_conn_feishu", kConnIconFeishuSvg, kConnIconFeishuSvgSize, kConnPreviewFeishuPng,
@@ -538,6 +554,32 @@ const std::array<ConnectorAssetSpec, 9>& connectorAssetTable() noexcept {
        kConnPreviewLinearPngSize, kConnPreviewLinearZhPng, kConnPreviewLinearZhPngSize},
       {"computer-use", nullptr, nullptr, 0u, kPluginPreviewComputerUsePng, kPluginPreviewComputerUsePngSize,
        kPluginPreviewComputerUseZhPng, kPluginPreviewComputerUseZhPngSize},
+      {"auto-review", nullptr, nullptr, 0u, kPluginPreviewAutoReviewPng, kPluginPreviewAutoReviewPngSize,
+       kPluginPreviewAutoReviewZhPng, kPluginPreviewAutoReviewZhPngSize},
+      {"badge-skill", nullptr, nullptr, 0u, kPluginPreviewBadgeSkillPng, kPluginPreviewBadgeSkillPngSize,
+       kPluginPreviewBadgeSkillZhPng, kPluginPreviewBadgeSkillZhPngSize},
+      {"cot-translation", nullptr, nullptr, 0u, kPluginPreviewCotTranslationPng, kPluginPreviewCotTranslationPngSize,
+       kPluginPreviewCotTranslationZhPng, kPluginPreviewCotTranslationZhPngSize},
+      {"forge", nullptr, nullptr, 0u, kPluginPreviewForgePng, kPluginPreviewForgePngSize,
+       kPluginPreviewForgeZhPng, kPluginPreviewForgeZhPngSize},
+      {"plugin-market", nullptr, nullptr, 0u, kPluginPreviewPluginMarketPng, kPluginPreviewPluginMarketPngSize,
+       kPluginPreviewPluginMarketZhPng, kPluginPreviewPluginMarketZhPngSize},
+      {"ralph", nullptr, nullptr, 0u, kPluginPreviewRalphPng, kPluginPreviewRalphPngSize,
+       kPluginPreviewRalphZhPng, kPluginPreviewRalphZhPngSize},
+      {"session-auto-resume", nullptr, nullptr, 0u, kPluginPreviewSessionAutoResumePng, kPluginPreviewSessionAutoResumePngSize,
+       kPluginPreviewSessionAutoResumeZhPng, kPluginPreviewSessionAutoResumeZhPngSize},
+      {"session-inspector", nullptr, nullptr, 0u, kPluginPreviewSessionInspectorPng, kPluginPreviewSessionInspectorPngSize,
+       kPluginPreviewSessionInspectorZhPng, kPluginPreviewSessionInspectorZhPngSize},
+      {"session-search", nullptr, nullptr, 0u, kPluginPreviewSessionSearchPng, kPluginPreviewSessionSearchPngSize,
+       kPluginPreviewSessionSearchZhPng, kPluginPreviewSessionSearchZhPngSize},
+      {"session-titles", nullptr, nullptr, 0u, kPluginPreviewSessionTitlesPng, kPluginPreviewSessionTitlesPngSize,
+       kPluginPreviewSessionTitlesZhPng, kPluginPreviewSessionTitlesZhPngSize},
+      {"terminal-tools", nullptr, nullptr, 0u, kPluginPreviewTerminalToolsPng, kPluginPreviewTerminalToolsPngSize,
+       kPluginPreviewTerminalToolsZhPng, kPluginPreviewTerminalToolsZhPngSize},
+      {"timeline", nullptr, nullptr, 0u, kPluginPreviewTimelinePng, kPluginPreviewTimelinePngSize,
+       kPluginPreviewTimelineZhPng, kPluginPreviewTimelineZhPngSize},
+      {"voice-input", nullptr, nullptr, 0u, kPluginPreviewVoiceInputPng, kPluginPreviewVoiceInputPngSize,
+       kPluginPreviewVoiceInputZhPng, kPluginPreviewVoiceInputZhPngSize},
   }};
   return kTable;
 }

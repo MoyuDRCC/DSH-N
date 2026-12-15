@@ -489,26 +489,20 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl,
         });
       });
 
-      // 2) 自动电脑操作顶部直接展示原版 2× 预览横幅，其余插件展示 Markdown 概览与预览图
+      // 2) 统一先展示 2× 功能预览图（对齐原版 DETAIL.md 首行预览图布局），再展示文字详情卡片
       const bool is_cua = (p.manifest.id == "computer-use");
       const std::string& detail_u8 =
           en ? (!p.manifest.detail_en.empty() ? p.manifest.detail_en : p.manifest.detail_zh)
              : (!p.manifest.detail_zh.empty() ? p.manifest.detail_zh : p.manifest.detail_en);
-      if (is_cua && hasConnectorPreviewImage(p.manifest.id)) {
-        el::ui::Key(fnv1a64("detail:cua_preview"), [&]() {
-          renderConnectorPreviewImage(p.manifest.id, en, pal, 960.f);
+      if (hasConnectorPreviewImage(p.manifest.id)) {
+        el::ui::Key(fnv1a64("detail:preview_banner"), [&]() {
+          renderConnectorPreviewImage(p.manifest.id, en, pal, is_cua ? 960.f : 640.f);
         });
-      } else {
-        if (!detail_u8.empty()) {
-          el::ui::Key(fnv1a64("detail:markdown"), [&]() {
-            renderMarkdownDetailCard(ctrl, pal, detail_u8, !is_builtin_config);
-          });
-        }
-        if (hasConnectorPreviewImage(p.manifest.id)) {
-          el::ui::Key(fnv1a64("detail:connector_preview"), [&]() {
-            renderConnectorPreviewImage(p.manifest.id, en, pal, 640.f);
-          });
-        }
+      }
+      if (!is_cua && !detail_u8.empty()) {
+        el::ui::Key(fnv1a64("detail:markdown"), [&]() {
+          renderMarkdownDetailCard(ctrl, pal, detail_u8, !is_builtin_config);
+        });
       }
 
       // 3) 官方连接器账号管理区块（仅启用态展示，位于详述/预览图之后、组件列表之前）
