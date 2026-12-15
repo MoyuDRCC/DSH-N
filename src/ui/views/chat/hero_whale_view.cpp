@@ -358,10 +358,10 @@ void renderHeroSwimmingWhaleLogo(float width_px, el::Color color) {
 }
 
 void renderAnimatedRunningWhale(float size_px, el::Color color) {
-  // 对齐原版 RunningWhaleTail：随主题深潜蓝着色的单色游动鲸尾矢量图标（纯绘制期推进，零 compose/layout）
+  // 对齐原版 RunningWhaleTail.tsx：随主题深潜蓝着色的描边镂空鲸尾矢量图标（纯绘制期推进，零 compose/layout）
   static constexpr std::string_view kWhaleTailSvg =
-      R"(<svg viewBox="0 0 24 24" fill="none">)"
-      R"(<path fill="currentColor" d="M12.0 13.8C11.9 10.6 10.3 7.6 7.3 5.9C5.5 4.9 3.6 5.0 2.5 5.6C4.4 6.6 5.6 8.3 6.0 10.3C6.5 12.6 8.2 14.3 10.5 15.1V19.2C10.5 19.9 11.2 20.4 12.0 20.4C12.8 20.4 13.5 19.9 13.5 19.2V15.1C15.8 14.3 17.5 12.6 18.0 10.3C18.4 8.3 19.6 6.6 21.5 5.6C20.4 5.0 18.5 4.9 16.7 5.9C13.7 7.6 12.1 10.6 12.0 13.8Z"/>)"
+      R"(<svg viewBox="0 0 16 16" fill="none">)"
+      R"(<path stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" d="M8.844 13.742C8.967 12.328 8.45 10.4 8.45 9.65C8.45 8.94 8.88 8.43 9.6 8.43C11.285 8.43 12.106 8.281 12.685 8.104C13.71 7.791 14.585 6.768 15.055 5.945C15.137 5.803 14.99 5.641 14.829 5.671C13.829 5.86 12.828 5.376 11.827 4.978C10.659 4.514 9.491 4.707 8.935 4.876C8.805 4.915 8.658 4.819 8.636 4.686C8.468 3.643 7.405 2.615 5.498 2.238C4.54 2.048 3.748 1.574 3.347 1.202C3.252 1.113 3.088 1.125 3.03 1.242C2.628 2.059 2.168 3.82 5.248 6.115C5.82 6.494 6.31 6.785 6.574 7.637C6.72 8.104 6.157 9.168 6.061 9.368C5.157 11.27 5.089 12.19 4.926 13.742"/>)"
       R"(</svg>)";
   el::ui::Key(0x48575255ULL, [&]() {
     auto tick = usePaintTick();

@@ -49,6 +49,13 @@ void renderModelRetryItem(const std::shared_ptr<AppController>& ctrl,
                           const DshPalette& pal,
                           float body_fs,
                           float secondary_fs);
+struct StreamingTailState {
+  bool has_live_group = false;
+  bool has_stream_reasoning = false;
+  bool show_stream_reasoning = false;
+  bool has_stream_text = false;
+};
+StreamingTailState inspectStreamingTailState(const AppController& ctrl);
 void renderStreamingTailRow(const std::shared_ptr<AppController>& ctrl,
                             const DshPalette& pal,
                             const std::vector<size_t>& visible_indices);

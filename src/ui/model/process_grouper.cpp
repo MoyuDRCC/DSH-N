@@ -269,10 +269,14 @@ std::vector<ChatDisplayItem> ProcessGrouper::buildGroupedChatStream(
     grp.bounded_scroll_when_expanded = grouped;
     grp.collapsed = grouped;
 
+    const uint8_t closed_icon = static_cast<uint8_t>(grp_counts.primaryCategory());
+    std::wstring closed_title = grp_counts.formatSummary(en);
     if (live_open_group) {
       const ProcessActivityCategory active_cat =
           grp_has_running_tool ? grp_live_cat : ProcessActivityCategory::Thinking;
       grp.group_icon_cat = static_cast<uint8_t>(active_cat);
+      grp.group_closed_icon_cat = closed_icon;
+      grp.group_closed_title = std::move(closed_title);
       // 对齐原版 step-process.ts thinkingNext：组内已有非上下文工作且暂无运行中工具时显示「{摘要}，正在思考下一步」
       if (grp_has_running_tool) {
         grp.title = ProcessActivityCounts::formatLiveVerb(active_cat, en);
@@ -286,8 +290,10 @@ std::vector<ChatDisplayItem> ProcessGrouper::buildGroupedChatStream(
         grp.group_live_detail.clear();
       }
     } else {
-      grp.group_icon_cat = static_cast<uint8_t>(grp_counts.primaryCategory());
-      grp.title = grp_counts.formatSummary(en);
+      grp.group_icon_cat = closed_icon;
+      grp.group_closed_icon_cat = closed_icon;
+      grp.title = std::move(closed_title);
+      grp.group_closed_title.clear();
       grp.group_live_detail.clear();
     }
 

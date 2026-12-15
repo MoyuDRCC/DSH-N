@@ -227,6 +227,8 @@ struct ChatDisplayItem {
   bool group_header_hidden = false;     // ProcessGroup 平铺模式隐藏分组头（verbose / detailed 运行态或延后收起态）
   bool group_live = false;              // ProcessGroup 处于进行中状态（驱动标题流光与实时详情）
   uint8_t group_icon_cat = 0;           // 主导活动分类索引（ProcessActivityCategory）
+  uint8_t group_closed_icon_cat = 0;    // 闭合态主导活动分类（流式回复出现时即时切换）
+  std::wstring group_closed_title;      // 闭合态汇总标题（流式回复出现时即时切换）
   std::wstring group_live_detail;       // standard 模式下运行中分组头附带的实时细节（最多 160 字符）
 
   // 上下文注入 / 系统提示词更新 / 动态工具增删结构化载荷（紧凑 JSON 串，展开态按需解析）

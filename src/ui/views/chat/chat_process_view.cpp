@@ -75,41 +75,131 @@ void renderTurnProcessLabel(std::wstring_view title, float font_size, el::TokenI
   });
 }
 
-// 剥离模型思维链前置的 <signature>...</signature> 元数据块（对齐原版 reasoning-text.ts）
-std::wstring stripReasoningSignature(std::wstring_view raw) {
-  std::wstring s(raw);
-  while (true) {
-    size_t b = 0;
-    while (b < s.size() && std::iswspace(s[b])) ++b;
-    if (s.compare(b, 11, L"<signature>") != 0) break;
-    const size_t close = s.find(L"</signature>", b + 11);
-    if (close == std::wstring::npos) return {};
-    s.erase(0, close + 12);
-  }
+// 零分配剥离模型思维链前置的 <signature>...</signature> 元数据块及前导空白（对齐原版 reasoning-text.ts）
+std::wstring_view trimLeadingReasoningSignature(std::wstring_view raw) noexcept {
   size_t b = 0;
-  while (b < s.size() && std::iswspace(s[b])) ++b;
-  if (b > 0) s.erase(0, b);
-  return s;
+  while (b < raw.size()) {
+    while (b < raw.size() && std::iswspace(raw[b])) ++b;
+    if (b + 11 <= raw.size() && raw.substr(b, 11) == L"<signature>") {
+      const size_t close = raw.find(L"</signature>", b + 11);
+      if (close == std::wstring_view::npos) return {};
+      b = close + 12;
+      continue;
+    }
+    break;
+  }
+  while (b < raw.size() && std::iswspace(raw[b])) ++b;
+  return raw.substr(b);
 }
 
-// 提取流式思考最新非空段落首行（对齐原版 process-activity.ts：单段思考无需等待换行即展示预览，剥离 ** 标记）
-std::wstring extractLatestReasoningPreview(const std::wstring& sr_raw) {
-  const std::wstring sr = stripReasoningSignature(sr_raw);
-  if (sr.empty()) return {};
-  size_t end = sr.size();
-  while (end > 0 && std::iswspace(sr[end - 1])) --end;
-  if (end == 0) return {};
-  const size_t para_start = sr.rfind(L"\n\n", end > 0 ? end - 1 : 0);
-  size_t scan = (para_start == std::wstring::npos) ? 0u : (para_start + 2u);
-  while (scan < end && std::iswspace(sr[scan])) ++scan;
-  size_t eol = sr.find(L'\n', scan);
-  if (eol == std::wstring::npos || eol > end) eol = end;
-  std::wstring out = sr.substr(scan, std::min<size_t>(140u, eol - scan));
-  while (!out.empty() && std::iswspace(out.back())) out.pop_back();
-  for (size_t pos = out.find(L"**"); pos != std::wstring::npos; pos = out.find(L"**", pos)) {
-    out.erase(pos, 2);
+std::wstring stripReasoningSignature(std::wstring_view raw) {
+  return std::wstring(trimLeadingReasoningSignature(raw));
+}
+
+bool hasVisibleReasoningText(std::wstring_view raw) noexcept {
+  return !trimLeadingReasoningSignature(raw).empty();
+}
+
+// 检查当前轮次列表末尾是否存在未隐藏的运行中 ProcessGroup（供外层间距与尾部行共用）
+bool hasLiveProcessGroupInActiveTurn(const AppController& ctrl) noexcept {
+  const auto& all_items = ctrl.activeItems();
+  for (auto it = all_items.rbegin(); it != all_items.rend(); ++it) {
+    if (it->kind == ChatDisplayItem::Kind::User) break;
+    if (it->kind == ChatDisplayItem::Kind::ProcessGroup && it->group_live && !it->group_header_hidden) {
+      return true;
+    }
   }
+  return false;
+}
+
+bool hasNonWhitespace(std::wstring_view text) noexcept {
+  for (wchar_t ch : text) {
+    if (!std::iswspace(ch)) return true;
+  }
+  return false;
+}
+
+// 零分配快路径判定流式正文在剥离 ActionCard 围栏后是否存在可见内容（与 renderStreamingTailRow 完全一致）
+bool hasVisibleStreamText(const std::wstring& raw) {
+  if (raw.empty()) return false;
+  if (raw.find(L"```") == std::wstring::npos && raw.find(L"~~~") == std::wstring::npos) {
+    return hasNonWhitespace(raw);
+  }
+  return hasNonWhitespace(stripActionCardFencesForDisplay(raw, true));
+}
+
+// 规范化单段预览：剥离 ** 标记、折叠所有空白为单空格、按 UTF-16 安全边界截断至 160 字符并附省略号
+std::wstring normalizePreviewParagraph(std::wstring_view para, size_t cap = 160u) {
+  std::wstring out;
+  out.reserve(std::min<size_t>(para.size(), cap + 2u));
+  bool prev_space = true;
+  bool truncated = false;
+  size_t i = 0;
+  while (i < para.size()) {
+    if (para[i] == L'*' && (i + 1) < para.size() && para[i + 1] == L'*') {
+      i += 2;
+      continue;
+    }
+    const wchar_t ch = para[i];
+    if (std::iswspace(ch)) {
+      if (!prev_space) {
+        if (out.size() + 1 >= cap) {
+          truncated = true;
+          break;
+        }
+        out.push_back(L' ');
+      }
+      prev_space = true;
+      ++i;
+      continue;
+    }
+    prev_space = false;
+    const bool is_high_surr = (ch >= 0xD800 && ch <= 0xDBFF && (i + 1) < para.size());
+    const size_t step = is_high_surr ? 2u : 1u;
+    if (out.size() + step >= cap) {
+      truncated = true;
+      break;
+    }
+    out.append(para.substr(i, step));
+    i += step;
+  }
+  while (!out.empty() && out.back() == L' ') out.pop_back();
+  if (truncated && !out.empty()) out.push_back(L'…');
   return out;
+}
+
+// 提取流式思考最新非空段落预览（对齐原版 process-activity.ts：\r?\n[\t ]*\r?\n 分段，折叠换行并 160 字省略截断）
+std::wstring extractLatestReasoningPreview(std::wstring_view sr_raw) {
+  const std::wstring_view sr = trimLeadingReasoningSignature(sr_raw);
+  if (sr.empty()) return {};
+  size_t para_end = sr.size();
+  while (para_end > 0) {
+    while (para_end > 0 && std::iswspace(sr[para_end - 1])) --para_end;
+    if (para_end == 0) return {};
+
+    // 向前扫描最近一个空白行分隔符（\r?\n[\t ]*\r?\n）作为当前段落起点
+    size_t para_start = 0;
+    size_t sep_start = 0;
+    size_t i = para_end;
+    while (i > 0) {
+      --i;
+      if (sr[i] != L'\n') continue;
+      size_t j = i;
+      if (j > 0 && sr[j - 1] == L'\r') --j;
+      while (j > 0 && (sr[j - 1] == L' ' || sr[j - 1] == L'\t')) --j;
+      if (j > 0 && sr[j - 1] == L'\n') {
+        para_start = i + 1;
+        sep_start = j - 1;
+        if (sep_start > 0 && sr[sep_start - 1] == L'\r') --sep_start;
+        break;
+      }
+    }
+    std::wstring detail = normalizePreviewParagraph(sr.substr(para_start, para_end - para_start));
+    if (!detail.empty()) return detail;
+    if (para_start == 0) return {};
+    para_end = sep_start;
+  }
+  return {};
 }
 
 void renderLiveReasoningBody(const std::shared_ptr<AppController>& ctrl,
@@ -171,6 +261,19 @@ void renderRightEdgeFade(el::Color bg_color) {
 
 }  // namespace
 
+StreamingTailState inspectStreamingTailState(const AppController& ctrl) {
+  StreamingTailState st;
+  if (!ctrl.isAgentRunning()) return st;
+
+  st.has_live_group = hasLiveProcessGroupInActiveTurn(ctrl);
+  st.has_stream_reasoning = hasVisibleReasoningText(ctrl.streamingReasoning());
+  st.has_stream_text = hasVisibleStreamText(ctrl.streamingText());
+  const auto policy = ChatPresentationPolicy::forMode(ctrl.config().step_display_mode);
+  st.show_stream_reasoning =
+      st.has_stream_reasoning && !(policy.step_grouping == StepGroupingMode::Collapsed && st.has_live_group);
+  return st;
+}
+
 float resolveSecondaryFontSize(float body_fs) noexcept {
   // 对齐原版 --dsh-content-font-size-secondary：min(body - 1, max(13, body - 2))（10→9, 14→13, 15→13, 22→20）
   return std::min(body_fs - 1.f, std::max(13.f, body_fs - 2.f));
@@ -217,6 +320,7 @@ void renderProcessGroupItem(const std::shared_ptr<AppController>& ctrl,
   auto grp_hover = el::ui::UseState(false);
   auto prev_open = el::ui::UseState(false);
   auto shown_title = el::ui::UseState(std::wstring{});
+  auto shown_icon_cat = el::ui::UseState<uint8_t>(item.group_icon_cat);
   auto shown_since_ms = el::ui::UseState<double>(0.0);
   auto pending_title_timer = el::ui::UseState(false);
   if (item.group_header_hidden) return;
@@ -224,15 +328,57 @@ void renderProcessGroupItem(const std::shared_ptr<AppController>& ctrl,
   const bool open = !item.collapsed;
   const el::Color fg = hot ? pal.text_secondary : pal.text_tertiary;
 
-  // 若本分组处于运行态且流式思考正在产生最新段落，补足实时详情预览（仅 standard / detailed 启用）
-  std::wstring live_detail = item.group_live_detail;
-  if (item.group_live && live_detail.empty() &&
+  // 对齐原版 process-groups.ts：一旦停止运行或流式正文出现，尾部 ProcessGroup 立即闭合（停扫光、切回汇总标题与主导图标）
+  const bool effective_live =
+      item.group_live && ctrl->isAgentRunning() && !hasVisibleStreamText(ctrl->streamingText());
+  const uint8_t desired_icon_cat =
+      effective_live ? item.group_icon_cat : (item.group_live ? item.group_closed_icon_cat : item.group_icon_cat);
+  const std::wstring& desired_base_title =
+      (item.group_live && !effective_live && !item.group_closed_title.empty()) ? item.group_closed_title : item.title;
+
+  // 仅当本分组处于思考态（非工具执行态）且无工具详情时，实时读取流式思考最新段落作为副标题
+  std::wstring live_detail = effective_live ? item.group_live_detail : std::wstring{};
+  if (effective_live && live_detail.empty() &&
+      item.group_icon_cat == static_cast<uint8_t>(ProcessActivityCategory::Thinking) &&
       ChatPresentationPolicy::forMode(ctrl->config().step_display_mode).live_process_detail &&
       !ctrl->streamingReasoning().empty()) {
     live_detail = extractLatestReasoningPreview(ctrl->streamingReasoning());
   }
   const std::wstring header_label =
-      (item.group_live && !live_detail.empty()) ? (item.title + L" · " + live_detail) : item.title;
+      (effective_live && !live_detail.empty()) ? (desired_base_title + L" · " + live_detail) : desired_base_title;
+
+  // 对齐原版 ChatGroupSeat useStableLiveProcessTitle：运行中图标与标题原子防抖 150ms，避免高低频切换时图文错配闪烁
+  std::wstring display_header = header_label;
+  uint8_t display_icon_cat = desired_icon_cat;
+  if (effective_live) {
+    const double now_ms = el::animationNowMs();
+    if (shown_title.peek().empty()) {
+      shown_title.mutate() = header_label;
+      shown_icon_cat.mutate() = desired_icon_cat;
+      shown_since_ms.mutate() = now_ms;
+    } else if (shown_title.peek() != header_label || shown_icon_cat.peek() != desired_icon_cat) {
+      const double elapsed = now_ms - shown_since_ms.peek();
+      if (elapsed >= 150.0) {
+        shown_title.mutate() = header_label;
+        shown_icon_cat.mutate() = desired_icon_cat;
+        shown_since_ms.mutate() = now_ms;
+      } else if (!pending_title_timer.peek()) {
+        pending_title_timer.mutate() = true;
+        const double wait_sec = std::max(0.016, (150.0 - elapsed) / 1000.0);
+        el::postDelayed(wait_sec, [pending_title_timer]() mutable {
+          if (!pending_title_timer.valid()) return;
+          pending_title_timer.mutate() = false;
+          el::requestCompose();
+        });
+      }
+    }
+    display_header = shown_title.peek();
+    display_icon_cat = shown_icon_cat.peek();
+  } else {
+    shown_title.mutate() = header_label;
+    shown_icon_cat.mutate() = desired_icon_cat;
+    shown_since_ms.mutate() = el::animationNowMs();
+  }
 
   el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
     el::ui::Row(
@@ -248,37 +394,10 @@ void renderProcessGroupItem(const std::shared_ptr<AppController>& ctrl,
           const float ic_sz = 14.f + delta;
           renderCrossFadeSlotChevron(
               hot || open, open, ic_sz,
-              [cat = item.group_icon_cat, ic_sz, fg]() { renderProcessActivityIcon(cat, ic_sz, fg); },
+              [cat = display_icon_cat, ic_sz, fg]() { renderProcessActivityIcon(cat, ic_sz, fg); },
               fg, false);
-          // 对齐原版 PROCESS_TITLE_MINIMUM_MS = 150：运行中分组标题切换至少驻留 150ms，避免高频工具切换闪烁
-          std::wstring display_header = header_label;
-          if (item.group_live) {
-            const double now_ms = el::animationNowMs();
-            if (shown_title.peek().empty()) {
-              shown_title.mutate() = header_label;
-              shown_since_ms.mutate() = now_ms;
-            } else if (shown_title.peek() != header_label) {
-              const double elapsed = now_ms - shown_since_ms.peek();
-              if (elapsed >= 150.0) {
-                shown_title.mutate() = header_label;
-                shown_since_ms.mutate() = now_ms;
-              } else if (!pending_title_timer.peek()) {
-                pending_title_timer.mutate() = true;
-                const double wait_sec = std::max(0.016, (150.0 - elapsed) / 1000.0);
-                el::postDelayed(wait_sec, [pending_title_timer]() mutable {
-                  if (!pending_title_timer.valid()) return;
-                  pending_title_timer.mutate() = false;
-                  el::requestCompose();
-                });
-              }
-            }
-            display_header = shown_title.peek();
-          } else {
-            shown_title.mutate() = header_label;
-            shown_since_ms.mutate() = el::animationNowMs();
-          }
 
-          if (item.group_live) {
+          if (effective_live) {
             el::ui::Key(0x6B10u, [&]() {
               el::ui::TextShimmerProps sh;
               sh.text = display_header;
@@ -736,6 +855,7 @@ void renderLiveDurationShimmer(int64_t anchor_ms,
       font.size = font_size;
       font.weight = 400;
       font.lineHeight = 0.f;
+      font.tabularNums = true; // 等宽数字避免计时跳秒时末尾「···」水平抖动
 
       el::paintText(cv, status_line, font, r, base_col, el::Align::Start, false, true);
       if (!active) return;
@@ -807,14 +927,7 @@ void renderStreamingTailRow(const std::shared_ptr<AppController>& ctrl,
 
   const auto& all_items = ctrl->activeItems();
   // 检查当前列表末尾是否已存在运行中 ProcessGroup（避免在 compact/standard 模式下与流式思考行重复展示）
-  bool has_live_group = false;
-  for (auto it = all_items.rbegin(); it != all_items.rend(); ++it) {
-    if (it->kind == ChatDisplayItem::Kind::User) break;
-    if (it->kind == ChatDisplayItem::Kind::ProcessGroup && it->group_live && !it->group_header_hidden) {
-      has_live_group = true;
-      break;
-    }
-  }
+  const bool has_live_group = hasLiveProcessGroupInActiveTurn(*ctrl);
 
   // 流式预处理缓存：仅在原文长度或首尾指纹变化时重算，避免滚动/悬停/光标帧重复剥离与拷贝
   struct LiveTextPrepCache {
@@ -868,7 +981,7 @@ void renderStreamingTailRow(const std::shared_ptr<AppController>& ctrl,
     }
   }
   const std::wstring& clean_stream = prep_cache->clean_txt;
-  const bool has_stream_text = !clean_stream.empty();
+  const bool has_stream_text = hasNonWhitespace(clean_stream);
 
   const bool show_stream_reasoning =
       has_stream_reasoning && !(policy.step_grouping == StepGroupingMode::Collapsed && has_live_group);
@@ -898,9 +1011,12 @@ void renderStreamingTailRow(const std::shared_ptr<AppController>& ctrl,
               renderCrossFadeIconChevron(r_hot || r_open, r_open, DshIcon::ThinkBulb, 14.f + delta, r_fg, r_fg, false);
               if (policy.step_grouping == StepGroupingMode::Collapsed) {
                 el::ui::Key(0x57A8u, [&]() {
-                  std::wstring grp_lbl = ProcessActivityCounts::formatLiveVerb(
-                      ProcessActivityCategory::Thinking, ctrl->isEnglish());
-                  if (policy.live_process_detail && !preview_line.empty()) {
+                  // 首步纯思考在流式正文开始后立即切为闭合态文案「已思考」，与落盘后的 ProcessGroup 零跳变衔接
+                  std::wstring grp_lbl =
+                      reasoning_active
+                          ? ProcessActivityCounts::formatLiveVerb(ProcessActivityCategory::Thinking, ctrl->isEnglish())
+                          : std::wstring(ctrl->tr(L"已思考", L"Thought"));
+                  if (reasoning_active && policy.live_process_detail && !preview_line.empty()) {
                     grp_lbl += L" · " + preview_line;
                   }
                   el::ui::TextShimmerProps sh;

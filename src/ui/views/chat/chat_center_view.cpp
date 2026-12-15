@@ -644,7 +644,16 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
               if (header_rows > 0 && v_idx == 0) return 46.f;
               const size_t vis_i = v_idx - header_rows;
               const auto& cur_items = ctrl->activeItems();
-              if (has_streaming_tail && vis_i >= visible_indices->size()) return 120.f;
+              if (has_streaming_tail && vis_i >= visible_indices->size()) {
+                const float delta = ctrl->resolvedBodyFontSize() - 14.f;
+                const auto tail = inspectStreamingTailState(*ctrl);
+                float est = 80.f + delta;
+                if (tail.show_stream_reasoning) est += 28.f + delta;
+                if (tail.has_stream_text) {
+                  est += std::clamp(44.f + static_cast<float>(ctrl->streamingText().size() / 38) * 22.f, 44.f, 480.f);
+                }
+                return est;
+              }
               if (vis_i >= visible_indices->size() || (*visible_indices)[vis_i] >= cur_items.size()) return 56.f;
               const auto& it = cur_items[(*visible_indices)[vis_i]];
               switch (it.kind) {
@@ -896,19 +905,20 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
                 const auto prev_k = kindAt(vis_i - 1);
                 const bool is_stream = has_streaming_tail && vis_i >= visible_indices->size();
                 if (is_stream) {
-                  const bool has_sr = !ctrl->streamingReasoning().empty();
-                  const bool has_st = !ctrl->streamingText().empty();
-                  if (prev_k == ChatDisplayItem::Kind::TurnProcess) {
-                    top_pad = 16.f;
-                  } else if (has_sr) {
-                    top_pad = (prev_k == ChatDisplayItem::Kind::Assistant || prev_k == ChatDisplayItem::Kind::User ||
-                               prev_k == ChatDisplayItem::Kind::Steering)
-                                  ? 12.f
-                                  : 4.f;
-                  } else if (has_st) {
-                    top_pad = 12.f;
+                  // 与 renderStreamingTailRow 共用同一可见态判定，杜绝 standard 模式下隐藏流式思考时顶距在 4/8px 间跳动
+                  const auto tail = inspectStreamingTailState(*ctrl);
+                  if (tail.show_stream_reasoning) {
+                    if (prev_k == ChatDisplayItem::Kind::TurnProcess) {
+                      top_pad = 16.f;
+                    } else if (prev_k == ChatDisplayItem::Kind::Assistant) {
+                      top_pad = 12.f;
+                    } else {
+                      top_pad = 4.f;
+                    }
+                  } else if (tail.has_stream_text) {
+                    top_pad = (prev_k == ChatDisplayItem::Kind::TurnProcess) ? 16.f : 12.f;
                   } else {
-                    // 纯 RunningStatus 时内部 Row 自带 8px 顶偏，外层 8px 使总偏移精确为 16px 且发丝线居中
+                    // 纯 RunningStatus 时内部 Row 自带 8px 顶偏，外层固定 8px（含 TurnProcess/Assistant 之后，对齐原版 :not(.running)）
                     top_pad = 8.f;
                   }
                 } else if (const auto cur_k = kindAt(vis_i); cur_k.has_value()) {

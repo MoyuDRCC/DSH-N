@@ -218,26 +218,35 @@ void drawWinCaptionBtn(const void* vp, el::Canvas& cv) {
     cv.fillRect(v.bounds, bg);
   }
   const el::Color fg = v.is_close ? v.icon_rest.mix(v.icon_hover, t) : v.icon_rest;
-  const float cx = v.bounds.x + v.bounds.w * 0.5f;
-  const float cy = v.bounds.y + v.bounds.h * 0.5f;
+  // 统一锚定到按钮整数中心像素，所有 1px 描边落在 0.5 像素中心，确保最小化/最大化/还原/关闭严格对齐且外框等大（10×10）
+  const float px = std::floor(v.bounds.x + v.bounds.w * 0.5f);
+  const float py = std::floor(v.bounds.y + v.bounds.h * 0.5f);
 
-  // 直接用精确像素几何绘制 Windows 11 10px 矢量标题栏符号（锐利无模糊）
-  if (v.icon == DshIcon::WinMinimize) {
-    cv.drawLine({cx - 5.f, cy + 0.5f}, {cx + 5.f, cy + 0.5f}, fg, 1.f);
-  } else if (v.icon == DshIcon::WinMaximize) {
-    cv.strokeRoundRect({cx - 5.f, cy - 5.f, 10.f, 10.f}, 1.f, fg, 1.f);
-  } else if (v.icon == DshIcon::WinRestore) {
-    cv.strokeRoundRect({cx - 5.f, cy - 3.f, 8.f, 8.f}, 1.f, fg, 1.f);
+  DshIcon icon = v.icon;
+  if (icon == DshIcon::WinMaximize || icon == DshIcon::WinRestore) {
+    icon = el::windowIsMaximized() ? DshIcon::WinRestore : DshIcon::WinMaximize;
+  }
+
+  if (icon == DshIcon::WinMinimize) {
+    cv.drawLine({px - 5.f, py + 0.5f}, {px + 5.f, py + 0.5f}, fg, 1.f);
+  } else if (icon == DshIcon::WinMaximize) {
+    cv.strokeRoundRect({px - 4.5f, py - 4.5f, 9.f, 9.f}, 1.f, fg, 1.f);
+  } else if (icon == DshIcon::WinRestore) {
+    // 前框 8×8（[px-5, px+3]×[py-3, py+5]），后框向右上偏移 2px 并带匹配圆角，总外框与最大化同为 10×10
+    cv.strokeRoundRect({px - 4.5f, py - 2.5f, 7.f, 7.f}, 1.f, fg, 1.f);
     el::Path back;
-    back.moveTo(cx - 3.f, cy - 3.f)
-        .lineTo(cx - 3.f, cy - 5.f)
-        .lineTo(cx + 5.f, cy - 5.f)
-        .lineTo(cx + 5.f, cy + 3.f)
-        .lineTo(cx + 3.f, cy + 3.f);
+    back.moveTo(px - 2.5f, py - 2.5f)
+        .lineTo(px - 2.5f, py - 3.5f)
+        .cubicTo(px - 2.5f, py - 4.05f, px - 2.05f, py - 4.5f, px - 1.5f, py - 4.5f)
+        .lineTo(px + 3.5f, py - 4.5f)
+        .cubicTo(px + 4.05f, py - 4.5f, px + 4.5f, py - 4.05f, px + 4.5f, py - 3.5f)
+        .lineTo(px + 4.5f, py + 1.5f)
+        .cubicTo(px + 4.5f, py + 2.05f, px + 4.05f, py + 2.5f, px + 3.5f, py + 2.5f)
+        .lineTo(px + 2.5f, py + 2.5f);
     cv.strokePath(back, fg, 1.f);
-  } else if (v.icon == DshIcon::WinClose) {
-    cv.drawLine({cx - 4.5f, cy - 4.5f}, {cx + 4.5f, cy + 4.5f}, fg, 1.1f);
-    cv.drawLine({cx + 4.5f, cy - 4.5f}, {cx - 4.5f, cy + 4.5f}, fg, 1.1f);
+  } else if (icon == DshIcon::WinClose) {
+    cv.drawLine({px - 4.5f, py - 4.5f}, {px + 4.5f, py + 4.5f}, fg, 1.05f);
+    cv.drawLine({px + 4.5f, py - 4.5f}, {px - 4.5f, py + 4.5f}, fg, 1.05f);
   }
 }
 
@@ -366,11 +375,12 @@ void renderCenteredColumn(const std::shared_ptr<AppController>& ctrl,
   const float avail_w = std::max(280.f, pane_w - horiz_pad);
   const float col_w = std::min(max_w, avail_w);
 
-  el::ui::Row(
-      el::Mod().fillMaxWidth().justifyContent(el::Justify::Center),
+  el::ui::Column(
+      el::Mod().fillMaxWidth().alignItems(el::Align::Center),
       [&]() {
+        // 对齐原版 ChatView.module.css .column（width: 100%; max-width）：交叉轴按 min(父可用宽, col_w) 居中且窄屏平滑收缩不溢出
         el::ui::Column(
-            el::Mod().fixedWidth(col_w).gapSize(gap),
+            el::Mod().fillMaxWidth().maxSize(col_w, el::kInfinity).gapSize(gap),
             std::move(content));
       });
 }
