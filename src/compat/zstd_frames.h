@@ -50,6 +50,12 @@ Result<ZstdStreamSummary> forEachZstdFrameWithSpan(
     std::span<const uint8_t> data,
     const std::function<bool(size_t frame_index, const ZstdFrameSpan& span, std::string_view frame_text)>& on_frame);
 
+// 以有界文件流缓冲（默认 256 KiB）逐帧扫描磁盘 Zstd 日志并支持 max_bytes 截止边界，避免整文件读入内存引发峰值
+Result<ZstdStreamSummary> forEachZstdFileFrameWithSpan(
+    const std::filesystem::path& native_path,
+    const std::function<bool(size_t frame_index, const ZstdFrameSpan& span, std::string_view frame_text)>& on_frame,
+    uint64_t max_bytes = UINT64_MAX);
+
 // 按连续帧跨度表直接 seek 磁盘局部读取并解压（用于历史翻页 O(页) 按需解码）
 Result<void> decompressZstdFileFrameRange(
     const std::filesystem::path& native_path,

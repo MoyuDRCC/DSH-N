@@ -697,6 +697,10 @@ public:
     focused_chat_node_instant_ = false;
   }
   int unloadedTurnCount() const noexcept { return active_unloaded_turn_count_; }
+  bool hasLaterTurns() const noexcept { return !active_turn_nav_.empty() && !active_turn_nav_.back().loaded; }
+  void loadLaterTurns();
+  void returnToLatestTurns() { if (hasLaterTurns()) reloadActiveSessionProjectionAsync(); }
+  void trimHistoryPage(bool forward, int keep_from, int keep_to);
   int loadedFromTurn() const noexcept { return active_loaded_from_turn_; }
   bool isLoadingOlderTurns() const noexcept { return loading_older_turns_; }
   int nextEarlierBatchTurnCount(int max_turns = 8) const noexcept;
@@ -1039,7 +1043,7 @@ private:
   void expandHistoryWindowAsync(int next_window,
                                 uint64_t preserve_anchor_stable_id,
                                 int focus_target_turn);
-  void loadEarlierTurnRangeAsync(int from_turn,
+  void loadEarlierTurnRangeAsync(int page_turns,
                                  int to_turn,
                                  uint64_t preserve_anchor_stable_id,
                                  int focus_target_turn);
@@ -1050,8 +1054,11 @@ private:
   void loadActiveTrajectoryAsync();
   void offloadTrajectoryRowsAsync();
   void scheduleDeferredHeapTrim();
+  void trimCompletedChatHistory();
+  void scheduleIdleSessionRelease(const std::string& session_id);
   void cacheCurrentSessionTailSnapshot();
   struct CachedTailViewEntry {
+    size_t estimated_bytes = 0;
     std::string session_id;
     std::filesystem::path log_path;
     uint64_t file_size = 0;
@@ -1504,6 +1511,8 @@ private:
   uint64_t ws_event_debounce_gen_ = 0;
   std::string pending_add_target_mode_;
   std::string pending_add_target_group_;
+  // 仅保留当前会话被移出展示窗口的提问，供输入框上下键回溯。
+  std::vector<std::pair<int, std::wstring>> earlier_prompts_;
 };
 
 // 清理 $DSH_HOME/tmp-attachments 下超过 24 小时的临时剪贴板图片（供后台启动线程与控制器共用）

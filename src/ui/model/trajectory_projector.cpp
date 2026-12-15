@@ -1,6 +1,8 @@
 #include "ui/model/trajectory_projector.h"
 
+#include "base/log.h"
 #include "base/utf.h"
+#include "compat/session_store.h"
 #include "llm/types.h"
 #include "ui/model/session_projector.h"
 
@@ -547,7 +549,17 @@ void TrajectoryProjector::feed(const compat::SessionEvent& ev, int cur_turn, int
       cid = mj["source"].value("callId", std::string{});
     }
     const bool is_err = mj.value("isError", false) || ev.data.contains("error");
-    const std::string out_prev = mj.contains("content") ? joinTextParts(mj["content"], 384) : std::string{};
+    std::string out_prev;
+    if (!ev.packed_tool_content.empty()) {
+      const nlohmann::json unpacked = compat::SessionStore::unpackToolResultContent(ev);
+      if (unpacked.is_null()) {
+        DSH_LOG_ERROR("trajectory", "Failed to unpack tool/result preview at seq=" + std::to_string(ev.seq));
+      } else {
+        out_prev = joinTextParts(unpacked, 384);
+      }
+    } else if (mj.contains("content")) {
+      out_prev = joinTextParts(mj["content"], 384);
+    }
     if (!cid.empty()) {
       if (auto it = call_to_row_idx_.find(cid); it != call_to_row_idx_.end() && it->second < rows_.size()) {
         auto& tr = rows_[it->second];
@@ -632,6 +644,13 @@ bool TrajectoryProjector::collectRowDetail(const compat::SessionEvent& ev,
                                            uint64_t seq,
                                            uint64_t result_seq,
                                            TrajectoryRowDetail& detail) {
+  if ((ev.seq == seq || (result_seq != 0 && ev.seq == result_seq)) && !ev.packed_tool_content.empty()) {
+    compat::SessionEvent unpacked = ev;
+    if (!compat::SessionStore::restoreToolResultContentInPlace(unpacked)) {
+      return ev.seq < std::max(seq, result_seq);
+    }
+    return collectRowDetail(unpacked, seq, result_seq, detail);
+  }
   const uint64_t max_seq = std::max(seq, result_seq);
   if (ev.seq == seq) {
     detail.raw_json = safeDumpPretty(ev.data, 65536);

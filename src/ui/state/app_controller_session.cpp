@@ -557,6 +557,7 @@ void AppController::restoreSessionDraft(std::string_view session_id) {
 }
 
 void AppController::offloadActiveSessionBuffersAsync() {
+  earlier_prompts_.clear();
   if (active_items_.empty() && collapsed_groups_.empty() && active_turn_nav_.empty() &&
       active_todos_.empty() && trajectory_rows_.empty() && active_spawned_subagents_.empty() &&
       user_collapsed_overrides_.empty()) {
@@ -639,10 +640,14 @@ void AppController::selectSession(const std::string& session_id) {
     return;
   }
 
+  // 切换到需读盘的会话时，先在同一后台任务释放大型闲置 Agent，降低新旧会话重叠峰值。
+  const auto leaving = active_session_id_ != session_id && !isSessionActivelyExecuting(active_session_id_)
+                           ? active_session_id_ : std::string{};
   cacheCurrentSessionTailSnapshot();
   saveCurrentSessionDraft();
   // 离开运行中会话时关闭其增量前缀快径，后续切回直接走全量尾窗对齐，免去无效增量计算与二次重载
   if (!active_session_id_.empty() && active_session_id_ != session_id) {
+    scheduleIdleSessionRelease(active_session_id_);
     if (auto prev_run = findRunState(active_session_id_)) {
       std::scoped_lock rlk(prev_run->mu);
       prev_run->use_incremental_tail = false;
@@ -795,7 +800,8 @@ void AppController::selectSession(const std::string& session_id) {
   applied_projection_epoch_ = load_epoch;
   bindLiveBackgroundSessionIfActive(session_id);
   if (session_mgr_) {
-    session_mgr_->evictIdleSessions();
+    // 异步在后台线程池执行闲置淘汰，避免 UI 主线程同步析构大实例或调用 _heapmin()
+    pool_.post([mgr = session_mgr_]() { mgr->evictIdleSessions(); });
   }
 
   const auto path = it->log_path;
@@ -896,7 +902,9 @@ void AppController::selectSession(const std::string& session_id) {
 
   const int initial_window = active_history_window_turns_;
   const auto load_t0 = std::chrono::steady_clock::now();
-  pool_.post([self, path, sid = session_id, ws_utf8, live_now, load_epoch, initial_window, load_t0]() mutable {
+  pool_.post([self, path, sid = session_id, ws_utf8, live_now, load_epoch, initial_window, load_t0, leaving]() mutable {
+    if (!leaving.empty() && self->session_mgr_ && self->projection_epoch_.load() == load_epoch)
+      self->session_mgr_->releaseLargeIdleSession(leaving);
     auto res = self->projectSessionLogFileIndexed(path, sid, ws_utf8, live_now, load_epoch, false, initial_window);
     if (!res) {
       if (res.error().code == "SESSION_LOAD_SUPERSEDED") return;
@@ -968,6 +976,7 @@ void AppController::selectSession(const std::string& session_id) {
 }
 
 void AppController::createNewSession() {
+  scheduleIdleSessionRelease(active_session_id_);
   cacheCurrentSessionTailSnapshot();
   saveCurrentSessionDraft();
   if (!active_session_id_.empty()) {
@@ -1008,7 +1017,8 @@ void AppController::createNewSession() {
   active_session_preset_id_ = defaultAgentPreset();
   resolveActiveWorld();
   if (session_mgr_) {
-    session_mgr_->evictIdleSessions();
+    // 异步在后台线程池执行闲置淘汰，避免 UI 主线程同步析构大实例或调用 _heapmin()
+    pool_.post([mgr = session_mgr_]() { mgr->evictIdleSessions(); });
   }
   offloadActiveSessionBuffersAsync();
   queued_prompts_.clear();
@@ -1133,7 +1143,9 @@ void AppController::forkSessionFromLog(std::string parent_id,
       self->active_page_ = MainPage::Chat;
       self->conversation_tab_ = ConversationTab::Chat;
       self->loading_active_session_ = false;
+      self->loading_older_turns_ = false;
       self->session_load_skeleton_visible_ = false;
+      self->scheduleIdleSessionRelease(self->active_session_id_);
       self->active_session_id_ = forked.row.id;
       self->publishHostEvent("active_session_changed", self->buildActiveSessionJson());
       self->active_log_path_ = forked.row.log_path;

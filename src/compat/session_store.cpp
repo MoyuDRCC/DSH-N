@@ -370,12 +370,82 @@ Result<ScanSessionMeta> SessionStore::scanSession(
     return Error::make(ErrorDomain::Format, "INVALID_LOG_FILENAME", "Non-canonical session log: " + fname);
   }
 
-  auto raw = readAllBytes(native_path);
-  if (!raw) return raw.error();
-  const size_t raw_size = raw.value().size();
+  // 有界 256 KiB 分块流式扫描纯文本 .jsonl 行，避免整文件 readAllBytes 峰值并精确识别末尾残缺行
+  struct PlainStreamSummary {
+    bool had_torn_tail = false;
+    size_t committed_bytes = 0;
+  };
+  auto forEachPlainJsonlLine = [](const std::filesystem::path& path,
+                                  uint64_t max_bytes,
+                                  const std::function<bool(std::string_view line, uint64_t line_start, uint64_t next_offset)>& on_line)
+      -> Result<PlainStreamSummary> {
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) {
+      return Error::make(ErrorDomain::Io, "FILE_NOT_FOUND", "Failed to open session log");
+    }
+    in.seekg(0, std::ios::end);
+    const auto end_pos = in.tellg();
+    if (end_pos < 0) {
+      return Error::make(ErrorDomain::Io, "READ_FAILED", "Failed to query session log size");
+    }
+    const uint64_t limit = std::min<uint64_t>(static_cast<uint64_t>(end_pos), max_bytes);
+    in.seekg(0, std::ios::beg);
+
+    constexpr size_t kChunkBytes = 256u * 1024u;
+    std::string buf;
+    buf.reserve(kChunkBytes);
+    std::string chunk(kChunkBytes, '\0');
+    uint64_t file_pos = 0;
+    uint64_t line_start = 0;
+    PlainStreamSummary sum;
+
+    while (file_pos < limit) {
+      const size_t want = static_cast<size_t>(std::min<uint64_t>(limit - file_pos, kChunkBytes));
+      in.read(chunk.data(), static_cast<std::streamsize>(want));
+      const auto got = in.gcount();
+      if (got <= 0) break;
+      const size_t scan_from = buf.size();
+      buf.append(chunk.data(), static_cast<size_t>(got));
+      file_pos += static_cast<uint64_t>(got);
+
+      size_t pos = 0;
+      size_t search_pos = scan_from;
+      bool stop = false;
+      while (pos < buf.size()) {
+        const size_t nl = buf.find('\n', search_pos);
+        if (nl == std::string::npos) break;
+        const uint64_t cur_start = line_start;
+        const uint64_t next_off = line_start + static_cast<uint64_t>(nl - pos + 1);
+        sum.committed_bytes = static_cast<size_t>(next_off);
+        if (nl > pos) {
+          if (on_line && !on_line(std::string_view(buf).substr(pos, nl - pos), cur_start, next_off)) {
+            stop = true;
+            break;
+          }
+        }
+        line_start = next_off;
+        pos = nl + 1;
+        search_pos = pos;
+      }
+      if (stop) return sum;
+      if (pos > 0) {
+        buf.erase(0, pos);
+        if (buf.capacity() > 1024u * 1024u && buf.size() <= kChunkBytes) {
+          std::string fresh;
+          fresh.reserve(kChunkBytes);
+          fresh.assign(buf);
+          buf.swap(fresh);
+        }
+      }
+    }
+    if (!buf.empty()) {
+      sum.had_torn_tail = true;
+      sum.committed_bytes = static_cast<size_t>(line_start);
+    }
+    return sum;
+  };
 
   ScanSessionMeta meta;
-  meta.committed_bytes = raw_size;
   bool header_parsed = false;
   std::optional<Error> fatal_err;
 
@@ -409,7 +479,9 @@ Result<ScanSessionMeta> SessionStore::scanSession(
 
   if (comp == LogCompression::Zstd) {
     uint64_t count_before_last_frame = 0;
-    auto zsum = forEachZstdFrame(raw.value(), [&](size_t frame_idx, std::string_view text, bool is_salvaged_tail) -> bool {
+    auto zsum = forEachZstdFileFrameWithSpan(
+        native_path,
+        [&](size_t frame_idx, const ZstdFrameSpan& span, std::string_view text) -> bool {
       if (frame_idx == 0) {
         const size_t first_nl = text.find('\n');
         if (text.empty() || first_nl == std::string_view::npos || first_nl != text.size() - 1) {
@@ -435,8 +507,8 @@ Result<ScanSessionMeta> SessionStore::scanSession(
         size_t end = text.find('\n', start);
         if (end == std::string_view::npos) end = text.size();
         if (end > start) {
-          if (!consumeEventLine(text.substr(start, end - start), is_salvaged_tail)) {
-            return is_salvaged_tail && !caller_stopped;
+          if (!consumeEventLine(text.substr(start, end - start), span.is_salvaged_tail)) {
+            return span.is_salvaged_tail && !caller_stopped;
           }
         }
         start = end + 1;
@@ -444,48 +516,36 @@ Result<ScanSessionMeta> SessionStore::scanSession(
       return true;
     });
     if (!zsum) {
-      raw.value().clear();
-      raw.value().shrink_to_fit();
       return zsum.error();
     }
     meta.had_torn_tail = zsum.value().has_torn_tail;
     meta.committed_bytes = zsum.value().committed_bytes;
     meta.committed_event_count = zsum.value().salvaged_tail_frame ? count_before_last_frame : meta.event_count;
   } else {
-    const std::string_view text(reinterpret_cast<const char*>(raw.value().data()), raw_size);
-    size_t start = 0;
     size_t line_idx = 0;
-    while (start < text.size()) {
-      const size_t end = text.find('\n', start);
-      if (end == std::string_view::npos) {
-        meta.had_torn_tail = true;
-        meta.committed_bytes = start;
-        break;
-      }
-      if (end > start) {
-        const std::string_view ln = text.substr(start, end - start);
-        if (line_idx == 0) {
-          auto hdr = parseHeaderLine(ln);
-          if (!hdr) {
-            fatal_err = hdr.error();
-            break;
+    auto psum = forEachPlainJsonlLine(
+        native_path, UINT64_MAX, [&](std::string_view ln, uint64_t, uint64_t) -> bool {
+          if (line_idx == 0) {
+            auto hdr = parseHeaderLine(ln);
+            if (!hdr) {
+              fatal_err = hdr.error();
+              return false;
+            }
+            meta.source_version = hdr.value().version;
+            meta.header = std::move(hdr.value());
+            meta.header.version = kSessionFormatVersion;
+            header_parsed = true;
+          } else {
+            if (!consumeEventLine(ln)) return false;
           }
-          meta.source_version = hdr.value().version;
-          meta.header = std::move(hdr.value());
-          meta.header.version = kSessionFormatVersion;
-          header_parsed = true;
-        } else {
-          if (!consumeEventLine(ln)) break;
-        }
-        ++line_idx;
-      }
-      start = end + 1;
-    }
+          ++line_idx;
+          return true;
+        });
+    if (!psum) return psum.error();
+    meta.had_torn_tail = psum.value().had_torn_tail;
+    meta.committed_bytes = psum.value().committed_bytes;
     meta.committed_event_count = meta.event_count;
   }
-
-  raw.value().clear();
-  raw.value().shrink_to_fit();
 
   if (fatal_err.has_value()) {
     return *fatal_err;
@@ -501,7 +561,8 @@ Result<std::shared_ptr<SessionLogIndex>> SessionStore::scanSessionIndexed(
     const std::function<bool(const SessionEventEnvelope& env,
                              std::string_view raw_line,
                              uint32_t frame_index,
-                             int source_version)>& on_line) const {
+                             int source_version)>& on_line,
+    uint64_t max_bytes) const {
   const auto native_path = toNativeLongPath(log_path);
   const auto clean_path = stripNativeLongPathPrefix(log_path);
   const std::string fname = utf::wideToUtf8(log_path.filename().wstring());
@@ -513,19 +574,19 @@ Result<std::shared_ptr<SessionLogIndex>> SessionStore::scanSessionIndexed(
 
   std::error_code ec;
   const uint64_t fsize = std::filesystem::file_size(native_path, ec);
+  if (ec) {
+    return Error::make(ErrorDomain::Io, "FILE_NOT_FOUND", "Failed to stat session log");
+  }
   const auto mtime = std::filesystem::last_write_time(native_path, ec);
   const int64_t mtime_ns = ec ? 0 : mtime.time_since_epoch().count();
-
-  auto raw = readAllBytes(native_path);
-  if (!raw) return raw.error();
-  const size_t raw_size = raw.value().size();
+  const uint64_t effective_bytes = std::min(fsize, max_bytes);
 
   auto index = std::make_shared<SessionLogIndex>();
   index->log_path = clean_path;
-  index->file_size = fsize;
+  index->file_size = effective_bytes;
   index->mtime_ns = mtime_ns;
   index->is_zstd = (comp == LogCompression::Zstd);
-  index->committed_bytes = raw_size;
+  index->committed_bytes = static_cast<size_t>(effective_bytes);
 
   bool header_parsed = false;
   std::optional<Error> fatal_err;
@@ -631,11 +692,12 @@ Result<std::shared_ptr<SessionLogIndex>> SessionStore::scanSessionIndexed(
 
   if (comp == LogCompression::Zstd) {
     uint64_t count_before_last_frame = 0;
-    const size_t est_frames = std::min<size_t>(raw_size / 512u + 8u, 32768u);
+    const size_t est_frames = std::min<size_t>(static_cast<size_t>(effective_bytes / 512u) + 8u, 32768u);
     index->frames.reserve(est_frames);
     index->frame_first_seq.reserve(est_frames);
-    auto zsum = forEachZstdFrameWithSpan(
-        raw.value(), [&](size_t frame_idx, const ZstdFrameSpan& span, std::string_view text) -> bool {
+    auto zsum = forEachZstdFileFrameWithSpan(
+        native_path,
+        [&](size_t frame_idx, const ZstdFrameSpan& span, std::string_view text) -> bool {
           index->frames.push_back(span);
           index->frame_first_seq.push_back(index->event_count);
           if (frame_idx == 0) {
@@ -671,7 +733,8 @@ Result<std::shared_ptr<SessionLogIndex>> SessionStore::scanSessionIndexed(
             start = end + 1;
           }
           return true;
-        });
+        },
+        effective_bytes);
     if (!zsum) {
       return zsum.error();
     }
@@ -680,50 +743,90 @@ Result<std::shared_ptr<SessionLogIndex>> SessionStore::scanSessionIndexed(
     index->committed_event_count =
         zsum.value().salvaged_tail_frame ? count_before_last_frame : index->event_count;
   } else {
-    // 纯文本 .jsonl 按 64KB 逻辑分块记录偏移，统一复用帧表按区间 seek 逻辑
-    const std::string_view text(reinterpret_cast<const char*>(raw.value().data()), raw_size);
-    size_t start = 0;
+    // 纯文本 .jsonl 按 256 KiB 有界流式读取，并按 64 KiB 逻辑分块记录偏移，统一复用帧表按区间 seek 逻辑
+    std::ifstream in(native_path, std::ios::binary);
+    if (!in.is_open()) {
+      return Error::make(ErrorDomain::Io, "FILE_NOT_FOUND", "Failed to open session log");
+    }
+    constexpr size_t kChunkBytes = 256u * 1024u;
+    constexpr uint64_t kPlainChunkBytes = 64u * 1024u;
+    std::string buf;
+    buf.reserve(kChunkBytes);
+    std::string chunk(kChunkBytes, '\0');
+    uint64_t file_pos = 0;
+    uint64_t line_start = 0;
     size_t line_idx = 0;
-    size_t chunk_start = 0;
-    constexpr size_t kPlainChunkBytes = 64u * 1024u;
+    uint64_t chunk_start = 0;
     index->frames.push_back(ZstdFrameSpan{0u, 0u, false});
     index->frame_first_seq.push_back(0u);
-    while (start < text.size()) {
-      const size_t end = text.find('\n', start);
-      if (end == std::string_view::npos) {
-        index->had_torn_tail = true;
-        index->committed_bytes = start;
-        break;
-      }
-      if (end > start) {
-        const std::string_view ln = text.substr(start, end - start);
-        if (line_idx == 0) {
-          auto hdr = parseHeaderLine(ln);
-          if (!hdr) {
-            fatal_err = hdr.error();
-            break;
-          }
-          index->source_version = hdr.value().version;
-          index->header = std::move(hdr.value());
-          index->header.version = kSessionFormatVersion;
-          header_parsed = true;
-          index->frames[0].compressed_size = static_cast<uint32_t>(end + 1);
-          chunk_start = end + 1;
-          index->frames.push_back(ZstdFrameSpan{chunk_start, 0u, false});
-          index->frame_first_seq.push_back(0u);
-        } else {
-          if (start - chunk_start >= kPlainChunkBytes && index->frames.back().compressed_size > 0) {
-            chunk_start = start;
+
+    bool stop_plain = false;
+    while (file_pos < effective_bytes && !stop_plain) {
+      const size_t want = static_cast<size_t>(std::min<uint64_t>(effective_bytes - file_pos, kChunkBytes));
+      in.read(chunk.data(), static_cast<std::streamsize>(want));
+      const auto got = in.gcount();
+      if (got <= 0) break;
+      const size_t scan_from = buf.size();
+      buf.append(chunk.data(), static_cast<size_t>(got));
+      file_pos += static_cast<uint64_t>(got);
+
+      size_t pos = 0;
+      size_t search_pos = scan_from;
+      while (pos < buf.size()) {
+        const size_t nl = buf.find('\n', search_pos);
+        if (nl == std::string::npos) break;
+        const uint64_t cur_start = line_start;
+        const uint64_t next_off = line_start + static_cast<uint64_t>(nl - pos + 1);
+        index->committed_bytes = static_cast<size_t>(next_off);
+        if (nl > pos) {
+          const std::string_view ln = std::string_view(buf).substr(pos, nl - pos);
+          if (line_idx == 0) {
+            auto hdr = parseHeaderLine(ln);
+            if (!hdr) {
+              fatal_err = hdr.error();
+              stop_plain = true;
+              break;
+            }
+            index->source_version = hdr.value().version;
+            index->header = std::move(hdr.value());
+            index->header.version = kSessionFormatVersion;
+            header_parsed = true;
+            index->frames[0].compressed_size = static_cast<uint32_t>(next_off);
+            chunk_start = next_off;
             index->frames.push_back(ZstdFrameSpan{chunk_start, 0u, false});
-            index->frame_first_seq.push_back(index->event_count);
+            index->frame_first_seq.push_back(0u);
+          } else {
+            if (cur_start - chunk_start >= kPlainChunkBytes && index->frames.back().compressed_size > 0) {
+              chunk_start = cur_start;
+              index->frames.push_back(ZstdFrameSpan{chunk_start, 0u, false});
+              index->frame_first_seq.push_back(index->event_count);
+            }
+            index->frames.back().compressed_size = static_cast<uint32_t>(next_off - chunk_start);
+            const uint32_t cur_chunk = static_cast<uint32_t>(index->frames.size() - 1);
+            if (!consumeEnvelopeLine(ln, cur_chunk, false)) {
+              stop_plain = true;
+              break;
+            }
           }
-          index->frames.back().compressed_size = static_cast<uint32_t>((end + 1) - chunk_start);
-          const uint32_t cur_chunk = static_cast<uint32_t>(index->frames.size() - 1);
-          if (!consumeEnvelopeLine(ln, cur_chunk, false)) break;
+          ++line_idx;
         }
-        ++line_idx;
+        line_start = next_off;
+        pos = nl + 1;
+        search_pos = pos;
       }
-      start = end + 1;
+      if (pos > 0) {
+        buf.erase(0, pos);
+        if (buf.capacity() > 1024u * 1024u && buf.size() <= kChunkBytes) {
+          std::string fresh;
+          fresh.reserve(kChunkBytes);
+          fresh.assign(buf);
+          buf.swap(fresh);
+        }
+      }
+    }
+    if (!stop_plain && !buf.empty()) {
+      index->had_torn_tail = true;
+      index->committed_bytes = static_cast<size_t>(line_start);
     }
     index->committed_event_count = index->event_count;
   }
@@ -733,9 +836,6 @@ Result<std::shared_ptr<SessionLogIndex>> SessionStore::scanSessionIndexed(
     index->turns.back().end_seq = index->event_count > 0 ? (index->event_count - 1) : index->turns.back().end_seq;
     index->turns.back().end_frame = static_cast<uint32_t>(index->frames.size() - 1);
   }
-
-  raw.value().clear();
-  raw.value().shrink_to_fit();
 
   if (fatal_err.has_value()) return *fatal_err;
   if (caller_stopped) {

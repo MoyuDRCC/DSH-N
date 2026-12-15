@@ -84,7 +84,8 @@ int64_t applyRetryJitter(int64_t delay_ms, double jitter_ratio);
 void hydrateMessageAttachments(std::vector<llm::Message>& messages,
                                const compat::AttachmentStore& attachments);
 
-bool hasRunningBackgroundSubagent(const std::vector<compat::SessionEvent>& events, size_t from_idx);
+// 仅检查 seq >= from_seq 的本进程新增事件中是否存在仍在后台运行的子代理（不依赖向量下标，兼容内存历史裁剪）
+bool hasRunningBackgroundSubagent(const std::vector<compat::SessionEvent>& events, compat::SessionSeq from_seq);
 
 // 从会话事件历史提取当前会话已成功加载的技能名称集合（含恢复/分叉会话继承的 Office 工具声明）
 std::unordered_set<std::string> collectLoadedSkillsFromEvents(

@@ -170,7 +170,11 @@ public:
     for (const auto& rec : list_res.value()) {
       if (rec.header.id != target_id) continue;
       if (auto smgr = smgr_.lock()) {
-        if (auto live = smgr->findLiveSession(target_id)) return std::make_pair(rec, live->eventsSnapshot());
+        if (auto live = smgr->findLiveSession(target_id)) {
+          auto snap = live->tryEventsSnapshot();
+          if (!snap) return snap.error();
+          return std::make_pair(rec, std::move(snap.value()));
+        }
       }
       auto loaded = store_->readSession(rec.log_path);
       if (!loaded) return loaded.error();
@@ -642,13 +646,13 @@ public:
       std::string current_title;
       nlohmann::json human_msgs = nlohmann::json::array();
       size_t acc_bytes = 0;
-      for (const auto& ev : loop->eventsSnapshot()) {
+      auto collectEvent = [&](const compat::SessionEvent& ev) {
         if (ev.type == "session/title" && ev.data.is_object()) {
           const std::string sk = (ev.data.contains("source") && ev.data["source"].is_object()) ? ev.data["source"].value("kind", std::string{}) : std::string{};
           if (sk == "user") user_renamed = true;
           else if (sk != "fallback") current_title = ev.data.value("title", std::string{});
         } else if (ev.type == "user/message" && ev.data.is_object()) {
-          if (ev.data.contains("source") && ev.data["source"].is_object() && ev.data["source"].value("kind", std::string{}) != "user") continue;
+          if (ev.data.contains("source") && ev.data["source"].is_object() && ev.data["source"].value("kind", std::string{}) != "user") return;
           std::string txt;
           if (ev.data.contains("content") && ev.data["content"].is_array()) {
             for (const auto& blk : ev.data["content"]) if (blk.is_object() && blk.value("type", std::string{}) == "text") txt += blk.value("text", std::string{});
@@ -659,6 +663,27 @@ public:
             if (acc_bytes + txt.size() <= 32768) { acc_bytes += txt.size(); human_msgs.push_back(std::move(txt)); }
           }
         }
+      };
+      // 在单次共享锁内原子判定裁剪态并采集内存标题/消息，消除与并发 SurfaceReplace 之间的 TOCTOU 竞态
+      bool pruned = false;
+      loop->withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+        pruned = loop->hasPrunedHistoryAt(0);
+        for (const auto& ev : evs) {
+          if (!pruned || ev.type == "session/title") collectEvent(ev);
+        }
+      });
+      if (pruned && !user_renamed && !loop->logPath().empty()) {
+        compat::SessionStore disk_store(loop->logPath().parent_path().parent_path());
+        (void)disk_store.scanSessionIndexed(
+            loop->logPath(),
+            [&](const compat::SessionEventEnvelope& env, std::string_view raw_line, uint32_t, int source_version) -> bool {
+              if (env.type == "user/message") {
+                if (auto parsed = compat::SessionStore::parseEventLine(raw_line, source_version)) {
+                  collectEvent(parsed.value());
+                }
+              }
+              return acc_bytes < 32768;
+            });
       }
       if (user_renamed || human_msgs.empty()) return;
 
@@ -723,10 +748,16 @@ public:
         const std::string candidate = extractCleanFirstLineTitle(out_txt, state->max_bytes.load(std::memory_order_relaxed));
         if (candidate.empty() || candidate == current_title) return;
         { std::scoped_lock lk(state->mu); if (state->shutting_down || state->gen_by_session[sid] != my_gen) return; }
-        for (const auto& ev : live->eventsSnapshot()) {
-          if (ev.type == "session/title" && ev.data.is_object() && ev.data.contains("source") &&
-              ev.data["source"].is_object() && ev.data["source"].value("kind", std::string{}) == "user") return;
-        }
+        const bool renamed_by_user = live->withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
+          for (const auto& ev : evs) {
+            if (ev.type == "session/title" && ev.data.is_object() && ev.data.contains("source") &&
+                ev.data["source"].is_object() && ev.data["source"].value("kind", std::string{}) == "user") {
+              return true;
+            }
+          }
+          return false;
+        });
+        if (renamed_by_user) return;
         (void)live->updateSessionTitle(candidate, "session-title-all-prompts-llm");
       });
     });
@@ -934,7 +965,7 @@ public:
       if (!run) return failRound("Ralph round " + std::to_string(r) + " failed: " + run.error().message);
 
       std::string reply;
-      const auto msgs = agent::deriveMessages(child->eventsSnapshot());
+      const auto msgs = child->deriveMessagesSnapshot();
       for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
         if (it->role == llm::Message::Role::Assistant) {
           for (const auto& b : it->content) if (b.type == llm::ContentBlock::Type::Text) reply += b.text;

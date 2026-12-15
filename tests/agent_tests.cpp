@@ -9,9 +9,12 @@
 #include "base/utf.h"
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -681,6 +684,279 @@ void testFeedbackPersistenceAndAutoApprovalPolicy() {
   CHECK(saw_del);
 }
 
+// 覆盖重复裁剪内容等价、快照磁盘/压缩载荷严格失败、活跃表面解包失败及并发追加锁外快照
+void testPruneIdempotencyAndStrictSnapshotIntegrity() {
+  using namespace dsh;
+  using namespace dsh::agent;
+  using namespace dsh::compat;
+
+  auto makeEv = [](std::string type, std::string id, std::string role, std::string text,
+                   std::string tool_call_id = {}) {
+    SessionEvent ev;
+    ev.type = std::move(type);
+    ev.time_ms = 1700000000000LL;
+    ev.surface_op = true;
+    nlohmann::json msg = {{"id", std::move(id)},
+                          {"role", std::move(role)},
+                          {"content", {{{"type", "text"}, {"text", std::move(text)}}}}};
+    if (!tool_call_id.empty()) msg["toolCallId"] = std::move(tool_call_id);
+    ev.data = {{"message", std::move(msg)}};
+    return ev;
+  };
+
+  // 1) 重复裁剪与无影响替换事件后，逐条消息 JSON、角色、顺序与 Token 必须与原始会话完全一致
+  {
+    std::vector<SessionEvent> evs;
+    SessionSeq seq = 0;
+    auto push = [&](SessionEvent e) {
+      e.seq = seq++;
+      evs.push_back(std::move(e));
+    };
+    for (int t = 0; t < 25; ++t) {
+      push(makeEv("user/message", "u" + std::to_string(t), "user", "turn " + std::to_string(t)));
+      push(makeEv("assistant/message", "a1-" + std::to_string(t), "assistant", "call " + std::to_string(t)));
+      push(makeEv("tool/result", "tr" + std::to_string(t), "tool",
+                  std::string(12 * 1024, static_cast<char>('A' + (t % 26))), "tc" + std::to_string(t)));
+      push(makeEv("assistant/message", "a2-" + std::to_string(t), "assistant", "done " + std::to_string(t)));
+    }
+    SessionEvent repl;
+    repl.type = "developer/message";
+    repl.time_ms = 1700000000000LL;
+    repl.surface_op = SurfaceReplace{1, 15};
+    repl.source_event_seqs = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    repl.data = {{"message", {{"id", "repl-1"}, {"role", "developer"}, {"content", {{{"type", "text"}, {"text", "sum"}}}}}}};
+    push(std::move(repl));
+    push(makeEv("assistant/message", "a-final", "assistant", "final"));
+
+    const auto full_msgs = deriveMessages(evs);
+    const auto full_tok = measureConversationTokens(evs, {}, false).total_tokens;
+
+    SessionSeq pruned_below = 0;
+    CHECK(pruneShadowedHistoryEvents(evs, &pruned_below));
+    CHECK(evs.size() >= 64);
+
+    auto repeat_copy = evs;
+    const auto first_msgs = deriveMessages(repeat_copy);
+    const auto first_tok = measureConversationTokens(repeat_copy, {}, false).total_tokens;
+    CHECK(!pruneShadowedHistoryEvents(repeat_copy, nullptr));
+    const auto repeat_msgs = deriveMessages(repeat_copy);
+    const auto repeat_tok = measureConversationTokens(repeat_copy, {}, false).total_tokens;
+    CHECK(full_msgs.size() == first_msgs.size() && first_msgs.size() == repeat_msgs.size());
+    CHECK(full_tok == first_tok && first_tok == repeat_tok);
+    for (size_t i = 0; i < std::min(full_msgs.size(), repeat_msgs.size()); ++i) {
+      CHECK(llm::messageToJson(full_msgs[i]) == llm::messageToJson(first_msgs[i]));
+      CHECK(llm::messageToJson(full_msgs[i]) == llm::messageToJson(repeat_msgs[i]));
+    }
+
+    // 追加指向已被遮蔽区间的无影响替换事件后再次裁剪，仍保持逐条等价
+    SessionEvent noop_repl;
+    noop_repl.seq = seq++;
+    noop_repl.type = "developer/message";
+    noop_repl.time_ms = 1700000000000LL;
+    noop_repl.surface_op = SurfaceReplace{1, 2};
+    noop_repl.data = {{"message", {{"id", "repl-noop"}, {"role", "developer"}, {"content", {{{"type", "text"}, {"text", "stale"}}}}}}};
+    repeat_copy.push_back(std::move(noop_repl));
+    const auto before_noop = deriveMessages(repeat_copy);
+    const auto before_noop_tok = measureConversationTokens(repeat_copy, {}, false).total_tokens;
+    (void)pruneShadowedHistoryEvents(repeat_copy, nullptr);
+    const auto after_noop = deriveMessages(repeat_copy);
+    const auto after_noop_tok = measureConversationTokens(repeat_copy, {}, false).total_tokens;
+    CHECK(before_noop.size() == after_noop.size() && before_noop_tok == after_noop_tok);
+    for (size_t i = 0; i < std::min(before_noop.size(), after_noop.size()); ++i) {
+      CHECK(llm::messageToJson(before_noop[i]) == llm::messageToJson(after_noop[i]));
+    }
+  }
+
+  // 2) 磁盘截断/损坏/缺失时严格拒绝快照，绝不返回裁剪后的残缺内存事件
+  {
+    TempDir tmp;
+    auto store = std::make_shared<SessionStore>(tmp.path);
+    SessionHeader hdr;
+    hdr.id = "strict-snap-disk";
+    hdr.created_at_ms = 1700000000000LL;
+    hdr.cwd = tmp.path.string();
+    std::filesystem::path log_path;
+    {
+      auto hres = store->createSession(hdr);
+      CHECK(hres.ok());
+      if (!hres) return;
+      auto h = std::move(hres.value());
+      log_path = h.logPath();
+      std::vector<SessionEvent> batch;
+      for (int i = 0; i < 20; ++i) {
+        batch.push_back(makeEv("user/message", "u" + std::to_string(i), "user", "t" + std::to_string(i)));
+        batch.push_back(makeEv("assistant/message", "a" + std::to_string(i), "assistant", "s" + std::to_string(i)));
+        batch.push_back(makeEv("tool/result", "r" + std::to_string(i), "tool", std::string(12 * 1024, 'X'),
+                               "tc" + std::to_string(i)));
+        batch.push_back(makeEv("assistant/message", "d" + std::to_string(i), "assistant", "d" + std::to_string(i)));
+      }
+      SessionEvent repl;
+      repl.type = "developer/message";
+      repl.time_ms = 1700000000000LL;
+      repl.surface_op = SurfaceReplace{1, 20};
+      repl.data = {{"message", {{"id", "c1"}, {"role", "developer"}, {"content", {{{"type", "text"}, {"text", "c"}}}}}}};
+      batch.push_back(std::move(repl));
+      batch.push_back(makeEv("assistant/message", "tail", "assistant", "tail"));
+      for (size_t i = 0; i < batch.size(); ++i) batch[i].seq = i;
+      CHECK(h.appendEvents(batch).ok());
+    }
+
+    auto loaded = store->readSession(log_path);
+    auto opened = store->openForWrite(log_path);
+    CHECK(loaded.ok() && opened.ok());
+    if (!loaded || !opened) return;
+    const size_t expected_total = loaded.value().events.size();
+    AgentLoop loop(std::move(opened.value()), std::move(loaded.value().events), nullptr, nullptr, nullptr, nullptr,
+                   AgentOptions{});
+    CHECK(loop.hasPrunedHistoryAt(0));
+    auto ok_snap = loop.tryEventsSnapshot();
+    CHECK(ok_snap.ok() && ok_snap.value().size() == expected_total);
+
+    std::string orig_bytes;
+    {
+      std::ifstream ifs(log_path, std::ios::binary);
+      orig_bytes.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    }
+    // 截断文件
+    {
+      std::ofstream ofs(log_path, std::ios::binary | std::ios::trunc);
+      ofs.write(orig_bytes.data(), static_cast<std::streamsize>(orig_bytes.size() / 2));
+    }
+    CHECK(!loop.tryEventsSnapshot().ok());
+    CHECK(loop.eventsSnapshot().empty());
+
+    // 破坏格式
+    {
+      std::ofstream ofs(log_path, std::ios::binary | std::ios::trunc);
+      const std::string garbage(orig_bytes.size(), '\xFF');
+      ofs.write(garbage.data(), static_cast<std::streamsize>(garbage.size()));
+    }
+    CHECK(!loop.tryEventsSnapshot().ok());
+    CHECK(loop.eventsSnapshot().empty());
+
+    // 删除文件
+    std::error_code ec;
+    std::filesystem::remove(log_path, ec);
+    auto missing = loop.tryEventsSnapshot();
+    CHECK(!missing.ok() && missing.error().code == "SESSION_SNAPSHOT_DISK_UNAVAILABLE");
+    CHECK(loop.eventsSnapshot().empty());
+  }
+
+  // 3) 损坏内存压缩载荷时，严格快照与严格模型投影均报错且磁盘文件保持无损
+  {
+    TempDir tmp;
+    auto store = std::make_shared<SessionStore>(tmp.path);
+    SessionHeader hdr;
+    hdr.id = "strict-unpack-err";
+    hdr.created_at_ms = 1700000000000LL;
+    hdr.cwd = tmp.path.string();
+    const std::string big_text(32 * 1024, 'Z');
+    std::filesystem::path log_path;
+    {
+      auto hres = store->createSession(hdr);
+      CHECK(hres.ok());
+      if (!hres) return;
+      auto h = std::move(hres.value());
+      log_path = h.logPath();
+      std::vector<SessionEvent> batch = {makeEv("user/message", "u0", "user", "hi"),
+                                         makeEv("tool/result", "r1", "tool", big_text, "tc1")};
+      batch[0].seq = 0;
+      batch[1].seq = 1;
+      CHECK(h.appendEvents(batch).ok());
+    }
+    auto loaded = store->readSession(log_path);
+    auto opened = store->openForWrite(log_path);
+    CHECK(loaded.ok() && opened.ok());
+    if (!loaded || !opened) return;
+    auto init_evs = std::move(loaded.value().events);
+    CHECK(SessionStore::packToolResultContent(init_evs[1]));
+    for (char& ch : init_evs[1].packed_tool_content) ch ^= 0x5A;
+
+    // 活跃模型投影必须报错而不是产生空正文
+    auto derived = tryDeriveMessages(init_evs);
+    CHECK(!derived.ok() && derived.error().code == "SESSION_TOOL_UNPACK_FAILED");
+
+    AgentLoop loop(std::move(opened.value()), std::move(init_evs), nullptr, nullptr, nullptr, nullptr, AgentOptions{});
+    auto snap = loop.tryEventsSnapshot();
+    CHECK(!snap.ok() && snap.error().code == "SESSION_TOOL_UNPACK_FAILED");
+    CHECK(loop.eventsSnapshot().empty());
+
+    // 磁盘原文件未被改动
+    auto disk = store->readSession(log_path);
+    CHECK(disk.ok() && disk.value().events.size() == 2);
+    if (disk && disk.value().events.size() == 2) {
+      CHECK(disk.value().events[1].data.at("message").at("content").at(0).at("text").get<std::string>() == big_text);
+    }
+  }
+
+  // 4) 并发追加与锁外固定边界快照交错执行：无半帧、重复或断号
+  {
+    TempDir tmp;
+    auto store = std::make_shared<SessionStore>(tmp.path);
+    SessionHeader hdr;
+    hdr.id = "concurrent-snap";
+    hdr.created_at_ms = 1700000000000LL;
+    hdr.cwd = tmp.path.string();
+    auto hres = store->createSession(hdr);
+    CHECK(hres.ok());
+    if (!hres) return;
+    auto handle = std::move(hres.value());
+    const auto log_path = handle.logPath();
+    for (int i = 0; i < 35; ++i) {
+      auto e1 = makeEv("user/message", "cu" + std::to_string(i), "user", "m" + std::to_string(i));
+      e1.seq = handle.nextSeq();
+      auto e2 = makeEv("tool/result", "cr" + std::to_string(i), "tool", std::string(10 * 1024, 'K'),
+                       "ctc" + std::to_string(i));
+      e2.seq = e1.seq + 1;
+      CHECK(handle.appendEvents({std::move(e1), std::move(e2)}).ok());
+    }
+    SessionEvent repl;
+    repl.seq = handle.nextSeq();
+    repl.type = "developer/message";
+    repl.time_ms = 1700000000000LL;
+    repl.surface_op = SurfaceReplace{0, 10};
+    repl.data = {{"message", {{"id", "cr-rep"}, {"role", "developer"}, {"content", {{{"type", "text"}, {"text", "c"}}}}}}};
+    CHECK(handle.appendEvents({std::move(repl)}).ok());
+
+    auto full_init = store->readSession(log_path);
+    CHECK(full_init.ok());
+    if (!full_init) return;
+    AgentLoop loop(std::move(handle), std::move(full_init.value().events), nullptr, nullptr, nullptr, nullptr,
+                   AgentOptions{});
+    CHECK(loop.hasPrunedHistoryAt(0));
+
+    std::atomic<bool> writer_done{false};
+    std::atomic<bool> any_err{false};
+    std::thread writer([&]() {
+      for (int i = 0; i < 30; ++i) {
+        if (!loop.appendDomainEvent("plugin:test/tick", {{"i", i}})) {
+          any_err.store(true);
+          break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      writer_done.store(true);
+    });
+    int ok_snaps = 0;
+    while (!writer_done.load()) {
+      auto s = loop.tryEventsSnapshot();
+      if (!s) {
+        any_err.store(true);
+        break;
+      }
+      for (size_t i = 0; i < s.value().size(); ++i) {
+        if (s.value()[i].seq != i) {
+          any_err.store(true);
+          break;
+        }
+      }
+      ++ok_snaps;
+    }
+    writer.join();
+    CHECK(!any_err.load() && ok_snaps > 0);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -690,6 +966,7 @@ int main() {
   testSurfacePositionalReplaceAndV4Repair();
   testPhase2LoopMeterPromptAndCompaction();
   testFeedbackPersistenceAndAutoApprovalPolicy();
+  testPruneIdempotencyAndStrictSnapshotIntegrity();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All M2 dsh_llm & dsh_agent tests passed!\n";

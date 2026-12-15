@@ -533,6 +533,93 @@ void testUtf8CodePointSliceAndImageMetadata() {
   }
 }
 
+// 验证有界流式 Zstd/纯文本文件扫描：显式 max_bytes 截止、崩溃残缺尾帧检测及 >256 KiB 超长纯文本行
+void testBoundedFileStreamScanEdgeCases() {
+  using namespace dsh::compat;
+  TempDir tmp;
+  SessionStore store(tmp.path);
+  SessionHeader hdr;
+  hdr.id = "stream-edge";
+  hdr.created_at_ms = 1700000000000LL;
+  hdr.cwd = tmp.path.string();
+  auto hres = store.createSession(hdr);
+  CHECK(hres.ok());
+  if (!hres) return;
+  auto handle = std::move(hres.value());
+  const auto log_path = handle.logPath();
+
+  // 写入多帧 Zstd 日志并记录中途文件字节边界
+  uint64_t mid_bytes = 0;
+  SessionSeq mid_next_seq = 0;
+  for (int i = 0; i < 16; ++i) {
+    SessionEvent ev;
+    ev.type = "user/message";
+    ev.seq = handle.nextSeq();
+    ev.time_ms = 1700000000000LL + i;
+    ev.surface_op = true;
+    ev.data = {{"message", {{"role", "user"}, {"content", {{{"type", "text"}, {"text", std::string(10 * 1024, static_cast<char>('a' + (i % 26)))}}}}}}};
+    CHECK(handle.appendEvents({std::move(ev)}).ok());
+    if (i == 7) {
+      mid_bytes = std::filesystem::file_size(log_path);
+      mid_next_seq = handle.nextSeq();
+    }
+  }
+
+  // 显式 max_bytes 截止：必须只扫到 mid_next_seq 且 seq 严格连续
+  SessionSeq mid_seen = 0;
+  auto mid_scan = store.scanSessionIndexed(
+      log_path,
+      [&](const SessionEventEnvelope& env, std::string_view, uint32_t, int) -> bool {
+        if (env.seq != mid_seen) return false;
+        ++mid_seen;
+        return true;
+      },
+      mid_bytes);
+  CHECK(mid_scan.ok() && mid_seen == mid_next_seq);
+
+  // 追加崩溃残缺尾帧字节：有效前缀帧完整可读且 has_torn_tail 置位
+  const auto trunc_dir = log_path.parent_path().parent_path() / "trunc-edge";
+  std::filesystem::create_directories(trunc_dir);
+  const auto trunc_path = trunc_dir / "session.v4.jsonl.zstd";
+  std::filesystem::copy_file(log_path, trunc_path, std::filesystem::copy_options::overwrite_existing);
+  {
+    std::ofstream ofs(trunc_path, std::ios::binary | std::ios::app);
+    const char partial_magic[6] = {'\x28', '\xB5', '\x2F', '\xFD', '\x24', '\x00'};
+    ofs.write(partial_magic, sizeof(partial_magic));
+  }
+  auto torn = forEachZstdFileFrameWithSpan(toNativeLongPath(trunc_path), nullptr);
+  CHECK(torn.ok() && torn.value().has_torn_tail);
+  SessionSeq trunc_seen = 0;
+  auto trunc_scan = store.scanSessionIndexed(
+      trunc_path,
+      [&](const SessionEventEnvelope&, std::string_view, uint32_t, int) -> bool {
+        ++trunc_seen;
+        return true;
+      });
+  CHECK(trunc_scan.ok() && trunc_seen == handle.nextSeq());
+
+  // 纯文本 .jsonl 超过 256 KiB 单行流式读取
+  const auto plain_dir = log_path.parent_path().parent_path() / "plain-edge";
+  std::filesystem::create_directories(plain_dir);
+  const auto plain_path = plain_dir / "session.v4.jsonl";
+  {
+    std::ofstream ofs(plain_path, std::ios::binary | std::ios::trunc);
+    ofs << "{\"type\":\"session\",\"version\":4,\"id\":\"plain-edge\",\"createdAt\":1700000000000}\n";
+    ofs << "{\"type\":\"user/message\",\"seq\":0,\"ts\":1,\"surfaceOp\":true,\"data\":{\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\""
+        << std::string(300 * 1024, 'P') << "\"}]}}}\n";
+    ofs << "{\"type\":\"assistant/message\",\"seq\":1,\"ts\":2,\"surfaceOp\":true,\"data\":{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}}\n";
+  }
+  SessionSeq plain_seen = 0;
+  auto plain_scan = store.scanSessionIndexed(
+      plain_path,
+      [&](const SessionEventEnvelope& env, std::string_view, uint32_t, int) -> bool {
+        if (env.seq != plain_seen) return false;
+        ++plain_seen;
+        return true;
+      });
+  CHECK(plain_scan.ok() && plain_seen == 2);
+}
+
 }  // namespace
 
 int main() {
@@ -542,6 +629,7 @@ int main() {
   testWorkspaceStorageAndCredentials();
   testLoneSurrogateAndStreamingScan();
   testUtf8CodePointSliceAndImageMetadata();
+  testBoundedFileStreamScanEdgeCases();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All M1 dsh_compat tests passed!\n";

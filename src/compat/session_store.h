@@ -133,13 +133,14 @@ public:
       const std::function<bool(SessionEvent&&)>& on_event) const;
 
   // 单遍流式扫描并同步产出 SessionLogIndex；每条事件以零分配信封视图 + 原始行切片回调，
-  // 供调用方跳过非尾窗重型事件 JSON 解析，仅对必要元数据与尾部窗口按需物化。
+  // 供调用方跳过非尾窗重型事件 JSON 解析，仅对必要元数据与尾部窗口按需物化；支持 max_bytes 截止边界。
   Result<std::shared_ptr<SessionLogIndex>> scanSessionIndexed(
       const std::filesystem::path& log_path,
       const std::function<bool(const SessionEventEnvelope& env,
                                std::string_view raw_line,
                                uint32_t frame_index,
-                               int source_version)>& on_line) const;
+                               int source_version)>& on_line,
+      uint64_t max_bytes = UINT64_MAX) const;
 
   // 依据 SessionLogIndex 仅 seek 读取并解码 [from_turn .. to_turn] 区间对应的帧（O(页) I/O 与解析）
   Result<void> readSessionTurnRange(
@@ -168,6 +169,12 @@ public:
   static std::vector<SessionEvent> buildForkSeed(const std::vector<SessionEvent>& source_events,
                                                  uint64_t inherited_count,
                                                  int64_t now_ms);
+
+  // 仅内存运行期压缩/还原大块 tool/result 的 message.content（>=8 KiB 且 Zstd 1 级压缩收益 >=30%）
+  static bool packToolResultContent(SessionEvent& ev);
+  static nlohmann::json unpackToolResultContent(const SessionEvent& ev);
+  // 仅在解压与 JSON 解析均成功并写回后清除压缩副本并返回 true；失败时保留原压缩载荷并返回 false
+  static bool restoreToolResultContentInPlace(SessionEvent& ev);
 
   // 零分配顶层信封与轻量字段提取（用于跳过历史大载荷 JSON DOM 解析）
   static bool scanEventEnvelope(std::string_view line, SessionEventEnvelope& out) noexcept;

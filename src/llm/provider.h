@@ -85,6 +85,8 @@ public:
   virtual ~ILlmProvider() = default;
   virtual ProviderInfo info() const = 0;
   virtual RetryPolicy retryPolicy() const { return {}; }
+  // 仅 DeepSeek 官方推理端点支持附带 sessionLogSlice 增量上传（对齐原版域名门控）
+  virtual bool supportsDeepSeekSessionLogUpload() const noexcept { return false; }
 
   // 执行流式生成调用：每产生一个增量块即时回调 on_chunk；支持 std::stop_token 与重试
   virtual Result<void> generateStream(

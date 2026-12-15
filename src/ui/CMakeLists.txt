@@ -118,6 +118,7 @@ add_library(dsh_ui STATIC
   state/app_controller_plugin.cpp
   state/app_controller_plugin_ext.cpp
   state/app_controller_projection.cpp
+  state/app_controller_history.cpp
   state/app_controller_session.cpp
   state/app_controller_sidebar.cpp
   state/app_controller_ssh.cpp

@@ -199,6 +199,48 @@ public:
 
   RetryPolicy retryPolicy() const override { return retry_; }
 
+  bool supportsDeepSeekSessionLogUpload() const noexcept override {
+    if (profile_.protocol != "deepseek-messages") return false;
+    std::string_view url = profile_.base_url;
+    // 仅允许 https 官方端点；零分配校验协议、端口范围（1..65535）与主机字符，拒绝 userinfo(@) 并将反斜杠视为路径分隔符
+    constexpr std::string_view kHttps = "https://";
+    if (url.size() <= kHttps.size()) return false;
+    for (size_t i = 0; i < kHttps.size(); ++i) {
+      if (std::tolower(static_cast<unsigned char>(url[i])) != kHttps[i]) return false;
+    }
+    url.remove_prefix(kHttps.size());
+    const size_t delim = url.find_first_of("/?#\\");
+    if (delim != std::string_view::npos) url = url.substr(0, delim);
+    if (url.empty() || url.find('@') != std::string_view::npos || url.front() == '[') return false;
+    if (const size_t colon = url.rfind(':'); colon != std::string_view::npos) {
+      const std::string_view port = url.substr(colon + 1);
+      if (port.empty() || port.size() > 5) return false;
+      uint32_t port_num = 0;
+      for (char c : port) {
+        if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+        port_num = port_num * 10u + static_cast<uint32_t>(c - '0');
+      }
+      if (port_num == 0 || port_num > 65535u) return false;
+      url = url.substr(0, colon);
+    }
+    if (url.empty()) return false;
+    for (char c : url) {
+      const unsigned char uc = static_cast<unsigned char>(c);
+      if (!std::isalnum(uc) && c != '.' && c != '-') return false;
+    }
+    auto eqLower = [](std::string_view a, std::string_view b) noexcept {
+      if (a.size() != b.size()) return false;
+      for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) != b[i]) return false;
+      }
+      return true;
+    };
+    constexpr std::string_view kRoot = "deepseek.com";
+    constexpr std::string_view kSub = ".deepseek.com";
+    return eqLower(url, kRoot) ||
+           (url.size() > kSub.size() && eqLower(url.substr(url.size() - kSub.size()), kSub));
+  }
+
   Result<void> generateStream(const GenerateRequest& req,
                               const ChunkCallback& on_chunk,
                               std::stop_token stop) override {

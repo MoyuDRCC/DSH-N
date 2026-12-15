@@ -27,6 +27,7 @@ struct ResidentSessionEntry {
   ResidencyState state = ResidencyState::MetadataOnly;
   uint32_t pin_count = 0;
   compat::SessionSummary summary;
+  std::wstring flight_key;
   std::optional<compat::LoadedSession> cold_log;
   std::shared_ptr<AgentLoop> live_agent;
 };
@@ -43,6 +44,7 @@ public:
                  std::shared_ptr<EventBus> bus,
                  size_t max_inactive_resident = 1);
 
+  void setRunningJobCheck(std::function<bool(std::string_view)> check);
   void setWorldResolver(SessionWorldResolver resolver);
   void setInteractionGate(IUserInteractionGate* gate);
   void setDefaultApprovalCallback(ApprovalCallback cb);
@@ -77,12 +79,35 @@ public:
   size_t residentCount() const;
   size_t maxInactiveResident() const noexcept { return max_inactive_resident_; }
   void evictIdleSessions();
+  // 仅释放已离开且没有外部使用者的大型空闲实例。
+  void releaseLargeIdleSession(const std::string& session_id);
 
 private:
+  struct LeaseFence {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::unordered_map<std::wstring, size_t> active_leases;
+  };
+
+  struct EvictedResident {
+    std::string session_id;
+    std::wstring flight_key;
+    std::shared_ptr<AgentLoop> live_agent;
+    std::optional<compat::LoadedSession> cold_log;
+  };
+
   // 按需单会话定位磁盘摘要并回填 entries_ 索引，避免全盘扫描
   std::optional<compat::SessionSummary> lookupAndCacheSummary(std::string_view session_id) const;
   void touchLruLocked(const std::string& id);
-  std::vector<std::string> enforceLruLocked();
+  std::shared_ptr<AgentLoop> makeTrackedAgentLoop(const std::wstring& flight_key,
+                                                  compat::SessionWriteHandle handle,
+                                                  std::vector<compat::SessionEvent> initial_events,
+                                                  AgentOptions resolved_opts);
+  std::vector<EvictedResident> collectLruEvictionsLocked(size_t reserve = 0,
+                                                         std::string_view exclude_session_id = {});
+  void finishEvictionsUnlocked(std::vector<EvictedResident> evicted, bool publish_disposed);
+  std::function<bool(std::string_view)> has_running_jobs_;
+  std::shared_ptr<LeaseFence> lease_fence_;
 
   std::shared_ptr<compat::SessionStore> store_;
   std::shared_ptr<llm::ProviderRegistry> providers_;

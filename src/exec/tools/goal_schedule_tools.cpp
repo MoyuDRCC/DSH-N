@@ -80,7 +80,10 @@ public:
                                        const std::shared_ptr<agent::SessionManager>& smgr) {
     if (smgr) {
       if (auto loop = smgr->findLiveSession(session_id)) {
-        if (auto replayed = agent::reconstructActiveGoal(loop->eventsSnapshot())) {
+        auto replayed = loop->withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
+          return agent::reconstructActiveGoal(evs);
+        });
+        if (replayed) {
           std::scoped_lock lk(mu_);
           cache_[std::string(session_id)] = *replayed;
           return replayed;

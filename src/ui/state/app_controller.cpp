@@ -144,6 +144,10 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
   slash_commands_ = std::make_shared<agent::SlashCommandRegistry>();
   session_mgr_ = std::make_shared<agent::SessionManager>(
       session_store_, providers_, tools_, att_store_, bus_, 1);
+  session_mgr_->setRunningJobCheck([](std::string_view sid) {
+    const auto jobs = exec::BackgroundJobManager::shared().listJobs(sid);
+    return std::any_of(jobs.begin(), jobs.end(), [](const auto& job) { return job.running; });
+  });
   session_mgr_->setWorldResolver(
       [wr = world_registry_, smgr_weak = std::weak_ptr<agent::SessionManager>(session_mgr_)](
           std::string_view sid, std::string_view ws) {
@@ -870,17 +874,21 @@ bool AppController::hasNextTurnQueue() const noexcept {
 std::vector<std::wstring> AppController::sessionPromptHistory() const {
   if (active_session_id_.empty()) return {};
   std::vector<std::wstring> out;
+  auto append = [&](std::wstring clean) {
+    if (const size_t pos = clean.find(L"\n\n[Attached files]"); pos != std::wstring::npos) {
+      clean.resize(pos);
+    }
+    while (!clean.empty() && std::iswspace(clean.back())) clean.pop_back();
+    if (!clean.empty() && (out.empty() || out.back() != clean)) out.push_back(std::move(clean));
+  };
+  for (const auto& entry : earlier_prompts_) if (entry.first < active_loaded_from_turn_) append(entry.second);
   for (const auto& it : active_items_) {
     if ((it.kind == ChatDisplayItem::Kind::User || it.kind == ChatDisplayItem::Kind::Steering) &&
         !it.body.empty()) {
-      std::wstring clean = it.body;
-      if (const size_t pos = clean.find(L"\n\n[Attached files]"); pos != std::wstring::npos) {
-        clean.resize(pos);
-      }
-      while (!clean.empty() && std::iswspace(clean.back())) clean.pop_back();
-      if (!clean.empty() && (out.empty() || out.back() != clean)) out.push_back(std::move(clean));
+      append(it.body);
     }
   }
+  for (const auto& entry : earlier_prompts_) if (entry.first >= active_loaded_from_turn_) append(entry.second);
   return out;
 }
 

@@ -30,10 +30,20 @@ std::shared_ptr<AgentLoop> TeamService::resolveLiveRoot(std::string_view caller_
   return root_id.empty() ? nullptr : smgr->findLiveSession(root_id);
 }
 
+namespace {
+
+TeamState replayTeamFromLoop(const AgentLoop& loop) {
+  return loop.withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+    return replayTeamState(loop.sessionId(), evs);
+  });
+}
+
+}  // namespace
+
 bool TeamService::isEnabled(std::string_view caller_session_id) const {
   auto root = resolveLiveRoot(caller_session_id);
   if (!root) return false;
-  const auto st = replayTeamState(root->sessionId(), root->eventsSnapshot());
+  const auto st = replayTeamFromLoop(*root);
   return st.enabled.value_or(false);
 }
 
@@ -52,7 +62,7 @@ Result<void> TeamService::setEnabled(std::string_view root_session_id, bool enab
     return Error::make(ErrorDomain::Tool, "TEAM_LEAD_REQUIRED", "change Team mode from the root Session");
   }
 
-  const auto st = replayTeamState(target->sessionId(), target->eventsSnapshot());
+  const auto st = replayTeamFromLoop(*target);
   if (st.enabled.value_or(false) == enabled && st.enabled.has_value()) {
     return Result<void>::success();
   }
@@ -65,7 +75,7 @@ Result<void> TeamService::initNewRootIfDefaultEnabled(const std::shared_ptr<Agen
   if (hdr.origin.has_value() && *hdr.origin == "subagent") return Result<void>::success();
 
   std::scoped_lock lk(tx_mu_);
-  const auto st = replayTeamState(root_loop->sessionId(), root_loop->eventsSnapshot());
+  const auto st = replayTeamFromLoop(*root_loop);
   if (st.enabled.has_value()) return Result<void>::success();
   return root_loop->appendTeamEvent("team/mode", nlohmann::json{{"enabled", true}});
 }
@@ -75,7 +85,7 @@ Result<TeamProjection> TeamService::projectionFor(std::string_view caller_sessio
   if (!root) {
     return Error::make(ErrorDomain::Tool, "UNAUTHORIZED", "Caller has no active Team root session");
   }
-  const auto st = replayTeamState(root->sessionId(), root->eventsSnapshot());
+  const auto st = replayTeamFromLoop(*root);
   return buildTeamProjection(st);
 }
 
@@ -151,7 +161,7 @@ Result<TeamTaskView> TeamService::createTask(std::string_view caller_session_id,
     return Error::make(ErrorDomain::Tool, "UNAUTHORIZED", "Caller has no active Team root session");
   }
 
-  auto state = replayTeamState(root->sessionId(), root->eventsSnapshot());
+  auto state = replayTeamFromLoop(*root);
   if (state.failure.has_value()) {
     return Error::make(ErrorDomain::Tool, "TEAM_STATE_CORRUPT", *state.failure);
   }
@@ -218,7 +228,7 @@ Result<TeamTaskView> TeamService::getTask(std::string_view caller_session_id,
   if (!root) {
     return Error::make(ErrorDomain::Tool, "UNAUTHORIZED", "Caller has no active Team root session");
   }
-  auto state = replayTeamState(root->sessionId(), root->eventsSnapshot());
+  auto state = replayTeamFromLoop(*root);
   if (state.failure.has_value()) {
     return Error::make(ErrorDomain::Tool, "TEAM_STATE_CORRUPT", *state.failure);
   }
@@ -241,7 +251,7 @@ Result<std::vector<TeamTaskView>> TeamService::listTasks(std::string_view caller
   if (!root) {
     return Error::make(ErrorDomain::Tool, "UNAUTHORIZED", "Caller has no active Team root session");
   }
-  auto state = replayTeamState(root->sessionId(), root->eventsSnapshot());
+  auto state = replayTeamFromLoop(*root);
   if (state.failure.has_value()) {
     return Error::make(ErrorDomain::Tool, "TEAM_STATE_CORRUPT", *state.failure);
   }
@@ -271,7 +281,7 @@ Result<TeamTaskView> TeamService::updateTask(std::string_view caller_session_id,
   const std::string root_id = root->sessionId();
   const std::string caller_id(caller_session_id);
 
-  auto state = replayTeamState(root_id, root->eventsSnapshot());
+  auto state = replayTeamFromLoop(*root);
   if (state.failure.has_value()) {
     return Error::make(ErrorDomain::Tool, "TEAM_STATE_CORRUPT", *state.failure);
   }

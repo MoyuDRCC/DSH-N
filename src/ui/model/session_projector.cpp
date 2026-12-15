@@ -1,6 +1,7 @@
 #include "ui/model/session_projector.h"
 
 #include "base/utf.h"
+#include "compat/session_store.h"
 
 #include <algorithm>
 #include <cctype>
@@ -430,6 +431,14 @@ void SessionViewProjector::applySurfaceLedger(std::string_view ev_type,
 }
 
 void SessionViewProjector::feed(const compat::SessionEvent& ev) {
+  if (ev.type == "tool/result" && !ev.packed_tool_content.empty()) {
+    // 入口统一按需解包一次，保证轨迹投影、Prompt Surface 字节账本与卡片渲染全部读取完整正文且无重复解压；
+    // 解包失败时保留原压缩副本并终止本条处理，杜绝空正文或递归风险
+    compat::SessionEvent unpacked = ev;
+    if (!compat::SessionStore::restoreToolResultContentInPlace(unpacked)) return;
+    feed(unpacked);
+    return;
+  }
   // 每条事件局部序号归 1，保证 (ev.seq << 16) | event_local_id_ 在任意局部区间投影下完全确定
   event_local_id_ = 1;
   if (ev.time_ms > 0) {

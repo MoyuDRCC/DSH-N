@@ -508,8 +508,8 @@ Result<SessionViewProjector::TurnRangeSlice> SessionViewProjector::projectTurnRa
   if (!res) return res.error();
 
   ProjectedSessionView view = range_proj.finish();
-  // 历史前插切片绝不是会话末尾轮，清除 TurnTail::is_final_turn
-  if (!view.items.empty() && view.items.back().kind == ChatDisplayItem::Kind::TurnTail) {
+  // 向后翻页可能到达真正的末轮，此时保留末轮操作。
+  if (!index.turns.empty() && to_turn < index.turns.back().turn && !view.items.empty() && view.items.back().kind == ChatDisplayItem::Kind::TurnTail) {
     view.items.back().is_final_turn = false;
   }
 

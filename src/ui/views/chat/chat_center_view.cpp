@@ -550,7 +550,7 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
           const bool has_older_banner = ctrl->unloadedTurnCount() > 0 && !visible_indices->empty();
           const size_t header_rows = has_older_banner ? 1u : 0u;
           const bool has_streaming_tail = ctrl->isAgentRunning() || ctrl->isTailHolding();
-          const size_t total_vrows = header_rows + visible_indices->size() + (has_streaming_tail ? 1u : 0u);
+          const size_t total_vrows = header_rows + visible_indices->size() + (has_streaming_tail || ctrl->hasLaterTurns() ? 1u : 0u);
 
           // 计算会话切换平滑过渡透明度与微位移：
           // 1) 加载期离场快速淡出（110ms 1→0）；2) 新会话首帧静默完成滚动定位（0）；3) 落位后 160ms 柔和淡入上滑
@@ -577,7 +577,7 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
             cvl.itemSize = 56.f;
             cvl.gap = 0.f;
             cvl.overscan = 5;
-            cvl.stickToBottom = true;
+            cvl.stickToBottom = !ctrl->hasLaterTurns();
             cvl.smoothStick = true;
             cvl.stickSmoothingMs = 68.f;
             cvl.stickThreshold = 25.f;
@@ -586,7 +586,7 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
               // 直接挂载在非受控滚动回调上，彻底消除 overscan / 高卡片区间内 onVisibleRange 不触发的盲区
               if (chat_vl->suppress_prefetch_scroll || !chat_vl->has_api ||
                   ctrl->isLoadingActiveSession() || ctrl->isLoadingOlderTurns() ||
-                  ctrl->unloadedTurnCount() <= 0) {
+                  (ctrl->unloadedTurnCount() <= 0 && !ctrl->hasLaterTurns())) {
                 return;
               }
               const bool sticking = chat_vl->api.isSticking ? chat_vl->api.isSticking() : true;
@@ -595,14 +595,26 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
               const float trigger_band = std::min(720.f, max_s * 0.4f);
               const bool upward_or_at_top =
                   (next_off < prev_off - 0.01f) || (next_off <= 1.f && prev_off <= 1.f);
-              if (!sticking && max_s > 40.f && upward_or_at_top && next_off <= trigger_band) {
+              const bool downward_or_at_bottom =
+                  (next_off > prev_off + 0.01f) || (next_off >= max_s - 1.f && prev_off >= max_s - 1.f);
+              const bool backward = ctrl->unloadedTurnCount() > 0 && !sticking && max_s > 40.f &&
+                                    upward_or_at_top && next_off <= trigger_band;
+              const bool forward = ctrl->hasLaterTurns() && max_s > 40.f &&
+                                   downward_or_at_bottom && next_off >= max_s - trigger_band;
+              if (forward || backward) {
                 const uint64_t cur_gen = ctrl->chatViewGeneration();
                 if (chat_vl->prefetch_requested_gen != cur_gen) {
                   chat_vl->prefetch_requested_gen = cur_gen;
                   const uint64_t expected_switch = chat_vl->seen_switch;
-                  el::postDelayed(0.0, [ctrl, expected_switch]() {
+                  el::postDelayed(0.0, [ctrl, chat_vl, expected_switch, forward]() {
                     if (ctrl->sessionSwitchSeq() != expected_switch) return;
-                    ctrl->loadEarlierTurns(8, 0);
+                    if (forward) ctrl->loadLaterTurns();
+                    else ctrl->loadEarlierTurns(8, 0);
+                    // 若请求因竞态或执行态未实际发起加载，立即复位防重入闩锁避免后续预取永久停滞
+                    if (!ctrl->isLoadingOlderTurns() &&
+                        chat_vl->prefetch_requested_gen == ctrl->chatViewGeneration()) {
+                      chat_vl->prefetch_requested_gen = 0;
+                    }
                   });
                 }
               }
@@ -621,6 +633,7 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
               const size_t vis_i = v_idx - header_rows;
               if (has_streaming_tail && vis_i >= visible_indices->size()) return 0xFFFF'FFFE'0000'0001ULL;
               const auto& cur_items = ctrl->activeItems();
+              if (vis_i >= visible_indices->size() && ctrl->hasLaterTurns()) return 0xFFFF'FFFE'0000'0002ULL;
               if (vis_i >= visible_indices->size() || (*visible_indices)[vis_i] >= cur_items.size()) return 0u;
               return cur_items[(*visible_indices)[vis_i]].stable_id;
             };
@@ -713,7 +726,7 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
               const size_t v_first = (first > header_rows) ? (first - header_rows) : 0u;
               const size_t v_last = (last > header_rows) ? (last - header_rows) : 0u;
               int detected = 0;
-              if (v_last >= visible_indices->size() && chat_vl->has_api && chat_vl->api.isSticking && chat_vl->api.isSticking()) {
+              if (!ctrl->hasLaterTurns() && v_last >= visible_indices->size() && chat_vl->has_api && chat_vl->api.isSticking && chat_vl->api.isSticking()) {
                 if (!ctrl->activeTurnNav().empty()) detected = ctrl->activeTurnNav().back().turn;
               }
               if (detected <= 0 && v_first < v_last) {
@@ -797,7 +810,7 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
                                     bp.wrap = false;
                                     el::ui::Text(bp);
                                   });
-                              if (!loading_older && unloaded > batch) {
+                              if (!loading_older && unloaded > batch && !ctrl->isAgentRunning()) {
                                 renderHoverSurface(
                                     el::LayoutKind::Row,
                                     el::Mod()
@@ -807,12 +820,13 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
                                         .cursorShape(el::CursorShape::Hand),
                                     el::Color(0u), pal.bg_hover, 15.f, el::Color(0u), 0.f,
                                     el::ui::makeClickHandler([ctrl]() {
-                                      ctrl->loadEarlierTurns(0, 0);
+                                      // 使用有界滑窗直接跳转到首轮，避免一次性物化数百轮导致内存尖峰或尾部被立即裁掉
+                                      ctrl->loadEarlierTurnsToTurn(1);
                                     }),
                                     [&]() {
                                       el::FontSpec af = el::Tok::font(el::Tk::kFontBase);
                                       af.size = 12.f;
-                                      el::ui::TextProps ap{ctrl->tr(L"全部加载", L"Load all"),
+                                      el::ui::TextProps ap{ctrl->tr(L"跳到开头", L"Jump to start"),
                                                            el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
                                       ap.fontSpec = &af;
                                       ap.wrap = false;
@@ -827,6 +841,47 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
 
               const size_t vis_i = v_idx - header_rows;
               const auto& cur_items = ctrl->activeItems();
+              if (!has_streaming_tail && vis_i >= visible_indices->size() && ctrl->hasLaterTurns()) {
+                // 居中展示底部后续轮次加载条，与顶部历史加载条风格及加载态反馈保持一致
+                const bool loading_newer = ctrl->isLoadingOlderTurns();
+                const std::wstring newer_lbl =
+                    loading_newer ? std::wstring(ctrl->tr(L"正在加载后续轮次…", L"Loading newer turns…"))
+                                  : std::wstring(ctrl->tr(L"加载后续轮次", L"Load newer turns"));
+                el::ui::Column(
+                    el::Mod().fillMaxWidth().padding(32.f, 8.f, 32.f + panel_end_inset, 12.f),
+                    [&]() {
+                      renderCenteredColumn(ctrl, content_w, 64.f, 0.f, [&]() {
+                        el::ui::Row(
+                            el::Mod()
+                                .fillMaxWidth()
+                                .justifyContent(el::Justify::Center)
+                                .alignItems(el::Align::Center),
+                            [&]() {
+                              renderHoverSurface(
+                                  el::LayoutKind::Row,
+                                  el::Mod()
+                                      .fixedHeight(30.f)
+                                      .padding(12.f, 0.f)
+                                      .alignItems(el::Align::Center)
+                                      .cursorShape(loading_newer ? el::CursorShape::Arrow : el::CursorShape::Hand),
+                                  pal.bg_surface, pal.bg_hover, 15.f, pal.border_card, 1.f,
+                                  el::ui::makeClickHandler([ctrl, loading_newer]() {
+                                    if (!loading_newer) ctrl->loadLaterTurns();
+                                  }),
+                                  [&]() {
+                                    el::FontSpec bf = el::Tok::font(el::Tk::kFontBase);
+                                    bf.size = 12.f;
+                                    bf.weight = 500;
+                                    el::ui::TextProps label{newer_lbl, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+                                    label.fontSpec = &bf;
+                                    label.wrap = false;
+                                    el::ui::Text(label);
+                                  });
+                            });
+                      });
+                    });
+                return;
+              }
               auto kindAt = [&](size_t idx) -> std::optional<ChatDisplayItem::Kind> {
                 if (idx < visible_indices->size() && (*visible_indices)[idx] < cur_items.size()) {
                   return cur_items[(*visible_indices)[idx]].kind;
@@ -1247,10 +1302,10 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
             }
 
             // 悬浮「回到底部」圆形按钮（仅当实际可滚动且距底超过 25px 时显现，避免短列表误显）
-            const bool show_to_bottom =
+            const bool show_to_bottom = ctrl->hasLaterTurns() || (
                 !at_bottom_ui.get() &&
                 (!chat_vl->has_api || !chat_vl->api.maxScroll || !chat_vl->api.currentOffset ||
-                 (chat_vl->api.maxScroll() - chat_vl->api.currentOffset()) > 25.f);
+                 (chat_vl->api.maxScroll() - chat_vl->api.currentOffset()) > 25.f));
             const float right_pad = std::max(32.f + panel_end_inset, (pane_w - content_w + panel_end_inset) * 0.5f);
             el::EmitSpec to_bot_wrap;
             to_bot_wrap.kind = el::ComponentKind::Box;
@@ -1281,7 +1336,12 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
                         spec.draw = drawToBottomBtn;
                         spec.interactionPaint = el::InteractionPaintPolicy::Animated;
                         spec.hitTestable = true;
-                        spec.onEvent = el::ui::makeClickHandler([chat_vl]() {
+                        spec.onEvent = el::ui::makeClickHandler([ctrl, chat_vl]() {
+                          if (ctrl->hasLaterTurns()) {
+                            // 回到最新尾窗为异步重载，待尾窗落盘投影应用完成后再自动贴底滚动
+                            ctrl->returnToLatestTurns();
+                            return;
+                          }
                           if (chat_vl->has_api) {
                             if (chat_vl->api.scrollToEndSmooth) chat_vl->api.scrollToEndSmooth(220);
                             else if (chat_vl->api.scrollToEnd) chat_vl->api.scrollToEnd();

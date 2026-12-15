@@ -319,9 +319,15 @@ public:
       child_opts.system_prompt = resolved.system_prompt;
     }
 
-    auto child_res = fork_mode_
-                         ? coord.forkChild(parent_loop->sessionHeader(), parent_loop->eventsSnapshot(), child_opts)
-                         : coord.spawnChild(parent_loop->sessionHeader(), child_opts);
+    Result<std::shared_ptr<agent::AgentLoop>> child_res =
+        Error::make(ErrorDomain::Internal, "UNSET", "Uninitialized child session result");
+    if (fork_mode_) {
+      auto parent_snap = parent_loop->tryEventsSnapshot();
+      if (!parent_snap) return {parent_snap.error().message, true};
+      child_res = coord.forkChild(parent_loop->sessionHeader(), parent_snap.value(), child_opts);
+    } else {
+      child_res = coord.spawnChild(parent_loop->sessionHeader(), child_opts);
+    }
     if (!child_res) return {child_res.error().message, true};
 
     auto child = child_res.value();
@@ -354,20 +360,21 @@ public:
       if (base.size() > 32) base.resize(32);
 
       std::unordered_set<std::string> used;
-      const auto parent_evs = parent_loop->eventsSnapshot();
-      size_t own_start = 0;
-      for (size_t i = 0; i < parent_evs.size(); ++i) {
-        if (parent_evs[i].type == "session/end-seed" && parent_evs[i].data.is_object() &&
-            parent_evs[i].data.value("inherited", false)) {
-          own_start = i + 1;
+      parent_loop->withEventsRead([&](const std::vector<compat::SessionEvent>& parent_evs) {
+        size_t own_start = 0;
+        for (size_t i = 0; i < parent_evs.size(); ++i) {
+          if (parent_evs[i].type == "session/end-seed" && parent_evs[i].data.is_object() &&
+              parent_evs[i].data.value("inherited", false)) {
+            own_start = i + 1;
+          }
         }
-      }
-      for (size_t i = own_start; i < parent_evs.size(); ++i) {
-        if (parent_evs[i].type == "subagent/catalog" && parent_evs[i].data.is_object()) {
-          const std::string n = parent_evs[i].data.value("name", std::string{});
-          if (!n.empty()) used.insert(n);
+        for (size_t i = own_start; i < parent_evs.size(); ++i) {
+          if (parent_evs[i].type == "subagent/catalog" && parent_evs[i].data.is_object()) {
+            const std::string n = parent_evs[i].data.value("name", std::string{});
+            if (!n.empty()) used.insert(n);
+          }
         }
-      }
+      });
       if (!used.contains(base)) return base;
       for (int k = 2; k < 1000; ++k) {
         const std::string suf = "-" + std::to_string(k);
@@ -423,7 +430,7 @@ public:
     }
 
     std::string final_reply;
-    const auto msgs = agent::deriveMessages(child->eventsSnapshot());
+    const auto msgs = child->deriveMessagesSnapshot();
     for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
       if (it->role == llm::Message::Role::Assistant) {
         for (const auto& blk : it->content) {

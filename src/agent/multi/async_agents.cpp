@@ -280,7 +280,7 @@ void AsyncAgentRegistry::hydrateSubagentTreeFromLogs(std::string_view root_or_pa
 
 std::string AsyncAgentRegistry::extractLastAssistantReply(const std::shared_ptr<AgentLoop>& loop) {
   if (!loop) return {};
-  const auto msgs = deriveMessages(loop->eventsSnapshot());
+  const auto msgs = loop->deriveMessagesSnapshot();
   for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
     if (it->role == llm::Message::Role::Assistant) {
       std::string reply;
@@ -466,6 +466,8 @@ void AsyncAgentRegistry::launchWorkerLocked(const std::shared_ptr<AgentSlot>& sl
       if (driver && !slot->parent_session_id.empty()) {
         const InboxTarget tgt =
             (p && p->status() == AgentStatus::Running) ? InboxTarget::Steering : InboxTarget::NextTurn;
+        // 唤醒父会话前主动释放栈上强引用，防止父会话若刚被淘汰时在 LeaseFence 处自锁
+        p.reset();
         (void)driver->wakeSession(slot->parent_session_id, std::move(notice), std::move(src_meta), tgt);
       } else if (p) {
         p->enqueueMessageWithSource(std::move(notice), std::move(src_meta), InboxTarget::Steering);

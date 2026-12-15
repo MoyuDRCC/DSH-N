@@ -149,8 +149,9 @@ std::vector<compat::SessionEvent> AppController::activeSessionEvents() const {
     if (auto loaded = session_store_->readSession(active_log_path_); loaded) {
       return std::move(loaded.value().events);
     }
+  } else if (auto ag = findLiveAgentFor(active_session_id_)) {
+    if (auto snap = ag->tryEventsSnapshot(); snap) return std::move(snap.value());
   }
-  if (auto ag = findLiveAgentFor(active_session_id_)) return ag->eventsSnapshot();
   return {};
 }
 
@@ -170,7 +171,9 @@ void AppController::loadActiveSessionEventsAsync(
         evs = std::move(loaded.value().events);
       }
     } else if (ag) {
-      evs = ag->eventsSnapshot();
+      if (auto snap = ag->tryEventsSnapshot(); snap) {
+        evs = std::move(snap.value());
+      }
     }
     cb(std::move(sid), gen, std::move(evs));
   });

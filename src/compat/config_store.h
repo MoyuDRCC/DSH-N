@@ -145,7 +145,7 @@ struct NativeUiConfig {
   std::string link_opening = "sidebar";       // "sidebar" 应用内侧边栏 | "new-tab" 默认浏览器
   bool show_usage_stats = true;          // 对话流显示 Token 与耗时胶囊
   bool action_cards_enabled = true;      // 个性化推荐卡片开关
-  bool session_log_upload_enabled = true;   // 官方 API 上传 Session Log 开关（对齐原版默认 true）
+  bool session_log_upload_enabled = false;  // 仅在用户明确开启时向官方 API 上传会话日志
   bool tray_notice_shown = false;           // 首次最小化至托盘的系统通知是否已展示
   bool composer_preset_notice_dismissed = false;  // 未记录预设会话的底部模式切换引导气泡是否已关闭
   bool worktree_use_branch_prefix = false;        // Worktree 自动新建分支是否附加前缀

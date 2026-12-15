@@ -1,5 +1,7 @@
 #include "compat/session_store.h"
 
+#include "base/log.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -874,6 +876,76 @@ std::vector<SessionEvent> SessionStore::buildForkSeed(const std::vector<SessionE
   marker.data = {{"inherited", true}};
   seed.push_back(std::move(marker));
   return seed;
+}
+
+bool SessionStore::packToolResultContent(SessionEvent& ev) {
+  if (ev.type != "tool/result" || !ev.packed_tool_content.empty() || !ev.data.is_object()) return false;
+  auto mit = ev.data.find("message");
+  if (mit == ev.data.end() || !mit->is_object()) return false;
+  auto cit = mit->find("content");
+  if (cit == mit->end() || (!cit->is_array() && !cit->is_string())) return false;
+
+  // 先 O(块数) 估算正文长度，未达 8 KiB 阈值直接跳过，避免对小输出产生 dump/压缩开销
+  constexpr size_t kMinPackBytes = 8192u;
+  size_t rough_bytes = 0;
+  if (cit->is_string()) {
+    rough_bytes = cit->get_ref<const std::string&>().size();
+  } else {
+    for (const auto& blk : *cit) {
+      if (!blk.is_object()) continue;
+      if (auto tit = blk.find("text"); tit != blk.end() && tit->is_string()) {
+        rough_bytes += tit->get_ref<const std::string&>().size();
+      } else if (auto dit = blk.find("data"); dit != blk.end() && dit->is_string()) {
+        rough_bytes += dit->get_ref<const std::string&>().size();
+      }
+      if (rough_bytes >= kMinPackBytes) break;
+    }
+  }
+  if (rough_bytes < kMinPackBytes) return false;
+
+  const std::string raw = cit->dump();
+  if (raw.size() < kMinPackBytes) return false;
+  auto compressed = compressZstdFrame(raw, /*compression_level=*/1);
+  if (!compressed) return false;
+  // 仅在压缩收益达到 30% 以上时保留压缩态，低压缩率/随机载荷保持原文避免双重开销
+  if (compressed.value().size() * 100u >= raw.size() * 70u) return false;
+
+  ev.packed_tool_content = std::move(compressed.value());
+  ev.packed_tool_content.shrink_to_fit();
+  *cit = nlohmann::json::array();
+  ev.raw_data_bytes = 0;
+  return true;
+}
+
+nlohmann::json SessionStore::unpackToolResultContent(const SessionEvent& ev) {
+  if (ev.packed_tool_content.empty()) return {};
+  const auto bytes = std::span<const uint8_t>(
+      reinterpret_cast<const uint8_t*>(ev.packed_tool_content.data()), ev.packed_tool_content.size());
+  auto decoded = decompressFirstZstdFrame(bytes);
+  if (!decoded) return {};
+  try {
+    return nlohmann::json::parse(decoded.value());
+  } catch (...) {
+    return {};
+  }
+}
+
+bool SessionStore::restoreToolResultContentInPlace(SessionEvent& ev) {
+  if (ev.packed_tool_content.empty()) return true;
+  nlohmann::json restored = unpackToolResultContent(ev);
+  if (restored.is_null() || !ev.data.is_object()) {
+    DSH_LOG_ERROR("compat", "Failed to restore packed tool/result content at seq=" + std::to_string(ev.seq));
+    return false;
+  }
+  auto mit = ev.data.find("message");
+  if (mit == ev.data.end() || !mit->is_object()) {
+    DSH_LOG_ERROR("compat", "Missing message object while restoring packed tool/result at seq=" + std::to_string(ev.seq));
+    return false;
+  }
+  (*mit)["content"] = std::move(restored);
+  ev.packed_tool_content.clear();
+  ev.packed_tool_content.shrink_to_fit();
+  return true;
 }
 
 }  // namespace dsh::compat

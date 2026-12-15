@@ -96,6 +96,11 @@ struct SessionEvent {
   std::vector<SessionSeq> source_event_seqs;
   // 保留未知顶层键以实现往返保真
   std::optional<nlohmann::json> extra_fields;
+  // 仅内存运行期无损压缩载荷：对尚未被遮蔽的大块 tool/result 正文（>=8 KiB 且压缩收益 >=30%）用 Zstd 1 级存储，不参与落盘
+  std::string packed_tool_content;
+  // 仅内存运行期锚点快照缓存：锚点后发生 SurfaceReplace 剪枝时缓存锚点时刻的文本/多模态估算 token（<0 表示未缓存）
+  int64_t cached_anchor_tokens_text = -1;
+  int64_t cached_anchor_tokens_vision = -1;
 };
 
 // 零分配顶层事件信封视图：用于单遍索引与轻量摘要扫描，避免对重型载荷构造 nlohmann::json DOM

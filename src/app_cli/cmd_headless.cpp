@@ -907,15 +907,17 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
     return emitHeadlessFailure(run_res.error().message, json_mode);
   }
 
-  // 从已持久化事件区间提取最终回答与终态原因
-  const auto all_events = loop->eventsSnapshot();
+  // 仅拉取本轮新增区间 [first_seq, nextSeq) 提取最终回答与终态原因，避免续聊大会话时全量回读历史
+  const auto tail_res = loop->tryEventsSnapshotFromSeq(static_cast<compat::SessionSeq>(first_seq));
   loop.reset();
   rt.shutdown();
+  if (!tail_res) {
+    return emitHeadlessFailure(tail_res.error().message, json_mode);
+  }
   bool turn_started = false;
   std::string final_answer;
   nlohmann::json final_reason = nullptr;
-  for (size_t i = first_seq; i < all_events.size(); ++i) {
-    const auto& ev = all_events[i];
+  for (const auto& ev : tail_res.value()) {
     if (ev.type == "turn/start") {
       turn_started = true;
       final_reason = nullptr;

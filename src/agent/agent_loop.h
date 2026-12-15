@@ -88,6 +88,7 @@ struct AgentOptions {
   bool session_log_upload_enabled = false;
   bool memory_compacted = false;
   uint64_t inherited_event_count = 0;
+  std::optional<compat::SessionSeq> pre_pruned_below_seq;
   SandboxMode sandbox_mode = SandboxMode::WorkspaceWrite;
   std::string approval_policy = "on-request";
   std::string permission_preset;  // "read-only" | "workspace-write" | "danger-full-access" | "auto"（空则由 sandbox/policy 推导）
@@ -189,22 +190,33 @@ public:
   // 控制当前进程生命周期内 Goal 自动推进是否武装（冷重载/错误/中断后自动解除，防止旧会话意外自启）
   void setGoalArmed(bool armed) noexcept { goal_armed_.store(armed, std::memory_order_release); }
   bool isGoalArmed() const noexcept { return goal_armed_.load(std::memory_order_acquire); }
+  bool hasRunningBackgroundSubagents() const;
 
   // 原子化串行执行 Goal 变更（与 runPendingTurns 自动续航/封顶严格互斥，避免 revision 竞争与非法回放顺序）
   Result<bool> mutateGoalEvent(
       const std::function<std::optional<std::pair<int64_t, nlohmann::json>>(
           const std::optional<GoalRecord>& cur)>& builder);
 
+  // 严格获取完整事件快照；若已裁剪区间的磁盘回读或内存压缩正文还原失败，返回明确错误，绝不静默返回残缺历史
+  Result<std::vector<compat::SessionEvent>> tryEventsSnapshot() const;
+  Result<std::vector<compat::SessionEvent>> tryEventsSnapshotFromSeq(compat::SessionSeq min_seq) const;
+  // 便捷快照接口（内部委托 tryEventsSnapshotFromSeq，失败时返回空向量而不返回裁剪后的残缺历史）
   std::vector<compat::SessionEvent> eventsSnapshot() const;
+  // 零拷贝直接投影当前活跃模型上下文，避免为读取最终消息而整表拷贝历史事件
+  std::vector<llm::Message> deriveMessagesSnapshot() const;
   // 零拷贝只读访问内存事件表（持共享叶锁，回调内仅允许纯内存只读操作，严禁回调 AgentLoop 写锁或做 IO）
   template <typename Fn>
   decltype(auto) withEventsRead(Fn&& fn) const {
     std::shared_lock<std::shared_mutex> lk(events_mu_);
     return fn(events_);
   }
+  bool hasPrunedHistoryAt(compat::SessionSeq seq) const noexcept {
+    return events_pruned_.load(std::memory_order_acquire) &&
+           seq <= pruned_below_seq_.load(std::memory_order_acquire);
+  }
   size_t eventCount() const noexcept;
   compat::SessionSeq nextSeq() const noexcept;
-  // 仅拷贝 seq >= min_seq 的尾部增量事件（供活跃轮次增量投影使用，避免全量深拷贝历史事件）
+  // 仅拷贝 seq >= min_seq 的尾部增量事件（内部委托 tryEventsSnapshotFromSeq，失败时返回空向量）
   std::vector<compat::SessionEvent> eventsSnapshotFromSeq(compat::SessionSeq min_seq) const;
   SessionRef makeSessionRef() const;
   AgentOptions options() const;
@@ -241,12 +253,15 @@ private:
   AgentOptions options_;
 
   mutable std::mutex run_turn_mu_;
-  mutable std::mutex goal_mu_;  // 串行保护 Goal 读写与续跑判定（锁序：goal_mu_ -> mu_ / events_mu_ / cancel_mu_）
+  mutable std::mutex goal_mu_;   // 串行保护 Goal 读写与续跑判定（锁序：goal_mu_ -> write_mu_ / mu_ / events_mu_ / cancel_mu_）
+  mutable std::mutex write_mu_;  // 串行保护磁盘追加与内存 events_ 追加同序（锁序：write_mu_ -> events_mu_，绝不嵌套 mu_）
   mutable std::mutex mu_;
-  mutable std::shared_mutex events_mu_;  // 叶锁：仅保护 events_，持锁期间禁止再获取 mu_ 或执行外部回调
+  mutable std::shared_mutex events_mu_;  // 叶锁：仅保护 events_，持锁期间禁止再获取 mu_ / write_mu_ 或执行外部回调
   std::vector<compat::SessionEvent> events_;
-  size_t initial_event_count_ = 0;
+  compat::SessionSeq initial_next_seq_ = 0;
   bool events_compacted_ = false;
+  std::atomic<bool> events_pruned_{false};
+  std::atomic<compat::SessionSeq> pruned_below_seq_{0};
   bool resumed_header_pending_ = false;
   AgentInbox inbox_;
   StreamListener listener_;

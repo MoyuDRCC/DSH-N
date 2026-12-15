@@ -455,12 +455,18 @@ Result<std::vector<compat::SessionEvent>> AppController::loadSessionEventsSnapsh
       }
     }
   }
+  std::shared_ptr<agent::AgentLoop> live;
+  if (log_path.empty()) {
+    live = findLiveAgentFor(session_id);
+    if (live && !live->logPath().empty()) log_path = live->logPath();
+  }
   if (!log_path.empty() && session_store_) {
     auto loaded = session_store_->readSession(log_path);
     if (loaded) return std::move(loaded.value().events);
+    return loaded.error();
   }
-  if (auto live = findLiveAgentFor(session_id)) {
-    return live->eventsSnapshot();
+  if (live) {
+    return live->tryEventsSnapshot();
   }
   return Error::make(ErrorDomain::Io, "SESSION_NOT_FOUND", "Session log path not found");
 }
@@ -484,6 +490,11 @@ void AppController::loadSessionEventsSnapshotAsync(
       }
     }
   }
+  std::shared_ptr<agent::AgentLoop> live;
+  if (log_path.empty()) {
+    live = findLiveAgentFor(session_id);
+    if (live && !live->logPath().empty()) log_path = live->logPath();
+  }
   if (!log_path.empty() && session_store_) {
     auto self = shared_from_this();
     pool_.submit([self, log_path, cb = std::move(on_done)]() mutable {
@@ -497,8 +508,15 @@ void AppController::loadSessionEventsSnapshotAsync(
     });
     return;
   }
-  if (auto live = findLiveAgentFor(session_id)) {
-    on_done(live->eventsSnapshot());
+  if (live) {
+    // 投递到后台线程池执行快照读取，避免在 UI 线程同步扫描磁盘或重入回调
+    auto self = shared_from_this();
+    pool_.submit([self, live = std::move(live), cb = std::move(on_done)]() mutable {
+      auto res = live->tryEventsSnapshot();
+      self->postUi([cb = std::move(cb), res = std::move(res)]() mutable {
+        cb(std::move(res));
+      }, el::PostScope::Recompose);
+    });
     return;
   }
   on_done(Error::make(ErrorDomain::Io, "SESSION_NOT_FOUND", "Session log path not found"));

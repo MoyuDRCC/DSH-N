@@ -592,13 +592,15 @@ public:
     SessionTimelineView rebuilt;
     rebuilt.session_id = sid;
     bool saw_any = false;
-    for (const auto& ev : live->eventsSnapshot()) {
-      if (ev.type == "turn/start") rebuilt.has_turn = true;
-      if (ev.type.starts_with("plugin:timeline") || ev.type == "session/end-seed") {
-        if (ev.type.starts_with("plugin:timeline")) saw_any = true;
-        applyRecordMut(rebuilt, ev.type, ev.data, ev.time_ms);
+    live->withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+      for (const auto& ev : evs) {
+        if (ev.type == "turn/start") rebuilt.has_turn = true;
+        if (ev.type.starts_with("plugin:timeline") || ev.type == "session/end-seed") {
+          if (ev.type.starts_with("plugin:timeline")) saw_any = true;
+          applyRecordMut(rebuilt, ev.type, ev.data, ev.time_ms);
+        }
       }
-    }
+    });
     std::function<void()> notify;
     {
       std::scoped_lock lk(mu_);

@@ -169,8 +169,10 @@ AcpServer::AcpServer(AcpServerDeps deps, JsonRpcPeer& peer)
             }
             if (auto mdef = deps_.providers->findModelDefinition(sel.provider, sel.model)) {
               ctx_win = static_cast<int>(mdef->context_window);
-              const auto evs = rec->loop->eventsSnapshot();
-              used_tokens = agent::measureConversationTokens(evs).total_tokens;
+              // 直接在共享锁内对内存活跃事件计量 Token，避免每次助手回复触发全量磁盘回读
+              used_tokens = rec->loop->withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
+                return agent::measureConversationTokens(evs).total_tokens;
+              });
             }
           }
 

@@ -3,6 +3,7 @@
 #include "base/crypto.h"
 #include "base/utf.h"
 #include "compat/locks.h"
+#include "compat/session_store.h"
 #include "compat/paths.h"
 
 #include <cctype>
@@ -252,6 +253,120 @@ int64_t computeDeepSeekAcceptedThroughSeq(const SessionHeader& header,
   return through_seq;
 }
 
+static std::optional<DeepSeekSessionLogSlice> makeLogSlice(
+    const SessionHeader& header, const std::vector<SessionEvent>& events,
+    const std::filesystem::path* path, int64_t after_seq, uint64_t inherited_event_count,
+    size_t max_bytes, const WireExecutionFacts& exec_facts) {
+  if (header.id.empty() || max_bytes == 0) return std::nullopt;
+  if (path && header.is_seeded && inherited_event_count == 0) {
+    // 种子会话若调用方未传入 inherited_event_count，则单遍轻量扫描 session/end-seed 对齐原版 seedLength
+    SessionStore store(path->parent_path().parent_path());
+    std::optional<uint64_t> last_inherited;
+    std::optional<uint64_t> last_any;
+    (void)store.scanSessionIndexed(
+        *path,
+        [&](const SessionEventEnvelope& env, std::string_view raw_line, uint32_t, int source_version) -> bool {
+          if (env.type != "session/end-seed") return true;
+          last_any = env.seq;
+          if (auto parsed = SessionStore::parseEventLine(raw_line, source_version);
+              parsed && parsed.value().data.is_object() && parsed.value().data.value("inherited", false)) {
+            last_inherited = env.seq;
+          }
+          return true;
+        });
+    if (last_inherited.has_value()) inherited_event_count = *last_inherited;
+    else if (last_any.has_value()) inherited_event_count = *last_any;
+  }
+
+  nlohmann::json envelope = {
+      {"version", 1},
+      {"sessionFormatVersion", header.version},
+      {"environment", buildWireEnvironment(exec_facts)},
+      {"session", serializeWireHeader(header, inherited_event_count)},
+      {"afterSeq", after_seq},
+      {"throughSeq", 0},
+      {"events", nlohmann::json::array()},
+  };
+
+  // 计算不含事件体与 throughSeq 位数的基础包络字节长度（减去占位符 '0' 的 1 字节）
+  const std::string base_dumped = envelope.dump();
+  if (base_dumped.size() >= max_bytes) return std::nullopt;
+  size_t running_bytes = base_dumped.size() - 1;
+
+  nlohmann::json wire_events = nlohmann::json::array();
+  SessionSeq last_seq = 0;
+  bool has_any = false;
+  bool stopped_normally = false;
+
+  auto append = [&](const SessionEvent& ev) {
+    if (static_cast<int64_t>(ev.seq) <= after_seq) return true;
+    if (ev.seq != (has_any ? last_seq + 1 : static_cast<SessionSeq>(after_seq + 1))) {
+      stopped_normally = true;
+      return false;
+    }
+    nlohmann::json wire_ev = serializeWireEvent(ev);
+    std::string ev_dumped;
+    try {
+      ev_dumped = wire_ev.dump();
+    } catch (...) {
+      stopped_normally = true;
+      return false;
+    }
+    const size_t sep_bytes = wire_events.empty() ? 0 : 1;
+    const size_t seq_digits = std::to_string(ev.seq).size();
+    const size_t next_bytes = running_bytes + sep_bytes + ev_dumped.size();
+    if (next_bytes + seq_digits > max_bytes) {
+      stopped_normally = true;
+      return false;
+    }
+    running_bytes = next_bytes;
+    last_seq = ev.seq;
+    has_any = true;
+    wire_events.push_back(std::move(wire_ev));
+    return true;
+  };
+  if (path) {
+    // 先快速校验文件头 session_id，再零 DOM 跳过 seq <= after_seq 的历史行；
+    // 命中 8MB 分片上限主动返回 false 时 scanSessionIndexed 会返回 SESSION_LOAD_SUPERSEDED，属于正常分片截断
+    SessionStore store(path->parent_path().parent_path());
+    auto hdr_check = store.readHeader(*path);
+    if (!hdr_check || hdr_check.value().header.id != header.id) return std::nullopt;
+    bool parse_failed = false;
+    auto scan = store.scanSessionIndexed(
+        *path,
+        [&](const SessionEventEnvelope& env, std::string_view raw_line, uint32_t, int source_version) -> bool {
+          if (static_cast<int64_t>(env.seq) <= after_seq) return true;
+          auto parsed = SessionStore::parseEventLine(raw_line, source_version);
+          if (!parsed) {
+            parse_failed = true;
+            return false;
+          }
+          parsed.value().seq = env.seq;
+          return append(parsed.value());
+        });
+    if (parse_failed) return std::nullopt;
+    if (!scan) {
+      if (!(stopped_normally && scan.error().code == "SESSION_LOAD_SUPERSEDED")) return std::nullopt;
+    } else if (!scan.value() || scan.value()->header.id != header.id) {
+      return std::nullopt;
+    }
+  } else {
+    for (const auto& ev : events) if (!append(ev)) break;
+  }
+
+  if (!has_any) return std::nullopt;
+
+  envelope["throughSeq"] = last_seq;
+  envelope["events"] = std::move(wire_events);
+  return DeepSeekSessionLogSlice{std::move(envelope), last_seq};
+}
+
+std::optional<DeepSeekSessionLogSlice> readDeepSeekSessionLogSlice(
+    const SessionHeader& header, const std::filesystem::path& path, int64_t after_seq,
+    uint64_t inherited_event_count, size_t max_bytes, const WireExecutionFacts& exec_facts) {
+  return makeLogSlice(header, {}, &path, after_seq, inherited_event_count, max_bytes, exec_facts);
+}
+
 std::optional<DeepSeekSessionLogSlice> buildDeepSeekSessionLogSlice(
     const SessionHeader& header,
     const std::vector<SessionEvent>& events,
@@ -276,51 +391,7 @@ std::optional<DeepSeekSessionLogSlice> buildDeepSeekSessionLogSlice(
     else if (last_any.has_value()) inherited_event_count = *last_any;
   }
 
-  nlohmann::json envelope = {
-      {"version", 1},
-      {"sessionFormatVersion", header.version},
-      {"environment", buildWireEnvironment(exec_facts)},
-      {"session", serializeWireHeader(header, inherited_event_count)},
-      {"afterSeq", after_seq},
-      {"throughSeq", 0},
-      {"events", nlohmann::json::array()},
-  };
-
-  // 计算不含事件体与 throughSeq 位数的基础包络字节长度（减去占位符 '0' 的 1 字节）
-  const std::string base_dumped = envelope.dump();
-  if (base_dumped.size() >= max_bytes) return std::nullopt;
-  size_t running_bytes = base_dumped.size() - 1;
-
-  nlohmann::json wire_events = nlohmann::json::array();
-  SessionSeq last_seq = 0;
-  bool has_any = false;
-
-  for (const auto& ev : events) {
-    if (static_cast<int64_t>(ev.seq) <= after_seq) continue;
-    nlohmann::json wire_ev = serializeWireEvent(ev);
-    std::string ev_dumped;
-    try {
-      ev_dumped = wire_ev.dump();
-    } catch (...) {
-      break;
-    }
-    const size_t sep_bytes = wire_events.empty() ? 0 : 1;
-    const size_t seq_digits = std::to_string(ev.seq).size();
-    const size_t next_bytes = running_bytes + sep_bytes + ev_dumped.size();
-    if (next_bytes + seq_digits > max_bytes) {
-      break;
-    }
-    running_bytes = next_bytes;
-    last_seq = ev.seq;
-    has_any = true;
-    wire_events.push_back(std::move(wire_ev));
-  }
-
-  if (!has_any) return std::nullopt;
-
-  envelope["throughSeq"] = last_seq;
-  envelope["events"] = std::move(wire_events);
-  return DeepSeekSessionLogSlice{std::move(envelope), last_seq};
+  return makeLogSlice(header, events, nullptr, after_seq, inherited_event_count, max_bytes, exec_facts);
 }
 
 }  // namespace dsh::compat

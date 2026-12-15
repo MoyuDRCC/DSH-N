@@ -712,10 +712,10 @@ nlohmann::json HarnessSdkServer::handleSessionWait(const nlohmann::json& params,
     if (stop.stop_requested() || lifetime_stop_.stop_requested()) {
       throw JsonRpcErrorException::internalError("session/wait cancelled");
     }
-    const size_t seq_before = rec->loop->eventsSnapshot().size();
+    const auto seq_before = rec->loop->nextSeq();
     const bool root_idle = !rec->loop->isActivelyRunning();
     const bool children_busy = hasActiveDescendantWork(sid);
-    const size_t seq_after = rec->loop->eventsSnapshot().size();
+    const auto seq_after = rec->loop->nextSeq();
 
     if (root_idle && !children_busy && seq_before == seq_after) {
       std::scoped_lock lk(state_mu_);
@@ -948,23 +948,25 @@ void HarnessSdkServer::scheduleTurnExecution(const std::shared_ptr<OwnedSessionR
     }
     std::string final_text;
     std::string finish_reason = "completed";
-    const auto evs = rec->loop->eventsSnapshot();
-    for (auto it = evs.rbegin(); it != evs.rend(); ++it) {
-      if (finish_reason == "completed" && it->type == "turn/end" && it->data.contains("reason") &&
-          it->data["reason"].is_object()) {
-        finish_reason = it->data["reason"].value("kind", "completed");
-      }
-      if (final_text.empty() && it->type == "assistant/message" &&
-          it->data.contains("message") && it->data["message"].contains("content") &&
-          it->data["message"]["content"].is_array()) {
-        for (const auto& b : it->data["message"]["content"]) {
-          if (b.is_object() && b.value("type", "") == "text") {
-            final_text += b.value("text", "");
+    // 直接从内存活跃事件逆序提取末轮终态与文本，避免全量历史快照拷贝和磁盘回读
+    rec->loop->withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+      for (auto it = evs.rbegin(); it != evs.rend(); ++it) {
+        if (finish_reason == "completed" && it->type == "turn/end" && it->data.contains("reason") &&
+            it->data["reason"].is_object()) {
+          finish_reason = it->data["reason"].value("kind", "completed");
+        }
+        if (final_text.empty() && it->type == "assistant/message" &&
+            it->data.contains("message") && it->data["message"].contains("content") &&
+            it->data["message"]["content"].is_array()) {
+          for (const auto& b : it->data["message"]["content"]) {
+            if (b.is_object() && b.value("type", "") == "text") {
+              final_text += b.value("text", "");
+            }
           }
         }
+        if (!final_text.empty()) break;
       }
-      if (!final_text.empty()) break;
-    }
+    });
     for (const auto& cid : done_cmds) {
       (void)peer_.notifyClient("session.query.completed", {
           {"sessionId", rec->session_id},

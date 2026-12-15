@@ -195,11 +195,24 @@ struct SessionReviewContext {
 };
 
 // 从当前活跃会话事件流提取角色标记后的用户指令与近期工具调用事实，构造审查上下文
-SessionReviewContext buildSessionReviewMessages(const agent::AgentLoop& live,
-                                                const agent::ToolPreExecuteContext& pre,
-                                                const agent::ToolRegistry* tools_reg) {
+Result<SessionReviewContext> buildSessionReviewMessages(const agent::AgentLoop& live,
+                                                        const agent::ToolPreExecuteContext& pre,
+                                                        const agent::ToolRegistry* tools_reg) {
   SessionReviewContext out;
-  const auto events = live.eventsSnapshot();
+  // 仅从最近一次 compaction/summary 起拉取审查区间，避免每次工具预检全量扫描整份历史日志
+  const compat::SessionSeq summary_seq = live.withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
+    compat::SessionSeq seq = 0;
+    for (const auto& ev : evs) {
+      if (ev.type == "compaction/summary") seq = ev.seq;
+    }
+    return seq;
+  });
+  auto snap_res = live.tryEventsSnapshotFromSeq(summary_seq);
+  if (!snap_res) {
+    // 历史快照不完整时严格 Fail-Closed，由调用方直接拒绝而绝不向审查模型发送空消息
+    return snap_res.error();
+  }
+  const auto& events = snap_res.value();
   const auto& header = live.sessionHeader();
   const uint64_t inherited_cnt = live.options().inherited_event_count;
 
@@ -476,7 +489,14 @@ public:
             return;
           }
 
-          auto review_ctx = buildSessionReviewMessages(*live, pre, tools_reg.get());
+          auto review_ctx_res = buildSessionReviewMessages(*live, pre, tools_reg.get());
+          if (!review_ctx_res) {
+            pre.propose(agent::ApprovalDecision::Deny,
+                        "AUTO_REVIEW_FAILED: " + review_ctx_res.error().message);
+            next();
+            return;
+          }
+          auto review_ctx = std::move(review_ctx_res.value());
 
           llm::GenerateRequest rreq;
           rreq.selection = sel;

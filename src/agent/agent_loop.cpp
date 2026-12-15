@@ -59,6 +59,7 @@ bool compactEventForMemory(compat::SessionEvent& ev, bool keep_stream) {
     }
   }
   ev.data.erase("stream");
+  ev.raw_data_bytes = 0;
   return true;
 }
 
@@ -83,7 +84,7 @@ AgentLoop::AgentLoop(compat::SessionWriteHandle write_handle,
       bus_(std::move(bus)),
       options_(std::move(options)),
       events_(std::move(initial_events)),
-      initial_event_count_(events_.size()),
+      initial_next_seq_(write_handle_.nextSeq()),
       events_compacted_(options_.memory_compacted),
       plan_mode_(options_.plan_mode) {
   if (options_.workspace_root.empty() && write_handle_.header().cwd.has_value() &&
@@ -106,14 +107,8 @@ AgentLoop::AgentLoop(compat::SessionWriteHandle write_handle,
     options_.permission_preset =
         (options_.approval_policy == "auto") ? "auto" : std::string(sandboxModeName(options_.sandbox_mode));
   }
-  const int64_t accepted_through =
-      options_.session_log_upload_enabled
-          ? compat::computeDeepSeekAcceptedThroughSeq(write_handle_.header(), events_)
-          : INT64_MAX;
   for (auto& ev : events_) {
-    const bool keep_stream =
-        options_.session_log_upload_enabled && static_cast<int64_t>(ev.seq) > accepted_through;
-    if (compactEventForMemory(ev, keep_stream)) {
+    if (compactEventForMemory(ev, false)) {
       events_compacted_ = true;
     }
     if (!ev.data.is_object()) continue;
@@ -150,9 +145,51 @@ AgentLoop::AgentLoop(compat::SessionWriteHandle write_handle,
   }
   // 从持久化日志水合尚未认领的收件箱排队消息；冷重载时 goal_armed_ 保持 false，避免旧目标意外自启
   inbox_.hydrateFromEvents(events_);
+  // 检查冷重载阶段是否跳过遥测或流式预裁剪导致 seq 断层/瘦身，确保全量快照读取时回源磁盘补齐
+  compat::SessionSeq max_omitted_seq = 0;
+  bool has_omitted = false;
+  if (options_.pre_pruned_below_seq.has_value()) {
+    max_omitted_seq = *options_.pre_pruned_below_seq;
+    has_omitted = true;
+  }
+  compat::SessionSeq expected_seq = 0;
+  for (const auto& ev : events_) {
+    if (ev.seq > expected_seq) {
+      max_omitted_seq = has_omitted ? std::max(max_omitted_seq, ev.seq - 1) : (ev.seq - 1);
+      has_omitted = true;
+    }
+    if (ev.seq >= expected_seq) expected_seq = ev.seq + 1;
+  }
+  if (initial_next_seq_ > expected_seq) {
+    max_omitted_seq = has_omitted ? std::max(max_omitted_seq, initial_next_seq_ - 1) : (initial_next_seq_ - 1);
+    has_omitted = true;
+  }
+  // 裁剪已被 SurfaceReplace 遮蔽的历史大事件，保留活跃上下文与必要重放元数据
+  compat::SessionSeq pruned_seq = 0;
+  const bool pruned_shadowed = pruneShadowedHistoryEvents(events_, &pruned_seq);
+  if (pruned_shadowed || has_omitted) {
+    events_compacted_ = true;
+    const compat::SessionSeq effective_pruned_seq =
+        (pruned_shadowed && has_omitted) ? std::max(pruned_seq, max_omitted_seq)
+                                         : (pruned_shadowed ? pruned_seq : max_omitted_seq);
+    pruned_below_seq_.store(effective_pruned_seq, std::memory_order_release);
+    events_pruned_.store(true, std::memory_order_release);
+  }
+  // 仅对裁剪后仍存活的大块可压缩 tool/result 正文做轻量 Zstd-1 压缩，避免冷加载阶段对已遮蔽历史做无用功
+  for (auto& ev : events_) {
+    if (compat::SessionStore::packToolResultContent(ev)) {
+      events_compacted_ = true;
+    }
+  }
 #if defined(_WIN32)
-  if (events_.size() >= 128) _heapmin();
+  if (initial_next_seq_ >= 128) _heapmin();
 #endif
+}
+
+bool AgentLoop::hasRunningBackgroundSubagents() const {
+  return withEventsRead([this](const std::vector<compat::SessionEvent>& evs) {
+    return hasRunningBackgroundSubagent(evs, initial_next_seq_);
+  });
 }
 
 SandboxMode AgentLoop::sandboxMode() const noexcept {
@@ -570,27 +607,110 @@ void AgentLoop::cancel(AgentCancelCause cause, bool keep_inbox) {
   }
 }
 
+Result<std::vector<compat::SessionEvent>> AgentLoop::tryEventsSnapshot() const {
+  return tryEventsSnapshotFromSeq(0);
+}
+
 std::vector<compat::SessionEvent> AgentLoop::eventsSnapshot() const {
-  std::shared_lock<std::shared_mutex> lk(events_mu_);
-  return events_;
+  return eventsSnapshotFromSeq(0);
+}
+
+std::vector<llm::Message> AgentLoop::deriveMessagesSnapshot() const {
+  return withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
+    return deriveMessages(evs);
+  });
 }
 
 size_t AgentLoop::eventCount() const noexcept {
-  std::shared_lock<std::shared_mutex> lk(events_mu_);
-  return events_.size();
+  return static_cast<size_t>(nextSeq());
 }
 
 compat::SessionSeq AgentLoop::nextSeq() const noexcept {
-  std::scoped_lock lk(mu_);
+  std::scoped_lock lk(write_mu_);
   return write_handle_.nextSeq();
 }
 
+Result<std::vector<compat::SessionEvent>> AgentLoop::tryEventsSnapshotFromSeq(compat::SessionSeq min_seq) const {
+  {
+    // 在 events_mu_ 共享锁内检查裁剪水位，消除检查与切片读取之间的 TOCTOU 竞态
+    std::shared_lock<std::shared_mutex> lk(events_mu_);
+    if (!hasPrunedHistoryAt(min_seq)) {
+      auto it = std::lower_bound(
+          events_.begin(), events_.end(), min_seq,
+          [](const compat::SessionEvent& ev, compat::SessionSeq target) { return ev.seq < target; });
+      std::vector<compat::SessionEvent> out(it, events_.end());
+      lk.unlock();
+      for (auto& ev : out) {
+        if (!compat::SessionStore::restoreToolResultContentInPlace(ev)) {
+          return Error::make(ErrorDomain::Format, "SESSION_TOOL_UNPACK_FAILED",
+                             "Failed to restore packed tool/result content at seq=" + std::to_string(ev.seq));
+        }
+      }
+      return out;
+    }
+  }
+  // 仅在 write_mu_ 锁内捕获已提交完整帧的稳定文件长度与截止 seq，随后在锁外流式只读该前缀边界，
+  // 既彻底消除与并发追加的写锁竞争，又保证绝不会读到半帧、重复或跨代数据
+  std::filesystem::path path;
+  compat::SessionSeq committed_next_seq = 0;
+  uint64_t committed_file_bytes = 0;
+  bool have_boundary = false;
+  {
+    std::scoped_lock wlk(write_mu_);
+    path = write_handle_.logPath();
+    committed_next_seq = write_handle_.nextSeq();
+    if (!path.empty()) {
+      std::error_code ec;
+      committed_file_bytes = std::filesystem::file_size(compat::toNativeLongPath(path), ec);
+      have_boundary = !ec && committed_file_bytes > 0;
+    }
+  }
+  if (min_seq >= committed_next_seq) {
+    return std::vector<compat::SessionEvent>{};
+  }
+  if (!have_boundary) {
+    DSH_LOG_ERROR("agent", "tryEventsSnapshotFromSeq failed: log file unavailable for pruned history min_seq=" +
+                  std::to_string(min_seq));
+    return Error::make(ErrorDomain::Io, "SESSION_SNAPSHOT_DISK_UNAVAILABLE",
+                       "Session log file unavailable while reading pruned history");
+  }
+  std::vector<compat::SessionEvent> full;
+  compat::SessionStore disk_store(path.parent_path().parent_path());
+  bool parse_failed = false;
+  bool reached_cutoff = false;
+  auto scan = disk_store.scanSessionIndexed(
+      path,
+      [&](const compat::SessionEventEnvelope& env, std::string_view raw_line, uint32_t, int source_version) -> bool {
+        if (env.seq >= committed_next_seq) {
+          reached_cutoff = true;
+          return false;
+        }
+        if (env.seq < min_seq) return true;
+        auto parsed = compat::SessionStore::parseEventLine(raw_line, source_version);
+        if (!parsed) {
+          parse_failed = true;
+          return false;
+        }
+        parsed.value().seq = env.seq;
+        full.push_back(std::move(parsed.value()));
+        return true;
+      },
+      committed_file_bytes);
+  const size_t expected_count = static_cast<size_t>(committed_next_seq - min_seq);
+  const bool scan_ok = scan || (reached_cutoff && scan.error().code == "SESSION_LOAD_SUPERSEDED");
+  if (scan_ok && !parse_failed && full.size() == expected_count) {
+    return full;
+  }
+  const std::string detail =
+      "Incomplete disk snapshot: got=" + std::to_string(full.size()) + " expected=" + std::to_string(expected_count) +
+      (parse_failed ? " (parse_failed)" : (!scan_ok ? (" (" + scan.error().code + ": " + scan.error().message + ")") : ""));
+  DSH_LOG_ERROR("agent", "tryEventsSnapshotFromSeq " + detail);
+  return Error::make(parse_failed ? ErrorDomain::Format : ErrorDomain::Io, "SESSION_SNAPSHOT_INCOMPLETE", detail);
+}
+
 std::vector<compat::SessionEvent> AgentLoop::eventsSnapshotFromSeq(compat::SessionSeq min_seq) const {
-  std::shared_lock<std::shared_mutex> lk(events_mu_);
-  auto it = std::lower_bound(
-      events_.begin(), events_.end(), min_seq,
-      [](const compat::SessionEvent& ev, compat::SessionSeq target) { return ev.seq < target; });
-  return std::vector<compat::SessionEvent>(it, events_.end());
+  auto res = tryEventsSnapshotFromSeq(min_seq);
+  return res ? std::move(res.value()) : std::vector<compat::SessionEvent>{};
 }
 
 void AgentLoop::emit(StreamUpdate upd) {
@@ -625,12 +745,17 @@ Result<std::vector<compat::SessionSeq>> AgentLoop::appendEventBatch(std::vector<
   std::vector<compat::SessionSeq> assigned;
   assigned.reserve(batch.size());
   std::string ws;
-  bool keep_stream_for_upload = false;
-  int64_t newly_accepted_through = -1;
   {
     std::scoped_lock lk(mu_);
+    ws = options_.workspace_root;
+  }
+  bool pruned_now = false;
+  {
+    // write_mu_ 独立串行化写盘与内存追加顺序，绝不嵌套 mu_，消除锁反转与阻塞配置读取
+    std::scoped_lock wlk(write_mu_);
     compat::SessionSeq seq = write_handle_.nextSeq();
     std::optional<compat::SessionSeq> batch_header_seq;
+    bool has_replace = false;
     for (auto& ev : batch) {
       ev.seq = seq++;
       if (ev.type == "request/header") {
@@ -643,28 +768,32 @@ Result<std::vector<compat::SessionSeq>> AgentLoop::appendEventBatch(std::vector<
       if (!compat::isUpstreamKnownSessionEventType(ev.type)) {
         ev.ignorable = true;
       }
+      if (std::holds_alternative<compat::SurfaceReplace>(ev.surface_op)) {
+        has_replace = true;
+      }
       assigned.push_back(ev.seq);
     }
     // 先将完整未裁剪事件持久化落盘，再向内存 events_ 写入精简副本，保证磁盘原始记录 100% 无损
     auto res = write_handle_.appendEvents(batch);
     if (!res) return res.error();
-    keep_stream_for_upload = options_.session_log_upload_enabled;
-    ws = options_.workspace_root;
-  }
 
-  // 在事件叶锁内更新内存 events_（不嵌套 mu_），落盘后立即剥离已完成 assistant/message 的冗余 stream 分片
-  {
-    std::unique_lock<std::shared_mutex> ev_lk(events_mu_);
+    std::vector<compat::SessionEvent> memory_events;
+    memory_events.reserve(batch.size());
+    bool batch_compacted = false;
     for (const auto& ev : batch) {
       compat::SessionEvent mem_ev = ev;
-      if (compactEventForMemory(mem_ev, keep_stream_for_upload)) {
-        events_compacted_ = true;
+      if (compactEventForMemory(mem_ev, false)) {
+        batch_compacted = true;
       }
-      if (mem_ev.type == "session-log-deepseek/delivery-accepted" && mem_ev.data.is_object() &&
-          mem_ev.data.value("sessionId", std::string{}) == write_handle_.header().id &&
-          mem_ev.data.contains("throughSeq") && mem_ev.data["throughSeq"].is_number_integer()) {
-        newly_accepted_through = std::max(newly_accepted_through, mem_ev.data["throughSeq"].get<int64_t>());
+      if (compat::SessionStore::packToolResultContent(mem_ev)) {
+        batch_compacted = true;
       }
+      memory_events.push_back(std::move(mem_ev));
+    }
+
+    std::unique_lock<std::shared_mutex> ev_lk(events_mu_);
+    if (batch_compacted) events_compacted_ = true;
+    for (auto& mem_ev : memory_events) {
       // 实时跟踪本进程生命周期内创建或变更的 Goal 武装态
       if ((mem_ev.type == "goal/update" || mem_ev.type == "goal/change") && mem_ev.data.is_object()) {
         if (mem_ev.data.value("operation", std::string{}) == "clear") {
@@ -678,14 +807,20 @@ Result<std::vector<compat::SessionSeq>> AgentLoop::appendEventBatch(std::vector<
       }
       events_.push_back(std::move(mem_ev));
     }
-    if (newly_accepted_through >= 0) {
-      for (auto& old_ev : events_) {
-        if (static_cast<int64_t>(old_ev.seq) <= newly_accepted_through) {
-          compactEventForMemory(old_ev, false);
-        }
+    if (has_replace) {
+      // 提交 SurfaceReplace（如工具剪枝或上下文压缩）后立即回收被遮蔽的历史事件，防止长对话内存持续上涨
+      compat::SessionSeq pruned_seq = pruned_below_seq_.load(std::memory_order_relaxed);
+      if (pruneShadowedHistoryEvents(events_, &pruned_seq)) {
+        events_compacted_ = true;
+        pruned_below_seq_.store(pruned_seq, std::memory_order_release);
+        events_pruned_.store(true, std::memory_order_release);
+        pruned_now = true;
       }
     }
   }
+#if defined(_WIN32)
+  if (pruned_now) _heapmin();
+#endif
 
   const SessionRef sref{write_handle_.header().id, std::move(ws), write_handle_.header().delegation_depth, planMode()};
   for (auto& ev : batch) {
@@ -752,7 +887,7 @@ Result<void> AgentLoop::compactHistory(std::string_view summary_markdown, std::s
   } reset{this};
 
   const AgentOptions opts = options();
-  const auto snap = eventsSnapshot();
+  const auto snap = withEventsRead([](const auto& events) { return events; });
   RequestHeaderTracker hdr_tracker(snap);
   auto compact_res = generateCompactionBatch(
       snap, providers_, opts.selection, hdr_tracker.previousHeaderTools(), attachments_.get(),
@@ -907,9 +1042,7 @@ Result<void> AgentLoop::runPendingTurns(std::stop_token external_stop) {
           busy_or_queued = inbox_.hasNextTurnWork();
         }
         if (!busy_or_queued) {
-          busy_or_queued = withEventsRead([this](const std::vector<compat::SessionEvent>& evs) {
-            return hasRunningBackgroundSubagent(evs, initial_event_count_);
-          });
+          busy_or_queued = hasRunningBackgroundSubagents();
         }
         if (!busy_or_queued) {
           auto goal = withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
@@ -1003,7 +1136,7 @@ Result<bool> AgentLoop::runCompactionPass(const StepRuntimeBundle& ctx,
   if (retain_tok > 0 && measured_tokens <= ctx.compact_trigger) {
     return true;
   }
-  auto snap = eventsSnapshot();
+  auto snap = withEventsRead([](const auto& events) { return events; });
   auto comp_res = generateCompactionBatch(
       snap, providers_, comp_sel, comp_tools, attachments_.get(),
       retain_tok, ctx.opts.context_gov.summary_max_tokens, fallback_keep,
@@ -1042,7 +1175,7 @@ Result<bool> AgentLoop::runCompactionPass(const StepRuntimeBundle& ctx,
 Result<void> AgentLoop::reconcileStepRequestHeader(const StepRuntimeBundle& ctx) {
   compat::SessionSeq peek_seq = 0;
   {
-    std::scoped_lock lk(mu_);
+    std::scoped_lock lk(write_mu_);
     peek_seq = write_handle_.nextSeq();
   }
   auto hdr_evs = ctx.header_tracker.reconcile(
@@ -1077,9 +1210,12 @@ Result<AgentLoop::StepLlmOutcome> AgentLoop::executeStepLlmWithRetry(
     req.selection = ctx.step_ctx.selection;
     req.disable_internal_retry = true;
     std::optional<compat::DeepSeekSessionLogSlice> log_slice;
-    bool need_disk_slice = false;
+    std::optional<int64_t> disk_after;
+    // 对齐原版 session-log-deepseek 域名门控：仅向官方 DeepSeek 推理端点按需上传会话日志切片
+    const bool upload_session_log =
+        ctx.opts.session_log_upload_enabled && provider && provider->supportsDeepSeekSessionLogUpload();
     compat::WireExecutionFacts exec_facts;
-    if (ctx.opts.session_log_upload_enabled) {
+    if (upload_session_log) {
       exec_facts.sandbox_mode = std::string(sandboxModeName(ctx.opts.sandbox_mode));
       if (ctx.opts.world) {
         const auto wf = ctx.opts.world->executionFacts();
@@ -1089,39 +1225,62 @@ Result<AgentLoop::StepLlmOutcome> AgentLoop::executeStepLlmWithRetry(
         exec_facts.sandbox_enforcement = wf.sandbox_enforcement;
       }
     }
-    // 在共享叶锁下零拷贝拼装本步 LLM 请求体，随后立即释放锁进入网络流式等待
+    // 在共享锁内只投影有效消息；上传所需的原始日志在锁外读取。
+    const compat::SessionSeq latest_next_seq = nextSeq();
+    uint64_t effective_inherited_count = ctx.opts.inherited_event_count;
+    Result<std::vector<llm::Message>> derived_msgs = std::vector<llm::Message>{};
     withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
-      req.messages = deriveMessages(evs);
+      derived_msgs = tryDeriveMessages(evs);
+      if (!derived_msgs) return;
       req.tools = ctx.header_tracker.projectWireTools(evs, ctx.step_ctx.tool_schemas, tool_update_mode);
-      if (ctx.opts.session_log_upload_enabled) {
+      if (upload_session_log) {
+        if (sessionHeader().is_seeded && effective_inherited_count == 0) {
+          std::optional<uint64_t> last_inh;
+          std::optional<uint64_t> last_any;
+          for (const auto& ev : evs) {
+            if (ev.type != "session/end-seed") continue;
+            last_any = ev.seq;
+            if (ev.data.is_object() && ev.data.value("inherited", false)) last_inh = ev.seq;
+          }
+          if (last_inh.has_value()) effective_inherited_count = *last_inh;
+          else if (last_any.has_value()) effective_inherited_count = *last_any;
+        }
         if (events_compacted_) {
           const int64_t after_seq = compat::computeDeepSeekAcceptedThroughSeq(sessionHeader(), evs);
-          // 仅当内存曾实际发生过 stream 裁剪或跳过遥测事件时，才检测待上传区间是否需回读磁盘无损日志
+          // 仅当内存曾实际发生过 stream/历史裁剪或跳过遥测事件时，才检测待上传区间是否需回读磁盘无损日志
           uint64_t expected_seq = static_cast<uint64_t>(after_seq + 1);
-          for (const auto& ev : evs) {
-            if (static_cast<int64_t>(ev.seq) <= after_seq) continue;
-            if (ev.seq != expected_seq ||
-                (ev.type == "assistant/message" && ev.data.is_object() && !ev.data.contains("stream"))) {
-              need_disk_slice = true;
-              break;
+          if (hasPrunedHistoryAt(expected_seq)) {
+            disk_after = after_seq;
+          } else {
+            for (const auto& ev : evs) {
+              if (static_cast<int64_t>(ev.seq) <= after_seq) continue;
+              if (ev.seq != expected_seq || !ev.packed_tool_content.empty() ||
+                  (ev.type == "assistant/message" && ev.data.is_object() && !ev.data.contains("stream"))) {
+                disk_after = after_seq;
+                break;
+              }
+              ++expected_seq;
             }
-            ++expected_seq;
+            // 若尾段遥测事件在关闭上传期间被跳过，开启上传后需通过 nextSeq 校验触发磁盘补扫
+            if (!disk_after && expected_seq < latest_next_seq) {
+              disk_after = after_seq;
+            }
           }
         }
-        if (!need_disk_slice) {
+        if (!disk_after) {
           log_slice = compat::buildDeepSeekSessionLogSlice(
-              sessionHeader(), evs, ctx.opts.inherited_event_count, 8u * 1024u * 1024u, exec_facts);
+              sessionHeader(), evs, effective_inherited_count, 8u * 1024u * 1024u, exec_facts);
         }
       }
     });
-    if (need_disk_slice) {
-      // 从磁盘回读完整无损事件构建上报切片，避免上传缺 stream 或断 seq 的裁剪副本
-      compat::SessionStore disk_store(write_handle_.logPath().parent_path().parent_path());
-      if (auto full = disk_store.readSession(write_handle_.logPath())) {
-        log_slice = compat::buildDeepSeekSessionLogSlice(
-            full.value().header, full.value().events, full.value().inherited_event_count,
-            8u * 1024u * 1024u, exec_facts);
-      }
+    if (!derived_msgs) {
+      return derived_msgs.error();
+    }
+    req.messages = std::move(derived_msgs.value());
+    if (disk_after) {
+      // 流式扫描原始日志，避免为单次增量上传重新构造整个会话的 JSON 树。
+      log_slice = compat::readDeepSeekSessionLogSlice(sessionHeader(), logPath(), *disk_after,
+          effective_inherited_count, 8u * 1024u * 1024u, exec_facts);
     }
     if (attachments_ && (!providers_ || !providers_->hasAttachmentStore())) {
       hydrateMessageAttachments(req.messages, *attachments_);
@@ -1296,7 +1455,7 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
   std::string end_kind = "completed";
   std::optional<Error> end_error;
   bool concluded_by_tool = false;
-  bool boot_extra_emitted = (initial_event_count_ > 0);
+  bool boot_extra_emitted = (initial_next_seq_ > 0);
   auto emitStepEnd = [&](int s) { return appendEvent({"step/end", 0, nowMs(), {{"turn", turn}, {"step", s}}}); };
 
   // 0 表示对齐原版不设硬步数上限；正整数表示显式步数限制

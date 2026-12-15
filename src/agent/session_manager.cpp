@@ -1,6 +1,9 @@
 #include "agent/session_manager.h"
 
+#include "agent/surface.h"
+
 #include <algorithm>
+#include <chrono>
 #if defined(_WIN32)
 #  include <malloc.h>
 #endif
@@ -18,7 +21,8 @@ SessionManager::SessionManager(std::shared_ptr<compat::SessionStore> store,
       tools_(std::move(tools)),
       attachments_(std::move(attachments)),
       bus_(std::move(bus)),
-      max_inactive_resident_(std::max<size_t>(max_inactive_resident, 1)) {
+      max_inactive_resident_(std::max<size_t>(max_inactive_resident, 1)),
+      lease_fence_(std::make_shared<LeaseFence>()) {
   if (bus_ && tools_) {
     std::weak_ptr<ToolRegistry> weak_tools = tools_;
     (void)bus_->subscribe<SessionDisposedNotice>([weak_tools](const SessionDisposedNotice& ev) {
@@ -27,6 +31,11 @@ SessionManager::SessionManager(std::shared_ptr<compat::SessionStore> store,
       }
     });
   }
+}
+
+void SessionManager::setRunningJobCheck(std::function<bool(std::string_view)> check) {
+  std::scoped_lock lk(mu_);
+  has_running_jobs_ = std::move(check);
 }
 
 void SessionManager::setWorldResolver(SessionWorldResolver resolver) {
@@ -125,7 +134,7 @@ Result<compat::LoadedSession> SessionManager::openColdRead(const std::filesystem
   auto loaded = store_->readSession(log_path);
   if (!loaded) return loaded.error();
 
-  std::vector<std::string> evicted;
+  std::vector<EvictedResident> evicted;
   {
     std::scoped_lock lk(mu_);
     const std::string id = loaded.value().header.id;
@@ -136,18 +145,14 @@ Result<compat::LoadedSession> SessionManager::openColdRead(const std::filesystem
         entry.state = ResidencyState::ColdRead;
         entry.cold_log = loaded.value();
         touchLruLocked(id);
-        evicted = enforceLruLocked();
+        evicted = collectLruEvictionsLocked();
       } else {
         entry.cold_log.reset();
         entry.state = ResidencyState::MetadataOnly;
       }
     }
   }
-  if (bus_) {
-    for (const auto& id : evicted) {
-      bus_->publish(SessionDisposedNotice{id});
-    }
-  }
+  finishEvictionsUnlocked(std::move(evicted), true);
   return loaded;
 }
 
@@ -192,6 +197,7 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::attachForWrite(const std::fil
   SessionWorldResolver resolver_copy;
   IUserInteractionGate* gate_copy = nullptr;
   ApprovalCallback approval_cb_copy;
+  std::vector<EvictedResident> pre_evicted;
   {
     std::scoped_lock lk(mu_);
     auto it = entries_.find(id);
@@ -201,15 +207,32 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::attachForWrite(const std::fil
       touchLruLocked(id);
       return it->second.live_agent;
     }
+    // 为即将挂载的实例预留空间，排除当前正在挂载的会话避免误淘汰自身 cold_log
+    pre_evicted = collectLruEvictionsLocked(1, id);
     resolver_copy = world_resolver_;
     gate_copy = interaction_gate_;
     approval_cb_copy = default_approval_cb_;
   }
+  finishEvictionsUnlocked(std::move(pre_evicted), true);
 
-  // 单遍完成写租约获取、帧校验与内存事件表瘦身装载（避免对大历史日志二次解压扫描），磁盘原始日志 100% 不动
+  // 限时等待同路径此前被淘汰但仍被外部弱引用短暂持有的 AgentLoop 完成析构并归还磁盘写租约，避免无限阻塞
+  {
+    std::unique_lock llk(lease_fence_->mu);
+    const bool released = lease_fence_->cv.wait_for(llk, std::chrono::seconds(5), [&]() {
+      auto lit = lease_fence_->active_leases.find(flight_key);
+      return lit == lease_fence_->active_leases.end() || lit->second == 0;
+    });
+    if (!released) {
+      return Error::make(ErrorDomain::LockContention, "LEASE_HELD",
+                         "Previous session runtime is still releasing write lease");
+    }
+  }
+
+  // 单遍完成写租约获取、帧校验与内存事件表流式剪枝装载（避免挂载大历史会话时先堆满整份日志再裁剪导致高瞬时峰值）
   std::vector<compat::SessionEvent> compact_events;
   const bool keep_all_for_upload = opts.session_log_upload_enabled;
   bool did_compact_memory = false;
+  std::optional<compat::SessionSeq> cold_pruned_seq;
   uint64_t inherited_event_count = 0;
   auto handle = store_->openForWrite(
       log_path,
@@ -218,10 +241,19 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::attachForWrite(const std::fil
           did_compact_memory = true;
           return true;
         }
-        if (compactEventForMemory(ev, keep_all_for_upload)) {
+        if (compactEventForMemory(ev, false)) {
           did_compact_memory = true;
         }
+        const bool is_replace = std::holds_alternative<compat::SurfaceReplace>(ev.surface_op);
         compact_events.push_back(std::move(ev));
+        // 读盘途中每逢 SurfaceReplace 且驻留超过 1024 条即就地流式剪枝，同时保留收件箱事件待构造函数水合
+        if (is_replace && compact_events.size() >= 1024u) {
+          compat::SessionSeq cur_seq = cold_pruned_seq.value_or(0);
+          if (pruneShadowedHistoryEvents(compact_events, &cur_seq, /*preserve_inbox_events=*/true)) {
+            did_compact_memory = true;
+            cold_pruned_seq = cold_pruned_seq ? std::max(*cold_pruned_seq, cur_seq) : cur_seq;
+          }
+        }
         return true;
       },
       &inherited_event_count);
@@ -233,6 +265,7 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::attachForWrite(const std::fil
   AgentOptions resolved_opts = opts;
   resolved_opts.memory_compacted = did_compact_memory;
   resolved_opts.inherited_event_count = inherited_event_count;
+  resolved_opts.pre_pruned_below_seq = cold_pruned_seq;
   if (!resolved_opts.world_resolver && resolver_copy) {
     resolved_opts.world_resolver = std::move(resolver_copy);
   }
@@ -240,32 +273,34 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::attachForWrite(const std::fil
     resolved_opts.interaction_gate = gate_copy;
   }
 
-  auto loop = std::make_shared<AgentLoop>(
+  std::error_code norm_ec;
+  const auto active_norm = std::filesystem::weakly_canonical(active_log_path, norm_ec);
+  const std::wstring active_flight_key = (norm_ec ? active_log_path : active_norm).wstring();
+
+  auto loop = makeTrackedAgentLoop(
+      active_flight_key,
       std::move(handle.value()),
       std::move(compact_events),
-      providers_, tools_, attachments_, bus_, std::move(resolved_opts));
+      std::move(resolved_opts));
   if (approval_cb_copy) {
     loop->setApprovalCallback(std::move(approval_cb_copy));
   }
 
-  std::vector<std::string> evicted;
+  std::vector<EvictedResident> post_evicted;
   {
     std::scoped_lock lk(mu_);
     auto& entry = entries_[id];
     entry.session_id = id;
     entry.summary.header = resolved_header;
     entry.summary.log_path = active_log_path;
+    entry.flight_key = active_flight_key;
     entry.state = ResidencyState::LiveAttached;
     entry.cold_log.reset();
     entry.live_agent = loop;
     touchLruLocked(id);
-    evicted = enforceLruLocked();
+    post_evicted = collectLruEvictionsLocked();
   }
-  if (bus_) {
-    for (const auto& ev_id : evicted) {
-      bus_->publish(SessionDisposedNotice{ev_id});
-    }
-  }
+  finishEvictionsUnlocked(std::move(post_evicted), true);
   return loop;
 }
 
@@ -312,36 +347,39 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::createAndAttach(
   }
 
   const auto created_path = handle.value().logPath();
+  std::error_code norm_ec;
+  const auto created_norm = std::filesystem::weakly_canonical(created_path, norm_ec);
+  const std::wstring created_flight_key = (norm_ec ? created_path : created_norm).wstring();
   if (header.is_seeded && !seed.empty()) {
     resolved_opts.inherited_event_count = seed.size() - 1;
   }
-  auto loop = std::make_shared<AgentLoop>(
+  auto loop = makeTrackedAgentLoop(
+      created_flight_key,
       std::move(handle.value()),
       seed,
-      providers_, tools_, attachments_, bus_, std::move(resolved_opts));
+      std::move(resolved_opts));
   if (approval_cb_copy) {
     loop->setApprovalCallback(std::move(approval_cb_copy));
   }
 
-  std::vector<std::string> evicted;
+  std::vector<EvictedResident> evicted;
   {
     std::scoped_lock lk(mu_);
     auto& entry = entries_[header.id];
     entry.session_id = header.id;
     entry.summary.header = header;
     entry.summary.log_path = created_path;
+    entry.flight_key = created_flight_key;
     entry.state = ResidencyState::LiveAttached;
     entry.live_agent = loop;
     touchLruLocked(header.id);
-    evicted = enforceLruLocked();
+    evicted = collectLruEvictionsLocked();
   }
   if (bus_) {
     const bool is_sub = header.origin.has_value() && *header.origin == "subagent";
     bus_->publish(SessionCreatedNotice{header.id, is_sub});
-    for (const auto& ev_id : evicted) {
-      bus_->publish(SessionDisposedNotice{ev_id});
-    }
   }
+  finishEvictionsUnlocked(std::move(evicted), true);
   return loop;
 }
 
@@ -419,7 +457,11 @@ std::vector<compat::SessionEvent> SessionManager::readKnownSessionEvents(std::st
       }
     }
   }
-  if (live) return live->eventsSnapshot();
+  if (live) {
+    if (auto snap = live->tryEventsSnapshot(); snap) {
+      return std::move(snap.value());
+    }
+  }
   return {};
 }
 
@@ -483,16 +525,78 @@ size_t SessionManager::residentCount() const {
 }
 
 void SessionManager::evictIdleSessions() {
-  std::vector<std::string> evicted;
+  std::vector<EvictedResident> evicted;
   {
     std::scoped_lock lk(mu_);
-    evicted = enforceLruLocked();
+    evicted = collectLruEvictionsLocked();
   }
-  if (bus_) {
-    for (const auto& id : evicted) {
-      bus_->publish(SessionDisposedNotice{id});
+  finishEvictionsUnlocked(std::move(evicted), true);
+}
+
+void SessionManager::releaseLargeIdleSession(const std::string& session_id) {
+  auto loop = findLiveSession(session_id);
+  if (!loop || loop->status() != AgentStatus::Idle) return;
+  // 读盘事件使用原始长度，新事件累计主要动态载荷。
+  const bool large = loop->withEventsRead([](const auto& events) {
+    if (events.size() >= 4096) return true;
+    // 覆盖工具参数、思考、差异及嵌套元数据，避免为估算额外序列化 JSON。
+    auto measure = [](auto&& self, const nlohmann::json& node) -> size_t {
+      if (node.is_string()) return node.get_ref<const std::string&>().size();
+      size_t n = sizeof(node);
+      if (node.is_structured()) for (const auto& child : node) n += self(self, child);
+      return n;
+    };
+    size_t bytes = 0;
+    for (const auto& ev : events) {
+      bytes += (ev.raw_data_bytes ? ev.raw_data_bytes : measure(measure, ev.data)) +
+               ev.packed_tool_content.size();
+      if (bytes >= 8u * 1024u * 1024u) return true;
     }
+    return false;
+  });
+  if (!large) return;
+
+  const bool has_bg_subagents = loop->hasRunningBackgroundSubagents();
+  if (has_bg_subagents) return;
+
+  std::wstring key;
+  {
+    std::scoped_lock lk(mu_);
+    auto it = entries_.find(session_id);
+    // 唯一持有者应为管理器和此处的局部引用。挂载者、审批、排队任务与后台子代理仍活跃时不释放。
+    if (it == entries_.end() || it->second.live_agent != loop || loop.use_count() != 2 ||
+        it->second.pin_count || loop->status() != AgentStatus::Idle || loop->hasPendingTurnWork() ||
+        loop->isGoalArmed() || (has_running_jobs_ && has_running_jobs_(session_id))) {
+      return;
+    }
+    key = it->second.flight_key;
+    if (key.empty()) {
+      std::error_code ec;
+      const auto normalized = std::filesystem::weakly_canonical(loop->logPath(), ec);
+      key = (ec ? loop->logPath() : normalized).wstring();
+    }
+    if (!in_flight_attaches_.insert(key).second) return;
+    it->second.live_agent.reset();
+    it->second.state = ResidencyState::MetadataOnly;
+    lru_order_.remove(session_id);
   }
+  // 析构大事件表和归还写租约期间只阻塞同一路径的重新挂载；使用 RAII 保证异常下必解 flight_key
+  struct KeyReleaseGuard {
+    SessionManager* self;
+    std::wstring key;
+    ~KeyReleaseGuard() {
+      {
+        std::scoped_lock lk(self->mu_);
+        self->in_flight_attaches_.erase(key);
+      }
+      self->attach_cv_.notify_all();
+    }
+  } release_guard{this, std::move(key)};
+  loop.reset();
+#if defined(_WIN32)
+  _heapmin();
+#endif
+  // 仅卸载内存与写租约，不触发会话销毁通知，保留后台作业、插件状态和临时输出。
 }
 
 void SessionManager::touchLruLocked(const std::string& id) {
@@ -500,16 +604,48 @@ void SessionManager::touchLruLocked(const std::string& id) {
   lru_order_.push_front(id);
 }
 
-std::vector<std::string> SessionManager::enforceLruLocked() {
-  auto isEntryPinned = [](const ResidentSessionEntry& e) {
+std::shared_ptr<AgentLoop> SessionManager::makeTrackedAgentLoop(
+    const std::wstring& flight_key,
+    compat::SessionWriteHandle handle,
+    std::vector<compat::SessionEvent> initial_events,
+    AgentOptions resolved_opts) {
+  auto fence = lease_fence_;
+  auto* raw = new AgentLoop(std::move(handle), std::move(initial_events),
+                            providers_, tools_, attachments_, bus_, std::move(resolved_opts));
+  // 先构造带自定义删除器的 shared_ptr 再递增计数，保证构造期发生异常时不会泄漏计数或写租约
+  std::shared_ptr<AgentLoop> tracked(raw, [fence, key = flight_key](AgentLoop* p) {
+    delete p;
+    {
+      std::scoped_lock lk(fence->mu);
+      auto it = fence->active_leases.find(key);
+      if (it != fence->active_leases.end()) {
+        if (it->second <= 1) fence->active_leases.erase(it);
+        else --it->second;
+      }
+    }
+    fence->cv.notify_all();
+  });
+  {
+    std::scoped_lock lk(fence->mu);
+    ++fence->active_leases[flight_key];
+  }
+  return tracked;
+}
+
+std::vector<SessionManager::EvictedResident> SessionManager::collectLruEvictionsLocked(
+    size_t reserve, std::string_view exclude_session_id) {
+  auto isEntryPinned = [this](const ResidentSessionEntry& e) {
     if (e.pin_count > 0) return true;
     if (!e.live_agent) return false;
-    return e.live_agent->status() != AgentStatus::Idle || e.live_agent->hasPendingTurnWork();
+    return e.live_agent.use_count() > 1 || e.live_agent->isGoalArmed() ||
+           e.live_agent->status() != AgentStatus::Idle || e.live_agent->hasPendingTurnWork() ||
+           e.live_agent->hasRunningBackgroundSubagents() ||
+           (has_running_jobs_ && has_running_jobs_(e.session_id));
   };
 
-  std::vector<std::string> evicted;
-  size_t inactive_resident = 0;
+  size_t inactive_resident = reserve;
   for (const auto& id : lru_order_) {
+    if (!exclude_session_id.empty() && id == exclude_session_id) continue;
     auto it = entries_.find(id);
     if (it == entries_.end()) continue;
     const auto& e = it->second;
@@ -518,23 +654,76 @@ std::vector<std::string> SessionManager::enforceLruLocked() {
     }
   }
 
-  for (auto rit = lru_order_.rbegin(); rit != lru_order_.rend() && inactive_resident > max_inactive_resident_; ++rit) {
-    auto it = entries_.find(*rit);
-    if (it == entries_.end()) continue;
+  std::vector<EvictedResident> out;
+  for (auto it_lru = lru_order_.end(); it_lru != lru_order_.begin() && inactive_resident > max_inactive_resident_;) {
+    --it_lru;
+    if (!exclude_session_id.empty() && *it_lru == exclude_session_id) continue;
+    auto it = entries_.find(*it_lru);
+    if (it == entries_.end()) {
+      it_lru = lru_order_.erase(it_lru);
+      continue;
+    }
     auto& e = it->second;
     if (isEntryPinned(e)) continue;
     if (e.cold_log.has_value() || e.live_agent != nullptr) {
-      evicted.push_back(e.session_id);
+      EvictedResident ev;
+      ev.session_id = e.session_id;
+      if (e.live_agent) {
+        const std::wstring& key = e.flight_key;
+        // 若同路径正在并发挂载则跳过，避免释放租约竞态；使用挂载时缓存的规范化路径避免锁内文件系统 I/O
+        if (!key.empty() && !in_flight_attaches_.insert(key).second) continue;
+        ev.flight_key = key;
+        ev.live_agent = std::move(e.live_agent);
+      }
+      ev.cold_log = std::move(e.cold_log);
       e.cold_log.reset();
-      e.live_agent.reset();
       e.state = ResidencyState::MetadataOnly;
       --inactive_resident;
-#if defined(_WIN32)
-      _heapmin();
-#endif
+      it_lru = lru_order_.erase(it_lru);
+      out.push_back(std::move(ev));
     }
   }
-  return evicted;
+  return out;
+}
+
+void SessionManager::finishEvictionsUnlocked(std::vector<EvictedResident> evicted, bool publish_disposed) {
+  if (evicted.empty()) return;
+  bool had_heavy = false;
+  std::vector<std::wstring> keys;
+  std::vector<std::string> disposed_ids;
+  disposed_ids.reserve(evicted.size());
+  for (auto& item : evicted) {
+    if (item.live_agent) had_heavy = true;
+    if (!item.flight_key.empty()) keys.push_back(std::move(item.flight_key));
+    disposed_ids.push_back(std::move(item.session_id));
+  }
+  // 使用 RAII 守卫确保即使订阅回调抛异常，in_flight_attaches_ 也必被释放并唤醒等待线程
+  struct BatchKeyReleaseGuard {
+    SessionManager* self;
+    std::vector<std::wstring> keys;
+    ~BatchKeyReleaseGuard() {
+      if (keys.empty()) return;
+      {
+        std::scoped_lock lk(self->mu_);
+        for (const auto& k : keys) self->in_flight_attaches_.erase(k);
+      }
+      self->attach_cv_.notify_all();
+    }
+  } guard{this, std::move(keys)};
+
+  for (auto& item : evicted) {
+    item.live_agent.reset();
+    item.cold_log.reset();
+  }
+#if defined(_WIN32)
+  if (had_heavy) _heapmin();
+#endif
+  // 先发布会话销毁通知，再解除 in_flight_attaches_ 唤醒新挂载线程，避免滞后销毁通知误伤刚刚重挂载的新实例
+  if (publish_disposed && bus_) {
+    for (const auto& sid : disposed_ids) {
+      bus_->publish(SessionDisposedNotice{sid});
+    }
+  }
 }
 
 }  // namespace dsh::agent

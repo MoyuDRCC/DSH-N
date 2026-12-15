@@ -824,6 +824,8 @@ void ToolCardProjector::attachToolResult(const std::string& output_utf8,
           if (!incoming_obj) merged["phases"] = prev["phases"];
         }
       }
+      // diffs 已拆入 item.diff_before_utf8/diff_after_utf8 与 TurnTail.changed_files，避免在 tool_meta_json 重复存储
+      merged.erase("diffs");
       item.setToolMeta(merged);
       if (item.tool_variant == ToolVariant::Web && merged.contains("url") && merged["url"].is_string()) {
         item.tool_web_url = utf::utf8ToWide(merged["url"].get<std::string>());

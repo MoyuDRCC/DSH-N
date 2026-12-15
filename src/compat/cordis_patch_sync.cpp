@@ -504,7 +504,8 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
   }
   if (dirty_session_log) {
     any_changed |= yaml::patchSectionInPlace(lines, {"session-log-deepseek", "@deepseek-ai/dsh-session-log-deepseek", {
-        {"enabled", cfg.session_log_upload_enabled ? "true" : "false", cfg.session_log_upload_enabled, true, false},
+        // 两层配置共享同一份 Yaml，显式关闭也要覆盖上层的开启设置。
+        {"enabled", cfg.session_log_upload_enabled ? "true" : "false", false, true, false},
     }});
   }
   if (dirty_default_model) {

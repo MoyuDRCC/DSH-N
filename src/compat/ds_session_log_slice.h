@@ -41,4 +41,9 @@ std::optional<DeepSeekSessionLogSlice> buildDeepSeekSessionLogSlice(
     size_t max_bytes = 8u * 1024u * 1024u,
     const WireExecutionFacts& exec_facts = {});
 
+// 从指定确认水位开始读取原始事件，仅构造单个上传包。
+std::optional<DeepSeekSessionLogSlice> readDeepSeekSessionLogSlice(
+    const SessionHeader& header, const std::filesystem::path& path, int64_t after_seq,
+    uint64_t inherited_event_count, size_t max_bytes, const WireExecutionFacts& exec_facts);
+
 }  // namespace dsh::compat

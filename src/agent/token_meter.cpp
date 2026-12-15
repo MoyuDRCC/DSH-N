@@ -66,7 +66,7 @@ TokenMeasurement measureConversationTokens(const std::vector<compat::SessionEven
   TokenMeasurement out;
   out.tool_tokens = estimateToolListTokens(active_tools);
 
-  const auto surface_nodes = buildSurfaceNodes(events);
+  auto surface_nodes = buildSurfaceNodes(events);
   out.nodes.reserve(surface_nodes.size());
 
   std::unordered_map<compat::SessionSeq, size_t> pos_by_seq;
@@ -95,7 +95,8 @@ TokenMeasurement measureConversationTokens(const std::vector<compat::SessionEven
 
   std::optional<AnchorRecord> anchor;
   if (anchor_seq.has_value()) {
-    SurfaceAccumulator acc(std::min<size_t>(events.size(), 256));
+    // 锚点重放也先应用替换边界，避免每一步重新解压早已退出上下文的工具原文。
+    surface_nodes.clear();
     int64_t latest_header_tool_tokens = 0;
     for (const auto& ev : events) {
       if (ev.type == "request/header" && ev.data.is_object() &&
@@ -107,11 +108,17 @@ TokenMeasurement measureConversationTokens(const std::vector<compat::SessionEven
           latest_header_tool_tokens = 0;
         }
       }
-      acc.feed(ev);
       if (ev.seq == *anchor_seq) {
+        const int64_t cached_snap =
+            model_supports_images ? ev.cached_anchor_tokens_vision : ev.cached_anchor_tokens_text;
         int64_t snap_sum = 0;
-        for (const auto& n : acc.nodes()) {
-          snap_sum += llm::estimateMessageTokens(n.message, model_supports_images);
+        if (cached_snap >= 0) {
+          snap_sum = cached_snap;
+        } else {
+          const auto count = static_cast<size_t>(&ev - events.data()) + 1;
+          for (const auto& n : buildSurfacePrefix(std::span(events).first(count))) {
+            snap_sum += llm::estimateMessageTokens(n.message, model_supports_images);
+          }
         }
         anchor = AnchorRecord{*anchor_seq, anchor_usage_tot, latest_header_tool_tokens, snap_sum};
         break;
