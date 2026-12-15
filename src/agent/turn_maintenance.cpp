@@ -757,31 +757,4 @@ std::vector<compat::SessionEvent> buildStepReconcileBatch(
   return evs;
 }
 
-Result<std::vector<compat::SessionEvent>> generateCompactionBatch(
-    const std::vector<compat::SessionEvent>& snap,
-    const std::shared_ptr<llm::ProviderRegistry>& providers,
-    const llm::ModelSelection& sel,
-    const std::vector<llm::ToolSchema>& tool_schemas,
-    const compat::AttachmentStore* attachments,
-    int64_t retain_recent_tokens,
-    int summary_max_tokens,
-    size_t fallback_keep_turns,
-    std::optional<int> turn,
-    std::string_view manual_summary,
-    std::stop_token stop,
-    std::string_view session_id) {
-  const int64_t ts_ms = nowEpochMs();
-  if (!manual_summary.empty()) {
-    return buildCompactionEvents(snap, manual_summary, 0, ts_ms, fallback_keep_turns, turn);
-  }
-  auto span = findBalancedCompactionSpan(snap, retain_recent_tokens);
-  if (!span.has_value()) {
-    return std::vector<compat::SessionEvent>{};
-  }
-  // 严格透传 LLM 摘要错误，绝不用残缺大纲 stub 覆盖真实上下文
-  return runStreamingLlmCompaction(
-      snap, *span, providers, sel, tool_schemas, attachments,
-      0, ts_ms, turn, std::nullopt, summary_max_tokens, stop, session_id);
-}
-
 }  // namespace dsh::agent

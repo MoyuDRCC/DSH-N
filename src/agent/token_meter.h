@@ -30,9 +30,10 @@ TokenMeasurement measureConversationTokens(const std::vector<compat::SessionEven
                                            const std::vector<llm::ToolSchema>& active_tools = {},
                                            bool model_supports_images = true);
 
-// 按模型上下文窗口与输出预算动态计算自动压缩触发阈值：floor((contextWindow - maxTokens) * 0.80)
+// 按模型上下文窗口、输出预算与压缩余量动态计算自动压缩触发阈值（对齐原版 compaction-basic/config.ts）
 int64_t computeAutoCompactTrigger(int64_t context_window,
                                   int max_output_tokens,
-                                  int64_t configured_override = 0) noexcept;
+                                  int64_t configured_override = 0,
+                                  int64_t headroom_tokens = 65'536) noexcept;
 
 }  // namespace dsh::agent

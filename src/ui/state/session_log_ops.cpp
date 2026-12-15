@@ -300,7 +300,13 @@ Result<ForkSessionResult> createForkedSessionOnDisk(
   h.created_at_ms = nowEpochMs();
   h.cwd = cwd_utf8;
   h.is_seeded = true;
-  h.agent_preset = src_loaded.value().header.agent_preset;
+  // 零拷贝按切点前缀折叠源会话头部与 agent-preset/selected，确保分支与侧边对话继承真实生效预设
+  const auto prefix_span =
+      std::span<const compat::SessionEvent>(events_copy).first(std::min(cut_count, events_copy.size()));
+  const auto src_preset_state = compat::resolveSessionPresetState(src_loaded.value().header, prefix_span);
+  h.agent_preset = !src_preset_state.recorded_preset.empty()
+                       ? std::optional<std::string>(src_preset_state.recorded_preset)
+                       : src_loaded.value().header.agent_preset;
   if (!parent_id.empty()) h.parent_session = parent_id;
   if (!origin_override.empty()) h.origin = origin_override;
 

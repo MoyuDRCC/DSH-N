@@ -230,9 +230,15 @@ private:
   void emit(StreamUpdate upd);
   void setStatus(AgentStatus next);
   Result<void> recoverOrphanedTurnIfNeeded();
+  // 统一执行一次流式 LLM 压缩事务：先落盘 compaction/start，流式完成后落盘摘要与 compaction/end（失败则落盘带错 end）
+  Result<bool> executeLlmCompactionTransaction(int64_t retain_tok,
+                                               const llm::ModelSelection& comp_sel,
+                                               const std::vector<llm::ToolSchema>& comp_tools,
+                                               std::optional<int> open_turn,
+                                               int summary_max_tokens,
+                                               std::stop_token stop);
   Result<bool> runCompactionPass(const StepRuntimeBundle& ctx,
                                  int64_t retain_tok,
-                                 size_t fallback_keep,
                                  const llm::ModelSelection& comp_sel,
                                  const std::vector<llm::ToolSchema>& comp_tools,
                                  bool reconcile_after,

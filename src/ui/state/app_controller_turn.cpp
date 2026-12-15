@@ -1424,12 +1424,25 @@ void AppController::dispatchPromptTurn(std::string prompt,
           loop->setPermissionPreset(effective_perm);
         }
         const std::string resolved_perm = loop->permissionPreset();
-        self->postUi([self, target_sid, resolved_perm, has_pending_perm_override]() {
+        const std::string resolved_preset = loop->options().preset;
+        self->postUi([self, target_sid, resolved_perm, resolved_preset, has_pending_perm_override]() {
           if (has_pending_perm_override) {
             self->pending_session_permission_overrides_.erase(target_sid);
           }
+          if (!resolved_preset.empty()) {
+            for (auto& r : self->sessions_) {
+              if (r.id == target_sid) {
+                r.agent_preset = resolved_preset;
+                break;
+              }
+            }
+          }
           if (self->active_session_id_ == target_sid) {
             self->active_session_permission_mode_ = resolved_perm;
+            if (!resolved_preset.empty()) {
+              self->active_session_preset_id_ = resolved_preset;
+              self->active_session_recorded_preset_ = resolved_preset;
+            }
             self->resolveActiveWorld();
           }
         }, el::PostScope::Recompose);

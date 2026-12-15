@@ -4,6 +4,7 @@
 #include "agent/token_meter.h"
 #include "base/crypto.h"
 #include "base/log.h"
+#include "base/time_utils.h"
 #include "base/utf.h"
 #include "compat/ds_session_log_slice.h"
 #include "compat/paths.h"
@@ -16,31 +17,17 @@ namespace dsh::agent {
 
 namespace {
 
+// 对齐原版 compaction-basic/summarizer.ts：简洁语言无关的检查点压缩指令，复用前缀 KV Cache
 inline constexpr const char* kCompactionInstruction =
-    "You are now acting as a compaction engine for this AI coding assistant. Condense the conversation ABOVE into a structured checkpoint that lets another model resume the work with no loss of essential context.\n\n"
-    "Output EXACTLY the Markdown structure below: keep every section, in order. Use terse bullets, not prose paragraphs. Write \"(none)\" for an empty section — never drop a section.\n\n"
-    "## Primary Request and Intent\n"
-    "- [the user's original and evolving goals; quote verbatim where the exact wording matters]\n\n"
-    "## Key Technical Concepts\n"
-    "- [technologies, frameworks, patterns, and conventions in play]\n\n"
-    "## Files and Code\n"
-    "- [exact path: why it matters, key changes or snippets]\n\n"
-    "## Errors and Fixes\n"
-    "- [error: how it was resolved, plus any related user feedback]\n\n"
-    "## Pending Jobs\n"
-    "- [explicitly requested work not yet completed]\n\n"
-    "## Current Work\n"
-    "- [precisely what was in progress at this checkpoint]\n\n"
-    "## Next Step\n"
-    "- [the single next action, directly in line with the most recent request, or \"(none)\"]\n\n"
-    "## Critical Context\n"
-    "- [decisions and their rationale, constraints, user preferences, open questions, data needed to continue]\n\n"
-    "Rules:\n"
-    "- Write concise English engineering prose. Preserve exact file paths, commands, error strings, identifiers, numeric values, function signatures, and syntax fragments.\n"
-    "- Capture user feedback and explicit instructions faithfully, especially corrections.\n"
-    "- Do NOT mention this summarization request or that the context was compacted.\n"
-    "- Output only the checkpoint text: do not call any tool or take any other action.\n"
-    "- If the conversation already contains a <compacted-summary> block, it is a PRIOR checkpoint. Do not copy it forward verbatim: preserve still-true facts, drop stale ones, and merge newer information into a single consolidated summary under the same structure.";
+    "You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.\n\n"
+    "Include:\n"
+    "- Current progress and key decisions made\n"
+    "- Important context, constraints, or user preferences\n"
+    "- What remains to be done (clear next steps)\n"
+    "- Any critical data, examples, or references needed to continue\n\n"
+    "Be concise, structured, and focused on helping the next LLM seamlessly continue the work.\n\n"
+    "- Output only the checkpoint text: do not call any tool.\n"
+    "- If the conversation contains an earlier <compacted-summary> block, preserve facts that are still true and merge newer information into this summary instead of copying it forward.\n";
 
 inline constexpr const char* kCheckpointPreamble =
     "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. "
@@ -103,8 +90,27 @@ std::vector<uint8_t> computeBalancedSplitMask(const std::vector<SurfaceNode>& no
   return mask;
 }
 
+// 对齐原版 compaction-basic：按「最近成功应答路由 -> 最近 request/header 路由 -> fallback」解析摘要目标，并沿用同路由思考档位以命中前缀 KV Cache
 llm::ModelSelection resolveSummarizerRoute(const std::vector<compat::SessionEvent>& events,
                                            const llm::ModelSelection& fallback) {
+  std::string header_provider;
+  std::string header_model;
+  std::string header_effort;
+  for (auto it = events.rbegin(); it != events.rend(); ++it) {
+    if (it->type == "request/header" && it->data.is_object() &&
+        it->data.contains("header") && it->data["header"].is_object()) {
+      const auto& hdr = it->data["header"];
+      const auto& cfg = (hdr.contains("config") && hdr["config"].is_object()) ? hdr["config"] : hdr;
+      const std::string p = cfg.value("provider", std::string{});
+      const std::string m = cfg.value("model", std::string{});
+      if (!p.empty() && !m.empty()) {
+        header_provider = p;
+        header_model = m;
+        header_effort = cfg.value("reasoningEffort", std::string{});
+        break;
+      }
+    }
+  }
   for (auto it = events.rbegin(); it != events.rend(); ++it) {
     if (it->type == "assistant/message" && it->data.is_object() &&
         it->data.contains("message") && it->data["message"].is_object()) {
@@ -116,10 +122,20 @@ llm::ModelSelection resolveSummarizerRoute(const std::vector<compat::SessionEven
           llm::ModelSelection sel = fallback;
           sel.provider = p;
           sel.model = m;
+          if (p == header_provider && m == header_model && !header_effort.empty()) {
+            sel.reasoning_effort = header_effort;
+          }
           return sel;
         }
       }
     }
+  }
+  if (!header_provider.empty() && !header_model.empty()) {
+    llm::ModelSelection sel = fallback;
+    sel.provider = header_provider;
+    sel.model = header_model;
+    if (!header_effort.empty()) sel.reasoning_effort = header_effort;
+    return sel;
   }
   return fallback;
 }
@@ -426,7 +442,9 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     std::optional<std::string> source_command_id,
     int summary_max_tokens,
     std::stop_token stop,
-    std::string_view session_id) {
+    std::string_view session_id,
+    std::string_view preset_compaction_id,
+    bool emit_start_event) {
   if (!providers) {
     return Error::make(ErrorDomain::Llm, "NO_PROVIDER_REGISTRY", "ProviderRegistry required for LLM compaction");
   }
@@ -449,7 +467,13 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
 
   llm::GenerateRequest req;
   req.selection = target_sel;
-  req.selection.max_tokens = std::max(512, summary_max_tokens);
+  int eff_max_tokens = std::max(512, summary_max_tokens);
+  if (auto mdef = providers->findModelDefinition(target_sel.provider, target_sel.model);
+      mdef && mdef->max_tokens > 0 && eff_max_tokens > mdef->max_tokens) {
+    eff_max_tokens = mdef->max_tokens;
+  }
+  req.selection.max_tokens = eff_max_tokens;
+  req.selection.temperature.reset();
   req.tools = active_tools;
   req.deepseek_ext.is_compact = true;
   req.deepseek_ext.user_id = compat::resolveOrCreateHarnessUserId(compat::resolveDshHome());
@@ -485,6 +509,7 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
   directive.content.push_back({llm::ContentBlock::Type::Text, kCompactionInstruction});
   req.messages.push_back(std::move(directive));
 
+  const int64_t start_ts = now_ms > 0 ? now_ms : nowEpochMs();
   llm::AssistantStreamAccumulator acc;
   auto gen_res = provider->generateStream(
       req,
@@ -493,6 +518,7 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
   if (!gen_res) {
     return gen_res.error();
   }
+  const int64_t done_ts = now_ms > 0 ? now_ms : nowEpochMs();
   // 对齐原版 summarizer.ts：若摘要因 max_tokens/length 截断则视为不完整检查点，拒收以防损毁上下文
   if (acc.finishReason() == "max_tokens" || acc.finishReason() == "length") {
     return Error::make(ErrorDomain::Llm, "COMPACTION_TRUNCATED",
@@ -530,7 +556,8 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
                        "Summarization produced no non-empty text summary");
   }
 
-  const std::string compaction_id = "cmp-" + crypto::randomUuidV4();
+  const std::string compaction_id =
+      preset_compaction_id.empty() ? ("cmp-" + crypto::randomUuidV4()) : std::string(preset_compaction_id);
   llm::Message checkpoint_msg;
   checkpoint_msg.role = llm::Message::Role::User;
   checkpoint_msg.source = {{"kind", "compact-checkpoint"}, {"compactionId", compaction_id}};
@@ -548,20 +575,22 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
 
   const nlohmann::json turn_val = open_turn.has_value() ? nlohmann::json(*open_turn) : nlohmann::json(nullptr);
   std::vector<compat::SessionEvent> out;
-  out.reserve(4);
+  out.reserve(emit_start_event ? 4 : 3);
 
-  compat::SessionEvent c_start;
-  c_start.type = "compaction/start";
-  c_start.seq = next_seq++;
-  c_start.time_ms = now_ms;
-  c_start.data = {{"compactionId", compaction_id}, {"turn", turn_val}};
-  if (source_command_id.has_value()) c_start.data["sourceCommandId"] = *source_command_id;
-  out.push_back(std::move(c_start));
+  if (emit_start_event) {
+    compat::SessionEvent c_start;
+    c_start.type = "compaction/start";
+    c_start.seq = next_seq++;
+    c_start.time_ms = start_ts;
+    c_start.data = {{"compactionId", compaction_id}, {"turn", turn_val}};
+    if (source_command_id.has_value()) c_start.data["sourceCommandId"] = *source_command_id;
+    out.push_back(std::move(c_start));
+  }
 
   compat::SessionEvent c_sum;
   c_sum.type = "compaction/summary";
   c_sum.seq = next_seq++;
-  c_sum.time_ms = now_ms;
+  c_sum.time_ms = done_ts;
   c_sum.data = {
       {"compactionId", compaction_id},
       {"summary", std::move(summary_json)},
@@ -583,7 +612,7 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
   compat::SessionEvent rep;
   rep.type = "user/message";
   rep.seq = next_seq++;
-  rep.time_ms = now_ms;
+  rep.time_ms = done_ts;
   rep.surface_op = compat::SurfaceReplace{span.start_seq, span.end_seq};
   rep.source_event_seqs = span.shadowed_seqs;
   rep.data = llm::messageToJson(checkpoint_msg);
@@ -592,7 +621,7 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
   compat::SessionEvent c_end;
   c_end.type = "compaction/end";
   c_end.seq = next_seq++;
-  c_end.time_ms = now_ms;
+  c_end.time_ms = done_ts;
   c_end.data = {{"compactionId", compaction_id}, {"turn", turn_val}};
   if (source_command_id.has_value()) c_end.data["sourceCommandId"] = *source_command_id;
   out.push_back(std::move(c_end));

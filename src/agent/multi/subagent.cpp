@@ -76,7 +76,8 @@ Result<std::shared_ptr<AgentLoop>> SubagentCoordinator::forkChild(
   h.parent_session = parent_header.id;
   h.is_seeded = true;
   h.origin = "subagent";
-  h.agent_preset = parent_header.agent_preset.value_or(parent_opts.preset);
+  const auto parent_ps = compat::resolveSessionPresetState(parent_header, parent_events);
+  h.agent_preset = !parent_ps.recorded_preset.empty() ? parent_ps.recorded_preset : parent_opts.preset;
   h.delegation_depth = next_depth;
   return session_mgr_->createAndAttach(h, parent_opts, seed);
 }

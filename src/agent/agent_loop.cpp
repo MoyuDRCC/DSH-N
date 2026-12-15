@@ -91,8 +91,10 @@ AgentLoop::AgentLoop(compat::SessionWriteHandle write_handle,
       !write_handle_.header().cwd->empty()) {
     options_.workspace_root = *write_handle_.header().cwd;
   }
-  if (write_handle_.header().agent_preset.has_value() && !write_handle_.header().agent_preset->empty()) {
-    options_.preset = AgentPresetRegistry::normalizePresetId(*write_handle_.header().agent_preset);
+  // 对齐原版 agent-preset-registry/session.ts：按 SessionHeader + agent-preset/selected 折叠还原真实生效预设，绝不单读不可变首行头
+  const auto init_preset_state = compat::resolveSessionPresetState(write_handle_.header(), events_);
+  if (!init_preset_state.recorded_preset.empty()) {
+    options_.preset = AgentPresetRegistry::normalizePresetId(init_preset_state.recorded_preset);
   } else {
     options_.preset = AgentPresetRegistry::normalizePresetId(options_.preset);
   }
@@ -298,6 +300,11 @@ void AgentLoop::setPermissionPreset(std::string preset, bool force_persist) {
 
 void AgentLoop::setPreset(std::string preset) {
   if (preset.empty()) preset = "standard";
+  const auto pstate = withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+    return compat::resolveSessionPresetState(sessionHeader(), evs);
+  });
+  // 已记录或已锁定的会话严禁被重挂载参数覆盖，变更须通过 selectPresetForSession 落盘
+  if (!pstate.recorded_preset.empty()) return;
   std::scoped_lock lk(mu_);
   options_.preset = AgentPresetRegistry::normalizePresetId(preset);
 }
@@ -887,27 +894,28 @@ Result<void> AgentLoop::compactHistory(std::string_view summary_markdown, std::s
   } reset{this};
 
   const AgentOptions opts = options();
-  const auto snap = withEventsRead([](const auto& events) { return events; });
-  RequestHeaderTracker hdr_tracker(snap);
-  auto compact_res = generateCompactionBatch(
-      snap, providers_, opts.selection, hdr_tracker.previousHeaderTools(), attachments_.get(),
-      opts.context_gov.retain_recent_tokens, opts.context_gov.summary_max_tokens,
-      summary_markdown.empty() ? 2 : 4, std::nullopt, summary_markdown,
-      turn_stop_src_.get_token(), sessionId());
-  if (!compact_res) {
-    if (turn_stop_src_.stop_requested() || external_stop.stop_requested() ||
-        compact_res.error().domain == ErrorDomain::Cancelled) {
-      last_turn_cancelled_.store(true, std::memory_order_release);
-    }
-    return compact_res.error();
-  }
-  if (compact_res.value().empty()) return Result<void>::success();
-  auto r = appendEventBatch(std::move(compact_res.value()));
-  if (!r) return r.error();
-  // 压缩后重置基线头标记，确保下一步显式写入新的 request/header 基线供 defer_loading 投影对齐
-  {
+  if (!summary_markdown.empty()) {
+    auto evs = withEventsRead([&](const auto& snap) {
+      return buildCompactionEvents(snap, summary_markdown, 0, nowMs(), 4, std::nullopt);
+    });
+    if (evs.empty()) return Result<void>::success();
+    if (auto r = appendEventBatch(std::move(evs)); !r) return r.error();
     std::scoped_lock lk(mu_);
     resumed_header_pending_ = true;
+    return Result<void>::success();
+  }
+  const auto prev_tools = withEventsRead([](const auto& snap) {
+    return RequestHeaderTracker(snap).previousHeaderTools();
+  });
+  // 对齐原版 compactNow：手动 /compact 使用 retain=0 强制执行一次有效压缩
+  auto tx = executeLlmCompactionTransaction(
+      0, opts.selection, prev_tools, std::nullopt, opts.context_gov.summary_max_tokens, turn_stop_src_.get_token());
+  if (!tx) {
+    if (turn_stop_src_.stop_requested() || external_stop.stop_requested() ||
+        tx.error().domain == ErrorDomain::Cancelled) {
+      last_turn_cancelled_.store(true, std::memory_order_release);
+    }
+    return tx.error();
   }
   return Result<void>::success();
 }
@@ -1112,9 +1120,46 @@ struct AgentLoop::StepRuntimeBundle {
   bool& boot_extra_emitted;
 };
 
+Result<bool> AgentLoop::executeLlmCompactionTransaction(int64_t retain_tok,
+                                                        const llm::ModelSelection& comp_sel,
+                                                        const std::vector<llm::ToolSchema>& comp_tools,
+                                                        std::optional<int> open_turn,
+                                                        int summary_max_tokens,
+                                                        std::stop_token stop) {
+  auto snap = withEventsRead([](const auto& events) { return events; });
+  auto span = findBalancedCompactionSpan(snap, retain_tok);
+  if (!span.has_value()) return false;
+
+  const std::string cid = "cmp-" + crypto::randomUuidV4();
+  const nlohmann::json turn_val = open_turn.has_value() ? nlohmann::json(*open_turn) : nlohmann::json(nullptr);
+  if (auto sr = appendEvent({"compaction/start", 0, nowMs(), {{"compactionId", cid}, {"turn", turn_val}}}); !sr) {
+    return sr.error();
+  }
+  // now_ms=0 令 runStreamingLlmCompaction 在流式摘要完成后实时打时间戳，准确记录压缩耗时
+  auto comp_res = runStreamingLlmCompaction(
+      snap, *span, providers_, comp_sel, comp_tools, attachments_.get(),
+      0, 0, open_turn, std::nullopt, summary_max_tokens,
+      stop, sessionId(), cid, /*emit_start_event=*/false);
+  snap.clear();
+  snap.shrink_to_fit();
+  if (!comp_res) {
+    (void)appendEvent({"compaction/end",
+                       0,
+                       nowMs(),
+                       {{"compactionId", cid}, {"turn", turn_val}, {"error", comp_res.error().message}}});
+    return comp_res.error();
+  }
+  if (auto cr = appendEventBatch(std::move(comp_res.value())); !cr) return cr.error();
+  // 压缩提交后重置基线头标记，确保下一步显式写入新纪元 request/header
+  {
+    std::scoped_lock lk(mu_);
+    resumed_header_pending_ = true;
+  }
+  return true;
+}
+
 Result<bool> AgentLoop::runCompactionPass(const StepRuntimeBundle& ctx,
                                           int64_t retain_tok,
-                                          size_t fallback_keep,
                                           const llm::ModelSelection& comp_sel,
                                           const std::vector<llm::ToolSchema>& comp_tools,
                                           bool reconcile_after,
@@ -1130,34 +1175,34 @@ Result<bool> AgentLoop::runCompactionPass(const StepRuntimeBundle& ctx,
     }
   }
   const bool comp_supports_images = modelSupportsImages(providers_, comp_sel);
-  const int64_t measured_tokens = withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
-    return measureConversationTokens(evs, comp_tools, comp_supports_images).total_tokens;
-  });
-  if (retain_tok > 0 && measured_tokens <= ctx.compact_trigger) {
+  auto measureCurrentTokens = [&]() {
+    return withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+      return measureConversationTokens(evs, comp_tools, comp_supports_images).total_tokens;
+    });
+  };
+  if (retain_tok > 0 && measureCurrentTokens() <= ctx.compact_trigger) {
     return true;
   }
-  auto snap = withEventsRead([](const auto& events) { return events; });
-  auto comp_res = generateCompactionBatch(
-      snap, providers_, comp_sel, comp_tools, attachments_.get(),
-      retain_tok, ctx.opts.context_gov.summary_max_tokens, fallback_keep,
-      ctx.turn, {}, turn_stop, sessionId());
-  snap.clear();
-  snap.shrink_to_fit();
-  if (!comp_res) {
-    // 对齐原版 compaction-basic：总结失败时仅记录失败的压缩事务并保留完整原上下文，绝不覆写为占位大纲
-    const std::string cid = "cmp-" + crypto::randomUuidV4();
-    const int64_t fail_ts = nowMs();
-    DSH_LOG_WARN("agent", "Compaction skipped due to summarizer failure: " + comp_res.error().message);
-    (void)appendEventBatch({
-        {"compaction/start", 0, fail_ts, {{"compactionId", cid}, {"turn", ctx.turn}}},
-        {"compaction/end", 0, fail_ts, {{"compactionId", cid}, {"turn", ctx.turn}, {"error", comp_res.error().message}}},
-    });
-    return false;
+  // 对齐原版 compaction-basic：常规压力压缩按 compaction_retries 最多尝试 1+retries 次
+  const int max_attempts = (retain_tok > 0) ? (1 + std::max(0, ctx.opts.context_gov.compaction_retries)) : 1;
+  bool compacted_any = false;
+  for (int attempt = 0; attempt < max_attempts; ++attempt) {
+    auto tx = executeLlmCompactionTransaction(
+        retain_tok, comp_sel, comp_tools, ctx.turn, ctx.opts.context_gov.summary_max_tokens, turn_stop);
+    if (!tx) {
+      if (tx.error().domain == ErrorDomain::Io || tx.error().domain == ErrorDomain::LockContention) {
+        return tx.error();
+      }
+      DSH_LOG_WARN("agent", "Compaction skipped due to summarizer failure: " + tx.error().message);
+      break;
+    }
+    if (!tx.value()) break;
+    compacted_any = true;
+    if (retain_tok <= 0 || measureCurrentTokens() <= ctx.compact_trigger) {
+      break;
+    }
   }
-  if (comp_res.value().empty()) return false;
-  if (auto cr = appendEventBatch(std::move(comp_res.value())); !cr) return cr.error();
-  // 压缩提交后强制开启新纪元基线 request/header，避免后续动态工具变更时 projectWireTools 误认基线
-  resumed_header_pending_ = true;
+  if (!compacted_any) return false;
   if (reconcile_after) {
     auto restore_evs = withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
       return buildStepReconcileBatch(evs, ctx.sp_in, ctx.boot, ctx.preset,
@@ -1347,7 +1392,7 @@ Result<AgentLoop::StepLlmOutcome> AgentLoop::executeStepLlmWithRetry(
       ++overflow_recoveries;
       const auto& prev_tools = ctx.header_tracker.previousHeaderTools();
       const auto& comp_tools = prev_tools.empty() ? ctx.step_ctx.tool_schemas : prev_tools;
-      auto cr = runCompactionPass(ctx, 0, 1, ctx.step_ctx.selection, comp_tools, true, turn_stop);
+      auto cr = runCompactionPass(ctx, 0, ctx.step_ctx.selection, comp_tools, true, turn_stop);
       if (!cr) return cr.error();
       if (cr.value()) {
         continue;
@@ -1608,7 +1653,10 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
       ctx_win = mdef->context_window;
     }
     const int64_t compact_trigger = computeAutoCompactTrigger(
-        ctx_win, sel.max_tokens > 0 ? sel.max_tokens : 8192, opts_snap.context_gov.auto_compact_trigger_tokens);
+        ctx_win,
+        sel.max_tokens > 0 ? sel.max_tokens : 8192,
+        opts_snap.context_gov.auto_compact_trigger_tokens,
+        opts_snap.context_gov.headroom_tokens);
 
     const StepRuntimeBundle step_bundle{
         turn, step, ctx_win, compact_trigger, opts_snap, resolved_preset, boot,
@@ -1634,7 +1682,7 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
             header_tracker.previousSelection().has_value() &&
             header_tracker.previousContextWindow() > ctx_win;
         const llm::ModelSelection& comp_sel = shrinking_window ? *header_tracker.previousSelection() : sel;
-        auto cr = runCompactionPass(step_bundle, scaled_retain, 2, comp_sel, comp_tools, false, turn_stop);
+        auto cr = runCompactionPass(step_bundle, scaled_retain, comp_sel, comp_tools, false, turn_stop);
         if (!cr) return cr.error();
       }
     }

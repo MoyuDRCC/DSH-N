@@ -21,8 +21,10 @@ struct ContextGovConfig {
   size_t prune_head_chars = 4096;
   size_t prune_tail_chars = 1024;
   int64_t auto_compact_trigger_tokens = 0;   // 0 表示由 computeAutoCompactTrigger 按模型上下文窗口动态计算
+  int64_t headroom_tokens = 65'536;          // 对齐原版 compaction-basic headroomTokens（为压缩留出输出余量）
   int64_t retain_recent_tokens = 20'000;     // 常规压力压缩尾部保留预算
-  int summary_max_tokens = 4096;             // 流式摘要最大输出 Token
+  int summary_max_tokens = 65'536;           // 对齐原版默认 maxTokens = headroomTokens（受目标模型 max_tokens 上限约束）
+  int compaction_retries = 1;                // 对齐原版单次压力检查最多追加重试 1 次
 };
 
 enum class CompactionTrigger : uint8_t {
@@ -70,7 +72,7 @@ std::vector<compat::SessionEvent> buildCompactionEvents(
     std::optional<int> open_turn = std::nullopt,
     std::optional<std::string> source_command_id = std::nullopt);
 
-// 5. 复用当前会话前缀 KV Cache 的流式 LLM 8 段结构化检查点摘要生成与事务组装
+// 5. 复用当前会话前缀 KV Cache 的流式 LLM 检查点摘要生成与事务组装
 Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     const std::vector<compat::SessionEvent>& existing_events,
     const BalancedCompactionSpan& span,
@@ -84,7 +86,9 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     std::optional<std::string> source_command_id,
     int summary_max_tokens,
     std::stop_token stop,
-    std::string_view session_id = {});
+    std::string_view session_id = {},
+    std::string_view preset_compaction_id = {},
+    bool emit_start_event = true);
 
 // 估算当前 Surface 总 token 数
 int64_t estimateSurfaceTokens(const std::vector<compat::SessionEvent>& events);

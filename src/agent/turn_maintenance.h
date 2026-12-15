@@ -119,19 +119,4 @@ std::vector<compat::SessionEvent> buildStepReconcileBatch(
     int step,
     int64_t ts_ms);
 
-// 生成自动或手动上下文压缩检查点事件批次（失败时透传错误并保持原历史完整，不以残缺大纲覆写上下文）
-Result<std::vector<compat::SessionEvent>> generateCompactionBatch(
-    const std::vector<compat::SessionEvent>& snap,
-    const std::shared_ptr<llm::ProviderRegistry>& providers,
-    const llm::ModelSelection& sel,
-    const std::vector<llm::ToolSchema>& tool_schemas,
-    const compat::AttachmentStore* attachments,
-    int64_t retain_recent_tokens,
-    int summary_max_tokens,
-    size_t fallback_keep_turns,
-    std::optional<int> turn,
-    std::string_view manual_summary,
-    std::stop_token stop,
-    std::string_view session_id = {});
-
 }  // namespace dsh::agent

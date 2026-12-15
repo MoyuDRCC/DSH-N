@@ -438,9 +438,11 @@ void testSurfacePositionalReplaceAndV4Repair() {
 
 void testPhase2LoopMeterPromptAndCompaction() {
   using namespace dsh;
-  // 1) TokenMeter：验证动态阈值公式与服务端 usage 锚点增量计量
-  CHECK(agent::computeAutoCompactTrigger(128000, 8000, 0) == 96000);
+  // 1) TokenMeter：验证动态阈值公式（对齐原版 headroomTokens=65536）与服务端 usage 锚点增量计量
+  CHECK(agent::computeAutoCompactTrigger(128000, 8000, 0) == 54464);
+  CHECK(agent::computeAutoCompactTrigger(512000, 128000, 0) == 318464);
   CHECK(agent::computeAutoCompactTrigger(128000, 8000, 50000) == 50000);
+  CHECK(agent::computeAutoCompactTrigger(32000, 4096, 0) == 22323);
 
   // 2) SystemPrompt：验证 {{provider}}/{{model}} 插值与多段增量对账
   CHECK(agent::interpolatePromptVariables("Route={{provider}}/{{model}}",
@@ -483,14 +485,13 @@ void testPhase2LoopMeterPromptAndCompaction() {
   mock->steps.push_back([](const llm::GenerateRequest&, const llm::ChunkCallback&, std::stop_token) {
     return Error::make(ErrorDomain::Llm, "CONTEXT_LENGTH_EXCEEDED", "maximum context length exceeded", false);
   });
-  // 流式摘要调用（复用前缀 KV Cache）
+  // 流式摘要调用（复用前缀 KV Cache，校验原版简洁指令与 65536 输出上限）
   mock->steps.push_back([](const llm::GenerateRequest& req, const llm::ChunkCallback& cb, std::stop_token) {
     CHECK(!req.messages.empty());
-    CHECK(req.messages.back().content[0].text.find("## Primary Request and Intent") != std::string::npos);
+    CHECK(req.selection.max_tokens == 65536);
+    CHECK(req.messages.back().content[0].text.find("CONTEXT CHECKPOINT COMPACTION") != std::string::npos);
     cb({llm::StreamChunk::Kind::TextDelta, 30, 0,
-        "## Primary Request and Intent\n- Test echo alpha\n\n## Key Technical Concepts\n- V4\n\n"
-        "## Files and Code\n- (none)\n\n## Errors and Fixes\n- (none)\n\n## Pending Jobs\n- (none)\n\n"
-        "## Current Work\n- Turn 2\n\n## Next Step\n- Answer Turn 2\n\n## Critical Context\n- Preserved",
+        "## Current Progress\n- Test echo alpha\n- Next: answer Turn 2",
         "", "", std::nullopt, ""});
     cb({llm::StreamChunk::Kind::FinishReason, 35, 0, "", "", "", std::nullopt, "stop"});
     return Result<void>::success();

@@ -7,6 +7,7 @@
 #include <concepts>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -286,7 +287,7 @@ struct SessionPresetState {
 };
 
 inline SessionPresetState resolveSessionPresetState(const SessionHeader& header,
-                                                    const std::vector<SessionEvent>& events) {
+                                                    std::span<const SessionEvent> events) {
   SessionPresetState st;
   if (header.agent_preset.has_value() && !header.agent_preset->empty()) {
     st.recorded_preset = *header.agent_preset;

@@ -143,13 +143,19 @@ TokenMeasurement measureConversationTokens(const std::vector<compat::SessionEven
 
 int64_t computeAutoCompactTrigger(int64_t context_window,
                                   int max_output_tokens,
-                                  int64_t configured_override) noexcept {
+                                  int64_t configured_override,
+                                  int64_t headroom_tokens) noexcept {
   if (context_window <= 0) {
     return configured_override > 0 ? configured_override : 96'000;
   }
   const int64_t effective_out = std::max<int64_t>(0, max_output_tokens);
-  const int64_t usable = std::max<int64_t>(4096, context_window - effective_out);
-  const int64_t dynamic_trigger = (usable * 80) / 100;
+  const int64_t msg_budget = std::max<int64_t>(4096, context_window - effective_out);
+  const int64_t ratio_cap = (context_window * 80) / 100;
+  // 对齐原版 compaction-basic/config.ts：优先扣减 headroomTokens（默认 65536），小窗口不足时退化为可用预算 80%
+  const int64_t dynamic_trigger =
+      (headroom_tokens > 0 && msg_budget > headroom_tokens)
+          ? std::min<int64_t>(ratio_cap, msg_budget - headroom_tokens)
+          : (msg_budget * 80) / 100;
   if (configured_override > 0 && configured_override < dynamic_trigger) {
     return configured_override;
   }
