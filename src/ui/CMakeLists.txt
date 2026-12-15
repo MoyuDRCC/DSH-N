@@ -119,6 +119,7 @@ add_library(dsh_ui STATIC
   state/app_controller_plugin_ext.cpp
   state/app_controller_projection.cpp
   state/app_controller_history.cpp
+  state/app_controller_schedule.cpp
   state/app_controller_session.cpp
   state/app_controller_sidebar.cpp
   state/app_controller_ssh.cpp
@@ -192,6 +193,13 @@ add_library(dsh_ui STATIC
   views/chat/tool_card_view.cpp
   views/chat/turn_navigator_view.cpp
   views/chat/workflow_run_view.cpp
+  views/schedules/schedule_artwork.cpp
+  views/schedules/schedule_delivery_history.cpp
+  views/schedules/schedule_detail_view.cpp
+  views/schedules/schedule_editor_fields.cpp
+  views/schedules/schedule_format.cpp
+  views/schedules/schedule_manager_view.cpp
+  views/schedules/schedule_pickers.cpp
   views/settings/chat_import_modal.cpp
   views/settings/settings_dialog.cpp
   views/settings/settings_account_view.cpp

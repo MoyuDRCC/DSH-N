@@ -550,8 +550,9 @@ std::string AgentLoop::enqueueMessageWithSource(std::string text,
     std::scoped_lock lk(cancel_mu_);
     step_steer_src_.request_stop();
   }
-  // 空闲态下仅用户主动投递（或显式跟进）清除取消冻结标记；后台子代理/作业自动收尾通知静默入队不强行重启已停止会话
-  if (!is_background_auto_notice && status_.load(std::memory_order_acquire) == AgentStatus::Idle) {
+  // 空闲态下仅用户主动投递（或显式跟进）清除取消冻结标记；后台通知或静默 Inject 入队不强行重启已停止会话
+  if (!is_background_auto_notice && target != InboxTarget::Inject &&
+      status_.load(std::memory_order_acquire) == AgentStatus::Idle) {
     std::scoped_lock lk(cancel_mu_);
     last_turn_cancelled_.store(false, std::memory_order_release);
   }
@@ -1004,7 +1005,16 @@ Result<void> AgentLoop::runPendingTurns(std::stop_token external_stop) {
       setStatus(AgentStatus::Running);
       struct IdleGuard {
         AgentLoop* self;
-        ~IdleGuard() { self->setStatus(AgentStatus::Idle); }
+        ~IdleGuard() {
+          self->setStatus(AgentStatus::Idle);
+          if (self->bus_) {
+            const SessionRef sref{self->write_handle_.header().id,
+                                  self->write_handle_.header().cwd.value_or(""),
+                                  self->write_handle_.header().delegation_depth, self->planMode()};
+            self->bus_->publish(SessionEventNotice{
+                sref, compat::SessionEvent{"agent/idle", 0, nowMs(), nlohmann::json::object()}});
+          }
+        }
       } idle_guard{this};
       auto res = runSingleTurn(std::move(claimed.messages), std::move(claimed.events), turn_stop_src_.get_token());
       {

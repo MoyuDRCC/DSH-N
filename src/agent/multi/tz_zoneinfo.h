@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace dsh::agent {
 
@@ -65,5 +66,12 @@ bool isValidCivilDate(int year, int month, int day) noexcept;
 int daysInMonth(int year, int month) noexcept;
 int isoWeekdayOfDate(int year, int month, int day) noexcept;  // 1=Mon .. 7=Sun
 void addCivilDays(int& year, int& month, int& day, int delta_days) noexcept;
+
+// 枚举宿主可用的标准 IANA 时区清单（按字典序去重排列，包含 UTC 与常见 Area/Location 时区）
+const std::vector<std::string>& listAvailableIanaTimeZones();
+
+// 计算指定瞬时下某 IANA 时区的 UTC 偏移秒数与标准 "+HH:mm" / "-HH:mm" 标签
+std::optional<int> timeZoneOffsetSecondsAt(std::string_view tz_name, int64_t utc_ms);
+std::string formatUtcOffsetLabel(int offset_sec);
 
 }  // namespace dsh::agent

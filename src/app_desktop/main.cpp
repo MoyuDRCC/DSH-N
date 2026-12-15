@@ -300,6 +300,10 @@ int main(int argc, char** argv) {
   std::string initial_tab;
   std::string initial_settings;
   std::string initial_models_open;
+  std::string initial_page;
+  std::string initial_schedule_id;
+  std::string initial_dock_schedule_id;
+  bool initial_schedule_create = false;
   std::string force_theme;
   int preview_turn = 0;
   for (int i = 1; i < argc; ++i) {
@@ -318,6 +322,14 @@ int main(int argc, char** argv) {
       initial_settings = argv[++i];
     } else if (arg == "--models-open" && i + 1 < argc) {
       initial_models_open = argv[++i];
+    } else if (arg == "--page" && i + 1 < argc) {
+      initial_page = argv[++i];
+    } else if (arg == "--schedule-id" && i + 1 < argc) {
+      initial_schedule_id = argv[++i];
+    } else if (arg == "--open-dock-schedule" && i + 1 < argc) {
+      initial_dock_schedule_id = argv[++i];
+    } else if (arg == "--schedule-create") {
+      initial_schedule_create = true;
     } else if (arg == "--theme" && i + 1 < argc) {
       force_theme = argv[++i];
     } else if (arg == "--preview-turn" && i + 1 < argc) {
@@ -420,7 +432,7 @@ int main(int argc, char** argv) {
           activateMainWindow(el::currentWindow());
         }
       }
-      ctrl->startInitialLoad(initial_session_id);
+      ctrl->startInitialLoad(initial_session_id, initial_dock_schedule_id);
       if (force_theme == "light") ctrl->setTransientThemeOverride(false);
       else if (force_theme == "dark") ctrl->setTransientThemeOverride(true);
       if (!initial_settings.empty()) {
@@ -436,6 +448,14 @@ int main(int argc, char** argv) {
           else if (initial_settings == "presets") sec = SettingsSection::Presets;
           ctrl->openSettings(sec);
         }
+      }
+      if (initial_page == "schedules") {
+        ctrl->setActivePage(dsh::ui::MainPage::Schedules);
+      }
+      if (initial_schedule_create) {
+        ctrl->openScheduleCreateInline();
+      } else if (!initial_schedule_id.empty()) {
+        ctrl->openScheduleDetail(initial_schedule_id);
       }
 
       // 按配置动态安装窗口级全部快捷键绑定（支持设置弹窗实时重绑定与恢复默认）

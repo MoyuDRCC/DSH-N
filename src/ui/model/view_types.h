@@ -56,6 +56,8 @@ struct SidebarActionModal {
   std::string target_key;     // workspace 归一化路径键
   std::wstring current_name;  // 当前标题/名称
   std::wstring detail;        // 辅助说明或完整路径
+  bool has_running = false;
+  std::vector<std::wstring> active_schedule_titles;
 };
 
 struct FileTreeRow {
@@ -192,7 +194,9 @@ struct SshPortForwardUiView {
 struct ScheduledDeliveryView {
   std::wstring scheduled_at;
   std::wstring delivered_at;
+  std::string message_id;
   std::string target_session_id;
+  std::wstring prompt;
 };
 
 struct ScheduledItemView {
@@ -208,8 +212,24 @@ struct ScheduledItemView {
   bool finished = false;
   std::string rule_kind;
   std::string target_kind;
+  std::string target_cwd;
+  std::string target_preset;
   std::wstring time_zone;
   std::wstring rule_detail;
+  std::string local_time;
+  std::vector<int> weekdays;
+  std::string cron_expression;
+  std::string rrule_text;
+  int64_t after_seconds = 0;
+  int64_t every_seconds = 0;
+  std::string created_at_iso;
+  std::string updated_at_iso;
+  bool execution_active = false;
+  int64_t delivery_floor_ends_at_ms = 0;
+  bool earlier_records_unavailable = false;
+  bool earlier_records_pruned = false;
+  int retention_days = 30;
+  int retention_records = 200;
   std::wstring status;
   std::vector<ScheduledDeliveryView> delivery_history;
 };

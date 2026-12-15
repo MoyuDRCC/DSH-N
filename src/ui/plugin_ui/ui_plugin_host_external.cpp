@@ -488,7 +488,7 @@ void UiPluginHost::initExternalPluginSupport() {
   mcb.is_other_modal_open = [this, guard]() -> bool {
     auto checkOpen = [](const AppController& c) -> bool {
       return c.isSettingsOpen() || c.isShortcutsModalOpen() || c.isRenameModalOpen() ||
-             c.isCreateScheduleModalOpen() || c.isSshWorkspaceModalOpen() || c.isSignInModalOpen() ||
+             c.isSshWorkspaceModalOpen() || c.isSignInModalOpen() ||
              c.isSignOutModalOpen() || c.isQuitConfirmModalOpen() || c.isMcpImportModalOpen() ||
              c.isChatImportModalOpen() || c.sidebarActionModal().kind != SidebarModalKind::None;
     };

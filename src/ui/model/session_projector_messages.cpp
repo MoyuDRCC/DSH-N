@@ -290,8 +290,10 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
       tv.starts_with("Time sampled while preparing turn ");
 
   if (is_synthetic) {
-    // 轮首非人类唤醒通知（定时任务、子代理完成通知、目标推进、团队/后台任务、自动续跑/重试续写）渲染为 TurnTrigger
-    const bool wakes_turn = !turns_[cur_turn_].has_turn_opener && !turns_[cur_turn_].has_process_evidence &&
+    // 轮首非人类唤醒通知（定时任务、子代理完成通知、目标推进、团队/后台任务、自动续跑/重试续写）渲染为 TurnTrigger；
+    // 需用 !has_assistant_activity && cur_step_ <= 1 判定，避免 Step 1 前置 system/runtime-context 注入误伤
+    const bool wakes_turn = !turns_[cur_turn_].has_turn_opener &&
+                            !turns_[cur_turn_].has_assistant_activity && cur_step_ <= 1 &&
                             (src_kind == "retry" || src_kind == "schedule" || src_kind == "job" ||
                              src_kind == "subagent" || src_kind == "goal" || src_kind == "team" ||
                              src_kind == "session-auto-resume" ||
@@ -738,6 +740,14 @@ void SessionViewProjector::handleToolResultEvent(const compat::SessionEvent& ev)
         }
         if (meta_ptr && meta_ptr->is_object()) {
           for (const auto& [k, v] : meta_ptr->items()) sched[k] = v;
+        } else if (!joined_out.empty() && joined_out.front() == '{') {
+          try {
+            const auto parsed = nlohmann::json::parse(joined_out);
+            if (parsed.is_object()) {
+              for (const auto& [k, v] : parsed.items()) sched[k] = v;
+            }
+          } catch (...) {
+          }
         }
         if (sched.is_object() && !sched.empty()) {
           turns_[target.turn].created_schedules.push_back(std::move(sched));

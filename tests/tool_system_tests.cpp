@@ -819,7 +819,7 @@ void testScheduleGoalDriverAndAsyncAgentTeam() {
   tctx.world = world;
 
   auto sc = tools->find("schedule_create")->execute(
-      {{"prompt", "ping"}, {"interval_seconds", 1}, {"recurring", false}, {"title", "QuickPing"}}, tctx);
+      {{"prompt", "ping"}, {"after_seconds", 1}, {"target", "this_session"}, {"title", "QuickPing"}}, tctx);
   CHECK(!sc.is_error);
   const std::string sid = (*sc.meta)["id"].get<std::string>();
   CHECK(!tools->find("schedule_list")->execute(nlohmann::json::object(), tctx).output.empty());
@@ -827,7 +827,7 @@ void testScheduleGoalDriverAndAsyncAgentTeam() {
 
   std::this_thread::sleep_for(std::chrono::milliseconds(1250));
   CHECK(triggered.load() == 1);
-  CHECK(!tools->find("schedule_edit")->execute({{"id", sid}, {"delete", true}}, tctx).is_error);
+  CHECK(!tools->find("schedule_edit")->execute({{"id", sid}, {"action", "delete"}}, tctx).is_error);
   sched->stop();
 
   // B) 测试 GoalRoundDriver：单次用户输入后，Agent 创建 Goal 并在下一自动续航轮次完成验收标准后停止

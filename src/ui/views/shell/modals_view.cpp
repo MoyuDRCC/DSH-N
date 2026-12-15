@@ -243,290 +243,6 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
         });
       });
 
-  // 2) 新建自动化任务弹窗（支持固定间隔、每日定点、Cron 五段表达式、RFC 5545 RRULE 与单次延迟）
-  auto sch_title = el::ui::UseState(std::wstring{});
-  auto sch_prompt = el::ui::UseState(std::wstring{});
-  auto sch_mode = el::ui::UseState(std::wstring(L"every"));
-  auto sch_target = el::ui::UseState(std::wstring(L"new_once"));
-  auto sch_sec = el::ui::UseState(std::wstring(L"300"));
-  auto sch_daily_time = el::ui::UseState(std::wstring(L"09:00:00"));
-  auto sch_cron_expr = el::ui::UseState(std::wstring(L"0 9 * * 1-5"));
-  auto sch_tz = el::ui::UseState(utf::utf8ToWide(agent::detectSystemIanaTimeZone()));
-  // 动态计算次日 09:00 作为默认 RRULE 起始日期，避免静态历史日期失效
-  auto makeDefaultRrule = []() -> std::wstring {
-    const std::string tz_u8 = agent::detectSystemIanaTimeZone();
-    std::time_t t = std::time(nullptr) + 86400;
-    std::tm ltm{};
-#if defined(_WIN32)
-    localtime_s(&ltm, &t);
-#else
-    localtime_r(&t, &ltm);
-#endif
-    char buf[32]{};
-    std::snprintf(buf, sizeof(buf), "%04d%02d%02dT090000",
-                  ltm.tm_year + 1900, ltm.tm_mon + 1, ltm.tm_mday);
-    return L"DTSTART;TZID=" + utf::utf8ToWide(tz_u8) + L":" + utf::utf8ToWide(buf) +
-           L"\nRRULE:FREQ=DAILY;INTERVAL=1";
-  };
-  auto sch_rrule = el::ui::UseState(makeDefaultRrule());
-  auto sch_error = el::ui::UseState(std::wstring{});
-  const bool sch_open = ctrl->isCreateScheduleModalOpen();
-  if (!sch_open && !sch_error.peek().empty()) {
-    sch_error.set(L"");
-  }
-
-  auto clearSchError = [sch_error]() mutable {
-    if (!sch_error.peek().empty()) sch_error.set(L"");
-  };
-
-  el::ui::DialogProps sp;
-  sp.title = ctrl->tr(L"新建自动化任务", L"New automation");
-  sp.width = 520.f;
-  sp.titleWeight = 500;
-  sp.onClose = [ctrl, sch_error]() mutable {
-    sch_error.set(L"");
-    ctrl->setCreateScheduleModalOpen(false);
-  };
-  el::ui::Dialog(
-      sp,
-      [&]() {
-        const std::wstring cur_mode = sch_mode.get();
-        el::ui::Column(el::Mod().fillMaxWidth().gapSize(10.f), [&]() {
-          el::ui::InputProps ti;
-          ti.value = sch_title.get();
-          ti.placeholder = ctrl->tr(L"任务名称（如：每日构建健康检查）", L"Task title (e.g. Daily build check)");
-          ti.onChange = [sch_title, clearSchError](std::wstring v) mutable {
-            clearSchError();
-            sch_title.set(std::move(v));
-          };
-          el::ui::Input(ti, el::Mod().fillMaxWidth());
-
-          el::ui::InputProps pi;
-          pi.value = sch_prompt.get();
-          pi.placeholder = ctrl->tr(L"到期执行的指令（如：检查 git status 并汇总未提交改动）",
-                                    L"Instruction to run when due (e.g. Check git status and summarize)");
-          pi.onChange = [sch_prompt, clearSchError](std::wstring v) mutable {
-            clearSchError();
-            sch_prompt.set(std::move(v));
-          };
-          el::ui::Input(pi, el::Mod().fillMaxWidth());
-
-          el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-            static thread_local std::vector<el::ui::SelectOption> mode_options;
-            mode_options = {
-                el::ui::SelectOption{std::wstring(ctrl->tr(L"固定间隔 (Every)", L"Fixed interval (Every)")), L"every"},
-                el::ui::SelectOption{std::wstring(ctrl->tr(L"每日定点 (Daily)", L"Daily wall-clock")), L"daily"},
-                el::ui::SelectOption{std::wstring(ctrl->tr(L"Cron 表达式", L"5-field Cron")), L"cron"},
-                el::ui::SelectOption{std::wstring(ctrl->tr(L"RFC 5545 RRULE", L"RFC 5545 RRULE")), L"rrule"},
-                el::ui::SelectOption{std::wstring(ctrl->tr(L"单次延迟 (After)", L"One-shot delay (After)")), L"after"},
-            };
-            el::ui::SelectProps mp;
-            mp.value = cur_mode;
-            mp.size = el::ControlSize::Sm;
-            mp.options = &mode_options;
-            mp.onChange = [sch_mode, clearSchError](std::wstring v) mutable {
-              clearSchError();
-              sch_mode.set(std::move(v));
-            };
-            el::ui::Select(mp, el::Mod().growWeight(1.f));
-
-            const bool has_active_sess = !ctrl->activeSessionId().empty();
-            static thread_local std::vector<el::ui::SelectOption> target_options;
-            target_options.clear();
-            target_options.push_back(el::ui::SelectOption{
-                std::wstring(ctrl->tr(L"独立固定会话", L"Dedicated session")), L"new_once"});
-            if (has_active_sess) {
-              target_options.push_back(el::ui::SelectOption{
-                  std::wstring(ctrl->tr(L"投递当前会话", L"Current session")), L"session"});
-            }
-            target_options.push_back(el::ui::SelectOption{
-                std::wstring(ctrl->tr(L"每次新建会话", L"Fresh session each run")), L"new"});
-            if (!has_active_sess && sch_target.peek() == L"session") {
-              sch_target.set(L"new_once");
-            }
-            el::ui::SelectProps tp_sel;
-            tp_sel.value = sch_target.get();
-            tp_sel.size = el::ControlSize::Sm;
-            tp_sel.options = &target_options;
-            tp_sel.onChange = [sch_target, clearSchError](std::wstring v) mutable {
-              clearSchError();
-              sch_target.set(std::move(v));
-            };
-            el::ui::Select(tp_sel, el::Mod().growWeight(1.f));
-          });
-
-          // 各调度模式输入框独立 Key 隔离，避免切换 daily/cron 等分支时复用到旧输入态
-          if (cur_mode == L"every" || cur_mode == L"after") {
-            el::ui::Key(0x534345u, [&]() {
-              el::ui::Row(el::Mod().fillMaxWidth().gapSize(10.f).alignItems(el::Align::Center), [&]() {
-                el::ui::Text(el::ui::TextProps{
-                    cur_mode == L"every" ? ctrl->tr(L"间隔秒数 (>=60):", L"Interval sec (>=60):")
-                                         : ctrl->tr(L"延迟秒数 (>0):", L"Delay sec (>0):"),
-                    el::Tk::kFontBase, el::Tk::kColorTextSecondary});
-                el::ui::InputProps si;
-                si.value = sch_sec.get();
-                si.size = el::ControlSize::Sm;
-                si.onChange = [sch_sec, clearSchError](std::wstring v) mutable {
-                  clearSchError();
-                  sch_sec.set(std::move(v));
-                };
-                el::ui::Input(si, el::Mod().fixedWidth(120.f));
-              });
-            });
-          } else if (cur_mode == L"daily") {
-            el::ui::Key(0x534344u, [&]() {
-              el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-                el::ui::InputProps di;
-                di.value = sch_daily_time.get();
-                di.placeholder = L"HH:mm:ss";
-                di.size = el::ControlSize::Sm;
-                di.onChange = [sch_daily_time, clearSchError](std::wstring v) mutable {
-                  clearSchError();
-                  sch_daily_time.set(std::move(v));
-                };
-                el::ui::Input(di, el::Mod().fixedWidth(130.f));
-
-                el::ui::InputProps tzi;
-                tzi.value = sch_tz.get();
-                tzi.placeholder = L"Asia/Shanghai";
-                tzi.size = el::ControlSize::Sm;
-                tzi.onChange = [sch_tz, clearSchError](std::wstring v) mutable {
-                  clearSchError();
-                  sch_tz.set(std::move(v));
-                };
-                el::ui::Input(tzi, el::Mod().growWeight(1.f));
-              });
-            });
-          } else if (cur_mode == L"cron") {
-            el::ui::Key(0x534343u, [&]() {
-              el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-                el::ui::InputProps ci;
-                ci.value = sch_cron_expr.get();
-                ci.placeholder = L"0 9 * * 1-5";
-                ci.size = el::ControlSize::Sm;
-                ci.onChange = [sch_cron_expr, clearSchError](std::wstring v) mutable {
-                  clearSchError();
-                  sch_cron_expr.set(std::move(v));
-                };
-                el::ui::Input(ci, el::Mod().growWeight(1.f));
-
-                el::ui::InputProps tzi;
-                tzi.value = sch_tz.get();
-                tzi.placeholder = L"Asia/Shanghai";
-                tzi.size = el::ControlSize::Sm;
-                tzi.onChange = [sch_tz, clearSchError](std::wstring v) mutable {
-                  clearSchError();
-                  sch_tz.set(std::move(v));
-                };
-                el::ui::Input(tzi, el::Mod().fixedWidth(170.f));
-              });
-            });
-          } else {
-            el::ui::Key(0x534352u, [&]() {
-              el::ui::InputProps ri;
-              ri.value = sch_rrule.get();
-              ri.multiline = true;
-              ri.size = el::ControlSize::Sm;
-              ri.onChange = [sch_rrule, clearSchError](std::wstring v) mutable {
-                clearSchError();
-                sch_rrule.set(std::move(v));
-              };
-              el::ui::Input(ri, el::Mod().fillMaxWidth().fixedHeight(64.f));
-            });
-          }
-
-          const std::wstring err_msg = sch_error.get();
-          if (!err_msg.empty()) {
-            el::FontSpec ef = el::Tok::font(el::Tk::kFontBase);
-            ef.size = 12.f;
-            el::ui::TextProps ep{err_msg, el::Tk::kFontBase, el::Tk::kColorDanger};
-            ep.fontSpec = &ef;
-            el::ui::Text(ep, el::Mod().fillMaxWidth());
-          }
-        });
-      },
-      sch_open,
-      [&]() {
-        el::ui::Row(el::Mod().gapSize(8.f), [&]() {
-          el::ui::ButtonProps cancel;
-          cancel.label = ctrl->tr(L"取消", L"Cancel");
-          cancel.onClick = [ctrl, sch_error]() mutable {
-            sch_error.set(L"");
-            ctrl->setCreateScheduleModalOpen(false);
-          };
-          el::ui::Button(cancel);
-
-          const std::wstring cur_prompt = sch_prompt.get();
-          const bool prompt_blank = (cur_prompt.find_first_not_of(L" \t\r\n") == std::wstring::npos);
-          el::ui::ButtonProps ok;
-          ok.label = ctrl->tr(L"创建", L"Create");
-          ok.type = el::ui::ButtonType::Primary;
-          ok.disabled = prompt_blank;
-          ok.onClick = [ctrl, sch_title, sch_prompt, sch_mode, sch_target, sch_sec,
-                        sch_daily_time, sch_cron_expr, sch_tz, sch_rrule, sch_error]() mutable {
-            const std::wstring pw = sch_prompt.peek();
-            if (pw.find_first_not_of(L" \t\r\n") == std::wstring::npos) return;
-            const std::string p = utf::wideToUtf8(pw);
-            const std::string t = utf::wideToUtf8(sch_title.peek());
-            const std::wstring m = sch_mode.peek();
-            const std::string tgt = utf::wideToUtf8(sch_target.peek());
-            const std::string tz = utf::wideToUtf8(sch_tz.peek());
-
-            auto parsePositiveInt = [](std::wstring_view raw, int& out_v) -> bool {
-              const std::string s = utf::wideToUtf8(raw);
-              size_t b = 0, e = s.size();
-              while (b < e && (s[b] == ' ' || s[b] == '\t')) ++b;
-              while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t')) --e;
-              if (b >= e) return false;
-              int64_t acc = 0;
-              for (size_t i = b; i < e; ++i) {
-                if (s[i] < '0' || s[i] > '9') return false;
-                acc = acc * 10 + (s[i] - '0');
-                if (acc > 86400LL * 365LL) return false;
-              }
-              out_v = static_cast<int>(acc);
-              return true;
-            };
-
-            nlohmann::json spec;
-            if (m == L"every") {
-              int secs = 0;
-              if (!parsePositiveInt(sch_sec.peek(), secs) || secs < 60) {
-                sch_error.set(std::wstring(ctrl->tr(L"请输入有效的间隔秒数（至少 60 秒）",
-                                                    L"Enter a valid interval in seconds (at least 60)")));
-                return;
-              }
-              spec = {{"kind", "every"}, {"every_seconds", secs}};
-            } else if (m == L"after") {
-              int secs = 0;
-              if (!parsePositiveInt(sch_sec.peek(), secs) || secs < 1) {
-                sch_error.set(std::wstring(ctrl->tr(L"请输入有效的延迟秒数（至少 1 秒）",
-                                                    L"Enter a valid delay in seconds (at least 1)")));
-                return;
-              }
-              spec = {{"kind", "after"}, {"after_seconds", secs}};
-            } else if (m == L"daily") {
-              spec = {{"kind", "daily"},
-                      {"daily", {{"time", utf::wideToUtf8(sch_daily_time.peek())}, {"time_zone", tz}}}};
-            } else if (m == L"cron") {
-              spec = {{"kind", "cron"},
-                      {"cron", {{"expression", utf::wideToUtf8(sch_cron_expr.peek())}, {"time_zone", tz}}}};
-            } else {
-              spec = {{"kind", "rrule"}, {"rrule", utf::wideToUtf8(sch_rrule.peek())}};
-            }
-            const std::wstring err = ctrl->addScheduledTaskTyped(t, p, std::move(spec), tgt);
-            if (err.empty()) {
-              sch_title.set(L"");
-              sch_prompt.set(L"");
-              sch_error.set(L"");
-            } else {
-              sch_error.set(err);
-            }
-          };
-          el::ui::Button(ok);
-        });
-      });
-
   // 3) DeepSeek 账号 PKCE 浏览器登录弹窗（对齐原版 SignInDialog.tsx；提交令牌期间禁止关闭）
   const auto& acc = ctrl->accountSnapshot();
   const bool sign_in_committing = (acc.sign_in_phase == account::SignInPhase::Committing);
@@ -822,21 +538,72 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
 
   el::ui::DialogProps cap;
   cap.title = ctrl->tr(L"停止并归档会话", L"Stop and archive session");
-  cap.width = 380.f;
+  cap.width = 400.f;
   cap.titleWeight = 500;
   cap.onClose = [ctrl]() { ctrl->closeSidebarActionModal(); };
   el::ui::Dialog(
       cap,
       [&]() {
-        el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
-          const std::wstring msg =
-              ctrl->isEnglish()
-                  ? (L"Session \"" + sm.current_name +
-                     L"\" is currently running. Stop the active turn and archive this session?")
-                  : (L"会话「" + sm.current_name +
-                     L"」正在运行中。归档前将先停止当前任务，确定继续吗？");
+        el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
+          const bool has_run = sm.has_running;
+          const bool has_sched = !sm.active_schedule_titles.empty();
+          std::wstring msg;
+          if (has_run && has_sched) {
+            msg = ctrl->isEnglish()
+                      ? (L"Session \"" + sm.current_name +
+                         L"\" is currently running and has active automations. Stop them, remove these automations, and archive this session?")
+                      : (L"会话「" + sm.current_name +
+                         L"」正在运行且关联了已开启的自动化任务。归档前将停止当前任务并移除这些自动化任务，确定继续吗？");
+          } else if (has_sched) {
+            msg = ctrl->isEnglish()
+                      ? (L"Session \"" + sm.current_name +
+                         L"\" has active automations targeting it. Archiving will stop and remove these automations. Continue?")
+                      : (L"会话「" + sm.current_name +
+                         L"」关联了以下已开启的自动化任务，归档前将停止并移除它们，确定继续吗？");
+          } else {
+            msg = ctrl->isEnglish()
+                      ? (L"Session \"" + sm.current_name +
+                         L"\" is currently running. Stop the active turn and archive this session?")
+                      : (L"会话「" + sm.current_name +
+                         L"」正在运行中。归档前将先停止当前任务，确定继续吗？");
+          }
           el::ui::Text(el::ui::TextProps{msg, el::Tk::kFontBase, el::Tk::kColorTextPrimary},
                        el::Mod().fillMaxWidth());
+          if (has_sched) {
+            el::ui::Column(
+                el::Mod()
+                    .fillMaxWidth()
+                    .padding(10.f, 8.f)
+                    .gapSize(4.f)
+                    .background(pal.bg_module_platform)
+                    .radius(8.f),
+                [&]() {
+                  const size_t show_n = std::min<size_t>(sm.active_schedule_titles.size(), 4u);
+                  for (size_t i = 0; i < show_n; ++i) {
+                    el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
+                      renderDshIcon(DshIcon::CalendarClock, 12.f, pal.text_secondary);
+                      el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
+                      tf.size = 12.f;
+                      el::ui::TextProps tp{sm.active_schedule_titles[i], el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                      tp.fontSpec = &tf;
+                      tp.maxLines = 1;
+                      tp.ellipsis = true;
+                      el::ui::Text(tp, el::Mod().growWeight(1.f));
+                    });
+                  }
+                  if (sm.active_schedule_titles.size() > show_n) {
+                    const size_t more = sm.active_schedule_titles.size() - show_n;
+                    el::FontSpec mf = el::Tok::font(el::Tk::kFontBase);
+                    mf.size = 11.5f;
+                    const std::wstring more_s =
+                        ctrl->isEnglish() ? (L"and " + std::to_wstring(more) + L" more")
+                                          : (L"另有 " + std::to_wstring(more) + L" 个自动化任务");
+                    el::ui::TextProps mp{more_s, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+                    mp.fontSpec = &mf;
+                    el::ui::Text(mp);
+                  }
+                });
+          }
         });
       },
       sm.kind == SidebarModalKind::ConfirmStopArchive,

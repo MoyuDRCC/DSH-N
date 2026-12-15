@@ -426,6 +426,30 @@ void addCivilDays(int& year, int& month, int& day, int delta_days) noexcept {
   epochDaysToCivil(d, year, month, day);
 }
 
+#if defined(_WIN32)
+namespace {
+// 进程级缓存 Windows std::chrono::locate_zone 结果，避免热路径反复遍历系统 TZDB
+const std::chrono::time_zone* findWinZoneCached(std::string_view tz_name) {
+  static std::mutex mu;
+  static std::unordered_map<std::string, const std::chrono::time_zone*> cache;
+  const std::string key(tz_name);
+  {
+    std::scoped_lock lk(mu);
+    if (auto it = cache.find(key); it != cache.end()) return it->second;
+  }
+  const std::chrono::time_zone* z = nullptr;
+  try {
+    z = std::chrono::locate_zone(tz_name);
+  } catch (const std::exception&) {
+    z = nullptr;
+  }
+  std::scoped_lock lk(mu);
+  cache[key] = z;
+  return z;
+}
+}  // namespace
+#endif
+
 Result<std::string> validateTimeZone(std::string_view tz_name) {
   if (tz_name.empty() || tz_name.size() > 128 || tz_name.front() == '/' || tz_name.back() == '/') {
     return Error::make(ErrorDomain::Tool, "invalid_time_zone", "Invalid IANA time zone name");
@@ -438,21 +462,20 @@ Result<std::string> validateTimeZone(std::string_view tz_name) {
       return Error::make(ErrorDomain::Tool, "invalid_time_zone", "Illegal character in time zone name");
     }
   }
+  if (tz_name != "UTC" && tz_name.find('/') == std::string_view::npos) {
+    return Error::make(ErrorDomain::Tool, "invalid_time_zone",
+                       "Time zone must be UTC or an IANA Area/Location identifier");
+  }
   if (tryParseFixedZoneOffsetSec(tz_name).has_value()) {
     return std::string(tz_name);
   }
 #if defined(_WIN32)
-  try {
-    const auto* z = std::chrono::locate_zone(tz_name);
-    if (z == nullptr) {
-      return Error::make(ErrorDomain::Tool, "invalid_time_zone",
-                         "Unknown IANA time zone: " + std::string(tz_name));
-    }
-    return std::string(tz_name);
-  } catch (const std::exception&) {
+  const auto* z = findWinZoneCached(tz_name);
+  if (z == nullptr) {
     return Error::make(ErrorDomain::Tool, "invalid_time_zone",
                        "Unknown IANA time zone: " + std::string(tz_name));
   }
+  return std::string(z->name());
 #else
   auto z = loadLinuxTzifZone(tz_name);
   if (!z) return z.error();
@@ -461,46 +484,82 @@ Result<std::string> validateTimeZone(std::string_view tz_name) {
 }
 
 std::string detectSystemIanaTimeZone() {
-  if (const char* env_tz = std::getenv("TZ"); env_tz != nullptr && *env_tz != '\0') {
-    std::string_view sv(env_tz);
+  const char* env_tz = std::getenv("TZ");
+  const std::string env_key = (env_tz != nullptr) ? std::string(env_tz) : std::string{};
+  const auto now_steady = std::chrono::steady_clock::now();
+  static std::mutex cache_mu;
+  static std::string cached_env;
+  static std::string cached_tz;
+  static std::chrono::steady_clock::time_point cached_at{};
+  {
+    std::scoped_lock lk(cache_mu);
+    if (!cached_tz.empty() && cached_env == env_key &&
+        (now_steady - cached_at) < std::chrono::seconds(30)) {
+      return cached_tz;
+    }
+  }
+
+  std::string resolved = "UTC";
+  if (!env_key.empty()) {
+    std::string_view sv(env_key);
     if (sv.front() == ':') sv.remove_prefix(1);
-    if (validateTimeZone(sv)) return std::string(sv);
+    if (validateTimeZone(sv)) resolved = std::string(sv);
   }
+  if (resolved == "UTC" && env_key.empty()) {
 #if defined(_WIN32)
-  try {
-    const auto* cz = std::chrono::current_zone();
-    if (cz != nullptr) {
-      const std::string name(cz->name());
-      if (validateTimeZone(name)) return name;
+    try {
+      const auto* cz = std::chrono::current_zone();
+      if (cz != nullptr) {
+        const std::string name(cz->name());
+        if (validateTimeZone(name)) resolved = name;
+      }
+    } catch (...) {
     }
-  } catch (...) {
-  }
 #else
-  std::error_code ec;
-  const auto link = std::filesystem::read_symlink("/etc/localtime", ec);
-  if (!ec) {
-    const std::string s = link.generic_string();
-    const auto pos = s.find("zoneinfo/");
-    if (pos != std::string::npos) {
-      const std::string sub = s.substr(pos + 9);
-      if (validateTimeZone(sub)) return sub;
+    std::error_code ec;
+    const auto link = std::filesystem::read_symlink("/etc/localtime", ec);
+    if (!ec) {
+      const std::string s = link.generic_string();
+      const auto pos = s.find("zoneinfo/");
+      if (pos != std::string::npos) {
+        const std::string sub = s.substr(pos + 9);
+        if (validateTimeZone(sub)) resolved = sub;
+      }
     }
-  }
 #endif
-  return "UTC";
+  }
+
+  {
+    std::scoped_lock lk(cache_mu);
+    cached_env = env_key;
+    cached_tz = resolved;
+    cached_at = now_steady;
+  }
+  return resolved;
 }
 
 Result<CivilLocalTime> utcMsToZonedLocal(int64_t utc_ms, std::string_view tz_name) {
-  auto valid_tz = validateTimeZone(tz_name);
-  if (!valid_tz) return valid_tz.error();
-
   if (auto fixed_off = tryParseFixedZoneOffsetSec(tz_name)) {
+    if (tz_name != "UTC" && tz_name.find('/') == std::string_view::npos) {
+      return Error::make(ErrorDomain::Tool, "invalid_time_zone",
+                         "Time zone must be UTC or an IANA Area/Location identifier");
+    }
     return decomposeLocalEpochMs(utc_ms + static_cast<int64_t>(*fixed_off) * 1000LL, *fixed_off);
   }
 
 #if defined(_WIN32)
+  if (tz_name.empty() || tz_name.size() > 128 || tz_name.front() == '/' || tz_name.back() == '/' ||
+      tz_name.find("..") != std::string_view::npos || tz_name.find("//") != std::string_view::npos ||
+      (tz_name != "UTC" && tz_name.find('/') == std::string_view::npos)) {
+    auto valid_tz = validateTimeZone(tz_name);
+    if (!valid_tz) return valid_tz.error();
+  }
+  const auto* zone = findWinZoneCached(tz_name);
+  if (zone == nullptr) {
+    return Error::make(ErrorDomain::Tool, "invalid_time_zone",
+                       "Unknown IANA time zone: " + std::string(tz_name));
+  }
   try {
-    const auto* zone = std::chrono::locate_zone(tz_name);
     const std::chrono::sys_time<std::chrono::milliseconds> tp{std::chrono::milliseconds{utc_ms}};
     const auto info = zone->get_info(tp);
     const int off_sec = static_cast<int>(info.offset.count());
@@ -509,6 +568,8 @@ Result<CivilLocalTime> utcMsToZonedLocal(int64_t utc_ms, std::string_view tz_nam
     return Error::make(ErrorDomain::Tool, "invalid_time_zone", ex.what());
   }
 #else
+  auto valid_tz = validateTimeZone(tz_name);
+  if (!valid_tz) return valid_tz.error();
   auto zd = loadLinuxTzifZone(tz_name);
   if (!zd) return zd.error();
   int64_t utc_sec = utc_ms / 1000;
@@ -526,12 +587,11 @@ Result<LocalResolveResult> localCivilToUtcMs(int year,
                                              int second,
                                              int millisecond,
                                              std::string_view tz_name) {
-  auto valid_tz = validateTimeZone(tz_name);
-  if (!valid_tz) return valid_tz.error();
-
   if (!isValidCivilDate(year, month, day) ||
       hour < 0 || hour > 23 || minute < 0 || minute > 59 ||
       second < 0 || second > 59 || millisecond < 0 || millisecond > 999) {
+    auto valid_tz = validateTimeZone(tz_name);
+    if (!valid_tz) return valid_tz.error();
     return LocalResolveResult{LocalResolveKind::InvalidCalendarDate, 0};
   }
 
@@ -540,6 +600,10 @@ Result<LocalResolveResult> localCivilToUtcMs(int year,
   const int64_t local_ms = local_sec * 1000LL + millisecond;
 
   if (auto fixed_off = tryParseFixedZoneOffsetSec(tz_name)) {
+    if (tz_name != "UTC" && tz_name.find('/') == std::string_view::npos) {
+      return Error::make(ErrorDomain::Tool, "invalid_time_zone",
+                         "Time zone must be UTC or an IANA Area/Location identifier");
+    }
     return LocalResolveResult{
         LocalResolveKind::Resolved,
         local_ms - static_cast<int64_t>(*fixed_off) * 1000LL,
@@ -547,19 +611,32 @@ Result<LocalResolveResult> localCivilToUtcMs(int year,
   }
 
 #if defined(_WIN32)
+  if (tz_name.empty() || tz_name.size() > 128 || tz_name.front() == '/' || tz_name.back() == '/' ||
+      tz_name.find("..") != std::string_view::npos || tz_name.find("//") != std::string_view::npos ||
+      (tz_name != "UTC" && tz_name.find('/') == std::string_view::npos)) {
+    auto valid_tz = validateTimeZone(tz_name);
+    if (!valid_tz) return valid_tz.error();
+  }
+  const auto* zone = findWinZoneCached(tz_name);
+  if (zone == nullptr) {
+    return Error::make(ErrorDomain::Tool, "invalid_time_zone",
+                       "Unknown IANA time zone: " + std::string(tz_name));
+  }
   try {
-    const auto* zone = std::chrono::locate_zone(tz_name);
     const std::chrono::local_time<std::chrono::milliseconds> ltp{std::chrono::milliseconds{local_ms}};
     const auto info = zone->get_info(ltp);
     if (info.result == std::chrono::local_info::nonexistent) {
       return LocalResolveResult{LocalResolveKind::NonexistentGap, 0};
     }
-    const auto stp = zone->to_sys(ltp, std::chrono::choose::earliest);
-    return LocalResolveResult{LocalResolveKind::Resolved, stp.time_since_epoch().count()};
+    // info.first 在 unique 与 ambiguous（回拨重叠取较早瞬时）均直接给出准确偏移，省去二次 to_sys() 调用
+    const int64_t off_ms = static_cast<int64_t>(info.first.offset.count()) * 1000LL;
+    return LocalResolveResult{LocalResolveKind::Resolved, local_ms - off_ms};
   } catch (const std::exception& ex) {
     return Error::make(ErrorDomain::Tool, "invalid_time_zone", ex.what());
   }
 #else
+  auto valid_tz = validateTimeZone(tz_name);
+  if (!valid_tz) return valid_tz.error();
   auto zd_res = loadLinuxTzifZone(tz_name);
   if (!zd_res) return zd_res.error();
   const auto& zd = *zd_res.value();
@@ -631,7 +708,7 @@ Result<int64_t> parseStrictOffsetInstantMs(std::string_view text) {
   int y = 0, m = 0, d = 0, hh = 0, mm = 0, ss = 0;
   if (!parseDigits(0, 4, y) || text[4] != '-' ||
       !parseDigits(5, 2, m) || text[7] != '-' ||
-      !parseDigits(8, 2, d) || (text[10] != 'T' && text[10] != 't') ||
+      !parseDigits(8, 2, d) || text[10] != 'T' ||
       !parseDigits(11, 2, hh) || text[13] != ':' ||
       !parseDigits(14, 2, mm) || text[16] != ':' ||
       !parseDigits(17, 2, ss)) {
@@ -649,11 +726,11 @@ Result<int64_t> parseStrictOffsetInstantMs(std::string_view text) {
     while (idx + frac_len < text.size() && text[idx + frac_len] >= '0' && text[idx + frac_len] <= '9') {
       ++frac_len;
     }
-    if (frac_len == 0 || frac_len > 9) {
-      return Error::make(ErrorDomain::Tool, "invalid_rule", "Invalid fractional seconds in instant");
+    if (frac_len == 0 || frac_len > 3) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "Fractional seconds must be 1..3 digits");
     }
     int mult = 100;
-    for (size_t i = 0; i < std::min<size_t>(3, frac_len); ++i) {
+    for (size_t i = 0; i < frac_len; ++i) {
       ms += (text[idx + i] - '0') * mult;
       mult /= 10;
     }
@@ -661,13 +738,16 @@ Result<int64_t> parseStrictOffsetInstantMs(std::string_view text) {
   }
 
   int offset_sec = 0;
-  if (idx + 1 == text.size() && (text[idx] == 'Z' || text[idx] == 'z')) {
+  if (idx + 1 == text.size() && text[idx] == 'Z') {
     offset_sec = 0;
   } else if (idx + 6 == text.size() && (text[idx] == '+' || text[idx] == '-') && text[idx + 3] == ':') {
     const int sign = (text[idx] == '+') ? 1 : -1;
     int oh = 0, om = 0;
     if (!parseDigits(idx + 1, 2, oh) || !parseDigits(idx + 4, 2, om) || oh > 23 || om > 59) {
       return Error::make(ErrorDomain::Tool, "invalid_rule", "Invalid UTC offset in instant");
+    }
+    if (sign < 0 && oh == 0 && om == 0) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "Negative zero UTC offset (-00:00) is not allowed");
     }
     offset_sec = sign * (oh * 3600 + om * 60);
   } else {
@@ -680,6 +760,57 @@ Result<int64_t> parseStrictOffsetInstantMs(std::string_view text) {
     return Error::make(ErrorDomain::Tool, "time_out_of_range", "Instant year must be within 0001..9999");
   }
   return epoch_ms;
+}
+
+std::optional<int> timeZoneOffsetSecondsAt(std::string_view tz_name, int64_t utc_ms) {
+  auto z = utcMsToZonedLocal(utc_ms, tz_name);
+  if (!z) return std::nullopt;
+  return z->utc_offset_sec;
+}
+
+std::string formatUtcOffsetLabel(int offset_sec) {
+  const char sign = offset_sec >= 0 ? '+' : '-';
+  const int abs_off = std::abs(offset_sec);
+  const int oh = abs_off / 3600;
+  const int om = (abs_off % 3600) / 60;
+  char buf[16]{};
+  std::snprintf(buf, sizeof(buf), "UTC%c%02d:%02d", sign, oh, om);
+  return std::string(buf);
+}
+
+const std::vector<std::string>& listAvailableIanaTimeZones() {
+  static const std::vector<std::string> kZones = []() {
+    std::vector<std::string> out;
+    out.push_back("UTC");
+#if defined(_WIN32)
+    try {
+      const auto& db = std::chrono::get_tzdb();
+      out.reserve(db.zones.size() + 1);
+      for (const auto& z : db.zones) {
+        const std::string_view name = z.name();
+        if (name.find('/') == std::string_view::npos) continue;
+        if (name.starts_with("Etc/") || name.starts_with("SystemV/")) continue;
+        out.emplace_back(name);
+      }
+    } catch (...) {
+    }
+#endif
+    if (out.size() <= 1) {
+      static constexpr const char* kFallback[] = {
+          "Pacific/Honolulu", "America/Anchorage", "America/Los_Angeles", "America/Denver",
+          "America/Chicago",  "America/New_York",  "America/Toronto",     "America/Sao_Paulo",
+          "Europe/London",    "Europe/Paris",      "Europe/Berlin",       "Europe/Moscow",
+          "Asia/Dubai",       "Asia/Kolkata",      "Asia/Bangkok",        "Asia/Singapore",
+          "Asia/Shanghai",    "Asia/Hong_Kong",    "Asia/Taipei",         "Asia/Tokyo",
+          "Asia/Seoul",       "Australia/Sydney",  "Pacific/Auckland",
+      };
+      for (const char* z : kFallback) out.emplace_back(z);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+  }();
+  return kZones;
 }
 
 }  // namespace dsh::agent

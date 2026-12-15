@@ -1,7 +1,10 @@
 #include "ui/views/chat/chat_views.h"
 #include "ui/views/chat/session_panel_view.h"
 
+#include "agent/multi/tz_zoneinfo.h"
+#include "base/time_utils.h"
 #include "base/utf.h"
+#include "ui/views/schedules/schedule_format.h"
 #include "ui/theme/dsh_theme.h"
 #include "ui/theme/motion_primitives.h"
 #include "ui/theme/shortcut_catalog.h"
@@ -199,30 +202,16 @@ void renderSessionHeaderMenuRow(const DshPalette& pal,
 void renderSessionSchedulesHeaderBtn(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
   const std::string& sid = ctrl->activeSessionId();
   if (sid.empty()) return;
-  std::vector<const ScheduledItemView*> mine;
-  for (const auto& s : ctrl->scheduledItems()) {
-    if (s.session_id == sid && !s.finished && s.status != L"completed" && s.status != L"cancelled") {
-      mine.push_back(&s);
-    }
-  }
+  auto mine = ctrl->activeSchedulesForSession(sid);
   if (mine.empty()) return;
 
-  auto formatIntervalLabel = [ctrl](int sec, bool recurring) -> std::wstring {
-    const std::wstring prefix = recurring ? std::wstring(ctrl->tr(L"每 ", L"Every "))
-                                          : std::wstring(ctrl->tr(L"延迟 ", L"In "));
-    if (sec >= 86400 && (sec % 86400) == 0) {
-      return prefix + std::to_wstring(sec / 86400) + std::wstring(ctrl->tr(L" 天", L"d"));
-    }
-    if (sec >= 3600 && (sec % 3600) == 0) {
-      return prefix + std::to_wstring(sec / 3600) + std::wstring(ctrl->tr(L" 小时", L"h"));
-    }
-    if (sec >= 60 && (sec % 60) == 0) {
-      return prefix + std::to_wstring(sec / 60) + std::wstring(ctrl->tr(L" 分钟", L"m"));
-    }
-    return prefix + std::to_wstring(sec) + std::wstring(ctrl->tr(L" 秒", L"s"));
-  };
+  const bool en = ctrl->isEnglish();
+  const int64_t now_ms = nowEpochMs();
+  const std::string sys_tz = agent::detectSystemIanaTimeZone();
 
-  if (mine.size() == 1) {
+  // 单任务时点击直接以右侧 Dock 页签打开任务详情（对齐原版）
+  if (mine.size() == 1u) {
+    const std::string sole_id = mine.front()->id;
     el::ui::Key(0xD5081u, [&]() {
       renderDshTooltip(
           ctrl->tr(L"查看会话定时任务", L"Open session schedule"),
@@ -233,14 +222,9 @@ void renderSessionSchedulesHeaderBtn(const std::shared_ptr<AppController>& ctrl,
                 el::Mod().fixedWidth(28.f).fixedHeight(28.f).alignItems(el::Align::Center)
                     .justifyContent(el::Justify::Center).cursorShape(el::CursorShape::Hand),
                 el::Color(0u), pal.bg_hover, 14.f, el::Color(0u), 0.f,
-                [ctrl](el::Event& ev) {
-                  if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                    ctrl->setActivePage(MainPage::Schedules);
-                    ev.stop();
-                    return true;
-                  }
-                  return false;
-                },
+                el::ui::makeClickHandler([ctrl, sole_id]() {
+                  ctrl->openScheduleTaskInDock(sole_id);
+                }),
                 [&]() { renderDshIcon(DshIcon::CalendarClock, 16.f, pal.text_secondary); });
           },
           {}, 400);
@@ -248,9 +232,36 @@ void renderSessionSchedulesHeaderBtn(const std::shared_ptr<AppController>& ctrl,
     return;
   }
 
+  // 多任务按逾期优先、其次按最近下次运行时间升序排序
+  std::stable_sort(mine.begin(), mine.end(), [now_ms](const ScheduledItemView* a, const ScheduledItemView* b) {
+    const int64_t na = taskEffectiveNextRunMs(*a);
+    const int64_t nb = taskEffectiveNextRunMs(*b);
+    const bool oa = (na > 0 && na <= now_ms);
+    const bool ob = (nb > 0 && nb <= now_ms);
+    if (oa != ob) return oa;
+    if (na > 0 && nb > 0) return na < nb;
+    return na > nb;
+  });
+
   el::ui::Key(0xD508u, [&]() {
     auto open_st = el::ui::UseState(false);
     auto hide_fn = el::ui::UseState(std::make_shared<std::function<void()>>());
+    auto clock_tick = el::ui::UseState<uint64_t>(0u);
+    auto timer_armed = el::ui::UseState(false);
+
+    // 仅在浮层展开时启用 1 秒倒计时刷新，收起时零定时器
+    if (open_st.get() && !timer_armed.peek()) {
+      timer_armed.mutate() = true;
+      el::postDelayed(1.0, [open_st, clock_tick, timer_armed]() mutable {
+        if (!timer_armed.valid() || !clock_tick.valid()) return;
+        timer_armed.mutate() = false;
+        if (open_st.valid() && open_st.peek()) {
+          clock_tick.set(clock_tick.peek() + 1u);
+        }
+      });
+    }
+    (void)clock_tick.get();
+
     el::ui::PopoverProps pp;
     pp.trigger = el::ui::PopoverTrigger::Click;
     pp.placement = el::Placement::BelowEnd;
@@ -265,11 +276,15 @@ void renderSessionSchedulesHeaderBtn(const std::shared_ptr<AppController>& ctrl,
       if (hide_fn.peek()) *hide_fn.peek() = std::move(h);
     };
     pp.onOpenChange = [open_st](bool v) mutable { open_st.set(v); };
+
     el::ui::Popover(
         pp,
         [&]() {
+          const std::wstring tip =
+              en ? (std::to_wstring(mine.size()) + L" active automations")
+                 : (std::to_wstring(mine.size()) + L" 个已开启的自动化任务");
           renderDshTooltip(
-              ctrl->tr(L"当前会话的定时任务", L"Session schedules"),
+              tip,
               el::Placement::BelowEnd,
               [&]() {
                 renderHoverSurface(
@@ -283,48 +298,69 @@ void renderSessionSchedulesHeaderBtn(const std::shared_ptr<AppController>& ctrl,
               {}, 400, open_st.get());
         },
         [&]() {
-          el::ui::Column(el::Mod().fillMaxWidth().padding(8.f).gapSize(6.f), [&]() {
-            el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Center), [&]() {
+          el::ui::Column(el::Mod().fillMaxWidth().padding(6.f).gapSize(4.f), [&]() {
+            el::ui::Row(el::Mod().fillMaxWidth().padding(4.f, 2.f).alignItems(el::Align::Center), [&]() {
               el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
               hf.size = 13.f;
               hf.lineHeight = 20.f;
               hf.weight = 500;
-              el::ui::TextProps hp{ctrl->tr(L"会话定时任务", L"Session schedules"), el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+              el::ui::TextProps hp{ctrl->tr(L"会话定时任务", L"Session schedules"),
+                                   el::Tk::kFontBase, el::Tk::kColorTextPrimary};
               hp.fontSpec = &hf;
               el::ui::Text(hp, el::Mod().growWeight(1.f));
               renderHoverSurface(
                   el::LayoutKind::Row,
-                  el::Mod().fixedHeight(24.f).padding(6.f, 0.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+                  el::Mod().fixedHeight(24.f).padding(6.f, 0.f).alignItems(el::Align::Center)
+                      .cursorShape(el::CursorShape::Hand),
                   el::Color(0u), pal.bg_hover, 8.f, el::Color(0u), 0.f,
-                  [ctrl, hide_fn](el::Event& ev) {
-                    if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                      if (hide_fn.peek() && *hide_fn.peek()) (*hide_fn.peek())();
-                      ctrl->setActivePage(MainPage::Schedules);
-                      ev.stop();
-                      return true;
-                    }
-                    return false;
-                  },
+                  el::ui::makeClickHandler([ctrl, hide_fn]() {
+                    if (hide_fn.peek() && *hide_fn.peek()) (*hide_fn.peek())();
+                    ctrl->setActivePage(MainPage::Schedules);
+                  }),
                   [&]() {
                     el::FontSpec lf = el::Tok::font(el::Tk::kFontBase);
                     lf.size = 12.f;
                     lf.lineHeight = 18.f;
-                    el::ui::TextProps lp{ctrl->tr(L"管理全部", L"Manage all"), el::Tk::kFontBase, el::Tk::kColorPrimary};
+                    el::ui::TextProps lp{ctrl->tr(L"管理全部", L"Manage all"),
+                                         el::Tk::kFontBase, el::Tk::kColorPrimary};
                     lp.fontSpec = &lf;
                     el::ui::Text(lp);
                   });
             });
+
             for (const auto* s : mine) {
               const std::string tid = s->id;
-              const bool paused = s->paused;
+              const int64_t next_ms = taskEffectiveNextRunMs(*s);
+              const bool overdue = (next_ms > 0 && next_ms <= now_ms);
+              const std::wstring freq = formatScheduleFrequency(*s, en, sys_tz, true);
+              std::wstring next_line;
+              if (next_ms > 0) {
+                const auto parts = formatNextRunParts(next_ms, now_ms, en);
+                next_line = (en ? L"Next: " : L"下次 ") + parts.absolute;
+                if (!parts.relative.empty()) next_line += L" " + parts.relative;
+              }
+
               el::ui::Key(std::hash<std::string>{}("hdr_sched:" + tid), [&]() {
-                el::ui::Row(
-                    el::Mod().fillMaxWidth().padding(8.f, 6.f).radius(12.f).background(pal.bg_hover).gapSize(6.f).alignItems(el::Align::Center),
+                renderHoverSurface(
+                    el::LayoutKind::Row,
+                    el::Mod()
+                        .fillMaxWidth()
+                        .padding(8.f, 7.f)
+                        .gapSize(8.f)
+                        .alignItems(el::Align::Center)
+                        .cursorShape(el::CursorShape::Hand),
+                    overdue ? pal.warning.withAlpha(0.10f) : el::Color(0u),
+                    overdue ? pal.warning.withAlpha(0.16f) : pal.bg_hover,
+                    10.f, el::Color(0u), 0.f,
+                    el::ui::makeClickHandler([ctrl, tid, hide_fn]() {
+                      if (hide_fn.peek() && *hide_fn.peek()) (*hide_fn.peek())();
+                      ctrl->openScheduleTaskInDock(tid);
+                    }),
                     [&]() {
                       el::ui::Column(el::Mod().growWeight(1.f).gapSize(2.f), [&]() {
                         el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
                         tf.size = 13.f;
-                        tf.lineHeight = 20.f;
+                        tf.lineHeight = 19.f;
                         tf.weight = 500;
                         const std::wstring title = !s->title.empty() ? s->title : s->prompt;
                         el::ui::TextProps tp{title, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
@@ -332,29 +368,41 @@ void renderSessionSchedulesHeaderBtn(const std::shared_ptr<AppController>& ctrl,
                         tp.maxLines = 1;
                         tp.ellipsis = true;
                         el::ui::Text(tp);
-                        el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
-                        sf.size = 12.f;
-                        sf.lineHeight = 18.f;
-                        const std::wstring sub = s->interval_sec > 0 ? formatIntervalLabel(s->interval_sec, s->recurring) : s->status;
-                        el::ui::TextProps sp{sub, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-                        sp.fontSpec = &sf;
-                        sp.maxLines = 1;
-                        sp.ellipsis = true;
-                        el::ui::Text(sp);
+
+                        if (!freq.empty()) {
+                          el::FontSpec ff = el::Tok::font(el::Tk::kFontBase);
+                          ff.size = 11.5f;
+                          ff.lineHeight = 16.f;
+                          el::ui::TextProps fp{freq, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+                          fp.fontSpec = &ff;
+                          fp.maxLines = 1;
+                          fp.ellipsis = true;
+                          el::ui::Text(fp);
+                        }
+
+                        if (!next_line.empty()) {
+                          el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
+                          sf.size = 11.5f;
+                          sf.lineHeight = 16.f;
+                          el::ui::TextProps sp{next_line, el::Tk::kFontBase,
+                                               overdue ? warnLabelToken() : el::Tk::kColorTextPlaceholder};
+                          sp.fontSpec = &sf;
+                          sp.maxLines = 1;
+                          sp.ellipsis = true;
+                          el::ui::Text(sp);
+                        }
                       });
-                      renderSmallIconBtn(
-                          24.f,
+
+                      renderDshTooltip(
+                          ctrl->tr(L"删除任务", L"Delete task"),
+                          el::Placement::AboveCenter,
                           [&]() {
-                            if (paused) {
-                              renderDshIcon(DshIcon::TriangleRight, 11.f, pal.text_secondary);
-                            } else {
-                              el::ui::Row(el::Mod().gapSize(2.5f).alignItems(el::Align::Center), [&]() {
-                                el::ui::Box(el::Mod().fixedWidth(2.f).fixedHeight(9.5f).radius(1.f).background(pal.text_secondary));
-                                el::ui::Box(el::Mod().fixedWidth(2.f).fixedHeight(9.5f).radius(1.f).background(pal.text_secondary));
-                              });
-                            }
+                            renderSmallIconBtn(
+                                24.f,
+                                [&]() { renderDshIcon(DshIcon::Trash, 13.f, pal.text_tertiary); },
+                                [ctrl, tid]() { (void)ctrl->deleteScheduledTask(tid); });
                           },
-                          [ctrl, tid]() { ctrl->togglePauseScheduledTask(tid); });
+                          {}, 400);
                     });
               });
             }

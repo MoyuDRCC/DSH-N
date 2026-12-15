@@ -1,7 +1,9 @@
 #include "ui/views/chat/chat_turn_tail_view.h"
 
 #include "base/time_utils.h"
+#include "agent/multi/tz_zoneinfo.h"
 #include "base/utf.h"
+#include "ui/views/schedules/schedule_format.h"
 #include "plugin/services/action_cards_service.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/views/chat/action_card_view.h"
@@ -126,32 +128,76 @@ void renderTurnTailItem(const std::shared_ptr<AppController>& ctrl,
           }
         });
 
-        // 对齐原版 ScheduleTurnCard：本轮创建的定时任务在轮尾独立展示（折叠 TurnProcess 后仍可见）
+        // 对齐原版 ScheduleTurnCard：关联实时任务状态，已删除显示禁用态，存活点击在右侧 Dock 打开
+        const bool en_tail = ctrl->isEnglish();
+        const std::string sys_tz_tail = agent::detectSystemIanaTimeZone();
         for (size_t si = 0; si < item.created_schedules.size(); ++si) {
           const auto& sc = item.created_schedules[si];
           el::ui::Key(0xC7A28000ULL + si, [&]() {
-            const std::wstring name = utf::utf8ToWide(sc.value("name", sc.value("title", std::string{"Schedule"})));
-            const std::wstring cron = utf::utf8ToWide(sc.value("cron", sc.value("schedule", std::string{})));
+            const std::string tid = sc.value("id", std::string{});
+            const ScheduledItemView* live = tid.empty() ? nullptr : ctrl->findScheduledItem(tid);
+            const bool deleted = (!tid.empty() && live == nullptr);
+            const std::wstring name =
+                live ? (!live->title.empty() ? live->title : live->prompt)
+                     : utf::utf8ToWide(sc.value("title", sc.value("name", std::string{"Schedule"})));
+            std::wstring freq;
+            if (deleted) {
+              freq = std::wstring(ctrl->tr(L"已删除", L"Deleted"));
+            } else if (live) {
+              freq = formatScheduleFrequency(*live, en_tail, sys_tz_tail, true);
+            } else {
+              freq = formatScheduleFrequencyFromJson(sc, en_tail, sys_tz_tail);
+            }
+            if (freq.empty()) {
+              freq = std::wstring(ctrl->tr(L"定时任务已创建", L"Scheduled task created"));
+            }
+
             renderHoverSurface(
                 el::LayoutKind::Row,
-                el::Mod().fillMaxWidth().fixedHeight(56.f).padding(12.f, 8.f).gapSize(10.f)
-                    .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
-                pal.bg_card_fill, pal.bg_card_fill_hover, 14.f, pal.border_l1, 0.5f,
-                el::ui::makeActivatableHandler([ctrl]() { ctrl->setActivePage(MainPage::Schedules); }),
+                el::Mod()
+                    .fillMaxWidth()
+                    .fixedHeight(60.f)
+                    .padding(10.f, 10.f, 14.f, 10.f)
+                    .gapSize(12.f)
+                    .alignItems(el::Align::Center)
+                    .cursorShape(deleted ? el::CursorShape::Arrow : el::CursorShape::Hand)
+                    .opacity(deleted ? 0.55f : 1.f),
+                pal.bg_card_fill, deleted ? pal.bg_card_fill : pal.bg_card_fill_hover,
+                16.f, pal.border_l1, 0.5f,
+                deleted ? el::EventFn{}
+                        : el::ui::makeActivatableHandler([ctrl, tid]() {
+                            if (!tid.empty()) ctrl->openScheduleTaskInDock(tid);
+                            else ctrl->setActivePage(MainPage::Schedules);
+                          }),
                 [&]() {
                   el::ui::Box(
-                      el::Mod().fixedWidth(36.f).fixedHeight(36.f).radius(10.f)
-                          .background(pal.bg_card_tile).border(pal.border_l1, 0.5f)
-                          .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
-                      [&]() { renderDshIcon(DshIcon::CalendarClock, 18.f, pal.accent); });
+                      el::Mod()
+                          .fixedWidth(40.f)
+                          .fixedHeight(40.f)
+                          .radius(10.f)
+                          .background(pal.bg_card_tile)
+                          .border(pal.border_l1, 0.5f)
+                          .alignItems(el::Align::Center)
+                          .justifyContent(el::Justify::Center),
+                      [&]() { renderDshIcon(DshIcon::CalendarClock, 18.f, deleted ? pal.text_muted : pal.accent); });
                   el::ui::Column(el::Mod().growWeight(1.f).gapSize(2.f), [&]() {
-                    emitTailText(name, 13.f, el::Tk::kColorTextPrimary, 500, true);
-                    emitTailText(cron.empty() ? ctrl->tr(L"定时任务已创建", L"Scheduled task created") : std::wstring_view(cron),
-                                 11.5f, el::Tk::kColorTextPlaceholder, 400, true);
+                    emitTailText(name, 13.5f, el::Tk::kColorTextPrimary, 500, true);
+                    emitTailText(freq, 11.5f, el::Tk::kColorTextPlaceholder, 400, true);
                   });
-                  emitTailText(ctrl->tr(L"查看", L"View"), 12.f, el::Tk::kColorTextSecondary, 500);
+                  if (!deleted) {
+                    el::ui::Box(
+                        el::Mod()
+                            .fixedHeight(28.f)
+                            .padding(10.f, 0.f)
+                            .radius(8.f)
+                            .background(pal.bg_elevated)
+                            .border(pal.border_card, 0.5f)
+                            .alignItems(el::Align::Center)
+                            .justifyContent(el::Justify::Center),
+                        [&]() { emitTailText(ctrl->tr(L"打开", L"Open"), 12.f, el::Tk::kColorTextPrimary, 500); });
+                  }
                 },
-                pal.bg_active, true);
+                deleted ? el::Color(0u) : pal.bg_active, !deleted, deleted);
           });
         }
 

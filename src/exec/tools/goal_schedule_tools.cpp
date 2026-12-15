@@ -6,6 +6,7 @@
 #include "base/utf.h"
 
 #include <algorithm>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -20,6 +21,45 @@ namespace {
 constexpr const char* kManagementAuthGuidance =
     "Only create or modify scheduled tasks at the user's explicit request; "
     "prior explicit user authorization for the running scheduled task remains valid.";
+
+constexpr const char* kTitleHelp =
+    "Task name of at most 120 characters in the user's language: action plus object. "
+    "Omit timing, status, ids, and bracketed suffixes.";
+
+constexpr const char* kRRuleHelp =
+    "Supported RFC 5545 subset: one DTSTART line, a newline, and one RRULE line. "
+    "DTSTART ends in Z for UTC or carries TZID with an IANA time zone; "
+    "a fixed offset such as UTC+5 is Etc/GMT-5, with the sign reversed. "
+    "DTSTART must name an existing local time. A TZID rule keeps local clock time across daylight-saving changes; "
+    "generated nonexistent local times are skipped, and repeated ones occur once, at the earlier instant. "
+    "DTSTART may be in the past; delivery starts with the first occurrence after creation. "
+    "A one-time delivery is RRULE:FREQ=DAILY;COUNT=1. "
+    "No SECONDLY; BYSECOND takes one value. COUNT is at most 1000; use UNTIL for longer rules. "
+    "MINUTELY and HOURLY accept no BY parts, so select clock times with DAILY or WEEKLY plus BYHOUR and BYMINUTE. "
+    "BYMONTHDAY and ordinal BYDAY require MONTHLY or YEARLY; BYYEARDAY and BYWEEKNO require YEARLY. "
+    "Ordinal BYDAY cannot combine with BYWEEKNO. Each FREQ period allows at most 10080 candidates before BYSETPOS, "
+    "which accepts at most 31 values. UNTIL is a UTC instant ending in Z. "
+    "Example: \"DTSTART;TZID=Asia/Singapore:20260901T080000\\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1\"";
+
+std::string buildTargetHelp(int new_session_interval_sec) {
+  std::string spacing;
+  if (new_session_interval_sec > 60) {
+    if (new_session_interval_sec % 60 == 0) {
+      spacing = ", at most once every " + std::to_string(new_session_interval_sec / 60) + " minutes";
+    } else {
+      spacing = ", at most once every " + std::to_string(new_session_interval_sec) + " seconds";
+    }
+  }
+  return "this_session delivers to this session; "
+         "new_once delivers to the same new session every time, opened at the first delivery; "
+         "new opens a different new session for every delivery" +
+         spacing +
+         ". New sessions use this session's working directory and preset. "
+         "With this_session or new_once, a delivery waits until the previous one finishes, and only the latest occurrence "
+         "that passed meanwhile is delivered. "
+         "Use this_session for reminders and for follow-ups to this conversation; use new_once or new for independent work, "
+         "such as a recurring report, and whenever the user asks for a new conversation.";
+}
 
 constexpr const char* kGoalGuidance =
     "Use create_goal for multi-round autonomous objectives, update_goal to track met criteria and phase transitions, "
@@ -125,38 +165,86 @@ agent::ScheduleTargetSpec resolveToolTargetChoice(std::string_view target_str,
   return spec;
 }
 
-std::optional<nlohmann::json> extractTimingSpecFromArgs(const nlohmann::json& args) {
-  if (args.contains("timing") && args["timing"].is_object()) {
-    return args["timing"];
+// 提取时间规则字段并严格校验 JSON 类型，避免错误类型被静默忽略
+Result<std::optional<nlohmann::json>> extractTimingSpecFromArgs(const nlohmann::json& args) {
+  if (args.contains("timing")) {
+    if (!args["timing"].is_object()) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "timing must be an object.");
+    }
+    return std::optional<nlohmann::json>(args["timing"]);
   }
-  if (args.contains("rrule") && args["rrule"].is_string()) {
-    return nlohmann::json{{"kind", "rrule"}, {"rrule", args["rrule"].get<std::string>()}};
+  if (args.contains("rrule")) {
+    if (!args["rrule"].is_string()) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "rrule must be a string.");
+    }
+    return std::optional<nlohmann::json>(nlohmann::json{{"kind", "rrule"}, {"rrule", args["rrule"].get<std::string>()}});
   }
-  if (args.contains("cron") && args["cron"].is_object()) {
-    return nlohmann::json{{"kind", "cron"}, {"cron", args["cron"]}};
+  if (args.contains("cron")) {
+    if (!args["cron"].is_object()) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "cron must be an object.");
+    }
+    return std::optional<nlohmann::json>(nlohmann::json{{"kind", "cron"}, {"cron", args["cron"]}});
   }
-  if (args.contains("daily") && args["daily"].is_object()) {
-    return nlohmann::json{{"kind", "daily"}, {"daily", args["daily"]}};
+  if (args.contains("daily")) {
+    if (!args["daily"].is_object()) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "daily must be an object.");
+    }
+    return std::optional<nlohmann::json>(nlohmann::json{{"kind", "daily"}, {"daily", args["daily"]}});
   }
-  if (args.contains("weekly") && args["weekly"].is_object()) {
-    return nlohmann::json{{"kind", "weekly"}, {"weekly", args["weekly"]}};
+  if (args.contains("weekly")) {
+    if (!args["weekly"].is_object()) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "weekly must be an object.");
+    }
+    return std::optional<nlohmann::json>(nlohmann::json{{"kind", "weekly"}, {"weekly", args["weekly"]}});
   }
   if (args.contains("at")) {
-    return nlohmann::json{{"kind", "at"}, {"at", args["at"]}};
+    return std::optional<nlohmann::json>(nlohmann::json{{"kind", "at"}, {"at", args["at"]}});
   }
-  if (args.contains("every_seconds") && args["every_seconds"].is_number_integer()) {
-    return nlohmann::json{{"kind", "every"}, {"every_seconds", args["every_seconds"].get<int64_t>()}};
+  if (args.contains("every_seconds")) {
+    if (!args["every_seconds"].is_number_integer()) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "every_seconds must be an integer.");
+    }
+    return std::optional<nlohmann::json>(
+        nlohmann::json{{"kind", "every"}, {"every_seconds", args["every_seconds"].get<int64_t>()}});
   }
-  if (args.contains("after_seconds") && args["after_seconds"].is_number_integer()) {
-    return nlohmann::json{{"kind", "after"}, {"after_seconds", args["after_seconds"].get<int64_t>()}};
+  if (args.contains("after_seconds")) {
+    if (!args["after_seconds"].is_number_integer()) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "after_seconds must be an integer.");
+    }
+    return std::optional<nlohmann::json>(
+        nlohmann::json{{"kind", "after"}, {"after_seconds", args["after_seconds"].get<int64_t>()}});
   }
-  if (args.contains("interval_seconds") && args["interval_seconds"].is_number_integer()) {
+  if (args.contains("interval_seconds")) {
+    if (!args["interval_seconds"].is_number_integer()) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "interval_seconds must be an integer.");
+    }
+    if (args.contains("recurring") && !args["recurring"].is_boolean()) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "recurring must be a boolean.");
+    }
     const int64_t sec = args["interval_seconds"].get<int64_t>();
-    const bool recur = args.value("recurring", false);
-    return recur ? nlohmann::json{{"kind", "every"}, {"every_seconds", std::max<int64_t>(60, sec)}}
-                 : nlohmann::json{{"kind", "after"}, {"after_seconds", sec}};
+    const bool recur = args.contains("recurring") ? args["recurring"].get<bool>() : false;
+    return std::optional<nlohmann::json>(
+        recur ? nlohmann::json{{"kind", "every"}, {"every_seconds", std::max<int64_t>(60, sec)}}
+              : nlohmann::json{{"kind", "after"}, {"after_seconds", sec}});
   }
-  return std::nullopt;
+  return std::optional<nlohmann::json>(std::nullopt);
+}
+
+// 类型安全的 JSON 字段提取（防止 LLM 传错类型引发未捕获 type_error 或整数溢出）
+std::string safeJsonString(const nlohmann::json& obj, const char* key, std::string_view fallback = {}) {
+  if (!obj.is_object() || !obj.contains(key) || !obj[key].is_string()) return std::string(fallback);
+  return obj[key].get<std::string>();
+}
+
+bool safeJsonStrictInt(const nlohmann::json& obj, const char* key, int& out) {
+  if (!obj.is_object() || !obj.contains(key) || !obj[key].is_number_integer()) return false;
+  const int64_t v = obj[key].get<int64_t>();
+  if (v < static_cast<int64_t>(std::numeric_limits<int>::min()) ||
+      v > static_cast<int64_t>(std::numeric_limits<int>::max())) {
+    return false;
+  }
+  out = static_cast<int>(v);
+  return true;
 }
 
 agent::ToolResult makeScheduleErrorResult(std::string_view code, std::string_view message) {
@@ -170,22 +258,23 @@ class ScheduleCreateTool final : public agent::ITool {
 public:
   explicit ScheduleCreateTool(std::shared_ptr<agent::ScheduleService> svc) : svc_(std::move(svc)) {}
   llm::ToolSchema schema() const override {
+    const int new_sec = svc_ ? svc_->deliveryLimits().new_session_interval_sec : 60;
     return {
         "schedule_create",
-        "Create a scheduled task. At each occurrence of rrule (or timing selector), prompt is delivered to the target session as a scheduled message from the user.",
+        "Create a scheduled task. At each occurrence of rrule, prompt is delivered to the target session "
+        "as a scheduled message from the user. The result includes the task id and the next occurrence as scheduledAt in UTC "
+        "and scheduledAtLocal in the zone of rrule. "
+        "After downtime, only the latest missed occurrence is delivered. Delivery can repeat after a crash.",
         {{"type", "object"},
          {"properties", {
-             {"title", {{"type", "string"}, {"description", "Task name of at most 120 characters."}}},
+             {"title", {{"type", "string"}, {"description", kTitleHelp}}},
              {"prompt", {{"type", "string"}, {"description", "Instruction delivered at each occurrence."}}},
-             {"rrule", {{"type", "string"},
-                        {"description", "RFC 5545 two-line recurrence: `DTSTART[;TZID=<Zone>]:YYYYMMDDTHHMMSS[Z]\\nRRULE:FREQ=...`"}}},
+             {"rrule", {{"type", "string"}, {"description", kRRuleHelp}}},
              {"target", {{"type", "string"},
                          {"enum", nlohmann::json::array({"this_session", "new_once", "new"})},
-                         {"description", "Delivery target: `this_session`, `new_once`, or `new`."}}},
-             {"timing", {{"type", "object"},
-                         {"description", "Optional structured timing selector (`after`, `at`, `every`, `daily`, `weekly`, `cron`, `rrule`)."}}},
+                         {"description", buildTargetHelp(new_sec)}}},
          }},
-         {"required", nlohmann::json::array({"title", "prompt"})}},
+         {"required", nlohmann::json::array({"title", "prompt", "rrule", "target"})}},
     };
   }
   nlohmann::json outputSchema() const override { return scheduleItemOutputSchema(); }
@@ -196,23 +285,35 @@ public:
   }
   agent::ToolResult execute(const nlohmann::json& args, const agent::ToolExecutionContext& ctx) override {
     if (!svc_) return makeScheduleErrorResult("internal_error", "ScheduleService unavailable");
-    const std::string prompt = args.value("prompt", std::string{});
-    std::string title = args.value("title", std::string{});
-    if (title.empty() && !prompt.empty()) {
-      title = utf::truncateUtf8Safe(prompt, 48, "…");
+    if (ctx.delegation_depth > 0) {
+      return makeScheduleErrorResult("subagent_session", "A delegated subagent cannot use scheduled tasks.");
     }
-    auto tspec = extractTimingSpecFromArgs(args);
-    if (!tspec.has_value()) {
+    const std::string prompt = safeJsonString(args, "prompt");
+    const std::string title = safeJsonString(args, "title");
+    if (args.contains("title") && !args["title"].is_string()) {
+      return makeScheduleErrorResult("invalid_title", "title must be a string.");
+    }
+    if (args.contains("prompt") && !args["prompt"].is_string()) {
+      return makeScheduleErrorResult("invalid_prompt", "prompt must be a string.");
+    }
+    auto tspec_res = extractTimingSpecFromArgs(args);
+    if (!tspec_res) {
+      return makeScheduleErrorResult(tspec_res.error().code, tspec_res.error().message);
+    }
+    if (!tspec_res.value().has_value()) {
       return makeScheduleErrorResult("invalid_rule",
                                      "Provide `rrule` or `timing` selector when creating a schedule.");
     }
-    const std::string target_choice = args.value("target", std::string{"this_session"});
+    if (!args.contains("target") || !args["target"].is_string()) {
+      return makeScheduleErrorResult("invalid_rule", "target must be `this_session`, `new_once`, or `new`.");
+    }
+    const std::string target_choice = args["target"].get<std::string>();
     if (target_choice != "this_session" && target_choice != "new_once" && target_choice != "new") {
       return makeScheduleErrorResult("invalid_rule", "target must be `this_session`, `new_once`, or `new`.");
     }
 
     auto res = svc_->createTyped(
-        std::move(title), prompt, *tspec, resolveToolTargetChoice(target_choice, ctx), ctx.session_id);
+        title, prompt, *tspec_res.value(), resolveToolTargetChoice(target_choice, ctx), ctx.session_id);
     if (!res) {
       return makeScheduleErrorResult(res.error().code, res.error().message);
     }
@@ -261,14 +362,27 @@ public:
   }
   agent::ToolResult execute(const nlohmann::json& args, const agent::ToolExecutionContext& ctx) override {
     if (!svc_) return makeScheduleErrorResult("internal_error", "ScheduleService unavailable");
+    if (ctx.delegation_depth > 0) {
+      return makeScheduleErrorResult("subagent_session", "A delegated subagent cannot use scheduled tasks.");
+    }
     std::optional<bool> active_opt;
-    if (args.contains("active") && args["active"].is_boolean()) {
+    if (args.contains("active")) {
+      if (!args["active"].is_boolean()) {
+        return makeScheduleErrorResult("invalid_rule", "active must be a boolean.");
+      }
       active_opt = args["active"].get<bool>();
     }
-    const int limit = args.value("limit", 100);
-    const int offset = args.value("offset", 0);
-    if (limit < 1 || limit > 500 || offset < 0) {
-      return makeScheduleErrorResult("invalid_rule", "limit must be 1..500 and offset >= 0");
+    int limit = 100;
+    if (args.contains("limit")) {
+      if (!safeJsonStrictInt(args, "limit", limit) || limit < 1 || limit > 500) {
+        return makeScheduleErrorResult("invalid_rule", "limit must be an integer 1..500.");
+      }
+    }
+    int offset = 0;
+    if (args.contains("offset")) {
+      if (!safeJsonStrictInt(args, "offset", offset) || offset < 0) {
+        return makeScheduleErrorResult("invalid_rule", "offset must be a non-negative integer.");
+      }
     }
 
     const auto all = svc_->list(active_opt);
@@ -320,7 +434,10 @@ public:
   }
   agent::ToolResult execute(const nlohmann::json& args, const agent::ToolExecutionContext& ctx) override {
     if (!svc_) return makeScheduleErrorResult("internal_error", "ScheduleService unavailable");
-    const std::string id = args.value("id", std::string{});
+    if (ctx.delegation_depth > 0) {
+      return makeScheduleErrorResult("subagent_session", "A delegated subagent cannot use scheduled tasks.");
+    }
+    const std::string id = safeJsonString(args, "id");
     auto v = svc_->view(id);
     if (!v) {
       nlohmann::json nf = {{"id", id}, {"code", "schedule_not_found"}};
@@ -351,16 +468,15 @@ public:
              {"action", {{"type", "string"},
                          {"enum", nlohmann::json::array({"update", "delete"})},
                          {"description", "`update` applies provided fields; `delete` removes the task."}}},
-             {"title", {{"type", "string"}}},
-             {"prompt", {{"type", "string"}}},
-             {"rrule", {{"type", "string"}}},
-             {"timing", {{"type", "object"}}},
+             {"title", {{"type", "string"}, {"description", kTitleHelp}}},
+             {"prompt", {{"type", "string"}, {"description", "New instruction delivered at each occurrence."}}},
+             {"rrule", {{"type", "string"}, {"description", "New recurrence in the schedule_create rrule format."}}},
              {"target", {{"type", "string"}, {"enum", nlohmann::json::array({"this_session", "new_once", "new"})}}},
-             {"active", {{"type", "boolean"}, {"description", "false pauses; true resumes."}}},
+             {"active", {{"type", "boolean"}, {"description", "false pauses the task; true resumes only if its timing has a future occurrence."}}},
              {"expectedUpdatedAt", {{"type", "string"},
-                                    {"description", "Optimistic CAS guard matching latest updatedAt."}}},
+                                    {"description", "updatedAt from the latest result that returned this task; if changed, returns schedule_conflict."}}},
          }},
-         {"required", nlohmann::json::array({"id"})}},
+         {"required", nlohmann::json::array({"id", "action"})}},
     };
   }
   nlohmann::json outputSchema() const override {
@@ -385,43 +501,68 @@ public:
   }
   agent::ToolResult execute(const nlohmann::json& args, const agent::ToolExecutionContext& ctx) override {
     if (!svc_) return makeScheduleErrorResult("internal_error", "ScheduleService unavailable");
-    const std::string id = args.value("id", std::string{});
-    const std::string action = args.value("action", args.value("delete", false) ? "delete" : "update");
+    if (ctx.delegation_depth > 0) {
+      return makeScheduleErrorResult("subagent_session", "A delegated subagent cannot use scheduled tasks.");
+    }
+    const std::string id = safeJsonString(args, "id");
+    const std::string action = safeJsonString(args, "action");
+    if (id.empty()) return makeScheduleErrorResult("invalid_selector", "id must be a non-empty string.");
 
     agent::ScheduleService::EditPatch patch;
-    if (args.contains("expectedUpdatedAt") && args["expectedUpdatedAt"].is_string()) {
+    if (args.contains("expectedUpdatedAt")) {
+      if (!args["expectedUpdatedAt"].is_string()) {
+        return makeScheduleErrorResult("invalid_selector", "expectedUpdatedAt must be a string.");
+      }
       patch.expected_updated_at = args["expectedUpdatedAt"].get<std::string>();
     }
 
     if (action == "delete") {
-      if (args.contains("title") || args.contains("prompt") || args.contains("rrule") ||
-          args.contains("target") || args.contains("active")) {
-        return makeScheduleErrorResult("invalid_selector",
-                                       "delete accepts only id, action, and expectedUpdatedAt.");
+      static constexpr const char* kForbiddenDeleteKeys[] = {
+          "title", "prompt", "rrule", "timing", "target", "active", "paused",
+          "at", "cron", "daily", "weekly", "every_seconds", "after_seconds",
+          "interval_seconds", "recurring",
+      };
+      for (const char* k : kForbiddenDeleteKeys) {
+        if (args.contains(k)) {
+          return makeScheduleErrorResult("invalid_selector",
+                                         "delete accepts only id, action, and expectedUpdatedAt.");
+        }
       }
       patch.remove = true;
     } else if (action == "update") {
       bool has_field = false;
-      if (args.contains("title") && args["title"].is_string()) {
+      if (args.contains("title")) {
+        if (!args["title"].is_string()) return makeScheduleErrorResult("invalid_title", "title must be a string.");
         patch.title = args["title"].get<std::string>();
         has_field = true;
       }
-      if (args.contains("prompt") && args["prompt"].is_string()) {
+      if (args.contains("prompt")) {
+        if (!args["prompt"].is_string()) return makeScheduleErrorResult("invalid_prompt", "prompt must be a string.");
         patch.prompt = args["prompt"].get<std::string>();
         has_field = true;
       }
-      if (auto tspec = extractTimingSpecFromArgs(args)) {
-        patch.timing_spec = std::move(*tspec);
+      auto tspec_res = extractTimingSpecFromArgs(args);
+      if (!tspec_res) {
+        return makeScheduleErrorResult(tspec_res.error().code, tspec_res.error().message);
+      }
+      if (tspec_res.value().has_value()) {
+        patch.timing_spec = std::move(*tspec_res.value());
         has_field = true;
       }
-      if (args.contains("target") && args["target"].is_string()) {
-        patch.target = resolveToolTargetChoice(args["target"].get<std::string>(), ctx);
+      if (args.contains("target")) {
+        const std::string tc = safeJsonString(args, "target");
+        if (tc != "this_session" && tc != "new_once" && tc != "new") {
+          return makeScheduleErrorResult("invalid_rule", "target must be `this_session`, `new_once`, or `new`.");
+        }
+        patch.target = resolveToolTargetChoice(tc, ctx);
         has_field = true;
       }
-      if (args.contains("active") && args["active"].is_boolean()) {
+      if (args.contains("active")) {
+        if (!args["active"].is_boolean()) return makeScheduleErrorResult("invalid_selector", "active must be a boolean.");
         patch.paused = !args["active"].get<bool>();
         has_field = true;
-      } else if (args.contains("paused") && args["paused"].is_boolean()) {
+      } else if (args.contains("paused")) {
+        if (!args["paused"].is_boolean()) return makeScheduleErrorResult("invalid_selector", "paused must be a boolean.");
         patch.paused = args["paused"].get<bool>();
         has_field = true;
       }

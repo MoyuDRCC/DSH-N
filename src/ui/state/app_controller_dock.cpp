@@ -166,6 +166,20 @@ void AppController::openForgeReviewTab(std::string pr_url,
   notifyUiChanged();
 }
 
+void AppController::openScheduleTaskInDock(const std::string& task_id, el::dock::PaneId pane_id) {
+  if (task_id.empty()) return;
+  std::wstring title = std::wstring(tr(L"自动化任务", L"Automation"));
+  if (const auto* item = findScheduledItem(task_id)) {
+    if (!item->title.empty()) title = item->title;
+    else if (!item->prompt.empty()) title = item->prompt;
+  }
+  active_page_ = MainPage::Chat;
+  dock_state_.setExpanded(true);
+  dock_focused_ = true;
+  dock_state_.openScheduleTaskTab(task_id, std::move(title), pane_id);
+  notifyUiChanged();
+}
+
 void AppController::splitDockPane(el::dock::PaneId pane_id) {
   active_page_ = MainPage::Chat;
   dock_state_.setExpanded(true);

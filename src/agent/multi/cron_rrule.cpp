@@ -564,13 +564,28 @@ Result<ScheduleTimingRecord> buildScheduleTimingRecord(
   rec.title = title;
   rec.prompt = prompt;
 
-  const std::string kind = timing_spec.value("kind", std::string{});
+  auto getStr = [](const nlohmann::json& obj, const char* key, std::string& out) -> bool {
+    if (!obj.contains(key)) return false;
+    if (!obj[key].is_string()) return false;
+    out = obj[key].get<std::string>();
+    return true;
+  };
+  auto getStrictInt = [](const nlohmann::json& obj, const char* key, int64_t& out) -> bool {
+    if (!obj.contains(key) || !obj[key].is_number_integer()) return false;
+    out = obj[key].get<int64_t>();
+    return true;
+  };
+
+  std::string kind;
+  if (!getStr(timing_spec, "kind", kind)) {
+    return Error::make(ErrorDomain::Tool, "invalid_selector", "timing.kind must be a string");
+  }
   if (kind == "after") {
     rec.kind = ScheduleRuleKind::After;
-    const int64_t sec = timing_spec.value("after_seconds", int64_t{0});
-    if (sec <= 0 || sec > kMaxIntervalSeconds) {
+    int64_t sec = 0;
+    if (!getStrictInt(timing_spec, "after_seconds", sec) || sec <= 0 || sec > kMaxIntervalSeconds) {
       return Error::make(ErrorDomain::Tool, "invalid_rule",
-                         "after_seconds must be between 1 and 315360000 seconds");
+                         "after_seconds must be an integer between 1 and 315360000 seconds");
     }
     rec.after_seconds = sec;
     rec.scheduled_at_ms = now_ms + sec * 1000LL;
@@ -586,9 +601,10 @@ Result<ScheduleTimingRecord> buildScheduleTimingRecord(
       if (!parsed) return parsed.error();
       target_ms = parsed.value();
     } else if (at_v.is_object()) {
-      const std::string date_s = at_v.value("date", std::string{});
-      const std::string time_s = at_v.value("time", std::string{});
-      const std::string tz_s = at_v.value("time_zone", std::string{});
+      std::string date_s, time_s, tz_s;
+      if (!getStr(at_v, "date", date_s) || !getStr(at_v, "time", time_s) || !getStr(at_v, "time_zone", tz_s)) {
+        return Error::make(ErrorDomain::Tool, "invalid_rule", "Local 'at' requires string date, time, and time_zone");
+      }
       auto vtz = validateTimeZone(tz_s);
       if (!vtz) return vtz.error();
       auto wt = parseWallClockTime(time_s);
@@ -617,7 +633,10 @@ Result<ScheduleTimingRecord> buildScheduleTimingRecord(
     rec.scheduled_at_ms = target_ms;
   } else if (kind == "every") {
     rec.kind = ScheduleRuleKind::Every;
-    const int64_t sec = timing_spec.value("every_seconds", int64_t{0});
+    int64_t sec = 0;
+    if (!getStrictInt(timing_spec, "every_seconds", sec)) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "every_seconds must be an integer");
+    }
     if (sec < kMinEverySeconds) {
       return Error::make(ErrorDomain::Tool, "frequency_too_high", "every_seconds must be at least 60 seconds");
     }
@@ -633,14 +652,18 @@ Result<ScheduleTimingRecord> buildScheduleTimingRecord(
       return Error::make(ErrorDomain::Tool, "invalid_selector", "Missing 'daily' object");
     }
     const auto& dl = timing_spec["daily"];
-    auto vtz = validateTimeZone(dl.value("time_zone", std::string{}));
+    std::string tz_s, time_s;
+    if (!getStr(dl, "time_zone", tz_s) || !getStr(dl, "time", time_s)) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "daily requires string time and time_zone");
+    }
+    auto vtz = validateTimeZone(tz_s);
     if (!vtz) return vtz.error();
-    auto wt = parseWallClockTime(dl.value("time", std::string{}));
+    auto wt = parseWallClockTime(time_s);
     if (!wt) return wt.error();
     rec.local_time = wt->normalized;
     rec.time_zone = std::move(vtz.value());
     auto next_ms = nextDailyOrWeeklyAfter(rec, now_ms);
-    if (!next_ms.has_value()) return Error::make(ErrorDomain::Tool, "not_future", "No future daily occurrence");
+    if (!next_ms.has_value()) return Error::make(ErrorDomain::Tool, "time_out_of_range", "No future daily occurrence");
     rec.scheduled_at_ms = *next_ms;
   } else if (kind == "weekly") {
     rec.kind = ScheduleRuleKind::Weekly;
@@ -648,9 +671,13 @@ Result<ScheduleTimingRecord> buildScheduleTimingRecord(
       return Error::make(ErrorDomain::Tool, "invalid_selector", "Missing 'weekly' object");
     }
     const auto& wk = timing_spec["weekly"];
-    auto vtz = validateTimeZone(wk.value("time_zone", std::string{}));
+    std::string tz_s, time_s;
+    if (!getStr(wk, "time_zone", tz_s) || !getStr(wk, "time", time_s)) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "weekly requires string time and time_zone");
+    }
+    auto vtz = validateTimeZone(tz_s);
     if (!vtz) return vtz.error();
-    auto wt = parseWallClockTime(wk.value("time", std::string{}));
+    auto wt = parseWallClockTime(time_s);
     if (!wt) return wt.error();
     if (!wk.contains("weekdays") || !wk["weekdays"].is_array() || wk["weekdays"].empty()) {
       return Error::make(ErrorDomain::Tool, "invalid_rule", "weekly.weekdays must be a non-empty array of 1..7");
@@ -667,7 +694,7 @@ Result<ScheduleTimingRecord> buildScheduleTimingRecord(
     rec.local_time = wt->normalized;
     rec.time_zone = std::move(vtz.value());
     auto next_ms = nextDailyOrWeeklyAfter(rec, now_ms);
-    if (!next_ms.has_value()) return Error::make(ErrorDomain::Tool, "not_future", "No future weekly occurrence");
+    if (!next_ms.has_value()) return Error::make(ErrorDomain::Tool, "time_out_of_range", "No future weekly occurrence");
     rec.scheduled_at_ms = *next_ms;
   } else if (kind == "cron") {
     rec.kind = ScheduleRuleKind::Cron;
@@ -675,18 +702,26 @@ Result<ScheduleTimingRecord> buildScheduleTimingRecord(
       return Error::make(ErrorDomain::Tool, "invalid_selector", "Missing 'cron' object");
     }
     const auto& cr = timing_spec["cron"];
-    auto vtz = validateTimeZone(cr.value("time_zone", std::string{}));
+    std::string tz_s, expr_s;
+    if (!getStr(cr, "time_zone", tz_s) || !getStr(cr, "expression", expr_s)) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "cron requires string expression and time_zone");
+    }
+    auto vtz = validateTimeZone(tz_s);
     if (!vtz) return vtz.error();
-    auto pc = parseFiveFieldCron(cr.value("expression", std::string{}));
+    auto pc = parseFiveFieldCron(expr_s);
     if (!pc) return pc.error();
     rec.cron_expression = pc->canonical;
     rec.time_zone = std::move(vtz.value());
     auto next_ms = nextCronOccurrenceAfter(*pc, rec.time_zone, now_ms);
-    if (!next_ms.has_value()) return Error::make(ErrorDomain::Tool, "not_future", "Cron has no future occurrence");
+    if (!next_ms.has_value()) return Error::make(ErrorDomain::Tool, "time_out_of_range", "Cron has no future occurrence");
     rec.scheduled_at_ms = *next_ms;
   } else if (kind == "rrule") {
     rec.kind = ScheduleRuleKind::RRule;
-    auto ev = detail::parseAndEvaluateRRule(timing_spec.value("rrule", std::string{}), now_ms);
+    std::string rrule_s;
+    if (!getStr(timing_spec, "rrule", rrule_s)) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "rrule must be a string");
+    }
+    auto ev = detail::parseAndEvaluateRRule(rrule_s, now_ms);
     if (!ev) return ev.error();
     if (!ev->first_gt.has_value()) {
       return Error::make(ErrorDomain::Tool, "not_future",
@@ -776,7 +811,7 @@ Result<RecurringStepResolution> resolveScheduleOccurrence(
     case ScheduleRuleKind::RRule: {
       auto ev = detail::parseAndEvaluateRRule(rec.rrule_text, eff_now);
       if (!ev) return ev.error();
-      out.occurrence_ms = ev->latest_le.value_or(rec.scheduled_at_ms);
+      out.occurrence_ms = std::max(ev->latest_le.value_or(rec.scheduled_at_ms), rec.scheduled_at_ms);
       out.next_scheduled_ms = ev->first_gt;
       break;
     }

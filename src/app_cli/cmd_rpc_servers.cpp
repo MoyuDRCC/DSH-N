@@ -201,6 +201,23 @@ int cmdAcpServer(int argc, char** argv) {
     std::cerr << "dsh: ACP runtime boot failed: " << br.error().message << '\n';
     return 1;
   }
+  const std::string acp_provider = cli_provider.empty() ? rt.cfg.default_provider : cli_provider;
+  const std::string acp_model = cli_model.empty() ? rt.cfg.default_model : cli_model;
+  {
+    agent::AgentOptions def_opts;
+    def_opts.selection.provider = acp_provider;
+    def_opts.selection.model = acp_model;
+    def_opts.selection.reasoning_effort = rt.cfg.default_reasoning_effort;
+    if (auto mdef = rt.providers->findModelDefinition(acp_provider, acp_model)) {
+      def_opts.selection.max_tokens = mdef->max_tokens;
+    }
+    if (rt.cfg.auto_compact_tokens > 0) {
+      def_opts.context_gov.auto_compact_trigger_tokens = rt.cfg.auto_compact_tokens;
+    }
+    def_opts.ui_locale = rt.cfg.language;
+    rt.session_mgr->setDefaultAgentOptions(std::move(def_opts));
+  }
+  rt.schedule_svc->loadFromDisk();
 
   auto channel = std::make_shared<proto::rpc::StdioFrameChannel>();
   proto::rpc::JsonRpcPeer peer(channel, rt.pool);
@@ -214,8 +231,8 @@ int cmdAcpServer(int argc, char** argv) {
   deps.session_mgr = rt.session_mgr;
   deps.http = rt.http;
   deps.bus = rt.bus;
-  deps.default_provider = cli_provider.empty() ? rt.cfg.default_provider : cli_provider;
-  deps.default_model = cli_model.empty() ? rt.cfg.default_model : cli_model;
+  deps.default_provider = acp_provider;
+  deps.default_model = acp_model;
   deps.default_reasoning_effort = rt.cfg.default_reasoning_effort;
   deps.auto_compact_tokens = rt.cfg.auto_compact_tokens;
 

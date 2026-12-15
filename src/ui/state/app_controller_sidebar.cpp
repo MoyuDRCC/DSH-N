@@ -7,6 +7,7 @@
 #include "base/time_utils.h"
 #include "base/utf.h"
 #include "ui/state/session_log_ops.h"
+#include "ui/views/schedules/schedule_format.h"
 
 #include <algorithm>
 #include <cctype>
@@ -934,7 +935,14 @@ void AppController::copySessionId(const std::string& session_id) {
 
 void AppController::requestArchiveSession(const std::string& session_id) {
   if (session_id.empty()) return;
-  if (isSessionRunningLive(session_id)) {
+  const bool running = isSessionRunningLive(session_id);
+  std::vector<std::wstring> active_sched_titles;
+  if (schedule_service_) {
+    for (const auto& t : schedule_service_->activeTasksForSession(session_id)) {
+      active_sched_titles.push_back(utf::utf8ToWide(!t.title.empty() ? t.title : t.prompt));
+    }
+  }
+  if (running || !active_sched_titles.empty()) {
     std::wstring title = utf::utf8ToWide(session_id);
     for (const auto& r : sessions_) {
       if (r.id == session_id) {
@@ -946,9 +954,9 @@ void AppController::requestArchiveSession(const std::string& session_id) {
     sidebar_action_modal_.target_id = session_id;
     sidebar_action_modal_.target_key.clear();
     sidebar_action_modal_.current_name = std::move(title);
-    sidebar_action_modal_.detail = std::wstring(
-        tr(L"该会话正在运行，归档前将先停止当前任务。",
-           L"This session is currently running and will be stopped before archiving."));
+    sidebar_action_modal_.has_running = running;
+    sidebar_action_modal_.active_schedule_titles = std::move(active_sched_titles);
+    sidebar_action_modal_.detail.clear();
     notifyUiChanged();
     return;
   }
@@ -957,22 +965,35 @@ void AppController::requestArchiveSession(const std::string& session_id) {
 
 void AppController::confirmStopAndArchiveSession() {
   const std::string sid = sidebar_action_modal_.target_id;
+  const bool had_running = sidebar_action_modal_.has_running;
+  const bool had_schedules = !sidebar_action_modal_.active_schedule_titles.empty();
   sidebar_action_modal_ = {};
   if (sid.empty()) {
     notifyUiChanged();
     return;
   }
-  stopSessionById(sid, "archived by user");
-  for (auto& r : sessions_) {
-    if (r.id == sid) {
-      r.running_bg = false;
-      r.running_subagents = 0;
-      r.pending_interaction.clear();
-      break;
+  if (had_running) {
+    stopSessionById(sid, "archived by user");
+    for (auto& r : sessions_) {
+      if (r.id == sid) {
+        r.running_bg = false;
+        r.running_subagents = 0;
+        r.pending_interaction.clear();
+        break;
+      }
     }
   }
+  if (had_schedules && schedule_service_) {
+    const auto active_for_sid = schedule_service_->activeTasksForSession(sid);
+    (void)schedule_service_->stopSessionTasks(sid);
+    for (const auto& t : active_for_sid) {
+      (void)dock_state_.closeScheduleTaskTab(t.id);
+      if (selected_schedule_id_ == t.id) selected_schedule_id_.clear();
+      if (schedule_draft_store_) schedule_draft_store_->erase(t.id);
+    }
+    syncScheduledItemsFromService();
+  }
   setSessionArchived(sid, true);
-  // 停止运行中任务并归档时，将 Toast 主文案替换为原版「已停止并归档，可」
   if (sidebar_toast_.has_value() && sidebar_toast_->undo_archive_session_id == sid) {
     sidebar_toast_->message =
         std::wstring(tr(L"已停止并归档，可", L"Stopped and archived. "));
@@ -1017,6 +1038,11 @@ void AppController::setSessionArchived(const std::string& session_id, bool archi
   auto& arch = workspace_snapshot_.archived_session_ids;
   arch.erase(std::remove(arch.begin(), arch.end(), session_id), arch.end());
   if (archived) arch.push_back(session_id);
+  {
+    std::lock_guard<std::mutex> lk(archived_sessions_sync_->mu);
+    if (archived) archived_sessions_sync_->ids.insert(session_id);
+    else archived_sessions_sync_->ids.erase(session_id);
+  }
   if (archived) {
     // 归档会话时同步关闭右侧 Dock 中已打开的对应侧边/子会话页签（对齐原版 closeArchivedTab）
     if (dock_state_.closeSessionTab(session_id) && !dock_state_.isExpanded()) {
@@ -1038,144 +1064,6 @@ void AppController::setSessionArchived(const std::string& session_id, bool archi
     status_banner_ = archived ? std::wstring(tr(L"会话已归档", L"Session archived"))
                               : std::wstring(tr(L"会话已从归档恢复", L"Session unarchived"));
   }
-  notifyUiChanged();
-}
-
-void AppController::syncScheduledItemsFromService() {
-  scheduled_items_view_.clear();
-  for (auto& s : sessions_) s.has_schedule = false;
-  if (!schedule_service_) return;
-  for (const auto& r : schedule_service_->list()) {
-    ScheduledItemView v;
-    v.id = r.id;
-    v.session_id = r.session_id;
-    v.title = utf::utf8ToWide(r.title);
-    v.prompt = utf::utf8ToWide(r.prompt);
-    v.interval_sec = r.interval_sec;
-    v.runs_done = r.runs_done;
-    v.next_run_ms = r.timing.scheduled_at_ms;
-    v.recurring = r.recurring;
-    v.paused = r.paused;
-    v.finished = r.finished;
-    v.rule_kind = agent::scheduleRuleKindName(r.timing.kind);
-    v.target_kind = r.target.kind;
-    v.time_zone = utf::utf8ToWide(r.timing.time_zone);
-    if (r.timing.kind == agent::ScheduleRuleKind::Daily || r.timing.kind == agent::ScheduleRuleKind::Weekly) {
-      v.rule_detail = utf::utf8ToWide(r.timing.local_time.substr(0, 8));
-    } else if (r.timing.kind == agent::ScheduleRuleKind::Cron) {
-      v.rule_detail = utf::utf8ToWide(r.timing.cron_expression);
-    } else if (r.timing.kind == agent::ScheduleRuleKind::RRule) {
-      v.rule_detail = utf::utf8ToWide(r.timing.rrule_text);
-    }
-    v.status = utf::utf8ToWide(r.status);
-    v.delivery_history.reserve(r.delivery_history.size());
-    for (const auto& dh : r.delivery_history) {
-      v.delivery_history.push_back({utf::utf8ToWide(dh.scheduled_at),
-                                    utf::utf8ToWide(dh.delivered_at),
-                                    dh.target_session_id});
-    }
-    if (!r.finished && !r.paused) {
-      for (auto& s : sessions_) {
-        if (s.id == r.session_id ||
-            std::find(r.involved_session_ids.begin(), r.involved_session_ids.end(), s.id) !=
-                r.involved_session_ids.end()) {
-          s.has_schedule = true;
-        }
-      }
-    }
-    scheduled_items_view_.push_back(std::move(v));
-  }
-}
-
-void AppController::setCreateScheduleModalOpen(bool open) {
-  create_schedule_modal_open_ = open;
-  notifyUiChanged();
-}
-
-void AppController::addScheduledTask(std::string prompt, int delay_or_interval_sec, bool recurring, std::string title) {
-  if (prompt.empty() || delay_or_interval_sec <= 0 || !schedule_service_) return;
-  auto res = schedule_service_->create(active_session_id_, std::move(prompt), delay_or_interval_sec, recurring, std::move(title));
-  if (!res) {
-    status_banner_ = utf::utf8ToWide("创建定时任务失败: " + res.error().message);
-  }
-  syncScheduledItemsFromService();
-  create_schedule_modal_open_ = false;
-  notifyUiChanged();
-}
-
-std::wstring AppController::addScheduledTaskTyped(std::string title,
-                                                  std::string prompt,
-                                                  nlohmann::json timing_spec,
-                                                  std::string target_mode) {
-  if (prompt.empty()) {
-    return std::wstring(tr(L"请输入到期执行的指令", L"Please enter an instruction to run"));
-  }
-  if (!schedule_service_) {
-    return std::wstring(tr(L"定时任务服务未就绪", L"Schedule service is not ready"));
-  }
-  if (title.empty()) title = utf::truncateUtf8Safe(prompt, 42, "…");
-  agent::ScheduleTargetSpec tgt;
-  const std::string cwd_utf8 = utf::wideToUtf8(active_workspace_w_);
-  if (target_mode == "new") {
-    tgt.kind = "new";
-    tgt.create_cwd = cwd_utf8;
-    tgt.create_preset = active_session_preset_id_;
-  } else if (target_mode == "new_once" || active_session_id_.empty()) {
-    tgt.kind = "new_once";
-    tgt.create_cwd = cwd_utf8;
-    tgt.create_preset = active_session_preset_id_;
-  } else {
-    tgt.kind = "session";
-    tgt.session_id = active_session_id_;
-  }
-  auto res = schedule_service_->createTyped(
-      std::move(title), std::move(prompt), timing_spec, tgt, active_session_id_);
-  if (!res) {
-    const std::string& detail = res.error().message.empty() ? res.error().code : res.error().message;
-    const std::wstring err = std::wstring(tr(L"创建定时任务失败：", L"Failed to create automation: ")) +
-                             utf::utf8ToWide(detail);
-    status_banner_ = err;
-    notifyUiChanged();
-    return err;
-  }
-  syncScheduledItemsFromService();
-  create_schedule_modal_open_ = false;
-  status_banner_ = std::wstring(tr(L"自动化任务已创建", L"Automation created"));
-  notifyUiChanged();
-  return {};
-}
-
-void AppController::runScheduledTaskNow(const std::string& task_id) {
-  if (update_install_locked_ || task_id.empty() || !schedule_service_) return;
-  auto self = shared_from_this();
-  pool_.post([self, task_id]() {
-    auto res = self->schedule_service_->runNow(task_id);
-    self->postUi([self, ok = static_cast<bool>(res),
-                  err = res ? std::string{} : res.error().message]() {
-      self->syncScheduledItemsFromService();
-      self->status_banner_ = ok ? std::wstring(self->tr(L"已触发自动化任务执行", L"Scheduled task triggered"))
-                                : utf::utf8ToWide("触发失败: " + err);
-    }, el::PostScope::Recompose);
-  });
-}
-
-void AppController::togglePauseScheduledTask(const std::string& task_id) {
-  if (!schedule_service_) return;
-  if (auto cur = schedule_service_->view(task_id)) {
-    agent::ScheduleService::EditPatch p;
-    p.paused = !cur->paused;
-    (void)schedule_service_->edit(task_id, p);
-    syncScheduledItemsFromService();
-  }
-  notifyUiChanged();
-}
-
-void AppController::cancelScheduledTask(const std::string& task_id) {
-  if (!schedule_service_) return;
-  agent::ScheduleService::EditPatch p;
-  p.remove = true;
-  (void)schedule_service_->edit(task_id, p);
-  syncScheduledItemsFromService();
   notifyUiChanged();
 }
 

@@ -385,13 +385,29 @@ void testScheduleCatchupCoalescingAndCas() {
     CHECK(ok_edit.ok() && ok_edit->has_value() && (*ok_edit)->paused);
   }
 
-  // 验证手动 runNow 立即投递
-  auto manual_res = svc.runNow("sch_due_2");
-  CHECK(manual_res.ok());
+  // 刚投递的周期任务在最小 60s 冷却期内再次 runNow 必须返回 schedule_execution_pending
+  auto cooled_res = svc.runNow("sch_due_2");
+  CHECK(!cooled_res.ok() && cooled_res.error().code == "schedule_execution_pending");
+
+  // 新建尚未投递过的任务可立即手动 runNow，且 deleteInactive 能清除已结束任务
+  auto fresh = svc.createTyped(
+      "Manual Check", "Run manual check now",
+      {{"kind", "every"}, {"every_seconds", 300}},
+      dsh::agent::ScheduleTargetSpec{"session", "sess-manual", std::nullopt, std::nullopt},
+      "sess-manual");
+  CHECK(fresh.ok());
+  if (fresh.ok()) {
+    auto manual_res = svc.runNow(fresh->id);
+    CHECK(manual_res.ok());
+    auto hist = svc.history(fresh->id, 10);
+    CHECK(hist.ok() && hist->records.size() == 1 && hist->records[0].prompt == "Run manual check now");
+  }
   {
     std::scoped_lock lk(driver->mu);
     CHECK(driver->delivered.size() == 3);
   }
+  CHECK(svc.deleteInactive() == 1);
+  CHECK(!svc.view("sch_due_1").has_value());
 
   svc.stop();
 }

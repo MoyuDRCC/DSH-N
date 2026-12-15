@@ -197,6 +197,8 @@ Result<WakeupDeliveryOutcome> SessionTurnPump::wakeOrCreateSession(
   std::shared_ptr<AgentLoop> loop;
   if (auto existing = session_mgr_->attachSessionById(sid)) {
     loop = existing.value();
+  } else if (existing.error().code != "SESSION_NOT_FOUND") {
+    return existing.error();
   } else {
     compat::SessionHeader hdr;
     hdr.id = sid;
@@ -229,6 +231,67 @@ Result<WakeupDeliveryOutcome> SessionTurnPump::wakeOrCreateSession(
       std::move(text), std::move(source), InboxTarget::NextTurn);
   ensurePumpWorkerScheduled(loop, allow_wake_cancelled);
   return WakeupDeliveryOutcome{loop->sessionId(), std::move(msg_id)};
+}
+
+void SessionTurnPump::injectSessionNotice(std::string_view session_id,
+                                          std::string text,
+                                          nlohmann::json source) {
+  if (stopped_.load(std::memory_order_acquire) || session_id.empty() || !session_mgr_) return;
+  if (auto loop = session_mgr_->findLiveSession(session_id)) {
+    (void)loop->enqueueMessageWithSource(std::move(text), std::move(source), InboxTarget::Inject);
+  }
+}
+
+bool SessionTurnPump::isSessionBusy(std::string_view session_id) const {
+  if (session_id.empty()) return false;
+  if (isPumpingSession(session_id)) return true;
+  if (!session_mgr_) return false;
+  if (auto loop = session_mgr_->findLiveSession(session_id)) {
+    if (loop->status() != AgentStatus::Idle) return true;
+    if (loop->wasLastTurnCancelled()) return false;
+    return loop->hasPendingTurnWork();
+  }
+  return false;
+}
+
+bool SessionTurnPump::recoverOutstandingDelivery(std::string_view session_id,
+                                                 std::string_view message_id) {
+  if (stopped_.load(std::memory_order_acquire) || admission_locked_.load(std::memory_order_acquire) ||
+      session_id.empty() || message_id.empty() || !session_mgr_) {
+    return false;
+  }
+  auto attached = session_mgr_->attachSessionById(session_id);
+  if (!attached) return false;
+  auto loop = attached.value();
+  const auto snap = loop->pendingInboxSnapshot();
+  auto it = std::find_if(snap.begin(), snap.end(),
+                         [&](const PendingInboxItem& item) { return item.id == message_id; });
+  if (it == snap.end()) {
+    return false;
+  }
+  // 滞留于收件箱的定时提醒在空闲会话上需主动重新唤醒泵线程，避免冷启动后永久停滞
+  if (loop->status() == AgentStatus::Idle) {
+    ensurePumpWorkerScheduled(loop, /*allow_wake_cancelled=*/true);
+  }
+  return true;
+}
+
+TargetSessionCheck SessionTurnPump::checkTargetSession(std::string_view session_id) const {
+  if (session_id.empty() || !session_mgr_) return TargetSessionCheck::NotFound;
+  if (auto hdr = session_mgr_->findKnownHeader(session_id)) {
+    if (hdr->delegation_depth > 0 || hdr->origin == "subagent") {
+      return TargetSessionCheck::Subagent;
+    }
+    return TargetSessionCheck::Valid;
+  }
+  if (auto loop = session_mgr_->findLiveSession(session_id)) {
+    const auto& hdr = loop->sessionHeader();
+    if (hdr.delegation_depth > 0 || hdr.origin == "subagent") {
+      return TargetSessionCheck::Subagent;
+    }
+    return TargetSessionCheck::Valid;
+  }
+  return TargetSessionCheck::NotFound;
 }
 
 void SessionTurnPump::notifyBackgroundJobExited(

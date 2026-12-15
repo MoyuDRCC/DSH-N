@@ -5,6 +5,7 @@
 #include "ui/theme/dsh_theme.h"
 #include "ui/theme/shortcut_catalog.h"
 #include "ui/views/shell/dock_chat_view.h"
+#include "ui/views/schedules/schedule_detail_view.h"
 #include "ui/widgets/open_in_app.h"
 #include "ui/widgets/view_common.h"
 
@@ -994,6 +995,10 @@ el::ui::DockSpaceProps buildSharedDockSpaceProps(const std::shared_ptr<AppContro
       paintDshIcon(DshIcon::Timeline, cv, ir, color);
       return true;
     }
+    if (tab.kind == L"schedule-task") {
+      paintDshIcon(DshIcon::CalendarClock, cv, ir, color);
+      return true;
+    }
     if (tab.kind == L"session") {
       const std::string sid = utf::wideToUtf8(tab.contentId);
       bool running = false;
@@ -1043,6 +1048,7 @@ el::ui::DockSpaceProps buildSharedDockSpaceProps(const std::shared_ptr<AppContro
     else if (tab.kind == L"terminal") renderDockTerminalTab(ctrl, pal, tab, owner_pane);
     else if (tab.kind == L"browser") renderBrowserTab(ctrl, pal, tab, active, is_floating);
     else if (tab.kind == L"session") renderDockSessionChatTab(ctrl, pal, tab);
+    else if (tab.kind == L"schedule-task") renderScheduleDockTab(ctrl, pal, tab);
     else if (tab.kind == L"compaction") renderCompactionPreviewDockTab(ctrl, pal, tab);
     else if (tab.kind == L"turn_diff") renderTurnDiffReviewDockTab(ctrl, pal, tab);
     else if (tab.kind == L"forge-review") renderForgeReviewDockTab(ctrl, pal, tab);

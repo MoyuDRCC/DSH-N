@@ -253,6 +253,11 @@ public:
   el::dock::TabId openSessionTab(std::string_view session_id,
                                  std::wstring title,
                                  el::dock::PaneId preferred_pane = {});
+  el::dock::TabId openScheduleTaskTab(std::string_view task_id,
+                                      std::wstring title,
+                                      el::dock::PaneId preferred_pane = {});
+  bool closeScheduleTaskTab(std::string_view task_id);
+  void updateScheduleTaskTabTitle(std::string_view task_id, std::wstring title);
   bool floatActiveTab();
   el::dock::TabId openCompactionPreviewTab(CompactionPreviewTab data,
                                            el::dock::PaneId preferred_pane = {});

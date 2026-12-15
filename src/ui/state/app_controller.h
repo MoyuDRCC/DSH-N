@@ -1,6 +1,7 @@
 #pragma once
 
 #include "account/deepseek_account.h"
+#include "agent/multi/schedule_service.h"
 #include "base/event_bus.h"
 #include "base/thread_pool.h"
 #include "base/utf.h"
@@ -56,6 +57,7 @@ namespace dsh::ui {
 class ConnectorsController;
 class CuaPipController;
 class MarkdownImageCache;
+struct ScheduleDraftStore;
 
 // DSH-N 原生桌面顶层应用协调器（会话路由、Agent 执行调度与跨模块状态协调）
 class AppController : public std::enable_shared_from_this<AppController>,
@@ -73,7 +75,8 @@ public:
   void openCuaPipWindow();
   void syncCuaPipWindow();
   void onCuaStateChanged() override;
-  void startInitialLoad(std::string initial_session_id = {});
+  void startInitialLoad(std::string initial_session_id = {},
+                        std::string initial_dock_schedule_id = {});
   void syncExternalSharedConfigIfNeeded();
   void shutdown();
 
@@ -322,7 +325,6 @@ public:
   bool isRenameModalOpen() const noexcept { return rename_modal_open_; }
   const std::string& renameModalTargetId() const noexcept { return rename_target_session_id_; }
   std::wstring renameModalTargetTitle() const;
-  bool isCreateScheduleModalOpen() const noexcept { return create_schedule_modal_open_; }
   bool isQuitConfirmModalOpen() const noexcept { return quit_confirm_open_; }
   bool quitConfirmHasActiveTasks() const noexcept { return quit_confirm_active_tasks_; }
   bool quitConfirmHasScheduledTasks() const noexcept { return quit_confirm_scheduled_tasks_; }
@@ -940,15 +942,36 @@ public:
   void confirmSshWorkspaceModal(std::wstring override_dir = {});
 
   // 自动化定时任务
-  void setCreateScheduleModalOpen(bool open);
-  void addScheduledTask(std::string prompt, int delay_or_interval_sec, bool recurring, std::string title = {});
-  std::wstring addScheduledTaskTyped(std::string title,
-                                     std::string prompt,
-                                     nlohmann::json timing_spec,
-                                     std::string target_mode);
-  void runScheduledTaskNow(const std::string& task_id);
+  const std::string& selectedScheduleId() const noexcept { return selected_schedule_id_; }
+  void setSelectedScheduleId(std::string task_id);
+  bool isScheduleManualCreateOpen() const noexcept { return schedule_manual_create_open_; }
+  void setScheduleManualCreateOpen(bool open);
+  void openScheduleDetail(const std::string& task_id);
+  void openScheduleCreateInline();
+  void startNewSessionWithPrompt(std::wstring prompt, bool append = true);
+  const ScheduledItemView* findScheduledItem(std::string_view task_id) const noexcept;
+  std::vector<const ScheduledItemView*> activeSchedulesForSession(std::string_view session_id) const;
+  agent::ScheduleDeliveryLimits scheduleDeliveryLimits() const noexcept;
+  const std::vector<std::string>& recentScheduleTimeZones() const noexcept { return recent_schedule_tzs_; }
+  void rememberScheduleTimeZone(std::string tz);
+  ScheduleDraftStore& scheduleDraftStore();
+  void openScheduleTaskInDock(const std::string& task_id, el::dock::PaneId pane_id = {});
+
+  Result<agent::ScheduleRecord> createScheduleDirect(std::string title,
+                                                     std::string prompt,
+                                                     nlohmann::json timing_spec,
+                                                     agent::ScheduleTargetSpec target);
+  Result<agent::ScheduleRecord> editScheduledTask(const std::string& task_id,
+                                                  const agent::ScheduleService::EditPatch& patch,
+                                                  std::optional<std::string> expected_updated_at = std::nullopt);
+  void runScheduledTaskNow(const std::string& task_id,
+                           std::function<void(bool ok, std::string code, std::string message)> on_done = {});
   void togglePauseScheduledTask(const std::string& task_id);
-  void cancelScheduledTask(const std::string& task_id);
+  bool deleteScheduledTask(const std::string& task_id);
+  int clearEndedScheduledTasks();
+  Result<agent::ScheduleDeliveryHistoryPage> loadScheduleDeliveryHistory(const std::string& task_id,
+                                                                         size_t limit = 20,
+                                                                         const std::string& before_message_id = {}) const;
 
   // 右侧工作台动作
   void setFileTreeFilter(std::wstring text, el::dock::PaneId pane_id = {});
@@ -1229,7 +1252,16 @@ private:
   std::shared_ptr<agent::SessionManager> session_mgr_;
   std::shared_ptr<agent::SessionTurnPump> turn_pump_;
   std::shared_ptr<agent::ScheduleService> schedule_service_;
+  struct ArchivedSessionSet {
+    mutable std::mutex mu;
+    std::unordered_set<std::string> ids;
+  };
+  std::shared_ptr<ArchivedSessionSet> archived_sessions_sync_ = std::make_shared<ArchivedSessionSet>();
   std::vector<ScheduledItemView> scheduled_items_view_;
+  std::string selected_schedule_id_;
+  bool schedule_manual_create_open_ = false;
+  std::vector<std::string> recent_schedule_tzs_;
+  std::shared_ptr<ScheduleDraftStore> schedule_draft_store_;
 
   mutable std::mutex win_token_mu_;
   el::WindowPostToken win_token_;
@@ -1395,7 +1427,6 @@ private:
   int preview_turn_override_ = 0;
   std::string initial_models_editor_;
   bool rename_modal_open_ = false;
-  bool create_schedule_modal_open_ = false;
   bool quit_confirm_open_ = false;
   bool quit_confirm_active_tasks_ = false;
   bool quit_confirm_scheduled_tasks_ = false;

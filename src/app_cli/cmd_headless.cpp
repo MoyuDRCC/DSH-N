@@ -591,6 +591,8 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
   if (auto br = rt.boot(cwd_path, sandbox_mode); !br) {
     return emitHeadlessFailure(br.error().message, json_mode);
   }
+  // 单次 headless CLI 仅加载已有任务供工具读写，不启动后台定时轮询避免误触发桌面端任务
+  rt.schedule_svc->loadFromDisk("default", false);
   for (const auto& extra_dir : validated_extra_dirs) {
     rt.worlds->addAdditionalWritableRoot(extra_dir);
   }

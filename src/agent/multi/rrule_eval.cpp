@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <compare>
+#include <cstdlib>
 #include <set>
 #include <sstream>
 #include <tuple>
@@ -354,6 +356,77 @@ Result<ParsedRRule> parseRfc5545RRule(std::string_view raw_text) {
     return Error::make(ErrorDomain::Tool, "invalid_rule", "BYSETPOS requires another BY rule part");
   }
 
+  // 对齐原版 rrule.ts periodDays() + checkCost()：静态上限检验单周期候选数与 BYSETPOS 合法性
+  auto computePeriodDaysUpperBound = [&]() -> int64_t {
+    constexpr int64_t kInf = 1'000'000LL;
+    const bool has_day_explicit =
+        !out.by_day.empty() || !out.by_monthday.empty() || !out.by_yearday.empty() || !out.by_weekno.empty();
+    const int64_t md_size = !out.by_monthday.empty()
+                                ? static_cast<int64_t>(out.by_monthday.size())
+                                : ((!has_day_explicit &&
+                                    (out.freq == RRuleFreq::Monthly || out.freq == RRuleFreq::Yearly))
+                                       ? 1LL
+                                       : kInf);
+    const int64_t yd_size = !out.by_yearday.empty() ? static_cast<int64_t>(out.by_yearday.size()) : kInf;
+    const int64_t wn_size = !out.by_weekno.empty() ? static_cast<int64_t>(out.by_weekno.size()) : kInf;
+    const bool has_months = !out.by_month.empty() || (!has_day_explicit && out.freq == RRuleFreq::Yearly);
+    const int64_t months = !out.by_month.empty() ? static_cast<int64_t>(out.by_month.size()) : 1LL;
+
+    int64_t byday_entries = static_cast<int64_t>(out.by_day.size());
+    int64_t byday_ordinals = 0;
+    for (const auto& d : out.by_day) {
+      if (d.ordinal != 0) ++byday_ordinals;
+    }
+    const bool has_byday = !out.by_day.empty() || (!has_day_explicit && out.freq == RRuleFreq::Weekly);
+    if (out.by_day.empty() && has_byday) byday_entries = 1;
+    auto byDayDays = [&](int64_t per_weekday) -> int64_t {
+      return has_byday ? (byday_ordinals + per_weekday * (byday_entries - byday_ordinals)) : kInf;
+    };
+
+    switch (out.freq) {
+      case RRuleFreq::Minutely:
+      case RRuleFreq::Hourly:
+      case RRuleFreq::Daily:
+        return 1LL;
+      case RRuleFreq::Weekly:
+        return std::min<int64_t>(7LL, byDayDays(1LL));
+      case RRuleFreq::Monthly:
+        return std::min<int64_t>({31LL, md_size, byDayDays(5LL)});
+      case RRuleFreq::Yearly:
+        if (!has_months) {
+          return std::min<int64_t>({366LL, yd_size,
+                                    md_size < kInf ? 12LL * md_size : kInf,
+                                    wn_size < kInf ? 9LL * wn_size : kInf,
+                                    byDayDays(53LL)});
+        }
+        return std::min<int64_t>({31LL * months, yd_size,
+                                  md_size < kInf ? months * md_size : kInf,
+                                  wn_size < kInf ? 9LL * wn_size : kInf,
+                                  byDayDays(5LL) < kInf ? months * byDayDays(5LL) : kInf});
+    }
+    return 1LL;
+  };
+  const int64_t times_per_day =
+      std::max<int64_t>(1LL, static_cast<int64_t>(out.by_hour.size())) *
+      std::max<int64_t>(1LL, static_cast<int64_t>(out.by_minute.size()));
+  const int64_t max_candidates = computePeriodDaysUpperBound() * times_per_day;
+  if (max_candidates > 10'080LL) {
+    return Error::make(ErrorDomain::Tool, "frequency_too_high",
+                       "One FREQ period of this RRULE exceeds the 10080 occurrence candidate limit.");
+  }
+  if (!out.by_setpos.empty()) {
+    if (max_candidates == 1LL) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule",
+                         "BYSETPOS has no effect because one FREQ period contains at most 1 occurrence.");
+    }
+    for (int sp : out.by_setpos) {
+      if (std::abs(static_cast<int64_t>(sp)) > max_candidates) {
+        return Error::make(ErrorDomain::Tool, "invalid_rule",
+                           "BYSETPOS value exceeds maximum occurrences in one FREQ period.");
+      }
+    }
+  }
+
   out.normalized_text = (out.dtstart_is_utc ? dt_line : ("DTSTART;TZID=" + out.tz_name + ":" + std::string(dt_val))) +
                         "\n" + rr_line;
   return out;
@@ -558,19 +631,25 @@ Result<RRuleEvalSummary> parseAndEvaluateRRule(std::string_view raw_text, int64_
 
   int64_t period_idx = 0;
   const int64_t jump_bound_ms = rr.until_utc_ms.has_value() ? std::min(pivot_ms, *rr.until_utc_ms) : pivot_ms;
-  if (!rr.count.has_value() && jump_bound_ms > rr.dtstart_utc_ms + 86400'000LL * 400) {
+  const int64_t jump_threshold_days =
+      (rr.freq == RRuleFreq::Daily || rr.freq == RRuleFreq::Weekly) ? 14LL : 400LL;
+  if (!rr.count.has_value() && jump_bound_ms > rr.dtstart_utc_ms + 86400'000LL * jump_threshold_days) {
     const int64_t total_days = (jump_bound_ms - rr.dtstart_utc_ms) / 86400'000LL;
-    const bool has_date_filter = !rr.by_month.empty() || !rr.by_monthday.empty() || !rr.by_day.empty();
+    // 仅当存在跨月/跨闰日稀疏过滤器时才需长回退窗口；常规 WEEKLY;BYDAY 每周必命中，仅需 2 周回退
+    const bool has_month_or_md = !rr.by_month.empty() || !rr.by_monthday.empty();
+    const bool has_date_filter = has_month_or_md || !rr.by_day.empty();
     if (rr.freq == RRuleFreq::Daily) {
-      const int64_t lb = has_date_filter ? (366LL * 4 / rr.interval + 4) : 2;
+      const int64_t lb = has_month_or_md
+                             ? (366LL * 29 / rr.interval + 4)
+                             : (!rr.by_day.empty() ? (14LL / rr.interval + 4) : 2LL);
       period_idx = std::max<int64_t>(0, (total_days / rr.interval) - lb);
     } else if (rr.freq == RRuleFreq::Weekly) {
-      const int64_t lb = has_date_filter ? (53LL * 4 / rr.interval + 4) : 2;
+      const int64_t lb = has_month_or_md ? (53LL * 29 / rr.interval + 4) : 2LL;
       const int64_t est = (rr.interval <= total_days / 7) ? (total_days / (7LL * rr.interval)) : 0;
       period_idx = std::max<int64_t>(0, est - lb);
     } else if (rr.freq == RRuleFreq::Monthly) {
       const int64_t est = (rr.interval <= total_days / 31) ? (total_days / (31LL * rr.interval)) : 0;
-      const int64_t lookback = std::max<int64_t>(2, 96 / rr.interval + 2);
+      const int64_t lookback = std::max<int64_t>(2, (has_date_filter ? 348LL : 24LL) / rr.interval + 2);
       period_idx = std::max<int64_t>(0, est - lookback);
     } else {
       // 预留 29 年回退窗口以覆盖 2 月 29 日叠加星期过滤的 28 年周期
@@ -682,7 +761,7 @@ Result<RRuleEvalSummary> parseAndEvaluateRRule(std::string_view raw_text, int64_
             const int lno1wkst = (7 - lyearweekday + wkst0) % 7;
             const int lyearlen = isLeapYear(y - 1) ? 366 : 365;
             const int weekst = (lno1wkst >= 4) ? (lyearlen + ((lyearweekday - wkst0 + 7) % 7))
-                                               : (yearlen - no1wkst);
+                                               : (lyearlen - lno1wkst);
             lnumweeks = 52 + ((weekst % 7) / 4);
           }
           if (std::find(rr.by_weekno.begin(), rr.by_weekno.end(), lnumweeks) != rr.by_weekno.end()) {
@@ -724,29 +803,43 @@ Result<RRuleEvalSummary> parseAndEvaluateRRule(std::string_view raw_text, int64_
       return Error::make(ErrorDomain::Tool, "frequency_too_high",
                          "RRULE exceeds 10080 candidate occurrences per period");
     }
-    std::vector<int64_t> period_instants;
+    // 对齐原版 rrule.ts：先按本地墙钟时间排序去重并应用 BYSETPOS，再解析至 UTC（跳过夏令时缺口）
+    struct WallTime {
+      int y = 0, m = 0, d = 0, hh = 0, mm = 0, ss = 0;
+      auto operator<=>(const WallTime&) const = default;
+    };
+    std::vector<WallTime> wall_candidates;
+    wall_candidates.reserve(period_dates.size() * hours.size() * mins.size());
     for (const auto& [y, m, d] : period_dates) {
       for (int hh : hours) {
         for (int mm : mins) {
-          auto res = localCivilToUtcMs(y, m, d, hh, mm, sec, 0, rr.tz_name);
-          if (res && res->kind == LocalResolveKind::Resolved) period_instants.push_back(res->utc_ms);
+          wall_candidates.push_back(WallTime{y, m, d, hh, mm, sec});
         }
       }
     }
-    std::sort(period_instants.begin(), period_instants.end());
-    period_instants.erase(std::unique(period_instants.begin(), period_instants.end()), period_instants.end());
+    std::sort(wall_candidates.begin(), wall_candidates.end());
+    wall_candidates.erase(std::unique(wall_candidates.begin(), wall_candidates.end()), wall_candidates.end());
 
-    if (!rr.by_setpos.empty() && !period_instants.empty()) {
-      std::vector<int64_t> filtered;
-      const int n = static_cast<int>(period_instants.size());
+    if (!rr.by_setpos.empty() && !wall_candidates.empty()) {
+      std::vector<WallTime> filtered;
+      const int n = static_cast<int>(wall_candidates.size());
       for (int sp : rr.by_setpos) {
         const int idx = (sp > 0) ? (sp - 1) : (n + sp);
-        if (idx >= 0 && idx < n) filtered.push_back(period_instants[static_cast<size_t>(idx)]);
+        if (idx >= 0 && idx < n) filtered.push_back(wall_candidates[static_cast<size_t>(idx)]);
       }
       std::sort(filtered.begin(), filtered.end());
       filtered.erase(std::unique(filtered.begin(), filtered.end()), filtered.end());
-      period_instants = std::move(filtered);
+      wall_candidates = std::move(filtered);
     }
+
+    std::vector<int64_t> period_instants;
+    period_instants.reserve(wall_candidates.size());
+    for (const auto& wt : wall_candidates) {
+      auto res = localCivilToUtcMs(wt.y, wt.m, wt.d, wt.hh, wt.mm, wt.ss, 0, rr.tz_name);
+      if (res && res->kind == LocalResolveKind::Resolved) period_instants.push_back(res->utc_ms);
+    }
+    std::sort(period_instants.begin(), period_instants.end());
+    period_instants.erase(std::unique(period_instants.begin(), period_instants.end()), period_instants.end());
 
     bool reached_end = false;
     for (int64_t inst_ms : period_instants) {

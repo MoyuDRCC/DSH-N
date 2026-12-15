@@ -149,7 +149,6 @@ bool noBlockingModal(const std::shared_ptr<AppController>& ctrl) {
   return !ctrl->pendingApproval().has_value() &&
          !ctrl->pendingSshTofuQuestion().has_value() &&
          !ctrl->isRenameModalOpen() &&
-         !ctrl->isCreateScheduleModalOpen() &&
          !ctrl->isQuitConfirmModalOpen() &&
          !ctrl->isUpdateDialogOpen() &&
          !ctrl->isSignInModalOpen() &&

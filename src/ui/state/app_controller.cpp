@@ -188,6 +188,12 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
   turn_pump_ = std::make_shared<agent::SessionTurnPump>(session_mgr_, bus_, globalAgentControlPool());
   session_mgr_->setWakeupDriver(turn_pump_);
   schedule_service_->bindWakeupDriver(turn_pump_);
+  schedule_service_->setArchivedSessionChecker(
+      [arch = archived_sessions_sync_](std::string_view sid) -> bool {
+        if (!arch || sid.empty()) return false;
+        std::lock_guard<std::mutex> lk(arch->mu);
+        return arch->ids.contains(std::string(sid));
+      });
   exec::registerBuiltinTools(*tools_, init_local_world, http_, schedule_service_, session_mgr_);
 
   exec::BackgroundJobManager::shared().setCompletionNotifier(

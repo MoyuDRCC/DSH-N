@@ -16,6 +16,12 @@ struct WakeupDeliveryOutcome {
   std::string message_id;
 };
 
+enum class TargetSessionCheck : uint8_t {
+  Valid = 0,
+  NotFound = 1,
+  Subagent = 2,
+};
+
 // 统一跨会话异步唤醒驱动接口（解耦 ScheduleService、AsyncAgentRegistry、BackgroundJobManager 与 SessionManager）
 class ISessionWakeupDriver {
 public:
@@ -36,6 +42,25 @@ public:
       std::string session_title,
       std::string text,
       nlohmann::json source) = 0;
+
+  // 向已处于内存活跃态的会话静默注入上下文通知（不唤醒冷会话、不主动拉起新轮次）
+  virtual void injectSessionNotice(std::string_view /*session_id*/,
+                                   std::string /*text*/,
+                                   nlohmann::json /*source*/) {}
+
+  // 检查指定会话是否仍在执行或排队（用于定时任务执行槽位占位判断）
+  virtual bool isSessionBusy(std::string_view /*session_id*/) const { return false; }
+
+  // 恢复重启后仍滞留在目标会话收件箱中的定时任务投递；若该消息仍在排队或执行则返回 true
+  virtual bool recoverOutstandingDelivery(std::string_view /*session_id*/,
+                                          std::string_view /*message_id*/) {
+    return false;
+  }
+
+  // 仅基于内存/磁盘头部信息校验目标会话存在性与子代理属性（不激活冷会话）
+  virtual TargetSessionCheck checkTargetSession(std::string_view /*session_id*/) const {
+    return TargetSessionCheck::Valid;
+  }
 
   // 后台 Shell/SSH 作业退出唤醒（含 <=2048B 输出内联与单会话连续 8 次熔断）
   virtual void notifyBackgroundJobExited(

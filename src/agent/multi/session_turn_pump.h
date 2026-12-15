@@ -54,6 +54,17 @@ public:
       std::string text,
       nlohmann::json source) override;
 
+  void injectSessionNotice(std::string_view session_id,
+                           std::string text,
+                           nlohmann::json source) override;
+
+  bool isSessionBusy(std::string_view session_id) const override;
+
+  bool recoverOutstandingDelivery(std::string_view session_id,
+                                  std::string_view message_id) override;
+
+  TargetSessionCheck checkTargetSession(std::string_view session_id) const override;
+
   void notifyBackgroundJobExited(
       std::string_view session_id,
       std::string_view job_id,

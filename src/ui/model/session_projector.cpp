@@ -81,7 +81,7 @@ std::string stripWorkspacePrefixUtf8(std::string_view path, std::string_view ws_
 
 std::wstring formatTurnTriggerTitle(std::string_view k, bool en) {
   if (k == "goal") return en ? L"Goal check" : L"目标推进";
-  if (k == "schedule") return en ? L"Scheduled task" : L"定时任务";
+  if (k == "schedule") return en ? L"Automation task" : L"自动化任务";
   if (k == "subagent") return en ? L"Subagent update" : L"子代理汇报";
   if (k == "team") return en ? L"Team message" : L"团队协作通知";
   if (k == "job") return en ? L"Background job" : L"后台任务完成";

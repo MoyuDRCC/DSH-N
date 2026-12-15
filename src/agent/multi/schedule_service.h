@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -18,9 +19,22 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace dsh::agent {
+
+struct ScheduleConfig {
+  int delivery_history_days = 30;
+  int delivery_history_records = 200;
+  int new_session_interval_sec = 60;
+};
+
+struct ScheduleDeliveryLimits {
+  int new_session_interval_sec = 60;
+  int delivery_history_days = 30;
+  int delivery_history_records = 200;
+};
 
 struct ScheduleTargetSpec {
   std::string kind = "session";  // "session" | "new_once" | "new"
@@ -40,6 +54,16 @@ struct ScheduleDeliveryEntry {
   std::string prompt;
 };
 
+struct ScheduleDeliveryHistoryPage {
+  std::string task_id;
+  std::vector<ScheduleDeliveryEntry> records;  // 按时间倒序（最新在前）
+  bool earlier_records_unavailable = false;
+  bool earlier_records_pruned = false;
+  int retention_days = 30;
+  int retention_records = 200;
+  std::optional<std::string> next_before;
+};
+
 struct ScheduleRecord {
   std::string id;
   std::string session_id;  // target.sessionId（kind=="new" 时为空）
@@ -54,35 +78,43 @@ struct ScheduleRecord {
   std::vector<ScheduleDeliveryEntry> delivery_history;
   bool earlier_records_unavailable = false;
   bool earlier_records_pruned = false;
-  std::optional<nlohmann::json> pending_delivery;  // 原样保留原版 schedule.json 的在途 pendingDelivery
+  std::optional<nlohmann::json> pending_delivery;
+
+  // 动态运行时准入态（读取快照时由 ScheduleService 填充）
+  bool execution_active = false;
+  int64_t delivery_floor_ends_at_ms = 0;
 
   // UI 与摘要便捷投影字段
   int interval_sec = 60;
-  int max_runs = 0;
   int runs_done = 0;
   bool recurring = true;
   bool paused = false;
   bool finished = false;
-  std::string status;  // 人类可读状态文案
+  std::string status;
 
   nlohmann::json toModelViewJson() const;
 };
 
-// EventBus 通知：定时调度列表发生变更（供桌面端 UI 实时同步刷新）
+// EventBus 通知：定时调度列表或运行时占位态发生变更（供桌面端 UI 实时同步刷新）
 struct SchedulesChangedNotice {};
 
-// 兼容上游 storages/schedule.json (v2) 的全功能七态日程服务（支持 Skip-to-Latest、500ms 合并投递与冷会话唤醒）
+// 兼容上游 storages/schedule.json (v2) 的全功能七态日程服务
 class ScheduleService {
 public:
-  ScheduleService(std::filesystem::path storages_dir, std::shared_ptr<EventBus> bus = nullptr);
+  ScheduleService(std::filesystem::path storages_dir,
+                  std::shared_ptr<EventBus> bus = nullptr,
+                  ScheduleConfig config = {});
   ~ScheduleService();
 
   void bindWakeupDriver(std::weak_ptr<ISessionWakeupDriver> driver);
   void setTriggerHandler(LocalScheduler::TriggerCallback cb);
-  void loadFromDisk(std::string_view default_session_id = "default");
+  void setArchivedSessionChecker(std::function<bool(std::string_view)> checker);
+  void loadFromDisk(std::string_view default_session_id = "default", bool start_timer = true);
   void stop();
 
-  // 标准 v2 创建接口（支持 after / at / every / daily / weekly / cron / rrule 七种规则与三种 target）
+  ScheduleDeliveryLimits deliveryLimits() const noexcept;
+
+  // 标准创建接口（支持 7 种时间规则与 3 种投递目标）
   Result<ScheduleRecord> createTyped(std::string title,
                                      std::string prompt,
                                      const nlohmann::json& timing_spec,
@@ -100,6 +132,11 @@ public:
   std::vector<ScheduleRecord> list(std::optional<bool> active_filter = std::nullopt) const;
   std::optional<ScheduleRecord> view(std::string_view task_id) const;
 
+  // 游标分页读取单个任务的投递历史（最新在前，limit 1..100）
+  Result<ScheduleDeliveryHistoryPage> history(std::string_view task_id,
+                                              int limit = 20,
+                                              std::optional<std::string_view> before_message_id = std::nullopt) const;
+
   struct EditPatch {
     std::optional<std::string> title;
     std::optional<std::string> prompt;
@@ -115,8 +152,18 @@ public:
                                              const EditPatch& patch,
                                              std::string_view editor_session_id = {});
 
-  // 立即手动触发一次指定日程（不移动原有下次计划时间）
+  // 立即手动触发一次指定日程（遵守执行占位与最小间隔冷却，不移动原有计划时间）
   Result<ScheduleRecord> runNow(std::string_view task_id);
+
+  // 外部事件源向活跃自动化任务投递观测输入（最大 10 MiB JSON，不消耗计划时间点）
+  Result<void> submit(std::string_view task_id, std::string_view observation_text);
+
+  // 原子批量清除所有已结束（ended）任务，返回实际删除条数
+  int deleteInactive();
+
+  // 会话归档联动：查询指向该会话的活跃任务 / 停止并移除指向该会话的活跃任务
+  std::vector<ScheduleRecord> activeTasksForSession(std::string_view session_id) const;
+  int stopSessionTasks(std::string_view session_id);
 
   bool onTaskTriggered(std::string_view task_id);
 
@@ -125,9 +172,38 @@ public:
                                                  std::string_view scheduled_at_iso);
   static std::string renderBatchReminderFraming(
       const std::vector<std::tuple<std::string, std::string, std::string>>& items);
+  static std::string renderSourceReminderFraming(std::string_view id,
+                                                 std::string_view prompt,
+                                                 std::string_view scheduled_at_iso,
+                                                 std::string_view source_text);
 
 private:
+  struct SubGuard {
+    std::mutex mu;
+    ScheduleService* owner = nullptr;
+  };
+
   static void syncProjectionFields(ScheduleRecord& r);
+  static std::string revisedUpdatedAtIso(std::string_view prev_iso, int64_t now_ms);
+  static void appendReceiptAndPrune(ScheduleRecord& r,
+                                    ScheduleDeliveryEntry entry,
+                                    const ScheduleConfig& cfg);
+  static bool timingRulesEquivalent(const ScheduleTimingRecord& a, const ScheduleTimingRecord& b);
+
+  void populateRuntimeFieldsLocked(ScheduleRecord& r, int64_t now_ms) const;
+  int64_t nextAdmissionAtMsLocked(const ScheduleRecord& r) const;
+  bool isSessionArchived(std::string_view session_id) const;
+  Result<void> validateTarget(const ScheduleTargetSpec& target,
+                              const std::shared_ptr<ISessionWakeupDriver>& driver,
+                              bool for_delivery) const;
+  void reconcileIdleSlots() const;
+  void onSessionMaybeIdle(std::string_view session_id);
+  void notifyInvolvedSessions(const ScheduleRecord& task,
+                              std::string_view actor_session_id,
+                              std::string_view change_kind);
+  std::string formatNewSessionTitle(const ScheduleRecord& task, int64_t now_ms) const;
+  Result<ScheduleRecord> deliverNow(std::string_view task_id,
+                                    std::optional<std::string_view> observation_text);
   void ensureWorkerStartedLocked();
   void timerLoop();
   void persistLocked() const;
@@ -135,12 +211,20 @@ private:
 
   std::filesystem::path storages_dir_;
   std::shared_ptr<EventBus> bus_;
+  ScheduleConfig config_;
   std::weak_ptr<ISessionWakeupDriver> wakeup_driver_;
   LocalScheduler::TriggerCallback legacy_trigger_cb_;
+  std::function<bool(std::string_view)> is_session_archived_;
+
+  std::shared_ptr<SubGuard> sub_guard_ = std::make_shared<SubGuard>();
+  Subscription bg_turn_sub_;
+  Subscription sess_event_sub_;
 
   mutable std::mutex mu_;
   std::condition_variable cv_;
   std::vector<ScheduleRecord> items_;
+  mutable std::unordered_map<std::string, std::string> executing_tasks_;  // task_id -> target_session_id
+  std::unordered_set<std::string> in_flight_deliveries_;                  // 正在投递中的任务集合（防并发重复投递）
   std::unordered_map<std::string, int64_t> retry_after_ms_;
   std::unordered_map<std::string, int> failure_counts_;
   std::thread worker_;

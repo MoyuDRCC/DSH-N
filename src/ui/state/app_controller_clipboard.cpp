@@ -56,7 +56,13 @@ bool AppController::closeTopmostModal() {
   if (isChatImportModalOpen()) { closeChatImportModal(); return true; }
   if (pending_feedback_modal_.has_value()) { closeFeedbackDialog(); return true; }
   if (rename_modal_open_) { setRenameModalOpen(false); return true; }
-  if (create_schedule_modal_open_) { setCreateScheduleModalOpen(false); return true; }
+  if (active_page_ == MainPage::Schedules &&
+      (schedule_manual_create_open_ || !selected_schedule_id_.empty())) {
+    schedule_manual_create_open_ = false;
+    selected_schedule_id_.clear();
+    notifyUiChanged();
+    return true;
+  }
   if (ssh_ws_modal_open_) { closeSshWorkspaceModal(); return true; }
   if (sidebar_action_modal_.kind != SidebarModalKind::None) { closeSidebarActionModal(); return true; }
   if (pending_team_disable_session_id_.has_value()) { cancelDisableTeamMode(); return true; }

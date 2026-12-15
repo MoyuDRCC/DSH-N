@@ -308,7 +308,7 @@ bool AppController::isModalObscuringWebView() const noexcept {
        connectors_ctrl_->isActivationModalVisible() ||
        connectors_ctrl_->pendingAccountConfirm().has_value());
   return isSettingsOpen() || isShortcutsModalOpen() || isRenameModalOpen() ||
-         isCreateScheduleModalOpen() || isSshWorkspaceModalOpen() ||
+         isSshWorkspaceModalOpen() ||
          pendingSshTofuQuestion().has_value() ||
          isSignInModalOpen() || isSignOutModalOpen() || isQuitConfirmModalOpen() ||
          isUpdateDialogOpen() ||

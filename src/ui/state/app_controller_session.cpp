@@ -293,9 +293,11 @@ void AppController::rebuildWorkspaceGroups(const std::vector<compat::WorkspaceRe
   schedulePublishWorkspacesEvent();
 }
 
-void AppController::startInitialLoad(std::string initial_session_id) {
+void AppController::startInitialLoad(std::string initial_session_id,
+                                     std::string initial_dock_schedule_id) {
   auto self = shared_from_this();
-  pool_.post([self, initial_session_id = std::move(initial_session_id)]() {
+  pool_.post([self, initial_session_id = std::move(initial_session_id),
+              initial_dock_schedule_id = std::move(initial_dock_schedule_id)]() {
     auto ws_snap = self->workspace_store_->load();
     auto list_res = self->session_store_->listSessions();
     // 启动扫描结果直接灌入 SessionManager 内存索引，避免后续按 ID 查询回落磁盘
@@ -405,8 +407,16 @@ void AppController::startInitialLoad(std::string initial_session_id) {
 
     self->postUi([self, snap_copy = std::move(snap_copy), rows = std::move(rows),
                   known_ws = std::move(known_ws), default_ws_path = std::move(default_ws_path),
-                  refs = std::move(refs_list), initial_session_id]() mutable {
+                  refs = std::move(refs_list), initial_session_id,
+                  initial_dock_schedule_id]() mutable {
       self->workspace_snapshot_ = std::move(snap_copy);
+      {
+        std::lock_guard<std::mutex> lk(self->archived_sessions_sync_->mu);
+        self->archived_sessions_sync_->ids.clear();
+        for (const auto& id : self->workspace_snapshot_.archived_session_ids) {
+          self->archived_sessions_sync_->ids.insert(id);
+        }
+      }
       self->sessions_ = std::move(rows);
       self->known_workspaces_ = std::move(known_ws);
       self->syncScheduledItemsFromService();
@@ -427,6 +437,9 @@ void AppController::startInitialLoad(std::string initial_session_id) {
       self->status_banner_ = L"就绪";
       if (!initial_session_id.empty()) {
         self->selectSession(initial_session_id);
+      }
+      if (!initial_dock_schedule_id.empty()) {
+        self->openScheduleTaskInDock(initial_dock_schedule_id);
       }
     }, el::PostScope::Recompose);
   });

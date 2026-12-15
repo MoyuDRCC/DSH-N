@@ -994,6 +994,67 @@ el::dock::TabId DockWorkbenchState::openSessionTab(std::string_view session_id,
   return tid;
 }
 
+el::dock::TabId DockWorkbenchState::openScheduleTaskTab(std::string_view task_id,
+                                                        std::wstring title,
+                                                        el::dock::PaneId preferred_pane) {
+  if (!dock_model_ || task_id.empty()) return {};
+  const std::wstring cid = utf::utf8ToWide(task_id);
+  const std::wstring lbl = title.empty() ? builtinTitle(L"自动化任务", L"Automation") : std::move(title);
+  if (auto existing = dock_model_->findContentTab(L"schedule-task", cid); existing.valid()) {
+    dock_model_->updateTabMeta(existing, lbl);
+    flashIfAlreadyVisible(*dock_model_, existing);
+    dock_model_->activateTab(existing);
+    return existing;
+  }
+  const auto replace_tab = findActiveGuideInPane(preferred_pane);
+  el::dock::TabId tid =
+      replace_tab.valid()
+          ? dock_model_->replaceTab(replace_tab, L"schedule-task", cid, lbl, L"clock", {}, true, true)
+          : dock_model_->openContent(L"schedule-task", cid, lbl, L"clock", true, true, preferred_pane, true);
+  dock_model_->activateTab(tid);
+  syncClosableStates();
+  persistCurrentSessionLayout();
+  return tid;
+}
+
+bool DockWorkbenchState::closeScheduleTaskTab(std::string_view task_id) {
+  if (task_id.empty()) return false;
+  const std::wstring cid = utf::utf8ToWide(task_id);
+  bool closed_any = false;
+  for (auto& [sid_key, surf] : session_surfaces_) {
+    if (!surf || !surf->model) continue;
+    for (auto tid = surf->model->findContentTab(L"schedule-task", cid); tid.valid();
+         tid = surf->model->findContentTab(L"schedule-task", cid)) {
+      const el::dock::DockTab* t = surf->model->findTab(tid);
+      if (!t) break;
+      const el::dock::DockTab snap = *t;
+      if (!surf->model->closeTab(snap.id)) break;
+      if (surf == current_surface_) {
+        handleTabClosed(snap);
+      } else {
+        if (countDockedTabs(*surf->model) == 0) {
+          surf->expanded = false;
+          surf->fullscreen = false;
+        }
+        saveSessionSurfaceToDisk(sid_key, *surf);
+      }
+      closed_any = true;
+    }
+  }
+  return closed_any;
+}
+
+void DockWorkbenchState::updateScheduleTaskTabTitle(std::string_view task_id, std::wstring title) {
+  if (task_id.empty() || title.empty()) return;
+  const std::wstring cid = utf::utf8ToWide(task_id);
+  for (auto& [_, surf] : session_surfaces_) {
+    if (!surf || !surf->model) continue;
+    if (auto tid = surf->model->findContentTab(L"schedule-task", cid); tid.valid()) {
+      surf->model->updateTabMeta(tid, title);
+    }
+  }
+}
+
 bool DockWorkbenchState::floatActiveTab() {
   if (!dock_model_) return false;
   const auto* pane = dock_model_->findPane(dock_model_->state().focusedPane);
