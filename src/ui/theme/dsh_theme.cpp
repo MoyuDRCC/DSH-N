@@ -271,6 +271,8 @@ void applyDshThemeTokens(bool dark,
   setTok("input.height", "32");
   setTok("border.width", "0.5");
   setTok("input.border.width", "0.5");
+  setTok("input.border.width.focus", "1");
+  setTok("focus.ring.width", "1.5");
   setTok("card.radius", "20");
   setTok("dialog.padding", "24");
   setTok("font.size.lg", "16");

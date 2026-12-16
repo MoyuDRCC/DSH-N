@@ -87,6 +87,7 @@ void renderSeatCardShell(const DshPalette& pal,
   spec.layout = el::LayoutKind::Column;
   spec.hitTestable = true;
   spec.focusable = true;
+  spec.customFocusRing = true;  // 交互卡外壳自带语义边框，挂载落焦用于快捷键捕获而不叠加外焦环
   spec.onEvent = std::move(on_event);
   auto ref_box = el::ui::UseMemo<std::shared_ptr<el::NodeRef>>(1u, []() { return std::make_shared<el::NodeRef>(); });
   el::ui::Row(el::Mod().fillMaxWidth().justifyContent(el::Justify::Center), [&]() {
@@ -99,11 +100,11 @@ void renderSeatCardShell(const DshPalette& pal,
     if (!full_bleed) m.padding(16.f, 14.f).gapSize(12.f);
     *ref_box = el::Emit(spec, std::move(m), std::move(content));
   });
-  // 延迟至 reconcileTree 节点落位后再请求键盘焦点，确保首次挂载即激活 Enter/Esc/1-9 快捷键
+  // 延迟至 reconcileTree 节点落位后再请求焦点，确保首次挂载即激活 Enter/Esc/1-9 快捷键
   el::ui::UseEffect(focus_key, [ref_box]() {
     el::postDelayed(0.0, [ref_box]() {
       if (ref_box && ref_box->valid()) {
-        el::requestFocus(*ref_box, true);
+        el::requestFocus(*ref_box, false);
       }
     });
   });

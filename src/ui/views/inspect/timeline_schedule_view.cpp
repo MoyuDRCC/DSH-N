@@ -1116,6 +1116,7 @@ void renderTimelineScheduleTab(IUiHostBridge& bridge,
               canvas_spec.kind = el::ComponentKind::Box;
               canvas_spec.layout = el::LayoutKind::Stack;
               canvas_spec.focusable = true;
+              canvas_spec.customFocusRing = true;  // 时间轴全区画布内部自绘选中块，外沿不再叠加根焦环
               canvas_spec.hitTestable = true;
               canvas_spec.onEvent = [&bridge, rt, nav_ctx, cursor_ver, eff_zoom, max_off,
                                      on_open_report](el::Event& ev) mutable -> bool {

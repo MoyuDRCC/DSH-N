@@ -71,6 +71,9 @@ void renderComposerGoalBar(const std::shared_ptr<AppController>& ctrl, const Dsh
                   el::ui::InputProps ip;
                   ip.value = draft_st.get();
                   ip.size = el::ControlSize::Sm;
+                  ip.borderless = true;
+                  ip.transparent = true;
+                  ip.focusRing = false;
                   ip.autoFocus = true;
                   ip.placeholder = ctrl->tr(L"输入新的目标描述…", L"Edit goal objective…");
                   ip.onChange = [draft_st](std::wstring v) mutable { draft_st.set(std::move(v)); };

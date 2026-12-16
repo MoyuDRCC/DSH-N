@@ -280,7 +280,7 @@ void renderAnnotationComposer(IUiHostBridge& bridge,
 
     renderTimelineEnterFade(tdHash("tl_ann_ed:" + page_key), 160, [&]() {
       el::ui::Column(
-          el::Mod().fillMaxWidth().background(pal.bg_elevated).border(pal.accent.withAlpha(0.55f), 1.f)
+          el::Mod().fillMaxWidth().background(pal.bg_elevated).border(pal.border_hairline, 1.f)
               .radius(12.f).padding(12.f, 12.f).gapSize(8.f),
           [&]() {
             emitTxt(en ? L"Discussion" : L"讨论",
