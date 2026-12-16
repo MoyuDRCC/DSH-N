@@ -11,14 +11,6 @@
 #include <cwctype>
 #include <filesystem>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <shellapi.h>
-#endif
-
 namespace dsh::ui {
 
 namespace {
@@ -59,54 +51,6 @@ void renderNavText(std::wstring_view text,
     tp.wrap = false;
   }
   el::ui::Text(tp, std::move(mod));
-}
-
-void revealNavPathInExplorer(const std::shared_ptr<AppController>& ctrl,
-                             const std::wstring& full_path,
-                             bool is_dir) {
-  if (is_dir) {
-    ctrl->revealWorkspaceInExplorer(utf::wideToUtf8(full_path));
-    return;
-  }
-#ifdef _WIN32
-  std::wstring norm = full_path;
-  for (wchar_t& ch : norm) {
-    if (ch == L'/') ch = L'\\';
-  }
-  const std::wstring args = L"/select,\"" + norm + L"\"";
-  ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
-#else
-  ctrl->revealWorkspaceInExplorer(
-      utf::wideToUtf8(std::filesystem::path(full_path).parent_path().wstring()));
-#endif
-}
-
-void renderNavPathContextMenu(const std::shared_ptr<AppController>& ctrl,
-                              std::wstring full_path,
-                              bool is_dir,
-                              el::Slot child,
-                              el::Modifier mod = {}) {
-  std::vector<el::ui::ContextMenuItem> items;
-  items.push_back({L"copy", std::wstring(ctrl->tr(L"复制路径", L"Copy path")), L"copy"});
-  if (!ctrl->isActiveWorkspaceRemote()) {
-    items.push_back({L"reveal", std::wstring(ctrl->tr(L"在资源管理器中显示", L"Reveal in Explorer")),
-                     L"folder", {}, false, true});
-    items.push_back({L"open", std::wstring(ctrl->tr(L"使用系统默认应用打开", L"Open in default app")),
-                     L"external-link"});
-  }
-  el::ui::ContextMenuProps cmp;
-  cmp.items = &items;
-  cmp.minWidth = 188.f;
-  cmp.onCommand = [ctrl, p = std::move(full_path), is_dir](const std::wstring& cmd) {
-    if (cmd == L"copy") {
-      ctrl->copyTextWithToast(p, std::wstring(ctrl->tr(L"已复制路径", L"Path copied")));
-    } else if (cmd == L"reveal") {
-      revealNavPathInExplorer(ctrl, p, is_dir);
-    } else if (cmd == L"open") {
-      ctrl->openExternalPath(p);
-    }
-  };
-  el::ui::ContextMenu(cmp, std::move(child), std::move(mod));
 }
 
 // 渲染带大小写不敏感匹配高亮的文件名/路径行
@@ -469,7 +413,7 @@ void renderFileTreeBody(const std::shared_ptr<AppController>& ctrl,
             full_path = (ws_local / r.rel_path).wstring();
           }
 
-          renderNavPathContextMenu(
+          renderDockPathContextMenu(
               ctrl, std::move(full_path), r.is_dir,
               [&]() {
                 renderHoverSurface(

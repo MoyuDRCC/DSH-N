@@ -419,6 +419,25 @@ std::wstring buildFileUrl(std::wstring_view abs_path) {
   return utf::utf8ToWide(out);
 }
 
+// 远程 HTML 缓存至本地预览副本，返回落盘后的本地路径（失败返回空串）
+std::wstring materializeRemoteHtmlPreview(agent::IExecutionWorld& world,
+                                          const std::filesystem::path& cache_root,
+                                          const std::wstring& resolved_key,
+                                          const std::string& html_bytes) {
+  const std::string key_hash = crypto::sha256Hex(world.worldId() + ":" + utf::wideToUtf8(resolved_key));
+  const std::filesystem::path dir =
+      cache_root.empty() ? (std::filesystem::temp_directory_path() / "dsh-remote-preview")
+                         : (cache_root / "remote-preview");
+  std::error_code ec;
+  std::filesystem::create_directories(compat::toNativeLongPath(dir), ec);
+  const std::filesystem::path dst = dir / (utf::utf8ToWide(key_hash.substr(0, 24)) + L".html");
+  std::ofstream ofs(compat::toNativeLongPath(dst), std::ios::binary | std::ios::trunc);
+  if (!ofs) return {};
+  ofs.write(html_bytes.data(), static_cast<std::streamsize>(html_bytes.size()));
+  ofs.close();
+  return dst.wstring();
+}
+
 Result<OpenFileTab> loadNewWorkspaceFileTab(agent::IExecutionWorld& world,
                                             const std::filesystem::path& cache_root,
                                             std::wstring_view raw_utf16_req,
@@ -486,19 +505,9 @@ Result<OpenFileTab> loadNewWorkspaceFileTab(agent::IExecutionWorld& world,
     if (kind == FilePreviewKind::Spreadsheet) {
       workbook = buildCsvWorkbook(rd.value().content, resolved_key);
     } else if (world.isRemote() && kind == FilePreviewKind::Html) {
-      // 远程 HTML 缓存至本地预览副本供 WebView 加载
-      const std::string key_hash = crypto::sha256Hex(world.worldId() + ":" + utf::wideToUtf8(resolved_key));
-      const std::filesystem::path dir =
-          cache_root.empty() ? (std::filesystem::temp_directory_path() / "dsh-remote-preview")
-                             : (cache_root / "remote-preview");
-      std::error_code ec;
-      std::filesystem::create_directories(compat::toNativeLongPath(dir), ec);
-      const std::filesystem::path dst = dir / (utf::utf8ToWide(key_hash.substr(0, 24)) + L".html");
-      std::ofstream ofs(compat::toNativeLongPath(dst), std::ios::binary | std::ios::trunc);
-      if (ofs) {
-        ofs.write(rd.value().content.data(), static_cast<std::streamsize>(rd.value().content.size()));
-        ofs.close();
-        local_path = dst.wstring();
+      if (auto cached = materializeRemoteHtmlPreview(world, cache_root, resolved_key, rd.value().content);
+          !cached.empty()) {
+        local_path = std::move(cached);
       }
     }
   }
@@ -509,6 +518,7 @@ Result<OpenFileTab> loadNewWorkspaceFileTab(agent::IExecutionWorld& world,
   tab.file_url = buildFileUrl(local_path);
   tab.preview_kind = kind;
   tab.binary_spreadsheet = is_xlsx;
+  tab.is_remote = world.isRemote();
   tab.preview_mode = (kind != FilePreviewKind::Code);
   tab.truncated = truncated;
   tab.total_bytes = total_bytes;
@@ -594,6 +604,7 @@ Result<OpenFileTab> loadLocalReadOnlyFileTab(const std::filesystem::path& abs_pa
 Result<void> reloadOpenFileTab(agent::IExecutionWorld& world,
                                const std::filesystem::path& cache_root,
                                OpenFileTab& tab) {
+  tab.is_remote = world.isRemote();
   auto markReloadFailed = [&](const Error& err) -> Result<void> {
     tab.content.clear();
     tab.pdf_doc.reset();
@@ -722,13 +733,14 @@ Result<void> reloadOpenFileTab(agent::IExecutionWorld& world,
   tab.content = utf::utf8ToWide(rd.value().content);
   if (tab.preview_kind == FilePreviewKind::Spreadsheet) {
     tab.workbook = buildCsvWorkbook(rd.value().content, tab.path);
-  } else if (world.isRemote() && tab.preview_kind == FilePreviewKind::Html &&
-             !tab.local_preview_path.empty()) {
-    std::ofstream ofs(compat::toNativeLongPath(std::filesystem::path(tab.local_preview_path)),
-                      std::ios::binary | std::ios::trunc);
-    if (ofs) {
-      ofs.write(rd.value().content.data(), static_cast<std::streamsize>(rd.value().content.size()));
+  } else if (world.isRemote() && tab.preview_kind == FilePreviewKind::Html) {
+    if (auto cached = materializeRemoteHtmlPreview(world, cache_root, tab.path, rd.value().content);
+        !cached.empty()) {
+      tab.local_preview_path = std::move(cached);
+      tab.file_url = buildFileUrl(tab.local_preview_path);
     }
+  } else if (!world.isRemote() && tab.file_url.empty()) {
+    tab.file_url = buildFileUrl(tab.local_preview_path.empty() ? tab.path : tab.local_preview_path);
   }
   tab.dirty = false;
   tab.loading = false;
@@ -804,7 +816,7 @@ Result<void> saveOpenFileTab(agent::IExecutionWorld& world, OpenFileTab& tab) {
   if (tab.preview_kind == FilePreviewKind::Spreadsheet && !tab.binary_spreadsheet) {
     tab.workbook = buildCsvWorkbook(content_u8, tab.path);
   } else if (world.isRemote() && tab.preview_kind == FilePreviewKind::Html &&
-             !tab.local_preview_path.empty()) {
+             !tab.local_preview_path.empty() && tab.local_preview_path != tab.path) {
     std::ofstream ofs(compat::toNativeLongPath(std::filesystem::path(tab.local_preview_path)),
                       std::ios::binary | std::ios::trunc);
     if (ofs) {
@@ -812,6 +824,9 @@ Result<void> saveOpenFileTab(agent::IExecutionWorld& world, OpenFileTab& tab) {
     }
   }
   tab.dirty = false;
+  tab.externally_modified = false;
+  tab.meta_failure = FileLoadFailureKind::None;
+  tab.meta_failure_msg.clear();
   if (!world.isRemote()) {
     captureLocalFileDiskMeta(std::filesystem::path(tab.path), tab);
   }

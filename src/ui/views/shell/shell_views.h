@@ -77,12 +77,18 @@ void renderDockPathLabel(const std::shared_ptr<AppController>& ctrl,
                          std::wstring_view full_path,
                          bool dirty = false,
                          bool is_dir = false);
+void renderDockPathContextMenu(const std::shared_ptr<AppController>& ctrl,
+                               std::wstring full_path,
+                               bool is_dir,
+                               el::Slot child,
+                               el::Modifier mod = {});
 void renderDockToolbarIconBtn(std::wstring_view tooltip_text,
                               bool disabled,
                               bool active,
                               el::Slot icon_slot,
                               std::function<void()> on_click,
-                              std::wstring_view shortcut = {});
+                              std::wstring_view shortcut = {},
+                              el::Placement tooltip_placement = el::Placement::BelowEnd);
 void renderDockRetryCapsuleBtn(const DshPalette& pal,
                                std::wstring_view label,
                                std::function<void()> on_click);

@@ -10,7 +10,6 @@
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
-#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -49,6 +48,8 @@ struct AssociatedApp {
 struct LocalIconTextureCache {
   el::ImageStore* store = nullptr;
   std::unordered_map<std::wstring, el::ImageHandle> handles;
+
+  ~LocalIconTextureCache() { releaseAll(); }
 
   void releaseAll() {
     el::ImageStore* cur = el::imagesOrNull();
@@ -412,7 +413,10 @@ void renderOpenFileTargetButton(const std::shared_ptr<AppController>& ctrl,
                                 const DshPalette& pal,
                                 const std::wstring& full_path,
                                 bool prominent) {
-  if (!ctrl || full_path.empty() || ctrl->isActiveWorkspaceRemote()) return;
+  if (!ctrl || full_path.empty()) return;
+#ifdef _WIN32
+  if (full_path.front() == L'/') return;
+#endif
 
   auto tex_cache = el::ui::UseMemo<std::shared_ptr<LocalIconTextureCache>>(
       1u, []() { return std::make_shared<LocalIconTextureCache>(); });

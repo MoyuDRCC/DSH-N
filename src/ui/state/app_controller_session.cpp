@@ -764,16 +764,19 @@ void AppController::selectSession(const std::string& session_id) {
     const std::string next_ws_key = normalizeWorkspacePathKey(it->cwd);
     active_workspace_w_ = utf::utf8ToWide(it->cwd);
     resolveActiveWorld();
-    if (world_ && world_->isRemote()) {
-      for (const auto& rpath : dock_state_.takePendingRemoteRestoreFiles()) {
-        reloadOpenFileInDock(rpath);
-      }
-    }
     if (prev_ws_key != next_ws_key) {
       refreshWorkspaceFiles();
     }
   } else {
     resolveActiveWorld();
+  }
+  if (world_) {
+    for (const auto& rpath : dock_state_.takePendingAsyncRestoreFiles()) {
+      const auto* ft = dock_state_.findOpenFile(rpath);
+      if (!ft) continue;
+      if (ft->is_remote && !world_->isRemote()) continue;
+      reloadOpenFileInDock(rpath);
+    }
   }
   session_stats_ = {};
   context_meter_ = {};

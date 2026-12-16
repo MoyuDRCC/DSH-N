@@ -65,6 +65,7 @@ struct OpenFileTab {
   uint64_t total_bytes = 0;
   bool dirty = false;
   bool loading = false;
+  bool reload_in_flight = false;
   bool has_content = false;
   uint64_t reload_rev = 0;
   // 读取失败态（无内容时展示居中空态）与元数据失败态（已有内容时在路径栏上方展示横幅）
@@ -182,7 +183,7 @@ public:
   void initDefaultTabs();
   void setEnglish(bool english);
   void switchSession(const std::string& session_id, std::wstring_view workspace_root = {});
-  std::vector<std::wstring> takePendingRemoteRestoreFiles();
+  std::vector<std::wstring> takePendingAsyncRestoreFiles();
   bool hasLocalOpenFiles() const noexcept;
   void bindDraftSession(const std::string& new_session_id);
   void resetToNewDraftSession();
@@ -426,7 +427,7 @@ private:
   std::filesystem::path cache_root_;
   std::filesystem::path storage_root_;
   std::wstring active_workspace_root_;
-  std::vector<std::wstring> pending_remote_restore_files_;
+  std::vector<std::wstring> pending_async_restore_files_;
   std::shared_ptr<bool> alive_token_ = std::make_shared<bool>(true);
   RemotePtySpawnerFn remote_pty_spawner_;
   std::shared_ptr<SessionDockSurface> current_surface_;

@@ -128,6 +128,7 @@ add_library(dsh_ui STATIC
   state/connectors_controller.cpp
   state/dock_file_link.cpp
   state/dock_file_ops.cpp
+  state/dock_file_tree_state.cpp
   state/dock_workbench_persist.cpp
   state/dock_workbench_state.cpp
   state/dock_workbench_tabs.cpp

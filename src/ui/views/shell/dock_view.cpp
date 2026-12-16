@@ -110,7 +110,8 @@ void renderToolbarIconBtn(std::wstring_view tooltip_text,
                           bool active,
                           el::Slot icon_slot,
                           std::function<void()> on_click,
-                          std::wstring_view shortcut = {}) {
+                          std::wstring_view shortcut = {},
+                          el::Placement tooltip_placement = el::Placement::BelowEnd) {
   auto draw_btn = [&]() {
     if (disabled) {
       el::ui::Box(el::Mod()
@@ -127,7 +128,7 @@ void renderToolbarIconBtn(std::wstring_view tooltip_text,
     draw_btn();
     return;
   }
-  renderDshTooltip(tooltip_text, el::Placement::BelowEnd, draw_btn, shortcut, 500);
+  renderDshTooltip(tooltip_text, tooltip_placement, draw_btn, shortcut, 500);
 }
 
 void renderPathLabel(const std::shared_ptr<AppController>& ctrl,
@@ -156,17 +157,15 @@ void renderPathLabel(const std::shared_ptr<AppController>& ctrl,
               pb.paint = [prefix, leaf, bg = pal.bg_canvas, dir_col = pal.text_tertiary, name_col = pal.text_primary](
                              el::Canvas& cv, const el::Rect& r) {
                 if (r.w <= 2.f || r.h <= 2.f) return;
-                el::FontSpec dir_f = el::Tok::font(el::Tk::kFontBase);
-                dir_f.size = 12.f;
-                dir_f.weight = 400;
-                el::FontSpec name_f = dir_f;
-                name_f.weight = 400;
+                el::FontSpec path_f = el::Tok::font(el::Tk::kFontBase);
+                path_f.size = 12.f;
+                path_f.weight = 400;
 
                 float dir_w = 0.f;
                 float name_w = 0.f;
                 if (el::TextShaper* shaper = el::shaperOrNull()) {
-                  if (!prefix.empty()) dir_w = shaper->measure(prefix, dir_f, el::kInfinity, false).width;
-                  if (!leaf.empty()) name_w = shaper->measure(leaf, name_f, el::kInfinity, false).width;
+                  if (!prefix.empty()) dir_w = shaper->measure(prefix, path_f, el::kInfinity, false).width;
+                  if (!leaf.empty()) name_w = shaper->measure(leaf, path_f, el::kInfinity, false).width;
                 }
                 const float total_w = dir_w + name_w;
                 const bool clipped = (total_w > r.w + 0.5f);
@@ -174,11 +173,11 @@ void renderPathLabel(const std::shared_ptr<AppController>& ctrl,
 
                 cv.pushClip(r);
                 if (!prefix.empty()) {
-                  el::paintText(cv, prefix, dir_f, {start_x, r.y, dir_w + 4.f, r.h}, dir_col, el::Align::Start, false,
+                  el::paintText(cv, prefix, path_f, {start_x, r.y, dir_w + 4.f, r.h}, dir_col, el::Align::Start, false,
                                 false);
                 }
                 if (!leaf.empty()) {
-                  el::paintText(cv, leaf, name_f, {start_x + dir_w, r.y, name_w + 4.f, r.h}, name_col, el::Align::Start,
+                  el::paintText(cv, leaf, path_f, {start_x + dir_w, r.y, name_w + 4.f, r.h}, name_col, el::Align::Start,
                                 false, false);
                 }
                 if (clipped) {
@@ -611,8 +610,10 @@ void renderDockToolbarIconBtn(std::wstring_view tooltip_text,
                               bool active,
                               el::Slot icon_slot,
                               std::function<void()> on_click,
-                              std::wstring_view shortcut) {
-  renderToolbarIconBtn(tooltip_text, disabled, active, std::move(icon_slot), std::move(on_click), shortcut);
+                              std::wstring_view shortcut,
+                              el::Placement tooltip_placement) {
+  renderToolbarIconBtn(tooltip_text, disabled, active, std::move(icon_slot), std::move(on_click), shortcut,
+                       tooltip_placement);
 }
 
 void renderDockPathLabel(const std::shared_ptr<AppController>& ctrl,
@@ -621,6 +622,14 @@ void renderDockPathLabel(const std::shared_ptr<AppController>& ctrl,
                          bool dirty,
                          bool is_dir) {
   renderPathLabel(ctrl, pal, full_path, dirty, is_dir);
+}
+
+void renderDockPathContextMenu(const std::shared_ptr<AppController>& ctrl,
+                               std::wstring full_path,
+                               bool is_dir,
+                               el::Slot child,
+                               el::Modifier mod) {
+  renderPathContextMenu(ctrl, std::move(full_path), is_dir, std::move(child), std::move(mod));
 }
 
 bool shouldHideDockWebViewForModal(const AppController& ctrl,

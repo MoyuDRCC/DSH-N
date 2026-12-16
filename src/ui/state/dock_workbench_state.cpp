@@ -17,7 +17,6 @@ namespace {
 
 constexpr el::Color kFilesIconColor{0xFFF5A623u};
 constexpr el::Color kTerminalIconColor{0xFF3B82F6u};
-constexpr el::Color kBrowserIconColor{0xFF3B82F6u};
 
 std::wstring shellTabTitle(std::wstring_view shell_kind, std::string_view ssh_host_id) {
   if (!ssh_host_id.empty()) {
@@ -33,10 +32,6 @@ std::wstring shellTabTitle(std::wstring_view shell_kind, std::string_view ssh_ho
   (void)shell_kind;
   return L"bash";
 #endif
-}
-
-std::wstring extractLeafFileName(std::wstring_view key) {
-  return extractFileLeafName(key);
 }
 
 }  // namespace
@@ -280,9 +275,9 @@ void DockWorkbenchState::switchSession(const std::string& session_id, std::wstri
   }
 }
 
-std::vector<std::wstring> DockWorkbenchState::takePendingRemoteRestoreFiles() {
+std::vector<std::wstring> DockWorkbenchState::takePendingAsyncRestoreFiles() {
   std::vector<std::wstring> out;
-  out.swap(pending_remote_restore_files_);
+  out.swap(pending_async_restore_files_);
   return out;
 }
 
@@ -770,7 +765,7 @@ void DockWorkbenchState::handleTabClosed(const el::dock::DockTab& tab) {
     }
   }
 
-  // 停靠区最后一个标签被关闭时自动收起右侧栏并退出全屏（不再强制回填引导页，对齐原版）
+  // 停靠区最后一个标签被关闭时自动收起右侧栏并退出全屏（对齐原版空停靠区自动收起语义）
   if (dock_model_ && current_surface_ && countDockedTabs(*dock_model_) == 0) {
     current_surface_->expanded = false;
     current_surface_->fullscreen = false;
@@ -835,179 +830,6 @@ void DockWorkbenchState::syncClosableStates() {
   for (el::dock::TabId tid : ids) {
     dock_model_->setTabClosable(tid, tid != sole_docked_guide);
   }
-}
-
-void DockWorkbenchState::activateLoadedFileTab(const std::wstring& key,
-                                               const std::wstring& title,
-                                               std::optional<OpenFileTab> fresh_tab,
-                                               size_t flash_line,
-                                               el::dock::PaneId preferred_pane,
-                                               el::dock::TabId replace_tab) {
-  auto existing = open_files_.find(key);
-  if (fresh_tab.has_value()) {
-    if (existing == open_files_.end()) {
-      if (!fresh_tab->controller) fresh_tab->controller = el::ui::CodeEditorController::create();
-      if (fresh_tab->preview_kind == FilePreviewKind::Html && !fresh_tab->webview_ctrl) {
-        fresh_tab->webview_ctrl = el::ui::WebViewController::create();
-      }
-      existing = open_files_.emplace(key, std::move(*fresh_tab)).first;
-    } else {
-      // 复用已有编辑器/WebView 控制器及用户视图偏好，原地更新加载状态或内容
-      OpenFileTab& dst = existing->second;
-      const bool preserve_wrap = dst.word_wrap;
-      const bool preserve_auto = dst.auto_refresh;
-      const bool preserve_preview = (dst.preview_kind == fresh_tab->preview_kind) ? dst.preview_mode : fresh_tab->preview_mode;
-      const uint64_t next_rev = dst.reload_rev + 1;
-      auto ctrl = dst.controller ? dst.controller : el::ui::CodeEditorController::create();
-      auto wv = dst.webview_ctrl;
-      if (fresh_tab->preview_kind == FilePreviewKind::Html && !wv) {
-        wv = el::ui::WebViewController::create();
-      }
-      dst = std::move(*fresh_tab);
-      dst.controller = std::move(ctrl);
-      dst.webview_ctrl = std::move(wv);
-      dst.word_wrap = preserve_wrap;
-      dst.auto_refresh = preserve_auto;
-      dst.preview_mode = preserve_preview;
-      dst.reload_rev = next_rev;
-    }
-  }
-  if (existing == open_files_.end() || !dock_model_) return;
-
-  OpenFileTab& tab = existing->second;
-  const std::wstring_view icon_name = guessFileIconName(key);
-  const el::Color icon_color = guessFileIconColor(key);
-
-  if (auto open_tid = dock_model_->findContentTab(L"file", key); open_tid.valid()) {
-    flashIfAlreadyVisible(*dock_model_, open_tid);
-    dock_model_->activateTab(open_tid);
-  } else {
-    if (!replace_tab.valid()) replace_tab = findActiveGuideInPane(preferred_pane);
-    std::optional<el::dock::DockTab> replaced_snap;
-    if (replace_tab.valid()) {
-      if (const auto* old_t = dock_model_->findTab(replace_tab)) replaced_snap = *old_t;
-      auto tid = dock_model_->replaceTab(replace_tab, L"file", key, title, icon_name,
-                                         icon_color, true, true);
-      dock_model_->activateTab(tid);
-      if (replaced_snap && replaced_snap->kind == L"file" && replaced_snap->contentId != key) {
-        handleTabClosed(*replaced_snap);
-      }
-    } else {
-      auto tid = dock_model_->openContent(L"file", key, title, icon_name, true, true,
-                                          preferred_pane, true, icon_color);
-      dock_model_->activateTab(tid);
-    }
-  }
-  syncClosableStates();
-  persistCurrentSessionLayout();
-
-  if (flash_line > 0 && tab.has_content && tab.load_failure == FileLoadFailureKind::None) {
-    tab.preview_mode = false;
-    if (tab.controller) tab.controller->flashLine(flash_line);
-  }
-}
-
-void DockWorkbenchState::updateFileTabInSession(const std::string& session_key,
-                                                const std::wstring& prelim_key,
-                                                const std::wstring& final_key,
-                                                const std::wstring& title,
-                                                OpenFileTab fresh_tab,
-                                                size_t flash_line) {
-  // 找到发起异步加载时所属会话的 DockModel，避免用户中途切会话后污染新会话布局
-  std::shared_ptr<SessionDockSurface> target_surf;
-  if (session_key == current_session_key_) {
-    target_surf = current_surface_;
-  } else if (auto sit = session_surfaces_.find(session_key); sit != session_surfaces_.end()) {
-    target_surf = sit->second;
-  }
-
-  // 合并或迁移 prelim_key -> final_key，保留控制器与用户视图偏好
-  auto src_it = open_files_.find(prelim_key);
-  auto dst_it = open_files_.find(final_key);
-  if (src_it == open_files_.end() && dst_it == open_files_.end()) return;
-
-  OpenFileTab* prev_ptr = (dst_it != open_files_.end()) ? &dst_it->second : &src_it->second;
-  const bool preserve_wrap = prev_ptr->word_wrap;
-  const bool preserve_auto = prev_ptr->auto_refresh;
-  const bool preserve_preview =
-      (prev_ptr->preview_kind == fresh_tab.preview_kind) ? prev_ptr->preview_mode : fresh_tab.preview_mode;
-  const uint64_t next_rev = prev_ptr->reload_rev + 1;
-  auto ctrl = prev_ptr->controller ? prev_ptr->controller : el::ui::CodeEditorController::create();
-  auto wv = prev_ptr->webview_ctrl;
-  if (fresh_tab.preview_kind == FilePreviewKind::Html && !wv) {
-    wv = el::ui::WebViewController::create();
-  }
-  fresh_tab.controller = std::move(ctrl);
-  fresh_tab.webview_ctrl = std::move(wv);
-  fresh_tab.word_wrap = preserve_wrap;
-  fresh_tab.auto_refresh = preserve_auto;
-  fresh_tab.preview_mode = preserve_preview;
-  fresh_tab.reload_rev = next_rev;
-
-  if (prelim_key != final_key && src_it != open_files_.end()) {
-    open_files_.erase(src_it);
-  }
-  auto [ins_it, _] = open_files_.insert_or_assign(final_key, std::move(fresh_tab));
-  OpenFileTab& updated = ins_it->second;
-
-  if (target_surf && target_surf->model && prelim_key != final_key) {
-    auto& dm = *target_surf->model;
-    const auto prelim_tid = dm.findContentTab(L"file", prelim_key);
-    const auto final_tid = dm.findContentTab(L"file", final_key);
-    const std::wstring_view icon_name = guessFileIconName(final_key);
-    const el::Color icon_color = guessFileIconColor(final_key);
-    if (prelim_tid.valid()) {
-      if (final_tid.valid() && final_tid != prelim_tid) {
-        dm.closeTab(prelim_tid);
-        dm.activateTab(final_tid);
-      } else {
-        dm.replaceTab(prelim_tid, L"file", final_key, title, icon_name, icon_color, true, true);
-      }
-      saveSessionSurfaceToDisk(session_key, *target_surf);
-    }
-  }
-
-  if (flash_line > 0 && updated.has_content && updated.load_failure == FileLoadFailureKind::None) {
-    updated.preview_mode = false;
-    if (updated.controller) updated.controller->flashLine(flash_line);
-  }
-}
-
-void DockWorkbenchState::toggleOpenFilePreviewMode(std::wstring_view content_id) {
-  if (auto* ft = findOpenFileMut(content_id)) {
-    if (ft->preview_kind == FilePreviewKind::Html ||
-        ft->preview_kind == FilePreviewKind::Markdown ||
-        (ft->preview_kind == FilePreviewKind::Spreadsheet && !ft->binary_spreadsheet)) {
-      ft->preview_mode = !ft->preview_mode;
-    }
-  }
-}
-
-void DockWorkbenchState::setOpenFilePreviewMode(std::wstring_view content_id, bool preview_mode) {
-  if (auto* ft = findOpenFileMut(content_id)) {
-    if (ft->preview_kind == FilePreviewKind::Html ||
-        ft->preview_kind == FilePreviewKind::Markdown ||
-        (ft->preview_kind == FilePreviewKind::Spreadsheet && !ft->binary_spreadsheet)) {
-      ft->preview_mode = preview_mode;
-    }
-  }
-}
-
-void DockWorkbenchState::toggleOpenFileWordWrap(std::wstring_view content_id) {
-  if (auto* ft = findOpenFileMut(content_id)) {
-    ft->word_wrap = !ft->word_wrap;
-  }
-}
-
-bool DockWorkbenchState::updateOpenFileContent(std::wstring_view content_id, std::wstring new_content) {
-  auto it = open_files_.find(std::wstring(content_id));
-  if (it == open_files_.end() || it->second.isReadOnly()) return false;
-  it->second.content = std::move(new_content);
-  if (!it->second.dirty) {
-    it->second.dirty = true;
-    return true;
-  }
-  return false;
 }
 
 }  // namespace dsh::ui

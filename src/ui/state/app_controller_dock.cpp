@@ -85,28 +85,30 @@ void AppController::persistDockLayout() {
 }
 
 void AppController::pollLocalOpenFilesExternalChanges() {
+  if (!dock_state_.hasLocalOpenFiles()) return;
   if (dock_state_.pollLocalOpenFilesExternalChanges(world_.get())) {
     notifyUiChanged();
   }
 }
 
+namespace {
+
+// 轻量 1s 后台轮询循环（无自引用捕获，随 AppController 释放自动终止）
+void scheduleNextLocalFilePoll(std::weak_ptr<AppController> weak) {
+  el::postDelayed(1.0, [weak = std::move(weak)]() mutable {
+    auto self = weak.lock();
+    if (!self) return;
+    self->pollLocalOpenFilesExternalChanges();
+    scheduleNextLocalFilePoll(std::move(weak));
+  });
+}
+
+}  // namespace
+
 void AppController::ensureLocalFilePollLoop() {
   if (local_file_poll_armed_) return;
   local_file_poll_armed_ = true;
-  // 以轻量 1s 定时循环驱动本地打开文件外部修改/删除/恢复侦测，窗口完全空闲时也能即时更新
-  auto schedule_next = std::make_shared<std::function<void()>>();
-  std::weak_ptr<AppController> weak = weak_from_this();
-  *schedule_next = [weak, schedule_next]() {
-    el::postDelayed(1.0, [weak, schedule_next]() {
-      auto self = weak.lock();
-      if (!self) return;
-      if (self->dock_state_.hasLocalOpenFiles()) {
-        self->pollLocalOpenFilesExternalChanges();
-      }
-      (*schedule_next)();
-    });
-  };
-  (*schedule_next)();
+  scheduleNextLocalFilePoll(weak_from_this());
 }
 
 void AppController::setPreferredShell(std::wstring shell_kind) {

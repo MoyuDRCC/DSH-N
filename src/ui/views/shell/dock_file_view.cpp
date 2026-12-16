@@ -2,6 +2,7 @@
 
 #include "el/core/animation.h"
 #include "el/gfx/image.h"
+#include "el/gfx/svg_doc.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/dsh_theme.h"
 #include "ui/theme/motion_primitives.h"
@@ -176,7 +177,7 @@ void renderFileEmptyState(const std::shared_ptr<AppController>& ctrl,
         renderFileTypeBadge(ft.path, 36.f, /*muted=*/true);
         renderFileText(message, 13.f, el::Tk::kColorTextSecondary, 400,
                        el::Mod().maxSize(420.f, 120.f), false, el::Tk::kFontBase, el::Align::Center);
-        if (recourse == EmptyRecourse::Open && !ctrl->isActiveWorkspaceRemote()) {
+        if (recourse == EmptyRecourse::Open && !ft.is_remote) {
           // 对齐原版 OpenPathEmptyAction：空态下采用 36px 突出态带文字标签的分体按钮
           renderOpenFileTargetButton(ctrl, pal, ft.path, /*prominent=*/true);
         } else if (recourse == EmptyRecourse::Retry) {
@@ -217,27 +218,26 @@ void renderTopNoticeBanner(const DshPalette& pal,
 }
 
 // 图片预览视图（对齐原版 ImageBody + ZoomViewport + ZoomControls）：
-// - 无灰底黑边：按图像真实宽高与适应宽度/缩放倍率精确计算绘制尺寸，12px 圆角直接裁在图像本身
+// - 无灰底黑边：通过绘制期尺寸观察器实时跟踪视口尺寸，按图像真实宽高与适应宽度/缩放倍率精确计算绘制尺寸，12px 圆角直接裁在图像本身
 // - 双轴滚动视口：小于视口时居中显示，放大或长图时支持自然滚动，仅 Ctrl+滚轮缩放
-// - 底部 72px 悬停揭示 + 420ms 延迟退场 + 独立 140ms(透明)/180ms(位移缩放)入场与 160ms 退场动效
+// - 底部 72px 悬停揭示 + 420ms 单调票据延迟退场 + 独立 140ms(透明)/180ms(位移缩放)入场与 160ms 退场动效
 void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
                             const OpenFileTab& ft,
                             const DshPalette& pal) {
   const std::wstring img_src = ft.local_preview_path.empty() ? ft.path : ft.local_preview_path;
   struct ImageZoomState {
     std::wstring src;
+    uint64_t reload_rev = 0;
+    bool svg_probed = false;
+    float svg_w = 0.f;
+    float svg_h = 0.f;
     bool fit_width = true;
     float zoom = 1.0f;
-    float last_vp_w = 0.f;
-    float last_vp_h = 0.f;
-    bool vp_measure_pending = false;
     bool in_reveal_zone = false;
     bool controls_hovered = false;
     bool menu_open = false;
     bool controls_visible = false;
-    double last_activity_ms = 0.0;
-    bool hide_timer_armed = false;
-    el::NodeRef frame_ref{};
+    uint64_t hide_ticket = 0;
     // 独立入退场进度（opacity 140ms / transform 180ms 入场，160ms 退场）
     float op_t = 0.f;
     float op_from = 0.f;
@@ -249,37 +249,45 @@ void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
     bool anim_tick_armed = false;
   };
   auto st_holder = el::ui::UseState(std::make_shared<ImageZoomState>());
+  auto vp_size_state = el::ui::UseState(el::Size{0.f, 0.f});
   auto st = st_holder.peek();
   if (st->src != img_src) {
-    *st = ImageZoomState{img_src};
-  }
-
-  // 获取真实窗口坐标下的视口尺寸（对齐 DockSpace 的 translate 偏移）
-  el::Rect cur_vp{};
-  const bool has_vp = st->frame_ref.valid() && el::nodeWindowRect(st->frame_ref, &cur_vp) &&
-                      cur_vp.w > 16.f && cur_vp.h > 16.f;
-  if (has_vp) {
-    if (std::fabs(cur_vp.w - st->last_vp_w) > 1.f || std::fabs(cur_vp.h - st->last_vp_h) > 1.f) {
-      st->last_vp_w = cur_vp.w;
-      st->last_vp_h = cur_vp.h;
+    *st = ImageZoomState{img_src, ft.reload_rev};
+  } else if (st->reload_rev != ft.reload_rev) {
+    // 磁盘图片被修改/重建或手动重载时，主动失效后端位图缓存并重新探测 SVG 尺寸
+    st->reload_rev = ft.reload_rev;
+    st->svg_probed = false;
+    st->svg_w = 0.f;
+    st->svg_h = 0.f;
+    if (auto* store = el::imagesOrNull()) {
+      store->invalidate(img_src);
     }
-  } else if (!st->vp_measure_pending) {
-    st->vp_measure_pending = true;
-    std::weak_ptr<ImageZoomState> weak_st = st;
-    el::postDelayed(0.0, [weak_st]() {
-      if (auto s = weak_st.lock()) {
-        s->vp_measure_pending = false;
-        el::requestCompose();
-      }
-    });
   }
-  const float vp_w = (st->last_vp_w > 16.f) ? st->last_vp_w : 560.f;
-  const float vp_h = (st->last_vp_h > 16.f) ? st->last_vp_h : 520.f;
 
-  // 查询图像固有尺寸并按原版 ZoomViewport 公式计算 fitWidthZoom（大图等比缩至视口宽-24，小图不放大）
+  // 绘制期尺寸观测值（布局完成后自动回填并触发重组，避免窗口/分栏缩放后残留旧宽度导致横向滚动条）
+  const el::Size observed_vp = vp_size_state.get();
+  const float vp_w = (observed_vp.w > 16.f) ? observed_vp.w : 560.f;
+  const float vp_h = (observed_vp.h > 16.f) ? observed_vp.h : 520.f;
+
+  // 查询图像固有尺寸（光栅图经 ImageStore，SVG 经 SvgDocument 缓存解析）并按原版公式计算 fitWidthZoom
   float img_w = 0.f;
   float img_h = 0.f;
-  if (auto* store = el::imagesOrNull()) {
+  const bool is_svg = (img_src.size() >= 4 &&
+                       std::wstring_view(img_src).ends_with(L".svg")) ||
+                      (img_src.size() >= 4 &&
+                       std::wstring_view(img_src).ends_with(L".SVG"));
+  if (is_svg) {
+    if (!st->svg_probed) {
+      st->svg_probed = true;
+      el::SvgDocument doc;
+      if (el::SvgDocument::loadFile(img_src, &doc) && doc.valid()) {
+        st->svg_w = doc.width;
+        st->svg_h = doc.height;
+      }
+    }
+    img_w = st->svg_w;
+    img_h = st->svg_h;
+  } else if (auto* store = el::imagesOrNull()) {
     const el::ImageInfo info = store->info(img_src);
     if (info.ready && info.width > 0.f && info.height > 0.f) {
       img_w = info.width;
@@ -291,43 +299,38 @@ void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
   const float effective_zoom =
       st->fit_width ? fit_zoom : std::clamp(st->zoom, kZoomMin, kZoomMax);
 
-  const auto set_controls_visible = [st](bool vis) {
-    if (st->controls_visible == vis) return;
-    st->controls_visible = vis;
+  const auto set_controls_visible = [](ImageZoomState& s, bool vis) {
+    if (s.controls_visible == vis) return;
+    s.controls_visible = vis;
     if (el::isReducedMotion()) {
-      st->op_t = st->op_from = st->xform_t = st->xform_from = st->anim_target = vis ? 1.f : 0.f;
-      st->anim_active = false;
+      s.op_t = s.op_from = s.xform_t = s.xform_from = s.anim_target = vis ? 1.f : 0.f;
+      s.anim_active = false;
     } else {
-      st->op_from = st->op_t;
-      st->xform_from = st->xform_t;
-      st->anim_target = vis ? 1.f : 0.f;
-      st->anim_start_ms = el::animationNowMs();
-      st->anim_active = true;
+      s.op_from = s.op_t;
+      s.xform_from = s.xform_t;
+      s.anim_target = vis ? 1.f : 0.f;
+      s.anim_start_ms = el::animationNowMs();
+      s.anim_active = true;
     }
     el::requestCompose();
   };
 
+  // 使用单调递增票据防抖，仅弱持有 ImageZoomState，连续缩放或快速进出热区时不会滞留也不延长对象生命周期
   const auto schedule_hide = [st, set_controls_visible]() {
     if (st->in_reveal_zone || st->controls_hovered || st->menu_open) return;
-    st->last_activity_ms = el::animationNowMs();
-    if (st->hide_timer_armed) return;
-    st->hide_timer_armed = true;
+    const uint64_t ticket = ++st->hide_ticket;
     std::weak_ptr<ImageZoomState> weak_st = st;
-    el::postDelayed(0.42, [weak_st, set_controls_visible]() {
+    el::postDelayed(0.42, [weak_st, ticket, set_controls_visible]() {
       auto s = weak_st.lock();
-      if (!s) return;
-      s->hide_timer_armed = false;
+      if (!s || s->hide_ticket != ticket) return;
       if (s->in_reveal_zone || s->controls_hovered || s->menu_open) return;
-      const double elapsed = el::animationNowMs() - s->last_activity_ms;
-      if (elapsed >= 400.0) {
-        set_controls_visible(false);
-      }
+      set_controls_visible(*s, false);
     });
   };
 
   const auto show_controls_briefly = [st, set_controls_visible, schedule_hide]() {
-    st->last_activity_ms = el::animationNowMs();
-    set_controls_visible(true);
+    ++st->hide_ticket;
+    set_controls_visible(*st, true);
     schedule_hide();
   };
 
@@ -376,20 +379,38 @@ void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
   const float op_v = std::clamp(st->op_t, 0.f, 1.f);
   const float xf_v = std::clamp(st->xform_t, 0.f, 1.f);
 
+  struct ViewportSizeObserver : el::VisualBase {
+    el::State<el::Size> vpSize;
+  };
+  auto vp_vis = std::make_shared<ViewportSizeObserver>();
+  vp_vis->vpSize = vp_size_state;
+
   el::EmitSpec frame_spec;
   frame_spec.kind = el::ComponentKind::Box;
   frame_spec.layout = el::LayoutKind::Stack;
   frame_spec.hitTestable = true;
+  frame_spec.visual = vp_vis;
+  frame_spec.draw = [](const void* vp, el::Canvas&) {
+    const auto& v = *static_cast<const ViewportSizeObserver*>(vp);
+    if (!v.vpSize.valid() || v.bounds.w < 16.f || v.bounds.h < 16.f) return;
+    const el::Size prev = v.vpSize.peek();
+    if (std::fabs(v.bounds.w - prev.w) > 0.5f || std::fabs(v.bounds.h - prev.h) > 0.5f) {
+      v.vpSize.set(el::Size{v.bounds.w, v.bounds.h});
+    }
+  };
   frame_spec.onEvent = [st, effective_zoom, apply_fixed_zoom, set_controls_visible, schedule_hide](el::Event& ev) -> bool {
     if (ev.type == el::EventType::PointerMove) {
-      el::Rect fr{};
-      if (st->frame_ref.valid() && el::nodeWindowRect(st->frame_ref, &fr) && fr.h > 8.f) {
-        const bool in_zone = (ev.windowPos.y >= fr.bottom() - 72.f && ev.windowPos.y <= fr.bottom() + 2.f &&
-                              ev.windowPos.x >= fr.x && ev.windowPos.x <= fr.right());
+      if (ev.bounds.h > 8.f) {
+        const bool in_zone = (ev.pos.y >= ev.bounds.h - 72.f && ev.pos.y <= ev.bounds.h + 2.f &&
+                              ev.pos.x >= 0.f && ev.pos.x <= ev.bounds.w);
         if (in_zone != st->in_reveal_zone) {
           st->in_reveal_zone = in_zone;
-          if (in_zone) set_controls_visible(true);
-          else schedule_hide();
+          if (in_zone) {
+            ++st->hide_ticket;
+            set_controls_visible(*st, true);
+          } else {
+            schedule_hide();
+          }
         }
       }
       return false;
@@ -410,37 +431,49 @@ void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
     return false;
   };
 
-  st->frame_ref = el::Emit(
+  el::Emit(
       frame_spec,
       el::Mod().fillMaxSize().clipContent(),
       [&]() {
-        // 1. 双轴滚动居中画布（零灰框，12px 边距，图片自身 12px 圆角裁切）
+        // 1. 双轴滚动居中画布（浮层滚动条不占布局槽位、透明背景零灰框、12px 边距、适应宽度严格零滚动条、图片自身 12px 圆角裁切）
         el::ui::ScrollProps sp;
         sp.bothAxes = true;
         sp.showBar = true;
+        sp.gutter = el::ScrollbarGutter::Overlay;
         el::ui::Scroll(sp, el::Mod().fillMaxSize(), [&]() {
-          const float draw_w = (img_w > 0.f) ? std::max(1.f, std::round(img_w * effective_zoom))
-                                             : std::max(64.f, vp_w - 24.f);
-          const float draw_h = (img_h > 0.f) ? std::max(1.f, std::round(img_h * effective_zoom))
-                                             : std::max(64.f, vp_h - 24.f);
-          const float stage_w = std::max(vp_w, draw_w + 24.f);
-          const float stage_h = std::max(vp_h, draw_h + 24.f);
+          const float max_fit_w = std::max(1.f, std::floor(vp_w - 24.f));
+          float draw_w = (img_w > 0.f) ? std::max(1.f, std::floor(img_w * effective_zoom))
+                                       : std::max(64.f, max_fit_w);
+          float draw_h = (img_h > 0.f) ? std::max(1.f, std::floor(img_h * effective_zoom))
+                                       : std::max(64.f, std::floor(vp_h - 24.f));
+          if (st->fit_width && img_w > 0.f && draw_w > max_fit_w) {
+            draw_w = max_fit_w;
+            draw_h = std::max(1.f, std::floor(img_h * (draw_w / img_w)));
+          }
+          const float stage_h = std::max(std::floor(vp_h), draw_h + 24.f);
           el::ui::Column(
               el::Mod()
-                  .minSize(stage_w, stage_h)
+                  .minSize(0.f, stage_h)
                   .padding(12.f)
                   .alignItems(el::Align::Center)
                   .justifyContent(el::Justify::Center),
               [&]() {
-                el::ui::ImageProps ip;
-                ip.src = img_src;
-                ip.fit = (img_w > 0.f && img_h > 0.f) ? el::ui::ImageFit::Fill : el::ui::ImageFit::Contain;
-                ip.onLoad = []() { el::requestCompose(); };
-                el::ui::Image(ip, el::Mod().fixedWidth(draw_w).fixedHeight(draw_h).radius(12.f).clipContent());
+                el::ui::Key(ft.reload_rev, [&]() {
+                  el::ui::ImageProps ip;
+                  ip.src = img_src;
+                  ip.fit = (img_w > 0.f && img_h > 0.f) ? el::ui::ImageFit::Fill : el::ui::ImageFit::Contain;
+                  ip.onLoad = []() { el::requestCompose(); };
+                  el::ui::Image(ip, el::Mod()
+                                        .fixedWidth(draw_w)
+                                        .fixedHeight(draw_h)
+                                        .radius(12.f)
+                                        .background(el::Color(0u))
+                                        .clipContent());
+                });
               });
         });
 
-        // 2. 底部居中悬浮 ZoomControls（Column 布局确保 alignItems(Center) + justifyContent(End) 精准贴底居中）
+        // 2. 底部居中悬浮 ZoomControls（Column 布局确保 alignItems(Center) + justifyContent(End) 精准贴底 14px 居中）
         if (op_v > 0.005f || xf_v > 0.005f) {
           auto zoom_items = std::make_shared<std::vector<el::ui::DropdownItem>>();
           const std::wstring fit_lbl = std::wstring(ctrl->tr(L"适应宽度", L"Fit width"));
@@ -463,19 +496,21 @@ void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
               overlay_spec,
               el::Mod()
                   .fillMaxSize()
-                  .padding(0.f, 0.f, 0.f, 12.f)
+                  .padding(0.f, 0.f, 0.f, 14.f)
                   .alignItems(el::Align::Center)
                   .justifyContent(el::Justify::End),
               [&]() {
                 struct ZoomPanelVisual : el::VisualBase {
                   el::Color bg;
                   el::Color border;
-                  el::Color shadow;
+                  el::Color shadow_far;
+                  el::Color shadow_near;
                 };
                 auto pvis = std::make_shared<ZoomPanelVisual>();
                 pvis->bg = pal.bg_surface;
                 pvis->border = pal.border_card;
-                pvis->shadow = ctrl->isDarkTheme() ? el::Color(0x60000000u) : el::Color(0x1A000000u);
+                pvis->shadow_far = ctrl->isDarkTheme() ? el::Color(0x60000000u) : el::Color(0x1A000000u);
+                pvis->shadow_near = ctrl->isDarkTheme() ? el::Color(0x35000000u) : el::Color(0x09000000u);
 
                 el::EmitSpec panel_spec;
                 panel_spec.kind = el::ComponentKind::Box;
@@ -484,14 +519,17 @@ void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
                 panel_spec.hitTestable = true;
                 panel_spec.draw = [](const void* vp, el::Canvas& cv) {
                   const auto& v = *static_cast<const ZoomPanelVisual*>(vp);
-                  cv.drawShadow(v.bounds, 16.f, 18.f, 0.f, 6.f, v.shadow);
+                  // 对齐 ZoomControls.module.css 双层阴影（0 8px 24px + 0 2px 5px）
+                  cv.drawShadow(v.bounds, 16.f, 24.f, 0.f, 8.f, v.shadow_far);
+                  cv.drawShadow(v.bounds, 16.f, 5.f, 0.f, 2.f, v.shadow_near);
                   cv.fillRoundRect(v.bounds, 16.f, v.bg);
                   cv.strokeRoundRect(v.bounds, 16.f, v.border, 0.5f);
                 };
                 panel_spec.onEvent = [st, set_controls_visible, schedule_hide](el::Event& ev) -> bool {
                   if (ev.type == el::EventType::PointerEnter) {
                     st->controls_hovered = true;
-                    set_controls_visible(true);
+                    ++st->hide_ticket;
+                    set_controls_visible(*st, true);
                   } else if (ev.type == el::EventType::PointerLeave) {
                     st->controls_hovered = false;
                     schedule_hide();
@@ -515,7 +553,8 @@ void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
                       renderDockToolbarIconBtn(
                           ctrl->tr(L"缩小", L"Zoom out"), !can_out, false,
                           [&]() { renderDshIcon(DshIcon::MinusThin, 14.f, can_out ? pal.text_primary : pal.text_muted); },
-                          [effective_zoom, apply_fixed_zoom]() { apply_fixed_zoom(steppedZoom(effective_zoom, -1)); });
+                          [effective_zoom, apply_fixed_zoom]() { apply_fixed_zoom(steppedZoom(effective_zoom, -1)); },
+                          {}, el::Placement::AboveCenter);
 
                       el::ui::DropdownProps zdp;
                       zdp.items = zoom_items.get();
@@ -524,8 +563,12 @@ void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
                       zdp.minWidth = 112.f;
                       zdp.onVisibleChange = [st, set_controls_visible, schedule_hide](bool open) {
                         st->menu_open = open;
-                        if (open) set_controls_visible(true);
-                        else schedule_hide();
+                        if (open) {
+                          ++st->hide_ticket;
+                          set_controls_visible(*st, true);
+                        } else {
+                          schedule_hide();
+                        }
                       };
                       zdp.onCommand = [apply_fit_width, apply_fixed_zoom, zoom_items](std::wstring cmd) {
                         if (cmd == L"fit") {
@@ -549,7 +592,15 @@ void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
                             [&]() {
                               const std::wstring pct =
                                   std::to_wstring(static_cast<int>(std::lround(effective_zoom * 100.f))) + L"%";
-                              renderFileText(pct, 12.f, el::Tk::kColorTextPrimary, 500, {}, true, el::Tk::kFontMono);
+                              el::FontSpec pfs = el::Tok::font(el::Tk::kFontBase);
+                              pfs.size = 12.f;
+                              pfs.weight = 400;
+                              pfs.tabularNums = true;
+                              el::ui::TextProps ptp{pct, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                              ptp.fontSpec = &pfs;
+                              ptp.maxLines = 1;
+                              ptp.wrap = false;
+                              el::ui::Text(ptp);
                               renderDshIcon(DshIcon::ChevronDown, 12.f, pal.text_secondary);
                             });
                       });
@@ -557,7 +608,8 @@ void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
                       renderDockToolbarIconBtn(
                           ctrl->tr(L"放大", L"Zoom in"), !can_in, false,
                           [&]() { renderDshIcon(DshIcon::PlusThin, 14.f, can_in ? pal.text_primary : pal.text_muted); },
-                          [effective_zoom, apply_fixed_zoom]() { apply_fixed_zoom(steppedZoom(effective_zoom, 1)); });
+                          [effective_zoom, apply_fixed_zoom]() { apply_fixed_zoom(steppedZoom(effective_zoom, 1)); },
+                          {}, el::Placement::AboveCenter);
                     });
               });
         }
@@ -728,13 +780,13 @@ void renderDockFileTab(const std::shared_ptr<AppController>& ctrl,
             }
 
             renderDockToolbarIconBtn(
-                ctrl->tr(L"重新读取文件", L"Read the file again"), false, false,
-                [&]() { renderDshIcon(DshIcon::Refresh, 15.f, pal.text_secondary); },
+                ctrl->tr(L"重新读取文件", L"Read the file again"), is_loading, false,
+                [&]() { renderDshIcon(DshIcon::Refresh, 15.f, is_loading ? pal.text_muted : pal.text_secondary); },
                 [ctrl, cid = tab.contentId]() { ctrl->reloadOpenFileInDock(cid); }, reload_sc);
           }
 
-          // 外部系统应用打开分体按钮：文件不存在或非普通文件时隐藏（对齐原版 fileOwner 约束）
-          if (!ctrl->isActiveWorkspaceRemote() && !file_missing_or_irregular) {
+          // 外部系统应用打开分体按钮：仅本地文件且存在常规文件时显示（对齐原版 fileOwner 约束）
+          if (!ft->is_remote && !file_missing_or_irregular) {
             el::ui::Box(el::Mod().margin(el::Edges{6.f, 0.f, 6.f, 0.f}),
                         [&]() { renderOpenFileTargetButton(ctrl, pal, ft->path); });
           }
