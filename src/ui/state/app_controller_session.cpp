@@ -46,6 +46,7 @@ void stopVoiceAndReadAloudForSessionChange(plugin::PluginManager* mgr, std::stri
 
 void AppController::upsertSessionRow(SessionListRow row, bool move_to_front) {
   if (row.id.empty()) return;
+  ++sidebar_search_rev_;
   auto it = std::find_if(sessions_.begin(), sessions_.end(),
                          [&](const SessionListRow& r) { return r.id == row.id; });
   if (it == sessions_.end()) {
@@ -87,11 +88,13 @@ void AppController::rebuildWorkspaceGroups(const std::vector<compat::WorkspaceRe
   };
 
   std::unordered_map<std::string, std::unordered_map<std::string, size_t>> ws_default_order;
-  for (const auto& ws : known_workspaces) {
-    if (ws.path.empty() || ws.session_ids.empty()) continue;
-    auto& ord = ws_default_order[normalizeWorkspacePathKey(ws.path)];
-    for (size_t idx = 0; idx < ws.session_ids.size(); ++idx) {
-      ord.emplace(ws.session_ids[idx], idx);
+  if (session_order_mode_ == SessionOrderMode::Manual) {
+    for (const auto& ws : known_workspaces) {
+      if (ws.path.empty() || ws.session_ids.empty()) continue;
+      auto& ord = ws_default_order[normalizeWorkspacePathKey(ws.path)];
+      for (size_t idx = 0; idx < ws.session_ids.size(); ++idx) {
+        ord.emplace(ws.session_ids[idx], idx);
+      }
     }
   }
 
@@ -108,6 +111,7 @@ void AppController::rebuildWorkspaceGroups(const std::vector<compat::WorkspaceRe
       std::stable_sort(indices.begin(), indices.end(), [&](size_t ia, size_t ib) {
         const auto& a = sessions_[ia];
         const auto& b = sessions_[ib];
+        if (a.blank != b.blank) return a.blank > b.blank;
         if (a.pinned != b.pinned) return a.pinned > b.pinned;
         const auto ra = rank.find(a.id);
         const auto rb = rank.find(b.id);
@@ -121,6 +125,7 @@ void AppController::rebuildWorkspaceGroups(const std::vector<compat::WorkspaceRe
       std::stable_sort(indices.begin(), indices.end(), [&](size_t ia, size_t ib) {
         const auto& a = sessions_[ia];
         const auto& b = sessions_[ib];
+        if (a.blank != b.blank) return a.blank > b.blank;
         if (a.pinned != b.pinned) return a.pinned > b.pinned;
         return a.modified_ms > b.modified_ms;
       });
@@ -169,17 +174,23 @@ void AppController::rebuildWorkspaceGroups(const std::vector<compat::WorkspaceRe
     raw_groups.push_back(std::move(g));
   }
 
-  // 按工作区分组会话：成员以 workspace.json 的 sessionIds 为准，
-  // 未登记在任何工作区 sessionIds 内的散落会话归入尾部「未分组」，避免按 cwd 强行塞入工作区
+  // 按工作区分组会话：成员以 workspace.json 的 sessionIds 为准；
+  // 独立收集所有含未归档真实会话的工作区 key，确保 Archived 筛选模式下隐式工作区与「未分组」均准确
+  std::unordered_set<std::string> unarchived_ws_keys;
   const bool strict_known_ws = workspace_snapshot_.initialized || !known_workspaces.empty();
   for (size_t i = 0; i < sessions_.size(); ++i) {
     const auto& row = sessions_[i];
-    if (!shouldIncludeInSidebar(row)) continue;
+    if (compat::isHiddenChildOrigin(row.origin)) continue;
+    const bool is_unarchived_real = !row.blank && !row.archived;
+    const bool visible = shouldIncludeInSidebar(row);
     if (strict_known_ws) {
       if (auto oit = session_owner_group.find(row.id); oit != session_owner_group.end()) {
-        raw_groups[oit->second].session_indices.push_back(i);
+        if (is_unarchived_real) unarchived_ws_keys.insert(raw_groups[oit->second].key);
+        if (visible) raw_groups[oit->second].session_indices.push_back(i);
         continue;
       }
+      if (is_unarchived_real) unarchived_ws_keys.insert("__ungrouped__");
+      if (!visible) continue;
       auto uit = key_to_idx.find("__ungrouped__");
       if (uit == key_to_idx.end()) {
         WorkspaceGroup g;
@@ -194,8 +205,10 @@ void AppController::rebuildWorkspaceGroups(const std::vector<compat::WorkspaceRe
     }
 
     const std::string key = row.cwd.empty() ? std::string("__ungrouped__") : normalizeWorkspacePathKey(row.cwd);
+    if (is_unarchived_real) unarchived_ws_keys.insert(key);
     auto it = key_to_idx.find(key);
     if (it == key_to_idx.end()) {
+      if (!visible) continue;
       WorkspaceGroup g;
       g.key = key;
       g.path = (key == "__ungrouped__") ? std::string{} : row.cwd;
@@ -205,7 +218,10 @@ void AppController::rebuildWorkspaceGroups(const std::vector<compat::WorkspaceRe
       raw_groups.push_back(std::move(g));
       it = key_to_idx.find(key);
     }
-    raw_groups[it->second].session_indices.push_back(i);
+    if (visible) raw_groups[it->second].session_indices.push_back(i);
+  }
+  for (auto& g : raw_groups) {
+    g.has_unarchived_sessions = unarchived_ws_keys.contains(g.key);
   }
 
   // 仅显示已归档模式下移除无匹配会话的空工作区
@@ -345,14 +361,23 @@ void AppController::startInitialLoad(std::string initial_session_id,
     }
 
     if (list_res) {
-      std::unordered_map<std::string, bool> pinned_set;
-      std::unordered_map<std::string, bool> archived_set;
-      for (const auto& id : snap_copy.pinned_session_ids) pinned_set[id] = true;
-      for (const auto& id : snap_copy.archived_session_ids) archived_set[id] = true;
+      std::unordered_set<std::string> pinned_set(
+          snap_copy.pinned_session_ids.begin(), snap_copy.pinned_session_ids.end());
+      std::unordered_set<std::string> archived_set(
+          snap_copy.archived_session_ids.begin(), snap_copy.archived_session_ids.end());
 
-      rows.reserve(list_res.value().size());
+      // 按最近修改/创建时间优先补全前 64 条热会话元数据，避免冷目录下最新/空白会话被排到截断后方
+      auto& listed_sessions = list_res.value();
+      std::sort(listed_sessions.begin(), listed_sessions.end(),
+                [](const compat::SessionSummary& a, const compat::SessionSummary& b) {
+                  const int64_t ta = std::max(a.modified_ms, a.header.created_at_ms);
+                  const int64_t tb = std::max(b.modified_ms, b.header.created_at_ms);
+                  return ta > tb;
+                });
+
+      rows.reserve(listed_sessions.size());
       size_t cold_title_reads = 0;
-      for (const auto& s : list_res.value()) {
+      for (const auto& s : listed_sessions) {
         SessionListRow r;
         r.id = s.header.id;
         r.cwd = s.header.cwd.value_or("");
@@ -399,8 +424,13 @@ void AppController::startInitialLoad(std::string initial_session_id,
           if (!has_cached_prompt_at && preview.last_prompt_at_ms > 0) {
             updated_ms = std::max(updated_ms, preview.last_prompt_at_ms);
           }
-        } else if (!r.title_hydrated) {
-          r.title = utf::utf8ToWide(r.id.size() > 28 ? r.id.substr(0, 28) : r.id);
+        } else {
+          if (!r.title_hydrated) {
+            r.title = utf::utf8ToWide(r.id.size() > 28 ? r.id.substr(0, 28) : r.id);
+          } else if (should_hydrate_title && need_small_meta) {
+            // 超出前 64 条且旧缓存缺 blank 标记的小文件会话，交由后台冷补全核验 blank 状态
+            r.title_hydrated = false;
+          }
         }
 
         r.modified_ms = (updated_ms > 0) ? updated_ms : (s.modified_ms > 0 ? s.modified_ms : r.created_ms);
@@ -414,6 +444,7 @@ void AppController::startInitialLoad(std::string initial_session_id,
         rows.push_back(std::move(r));
       }
       std::stable_sort(rows.begin(), rows.end(), [](const SessionListRow& a, const SessionListRow& b) {
+        if (a.blank != b.blank) return a.blank > b.blank;
         if (a.pinned != b.pinned) return a.pinned > b.pinned;
         return a.modified_ms > b.modified_ms;
       });
@@ -435,6 +466,25 @@ void AppController::startInitialLoad(std::string initial_session_id,
         }
       }
       self->sessions_ = std::move(rows);
+      ++self->sidebar_search_rev_;
+      // 恢复持久化的未读标记并裁剪已删除、已归档、空白或隐藏子会话的过期 ID，避免配置无限增长
+      if (!self->config_.unread_session_ids.empty()) {
+        std::unordered_set<std::string> persisted_unread(
+            self->config_.unread_session_ids.begin(), self->config_.unread_session_ids.end());
+        std::vector<std::string> pruned;
+        pruned.reserve(persisted_unread.size());
+        for (auto& r : self->sessions_) {
+          if (!r.archived && !r.blank && !compat::isHiddenChildOrigin(r.origin) &&
+              persisted_unread.contains(r.id)) {
+            r.unread = true;
+            pruned.push_back(r.id);
+          }
+        }
+        if (pruned.size() != self->config_.unread_session_ids.size()) {
+          self->config_.unread_session_ids = std::move(pruned);
+          self->persistConfigAsync();
+        }
+      }
       self->known_workspaces_ = std::move(known_ws);
       self->syncScheduledItemsFromService();
       if (!default_ws_path.empty()) {
@@ -475,16 +525,27 @@ void AppController::hydrateColdSessionTitlesAsync() {
   auto self = shared_from_this();
   hydrateColdTitlesAsync(
       pool_, session_store_, workspace_store_, std::move(pending), app_stop_.get_token(),
-      [self](std::vector<std::pair<std::string, std::wstring>> batch) {
+      [self](std::vector<ColdSessionMeta> batch) {
         self->postUi([self, batch = std::move(batch)]() {
-          std::unordered_map<std::string, std::wstring> map_w;
-          for (const auto& [id, t] : batch) map_w[id] = t;
+          std::unordered_map<std::string, ColdSessionMeta> meta_map;
+          meta_map.reserve(batch.size());
+          for (auto& item : batch) meta_map.emplace(item.id, std::move(item));
+          bool need_rebuild = false;
           for (auto& r : self->sessions_) {
-            if (auto it = map_w.find(r.id); it != map_w.end()) {
-              r.title = it->second;
+            if (auto it = meta_map.find(r.id); it != meta_map.end()) {
+              const auto& m = it->second;
+              if (!m.title.empty()) r.title = m.title;
               r.title_hydrated = true;
+              if (m.last_prompt_at_ms > r.modified_ms) r.modified_ms = m.last_prompt_at_ms;
+              if (r.file_bytes <= 65536u && r.blank != m.blank) {
+                r.blank = m.blank;
+                if (r.blank && r.unread) self->setSessionUnread(r.id, false);
+                need_rebuild = true;
+              }
             }
           }
+          self->bumpSidebarSearchRev();
+          if (need_rebuild) self->rebuildWorkspaceGroups(self->known_workspaces_);
         }, el::PostScope::Recompose);
       });
 }
@@ -506,6 +567,24 @@ bool AppController::isSessionActivelyExecuting(const std::string& session_id) co
     if (r.id == session_id) return r.running_bg;
   }
   return false;
+}
+
+std::unordered_set<std::string> AppController::collectLiveRunningSessionIds() const {
+  std::unordered_set<std::string> ids;
+  {
+    std::scoped_lock lk(active_runs_mu_);
+    for (const auto& [sid, run] : active_runs_) {
+      if (!run) continue;
+      std::scoped_lock rlk(run->mu);
+      if (run->running) ids.insert(sid);
+    }
+  }
+  if (!active_session_id_.empty() && session_mgr_ && !ids.contains(active_session_id_)) {
+    if (auto live = session_mgr_->findLiveSession(active_session_id_); live && live->isActivelyRunning()) {
+      ids.insert(active_session_id_);
+    }
+  }
+  return ids;
 }
 
 void AppController::refreshSubagentLineageAsync(const std::string& session_id) {
@@ -657,6 +736,7 @@ void AppController::selectSession(const std::string& session_id) {
       dyn.created_ms = hdr->created_at_ms;
       dyn.modified_ms = hdr->created_at_ms;
       sessions_.push_back(std::move(dyn));
+      bumpSidebarSearchRev();
       it = sessions_.end() - 1;
     }
   }
@@ -684,12 +764,17 @@ void AppController::selectSession(const std::string& session_id) {
       prev_run->use_incremental_tail = false;
     }
   }
-  it->unread = false;
+  const bool prev_active_blank = isActiveSessionBlank();
+  const bool next_active_blank = it->blank;
+  setSessionUnread(it->id, false);
   it->failed = false;
   active_page_ = MainPage::Chat;
   conversation_tab_ = ConversationTab::Chat;
   session_panel_overlay_open_ = false;
   active_session_id_ = it->id;
+  if (prev_active_blank || next_active_blank) {
+    rebuildWorkspaceGroups(known_workspaces_);
+  }
   stopVoiceAndReadAloudForSessionChange(plugin_mgr_.get(), active_session_id_);
   publishHostEvent("active_session_changed", buildActiveSessionJson());
   if (reveal_session_id_ != active_session_id_) reveal_session_id_.clear();
@@ -1003,14 +1088,26 @@ void AppController::selectSession(const std::string& session_id) {
       } else {
         self->status_banner_ = L"就绪";
       }
+      bool blank_state_changed = false;
+      const bool detected_blank = (self->active_turn_count_ == 0 && !self->isSessionRunningLive(sid));
       for (auto& r : self->sessions_) {
         if (r.id == sid) {
           if (!extracted_title.empty() && extracted_title != L"Untitled Session" && extracted_title != L"新会话") {
+            if (r.title != extracted_title) self->bumpSidebarSearchRev();
             r.title = extracted_title;
             r.title_hydrated = true;
           }
+          if (r.blank != detected_blank) {
+            r.blank = detected_blank;
+            if (r.blank && r.unread) self->setSessionUnread(r.id, false);
+            self->bumpSidebarSearchRev();
+            blank_state_changed = true;
+          }
           break;
         }
+      }
+      if (blank_state_changed) {
+        self->rebuildWorkspaceGroups(self->known_workspaces_);
       }
     }, el::PostScope::Recompose);
   });
@@ -1026,9 +1123,13 @@ void AppController::createNewSession() {
       prev_run->use_incremental_tail = false;
     }
   }
+  const bool prev_active_blank = isActiveSessionBlank();
   active_page_ = MainPage::Chat;
   conversation_tab_ = ConversationTab::Chat;
   active_session_id_.clear();
+  if (prev_active_blank) {
+    rebuildWorkspaceGroups(known_workspaces_);
+  }
   stopVoiceAndReadAloudForSessionChange(plugin_mgr_.get(), active_session_id_);
   publishHostEvent("active_session_changed", buildActiveSessionJson());
   active_session_index_.reset();
@@ -1115,12 +1216,13 @@ void AppController::forkActiveSession() {
 
 void AppController::forkSessionById(const std::string& session_id) {
   if (session_id == active_session_id_) {
+    if (isActiveSessionBlank()) return;
     forkSessionAtSeq(UINT64_MAX, 0);
     return;
   }
   auto it = std::find_if(sessions_.begin(), sessions_.end(),
                          [&](const SessionListRow& r) { return r.id == session_id; });
-  if (it == sessions_.end() || it->log_path.empty()) return;
+  if (it == sessions_.end() || it->blank || it->log_path.empty()) return;
   const std::string cwd_utf8 = it->cwd.empty() ? utf::wideToUtf8(active_workspace_w_) : it->cwd;
   forkSessionFromLog(it->id, it->log_path, cwd_utf8, it->title, UINT64_MAX, 0);
 }
@@ -1347,6 +1449,9 @@ void AppController::setRenameModalOpen(bool open) {
 }
 
 void AppController::openRenameForSession(const std::string& session_id) {
+  for (const auto& r : sessions_) {
+    if (r.id == session_id && r.blank) return;
+  }
   rename_target_session_id_ = session_id;
   rename_modal_open_ = true;
   notifyUiChanged();
@@ -1360,9 +1465,11 @@ void AppController::renameSessionDirect(const std::string& session_id, std::wstr
   std::filesystem::path log_path;
   for (auto& r : sessions_) {
     if (r.id == session_id) {
+      if (r.blank) return;
       r.title = new_title;
       r.title_hydrated = true;
       log_path = r.log_path;
+      bumpSidebarSearchRev();
       break;
     }
   }

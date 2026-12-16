@@ -6,23 +6,18 @@
 #include "base/utf.h"
 #include "compat/paths.h"
 #include "exec/ssh/ssh_config.h"
+#include "ui/model/sidebar_search_index.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <cwctype>
 
 namespace dsh::ui {
 
 namespace {
-
-std::wstring toLowerWide(std::wstring_view sv) {
-  std::wstring out;
-  out.reserve(sv.size());
-  for (wchar_t ch : sv) {
-    out.push_back(static_cast<wchar_t>(std::towlower(ch)));
-  }
-  return out;
-}
 
 std::wstring collapseSnippetWide(std::wstring_view src, size_t max_chars) {
   std::wstring out;
@@ -46,6 +41,18 @@ std::wstring collapseSnippetWide(std::wstring_view src, size_t max_chars) {
   }
   while (!out.empty() && out.back() == L' ') out.pop_back();
   return out;
+}
+
+std::wstring normalizePathSlashLowerWide(std::wstring w) {
+  for (wchar_t& c : w) {
+    if (c == L'\\') c = L'/';
+  }
+  while (w.size() > 1 && w.back() == L'/') w.pop_back();
+#ifdef _WIN32
+  return normalizeSearchTextWide(w);
+#else
+  return w;
+#endif
 }
 
 }  // namespace
@@ -78,20 +85,105 @@ std::wstring formatWorkspaceDisplayLabel(std::string_view cwd_utf8) {
   return name.empty() ? utf::utf8ToWide(cwd_utf8) : name;
 }
 
+std::wstring formatRelativeAgeText(int64_t modified_ms, bool english, int64_t now_ms) {
+  if (modified_ms <= 0) return {};
+  const int64_t cur_ms = (now_ms > 0) ? now_ms : nowEpochMs();
+  const int64_t diff_sec = std::max<int64_t>(0, (cur_ms - modified_ms) / 1000);
+  if (diff_sec < 60) return english ? L"now" : L"刚刚";
+  if (diff_sec < 3600) {
+    std::wstring s = std::to_wstring(diff_sec / 60);
+    s += english ? L"m" : L"分钟";
+    return s;
+  }
+  if (diff_sec < 86400) {
+    std::wstring s = std::to_wstring(diff_sec / 3600);
+    s += english ? L"h" : L"小时";
+    return s;
+  }
+  if (diff_sec < 86400 * 30) {
+    std::wstring s = std::to_wstring(diff_sec / 86400);
+    s += english ? L"d" : L"天";
+    return s;
+  }
+  if (diff_sec < 86400 * 365) {
+    std::wstring s = std::to_wstring(std::max<int64_t>(1, diff_sec / (86400 * 30)));
+    s += english ? L"mo" : L"个月";
+    return s;
+  }
+  std::wstring s = std::to_wstring(diff_sec / (86400 * 365));
+  s += english ? L"y" : L"年";
+  return s;
+}
+
+std::wstring formatAbsoluteDateTimeText(int64_t epoch_ms, bool english) {
+  if (epoch_ms <= 0) return {};
+  const std::time_t tt = static_cast<std::time_t>(epoch_ms / 1000);
+  std::tm local_tm{};
+#ifdef _WIN32
+  localtime_s(&local_tm, &tt);
+#else
+  localtime_r(&tt, &local_tm);
+#endif
+  wchar_t buf[64]{};
+  if (english) {
+    std::swprintf(buf, std::size(buf), L"%04d-%02d-%02d %02d:%02d",
+                  local_tm.tm_year + 1900, local_tm.tm_mon + 1, local_tm.tm_mday,
+                  local_tm.tm_hour, local_tm.tm_min);
+  } else {
+    std::swprintf(buf, std::size(buf), L"%d年%d月%d日 %02d:%02d",
+                  local_tm.tm_year + 1900, local_tm.tm_mon + 1, local_tm.tm_mday,
+                  local_tm.tm_hour, local_tm.tm_min);
+  }
+  return buf;
+}
+
+std::wstring formatAbbreviatedPathText(std::string_view path_utf8) {
+  if (path_utf8.empty()) return {};
+  // 进程级单次缓存规范化用户主目录（Windows 宽字符 + Unicode 大小写无关前缀匹配）
+  static const std::wstring kHomeNorm = []() -> std::wstring {
+#ifdef _WIN32
+    if (const wchar_t* wh = _wgetenv(L"USERPROFILE"); wh && *wh) {
+      return normalizePathSlashLowerWide(wh);
+    }
+#endif
+    if (const char* h = std::getenv("HOME"); h && *h) {
+      return normalizePathSlashLowerWide(utf::utf8ToWide(h));
+    }
+    return {};
+  }();
+
+  std::wstring raw = utf::utf8ToWide(path_utf8);
+  if (!kHomeNorm.empty()) {
+    const std::wstring norm = normalizePathSlashLowerWide(raw);
+    if (norm == kHomeNorm) return L"~";
+    if (norm.size() > kHomeNorm.size() && norm.starts_with(kHomeNorm) && norm[kHomeNorm.size()] == L'/') {
+      std::wstring tail = (raw.size() >= kHomeNorm.size())
+                              ? raw.substr(kHomeNorm.size())
+                              : norm.substr(kHomeNorm.size());
+      for (wchar_t& c : tail) {
+        if (c == L'\\') c = L'/';
+      }
+      if (!tail.empty() && tail.front() != L'/') tail.insert(tail.begin(), L'/');
+      return L"~" + tail;
+    }
+  }
+  return raw;
+}
+
 void hydrateColdTitlesAsync(
     ThreadPool& pool,
     std::shared_ptr<compat::SessionStore> session_store,
     std::shared_ptr<compat::WorkspaceStore> workspace_store,
     std::vector<std::pair<std::string, std::filesystem::path>> pending,
     std::stop_token stop,
-    std::function<void(std::vector<std::pair<std::string, std::wstring>>)> on_batch) {
+    std::function<void(std::vector<ColdSessionMeta>)> on_batch) {
   (void)workspace_store;
   if (pending.empty()) return;
   pool.post([session_store = std::move(session_store),
              pending = std::move(pending),
              stop,
              on_batch = std::move(on_batch)]() {
-    std::vector<std::pair<std::string, std::wstring>> resolved;
+    std::vector<ColdSessionMeta> resolved;
     resolved.reserve(32);
     auto flushBatch = [&]() {
       if (resolved.empty() || !on_batch) return;
@@ -102,11 +194,16 @@ void hydrateColdTitlesAsync(
 
     for (const auto& [id, log_path] : pending) {
       if (stop.stop_requested()) return;
-      const std::string preview = session_store->readTitlePreview(log_path);
-      if (!preview.empty()) {
-        resolved.emplace_back(id, utf::utf8ToWide(preview));
-        if (resolved.size() >= 24) flushBatch();
+      const auto preview = session_store->readListPreview(log_path);
+      ColdSessionMeta meta;
+      meta.id = id;
+      if (!preview.title.empty()) {
+        meta.title = utf::utf8ToWide(preview.title);
       }
+      meta.blank = !preview.has_turn_start;
+      meta.last_prompt_at_ms = preview.last_prompt_at_ms;
+      resolved.push_back(std::move(meta));
+      if (resolved.size() >= 24) flushBatch();
     }
     flushBatch();
   });
@@ -118,54 +215,113 @@ void searchSessionContentsAsync(
     std::wstring query_w,
     std::vector<std::pair<std::string, std::filesystem::path>> candidates,
     std::stop_token stop,
-    std::function<void(std::string, std::wstring)> on_match,
-    std::function<void()> on_done) {
-  const std::wstring needle = toLowerWide(query_w);
-  if (needle.empty() || candidates.empty()) {
-    if (on_done) on_done();
+    std::function<void(std::vector<std::pair<std::string, std::wstring>>)> on_batch,
+    std::function<void(bool has_more)> on_done,
+    size_t max_matches) {
+  // 复用共享归一化分词器，支持跨事件会话级多词 AND 全文检索
+  std::vector<std::wstring> tokens = tokenizeSearchQueryWide(query_w);
+  if (tokens.empty() || candidates.empty() || max_matches == 0) {
+    if (on_done) on_done(false);
     return;
   }
 
   pool.post([session_store = std::move(session_store),
-             needle,
+             tokens = std::move(tokens),
              candidates = std::move(candidates),
              stop,
-             on_match = std::move(on_match),
-             on_done = std::move(on_done)]() {
+             on_batch = std::move(on_batch),
+             on_done = std::move(on_done),
+             max_matches]() {
+    size_t matched_count = 0;
+    bool has_more = false;
+    std::vector<std::pair<std::string, std::wstring>> batch;
+    batch.reserve(16);
+    int64_t last_flush_ms = nowEpochMs();
+    auto flushBatch = [&]() {
+      if (batch.empty() || !on_batch) return;
+      auto out = std::move(batch);
+      batch.clear();
+      last_flush_ms = nowEpochMs();
+      on_batch(std::move(out));
+    };
+
+    std::vector<uint8_t> tok_hits(tokens.size(), 0u);
     for (const auto& [id, log_path] : candidates) {
       if (stop.stop_requested()) return;
+      std::fill(tok_hits.begin(), tok_hits.end(), 0u);
+      size_t remaining = tokens.size();
       std::wstring matched_snippet;
+
+      // 在单个文本段中累计多词命中状态，并捕获首个命中点附近的上下文摘要
+      auto inspectText = [&](const std::string& raw) -> bool {
+        if (stop.stop_requested()) return false;
+        if (raw.empty()) return true;
+        const std::wstring wraw = utf::utf8ToWide(utf::capUtf8Prefix(raw, 16384));
+        const std::wstring wlow = normalizeSearchTextWide(wraw);
+        size_t first_pos = std::wstring::npos;
+        for (size_t ti = 0; ti < tokens.size(); ++ti) {
+          if (tok_hits[ti]) continue;
+          const size_t p = wlow.find(tokens[ti]);
+          if (p != std::wstring::npos) {
+            tok_hits[ti] = 1u;
+            --remaining;
+            if (first_pos == std::wstring::npos || p < first_pos) first_pos = p;
+          }
+        }
+        if (matched_snippet.empty() && first_pos != std::wstring::npos) {
+          // 兼容 LCMAP_HALFWIDTH 对全角浊音假名等字符的变长展开，防止下标越界或摘要错位
+          const std::wstring_view snippet_src =
+              (wraw.size() == wlow.size()) ? std::wstring_view(wraw) : std::wstring_view(wlow);
+          size_t start = first_pos > 14 ? (first_pos - 14) : 0;
+          start = std::min(start, snippet_src.size());
+          if (start < snippet_src.size() && (snippet_src[start] & 0xFC00u) == 0xDC00u && start > 0) --start;
+          matched_snippet = collapseSnippetWide(snippet_src.substr(start), 52);
+        }
+        return remaining > 0;
+      };
+
       (void)session_store->scanSession(log_path, [&](compat::SessionEvent&& ev) -> bool {
+        if (stop.stop_requested()) return false;
         if (ev.type != "user/message" && ev.type != "assistant/message") return true;
         if (!ev.data.is_object()) return true;
+        if (ev.data.contains("text") && ev.data["text"].is_string()) {
+          if (!inspectText(ev.data["text"].get_ref<const std::string&>())) return false;
+        }
         const nlohmann::json* cptr =
             (ev.data.contains("message") && ev.data["message"].is_object() && ev.data["message"].contains("content"))
                 ? &ev.data["message"]["content"]
                 : (ev.data.contains("content") ? &ev.data["content"] : nullptr);
-        if (!cptr || !cptr->is_array()) return true;
-        for (const auto& blk : *cptr) {
-          if (!blk.is_object() || blk.value("type", std::string{}) != "text") continue;
-          if (!blk.contains("text") || !blk["text"].is_string()) continue;
-          const std::string& raw = blk["text"].get_ref<const std::string&>();
-          const std::wstring wraw = utf::utf8ToWide(utf::capUtf8Prefix(raw, 16384));
-          const std::wstring wlow = toLowerWide(wraw);
-          const size_t pos = wlow.find(needle);
-          if (pos != std::wstring::npos) {
-            size_t start = pos > 14 ? (pos - 14) : 0;
-            if (start < wraw.size() && (wraw[start] & 0xFC00u) == 0xDC00u && start > 0) --start;
-            matched_snippet = collapseSnippetWide(std::wstring_view(wraw).substr(start), 52);
-            return false;
+        if (!cptr) return true;
+        if (cptr->is_string()) {
+          return inspectText(cptr->get_ref<const std::string&>());
+        }
+        if (cptr->is_array()) {
+          for (const auto& blk : *cptr) {
+            if (stop.stop_requested()) return false;
+            if (!blk.is_object() || blk.value("type", std::string{}) != "text") continue;
+            if (!blk.contains("text") || !blk["text"].is_string()) continue;
+            if (!inspectText(blk["text"].get_ref<const std::string&>())) return false;
           }
         }
         return true;
       });
 
-      if (!matched_snippet.empty() && on_match) {
-        on_match(id, std::move(matched_snippet));
+      if (stop.stop_requested()) return;
+      if (remaining == 0 && !matched_snippet.empty()) {
+        if (matched_count >= max_matches) {
+          has_more = true;
+          break;
+        }
+        ++matched_count;
+        batch.emplace_back(id, std::move(matched_snippet));
+        if (batch.size() >= 12 || (nowEpochMs() - last_flush_ms) >= 40) {
+          flushBatch();
+        }
       }
     }
+    flushBatch();
     if (on_done && !stop.stop_requested()) {
-      on_done();
+      on_done(has_more);
     }
   });
 }

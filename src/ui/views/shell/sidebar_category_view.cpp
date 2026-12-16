@@ -17,8 +17,6 @@
 namespace dsh::ui {
 namespace {
 
-constexpr size_t kCatSessionWatermarkBase = 5;
-constexpr size_t kCatSessionWatermarkAutoMax = 50;
 constexpr std::string_view kUnassignedGroupId = "__unassigned__";
 
 std::string trimAscii(std::string_view s) {
@@ -70,10 +68,11 @@ struct CategoryBucket {
   size_t session_count = 0;
 };
 
-// 聚合单个分类桶内全部工作区的会话实时状态，供折叠分类头与 Drill 顶层卡展示红/黄/灰/绿小圆点
+// 聚合单个分类桶内全部工作区的会话实时状态（零分配徽标查询，O(S) 零重复扫描）
 void computeBucketStatus(const std::shared_ptr<AppController>& ctrl,
                          const std::vector<WorkspaceGroup>& groups,
                          const std::vector<SessionListRow>& sessions,
+                         const SidebarFrameCtx& frame_ctx,
                          CategoryBucket& bucket) {
   for (size_t wi : bucket.ws_indices) {
     const auto& ws = groups[wi];
@@ -81,11 +80,11 @@ void computeBucketStatus(const std::shared_ptr<AppController>& ctrl,
     for (size_t si : ws.session_indices) {
       const auto& r = sessions[si];
       if (r.archived) continue;
-      const ResolvedSessionStatus st = resolveSessionStatus(ctrl, r);
-      if (st.dot == SessionDotState::Warning) ++bucket.pending_count;
-      else if (st.dot == SessionDotState::Error) ++bucket.failed_count;
-      else if (st.dot == SessionDotState::Ongoing) ++bucket.running_count;
-      else if (st.dot == SessionDotState::Done) ++bucket.unread_count;
+      const SessionRowBadge b = resolveSessionRowBadge(ctrl, r, frame_ctx);
+      if (b.dot == SessionDotState::Warning) ++bucket.pending_count;
+      else if (b.dot == SessionDotState::Error) ++bucket.failed_count;
+      else if (b.dot == SessionDotState::Ongoing) ++bucket.running_count;
+      else if (b.dot == SessionDotState::Done) ++bucket.unread_count;
     }
   }
 }
@@ -137,8 +136,8 @@ void renderBucketWorkspaces(
     el::State<uint64_t> wm_motion_key,
     el::State<el::NodeRef> scroll_node,
     const std::shared_ptr<SidebarScrollHandoff>& handoff,
+    const SidebarFrameCtx& frame_ctx,
     float& global_slot_y) {
-  const auto& sessions = ctrl->sessions();
   const auto& all_groups = ctrl->workspaceGroups();
   const std::string& active_id = ctrl->activeSessionId();
   const std::string& reveal_id = ctrl->pendingRevealSessionId();
@@ -147,8 +146,8 @@ void renderBucketWorkspaces(
                                         : normalizeWorkspacePathKey(ctrl->activeWorkspaceUtf8());
 
   if (bucket.ws_indices.empty()) {
-    global_slot_y += 28.f;
-    el::ui::Box(el::Mod().fillMaxWidth().padding(base_depth > 0 ? 28.f : 12.f, 6.f, 12.f, 6.f), [&]() {
+    global_slot_y += 32.f;
+    el::ui::Box(el::Mod().fillMaxWidth().padding(base_depth > 0 ? 24.f : 12.f, 6.f, 12.f, 6.f), [&]() {
       el::FontSpec ef = el::Tok::font(el::Tk::kFontBase);
       ef.size = 12.f;
       el::ui::TextProps ep{ctrl->tr(L"暂无工作区，可拖入工作区或点 + 添加",
@@ -160,135 +159,80 @@ void renderBucketWorkspaces(
     return;
   }
 
-  // 构建仅限当前桶内的局部工作区父子映射
-  std::vector<WorkspaceGroup> local_ws;
-  local_ws.reserve(bucket.ws_indices.size());
-  for (size_t wi : bucket.ws_indices) {
-    WorkspaceGroup copy = all_groups[wi];
-    copy.parent_key.clear();
-    copy.depth = base_depth;
-    local_ws.push_back(std::move(copy));
-  }
-
-  std::unordered_map<std::string, std::string> local_parent_map;
+  // 直接索引只读 WorkspaceGroup 构建桶内局部父子拓扑，零深拷贝 WorkspaceGroup 与 session_indices
+  const auto& bws = bucket.ws_indices;
+  auto local_parent_map = std::make_shared<std::unordered_map<std::string, std::string>>();
   std::unordered_map<std::string, std::vector<size_t>> local_children;
   std::vector<size_t> local_roots;
-  if (nested_enabled && local_ws.size() > 1) {
-    for (size_t i = 0; i < local_ws.size(); ++i) {
+  if (nested_enabled && bws.size() > 1) {
+    for (size_t i = 0; i < bws.size(); ++i) {
+      const auto& gi = all_groups[bws[i]];
       size_t best_p = std::string::npos;
       size_t best_len = 0;
-      for (size_t j = 0; j < local_ws.size(); ++j) {
+      for (size_t j = 0; j < bws.size(); ++j) {
         if (i == j) continue;
-        if (isStrictParentPathLocal(local_ws[j].key, local_ws[i].key) && local_ws[j].key.size() > best_len) {
+        const auto& gj = all_groups[bws[j]];
+        if (isStrictParentPathLocal(gj.key, gi.key) && gj.key.size() > best_len) {
           best_p = j;
-          best_len = local_ws[j].key.size();
+          best_len = gj.key.size();
         }
       }
       if (best_p != std::string::npos) {
-        local_ws[i].parent_key = local_ws[best_p].key;
-        local_parent_map[local_ws[i].key] = local_ws[best_p].key;
-        local_children[local_ws[best_p].key].push_back(i);
+        const std::string& pkey = all_groups[bws[best_p]].key;
+        (*local_parent_map)[gi.key] = pkey;
+        local_children[pkey].push_back(bws[i]);
       } else {
-        local_roots.push_back(i);
+        local_roots.push_back(bws[i]);
       }
     }
   } else {
-    for (size_t i = 0; i < local_ws.size(); ++i) local_roots.push_back(i);
+    local_roots.assign(bws.begin(), bws.end());
   }
 
   std::unordered_set<std::string> active_ancestors;
   if (!active_ws_key.empty() && ctrl->activePage() == MainPage::Chat) {
-    auto pit = local_parent_map.find(active_ws_key);
-    while (pit != local_parent_map.end() && !pit->second.empty()) {
+    auto pit = local_parent_map->find(active_ws_key);
+    while (pit != local_parent_map->end() && !pit->second.empty()) {
       active_ancestors.insert(pit->second);
-      pit = local_parent_map.find(pit->second);
+      pit = local_parent_map->find(pit->second);
     }
   }
 
   const std::string bucket_gid = bucket.is_unassigned ? std::string{} : bucket.meta.id;
 
-  auto renderLocalWs = [&](auto&& self_fn, size_t idx, int rel_depth, bool add_top_gap) -> void {
-    WorkspaceGroup& group = local_ws[idx];
-    group.depth = base_depth + rel_depth;
+  auto renderLocalWs = [&](auto&& self_fn, size_t ws_idx, int rel_depth, bool add_top_gap) -> void {
+    const WorkspaceGroup& group = all_groups[ws_idx];
+    const int eff_depth = base_depth + rel_depth;
     if (add_top_gap) global_slot_y += 2.f;
 
     const bool contains_active =
         (ctrl->activePage() == MainPage::Chat && !active_ws_key.empty() && group.key == active_ws_key);
     const bool is_active_ws = (group.expanded && contains_active) || active_ancestors.contains(group.key);
-
-    size_t baseline = kCatSessionWatermarkBase;
-    for (size_t pos = kCatSessionWatermarkBase; pos < group.session_indices.size(); ++pos) {
-      const auto& r = sessions[group.session_indices[pos]];
-      const bool is_reveal = (!reveal_id.empty() && r.id == reveal_id);
-      const bool attention =
-          (pos < kCatSessionWatermarkAutoMax) &&
-          ((r.id == active_id) || ctrl->isSessionRunningLive(r.id) ||
-           r.running_subagents > 0 || !r.pending_interaction.empty() || r.unread || r.failed);
-      if (attention || is_reveal) baseline = std::max(baseline, pos + 1);
-    }
-    size_t stored_wm = kCatSessionWatermarkBase;
-    if (auto wit = watermarks->find(group.key); wit != watermarks->end()) stored_wm = wit->second;
-    if (baseline > stored_wm) {
-      (*watermarks)[group.key] = baseline;
-      stored_wm = baseline;
-    }
-    const size_t visible_limit = std::min(std::max(baseline, stored_wm), group.session_indices.size());
-    const size_t hidden_count = group.session_indices.size() - visible_limit;
-    const bool has_overflow = (group.session_indices.size() > baseline);
-
-    auto drop_wm = [watermarks, wm_motion_key, key = group.key]() mutable {
-      if (watermarks->erase(key) > 0) {
-        wm_motion_key.mutate() = wm_motion_key.peek() + 1u;
-      }
-    };
+    auto drop_wm = makeDropGroupWatermarksCallback(watermarks, wm_motion_key, local_parent_map, group.key);
 
     const float ws_slot_y = global_slot_y;
     global_slot_y += 34.f;
-    el::ui::Key(std::hash<std::string>{}("cws:" + bucket.meta.id + ":" + group.key), [&]() {
+    static const std::string kEmptyParent;
+    const auto lpit = local_parent_map->find(group.key);
+    const std::string& local_parent_key = (lpit != local_parent_map->end()) ? lpit->second : kEmptyParent;
+    el::ui::Key(sidebarKeyHash("cws:" + bucket.meta.id, group.key), [&]() {
       el::Modifier grp_mod = el::Mod().fillMaxWidth().gapSize(2.f);
       if (add_top_gap) grp_mod.padding(0.f, 2.f, 0.f, 0.f);
-      el::ui::Column(std::move(grp_mod), [&]() {
+      const el::NodeRef grp_ref = el::ui::Column(std::move(grp_mod), [&]() {
         renderWorkspaceGroupRow(ctrl, pal, group, group.expanded, is_active_ws, drag, hc_group, flip,
-                                ws_slot_y, drop_wm, bucket_gid);
+                                ws_slot_y, drop_wm, frame_ctx, bucket_gid, eff_depth, &local_parent_key);
         if (group.expanded) {
           if (auto cit = local_children.find(group.key); cit != local_children.end()) {
             for (size_t ci = 0; ci < cit->second.size(); ++ci) {
               self_fn(self_fn, cit->second[ci], rel_depth + 1, ci > 0);
             }
           }
-          for (size_t pos = 0; pos < visible_limit; ++pos) {
-            const auto& row = sessions[group.session_indices[pos]];
-            const bool selected = (ctrl->activePage() == MainPage::Chat && row.id == active_id);
-            const float sess_slot_y = global_slot_y;
-            global_slot_y += 34.f;
-            el::ui::Key(std::hash<std::string>{}(row.id), [&]() {
-              renderSessionListRow(ctrl, pal, row, group.key, selected, true, group.depth, drag,
-                                   hc_group, flip, sess_slot_y, scroll_node, handoff);
-            });
-          }
-          if (has_overflow) {
-            global_slot_y += 30.f;
-            const float btn_pad_l = 30.f + static_cast<float>(group.depth) * 12.f;
-            const std::wstring lbl =
-                (hidden_count > 0)
-                    ? (ctrl->isEnglish()
-                           ? (L"Show " + std::to_wstring(hidden_count) + L" more sessions")
-                           : (L"展开其余 " + std::to_wstring(hidden_count) + L" 个会话"))
-                    : std::wstring(ctrl->tr(L"收起", L"Show less"));
-            el::ui::Key(std::hash<std::string>{}("covf:" + group.key), [&]() {
-              renderSessionOverflowButton(
-                  lbl, btn_pad_l,
-                  [watermarks, wm_motion_key, key = group.key, visible_limit, hidden_count]() mutable {
-                    if (hidden_count == 0) watermarks->erase(key);
-                    else if (hidden_count <= kCatSessionWatermarkBase) (*watermarks)[key] = std::numeric_limits<size_t>::max();
-                    else (*watermarks)[key] = visible_limit + kCatSessionWatermarkBase;
-                    wm_motion_key.mutate() = wm_motion_key.peek() + 1u;
-                    el::requestCompose();
-                  });
-            });
-          }
+          renderWorkspaceSessionItemsWithWatermark(
+              ctrl, pal, group, active_id, reveal_id, drag, hc_group, flip,
+              watermarks, wm_motion_key, scroll_node, handoff, frame_ctx, global_slot_y, "covf:", eff_depth);
         }
       });
+      drag->attachWorkspaceGroupNode(group.key, grp_ref);
     });
   };
 
@@ -372,6 +316,44 @@ void commitCategoryReorder(const std::shared_ptr<AppController>& ctrl,
   el::requestCompose();
 }
 
+// 渲染「新建分类…」按钮（Drill 顶层列表与空 Tree 视图共享）
+void renderCreateCategoryRow(const std::shared_ptr<AppController>& ctrl,
+                             const DshPalette& pal,
+                             const plugin::SidebarGroupModeSnapshot& snap,
+                             bool emphasize) {
+  el::ui::Box(el::Mod().fillMaxWidth().padding(kSidebarRowInsetX, 0.f), [&]() {
+    renderHoverSurface(
+        el::LayoutKind::Row,
+        el::Mod()
+            .fillMaxWidth()
+            .fixedHeight(32.f)
+            .padding(kSidebarRowPadL, emphasize ? 4.f : 0.f)
+            .gapSize(6.f)
+            .alignItems(el::Align::Center)
+            .cursorShape(el::CursorShape::Hand),
+        el::Color(0u), pal.bg_hover, 10.f, el::Color(0u), 0.f,
+        [ctrl, pid = snap.plugin_id, mid = snap.mode_id](el::Event& ev) {
+          if (ev.type == el::EventType::PointerDown && ev.button == 0) {
+            ctrl->uiPluginHost().dispatchSlotAction(pid, "sidebar.workspace_groups", "create_group",
+                                                    {{"modeId", mid}});
+            return true;
+          }
+          return false;
+        },
+        [&]() {
+          renderDshIcon(DshIcon::PlusThin, 13.5f, emphasize ? pal.accent : pal.text_tertiary);
+          el::FontSpec af = el::Tok::font(el::Tk::kFontBase);
+          af.size = 13.f;
+          el::ui::TextProps ap{
+              emphasize ? ctrl->tr(L"新建第一个分类…", L"Create your first category…")
+                        : ctrl->tr(L"新建分类…", L"New category…"),
+              el::Tk::kFontBase, emphasize ? el::Tk::kColorPrimary : el::Tk::kColorTextPlaceholder};
+          ap.fontSpec = &af;
+          el::ui::Text(ap);
+        });
+  });
+}
+
 // 渲染单个分类标题行（供 Tree 展开/折叠头与 Drill 顶层入口卡共用）
 void renderCategoryHeaderRow(const std::shared_ptr<AppController>& ctrl,
                              const DshPalette& pal,
@@ -385,69 +367,52 @@ void renderCategoryHeaderRow(const std::shared_ptr<AppController>& ctrl,
   auto hovered = el::ui::UseState(false);
   auto ctx_open = el::ui::UseState(false);
   auto dd_open = el::ui::UseState(false);
+  const DshPalette* pal_ptr = &pal;
   const std::string cid = bucket.meta.id;
-  if (ctx_open.get()) hc_group->keepMenuAlive("cat-ctx:" + cid);
-  if (dd_open.get()) hc_group->keepMenuAlive("cat-dd:" + cid);
-  const bool menu_open = ctx_open.get() || dd_open.get();
-  const bool is_hover = hovered.get() || menu_open;
+  if (ctx_open.peek()) hc_group->keepMenuAlive("cat-ctx:" + cid);
+  if (dd_open.peek()) hc_group->keepMenuAlive("cat-dd:" + cid);
   const bool can_manage = !bucket.is_unassigned;
   const bool can_drag = can_manage && snap.supports_reorder && bucket.meta.draggable;
 
-  const auto specs = buildCategoryMenuSpecs(ctrl, bucket);
+  auto specs = std::make_shared<std::vector<SidebarMenuSpec>>(buildCategoryMenuSpecs(ctrl, bucket));
   std::vector<el::ui::ContextMenuItem> ctx_items;
-  fillDropdownAndContextItems(specs, nullptr, &ctx_items);
+  fillDropdownAndContextItems(*specs, nullptr, &ctx_items);
 
   el::ui::ContextMenuProps cmp;
   cmp.items = &ctx_items;
   cmp.minWidth = 188.f;
-  cmp.disabled = specs.empty();
+  cmp.disabled = specs->empty();
   cmp.onVisibleChange = [ctx_open, hc_group, mid = "cat-ctx:" + cid](bool open) mutable {
     ctx_open.set(open);
     hc_group->setMenuOpen(mid, open);
   };
-  cmp.itemSlot = [pal, specs](const el::ui::ContextMenuItem& item) {
-    renderSidebarMenuItemRow(pal, specs, item.key, item.label, item.danger, item.disabled);
+  cmp.itemSlot = [pal_ptr, specs](const el::ui::ContextMenuItem& item) {
+    renderSidebarMenuItemRow(*pal_ptr, *specs, item.key, item.label, item.danger, item.disabled);
   };
   cmp.onCommand = [ctrl, snap, bucket](std::wstring cmd) { runCategoryMenuCommand(ctrl, snap, bucket, cmd); };
 
-  const bool show_cat_drop_before = (drag->active && drag->kind == SidebarDragState::Kind::Category &&
-                                     drag->drop_target_id == cid && !drag->drop_after);
-  const bool show_cat_drop_after = (drag->active && drag->kind == SidebarDragState::Kind::Category &&
-                                    drag->drop_target_id == cid && drag->drop_after);
   const bool ws_drop_highlight = (drag->active && drag->kind == SidebarDragState::Kind::Workspace &&
                                   drag->cross_group_mode && drag->drop_target_id.empty() &&
                                   drag->drop_group_id == cid);
 
-  el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
-    if (show_cat_drop_before) renderDropInsertionMarker(pal.accent);
-
+  el::ui::Column(el::Mod().fillMaxWidth().padding(kSidebarRowInsetX, 0.f), [&]() {
     el::ui::ContextMenu(
         cmp,
         [&]() {
-          el::Color bg = ws_drop_highlight ? pal.accent.withAlpha(0.14f)
-                                           : (is_hover ? pal.bg_hover : el::Color(0u));
-          el::Modifier mod = el::Mod()
-                                 .fillMaxWidth()
-                                 .fixedHeight(drill_card ? 36.f : 32.f)
-                                 .background(bg)
-                                 .radius(12.f)
-                                 .padding(9.f, 0.f, 6.f, 0.f)
-                                 .gapSize(6.f)
-                                 .alignItems(el::Align::Center)
-                                 .cursorShape(el::CursorShape::Hand);
-          if (ws_drop_highlight) mod.border(pal.accent, 1.5f);
-
           const std::wstring title_w = utf::utf8ToWide(bucket.meta.label);
-          const el::NodeRef row_ref = el::ui::Row(
-              std::move(mod),
+          const el::NodeRef row_ref = el::ui::Stack(
+              el::Mod()
+                  .fillMaxWidth()
+                  .fixedHeight(drill_card ? 36.f : 32.f)
+                  .cursorShape(el::CursorShape::Hand),
               [ctrl, snap, cid, title_w, pinned = bucket.meta.pinned, can_drag, hovered, drag,
                on_click = std::move(on_primary_click)](el::Event& ev) mutable {
                 if (ev.type == el::EventType::PointerEnter) {
-                  hovered.set(true);
+                  if (!hovered.peek()) hovered.set(true);
                   return false;
                 }
                 if (ev.type == el::EventType::PointerLeave) {
-                  hovered.set(false);
+                  if (hovered.peek()) hovered.set(false);
                   return false;
                 }
                 if (ev.type == el::EventType::PointerDown && ev.button == 0) {
@@ -466,15 +431,16 @@ void renderCategoryHeaderRow(const std::shared_ptr<AppController>& ctrl,
                 }
                 if (ev.type == el::EventType::PointerMove) {
                   if (drag->kind == SidebarDragState::Kind::Category && drag->drag_id == cid) {
-                    drag->pointer_x = ev.windowPos.x;
-                    drag->pointer_y = ev.windowPos.y;
                     if (!drag->active && std::abs(ev.windowPos.y - drag->start_y) > 5.f) {
                       drag->active = true;
+                      drag->notifyPreviewMove(ev.windowPos.x, ev.windowPos.y);
                       drag->updateDropTarget(ev.windowPos.y);
-                      el::requestCompose();
+                      drag->notifyTargetChange();
                     } else if (drag->active) {
-                      drag->updateDropTarget(ev.windowPos.y);
-                      el::requestCompose();
+                      drag->notifyPreviewMove(ev.windowPos.x, ev.windowPos.y);
+                      if (drag->updateDropTarget(ev.windowPos.y)) {
+                        drag->notifyTargetChange();
+                      }
                     }
                   }
                   return false;
@@ -483,7 +449,7 @@ void renderCategoryHeaderRow(const std::shared_ptr<AppController>& ctrl,
                   if (ev.button != 0) {
                     if (drag->kind == SidebarDragState::Kind::Category && drag->drag_id == cid) {
                       drag->reset();
-                      el::requestCompose();
+                      drag->notifyTargetChange();
                       return true;
                     }
                     return false;
@@ -506,86 +472,100 @@ void renderCategoryHeaderRow(const std::shared_ptr<AppController>& ctrl,
                 return false;
               },
               [&]() {
-                if (!drill_card) {
-                  el::ui::Box(
-                      el::Mod().fixedWidth(12.f).fixedHeight(16.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center),
-                      [&]() { renderTriangleChevron(expanded, 8.5f, pal.text_muted); });
-                }
+                // 内层 Scope 隔离分类标题行悬停底色、菜单状态与悬停操作按钮
+                el::ui::Scope([&]() {
+                  const bool menu_open = ctx_open.get() || dd_open.get();
+                  const bool is_hover = hovered.get() || menu_open;
+                  const el::Color bg = ws_drop_highlight ? pal.accent.withAlpha(0.14f)
+                                                         : (is_hover ? pal.bg_hover : el::Color(0u));
+                  el::Modifier mod = el::Mod()
+                                         .fillMaxSize()
+                                         .background(bg)
+                                         .radius(12.f)
+                                         .padding(kSidebarRowPadL, 0.f, 6.f, 0.f)
+                                         .gapSize(6.f)
+                                         .alignItems(el::Align::Center);
+                  if (ws_drop_highlight) mod.border(pal.accent, 1.5f);
+                  el::ui::Row(std::move(mod), [&]() {
+                    if (!drill_card) {
+                      el::ui::Box(
+                          el::Mod().fixedWidth(12.f).fixedHeight(16.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+                          [&]() { renderTriangleChevron(expanded, 8.5f, pal.text_muted); });
+                    }
 
-                // 分类彩色语义图标 / 未分类中性圆点
-                el::ui::Box(
-                    el::Mod().fixedWidth(16.f).fixedHeight(16.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center),
-                    [&]() {
-                      if (bucket.is_unassigned) {
-                        el::ui::Box(el::Mod().fixedWidth(8.f).fixedHeight(8.f).background(bucket.color).radius(4.f));
-                      } else {
-                        renderPluginSemanticIcon(bucket.meta.icon.empty() ? "grid" : bucket.meta.icon, 14.f, bucket.color);
-                      }
-                    });
-
-                el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
-                tf.size = 13.5f;
-                tf.weight = 500;
-                el::ui::TextProps tp{title_w, el::Tk::kFontBase,
-                                     bucket.is_unassigned ? el::Tk::kColorTextSecondary : el::Tk::kColorTextPrimary};
-                tp.fontSpec = &tf;
-                tp.maxLines = 1;
-                tp.ellipsis = true;
-                el::ui::Text(tp, el::Mod().growWeight(1.f));
-
-                if (bucket.meta.pinned && !is_hover) {
-                  renderDshIcon(DshIcon::PinFilled, 12.f, pal.text_muted);
-                }
-
-                if (!is_hover || !can_manage) {
-                  // 折叠态或进入式顶层卡展示实时状态聚合点 + 工作区计数胶囊
-                  if (drill_card || !expanded) renderBucketStatusDot(pal, bucket);
-                  renderCountBadge(pal, bucket.ws_indices.size());
-                  if (drill_card) {
-                    renderDshIcon(DshIcon::ChevronRight, 13.f, pal.text_muted);
-                  }
-                } else {
-                  el::ui::Row(el::Mod().gapSize(6.f).alignItems(el::Align::Center), [&]() {
-                    std::vector<el::ui::DropdownItem> d_items;
-                    fillDropdownAndContextItems(specs, &d_items, nullptr);
-                    el::ui::DropdownProps dp;
-                    dp.items = &d_items;
-                    dp.placement = el::Placement::BelowEnd;
-                    dp.minWidth = 188.f;
-                    dp.onVisibleChange = [dd_open, hc_group, mid = "cat-dd:" + cid](bool open) mutable {
-                      dd_open.set(open);
-                      hc_group->setMenuOpen(mid, open);
-                    };
-                    dp.itemSlot = [pal, specs](const el::ui::DropdownItem& item) {
-                      renderSidebarMenuItemRow(pal, specs, item.key, item.label, item.danger, item.disabled);
-                    };
-                    dp.onCommand = [ctrl, snap, bucket](std::wstring cmd) { runCategoryMenuCommand(ctrl, snap, bucket, cmd); };
-                    el::ui::Dropdown(dp, [&]() {
-                      renderRowInlineIconBtn(22.f, DshIcon::MoreHorizontal, 14.f,
-                                             pal.text_tertiary, pal.text_primary, nullptr);
-                    });
-
-                    renderDshTooltip(
-                        ctrl->tr(L"向此分类添加工作区", L"Add workspace to category"),
-                        el::Placement::BelowEnd,
+                    // 分类彩色语义图标 / 未分类中性圆点
+                    el::ui::Box(
+                        el::Mod().fixedWidth(16.f).fixedHeight(16.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center),
                         [&]() {
-                          renderRowInlineIconBtn(22.f, DshIcon::FolderPlus, 14.f,
-                                                 pal.text_tertiary, pal.text_primary,
-                                                 [ctrl, mode = snap.full_mode_id, gid = cid]() {
-                                                   (void)ctrl->pickAndAddWorkspaceFolderForGroup(mode, gid);
-                                                 });
-                        },
-                        {}, 450, menu_open || hc_group->hasOpenMenu());
+                          if (bucket.is_unassigned) {
+                            el::ui::Box(el::Mod().fixedWidth(8.f).fixedHeight(8.f).background(bucket.color).radius(4.f));
+                          } else {
+                            renderPluginSemanticIcon(bucket.meta.icon.empty() ? "grid" : bucket.meta.icon, 14.f, bucket.color);
+                          }
+                        });
+
+                    el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
+                    tf.size = 13.5f;
+                    tf.weight = 500;
+                    el::ui::TextProps tp{title_w, el::Tk::kFontBase,
+                                         bucket.is_unassigned ? el::Tk::kColorTextSecondary : el::Tk::kColorTextPrimary};
+                    tp.fontSpec = &tf;
+                    tp.maxLines = 1;
+                    tp.ellipsis = true;
+                    el::ui::Text(tp, el::Mod().growWeight(1.f));
+
+                    if (bucket.meta.pinned && !is_hover) {
+                      renderDshIcon(DshIcon::PinFilled, 12.f, pal.text_muted);
+                    }
+
+                    if (!is_hover || !can_manage) {
+                      if (drill_card || !expanded) renderBucketStatusDot(pal, bucket);
+                      renderCountBadge(pal, bucket.ws_indices.size());
+                      if (drill_card) {
+                        renderDshIcon(DshIcon::ChevronRight, 13.f, pal.text_muted);
+                      }
+                    } else {
+                      el::ui::Row(el::Mod().gapSize(6.f).alignItems(el::Align::Center), [&]() {
+                        std::vector<el::ui::DropdownItem> d_items;
+                        fillDropdownAndContextItems(*specs, &d_items, nullptr);
+                        el::ui::DropdownProps dp;
+                        dp.items = &d_items;
+                        dp.placement = el::Placement::BelowEnd;
+                        dp.minWidth = 188.f;
+                        dp.onVisibleChange = [dd_open, hc_group, mid = "cat-dd:" + cid](bool open) mutable {
+                          dd_open.set(open);
+                          hc_group->setMenuOpen(mid, open);
+                        };
+                        dp.itemSlot = [pal_ptr, specs](const el::ui::DropdownItem& item) {
+                          renderSidebarMenuItemRow(*pal_ptr, *specs, item.key, item.label, item.danger, item.disabled);
+                        };
+                        dp.onCommand = [ctrl, snap, bucket](std::wstring cmd) { runCategoryMenuCommand(ctrl, snap, bucket, cmd); };
+                        el::ui::Dropdown(dp, [&]() {
+                          renderRowInlineIconBtn(22.f, DshIcon::MoreHorizontal, 14.f,
+                                                 pal.text_tertiary, pal.text_primary, nullptr);
+                        });
+
+                        renderDshTooltip(
+                            ctrl->tr(L"向此分类添加工作区", L"Add workspace to category"),
+                            el::Placement::BelowEnd,
+                            [&]() {
+                              renderRowInlineIconBtn(22.f, DshIcon::FolderPlus, 14.f,
+                                                     pal.text_tertiary, pal.text_primary,
+                                                     [ctrl, mode = snap.full_mode_id, gid = cid]() {
+                                                       (void)ctrl->pickAndAddWorkspaceFolderForGroup(mode, gid);
+                                                     });
+                            },
+                            {}, 450, menu_open || hc_group->hasOpenMenu());
+                      });
+                    }
                   });
-                }
+                });
               });
 
           drag->registerRow(SidebarDragState::Kind::Category, cid, {}, {},
                             bucket.meta.pinned, can_drag, row_ref, cid);
         },
         el::Mod().fillMaxWidth());
-
-    if (show_cat_drop_after) renderDropInsertionMarker(pal.accent);
   });
 }
 
@@ -626,14 +606,19 @@ bool evalPluginMenuWhen(std::string_view expr, const PluginMenuEvalCtx& ctx) {
 // 搜索模式下的分类快捷入口：当搜索词命中分类名称时在顶部展示可点击胶囊，点击后退出搜索并定位到该分类
 void renderSidebarSearchGroupShortcuts(const std::shared_ptr<AppController>& ctrl,
                                        const DshPalette& pal,
-                                       std::wstring_view filter) {
+                                       std::wstring_view filter,
+                                       const SidebarFrameCtx& frame_ctx) {
   if (filter.empty()) return;
-  const std::string mode_id = ctrl->activePluginGroupModeId();
+  const std::string& mode_id = frame_ctx.active_plugin_mode_id;
   if (mode_id.empty()) return;
-  auto store = ctrl->uiPluginHost().uiContributions();
-  if (!store) return;
-  auto snap = store->findSidebarGroupMode(mode_id);
-  if (!snap.has_value() || snap->groups.empty()) return;
+  const plugin::SidebarGroupModeSnapshot* snap = nullptr;
+  for (const auto& m : frame_ctx.groupModes()) {
+    if (m.full_mode_id == mode_id) {
+      snap = &m;
+      break;
+    }
+  }
+  if (!snap || snap->groups.empty()) return;
 
   const auto color_map = resolveGroupColorMap(snap->groups);
   std::vector<const plugin::SidebarGroupItem*> hits;
@@ -645,24 +630,24 @@ void renderSidebarSearchGroupShortcuts(const std::shared_ptr<AppController>& ctr
   }
   if (hits.empty()) return;
 
-  el::ui::Column(el::Mod().fillMaxWidth().padding(4.f, 2.f, 4.f, 6.f).gapSize(4.f), [&]() {
+  el::ui::Column(el::Mod().fillMaxWidth().padding(kSidebarRowInsetX, 2.f, kSidebarRowInsetX, 6.f).gapSize(4.f), [&]() {
     el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
     hf.size = 11.5f;
     hf.weight = 500;
     el::ui::TextProps hp{ctrl->tr(L"匹配的分类", L"Matching categories"), el::Tk::kFontBase,
                          el::Tk::kColorTextPlaceholder};
     hp.fontSpec = &hf;
-    el::ui::Text(hp, el::Mod().padding(6.f, 0.f));
+    el::ui::Text(hp, el::Mod().padding(kSidebarRowPadL, 0.f));
 
     for (const auto* g : hits) {
       const el::Color col = color_map.contains(g->id) ? color_map.at(g->id) : pal.accent;
-      el::ui::Key(std::hash<std::string>{}("sgc:" + g->id), [&]() {
+      el::ui::Key(sidebarKeyHash("sgc:", g->id), [&]() {
         renderHoverSurface(
             el::LayoutKind::Row,
             el::Mod()
                 .fillMaxWidth()
                 .fixedHeight(30.f)
-                .padding(8.f, 0.f)
+                .padding(kSidebarRowPadL, 0.f)
                 .gapSize(6.f)
                 .alignItems(el::Align::Center)
                 .cursorShape(el::CursorShape::Hand),
@@ -707,14 +692,18 @@ void renderSidebarPluginGroupedTree(
     const std::shared_ptr<std::unordered_map<std::string, size_t>>& watermarks,
     el::State<uint64_t> wm_motion_key,
     el::State<el::NodeRef> scroll_node,
-    const std::shared_ptr<SidebarScrollHandoff>& handoff) {
-  auto store = ctrl->uiPluginHost().uiContributions();
-  if (!store) return;
-  auto snap_opt = store->findSidebarGroupMode(full_mode_id);
-  if (!snap_opt.has_value()) return;
-  const auto& snap = *snap_opt;
-
+    const std::shared_ptr<SidebarScrollHandoff>& handoff,
+    const SidebarFrameCtx& frame_ctx) {
   auto last_followed_sid = el::ui::UseState<std::string>(std::string{});
+  const plugin::SidebarGroupModeSnapshot* snap_ptr = nullptr;
+  for (const auto& m : frame_ctx.groupModes()) {
+    if (m.full_mode_id == full_mode_id) {
+      snap_ptr = &m;
+      break;
+    }
+  }
+  if (!snap_ptr) return;
+  const auto& snap = *snap_ptr;
 
   drag->cross_group_mode = snap.supports_assign;
   drag->active_plugin_mode_id = full_mode_id;
@@ -760,8 +749,8 @@ void renderSidebarPluginGroupedTree(
     else unassigned.ws_indices.push_back(i);
   }
 
-  for (auto& b : buckets) computeBucketStatus(ctrl, groups, sessions, b);
-  computeBucketStatus(ctrl, groups, sessions, unassigned);
+  for (auto& b : buckets) computeBucketStatus(ctrl, groups, sessions, frame_ctx, b);
+  computeBucketStatus(ctrl, groups, sessions, frame_ctx, unassigned);
 
   // 仅显示已归档模式：隐藏无匹配归档会话的空桶，若全局归档为空则展示标准空态
   if (archived_only) {
@@ -778,41 +767,26 @@ void renderSidebarPluginGroupedTree(
     buckets.push_back(std::move(unassigned));
   }
 
-  // 检查全局空态（例如仅看已归档且没有任何归档会话）
+  // 检查全局空态（仅看已归档且无任何归档会话）
   size_t total_vis_sessions = ungrouped_sessions_ws_idx ? groups[*ungrouped_sessions_ws_idx].session_indices.size() : 0;
   for (const auto& b : buckets) total_vis_sessions += b.session_count;
   if (archived_only && total_vis_sessions == 0) {
     flip->resetMotion();
-    el::ui::Column(
-        el::Mod().fillMaxWidth().padding(12.f, 80.f, 12.f, 24.f).gapSize(8.f).alignItems(el::Align::Center),
-        [&]() {
-          renderDshIcon(DshIcon::ArchiveBox, 24.f, pal.text_muted);
-          el::FontSpec ef = el::Tok::font(el::Tk::kFontBase);
-          ef.size = 13.f;
-          el::ui::TextProps ep{ctrl->tr(L"暂无已归档会话", L"No archived sessions yet"),
-                               el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-          ep.fontSpec = &ef;
-          el::ui::Text(ep);
-          el::ui::Row(
-              el::Mod().padding(4.f, 2.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
-              [ctrl](el::Event& ev) {
-                if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                  ctrl->setSessionFilterMode(SessionFilterMode::Active);
-                  return true;
-                }
-                return false;
-              },
-              [&]() {
-                el::ui::TextProps bp{ctrl->tr(L"查看其他会话", L"View other sessions"),
-                                     el::Tk::kFontBase, el::Tk::kColorPrimary};
-                bp.fontSpec = &ef;
-                el::ui::Text(bp);
-              });
-        });
+    renderSidebarEmptyState(ctrl, pal, true);
     return;
   }
 
   float global_slot_y = 0.f;
+  const double now_ms = el::animationNowMs();
+  float view_top = -1.f;
+  float view_bottom = -1.f;
+  if (scroll_node.peek().valid()) {
+    el::Rect sr{};
+    if (el::nodeRect(scroll_node.peek(), &sr) && sr.h > 0.f) {
+      view_top = el::nodeScrollOffset(scroll_node.peek());
+      view_bottom = view_top + sr.h;
+    }
+  }
 
   // 2) 进入式视图（Drill）：跟踪活跃会话变更自动定位，绝不覆盖用户手动点击返回
   if (is_drill) {
@@ -831,7 +805,16 @@ void renderSidebarPluginGroupedTree(
           if (hit) break;
         }
         if (hit) {
-          ctrl->setSidebarGroupDrillId(full_mode_id, b.meta.id);
+          // 延后到帧外派发钻入切换并二次核验模式/视图/活跃会话仍一致，避免过期回调覆盖状态
+          const std::string target_gid = b.meta.id;
+          const std::string expected_sid = cur_sid;
+          el::postDelayed(0.0, [ctrl, full_mode_id, target_gid, expected_sid]() {
+            if (ctrl->activePluginGroupModeId() == full_mode_id &&
+                ctrl->sidebarGroupView() == "drill" &&
+                ctrl->activeSessionId() == expected_sid) {
+              ctrl->setSidebarGroupDrillId(full_mode_id, target_gid);
+            }
+          });
           break;
         }
       }
@@ -849,9 +832,9 @@ void renderSidebarPluginGroupedTree(
     }
 
     if (active_bucket) {
-      // 钻入态：顶部返回条 + 该分类下全部工作区
-      global_slot_y += 36.f;
-      el::ui::Key(std::hash<std::string>{}("drill_bar:" + active_bucket->meta.id), [&]() {
+      // 钻入态：顶部返回条（34 + 2 + 1 + 2 = 39px）+ 该分类下全部工作区
+      global_slot_y += 39.f;
+      el::ui::Key(sidebarKeyHash("drill_bar:", active_bucket->meta.id), [&]() {
         el::ui::Row(
             el::Mod()
                 .fillMaxWidth()
@@ -899,14 +882,14 @@ void renderSidebarPluginGroupedTree(
       });
 
       renderBucketWorkspaces(ctrl, pal, *active_bucket, 0, nested_enabled, drag, hc_group, flip,
-                             watermarks, wm_motion_key, scroll_node, handoff, global_slot_y);
-      flip->endFrame();
+                             watermarks, wm_motion_key, scroll_node, handoff, frame_ctx, global_slot_y);
+      flip->endFrame(now_ms, view_top, view_bottom);
       return;
     }
 
     // 顶层分类卡列表
     for (const auto& b : buckets) {
-      el::ui::Key(std::hash<std::string>{}("dcard:" + b.meta.id), [&]() {
+      el::ui::Key(sidebarKeyHash("dcard:", b.meta.id), [&]() {
         renderCategoryHeaderRow(ctrl, pal, snap, b, true, false, drag, hc_group,
                                 [ctrl, full_mode_id, gid = b.meta.id]() {
                                   ctrl->setSidebarGroupDrillId(full_mode_id, gid);
@@ -914,37 +897,9 @@ void renderSidebarPluginGroupedTree(
       });
     }
     if (snap.supports_create) {
-      el::ui::Key(0x4341544Eu, [&]() {
-        renderHoverSurface(
-            el::LayoutKind::Row,
-            el::Mod()
-                .fillMaxWidth()
-                .fixedHeight(32.f)
-                .padding(9.f, 0.f)
-                .gapSize(6.f)
-                .alignItems(el::Align::Center)
-                .cursorShape(el::CursorShape::Hand),
-            el::Color(0u), pal.bg_hover, 10.f, el::Color(0u), 0.f,
-            [ctrl, snap](el::Event& ev) {
-              if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                ctrl->uiPluginHost().dispatchSlotAction(snap.plugin_id, "sidebar.workspace_groups", "create_group",
-                                                        {{"modeId", snap.mode_id}});
-                return true;
-              }
-              return false;
-            },
-            [&]() {
-              renderDshIcon(DshIcon::PlusThin, 13.5f, pal.text_tertiary);
-              el::FontSpec af = el::Tok::font(el::Tk::kFontBase);
-              af.size = 13.f;
-              el::ui::TextProps ap{ctrl->tr(L"新建分类…", L"New category…"), el::Tk::kFontBase,
-                                   el::Tk::kColorTextPlaceholder};
-              ap.fontSpec = &af;
-              el::ui::Text(ap);
-            });
-      });
+      el::ui::Key(0x4341544Eu, [&]() { renderCreateCategoryRow(ctrl, pal, snap, false); });
     }
-    flip->endFrame();
+    flip->endFrame(now_ms, view_top, view_bottom);
     return;
   }
 
@@ -952,8 +907,9 @@ void renderSidebarPluginGroupedTree(
   for (size_t bi = 0; bi < buckets.size(); ++bi) {
     const auto& b = buckets[bi];
     const bool expanded = !ctrl->isSidebarGroupCollapsed(full_mode_id, b.meta.id);
+    if (bi > 0) global_slot_y += 4.f;
     global_slot_y += 34.f;
-    el::ui::Key(std::hash<std::string>{}("cat:" + b.meta.id), [&]() {
+    el::ui::Key(sidebarKeyHash("cat:", b.meta.id), [&]() {
       el::Modifier cmod = el::Mod().fillMaxWidth().gapSize(2.f);
       if (bi > 0) cmod.padding(0.f, 4.f, 0.f, 0.f);
       el::ui::Column(std::move(cmod), [&]() {
@@ -963,72 +919,42 @@ void renderSidebarPluginGroupedTree(
                                 });
         if (expanded) {
           renderBucketWorkspaces(ctrl, pal, b, 1, nested_enabled, drag, hc_group, flip,
-                                 watermarks, wm_motion_key, scroll_node, handoff, global_slot_y);
+                                 watermarks, wm_motion_key, scroll_node, handoff, frame_ctx, global_slot_y);
         }
       });
     });
   }
 
-  // 保留无真实工作区归属的散落会话（对齐原版尾部「未分组」规则）
+  // 保留无真实工作区归属的散落会话并复用统一 +5 水位线渲染（对齐原版尾部「未分组」规则）
   if (ungrouped_sessions_ws_idx.has_value()) {
     const auto& ug = groups[*ungrouped_sessions_ws_idx];
     if (!ug.session_indices.empty()) {
+      global_slot_y += 6.f;
       const float ws_slot_y = global_slot_y;
       global_slot_y += 34.f;
+      const std::string& active_id = ctrl->activeSessionId();
+      const std::string& reveal_id = ctrl->pendingRevealSessionId();
       el::ui::Key(0x554E4752u, [&]() {
-        el::ui::Column(el::Mod().fillMaxWidth().padding(0.f, 6.f, 0.f, 0.f).gapSize(2.f), [&]() {
-          renderWorkspaceGroupRow(ctrl, pal, ug, ug.expanded, false, drag, hc_group, flip, ws_slot_y, {});
-          if (ug.expanded) {
-            const std::string& active_id = ctrl->activeSessionId();
-            for (size_t si : ug.session_indices) {
-              const auto& row = sessions[si];
-              const bool selected = (ctrl->activePage() == MainPage::Chat && row.id == active_id);
-              const float s_slot = global_slot_y;
-              global_slot_y += 34.f;
-              el::ui::Key(std::hash<std::string>{}(row.id), [&]() {
-                renderSessionListRow(ctrl, pal, row, ug.key, selected, true, 0, drag, hc_group,
-                                     flip, s_slot, scroll_node, handoff);
-              });
-            }
-          }
-        });
+        const el::NodeRef ug_ref =
+            el::ui::Column(el::Mod().fillMaxWidth().padding(0.f, 6.f, 0.f, 0.f).gapSize(2.f), [&]() {
+              renderWorkspaceGroupRow(ctrl, pal, ug, ug.expanded, false, drag, hc_group, flip, ws_slot_y,
+                                      {}, frame_ctx, {}, 0);
+              if (ug.expanded) {
+                renderWorkspaceSessionItemsWithWatermark(
+                    ctrl, pal, ug, active_id, reveal_id, drag, hc_group, flip,
+                    watermarks, wm_motion_key, scroll_node, handoff, frame_ctx, global_slot_y, "ugovf:", 0);
+              }
+            });
+        drag->attachWorkspaceGroupNode(ug.key, ug_ref);
       });
     }
   }
 
   if (snap.groups.empty() && snap.supports_create && !archived_only) {
-    el::ui::Key(0x43415445u, [&]() {
-      renderHoverSurface(
-          el::LayoutKind::Row,
-          el::Mod()
-              .fillMaxWidth()
-              .fixedHeight(32.f)
-              .padding(9.f, 4.f)
-              .gapSize(6.f)
-              .alignItems(el::Align::Center)
-              .cursorShape(el::CursorShape::Hand),
-          el::Color(0u), pal.bg_hover, 10.f, el::Color(0u), 0.f,
-          [ctrl, snap](el::Event& ev) {
-            if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-              ctrl->uiPluginHost().dispatchSlotAction(snap.plugin_id, "sidebar.workspace_groups", "create_group",
-                                                      {{"modeId", snap.mode_id}});
-              return true;
-            }
-            return false;
-          },
-          [&]() {
-            renderDshIcon(DshIcon::PlusThin, 13.5f, pal.accent);
-            el::FontSpec af = el::Tok::font(el::Tk::kFontBase);
-            af.size = 13.f;
-            el::ui::TextProps ap{ctrl->tr(L"新建第一个分类…", L"Create your first category…"),
-                                 el::Tk::kFontBase, el::Tk::kColorPrimary};
-            ap.fontSpec = &af;
-            el::ui::Text(ap);
-          });
-    });
+    el::ui::Key(0x43415445u, [&]() { renderCreateCategoryRow(ctrl, pal, snap, true); });
   }
 
-  flip->endFrame();
+  flip->endFrame(now_ms, view_top, view_bottom);
 }
 
 }  // namespace dsh::ui

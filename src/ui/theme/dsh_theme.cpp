@@ -40,58 +40,57 @@ std::string extractPrimaryFontFamily(std::string_view raw) {
   return comma == std::string::npos ? norm : trimAscii(std::string_view(norm).substr(0, comma));
 }
 
-DshPalette dshPalette(bool dark) noexcept {
-  if (dark) {
-    return {
-        el::Color(0xFF151517u),  // bg_canvas
-        el::Color(0xFF1B1B1Cu),  // bg_sidebar
-        el::Color(0xFF232324u),  // bg_surface
-        el::Color(0xFF2C2C2Eu),  // bg_elevated
-        el::Color(0xFF43454Au),  // bg_elevated_btn
-        el::Color(0xFF353638u),  // bg_elevated_btn_hover
-        el::Color(0xFF1B1B1Cu),  // bg_subtle
-        el::Color(0xFF353638u),  // bg_module_platform (--dsw-alias-bg-module-platform: neutral-bluish-800)
-        el::Color(0xFF212123u),  // bg_card_fill
-        el::Color(0xFF292929u),  // bg_card_fill_hover
-        el::Color(0x0DFFFFFFu),  // bg_card_tile
-        el::Color(0x14FFFFFFu),  // bg_hover (rgba(255,255,255,0.08))
-        el::Color(0x24FFFFFFu),  // bg_active (rgba(255,255,255,0.14))
-        el::Color(0xFF2C2C2Eu),  // bg_user_bubble
-        el::Color(0xFF34415Bu),  // bg_preview_badge
-        el::Color(0xFFF9FAFBu),  // text_preview_badge
-        el::Color(0x0FFFFFFFu),  // border_l1 (6% white)
-        el::Color(0x1FFFFFFFu),  // border_hairline (12% white, l2)
-        el::Color(0x29FFFFFFu),  // border_card (16% white, l3)
-        el::Color(0x33FFFFFFu),  // border_l4 (20% white)
-        el::Color(0xFF7AAAFFu),  // accent (deepseek-400)
-        el::Color(0xFF4176E6u),  // accent_hover (deepseek-500)
-        el::Color(0x297AAAFFu),  // accent_soft
-        el::Color(0xFFF9FAFBu),  // text_primary
-        el::Color(0xFFCFD3D6u),  // text_secondary
-        el::Color(0xFFADB2B8u),  // text_tertiary
-        el::Color(0xFF81858Cu),  // text_muted (caption)
-        el::Color(0xFF3C3C3Du),  // guide_hero
-        el::Color(0xFF22C55Eu),  // success
-        el::Color(0xFF22C55Eu),  // done_dot (--dsw-alias-state-success-primary)
-        el::Color(0xFFA78BFAu),  // hovercard_done_dot (--dsw-alias-hovercard-state-done)
-        el::Color(0xFFF25A5Au),  // danger
-        el::Color(0xFFF59E0Bu),  // warning
-        el::Color(0x1F22C55Eu),  // diff_add_bg (12%)
-        el::Color(0x1FF25A5Au),  // diff_del_bg (12%)
-        el::Color(0xFF1F3124u),  // file_diff_add_bg (--dsw-alias-file-diff-added-bg)
-        el::Color(0xFF41C977u),  // file_diff_add_marker (--dsw-alias-file-diff-added-marker)
-        el::Color(0xFF3C1F1Bu),  // file_diff_del_bg (--dsw-alias-file-diff-deleted-bg)
-        el::Color(0xFFFA423Eu),  // file_diff_del_marker (--dsw-alias-file-diff-deleted-marker)
-        el::Color(0xFFF9FAFBu),  // btn_primary_fill (dark: #F9FAFB)
-        el::Color(0xFF0F1115u),  // btn_primary_fg (dark: #0F1115)
-        el::Color(0xFFEBEEF2u),  // btn_primary_hover
-        el::Color(0x26F25A5Au),  // hover_danger (15%)
-        el::Color(0xFF43454Au),  // nav_active_bg (dark: neutral-bluish-750)
-        el::Color(0xFFADB2B8u),  // border_selected (neutral-bluish-400)
-        el::Color(0xFFADB2B8u),  // switch_thumb_off (dark: neutral-bluish-400)
-    };
-  }
-  return {
+const DshPalette& dshPalette(bool dark) noexcept {
+  static const DshPalette kDark{
+      el::Color(0xFF151517u),  // bg_canvas
+      el::Color(0xFF1B1B1Cu),  // bg_sidebar
+      el::Color(0xFF232324u),  // bg_surface
+      el::Color(0xFF2C2C2Eu),  // bg_elevated
+      el::Color(0xFF43454Au),  // bg_elevated_btn
+      el::Color(0xFF353638u),  // bg_elevated_btn_hover
+      el::Color(0xFF1B1B1Cu),  // bg_subtle
+      el::Color(0xFF353638u),  // bg_module_platform (--dsw-alias-bg-module-platform: neutral-bluish-800)
+      el::Color(0xFF212123u),  // bg_card_fill
+      el::Color(0xFF292929u),  // bg_card_fill_hover
+      el::Color(0x0DFFFFFFu),  // bg_card_tile
+      el::Color(0x14FFFFFFu),  // bg_hover (rgba(255,255,255,0.08))
+      el::Color(0x24FFFFFFu),  // bg_active (rgba(255,255,255,0.14))
+      el::Color(0x14FFFFFFu),  // bg_skeleton (rgba(255,255,255,0.08))
+      el::Color(0xFF2C2C2Eu),  // bg_user_bubble
+      el::Color(0xFF34415Bu),  // bg_preview_badge
+      el::Color(0xFFF9FAFBu),  // text_preview_badge
+      el::Color(0x0FFFFFFFu),  // border_l1 (6% white)
+      el::Color(0x1FFFFFFFu),  // border_hairline (12% white, l2)
+      el::Color(0x29FFFFFFu),  // border_card (16% white, l3)
+      el::Color(0x33FFFFFFu),  // border_l4 (20% white)
+      el::Color(0xFF7AAAFFu),  // accent (deepseek-400)
+      el::Color(0xFF4176E6u),  // accent_hover (deepseek-500)
+      el::Color(0x297AAAFFu),  // accent_soft
+      el::Color(0xFFF9FAFBu),  // text_primary
+      el::Color(0xFFCFD3D6u),  // text_secondary
+      el::Color(0xFFADB2B8u),  // text_tertiary
+      el::Color(0xFF81858Cu),  // text_muted (caption)
+      el::Color(0xFF3C3C3Du),  // guide_hero
+      el::Color(0xFF22C55Eu),  // success
+      el::Color(0xFF22C55Eu),  // done_dot (--dsw-alias-state-success-primary)
+      el::Color(0xFFA78BFAu),  // hovercard_done_dot (--dsw-alias-hovercard-state-done)
+      el::Color(0xFFF25A5Au),  // danger
+      el::Color(0xFFF59E0Bu),  // warning
+      el::Color(0x1F22C55Eu),  // diff_add_bg (12%)
+      el::Color(0x1FF25A5Au),  // diff_del_bg (12%)
+      el::Color(0xFF1F3124u),  // file_diff_add_bg (--dsw-alias-file-diff-added-bg)
+      el::Color(0xFF41C977u),  // file_diff_add_marker (--dsw-alias-file-diff-added-marker)
+      el::Color(0xFF3C1F1Bu),  // file_diff_del_bg (--dsw-alias-file-diff-deleted-bg)
+      el::Color(0xFFFA423Eu),  // file_diff_del_marker (--dsw-alias-file-diff-deleted-marker)
+      el::Color(0xFFF9FAFBu),  // btn_primary_fill (dark: #F9FAFB)
+      el::Color(0xFF0F1115u),  // btn_primary_fg (dark: #0F1115)
+      el::Color(0xFFEBEEF2u),  // btn_primary_hover
+      el::Color(0x26F25A5Au),  // hover_danger (15%)
+      el::Color(0xFF43454Au),  // nav_active_bg (dark: neutral-bluish-750)
+      el::Color(0xFFADB2B8u),  // border_selected (neutral-bluish-400)
+      el::Color(0xFFADB2B8u),  // switch_thumb_off (dark: neutral-bluish-400)
+  };
+  static const DshPalette kLight{
       el::Color(0xFFFFFFFFu),  // bg_canvas
       el::Color(0xFFF9FAFBu),  // bg_sidebar
       el::Color(0xFFFFFFFFu),  // bg_surface
@@ -105,6 +104,7 @@ DshPalette dshPalette(bool dark) noexcept {
       el::Color(0x80FFFFFFu),  // bg_card_tile
       el::Color(0x0F263148u),  // bg_hover (rgba(38,49,72,0.06))
       el::Color(0x1A263148u),  // bg_active (rgba(38,49,72,0.10))
+      el::Color(0x0A000000u),  // bg_skeleton (rgba(0,0,0,0.04))
       el::Color(0xFFEDF3FEu),  // bg_user_bubble
       el::Color(0xFFE4EDFDu),  // bg_preview_badge
       el::Color(0xFF0E3074u),  // text_preview_badge
@@ -139,6 +139,7 @@ DshPalette dshPalette(bool dark) noexcept {
       el::Color(0xFFADB2B8u),  // border_selected (neutral-bluish-400)
       el::Color(0xFFFFFFFFu),  // switch_thumb_off (light: #FFFFFF)
   };
+  return dark ? kDark : kLight;
 }
 
 el::TokenId hoverCardSecondaryToken() {

@@ -581,6 +581,15 @@ std::vector<CornerOverlaySnapshot> UiContributionStore::listCornerOverlays() con
   return out;
 }
 
+bool UiContributionStore::hasAnySessionBadges() const {
+  std::scoped_lock lk(mu_);
+  for (const auto& pid : plugin_order_) {
+    auto it = live_.find(pid);
+    if (it != live_.end() && !it->second.session_badges.empty()) return true;
+  }
+  return false;
+}
+
 std::vector<SessionBadgeItem> UiContributionStore::sessionBadgesFor(std::string_view session_id) const {
   std::vector<SessionBadgeItem> out;
   if (session_id.empty()) return out;

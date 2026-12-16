@@ -11,13 +11,44 @@
 
 namespace dsh::ui {
 
+SessionRowBadge resolveSessionRowBadge(const std::shared_ptr<AppController>& ctrl,
+                                       const SessionListRow& row,
+                                       const SidebarFrameCtx& frame_ctx) noexcept {
+  SessionRowBadge out;
+  out.show_schedule_mark = (!row.archived && row.has_schedule);
+  if (row.archived) {
+    out.dot = SessionDotState::Idle;
+    return out;
+  }
+
+  const bool is_active = (row.id == ctrl->activeSessionId());
+  if ((is_active && ctrl->pendingApproval().has_value()) || row.pending_interaction == "approval") {
+    out.dot = SessionDotState::Warning;
+    out.compact_pending_label = ctrl->tr(L"待审批", L"Approve");
+  } else if ((is_active && ctrl->pendingPlanReview().has_value()) || row.pending_interaction == "plan") {
+    out.dot = SessionDotState::Warning;
+    out.compact_pending_label = ctrl->tr(L"计划待审", L"Review");
+  } else if ((is_active && ctrl->pendingUserQuestion().has_value()) || row.pending_interaction == "question") {
+    out.dot = SessionDotState::Warning;
+    out.compact_pending_label = ctrl->tr(L"待回答", L"Reply");
+  } else if (frame_ctx.isSessionLive(row)) {
+    out.dot = SessionDotState::Ongoing;
+  } else if (row.failed) {
+    out.dot = SessionDotState::Error;
+  } else if (row.unread) {
+    out.dot = SessionDotState::Done;
+  }
+  return out;
+}
+
 ResolvedSessionStatus resolveSessionStatus(const std::shared_ptr<AppController>& ctrl,
-                                           const SessionListRow& row) {
+                                           const SessionListRow& row,
+                                           const SidebarFrameCtx& frame_ctx) {
   ResolvedSessionStatus out;
   out.show_schedule_mark = (!row.archived && row.has_schedule);
 
   const bool is_active = (row.id == ctrl->activeSessionId());
-  const bool running_live = ctrl->isSessionActivelyExecuting(row.id);
+  const bool running_live = frame_ctx.isSessionExecuting(row);
 
   // 1) 待交互状态（最高优先级）
   if ((is_active && ctrl->pendingApproval().has_value()) || row.pending_interaction == "approval") {
@@ -60,7 +91,7 @@ ResolvedSessionStatus resolveSessionStatus(const std::shared_ptr<AppController>&
   return out;
 }
 
-void renderSessionLeadingSlot(const DshPalette& pal, const ResolvedSessionStatus& st) {
+void renderSessionLeadingSlot(const DshPalette& pal, const SessionRowBadge& badge) {
   el::ui::Box(
       el::Mod()
           .fixedWidth(16.f)
@@ -68,14 +99,14 @@ void renderSessionLeadingSlot(const DshPalette& pal, const ResolvedSessionStatus
           .alignItems(el::Align::Center)
           .justifyContent(el::Justify::Center),
       [&]() {
-        if (st.dot != SessionDotState::Idle) {
+        if (badge.dot != SessionDotState::Idle) {
           // 对齐原版 StateDot.module.css：Ongoing 使用中性灰 tertiary，Done 使用绿色
           el::Color dot_col = pal.text_tertiary;
-          if (st.dot == SessionDotState::Warning) dot_col = pal.warning;
-          else if (st.dot == SessionDotState::Done) dot_col = pal.done_dot;
-          else if (st.dot == SessionDotState::Error) dot_col = pal.danger;
-          renderStateDot(st.dot, dot_col, 16.f);
-        } else if (st.show_schedule_mark) {
+          if (badge.dot == SessionDotState::Warning) dot_col = pal.warning;
+          else if (badge.dot == SessionDotState::Done) dot_col = pal.done_dot;
+          else if (badge.dot == SessionDotState::Error) dot_col = pal.danger;
+          renderStateDot(badge.dot, dot_col, 0.f);
+        } else if (badge.show_schedule_mark) {
           renderDshIcon(DshIcon::CalendarClock, 12.f, pal.text_muted);
         }
       });
@@ -93,34 +124,46 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                           const std::shared_ptr<SidebarFlipTracker>& flip,
                           float flip_slot_y,
                           el::State<el::NodeRef> scroll_node,
-                          const std::shared_ptr<SidebarScrollHandoff>& handoff) {
+                          const std::shared_ptr<SidebarScrollHandoff>& handoff,
+                          const SidebarFrameCtx& frame_ctx) {
   auto hovered = el::ui::UseState(false);
+  auto keyboard_focused = el::ui::UseState(false);
   auto ctx_open = el::ui::UseState(false);
   auto dd_open = el::ui::UseState(false);
   auto last_click_ms = el::ui::UseState(0.0);
+  auto flash_tick = usePaintTick();
+  const DshPalette* pal_ptr = &pal;
 
-  if (ctx_open.get()) hc_group->keepMenuAlive("s-ctx:" + row.id);
-  if (dd_open.get()) hc_group->keepMenuAlive("s-dd:" + row.id);
-  const bool any_row_menu_open = ctx_open.get() || dd_open.get();
-  const float pad_left = indented ? (20.f + static_cast<float>(tree_depth) * 12.f) : 9.f;
-  const ResolvedSessionStatus st = resolveSessionStatus(ctrl, row);
+  if (ctx_open.peek()) hc_group->keepMenuAlive("s-ctx:" + row.id);
+  if (dd_open.peek()) hc_group->keepMenuAlive("s-dd:" + row.id);
+  const bool any_row_menu_open_peek = ctx_open.peek() || dd_open.peek();
+  const bool is_blank = row.blank;
+  const std::wstring_view display_title =
+      is_blank ? ctrl->tr(L"新会话", L"New Session") : std::wstring_view(row.title);
+  const float pad_left = kSidebarRowPadL + (indented ? static_cast<float>(tree_depth) * kSidebarDepthStep : 0.f);
+  const SessionRowBadge badge = resolveSessionRowBadge(ctrl, row, frame_ctx);
   const double now_ms = el::animationNowMs();
   const std::string flip_key = "s:" + row.id;
   const SidebarFlipTracker::RowMotion motion =
-      flip ? flip->stepRow(flip_key, flip_slot_y, now_ms) : SidebarFlipTracker::RowMotion{};
+      flip ? flip->stepRow(flip_key, flip_slot_y, now_ms, pad_left, display_title, false, false, false)
+           : SidebarFlipTracker::RowMotion{};
 
-  // 收集外部插件注册到 session.context 的上下文菜单项（0ms 本地 when 条件求值）
-  auto sess_plugin_menus = std::make_shared<std::unordered_map<std::wstring, plugin::ContributedMenuItem>>();
-  if (auto cstore = ctrl->uiPluginHost().uiContributions()) {
+  // 直接消费单帧共享插件快照，零锁表零深拷贝
+  std::shared_ptr<std::unordered_map<std::wstring, plugin::ContributedMenuItem>> sess_plugin_menus;
+  const auto& raw_sess_menus = frame_ctx.sessionPluginMenus();
+  if (!is_blank && !raw_sess_menus.empty()) {
     PluginMenuEvalCtx sctx;
-    sctx.in_group_mode = !ctrl->activePluginGroupModeId().empty();
-    sctx.has_groups = !cstore->listSidebarGroupModes().empty();
+    sctx.in_group_mode = !frame_ctx.active_plugin_mode_id.empty();
+    sctx.has_groups = frame_ctx.hasAnyGroups();
     sctx.is_remote = row.cwd.starts_with("ssh://");
     sctx.is_archived = row.archived;
     sctx.is_pinned = row.pinned;
-    sctx.is_running = ctrl->isSessionRunningLive(row.id);
-    for (const auto& pm : cstore->listMenus("session.context")) {
+    sctx.is_running = frame_ctx.isSessionLive(row);
+    for (const auto& pm : raw_sess_menus) {
       if (!evalPluginMenuWhen(pm.when, sctx)) continue;
+      if (!sess_plugin_menus) {
+        sess_plugin_menus = std::make_shared<std::unordered_map<std::wstring, plugin::ContributedMenuItem>>();
+      }
       const std::wstring wkey = L"spm:" + utf::utf8ToWide(pm.plugin_id + ":" + pm.menu_id);
       (*sess_plugin_menus)[wkey] = pm;
     }
@@ -137,105 +180,81 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
     else if (cmd == L"archive") {
       if (is_arch) ctrl->setSessionArchived(sid, false);
       else ctrl->requestArchiveSession(sid);
-    } else if (auto it = sess_plugin_menus->find(cmd); it != sess_plugin_menus->end()) {
-      ctrl->uiPluginHost().dispatchSlotAction(it->second.plugin_id, "session.context", it->second.action_id,
-                                              {{"menuId", it->second.menu_id},
-                                               {"sessionId", sid},
-                                               {"title", utf::wideToUtf8(title)},
-                                               {"cwd", cwd},
-                                               {"archived", is_arch},
-                                               {"pinned", is_pin}});
+    } else if (sess_plugin_menus) {
+      if (auto it = sess_plugin_menus->find(cmd); it != sess_plugin_menus->end()) {
+        ctrl->uiPluginHost().dispatchSlotAction(it->second.plugin_id, "session.context", it->second.action_id,
+                                                {{"menuId", it->second.menu_id},
+                                                 {"sessionId", sid},
+                                                 {"title", utf::wideToUtf8(title)},
+                                                 {"cwd", cwd},
+                                                 {"archived", is_arch},
+                                                 {"pinned", is_pin}});
+      }
     }
   };
 
-  // 对齐原版 context-menus.tsx：3 组菜单（操作 | 复制 Session ID | 归档会话）+ 动态快捷键提示，归档为常规字色
-  const auto& cfg = ctrl->config();
-  std::vector<SidebarMenuSpec> row_specs;
-  if (!row.archived) {
-    row_specs.push_back({L"pin",
-                         row.pinned ? std::wstring(ctrl->tr(L"取消置顶", L"Unpin session"))
-                                    : std::wstring(ctrl->tr(L"置顶会话", L"Pin session")),
-                         row.pinned ? DshIcon::PinFilled : DshIcon::PinOutline, false, false, {}});
-  }
-  row_specs.push_back({L"open_dock", std::wstring(ctrl->tr(L"在侧栏打开", L"Open in sidebar")),
-                       DshIcon::PanelRight, false, false, {}});
-  row_specs.push_back({L"rename", std::wstring(ctrl->tr(L"重命名", L"Rename")), DshIcon::EditPen,
-                       false, false, formatShortcutDisplay(cfg, "session.rename")});
-  if (!row.archived) {
-    row_specs.push_back({L"unread",
-                         row.unread ? std::wstring(ctrl->tr(L"标为已读", L"Mark as read"))
-                                    : std::wstring(ctrl->tr(L"标为未读", L"Mark as unread")),
-                         row.unread ? DshIcon::MailRead : DshIcon::MailUnread, false, false,
-                         formatShortcutDisplay(cfg, "session.toggleRead")});
-  }
-  row_specs.push_back({L"fork", std::wstring(ctrl->tr(L"分叉会话", L"Fork session")), DshIcon::GitFork,
-                       false, false, formatShortcutDisplay(cfg, "session.fork")});
-  row_specs.push_back({L"copy_id", std::wstring(ctrl->tr(L"复制 Session ID", L"Copy Session ID")),
-                       DshIcon::Copy, true, false, {}});
-  if (auto cstore = ctrl->uiPluginHost().uiContributions(); cstore && !sess_plugin_menus->empty()) {
-    bool first_pm = true;
-    for (const auto& pm : cstore->listMenus("session.context")) {
-      const std::wstring wkey = L"spm:" + utf::utf8ToWide(pm.plugin_id + ":" + pm.menu_id);
-      if (!sess_plugin_menus->contains(wkey)) continue;
-      const std::wstring wlbl = utf::utf8ToWide(
-          ctrl->isEnglish() ? (pm.label_en.empty() ? pm.label_zh : pm.label_en) : pm.label_zh);
-      row_specs.push_back({wkey, wlbl, DshIcon::Puzzle, pm.divided || first_pm, pm.danger, {}, pm.disabled,
-                           pm.icon.empty() ? "puzzle" : pm.icon});
-      first_pm = false;
-    }
-  }
-  row_specs.push_back({L"archive",
-                       row.archived ? std::wstring(ctrl->tr(L"取消归档", L"Unarchive"))
-                                    : std::wstring(ctrl->tr(L"归档会话", L"Archive session")),
-                       row.archived ? DshIcon::Unarchive : DshIcon::ArchiveBox, true, false,
-                       row.archived ? std::wstring{} : formatShortcutDisplay(cfg, "session.archive")});
-
+  // 对齐原版 context-menus.tsx：3 组菜单（操作 | 复制 Session ID | 归档会话）；空白行跳过菜单规格构建
+  auto row_specs = std::make_shared<std::vector<SidebarMenuSpec>>();
   std::vector<el::ui::ContextMenuItem> ctx_items;
-  fillDropdownAndContextItems(row_specs, nullptr, &ctx_items);
+  if (!is_blank) {
+    row_specs->reserve(8);
+    if (!row.archived) {
+      row_specs->push_back({L"pin",
+                            row.pinned ? std::wstring(ctrl->tr(L"取消置顶", L"Unpin session"))
+                                       : std::wstring(ctrl->tr(L"置顶会话", L"Pin session")),
+                            row.pinned ? DshIcon::PinFilled : DshIcon::PinOutline, false, false, {}});
+    }
+    row_specs->push_back({L"open_dock", std::wstring(ctrl->tr(L"在侧栏打开", L"Open in sidebar")),
+                          DshIcon::PanelRight, false, false, {}});
+    row_specs->push_back({L"rename", std::wstring(ctrl->tr(L"重命名", L"Rename")), DshIcon::EditPen,
+                          false, false, frame_ctx.sc_rename});
+    if (!row.archived) {
+      row_specs->push_back({L"unread",
+                            row.unread ? std::wstring(ctrl->tr(L"标为已读", L"Mark as read"))
+                                       : std::wstring(ctrl->tr(L"标为未读", L"Mark as unread")),
+                            row.unread ? DshIcon::MailRead : DshIcon::MailUnread, false, false,
+                            frame_ctx.sc_toggle_read});
+    }
+    row_specs->push_back({L"fork", std::wstring(ctrl->tr(L"分叉会话", L"Fork session")), DshIcon::GitFork,
+                          false, false, frame_ctx.sc_fork});
+    row_specs->push_back({L"copy_id", std::wstring(ctrl->tr(L"复制 Session ID", L"Copy Session ID")),
+                          DshIcon::Copy, true, false, {}});
+    if (sess_plugin_menus && !sess_plugin_menus->empty()) {
+      bool first_pm = true;
+      for (const auto& pm : raw_sess_menus) {
+        const std::wstring wkey = L"spm:" + utf::utf8ToWide(pm.plugin_id + ":" + pm.menu_id);
+        if (!sess_plugin_menus->contains(wkey)) continue;
+        const std::wstring wlbl = utf::utf8ToWide(
+            ctrl->isEnglish() ? (pm.label_en.empty() ? pm.label_zh : pm.label_en) : pm.label_zh);
+        row_specs->push_back({wkey, wlbl, DshIcon::Puzzle, pm.divided || first_pm, pm.danger, {}, pm.disabled,
+                              pm.icon.empty() ? "puzzle" : pm.icon});
+        first_pm = false;
+      }
+    }
+    row_specs->push_back({L"archive",
+                          row.archived ? std::wstring(ctrl->tr(L"取消归档", L"Unarchive"))
+                                       : std::wstring(ctrl->tr(L"归档会话", L"Archive session")),
+                          row.archived ? DshIcon::Unarchive : DshIcon::ArchiveBox, true, false,
+                          row.archived ? std::wstring{} : frame_ctx.sc_archive});
+    fillDropdownAndContextItems(*row_specs, nullptr, &ctx_items);
+  }
 
   el::ui::ContextMenuProps cmp;
   cmp.items = &ctx_items;
   cmp.minWidth = 208.f;
+  cmp.disabled = is_blank;
   cmp.onVisibleChange = [ctx_open, hc_group, menu_id = "s-ctx:" + row.id](bool open) mutable {
     ctx_open.set(open);
     hc_group->setMenuOpen(menu_id, open);
   };
-  cmp.itemSlot = [pal, row_specs](const el::ui::ContextMenuItem& item) {
-    renderSidebarMenuItemRow(pal, row_specs, item.key, item.label, item.danger, item.disabled);
+  cmp.itemSlot = [pal_ptr, row_specs](const el::ui::ContextMenuItem& item) {
+    renderSidebarMenuItemRow(*pal_ptr, *row_specs, item.key, item.label, item.danger, item.disabled);
   };
   cmp.onCommand = runCmd;
 
-  const bool show_drop_before = (drag->active && drag->kind == SidebarDragState::Kind::Session &&
-                                 drag->scope_key == scope_key && drag->drop_target_id == row.id &&
-                                 !drag->drop_after);
-  const bool show_drop_after = (drag->active && drag->kind == SidebarDragState::Kind::Session &&
-                                drag->scope_key == scope_key && drag->drop_target_id == row.id &&
-                                drag->drop_after);
-
-  el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
-    if (show_drop_before) renderDropInsertionMarker(pal.accent);
-
-    const std::string hc_id = "s:" + row.id;
-    el::ui::PopoverProps pop;
-    pop.trigger = el::ui::PopoverTrigger::Hover;
-    pop.placement = el::Placement::RightStart;
-    pop.width = 244.f;
-    pop.paddingX = 16.f;
-    pop.paddingY = 12.f;
-    pop.anchorMargin = 8.f;
-    pop.showBorder = false;
-    pop.animate = false;
-    pop.customBg = HoverCardGroupState::kHoverCardBg;
-    pop.showAfter = hc_group->isWarm() ? 0 : 800;
-    pop.hideAfter = HoverCardGroupState::kHideGraceMs;
-    pop.showArrow = false;
-    pop.effect = el::ui::TooltipEffect::Dark;
-    pop.disabled = drag->active || any_row_menu_open || hc_group->hasOpenMenu();
-    pop.onReady = [hc_group, hc_id](std::function<void()> hide) {
-      hc_group->activate(hc_id, std::move(hide));
-    };
-    pop.onHide = [hc_group, hc_id]() { hc_group->deactivate(hc_id); };
-    pop.onPanelHoverChange = [hc_group, hc_id](bool ph) { hc_group->setPanelHovered(hc_id, ph); };
+  el::ui::Column(el::Mod().fillMaxWidth().padding(kSidebarRowInsetX, 0.f), [&]() {
+    const el::ui::PopoverProps pop =
+        makeSidebarHoverCardProps(hc_group, "s:" + row.id, drag->active || any_row_menu_open_peek);
 
     el::ui::Popover(
         pop,
@@ -243,22 +262,46 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
           el::ui::ContextMenu(
               cmp,
               [&]() {
-                const float flash_t = ctrl->revealFlashProgress(row.id, now_ms);
-                if (flash_t > 0.01f) el::requestCompose();
+                // 定位脉冲高亮在纯绘制期 drawOver + 30fps 局部脏区重绘，避免全窗重组
+                struct RevealFlashVisual : el::VisualBase {
+                  std::shared_ptr<AppController> ctrl;
+                  std::string sid;
+                  el::Color accent;
+                  std::shared_ptr<PaintTick> tick;
+                };
+                auto fvis = std::make_shared<RevealFlashVisual>();
+                fvis->ctrl = ctrl;
+                fvis->sid = row.id;
+                fvis->accent = pal.accent;
+                fvis->tick = flash_tick;
 
-                // 行外壳保留在 Scope 外，维持稳定的 NodeRef、FLIP 位姿与指针/拖拽事件处理
+                // 行外壳保留在 Scope 外，维持稳定的 NodeRef、FLIP 位姿、键盘焦点模态与拖拽事件处理
                 el::Modifier shell_mod = el::Mod()
                                              .fillMaxWidth()
                                              .fixedHeight(32.f)
+                                             .radius(12.f)
                                              .cursorShape(el::CursorShape::Hand);
                 if (std::fabs(motion.dy) > 0.25f) shell_mod.translate(0.f, motion.dy);
                 if (motion.opacity < 0.995f) shell_mod.opacity(motion.opacity);
 
-                const el::NodeRef row_ref = el::ui::Stack(
-                    std::move(shell_mod),
-                    [ctrl, id = row.id, cur_title = row.title, is_pinned = row.pinned,
-                     is_arch = row.archived, scope_key, hovered,
-                     last_click_ms, drag](el::Event& ev) mutable {
+                el::EmitSpec row_spec;
+                row_spec.kind = el::ComponentKind::Box;
+                row_spec.layout = el::LayoutKind::Stack;
+                row_spec.hitTestable = true;
+                row_spec.focusable = true;
+                row_spec.visual = fvis;
+                row_spec.drawOver = [](const void* vp, el::Canvas& cv) {
+                  const auto& v = *static_cast<const RevealFlashVisual*>(vp);
+                  const float t = v.ctrl->revealFlashProgress(v.sid, el::animationNowMs());
+                  if (t <= 0.01f) return;
+                  cv.fillRoundRect(v.bounds, 12.f, v.accent.withAlpha(0.16f * t));
+                  cv.strokeRoundRect(v.bounds.inset(0.5f), 12.f, v.accent.withAlpha(0.55f * t), 1.f);
+                  schedulePaintTick(v.tick, v.bounds, 1.f, 1.0 / 30.0);
+                };
+                row_spec.onEvent =
+                    [ctrl, id = row.id, cur_title = std::wstring(display_title), is_pinned = row.pinned,
+                     is_arch = row.archived, is_blank, scope_key, hovered, keyboard_focused,
+                     hc_group, last_click_ms, drag](el::Event& ev) mutable {
                       if (ev.type == el::EventType::PointerEnter) {
                         if (!hovered.peek()) hovered.set(true);
                         return false;
@@ -268,8 +311,42 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                         last_click_ms.mutate() = 0.0;  // 离开行重置双击计时，防跨行或失焦误触重命名
                         return false;
                       }
+                      if (ev.type == el::EventType::FocusIn) {
+                        // 列表容器捕获任意键 PointerDown 会调用 clearKeyboardFocus，从而区分键盘与鼠标焦点模态
+                        if (!keyboard_focused.peek()) keyboard_focused.set(true);
+                        hc_group->setKeyboardFocus([keyboard_focused]() mutable {
+                          if (keyboard_focused.valid() && keyboard_focused.peek()) {
+                            keyboard_focused.set(false);
+                          }
+                        });
+                        return false;
+                      }
+                      if (ev.type == el::EventType::FocusOut) {
+                        if (keyboard_focused.peek()) keyboard_focused.set(false);
+                        return false;
+                      }
+                      if (ev.type == el::EventType::KeyDown) {
+                        if (ev.vk == el::Key::kTab) {
+                          // 点击悬停行后按 Tab 进入行内子按钮时主动转为键盘焦点模态，防止移出鼠标导致子按钮卸载失焦
+                          if (!keyboard_focused.peek()) {
+                            keyboard_focused.set(true);
+                            hc_group->setKeyboardFocus([keyboard_focused]() mutable {
+                              if (keyboard_focused.valid() && keyboard_focused.peek()) {
+                                keyboard_focused.set(false);
+                              }
+                            });
+                          }
+                          return false;
+                        }
+                        if (!ev.ctrl && !ev.alt && !ev.shift &&
+                            (ev.vk == el::Key::kEnter || ev.vk == el::Key::kSpace)) {
+                          ctrl->selectSession(id);
+                          return true;
+                        }
+                        return false;
+                      }
                       if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                        if (!is_arch) {
+                        if (!is_arch && !is_blank) {
                           drag->kind = SidebarDragState::Kind::Session;
                           drag->active = false;
                           drag->drag_id = id;
@@ -285,8 +362,6 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                       }
                       if (ev.type == el::EventType::PointerMove) {
                         if (drag->kind == SidebarDragState::Kind::Session && drag->drag_id == id) {
-                          drag->pointer_x = ev.windowPos.x;
-                          drag->pointer_y = ev.windowPos.y;
                           // 向右拖出侧边栏边界时自动切换为跨栏会话拖放，支持直接投入输入框引用（@session:<id>）或右侧 Dock 打开
                           if (ev.windowPos.x > ctrl->sidebarWidth() - 4.f && !el::isDragging()) {
                             el::DragPayload payload;
@@ -300,11 +375,14 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                           }
                           if (!drag->active && std::abs(ev.windowPos.y - drag->start_y) > 5.f) {
                             drag->active = true;
+                            drag->notifyPreviewMove(ev.windowPos.x, ev.windowPos.y);
                             drag->updateDropTarget(ev.windowPos.y);
-                            el::requestCompose();
+                            drag->notifyTargetChange();
                           } else if (drag->active) {
-                            drag->updateDropTarget(ev.windowPos.y);
-                            el::requestCompose();
+                            drag->notifyPreviewMove(ev.windowPos.x, ev.windowPos.y);
+                            if (drag->updateDropTarget(ev.windowPos.y)) {
+                              drag->notifyTargetChange();
+                            }
                           }
                         }
                         return false;
@@ -313,7 +391,7 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                         if (ev.button != 0) {
                           if (drag->kind == SidebarDragState::Kind::Session && drag->drag_id == id) {
                             drag->reset();
-                            el::requestCompose();
+                            drag->notifyTargetChange();
                             return true;
                           }
                           return false;
@@ -333,7 +411,7 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                         }
                         if (!ev.bounds.contains(ev.windowPos)) return true;
                         const double now = el::animationNowMs();
-                        if (!is_arch && now - last_click_ms.peek() < 320.0) {
+                        if (!is_arch && !is_blank && now - last_click_ms.peek() < 320.0) {
                           last_click_ms.mutate() = 0.0;
                           ctrl->openRenameForSession(id);
                           return true;
@@ -343,31 +421,34 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                         return true;
                       }
                       return false;
-                    },
+                    };
+
+                const el::NodeRef row_ref = el::Emit(
+                    row_spec,
+                    std::move(shell_mod),
                     [&]() {
-                      // 仅将依赖 hovered.get() 的行内视觉与悬停动作区隔离在内层 Scope，避免单行悬停重绘整棵侧栏
+                      // 仅将依赖 hovered/keyboard_focused/菜单开关的行内视觉与悬停动作区隔离在内层 Scope
                       el::ui::Scope([&]() {
-                        const bool is_hover = hovered.get() || any_row_menu_open;
-                        el::Color row_bg = (selected || is_hover) ? pal.bg_hover : el::Color(0u);
-                        if (flash_t > 0.01f) {
-                          const el::Color base_bg =
-                              (row_bg.a() > 0) ? compositeOver(row_bg, pal.bg_sidebar) : pal.bg_sidebar;
-                          row_bg = compositeOver(pal.accent.withAlpha(0.16f * flash_t), base_bg);
-                        }
+                        const bool any_row_menu_open = ctx_open.get() || dd_open.get();
+                        const bool is_hover = hovered.get() || any_row_menu_open || keyboard_focused.get();
+                        const el::Color row_bg = (selected || is_hover) ? pal.bg_hover : el::Color(0u);
                         const el::Color fade_bg =
-                            (row_bg.a() > 0) ? compositeOver(row_bg, pal.bg_sidebar) : pal.bg_sidebar;
+                            (row_bg.a() > 0) ? row_bg.compositeOver(pal.bg_sidebar) : pal.bg_sidebar;
 
                         el::Modifier row_mod = el::Mod()
                                                    .fillMaxSize()
                                                    .background(row_bg)
                                                    .radius(12.f)
-                                                   .padding(pad_left, 0.f, 6.f, 0.f)
+                                                   .padding(pad_left, 0.f, 8.f, 0.f)
                                                    .gapSize(6.f)
                                                    .alignItems(el::Align::Center);
-                        if (flash_t > 0.01f) row_mod.border(pal.accent.withAlpha(0.55f * flash_t), 1.f);
 
                         el::ui::Row(std::move(row_mod), [&]() {
-                          renderSessionLeadingSlot(pal, st);
+                          if (is_blank) {
+                            el::ui::Box(el::Mod().fixedWidth(16.f).fixedHeight(16.f));
+                          } else {
+                            renderSessionLeadingSlot(pal, badge);
+                          }
 
                           // 对齐原版 Rows.module.css：会话标题保持常规字重 400
                           el::FontSpec rf = el::Tok::font(el::Tk::kFontBase);
@@ -375,16 +456,16 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                           rf.weight = 400;
                           const el::TokenId title_tok =
                               row.archived ? el::Tk::kColorTextPlaceholder : el::Tk::kColorTextPrimary;
-                          renderHoverMarqueeText(row.title, rf, title_tok, is_hover,
+                          renderHoverMarqueeText(display_title, rf, title_tok, is_hover,
                                                  el::Mod().growWeight(1.f), fade_bg);
 
-                          if (is_hover) {
-                            // 对齐原版 .rowActions：12px 间距、14px 图标、无蓝色染标
+                          if (!is_blank && is_hover) {
+                            // 对齐原版紧凑 .rowActions：20px 命中盒 + 8px 间距，释放更多标题可视宽度
                             el::ui::Row(
-                                el::Mod().gapSize(12.f).alignItems(el::Align::Center).padding(6.f, 0.f, 0.f, 0.f),
+                                el::Mod().gapSize(8.f).alignItems(el::Align::Center).padding(4.f, 0.f, 0.f, 0.f),
                                 [&]() {
                                   std::vector<el::ui::DropdownItem> d_items;
-                                  fillDropdownAndContextItems(row_specs, &d_items, nullptr);
+                                  fillDropdownAndContextItems(*row_specs, &d_items, nullptr);
 
                                   el::ui::DropdownProps dp;
                                   dp.items = &d_items;
@@ -394,12 +475,12 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                                     dd_open.set(open);
                                     hc_group->setMenuOpen(menu_id, open);
                                   };
-                                  dp.itemSlot = [pal, row_specs](const el::ui::DropdownItem& item) {
-                                    renderSidebarMenuItemRow(pal, row_specs, item.key, item.label, item.danger, item.disabled);
+                                  dp.itemSlot = [pal_ptr, row_specs](const el::ui::DropdownItem& item) {
+                                    renderSidebarMenuItemRow(*pal_ptr, *row_specs, item.key, item.label, item.danger, item.disabled);
                                   };
                                   dp.onCommand = runCmd;
                                   el::ui::Dropdown(dp, [&]() {
-                                    renderRowInlineIconBtn(24.f, DshIcon::MoreHorizontal, 14.f,
+                                    renderRowInlineIconBtn(20.f, DshIcon::MoreHorizontal, 14.f,
                                                            pal.text_tertiary, pal.text_primary, nullptr);
                                   });
 
@@ -410,7 +491,7 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                                       el::Placement::BelowEnd,
                                       [&]() {
                                         renderRowInlineIconBtn(
-                                            24.f, row.archived ? DshIcon::Unarchive : DshIcon::ArchiveBox,
+                                            20.f, row.archived ? DshIcon::Unarchive : DshIcon::ArchiveBox,
                                             14.f, pal.text_tertiary, pal.text_primary,
                                             [ctrl, sid = row.id, is_arch = row.archived]() {
                                               if (is_arch) ctrl->setSessionArchived(sid, false);
@@ -426,17 +507,17 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                                         el::Placement::BelowEnd,
                                         [&]() {
                                           renderRowInlineIconBtn(
-                                              24.f, row.pinned ? DshIcon::PinFilled : DshIcon::PinOutline,
+                                              20.f, row.pinned ? DshIcon::PinFilled : DshIcon::PinOutline,
                                               14.f, pal.text_tertiary, pal.text_primary,
                                               [ctrl, sid = row.id]() { ctrl->togglePinSession(sid); });
                                         },
                                         {}, 500, row_tip_disabled);
                                   }
                                 });
-                          } else {
-                            // 对齐原版 Rows.module.css：标题与右侧微标/时间/置顶区保持 12px 间距
+                          } else if (!is_blank) {
+                            // 对齐原版 Rows.module.css：标题与右侧微标/时间/置顶区保持视觉留白；无徽标插件时零锁跳过
                             const auto session_badges =
-                                ctrl->uiPluginHost().uiContributions()
+                                (frame_ctx.hasSessionBadges() && ctrl->uiPluginHost().uiContributions())
                                     ? ctrl->uiPluginHost().uiContributions()->sessionBadgesFor(row.id)
                                     : std::vector<plugin::SessionBadgeItem>{};
                             el::ui::Row(
@@ -451,16 +532,16 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                                       el::ui::Box(el::Mod().fixedWidth(7.f).fixedHeight(7.f).background(bcol).radius(3.5f));
                                     }
                                   }
-                                  if (!st.compact_pending_label.empty()) {
+                                  if (!badge.compact_pending_label.empty()) {
                                     el::FontSpec pf = el::Tok::font(el::Tk::kFontBase);
                                     pf.size = 10.f;
                                     pf.weight = 400;
-                                    el::ui::TextProps pp{st.compact_pending_label, el::Tk::kFontBase,
+                                    el::ui::TextProps pp{badge.compact_pending_label, el::Tk::kFontBase,
                                                          el::Tk::kColorTextPlaceholder};
                                     pp.fontSpec = &pf;
                                     el::ui::Text(pp);
                                   } else {
-                                    const std::wstring age = ctrl->formatRelativeAge(row.modified_ms);
+                                    const std::wstring age = ctrl->formatRelativeAge(row.modified_ms, frame_ctx.now_epoch_ms);
                                     if (!age.empty()) {
                                       el::FontSpec af = el::Tok::font(el::Tk::kFontBase);
                                       af.size = 10.f;
@@ -479,7 +560,7 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                       });
                     });
                 drag->registerRow(SidebarDragState::Kind::Session, row.id, scope_key, {},
-                                  row.pinned, !row.archived, row_ref);
+                                  row.pinned, !row.archived && !is_blank, row_ref, {}, is_blank);
 
                 // 定位或搜索选中后将目标会话居中滚入可见视口，并同步交接器偏移
                 if (row_ref.valid() && ctrl->pendingRevealSessionId() == row.id) {
@@ -494,110 +575,22 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                           std::max(0.f, cur + (rr.y + rr.h * 0.5f) - (sr.y + sr.h * 0.5f));
                       el::setScrollOffset(sref, target);
                       if (handoff) handoff->list_scroll_y = el::nodeScrollOffset(sref);
-                      el::requestCompose();
+                      if (handoff) handoff->notifyChanged();
                     } else if (row_ref.valid()) {
                       el::scrollNodeIntoView(row_ref, 24.f);
-                      el::requestCompose();
+                      if (handoff) handoff->notifyChanged();
                     }
                   });
                 }
               },
               el::Mod().fillMaxWidth());
         },
-        [&]() { renderSessionHoverCardContent(ctrl, pal, row, st); });
-
-    if (show_drop_after) renderDropInsertionMarker(pal.accent);
-  });
-}
-
-void renderSearchResultItemRow(const std::shared_ptr<AppController>& ctrl,
-                               const DshPalette& pal,
-                               const SessionListRow& row,
-                               bool selected) {
-  auto hovered = el::ui::UseState(false);
-  const ResolvedSessionStatus st = resolveSessionStatus(ctrl, row);
-  const float ws_max_w = std::max(64.f, (ctrl->sidebarWidth() - 56.f) * 0.4f);
-
-  el::ui::Stack(
-      el::Mod().fillMaxWidth().minSize(0.f, 48.f).cursorShape(el::CursorShape::Hand),
-      [ctrl, id = row.id, hovered](el::Event& ev) mutable {
-        if (ev.type == el::EventType::PointerEnter) {
-          if (!hovered.peek()) hovered.set(true);
-        } else if (ev.type == el::EventType::PointerLeave) {
-          if (hovered.peek()) hovered.set(false);
-        } else if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-          ctrl->revealAndSelectSession(id);
-          return true;
-        }
-        return false;
-      },
-      [&]() {
-        // 内层 Scope 隔离搜索结果行悬停背景与取消归档按钮，避免指针划过重建整页搜索列表
-        el::ui::Scope([&]() {
-          const bool is_hover = hovered.get();
-          const el::Color row_bg = (selected || is_hover) ? pal.bg_hover : el::Color(0u);
-          el::ui::Column(
-              el::Mod()
-                  .fillMaxWidth()
-                  .minSize(0.f, 48.f)
-                  .background(row_bg)
-                  .radius(16.f)
-                  .padding(9.f, 4.f)
-                  .gapSize(2.f)
-                  .justifyContent(el::Justify::Center),
-              [&]() {
-                el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
-                  renderSessionLeadingSlot(pal, st);
-                  el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
-                  tf.size = 14.f;
-                  tf.weight = 400;
-                  el::ui::TextProps tp{row.title, el::Tk::kFontBase,
-                                       row.archived ? el::Tk::kColorTextPlaceholder : el::Tk::kColorTextPrimary};
-                  tp.fontSpec = &tf;
-                  tp.maxLines = 1;
-                  tp.ellipsis = true;
-                  el::ui::Text(tp, el::Mod().growWeight(1.f));
-
-                  if (row.archived && is_hover) {
-                    renderDshTooltip(
-                        ctrl->tr(L"取消归档", L"Unarchive"),
-                        el::Placement::BelowEnd,
-                        [&]() {
-                          renderRowInlineIconBtn(
-                              20.f, DshIcon::Unarchive, 14.f, pal.text_tertiary, pal.text_primary,
-                              [ctrl, sid = row.id]() { ctrl->setSessionArchived(sid, false); });
-                        });
-                  }
-                });
-
-                // 对齐原版 Rows.module.css .searchResultMeta：工作区名（最多 40% 宽）与内容摘要分列 6px 间距，不拼点号
-                el::ui::Row(
-                    el::Mod().fillMaxWidth().padding(22.f, 0.f, 0.f, 0.f).gapSize(6.f).alignItems(el::Align::Center),
-                    [&]() {
-                      const std::wstring ws_lbl = row.workspace_label.empty()
-                                                      ? std::wstring(ctrl->tr(L"未分组", L"Ungrouped"))
-                                                      : row.workspace_label;
-                      el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
-                      sf.size = 12.f;
-                      el::ui::TextProps wp{ws_lbl, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-                      wp.fontSpec = &sf;
-                      wp.maxLines = 1;
-                      wp.ellipsis = true;
-                      if (row.search_snippet.empty()) {
-                        el::ui::Text(wp, el::Mod().fillMaxWidth());
-                      } else {
-                        el::ui::Text(wp, el::Mod().maxSize(ws_max_w, 22.f));
-                        el::ui::TextProps sp{row.search_snippet, el::Tk::kFontBase,
-                                             row.archived ? el::Tk::kColorTextPlaceholder : el::Tk::kColorTextSecondary};
-                        sp.fontSpec = &sf;
-                        sp.maxLines = 1;
-                        sp.ellipsis = true;
-                        el::ui::Text(sp, el::Mod().growWeight(1.f));
-                      }
-                    });
-              });
+        [&]() {
+          // 仅在悬浮卡片实际展开时按需构造详细状态栈，常规列表帧零字符串分配
+          const ResolvedSessionStatus full_st = resolveSessionStatus(ctrl, row, frame_ctx);
+          renderSessionHoverCardContent(ctrl, pal, row, full_st);
         });
-      });
+  });
 }
 
 // 渲染单个工作区分组标题行（实心三角旋转箭头、... 菜单 + 右键菜单、+ 新会话、800ms 深色 HoverCard、FLIP 与拖拽排序）
@@ -611,45 +604,57 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
                              const std::shared_ptr<SidebarFlipTracker>& flip,
                              float flip_slot_y,
                              std::function<void()> on_before_collapse,
-                             const std::string& plugin_group_id) {
+                             const SidebarFrameCtx& frame_ctx,
+                             const std::string& plugin_group_id,
+                             int depth_override,
+                             const std::string* parent_key_override) {
   auto hovered = el::ui::UseState(false);
   auto ctx_open = el::ui::UseState(false);
   auto dd_open = el::ui::UseState(false);
+  const DshPalette* pal_ptr = &pal;
   const std::string ws_ctx_id = "ws-ctx:" + group.key;
   const std::string ws_dd_id = "ws-dd:" + group.key;
-  if (ctx_open.get()) hc_group->keepMenuAlive(ws_ctx_id);
-  if (dd_open.get()) hc_group->keepMenuAlive(ws_dd_id);
-  const bool any_row_menu_open = ctx_open.get() || dd_open.get();
+  if (ctx_open.peek()) hc_group->keepMenuAlive(ws_ctx_id);
+  if (dd_open.peek()) hc_group->keepMenuAlive(ws_dd_id);
+  const bool any_row_menu_open_peek = ctx_open.peek() || dd_open.peek();
   const bool can_manage = (group.key != "__ungrouped__");
   const bool is_ssh_ws = group.path.starts_with("ssh://");
   const bool can_reveal = !is_ssh_ws && !group.path.empty();
-  const float pad_left = 9.f + static_cast<float>(group.depth) * 12.f;
+  const int eff_depth = (depth_override >= 0) ? depth_override : group.depth;
+  const std::string& eff_parent_key = parent_key_override ? *parent_key_override : group.parent_key;
+  const float pad_left = kSidebarRowPadL + static_cast<float>(eff_depth) * kSidebarDepthStep;
   const double now_ms = el::animationNowMs();
   const std::string flip_key = "ws:" + group.key;
   const SidebarFlipTracker::RowMotion motion =
-      flip ? flip->stepRow(flip_key, flip_slot_y, now_ms) : SidebarFlipTracker::RowMotion{};
-  const std::wstring new_sess_sc = formatShortcutDisplay(ctrl->config(), "session.new");
+      flip ? flip->stepRow(flip_key, flip_slot_y, now_ms, pad_left, group.name, true, is_ssh_ws, expanded)
+           : SidebarFlipTracker::RowMotion{};
+  const std::wstring& new_sess_sc = frame_ctx.sc_new_session;
 
-  // 收集外部插件注册到 workspace.context 的上下文菜单项（如「移至分类…」）
-  auto ws_plugin_menus = std::make_shared<std::unordered_map<std::wstring, plugin::ContributedMenuItem>>();
+  // 直接消费单帧共享插件快照，零锁表零深拷贝
+  std::shared_ptr<std::unordered_map<std::wstring, plugin::ContributedMenuItem>> ws_plugin_menus;
+  const auto& raw_ws_menus = frame_ctx.workspacePluginMenus();
   std::string resolved_group_id = plugin_group_id;
-  if (auto cstore = ctrl->uiPluginHost().uiContributions(); cstore && can_manage) {
-    const std::string active_mode = ctrl->activePluginGroupModeId();
-    bool has_any_groups = false;
-    for (const auto& m : cstore->listSidebarGroupModes()) {
-      if (!m.groups.empty()) has_any_groups = true;
-      if (resolved_group_id.empty() && (active_mode.empty() || m.full_mode_id == active_mode)) {
-        resolved_group_id = plugin::UiContributionStore::resolveWorkspaceGroup(m, group.workspace_id, group.key);
+  if (can_manage && !raw_ws_menus.empty()) {
+    const std::string& active_mode = frame_ctx.active_plugin_mode_id;
+    if (resolved_group_id.empty()) {
+      for (const auto& m : frame_ctx.groupModes()) {
+        if (active_mode.empty() || m.full_mode_id == active_mode) {
+          resolved_group_id = plugin::UiContributionStore::resolveWorkspaceGroup(m, group.workspace_id, group.key);
+          if (!resolved_group_id.empty()) break;
+        }
       }
     }
     PluginMenuEvalCtx wctx;
-    wctx.has_groups = has_any_groups;
+    wctx.has_groups = frame_ctx.hasAnyGroups();
     wctx.in_group_mode = !active_mode.empty();
     wctx.in_drill_mode = !active_mode.empty() && ctrl->sidebarGroupView() == "drill";
     wctx.is_assigned = !resolved_group_id.empty();
     wctx.is_remote = is_ssh_ws;
-    for (const auto& pm : cstore->listMenus("workspace.context")) {
+    for (const auto& pm : raw_ws_menus) {
       if (!evalPluginMenuWhen(pm.when, wctx)) continue;
+      if (!ws_plugin_menus) {
+        ws_plugin_menus = std::make_shared<std::unordered_map<std::wstring, plugin::ContributedMenuItem>>();
+      }
       const std::wstring wkey = L"wpm:" + utf::utf8ToWide(pm.plugin_id + ":" + pm.menu_id);
       (*ws_plugin_menus)[wkey] = pm;
     }
@@ -659,38 +664,43 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
                    ws_name = utf::wideToUtf8(group.name), resolved_group_id, ws_plugin_menus](const std::wstring& cmd) {
     if (cmd == L"rename") ctrl->openRenameWorkspaceModal(key);
     else if (cmd == L"reveal") ctrl->revealWorkspaceInExplorer(ws_path);
+    else if (cmd == L"archive_all") ctrl->archiveAllSessionsInWorkspace(key);
     else if (cmd == L"delete") ctrl->openDeleteWorkspaceModal(key);
-    else if (auto it = ws_plugin_menus->find(cmd); it != ws_plugin_menus->end()) {
-      ctrl->uiPluginHost().dispatchSlotAction(it->second.plugin_id, "workspace.context", it->second.action_id,
-                                              {{"menuId", it->second.menu_id},
-                                               {"workspaceId", ws_id},
-                                               {"path", ws_path},
-                                               {"pathKey", key},
-                                               {"name", ws_name},
-                                               {"currentGroupId", resolved_group_id}});
+    else if (ws_plugin_menus) {
+      if (auto it = ws_plugin_menus->find(cmd); it != ws_plugin_menus->end()) {
+        ctrl->uiPluginHost().dispatchSlotAction(it->second.plugin_id, "workspace.context", it->second.action_id,
+                                                {{"menuId", it->second.menu_id},
+                                                 {"workspaceId", ws_id},
+                                                 {"path", ws_path},
+                                                 {"pathKey", key},
+                                                 {"name", ws_name},
+                                                 {"currentGroupId", resolved_group_id}});
+      }
     }
   };
 
-  // 对齐原版 workspace context menu 顺序（重命名 / 在文件夹显示 / [插件菜单] / 分隔+删除工作区）
-  std::vector<SidebarMenuSpec> ws_specs = {
-      {L"rename", std::wstring(ctrl->tr(L"重命名", L"Rename")), DshIcon::EditPen, false, false, {}, false},
-      {L"reveal", std::wstring(ctrl->tr(L"在文件夹显示", L"Show in Folder")), DshIcon::FolderOpen, false, false, {}, !can_reveal},
-  };
-  if (auto cstore = ctrl->uiPluginHost().uiContributions(); cstore && !ws_plugin_menus->empty()) {
+  // 对齐原版 workspace context menu 顺序（重命名 / 在文件夹显示 / 归档所有会话 / [插件菜单] / 分隔+删除工作区）
+  const bool has_unarchived = can_manage && group.has_unarchived_sessions;
+  auto ws_specs = std::make_shared<std::vector<SidebarMenuSpec>>();
+  ws_specs->reserve(6);
+  ws_specs->push_back({L"rename", std::wstring(ctrl->tr(L"重命名", L"Rename")), DshIcon::EditPen, false, false, {}, false});
+  ws_specs->push_back({L"reveal", std::wstring(ctrl->tr(L"在文件夹显示", L"Show in Folder")), DshIcon::FolderOpen, false, false, {}, !can_reveal});
+  ws_specs->push_back({L"archive_all", std::wstring(ctrl->tr(L"归档所有会话", L"Archive all sessions")), DshIcon::ArchiveBox, false, false, {}, !has_unarchived});
+  if (ws_plugin_menus && !ws_plugin_menus->empty()) {
     bool first_pm = true;
-    for (const auto& pm : cstore->listMenus("workspace.context")) {
+    for (const auto& pm : raw_ws_menus) {
       const std::wstring wkey = L"wpm:" + utf::utf8ToWide(pm.plugin_id + ":" + pm.menu_id);
       if (!ws_plugin_menus->contains(wkey)) continue;
       const std::wstring wlbl = utf::utf8ToWide(
           ctrl->isEnglish() ? (pm.label_en.empty() ? pm.label_zh : pm.label_en) : pm.label_zh);
-      ws_specs.push_back({wkey, wlbl, DshIcon::Puzzle, pm.divided || first_pm, pm.danger, {}, pm.disabled,
-                          pm.icon.empty() ? "grid" : pm.icon});
+      ws_specs->push_back({wkey, wlbl, DshIcon::Puzzle, pm.divided || first_pm, pm.danger, {}, pm.disabled,
+                           pm.icon.empty() ? "grid" : pm.icon});
       first_pm = false;
     }
   }
-  ws_specs.push_back({L"delete", std::wstring(ctrl->tr(L"删除工作区", L"Remove workspace")), DshIcon::Trash, true, true, {}, false});
+  ws_specs->push_back({L"delete", std::wstring(ctrl->tr(L"删除工作区", L"Remove workspace")), DshIcon::Trash, true, true, {}, false});
   std::vector<el::ui::ContextMenuItem> ws_ctx;
-  fillDropdownAndContextItems(ws_specs, nullptr, &ws_ctx);
+  fillDropdownAndContextItems(*ws_specs, nullptr, &ws_ctx);
 
   el::ui::ContextMenuProps cmp;
   cmp.items = &ws_ctx;
@@ -700,21 +710,18 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
     ctx_open.set(open);
     hc_group->setMenuOpen(menu_id, open);
   };
-  cmp.itemSlot = [pal, ws_specs](const el::ui::ContextMenuItem& item) {
-    renderSidebarMenuItemRow(pal, ws_specs, item.key, item.label, item.danger, item.disabled);
+  cmp.itemSlot = [pal_ptr, ws_specs](const el::ui::ContextMenuItem& item) {
+    renderSidebarMenuItemRow(*pal_ptr, *ws_specs, item.key, item.label, item.danger, item.disabled);
   };
   cmp.onCommand = runWsCmd;
 
-  const bool show_drop_before = (drag->active && drag->kind == SidebarDragState::Kind::Workspace &&
-                                 drag->drop_target_id == group.key && !drag->drop_after);
-  const bool show_drop_after = (drag->active && drag->kind == SidebarDragState::Kind::Workspace &&
-                                drag->drop_target_id == group.key && drag->drop_after);
+  // 统一归一化未分类桶 ID 为 "__unassigned__"，与 registerRow 保持一致，确保同桶相邻无操作插入线正确抑制
+  const std::string norm_gid = plugin_group_id.empty() ? std::string("__unassigned__") : plugin_group_id;
 
   auto renderRowBody = [&]() {
     el::ui::ContextMenu(
         cmp,
         [&]() {
-          // 工作区行外壳保留在 Scope 外，确保拖拽行表、FLIP 位姿与菜单存活状态每帧完整采集
           el::Modifier shell_mod = el::Mod()
                                        .fillMaxWidth()
                                        .fixedHeight(32.f)
@@ -724,9 +731,9 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
 
           const el::NodeRef row_ref = el::ui::Stack(
               std::move(shell_mod),
-              [ctrl, key = group.key, ws_id = group.workspace_id, parent_key = group.parent_key,
-               title = group.name, cur_gid = plugin_group_id,
-               is_ssh_ws = group.path.starts_with("ssh://"), expanded, can_manage, hovered,
+              [ctrl, key = group.key, ws_id = group.workspace_id, parent_key = eff_parent_key,
+               title = group.name, cur_gid = norm_gid,
+               is_ssh_ws, expanded, can_manage, hovered,
                drag, on_before_collapse = std::move(on_before_collapse)](el::Event& ev) mutable {
                 if (ev.type == el::EventType::PointerEnter) {
                   if (!hovered.peek()) hovered.set(true);
@@ -755,15 +762,16 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
                 }
                 if (ev.type == el::EventType::PointerMove) {
                   if (drag->kind == SidebarDragState::Kind::Workspace && drag->drag_id == key) {
-                    drag->pointer_x = ev.windowPos.x;
-                    drag->pointer_y = ev.windowPos.y;
                     if (!drag->active && std::abs(ev.windowPos.y - drag->start_y) > 5.f) {
                       drag->active = true;
+                      drag->notifyPreviewMove(ev.windowPos.x, ev.windowPos.y);
                       drag->updateDropTarget(ev.windowPos.y);
-                      el::requestCompose();
+                      drag->notifyTargetChange();
                     } else if (drag->active) {
-                      drag->updateDropTarget(ev.windowPos.y);
-                      el::requestCompose();
+                      drag->notifyPreviewMove(ev.windowPos.x, ev.windowPos.y);
+                      if (drag->updateDropTarget(ev.windowPos.y)) {
+                        drag->notifyTargetChange();
+                      }
                     }
                   }
                   return false;
@@ -772,7 +780,7 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
                   if (ev.button != 0) {
                     if (drag->kind == SidebarDragState::Kind::Workspace && drag->drag_id == key) {
                       drag->reset();
-                      el::requestCompose();
+                      drag->notifyTargetChange();
                       return true;
                     }
                     return false;
@@ -783,15 +791,15 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
                     const std::string full_mode_id = drag->active_plugin_mode_id;
                     const std::string src = drag->drag_id;
                     const std::string src_ws_id = drag->drag_ws_id;
-                    const std::string src_gid = drag->drag_group_id;
+                    const std::string src_gid_norm = drag->drag_group_id;
                     const std::string dst = drag->drop_target_id;
                     const std::string dst_gid_raw = drag->drop_group_id;
                     const bool after = drag->drop_after;
                     drag->reset();
                     if (was_dragging) {
                       if (cross_mode && !full_mode_id.empty()) {
+                        const bool changed_group = (!dst_gid_raw.empty() && dst_gid_raw != src_gid_norm);
                         const std::string dst_gid = (dst_gid_raw == "__unassigned__") ? std::string{} : dst_gid_raw;
-                        const bool changed_group = (!dst_gid_raw.empty() && dst_gid != src_gid);
                         if (changed_group) {
                           if (auto cstore = ctrl->uiPluginHost().uiContributions()) {
                             if (auto msnap = cstore->findSidebarGroupMode(full_mode_id)) {
@@ -831,15 +839,16 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
                 return false;
               },
               [&]() {
-                // 内层 Scope 隔离工作区标题行悬停视觉与动作按钮，避免划过工作区头波及同级会话行
+                // 内层 Scope 隔离工作区标题行悬停视觉、菜单状态与动作按钮
                 el::ui::Scope([&]() {
+                  const bool any_row_menu_open = ctx_open.get() || dd_open.get();
                   const bool is_hover = hovered.get() || any_row_menu_open;
                   el::ui::Row(
                       el::Mod()
                           .fillMaxSize()
                           .background(is_hover ? pal.bg_hover : el::Color(0u))
                           .radius(12.f)
-                          .padding(pad_left, 0.f, 4.f, 0.f)
+                          .padding(pad_left, 0.f, 8.f, 0.f)
                           .gapSize(6.f)
                           .alignItems(el::Align::Center),
                       [&]() {
@@ -879,7 +888,7 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
                               [&]() {
                                 if (can_manage) {
                                   std::vector<el::ui::DropdownItem> ws_menu;
-                                  fillDropdownAndContextItems(ws_specs, &ws_menu, nullptr);
+                                  fillDropdownAndContextItems(*ws_specs, &ws_menu, nullptr);
                                   el::ui::DropdownProps dp;
                                   dp.items = &ws_menu;
                                   dp.placement = el::Placement::BelowEnd;
@@ -888,8 +897,8 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
                                     dd_open.set(open);
                                     hc_group->setMenuOpen(menu_id, open);
                                   };
-                                  dp.itemSlot = [pal, ws_specs](const el::ui::DropdownItem& item) {
-                                    renderSidebarMenuItemRow(pal, ws_specs, item.key, item.label, item.danger, item.disabled);
+                                  dp.itemSlot = [pal_ptr, ws_specs](const el::ui::DropdownItem& item) {
+                                    renderSidebarMenuItemRow(*pal_ptr, *ws_specs, item.key, item.label, item.danger, item.disabled);
                                   };
                                   dp.onCommand = runWsCmd;
                                   el::ui::Dropdown(dp, [&]() {
@@ -916,46 +925,21 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
                       });
                 });
               });
-          drag->registerRow(SidebarDragState::Kind::Workspace, group.key, {}, group.parent_key,
-                            false, can_manage, row_ref,
-                            plugin_group_id.empty() ? std::string("__unassigned__") : plugin_group_id);
+          drag->registerRow(SidebarDragState::Kind::Workspace, group.key, {}, eff_parent_key,
+                            false, can_manage, row_ref, norm_gid);
         },
         el::Mod().fillMaxWidth());
   };
 
-  el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
-    if (show_drop_before) renderDropInsertionMarker(pal.accent);
-
+  el::ui::Column(el::Mod().fillMaxWidth().padding(kSidebarRowInsetX, 0.f), [&]() {
     // 对齐原版 Rows.tsx：「未分组」无真实工作区元信息，不挂载 HoverCard
     if (!can_manage) {
       renderRowBody();
     } else {
-      const std::string hc_id = "ws:" + group.key;
-      el::ui::PopoverProps pop;
-      pop.trigger = el::ui::PopoverTrigger::Hover;
-      pop.placement = el::Placement::RightStart;
-      pop.width = 244.f;
-      pop.paddingX = 16.f;
-      pop.paddingY = 12.f;
-      pop.anchorMargin = 8.f;
-      pop.showBorder = false;
-      pop.animate = false;
-      pop.customBg = HoverCardGroupState::kHoverCardBg;
-      pop.showAfter = hc_group->isWarm() ? 0 : 800;
-      pop.hideAfter = HoverCardGroupState::kHideGraceMs;
-      pop.showArrow = false;
-      pop.effect = el::ui::TooltipEffect::Dark;
-      pop.disabled = drag->active || any_row_menu_open || hc_group->hasOpenMenu();
-      pop.onReady = [hc_group, hc_id](std::function<void()> hide) {
-        hc_group->activate(hc_id, std::move(hide));
-      };
-      pop.onHide = [hc_group, hc_id]() { hc_group->deactivate(hc_id); };
-      pop.onPanelHoverChange = [hc_group, hc_id](bool ph) { hc_group->setPanelHovered(hc_id, ph); };
-
+      const el::ui::PopoverProps pop =
+          makeSidebarHoverCardProps(hc_group, "ws:" + group.key, drag->active || any_row_menu_open_peek);
       el::ui::Popover(pop, renderRowBody, [&]() { renderWorkspaceHoverCardContent(ctrl, group); });
     }
-
-    if (show_drop_after) renderDropInsertionMarker(pal.accent);
   });
 }
 

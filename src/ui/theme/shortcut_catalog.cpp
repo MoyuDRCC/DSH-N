@@ -345,8 +345,12 @@ void applyAppShortcutBindings(const std::shared_ptr<AppController>& ctrl) {
 
   add("sidebar.search", el::ShortcutPriority::CaptureNonText, false, {},
       [ctrl]() {
-        if (!ctrl->isSidebarOpen()) ctrl->toggleSidebar();
-        ctrl->toggleSidebarSearch();
+        if (!ctrl->isSidebarOpen()) {
+          ctrl->setSidebarOpen(true);
+          ctrl->setSidebarSearchOpen(true);
+        } else {
+          ctrl->toggleSidebarSearch();
+        }
       });
 
   add("sidebar.locateSession", el::ShortcutPriority::CaptureNonText, false,
@@ -367,24 +371,29 @@ void applyAppShortcutBindings(const std::shared_ptr<AppController>& ctrl) {
   add("session.rename", el::ShortcutPriority::CaptureGlobal, false,
       [ctrl]() {
         return noBlockingModal(ctrl) && ctrl->activePage() == MainPage::Chat &&
-               !ctrl->activeSessionId().empty();
+               !ctrl->activeSessionId().empty() && !ctrl->isActiveSessionBlank();
       },
       [ctrl]() { ctrl->openRenameForSession(ctrl->activeSessionId()); });
 
   add("session.fork", el::ShortcutPriority::CaptureGlobal, false,
       [ctrl]() {
         return noBlockingModal(ctrl) && ctrl->activePage() == MainPage::Chat &&
-               !ctrl->activeSessionId().empty();
+               !ctrl->activeSessionId().empty() && !ctrl->isActiveSessionBlank();
       },
       [ctrl]() { ctrl->forkSessionById(ctrl->activeSessionId()); });
 
   // 归档当前活跃会话、切换已读/未读状态
   add("session.archive", el::ShortcutPriority::CaptureNonText, false,
-      [ctrl]() { return noBlockingModal(ctrl) && !ctrl->activeSessionId().empty(); },
+      [ctrl]() {
+        return noBlockingModal(ctrl) && !ctrl->activeSessionId().empty() && !ctrl->isActiveSessionBlank();
+      },
       [ctrl]() { ctrl->requestArchiveSession(ctrl->activeSessionId()); });
 
   add("session.toggleRead", el::ShortcutPriority::CaptureNonText, false,
-      [ctrl]() { return noBlockingModal(ctrl) && !ctrl->activeSessionId().empty(); },
+      [ctrl]() {
+        return noBlockingModal(ctrl) && ctrl->activePage() == MainPage::Chat &&
+               !ctrl->activeSessionId().empty() && !ctrl->isActiveSessionBlank();
+      },
       [ctrl]() { ctrl->toggleSessionUnread(ctrl->activeSessionId()); });
 
   add("workbench.toggleDock", el::ShortcutPriority::CaptureGlobal, false,
@@ -449,8 +458,8 @@ void applyAppShortcutBindings(const std::shared_ptr<AppController>& ctrl) {
   if (ctrl->isSidechatEnabled()) {
     add("session.sideChat", el::ShortcutPriority::CaptureNonText, false,
         [ctrl]() {
-          return ctrl->isSidechatEnabled() &&
-                 ctrl->activePage() == MainPage::Chat && !ctrl->activeSessionId().empty();
+          return ctrl->isSidechatEnabled() && ctrl->activePage() == MainPage::Chat &&
+                 !ctrl->activeSessionId().empty() && !ctrl->isActiveSessionBlank();
         },
         [ctrl]() { ctrl->forkSideSession(); });
   }

@@ -270,6 +270,7 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
           for (auto& s : sessions_) {
             if (s.id == sid) {
               s.title = wtitle;
+              bumpSidebarSearchRev();
               break;
             }
           }
@@ -349,6 +350,7 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
               fg_running = r->is_foreground_driver && r->running;
             }
           }
+          bool mark_unread = false;
           for (auto& r : sessions_) {
             if (r.id == sid) {
               if (running || !fg_running) {
@@ -356,11 +358,16 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
                 if (!running) r.running_subagents = 0;
               }
               r.modified_ms = nowEpochMs();
-              if (!running && !fg_running && active_session_id_ != sid) {
-                r.unread = true;
+              bumpSidebarSearchRev();
+              if (!running && !fg_running && active_session_id_ != sid &&
+                  !r.archived && !r.blank && !compat::isHiddenChildOrigin(r.origin)) {
+                mark_unread = true;
               }
               break;
             }
+          }
+          if (mark_unread) {
+            setSessionUnread(sid, true);
           }
           if (active_session_id_ == sid) {
             if (running) {

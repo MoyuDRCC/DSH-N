@@ -173,6 +173,7 @@ struct NativeUiConfig {
   std::unordered_map<std::string, std::vector<std::string>> manual_session_orders;
   std::vector<std::string> unpinned_sidebar_panels;
   std::vector<std::string> pinned_sidebar_panels;
+  std::vector<std::string> unread_session_ids;  // 手动/后台完成的会话未读标记持久化集
   std::string theme_preference = "system";  // "light" | "dark" | "system"（对齐原版默认 system）
   std::string step_display_mode = "standard";  // "compact" | "standard" | "detailed" | "verbose"（桌面端对齐原版默认 standard）
   std::string step_collapse_timing = "after_turn";  // "after_turn" | "next_input"

@@ -152,6 +152,7 @@ add_library(dsh_ui STATIC
   views/shell/recovery_banner_view.cpp
   views/shell/sidebar_view.cpp
   views/shell/sidebar_category_view.cpp
+  views/shell/sidebar_search_view.cpp
   views/shell/sidebar_workspace_tree.cpp
   views/shell/sidebar_hover_cards.cpp
   views/shell/sidebar_session_row.cpp

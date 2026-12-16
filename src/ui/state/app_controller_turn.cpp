@@ -1137,6 +1137,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
         r.running_bg = true;
         r.failed = false;
         r.modified_ms = prompt_ms;
+        bumpSidebarSearchRev();
         need_resort = true;
         break;
       }
@@ -1337,6 +1338,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
               std::remove_if(self->sessions_.begin(), self->sessions_.end(),
                              [&](const SessionListRow& r) { return r.id == target_sid; }),
               self->sessions_.end());
+          self->bumpSidebarSearchRev();
           bool ws_dirty = false;
           for (auto& [_, ws] : self->workspace_snapshot_.workspaces) {
             auto old_sz = ws.session_ids.size();
@@ -1744,6 +1746,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
         // 聊天流中未落盘可见错误气泡时，持久化至该会话输入框上方横幅（含后台会话切回场景）
         self->send_error_notices_[sid] = SendErrorNotice{std::move(error_title), std::move(error_detail), true};
       }
+      bool mark_unread = false;
       for (auto& r : self->sessions_) {
         if (r.id == sid) {
           r.running_bg = false;
@@ -1751,11 +1754,16 @@ void AppController::dispatchPromptTurn(std::string prompt,
           r.failed = turn_failed;
           r.pending_interaction = has_plan_review_card ? "plan" : "";
           r.modified_ms = nowEpochMs();
-          if (self->active_session_id_ != sid && !turn_failed) {
-            r.unread = true;
+          self->bumpSidebarSearchRev();
+          if (self->active_session_id_ != sid && !turn_failed &&
+              !r.archived && !r.blank && !compat::isHiddenChildOrigin(r.origin)) {
+            mark_unread = true;
           }
           break;
         }
+      }
+      if (mark_unread) {
+        self->setSessionUnread(sid, true);
       }
       if (self->active_session_id_ != sid) {
         self->scheduleIdleSessionRelease(sid);

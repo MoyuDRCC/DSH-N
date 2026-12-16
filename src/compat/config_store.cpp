@@ -356,6 +356,13 @@ Result<NativeUiConfig> ConfigStore::load() const {
         }
       }
     }
+    if (j.contains("unreadSessionIds") && j["unreadSessionIds"].is_array()) {
+      for (const auto& item : j["unreadSessionIds"]) {
+        if (item.is_string() && !item.get_ref<const std::string&>().empty()) {
+          cfg.unread_session_ids.push_back(item.get<std::string>());
+        }
+      }
+    }
 
     if (j.contains("lspServers") && j["lspServers"].is_array()) {
       for (const auto& l : j["lspServers"]) {
@@ -584,6 +591,7 @@ Result<void> ConfigStore::save(const NativeUiConfig& cfg) const {
   j["manualSessionOrders"] = std::move(manual_orders_obj);
   j["unpinnedSidebarPanels"] = cfg.unpinned_sidebar_panels;
   if (!cfg.pinned_sidebar_panels.empty()) j["pinnedSidebarPanels"] = cfg.pinned_sidebar_panels;
+  if (!cfg.unread_session_ids.empty()) j["unreadSessionIds"] = cfg.unread_session_ids;
   if (!lsps.empty()) {
     j["lspServers"] = std::move(lsps);
   }

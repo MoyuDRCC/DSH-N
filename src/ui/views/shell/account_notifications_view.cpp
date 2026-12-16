@@ -3,6 +3,7 @@
 #include "base/time_utils.h"
 #include "base/utf.h"
 #include "ui/theme/dsh_icons.h"
+#include "ui/theme/motion_primitives.h"
 #include "ui/widgets/form_controls.h"
 #include "ui/widgets/view_common.h"
 
@@ -132,11 +133,12 @@ std::optional<int64_t> parseIso8601TimestampMs(std::string_view raw) {
 
 void renderAccountNotificationsStack(const std::shared_ptr<AppController>& ctrl,
                                      const DshPalette& pal) {
-  // 独立 Key 隔离并前置 Hook，避免通知从空变非空时偏移后续侧栏账号菜单槽位
+  // 独立 Key 隔离并前置 Hook，避免通知从空变非空时偏移后续槽位
   el::ui::Key(0x414E4F54ULL, [&]() {
     auto last_front_id = el::ui::UseState(std::string{});
-    auto promo_anim = el::ui::UseMemo<std::shared_ptr<SmoothTransition>>(
-        1u, []() { return std::make_shared<SmoothTransition>(); });
+    auto promo_anim = el::ui::UseMemo<std::shared_ptr<LocalSmoothTransition>>(
+        1u, []() { return std::make_shared<LocalSmoothTransition>(); });
+    auto promo_tick = el::ui::UseState<uint64_t>(0u);
 
     const auto& all_notices = ctrl->accountNotifications();
     const int64_t now_ms = nowEpochMs();
@@ -152,13 +154,15 @@ void renderAccountNotificationsStack(const std::shared_ptr<AppController>& ctrl,
     }
     if (notices.empty()) {
       last_front_id.mutate().clear();
+      promo_anim->initialized = false;
+      promo_anim->start_ms = -1.0;
       return;
     }
 
     const auto& front = *notices.front();
     const int back_count = std::min(2, static_cast<int>(notices.size()) - 1);
 
-    // 监测顶卡切换并驱动 250ms 晋升过渡（直接 mutate 避免触发多余重组）
+    // 顶卡切换时以局部 Scope + 60fps 局部 tick 驱动 250ms 晋升过渡
     if (last_front_id.peek() != front.id) {
       if (!last_front_id.peek().empty()) {
         promo_anim->initialized = true;
@@ -168,60 +172,69 @@ void renderAccountNotificationsStack(const std::shared_ptr<AppController>& ctrl,
       }
       last_front_id.mutate() = front.id;
     }
-    const float promote_t = stepSmoothTransition(promo_anim, 1.f, 250.0, false);
 
-    const bool dark = ctrl->isDarkTheme();
-    const el::Color icon_col = pal.accent;
+    el::ui::Scope([&]() {
+      (void)promo_tick.get();
+      const float promote_t = stepLocalSmoothTransition(promo_anim, 1.f, 250.0, promo_tick);
 
-    const float win_h = el::currentWindow() ? el::currentWindow()->size().h : 800.f;
-    const float body_max_h = std::max(96.f, win_h * 0.40f);
-    const float deck_top_pad = 6.f + static_cast<float>(back_count) * 4.f;
+      const bool dark = ctrl->isDarkTheme();
+      const el::Color icon_col = pal.accent;
 
-    el::ui::Box(
-        el::Mod().fillMaxWidth().padding(8.f, deck_top_pad, 8.f, 6.f).maxSize(280.f, 10000.f),
-        [&]() {
-          auto vis = std::make_shared<NoticeDeckVisual>();
-          vis->card_bg = pal.bg_elevated;
-          vis->back_bg = dark ? el::Color(0xFF252527u) : el::Color(0xFFF8F9FAu);
-          vis->rim_col = dark ? el::Color(0xFFFFFFFFu).withAlpha(0.08f) : el::Color(0xFF000000u).withAlpha(0.06f);
-          vis->back_count = back_count;
-          vis->promote_t = promote_t;
-          vis->dark = dark;
+      const float win_h = el::currentWindow() ? el::currentWindow()->size().h : 800.f;
+      const float body_max_h = std::max(96.f, win_h * 0.40f);
+      const float deck_top_pad = 6.f + static_cast<float>(back_count) * 4.f;
 
-          el::EmitSpec card_spec;
-          card_spec.kind = el::ComponentKind::Box;
-          card_spec.layout = el::LayoutKind::Stack;
-          card_spec.visual = vis;
-          card_spec.draw = drawNoticeDeckSurface;
-          card_spec.hitTestable = true;
+      // 外层容器置 hitTestable = false，牌堆留白区域透传点击与滚轮至下方会话列表
+      el::EmitSpec wrap_spec;
+      wrap_spec.kind = el::ComponentKind::Box;
+      wrap_spec.layout = el::LayoutKind::Stack;
+      wrap_spec.hitTestable = false;
+      el::Emit(
+          wrap_spec,
+          el::Mod().fillMaxWidth().padding(0.f, deck_top_pad, 0.f, 6.f).maxSize(280.f, 10000.f),
+          [&]() {
+            auto vis = std::make_shared<NoticeDeckVisual>();
+            vis->card_bg = pal.bg_elevated;
+            vis->back_bg = dark ? el::Color(0xFF252527u) : el::Color(0xFFF8F9FAu);
+            vis->rim_col = dark ? el::Color(0xFFFFFFFFu).withAlpha(0.08f) : el::Color(0xFF000000u).withAlpha(0.06f);
+            vis->back_count = back_count;
+            vis->promote_t = promote_t;
+            vis->dark = dark;
 
-          el::Modifier card_mod = el::Mod().fillMaxWidth();
-          if (promote_t < 0.999f) {
-            card_mod.opacity(0.85f + 0.15f * promote_t);
-          }
+            el::EmitSpec card_spec;
+            card_spec.kind = el::ComponentKind::Box;
+            card_spec.layout = el::LayoutKind::Stack;
+            card_spec.visual = vis;
+            card_spec.draw = drawNoticeDeckSurface;
+            card_spec.hitTestable = true;
 
-          el::Emit(card_spec, std::move(card_mod), [&]() {
-            el::Modifier content_mod = el::Mod().fillMaxWidth().padding(20.f).gapSize(10.f);
-            if (promote_t < 0.999f) content_mod.translate(0.f, -4.f * (1.f - promote_t));
-            el::ui::Column(std::move(content_mod), [&]() {
-              el::ui::Row(
-                  el::Mod().fillMaxWidth().gapSize(8.f).padding(0.f, 0.f, 18.f, 0.f).alignItems(el::Align::Center),
-                  [&]() {
-                    renderDshIcon(DshIcon::Bell, 14.f, icon_col);
-                    el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
-                    tf.size = 14.f;
-                    tf.lineHeight = 22.f;
-                    tf.weight = 500;
-                    const std::wstring title_w = utf::utf8ToWide(front.title.empty() ? "Notice" : front.title);
-                    el::ui::TextProps tp{title_w, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
-                    tp.fontSpec = &tf;
-                    el::ui::Text(tp, el::Mod().growWeight(1.f));
-                  });
+            el::Modifier card_mod = el::Mod().fillMaxWidth();
+            if (promote_t < 0.999f) {
+              card_mod.opacity(0.85f + 0.15f * promote_t);
+            }
 
-              if (!front.body.empty()) {
-                renderBoundedScrollContainer(
-                    body_max_h, false, pal.bg_elevated, 0.f, 0.f, 0.f,
+            el::Emit(card_spec, std::move(card_mod), [&]() {
+              el::Modifier content_mod = el::Mod().fillMaxWidth().padding(20.f).gapSize(10.f);
+              if (promote_t < 0.999f) content_mod.translate(0.f, -4.f * (1.f - promote_t));
+              el::ui::Column(std::move(content_mod), [&]() {
+                el::ui::Row(
+                    el::Mod().fillMaxWidth().gapSize(8.f).padding(0.f, 0.f, 18.f, 0.f).alignItems(el::Align::Center),
                     [&]() {
+                      renderDshIcon(DshIcon::Bell, 14.f, icon_col);
+                      el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
+                      tf.size = 14.f;
+                      tf.lineHeight = 22.f;
+                      tf.weight = 500;
+                      const std::wstring title_w = utf::utf8ToWide(front.title.empty() ? "Notice" : front.title);
+                      el::ui::TextProps tp{title_w, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                      tp.fontSpec = &tf;
+                      el::ui::Text(tp, el::Mod().growWeight(1.f));
+                    });
+
+                if (!front.body.empty()) {
+                  renderBoundedScrollContainer(
+                      body_max_h, false, pal.bg_elevated, 0.f, 0.f, 0.f,
+                      [&]() {
                       el::FontSpec mf = el::Tok::font(el::Tk::kFontBase);
                       mf.size = 14.f;
                       mf.lineHeight = 22.f;
@@ -305,6 +318,7 @@ void renderAccountNotificationsStack(const std::shared_ptr<AppController>& ctrl,
             }
           });
         });
+    });
   });
 }
 

@@ -885,7 +885,7 @@ void renderSmallIconBtn(float box_sz,
                         bool active,
                         float radius) {
   const bool dark = el::Tok::color(el::Tk::kColorBgPage).r() < 40;
-  const DshPalette pal = dshPalette(dark);
+  const DshPalette& pal = dshPalette(dark);
   const bool clickable = static_cast<bool>(onClick);
   renderHoverSurface(
       el::LayoutKind::Row,
@@ -915,37 +915,39 @@ void renderRowInlineIconBtn(float box_sz,
                             std::function<void()> onClick) {
   auto hovered = el::ui::UseState(false);
   const bool clickable = static_cast<bool>(onClick);
-  const el::Color fg = el::ui::UseAnimatedColor((clickable && hovered.get()) ? hover_col : rest_col, 100, el::Easing::EaseOut);
   el::EventFn act_fn = clickable ? el::ui::makeActivatableHandler(std::move(onClick)) : el::EventFn{};
 
-  el::EmitSpec spec;
-  spec.kind = el::ComponentKind::Box;
-  spec.layout = el::LayoutKind::Row;
-  spec.hitTestable = clickable;
-  spec.focusable = clickable;
-  if (clickable) {
-    spec.onEvent = [hovered, act_fn = std::move(act_fn)](el::Event& ev) mutable {
-      if (ev.type == el::EventType::PointerEnter) {
-        hovered.set(true);
-        return false;
-      }
-      if (ev.type == el::EventType::PointerLeave || ev.type == el::EventType::FocusOut) {
-        if (hovered.peek()) hovered.set(false);
-        return false;
-      }
-      return act_fn ? act_fn(ev) : false;
-    };
-  }
-  el::Emit(
-      spec,
-      el::Mod()
-          .fixedWidth(box_sz)
-          .fixedHeight(box_sz)
-          .radius(6.f)
-          .alignItems(el::Align::Center)
-          .justifyContent(el::Justify::Center)
-          .cursorShape(clickable ? el::CursorShape::Hand : el::CursorShape::Arrow),
-      [&]() { renderDshIcon(icon, icon_sz, fg); });
+  el::ui::Scope([&]() {
+    const el::Color fg = (clickable && hovered.get()) ? hover_col : rest_col;
+    el::EmitSpec spec;
+    spec.kind = el::ComponentKind::Box;
+    spec.layout = el::LayoutKind::Row;
+    spec.hitTestable = clickable;
+    spec.focusable = clickable;
+    if (clickable) {
+      spec.onEvent = [hovered, act_fn = std::move(act_fn)](el::Event& ev) mutable {
+        if (ev.type == el::EventType::PointerEnter) {
+          hovered.set(true);
+          return false;
+        }
+        if (ev.type == el::EventType::PointerLeave || ev.type == el::EventType::FocusOut) {
+          if (hovered.peek()) hovered.set(false);
+          return false;
+        }
+        return act_fn ? act_fn(ev) : false;
+      };
+    }
+    el::Emit(
+        spec,
+        el::Mod()
+            .fixedWidth(box_sz)
+            .fixedHeight(box_sz)
+            .radius(6.f)
+            .alignItems(el::Align::Center)
+            .justifyContent(el::Justify::Center)
+            .cursorShape(clickable ? el::CursorShape::Hand : el::CursorShape::Arrow),
+        [&]() { renderDshIcon(icon, icon_sz, fg); });
+  });
 }
 
 void renderShortcutKeycap(std::wstring_view shortcut, bool on_dark_tooltip) {

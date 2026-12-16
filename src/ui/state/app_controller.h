@@ -131,6 +131,9 @@ public:
   SessionGroupMode sessionGroupMode() const noexcept { return session_group_mode_; }
   SessionOrderMode sessionOrderMode() const noexcept { return session_order_mode_; }
   bool isSidebarSearching() const noexcept { return sidebar_searching_; }
+  bool isSidebarSearchRemoteHasMore() const noexcept { return sidebar_search_remote_has_more_; }
+  uint64_t sidebarSearchRev() const noexcept { return sidebar_search_rev_; }
+  bool isActiveSessionBlank() const noexcept;
   const std::optional<SidebarToastNotice>& sidebarToast() const noexcept { return sidebar_toast_; }
   const SidebarActionModal& sidebarActionModal() const noexcept { return sidebar_action_modal_; }
   bool isSidebarPanelPinned(std::string_view panel_id, bool default_pinned = true) const noexcept;
@@ -151,6 +154,8 @@ public:
                                     bool collapsed);
   bool isSessionRunningLive(const std::string& session_id) const noexcept;
   bool isSessionActivelyExecuting(const std::string& session_id) const noexcept;
+  // 一次收集当前所有处于运行态的会话 ID 集合（仅扫运行表与 SessionManager，供侧栏按帧 O(1) 查询）
+  std::unordered_set<std::string> collectLiveRunningSessionIds() const;
   bool isAgentRunning() const noexcept;
   bool isTailHolding() const noexcept;
   bool isLiveReasoningOpen() const noexcept { return live_reasoning_open_; }
@@ -185,7 +190,7 @@ public:
   std::wstring currentModelDisplayName() const;
   bool currentModelBadge(std::wstring& out_text, std::string& out_tone) const;
   std::wstring activeWorkspaceDisplayName() const;
-  std::wstring formatRelativeAge(int64_t modified_ms) const;
+  std::wstring formatRelativeAge(int64_t modified_ms, int64_t now_ms = 0) const;
   std::wstring formatAbsoluteDateTime(int64_t epoch_ms) const;
   std::wstring formatAbbreviatedPath(std::string_view path_utf8) const;
 
@@ -647,10 +652,11 @@ public:
     std::wstring label;
     std::wstring exe_path;
   };
-  std::vector<DirectoryAppEntry> detectInstalledDirectoryApps() const;
+  const std::vector<DirectoryAppEntry>& detectInstalledDirectoryApps() const;
   void openWorkspaceInApp(const std::string& app_id, const std::string& workspace_path);
   void openDeleteWorkspaceModal(const std::string& workspace_key);
   void confirmDeleteWorkspace();
+  void archiveAllSessionsInWorkspace(const std::string& workspace_key);
   void reorderWorkspace(const std::string& src_key, const std::string& target_key, bool insert_after);
   void reorderSession(const std::string& scope_key,
                       const std::string& src_id,
@@ -661,6 +667,7 @@ public:
   void createNewSession();
   void createNewSessionInWorkspace(const std::string& workspace_path);
   void togglePinSession(const std::string& session_id);
+  void setSessionUnread(const std::string& session_id, bool unread, bool persist = true);
   void toggleSessionUnread(const std::string& session_id);
   void copySessionId(const std::string& session_id);
   void copyActiveSessionAsMarkdown();
@@ -1318,6 +1325,12 @@ private:
   SessionGroupMode session_group_mode_ = SessionGroupMode::ByWorkspace;
   SessionOrderMode session_order_mode_ = SessionOrderMode::Updated;
   bool sidebar_searching_ = false;
+  bool sidebar_search_remote_has_more_ = false;
+  uint64_t sidebar_search_rev_ = 1;
+  void bumpSidebarSearchRev() noexcept { ++sidebar_search_rev_; }
+  void openWorkspaceModal(const std::string& workspace_key, SidebarModalKind kind);
+  void ensureKnownWorkspace(const std::string& workspace_key);
+  void applyArchiveSessions(const std::vector<std::string>& target_ids);
   uint64_t sidebar_toast_seq_ = 0;
   std::optional<SidebarToastNotice> sidebar_toast_;
   SidebarActionModal sidebar_action_modal_;

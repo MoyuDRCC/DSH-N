@@ -69,7 +69,7 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
   auto fs_anim = el::ui::UseMemo<std::shared_ptr<SmoothTransition>>(
       3u, []() { return std::make_shared<SmoothTransition>(); });
 
-  const DshPalette pal = dshPalette(ctrl->isDarkTheme());
+  const DshPalette& pal = dshPalette(ctrl->isDarkTheme());
 
   // 动态同步系统窗口标题：存在活跃会话时显示“会话标题 — DeepSeek Harness”
   const std::wstring desired_title =
@@ -80,7 +80,7 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
     if (auto* w = el::currentWindow()) {
       w->setTitle(desired_title);
     }
-    last_title.set(desired_title);
+    last_title.mutate() = desired_title;
   }
 
   const float raw_win_w = el::currentWindow() ? el::currentWindow()->size().w : 1440.f;
@@ -112,6 +112,7 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
       was_narrow.mutate() = false;
       if (narrow_auto_collapsed.peek() && !ctrl->isSidebarOpen()) {
         ctrl->setSidebarOpen(true);
+        snap_sidebar_resize = true;
       }
       narrow_auto_collapsed.mutate() = false;
     }
@@ -120,12 +121,12 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
   const bool auto_fullscreen = (raw_win_w > 1.f && raw_win_w < 768.f);
   bool dock_open_now = on_chat && ctrl->isDockOpen();
   if (dock_open_now && !was_dock_open.peek()) {
-    was_dock_open.set(true);
+    was_dock_open.mutate() = true;
     if (is_narrow && ctrl->isSidebarOpen()) {
       ctrl->setSidebarOpen(false);
     }
   } else if (!dock_open_now && was_dock_open.peek()) {
-    was_dock_open.set(false);
+    was_dock_open.mutate() = false;
   }
 
   bool effective_fullscreen = dock_open_now && (auto_fullscreen || ctrl->isDockFullscreen());
@@ -360,7 +361,9 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
           }
         });
 
-        el::ui::Key(0x544F4153u, [&]() { renderFloatingToastOverlay(ctrl, pal); });
+        el::ui::Key(0x544F4153u, [&]() {
+          el::ui::Scope([&]() { renderFloatingToastOverlay(ctrl, pal); });
+        });
         el::ui::Key(0x41524553u, [&]() { renderAutoResumeOverlay(ctrl, pal); });
         // 顶层弹窗各自独立 Key 隔离，防止条件显隐导致兄弟组件 Hook 槽位错位
         el::ui::Key(0x534554u, [&]() { renderSettingsDialog(ctrl); });

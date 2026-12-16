@@ -7,6 +7,7 @@ add_library(dsh_ui_model STATIC
   session_projector_messages.cpp
   session_activity_hub.cpp
   session_panel_budget.cpp
+  sidebar_search_index.cpp
   stats_projector.cpp
   tool_card_projector.cpp
   trajectory_projector.cpp

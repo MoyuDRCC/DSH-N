@@ -1,5 +1,6 @@
 #pragma once
 
+#include "plugin/services/ui_contribution_store.h"
 #include "ui/plugin_ui/plugin_ui_icons.h"
 #include "ui/state/app_controller.h"
 #include "ui/theme/dsh_theme.h"
@@ -17,18 +18,24 @@
 
 namespace dsh::ui {
 
-// 将半透明前景色（如 bg_hover）与不透明底色（如 bg_sidebar）按源覆盖合成，避免渐隐遮罩半透明漏字
-inline el::Color compositeOver(el::Color fg, el::Color bg) noexcept {
-  const uint32_t a = fg.a();
-  if (a == 0u) return bg;
-  if (a == 255u) return fg;
-  const float alpha = static_cast<float>(a) / 255.f;
-  const auto blend = [alpha](uint32_t f, uint32_t b) -> uint32_t {
-    return static_cast<uint32_t>(
-        std::clamp(static_cast<float>(f) * alpha + static_cast<float>(b) * (1.f - alpha) + 0.5f, 0.f, 255.f));
-  };
-  return el::Color((0xFFu << 24) | (blend(fg.r(), bg.r()) << 16) | (blend(fg.g(), bg.g()) << 8) |
-                   blend(fg.b(), bg.b()));
+// 侧边栏统一水平布局常量（精确对齐原版 --dsh-sidebar-paint-inset: 3px 与 12px 视觉文字基线）
+constexpr float kSidebarRowInsetX = 3.f;      // 行级外留白（悬停底色胶囊左右各缩 3px）
+constexpr float kSidebarRowPadL = 9.f;        // 胶囊内左距 = 12px - 3px
+constexpr float kSidebarDepthStep = 12.f;     // 工作区树每层缩进增量
+constexpr float kSidebarOverflowPadL = 31.f;  // 9(内左距) + 16(前置槽) + 6(间距)，与会话标题首像素精确重合
+
+// 零分配双段 FNV-1a 64 位哈希，用于侧栏行级 Key 隔离
+constexpr uint64_t sidebarKeyHash(std::string_view prefix, std::string_view id) noexcept {
+  uint64_t h = 14695981039346656037ULL;
+  for (unsigned char c : prefix) {
+    h ^= static_cast<uint64_t>(c);
+    h *= 1099511628211ULL;
+  }
+  for (unsigned char c : id) {
+    h ^= static_cast<uint64_t>(c);
+    h *= 1099511628211ULL;
+  }
+  return h;
 }
 
 // 侧边栏 HoverCard 共享分组状态（精确对齐原版 HoverCardGroup：基于指针归属状态机而非时间窗，菜单打开时全局抑制）
@@ -41,8 +48,26 @@ struct HoverCardGroupState {
   bool warm = false;
   std::string active_id;
   std::function<void()> close_active;
+  std::function<void()> clear_kb_focus;
   std::unordered_set<std::string> open_menu_ids;
   std::unordered_set<std::string> frame_alive_menus;
+
+  void setKeyboardFocus(std::function<void()> closer) {
+    if (clear_kb_focus) {
+      auto prev = std::move(clear_kb_focus);
+      clear_kb_focus = nullptr;
+      prev();
+    }
+    clear_kb_focus = std::move(closer);
+  }
+
+  void clearKeyboardFocus() {
+    if (clear_kb_focus) {
+      auto prev = std::move(clear_kb_focus);
+      clear_kb_focus = nullptr;
+      prev();
+    }
+  }
 
   bool isWarm() const noexcept { return warm; }
 
@@ -141,6 +166,12 @@ struct SidebarScrollHandoff {
   bool list_overflow = false;      // 导航 + 列表总内容是否溢出需要滚动
   bool list_measured = false;      // 是否已完成至少一次列表视口与内容高度采样
   el::NodeRef list_scroll_ref{};   // 下方列表 Scroll 节点引用，用于跨边界无缝续滚
+  std::function<void()> on_change; // 仅刷新侧栏局部 Scope，不触发全局 requestCompose
+
+  void notifyChanged() const {
+    if (on_change) on_change();
+    else el::requestCompose();
+  }
 
   // 按单次滚轮增量同步切分到导航区与下方列表，返回是否已接管消费
   bool scrollSplit(float delta_px) {
@@ -160,7 +191,7 @@ struct SidebarScrollHandoff {
         el::setScrollOffset(list_scroll_ref, next_list);
         list_scroll_y = next_list;
       }
-      el::requestCompose();
+      notifyChanged();
       return true;
     }
     // 向上滚动：下方列表若能全部吸收则走原生；跨过列表顶部边界时将剩余距离同步还原顶部导航
@@ -173,12 +204,12 @@ struct SidebarScrollHandoff {
     }
     const float rest_up = up_need - cur_list;
     nav_offset = std::max(0.f, nav_offset - rest_up);
-    el::requestCompose();
+    notifyChanged();
     return true;
   }
 };
 
-// 列表行动画追踪器（对齐原版 AnimatedRows：首次交互后激活，保留行 200ms ease-out 滑移、新增行 100ms ease-out 淡入）
+// 列表行动画追踪器（对齐原版 AnimatedRows：首次交互后激活，保留行 200ms ease-out 滑移、新增行 100ms 淡入、移除行 100ms 淡出）
 struct SidebarFlipTracker {
   struct RowMotion {
     float dy = 0.f;
@@ -188,44 +219,88 @@ struct SidebarFlipTracker {
     float from_dy = 0.f;
     double start_ms = 0.0;
   };
+  struct RowGhost {
+    float slot_y = 0.f;
+    float pad_left = kSidebarRowPadL;
+    std::wstring title;
+    bool is_workspace = false;
+    bool is_ssh = false;
+    bool expanded = false;
+  };
+  struct ExitingRow {
+    std::string key;
+    RowGhost ghost;
+    double start_ms = 0.0;
+  };
   static constexpr double kGlideDurationMs = 200.0;
   static constexpr double kFadeDurationMs = 100.0;
+  static constexpr size_t kMaxExitingRows = 16;
 
-  std::string last_reset_key;
+  struct ResetKey {
+    int group_mode = 0;
+    int sort_mode = 0;
+    int filter_mode = 0;
+    uint64_t wm_motion_key = 0;
+    bool nested = false;
+    std::string plugin_mode_id;
+    int plugin_view = 0;
+    std::string plugin_drill_id;
+    bool search_open = false;
+    bool operator==(const ResetKey&) const = default;
+  };
+
+  ResetKey last_reset_key{};
+  bool has_reset_key = false;
   bool suppress = false;
   bool initialized = false;
   bool armed = false;  // 对齐原版 AnimatedRows.armed：首次用户交互后再启用行动画，避免冷启动跳动
-  std::unordered_map<std::string, float> prev_slot_y;
-  std::unordered_map<std::string, float> curr_slot_y;
+  bool frame_needs_tick = false;
+  std::function<void()> on_tick;  // 仅驱动工作区树局部 Scope 步进，避免全局 requestCompose
+  std::unordered_map<std::string, RowGhost> prev_rows;
+  std::unordered_map<std::string, RowGhost> curr_rows;
   std::unordered_map<std::string, ActiveMove> moves;
   std::unordered_map<std::string, double> fade_in_start;
+  std::vector<ExitingRow> exiting_rows;
 
   void arm() noexcept { armed = true; }
 
   void resetMotion() {
-    prev_slot_y.clear();
-    curr_slot_y.clear();
+    prev_rows.clear();
+    curr_rows.clear();
     moves.clear();
     fade_in_start.clear();
+    exiting_rows.clear();
     initialized = false;
+    frame_needs_tick = false;
   }
 
-  void beginFrame(std::string_view reset_key, bool suppress_motion) {
+  void beginFrame(const ResetKey& reset_key, bool suppress_motion) {
     suppress = suppress_motion;
-    curr_slot_y.clear();
-    if (last_reset_key != reset_key) {
-      last_reset_key = std::string(reset_key);
+    frame_needs_tick = false;
+    curr_rows.clear();
+    if (!has_reset_key || !(last_reset_key == reset_key)) {
+      last_reset_key = reset_key;
+      has_reset_key = true;
       resetMotion();
-    } else if (suppress) {
+    } else if (suppress || el::isReducedMotion()) {
       moves.clear();
       fade_in_start.clear();
+      exiting_rows.clear();
     }
   }
 
-  RowMotion stepRow(const std::string& key, float slot_y, double now_ms) {
-    // 防止同帧重复 key 覆盖前值导致相邻两帧 slot_y 互搏振荡
-    if (curr_slot_y.contains(key)) return {0.f, 1.f};
-    curr_slot_y[key] = slot_y;
+  RowMotion stepRow(const std::string& key,
+                    float slot_y,
+                    double now_ms,
+                    float pad_left = kSidebarRowPadL,
+                    std::wstring_view title = {},
+                    bool is_workspace = false,
+                    bool is_ssh = false,
+                    bool expanded = false) {
+    // 减弱动效时零开销早退，免去每帧 200+ 行字符串与映射拷贝
+    if (el::isReducedMotion()) return {0.f, 1.f};
+    if (curr_rows.contains(key)) return {0.f, 1.f};
+    curr_rows.emplace(key, RowGhost{slot_y, pad_left, std::wstring(title), is_workspace, is_ssh, expanded});
     if (suppress || !armed) return {0.f, 1.f};
 
     float cur_dy = 0.f;
@@ -251,8 +326,8 @@ struct SidebarFlipTracker {
     }
 
     if (initialized) {
-      if (auto pit = prev_slot_y.find(key); pit != prev_slot_y.end()) {
-        const float diff = pit->second - slot_y;
+      if (auto pit = prev_rows.find(key); pit != prev_rows.end()) {
+        const float diff = pit->second.slot_y - slot_y;
         if (std::fabs(diff) > 1.f && std::fabs(diff) < 800.f) {
           const float next_from = std::clamp(cur_dy + diff, -800.f, 800.f);
           moves[key] = {next_from, now_ms};
@@ -265,22 +340,50 @@ struct SidebarFlipTracker {
       }
     }
 
-    if (moves.contains(key) || fade_in_start.contains(key)) el::requestCompose();
+    if (moves.contains(key) || fade_in_start.contains(key)) frame_needs_tick = true;
     return {cur_dy, cur_op};
   }
 
-  void endFrame() {
-    prev_slot_y.swap(curr_slot_y);
-    curr_slot_y.clear();
+  void endFrame(double now_ms = 0.0, float view_top = -1.f, float view_bottom = -1.f) {
+    const bool reduced = el::isReducedMotion();
+    if (initialized && armed && !suppress && !reduced && now_ms > 0.0) {
+      // 清理已到期或重新出现的退场行
+      exiting_rows.erase(
+          std::remove_if(exiting_rows.begin(), exiting_rows.end(),
+                         [&](const ExitingRow& ex) {
+                           return curr_rows.contains(ex.key) || (now_ms - ex.start_ms) >= kFadeDurationMs;
+                         }),
+          exiting_rows.end());
+      // 对比 prev - curr 捕获本帧移除且处于当前滚动视口内的行（上限 16 条）
+      for (const auto& [k, ghost] : prev_rows) {
+        if (exiting_rows.size() >= kMaxExitingRows) break;
+        if (curr_rows.contains(k) || ghost.title.empty()) continue;
+        if (view_bottom > view_top) {
+          if (ghost.slot_y + 32.f < view_top - 32.f || ghost.slot_y > view_bottom + 32.f) continue;
+        }
+        const bool already = std::any_of(exiting_rows.begin(), exiting_rows.end(),
+                                         [&](const ExitingRow& ex) { return ex.key == k; });
+        if (!already) {
+          exiting_rows.push_back({k, ghost, now_ms});
+        }
+      }
+      if (!exiting_rows.empty()) frame_needs_tick = true;
+    } else {
+      exiting_rows.clear();
+    }
+
+    prev_rows.swap(curr_rows);
+    curr_rows.clear();
     initialized = true;
     for (auto it = moves.begin(); it != moves.end();) {
-      if (!prev_slot_y.contains(it->first)) it = moves.erase(it);
+      if (!prev_rows.contains(it->first)) it = moves.erase(it);
       else ++it;
     }
     for (auto it = fade_in_start.begin(); it != fade_in_start.end();) {
-      if (!prev_slot_y.contains(it->first)) it = fade_in_start.erase(it);
+      if (!prev_rows.contains(it->first)) it = fade_in_start.erase(it);
       else ++it;
     }
+    if (frame_needs_tick && on_tick) on_tick();
   }
 };
 
@@ -295,7 +398,9 @@ struct SidebarDragState {
     std::string group_id;  // 外部插件分组模式下，Workspace 所属分类 ID 或 Category 自身 ID
     bool pinned = false;
     bool can_manage = true;
-    el::NodeRef node;
+    bool is_blank = false;  // 空白占位行：禁止普通会话插入到空白行上方
+    el::NodeRef node;       // 行自身节点
+    el::NodeRef group_node; // 工作区整组外层 Column 节点（用于整组命中与底部插入线定位）
   };
 
   Kind kind = Kind::None;
@@ -312,12 +417,25 @@ struct SidebarDragState {
   float pointer_x = 0.f;
   float pointer_y = 0.f;
   double last_auto_scroll_ms = 0.0;
+  std::function<void(float, float)> on_preview_move;  // 仅驱动拖拽幽灵预览层局部 Scope 更新，避免每像素全树重组
+  std::function<void()> on_target_change;             // 仅驱动工作区树局部 Scope 刷新落点插入线，避免全局 requestCompose
   std::wstring preview_title;
   DshIcon preview_icon = DshIcon::FolderClosed;
   std::string drop_target_id;
   std::string drop_group_id;  // 拖放工作区命中分类头或跨分类工作区时的目标分类 ID
   bool drop_after = false;
   std::vector<RowEntry> rows;
+
+  void notifyPreviewMove(float x, float y) {
+    pointer_x = x;
+    pointer_y = y;
+    if (on_preview_move) on_preview_move(x, y);
+  }
+
+  void notifyTargetChange() const {
+    if (on_target_change) on_target_change();
+    else el::requestCompose();
+  }
 
   void beginFrame() { rows.clear(); }
 
@@ -328,9 +446,22 @@ struct SidebarDragState {
                    bool pinned,
                    bool can_manage,
                    el::NodeRef node,
-                   std::string group_id = {}) {
-    rows.push_back(
-        {k, std::move(id), std::move(scope), std::move(parent), std::move(group_id), pinned, can_manage, node});
+                   std::string group_id = {},
+                   bool is_blank = false,
+                   el::NodeRef group_node = {}) {
+    rows.push_back({k, std::move(id), std::move(scope), std::move(parent), std::move(group_id),
+                    pinned, can_manage, is_blank, node, group_node});
+  }
+
+  // 为最近登记的工作区行回填整组外层容器节点引用（用于整组命中与底部插入线坐标）
+  void attachWorkspaceGroupNode(std::string_view ws_key, el::NodeRef group_node) {
+    if (!group_node.valid()) return;
+    for (auto it = rows.rbegin(); it != rows.rend(); ++it) {
+      if (it->kind == Kind::Workspace && it->id == ws_key) {
+        it->group_node = group_node;
+        return;
+      }
+    }
   }
 
   // 根据当前指针窗口纵坐标实时解算落点目标与上下插入线，返回目标是否发生变化
@@ -357,53 +488,99 @@ struct SidebarDragState {
       }
     }
 
-    const RowEntry* first_entry = nullptr;
-    el::Rect first_rect{};
-    const RowEntry* last_entry = nullptr;
-    el::Rect last_rect{};
-    bool matched = false;
+    auto resolveEntryRect = [](const RowEntry& entry, el::Rect& out) -> bool {
+      const el::NodeRef ref = (entry.kind == Kind::Workspace && entry.group_node.valid())
+                                  ? entry.group_node
+                                  : entry.node;
+      return ref.valid() && el::nodeRect(ref, &out) && out.h > 0.f;
+    };
 
+    auto isDescendantWorkspace = [&](const std::string& candidate_key) -> bool {
+      if (kind != Kind::Workspace || drag_id.empty() || candidate_key.size() <= drag_id.size()) return false;
+      return candidate_key.starts_with(drag_id) && candidate_key[drag_id.size()] == '/';
+    };
+
+    // 收集本次拖拽的合法候选行及其布局矩形（过滤不可管理项、不同作用域与被拖工作区的后代）
+    struct EligibleRow {
+      const RowEntry* entry = nullptr;
+      el::Rect rect{};
+    };
+    std::vector<EligibleRow> eligible;
+    eligible.reserve(rows.size());
     for (const auto& entry : rows) {
       if (entry.kind != kind) continue;
       if (kind == Kind::Workspace) {
         if (!entry.can_manage) continue;
-        if (!cross_group_mode && entry.parent_key != drag_parent_key) continue;
+        // 同桶（含非跨组模式）仅允许同父级兄弟重排，杜绝嵌套子工作区拖到父工作区产生无效插入线
+        if ((!cross_group_mode || entry.group_id == drag_group_id) && entry.parent_key != drag_parent_key) continue;
+        if (isDescendantWorkspace(entry.id)) continue;
       } else if (kind == Kind::Category) {
         if (!entry.can_manage || entry.pinned != drag_pinned) continue;
       } else {
         if (entry.scope_key != scope_key || entry.pinned != drag_pinned) continue;
       }
       el::Rect r{};
-      if (!entry.node.valid() || !el::nodeRect(entry.node, &r) || r.h <= 0.f) continue;
+      if (!resolveEntryRect(entry, r)) continue;
+      eligible.push_back({&entry, r});
+    }
 
-      if (!first_entry || r.y < first_rect.y) {
-        first_entry = &entry;
-        first_rect = r;
-      }
-      if (!last_entry || r.bottom() > last_rect.bottom()) {
-        last_entry = &entry;
-        last_rect = r;
-      }
-      if (window_y >= r.y && window_y <= r.bottom()) {
-        matched = true;
-        if (entry.id != drag_id) {
-          next_target = entry.id;
-          next_group = entry.group_id;
-          next_after = (window_y >= r.y + r.h * 0.5f);
+    const EligibleRow* first_el = nullptr;
+    const EligibleRow* last_el = nullptr;
+    const EligibleRow* best_hit = nullptr;
+    for (const auto& el_row : eligible) {
+      if (!first_el || el_row.rect.y < first_el->rect.y) first_el = &el_row;
+      if (!last_el || el_row.rect.bottom() > last_el->rect.bottom()) last_el = &el_row;
+      if (window_y >= el_row.rect.y && window_y <= el_row.rect.bottom()) {
+        // 跨分组嵌套工作区下优先命中面积最内层（高度最小）的包裹节点，防止父工作区吞噬子工作区
+        if (!best_hit || el_row.rect.h < best_hit->rect.h) {
+          best_hit = &el_row;
         }
-        break;
       }
     }
 
-    if (!matched) {
-      if (first_entry && window_y < first_rect.y && first_entry->id != drag_id) {
-        next_target = first_entry->id;
-        next_group = first_entry->group_id;
-        next_after = false;
-      } else if (last_entry && window_y > last_rect.bottom() && last_entry->id != drag_id) {
-        next_target = last_entry->id;
-        next_group = last_entry->group_id;
-        next_after = true;
+    if (best_hit) {
+      if (best_hit->entry->id != drag_id) {
+        next_target = best_hit->entry->id;
+        next_group = best_hit->entry->group_id;
+        // 空白占位行固定保护首行：禁止拖放插入到空白行之前
+        next_after = best_hit->entry->is_blank
+                         ? true
+                         : (window_y >= best_hit->rect.y + best_hit->rect.h * 0.5f);
+      }
+    } else if (first_el && window_y < first_el->rect.y && first_el->entry->id != drag_id) {
+      next_target = first_el->entry->id;
+      next_group = first_el->entry->group_id;
+      next_after = first_el->entry->is_blank;
+    } else if (last_el && window_y > last_el->rect.bottom() && last_el->entry->id != drag_id) {
+      next_target = last_el->entry->id;
+      next_group = last_el->entry->group_id;
+      next_after = true;
+    }
+
+    // 在同分组且同父级兄弟序列内抑制紧邻自身上下边界的无操作（no-op）插入线（对齐原版 WorkspaceBrowser.tsx）
+    if (!next_target.empty()) {
+      const bool same_group = !cross_group_mode || (next_group == drag_group_id);
+      if (same_group) {
+        size_t drag_pos = std::string::npos;
+        size_t target_pos = std::string::npos;
+        size_t sib_idx = 0;
+        for (const auto& er : eligible) {
+          if (kind == Kind::Workspace) {
+            if (cross_group_mode && er.entry->group_id != drag_group_id) continue;
+            if (er.entry->parent_key != drag_parent_key) continue;
+          }
+          if (er.entry->id == drag_id) drag_pos = sib_idx;
+          if (er.entry->id == next_target) target_pos = sib_idx;
+          ++sib_idx;
+        }
+        if (drag_pos != std::string::npos && target_pos != std::string::npos) {
+          if ((target_pos + 1 == drag_pos && next_after) ||
+              (drag_pos + 1 == target_pos && !next_after)) {
+            next_target.clear();
+            next_group.clear();
+            next_after = false;
+          }
+        }
       }
     }
 
@@ -526,6 +703,68 @@ inline void renderSidebarMenuItemRow(const DshPalette& pal,
       });
 }
 
+// 跨帧插件代次缓存（插件代次未变时零锁表、零拷贝，覆盖全部侧栏分组与菜单槽位）
+struct SidebarPluginCache {
+  uint64_t gen = UINT64_MAX;
+  std::vector<plugin::SidebarGroupModeSnapshot> group_modes;
+  std::vector<plugin::ContributedMenuItem> session_plugin_menus;
+  std::vector<plugin::ContributedMenuItem> workspace_plugin_menus;
+  std::vector<plugin::ContributedMenuItem> view_option_plugin_menus;
+  std::vector<plugin::ContributedMenuItem> header_add_plugin_menus;
+  bool has_any_groups = false;
+  bool has_session_badges = false;
+};
+
+// 侧栏单帧共享只读快照（插件列表直接引用 SidebarPluginCache，全程零深拷贝）
+struct SidebarFrameCtx {
+  int64_t now_epoch_ms = 0;
+  std::unordered_set<std::string> live_running_ids;
+  std::string active_plugin_mode_id;
+  const SidebarPluginCache* plugins = nullptr;
+  std::wstring sc_rename;
+  std::wstring sc_toggle_read;
+  std::wstring sc_fork;
+  std::wstring sc_archive;
+  std::wstring sc_new_session;
+
+  const std::vector<plugin::SidebarGroupModeSnapshot>& groupModes() const noexcept {
+    static const std::vector<plugin::SidebarGroupModeSnapshot> kEmpty;
+    return plugins ? plugins->group_modes : kEmpty;
+  }
+  const std::vector<plugin::ContributedMenuItem>& sessionPluginMenus() const noexcept {
+    static const std::vector<plugin::ContributedMenuItem> kEmpty;
+    return plugins ? plugins->session_plugin_menus : kEmpty;
+  }
+  const std::vector<plugin::ContributedMenuItem>& workspacePluginMenus() const noexcept {
+    static const std::vector<plugin::ContributedMenuItem> kEmpty;
+    return plugins ? plugins->workspace_plugin_menus : kEmpty;
+  }
+  const std::vector<plugin::ContributedMenuItem>& viewOptionPluginMenus() const noexcept {
+    static const std::vector<plugin::ContributedMenuItem> kEmpty;
+    return plugins ? plugins->view_option_plugin_menus : kEmpty;
+  }
+  const std::vector<plugin::ContributedMenuItem>& headerAddPluginMenus() const noexcept {
+    static const std::vector<plugin::ContributedMenuItem> kEmpty;
+    return plugins ? plugins->header_add_plugin_menus : kEmpty;
+  }
+  bool hasAnyGroups() const noexcept { return plugins && plugins->has_any_groups; }
+  bool hasSessionBadges() const noexcept { return plugins && plugins->has_session_badges; }
+
+  bool isSessionExecuting(const SessionListRow& row) const noexcept {
+    return row.running_bg || live_running_ids.contains(row.id);
+  }
+  bool isSessionLive(const SessionListRow& row) const noexcept {
+    return isSessionExecuting(row) || row.running_subagents > 0;
+  }
+};
+
+// 会话行零分配前置状态徽标（列表常规渲染仅需此轻量结果；HoverCard 状态明细栈按需延迟生成）
+struct SessionRowBadge {
+  SessionDotState dot = SessionDotState::Idle;
+  std::wstring_view compact_pending_label;
+  bool show_schedule_mark = false;
+};
+
 // 推导单个会话的 16px 前置状态点与 HoverCard 多行状态栈（精确对齐原版 Rows.tsx sessionStatuses）
 struct ResolvedSessionStatus {
   struct StatusLine {
@@ -538,8 +777,75 @@ struct ResolvedSessionStatus {
   bool show_schedule_mark = false;
 };
 
+SessionRowBadge resolveSessionRowBadge(const std::shared_ptr<AppController>& ctrl,
+                                       const SessionListRow& row,
+                                       const SidebarFrameCtx& frame_ctx) noexcept;
+
 ResolvedSessionStatus resolveSessionStatus(const std::shared_ptr<AppController>& ctrl,
-                                           const SessionListRow& row);
+                                           const SessionListRow& row,
+                                           const SidebarFrameCtx& frame_ctx);
+
+inline el::ui::PopoverProps makeSidebarHoverCardProps(const std::shared_ptr<HoverCardGroupState>& hc_group,
+                                                      std::string hc_id,
+                                                      bool disabled) {
+  el::ui::PopoverProps pop;
+  pop.trigger = el::ui::PopoverTrigger::Hover;
+  pop.placement = el::Placement::RightStart;
+  pop.width = 244.f;
+  pop.paddingX = 16.f;
+  pop.paddingY = 12.f;
+  pop.anchorMargin = 8.f;
+  pop.showBorder = false;
+  pop.animate = false;
+  pop.customBg = HoverCardGroupState::kHoverCardBg;
+  pop.showAfter = hc_group->isWarm() ? 0 : 800;
+  pop.hideAfter = HoverCardGroupState::kHideGraceMs;
+  pop.showArrow = false;
+  pop.effect = el::ui::TooltipEffect::Dark;
+  pop.disabled = disabled || hc_group->hasOpenMenu();
+  pop.onReady = [hc_group, hc_id](std::function<void()> hide) {
+    hc_group->activate(hc_id, std::move(hide));
+  };
+  pop.onHide = [hc_group, hc_id]() { hc_group->deactivate(hc_id); };
+  pop.onPanelHoverChange = [hc_group, hc_id](bool ph) { hc_group->setPanelHovered(hc_id, ph); };
+  return pop;
+}
+
+// 统一渲染标准树与插件分类树空态（已归档无匹配 / 暂无工作区）
+void renderSidebarEmptyState(const std::shared_ptr<AppController>& ctrl,
+                             const DshPalette& pal,
+                             bool archived_only);
+
+// 构造工作区折叠时清理自身及全部后代展开水位线的共享回调（通过 shared_ptr 共享父映射，避免 O(W^2) 拷贝）
+inline std::function<void()> makeDropGroupWatermarksCallback(
+    const std::shared_ptr<std::unordered_map<std::string, size_t>>& watermarks,
+    el::State<uint64_t> wm_motion_key,
+    const std::shared_ptr<const std::unordered_map<std::string, std::string>>& group_parent_map,
+    std::string root_key) {
+  return [watermarks, wm_motion_key, group_parent_map, root_key = std::move(root_key)]() mutable {
+    bool erased = watermarks->erase(root_key) > 0;
+    for (auto it = watermarks->begin(); it != watermarks->end();) {
+      std::string cur = it->first;
+      bool is_desc = false;
+      for (int hop = 0; hop < 16; ++hop) {
+        auto pit = group_parent_map->find(cur);
+        if (pit == group_parent_map->end() || pit->second.empty()) break;
+        if (pit->second == root_key) {
+          is_desc = true;
+          break;
+        }
+        cur = pit->second;
+      }
+      if (is_desc) {
+        it = watermarks->erase(it);
+        erased = true;
+      } else {
+        ++it;
+      }
+    }
+    if (erased) wm_motion_key.set(wm_motion_key.peek() + 1u);
+  };
+}
 
 void renderWorkspaceHoverCardContent(const std::shared_ptr<AppController>& ctrl,
                                      const WorkspaceGroup& group);
@@ -549,7 +855,7 @@ void renderSessionHoverCardContent(const std::shared_ptr<AppController>& ctrl,
                                    const SessionListRow& row,
                                    const ResolvedSessionStatus& st);
 
-void renderSessionLeadingSlot(const DshPalette& pal, const ResolvedSessionStatus& st);
+void renderSessionLeadingSlot(const DshPalette& pal, const SessionRowBadge& badge);
 
 void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                           const DshPalette& pal,
@@ -563,12 +869,25 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                           const std::shared_ptr<SidebarFlipTracker>& flip,
                           float flip_slot_y,
                           el::State<el::NodeRef> scroll_node,
-                          const std::shared_ptr<SidebarScrollHandoff>& handoff);
+                          const std::shared_ptr<SidebarScrollHandoff>& handoff,
+                          const SidebarFrameCtx& frame_ctx);
+
+void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
+                                  const DshPalette& pal,
+                                  const std::shared_ptr<HoverCardGroupState>& hc_group,
+                                  const SidebarFrameCtx& frame_ctx);
+
+void renderSidebarSearchResults(const std::shared_ptr<AppController>& ctrl,
+                                const DshPalette& pal,
+                                const std::wstring& filter,
+                                const std::string& active_id,
+                                const SidebarFrameCtx& frame_ctx);
 
 void renderSearchResultItemRow(const std::shared_ptr<AppController>& ctrl,
                                const DshPalette& pal,
                                const SessionListRow& row,
-                               bool selected);
+                               bool selected,
+                               const SidebarFrameCtx& frame_ctx);
 
 void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
                              const DshPalette& pal,
@@ -580,15 +899,38 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
                              const std::shared_ptr<SidebarFlipTracker>& flip,
                              float flip_slot_y,
                              std::function<void()> on_before_collapse,
-                             const std::string& plugin_group_id = {});
+                             const SidebarFrameCtx& frame_ctx,
+                             const std::string& plugin_group_id = {},
+                             int depth_override = -1,
+                             const std::string* parent_key_override = nullptr);
 
 void renderSessionOverflowButton(std::wstring_view label,
                                  float pad_left,
                                  std::function<void()> onClick);
 
+// 共享工作区会话列表 + +5 水位线 + 展开其余按钮渲染（空白占位行不计入基础 5 条配额，供标准树与分类树复用）
+void renderWorkspaceSessionItemsWithWatermark(
+    const std::shared_ptr<AppController>& ctrl,
+    const DshPalette& pal,
+    const WorkspaceGroup& group,
+    const std::string& active_id,
+    const std::string& reveal_id,
+    const std::shared_ptr<SidebarDragState>& drag,
+    const std::shared_ptr<HoverCardGroupState>& hc_group,
+    const std::shared_ptr<SidebarFlipTracker>& flip,
+    const std::shared_ptr<std::unordered_map<std::string, size_t>>& watermarks,
+    el::State<uint64_t> wm_motion_key,
+    el::State<el::NodeRef> scroll_node,
+    const std::shared_ptr<SidebarScrollHandoff>& handoff,
+    const SidebarFrameCtx& frame_ctx,
+    float& global_slot_y,
+    std::string_view ovf_key_prefix = "ovf:",
+    int depth_override = -1);
+
 void renderSidebarSearchGroupShortcuts(const std::shared_ptr<AppController>& ctrl,
                                        const DshPalette& pal,
-                                       std::wstring_view filter);
+                                       std::wstring_view filter,
+                                       const SidebarFrameCtx& frame_ctx);
 
 void renderSidebarPluginGroupedTree(
     const std::shared_ptr<AppController>& ctrl,
@@ -600,6 +942,7 @@ void renderSidebarPluginGroupedTree(
     const std::shared_ptr<std::unordered_map<std::string, size_t>>& watermarks,
     el::State<uint64_t> wm_motion_key,
     el::State<el::NodeRef> scroll_node,
-    const std::shared_ptr<SidebarScrollHandoff>& handoff);
+    const std::shared_ptr<SidebarScrollHandoff>& handoff,
+    const SidebarFrameCtx& frame_ctx);
 
 }  // namespace dsh::ui

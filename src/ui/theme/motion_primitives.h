@@ -127,7 +127,22 @@ void schedulePaintTick(const std::shared_ptr<PaintTick>& tick,
                        float pad_px = 2.f,
                        double interval_sec = 1.0 / 30.0);
 
-// 拖拽排序插入位置指示线（左侧小尖角 + 2px 主题色横线）
-void renderDropInsertionMarker(el::Color accent_color);
+// 局部 Scope 60fps 缓动状态机（仅刷新绑定 tick 所在局部 Scope，不触发全局 requestCompose）
+struct LocalSmoothTransition {
+  double start_ms = -1.0;
+  float from = 0.f;
+  float target = 0.f;
+  float value = 0.f;
+  bool initialized = false;
+  bool armed = false;
+};
+
+float stepLocalSmoothTransition(const std::shared_ptr<LocalSmoothTransition>& st,
+                                float target,
+                                double duration_ms,
+                                el::State<uint64_t> tick);
+
+// 拖拽排序插入位置指示线（供列表内容层 drawOver 直接绘制，左侧小尖角 + 2px 主题色横线，零布局跳动）
+void paintDropInsertionLine(el::Canvas& cv, float x, float w, float cy, el::Color accent_color);
 
 }  // namespace dsh::ui

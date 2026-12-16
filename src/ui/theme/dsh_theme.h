@@ -23,6 +23,7 @@ struct DshPalette {
   el::Color bg_card_tile;         // 卡片图标瓦片底色 (--dsw-alias-card-tile-fill)
   el::Color bg_hover;             // 交互悬停淡底 (--dsw-alias-interactive-bg-hover)
   el::Color bg_active;            // 交互激活淡底 (--dsw-alias-interactive-bg-active)
+  el::Color bg_skeleton;          // 骨架屏占位条底色 (--dsw-alias-skeleton: 4% 黑 / 8% 白)
   el::Color bg_user_bubble;       // 用户消息气泡 (--dsw-specific-bubble: #EDF3FE / #2C2C2E)
   el::Color bg_preview_badge;     // 预览版/业务徽章底色 (--dsw-alias-state-business-tertiary)
   el::Color text_preview_badge;   // 预览版/业务徽章字色 (--dsw-alias-label-primary-bluish)
@@ -62,7 +63,7 @@ struct DshPalette {
 std::string normalizeFontFamilyList(std::string_view raw);
 std::string extractPrimaryFontFamily(std::string_view raw);
 
-DshPalette dshPalette(bool dark) noexcept;
+const DshPalette& dshPalette(bool dark) noexcept;
 // 深色悬浮详情卡片与悬浮 Toast 专用高对比文本 Token（对齐原版 --dsw-alias-hovercard-label-* / --dsw-alias-toast-action）
 el::TokenId hoverCardSecondaryToken();
 el::TokenId hoverCardTertiaryToken();

@@ -404,16 +404,24 @@ void AppController::renameWorkspaceDirect(const std::string& key_or_id, std::wst
   const std::string norm_key = normalizeWorkspacePathKey(key_or_id);
   const std::string title_utf8 = utf::wideToUtf8(new_name);
   bool found = false;
+  std::string matched_key = norm_key;
   for (auto& rec : known_workspaces_) {
     if (rec.id == key_or_id || normalizeWorkspacePathKey(rec.path) == norm_key) {
       rec.title = title_utf8;
       rec.updated_at_ms = nowEpochMs();
       workspace_snapshot_.workspaces[rec.id] = rec;
+      matched_key = normalizeWorkspacePathKey(rec.path);
       found = true;
       break;
     }
   }
   if (found) {
+    for (auto& r : sessions_) {
+      if (!r.cwd.empty() && normalizeWorkspacePathKey(r.cwd) == matched_key) {
+        r.workspace_label = new_name;
+      }
+    }
+    bumpSidebarSearchRev();
     rebuildWorkspaceGroups(known_workspaces_);
     persistWorkspaceSnapshotAsync();
     notifyUiChanged();
@@ -452,6 +460,13 @@ void AppController::removeWorkspaceDirect(const std::string& key_or_id) {
   workspace_snapshot_.initialized = true;
   config_.workspace_expanded.erase(removed_key);
   config_.manual_session_orders.erase(removed_key);
+  // 归属会话移回未分组后同步恢复默认目录展示名并刷新侧栏搜索索引
+  for (auto& r : sessions_) {
+    if (!r.cwd.empty() && normalizeWorkspacePathKey(r.cwd) == removed_key) {
+      r.workspace_label = formatWorkspaceDisplayLabel(r.cwd);
+    }
+  }
+  bumpSidebarSearchRev();
   rebuildWorkspaceGroups(known_workspaces_);
   persistWorkspaceSnapshotAsync();
   persistConfigAsync();

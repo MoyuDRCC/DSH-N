@@ -104,6 +104,7 @@ struct WorkspaceGroup {
   std::wstring name;
   std::string path;
   bool expanded = false;
+  bool has_unarchived_sessions = false;  // 该工作区下是否存在未归档的非空白主会话（跨筛选模式预计算）
   std::vector<size_t> session_indices;
 };
 

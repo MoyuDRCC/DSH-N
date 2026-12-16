@@ -208,6 +208,7 @@ public:
   std::vector<ContributedMenuItem> listMenus(std::string_view slot) const;
   std::vector<HeaderBarSnapshot> listHeaderBars() const;
   std::vector<CornerOverlaySnapshot> listCornerOverlays() const;
+  bool hasAnySessionBadges() const;
   std::vector<SessionBadgeItem> sessionBadgesFor(std::string_view session_id) const;
   std::vector<DynamicActionItem> listDynamicActions(std::string_view slot) const;
   std::vector<SessionPanelActivityActionItem> sessionPanelActivityActions(std::string_view activity_id) const;

@@ -570,89 +570,119 @@ void renderHoverMarqueeText(std::wstring_view text,
                             el::Color fade_bg,
                             el::ui::MemoCallSite site) {
   el::ui::Key(site.id ^ 0x4D41525100000000ULL, [&]() {
-    auto box_ref = el::ui::UseState<el::NodeRef>(el::NodeRef{});
-    auto travel_start_ms = el::ui::UseState<double>(-1.0);
-
-    el::Rect br{};
-    float overflow = 0.f;
-    if (hovered && box_ref.peek().valid() && el::nodeRect(box_ref.peek(), &br) && br.w > 10.f) {
-      const float measured_w = el::measureText(std::wstring(text), font, 100000.f, false).w;
-      if (measured_w > br.w + 8.f) {
-        overflow = measured_w - br.w;
-      }
-    }
-
-    if (!hovered || overflow <= 0.f) {
-      if (travel_start_ms.peek() >= 0.0) travel_start_ms.mutate() = -1.0;
-      el::ui::TextProps tp{text, el::Tk::kFontBase, color_tok};
-      tp.fontSpec = &font;
-      tp.maxLines = 1;
-      tp.ellipsis = true;
-      tp.wrap = false;
-      box_ref.mutate() = el::ui::Box(std::move(mod), [&]() {
-        el::ui::Text(tp, el::Mod().fillMaxWidth());
-      });
-      return;
-    }
-
-    // 30px/s 匀速单向滚至末尾停留（对齐原版 Marquee.tsx PX_PER_MS = 0.03；减弱动效时直接定位至末尾）
-    float progress = 1.f;
-    if (!el::isReducedMotion()) {
-      const double duration_ms = std::max(300.0, static_cast<double>(overflow) / 0.03);
-      const double now = el::animationNowMs();
-      if (travel_start_ms.peek() < 0.0) {
-        travel_start_ms.mutate() = now;
-      }
-      progress =
-          static_cast<float>(std::clamp((now - travel_start_ms.peek()) / duration_ms, 0.0, 1.0));
-      if (progress < 1.f) {
-        el::scheduleRedrawTick(1.0);  // 交由平台帧门闸按当前屏幕刷新率自动控帧
-      }
-    }
-
-    // 直接在跑马灯容器 drawOver 绘制左右 12px 渐隐遮罩，不受父 Row 无界高度约束影响
-    struct MarqueeFadeVisual : el::VisualBase {
-      el::Color fade_bg;
-      bool show_left = false;
-      bool show_right = false;
+    struct MarqueeRuntime {
+      std::wstring last_text;
+      double travel_start_ms = -1.0;
     };
-    auto mvis = std::make_shared<MarqueeFadeVisual>();
-    mvis->fade_bg = fade_bg;
-    mvis->show_left = (progress > 0.01f);
-    mvis->show_right = (progress < 0.99f);
+    auto rt = el::ui::UseMemo<std::shared_ptr<MarqueeRuntime>>(
+        1u, []() { return std::make_shared<MarqueeRuntime>(); });
+    auto tick = usePaintTick();
 
-    el::EmitSpec clip_spec;
-    clip_spec.kind = el::ComponentKind::Box;
-    clip_spec.layout = el::LayoutKind::Scroll;
-    clip_spec.scroll.axis = el::Orientation::Horizontal;
-    clip_spec.scroll.showBar = false;
-    clip_spec.scroll.offset = overflow * progress;
-    clip_spec.hitTestable = false;
-    if (fade_bg.a() > 0) {
-      clip_spec.visual = mvis;
-      clip_spec.drawOver = [](const void* vp, el::Canvas& cv) {
-        const auto& v = *static_cast<const MarqueeFadeVisual*>(vp);
+    // 纯绘制期跑马灯节点：悬停溢出时在单行文本矩形内 60fps 局部重绘，零 compose / 零 layout / 零首帧宽度滞后
+    struct MarqueeVisual : el::VisualBase {
+      std::wstring text;
+      el::FontSpec font;
+      el::Color color;
+      el::Color fade_bg;
+      bool hovered = false;
+      std::shared_ptr<MarqueeRuntime> rt;
+      std::shared_ptr<PaintTick> tick;
+    };
+    auto vis = std::make_shared<MarqueeVisual>();
+    vis->text.assign(text.data(), text.size());
+    vis->font = font;
+    vis->color = el::Tok::color(color_tok);
+    vis->fade_bg = fade_bg;
+    vis->hovered = hovered;
+    vis->rt = rt;
+    vis->tick = tick;
+
+    el::EmitSpec spec;
+    spec.kind = el::ComponentKind::Text;
+    spec.interactionPaint = el::InteractionPaintPolicy::None;
+    spec.hitTestable = false;
+    spec.visual = vis;
+    spec.measure = [](const void* vp, const el::Constraints& c) -> el::Size {
+      const auto& v = *static_cast<const MarqueeVisual*>(vp);
+      // elcpp 的 font.lineHeight 以像素为单位（如 20.f），仅在 <= 4.f 时按字号倍率换算
+      const float fallback_h = (v.font.lineHeight > 4.f)
+                                   ? std::ceil(v.font.lineHeight)
+                                   : std::ceil(v.font.size * (v.font.lineHeight > 0.f ? v.font.lineHeight : 1.35f));
+      const bool has_max_w = std::isfinite(c.maxW) && c.maxW > 0.f && c.maxW < 1e6f;
+      if (auto* sh = el::shaperOrNull()) {
+        const float w_lim = has_max_w ? c.maxW : 100000.f;
+        if (const auto* lay = sh->layout(v.text, v.font, w_lim, false, true)) {
+          const float h = std::max(fallback_h, std::ceil(lay->height()));
+          const float w = has_max_w ? std::min(c.maxW, std::ceil(lay->width())) : std::ceil(lay->width());
+          return {w, h};
+        }
+      }
+      return {has_max_w ? c.maxW : 0.f, fallback_h};
+    };
+    spec.draw = [](const void* vp, el::Canvas& cv) {
+      const auto& v = *static_cast<const MarqueeVisual*>(vp);
+      const el::Rect& r = v.bounds;
+      if (r.w <= 1.f || r.h <= 1.f || v.text.empty()) return;
+      auto* sh = el::shaperOrNull();
+      if (!sh) return;
+
+      if (v.rt->last_text != v.text) {
+        v.rt->last_text = v.text;
+        v.rt->travel_start_ms = -1.0;
+      }
+
+      if (!v.hovered) {
+        v.rt->travel_start_ms = -1.0;
+        if (const auto* lay = sh->layout(v.text, v.font, r.w, false, true)) {
+          const float dy = std::max(0.f, (r.h - lay->height()) * 0.5f);
+          cv.drawText(*lay, {r.x, r.y + dy}, v.color);
+        }
+        return;
+      }
+
+      const auto* full_lay = sh->layout(v.text, v.font, 100000.f, false, false);
+      if (!full_lay) return;
+      const float overflow = full_lay->width() - r.w;
+      if (overflow <= 8.f) {
+        v.rt->travel_start_ms = -1.0;
+        if (const auto* ell = sh->layout(v.text, v.font, r.w, false, true)) {
+          const float dy = std::max(0.f, (r.h - ell->height()) * 0.5f);
+          cv.drawText(*ell, {r.x, r.y + dy}, v.color);
+        }
+        return;
+      }
+
+      // 30px/s 匀速单向滚至末尾停留（对齐原版 Marquee.tsx PX_PER_MS = 0.03；减弱动效时直接定位至末尾）
+      float progress = 1.f;
+      if (!el::isReducedMotion()) {
+        const double duration_ms = std::max(300.0, static_cast<double>(overflow) / 0.03);
+        const double now = el::animationNowMs();
+        if (v.rt->travel_start_ms < 0.0) {
+          v.rt->travel_start_ms = now;
+        }
+        progress = static_cast<float>(std::clamp((now - v.rt->travel_start_ms) / duration_ms, 0.0, 1.0));
+        if (progress < 1.f) {
+          schedulePaintTick(v.tick, r, 1.f, 1.0 / 60.0);
+        }
+      }
+
+      const float dy = std::max(0.f, (r.h - full_lay->height()) * 0.5f);
+      cv.pushClip(r);
+      cv.drawText(*full_lay, {r.x - overflow * progress, r.y + dy}, v.color);
+      if (v.fade_bg.a() > 0 && r.w > 12.f) {
         constexpr float kFadeW = 12.f;
-        if (v.bounds.w <= kFadeW || v.bounds.h <= 1.f) return;
-        if (v.show_left) {
-          const el::Rect lr{v.bounds.x, v.bounds.y, kFadeW, v.bounds.h};
+        if (progress > 0.01f) {
+          const el::Rect lr{r.x, r.y, kFadeW, r.h};
           cv.fillRectGradient(lr, el::LinearGradient::horizontal(lr, v.fade_bg, v.fade_bg.withAlpha(0.f)));
         }
-        if (v.show_right) {
-          const el::Rect rr{v.bounds.right() - kFadeW, v.bounds.y, kFadeW, v.bounds.h};
+        if (progress < 0.99f) {
+          const el::Rect rr{r.right() - kFadeW, r.y, kFadeW, r.h};
           cv.fillRectGradient(rr, el::LinearGradient::horizontal(rr, v.fade_bg.withAlpha(0.f), v.fade_bg));
         }
-      };
-    }
-
-    box_ref.mutate() = el::Emit(clip_spec, std::move(mod).clipContent(), [&]() {
-      el::ui::TextProps tp{text, el::Tk::kFontBase, color_tok};
-      tp.fontSpec = &font;
-      tp.maxLines = 1;
-      tp.ellipsis = false;
-      tp.wrap = false;
-      el::ui::Row(el::Mod(), [&]() { el::ui::Text(tp); });
-    });
+      }
+      cv.popClip();
+    };
+    el::Emit(spec, std::move(mod));
   });
 }
 
@@ -687,17 +717,56 @@ void renderSearchSkeletonRow(el::Color skeleton_color) {
   });
 }
 
-void renderDropInsertionMarker(el::Color accent_color) {
-  el::ui::PaintBoxProps pb;
-  pb.paint = [accent_color](el::Canvas& cv, const el::Rect& r) {
-    const float cy = r.y + r.h * 0.5f;
-    // 左侧小尖角 + 2px 水平主题色线
-    el::Path chev;
-    chev.moveTo(r.x + 1.f, cy - 3.5f).lineTo(r.x + 4.5f, cy).lineTo(r.x + 1.f, cy + 3.5f);
-    cv.strokePath(chev, accent_color, 1.8f);
-    cv.fillRect(el::Rect{r.x + 4.f, cy - 1.f, std::max(0.f, r.w - 8.f), 2.f}, accent_color);
-  };
-  el::ui::PaintBox(pb, el::Mod().fillMaxWidth().fixedHeight(8.f));
+float stepLocalSmoothTransition(const std::shared_ptr<LocalSmoothTransition>& st,
+                                float target,
+                                double duration_ms,
+                                el::State<uint64_t> tick) {
+  if (!st) return target;
+  if (!st->initialized || el::isReducedMotion() || duration_ms <= 0.0) {
+    st->initialized = true;
+    st->from = target;
+    st->target = target;
+    st->value = target;
+    st->start_ms = -1.0;
+    return target;
+  }
+  const double now = el::animationNowMs();
+  if (std::fabs(target - st->target) > 0.001f) {
+    st->from = st->value;
+    st->target = target;
+    st->start_ms = now;
+  }
+  if (st->start_ms < 0.0) {
+    return st->value;
+  }
+  const double raw = std::clamp((now - st->start_ms) / duration_ms, 0.0, 1.0);
+  const float eased = el::ease(el::Easing::EaseOut, static_cast<float>(raw));
+  st->value = st->from + (st->target - st->from) * eased;
+  if (raw >= 1.0) {
+    st->value = st->target;
+    st->start_ms = -1.0;
+  } else if (!st->armed && tick.valid()) {
+    st->armed = true;
+    std::weak_ptr<LocalSmoothTransition> weak = st;
+    el::postDelayed(1.0 / 60.0, [weak, tick]() mutable {
+      if (auto locked = weak.lock()) {
+        locked->armed = false;
+        if (locked->start_ms >= 0.0 && tick.valid()) {
+          tick.set(tick.peek() + 1u);
+        }
+      }
+    });
+  }
+  return st->value;
+}
+
+void paintDropInsertionLine(el::Canvas& cv, float x, float w, float cy, el::Color accent_color) {
+  if (w <= 8.f) return;
+  // 左侧小尖角 + 2px 水平主题色线（居中落在目标行缝 cy 处）
+  el::Path chev;
+  chev.moveTo(x + 1.f, cy - 3.5f).lineTo(x + 4.5f, cy).lineTo(x + 1.f, cy + 3.5f);
+  cv.strokePath(chev, accent_color, 1.8f);
+  cv.fillRect(el::Rect{x + 4.f, cy - 1.f, std::max(0.f, w - 8.f), 2.f}, accent_color);
 }
 
 }  // namespace dsh::ui

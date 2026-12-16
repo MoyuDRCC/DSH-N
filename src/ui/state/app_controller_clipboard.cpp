@@ -15,8 +15,10 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <shellapi.h>
 #  include <wincodec.h>
 #endif
+#include <cwctype>
 
 namespace dsh::ui {
 
@@ -333,6 +335,156 @@ void sweepStaleClipboardAttachmentsIn(const std::filesystem::path& dsh_home) {
 
 void AppController::sweepStaleClipboardAttachments() {
   sweepStaleClipboardAttachmentsIn(dsh_home_);
+}
+
+void AppController::revealWorkspaceInExplorer(const std::string& workspace_path) {
+  if (workspace_path.empty() || workspace_path.starts_with("ssh://")) return;
+  std::wstring wpath = utf::utf8ToWide(workspace_path);
+#ifdef _WIN32
+  for (wchar_t& ch : wpath) {
+    if (ch == L'/') ch = L'\\';
+  }
+  std::error_code ec;
+  if (!std::filesystem::exists(wpath, ec)) {
+    showSidebarToast(std::wstring(tr(L"无法在文件夹中显示", L"Couldn't reveal in folder")),
+                     ToastTone::Warning);
+    return;
+  }
+  const HINSTANCE res = ShellExecuteW(nullptr, L"open", wpath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  if (reinterpret_cast<intptr_t>(res) <= 32) {
+    showSidebarToast(std::wstring(tr(L"无法在文件夹中显示", L"Couldn't reveal in folder")),
+                     ToastTone::Warning);
+  }
+#else
+  std::error_code ec;
+  if (!std::filesystem::exists(std::filesystem::path(workspace_path), ec)) {
+    showSidebarToast(std::wstring(tr(L"无法在文件夹中显示", L"Couldn't reveal in folder")),
+                     ToastTone::Warning);
+    return;
+  }
+  DockWorkbenchState::openExternal(wpath);
+#endif
+}
+
+namespace {
+
+// 进程级单次缓存外部目录应用列表，供探测接口与打开目录逻辑零拷贝共享
+const std::vector<AppController::DirectoryAppEntry>& cachedExternalDirectoryApps() {
+  static const std::vector<AppController::DirectoryAppEntry> kApps = []() {
+    std::vector<AppController::DirectoryAppEntry> apps;
+#ifdef _WIN32
+    auto findExe = [](const wchar_t* name, std::initializer_list<std::wstring> fallbacks) -> std::wstring {
+      wchar_t found[MAX_PATH]{};
+      if (name && *name && SearchPathW(nullptr, name, nullptr, MAX_PATH, found, nullptr) > 0) {
+        return std::wstring(found);
+      }
+      std::error_code ec;
+      for (const auto& p : fallbacks) {
+        ec.clear();
+        if (!p.empty() && std::filesystem::exists(p, ec) && !ec) return p;
+      }
+      return {};
+    };
+    const wchar_t* local_app = _wgetenv(L"LOCALAPPDATA");
+    const std::wstring la = local_app ? std::wstring(local_app) : std::wstring{};
+    const wchar_t* prog_files = _wgetenv(L"ProgramFiles");
+    const std::wstring pf = prog_files ? std::wstring(prog_files) : std::wstring{};
+    const wchar_t* prog_x86 = _wgetenv(L"ProgramFiles(x86)");
+    const std::wstring pf86 = prog_x86 ? std::wstring(prog_x86) : std::wstring{};
+
+    auto addIf = [&](const char* id, const wchar_t* label, const wchar_t* name,
+                     std::initializer_list<std::wstring> fallbacks) {
+      std::wstring resolved = findExe(name, fallbacks);
+      if (!resolved.empty()) apps.push_back({id, label, std::move(resolved)});
+    };
+
+    addIf("vscode", L"VS Code", L"code.cmd",
+          {la + L"\\Programs\\Microsoft VS Code\\Code.exe", pf + L"\\Microsoft VS Code\\Code.exe"});
+    addIf("cursor", L"Cursor", L"cursor.cmd", {la + L"\\Programs\\cursor\\Cursor.exe"});
+    addIf("windsurf", L"Windsurf", L"windsurf.cmd", {la + L"\\Programs\\Windsurf\\Windsurf.exe"});
+    addIf("zed", L"Zed", L"zed.exe", {la + L"\\Programs\\Zed\\Zed.exe"});
+    addIf("vs", L"Visual Studio", L"devenv.exe",
+          {pf + L"\\Microsoft Visual Studio\\18\\Community\\Common7\\IDE\\devenv.exe",
+           pf + L"\\Microsoft Visual Studio\\2022\\Community\\Common7\\IDE\\devenv.exe",
+           pf + L"\\Microsoft Visual Studio\\2022\\Professional\\Common7\\IDE\\devenv.exe"});
+    addIf("rider", L"JetBrains Rider", L"rider64.exe", {la + L"\\Programs\\Rider\\bin\\rider64.exe"});
+    addIf("clion", L"JetBrains CLion", L"clion64.exe", {la + L"\\Programs\\CLion\\bin\\clion64.exe"});
+    addIf("idea", L"IntelliJ IDEA", L"idea64.exe",
+          {la + L"\\Programs\\IntelliJ IDEA Ultimate\\bin\\idea64.exe",
+           la + L"\\Programs\\IntelliJ IDEA Community Edition\\bin\\idea64.exe"});
+    addIf("pycharm", L"PyCharm", L"pycharm64.exe",
+          {la + L"\\Programs\\PyCharm\\bin\\pycharm64.exe",
+           la + L"\\Programs\\PyCharm Community Edition\\bin\\pycharm64.exe"});
+    addIf("webstorm", L"WebStorm", L"webstorm64.exe", {la + L"\\Programs\\WebStorm\\bin\\webstorm64.exe"});
+    addIf("sublime", L"Sublime Text", L"subl.exe",
+          {pf + L"\\Sublime Text\\sublime_text.exe", pf + L"\\Sublime Text 3\\sublime_text.exe"});
+    addIf("wt", L"Windows Terminal", L"wt.exe", {la + L"\\Microsoft\\WindowsApps\\wt.exe"});
+    addIf("pwsh", L"PowerShell 7", L"pwsh.exe", {pf + L"\\PowerShell\\7\\pwsh.exe"});
+    addIf("gitbash", L"Git Bash", nullptr,
+          {pf + L"\\Git\\git-bash.exe", pf86 + L"\\Git\\git-bash.exe"});
+#endif
+    return apps;
+  }();
+  return kApps;
+}
+
+}  // namespace
+
+const std::vector<AppController::DirectoryAppEntry>& AppController::detectInstalledDirectoryApps() const {
+  auto buildList = [](const wchar_t* explorer_label) {
+    const auto& ext = cachedExternalDirectoryApps();
+    std::vector<DirectoryAppEntry> out;
+    out.reserve(1 + ext.size());
+    out.push_back({"explorer", explorer_label, {}});
+    out.insert(out.end(), ext.begin(), ext.end());
+    return out;
+  };
+  static const std::vector<DirectoryAppEntry> kZh = buildList(L"在文件夹显示");
+  static const std::vector<DirectoryAppEntry> kEn = buildList(L"Show in Folder");
+  return isEnglish() ? kEn : kZh;
+}
+
+void AppController::openWorkspaceInApp(const std::string& app_id, const std::string& workspace_path) {
+  if (workspace_path.empty() || workspace_path.starts_with("ssh://")) return;
+  if (app_id == "explorer") {
+    revealWorkspaceInExplorer(workspace_path);
+    return;
+  }
+#ifdef _WIN32
+  std::wstring wpath = utf::utf8ToWide(workspace_path);
+  for (wchar_t& ch : wpath) {
+    if (ch == L'/') ch = L'\\';
+  }
+  std::error_code ec;
+  if (!std::filesystem::exists(wpath, ec)) {
+    showSidebarToast(std::wstring(tr(L"目录不存在，无法打开", L"Directory not found")), ToastTone::Warning);
+    return;
+  }
+  std::wstring exe;
+  for (const auto& entry : cachedExternalDirectoryApps()) {
+    if (entry.id == app_id) {
+      exe = entry.exe_path;
+      break;
+    }
+  }
+  if (exe.empty()) return;
+
+  const std::wstring quoted = L"\"" + wpath + L"\"";
+  std::wstring args = quoted;
+  if (app_id == "wt") args = L"-d " + quoted;
+  else if (app_id == "pwsh") args = L"-NoExit -WorkingDirectory " + quoted;
+  else if (app_id == "gitbash") args = L"--cd=" + quoted;
+
+  // .cmd/.bat 包装脚本以 SW_HIDE 启动避免闪现黑色控制台窗口
+  std::wstring low_exe = exe;
+  for (wchar_t& c : low_exe) c = static_cast<wchar_t>(std::towlower(c));
+  const int show_cmd = (low_exe.ends_with(L".cmd") || low_exe.ends_with(L".bat")) ? SW_HIDE : SW_SHOWNORMAL;
+
+  const HINSTANCE res = ShellExecuteW(nullptr, L"open", exe.c_str(), args.c_str(), wpath.c_str(), show_cmd);
+  if (reinterpret_cast<intptr_t>(res) <= 32) {
+    showSidebarToast(std::wstring(tr(L"打开外部应用失败", L"Failed to open external app")), ToastTone::Warning);
+  }
+#endif
 }
 
 }  // namespace dsh::ui
