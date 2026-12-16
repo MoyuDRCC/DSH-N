@@ -284,3 +284,24 @@ target_link_libraries(dsh_ui
 if (WIN32)
   target_link_libraries(dsh_ui PRIVATE ws2_32 shlwapi)
 endif()
+
+# 为 dsh_ui 启用稳定的标准库与 JSON 预编译头，跳过纯二进制资源嵌入文件以加速增量与全量构建
+set_source_files_properties(
+  "${WHALE_ATLAS_CPP}"
+  "${BRAND_ICON_CPP}"
+  ${CONNECTOR_EMBEDDED_ASSETS}
+  PROPERTIES SKIP_PRECOMPILE_HEADERS ON
+)
+target_precompile_headers(dsh_ui PRIVATE
+  <algorithm>
+  <cstdint>
+  <functional>
+  <memory>
+  <optional>
+  <string>
+  <string_view>
+  <unordered_map>
+  <utility>
+  <vector>
+  <nlohmann/json.hpp>
+)
