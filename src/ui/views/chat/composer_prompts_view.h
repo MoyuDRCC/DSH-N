@@ -4,8 +4,10 @@
 #include "ui/theme/dsh_theme.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace dsh::ui {
 
@@ -45,10 +47,24 @@ void renderComposerTriggerRow(const el::ui::MentionItem& item,
                               bool active,
                               const DshPalette& pal);
 
-// 斜杠命令就地二级选择器（/model 与 /permission，锚定输入框卡片正上方；关闭后通过 on_focus_composer 归还焦点）
+// 输入框上方毛玻璃浮层表面绘制参数（"+" 指令菜单与 /model、/permission 选择器共用）
+struct MenuPopoverSurfaceVisual : el::VisualBase {
+  el::Color bg;
+  el::Color border;
+  el::Color shadow_near;
+  el::Color shadow_far;
+  float radius = 16.f;
+  float blur_sigma = 16.f;
+};
+std::shared_ptr<MenuPopoverSurfaceVisual> makeMenuPopoverSurfaceVisual(const DshPalette& pal, bool dark);
+void drawMenuPopoverSurface(const void* raw, el::Canvas& c);
+
+// 斜杠命令就地二级选择器（/model 与 /permission，锚定对应会话输入框卡片正上方；关闭后归还焦点）
 void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
                                 const DshPalette& pal,
                                 el::NodeRef card_anchor,
-                                std::function<void()> on_focus_composer = {});
+                                std::function<void()> on_focus_composer = {},
+                                std::string_view anchor_session_id = {},
+                                bool anchor_is_main = true);
 
 }  // namespace dsh::ui

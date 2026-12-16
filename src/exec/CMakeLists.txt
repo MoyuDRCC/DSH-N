@@ -34,6 +34,7 @@ set(DSH_EXEC_SOURCES
   tools/shell_job_tools.cpp
   tools/web_fetch_tool.cpp
   tools/goal_schedule_tools.cpp
+  tools/goal_tools.cpp
   tools/interaction_tools.cpp
   tools/workflow_tool.cpp
   tools/extra_workspace_tools.cpp

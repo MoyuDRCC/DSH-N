@@ -103,7 +103,7 @@ void AppController::commitSetTeamMode(std::string target_session_id, bool enable
         if (self->active_session_id_ == target_session_id) {
           self->active_team_projection_.enabled = prev_enabled;
         }
-        self->status_banner_ = msg;
+        self->showSidebarToast(msg, ToastTone::Warning);
       }, el::PostScope::Recompose);
     };
 
@@ -481,12 +481,14 @@ void AppController::savePluginConfig(std::string_view plugin_id, nlohmann::json 
   if (!plugin_mgr_) return;
   auto r = plugin_mgr_->updatePluginConfig(plugin_id, std::move(patch));
   if (!r) {
-    status_banner_ = std::wstring(tr(L"更新插件配置失败: ", L"Failed to update plugin config: ")) +
-                     utf::utf8ToWide(r.error().message);
+    showSidebarToast(
+        std::wstring(tr(L"更新插件配置失败: ", L"Failed to update plugin config: ")) +
+            utf::utf8ToWide(r.error().message),
+        ToastTone::Warning);
   } else {
     config_.plugins = plugin_mgr_->exportSavedStates();
     if (ui_plugin_host_) ui_plugin_host_->bindServiceNotifications();
-    status_banner_ = std::wstring(tr(L"插件配置已更新并生效", L"Plugin config updated"));
+    showSidebarToast(std::wstring(tr(L"插件配置已更新并生效", L"Plugin config updated")), ToastTone::Success);
     persistConfigAsync();
     ++chat_view_generation_;
   }
@@ -512,7 +514,7 @@ void AppController::refreshPluginsUi() {
       }
       if (self->ui_plugin_host_) self->ui_plugin_host_->bindServiceNotifications();
       self->refreshing_plugins_ = false;
-      self->status_banner_ = self->isEnglish() ? L"Plugins refreshed" : L"已刷新插件列表";
+      self->showSidebarToast(self->isEnglish() ? L"Plugins refreshed" : L"已刷新插件列表", ToastTone::Neutral);
       self->notifyUiChanged();
     }, el::PostScope::Recompose);
   });
@@ -527,8 +529,9 @@ void AppController::setPluginEnabledUi(std::string_view plugin_id, bool enabled)
                                  : nullptr;
   auto r = plugin_mgr_->setPluginEnabled(plugin_id, enabled);
   if (!r) {
-    status_banner_ = std::wstring(tr(L"切换插件失败: ", L"Failed to toggle plugin: ")) +
-                     utf::utf8ToWide(r.error().message);
+    showSidebarToast(
+        std::wstring(tr(L"切换插件失败: ", L"Failed to toggle plugin: ")) + utf::utf8ToWide(r.error().message),
+        ToastTone::Warning);
   } else {
     // 语音输入首次由关闭切换为启用时弹出一次轻量引导弹窗并持久化已读状态
     if (enabled && !was_enabled && plugin_id == "voice-input" && !voice_onboarding_seen_) {
@@ -761,7 +764,7 @@ void AppController::installPluginFromPathAsync(std::filesystem::path src_path,
     return;
   }
   ++external_plugin_install_inflight_;
-  status_banner_ = std::wstring(tr(L"正在安装插件…", L"Installing plugin…"));
+  showSidebarToast(std::wstring(tr(L"正在安装插件…", L"Installing plugin…")), ToastTone::Neutral);
   notifyUiChanged();
 
   auto self = shared_from_this();
@@ -794,13 +797,13 @@ void AppController::installPluginFromPathAsync(std::filesystem::path src_path,
                                     ? self->tr(L"已安装并启用扩展插件: ", L"Installed and enabled plugin: ")
                                     : self->tr(L"已安装扩展插件: ", L"Installed plugin: "))) +
             utf::utf8ToWide(res.value());
-        self->status_banner_ = msg;
         self->showSidebarToast(msg, ToastTone::Success);
         self->persistConfigAsync();
       } else {
-        self->status_banner_ =
+        self->showSidebarToast(
             std::wstring(self->tr(L"安装插件失败: ", L"Failed to install plugin: ")) +
-            utf::utf8ToWide(res.error().message);
+                utf::utf8ToWide(res.error().message),
+            ToastTone::Warning);
       }
       self->notifyUiChanged();
       if (cb) cb(std::move(res));
@@ -825,7 +828,6 @@ Result<std::string> AppController::installPluginFromPath(const std::filesystem::
                                               ? tr(L"已安装并启用插件包: ", L"Installed and enabled package: ")
                                               : tr(L"已安装插件包: ", L"Installed package: ")) +
                              utf::utf8ToWide(res.value());
-    status_banner_ = msg;
     showSidebarToast(msg, ToastTone::Success);
     persistConfigAsync();
     notifyUiChanged();
@@ -844,10 +846,12 @@ Result<std::string> AppController::installLocalBundleFromPath(const std::filesys
   const std::string id = res.value();
   config_.plugins = plugin_mgr_->exportSavedStates();
   if (ui_plugin_host_) ui_plugin_host_->bindServiceNotifications();
-  status_banner_ = std::wstring(enable_immediately
-                                    ? tr(L"已安装并启用扩展插件: ", L"Installed and enabled plugin: ")
-                                    : tr(L"已安装扩展插件: ", L"Installed plugin: ")) +
-                   utf::utf8ToWide(id);
+  showSidebarToast(
+      std::wstring(enable_immediately
+                       ? tr(L"已安装并启用扩展插件: ", L"Installed and enabled plugin: ")
+                       : tr(L"已安装扩展插件: ", L"Installed plugin: ")) +
+          utf::utf8ToWide(id),
+      ToastTone::Success);
   persistConfigAsync();
   notifyUiChanged();
   return id;
@@ -872,7 +876,8 @@ void AppController::installMarketPluginUi(std::string_view entry_id) {
   auto msvc = plugin_mgr_->services().get<plugin::PluginMarketService>();
   if (!msvc) return;
   ++external_plugin_install_inflight_;
-  status_banner_ = std::wstring(tr(L"正在下载并安装扩展包…", L"Downloading and installing plugin…"));
+  showSidebarToast(std::wstring(tr(L"正在下载并安装扩展包…", L"Downloading and installing plugin…")),
+                   ToastTone::Neutral);
   notifyUiChanged();
   const std::string eid(entry_id);
   auto self = shared_from_this();
@@ -881,17 +886,17 @@ void AppController::installMarketPluginUi(std::string_view entry_id) {
     self->postUi([self, r = std::move(r)]() mutable {
       if (self->external_plugin_install_inflight_ > 0) --self->external_plugin_install_inflight_;
       if (!r) {
-        self->status_banner_ =
+        self->showSidebarToast(
             std::wstring(self->tr(L"安装扩展包失败: ", L"Failed to install plugin: ")) +
-            utf::utf8ToWide(r.error().message);
-        self->showSidebarToast(self->status_banner_, ToastTone::Warning);
+                utf::utf8ToWide(r.error().message),
+            ToastTone::Warning);
       } else {
         self->config_.plugins = self->plugin_mgr_->exportSavedStates();
         if (self->ui_plugin_host_) self->ui_plugin_host_->bindServiceNotifications();
-        self->status_banner_ =
+        self->showSidebarToast(
             std::wstring(self->tr(L"已安装并启用扩展包: ", L"Installed and enabled plugin: ")) +
-            utf::utf8ToWide(r.value());
-        self->showSidebarToast(self->status_banner_, ToastTone::Success);
+                utf::utf8ToWide(r.value()),
+            ToastTone::Success);
         self->persistConfigAsync();
       }
       self->notifyUiChanged();
@@ -901,7 +906,7 @@ void AppController::installMarketPluginUi(std::string_view entry_id) {
 
 void AppController::uninstallExternalPluginUi(std::string_view plugin_id, bool purge_data) {
   if (!plugin_mgr_ || plugin_id.empty()) return;
-  status_banner_ = std::wstring(tr(L"正在卸载插件…", L"Uninstalling plugin…"));
+  showSidebarToast(std::wstring(tr(L"正在卸载插件…", L"Uninstalling plugin…")), ToastTone::Neutral);
   notifyUiChanged();
   const std::string pid(plugin_id);
   auto self = shared_from_this();
@@ -910,15 +915,15 @@ void AppController::uninstallExternalPluginUi(std::string_view plugin_id, bool p
     auto r = pm->uninstallBundle(pid, purge_data);
     self->postUi([self, pid, r = std::move(r)]() mutable {
       if (!r) {
-        self->status_banner_ =
+        self->showSidebarToast(
             std::wstring(self->tr(L"卸载失败: ", L"Uninstall failed: ")) +
-            utf::utf8ToWide(r.error().message);
-        self->showSidebarToast(self->status_banner_, ToastTone::Warning);
+                utf::utf8ToWide(r.error().message),
+            ToastTone::Warning);
       } else {
         self->config_.plugins = self->plugin_mgr_->exportSavedStates();
-        self->status_banner_ =
-            std::wstring(self->tr(L"已卸载插件: ", L"Uninstalled plugin: ")) + utf::utf8ToWide(pid);
-        self->showSidebarToast(self->status_banner_, ToastTone::Success);
+        self->showSidebarToast(
+            std::wstring(self->tr(L"已卸载插件: ", L"Uninstalled plugin: ")) + utf::utf8ToWide(pid),
+            ToastTone::Success);
         self->persistConfigAsync();
       }
     }, el::PostScope::Recompose);

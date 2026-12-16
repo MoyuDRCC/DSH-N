@@ -7,6 +7,7 @@
 #include "llm/types.h"
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -72,6 +73,9 @@ std::vector<compat::SessionEvent> buildCompactionEvents(
     std::optional<int> open_turn = std::nullopt,
     std::optional<std::string> source_command_id = std::nullopt);
 
+// 检查事件流中是否存在未配对 compaction/end 的 compaction/start（用作持久化并发锁）
+bool hasUnclosedCompactionStart(const std::vector<compat::SessionEvent>& events) noexcept;
+
 // 5. 复用当前会话前缀 KV Cache 的流式 LLM 检查点摘要生成与事务组装
 Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     const std::vector<compat::SessionEvent>& existing_events,
@@ -88,7 +92,9 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     std::stop_token stop,
     std::string_view session_id = {},
     std::string_view preset_compaction_id = {},
-    bool emit_start_event = true);
+    bool emit_start_event = true,
+    std::string_view focus_instructions = {},
+    std::function<std::optional<std::vector<compat::SessionEvent>>()> on_image_offload = {});
 
 // 估算当前 Surface 总 token 数
 int64_t estimateSurfaceTokens(const std::vector<compat::SessionEvent>& events);

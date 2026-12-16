@@ -21,7 +21,8 @@ void AppController::rebuildModelAndEffortOptions() {
   model_select_options_.clear();
   const auto all_providers = providers_->listProviders();
   bool current_found = false;
-  const std::string cur_key = config_.default_provider + "|" + config_.default_model;
+  const auto cur_sel = activeModelSelection();
+  const std::string cur_key = cur_sel.provider + "|" + cur_sel.model;
 
   for (const auto& pi : all_providers) {
     const std::string tag = pi.display_name.empty() ? pi.id : pi.display_name;
@@ -35,17 +36,17 @@ void AppController::rebuildModelAndEffortOptions() {
       model_select_options_.push_back(std::move(opt));
     }
   }
-  if (!current_found && !config_.default_provider.empty() && !config_.default_model.empty()) {
+  if (!current_found && !cur_sel.provider.empty() && !cur_sel.model.empty()) {
     el::ui::SelectOption opt;
-    opt.label = utf::utf8ToWide(config_.default_provider + " · " + config_.default_model);
+    opt.label = utf::utf8ToWide(cur_sel.provider + " · " + cur_sel.model);
     opt.value = utf::utf8ToWide(cur_key);
     model_select_options_.insert(model_select_options_.begin(), std::move(opt));
   }
 
   effort_select_options_.clear();
-  auto mdef = providers_->findModelDefinition(config_.default_provider, config_.default_model);
+  auto mdef = providers_->findModelDefinition(cur_sel.provider, cur_sel.model);
   if (mdef && mdef->reasoning_efforts_specified && !mdef->has_reasoning_efforts) {
-    // 显式关闭推理等级时保持为空，避免回落到默认四档
+    // 显式关闭推理等级时保持为空，避免回落到默认档位
   } else if (mdef && !mdef->reasoning_efforts.empty()) {
     for (const auto& [lvl, _] : mdef->reasoning_efforts) {
       el::ui::SelectOption eo;
@@ -60,6 +61,15 @@ void AppController::rebuildModelAndEffortOptions() {
       else eo.label = std::wstring(tr(L"思考: ", L"Reasoning: ")) + eo.value;
       effort_select_options_.push_back(std::move(eo));
     }
+  } else if (cur_sel.provider == "deepseek" || cur_sel.provider == "deepseek-official" ||
+             cur_sel.provider == "deepseek-account" || cur_sel.provider.starts_with("deepseek")) {
+    // DeepSeek 思考强度档位对齐 off / low / high / max
+    effort_select_options_ = {
+        {std::wstring(tr(L"思考: 关", L"Reasoning: Off")), L"off"},
+        {std::wstring(tr(L"思考: 低", L"Reasoning: Low")), L"low"},
+        {std::wstring(tr(L"思考: 高", L"Reasoning: High")), L"high"},
+        {std::wstring(tr(L"思考: 极高", L"Reasoning: Max")), L"max"},
+    };
   } else {
     effort_select_options_ = {
         {std::wstring(tr(L"思考: 关", L"Reasoning: Off")), L"off"},
@@ -74,6 +84,7 @@ std::vector<ModelProviderGroupView> AppController::modelProviderGroups() const {
   std::vector<ModelProviderGroupView> groups;
   if (!providers_) return groups;
   const auto all_providers = providers_->listProviders();
+  const auto cur_sel = activeModelSelection();
   bool current_found = false;
   for (const auto& pi : all_providers) {
     if (pi.models.empty()) continue;
@@ -86,7 +97,7 @@ std::vector<ModelProviderGroupView> AppController::modelProviderGroups() const {
     }
     const bool en = isEnglish();
     for (const auto& m : pi.models) {
-      if (pi.id == config_.default_provider && m.id == config_.default_model) current_found = true;
+      if (pi.id == cur_sel.provider && m.id == cur_sel.model) current_found = true;
       std::wstring b_text;
       std::string b_tone;
       if (m.badge.has_value() && !m.badge->empty()) {
@@ -101,11 +112,11 @@ std::vector<ModelProviderGroupView> AppController::modelProviderGroups() const {
     }
     groups.push_back(std::move(g));
   }
-  if (!current_found && !config_.default_provider.empty() && !config_.default_model.empty()) {
+  if (!current_found && !cur_sel.provider.empty() && !cur_sel.model.empty()) {
     ModelProviderGroupView g;
-    g.provider_id = config_.default_provider;
-    g.provider_name = utf::utf8ToWide(config_.default_provider);
-    g.models.push_back({config_.default_provider, config_.default_model, utf::utf8ToWide(config_.default_model)});
+    g.provider_id = cur_sel.provider;
+    g.provider_name = utf::utf8ToWide(cur_sel.provider);
+    g.models.push_back({cur_sel.provider, cur_sel.model, utf::utf8ToWide(cur_sel.model)});
     groups.insert(groups.begin(), std::move(g));
   }
   return groups;
@@ -137,8 +148,9 @@ void AppController::addOrUpdateCustomProvider(compat::ModelRouteProfile profile)
   if (!replaced) config_.custom_providers.push_back(profile);
   providers_->loadFromConfig(config_);
   rebuildModelAndEffortOptions();
-  status_banner_ = std::wstring(tr(L"已保存模型提供商: ", L"Saved model provider: ")) +
-                   utf::utf8ToWide(profile.provider_id);
+  showSidebarToast(std::wstring(tr(L"已保存模型提供商: ", L"Saved model provider: ")) +
+                       utf::utf8ToWide(profile.provider_id),
+                   ToastTone::Success);
   notifyUiChanged();
   persistConfigAsync();
 }
@@ -168,31 +180,55 @@ void AppController::removeCustomProvider(const std::string& provider_id, bool al
   }
   providers_->unregisterProvider(provider_id);
   providers_->loadFromConfig(config_);
-  // 若被删除的是当前默认提供商，回退到官方 DeepSeek 及其首个有效模型
-  if (config_.default_provider == provider_id) {
-    config_.default_provider = "deepseek-official";
-    std::string fallback_model = "deepseek-flash";
+  // 若被删除的是默认或当前/暂存会话使用的提供商，统一回退到官方 DeepSeek 及其首个有效模型
+  auto resolveFallbackSelection = [&]() {
+    llm::ModelSelection fb;
+    fb.provider = "deepseek-official";
+    fb.model = "deepseek-flash";
     for (const auto& pi : providers_->listProviders()) {
       if (pi.id == "deepseek-official" && !pi.models.empty()) {
-        fallback_model = pi.models.front().id;
+        fb.model = pi.models.front().id;
+        fb.max_tokens = pi.models.front().max_tokens;
         break;
       }
     }
-    config_.default_model = std::move(fallback_model);
+    fb.reasoning_effort = config_.default_reasoning_effort.empty() ? "high" : config_.default_reasoning_effort;
+    return fb;
+  };
+  const bool def_hit = (config_.default_provider == provider_id);
+  const bool active_hit =
+      active_session_model_selection_.has_value() && active_session_model_selection_->provider == provider_id;
+  const bool staged_hit =
+      staged_model_selection_.has_value() && staged_model_selection_->provider == provider_id;
+  if (def_hit || active_hit || staged_hit) {
+    const llm::ModelSelection fb = resolveFallbackSelection();
+    if (def_hit) {
+      config_.default_provider = fb.provider;
+      config_.default_model = fb.model;
+      config_.default_reasoning_effort = fb.reasoning_effort;
+      if (session_mgr_) {
+        auto def = session_mgr_->defaultAgentOptions();
+        def.selection = fb;
+        session_mgr_->setDefaultAgentOptions(std::move(def));
+      }
+    }
+    if (active_hit) active_session_model_selection_ = fb;
+    if (staged_hit) staged_model_selection_ = fb;
   }
   rebuildModelAndEffortOptions();
   if (!cred_ref_to_remove.empty()) {
     unsetCredentialRef(std::move(cred_ref_to_remove));
   }
-  status_banner_ = std::wstring(tr(L"已移除模型提供商: ", L"Removed model provider: ")) +
-                   utf::utf8ToWide(provider_id);
+  showSidebarToast(std::wstring(tr(L"已移除模型提供商: ", L"Removed model provider: ")) +
+                       utf::utf8ToWide(provider_id),
+                   ToastTone::Neutral);
   notifyUiChanged();
   persistConfigAsync();
 }
 
 bool AppController::isActiveTurnUsingAccount() const noexcept {
   if (!isAgentRunning() || !providers_) return false;
-  return providers_->routeUsesAccountBilling(config_.default_provider);
+  return providers_->routeUsesAccountBilling(activeModelSelection().provider);
 }
 
 bool AppController::needsOnboardingSetup() const {
@@ -320,7 +356,8 @@ void AppController::copyAccountAuthorizeLink() {
   const auto& url = account_ctrl_->snapshot().authorize_url;
   if (!url.empty()) {
     copyToClipboard(utf::utf8ToWide(url));
-    status_banner_ = std::wstring(tr(L"已复制登录链接到剪贴板", L"Copied sign-in link to clipboard"));
+    showSidebarToast(std::wstring(tr(L"已复制登录链接到剪贴板", L"Copied sign-in link to clipboard")),
+                     ToastTone::Success);
     notifyUiChanged();
   }
 }
@@ -377,11 +414,13 @@ void AppController::saveCredentialRef(std::string ref, std::string secret) {
     self->postUi([self, res, refs]() {
       if (res) {
         if (refs) self->managed_cred_refs_ = refs.value();
-        self->status_banner_ = std::wstring(self->tr(L"API 密钥已安全保存", L"API key saved securely"));
+        self->showSidebarToast(std::wstring(self->tr(L"API 密钥已安全保存", L"API key saved securely")),
+                               ToastTone::Success);
       } else {
-        self->status_banner_ =
+        self->showSidebarToast(
             std::wstring(self->tr(L"保存凭据失败: ", L"Failed to save credential: ")) +
-            utf::utf8ToWide(res.error().message);
+                utf::utf8ToWide(res.error().message),
+            ToastTone::Warning);
       }
     }, el::PostScope::Recompose);
   });
@@ -402,11 +441,13 @@ void AppController::unsetCredentialRef(std::string ref) {
     self->postUi([self, res, refs]() {
       if (res) {
         if (refs) self->managed_cred_refs_ = refs.value();
-        self->status_banner_ = std::wstring(self->tr(L"已清除已保存的 API 密钥", L"Cleared saved API key"));
+        self->showSidebarToast(std::wstring(self->tr(L"已清除已保存的 API 密钥", L"Cleared saved API key")),
+                               ToastTone::Neutral);
       } else {
-        self->status_banner_ =
+        self->showSidebarToast(
             std::wstring(self->tr(L"清除密钥失败: ", L"Failed to clear API key: ")) +
-            utf::utf8ToWide(res.error().message);
+                utf::utf8ToWide(res.error().message),
+            ToastTone::Warning);
       }
     }, el::PostScope::Recompose);
   });
@@ -424,7 +465,7 @@ void AppController::saveDeepSeekOfficialSettings(
   // 原位热更新现有 ProviderRegistry，保持 PluginManager、内置工具与后台作业持有的共享引用一致
   providers_->loadFromConfig(config_);
   rebuildModelAndEffortOptions();
-  status_banner_ = std::wstring(tr(L"已保存 DeepSeek 模型设置", L"Saved DeepSeek settings"));
+  showSidebarToast(std::wstring(tr(L"已保存 DeepSeek 模型设置", L"Saved DeepSeek settings")), ToastTone::Success);
   notifyUiChanged();
   persistConfigAsync();
 }
@@ -443,6 +484,27 @@ void AppController::discoverProviderModelsAsync(
 bool AppController::isPlanModeAllowed() const {
   const std::string cur_p = active_session_id_.empty() ? heroSelectedPreset() : active_session_preset_id_;
   if (auto desc = agent::AgentPresetRegistry::shared().find(cur_p); desc.has_value() && !desc->isBroken()) {
+    return desc->allow_plan_mode;
+  }
+  return true;
+}
+
+bool AppController::isPlanModeAllowedForSession(std::string_view session_id) const {
+  if (session_id.empty() || session_id == active_session_id_) return isPlanModeAllowed();
+  std::string preset;
+  if (auto live = findLiveAgentFor(session_id)) {
+    preset = live->options().preset;
+  }
+  if (preset.empty()) {
+    for (const auto& r : sessions_) {
+      if (r.id == session_id) {
+        preset = r.agent_preset;
+        break;
+      }
+    }
+  }
+  if (preset.empty()) preset = defaultAgentPreset();
+  if (auto desc = agent::AgentPresetRegistry::shared().find(preset); desc.has_value() && !desc->isBroken()) {
     return desc->allow_plan_mode;
   }
   return true;
@@ -480,9 +542,11 @@ void AppController::setDefaultAgentPreset(std::string preset_id) {
   if (!desc.has_value() || desc->isBroken()) {
     const std::wstring reason_w = desc ? utf::utf8ToWide(desc->broken_reason)
                                        : std::wstring(tr(L"预设不存在", L"Preset not found"));
-    status_banner_ = (isEnglish() ? (L"Cannot enable preset '" + utf::utf8ToWide(norm) + L"': ")
-                                  : (L"无法启用预设 '" + utf::utf8ToWide(norm) + L"': ")) +
-                     reason_w;
+    showSidebarToast(
+        (isEnglish() ? (L"Cannot enable preset '" + utf::utf8ToWide(norm) + L"': ")
+                     : (L"无法启用预设 '" + utf::utf8ToWide(norm) + L"': ")) +
+            reason_w,
+        ToastTone::Warning);
     notifyUiChanged();
     return;
   }
@@ -506,9 +570,11 @@ void AppController::stageNextSessionPreset(std::string preset_id) {
   if (!desc.has_value() || desc->isBroken()) {
     const std::wstring reason_w = desc ? utf::utf8ToWide(desc->broken_reason)
                                        : std::wstring(tr(L"预设不存在", L"Preset not found"));
-    status_banner_ = (isEnglish() ? (L"Cannot switch to '" + utf::utf8ToWide(norm) + L"': ")
-                                  : (L"无法切换到 '" + utf::utf8ToWide(norm) + L"': ")) +
-                     reason_w;
+    showSidebarToast(
+        (isEnglish() ? (L"Cannot switch to '" + utf::utf8ToWide(norm) + L"': ")
+                     : (L"无法切换到 '" + utf::utf8ToWide(norm) + L"': ")) +
+            reason_w,
+        ToastTone::Warning);
     notifyUiChanged();
     return;
   }
@@ -528,7 +594,7 @@ bool AppController::shouldShowComposerPresetNotice() const noexcept {
   if (!active_session_preset_selectable_ || config_.composer_preset_notice_dismissed) return false;
   if (yielded_preset_notice_sessions_.contains(active_session_id_)) return false;
   if (isAgentRunning()) return false;
-  if (pendingApproval().has_value() || pendingUserQuestion().has_value() || pendingPlanReview().has_value()) {
+  if (pendingApproval().has_value() || pendingUserQuestion().has_value()) {
     return false;
   }
   if (active_subagent_lineage_.is_subagent && !active_subagent_lineage_.continuable) return false;
@@ -612,7 +678,8 @@ void AppController::selectActiveSessionPreset(std::string preset_id) {
 void AppController::startCreatorDraft() {
   reloadAgentPresets();
   if (!agent::AgentPresetRegistry::shared().isHealthySelectable("cordis", config_.show_code_work_view)) {
-    status_banner_ = std::wstring(tr(L"当前配置未提供创造模式", L"Creator mode is not available in this configuration"));
+    showSidebarToast(std::wstring(tr(L"当前配置未提供创造模式", L"Creator mode is not available in this configuration")),
+                     ToastTone::Warning);
     notifyUiChanged();
     return;
   }
@@ -625,8 +692,9 @@ void AppController::startCreatorDraft() {
   active_page_ = MainPage::Chat;
   staged_preset_id_ = "cordis";
   staged_preset_introduce_ = true;
-  status_banner_ = std::wstring(
-      tr(L"已进入创造模式新任务（不改变全局默认预设）", L"Staged Creator mode for this new task"));
+  showSidebarToast(
+      std::wstring(tr(L"已进入创造模式新任务（不改变全局默认预设）", L"Staged Creator mode for this new task")),
+      ToastTone::Neutral);
   notifyUiChanged();
 }
 

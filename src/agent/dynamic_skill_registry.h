@@ -97,4 +97,43 @@ private:
   std::atomic<uint64_t> revision_{1};
 };
 
+// 统一渲染技能正文为规范 <skill_content> 块（供 skill 工具与 AgentLoop /skill 显式注入共享）
+std::string renderSkillContent(std::string_view name,
+                               std::string_view base_dir,
+                               std::string_view raw_content);
+
+// 渲染不透明资源描述类型的技能正文（Opaque resourceBase）
+std::string renderOpaqueSkillContent(std::string_view name,
+                                     std::string_view opaque_desc,
+                                     std::string_view raw_content);
+
+// 渲染无显式目录的 Provider 托管虚拟技能正文
+std::string renderProviderSkillContent(std::string_view name,
+                                       std::string_view provider,
+                                       std::string_view raw_content);
+
+// 会话级技能 3 级解析结果（同时承载渲染后的 <skill_content> 块与工具元数据）
+struct ResolvedSkillBody {
+  std::string name;
+  std::string rendered_xml;
+  std::string provider;
+  std::string raw_content;
+  SkillResourceBaseKind resource_base_kind = SkillResourceBaseKind::Directory;
+  std::string resource_path;
+  std::string opaque_resource_desc;
+  bool is_builtin = false;
+};
+
+// 统一按「本机磁盘技能 -> 动态技能注册表 -> 内置虚拟技能」3 级顺序解析并渲染技能正文，
+// 不盲扫未启用插件包目录，消除 N+1 遍扫描与已禁用插件技能泄露
+std::optional<ResolvedSkillBody> resolveSkillContentForSession(
+    std::string_view skill_name,
+    const std::filesystem::path& dsh_home,
+    const std::optional<std::filesystem::path>& workspace_root,
+    const std::shared_ptr<DynamicSkillRegistry>& dyn_skills,
+    bool allow_local_disk_skills,
+    bool require_user_invocable = false,
+    const SkillQueryContext& query_ctx = {},
+    std::string* out_error = nullptr);
+
 }  // namespace dsh::agent

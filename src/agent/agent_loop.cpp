@@ -1,5 +1,6 @@
 #include "agent/agent_loop.h"
 
+#include "agent/dynamic_skill_registry.h"
 #include "agent/goal_state.h"
 #include "agent/latest_reminder.h"
 #include "agent/preset_registry.h"
@@ -23,6 +24,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <unordered_set>
 
 #if defined(_WIN32)
 #  include <malloc.h>
@@ -33,6 +35,278 @@ namespace dsh::agent {
 namespace {
 
 int64_t nowMs() { return nowEpochMs(); }
+
+// 将运行时/落盘审批策略映射为给模型阅读的自然语言策略名称
+std::string approvalPolicyNoticeLabel(std::string_view policy) {
+  if (policy == "never" || policy == "danger-full-access") {
+    return "never ask the user for approval";
+  }
+  return "ask the user for approval";
+}
+
+// 构造规范审批策略变更通知消息（对齐原版 user-approval source.kind）
+llm::Message buildApprovalPolicyNoticeMessage(std::string_view prev_policy, std::string_view next_policy) {
+  const std::string prev_label = approvalPolicyNoticeLabel(prev_policy);
+  const std::string next_label = approvalPolicyNoticeLabel(next_policy);
+  llm::Message msg;
+  msg.id = "msg-" + crypto::randomUuidV4();
+  msg.role = llm::Message::Role::User;
+  msg.source = {{"kind", "user-approval"}};
+  msg.content.push_back({
+      llm::ContentBlock::Type::Text,
+      "The user changed the approval policy from \"" + prev_label + "\" to \"" + next_label + "\".",
+  });
+  return msg;
+}
+
+// 构造规范 Plan 模式切换叙述消息（对齐原版 plan-mode source.kind/form/summary）
+llm::Message buildPlanModeNoticeMessage(bool active) {
+  const std::string text = active
+      ? "The user switched this session to plan mode."
+      : "The user switched this session back to the default mode.";
+  llm::Message msg;
+  msg.id = "msg-" + crypto::randomUuidV4();
+  msg.role = llm::Message::Role::User;
+  msg.source = {{"kind", "plan-mode"}, {"form", "notice"}, {"summary", text}};
+  msg.content.push_back({llm::ContentBlock::Type::Text, text});
+  return msg;
+}
+
+// 判断会话是否已存在实际对话轮次或消息（空会话配置初始化不塞额外通知消息）
+bool hasConversationHistory(const std::vector<compat::SessionEvent>& evs) noexcept {
+  for (const auto& ev : evs) {
+    if (ev.type == "user/message" || ev.type == "assistant/message" || ev.type == "turn/start") {
+      return true;
+    }
+  }
+  return false;
+}
+
+// 检查活跃表面尾部是否存在尚未配对 tool/result 的工具调用，避免运行中插入通知破坏协议邻接约束
+bool hasUnpairedToolCalls(const std::vector<compat::SessionEvent>& evs) {
+  const auto nodes = buildSurfaceNodes(evs);
+  std::unordered_set<std::string> resolved_ids;
+  for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
+    if (it->event_type == "tool/result") {
+      if (!it->message.tool_call_id.empty()) resolved_ids.insert(it->message.tool_call_id);
+      continue;
+    }
+    if (it->event_type == "assistant/message") {
+      for (const auto& b : it->message.content) {
+        if (b.type == llm::ContentBlock::Type::ToolCall && !b.tool_call_id.empty() &&
+            !resolved_ids.contains(b.tool_call_id)) {
+          return true;
+        }
+      }
+    }
+    break;
+  }
+  return false;
+}
+
+// 从单条 request/header 事件载荷提取规范 (provider, model) 路由及所属配置对象指针
+struct RequestHeaderRoute {
+  std::string provider;
+  std::string model;
+  const nlohmann::json* config = nullptr;
+};
+
+std::optional<RequestHeaderRoute> extractRequestHeaderRoute(const nlohmann::json& data) {
+  if (!data.is_object()) return std::nullopt;
+  const nlohmann::json* cfg = nullptr;
+  if (data.contains("header") && data["header"].is_object() &&
+      data["header"].contains("config") && data["header"]["config"].is_object()) {
+    cfg = &data["header"]["config"];
+  } else if (data.contains("provider") && data.contains("model")) {
+    cfg = &data;
+  }
+  if (!cfg) return std::nullopt;
+  std::string prov = llm::jsonStrOr(*cfg, "provider");
+  std::string mod = llm::jsonStrOr(*cfg, "model");
+  if (prov.empty() || mod.empty()) return std::nullopt;
+  return RequestHeaderRoute{std::move(prov), std::move(mod), cfg};
+}
+
+// 提取历史末条 request/header 的 (provider, model) 路由
+std::optional<std::pair<std::string, std::string>> findLastRequestHeaderRoute(
+    const std::vector<compat::SessionEvent>& evs) {
+  for (auto it = evs.rbegin(); it != evs.rend(); ++it) {
+    if (it->type != "request/header") continue;
+    if (auto route = extractRequestHeaderRoute(it->data)) {
+      return std::make_pair(std::move(route->provider), std::move(route->model));
+    }
+  }
+  return std::nullopt;
+}
+
+// 提取末条 request/header 的 (provider, model) 路由，并确认历史中存在至少一条由该模型产出的 assistant/message
+std::optional<std::pair<std::string, std::string>> findLastAnsweredRequestRoute(
+    const std::vector<compat::SessionEvent>& evs) {
+  auto prev_route = findLastRequestHeaderRoute(evs);
+  if (!prev_route.has_value()) return std::nullopt;
+  std::optional<std::pair<std::string, std::string>> cur_header;
+  for (const auto& ev : evs) {
+    if (ev.type == "request/header") {
+      if (auto route = extractRequestHeaderRoute(ev.data)) {
+        cur_header = std::make_pair(std::move(route->provider), std::move(route->model));
+      }
+    } else if (ev.type == "assistant/message" && ev.data.is_object()) {
+      std::string prov;
+      std::string mod;
+      if (ev.data.contains("message") && ev.data["message"].is_object()) {
+        const auto& msg = ev.data["message"];
+        if (msg.contains("source") && msg["source"].is_object()) {
+          prov = llm::jsonStrOr(msg["source"], "provider");
+          mod = llm::jsonStrOr(msg["source"], "model");
+        }
+      }
+      if ((prov.empty() || mod.empty()) && cur_header.has_value()) {
+        prov = cur_header->first;
+        mod = cur_header->second;
+      }
+      if (prov == prev_route->first && mod == prev_route->second) {
+        return prev_route;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+// 构造非图片 File 附件块的执行世界只读路径解析回调（LocalWorld 返回本机只读副本路径，SshWorld 返回 nullopt 降级）
+llm::FileWorldPathResolver makeFileWorldPathResolver(
+    std::shared_ptr<IExecutionWorld> world,
+    std::shared_ptr<compat::AttachmentStore> attachments) {
+  return [w = std::move(world), att = std::move(attachments)](
+             const llm::ContentBlock& b) -> std::optional<std::string> {
+    if (b.type != llm::ContentBlock::Type::File || !w || !att || b.image_hash.empty()) {
+      return std::nullopt;
+    }
+    std::error_code ec;
+    std::filesystem::path host_path = att->fileHostPath(b.image_hash, b.file_name);
+    if (host_path.empty() || !std::filesystem::exists(compat::toNativeLongPath(host_path), ec)) {
+      ec.clear();
+      const auto obj_path = att->fileObjectPath(b.image_hash);
+      if (obj_path.empty() || !std::filesystem::exists(compat::toNativeLongPath(obj_path), ec)) {
+        return std::nullopt;
+      }
+      host_path = obj_path;
+    }
+    const std::string host_path_utf8 = utf::wideToUtf8(host_path.wstring());
+    return w->processPathFromHostPath(host_path_utf8);
+  };
+}
+
+bool isTokenWhitespaceBoundary(std::string_view text, size_t pos, bool backward) noexcept {
+  if (backward) {
+    if (pos == 0) return true;
+    const unsigned char prev = static_cast<unsigned char>(text[pos - 1]);
+    if (std::isspace(prev)) return true;
+    // 兼容 UTF-8 NBSP (U+00A0) 与中文全角空格 (U+3000)
+    if (pos >= 2 && static_cast<unsigned char>(text[pos - 2]) == 0xC2 && prev == 0xA0) return true;
+    if (pos >= 3 && static_cast<unsigned char>(text[pos - 3]) == 0xE3 &&
+        static_cast<unsigned char>(text[pos - 2]) == 0x80 && prev == 0x80) return true;
+    return false;
+  }
+  if (pos >= text.size()) return true;
+  const unsigned char cur = static_cast<unsigned char>(text[pos]);
+  if (std::isspace(cur)) return true;
+  if (pos + 1 < text.size() && cur == 0xC2 && static_cast<unsigned char>(text[pos + 1]) == 0xA0) return true;
+  if (pos + 2 < text.size() && cur == 0xE3 &&
+      static_cast<unsigned char>(text[pos + 1]) == 0x80 &&
+      static_cast<unsigned char>(text[pos + 2]) == 0x80) return true;
+  return false;
+}
+
+// 对齐原版 tool-skill/src/index.ts SKILL_GESTURE：全文匹配空白边界的 kebab-case `/skill-name` 并按首次出现顺序去重
+void extractInvokedSkillNamesFromText(std::string_view text,
+                                      std::vector<std::string>& out,
+                                      std::unordered_set<std::string>& seen) {
+  auto isLowerAlnum = [](unsigned char c) noexcept {
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+  };
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] != '/') continue;
+    if (!isTokenWhitespaceBoundary(text, i, /*backward=*/true)) continue;
+    size_t j = i + 1;
+    if (j >= text.size() || !isLowerAlnum(static_cast<unsigned char>(text[j]))) continue;
+    bool valid = true;
+    bool prev_dash = false;
+    while (j < text.size()) {
+      const unsigned char c = static_cast<unsigned char>(text[j]);
+      if (isLowerAlnum(c)) {
+        prev_dash = false;
+        ++j;
+      } else if (c == '-') {
+        if (prev_dash) {
+          valid = false;
+          break;
+        }
+        prev_dash = true;
+        ++j;
+      } else {
+        break;
+      }
+    }
+    if (!valid || prev_dash) continue;
+    if (!isTokenWhitespaceBoundary(text, j, /*backward=*/false)) continue;
+    std::string name(text.substr(i + 1, j - (i + 1)));
+    if (seen.insert(name).second) {
+      out.push_back(std::move(name));
+    }
+    i = (j > 0) ? (j - 1) : i;
+  }
+}
+
+bool isDirectUserInputMessage(const llm::Message& msg) noexcept {
+  if (!msg.source.is_object()) return true;
+  const std::string kind = msg.source.value("kind", std::string{});
+  return kind == "user" || kind.empty();
+}
+
+// 扫描本轮直接用户输入中的 `/skill-name` 手势，委托统一 3 级技能解析并渲染为 skill-invocation 注入消息
+std::vector<llm::Message> resolveExplicitSkillInvocations(
+    const std::vector<llm::Message>& messages,
+    const ResolvedSessionPreset& preset,
+    const std::filesystem::path& dsh_home,
+    const std::optional<std::filesystem::path>& ws_opt,
+    const std::shared_ptr<DynamicSkillRegistry>& dyn_skills,
+    const SkillQueryContext& qctx,
+    bool skills_enabled) {
+  if (!skills_enabled) return {};
+
+  std::vector<std::string> candidate_names;
+  std::unordered_set<std::string> seen_names;
+  for (const auto& msg : messages) {
+    if (!isDirectUserInputMessage(msg)) continue;
+    for (const auto& blk : msg.content) {
+      if (blk.type == llm::ContentBlock::Type::Text && !blk.text.empty()) {
+        extractInvokedSkillNamesFromText(blk.text, candidate_names, seen_names);
+      }
+    }
+  }
+  if (candidate_names.empty()) return {};
+
+  std::vector<llm::Message> injections;
+  for (const auto& name : candidate_names) {
+    if (preset.excluded_skills.contains(name)) continue;
+    auto resolved = resolveSkillContentForSession(
+        name, dsh_home, ws_opt, dyn_skills, !qctx.is_remote_host,
+        /*require_user_invocable=*/true, qctx);
+    if (!resolved.has_value()) continue;
+
+    llm::Message sk_msg;
+    sk_msg.id = "msg-" + crypto::randomUuidV4();
+    sk_msg.role = llm::Message::Role::User;
+    sk_msg.source = {
+        {"kind", "skill-invocation"},
+        {"name", resolved->name},
+        {"form", "instructions"},
+    };
+    sk_msg.content.push_back({llm::ContentBlock::Type::Text, std::move(resolved->rendered_xml)});
+    injections.push_back(std::move(sk_msg));
+  }
+  return injections;
+}
 
 }  // namespace
 
@@ -86,7 +360,8 @@ AgentLoop::AgentLoop(compat::SessionWriteHandle write_handle,
       events_(std::move(initial_events)),
       initial_next_seq_(write_handle_.nextSeq()),
       events_compacted_(options_.memory_compacted),
-      plan_mode_(options_.plan_mode) {
+      plan_mode_(options_.plan_mode),
+      plan_entered_(options_.plan_mode) {
   if (options_.workspace_root.empty() && write_handle_.header().cwd.has_value() &&
       !write_handle_.header().cwd->empty()) {
     options_.workspace_root = *write_handle_.header().cwd;
@@ -98,7 +373,10 @@ AgentLoop::AgentLoop(compat::SessionWriteHandle write_handle,
   } else {
     options_.preset = AgentPresetRegistry::normalizePresetId(options_.preset);
   }
-  const bool pinned_never = (options_.approval_policy == "never");
+  const bool pinned_never = options_.pin_approval_never;
+  if (pinned_never) {
+    options_.approval_policy = "never";
+  }
   if (!options_.permission_preset.empty()) {
     options_.permission_preset = normalizePermissionPreset(options_.permission_preset);
     options_.sandbox_mode = sandboxModeForPermissionPreset(options_.permission_preset);
@@ -109,6 +387,8 @@ AgentLoop::AgentLoop(compat::SessionWriteHandle write_handle,
     options_.permission_preset =
         (options_.approval_policy == "auto") ? "auto" : std::string(sandboxModeName(options_.sandbox_mode));
   }
+  std::optional<llm::ModelSelection> last_model_selection;
+  std::optional<llm::ModelSelection> last_header_selection;
   for (auto& ev : events_) {
     if (compactEventForMemory(ev, false)) {
       events_compacted_ = true;
@@ -118,8 +398,44 @@ AgentLoop::AgentLoop(compat::SessionWriteHandle write_handle,
       last_turn_ = std::max(last_turn_, ev.data["turn"].get<int>());
     } else if (ev.type == "request/header") {
       resumed_header_pending_ = true;
+      if (auto route = extractRequestHeaderRoute(ev.data)) {
+        const nlohmann::json* cfg = route->config;
+        llm::ModelSelection hs = options_.selection;
+        hs.provider = std::move(route->provider);
+        hs.model = std::move(route->model);
+        if (cfg->contains("reasoningEffort") && (*cfg)["reasoningEffort"].is_string()) {
+          hs.reasoning_effort = (*cfg)["reasoningEffort"].get<std::string>();
+        } else {
+          hs.reasoning_effort = "off";
+        }
+        if (cfg->contains("maxTokens") && (*cfg)["maxTokens"].is_number_integer()) {
+          hs.max_tokens = (*cfg)["maxTokens"].get<int>();
+        }
+        if (cfg->contains("temperature") && (*cfg)["temperature"].is_number()) {
+          hs.temperature = (*cfg)["temperature"].get<double>();
+        }
+        last_header_selection = std::move(hs);
+      }
+    } else if (ev.type == "model/selection") {
+      const std::string prov = llm::jsonStrOr(ev.data, "provider");
+      const std::string mod = llm::jsonStrOr(ev.data, "model");
+      if (!prov.empty() && !mod.empty()) {
+        llm::ModelSelection ms = options_.selection;
+        ms.provider = prov;
+        ms.model = mod;
+        if (ev.data.contains("reasoningEffort") && ev.data["reasoningEffort"].is_string()) {
+          ms.reasoning_effort = ev.data["reasoningEffort"].get<std::string>();
+        } else {
+          ms.reasoning_effort.clear();
+        }
+        last_model_selection = std::move(ms);
+      }
     } else if (ev.type == "plan/mode" && ev.data.contains("active") && ev.data["active"].is_boolean()) {
-      plan_mode_.store(ev.data["active"].get<bool>(), std::memory_order_relaxed);
+      const bool active = ev.data["active"].get<bool>();
+      plan_mode_.store(active, std::memory_order_relaxed);
+      if (active) {
+        plan_entered_.store(true, std::memory_order_relaxed);
+      }
     } else if (ev.type == "permission/preset" && ev.data.contains("preset") && ev.data["preset"].is_string()) {
       const std::string p = normalizePermissionPreset(ev.data["preset"].get<std::string>());
       options_.permission_preset = p;
@@ -134,13 +450,17 @@ AgentLoop::AgentLoop(compat::SessionWriteHandle write_handle,
       }
     } else if (ev.type == "approval/policy" && ev.data.contains("policy") && ev.data["policy"].is_string()) {
       const std::string pol = ev.data["policy"].get<std::string>();
-      // 子智能体固定 never；交互式会话下原版 danger-full-access 写盘 "never"、常规模式写盘 "ask"（映射回运行时 "on-request"）
-      if (!pinned_never &&
-          !(options_.permission_preset == "auto" && pol == "ask") &&
-          !(options_.permission_preset == "danger-full-access" && pol == "never")) {
+      // 子智能体固定 never；auto 预设落盘 wire policy="ask" 但运行时保持 "auto"；danger-full-access 落盘与运行时统一为 "never"
+      if (!pinned_never && !(options_.permission_preset == "auto" && pol == "ask")) {
         options_.approval_policy = (pol == "ask") ? "on-request" : pol;
       }
     }
+  }
+  // 按优先级 model/selection > request/header > options_.selection 恢复会话模型选择
+  if (last_model_selection.has_value()) {
+    options_.selection = *last_model_selection;
+  } else if (last_header_selection.has_value()) {
+    options_.selection = *last_header_selection;
   }
   if (options_.world) {
     options_.world->setSandboxMode(options_.sandbox_mode);
@@ -212,8 +532,91 @@ std::string AgentLoop::permissionPreset() const {
 }
 
 void AgentLoop::setPlanMode(bool enabled) {
-  plan_mode_.store(enabled, std::memory_order_release);
-  (void)appendEvent({"plan/mode", 0, nowMs(), {{"active", enabled}}});
+  if (enabled) {
+    // 禁止 Plan 模式的预设（如 chat / minimal）直接返回，不置位 plan_entered_
+    std::string preset_id;
+    std::string model_id;
+    {
+      std::scoped_lock lk(mu_);
+      options_.preset = AgentPresetRegistry::normalizePresetId(options_.preset);
+      preset_id = options_.preset;
+      model_id = options_.selection.model;
+    }
+    if (!AgentPresetRegistry::shared().resolveForSession(preset_id, model_id).allow_plan_mode) {
+      return;
+    }
+    plan_entered_.store(true, std::memory_order_release);
+  }
+  if (status() == AgentStatus::Idle) {
+    bool prev = false;
+    {
+      std::scoped_lock lk(mu_);
+      pending_plan_intent_.reset();
+      prev = plan_mode_.exchange(enabled, std::memory_order_acq_rel);
+    }
+    if (prev == enabled) return;
+    const int64_t ts = nowMs();
+    std::vector<compat::SessionEvent> batch;
+    batch.push_back({"plan/mode", 0, ts, {{"active", enabled}}});
+    // 已有对话历史的空闲会话切换时附带简短叙述通知，空会话仅落盘 plan/mode 控制事件
+    const bool has_history = withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
+      return hasConversationHistory(evs);
+    });
+    if (has_history) {
+      compat::SessionEvent notice_ev{"user/message", 0, ts, llm::messageToJson(buildPlanModeNoticeMessage(enabled))};
+      notice_ev.surface_op = true;
+      batch.push_back(std::move(notice_ev));
+    }
+    (void)appendEventBatch(std::move(batch));
+    return;
+  }
+  // 运行中或维护态延迟至下一步 pre-step 边界提交，保护当前步前缀缓存与工具批次完整性
+  std::scoped_lock lk(mu_);
+  pending_plan_intent_ = std::make_pair(enabled, true);
+}
+
+void AgentLoop::flushPendingPlanIntentIfSafe() {
+  {
+    std::scoped_lock lk(mu_);
+    if (!pending_plan_intent_.has_value()) return;
+  }
+  bool open_tool_batch = false;
+  bool has_history = false;
+  withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+    open_tool_batch = hasUnpairedToolCalls(evs);
+    has_history = hasConversationHistory(evs);
+  });
+  // 存在未闭合工具调用批次时暂缓提交，避免破坏 tool_use/tool_result 邻接协议
+  if (open_tool_batch) return;
+
+  std::optional<std::pair<bool, bool>> intent;
+  bool allow_plan = true;
+  {
+    std::scoped_lock lk(mu_);
+    if (!pending_plan_intent_.has_value()) return;
+    options_.preset = AgentPresetRegistry::normalizePresetId(options_.preset);
+    const auto resolved = AgentPresetRegistry::shared().resolveForSession(options_.preset, options_.selection.model);
+    allow_plan = resolved.allow_plan_mode;
+    intent = pending_plan_intent_;
+    pending_plan_intent_.reset();
+  }
+  const bool target_active = allow_plan ? intent->first : false;
+  const bool narrate = allow_plan && intent->second;
+  if (target_active) {
+    plan_entered_.store(true, std::memory_order_release);
+  }
+  const bool prev_active = plan_mode_.exchange(target_active, std::memory_order_acq_rel);
+  if (prev_active == target_active) return;
+
+  const int64_t ts = nowMs();
+  std::vector<compat::SessionEvent> batch;
+  batch.push_back({"plan/mode", 0, ts, {{"active", target_active}}});
+  if (narrate && has_history) {
+    compat::SessionEvent notice_ev{"user/message", 0, ts, llm::messageToJson(buildPlanModeNoticeMessage(target_active))};
+    notice_ev.surface_op = true;
+    batch.push_back(std::move(notice_ev));
+  }
+  (void)appendEventBatch(std::move(batch));
 }
 
 void AgentLoop::setSessionLogUploadEnabled(bool enabled) {
@@ -236,22 +639,75 @@ void AgentLoop::setSandboxMode(SandboxMode mode) {
   (void)appendEvent({"sandbox/mode", 0, nowMs(), {{"mode", std::string(sandboxModeName(mode))}}});
 }
 
+void AgentLoop::appendApprovalPolicyChangeNotice(std::vector<compat::SessionEvent>& batch,
+                                                 std::string_view prev_policy,
+                                                 std::string_view next_policy,
+                                                 int64_t ts,
+                                                 bool& defer_notice_to_next_step) {
+  defer_notice_to_next_step = false;
+  if (approvalPolicyNoticeLabel(prev_policy) == approvalPolicyNoticeLabel(next_policy)) {
+    return;
+  }
+  bool has_history = false;
+  bool open_tool_batch = false;
+  withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+    has_history = hasConversationHistory(evs);
+    open_tool_batch = hasUnpairedToolCalls(evs);
+  });
+  if (status() == AgentStatus::Idle && !has_history) {
+    return;
+  }
+  if (open_tool_batch) {
+    defer_notice_to_next_step = true;
+    return;
+  }
+  compat::SessionEvent notice_ev{
+      "user/message", 0, ts, llm::messageToJson(buildApprovalPolicyNoticeMessage(prev_policy, next_policy))};
+  notice_ev.surface_op = true;
+  batch.push_back(std::move(notice_ev));
+}
+
 void AgentLoop::setApprovalPolicy(std::string policy) {
   if (policy.empty()) policy = "on-request";
+  std::string prev_policy;
+  bool pinned_never = false;
   {
     std::scoped_lock lk(mu_);
-    if (options_.approval_policy == policy) return;
-    options_.approval_policy = policy;
-    if (policy == "auto") {
-      options_.permission_preset = "auto";
-    } else if (options_.permission_preset == "auto") {
-      options_.permission_preset = std::string(sandboxModeName(options_.sandbox_mode));
+    pinned_never = options_.pin_approval_never;
+    if (pinned_never) {
+      // 子代理或无头锁死审批策略为 never，绝不改写为 on-request/ask，也不注入策略变更假用户通知
+      if (options_.approval_policy == "never") return;
+      options_.approval_policy = "never";
+    } else {
+      if (options_.approval_policy == policy) return;
+      prev_policy = options_.approval_policy;
+      options_.approval_policy = policy;
+      if (policy == "auto") {
+        options_.permission_preset = "auto";
+      } else if (options_.permission_preset == "auto") {
+        options_.permission_preset = std::string(sandboxModeName(options_.sandbox_mode));
+      }
     }
+  }
+  if (pinned_never) {
+    (void)appendEvent({"approval/policy", 0, nowMs(), {{"policy", "never"}}});
+    return;
   }
   // 严格对齐原版 approval/policy 枚举（仅允许 "ask" | "never"），避免原版 approvalState 投影校验失败
   const std::string wire_policy =
       (policy == "never" || policy == "danger-full-access") ? "never" : "ask";
-  (void)appendEvent({"approval/policy", 0, nowMs(), {{"policy", wire_policy}}});
+  const int64_t ts = nowMs();
+  std::vector<compat::SessionEvent> batch;
+  batch.push_back({"approval/policy", 0, ts, {{"policy", wire_policy}}});
+
+  bool defer_notice_to_next_step = false;
+  appendApprovalPolicyChangeNotice(batch, prev_policy, policy, ts, defer_notice_to_next_step);
+  (void)appendEventBatch(std::move(batch));
+  if (defer_notice_to_next_step) {
+    auto msg = buildApprovalPolicyNoticeMessage(prev_policy, policy);
+    const std::string text = msg.content.empty() ? std::string{} : msg.content.front().text;
+    (void)enqueueMessageWithSource(text, std::move(msg.source), InboxTarget::Inject);
+  }
 }
 
 void AgentLoop::setPermissionPreset(std::string preset, bool force_persist) {
@@ -263,20 +719,32 @@ void AgentLoop::setPermissionPreset(std::string preset, bool force_persist) {
   bool preset_changed = false;
   bool sandbox_changed = false;
   bool policy_changed = false;
+  bool pinned_never = false;
+  std::string prev_policy;
+  std::string effective_policy = target_policy;
+  std::string effective_wire_policy = target_wire_policy;
   std::shared_ptr<IExecutionWorld> w;
   {
     std::scoped_lock lk(mu_);
+    prev_policy = options_.approval_policy;
+    pinned_never = options_.pin_approval_never;
+    if (pinned_never) {
+      effective_policy = "never";
+      effective_wire_policy = "never";
+    }
     const std::string prev_preset =
         !options_.permission_preset.empty()
             ? options_.permission_preset
             : ((options_.approval_policy == "auto") ? "auto" : std::string(sandboxModeName(options_.sandbox_mode)));
     preset_changed = (prev_preset != norm);
     sandbox_changed = (options_.sandbox_mode != target_sandbox);
-    policy_changed = (options_.approval_policy != target_policy) ||
-                     (prev_preset == "danger-full-access") != (norm == "danger-full-access");
+    policy_changed = pinned_never
+                         ? (prev_policy != "never")
+                         : ((options_.approval_policy != effective_policy) ||
+                            (prev_preset == "danger-full-access") != (norm == "danger-full-access"));
     options_.permission_preset = norm;
     options_.sandbox_mode = target_sandbox;
-    options_.approval_policy = target_policy;
+    options_.approval_policy = effective_policy;
     w = options_.world;
   }
   if (w) w->setSandboxMode(target_sandbox);
@@ -291,10 +759,22 @@ void AgentLoop::setPermissionPreset(std::string preset, bool force_persist) {
     batch.push_back({"sandbox/mode", 0, ts, {{"mode", std::string(sandboxModeName(target_sandbox))}}});
   }
   if (force_persist || policy_changed) {
-    batch.push_back({"approval/policy", 0, ts, {{"policy", target_wire_policy}}});
+    batch.push_back({"approval/policy", 0, ts, {{"policy", effective_wire_policy}}});
   }
+
+  // pin_approval_never 会话审批语义恒定为 never，不注入策略语义变更假用户通知
+  bool defer_notice_to_next_step = false;
+  if (!pinned_never) {
+    appendApprovalPolicyChangeNotice(batch, prev_policy, effective_policy, ts, defer_notice_to_next_step);
+  }
+
   if (!batch.empty()) {
     (void)appendEventBatch(std::move(batch));
+  }
+  if (defer_notice_to_next_step) {
+    auto msg = buildApprovalPolicyNoticeMessage(prev_policy, effective_policy);
+    const std::string text = msg.content.empty() ? std::string{} : msg.content.front().text;
+    (void)enqueueMessageWithSource(text, std::move(msg.source), InboxTarget::Inject);
   }
 }
 
@@ -335,8 +815,26 @@ void AgentLoop::setInteractionGate(IUserInteractionGate* gate) {
 }
 
 void AgentLoop::setModelSelection(const llm::ModelSelection& sel) {
-  std::scoped_lock lk(mu_);
-  options_.selection = sel;
+  bool changed = false;
+  {
+    std::scoped_lock lk(mu_);
+    if (options_.selection.provider != sel.provider ||
+        options_.selection.model != sel.model ||
+        options_.selection.reasoning_effort != sel.reasoning_effort) {
+      changed = true;
+    }
+    options_.selection = sel;
+  }
+  // 会话级模型选择持久化落盘：空思考强度显式写 null，杜绝切至无思考强度模型后残留旧值
+  if (changed && !sel.provider.empty() && !sel.model.empty()) {
+    nlohmann::json data = {
+        {"provider", sel.provider},
+        {"model", sel.model},
+        {"reasoningEffort",
+         sel.reasoning_effort.empty() ? nlohmann::json(nullptr) : nlohmann::json(sel.reasoning_effort)},
+    };
+    (void)appendEvent({"model/selection", 0, nowMs(), std::move(data)});
+  }
 }
 
 void AgentLoop::setWorkspaceRoot(std::string workspace_root) {
@@ -749,6 +1247,12 @@ void AgentLoop::setStatus(AgentStatus next) {
 }
 
 Result<std::vector<compat::SessionSeq>> AgentLoop::appendEventBatch(std::vector<compat::SessionEvent> batch) {
+  return appendEventBatchIf(std::move(batch), nullptr);
+}
+
+Result<std::vector<compat::SessionSeq>> AgentLoop::appendEventBatchIf(
+    std::vector<compat::SessionEvent> batch,
+    const std::function<Result<void>(const std::vector<compat::SessionEvent>&)>& precondition) {
   if (batch.empty()) return std::vector<compat::SessionSeq>{};
   std::vector<compat::SessionSeq> assigned;
   assigned.reserve(batch.size());
@@ -761,10 +1265,18 @@ Result<std::vector<compat::SessionSeq>> AgentLoop::appendEventBatch(std::vector<
   {
     // write_mu_ 独立串行化写盘与内存追加顺序，绝不嵌套 mu_，消除锁反转与阻塞配置读取
     std::scoped_lock wlk(write_mu_);
+    if (precondition) {
+      std::shared_lock<std::shared_mutex> check_lk(events_mu_);
+      if (auto pr = precondition(events_); !pr) return pr.error();
+    }
     compat::SessionSeq seq = write_handle_.nextSeq();
     std::optional<compat::SessionSeq> batch_header_seq;
+    // 记录同批 compaction/start 与 compaction/summary 分配前的占位序号与分配后的真实序号，精确回填检查点引用
+    std::optional<std::pair<compat::SessionSeq, compat::SessionSeq>> batch_compaction_start_remap;
+    std::optional<std::pair<compat::SessionSeq, compat::SessionSeq>> batch_compaction_summary_remap;
     bool has_replace = false;
     for (auto& ev : batch) {
+      const compat::SessionSeq placeholder_seq = ev.seq;
       ev.seq = seq++;
       if (ev.type == "request/header") {
         batch_header_seq = ev.seq;
@@ -772,6 +1284,36 @@ Result<std::vector<compat::SessionSeq>> AgentLoop::appendEventBatch(std::vector<
                  ev.data.is_object() && ev.data.contains("headerSeq")) {
         // 原子绑定同批次 request/header 的真实落盘 seq，消除并发追加导致的 headerSeq 竞态漂移
         ev.data["headerSeq"] = *batch_header_seq;
+      } else if (ev.type == "compaction/start") {
+        batch_compaction_start_remap = std::make_pair(placeholder_seq, ev.seq);
+      } else if (ev.type == "compaction/summary") {
+        batch_compaction_summary_remap = std::make_pair(placeholder_seq, ev.seq);
+      } else if (ev.type == "user/message" &&
+                 std::holds_alternative<compat::SurfaceReplace>(ev.surface_op) &&
+                 ev.data.is_object() && ev.data.contains("source") && ev.data["source"].is_object() &&
+                 ev.data["source"].value("kind", std::string{}) == "compact-checkpoint" &&
+                 !ev.source_event_seqs.empty()) {
+        // 仅当检查点槽位精确匹配哨兵 0 或同批前序事件占位序号时回填，绝不盲改真实历史 shadowed_seqs
+        auto matchesSlot = [](compat::SessionSeq val, compat::SessionSeq placeholder) noexcept {
+          return val == 0 || val == placeholder;
+        };
+        if (batch_compaction_start_remap.has_value()) {
+          if (matchesSlot(ev.source_event_seqs[0], batch_compaction_start_remap->first)) {
+            ev.source_event_seqs[0] = batch_compaction_start_remap->second;
+          }
+          if (batch_compaction_summary_remap.has_value() && ev.source_event_seqs.size() >= 2 &&
+              matchesSlot(ev.source_event_seqs[1], batch_compaction_summary_remap->first)) {
+            ev.source_event_seqs[1] = batch_compaction_summary_remap->second;
+          }
+        } else if (batch_compaction_summary_remap.has_value()) {
+          if (ev.source_event_seqs.size() >= 2 &&
+              matchesSlot(ev.source_event_seqs[1], batch_compaction_summary_remap->first) &&
+              !matchesSlot(ev.source_event_seqs[0], batch_compaction_summary_remap->first)) {
+            ev.source_event_seqs[1] = batch_compaction_summary_remap->second;
+          } else if (matchesSlot(ev.source_event_seqs[0], batch_compaction_summary_remap->first)) {
+            ev.source_event_seqs[0] = batch_compaction_summary_remap->second;
+          }
+        }
       }
       if (!compat::isUpstreamKnownSessionEventType(ev.type)) {
         ev.ignorable = true;
@@ -861,64 +1403,25 @@ Result<void> AgentLoop::recoverOrphanedTurnIfNeeded() {
 Result<bool> AgentLoop::mutateGoalEvent(
     const std::function<std::optional<std::pair<int64_t, nlohmann::json>>(
         const std::optional<GoalRecord>& cur)>& builder) {
+  return mutateGoalEventBatch([&](const std::optional<GoalRecord>& cur) -> std::vector<compat::SessionEvent> {
+    auto built = builder(cur);
+    if (!built.has_value()) return {};
+    return {{"goal/change", 0, built->first, std::move(built->second)}};
+  });
+}
+
+Result<bool> AgentLoop::mutateGoalEventBatch(
+    const std::function<std::vector<compat::SessionEvent>(const std::optional<GoalRecord>& cur)>& builder) {
   std::scoped_lock glk(goal_mu_);
   const auto cur = withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
     return reconstructActiveGoal(evs);
   });
-  auto built = builder(cur);
-  if (!built.has_value()) return false;
-  auto wr = appendEvent({"goal/change", 0, built->first, std::move(built->second)});
+  auto batch = builder(cur);
+  if (batch.empty()) return false;
+  // appendEventBatch 内部会在写入 goal/change(active) 时同步置位 goal_armed_
+  auto wr = appendEventBatch(std::move(batch));
   if (!wr) return wr.error();
   return true;
-}
-
-Result<void> AgentLoop::compactHistory(std::string_view summary_markdown, std::stop_token external_stop) {
-  std::unique_lock turn_lk(run_turn_mu_, std::try_to_lock);
-  if (!turn_lk.owns_lock() || status() == AgentStatus::Running) {
-    return Error::make(ErrorDomain::Internal, "AGENT_BUSY", "Cannot compact while agent turn is running");
-  }
-  // 压缩入口在 cancel_mu_ 下重置上次取消标记，避免历史轮曾被中断导致压缩期间排队的新提问被跳过滞留
-  {
-    std::scoped_lock lk(cancel_mu_);
-    last_turn_cancelled_.store(false, std::memory_order_release);
-    turn_stop_src_ = std::stop_source{};
-    cancel_cause_ = {AgentCancelCause::Kind::User, {}};
-  }
-  std::stop_callback ext_cb(external_stop, [this]() {
-    std::scoped_lock lk(cancel_mu_);
-    turn_stop_src_.request_stop();
-  });
-  setStatus(AgentStatus::Maintenance);
-  struct StatusReset {
-    AgentLoop* self;
-    ~StatusReset() { self->setStatus(AgentStatus::Idle); }
-  } reset{this};
-
-  const AgentOptions opts = options();
-  if (!summary_markdown.empty()) {
-    auto evs = withEventsRead([&](const auto& snap) {
-      return buildCompactionEvents(snap, summary_markdown, 0, nowMs(), 4, std::nullopt);
-    });
-    if (evs.empty()) return Result<void>::success();
-    if (auto r = appendEventBatch(std::move(evs)); !r) return r.error();
-    std::scoped_lock lk(mu_);
-    resumed_header_pending_ = true;
-    return Result<void>::success();
-  }
-  const auto prev_tools = withEventsRead([](const auto& snap) {
-    return RequestHeaderTracker(snap).previousHeaderTools();
-  });
-  // 对齐原版 compactNow：手动 /compact 使用 retain=0 强制执行一次有效压缩
-  auto tx = executeLlmCompactionTransaction(
-      0, opts.selection, prev_tools, std::nullopt, opts.context_gov.summary_max_tokens, turn_stop_src_.get_token());
-  if (!tx) {
-    if (turn_stop_src_.stop_requested() || external_stop.stop_requested() ||
-        tx.error().domain == ErrorDomain::Cancelled) {
-      last_turn_cancelled_.store(true, std::memory_order_release);
-    }
-    return tx.error();
-  }
-  return Result<void>::success();
 }
 
 bool AgentLoop::hasPendingTurnWork() const {
@@ -1006,6 +1509,7 @@ Result<void> AgentLoop::runPendingTurns(std::stop_token external_stop) {
       struct IdleGuard {
         AgentLoop* self;
         ~IdleGuard() {
+          self->flushPendingPlanIntentIfSafe();
           self->setStatus(AgentStatus::Idle);
           if (self->bus_) {
             const SessionRef sref{self->write_handle_.header().id,
@@ -1031,6 +1535,9 @@ Result<void> AgentLoop::runPendingTurns(std::stop_token external_stop) {
         final_outcome = res.error();
         break;
       }
+
+      // 在判定 Goal 自动续航前先消费挂起 Plan 切换意图，避免误判 !planMode()
+      flushPendingPlanIntentIfSafe();
 
       // 仅在当前进程显式武装 Goal、本轮自然结束、无排队提问且无活跃后台子代理时自动推进长程 Goal
       const bool cancelled = turn_stop_src_.stop_requested() || external_stop.stop_requested();
@@ -1069,10 +1576,10 @@ Result<void> AgentLoop::runPendingTurns(std::stop_token external_stop) {
           if (goal.has_value() && goal->status == "active" && goal->hasUnmetCriteria()) {
             const int64_t ts_ms = nowMs();
             if (goal->rounds_used >= goal->max_rounds) {
-              // 对齐原版 goal-round-driver：达到最大轮次上限时写标准 goal/change(block) 并解除自动推进
+              // 对齐原版 goal-round-driver：达到最大轮次上限时写标准 goal/change(block, round-limit) 并解除自动推进
               goal->status = "blocked";
-              goal->blocked_code = "max-goal-rounds";
-              goal->progress_note =
+              goal->blocked_code = "round-limit";
+              goal->blocked_message =
                   "Goal reached its configured limit of " + std::to_string(goal->max_rounds) + " rounds.";
               ++goal->revision;
               goal->updated_at_ms = std::max(goal->updated_at_ms, ts_ms);
@@ -1113,120 +1620,6 @@ struct AgentLoop::StepLlmOutcome {
   std::optional<Error> error;
 };
 
-struct AgentLoop::StepRuntimeBundle {
-  int turn = 0;
-  int step = 0;
-  int64_t ctx_win = 0;
-  int64_t compact_trigger = 0;
-  const AgentOptions& opts;
-  const ResolvedSessionPreset& preset;
-  const SessionBootstrapContext& boot;
-  const std::filesystem::path& dsh_home;
-  const std::optional<std::filesystem::path>& ws_opt;
-  const std::vector<compat::SkillDescriptor>& all_skills;
-  const SystemPromptAssemblyInput& sp_in;
-  const StepPrepareContext& step_ctx;
-  RequestHeaderTracker& header_tracker;
-  bool& boot_extra_emitted;
-};
-
-Result<bool> AgentLoop::executeLlmCompactionTransaction(int64_t retain_tok,
-                                                        const llm::ModelSelection& comp_sel,
-                                                        const std::vector<llm::ToolSchema>& comp_tools,
-                                                        std::optional<int> open_turn,
-                                                        int summary_max_tokens,
-                                                        std::stop_token stop) {
-  auto snap = withEventsRead([](const auto& events) { return events; });
-  auto span = findBalancedCompactionSpan(snap, retain_tok);
-  if (!span.has_value()) return false;
-
-  const std::string cid = "cmp-" + crypto::randomUuidV4();
-  const nlohmann::json turn_val = open_turn.has_value() ? nlohmann::json(*open_turn) : nlohmann::json(nullptr);
-  if (auto sr = appendEvent({"compaction/start", 0, nowMs(), {{"compactionId", cid}, {"turn", turn_val}}}); !sr) {
-    return sr.error();
-  }
-  // now_ms=0 令 runStreamingLlmCompaction 在流式摘要完成后实时打时间戳，准确记录压缩耗时
-  auto comp_res = runStreamingLlmCompaction(
-      snap, *span, providers_, comp_sel, comp_tools, attachments_.get(),
-      0, 0, open_turn, std::nullopt, summary_max_tokens,
-      stop, sessionId(), cid, /*emit_start_event=*/false);
-  snap.clear();
-  snap.shrink_to_fit();
-  if (!comp_res) {
-    (void)appendEvent({"compaction/end",
-                       0,
-                       nowMs(),
-                       {{"compactionId", cid}, {"turn", turn_val}, {"error", comp_res.error().message}}});
-    return comp_res.error();
-  }
-  if (auto cr = appendEventBatch(std::move(comp_res.value())); !cr) return cr.error();
-  // 压缩提交后重置基线头标记，确保下一步显式写入新纪元 request/header
-  {
-    std::scoped_lock lk(mu_);
-    resumed_header_pending_ = true;
-  }
-  return true;
-}
-
-Result<bool> AgentLoop::runCompactionPass(const StepRuntimeBundle& ctx,
-                                          int64_t retain_tok,
-                                          const llm::ModelSelection& comp_sel,
-                                          const std::vector<llm::ToolSchema>& comp_tools,
-                                          bool reconcile_after,
-                                          std::stop_token turn_stop) {
-  if (ctx.preset.id != "minimal") {
-    ContextGovConfig prune_cfg = ctx.opts.context_gov;
-    prune_cfg.retain_recent_tokens = retain_tok;
-    auto prunes = withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
-      return buildToolResultPruneEvents(evs, 0, nowMs(), prune_cfg);
-    });
-    if (!prunes.empty()) {
-      if (auto pr = appendEventBatch(std::move(prunes)); !pr) return pr.error();
-    }
-  }
-  const bool comp_supports_images = modelSupportsImages(providers_, comp_sel);
-  auto measureCurrentTokens = [&]() {
-    return withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
-      return measureConversationTokens(evs, comp_tools, comp_supports_images).total_tokens;
-    });
-  };
-  if (retain_tok > 0 && measureCurrentTokens() <= ctx.compact_trigger) {
-    return true;
-  }
-  // 对齐原版 compaction-basic：常规压力压缩按 compaction_retries 最多尝试 1+retries 次
-  const int max_attempts = (retain_tok > 0) ? (1 + std::max(0, ctx.opts.context_gov.compaction_retries)) : 1;
-  bool compacted_any = false;
-  for (int attempt = 0; attempt < max_attempts; ++attempt) {
-    auto tx = executeLlmCompactionTransaction(
-        retain_tok, comp_sel, comp_tools, ctx.turn, ctx.opts.context_gov.summary_max_tokens, turn_stop);
-    if (!tx) {
-      if (tx.error().domain == ErrorDomain::Io || tx.error().domain == ErrorDomain::LockContention) {
-        return tx.error();
-      }
-      DSH_LOG_WARN("agent", "Compaction skipped due to summarizer failure: " + tx.error().message);
-      break;
-    }
-    if (!tx.value()) break;
-    compacted_any = true;
-    if (retain_tok <= 0 || measureCurrentTokens() <= ctx.compact_trigger) {
-      break;
-    }
-  }
-  if (!compacted_any) return false;
-  if (reconcile_after) {
-    auto restore_evs = withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
-      return buildStepReconcileBatch(evs, ctx.sp_in, ctx.boot, ctx.preset,
-                                     ctx.dsh_home, ctx.ws_opt, ctx.all_skills, ctx.boot_extra_emitted,
-                                     ctx.turn, ctx.step, nowMs());
-    });
-    if (!restore_evs.empty()) {
-      if (auto rr = appendEventBatch(std::move(restore_evs)); !rr) return rr.error();
-    }
-    if (auto hr = reconcileStepRequestHeader(ctx); !hr) return hr.error();
-  }
-  return true;
-}
-
 Result<void> AgentLoop::reconcileStepRequestHeader(const StepRuntimeBundle& ctx) {
   compat::SessionSeq peek_seq = 0;
   {
@@ -1264,6 +1657,10 @@ Result<AgentLoop::StepLlmOutcome> AgentLoop::executeStepLlmWithRetry(
     llm::GenerateRequest req;
     req.selection = ctx.step_ctx.selection;
     req.disable_internal_retry = true;
+    auto cur_world = ctx.opts.world_resolver
+                         ? ctx.opts.world_resolver(sessionId(), ctx.opts.workspace_root)
+                         : ctx.opts.world;
+    req.resolve_file_world_path = makeFileWorldPathResolver(cur_world, attachments_);
     std::optional<compat::DeepSeekSessionLogSlice> log_slice;
     std::optional<int64_t> disk_after;
     // 对齐原版 session-log-deepseek 域名门控：仅向官方 DeepSeek 推理端点按需上传会话日志切片
@@ -1460,6 +1857,31 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
                                       std::stop_token turn_stop) {
   const int turn = ++last_turn_;
 
+  // 判定本轮是否为直接人类轮次以及连续自主 Goal 轮数（供 Goal 权威校验与 3 轮 blocked 阈值校验）
+  {
+    bool has_goal_input = false;
+    bool has_direct_human_input = false;
+    for (const auto& cm : claimed_inputs) {
+      if (cm.source.is_object()) {
+        const std::string sk = cm.source.value("kind", std::string{});
+        if (sk == "goal") {
+          has_goal_input = true;
+        } else if (sk == "user" || sk.empty()) {
+          has_direct_human_input = true;
+        }
+      } else {
+        has_direct_human_input = true;
+      }
+    }
+    if (has_goal_input && !has_direct_human_input) {
+      is_direct_human_turn_.store(false, std::memory_order_release);
+      consecutive_goal_rounds_.fetch_add(1, std::memory_order_acq_rel);
+    } else {
+      is_direct_human_turn_.store(true, std::memory_order_release);
+      consecutive_goal_rounds_.store(0, std::memory_order_release);
+    }
+  }
+
   // 未记录预设的会话在首轮开始前补记 agent-preset/selected，确保重放与回溯走同一组合
   {
     std::string cur_preset_id;
@@ -1527,14 +1949,42 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
 
     ResolvedSessionPreset resolved_preset;
     AgentOptions opts_snap;
+    std::optional<std::pair<bool, bool>> plan_intent_to_commit;
+    bool force_disable_plan_event = false;
     {
       std::scoped_lock lk(mu_);
       options_.preset = AgentPresetRegistry::normalizePresetId(options_.preset);
       resolved_preset = AgentPresetRegistry::shared().resolveForSession(options_.preset, options_.selection.model);
-      if (!resolved_preset.allow_plan_mode && plan_mode_.load(std::memory_order_relaxed)) {
-        plan_mode_.store(false, std::memory_order_release);
+      if (!resolved_preset.allow_plan_mode) {
+        pending_plan_intent_.reset();
+        if (plan_mode_.exchange(false, std::memory_order_acq_rel)) {
+          force_disable_plan_event = true;
+        }
+      } else if (pending_plan_intent_.has_value()) {
+        plan_intent_to_commit = pending_plan_intent_;
+        pending_plan_intent_.reset();
       }
       opts_snap = options_;
+    }
+    // 在 pre-step 边界提交被禁用预设的强制退出或延迟 Plan 意图，确保不撕裂上一步前缀缓存与工具批次
+    if (force_disable_plan_event) {
+      if (auto pr = appendEvent({"plan/mode", 0, nowMs(), {{"active", false}}}); !pr) {
+        return pr.error();
+      }
+    } else if (plan_intent_to_commit.has_value()) {
+      const auto [target_active, narrate] = *plan_intent_to_commit;
+      if (target_active) {
+        plan_entered_.store(true, std::memory_order_release);
+      }
+      const bool prev_active = plan_mode_.exchange(target_active, std::memory_order_acq_rel);
+      if (prev_active != target_active) {
+        if (auto pr = appendEvent({"plan/mode", 0, nowMs(), {{"active", target_active}}}); !pr) {
+          return pr.error();
+        }
+        if (narrate) {
+          pending_user_msgs.push_back(buildPlanModeNoticeMessage(target_active));
+        }
+      }
     }
 
     ScopedToolFilter merged_filter = mergeToolFilters(resolved_preset.tool_filter, opts_snap.tool_filter);
@@ -1562,9 +2012,13 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
       is_remote_host = (cur_world && cur_world->isRemote());
     }
     const SkillQueryContext skill_qctx{boot.session.delegation_depth, is_remote_host, boot.session.session_id};
-    const DynamicSkillRegistry* dyn_skills = tools_ ? tools_->dynamicSkills().get() : nullptr;
-    auto all_skills = collectStepActiveSkills(boot, resolved_preset, dsh_home, ws_opt, dyn_skills, skill_qctx);
+    const auto dyn_skills = tools_ ? tools_->dynamicSkills() : nullptr;
+    auto all_skills = collectStepActiveSkills(boot, resolved_preset, dsh_home, ws_opt, dyn_skills.get(), skill_qctx);
     if (!boot.enable_default_skills || all_skills.empty()) merged_filter.deny.insert("skill");
+
+    // 扫描本轮直接用户输入中的 `/skill-name` 手势，提前预解析以便同类工具在同步激活并在 user/message 之后落盘
+    auto skill_invocation_msgs = resolveExplicitSkillInvocations(
+        pending_user_msgs, resolved_preset, dsh_home, ws_opt, dyn_skills, skill_qctx, boot.enable_default_skills);
 
     const bool cur_team_mode =
         (resolved_preset.id != "minimal" && tools_) ? tools_->isTeamModeEnabled(sessionId()) : false;
@@ -1583,16 +2037,24 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
         }
       }
     }
+    for (const auto& sm : skill_invocation_msgs) {
+      if (sm.source.is_object()) {
+        const std::string sk_name = sm.source.value("name", "");
+        if (!sk_name.empty()) loaded_skills.insert(sk_name);
+      }
+    }
 
     StepPrepareContext step_ctx{boot.session, turn, step, opts_snap.selection, {}, {}};
-    ToolActivationContext act_ctx{resolved_preset.id,
-                                  step_ctx.session.delegation_depth,
-                                  step_ctx.session.plan_mode,
-                                  modelSupportsImages(providers_, step_ctx.selection),
-                                  cur_team_mode,
-                                  std::move(loaded_skills),
-                                  step_ctx.session.session_id,
-                                  std::move(loaded_mcp_tools)};
+    ToolActivationContext act_ctx;
+    act_ctx.preset = resolved_preset.id;
+    act_ctx.delegation_depth = step_ctx.session.delegation_depth;
+    act_ctx.plan_mode = step_ctx.session.plan_mode;
+    act_ctx.plan_entered = plan_entered_.load(std::memory_order_acquire);
+    act_ctx.model_supports_images = modelSupportsImages(providers_, step_ctx.selection);
+    act_ctx.team_mode = cur_team_mode;
+    act_ctx.loaded_skills = std::move(loaded_skills);
+    act_ctx.session_id = step_ctx.session.session_id;
+    act_ctx.loaded_mcp_tools = std::move(loaded_mcp_tools);
     step_ctx.tool_schemas = (resolved_preset.execution_mode == ToolExecutionMode::Ptc)
                                 ? std::vector<llm::ToolSchema>{PtcToolExecutor::runCodeSchema()}
                                 : (tools_ ? tools_->schemasFor(act_ctx, &merged_filter) : std::vector<llm::ToolSchema>{});
@@ -1673,28 +2135,76 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
         dsh_home, ws_opt, all_skills, sp_in, step_ctx, header_tracker, boot_extra_emitted};
 
     // 对齐原版 agent/pre-step：在写入 step/start 与新 user/message 之前执行压力压缩与切小窗模型预压缩
+    bool abort_due_to_model_switch_compaction = false;
     {
       const auto& prev_tools = header_tracker.previousHeaderTools();
       const auto& comp_tools = prev_tools.empty() ? step_ctx.tool_schemas : prev_tools;
       const bool supports_images = act_ctx.model_supports_images;
       int64_t pending_toks = 0;
       for (const auto& pm : pending_user_msgs) pending_toks += llm::estimateMessageTokens(pm, supports_images);
-      const int64_t pre_total =
-          withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
-            return measureConversationTokens(evs, comp_tools, supports_images).total_tokens;
-          }) +
-          pending_toks;
+      for (const auto& sm : skill_invocation_msgs) pending_toks += llm::estimateMessageTokens(sm, supports_images);
+      const int64_t existing_toks = withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+        return measureConversationTokens(evs, comp_tools, supports_images).total_tokens;
+      });
+      const int64_t pre_total = existing_toks + pending_toks;
       if (compact_trigger > 0 && pre_total > compact_trigger) {
-        const int64_t scaled_retain = computeScaledRetainTokens(
+        int64_t scaled_retain = computeScaledRetainTokens(
             ctx_win, sel.max_tokens, compact_trigger, opts_snap.context_gov.retain_recent_tokens);
         // 若正从更大窗口模型切换到更小窗口模型，使用上一个应答模型完成预压缩以命中其热缓存并避免新模型爆窗
-        const bool shrinking_window =
+        const bool model_switched =
             header_tracker.previousSelection().has_value() &&
-            header_tracker.previousContextWindow() > ctx_win;
+            (header_tracker.previousSelection()->provider != sel.provider ||
+             header_tracker.previousSelection()->model != sel.model);
+        const bool shrinking_window =
+            model_switched && header_tracker.previousContextWindow() > ctx_win;
+        if (shrinking_window && existing_toks <= compact_trigger) {
+          // 既有历史本身未超阈值但叠加上本步待入列消息超限时，强行 retain=0 压出余量
+          scaled_retain = 0;
+        }
         const llm::ModelSelection& comp_sel = shrinking_window ? *header_tracker.previousSelection() : sel;
         auto cr = runCompactionPass(step_bundle, scaled_retain, comp_sel, comp_tools, false, turn_stop);
-        if (!cr) return cr.error();
+        if (shrinking_window) {
+          const auto prev_sel = *header_tracker.previousSelection();
+          auto rollbackWithError = [&](const std::string& reason) -> Error {
+            setModelSelection(prev_sel);
+            return Error::make(
+                ErrorDomain::Llm, "MODEL_SWITCH_COMPACTION_FAILED",
+                "Cannot switch to " + sel.provider + "/" + sel.model +
+                    ": context compaction failed: " + reason +
+                    ". The previous model (" + prev_sel.provider + "/" + prev_sel.model +
+                    ") is preserved; retry or select a model with a larger context window.");
+          };
+          if (!cr) {
+            if (turn_stop.stop_requested() || cr.error().domain == ErrorDomain::Cancelled) {
+              setModelSelection(prev_sel);
+              return cr.error();
+            }
+            end_kind = "error";
+            end_error = rollbackWithError(cr.error().message);
+            abort_due_to_model_switch_compaction = true;
+          } else {
+            const int64_t post_total =
+                withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+                  return measureConversationTokens(evs, comp_tools, supports_images).total_tokens;
+                }) +
+                pending_toks;
+            if (!cr.value() || post_total > compact_trigger) {
+              end_kind = "error";
+              end_error = rollbackWithError(
+                  !cr.value()
+                      ? "unable to compact conversation history"
+                      : ("compacted context (" + std::to_string(post_total) +
+                         " tokens) still exceeds target trigger (" + std::to_string(compact_trigger) + " tokens)"));
+              abort_due_to_model_switch_compaction = true;
+            }
+          }
+        } else if (!cr) {
+          return cr.error();
+        }
       }
+    }
+    if (abort_due_to_model_switch_compaction) {
+      break;
     }
 
     const int64_t step_ts = nowMs();
@@ -1726,6 +2236,37 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
       pending_user_msgs.push_back(std::move(im));
     }
 
+    // 跨模型续聊前置通知：仅当前模型已实际产出过 assistant/message 且路由变化时前置插入 [model changed]
+    {
+      const auto prev_route = withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
+        return findLastAnsweredRequestRoute(evs);
+      });
+      if (prev_route.has_value() &&
+          (prev_route->first != sel.provider || prev_route->second != sel.model)) {
+        const bool same_provider = (prev_route->first == sel.provider);
+        const std::string from_label =
+            same_provider ? prev_route->second : (prev_route->first + "/" + prev_route->second);
+        const std::string to_label =
+            same_provider ? sel.model : (sel.provider + "/" + sel.model);
+        llm::Message model_notice;
+        model_notice.id = "msg-" + crypto::randomUuidV4();
+        model_notice.role = llm::Message::Role::User;
+        model_notice.source = {
+            {"kind", "model-selection"},
+            {"form", "notice"},
+            {"summary", from_label + " \xE2\x86\x92 " + to_label},
+        };
+        model_notice.content.push_back({
+            llm::ContentBlock::Type::Text,
+            "[model changed: assistant turns above this point were generated by " + from_label +
+                "; the session continues with " + to_label + "]",
+        });
+        compat::SessionEvent mne{"user/message", 0, step_ts, llm::messageToJson(model_notice)};
+        mne.surface_op = true;
+        admit_batch.push_back(std::move(mne));
+      }
+    }
+
     // 对齐原版 @deepseek-ai/dsh-latest-reminder：聊天模式在包含真实人类输入的步骤末尾追加日期/星期/平台/语种快照
     if (resolved_preset.enable_latest_reminder) {
       const bool has_human_input = std::any_of(
@@ -1749,6 +2290,14 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
       admit_batch.push_back(std::move(ue));
     }
     pending_user_msgs.clear();
+
+    // 在本轮用户原始消息之后追加确定性 `/skill-name` 技能指令块，保留用户原文完整不变
+    for (auto& sm : skill_invocation_msgs) {
+      compat::SessionEvent se{"user/message", 0, step_ts, llm::messageToJson(sm)};
+      se.surface_op = true;
+      admit_batch.push_back(std::move(se));
+    }
+    skill_invocation_msgs.clear();
 
     auto admitted_seqs = appendEventBatch(std::move(admit_batch));
     if (!admitted_seqs) return admitted_seqs.error();
@@ -1883,12 +2432,16 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     batch_env.tool_filter = merged_filter;
     batch_env.turn = turn;
     batch_env.step = step;
+    batch_env.plan_entered = plan_entered_.load(std::memory_order_acquire);
+    batch_env.is_direct_human_turn = is_direct_human_turn_.load(std::memory_order_acquire);
+    batch_env.consecutive_goal_rounds = consecutive_goal_rounds_.load(std::memory_order_acquire);
     batch_env.model_supports_images = act_ctx.model_supports_images;
     batch_env.team_mode = act_ctx.team_mode;
     batch_env.loaded_skills = act_ctx.loaded_skills;
     batch_env.loaded_mcp_tools = act_ctx.loaded_mcp_tools;
     batch_env.sandbox_mode = opts_snap.sandbox_mode;
     batch_env.approval_policy = opts_snap.approval_policy;
+    batch_env.pin_approval_never = opts_snap.pin_approval_never;
     batch_env.dsh_home = dsh_home;
     bool has_pending_user_steer = false;
     {
@@ -1932,6 +2485,15 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     if (!batch_res) return batch_res.error();
     if (batch_res.value().aborted) end_kind = "aborted";
     if (batch_res.value().conclude_turn) concluded_by_tool = true;
+    // 承接批内工具（如 exit_plan_mode 批准）产生的延迟 Plan 意图：不发叙述消息，下一步 pre-step 自动提交
+    if (batch_res.value().next_plan_mode.has_value()) {
+      const bool target_plan = *batch_res.value().next_plan_mode;
+      if (target_plan) {
+        plan_entered_.store(true, std::memory_order_release);
+      }
+      std::scoped_lock lk(mu_);
+      pending_plan_intent_ = std::make_pair(target_plan, false);
+    }
 
     // 对齐原版 agent.ts：先认领持久化 next-step 收件箱并落盘 claim splice，再追加工具延迟上下文直接进入下一步
     if (!turn_stop.stop_requested() && !concluded_by_tool && end_kind != "aborted") {
@@ -1970,6 +2532,7 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     return r.error();
   }
   turn_closed_cleanly = true;
+  flushPendingPlanIntentIfSafe();
 
   StreamUpdate done_u;
   done_u.kind = StreamUpdate::Kind::TurnEnded;

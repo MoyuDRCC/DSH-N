@@ -799,36 +799,48 @@ void renderQuestionSeat(const std::shared_ptr<AppController>& ctrl, const DshPal
   });
 }
 
-// 原位实施方案审阅席位（对齐原版：首次到达自动在右侧栏打开完整方案，通栏暖琥珀眉栏，Enter 批准 / Esc 关闭）
+// 原位实施方案审阅席位（接入 InteractionGate 同步阻塞审批：首次到达自动在右侧栏打开完整方案，Enter 批准 / Esc 关闭）
 void renderPlanReviewSeat(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal, float seat_w) {
-  const auto pr = ctrl->pendingPlanReview();
-  if (!pr.has_value()) return;
+  const auto& pq = ctrl->pendingUserQuestion();
+  if (!pq.has_value() || !pq->isPlanReview() || pq->questions.empty()) return;
+  const auto& q = pq->questions[0];
+  const std::wstring plan_title =
+      q.header.empty() ? std::wstring(ctrl->tr(L"实施方案", L"Implementation Plan")) : utf::utf8ToWide(q.header);
+  const std::wstring plan_markdown = utf::utf8ToWide(q.detail);
   const bool dark = ctrl->isDarkTheme();
-  const uint64_t pr_key = 0x504C414Eu ^ pr->item_stable_id;
+  const std::string sid = ctrl->activeSessionId();
+  const uint64_t req_seq = pq->req_seq;
+  const uint64_t pr_key = 0x504C414Eu ^ req_seq;
 
   el::ui::Key(pr_key, [&]() {
-    auto revising_st = el::ui::UseState(false);
-    auto feedback_st = el::ui::UseState(std::wstring{});
-    auto auto_opened_id = el::ui::UseState<uint64_t>(0u);
-    if (!pr->markdown.empty() && auto_opened_id.peek() != pr->item_stable_id) {
-      auto_opened_id.mutate() = pr->item_stable_id;
-      el::postDelayed(0.0, [ctrl, t = pr->title, md = pr->markdown]() {
+    // 托管至 AppController：切走再切回不重复强弹右侧 Dock，且保留修订展开态与意见草稿
+    auto& review_ui = ctrl->planReviewUiState(sid, req_seq);
+    if (!plan_markdown.empty() && review_ui.auto_opened_seq != req_seq) {
+      review_ui.auto_opened_seq = req_seq;
+      el::postDelayed(0.0, [ctrl, t = plan_title, md = plan_markdown]() {
         ctrl->openPlanInDock(t, md);
       });
     }
+    const bool is_revising = review_ui.revising;
+    const std::wstring cur_fb = review_ui.feedback;
 
     renderSeatCardShell(
         pal, dark, pr_key, true, seat_w,
-        [ctrl, sid = pr->item_stable_id, revising_st](el::Event& ev) mutable {
+        [ctrl, sid, req_seq](el::Event& ev) {
           if (ev.type == el::EventType::KeyDown && !ev.repeat) {
+            auto& st = ctrl->planReviewUiState(sid, req_seq);
             if (ev.vk == el::Key::kEscape) {
-              if (revising_st.peek()) revising_st.set(false);
-              else ctrl->dismissPlanReview(sid);
+              if (st.revising) {
+                st.revising = false;
+                ctrl->requestRecompose();
+              } else {
+                ctrl->resolveUserQuestion(/*cancelled=*/true, {});
+              }
               ev.stop();
               return true;
             }
-            if (ev.vk == el::Key::kEnter && !ev.shift && !ev.ctrl && !ev.alt && !revising_st.peek()) {
-              ctrl->approvePlanAndExecute();
+            if (ev.vk == el::Key::kEnter && !ev.shift && !ev.ctrl && !ev.alt && !st.revising) {
+              ctrl->resolveUserQuestion(/*cancelled=*/false, {{"Approve"}});
               ev.stop();
               return true;
             }
@@ -848,13 +860,13 @@ void renderPlanReviewSeat(const std::shared_ptr<AppController>& ctrl, const DshP
                 renderStatusPulseDot(7.f, pal.warning, true);
                 renderLabel(ctrl->tr(L"计划待审", L"Plan review"), 12.f, el::Tk::kColorWarning, 600);
                 renderLabel(L"·", 12.f, el::Tk::kColorTextDisabled);
-                renderLabel(pr->title, 12.5f, el::Tk::kColorTextPrimary, 600, el::Tk::kFontBase, true,
+                renderLabel(plan_title, 12.5f, el::Tk::kColorTextPrimary, 600, el::Tk::kFontBase, true,
                             el::Mod().growWeight(1.f));
-                if (!pr->markdown.empty()) {
+                if (!plan_markdown.empty()) {
                   el::ui::ButtonProps view_btn;
                   view_btn.label = ctrl->tr(L"在侧边栏查看", L"Open in sidebar");
                   view_btn.size = el::ControlSize::Sm;
-                  view_btn.onClick = [ctrl, t = pr->title, md = pr->markdown]() {
+                  view_btn.onClick = [ctrl, t = plan_title, md = plan_markdown]() {
                     ctrl->openPlanInDock(t, md);
                   };
                   el::ui::Button(view_btn);
@@ -862,16 +874,16 @@ void renderPlanReviewSeat(const std::shared_ptr<AppController>& ctrl, const DshP
               });
 
           el::ui::Column(el::Mod().fillMaxWidth().padding(16.f, 14.f).gapSize(12.f), [&]() {
-          const std::wstring summary = extractPlanFirstParagraph(pr->markdown);
+          const std::wstring summary = extractPlanFirstParagraph(plan_markdown);
           renderLabel(summary.empty()
                           ? ctrl->tr(L"方案已生成，批准后将自动退出 Plan 模式并开始实施。",
                                      L"Plan ready. Approving exits Plan mode and starts execution.")
                           : std::wstring_view(summary),
                       12.5f, el::Tk::kColorTextSecondary, 400, el::Tk::kFontBase, false, el::Mod().fillMaxWidth());
 
-          // 内联修改意见输入框（展开自动聚焦，裁切空白后按 Enter 直接提交）
+          // 内联修改意见输入框（展开自动聚焦，裁切空白后按 Enter 直接回传修订意见继续同轮修改）
           renderAnimatedDisclosure(
-              revising_st.get(),
+              is_revising,
               [&]() {
                 auto trimFeedback = [](std::wstring s) -> std::wstring {
                   size_t b = 0;
@@ -880,21 +892,24 @@ void renderPlanReviewSeat(const std::shared_ptr<AppController>& ctrl, const DshP
                   while (e > b && std::iswspace(s[e - 1])) --e;
                   return s.substr(b, e - b);
                 };
-                auto submitRevision = [ctrl, feedback_st, revising_st, trimFeedback]() mutable {
-                  const std::wstring fb = trimFeedback(feedback_st.peek());
+                auto submitRevision = [ctrl, sid, req_seq, trimFeedback]() {
+                  auto& st = ctrl->planReviewUiState(sid, req_seq);
+                  const std::wstring fb = trimFeedback(st.feedback);
                   if (fb.empty()) return;
-                  feedback_st.set({});
-                  revising_st.set(false);
-                  ctrl->requestPlanRevision(fb);
+                  st.feedback.clear();
+                  st.revising = false;
+                  ctrl->resolveUserQuestion(/*cancelled=*/false, {{"Keep planning", utf::wideToUtf8(fb)}});
                 };
-                const std::wstring cur_fb = feedback_st.get();
                 el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
                   el::ui::InputProps ip;
                   ip.value = cur_fb;
                   ip.placeholder = ctrl->tr(L"输入方案修改意见并按 Enter 发送…", L"Describe changes and press Enter…");
                   ip.size = el::ControlSize::Sm;
                   ip.autoFocus = true;
-                  ip.onChange = [feedback_st](std::wstring v) mutable { feedback_st.set(std::move(v)); };
+                  ip.onChange = [ctrl, sid, req_seq](std::wstring v) {
+                    ctrl->planReviewUiState(sid, req_seq).feedback = std::move(v);
+                    ctrl->requestRecompose();
+                  };
                   ip.onKeyDown = [submitRevision](el::Event& e) mutable {
                     if (e.type == el::EventType::KeyDown && !e.repeat &&
                         e.vk == el::Key::kEnter && !e.shift && !e.alt && !e.ctrl) {
@@ -920,23 +935,27 @@ void renderPlanReviewSeat(const std::shared_ptr<AppController>& ctrl, const DshP
             el::ui::ButtonProps reject_btn;
             reject_btn.label = ctrl->tr(L"忽略", L"Dismiss");
             reject_btn.size = el::ControlSize::Sm;
-            reject_btn.onClick = [ctrl, sid = pr->item_stable_id]() { ctrl->dismissPlanReview(sid); };
+            reject_btn.onClick = [ctrl]() { ctrl->resolveUserQuestion(/*cancelled=*/true, {}); };
             el::ui::Button(reject_btn);
 
             el::ui::Box(el::Mod().growWeight(1.f));
 
             el::ui::ButtonProps rev_btn;
-            rev_btn.label = revising_st.get() ? ctrl->tr(L"取消修改", L"Cancel")
-                                              : ctrl->tr(L"提出修改意见", L"Request changes");
+            rev_btn.label = is_revising ? ctrl->tr(L"取消修改", L"Cancel")
+                                        : ctrl->tr(L"提出修改意见", L"Request changes");
             rev_btn.size = el::ControlSize::Sm;
-            rev_btn.onClick = [revising_st]() mutable { revising_st.set(!revising_st.peek()); };
+            rev_btn.onClick = [ctrl, sid, req_seq]() {
+              auto& st = ctrl->planReviewUiState(sid, req_seq);
+              st.revising = !st.revising;
+              ctrl->requestRecompose();
+            };
             el::ui::Button(rev_btn);
 
             el::ui::ButtonProps approve_btn;
             approve_btn.label = ctrl->tr(L"批准并执行", L"Approve & Execute");
             approve_btn.type = el::ui::ButtonType::Primary;
             approve_btn.size = el::ControlSize::Sm;
-            approve_btn.onClick = [ctrl]() { ctrl->approvePlanAndExecute(); };
+            approve_btn.onClick = [ctrl]() { ctrl->resolveUserQuestion(/*cancelled=*/false, {{"Approve"}}); };
             el::ui::Button(approve_btn);
           });
           });
@@ -1044,11 +1063,8 @@ ComposerSeatKind resolveComposerSeat(const std::shared_ptr<AppController>& ctrl,
   if (ctrl->pendingApproval().has_value()) {
     return ComposerSeatKind::ToolApproval;
   }
-  if (ctrl->pendingUserQuestion().has_value()) {
-    return ComposerSeatKind::UserQuestion;
-  }
-  if (!is_hero && ctrl->pendingPlanReview().has_value()) {
-    return ComposerSeatKind::PlanReview;
+  if (const auto& pq = ctrl->pendingUserQuestion(); pq.has_value()) {
+    return pq->isPlanReview() ? ComposerSeatKind::PlanReview : ComposerSeatKind::UserQuestion;
   }
   const auto& lin = ctrl->activeSubagentLineage();
   if (!is_hero && lin.is_subagent && !lin.continuable) {

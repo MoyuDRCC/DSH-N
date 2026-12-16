@@ -653,27 +653,6 @@ void renderComposerTriggerRow(const el::ui::MentionItem& item,
 
 namespace {
 
-struct CommandPopupSurfaceVisual : el::VisualBase {
-  el::Color bg;
-  el::Color border;
-  el::Color shadow_near;
-  el::Color shadow_far;
-  float radius = 16.f;
-  float blur_sigma = 16.f;
-};
-
-void drawCommandPopupSurface(const void* raw, el::Canvas& c) {
-  const auto& v = *static_cast<const CommandPopupSurfaceVisual*>(raw);
-  c.drawShadow(v.bounds, v.radius, 24.f, 0.f, 6.f, v.shadow_far);
-  c.drawShadow(v.bounds, v.radius, 12.f, 0.f, 2.f, v.shadow_near);
-  if (v.blur_sigma > 0.5f) {
-    c.fillBackdropBlur(v.bounds, v.radius, v.blur_sigma, 1.5f, v.bg);
-  } else {
-    c.fillRoundRect(v.bounds, v.radius, v.bg);
-  }
-  c.strokeRoundRect(v.bounds, v.radius, v.border, 0.5f);
-}
-
 int popupFuzzyScore(std::wstring_view hay, std::wstring_view ndl) {
   if (ndl.empty()) return 100;
   auto eq = [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); };
@@ -693,9 +672,18 @@ int popupFuzzyScore(std::wstring_view hay, std::wstring_view ndl) {
 void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
                                 const DshPalette& pal,
                                 el::NodeRef card_anchor,
-                                std::function<void()> on_focus_composer) {
-  el::ui::Key(0xD590u, [&]() {
+                                std::function<void()> on_focus_composer,
+                                std::string_view anchor_session_id,
+                                bool anchor_is_main) {
+  const uint64_t popup_key =
+      anchor_is_main ? 0xD590u : (std::hash<std::string>{}(std::string(anchor_session_id)) ^ 0xD591u);
+  el::ui::Key(popup_key, [&]() {
   const ComposerCommandPopup kind = ctrl->composerCommandPopup();
+  const bool matches_anchor =
+      (kind != ComposerCommandPopup::None) &&
+      (anchor_is_main
+           ? ctrl->isComposerCommandPopupMain()
+           : (!ctrl->isComposerCommandPopupMain() && ctrl->composerCommandPopupTargetSid() == anchor_session_id));
   auto seen_kind = el::ui::UseState<int>(0);
   auto seen_switch = el::ui::UseState<uint64_t>(0u);
   auto query_st = el::ui::UseState<std::wstring>(std::wstring{});
@@ -704,15 +692,15 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
   auto confirm_perm = el::ui::UseState<std::string>(std::string{});
   auto confirm_ack = el::ui::UseState<bool>(false);
 
-  // 切换会话时自动关闭残留浮层
-  if (seen_switch.peek() != ctrl->sessionSwitchSeq()) {
+  // 主区切换会话时自动关闭主区残留浮层（不影响 Dock 浮层）
+  if (anchor_is_main && seen_switch.peek() != ctrl->sessionSwitchSeq()) {
     seen_switch.mutate() = ctrl->sessionSwitchSeq();
-    if (kind != ComposerCommandPopup::None) {
+    if (matches_anchor) {
       ctrl->closeComposerCommandPopup(false);
       return;
     }
   }
-  if (kind == ComposerCommandPopup::None) {
+  if (!matches_anchor) {
     if (seen_kind.peek() != 0) {
       seen_kind.mutate() = 0;
       query_st.mutate().clear();
@@ -746,12 +734,14 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
     bool needs_ack = false;
   };
 
+  const std::string target_sid = anchor_is_main ? ctrl->activeSessionId() : std::string(anchor_session_id);
   const bool en = ctrl->isEnglish();
   const std::wstring q = query_st.get();
   std::vector<PopupOption> rows;
   if (kind == ComposerCommandPopup::Model) {
-    const std::string& cur_p = ctrl->config().default_provider;
-    const std::string& cur_m = ctrl->config().default_model;
+    const auto cur_sel = ctrl->modelSelectionForSession(target_sid);
+    const std::string& cur_p = cur_sel.provider;
+    const std::string& cur_m = cur_sel.model;
     for (const auto& g : ctrl->modelProviderGroups()) {
       // 区分账号登录渠道与官方 API 渠道，避免同显示名混成一组
       const std::wstring grp_lbl =
@@ -777,7 +767,7 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
     }
   } else if (kind == ComposerCommandPopup::Permission) {
     const bool auto_review_on = ctrl->pluginManager().isActive("auto-review");
-    const std::string pmode = ctrl->activeSessionPermissionMode();
+    const std::string pmode = ctrl->permissionModeForSession(target_sid);
     struct PermDef {
       const char* id;
       const wchar_t* label_zh;
@@ -908,8 +898,9 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
             ok_btn.type = is_full ? el::ui::ButtonType::Danger : el::ui::ButtonType::Primary;
             ok_btn.size = el::ControlSize::Sm;
             ok_btn.disabled = !confirm_ack.get();
-            ok_btn.onClick = [ctrl, confirm_perm, confirm_ack, target_perm, finishAndFocus]() mutable {
-              ctrl->setSandboxMode(target_perm);
+            ok_btn.onClick = [ctrl, target_sid, confirm_perm, confirm_ack, target_perm, finishAndFocus]() mutable {
+              ctrl->setSandboxModeForSession(target_sid, target_perm, /*record_audit=*/true,
+                                             "/permission " + target_perm);
               confirm_perm.set({});
               confirm_ack.set(false);
               finishAndFocus(true);
@@ -920,11 +911,12 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
     return;
   }
 
-  auto applyIndex = [ctrl, kind, rows, confirm_perm, confirm_ack, finishAndFocus](int idx) mutable {
+  auto applyIndex = [ctrl, target_sid, kind, rows, confirm_perm, confirm_ack, finishAndFocus](int idx) mutable {
     if (idx < 0 || idx >= static_cast<int>(rows.size())) return;
     const auto& opt = rows[static_cast<size_t>(idx)];
     if (kind == ComposerCommandPopup::Model) {
-      ctrl->setModelSelection(opt.provider_id, opt.id, {});
+      ctrl->setModelSelectionForSession(target_sid, opt.provider_id, opt.id, {},
+                                        /*preserve_effort_if_compatible=*/true);
       finishAndFocus(true);
     } else if (kind == ComposerCommandPopup::Permission) {
       if (opt.is_current) {
@@ -936,7 +928,7 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
         confirm_perm.set(opt.id);
         return;
       }
-      ctrl->setSandboxMode(opt.id);
+      ctrl->setSandboxModeForSession(target_sid, opt.id, /*record_audit=*/true, "/permission " + opt.id);
       finishAndFocus(true);
     }
   };
@@ -944,22 +936,13 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
   const int cur_active = rows.empty() ? -1 : std::clamp(active_st.get(), 0, static_cast<int>(rows.size()) - 1);
   const float cur_scroll = std::clamp(scroll_st.get(), 0.f, std::max(0.f, list_total_h - list_view_h));
 
-  const bool dark = ctrl->isDarkTheme();
-  const el::TokenId surface_tok = el::Theme::current().find("menu.surface.fill");
-  const el::TokenId blur_tok = el::Theme::current().find("menu.backdrop.blur");
-  auto surf = std::make_shared<CommandPopupSurfaceVisual>();
-  surf->bg = (surface_tok != el::kInvalidToken) ? el::Tok::color(surface_tok) : pal.bg_elevated;
-  surf->border = pal.border_l1;
-  surf->shadow_near = dark ? el::Color(0x28000000u) : el::Color(0x10000000u);
-  surf->shadow_far = dark ? el::Color(0x38000000u) : el::Color(0x14000000u);
-  surf->radius = 16.f;
-  surf->blur_sigma = (blur_tok != el::kInvalidToken) ? el::Tok::number(blur_tok) : 16.f;
+  auto surf = makeMenuPopoverSurfaceVisual(pal, ctrl->isDarkTheme());
 
   el::EmitSpec panel_spec;
   panel_spec.kind = el::ComponentKind::Popover;
   panel_spec.layout = el::LayoutKind::Column;
   panel_spec.visual = surf;
-  panel_spec.draw = drawCommandPopupSurface;
+  panel_spec.draw = drawMenuPopoverSurface;
   panel_spec.hitTestable = true;
 
   el::OverlaySpec os;

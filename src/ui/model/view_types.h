@@ -122,6 +122,10 @@ struct PendingUserQuestion {
   std::string call_id;
   std::vector<agent::UserQuestionItem> questions;
   uint64_t req_seq = 0;
+
+  bool isPlanReview() const noexcept {
+    return !questions.empty() && questions[0].intent_kind == "plan-review";
+  }
 };
 
 struct CompactionPreviewTab {

@@ -81,7 +81,7 @@ public:
         {"prompt", {{"type", "string"}, {"description", fork_mode_ ? "Actionable instruction for the forked subagent." : "Clear, self-contained task specification and completion criteria."}}},
         {"name", {{"type", "string"}, {"description", "Optional unique sibling handle matching [a-z][a-z0-9-]{0,31} ('lead' is reserved; defaults to agent-1, agent-2, ...)."}}},
         {"role", {{"type", "string"}, {"description", fork_mode_ ? "Optional short role label." : "Short role title, e.g. 'Code Researcher'."}}},
-        {"read_only", {{"type", "boolean"}, {"description", fork_mode_ ? "Run child in read-only plan mode." : "Restrict child to read-only exploration."}}},
+        {"read_only", {{"type", "boolean"}, {"description", "Restrict child to read-only sandbox."}}},
         {"run_in_background", {{"type", "boolean"}, {"description", "Launch asynchronously; completion reply is delivered automatically."}}},
     };
     if (!fork_mode_) {
@@ -230,12 +230,21 @@ public:
     slot_guard.name = req_name;
     slot_guard.name_active = true;
 
+    const bool read_only = args.value("read_only", false);
     agent::SubagentCoordinator coord(smgr, cfg.max_depth);
     agent::AgentOptions child_opts = parent_loop->options();
     child_opts.workspace_root = ctx.workspace_root;
-    child_opts.plan_mode = args.value("read_only", ctx.plan_mode);
+    // 只读子代理强制锁定 ReadOnly 沙箱与 read-only 预设，彻底与 Plan 模式解耦
+    if (read_only) {
+      child_opts.sandbox_mode = agent::SandboxMode::ReadOnly;
+      child_opts.permission_preset = "read-only";
+      child_opts.plan_mode = false;
+    } else {
+      child_opts.plan_mode = ctx.plan_mode;
+    }
     // 委派子智能体审批策略固定为 never 并禁用不可见交互门控，避免后台弹出阻塞审批
     child_opts.approval_policy = "never";
+    child_opts.pin_approval_never = true;
     child_opts.interaction_gate = nullptr;
 
     // 校验并应用子智能体模型选择：仅在调用方显式指定路由时校验白名单；未指定时按 default_model 或父路由继承
@@ -356,6 +365,14 @@ public:
     if (!child_res) return {child_res.error().message, true};
 
     auto child = child_res.value();
+    if (read_only && (fork_mode_ || child->sandboxMode() != agent::SandboxMode::ReadOnly ||
+                      child->permissionPreset() != "read-only")) {
+      // fork 子会话会回放父会话历史权限事件，此处强制持久化 read-only 沙箱，确保运行期与冷重载均受只读硬保护
+      child->setPermissionPreset("read-only", /*force_persist=*/true);
+    }
+    if (read_only && child->planMode()) {
+      child->setPlanMode(false);
+    }
     // 持久化委派审批策略到子会话日志，确保冷重载后依然保持非交互确定性拒绝
     child->setApprovalPolicy("never");
 
@@ -1344,20 +1361,6 @@ void mountMultiAgentAndGoalTools(PluginContext& ctx,
   ctx.registerTool(std::make_shared<TeamTaskListTool>(out_team_svc, out_async_reg));
   ctx.registerTool(std::make_shared<TeamTaskGetTool>(out_team_svc));
   ctx.registerTool(std::make_shared<TeamTaskUpdateTool>(out_team_svc));
-
-  ctx.registerSlashCommand(
-      {"goal", ctx.pluginId(), "创建长周期自主推进目标", "Start autonomous multi-round goal", "/goal <objective>"},
-      [](const agent::SlashCommandInvocation& inv) -> Result<agent::SlashCommandOutcome> {
-        if (inv.raw_args.empty()) {
-          return Error::make(ErrorDomain::Tool, "MISSING_GOAL_OBJECTIVE", "用法: /goal <目标描述>");
-        }
-        std::string expanded =
-            "Please establish an autonomous multi-round goal using `create_goal` with clear, verifiable acceptance "
-            "criteria for the following objective, then systematically execute and verify each criterion until all "
-            "are met:\n\n" +
-            inv.raw_args;
-        return agent::SlashCommandOutcome{agent::SlashCommandOutcome::Kind::SubmitPrompt, std::move(expanded)};
-      });
 }
 
 }  // namespace dsh::plugin

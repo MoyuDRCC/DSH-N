@@ -397,6 +397,10 @@ struct ProjectedSessionView {
   std::string permission_preset;        // permission/preset 或 sandbox/mode 投影出的会话级生效权限预设
   std::string recorded_preset;          // 会话头或 agent-preset/selected 记录的生效预设 ID
   bool preset_selectable = true;        // 未记录预设且未进入首轮（无 turn/start）时允许选择预设
+  std::string active_provider;          // 会话级生效模型提供方（model/selection 或 request/header 投影）
+  std::string active_model;             // 会话级生效模型 ID（model/selection 或 request/header 投影）
+  std::string active_reasoning_effort;  // 会话级生效思考强度（model/selection 或 request/header 投影）
+  bool plan_mode = false;               // plan/mode 投影出的会话级 Plan 模式状态
   std::vector<std::string> side_conversation_ids;  // 来自 ignorable plugin:client-ui-sidechat/forked 的侧边子会话列表
   int64_t estimated_context_tokens = 0;
   int64_t reported_context_window = 0;

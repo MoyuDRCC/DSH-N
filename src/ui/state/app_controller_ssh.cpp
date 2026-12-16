@@ -125,8 +125,9 @@ Result<compat::SshHostProfile> AppController::saveSshHostProfile(
   if (svc->session_pool) {
     svc->session_pool->evict(saved->id);
   }
-  status_banner_ = std::wstring(tr(L"已保存 SSH 主机配置: ", L"Saved SSH host: ")) +
-                   utf::utf8ToWide(saved->id);
+  showSidebarToast(
+      std::wstring(tr(L"已保存 SSH 主机配置: ", L"Saved SSH host: ")) + utf::utf8ToWide(saved->id),
+      ToastTone::Success);
   notifyUiChanged();
   return saved;
 }
@@ -139,8 +140,9 @@ void AppController::deleteSshHostProfile(const std::string& id) {
   }
   (void)svc->host_store->remove(id);
   ssh_test_states_.erase(id);
-  status_banner_ = std::wstring(tr(L"已移除 SSH 主机配置: ", L"Removed SSH host: ")) +
-                   utf::utf8ToWide(id);
+  showSidebarToast(
+      std::wstring(tr(L"已移除 SSH 主机配置: ", L"Removed SSH host: ")) + utf::utf8ToWide(id),
+      ToastTone::Neutral);
   notifyUiChanged();
 }
 
@@ -149,13 +151,16 @@ void AppController::syncSystemSshConfigUi() {
   if (!svc || !svc->host_store) return;
   auto res = svc->host_store->syncSystemSshConfig();
   if (!res) {
-    status_banner_ = std::wstring(isEnglish() ? L"Failed to sync ~/.ssh/config: "
-                                              : L"同步 ~/.ssh/config 失败: ") +
-                     utf::utf8ToWide(res.error().message);
+    showSidebarToast(
+        std::wstring(isEnglish() ? L"Failed to sync ~/.ssh/config: "
+                                 : L"同步 ~/.ssh/config 失败: ") +
+            utf::utf8ToWide(res.error().message),
+        ToastTone::Warning);
   } else {
-    status_banner_ = isEnglish()
-                         ? (L"Synced " + std::to_wstring(*res) + L" host(s) from ~/.ssh/config")
-                         : (L"已从 ~/.ssh/config 同步 " + std::to_wstring(*res) + L" 台主机");
+    showSidebarToast(
+        isEnglish() ? (L"Synced " + std::to_wstring(*res) + L" host(s) from ~/.ssh/config")
+                    : (L"已从 ~/.ssh/config 同步 " + std::to_wstring(*res) + L" 台主机"),
+        ToastTone::Success);
   }
   notifyUiChanged();
 }
@@ -232,14 +237,15 @@ void AppController::disconnectSshHostAsync(const std::string& id) {
       self->ssh_test_states_.erase(id);
       const std::wstring id_w = utf::utf8ToWide(id);
       if (rep.was_connected) {
-        self->status_banner_ = self->isEnglish()
-                                   ? (L"Disconnected " + id_w + L" (closed " +
-                                      std::to_wstring(rep.closed_forwards) + L" forward(s))")
-                                   : (L"已断开 " + id_w + L"（关闭转发 " +
-                                      std::to_wstring(rep.closed_forwards) + L" 条）");
+        self->showSidebarToast(
+            self->isEnglish()
+                ? (L"Disconnected " + id_w + L" (closed " + std::to_wstring(rep.closed_forwards) + L" forward(s))")
+                : (L"已断开 " + id_w + L"（关闭转发 " + std::to_wstring(rep.closed_forwards) + L" 条）"),
+            ToastTone::Neutral);
       } else {
-        self->status_banner_ = self->isEnglish() ? (id_w + L" is not connected")
-                                                 : (id_w + L" 当前未连接");
+        self->showSidebarToast(
+            self->isEnglish() ? (id_w + L" is not connected") : (id_w + L" 当前未连接"),
+            ToastTone::Neutral);
       }
     }, el::PostScope::Recompose);
   });
@@ -275,9 +281,11 @@ Result<size_t> AppController::forgetSshHostFingerprints(const std::string& id) {
   if (!removed) return removed.error();
   ssh_test_states_.erase(id);
   const std::wstring id_w = utf::utf8ToWide(id);
-  status_banner_ = isEnglish()
-                       ? (L"Removed " + std::to_wstring(*removed) + L" known_hosts entry(ies) for " + id_w)
-                       : (L"已清除 " + id_w + L" 的 " + std::to_wstring(*removed) + L" 条主机密钥记录");
+  showSidebarToast(
+      isEnglish()
+          ? (L"Removed " + std::to_wstring(*removed) + L" known_hosts entry(ies) for " + id_w)
+          : (L"已清除 " + id_w + L" 的 " + std::to_wstring(*removed) + L" 条主机密钥记录"),
+      ToastTone::Neutral);
   notifyUiChanged();
   return removed;
 }
@@ -342,9 +350,9 @@ void AppController::openSshPortForwardAsync(
         self->ssh_forward_error_.clear();
         const std::wstring ep = utf::utf8ToWide(
             res->local_host + ":" + std::to_string(res->local_port));
-        self->status_banner_ = self->isEnglish()
-                                   ? (L"Port forward listening on " + ep)
-                                   : (L"端口转发已开启监听: " + ep);
+        self->showSidebarToast(
+            self->isEnglish() ? (L"Port forward listening on " + ep) : (L"端口转发已开启监听: " + ep),
+            ToastTone::Success);
         if (on_done) on_done(true, {});
       } else {
         const std::wstring err = utf::utf8ToWide(res.error().message);
@@ -366,9 +374,10 @@ void AppController::closeSshPortForwardAsync(std::string forward_id) {
     self->postUi([self, forward_id, res = std::move(res)]() {
       if (res && *res) {
         self->ssh_forward_error_.clear();
-        self->status_banner_ = self->isEnglish()
-                                   ? (L"Closed port forward " + utf::utf8ToWide(forward_id))
-                                   : (L"已停止端口转发 " + utf::utf8ToWide(forward_id));
+        self->showSidebarToast(
+            self->isEnglish() ? (L"Closed port forward " + utf::utf8ToWide(forward_id))
+                              : (L"已停止端口转发 " + utf::utf8ToWide(forward_id)),
+            ToastTone::Neutral);
       } else if (!res) {
         self->ssh_forward_error_ = utf::utf8ToWide(res.error().message);
       }

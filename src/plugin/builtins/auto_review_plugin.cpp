@@ -494,10 +494,11 @@ public:
             return;
           }
 
+          const auto live_opts = live->options();
+          // 仅依据当前会话自身的 pin_approval_never 标记或缺失交互通道判定非交互模式，避免被全局默认权限污染
           const bool headless_never =
-              (session_policy == "never") ||
-              (!live->approvalCallback() && live->options().interaction_gate == nullptr) ||
-              (smgr && smgr->defaultAgentOptions().approval_policy == "never");
+              live_opts.pin_approval_never ||
+              (!live->approvalCallback() && live_opts.interaction_gate == nullptr);
 
           // 高危凭据或灾难性命令硬护栏：立即拒绝自动放行
           const bool use_zh = isZhUiLanguage(cfg_store);
@@ -509,7 +510,7 @@ public:
           }
 
           // 审查器提供方缺失、网络错误或输出协议违规均严格 Fail-Closed 硬拒绝（绝不降级弹窗）
-          const auto sel = live->options().selection;
+          const auto sel = live_opts.selection;
           auto prov = (providers && !sel.provider.empty() && !sel.model.empty())
                           ? providers->find(sel.provider)
                           : nullptr;

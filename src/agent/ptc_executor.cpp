@@ -214,6 +214,114 @@ void renderToolSdkMembers(const ToolRegistry& tools,
   }
 }
 
+// 判断子调用是否属于阻塞等待用户响应的人工交互工具（等待期间需暂停 PTC 看门狗计时）
+bool isHumanInteractionTool(std::string_view tool_name) noexcept {
+  return tool_name == "ask_user_question" || tool_name == "exit_plan_mode";
+}
+
+// 可暂停的 PTC 超时看门狗控制器：
+// 在 ask_user_question / exit_plan_mode 阻塞等待人工响应期间冻结预算时钟并撤回看门狗，
+// 等待结束后顺延截止时间并重新挂载，避免用户审阅长方案超过 120s 被强杀。
+class PtcWatchdogController final : public std::enable_shared_from_this<PtcWatchdogController> {
+public:
+  PtcWatchdogController(std::shared_ptr<std::stop_source> stop_src,
+                        std::chrono::steady_clock::time_point deadline)
+      : stop_src_(std::move(stop_src)), deadline_(deadline) {}
+
+  void start() {
+    std::scoped_lock lk(mu_);
+    if (stopped_ || timed_out_.load(std::memory_order_acquire)) return;
+    armLocked();
+  }
+
+  bool pauseForInteraction() {
+    uint64_t old_ticket = 0;
+    {
+      std::scoped_lock lk(mu_);
+      if (stopped_ || timed_out_.load(std::memory_order_acquire)) return false;
+      const int prev = interaction_wait_active_.fetch_add(1, std::memory_order_acq_rel);
+      if (prev == 0) {
+        pause_start_ = std::chrono::steady_clock::now();
+        old_ticket = ticket_;
+        ticket_ = 0;
+      }
+    }
+    if (old_ticket != 0) {
+      sharedToolDeadlineWatchdog().disarm(old_ticket);
+    }
+    return true;
+  }
+
+  void resumeAfterInteraction() {
+    std::scoped_lock lk(mu_);
+    if (interaction_wait_active_.load(std::memory_order_acquire) <= 0) return;
+    if (interaction_wait_active_.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now > pause_start_) {
+      deadline_ += (now - pause_start_);
+    }
+    if (!stopped_ && !timed_out_.load(std::memory_order_acquire)) {
+      armLocked();
+    }
+  }
+
+  void stop() {
+    uint64_t old_ticket = 0;
+    {
+      std::scoped_lock lk(mu_);
+      stopped_ = true;
+      old_ticket = ticket_;
+      ticket_ = 0;
+    }
+    if (stop_src_) stop_src_->request_stop();
+    if (old_ticket != 0) {
+      sharedToolDeadlineWatchdog().disarm(old_ticket);
+    }
+  }
+
+  bool isTimedOut() const {
+    if (timed_out_.load(std::memory_order_acquire)) return true;
+    if (interaction_wait_active_.load(std::memory_order_acquire) > 0) return false;
+    std::scoped_lock lk(mu_);
+    return !stopped_ && std::chrono::steady_clock::now() > deadline_;
+  }
+
+  std::chrono::steady_clock::time_point currentDeadline() const {
+    std::scoped_lock lk(mu_);
+    return deadline_;
+  }
+
+private:
+  void armLocked() {
+    const auto expected_deadline = deadline_;
+    std::weak_ptr<PtcWatchdogController> weak_self = weak_from_this();
+    ticket_ = sharedToolDeadlineWatchdog().arm(expected_deadline, [weak_self]() {
+      auto self = weak_self.lock();
+      if (!self) return;
+      std::shared_ptr<std::stop_source> to_stop;
+      {
+        std::scoped_lock lk(self->mu_);
+        // 人工交互等待中、已停止或截止时间已被延后时忽略旧触发
+        if (self->stopped_ || self->interaction_wait_active_.load(std::memory_order_acquire) > 0) return;
+        if (std::chrono::steady_clock::now() < self->deadline_) return;
+        self->timed_out_.store(true, std::memory_order_release);
+        self->ticket_ = 0;
+        to_stop = self->stop_src_;
+      }
+      if (to_stop) to_stop->request_stop();
+    });
+  }
+
+  std::shared_ptr<std::stop_source> stop_src_;
+  std::atomic<bool> timed_out_{false};
+  std::atomic<int> interaction_wait_active_{0};
+  mutable std::mutex mu_;
+  std::chrono::steady_clock::time_point deadline_;
+  std::chrono::steady_clock::time_point pause_start_;
+  uint64_t ticket_ = 0;
+  bool stopped_ = false;
+};
+
 // 宿主桥接实现：管控单次 run_code 内的子调用总额度、图像句柄封装、延迟消息汇总与并发波次调度
 class PtcCallBridge final : public IPtcHostBridge {
 public:
@@ -221,8 +329,7 @@ public:
                 const BatchExecutionEnv& env,
                 std::stop_token turn_stop,
                 std::stop_token run_stop,
-                std::shared_ptr<std::atomic<bool>> timed_out,
-                std::chrono::steady_clock::time_point deadline,
+                std::shared_ptr<PtcWatchdogController> watchdog,
                 int64_t timeout_ms,
                 int64_t max_sub_calls,
                 size_t max_parallel,
@@ -231,8 +338,7 @@ public:
         env_(env),
         turn_stop_(turn_stop),
         run_stop_(run_stop),
-        timed_out_(std::move(timed_out)),
-        deadline_(deadline),
+        watchdog_(std::move(watchdog)),
         timeout_ms_(timeout_ms),
         max_sub_calls_(max_sub_calls),
         max_parallel_(max_parallel),
@@ -289,8 +395,7 @@ public:
 
   std::string abortReason() const override {
     if (turn_stop_.stop_requested()) return "ABORTED: tool call aborted";
-    if ((timed_out_ && timed_out_->load(std::memory_order_acquire)) ||
-        std::chrono::steady_clock::now() > deadline_) {
+    if (watchdog_ && watchdog_->isTimedOut()) {
       return "CODE_RUN_TIMEOUT: run_code exceeded its execution timeout (" +
              std::to_string(timeout_ms_) + " ms)";
     }
@@ -328,6 +433,11 @@ public:
   std::optional<nlohmann::json> takePromotedPlanReview() {
     std::scoped_lock lk(out_mu_);
     return std::move(promoted_plan_review_);
+  }
+
+  std::optional<bool> takeNextPlanMode() {
+    std::scoped_lock lk(out_mu_);
+    return next_plan_mode_;
   }
 
   std::vector<std::string> takeNewlyLoadedMcpTools() {
@@ -399,7 +509,25 @@ private:
       std::scoped_lock lk(out_mu_);
       sub_env.loaded_mcp_tools = session_loaded_mcp_tools_;
     }
-    auto results = executeGuardedSubCallWave(root_call_id_, admitted, sub_env, run_stop_, "run_code", deadline_);
+    const bool has_human_interaction = std::any_of(
+        admitted.begin(), admitted.end(),
+        [](const SubCallWaveItem& it) { return isHumanInteractionTool(it.tool_name); });
+    struct InteractionPauseGuard {
+      std::shared_ptr<PtcWatchdogController> ctrl;
+      bool paused = false;
+      InteractionPauseGuard(std::shared_ptr<PtcWatchdogController> c, bool enable) : ctrl(std::move(c)) {
+        if (enable && ctrl) paused = ctrl->pauseForInteraction();
+      }
+      ~InteractionPauseGuard() {
+        if (paused && ctrl) ctrl->resumeAfterInteraction();
+      }
+    } pause_guard(watchdog_, has_human_interaction);
+
+    const std::optional<std::chrono::steady_clock::time_point> wave_deadline =
+        (has_human_interaction || !watchdog_) ? std::nullopt
+                                              : std::optional<std::chrono::steady_clock::time_point>(
+                                                    watchdog_->currentDeadline());
+    auto results = executeGuardedSubCallWave(root_call_id_, admitted, sub_env, run_stop_, "run_code", wave_deadline);
 
     out.reserve(results.size());
     for (size_t i = 0; i < results.size(); ++i) {
@@ -447,6 +575,7 @@ private:
       {
         std::scoped_lock lk(out_mu_);
         if (tr.conclude_turn) conclude_turn_ = true;
+        if (tr.next_plan_mode.has_value()) next_plan_mode_ = tr.next_plan_mode;
         if (tr.meta.has_value() && tr.meta->is_object() &&
             tr.meta->value("cardType", std::string{}) == "plan_review") {
           promoted_plan_review_ = *tr.meta;
@@ -478,8 +607,7 @@ private:
   const BatchExecutionEnv& env_;
   std::stop_token turn_stop_;
   std::stop_token run_stop_;
-  std::shared_ptr<std::atomic<bool>> timed_out_;
-  std::chrono::steady_clock::time_point deadline_;
+  std::shared_ptr<PtcWatchdogController> watchdog_;
   int64_t timeout_ms_ = 120'000;
   int64_t max_sub_calls_ = 2048;
   size_t max_parallel_ = 10;
@@ -495,6 +623,7 @@ private:
   std::string print_buf_;
   bool output_truncated_ = false;
   bool conclude_turn_ = false;
+  std::optional<bool> next_plan_mode_;
   std::vector<llm::ContentBlock> inspected_images_;
   std::vector<llm::Message> deferred_messages_;
   std::optional<nlohmann::json> promoted_plan_review_;
@@ -707,35 +836,30 @@ ToolResult PtcToolExecutor::executeRunCode(const std::string& root_call_id,
   const auto t0 = std::chrono::steady_clock::now();
   const auto deadline = t0 + std::chrono::milliseconds(eff_timeout);
   auto run_stop_src = std::make_shared<std::stop_source>();
-  auto timed_out = std::make_shared<std::atomic<bool>>(false);
   std::stop_callback turn_cancel_forward(call_stop, [run_stop_src]() {
     run_stop_src->request_stop();
   });
-  // 独占挂接本次 run_code 的精确超时看门狗，确保在途嵌套子调用按 eff_timeout 准时唤醒
-  const uint64_t timer_ticket = sharedToolDeadlineWatchdog().arm(deadline, [run_stop_src, timed_out]() {
-    timed_out->store(true, std::memory_order_release);
-    run_stop_src->request_stop();
-  });
-  struct WatchdogDisarmGuard {
-    uint64_t ticket = 0;
-    std::shared_ptr<std::stop_source> stop_src;
-    ~WatchdogDisarmGuard() {
-      // 退出求值前立即触发中止信号通知所有在途子调用，再撤回看门狗
-      if (stop_src) stop_src->request_stop();
-      sharedToolDeadlineWatchdog().disarm(ticket);
+  // 独占挂接可暂停的精确超时看门狗：正常按 eff_timeout 准时唤醒，人工交互期间自动冻结预算时钟
+  auto watchdog = std::make_shared<PtcWatchdogController>(run_stop_src, deadline);
+  watchdog->start();
+  struct WatchdogStopGuard {
+    std::shared_ptr<PtcWatchdogController> ctrl;
+    ~WatchdogStopGuard() {
+      if (ctrl) ctrl->stop();
     }
-  } watchdog_guard{timer_ticket, run_stop_src};
+  } watchdog_guard{watchdog};
 
-  PtcCallBridge bridge(root_call_id, env, call_stop, run_stop_src->get_token(), timed_out,
-                       deadline, eff_timeout, max_sub_calls, cfg.max_parallel_sub_calls, cfg.max_output_bytes);
+  PtcCallBridge bridge(root_call_id, env, call_stop, run_stop_src->get_token(), watchdog,
+                       eff_timeout, max_sub_calls, cfg.max_parallel_sub_calls, cfg.max_output_bytes);
 
   PtcProgramRequest req;
   req.session_id = env.session.session_id;
   req.code = code;
   req.description = desc;
-  req.timeout_ms = eff_timeout;
+  // JS 引擎侧超时放宽为 24h 兜底，由上方 PtcWatchdogController 统一掌管含人工交互豁免的权威计时
+  req.timeout_ms = std::max<int64_t>(eff_timeout, 24LL * 60LL * 60LL * 1000LL);
   PtcProgramResult run_res = env.ptc_runtime->runProgram(req, bridge, run_stop_src->get_token());
-  run_stop_src->request_stop();
+  watchdog->stop();
   const int64_t elapsed_ms =
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
 
@@ -744,6 +868,7 @@ ToolResult PtcToolExecutor::executeRunCode(const std::string& root_call_id,
 
   ToolResult out;
   out.conclude_turn = bridge.concludeTurn();
+  out.next_plan_mode = bridge.takeNextPlanMode();
   out.extra_blocks = bridge.takeImages();
   out.deferred_messages = bridge.takeDeferredMessages();
 
@@ -765,6 +890,10 @@ ToolResult PtcToolExecutor::executeRunCode(const std::string& root_call_id,
     out.is_error = true;
     out.output = bridge.abortReason();
     if (!body.empty()) out.output += "\n\n[Captured output before abort]\n" + body;
+  } else if (watchdog->isTimedOut() && !call_stop.stop_requested()) {
+    out.is_error = true;
+    out.output = bridge.abortReason();
+    if (!body.empty()) out.output += "\n\n[Captured output before timeout]\n" + body;
   } else if (!run_res.ok) {
     out.is_error = true;
     out.output = run_res.error_detail.empty() ? (run_res.error_code + ": Program execution failed")

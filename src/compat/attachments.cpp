@@ -6,6 +6,7 @@
 #include "compat/paths.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -92,6 +93,12 @@ std::optional<SkillDescriptor> parseSkillMarkdownFile(const std::filesystem::pat
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (first_line) {
       first_line = false;
+      // 剥离 Windows 编辑器可能写入的 UTF-8 BOM
+      if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
+          static_cast<unsigned char>(line[1]) == 0xBB &&
+          static_cast<unsigned char>(line[2]) == 0xBF) {
+        line.erase(0, 3);
+      }
       // 对齐原版 skill-filesystem：首行与闭合分隔符必须精确等于 "---"，禁止吞掉缩进
       if (line != "---") return std::nullopt;
       saw_open = true;
@@ -167,51 +174,15 @@ std::optional<SkillDescriptor> parseSkillMarkdownFile(const std::filesystem::pat
       if (!parsed.has_value()) return std::nullopt;
       d.disable_model_invocation = *parsed;
     } else if (key == "user-invocable") {
-      if (!parseStrictBool(val).has_value()) return std::nullopt;
+      const auto parsed = parseStrictBool(val);
+      if (!parsed.has_value()) return std::nullopt;
+      d.user_invocable = *parsed;
     }
   }
 
   // 对齐原版 skill-filesystem：frontmatter 必须包含合法 kebab-case name 与非空 description
   if (d.name.empty() || !isSkillName(d.name) || d.description.empty()) return std::nullopt;
   return d;
-}
-
-void scanSkillRootDedup(const std::filesystem::path& root,
-                        bool skip_system_dir,
-                        std::unordered_set<std::string>& seen_names,
-                        std::vector<SkillDescriptor>& out) {
-  std::error_code ec;
-  const auto native_root = toNativeLongPath(root);
-  if (!std::filesystem::is_directory(native_root, ec)) return;
-
-  std::vector<std::filesystem::path> dirs;
-  std::vector<std::filesystem::path> flat_files;
-  for (const auto& entry : std::filesystem::directory_iterator(native_root, ec)) {
-    const auto clean = stripNativeLongPathPrefix(entry.path());
-    if (entry.is_directory(ec)) {
-      if (skip_system_dir && clean.filename() == ".system") continue;
-      dirs.push_back(clean);
-    } else if (entry.is_regular_file(ec)) {
-      std::string ext = utf::wideToUtf8(clean.extension().wstring());
-      for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-      if (ext == ".md") flat_files.push_back(clean);
-    }
-  }
-  std::sort(dirs.begin(), dirs.end());
-  std::sort(flat_files.begin(), flat_files.end());
-
-  for (const auto& dir : dirs) {
-    const auto md = dir / "SKILL.md";
-    if (!std::filesystem::is_regular_file(toNativeLongPath(md), ec)) continue;
-    auto parsed = parseSkillMarkdownFile(md);
-    if (!parsed || !seen_names.insert(parsed->name).second) continue;
-    out.push_back(std::move(*parsed));
-  }
-  for (const auto& md : flat_files) {
-    auto parsed = parseSkillMarkdownFile(md);
-    if (!parsed || !seen_names.insert(parsed->name).second) continue;
-    out.push_back(std::move(*parsed));
-  }
 }
 
 void appendInstructionFileIfPresent(const std::filesystem::path& file_path,
@@ -365,6 +336,78 @@ bool isWindowsDeviceName(std::string_view name) noexcept {
   return false;
 }
 
+std::filesystem::path pathFromUtf8(std::string_view s) {
+#ifdef _WIN32
+  return std::filesystem::path(utf::utf8ToWide(s));
+#else
+  return std::filesystem::path(s);
+#endif
+}
+
+// 标记不可变内容寻址文件为只读（POSIX 0400，Windows 移除写属性）
+void setReadOnlyPermission(const std::filesystem::path& native_path) noexcept {
+  std::error_code ec;
+#ifdef _WIN32
+  std::filesystem::permissions(
+      native_path,
+      std::filesystem::perms::owner_write | std::filesystem::perms::group_write |
+          std::filesystem::perms::others_write,
+      std::filesystem::perm_options::remove, ec);
+#else
+  std::filesystem::permissions(
+      native_path, std::filesystem::perms::owner_read,
+      std::filesystem::perm_options::replace, ec);
+#endif
+}
+
+void removeTempFileBestEffort(const std::filesystem::path& native_path) noexcept {
+  std::error_code ec;
+#ifdef _WIN32
+  std::filesystem::permissions(native_path, std::filesystem::perms::owner_write,
+                               std::filesystem::perm_options::add, ec);
+#endif
+  std::filesystem::remove(native_path, ec);
+}
+
+// 在 files/<sha2>/<sha>/<leaf> 建立指向 file-objects 的硬链接；跨卷或失败时回退为原子拷贝并设只读
+Result<void> ensureFileAlias(const std::filesystem::path& obj_path,
+                             const std::filesystem::path& host_path) {
+  const auto long_obj = toNativeLongPath(obj_path);
+  const auto long_host = toNativeLongPath(host_path);
+  std::error_code ec;
+  std::filesystem::create_directories(toNativeLongPath(host_path.parent_path()), ec);
+  if (ec) {
+    return Error::make(ErrorDomain::Io, "ATTACHMENT_MKDIR_FAILED", ec.message());
+  }
+  if (!std::filesystem::exists(long_host, ec)) {
+    std::filesystem::create_hard_link(long_obj, long_host, ec);
+    if (ec) {
+      std::error_code check_ec;
+      if (!std::filesystem::exists(long_host, check_ec)) {
+        const auto alias_tmp = host_path.parent_path() / (".tmp-" + crypto::randomUuidV4());
+        const auto long_alias_tmp = toNativeLongPath(alias_tmp);
+        ec.clear();
+        std::filesystem::copy_file(long_obj, long_alias_tmp,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+          removeTempFileBestEffort(long_alias_tmp);
+          return Error::make(ErrorDomain::Io, "ATTACHMENT_COPY_FAILED", ec.message());
+        }
+        std::filesystem::rename(long_alias_tmp, long_host, ec);
+        if (ec) {
+          if (!std::filesystem::exists(long_host, check_ec)) {
+            removeTempFileBestEffort(long_alias_tmp);
+            return Error::make(ErrorDomain::Io, "ATTACHMENT_COPY_FAILED", ec.message());
+          }
+          removeTempFileBestEffort(long_alias_tmp);
+        }
+      }
+    }
+  }
+  setReadOnlyPermission(long_host);
+  return Result<void>::success();
+}
+
 }  // namespace
 
 std::string bareAttachmentHex(std::string_view id_or_hex) {
@@ -410,6 +453,8 @@ std::string sanitizeFileLeafName(std::string_view raw_name) {
 AttachmentStore::AttachmentStore(std::filesystem::path dsh_home)
     : v1_root_(dsh_home / "attachments" / "v1"),
       objects_root_(v1_root_ / "objects"),
+      file_objects_root_(v1_root_ / "file-objects"),
+      files_root_(v1_root_ / "files"),
       spill_root_(dsh_home / "spill") {}
 
 std::filesystem::path AttachmentStore::objectPath(std::string_view sha256_or_id) const {
@@ -420,13 +465,151 @@ std::filesystem::path AttachmentStore::objectPath(std::string_view sha256_or_id)
   return objects_root_ / hex.substr(0, 2) / hex;
 }
 
+std::filesystem::path AttachmentStore::fileObjectPath(std::string_view sha256_or_id) const {
+  const std::string hex = bareAttachmentHex(sha256_or_id);
+  if (hex.empty()) {
+    return file_objects_root_ / "__invalid_attachment_hash__";
+  }
+  return file_objects_root_ / hex.substr(0, 2) / hex;
+}
+
+std::filesystem::path AttachmentStore::fileHostPath(std::string_view sha256_or_id,
+                                                    std::string_view raw_name) const {
+  const std::string hex = bareAttachmentHex(sha256_or_id);
+  if (hex.empty()) {
+    return files_root_ / "__invalid_attachment_hash__";
+  }
+  return files_root_ / hex.substr(0, 2) / hex / pathFromUtf8(sanitizeFileLeafName(raw_name));
+}
+
+std::filesystem::path AttachmentStore::filesRoot() const {
+  return files_root_;
+}
+
+Result<StoredFileAttachment> AttachmentStore::putFile(const std::filesystem::path& src_path,
+                                                      std::string_view raw_name) const {
+  std::ifstream in(toNativeLongPath(src_path), std::ios::binary);
+  if (!in.is_open()) {
+    return Error::make(ErrorDomain::Io, "ATTACHMENT_OPEN_FAILED",
+                       "Cannot open source file: " + utf::wideToUtf8(src_path.wstring()));
+  }
+
+  const std::string effective_name =
+      raw_name.empty() ? utf::wideToUtf8(stripNativeLongPathPrefix(src_path).filename().wstring())
+                       : std::string(raw_name);
+  const std::string leaf = sanitizeFileLeafName(effective_name);
+
+  // 64 KiB 分块流式计算 SHA-256 并写入暂存文件，避免大文件整读爆内存
+  std::error_code ec;
+  const auto tmp_dir = v1_root_ / "tmp";
+  std::filesystem::create_directories(toNativeLongPath(tmp_dir), ec);
+  if (ec) {
+    return Error::make(ErrorDomain::Io, "ATTACHMENT_MKDIR_FAILED", ec.message());
+  }
+  const auto tmp_path = tmp_dir / ("file-" + crypto::randomUuidV4());
+  const auto long_tmp = toNativeLongPath(tmp_path);
+  std::ofstream out(long_tmp, std::ios::binary | std::ios::trunc);
+  if (!out.is_open()) {
+    return Error::make(ErrorDomain::Io, "ATTACHMENT_WRITE_FAILED", "Cannot create staged file attachment");
+  }
+
+  constexpr size_t kChunkBytes = 64u * 1024u;
+  std::array<uint8_t, kChunkBytes> buf{};
+  crypto::Sha256 hasher;
+  uint64_t total_bytes = 0;
+  while (true) {
+    in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+    const std::streamsize n = in.gcount();
+    if (n > 0) {
+      hasher.update(buf.data(), static_cast<size_t>(n));
+      out.write(reinterpret_cast<const char*>(buf.data()), n);
+      if (!out) {
+        out.close();
+        removeTempFileBestEffort(long_tmp);
+        return Error::make(ErrorDomain::Io, "ATTACHMENT_WRITE_FAILED", "Failed writing staged file attachment");
+      }
+      total_bytes += static_cast<uint64_t>(n);
+    }
+    if (in.eof()) break;
+    if (in.fail()) {
+      out.close();
+      removeTempFileBestEffort(long_tmp);
+      return Error::make(ErrorDomain::Io, "ATTACHMENT_READ_FAILED", "Failed reading source file attachment");
+    }
+  }
+  out.close();
+  if (!out) {
+    removeTempFileBestEffort(long_tmp);
+    return Error::make(ErrorDomain::Io, "ATTACHMENT_WRITE_FAILED", "Failed closing staged file attachment");
+  }
+
+  const std::string hex = crypto::toHexLower(hasher.finalize());
+  const auto obj_path = fileObjectPath(hex);
+  const auto long_obj = toNativeLongPath(obj_path);
+  std::filesystem::create_directories(toNativeLongPath(obj_path.parent_path()), ec);
+  if (ec) {
+    removeTempFileBestEffort(long_tmp);
+    return Error::make(ErrorDomain::Io, "ATTACHMENT_MKDIR_FAILED", ec.message());
+  }
+  // 原子落盘至 file-objects/<sha2>/<sha>；已存在则直接去重跳过并清理暂存文件
+  if (std::filesystem::exists(long_obj, ec)) {
+    removeTempFileBestEffort(long_tmp);
+  } else {
+    std::filesystem::rename(long_tmp, long_obj, ec);
+    if (ec) {
+      std::error_code check_ec;
+      if (!std::filesystem::exists(long_obj, check_ec)) {
+        removeTempFileBestEffort(long_tmp);
+        return Error::make(ErrorDomain::Io, "ATTACHMENT_PUBLISH_FAILED", ec.message());
+      }
+      removeTempFileBestEffort(long_tmp);
+    }
+  }
+
+  const auto host_path = fileHostPath(hex, leaf);
+  if (auto alias = ensureFileAlias(obj_path, host_path); !alias) {
+    return alias.error();
+  }
+  setReadOnlyPermission(long_obj);
+  return StoredFileAttachment{"sha256:" + hex, leaf, total_bytes, host_path};
+}
+
+Result<StoredFileAttachment> AttachmentStore::putFileBytes(std::span<const uint8_t> bytes,
+                                                           std::string_view raw_name) const {
+  const std::string hex = crypto::toHexLower(crypto::sha256(bytes));
+  const std::string leaf = sanitizeFileLeafName(raw_name);
+  const auto obj_path = fileObjectPath(hex);
+  const auto long_obj = toNativeLongPath(obj_path);
+  std::error_code ec;
+  if (!std::filesystem::exists(long_obj, ec)) {
+    const std::string_view view =
+        bytes.empty() ? std::string_view{}
+                      : std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    if (auto wr = writeFileAtomic(obj_path, view, false); !wr) {
+      std::error_code check_ec;
+      if (!std::filesystem::exists(long_obj, check_ec)) {
+        return wr.error();
+      }
+    }
+  }
+
+  const auto host_path = fileHostPath(hex, leaf);
+  if (auto alias = ensureFileAlias(obj_path, host_path); !alias) {
+    return alias.error();
+  }
+  setReadOnlyPermission(long_obj);
+  return StoredFileAttachment{"sha256:" + hex, leaf, static_cast<uint64_t>(bytes.size()), host_path};
+}
+
 Result<std::string> AttachmentStore::putBytes(std::span<const uint8_t> bytes) const {
   const auto digest = crypto::sha256(bytes);
   const std::string hex = crypto::toHexLower(digest);
   const auto dst = objectPath(hex);
   std::error_code ec;
   if (!std::filesystem::exists(toNativeLongPath(dst), ec)) {
-    const std::string_view view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    const std::string_view view =
+        bytes.empty() ? std::string_view{}
+                      : std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
     auto wr = writeFileAtomic(dst, view, false);
     if (!wr) return wr.error();
   }
@@ -511,28 +694,67 @@ size_t AttachmentStore::sweepStaleSpills(int max_age_days, uint64_t max_total_by
   return removed;
 }
 
+void scanSkillDirectory(const std::filesystem::path& skills_dir,
+                        bool skip_system_dir,
+                        std::unordered_set<std::string>& seen_names,
+                        std::vector<SkillDescriptor>& out) {
+  std::error_code ec;
+  const auto native_root = toNativeLongPath(skills_dir);
+  if (!std::filesystem::is_directory(native_root, ec)) return;
+
+  std::vector<std::filesystem::path> dirs;
+  std::vector<std::filesystem::path> flat_files;
+  for (const auto& entry : std::filesystem::directory_iterator(native_root, ec)) {
+    const auto clean = stripNativeLongPathPrefix(entry.path());
+    if (entry.is_directory(ec)) {
+      if (skip_system_dir && clean.filename() == ".system") continue;
+      dirs.push_back(clean);
+    } else if (entry.is_regular_file(ec)) {
+      std::string ext = utf::wideToUtf8(clean.extension().wstring());
+      for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      if (ext == ".md") flat_files.push_back(clean);
+    }
+  }
+  std::sort(dirs.begin(), dirs.end());
+  std::sort(flat_files.begin(), flat_files.end());
+
+  // 子目录 SKILL.md 优先于同级平铺 *.md，保证同名技能覆盖顺序确定
+  for (const auto& dir : dirs) {
+    const auto md = dir / "SKILL.md";
+    if (!std::filesystem::is_regular_file(toNativeLongPath(md), ec)) continue;
+    auto parsed = parseSkillMarkdownFile(md);
+    if (!parsed || !seen_names.insert(parsed->name).second) continue;
+    out.push_back(std::move(*parsed));
+  }
+  for (const auto& md : flat_files) {
+    auto parsed = parseSkillMarkdownFile(md);
+    if (!parsed || !seen_names.insert(parsed->name).second) continue;
+    out.push_back(std::move(*parsed));
+  }
+}
+
 std::vector<SkillDescriptor> discoverSkills(const std::filesystem::path& dsh_home,
                                             const std::optional<std::filesystem::path>& workspace_root) {
   // 按原版优先级去重扫描：<ws>/.dsh/skills > <ws>/.agents/skills > ~/.dsh/skills(跳过.system) > $DSH_AGENTS_HOME/skills > $DSH_BUNDLED_SKILL_DIR
   std::vector<SkillDescriptor> out;
   std::unordered_set<std::string> seen_names;
   if (workspace_root.has_value() && !workspace_root->empty()) {
-    scanSkillRootDedup(*workspace_root / ".dsh" / "skills", false, seen_names, out);
-    scanSkillRootDedup(*workspace_root / ".agents" / "skills", false, seen_names, out);
+    scanSkillDirectory(*workspace_root / ".dsh" / "skills", false, seen_names, out);
+    scanSkillDirectory(*workspace_root / ".agents" / "skills", false, seen_names, out);
   }
   if (!dsh_home.empty()) {
-    scanSkillRootDedup(dsh_home / "skills", true, seen_names, out);
+    scanSkillDirectory(dsh_home / "skills", true, seen_names, out);
   }
   if (auto agents_home = readEnvPathUtf8("DSH_AGENTS_HOME")) {
-    scanSkillRootDedup(*agents_home / "skills", false, seen_names, out);
+    scanSkillDirectory(*agents_home / "skills", false, seen_names, out);
   } else if (!dsh_home.empty()) {
     const auto parent = dsh_home.parent_path();
     if (!parent.empty() && parent != dsh_home) {
-      scanSkillRootDedup(parent / ".agents" / "skills", false, seen_names, out);
+      scanSkillDirectory(parent / ".agents" / "skills", false, seen_names, out);
     }
   }
   if (auto bundled_dir = readEnvPathUtf8("DSH_BUNDLED_SKILL_DIR")) {
-    scanSkillRootDedup(*bundled_dir, false, seen_names, out);
+    scanSkillDirectory(*bundled_dir, false, seen_names, out);
   }
   std::sort(out.begin(), out.end(), [](const SkillDescriptor& a, const SkillDescriptor& b) {
     return a.name < b.name;

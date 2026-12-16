@@ -220,12 +220,17 @@ void AppController::saveImageAsDialog(std::wstring_view src_path) {
 }
 
 bool AppController::addPendingClipboardImage(const el::ClipboardImage& img) {
+  return addPendingClipboardImageForSession(active_session_id_, img);
+}
+
+bool AppController::addPendingClipboardImageForSession(std::string_view session_id,
+                                                       const el::ClipboardImage& img) {
+  if (isReadOnlySubagentSession(session_id)) return false;
   if (img.empty()) {
     showSidebarToast(std::wstring(tr(L"无法读取剪贴板中的图片", L"Failed to read clipboard image")),
                      ToastTone::Warning);
     return false;
   }
-  if (active_subagent_lineage_.is_subagent && !active_subagent_lineage_.continuable) return false;
 #ifdef _WIN32
   std::error_code ec;
   const std::filesystem::path dir = dsh_home_ / "tmp-attachments";
@@ -281,9 +286,10 @@ bool AppController::addPendingClipboardImage(const el::ClipboardImage& img) {
                      ToastTone::Warning);
     return false;
   }
-  addPendingAttachment(out_path.wstring());
+  addPendingAttachmentForSession(session_id, out_path.wstring());
   return true;
 #else
+  (void)session_id;
   (void)img;
   return false;
 #endif
@@ -297,10 +303,15 @@ bool AppController::hasAnyBlockingModalOpen() const noexcept {
 }
 
 bool AppController::handleComposerPasteFiles(const std::vector<std::wstring>& paths) {
+  return handleComposerPasteFilesForSession(active_session_id_, paths);
+}
+
+bool AppController::handleComposerPasteFilesForSession(std::string_view session_id,
+                                                       const std::vector<std::wstring>& paths) {
   if (paths.empty()) return false;
   // 只读子代理拒绝文件入队，但仍返回 true 消费本次粘贴，防止穿透到下方的位图/纯文本分支
-  if (active_subagent_lineage_.is_subagent && !active_subagent_lineage_.continuable) return true;
-  addDroppedFiles(paths);
+  if (isReadOnlySubagentSession(session_id)) return true;
+  addDroppedFilesForSession(session_id, paths);
   return true;
 }
 

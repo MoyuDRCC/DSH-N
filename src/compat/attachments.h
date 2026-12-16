@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace dsh::compat {
@@ -29,7 +30,18 @@ std::string canonicalAttachmentId(std::string_view id_or_hex);
 // 净化文件附件叶文件名（对齐原版 attachment-local/file-store.ts fileLeafName）
 std::string sanitizeFileLeafName(std::string_view raw_name);
 
-// 内容寻址附件存储：$DSH_HOME/attachments/v1/objects/<sha256[0..1]>/<sha256>
+// 非图片文件附件的内容寻址落盘结果（对齐原版 attachment-local/file-store.ts）
+struct StoredFileAttachment {
+  std::string id;        // "sha256:<64-lower-hex>"
+  std::string name;      // sanitizeFileLeafName 净化后的叶文件名
+  uint64_t bytes = 0;
+  std::filesystem::path host_path;  // $DSH_HOME/attachments/v1/files/<sha2>/<sha>/<name>
+};
+
+// 内容寻址附件存储：
+// 图片对象：$DSH_HOME/attachments/v1/objects/<sha256[0..1]>/<sha256>
+// 文件对象：$DSH_HOME/attachments/v1/file-objects/<sha256[0..1]>/<sha256>
+// 文件硬链别名：$DSH_HOME/attachments/v1/files/<sha256[0..1]>/<sha256>/<sanitized_leaf>
 class AttachmentStore {
 public:
   explicit AttachmentStore(std::filesystem::path dsh_home);
@@ -37,6 +49,14 @@ public:
   std::filesystem::path objectPath(std::string_view sha256_or_id) const;
   Result<std::string> putBytes(std::span<const uint8_t> bytes) const;
   Result<std::vector<uint8_t>> getBytes(std::string_view sha256_or_id) const;
+
+  std::filesystem::path fileObjectPath(std::string_view sha256_or_id) const;
+  std::filesystem::path fileHostPath(std::string_view sha256_or_id, std::string_view raw_name) const;
+  std::filesystem::path filesRoot() const;
+  Result<StoredFileAttachment> putFile(const std::filesystem::path& src_path,
+                                       std::string_view raw_name = {}) const;
+  Result<StoredFileAttachment> putFileBytes(std::span<const uint8_t> bytes,
+                                            std::string_view raw_name) const;
 
   // 超长工具输出落盘：$DSH_HOME/spill/<id>.txt
   Result<std::filesystem::path> writeSpill(std::string_view content) const;
@@ -47,6 +67,8 @@ public:
 private:
   std::filesystem::path v1_root_;
   std::filesystem::path objects_root_;
+  std::filesystem::path file_objects_root_;
+  std::filesystem::path files_root_;
   std::filesystem::path spill_root_;
 };
 
@@ -56,12 +78,19 @@ struct SkillDescriptor {
   std::string description;
   std::filesystem::path skill_md_path;
   bool disable_model_invocation = false;
+  bool user_invocable = true;
 };
 
 struct InstructionFile {
   std::filesystem::path path;
   std::string content;
 };
+
+// 扫描单个技能根目录（兼容 <dir>/<skill>/SKILL.md 与平铺 <dir>/*.md），按名称去重追加到 out
+void scanSkillDirectory(const std::filesystem::path& skills_dir,
+                        bool skip_system_dir,
+                        std::unordered_set<std::string>& seen_names,
+                        std::vector<SkillDescriptor>& out);
 
 std::vector<SkillDescriptor> discoverSkills(const std::filesystem::path& dsh_home,
                                             const std::optional<std::filesystem::path>& workspace_root);

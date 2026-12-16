@@ -219,7 +219,7 @@ nlohmann::json AppController::buildWorkspacesJsonSnapshot() const {
       if (r.unread) ++a.unread;
       if (!r.pending_interaction.empty() ||
           (r.id == active_session_id_ &&
-           (pendingApproval().has_value() || pendingUserQuestion().has_value() || pendingPlanReview().has_value()))) {
+           (pendingApproval().has_value() || pendingUserQuestion().has_value()))) {
         ++a.pending;
       }
       if (r.failed) ++a.failed;

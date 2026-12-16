@@ -90,12 +90,11 @@ std::vector<uint8_t> computeBalancedSplitMask(const std::vector<SurfaceNode>& no
   return mask;
 }
 
-// 对齐原版 compaction-basic：按「最近成功应答路由 -> 最近 request/header 路由 -> fallback」解析摘要目标，并沿用同路由思考档位以命中前缀 KV Cache
+// 对齐原版 compaction-basic：按「最近成功应答路由 -> 最近 request/header 路由 -> fallback」解析摘要目标，默认清空 reasoning_effort 以降低摘要延迟与成本
 llm::ModelSelection resolveSummarizerRoute(const std::vector<compat::SessionEvent>& events,
                                            const llm::ModelSelection& fallback) {
   std::string header_provider;
   std::string header_model;
-  std::string header_effort;
   for (auto it = events.rbegin(); it != events.rend(); ++it) {
     if (it->type == "request/header" && it->data.is_object() &&
         it->data.contains("header") && it->data["header"].is_object()) {
@@ -106,11 +105,12 @@ llm::ModelSelection resolveSummarizerRoute(const std::vector<compat::SessionEven
       if (!p.empty() && !m.empty()) {
         header_provider = p;
         header_model = m;
-        header_effort = cfg.value("reasoningEffort", std::string{});
         break;
       }
     }
   }
+  llm::ModelSelection sel = fallback;
+  sel.reasoning_effort.clear();
   for (auto it = events.rbegin(); it != events.rend(); ++it) {
     if (it->type == "assistant/message" && it->data.is_object() &&
         it->data.contains("message") && it->data["message"].is_object()) {
@@ -119,25 +119,18 @@ llm::ModelSelection resolveSummarizerRoute(const std::vector<compat::SessionEven
         const std::string p = msg["source"].value("provider", std::string{});
         const std::string m = msg["source"].value("model", std::string{});
         if (!p.empty() && !m.empty()) {
-          llm::ModelSelection sel = fallback;
           sel.provider = p;
           sel.model = m;
-          if (p == header_provider && m == header_model && !header_effort.empty()) {
-            sel.reasoning_effort = header_effort;
-          }
           return sel;
         }
       }
     }
   }
   if (!header_provider.empty() && !header_model.empty()) {
-    llm::ModelSelection sel = fallback;
     sel.provider = header_provider;
     sel.model = header_model;
-    if (!header_effort.empty()) sel.reasoning_effort = header_effort;
-    return sel;
   }
-  return fallback;
+  return sel;
 }
 
 }  // namespace
@@ -382,6 +375,7 @@ std::vector<compat::SessionEvent> buildCompactionEvents(
   compat::SessionEvent c_start;
   c_start.type = "compaction/start";
   c_start.seq = next_seq++;
+  const compat::SessionSeq start_ev_seq = c_start.seq;
   c_start.time_ms = now_ms;
   c_start.data = {{"compactionId", compaction_id}, {"turn", turn_val}};
   if (source_command_id.has_value()) c_start.data["sourceCommandId"] = *source_command_id;
@@ -390,6 +384,7 @@ std::vector<compat::SessionEvent> buildCompactionEvents(
   compat::SessionEvent c_sum;
   c_sum.type = "compaction/summary";
   c_sum.seq = next_seq++;
+  const compat::SessionSeq summary_ev_seq = c_sum.seq;
   c_sum.time_ms = now_ms;
   c_sum.data = {
       {"compactionId", compaction_id},
@@ -414,7 +409,10 @@ std::vector<compat::SessionEvent> buildCompactionEvents(
   rep.seq = next_seq++;
   rep.time_ms = now_ms;
   rep.surface_op = compat::SurfaceReplace{start_seq, end_seq};
-  rep.source_event_seqs = shadowed_seqs;
+  rep.source_event_seqs.reserve(shadowed_seqs.size() + 2);
+  rep.source_event_seqs.push_back(start_ev_seq);
+  rep.source_event_seqs.push_back(summary_ev_seq);
+  rep.source_event_seqs.insert(rep.source_event_seqs.end(), shadowed_seqs.begin(), shadowed_seqs.end());
   rep.data = llm::messageToJson(checkpoint_msg);
   out.push_back(std::move(rep));
 
@@ -427,6 +425,19 @@ std::vector<compat::SessionEvent> buildCompactionEvents(
   out.push_back(std::move(c_end));
 
   return out;
+}
+
+// 倒序扫描检查是否存在未配对 compaction/end 的 compaction/start（越过 session/end-seed 即停止）
+bool hasUnclosedCompactionStart(const std::vector<compat::SessionEvent>& events) noexcept {
+  for (auto it = events.rbegin(); it != events.rend(); ++it) {
+    if (it->type == "session/end-seed" || it->type == "compaction/end") {
+      return false;
+    }
+    if (it->type == "compaction/start") {
+      return true;
+    }
+  }
+  return false;
 }
 
 Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
@@ -444,7 +455,9 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     std::stop_token stop,
     std::string_view session_id,
     std::string_view preset_compaction_id,
-    bool emit_start_event) {
+    bool emit_start_event,
+    std::string_view focus_instructions,
+    std::function<std::optional<std::vector<compat::SessionEvent>>()> on_image_offload) {
   if (!providers) {
     return Error::make(ErrorDomain::Llm, "NO_PROVIDER_REGISTRY", "ProviderRegistry required for LLM compaction");
   }
@@ -452,6 +465,7 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
   auto provider = providers->find(target_sel.provider);
   if (!provider) {
     target_sel = fallback_selection;
+    target_sel.reasoning_effort.clear();
     provider = providers->find(target_sel.provider);
   }
   if (!provider) {
@@ -459,10 +473,22 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
                        "Summarizer provider route not found: " + target_sel.provider);
   }
 
-  // 构造复用当前会话前缀 KV Cache 的请求序列：[nodes[0](若为 system), ...nodes[start..end], COMPACTION_INSTRUCTION]
-  const auto nodes = buildSurfaceNodes(existing_events);
-  if (span.end_idx >= nodes.size() || span.start_idx > span.end_idx) {
-    return Error::make(ErrorDomain::Internal, "INVALID_COMPACTION_SPAN", "Compaction span out of bounds");
+  // 组装压缩指令正文：用户显式提供聚焦指令时清晰附加于标准检查点提示之后
+  std::string instruction(kCompactionInstruction);
+  std::string_view trimmed_focus = focus_instructions;
+  while (!trimmed_focus.empty() &&
+         (trimmed_focus.front() == ' ' || trimmed_focus.front() == '\t' ||
+          trimmed_focus.front() == '\r' || trimmed_focus.front() == '\n')) {
+    trimmed_focus.remove_prefix(1);
+  }
+  while (!trimmed_focus.empty() &&
+         (trimmed_focus.back() == ' ' || trimmed_focus.back() == '\t' ||
+          trimmed_focus.back() == '\r' || trimmed_focus.back() == '\n')) {
+    trimmed_focus.remove_suffix(1);
+  }
+  if (!trimmed_focus.empty()) {
+    instruction.append("\n\nAdditional focus instructions from the user:\n");
+    instruction.append(trimmed_focus);
   }
 
   llm::GenerateRequest req;
@@ -479,43 +505,83 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
   req.deepseek_ext.user_id = compat::resolveOrCreateHarnessUserId(compat::resolveDshHome());
   req.deepseek_ext.session_id = std::string(session_id);
 
-  if (!nodes.empty() && nodes[0].event_type == "system/message" && !nodes[0].message.content.empty()) {
-    req.messages.push_back(nodes[0].message);
-  }
-  for (size_t i = span.start_idx; i <= span.end_idx; ++i) {
-    if ((nodes[i].event_type == "system/message" ||
-         nodes[i].event_type == "developer/message" ||
-         nodes[i].event_type == "assistant/message") &&
-        nodes[i].message.content.empty()) {
-      continue;
+  // 按当前工作事件视图组装复用前缀 KV Cache 的请求序列；遇 IMAGE_OFFLOAD_REQUIRED 卸载最早一批图片并刷新快照后重试
+  std::optional<std::vector<compat::SessionEvent>> working_events;
+  auto currentEvents = [&]() -> const std::vector<compat::SessionEvent>& {
+    return working_events.has_value() ? *working_events : existing_events;
+  };
+
+  auto rebuildMessages = [&]() -> Result<void> {
+    const auto nodes = buildSurfaceNodes(currentEvents());
+    size_t start_idx = span.start_idx;
+    size_t end_idx = span.end_idx;
+    if (start_idx >= nodes.size() || end_idx >= nodes.size() || start_idx > end_idx ||
+        nodes[start_idx].seq != span.start_seq || nodes[end_idx].seq != span.end_seq) {
+      start_idx = nodes.size();
+      end_idx = nodes.size();
+      for (size_t i = 0; i < nodes.size(); ++i) {
+        if (nodes[i].seq == span.start_seq) start_idx = i;
+        if (nodes[i].seq == span.end_seq) end_idx = i;
+      }
     }
-    req.messages.push_back(nodes[i].message);
-  }
-  if (attachments != nullptr && !providers->hasAttachmentStore()) {
-    for (auto& m : req.messages) {
-      for (auto& b : m.content) {
-        if (b.type == llm::ContentBlock::Type::Image && !b.image_offloaded &&
-            b.text.empty() && !b.image_hash.empty()) {
-          if (auto bytes = attachments->getBytes(b.image_hash)) {
-            b.text = crypto::toBase64(bytes.value());
+    if (end_idx >= nodes.size() || start_idx > end_idx) {
+      return Error::make(ErrorDomain::Internal, "INVALID_COMPACTION_SPAN", "Compaction span out of bounds");
+    }
+    req.messages.clear();
+    if (!nodes.empty() && nodes[0].event_type == "system/message" && !nodes[0].message.content.empty()) {
+      req.messages.push_back(nodes[0].message);
+    }
+    for (size_t i = start_idx; i <= end_idx; ++i) {
+      if ((nodes[i].event_type == "system/message" ||
+           nodes[i].event_type == "developer/message" ||
+           nodes[i].event_type == "assistant/message") &&
+          nodes[i].message.content.empty()) {
+        continue;
+      }
+      req.messages.push_back(nodes[i].message);
+    }
+    if (attachments != nullptr && !providers->hasAttachmentStore()) {
+      for (auto& m : req.messages) {
+        for (auto& b : m.content) {
+          if (b.type == llm::ContentBlock::Type::Image && !b.image_offloaded &&
+              b.text.empty() && !b.image_hash.empty()) {
+            if (auto bytes = attachments->getBytes(b.image_hash)) {
+              b.text = crypto::toBase64(bytes.value());
+            }
           }
         }
       }
     }
-  }
 
-  llm::Message directive;
-  directive.role = llm::Message::Role::User;
-  directive.content.push_back({llm::ContentBlock::Type::Text, kCompactionInstruction});
-  req.messages.push_back(std::move(directive));
+    llm::Message directive;
+    directive.role = llm::Message::Role::User;
+    directive.content.push_back({llm::ContentBlock::Type::Text, instruction});
+    req.messages.push_back(std::move(directive));
+    return Result<void>::success();
+  };
 
   const int64_t start_ts = now_ms > 0 ? now_ms : nowEpochMs();
   llm::AssistantStreamAccumulator acc;
-  auto gen_res = provider->generateStream(
-      req,
-      [&](const llm::StreamChunk& chunk) { acc.push(chunk); },
-      stop);
-  if (!gen_res) {
+  constexpr int kMaxImageOffloadRetries = 2;
+  for (int offload_retry = 0;; ++offload_retry) {
+    if (auto rb = rebuildMessages(); !rb) {
+      return rb.error();
+    }
+    acc = llm::AssistantStreamAccumulator{};
+    auto gen_res = provider->generateStream(
+        req,
+        [&](const llm::StreamChunk& chunk) { acc.push(chunk); },
+        stop);
+    if (gen_res) {
+      break;
+    }
+    if (gen_res.error().code == "IMAGE_OFFLOAD_REQUIRED" &&
+        on_image_offload && offload_retry < kMaxImageOffloadRetries) {
+      if (auto refreshed = on_image_offload(); refreshed.has_value()) {
+        working_events = std::move(*refreshed);
+        continue;
+      }
+    }
     return gen_res.error();
   }
   const int64_t done_ts = now_ms > 0 ? now_ms : nowEpochMs();
@@ -577,6 +643,7 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
   std::vector<compat::SessionEvent> out;
   out.reserve(emit_start_event ? 4 : 3);
 
+  std::optional<compat::SessionSeq> start_ev_seq;
   if (emit_start_event) {
     compat::SessionEvent c_start;
     c_start.type = "compaction/start";
@@ -584,12 +651,31 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     c_start.time_ms = start_ts;
     c_start.data = {{"compactionId", compaction_id}, {"turn", turn_val}};
     if (source_command_id.has_value()) c_start.data["sourceCommandId"] = *source_command_id;
+    start_ev_seq = c_start.seq;
     out.push_back(std::move(c_start));
+  } else {
+    // 优先从事件流中定位本次 compaction/start 的真实 seq，未包含时回退为紧邻前序 next_seq - 1
+    const auto& evs = currentEvents();
+    for (auto it = evs.rbegin(); it != evs.rend(); ++it) {
+      if (it->type == "session/end-seed") break;
+      if (it->type == "compaction/start") {
+        if (preset_compaction_id.empty() ||
+            (it->data.is_object() &&
+             it->data.value("compactionId", std::string{}) == preset_compaction_id)) {
+          start_ev_seq = it->seq;
+          break;
+        }
+      }
+    }
+    if (!start_ev_seq.has_value() && next_seq > 0) {
+      start_ev_seq = next_seq - 1;
+    }
   }
 
   compat::SessionEvent c_sum;
   c_sum.type = "compaction/summary";
   c_sum.seq = next_seq++;
+  const compat::SessionSeq summary_ev_seq = c_sum.seq;
   c_sum.time_ms = done_ts;
   c_sum.data = {
       {"compactionId", compaction_id},
@@ -614,7 +700,16 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
   rep.seq = next_seq++;
   rep.time_ms = done_ts;
   rep.surface_op = compat::SurfaceReplace{span.start_seq, span.end_seq};
-  rep.source_event_seqs = span.shadowed_seqs;
+  // 对齐原版 region.ts：sourceEventSeqs 按 [start_seq, summary_seq, ...shadowed_seqs] 顺序记录完整来源
+  rep.source_event_seqs.reserve(span.shadowed_seqs.size() + 2);
+  if (start_ev_seq.has_value()) {
+    rep.source_event_seqs.push_back(*start_ev_seq);
+  }
+  if (emit_start_event || summary_ev_seq > 0 || start_ev_seq.has_value()) {
+    rep.source_event_seqs.push_back(summary_ev_seq);
+  }
+  rep.source_event_seqs.insert(
+      rep.source_event_seqs.end(), span.shadowed_seqs.begin(), span.shadowed_seqs.end());
   rep.data = llm::messageToJson(checkpoint_msg);
   out.push_back(std::move(rep));
 

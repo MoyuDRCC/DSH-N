@@ -618,7 +618,7 @@ void testSkillAskUserAndPlanModeKvCache() {
     return dsh::Result<void>::success();
   });
 
-  // Step 2 (Plan Mode): 验证收到 ALPHA-42 技能正文与 DuckDB 选择后，调用 exit_plan_mode 收敛回合
+  // Step 2 (Plan Mode): 验证收到 ALPHA-42 技能正文与 DuckDB 选择后，调用 exit_plan_mode 发起同步审批
   bool saw_skill_body = false;
   bool saw_user_choice = false;
   mock_llm->handlers.push_back([&](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback& cb, std::stop_token) {
@@ -628,12 +628,12 @@ void testSkillAskUserAndPlanModeKvCache() {
         if (b.text.find("DuckDB") != std::string::npos) saw_user_choice = true;
       }
     }
-    emitMockToolCall(cb, 0, "c_plan", "exit_plan_mode", {{"title", "My Plan"}, {"plan", "1. Step One\n2. Step Two"}});
+    emitMockToolCall(cb, 0, "c_plan", "exit_plan_mode", {{"title", "My Plan"}, {"plan", "# My Plan\n\n1. Step One\n2. Step Two"}});
     cb({dsh::llm::StreamChunk::Kind::FinishReason, 10, 0, "", "", "", std::nullopt, "tool_calls"});
     return dsh::Result<void>::success();
   });
 
-  // Turn 2 (切回 Normal Mode 执行): 验证顶层 system/message 与工具 Schema 保持完全一致以保护 KV Cache！
+  // Step 3 (同轮批准后退出 Plan Mode 执行): 验证顶层 system/message 与工具 Schema 保持完全一致以保护 KV Cache！
   bool kv_prefix_preserved = false;
   mock_llm->handlers.push_back([&](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback& cb, std::stop_token) {
     kv_prefix_preserved = (req.system_prompt == step1_sys_prompt);
@@ -663,8 +663,8 @@ void testSkillAskUserAndPlanModeKvCache() {
   loop->enqueueMessage("Design storage");
   CHECK(loop->runPendingTurns().ok());
   CHECK(saw_skill_body && saw_user_choice);
-  // exit_plan_mode 触发 conclude_turn，因此第 2 步后直接结束 Turn 1，不会进入第 3 次模型调用
-  CHECK(mock_llm->idx == 2);
+  // mock_gate 返回自定义回复或批准后同轮继续推进并结束本轮
+  CHECK(mock_llm->idx == 3);
 
   // 验证投影器将 exit_plan_mode 作为顶层不折叠卡片输出（即使 collapse_after_turn = true 也绝不被隐藏！）
   dsh::ui::SessionViewProjector::Options popts;
@@ -680,11 +680,6 @@ void testSkillAskUserAndPlanModeKvCache() {
     }
   }
   CHECK(found_visible_plan_card);
-
-  // 批准计划切回 Normal Mode 运行 Turn 2
-  loop->setPlanMode(false);
-  loop->enqueueMessage("Approved, execute now");
-  CHECK(loop->runPendingTurns().ok());
   CHECK(kv_prefix_preserved);
 }
 
@@ -836,7 +831,7 @@ void testScheduleGoalDriverAndAsyncAgentTeam() {
     emitMockToolCall(cb, 0, "g1", "create_goal", {
         {"objective", "Finish two-phase migration"},
         {"criteria", nlohmann::json::array({"Build passes"})},
-        {"max_rounds", 4},
+        {"max_goal_rounds", 4},
     });
     cb({dsh::llm::StreamChunk::Kind::FinishReason, 10, 0, "", "", "", std::nullopt, "tool_calls"});
     return dsh::Result<void>::success();
@@ -847,15 +842,24 @@ void testScheduleGoalDriverAndAsyncAgentTeam() {
     cb({dsh::llm::StreamChunk::Kind::FinishReason, 12, 0, "", "", "", std::nullopt, "stop"});
     return dsh::Result<void>::success();
   });
-  // Round 2, Step 1: GoalRoundDriver 自动触发！调用 update_goal(status="completed")
+  // Round 2, Step 1: GoalRoundDriver 自动触发！调用 update_goal(action="complete")
   bool saw_goal_driver_prompt = false;
   mock_llm->handlers.push_back([&](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback& cb, std::stop_token) {
     for (const auto& m : req.messages) {
       for (const auto& b : m.content) {
-        if (b.text.find("Goal Round Driver") != std::string::npos) saw_goal_driver_prompt = true;
+        if (b.text.find("<goal_round>") != std::string::npos) saw_goal_driver_prompt = true;
       }
     }
-    emitMockToolCall(cb, 0, "g2", "update_goal", {{"status", "completed"}, {"progress_note", "All green"}});
+    const auto live_goal = smgr->findLiveSession("goal-sess");
+    const auto cur_goal = live_goal
+                              ? live_goal->withEventsRead([](const auto& evs) { return dsh::agent::reconstructActiveGoal(evs); })
+                              : std::nullopt;
+    emitMockToolCall(cb, 0, "g2", "update_goal", {
+        {"goal_id", cur_goal ? cur_goal->id : ""},
+        {"revision", cur_goal ? cur_goal->revision : 1},
+        {"action", "complete"},
+        {"progress_note", "All green"},
+    });
     cb({dsh::llm::StreamChunk::Kind::FinishReason, 10, 0, "", "", "", std::nullopt, "tool_calls"});
     return dsh::Result<void>::success();
   });
@@ -891,7 +895,7 @@ void testScheduleGoalDriverAndAsyncAgentTeam() {
     emitMockToolCall(cb, 0, "gm1", "create_goal", {
         {"objective", "Bounded loop"},
         {"criteria", nlohmann::json::array({"Never finishes"})},
-        {"max_rounds", 1},
+        {"max_goal_rounds", 1},
     });
     cb({dsh::llm::StreamChunk::Kind::FinishReason, 10, 0, "", "", "", std::nullopt, "tool_calls"});
     return dsh::Result<void>::success();
@@ -901,8 +905,17 @@ void testScheduleGoalDriverAndAsyncAgentTeam() {
     cb({dsh::llm::StreamChunk::Kind::FinishReason, 12, 0, "", "", "", std::nullopt, "stop"});
     return dsh::Result<void>::success();
   });
-  mock_llm->handlers.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
-    emitMockToolCall(cb, 0, "gm2", "update_goal", {{"progress_note", "Still working without completing"}});
+  mock_llm->handlers.push_back([&](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+    const auto live_goal = smgr->findLiveSession("goal-cap-sess");
+    const auto cur_goal = live_goal
+                              ? live_goal->withEventsRead([](const auto& evs) { return dsh::agent::reconstructActiveGoal(evs); })
+                              : std::nullopt;
+    emitMockToolCall(cb, 0, "gm2", "update_goal", {
+        {"goal_id", cur_goal ? cur_goal->id : ""},
+        {"revision", cur_goal ? cur_goal->revision : 1},
+        {"action", "edit"},
+        {"progress_note", "Still working without completing"},
+    });
     cb({dsh::llm::StreamChunk::Kind::FinishReason, 10, 0, "", "", "", std::nullopt, "tool_calls"});
     return dsh::Result<void>::success();
   });

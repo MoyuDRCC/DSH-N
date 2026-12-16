@@ -21,6 +21,7 @@ add_library(dsh_agent STATIC
   workspace_changes.cpp
   turn_maintenance.cpp
   agent_loop.cpp
+  agent_compaction_tx.cpp
   session_manager.cpp
   multi/subagent.cpp
   multi/async_agents.cpp

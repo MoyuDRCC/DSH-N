@@ -40,6 +40,7 @@ add_library(dsh_plugin STATIC
   services/upstream_skills_service.cpp
   services/mcp_tool_loader.cpp
   services/mcp_manager_service.cpp
+  builtins/builtin_host_commands.cpp
   builtins/builtin_plugins.cpp
   builtins/connector_runtime_plugin.cpp
   builtins/connectors_service.cpp
@@ -78,6 +79,7 @@ add_library(dsh_plugin STATIC
   builtins/session_messaging_tools.cpp
   builtins/session_auto_resume_plugin.cpp
   builtins/sidechat_plugin.cpp
+  builtins/telemetry_otel_plugin.cpp
 )
 add_library(dsh::plugin ALIAS dsh_plugin)
 

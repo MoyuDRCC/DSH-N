@@ -209,7 +209,7 @@ Result<std::filesystem::path> LocalWorld::resolveWorkspacePath(std::string_view 
       }
     }
     if (!allowed_extra && !for_write) {
-      // 允许只读访问 $DSH_HOME 下的本机私有产物目录（spill / office-kit/outputs / tmp/shell-output）
+      // 允许只读访问 $DSH_HOME 下的本机私有产物目录（spill / office-kit/outputs / tmp/shell-output / attachments/v1/files）
       auto normDir = [](const std::filesystem::path& dir) {
         std::error_code nec;
         auto c = std::filesystem::weakly_canonical(dir, nec);
@@ -219,7 +219,8 @@ Result<std::filesystem::path> LocalWorld::resolveWorkspacePath(std::string_view 
       const bool is_priv_read =
           isWithinRoot(canon, normDir(dsh_home / "spill")) ||
           isWithinRoot(canon, normDir(dsh_home / "office-kit" / "outputs")) ||
-          isWithinRoot(canon, normDir(dsh_home / "tmp" / "shell-output"));
+          isWithinRoot(canon, normDir(dsh_home / "tmp" / "shell-output")) ||
+          isWithinRoot(canon, normDir(dsh_home / "attachments" / "v1" / "files"));
       if (is_priv_read) allowed_extra = true;
     }
     if (!allowed_extra) {
@@ -230,6 +231,11 @@ Result<std::filesystem::path> LocalWorld::resolveWorkspacePath(std::string_view 
     }
   }
   return canon;
+}
+
+std::optional<std::string> LocalWorld::processPathFromHostPath(std::string_view host_path) const {
+  if (host_path.empty()) return std::nullopt;
+  return std::string(host_path);
 }
 
 void LocalWorld::addWritableRoot(std::filesystem::path root_dir) {

@@ -584,8 +584,9 @@ public:
   }
 
   bool isEnabled(const agent::ToolActivationContext& act) const noexcept override {
+    // 不随 Plan 模式切换增删工具以保护前缀 KV Cache，Plan 约束改由 execute() 内拦截提示
     const int max_d = effectiveSubagentMaxDepth();
-    return act.delegation_depth == 0 && !act.plan_mode && max_d > 0 && act.delegation_depth < max_d;
+    return act.delegation_depth == 0 && max_d > 0 && act.delegation_depth < max_d;
   }
   std::string promptGuidance() const override { return kRalphGuidance; }
 
@@ -596,6 +597,10 @@ public:
   }
 
   agent::ToolResult execute(const nlohmann::json& args, const agent::ToolExecutionContext& ctx) override {
+    if (ctx.plan_mode) {
+      return {"Ralph loop cannot be started while Plan mode is active. Finalize and exit Plan mode first.",
+              true, std::nullopt};
+    }
     if (ctx.delegation_depth > 0) return {"Ralph cannot be invoked recursively inside a delegated worker round.", true, std::nullopt};
     const int sub_max_depth = effectiveSubagentMaxDepth();
     if (sub_max_depth <= 0 || ctx.delegation_depth >= sub_max_depth) {
@@ -629,8 +634,9 @@ public:
       ++rounds_started;
       agent::AgentOptions copts = parent->options();
       copts.workspace_root = ctx.workspace_root;
-      // 子会话 UI 无法承接独立审批或问答弹窗，强制将审批策略置为 never 并禁用交互门控防隐形死锁
+      // 子会话 UI 无法承接独立审批或问答弹窗，显式锁死审批为 never 并禁用交互门控防隐形死锁
       copts.approval_policy = "never";
+      copts.pin_approval_never = true;
       copts.interaction_gate = nullptr;
       copts.tool_filter.deny.insert("ralph");
 

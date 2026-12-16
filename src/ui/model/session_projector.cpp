@@ -630,10 +630,30 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     return;
   }
 
-  // 模型选择与上下文窗口上报
+  // 模型选择、思考强度与上下文窗口上报
   if (ev.type == "model/selection" && ev.data.is_object()) {
-    active_provider_ = ev.data.value("provider", active_provider_);
-    active_model_ = ev.data.value("model", active_model_);
+    if (ev.data.contains("provider") && ev.data["provider"].is_string()) {
+      active_provider_ = ev.data["provider"].get<std::string>();
+    }
+    if (ev.data.contains("model") && ev.data["model"].is_string()) {
+      active_model_ = ev.data["model"].get<std::string>();
+    }
+    // 切换模型时若未携带 reasoningEffort 或值为 null/空串，同步清空思考强度避免旧模型档位残留
+    if (ev.data.contains("reasoningEffort") && ev.data["reasoningEffort"].is_string()) {
+      active_reasoning_effort_ = ev.data["reasoningEffort"].get<std::string>();
+    } else {
+      active_reasoning_effort_.clear();
+    }
+    return;
+  }
+  if (ev.type == "plan/mode" && ev.data.is_object()) {
+    if (ev.data.contains("active") && ev.data["active"].is_boolean()) {
+      plan_mode_ = ev.data["active"].get<bool>();
+    } else if (ev.data.contains("enabled") && ev.data["enabled"].is_boolean()) {
+      plan_mode_ = ev.data["enabled"].get<bool>();
+    } else {
+      plan_mode_ = false;
+    }
     return;
   }
   if (ev.type == "request/context" && ev.data.is_object()) {
@@ -646,9 +666,20 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
   if (ev.type == "request/header" && ev.data.is_object() &&
       ev.data.contains("header") && ev.data["header"].is_object()) {
     const auto& hdr = ev.data["header"];
-    const nlohmann::json& cfg = (hdr.contains("config") && hdr["config"].is_object()) ? hdr["config"] : hdr;
+    const bool has_cfg_obj = hdr.contains("config") && hdr["config"].is_object();
+    const nlohmann::json& cfg = has_cfg_obj ? hdr["config"] : hdr;
     if (cfg.contains("provider") && cfg["provider"].is_string()) active_provider_ = cfg["provider"].get<std::string>();
     if (cfg.contains("model") && cfg["model"].is_string()) active_model_ = cfg["model"].get<std::string>();
+    if (cfg.contains("reasoningEffort")) {
+      if (cfg["reasoningEffort"].is_string()) {
+        active_reasoning_effort_ = cfg["reasoningEffort"].get<std::string>();
+      } else if (cfg["reasoningEffort"].is_null()) {
+        active_reasoning_effort_.clear();
+      }
+    } else if (has_cfg_obj) {
+      // 标准 request/header 的 config 在思考强度关闭时省略 reasoningEffort，缺省即清空
+      active_reasoning_effort_.clear();
+    }
     open_step_.provider = active_provider_;
     open_step_.model = active_model_;
     if (hdr.contains("tools") && hdr["tools"].is_array()) {
@@ -674,8 +705,57 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     if (ev.data.contains("roundsStarted") && ev.data["roundsStarted"].is_number_integer()) {
       rec.rounds_used = ev.data["roundsStarted"].get<int>();
     }
+    if (ev.data.contains("createdAt") && ev.data["createdAt"].is_number_integer()) {
+      rec.created_at_ms = ev.data["createdAt"].get<int64_t>();
+    } else if (active_goal_.has_value() && active_goal_->id == rec.id && active_goal_->created_at_ms > 0) {
+      rec.created_at_ms = active_goal_->created_at_ms;
+    } else {
+      rec.created_at_ms = ev.time_ms;
+    }
+    if (ev.data.contains("updatedAt") && ev.data["updatedAt"].is_number_integer()) {
+      rec.updated_at_ms = ev.data["updatedAt"].get<int64_t>();
+    } else {
+      rec.updated_at_ms = ev.time_ms;
+    }
+    // 标准 goal/change 不携带 criteria；同 id 目标后续状态变更需保留既有验收清单
+    if (active_goal_.has_value() && active_goal_->id == rec.id && !payload.contains("criteria")) {
+      rec.criteria = std::move(active_goal_->criteria);
+    }
     if (rec.status == "cancelled" || rec.status == "cleared" || rec.objective.empty()) active_goal_.reset();
     else active_goal_ = std::move(rec);
+    return;
+  }
+  // DSH-N 伴随插件事件：叠加更新同 id 活跃目标的验收清单 criteria
+  if (ev.type == agent::kGoalCriteriaEventType && ev.data.is_object()) {
+    if (active_goal_.has_value() &&
+        ev.data.value("goalId", std::string{}) == active_goal_->id &&
+        ev.data.contains("criteria") && ev.data["criteria"].is_array()) {
+      auto trimWs = [](std::string_view sv) {
+        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
+          sv.remove_prefix(1);
+        }
+        while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
+          sv.remove_suffix(1);
+        }
+        return std::string(sv);
+      };
+      std::vector<agent::GoalCriterion> criteria;
+      int idx = 1;
+      for (const auto& item : ev.data["criteria"]) {
+        if (item.is_object()) {
+          agent::GoalCriterion c;
+          c.id = item.value("id", "c" + std::to_string(idx));
+          c.description = trimWs(item.value("description", item.value("text", std::string{})));
+          c.met = item.value("met", false);
+          if (!c.description.empty()) criteria.push_back(std::move(c));
+        } else if (item.is_string()) {
+          std::string desc = trimWs(item.get_ref<const std::string&>());
+          if (!desc.empty()) criteria.push_back({"c" + std::to_string(idx), std::move(desc), false});
+        }
+        ++idx;
+      }
+      active_goal_->criteria = std::move(criteria);
+    }
     return;
   }
   // 压缩生命周期事件（compaction/start 实时进度条 + compaction/summary 与 compact-checkpoint 交互式压缩条）
@@ -1182,7 +1262,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     nlohmann::json rec_data = ev.data;
     if (ev.time_ms > 0 && !rec_data.contains("timestampMs")) rec_data["timestampMs"] = ev.time_ms;
     plugin_records_.emplace_back(ev.type, std::move(rec_data));
-    // 对齐原版 2026-12-07 规范：仅读取 host 对象，缺失时视为本机工作目录
+    // 仅读取 host 对象，缺失时视为本机工作目录
     if (ev.data.contains("host") && ev.data["host"].is_object()) {
       const auto& host_obj = ev.data["host"];
       environment_id_ = host_obj.value("id", std::string{});
@@ -1491,6 +1571,10 @@ ProjectedSessionView SessionViewProjector::finish() {
   out.permission_preset = permission_preset_;
   out.recorded_preset = recorded_preset_;
   out.preset_selectable = (preset_commitment_ != compat::SessionPresetCommitment::Started);
+  out.active_provider = active_provider_;
+  out.active_model = active_model_;
+  out.active_reasoning_effort = active_reasoning_effort_;
+  out.plan_mode = plan_mode_;
   out.side_conversation_ids = std::move(side_conversation_ids_);
   return out;
 }

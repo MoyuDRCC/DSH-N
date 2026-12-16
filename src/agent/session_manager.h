@@ -74,6 +74,8 @@ public:
   std::vector<compat::SessionEvent> readKnownSessionEvents(std::string_view session_id) const;
   std::vector<compat::SessionSummary> listChildSessions(std::string_view parent_session_id,
                                                         std::string_view origin_filter = {}) const;
+  // 单次扫盘合并活跃会话构建 parent->children 邻接表，O(N) BFS 收集全部子代理后代
+  std::vector<compat::SessionSummary> collectSubagentDescendants(std::string_view root_session_id) const;
   std::string resolveRootSessionId(std::string_view session_id) const;
 
   size_t residentCount() const;

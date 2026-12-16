@@ -448,7 +448,7 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
             {"defaultProvider", {{"type", "string"}}},
             {"defaultModel", {{"type", "string"}}},
             {"defaultReasoningEffort", {{"type", "string"}, {"enum", nlohmann::json::array({"off", "low", "medium", "high"})}}},
-            {"defaultPermissionMode", {{"type", "string"}, {"enum", nlohmann::json::array({"read-only", "workspace-write", "danger-full-access"})}}},
+            {"defaultPermissionMode", {{"type", "string"}, {"enum", nlohmann::json::array({"read-only", "workspace-write", "auto", "danger-full-access"})}}},
             {"defaultAgentPreset", {{"type", "string"}}},
             {"maxAgentSteps", {{"type", "integer"}, {"minimum", 0}}},
             {"autoCompactTokens", {{"type", "integer"}, {"minimum", 0}}},
@@ -663,6 +663,10 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
               known_hdr->cwd.value_or("") + "\", not \"" + cwd_utf8 + "\"",
           json_mode);
     }
+    if (approval_policy_opt.has_value() && *approval_policy_opt == "never") {
+      opts.approval_policy = "never";
+      opts.pin_approval_never = true;
+    }
     auto attached = rt.session_mgr->attachForWrite(*log_path, opts);
     if (!attached) {
       const bool lease_busy = attached.error().code.find("LOCK") != std::string::npos ||
@@ -688,6 +692,10 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
     if (approval_policy_opt.has_value()) {
       opts.approval_policy = *approval_policy_opt;
     }
+    // 无头模式显式锁死审批策略为 never，与交互式完全权限档位解耦
+    if (opts.approval_policy == "never") {
+      opts.pin_approval_never = true;
+    }
     const std::string wire_policy =
         (opts.approval_policy == "never" || perm_preset == "danger-full-access") ? "never" : "ask";
     std::vector<compat::SessionEvent> seed = {
@@ -702,11 +710,9 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
     loop = created.value();
   }
 
-  // 无头直驱审批策略：never 自动放行，其余策略对需人工确认的操作明确拒绝而非挂死 stdin
-  const std::string effective_policy = loop->approvalPolicy();
-  loop->setApprovalCallback([effective_policy](const agent::ToolPreExecuteContext& pre,
-                                               std::string& deny_reason) -> bool {
-    if (effective_policy == "never") return true;
+  // 无头直驱审批策略：需人工确认的操作明确拒绝而非挂死 stdin
+  loop->setApprovalCallback([](const agent::ToolPreExecuteContext& pre,
+                               std::string& deny_reason) -> bool {
     if (!pre.is_mutating && pre.decision != agent::ApprovalDecision::AskUser) return true;
     if (pre.decision == agent::ApprovalDecision::Allow) return true;
     deny_reason =

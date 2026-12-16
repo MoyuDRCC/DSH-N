@@ -1040,8 +1040,6 @@ void AppController::setSessionArchived(const std::string& session_id, bool archi
     } else {
       showSidebarToast(std::wstring(tr(L"已取消归档", L"Session unarchived")), ToastTone::Neutral);
     }
-    status_banner_ = archived ? std::wstring(tr(L"会话已归档", L"Session archived"))
-                              : std::wstring(tr(L"会话已从归档恢复", L"Session unarchived"));
   }
   notifyUiChanged();
 }

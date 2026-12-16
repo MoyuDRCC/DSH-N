@@ -50,7 +50,7 @@ public:
       ctx.registerTool(std::move(tool));
     }
 
-    // 3. 只读主机统一保护门禁：覆盖跨机写/执行与 ssh:// 工作区变更工具；never 拒绝，交互式会话升级 AskUser
+    // 3. 只读主机统一保护门禁：覆盖跨机写/执行与 ssh:// 工作区变更工具；非交互会话拒绝，交互式会话升级 AskUser
     ctx.intercept<agent::ToolPreExecuteContext>(
         [host_store, weak_smgr](agent::ToolPreExecuteContext& pre, const std::function<void()>& next) {
           std::string target_host_id;
@@ -79,18 +79,24 @@ public:
           if (!target_host_id.empty()) {
             if (auto prof = host_store->findById(target_host_id);
                 prof.has_value() && prof->read_only) {
-              bool policy_never = false;
+              // 按是否具备交互确认通道判定，避免完全权限交互会话在只读主机上被无声拒绝
+              bool is_non_interactive = false;
               if (auto sm = weak_smgr.lock()) {
                 if (auto loop = sm->findLiveSession(pre.session_id)) {
-                  policy_never = (loop->approvalPolicy() == "never");
+                  const auto opts = loop->options();
+                  is_non_interactive =
+                      opts.pin_approval_never ||
+                      (!loop->approvalCallback() && opts.interaction_gate == nullptr);
                 } else {
-                  policy_never = (sm->defaultAgentOptions().approval_policy == "never");
+                  const auto def_opts = sm->defaultAgentOptions();
+                  is_non_interactive =
+                      def_opts.pin_approval_never || def_opts.interaction_gate == nullptr;
                 }
               }
-              if (policy_never) {
+              if (is_non_interactive) {
                 pre.propose(agent::ApprovalDecision::Deny,
                             "SSH_HOST_READ_ONLY: Remote host '" + target_host_id +
-                                "' is locked as read-only and approval_policy is 'never'");
+                                "' is locked as read-only in a non-interactive session");
               } else {
                 pre.propose(agent::ApprovalDecision::AskUser,
                             "Target SSH host '" + target_host_id +

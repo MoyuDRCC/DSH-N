@@ -269,7 +269,7 @@ nlohmann::json ProviderRegistry::serializeOpenAiCompletionsBody(
             txt += "[Image offloaded: " + (b.file_name.empty() ? b.image_hash : b.file_name) + "]";
           } else if (b.type == ContentBlock::Type::File) {
             if (!txt.empty()) txt += "\n";
-            txt += "[File attachment: " + b.file_name + " (" + std::to_string(b.file_bytes) + " bytes)]";
+            txt += fileHandleText(b, std::nullopt);
           }
         }
         if (!txt.empty() || m.role == Message::Role::User) {
@@ -292,8 +292,7 @@ nlohmann::json ProviderRegistry::serializeOpenAiCompletionsBody(
               });
             }
           } else if (b.type == ContentBlock::Type::File) {
-            parts.push_back({{"type", "text"},
-                             {"text", "[File attachment: " + b.file_name + " (" + std::to_string(b.file_bytes) + " bytes)]"}});
+            parts.push_back({{"type", "text"}, {"text", fileHandleText(b, std::nullopt)}});
           }
         }
         msgs.push_back({{"role", "user"}, {"content", std::move(parts)}});
@@ -460,6 +459,8 @@ nlohmann::json ProviderRegistry::serializeOpenAiResponsesBody(
         } else if (b.type == ContentBlock::Type::Image && !b.text.empty()) {
           const std::string mime = b.image_media_type.empty() ? "image/png" : b.image_media_type;
           content.push_back({{"type", "input_image"}, {"image_url", "data:" + mime + ";base64," + b.text}});
+        } else if (b.type == ContentBlock::Type::File) {
+          content.push_back({{"type", "input_text"}, {"text", fileHandleText(b, std::nullopt)}});
         }
       }
       if (content.empty()) {

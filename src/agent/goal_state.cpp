@@ -38,6 +38,27 @@ std::string canonicalGoalPhase(std::string_view status) {
   return "active";
 }
 
+// 解析验收清单数组（兼容字符串简写与结构化 {id, description, met} 对象）
+std::vector<GoalCriterion> parseGoalCriteriaArray(const nlohmann::json& arr) {
+  std::vector<GoalCriterion> out;
+  if (!arr.is_array()) return out;
+  int idx = 1;
+  for (const auto& item : arr) {
+    if (item.is_object()) {
+      GoalCriterion c;
+      c.id = item.value("id", "c" + std::to_string(idx));
+      c.description = trimSpaces(item.value("description", item.value("text", std::string{})));
+      c.met = item.value("met", false);
+      if (!c.description.empty()) out.push_back(std::move(c));
+    } else if (item.is_string()) {
+      const std::string desc = trimSpaces(item.get_ref<const std::string&>());
+      if (!desc.empty()) out.push_back({"c" + std::to_string(idx), desc, false});
+    }
+    ++idx;
+  }
+  return out;
+}
+
 }  // namespace
 
 nlohmann::json GoalRecord::toJson() const {
@@ -45,7 +66,7 @@ nlohmann::json GoalRecord::toJson() const {
   for (const auto& c : criteria) {
     crit.push_back({{"id", c.id}, {"description", c.description}, {"met", c.met}});
   }
-  return {
+  nlohmann::json j = {
       {"id", id},
       {"objective", objective},
       {"status", status},
@@ -55,6 +76,15 @@ nlohmann::json GoalRecord::toJson() const {
       {"revision", revision},
       {"progressNote", progress_note},
   };
+  if (status == "blocked") {
+    const std::string code = isLowerKebabCode(blocked_code) ? blocked_code : std::string("goal-blocked");
+    const std::string msg = trimSpaces(blocked_message);
+    j["blockedReason"] = {
+        {"code", code},
+        {"message", msg.empty() ? "Goal blocked" : msg},
+    };
+  }
+  return j;
 }
 
 nlohmann::json buildGoalChangeSnapshotData(std::string_view operation,
@@ -73,10 +103,10 @@ nlohmann::json buildGoalChangeSnapshotData(std::string_view operation,
   };
   if (phase == "blocked") {
     const std::string code = isLowerKebabCode(goal.blocked_code) ? goal.blocked_code : std::string("goal-blocked");
-    const std::string msg = trimSpaces(goal.progress_note);
+    const std::string msg = trimSpaces(goal.blocked_message);
     snap["blockedReason"] = {
         {"code", code},
-        {"message", msg.empty() ? "Goal is blocked." : msg},
+        {"message", msg.empty() ? "Goal blocked" : msg},
     };
   }
   return {
@@ -101,6 +131,20 @@ nlohmann::json buildGoalClearData(const GoalRecord& cleared_goal, int64_t now_ms
   };
 }
 
+nlohmann::json buildGoalCriteriaEventData(const GoalRecord& goal, int64_t now_ms) {
+  const int64_t updated_at = std::max({goal.updated_at_ms, goal.created_at_ms, std::max<int64_t>(0, now_ms)});
+  nlohmann::json crit = nlohmann::json::array();
+  for (const auto& c : goal.criteria) {
+    crit.push_back({{"id", c.id}, {"description", c.description}, {"met", c.met}});
+  }
+  return {
+      {"goalId", goal.id},
+      {"revision", std::max(1, goal.revision)},
+      {"updatedAt", updated_at},
+      {"criteria", std::move(crit)},
+  };
+}
+
 GoalRecord GoalRecord::fromJson(const nlohmann::json& j) {
   GoalRecord g;
   if (!j.is_object()) return g;
@@ -114,29 +158,15 @@ GoalRecord GoalRecord::fromJson(const nlohmann::json& j) {
     g.status = j.value("status", std::string{"active"});
   }
   g.rounds_used = j.value("roundsUsed", j.value("roundsStarted", 0));
-  g.max_rounds = std::max(1, j.value("maxRounds", j.value("maxGoalRounds", 12)));
+  g.max_rounds = std::max(1, j.value("maxRounds", j.value("maxGoalRounds", kDefaultMaxGoalRounds)));
   g.revision = std::max(1, j.value("revision", 1));
   g.progress_note = j.value("progressNote", std::string{});
   if (j.contains("blockedReason") && j["blockedReason"].is_object()) {
     g.blocked_code = j["blockedReason"].value("code", std::string{});
-    if (g.progress_note.empty()) {
-      g.progress_note = j["blockedReason"].value("message", std::string{});
-    }
+    g.blocked_message = j["blockedReason"].value("message", std::string{});
   }
   if (j.contains("criteria") && j["criteria"].is_array()) {
-    int idx = 1;
-    for (const auto& item : j["criteria"]) {
-      if (item.is_object()) {
-        GoalCriterion c;
-        c.id = item.value("id", "c" + std::to_string(idx));
-        c.description = item.value("description", item.value("text", std::string{}));
-        c.met = item.value("met", false);
-        if (!c.description.empty()) g.criteria.push_back(std::move(c));
-      } else if (item.is_string()) {
-        g.criteria.push_back({"c" + std::to_string(idx), item.get<std::string>(), false});
-      }
-      ++idx;
-    }
+    g.criteria = parseGoalCriteriaArray(j["criteria"]);
   }
   return g;
 }
@@ -167,10 +197,29 @@ std::optional<GoalRecord> reconstructActiveGoal(const std::vector<compat::Sessio
       } else {
         parsed.updated_at_ms = ev.time_ms;
       }
+      // 标准 goal/change 不携带 criteria 与 progressNote；同一 goal 的后续变更需继承已有字段
+      if (current.has_value() && current->id == parsed.id) {
+        if (!payload.contains("criteria")) {
+          parsed.criteria = std::move(current->criteria);
+        }
+        if (!payload.contains("progressNote")) {
+          parsed.progress_note = std::move(current->progress_note);
+        }
+        if (parsed.status == "blocked" && !payload.contains("blockedReason")) {
+          parsed.blocked_code = std::move(current->blocked_code);
+          parsed.blocked_message = std::move(current->blocked_message);
+        }
+      }
       if (parsed.objective.empty() || parsed.status == "cancelled" || parsed.status == "cleared") {
         current.reset();
       } else {
         current = std::move(parsed);
+      }
+    } else if (ev.type == kGoalCriteriaEventType && current.has_value() && ev.data.is_object()) {
+      // 叠加折叠伴随插件事件中的验收清单（仅当 goalId 匹配当前目标时生效）
+      if (ev.data.value("goalId", std::string{}) == current->id &&
+          ev.data.contains("criteria") && ev.data["criteria"].is_array()) {
+        current->criteria = parseGoalCriteriaArray(ev.data["criteria"]);
       }
     } else if (ev.type == "user/message" && current.has_value() && ev.data.is_object() &&
                ev.data.contains("source") && ev.data["source"].is_object() &&
@@ -188,20 +237,64 @@ std::optional<GoalRecord> reconstructActiveGoal(const std::vector<compat::Sessio
 
 std::string buildGoalContinuationPrompt(const GoalRecord& goal) {
   std::ostringstream ss;
-  ss << "<system-reminder>\n"
-     << "[Goal Round Driver — Round " << goal.rounds_used << "/" << goal.max_rounds << "]\n"
-     << "Active Objective: " << goal.objective << "\n";
-  if (!goal.criteria.empty()) {
-    ss << "Acceptance Criteria:\n";
-    for (const auto& c : goal.criteria) {
-      ss << "  - [" << (c.met ? "x" : " ") << "] (" << c.id << ") " << c.description << "\n";
+  ss << "<goal_round>\n"
+     << "Objective: " << nlohmann::json(goal.objective).dump() << "\n"
+     << "Round: " << goal.rounds_used << "/" << goal.max_rounds << "\n";
+  bool has_unmet = false;
+  for (const auto& c : goal.criteria) {
+    if (!c.met) {
+      has_unmet = true;
+      break;
     }
   }
-  if (!goal.progress_note.empty()) {
-    ss << "Latest Progress Note: " << goal.progress_note << "\n";
+  if (has_unmet) {
+    ss << "Unmet criteria:\n";
+    for (const auto& c : goal.criteria) {
+      if (!c.met) {
+        ss << "- [ ] (" << c.id << ") " << c.description << "\n";
+      }
+    }
   }
-  ss << "Continue working toward unmet criteria. Verify your work thoroughly; once every criterion is genuinely satisfied, call `update_goal` with `status: \"completed\"` to finish.\n"
-     << "</system-reminder>";
+  ss << "\n"
+     << "Continue working toward the objective in this same session. Treat the current workspace, "
+     << "tool results, and durable session state as authoritative; inspect them instead of assuming "
+     << "earlier narration is still current. Make concrete progress and verify the result. Before "
+     << "claiming completion, gather evidence that the whole objective is achieved, read the current "
+     << "goal with `get_goal`, and mark it complete via `update_goal`. If work remains, leave the goal "
+     << "active for the next round. Follow the configured goal-tool policy before reporting a blocker.\n"
+     << "</goal_round>";
+  return ss.str();
+}
+
+std::string buildGoalWrapupReminder(const GoalRecord& goal) {
+  constexpr std::string_view kGrounding =
+      "Report only what earlier rounds and tool results in this session actually establish; "
+      "when a detail is not in the session, say so instead of inventing it. ";
+  std::ostringstream ss;
+  if (goal.status == "completed" || goal.status == "complete") {
+    ss << "<goal_complete>\n"
+       << "Objective: " << nlohmann::json(goal.objective).dump() << "\n"
+       << "The goal is marked complete and this autonomous run is ending. Write the closing "
+       << "message to the user now: state the outcome, summarize what was done and how it was "
+       << "verified, and point to the concrete results (files, commits, or other artifacts). "
+       << kGrounding
+       << "Note anything the user should review or do next. Address the user directly. Do not "
+       << "call any more tools in this run; further work waits for the user's next instruction.\n"
+       << "</goal_complete>";
+  } else {
+    const std::string reason = trimSpaces(goal.blocked_message);
+    ss << "<goal_blocked>\n"
+       << "Objective: " << nlohmann::json(goal.objective).dump() << "\n"
+       << "Blocked: " << nlohmann::json(reason.empty() ? "Goal blocked" : reason).dump() << "\n"
+       << "The goal is marked blocked and this autonomous run is ending. Write the closing "
+       << "message to the user now: state what has been completed so far, describe the concrete "
+       << "blocking condition and what you tried, and say exactly what you need from the user to "
+       << "continue. "
+       << kGrounding
+       << "Address the user directly. Do not call any more tools in this run; further work "
+       << "waits for the user's next instruction.\n"
+       << "</goal_blocked>";
+  }
   return ss.str();
 }
 

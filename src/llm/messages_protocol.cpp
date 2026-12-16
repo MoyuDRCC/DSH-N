@@ -370,8 +370,7 @@ nlohmann::json detail::serializeDeepSeekMessagesBodyEx(
         } else if (b.type == ContentBlock::Type::Image) {
           appendImageBlock(blocks, b);
         } else if (b.type == ContentBlock::Type::File) {
-          blocks.push_back({{"type", "text"},
-                            {"text", "[File attachment: " + b.file_name + " (" + std::to_string(b.file_bytes) + " bytes)]"}});
+          blocks.push_back({{"type", "text"}, {"text", fileHandleText(b, std::nullopt)}});
         }
       }
     }

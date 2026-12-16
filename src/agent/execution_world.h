@@ -73,8 +73,11 @@ inline SandboxMode sandboxModeForPermissionPreset(std::string_view preset) noexc
   return SandboxMode::WorkspaceWrite;
 }
 
+// 对齐原版 permission-presets：danger-full-access 无需审批（"never"），auto 走自动审核（"auto"），其余按需审批（"on-request"）
 inline std::string approvalPolicyForPermissionPreset(std::string_view preset) {
-  return (preset == "auto") ? "auto" : "on-request";
+  if (preset == "danger-full-access") return "never";
+  if (preset == "auto") return "auto";
+  return "on-request";
 }
 
 struct FsReadRequest {
@@ -184,6 +187,10 @@ public:
     auto p = resolveWorkspacePath(raw_path, for_write);
     if (!p) return p.error();
     return utf::wideToUtf8(p->wstring());
+  }
+  // 将宿主文件系统路径映射为当前执行世界内可读路径（远端 SSH 等不可达世界返回 nullopt）
+  virtual std::optional<std::string> processPathFromHostPath(std::string_view /*host_path*/) const {
+    return std::nullopt;
   }
   virtual Result<WorldFileStamp> statFile(std::string_view /*resolved_world_path*/) {
     return Error::make(ErrorDomain::Tool, "STAT_UNSUPPORTED", "statFile is not implemented by this world");

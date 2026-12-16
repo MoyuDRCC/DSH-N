@@ -245,6 +245,8 @@ public:
                               const ChunkCallback& on_chunk,
                               std::stop_token stop) override {
     GenerateRequest effective_req = req;
+    // 在各协议序列化前统一将 File 附件块投影为只读路径句柄文本
+    projectFilesToText(effective_req.messages, effective_req.resolve_file_world_path);
     std::string wire_effort;
     compat::ModelDefinition matched_model;
     bool has_matched_model = false;

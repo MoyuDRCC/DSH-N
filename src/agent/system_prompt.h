@@ -46,6 +46,7 @@ namespace SectionOrders {
 inline constexpr int kHarnessIdentity = -1000;
 inline constexpr int kDeploymentPersonaPrefix = 0;
 inline constexpr int kPlanPolicy = 500;
+inline constexpr int kPlanStatus = 501;
 inline constexpr int kSidechatPolicy = 502;
 inline constexpr int kTeamPolicy = 600;
 inline constexpr int kPtcOnly = 800;
@@ -87,7 +88,8 @@ struct PromptSectionSpec {
   std::string text;
   bool interpolate = true;
   bool complete = false;
-  std::string replacement_notice;
+  // std::nullopt 使用默认替换通知；显式空串表示静默替换（不注入替换通知块）
+  std::optional<std::string> replacement_notice;
   std::string retirement_notice;
 };
 

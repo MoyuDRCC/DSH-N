@@ -1,12 +1,14 @@
 #include "ui/state/app_controller.h"
 
 #include "agent/agent_loop.h"
+#include "agent/goal_state.h"
 #include "agent/multi/schedule_service.h"
 #include "agent/multi/subagent.h"
 #include "agent/multi/team_service.h"
 #include "agent/preset_registry.h"
 #include "agent/session_manager.h"
 #include "agent/session_reference.h"
+#include "agent/surface.h"
 #include "agent/turn_maintenance.h"
 #include "base/crypto.h"
 #include "base/time_utils.h"
@@ -76,7 +78,7 @@ void AppController::regenerateLastResponse() {
         return;
       }
       self->postUi([self, msg = utf::utf8ToWide(res.error().message)]() {
-        self->status_banner_ = msg;
+        self->showSidebarToast(msg, ToastTone::Warning);
       }, el::PostScope::Recompose);
       return;
     }
@@ -137,33 +139,29 @@ void AppController::setItemFeedback(uint64_t stable_id,
   }
   notifyUiChanged();
 
-  auto self = shared_from_this();
   const auto log_path = active_log_path_;
   const std::string captured_sid = active_session_id_;
-  // 走线程池并优先查找 LRU 活体会话，避免队头阻塞与 LEASE_HELD 静默丢写
-  pool_.submit([self, captured_sid, msg_id = std::move(msg_id), next_fb,
-                categories = std::move(categories), note = std::move(note), log_path]() {
-    std::shared_ptr<agent::AgentLoop> live = self->findLiveAgentFor(captured_sid);
-    if (live) {
-      (void)live->recordMessageFeedback(msg_id, next_fb, categories, note);
-      return;
-    }
-    if (log_path.empty()) return;
-    std::vector<compat::SessionEvent> existing_fb;
-    (void)self->session_store_->scanSession(log_path, [&](compat::SessionEvent&& ev) {
-      if (ev.type == "feedback/message-put" || ev.type == "feedback/message-delete") {
-        existing_fb.push_back(std::move(ev));
-      }
-      return true;
-    });
-    auto wh = self->session_store_->openForWrite(log_path);
-    if (!wh) return;
-    compat::SessionEvent fev = agent::buildMessageFeedbackEvent(
-        existing_fb, captured_sid, msg_id, next_fb, categories, note, nowEpochMs());
-    fev.seq = wh.value().nextSeq();
-    (void)wh.value().appendEvents({std::move(fev)});
-    wh.value().close();
-  });
+  auto self = shared_from_this();
+  // 统一走轻维护通道：冷写释放租约不挂 AgentLoop，并自动触发 OTLP 反馈上报与缓存失效
+  mutateSessionOnStrand(
+      captured_sid, log_path,
+      [msg_id, next_fb, categories, note](const std::shared_ptr<agent::AgentLoop>& live) {
+        return static_cast<bool>(live->recordMessageFeedback(msg_id, next_fb, categories, note));
+      },
+      [self, captured_sid, log_path, msg_id, next_fb, categories, note](
+          const compat::SessionHeader&, compat::SessionSeq next_seq) {
+        std::vector<compat::SessionEvent> existing_fb;
+        (void)self->session_store_->scanSession(log_path, [&](compat::SessionEvent&& ev) {
+          if (ev.type == "feedback/message-put" || ev.type == "feedback/message-delete") {
+            existing_fb.push_back(std::move(ev));
+          }
+          return true;
+        });
+        compat::SessionEvent fev = agent::buildMessageFeedbackEvent(
+            existing_fb, captured_sid, msg_id, next_fb, categories, note, nowEpochMs());
+        fev.seq = next_seq;
+        return std::vector<compat::SessionEvent>{std::move(fev)};
+      });
 }
 
 void AppController::sendQuickPrompt(std::wstring prompt) {
@@ -172,26 +170,6 @@ void AppController::sendQuickPrompt(std::wstring prompt) {
 }
 
 namespace {
-
-// 归一化中英文内置斜杠命令别名（对齐原版 dsh-commands/builtin.ts）
-std::wstring resolveBuiltinSlashAlias(std::wstring_view raw) {
-  std::wstring name(raw);
-  if (!name.empty() && name.front() == L'/') name.erase(name.begin());
-  while (!name.empty() && std::iswspace(name.back())) name.pop_back();
-  for (wchar_t& ch : name) {
-    if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
-  }
-  if (name == L"目标") return L"goal";
-  if (name == L"计划") return L"plan";
-  if (name == L"反馈") return L"feedback";
-  if (name == L"压缩") return L"compact";
-  if (name == L"权限") return L"permission";
-  if (name == L"模型") return L"model";
-  if (name == L"导出" || name == L"下载日志") return L"export";
-  if (name == L"文件") return L"file";
-  if (name == L"侧边对话" || name == L"侧栏对话") return L"side";
-  return name;
-}
 
 // 收集事件快照中已落盘 user/message 的真实 id，用于与投影落地同帧原子清理待发队列
 std::unordered_set<std::string> collectAdmittedUserMessageIds(
@@ -211,103 +189,6 @@ std::unordered_set<std::string> collectAdmittedUserMessageIds(
 }
 
 }  // namespace
-
-void AppController::openComposerCommandPopup(ComposerCommandPopup kind,
-                                             size_t consume_start,
-                                             size_t consume_end) {
-  composer_cmd_popup_ = kind;
-  composer_popup_tok_start_ = consume_start;
-  composer_popup_tok_end_ = consume_end;
-  composer_popup_tok_snapshot_ = composer_draft_;
-  notifyUiChanged();
-}
-
-void AppController::closeComposerCommandPopup(bool consume_token) {
-  if (composer_cmd_popup_ == ComposerCommandPopup::None) return;
-  if (consume_token && composer_draft_ == composer_popup_tok_snapshot_) {
-    if (composer_popup_tok_start_ != std::wstring::npos &&
-        composer_popup_tok_start_ <= composer_popup_tok_end_ &&
-        composer_popup_tok_end_ <= composer_draft_.size()) {
-      (void)consumeComposerRange(composer_popup_tok_start_, composer_popup_tok_end_);
-    } else {
-      composer_draft_.clear();
-      saveCurrentSessionDraft();
-    }
-  }
-  composer_cmd_popup_ = ComposerCommandPopup::None;
-  composer_popup_tok_start_ = std::wstring::npos;
-  composer_popup_tok_end_ = 0;
-  composer_popup_tok_snapshot_.clear();
-  notifyUiChanged();
-}
-
-bool AppController::consumeComposerRange(size_t start, size_t end) {
-  if (start == std::wstring::npos || start > end || end > composer_draft_.size()) return false;
-  std::wstring next = composer_draft_.substr(0, start) + composer_draft_.substr(end);
-  if (start == 0) {
-    while (!next.empty() && (next.front() == L' ' || next.front() == L'\t')) next.erase(next.begin());
-  }
-  composer_draft_ = std::move(next);
-  saveCurrentSessionDraft();
-  notifyUiChanged();
-  return true;
-}
-
-bool AppController::tryExecuteBareSlashCommand(std::wstring_view cmd_name) {
-  const std::wstring name = resolveBuiltinSlashAlias(cmd_name);
-  if (name == L"compact") {
-    compactActiveSession();
-    return true;
-  }
-  if (name == L"plan") {
-    if (!isPlanModeAllowed()) {
-      status_banner_ = std::wstring(tr(L"当前预设模式未启用 Plan 模式", L"Plan mode is disabled in this preset"));
-      notifyUiChanged();
-      return true;
-    }
-    togglePlanMode();
-    status_banner_ = plan_mode_
-                         ? std::wstring(tr(L"已进入 Plan 模式", L"Entered Plan mode"))
-                         : std::wstring(tr(L"已退出 Plan 模式", L"Exited Plan mode"));
-    notifyUiChanged();
-    return true;
-  }
-  if (name == L"model") {
-    openComposerCommandPopup(ComposerCommandPopup::Model);
-    return true;
-  }
-  if (name == L"permission") {
-    openComposerCommandPopup(ComposerCommandPopup::Permission);
-    return true;
-  }
-  if (name == L"export") {
-    exportActiveSessionLog();
-    return true;
-  }
-  if (name == L"feedback") {
-    openFeedbackDialog(0u, 0);
-    return true;
-  }
-  if (name == L"file") {
-    pickAndAddAttachments();
-    return true;
-  }
-  if (name == L"goal") {
-    handleGoalSlashCommand({});
-    return true;
-  }
-  if (name == L"side") {
-    if (!isSidechatEnabled()) return false;
-    forkSideSession({});
-    return true;
-  }
-  if (name == L"timeline") {
-    resetTimelineSessionToActiveRoot(active_session_id_);
-    openPluginDockTab(L"timeline", std::wstring(tr(L"时间线", L"Timeline")));
-    return true;
-  }
-  return false;
-}
 
 void AppController::sendPrompt(bool use_complementary) {
   if (update_install_locked_) return;
@@ -337,150 +218,19 @@ void AppController::sendPrompt(bool use_complementary) {
     pending_quote_chip_.reset();
   }
 
-  if (!trimmed.empty() && trimmed.front() == '/') {
-    const size_t ws_pos = trimmed.find_first_of(" \t\r\n");
-    const bool is_bare = (ws_pos == std::string::npos);
-    const std::wstring token_w = utf::utf8ToWide(is_bare ? trimmed : trimmed.substr(0, ws_pos));
-    const std::wstring resolved = resolveBuiltinSlashAlias(token_w);
-    if (!pending_attachments_.empty() && resolved != L"file") {
-      showSidebarToast(std::wstring(tr(L"带附件时无法执行斜杠指令，请先移除附件",
-                                       L"Remove attachments before running a slash command")),
-                       ToastTone::Warning);
-      return;
-    }
-    if (is_bare && (resolved == L"model" || resolved == L"permission")) {
-      // 就地弹出二级选择器，保持草稿直到确认选择（Esc 取消保留原输入）
-      openComposerCommandPopup(resolved == L"model" ? ComposerCommandPopup::Model : ComposerCommandPopup::Permission);
-      return;
-    }
-    if (is_bare && tryExecuteBareSlashCommand(resolved)) {
-      composer_draft_.clear();
-      notifyUiChanged();
-      return;
-    }
-    // 支持带参中英文内置指令：/goal(/目标) <args> 与 /feedback(/反馈) <text>
-    if (!is_bare && resolved == L"goal") {
-      std::string args = trimmed.substr(ws_pos + 1);
-      trimAscii(args);
-      handleGoalSlashCommand(args);
-      composer_draft_.clear();
-      notifyUiChanged();
-      return;
-    }
-    if (!is_bare && resolved == L"feedback") {
-      std::string args = trimmed.substr(ws_pos + 1);
-      trimAscii(args);
-      recordSessionFeedback({}, args);
-      composer_draft_.clear();
-      notifyUiChanged();
-      return;
-    }
-    if (!is_bare && resolved == L"side" && isSidechatEnabled()) {
-      std::string args = trimmed.substr(ws_pos + 1);
-      trimAscii(args);
-      forkSideSession(std::move(args));
-      composer_draft_.clear();
-      notifyUiChanged();
-      return;
-    }
-    // 支持 /mcp:<server>:<prompt> [args]：卸载至后台线程池调用 MCP Prompts RPC，避免网络/stdio 阻塞 UI
-    if (trimmed.starts_with("/mcp:") && plugin_mgr_) {
-      if (auto mcp_svc = plugin_mgr_->services().get<plugin::McpManagerService>()) {
-        const std::string spec = trimmed.substr(5, ws_pos == std::string::npos ? std::string::npos : (ws_pos - 5));
-        const size_t colon = spec.find(':');
-        if (colon != std::string::npos && colon > 0 && colon + 1 < spec.size()) {
-          const std::string srv = spec.substr(0, colon);
-          const std::string pname = spec.substr(colon + 1);
-          std::string raw_args = (ws_pos == std::string::npos) ? std::string{} : trimmed.substr(ws_pos + 1);
-          trimAscii(raw_args);
-          nlohmann::json jargs = nlohmann::json::object();
-          if (!raw_args.empty()) {
-            auto parsed = nlohmann::json::parse(raw_args, nullptr, false);
-            if (!parsed.is_discarded() && parsed.is_object()) jargs = std::move(parsed);
-            else jargs["input"] = raw_args;
-          }
-          std::vector<std::wstring> attached_paths;
-          attached_paths.swap(pending_attachments_);
-          composer_draft_.clear();
-          saveCurrentSessionDraft();
-          status_banner_ = std::wstring(tr(L"正在获取 MCP 提示词…", L"Loading MCP prompt…"));
-          notifyUiChanged();
-          auto self = shared_from_this();
-          pool_.post([self, mcp_svc, srv, pname, jargs = std::move(jargs),
-                      attached_paths = std::move(attached_paths), use_complementary]() mutable {
-            auto expanded = mcp_svc->invokePromptSlashCommand(srv, pname, jargs, self->app_stop_.get_token());
-            self->postUi([self, expanded = std::move(expanded),
-                          attached_paths = std::move(attached_paths), use_complementary]() mutable {
-              if (!expanded) {
-                self->status_banner_ = std::wstring(self->tr(L"就绪", L"Ready"));
-                self->showSidebarToast(utf::utf8ToWide("MCP Prompt 失败: " + expanded.error().message),
-                                       ToastTone::Warning);
-                return;
-              }
-              self->dispatchPromptTurn(std::move(expanded.value()), std::move(attached_paths), use_complementary);
-            }, el::PostScope::Recompose);
-          });
-          return;
-        }
-      }
-    }
-    prompt = trimmed;
-  }
+  std::vector<std::wstring> attachments_snapshot = pending_attachments_;
+  const auto status = dispatchSlashCommandForSession(
+      active_session_id_, /*is_main_composer=*/true, use_complementary, trimmed, attachments_snapshot, {});
+  if (status != SlashDispatchStatus::NotSlashOrPassThrough) return;
 
-  // 插件斜杠指令拦截（区分本地即时执行与提示词模板改写）
-  if (!prompt.empty() && prompt.front() == '/' && slash_commands_) {
-    const bool is_timeline_slash =
-        (prompt.rfind("/timeline", 0) == 0 && (prompt.size() == 9 || prompt[9] == ' ' || prompt[9] == '\t'));
-    agent::SessionRef sref{active_session_id_, utf::wideToUtf8(active_workspace_w_), 0, plan_mode_};
-    if (auto dispatched = slash_commands_->tryDispatch(prompt, sref); dispatched.has_value()) {
-      if (!*dispatched) {
-        const std::wstring err_w = utf::utf8ToWide(dispatched->error().message);
-        status_banner_ = err_w;
-        showSidebarToast(err_w, ToastTone::Warning);
-        return;
-      }
-      composer_draft_.clear();
-      saveCurrentSessionDraft();
-      if (is_timeline_slash) {
-        resetTimelineSessionToActiveRoot(active_session_id_);
-        openPluginDockTab(L"timeline", std::wstring(tr(L"时间线", L"Timeline")));
-      }
-      if (dispatched->value().kind == agent::SlashCommandOutcome::Kind::HandledLocally) {
-        const std::wstring msg_w = utf::utf8ToWide(dispatched->value().message_or_prompt);
-        status_banner_ = msg_w;
-        if (!msg_w.empty()) {
-          showSidebarToast(msg_w, ToastTone::Neutral);
-        } else {
-          notifyUiChanged();
-        }
-        return;
-      }
-      prompt = dispatched->value().message_or_prompt;
-    }
-  }
-
-  // 提交前校验图片附件与当前路由模型能力（对齐原版：不支持时阻止提交并完整保留草稿与附件）
-  const bool has_image_attachment = std::any_of(
-      pending_attachments_.begin(), pending_attachments_.end(),
-      [](const std::wstring& p) { return isSupportedVisionImagePath(p); });
-  if (has_image_attachment) {
-    llm::ModelSelection cur_sel;
-    cur_sel.provider = config_.default_provider;
-    cur_sel.model = config_.default_model;
-    if (!agent::modelSupportsImages(providers_, cur_sel)) {
-      showSidebarToast(
-          std::wstring(tr(L"当前模型不支持图片输入，请切换支持视觉的模型或移除图片后再发送",
-                          L"Current model does not support images; switch to a vision model or remove images")),
-          ToastTone::Warning);
-      return;
-    }
-  }
+  // 提交前校验图片附件与当前会话路由模型能力（不支持时阻止提交并完整保留草稿与附件）
+  if (!checkVisionImagesForSession(active_session_id_, pending_attachments_)) return;
 
   std::vector<std::wstring> attached_paths;
   attached_paths.swap(pending_attachments_);
   composer_draft_.clear();
   saveCurrentSessionDraft();
-  dispatchPromptTurn(std::move(prompt), std::move(attached_paths), use_complementary);
+  dispatchPromptTurn(std::move(trimmed), std::move(attached_paths), use_complementary);
 }
 
 void AppController::dispatchQueuedSequenceFromIdle(QueuedPromptItem first,
@@ -519,7 +269,6 @@ void AppController::syncActiveViewportFromRun(const std::shared_ptr<SessionRunSt
   bool need_clear = false;
   std::string delta_t;
   std::string delta_r;
-  std::wstring banner;
   int64_t started_ms = 0;
   {
     std::scoped_lock rlk(run->mu);
@@ -539,7 +288,6 @@ void AppController::syncActiveViewportFromRun(const std::shared_ptr<SessionRunSt
       delta_r = run->live_reasoning_utf8.substr(viewport_synced_reasoning_bytes_);
       viewport_synced_reasoning_bytes_ = run->live_reasoning_utf8.size();
     }
-    banner = run->status_banner;
     started_ms = run->started_at_ms;
   }
   const bool was_empty = streaming_text_.wide().empty() && streaming_reasoning_.wide().empty();
@@ -556,11 +304,6 @@ void AppController::syncActiveViewportFromRun(const std::shared_ptr<SessionRunSt
   if (!delta_t.empty()) {
     streaming_text_.appendUtf8(delta_t);
     changed = true;
-  }
-  if (!banner.empty() && banner != status_banner_) {
-    status_banner_ = std::move(banner);
-    changed = true;
-    structural = true;
   }
   if (started_ms > 0 && active_turn_start_ms_ == 0) {
     active_turn_start_ms_ = started_ms;
@@ -804,12 +547,8 @@ void AppController::attachRunStreamObserver(const std::shared_ptr<SessionRunStat
         std::scoped_lock rlk(run->mu);
         if (is_text) {
           run->live_text_utf8 += u.text;
-          run->status_banner = std::wstring(self->tr(L"正在生成回复…", L"Generating response…"));
         } else {
           run->live_reasoning_utf8 += u.text;
-          if (run->live_text_utf8.empty()) {
-            run->status_banner = std::wstring(self->tr(L"正在思考…", L"Thinking…"));
-          }
         }
       }
       // 合并高频 delta 并按 ~33Hz 节流同步至 UI：首包零延迟落地，非当前会话零定时器开销，持续流式期避免高刷屏整窗重绘
@@ -837,19 +576,34 @@ void AppController::attachRunStreamObserver(const std::shared_ptr<SessionRunStat
       }
     } else if (u.kind == agent::StreamUpdate::Kind::ToolCallStarted) {
       run->tool_calls.fetch_add(1, std::memory_order_relaxed);
-      const std::wstring banner =
-          std::wstring(self->tr(L"正在执行工具 · ", L"Running tool · ")) + utf::utf8ToWide(u.tool_name);
-      {
-        std::scoped_lock rlk(run->mu);
-        run->status_banner = banner;
-      }
-      self->postUi([self, sid, banner]() {
-        if (self->active_session_id_ == sid) {
-          self->status_banner_ = banner;
-        }
-      }, el::PostScope::Recompose);
     } else if (u.kind == agent::StreamUpdate::Kind::EventAppended && u.event.has_value()) {
       const std::string& et = u.event->type;
+      // 实时同步流式 plan/mode 与 model/selection 事件，驱动底部 Plan 胶囊与模型选择器即时刷新
+      if (et == "plan/mode" && u.event->data.is_object()) {
+        const bool active = u.event->data.value("active", u.event->data.value("enabled", false));
+        self->postUi([self, sid, active]() {
+          if (self->active_session_id_ == sid && self->plan_mode_ != active) {
+            self->plan_mode_ = active;
+            self->notifyUiChanged();
+          }
+        }, el::PostScope::Recompose);
+      } else if (et == "model/selection" && u.event->data.is_object()) {
+        llm::ModelSelection next_sel;
+        next_sel.provider = u.event->data.value("provider", std::string{});
+        next_sel.model = u.event->data.value("model", std::string{});
+        if (u.event->data.contains("reasoningEffort") && u.event->data["reasoningEffort"].is_string()) {
+          next_sel.reasoning_effort = u.event->data["reasoningEffort"].get<std::string>();
+        }
+        if (!next_sel.provider.empty() && !next_sel.model.empty()) {
+          self->postUi([self, sid, next_sel = std::move(next_sel)]() mutable {
+            if (self->active_session_id_ == sid) {
+              self->active_session_model_selection_ = std::move(next_sel);
+              self->rebuildModelAndEffortOptions();
+              self->notifyUiChanged();
+            }
+          }, el::PostScope::Recompose);
+        }
+      }
       if (et == "user/message" || et == "assistant/message" || et == "tool/call" || et == "tool/result" ||
           et == "tool/ptc-dispatch-start" || et == "tool/ptc-dispatch" ||
           et == "tool-workflow/run-start" || et == "tool-workflow/phase" ||
@@ -859,7 +613,7 @@ void AppController::attachRunStreamObserver(const std::shared_ptr<SessionRunStat
           et == "turn/start" || et == "turn/end" ||
           et == "llm/retry" || et == "llm/retry-started" ||
           et == "compaction/start" || et == "compaction/summary" || et == "compaction/end" ||
-          et == "goal/update" || et == "goal/change" ||
+          et == "goal/update" || et == "goal/change" || et == agent::kGoalCriteriaEventType ||
           et == "user-question/answer" || et == "command/run" || et == "command/done" ||
           et == "deliverables/presented" || et == "team/task" || et == "team/mode" ||
           et == "permission/preset" || et == "sandbox/mode" ||
@@ -955,7 +709,6 @@ void AppController::attachRunStreamObserver(const std::shared_ptr<SessionRunStat
           self->active_turn_start_ms_ = 0;
           if (idx) self->active_session_index_ = std::move(idx);
           self->applyProjectedSessionView(std::move(view), ep);
-          self->status_banner_ = std::wstring(self->tr(L"就绪", L"Ready"));
         }, el::PostScope::Recompose);
       });
     }
@@ -996,7 +749,6 @@ void AppController::attachRunStreamObserver(const std::shared_ptr<SessionRunStat
         }
         if (self->active_session_id_ == sid) {
           self->reloadActiveSessionProjectionAsync();
-          self->status_banner_ = std::wstring(self->tr(L"就绪", L"Ready"));
         }
       }, el::PostScope::Recompose);
     }
@@ -1011,35 +763,35 @@ void AppController::dismissActiveSendErrorNotice() {
 
 void AppController::dispatchPromptTurn(std::string prompt,
                                        std::vector<std::wstring> attached_paths,
-                                       bool use_complementary) {
+                                       bool use_complementary,
+                                       std::optional<std::string> seed_goal_objective) {
   if (update_install_locked_) {
-    status_banner_ = std::wstring(tr(L"正在准备重启安装更新…", L"Preparing to restart for update…"));
-    notifyUiChanged();
+    showSidebarToast(std::wstring(tr(L"正在准备重启安装更新…", L"Preparing to restart for update…")),
+                     ToastTone::Warning);
     return;
   }
   send_error_notices_.erase(active_session_id_);
   const std::string user_visible_prompt = prompt;
-
-  llm::ModelSelection cur_sel;
-  cur_sel.provider = config_.default_provider;
-  cur_sel.model = config_.default_model;
-  const bool vision_ok = agent::modelSupportsImages(providers_, cur_sel);
+  const llm::ModelSelection cur_sel = activeModelSelection();
 
   const bool prefer_steer = (config_.busy_enter_behavior == "steer");
   const bool actual_steer = use_complementary ? !prefer_steer : prefer_steer;
   const auto busy_target = actual_steer ? agent::InboxTarget::Steering : agent::InboxTarget::NextTurn;
-  if (tryEnqueueRunningTurn(user_visible_prompt, busy_target, attached_paths)) {
-    status_banner_ = actual_steer
-                         ? std::wstring(tr(L"已插话发送，将在当前步骤完成后注入",
-                                           L"Sent as steer; will inject after current step"))
-                         : std::wstring(tr(L"已加入排队队列，将在本轮结束后发送",
-                                           L"Queued; will send after current turn"));
+  if (!seed_goal_objective.has_value() &&
+      tryEnqueueRunningTurn(user_visible_prompt, busy_target, attached_paths)) {
+    showSidebarToast(
+        actual_steer
+            ? std::wstring(tr(L"已插话发送，将在当前步骤完成后注入",
+                              L"Sent as steer; will inject after current step"))
+            : std::wstring(tr(L"已加入排队队列，将在本轮结束后发送",
+                              L"Queued; will send after current turn")),
+        ToastTone::Neutral);
     notifyUiChanged();
     return;
   }
 
   // 空闲态且 QueueDock 仍有停止后保留的排队消息时，优先按 FIFO 启动首条非 steering 排队项，避免隐藏插话项被误升格为主轮次
-  if (!queued_prompts_.empty()) {
+  if (!seed_goal_objective.has_value() && !queued_prompts_.empty()) {
     QueuedPromptItem appended;
     appended.text = utf::utf8ToWide(user_visible_prompt);
     appended.steering = false;
@@ -1064,19 +816,6 @@ void AppController::dispatchPromptTurn(std::string prompt,
     return;
   }
 
-  // 仅对未被多模态图像块编码的普通文件追加 [Attached files] 路径清单给模型
-  if (!attached_paths.empty()) {
-    std::string non_img_block;
-    for (const auto& p : attached_paths) {
-      if (!(vision_ok && isSupportedVisionImagePath(p))) {
-        non_img_block += "- " + utf::wideToUtf8(p) + "\n";
-      }
-    }
-    if (!non_img_block.empty()) {
-      prompt += "\n\n[Attached files]\n" + non_img_block;
-    }
-  }
-
   const std::string cwd_utf8 = utf::wideToUtf8(active_workspace_w_);
   const bool is_new_draft = active_session_id_.empty();
   const std::optional<bool> init_team_override = is_new_draft ? staged_team_mode_ : std::nullopt;
@@ -1085,6 +824,8 @@ void AppController::dispatchPromptTurn(std::string prompt,
   const std::string effective_perm = activeSessionPermissionMode();
   const bool has_pending_perm_override =
       !is_new_draft && pending_session_permission_overrides_.contains(active_session_id_);
+  const bool has_pending_model_override =
+      !is_new_draft && pending_session_model_overrides_.contains(active_session_id_);
   const int64_t prompt_ms = nowEpochMs();
 
   // 新建会话在 UI 线程立即预分配稳定 ID 与日志路径，防止秒切会话后丢身份或回写劫持当前视口
@@ -1097,6 +838,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
     staged_preset_introduce_ = false;
     staged_team_mode_.reset();
     staged_permission_mode_.reset();
+    staged_model_selection_.reset();
     active_session_id_ = pre_sid;
     active_log_path_ = pre_log;
     active_session_title_ = utf::utf8ToWide(init_title_utf8);
@@ -1106,6 +848,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
     active_session_preset_selectable_ = false;
     active_side_conversation_ids_.clear();
     active_session_permission_mode_ = effective_perm;
+    active_session_model_selection_ = cur_sel;
     dock_state_.bindDraftSession(pre_sid);
 
     SessionListRow row;
@@ -1143,6 +886,24 @@ void AppController::dispatchPromptTurn(std::string prompt,
       }
     }
     if (need_resort) rebuildWorkspaceGroups(known_workspaces_);
+  }
+  if (seed_goal_objective.has_value()) {
+    agent::GoalRecord g = active_goal_.has_value() && active_goal_->status != "completed"
+                              ? *active_goal_
+                              : agent::GoalRecord{};
+    if (g.id.empty()) {
+      g.id = "goal-" + crypto::randomUuidV4().substr(0, 8);
+      g.status = "active";
+      g.revision = 1;
+      g.rounds_used = 0;
+      g.max_rounds = agent::kDefaultMaxGoalRounds;
+      g.created_at_ms = prompt_ms;
+    } else {
+      ++g.revision;
+    }
+    g.objective = *seed_goal_objective;
+    g.updated_at_ms = prompt_ms;
+    active_goal_ = std::move(g);
   }
   if (auto pdesc = agent::AgentPresetRegistry::shared().find(preset); pdesc && !pdesc->allow_plan_mode) {
     plan_mode_ = false;
@@ -1214,7 +975,6 @@ void AppController::dispatchPromptTurn(std::string prompt,
   run->running = true;
   run->is_foreground_driver = true;
   run->started_at_ms = prompt_ms;
-  run->status_banner = std::wstring(tr(L"正在思考…", L"Thinking…"));
   if (is_new_draft) {
     run->pending_initial_prompt = origin_prompt_w;
     run->pending_initial_attachments = attached_paths;
@@ -1225,7 +985,6 @@ void AppController::dispatchPromptTurn(std::string prompt,
   }
   if (session_mgr_) session_mgr_->pinSession(target_sid);
 
-  status_banner_ = run->status_banner;
   notifyUiChanged();
 
   // 扫描用户消息中 @session:<id> 引用并在 UI 线程快照目标日志路径（最多 3 个跨会话引用）
@@ -1260,21 +1019,22 @@ void AppController::dispatchPromptTurn(std::string prompt,
 
   // 投递到按 target_sid 隔离的 SerialStrand：同会话严格串行，不同会话完全并发
   sessionStrandFor(target_sid)->post(
-      [self, run, prompt, target_sid, origin_prompt_w,
+      [self, run, prompt, target_sid, origin_prompt_w, cur_sel,
        attached_paths = std::move(attached_paths),
        ref_sessions = std::move(ref_sessions), target_log_path, cwd_utf8, cfg, plan, preset,
-       effective_perm, origin_staged_perm, has_pending_perm_override, init_team_override,
+       effective_perm, origin_staged_perm, has_pending_perm_override, has_pending_model_override,
+       init_team_override, seed_goal_objective = std::move(seed_goal_objective),
        is_new_draft, prompt_ms]() {
     const auto t_start = std::chrono::steady_clock::now();
 
     agent::AgentOptions opts;
-    opts.selection.provider = cfg.default_provider;
-    opts.selection.model = cfg.default_model;
-    opts.selection.reasoning_effort = cfg.default_reasoning_effort;
+    opts.selection = cur_sel;
     opts.max_steps_per_turn = cfg.max_agent_steps;
     opts.context_gov.auto_compact_trigger_tokens = cfg.auto_compact_tokens;
-    if (auto mdef = self->providers_->findModelDefinition(cfg.default_provider, cfg.default_model)) {
-      opts.selection.max_tokens = mdef->max_tokens;
+    if (opts.selection.max_tokens <= 0) {
+      if (auto mdef = self->providers_->findModelDefinition(cur_sel.provider, cur_sel.model)) {
+        opts.selection.max_tokens = mdef->max_tokens;
+      }
     }
     opts.workspace_root = cwd_utf8;
     opts.preset = preset;
@@ -1370,7 +1130,6 @@ void AppController::dispatchPromptTurn(std::string prompt,
         if (is_new_draft) {
           self->send_error_notices_[""] = SendErrorNotice{title_w, detail_w, is_danger};
         }
-        self->status_banner_ = summary_w;
         self->active_turn_start_ms_ = 0;
         restoreDraftOnUi();
         if (self->live_turn_prefix_.valid &&
@@ -1425,11 +1184,19 @@ void AppController::dispatchPromptTurn(std::string prompt,
         if (has_pending_perm_override) {
           loop->setPermissionPreset(effective_perm);
         }
+        if (has_pending_model_override) {
+          loop->setModelSelection(cur_sel);
+        }
         const std::string resolved_perm = loop->permissionPreset();
         const std::string resolved_preset = loop->options().preset;
-        self->postUi([self, target_sid, resolved_perm, resolved_preset, has_pending_perm_override]() {
+        const llm::ModelSelection resolved_sel = loop->options().selection;
+        self->postUi([self, target_sid, resolved_perm, resolved_preset, resolved_sel,
+                      has_pending_perm_override, has_pending_model_override]() {
           if (has_pending_perm_override) {
             self->pending_session_permission_overrides_.erase(target_sid);
+          }
+          if (has_pending_model_override) {
+            self->pending_session_model_overrides_.erase(target_sid);
           }
           if (!resolved_preset.empty()) {
             for (auto& r : self->sessions_) {
@@ -1441,6 +1208,10 @@ void AppController::dispatchPromptTurn(std::string prompt,
           }
           if (self->active_session_id_ == target_sid) {
             self->active_session_permission_mode_ = resolved_perm;
+            if (!resolved_sel.provider.empty() && !resolved_sel.model.empty()) {
+              self->active_session_model_selection_ = resolved_sel;
+              self->rebuildModelAndEffortOptions();
+            }
             if (!resolved_preset.empty()) {
               self->active_session_preset_id_ = resolved_preset;
               self->active_session_recorded_preset_ = resolved_preset;
@@ -1490,8 +1261,71 @@ void AppController::dispatchPromptTurn(std::string prompt,
 
     self->attachRunStreamObserver(run, loop, /*use_incremental_tail=*/true, tail_start_seq, skip_init_sp);
 
-    // 视觉模型下将用户附加的本地图像文件直接写入 AttachmentStore 并挂载到首轮 user/message
-    auto user_image_blocks = self->encodeImageAttachmentBlocks(attached_paths, opts.selection);
+    // /goal <objective> 创建或更新目标并立即启动 Round 1：同批写入 goal/change + 伴随 goal-criteria + command 审计
+    if (seed_goal_objective.has_value() && !seed_goal_objective->empty()) {
+      const std::string cmd_id = "cmd-" + crypto::randomUuidV4().substr(0, 8);
+      (void)loop->appendDomainEvent("command/run", {
+          {"commandId", cmd_id},
+          {"name", "goal"},
+          {"args", *seed_goal_objective},
+          {"input", "/goal " + *seed_goal_objective},
+      });
+      std::optional<agent::GoalRecord> persisted_goal;
+      auto gr = loop->mutateGoalEventBatch(
+          [&](const std::optional<agent::GoalRecord>& cur) -> std::vector<compat::SessionEvent> {
+            const int64_t now_ms = nowEpochMs();
+            agent::GoalRecord next;
+            std::string op;
+            if (cur.has_value() && cur->status != "completed") {
+              next = *cur;
+              next.objective = *seed_goal_objective;
+              next.status = "active";
+              ++next.revision;
+              next.updated_at_ms = std::max(next.updated_at_ms, now_ms);
+              op = "edit";
+            } else {
+              next.id = "goal-" + crypto::randomUuidV4().substr(0, 8);
+              next.objective = *seed_goal_objective;
+              next.status = "active";
+              next.revision = 1;
+              next.rounds_used = 0;
+              next.max_rounds = agent::kDefaultMaxGoalRounds;
+              next.created_at_ms = now_ms;
+              next.updated_at_ms = now_ms;
+              op = "create";
+            }
+            persisted_goal = next;
+            std::vector<compat::SessionEvent> batch;
+            batch.push_back({"goal/change", 0, next.updated_at_ms,
+                             agent::buildGoalChangeSnapshotData(op, next, next.updated_at_ms)});
+            if (!next.criteria.empty()) {
+              compat::SessionEvent cev;
+              cev.type = std::string(agent::kGoalCriteriaEventType);
+              cev.time_ms = next.updated_at_ms;
+              cev.ignorable = true;
+              cev.data = agent::buildGoalCriteriaEventData(next, next.updated_at_ms);
+              batch.push_back(std::move(cev));
+            }
+            return batch;
+          });
+      const bool goal_ok = gr.ok() && gr.value();
+      (void)loop->appendDomainEvent("command/done", {
+          {"commandId", cmd_id},
+          {"kind", goal_ok ? "ok" : "error"},
+          {"text", goal_ok ? ("Goal set: " + *seed_goal_objective) : "Failed to set goal"},
+      });
+      if (goal_ok) {
+        loop->setGoalArmed(true);
+        if (persisted_goal.has_value()) {
+          self->postUi([self, sid, g = *persisted_goal]() {
+            if (self->active_session_id_ == sid) self->active_goal_ = g;
+          }, el::PostScope::Recompose);
+        }
+      }
+    }
+
+    // 图片与非图片附件统一通过 AttachmentStore 落盘为标准 Image / File ContentBlock
+    auto user_att_blocks = self->encodeAttachmentBlocks(attached_paths, loop->options().selection);
     std::string effective_prompt =
         ref_sessions.empty()
             ? prompt
@@ -1514,7 +1348,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
     }
 
     if (!stop_before_start) {
-      loop->enqueueMessage(effective_prompt, agent::InboxTarget::NextTurn, std::move(user_image_blocks));
+      loop->enqueueMessage(effective_prompt, agent::InboxTarget::NextTurn, std::move(user_att_blocks));
     }
     while (true) {
       std::vector<SessionRunState::PreAttachInboxItem> pre_items;
@@ -1683,16 +1517,6 @@ void AppController::dispatchPromptTurn(std::string prompt,
         }
       }
     }
-    bool has_plan_review_card = false;
-    if (!turn_failed) {
-      for (auto it = final_projected.items.rbegin(); it != final_projected.items.rend(); ++it) {
-        if (it->kind == ChatDisplayItem::Kind::User) break;
-        if (it->tool_has_plan_review) {
-          has_plan_review_card = true;
-          break;
-        }
-      }
-    }
     const bool user_msg_admitted = !final_admitted_ids.empty();
     bool has_visible_error_item = false;
     if (turn_failed && user_msg_admitted) {
@@ -1705,11 +1529,12 @@ void AppController::dispatchPromptTurn(std::string prompt,
       }
     }
 
-    self->postUi([self, run, sid, restoreDraftOnUi, final_ep, final_is_full_view,
+    const std::string turn_provider = loop->options().selection.provider;
+    self->postUi([self, run, sid, turn_provider, restoreDraftOnUi, final_ep, final_is_full_view,
                   final_index = std::move(final_index), view = std::move(final_projected),
                   final_admitted_ids = std::move(final_admitted_ids), final_banner,
                   error_title = std::move(error_title), error_detail = std::move(error_detail),
-                  stats, turn_failed, turn_cancelled, has_plan_review_card, has_visible_error_item,
+                  stats, turn_failed, turn_cancelled, has_visible_error_item,
                   user_msg_admitted, quota_hit, quota_detail = std::move(quota_detail)]() mutable {
       {
         std::scoped_lock rlk(run->mu);
@@ -1734,7 +1559,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
       self->updateSidebarPendingInteractionBadges();
 
       if (quota_hit) {
-        const bool acct = self->providers_ && self->providers_->routeUsesAccountBilling(self->config_.default_provider);
+        const bool acct = self->providers_ && self->providers_->routeUsesAccountBilling(turn_provider);
         self->quota_notice_ = {true, false, acct, std::move(quota_detail)};
       } else if (!turn_failed && self->active_session_id_ == sid) {
         self->quota_notice_.visible = false;
@@ -1752,7 +1577,6 @@ void AppController::dispatchPromptTurn(std::string prompt,
           r.running_bg = false;
           r.running_subagents = 0;
           r.failed = turn_failed;
-          r.pending_interaction = has_plan_review_card ? "plan" : "";
           r.modified_ms = nowEpochMs();
           self->bumpSidebarSearchRev();
           if (self->active_session_id_ != sid && !turn_failed &&
@@ -1794,7 +1618,6 @@ void AppController::dispatchPromptTurn(std::string prompt,
       } else {
         self->reloadActiveSessionProjectionAsync();
       }
-      self->status_banner_ = final_banner;
       if (turn_failed && !turn_cancelled && !quota_hit && !has_visible_error_item) {
         self->showSidebarToast(final_banner, ToastTone::Warning);
         if (!user_msg_admitted) {
@@ -1809,27 +1632,58 @@ void AppController::stopActiveTurn() {
   stopSessionById(active_session_id_, "user stopped");
 }
 
-void AppController::compactActiveSession() {
-  if (update_install_locked_ || isAgentRunning() || active_session_id_.empty()) return;
-  const std::string target_sid = active_session_id_;
-  std::shared_ptr<agent::AgentLoop> ag = findLiveAgentFor(target_sid);
-  if (!ag) {
-    showSidebarToast(std::wstring(tr(L"当前会话尚未激活对话引擎，发送消息后可执行压缩",
-                                     L"No active session runtime to compact yet")),
+void AppController::compactActiveSession(std::string focus_instructions) {
+  compactSessionById(active_session_id_, std::move(focus_instructions));
+}
+
+void AppController::compactSessionById(std::string target_sid, std::string focus_instructions) {
+  if (update_install_locked_) {
+    showSidebarToast(std::wstring(tr(L"正在准备重启安装更新…", L"Preparing to restart for update…")),
+                     ToastTone::Warning);
+    return;
+  }
+  if (target_sid.empty()) {
+    showSidebarToast(std::wstring(tr(L"暂无可压缩的对话历史", L"No conversation history to compact")),
+                     ToastTone::Neutral);
+    return;
+  }
+  if (isSessionRunningLive(target_sid)) {
+    showSidebarToast(std::wstring(tr(L"当前会话正在执行中，请等待本轮结束后再压缩",
+                                     L"Session is running; wait for the turn to finish before compacting")),
+                     ToastTone::Warning);
+    return;
+  }
+
+  std::filesystem::path log_path;
+  std::string cwd_utf8 = utf::wideToUtf8(active_workspace_w_);
+  std::string preset = active_session_preset_id_;
+  if (target_sid == active_session_id_) {
+    log_path = active_log_path_;
+  } else {
+    for (const auto& r : sessions_) {
+      if (r.id == target_sid) {
+        log_path = r.log_path;
+        if (!r.cwd.empty()) cwd_utf8 = r.cwd;
+        if (!r.agent_preset.empty()) preset = r.agent_preset;
+        break;
+      }
+    }
+  }
+  if (log_path.empty() && !findLiveAgentFor(target_sid)) {
+    showSidebarToast(std::wstring(tr(L"暂无可压缩的对话历史", L"No conversation history to compact")),
                      ToastTone::Neutral);
     return;
   }
 
+  // UI 线程预占运行槽并 pin 会话，支持冷会话经重维护通道挂载压缩；attach 完成前暂不开放直投
   auto run = std::make_shared<SessionRunState>();
   run->session_id = target_sid;
-  run->log_path = active_log_path_;
-  run->workspace_utf8 = utf::wideToUtf8(active_workspace_w_);
-  run->loop = ag;
+  run->log_path = log_path;
+  run->workspace_utf8 = cwd_utf8;
   run->running = true;
   run->is_foreground_driver = true;
-  run->primary_enqueued = true;
+  run->primary_enqueued = false;
   run->started_at_ms = nowEpochMs();
-  run->status_banner = std::wstring(tr(L"正在压缩历史上下文…", L"Compacting context…"));
   {
     std::scoped_lock lk(active_runs_mu_);
     active_runs_[target_sid] = run;
@@ -1841,39 +1695,162 @@ void AppController::compactActiveSession() {
       break;
     }
   }
-  status_banner_ = run->status_banner;
+  showSidebarToast(std::wstring(tr(L"正在压缩历史上下文…", L"Compacting context…")), ToastTone::Neutral);
   notifyUiChanged();
 
+  const llm::ModelSelection sel = modelSelectionForSession(target_sid);
+  const compat::NativeUiConfig cfg = config_;
   auto self = shared_from_this();
-  sessionStrandFor(target_sid)->post([self, target_sid, ag, run]() {
-    auto res = ag->compactHistory("", self->app_stop_.get_token());
-    // 若压缩未被取消且用户在压缩期间排队了后续提问，压缩完成后立即接续驱动执行，避免消息滞留
+  sessionStrandFor(target_sid)->post(
+      [self, target_sid, log_path, cwd_utf8, preset, sel, cfg, run,
+       focus = std::move(focus_instructions)]() mutable {
+    // 统一 RAII 守卫：无论正常结束、早退还是异常，均确保解绑流观测器、清理运行槽并解除 pinSession
+    struct CompactRunGuard {
+      std::shared_ptr<AppController> ctrl;
+      std::string sid;
+      std::shared_ptr<SessionRunState> run;
+      bool stream_attached = false;
+      bool released = false;
+      void release() {
+        if (released) return;
+        released = true;
+        if (stream_attached) {
+          ctrl->detachRunStreamObserver(run);
+          stream_attached = false;
+        }
+        {
+          std::scoped_lock rlk(run->mu);
+          run->running = false;
+          run->primary_enqueued = false;
+        }
+        {
+          std::scoped_lock lk(ctrl->active_runs_mu_);
+          if (auto it = ctrl->active_runs_.find(sid); it != ctrl->active_runs_.end() && it->second == run) {
+            ctrl->active_runs_.erase(it);
+          }
+        }
+        if (ctrl->session_mgr_) ctrl->session_mgr_->unpinSession(sid);
+      }
+      ~CompactRunGuard() { release(); }
+    } guard{self, target_sid, run};
+
+    auto attached = self->attachExistingAgentOnStrand(target_sid, log_path, cwd_utf8, preset, sel, cfg);
+    if (!attached) {
+      guard.release();
+      const std::wstring err_w = utf::utf8ToWide(attached.error().message);
+      self->postUi([self, target_sid, err_w]() {
+        for (auto& r : self->sessions_) {
+          if (r.id == target_sid) { r.running_bg = false; break; }
+        }
+        self->showSidebarToast(std::wstring(self->tr(L"压缩失败: ", L"Compact failed: ")) + err_w,
+                               ToastTone::Warning);
+      }, el::PostScope::Recompose);
+      return;
+    }
+
+    auto ag = attached.value();
+    const std::filesystem::path eff_log = !ag->logPath().empty() ? ag->logPath() : log_path;
+    bool stop_before_start = false;
+    {
+      std::scoped_lock rlk(run->mu);
+      run->loop = ag;
+      run->log_path = eff_log;
+      stop_before_start = run->stop_before_attach;
+      run->stop_before_attach = false;
+    }
+    // 排空 attach 前暂存的插话/排队消息（保持 FIFO 并同步真实 ID），随后再置 primary_enqueued = true
+    while (true) {
+      std::vector<SessionRunState::PreAttachInboxItem> pre_items;
+      {
+        std::scoped_lock rlk(run->mu);
+        if (run->pre_attach_inbox.empty()) {
+          if (run->stop_before_attach) {
+            stop_before_start = true;
+            run->stop_before_attach = false;
+          }
+          run->primary_enqueued = !stop_before_start;
+          break;
+        }
+        pre_items.swap(run->pre_attach_inbox);
+      }
+      for (auto& pre : pre_items) {
+        std::string real_id = ag->enqueueMessage(std::move(pre.llm_text), pre.target, std::move(pre.blocks));
+        if (!pre.attachments.empty()) {
+          std::scoped_lock rlk(run->mu);
+          run->queued_attachments[real_id] = std::move(pre.attachments);
+        }
+        self->postUi([self, target_sid, pre_id = std::move(pre.id), real_id = std::move(real_id)]() {
+          if (self->active_session_id_ != target_sid) return;
+          for (auto& q : self->queued_prompts_) {
+            if (q.id == pre_id) {
+              q.id = real_id;
+              break;
+            }
+          }
+        }, el::PostScope::CallbackOnly);
+      }
+    }
+    if (stop_before_start) {
+      ag->cancel({agent::AgentCancelCause::Kind::User, "user stopped"}, /*keep_inbox=*/true);
+      guard.release();
+      self->postUi([self, target_sid]() {
+        for (auto& r : self->sessions_) {
+          if (r.id == target_sid) { r.running_bg = false; break; }
+        }
+        self->invalidateCachedTailView(target_sid);
+        if (self->active_session_id_ != target_sid) {
+          self->scheduleIdleSessionRelease(target_sid);
+        } else {
+          self->reloadActiveSessionProjectionAsync();
+        }
+        self->showSidebarToast(std::wstring(self->tr(L"已取消压缩", L"Compaction cancelled")),
+                               ToastTone::Warning);
+      }, el::PostScope::Recompose);
+      return;
+    }
+
+    self->attachRunStreamObserver(run, ag, /*use_incremental_tail=*/false, 0, false);
+    guard.stream_attached = true;
+
+    const std::string cmd_id = "cmd-" + crypto::randomUuidV4().substr(0, 8);
+    (void)ag->appendDomainEvent("command/run", {
+        {"commandId", cmd_id},
+        {"name", "compact"},
+        {"args", focus},
+        {"input", focus.empty() ? "/compact" : ("/compact " + focus)},
+    });
+
+    agent::CompactOptions copts;
+    copts.focus_instructions = focus;
+    copts.source_command_id = cmd_id;
+    auto res = ag->compactHistoryWithOptions(copts, self->app_stop_.get_token());
+
+    const bool compact_cancelled = !res && res.error().domain == ErrorDomain::Cancelled;
+    const bool compact_ok = static_cast<bool>(res);
+    const bool did_compact = compact_ok && res.value();
+    (void)ag->appendDomainEvent("command/done", {
+        {"commandId", cmd_id},
+        {"kind", compact_ok ? "ok" : "error"},
+        {"text", did_compact ? "Context compacted"
+                             : (compact_ok ? "No conversation history to compact" : res.error().message)},
+    });
+
+    // 若压缩未被取消且用户在压缩期间排队了后续提问，压缩完成后立即接续驱动执行
     bool ran_queued_turns = false;
     bool queued_cancelled = false;
     Result<void> queued_res = Result<void>::success();
-    const bool compact_cancelled = !res && res.error().domain == ErrorDomain::Cancelled;
     if (!self->app_stop_.stop_requested() && !compact_cancelled &&
         !ag->wasLastTurnCancelled() && ag->hasPendingTurnWork()) {
-      self->attachRunStreamObserver(run, ag, false, 0, false);
       while (!self->app_stop_.stop_requested() && !ag->wasLastTurnCancelled() && ag->hasPendingTurnWork()) {
         ran_queued_turns = true;
         queued_res = ag->runPendingTurns(self->app_stop_.get_token());
         if (!queued_res) break;
       }
       queued_cancelled = ag->wasLastTurnCancelled();
-      self->detachRunStreamObserver(run);
     }
-    {
-      std::scoped_lock rlk(run->mu);
-      run->running = false;
-    }
-    {
-      std::scoped_lock lk(self->active_runs_mu_);
-      if (auto it = self->active_runs_.find(target_sid); it != self->active_runs_.end() && it->second == run) {
-        self->active_runs_.erase(it);
-      }
-    }
-    if (self->session_mgr_) self->session_mgr_->unpinSession(target_sid);
+    guard.release();
+    if (!eff_log.empty()) self->invalidateCachedSessionIndex(eff_log);
+
     self->postUi([self, target_sid, res, ran_queued_turns, queued_cancelled, queued_res]() {
       for (auto& r : self->sessions_) {
         if (r.id == target_sid) {
@@ -1881,33 +1858,37 @@ void AppController::compactActiveSession() {
           break;
         }
       }
-      if (self->active_session_id_ != target_sid) {
+      self->invalidateCachedTailView(target_sid);
+      const bool still_active = (self->active_session_id_ == target_sid);
+      if (!still_active) {
         self->scheduleIdleSessionRelease(target_sid);
-        return;
-      }
-      self->streaming_text_.clear();
-      self->streaming_reasoning_.clear();
-      self->viewport_stream_epoch_ = 0;
-      self->viewport_synced_text_bytes_ = 0;
-      self->viewport_synced_reasoning_bytes_ = 0;
-      self->active_turn_start_ms_ = 0;
-      if (ran_queued_turns) {
-        if (!queued_cancelled) self->queued_prompts_.clear();
-        self->reloadActiveSessionProjectionAsync();
-        if (!queued_res && queued_res.error().domain != ErrorDomain::Cancelled) {
-          self->status_banner_ = std::wstring(self->tr(L"执行失败: ", L"Run failed: ")) +
-                                 utf::utf8ToWide(queued_res.error().message);
-        } else {
-          self->status_banner_ = std::wstring(self->tr(L"就绪", L"Ready"));
-        }
-      } else if (res) {
-        self->reloadActiveSessionProjectionAsync();
-        self->status_banner_ = std::wstring(self->tr(L"历史上下文已压缩", L"Context compacted"));
-      } else if (res.error().domain == ErrorDomain::Cancelled) {
-        self->status_banner_ = std::wstring(self->tr(L"已取消压缩", L"Compaction cancelled"));
       } else {
-        self->status_banner_ = std::wstring(self->tr(L"压缩失败: ", L"Compact failed: ")) +
-                               utf::utf8ToWide(res.error().message);
+        self->streaming_text_.clear();
+        self->streaming_reasoning_.clear();
+        self->viewport_stream_epoch_ = 0;
+        self->viewport_synced_text_bytes_ = 0;
+        self->viewport_synced_reasoning_bytes_ = 0;
+        self->active_turn_start_ms_ = 0;
+        if (ran_queued_turns && !queued_cancelled) self->queued_prompts_.clear();
+        self->reloadActiveSessionProjectionAsync();
+      }
+      if (ran_queued_turns && !queued_res && queued_res.error().domain != ErrorDomain::Cancelled) {
+        self->showSidebarToast(
+            std::wstring(self->tr(L"执行失败: ", L"Run failed: ")) + utf::utf8ToWide(queued_res.error().message),
+            ToastTone::Warning);
+      } else if (res && res.value()) {
+        self->showSidebarToast(std::wstring(self->tr(L"历史上下文已压缩", L"Context compacted")),
+                               ToastTone::Success);
+      } else if (res && !res.value()) {
+        self->showSidebarToast(std::wstring(self->tr(L"暂无可压缩的对话历史", L"No conversation history to compact")),
+                               ToastTone::Neutral);
+      } else if (res.error().domain == ErrorDomain::Cancelled) {
+        self->showSidebarToast(std::wstring(self->tr(L"已取消压缩", L"Compaction cancelled")),
+                               ToastTone::Warning);
+      } else {
+        self->showSidebarToast(
+            std::wstring(self->tr(L"压缩失败: ", L"Compact failed: ")) + utf::utf8ToWide(res.error().message),
+            ToastTone::Warning);
       }
     }, el::PostScope::Recompose);
   });
@@ -1920,6 +1901,7 @@ void AppController::resolveApproval(bool approved, std::string reason, bool alwa
 }
 
 void AppController::resolveUserQuestion(bool cancelled, std::vector<std::vector<std::string>> answers) {
+  clearPlanReviewUiState(active_session_id_);
   interaction_gate_->resolveUserQuestion(cancelled, std::move(answers), active_session_id_);
   updateSidebarPendingInteractionBadges();
   notifyUiChanged();
@@ -1928,49 +1910,6 @@ void AppController::resolveUserQuestion(bool cancelled, std::vector<std::vector<
 void AppController::resolveSshTofuQuestion(bool trust) {
   interaction_gate_->resolveSshTofuQuestion(trust);
   updateSidebarPendingInteractionBadges();
-  notifyUiChanged();
-}
-
-void AppController::approvePlanAndExecute() {
-  if (update_install_locked_ || isAgentRunning()) return;
-  if (auto pr = pendingPlanReview(); pr.has_value() && !active_session_id_.empty()) {
-    dismissed_plan_ids_[active_session_id_] = pr->item_stable_id;
-  }
-  for (auto& r : sessions_) {
-    if (r.id == active_session_id_ && r.pending_interaction == "plan") {
-      r.pending_interaction.clear();
-      break;
-    }
-  }
-  if (plan_mode_) {
-    plan_mode_ = false;
-    if (auto ag = findLiveAgentFor(active_session_id_)) ag->setPlanMode(false);
-  }
-  // 直接经显式参数提交通道发送批准指令，完全不触碰用户草稿与待发附件
-  dispatchPromptTurn(
-      utf::wideToUtf8(tr(
-          L"实施方案已批准，请严格按照该计划开始执行实现。",
-          L"The implementation plan is approved. Please proceed with execution according to the plan.")),
-      {}, false);
-}
-
-void AppController::requestPlanRevision(std::wstring feedback) {
-  if (update_install_locked_) return;
-  if (!plan_mode_) {
-    plan_mode_ = true;
-    if (auto ag = findLiveAgentFor(active_session_id_)) ag->setPlanMode(true);
-  }
-  if (auto pr = pendingPlanReview(); pr.has_value() && !active_session_id_.empty()) {
-    dismissed_plan_ids_[active_session_id_] = pr->item_stable_id;
-  }
-  if (!feedback.empty()) {
-    dispatchPromptTurn(utf::wideToUtf8(feedback), {}, false);
-    return;
-  }
-  if (composer_draft_.empty()) {
-    composer_draft_ = std::wstring(tr(L"请按以下意见调整方案：", L"Please revise the plan as follows: "));
-  }
-  status_banner_ = std::wstring(tr(L"请在底部输入框补充方案修改意见后发送", L"Type your plan feedback in the composer below"));
   notifyUiChanged();
 }
 

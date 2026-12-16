@@ -261,6 +261,11 @@ void AppController::cacheCurrentSessionTailSnapshot() {
   snap.environment_id = active_environment_id_;
   snap.environment_cwd = active_environment_cwd_;
   snap.permission_preset = active_session_permission_mode_;
+  const auto cur_sel = activeModelSelection();
+  snap.active_provider = cur_sel.provider;
+  snap.active_model = cur_sel.model;
+  snap.active_reasoning_effort = cur_sel.reasoning_effort;
+  snap.plan_mode = plan_mode_;
   snap.recorded_preset = active_session_recorded_preset_.value_or("");
   snap.preset_selectable = active_session_preset_selectable_;
   snap.side_conversation_ids = active_side_conversation_ids_;

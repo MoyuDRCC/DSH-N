@@ -90,6 +90,68 @@ struct Message {
   bool is_error = false;     // Tool role only
 };
 
+// 将 File 附件块投影为确定性只读路径句柄文本（与原版 llm/content.ts fileHandleText 对齐）
+inline std::string fileHandleText(const ContentBlock& block,
+                                  std::optional<std::string_view> readonly_world_path) {
+  const std::string name = block.file_name.empty() ? std::string{"file"} : block.file_name;
+  const std::string quoted_name =
+      nlohmann::json(name).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+  const int64_t bytes = block.file_bytes >= 0 ? block.file_bytes : 0;
+
+  std::string_view hash_sv = block.image_hash;
+  if (hash_sv.size() >= 7 &&
+      (hash_sv.starts_with("sha256:") || hash_sv.starts_with("SHA256:"))) {
+    hash_sv.remove_prefix(7);
+  }
+  std::string digest8;
+  digest8.reserve(8);
+  for (size_t i = 0; i < hash_sv.size() && digest8.size() < 8; ++i) {
+    const unsigned char c = static_cast<unsigned char>(hash_sv[i]);
+    digest8.push_back(static_cast<char>((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c));
+  }
+
+  std::string identity = "File ";
+  identity.append(quoted_name);
+  identity.append(" (");
+  identity.append(std::to_string(bytes));
+  identity.append(" bytes, sha256:");
+  identity.append(digest8);
+  identity.push_back(')');
+
+  if (readonly_world_path.has_value() && !readonly_world_path->empty()) {
+    const std::string quoted_path = nlohmann::json(std::string(*readonly_world_path))
+                                        .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    return "[" + identity + ": verbatim read-only copy saved at " + quoted_path +
+           ". Read that path with your file tools if its contents are needed.]";
+  }
+  return "[" + identity +
+         " was uploaded, but the current execution environment cannot access a readable path. "
+         "Report that limitation if its contents are needed; do not claim to have read it.]";
+}
+
+using FileWorldPathResolver = std::function<std::optional<std::string>(const ContentBlock&)>;
+
+// 原地将消息序列中的 File 附件块投影为纯文本只读路径句柄（严守分层，由上层注入路径解析回调）
+inline void projectFilesToText(std::vector<Message>& messages, const FileWorldPathResolver& resolver) {
+  for (auto& msg : messages) {
+    for (auto& blk : msg.content) {
+      if (blk.type != ContentBlock::Type::File) continue;
+      std::optional<std::string> resolved;
+      if (resolver) {
+        resolved = resolver(blk);
+      }
+      std::optional<std::string_view> path_view;
+      if (resolved.has_value() && !resolved->empty()) {
+        path_view = *resolved;
+      }
+      ContentBlock text_blk;
+      text_blk.type = ContentBlock::Type::Text;
+      text_blk.text = fileHandleText(blk, path_view);
+      blk = std::move(text_blk);
+    }
+  }
+}
+
 struct ToolSchema {
   std::string name;
   std::string description;
@@ -132,6 +194,7 @@ struct GenerateRequest {
   bool disable_internal_retry = false;  // 由 AgentLoop 顶层接管并落盘单次尝试与重试事件时置 true
   DeepSeekHarnessExt deepseek_ext;
   std::function<void(std::string)> on_prefix_digest;  // Anthropic Messages 请求前缀摘要回调（用于签名绑定）
+  FileWorldPathResolver resolve_file_world_path;      // 可选：将 File 附件块解析为当前执行世界只读路径
 };
 
 struct StreamChunk {

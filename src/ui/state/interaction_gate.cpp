@@ -95,6 +95,16 @@ void InteractionGate::collectPendingSessions(std::unordered_set<std::string>& ap
   }
 }
 
+std::unordered_set<std::string> InteractionGate::pendingPlanReviewSessionIds() const {
+  std::unordered_set<std::string> plan_sids;
+  for (const auto& [sid, opt] : pending_questions_) {
+    if (opt.has_value() && !isGlobalInteractionSession(sid) && isPlanReviewQuestion(*opt)) {
+      plan_sids.insert(sid);
+    }
+  }
+  return plan_sids;
+}
+
 bool InteractionGate::requestApproval(const agent::ToolPreExecuteContext& pre,
                                       std::string& deny_reason,
                                       std::stop_token app_stop) {
@@ -250,11 +260,12 @@ agent::UserQuestionResponse InteractionGate::askQuestions(
         std::scoped_lock slk(self->question_mu_);
         if (wait->ready) return;
       }
+      const bool is_plan_review = isPlanReviewQuestion(pq);
       self->pending_questions_[sid] = std::move(pq);
       if (self->on_banner_) {
         self->on_banner_(sid, isGlobalInteractionSession(sid)
                                   ? L"等待确认 SSH 主机密钥指纹…"
-                                  : L"等待回答澄清问题…");
+                                  : (is_plan_review ? L"等待审阅执行方案…" : L"等待回答澄清问题…"));
       }
     });
   }
@@ -285,8 +296,11 @@ agent::UserQuestionResponse InteractionGate::askQuestions(
           it != self->pending_questions_.end() && it->second.has_value() && it->second->req_seq == req_seq) {
         PendingUserQuestion withdrawn = std::move(*it->second);
         self->pending_questions_.erase(it);
-        // 提问被超时/PTC 截止/外部停止撤回时通知宿主保留未提交草稿到输入框（全局 ssh-tofu 不写入聊天草稿）
-        if (self->on_question_withdrawn_ && !isGlobalInteractionSession(withdrawn.session_id)) {
+        // 提问被超时/PTC 截止/外部停止撤回时通知宿主保留未提交草稿到输入框
+        // 全局 ssh-tofu 与 plan-review 同步方案审阅跳过草稿回灌，避免把整篇 Markdown 方案灌入输入框
+        if (self->on_question_withdrawn_ &&
+            !isGlobalInteractionSession(withdrawn.session_id) &&
+            !isPlanReviewQuestion(withdrawn)) {
           self->on_question_withdrawn_(std::move(withdrawn.session_id),
                                        std::move(withdrawn.call_id),
                                        std::move(withdrawn.questions));
@@ -445,7 +459,9 @@ void InteractionGate::cancelPendingForSession(std::string_view session_id) {
     }
   }
   for (auto& wq : withdrawn_questions) {
-    if (on_question_withdrawn_ && !isGlobalInteractionSession(wq.session_id)) {
+    if (on_question_withdrawn_ &&
+        !isGlobalInteractionSession(wq.session_id) &&
+        !isPlanReviewQuestion(wq)) {
       on_question_withdrawn_(std::move(wq.session_id), std::move(wq.call_id), std::move(wq.questions));
     }
   }

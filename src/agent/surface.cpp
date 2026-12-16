@@ -472,9 +472,11 @@ nlohmann::json extractShadowReplayMetadata(const compat::SessionEvent& ev,
 
 bool isLightweightControlEvent(std::string_view type) noexcept {
   return type == "session/title" || type == "session/end-seed" ||
-         type == "agent-preset/selected" || type == "permission/preset" ||
+         type == "agent-preset/selected" || type == "model/selection" ||
+         type == "permission/preset" ||
          type == "sandbox/mode" || type == "approval/policy" ||
          type == "plan/mode" || type == "goal/update" || type == "goal/change" ||
+         type == "plugin:dsh-native/goal-criteria" ||
          type == "subagent/spawn" || type == "subagent/end" ||
          type == "subagent/catalog" ||
          type == "session-log-deepseek/delivery-accepted" ||

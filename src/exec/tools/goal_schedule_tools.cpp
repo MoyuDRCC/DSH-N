@@ -1,20 +1,14 @@
 #include "exec/tools/tool_registrars.h"
 
-#include "agent/goal_state.h"
-#include "base/crypto.h"
-#include "base/time_utils.h"
-#include "base/utf.h"
-
 #include <algorithm>
 #include <limits>
-#include <mutex>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 
 namespace dsh::exec::detail {
+
+void registerGoalTools(agent::ToolRegistry& registry, const BuiltinToolDeps& deps);
 
 namespace {
 
@@ -61,38 +55,6 @@ std::string buildTargetHelp(int new_session_interval_sec) {
          "such as a recurring report, and whenever the user asks for a new conversation.";
 }
 
-constexpr const char* kGoalGuidance =
-    "Use create_goal for multi-round autonomous objectives, update_goal to track met criteria and phase transitions, "
-    "and get_goal to inspect the latest revision before optimistic updates. Mark completed only when the objective "
-    "is actually achieved.";
-
-nlohmann::json goalRecordOutputSchema() {
-  return {
-      {"type", "object"},
-      {"additionalProperties", false},
-      {"properties", {
-          {"id", {{"type", "string"}}},
-          {"objective", {{"type", "string"}}},
-          {"status", {{"type", "string"},
-                      {"enum", nlohmann::json::array({"active", "completed", "paused", "blocked", "cancelled"})}}},
-          {"criteria", {{"type", "array"},
-                        {"items", {{"type", "object"},
-                                   {"additionalProperties", false},
-                                   {"properties", {
-                                       {"id", {{"type", "string"}}},
-                                       {"description", {{"type", "string"}}},
-                                       {"met", {{"type", "boolean"}}},
-                                   }},
-                                   {"required", nlohmann::json::array({"id", "description", "met"})}}}}},
-          {"roundsUsed", {{"type", "integer"}}},
-          {"maxRounds", {{"type", "integer"}}},
-          {"revision", {{"type", "integer"}}},
-          {"progressNote", {{"type", "string"}}},
-      }},
-      {"required", nlohmann::json::array({"id", "objective", "status", "criteria", "roundsUsed", "maxRounds", "revision", "progressNote"})},
-  };
-}
-
 nlohmann::json scheduleItemOutputSchema() {
   return {
       {"type", "object"},
@@ -107,45 +69,6 @@ nlohmann::json scheduleItemOutputSchema() {
       {"required", nlohmann::json::array({"id", "title", "prompt", "status"})},
   };
 }
-
-// 会话内 Goal 实时镜像缓存（保证同一步内连续 create_goal -> update_goal 立即可见，同时由会话日志持久化兜底）
-class LiveGoalMirror {
-public:
-  static LiveGoalMirror& shared() {
-    static LiveGoalMirror inst;
-    return inst;
-  }
-
-  std::optional<agent::GoalRecord> get(std::string_view session_id,
-                                       const std::shared_ptr<agent::SessionManager>& smgr) {
-    if (smgr) {
-      if (auto loop = smgr->findLiveSession(session_id)) {
-        auto replayed = loop->withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
-          return agent::reconstructActiveGoal(evs);
-        });
-        if (replayed) {
-          std::scoped_lock lk(mu_);
-          cache_[std::string(session_id)] = *replayed;
-          return replayed;
-        }
-      }
-    }
-    std::scoped_lock lk(mu_);
-    auto it = cache_.find(std::string(session_id));
-    if (it != cache_.end()) return it->second;
-    return std::nullopt;
-  }
-
-  void put(std::string_view session_id, const agent::GoalRecord& g) {
-    if (session_id.empty()) return;
-    std::scoped_lock lk(mu_);
-    cache_[std::string(session_id)] = g;
-  }
-
-private:
-  std::mutex mu_;
-  std::unordered_map<std::string, agent::GoalRecord> cache_;
-};
 
 agent::ScheduleTargetSpec resolveToolTargetChoice(std::string_view target_str,
                                                   const agent::ToolExecutionContext& ctx) {
@@ -601,217 +524,6 @@ private:
   std::shared_ptr<agent::ScheduleService> svc_;
 };
 
-// ---- 自主目标工具组 (get_goal / create_goal / update_goal) ----
-
-class GetGoalTool final : public agent::ITool {
-public:
-  explicit GetGoalTool(std::shared_ptr<agent::SessionManager> smgr) : smgr_(std::move(smgr)) {}
-  llm::ToolSchema schema() const override {
-    return {
-        "get_goal",
-        "Inspect the current autonomous goal and acceptance criteria for this session.",
-        {{"type", "object"}, {"properties", nlohmann::json::object()}},
-    };
-  }
-  nlohmann::json outputSchema() const override {
-    return {
-        {"type", "object"},
-        {"additionalProperties", false},
-        {"properties", {
-            {"goal", {{"oneOf", nlohmann::json::array({nlohmann::json{{"type", "null"}}, goalRecordOutputSchema()})}}},
-        }},
-        {"required", nlohmann::json::array({"goal"})},
-    };
-  }
-  bool isEnabled(const agent::ToolActivationContext& act) const noexcept override {
-    return act.delegation_depth == 0;
-  }
-  agent::ToolResult execute(const nlohmann::json&, const agent::ToolExecutionContext& ctx) override {
-    auto g = LiveGoalMirror::shared().get(ctx.session_id, smgr_.lock());
-    if (!g) {
-      agent::ToolResult tr{"(no active goal in this session)", false};
-      if (ctx.for_program) tr.program_value = nlohmann::json{{"goal", nullptr}};
-      return tr;
-    }
-    const nlohmann::json gj = g->toJson();
-    agent::ToolResult tr{gj.dump(2), false, gj};
-    if (ctx.for_program) tr.program_value = nlohmann::json{{"goal", gj}};
-    return tr;
-  }
-
-private:
-  std::weak_ptr<agent::SessionManager> smgr_;
-};
-
-class CreateGoalTool final : public agent::ITool {
-public:
-  llm::ToolSchema schema() const override {
-    return {
-        "create_goal",
-        "Create a multi-round autonomous goal with explicit acceptance criteria (automatically driven across turns until completed).",
-        {{"type", "object"},
-         {"properties", {
-             {"objective", {{"type", "string"}, {"description", "Clear end-state objective."}}},
-             {"criteria", {{"type", "array"}, {"items", {{"type", "string"}}}}},
-             {"max_rounds", {{"type", "integer"}, {"description", "Max autonomous continuation rounds (default 12)."}}},
-         }},
-         {"required", nlohmann::json::array({"objective"})}},
-    };
-  }
-  nlohmann::json outputSchema() const override {
-    return {
-        {"type", "object"},
-        {"additionalProperties", false},
-        {"properties", {{"goal", goalRecordOutputSchema()}}},
-        {"required", nlohmann::json::array({"goal"})},
-    };
-  }
-  std::string promptGuidance() const override { return kGoalGuidance; }
-  bool isConcurrencySafe(const nlohmann::json&) const noexcept override { return false; }
-  bool isEnabled(const agent::ToolActivationContext& act) const noexcept override {
-    return act.delegation_depth == 0;
-  }
-  agent::ToolResult execute(const nlohmann::json& args, const agent::ToolExecutionContext& ctx) override {
-    const int64_t ts_ms = nowEpochMs();
-    if (auto prev = LiveGoalMirror::shared().get(ctx.session_id, nullptr);
-        prev.has_value() && prev->status != "completed" && prev->status != "complete" &&
-        prev->status != "cancelled" && ctx.emit_session_event) {
-      agent::GoalRecord clearing = *prev;
-      ++clearing.revision;
-      ctx.emit_session_event("goal/change", agent::buildGoalClearData(clearing, ts_ms));
-    }
-    agent::GoalRecord g;
-    g.id = "goal-" + crypto::randomUuidV4().substr(0, 8);
-    g.objective = args.value("objective", std::string{});
-    while (!g.objective.empty() && (g.objective.front() == ' ' || g.objective.front() == '\t' || g.objective.front() == '\r' || g.objective.front() == '\n')) {
-      g.objective.erase(g.objective.begin());
-    }
-    while (!g.objective.empty() && (g.objective.back() == ' ' || g.objective.back() == '\t' || g.objective.back() == '\r' || g.objective.back() == '\n')) {
-      g.objective.pop_back();
-    }
-    if (g.objective.empty()) return {"'objective' cannot be empty", true};
-    g.status = "active";
-    g.max_rounds = std::clamp(args.value("max_rounds", 12), 1, 50);
-    g.revision = 1;
-    g.rounds_used = 0;
-    g.created_at_ms = ts_ms;
-    g.updated_at_ms = ts_ms;
-    if (args.contains("criteria") && args["criteria"].is_array()) {
-      int idx = 1;
-      for (const auto& item : args["criteria"]) {
-        if (item.is_string() && !item.get_ref<const std::string&>().empty()) {
-          g.criteria.push_back({"c" + std::to_string(idx++), item.get<std::string>(), false});
-        } else if (item.is_object()) {
-          g.criteria.push_back({
-              item.value("id", "c" + std::to_string(idx++)),
-              item.value("description", item.value("text", std::string{})),
-              item.value("met", false),
-          });
-        }
-      }
-    }
-    LiveGoalMirror::shared().put(ctx.session_id, g);
-    const nlohmann::json gj = g.toJson();
-    if (ctx.emit_session_event) {
-      ctx.emit_session_event("goal/change", agent::buildGoalChangeSnapshotData("create", g, ts_ms));
-    }
-    agent::ToolResult tr{
-        "Created active goal `" + g.id + "` with " + std::to_string(g.criteria.size()) +
-            " criterion/criteria (max_rounds=" + std::to_string(g.max_rounds) + ").",
-        false, gj};
-    if (ctx.for_program) tr.program_value = nlohmann::json{{"goal", gj}};
-    return tr;
-  }
-};
-
-class UpdateGoalTool final : public agent::ITool {
-public:
-  explicit UpdateGoalTool(std::shared_ptr<agent::SessionManager> smgr) : smgr_(std::move(smgr)) {}
-  llm::ToolSchema schema() const override {
-    return {
-        "update_goal",
-        "Mark goal acceptance criteria as met, record progress notes, or mark the goal completed/paused (supports optional optimistic CAS via expected_revision).",
-        {{"type", "object"},
-         {"properties", {
-             {"status", {{"type", "string"}, {"enum", nlohmann::json::array({"active", "completed", "paused", "cancelled"})}}},
-             {"met_criteria_ids", {{"type", "array"}, {"items", {{"type", "string"}}}}},
-             {"progress_note", {{"type", "string"}}},
-             {"expected_revision", {{"type", "integer"}, {"description", "Optional optimistic CAS revision check."}}},
-         }}},
-    };
-  }
-  nlohmann::json outputSchema() const override {
-    return {
-        {"type", "object"},
-        {"additionalProperties", false},
-        {"properties", {{"goal", goalRecordOutputSchema()}}},
-        {"required", nlohmann::json::array({"goal"})},
-    };
-  }
-  bool isConcurrencySafe(const nlohmann::json&) const noexcept override { return false; }
-  bool isEnabled(const agent::ToolActivationContext& act) const noexcept override {
-    return act.delegation_depth == 0;
-  }
-  agent::ToolResult execute(const nlohmann::json& args, const agent::ToolExecutionContext& ctx) override {
-    auto existing = LiveGoalMirror::shared().get(ctx.session_id, smgr_.lock());
-    if (!existing) return {"No active goal found in this session; call `create_goal` first.", true};
-    auto g = *existing;
-    if (args.contains("expected_revision") && args["expected_revision"].is_number_integer()) {
-      const int exp_rev = args["expected_revision"].get<int>();
-      if (exp_rev != g.revision) {
-        return {"GOAL_REVISION_CONFLICT: expected_revision=" + std::to_string(exp_rev) +
-                    " does not match current revision=" + std::to_string(g.revision) +
-                    ". Call `get_goal` to inspect latest state.",
-                true};
-      }
-    }
-    const std::string prev_status = g.status;
-    const int64_t ts_ms = std::max(g.updated_at_ms, nowEpochMs());
-    ++g.revision;
-    g.updated_at_ms = ts_ms;
-    if (g.created_at_ms <= 0) g.created_at_ms = ts_ms;
-    if (args.contains("met_criteria_ids") && args["met_criteria_ids"].is_array()) {
-      for (const auto& cid : args["met_criteria_ids"]) {
-        if (!cid.is_string()) continue;
-        for (auto& c : g.criteria) {
-          if (c.id == cid.get_ref<const std::string&>()) c.met = true;
-        }
-      }
-    }
-    if (args.contains("progress_note") && args["progress_note"].is_string()) {
-      g.progress_note = args["progress_note"].get<std::string>();
-    }
-    if (args.contains("status") && args["status"].is_string()) {
-      g.status = args["status"].get<std::string>();
-      if (g.status == "completed") {
-        for (auto& c : g.criteria) c.met = true;
-      }
-    }
-    LiveGoalMirror::shared().put(ctx.session_id, g);
-    const nlohmann::json gj = g.toJson();
-    if (ctx.emit_session_event) {
-      if (g.status == "cancelled") {
-        ctx.emit_session_event("goal/change", agent::buildGoalClearData(g, ts_ms));
-      } else {
-        std::string op = "edit";
-        if (g.status == "completed" && prev_status != "completed") op = "complete";
-        else if (g.status == "paused" && prev_status == "active") op = "pause";
-        else if (g.status == "active" && (prev_status == "paused" || prev_status == "blocked")) op = "resume";
-        else if (g.status == "blocked" && prev_status == "active") op = "block";
-        ctx.emit_session_event("goal/change", agent::buildGoalChangeSnapshotData(op, g, ts_ms));
-      }
-    }
-    agent::ToolResult tr{
-        "Updated goal `" + g.id + "` (status=" + g.status + ", revision=" + std::to_string(g.revision) + ").",
-        false, gj};
-    if (ctx.for_program) tr.program_value = nlohmann::json{{"goal", gj}};
-    return tr;
-  }
-
-private:
-  std::weak_ptr<agent::SessionManager> smgr_;
-};
-
 }  // namespace
 
 void registerGoalAndScheduleTools(agent::ToolRegistry& registry, const BuiltinToolDeps& deps) {
@@ -821,9 +533,7 @@ void registerGoalAndScheduleTools(agent::ToolRegistry& registry, const BuiltinTo
     registry.registerTool(std::make_shared<ScheduleViewTool>(deps.schedule_service));
     registry.registerTool(std::make_shared<ScheduleEditTool>(deps.schedule_service));
   }
-  registry.registerTool(std::make_shared<GetGoalTool>(deps.session_manager));
-  registry.registerTool(std::make_shared<CreateGoalTool>());
-  registry.registerTool(std::make_shared<UpdateGoalTool>(deps.session_manager));
+  registerGoalTools(registry, deps);
 }
 
 }  // namespace dsh::exec::detail

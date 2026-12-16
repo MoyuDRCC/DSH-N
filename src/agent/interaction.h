@@ -18,6 +18,8 @@ struct UserQuestionItem {
   std::string question;                 // 完整提问文本
   std::vector<QuestionOption> options;  // 候选选项（UI 自动提供“其他/自由输入”通道）
   bool multi_select = false;
+  std::string detail;                   // 可选完整详情正文（如 Plan 方案 Markdown）
+  std::string intent_kind;              // 可选交互意图标识（如 "plan-review"）
 };
 
 struct UserQuestionResponse {

@@ -371,6 +371,9 @@ void renderPermissionPicker(const std::shared_ptr<AppController>& ctrl, const Ds
   } else if (pmode == "danger-full-access" || (pmode == "auto" && !auto_review_on)) {
     perm_icon = DshIcon::PermFullAccess;
     perm_lbl = ctrl->tr(L"完全权限", L"Full access");
+  } else if (pmode == "custom") {
+    perm_icon = DshIcon::PermWorkspaceWrite;
+    perm_lbl = ctrl->tr(L"自定义权限", L"Custom");
   }
 
   // 对齐原版 PermissionSelect.tsx：含 read-only / workspace-write / auto (EXP) / danger-full-access 四档
@@ -550,9 +553,10 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl, const D
   std::wstring cur_badge_text;
   std::string cur_badge_tone;
   const bool has_cur_badge = ctrl->currentModelBadge(cur_badge_text, cur_badge_tone);
-  const std::string cur_provider = ctrl->config().default_provider;
-  const std::string cur_model = ctrl->config().default_model;
-  const std::string cur_effort = ctrl->config().default_reasoning_effort;
+  const auto cur_sel = ctrl->activeModelSelection();
+  const std::string cur_provider = cur_sel.provider;
+  const std::string cur_model = cur_sel.model;
+  const std::string cur_effort = cur_sel.reasoning_effort;
   const std::wstring_view cur_effort_lbl = effortDisplayLabel(cur_effort, en);
 
   el::ui::Key(0xD512u, [&]() {
@@ -725,9 +729,10 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl, const D
                 if ((ev.vk == el::Key::kEnter || (ev.vk == el::Key::kTab && !ev.shift)) && !flat_models.empty()) {
                   const int idx = std::clamp(kb_idx.peek(), 0, static_cast<int>(flat_models.size()) - 1);
                   if (hide_fn.peek() && *hide_fn.peek()) (*hide_fn.peek())();
-                  // 切换模型时清空旧模型的推理深度，避免不兼容的 effort 泄漏到新模型
+                  // 切换模型时若新模型兼容当前思考强度则保留，否则回落到该模型默认档位
                   ctrl->setModelSelection(flat_models[static_cast<size_t>(idx)].provider_id,
-                                          flat_models[static_cast<size_t>(idx)].model_id, {});
+                                          flat_models[static_cast<size_t>(idx)].model_id,
+                                          {}, /*preserve_effort_if_compatible=*/true);
                   ev.stop();
                   return true;
                 }
@@ -792,7 +797,7 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl, const D
                                     is_kb, false, pal, 34.f,
                                     [ctrl, hide_fn, pid = m->provider_id, mid = m->model_id]() {
                                       if (hide_fn.peek() && *hide_fn.peek()) (*hide_fn.peek())();
-                                      ctrl->setModelSelection(pid, mid, {});
+                                      ctrl->setModelSelection(pid, mid, {}, /*preserve_effort_if_compatible=*/true);
                                     },
                                     [&]() {
                                       // 对齐原版 ModelSelect.tsx：下拉菜单项中徽章位于模型名称之后
@@ -866,11 +871,8 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl, const D
                       if (def_sel) renderVecIcon(L"check", 14.f, pal.text_primary);
                     });
               }
-              const bool is_deepseek_provider =
-                  (cur_provider == "deepseek" || cur_provider == "deepseek-account" || cur_provider.starts_with("deepseek"));
               for (const auto& eo : ctrl->effortSelectOptions()) {
                 const std::string val_u8 = utf::wideToUtf8(eo.value);
-                if (is_deepseek_provider && val_u8 == "off") continue;
                 const bool is_sel = (val_u8 == cur_effort);
                 const std::wstring_view nice_lbl = effortDisplayLabel(val_u8, en);
                 renderMenuRow(

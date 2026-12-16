@@ -29,6 +29,8 @@ public:
       std::string_view sandbox_permissions);
 
   Result<std::filesystem::path> resolveWorkspacePath(std::string_view raw_path, bool for_write) const override;
+  // 本机执行世界可直接访问宿主路径
+  std::optional<std::string> processPathFromHostPath(std::string_view host_path) const override;
   Result<agent::WorldFileStamp> statFile(std::string_view resolved_world_path) override;
   Result<std::shared_ptr<agent::ManagedProcess>> spawnProcess(const agent::ProcessRequest& req,
                                                               std::stop_token stop = {}) override;

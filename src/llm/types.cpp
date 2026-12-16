@@ -333,7 +333,8 @@ int64_t estimateMessageTokens(const Message& msg, bool model_supports_images) no
         total += estimateImageBlockTokens(b, model_supports_images);
         break;
       case ContentBlock::Type::File:
-        total += 64;
+        // 直接按确定性只读文件句柄文本估算 Token，消除上层估算抵消魔数
+        total += estimateTokens(fileHandleText(b, std::nullopt));
         break;
       case ContentBlock::Type::ToolAddition:
       case ContentBlock::Type::ToolRemoval:

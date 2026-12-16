@@ -1383,9 +1383,8 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
         }
 
         // 底部统一输入席位分发与状态栏（与消息流共享同一 160ms 平滑 panel_end_inset）
-        const bool has_inner_scroll_seat = ctrl->pendingApproval().has_value() ||
-                                           ctrl->pendingUserQuestion().has_value() ||
-                                           ctrl->pendingPlanReview().has_value();
+        const bool has_inner_scroll_seat =
+            ctrl->pendingApproval().has_value() || ctrl->pendingUserQuestion().has_value();
         el::ui::Column(
             el::Mod().fillMaxWidth().padding(16.f, 0.f, 16.f + panel_end_inset, 4.f).gapSize(4.f),
             [chat_vl, has_inner_scroll_seat](el::Event& ev) {

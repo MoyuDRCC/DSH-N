@@ -494,8 +494,7 @@ public:
       stdin_payload = req_init.dump() + "\n" + req_new.dump() + "\n" + req_prompt.dump() + "\n";
     } else {
       const agent::SandboxMode parent_sandbox =
-          ctx.plan_mode ? agent::SandboxMode::ReadOnly
-                        : (ctx.world ? ctx.world->sandboxMode() : agent::SandboxMode::WorkspaceWrite);
+          ctx.world ? ctx.world->sandboxMode() : agent::SandboxMode::WorkspaceWrite;
       std::string pmode = llm::jsonStrOr(args, "permission_mode", std::string(agent::sandboxModeName(parent_sandbox)));
       if (pmode != "read-only" && pmode != "workspace-write" && pmode != "danger-full-access" && pmode != "auto") {
         return {"Invalid permission_mode: " + pmode, true};

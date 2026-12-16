@@ -164,7 +164,7 @@ nlohmann::json ProviderRegistry::serializeGeminiBody(
             });
           }
         } else if (b.type == ContentBlock::Type::File) {
-          parts.push_back({{"text", "[File attachment: " + b.file_name + " (" + std::to_string(b.file_bytes) + " bytes)]"}});
+          parts.push_back({{"text", fileHandleText(b, std::nullopt)}});
         }
       }
       if (parts.empty() && m.role == Message::Role::User) parts.push_back({{"text", ""}});

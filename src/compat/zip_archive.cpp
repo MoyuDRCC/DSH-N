@@ -1,21 +1,36 @@
 #include "compat/zip_archive.h"
 
+#include "base/crypto.h"
 #include "base/utf.h"
 #include "compat/paths.h"
 
 #include <zlib.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <span>
+#include <thread>
 #include <unordered_set>
+#include <utility>
+
+#if defined(_WIN32)
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
 
 namespace dsh::compat {
 
 namespace {
 
 constexpr uint16_t kZipUtf8Flag = 0x0800u;
+constexpr uint16_t kZipDosTimeZero = 0x0000u;
+constexpr uint16_t kZipDosDate1980 = 0x0021u;  // 最小合法 DOS 日期：1980-01-01
+constexpr size_t kZipChunkBytes = 64u * 1024u;
 constexpr uint32_t kSigLocalHeader = 0x04034B50u;
 constexpr uint32_t kSigCentralDir = 0x02014B50u;
 constexpr uint32_t kSigEocd = 0x06054B50u;
@@ -50,6 +65,11 @@ void writeLe32(std::string& out, uint32_t v) {
   out.push_back(static_cast<char>((v >> 8) & 0xFFu));
   out.push_back(static_cast<char>((v >> 16) & 0xFFu));
   out.push_back(static_cast<char>((v >> 24) & 0xFFu));
+}
+
+void writeLe64(std::string& out, uint64_t v) {
+  writeLe32(out, static_cast<uint32_t>(v & 0xFFFFFFFFULL));
+  writeLe32(out, static_cast<uint32_t>((v >> 32) & 0xFFFFFFFFULL));
 }
 
 // 校验 ZIP 相对路径合法性，禁止盘符、绝对路径、反斜杠与 .. 路径穿越
@@ -116,27 +136,26 @@ bool applyZip64ExtraField(std::span<const uint8_t> extra,
   return uncomp_sz != 0xFFFFFFFFULL && comp_sz != 0xFFFFFFFFULL && local_off != 0xFFFFFFFFULL;
 }
 
-Result<std::string> deflateRaw(std::string_view plain) {
-  z_stream strm{};
-  if (deflateInit2(&strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
-    return Error::make(ErrorDomain::Internal, "ZLIB_DEFLATE_INIT", "deflateInit2 failed");
-  }
-  std::string out(deflateBound(&strm, static_cast<uLong>(plain.size())), '\0');
-  strm.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(plain.data()));
-  strm.avail_in = static_cast<uInt>(plain.size());
-  strm.next_out = reinterpret_cast<Bytef*>(out.data());
-  strm.avail_out = static_cast<uInt>(out.size());
-  const int rc = deflate(&strm, Z_FINISH);
-  const size_t written = static_cast<size_t>(strm.total_out);
-  deflateEnd(&strm);
-  if (rc != Z_STREAM_END) {
-    return Error::make(ErrorDomain::Internal, "ZLIB_DEFLATE_FAILED", "deflate failed");
-  }
-  out.resize(written);
-  return out;
-}
-
 }  // namespace
+
+bool isPrecompressedZipPath(std::string_view path) noexcept {
+  const size_t slash = path.find_last_of("/\\");
+  const std::string_view leaf = (slash == std::string_view::npos) ? path : path.substr(slash + 1);
+  const size_t dot = leaf.rfind('.');
+  if (dot == std::string_view::npos || dot + 1 >= leaf.size()) return false;
+  const std::string_view raw_ext = leaf.substr(dot);
+  if (raw_ext.size() > 8) return false;
+  char buf[8];
+  for (size_t i = 0; i < raw_ext.size(); ++i) {
+    const char c = raw_ext[i];
+    buf[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+  }
+  const std::string_view ext(buf, raw_ext.size());
+  return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" ||
+         ext == ".avif" || ext == ".zip" || ext == ".gz" || ext == ".zst" || ext == ".7z" ||
+         ext == ".xz" || ext == ".bz2" || ext == ".br" || ext == ".mp4" || ext == ".mp3" ||
+         ext == ".pdf" || ext == ".dshn" || ext == ".xlsx" || ext == ".docx" || ext == ".pptx";
+}
 
 Result<ZipFileReader> ZipFileReader::open(const std::filesystem::path& zip_path, ZipLimits limits) {
   std::error_code ec;
@@ -330,7 +349,6 @@ Result<void> ZipFileReader::streamEntryToSink(const ZipEntryInfo& e, SinkFn&& si
     return Error::make(ErrorDomain::Format, "ZIP_TRUNCATED_DATA", "Entry payload truncated: " + e.name);
   }
 
-  constexpr size_t kChunk = 64u * 1024u;
   uint64_t entry_written = 0;
   uLong running_crc = crc32(0L, Z_NULL, 0);
 
@@ -347,20 +365,20 @@ Result<void> ZipFileReader::streamEntryToSink(const ZipEntryInfo& e, SinkFn&& si
     if (!file_) {
       return Error::make(ErrorDomain::Io, "ZIP_READ_FAILED", "Failed seeking stored entry: " + e.name);
     }
-    uint8_t buf[kChunk];
+    std::vector<uint8_t> buf(kZipChunkBytes);
     uint64_t remaining = e.uncomp_size;
     while (remaining > 0) {
-      const size_t step = static_cast<size_t>(std::min<uint64_t>(remaining, kChunk));
-      file_.read(reinterpret_cast<char*>(buf), static_cast<std::streamsize>(step));
+      const size_t step = static_cast<size_t>(std::min<uint64_t>(remaining, buf.size()));
+      file_.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(step));
       if (static_cast<size_t>(file_.gcount()) != step) {
         return Error::make(ErrorDomain::Io, "ZIP_READ_FAILED", "Failed reading stored entry: " + e.name);
       }
       entry_written += step;
       cumulative_uncompressed_ += step;
       if (limits_.verify_crc) {
-        running_crc = crc32(running_crc, buf, static_cast<uInt>(step));
+        running_crc = crc32(running_crc, buf.data(), static_cast<uInt>(step));
       }
-      if (auto sr = sink(buf, step); !sr) return sr.error();
+      if (auto sr = sink(buf.data(), step); !sr) return sr.error();
       remaining -= step;
     }
   } else {
@@ -373,35 +391,35 @@ Result<void> ZipFileReader::streamEntryToSink(const ZipEntryInfo& e, SinkFn&& si
       ~Guard() { inflateEnd(s); }
     } guard{&strm};
 
-    // 单次 seek 定位后按 64 KiB 分块流式解压并同步在 L1 缓存累加 CRC32
+    // 单次 seek 定位后按 64 KiB 堆缓冲流式解压并同步累加 CRC32，避免大块栈帧分配
     file_.clear();
     file_.seekg(static_cast<std::streamoff>(data_off), std::ios::beg);
     if (!file_) {
       return Error::make(ErrorDomain::Io, "ZIP_READ_FAILED", "Failed seeking compressed entry: " + e.name);
     }
 
-    uint8_t in_buf[kChunk];
-    uint8_t out_buf[kChunk];
+    std::vector<uint8_t> in_buf(kZipChunkBytes);
+    std::vector<uint8_t> out_buf(kZipChunkBytes);
     uint64_t remaining_in = e.comp_size;
     int rc = Z_OK;
     while (rc != Z_STREAM_END) {
       if (strm.avail_in == 0 && remaining_in > 0) {
-        const size_t to_read = static_cast<size_t>(std::min<uint64_t>(remaining_in, kChunk));
-        file_.read(reinterpret_cast<char*>(in_buf), static_cast<std::streamsize>(to_read));
+        const size_t to_read = static_cast<size_t>(std::min<uint64_t>(remaining_in, in_buf.size()));
+        file_.read(reinterpret_cast<char*>(in_buf.data()), static_cast<std::streamsize>(to_read));
         if (static_cast<size_t>(file_.gcount()) != to_read) {
           return Error::make(ErrorDomain::Io, "ZIP_READ_FAILED", "Failed reading compressed entry: " + e.name);
         }
         remaining_in -= to_read;
-        strm.next_in = in_buf;
+        strm.next_in = in_buf.data();
         strm.avail_in = static_cast<uInt>(to_read);
       }
-      strm.next_out = out_buf;
-      strm.avail_out = static_cast<uInt>(kChunk);
+      strm.next_out = out_buf.data();
+      strm.avail_out = static_cast<uInt>(out_buf.size());
       rc = inflate(&strm, Z_NO_FLUSH);
       if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) {
         return Error::make(ErrorDomain::Format, "ZIP_INFLATE_FAILED", "Deflate decode failed for: " + e.name);
       }
-      const size_t produced = kChunk - strm.avail_out;
+      const size_t produced = out_buf.size() - strm.avail_out;
       if (produced == 0 && rc != Z_STREAM_END && remaining_in == 0) {
         return Error::make(ErrorDomain::Format, "ZIP_INFLATE_FAILED", "Truncated deflate stream for: " + e.name);
       }
@@ -414,10 +432,10 @@ Result<void> ZipFileReader::streamEntryToSink(const ZipEntryInfo& e, SinkFn&& si
       entry_written += produced;
       cumulative_uncompressed_ += produced;
       if (limits_.verify_crc && produced > 0) {
-        running_crc = crc32(running_crc, out_buf, static_cast<uInt>(produced));
+        running_crc = crc32(running_crc, out_buf.data(), static_cast<uInt>(produced));
       }
       if (produced > 0) {
-        if (auto sr = sink(out_buf, produced); !sr) return sr.error();
+        if (auto sr = sink(out_buf.data(), produced); !sr) return sr.error();
       }
     }
   }
@@ -544,6 +562,468 @@ Result<void> extractZipToDirectory(
   return Result<void>::success();
 }
 
+namespace {
+
+// 将同目录临时文件原子替换到目标路径，避免写入失败或中断毁坏原有归档
+Result<void> replaceFileAtomic(const std::filesystem::path& tmp_path,
+                               const std::filesystem::path& target_path) {
+  const auto native_tmp = toNativeLongPath(tmp_path);
+  const auto native_dst = toNativeLongPath(target_path);
+#if defined(_WIN32)
+  int64_t wait_ms = 20;
+  DWORD last_err = 0;
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    if (MoveFileExW(native_tmp.c_str(), native_dst.c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+      return Result<void>::success();
+    }
+    last_err = GetLastError();
+    std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+    wait_ms = std::min<int64_t>(wait_ms * 2, 200);
+  }
+  return Error::make(ErrorDomain::Io, "ZIP_COMMIT_FAILED",
+                     "MoveFileExW failed finalizing archive (win32=" + std::to_string(last_err) + ")");
+#else
+  std::error_code ec;
+  std::filesystem::rename(native_tmp, native_dst, ec);
+  if (ec) {
+    return Error::make(ErrorDomain::Io, "ZIP_COMMIT_FAILED",
+                       "Failed committing archive: " + ec.message());
+  }
+  return Result<void>::success();
+#endif
+}
+
+}  // namespace
+
+ZipStreamWriter::~ZipStreamWriter() {
+  cleanupPartial();
+}
+
+ZipStreamWriter::ZipStreamWriter(ZipStreamWriter&& other) noexcept
+    : out_path_(std::move(other.out_path_)),
+      tmp_path_(std::move(other.tmp_path_)),
+      fout_(std::move(other.fout_)),
+      offset_(std::exchange(other.offset_, 0)),
+      open_(std::exchange(other.open_, false)),
+      finished_(std::exchange(other.finished_, true)),
+      failed_(std::exchange(other.failed_, false)),
+      entries_(std::move(other.entries_)),
+      seen_names_(std::move(other.seen_names_)) {
+  other.out_path_.clear();
+  other.tmp_path_.clear();
+}
+
+ZipStreamWriter& ZipStreamWriter::operator=(ZipStreamWriter&& other) noexcept {
+  if (this == &other) return *this;
+  cleanupPartial();
+  out_path_ = std::move(other.out_path_);
+  tmp_path_ = std::move(other.tmp_path_);
+  fout_ = std::move(other.fout_);
+  offset_ = std::exchange(other.offset_, 0);
+  open_ = std::exchange(other.open_, false);
+  finished_ = std::exchange(other.finished_, true);
+  failed_ = std::exchange(other.failed_, false);
+  entries_ = std::move(other.entries_);
+  seen_names_ = std::move(other.seen_names_);
+  other.out_path_.clear();
+  other.tmp_path_.clear();
+  return *this;
+}
+
+void ZipStreamWriter::cleanupPartial() noexcept {
+  if (fout_.is_open()) {
+    fout_.close();
+  }
+  if (open_ && !finished_ && !tmp_path_.empty()) {
+    std::error_code ec;
+    std::filesystem::remove(toNativeLongPath(tmp_path_), ec);
+  }
+  open_ = false;
+}
+
+Result<ZipStreamWriter> ZipStreamWriter::open(const std::filesystem::path& out_zip_path) {
+  std::error_code ec;
+  if (!out_zip_path.parent_path().empty()) {
+    std::filesystem::create_directories(toNativeLongPath(out_zip_path.parent_path()), ec);
+    if (ec) {
+      return Error::make(ErrorDomain::Io, "ZIP_MKDIR_FAILED", ec.message());
+    }
+  }
+  // 先写入同目录临时文件，finish() 落盘关闭后再原子替换目标路径，避免异常中断毁坏既有归档
+  ZipStreamWriter writer;
+  writer.out_path_ = out_zip_path;
+  writer.tmp_path_ = out_zip_path;
+  writer.tmp_path_ += ".tmp-" + crypto::randomUuidV4().substr(0, 8);
+  writer.fout_.open(toNativeLongPath(writer.tmp_path_), std::ios::binary | std::ios::trunc);
+  if (!writer.fout_.is_open()) {
+    writer.out_path_.clear();
+    writer.tmp_path_.clear();
+    return Error::make(ErrorDomain::Io, "ZIP_CREATE_FAILED",
+                       "Cannot create output archive: " + utf::wideToUtf8(out_zip_path.wstring()));
+  }
+  writer.open_ = true;
+  return writer;
+}
+
+template <typename ProduceFn>
+Result<void> ZipStreamWriter::writeStreamedEntry(std::string_view zip_rel_path,
+                                                 uint64_t expected_uncomp_size,
+                                                 bool store_only,
+                                                 uint32_t ext_attr,
+                                                 ProduceFn&& produce) {
+  if (!open_ || finished_ || failed_) {
+    return Error::make(ErrorDomain::Io, "ZIP_WRITER_CLOSED", "ZIP writer is not open for writing");
+  }
+  std::string name(zip_rel_path);
+  for (char& ch : name) {
+    if (ch == '\\') ch = '/';
+  }
+  bool is_dir = false;
+  if (name.size() > 0xFFFFu || !isSafeZipRelPath(name, is_dir) || is_dir) {
+    return Error::make(ErrorDomain::Sandbox, "ZIP_UNSAFE_PATH", "Unsafe ZIP entry path: " + name);
+  }
+  if (seen_names_.contains(name)) {
+    return Error::make(ErrorDomain::Format, "ZIP_DUPLICATE_ENTRY", "Duplicate ZIP entry: " + name);
+  }
+
+  constexpr uint64_t kZip64LfhReserveThreshold = 0xFF000000ULL;
+  const uint16_t method = store_only ? 0u : 8u;
+  // 预计体积接近 4 GiB 时预先在 Local File Header 留出 20 字节 ZIP64 扩展块，写完后原地回填精确大小与 CRC32
+  const bool lfh_zip64 = expected_uncomp_size >= kZip64LfhReserveThreshold;
+  const uint64_t local_off = offset_;
+
+  std::string lh;
+  lh.reserve(30u + name.size() + (lfh_zip64 ? 20u : 0u));
+  writeLe32(lh, kSigLocalHeader);
+  writeLe16(lh, lfh_zip64 ? 45u : 20u);
+  writeLe16(lh, kZipUtf8Flag);
+  writeLe16(lh, method);
+  writeLe16(lh, kZipDosTimeZero);
+  writeLe16(lh, kZipDosDate1980);
+  writeLe32(lh, 0u);
+  writeLe32(lh, lfh_zip64 ? 0xFFFFFFFFu : 0u);
+  writeLe32(lh, lfh_zip64 ? 0xFFFFFFFFu : 0u);
+  writeLe16(lh, static_cast<uint16_t>(name.size()));
+  writeLe16(lh, lfh_zip64 ? 20u : 0u);
+  lh.append(name);
+  if (lfh_zip64) {
+    writeLe16(lh, 0x0001u);
+    writeLe16(lh, 16u);
+    writeLe64(lh, 0ULL);
+    writeLe64(lh, 0ULL);
+  }
+  auto fail = [&](ErrorDomain dom, std::string code, std::string msg) -> Error {
+    failed_ = true;
+    return Error::make(dom, std::move(code), std::move(msg));
+  };
+  auto writeBytes = [&](const void* data, size_t len, const char* what) -> Result<void> {
+    fout_.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(len));
+    if (!fout_) return fail(ErrorDomain::Io, "ZIP_WRITE_FAILED", std::string(what) + name);
+    offset_ += len;
+    return Result<void>::success();
+  };
+
+  if (auto wr = writeBytes(lh.data(), lh.size(), "Failed writing local header: "); !wr) return wr.error();
+
+  uLong running_crc = crc32(0L, Z_NULL, 0);
+  uint64_t uncomp_size = 0;
+  uint64_t comp_size = 0;
+
+  if (method == 0u) {
+    auto sink = [&](std::span<const uint8_t> chunk) -> Result<void> {
+      for (size_t pos = 0; pos < chunk.size();) {
+        const size_t step = std::min<size_t>(chunk.size() - pos, std::numeric_limits<uInt>::max());
+        const uint8_t* p = chunk.data() + pos;
+        running_crc = crc32(running_crc, p, static_cast<uInt>(step));
+        if (auto wr = writeBytes(p, step, "Failed writing stored entry: "); !wr) return wr.error();
+        uncomp_size += step;
+        comp_size += step;
+        pos += step;
+      }
+      return Result<void>::success();
+    };
+    if (auto pr = produce(sink); !pr) { failed_ = true; return pr.error(); }
+  } else {
+    z_stream strm{};
+    if (deflateInit2(&strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+      return fail(ErrorDomain::Internal, "ZLIB_DEFLATE_INIT", "deflateInit2 failed");
+    }
+    struct DeflateGuard {
+      z_stream* s;
+      ~DeflateGuard() { deflateEnd(s); }
+    } guard{&strm};
+
+    std::vector<uint8_t> out_buf(kZipChunkBytes);
+    auto sink = [&](std::span<const uint8_t> chunk) -> Result<void> {
+      for (size_t pos = 0; pos < chunk.size();) {
+        const size_t step = std::min<size_t>(chunk.size() - pos, std::numeric_limits<uInt>::max());
+        const uint8_t* p = chunk.data() + pos;
+        running_crc = crc32(running_crc, p, static_cast<uInt>(step));
+        uncomp_size += step;
+        strm.next_in = const_cast<Bytef*>(p);
+        strm.avail_in = static_cast<uInt>(step);
+        while (strm.avail_in > 0) {
+          const uInt prev_in = strm.avail_in;
+          strm.next_out = out_buf.data();
+          strm.avail_out = static_cast<uInt>(out_buf.size());
+          const int rc = deflate(&strm, Z_NO_FLUSH);
+          if (rc != Z_OK && rc != Z_BUF_ERROR) {
+            return fail(ErrorDomain::Internal, "ZLIB_DEFLATE_FAILED", "deflate failed for: " + name);
+          }
+          const size_t produced = out_buf.size() - strm.avail_out;
+          if (rc == Z_BUF_ERROR && produced == 0 && strm.avail_in == prev_in) {
+            return fail(ErrorDomain::Internal, "ZLIB_DEFLATE_STALLED",
+                        "deflate stalled without progress for: " + name);
+          }
+          if (produced > 0) {
+            if (auto wr = writeBytes(out_buf.data(), produced, "Failed writing compressed entry: "); !wr) {
+              return wr.error();
+            }
+            comp_size += produced;
+          }
+        }
+        pos += step;
+      }
+      return Result<void>::success();
+    };
+    if (auto pr = produce(sink); !pr) { failed_ = true; return pr.error(); }
+
+    // 刷出 deflate 尾部比特并保护 Z_FINISH 在无进展时立即报错
+    strm.next_in = nullptr;
+    strm.avail_in = 0;
+    for (;;) {
+      strm.next_out = out_buf.data();
+      strm.avail_out = static_cast<uInt>(out_buf.size());
+      const int rc = deflate(&strm, Z_FINISH);
+      if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) {
+        return fail(ErrorDomain::Internal, "ZLIB_DEFLATE_FAILED", "deflate finish failed for: " + name);
+      }
+      const size_t produced = out_buf.size() - strm.avail_out;
+      if (rc == Z_BUF_ERROR && produced == 0) {
+        return fail(ErrorDomain::Internal, "ZLIB_DEFLATE_STALLED",
+                    "deflate finish stalled without progress for: " + name);
+      }
+      if (produced > 0) {
+        if (auto wr = writeBytes(out_buf.data(), produced, "Failed flushing compressed entry: "); !wr) {
+          return wr.error();
+        }
+        comp_size += produced;
+      }
+      if (rc == Z_STREAM_END) break;
+    }
+  }
+
+  if (!lfh_zip64 && (uncomp_size >= 0xFFFFFFFFULL || comp_size >= 0xFFFFFFFFULL)) {
+    return fail(ErrorDomain::Format, "ZIP64_LFH_OVERFLOW",
+                "Entry size exceeded 32-bit local header limit: " + name);
+  }
+
+  // 原地回填 Local File Header 中的 CRC32、压缩大小与未压缩大小，然后恢复写指针到当前末尾
+  const uint32_t final_crc = static_cast<uint32_t>(running_crc);
+  std::string patch;
+  patch.reserve(12);
+  writeLe32(patch, final_crc);
+  writeLe32(patch, lfh_zip64 ? 0xFFFFFFFFu : static_cast<uint32_t>(comp_size));
+  writeLe32(patch, lfh_zip64 ? 0xFFFFFFFFu : static_cast<uint32_t>(uncomp_size));
+  fout_.seekp(static_cast<std::streamoff>(local_off + 14ULL), std::ios::beg);
+  fout_.write(patch.data(), static_cast<std::streamsize>(patch.size()));
+  if (lfh_zip64) {
+    std::string z64_patch;
+    z64_patch.reserve(16);
+    writeLe64(z64_patch, uncomp_size);
+    writeLe64(z64_patch, comp_size);
+    fout_.seekp(static_cast<std::streamoff>(local_off + 30ULL + name.size() + 4ULL), std::ios::beg);
+    fout_.write(z64_patch.data(), static_cast<std::streamsize>(z64_patch.size()));
+  }
+  fout_.seekp(static_cast<std::streamoff>(offset_), std::ios::beg);
+  if (!fout_) return fail(ErrorDomain::Io, "ZIP_PATCH_FAILED", "Failed patching local header: " + name);
+
+  seen_names_.insert(name);
+  entries_.push_back(WrittenEntry{std::move(name), method, final_crc, comp_size, uncomp_size,
+                                  ext_attr, local_off, lfh_zip64});
+  return Result<void>::success();
+}
+
+Result<void> ZipStreamWriter::addBufferEntry(std::string_view zip_rel_path,
+                                             std::span<const uint8_t> data,
+                                             bool store_only,
+                                             uint32_t ext_attr) {
+  return writeStreamedEntry(
+      zip_rel_path,
+      data.size(),
+      store_only || data.empty(),
+      ext_attr,
+      [&](auto&& sink) -> Result<void> {
+        return data.empty() ? Result<void>::success() : sink(data);
+      });
+}
+
+Result<void> ZipStreamWriter::addFileEntry(std::string_view zip_rel_path,
+                                           const std::filesystem::path& host_path,
+                                           bool store_only,
+                                           uint32_t ext_attr) {
+  const auto native_host = toNativeLongPath(host_path);
+  std::error_code ec;
+  const uint64_t fsize = std::filesystem::file_size(native_host, ec);
+  if (ec) {
+    return Error::make(ErrorDomain::Io, "ZIP_OPEN_SRC_FAILED",
+                       "Cannot access source file: " + utf::wideToUtf8(host_path.wstring()));
+  }
+  std::ifstream fin(native_host, std::ios::binary);
+  if (!fin.is_open()) {
+    return Error::make(ErrorDomain::Io, "ZIP_OPEN_SRC_FAILED",
+                       "Cannot read source file: " + utf::wideToUtf8(host_path.wstring()));
+  }
+
+  std::vector<uint8_t> in_buf(kZipChunkBytes);
+  return writeStreamedEntry(
+      zip_rel_path,
+      fsize,
+      store_only || fsize == 0,
+      ext_attr,
+      [&](auto&& sink) -> Result<void> {
+        for (;;) {
+          fin.read(reinterpret_cast<char*>(in_buf.data()), static_cast<std::streamsize>(in_buf.size()));
+          const std::streamsize got = fin.gcount();
+          if (got > 0) {
+            if (auto sr = sink(std::span<const uint8_t>(in_buf.data(), static_cast<size_t>(got))); !sr) {
+              return sr.error();
+            }
+          }
+          if (fin.eof()) return Result<void>::success();
+          if (fin.fail()) {
+            return Error::make(ErrorDomain::Io, "ZIP_READ_SRC_FAILED",
+                               "Failed reading source file: " + utf::wideToUtf8(host_path.wstring()));
+          }
+        }
+      });
+}
+
+Result<void> ZipStreamWriter::addStreamedEntry(
+    std::string_view zip_rel_path,
+    const std::function<Result<void>(const std::function<Result<void>(std::span<const uint8_t>)>& sink)>& producer,
+    bool store_only,
+    uint32_t ext_attr) {
+  return writeStreamedEntry(
+      zip_rel_path,
+      0,
+      store_only,
+      ext_attr,
+      [&](auto&& sink) -> Result<void> {
+        if (!producer) return Result<void>::success();
+        const std::function<Result<void>(std::span<const uint8_t>)> wrapped =
+            [&](std::span<const uint8_t> chunk) -> Result<void> { return sink(chunk); };
+        return producer(wrapped);
+      });
+}
+
+Result<void> ZipStreamWriter::finish() {
+  if (!open_ || finished_ || failed_) {
+    return Error::make(ErrorDomain::Io, "ZIP_WRITER_CLOSED", "ZIP writer cannot be finalized");
+  }
+
+  auto failFinish = [&](Error err) -> Error {
+    failed_ = true;
+    cleanupPartial();
+    return err;
+  };
+  const uint64_t cd_offset = offset_;
+  uint64_t cd_size = 0;
+
+  // 逐条写出中央目录，任意大小或偏移达到 32 位上限时按 APPNOTE 4.5.3 顺序附加 ZIP64 扩展块
+  for (const auto& r : entries_) {
+    const bool z64_uncomp = r.uncomp_size >= 0xFFFFFFFFULL;
+    const bool z64_comp = r.comp_size >= 0xFFFFFFFFULL;
+    const bool z64_off = r.local_hdr_offset >= 0xFFFFFFFFULL;
+    const bool need_z64 = z64_uncomp || z64_comp || z64_off || r.lfh_zip64;
+
+    std::string extra;
+    if (z64_uncomp || z64_comp || z64_off) {
+      std::string payload;
+      if (z64_uncomp) writeLe64(payload, r.uncomp_size);
+      if (z64_comp) writeLe64(payload, r.comp_size);
+      if (z64_off) writeLe64(payload, r.local_hdr_offset);
+      extra.reserve(4u + payload.size());
+      writeLe16(extra, 0x0001u);
+      writeLe16(extra, static_cast<uint16_t>(payload.size()));
+      extra.append(payload);
+    }
+
+    const uint16_t ver = need_z64 ? 45u : 20u;
+    std::string cd;
+    cd.reserve(46u + r.name.size() + extra.size());
+    writeLe32(cd, kSigCentralDir);
+    writeLe16(cd, static_cast<uint16_t>((3u << 8) | ver));
+    writeLe16(cd, ver);
+    writeLe16(cd, kZipUtf8Flag);
+    writeLe16(cd, r.method);
+    writeLe16(cd, kZipDosTimeZero);
+    writeLe16(cd, kZipDosDate1980);
+    writeLe32(cd, r.crc32_val);
+    writeLe32(cd, z64_comp ? 0xFFFFFFFFu : static_cast<uint32_t>(r.comp_size));
+    writeLe32(cd, z64_uncomp ? 0xFFFFFFFFu : static_cast<uint32_t>(r.uncomp_size));
+    writeLe16(cd, static_cast<uint16_t>(r.name.size()));
+    writeLe16(cd, static_cast<uint16_t>(extra.size()));
+    writeLe16(cd, 0u);
+    writeLe16(cd, 0u);
+    writeLe16(cd, 0u);
+    writeLe32(cd, r.ext_attr);
+    writeLe32(cd, z64_off ? 0xFFFFFFFFu : static_cast<uint32_t>(r.local_hdr_offset));
+    cd.append(r.name);
+    cd.append(extra);
+
+    fout_.write(cd.data(), static_cast<std::streamsize>(cd.size()));
+    if (!fout_) return failFinish(Error::make(ErrorDomain::Io, "ZIP_WRITE_CD_FAILED", "Failed writing ZIP central directory"));
+    cd_size += cd.size();
+    offset_ += cd.size();
+  }
+
+  const uint64_t entry_count = static_cast<uint64_t>(entries_.size());
+  const bool need_z64_eocd =
+      entry_count >= 0xFFFFULL || cd_size >= 0xFFFFFFFFULL || cd_offset >= 0xFFFFFFFFULL;
+
+  std::string trailer;
+  trailer.reserve(need_z64_eocd ? (56u + 20u + 22u) : 22u);
+  if (need_z64_eocd) {
+    const uint64_t z64_eocd_offset = offset_;
+    // ZIP64 End of Central Directory Record (56 bytes)
+    writeLe32(trailer, kSigZip64Eocd);
+    writeLe64(trailer, 44ULL);
+    writeLe16(trailer, (3u << 8) | 45u);
+    writeLe16(trailer, 45u);
+    writeLe32(trailer, 0u);
+    writeLe32(trailer, 0u);
+    writeLe64(trailer, entry_count);
+    writeLe64(trailer, entry_count);
+    writeLe64(trailer, cd_size);
+    writeLe64(trailer, cd_offset);
+    // ZIP64 End of Central Directory Locator (20 bytes)
+    writeLe32(trailer, kSigZip64Locator);
+    writeLe32(trailer, 0u);
+    writeLe64(trailer, z64_eocd_offset);
+    writeLe32(trailer, 1u);
+  }
+
+  writeLe32(trailer, kSigEocd);
+  writeLe16(trailer, 0u);
+  writeLe16(trailer, 0u);
+  writeLe16(trailer, entry_count >= 0xFFFFULL ? 0xFFFFu : static_cast<uint16_t>(entry_count));
+  writeLe16(trailer, entry_count >= 0xFFFFULL ? 0xFFFFu : static_cast<uint16_t>(entry_count));
+  writeLe32(trailer, cd_size >= 0xFFFFFFFFULL ? 0xFFFFFFFFu : static_cast<uint32_t>(cd_size));
+  writeLe32(trailer, cd_offset >= 0xFFFFFFFFULL ? 0xFFFFFFFFu : static_cast<uint32_t>(cd_offset));
+  writeLe16(trailer, 0u);
+
+  fout_.write(trailer.data(), static_cast<std::streamsize>(trailer.size()));
+  offset_ += trailer.size();
+  fout_.flush();
+  fout_.close();
+  if (!fout_) return failFinish(Error::make(ErrorDomain::Io, "ZIP_FLUSH_FAILED", "Failed finalizing output archive"));
+  if (auto commit = replaceFileAtomic(tmp_path_, out_path_); !commit) return failFinish(commit.error());
+  finished_ = true;
+  return Result<void>::success();
+}
+
 Result<void> packDirectoryToZip(
     const std::filesystem::path& src_dir,
     const std::filesystem::path& out_zip_path) {
@@ -551,16 +1031,6 @@ Result<void> packDirectoryToZip(
   if (!std::filesystem::is_directory(toNativeLongPath(src_dir), ec)) {
     return Error::make(ErrorDomain::Io, "ZIP_SRC_NOT_DIR", "Source path is not a directory");
   }
-
-  struct PackedRec {
-    std::string rel_name;
-    uint16_t method = 8;
-    uint32_t crc = 0;
-    uint32_t comp_sz = 0;
-    uint32_t uncomp_sz = 0;
-    uint32_t ext_attr = 0;
-    uint32_t local_off = 0;
-  };
 
   const auto canon_out = std::filesystem::weakly_canonical(toNativeLongPath(out_zip_path), ec);
   ec.clear();
@@ -579,15 +1049,9 @@ Result<void> packDirectoryToZip(
   }
   std::sort(files.begin(), files.end());
 
-  std::filesystem::create_directories(toNativeLongPath(out_zip_path.parent_path()), ec);
-  std::ofstream fout(toNativeLongPath(out_zip_path), std::ios::binary | std::ios::trunc);
-  if (!fout.is_open()) {
-    return Error::make(ErrorDomain::Io, "ZIP_CREATE_FAILED", "Cannot create output archive");
-  }
-
-  std::vector<PackedRec> recs;
-  recs.reserve(files.size());
-  uint64_t offset = 0;
+  auto writer_res = ZipStreamWriter::open(out_zip_path);
+  if (!writer_res) return writer_res.error();
+  auto& writer = writer_res.value();
 
   for (const auto& fpath : files) {
     ec.clear();
@@ -596,99 +1060,11 @@ Result<void> packDirectoryToZip(
     std::string rel_u8 = utf::wideToUtf8(rel.generic_wstring());
     if (rel_u8.empty()) continue;
 
-    std::ifstream fin(fpath, std::ios::binary | std::ios::ate);
-    if (!fin.is_open()) {
-      return Error::make(ErrorDomain::Io, "ZIP_READ_SRC_FAILED", "Cannot read source file: " + rel_u8);
-    }
-    const auto fsize = fin.tellg();
-    fin.seekg(0, std::ios::beg);
-    std::string plain;
-    if (fsize > 0) {
-      plain.resize(static_cast<size_t>(fsize));
-      if (!fin.read(plain.data(), fsize)) {
-        return Error::make(ErrorDomain::Io, "ZIP_READ_SRC_FAILED", "Failed reading source file: " + rel_u8);
-      }
-    }
-    const uint32_t crc =
-        static_cast<uint32_t>(crc32(0L, reinterpret_cast<const Bytef*>(plain.data()), static_cast<uInt>(plain.size())));
-
-    auto comp_res = deflateRaw(plain);
-    if (!comp_res) return comp_res.error();
-    const bool use_deflate = comp_res.value().size() < plain.size();
-    const std::string& payload = use_deflate ? comp_res.value() : plain;
-
-    PackedRec r;
-    r.rel_name = std::move(rel_u8);
-    r.method = use_deflate ? 8u : 0u;
-    r.crc = crc;
-    r.comp_sz = static_cast<uint32_t>(payload.size());
-    r.uncomp_sz = static_cast<uint32_t>(plain.size());
-    r.ext_attr = (r.rel_name.starts_with("bin/") ? 0100755u : 0100644u) << 16;
-    r.local_off = static_cast<uint32_t>(offset);
-
-    std::string lh;
-    lh.reserve(30 + r.rel_name.size());
-    writeLe32(lh, kSigLocalHeader);
-    writeLe16(lh, 20u);
-    writeLe16(lh, kZipUtf8Flag);
-    writeLe16(lh, r.method);
-    writeLe16(lh, 0u);
-    writeLe16(lh, 0u);
-    writeLe32(lh, r.crc);
-    writeLe32(lh, r.comp_sz);
-    writeLe32(lh, r.uncomp_sz);
-    writeLe16(lh, static_cast<uint16_t>(r.rel_name.size()));
-    writeLe16(lh, 0u);
-    lh.append(r.rel_name);
-
-    fout.write(lh.data(), static_cast<std::streamsize>(lh.size()));
-    if (!payload.empty()) {
-      fout.write(payload.data(), static_cast<std::streamsize>(payload.size()));
-    }
-    offset += lh.size() + payload.size();
-    recs.push_back(std::move(r));
+    const uint32_t ext_attr = (rel_u8.starts_with("bin/") ? 0100755u : 0100644u) << 16;
+    auto ar = writer.addFileEntry(rel_u8, fpath, isPrecompressedZipPath(rel_u8), ext_attr);
+    if (!ar) return ar.error();
   }
-
-  const uint32_t cd_offset = static_cast<uint32_t>(offset);
-  std::string cd;
-  for (const auto& r : recs) {
-    writeLe32(cd, kSigCentralDir);
-    writeLe16(cd, (3u << 8) | 20u);
-    writeLe16(cd, 20u);
-    writeLe16(cd, kZipUtf8Flag);
-    writeLe16(cd, r.method);
-    writeLe16(cd, 0u);
-    writeLe16(cd, 0u);
-    writeLe32(cd, r.crc);
-    writeLe32(cd, r.comp_sz);
-    writeLe32(cd, r.uncomp_sz);
-    writeLe16(cd, static_cast<uint16_t>(r.rel_name.size()));
-    writeLe16(cd, 0u);
-    writeLe16(cd, 0u);
-    writeLe16(cd, 0u);
-    writeLe16(cd, 0u);
-    writeLe32(cd, r.ext_attr);
-    writeLe32(cd, r.local_off);
-    cd.append(r.rel_name);
-  }
-  fout.write(cd.data(), static_cast<std::streamsize>(cd.size()));
-
-  std::string eocd;
-  eocd.reserve(22);
-  writeLe32(eocd, kSigEocd);
-  writeLe16(eocd, 0u);
-  writeLe16(eocd, 0u);
-  writeLe16(eocd, static_cast<uint16_t>(recs.size()));
-  writeLe16(eocd, static_cast<uint16_t>(recs.size()));
-  writeLe32(eocd, static_cast<uint32_t>(cd.size()));
-  writeLe32(eocd, cd_offset);
-  writeLe16(eocd, 0u);
-  fout.write(eocd.data(), static_cast<std::streamsize>(eocd.size()));
-  fout.close();
-  if (!fout) {
-    return Error::make(ErrorDomain::Io, "ZIP_FLUSH_FAILED", "Failed finalizing output archive");
-  }
-  return Result<void>::success();
+  return writer.finish();
 }
 
 }  // namespace dsh::compat

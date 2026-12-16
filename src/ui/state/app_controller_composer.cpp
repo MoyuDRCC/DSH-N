@@ -29,41 +29,60 @@
 namespace dsh::ui {
 
 std::vector<SlashCommandUiItem> AppController::listComposerSlashCommands() const {
+  return listComposerSlashCommandsForSession(active_session_id_, /*include_main_only=*/true);
+}
+
+std::vector<SlashCommandUiItem> AppController::listComposerSlashCommandsForSession(
+    std::string_view session_id,
+    bool include_main_only) const {
   const std::wstring sec_add(tr(L"添加", L"Add"));
   const std::wstring sec_cmd(tr(L"指令", L"Commands"));
+  auto specLeadingOnly = [&](std::string_view name, bool default_leading) {
+    if (slash_commands_) {
+      if (auto sp = slash_commands_->findByNameOrAlias(name)) return sp->leading_only;
+    }
+    return default_leading;
+  };
+  auto specDesc = [&](std::string_view name) -> std::wstring {
+    if (slash_commands_) {
+      if (auto sp = slash_commands_->findByNameOrAlias(name)) {
+        const std::string& s = isEnglish() ? sp->summary_en : sp->summary_zh;
+        if (!s.empty()) return utf::utf8ToWide(s);
+      }
+    }
+    return {};
+  };
+
   std::vector<SlashCommandUiItem> out;
-
-  // 分组 1：添加（对齐原版 ui-commands/presentation.ts SECTION_ROWS.add 顺序与空副文）
+  // 分组 1：添加（固定顺序：file / goal / plan / feedback）
   out.push_back({L"file", std::wstring(tr(L"文件", L"File")), {}, sec_add, L"paperclip", false, false});
-  out.push_back({L"goal", std::wstring(tr(L"目标", L"Goal")),
-                 std::wstring(tr(L"设置或查看长期任务目标", L"Set or view the goal for a long-running task")),
-                 sec_add, L"goal", false, true});
-  if (isPlanModeAllowed()) {
-    out.push_back({L"plan", std::wstring(tr(L"计划", L"Plan")),
-                   std::wstring(tr(L"进入或退出计划模式", L"Enter or leave plan mode")),
-                   sec_add, L"plan", false, false});
+  out.push_back({L"goal", std::wstring(tr(L"目标", L"Goal")), specDesc("goal"),
+                 sec_add, L"goal", false, specLeadingOnly("goal", true)});
+  if (isPlanModeAllowedForSession(session_id)) {
+    out.push_back({L"plan", std::wstring(tr(L"计划", L"Plan")), specDesc("plan"),
+                   sec_add, L"plan", false, specLeadingOnly("plan", true)});
   }
-  out.push_back({L"feedback", std::wstring(tr(L"反馈", L"Feedback")),
-                 std::wstring(tr(L"发送关于当前会话的反馈", L"Record feedback about this session")),
-                 sec_add, L"feedback", false, false});
+  out.push_back({L"feedback", std::wstring(tr(L"反馈", L"Feedback")), specDesc("feedback"),
+                 sec_add, L"feedback", false, specLeadingOnly("feedback", true)});
 
-  // 分组 2：指令（对齐原版 SECTION_ROWS.commands 顺序：compact / permission / model / export + 扩展指令）
-  out.push_back({L"compact", std::wstring(tr(L"压缩", L"Compact")),
-                 std::wstring(tr(L"压缩以上对话内容", L"Compact older conversation history")),
-                 sec_cmd, L"compact", false, false});
-  out.push_back({L"permission", std::wstring(tr(L"权限", L"Permission")),
-                 std::wstring(tr(L"切换权限预设（沙箱模式与审批策略）",
-                                 L"Switch the permission preset (sandbox mode + approval policy)")),
-                 sec_cmd, L"permission", false, false});
+  // 分组 2：指令（固定顺序：compact / permission / model / export + 其他非内置插件指令）
+  out.push_back({L"compact", std::wstring(tr(L"压缩", L"Compact")), specDesc("compact"),
+                 sec_cmd, L"compact", false, specLeadingOnly("compact", false)});
+  out.push_back({L"permission", std::wstring(tr(L"权限", L"Permission")), specDesc("permission"),
+                 sec_cmd, L"permission", false, specLeadingOnly("permission", true)});
   out.push_back({L"model", std::wstring(tr(L"模型", L"Model")),
                  std::wstring(tr(L"选择本会话使用的模型", L"Select the model for this conversation")),
                  sec_cmd, L"model", false, false});
-  out.push_back({L"export", std::wstring(tr(L"下载日志", L"Export")),
-                 std::wstring(tr(L"将当前会话内容导出为 ZIP", L"Download this Session log as a ZIP archive")),
-                 sec_cmd, L"export", false, false});
+  out.push_back({L"export", std::wstring(tr(L"下载日志", L"Export")), specDesc("export"),
+                 sec_cmd, L"export", false, specLeadingOnly("export", false)});
 
   if (slash_commands_) {
     for (const auto& sc : slash_commands_->list()) {
+      if (sc.builtin) continue;
+      // 非主区会话过滤依赖主区专属面板的命令
+      if (!include_main_only && (sc.name == "side" || sc.name == "timeline")) {
+        continue;
+      }
       const std::wstring wname = utf::utf8ToWide(sc.name);
       bool dup = false;
       for (const auto& ex : out) {
@@ -71,8 +90,7 @@ std::vector<SlashCommandUiItem> AppController::listComposerSlashCommands() const
       }
       if (dup) continue;
       const std::wstring wdesc = utf::utf8ToWide(isEnglish() ? sc.summary_en : sc.summary_zh);
-      // 对齐原版 ui-commands/presentation.ts：扩展插件指令不附带内置图标，直接左齐名称与右齐说明
-      out.push_back({wname, wname, wdesc, sec_cmd, {}, false, false});
+      out.push_back({wname, wname, wdesc, sec_cmd, {}, false, sc.leading_only});
     }
   }
   // 追加已连接 MCP 服务器暴露的 Prompts 为 /mcp:<server>:<prompt> 斜杠命令
@@ -91,17 +109,27 @@ std::vector<SlashCommandUiItem> AppController::listComposerSlashCommands() const
 }
 
 std::vector<SlashCommandUiItem> AppController::listComposerSkills() const {
+  return listComposerSkillsForSession(active_session_id_);
+}
+
+std::vector<SlashCommandUiItem> AppController::listComposerSkillsForSession(std::string_view session_id) const {
+  const std::string target_sid(session_id);
+  const bool is_active = (target_sid == active_session_id_);
+  const std::wstring target_ws_w = workspacePathForSession(target_sid);
+  const bool target_remote = is_active ? isActiveWorkspaceRemote() : target_ws_w.starts_with(L"ssh://");
   const int64_t now_ms = nowEpochMs();
   const auto dyn_skills = tools_ ? tools_->dynamicSkills() : nullptr;
   const uint64_t dyn_rev = dyn_skills ? dyn_skills->revision() : 0u;
-  const bool remote_host = isActiveWorkspaceRemote();
-  if (cached_skills_ws_ == active_workspace_w_ &&
-      cached_skills_dyn_rev_ == dyn_rev &&
-      cached_skills_gen_ == chat_view_generation_ &&
-      cached_skills_remote_ == remote_host &&
-      cached_skills_sid_ == active_session_id_ &&
-      (now_ms - cached_skills_ms_) < 5000 && !cached_skills_.empty()) {
-    return cached_skills_;
+
+  const std::string cache_key = target_sid + "|" + utf::wideToUtf8(target_ws_w);
+  if (auto it = skills_cache_.find(cache_key); it != skills_cache_.end()) {
+    const auto& entry = it->second;
+    const bool gen_ok = !is_active || (entry.chat_gen == chat_view_generation_);
+    if (entry.workspace_w == target_ws_w && entry.dyn_rev == dyn_rev &&
+        entry.remote == target_remote && gen_ok &&
+        (now_ms - entry.cached_ms) < 5000 && !entry.items.empty()) {
+      return entry.items;
+    }
   }
 
   std::vector<compat::SkillDescriptor> discovered;
@@ -111,19 +139,19 @@ std::vector<SlashCommandUiItem> AppController::listComposerSkills() const {
     discovered.push_back({std::move(name), std::move(desc), std::move(md_path), false});
   };
 
-  // 1) 本机磁盘技能（远端执行宿主过滤本机文件系统技能；用户 / 菜单允许仅手动调用的技能）
-  if (!remote_host) {
+  // 1) 本机磁盘技能（远端执行宿主过滤本机文件系统技能；过滤 user_invocable == false 的技能）
+  if (!target_remote) {
     std::optional<std::filesystem::path> ws_opt;
-    if (!active_workspace_w_.empty()) ws_opt = std::filesystem::path(active_workspace_w_);
+    if (!target_ws_w.empty()) ws_opt = std::filesystem::path(target_ws_w);
     for (auto& sk : compat::discoverSkills(dsh_home_, ws_opt)) {
-      if (sk.name.empty()) continue;
+      if (sk.name.empty() || !sk.user_invocable) continue;
       appendUnique(std::move(sk.name), std::move(sk.description), std::move(sk.skill_md_path));
     }
   }
 
   // 2) 上下文感知动态技能注册表（按 user_invocable 过滤，避免内部模型专用技能泄漏到用户 / 菜单）
   if (dyn_skills) {
-    const agent::SkillQueryContext qctx{0, remote_host, active_session_id_};
+    const agent::SkillQueryContext qctx{0, target_remote, target_sid};
     for (auto& entry : dyn_skills->collectAll(qctx)) {
       if (entry.name.empty() || !entry.user_invocable) continue;
       appendUnique(std::move(entry.name), std::move(entry.description), std::move(entry.resource_dir));
@@ -136,11 +164,10 @@ std::vector<SlashCommandUiItem> AppController::listComposerSkills() const {
   appendUnique("office",
                "Inspect, render, convert, and recalculate Word, Excel, PowerPoint, and PDF documents.");
 
-  // 4) 聚合已启用非官方连接器插件真实注册的捆绑技能（官方连接器技能已由第 2 步动态注册表统一受远端与就绪门控）
+  // 4) 聚合已启用非官方连接器插件注册的捆绑技能
   if (plugin_mgr_) {
     for (const auto& info : plugin_mgr_->listPlugins()) {
-      if (info.state != plugin::PluginState::Active) continue;
-      if (info.manifest.official_connector) continue;
+      if (info.state != plugin::PluginState::Active || info.manifest.official_connector) continue;
       for (const auto& c : info.components) {
         if (c.kind == "skill" && c.enabled && c.toggleable) appendUnique(c.id, c.detail);
       }
@@ -156,19 +183,26 @@ std::vector<SlashCommandUiItem> AppController::listComposerSkills() const {
     // section 不写入语言无关缓存，由 queryComposerSuggestions 按当前语言实时生成
     out.push_back({wname, wname, utf::utf8ToWide(sk.description), {}, {}, true, false});
   }
-  cached_skills_ws_ = active_workspace_w_;
-  cached_skills_dyn_rev_ = dyn_rev;
-  cached_skills_gen_ = chat_view_generation_;
-  cached_skills_remote_ = remote_host;
-  cached_skills_sid_ = active_session_id_;
-  cached_skills_ms_ = now_ms;
-  cached_skills_ = out;
+  if (skills_cache_.size() >= 16u) skills_cache_.clear();
+  skills_cache_[cache_key] = SkillsCacheEntry{
+      target_ws_w, dyn_rev, chat_view_generation_, target_remote, now_ms, out};
   return out;
 }
 
 std::vector<el::ui::MentionItem> AppController::queryComposerSuggestions(std::wstring_view query,
                                                                          wchar_t prefix,
                                                                          bool leading) const {
+  return queryComposerSuggestionsForSession(active_session_id_, query, prefix, leading, /*is_main_composer=*/true);
+}
+
+std::vector<el::ui::MentionItem> AppController::queryComposerSuggestionsForSession(std::string_view session_id,
+                                                                                   std::wstring_view query,
+                                                                                   wchar_t prefix,
+                                                                                   bool leading,
+                                                                                   bool is_main_composer) const {
+  const std::string target_sid(session_id);
+  const bool same_as_active = (target_sid == active_session_id_);
+  const bool include_main_only = is_main_composer && same_as_active;
   // 模糊子序列打分：前缀/精确 > 词边界 > 连续子串 > 有序子序列（-1 表示不匹配）
   auto fuzzyScore = [](std::wstring_view hay, std::wstring_view ndl) -> int {
     if (ndl.empty()) return 100;
@@ -212,8 +246,8 @@ std::vector<el::ui::MentionItem> AppController::queryComposerSuggestions(std::ws
   std::vector<Ranked> ranked;
 
   if (prefix == L'/') {
-    const auto cmds = listComposerSlashCommands();
-    const auto skills = listComposerSkills();
+    const auto cmds = listComposerSlashCommandsForSession(target_sid, include_main_only);
+    const auto skills = listComposerSkillsForSession(target_sid);
     std::unordered_set<std::wstring> cmd_names;
     std::vector<Ranked> cmd_ranked;
     for (const auto& sc : cmds) {
@@ -311,8 +345,8 @@ std::vector<el::ui::MentionItem> AppController::queryComposerSuggestions(std::ws
 
     std::vector<Ranked> sess_ranked;
     for (const auto& s : sessions_) {
-      // 排除内部子代理会话，避免在 @ 会话引用中泄漏子代理条目
-      if (s.archived || s.id == active_session_id_ || compat::isHiddenChildOrigin(s.origin)) continue;
+      // 排除内部子代理会话及当前目标会话自身，避免在 @ 会话引用中自引用或泄漏子代理
+      if (s.archived || s.id == target_sid || compat::isHiddenChildOrigin(s.origin)) continue;
       const int sc = fuzzyScore(s.title, query);
       if (sc >= 0) {
         el::ui::MentionItem it;
@@ -335,44 +369,317 @@ std::vector<el::ui::MentionItem> AppController::queryComposerSuggestions(std::ws
   return {};
 }
 
-std::vector<llm::ContentBlock> AppController::encodeImageAttachmentBlocks(
+std::vector<llm::ContentBlock> AppController::encodeAttachmentBlocks(
     const std::vector<std::wstring>& paths, const llm::ModelSelection& sel) const {
   std::vector<llm::ContentBlock> blocks;
-  if (paths.empty() || !att_store_ || !agent::modelSupportsImages(providers_, sel)) return blocks;
+  if (paths.empty() || !att_store_) return blocks;
+  const bool vision_ok = agent::modelSupportsImages(providers_, sel);
   for (const auto& wp : paths) {
+    if (wp.empty()) continue;
     std::filesystem::path fp(wp);
-    std::string ext = utf::wideToUtf8(fp.extension().wstring());
-    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    std::string mime;
-    if (ext == ".png") mime = "image/png";
-    else if (ext == ".jpg" || ext == ".jpeg") mime = "image/jpeg";
-    else if (ext == ".gif") mime = "image/gif";
-    else if (ext == ".webp") mime = "image/webp";
-    if (mime.empty()) continue;
+    if (vision_ok && isSupportedVisionImagePath(wp)) {
+      std::error_code ec;
+      const auto fsz = std::filesystem::file_size(compat::toNativeLongPath(fp), ec);
+      if (ec || fsz == 0 || fsz > 50ull * 1024ull * 1024ull) continue;
+      std::ifstream in(compat::toNativeLongPath(fp), std::ios::binary);
+      if (!in.is_open()) continue;
+      std::vector<uint8_t> bytes(static_cast<size_t>(fsz));
+      in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+      if (!in) continue;
+      auto meta = compat::inspectImageBytes(bytes);
+      if (!meta.has_value() || meta->width <= 0 || meta->height <= 0) continue;
+      if (auto stored = att_store_->putBytes(bytes); stored) {
+        llm::ContentBlock ib;
+        ib.type = llm::ContentBlock::Type::Image;
+        ib.image_media_type = meta->media_type;
+        ib.image_hash = compat::canonicalAttachmentId(stored.value());
+        ib.file_name = utf::wideToUtf8(fp.filename().wstring());
+        ib.file_bytes = static_cast<int64_t>(bytes.size());
+        ib.image_width = meta->width;
+        ib.image_height = meta->height;
+        blocks.push_back(std::move(ib));
+      }
+      continue;
+    }
 
-    std::error_code ec;
-    const auto fsz = std::filesystem::file_size(fp, ec);
-    if (ec || fsz == 0 || fsz > 32u * 1024u * 1024u) continue;
-    std::ifstream in(compat::toNativeLongPath(fp), std::ios::binary);
-    if (!in.is_open()) continue;
-    std::vector<uint8_t> bytes(static_cast<size_t>(fsz));
-    in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    if (!in) continue;
-    auto meta = compat::inspectImageBytes(bytes);
-    if (!meta.has_value() || meta->width <= 0 || meta->height <= 0) continue;
-    if (auto stored = att_store_->putBytes(bytes); stored) {
-      llm::ContentBlock ib;
-      ib.type = llm::ContentBlock::Type::Image;
-      ib.image_media_type = meta->media_type;
-      ib.image_hash = compat::canonicalAttachmentId(stored.value());
-      ib.file_name = utf::wideToUtf8(fp.filename().wstring());
-      ib.file_bytes = static_cast<int64_t>(bytes.size());
-      ib.image_width = meta->width;
-      ib.image_height = meta->height;
-      blocks.push_back(std::move(ib));
+    // 非图片附件统一通过 AttachmentStore::putFile 内容寻址落盘，构造规范 ContentBlock::Type::File
+    if (auto stored = att_store_->putFile(fp); stored) {
+      llm::ContentBlock fb;
+      fb.type = llm::ContentBlock::Type::File;
+      fb.image_hash = stored.value().id;
+      fb.file_name = stored.value().name;
+      fb.file_bytes = static_cast<int64_t>(stored.value().bytes);
+      blocks.push_back(std::move(fb));
     }
   }
   return blocks;
+}
+
+std::wstring AppController::sessionDraft(std::string_view session_id) const {
+  if (session_id == active_session_id_) return composer_draft_;
+  const std::string key = session_id.empty() ? "__hero__" : std::string(session_id);
+  if (auto it = session_drafts_.find(key); it != session_drafts_.end()) return it->second.draft;
+  return {};
+}
+
+void AppController::setSessionDraft(std::string_view session_id, std::wstring text) {
+  if (session_id == active_session_id_) {
+    composer_draft_ = std::move(text);
+    saveCurrentSessionDraft();
+    notifyUiChanged();
+    return;
+  }
+  const std::string key = session_id.empty() ? "__hero__" : std::string(session_id);
+  auto& st = session_drafts_[key];
+  st.draft = std::move(text);
+  if (st.draft.empty() && st.attachments.empty() && !st.quote_chip.has_value()) {
+    session_drafts_.erase(key);
+  }
+  persistUiPrefsJsonAsync();
+  notifyUiChanged();
+}
+
+std::vector<std::wstring> AppController::sessionAttachments(std::string_view session_id) const {
+  if (session_id == active_session_id_) return pending_attachments_;
+  const std::string key = session_id.empty() ? "__hero__" : std::string(session_id);
+  if (auto it = session_drafts_.find(key); it != session_drafts_.end()) return it->second.attachments;
+  return {};
+}
+
+bool AppController::consumeSessionDraftRange(std::string_view session_id, size_t start, size_t end) {
+  if (session_id == active_session_id_) {
+    return consumeComposerRange(start, end);
+  }
+  std::wstring cur = sessionDraft(session_id);
+  if (start == std::wstring::npos || start > end || end > cur.size()) return false;
+  std::wstring next = cur.substr(0, start) + cur.substr(end);
+  if (start == 0) {
+    while (!next.empty() && (next.front() == L' ' || next.front() == L'\t')) next.erase(next.begin());
+  }
+  setSessionDraft(session_id, std::move(next));
+  return true;
+}
+
+// 图片批次统一原子预检（张数 ≤ 20、单张 ≤ 50 MB、总计 ≤ 200 MB），任一超限整批拒绝并提示一次
+bool AppController::validateImageBatchForSession(std::string_view session_id,
+                                                 const std::vector<std::wstring>& existing_atts,
+                                                 const std::vector<std::wstring>& candidate_imgs) {
+  if (candidate_imgs.empty()) return true;
+  size_t existing_img_count = 0;
+  uint64_t total_img_bytes = 0;
+  for (const auto& existing : existing_atts) {
+    if (!isSupportedVisionImagePath(existing)) continue;
+    ++existing_img_count;
+    std::error_code ec;
+    const auto esz = std::filesystem::file_size(compat::toNativeLongPath(std::filesystem::path(existing)), ec);
+    if (!ec) total_img_bytes += esz;
+  }
+  if (existing_img_count + candidate_imgs.size() > 20u) {
+    showSidebarToast(std::wstring(tr(L"单条消息最多附加 20 张图片", L"Up to 20 images per message")),
+                     ToastTone::Warning);
+    return false;
+  }
+  for (const auto& img_p : candidate_imgs) {
+    std::error_code ec;
+    const auto fsz = std::filesystem::file_size(compat::toNativeLongPath(std::filesystem::path(img_p)), ec);
+    if (!ec && fsz > 50ull * 1024ull * 1024ull) {
+      showSidebarToast(std::wstring(tr(L"单张图片不能超过 50 MB", L"Image exceeds 50 MB limit")),
+                       ToastTone::Warning);
+      return false;
+    }
+    if (!ec) total_img_bytes += fsz;
+  }
+  if (total_img_bytes > 200ull * 1024ull * 1024ull) {
+    showSidebarToast(std::wstring(tr(L"单条消息图片总大小不能超过 200 MB",
+                                     L"Total image size exceeds 200 MB limit")),
+                     ToastTone::Warning);
+    return false;
+  }
+  const llm::ModelSelection sel = modelSelectionForSession(session_id);
+  if (!agent::modelSupportsImages(providers_, sel)) {
+    showSidebarToast(std::wstring(tr(L"当前模型不支持图片输入，发送前请切换多模态模型",
+                                     L"Current model does not support images; switch models before sending")),
+                     ToastTone::Neutral);
+  }
+  return true;
+}
+
+void AppController::removePendingAttachmentForSession(std::string_view session_id, size_t index) {
+  if (session_id == active_session_id_) {
+    if (index < pending_attachments_.size()) {
+      pending_attachments_.erase(pending_attachments_.begin() + static_cast<ptrdiff_t>(index));
+      saveCurrentSessionDraft();
+      notifyUiChanged();
+    }
+    return;
+  }
+  const std::string key = session_id.empty() ? "__hero__" : std::string(session_id);
+  auto it = session_drafts_.find(key);
+  if (it == session_drafts_.end() || index >= it->second.attachments.size()) return;
+  it->second.attachments.erase(it->second.attachments.begin() + static_cast<ptrdiff_t>(index));
+  if (it->second.draft.empty() && it->second.attachments.empty() && !it->second.quote_chip.has_value()) {
+    session_drafts_.erase(it);
+  }
+  persistUiPrefsJsonAsync();
+  notifyUiChanged();
+}
+
+void AppController::pickAndAddAttachmentsForSession(std::string_view session_id) {
+  if (isReadOnlySubagentSession(session_id)) return;
+  el::ui::FileDialogOptions opt;
+  opt.mode = el::ui::FileDialogMode::OpenFile;
+  opt.multiple = true;
+  opt.title = std::wstring(tr(L"选择附件文件", L"Select attachment files"));
+  const std::wstring target_ws = workspacePathForSession(session_id);
+  if (!target_ws.empty() && !target_ws.starts_with(L"ssh://")) {
+    opt.initialDir = target_ws;
+  }
+  auto chosen = el::ui::showFileDialog(opt);
+  for (auto& p : chosen) {
+    addPendingAttachmentForSession(session_id, std::move(p));
+  }
+}
+
+void AppController::addPendingAttachmentForSession(std::string_view session_id, std::wstring path) {
+  if (path.empty() || isReadOnlySubagentSession(session_id)) return;
+  const bool is_active = (session_id == active_session_id_);
+  const std::string key = session_id.empty() ? "__hero__" : std::string(session_id);
+  std::vector<std::wstring>& atts = is_active ? pending_attachments_ : session_drafts_[key].attachments;
+  if (std::find(atts.begin(), atts.end(), path) != atts.end()) return;
+  if (isSupportedVisionImagePath(path)) {
+    if (!validateImageBatchForSession(session_id, atts, {path})) return;
+  }
+  atts.push_back(std::move(path));
+  if (is_active) saveCurrentSessionDraft();
+  else persistUiPrefsJsonAsync();
+  notifyUiChanged();
+}
+
+// 拖放与粘贴文件统一入口：
+// 1) 子代理按能力校验（只读全拒；可续写子代理拒绝非图片/目录混合批次）；
+// 2) 图片批次整批原子预检（张数 ≤ 20、单张 ≤ 50 MB、总计 ≤ 200 MB），任一超限整批拒绝仅弹一次提示；
+// 3) 非图片转为 @路径 引用并插入目标会话草稿（主区插在光标处，Dock 追加在末尾）。
+void AppController::addDroppedFilesForSession(std::string_view session_id,
+                                              const std::vector<std::wstring>& paths) {
+  if (paths.empty() || isReadOnlySubagentSession(session_id)) return;
+  const bool is_active = (session_id == active_session_id_);
+
+  bool continuable_subagent = false;
+  if (is_active) {
+    continuable_subagent = active_subagent_lineage_.is_subagent && active_subagent_lineage_.continuable;
+  } else {
+    for (const auto& r : sessions_) {
+      if (r.id == session_id) {
+        continuable_subagent = compat::isSubagentOrigin(r.origin);
+        break;
+      }
+    }
+  }
+  if (continuable_subagent) {
+    for (const auto& p : paths) {
+      if (p.empty()) continue;
+      std::error_code ec;
+      const bool is_dir = std::filesystem::is_directory(compat::toNativeLongPath(std::filesystem::path(p)), ec);
+      if (is_dir || !isSupportedVisionImagePath(p)) {
+        showSidebarToast(std::wstring(tr(L"子代理会话仅支持附加图片",
+                                         L"Subagent sessions only support image attachments")),
+                         ToastTone::Warning);
+        return;
+      }
+    }
+  }
+
+  static const std::vector<std::wstring> kEmptyAtts;
+  const std::string key = session_id.empty() ? "__hero__" : std::string(session_id);
+  const auto draft_it = session_drafts_.find(key);
+  const std::vector<std::wstring>& cur_atts =
+      is_active ? pending_attachments_ : (draft_it != session_drafts_.end() ? draft_it->second.attachments : kEmptyAtts);
+  std::vector<std::wstring> batch_imgs;
+  std::vector<std::wstring> batch_refs;
+  for (const auto& p : paths) {
+    if (p.empty()) continue;
+    std::error_code ec;
+    const bool is_dir = std::filesystem::is_directory(compat::toNativeLongPath(std::filesystem::path(p)), ec);
+    if (!is_dir && isSupportedVisionImagePath(p)) {
+      if (std::find(cur_atts.begin(), cur_atts.end(), p) == cur_atts.end() &&
+          std::find(batch_imgs.begin(), batch_imgs.end(), p) == batch_imgs.end()) {
+        batch_imgs.push_back(p);
+      }
+    } else {
+      batch_refs.push_back(p);
+    }
+  }
+
+  bool staged_any_img = false;
+  if (!batch_imgs.empty()) {
+    if (!validateImageBatchForSession(session_id, cur_atts, batch_imgs)) return;
+    std::vector<std::wstring>& dst_atts = is_active ? pending_attachments_ : session_drafts_[key].attachments;
+    for (auto& img_p : batch_imgs) dst_atts.push_back(std::move(img_p));
+    staged_any_img = true;
+  }
+
+  const std::wstring target_ws = workspacePathForSession(session_id);
+  const bool is_remote = target_ws.starts_with(L"ssh://");
+  const std::filesystem::path ws_root(target_ws);
+  std::wstring batch_tokens;
+  for (const auto& p : batch_refs) {
+    if (is_remote) {
+      showSidebarToast(std::wstring(tr(L"远程 SSH 会话不支持直接引用本机路径",
+                                       L"Local file paths cannot be referenced in remote SSH sessions")),
+                       ToastTone::Warning);
+      continue;
+    }
+    std::filesystem::path fp(p);
+    std::error_code ec;
+    const bool is_dir = std::filesystem::is_directory(compat::toNativeLongPath(fp), ec);
+    std::wstring ref_path = p;
+    if (!target_ws.empty()) {
+      std::error_code rel_ec;
+      auto rel = std::filesystem::relative(fp, ws_root, rel_ec);
+      if (!rel_ec && !rel.empty()) {
+        std::wstring rw = rel.generic_wstring();
+        if (rw != L".." && !rw.starts_with(L"../")) ref_path = std::move(rw);
+      }
+    }
+    for (wchar_t& ch : ref_path) {
+      if (ch == L'\\') ch = L'/';
+    }
+    if (is_dir && !ref_path.empty() && ref_path.back() != L'/') ref_path.push_back(L'/');
+    const bool has_space = (ref_path.find(L' ') != std::wstring::npos);
+    if (!batch_tokens.empty()) batch_tokens.push_back(L' ');
+    batch_tokens += has_space ? (L"@\"" + ref_path + L"\"") : (L"@" + ref_path);
+  }
+
+  if (!batch_tokens.empty()) {
+    if (is_active) {
+      const size_t pos = (composer_caret_pos_ >= 0 &&
+                          static_cast<size_t>(composer_caret_pos_) <= composer_draft_.size())
+                             ? static_cast<size_t>(composer_caret_pos_)
+                             : composer_draft_.size();
+      std::wstring ins;
+      if (pos > 0 && std::iswspace(static_cast<wint_t>(composer_draft_[pos - 1])) == 0) ins.push_back(L' ');
+      ins += batch_tokens;
+      if (pos == composer_draft_.size() || std::iswspace(static_cast<wint_t>(composer_draft_[pos])) == 0) {
+        ins.push_back(L' ');
+      }
+      composer_draft_.insert(pos, ins);
+      const int new_caret = static_cast<int>(pos + ins.size());
+      composer_caret_pos_ = new_caret;
+      requestComposerCaretAt(new_caret);
+      saveCurrentSessionDraft();
+    } else {
+      auto& dst_draft = session_drafts_[key].draft;
+      if (!dst_draft.empty() && std::iswspace(static_cast<wint_t>(dst_draft.back())) == 0) dst_draft.push_back(L' ');
+      dst_draft += batch_tokens;
+      dst_draft.push_back(L' ');
+      persistUiPrefsJsonAsync();
+    }
+    notifyUiChanged();
+  } else if (staged_any_img) {
+    if (is_active) saveCurrentSessionDraft();
+    else persistUiPrefsJsonAsync();
+    notifyUiChanged();
+  }
 }
 
 void AppController::steerQueuedPrompt(const std::string& id) {

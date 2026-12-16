@@ -1,9 +1,11 @@
 #include "agent/session_manager.h"
 
 #include "agent/surface.h"
+#include "compat/paths.h"
 
 #include <algorithm>
 #include <chrono>
+#include <deque>
 #if defined(_WIN32)
 #  include <malloc.h>
 #endif
@@ -140,6 +142,10 @@ Result<compat::LoadedSession> SessionManager::openColdRead(const std::filesystem
     const std::string id = loaded.value().header.id;
     auto& entry = entries_[id];
     entry.session_id = id;
+    if (entry.summary.header.id.empty()) {
+      entry.summary.header = loaded.value().header;
+    }
+    entry.summary.log_path = compat::stripNativeLongPathPrefix(log_path);
     if (!entry.live_agent) {
       if (loaded.value().events.size() <= 800) {
         entry.state = ResidencyState::ColdRead;
@@ -497,6 +503,96 @@ std::vector<compat::SessionSummary> SessionManager::listChildSessions(
   std::sort(out.begin(), out.end(), [](const compat::SessionSummary& a, const compat::SessionSummary& b) {
     return a.header.created_at_ms > b.header.created_at_ms;
   });
+  return out;
+}
+
+std::vector<compat::SessionSummary> SessionManager::collectSubagentDescendants(
+    std::string_view root_session_id) const {
+  std::vector<compat::SessionSummary> out;
+  if (root_session_id.empty()) return out;
+
+  // 1) 锁外单次扫盘并合并内存活跃会话，优先保留非空 log_path 与最新 Header
+  std::unordered_map<std::string, compat::SessionSummary> by_id;
+  if (store_) {
+    if (auto all = store_->listSessions(); all) {
+      by_id.reserve(all.value().size() + 8);
+      for (auto& s : all.value()) {
+        if (s.header.id.empty()) continue;
+        s.log_path = compat::stripNativeLongPathPrefix(s.log_path);
+        by_id[s.header.id] = std::move(s);
+      }
+    }
+  }
+
+  {
+    std::scoped_lock lk(mu_);
+    for (const auto& [id, e] : entries_) {
+      const auto& hdr = e.live_agent ? e.live_agent->sessionHeader()
+                                     : (e.cold_log.has_value() ? e.cold_log->header : e.summary.header);
+      const std::string& resolved_id = hdr.id.empty() ? id : hdr.id;
+      if (resolved_id.empty()) continue;
+
+      std::filesystem::path mem_path;
+      if (e.live_agent && !e.live_agent->logPath().empty()) {
+        mem_path = compat::stripNativeLongPathPrefix(e.live_agent->logPath());
+      } else if (!e.summary.log_path.empty()) {
+        mem_path = compat::stripNativeLongPathPrefix(e.summary.log_path);
+      } else if (e.cold_log.has_value() && !e.cold_log->log_path.empty()) {
+        mem_path = compat::stripNativeLongPathPrefix(e.cold_log->log_path);
+      }
+
+      auto it = by_id.find(resolved_id);
+      if (it != by_id.end()) {
+        if (!hdr.id.empty()) it->second.header = hdr;
+        if (!mem_path.empty()) it->second.log_path = std::move(mem_path);
+      } else {
+        compat::SessionSummary sum = e.summary;
+        if (!hdr.id.empty()) sum.header = hdr;
+        else sum.header.id = resolved_id;
+        sum.log_path = std::move(mem_path);
+        by_id.emplace(resolved_id, std::move(sum));
+      }
+    }
+  }
+
+  // 2) 建立 parent_id -> subagent children 邻接表并对每层子节点按创建时间/ID 确定性排序
+  std::unordered_map<std::string, std::vector<std::string>> children_by_parent;
+  for (const auto& [id, sum] : by_id) {
+    if (!compat::isSubagentOrigin(sum.header.origin)) continue;
+    if (!sum.header.parent_session.has_value() || sum.header.parent_session->empty()) continue;
+    children_by_parent[*sum.header.parent_session].push_back(id);
+  }
+  for (auto& [_, children] : children_by_parent) {
+    std::sort(children.begin(), children.end(), [&](const std::string& a, const std::string& b) {
+      const auto& sa = by_id.at(a);
+      const auto& sb = by_id.at(b);
+      if (sa.header.created_at_ms != sb.header.created_at_ms) {
+        return sa.header.created_at_ms < sb.header.created_at_ms;
+      }
+      return a < b;
+    });
+  }
+
+  // 3) O(N) BFS 遍历全部委托子代理后代（visited 集合防环）
+  std::unordered_set<std::string> visited;
+  visited.emplace(root_session_id);
+  std::deque<std::string> queue;
+  queue.emplace_back(root_session_id);
+
+  while (!queue.empty()) {
+    const std::string cur = std::move(queue.front());
+    queue.pop_front();
+    auto cit = children_by_parent.find(cur);
+    if (cit == children_by_parent.end()) continue;
+    for (const auto& child_id : cit->second) {
+      if (!visited.insert(child_id).second) continue;
+      auto bit = by_id.find(child_id);
+      if (bit != by_id.end()) {
+        out.push_back(bit->second);
+      }
+      queue.push_back(child_id);
+    }
+  }
   return out;
 }
 

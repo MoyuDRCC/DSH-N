@@ -112,6 +112,7 @@ add_library(dsh_ui STATIC
   state/account_controller.cpp
   state/app_controller.cpp
   state/app_controller_clipboard.cpp
+  state/app_controller_commands.cpp
   state/app_controller_composer.cpp
   state/app_controller_dock.cpp
   state/app_controller_models.cpp
@@ -185,6 +186,7 @@ add_library(dsh_ui STATIC
   views/chat/chat_process_view.cpp
   views/chat/composer_add_menu_view.cpp
   views/chat/composer_dock_view.cpp
+  views/chat/composer_editor_primitives.cpp
   views/chat/composer_preset_notice.cpp
   views/chat/composer_prompts_view.cpp
   views/chat/composer_session_drop.cpp

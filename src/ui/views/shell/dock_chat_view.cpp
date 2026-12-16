@@ -6,8 +6,13 @@
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/motion_primitives.h"
 #include "ui/views/chat/action_card_view.h"
+#include "ui/views/chat/composer_prompts_view.h"
+#include "ui/views/chat/composer_view.h"
+#include "ui/views/chat/hero_controls_view.h"
 #include "ui/widgets/view_common.h"
 
+#include <cwctype>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,9 +38,18 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
                               const DshPalette& pal,
                               const el::dock::DockTab& tab) {
   const std::string target_sid = utf::wideToUtf8(tab.contentId);
+  // 按 target_sid 隔离不同 Dock 会话 Tab 的全部局部 Hook 状态与缓存，杜绝跨 Tab 串台
+  el::ui::Key(std::hash<std::string>{}(target_sid) ^ 0xD0C0u, [&]() {
   auto cache_st = el::ui::UseState(std::make_shared<DockEmbeddedSessionCache>());
-  auto reply_draft = el::ui::UseState(std::wstring{});
   auto last_running = el::ui::UseState(false);
+  // Dock 会话输入框局部状态（按 target_sid 隔离，与主区互不干扰）
+  auto dock_focus_seq = el::ui::UseState<uint64_t>(0u);
+  auto dock_caret = el::ui::UseState<int>(-1);
+  auto dock_add_open = el::ui::UseState<bool>(false);
+  auto dock_add_active = el::ui::UseState<int>(0);
+  auto dock_add_scroll = el::ui::UseState<float>(0.f);
+  auto dock_lightbox = el::ui::UseState(std::wstring{});
+  auto& dock_card_ref = el::ui::UseMemo<el::NodeRef>(0xD0C1u, [] { return el::NodeRef{}; });
   auto cache = cache_st.peek();
 
   bool is_side_chat = false;
@@ -47,9 +61,17 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
       break;
     }
   }
-  const bool just_finished = last_running.peek() && !is_running_bg;
-  if (last_running.peek() != is_running_bg) {
-    last_running.mutate() = is_running_bg;
+  const bool is_running_target = is_running_bg || ctrl->isSessionRunningLive(target_sid);
+  const bool just_finished = last_running.peek() && !is_running_target;
+  if (last_running.peek() != is_running_target) {
+    last_running.mutate() = is_running_target;
+  }
+  const bool dock_popup_active =
+      (ctrl->composerCommandPopup() != ComposerCommandPopup::None) &&
+      !ctrl->isComposerCommandPopupMain() &&
+      (ctrl->composerCommandPopupTargetSid() == target_sid);
+  if (dock_popup_active && dock_add_open.peek()) {
+    dock_add_open.mutate() = false;
   }
 
   const uint64_t cur_gen = ctrl->chatViewGeneration();
@@ -105,7 +127,7 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
             .gapSize(6.f)
             .alignItems(el::Align::Center),
         [&]() {
-          if (is_running_bg) {
+          if (is_running_target) {
             renderStateDot(SessionDotState::Ongoing, pal.accent, 14.f);
           } else {
             renderDshIcon(is_side_chat ? DshIcon::SplitColumns : DshIcon::BotPreset, 14.f, pal.accent);
@@ -256,50 +278,206 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
       });
     });
 
-    // 底部快速追问输入框（可直接向该会话投递跟进指令）
+    // 底部会话级隔离输入框（共享无状态编辑器/附件轨/+ 面板/补全子组件，与主区零串台）
     el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
-    el::ui::Row(
-        el::Mod().fillMaxWidth().padding(10.f, 8.f).gapSize(8.f).alignItems(el::Align::Center),
-        [&]() {
-          el::ui::InputProps in;
-          in.value = reply_draft.get();
-          in.size = el::ControlSize::Sm;
-          in.placeholder = ctrl->tr(L"向此会话发送跟进消息…", L"Send follow-up to this session…");
-          in.onChange = [reply_draft](std::wstring v) mutable { reply_draft.set(std::move(v)); };
-          in.onKeyDown = [ctrl, target_sid, reply_draft, cache](el::Event& ev) mutable -> bool {
-            if (ev.vk == el::Key::kEnter && !reply_draft.peek().empty()) {
-              const std::wstring msg = reply_draft.peek();
-              reply_draft.set(L"");
-              ctrl->sendFollowUpToSession(target_sid, utf::wideToUtf8(msg), [cache](bool ok) {
-                if (ok) {
-                  cache->loaded = false;
-                  cache->loading = false;
-                }
-              });
-              return true;
-            }
-            return false;
-          };
-          el::ui::Input(in, el::Mod().growWeight(1.f));
 
-          el::ui::ButtonProps send_b;
-          send_b.label = ctrl->tr(L"发送", L"Send");
-          send_b.type = el::ui::ButtonType::Primary;
-          send_b.size = el::ControlSize::Sm;
-          send_b.disabled = reply_draft.get().empty();
-          send_b.onClick = [ctrl, target_sid, reply_draft, cache]() mutable {
-            if (reply_draft.peek().empty()) return;
-            const std::wstring msg = reply_draft.peek();
-            reply_draft.set(L"");
-            ctrl->sendFollowUpToSession(target_sid, utf::wideToUtf8(msg), [cache](bool ok) {
-              if (ok) {
-                cache->loaded = false;
-                cache->loading = false;
+    auto trimWideLocal = [](std::wstring_view s) {
+      while (!s.empty() && std::iswspace(s.front())) s.remove_prefix(1);
+      while (!s.empty() && std::iswspace(s.back())) s.remove_suffix(1);
+      return std::wstring(s);
+    };
+    const bool is_readonly_subagent = ctrl->isReadOnlySubagentSession(target_sid);
+    auto submitDockSession = [ctrl, target_sid, cache, is_readonly_subagent, trimWideLocal]() {
+      if (is_readonly_subagent) return;
+      const std::wstring cur_draft = ctrl->sessionDraft(target_sid);
+      const auto cur_atts = ctrl->sessionAttachments(target_sid);
+      if (trimWideLocal(cur_draft).empty() && cur_atts.empty()) return;
+      ctrl->sendToSession(
+          target_sid, utf::wideToUtf8(cur_draft), cur_atts,
+          [cache](bool ok) {
+            if (ok) {
+              cache->loaded = false;
+              cache->loading = false;
+            }
+          });
+    };
+
+    ComposerBinding dock_binding;
+    dock_binding.target_session_id = target_sid;
+    dock_binding.is_main_composer = false;
+    dock_binding.is_hero = false;
+    dock_binding.readonly = is_readonly_subagent;
+    dock_binding.get_draft = [ctrl, target_sid]() { return ctrl->sessionDraft(target_sid); };
+    dock_binding.set_draft = [ctrl, target_sid](std::wstring v) { ctrl->setSessionDraft(target_sid, std::move(v)); };
+    dock_binding.get_attachments = [ctrl, target_sid]() { return ctrl->sessionAttachments(target_sid); };
+    dock_binding.remove_attachment = [ctrl, target_sid](size_t idx) {
+      ctrl->removePendingAttachmentForSession(target_sid, idx);
+    };
+    dock_binding.pick_attachments = [ctrl, target_sid]() { ctrl->pickAndAddAttachmentsForSession(target_sid); };
+    dock_binding.add_dropped_files = [ctrl, target_sid](const std::vector<std::wstring>& files) {
+      ctrl->addDroppedFilesForSession(target_sid, files);
+    };
+    dock_binding.handle_paste_files = [ctrl, target_sid](const std::vector<std::wstring>& files) {
+      return ctrl->handleComposerPasteFilesForSession(target_sid, files);
+    };
+    dock_binding.handle_paste_image = [ctrl, target_sid](const el::ClipboardImage& img) {
+      return ctrl->addPendingClipboardImageForSession(target_sid, img);
+    };
+    dock_binding.consume_range = [ctrl, target_sid](size_t s, size_t e) {
+      return ctrl->consumeSessionDraftRange(target_sid, s, e);
+    };
+    dock_binding.get_caret_pos = [dock_caret]() { return dock_caret.peek(); };
+    dock_binding.set_caret_pos = [dock_caret](int pos) mutable { dock_caret.mutate() = pos; };
+    dock_binding.on_pick_slash_command = [ctrl, dock_binding, dock_focus_seq](
+                                             const el::ui::MentionItem& item,
+                                             size_t trigPos,
+                                             size_t queryEnd) mutable -> bool {
+      return executeComposerSlashPick(ctrl, dock_binding, item, /*from_add_menu=*/false, trigPos, queryEnd, dock_focus_seq);
+    };
+    dock_binding.on_submit = [submitDockSession](bool) { submitDockSession(); };
+
+    // 缓存上一帧非空 "+" 菜单候选，确保面板退场动效期间仍有内容可绘制
+    auto& cached_dock_add_items = el::ui::UseMemo<std::vector<el::ui::MentionItem>>(
+        0xD0C2u, [] { return std::vector<el::ui::MentionItem>{}; });
+    if (dock_add_open.get() && !is_readonly_subagent) {
+      auto fresh = buildComposerAddMenuItems(ctrl, dock_binding);
+      if (!fresh.empty()) cached_dock_add_items = std::move(fresh);
+    }
+    const auto& dock_add_items = cached_dock_add_items;
+    auto execDockAddItem = [ctrl, dock_binding, dock_focus_seq](const el::ui::MentionItem& item) mutable {
+      (void)executeComposerSlashPick(ctrl, dock_binding, item, /*from_add_menu=*/true,
+                                     std::wstring::npos, 0, dock_focus_seq);
+    };
+
+    const std::wstring dock_draft = ctrl->sessionDraft(target_sid);
+    const auto dock_atts = ctrl->sessionAttachments(target_sid);
+    const bool dock_plan_mode = !is_readonly_subagent && ctrl->isPlanModeForSession(target_sid);
+    const bool dock_can_send = !is_readonly_subagent && (!trimWideLocal(dock_draft).empty() || !dock_atts.empty());
+
+    el::ui::Box(el::Mod().fillMaxWidth().padding(10.f, 8.f), [&]() {
+      el::EmitSpec dock_card_spec;
+      dock_card_spec.kind = el::ComponentKind::Box;
+      dock_card_spec.layout = el::LayoutKind::Column;
+      dock_card_spec.onEvent = [ctrl, target_sid, dock_focus_seq, is_readonly_subagent](el::Event& ev) mutable -> bool {
+        if (!is_readonly_subagent && ev.type == el::EventType::DropFiles && ev.files && ev.fileCount > 0) {
+          std::vector<std::wstring> dropped;
+          dropped.reserve(static_cast<size_t>(ev.fileCount));
+          for (int i = 0; i < ev.fileCount; ++i) {
+            if (ev.files[i]) dropped.emplace_back(ev.files[i]);
+          }
+          ctrl->addDroppedFilesForSession(target_sid, dropped);
+          dock_focus_seq.set(dock_focus_seq.peek() + 1u);
+          ev.stop();
+          return true;
+        }
+        return false;
+      };
+      dock_card_ref = el::Emit(
+          dock_card_spec,
+          el::Mod()
+              .fillMaxWidth()
+              .background(pal.bg_elevated)
+              .border(pal.border_hairline, 0.5f)
+              .radius(18.f)
+              .padding(8.f, 6.f)
+              .gapSize(6.f),
+          [&]() {
+            renderComposerAttachmentRail(pal, dock_binding, 320.f, dock_lightbox);
+            const std::wstring_view dock_placeholder =
+                is_readonly_subagent
+                    ? ctrl->tr(L"子代理委派历史为只读会话", L"Subagent transcript is read-only")
+                    : (dock_plan_mode
+                           ? ctrl->tr(L"描述你的任务以生成计划", L"Describe your task to generate plan")
+                           : ctrl->tr(L"向此会话发送消息, / 指令, @ 文件或对话…",
+                                      L"Message this session, / commands, @ files or sessions…"));
+            renderComposerMentionEditor(
+                ctrl, pal, dock_binding, dock_card_ref, dock_focus_seq,
+                dock_add_open, dock_add_active, dock_add_scroll, dock_add_items, execDockAddItem,
+                dock_placeholder, 1, 6, 32.f);
+
+            el::ui::Row(el::Mod().fillMaxWidth().padding(2.f, 0.f).gapSize(8.f).alignItems(el::Align::Center), [&]() {
+              renderComposerAddMenu(
+                  ctrl, pal, dock_add_open.get() && !is_readonly_subagent,
+                  [ctrl, target_sid, dock_add_open, dock_add_active, dock_add_scroll,
+                   dock_focus_seq, is_readonly_subagent]() mutable {
+                    if (is_readonly_subagent) return;
+                    const bool next = !dock_add_open.peek();
+                    if (next) {
+                      if (!ctrl->isComposerCommandPopupMain() &&
+                          ctrl->composerCommandPopupTargetSid() == target_sid) {
+                        ctrl->closeComposerCommandPopup(false);
+                      }
+                      dock_add_active.set(0);
+                      dock_add_scroll.set(0.f);
+                      dock_focus_seq.set(dock_focus_seq.peek() + 1u);
+                    }
+                    dock_add_open.set(next);
+                  });
+
+              if (dock_plan_mode) {
+                renderPlanModeActivePill(ctrl, pal, [ctrl, target_sid]() {
+                  ctrl->setPlanModeForSession(target_sid, false, /*record_audit=*/true, "/plan off");
+                });
               }
+
+              el::ui::Box(el::Mod().growWeight(1.f));
+
+              // 目标会话运行或压缩中渲染独立停止按钮（仅停止 target_sid，不影响主区）
+              if (is_running_target && !is_readonly_subagent) {
+                el::ui::Key(0xD0C5u, [&]() {
+                  renderDshTooltip(
+                      ctrl->tr(L"停止此会话运行", L"Stop this session"),
+                      el::Placement::AboveCenter,
+                      [&]() {
+                        renderHoverSurface(
+                            el::LayoutKind::Row,
+                            el::Mod().fixedWidth(28.f).fixedHeight(28.f)
+                                .alignItems(el::Align::Center).justifyContent(el::Justify::Center)
+                                .cursorShape(el::CursorShape::Hand),
+                            pal.danger.withAlpha(0.14f), pal.danger.withAlpha(0.24f), 999.f,
+                            pal.danger.withAlpha(0.35f), 0.5f,
+                            [ctrl, target_sid](el::Event& ev) {
+                              if (ev.type == el::EventType::PointerDown && ev.button == 0) {
+                                ctrl->stopSessionById(target_sid);
+                                ev.stop();
+                                return true;
+                              }
+                              return false;
+                            },
+                            [&]() { renderDshIcon(DshIcon::StopSquare, 12.f, pal.danger); });
+                      },
+                      {}, 350);
+                });
+              }
+
+              const el::Color send_bg = dock_can_send ? pal.accent : pal.accent.withAlpha(0.4f);
+              const el::Color send_hover = dock_can_send ? pal.accent_hover : send_bg;
+              renderHoverSurface(
+                  el::LayoutKind::Row,
+                  el::Mod().fixedWidth(28.f).fixedHeight(28.f)
+                      .alignItems(el::Align::Center).justifyContent(el::Justify::Center)
+                      .cursorShape(dock_can_send ? el::CursorShape::Hand : el::CursorShape::Arrow),
+                  send_bg, send_hover, 999.f, el::Color(0u), 0.f,
+                  [dock_can_send, submitDockSession](el::Event& ev) {
+                    if (dock_can_send && ev.type == el::EventType::PointerDown && ev.button == 0) {
+                      submitDockSession();
+                      ev.stop();
+                      return true;
+                    }
+                    return false;
+                  },
+                  [&]() { renderDshIcon(DshIcon::ArrowUp, 14.f, el::Color(0xFFFFFFFFu)); });
             });
-          };
-          el::ui::Button(send_b);
-        });
+          });
+      renderComposerAddMenuOverlay(ctrl, pal, dock_card_ref, dock_add_open, dock_add_active,
+                                   dock_add_scroll, dock_add_items, execDockAddItem);
+      renderComposerCommandPopup(
+          ctrl, pal, dock_card_ref,
+          [dock_focus_seq]() mutable { dock_focus_seq.set(dock_focus_seq.peek() + 1u); },
+          target_sid, /*anchor_is_main=*/false);
+      renderAttachmentLightbox(ctrl, pal, dock_lightbox);
+    });
+  });
   });
 }
 

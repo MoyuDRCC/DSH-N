@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <functional>
 #include <optional>
 #include <shared_mutex>
@@ -124,11 +125,15 @@ struct SessionIdlePendingWorkNotice {
 
 // 斜杠命令定义与执行结果（区分本地即时处理与改写提示词提交模型）
 struct SlashCommandSpec {
-  std::string name;         // 不含前导 '/'，如 "worktree" / "timeline"
+  std::string name;                           // 不含前导 '/'，如 "worktree" / "timeline"
   std::string plugin_id;
   std::string summary_zh;
   std::string summary_en;
-  std::string usage_hint;   // 如 "/worktree [branch-name]"
+  std::string usage_hint;                     // 如 "/worktree [branch-name]"
+  std::vector<std::string> aliases;           // 可选中英文别名，如 "目标"、"下载日志"、"导出"
+  bool leading_only = false;                  // 仅在光标前全为空白时作为前导指令展示
+  bool accept_attachments_on_submit = false;  // 回车提交时允许携带附件（如 goal / plan）
+  bool builtin = false;                       // 是否为宿主统一注册的内置命令
 };
 
 struct SlashCommandInvocation {
@@ -147,19 +152,22 @@ struct SlashCommandOutcome {
 
 using SlashCommandHandler = std::function<Result<SlashCommandOutcome>(const SlashCommandInvocation&)>;
 
-// 线程安全的全局斜杠命令注册表（支持插件热启停自动注册与注销）
+// 线程安全的全局斜杠命令注册表（支持插件热启停自动注册与注销，以及主名/UTF-8 别名匹配）
 class SlashCommandRegistry {
 public:
   void registerCommand(SlashCommandSpec spec, SlashCommandHandler handler) {
     if (spec.name.empty() || !handler) return;
-    const std::string key = spec.name;
+    const std::string key = normalizeToken(spec.name);
+    if (key.empty()) return;
     std::unique_lock lk(mu_);
     entries_[key] = Entry{std::move(spec), std::move(handler)};
   }
 
   void unregisterCommand(std::string_view name) {
+    const std::string key = normalizeToken(name);
+    if (key.empty()) return;
     std::unique_lock lk(mu_);
-    entries_.erase(std::string(name));
+    entries_.erase(key);
   }
 
   std::vector<SlashCommandSpec> list() const {
@@ -174,12 +182,21 @@ public:
     return out;
   }
 
+  // 按主名或 UTF-8 别名查找已注册命令（ASCII 大小写不敏感，主名优先于别名）
+  std::optional<SlashCommandSpec> findByNameOrAlias(std::string_view token) const {
+    if (token.empty()) return std::nullopt;
+    std::shared_lock lk(mu_);
+    const Entry* entry = findEntryLocked(token);
+    if (!entry) return std::nullopt;
+    return entry->spec;
+  }
+
   std::optional<Result<SlashCommandOutcome>> tryDispatch(std::string_view input,
                                                          const SessionRef& session) const {
     if (input.empty() || input.front() != '/') return std::nullopt;
     std::string_view body = input.substr(1);
     const size_t sp = body.find_first_of(" \t\r\n");
-    const std::string cmd_name(sp == std::string_view::npos ? body : body.substr(0, sp));
+    const std::string_view cmd_name = (sp == std::string_view::npos) ? body : body.substr(0, sp);
     if (cmd_name.empty()) return std::nullopt;
 
     std::string_view args_view = (sp == std::string_view::npos) ? std::string_view{} : body.substr(sp + 1);
@@ -190,9 +207,9 @@ public:
     SlashCommandHandler fn;
     {
       std::shared_lock lk(mu_);
-      auto it = entries_.find(cmd_name);
-      if (it == entries_.end()) return std::nullopt;
-      fn = it->second.handler;
+      const Entry* entry = findEntryLocked(cmd_name);
+      if (!entry) return std::nullopt;
+      fn = entry->handler;
     }
     return fn(SlashCommandInvocation{session, std::string(args_view)});
   }
@@ -202,6 +219,43 @@ private:
     SlashCommandSpec spec;
     SlashCommandHandler handler;
   };
+
+  // 将 ASCII 字母归一化为小写，原样保留 UTF-8 非 ASCII 字节，用于主名与中文别名匹配
+  static std::string normalizeToken(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (unsigned char c : sv) {
+      if (c >= 'A' && c <= 'Z') {
+        out.push_back(static_cast<char>(c - 'A' + 'a'));
+      } else {
+        out.push_back(static_cast<char>(c));
+      }
+    }
+    return out;
+  }
+
+  const Entry* findEntryLocked(std::string_view token) const {
+    const std::string norm = normalizeToken(token);
+    if (norm.empty()) return nullptr;
+    if (auto it = entries_.find(norm); it != entries_.end()) {
+      return &it->second;
+    }
+    const Entry* matched = nullptr;
+    for (const auto& [_, entry] : entries_) {
+      for (const auto& alias : entry.spec.aliases) {
+        if (normalizeToken(alias) == norm) {
+          // 多个命令共享别名时优先命中内置命令，其次按主名字典序保持确定性
+          if (!matched || (entry.spec.builtin && !matched->spec.builtin) ||
+              (entry.spec.builtin == matched->spec.builtin && entry.spec.name < matched->spec.name)) {
+            matched = &entry;
+          }
+          break;
+        }
+      }
+    }
+    return matched;
+  }
+
   mutable std::shared_mutex mu_;
   std::unordered_map<std::string, Entry> entries_;
 };

@@ -2,20 +2,17 @@
 #include "ui/state/app_controller.h"
 
 #include "agent/agent_loop.h"
-#include "agent/multi/session_turn_pump.h"
 #include "agent/session_manager.h"
 #include "base/time_utils.h"
 #include "base/utf.h"
-#include "compat/paths.h"
 #include "compat/session_store.h"
 #include "exec/runtime/persistent_shell.h"
 #include "plugin/services/forge_service.h"
 #include "plugin/services/session_ext_services.h"
 #include "ui/plugin_ui/ui_plugin_host.h"
 
-#include <chrono>
+#include <algorithm>
 #include <filesystem>
-#include <thread>
 
 namespace dsh::ui {
 
@@ -216,10 +213,7 @@ void AppController::handleDockTabClosed(const el::dock::DockTab& tab) {
   std::string closed_side_sid;
   std::string closed_agent_tid;
   if (tab.kind == L"session" && !tab.contentId.empty()) {
-    const std::wstring_view raw = tab.contentId.starts_with(L"session:")
-                                      ? std::wstring_view(tab.contentId).substr(8)
-                                      : std::wstring_view(tab.contentId);
-    closed_side_sid = utf::wideToUtf8(raw);
+    closed_side_sid = utf::wideToUtf8(tab.contentId);
   } else if (tab.kind == L"terminal" && !tab.contentId.empty()) {
     if (const auto* st = dock_state_.findTerminal(tab.contentId); st && !st->agent_term_id.empty()) {
       closed_agent_tid = st->agent_term_id;
@@ -248,10 +242,7 @@ void AppController::closeActiveDockTab() {
     if (const auto* pane = dm->findPane(dm->state().focusedPane); pane && pane->activeTab.valid()) {
       if (const auto* t = dm->findTab(pane->activeTab)) {
         if (t->kind == L"session" && !t->contentId.empty()) {
-          const std::wstring_view raw = t->contentId.starts_with(L"session:")
-                                            ? std::wstring_view(t->contentId).substr(8)
-                                            : std::wstring_view(t->contentId);
-          closing_side_sid = utf::wideToUtf8(raw);
+          closing_side_sid = utf::wideToUtf8(t->contentId);
         } else if (t->kind == L"terminal" && !t->contentId.empty()) {
           if (const auto* st = dock_state_.findTerminal(t->contentId); st && !st->agent_term_id.empty()) {
             closing_agent_tid = st->agent_term_id;
@@ -352,8 +343,10 @@ void AppController::openWorkspaceFileInDock(std::wstring_view rel_or_abs_path,
         auto self = weak_self.lock();
         if (!self) return;
         if (!res) {
-          self->status_banner_ = std::wstring(self->tr(L"打开文件失败: ", L"Failed to open file: ")) +
-                                 utf::utf8ToWide(res.error().message);
+          self->showSidebarToast(
+              std::wstring(self->tr(L"打开文件失败: ", L"Failed to open file: ")) +
+                  utf::utf8ToWide(res.error().message),
+              ToastTone::Warning);
         } else {
           self->active_page_ = MainPage::Chat;
           self->dock_state_.setExpanded(true);
@@ -397,7 +390,6 @@ void AppController::openConfigFileInDock() {
   if (!res) {
     const std::wstring err = std::wstring(tr(L"无法打开配置文件: ", L"Could not open configuration file: ")) +
                              utf::utf8ToWide(res.error().message);
-    status_banner_ = err;
     showSidebarToast(err, ToastTone::Warning);
   } else {
     settings_open_ = false;
@@ -421,10 +413,11 @@ void AppController::saveOpenFile(std::wstring_view content_id) {
       [weak_self](Result<void> res) {
         auto self = weak_self.lock();
         if (!self) return;
-        self->status_banner_ =
+        self->showSidebarToast(
             res ? std::wstring(self->tr(L"文件已保存", L"File saved"))
                 : (std::wstring(self->tr(L"保存失败: ", L"Failed to save file: ")) +
-                   utf::utf8ToWide(res.error().message));
+                   utf::utf8ToWide(res.error().message)),
+            res ? ToastTone::Success : ToastTone::Warning);
         self->notifyUiChanged();
       });
 }
@@ -631,14 +624,27 @@ void AppController::loadSessionEventsSnapshotAsync(
     live = findLiveAgentFor(session_id);
     if (live && !live->logPath().empty()) log_path = live->logPath();
   }
+  auto detectContinuable = [](const std::vector<compat::SessionEvent>& evs) -> std::optional<bool> {
+    for (const auto& ev : evs) {
+      if (ev.type == "subagent/descriptor" && ev.data.is_object()) {
+        const std::string mode = ev.data.value("mode", std::string{});
+        if (mode == "continuable") return true;
+        if (!mode.empty()) return false;
+      }
+    }
+    return std::nullopt;
+  };
   if (!log_path.empty() && session_store_) {
     auto self = shared_from_this();
-    pool_.submit([self, log_path, cb = std::move(on_done)]() mutable {
+    pool_.submit([self, session_id, log_path, detectContinuable, cb = std::move(on_done)]() mutable {
       auto loaded = self->session_store_->readSession(log_path);
+      std::optional<bool> cont;
+      if (loaded) cont = detectContinuable(loaded.value().events);
       Result<std::vector<compat::SessionEvent>> res =
           loaded ? Result<std::vector<compat::SessionEvent>>(std::move(loaded.value().events))
                  : Result<std::vector<compat::SessionEvent>>(loaded.error());
-      self->postUi([cb = std::move(cb), res = std::move(res)]() mutable {
+      self->postUi([self, session_id, cont, cb = std::move(cb), res = std::move(res)]() mutable {
+        if (cont.has_value()) self->subagent_continuable_cache_[session_id] = *cont;
         cb(std::move(res));
       }, el::PostScope::Recompose);
     });
@@ -647,47 +653,18 @@ void AppController::loadSessionEventsSnapshotAsync(
   if (live) {
     // 投递到后台线程池执行快照读取，避免在 UI 线程同步扫描磁盘或重入回调
     auto self = shared_from_this();
-    pool_.submit([self, live = std::move(live), cb = std::move(on_done)]() mutable {
+    pool_.submit([self, session_id, live = std::move(live), detectContinuable, cb = std::move(on_done)]() mutable {
       auto res = live->tryEventsSnapshot();
-      self->postUi([cb = std::move(cb), res = std::move(res)]() mutable {
+      std::optional<bool> cont;
+      if (res) cont = detectContinuable(res.value());
+      self->postUi([self, session_id, cont, cb = std::move(cb), res = std::move(res)]() mutable {
+        if (cont.has_value()) self->subagent_continuable_cache_[session_id] = *cont;
         cb(std::move(res));
       }, el::PostScope::Recompose);
     });
     return;
   }
   on_done(Error::make(ErrorDomain::Io, "SESSION_NOT_FOUND", "Session log path not found"));
-}
-
-void AppController::sendFollowUpToSession(std::string_view session_id,
-                                          std::string message,
-                                          std::function<void(bool)> on_done) {
-  if (update_install_locked_) {
-    if (on_done) on_done(false);
-    return;
-  }
-  if (session_id.empty() || message.empty()) return;
-  if (session_id == active_session_id_) {
-    dispatchPromptTurn(std::move(message), {}, false);
-    if (on_done) on_done(true);
-    return;
-  }
-  const std::string sid(session_id);
-  auto self = shared_from_this();
-  pool_.submit([self, sid, msg = std::move(message), cb = std::move(on_done)]() mutable {
-    bool ok = false;
-    if (self->turn_pump_) {
-      auto r = self->turn_pump_->wakeSession(
-          sid, std::move(msg), {{"kind", "dock_followup"}}, agent::InboxTarget::NextTurn);
-      ok = static_cast<bool>(r);
-    }
-    self->postUi([self, ok, cb = std::move(cb)]() mutable {
-      self->showSidebarToast(
-          ok ? std::wstring(self->tr(L"已向该会话发送跟进消息", L"Follow-up sent to session"))
-             : std::wstring(self->tr(L"无法向目标会话投递消息", L"Failed to deliver message to session")),
-          ok ? ToastTone::Success : ToastTone::Warning);
-      if (cb) cb(ok);
-    }, el::PostScope::Recompose);
-  });
 }
 
 void AppController::bindLiveBackgroundSessionIfActive(const std::string& session_id) {
@@ -720,7 +697,6 @@ void AppController::bindLiveBackgroundSessionIfActive(const std::string& session
   run->is_foreground_driver = false;
   run->primary_enqueued = true;
   run->started_at_ms = nowEpochMs();
-  run->status_banner = std::wstring(tr(L"正在执行后台轮次…", L"Running background turn…"));
   {
     std::scoped_lock lk(active_runs_mu_);
     auto [it, inserted] = active_runs_.emplace(session_id, run);
@@ -731,163 +707,6 @@ void AppController::bindLiveBackgroundSessionIfActive(const std::string& session
 
   attachRunStreamObserver(run, live, /*use_incremental_tail=*/false, 0, false);
   syncActiveViewportFromRun(run);
-}
-
-// ---- DockWorkbenchState Agent 持久终端真实交互页签接入 ----
-
-TerminalTabState* DockWorkbenchState::openAgentTerminalTab(
-    std::string_view owner_session_id,
-    std::string_view term_id,
-    std::wstring title,
-    std::wstring working_dir,
-    std::function<void(std::string_view bytes)> on_user_input,
-    bool* out_newly_opened) {
-  if (out_newly_opened) *out_newly_opened = false;
-  if (term_id.empty()) return nullptr;
-
-  const std::wstring cid = utf::utf8ToWide(term_id);
-  const std::string key = owner_session_id.empty() ? current_session_key_ : std::string(owner_session_id);
-  auto surf = ensureSessionSurface(key);
-  auto model = surf ? surf->model : nullptr;
-  if (!model) return nullptr;
-
-  if (auto* existing = findTerminal(cid)) {
-    if (const auto tid = model->findContentTab(L"terminal", cid); tid.valid()) {
-      model->activateTab(tid);
-    }
-    return existing;
-  }
-
-  auto st = std::make_unique<TerminalTabState>();
-  st->content_id = cid;
-  st->agent_term_id = std::string(term_id);
-  st->agent_owner_session_id = key;
-  st->agent_display_name = title;
-  st->shell_kind = L"agent";
-  st->working_dir = std::move(working_dir);
-  st->started = true;
-  st->exited = false;
-  st->agent_user_controlled = false;
-  st->agent_released = false;
-
-  // PersistentShell 输出统一为 \n 换行，开启 convertEol 以保证真终端行首对齐
-  el::terminal::TerminalOptions opt;
-  opt.convertEol = true;
-  st->model = std::make_shared<el::terminal::TerminalModel>(opt);
-
-  std::weak_ptr<bool> weak_alive = alive_token_;
-  st->model->setOnData([this, weak_alive, cid, on_input = std::move(on_user_input)](std::string_view bytes) {
-    if (weak_alive.expired() || bytes.empty()) return;
-    auto* cur = findTerminal(cid);
-    if (!cur || cur->exited) return;
-    // 用户在关联的 Agent 终端页签内直接键入时，自动接管控制权并把原始按键转发至底层 PTY
-    if (!cur->agent_released && !cur->agent_user_controlled) {
-      cur->agent_user_controlled = true;
-      el::requestCompose();
-    }
-    if (on_input) on_input(bytes);
-  });
-
-  TerminalTabState* raw = st.get();
-  terminals_[cid] = std::move(st);
-
-  constexpr el::Color kAgentTerminalIconColor{0xFF3B82F6u};
-  const std::wstring tab_title = title.empty() ? cid : title;
-  el::dock::TabId replace_tid;
-  if (const auto* focused = model->findPane(model->state().focusedPane)) {
-    if (const auto* tab = model->findTab(focused->activeTab); tab && tab->kind == L"guide") {
-      replace_tid = tab->id;
-    }
-  }
-  el::dock::TabId tid =
-      replace_tid.valid()
-          ? model->replaceTab(replace_tid, L"terminal", cid, tab_title, L"terminal",
-                              kAgentTerminalIconColor, true, true)
-          : model->openContent(L"terminal", cid, tab_title, L"terminal", true, true, {}, true,
-                               kAgentTerminalIconColor);
-  model->activateTab(tid);
-
-  if (key == current_session_key_) {
-    syncClosableStates();
-    persistCurrentSessionLayout();
-  } else if (surf) {
-    saveSessionSurfaceToDisk(key, *surf);
-  }
-  if (out_newly_opened) *out_newly_opened = true;
-  return raw;
-}
-
-void DockWorkbenchState::appendAgentTerminalOutput(std::string_view term_id, std::string_view chunk) {
-  if (term_id.empty() || chunk.empty()) return;
-  auto* st = findTerminal(utf::utf8ToWide(term_id));
-  if (!st || !st->model) return;
-  st->model->write(chunk);
-  el::requestRedraw();
-}
-
-void DockWorkbenchState::updateAgentTerminalState(std::string_view term_id,
-                                                  bool user_controlled,
-                                                  bool alive,
-                                                  int exit_code) {
-  if (term_id.empty()) return;
-  auto* st = findTerminal(utf::utf8ToWide(term_id));
-  if (!st) return;
-  if (!st->agent_released) {
-    st->agent_user_controlled = user_controlled;
-  }
-  if (!alive && !st->exited) {
-    st->exited = true;
-    st->exit_code = exit_code;
-    if (st->model) {
-      st->model->write("\r\n[Process exited with code " + std::to_string(exit_code) + "]\r\n");
-    }
-  }
-  el::requestCompose();
-}
-
-void DockWorkbenchState::markAgentTerminalReleased(std::string_view term_id) {
-  if (term_id.empty()) return;
-  auto* st = findTerminal(utf::utf8ToWide(term_id));
-  if (!st) return;
-  st->agent_released = true;
-  st->agent_user_controlled = true;
-  el::requestCompose();
-}
-
-void DockWorkbenchState::closeAgentTerminalTab(std::string_view term_id) {
-  if (term_id.empty()) return;
-  const std::wstring cid = utf::utf8ToWide(term_id);
-  if (const auto* st = findTerminal(cid); st && st->agent_released) return;
-
-  for (auto& [sid_key, surf] : session_surfaces_) {
-    if (!surf || !surf->model) continue;
-    if (const auto tid = surf->model->findContentTab(L"terminal", cid); tid.valid()) {
-      surf->model->closeTab(tid);
-      if (countDockedTabs(*surf->model) == 0) {
-        surf->expanded = false;
-        surf->fullscreen = false;
-      }
-      if (sid_key == current_session_key_) {
-        syncClosableStates();
-        persistCurrentSessionLayout();
-      } else {
-        saveSessionSurfaceToDisk(sid_key, *surf);
-      }
-    }
-  }
-  if (!isContentReferencedInAnySession(L"terminal", cid)) {
-    terminals_.erase(cid);
-  }
-  el::requestCompose();
-}
-
-std::shared_ptr<el::dock::DockModel> DockWorkbenchState::findSessionDockModel(std::string_view session_id) const {
-  if (session_id.empty() || session_id == current_session_key_) return dock_model_;
-  if (auto it = session_surfaces_.find(std::string(session_id)); it != session_surfaces_.end() && it->second) {
-    return it->second->model;
-  }
-  // 未命中的非当前会话返回空指针，严禁回退至当前会话 Dock 导致跨会话终端泄漏
-  return nullptr;
 }
 
 }  // namespace dsh::ui

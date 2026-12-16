@@ -788,8 +788,10 @@ Result<ManagedAgentView> AsyncAgentRegistry::sendMessage(std::string_view agent_
       if (hdr->cwd.has_value()) child_opts.workspace_root = *hdr->cwd;
       if (hdr->agent_preset.has_value()) child_opts.preset = *hdr->agent_preset;
     }
-    // 对齐原版 child-agent.ts：委派子智能体审批策略固定为 never，绝不透传交互式审批回调
+    // 对齐原版 child-agent.ts：委派子智能体审批策略固定为 never，显式锁死并绝不透传交互式审批回调
     child_opts.approval_policy = "never";
+    child_opts.pin_approval_never = true;
+    child_opts.interaction_gate = nullptr;
     auto attached = sm->attachForWrite(*path, child_opts);
     if (!attached) return attached.error();
     std::scoped_lock lk(mu_);

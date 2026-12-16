@@ -32,31 +32,6 @@ std::string jsonStrOr(const nlohmann::json& j, const char* k, std::string_view f
   return (it != j.end() && it->is_string()) ? it->get<std::string>() : std::string(fallback);
 }
 
-// Plan 模式下允许执行的只读复合工具动作（如只读桌面观测、浏览器标签列举、str_replace_editor view）
-bool isReadOnlyComputerObservation(std::string_view tool_name, const nlohmann::json& args) noexcept {
-  if (tool_name == "str_replace_editor" && args.is_object()) {
-    return jsonStrOr(args, "command") == "view";
-  }
-  if (tool_name == "browser_tabs" && args.is_object()) {
-    const auto it = args.find("action");
-    if (it == args.end() || !it->is_string()) return it == args.end();
-    const std::string& raw = it->get_ref<const std::string&>();
-    if (raw.empty()) return true;
-    return raw.size() == 4 && std::tolower(static_cast<unsigned char>(raw[0])) == 'l' &&
-           std::tolower(static_cast<unsigned char>(raw[1])) == 'i' &&
-           std::tolower(static_cast<unsigned char>(raw[2])) == 's' &&
-           std::tolower(static_cast<unsigned char>(raw[3])) == 't';
-  }
-  if (tool_name != "computer_use" || !args.is_object()) {
-    return false;
-  }
-  const auto it = args.find("action");
-  if (it == args.end() || !it->is_string()) return false;
-  const std::string_view act = it->get_ref<const std::string&>();
-  return act == "get_capabilities" || act == "list_apps" || act == "list_windows" ||
-         act == "get_state" || act == "list_actions" || act == "screenshot";
-}
-
 // 判断在当前沙箱与审批策略下，未被前置钩子裁决（Undecided）的变更工具是否由沙箱直接执行而无需人工弹窗
 bool isWorkspaceWriteAutoAllowed(const ToolPreExecuteContext& pre, const BatchExecutionEnv& env) {
   // untrusted 以及 auto（未由 auto-review 插件前置裁决时）均不自动放行变更工具，严格 fail-closed 走人工审批
@@ -264,16 +239,16 @@ Result<BatchExecutionOutcome> executeToolBatch(
 
   const size_t total = tool_calls.size();
   const size_t max_par = std::max<size_t>(1, env.max_parallel);
-  ToolActivationContext batch_act_ctx{
-      env.preset,
-      env.session.delegation_depth,
-      env.session.plan_mode,
-      env.model_supports_images,
-      env.team_mode,
-      env.loaded_skills,
-      env.session.session_id,
-      env.loaded_mcp_tools,
-  };
+  ToolActivationContext batch_act_ctx;
+  batch_act_ctx.preset = env.preset;
+  batch_act_ctx.delegation_depth = env.session.delegation_depth;
+  batch_act_ctx.plan_mode = env.session.plan_mode;
+  batch_act_ctx.plan_entered = env.plan_entered;
+  batch_act_ctx.model_supports_images = env.model_supports_images;
+  batch_act_ctx.team_mode = env.team_mode;
+  batch_act_ctx.loaded_skills = env.loaded_skills;
+  batch_act_ctx.session_id = env.session.session_id;
+  batch_act_ctx.loaded_mcp_tools = env.loaded_mcp_tools;
   std::vector<CallSlot> slots(total);
   for (size_t i = 0; i < total; ++i) {
     slots[i].index = i;
@@ -353,6 +328,9 @@ Result<BatchExecutionOutcome> executeToolBatch(
     }
     if (tr.conclude_turn) {
       outcome.conclude_turn = true;
+    }
+    if (tr.next_plan_mode.has_value()) {
+      outcome.next_plan_mode = tr.next_plan_mode;
     }
     for (auto& dm : tr.deferred_messages) {
       batch_deferred_messages.push_back(std::move(dm));
@@ -447,6 +425,8 @@ Result<BatchExecutionOutcome> executeToolBatch(
       exec_ctx.preset = env.preset;
       exec_ctx.delegation_depth = env.session.delegation_depth;
       exec_ctx.plan_mode = cs.pre.plan_mode;
+      exec_ctx.is_direct_human_turn = env.is_direct_human_turn;
+      exec_ctx.consecutive_goal_rounds = env.consecutive_goal_rounds;
       exec_ctx.model_supports_images = env.model_supports_images;
       exec_ctx.dsh_home = env.dsh_home;
       exec_ctx.stop = timeout_state->stop_src.get_token();
@@ -487,6 +467,9 @@ Result<BatchExecutionOutcome> executeToolBatch(
         bg_env->tool_filter = env.tool_filter;
         bg_env->turn = env.turn;
         bg_env->step = env.step;
+        bg_env->plan_entered = env.plan_entered;
+        bg_env->is_direct_human_turn = false;
+        bg_env->consecutive_goal_rounds = env.consecutive_goal_rounds;
         bg_env->model_supports_images = env.model_supports_images;
         bg_env->team_mode = env.team_mode;
         bg_env->loaded_skills = env.loaded_skills;
@@ -640,12 +623,7 @@ Result<BatchExecutionOutcome> executeToolBatch(
         if (!cs.parse_ok) {
           pre.propose(ApprovalDecision::Deny, cs.parse_err);
         }
-        if (!pre.blocked && !is_run_code && pre.plan_mode && pre.is_mutating &&
-            !isReadOnlyComputerObservation(tc.tool_name, pre.parsed_args)) {
-          pre.propose(ApprovalDecision::Deny,
-                      "Tool '" + tc.tool_name +
-                          "' is blocked in Plan Mode (read-only exploration only; call exit_plan_mode to submit your plan).");
-        }
+        // Plan 模式通过双段提示词与常规沙箱/审批流约束执行边界，保留只读 Shell 探测能力
         if (!pre.blocked && env.bus) {
           env.bus->runWaterfall<ToolPreExecuteContext>(pre, [](ToolPreExecuteContext&) {});
           if (pre.blocked && pre.decision != ApprovalDecision::Deny) {
@@ -667,7 +645,9 @@ Result<BatchExecutionOutcome> executeToolBatch(
           bool approved = false;
           std::string deny_reason;
           std::string outcome_str = "rejected";
-          if (env.approval_policy == "never") {
+          // 仅子代理/无头锁死审批或非显式 AskUser 钩子在 never 策略下硬拒；交互式 danger-full-access 允许显式安全钩子弹窗
+          if (env.pin_approval_never ||
+              (env.approval_policy == "never" && pre.decision != ApprovalDecision::AskUser)) {
             deny_reason = "APPROVAL_DENIED: Session approval policy is 'never'.";
           } else if (!env.approval_cb) {
             outcome_str = "unavailable";
@@ -791,16 +771,16 @@ std::vector<ToolResult> executeGuardedSubCallWave(
     ToolResult immediate;
   };
 
-  ToolActivationContext act_ctx{
-      env.preset,
-      env.session.delegation_depth,
-      env.session.plan_mode,
-      env.model_supports_images,
-      env.team_mode,
-      env.loaded_skills,
-      env.session.session_id,
-      env.loaded_mcp_tools,
-  };
+  ToolActivationContext act_ctx;
+  act_ctx.preset = env.preset;
+  act_ctx.delegation_depth = env.session.delegation_depth;
+  act_ctx.plan_mode = env.session.plan_mode;
+  act_ctx.plan_entered = env.plan_entered;
+  act_ctx.model_supports_images = env.model_supports_images;
+  act_ctx.team_mode = env.team_mode;
+  act_ctx.loaded_skills = env.loaded_skills;
+  act_ctx.session_id = env.session.session_id;
+  act_ctx.loaded_mcp_tools = env.loaded_mcp_tools;
   ScopedToolFilter sub_filter = env.tool_filter;
   sub_filter.deny.insert("run_workflow");
   sub_filter.deny.insert("workflow");
@@ -881,10 +861,7 @@ std::vector<ToolResult> executeGuardedSubCallWave(
       pre.is_mutating = sp.tool->isMutating();
       pre.plan_mode = env.session.plan_mode;
       pre.stop = run_stop;
-      if (pre.plan_mode && pre.is_mutating &&
-          !isReadOnlyComputerObservation(sp.canonical_name, pre.parsed_args)) {
-        pre.propose(ApprovalDecision::Deny, "Tool '" + sp.canonical_name + "' is blocked in Plan Mode.");
-      }
+      // 嵌套子调用通过提示词与常规沙箱/审批流约束执行边界
       if (!pre.blocked && env.bus) {
         env.bus->runWaterfall<ToolPreExecuteContext>(pre, [](ToolPreExecuteContext&) {});
         if (pre.blocked && pre.decision != ApprovalDecision::Deny) {
@@ -903,7 +880,8 @@ std::vector<ToolResult> executeGuardedSubCallWave(
         bool approved = false;
         std::string deny_reason;
         std::string outcome_str = "rejected";
-        if (env.approval_policy == "never") {
+        if (env.pin_approval_never ||
+            (env.approval_policy == "never" && pre.decision != ApprovalDecision::AskUser)) {
           deny_reason = "APPROVAL_DENIED: Session approval policy is 'never'.";
         } else if (!env.approval_cb) {
           outcome_str = "unavailable";
@@ -941,6 +919,8 @@ std::vector<ToolResult> executeGuardedSubCallWave(
       exec_ctx.preset = env.preset;
       exec_ctx.delegation_depth = env.session.delegation_depth;
       exec_ctx.plan_mode = sp.pre.plan_mode;
+      exec_ctx.is_direct_human_turn = env.is_direct_human_turn;
+      exec_ctx.consecutive_goal_rounds = env.consecutive_goal_rounds;
       exec_ctx.model_supports_images = env.model_supports_images;
       exec_ctx.for_program = true;
       exec_ctx.dsh_home = env.dsh_home;

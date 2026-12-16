@@ -742,8 +742,10 @@ void AppController::refreshSubagentLineageAsync(const std::string& session_id) {
           if (!sp.role_title.empty()) self->active_subagent_lineage_.self_role = sp.role_title;
           self->active_subagent_lineage_.self_agent_type = sp.agent_type;
           self->active_subagent_lineage_.self_running = sp.running;
-          self->active_subagent_lineage_.continuable =
-              (sp.agent_type == L"team" || sp.agent_type == L"teammate" || sp.agent_type == L"persistent");
+          const bool cont = (sp.agent_type == L"team" || sp.agent_type == L"teammate" ||
+                             sp.agent_type == L"persistent" || sp.agent_type == L"continuable");
+          self->active_subagent_lineage_.continuable = cont;
+          self->subagent_continuable_cache_[session_id] = cont;
         }
       }
       self->active_subagent_lineage_.siblings = std::move(spawns);
@@ -901,6 +903,22 @@ void AppController::selectSession(const std::string& session_id) {
   active_session_preset_selectable_ = false;
   active_side_conversation_ids_.clear();
   staged_permission_mode_.reset();
+  staged_model_selection_.reset();
+  if (auto mit = pending_session_model_overrides_.find(active_session_id_);
+      mit != pending_session_model_overrides_.end()) {
+    active_session_model_selection_ = mit->second;
+  } else if (session_mgr_) {
+    if (auto live = session_mgr_->findLiveSession(active_session_id_)) {
+      auto lsel = live->options().selection;
+      if (!lsel.provider.empty() && !lsel.model.empty()) active_session_model_selection_ = std::move(lsel);
+      else active_session_model_selection_.reset();
+    } else {
+      active_session_model_selection_.reset();
+    }
+  } else {
+    active_session_model_selection_.reset();
+  }
+  rebuildModelAndEffortOptions();
   if (auto pit = pending_session_permission_overrides_.find(active_session_id_);
       pit != pending_session_permission_overrides_.end()) {
     active_session_permission_mode_ = pit->second;
@@ -952,7 +970,6 @@ void AppController::selectSession(const std::string& session_id) {
   staged_team_mode_.reset();
   pending_team_disable_session_id_.reset();
   active_team_projection_ = {};
-  if (!isPlanModeAllowed()) plan_mode_ = false;
   if (!it->cwd.empty()) {
     const std::string prev_ws_key = normalizeWorkspacePathKey(utf::wideToUtf8(active_workspace_w_));
     const std::string next_ws_key = normalizeWorkspacePathKey(it->cwd);
@@ -976,14 +993,21 @@ void AppController::selectSession(const std::string& session_id) {
   context_meter_ = {};
   active_turn_start_ms_ = 0;
   queued_prompts_.clear();
-  plan_mode_ = false;
   auto target_run = findRunState(session_id);
   if (target_run) {
     std::scoped_lock rlk(target_run->mu);
     target_run->use_incremental_tail = false;
   }
-  if (auto live = findLiveAgentFor(session_id)) {
-    plan_mode_ = live->planMode();
+  auto live = findLiveAgentFor(session_id);
+  if (auto pit = pending_session_plan_overrides_.find(session_id);
+      pit != pending_session_plan_overrides_.end()) {
+    plan_mode_ = pit->second && isPlanModeAllowed();
+  } else if (live) {
+    plan_mode_ = live->planMode() && isPlanModeAllowed();
+  } else {
+    plan_mode_ = false;
+  }
+  if (live) {
     // 回填活体会话收件箱中尚未被认领的排队项（含附件元数据恢复）
     std::unordered_map<std::string, std::vector<std::wstring>> att_map;
     if (target_run) {
@@ -1029,7 +1053,6 @@ void AppController::selectSession(const std::string& session_id) {
   active_loaded_from_turn_ = 1;
   loading_older_turns_ = false;
   refreshSubagentLineageAsync(session_id);
-  status_banner_ = L"正在加载会话…";
 
   const uint64_t load_epoch = nextProjectionEpoch();
   applied_projection_epoch_ = load_epoch;
@@ -1105,7 +1128,6 @@ void AppController::selectSession(const std::string& session_id) {
       }
       ++session_switch_seq_;
       applyProjectedSessionView(std::move(cached->view), load_epoch);
-      status_banner_ = L"就绪";
       notifyUiChanged();
       return;
     }
@@ -1154,7 +1176,7 @@ void AppController::selectSession(const std::string& session_id) {
           ++self->session_switch_seq_;
           ++self->chat_view_generation_;
         }
-        self->status_banner_ = msg;
+        self->showSidebarToast(msg, ToastTone::Warning);
       }, el::PostScope::Recompose);
       return;
     }
@@ -1191,11 +1213,7 @@ void AppController::selectSession(const std::string& session_id) {
         }
         if (still_running) {
           self->syncActiveViewportFromRun(live_run);
-        } else {
-          self->status_banner_ = L"就绪";
         }
-      } else {
-        self->status_banner_ = L"就绪";
       }
       bool blank_state_changed = false;
       const bool detected_blank = (self->active_turn_count_ == 0 && !self->isSessionRunningLive(sid));
@@ -1260,7 +1278,10 @@ void AppController::createNewSession() {
   staged_preset_introduce_ = false;
   staged_team_mode_.reset();
   staged_permission_mode_.reset();
+  staged_model_selection_.reset();
+  active_session_model_selection_.reset();
   active_session_permission_mode_.clear();
+  rebuildModelAndEffortOptions();
   pending_team_disable_session_id_.reset();
   active_session_origin_.clear();
   active_session_recorded_preset_.reset();
@@ -1303,11 +1324,11 @@ void AppController::createNewSession() {
   session_stats_ = {};
   context_meter_ = {};
   dock_focused_ = false;
-  if (auto mdef = providers_->findModelDefinition(config_.default_provider, config_.default_model)) {
+  const auto cur_sel = activeModelSelection();
+  if (auto mdef = providers_->findModelDefinition(cur_sel.provider, cur_sel.model)) {
     if (mdef->context_window > 0) context_meter_.context_window = mdef->context_window;
   }
   active_session_title_ = L"新会话";
-  status_banner_ = L"就绪";
   notifyUiChanged();
 }
 
@@ -1339,8 +1360,8 @@ void AppController::forkSessionById(const std::string& session_id) {
 // 按指定轮次结束位点 end_seq 精确截断创建分叉会话（end_seq == UINT64_MAX 时完整复制）
 void AppController::forkSessionAtSeq(uint64_t end_seq, int turn_num) {
   if (active_session_id_.empty() || active_log_path_.empty()) {
-    status_banner_ = L"当前会话尚无历史事件可分叉";
-    notifyUiChanged();
+    showSidebarToast(std::wstring(tr(L"当前会话尚无历史事件可分叉", L"No session history to fork")),
+                     ToastTone::Neutral);
     return;
   }
   forkSessionFromLog(active_session_id_, active_log_path_,
@@ -1369,7 +1390,7 @@ void AppController::forkSessionFromLog(std::string parent_id,
       const auto err = (res.error().code == "EMPTY_SOURCE_SESSION")
                            ? utf::utf8ToWide(res.error().message)
                            : utf::utf8ToWide("分叉会话失败: " + res.error().message);
-      self->postUi([self, err]() { self->status_banner_ = err; }, el::PostScope::Recompose);
+      self->postUi([self, err]() { self->showSidebarToast(err, ToastTone::Warning); }, el::PostScope::Recompose);
       return;
     }
 
@@ -1434,7 +1455,8 @@ void AppController::forkSessionFromLog(std::string parent_id,
       self->workspace_initial_scan_done_ = true;
       self->rebuildWorkspaceGroups(self->known_workspaces_);
       self->rebuildDisplayItemsFromEvents(forked.seed_events);
-      self->status_banner_ = std::wstring(self->tr(L"已创建新分支会话", L"Branched session created"));
+      self->showSidebarToast(std::wstring(self->tr(L"已创建新分支会话", L"Branched session created")),
+                             ToastTone::Success);
     }, el::PostScope::Recompose);
   });
 }
@@ -1604,7 +1626,7 @@ void AppController::renameSessionDirect(const std::string& session_id, std::wstr
       }
     }
   });
-  status_banner_ = std::wstring(tr(L"会话标题已更新", L"Session renamed"));
+  showSidebarToast(std::wstring(tr(L"会话标题已更新", L"Session renamed")), ToastTone::Success);
   notifyUiChanged();
 }
 
@@ -1617,46 +1639,6 @@ void AppController::renameActiveSession(std::wstring new_title) {
     return;
   }
   renameSessionDirect(target_id, std::move(new_title));
-}
-
-std::optional<AppController::PendingPlanReview> AppController::pendingPlanReview() const {
-  if (isAgentRunning() || active_items_.empty()) return std::nullopt;
-  // 查找最后一轮之后是否产生尚未审阅/忽略的实施方案卡片（兼容顶层 cardType=="plan_review" 与嵌套 planReview 载荷）
-  for (auto it = active_items_.rbegin(); it != active_items_.rend(); ++it) {
-    if (it->kind == ChatDisplayItem::Kind::User) break;
-    if (!it->tool_has_plan_review || !it->hasToolMeta()) continue;
-    const nlohmann::json meta = it->parseToolMeta();
-    const nlohmann::json* prj = nullptr;
-    if (it->tool_card_type == "plan_review") {
-      prj = &meta;
-    } else if (meta.contains("planReview") && meta["planReview"].is_object()) {
-      prj = &meta["planReview"];
-    }
-    if (!prj) continue;
-    if (auto dit = dismissed_plan_ids_.find(active_session_id_);
-        dit != dismissed_plan_ids_.end() && dit->second == it->stable_id) {
-      return std::nullopt;
-    }
-    PendingPlanReview pr;
-    pr.item_stable_id = it->stable_id;
-    pr.title = utf::utf8ToWide(prj->value("title", std::string{"Implementation Plan"}));
-    pr.markdown = utf::utf8ToWide(prj->value("plan", std::string{}));
-    return pr;
-  }
-  return std::nullopt;
-}
-
-void AppController::dismissPlanReview(uint64_t stable_id) {
-  if (!active_session_id_.empty()) {
-    dismissed_plan_ids_[active_session_id_] = stable_id;
-  }
-  for (auto& r : sessions_) {
-    if (r.id == active_session_id_ && r.pending_interaction == "plan") {
-      r.pending_interaction.clear();
-      break;
-    }
-  }
-  notifyUiChanged();
 }
 
 bool AppController::canRetryLastTurn() const noexcept {
@@ -1680,9 +1662,21 @@ void AppController::retryLastTurn() {
   regenerateLastResponse();
 }
 
-// 导出当前活跃会话的明文 JSONL 日志（解压 Zstd V4 帧并按标准单行 Header + Events 序列化输出）
+// 流式导出当前会话规范 V4 归档 ZIP（含全部子代理与附件）或单文件 Markdown / JSONL / JSON
 void AppController::exportActiveSessionLog() {
-  if (active_log_path_.empty()) {
+  exportSessionLogById(active_session_id_, active_log_path_);
+}
+
+void AppController::exportSessionLogById(std::string session_id, std::filesystem::path log_path) {
+  if (log_path.empty() && !session_id.empty()) {
+    for (const auto& r : sessions_) {
+      if (r.id == session_id) {
+        log_path = r.log_path;
+        break;
+      }
+    }
+  }
+  if (log_path.empty()) {
     showSidebarToast(std::wstring(tr(L"当前会话尚未产生可导出的日志", L"No session log available to export")),
                      ToastTone::Neutral);
     return;
@@ -1691,25 +1685,28 @@ void AppController::exportActiveSessionLog() {
   opt.mode = el::ui::FileDialogMode::SaveFile;
   opt.multiple = false;
   opt.title = std::wstring(tr(L"导出会话日志", L"Export session log"));
-  opt.defaultName = (active_session_id_.empty() ? L"session" : utf::utf8ToWide(active_session_id_)) + L".jsonl";
-  if (!active_workspace_w_.empty() && !active_workspace_w_.starts_with(L"ssh://")) {
-    opt.initialDir = active_workspace_w_;
+  opt.defaultName = utf::utf8ToWide(compat::sessionArchiveZipFilename(session_id.empty() ? "session" : session_id));
+  const std::wstring target_ws = workspacePathForSession(session_id);
+  if (!target_ws.empty() && !target_ws.starts_with(L"ssh://")) {
+    opt.initialDir = target_ws;
   }
   opt.filters = {
-      {L"JSONL (*.jsonl)", L"jsonl"},
+      {L"ZIP Archive (*.zip)", L"zip"},
       {L"Markdown (*.md)", L"md"},
+      {L"JSONL (*.jsonl)", L"jsonl"},
       {L"JSON (*.json)", L"json"},
   };
   auto chosen = el::ui::showFileDialog(opt);
   if (chosen.empty() || chosen.front().empty()) return;
 
-  const auto src_log = active_log_path_;
   const std::filesystem::path dst_path(chosen.front());
+  const std::string cmd_id = "cmd-" + crypto::randomUuidV4().substr(0, 8);
   auto self = shared_from_this();
-  pool_.submit([self, src_log, dst_path]() {
+  pool_.submit([self, sid = std::move(session_id), src_log = std::move(log_path), dst_path, cmd_id]() {
     auto loaded = self->session_store_->readSession(src_log);
     if (!loaded) {
       const std::string err = loaded.error().message;
+      self->recordCommandAuditAsync(sid, src_log, cmd_id, "export", {}, "/export", false, err);
       self->postUi([self, err]() {
         self->showSidebarToast(
             std::wstring(self->tr(L"导出会话日志失败: ", L"Failed to export session log: ")) + utf::utf8ToWide(err),
@@ -1717,9 +1714,60 @@ void AppController::exportActiveSessionLog() {
       }, el::PostScope::Recompose);
       return;
     }
+
     auto ext = dst_path.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (ext == ".zip" || ext.empty()) {
+      compat::SessionArchiveExportInput in;
+      in.root.header = std::move(loaded.value().header);
+      in.root.events = std::move(loaded.value().events);
+      in.attachments = self->att_store_.get();
+      if (self->session_mgr_ && !sid.empty()) {
+        for (const auto& sub : self->session_mgr_->collectSubagentDescendants(sid)) {
+          if (sub.log_path.empty()) continue;
+          if (auto sub_loaded = self->session_store_->readSession(sub.log_path); sub_loaded) {
+            in.subagents.push_back({std::move(sub_loaded.value().header), std::move(sub_loaded.value().events)});
+          }
+        }
+      }
+      auto zres = compat::exportSessionArchiveZip(in, dst_path);
+      if (!zres) {
+        const std::string err = zres.error().message;
+        self->recordCommandAuditAsync(sid, src_log, cmd_id, "export", {}, "/export", false, err);
+        self->postUi([self, err]() {
+          self->showSidebarToast(
+              std::wstring(self->tr(L"导出会话归档失败: ", L"Failed to export session archive: ")) +
+                  utf::utf8ToWide(err),
+              ToastTone::Warning);
+        }, el::PostScope::Recompose);
+        return;
+      }
+      const auto st = zres.value();
+      const size_t att_cnt = st.media_count + st.file_count;
+      const std::string audit_msg = "Exported ZIP (" + std::to_string(st.session_count) + " sessions, " +
+                                    std::to_string(att_cnt) + " attachments)";
+      self->recordCommandAuditAsync(sid, src_log, cmd_id, "export", {}, "/export", true, audit_msg);
+      self->postUi([self, st, att_cnt]() {
+        std::wstring msg;
+        if (self->isEnglish()) {
+          msg = L"Session archive exported (" + std::to_wstring(st.session_count) + L" session(s), " +
+                std::to_wstring(att_cnt) + L" attachment(s))";
+          if (st.missing_attachment_count > 0) {
+            msg += L", " + std::to_wstring(st.missing_attachment_count) + L" missing";
+          }
+        } else {
+          msg = L"已导出会话归档（" + std::to_wstring(st.session_count) + L" 个会话，" +
+                std::to_wstring(att_cnt) + L" 个附件）";
+          if (st.missing_attachment_count > 0) {
+            msg += L"，" + std::to_wstring(st.missing_attachment_count) + L" 个附件缺失";
+          }
+        }
+        self->showSidebarToast(std::move(msg), ToastTone::Success);
+      }, el::PostScope::Recompose);
+      return;
+    }
+
     compat::SessionExportFormat fmt = compat::SessionExportFormat::Jsonl;
     if (ext == ".md" || ext == ".markdown") fmt = compat::SessionExportFormat::Markdown;
     else if (ext == ".json") fmt = compat::SessionExportFormat::Json;
@@ -1732,6 +1780,8 @@ void AppController::exportActiveSessionLog() {
       out.flush();
       ok = static_cast<bool>(out);
     }
+    self->recordCommandAuditAsync(sid, src_log, cmd_id, "export", ext, "/export", ok,
+                                  ok ? "Session log exported" : "Failed to write exported session log");
     self->postUi([self, ok]() {
       self->showSidebarToast(
           ok ? std::wstring(self->tr(L"已导出会话日志", L"Session log exported"))

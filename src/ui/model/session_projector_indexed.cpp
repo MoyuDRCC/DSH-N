@@ -10,6 +10,90 @@ namespace dsh::ui {
 
 namespace {
 
+// 从 JSON 对象原文中零分配提取顶层指定键的原始值切片（用于跳过 request/header 巨型 tools 数组仅解析 config）
+std::string_view extractJsonObjectMemberSlice(std::string_view obj_raw, std::string_view target_key) noexcept {
+  const size_t n = obj_raw.size();
+  size_t pos = 0;
+  auto skipWs = [&]() {
+    while (pos < n && (obj_raw[pos] == ' ' || obj_raw[pos] == '\t' || obj_raw[pos] == '\r' || obj_raw[pos] == '\n')) {
+      ++pos;
+    }
+  };
+  skipWs();
+  if (pos >= n || obj_raw[pos] != '{') return {};
+  ++pos;
+  while (pos < n) {
+    skipWs();
+    if (pos >= n || obj_raw[pos] == '}') break;
+    if (obj_raw[pos] != '"') break;
+    const size_t key_start = ++pos;
+    while (pos < n) {
+      if (obj_raw[pos] == '\\') {
+        pos += (pos + 1 < n) ? 2 : 1;
+      } else if (obj_raw[pos] == '"') {
+        break;
+      } else {
+        ++pos;
+      }
+    }
+    if (pos >= n) break;
+    const std::string_view key = obj_raw.substr(key_start, pos - key_start);
+    ++pos;
+    skipWs();
+    if (pos >= n || obj_raw[pos] != ':') break;
+    ++pos;
+    skipWs();
+    if (pos >= n) break;
+
+    const size_t val_start = pos;
+    if (obj_raw[pos] == '"') {
+      ++pos;
+      while (pos < n) {
+        if (obj_raw[pos] == '\\') {
+          pos += (pos + 1 < n) ? 2 : 1;
+        } else if (obj_raw[pos] == '"') {
+          ++pos;
+          break;
+        } else {
+          ++pos;
+        }
+      }
+    } else if (obj_raw[pos] == '{' || obj_raw[pos] == '[') {
+      int depth = 0;
+      bool in_str = false;
+      while (pos < n) {
+        const char c = obj_raw[pos++];
+        if (in_str) {
+          if (c == '\\' && pos < n) ++pos;
+          else if (c == '"') in_str = false;
+        } else {
+          if (c == '"') in_str = true;
+          else if (c == '{' || c == '[') ++depth;
+          else if (c == '}' || c == ']') {
+            if (--depth == 0) break;
+          }
+        }
+      }
+    } else {
+      while (pos < n && obj_raw[pos] != ',' && obj_raw[pos] != '}' &&
+             obj_raw[pos] != ' ' && obj_raw[pos] != '\t' && obj_raw[pos] != '\r' && obj_raw[pos] != '\n') {
+        ++pos;
+      }
+    }
+    const size_t val_end = std::min(pos, n);
+    if (key == target_key) {
+      return obj_raw.substr(val_start, val_end - val_start);
+    }
+    skipWs();
+    if (pos < n && obj_raw[pos] == ',') {
+      ++pos;
+    } else {
+      break;
+    }
+  }
+  return {};
+}
+
 // 判断单条事件在摘要扫描期是否需要委托完整 feed()（仅覆盖体积占比极小的元数据/状态事件）
 bool needsFullParseInSummary(std::string_view type, std::string_view data_raw) noexcept {
   if (type == "user/message" ||
@@ -17,9 +101,11 @@ bool needsFullParseInSummary(std::string_view type, std::string_view data_raw) n
       type == "session/end-seed" ||
       type == "agent-preset/selected" ||
       type == "model/selection" ||
+      type == "plan/mode" ||
       type == "request/context" ||
       type == "goal/change" ||
       type == "goal/update" ||
+      type == agent::kGoalCriteriaEventType ||
       type == "team/mode" ||
       type == "team/task" ||
       type == "subagent/catalog" ||
@@ -184,6 +270,53 @@ void SessionViewProjector::feedSummaryEnvelope(const compat::SessionEventEnvelop
     const size_t tools_bytes = compat::SessionStore::peekRequestHeaderToolsBytes(env.data_raw);
     if (tools_bytes > 0) {
       tools_tokens_est_ = static_cast<int64_t>((tools_bytes + 3u) / 4u);
+    }
+    // 仅切片解析轻量 header.config（跳过庞大 tools 数组），确保冷读索引扫描也能完整恢复模型与思考强度
+    const std::string_view header_raw = extractJsonObjectMemberSlice(env.data_raw, "header");
+    if (!header_raw.empty() && header_raw.front() == '{') {
+      const std::string_view config_raw = extractJsonObjectMemberSlice(header_raw, "config");
+      if (!config_raw.empty() && config_raw.front() == '{') {
+        try {
+          const auto cfg = nlohmann::json::parse(config_raw);
+          if (cfg.is_object()) {
+            if (cfg.contains("provider") && cfg["provider"].is_string()) {
+              active_provider_ = cfg["provider"].get<std::string>();
+            }
+            if (cfg.contains("model") && cfg["model"].is_string()) {
+              active_model_ = cfg["model"].get<std::string>();
+            }
+            if (cfg.contains("reasoningEffort")) {
+              if (cfg["reasoningEffort"].is_string()) {
+                active_reasoning_effort_ = cfg["reasoningEffort"].get<std::string>();
+              } else if (cfg["reasoningEffort"].is_null()) {
+                active_reasoning_effort_.clear();
+              }
+            } else {
+              active_reasoning_effort_.clear();
+            }
+          }
+        } catch (...) {
+        }
+      } else {
+        auto decodeJsonStr = [](std::string_view slice, std::string& dst) {
+          if (slice.size() >= 2 && slice.front() == '"' && slice.back() == '"') {
+            try {
+              dst = nlohmann::json::parse(slice).get<std::string>();
+            } catch (...) {
+            }
+          }
+        };
+        decodeJsonStr(extractJsonObjectMemberSlice(header_raw, "provider"), active_provider_);
+        decodeJsonStr(extractJsonObjectMemberSlice(header_raw, "model"), active_model_);
+        const std::string_view eff_raw = extractJsonObjectMemberSlice(header_raw, "reasoningEffort");
+        if (eff_raw == "null") {
+          active_reasoning_effort_.clear();
+        } else {
+          decodeJsonStr(eff_raw, active_reasoning_effort_);
+        }
+      }
+      open_step_.provider = active_provider_;
+      open_step_.model = active_model_;
     }
     return;
   }

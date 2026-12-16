@@ -22,10 +22,12 @@ SessionRowBadge resolveSessionRowBadge(const std::shared_ptr<AppController>& ctr
   }
 
   const bool is_active = (row.id == ctrl->activeSessionId());
+  const bool active_plan_review =
+      is_active && ctrl->pendingUserQuestion().has_value() && ctrl->pendingUserQuestion()->isPlanReview();
   if ((is_active && ctrl->pendingApproval().has_value()) || row.pending_interaction == "approval") {
     out.dot = SessionDotState::Warning;
     out.compact_pending_label = ctrl->tr(L"待审批", L"Approve");
-  } else if ((is_active && ctrl->pendingPlanReview().has_value()) || row.pending_interaction == "plan") {
+  } else if (active_plan_review || row.pending_interaction == "plan") {
     out.dot = SessionDotState::Warning;
     out.compact_pending_label = ctrl->tr(L"计划待审", L"Review");
   } else if ((is_active && ctrl->pendingUserQuestion().has_value()) || row.pending_interaction == "question") {
@@ -51,10 +53,12 @@ ResolvedSessionStatus resolveSessionStatus(const std::shared_ptr<AppController>&
   const bool running_live = frame_ctx.isSessionExecuting(row);
 
   // 1) 待交互状态（最高优先级）
+  const bool active_plan_review =
+      is_active && ctrl->pendingUserQuestion().has_value() && ctrl->pendingUserQuestion()->isPlanReview();
   if ((is_active && ctrl->pendingApproval().has_value()) || row.pending_interaction == "approval") {
     out.compact_pending_label = std::wstring(ctrl->tr(L"待审批", L"Approve"));
     out.lines.push_back({SessionDotState::Warning, std::wstring(ctrl->tr(L"等待审批", L"Waiting for approval"))});
-  } else if ((is_active && ctrl->pendingPlanReview().has_value()) || row.pending_interaction == "plan") {
+  } else if (active_plan_review || row.pending_interaction == "plan") {
     out.compact_pending_label = std::wstring(ctrl->tr(L"计划待审", L"Review"));
     out.lines.push_back({SessionDotState::Warning, std::wstring(ctrl->tr(L"计划待审", L"Plan review"))});
   } else if ((is_active && ctrl->pendingUserQuestion().has_value()) || row.pending_interaction == "question") {

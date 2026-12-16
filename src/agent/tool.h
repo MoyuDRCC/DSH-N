@@ -37,6 +37,7 @@ struct ToolActivationContext {
   std::unordered_set<std::string> loaded_skills;
   std::string session_id;
   std::unordered_set<std::string> loaded_mcp_tools;
+  bool plan_entered = false;        // 当前会话是否曾进入过 Plan 模式（供 exit_plan_mode 渐进披露）
 };
 
 // 工具调用自描述 UI 卡片摘要（解耦投影器对具体工具名的硬编码）
@@ -56,6 +57,7 @@ struct ToolResult {
   std::vector<llm::ContentBlock> extra_blocks;    // 多模态附加内容块（仅存 AttachmentStore sha256 引用）
   std::vector<llm::Message> deferred_messages;    // 整批工具结算后紧邻注入的上下文消息（如 skill 正文）
   bool conclude_turn = false;                     // 置位后在完成当前步配对落盘后立即结束本轮（如 exit_plan_mode）
+  std::optional<bool> next_plan_mode;             // 可选延迟 Plan 状态意图（在下一步 pre-step 边界提交）
 };
 
 // 嵌套工具调用（如 PTC 程序内调用）携带的外层执行上下文
@@ -73,6 +75,8 @@ struct ToolExecutionContext {
   std::string preset = "standard";
   int delegation_depth = 0;
   bool plan_mode = false;
+  bool is_direct_human_turn = true;   // 当前轮是否为顶级直接人类提问轮（供 Goal 权威校验）
+  int consecutive_goal_rounds = 0;    // 当前目标连续自主推进轮数（供 Goal blocked 3 轮阈值校验）
   bool model_supports_images = false;
   bool for_program = false;
   std::filesystem::path dsh_home;

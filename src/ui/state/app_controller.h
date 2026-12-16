@@ -163,6 +163,10 @@ public:
   const std::wstring& activeSessionLoadError() const noexcept { return active_session_load_error_; }
   bool isPlanMode() const noexcept { return plan_mode_; }
   bool isPlanModeAllowed() const;
+  bool isPlanModeAllowedForSession(std::string_view session_id) const;
+  bool isPlanModeForSession(std::string_view session_id) const;
+  bool isReadOnlySubagentSession(std::string_view session_id) const;
+  std::wstring workspacePathForSession(std::string_view session_id) const;
   bool isLoadingSessions() const noexcept { return loading_sessions_; }
 
   const std::filesystem::path& dshHome() const noexcept { return dsh_home_; }
@@ -181,12 +185,15 @@ public:
     return active_side_conversation_ids_;
   }
   std::string activeSessionPermissionMode() const;
+  std::string permissionModeForSession(std::string_view session_id) const;
   bool isPresetIntroducedCue() const noexcept { return staged_preset_introduce_; }
   void clearPresetIntroducedCue() noexcept { staged_preset_introduce_ = false; }
   bool isComposerPresetNoticeYielded(std::string_view session_id = {}) const noexcept;
   bool shouldShowComposerPresetNotice() const noexcept;
   std::wstring presetDisplayLabel(std::string_view preset_id) const;
   std::wstring presetDisplayDescription(std::string_view preset_id) const;
+  llm::ModelSelection activeModelSelection() const;
+  llm::ModelSelection modelSelectionForSession(std::string_view session_id) const;
   std::wstring currentModelDisplayName() const;
   bool currentModelBadge(std::wstring& out_text, std::string& out_tone) const;
   std::wstring activeWorkspaceDisplayName() const;
@@ -249,7 +256,7 @@ public:
   void onWindowDeactivated();
   bool isVoiceOnboardingModalOpen() const noexcept { return voice_onboarding_modal_open_; }
   void dismissVoiceOnboardingModal();
-  void showBanner(std::wstring text) override { status_banner_ = std::move(text); notifyUiChanged(); }
+  void showBanner(std::wstring text) override { showSidebarToast(std::move(text), ToastTone::Neutral); }
   void savePluginConfig(std::string_view plugin_id, nlohmann::json patch) override;
   void pickAndImportDeepSeekChat() override;
   bool hasCredentialRef(std::string_view ref) const override;
@@ -298,7 +305,6 @@ public:
 
   const std::wstring& activeSessionTitle() const noexcept { return active_session_title_; }
   const std::wstring& activeWorkspacePath() const noexcept { return active_workspace_w_; }
-  const std::wstring& statusBanner() const noexcept { return status_banner_; }
   const std::wstring& streamingText() const noexcept { return streaming_text_.wide(); }
   const std::wstring& streamingReasoning() const noexcept { return streaming_reasoning_.wide(); }
   const std::wstring& composerDraft() const noexcept { return composer_draft_; }
@@ -625,10 +631,26 @@ public:
   void setScheduleFilterStatus(std::wstring status);
   void setScheduleSearchQuery(std::wstring q);
   void setComposerDraft(std::wstring text);
-  void setModelSelection(std::string provider, std::string model, std::string effort);
+  void setModelSelection(std::string provider,
+                         std::string model,
+                         std::string effort,
+                         bool preserve_effort_if_compatible = false);
+  void setModelSelectionForSession(std::string_view session_id,
+                                   std::string provider,
+                                   std::string model,
+                                   std::string effort,
+                                   bool preserve_effort_if_compatible = false);
   void setReasoningEffort(std::string effort);
   void setSandboxMode(std::string mode);
+  void setSandboxModeForSession(std::string_view session_id,
+                                std::string mode,
+                                bool record_audit = false,
+                                std::string raw_input = {});
   void togglePlanMode();
+  void setPlanModeForSession(std::string_view session_id,
+                             bool enabled,
+                             bool record_audit = false,
+                             std::string raw_input = {});
   void requestSetTeamMode(bool enabled);
   void confirmDisableTeamMode();
   void cancelDisableTeamMode();
@@ -672,13 +694,29 @@ public:
   void copySessionId(const std::string& session_id);
   void copyActiveSessionAsMarkdown();
   void exportActiveSessionLog();
+  void exportSessionLogById(std::string session_id, std::filesystem::path log_path);
   void revealPathInFileManager(std::wstring_view path);
-  void recordSessionFeedback(std::vector<std::string> categories, std::string note);
-  void createOrUpdateActiveGoal(std::string objective);
+  struct CommandAuditSpec {
+    std::string name;
+    std::string args;
+    std::string raw_input;
+    std::string ok_text;
+  };
+  void recordSessionFeedback(std::vector<std::string> categories,
+                             std::string note,
+                             std::string target_session_id = {},
+                             bool record_audit = false,
+                             std::string raw_input = {},
+                             std::function<void(bool)> on_done = {});
+  void createOrUpdateActiveGoal(std::string objective,
+                                std::optional<CommandAuditSpec> audit = std::nullopt);
   void editActiveGoal(std::string objective);
-  void setActiveGoalPaused(bool paused);
-  void clearActiveGoal();
-  void handleGoalSlashCommand(std::string_view args);
+  void setActiveGoalPaused(bool paused, std::optional<CommandAuditSpec> audit = std::nullopt);
+  void clearActiveGoal(std::optional<CommandAuditSpec> audit = std::nullopt);
+  void handleGoalSlashCommand(std::string_view args,
+                              std::vector<std::wstring> attachments = {},
+                              bool record_audit = false,
+                              std::string raw_input = {});
   void appendSessionEventAsync(std::string session_id,
                                std::filesystem::path log_path,
                                std::string event_type,
@@ -705,9 +743,10 @@ public:
       uint64_t seq,
       uint64_t result_seq,
       std::function<void(TrajectoryRowDetail)> on_done);
-  void sendFollowUpToSession(std::string_view session_id,
-                             std::string message,
-                             std::function<void(bool)> on_done = {});
+  void sendToSession(std::string_view session_id,
+                     std::string message,
+                     std::vector<std::wstring> attachments = {},
+                     std::function<void(bool)> on_done = {});
   void openSessionInDock(std::string_view session_id, std::wstring title = {}, el::dock::PaneId pane = {});
   void openChatLinkInFloat(std::wstring_view url, std::wstring_view base_dir = {});
   bool closeTopmostModal();
@@ -803,9 +842,27 @@ public:
   void toggleTurnDiffWordWrap(std::wstring_view content_id);
   void renameSessionDirect(const std::string& session_id, std::wstring new_title);
   void regenerateLastResponse();
+  // 实施方案审阅席位持久化状态（按 session_id 托管，切走再切回不重复强弹 Dock 且保留修订草稿）
+  struct PlanReviewUiState {
+    uint64_t req_seq = 0;
+    uint64_t auto_opened_seq = 0;
+    bool revising = false;
+    std::wstring feedback;
+  };
+  PlanReviewUiState& planReviewUiState(const std::string& session_id, uint64_t req_seq) {
+    auto& st = plan_review_ui_states_[session_id];
+    if (st.req_seq != req_seq) {
+      st = PlanReviewUiState{req_seq, 0u, false, {}};
+    }
+    return st;
+  }
+  void clearPlanReviewUiState(const std::string& session_id) {
+    plan_review_ui_states_.erase(session_id);
+  }
   struct PendingFeedbackModal {
     uint64_t stable_id = 0;
     int rating = 0;  // 1 点赞，-1 点踩
+    std::string target_session_id;
   };
 
   void setItemFeedback(uint64_t stable_id,
@@ -813,8 +870,8 @@ public:
                        std::vector<std::string> categories = {},
                        std::string note = {});
   const std::optional<PendingFeedbackModal>& pendingFeedbackModal() const noexcept { return pending_feedback_modal_; }
-  void openFeedbackDialog(uint64_t stable_id, int rating) {
-    pending_feedback_modal_ = PendingFeedbackModal{stable_id, rating};
+  void openFeedbackDialog(uint64_t stable_id, int rating, std::string target_session_id = {}) {
+    pending_feedback_modal_ = PendingFeedbackModal{stable_id, rating, std::move(target_session_id)};
     notifyUiChanged();
   }
   void closeFeedbackDialog() {
@@ -830,23 +887,28 @@ public:
     std::vector<std::wstring> attachments;
   };
 
-  // 待审阅实施方案信息（原位接管输入席位）
-  struct PendingPlanReview {
-    std::wstring title;
-    std::wstring markdown;
-    uint64_t item_stable_id = 0;
-  };
-
   // 对话执行、附件与审批
   void pickAndAddAttachments();
   void addPendingAttachment(std::wstring path);
   void addDroppedFiles(const std::vector<std::wstring>& paths);
   bool handleComposerPasteFiles(const std::vector<std::wstring>& paths);
+  bool handleComposerPasteFilesForSession(std::string_view session_id, const std::vector<std::wstring>& paths);
   bool addPendingClipboardImage(const el::ClipboardImage& img);
   bool pasteClipboardPayloadIfAvailable();
   void sweepStaleClipboardAttachments();
+  // 会话级隔离草稿与附件访问器（供右侧 Dock 嵌入式会话共享无状态输入子组件，零串台）
+  std::wstring sessionDraft(std::string_view session_id) const;
+  void setSessionDraft(std::string_view session_id, std::wstring text);
+  std::vector<std::wstring> sessionAttachments(std::string_view session_id) const;
+  void pickAndAddAttachmentsForSession(std::string_view session_id);
+  void addPendingAttachmentForSession(std::string_view session_id, std::wstring path);
+  void removePendingAttachmentForSession(std::string_view session_id, size_t index);
+  void addDroppedFilesForSession(std::string_view session_id, const std::vector<std::wstring>& paths);
+  bool addPendingClipboardImageForSession(std::string_view session_id, const el::ClipboardImage& img);
+  bool consumeSessionDraftRange(std::string_view session_id, size_t start, size_t end);
   uint64_t composerFocusRequestSeq() const noexcept { return composer_focus_request_seq_; }
   void requestFocusComposer() { ++composer_focus_request_seq_; notifyUiChanged(); }
+  int composerCaretPos() const noexcept { return composer_caret_pos_; }
   void setComposerCaretPos(int pos) noexcept { composer_caret_pos_ = pos; }
   uint64_t composerCaretRequestSeq() const noexcept { return composer_caret_seq_; }
   int composerCaretRequestPos() const noexcept { return composer_caret_target_; }
@@ -856,12 +918,17 @@ public:
   }
   void removePendingAttachment(size_t index);
   bool tryExecuteBareSlashCommand(std::wstring_view cmd_name);
+  bool tryExecuteBareSlashCommandForSession(std::string_view session_id,
+                                            std::wstring_view cmd_name,
+                                            bool is_main_composer = false);
   void copyToClipboard(std::wstring_view text);
   void sendPrompt(bool use_complementary = false);
   void sendQuickPrompt(std::wstring prompt);
   void stopActiveTurn();
+  void stopSessionById(const std::string& session_id, const std::string& reason = "user stopped");
   void handleEscStopAttempt();
-  void compactActiveSession();
+  void compactActiveSession(std::string focus_instructions = {});
+  void compactSessionById(std::string session_id, std::string focus_instructions = {});
   void toggleItemCollapsed(uint64_t stable_id);
   void setItemCollapsed(uint64_t stable_id, bool collapsed);
   bool hasUserCollapsedOverride(uint64_t stable_id) const;
@@ -871,10 +938,6 @@ public:
   void resolveApproval(bool approved, std::string reason = {}, bool always_allow = false);
   void resolveUserQuestion(bool cancelled, std::vector<std::vector<std::string>> answers = {});
   void resolveSshTofuQuestion(bool trust);
-  std::optional<PendingPlanReview> pendingPlanReview() const;
-  void approvePlanAndExecute();
-  void requestPlanRevision(std::wstring feedback = {});
-  void dismissPlanReview(uint64_t stable_id);
   bool canRetryLastTurn() const noexcept;
   void retryLastTurn();
   const std::vector<QueuedPromptItem>& queuedPrompts() const noexcept { return queued_prompts_; }
@@ -1068,16 +1131,28 @@ public:
   // 自动补全、命令与按提供商分组的模型目录
   std::vector<ModelProviderGroupView> modelProviderGroups() const;
   std::vector<SlashCommandUiItem> listComposerSlashCommands() const;
+  std::vector<SlashCommandUiItem> listComposerSlashCommandsForSession(std::string_view session_id,
+                                                                      bool include_main_only = true) const;
   std::vector<SlashCommandUiItem> listComposerSkills() const;
+  std::vector<SlashCommandUiItem> listComposerSkillsForSession(std::string_view session_id) const;
   std::vector<el::ui::MentionItem> queryComposerSuggestions(std::wstring_view query,
                                                             wchar_t prefix = 0,
                                                             bool leading = true) const;
+  std::vector<el::ui::MentionItem> queryComposerSuggestionsForSession(std::string_view session_id,
+                                                                      std::wstring_view query,
+                                                                      wchar_t prefix = 0,
+                                                                      bool leading = true,
+                                                                      bool is_main_composer = true) const;
 
-  // 斜杠命令就地选择器（/model、/permission 浮层）
+  // 斜杠命令就地选择器（/model、/permission 浮层，支持主区与 Dock 按 target_session_id 隔离）
   ComposerCommandPopup composerCommandPopup() const noexcept { return composer_cmd_popup_; }
+  const std::string& composerCommandPopupTargetSid() const noexcept { return composer_cmd_popup_target_sid_; }
+  bool isComposerCommandPopupMain() const noexcept { return composer_cmd_popup_is_main_; }
   void openComposerCommandPopup(ComposerCommandPopup kind,
                                 size_t consume_start = std::wstring::npos,
-                                size_t consume_end = 0);
+                                size_t consume_end = 0,
+                                std::string target_session_id = {},
+                                bool is_main_composer = true);
   void closeComposerCommandPopup(bool consume_token = false);
   bool consumeComposerRange(size_t start, size_t end);
 
@@ -1197,7 +1272,6 @@ private:
     bool primary_enqueued = false;
     bool stop_before_attach = false;
     int64_t started_at_ms = 0;
-    std::wstring status_banner;
 
     // 新会话首轮尚未落盘前的乐观首条提问缓存（供秒切走又秒切回时展示，不误报文件未找到）
     std::wstring pending_initial_prompt;
@@ -1233,7 +1307,6 @@ private:
   std::shared_ptr<SessionRunState> findRunState(std::string_view session_id) const;
   std::shared_ptr<agent::AgentLoop> findLiveAgentFor(std::string_view session_id) const;
   bool hasAnyActiveRun() const noexcept;
-  void stopSessionById(const std::string& session_id, const std::string& reason);
   void attachRunStreamObserver(const std::shared_ptr<SessionRunState>& run,
                                const std::shared_ptr<agent::AgentLoop>& loop,
                                bool use_incremental_tail,
@@ -1242,9 +1315,71 @@ private:
   void detachRunStreamObserver(const std::shared_ptr<SessionRunState>& run);
   void syncActiveViewportFromRun(const std::shared_ptr<SessionRunState>& run);
   void bindLiveBackgroundSessionIfActive(const std::string& session_id);
+  enum class SlashDispatchStatus : uint8_t {
+    NotSlashOrPassThrough = 0,
+    Handled = 1,
+    Rejected = 2,
+  };
+  SlashDispatchStatus dispatchSlashCommandForSession(const std::string& target_sid,
+                                                     bool is_main_composer,
+                                                     bool use_complementary,
+                                                     std::string& in_out_trimmed,
+                                                     std::vector<std::wstring>& in_out_attachments,
+                                                     std::function<void(bool)> on_done);
+  void deliverBackgroundSessionMessage(const std::string& sid,
+                                       std::string message,
+                                       std::vector<std::wstring> attachments,
+                                       std::function<void(bool)> on_done);
+  void dispatchBackgroundGoalCommand(const std::string& sid,
+                                     const std::filesystem::path& target_log,
+                                     const std::string& target_cwd,
+                                     const std::string& target_preset,
+                                     const std::string& args,
+                                     const std::string& raw_input,
+                                     std::vector<std::wstring> attachments,
+                                     std::function<void(bool)> on_done);
+  bool checkVisionImagesForSession(std::string_view session_id,
+                                   const std::vector<std::wstring>& attachments);
+  bool validateImageBatchForSession(std::string_view session_id,
+                                    const std::vector<std::wstring>& existing_atts,
+                                    const std::vector<std::wstring>& candidate_imgs);
+  void clearSessionDraftOnly(const std::string& sid);
+  void consumeSessionDraftAndAttachments(const std::string& sid);
+  static std::vector<compat::SessionEvent> makeCommandAuditEvents(compat::SessionSeq start_seq,
+                                                                  int64_t ts_ms,
+                                                                  const std::string& cmd_id,
+                                                                  const std::string& name,
+                                                                  const std::string& args,
+                                                                  const std::string& raw_input,
+                                                                  bool ok,
+                                                                  const std::string& result_text);
+  // 轻维护通道：在 sessionStrandFor(sid) 内串行写事件，冷会话直写后释放租约（零 LRU 淘汰冲击）
+  void mutateSessionOnStrand(
+      std::string session_id,
+      std::filesystem::path log_path,
+      std::function<bool(const std::shared_ptr<agent::AgentLoop>&)> live_fn,
+      std::function<std::vector<compat::SessionEvent>(const compat::SessionHeader&, compat::SessionSeq)> cold_events_builder,
+      std::function<void(bool)> on_done = {},
+      std::function<void(bool, compat::SessionSeq)> on_cold_persisted = {});
+  // 重维护通道：在 sessionStrandFor(sid) 内按历史基线权限选项挂载已有会话（专供冷会话 /compact 与 Dock 后台派发）
+  Result<std::shared_ptr<agent::AgentLoop>> attachExistingAgentOnStrand(
+      const std::string& session_id,
+      const std::filesystem::path& log_path,
+      const std::string& cwd_utf8,
+      const std::string& preset,
+      const llm::ModelSelection& sel,
+      const compat::NativeUiConfig& cfg);
+  void recordCommandAuditAsync(std::string session_id,
+                               std::filesystem::path log_path,
+                               std::string cmd_id,
+                               std::string name,
+                               std::string args,
+                               std::string raw_input,
+                               bool ok,
+                               std::string result_text);
   void updateSidebarPendingInteractionBadges();
-  std::vector<llm::ContentBlock> encodeImageAttachmentBlocks(const std::vector<std::wstring>& paths,
-                                                             const llm::ModelSelection& sel) const;
+  std::vector<llm::ContentBlock> encodeAttachmentBlocks(const std::vector<std::wstring>& paths,
+                                                        const llm::ModelSelection& sel) const;
   bool tryEnqueueRunningTurn(std::string text,
                              agent::InboxTarget target,
                              std::vector<std::wstring> attachments = {});
@@ -1368,6 +1503,10 @@ private:
   std::string active_session_permission_mode_;
   std::optional<std::string> staged_permission_mode_;
   std::unordered_map<std::string, std::string> pending_session_permission_overrides_;
+  std::optional<llm::ModelSelection> staged_model_selection_;
+  std::optional<llm::ModelSelection> active_session_model_selection_;
+  std::unordered_map<std::string, llm::ModelSelection> pending_session_model_overrides_;
+  std::unordered_map<std::string, bool> pending_session_plan_overrides_;
   bool plan_mode_ = false;
   bool loading_sessions_ = true;
   bool loading_active_session_ = false;
@@ -1400,7 +1539,6 @@ private:
   std::filesystem::path active_log_path_;
   std::wstring active_session_title_ = L"新会话";
   std::wstring active_workspace_w_;
-  std::wstring status_banner_ = L"就绪";
   bool local_file_poll_armed_ = false;
   std::wstring composer_draft_;
   std::wstring sidebar_filter_;
@@ -1506,7 +1644,8 @@ private:
   void persistUiPrefsJsonAsync();
   void dispatchPromptTurn(std::string prompt,
                           std::vector<std::wstring> attached_paths,
-                          bool use_complementary = false);
+                          bool use_complementary = false,
+                          std::optional<std::string> seed_goal_objective = std::nullopt);
   void dispatchQueuedSequenceFromIdle(QueuedPromptItem first,
                                       std::vector<QueuedPromptItem> rest);
 
@@ -1523,7 +1662,6 @@ private:
   uint64_t focused_chat_node_rev_ = 0;
   bool focused_chat_node_instant_ = false;
   std::optional<PendingFeedbackModal> pending_feedback_modal_;
-  std::unordered_map<std::string, uint64_t> dismissed_plan_ids_;
   int64_t last_esc_stop_ms_ = 0;
   std::string last_esc_session_id_;
   int last_esc_turn_count_ = -1;
@@ -1565,16 +1703,22 @@ private:
   std::unordered_map<std::string, std::shared_ptr<SessionRunState>> active_runs_;
   std::unique_ptr<CuaPipController> cua_pip_;
   ComposerCommandPopup composer_cmd_popup_ = ComposerCommandPopup::None;
+  std::string composer_cmd_popup_target_sid_;
+  bool composer_cmd_popup_is_main_ = true;
   size_t composer_popup_tok_start_ = std::wstring::npos;
   size_t composer_popup_tok_end_ = 0;
   std::wstring composer_popup_tok_snapshot_;
-  mutable std::wstring cached_skills_ws_;
-  mutable uint64_t cached_skills_dyn_rev_ = 0;
-  mutable uint64_t cached_skills_gen_ = 0;
-  mutable bool cached_skills_remote_ = false;
-  mutable std::string cached_skills_sid_;
-  mutable int64_t cached_skills_ms_ = 0;
-  mutable std::vector<SlashCommandUiItem> cached_skills_;
+  struct SkillsCacheEntry {
+    std::wstring workspace_w;
+    uint64_t dyn_rev = 0;
+    uint64_t chat_gen = 0;
+    bool remote = false;
+    int64_t cached_ms = 0;
+    std::vector<SlashCommandUiItem> items;
+  };
+  mutable std::unordered_map<std::string, SkillsCacheEntry> skills_cache_;
+  mutable std::unordered_map<std::string, bool> subagent_continuable_cache_;
+  std::unordered_map<std::string, PlanReviewUiState> plan_review_ui_states_;
   bool session_panel_pinned_ = true;  // 会话面板默认固定停靠
   bool session_panel_overlay_open_ = false;
   std::vector<std::string> session_panel_section_order_;

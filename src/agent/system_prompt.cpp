@@ -235,20 +235,61 @@ std::vector<PromptSectionSpec> collectActivePromptSections(const SystemPromptAss
     if (!s.text.empty()) sections.push_back(std::move(s));
   }
 
-  // 3) Plan Mode 策略段落（动态随开关装载/退役）
-  if (input.activation.plan_mode) {
-    PromptSectionSpec s;
-    s.name = "plan:policy";
-    s.order = SectionOrders::kPlanPolicy;
-    s.text = (input.preset.execution_mode == ToolExecutionMode::Ptc)
-                 ? "## Plan Mode Policy\nPlan Mode is active. Explore and analyze using read-only `tools.*` bindings inside `run_code`. "
-                   "Do NOT modify files or run mutating commands. Call `tools.ask_user_question(...)` to clarify ambiguities, "
-                   "and call `tools.exit_plan_mode({ title, plan })` when your plan is ready."
-                 : "## Plan Mode Policy\nPlan Mode is active. Explore and analyze using read-only tools only. "
-                   "Do NOT modify files or execute mutating commands. Call `ask_user_question` to clarify requirements, "
-                   "and call `exit_plan_mode` when your implementation plan is ready for user approval.";
-    s.retirement_notice = "Plan Mode has exited; normal execution permissions now apply.";
-    sections.push_back(std::move(s));
+  // 3) Plan Mode 双段策略与状态段落：
+  //    - 首次进入 Plan 模式后 plan:policy 常驻不再变更，退出时避免破坏前缀 KV Cache；
+  //    - 紧随其后的极短 plan:status 采用显式静默替换切换激活/非激活态，不注入冗余替换通知。
+  if (input.activation.plan_mode || input.activation.plan_entered) {
+    const bool is_ptc = (input.preset.execution_mode == ToolExecutionMode::Ptc);
+    PromptSectionSpec policy;
+    policy.name = "plan:policy";
+    policy.order = SectionOrders::kPlanPolicy;
+    policy.interpolate = false;
+    policy.text =
+        "The following instructions apply only while plan mode is active.\n\n"
+        "You are in plan mode. Stay in plan mode until the user approves your plan through exit_plan_mode "
+        "or switches the session mode. Imperative language to implement changes means plan the implementation, "
+        "not execute it. A user's conversational agreement — including an answer confirming something you asked — "
+        "approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it "
+        "through exit_plan_mode.\n\n"
+        "Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the "
+        "actual repository. Do not edit or write files, change configuration, run formatters or code generation "
+        "that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and "
+        "patterns over new machinery.\n\n"
+        "The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override "
+        "any later tool description or guidance that suggests using mutation tools; those tools remain listed to "
+        "keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks "
+        "implementation after an approved plan, while the plan itself belongs in exit_plan_mode.\n\n"
+        "Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material "
+        "ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior "
+        "works when you can find out.\n\n"
+        "Make the plan decision-complete: state the goal and success criteria; group implementation changes by "
+        "subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, "
+        "acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that "
+        "another engineer can implement it without making design decisions.\n\n"
+        "When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make "
+        "exit_plan_mode the only and final tool call in that assistant response: it presents the plan for "
+        "approval, and implementation begins only in a later step after approval. Do not paste the final plan as "
+        "a plain reply or ask \"should I proceed?\" through prose or ask_user_question. If review rejects it, "
+        "incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in "
+        "plan mode and ask the user to switch modes manually; do not proceed with implementation.";
+    if (is_ptc) {
+      policy.text +=
+          "\n\nIn PTC mode, invoke `tools.ask_user_question(...)` and `tools.exit_plan_mode({ plan })` "
+          "through `run_code`.";
+    }
+    policy.retirement_notice = "Plan mode is no longer available. Its instructions no longer apply.";
+    sections.push_back(std::move(policy));
+
+    PromptSectionSpec status;
+    status.name = "plan:status";
+    status.order = SectionOrders::kPlanStatus;
+    status.interpolate = false;
+    status.replacement_notice = std::string{};  // 显式静默替换，切换激活态时不注入替换通知
+    status.retirement_notice = "Plan mode is inactive.";
+    status.text = input.activation.plan_mode
+                      ? "Plan mode is active. Follow the plan mode instructions above and call exit_plan_mode when your plan is ready."
+                      : "Plan mode is inactive. Normal execution rules apply.";
+    sections.push_back(std::move(status));
   }
 
   // 4) Agent Team 协作策略段落
@@ -466,7 +507,9 @@ std::optional<compat::SessionEvent> reconcileSystemPromptEvent(
     if (old_name == "team:policy") {
       rnotice = teamCollaborationRetirementPrompt();
     } else if (old_name == "plan:policy") {
-      rnotice = "Plan Mode has exited; normal execution permissions now apply.";
+      rnotice = "Plan mode is no longer available. Its instructions no longer apply.";
+    } else if (old_name == "plan:status") {
+      rnotice = "Plan mode is inactive.";
     } else if (old_name == "sidechat:policy") {
       rnotice = std::string(kSidechatPolicyRetirementNotice);
     } else if (old_name.starts_with("mcp:")) {
@@ -508,14 +551,22 @@ std::optional<compat::SessionEvent> reconcileSystemPromptEvent(
           {"state", "active"},
       };
       if (it->second.second != s.text) {
-        const std::string notice = !s.replacement_notice.empty()
-                                       ? s.replacement_notice
-                                       : (s.text.empty()
-                                              ? ("The earlier instructions from " + s.name + " no longer apply.")
-                                              : ("The following replaces the earlier instructions from " + s.name + "."));
-        const int nidx = static_cast<int>(delta_msg.content.size());
-        delta_msg.content.push_back({llm::ContentBlock::Type::Text, notice});
-        entry["noticeIndex"] = nlohmann::json::array({nidx});
+        // replacement_notice 为 nullopt 时使用默认替换提示；显式空串表示静默替换不注入提示块
+        std::optional<std::string> notice;
+        if (s.replacement_notice.has_value()) {
+          if (!s.replacement_notice->empty()) {
+            notice = *s.replacement_notice;
+          }
+        } else {
+          notice = s.text.empty()
+                       ? ("The earlier instructions from " + s.name + " no longer apply.")
+                       : ("The following replaces the earlier instructions from " + s.name + ".");
+        }
+        if (notice.has_value()) {
+          const int nidx = static_cast<int>(delta_msg.content.size());
+          delta_msg.content.push_back({llm::ContentBlock::Type::Text, std::move(*notice)});
+          entry["noticeIndex"] = nlohmann::json::array({nidx});
+        }
       }
       const int cidx = static_cast<int>(delta_msg.content.size());
       delta_msg.content.push_back({llm::ContentBlock::Type::Text, s.text});
@@ -573,10 +624,28 @@ std::optional<compat::SessionEvent> reconcileRuntimeContextEvent(
         "Sandbox mode: " + std::string(sandboxModeName(input.sandbox_mode)),
         false,
     });
+    const std::string effective_policy =
+        input.approval_policy.empty() ? std::string("on-request") : input.approval_policy;
+    std::string approval_text;
+    if (effective_policy == "never") {
+      approval_text =
+          "Approval policy: never. Approval prompts are disabled in this session: actions that require "
+          "approval are rejected automatically — do not request approval or sandbox escalation "
+          "(do not set `sandbox_permissions`).";
+    } else if (effective_policy == "ask" || effective_policy == "on-request") {
+      approval_text =
+          "Approval policy: " + effective_policy +
+          ". Approval prompts are enabled in this session: operations that require approval may ask "
+          "through the configured approval gate; without an available gate, the request fails closed.";
+    } else {
+      approval_text =
+          "Approval policy: " + effective_policy +
+          ". Operations that require approval follow the configured approval gate and fail closed if unavailable.";
+    }
     entries.push_back({
         "approval-policy",
         115,
-        "Approval policy: " + (input.approval_policy.empty() ? std::string("on-request") : input.approval_policy),
+        std::move(approval_text),
         false,
     });
     if (input.delegation_depth > 0) {

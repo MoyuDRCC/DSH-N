@@ -17,28 +17,6 @@ namespace dsh::ui {
 
 namespace {
 
-// "+" 指令菜单浮层面板绘制参数（双层阴影 + 背景高斯模糊 + 0.5px 细描边）
-struct AddMenuSurfaceVisual : el::VisualBase {
-  el::Color bg;
-  el::Color border;
-  el::Color shadow_near;
-  el::Color shadow_far;
-  float radius = 16.f;
-  float blur_sigma = 16.f;
-};
-
-void drawAddMenuSurface(const void* raw, el::Canvas& c) {
-  const auto& v = *static_cast<const AddMenuSurfaceVisual*>(raw);
-  c.drawShadow(v.bounds, v.radius, 24.f, 0.f, 6.f, v.shadow_far);
-  c.drawShadow(v.bounds, v.radius, 12.f, 0.f, 2.f, v.shadow_near);
-  if (v.blur_sigma > 0.5f) {
-    c.fillBackdropBlur(v.bounds, v.radius, v.blur_sigma, 1.5f, v.bg);
-  } else {
-    c.fillRoundRect(v.bounds, v.radius, v.bg);
-  }
-  c.strokeRoundRect(v.bounds, v.radius, v.border, 0.5f);
-}
-
 // 渲染指令菜单分组标题（11px Medium、占位字色、16px 行高）
 void emitSectionLabel(std::wstring_view text) {
   el::FontSpec f = el::Tok::font(el::Tk::kFontBase);
@@ -109,7 +87,7 @@ void renderComposerAddMenuOverlay(const std::shared_ptr<AppController>& ctrl,
     constexpr float kSectionGap = 3.f;
     el::Rect anchor_rect{};
     const bool has_anchor = card_anchor.valid() && el::nodeRect(card_anchor, &anchor_rect);
-    const float card_w = has_anchor ? std::max(280.f, anchor_rect.w) : 640.f;
+    const float card_w = has_anchor ? std::max(220.f, anchor_rect.w) : 640.f;
     float max_panel_h = 400.f;
     if (has_anchor) {
       const float avail = anchor_rect.y - 84.f - 4.f;
@@ -129,22 +107,13 @@ void renderComposerAddMenuOverlay(const std::shared_ptr<AppController>& ctrl,
     const int cur_active = std::clamp(active_st.get(), 0, static_cast<int>(items.size()) - 1);
     const float cur_scroll = std::clamp(scroll_st.get(), 0.f, std::max(0.f, list_total_h - view_h));
 
-    const bool dark = ctrl->isDarkTheme();
-    const el::TokenId surface_tok = el::Theme::current().find("menu.surface.fill");
-    const el::TokenId blur_tok = el::Theme::current().find("menu.backdrop.blur");
-    auto surf = std::make_shared<AddMenuSurfaceVisual>();
-    surf->bg = (surface_tok != el::kInvalidToken) ? el::Tok::color(surface_tok) : pal.bg_elevated;
-    surf->border = pal.border_l1;
-    surf->shadow_near = dark ? el::Color(0x28000000u) : el::Color(0x10000000u);
-    surf->shadow_far = dark ? el::Color(0x38000000u) : el::Color(0x14000000u);
-    surf->radius = 16.f;
-    surf->blur_sigma = (blur_tok != el::kInvalidToken) ? el::Tok::number(blur_tok) : 16.f;
+    auto surf = makeMenuPopoverSurfaceVisual(pal, ctrl->isDarkTheme());
 
     el::EmitSpec panel_spec;
     panel_spec.kind = el::ComponentKind::Popover;
     panel_spec.layout = el::LayoutKind::Column;
     panel_spec.visual = surf;
-    panel_spec.draw = drawAddMenuSurface;
+    panel_spec.draw = drawMenuPopoverSurface;
     panel_spec.inert = ps.exiting;
     panel_spec.hitTestable = !ps.exiting;
 

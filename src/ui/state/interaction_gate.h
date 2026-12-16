@@ -45,6 +45,16 @@ public:
   const std::optional<PendingUserQuestion>& pendingSshTofuQuestion() const noexcept;
   void collectPendingSessions(std::unordered_set<std::string>& approval_sids,
                               std::unordered_set<std::string>& question_sids) const;
+  // 返回当前存在 plan-review 同步审批待决问答的全部 session_id（供侧栏优先标注 "plan" 状态）
+  std::unordered_set<std::string> pendingPlanReviewSessionIds() const;
+
+  // 判定问答载荷是否属于 exit_plan_mode 同步方案审阅（intent_kind == "plan-review"）
+  static bool isPlanReviewQuestions(const std::vector<agent::UserQuestionItem>& questions) noexcept {
+    return !questions.empty() && questions[0].intent_kind == "plan-review";
+  }
+  static bool isPlanReviewQuestion(const PendingUserQuestion& pq) noexcept {
+    return isPlanReviewQuestions(pq.questions);
+  }
 
   // 后台 Agent 线程阻塞请求工具执行审批（不同会话并发等待，同会话串行）
   bool requestApproval(const agent::ToolPreExecuteContext& pre,

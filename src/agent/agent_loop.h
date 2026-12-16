@@ -26,6 +26,10 @@
 
 namespace dsh::agent {
 
+struct ResolvedSessionPreset;
+struct SystemPromptAssemblyInput;
+class RequestHeaderTracker;
+
 enum class AgentStatus : uint8_t { Idle, Running, Maintenance };
 enum class InboxTarget : uint8_t { NextTurn, Steering, Inject };
 
@@ -91,12 +95,20 @@ struct AgentOptions {
   std::optional<compat::SessionSeq> pre_pruned_below_seq;
   SandboxMode sandbox_mode = SandboxMode::WorkspaceWrite;
   std::string approval_policy = "on-request";
+  bool pin_approval_never = false;  // 子代理或无头后台显式锁死审批为 never（与主会话完全权限档位解耦）
   std::string permission_preset;  // "read-only" | "workspace-write" | "danger-full-access" | "auto"（空则由 sandbox/policy 推导）
   ContextGovConfig context_gov;
   ScopedToolFilter tool_filter;
   IUserInteractionGate* interaction_gate = nullptr;
   std::shared_ptr<IExecutionWorld> world;
   SessionWorldResolver world_resolver;
+};
+
+// 手动压缩参数（解耦聚焦指令、命令审计 ID 与静态覆盖摘要）
+struct CompactOptions {
+  std::string focus_instructions;
+  std::optional<std::string> source_command_id;
+  std::string static_summary_override;
 };
 
 class AgentLoop {
@@ -114,6 +126,9 @@ public:
   const std::filesystem::path& logPath() const noexcept { return write_handle_.logPath(); }
   AgentStatus status() const noexcept { return status_.load(std::memory_order_seq_cst); }
   bool planMode() const noexcept { return plan_mode_.load(std::memory_order_acquire); }
+  bool planEntered() const noexcept { return plan_entered_.load(std::memory_order_acquire); }
+  bool isDirectHumanTurn() const noexcept { return is_direct_human_turn_.load(std::memory_order_acquire); }
+  int consecutiveGoalRounds() const noexcept { return consecutive_goal_rounds_.load(std::memory_order_acquire); }
   SandboxMode sandboxMode() const noexcept;
   std::string approvalPolicy() const;
   std::string permissionPreset() const;
@@ -182,6 +197,8 @@ public:
 
   // 显式手动 /compact 压缩历史（Maintenance 阶段；支持 stop_token 与 cancel() 实时中断）
   Result<void> compactHistory(std::string_view summary_markdown = "", std::stop_token external_stop = {});
+  // 返回 true 表示实际产生了压缩事件，false 表示当前无可压缩区间
+  Result<bool> compactHistoryWithOptions(const CompactOptions& opts, std::stop_token external_stop = {});
 
   // 取消当前正在运行的 Turn（记录精确原因并保留已流式输出的可见前缀；默认清空排队收件箱，keep_inbox=true 时保留）
   void cancel(AgentCancelCause cause = {AgentCancelCause::Kind::User, {}}, bool keep_inbox = false);
@@ -192,10 +209,12 @@ public:
   bool isGoalArmed() const noexcept { return goal_armed_.load(std::memory_order_acquire); }
   bool hasRunningBackgroundSubagents() const;
 
-  // 原子化串行执行 Goal 变更（与 runPendingTurns 自动续航/封顶严格互斥，避免 revision 竞争与非法回放顺序）
+  // 原子化串行执行 Goal 变更（支持同批写入 goal/change 及伴随 plugin:dsh-native/goal-criteria）
   Result<bool> mutateGoalEvent(
       const std::function<std::optional<std::pair<int64_t, nlohmann::json>>(
           const std::optional<GoalRecord>& cur)>& builder);
+  Result<bool> mutateGoalEventBatch(
+      const std::function<std::vector<compat::SessionEvent>(const std::optional<GoalRecord>& cur)>& builder);
 
   // 严格获取完整事件快照；若已裁剪区间的磁盘回读或内存压缩正文还原失败，返回明确错误，绝不静默返回残缺历史
   Result<std::vector<compat::SessionEvent>> tryEventsSnapshot() const;
@@ -220,13 +239,39 @@ public:
   std::vector<compat::SessionEvent> eventsSnapshotFromSeq(compat::SessionSeq min_seq) const;
   SessionRef makeSessionRef() const;
   AgentOptions options() const;
+  struct CompactionTxHooks;
 
 private:
   struct StepLlmOutcome;
-  struct StepRuntimeBundle;
+  struct StepRuntimeBundle {
+    int turn = 0;
+    int step = 0;
+    int64_t ctx_win = 0;
+    int64_t compact_trigger = 0;
+    const AgentOptions& opts;
+    const ResolvedSessionPreset& preset;
+    const SessionBootstrapContext& boot;
+    const std::filesystem::path& dsh_home;
+    const std::optional<std::filesystem::path>& ws_opt;
+    const std::vector<compat::SkillDescriptor>& all_skills;
+    const SystemPromptAssemblyInput& sp_in;
+    const StepPrepareContext& step_ctx;
+    RequestHeaderTracker& header_tracker;
+    bool& boot_extra_emitted;
+  };
 
+  void appendApprovalPolicyChangeNotice(std::vector<compat::SessionEvent>& batch,
+                                        std::string_view prev_policy,
+                                        std::string_view next_policy,
+                                        int64_t ts,
+                                        bool& defer_notice_to_next_step);
   Result<void> appendEvent(compat::SessionEvent ev);
   Result<std::vector<compat::SessionSeq>> appendEventBatch(std::vector<compat::SessionEvent> batch);
+  Result<std::vector<compat::SessionSeq>> appendEventBatchIf(
+      std::vector<compat::SessionEvent> batch,
+      const std::function<Result<void>(const std::vector<compat::SessionEvent>&)>& precondition);
+  void flushPendingPlanIntentIfSafe();
+  CompactionTxHooks makeCompactionTxHooks();
   void emit(StreamUpdate upd);
   void setStatus(AgentStatus next);
   Result<void> recoverOrphanedTurnIfNeeded();
@@ -278,6 +323,10 @@ private:
 
   std::atomic<AgentStatus> status_{AgentStatus::Idle};
   std::atomic<bool> plan_mode_{false};
+  std::atomic<bool> plan_entered_{false};
+  std::atomic<bool> is_direct_human_turn_{true};
+  std::atomic<int> consecutive_goal_rounds_{0};
+  std::optional<std::pair<bool, bool>> pending_plan_intent_;  // {active, narrate}，运行中延迟至下一步 pre-step 提交
   std::atomic<bool> goal_armed_{false};
   std::atomic<bool> last_turn_cancelled_{false};
   int last_turn_ = 0;

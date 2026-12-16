@@ -6,6 +6,7 @@
 #include "agent/agent_loop.h"
 #include "agent/multi/schedule_service.h"
 #include "agent/multi/session_turn_pump.h"
+#include "agent/multi/team_service.h"
 #include "agent/preset_registry.h"
 #include "agent/session_manager.h"
 #include "base/crypto.h"
@@ -22,6 +23,7 @@
 #include "exec/world/observed_files.h"
 #include "exec/world/world_registry.h"
 #include "plugin/builtins/builtin_plugins.h"
+#include "plugin/builtins/telemetry_otel_plugin.h"
 #include "plugin/desktop/desktop_builtins.h"
 #include "plugin/services/action_cards_service.h"
 #include "plugin/services/connector_account_service.h"
@@ -587,20 +589,12 @@ void AppController::bindWindow(el::WindowPostToken token) {
       }, el::PostScope::Recompose);
     }
   };
-  auto gate_banner_setter = [weak_self](std::string_view sid, std::wstring msg) {
-    if (auto s = weak_self.lock()) {
-      if (auto run = s->findRunState(sid)) {
-        std::scoped_lock rlk(run->mu);
-        run->status_banner = msg;
-      }
-      if (sid.empty() || sid == "ssh-tofu" || sid == s->active_session_id_) {
-        s->status_banner_ = std::move(msg);
-      }
-    }
+  auto gate_banner_setter = [](std::string_view, std::wstring) {
+    // 审批与提问卡片直接由输入框席位承载，无需额外横幅回调
   };
   auto account_banner_setter = [weak_self](std::wstring msg) {
-    if (auto s = weak_self.lock()) {
-      s->status_banner_ = std::move(msg);
+    if (auto s = weak_self.lock(); s && !msg.empty()) {
+      s->showSidebarToast(std::move(msg), ToastTone::Neutral);
     }
   };
 
@@ -638,15 +632,141 @@ void AppController::updateSidebarPendingInteractionBadges() {
   std::unordered_set<std::string> approval_sids;
   std::unordered_set<std::string> question_sids;
   interaction_gate_->collectPendingSessions(approval_sids, question_sids);
+  const auto plan_sids = interaction_gate_->pendingPlanReviewSessionIds();
   for (auto& r : sessions_) {
     if (approval_sids.contains(r.id)) {
       r.pending_interaction = "approval";
+    } else if (plan_sids.contains(r.id)) {
+      r.pending_interaction = "plan";
     } else if (question_sids.contains(r.id)) {
       r.pending_interaction = "question";
-    } else if (r.pending_interaction == "approval" || r.pending_interaction == "question") {
+    } else if (r.pending_interaction == "approval" || r.pending_interaction == "plan" ||
+               r.pending_interaction == "question") {
       r.pending_interaction.clear();
     }
   }
+}
+
+void AppController::mutateSessionOnStrand(
+    std::string session_id,
+    std::filesystem::path log_path,
+    std::function<bool(const std::shared_ptr<agent::AgentLoop>&)> live_fn,
+    std::function<std::vector<compat::SessionEvent>(const compat::SessionHeader&, compat::SessionSeq)> cold_events_builder,
+    std::function<void(bool)> on_done,
+    std::function<void(bool, compat::SessionSeq)> on_cold_persisted) {
+  if (session_id.empty()) {
+    if (on_cold_persisted) on_cold_persisted(false, 0);
+    if (on_done) on_done(false);
+    return;
+  }
+  if (log_path.empty()) {
+    if (session_id == active_session_id_) {
+      log_path = active_log_path_;
+    } else {
+      for (const auto& r : sessions_) {
+        if (r.id == session_id) {
+          log_path = r.log_path;
+          break;
+        }
+      }
+    }
+  }
+  auto self = shared_from_this();
+  sessionStrandFor(session_id)->post([self, sid = std::move(session_id), lp = std::move(log_path),
+                                      live_fn = std::move(live_fn),
+                                      cold_builder = std::move(cold_events_builder),
+                                      cb = std::move(on_done),
+                                      cold_persisted = std::move(on_cold_persisted)]() mutable {
+    bool ok = false;
+    std::filesystem::path touched_log = lp;
+    if (auto live = self->findLiveAgentFor(sid)) {
+      if (touched_log.empty()) touched_log = live->logPath();
+      ok = live_fn ? live_fn(live) : false;
+      if (ok && !touched_log.empty()) {
+        self->invalidateCachedSessionIndex(touched_log);
+      }
+    } else {
+      bool persisted_ok = false;
+      compat::SessionSeq first_seq = 0;
+      if (!lp.empty() && self->session_store_ && cold_builder) {
+        if (auto wh = self->session_store_->openForWrite(lp); wh) {
+          const compat::SessionHeader hdr = wh.value().header();
+          compat::SessionSeq next_seq = wh.value().nextSeq();
+          auto batch = cold_builder(hdr, next_seq);
+          if (!batch.empty()) {
+            for (auto& ev : batch) {
+              if (ev.seq == 0) ev.seq = next_seq;
+              if (first_seq == 0) first_seq = ev.seq;
+              next_seq = ev.seq + 1;
+              if (ev.time_ms == 0) ev.time_ms = nowEpochMs();
+            }
+            ok = static_cast<bool>(wh.value().appendEvents(batch));
+            wh.value().close();
+            if (ok) {
+              persisted_ok = true;
+              self->invalidateCachedSessionIndex(lp);
+              // 冷写反馈事件绕过 AgentLoop EventBus，需主动触发 OTLP 实时上报
+              if (self->plugin_mgr_) {
+                if (auto tel = self->plugin_mgr_->services().get<plugin::TelemetryOtelService>()) {
+                  for (const auto& ev : batch) {
+                    if (ev.type == "feedback/record" || ev.type == "feedback/message-put" ||
+                        ev.type == "feedback/message-delete") {
+                      tel->onSessionEventAppended(sid, lp, hdr, 0, ev);
+                    }
+                  }
+                }
+              }
+            } else {
+              first_seq = 0;
+            }
+          } else {
+            wh.value().close();
+            ok = true;
+          }
+        }
+      }
+      // 仅在真正落盘并释放租约后通知冷写结果；打开失败、写盘失败或空批次统一回报 (false, 0)
+      if (cold_persisted) cold_persisted(persisted_ok, persisted_ok ? first_seq : 0);
+    }
+    self->postUi([self, sid, ok, cb = std::move(cb)]() mutable {
+      if (ok) self->invalidateCachedTailView(sid);
+      if (cb) cb(ok);
+    }, el::PostScope::Recompose);
+  });
+}
+
+Result<std::shared_ptr<agent::AgentLoop>> AppController::attachExistingAgentOnStrand(
+    const std::string& session_id,
+    const std::filesystem::path& log_path,
+    const std::string& cwd_utf8,
+    const std::string& preset,
+    const llm::ModelSelection& sel,
+    const compat::NativeUiConfig& cfg) {
+  if (auto live = findLiveAgentFor(session_id)) {
+    return live;
+  }
+  if (!session_mgr_ || log_path.empty()) {
+    return Error::make(ErrorDomain::Io, "SESSION_NOT_FOUND", "Session log path not found");
+  }
+  // 与 dispatchPromptTurn 完全一致的历史基线选项：绝不覆盖已有会话的权限事件回放
+  agent::AgentOptions opts;
+  opts.selection = sel;
+  if (opts.selection.max_tokens <= 0 && providers_) {
+    if (auto mdef = providers_->findModelDefinition(sel.provider, sel.model)) {
+      opts.selection.max_tokens = mdef->max_tokens;
+    }
+  }
+  opts.max_steps_per_turn = cfg.max_agent_steps;
+  opts.context_gov.auto_compact_trigger_tokens = cfg.auto_compact_tokens;
+  opts.workspace_root = cwd_utf8;
+  opts.preset = preset.empty() ? "standard" : preset;
+  opts.ui_locale = cfg.language;
+  opts.permission_preset.clear();
+  opts.sandbox_mode = agent::SandboxMode::WorkspaceWrite;
+  opts.approval_policy = "on-request";
+  opts.session_log_upload_enabled = cfg.session_log_upload_enabled;
+  opts.interaction_gate = interaction_gate_.get();
+  return session_mgr_->attachForWrite(log_path, opts);
 }
 
 std::shared_ptr<SerialStrand> AppController::sessionStrandFor(const std::string& session_id) {
@@ -735,9 +855,8 @@ bool AppController::isTailHolding() const noexcept {
 
 void AppController::stopSessionById(const std::string& session_id, const std::string& reason) {
   if (session_id.empty()) return;
-  interaction_gate_->cancelPendingForSession(session_id);
-  updateSidebarPendingInteractionBadges();
 
+  // 先置位 stop_before_attach 并请求 AgentLoop 取消，再唤醒交互门控，确保等待线程看到 stop_requested() == true
   std::shared_ptr<agent::AgentLoop> ag;
   bool marked_pre_attach = false;
   if (auto run = findRunState(session_id)) {
@@ -754,12 +873,12 @@ void AppController::stopSessionById(const std::string& session_id, const std::st
   if (ag) {
     ag->cancel({agent::AgentCancelCause::Kind::User, reason}, /*keep_inbox=*/true);
   }
-  if ((ag || marked_pre_attach) && session_id == active_session_id_) {
-    status_banner_ = std::wstring(tr(L"正在停止…", L"Stopping…"));
-    if (auto run = findRunState(session_id)) {
-      std::scoped_lock rlk(run->mu);
-      run->status_banner = status_banner_;
-    }
+
+  interaction_gate_->cancelPendingForSession(session_id);
+  updateSidebarPendingInteractionBadges();
+
+  if (ag || marked_pre_attach) {
+    showSidebarToast(std::wstring(tr(L"正在停止…", L"Stopping…")), ToastTone::Neutral);
     notifyUiChanged();
   }
 }
@@ -780,25 +899,9 @@ bool AppController::isSupportedVisionImagePath(std::wstring_view path) noexcept 
 bool AppController::tryEnqueueRunningTurn(std::string text,
                                           agent::InboxTarget target,
                                           std::vector<std::wstring> attachments) {
-  llm::ModelSelection cur_sel;
-  cur_sel.provider = config_.default_provider;
-  cur_sel.model = config_.default_model;
-  auto extra_blocks = encodeImageAttachmentBlocks(attachments, cur_sel);
-
-  // 仅对未被多模态图像块编码的普通文件向模型追加路径说明，避免在 QueueDock / 气泡中泄漏原始路径文本
-  const bool vision_ok = agent::modelSupportsImages(providers_, cur_sel);
+  const llm::ModelSelection cur_sel = activeModelSelection();
+  auto extra_blocks = encodeAttachmentBlocks(attachments, cur_sel);
   std::string llm_text = text;
-  if (!attachments.empty()) {
-    std::string non_img_block;
-    for (const auto& p : attachments) {
-      if (!(vision_ok && isSupportedVisionImagePath(p))) {
-        non_img_block += "- " + utf::wideToUtf8(p) + "\n";
-      }
-    }
-    if (!non_img_block.empty()) {
-      llm_text += "\n\n[Attached files]\n" + non_img_block;
-    }
-  }
 
   if (active_session_id_.empty()) return false;
   auto run = findRunState(active_session_id_);
@@ -1081,17 +1184,21 @@ bool AppController::sendTimelineFollowUp(std::string message_utf8) {
 }
 
 std::wstring AppController::currentModelDisplayName() const {
-  if (auto mdef = providers_->findModelDefinition(config_.default_provider, config_.default_model)) {
-    if (!mdef->name.empty()) return utf::utf8ToWide(mdef->name);
+  const auto sel = activeModelSelection();
+  if (providers_) {
+    if (auto mdef = providers_->findModelDefinition(sel.provider, sel.model)) {
+      if (!mdef->name.empty()) return utf::utf8ToWide(mdef->name);
+    }
   }
-  return utf::utf8ToWide(config_.default_model.empty() ? "DeepSeek Chat" : config_.default_model);
+  return utf::utf8ToWide(sel.model.empty() ? "DeepSeek Chat" : sel.model);
 }
 
 bool AppController::currentModelBadge(std::wstring& out_text, std::string& out_tone) const {
   out_text.clear();
   out_tone.clear();
   if (!providers_) return false;
-  if (auto mdef = providers_->findModelDefinition(config_.default_provider, config_.default_model)) {
+  const auto sel = activeModelSelection();
+  if (auto mdef = providers_->findModelDefinition(sel.provider, sel.model)) {
     if (mdef->badge.has_value() && !mdef->badge->empty()) {
       const std::string resolved = mdef->badge->resolve(isEnglish());
       if (!resolved.empty()) {
@@ -1381,7 +1488,7 @@ void AppController::resetCustomShortcut(std::string command_id) {
 void AppController::resetAllCustomShortcuts() {
   config_.custom_shortcuts.clear();
   applyShortcutBindings();
-  status_banner_ = std::wstring(tr(L"已恢复默认快捷键", L"Default shortcuts restored"));
+  showSidebarToast(std::wstring(tr(L"已恢复默认快捷键", L"Default shortcuts restored")), ToastTone::Success);
   notifyUiChanged();
   persistConfigAsync();
 }
@@ -1509,88 +1616,555 @@ void AppController::setScheduleFilterStatus(std::wstring status) { schedule_filt
 void AppController::setScheduleSearchQuery(std::wstring q) { schedule_search_query_ = std::move(q); notifyUiChanged(); }
 void AppController::setComposerDraft(std::wstring text) { composer_draft_ = std::move(text); notifyUiChanged(); }
 
-void AppController::setModelSelection(std::string provider, std::string model, std::string effort) {
-  config_.default_provider = std::move(provider);
-  config_.default_model = std::move(model);
-  config_.default_reasoning_effort = std::move(effort);
-  rebuildModelAndEffortOptions();
-  if (auto ag = findLiveAgentFor(active_session_id_)) {
+namespace {
+
+bool isDeepSeekProviderId(std::string_view provider) noexcept {
+  return provider == "deepseek" || provider == "deepseek-official" ||
+         provider == "deepseek-account" || provider.starts_with("deepseek");
+}
+
+std::string derivePermissionModeFromState(agent::SandboxMode sb,
+                                          std::string_view policy,
+                                          bool auto_on) {
+  if (sb == agent::SandboxMode::ReadOnly && (policy == "on-request" || policy == "ask")) {
+    return "read-only";
+  }
+  if (sb == agent::SandboxMode::WorkspaceWrite && (policy == "on-request" || policy == "ask")) {
+    return "workspace-write";
+  }
+  if (sb == agent::SandboxMode::DangerFullAccess && policy == "auto") {
+    return auto_on ? "auto" : "danger-full-access";
+  }
+  if (sb == agent::SandboxMode::DangerFullAccess && policy == "never") {
+    return "danger-full-access";
+  }
+  return "custom";
+}
+
+}  // namespace
+
+llm::ModelSelection AppController::modelSelectionForSession(std::string_view session_id) const {
+  auto makeGlobalDefault = [&]() {
     llm::ModelSelection sel;
     sel.provider = config_.default_provider;
     sel.model = config_.default_model;
     sel.reasoning_effort = config_.default_reasoning_effort;
-    if (auto mdef = providers_->findModelDefinition(sel.provider, sel.model)) {
-      sel.max_tokens = mdef->max_tokens;
+    if (sel.reasoning_effort.empty() && isDeepSeekProviderId(sel.provider)) {
+      sel.reasoning_effort = "high";
     }
-    ag->setModelSelection(sel);
+    if (providers_) {
+      if (auto mdef = providers_->findModelDefinition(sel.provider, sel.model)) {
+        sel.max_tokens = mdef->max_tokens;
+      }
+    }
+    return sel;
+  };
+  if (session_id.empty()) {
+    return staged_model_selection_.value_or(makeGlobalDefault());
   }
-  if (session_mgr_) {
-    auto def = session_mgr_->defaultAgentOptions();
-    def.selection.provider = config_.default_provider;
-    def.selection.model = config_.default_model;
-    def.selection.reasoning_effort = config_.default_reasoning_effort;
-    session_mgr_->setDefaultAgentOptions(std::move(def));
+  const std::string sid(session_id);
+  if (auto it = pending_session_model_overrides_.find(sid);
+      it != pending_session_model_overrides_.end() && !it->second.provider.empty() && !it->second.model.empty()) {
+    return it->second;
   }
+  if (auto live = findLiveAgentFor(sid)) {
+    auto sel = live->options().selection;
+    if (!sel.provider.empty() && !sel.model.empty()) return sel;
+  }
+  if (sid == active_session_id_ && active_session_model_selection_.has_value() &&
+      !active_session_model_selection_->provider.empty() && !active_session_model_selection_->model.empty()) {
+    return *active_session_model_selection_;
+  }
+  for (const auto& entry : cached_tail_views_) {
+    if (entry.session_id == sid &&
+        !entry.view.active_provider.empty() && !entry.view.active_model.empty()) {
+      llm::ModelSelection cached_sel;
+      cached_sel.provider = entry.view.active_provider;
+      cached_sel.model = entry.view.active_model;
+      cached_sel.reasoning_effort = entry.view.active_reasoning_effort;
+      if (providers_) {
+        if (auto mdef = providers_->findModelDefinition(cached_sel.provider, cached_sel.model)) {
+          cached_sel.max_tokens = mdef->max_tokens;
+        }
+      }
+      return cached_sel;
+    }
+  }
+  return makeGlobalDefault();
+}
+
+llm::ModelSelection AppController::activeModelSelection() const {
+  return modelSelectionForSession(active_session_id_);
+}
+
+void AppController::setModelSelection(std::string provider,
+                                      std::string model,
+                                      std::string effort,
+                                      bool preserve_effort_if_compatible) {
+  setModelSelectionForSession(active_session_id_, std::move(provider), std::move(model),
+                              std::move(effort), preserve_effort_if_compatible);
+}
+
+void AppController::setModelSelectionForSession(std::string_view session_id,
+                                                std::string provider,
+                                                std::string model,
+                                                std::string effort,
+                                                bool preserve_effort_if_compatible) {
+  const std::string sid(session_id);
+  const bool is_active = (sid == active_session_id_);
+  if (!sid.empty() && isReadOnlySubagentSession(sid)) {
+    showSidebarToast(std::wstring(tr(L"只读子代理会话不允许切换模型", L"Cannot switch model in a read-only subagent")),
+                     ToastTone::Warning);
+    return;
+  }
+
+  // 解析新模型兼容的思考强度：切换模型时优先保留当前兼容档位，否则落回该模型默认档位（DeepSeek 默认 high）
+  std::vector<std::string> supported_efforts;
+  bool efforts_disabled = false;
+  int max_tokens = 0;
+  if (providers_) {
+    if (auto mdef = providers_->findModelDefinition(provider, model)) {
+      max_tokens = mdef->max_tokens;
+      if (mdef->reasoning_efforts_specified && !mdef->has_reasoning_efforts) {
+        efforts_disabled = true;
+      } else if (!mdef->reasoning_efforts.empty()) {
+        for (const auto& [lvl, _] : mdef->reasoning_efforts) supported_efforts.push_back(lvl);
+      }
+    }
+  }
+  if (!efforts_disabled && supported_efforts.empty()) {
+    if (isDeepSeekProviderId(provider)) {
+      supported_efforts = {"off", "low", "high", "max"};
+    } else {
+      supported_efforts = {"off", "low", "medium", "high"};
+    }
+  }
+
+  std::string resolved_effort = std::move(effort);
+  if (efforts_disabled) {
+    resolved_effort.clear();
+  } else if (preserve_effort_if_compatible) {
+    const std::string cur_eff = modelSelectionForSession(sid).reasoning_effort;
+    const bool compatible = !cur_eff.empty() &&
+                            std::find(supported_efforts.begin(), supported_efforts.end(), cur_eff) !=
+                                supported_efforts.end();
+    if (compatible) {
+      resolved_effort = cur_eff;
+    } else {
+      resolved_effort = isDeepSeekProviderId(provider) ? "high" : std::string{};
+    }
+  }
+
+  llm::ModelSelection sel;
+  sel.provider = std::move(provider);
+  sel.model = std::move(model);
+  sel.reasoning_effort = std::move(resolved_effort);
+  sel.max_tokens = max_tokens;
+
+  if (is_active) {
+    // 主区切换时同步更新未来新会话默认值，但不污染其他已有会话
+    config_.default_provider = sel.provider;
+    config_.default_model = sel.model;
+    config_.default_reasoning_effort = sel.reasoning_effort;
+    if (session_mgr_) {
+      auto def = session_mgr_->defaultAgentOptions();
+      def.selection = sel;
+      session_mgr_->setDefaultAgentOptions(std::move(def));
+    }
+    persistConfigAsync();
+  }
+
+  if (sid.empty()) {
+    staged_model_selection_ = sel;
+  } else {
+    const std::optional<llm::ModelSelection> prev_active_sel = active_session_model_selection_;
+    if (is_active) active_session_model_selection_ = sel;
+    pending_session_model_overrides_[sid] = sel;
+    std::filesystem::path log_path = is_active ? active_log_path_ : std::filesystem::path{};
+    auto self = shared_from_this();
+    mutateSessionOnStrand(
+        sid, std::move(log_path),
+        [sel](const std::shared_ptr<agent::AgentLoop>& live) {
+          live->setModelSelection(sel);
+          return true;
+        },
+        [sel](const compat::SessionHeader&, compat::SessionSeq next_seq) {
+          nlohmann::json d = {
+              {"provider", sel.provider},
+              {"model", sel.model},
+              {"reasoningEffort", sel.reasoning_effort.empty() ? nlohmann::json(nullptr)
+                                                               : nlohmann::json(sel.reasoning_effort)},
+          };
+          return std::vector<compat::SessionEvent>{
+              compat::SessionEvent{"model/selection", next_seq, nowEpochMs(), std::move(d)},
+          };
+        },
+        [self, sid, sel, prev_active_sel](bool ok) {
+          if (auto it = self->pending_session_model_overrides_.find(sid);
+              it != self->pending_session_model_overrides_.end() &&
+              it->second.provider == sel.provider &&
+              it->second.model == sel.model &&
+              it->second.reasoning_effort == sel.reasoning_effort) {
+            self->pending_session_model_overrides_.erase(it);
+          }
+          if (!ok) {
+            if (self->active_session_id_ == sid) {
+              self->active_session_model_selection_ = prev_active_sel;
+              self->rebuildModelAndEffortOptions();
+            }
+            self->notifyUiChanged();
+          }
+        });
+  }
+
+  if (is_active) rebuildModelAndEffortOptions();
   notifyUiChanged();
-  persistConfigAsync();
 }
 
 void AppController::setReasoningEffort(std::string effort) {
-  setModelSelection(config_.default_provider, config_.default_model, std::move(effort));
+  const auto cur = activeModelSelection();
+  setModelSelection(cur.provider, cur.model, std::move(effort), /*preserve_effort_if_compatible=*/false);
 }
 
 std::string AppController::activeSessionPermissionMode() const {
   const bool auto_on = plugin_mgr_ && plugin_mgr_->isActive("auto-review");
-  std::string raw;
   if (active_session_id_.empty()) {
-    raw = staged_permission_mode_.value_or(config_.default_permission_mode);
-  } else if (auto it = pending_session_permission_overrides_.find(active_session_id_);
-             it != pending_session_permission_overrides_.end()) {
-    raw = it->second;
-  } else if (!active_session_permission_mode_.empty()) {
-    raw = active_session_permission_mode_;
-  } else {
-    // 已有历史会话在异步投影完成前或无权限事件时回退组合基线 workspace-write，不套用设置页全局默认权限
-    raw = "workspace-write";
+    std::string norm = agent::normalizePermissionPreset(
+        staged_permission_mode_.value_or(config_.default_permission_mode));
+    if (norm == "auto" && !auto_on) norm = "danger-full-access";
+    return norm;
   }
-  std::string norm = agent::normalizePermissionPreset(raw);
-  if (norm == "auto" && !auto_on) norm = "danger-full-access";
-  return norm;
+  if (auto it = pending_session_permission_overrides_.find(active_session_id_);
+      it != pending_session_permission_overrides_.end()) {
+    std::string norm = agent::normalizePermissionPreset(it->second);
+    if (norm == "auto" && !auto_on) norm = "danger-full-access";
+    return norm;
+  }
+  if (auto live = findLiveAgentFor(active_session_id_)) {
+    return derivePermissionModeFromState(live->sandboxMode(), live->approvalPolicy(), auto_on);
+  }
+  if (!active_session_permission_mode_.empty()) {
+    if (active_session_permission_mode_ == "custom") return "custom";
+    std::string norm = agent::normalizePermissionPreset(active_session_permission_mode_);
+    if (norm == "auto" && !auto_on) norm = "danger-full-access";
+    return norm;
+  }
+  // 已有历史会话在异步投影完成前或无权限事件时回退组合基线 workspace-write，不套用设置页全局默认权限
+  return "workspace-write";
+}
+
+std::string AppController::permissionModeForSession(std::string_view session_id) const {
+  if (session_id.empty() || session_id == active_session_id_) {
+    return activeSessionPermissionMode();
+  }
+  const bool auto_on = plugin_mgr_ && plugin_mgr_->isActive("auto-review");
+  const std::string sid(session_id);
+  if (auto it = pending_session_permission_overrides_.find(sid);
+      it != pending_session_permission_overrides_.end()) {
+    std::string norm = agent::normalizePermissionPreset(it->second);
+    if (norm == "auto" && !auto_on) norm = "danger-full-access";
+    return norm;
+  }
+  if (auto live = findLiveAgentFor(sid)) {
+    return derivePermissionModeFromState(live->sandboxMode(), live->approvalPolicy(), auto_on);
+  }
+  for (const auto& entry : cached_tail_views_) {
+    if (entry.session_id == sid && !entry.view.permission_preset.empty()) {
+      if (entry.view.permission_preset == "custom") return "custom";
+      std::string norm = agent::normalizePermissionPreset(entry.view.permission_preset);
+      if (norm == "auto" && !auto_on) norm = "danger-full-access";
+      return norm;
+    }
+  }
+  return "workspace-write";
+}
+
+void AppController::setSandboxModeForSession(std::string_view session_id,
+                                             std::string mode,
+                                             bool record_audit,
+                                             std::string raw_input) {
+  const std::string norm = agent::normalizePermissionPreset(mode);
+  const std::string sid(session_id);
+
+  if (sid.empty()) {
+    staged_permission_mode_ = norm;
+    resolveActiveWorld();
+    notifyUiChanged();
+    return;
+  }
+
+  const std::string prev_active_perm = active_session_permission_mode_;
+  if (sid == active_session_id_) {
+    active_session_permission_mode_ = norm;
+    resolveActiveWorld();
+  }
+  pending_session_permission_overrides_[sid] = norm;
+  notifyUiChanged();
+
+  std::filesystem::path log_path = (sid == active_session_id_) ? active_log_path_ : std::filesystem::path{};
+  const std::string cmd_id = record_audit ? ("cmd-" + crypto::randomUuidV4().substr(0, 8)) : std::string{};
+  auto self = shared_from_this();
+  mutateSessionOnStrand(
+      sid, std::move(log_path),
+      [norm, record_audit, cmd_id, raw_input](const std::shared_ptr<agent::AgentLoop>& live) {
+        std::vector<compat::SessionEvent> audit;
+        if (record_audit) {
+          audit = makeCommandAuditEvents(0, nowEpochMs(), cmd_id, "permission", norm, raw_input, true,
+                                         "Permission switched to " + norm);
+          (void)live->appendDomainEvent("command/run", std::move(audit[0].data));
+        }
+        live->setPermissionPreset(norm);
+        if (record_audit) {
+          (void)live->appendDomainEvent("command/done", std::move(audit[1].data));
+        }
+        return true;
+      },
+      [norm, record_audit, cmd_id, raw_input](const compat::SessionHeader&, compat::SessionSeq next_seq) {
+        const auto target_sb = agent::sandboxModeForPermissionPreset(norm);
+        const std::string wire_policy = (norm == "danger-full-access") ? "never" : "ask";
+        const int64_t ts = nowEpochMs();
+        std::vector<compat::SessionEvent> evs;
+        std::vector<compat::SessionEvent> audit;
+        if (record_audit) {
+          audit = makeCommandAuditEvents(next_seq, ts, cmd_id, "permission", norm, raw_input, true,
+                                         "Permission switched to " + norm);
+          evs.push_back(std::move(audit[0]));
+          ++next_seq;
+        }
+        evs.push_back({"permission/preset", next_seq++, ts, {{"preset", norm}}});
+        evs.push_back({"sandbox/mode", next_seq++, ts, {{"mode", std::string(agent::sandboxModeName(target_sb))}}});
+        evs.push_back({"approval/policy", next_seq++, ts, {{"policy", wire_policy}}});
+        if (record_audit) {
+          audit[1].seq = next_seq++;
+          evs.push_back(std::move(audit[1]));
+        }
+        return evs;
+      },
+      [self, sid, norm, prev_active_perm](bool ok) {
+        if (auto it = self->pending_session_permission_overrides_.find(sid);
+            it != self->pending_session_permission_overrides_.end() && it->second == norm) {
+          self->pending_session_permission_overrides_.erase(it);
+        }
+        if (!ok) {
+          if (self->active_session_id_ == sid) {
+            self->active_session_permission_mode_ = prev_active_perm;
+            self->resolveActiveWorld();
+          }
+          self->notifyUiChanged();
+        }
+      });
 }
 
 void AppController::setSandboxMode(std::string mode) {
-  // 输入框底部权限选择器与 /permission 仅作用于当前会话，不改写设置页全局默认权限
-  const std::string norm = agent::normalizePermissionPreset(mode);
+  setSandboxModeForSession(active_session_id_, std::move(mode), false);
+}
 
-  if (active_session_id_.empty()) {
-    staged_permission_mode_ = norm;
-  } else {
-    active_session_permission_mode_ = norm;
-    auto ag = findLiveAgentFor(active_session_id_);
-    if (ag) {
-      pending_session_permission_overrides_.erase(active_session_id_);
-      ag->setPermissionPreset(norm);
-    } else {
-      // 冷打开的历史会话尚未挂载写句柄：暂存会话级覆盖，首次发消息 attachForWrite 后立即落盘生效
-      pending_session_permission_overrides_[active_session_id_] = norm;
+bool AppController::isPlanModeForSession(std::string_view session_id) const {
+  if (session_id.empty() || session_id == active_session_id_) return plan_mode_;
+  const std::string sid(session_id);
+  if (auto it = pending_session_plan_overrides_.find(sid); it != pending_session_plan_overrides_.end()) {
+    return it->second;
+  }
+  if (auto live = findLiveAgentFor(sid)) {
+    return live->planMode();
+  }
+  for (const auto& entry : cached_tail_views_) {
+    if (entry.session_id == sid) return entry.view.plan_mode;
+  }
+  return false;
+}
+
+bool AppController::isReadOnlySubagentSession(std::string_view session_id) const {
+  if (session_id.empty()) return false;
+  if (session_id == active_session_id_) {
+    return active_subagent_lineage_.is_subagent && !active_subagent_lineage_.continuable;
+  }
+  const std::string sid(session_id);
+  const SessionListRow* row = nullptr;
+  for (const auto& r : sessions_) {
+    if (r.id == sid) {
+      row = &r;
+      break;
     }
   }
-  resolveActiveWorld();
+  const auto hdr = session_mgr_ ? session_mgr_->findKnownHeader(sid) : std::nullopt;
+  const std::string origin =
+      (row && !row->origin.empty()) ? row->origin : (hdr && hdr->origin ? *hdr->origin : std::string{});
+  const int depth = hdr ? hdr->delegation_depth : 0;
+  // 团队成员或显式非子代理会话绝不误判为只读
+  if (origin == "team" || origin == "teammate") return false;
+  if (!compat::isSubagentOrigin(origin) && depth <= 0) return false;
+
+  if (auto cit = subagent_continuable_cache_.find(sid); cit != subagent_continuable_cache_.end()) {
+    return !cit->second;
+  }
+
+  auto isContinuableType = [](std::wstring_view t) {
+    return t == L"team" || t == L"teammate" || t == L"persistent" || t == L"continuable";
+  };
+  for (const auto& sp : active_spawned_subagents_) {
+    if (sp.child_session_id == sid) return !isContinuableType(sp.agent_type);
+  }
+  for (const auto& sp : active_subagent_lineage_.siblings) {
+    if (sp.child_session_id == sid) return !isContinuableType(sp.agent_type);
+  }
+  const std::string parent_id =
+      (row && !row->parent_session_id.empty())
+          ? row->parent_session_id
+          : (hdr && hdr->parent_session ? *hdr->parent_session : std::string{});
+  for (const auto& entry : cached_tail_views_) {
+    if (!parent_id.empty() && entry.session_id != parent_id) continue;
+    for (const auto& sp : entry.view.spawned_subagents) {
+      if (sp.child_session_id == sid) return !isContinuableType(sp.agent_type);
+    }
+  }
+  for (const auto& task : active_team_projection_.tasks) {
+    if (task.owner_id.has_value() && *task.owner_id == sid) return false;
+  }
+
+  // 检查活体子会话的 subagent/descriptor 与活体父会话的 subagent/catalog 模式
+  if (auto live_child = findLiveAgentFor(sid)) {
+    std::optional<bool> cont;
+    live_child->withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+      for (const auto& ev : evs) {
+        if (ev.type == "subagent/descriptor" && ev.data.is_object()) {
+          const std::string mode = ev.data.value("mode", std::string{});
+          if (mode == "continuable") cont = true;
+          else if (!mode.empty()) cont = false;
+        }
+      }
+    });
+    if (cont.has_value()) {
+      subagent_continuable_cache_[sid] = *cont;
+      return !*cont;
+    }
+  }
+  if (!parent_id.empty()) {
+    if (auto live_parent = findLiveAgentFor(parent_id)) {
+      std::optional<bool> cont;
+      live_parent->withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+        for (const auto& ev : evs) {
+          if ((ev.type == "subagent/catalog" || ev.type == "subagent/spawn") && ev.data.is_object()) {
+            const std::string cid = ev.data.value("childId", ev.data.value("childSessionId", std::string{}));
+            if (cid != sid) continue;
+            const std::string mode = ev.data.value("mode", std::string{});
+            const std::string atype = ev.data.value("agentType", std::string{});
+            if (mode == "continuable" || atype == "team" || atype == "teammate" || atype == "persistent") {
+              cont = true;
+            } else if (!mode.empty() || !atype.empty()) {
+              cont = false;
+            }
+          }
+        }
+      });
+      if (cont.has_value()) {
+        subagent_continuable_cache_[sid] = *cont;
+        return !*cont;
+      }
+    }
+  }
+  if (plugin_mgr_) {
+    if (auto tsvc = plugin_mgr_->services().get<agent::TeamService>()) {
+      if (tsvc->isEnabled(sid) || (!parent_id.empty() && tsvc->isEnabled(parent_id))) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+std::wstring AppController::workspacePathForSession(std::string_view session_id) const {
+  if (session_id.empty() || session_id == active_session_id_) return active_workspace_w_;
+  for (const auto& r : sessions_) {
+    if (r.id == session_id && !r.cwd.empty()) {
+      return utf::utf8ToWide(r.cwd);
+    }
+  }
+  return active_workspace_w_;
+}
+
+void AppController::setPlanModeForSession(std::string_view session_id,
+                                          bool enabled,
+                                          bool record_audit,
+                                          std::string raw_input) {
+  const std::string sid(session_id);
+  const bool is_active = (sid == active_session_id_);
+  if (enabled && !isPlanModeAllowedForSession(sid)) {
+    showSidebarToast(std::wstring(tr(L"当前预设模式未启用 Plan 模式", L"Plan mode is disabled in this preset")),
+                     ToastTone::Warning);
+    return;
+  }
+  const bool prev_plan = plan_mode_;
+  if (is_active) {
+    plan_mode_ = enabled;
+  }
+  if (sid.empty()) {
+    notifyUiChanged();
+    return;
+  }
+
+  pending_session_plan_overrides_[sid] = enabled;
   notifyUiChanged();
+
+  std::filesystem::path log_path = is_active ? active_log_path_ : std::filesystem::path{};
+  const std::string cmd_id = record_audit ? ("cmd-" + crypto::randomUuidV4().substr(0, 8)) : std::string{};
+  const std::string args = enabled ? "on" : "off";
+  auto self = shared_from_this();
+  mutateSessionOnStrand(
+      sid, std::move(log_path),
+      [enabled, record_audit, cmd_id, args, raw_input](const std::shared_ptr<agent::AgentLoop>& live) {
+        std::vector<compat::SessionEvent> audit;
+        if (record_audit) {
+          audit = makeCommandAuditEvents(0, nowEpochMs(), cmd_id, "plan", args,
+                                         raw_input.empty() ? "/plan" : raw_input, true,
+                                         enabled ? "Entered Plan mode" : "Exited Plan mode");
+          (void)live->appendDomainEvent("command/run", std::move(audit[0].data));
+        }
+        live->setPlanMode(enabled);
+        if (record_audit) {
+          (void)live->appendDomainEvent("command/done", std::move(audit[1].data));
+        }
+        return true;
+      },
+      [enabled, record_audit, cmd_id, args, raw_input](const compat::SessionHeader&, compat::SessionSeq next_seq) {
+        const int64_t ts = nowEpochMs();
+        std::vector<compat::SessionEvent> evs;
+        std::vector<compat::SessionEvent> audit;
+        if (record_audit) {
+          audit = makeCommandAuditEvents(next_seq, ts, cmd_id, "plan", args,
+                                         raw_input.empty() ? "/plan" : raw_input, true,
+                                         enabled ? "Entered Plan mode" : "Exited Plan mode");
+          evs.push_back(std::move(audit[0]));
+          ++next_seq;
+        }
+        evs.push_back({"plan/mode", next_seq++, ts, {{"active", enabled}}});
+        if (record_audit) {
+          audit[1].seq = next_seq++;
+          evs.push_back(std::move(audit[1]));
+        }
+        return evs;
+      },
+      [self, sid, enabled, prev_plan](bool ok) {
+        if (auto it = self->pending_session_plan_overrides_.find(sid);
+            it != self->pending_session_plan_overrides_.end() && it->second == enabled) {
+          self->pending_session_plan_overrides_.erase(it);
+        }
+        if (!ok) {
+          if (self->active_session_id_ == sid) {
+            self->plan_mode_ = prev_plan;
+          }
+          self->notifyUiChanged();
+        }
+      });
 }
 
 void AppController::togglePlanMode() {
-  const std::string cur_p = active_session_id_.empty() ? heroSelectedPreset() : active_session_preset_id_;
-  if (!plan_mode_) {
-    if (auto desc = agent::AgentPresetRegistry::shared().find(cur_p); desc && !desc->allow_plan_mode) {
-      status_banner_ = std::wstring(tr(L"当前预设模式未启用 Plan 模式", L"Plan mode is disabled in this preset"));
-      notifyUiChanged();
-      return;
-    }
+  if (!plan_mode_ && !isPlanModeAllowed()) {
+    showSidebarToast(std::wstring(tr(L"当前预设模式未启用 Plan 模式", L"Plan mode is disabled in this preset")),
+                     ToastTone::Warning);
+    return;
   }
-  plan_mode_ = !plan_mode_;
-  if (auto ag = findLiveAgentFor(active_session_id_)) ag->setPlanMode(plan_mode_);
-  notifyUiChanged();
+  setPlanModeForSession(active_session_id_, !plan_mode_, false);
 }
 
 void AppController::persistConfigAsync() {
@@ -1618,8 +2192,6 @@ void AppController::persistWorkspaceSnapshotAsync() {
 
 void AppController::copyToClipboard(std::wstring_view text) {
   el::platform().setClipboardText(text);
-  status_banner_ = std::wstring(tr(L"已复制到剪贴板", L"Copied to clipboard"));
-  notifyUiChanged();
 }
 
 void AppController::requestAppQuit(std::function<void()> on_need_focus, std::function<void()> do_quit) {

@@ -152,6 +152,7 @@ private:
     nlohmann::json step_outcomes = nlohmann::json::array();
     std::vector<llm::Message> collected_deferred;
     bool conclude = false;
+    std::optional<bool> next_plan_mode;
     std::optional<nlohmann::json> promoted_meta;
     int idx = 0;
 
@@ -180,6 +181,9 @@ private:
         err_out.deferred_messages = std::move(collected_deferred);
         return err_out;
       }
+      if (r.next_plan_mode.has_value()) {
+        next_plan_mode = r.next_plan_mode;
+      }
       if (r.conclude_turn) {
         conclude = true;
         if (r.meta.has_value()) promoted_meta = std::move(r.meta);
@@ -190,6 +194,7 @@ private:
     agent::ToolResult final_out;
     final_out.output = summary.str();
     final_out.conclude_turn = conclude;
+    final_out.next_plan_mode = next_plan_mode;
     final_out.deferred_messages = std::move(collected_deferred);
     final_out.meta = promoted_meta.has_value()
                          ? std::move(*promoted_meta)
@@ -210,9 +215,16 @@ private:
     }
     auto tool = registry_->find(tool_name);
     if (!tool) return {"Unknown tool '" + std::string(tool_name) + "'", true};
-    agent::ToolActivationContext act{ctx.preset, ctx.delegation_depth, ctx.plan_mode, ctx.model_supports_images, false};
+    agent::ToolActivationContext act;
+    act.preset = ctx.preset;
+    act.delegation_depth = ctx.delegation_depth;
+    act.plan_mode = ctx.plan_mode;
+    act.plan_entered = ctx.plan_mode;
+    act.model_supports_images = ctx.model_supports_images;
+    act.team_mode = false;
+    act.session_id = ctx.session_id;
     if (!tool->isEnabled(act)) return {"Tool '" + std::string(tool_name) + "' is not enabled", true};
-    if (ctx.plan_mode && tool->isMutating()) return {"Mutating tool blocked in Plan Mode", true};
+    // Plan 模式通过双段提示词与常规沙箱/审批流约束执行边界，此处仅校验沙箱提权请求
     const auto cur_sandbox = ctx.world ? ctx.world->sandboxMode() : agent::SandboxMode::WorkspaceWrite;
     const std::string sp = tool_args.is_object() ? tool_args.value("sandbox_permissions", std::string{}) : std::string{};
     if (agent::isStrictlyWiderSandboxRequest(sp, cur_sandbox)) {

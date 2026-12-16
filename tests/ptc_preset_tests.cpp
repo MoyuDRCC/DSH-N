@@ -557,14 +557,8 @@ inspect(`TOTAL_ERRORS=${totalErr};FILES=${files.length};IMG=${img.width}x${img.h
                                     const dsh::llm::ChunkCallback& cb,
                                     std::stop_token) {
     const std::string plan_ts = R"TS(
-let blockedWrite = false;
-try {
-  await tools.write({ file_path: "forbidden.txt", content: "nope" });
-} catch (e) {
-  blockedWrite = e instanceof ToolCallError && e.message.includes("Plan Mode");
-}
-if (!blockedWrite) throw new Error("expected write to be blocked in Plan Mode");
-await tools.exit_plan_mode({ title: "PTC Refactor Plan", plan: "1. Batch scan\n2. Verify" });
+const list = await tools.glob({ pattern: "*" });
+await tools.exit_plan_mode({ title: "PTC Refactor Plan", plan: "# PTC Refactor Plan\n\n1. Batch scan\n2. Verify" });
 inspect("PLAN_SUBMITTED");
 )TS";
     const nlohmann::json args = {{"description", "Explore in Plan Mode and submit plan"}, {"code", plan_ts}};

@@ -5,6 +5,7 @@ add_library(dsh_compat STATIC
   session_codec.cpp
   session_store.cpp
   session_export.cpp
+  session_export_archive.cpp
   storage_json.cpp
   credentials_yaml_internal.cpp
   credentials.cpp
@@ -17,6 +18,7 @@ add_library(dsh_compat STATIC
   config_store.cpp
   attachments.cpp
   ds_session_log_slice.cpp
+  otlp_session_log.cpp
   ssh_host_store.cpp
   xlsx_reader.cpp
   zip_archive.cpp

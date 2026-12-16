@@ -3,8 +3,10 @@
 #include "ui/widgets/markdown_image_cache.h"
 
 #include "agent/agent_loop.h"
+#include "agent/goal_state.h"
 #include "agent/preset_registry.h"
 #include "agent/session_manager.h"
+#include "agent/surface.h"
 #include "base/crypto.h"
 #include "base/time_utils.h"
 #include "base/utf.h"
@@ -495,7 +497,31 @@ void AppController::applyProjectedSessionView(ProjectedSessionView&& view, uint6
                                   ? view.recorded_preset
                                   : defaultAgentPreset();
   active_side_conversation_ids_ = std::move(view.side_conversation_ids);
-  if (!isPlanModeAllowed()) plan_mode_ = false;
+  if (!active_session_id_.empty() &&
+      !pending_session_model_overrides_.contains(active_session_id_) &&
+      !view.active_provider.empty() && !view.active_model.empty()) {
+    llm::ModelSelection ps;
+    ps.provider = view.active_provider;
+    ps.model = view.active_model;
+    ps.reasoning_effort = view.active_reasoning_effort;
+    if (providers_) {
+      if (auto mdef = providers_->findModelDefinition(ps.provider, ps.model)) {
+        ps.max_tokens = mdef->max_tokens;
+      }
+    }
+    active_session_model_selection_ = std::move(ps);
+  }
+  if (!active_session_id_.empty()) {
+    if (auto pit = pending_session_plan_overrides_.find(active_session_id_);
+        pit != pending_session_plan_overrides_.end()) {
+      plan_mode_ = isPlanModeAllowed() ? pit->second : false;
+    } else {
+      plan_mode_ = isPlanModeAllowed() ? view.plan_mode : false;
+    }
+  } else {
+    plan_mode_ = isPlanModeAllowed() ? view.plan_mode : false;
+  }
+  rebuildModelAndEffortOptions();
   if (!active_session_id_.empty() &&
       !pending_session_permission_overrides_.contains(active_session_id_)) {
     // 已有会话无权限事件时显式落定基线 workspace-write，不随全局默认权限漂移
@@ -558,7 +584,8 @@ void AppController::applyProjectedSessionView(ProjectedSessionView&& view, uint6
 
   int64_t ctx_win = view.reported_context_window > 0 ? view.reported_context_window : 128000;
   if (view.reported_context_window <= 0) {
-    if (auto mdef = providers_->findModelDefinition(config_.default_provider, config_.default_model)) {
+    const auto cur_sel = activeModelSelection();
+    if (auto mdef = providers_->findModelDefinition(cur_sel.provider, cur_sel.model)) {
       if (mdef->context_window > 0) ctx_win = mdef->context_window;
     }
   }
@@ -707,6 +734,20 @@ void AppController::applyIncrementalTurnTailView(ProjectedSessionView&& tail_vie
         active_side_conversation_ids_.end()) {
       active_side_conversation_ids_.push_back(sc_id);
     }
+  }
+  if (!tail_view.active_provider.empty() && !tail_view.active_model.empty() &&
+      !pending_session_model_overrides_.contains(active_session_id_)) {
+    llm::ModelSelection ps;
+    ps.provider = tail_view.active_provider;
+    ps.model = tail_view.active_model;
+    ps.reasoning_effort = tail_view.active_reasoning_effort;
+    if (providers_) {
+      if (auto mdef = providers_->findModelDefinition(ps.provider, ps.model)) {
+        ps.max_tokens = mdef->max_tokens;
+      }
+    }
+    active_session_model_selection_ = std::move(ps);
+    rebuildModelAndEffortOptions();
   }
   if (!tail_view.permission_preset.empty() &&
       !pending_session_permission_overrides_.contains(active_session_id_) &&
@@ -1701,41 +1742,34 @@ std::wstring escapeDetailsTags(std::wstring s) {
 
 }  // namespace
 
-// 统一异步写入非 Surface 会话领域事件：优先复用活体 AgentLoop（含 LRU 驻留实例避免 LEASE_HELD），走线程池免队头阻塞
+// 统一异步写入非 Surface 会话领域事件：经 sessionStrandFor(sid) 串行执行，冷写同步失效缓存并触发 OTLP 反馈上报
 void AppController::appendSessionEventAsync(std::string session_id,
                                             std::filesystem::path log_path,
                                             std::string event_type,
                                             nlohmann::json data,
                                             std::function<void(bool)> on_done,
                                             std::function<void(bool, compat::SessionSeq)> on_persisted) {
-  auto self = shared_from_this();
-  pool_.submit([self, sid = std::move(session_id), lp = std::move(log_path),
-                et = std::move(event_type), payload = std::move(data), cb = std::move(on_done),
-                persisted_cb = std::move(on_persisted)]() mutable {
-    bool ok = false;
-    compat::SessionSeq assigned_seq = 0;
-    std::shared_ptr<agent::AgentLoop> live = self->findLiveAgentFor(sid);
-    if (live) {
-      if (auto r = live->appendDomainEventWithSeq(et, std::move(payload)); r) {
-        ok = true;
-        assigned_seq = r.value();
-      }
-    } else if (!lp.empty() && self->session_store_) {
-      if (auto wh = self->session_store_->openForWrite(lp); wh) {
-        const compat::SessionSeq seq = wh.value().nextSeq();
-        compat::SessionEvent ev{et, seq, nowEpochMs(), std::move(payload)};
-        ok = static_cast<bool>(wh.value().appendEvents({std::move(ev)}));
-        if (ok) assigned_seq = seq;
-        wh.value().close();
-      }
-    }
-    if (persisted_cb) {
-      persisted_cb(ok, assigned_seq);
-    }
-    if (cb) {
-      self->postUi([cb = std::move(cb), ok]() { cb(ok); }, el::PostScope::Recompose);
-    }
-  });
+  mutateSessionOnStrand(
+      std::move(session_id), std::move(log_path),
+      [et = event_type, payload = data, persisted_cb = on_persisted](
+          const std::shared_ptr<agent::AgentLoop>& live) mutable {
+        bool ok = false;
+        compat::SessionSeq assigned_seq = 0;
+        if (auto r = live->appendDomainEventWithSeq(et, std::move(payload)); r) {
+          ok = true;
+          assigned_seq = r.value();
+        }
+        if (persisted_cb) persisted_cb(ok, assigned_seq);
+        return ok;
+      },
+      [et = std::move(event_type), payload = std::move(data)](
+          const compat::SessionHeader&, compat::SessionSeq next_seq) mutable {
+        return std::vector<compat::SessionEvent>{
+            compat::SessionEvent{et, next_seq, nowEpochMs(), std::move(payload)},
+        };
+      },
+      std::move(on_done),
+      std::move(on_persisted));
 }
 
 // 将当前活跃会话导出为安全转义的 Markdown 文本（动态围栏长度、保留引用/附件/工具入参与结果、剥离 action-card）
@@ -1867,12 +1901,35 @@ void AppController::revealPathInFileManager(std::wstring_view path) {
 #endif
 }
 
-// 记录会话级反馈（校验合法分类枚举、空会话拒绝假成功，并通过统一持久化通道写入 feedback/record）
-void AppController::recordSessionFeedback(std::vector<std::string> categories, std::string note) {
-  if (active_session_id_.empty() && active_log_path_.empty()) {
+// 记录会话级反馈（校验合法分类枚举、统一 8192 字节截断，按目标会话落盘并按需同批写入命令审计）
+void AppController::recordSessionFeedback(std::vector<std::string> categories,
+                                          std::string note,
+                                          std::string target_session_id,
+                                          bool record_audit,
+                                          std::string raw_input,
+                                          std::function<void(bool)> on_done) {
+  std::string sid = std::move(target_session_id);
+  if (sid.empty() && pending_feedback_modal_.has_value() && !pending_feedback_modal_->target_session_id.empty()) {
+    sid = pending_feedback_modal_->target_session_id;
+  }
+  if (sid.empty()) sid = active_session_id_;
+
+  std::filesystem::path log_path;
+  if (sid == active_session_id_) {
+    log_path = active_log_path_;
+  } else {
+    for (const auto& r : sessions_) {
+      if (r.id == sid) {
+        log_path = r.log_path;
+        break;
+      }
+    }
+  }
+  if (sid.empty() && log_path.empty()) {
     showSidebarToast(std::wstring(tr(L"请先打开或发送一个会话后再提交反馈",
                                      L"Start or open a session before submitting feedback")),
                      ToastTone::Neutral);
+    if (on_done) on_done(false);
     return;
   }
   const std::string trimmed = utf::capUtf8Prefix(trimAsciiCopy(note), 8192);
@@ -1882,24 +1939,61 @@ void AppController::recordSessionFeedback(std::vector<std::string> categories, s
     data["category"] = categories.front();
   }
   auto self = shared_from_this();
-  appendSessionEventAsync(
-      active_session_id_, active_log_path_, "feedback/record", std::move(data),
-      [self](bool ok) {
+  if (!record_audit) {
+    appendSessionEventAsync(
+        std::move(sid), std::move(log_path), "feedback/record", std::move(data),
+        [self, cb = std::move(on_done)](bool ok) mutable {
+          self->showSidebarToast(
+              ok ? std::wstring(self->tr(L"感谢您的反馈", L"Thank you for your feedback"))
+                 : std::wstring(self->tr(L"反馈保存失败，请稍后重试", L"Failed to save feedback")),
+              ok ? ToastTone::Success : ToastTone::Warning);
+          if (cb) cb(ok);
+        });
+    return;
+  }
+
+  mutateSessionOnStrand(
+      std::move(sid), std::move(log_path),
+      [data, trimmed, raw_input](const std::shared_ptr<agent::AgentLoop>& live) {
+        auto audit = makeCommandAuditEvents(0, nowEpochMs(), {}, "feedback", trimmed, raw_input, true,
+                                            "Feedback recorded");
+        auto r1 = live->appendDomainEvent("command/run", std::move(audit[0].data));
+        auto r2 = live->appendDomainEvent("feedback/record", data);
+        if (!r2) {
+          audit[1].data["kind"] = "error";
+          audit[1].data["text"] = "Failed to save feedback";
+        }
+        auto r3 = live->appendDomainEvent("command/done", std::move(audit[1].data));
+        return static_cast<bool>(r1) && static_cast<bool>(r2) && static_cast<bool>(r3);
+      },
+      [data, trimmed, raw_input](const compat::SessionHeader&, compat::SessionSeq next_seq) {
+        const int64_t ts = nowEpochMs();
+        auto audit = makeCommandAuditEvents(next_seq, ts, {}, "feedback", trimmed, raw_input, true,
+                                            "Feedback recorded");
+        audit[1].seq = next_seq + 2;
+        return std::vector<compat::SessionEvent>{
+            std::move(audit[0]),
+            compat::SessionEvent{"feedback/record", next_seq + 1, ts, data},
+            std::move(audit[1]),
+        };
+      },
+      [self, cb = std::move(on_done)](bool ok) mutable {
         self->showSidebarToast(
             ok ? std::wstring(self->tr(L"感谢您的反馈", L"Thank you for your feedback"))
                : std::wstring(self->tr(L"反馈保存失败，请稍后重试", L"Failed to save feedback")),
             ok ? ToastTone::Success : ToastTone::Warning);
+        if (cb) cb(ok);
       });
 }
 
-// 创建或更新当前活跃目标（线程池内基于最新事件重建目标再追加，避免覆盖运行中的轮次进度）
-void AppController::createOrUpdateActiveGoal(std::string objective) {
+// 创建或更新当前活跃目标（同批写入 goal/change + 伴随 goal-criteria 与可选命令审计事件）
+void AppController::createOrUpdateActiveGoal(std::string objective,
+                                             std::optional<CommandAuditSpec> audit) {
   objective = trimAsciiCopy(objective);
   if (objective.empty()) return;
   if (active_session_id_.empty() && active_log_path_.empty()) {
-    showSidebarToast(std::wstring(tr(L"请先发送首条消息以创建会话目标",
-                                     L"Start a session before setting a goal")),
-                     ToastTone::Neutral);
+    // 空草稿会话直接建会话并自启首轮推进
+    dispatchPromptTurn(objective, {}, false, objective);
     return;
   }
   const auto prev_ui_goal = active_goal_;
@@ -1911,6 +2005,7 @@ void AppController::createOrUpdateActiveGoal(std::string objective) {
     next.status = "active";
     next.revision = 1;
     next.rounds_used = 0;
+    next.max_rounds = agent::kDefaultMaxGoalRounds;
     next.created_at_ms = ts_ms;
     next.updated_at_ms = ts_ms;
   } else {
@@ -1925,10 +2020,11 @@ void AppController::createOrUpdateActiveGoal(std::string objective) {
   const std::string sid = active_session_id_;
   const auto lp = active_log_path_;
   goalStrandFor(sid)->post([self, sid, lp, creating_fresh, objective = std::move(objective),
-                            fallback = std::move(next), prev_ui_goal]() mutable {
+                            fallback = std::move(next), prev_ui_goal, audit = std::move(audit)]() mutable {
     const int64_t now_ms = nowEpochMs();
-    auto computeNext = [creating_fresh, objective, fallback, now_ms](const std::optional<agent::GoalRecord>& cur)
-        -> std::pair<agent::GoalRecord, nlohmann::json> {
+    auto buildBatch = [creating_fresh, objective, fallback, now_ms, audit](
+                          const std::optional<agent::GoalRecord>& cur)
+        -> std::pair<agent::GoalRecord, std::vector<compat::SessionEvent>> {
       agent::GoalRecord merged = fallback;
       std::string op;
       if (cur.has_value() && cur->status != "completed") {
@@ -1943,17 +2039,39 @@ void AppController::createOrUpdateActiveGoal(std::string objective) {
         merged.status = "active";
         merged.revision = 1;
         merged.rounds_used = 0;
+        merged.max_rounds = agent::kDefaultMaxGoalRounds;
         merged.created_at_ms = std::min(fallback.created_at_ms, now_ms);
         merged.updated_at_ms = std::max(merged.created_at_ms, now_ms);
         op = "create";
       }
-      return {merged, agent::buildGoalChangeSnapshotData(op, merged, merged.updated_at_ms)};
+      std::vector<compat::SessionEvent> batch;
+      std::vector<compat::SessionEvent> audit_evs;
+      if (audit.has_value()) {
+        audit_evs = makeCommandAuditEvents(0, merged.updated_at_ms, {}, audit->name, audit->args,
+                                           audit->raw_input, true, audit->ok_text);
+        batch.push_back(std::move(audit_evs[0]));
+      }
+      batch.push_back({"goal/change", 0, merged.updated_at_ms,
+                       agent::buildGoalChangeSnapshotData(op, merged, merged.updated_at_ms)});
+      if (!merged.criteria.empty()) {
+        compat::SessionEvent cev;
+        cev.type = std::string(agent::kGoalCriteriaEventType);
+        cev.time_ms = merged.updated_at_ms;
+        cev.ignorable = true;
+        cev.data = agent::buildGoalCriteriaEventData(merged, merged.updated_at_ms);
+        batch.push_back(std::move(cev));
+      }
+      if (audit.has_value()) {
+        batch.push_back(std::move(audit_evs[1]));
+      }
+      return {std::move(merged), std::move(batch)};
     };
 
     auto commitOnUi = [self, sid, prev_ui_goal](bool ok,
                                                 std::optional<agent::GoalRecord> merged,
                                                 std::optional<agent::GoalRecord> cur) {
       self->postUi([self, sid, prev_ui_goal, ok, merged, cur]() {
+        if (ok) self->invalidateCachedTailView(sid);
         if (self->active_session_id_ != sid) return;
         if (ok && merged.has_value()) {
           self->active_goal_ = merged;
@@ -1969,45 +2087,57 @@ void AppController::createOrUpdateActiveGoal(std::string objective) {
     if (auto live = self->findLiveAgentFor(sid)) {
       std::optional<agent::GoalRecord> cur_out;
       std::optional<agent::GoalRecord> merged_out;
-      auto r = live->mutateGoalEvent([&](const std::optional<agent::GoalRecord>& cur)
-                                         -> std::optional<std::pair<int64_t, nlohmann::json>> {
-        cur_out = cur;
-        auto [m, payload] = computeNext(cur);
-        merged_out = m;
-        return std::make_pair(m.updated_at_ms, std::move(payload));
-      });
-      commitOnUi(r.ok() && r.value(), merged_out, cur_out);
+      auto r = live->mutateGoalEventBatch(
+          [&](const std::optional<agent::GoalRecord>& cur) -> std::vector<compat::SessionEvent> {
+            cur_out = cur;
+            auto [m, batch] = buildBatch(cur);
+            merged_out = m;
+            return batch;
+          });
+      const bool ok = r.ok() && r.value();
+      if (ok) {
+        const auto touched = !live->logPath().empty() ? live->logPath() : lp;
+        if (!touched.empty()) self->invalidateCachedSessionIndex(touched);
+      }
+      commitOnUi(ok, merged_out, cur_out);
     } else if (!lp.empty() && self->session_store_ && !self->shut_down_.load(std::memory_order_acquire)) {
       // 冷会话经由 sessionStrandFor(sid) 串行获取写租约，避免与 dispatchPromptTurn 的 attachForWrite 竞争 SESSION_LOCKED
-      self->sessionStrandFor(sid)->post([self, sid, lp, computeNext = std::move(computeNext),
+      self->sessionStrandFor(sid)->post([self, sid, lp, buildBatch = std::move(buildBatch),
                                          commitOnUi = std::move(commitOnUi)]() mutable {
         std::optional<agent::GoalRecord> cur_out;
         std::optional<agent::GoalRecord> merged_out;
         bool ok = false;
         if (auto live2 = self->findLiveAgentFor(sid)) {
-          auto r = live2->mutateGoalEvent([&](const std::optional<agent::GoalRecord>& cur)
-                                              -> std::optional<std::pair<int64_t, nlohmann::json>> {
-            cur_out = cur;
-            auto [m, payload] = computeNext(cur);
-            merged_out = m;
-            return std::make_pair(m.updated_at_ms, std::move(payload));
-          });
+          auto r = live2->mutateGoalEventBatch(
+              [&](const std::optional<agent::GoalRecord>& cur) -> std::vector<compat::SessionEvent> {
+                cur_out = cur;
+                auto [m, batch] = buildBatch(cur);
+                merged_out = m;
+                return batch;
+              });
           ok = r.ok() && r.value();
+          if (ok) {
+            const auto touched = !live2->logPath().empty() ? live2->logPath() : lp;
+            if (!touched.empty()) self->invalidateCachedSessionIndex(touched);
+          }
         } else {
           std::vector<compat::SessionEvent> goal_evs;
           (void)self->session_store_->scanSession(lp, [&](compat::SessionEvent&& ev) {
-            if (ev.type == "goal/change" || ev.type == "goal/update" || ev.type == "user/message") {
+            if (ev.type == "goal/change" || ev.type == "goal/update" ||
+                ev.type == agent::kGoalCriteriaEventType || ev.type == "user/message") {
               goal_evs.push_back(std::move(ev));
             }
             return true;
           });
           cur_out = agent::reconstructActiveGoal(goal_evs);
-          auto [m, payload] = computeNext(cur_out);
+          auto [m, batch] = buildBatch(cur_out);
           merged_out = m;
           if (auto wh = self->session_store_->openForWrite(lp); wh) {
-            compat::SessionEvent ev{"goal/change", wh.value().nextSeq(), m.updated_at_ms, std::move(payload)};
-            ok = wh.value().appendEvents({std::move(ev)}).ok();
+            compat::SessionSeq seq = wh.value().nextSeq();
+            for (auto& ev : batch) ev.seq = seq++;
+            ok = wh.value().appendEvents(std::move(batch)).ok();
             wh.value().close();
+            if (ok) self->invalidateCachedSessionIndex(lp);
           }
         }
         commitOnUi(ok, merged_out, cur_out);
@@ -2023,8 +2153,8 @@ void AppController::editActiveGoal(std::string objective) {
   createOrUpdateActiveGoal(std::move(objective));
 }
 
-// 暂停或恢复活跃目标：暂停时立即取消运行轮次并写盘，恢复时若会话空闲则立即唤醒推进
-void AppController::setActiveGoalPaused(bool paused) {
+// 暂停或恢复活跃目标：同通道原子落盘（含可选命令审计），暂停时取消运行轮次，恢复时唤醒推进
+void AppController::setActiveGoalPaused(bool paused, std::optional<CommandAuditSpec> audit) {
   if (!active_goal_.has_value()) return;
   if (paused && active_goal_->status != "active") return;
   if (!paused && active_goal_->status != "paused" && active_goal_->status != "blocked") return;
@@ -2048,27 +2178,38 @@ void AppController::setActiveGoalPaused(bool paused) {
 
   auto self = shared_from_this();
   const auto lp = active_log_path_;
-  goalStrandFor(sid)->post([self, sid, lp, paused, was_running, prev_ui_goal]() {
+  goalStrandFor(sid)->post([self, sid, lp, paused, was_running, prev_ui_goal, audit = std::move(audit)]() mutable {
     const int64_t now_ms = nowEpochMs();
     const std::string op = paused ? "pause" : "resume";
-    auto computeTransition = [paused, now_ms, op](const std::optional<agent::GoalRecord>& cur)
-        -> std::optional<std::pair<agent::GoalRecord, nlohmann::json>> {
+    auto buildTransitionBatch = [paused, now_ms, op, audit](const std::optional<agent::GoalRecord>& cur)
+        -> std::pair<std::optional<agent::GoalRecord>, std::vector<compat::SessionEvent>> {
       const bool valid =
           cur.has_value() &&
           ((paused && cur->status == "active") ||
            (!paused && (cur->status == "paused" || cur->status == "blocked") && cur->rounds_used < cur->max_rounds));
-      if (!valid) return std::nullopt;
+      if (!valid) return {std::nullopt, {}};
       agent::GoalRecord merged = *cur;
       merged.status = paused ? "paused" : "active";
       ++merged.revision;
       merged.updated_at_ms = std::max(merged.updated_at_ms, now_ms);
-      return std::make_pair(merged, agent::buildGoalChangeSnapshotData(op, merged, merged.updated_at_ms));
+      std::vector<compat::SessionEvent> batch;
+      std::vector<compat::SessionEvent> audit_evs;
+      if (audit.has_value()) {
+        audit_evs = makeCommandAuditEvents(0, merged.updated_at_ms, {}, audit->name, audit->args,
+                                           audit->raw_input, true, audit->ok_text);
+        batch.push_back(std::move(audit_evs[0]));
+      }
+      batch.push_back({"goal/change", 0, merged.updated_at_ms,
+                       agent::buildGoalChangeSnapshotData(op, merged, merged.updated_at_ms)});
+      if (audit.has_value()) batch.push_back(std::move(audit_evs[1]));
+      return {std::move(merged), std::move(batch)};
     };
 
     auto finishOnUi = [self, sid, paused, was_running, prev_ui_goal](
                           bool write_ok, bool valid, std::optional<agent::GoalRecord> merged,
                           std::optional<agent::GoalRecord> cur) {
       self->postUi([self, sid, paused, was_running, prev_ui_goal, write_ok, valid, merged, cur]() {
+        if (write_ok) self->invalidateCachedTailView(sid);
         if (self->active_session_id_ != sid) return;
         if (write_ok && merged.has_value()) {
           self->active_goal_ = merged;
@@ -2092,60 +2233,66 @@ void AppController::setActiveGoalPaused(bool paused) {
       std::optional<agent::GoalRecord> cur_out;
       std::optional<agent::GoalRecord> next_out;
       bool valid_out = false;
-      auto r = live->mutateGoalEvent([&](const std::optional<agent::GoalRecord>& cur)
-                                         -> std::optional<std::pair<int64_t, nlohmann::json>> {
+      auto r = live->mutateGoalEventBatch([&](const std::optional<agent::GoalRecord>& cur) {
         cur_out = cur;
-        auto tr = computeTransition(cur);
-        valid_out = tr.has_value();
-        if (!tr) return std::nullopt;
-        next_out = tr->first;
-        return std::make_pair(tr->first.updated_at_ms, std::move(tr->second));
+        auto [m, batch] = buildTransitionBatch(cur);
+        valid_out = m.has_value();
+        next_out = std::move(m);
+        return batch;
       });
       const bool write_ok = r.ok() && r.value();
+      if (write_ok) {
+        const auto touched = !live->logPath().empty() ? live->logPath() : lp;
+        if (!touched.empty()) self->invalidateCachedSessionIndex(touched);
+      }
       if (write_ok && paused && was_running) {
         live->cancel({agent::AgentCancelCause::Kind::User, "goal paused"});
       }
       finishOnUi(write_ok, valid_out, next_out, cur_out);
     } else if (!lp.empty() && self->session_store_ && !self->shut_down_.load(std::memory_order_acquire)) {
       self->sessionStrandFor(sid)->post([self, sid, lp, paused, was_running,
-                                         computeTransition = std::move(computeTransition),
+                                         buildTransitionBatch = std::move(buildTransitionBatch),
                                          finishOnUi = std::move(finishOnUi)]() mutable {
         bool write_ok = false;
         std::optional<agent::GoalRecord> cur_out;
         std::optional<agent::GoalRecord> next_out;
         bool valid_out = false;
         if (auto live2 = self->findLiveAgentFor(sid)) {
-          auto r = live2->mutateGoalEvent([&](const std::optional<agent::GoalRecord>& cur)
-                                              -> std::optional<std::pair<int64_t, nlohmann::json>> {
+          auto r = live2->mutateGoalEventBatch([&](const std::optional<agent::GoalRecord>& cur) {
             cur_out = cur;
-            auto tr = computeTransition(cur);
-            valid_out = tr.has_value();
-            if (!tr) return std::nullopt;
-            next_out = tr->first;
-            return std::make_pair(tr->first.updated_at_ms, std::move(tr->second));
+            auto [m, batch] = buildTransitionBatch(cur);
+            valid_out = m.has_value();
+            next_out = std::move(m);
+            return batch;
           });
           write_ok = r.ok() && r.value();
+          if (write_ok) {
+            const auto touched = !live2->logPath().empty() ? live2->logPath() : lp;
+            if (!touched.empty()) self->invalidateCachedSessionIndex(touched);
+          }
           if (write_ok && paused && was_running) {
             live2->cancel({agent::AgentCancelCause::Kind::User, "goal paused"});
           }
         } else {
           std::vector<compat::SessionEvent> goal_evs;
           (void)self->session_store_->scanSession(lp, [&](compat::SessionEvent&& ev) {
-            if (ev.type == "goal/change" || ev.type == "goal/update" || ev.type == "user/message") {
+            if (ev.type == "goal/change" || ev.type == "goal/update" ||
+                ev.type == agent::kGoalCriteriaEventType || ev.type == "user/message") {
               goal_evs.push_back(std::move(ev));
             }
             return true;
           });
           cur_out = agent::reconstructActiveGoal(goal_evs);
-          auto tr = computeTransition(cur_out);
-          valid_out = tr.has_value();
-          if (tr) {
-            next_out = tr->first;
+          auto [m, batch] = buildTransitionBatch(cur_out);
+          valid_out = m.has_value();
+          next_out = std::move(m);
+          if (!batch.empty()) {
             if (auto wh = self->session_store_->openForWrite(lp); wh) {
-              compat::SessionEvent ev{"goal/change", wh.value().nextSeq(), tr->first.updated_at_ms,
-                                      std::move(tr->second)};
-              write_ok = wh.value().appendEvents({std::move(ev)}).ok();
+              compat::SessionSeq seq = wh.value().nextSeq();
+              for (auto& ev : batch) ev.seq = seq++;
+              write_ok = wh.value().appendEvents(std::move(batch)).ok();
               wh.value().close();
+              if (write_ok) self->invalidateCachedSessionIndex(lp);
             }
           }
         }
@@ -2157,8 +2304,8 @@ void AppController::setActiveGoalPaused(bool paused) {
   });
 }
 
-// 清除活跃目标：活跃会话经 goalStrandFor 原子落盘并立即中止轮次，冷会话经 sessionStrandFor 串行写盘防租约冲突
-void AppController::clearActiveGoal() {
+// 清除活跃目标：活跃会话经 goalStrandFor 同批原子落盘（含可选命令审计）并立即中止轮次，冷会话经 sessionStrandFor 串行写盘
+void AppController::clearActiveGoal(std::optional<CommandAuditSpec> audit) {
   if (!active_goal_.has_value()) return;
   const auto prev_ui_goal = active_goal_;
   const bool was_running = isAgentRunning();
@@ -2175,21 +2322,36 @@ void AppController::clearActiveGoal() {
 
   auto self = shared_from_this();
   const auto lp = active_log_path_;
-  goalStrandFor(sid)->post([self, sid, lp, was_running, prev_ui_goal]() {
+  goalStrandFor(sid)->post([self, sid, lp, was_running, prev_ui_goal, audit = std::move(audit)]() mutable {
     const int64_t now_ms = nowEpochMs();
-    auto buildClear = [now_ms](const std::optional<agent::GoalRecord>& cur)
-        -> std::optional<std::pair<int64_t, nlohmann::json>> {
-      if (!cur.has_value()) return std::nullopt;
+    auto buildClearBatch = [now_ms, audit](const std::optional<agent::GoalRecord>& cur)
+        -> std::vector<compat::SessionEvent> {
+      if (!cur.has_value()) return {};
       agent::GoalRecord cleared = *cur;
       cleared.status = "cancelled";
       ++cleared.revision;
       const int64_t cleared_at = std::max(cleared.updated_at_ms, now_ms);
       cleared.updated_at_ms = cleared_at;
-      return std::make_pair(cleared_at, agent::buildGoalClearData(cleared, cleared_at));
+      std::vector<compat::SessionEvent> batch;
+      std::vector<compat::SessionEvent> audit_evs;
+      if (audit.has_value()) {
+        audit_evs = makeCommandAuditEvents(0, cleared_at, {}, audit->name, audit->args,
+                                           audit->raw_input, true, audit->ok_text);
+        batch.push_back(std::move(audit_evs[0]));
+      }
+      batch.push_back({"goal/change", 0, cleared_at, agent::buildGoalClearData(cleared, cleared_at)});
+      if (audit.has_value()) batch.push_back(std::move(audit_evs[1]));
+      return batch;
     };
 
-    auto rollbackIfFailed = [self, sid, prev_ui_goal](bool ok, std::optional<agent::GoalRecord> cur) {
-      if (ok || !cur.has_value()) return;
+    auto finishClearOnUi = [self, sid, prev_ui_goal](bool ok, std::optional<agent::GoalRecord> cur) {
+      if (ok) {
+        self->postUi([self, sid]() {
+          self->invalidateCachedTailView(sid);
+        }, el::PostScope::CallbackOnly);
+        return;
+      }
+      if (!cur.has_value()) return;
       self->postUi([self, sid, cur, prev_ui_goal]() {
         if (self->active_session_id_ != sid) return;
         self->active_goal_ = cur.has_value() ? cur : prev_ui_goal;
@@ -2201,56 +2363,71 @@ void AppController::clearActiveGoal() {
 
     if (auto live = self->findLiveAgentFor(sid)) {
       std::optional<agent::GoalRecord> latest_cur;
-      auto r = live->mutateGoalEvent([&](const std::optional<agent::GoalRecord>& c) {
+      auto r = live->mutateGoalEventBatch([&](const std::optional<agent::GoalRecord>& c) {
         latest_cur = c;
-        return buildClear(c);
+        return buildClearBatch(c);
       });
       const bool ok = r.ok() && r.value();
+      if (ok) {
+        const auto touched = !live->logPath().empty() ? live->logPath() : lp;
+        if (!touched.empty()) self->invalidateCachedSessionIndex(touched);
+      }
       if (ok && was_running) {
         live->cancel({agent::AgentCancelCause::Kind::User, "goal cleared"});
       }
-      rollbackIfFailed(ok, latest_cur);
+      finishClearOnUi(ok, latest_cur);
     } else if (!lp.empty() && self->session_store_ && !self->shut_down_.load(std::memory_order_acquire)) {
-      self->sessionStrandFor(sid)->post([self, sid, lp, was_running, buildClear,
-                                         rollbackIfFailed = std::move(rollbackIfFailed)]() {
+      self->sessionStrandFor(sid)->post([self, sid, lp, was_running, buildClearBatch,
+                                         finishClearOnUi = std::move(finishClearOnUi)]() mutable {
         std::optional<agent::GoalRecord> latest_cur;
         bool ok = false;
         if (auto live2 = self->findLiveAgentFor(sid)) {
-          auto r = live2->mutateGoalEvent([&](const std::optional<agent::GoalRecord>& c) {
+          auto r = live2->mutateGoalEventBatch([&](const std::optional<agent::GoalRecord>& c) {
             latest_cur = c;
-            return buildClear(c);
+            return buildClearBatch(c);
           });
           ok = r.ok() && r.value();
+          if (ok) {
+            const auto touched = !live2->logPath().empty() ? live2->logPath() : lp;
+            if (!touched.empty()) self->invalidateCachedSessionIndex(touched);
+          }
           if (ok && was_running) {
             live2->cancel({agent::AgentCancelCause::Kind::User, "goal cleared"});
           }
         } else {
           std::vector<compat::SessionEvent> goal_evs;
           (void)self->session_store_->scanSession(lp, [&](compat::SessionEvent&& ev) {
-            if (ev.type == "goal/change" || ev.type == "goal/update" || ev.type == "user/message") {
+            if (ev.type == "goal/change" || ev.type == "goal/update" ||
+                ev.type == agent::kGoalCriteriaEventType || ev.type == "user/message") {
               goal_evs.push_back(std::move(ev));
             }
             return true;
           });
           latest_cur = agent::reconstructActiveGoal(goal_evs);
-          if (auto built = buildClear(latest_cur); built.has_value()) {
+          auto batch = buildClearBatch(latest_cur);
+          if (!batch.empty()) {
             if (auto wh = self->session_store_->openForWrite(lp); wh) {
-              compat::SessionEvent ev{"goal/change", wh.value().nextSeq(), built->first, std::move(built->second)};
-              ok = wh.value().appendEvents({std::move(ev)}).ok();
+              compat::SessionSeq seq = wh.value().nextSeq();
+              for (auto& ev : batch) ev.seq = seq++;
+              ok = wh.value().appendEvents(std::move(batch)).ok();
               wh.value().close();
+              if (ok) self->invalidateCachedSessionIndex(lp);
             }
           }
         }
-        rollbackIfFailed(ok, latest_cur);
+        finishClearOnUi(ok, latest_cur);
       });
     } else {
-      rollbackIfFailed(false, prev_ui_goal);
+      finishClearOnUi(false, prev_ui_goal);
     }
   });
 }
 
-// 响应 /goal [<objective>|pause|resume|clear|edit <objective>] 斜杠命令
-void AppController::handleGoalSlashCommand(std::string_view raw_args) {
+// 响应 /goal [<objective>|pause|resume|clear|edit <objective>] 斜杠命令（审计与目标变更同通道原子落盘）
+void AppController::handleGoalSlashCommand(std::string_view raw_args,
+                                           std::vector<std::wstring> attachments,
+                                           bool record_audit,
+                                           std::string raw_input) {
   const std::string args = trimAsciiCopy(raw_args);
   if (args.empty()) {
     if (active_goal_.has_value()) {
@@ -2265,240 +2442,67 @@ void AppController::handleGoalSlashCommand(std::string_view raw_args) {
     }
     return;
   }
+  auto makeAudit = [&](std::string sub_args, std::string ok_text) -> std::optional<CommandAuditSpec> {
+    if (!record_audit) return std::nullopt;
+    const std::string raw = raw_input.empty() ? ("/goal " + sub_args) : raw_input;
+    return CommandAuditSpec{"goal", std::move(sub_args), raw, std::move(ok_text)};
+  };
   if (args == "pause") {
-    if (active_goal_.has_value()) setActiveGoalPaused(true);
-    else showSidebarToast(std::wstring(tr(L"当前没有活跃目标", L"No active goal")), ToastTone::Neutral);
+    if (active_goal_.has_value()) {
+      setActiveGoalPaused(true, makeAudit("pause", "Goal paused"));
+    } else {
+      showSidebarToast(std::wstring(tr(L"当前没有活跃目标", L"No active goal")), ToastTone::Neutral);
+    }
     return;
   }
   if (args == "resume") {
-    if (active_goal_.has_value()) setActiveGoalPaused(false);
-    else showSidebarToast(std::wstring(tr(L"当前没有活跃目标", L"No active goal")), ToastTone::Neutral);
+    if (active_goal_.has_value()) {
+      setActiveGoalPaused(false, makeAudit("resume", "Goal resumed"));
+    } else {
+      showSidebarToast(std::wstring(tr(L"当前没有活跃目标", L"No active goal")), ToastTone::Neutral);
+    }
     return;
   }
   if (args == "clear") {
-    if (active_goal_.has_value()) clearActiveGoal();
-    else showSidebarToast(std::wstring(tr(L"当前没有活跃目标", L"No active goal")), ToastTone::Neutral);
+    if (active_goal_.has_value()) {
+      clearActiveGoal(makeAudit("clear", "Goal cleared"));
+    } else {
+      showSidebarToast(std::wstring(tr(L"当前没有活跃目标", L"No active goal")), ToastTone::Neutral);
+    }
     return;
   }
   if (args.starts_with("edit ")) {
     const std::string next = trimAsciiCopy(args.substr(5));
-    if (!next.empty()) createOrUpdateActiveGoal(next);
+    if (!next.empty()) {
+      createOrUpdateActiveGoal(next, makeAudit(args, "Goal updated"));
+    }
     return;
   }
-  createOrUpdateActiveGoal(args);
+  // 空草稿自动建会话，空闲已有会话直接写入目标并启动 Round 1 推进（完整携带附件）
+  if (active_session_id_.empty() || !isAgentRunning()) {
+    dispatchPromptTurn(args, std::move(attachments), false, args);
+    return;
+  }
+  createOrUpdateActiveGoal(args, makeAudit(args, "Goal updated"));
+  if (!attachments.empty()) {
+    (void)tryEnqueueRunningTurn(args, agent::InboxTarget::NextTurn, std::move(attachments));
+  }
 }
 
 void AppController::pickAndAddAttachments() {
-  el::ui::FileDialogOptions opt;
-  opt.mode = el::ui::FileDialogMode::OpenFile;
-  opt.multiple = true;
-  opt.title = std::wstring(tr(L"选择附件文件", L"Select attachment files"));
-  opt.initialDir = active_workspace_w_;
-  auto chosen = el::ui::showFileDialog(opt);
-  for (auto& p : chosen) {
-    addPendingAttachment(std::move(p));
-  }
+  pickAndAddAttachmentsForSession(active_session_id_);
 }
 
 void AppController::addPendingAttachment(std::wstring path) {
-  if (path.empty()) return;
-  if (std::find(pending_attachments_.begin(), pending_attachments_.end(), path) != pending_attachments_.end()) return;
-  const bool is_img = isSupportedVisionImagePath(path);
-  std::error_code ec;
-  const auto fsz = std::filesystem::file_size(compat::toNativeLongPath(std::filesystem::path(path)), ec);
-  if (is_img) {
-    // 草稿栏阶段按张数与体积预检并允许先贴图后切模型，模型视觉能力在提交时最终校验
-    size_t img_count = 0;
-    uint64_t img_bytes = 0;
-    for (const auto& existing : pending_attachments_) {
-      if (!isSupportedVisionImagePath(existing)) continue;
-      ++img_count;
-      std::error_code e2;
-      const auto esz = std::filesystem::file_size(compat::toNativeLongPath(std::filesystem::path(existing)), e2);
-      if (!e2) img_bytes += esz;
-    }
-    if (img_count >= 10u) {
-      showSidebarToast(std::wstring(tr(L"单条消息最多附加 10 张图片", L"Up to 10 images per message")),
-                       ToastTone::Warning);
-      return;
-    }
-    if (!ec && fsz > 20ull * 1024ull * 1024ull) {
-      showSidebarToast(std::wstring(tr(L"单张图片不能超过 20 MB", L"Image exceeds 20 MB limit")),
-                       ToastTone::Warning);
-      return;
-    }
-    if (!ec && (img_bytes + fsz) > 40ull * 1024ull * 1024ull) {
-      showSidebarToast(std::wstring(tr(L"单条消息图片总大小不能超过 40 MB",
-                                       L"Total image size exceeds 40 MB limit")),
-                       ToastTone::Warning);
-      return;
-    }
-    llm::ModelSelection sel;
-    sel.provider = config_.default_provider;
-    sel.model = config_.default_model;
-    if (!agent::modelSupportsImages(providers_, sel)) {
-      showSidebarToast(std::wstring(tr(L"当前模型不支持图片输入，发送前请切换多模态模型",
-                                       L"Current model does not support images; switch models before sending")),
-                       ToastTone::Neutral);
-    }
-  } else {
-    if (pending_attachments_.size() >= 10u) {
-      showSidebarToast(std::wstring(tr(L"单次最多添加 10 个附件", L"Up to 10 attachments per message")),
-                       ToastTone::Warning);
-      return;
-    }
-    if (!ec && fsz > 32ull * 1024ull * 1024ull) {
-      showSidebarToast(std::wstring(tr(L"单个附件不能超过 32 MB", L"Attachment exceeds 32 MB limit")),
-                       ToastTone::Warning);
-      return;
-    }
-  }
-  pending_attachments_.push_back(std::move(path));
-  notifyUiChanged();
+  addPendingAttachmentForSession(active_session_id_, std::move(path));
 }
 
-// 拖放与粘贴文件入口：
-// 1) 子代理按能力校验（只读全拒；可续写子代理拒绝非图片/目录混合批次）；
-// 2) 图片批次整批原子预检（张数 ≤ 10、单张 ≤ 20 MB、总计 ≤ 40 MB），任一超限整批拒绝仅弹一次提示；
-// 3) 非图片在当前光标处插入 @路径 并将光标落至引用之后。
 void AppController::addDroppedFiles(const std::vector<std::wstring>& paths) {
-  if (paths.empty()) return;
-  if (active_subagent_lineage_.is_subagent && !active_subagent_lineage_.continuable) return;
-  const bool continuable_subagent = active_subagent_lineage_.is_subagent && active_subagent_lineage_.continuable;
-  const bool is_remote = active_workspace_w_.starts_with(L"ssh://");
-  const std::filesystem::path ws_root(active_workspace_w_);
-
-  if (continuable_subagent) {
-    for (const auto& p : paths) {
-      if (p.empty()) continue;
-      std::error_code ec;
-      const bool is_dir = std::filesystem::is_directory(compat::toNativeLongPath(std::filesystem::path(p)), ec);
-      if (is_dir || !isSupportedVisionImagePath(p)) {
-        showSidebarToast(std::wstring(tr(L"子代理会话仅支持附加图片",
-                                         L"Subagent sessions only support image attachments")),
-                         ToastTone::Warning);
-        return;
-      }
-    }
-  }
-
-  std::vector<std::wstring> batch_imgs;
-  std::vector<std::wstring> batch_refs;
-  for (const auto& p : paths) {
-    if (p.empty()) continue;
-    std::error_code ec;
-    const bool is_dir = std::filesystem::is_directory(compat::toNativeLongPath(std::filesystem::path(p)), ec);
-    if (!is_dir && isSupportedVisionImagePath(p)) {
-      if (std::find(pending_attachments_.begin(), pending_attachments_.end(), p) == pending_attachments_.end() &&
-          std::find(batch_imgs.begin(), batch_imgs.end(), p) == batch_imgs.end()) {
-        batch_imgs.push_back(p);
-      }
-    } else {
-      batch_refs.push_back(p);
-    }
-  }
-
-  // 图片批次整批原子预检（张数、单张体积与总体积统一校验）
-  bool staged_any_img = false;
-  if (!batch_imgs.empty()) {
-    size_t existing_img_count = 0;
-    uint64_t total_img_bytes = 0;
-    for (const auto& existing : pending_attachments_) {
-      if (!isSupportedVisionImagePath(existing)) continue;
-      ++existing_img_count;
-      std::error_code e2;
-      const auto esz = std::filesystem::file_size(compat::toNativeLongPath(std::filesystem::path(existing)), e2);
-      if (!e2) total_img_bytes += esz;
-    }
-    if (existing_img_count + batch_imgs.size() > 10u) {
-      showSidebarToast(std::wstring(tr(L"单条消息最多附加 10 张图片", L"Up to 10 images per message")),
-                       ToastTone::Warning);
-      return;
-    }
-    for (const auto& img_p : batch_imgs) {
-      std::error_code e2;
-      const auto fsz = std::filesystem::file_size(compat::toNativeLongPath(std::filesystem::path(img_p)), e2);
-      if (!e2 && fsz > 20ull * 1024ull * 1024ull) {
-        showSidebarToast(std::wstring(tr(L"单张图片不能超过 20 MB", L"Image exceeds 20 MB limit")),
-                         ToastTone::Warning);
-        return;
-      }
-      if (!e2) total_img_bytes += fsz;
-    }
-    if (total_img_bytes > 40ull * 1024ull * 1024ull) {
-      showSidebarToast(std::wstring(tr(L"单条消息图片总大小不能超过 40 MB",
-                                       L"Total image size exceeds 40 MB limit")),
-                       ToastTone::Warning);
-      return;
-    }
-    for (auto& img_p : batch_imgs) pending_attachments_.push_back(std::move(img_p));
-    staged_any_img = true;
-    llm::ModelSelection sel;
-    sel.provider = config_.default_provider;
-    sel.model = config_.default_model;
-    if (!agent::modelSupportsImages(providers_, sel)) {
-      showSidebarToast(std::wstring(tr(L"当前模型不支持图片输入，发送前请切换多模态模型",
-                                       L"Current model does not support images; switch models before sending")),
-                       ToastTone::Neutral);
-    }
-  }
-
-  std::wstring batch_tokens;
-  for (const auto& p : batch_refs) {
-    if (is_remote) {
-      showSidebarToast(std::wstring(tr(L"远程 SSH 会话不支持直接引用本机路径",
-                                       L"Local file paths cannot be referenced in remote SSH sessions")),
-                       ToastTone::Warning);
-      continue;
-    }
-    std::filesystem::path fp(p);
-    std::error_code ec;
-    const bool is_dir = std::filesystem::is_directory(compat::toNativeLongPath(fp), ec);
-    std::wstring ref_path = p;
-    if (!active_workspace_w_.empty()) {
-      std::error_code rel_ec;
-      auto rel = std::filesystem::relative(fp, ws_root, rel_ec);
-      if (!rel_ec && !rel.empty()) {
-        std::wstring rw = rel.generic_wstring();
-        if (rw != L".." && !rw.starts_with(L"../")) ref_path = std::move(rw);
-      }
-    }
-    for (wchar_t& ch : ref_path) {
-      if (ch == L'\\') ch = L'/';
-    }
-    if (is_dir && !ref_path.empty() && ref_path.back() != L'/') ref_path.push_back(L'/');
-    const bool has_space = (ref_path.find(L' ') != std::wstring::npos);
-    if (!batch_tokens.empty()) batch_tokens.push_back(L' ');
-    batch_tokens += has_space ? (L"@\"" + ref_path + L"\"") : (L"@" + ref_path);
-  }
-
-  if (!batch_tokens.empty()) {
-    // 在当前光标位置就地插入 @路径，自动补齐前导与尾随空格并将光标移至插入段之后
-    const size_t pos = (composer_caret_pos_ >= 0 &&
-                        static_cast<size_t>(composer_caret_pos_) <= composer_draft_.size())
-                           ? static_cast<size_t>(composer_caret_pos_)
-                           : composer_draft_.size();
-    std::wstring ins;
-    if (pos > 0 && std::iswspace(static_cast<wint_t>(composer_draft_[pos - 1])) == 0) ins.push_back(L' ');
-    ins += batch_tokens;
-    if (pos == composer_draft_.size() || std::iswspace(static_cast<wint_t>(composer_draft_[pos])) == 0) {
-      ins.push_back(L' ');
-    }
-    composer_draft_.insert(pos, ins);
-    const int new_caret = static_cast<int>(pos + ins.size());
-    composer_caret_pos_ = new_caret;
-    requestComposerCaretAt(new_caret);
-    notifyUiChanged();
-  } else if (staged_any_img) {
-    notifyUiChanged();
-  }
+  addDroppedFilesForSession(active_session_id_, paths);
 }
 
 void AppController::removePendingAttachment(size_t index) {
-  if (index < pending_attachments_.size()) {
-    pending_attachments_.erase(pending_attachments_.begin() + static_cast<ptrdiff_t>(index));
-    notifyUiChanged();
-  }
+  removePendingAttachmentForSession(active_session_id_, index);
 }
 
 }  // namespace dsh::ui

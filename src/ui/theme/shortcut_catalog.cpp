@@ -516,8 +516,7 @@ void applyAppShortcutBindings(const std::shared_ptr<AppController>& ctrl) {
           if (ctrl->hasAnyBlockingModalOpen()) return false;
           if (ctrl->activePage() != MainPage::Chat || ctrl->isDockFocused()) return false;
           if (ctrl->needsOnboardingSetup() || ctrl->activeWorkspacePath().empty()) return false;
-          if (ctrl->pendingApproval().has_value() || ctrl->pendingUserQuestion().has_value() ||
-              ctrl->pendingPlanReview().has_value()) {
+          if (ctrl->pendingApproval().has_value() || ctrl->pendingUserQuestion().has_value()) {
             return false;
           }
           if (ctrl->activeSubagentLineage().is_subagent && !ctrl->activeSubagentLineage().continuable) return false;

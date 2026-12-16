@@ -266,6 +266,8 @@ private:
   int64_t max_time_ms_ = 0;
   std::string active_provider_;
   std::string active_model_;
+  std::string active_reasoning_effort_;
+  bool plan_mode_ = false;
   std::string explicit_title_;
   std::string first_user_title_;
   std::string environment_id_;

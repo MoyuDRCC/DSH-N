@@ -1,3 +1,5 @@
+#include "exec/tools/interaction_tools.h"
+
 #include "exec/tools/tool_registrars.h"
 #include "exec/tools/workflow_tool.h"
 
@@ -7,8 +9,8 @@
 #include "compat/paths.h"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
-#include <fstream>
 #include <set>
 #include <sstream>
 #include <string>
@@ -18,28 +20,56 @@ namespace dsh::exec::detail {
 
 namespace {
 
-std::string escapeSkillXmlAttr(std::string_view value) {
-  std::string out;
-  out.reserve(value.size());
-  for (char c : value) {
-    if (c == '&') out.append("&amp;");
-    else if (c == '"') out.append("&quot;");
-    else if (c == '<') out.append("&lt;");
-    else out.push_back(c);
-  }
-  return out;
+std::string trimWhitespace(std::string_view s) {
+  size_t b = 0;
+  while (b < s.size() && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+  size_t e = s.size();
+  while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+  return std::string(s.substr(b, e - b));
 }
 
-std::string escapeSkillXmlText(std::string_view value) {
-  std::string out;
-  out.reserve(value.size());
-  for (char c : value) {
-    if (c == '&') out.append("&amp;");
-    else if (c == '<') out.append("&lt;");
-    else if (c == '>') out.append("&gt;");
-    else out.push_back(c);
+bool equalsIgnoreCaseAscii(std::string_view a, std::string_view b) noexcept {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(a[i])) !=
+        std::tolower(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
   }
-  return out;
+  return true;
+}
+
+// 校验计划正文去前导空白后以 Markdown 一级标题 "# <非空文本>" 开头，并提取标题文本
+bool extractLeadingH1Heading(std::string_view plan, std::string& heading_out) {
+  size_t b = 0;
+  while (b < plan.size() && std::isspace(static_cast<unsigned char>(plan[b]))) ++b;
+  if (b >= plan.size() || plan[b] != '#') return false;
+  if (b + 1 >= plan.size() || (plan[b + 1] != ' ' && plan[b + 1] != '\t')) return false;
+  const size_t line_end = plan.find('\n', b);
+  const std::string_view first_line =
+      (line_end == std::string_view::npos) ? plan.substr(b + 1) : plan.substr(b + 1, line_end - (b + 1));
+  std::string title = trimWhitespace(first_line);
+  if (title.empty()) return false;
+  heading_out = std::move(title);
+  return true;
+}
+
+// 提取 Markdown 中首个任意级别标题（用于卡片摘要展示）
+std::string extractFirstMarkdownHeading(std::string_view md) {
+  size_t pos = 0;
+  while (pos < md.size()) {
+    const size_t nl = md.find('\n', pos);
+    const std::string_view line = (nl == std::string_view::npos) ? md.substr(pos) : md.substr(pos, nl - pos);
+    size_t hashes = 0;
+    while (hashes < line.size() && hashes < 6 && line[hashes] == '#') ++hashes;
+    if (hashes > 0 && hashes < line.size() && (line[hashes] == ' ' || line[hashes] == '\t')) {
+      std::string title = trimWhitespace(line.substr(hashes + 1));
+      if (!title.empty()) return title;
+    }
+    if (nl == std::string_view::npos) break;
+    pos = nl + 1;
+  }
+  return {};
 }
 
 // 按名加载 SKILL.md（磁盘、动态技能注册表与内置虚拟技能）并通过 deferred_messages 注入上下文
@@ -110,83 +140,28 @@ public:
     };
 
     const std::filesystem::path home = ctx.dsh_home.empty() ? compat::resolveDshHome() : ctx.dsh_home;
-    std::vector<compat::SkillDescriptor> disk_skills;
-    if (!qctx.is_remote_host) {
-      std::optional<std::filesystem::path> ws_opt;
-      if (!ctx.workspace_root.empty()) {
-        ws_opt = std::filesystem::path(utf::utf8ToWide(ctx.workspace_root));
-      }
-      disk_skills = compat::discoverSkills(home, ws_opt);
-      std::error_code ec;
-      const auto bundles_dir = home / "plugins";
-      if (std::filesystem::is_directory(bundles_dir, ec)) {
-        for (const auto& bundle : std::filesystem::directory_iterator(bundles_dir, ec)) {
-          if (!bundle.is_directory(ec)) continue;
-          for (auto& bs : compat::discoverSkills(bundle.path(), std::nullopt)) {
-            const bool exists = std::any_of(disk_skills.begin(), disk_skills.end(),
-                                            [&](const compat::SkillDescriptor& d) { return d.name == bs.name; });
-            if (!exists) disk_skills.push_back(std::move(bs));
-          }
-        }
-      }
+    std::optional<std::filesystem::path> ws_opt;
+    if (!qctx.is_remote_host && !ctx.workspace_root.empty()) {
+      ws_opt = std::filesystem::path(utf::utf8ToWide(ctx.workspace_root));
     }
 
-    // 1) 优先查找本机磁盘技能
-    if (auto it = std::find_if(disk_skills.begin(), disk_skills.end(),
-                               [&](const compat::SkillDescriptor& s) { return s.name == name; });
-        it != disk_skills.end()) {
-      if (it->disable_model_invocation) {
-        return {"Skill '" + name + "' is not available for model invocation.", true};
-      }
-      std::ifstream in(compat::toNativeLongPath(it->skill_md_path), std::ios::binary);
-      if (!in.is_open()) {
-        return {"Failed to read skill file: " + utf::wideToUtf8(it->skill_md_path.wstring()), true};
-      }
-      std::ostringstream ss;
-      ss << in.rdbuf();
-      const std::string body = utf::normalizePipeBytesToUtf8(ss.str());
-      const std::string skill_dir = utf::wideToUtf8(it->skill_md_path.parent_path().wstring());
-      return buildDirectoryResult(name, "filesystem", skill_dir, body, ctx);
+    std::string resolve_err;
+    if (auto resolved = agent::resolveSkillContentForSession(
+            name, home, ws_opt, dynamic_skills_, !qctx.is_remote_host,
+            /*require_user_invocable=*/false, qctx, &resolve_err)) {
+      return buildResolvedResult(*resolved, ctx);
     }
-
-    // 2) 查询上下文感知动态技能注册表（已自动过滤远端宿主不可用的本机 Directory / Opaque 技能）
-    if (dynamic_skills_) {
-      if (auto entry = dynamic_skills_->findByName(name, qctx); entry.has_value()) {
-        if (!entry->model_invocable) {
-          return {"Skill '" + name + "' is not available for model invocation.", true};
-        }
-        auto body = entry->load_markdown ? entry->load_markdown() : std::nullopt;
-        if (!body.has_value()) {
-          return {"Failed to load dynamic skill '" + name + "'.", true};
-        }
-        const std::string provider = entry->provider_id.empty() ? std::string("dynamic") : entry->provider_id;
-        if (entry->resource_base_kind == agent::SkillResourceBaseKind::Opaque) {
-          return buildOpaqueResult(name, provider, entry->opaque_resource_desc, *body, ctx);
-        }
-        if (!entry->resource_dir.empty()) {
-          const std::string dir_u8 = utf::wideToUtf8(entry->resource_dir.wstring());
-          return buildDirectoryResult(name, provider, dir_u8, *body, ctx);
-        }
-        return buildVirtualResult(name, provider, std::nullopt, *body, ctx);
-      }
-    }
-
-    // 3) 内置虚拟技能回退（子代理过滤主会话推荐技能）
-    const bool blocked_subagent_virtual =
-        (qctx.delegation_depth > 0 && (name == "official-plugins" || name == "personalized-pages"));
-    if (!blocked_subagent_virtual) {
-      if (auto vbody = agent::AgentPresetRegistry::findBuiltinVirtualSkillMarkdown(name, home)) {
-        std::optional<std::string> base_dir;
-        if (!qctx.is_remote_host) base_dir = utf::wideToUtf8(home.wstring());
-        return buildVirtualResult(name, "builtin", base_dir, *vbody, ctx);
-      }
+    if (!resolve_err.empty()) {
+      return {std::move(resolve_err), true};
     }
 
     // 汇总当前上下文实际可用的技能列表用于错误诊断
     std::set<std::string> available_names;
-    for (const auto& s : disk_skills) {
-      if (!s.disable_model_invocation && !preset_resolved.excluded_skills.contains(s.name)) {
-        available_names.insert(s.name);
+    if (!qctx.is_remote_host) {
+      for (const auto& s : compat::discoverSkills(home, ws_opt)) {
+        if (!s.disable_model_invocation && !preset_resolved.excluded_skills.contains(s.name)) {
+          available_names.insert(s.name);
+        }
       }
     }
     if (dynamic_skills_) {
@@ -208,99 +183,44 @@ public:
   }
 
 private:
-  static agent::ToolResult buildDirectoryResult(const std::string& name,
-                                                const std::string& provider,
-                                                const std::string& skill_dir,
-                                                const std::string& body,
-                                                const agent::ToolExecutionContext& ctx) {
+  // 统一将 3 级解析结果组装为 skill 工具结果、deferred_messages 及 PTC 程序化结构
+  static agent::ToolResult buildResolvedResult(const agent::ResolvedSkillBody& resolved,
+                                               const agent::ToolExecutionContext& ctx) {
     llm::Message dm;
     dm.role = llm::Message::Role::User;
-    dm.source = {{"kind", "skill"}, {"name", name}, {"callId", ctx.call_id}};
-    std::string payload = "<skill_content name=\"" + escapeSkillXmlAttr(name) + "\" base_dir=\"" +
-                          escapeSkillXmlAttr(skill_dir) + "\">\n" +
-                          "Base directory for relative paths in this skill: " + escapeSkillXmlText(skill_dir) +
-                          "\n\n" + body + "\n</skill_content>";
-    dm.content.push_back({llm::ContentBlock::Type::Text, std::move(payload), {}, {}, {}, {}, {}, {}});
-
-    nlohmann::json resource_base = {{"kind", "directory"}, {"path", skill_dir}};
-    agent::ToolResult tr;
-    tr.output = "Loaded skill '" + name + "' (base_dir: " + skill_dir + "). Instructions injected below.";
-    tr.deferred_messages.push_back(std::move(dm));
-    tr.meta = nlohmann::json{{"skill", name}, {"baseDir", skill_dir}, {"provider", provider},
-                             {"resourceBase", resource_base}};
-    if (ctx.for_program) {
-      tr.program_value = nlohmann::json{
-          {"name", name},
-          {"provider", provider},
-          {"resourceBase", std::move(resource_base)},
-          {"content", body},
-      };
-    }
-    return tr;
-  }
-
-  static agent::ToolResult buildOpaqueResult(const std::string& name,
-                                             const std::string& provider,
-                                             const std::string& opaque_desc,
-                                             const std::string& body,
-                                             const agent::ToolExecutionContext& ctx) {
-    llm::Message dm;
-    dm.role = llm::Message::Role::User;
-    dm.source = {{"kind", "skill"}, {"name", name}, {"callId", ctx.call_id}};
-    std::string payload = "<skill_content name=\"" + escapeSkillXmlAttr(name) + "\">\n"
-                          "<skill_resources>\n"
-                          "Resources for this skill: " + escapeSkillXmlText(opaque_desc) + "\n"
-                          "Load referenced resources only as needed.\n"
-                          "</skill_resources>\n\n"
-                          "<skill_instructions>\n" +
-                          body + "\n</skill_instructions>\n</skill_content>";
-    dm.content.push_back({llm::ContentBlock::Type::Text, std::move(payload), {}, {}, {}, {}, {}, {}});
-
-    nlohmann::json resource_base = {{"kind", "opaque"}, {"description", opaque_desc}};
-    agent::ToolResult tr;
-    tr.output = "Loaded skill '" + name + "'. Instructions injected below.";
-    tr.deferred_messages.push_back(std::move(dm));
-    tr.meta = nlohmann::json{{"skill", name}, {"provider", provider}, {"resourceBase", resource_base}};
-    if (ctx.for_program) {
-      tr.program_value = nlohmann::json{
-          {"name", name},
-          {"provider", provider},
-          {"resourceBase", std::move(resource_base)},
-          {"content", body},
-      };
-    }
-    return tr;
-  }
-
-  static agent::ToolResult buildVirtualResult(const std::string& name,
-                                              const std::string& provider,
-                                              const std::optional<std::string>& base_dir,
-                                              const std::string& body,
-                                              const agent::ToolExecutionContext& ctx) {
-    llm::Message dm;
-    dm.role = llm::Message::Role::User;
-    dm.source = {{"kind", "skill"}, {"name", name}, {"callId", ctx.call_id}};
-    std::string payload = "<skill_content name=\"" + escapeSkillXmlAttr(name) + "\"";
-    if (base_dir.has_value()) {
-      payload += " base_dir=\"" + escapeSkillXmlAttr(*base_dir) + "\"";
-    }
-    payload += ">\n" + body + "\n</skill_content>";
-    dm.content.push_back({llm::ContentBlock::Type::Text, std::move(payload), {}, {}, {}, {}, {}, {}});
+    dm.source = {{"kind", "skill"}, {"name", resolved.name}, {"callId", ctx.call_id}};
+    dm.content.push_back({llm::ContentBlock::Type::Text, resolved.rendered_xml, {}, {}, {}, {}, {}, {}});
 
     agent::ToolResult tr;
-    tr.output = "Loaded built-in skill '" + name + "'. Instructions injected below.";
     tr.deferred_messages.push_back(std::move(dm));
-    nlohmann::json meta = {{"skill", name}, {"provider", provider}};
-    if (base_dir.has_value()) meta["baseDir"] = *base_dir;
+
+    nlohmann::json meta = {{"skill", resolved.name}, {"provider", resolved.provider}};
+    std::optional<nlohmann::json> resource_base;
+    if (resolved.resource_base_kind == agent::SkillResourceBaseKind::Opaque) {
+      tr.output = "Loaded skill '" + resolved.name + "'. Instructions injected below.";
+      resource_base = nlohmann::json{{"kind", "opaque"}, {"description", resolved.opaque_resource_desc}};
+      meta["resourceBase"] = *resource_base;
+    } else if (!resolved.resource_path.empty()) {
+      tr.output = resolved.is_builtin
+                      ? ("Loaded built-in skill '" + resolved.name + "'. Instructions injected below.")
+                      : ("Loaded skill '" + resolved.name + "' (base_dir: " + resolved.resource_path +
+                         "). Instructions injected below.");
+      meta["baseDir"] = resolved.resource_path;
+      resource_base = nlohmann::json{{"kind", "directory"}, {"path", resolved.resource_path}};
+      if (!resolved.is_builtin) meta["resourceBase"] = *resource_base;
+    } else {
+      tr.output = "Loaded built-in skill '" + resolved.name + "'. Instructions injected below.";
+    }
     tr.meta = std::move(meta);
+
     if (ctx.for_program) {
       nlohmann::json pv = {
-          {"name", name},
-          {"provider", provider},
-          {"content", body},
+          {"name", resolved.name},
+          {"provider", resolved.provider},
+          {"content", resolved.raw_content},
       };
-      if (base_dir.has_value()) {
-        pv["resourceBase"] = {{"kind", "directory"}, {"path", *base_dir}};
+      if (resource_base.has_value()) {
+        pv["resourceBase"] = std::move(*resource_base);
       }
       tr.program_value = std::move(pv);
     }
@@ -435,45 +355,171 @@ public:
   }
 };
 
-// 非阻塞回合收敛与计划审批卡片工具
+// 计划审阅与同步阻塞退出工具（单会话按需披露，退出不撤回以保 KV Cache）
 class ExitPlanModeTool final : public agent::ITool {
 public:
   llm::ToolSchema schema() const override {
     return {
         "exit_plan_mode",
-        "Submit a completed Markdown implementation plan during Plan Mode and pause the turn for user approval.",
+        "Use only in plan mode. Present your complete Markdown plan (starting with a '# ' heading) for user review "
+        "and, on approval, leave plan mode so implementation begins from your next step. If the user requests "
+        "revisions, their feedback is returned in the tool result.",
         {{"type", "object"},
          {"properties", {
-             {"title", {{"type", "string"}, {"description", "Concise plan title."}}},
-             {"plan", {{"type", "string"}, {"description", "Complete structured Markdown implementation plan."}}},
+             {"title", {{"type", "string"}, {"description", "Optional concise plan title (defaults to the leading '# ' heading)."}}},
+             {"plan", {{"type", "string"}, {"description", "The complete plan as Markdown, starting with a '# ' heading that names it."}}},
          }},
          {"required", nlohmann::json::array({"plan"})}},
     };
   }
+  nlohmann::json outputSchema() const override {
+    return {
+        {"type", "object"},
+        {"additionalProperties", false},
+        {"properties", {
+            {"approved", {{"type", "boolean"}}},
+            {"reason", {{"type", "string"}}},
+        }},
+        {"required", nlohmann::json::array({"approved"})},
+    };
+  }
   bool isConcurrencySafe(const nlohmann::json&) const noexcept override { return false; }
+  int64_t defaultTimeoutMs() const noexcept override { return 0; }
   bool isEnabled(const agent::ToolActivationContext& act) const noexcept override {
-    return act.delegation_depth == 0;
+    // 渐进披露：仅主会话在进入过 Plan 模式后暴露，退出 Plan 模式后继续保留以稳定工具前缀缓存
+    return act.delegation_depth == 0 && (act.plan_mode || act.plan_entered);
   }
   agent::ToolPresentation presentCall(const nlohmann::json& args, std::string_view) const override {
-    return {"plan", "提交实施方案", args.value("title", std::string{"Implementation Plan"}), {}};
+    std::string title = trimWhitespace(args.value("title", std::string{}));
+    if (title.empty()) {
+      title = extractFirstMarkdownHeading(args.value("plan", std::string{}));
+    }
+    if (title.empty()) title = "Implementation Plan";
+    return {"plan", "提交实施方案", std::move(title), {}};
   }
   agent::ToolResult execute(const nlohmann::json& args, const agent::ToolExecutionContext& ctx) override {
-    const std::string plan = args.value("plan", std::string{});
-    const std::string title = args.value("title", std::string{"Implementation Plan"});
-    if (plan.empty()) return {"'plan' markdown content cannot be empty", true};
     if (!ctx.plan_mode) {
-      return {"Session is already in normal execution mode (Plan Mode is off). Proceed directly with implementation.", false};
+      return {"PLAN_NOT_ACTIVE: exit_plan_mode is only available in plan mode. "
+              "Plan mode is already inactive; proceed directly with normal execution.",
+              true};
     }
 
+    std::string plan = args.value("plan", std::string{});
+    std::string title = trimWhitespace(args.value("title", std::string{}));
+    std::string h1_heading;
+    if (!extractLeadingH1Heading(plan, h1_heading)) {
+      const std::string trimmed_plan = trimWhitespace(plan);
+      if (!trimmed_plan.empty() && !title.empty()) {
+        // 模型显式传入 title 且正文省略一级标题时自动补全规范 Markdown 标题头
+        plan = "# " + title + "\n\n" + trimmed_plan;
+        h1_heading = title;
+      } else {
+        return {"INVALID_ARGS: exit_plan_mode requires a non-empty Markdown 'plan' starting with a top-level '# ' "
+                "heading (e.g. '# Implementation Plan'). Add a '# ' title at the beginning and call exit_plan_mode again.",
+                true};
+      }
+    }
+    if (title.empty()) title = h1_heading;
+
+    // 交互通道可用时同步挂起 plan-review 审阅弹窗，按用户裁决同轮开工、同轮修订或交还回合
+    if (ctx.interaction != nullptr) {
+      agent::UserQuestionItem item;
+      item.header = title.empty() ? "实施方案审阅" : title;
+      item.question = "请审阅实施计划并选择是否批准执行";
+      item.detail = plan;
+      item.intent_kind = "plan-review";
+      item.options = {
+          {"Approve", "批准方案并退出计划模式开始执行"},
+          {"Keep planning", "保持计划模式并根据意见修订"},
+      };
+
+      const auto resp = ctx.interaction->askQuestions(ctx.session_id, ctx.call_id, {item}, ctx.stop);
+      if (ctx.stop.stop_requested()) {
+        return {"Plan review aborted because the current turn was cancelled.", true};
+      }
+      if (resp.cancelled) {
+        // 用户关闭/忽略审阅弹窗：保持 Plan 模式并结束本轮，等待用户自由回复
+        nlohmann::json payload = {{"approved", false}, {"reason", "dismissed"}};
+        agent::ToolResult tr;
+        tr.output = payload.dump();
+        tr.is_error = false;
+        tr.conclude_turn = true;
+        tr.meta = nlohmann::json{
+            {"cardType", "plan_review"},
+            {"status", "dismissed"},
+            {"title", title},
+            {"plan", plan},
+        };
+        if (ctx.for_program) tr.program_value = std::move(payload);
+        return tr;
+      }
+
+      const auto& ans = !resp.answers.empty() ? resp.answers[0] : std::vector<std::string>{};
+      const bool is_approved =
+          !ans.empty() && equalsIgnoreCaseAscii(trimWhitespace(ans[0]), "Approve") &&
+          std::all_of(ans.begin() + 1, ans.end(),
+                      [](const std::string& extra) { return trimWhitespace(extra).empty(); });
+      if (is_approved) {
+        // 批准执行：延迟在下一步 pre-step 退出 Plan 模式，同轮下一步直接开始实施
+        nlohmann::json payload = {{"approved", true}};
+        agent::ToolResult tr;
+        tr.output = payload.dump();
+        tr.is_error = false;
+        tr.conclude_turn = false;
+        tr.next_plan_mode = false;
+        tr.meta = nlohmann::json{
+            {"cardType", "plan_review"},
+            {"status", "approved"},
+            {"title", title},
+            {"plan", plan},
+        };
+        if (ctx.for_program) tr.program_value = std::move(payload);
+        return tr;
+      }
+
+      // 修订分支：提取用户除动作选项标签之外的修改意见，以错误结果同轮回传模型修订
+      std::string feedback;
+      for (const auto& entry : ans) {
+        std::string trimmed = trimWhitespace(entry);
+        if (trimmed.empty() ||
+            equalsIgnoreCaseAscii(trimmed, "Approve") ||
+            equalsIgnoreCaseAscii(trimmed, "Keep planning")) {
+          continue;
+        }
+        if (!feedback.empty()) feedback.push_back('\n');
+        feedback.append(trimmed);
+      }
+      agent::ToolResult tr;
+      tr.is_error = true;
+      tr.conclude_turn = false;
+      tr.output = feedback.empty()
+                      ? "The user chose to keep planning; revise the plan and call exit_plan_mode again."
+                      : ("The user chose to keep planning and provided the following feedback:\n" + feedback +
+                         "\n\nRevise the plan to incorporate this feedback and call exit_plan_mode again.");
+      tr.meta = nlohmann::json{
+          {"cardType", "plan_review"},
+          {"status", "revision_requested"},
+          {"title", title},
+          {"plan", plan},
+          {"feedback", feedback},
+      };
+      return tr;
+    }
+
+    // 无头模式回退：无交互门禁时收敛当前轮并附带结构化计划卡片，防止崩溃
     agent::ToolResult tr;
-    tr.output = "Plan submitted for user review ('" + title + "'). Waiting for user approval before executing changes.";
+    tr.output = "Plan submitted for user review ('" + title +
+                "'). No interactive review gate is attached; staying in plan mode until the user approves.";
     tr.conclude_turn = true;
     tr.meta = nlohmann::json{
         {"cardType", "plan_review"},
+        {"status", "pending"},
         {"title", title},
         {"plan", plan},
-        {"status", "pending"},
     };
+    if (ctx.for_program) {
+      tr.program_value = nlohmann::json{{"approved", false}, {"reason", "headless"}};
+    }
     return tr;
   }
 };

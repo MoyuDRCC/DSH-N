@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -67,12 +68,16 @@ struct BatchExecutionEnv {
   ScopedToolFilter tool_filter;
   int turn = 0;
   int step = 0;
+  bool plan_entered = false;         // 当前会话是否曾进入过 Plan 模式（透传给 ToolActivationContext）
+  bool is_direct_human_turn = true;  // 当前轮是否为顶级直接人类轮次（供 Goal 权威校验）
+  int consecutive_goal_rounds = 0;   // 当前目标连续自主推进轮数（供 Goal blocked 阈值校验）
   bool model_supports_images = false;
   bool team_mode = false;
   std::unordered_set<std::string> loaded_skills;
   std::unordered_set<std::string> loaded_mcp_tools;
   SandboxMode sandbox_mode = SandboxMode::WorkspaceWrite;
   std::string approval_policy = "on-request";
+  bool pin_approval_never = false;  // 子代理或无头后台显式锁死零弹窗审批
   std::filesystem::path dsh_home;
   size_t max_parallel = defaultMaxParallelToolCalls();
   ContextGovConfig context_gov;
@@ -95,6 +100,7 @@ struct BatchExecutionEnv {
 struct BatchExecutionOutcome {
   bool aborted = false;
   bool conclude_turn = false;
+  std::optional<bool> next_plan_mode;           // 批内工具产生的延迟 Plan 模式意图（在下一步 pre-step 提交）
   std::vector<llm::Message> deferred_messages;  // 交由 AgentLoop 压入 next-step 收件箱走下一步 pre-step 管线
 };
 
