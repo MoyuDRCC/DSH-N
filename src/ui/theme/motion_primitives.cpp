@@ -598,7 +598,9 @@ void renderHoverMarqueeText(std::wstring_view text,
     vis->tick = tick;
 
     el::EmitSpec spec;
-    spec.kind = el::ComponentKind::Text;
+    // 必须使用 PaintBox 而非 Text：elcpp 全局文本选择层会将 ComponentKind::Text 的 visual 强转为 TextVisual，
+    // 误用 Text 会引发类型混淆并吞掉标题区域左键点击，导致会话行中间无法点击切换
+    spec.kind = el::ComponentKind::PaintBox;
     spec.interactionPaint = el::InteractionPaintPolicy::None;
     spec.hitTestable = false;
     spec.visual = vis;
