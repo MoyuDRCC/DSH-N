@@ -4,9 +4,9 @@
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/dsh_theme.h"
 #include "ui/theme/shortcut_catalog.h"
+#include "ui/views/shell/browser_visual_overlay.h"
 #include "ui/views/shell/dock_chat_view.h"
 #include "ui/views/schedules/schedule_detail_view.h"
-#include "ui/widgets/open_in_app.h"
 #include "ui/widgets/view_common.h"
 
 #include <algorithm>
@@ -26,14 +26,6 @@
 namespace dsh::ui {
 
 namespace {
-
-std::wstring formatByteSize(uint64_t bytes) {
-  if (bytes >= 1024ull * 1024ull) {
-    const uint64_t tenths = (bytes * 10ull + 512ull * 1024ull) / (1024ull * 1024ull);
-    return std::to_wstring(tenths / 10ull) + L"." + std::to_wstring(tenths % 10ull) + L" MB";
-  }
-  return std::to_wstring((bytes + 512ull) / 1024ull) + L" KB";
-}
 
 el::EventFn onLeftDown(std::function<void()> fn) {
   return [f = std::move(fn)](el::Event& ev) {
@@ -138,25 +130,6 @@ void renderToolbarIconBtn(std::wstring_view tooltip_text,
   renderDshTooltip(tooltip_text, el::Placement::BelowEnd, draw_btn, shortcut, 500);
 }
 
-void renderMiniTextBtn(const DshPalette& pal,
-                       std::wstring_view label,
-                       bool disabled,
-                       std::function<void()> on_click,
-                       bool danger = false) {
-  renderHoverSurface(
-      el::LayoutKind::Row,
-      el::Mod()
-          .fixedHeight(22.f)
-          .padding(7.f, 0.f)
-          .alignItems(el::Align::Center)
-          .cursorShape(disabled ? el::CursorShape::Arrow : el::CursorShape::Hand)
-          .opacity(disabled ? 0.45f : 1.f),
-      el::Color(0u), disabled ? el::Color(0u) : (danger ? pal.hover_danger : pal.bg_hover),
-      6.f, el::Color(0u), 0.f,
-      disabled ? el::EventFn{} : onLeftDown(std::move(on_click)),
-      [&]() { renderText(label, 11.5f, danger ? el::Tk::kColorDanger : el::Tk::kColorTextSecondary, 500); });
-}
-
 void renderPathLabel(const std::shared_ptr<AppController>& ctrl,
                      const DshPalette& pal,
                      std::wstring_view full_path,
@@ -172,50 +145,56 @@ void renderPathLabel(const std::shared_ptr<AppController>& ctrl,
   }
   if (dirty) leaf = L"● " + leaf;
 
-  // 对齐原版 PathLabel.module.css：未溢出时左对齐，溢出时右对齐锁住完整文件名并在左侧 28px 平滑渐隐
+  // 对齐原版 PathLabel.module.css：未溢出时左对齐，溢出时右对齐锁住完整文件名并在左侧 28px 平滑渐隐，悬停显示完整路径
   renderPathContextMenu(
       ctrl, norm, is_dir,
       [&]() {
-        el::ui::PaintBoxProps pb;
-        pb.paint = [prefix, leaf, bg = pal.bg_canvas, dir_col = pal.text_tertiary, name_col = pal.text_primary](
-                       el::Canvas& cv, const el::Rect& r) {
-          if (r.w <= 2.f || r.h <= 2.f) return;
-          el::FontSpec dir_f = el::Tok::font(el::Tk::kFontBase);
-          dir_f.size = 12.f;
-          dir_f.weight = 400;
-          el::FontSpec name_f = dir_f;
-          name_f.weight = 500;
+        renderDshTooltip(
+            norm, el::Placement::BelowStart,
+            [&]() {
+              el::ui::PaintBoxProps pb;
+              pb.paint = [prefix, leaf, bg = pal.bg_canvas, dir_col = pal.text_tertiary, name_col = pal.text_primary](
+                             el::Canvas& cv, const el::Rect& r) {
+                if (r.w <= 2.f || r.h <= 2.f) return;
+                el::FontSpec dir_f = el::Tok::font(el::Tk::kFontBase);
+                dir_f.size = 12.f;
+                dir_f.weight = 400;
+                el::FontSpec name_f = dir_f;
+                name_f.weight = 400;
 
-          float dir_w = 0.f;
-          float name_w = 0.f;
-          if (el::TextShaper* shaper = el::shaperOrNull()) {
-            if (!prefix.empty()) dir_w = shaper->measure(prefix, dir_f, el::kInfinity, false).width;
-            if (!leaf.empty()) name_w = shaper->measure(leaf, name_f, el::kInfinity, false).width;
-          }
-          const float total_w = dir_w + name_w;
-          const bool clipped = (total_w > r.w + 0.5f);
-          const float start_x = clipped ? (r.right() - total_w) : r.x;
+                float dir_w = 0.f;
+                float name_w = 0.f;
+                if (el::TextShaper* shaper = el::shaperOrNull()) {
+                  if (!prefix.empty()) dir_w = shaper->measure(prefix, dir_f, el::kInfinity, false).width;
+                  if (!leaf.empty()) name_w = shaper->measure(leaf, name_f, el::kInfinity, false).width;
+                }
+                const float total_w = dir_w + name_w;
+                const bool clipped = (total_w > r.w + 0.5f);
+                const float start_x = clipped ? (r.right() - total_w) : r.x;
 
-          cv.pushClip(r);
-          if (!prefix.empty()) {
-            el::paintText(cv, prefix, dir_f, {start_x, r.y, dir_w + 4.f, r.h}, dir_col, el::Align::Start, false, false);
-          }
-          if (!leaf.empty()) {
-            el::paintText(cv, leaf, name_f, {start_x + dir_w, r.y, name_w + 4.f, r.h}, name_col, el::Align::Start,
-                          false, false);
-          }
-          if (clipped) {
-            const float fade_w = std::min(28.f, r.w * 0.4f);
-            const el::Rect fade_r{r.x, r.y, fade_w, r.h};
-            cv.fillRectGradient(fade_r, el::LinearGradient::horizontal(fade_r, bg, bg.withAlpha(0.f)));
-          }
-          cv.popClip();
-        };
-        el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Center), [&]() {
-          el::ui::PaintBox(pb, el::Mod().growWeight(1.f).fixedHeight(24.f));
-        });
+                cv.pushClip(r);
+                if (!prefix.empty()) {
+                  el::paintText(cv, prefix, dir_f, {start_x, r.y, dir_w + 4.f, r.h}, dir_col, el::Align::Start, false,
+                                false);
+                }
+                if (!leaf.empty()) {
+                  el::paintText(cv, leaf, name_f, {start_x + dir_w, r.y, name_w + 4.f, r.h}, name_col, el::Align::Start,
+                                false, false);
+                }
+                if (clipped) {
+                  const float fade_w = std::min(28.f, r.w * 0.4f);
+                  const el::Rect fade_r{r.x, r.y, fade_w, r.h};
+                  cv.fillRectGradient(fade_r, el::LinearGradient::horizontal(fade_r, bg, bg.withAlpha(0.f)));
+                }
+                cv.popClip();
+              };
+              el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Center), [&]() {
+                el::ui::PaintBox(pb, el::Mod().growWeight(1.f).fixedHeight(24.f));
+              });
+            },
+            {}, 500);
       },
-      el::Mod().growWeight(1.f).margin(el::Edges{0.f, 0.f, 10.f, 0.f}));
+      el::Mod().growWeight(1.f).margin(el::Edges{0.f, 0.f, 12.f, 0.f}));
 }
 
 // 「文件」浏览页（38px 路径栏 + 刷新/按窗格搜索/资源管理器打开）
@@ -228,22 +207,22 @@ void renderFilesTab(const std::shared_ptr<AppController>& ctrl,
     el::ui::Row(
         el::Mod()
             .fillMaxWidth()
-            .fixedHeight(38.f)
-            .padding(16.f, 0.f, 8.f, 0.f)
+            .fixedHeight(37.f)
+            .padding(16.f, 0.f, 6.f, 0.f)
             .gapSize(4.f)
             .alignItems(el::Align::Center),
         [&]() {
-          renderPathLabel(ctrl, pal, ctrl->activeWorkspacePath(), false, true);
+          renderDockPathLabel(ctrl, pal, ctrl->activeWorkspacePath(), false, true);
 
-          renderToolbarIconBtn(
+          renderDockToolbarIconBtn(
               ctrl->tr(L"刷新", L"Reload"), false, false,
-              [&]() { renderDshIcon(DshIcon::Refresh, 14.5f, pal.text_secondary); },
+              [&]() { renderDshIcon(DshIcon::Refresh, 15.f, pal.text_secondary); },
               [ctrl]() { ctrl->refreshWorkspaceFiles(); }, reload_sc);
 
-          renderToolbarIconBtn(
+          renderDockToolbarIconBtn(
               ctrl->tr(L"搜索文件", L"Search files"), false, search_open,
               [&]() {
-                renderDshIcon(DshIcon::Search, 14.5f, search_open ? pal.accent : pal.text_secondary);
+                renderDshIcon(DshIcon::Search, 15.f, search_open ? pal.text_primary : pal.text_secondary);
               },
               [ctrl, owner_pane]() { ctrl->toggleFilesSearch(owner_pane); });
 
@@ -266,452 +245,13 @@ void renderFilesTab(const std::shared_ptr<AppController>& ctrl,
                 {}, 500);
           }
         });
-    el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_l1));
+    el::ui::PaintBoxProps line;
+    line.paint = [col = pal.border_card](el::Canvas& cv, const el::Rect& r) {
+      const float y = r.y + r.h * 0.5f;
+      cv.drawLine({r.x, y}, {r.right(), y}, col, 0.5f);
+    };
+    el::ui::PaintBox(line, el::Mod().fillMaxWidth().fixedHeight(1.f));
     renderFileTreeBody(ctrl, pal, owner_pane);
-  });
-}
-
-// 图片预览视图（滚轮缩放 + 放大态左键拖拽平移 + 底部居中浮动缩放工具栏）
-void renderImagePreviewBody(const OpenFileTab& ft, const DshPalette& pal) {
-  const std::wstring img_src = ft.local_preview_path.empty() ? ft.path : ft.local_preview_path;
-  struct ImagePanZoom {
-    std::wstring src;
-    float zoom = 1.0f, pan_x = 0.f, pan_y = 0.f;
-    bool dragging = false;
-    float drag_x = 0.f, drag_y = 0.f, pan0_x = 0.f, pan0_y = 0.f;
-  };
-  auto st_holder = el::ui::UseState(std::make_shared<ImagePanZoom>());
-  auto st = st_holder.peek();
-  if (st->src != img_src) {
-    *st = ImagePanZoom{img_src};
-  }
-  const float zoom = std::clamp(st->zoom, 0.25f, 3.0f);
-  const auto apply_zoom = [st](float next) {
-    st->zoom = std::clamp(next, 0.25f, 3.0f);
-    if (st->zoom <= 1.0f) {
-      st->pan_x = 0.f;
-      st->pan_y = 0.f;
-      st->dragging = false;
-    }
-    el::requestCompose();
-  };
-
-  el::ui::Stack(el::Mod().fillMaxSize().clipContent(), [&]() {
-    el::ui::Stack(
-        el::Mod()
-            .fillMaxSize()
-            .padding(16.f)
-            .alignItems(el::Align::Center)
-            .justifyContent(el::Justify::Center)
-            .cursorShape(zoom > 1.0f ? el::CursorShape::Move : el::CursorShape::Arrow),
-        [st, apply_zoom](el::Event& ev) -> bool {
-          if (ev.type == el::EventType::Wheel && ev.wheel != 0.f) {
-            apply_zoom(st->zoom + (ev.wheel > 0.f ? 0.25f : -0.25f));
-            ev.stop();
-            return true;
-          }
-          if (ev.type == el::EventType::PointerDown && ev.button == 0 && st->zoom > 1.0f) {
-            st->dragging = true;
-            st->drag_x = ev.windowPos.x;
-            st->drag_y = ev.windowPos.y;
-            st->pan0_x = st->pan_x;
-            st->pan0_y = st->pan_y;
-            ev.stop();
-            return true;
-          }
-          if (ev.type == el::EventType::PointerMove && st->dragging) {
-            st->pan_x = st->pan0_x + (ev.windowPos.x - st->drag_x);
-            st->pan_y = st->pan0_y + (ev.windowPos.y - st->drag_y);
-            el::requestCompose();
-            ev.stop();
-            return true;
-          }
-          if (ev.type == el::EventType::PointerUp && (ev.button == 0 || ev.button < 0) && st->dragging) {
-            st->dragging = false;
-            ev.stop();
-            return true;
-          }
-          return false;
-        },
-        [&]() {
-          el::ui::Box(
-              el::Mod().fillMaxSize().translate(st->pan_x, st->pan_y).scale(zoom, zoom).transformOrigin(0.5f, 0.5f),
-              [&]() {
-                el::ui::ImageProps ip;
-                ip.src = img_src;
-                ip.fit = el::ui::ImageFit::Contain;
-                el::ui::Image(ip, el::Mod().fillMaxSize());
-              });
-        });
-
-    el::EmitSpec overlay_spec;
-    overlay_spec.kind = el::ComponentKind::Box;
-    overlay_spec.layout = el::LayoutKind::Stack;
-    overlay_spec.hitTestable = false;
-    el::Emit(
-        overlay_spec,
-        el::Mod()
-            .fillMaxSize()
-            .padding(0.f, 0.f, 0.f, 14.f)
-            .alignItems(el::Align::Center)
-            .justifyContent(el::Justify::End),
-        [&]() {
-          el::ui::Row(
-              el::Mod()
-                  .fixedHeight(34.f)
-                  .padding(8.f, 0.f)
-                  .gapSize(4.f)
-                  .background(pal.bg_elevated)
-                  .border(pal.border_card, 1.f)
-                  .radius(999.f)
-                  .alignItems(el::Align::Center),
-              [&]() {
-                renderSmallIconBtn(
-                    26.f, [&]() { renderVecIcon(L"minus", 12.f, pal.text_secondary); },
-                    [st, apply_zoom]() { apply_zoom(st->zoom - 0.25f); }, false, 999.f);
-
-                renderHoverSurface(
-                    el::LayoutKind::Row,
-                    el::Mod()
-                        .fixedHeight(24.f)
-                        .padding(8.f, 0.f)
-                        .alignItems(el::Align::Center)
-                        .cursorShape(el::CursorShape::Hand),
-                    el::Color(0u), pal.bg_hover, 999.f, el::Color(0u), 0.f,
-                    onLeftDown([apply_zoom]() { apply_zoom(1.0f); }),
-                    [&]() {
-                      const std::wstring pct = std::to_wstring(static_cast<int>(zoom * 100.f + 0.5f)) + L"%";
-                      renderText(pct, 12.f, el::Tk::kColorTextPrimary, 500, {}, true, el::Tk::kFontMono);
-                    });
-
-                renderSmallIconBtn(
-                    26.f, [&]() { renderVecIcon(L"plus", 12.f, pal.text_secondary); },
-                    [st, apply_zoom]() { apply_zoom(st->zoom + 0.25f); }, false, 999.f);
-              });
-        });
-  });
-}
-
-bool shouldHideWebViewForModal(const AppController& ctrl,
-                               const std::shared_ptr<el::ui::WebViewController>& wv_ctrl) noexcept {
-  // DirectComposition 合成模式下弹窗与浮层可直接叠绘在活网页上方，仅 HWND 回退模式需要隐藏避让
-  if (wv_ctrl && wv_ctrl->isCompositionMode()) return false;
-  return ctrl.isModalObscuringWebView();
-}
-
-void renderUnsupportedBinaryCard(const std::shared_ptr<AppController>& ctrl,
-                                 const OpenFileTab& ft,
-                                 const DshPalette& pal) {
-  const std::wstring fname = std::filesystem::path(ft.path).filename().wstring();
-  el::ui::Column(
-      el::Mod().fillMaxSize().padding(24.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center),
-      [&]() {
-        el::ui::Column(
-            el::Mod()
-                .maxSize(360.f, 320.f)
-                .padding(28.f, 24.f)
-                .gapSize(12.f)
-                .background(pal.bg_surface)
-                .border(pal.border_card, 1.f)
-                .radius(16.f)
-                .alignItems(el::Align::Center),
-            [&]() {
-              renderFileTypeBadge(ft.path, 40.f);
-              renderText(fname.empty() ? ft.path : fname, 14.f, el::Tk::kColorTextPrimary, 600);
-              renderText(ctrl->tr(L"暂不支持内联预览此二进制文件", L"Binary preview not supported"),
-                         12.5f, el::Tk::kColorTextSecondary, 400, {}, false);
-
-              el::ui::Row(el::Mod().padding(0.f, 6.f, 0.f, 0.f).gapSize(8.f).alignItems(el::Align::Center), [&]() {
-                if (!ctrl->isActiveWorkspaceRemote()) {
-                  el::ui::ButtonProps ob;
-                  ob.label = ctrl->tr(L"使用系统应用打开", L"Open in default app");
-                  ob.type = el::ui::ButtonType::Primary;
-                  ob.size = el::ControlSize::Sm;
-                  ob.onClick = [ctrl, p = ft.path]() { ctrl->openExternalPath(p); };
-                  el::ui::Button(ob);
-                }
-                el::ui::ButtonProps cb;
-                cb.label = ctrl->tr(L"复制路径", L"Copy path");
-                cb.type = el::ui::ButtonType::Default;
-                cb.size = el::ControlSize::Sm;
-                cb.onClick = [ctrl, p = ft.path]() {
-                  ctrl->copyTextWithToast(p, std::wstring(ctrl->tr(L"已复制路径", L"Path copied")));
-                };
-                el::ui::Button(cb);
-              });
-            });
-      });
-}
-
-// 文件预览/编辑页（38px 顶栏 + 查看器下拉切换 + 外部变更横幅 + 截断横幅 + 三模式浮动 FileNavigator）
-void renderFileTab(const std::shared_ptr<AppController>& ctrl,
-                   const DshPalette& pal,
-                   const el::dock::DockTab& tab,
-                   bool active,
-                   el::dock::PaneId owner_pane,
-                   bool is_floating) {
-  auto last_poll_ms = el::ui::UseState(0.0);
-  if (active) {
-    const double now = el::animationNowMs();
-    if (now - last_poll_ms.peek() > 1500.0) {
-      last_poll_ms.mutate() = now;
-      ctrl->pollLocalOpenFilesExternalChanges();
-    }
-  }
-
-  const OpenFileTab* ft = ctrl->findOpenFile(tab.contentId);
-  if (!ft) return;
-
-  const bool is_unsupported_bin = (ft->preview_kind == FilePreviewKind::UnsupportedBinary);
-  const bool is_html_preview = (ft->preview_kind == FilePreviewKind::Html && ft->preview_mode);
-  const bool is_md_preview = (ft->preview_kind == FilePreviewKind::Markdown && ft->preview_mode);
-  const bool is_img_preview = (ft->preview_kind == FilePreviewKind::Image && ft->preview_mode);
-  const bool is_office_preview =
-      ((ft->preview_kind == FilePreviewKind::Pdf ||
-        ft->preview_kind == FilePreviewKind::OfficePdf ||
-        ft->preview_kind == FilePreviewKind::Spreadsheet) &&
-       ft->preview_mode);
-  const bool is_source_editor =
-      (!is_unsupported_bin && !is_html_preview && !is_md_preview && !is_img_preview && !is_office_preview);
-  const bool nav_open = ctrl->paneNavigatorOpen(owner_pane);
-  const std::wstring reload_sc = formatShortcutDisplay(ctrl->config(), "dock.refreshActiveTab");
-
-  el::ui::Column(el::Mod().fillMaxSize().background(pal.bg_canvas), [&]() {
-    // 38px 统一文件顶栏
-    el::ui::Row(
-        el::Mod()
-            .fillMaxWidth()
-            .fixedHeight(38.f)
-            .padding(14.f, 0.f, 8.f, 0.f)
-            .gapSize(4.f)
-            .alignItems(el::Align::Center),
-        [&]() {
-          renderPathLabel(ctrl, pal, ft->path, ft->dirty, false);
-
-          // 原版对齐的查看器下拉切换（支持 HTML / Markdown / CSV 表格与源码模式）
-          const bool can_toggle_mode =
-              ft->preview_kind == FilePreviewKind::Html ||
-              ft->preview_kind == FilePreviewKind::Markdown ||
-              (ft->preview_kind == FilePreviewKind::Spreadsheet && !ft->binary_spreadsheet);
-          if (can_toggle_mode) {
-            const std::wstring preview_lbl =
-                (ft->preview_kind == FilePreviewKind::Html)
-                    ? std::wstring(ctrl->tr(L"HTML 预览", L"HTML Preview"))
-                    : (ft->preview_kind == FilePreviewKind::Spreadsheet
-                           ? std::wstring(ctrl->tr(L"表格视图", L"Table"))
-                           : std::wstring(ctrl->tr(L"Markdown 预览", L"Preview")));
-            const std::wstring code_lbl = std::wstring(ctrl->tr(L"源码视图", L"Code"));
-            const std::wstring cur_lbl = ft->preview_mode ? preview_lbl : code_lbl;
-
-            auto viewer_items = std::make_shared<std::vector<el::ui::DropdownItem>>();
-            viewer_items->push_back({L"preview", ft->preview_mode ? (preview_lbl + L"  ✓") : preview_lbl});
-            viewer_items->push_back({L"code", !ft->preview_mode ? (code_lbl + L"  ✓") : code_lbl});
-
-            el::ui::DropdownProps vdp;
-            vdp.items = viewer_items.get();
-            vdp.placement = el::Placement::BelowEnd;
-            vdp.onCommand = [ctrl, cid = tab.contentId, viewer_items](std::wstring cmd) {
-              ctrl->setOpenFilePreviewMode(cid, cmd == L"preview");
-            };
-            el::ui::Dropdown(vdp, [&]() {
-              renderHoverSurface(
-                  el::LayoutKind::Row,
-                  el::Mod()
-                      .fixedHeight(26.f)
-                      .padding(8.f, 0.f)
-                      .gapSize(4.f)
-                      .alignItems(el::Align::Center)
-                      .cursorShape(el::CursorShape::Hand),
-                  el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f, {},
-                  [&]() {
-                    renderText(cur_lbl, 12.f, el::Tk::kColorTextSecondary, 500);
-                    renderDshIcon(DshIcon::ChevronDown, 11.f, pal.text_tertiary);
-                  });
-            });
-          }
-
-          if (ft->isReadOnly()) {
-            el::ui::TagProps rt;
-            rt.text = ctrl->tr(L"只读", L"Read-only");
-            rt.size = el::ControlSize::Sm;
-            rt.effect = el::ui::TagEffect::Plain;
-            el::ui::Tag(rt);
-          } else if (ft->dirty) {
-            el::ui::ButtonProps sb;
-            sb.label = ctrl->tr(L"保存", L"Save");
-            sb.type = el::ui::ButtonType::Primary;
-            sb.size = el::ControlSize::Sm;
-            sb.onClick = [ctrl, cid = tab.contentId]() { ctrl->saveOpenFile(cid); };
-            el::ui::Button(sb);
-          }
-
-          if (is_source_editor) {
-            const std::wstring find_sc = formatShortcutDisplay(ctrl->config(), "dock.findInFile");
-            renderToolbarIconBtn(
-                ctrl->tr(L"在文件中查找", L"Find in file"), ft->controller == nullptr, false,
-                [&]() {
-                  renderDshIcon(DshIcon::Search, 14.f,
-                                ft->controller == nullptr ? pal.text_muted : pal.text_secondary);
-                },
-                [ctrl, cid = tab.contentId]() {
-                  if (const auto* cur = ctrl->findOpenFile(cid); cur && cur->controller) {
-                    cur->controller->openSearch(false);
-                  }
-                },
-                find_sc);
-
-            renderToolbarIconBtn(
-                ctrl->tr(L"复制文件内容", L"Copy file contents"), ft->content.empty(), false,
-                [&]() {
-                  renderDshIcon(DshIcon::Copy, 14.f, ft->content.empty() ? pal.text_muted : pal.text_secondary);
-                },
-                [ctrl, cid = tab.contentId]() {
-                  if (const auto* cur = ctrl->findOpenFile(cid)) {
-                    ctrl->copyTextWithToast(cur->content,
-                                            std::wstring(ctrl->tr(L"已复制文件内容", L"Copied file contents")));
-                  }
-                });
-
-            renderToolbarIconBtn(
-                ctrl->tr(L"自动换行", L"Toggle word wrap"), false, ft->word_wrap,
-                [&]() {
-                  renderDshIcon(DshIcon::WrapLines, 14.5f, ft->word_wrap ? pal.accent : pal.text_secondary);
-                },
-                [ctrl, cid = tab.contentId]() { ctrl->toggleOpenFileWordWrap(cid); });
-          }
-
-          renderToolbarIconBtn(
-              ctrl->tr(L"刷新", L"Reload"), false, false,
-              [&]() { renderDshIcon(DshIcon::Refresh, 14.5f, pal.text_secondary); },
-              [ctrl, cid = tab.contentId]() { ctrl->reloadOpenFileInDock(cid); }, reload_sc);
-
-          if (!ctrl->isActiveWorkspaceRemote()) {
-            el::ui::Box(el::Mod().margin(el::Edges{2.f, 0.f, 2.f, 0.f}),
-                        [&]() { renderOpenFileTargetButton(ctrl, pal, ft->path); });
-          }
-
-          renderToolbarIconBtn(
-              ctrl->tr(L"文件导航", L"File navigator"), false, nav_open,
-              [&]() {
-                renderDshIcon(DshIcon::FolderOpen, 14.5f, nav_open ? pal.accent : pal.text_secondary);
-              },
-              [ctrl, owner_pane, nav_open]() { ctrl->setPaneNavigatorOpen(owner_pane, !nav_open); });
-        });
-    el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_l1));
-
-    // 本地文件外部磁盘修改提示横幅（对齐原版实时变更感知 + 一键重载）
-    if (ft->externally_modified) {
-      el::ui::Row(
-          el::Mod()
-              .fillMaxWidth()
-              .fixedHeight(30.f)
-              .padding(14.f, 0.f, 8.f, 0.f)
-              .gapSize(8.f)
-              .background(pal.accent.withAlpha(0.11f))
-              .alignItems(el::Align::Center),
-          [&]() {
-            renderDshIcon(DshIcon::InfoCircle, 13.f, pal.accent);
-            renderText(ctrl->tr(L"文件已在外部修改，点击重载查看最新内容",
-                                L"File changed on disk — reload to view latest version"),
-                       11.5f, el::Tk::kColorTextPrimary, 500, el::Mod().growWeight(1.f));
-            renderMiniTextBtn(pal, ctrl->tr(L"立即重载", L"Reload"), false,
-                              [ctrl, cid = tab.contentId]() { ctrl->reloadOpenFileInDock(cid); });
-            renderSmallIconBtn(
-                22.f, [&]() { renderDshIcon(DshIcon::WinClose, 9.5f, pal.text_secondary); },
-                [ctrl, cid = tab.contentId]() {
-                  if (auto* mut = ctrl->dockState().findOpenFileMut(cid)) {
-                    mut->externally_modified = false;
-                    el::requestCompose();
-                  }
-                });
-          });
-      el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_l1));
-    }
-
-    // >512 KB 大文件截断只读提示横幅（保留 DSH-N 增强能力）
-    if (ft->truncated) {
-      const std::wstring size_tag =
-          ft->total_bytes > 0 ? (L" (" + formatByteSize(ft->total_bytes) + L")") : std::wstring{};
-      const std::wstring trunc_msg =
-          ctrl->isEnglish()
-              ? (L"File exceeds 512 KB" + size_tag + L" — read-only preview")
-              : (L"文件超过 512 KB" + size_tag + L"，当前为只读预览");
-      el::ui::Row(
-          el::Mod()
-              .fillMaxWidth()
-              .fixedHeight(28.f)
-              .padding(14.f, 0.f)
-              .gapSize(6.f)
-              .background(pal.warning.withAlpha(0.12f))
-              .alignItems(el::Align::Center),
-          [&]() {
-            renderDshIcon(DshIcon::InfoCircle, 13.f, pal.warning);
-            renderText(trunc_msg, 11.5f, el::Tk::kColorTextSecondary, 500, el::Mod().growWeight(1.f));
-          });
-      el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_l1));
-    }
-
-    // 主内容区 + 三模式响应式浮动 FileNavigator（push / overlay / fill）
-    renderFilePreviewWithNavigator(ctrl, pal, owner_pane, tab.id, [&]() {
-      if (is_unsupported_bin) {
-        el::ui::Key(0xD601u, [&]() { renderUnsupportedBinaryCard(ctrl, *ft, pal); });
-      } else if (is_html_preview) {
-        el::ui::Key(0xD602u, [&]() {
-          el::ui::NativeWebViewProps wp;
-          wp.url = ft->file_url;
-          wp.controller = ft->webview_ctrl;
-          wp.visible = active && !shouldHideWebViewForModal(*ctrl, ft->webview_ctrl) &&
-                       (ctrl->isDockVisibleOnCurrentPage() || is_floating);
-          wp.showToolbar = false;
-          wp.devTools = true;
-          wp.airspaceAutoHide = true;
-          wp.onNewWindowRequested = [ctrl](const std::wstring& u) { ctrl->openBrowserInDock(u); };
-          el::ui::NativeWebView(wp, el::Mod().fillMaxSize());
-        });
-      } else if (is_md_preview) {
-        el::ui::Key(0xD603u, [&]() {
-          el::ui::Scroll(el::ui::ScrollProps{}, el::Mod().fillMaxSize().padding(20.f, 16.f), [&]() {
-            const std::wstring base_dir = std::filesystem::path(ft->path).parent_path().wstring();
-            el::ui::MarkdownProps mp;
-            mp.markdown = ft->content;
-            mp.fontSize = ctrl->resolvedBodyFontSize();
-            mp.enableFrontmatter = true;
-            mp.onLinkClick = [ctrl, base_dir](std::wstring_view url) { ctrl->openChatLink(url, base_dir); };
-            el::ui::Markdown(mp, el::Mod().fillMaxWidth());
-          });
-        });
-      } else if (is_img_preview) {
-        el::ui::Key(0xD604u, [&]() { renderImagePreviewBody(*ft, pal); });
-      } else if (is_office_preview) {
-        el::ui::Key(0xD605u, [&]() { renderOfficeDocumentPreview(ctrl, *ft, pal); });
-      } else {
-        el::ui::Key(0xD606u, [&]() {
-          const std::wstring code_font = ctrl->resolvedCodeFontFamilyW();
-          const float code_fs = static_cast<float>(ctrl->codeFontSizePx());
-          el::ui::Key(ft->reload_rev, [&]() {
-            el::ui::CodeEditorProps ep;
-            ep.initialValue = ft->content;
-            ep.language = ft->language.c_str();
-            ep.fontFamily = code_font.c_str();
-            ep.fontSize = code_fs;
-            ep.lineHeight = std::round(code_fs * 1.55f);
-            ep.controller = ft->controller;
-            ep.framed = false;
-            ep.readOnly = ft->isReadOnly();
-            ep.wordWrap = ft->word_wrap;
-            ep.showLineNumbers = true;
-            ep.showMinimap = false;
-            if (!ft->isReadOnly()) {
-              ep.onChange = [ctrl, cid = tab.contentId](std::wstring_view text) {
-                ctrl->updateOpenFileContent(cid, std::wstring(text));
-              };
-              ep.onSave = [ctrl, cid = tab.contentId]() { ctrl->saveOpenFile(cid); };
-            }
-            el::ui::CodeEditor(ep, el::Mod().fillMaxSize());
-          });
-        });
-      }
-    });
   });
 }
 
@@ -810,6 +350,9 @@ void renderBrowserTab(const std::shared_ptr<AppController>& ctrl,
             }
           });
 
+          const bool dcomp_visual = bst->controller && bst->controller->isCompositionMode();
+          renderBrowserToolbarAgentBadge(bst->visual_state, pal, ctrl->isEnglish(), dcomp_visual);
+
           renderToolbarIconBtn(
               ctrl->tr(L"开发者工具", L"DevTools"), bst->url.empty() || bst->needs_restore, false,
               [&]() {
@@ -856,13 +399,16 @@ void renderBrowserTab(const std::shared_ptr<AppController>& ctrl,
     el::ui::Stack(el::Mod().fillMaxWidth().growWeight(1.f).clipContent(), [&]() {
       el::ui::NativeWebViewProps wp;
       wp.controller = bst->controller;
-      wp.visible = active && !shouldHideWebViewForModal(*ctrl, bst->controller) &&
+      wp.visible = active && !shouldHideDockWebViewForModal(*ctrl, bst->controller) &&
                    (ctrl->isDockVisibleOnCurrentPage() || is_floating) &&
                    !bst->url.empty() && !bst->needs_restore;
       wp.showToolbar = false;
       wp.devTools = true;
       wp.airspaceAutoHide = true;
       el::ui::NativeWebView(wp, el::Mod().fillMaxSize());
+      if (wp.visible && bst->controller && bst->controller->isCompositionMode() && bst->visual_state) {
+        renderBrowserVisualOverlay(bst->visual_state, ctrl->isEnglish());
+      }
 
       if (bst->needs_restore) {
         // 跨重启恢复的浏览器页签：展示恢复卡片避免冷启动批量加载网页
@@ -1044,7 +590,7 @@ el::ui::DockSpaceProps buildSharedDockSpaceProps(const std::shared_ptr<AppContro
     const bool is_floating = (pane && pane->isFloat);
     if (tab.kind == L"guide") renderDockGuideTab(ctrl, pal, tab, owner_pane);
     else if (tab.kind == L"files") renderFilesTab(ctrl, pal, owner_pane);
-    else if (tab.kind == L"file") renderFileTab(ctrl, pal, tab, active, owner_pane, is_floating);
+    else if (tab.kind == L"file") renderDockFileTab(ctrl, pal, tab, active, owner_pane, is_floating);
     else if (tab.kind == L"terminal") renderDockTerminalTab(ctrl, pal, tab, owner_pane);
     else if (tab.kind == L"browser") renderBrowserTab(ctrl, pal, tab, active, is_floating);
     else if (tab.kind == L"session") renderDockSessionChatTab(ctrl, pal, tab);
@@ -1059,6 +605,30 @@ el::ui::DockSpaceProps buildSharedDockSpaceProps(const std::shared_ptr<AppContro
 }
 
 }  // namespace
+
+void renderDockToolbarIconBtn(std::wstring_view tooltip_text,
+                              bool disabled,
+                              bool active,
+                              el::Slot icon_slot,
+                              std::function<void()> on_click,
+                              std::wstring_view shortcut) {
+  renderToolbarIconBtn(tooltip_text, disabled, active, std::move(icon_slot), std::move(on_click), shortcut);
+}
+
+void renderDockPathLabel(const std::shared_ptr<AppController>& ctrl,
+                         const DshPalette& pal,
+                         std::wstring_view full_path,
+                         bool dirty,
+                         bool is_dir) {
+  renderPathLabel(ctrl, pal, full_path, dirty, is_dir);
+}
+
+bool shouldHideDockWebViewForModal(const AppController& ctrl,
+                                   const std::shared_ptr<el::ui::WebViewController>& wv_ctrl) noexcept {
+  // DirectComposition 合成模式下弹窗与浮层可直接叠绘在活网页上方，仅 HWND 回退模式需要隐藏避让
+  if (wv_ctrl && wv_ctrl->isCompositionMode()) return false;
+  return ctrl.isModalObscuringWebView();
+}
 
 void renderDockWorkbench(const std::shared_ptr<AppController>& ctrl,
                          el::State<double> last_drag_click,

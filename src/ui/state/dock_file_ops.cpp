@@ -47,195 +47,42 @@ bool isSkippedScanDir(std::string_view name) noexcept {
          name == ".next" || name == ".turbo" || name == ".cache" || name == ".vs";
 }
 
-bool isAsciiAlphaW(wchar_t c) noexcept {
-  return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z');
-}
-
-bool isAsciiDigitW(wchar_t c) noexcept {
-  return c >= L'0' && c <= L'9';
-}
-
-bool isExplicitFilePathW(std::wstring_view s) noexcept {
-  if (s.empty()) return false;
-  if (s[0] == L'/' || s[0] == L'\\') return true;
-  if (s.size() >= 2 && s[0] == L'.' && (s[1] == L'/' || s[1] == L'\\')) return true;
-  if (s.size() >= 3 && s[0] == L'.' && s[1] == L'.' && (s[2] == L'/' || s[2] == L'\\')) return true;
-  if (s.size() >= 3 && isAsciiAlphaW(s[0]) && s[1] == L':' && (s[2] == L'/' || s[2] == L'\\')) return true;
-  return false;
-}
-
-bool startsWithCiW(std::wstring_view s, std::wstring_view prefix) noexcept {
-  if (s.size() < prefix.size()) return false;
-  for (size_t i = 0; i < prefix.size(); ++i) {
-    if (std::towlower(s[i]) != std::towlower(prefix[i])) return false;
-  }
-  return true;
-}
-
-int hexDigitVal(char c) noexcept {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-  if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-  return -1;
-}
-
-std::optional<std::wstring> decodePercentPath(std::wstring_view raw) {
-  const std::string u8 = utf::wideToUtf8(raw);
-  std::string out;
-  out.reserve(u8.size());
-  for (size_t i = 0; i < u8.size(); ++i) {
-    if (u8[i] == '%') {
-      if (i + 2 >= u8.size()) return std::nullopt;
-      const int hi = hexDigitVal(u8[i + 1]);
-      const int lo = hexDigitVal(u8[i + 2]);
-      if (hi < 0 || lo < 0) return std::nullopt;
-      out.push_back(static_cast<char>((hi << 4) | lo));
-      i += 2;
-    } else {
-      out.push_back(u8[i]);
-    }
-  }
-  std::wstring decoded = utf::utf8ToWide(out);
-  for (wchar_t c : decoded) {
-    if (static_cast<uint32_t>(c) < 0x20u || c == 0x7Fu) return std::nullopt;
-  }
-  return decoded;
-}
-
-// 解析 #L24 或 #L24-L30 片段行号
-size_t parseHashLineFragment(std::wstring_view frag) noexcept {
-  if (frag.size() < 2 || (frag[0] != L'L' && frag[0] != L'l')) return 0;
-  size_t i = 1;
-  size_t line = 0;
-  while (i < frag.size() && isAsciiDigitW(frag[i])) {
-    line = line * 10 + static_cast<size_t>(frag[i] - L'0');
-    if (line > 10'000'000u) return 0;
-    ++i;
-  }
-  if (line == 0) return 0;
-  if (i == frag.size()) return line;
-  if (frag[i] != L'-') return 0;
-  ++i;
-  if (i < frag.size() && (frag[i] == L'L' || frag[i] == L'l')) ++i;
-  size_t end_line = 0;
-  const size_t digits_start = i;
-  while (i < frag.size() && isAsciiDigitW(frag[i])) {
-    end_line = end_line * 10 + static_cast<size_t>(frag[i] - L'0');
-    if (end_line > 10'000'000u) return 0;
-    ++i;
-  }
-  if (i != frag.size() || i == digits_start || end_line < line) return 0;
-  return line;
-}
-
-// 解析并剥离路径末尾的 :24 / :24:5 / :24-30 行号后缀（保留 Windows 盘符冒号）；
-// matched_suffix 区分“是否识别到行号语法”与“行号数值是否合法”
-size_t stripColonLineSuffix(std::wstring& path, bool* matched_suffix = nullptr) {
-  if (matched_suffix) *matched_suffix = false;
-  if (path.size() < 3) return 0;
-  const size_t last_sep = path.find_last_of(L"/\\");
-  const size_t min_colon = (last_sep == std::wstring::npos) ? 1u : (last_sep + 1u);
-
-  // 从末尾向前查找最多两段纯数字（:line 或 :line:col 或 :line-end）
-  size_t end = path.size();
-  size_t pos = end;
-  while (pos > min_colon && isAsciiDigitW(path[pos - 1])) --pos;
-  if (pos == end || pos <= min_colon) return 0;
-
-  size_t line_colon = std::wstring::npos;
-  size_t line_num = 0;
-  size_t second_num = 0;
-  bool is_range = false;
-  bool overflow = false;
-
-  if (path[pos - 1] == L':') {
-    const size_t c1 = pos - 1;
-    // 检查前一段是否也是 :digits（即 path:line:col）
-    size_t p2 = c1;
-    while (p2 > min_colon && isAsciiDigitW(path[p2 - 1])) --p2;
-    if (p2 < c1 && p2 > min_colon && path[p2 - 1] == L':') {
-      line_colon = p2 - 1;
-      for (size_t k = p2; k < c1; ++k) {
-        line_num = line_num * 10 + static_cast<size_t>(path[k] - L'0');
-        if (line_num > 10'000'000u) {
-          overflow = true;
-          break;
-        }
-      }
-    } else {
-      line_colon = c1;
-      for (size_t k = pos; k < end; ++k) {
-        line_num = line_num * 10 + static_cast<size_t>(path[k] - L'0');
-        if (line_num > 10'000'000u) {
-          overflow = true;
-          break;
-        }
-      }
-    }
-  } else if (path[pos - 1] == L'-') {
-    is_range = true;
-    for (size_t k = pos; k < end; ++k) {
-      second_num = second_num * 10 + static_cast<size_t>(path[k] - L'0');
-      if (second_num > 10'000'000u) {
-        overflow = true;
-        break;
-      }
-    }
-    const size_t dash = pos - 1;
-    size_t p2 = dash;
-    while (p2 > min_colon && isAsciiDigitW(path[p2 - 1])) --p2;
-    if (p2 == dash || p2 <= min_colon || path[p2 - 1] != L':') return 0;
-    line_colon = p2 - 1;
-    for (size_t k = p2; k < dash; ++k) {
-      line_num = line_num * 10 + static_cast<size_t>(path[k] - L'0');
-      if (line_num > 10'000'000u) {
-        overflow = true;
-        break;
-      }
-    }
-  } else {
-    return 0;
-  }
-
-  // 避免把 Windows 盘符 C: 当成行号冒号
-  if (line_colon == 1 && isAsciiAlphaW(path[0])) return 0;
-  if (line_colon == 0) return 0;
-  if (matched_suffix) *matched_suffix = true;
-  path.erase(line_colon);
-  if (overflow || line_num == 0 || (is_range && second_num < line_num)) return 0;
-  return line_num;
-}
-
-bool hasNonFileUriScheme(std::wstring_view dest) noexcept {
-  if (isExplicitFilePathW(dest)) return false;
-  const size_t colon = dest.find(L':');
-  if (colon == std::wstring_view::npos || colon == 0) return false;
-  if (!isAsciiAlphaW(dest[0])) return false;
-  for (size_t i = 1; i < colon; ++i) {
-    const wchar_t c = dest[i];
-    const bool ok = isAsciiAlphaW(c) || isAsciiDigitW(c) || c == L'+' || c == L'-' || c == L'.';
-    if (!ok) return false;
-  }
-  // 冒号前带扩展名点（如 main.cpp:42 / main.cpp:0）且后接行号语法时视为本地文件，避免把 tel:12345 误判为文件
-  if (dest.substr(0, colon).find(L'.') != std::wstring_view::npos) {
-    std::wstring probe(dest);
-    bool matched_suffix = false;
-    (void)stripColonLineSuffix(probe, &matched_suffix);
-    if (matched_suffix) return false;
-  }
-  return true;
-}
-
 Result<std::string> readLocalTextBounded(const std::filesystem::path& native_p, size_t max_bytes) {
+  std::error_code ec;
+  if (!std::filesystem::exists(native_p, ec) || ec) {
+    return Error::make(ErrorDomain::Io, "FILE_NOT_FOUND", "File does not exist");
+  }
+  if (!std::filesystem::is_regular_file(native_p, ec) || ec) {
+    return Error::make(ErrorDomain::Io, "NOT_REGULAR_FILE", "Not a regular file");
+  }
   std::ifstream ifs(native_p, std::ios::binary);
   if (!ifs) {
-    return Error::make(ErrorDomain::Io, "FILE_NOT_FOUND", "Cannot open file");
+    return Error::make(ErrorDomain::Io, "IO_READ_ERROR", "Cannot open file");
   }
   std::string buf;
   buf.resize(max_bytes);
   ifs.read(buf.data(), static_cast<std::streamsize>(max_bytes));
   buf.resize(static_cast<size_t>(ifs.gcount()));
   return buf;
+}
+
+// 采样检测原始字节流是否含 NUL 字节，判定非文本二进制文件（对齐原版 workspace-file/not-text）
+bool looksLikeBinaryBytes(std::string_view bytes) noexcept {
+  const size_t n = std::min<size_t>(bytes.size(), 8192u);
+  return bytes.substr(0, n).find('\0') != std::string_view::npos;
+}
+
+// 本地文件读取前置检查：区分不存在与非普通文件
+Result<void> checkLocalRegularFile(const std::filesystem::path& abs_path) {
+  const auto native_p = compat::toNativeLongPath(abs_path);
+  std::error_code ec;
+  if (!std::filesystem::exists(native_p, ec) || ec) {
+    return Error::make(ErrorDomain::Io, "FILE_NOT_FOUND", "File does not exist");
+  }
+  if (!std::filesystem::is_regular_file(native_p, ec) || ec) {
+    return Error::make(ErrorDomain::Io, "NOT_REGULAR_FILE", "Not a regular file");
+  }
+  return Result<void>::success();
 }
 
 Result<std::wstring> materializeBinaryPreviewPath(agent::IExecutionWorld& world,
@@ -246,7 +93,13 @@ Result<std::wstring> materializeBinaryPreviewPath(agent::IExecutionWorld& world,
     return resolved_key;
   }
   auto bytes = world.readBinaryFile(raw_req_utf8, kMaxRemoteBinaryPreviewBytes);
-  if (!bytes) return bytes.error();
+  if (!bytes) {
+    if (bytes.error().code == "FILE_TOO_LARGE") {
+      return Error::make(ErrorDomain::Io, "FILE_TOO_LARGE",
+                         "limit:" + std::to_string(kMaxRemoteBinaryPreviewBytes));
+    }
+    return bytes.error();
+  }
 
   std::filesystem::path ext_src(resolved_key);
   const std::wstring ext = ext_src.extension().wstring();
@@ -391,12 +244,12 @@ void convertOfficeToPdfCached(const std::wstring& local_path,
       if (wait_rc == WAIT_TIMEOUT) {
         TerminateProcess(pi.hProcess, 1);
         WaitForSingleObject(pi.hProcess, 2000);
-        out_err = L"Office 文档转 PDF 超时，请使用系统应用打开。";
+        out_err = L"office:timeout";
       }
       CloseHandle(pi.hThread);
       CloseHandle(pi.hProcess);
     } else {
-      out_err = L"未检测到 LibreOffice (soffice)，无法转换预览该 Office 文档。";
+      out_err = L"office:no_soffice";
     }
 #else
     const std::string profile_arg = "-env:UserInstallation=" + utf::wideToUtf8(profile_url);
@@ -439,12 +292,12 @@ void convertOfficeToPdfCached(const std::wstring& local_path,
       if (!finished) {
         ::kill(pid, SIGKILL);
         ::waitpid(pid, &status, 0);
-        out_err = L"Office 文档转 PDF 超时，请使用系统应用打开。";
+        out_err = L"office:timeout";
       } else if (WIFEXITED(status) && WEXITSTATUS(status) == 127) {
-        out_err = L"未检测到 LibreOffice (soffice)，无法转换预览该 Office 文档。";
+        out_err = L"office:no_soffice";
       }
     } else {
-      out_err = L"启动 Office 转换进程失败。";
+      out_err = L"office:spawn_failed";
     }
 #endif
     // 清理临时 LibreOffice 隔离配置目录，保留转换后的 PDF 缓存
@@ -457,102 +310,11 @@ void convertOfficeToPdfCached(const std::wstring& local_path,
     out_pdf_doc = el::pdf::PdfDocument::openFile(out_pdf.wstring());
   }
   if (!out_pdf_doc && out_err.empty()) {
-    out_err = L"Office 文档转 PDF 预览失败，请使用系统应用打开。";
+    out_err = L"office:convert_failed";
   }
 }
 
 }  // namespace
-
-std::optional<ParsedFileLink> parseMarkdownFileLink(std::wstring_view raw_url, bool remote_posix) {
-  size_t b = 0;
-  size_t e = raw_url.size();
-  while (b < e && std::iswspace(raw_url[b])) ++b;
-  while (e > b && std::iswspace(raw_url[e - 1])) --e;
-  if (b >= e) return std::nullopt;
-  std::wstring_view trimmed = raw_url.substr(b, e - b);
-
-  const size_t hash = trimmed.find(L'#');
-  std::wstring_view dest = (hash == std::wstring_view::npos) ? trimmed : trimmed.substr(0, hash);
-  const std::wstring_view frag = (hash == std::wstring_view::npos) ? std::wstring_view{} : trimmed.substr(hash + 1);
-  if (dest.empty() || dest.find(L'?') != std::wstring_view::npos) return std::nullopt;
-
-  // 处理 file:// 协议前缀（兼容 file:///E:/... 与 file://localhost/...）
-  bool from_file_uri = false;
-  if (startsWithCiW(dest, L"file://")) {
-    from_file_uri = true;
-    dest.remove_prefix(7);
-    if (startsWithCiW(dest, L"localhost/")) {
-      dest.remove_prefix(9);
-    }
-  } else if (hasNonFileUriScheme(dest)) {
-    return std::nullopt;
-  }
-
-  auto decoded = decodePercentPath(dest);
-  if (!decoded || decoded->empty()) return std::nullopt;
-  std::wstring path = std::move(*decoded);
-
-  if (from_file_uri && !remote_posix) {
-    // file:///C:/foo -> C:/foo
-    if (path.size() >= 3 && path[0] == L'/' && isAsciiAlphaW(path[1]) && path[2] == L':') {
-      path.erase(0, 1);
-    }
-  }
-
-  size_t line = 0;
-  if (hash != std::wstring_view::npos) {
-    line = parseHashLineFragment(frag);
-  } else {
-    line = stripColonLineSuffix(path);
-  }
-  if (path.empty()) return std::nullopt;
-
-  return ParsedFileLink{std::move(path), line};
-}
-
-std::wstring normalizeFileLookupKey(std::wstring_view raw) {
-  std::wstring out;
-  out.reserve(raw.size());
-  for (wchar_t c : raw) {
-    wchar_t nc = (c == L'\\') ? L'/' : c;
-#if defined(_WIN32)
-    nc = static_cast<wchar_t>(std::towlower(nc));
-#endif
-    out.push_back(nc);
-  }
-  while (out.starts_with(L"./")) out.erase(0, 2);
-  while (out.size() > 1 && out.back() == L'/') out.pop_back();
-  return out;
-}
-
-std::wstring extractFileLeafName(std::wstring_view path) {
-  const size_t pos = path.find_last_of(L"\\/");
-  if (pos != std::wstring_view::npos && pos + 1 < path.size()) {
-    return std::wstring(path.substr(pos + 1));
-  }
-  return std::wstring(path);
-}
-
-bool hasFileExtension(std::wstring_view leaf) noexcept {
-  const size_t dot = leaf.find_last_of(L'.');
-  return dot != std::wstring_view::npos && dot > 0 && dot + 1 < leaf.size();
-}
-
-std::wstring encodeFileLinkUrl(std::wstring_view path, size_t line) {
-  std::wstring out;
-  out.reserve(path.size() + 16);
-  for (wchar_t c : path) {
-    if (c == L'%') out.append(L"%25");
-    else if (c == L'#') out.append(L"%23");
-    else if (c == L'?') out.append(L"%3F");
-    else out.push_back(c);
-  }
-  if (line > 0) {
-    out.append(L"#L");
-    out.append(std::to_wstring(line));
-  }
-  return out;
-}
 
 FilePreviewKind detectFilePreviewKind(std::wstring_view path) {
   if (endsWithCi(path, L".html") || endsWithCi(path, L".htm")) return FilePreviewKind::Html;
@@ -588,6 +350,76 @@ FilePreviewKind detectFilePreviewKind(std::wstring_view path) {
 bool isBinaryPreviewKind(FilePreviewKind kind) noexcept {
   return kind == FilePreviewKind::Image || kind == FilePreviewKind::Pdf ||
          kind == FilePreviewKind::OfficePdf;
+}
+
+FileLoadFailureKind classifyFileLoadFailure(const Error& err) noexcept {
+  if (err.code == "FILE_NOT_FOUND" || err.code == "CONFIG_NOT_FOUND") {
+    return FileLoadFailureKind::NotFound;
+  }
+  if (err.code == "NOT_REGULAR_FILE" || err.code == "IS_DIRECTORY") {
+    return FileLoadFailureKind::NotRegularFile;
+  }
+  if (err.code == "FILE_NOT_TEXT") {
+    return FileLoadFailureKind::NotText;
+  }
+  if (err.code == "FILE_TOO_LARGE") {
+    return FileLoadFailureKind::TooLarge;
+  }
+  return FileLoadFailureKind::Unavailable;
+}
+
+uint64_t parseFileTooLargeLimitBytes(const Error& err) noexcept {
+  if (err.code != "FILE_TOO_LARGE") return 0;
+  const std::string_view msg(err.message);
+  if (msg.starts_with("limit:")) {
+    uint64_t v = 0;
+    for (size_t i = 6; i < msg.size(); ++i) {
+      if (msg[i] < '0' || msg[i] > '9') break;
+      v = v * 10u + static_cast<uint64_t>(msg[i] - '0');
+    }
+    if (v > 0) return v;
+  }
+  return kMaxTextPreviewBytes;
+}
+
+OpenFileTab makeFailedFileTab(const std::wstring& path,
+                              FileLoadFailureKind failure,
+                              std::wstring message,
+                              bool read_only,
+                              uint64_t limit_bytes) {
+  OpenFileTab tab;
+  tab.path = path;
+  tab.local_preview_path = path;
+  tab.file_url = buildFileUrl(path);
+  tab.preview_kind = detectFilePreviewKind(path);
+  tab.binary_spreadsheet = (tab.preview_kind == FilePreviewKind::Spreadsheet && endsWithCi(path, L".xlsx"));
+  tab.preview_mode = (tab.preview_kind != FilePreviewKind::Code);
+  tab.read_only = read_only;
+  tab.language = guessEditorLanguage(path);
+  tab.loading = false;
+  tab.has_content = false;
+  tab.load_failure = failure;
+  tab.load_failure_msg = std::move(message);
+  tab.load_failure_limit_bytes = (failure == FileLoadFailureKind::TooLarge)
+                                     ? (limit_bytes > 0 ? limit_bytes : kMaxTextPreviewBytes)
+                                     : 0;
+  return tab;
+}
+
+OpenFileTab makeLoadingFileTab(const std::wstring& path, bool read_only, bool is_remote) {
+  OpenFileTab tab;
+  tab.path = path;
+  tab.local_preview_path = path;
+  tab.file_url = buildFileUrl(path);
+  tab.preview_kind = detectFilePreviewKind(path);
+  tab.binary_spreadsheet = (tab.preview_kind == FilePreviewKind::Spreadsheet && endsWithCi(path, L".xlsx"));
+  tab.preview_mode = (tab.preview_kind != FilePreviewKind::Code);
+  tab.read_only = read_only;
+  tab.is_remote = is_remote;
+  tab.language = guessEditorLanguage(path);
+  tab.loading = true;
+  tab.has_content = false;
+  return tab;
 }
 
 std::wstring buildFileUrl(std::wstring_view abs_path) {
@@ -627,13 +459,24 @@ Result<OpenFileTab> loadNewWorkspaceFileTab(agent::IExecutionWorld& world,
   bool truncated = false;
   uint64_t total_bytes = 0;
 
+  if (!world.isRemote()) {
+    auto chk = checkLocalRegularFile(std::filesystem::path(resolved_key));
+    if (!chk) return chk.error();
+  }
+
   if (kind == FilePreviewKind::UnsupportedBinary) {
-    // 不可预览的二进制文件跳过正文读取，仅查询本地文件大小供 UI 提示
+    // 不可预览的二进制文件跳过正文读取，先确认文件存在后查询大小供 UI 提示
     if (!world.isRemote()) {
       std::error_code ec;
       const auto fsz = std::filesystem::file_size(
           compat::toNativeLongPath(std::filesystem::path(resolved_key)), ec);
       if (!ec) total_bytes = fsz;
+    } else {
+      auto st = world.statFile(utf::wideToUtf8(resolved_key));
+      if (!st) return st.error();
+      if (!st->exists) return Error::make(ErrorDomain::Io, "FILE_NOT_FOUND", "Remote file not found");
+      if (st->is_dir) return Error::make(ErrorDomain::Io, "NOT_REGULAR_FILE", "Not a regular file");
+      total_bytes = st->size_bytes;
     }
   } else if (isBinaryPreviewKind(kind) || is_xlsx) {
     auto mat = materializeBinaryPreviewPath(world, cache_root, req_u8, resolved_key);
@@ -649,6 +492,9 @@ Result<OpenFileTab> loadNewWorkspaceFileTab(agent::IExecutionWorld& world,
   } else {
     auto rd = world.readFile({req_u8, 1, 0, kMaxTextPreviewBytes});
     if (!rd) return rd.error();
+    if (looksLikeBinaryBytes(rd.value().content)) {
+      return Error::make(ErrorDomain::Io, "FILE_NOT_TEXT", "Binary file cannot be previewed as text");
+    }
     truncated = rd.value().truncated;
     total_bytes = rd.value().content.size();
     if (!world.isRemote()) {
@@ -693,6 +539,10 @@ Result<OpenFileTab> loadNewWorkspaceFileTab(agent::IExecutionWorld& world,
   tab.language = guessEditorLanguage(resolved_key);
   tab.content = std::move(content_w);
   tab.dirty = false;
+  tab.loading = false;
+  tab.has_content = (kind != FilePreviewKind::UnsupportedBinary);
+  tab.load_failure = FileLoadFailureKind::None;
+  tab.meta_failure = FileLoadFailureKind::None;
   tab.pdf_doc = std::move(pdf_doc);
   tab.workbook = std::move(workbook);
   tab.office_pdf_error = std::move(office_pdf_err);
@@ -704,11 +554,10 @@ Result<OpenFileTab> loadNewWorkspaceFileTab(agent::IExecutionWorld& world,
 
 Result<OpenFileTab> loadLocalReadOnlyFileTab(const std::filesystem::path& abs_path,
                                              const std::filesystem::path& cache_root) {
+  auto chk = checkLocalRegularFile(abs_path);
+  if (!chk) return chk.error();
   const auto native_p = compat::toNativeLongPath(abs_path);
   std::error_code ec;
-  if (!std::filesystem::exists(native_p, ec) || ec || !std::filesystem::is_regular_file(native_p, ec) || ec) {
-    return Error::make(ErrorDomain::Io, "FILE_NOT_FOUND", "Cannot open local file");
-  }
   const std::wstring key = abs_path.wstring();
   const FilePreviewKind kind = detectFilePreviewKind(key);
   const bool is_xlsx = (kind == FilePreviewKind::Spreadsheet && endsWithCi(key, L".xlsx"));
@@ -717,7 +566,6 @@ Result<OpenFileTab> loadLocalReadOnlyFileTab(const std::filesystem::path& abs_pa
   std::wstring office_pdf_err;
   std::shared_ptr<el::pdf::PdfDocument> pdf_doc;
   std::shared_ptr<el::spreadsheet::Workbook> workbook;
-  ec.clear();
   const uint64_t total_bytes = std::filesystem::file_size(native_p, ec);
   const uint64_t fsz = ec ? 0u : total_bytes;
   bool truncated = false;
@@ -733,6 +581,9 @@ Result<OpenFileTab> loadLocalReadOnlyFileTab(const std::filesystem::path& abs_pa
   } else if (!isBinaryPreviewKind(kind)) {
     auto rd = readLocalTextBounded(native_p, kMaxTextPreviewBytes);
     if (!rd) return rd.error();
+    if (looksLikeBinaryBytes(*rd)) {
+      return Error::make(ErrorDomain::Io, "FILE_NOT_TEXT", "Binary file cannot be previewed as text");
+    }
     truncated = (fsz > kMaxTextPreviewBytes);
     content_w = utf::utf8ToWide(*rd);
     if (kind == FilePreviewKind::Spreadsheet) {
@@ -753,6 +604,10 @@ Result<OpenFileTab> loadLocalReadOnlyFileTab(const std::filesystem::path& abs_pa
   tab.language = guessEditorLanguage(key);
   tab.content = std::move(content_w);
   tab.dirty = false;
+  tab.loading = false;
+  tab.has_content = (kind != FilePreviewKind::UnsupportedBinary);
+  tab.load_failure = FileLoadFailureKind::None;
+  tab.meta_failure = FileLoadFailureKind::None;
   tab.pdf_doc = std::move(pdf_doc);
   tab.workbook = std::move(workbook);
   tab.office_pdf_error = std::move(office_pdf_err);
@@ -763,17 +618,51 @@ Result<OpenFileTab> loadLocalReadOnlyFileTab(const std::filesystem::path& abs_pa
 Result<void> reloadOpenFileTab(agent::IExecutionWorld& world,
                                const std::filesystem::path& cache_root,
                                OpenFileTab& tab) {
+  auto markReloadFailed = [&](const Error& err) -> Result<void> {
+    tab.content.clear();
+    tab.pdf_doc.reset();
+    tab.workbook.reset();
+    tab.office_pdf_error.clear();
+    tab.dirty = false;
+    tab.loading = false;
+    tab.has_content = false;
+    tab.truncated = false;
+    tab.externally_modified = false;
+    tab.meta_failure = FileLoadFailureKind::None;
+    tab.meta_failure_msg.clear();
+    tab.load_failure = classifyFileLoadFailure(err);
+    tab.load_failure_msg = utf::utf8ToWide(err.message);
+    tab.load_failure_limit_bytes = parseFileTooLargeLimitBytes(err);
+    ++tab.reload_rev;
+    return err;
+  };
+
+  if (!world.isRemote()) {
+    auto chk = checkLocalRegularFile(std::filesystem::path(tab.path));
+    if (!chk) return markReloadFailed(chk.error());
+  }
+
   if (tab.preview_kind == FilePreviewKind::UnsupportedBinary) {
     if (!world.isRemote()) {
       std::error_code ec;
       const auto fsz = std::filesystem::file_size(
           compat::toNativeLongPath(std::filesystem::path(tab.path)), ec);
       if (!ec) tab.total_bytes = fsz;
+      captureLocalFileDiskMeta(std::filesystem::path(tab.path), tab);
+    } else {
+      auto st = world.statFile(utf::wideToUtf8(tab.path));
+      if (!st) return markReloadFailed(st.error());
+      if (!st->exists) return markReloadFailed(Error::make(ErrorDomain::Io, "FILE_NOT_FOUND", "Remote file not found"));
+      if (st->is_dir) return markReloadFailed(Error::make(ErrorDomain::Io, "NOT_REGULAR_FILE", "Not a regular file"));
+      tab.total_bytes = st->size_bytes;
     }
     tab.dirty = false;
-    if (!world.isRemote()) {
-      captureLocalFileDiskMeta(std::filesystem::path(tab.path), tab);
-    }
+    tab.loading = false;
+    tab.has_content = false;
+    tab.load_failure = FileLoadFailureKind::None;
+    tab.load_failure_msg.clear();
+    tab.meta_failure = FileLoadFailureKind::None;
+    tab.meta_failure_msg.clear();
     ++tab.reload_rev;
     return Result<void>::success();
   }
@@ -788,7 +677,10 @@ Result<void> reloadOpenFileTab(agent::IExecutionWorld& world,
       tab.workbook = buildXlsxWorkbook(tab.path);
     } else if (!isBinaryPreviewKind(tab.preview_kind)) {
       auto rd = readLocalTextBounded(native_p, kMaxTextPreviewBytes);
-      if (!rd) return rd.error();
+      if (!rd) return markReloadFailed(rd.error());
+      if (looksLikeBinaryBytes(*rd)) {
+        return markReloadFailed(Error::make(ErrorDomain::Io, "FILE_NOT_TEXT", "Binary file cannot be previewed as text"));
+      }
       std::error_code ec;
       const auto fsz = std::filesystem::file_size(native_p, ec);
       tab.total_bytes = ec ? rd->size() : fsz;
@@ -799,6 +691,12 @@ Result<void> reloadOpenFileTab(agent::IExecutionWorld& world,
       }
     }
     tab.dirty = false;
+    tab.loading = false;
+    tab.has_content = true;
+    tab.load_failure = FileLoadFailureKind::None;
+    tab.load_failure_msg.clear();
+    tab.meta_failure = FileLoadFailureKind::None;
+    tab.meta_failure_msg.clear();
     captureLocalFileDiskMeta(std::filesystem::path(tab.path), tab);
     ++tab.reload_rev;
     return Result<void>::success();
@@ -806,7 +704,7 @@ Result<void> reloadOpenFileTab(agent::IExecutionWorld& world,
   const std::string path_u8 = utf::wideToUtf8(tab.path);
   if (isBinaryPreviewKind(tab.preview_kind) || tab.binary_spreadsheet) {
     auto mat = materializeBinaryPreviewPath(world, cache_root, path_u8, tab.path);
-    if (!mat) return mat.error();
+    if (!mat) return markReloadFailed(mat.error());
     tab.local_preview_path = std::move(mat.value());
     tab.file_url = buildFileUrl(tab.local_preview_path);
     if (tab.preview_kind == FilePreviewKind::Pdf) {
@@ -816,6 +714,13 @@ Result<void> reloadOpenFileTab(agent::IExecutionWorld& world,
     } else if (tab.binary_spreadsheet) {
       tab.workbook = buildXlsxWorkbook(tab.local_preview_path);
     }
+    tab.dirty = false;
+    tab.loading = false;
+    tab.has_content = true;
+    tab.load_failure = FileLoadFailureKind::None;
+    tab.load_failure_msg.clear();
+    tab.meta_failure = FileLoadFailureKind::None;
+    tab.meta_failure_msg.clear();
     if (!world.isRemote()) {
       captureLocalFileDiskMeta(std::filesystem::path(tab.path), tab);
     }
@@ -823,7 +728,10 @@ Result<void> reloadOpenFileTab(agent::IExecutionWorld& world,
     return Result<void>::success();
   }
   auto rd = world.readFile({path_u8, 1, 0, kMaxTextPreviewBytes});
-  if (!rd) return rd.error();
+  if (!rd) return markReloadFailed(rd.error());
+  if (looksLikeBinaryBytes(rd.value().content)) {
+    return markReloadFailed(Error::make(ErrorDomain::Io, "FILE_NOT_TEXT", "Binary file cannot be previewed as text"));
+  }
   tab.truncated = rd.value().truncated;
   tab.total_bytes = rd.value().content.size();
   if (!world.isRemote()) {
@@ -847,6 +755,12 @@ Result<void> reloadOpenFileTab(agent::IExecutionWorld& world,
     }
   }
   tab.dirty = false;
+  tab.loading = false;
+  tab.has_content = true;
+  tab.load_failure = FileLoadFailureKind::None;
+  tab.load_failure_msg.clear();
+  tab.meta_failure = FileLoadFailureKind::None;
+  tab.meta_failure_msg.clear();
   if (!world.isRemote()) {
     captureLocalFileDiskMeta(std::filesystem::path(tab.path), tab);
   }
@@ -887,6 +801,12 @@ Result<void> loadOrRefreshConfigFileTab(const std::filesystem::path& dsh_home,
     tab.language = guessEditorLanguage(out_key);
     tab.content = utf::utf8ToWide(content);
     tab.dirty = false;
+    tab.loading = false;
+    tab.has_content = true;
+    tab.load_failure = FileLoadFailureKind::None;
+    tab.load_failure_msg.clear();
+    tab.meta_failure = FileLoadFailureKind::None;
+    tab.meta_failure_msg.clear();
     captureLocalFileDiskMeta(target, tab);
     ++tab.reload_rev;
     if (!tab.controller) tab.controller = el::ui::CodeEditorController::create();

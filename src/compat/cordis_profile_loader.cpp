@@ -15,6 +15,12 @@ namespace dsh::compat {
 
 namespace {
 
+#ifdef _WIN32
+constexpr std::string_view kShellSectionId = "pwsh-sandbox";
+#else
+constexpr std::string_view kShellSectionId = "bash-sandbox";
+#endif
+
 using yaml::splitKeyValue;
 using yaml::trim;
 using yaml::unquote;
@@ -314,7 +320,7 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
     }
     const std::string t = trim(std::string_view(line).substr(static_cast<size_t>(indent)));
     if (t.empty() || t.front() == '#') continue;
-    // 屏蔽原版 !!js 动态表达式（DSH-N 不执行 JS loader 表达式）
+    // 跳过 YAML 中的 !!js 动态表达式（原生运行时不执行 JS loader 表达式）
     if (t.find("!!js") != std::string::npos) continue;
 
     // 顶层数组项（indent == 0, "- ..."）
@@ -348,7 +354,7 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
         if (splitKeyValue(rest, k, v) && k == "id") {
           current_top_id = v;
           if (current_top_id == "ui-cua") {
-            // 原版 ui-cua 存在时预填 4 项跨端共享默认值，确保省略的默认键保持单一事实源语义
+            // 配置中存在 ui-cua 段时预填 4 项跨端共享默认值，确保省略键保持统一默认语义
             auto& cua_state = cfg.plugins["computer-use"];
             if (!cua_state.enabled.has_value()) cua_state.enabled = false;
             auto& cua_cfg = ensurePluginCfgObj("computer-use");
@@ -400,7 +406,7 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
       if (indent != section_field_indent) continue;
       std::string k, v;
       if (splitKeyValue(t, k, v)) {
-        // 原版 permission-presets 禁止将 auto 作为全局 defaultPreset
+        // permission-presets 禁止将 auto 作为全局 defaultPreset
         if ((k == "defaultPreset" || k == "mode") &&
             (v == "read-only" || v == "workspace-write" || v == "danger-full-access")) {
           cfg.default_permission_mode = v;
@@ -598,24 +604,67 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
         current_top_id == "web-search-deepseek") {
       if (indent != section_field_indent) continue;
       std::string k, v;
-      if (splitKeyValue(t, k, v)) {
-        auto& wcfg = ensurePluginCfgObj("web-search");
-        if (k == "searchProvider" && !v.empty()) {
-          wcfg["search_provider"] = v;
-        } else if (k == "fetchProvider" && !v.empty()) {
-          wcfg["fetch_provider"] = v;
+      if (!splitKeyValue(t, k, v)) continue;
+      auto& wcfg = ensurePluginCfgObj("web-search");
+      if (current_top_id == "web") {
+        if (!v.empty() && v != "null" && v != "~") {
+          if (k == "searchProvider") wcfg["search_provider"] = v;
+          else if (k == "fetchProvider") wcfg["fetch_provider"] = v;
+        }
+      } else if (current_top_id == "web-deepseek-api") {
+        if (k == "count") {
+          if (const int64_t val = parseInt64Or(v, -1); val >= 1) wcfg["result_count"] = static_cast<int>(val);
+        } else if (k == "searchBilling" && (v == "auto" || v == "account" || v == "api-key")) {
+          wcfg["search_billing"] = v;
+        } else if (k == "fetchBilling" && (v == "auto" || v == "account" || v == "api-key")) {
+          wcfg["fetch_billing"] = v;
         } else if (k == "searchApiKeyEnv" && !v.empty()) {
-          wcfg["api_key_ref"] = v;
+          wcfg["search_api_key_ref"] = v;
+        } else if (k == "searchBaseURL" && !v.empty()) {
+          wcfg["search_base_url"] = v;
         } else if (k == "fetchApiKeyEnv" && !v.empty()) {
           wcfg["fetch_api_key_ref"] = v;
-        } else if (k == "searchBaseURL" && !v.empty()) {
-          wcfg["base_url"] = v;
         } else if (k == "fetchBaseURL" && !v.empty()) {
           wcfg["fetch_base_url"] = v;
-        } else if (k == "count") {
-          const int64_t val = parseInt64Or(v, -1);
-          if (val >= 1) wcfg["result_count"] = static_cast<int>(val);
         }
+      } else {
+        if (k == "baseURL" && !v.empty()) wcfg["base_url"] = v;
+        else if (k == "apiKeyEnv" && !v.empty()) wcfg["api_key_ref"] = v;
+        else if (k == "maxUses") {
+          if (const int64_t val = parseInt64Or(v, -1); val >= 1) wcfg["max_uses"] = static_cast<int>(val);
+        }
+      }
+      continue;
+    }
+
+    if (current_top_id == "agent-loop" || current_top_id == kShellSectionId ||
+        current_top_id == "timeline-experimental") {
+      if (indent != section_field_indent) continue;
+      std::string k, v;
+      if (!splitKeyValue(t, k, v)) continue;
+      if (current_top_id == "agent-loop") {
+        if (k == "maxParallelToolCalls") {
+          if (const int64_t val = parseInt64Or(v, -1); val >= 1) {
+            ensurePluginCfgObj("agent-loop")["max_parallel"] = static_cast<int>(val);
+          }
+        }
+      } else if (current_top_id == kShellSectionId) {
+        if (k == "timeoutMs") {
+          if (const int64_t val = parseInt64Or(v, -1); val > 0) ensurePluginCfgObj("shell")["timeout_ms"] = val;
+        } else if (k == "maxOutputBytes") {
+          if (const int64_t val = parseInt64Or(v, -1); val > 0) ensurePluginCfgObj("shell")["max_output_bytes"] = val;
+        }
+      } else {
+        auto& tcfg = ensurePluginCfgObj("timeline");
+        if (k == "language" && !v.empty() && v != "null" && v != "~") tcfg["language"] = v;
+        else if (k == "progressDecimals") {
+          if (const int64_t val = parseInt64Or(v, -1); val >= 0 && val <= 3) tcfg["progress_decimals"] = static_cast<int>(val);
+        } else if (k == "segmentedProgress" && (v == "true" || v == "false")) tcfg["segmented_progress"] = (v == "true");
+        else if (k == "allowTodo" && (v == "true" || v == "false")) tcfg["replace_todo"] = (v != "true");
+        else if (k == "autoOpenSidebar" && (v == "true" || v == "false")) tcfg["auto_open_sidebar"] = (v == "true");
+        else if (k == "reminderIterations") {
+          if (const int64_t val = parseInt64Or(v, -1); val >= 1) tcfg["reminder_iterations"] = val;
+        } else if (k == "reportsEnabled" && (v == "true" || v == "false")) tcfg["reports_enabled"] = (v == "true");
       }
       continue;
     }
@@ -664,10 +713,6 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
               mcfg["indexes"] = nlohmann::json::array();
             }
             mcfg["indexes"].push_back(url);
-            if (!mcfg.contains("index_url") || !mcfg["index_url"].is_string() ||
-                mcfg["index_url"].get_ref<const std::string&>().empty()) {
-              mcfg["index_url"] = url;
-            }
           }
           continue;
         }
@@ -922,7 +967,7 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
       continue;
     }
 
-    // 其余未在白名单中的原版/第三方插件段落全部静默屏蔽
+    // 其余未在白名单中的外部插件段落静默跳过
   }
 
   flushAllowedModelItem();

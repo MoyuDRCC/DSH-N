@@ -41,8 +41,13 @@ public:
                                 const CuaUserYieldGuard* yield_guard,
                                 std::stop_token stop);
 
-  // 在当前指针尖端播放点击视觉反馈（动画态播放涟漪扩散，减动态展示 200ms 静态点击圈，不阻塞输入派发）
-  void triggerClickRipple(std::string_view session_id, uintptr_t target_hwnd, int at_x, int at_y);
+  // 在当前指针尖端播放点击视觉反馈（动画态播放按压下陷 + 扫光 + 双层涟漪/长按光环，减动态展示 200ms 静态按压帧）
+  void triggerClickRipple(std::string_view session_id,
+                          uintptr_t target_hwnd,
+                          int at_x,
+                          int at_y,
+                          int click_count = 1,
+                          int hold_ms = 0);
 
   // 非阻塞同步虚拟指针位置（用于拖拽过程逐帧贴合真实鼠标轨迹）
   void snapPose(std::string_view session_id, uintptr_t target_hwnd, int at_x, int at_y);

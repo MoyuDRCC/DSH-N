@@ -86,6 +86,9 @@ public:
   bool setControlOwner(std::string_view term_id, ShellControlOwner owner);
   Result<void> sendUserInput(std::string_view term_id, std::string_view input, bool append_newline = true);
 
+  // 轻量查询终端归属会话 ID（不拷贝输出缓冲区）
+  std::string ownerOf(std::string_view term_id) const;
+
   bool closeSession(std::string_view term_id);
   void closeByOwnerSession(std::string_view owner_session_id);
   void shutdownAll();

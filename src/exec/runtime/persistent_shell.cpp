@@ -189,9 +189,10 @@ struct PersistentShellManager::ImplSession {
     {
       std::scoped_lock lk(io_mu);
       clean_buffer.append(cleaned);
-      static constexpr size_t kMaxRetainedBytes = 512u * 1024u;
-      if (clean_buffer.size() > kMaxRetainedBytes) {
-        size_t drop = clean_buffer.size() - kMaxRetainedBytes;
+      // 采用 2 倍高水位滞回裁剪，将头部 memmove 摊销至 O(1)/字节
+      static constexpr size_t kMaxCleanBufferBytes = 512u * 1024u;
+      if (clean_buffer.size() > 2u * kMaxCleanBufferBytes) {
+        size_t drop = clean_buffer.size() - kMaxCleanBufferBytes;
         // 跳过 UTF-8 续字节（10xxxxxx），避免截断在多字节码点中间
         while (drop < clean_buffer.size() &&
                (static_cast<unsigned char>(clean_buffer[drop]) & 0xC0u) == 0x80u) {
@@ -602,6 +603,10 @@ Result<PersistentShellExecResult> PersistentShellManager::execCommand(std::strin
   const auto deadline = std::chrono::steady_clock::now() +
                         std::chrono::milliseconds(std::clamp<int64_t>(timeout_ms, 50, 600'000));
 
+  const std::string done_marker = token + ":";
+  const uint64_t marker_overlap = done_marker.size() > 1 ? static_cast<uint64_t>(done_marker.size() - 1) : 0;
+  uint64_t scanned_offset = start_off;
+
   std::string delta;
   size_t marker_pos = std::string::npos;
   size_t line_end = std::string::npos;
@@ -610,21 +615,38 @@ Result<PersistentShellExecResult> PersistentShellManager::execCommand(std::strin
   {
     std::unique_lock lk(sess->io_mu);
     while (true) {
-      delta = sess->sliceFromLocked(start_off);
-      marker_pos = std::string::npos;
-      const size_t pos = delta.find(token + ":");
-      if (pos != std::string::npos) {
-        const size_t after = pos + token.size() + 1;
-        const size_t nl = delta.find('\n', after);
-        if (nl != std::string::npos) {
-          marker_pos = pos;
-          line_end = nl;
-          break;
+      // 仅扫描新增字节区间，避免每次输出块到达都拷贝并全量扫描整个 clean_buffer
+      const uint64_t base = sess->base_offset;
+      const uint64_t end = sess->currentEndOffsetLocked();
+      const uint64_t search_from = std::max(scanned_offset, base);
+      if (search_from < end) {
+        const size_t rel_from = static_cast<size_t>(search_from - base);
+        const size_t pos = sess->clean_buffer.find(done_marker, rel_from);
+        if (pos != std::string::npos) {
+          const size_t after = pos + done_marker.size();
+          const size_t nl = sess->clean_buffer.find('\n', after);
+          if (nl != std::string::npos) {
+            const uint64_t effective_start = std::max(start_off, base);
+            const size_t slice_start = static_cast<size_t>(effective_start - base);
+            delta = sess->clean_buffer.substr(slice_start);
+            marker_pos = pos - slice_start;
+            line_end = nl - slice_start;
+            break;
+          }
+          // 结束哨兵前缀已到达但行尾换行符尚未到达，下次从哨兵起始偏移继续检查
+          scanned_offset = base + pos;
+        } else if (end > marker_overlap && end - marker_overlap > scanned_offset) {
+          // 保留 done_marker.size()-1 字节重叠窗口，防止跨块边界拆分的哨兵漏检
+          scanned_offset = end - marker_overlap;
         }
       }
-      if (!sess->alive.load(std::memory_order_acquire) || stop.stop_requested()) break;
+      if (!sess->alive.load(std::memory_order_acquire) || stop.stop_requested()) {
+        delta = sess->sliceFromLocked(start_off);
+        break;
+      }
       if (sess->cv.wait_until(lk, deadline) == std::cv_status::timeout) {
         timed_out = true;
+        delta = sess->sliceFromLocked(start_off);
         break;
       }
     }
@@ -784,6 +806,13 @@ Result<void> PersistentShellManager::sendUserInput(std::string_view term_id,
                                                    bool append_newline) {
   (void)setControlOwner(term_id, ShellControlOwner::User);
   return sendInput(term_id, input, append_newline);
+}
+
+std::string PersistentShellManager::ownerOf(std::string_view term_id) const {
+  std::scoped_lock lk(mu_);
+  auto it = sessions_.find(std::string(term_id));
+  if (it == sessions_.end() || !it->second) return {};
+  return it->second->owner_session_id;
 }
 
 bool PersistentShellManager::closeSession(std::string_view term_id) {

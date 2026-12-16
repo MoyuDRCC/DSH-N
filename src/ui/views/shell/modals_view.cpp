@@ -243,7 +243,7 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
         });
       });
 
-  // 3) DeepSeek 账号 PKCE 浏览器登录弹窗（对齐原版 SignInDialog.tsx；提交令牌期间禁止关闭）
+  // 3) DeepSeek 账号 PKCE 浏览器登录弹窗（提交令牌期间禁止关闭）
   const auto& acc = ctrl->accountSnapshot();
   const bool sign_in_committing = (acc.sign_in_phase == account::SignInPhase::Committing);
   const DshPalette pal = dshPalette(ctrl->isDarkTheme());
@@ -389,7 +389,7 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
         });
       });
 
-  // 5) 退出账号确认弹窗（对齐原版 SignOutDialog：检测是否有正在使用账号计费的活跃任务）
+  // 5) 退出账号确认弹窗（检测是否有正在使用账号计费的活跃任务）
   el::ui::DialogProps sop;
   sop.title = ctrl->tr(L"退出登录", L"Sign out");
   sop.width = 380.f;
@@ -625,7 +625,7 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
   // 8) 轮次回答点赞/点踩反馈弹窗（顶层渲染，避免嵌套在 VirtualList 行内）
   renderTurnFeedbackDialog(ctrl, pal);
 
-  // 8.5) 托盘退出活跃任务确认弹窗（对齐原版 DesktopQuitConfirmation）
+  // 8.5) 托盘退出活跃任务确认弹窗
   el::ui::DialogProps qdp;
   qdp.title = ctrl->tr(L"退出 DeepSeek Harness？", L"Quit DeepSeek Harness?");
   qdp.width = 380.f;
@@ -666,6 +666,73 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
           el::ui::Button(quit_btn);
         });
       });
+
+  // 8.6) 语音输入首次启用引导弹窗（说明麦克风使用、按钮/Esc/失焦取消与 120s 上限）
+  el::ui::Key(0x564F4943u, [&]() {
+    el::ui::DialogProps vdp;
+    vdp.title = ctrl->tr(L"已启用语音输入", L"Voice input enabled");
+    vdp.width = 440.f;
+    vdp.titleWeight = 500;
+    vdp.onClose = [ctrl]() { ctrl->dismissVoiceOnboardingModal(); };
+    el::ui::Dialog(
+        vdp,
+        [&]() {
+          el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
+            el::ui::Text(
+                el::ui::TextProps{
+                    ctrl->tr(L"现在可以通过麦克风将语音直接转写并插入对话输入框：",
+                             L"You can now dictate directly into the composer using your microphone:"),
+                    el::Tk::kFontBase, el::Tk::kColorTextPrimary},
+                el::Mod().fillMaxWidth());
+            el::ui::Column(
+                el::Mod()
+                    .fillMaxWidth()
+                    .background(pal.bg_subtle)
+                    .border(pal.border_hairline, 1.f)
+                    .radius(10.f)
+                    .padding(12.f, 10.f)
+                    .gapSize(8.f),
+                [&]() {
+                  auto emitGuideItem = [&](std::wstring_view heading, std::wstring_view desc) {
+                    el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), [&]() {
+                      el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
+                      hf.size = 12.5f;
+                      hf.weight = 600;
+                      el::ui::TextProps htp{heading, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                      htp.fontSpec = &hf;
+                      el::ui::Text(htp, el::Mod().fillMaxWidth());
+
+                      el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
+                      df.size = 12.f;
+                      el::ui::TextProps dtp{desc, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+                      dtp.fontSpec = &df;
+                      el::ui::Text(dtp, el::Mod().fillMaxWidth());
+                    });
+                  };
+                  emitGuideItem(
+                      ctrl->tr(L"麦克风使用与设备选择", L"Microphone access & device"),
+                      ctrl->tr(L"录音时使用当前选定的系统麦克风，可在「语音输入」插件设置中切换设备并实时试麦。",
+                               L"Captures audio from your selected microphone. Switch devices and test live levels in Voice input settings."));
+                  emitGuideItem(
+                      ctrl->tr(L"按钮录音与快捷取消", L"Recording & cancellation"),
+                      ctrl->tr(L"点击输入框右侧麦克风按钮开始录音，点击停止将转写文本插在光标处；按 Esc 或切出窗口自动取消。",
+                               L"Click the composer microphone button to start, click stop to transcribe at the cursor, or press Esc / switch windows to cancel."));
+                  emitGuideItem(
+                      ctrl->tr(L"单次 120 秒时长上限", L"120-second recording limit"),
+                      ctrl->tr(L"单次连续录音最长 120 秒，达到上限后将自动结束并提交转写。",
+                               L"Each recording is capped at 120 seconds and automatically submits for transcription when reached."));
+                });
+          });
+        },
+        ctrl->isVoiceOnboardingModalOpen(),
+        [&]() {
+          el::ui::ButtonProps ok_btn;
+          ok_btn.label = ctrl->tr(L"我知道了", L"Got it");
+          ok_btn.type = el::ui::ButtonType::Primary;
+          ok_btn.onClick = [ctrl]() { ctrl->dismissVoiceOnboardingModal(); };
+          el::ui::Button(ok_btn);
+        });
+  });
 
   // 9) SSH 主机密钥首次信任 (TOFU) 安全弹窗（置于末尾，确保始终覆盖设置窗口、SSH 工作区弹窗及所有页面）
   renderSshTofuModal(ctrl);

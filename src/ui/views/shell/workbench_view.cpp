@@ -54,6 +54,7 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
   auto ui_rev = el::ui::UseState<uint64_t>(0u);
   auto chat_stream_rev = el::ui::UseState<uint64_t>(0u);
   ctrl->bindReactiveStates(ui_rev, chat_stream_rev);
+  ctrl->ensureLocalFilePollLoop();
   (void)ui_rev.get();
 
   auto last_drag_click = el::ui::UseState(0.0);
@@ -88,7 +89,7 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
   const bool on_chat = (ctrl->activePage() == MainPage::Chat);
   const float target_sidebar_w = ctrl->sidebarWidth();
 
-  // 对齐原版 AppFrame.tsx 响应式规则：
+  // 主窗体响应式侧栏规则：
   // 1) 窗口由宽变窄跨过 1024px 时自动收起侧栏且瞬时落地
   // 2) 窄窗 (<1024px) 下展开右侧栏时自动收起左侧栏
   // 3) 窗口 <768px 时右侧栏自动全屏接管主画布；>=768px 时保障 CENTER_MIN=400 与 RIGHTBAR_MIN=300
@@ -140,7 +141,7 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
     }
   }
 
-  // 对齐原版 AppFrame.module.css：侧栏、右侧栏及全屏过渡统一采用 300ms ease-in-out
+  // 侧栏、右侧栏及全屏过渡统一采用 300ms ease-in-out 动画
   const float sidebar_t =
       stepSmoothTransition(sidebar_anim, ctrl->isSidebarOpen() ? 1.f : 0.f, 300.0, snap_sidebar_resize);
   const float dock_t = stepSmoothTransition(dock_anim, dock_open_now ? 1.f : 0.f, 300.0, false);
@@ -151,7 +152,7 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
   const float canvas_w = std::max(300.f, win_w - vis_sidebar_w);
   const bool fully_fullscreen = effective_fullscreen && (fs_t >= 0.995f) && (dock_t >= 0.995f);
 
-  // 对齐原版 AppFrame + SidebarRight：
+  // 右侧工作台与全屏覆盖层协同布局：
   // 1) 底层主内容区仅按非全屏常规轨道宽度 dock_track_w 排布，全屏展开/退出 300ms 期间对话流零重排
   // 2) 顶层右侧工作台按 300ms 曲线在 resolved_dock_w 与 canvas_w 间平滑滑移覆盖画布
   const float dock_track_w = auto_fullscreen ? 0.f : std::round(resolved_dock_w * dock_t);
@@ -330,7 +331,7 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
                                 });
                               });
 
-                              // 右侧面板左边界 10px 跨骑拖拽热区（置于右侧面板之上、无裁剪遮挡，对齐原版 AppFrame .handle）
+                              // 右侧面板左边界 10px 跨骑拖拽热区（置于右侧面板之上、无裁剪遮挡）
                               el::ui::Key(0x4453504Cu, [&]() {
                                 if (dock_open_now && !effective_fullscreen && dock_t >= 0.99f && fs_t <= 0.01f &&
                                     vis_dock_w >= 1.f) {
@@ -360,6 +361,7 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
         });
 
         el::ui::Key(0x544F4153u, [&]() { renderFloatingToastOverlay(ctrl, pal); });
+        el::ui::Key(0x41524553u, [&]() { renderAutoResumeOverlay(ctrl, pal); });
         // 顶层弹窗各自独立 Key 隔离，防止条件显隐导致兄弟组件 Hook 槽位错位
         el::ui::Key(0x534554u, [&]() { renderSettingsDialog(ctrl); });
         el::ui::Key(0x534843u, [&]() { renderShortcutsModal(ctrl); });

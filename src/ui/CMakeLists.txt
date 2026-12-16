@@ -126,9 +126,11 @@ add_library(dsh_ui STATIC
   state/app_controller_turn.cpp
   state/app_controller_update.cpp
   state/connectors_controller.cpp
+  state/dock_file_link.cpp
   state/dock_file_ops.cpp
   state/dock_workbench_persist.cpp
   state/dock_workbench_state.cpp
+  state/dock_workbench_tabs.cpp
   state/dock_workbench_terminal.cpp
   state/interaction_gate.cpp
   state/session_log_ops.cpp
@@ -154,6 +156,8 @@ add_library(dsh_ui STATIC
   views/shell/sidebar_session_row.cpp
   views/shell/pages_view.cpp
   views/shell/dock_view.cpp
+  views/shell/browser_visual_overlay.cpp
+  views/shell/dock_file_view.cpp
   views/shell/dock_chat_view.cpp
   views/shell/dock_terminal_view.cpp
   views/shell/dock_guide_view.cpp
@@ -169,6 +173,7 @@ add_library(dsh_ui STATIC
   views/chat/chat_cards_view.cpp
   views/chat/chat_center_view.cpp
   views/chat/chat_plugin_slots_view.cpp
+  views/chat/chat_stats_view.cpp
   views/chat/chat_header_view.cpp
   views/chat/session_panel_view.cpp
   views/chat/session_panel_row.cpp
@@ -217,18 +222,27 @@ add_library(dsh_ui STATIC
   views/plugins/connector_account_view.cpp
   views/plugins/connectors_tab_view.cpp
   views/plugins/cua_cast_window.cpp
+  views/plugins/cua_config_card.cpp
   views/plugins/cua_pip_window.cpp
   views/plugins/custom_mcp_views.cpp
+  views/plugins/forge_host_config_view.cpp
+  views/plugins/market_detail_view.cpp
+  views/plugins/market_sources_modal.cpp
   views/plugins/mcp_import_modal.cpp
+  views/plugins/plugin_form_primitives.cpp
   views/plugins/plugin_install_modal.cpp
+  views/plugins/plugin_install_modals.cpp
   views/plugins/plugins_artwork.cpp
   views/plugins/plugins_config_cards.cpp
   views/plugins/plugins_detail_view.cpp
   views/plugins/plugins_header_bar.cpp
+  views/plugins/plugins_preview_assets.cpp
   views/plugins/plugins_schema_form.cpp
   views/plugins/plugins_view.cpp
+  views/plugins/read_aloud_config_card.cpp
   views/plugins/risk_confirm_modal.cpp
   views/plugins/timeline_config_card.cpp
+  views/plugins/voice_config_card.cpp
   views/inspect/trajectory_view.cpp
   views/inspect/trajectory_inspector_view.cpp
   views/inspect/timeline_widgets.cpp

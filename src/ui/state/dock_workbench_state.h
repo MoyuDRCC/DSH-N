@@ -26,6 +26,8 @@
 
 namespace dsh::ui {
 
+struct BrowserVisualState;
+
 enum class FilePreviewKind : uint8_t {
   Code = 0,
   Html = 1,
@@ -37,6 +39,16 @@ enum class FilePreviewKind : uint8_t {
   OfficePdf = 7,
 };
 
+// 对齐原版 failure-line.ts 的文件读取/元数据失败分类
+enum class FileLoadFailureKind : uint8_t {
+  None = 0,
+  NotFound = 1,
+  NotRegularFile = 2,
+  NotText = 3,
+  TooLarge = 4,
+  Unavailable = 5,
+};
+
 struct OpenFileTab {
   std::wstring path;
   std::wstring local_preview_path;
@@ -46,12 +58,22 @@ struct OpenFileTab {
   FilePreviewKind preview_kind = FilePreviewKind::Code;
   bool binary_spreadsheet = false;
   bool preview_mode = true;
-  bool word_wrap = false;
+  bool word_wrap = true;
+  bool auto_refresh = true;
   bool read_only = false;
   bool truncated = false;
   uint64_t total_bytes = 0;
   bool dirty = false;
+  bool loading = false;
+  bool has_content = false;
   uint64_t reload_rev = 0;
+  // 读取失败态（无内容时展示居中空态）与元数据失败态（已有内容时在路径栏上方展示横幅）
+  FileLoadFailureKind load_failure = FileLoadFailureKind::None;
+  std::wstring load_failure_msg;
+  uint64_t load_failure_limit_bytes = 0;
+  FileLoadFailureKind meta_failure = FileLoadFailureKind::None;
+  std::wstring meta_failure_msg;
+  bool is_remote = false;
   // 磁盘外部变更侦测快照（本地文件打开/重载/保存时刷新）
   int64_t disk_mtime_ns = 0;
   uint64_t disk_size = 0;
@@ -63,7 +85,8 @@ struct OpenFileTab {
   std::wstring office_pdf_error;
 
   bool isReadOnly() const noexcept {
-    return read_only || truncated || preview_kind == FilePreviewKind::UnsupportedBinary ||
+    return read_only || truncated || !has_content || load_failure != FileLoadFailureKind::None ||
+           preview_kind == FilePreviewKind::UnsupportedBinary ||
            preview_kind == FilePreviewKind::OfficePdf;
   }
 };
@@ -82,6 +105,7 @@ struct BrowserTabState {
   bool persistent_callbacks_bound = false;
   bool needs_restore = false;  // 跨重启恢复的浏览器页签，等待用户点击恢复加载
   std::shared_ptr<el::ui::WebViewController> controller;
+  std::shared_ptr<BrowserVisualState> visual_state;
 };
 
 struct TerminalTabState {
@@ -90,6 +114,12 @@ struct TerminalTabState {
   std::wstring working_dir;
   std::string ssh_host_id;
   std::string ssh_remote_dir;
+  // 非空表示绑定到 PersistentTerminalService 管理的 Agent 持久终端
+  std::string agent_term_id;
+  std::string agent_owner_session_id;
+  std::wstring agent_display_name;
+  bool agent_user_controlled = false;
+  bool agent_released = false;  // 用户接管态被 terminal_close 释放，转为普通用户终端继续运行
   uint64_t spawn_gen = 0;
   bool started = false;
   bool exited = false;
@@ -101,21 +131,21 @@ struct TerminalTabState {
   std::unique_ptr<agent::IWorldPtySession> remote_pty;
 };
 
-// 按窗格独立持有的文件导航状态（对齐原版 ui-sidebar-files/store.ts）
+// 按窗格独立持有的文件导航状态
 struct PaneNavigatorState {
   bool open = false;
-  float width = 260.f;  // 对齐 DEFAULT_NAVIGATOR_WIDTH = 260
+  float width = 260.f;  // 默认文件导航栏宽度 260px
   bool search_bar_open = false;
   std::wstring search_query;
 };
 
-// 工作区文件搜索过滤排除规则（对齐原版 search-rules.ts）
+// 工作区文件搜索过滤排除规则
 struct FileExclusionRule {
   std::wstring pattern;
   bool enabled = true;
 };
 
-// 按会话独立持有的右侧面板表面状态（对齐原版 ui-sidebar-right/stores.ts）
+// 按会话独立持有的右侧面板表面状态
 struct SessionDockSurface {
   std::shared_ptr<el::dock::DockModel> model;
   bool expanded = false;
@@ -148,7 +178,9 @@ public:
 
   void initDefaultTabs();
   void setEnglish(bool english);
-  void switchSession(const std::string& session_id);
+  void switchSession(const std::string& session_id, std::wstring_view workspace_root = {});
+  std::vector<std::wstring> takePendingRemoteRestoreFiles();
+  bool hasLocalOpenFiles() const noexcept;
   void bindDraftSession(const std::string& new_session_id);
   void resetToNewDraftSession();
   void closeAllTerminals();
@@ -162,7 +194,7 @@ public:
   void handleLayoutChanged();
   void persistCurrentSessionLayout() const;
 
-  // 重复揭示已显示标签时的 600ms 窗格闪烁信号（对齐原版 flash.ts）
+  // 重复揭示已显示标签时的 600ms 窗格闪烁信号
   el::dock::PaneId flashPaneId() const noexcept { return flash_pane_id_; }
   uint64_t flashSerial() const noexcept { return flash_serial_; }
   void triggerPaneFlash(el::dock::PaneId pane_id);
@@ -222,8 +254,8 @@ public:
   const TurnDiffReviewTab* findTurnDiffReview(std::wstring_view content_id) const;
   TurnDiffReviewTab* findTurnDiffReviewMut(std::wstring_view content_id);
 
-  // 本地已打开文件外部修改检测（返回是否有状态变更）
-  bool pollLocalOpenFilesExternalChanges();
+  // 本地已打开文件外部修改与删除检测（自动刷新生效或状态变化时返回 true）
+  bool pollLocalOpenFilesExternalChanges(agent::IExecutionWorld* world = nullptr);
 
   // 文件树操作
   void toggleDirExpanded(const std::wstring& rel_dir);
@@ -303,6 +335,18 @@ public:
   void restartTerminal(std::wstring_view content_id, PostUiFn post_ui);
   void clearTerminal(const std::wstring& tab_id);
   void killTerminal(const std::wstring& tab_id);
+  // Agent 持久终端页签接入与实时状态同步（实现于 app_controller_dock.cpp）
+  TerminalTabState* openAgentTerminalTab(std::string_view owner_session_id,
+                                         std::string_view term_id,
+                                         std::wstring title,
+                                         std::wstring working_dir,
+                                         std::function<void(std::string_view bytes)> on_user_input,
+                                         bool* out_newly_opened = nullptr);
+  void appendAgentTerminalOutput(std::string_view term_id, std::string_view chunk);
+  void updateAgentTerminalState(std::string_view term_id, bool user_controlled, bool alive, int exit_code);
+  void markAgentTerminalReleased(std::string_view term_id);
+  void closeAgentTerminalTab(std::string_view term_id);
+  std::shared_ptr<el::dock::DockModel> findSessionDockModel(std::string_view session_id) const;
   void setBrowserDraft(std::wstring_view content_id, std::wstring draft);
   void setBrowserAddressFocused(std::wstring_view content_id, bool focused);
   void navigateBrowser(std::wstring_view content_id, std::wstring raw_url);
@@ -367,11 +411,19 @@ private:
                              size_t flash_line,
                              el::dock::PaneId preferred_pane,
                              el::dock::TabId replace_tab = {});
+  void updateFileTabInSession(const std::string& session_key,
+                              const std::wstring& prelim_key,
+                              const std::wstring& final_key,
+                              const std::wstring& title,
+                              OpenFileTab fresh_tab,
+                              size_t flash_line);
   el::dock::PaneId resolveEffectivePaneId(el::dock::PaneId pane_id) const;
   bool matchesExclusionRules(std::wstring_view rel_path) const;
 
   std::filesystem::path cache_root_;
   std::filesystem::path storage_root_;
+  std::wstring active_workspace_root_;
+  std::vector<std::wstring> pending_remote_restore_files_;
   std::shared_ptr<bool> alive_token_ = std::make_shared<bool>(true);
   RemotePtySpawnerFn remote_pty_spawner_;
   std::shared_ptr<SessionDockSurface> current_surface_;

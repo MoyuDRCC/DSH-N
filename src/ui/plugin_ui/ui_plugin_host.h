@@ -16,6 +16,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace dsh::plugin {
@@ -48,6 +49,8 @@ public:
   virtual std::string currentPluginPageId() const = 0;
 
   virtual void postUi(std::function<void()> fn) = 0;
+  // 仅在 UI 线程执行回调，不触发整窗重建（供终端输出等高频局部重绘路径使用）
+  virtual void postUiCallbackOnly(std::function<void()> fn) = 0;
   virtual void requestRecompose() = 0;
   virtual void navigateMainPage(MainPage page, std::string plugin_page_id = {}) = 0;
   virtual void openDockTab(std::wstring_view kind, std::wstring_view title = {}) = 0;
@@ -62,7 +65,7 @@ public:
   virtual bool isSessionBlankState() const noexcept { return false; }
   virtual bool isSessionIdleForDraft() const noexcept { return isSessionBlankState() && !isSessionRunning(); }
   virtual float windowWidth() const noexcept { return 1440.f; }
-  // 返回正文内容字号（默认 13px，对齐原版 --dsh-content-font-size）
+  // 返回正文内容字号（默认 13px）
   virtual float contentFontSizePx() const noexcept { return 13.f; }
   virtual bool sendTimelineFollowUp(std::string message_utf8) {
     (void)message_utf8;
@@ -70,6 +73,14 @@ public:
   }
   virtual void openFileInDock(std::wstring_view path, size_t line = 0) = 0;
   virtual void appendComposerDraft(std::wstring_view text) = 0;
+  virtual std::pair<std::wstring, int> snapshotComposerDraftAndCaret() const { return {{}, -1}; }
+  virtual void insertVoiceTranscript(std::wstring_view text,
+                                     const std::wstring& recorded_draft_snapshot,
+                                     int recorded_caret_pos) {
+    (void)recorded_draft_snapshot;
+    (void)recorded_caret_pos;
+    appendComposerDraft(text);
+  }
   virtual void showBanner(std::wstring text) = 0;
   virtual void savePluginConfig(std::string_view plugin_id, nlohmann::json patch) = 0;
   virtual void pickAndImportDeepSeekChat() = 0;
@@ -116,7 +127,7 @@ public:
   UiPluginHost(std::shared_ptr<plugin::PluginManager> plugin_mgr, IUiHostBridge& bridge);
   ~UiPluginHost();
 
-  // 将原版 @deepseek-ai/dsh-* 包名或别名归一化为 DSH-N 插件 ID
+  // 将 @deepseek-ai/dsh-* 包名或别名归一化为内置插件 ID
   static std::string resolveOfficialPluginId(const plugin::PluginManager& mgr, std::string_view raw_name);
 
   // 绑定顶层控制器以导出用户侧栏终端只读检查服务
@@ -226,12 +237,10 @@ private:
   bool inspector_loading_ = false;
   std::shared_ptr<const std::vector<plugin::InspectorEventRow>> inspector_cache_rows_;
 
-  // 按会话去重的思考翻译异步历史回放与时间线侧栏自动展开记录
+  // 按会话去重的思考翻译异步历史回放与时间线侧栏时钟代际
   const void* cot_svc_ = nullptr;
   std::string cot_requested_sid_;
-  uint64_t cot_requested_gen_ = UINT64_MAX;
   std::string cot_ready_sid_;
-  uint64_t cot_ready_gen_ = UINT64_MAX;
   std::shared_ptr<std::atomic<uint64_t>> timeline_clock_gen_;
   std::shared_ptr<std::atomic<uint64_t>> chat_plugin_gen_;
 

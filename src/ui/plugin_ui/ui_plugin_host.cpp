@@ -8,6 +8,7 @@
 #include "plugin/services/external_plugin_service.h"
 #include "plugin/services/forge_service.h"
 #include "plugin/services/observability_services.h"
+#include "plugin/services/read_aloud_service.h"
 #include "plugin/services/session_auto_resume_service.h"
 #include "plugin/services/session_ext_services.h"
 #include "plugin/services/voice_input_service.h"
@@ -28,6 +29,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <sstream>
+#include <unordered_set>
 
 namespace dsh::ui {
 namespace {
@@ -96,6 +98,68 @@ bool containsCaseInsensitive(std::string_view hay, std::string_view needle) {
          }) != hay.end();
 }
 
+// 会话诊断详情区的 JSON 折叠树缓存状态（按选中事件缓存 DOM 与展开/折叠路径）
+struct InspectorJsonTreeState {
+  int64_t parsed_seq = -1;
+  std::string parsed_raw;
+  nlohmann::json doc;
+  bool valid = false;
+  std::unordered_set<std::string> toggled_paths;
+};
+
+void renderJsonTreeNode(const nlohmann::json& val, const std::string& key_lbl, const std::string& path,
+                        int depth, const std::shared_ptr<InspectorJsonTreeState>& st,
+                        const std::function<void()>& bump, int& budget) {
+  if (budget <= 0) return;
+  --budget;
+  const float indent = static_cast<float>(depth) * 14.f;
+  if (val.is_object() || val.is_array()) {
+    const bool empty = val.empty(), def_open = (depth < 2);
+    const bool open = !empty && (st->toggled_paths.contains(path) ? !def_open : def_open);
+    const std::wstring summary = val.is_object()
+        ? (empty ? L"{}" : (open ? L"{" : (L"{ " + std::to_wstring(val.size()) + L" }")))
+        : (empty ? L"[]" : (open ? L"[" : (L"[ " + std::to_wstring(val.size()) + L" ]")));
+    el::ui::Key(fnv1a64(path), [&]() {
+      el::ui::Row(
+          el::Mod().fillMaxWidth().padding(indent, 1.5f, 0.f, 1.5f).gapSize(4.f).alignItems(el::Align::Center)
+              .cursorShape(empty ? el::CursorShape::Arrow : el::CursorShape::Hand),
+          empty ? el::EventFn{} : el::EventFn(onTap([st, path, bump]() {
+            if (!st->toggled_paths.erase(path)) st->toggled_paths.insert(path);
+            bump();
+          })),
+          [&]() {
+            emitTxt(empty ? L"·" : (open ? L"▾" : L"▸"), el::Tk::kFontMono, el::Tk::kColorTextPlaceholder, 11.f);
+            if (!key_lbl.empty()) emitTxt(utf::utf8ToWide(key_lbl) + L":", el::Tk::kFontMono, el::Tk::kColorPrimary, 11.5f, 500);
+            emitTxt(summary, el::Tk::kFontMono, el::Tk::kColorTextSecondary, 11.5f);
+          });
+      if (!open) return;
+      if (val.is_object()) {
+        for (auto it = val.begin(); it != val.end() && budget > 0; ++it)
+          renderJsonTreeNode(it.value(), it.key(), path + "." + it.key(), depth + 1, st, bump, budget);
+      } else {
+        for (size_t i = 0; i < val.size() && budget > 0; ++i) {
+          const std::string idx_k = "[" + std::to_string(i) + "]";
+          renderJsonTreeNode(val[i], idx_k, path + idx_k, depth + 1, st, bump, budget);
+        }
+      }
+    });
+    return;
+  }
+
+  std::string vstr;
+  el::TokenId vcol = el::Tk::kColorPrimary;
+  if (val.is_string()) { vstr = "\"" + utf::truncateUtf8Safe(val.get_ref<const std::string&>(), 220, "…") + "\""; vcol = el::Tk::kColorSuccess; }
+  else if (val.is_boolean()) { vstr = val.get<bool>() ? "true" : "false"; vcol = el::Tk::kColorWarning; }
+  else if (val.is_null()) { vstr = "null"; vcol = el::Tk::kColorTextPlaceholder; }
+  else { vstr = val.dump(); }
+  el::ui::Key(fnv1a64(path), [&]() {
+    el::ui::Row(el::Mod().fillMaxWidth().padding(indent + 11.f, 1.5f, 0.f, 1.5f).gapSize(4.f).alignItems(el::Align::Start), [&]() {
+      if (!key_lbl.empty()) emitTxt(utf::utf8ToWide(key_lbl) + L":", el::Tk::kFontMono, el::Tk::kColorTextSecondary, 11.5f, 500);
+      emitTxt(utf::utf8ToWide(vstr), el::Tk::kFontMono, vcol, 11.5f, 400, true, 0, el::Mod().growWeight(1.f));
+    });
+  });
+}
+
 // 跨线程安全读取用户右侧工作台终端快照，UI 线程内调用时直接内联执行以避免自锁
 class UserTerminalInspectorImpl final : public plugin::UserTerminalInspectorService {
 public:
@@ -107,15 +171,35 @@ public:
     ctrl_ = ctrl;
   }
 
-  std::vector<plugin::UserTerminalSnapshot> listUserTerminals(std::stop_token stop) const override {
+  // 向 UI 线程异步投递 Dock 终端更新（callback_only 为 true 时仅执行回调与局部重绘，不触发整窗重建）
+  void postUiAsync(std::function<void(AppController&)> fn, bool callback_only = false) const {
+    std::shared_ptr<AppController> ctrl;
+    { std::scoped_lock lk(mu_); ctrl = ctrl_.lock(); }
+    if (!ctrl || !host_alive_ || !host_alive_->load(std::memory_order_acquire)) return;
+    if (std::this_thread::get_id() == ui_thread_id_) { fn(*ctrl); return; }
+    auto wrapped = [alive = host_alive_, weak_c = std::weak_ptr<AppController>(ctrl), fn = std::move(fn)]() {
+      if (alive && alive->load(std::memory_order_acquire)) {
+        if (auto c = weak_c.lock()) fn(*c);
+      }
+    };
+    auto& bridge = static_cast<IUiHostBridge&>(*ctrl);
+    if (callback_only) bridge.postUiCallbackOnly(std::move(wrapped));
+    else bridge.postUi(std::move(wrapped));
+  }
+
+  std::vector<plugin::UserTerminalSnapshot> listUserTerminals(
+      std::stop_token stop, std::string_view session_id) const override {
     std::vector<plugin::UserTerminalSnapshot> res;
+    const std::string sid(session_id);
     runOnUiSync(stop, [&](AppController& ctrl) {
-      auto dm = ctrl.dockModel();
+      auto dm = ctrl.dockState().findSessionDockModel(sid);
       if (!dm) return;
       for (const auto& tid : dm->allTabsOrdered()) {
         const auto* tab = dm->findTab(tid);
         if (!tab || tab->kind != L"terminal") continue;
         const auto* st = ctrl.findTerminal(tab->contentId);
+        // 仍由 Agent 控制的终端不属于用户终端列表；用户接管或已释放给用户后纳入列表
+        if (st && !st->agent_term_id.empty() && !st->agent_user_controlled && !st->agent_released) continue;
         res.push_back({utf::wideToUtf8(tab->contentId), utf::wideToUtf8(tab->title),
                        st ? utf::wideToUtf8(st->working_dir) : std::string{},
                        !st ? "unknown" : ((st->started && !st->exited) ? "yes" : "no")});
@@ -124,25 +208,27 @@ public:
     return res;
   }
 
-  Result<plugin::UserTerminalScreenPage> readUserTerminal(std::string_view term_id,
-                                                          int lines,
-                                                          std::stop_token stop) const override {
+  Result<plugin::UserTerminalScreenPage> readUserTerminal(std::string_view term_id, int lines,
+                                                          std::stop_token stop, std::string_view session_id) const override {
     std::optional<Result<plugin::UserTerminalScreenPage>> out;
+    const std::string tid_u8(term_id), sid(session_id);
     const std::wstring target_w = utf::utf8ToWide(term_id);
     const int want_lines = std::clamp(lines, 1, 2000);
     runOnUiSync(stop, [&](AppController& ctrl) {
-      auto dm = ctrl.dockModel();
+      auto dm = ctrl.dockState().findSessionDockModel(sid);
       if (!dm) { out = Error::make(ErrorDomain::Internal, "NO_DOCK", "Dock model unavailable"); return; }
-      TerminalTabState* found = ctrl.findTerminal(target_w);
+      TerminalTabState* found = nullptr;
       for (const auto& tid : dm->allTabsOrdered()) {
-        if (found) break;
         const auto* tab = dm->findTab(tid);
-        if (tab && tab->kind == L"terminal" && (tab->contentId == target_w || std::to_wstring(tid.v) == target_w)) {
-          found = ctrl.findTerminal(tab->contentId);
-        }
+        if (!tab || tab->kind != L"terminal") continue;
+        TerminalTabState* st = ctrl.findTerminal(tab->contentId);
+        if (tab->contentId == target_w || std::to_wstring(tid.v) == target_w ||
+            (st && !st->agent_term_id.empty() && st->agent_term_id == tid_u8)) { found = st; break; }
       }
-      if (!found || !found->model) {
-        out = Error::make(ErrorDomain::Format, "TERMINAL_NOT_FOUND", "No open user terminal: " + std::string(term_id));
+      if (!found || !found->model ||
+          (!found->agent_term_id.empty() && !found->agent_user_controlled && !found->agent_released)) {
+        out = Error::make(ErrorDomain::Format, "TERMINAL_NOT_FOUND",
+                          "No user terminal has id " + tid_u8 + "; call user_terminal_list for current ids.");
         return;
       }
       found->model->flushAllSync();
@@ -164,7 +250,16 @@ public:
         if (i > begin_idx) joined.push_back('\n');
         joined.append(all_lines[static_cast<size_t>(i)]);
       }
-      out = plugin::UserTerminalScreenPage{std::move(joined), total, total == 0 ? 0 : (begin_idx + 1), total, begin_idx > 0};
+      // 与 sliceNewestLines 保持一致：总字节上限 256 KiB，超限时保留末尾最新内容并按 UTF-8 边界截断
+      constexpr size_t kMaxUserTerminalBytes = 256u * 1024u;
+      bool truncated = begin_idx > 0;
+      if (joined.size() > kMaxUserTerminalBytes) {
+        truncated = true;
+        size_t drop = joined.size() - kMaxUserTerminalBytes;
+        while (drop < joined.size() && (static_cast<unsigned char>(joined[drop]) & 0xC0u) == 0x80u) ++drop;
+        joined.erase(0, drop);
+      }
+      out = plugin::UserTerminalScreenPage{std::move(joined), total, total == 0 ? 0 : (begin_idx + 1), total, truncated};
     });
     return out.value_or(Error::make(ErrorDomain::Internal, "INSPECT_CANCELLED", "Terminal inspection cancelled"));
   }
@@ -174,38 +269,20 @@ private:
     std::shared_ptr<AppController> ctrl;
     { std::scoped_lock lk(mu_); ctrl = ctrl_.lock(); }
     if (!ctrl || !host_alive_ || !host_alive_->load(std::memory_order_acquire)) return;
-    if (std::this_thread::get_id() == ui_thread_id_) {
-      fn(*ctrl);
-      return;
-    }
-    struct WaitState {
-      std::mutex mu;
-      std::condition_variable cv;
-      bool done = false;
-      bool running = false;
-      bool abandoned = false;
-    };
+    if (std::this_thread::get_id() == ui_thread_id_) { fn(*ctrl); return; }
+    struct WaitState { std::mutex mu; std::condition_variable cv; bool done = false, running = false, abandoned = false; };
     auto st = std::make_shared<WaitState>();
-    static_cast<IUiHostBridge&>(*ctrl).postUi([st, weak_c = std::weak_ptr<AppController>(ctrl), fn]() {
-      {
-        std::scoped_lock lk(st->mu);
-        if (st->abandoned) return;
-        st->running = true;
-      }
+    static_cast<IUiHostBridge&>(*ctrl).postUiCallbackOnly([st, weak_c = std::weak_ptr<AppController>(ctrl), fn]() {
+      { std::scoped_lock lk(st->mu); if (st->abandoned) return; st->running = true; }
       if (auto c = weak_c.lock()) fn(*c);
       std::scoped_lock lk(st->mu);
-      st->running = false;
-      st->done = true;
-      st->cv.notify_all();
+      st->running = false; st->done = true; st->cv.notify_all();
     });
     std::unique_lock lk(st->mu);
     while (!st->done && !stop.stop_requested() && host_alive_->load(std::memory_order_acquire)) {
       st->cv.wait_for(lk, std::chrono::milliseconds(50));
     }
-    if (!st->done) {
-      st->abandoned = true;
-      st->cv.wait(lk, [&]() { return !st->running; });
-    }
+    if (!st->done) { st->abandoned = true; st->cv.wait(lk, [&]() { return !st->running; }); }
   }
 
   mutable std::mutex mu_;
@@ -222,18 +299,54 @@ void applyNotifyToAllServices(plugin::ServiceRegistry& svcs, const std::function
   if (auto s = svcs.get<plugin::WorktreeService>()) s->setUiNotify(notify_ui);
   if (auto s = svcs.get<plugin::TimelineService>()) {
     s->setUiNotify(notify_ui);
-    if (!notify_ui) {
-      s->setFirstTreeNotify(nullptr);
-      s->setSessionDisposedNotify(nullptr);
-    }
+    if (!notify_ui) { s->setFirstTreeNotify(nullptr); s->setSessionDisposedNotify(nullptr); }
   }
   if (auto s = svcs.get<plugin::CotTranslationService>()) s->setUiNotify(chat_cb);
   if (auto s = svcs.get<plugin::PluginMarketService>()) s->setUiNotify(notify_ui);
   if (auto s = svcs.get<plugin::PersistentTerminalService>()) {
     s->setUiNotify(notify_ui);
     s->setUserTerminalInspector(insp);
+    auto impl = std::dynamic_pointer_cast<UserTerminalInspectorImpl>(insp);
+    if (notify_ui && impl) {
+      std::weak_ptr<plugin::PersistentTerminalService> weak_svc = s;
+      plugin::TerminalDockCallbacks cbs;
+      cbs.on_opened = [impl, weak_svc](const plugin::ManagedTerminalInfo& info) {
+        impl->postUiAsync([info, weak_svc](AppController& ctrl) {
+          bool newly = false;
+          auto on_in = [weak_svc, tid = info.term_id](std::string_view bytes) {
+            if (auto sv = weak_svc.lock()) (void)sv->sendUserInput(tid, bytes, false);
+          };
+          ctrl.dockState().openAgentTerminalTab(info.session_id, info.term_id,
+                                                utf::utf8ToWide(info.name.empty() ? info.term_id : info.name),
+                                                utf::utf8ToWide(info.cwd), std::move(on_in), &newly);
+          if (newly && (info.session_id.empty() || ctrl.dockState().currentSessionKey() == info.session_id) &&
+              !ctrl.isDockOpen()) ctrl.setDockOpen(true);
+          el::requestCompose();
+        });
+      };
+      cbs.on_output = [impl](std::string_view tid, std::string_view chunk) {
+        impl->postUiAsync(
+            [t = std::string(tid), d = std::string(chunk)](AppController& c) {
+              c.dockState().appendAgentTerminalOutput(t, d);
+            },
+            /*callback_only=*/true);
+      };
+      cbs.on_state_changed = [impl](std::string_view tid, bool uc, bool alive, int ec) {
+        impl->postUiAsync([t = std::string(tid), uc, alive, ec](AppController& c) { c.dockState().updateAgentTerminalState(t, uc, alive, ec); });
+      };
+      cbs.on_released = [impl](std::string_view tid) {
+        impl->postUiAsync([t = std::string(tid)](AppController& c) { c.dockState().markAgentTerminalReleased(t); });
+      };
+      cbs.on_closed = [impl](std::string_view tid) {
+        impl->postUiAsync([t = std::string(tid)](AppController& c) { c.dockState().closeAgentTerminalTab(t); });
+      };
+      s->setDockCallbacks(std::move(cbs));
+    } else {
+      s->setDockCallbacks({});
+    }
   }
   if (auto s = svcs.get<plugin::VoiceInputService>()) s->setUiNotify(notify_ui);
+  if (auto s = svcs.get<plugin::ReadAloudService>()) s->setUiNotify(chat_cb);
   if (auto s = svcs.get<plugin::CuaAccessService>()) s->setUiNotify(notify_cua ? notify_cua : notify_ui);
   if (auto s = svcs.get<plugin::ActionCardsService>()) s->setUiNotify(chat_cb);
   if (auto s = svcs.get<plugin::ForgeService>()) s->setUiNotify(notify_ui);
@@ -359,20 +472,23 @@ void UiPluginHost::ensureTimelineMinuteClock() {
   const uint64_t my_gen = timeline_clock_gen_->fetch_add(1, std::memory_order_acq_rel) + 1;
   if (!mgr_ || !mgr_->isActive("timeline")) return;
 
-  // 对齐原版 clock.ts：按整分钟边界节拍唤醒 UI 重绘（刷新已用时间/ETA、2 分钟控制锁与 Schedule 锚点）
+  // 按整分钟边界节拍唤醒 UI 重绘（刷新已用时间/ETA、2 分钟控制锁与 Schedule 锚点）
   auto guard = alive_guard_;
   auto weak_mgr = std::weak_ptr<plugin::PluginManager>(mgr_);
   auto clock_gen = timeline_clock_gen_;
   auto arm_next = std::make_shared<std::function<void()>>();
-  *arm_next = [guard, weak_mgr, clock_gen, my_gen, arm_next]() {
+  std::weak_ptr<std::function<void()>> weak_arm = arm_next;
+  *arm_next = [guard, weak_mgr, clock_gen, my_gen, weak_arm]() {
     if (!guard->alive.load(std::memory_order_acquire) ||
         clock_gen->load(std::memory_order_acquire) != my_gen) {
       return;
     }
+    auto self = weak_arm.lock();
+    if (!self) return;
     const int64_t now_ms = nowEpochMs();
     const int64_t rem_ms = 60000 - (now_ms % 60000) + 50;
     const double delay_s = std::clamp(static_cast<double>(rem_ms) / 1000.0, 0.25, 61.0);
-    el::postDelayed(delay_s, [guard, weak_mgr, clock_gen, my_gen, arm_next]() {
+    el::postDelayed(delay_s, [guard, weak_mgr, clock_gen, my_gen, arm = std::move(self)]() {
       if (!guard->alive.load(std::memory_order_acquire) ||
           clock_gen->load(std::memory_order_acquire) != my_gen) {
         return;
@@ -384,7 +500,7 @@ void UiPluginHost::ensureTimelineMinuteClock() {
         if (!guard->alive.load(std::memory_order_acquire) || !guard->bridge) return;
         guard->bridge->requestRecompose();
       }
-      (*arm_next)();
+      (*arm)();
     });
   };
 
@@ -471,10 +587,6 @@ std::vector<PluginDockTabDescriptor> UiPluginHost::activeDockTabs() const {
   if (mgr_->isActive("session-inspector")) {
     tabs.push_back({L"inspector", L"会话数据诊断", L"Session log",
                     L"查看原始会话事件与投影", L"Inspect raw session events", DshIcon::BrowseDoc});
-  }
-  if (mgr_->isActive("terminal-tools")) {
-    tabs.push_back({L"agent_terminals", L"持久终端", L"Agent terminals",
-                    L"查看智能体托管的后台终端", L"View agent-managed terminals", DshIcon::GuideTerminal});
   }
   appendExternalDockTabs(tabs);
   return tabs;
@@ -706,17 +818,45 @@ bool UiPluginHost::renderDockTab(std::wstring_view tab_kind, const DshPalette& p
 
         if (sel_row != nullptr) {
           el::ui::Key(fnv1a64("inspector:detail_pane"), [&]() {
+            auto tree_mode = el::ui::UseState(true);
+            auto tree_st = el::ui::UseState(std::make_shared<InspectorJsonTreeState>());
+            auto tree_rev = el::ui::UseState<uint64_t>(0u);
+            (void)tree_rev.get();
+            auto jst = tree_st.peek();
+            if (jst->parsed_seq != static_cast<int64_t>(sel_row->seq) || jst->parsed_raw != sel_row->raw_json) {
+              jst->parsed_seq = static_cast<int64_t>(sel_row->seq);
+              jst->parsed_raw = sel_row->raw_json;
+              jst->doc = nlohmann::json::parse(sel_row->raw_json, nullptr, false);
+              jst->valid = !jst->doc.is_discarded();
+              jst->toggled_paths.clear();
+            }
+            const bool show_tree = tree_mode.get() && jst->valid;
+            auto bump_tree = [tree_rev]() mutable { tree_rev.set(tree_rev.peek() + 1u); };
+
             el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_card));
             el::ui::Column(el::Mod().fillMaxWidth().fixedHeight(250.f).background(pal.bg_surface), [&]() {
-              el::ui::Row(el::Mod().fillMaxWidth().padding(12.f, 6.f).gapSize(8.f).alignItems(el::Align::Center).background(pal.bg_subtle), [&]() {
+              el::ui::Row(el::Mod().fillMaxWidth().padding(12.f, 6.f).gapSize(6.f).alignItems(el::Align::Center).background(pal.bg_subtle), [&]() {
                 emitTxt(L"#" + std::to_wstring(sel_row->seq) + L" · " + utf::utf8ToWide(sel_row->type),
                         el::Tk::kFontMono, el::Tk::kColorPrimary, 12.f, 600, false, 1, el::Mod().growWeight(1.f));
+                if (jst->valid) {
+                  emitBtn(show_tree ? trW(en, L"原始文本", L"Raw") : trW(en, L"JSON 树", L"Tree"),
+                          [tree_mode]() mutable { tree_mode.set(!tree_mode.peek()); });
+                }
                 emitBtn(trW(en, L"复制 JSON", L"Copy JSON"), [raw = sel_row->raw_json]() { el::platform().setClipboardText(utf::utf8ToWide(raw)); });
                 emitBtn(trW(en, L"收起", L"Close"), [selected_seq]() mutable { selected_seq.set(-1); }, el::ui::ButtonType::Text);
               });
               el::ui::Scroll(el::ui::ScrollProps{}, el::Mod().growWeight(1.f).fillMaxWidth(), [&]() {
-                el::ui::Box(el::Mod().fillMaxWidth().padding(12.f, 8.f), [&]() {
-                  emitTxt(utf::utf8ToWide(sel_row->raw_json), el::Tk::kFontMono, el::Tk::kColorTextPrimary, 11.5f, 400, true);
+                el::ui::Column(el::Mod().fillMaxWidth().padding(12.f, 8.f), [&]() {
+                  if (show_tree) {
+                    int budget = 600;
+                    renderJsonTreeNode(jst->doc, {}, "$", 0, jst, bump_tree, budget);
+                    if (budget <= 0) {
+                      emitTxt(trW(en, L"… 节点过多，请切换「原始文本」查看完整内容", L"… Too many nodes, switch to Raw for full JSON"),
+                              el::Tk::kFontBase, el::Tk::kColorTextPlaceholder, 11.f);
+                    }
+                  } else {
+                    emitTxt(utf::utf8ToWide(sel_row->raw_json), el::Tk::kFontMono, el::Tk::kColorTextPrimary, 11.5f, 400, true);
+                  }
                 });
               });
             });
@@ -726,123 +866,10 @@ bool UiPluginHost::renderDockTab(std::wstring_view tab_kind, const DshPalette& p
     });
     return true;
   }
-
-  if (tab_kind == L"agent_terminals") {
-    auto svc = mgr_->services().get<plugin::PersistentTerminalService>();
-    if (!svc) return false;
-    el::ui::Key(fnv1a64("dock_tab:agent_terminals"), [&]() {
-      const auto list = svc->listTerminals();
-      el::ui::Scroll(el::ui::ScrollProps{}, el::Mod().fillMaxSize().background(pal.bg_sidebar), [&]() {
-        el::ui::Column(el::Mod().fillMaxWidth().padding(12.f).gapSize(8.f), [&]() {
-          renderSectionHeader(trW(en, L"持久终端", L"Persistent Terminals"));
-          if (list.empty()) emitTxt(trW(en, L"暂无已打开的持久终端", L"No open agent terminals"), el::Tk::kFontBase, el::Tk::kColorTextSecondary);
-          for (const auto& t : list) {
-            el::ui::Key(fnv1a64("aterm:" + t.term_id), [&]() {
-              auto cmd_draft = el::ui::UseState(std::wstring{});
-              const std::wstring header_w = utf::utf8ToWide(
-                  t.term_id + (t.name.empty() ? "" : (" (" + t.name + ")")) + " · " + t.cwd);
-              const std::wstring out_w = t.recent_output.empty()
-                                             ? std::wstring{}
-                                             : utf::utf8ToWide(t.recent_output.size() > 1600
-                                                                   ? t.recent_output.substr(t.recent_output.size() - 1600)
-                                                                   : t.recent_output);
-              el::ui::Column(
-                  el::Mod().fillMaxWidth().background(pal.bg_surface).border(pal.border_card, 1.f).radius(8.f).padding(10.f).gapSize(6.f),
-                  [&]() {
-                    // 头部：终端标识 + 控制权归属徽章 + 接管/交还给 Agent 一键切换
-                    el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
-                      emitTxt(header_w, el::Tk::kFontMono, el::Tk::kColorPrimary, 12.f, 500, false);
-                      el::ui::Box(el::Mod().growWeight(1.f), []() {});
-                      if (t.alive) {
-                        if (t.user_controlled) {
-                          el::ui::TagProps utag;
-                          utag.text = trW(en, L"用户接管中", L"User control");
-                          utag.type = 3;
-                          utag.size = el::ControlSize::Sm;
-                          utag.effect = el::ui::TagEffect::Light;
-                          utag.round = true;
-                          el::ui::Tag(utag);
-
-                          el::ui::ButtonProps hb;
-                          hb.label = trW(en, L"交还给 Agent", L"Hand back to Agent");
-                          hb.type = el::ui::ButtonType::Primary;
-                          hb.size = el::ControlSize::Sm;
-                          hb.onClick = [svc, tid = t.term_id]() {
-                            (void)svc->setTerminalControl(tid, false);
-                            el::requestCompose();
-                          };
-                          el::ui::Button(hb);
-                        } else {
-                          el::ui::TagProps atag;
-                          atag.text = trW(en, L"Agent 控制中", L"Agent control");
-                          atag.type = 1;
-                          atag.size = el::ControlSize::Sm;
-                          atag.effect = el::ui::TagEffect::Light;
-                          atag.round = true;
-                          el::ui::Tag(atag);
-
-                          el::ui::ButtonProps tk;
-                          tk.label = trW(en, L"接管输入", L"Take control");
-                          tk.type = el::ui::ButtonType::Default;
-                          tk.size = el::ControlSize::Sm;
-                          tk.onClick = [svc, tid = t.term_id]() {
-                            (void)svc->setTerminalControl(tid, true);
-                            el::requestCompose();
-                          };
-                          el::ui::Button(tk);
-                        }
-                      }
-                    });
-                    if (!out_w.empty()) {
-                      emitTxt(out_w, el::Tk::kFontMono, el::Tk::kColorTextSecondary, 11.5f, 400, true);
-                    }
-                    if (t.alive) {
-                      auto submitUserCmd = [svc, tid = t.term_id, cmd_draft]() mutable {
-                        const std::string line = utf::wideToUtf8(cmd_draft.peek());
-                        if (line.empty()) return;
-                        cmd_draft.set(L"");
-                        (void)svc->sendUserInput(tid, line, true);
-                        el::requestCompose();
-                      };
-                      el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
-                        el::ui::InputProps in;
-                        in.value = cmd_draft.get();
-                        in.placeholder = trW(en, L"直接向此终端输入命令（自动接管控制权）…",
-                                             L"Send input to terminal (takes user control)…");
-                        in.size = el::ControlSize::Sm;
-                        in.onChange = [cmd_draft](std::wstring v) mutable { cmd_draft.set(std::move(v)); };
-                        in.onSubmit = submitUserCmd;
-                        el::ui::Input(in, el::Mod().growWeight(1.f));
-
-                        el::ui::ButtonProps sb;
-                        sb.label = trW(en, L"发送", L"Send");
-                        sb.size = el::ControlSize::Sm;
-                        sb.onClick = submitUserCmd;
-                        el::ui::Button(sb);
-
-                        el::ui::ButtonProps cb;
-                        cb.label = L"Ctrl+C";
-                        cb.type = el::ui::ButtonType::Text;
-                        cb.size = el::ControlSize::Sm;
-                        cb.onClick = [svc, tid = t.term_id]() {
-                          (void)svc->sendUserInput(tid, "\x03", false);
-                          el::requestCompose();
-                        };
-                        el::ui::Button(cb);
-                      });
-                    }
-                  });
-            });
-          }
-        });
-      });
-    });
-    return true;
-  }
   return renderExternalDockTab(tab_kind, pal);
 }
 
-bool UiPluginHost::ensureCotHydratedAsync(const std::string& sid, uint64_t gen) {
+bool UiPluginHost::ensureCotHydratedAsync(const std::string& sid, uint64_t /*gen*/) {
   auto svc = mgr_ ? mgr_->services().get<plugin::CotTranslationService>() : nullptr;
   if (!svc) {
     cot_svc_ = nullptr;
@@ -853,23 +880,29 @@ bool UiPluginHost::ensureCotHydratedAsync(const std::string& sid, uint64_t gen) 
     cot_requested_sid_.clear();
     cot_ready_sid_.clear();
   }
-  if (sid.empty() || (cot_ready_sid_ == sid && cot_ready_gen_ == gen)) return true;
-  if (cot_requested_sid_ == sid && cot_requested_gen_ == gen) return false;
+  // 每个会话仅在首次打开或切换会话时从磁盘回放一次历史翻译记录，后续实时事件由 EventBus 直接投递
+  if (sid.empty()) return true;
+  if (cot_ready_sid_ == sid) {
+    cot_requested_sid_ = sid;
+    return true;
+  }
+  if (cot_requested_sid_ == sid) return false;
   cot_requested_sid_ = sid;
-  cot_requested_gen_ = gen;
   auto guard = alive_guard_;
   bridge_.loadActiveSessionEventsAsync(
-      [this, guard, svc](std::string loaded_sid, uint64_t loaded_gen, std::vector<compat::SessionEvent> evs) {
+      [this, guard, svc](std::string loaded_sid, uint64_t /*loaded_gen*/, std::vector<compat::SessionEvent> evs) {
         if (!guard->alive.load(std::memory_order_acquire) || loaded_sid.empty()) return;
         svc->hydrateSessionEvents(loaded_sid, evs);
         std::scoped_lock lk(guard->mu);
         if (guard->alive.load(std::memory_order_acquire) && guard->bridge) {
-          guard->bridge->postUi([this, guard, loaded_sid = std::move(loaded_sid), loaded_gen]() {
+          guard->bridge->postUi([this, guard, loaded_sid = std::move(loaded_sid)]() {
             std::scoped_lock ulk(guard->mu);
             if (!guard->alive.load(std::memory_order_acquire) || !guard->bridge) return;
-            if (cot_requested_sid_ == loaded_sid && cot_requested_gen_ == loaded_gen) {
+            if (cot_requested_sid_ == loaded_sid) {
               cot_ready_sid_ = loaded_sid;
-              cot_ready_gen_ = loaded_gen;
+              if (chat_plugin_gen_) {
+                chat_plugin_gen_->fetch_add(1, std::memory_order_acq_rel);
+              }
             }
             guard->bridge->requestRecompose();
           });

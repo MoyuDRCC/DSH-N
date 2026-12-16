@@ -68,7 +68,7 @@ std::string decodeHtmlEntities(std::string_view raw) {
         auto [p, ec] = std::from_chars(ent.data() + 1, ent.data() + ent.size(), cp, 10);
         ok = (ec == std::errc{} && p == ent.data() + ent.size());
       }
-      if (ok && cp > 0 && cp <= 0x10FFFF) {
+      if (ok && cp > 0 && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF)) {
         if (cp < 0x80) {
           out.push_back(static_cast<char>(cp));
         } else if (cp < 0x800) {
@@ -156,6 +156,32 @@ std::string resolveHrefUrl(std::string_view href, const net::ParsedUrl& base) {
   return origin + dir + std::string(href);
 }
 
+// 扫描标签结束符 '>'，忽略属性值引号（'=' 后）内部的 '>'，避免属性含 '>' 时提前截断标签
+size_t findTagEnd(std::string_view html, size_t lt_pos) noexcept {
+  char quote = '\0';
+  bool expect_val = false;
+  for (size_t k = lt_pos + 1; k < html.size(); ++k) {
+    const char ch = html[k];
+    if (quote != '\0') {
+      if (ch == quote) quote = '\0';
+    } else if (expect_val) {
+      if (ch == '"' || ch == '\'') {
+        quote = ch;
+        expect_val = false;
+      } else if (ch == '>') {
+        return k;
+      } else if (!std::isspace(static_cast<unsigned char>(ch))) {
+        expect_val = false;
+      }
+    } else if (ch == '=') {
+      expect_val = true;
+    } else if (ch == '>') {
+      return k;
+    }
+  }
+  return std::string_view::npos;
+}
+
 // 结构化 HTML 转轻量 Markdown：保留标题层级、超链接、预格式化代码块与列表项
 std::string htmlToMarkdown(std::string_view html, const net::ParsedUrl& base_url) {
   std::string out;
@@ -192,7 +218,7 @@ std::string htmlToMarkdown(std::string_view html, const net::ParsedUrl& base_url
       continue;
     }
     if (html[i] == '<') {
-      const size_t gt = html.find('>', i + 1);
+      const size_t gt = findTagEnd(html, i);
       if (gt == std::string_view::npos) break;
       const std::string_view tag_inner = html.substr(i + 1, gt - (i + 1));
       std::string_view trimmed = tag_inner;
@@ -210,14 +236,14 @@ std::string htmlToMarkdown(std::string_view html, const net::ParsedUrl& base_url
           const bool self_closing = !trimmed.empty() && trimmed.back() == '/';
           i = gt + 1;
           if (!self_closing) {
-            const std::string close_pat = "</" + std::string(st);
+            const std::string close_tag = "/" + std::string(st);
             while (i < html.size()) {
               const size_t next_lt = html.find('<', i);
               if (next_lt == std::string_view::npos) {
                 i = html.size();
                 break;
               }
-              if (matchTagName(html.substr(next_lt + 1), "/" + std::string(st))) {
+              if (matchTagName(html.substr(next_lt + 1), close_tag)) {
                 const size_t close_gt = html.find('>', next_lt + 2);
                 i = (close_gt == std::string_view::npos) ? html.size() : (close_gt + 1);
                 break;
@@ -337,7 +363,27 @@ std::string htmlToMarkdown(std::string_view html, const net::ParsedUrl& base_url
   return utf::normalizePipeBytesToUtf8(out);
 }
 
-// 网页抓取工具：支持流式体积封顶、结构化 HTML->Markdown 提纯与不可信内容前缀标注
+enum class FetchBodyKind : uint8_t { Unsupported, Html, Text };
+
+// 分类响应 Content-Type：仅允许 HTML、text/*、JSON 与 XML，拒绝 PDF/图片/二进制流
+FetchBodyKind classifyContentType(std::string_view raw) noexcept {
+  const size_t semi = raw.find(';');
+  std::string_view mime = (semi == std::string_view::npos) ? raw : raw.substr(0, semi);
+  while (!mime.empty() && std::isspace(static_cast<unsigned char>(mime.front()))) mime.remove_prefix(1);
+  while (!mime.empty() && std::isspace(static_cast<unsigned char>(mime.back()))) mime.remove_suffix(1);
+  std::string lower;
+  lower.reserve(mime.size());
+  for (char c : mime) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+  if (lower == "text/html" || lower == "application/xhtml+xml") return FetchBodyKind::Html;
+  if (lower.starts_with("text/")) return FetchBodyKind::Text;
+  if (lower == "application/json" || lower == "application/xml" ||
+      lower.ends_with("+json") || lower.ends_with("+xml")) {
+    return FetchBodyKind::Text;
+  }
+  return FetchBodyKind::Unsupported;
+}
+
+// 网页抓取工具：支持仅同源重定向、文本类型校验、流式体积封顶与结构化 HTML->Markdown 提纯
 class WebFetchTool final : public agent::ITool {
 public:
   WebFetchTool(std::shared_ptr<net::IHttpTransport> http,
@@ -426,20 +472,36 @@ public:
     req.url = target_url;
     req.headers = {
         {"User-Agent", net::defaultUserAgent()},
-        {"Accept", "text/markdown, text/html, application/xhtml+xml, application/json, text/plain;q=0.9, */*;q=0.8"},
+        {"Accept", "text/html, application/xhtml+xml, text/markdown, text/*;q=0.9, application/json;q=0.8"},
     };
     req.allow_redirects = true;
-    req.same_origin_redirects_only = false;
+    req.same_origin_redirects_only = true;
     req.max_redirects = 5;
     req.enforce_public_ip = block_private_ip_;
     req.block_cloud_metadata = true;
     req.idle_timeout_ms = timeout_ms_;
+
+    // 响应头到达时提前校验 Content-Type 与 Content-Length，避免拉取二进制大文件流
+    bool reject_early = false;
+    req.on_headers = [&](const net::HttpResponseMeta& meta) {
+      if (classifyContentType(meta.headerValue("content-type")) == FetchBodyKind::Unsupported) {
+        reject_early = true;
+        return;
+      }
+      const std::string clen_s = meta.headerValue("content-length");
+      if (!clen_s.empty()) {
+        uint64_t clen = 0;
+        auto [p, ec] = std::from_chars(clen_s.data(), clen_s.data() + clen_s.size(), clen);
+        if (ec == std::errc{} && clen > max_bytes_) reject_early = true;
+      }
+    };
 
     std::string raw_body;
     bool stream_capped = false;
     auto meta_res = http_->sendStream(
         req,
         [&](std::string_view chunk) {
+          if (reject_early) return false;
           if (raw_body.size() >= max_bytes_) {
             stream_capped = true;
             return false;
@@ -458,6 +520,16 @@ public:
       return {"web_fetch blocked/failed [" + meta_res.error().code + "]: " + meta_res.error().message, true};
     }
 
+    const int status = meta_res.value().status_code;
+    const std::string ctype = meta_res.value().headerValue("content-type");
+    const FetchBodyKind body_kind = classifyContentType(ctype);
+    if (body_kind == FetchBodyKind::Unsupported) {
+      return {"WEB_UNSUPPORTED_CONTENT_TYPE: Unsupported content type \"" +
+                  (ctype.empty() ? std::string{"unknown"} : ctype) +
+                  "\". Direct HTTP fetch only supports HTML, text/*, JSON, and XML responses.",
+              true};
+    }
+
     const std::string clen_str = meta_res.value().headerValue("content-length");
     if (!clen_str.empty()) {
       uint64_t clen = 0;
@@ -469,14 +541,19 @@ public:
       }
     }
 
-    const int status = meta_res.value().status_code;
-    const std::string ctype = meta_res.value().headerValue("content-type");
-    const bool is_html = ctype.find("html") != std::string::npos ||
-                         startsCaseFold(raw_body, "<!doctype") ||
-                         startsCaseFold(raw_body, "<html") ||
-                         raw_body.find("<body") != std::string::npos;
+    // 优先使用重定向后的最终 URL 作为相对链接解析基址与返回 url
+    const std::string& effective_url =
+        meta_res.value().final_url.empty() ? target_url : meta_res.value().final_url;
+    net::ParsedUrl base_parsed = parsed.value();
+    if (!meta_res.value().final_url.empty()) {
+      if (auto fp = net::parseHttpUrl(meta_res.value().final_url)) {
+        base_parsed = std::move(fp.value());
+      }
+    }
 
-    std::string body = is_html ? htmlToMarkdown(raw_body, parsed.value())
+    const bool is_html = (body_kind == FetchBodyKind::Html);
+
+    std::string body = is_html ? htmlToMarkdown(raw_body, base_parsed)
                                : utf::normalizePipeBytesToUtf8(raw_body);
 
     bool body_truncated = stream_capped;
@@ -486,7 +563,7 @@ public:
     }
     if (body.empty()) body = "(empty response body)";
 
-    std::string output = "Fetched " + target_url + " (HTTP " + std::to_string(status) + ")\n\n" +
+    std::string output = "Fetched " + effective_url + " (HTTP " + std::to_string(status) + ")\n\n" +
                          std::string(kExternalWebNotice) + "\n\n" + body;
     if (body_truncated) {
       output += "\n\n(Content truncated. Fetch a more specific URL or section for the full text.)";
@@ -496,7 +573,7 @@ public:
         std::move(output),
         false,
         nlohmann::json{{"cardType", "web_fetch"},
-                       {"url", target_url},
+                       {"url", effective_url},
                        {"statusCode", status},
                        {"truncated", body_truncated}},
     };
@@ -508,7 +585,7 @@ public:
         prog_truncated = true;
       }
       tr.program_value = nlohmann::json{
-          {"url", target_url},
+          {"url", effective_url},
           {"statusCode", status},
           {"body", {{"kind", is_html ? "html" : "text"}, {"content", std::move(prog_body)}}},
           {"truncated", prog_truncated},

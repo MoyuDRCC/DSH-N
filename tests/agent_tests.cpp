@@ -281,7 +281,7 @@ void testProviderSerialization() {
   CHECK(got_text == "Hello ");
   CHECK(got_tool_name == "read_file");
   CHECK(got_tool_args.find("a.txt") != std::string::npos);
-  // 对齐原版 pi-ai google-generative-ai.js：output_tokens 包含 candidatesTokenCount(45) + thoughtsTokenCount(12) = 57
+  // 验证 Google Generative AI 用量归集：output_tokens 包含 candidatesTokenCount(45) + thoughtsTokenCount(12) = 57
   CHECK(got_in_tok == 120 && got_out_tok == 57 && got_reason_tok == 12);
   CHECK(got_finish == "tool_calls");
 
@@ -438,7 +438,7 @@ void testSurfacePositionalReplaceAndV4Repair() {
 
 void testPhase2LoopMeterPromptAndCompaction() {
   using namespace dsh;
-  // 1) TokenMeter：验证动态阈值公式（对齐原版 headroomTokens=65536）与服务端 usage 锚点增量计量
+  // 1) TokenMeter：验证动态阈值公式（headroomTokens=65536）与服务端 usage 锚点增量计量
   CHECK(agent::computeAutoCompactTrigger(128000, 8000, 0) == 54464);
   CHECK(agent::computeAutoCompactTrigger(512000, 128000, 0) == 318464);
   CHECK(agent::computeAutoCompactTrigger(128000, 8000, 50000) == 50000);
@@ -485,7 +485,7 @@ void testPhase2LoopMeterPromptAndCompaction() {
   mock->steps.push_back([](const llm::GenerateRequest&, const llm::ChunkCallback&, std::stop_token) {
     return Error::make(ErrorDomain::Llm, "CONTEXT_LENGTH_EXCEEDED", "maximum context length exceeded", false);
   });
-  // 流式摘要调用（复用前缀 KV Cache，校验原版简洁指令与 65536 输出上限）
+  // 流式摘要调用（复用前缀 KV Cache，校验摘要指令与 65536 输出上限）
   mock->steps.push_back([](const llm::GenerateRequest& req, const llm::ChunkCallback& cb, std::stop_token) {
     CHECK(!req.messages.empty());
     CHECK(req.selection.max_tokens == 65536);
@@ -627,41 +627,41 @@ void testFeedbackPersistenceAndAutoApprovalPolicy() {
     return true;
   });
 
-  // 1) auto 模式下安全命令自动放行
+  // 1) auto 模式未挂载 auto-review 插件时严格 fail-closed，普通命令也必须走人工审批
   loop.enqueueMessage("run safe");
   CHECK(loop.runPendingTurns().ok());
-  CHECK(approval_asks == 0);
+  CHECK(approval_asks == 1);
 
-  // 2) auto 模式下高危删除命令触发人工审批
+  // 2) auto 模式下高危删除命令同样触发人工审批
   loop.enqueueMessage("run danger");
-  CHECK(loop.runPendingTurns().ok());
-  CHECK(approval_asks == 1);
-
-  // 3) 对齐原版：WorkspaceWrite + on-request 下普通沙箱命令不弹窗，仅显式提权 sandbox_permissions 才弹窗
-  loop.setApprovalPolicy("on-request");
-  loop.enqueueMessage("run safe sandboxed on-request");
-  CHECK(loop.runPendingTurns().ok());
-  CHECK(approval_asks == 1);
-
-  loop.enqueueMessage("run escalated on-request");
   CHECK(loop.runPendingTurns().ok());
   CHECK(approval_asks == 2);
 
-  // 4) ReadOnly 模式下即使 approval_policy=auto 也必须拦截并人工审批
+  // 3) WorkspaceWrite + on-request 下普通沙箱命令不弹窗，仅显式提权 sandbox_permissions 才弹窗
+  loop.setApprovalPolicy("on-request");
+  loop.enqueueMessage("run safe sandboxed on-request");
+  CHECK(loop.runPendingTurns().ok());
+  CHECK(approval_asks == 2);
+
+  loop.enqueueMessage("run escalated on-request");
+  CHECK(loop.runPendingTurns().ok());
+  CHECK(approval_asks == 3);
+
+  // 4) ReadOnly 模式下即使 approval_policy=auto 也必须 fail-closed 拦截并人工审批
   loop.setSandboxMode(agent::SandboxMode::ReadOnly);
   loop.setApprovalPolicy("auto");
   loop.enqueueMessage("run safe readonly");
   CHECK(loop.runPendingTurns().ok());
-  CHECK(approval_asks == 3);
+  CHECK(approval_asks == 4);
 
   // 5) DangerFullAccess 下即使显式带 sandbox_permissions="danger-full-access" 也无需人工审批直接放行
   loop.setSandboxMode(agent::SandboxMode::DangerFullAccess);
   loop.setApprovalPolicy("on-request");
   loop.enqueueMessage("run danger full-access");
   CHECK(loop.runPendingTurns().ok());
-  CHECK(approval_asks == 3);
+  CHECK(approval_asks == 4);
 
-  // 6) 验证 recordMessageFeedback 原子写入 category/note 及撤回事件（对齐原版 DSH item 结构）
+  // 6) 验证 recordMessageFeedback 原子写入 category/note 及撤回事件结构
   CHECK(loop.recordMessageFeedback("asst-fb-1", -1, {"task-result"}, "missing detail").ok());
   CHECK(loop.recordMessageFeedback("asst-fb-1", 0).ok());
   const auto evs = loop.eventsSnapshot();

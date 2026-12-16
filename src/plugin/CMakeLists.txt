@@ -21,6 +21,7 @@ embed_plugin_binary_asset(CONNECTOR_SKILL_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/r
 embed_plugin_binary_asset(CONNECTOR_SKILL_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/connectors/skills/wecom.md" conn_skill_wecom_md kConnSkillWecomMd)
 embed_plugin_binary_asset(CONNECTOR_SKILL_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/connectors/skills/dingtalk.md" conn_skill_dingtalk_md kConnSkillDingtalkMd)
 embed_plugin_binary_asset(CONNECTOR_SKILL_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/connectors/skills/tencent-meeting.md" conn_skill_tencent_meeting_md kConnSkillTencentMeetingMd)
+embed_plugin_binary_asset(CONNECTOR_SKILL_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/plugins/badge/dsh-badge.png" plugin_badge_png kPluginBadgePng)
 
 add_library(dsh_plugin STATIC
   ${CONNECTOR_SKILL_EMBEDDED_ASSETS}
@@ -48,16 +49,19 @@ add_library(dsh_plugin STATIC
   builtins/official_connectors_plugin.cpp
   builtins/plugin_dev_tools_plugin.cpp
   builtins/subagent_plugin.cpp
+  builtins/web_search_providers.cpp
   builtins/web_search_plugin.cpp
   builtins/core_runtime_plugins.cpp
   builtins/agent_team_tools.cpp
   builtins/auto_review_plugin.cpp
   builtins/worktree_plugin.cpp
+  builtins/session_search_plugin.cpp
   builtins/session_tools_plugins.cpp
   builtins/observability_plugins.cpp
   builtins/timeline_store.cpp
   builtins/timeline_checkpoint.cpp
   builtins/timeline_reports.cpp
+  builtins/timeline_tools.cpp
   builtins/timeline_plugin.cpp
   builtins/terminal_tools_plugin.cpp
   builtins/chat_import_plugin.cpp
@@ -65,10 +69,11 @@ add_library(dsh_plugin STATIC
   builtins/plugin_market_plugin.cpp
   builtins/ssh_plugin.cpp
   builtins/action_cards_plugin.cpp
-  builtins/forge_glab_hosts.cpp
+  builtins/forge_gitlab_client.cpp
   builtins/forge_plugin.cpp
   services/forge_service.cpp
   builtins/browser_use_plugin.cpp
+  builtins/cli_subagents_protocol.cpp
   builtins/cli_subagents_plugin.cpp
   builtins/session_messaging_tools.cpp
   builtins/session_auto_resume_plugin.cpp
@@ -111,12 +116,16 @@ if (DSH_BUILD_DESKTOP)
     desktop/cua/cua_window_watch.cpp
     desktop/cua/cua_border_overlay.cpp
     desktop/cua/cua_virtual_pointer.cpp
+    desktop/visual/agent_feedback_motion.cpp
     desktop/cua/cua_yield_guard.cpp
     desktop/cua/cua_local_backend.cpp
     desktop/cua/cua_rpc_channel.cpp
     desktop/cua/cua_remote_backend.cpp
     desktop/cua/cua_runtime_hub.cpp
+    desktop/audio/deepseek_audio_client.cpp
+    desktop/audio/pcm_audio_player.cpp
     desktop/voice_input_plugin.cpp
+    desktop/read_aloud_plugin.cpp
   )
   add_library(dsh::plugin_desktop ALIAS dsh_plugin_desktop)
 
@@ -131,6 +140,7 @@ if (DSH_BUILD_DESKTOP)
     PUBLIC
       dsh::plugin
     PRIVATE
+      dsh::account
       dsh_compile_flags
   )
 

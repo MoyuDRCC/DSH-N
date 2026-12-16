@@ -32,7 +32,7 @@ struct CuaAppDecisionRow {
   std::string exe_path;
   CuaAppDecisionState state = CuaAppDecisionState::Denied;
   std::vector<std::string> attributes;  // 共享权限属性（aumid:<lower> / exe:<lower>）
-  bool persistent = false;              // 跨会话“始终允许”标记
+  bool persistent = false;              // 跨会话持久化（始终允许 / 始终拒绝）标记
 };
 
 enum class CuaExecutionMode : uint8_t {
@@ -148,6 +148,9 @@ public:
   virtual std::vector<CuaAppDecisionRow> listSessionDecisions(std::string_view session_id) const = 0;
   virtual void revokeApp(std::string_view session_id, std::string_view app_id) = 0;
   virtual void clearRefusal(std::string_view session_id, std::string_view app_id) = 0;
+  // 无会话持久化应用权限只读列表与重置（撤销「始终允许 / 始终拒绝」）
+  virtual std::vector<CuaAppDecisionRow> listSavedAppDecisions() const { return {}; }
+  virtual void resetSavedAppDecision(std::string_view /*app_id*/) {}
   virtual void setUiNotify(std::function<void()> notify) = 0;
 
   // 运行态控制、悬浮画中画与人工接管

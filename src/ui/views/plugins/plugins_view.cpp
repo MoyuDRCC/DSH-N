@@ -16,6 +16,7 @@
 #include <cctype>
 #include <cwctype>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace dsh::ui {
@@ -26,6 +27,7 @@ struct DiscoverFilterState {
   std::string filter = "all";
   std::string source;
   std::string category;
+  std::string label;
   std::string sort = "default";
   bool sort_asc = true;
 };
@@ -80,23 +82,24 @@ void emitPluginBtn(std::wstring_view label, std::function<void()> on_click,
   el::ui::Button(b);
 }
 
-// 内置插件配置固定显示顺序（对齐原版 plugins.item 注册 order：10/20/30/40/50）
+// 内置插件配置固定显示顺序（browser-use 作为第 6 项常驻内置插件）
 int builtinSettingRank(std::string_view id) noexcept {
   if (id == "subagent") return 0;
   if (id == "web-search") return 1;
   if (id == "agent-loop") return 2;
   if (id == "shell") return 3;
   if (id == "computer-use") return 4;
+  if (id == "browser-use") return 5;
   return 100;
 }
 
-// 官方实验性与按需可选插件固定显示顺序（对齐原版 EXTENSION_BUNDLES 排列）
+// 官方实验性与按需可选插件固定显示顺序
 int optionalPluginRank(std::string_view id) noexcept {
   static constexpr std::string_view kOrder[] = {
-      "voice-input", "plugin-market", "auto-review", "forge", "connectors",
+      "voice-input", "read-aloud", "plugin-market", "auto-review", "forge", "connectors",
       "session-inspector", "timeline", "terminal-tools", "cot-translation", "session-search",
-      "session-titles", "badge-skill", "ralph", "session-auto-resume", "subagent-codex", "subagent-claude-code",
-      "browser-use", "sidechat", "deepseek-chat-import",
+      "session-titles", "badge-skill", "ralph", "session-auto-resume", "subagent-claude-code",
+      "subagent-codex", "sidechat",
   };
   for (size_t i = 0; i < std::size(kOrder); ++i) {
     if (kOrder[i] == id) return static_cast<int>(i);
@@ -223,7 +226,7 @@ void renderInstalledPluginGroup(const std::shared_ptr<AppController>& ctrl,
   });
 }
 
-// 按原版三段结构渲染「已安装」标签页（内置配置 / 实验性插件 / 已安装插件含已安装官方连接器）
+// 按三段分组结构渲染「已安装」标签页（内置配置 / 实验性插件 / 已安装插件含已安装官方连接器）
 void renderInstalledTabList(const std::shared_ptr<AppController>& ctrl,
                             const std::vector<plugin::PluginRuntimeInfo>& all_plugins,
                             const DshPalette& pal,
@@ -425,7 +428,7 @@ void renderMarketInstallConfirmModal(const std::shared_ptr<AppController>& ctrl,
             emitPluginBtn(ctrl->tr(L"安装", L"Install"), [ctrl, confirm_install_entry, pid]() mutable {
               confirm_install_entry.set(std::nullopt);
               if (!pid.empty()) ctrl->installMarketPluginUi(pid);
-            }, el::ui::ButtonType::Primary);
+            }, el::ui::ButtonType::Primary, el::ControlSize::Md, target != nullptr && !target->compatible);
           });
         });
   });
@@ -433,6 +436,7 @@ void renderMarketInstallConfirmModal(const std::shared_ptr<AppController>& ctrl,
 
 // 渲染「发现」插件市场标签页（0 源引导 + 多源筛选 + 分类胶囊 + 排序与升降序 + 索引源弹窗）
 void renderDiscoverTab(const std::shared_ptr<AppController>& ctrl,
+                       const std::vector<plugin::PluginRuntimeInfo>& all_plugins,
                        const DshPalette& pal,
                        el::State<PluginViewRoute> route,
                        el::State<std::string> active_tab,
@@ -442,6 +446,7 @@ void renderDiscoverTab(const std::shared_ptr<AppController>& ctrl,
   auto msvc = ctrl->pluginManager().services().get<plugin::PluginMarketService>();
   if (!msvc) return;
   const auto msnap = msvc->snapshot();
+  if (!msnap->fetching && !msnap->registry_urls.empty()) msvc->ensureFreshAsync();
   const bool en = ctrl->isEnglish();
   const DiscoverFilterState df = df_state.get();
 
@@ -478,15 +483,19 @@ void renderDiscoverTab(const std::shared_ptr<AppController>& ctrl,
                     [msvc]() { msvc->refreshCatalogAsync(); }, el::ui::ButtonType::Default, el::ControlSize::Sm, msnap->fetching);
     });
 
-    std::vector<std::string> categories;
+    std::vector<std::string> categories, labels;
     for (const auto& entry : msnap->entries) {
       for (const auto& cat : extractEntryCategories(entry)) {
         if (std::find(categories.begin(), categories.end(), cat) == categories.end()) categories.push_back(cat);
       }
+      for (const auto& lb : entry.labels) {
+        if (!lb.empty() && std::find(labels.begin(), labels.end(), lb) == labels.end()) labels.push_back(lb);
+      }
     }
-    std::string cur_src = df.source, cur_cat = df.category;
+    std::string cur_src = df.source, cur_cat = df.category, cur_lbl = df.label;
     if (!cur_src.empty() && std::find(msnap->registry_urls.begin(), msnap->registry_urls.end(), cur_src) == msnap->registry_urls.end()) cur_src.clear();
     if (!cur_cat.empty() && std::find(categories.begin(), categories.end(), cur_cat) == categories.end()) cur_cat.clear();
+    if (!cur_lbl.empty() && std::find(labels.begin(), labels.end(), cur_lbl) == labels.end()) cur_lbl.clear();
 
     el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
       el::ui::Row(el::Mod().gapSize(6.f).alignItems(el::Align::Center), [&]() {
@@ -504,7 +513,13 @@ void renderDiscoverTab(const std::shared_ptr<AppController>& ctrl,
       if (msnap->registry_urls.size() > 1) {
         el::ui::Key(fnv1a64("discover:src_select"), [&]() {
           std::vector<el::ui::SelectOption> opts = {{std::wstring(ctrl->tr(L"全部来源", L"All sources")), L""}};
-          for (const auto& u : msnap->registry_urls) opts.push_back({shortenRegistryLabel(u), utf::utf8ToWide(u)});
+          for (const auto& u : msnap->registry_urls) {
+            std::wstring lbl = shortenRegistryLabel(u);
+            for (const auto& sm : msnap->source_metas) {
+              if (sm.url == u && !sm.title.empty()) { lbl = utf::utf8ToWide(sm.title); break; }
+            }
+            opts.push_back({std::move(lbl), utf::utf8ToWide(u)});
+          }
           el::ui::SelectProps sp; sp.options = &opts; sp.value = utf::utf8ToWide(cur_src); sp.size = el::ControlSize::Sm;
           sp.onChange = [df_state](std::wstring v) mutable {
             updateDiscover(df_state, [&](DiscoverFilterState& s) { s.source = utf::wideToUtf8(v); });
@@ -560,8 +575,29 @@ void renderDiscoverTab(const std::shared_ptr<AppController>& ctrl,
         }
       });
     }
+    if (!labels.empty()) {
+      el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center).wrapItems(true), [&]() {
+        renderFilterPill(ctrl->tr(L"全部标签", L"All labels"), cur_lbl.empty(), pal, [df_state]() mutable {
+          updateDiscover(df_state, [](DiscoverFilterState& s) { s.label.clear(); });
+        });
+        for (const auto& lb : labels) {
+          el::ui::Key(fnv1a64("mkt_lbl:" + lb), [&]() {
+            renderFilterPill(L"#" + utf::utf8ToWide(lb), cur_lbl == lb, pal, [df_state, lb]() mutable {
+              updateDiscover(df_state, [&](DiscoverFilterState& s) { s.label = (s.label == lb) ? std::string{} : lb; });
+            });
+          });
+        }
+      });
+    }
 
     if (!msnap->last_error.empty()) renderViewText(utf::utf8ToWide(msnap->last_error), 12.5f, 400, el::Tk::kColorDanger);
+
+    // 复用已拉取的插件列表构建 O(1) 已安装 ID 集合，避免逐行加锁查询并深拷贝 PluginRuntimeInfo
+    std::unordered_set<std::string_view> installed_ids;
+    installed_ids.reserve(all_plugins.size());
+    for (const auto& p : all_plugins) {
+      installed_ids.insert(p.manifest.id);
+    }
 
     struct MarketRowItem {
       const plugin::MarketCatalogEntry* entry = nullptr;
@@ -573,20 +609,27 @@ void renderDiscoverTab(const std::shared_ptr<AppController>& ctrl,
     std::vector<MarketRowItem> shown;
     for (size_t idx = 0; idx < msnap->entries.size(); ++idx) {
       const auto& entry = msnap->entries[idx];
-      const bool installed = ctrl->pluginManager().getPluginInfo(entry.id).has_value();
+      const bool installed = installed_ids.contains(entry.id);
       if ((df.filter == "available" && installed) || (df.filter == "installed" && !installed)) continue;
       if (!cur_src.empty() && entry.source_registry != cur_src) continue;
       if (!cur_cat.empty()) {
         const auto cats = extractEntryCategories(entry);
         if (std::find(cats.begin(), cats.end(), cur_cat) == cats.end()) continue;
       }
+      if (!cur_lbl.empty() && std::find(entry.labels.begin(), entry.labels.end(), cur_lbl) == entry.labels.end()) {
+        continue;
+      }
       if (!df.query.empty()) {
-        const bool hit = containsInsensitiveW(utf::utf8ToWide(entry.name_zh), df.query) ||
-                         containsInsensitiveW(utf::utf8ToWide(entry.name_en), df.query) ||
-                         containsInsensitiveW(utf::utf8ToWide(entry.desc_zh), df.query) ||
-                         containsInsensitiveW(utf::utf8ToWide(entry.desc_en), df.query) ||
-                         containsInsensitiveW(utf::utf8ToWide(entry.author), df.query) ||
-                         containsInsensitiveW(utf::utf8ToWide(entry.id), df.query);
+        bool hit = containsInsensitiveW(utf::utf8ToWide(entry.name_zh), df.query) ||
+                   containsInsensitiveW(utf::utf8ToWide(entry.name_en), df.query) ||
+                   containsInsensitiveW(utf::utf8ToWide(entry.desc_zh), df.query) ||
+                   containsInsensitiveW(utf::utf8ToWide(entry.desc_en), df.query) ||
+                   containsInsensitiveW(utf::utf8ToWide(entry.author), df.query) ||
+                   containsInsensitiveW(utf::utf8ToWide(entry.id), df.query);
+        for (const auto& lb : entry.labels) {
+          if (hit) break;
+          hit = containsInsensitiveW(utf::utf8ToWide(lb), df.query);
+        }
         if (!hit) continue;
       }
       const std::wstring title_w = utf::utf8ToWide(en ? entry.name_en : entry.name_zh);
@@ -608,7 +651,8 @@ void renderDiscoverTab(const std::shared_ptr<AppController>& ctrl,
     });
 
     if (shown.empty()) {
-      const bool has_filter = !df.query.empty() || df.filter != "all" || !cur_src.empty() || !cur_cat.empty();
+      const bool has_filter =
+          !df.query.empty() || df.filter != "all" || !cur_src.empty() || !cur_cat.empty() || !cur_lbl.empty();
       renderViewText(
           !has_filter ? ctrl->tr(L"当前索引源暂无可用插件，可点击「刷新索引」或「管理索引源」配置。",
                                  L"No plugins available in current registry. Refresh or configure sources.")
@@ -640,23 +684,32 @@ void renderDiscoverTab(const std::shared_ptr<AppController>& ctrl,
               [&]() {
                 renderPluginArtworkTile(entry->id, icon, pal, 48.f, 36.f, 16.f);
                 el::ui::Column(el::Mod().growWeight(1.f).gapSize(3.f), [&]() {
-                  renderViewText(title, 14.f, 500, el::Tk::kColorTextPrimary, {}, false, true);
+                  el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
+                    renderViewText(title, 14.f, 500, el::Tk::kColorTextPrimary, {}, false, true);
+                    if (!entry->compatible) {
+                      renderPluginStatusTag(ctrl->tr(L"不兼容", L"Incompatible"), PluginTagTone::Warning, pal);
+                    }
+                  });
                   renderViewText(desc, 13.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth(), false, true);
                   renderViewText(meta, 11.5f, 400, el::Tk::kColorTextPlaceholder);
                 });
                 el::ui::Box(el::Mod().alignItems(el::Align::Center), &stopRowClickBubble, [&]() {
+                  const bool install_disabled = !installed && !entry->compatible;
                   emitPluginBtn(
                       installed ? ctrl->tr(L"已安装", L"Installed") : ctrl->tr(L"安装", L"Install"),
-                      [ctrl, route, active_tab, confirm_install_entry, entry_copy = *entry, installed]() mutable {
+                      [ctrl, route, active_tab, confirm_install_entry, msnap, raw_idx = item.raw_index, installed]() mutable {
+                        if (!msnap || raw_idx >= msnap->entries.size()) return;
+                        const auto& target = msnap->entries[raw_idx];
                         if (installed) {
                           if (auto conn = ctrl->connectorsController()) conn->clearActivationPrompt();
                           active_tab.set("installed");
-                          route.set({PluginViewRoute::Kind::PackageDetail, entry_copy.id, false, "discover"});
-                        } else {
-                          confirm_install_entry.set(std::move(entry_copy));
+                          route.set({PluginViewRoute::Kind::PackageDetail, target.id, false, "discover"});
+                        } else if (target.compatible) {
+                          confirm_install_entry.set(target);
                         }
                       },
-                      installed ? el::ui::ButtonType::Text : el::ui::ButtonType::Default, el::ControlSize::Sm);
+                      installed ? el::ui::ButtonType::Text : el::ui::ButtonType::Default,
+                      el::ControlSize::Sm, install_disabled);
                 });
               },
               pal.bg_active, true);
@@ -759,9 +812,10 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
   PluginViewRoute cur_route = route.get();
   std::string cur_tab = active_tab.get();
 
-  // 详情页存活校验：已卸载、隐藏管理入口或未安装的官方连接器立即安全回退至列表页
+  // 详情页与子组件详情页存活校验：已卸载、隐藏管理入口或未安装的官方连接器立即安全回退至列表页
   const plugin::PluginRuntimeInfo* open_pkg = nullptr;
-  if (cur_route.kind == PluginViewRoute::Kind::PackageDetail) {
+  if (cur_route.kind == PluginViewRoute::Kind::PackageDetail ||
+      cur_route.kind == PluginViewRoute::Kind::RowDetail) {
     for (const auto& p : all_plugins) {
       if (p.manifest.id == cur_route.target_id && !p.manifest.hidden_from_manager &&
           (!p.manifest.official_connector || p.installed)) {
@@ -775,8 +829,8 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
         active_tab.set(cur_route.return_tab);
         cur_tab = cur_route.return_tab;
       }
-      route.set({PluginViewRoute::Kind::List, {}, false, {}});
-      cur_route = {PluginViewRoute::Kind::List, {}, false, {}};
+      route.set({PluginViewRoute::Kind::List, {}, false, {}, {}});
+      cur_route = {PluginViewRoute::Kind::List, {}, false, {}, {}};
     }
   }
 
@@ -812,7 +866,8 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
         hp.show_connectors_tab = show_connectors_tab;
         hp.show_market_tab = show_market_tab;
         hp.active_tab = cur_tab;
-        hp.has_active_install_task = conn && conn->isInstallPending();
+        hp.refreshing = ctrl->isRefreshingPlugins();
+        hp.has_active_install_task = (conn && conn->isInstallPending()) || ctrl->isExternalPluginInstalling();
         hp.creator_available =
             agent::AgentPresetRegistry::shared().isHealthySelectable("cordis", ctrl->config().show_code_work_view) ||
             agent::AgentPresetRegistry::shared().isHealthySelectable("creator", ctrl->config().show_code_work_view);
@@ -848,7 +903,8 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
     const std::string scroll_key =
         (cur_route.kind == PluginViewRoute::Kind::List)
             ? ("plugins_scroll:list:" + cur_tab)
-            : ("plugins_scroll:sub:" + std::to_string(static_cast<int>(cur_route.kind)) + ":" + cur_route.target_id);
+            : ("plugins_scroll:sub:" + std::to_string(static_cast<int>(cur_route.kind)) + ":" +
+               cur_route.target_id + ":" + cur_route.row_id);
 
     el::ui::Key(fnv1a64(scroll_key), [&]() {
       const float scroll_top_pad =
@@ -865,6 +921,12 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
       el::ui::Scroll(std::move(sp), el::Mod().fillMaxWidth().growWeight(1.f), [&]() {
         el::ui::Column(el::Mod().fillMaxWidth().padding(24.f, scroll_top_pad, 24.f, 48.f), [&]() {
           renderCenteredColumn(ctrl, 960.f, 48.f, 28.f, [&]() {
+            if (cur_route.kind == PluginViewRoute::Kind::RowDetail && open_pkg) {
+              el::ui::Key(fnv1a64("plugins_route:row_detail:" + open_pkg->manifest.id + ":" + cur_route.row_id), [&]() {
+                renderPluginRowDetailPage(ctrl, *open_pkg, cur_route.row_id, pal, route, active_tab);
+              });
+              return;
+            }
             if (cur_route.kind == PluginViewRoute::Kind::PackageDetail && open_pkg) {
               el::ui::Key(fnv1a64("plugins_route:pkg_detail"), [&]() {
                 renderPluginDetailPage(ctrl, *open_pkg, pal, route, active_tab, confirm_uninstall_id);
@@ -933,7 +995,7 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
             }
             if (cur_tab == "discover" && show_market_tab) {
               el::ui::Key(fnv1a64("plugins_route:discover"), [&]() {
-                renderDiscoverTab(ctrl, pal, route, active_tab, discover_filter, confirm_install_entry, sources_modal_open);
+                renderDiscoverTab(ctrl, all_plugins, pal, route, active_tab, discover_filter, confirm_install_entry, sources_modal_open);
               });
               return;
             }
@@ -955,8 +1017,13 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
 
     // 卸载弹窗分流：记住最近待卸载归属，避免关闭弹窗瞬间切换组件打断退场动画
     if (const std::string uninstall_pid = confirm_uninstall_id.get(); !uninstall_pid.empty()) {
-      const auto info = ctrl->pluginManager().getPluginInfo(uninstall_pid);
-      const bool is_off = info.has_value() && info->manifest.official_connector;
+      bool is_off = false;
+      for (const auto& p : all_plugins) {
+        if (p.manifest.id == uninstall_pid) {
+          is_off = p.manifest.official_connector;
+          break;
+        }
+      }
       if (last_uninstall_official.peek() != is_off) last_uninstall_official.mutate() = is_off;
     }
     el::ui::Key(fnv1a64("host_uninstall_modal"), [&]() {

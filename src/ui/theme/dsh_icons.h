@@ -72,6 +72,7 @@ enum class DshIcon : uint8_t {
   Eye,
   EyeOff,
   WrapLines,
+  NowrapLines,
   DragHandle,
   ArrowDown,
   ChevronUp,
@@ -139,8 +140,8 @@ void paintDshIcon(DshIcon icon, el::Canvas& cv, const el::Rect& r, el::Color col
 void renderDshIcon(DshIcon icon, float size, el::Color color);
 void renderAccountAvatarBadge(std::wstring_view local_avatar_path, float size, bool dark_theme);
 void renderContextRing(int percent, float size, el::Color track_color, el::Color fill_color);
-void paintFileTypeIcon(std::wstring_view path, el::Canvas& cv, const el::Rect& r);
-void renderFileTypeBadge(std::wstring_view path, float size = 28.f);
+void paintFileTypeIcon(std::wstring_view path, el::Canvas& cv, const el::Rect& r, bool muted = false);
+void renderFileTypeBadge(std::wstring_view path, float size = 28.f, bool muted = false);
 void renderFileTreeIcon(std::wstring_view path, float size = 15.f);
 std::wstring_view guessFileIconName(std::wstring_view path) noexcept;
 el::Color guessFileIconColor(std::wstring_view path) noexcept;

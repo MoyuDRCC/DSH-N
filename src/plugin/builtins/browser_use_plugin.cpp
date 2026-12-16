@@ -43,6 +43,7 @@ constexpr std::string_view kBrowserPromptGuidance =
 
 struct BrowserUseConfig {
   bool auto_open_dock = true;
+  bool visual_effects = true;
   std::vector<std::string> allowed_domains;
   int64_t timeout_ms = 30'000;
 };
@@ -100,6 +101,7 @@ BrowserUseConfig parseBrowserUseConfig(const nlohmann::json& j) {
   BrowserUseConfig cfg;
   if (!j.is_object()) return cfg;
   cfg.auto_open_dock = llm::jsonBoolOr(j, "auto_open_dock", true);
+  cfg.visual_effects = llm::jsonBoolOr(j, "visual_effects", true);
   if (const auto it = j.find("allowed_domains"); it != j.end()) {
     cfg.allowed_domains = parseDomainAllowlist(*it);
   }
@@ -147,11 +149,9 @@ std::vector<uint8_t> decodeBase64Bytes(std::string_view in) {
   static constexpr std::array<int8_t, 256> kTable = []() {
     std::array<int8_t, 256> t{};
     t.fill(-1);
-    for (int i = 0; i < 26; ++i) t[static_cast<size_t>('A' + i)] = static_cast<int8_t>(i);
-    for (int i = 0; i < 26; ++i) t[static_cast<size_t>('a' + i)] = static_cast<int8_t>(26 + i);
+    for (int i = 0; i < 26; ++i) { t[static_cast<size_t>('A' + i)] = static_cast<int8_t>(i); t[static_cast<size_t>('a' + i)] = static_cast<int8_t>(26 + i); }
     for (int i = 0; i < 10; ++i) t[static_cast<size_t>('0' + i)] = static_cast<int8_t>(52 + i);
-    t[static_cast<size_t>('+')] = 62;
-    t[static_cast<size_t>('/')] = 63;
+    t[static_cast<size_t>('+')] = 62; t[static_cast<size_t>('/')] = 63;
     return t;
   }();
   std::vector<uint8_t> out;
@@ -164,24 +164,19 @@ std::vector<uint8_t> decodeBase64Bytes(std::string_view in) {
     if (d < 0) continue;
     val = (val << 6) | d;
     bits += 6;
-    if (bits >= 0) {
-      out.push_back(static_cast<uint8_t>((val >> bits) & 0xFF));
-      bits -= 8;
-    }
+    if (bits >= 0) { out.push_back(static_cast<uint8_t>((val >> bits) & 0xFF)); bits -= 8; }
   }
   return out;
 }
 
 bool readPngDimensions(const std::vector<uint8_t>& png, int& out_w, int& out_h) noexcept {
   static constexpr uint8_t kSig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-  if (png.size() < 24) return false;
-  for (size_t i = 0; i < 8; ++i) if (png[i] != kSig[i]) return false;
+  if (png.size() < 24 || !std::equal(std::begin(kSig), std::end(kSig), png.begin())) return false;
   auto be32 = [&](size_t off) -> uint32_t {
     return (static_cast<uint32_t>(png[off]) << 24) | (static_cast<uint32_t>(png[off + 1]) << 16) |
            (static_cast<uint32_t>(png[off + 2]) << 8) | static_cast<uint32_t>(png[off + 3]);
   };
-  out_w = static_cast<int>(be32(16));
-  out_h = static_cast<int>(be32(20));
+  out_w = static_cast<int>(be32(16)); out_h = static_cast<int>(be32(20));
   return out_w > 0 && out_h > 0;
 }
 
@@ -203,18 +198,14 @@ std::optional<CdpKeySpec> resolveCdpKeyToken(std::string_view raw) {
   if (low.empty()) return std::nullopt;
   struct NamedKey { const char* alias; const char* key; const char* code; int vk; const char* text; };
   static constexpr NamedKey kNamed[] = {
-      {"enter", "Enter", "Enter", 13, "\r"},       {"return", "Enter", "Enter", 13, "\r"},
-      {"tab", "Tab", "Tab", 9, ""},                {"escape", "Escape", "Escape", 27, ""},
-      {"esc", "Escape", "Escape", 27, ""},         {"backspace", "Backspace", "Backspace", 8, ""},
-      {"delete", "Delete", "Delete", 46, ""},      {"del", "Delete", "Delete", 46, ""},
-      {"space", " ", "Space", 32, " "},            {"arrowup", "ArrowUp", "ArrowUp", 38, ""},
-      {"up", "ArrowUp", "ArrowUp", 38, ""},        {"arrowdown", "ArrowDown", "ArrowDown", 40, ""},
-      {"down", "ArrowDown", "ArrowDown", 40, ""},  {"arrowleft", "ArrowLeft", "ArrowLeft", 37, ""},
-      {"left", "ArrowLeft", "ArrowLeft", 37, ""},  {"arrowright", "ArrowRight", "ArrowRight", 39, ""},
-      {"right", "ArrowRight", "ArrowRight", 39, ""}, {"home", "Home", "Home", 36, ""},
-      {"end", "End", "End", 35, ""},               {"pageup", "PageUp", "PageUp", 33, ""},
-      {"pgup", "PageUp", "PageUp", 33, ""},        {"pagedown", "PageDown", "PageDown", 34, ""},
-      {"pgdn", "PageDown", "PageDown", 34, ""},
+      {"enter", "Enter", "Enter", 13, "\r"}, {"return", "Enter", "Enter", 13, "\r"}, {"tab", "Tab", "Tab", 9, ""},
+      {"escape", "Escape", "Escape", 27, ""}, {"esc", "Escape", "Escape", 27, ""}, {"backspace", "Backspace", "Backspace", 8, ""},
+      {"delete", "Delete", "Delete", 46, ""}, {"del", "Delete", "Delete", 46, ""}, {"space", " ", "Space", 32, " "},
+      {"arrowup", "ArrowUp", "ArrowUp", 38, ""}, {"up", "ArrowUp", "ArrowUp", 38, ""}, {"arrowdown", "ArrowDown", "ArrowDown", 40, ""},
+      {"down", "ArrowDown", "ArrowDown", 40, ""}, {"arrowleft", "ArrowLeft", "ArrowLeft", 37, ""}, {"left", "ArrowLeft", "ArrowLeft", 37, ""},
+      {"arrowright", "ArrowRight", "ArrowRight", 39, ""}, {"right", "ArrowRight", "ArrowRight", 39, ""}, {"home", "Home", "Home", 36, ""},
+      {"end", "End", "End", 35, ""}, {"pageup", "PageUp", "PageUp", 33, ""}, {"pgup", "PageUp", "PageUp", 33, ""},
+      {"pagedown", "PageDown", "PageDown", 34, ""}, {"pgdn", "PageDown", "PageDown", 34, ""},
   };
   for (const auto& nk : kNamed) {
     if (low == nk.alias) return CdpKeySpec{nk.key, nk.code, nk.vk, nk.text, false};
@@ -236,14 +227,12 @@ std::optional<CdpKeySpec> resolveCdpKeyToken(std::string_view raw) {
     // 标准美式键盘 OEM 虚拟键码映射，避免 '.'/'-'/',' 被误转为 VK_DELETE/VK_INSERT
     struct OemKey { char ch; const char* code; int vk; };
     static constexpr OemKey kOem[] = {
-        {'-', "Minus", 189}, {'_', "Minus", 189}, {'=', "Equal", 187}, {'+', "Equal", 187},
-        {'[', "BracketLeft", 219}, {'{', "BracketLeft", 219}, {']', "BracketRight", 221}, {'}', "BracketRight", 221},
-        {'\\', "Backslash", 220}, {'|', "Backslash", 220}, {';', "Semicolon", 186}, {':', "Semicolon", 186},
-        {'\'', "Quote", 222}, {'"', "Quote", 222}, {',', "Comma", 188}, {'<', "Comma", 188},
-        {'.', "Period", 190}, {'>', "Period", 190}, {'/', "Slash", 191}, {'?', "Slash", 191},
-        {'`', "Backquote", 192}, {'~', "Backquote", 192}, {'!', "Digit1", 49}, {'@', "Digit2", 50},
-        {'#', "Digit3", 51}, {'$', "Digit4", 52}, {'%', "Digit5", 53}, {'^', "Digit6", 54},
-        {'&', "Digit7", 55}, {'*', "Digit8", 56}, {'(', "Digit9", 57}, {')', "Digit0", 48},
+        {'-', "Minus", 189}, {'_', "Minus", 189}, {'=', "Equal", 187}, {'+', "Equal", 187}, {'[', "BracketLeft", 219}, {'{', "BracketLeft", 219},
+        {']', "BracketRight", 221}, {'}', "BracketRight", 221}, {'\\', "Backslash", 220}, {'|', "Backslash", 220}, {';', "Semicolon", 186}, {':', "Semicolon", 186},
+        {'\'', "Quote", 222}, {'"', "Quote", 222}, {',', "Comma", 188}, {'<', "Comma", 188}, {'.', "Period", 190}, {'>', "Period", 190},
+        {'/', "Slash", 191}, {'?', "Slash", 191}, {'`', "Backquote", 192}, {'~', "Backquote", 192}, {'!', "Digit1", 49}, {'@', "Digit2", 50},
+        {'#', "Digit3", 51}, {'$', "Digit4", 52}, {'%', "Digit5", 53}, {'^', "Digit6", 54}, {'&', "Digit7", 55}, {'*', "Digit8", 56},
+        {'(', "Digit9", 57}, {')', "Digit0", 48},
     };
     for (const auto& k : kOem) if (k.ch == c) return CdpKeySpec{std::string(1, c), k.code, k.vk, std::string(1, c), false};
   }
@@ -316,7 +305,7 @@ constexpr const char* kSnapshotScriptTemplate = R"JS((() => {
   return JSON.stringify({ url: location.href, title: document.title || '', viewport: { width: window.innerWidth, height: window.innerHeight }, scroll: { x: Math.round(window.scrollX), y: Math.round(window.scrollY), maxY: Math.max(0, (document.documentElement.scrollHeight || 0) - window.innerHeight) }, refCount: seq, truncated: truncated, text: lines.join('\n') });
 })())JS";
 
-// 按 ref 或 CSS selector 定位元素：滚入祖先与自身视口，使用可见行盒中心并累加 iframe 边框/内边距偏移
+// 按 ref 或 CSS selector 定位元素：滚入祖先与自身视口，返回可见行盒中心、矩形与语义标签（含 iframe 偏移）
 std::string buildLocateElementScript(std::string_view ref, std::string_view selector, bool do_focus) {
   nlohmann::json params = {{"ref", std::string(ref)}, {"selector", std::string(selector)}, {"focus", do_focus}};
   return "((p) => {"
@@ -340,7 +329,10 @@ std::string buildLocateElementScript(std::string_view ref, std::string_view sele
          "if (el.getClientRects) { for (const cr of el.getClientRects()) { if (cr.width>0.5 && cr.height>0.5) { r=cr; break; } } }"
          "if (r.width<=0 || r.height<=0) return JSON.stringify({ok:false,error:'Target element is not visible'});"
          "if (p.focus) { try { el.focus(); } catch (_) {} }"
-         "return JSON.stringify({ok:true,x:Math.round(ox+r.left+r.width/2),y:Math.round(oy+r.top+r.height/2)});"
+         "const rawLb=(el.getAttribute&&el.getAttribute('aria-label'))||(el.innerText||el.textContent||'')||(el.getAttribute&&(el.getAttribute('placeholder')||el.getAttribute('title')||el.getAttribute('alt')))||'';"
+         "const lb=String(rawLb).replace(/\\s+/g,' ').trim().slice(0,32);"
+         "return JSON.stringify({ok:true,x:Math.round(ox+r.left+r.width/2),y:Math.round(oy+r.top+r.height/2),"
+         "rx:Math.round(ox+r.left),ry:Math.round(oy+r.top),rw:Math.round(r.width),rh:Math.round(r.height),label:lb});"
          "})(" +
          params.dump() + ")";
 }
@@ -436,34 +428,23 @@ Result<void> dispatchCdpKeyChord(DockBrowserBridgeService& bridge, std::string_v
   }
 
   nlohmann::json down = {{"type", (text_val.empty() || has_cmd_mod) ? "rawKeyDown" : "keyDown"},
-                         {"key", key_val},
-                         {"windowsVirtualKeyCode", spec->vk},
-                         {"nativeVirtualKeyCode", spec->vk},
-                         {"modifiers", modifiers}};
+                         {"key", key_val}, {"windowsVirtualKeyCode", spec->vk},
+                         {"nativeVirtualKeyCode", spec->vk}, {"modifiers", modifiers}};
   if (!spec->code.empty()) down["code"] = spec->code;
-  if (!text_val.empty() && !has_cmd_mod) {
-    down["text"] = text_val;
-    down["unmodifiedText"] = text_val;
-  }
+  if (!text_val.empty() && !has_cmd_mod) { down["text"] = text_val; down["unmodifiedText"] = text_val; }
   // 附带 Chromium 编辑命令，确保离屏 WebView2 中 Ctrl+A/C/V/X/Z/Y 稳定生效
   if ((modifiers & 2) != 0 && (modifiers & (1 | 4)) == 0 && key_val.size() == 1) {
     const char lk = static_cast<char>(std::tolower(static_cast<unsigned char>(key_val[0])));
-    if (lk == 'a') down["commands"] = nlohmann::json::array({"selectAll"});
-    else if (lk == 'c') down["commands"] = nlohmann::json::array({"copy"});
-    else if (lk == 'v') down["commands"] = nlohmann::json::array({"paste"});
-    else if (lk == 'x') down["commands"] = nlohmann::json::array({"cut"});
-    else if (lk == 'z') down["commands"] = nlohmann::json::array({shift_on ? "redo" : "undo"});
-    else if (lk == 'y') down["commands"] = nlohmann::json::array({"redo"});
+    const char* cmd = (lk == 'a') ? "selectAll" : (lk == 'c') ? "copy" : (lk == 'v') ? "paste"
+                    : (lk == 'x') ? "cut" : (lk == 'z') ? (shift_on ? "redo" : "undo")
+                    : (lk == 'y') ? "redo" : nullptr;
+    if (cmd) down["commands"] = nlohmann::json::array({cmd});
   }
-  if (auto r1 = bridge.callCdp(session_id, tab_id, "Input.dispatchKeyEvent", down.dump(), timeout_ms, stop); !r1) {
-    return r1.error();
-  }
+  if (auto r1 = bridge.callCdp(session_id, tab_id, "Input.dispatchKeyEvent", down.dump(), timeout_ms, stop); !r1) return r1.error();
   nlohmann::json up = {{"type", "keyUp"}, {"key", key_val}, {"windowsVirtualKeyCode", spec->vk},
                        {"nativeVirtualKeyCode", spec->vk}, {"modifiers", modifiers}};
   if (!spec->code.empty()) up["code"] = spec->code;
-  if (auto r2 = bridge.callCdp(session_id, tab_id, "Input.dispatchKeyEvent", up.dump(), timeout_ms, stop); !r2) {
-    return r2.error();
-  }
+  if (auto r2 = bridge.callCdp(session_id, tab_id, "Input.dispatchKeyEvent", up.dump(), timeout_ms, stop); !r2) return r2.error();
   return Result<void>::success();
 }
 
@@ -539,15 +520,42 @@ private:
   ExecFn fn_;
 };
 
+void emitVisualCue(DockBrowserBridgeService& bridge,
+                   const BrowserUseConfig& cfg,
+                   const agent::ToolExecutionContext& ctx,
+                   std::string_view tab_id,
+                   const BrowserVisualCue& cue) {
+  if (!cfg.visual_effects) return;
+  bridge.reportVisualCue(ctx.session_id, tab_id, cue, ctx.stop);
+}
+
+std::string shortHostLabel(std::string_view raw_url) {
+  if (auto p = net::parseHttpUrl(raw_url); p && !p->host.empty()) return p->host;
+  return utf::capUtf8Prefix(raw_url, 28);
+}
+
 agent::ToolResult execNavigate(BrowserPluginState& st, const nlohmann::json& args, const agent::ToolExecutionContext& ctx) {
   auto bridge = requireBridgeAndSession(st, ctx);
   if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
   const auto cfg = st.config();
   auto valid_url = validateBrowserUrl(llm::jsonStrOr(args, "url"), cfg);
   if (!valid_url) return {valid_url.error().code + ": " + valid_url.error().message, true};
-  auto res = (*bridge)->navigate(ctx.session_id, llm::jsonStrOr(args, "tab_id"), *valid_url,
+  const std::string req_tab = llm::jsonStrOr(args, "tab_id");
+  {
+    BrowserVisualCue pre_cue;
+    pre_cue.action = BrowserVisualAction::Navigate;
+    pre_cue.label = shortHostLabel(*valid_url);
+    emitVisualCue(**bridge, cfg, ctx, req_tab, pre_cue);
+  }
+  auto res = (*bridge)->navigate(ctx.session_id, req_tab, *valid_url,
                                  cfg.auto_open_dock, cfg.timeout_ms, ctx.stop);
   if (!res) return {res.error().code + ": " + res.error().message, true};
+  {
+    BrowserVisualCue cue;
+    cue.action = BrowserVisualAction::Navigate;
+    cue.label = shortHostLabel(res->url.empty() ? *valid_url : res->url);
+    emitVisualCue(**bridge, cfg, ctx, res->tab_id, cue);
+  }
   // 重定向落地后二次校验最终 URL，防止通过 302 绕过域名白名单或云元数据限制
   if (auto policy = validatePageUrlPolicy(res->url, cfg); !policy) {
     return {policy.error().code + ": Redirected to blocked URL (" + res->url + "): " + policy.error().message, true};
@@ -560,12 +568,18 @@ agent::ToolResult execSnapshot(BrowserPluginState& st, const nlohmann::json& arg
   auto bridge = requireBridgeAndSession(st, ctx);
   if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
   const auto cfg = st.config();
+  const std::string tab_id = llm::jsonStrOr(args, "tab_id");
+  {
+    BrowserVisualCue cue;
+    cue.action = BrowserVisualAction::Snapshot;
+    emitVisualCue(**bridge, cfg, ctx, tab_id, cue);
+  }
   const int max_chars = std::clamp<int>(static_cast<int>(llm::jsonIntOr(args, "max_chars", 16000)), 1000, 48000);
   std::string script(kSnapshotScriptTemplate);
   if (const size_t p = script.find("__MAX_CHARS__"); p != std::string::npos) {
     script.replace(p, 13, std::to_string(max_chars));
   }
-  auto res = (*bridge)->evalJs(ctx.session_id, llm::jsonStrOr(args, "tab_id"), script, cfg.timeout_ms, ctx.stop);
+  auto res = (*bridge)->evalJs(ctx.session_id, tab_id, script, cfg.timeout_ms, ctx.stop);
   if (!res) return {res.error().code + ": " + res.error().message, true};
   const auto payload = parseJsEvalPayload(*res);
   if (!payload.is_object()) return {"BROWSER_SNAPSHOT_ERROR: Unable to read page DOM snapshot", true};
@@ -607,9 +621,26 @@ agent::ToolResult execClick(BrowserPluginState& st, const nlohmann::json& args, 
     return {"BROWSER_ELEMENT_NOT_FOUND: " + llm::jsonStrOr(loc, "error", "Element not located"), true};
   }
   const double x = loc.value("x", 0.0), y = loc.value("y", 0.0);
-  auto r = dispatchCdpMouseClick(**bridge, ctx.session_id, tab_id, x, y,
-                                 llm::jsonStrOr(args, "button", "left"),
-                                 llm::jsonBoolOr(args, "double_click", false), cfg.timeout_ms, ctx.stop);
+  const std::string btn = llm::jsonStrOr(args, "button", "left");
+  const bool dbl = llm::jsonBoolOr(args, "double_click", false);
+  {
+    BrowserVisualCue cue;
+    cue.action = BrowserVisualAction::Click;
+    cue.has_point = true;
+    cue.x = x;
+    cue.y = y;
+    cue.has_rect = (loc.value("rw", 0.0) > 0.5 && loc.value("rh", 0.0) > 0.5);
+    cue.rect_x = loc.value("rx", 0.0);
+    cue.rect_y = loc.value("ry", 0.0);
+    cue.rect_w = loc.value("rw", 0.0);
+    cue.rect_h = loc.value("rh", 0.0);
+    cue.click_count = dbl ? 2 : 1;
+    cue.button = btn;
+    cue.label = llm::jsonStrOr(loc, "label", ref.empty() ? sel : ref);
+    cue.wait_for_flight = true;
+    emitVisualCue(**bridge, cfg, ctx, tab_id, cue);
+  }
+  auto r = dispatchCdpMouseClick(**bridge, ctx.session_id, tab_id, x, y, btn, dbl, cfg.timeout_ms, ctx.stop);
   if (!r) return {r.error().code + ": " + r.error().message, true};
   return {"Clicked " + (ref.empty() ? sel : ref) + " at (" + std::to_string(static_cast<int>(x)) + ", " +
               std::to_string(static_cast<int>(y)) + ").", false};
@@ -630,35 +661,49 @@ agent::ToolResult execType(BrowserPluginState& st, const nlohmann::json& args, c
     if (!loc.is_object() || !llm::jsonBoolOr(loc, "ok", false)) {
       return {"BROWSER_ELEMENT_NOT_FOUND: " + llm::jsonStrOr(loc, "error", "Element not located"), true};
     }
-    if (auto clk = dispatchCdpMouseClick(**bridge, ctx.session_id, tab_id, loc.value("x", 0.0), loc.value("y", 0.0),
+    const double x = loc.value("x", 0.0), y = loc.value("y", 0.0);
+    {
+      BrowserVisualCue cue;
+      cue.action = BrowserVisualAction::Type;
+      cue.has_point = true;
+      cue.x = x;
+      cue.y = y;
+      cue.has_rect = (loc.value("rw", 0.0) > 0.5 && loc.value("rh", 0.0) > 0.5);
+      cue.rect_x = loc.value("rx", 0.0);
+      cue.rect_y = loc.value("ry", 0.0);
+      cue.rect_w = loc.value("rw", 0.0);
+      cue.rect_h = loc.value("rh", 0.0);
+      cue.label = llm::jsonStrOr(loc, "label", ref.empty() ? sel : ref);
+      cue.wait_for_flight = true;
+      emitVisualCue(**bridge, cfg, ctx, tab_id, cue);
+    }
+    if (auto clk = dispatchCdpMouseClick(**bridge, ctx.session_id, tab_id, x, y,
                                          "left", false, cfg.timeout_ms, ctx.stop); !clk) {
       return {clk.error().code + ": " + clk.error().message, true};
     }
+  } else {
+    BrowserVisualCue cue;
+    cue.action = BrowserVisualAction::Type;
+    emitVisualCue(**bridge, cfg, ctx, tab_id, cue);
   }
   if (llm::jsonBoolOr(args, "clear", true)) {
     // 先在聚焦控件内全选内容（兼容隐藏/离屏态无 OS 键盘焦点的 WebView2），再用真实 CDP Backspace 删除触发框架 input 事件
-    (void)(*bridge)->evalJs(
-        ctx.session_id, tab_id,
-        "(()=>{const a=document.activeElement;if(!a)return false;"
-        "if(typeof a.select==='function'){a.select();return true;}"
-        "if(a.isContentEditable){const r=document.createRange();r.selectNodeContents(a);"
-        "const s=window.getSelection();s.removeAllRanges();s.addRange(r);return true;}return false;})()",
+    (void)(*bridge)->evalJs(ctx.session_id, tab_id,
+        "(()=>{const a=document.activeElement;if(!a)return false;if(typeof a.select==='function'){a.select();return true;}"
+        "if(a.isContentEditable){const r=document.createRange();r.selectNodeContents(a);const s=window.getSelection();s.removeAllRanges();s.addRange(r);return true;}return false;})()",
         3'000, ctx.stop);
-    if (auto bs = dispatchCdpKeyChord(**bridge, ctx.session_id, tab_id, "Backspace", cfg.timeout_ms, ctx.stop); !bs) {
-      return {bs.error().code + ": " + bs.error().message, true};
-    }
+    if (auto bs = dispatchCdpKeyChord(**bridge, ctx.session_id, tab_id, "Backspace", cfg.timeout_ms, ctx.stop); !bs) return {bs.error().code + ": " + bs.error().message, true};
   }
   if (!text.empty()) {
-    if (auto ins = (*bridge)->callCdp(ctx.session_id, tab_id, "Input.insertText",
-                                      nlohmann::json{{"text", text}}.dump(), cfg.timeout_ms, ctx.stop); !ins) {
-      return {ins.error().code + ": " + ins.error().message, true};
-    }
+    if (auto ins = (*bridge)->callCdp(ctx.session_id, tab_id, "Input.insertText", nlohmann::json{{"text", text}}.dump(), cfg.timeout_ms, ctx.stop); !ins) return {ins.error().code + ": " + ins.error().message, true};
   }
   const bool submit = llm::jsonBoolOr(args, "submit", false);
   if (submit) {
-    if (auto ent = dispatchCdpKeyChord(**bridge, ctx.session_id, tab_id, "Enter", cfg.timeout_ms, ctx.stop); !ent) {
-      return {ent.error().code + ": " + ent.error().message, true};
-    }
+    BrowserVisualCue enter_cue;
+    enter_cue.action = BrowserVisualAction::PressKey;
+    enter_cue.label = "Enter";
+    emitVisualCue(**bridge, cfg, ctx, tab_id, enter_cue);
+    if (auto ent = dispatchCdpKeyChord(**bridge, ctx.session_id, tab_id, "Enter", cfg.timeout_ms, ctx.stop); !ent) return {ent.error().code + ": " + ent.error().message, true};
   }
   return {"Typed " + std::to_string(text.size()) + " byte(s)" + (submit ? " and submitted." : "."), false};
 }
@@ -668,7 +713,14 @@ agent::ToolResult execPressKey(BrowserPluginState& st, const nlohmann::json& arg
   if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
   const auto cfg = st.config();
   const std::string key = llm::jsonStrOr(args, "key");
-  auto r = dispatchCdpKeyChord(**bridge, ctx.session_id, llm::jsonStrOr(args, "tab_id"), key, cfg.timeout_ms, ctx.stop);
+  const std::string tab_id = llm::jsonStrOr(args, "tab_id");
+  {
+    BrowserVisualCue cue;
+    cue.action = BrowserVisualAction::PressKey;
+    cue.label = key;
+    emitVisualCue(**bridge, cfg, ctx, tab_id, cue);
+  }
+  auto r = dispatchCdpKeyChord(**bridge, ctx.session_id, tab_id, key, cfg.timeout_ms, ctx.stop);
   if (!r) return {r.error().code + ": " + r.error().message, true};
   return {"Pressed key: " + key, false};
 }
@@ -701,6 +753,17 @@ agent::ToolResult execScroll(BrowserPluginState& st, const nlohmann::json& args,
     if (p.is_object()) { x = p.value("x", x); y = p.value("y", y); }
   }
 
+  {
+    BrowserVisualCue cue;
+    cue.action = BrowserVisualAction::Scroll;
+    cue.has_point = true;
+    cue.x = x;
+    cue.y = y;
+    cue.scroll_dx = dx;
+    cue.scroll_dy = dy;
+    cue.label = dir;
+    emitVisualCue(**bridge, cfg, ctx, tab_id, cue);
+  }
   nlohmann::json ev = {{"type", "mouseWheel"}, {"x", x}, {"y", y}, {"deltaX", dx}, {"deltaY", dy}};
   if (auto r = (*bridge)->callCdp(ctx.session_id, tab_id, "Input.dispatchMouseEvent", ev.dump(), cfg.timeout_ms, ctx.stop); !r) {
     return {r.error().code + ": " + r.error().message, true};
@@ -719,10 +782,7 @@ agent::ToolResult execScroll(BrowserPluginState& st, const nlohmann::json& args,
     if (parsed.is_object() && parsed.contains("result") && parsed["result"].is_object() &&
         parsed["result"].contains("value") && parsed["result"]["value"].is_string()) {
       const auto p = nlohmann::json::parse(parsed["result"]["value"].get_ref<const std::string&>(), nullptr, false);
-      if (p.is_object()) {
-        suffix = " (scrollY=" + std::to_string(llm::jsonIntOr(p, "y", 0)) + "/" +
-                 std::to_string(llm::jsonIntOr(p, "maxY", 0)) + ")";
-      }
+      if (p.is_object()) suffix = " (scrollY=" + std::to_string(llm::jsonIntOr(p, "y", 0)) + "/" + std::to_string(llm::jsonIntOr(p, "maxY", 0)) + ")";
     }
   }
   return {"Scrolled " + dir + " by " + std::to_string(amount) + "px" + suffix + ".", false};
@@ -746,12 +806,10 @@ agent::ToolResult execScreenshot(BrowserPluginState& st, const nlohmann::json& a
       const auto& cs = (mj.is_object() && mj.contains("cssContentSize") && mj["cssContentSize"].is_object())
                            ? mj["cssContentSize"]
                            : ((mj.is_object() && mj.contains("contentSize") && mj["contentSize"].is_object())
-                                  ? mj["contentSize"]
-                                  : nlohmann::json{});
-      const double cw = std::clamp(cs.value("width", 0.0), 1.0, 16384.0);
-      const double ch = std::clamp(cs.value("height", 0.0), 1.0, 16384.0);
+                                  ? mj["contentSize"] : nlohmann::json{});
       if (cs.is_object() && cs.value("width", 0.0) > 0.0 && cs.value("height", 0.0) > 0.0) {
-        params["clip"] = {{"x", 0.0}, {"y", 0.0}, {"width", cw}, {"height", ch}, {"scale", 1.0}};
+        params["clip"] = {{"x", 0.0}, {"y", 0.0}, {"width", std::clamp(cs.value("width", 0.0), 1.0, 16384.0)},
+                          {"height", std::clamp(cs.value("height", 0.0), 1.0, 16384.0)}, {"scale", 1.0}};
       }
     }
   }
@@ -773,8 +831,7 @@ agent::ToolResult execScreenshot(BrowserPluginState& st, const nlohmann::json& a
       const std::string canonical_id = compat::canonicalAttachmentId(stored.value());
       meta["attachmentId"] = canonical_id;
       if (ctx.model_supports_images) {
-        llm::ContentBlock img;
-        img.type = llm::ContentBlock::Type::Image;
+        llm::ContentBlock img{llm::ContentBlock::Type::Image};
         img.image_hash = canonical_id;
         img.image_media_type = "image/png";
         img.file_bytes = static_cast<int64_t>(png_bytes.size());
@@ -798,6 +855,12 @@ agent::ToolResult execWait(BrowserPluginState& st, const nlohmann::json& args, c
   if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
   const std::string tab_id = llm::jsonStrOr(args, "tab_id");
   const std::string sel = llm::jsonStrOr(args, "selector"), txt = llm::jsonStrOr(args, "text");
+  {
+    BrowserVisualCue cue;
+    cue.action = BrowserVisualAction::Wait;
+    cue.label = !txt.empty() ? utf::capUtf8Prefix(txt, 24) : utf::capUtf8Prefix(sel, 24);
+    emitVisualCue(**bridge, st.config(), ctx, tab_id, cue);
+  }
   auto sleepInterruptible = [&](int64_t total_ms) -> bool {
     const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(total_ms);
     while (std::chrono::steady_clock::now() < end) {
@@ -846,6 +909,11 @@ agent::ToolResult execEval(BrowserPluginState& st, const nlohmann::json& args, c
 
   const std::string expr = llm::jsonStrOr(args, "expression");
   if (expr.empty()) return {"BROWSER_INVALID_ARGS: expression is required", true};
+  {
+    BrowserVisualCue cue;
+    cue.action = BrowserVisualAction::Eval;
+    emitVisualCue(**bridge, cfg, ctx, tab_id, cue);
+  }
   nlohmann::json params = {{"expression", expr}, {"awaitPromise", true}, {"returnByValue", true}, {"userGesture", true}};
   auto res = (*bridge)->callCdp(ctx.session_id, tab_id, "Runtime.evaluate", params.dump(), cfg.timeout_ms, ctx.stop);
   if (!res) return {res.error().code + ": " + res.error().message, true};
@@ -856,17 +924,10 @@ agent::ToolResult execEval(BrowserPluginState& st, const nlohmann::json& args, c
   std::string val_str = "undefined";
   if (parsed.is_object() && parsed.contains("result") && parsed["result"].is_object()) {
     const auto& r = parsed["result"];
-    if (r.contains("value")) {
-      val_str = r["value"].is_string() ? r["value"].get<std::string>() : r["value"].dump(2);
-    } else if (r.contains("unserializableValue") && r["unserializableValue"].is_string()) {
-      val_str = r["unserializableValue"].get<std::string>();
-    } else if (r.contains("description") && r["description"].is_string()) {
-      val_str = r["description"].get<std::string>();
-    } else if (r.value("type", std::string{}) == "undefined") {
-      val_str = "undefined";
-    } else {
-      val_str = r.dump(2);
-    }
+    if (r.contains("value")) val_str = r["value"].is_string() ? r["value"].get<std::string>() : r["value"].dump(2);
+    else if (r.contains("unserializableValue") && r["unserializableValue"].is_string()) val_str = r["unserializableValue"].get<std::string>();
+    else if (r.contains("description") && r["description"].is_string()) val_str = r["description"].get<std::string>();
+    else if (r.value("type", std::string{}) != "undefined") val_str = r.dump(2);
   }
   if (val_str.size() > 64u * 1024u) val_str = utf::capUtf8Prefix(val_str, 64u * 1024u) + "\n...(truncated)";
   return {std::string(kUntrustedNotice) + "\n\n" + val_str, false};
@@ -915,21 +976,17 @@ agent::ToolResult execTabs(BrowserPluginState& st, const nlohmann::json& args, c
   if (action == "select") {
     if (tab_id.empty()) return {"BROWSER_INVALID_ARGS: tab_id is required for select", true};
     auto sel = (*bridge)->selectTab(ctx.session_id, tab_id, ctx.stop);
-    if (!sel) return {sel.error().code + ": " + sel.error().message, true};
-    return tabJsonResult(sel->tab_id, sel->url, sel->title);
+    return sel ? tabJsonResult(sel->tab_id, sel->url, sel->title) : agent::ToolResult{sel.error().code + ": " + sel.error().message, true};
   }
   if (action == "back" || action == "forward" || action == "reload") {
-    auto nav = (action == "back")
-                   ? (*bridge)->goBack(ctx.session_id, tab_id, cfg.timeout_ms, ctx.stop)
-                   : (action == "forward" ? (*bridge)->goForward(ctx.session_id, tab_id, cfg.timeout_ms, ctx.stop)
-                                          : (*bridge)->reload(ctx.session_id, tab_id, cfg.timeout_ms, ctx.stop));
-    if (!nav) return {nav.error().code + ": " + nav.error().message, true};
-    return tabJsonResult(nav->tab_id, nav->url, nav->title);
+    auto nav = (action == "back") ? (*bridge)->goBack(ctx.session_id, tab_id, cfg.timeout_ms, ctx.stop)
+             : (action == "forward" ? (*bridge)->goForward(ctx.session_id, tab_id, cfg.timeout_ms, ctx.stop)
+                                    : (*bridge)->reload(ctx.session_id, tab_id, cfg.timeout_ms, ctx.stop));
+    return nav ? tabJsonResult(nav->tab_id, nav->url, nav->title) : agent::ToolResult{nav.error().code + ": " + nav.error().message, true};
   }
   if (action == "close") {
     auto cl = (*bridge)->closeTab(ctx.session_id, tab_id, ctx.stop);
-    if (!cl) return {cl.error().code + ": " + cl.error().message, true};
-    return {"Closed browser tab.", false};
+    return cl ? agent::ToolResult{"Closed browser tab.", false} : agent::ToolResult{cl.error().code + ": " + cl.error().message, true};
   }
   return {"BROWSER_INVALID_ACTION: Unsupported action '" + action + "'", true};
 }
@@ -943,7 +1000,15 @@ public:
 
     auto st = state_;
     ctx.on<agent::SessionDisposedNotice>([st](const agent::SessionDisposedNotice& ev) {
-      if (auto b = st->bridge()) b->disposeSession(ev.session_id);
+      if (auto b = st->bridge()) {
+        if (!ev.session_id.empty()) b->clearVisualSession(ev.session_id);
+        b->disposeSession(ev.session_id);
+      }
+    });
+    ctx.on<agent::SessionEventNotice>([st](const agent::SessionEventNotice& ev) {
+      if ((ev.event.type == "turn/end" || ev.event.type == "agent/idle") && !ev.session.session_id.empty()) {
+        if (auto b = st->bridge()) b->clearVisualSession(ev.session.session_id);
+      }
     });
     // 只读 browser_tabs(list) 无需弹出审批对话框
     ctx.intercept<agent::ToolPreExecuteContext>(
@@ -999,7 +1064,12 @@ public:
 
   bool onConfigChanged(const nlohmann::json& new_cfg) override {
     if (!state_) return false;
-    state_->setConfig(parseBrowserUseConfig(new_cfg));
+    const auto prev = state_->config();
+    const auto next = parseBrowserUseConfig(new_cfg);
+    state_->setConfig(next);
+    if (prev.visual_effects && !next.visual_effects) {
+      if (auto b = state_->bridge()) b->clearVisualSession({});
+    }
     return true;
   }
 
@@ -1029,16 +1099,16 @@ Zero-Node, built-in browser automation powered directly by native **Edge WebView
 void registerBrowserUsePlugin(PluginManager& mgr) {
   PluginManifest m;
   m.id = "browser-use";
-  m.package_name = "@deepseek-ai/dsh-browser-use";
-  m.name_zh = "内置浏览器操控 (Browser-Use)";
-  m.name_en = "Built-in Browser Automation";
+  m.package_name.clear();
+  m.name_zh = "浏览器操控";
+  m.name_en = "Browser automation";
   m.desc_zh = "免 Node 零依赖操控右侧内置浏览器，支持语义快照、真实点击输入与截屏；收起侧栏或切换会话均不受影响";
   m.desc_en = "Zero-Node automation of the built-in right-dock WebView2 browser with session isolation and background keep-alive";
   m.detail_zh = kBrowserDetailZh;
   m.detail_en = kBrowserDetailEn;
   m.icon = "globe";
-  m.experimental = true;
-  m.listed_by_default = false;
+  m.experimental = false;
+  m.listed_by_default = true;
   m.hidden_until_enabled = false;
   m.default_enabled = false;
 
@@ -1046,6 +1116,10 @@ void registerBrowserUsePlugin(PluginManager& mgr) {
       {"auto_open_dock", "首次打开时自动展开右侧栏", "Auto-open right dock",
        "当前会话首次打开浏览器页签时自动展开右侧工作台；手动收起侧栏后不会反复弹出。",
        "Automatically open the right dock when creating the first browser tab in the active session.",
+       ConfigFieldKind::Bool, true, 0, 0, {}},
+      {"visual_effects", "操控视觉特效与虚拟指针", "Automation visual effects & pointer",
+       "在内置浏览器中展示与电脑操作一致的钴蓝流光边框、物理虚拟指针、点击涟漪、元素高亮与快捷键提示（遵循系统减动设置，绝不污染截图）。",
+       "Show cobalt glow border, physical virtual pointer, click ripples, element spotlight, and key HUD in the built-in browser (respects reduced motion and never pollutes screenshots).",
        ConfigFieldKind::Bool, true, 0, 0, {}},
       {"allowed_domains", "允许访问的域名白名单", "Allowed domains",
        "可选，用逗号分隔允许访问的域名（如 github.com, example.com）；留空表示不限制。",

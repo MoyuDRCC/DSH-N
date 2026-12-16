@@ -510,7 +510,7 @@ void renderFileTreeBody(const std::shared_ptr<AppController>& ctrl,
   });
 }
 
-// 三模式响应式浮动文件导航器（对齐原版 FileNavigator.tsx：push >=560px / overlay 360..560px / fill <360px 或窄窗）
+// 三模式响应式浮动文件导航器（对齐原版 FileNavigator.tsx：push >=560px / overlay 400..560px / fill <400px 或窄窗）
 void renderFilePreviewWithNavigator(const std::shared_ptr<AppController>& ctrl,
                                     const DshPalette& pal,
                                     el::dock::PaneId pane_id,
@@ -545,7 +545,7 @@ void renderFilePreviewWithNavigator(const std::shared_ptr<AppController>& ctrl,
       el::Color shadow;
     };
     auto vis = std::make_shared<NavCardBgVisual>();
-    vis->bg = pal.bg_elevated;
+    vis->bg = pal.bg_surface;
     vis->border = pal.border_card;
     vis->shadow = ctrl->isDarkTheme() ? el::Color(0x52000000u) : el::Color(0x1A000000u);
 
@@ -558,7 +558,7 @@ void renderFilePreviewWithNavigator(const std::shared_ptr<AppController>& ctrl,
       const auto& v = *static_cast<const NavCardBgVisual*>(vp);
       cv.drawShadow(v.bounds, 16.f, 16.f, 0.f, 4.f, v.shadow);
       cv.fillRoundRect(v.bounds, 16.f, v.bg);
-      cv.strokeRoundRect(v.bounds, 16.f, v.border, 1.f);
+      cv.strokeRoundRect(v.bounds, 16.f, v.border, 0.5f);
     };
 
     el::Modifier host_mod = (fixed_w > 0.f)
@@ -628,11 +628,16 @@ void renderFilePreviewWithNavigator(const std::shared_ptr<AppController>& ctrl,
           });
     }
 
-    // Fill 模式（极窄窗格 <360px 或 <768px 视口）：铺满当前窗格，选择文件后自动切回预览
+    // Fill 模式（极窄窗格 <400px 或 <768px 视口）：齐边铺满当前窗格画布，选择文件后自动切回预览
     if (nav_open && mode == NavMode::Fill) {
-      el::ui::Box(
-          el::Mod().fillMaxSize().padding(8.f).background(pal.bg_canvas),
-          [&]() { renderNavCard(true, false, 0.f); });
+      el::ui::Column(
+          el::Mod().fillMaxSize().background(pal.bg_canvas),
+          [&]() {
+            renderFileTreeBody(
+                ctrl, pal, pane_id, current_tab_id,
+                [ctrl, pane_id]() { ctrl->setPaneNavigatorOpen(pane_id, false); },
+                true);
+          });
     }
   });
 }

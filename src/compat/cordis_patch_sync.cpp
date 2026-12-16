@@ -17,6 +17,14 @@ namespace dsh::compat {
 
 namespace {
 
+#ifdef _WIN32
+constexpr std::string_view kShellSectionId = "pwsh-sandbox";
+constexpr std::string_view kShellPackageName = "@deepseek-ai/dsh-pwsh-sandbox";
+#else
+constexpr std::string_view kShellSectionId = "bash-sandbox";
+constexpr std::string_view kShellPackageName = "@deepseek-ai/dsh-bash-sandbox";
+#endif
+
 constexpr const char* kCordisPatchHeader[] = {
     "# Your patch layer for this dsh profile, applied after every bundle layer:",
     "# a top-level YAML array of loader patch entries (id-targeted config",
@@ -106,7 +114,7 @@ std::string jsonStrOr(const nlohmann::json& obj, const char* key) {
   return obj[key].get<std::string>();
 }
 
-// ---- YAML 片段渲染（严格对齐原版 llm-pi-ai / llm-deepseek / mcp-client Schema） ----
+// ---- YAML 片段渲染（遵循 llm-pi-ai / llm-deepseek / mcp-client 配置 Schema） ----
 
 void appendRetryPolicyYaml(std::vector<std::string>& out, int base_indent, const RetryPolicyConfig& rp) {
   if (rp.isInherited()) return;
@@ -317,7 +325,7 @@ std::vector<std::string> renderProvidersSubBlockIncremental(
     if (p.provider_id.empty()) continue;
     auto bit = base_map.find(p.provider_id);
     auto dit = disk_blocks.find(p.provider_id);
-    // 若该提供商相对 baseline 未改动且磁盘存在原块，则字节级原样保留（保全 headers/timeoutMs/modelOverrides 等原版专属字段）
+    // 若该提供商相对基线未改动且磁盘存在原块，则按字节原样保留（保全 headers/timeoutMs/modelOverrides 等扩展字段）
     if (bit != base_map.end() && dit != disk_blocks.end() && sameProvider(p, *bit->second)) {
       for (const auto& ln : dit->second) out.push_back(ln);
     } else {
@@ -341,13 +349,14 @@ bool isSharedCordisBasePluginId(std::string_view plugin_id) noexcept {
 }
 
 bool isSharedCordisConfigPluginId(std::string_view plugin_id) noexcept {
-  return plugin_id == "cot-translation" || plugin_id == "plugin-market";
+  return plugin_id == "cot-translation" || plugin_id == "plugin-market" ||
+         plugin_id == "agent-loop" || plugin_id == "shell" || plugin_id == "timeline";
 }
 
 Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& desktop_patch_path,
                                              const NativeUiConfig& cfg,
                                              const NativeUiConfig& baseline) {
-  // 1. 逐段判定共享配置脏标志：若全部未变则零磁盘写入，避免误碰原版文件
+  // 1. 逐段判定共享配置脏标志：若全部未变则跳过磁盘写入，避免无意义覆写配置文件
   const bool dirty_ui_settings = (cfg.show_code_work_view != baseline.show_code_work_view);
   const bool dirty_ui_chat =
       (cfg.step_display_mode != baseline.step_display_mode ||
@@ -385,12 +394,13 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
          return false;
        }());
   const bool dirty_providers = !sameProviderList(cfg.custom_providers, baseline.custom_providers);
-  const bool dirty_subagent =
-      (cfg.max_subagent_depth != baseline.max_subagent_depth ||
-       !sameBasePluginSavedState(cfg, baseline, "subagent"));
+  const bool dirty_subagent = !sameBasePluginSavedState(cfg, baseline, "subagent");
   const bool dirty_web = !sameBasePluginSavedState(cfg, baseline, "web-search");
   const bool dirty_cot = !samePluginConfigOnly(cfg, baseline, "cot-translation");
   const bool dirty_market = !samePluginConfigOnly(cfg, baseline, "plugin-market");
+  const bool dirty_agent_loop = !samePluginConfigOnly(cfg, baseline, "agent-loop");
+  const bool dirty_shell = !samePluginConfigOnly(cfg, baseline, "shell");
+  const bool dirty_timeline = !samePluginConfigOnly(cfg, baseline, "timeline");
   auto cuaEnabled = [](const NativeUiConfig& c) {
     const auto* st = findPluginState(c, "computer-use");
     return (st && st->enabled.has_value()) ? *st->enabled : false;
@@ -414,7 +424,8 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
       dirty_ui_settings || dirty_ui_chat || dirty_ui_theme || dirty_ui_conv || dirty_locale ||
       dirty_action_cards || dirty_session_log || dirty_default_model || dirty_preset ||
       dirty_permission || dirty_deepseek || dirty_providers ||
-      dirty_subagent || dirty_web || dirty_cot || dirty_market || dirty_ui_cua;
+      dirty_subagent || dirty_web || dirty_cot || dirty_market ||
+      dirty_agent_loop || dirty_shell || dirty_timeline || dirty_ui_cua;
   if (!any_dirty) {
     return false;
   }
@@ -509,7 +520,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
     }});
   }
   if (dirty_default_model) {
-    // 原版 agent-default-model 的 provider/model 为必填项；reasoningEffort 恢复为 off 时移除该键以回退原版默认
+    // agent-default-model 的 provider/model 为必填项；reasoningEffort 恢复为 off 时移除该键以使用默认值
     any_changed |= yaml::patchSectionInPlace(lines, {"agent-default-model", "@deepseek-ai/dsh-agent-default-model", {
         {"provider", cfg.default_provider, false, false, false},
         {"model", cfg.default_model, false, false, false},
@@ -517,13 +528,13 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
     }});
   }
   if (dirty_preset) {
-    // 原版设置页仅改写易失字段 selectedDefault，避免触碰 default 触发非易失重启
+    // 设置页仅改写易失字段 selectedDefault，避免修改 default 触发配置重载
     any_changed |= yaml::patchSectionInPlace(lines, {"agent-preset-registry", "@deepseek-ai/dsh-agent-preset-registry", {
         {"selectedDefault", cfg.default_agent_preset, cfg.default_agent_preset == "standard", false, false},
     }});
   }
   if (dirty_permission && cfg.default_permission_mode != "auto") {
-    // 原版 Cordis 整块替换 config，当段不存在或现有 config: 尚未包含 presets: 时均须补齐官方 3 档 presets
+    // Cordis 配置按段整块替换 config，当段不存在或现有 config: 尚未包含 presets: 时补齐内置 3 档 presets
     size_t perm_s = 0;
     size_t perm_e = 0;
     const bool has_perm_sec = yaml::findSectionRange(lines, "permission", perm_s, perm_e);
@@ -592,7 +603,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
     }
   }
 
-  // 3. DeepSeek 官方配置（llm-deepseek，原版包名为 @deepseek-ai/dsh-llm-deepseek-api-key）
+  // 3. DeepSeek 官方配置（llm-deepseek，包名 @deepseek-ai/dsh-llm-deepseek-api-key）
   if (dirty_deepseek) {
     constexpr std::string_view kDeepSeekPkg = "@deepseek-ai/dsh-llm-deepseek-api-key";
     std::vector<std::string> base_url_blk;
@@ -612,47 +623,46 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
     any_changed |= yaml::patchConfigSubBlock(lines, "llm-deepseek", kDeepSeekPkg, "retryPolicy", ds_retry_blk);
   }
 
-  // 4. 第三方与自定义模型提供商（llm-pi-ai，按 provider_id 增量更新，未变动项原样保留原版高级字段）
+  // 4. 第三方与自定义模型提供商（llm-pi-ai，按 provider_id 增量更新，未变动项原样保留扩展高级字段）
   if (dirty_providers) {
     auto prov_blk = renderProvidersSubBlockIncremental(lines, cfg.custom_providers, baseline.custom_providers);
     any_changed |= yaml::patchConfigSubBlock(lines, "llm-pi-ai", "@deepseek-ai/dsh-llm-pi-ai", "providers", prov_blk);
   }
 
-  // 5. 共享插件配置（subagent / web-search / cot-translation / plugin-market）
+  // 5. 共享插件配置（subagent / web-search / agent-loop / shell / timeline / cot-translation / plugin-market）
   if (dirty_subagent) {
     const auto* st = findPluginState(cfg, "subagent");
     const nlohmann::json pc = (st && st->config.is_object()) ? st->config : nlohmann::json::object();
     const bool disabled = st && st->enabled.has_value() && !(*st->enabled);
     any_changed |= yaml::patchSectionDisabled(lines, "subagent", "@deepseek-ai/dsh-subagent", disabled);
 
-    std::vector<yaml::SyncKv> sub_kvs;
-    if (pc.contains("max_active") && pc["max_active"].is_number_integer()) {
-      sub_kvs.push_back({"maxActiveSubagents", std::to_string(pc["max_active"].get<int>()), false, true});
-    }
-    const int depth = (pc.contains("max_depth") && pc["max_depth"].is_number_integer())
-                          ? pc["max_depth"].get<int>()
-                          : cfg.max_subagent_depth;
-    sub_kvs.push_back({"maxDepth", std::to_string(depth), depth == 1, true});
-    any_changed |= yaml::patchSectionInPlace(lines, {"subagent", "@deepseek-ai/dsh-subagent", std::move(sub_kvs)});
+    // 恢复默认（键被擦除或等于默认值）时显式删除原 YAML 键并在段空时清理空段
+    const bool has_max_active = pc.contains("max_active") && pc["max_active"].is_number_integer();
+    const int max_active = has_max_active ? pc["max_active"].get<int>() : 8;
+    const bool has_max_depth = pc.contains("max_depth") && pc["max_depth"].is_number_integer();
+    const int max_depth = has_max_depth ? pc["max_depth"].get<int>() : 1;
+    any_changed |= yaml::patchSectionInPlace(lines, {"subagent", "@deepseek-ai/dsh-subagent", {
+        {"maxActiveSubagents", std::to_string(max_active), !has_max_active || max_active == 8, true, true},
+        {"maxDepth", std::to_string(max_depth), !has_max_depth || max_depth == 1, true, true},
+    }});
 
-    if (pc.contains("allow_model_selection") && pc["allow_model_selection"].is_boolean()) {
-      const bool allow_sel = pc["allow_model_selection"].get<bool>();
-      any_changed |= yaml::patchSectionInPlace(lines, {
-          "subagent-model-selection-settings",
-          "@deepseek-ai/dsh-tool-subagent/model-selection-settings",
-          {{"enabled", allow_sel ? "true" : "false", !allow_sel, true}},
-      });
-    }
-    if (pc.contains("allowed_models") && pc["allowed_models"].is_array()) {
+    const bool has_allow_sel = pc.contains("allow_model_selection") && pc["allow_model_selection"].is_boolean();
+    const bool allow_sel = has_allow_sel ? pc["allow_model_selection"].get<bool>() : false;
+    any_changed |= yaml::patchSectionInPlace(lines, {
+        "subagent-model-selection-settings",
+        "@deepseek-ai/dsh-tool-subagent/model-selection-settings",
+        {{"enabled", allow_sel ? "true" : "false", !has_allow_sel || !allow_sel, true, true}},
+    });
+
+    {
       std::vector<std::string> am_blk;
-      const auto& arr = pc["allowed_models"];
-      if (!arr.empty()) {
-        am_blk.push_back("    allowedModels:");
-        for (const auto& item : arr) {
+      if (pc.contains("allowed_models") && pc["allowed_models"].is_array() && !pc["allowed_models"].empty()) {
+        for (const auto& item : pc["allowed_models"]) {
           if (!item.is_string()) continue;
           const std::string s = item.get<std::string>();
           const size_t slash = s.find('/');
           if (slash == std::string::npos || slash == 0 || slash + 1 >= s.size()) continue;
+          if (am_blk.empty()) am_blk.push_back("    allowedModels:");
           am_blk.push_back("      - provider: " + yaml::formatScalar(s.substr(0, slash)));
           am_blk.push_back("        model: " + yaml::formatScalar(s.substr(slash + 1)));
         }
@@ -663,9 +673,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
     }
     {
       std::vector<std::string> dm_blk;
-      const std::string dm = (pc.contains("default_model") && pc["default_model"].is_string())
-                                 ? pc["default_model"].get<std::string>()
-                                 : std::string{};
+      const std::string dm = jsonStrOr(pc, "default_model");
       const size_t slash = dm.find('/');
       if (slash != std::string::npos && slash > 0 && slash + 1 < dm.size()) {
         dm_blk.push_back("    defaultModel:");
@@ -684,28 +692,100 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
     const bool disabled = st && st->enabled.has_value() && !(*st->enabled);
     any_changed |= yaml::patchSectionDisabled(lines, "web", "@deepseek-ai/dsh-web", disabled);
 
-    const std::string sp = jsonStrOr(pc, "search_provider");
-    const std::string fp = jsonStrOr(pc, "fetch_provider");
-    // 原版 patch 整块替换 web.config：只要写入 searchProvider 且未显式指定 fetchProvider，必须显式补齐 http 防止 WEB_PROVIDER_AMBIGUOUS
-    const std::string eff_fp = (fp.empty() && !sp.empty()) ? "http" : fp;
+    // web 段：auto/空时省略并删除 searchProvider；写入 searchProvider 且未显式指定 fetchProvider 时显式写 http 避免歧义
+    const std::string sp_raw = jsonStrOr(pc, "search_provider");
+    const std::string sp = (sp_raw.empty() || sp_raw == "auto") ? std::string{} : sp_raw;
+    const std::string fp_raw = jsonStrOr(pc, "fetch_provider");
+    const bool fp_is_default = sp.empty() && (fp_raw.empty() || fp_raw == "http");
+    const std::string eff_fp = fp_raw.empty() ? (sp.empty() ? std::string{} : std::string{"http"}) : fp_raw;
     any_changed |= yaml::patchSectionInPlace(lines, {"web", "@deepseek-ai/dsh-web", {
         {"searchProvider", sp, sp.empty(), false, true},
-        {"fetchProvider", eff_fp, eff_fp.empty(), false, sp.empty()},
+        {"fetchProvider", eff_fp, fp_is_default, false, true},
     }});
-    const std::string key_ref = jsonStrOr(pc, "api_key_ref");
+
+    // web-deepseek-api 段：与 web-search-deepseek 严格隔离（searchBaseURL 绑定 search_base_url）
+    auto normBilling = [](std::string v) {
+      if (v == "api_key") return std::string{"api-key"};
+      return (v == "account" || v == "api-key") ? v : std::string{};
+    };
+    const bool has_cnt = pc.contains("result_count") && pc["result_count"].is_number_integer();
+    const int cnt = has_cnt ? pc["result_count"].get<int>() : 10;
+    const std::string sb = normBilling(jsonStrOr(pc, "search_billing"));
+    const std::string fb = normBilling(jsonStrOr(pc, "fetch_billing"));
+    const std::string search_key_ref = jsonStrOr(pc, "search_api_key_ref");
+    const std::string search_base_url = jsonStrOr(pc, "search_base_url");
     const std::string fetch_key_ref = jsonStrOr(pc, "fetch_api_key_ref");
-    const std::string base_url = jsonStrOr(pc, "base_url");
     const std::string fetch_base_url = jsonStrOr(pc, "fetch_base_url");
-    const std::string count_s =
-        (pc.contains("result_count") && pc["result_count"].is_number_integer())
-            ? std::to_string(pc["result_count"].get<int>())
-            : std::string{};
     any_changed |= yaml::patchSectionInPlace(lines, {"web-deepseek-api", "@deepseek-ai/dsh-web-deepseek-api", {
-        {"searchApiKeyEnv", key_ref, key_ref.empty(), false, true},
-        {"searchBaseURL", base_url, base_url.empty(), false, true},
+        {"count", std::to_string(cnt), !has_cnt || cnt == 10 || cnt < 1, true, true},
+        {"searchBilling", sb, sb.empty(), false, true},
+        {"fetchBilling", fb, fb.empty(), false, true},
+        {"searchApiKeyEnv", search_key_ref, search_key_ref.empty(), false, true},
+        {"searchBaseURL", search_base_url, search_base_url.empty(), false, true},
         {"fetchApiKeyEnv", fetch_key_ref, fetch_key_ref.empty(), false, true},
         {"fetchBaseURL", fetch_base_url, fetch_base_url.empty(), false, true},
-        {"count", count_s, count_s.empty(), true, true},
+    }});
+
+    // web-search-deepseek 段：仅同步 Messages 服务端搜索专属字段
+    const std::string official_base = jsonStrOr(pc, "base_url");
+    const bool has_mu = pc.contains("max_uses") && pc["max_uses"].is_number_integer();
+    const int mu = has_mu ? pc["max_uses"].get<int>() : 5;
+    const std::string official_key_ref = jsonStrOr(pc, "api_key_ref");
+    any_changed |= yaml::patchSectionInPlace(lines, {"web-search-deepseek", "@deepseek-ai/dsh-web-search-deepseek", {
+        {"baseURL", official_base, official_base.empty(), false, true},
+        {"maxUses", std::to_string(mu), !has_mu || mu == 5 || mu < 1, true, true},
+        {"apiKeyEnv", official_key_ref, official_key_ref.empty() || official_key_ref == "DEEPSEEK_API_KEY", false, true},
+    }});
+  }
+
+  if (dirty_agent_loop) {
+    const auto* st = findPluginState(cfg, "agent-loop");
+    const nlohmann::json pc = (st && st->config.is_object()) ? st->config : nlohmann::json::object();
+    const bool has_mp = pc.contains("max_parallel") && pc["max_parallel"].is_number_integer();
+    const int64_t mp = has_mp ? pc["max_parallel"].get<int64_t>() : 10;
+    any_changed |= yaml::patchSectionInPlace(lines, {"agent-loop", "@deepseek-ai/dsh-agent-loop", {
+        {"maxParallelToolCalls", std::to_string(mp), !has_mp || mp == 10 || mp < 1, true, true},
+    }});
+  }
+
+  if (dirty_shell) {
+    const auto* st = findPluginState(cfg, "shell");
+    const nlohmann::json pc = (st && st->config.is_object()) ? st->config : nlohmann::json::object();
+    const bool has_to = pc.contains("timeout_ms") && pc["timeout_ms"].is_number_integer();
+    const int64_t to_ms = has_to ? pc["timeout_ms"].get<int64_t>() : 120'000;
+    const bool has_mo = pc.contains("max_output_bytes") && pc["max_output_bytes"].is_number_integer();
+    const int64_t max_out = has_mo ? pc["max_output_bytes"].get<int64_t>() : 64'000;
+    any_changed |= yaml::patchSectionInPlace(lines, {std::string(kShellSectionId), std::string(kShellPackageName), {
+        {"timeoutMs", std::to_string(to_ms), !has_to || to_ms == 120'000 || to_ms <= 0, true, true},
+        {"maxOutputBytes", std::to_string(max_out), !has_mo || max_out == 64'000 || max_out <= 0, true, true},
+    }});
+  }
+
+  if (dirty_timeline) {
+    const auto* st = findPluginState(cfg, "timeline");
+    const nlohmann::json pc = (st && st->config.is_object()) ? st->config : nlohmann::json::object();
+    const std::string lang = jsonStrOr(pc, "language");
+    const bool has_dec = pc.contains("progress_decimals") && pc["progress_decimals"].is_number_integer();
+    const int dec = has_dec ? std::clamp(pc["progress_decimals"].get<int>(), 0, 3) : 2;
+    const bool has_seg = pc.contains("segmented_progress") && pc["segmented_progress"].is_boolean();
+    const bool seg = has_seg ? pc["segmented_progress"].get<bool>() : true;
+    const bool has_rt = pc.contains("replace_todo") && pc["replace_todo"].is_boolean();
+    const bool allow_todo = has_rt ? !pc["replace_todo"].get<bool>() : false;
+    const bool has_ao = pc.contains("auto_open_sidebar") && pc["auto_open_sidebar"].is_boolean();
+    const bool auto_open = has_ao ? pc["auto_open_sidebar"].get<bool>() : true;
+    const bool has_rem = pc.contains("reminder_iterations") && pc["reminder_iterations"].is_number_integer();
+    const int64_t rem = has_rem ? pc["reminder_iterations"].get<int64_t>() : 24;
+    const bool has_rep = pc.contains("reports_enabled") && pc["reports_enabled"].is_boolean();
+    const bool reports = has_rep ? pc["reports_enabled"].get<bool>() : true;
+
+    any_changed |= yaml::patchSectionInPlace(lines, {"timeline-experimental", "@deepseek-ai/dsh-timeline", {
+        {"language", lang, lang.empty() || lang == "ui", false, true},
+        {"progressDecimals", std::to_string(dec), !has_dec || dec == 2, true, true},
+        {"segmentedProgress", seg ? "true" : "false", !has_seg || seg, true, true},
+        {"allowTodo", allow_todo ? "true" : "false", !has_rt || !allow_todo, true, true},
+        {"autoOpenSidebar", auto_open ? "true" : "false", !has_ao || auto_open, true, true},
+        {"reminderIterations", std::to_string(rem), !has_rem || rem == 24 || rem < 1, true, true},
+        {"reportsEnabled", reports ? "true" : "false", !has_rep || reports, true, true},
     }});
   }
 
@@ -719,8 +799,8 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
         "cot-translation",
         "@deepseek-ai/dsh-experimental-client-ui-cot-translation",
         {
-            {"provider", prov, prov.empty(), false, true},
-            {"targetLanguage", lang, lang.empty(), false, true},
+            {"provider", prov, prov.empty() || prov == "bing", false, true},
+            {"targetLanguage", lang, lang.empty() || lang == "auto", false, true},
         },
     });
   }
@@ -758,7 +838,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
     return false;
   }
 
-  // 若全部条目被清空，补回顶层 "[]" 保持合法 YAML 序列（对齐原版 app-boot Profile patch 校验）
+  // 若全部条目被清空，补回顶层 "[]" 保持合法 YAML 序列以满足 Profile patch 校验
   bool has_top_sequence_item = false;
   for (const auto& l : lines) {
     const std::string t = yaml::trim(l);

@@ -38,8 +38,8 @@ struct CuaConfig {
   bool yield_on_user_input = true;
   bool preserve_clipboard = true;
   bool show_floating_pip = true;
-  bool block_preview = false;     // 对齐原版 ui-cua.blockPreview：显式屏蔽实时画面推流浮窗
-  bool block_animations = false;  // 对齐原版 ui-cua.blockAnimations：以静态/减动模式呈现操作反馈
+  bool block_preview = false;     // 显式屏蔽实时画面推流浮窗（对应配置键 ui-cua.blockPreview）
+  bool block_animations = false;  // 以静态或减动模式呈现操作反馈（对应配置键 ui-cua.blockAnimations）
   // 隔离沙盒模式（默认关闭，需用户在插件配置页手动开启）
   bool sandbox_enabled = false;
   std::string sandbox_backend = "windows_sandbox";  // "windows_sandbox" | "remote_agent"
@@ -324,6 +324,13 @@ public:
                                           agent::IUserInteractionGate* interaction,
                                           std::stop_token stop);
 
+  // 本机桌面系统键鼠每会话二次审批（子智能体直接拒绝，批准状态随会话清理自动释放）
+  Result<void> ensureSystemInputAuthorized(std::string_view session_id,
+                                           std::string_view call_id,
+                                           int delegation_depth,
+                                           agent::IUserInteractionGate* interaction,
+                                           std::stop_token stop);
+
   // 根据 app_handle 校验会话内授权是否依然有效（含黑名单与撤销代际复核）
   Result<CuaAppInfo> resolveAuthorizedApp(std::string_view session_id, std::string_view app_handle) const;
 
@@ -340,6 +347,8 @@ public:
   std::vector<CuaAppDecisionRow> listSessionDecisions(std::string_view session_id) const;
   void revokeApp(std::string_view session_id, std::string_view app_id);
   void clearRefusal(std::string_view session_id, std::string_view app_id);
+  std::vector<CuaAppDecisionRow> listSavedAppDecisions() const;
+  void resetSavedAppDecision(std::string_view app_id);
   void setUiNotify(std::function<void()> notify);
 
 private:
@@ -361,6 +370,7 @@ private:
 
   mutable std::mutex mu_;
   std::unordered_map<std::string, std::shared_ptr<SessionConsentState>> sessions_;
+  std::unordered_map<std::string, bool> session_system_input_approved_;  // 根会话 -> 系统键鼠二次审批结果
   std::vector<PersistentGrant> persistent_grants_;
   std::vector<PersistentGrant> persistent_denials_;
   std::mutex ask_locks_mu_;

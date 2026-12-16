@@ -25,6 +25,14 @@ std::wstring encodeFileLinkUrl(std::wstring_view path, size_t line = 0);
 FilePreviewKind detectFilePreviewKind(std::wstring_view path);
 std::wstring buildFileUrl(std::wstring_view abs_path);
 bool isBinaryPreviewKind(FilePreviewKind kind) noexcept;
+FileLoadFailureKind classifyFileLoadFailure(const Error& err) noexcept;
+uint64_t parseFileTooLargeLimitBytes(const Error& err) noexcept;
+OpenFileTab makeFailedFileTab(const std::wstring& path,
+                              FileLoadFailureKind failure,
+                              std::wstring message = {},
+                              bool read_only = false,
+                              uint64_t limit_bytes = 0);
+OpenFileTab makeLoadingFileTab(const std::wstring& path, bool read_only = false, bool is_remote = false);
 
 Result<OpenFileTab> loadNewWorkspaceFileTab(agent::IExecutionWorld& world,
                                             const std::filesystem::path& cache_root,

@@ -129,20 +129,16 @@ std::string resolveOfficialPluginSpec(std::string_view spec, const PluginManager
       {"client-ui-sidechat", "sidechat"},
       {"ralph", "ralph"},
       {"badge-skill", "badge-skill"},
-      {"deepseek-chat-import", "deepseek-chat-import"},
-      {"chat-import", "deepseek-chat-import"},
       {"plugin-market", "plugin-market"},
       {"voice-input", "voice-input"},
       {"cua", "computer-use"},
       {"computer-use", "computer-use"},
-      {"browser-use", "browser-use"},
       {"subagent-codex", "subagent-codex"},
       {"codex", "subagent-codex"},
       {"subagent-claude-code", "subagent-claude-code"},
       {"claude-code", "subagent-claude-code"},
       {"session-messaging", "session-messaging"},
       {"session-auto-resume", "session-auto-resume"},
-      {"plugin-dev-tools", "plugin-dev-tools"},
   };
 
   const std::string stem = normalizePluginSpecStem(low);
@@ -572,7 +568,7 @@ Result<void> PluginManager::uninstallBundle(std::string_view id, bool purge_data
     std::filesystem::remove_all(dir_to_remove, ec);
   }
   if (purge_data) {
-    // 仅清理 DSH-N 专属隔离插件数据目录，严禁触碰原版 DSH 的 $DSH_HOME/plugin-data/<id>
+    // 仅清理原生隔离插件数据目录，不触碰共享数据根下的 $DSH_HOME/plugin-data/<id>
     std::filesystem::remove_all(compat::nativeDataDir(host_.dsh_home) / "plugin-data" / utf::utf8ToWide(id), ec);
   }
   return Result<void>::success();

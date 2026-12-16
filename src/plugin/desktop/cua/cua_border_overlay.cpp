@@ -1,6 +1,7 @@
 #include "plugin/desktop/cua/cua_border_overlay.h"
 
 #include "base/log.h"
+#include "plugin/desktop/visual/agent_feedback_motion.h"
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -39,52 +40,10 @@ namespace {
 constexpr UINT kMsgDrainCmds = WM_APP + 101;
 constexpr UINT kMsgRefresh = WM_APP + 102;
 constexpr UINT_PTR kScheduleTimerId = 1;
-constexpr int64_t kGlowHoldMs = 60'000;
-constexpr int64_t kFadeOutMs = 1'000;
-constexpr double kEntranceSec = 2.0;
+constexpr int64_t kGlowHoldMs = visual::kBorderHoldMs;
+constexpr double kEntranceSec = visual::kBorderEntranceSec;
 constexpr int64_t kResizeThrottleMs = 32;
 constexpr DWORD kDwmWindowCornerPreference = 33;
-
-struct RgbaF {
-  float r = 0.f, g = 0.f, b = 0.f, a = 0.f;
-};
-
-inline RgbaF operator*(RgbaF c, float s) noexcept { return {c.r * s, c.g * s, c.b * s, c.a * s}; }
-inline RgbaF borderOver(RgbaF f, RgbaF b) noexcept {
-  const float inv = 1.f - f.a;
-  return {f.r + inv * b.r, f.g + inv * b.g, f.b + inv * b.b, f.a + inv * b.a};
-}
-inline RgbaF borderMix(RgbaF a, RgbaF b, float u) noexcept {
-  return {a.r + (b.r - a.r) * u, a.g + (b.g - a.g) * u, a.b + (b.b - a.b) * u, a.a + (b.a - a.a) * u};
-}
-inline float clip01(float v) noexcept { return std::clamp(v, 0.f, 1.f); }
-inline float smoothStep(float e0, float e1, float x) noexcept {
-  const float t = clip01((x - e0) / std::max(1e-5f, e1 - e0));
-  return t * t * (3.f - 2.f * t);
-}
-
-// 严格对齐原版 BorderColor.h 钴蓝高亮光晕（仅在边缘带内求值，中心透明区零像素计算）
-float borderShadow(float depth, float blur) noexcept {
-  const float x = std::max(0.f, depth) * 1.41421356f / blur;
-  const float t = 1.f / (1.f + 0.3275911f * x);
-  const float poly = t * (0.254829592f +
-                          t * (-0.284496736f +
-                               t * (1.421413741f + t * (-1.453152027f + t * 1.061405429f))));
-  return 0.5f * poly * std::exp(-x * x);
-}
-
-float borderProgress(float seconds) noexcept {
-  if (seconds >= 1.3f) return 0.5f;
-  float lo = 0.f, hi = 1.f;
-  const float target = seconds / 1.3f;
-  for (int i = 0; i < 16; ++i) {
-    const float t = 0.5f * (lo + hi);
-    if (t * (0.84f + t * (1.42f * t - 1.26f)) < target) lo = t;
-    else hi = t;
-  }
-  const float eased = 0.5f * (lo + hi);
-  return 0.5f * eased * eased * (3.f - 2.f * eased);
-}
 
 bool querySystemReducedMotion() noexcept {
   BOOL anim = TRUE;
@@ -175,65 +134,11 @@ void placeAbove(HWND overlay, HWND anchor, bool top, const RECT& r, std::optiona
   }
 }
 
-// 对齐原版 Presence.cs：多会话归属持有 + 最后一个归属离场后的 1.0s 淡出状态机
-enum class PresenceStage : uint8_t { Shown, Fading, Gone };
-
-struct PresencePhase {
-  PresenceStage stage = PresenceStage::Gone;
-  float opacity = 0.f;
-};
-
-struct Presence {
-  std::unordered_map<std::string, int64_t> owners;
-  bool shown = false;
-  std::optional<int64_t> fade_end;
-
-  void hold(const std::string& owner, int64_t deadline) { owners[owner] = deadline; }
-  void release(const std::string& owner) { owners.erase(owner); }
-  void releaseAll() { owners.clear(); }
-
-  int64_t nextUpdate(int64_t now) const noexcept {
-    if (!owners.empty()) {
-      int64_t latest = std::numeric_limits<int64_t>::min();
-      for (const auto& [_, deadline] : owners) {
-        if (deadline > latest) latest = deadline;
-      }
-      return latest;
-    }
-    if (fade_end.has_value()) {
-      return std::min(now + 16, *fade_end);
-    }
-    return std::numeric_limits<int64_t>::max();
-  }
-
-  PresencePhase at(int64_t now, bool fades) {
-    for (auto it = owners.begin(); it != owners.end();) {
-      if (it->second <= now) it = owners.erase(it);
-      else ++it;
-    }
-    if (!owners.empty()) {
-      shown = true;
-      fade_end.reset();
-      return {PresenceStage::Shown, 1.f};
-    }
-    if (shown && fades) {
-      fade_end = now + kFadeOutMs;
-    }
-    shown = false;
-    if (!fades || !fade_end.has_value() || now >= *fade_end) {
-      fade_end.reset();
-      return {PresenceStage::Gone, 0.f};
-    }
-    const float op = static_cast<float>(*fade_end - now) / static_cast<float>(kFadeOutMs);
-    return {PresenceStage::Fading, clip01(op)};
-  }
-};
-
 struct BorderSurface {
   HWND target_hwnd = nullptr;
   DWORD target_pid = 0;
   HWND overlay_hwnd = nullptr;
-  Presence lit;
+  visual::FeedbackPresence lit;
   int64_t appear_ms = 0;
   float frozen_sec = 0.f;
   bool was_fading = false;
@@ -334,7 +239,7 @@ struct BorderSurface {
       POINT src_pt{0, 0};
       BLENDFUNCTION bf{};
       bf.BlendOp = AC_SRC_OVER;
-      bf.SourceConstantAlpha = static_cast<BYTE>(std::lround(clip01(master_alpha) * 255.f));
+      bf.SourceConstantAlpha = static_cast<BYTE>(std::lround(visual::clip01(master_alpha) * 255.f));
       bf.AlphaFormat = AC_SRC_ALPHA;
       UpdateLayeredWindow(overlay_hwnd, screen_dc, &dst_pt, &dst_sz, cached_dc, &src_pt, 0, &bf, ULW_ALPHA);
       if (screen_dc) ReleaseDC(nullptr, screen_dc);
@@ -344,81 +249,25 @@ struct BorderSurface {
     auto* px = cached_bits;
     const float wf = static_cast<float>(w) / scale;
     const float hf = static_cast<float>(h) / scale;
-    const int band = std::min({w / 2, h / 2, static_cast<int>(std::ceil(34.f * scale))});
+    // 入场脉冲阶段扩展至 58dp 边缘带以完整容纳 54px 三层 surge 浪涌；稳态收缩至 38dp 降低逐像素遍历开销
+    const float band_dip = settled ? 38.f : 58.f;
+    const int band = std::min({w / 2, h / 2, static_cast<int>(std::ceil(band_dip * scale))});
+    const auto metrics = visual::makeBorderMetrics(wf, hf, radius, scale, seconds);
 
-    const RgbaF kBase{42.f / 255.f, 102.f / 255.f, 217.f / 255.f, 1.f};
-    const RgbaF kMid{64.f / 255.f, 130.f / 255.f, 237.f / 255.f, 1.f};
-    const RgbaF kAccent{107.f / 255.f, 169.f / 255.f, 250.f / 255.f, 1.f};
-    const float inv_diag_sq = 1.f / std::max(1.f, wf * wf + hf * hf);
-    const float turn = std::max(0.f, radius - 1.5f);
-    const float span_x = std::max(1.f, wf - 3.f - 2.f * turn);
-    const float span_y = std::max(1.f, hf - 3.f - 2.f * turn);
-    const float quarter = 1.57079633f * turn;
-    const float outline = std::max(1.f, 2.f * (span_x + span_y) + 4.f * quarter);
-    const float progress = settled ? 0.5f : borderProgress(seconds);
-    const float spread = std::max(0.f, progress - 0.25f);
-    const float stroke_base_mask = settled ? 1.f : smoothStep(0.f, 0.05f, seconds);
+    // 稳态边缘带窄于入场脉冲带时先清零带外残留脉冲像素，避免出现矩形残影
+    if (settled && !baked_settled) {
+      std::fill_n(px, static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, uint8_t{0});
+    }
 
     auto evalPixel = [&](int ix, int iy) {
       const size_t off = (static_cast<size_t>(iy) * static_cast<size_t>(w) + static_cast<size_t>(ix)) * 4u;
       const float x = (static_cast<float>(ix) + 0.5f) / scale;
       const float y = (static_cast<float>(iy) + 0.5f) / scale;
-      const float ex = std::min(x, wf - x);
-      const float ey = std::min(y, hf - y);
-      const float dx = radius - ex;
-      const float dy = radius - ey;
-      const float mdx = std::max(dx, 0.f);
-      const float mdy = std::max(dy, 0.f);
-      const float depth = radius - std::sqrt(mdx * mdx + mdy * mdy) - std::min(std::max(dx, dy), 0.f);
-      const float cov = clip01(0.5f + depth * scale);
-      if (cov <= 0.f) {
-        px[off + 0] = px[off + 1] = px[off + 2] = px[off + 3] = 0;
-        return;
-      }
-
-      const float glow_cov = 1.f - (1.f - borderShadow(std::max(0.f, depth), 12.f)) *
-                                       (1.f - 0.5f * borderShadow(std::max(0.f, depth), 24.f));
-      const RgbaF bloom = borderOver(kMid * (0.52f * borderShadow(depth, 12.f)),
-                                     kBase * (0.48f * glow_cov));
-
-      const float u = (x * wf + y * hf) * inv_diag_sq;
-      RgbaF rim;
-      if (u < 0.28f) rim = borderMix(kAccent * 0.72f, kMid * 0.54f, u / 0.28f);
-      else if (u < 0.50f) rim = borderMix(kMid * 0.54f, kBase * 0.432f, (u - 0.28f) / 0.22f);
-      else if (u < 0.74f) rim = borderMix(kBase * 0.432f, kMid * 0.552f, (u - 0.50f) / 0.24f);
-      else rim = borderMix(kMid * 0.552f, kAccent * 0.69f, (u - 0.74f) / 0.26f);
-
-      const RgbaF stroke = rim * clip01(0.5f + (3.f - depth) * scale);
-      RgbaF out;
-      if (settled) {
-        out = borderOver(stroke, bloom) * cov;
-      } else {
-        const float cx = std::abs(x - 0.5f * wf);
-        const float cy = std::abs(y - 0.5f * hf);
-        float along = cx;
-        if (cx > 0.5f * span_x && cy > 0.5f * span_y) {
-          along = 0.5f * span_x + turn * std::atan2(cx - 0.5f * span_x, cy - 0.5f * span_y);
-        } else if (ex + 1e-4f < ey) {
-          along = 0.5f * span_x + quarter + std::max(0.f, 0.5f * span_y - cy);
-        }
-        const float arc = std::min(0.25f, along / outline);
-        float sm = stroke_base_mask;
-        if (progress < 0.25f) sm *= smoothStep(-6.f, 6.f, (progress - 0.25f + arc) * outline + 7.f);
-        float gm = 0.f;
-        if (spread > 0.f) {
-          gm = smoothStep(-28.f, 28.f, (spread - arc) * outline + 40.f);
-          gm += (1.f - gm) * smoothStep(0.242f, 0.25f, spread);
-        }
-        const float age = std::max(0.f, (seconds - 0.65f - arc * 2.2f) / 0.7f);
-        const float pulse = smoothStep(0.f, 0.16f, age) * (1.f - smoothStep(0.28f, 1.f, age));
-        const RgbaF surge = kAccent * (0.42f * borderShadow(depth, 22.f) * pulse);
-        out = borderOver(stroke * sm, borderOver(bloom * gm, surge)) * cov;
-      }
-
-      px[off + 0] = static_cast<uint8_t>(std::lround(clip01(out.b) * 255.f));
-      px[off + 1] = static_cast<uint8_t>(std::lround(clip01(out.g) * 255.f));
-      px[off + 2] = static_cast<uint8_t>(std::lround(clip01(out.r) * 255.f));
-      px[off + 3] = static_cast<uint8_t>(std::lround(clip01(out.a) * 255.f));
+      const visual::RgbaF out = visual::evalBorderPixel(x, y, metrics);
+      px[off + 0] = static_cast<uint8_t>(std::lround(visual::clip01(out.b) * 255.f));
+      px[off + 1] = static_cast<uint8_t>(std::lround(visual::clip01(out.g) * 255.f));
+      px[off + 2] = static_cast<uint8_t>(std::lround(visual::clip01(out.r) * 255.f));
+      px[off + 3] = static_cast<uint8_t>(std::lround(visual::clip01(out.a) * 255.f));
     };
 
     for (int y = 0; y < h; ++y) {
@@ -438,7 +287,7 @@ struct BorderSurface {
     POINT src_pt{0, 0};
     BLENDFUNCTION bf{};
     bf.BlendOp = AC_SRC_OVER;
-    bf.SourceConstantAlpha = static_cast<BYTE>(std::lround(clip01(master_alpha) * 255.f));
+    bf.SourceConstantAlpha = static_cast<BYTE>(std::lround(visual::clip01(master_alpha) * 255.f));
     bf.AlphaFormat = AC_SRC_ALPHA;
     UpdateLayeredWindow(overlay_hwnd, screen_dc, &dst_pt, &dst_sz, cached_dc, &src_pt, 0, &bf, ULW_ALPHA);
     if (screen_dc) ReleaseDC(nullptr, screen_dc);
@@ -604,8 +453,8 @@ struct CuaBorderOverlay::Impl {
     RECT rc{};
     float scale = 0.f;
     const bool drawable = is_current && queryFeedbackBounds(s.target_hwnd, rc, scale);
-    const PresencePhase phase = s.lit.at(now, is_animated && drawable);
-    if (phase.stage == PresenceStage::Gone) return false;
+    const auto phase = s.lit.evaluate(now, is_animated && drawable);
+    if (phase.stage == visual::PresenceStage::Gone) return false;
 
     if (!drawable) {
       if (s.overlay_hwnd && IsWindowVisible(s.overlay_hwnd)) {
@@ -621,7 +470,7 @@ struct CuaBorderOverlay::Impl {
     const bool top = (GetWindowLongPtrW(s.target_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
 
     // 淡出期间保持当前冻结帧，若淡出中重新被点亮则从该帧顺畅续播
-    if (phase.stage == PresenceStage::Fading) {
+    if (phase.stage == visual::PresenceStage::Fading) {
       if (!s.was_fading) {
         s.frozen_sec = is_animated
                            ? std::min(static_cast<float>(kEntranceSec), static_cast<float>(now - s.appear_ms) / 1000.f)
@@ -635,7 +484,7 @@ struct CuaBorderOverlay::Impl {
 
     const float sec =
         !is_animated ? static_cast<float>(kEntranceSec)
-                     : (phase.stage == PresenceStage::Fading
+                     : (phase.stage == visual::PresenceStage::Fading
                             ? s.frozen_sec
                             : std::min(static_cast<float>(kEntranceSec), static_cast<float>(now - s.appear_ms) / 1000.f));
 

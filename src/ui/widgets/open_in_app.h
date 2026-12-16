@@ -9,9 +9,10 @@
 
 namespace dsh::ui {
 
-// 对齐原版 OpenTargetButton：展示真实系统默认关联应用图标 + 下拉切换应用 / 在资源管理器中显示的分体按钮
+// 对齐原版 OpenTargetButton：支持工具栏紧凑态（24px）与空态突出态（36px 含文字标签）
 void renderOpenFileTargetButton(const std::shared_ptr<AppController>& ctrl,
                                 const DshPalette& pal,
-                                const std::wstring& full_path);
+                                const std::wstring& full_path,
+                                bool prominent = false);
 
 }  // namespace dsh::ui

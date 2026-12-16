@@ -161,10 +161,16 @@ public:
 private:
   static void applyConfig(const nlohmann::json& cfg) {
     exec::ShellRuntimeLimits limits;
-    limits.default_timeout_ms =
-        std::clamp<int64_t>(cfg.value("timeout_ms", 120'000), 5'000, 600'000);
-    limits.max_output_bytes =
-        static_cast<size_t>(std::clamp(cfg.value("max_output_bytes", 64'000), 4'096, 1'048'576));
+    const int64_t raw_timeout =
+        (cfg.is_object() && cfg.contains("timeout_ms") && cfg["timeout_ms"].is_number_integer())
+            ? cfg["timeout_ms"].get<int64_t>()
+            : 120'000;
+    const int64_t raw_max_bytes =
+        (cfg.is_object() && cfg.contains("max_output_bytes") && cfg["max_output_bytes"].is_number_integer())
+            ? cfg["max_output_bytes"].get<int64_t>()
+            : 64'000;
+    limits.default_timeout_ms = std::max<int64_t>(1, raw_timeout);
+    limits.max_output_bytes = static_cast<size_t>(std::max<int64_t>(1, raw_max_bytes));
     exec::setShellRuntimeLimits(limits);
   }
 };
@@ -236,11 +242,11 @@ void registerCoreRuntimeBuiltinPlugins(PluginManager& mgr, const compat::NativeU
         {"timeout_ms", "命令超时（毫秒）", "Command timeout (ms)",
          "单条命令允许运行多久，超时即终止。",
          "How long one command may run before it is terminated.",
-         ConfigFieldKind::Int, 120000, 5000, 600000, {}},
+         ConfigFieldKind::Int, 120000, 1, 0, {}},
         {"max_output_bytes", "单流输出上限（字节）", "Output cap per stream (bytes)",
          "超出部分会转存到临时文件，而不是被丢弃。",
          "Output beyond this spills to a temporary file rather than being lost.",
-         ConfigFieldKind::Int, 64000, 4096, 1048576, {}},
+         ConfigFieldKind::Int, 64000, 1, 0, {}},
     };
     m.declared_components = {
         {"service", "shell-runtime", "Shell command timeout, output spill cap, and escalation gate", true, false,

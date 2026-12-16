@@ -1,6 +1,7 @@
 #include "ui/views/chat/chat_views.h"
 
 #include "base/utf.h"
+#include "plugin/services/voice_input_service.h"
 #include "ui/theme/motion_primitives.h"
 #include "ui/views/chat/composer_inline_refs.h"
 #include "ui/views/chat/composer_preset_notice.h"
@@ -26,7 +27,7 @@ namespace dsh::ui {
 
 namespace {
 
-// 对齐原版 InputBar.module.css `.card`：28px 大圆角、柔和阴影、中性 1px 发丝描边（无聚焦蓝框）
+// 输入框卡片表面绘制：28px 大圆角、柔和阴影、中性 1px 发丝描边（无聚焦蓝框）
 struct DshComposerCardVisual : el::VisualBase {
   el::Color bg, stroke, shadow_near, shadow_far;
   float radius = 28.f;
@@ -136,7 +137,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
     hist_seen_switch.mutate() = ctrl->sessionSwitchSeq();
     hist_idx.mutate() = -1;
     add_menu_open.mutate() = false;
-    // 切换或新建会话时自动聚焦输入框（对齐原版 InputBar 桌面端行为），不抢占任意模态框/设置页焦点
+    // 切换或新建会话时自动聚焦输入框，不抢占任意模态框或设置页焦点
     if (!ctrl->hasAnyBlockingModalOpen()) {
       focus_composer_seq.mutate() += 1u;
     }
@@ -167,6 +168,14 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
     card_spec.visual = card_vis;
     card_spec.draw = drawDshComposerCard;
     card_spec.onEvent = [ctrl, focus_composer_seq](el::Event& ev) mutable -> bool {
+      if (ev.type == el::EventType::KeyDown && ev.vk == el::Key::kEscape && !ev.ctrl && !ev.alt && !ev.shift) {
+        if (auto vsvc = ctrl->pluginManager().services().get<plugin::VoiceInputService>();
+            vsvc && vsvc->isRecording()) {
+          vsvc->cancelRecording();
+          ev.stop();
+          return true;
+        }
+      }
       if (ev.type == el::EventType::DropFiles && ev.files && ev.fileCount > 0) {
         std::vector<std::wstring> dropped;
         dropped.reserve(static_cast<size_t>(ev.fileCount));
@@ -178,7 +187,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
         ev.stop();
         return true;
       }
-      // 点击卡片空白区时聚焦输入框并阻断冒泡至背景鲸鱼层（对齐原版 InputBar onCardMouseDown）
+      // 点击卡片空白区时聚焦输入框并阻断事件冒泡至背景图层
       if (ev.type == el::EventType::PointerDown && ev.button == 0) {
         focus_composer_seq.set(focus_composer_seq.peek() + 1u);
         ev.stop();
@@ -188,7 +197,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
     };
 
     auto& card_node_ref = el::ui::UseMemo<el::NodeRef>(0xD52Cu, [] { return el::NodeRef{}; });
-    // 构建 "+" 全宽指令菜单候选（对齐原版 toggleSource('command')：仅指令分组，复用同一数据源与执行链路）
+    // 构建 "+" 全宽指令菜单候选（仅指令分组，复用同一数据源与执行链路）
     auto buildAddMenuItems = [&]() -> std::vector<el::ui::MentionItem> {
       const bool leading = ctrl->composerDraft().find_first_not_of(L" \t\r\n") == std::wstring::npos;
       auto eqCi = [](std::wstring_view a, std::wstring_view b) {
@@ -573,7 +582,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
               ctrl->yieldComposerPresetNotice();
               ctrl->setComposerDraft(std::move(v));
             };
-            // 对齐原版 MenuView：整宽锚定在输入框卡片正上方 4px、16px 圆角、最高 400px 且止步于顶栏下方 84px
+            // 弹层菜单整宽锚定在输入框卡片正上方 4px、16px 圆角、最高 400px 且止步于顶栏下方 84px
             mp.anchorAtCaret = false;
             mp.anchorRef = card_node_ref;
             mp.matchAnchorWidth = true;
@@ -589,7 +598,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
             mp.focusRing = false;
             mp.autosize = true;
             mp.undoLimit = 100;
-            // 按原版 decorations.ts 规则仅对真实词表 /指令|/技能 与合法 @path/@session:<id> 做无边框蓝字高亮（带草稿缓存 O(1) 复用）
+            // 仅对真实词表 /指令|/技能 与合法 @path/@session:<id> 做无边框蓝字高亮（带草稿缓存 O(1) 复用）
             auto& ref_cache = el::ui::UseMemo<InlineRefCache>(0xD52Eu, [] { return InlineRefCache{}; });
             const std::wstring& draft_ref = ctrl->composerDraft();
             const std::wstring& cur_ws = ctrl->activeWorkspacePath();
@@ -641,7 +650,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
                             add_menu_open, add_menu_active, add_menu_scroll, add_menu_items,
                             executeAddMenuCommand, trimWide](el::Event& e) mutable -> bool {
               if (e.type != el::EventType::KeyDown) return false;
-              // "+" 全宽指令菜单打开时优先由组合框键盘处理 Esc / ↑ / ↓ / Enter / Tab（对齐 MenuView.tsx）
+              // "+" 全宽指令菜单打开时优先由组合框键盘处理 Esc / ↑ / ↓ / Enter / Tab
               if (add_menu_open.peek()) {
                 if (e.vk == el::Key::kEscape) {
                   add_menu_open.set(false);
@@ -678,6 +687,15 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
                   const int idx = std::clamp(add_menu_active.peek(), 0, cnt - 1);
                   add_menu_open.set(false);
                   executeAddMenuCommand(add_menu_items[static_cast<size_t>(idx)]);
+                  e.stop();
+                  return true;
+                }
+              }
+              // 正在语音录音时按 Esc 优先取消录音
+              if (e.vk == el::Key::kEscape && !e.ctrl && !e.alt && !e.shift) {
+                if (auto vsvc = ctrl->pluginManager().services().get<plugin::VoiceInputService>();
+                    vsvc && vsvc->isRecording()) {
+                  vsvc->cancelRecording();
                   e.stop();
                   return true;
                 }
@@ -909,7 +927,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
                               return false;
                             },
                             [&]() {
-                              // 仅在刚发送等待首包期间叠加旋转环，流式响应开始后保持静默停止方块（对齐原版 InputBar）
+                              // 仅在刚发送等待首包期间叠加旋转环，流式响应开始后保持静默停止方块
                               const bool waiting_first_token =
                                   running && !busy_send && ctrl->streamingText().empty() && ctrl->streamingReasoning().empty();
                               if (waiting_first_token && !el::isReducedMotion()) {

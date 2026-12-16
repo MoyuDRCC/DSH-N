@@ -40,8 +40,8 @@ CuaConfig parseCuaConfig(const nlohmann::json& cfg) {
   if (!cfg.is_object()) return out;
   out.allow_all_apps = cfg.value("allow_all_apps", false);
   out.block_system_input = cfg.value("block_system_input", true);
-  out.max_elements = std::clamp(cfg.value("max_elements", 400), 50, 2000);
-  out.max_depth = std::clamp(cfg.value("max_depth", 12), 2, 30);
+  out.max_elements = std::clamp(cfg.value("max_elements", 2000), 50, 2000);
+  out.max_depth = std::clamp(cfg.value("max_depth", 25), 2, 30);
   out.yield_on_user_input = cfg.value("yield_on_user_input", true);
   out.preserve_clipboard = cfg.value("preserve_clipboard", true);
   out.show_floating_pip = cfg.value("show_floating_pip", true);
@@ -200,7 +200,7 @@ public:
       if (!handle) return {handle.error().code + ": " + handle.error().message, true};
       hub_->recordSessionAppAccess(ctx.session_id, app);
 
-      // 若目标应用未运行，在获得用户授权后隐式后台启动（对齐原版 cua.getApp 行为）
+      // 若目标应用未运行，在获得用户授权后于后台自动启动
       if (!app.running && (!app.exe_path.empty() || !app.aumid.empty())) {
         CuaBackendRequest launch_req{ctx.session_id, "launch_app", nlohmann::json::object(),
                                      app, cfg, ctx.model_supports_images, ctx.dsh_home};
@@ -231,6 +231,15 @@ public:
       if (!resolved) return {resolved.error().code + ": " + resolved.error().message, true};
       auth_app = std::move(*resolved);
       hub_->recordSessionAppAccess(ctx.session_id, *auth_app);
+    }
+
+    // 仅本机桌面操控（非隔离沙盒）允许系统键鼠时，执行每会话二次审批门控
+    if (!cfg.sandbox_enabled && !cfg.block_system_input && isSystemInputAction(act)) {
+      auto sys_auth = hub_->consent().ensureSystemInputAuthorized(
+          ctx.session_id, ctx.call_id, ctx.delegation_depth, ctx.interaction, ctx.stop);
+      if (!sys_auth) {
+        return {sys_auth.error().code + ": " + sys_auth.error().message, true};
+      }
     }
 
     hub_->beginActionTrace(act, auth_app ? auth_app->display_name : std::string{}, "");
@@ -357,7 +366,7 @@ public:
       return cur;
     });
 
-    // 注册随附 computer-use 技能（对齐原版 packages/computer-use/cua/assets/computer-use.md）
+    // 注册随附的 computer-use 技能文档
     {
       std::error_code ec;
       const auto skill_dir = compat::nativeDataDir(ctx.dshHome()) / "skills" / "computer-use";
@@ -505,11 +514,11 @@ void registerComputerUsePlugin(PluginManager& mgr) {
        "匹配名称、路径或窗口标题的应用始终禁止访问。",
        "Apps matching these keywords are always blocked.", ConfigFieldKind::StringList, nlohmann::json::array()},
       {"max_elements", "单次 UI 树最大元素数", "Max UI elements per snapshot",
-       "单次 get_state 收集的最大无障碍节点数（默认 400）。",
-       "Maximum UI Automation elements collected per snapshot (default 400).", ConfigFieldKind::Int, 400, 50, 2000},
+       "单次 get_state 收集的最大无障碍节点数（默认 2000）。",
+       "Maximum UI Automation elements collected per snapshot (default 2000).", ConfigFieldKind::Int, 2000, 50, 2000},
       {"max_depth", "UI 树最大遍历深度", "Max UI tree depth",
-       "单次 get_state 向下遍历的最大层级（默认 12）。",
-       "Maximum tree traversal depth per snapshot (default 12).", ConfigFieldKind::Int, 12, 2, 30},
+       "单次 get_state 向下遍历的最大层级（默认 25）。",
+       "Maximum tree traversal depth per snapshot (default 25).", ConfigFieldKind::Int, 25, 2, 30},
   };
   m.declared_components = {
       {"tool", "computer_use", "24-action Windows desktop & sandbox automation tool (UIA + WGC + Input)", true, true,

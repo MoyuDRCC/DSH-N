@@ -1,12 +1,9 @@
-#include "ui/views/plugins/plugins_views.h"
+#include "ui/views/plugins/plugin_form_primitives.h"
 
 #include "base/utf.h"
 #include "ui/widgets/form_controls.h"
 
-#include <algorithm>
 #include <cctype>
-#include <charconv>
-#include <cwctype>
 #include <set>
 #include <string>
 #include <unordered_set>
@@ -14,251 +11,6 @@
 
 namespace dsh::ui {
 namespace {
-
-constexpr uint64_t fnv1a64(std::string_view s) noexcept {
-  uint64_t h = 14695981039346656037ULL;
-  for (unsigned char c : s) {
-    h ^= static_cast<uint64_t>(c);
-    h *= 1099511628211ULL;
-  }
-  return h;
-}
-
-std::string trimAscii(std::string_view sv) {
-  while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
-  while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
-  return std::string(sv);
-}
-
-std::wstring trimWide(std::wstring_view sv) {
-  while (!sv.empty() && std::iswspace(sv.front())) sv.remove_prefix(1);
-  while (!sv.empty() && std::iswspace(sv.back())) sv.remove_suffix(1);
-  return std::wstring(sv);
-}
-
-bool parseStrictInt(std::wstring_view raw, int64_t& out) noexcept {
-  const std::string s = trimAscii(utf::wideToUtf8(raw));
-  if (s.empty()) return false;
-  const char* p = s.data();
-  const char* end = s.data() + s.size();
-  if (*p == '+') {
-    ++p;
-    if (p == end || *p == '+' || *p == '-') return false;
-  }
-  int64_t val = 0;
-  auto [ptr, ec] = std::from_chars(p, end, val);
-  if (ec != std::errc{} || ptr != end) return false;
-  out = val;
-  return true;
-}
-
-bool isFieldOverridden(const plugin::PluginRuntimeInfo& p, std::string_view key) {
-  if (!p.user_config.is_object()) return false;
-  auto it = p.user_config.find(key);
-  return it != p.user_config.end() && !it->is_null();
-}
-
-std::string cfgStr(const plugin::PluginRuntimeInfo& p, const char* key, std::string_view def = {}) {
-  return p.current_config.is_object() ? p.current_config.value(key, std::string(def)) : std::string(def);
-}
-
-int64_t cfgInt(const plugin::PluginRuntimeInfo& p, const char* key, int64_t def) {
-  return p.current_config.is_object() ? p.current_config.value(key, def) : def;
-}
-
-bool cfgBool(const plugin::PluginRuntimeInfo& p, const char* key, bool def) {
-  return p.current_config.is_object() ? p.current_config.value(key, def) : def;
-}
-
-// 绑定草稿字段更新，同时清除该字段的暂存「恢复默认」标记
-template <typename D, typename M>
-auto bindStagedField(el::State<D> st, M D::*member, std::string key) {
-  return [st, member, k = std::move(key)](M v) mutable {
-    auto d = st.peek();
-    d.*member = std::move(v);
-    if (!k.empty()) d.reset_keys.erase(k);
-    st.set(std::move(d));
-  };
-}
-
-// 校验暂存整数输入：已点击「恢复默认」或留空时延迟在点击「保存」时发送 nullptr
-bool evaluateStagedInt(std::wstring_view raw_w, int64_t min_v, int64_t max_v, bool has_max,
-                       const plugin::PluginRuntimeInfo& p, const char* key, int64_t eff_val,
-                       const std::unordered_set<std::string>& reset_keys,
-                       bool& dirty, nlohmann::json& patch) {
-  const bool over = isFieldOverridden(p, key);
-  if (reset_keys.contains(key)) {
-    if (over) { dirty = true; patch[key] = nullptr; }
-    return true;
-  }
-  const std::wstring trimmed = trimWide(raw_w);
-  if (trimmed.empty()) {
-    if (over) { dirty = true; patch[key] = nullptr; }
-    return true;
-  }
-  int64_t v = 0;
-  if (!parseStrictInt(trimmed, v) || v < min_v || (has_max && v > max_v)) return false;
-  const bool changed = over ? (!p.user_config[key].is_number_integer() || p.user_config[key].get<int64_t>() != v)
-                            : (v != eff_val);
-  if (changed) { dirty = true; patch[key] = v; }
-  return true;
-}
-
-void renderStyledText(std::wstring_view text, float size, int weight, el::TokenId color_tok,
-                      el::Modifier mod = {}, bool mono = false, bool single_line = false, bool selectable = false) {
-  const el::TokenId font_tok = mono ? el::Tk::kFontMono : el::Tk::kFontBase;
-  el::FontSpec f = el::Tok::font(font_tok);
-  f.size = size;
-  f.weight = weight;
-  f.lineHeight = 0.f;
-  el::ui::TextProps tp{text, font_tok, color_tok};
-  tp.fontSpec = &f;
-  tp.selectable = selectable;
-  if (single_line) { tp.maxLines = 1; tp.ellipsis = true; }
-  el::ui::Text(tp, std::move(mod));
-}
-
-void renderFieldHint(std::wstring_view text, bool danger = false) {
-  if (!text.empty()) {
-    renderStyledText(text, 12.f, 400, danger ? el::Tk::kColorDanger : el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth());
-  }
-}
-
-void renderNoticeBanner(const DshPalette& pal, std::wstring_view text, bool warn_icon = false) {
-  el::ui::Row(
-      el::Mod().fillMaxWidth().background(pal.bg_subtle).border(pal.border_hairline, 1.f).radius(8.f)
-          .padding(12.f, 9.f).gapSize(8.f).alignItems(el::Align::Start),
-      [&]() {
-        renderDshIcon(DshIcon::InfoCircle, 14.f, warn_icon ? pal.warning : pal.accent);
-        renderStyledText(text, 12.f, 400, el::Tk::kColorTextSecondary, el::Mod().growWeight(1.f));
-      });
-}
-
-// 暂存式表单上下文：每个字段独立 Key 隔离，「恢复默认」仅更新本地草稿并标记脏态，点击「保存」后统一提交
-struct PluginFormCtx {
-  const std::shared_ptr<AppController>& ctrl;
-  const plugin::PluginRuntimeInfo& p;
-  const DshPalette& pal;
-  const std::unordered_set<std::string>* reset_keys = nullptr;
-  std::function<void(std::string_view)> on_reset;
-
-  bool isOverriddenDraft(std::string_view key) const {
-    return !key.empty() && isFieldOverridden(p, key) &&
-           (!reset_keys || !reset_keys->contains(std::string(key)));
-  }
-
-  void divider() const {
-    el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_hairline));
-  }
-
-  void subPanel(float gap, el::Slot body) const {
-    el::ui::Column(
-        el::Mod().fillMaxWidth().background(pal.bg_subtle).border(pal.border_hairline, 1.f).radius(10.f).padding(14.f, 12.f).gapSize(gap),
-        std::move(body));
-  }
-
-  void headRow(std::string_view key, std::wstring_view label, std::wstring_view help_tip = {},
-               std::wstring_view badge = {}, PluginTagTone badge_tone = PluginTagTone::Neutral) const {
-    const bool over = isOverriddenDraft(key);
-    el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-      renderModelsFieldLabel(label, pal, help_tip);
-      if (!badge.empty()) renderPluginStatusTag(badge, badge_tone, pal);
-      el::ui::Box(el::Mod().growWeight(1.f));
-      if (over) {
-        el::ui::Key(fnv1a64("pfc_over:" + std::string(key)), [&]() {
-          el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-            renderPluginStatusTag(ctrl->tr(L"已覆盖", L"Overridden"), PluginTagTone::Neutral, pal);
-            renderLinkTextBtn(pal, ctrl->tr(L"恢复默认", L"Reset to default"), false, {},
-                              [cb = on_reset, k = std::string(key)]() {
-                                if (cb) cb(k);
-                              });
-          });
-        });
-      }
-    });
-  }
-
-  void input(std::string_view key, std::wstring_view label, const std::wstring& val, std::wstring_view ph,
-             bool invalid, std::wstring_view hint, std::function<void(std::wstring)> on_change,
-             std::wstring_view help_tip = {}, bool password = false,
-             std::wstring_view badge = {}, PluginTagTone badge_tone = PluginTagTone::Neutral) const {
-    const std::string scope_k = "pfc_in:" + std::string(key.empty() ? "anon" : key) + ":" + utf::wideToUtf8(label);
-    el::ui::Key(fnv1a64(scope_k), [&]() {
-      el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
-        headRow(key, label, help_tip, badge, badge_tone);
-        el::ui::InputProps in;
-        in.value = val;
-        in.placeholder = ph;
-        in.invalid = invalid;
-        in.password = password;
-        in.showPassword = password;
-        in.onChange = std::move(on_change);
-        el::ui::Input(in, el::Mod().fillMaxWidth());
-        renderFieldHint(hint, invalid);
-      });
-    });
-  }
-
-  void select(std::string_view key, std::wstring_view label, const std::vector<el::ui::SelectOption>& opts,
-              std::string_view cur_u8, std::wstring_view hint, std::function<void(std::string)> on_change,
-              bool warn_hint = false) const {
-    el::ui::Key(fnv1a64("pfc_sel:" + std::string(key)), [&]() {
-      el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
-        headRow(key, label);
-        el::ui::SelectProps sp;
-        sp.options = &opts;
-        sp.value = utf::utf8ToWide(cur_u8);
-        sp.onChange = [cb = std::move(on_change)](std::wstring v) { if (cb) cb(utf::wideToUtf8(v)); };
-        el::ui::Select(sp, el::Mod().fillMaxWidth());
-        renderFieldHint(hint, warn_hint);
-      });
-    });
-  }
-
-  void toggle(std::string_view key, std::wstring_view label, std::wstring_view desc,
-              bool checked, std::function<void(bool)> on_change) const {
-    const std::string scope_k = "pfc_tog:" + std::string(key.empty() ? "anon" : key) + ":" + utf::wideToUtf8(label);
-    el::ui::Key(fnv1a64(scope_k), [&]() {
-      const bool over = isOverriddenDraft(key);
-      el::ui::Column(el::Mod().fillMaxWidth().gapSize(5.f), [&]() {
-        el::ui::Row(el::Mod().fillMaxWidth().gapSize(12.f).alignItems(el::Align::Center), [&]() {
-          renderStyledText(label, 13.5f, 500, el::Tk::kColorTextPrimary, el::Mod().growWeight(1.f));
-          if (over) {
-            el::ui::Key(fnv1a64("pfc_over:" + std::string(key)), [&]() {
-              el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-                renderPluginStatusTag(ctrl->tr(L"已覆盖", L"Overridden"), PluginTagTone::Neutral, pal);
-                renderLinkTextBtn(pal, ctrl->tr(L"恢复默认", L"Reset to default"), false, {},
-                                  [cb = on_reset, k = std::string(key)]() {
-                                    if (cb) cb(k);
-                                  });
-              });
-            });
-          }
-          el::ui::Key(fnv1a64("pfc_sw:" + scope_k), [&]() {
-            el::ui::SwitchProps sw;
-            sw.checked = checked;
-            sw.onChange = std::move(on_change);
-            el::ui::Switch(sw);
-          });
-        });
-        renderFieldHint(desc);
-      });
-    });
-  }
-
-  void frame(bool dirty, bool valid, std::function<void()> on_save, el::Slot body) const {
-    el::ui::Column(
-        el::Mod().fillMaxWidth().background(pal.bg_surface).border(pal.border_card, 1.f).radius(12.f)
-            .padding(18.f, 16.f).gapSize(18.f),
-        [&]() {
-          if (body) body();
-          divider();
-          el::ui::Row(el::Mod().fillMaxWidth().justifyContent(el::Justify::End).alignItems(el::Align::Center), [&]() {
-            renderPrimaryActionBtn(pal, ctrl->tr(L"保存", L"Save"), !(dirty && valid), std::move(on_save));
-          });
-        });
-  }
-};
 
 // ---- 1. 子智能体专属配置卡片 (SubagentCard) ----
 struct SubagentCardDraft {
@@ -274,7 +26,7 @@ struct SubagentCardDraft {
 void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
                               const plugin::PluginRuntimeInfo& p,
                               const DshPalette& pal) {
-  el::ui::Key(fnv1a64("custom_card:subagent"), [&]() {
+  el::ui::Key(pluginFormKeyHash("custom_card:subagent"), [&]() {
     auto draft_st = el::ui::UseState(SubagentCardDraft{});
     const std::string cur_sig = p.current_config.dump() + "|" + p.user_config.dump();
 
@@ -283,13 +35,14 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
       if (f.key == "max_depth" && f.default_value.is_number_integer()) def_depth = f.default_value.get<int64_t>();
       if (f.key == "max_active" && f.default_value.is_number_integer()) def_active = f.default_value.get<int64_t>();
     }
-    const int64_t eff_depth = cfgInt(p, "max_depth", def_depth);
-    const int64_t eff_active = cfgInt(p, "max_active", def_active);
-    const std::string eff_default_model = cfgStr(p, "default_model", "");
-    const bool eff_allow_sel = cfgBool(p, "allow_model_selection", false);
+    const int64_t eff_depth = pluginCfgInt(p, "max_depth", def_depth);
+    const int64_t eff_active = pluginCfgInt(p, "max_active", def_active);
+    const std::string eff_default_model = pluginCfgStr(p, "default_model", "");
+    const bool eff_allow_sel = pluginCfgBool(p, "allow_model_selection", false);
 
     std::set<std::string> committed_models;
-    if (p.current_config.is_object() && p.current_config.contains("allowed_models") && p.current_config["allowed_models"].is_array()) {
+    if (p.current_config.is_object() && p.current_config.contains("allowed_models") &&
+        p.current_config["allowed_models"].is_array()) {
       for (const auto& m : p.current_config["allowed_models"]) {
         if (m.is_string() && !m.get_ref<const std::string&>().empty()) committed_models.insert(m.get<std::string>());
       }
@@ -321,9 +74,9 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
 
     bool dirty = false;
     nlohmann::json patch = nlohmann::json::object();
-    const bool depth_ok = evaluateStagedInt(snap.depth_text, 0, 0, false, p, "max_depth", eff_depth, snap.reset_keys, dirty, patch);
-    const bool active_ok = evaluateStagedInt(snap.active_text, 1, 0, false, p, "max_active", eff_active, snap.reset_keys, dirty, patch);
-    if (snap.reset_keys.contains("default_model") && isFieldOverridden(p, "default_model")) {
+    const bool depth_ok = evaluateStagedIntField(snap.depth_text, 0, 0, false, p, "max_depth", eff_depth, snap.reset_keys, dirty, patch);
+    const bool active_ok = evaluateStagedIntField(snap.active_text, 1, 0, false, p, "max_active", eff_active, snap.reset_keys, dirty, patch);
+    if (snap.reset_keys.contains("default_model") && isPluginFieldOverridden(p, "default_model")) {
       dirty = true;
       patch["default_model"] = nullptr;
     } else if (snap.default_model != eff_default_model) {
@@ -331,14 +84,14 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
       if (snap.default_model.empty()) patch["default_model"] = nullptr;
       else patch["default_model"] = snap.default_model;
     }
-    if (snap.reset_keys.contains("allow_model_selection") && isFieldOverridden(p, "allow_model_selection")) {
+    if (snap.reset_keys.contains("allow_model_selection") && isPluginFieldOverridden(p, "allow_model_selection")) {
       dirty = true;
       patch["allow_model_selection"] = nullptr;
     } else if (snap.allow_model_selection != eff_allow_sel) {
       dirty = true;
       patch["allow_model_selection"] = snap.allow_model_selection;
     }
-    if (snap.reset_keys.contains("allowed_models") && isFieldOverridden(p, "allowed_models")) {
+    if (snap.reset_keys.contains("allowed_models") && isPluginFieldOverridden(p, "allowed_models")) {
       dirty = true;
       patch["allowed_models"] = nullptr;
     } else if (snap.selected_models != committed_models) {
@@ -368,7 +121,7 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
     fx.frame(dirty, depth_ok && active_ok && !model_invalid,
              [ctrl, patch]() mutable { ctrl->savePluginConfig("subagent", std::move(patch)); }, [&]() {
       el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
-        renderStyledText(ctrl->tr(L"运行限制", L"Limits"), 14.f, 600, el::Tk::kColorTextPrimary);
+        renderPluginFormText(ctrl->tr(L"运行限制", L"Limits"), 14.f, 600, el::Tk::kColorTextPrimary);
         el::ui::Row(el::Mod().fillMaxWidth().gapSize(16.f).alignItems(el::Align::Start), [&]() {
           el::ui::Box(el::Mod().growWeight(1.f), [&]() {
             fx.input("max_depth", ctrl->tr(L"最大递归深度", L"Maximum recursion depth"), snap.depth_text, depth_ph,
@@ -386,7 +139,7 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
       fx.divider();
 
       el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
-        renderStyledText(ctrl->tr(L"模型选择", L"Model selection"), 14.f, 600, el::Tk::kColorTextPrimary);
+        renderPluginFormText(ctrl->tr(L"模型选择", L"Model selection"), 14.f, 600, el::Tk::kColorTextPrimary);
 
         static constexpr std::string_view kInheritRoute = "__inherit__";
         std::vector<el::ui::SelectOption> default_opts;
@@ -422,7 +175,7 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
                   snap.allow_model_selection, bindStagedField(draft_st, &SubagentCardDraft::allow_model_selection, "allow_model_selection"));
 
         if (snap.allow_model_selection) {
-          el::ui::Key(fnv1a64("subagent:models_panel"), [&]() {
+          el::ui::Key(pluginFormKeyHash("subagent:models_panel"), [&]() {
             fx.subPanel(12.f, [&]() {
               fx.headRow("allowed_models", ctrl->tr(L"Agent 可选择的模型", L"Models agents may choose"));
               if (groups.empty() && stale_routes.empty()) {
@@ -438,7 +191,7 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
                   d.reset_keys.erase("allowed_models");
                   draft_st.set(std::move(d));
                 };
-                el::ui::Key(fnv1a64("sub_cand:" + rk), [&]() {
+                el::ui::Key(pluginFormKeyHash("sub_cand:" + rk), [&]() {
                   el::ui::Row(el::Mod().fillMaxWidth().padding(4.f, 3.f).gapSize(8.f).alignItems(el::Align::Center), [&]() {
                     el::ui::CheckboxProps cb;
                     cb.checked = checked;
@@ -451,8 +204,8 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
                           return false;
                         },
                         [&]() {
-                          renderStyledText(mtitle, 13.f, 500, el::Tk::kColorTextPrimary);
-                          renderStyledText(rlbl, 11.5f, 400, el::Tk::kColorTextPlaceholder, el::Mod().growWeight(1.f), true, true);
+                          renderPluginFormText(mtitle, 13.f, 500, el::Tk::kColorTextPrimary);
+                          renderPluginFormText(rlbl, 11.5f, 400, el::Tk::kColorTextPlaceholder, el::Mod().growWeight(1.f), true, true);
                           if (unavail) renderPluginStatusTag(ctrl->tr(L"当前不可用", L"Currently unavailable"), PluginTagTone::Neutral, pal);
                         });
                   });
@@ -461,9 +214,9 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
 
               for (const auto& g : groups) {
                 if (g.models.empty()) continue;
-                el::ui::Key(fnv1a64("sub_grp:" + g.provider_id), [&]() {
+                el::ui::Key(pluginFormKeyHash("sub_grp:" + g.provider_id), [&]() {
                   el::ui::Column(el::Mod().fillMaxWidth().gapSize(4.f), [&]() {
-                    renderStyledText(g.provider_name, 12.f, 600, el::Tk::kColorTextSecondary);
+                    renderPluginFormText(g.provider_name, 12.f, 600, el::Tk::kColorTextSecondary);
                     for (const auto& m : g.models) {
                       const std::string rk = m.provider_id + "/" + m.model_id;
                       const std::wstring rlbl = g.provider_name + L" · " + utf::utf8ToWide(rk);
@@ -474,9 +227,9 @@ void renderSubagentConfigCard(const std::shared_ptr<AppController>& ctrl,
               }
 
               if (!stale_routes.empty()) {
-                el::ui::Key(fnv1a64("sub_grp_stale"), [&]() {
+                el::ui::Key(pluginFormKeyHash("sub_grp_stale"), [&]() {
                   el::ui::Column(el::Mod().fillMaxWidth().gapSize(4.f), [&]() {
-                    renderStyledText(ctrl->tr(L"已保存但当前不可用", L"Saved but currently unavailable"), 12.f, 600, el::Tk::kColorTextSecondary);
+                    renderPluginFormText(ctrl->tr(L"已保存但当前不可用", L"Saved but currently unavailable"), 12.f, 600, el::Tk::kColorTextSecondary);
                     for (const auto& rk : stale_routes) {
                       const size_t slash = rk.find('/');
                       const std::wstring mtitle = utf::utf8ToWide(slash == std::string::npos ? rk : rk.substr(slash + 1));
@@ -520,21 +273,26 @@ std::wstring_view billingHintText(const std::shared_ptr<AppController>& ctrl, st
 void renderWebSearchConfigCard(const std::shared_ptr<AppController>& ctrl,
                                const plugin::PluginRuntimeInfo& p,
                                const DshPalette& pal) {
-  el::ui::Key(fnv1a64("custom_card:web-search"), [&]() {
+  el::ui::Key(pluginFormKeyHash("custom_card:web-search"), [&]() {
     auto draft_st = el::ui::UseState(WebSearchCardDraft{});
     const bool en = ctrl->isEnglish();
     const std::string cur_sig = p.current_config.dump() + "|" + p.user_config.dump();
 
-    std::string eff_sp = cfgStr(p, "search_provider", "auto");
+    std::string eff_sp = pluginCfgStr(p, "search_provider", "auto");
     if (eff_sp != "deepseek-search-api" && eff_sp != "deepseek-official") eff_sp = "auto";
-    std::string eff_fp = cfgStr(p, "fetch_provider", "http");
+    std::string eff_fp = pluginCfgStr(p, "fetch_provider", "http");
     if (eff_fp != "deepseek-fetch-api") eff_fp = "http";
 
-    const int64_t eff_count = cfgInt(p, "result_count", 10), eff_max_uses = cfgInt(p, "max_uses", 5);
-    const std::string eff_sb = normalizeBillingMode(cfgStr(p, "search_billing", cfgStr(p, "billing", "auto")));
-    const std::string eff_fb = normalizeBillingMode(cfgStr(p, "fetch_billing", cfgStr(p, "billing", "auto")));
-    const std::string eff_base_url = isFieldOverridden(p, "base_url") && p.user_config["base_url"].is_string()
-                                         ? p.user_config["base_url"].get<std::string>() : std::string{};
+    const int64_t eff_count = pluginCfgInt(p, "result_count", 10);
+    const int64_t eff_max_uses = pluginCfgInt(p, "max_uses", 5);
+    const std::string eff_sb = normalizeBillingMode(pluginCfgStr(p, "search_billing", pluginCfgStr(p, "billing", "auto")));
+    const std::string eff_fb = normalizeBillingMode(pluginCfgStr(p, "fetch_billing", pluginCfgStr(p, "billing", "auto")));
+    const std::string eff_base_url = isPluginFieldOverridden(p, "base_url") && p.user_config["base_url"].is_string()
+                                         ? p.user_config["base_url"].get<std::string>()
+                                         : std::string{};
+    // 服务端搜索凭据引用默认与「模型」页共用 DEEPSEEK_API_KEY，并随 api_key_ref 动态解析
+    std::string api_key_ref = trimAsciiCopy(pluginCfgStr(p, "api_key_ref", "DEEPSEEK_API_KEY"));
+    if (api_key_ref.empty()) api_key_ref = "DEEPSEEK_API_KEY";
 
     if (draft_st.peek().sig != cur_sig) {
       auto& d = draft_st.mutate();
@@ -553,25 +311,41 @@ void renderWebSearchConfigCard(const std::shared_ptr<AppController>& ctrl,
     const auto snap = draft_st.get();
     PluginFormCtx fx{ctrl, p, pal, &snap.reset_keys, [draft_st](std::string_view key) mutable {
       auto d = draft_st.peek();
-      if (key == "search_provider") d.search_provider = "auto";
-      else if (key == "result_count") d.result_count_text = L"10";
+      if (key == "search_provider") {
+        d.search_provider = "auto";
+        d.reset_keys.erase("result_count");
+        d.reset_keys.erase("search_billing");
+        d.reset_keys.erase("base_url");
+        d.reset_keys.erase("max_uses");
+      } else if (key == "result_count") d.result_count_text = L"10";
       else if (key == "search_billing") d.search_billing = "auto";
       else if (key == "base_url") d.base_url_text.clear();
       else if (key == "max_uses") d.max_uses_text = L"5";
-      else if (key == "fetch_provider") d.fetch_provider = "http";
-      else if (key == "fetch_billing") d.fetch_billing = "auto";
+      else if (key == "fetch_provider") {
+        d.fetch_provider = "http";
+        d.reset_keys.erase("fetch_billing");
+      } else if (key == "fetch_billing") d.fetch_billing = "auto";
       d.reset_keys.emplace(key);
       draft_st.set(std::move(d));
     }};
 
-    const auto cred_info = ctrl->describeCredentialRef("DEEPSEEK_WEB_SEARCH_API_KEY");
+    const auto cred_info = ctrl->describeCredentialRef(api_key_ref);
     const bool is_env_key = cred_info.configured && cred_info.source == compat::CredentialSource::ProcessEnv;
-    const bool has_managed_key = cred_info.configured && cred_info.source == compat::CredentialSource::ManagedFile && !snap.clear_saved_key;
+    const bool has_managed_key =
+        cred_info.configured && cred_info.source == compat::CredentialSource::ManagedFile && !snap.clear_saved_key;
 
     bool count_ok = true, max_uses_ok = true, config_dirty = false;
     nlohmann::json patch = nlohmann::json::object();
+    // 仅提交当前激活提供方所属的 reset_keys，防止切换提供方后误清另一提供方已保存字段
+    auto isResetKeyActive = [&](std::string_view rk) -> bool {
+      if (rk == "search_provider" || rk == "fetch_provider") return true;
+      if (rk == "result_count" || rk == "search_billing") return snap.search_provider == "deepseek-search-api";
+      if (rk == "base_url" || rk == "max_uses") return snap.search_provider == "deepseek-official";
+      if (rk == "fetch_billing") return snap.fetch_provider == "deepseek-fetch-api";
+      return false;
+    };
     for (const auto& rk : snap.reset_keys) {
-      if (isFieldOverridden(p, rk)) {
+      if (isResetKeyActive(rk) && isPluginFieldOverridden(p, rk)) {
         config_dirty = true;
         patch[rk] = nullptr;
       }
@@ -586,30 +360,33 @@ void renderWebSearchConfigCard(const std::shared_ptr<AppController>& ctrl,
     }
 
     if (snap.search_provider == "deepseek-search-api") {
-      count_ok = evaluateStagedInt(snap.result_count_text, 1, 50, true, p, "result_count", eff_count, snap.reset_keys, config_dirty, patch);
+      count_ok = evaluateStagedIntField(snap.result_count_text, 1, 50, true, p, "result_count", eff_count, snap.reset_keys, config_dirty, patch);
       if (!snap.reset_keys.contains("search_billing") && snap.search_billing != eff_sb) {
         config_dirty = true;
         patch["search_billing"] = snap.search_billing;
       }
     } else if (snap.search_provider == "deepseek-official") {
       if (!snap.reset_keys.contains("base_url")) {
-        const std::string u_trim = trimAscii(utf::wideToUtf8(snap.base_url_text));
+        const std::string u_trim = trimAsciiCopy(utf::wideToUtf8(snap.base_url_text));
         if (u_trim.empty()) {
-          if (isFieldOverridden(p, "base_url")) { config_dirty = true; patch["base_url"] = nullptr; }
+          if (isPluginFieldOverridden(p, "base_url")) { config_dirty = true; patch["base_url"] = nullptr; }
         } else if (u_trim != eff_base_url) {
           config_dirty = true;
           patch["base_url"] = u_trim;
         }
       }
-      max_uses_ok = evaluateStagedInt(snap.max_uses_text, 1, 20, true, p, "max_uses", eff_max_uses, snap.reset_keys, config_dirty, patch);
+      // 仅限制为正整数（>= 1），不设人为上限
+      max_uses_ok = evaluateStagedIntField(snap.max_uses_text, 1, 0, false, p, "max_uses", eff_max_uses, snap.reset_keys, config_dirty, patch);
     }
     if (snap.fetch_provider == "deepseek-fetch-api" && !snap.reset_keys.contains("fetch_billing") && snap.fetch_billing != eff_fb) {
       config_dirty = true;
       patch["fetch_billing"] = snap.fetch_billing;
     }
 
-    const std::string key_secret = is_env_key ? std::string{} : trimAscii(utf::wideToUtf8(snap.api_key_draft));
+    const std::string key_secret = is_env_key ? std::string{} : trimAsciiCopy(utf::wideToUtf8(snap.api_key_draft));
     const bool key_dirty = !is_env_key && (snap.search_provider == "deepseek-official") && (!key_secret.empty() || snap.clear_saved_key);
+    // 当前子面板存在未修复的非法输入时锁定提供方切换，避免绕过校验提交
+    const bool search_switch_blocked = !count_ok || !max_uses_ok;
 
     static const std::vector<el::ui::SelectOption> kSearchZh = {
         {L"自动选择", L"auto"}, {L"DeepSeek Search API", L"deepseek-search-api"}, {L"DeepSeek 服务端搜索", L"deepseek-official"}};
@@ -623,10 +400,10 @@ void renderWebSearchConfigCard(const std::shared_ptr<AppController>& ctrl,
         {L"Automatic", L"auto"}, {L"Signed-in DeepSeek account", L"account"}, {L"DeepSeek API key", L"api-key"}};
 
     fx.frame(config_dirty || key_dirty, count_ok && max_uses_ok,
-             [ctrl, draft_st, patch, config_dirty, key_dirty, key_secret, clear_key = snap.clear_saved_key]() mutable {
+             [ctrl, draft_st, patch, config_dirty, key_dirty, api_key_ref, key_secret, clear_key = snap.clear_saved_key]() mutable {
                if (key_dirty) {
-                 if (!key_secret.empty()) ctrl->saveCredentialRef("DEEPSEEK_WEB_SEARCH_API_KEY", key_secret);
-                 else if (clear_key) ctrl->unsetCredentialRef("DEEPSEEK_WEB_SEARCH_API_KEY");
+                 if (!key_secret.empty()) ctrl->saveCredentialRef(api_key_ref, key_secret);
+                 else if (clear_key) ctrl->unsetCredentialRef(api_key_ref);
                }
                if (config_dirty) ctrl->savePluginConfig("web-search", std::move(patch));
                auto d = draft_st.peek();
@@ -636,7 +413,7 @@ void renderWebSearchConfigCard(const std::shared_ptr<AppController>& ctrl,
                draft_st.set(std::move(d));
              }, [&]() {
       el::ui::Column(el::Mod().fillMaxWidth().gapSize(10.f), [&]() {
-        renderStyledText(ctrl->tr(L"网页搜索", L"Web search"), 14.f, 600, el::Tk::kColorTextPrimary);
+        renderPluginFormText(ctrl->tr(L"网页搜索", L"Web search"), 14.f, 600, el::Tk::kColorTextPrimary);
 
         const std::wstring_view sp_hint =
             snap.search_provider == "auto"
@@ -647,10 +424,24 @@ void renderWebSearchConfigCard(const std::shared_ptr<AppController>& ctrl,
                        : ctrl->tr(L"通过 DeepSeek 服务端 Messages 接口执行内置联网搜索。", L"Run server-side web searches through the DeepSeek Messages endpoint."));
         fx.select("search_provider", ctrl->tr(L"网页搜索提供方", L"Web search provider"),
                   en ? kSearchEn : kSearchZh, snap.search_provider, sp_hint,
-                  bindStagedField(draft_st, &WebSearchCardDraft::search_provider, "search_provider"));
+                  [draft_st](std::string v) mutable {
+                    auto d = draft_st.peek();
+                    d.search_provider = std::move(v);
+                    d.reset_keys.erase("search_provider");
+                    if (d.search_provider != "deepseek-search-api") {
+                      d.reset_keys.erase("result_count");
+                      d.reset_keys.erase("search_billing");
+                    }
+                    if (d.search_provider != "deepseek-official") {
+                      d.reset_keys.erase("base_url");
+                      d.reset_keys.erase("max_uses");
+                    }
+                    draft_st.set(std::move(d));
+                  },
+                  false, search_switch_blocked);
 
         if (snap.search_provider != "deepseek-official") {
-          el::ui::Key(fnv1a64("ws:guide_link"), [&]() {
+          el::ui::Key(pluginFormKeyHash("ws:guide_link"), [&]() {
             el::ui::Row(
                 el::Mod().gapSize(4.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
                 [ctrl, en](el::Event& ev) {
@@ -662,14 +453,14 @@ void renderWebSearchConfigCard(const std::shared_ptr<AppController>& ctrl,
                   return false;
                 },
                 [&]() {
-                  renderStyledText(ctrl->tr(L"网页搜索与获取指南", L"Search & Fetch guide"), 12.f, 400, el::Tk::kColorPrimary);
+                  renderPluginFormText(ctrl->tr(L"网页搜索与获取指南", L"Search & Fetch guide"), 12.f, 400, el::Tk::kColorPrimary);
                   renderDshIcon(DshIcon::ExternalLink, 12.f, pal.accent);
                 });
           });
         }
 
         if (snap.search_provider == "deepseek-search-api") {
-          el::ui::Key(fnv1a64("ws:search_api"), [&]() {
+          el::ui::Key(pluginFormKeyHash("ws:search_api"), [&]() {
             fx.subPanel(14.f, [&]() {
               fx.input("result_count", ctrl->tr(L"每次搜索结果数", L"Results per search"), snap.result_count_text, L"10", !count_ok,
                        !count_ok ? ctrl->tr(L"请填 1–50 的整数；留空表示使用默认值。", L"Enter an integer from 1 to 50, or leave blank to use the default.")
@@ -681,11 +472,12 @@ void renderWebSearchConfigCard(const std::shared_ptr<AppController>& ctrl,
             });
           });
         } else if (snap.search_provider == "deepseek-official") {
-          el::ui::Key(fnv1a64("ws:official"), [&]() {
+          el::ui::Key(pluginFormKeyHash("ws:official"), [&]() {
             fx.subPanel(14.f, [&]() {
-              el::ui::Key(fnv1a64("ws:official:api_key"), [&]() {
+              el::ui::Key(pluginFormKeyHash("ws:official:api_key"), [&]() {
                 el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
                   const bool key_configured = cred_info.configured && !snap.clear_saved_key;
+                  const std::wstring ref_w = utf::utf8ToWide(api_key_ref);
                   el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
                     renderModelsFieldLabel(ctrl->tr(L"API Key", L"API key"), pal);
                     renderPluginStatusTag(
@@ -695,7 +487,7 @@ void renderWebSearchConfigCard(const std::shared_ptr<AppController>& ctrl,
                         key_configured ? PluginTagTone::Success : PluginTagTone::Neutral, pal);
                     el::ui::Box(el::Mod().growWeight(1.f));
                     if (has_managed_key) {
-                      el::ui::Key(fnv1a64("ws:official:clear_key"), [&]() {
+                      el::ui::Key(pluginFormKeyHash("ws:official:clear_key"), [&]() {
                         renderLinkTextBtn(pal, ctrl->tr(L"清除密钥", L"Clear key"), false, {}, [draft_st]() mutable {
                           auto d = draft_st.peek();
                           d.api_key_draft.clear();
@@ -708,8 +500,8 @@ void renderWebSearchConfigCard(const std::shared_ptr<AppController>& ctrl,
                   const std::wstring mask_ph =
                       ((is_env_key || has_managed_key) && snap.api_key_draft.empty())
                           ? utf::utf8ToWide(cred_info.masked.empty() ? "••••••••" : cred_info.masked)
-                          : std::wstring(ctrl->tr(L"输入新密钥以保存（DEEPSEEK_WEB_SEARCH_API_KEY）",
-                                                  L"Enter a new key to save (DEEPSEEK_WEB_SEARCH_API_KEY)"));
+                          : (en ? (L"Enter a new key to save (" + ref_w + L")")
+                                : (L"输入新密钥以保存（" + ref_w + L"）"));
                   el::ui::InputProps ki;
                   ki.value = is_env_key ? std::wstring{} : snap.api_key_draft;
                   ki.placeholder = mask_ph;
@@ -723,22 +515,24 @@ void renderWebSearchConfigCard(const std::shared_ptr<AppController>& ctrl,
                     draft_st.set(std::move(d));
                   };
                   el::ui::Input(ki, el::Mod().fillMaxWidth());
-                  renderFieldHint(is_env_key
-                      ? ctrl->tr(L"当前由进程环境变量提供，无法在此覆盖",
-                                 L"Provided by process environment variable (read-only)")
-                      : ctrl->tr(L"账号模型发起的请求使用已登录账号；其他请求使用此 API Key（DEEPSEEK_WEB_SEARCH_API_KEY），默认与「模型」页共用。",
-                                 L"Uses the signed-in account on account-model requests; otherwise uses this API key (DEEPSEEK_WEB_SEARCH_API_KEY), shared with Models by default."));
+                  const std::wstring key_hint =
+                      is_env_key
+                          ? std::wstring(ctrl->tr(L"当前由进程环境变量提供，无法在此覆盖。",
+                                                  L"Provided by process environment variable (read-only)."))
+                          : (en ? (L"Uses the signed-in account on account-model requests; otherwise uses this API key (" + ref_w + L"), shared with the Models page.")
+                                : (L"账号模型发起的请求使用已登录账号；其他请求使用此 API Key（" + ref_w + L"），与「模型」页共用。"));
+                  renderFieldHint(key_hint);
                 });
               });
 
-              fx.input("base_url", ctrl->tr(L"Base URL", L"Base URL"), snap.base_url_text, L"https://api.deepseek.com/anthropic", false,
+              fx.input("base_url", ctrl->tr(L"Base URL", L"Base URL"), snap.base_url_text, L"https://api.deepseek.com/anthropic/v1", false,
                        ctrl->tr(L"填写含 API 前缀的地址；留空时使用官方地址；程序追加 /messages。",
                                 L"Include the API prefix. Leave blank to use the official address. The provider appends /messages."),
                        bindStagedField(draft_st, &WebSearchCardDraft::base_url_text, "base_url"));
 
               fx.input("max_uses", ctrl->tr(L"单次请求最多搜索次数", L"Maximum searches per request"), snap.max_uses_text, L"5", !max_uses_ok,
-                       !max_uses_ok ? ctrl->tr(L"请填 1–20 的整数；留空表示使用默认值。", L"Enter an integer from 1 to 20, or leave blank to use the default.")
-                                    : ctrl->tr(L"每次 Messages 请求允许的服务端搜索次数上限，1–20，默认 5。", L"Maximum server-side searches per Messages request: 1 to 20, default 5."),
+                       !max_uses_ok ? ctrl->tr(L"请输入不小于 1 的整数；留空表示使用默认值。", L"Enter an integer >= 1, or leave blank to use the default.")
+                                    : ctrl->tr(L"每次 Messages 请求允许的服务端搜索次数上限，正整数，默认 5。", L"Maximum server-side searches per Messages request: integer >= 1, default 5."),
                        bindStagedField(draft_st, &WebSearchCardDraft::max_uses_text, "max_uses"));
             });
           });
@@ -748,16 +542,26 @@ void renderWebSearchConfigCard(const std::shared_ptr<AppController>& ctrl,
       fx.divider();
 
       el::ui::Column(el::Mod().fillMaxWidth().gapSize(10.f), [&]() {
-        renderStyledText(ctrl->tr(L"网页获取", L"Web fetch"), 14.f, 600, el::Tk::kColorTextPrimary);
+        renderPluginFormText(ctrl->tr(L"网页获取", L"Web fetch"), 14.f, 600, el::Tk::kColorTextPrimary);
 
         fx.select("fetch_provider", ctrl->tr(L"网页获取提供方", L"Web fetch provider"), en ? kFetchEn : kFetchZh, snap.fetch_provider,
                   snap.fetch_provider == "deepseek-fetch-api"
-                      ? ctrl->tr(L"通过 DeepSeek Fetch API 抓取网页并提取干净的 Markdown 正文。", L"Fetch web pages via DeepSeek Fetch API and extract clean Markdown content.")
-                      : ctrl->tr(L"由本机直接抓取目标网页（内置内网地址 SSRF 防护，无需计费）。", L"Fetch web pages directly from this machine (with built-in SSRF protection)."),
-                  bindStagedField(draft_st, &WebSearchCardDraft::fetch_provider, "fetch_provider"));
+                      ? ctrl->tr(L"通过 DeepSeek Fetch API 抓取网页并提取干净的 Markdown 正文；无法访问内网和本机，会产生费用。",
+                                 L"Fetch web pages via DeepSeek Fetch API and extract clean Markdown. Cannot reach localhost or private networks; billed per request.")
+                      : ctrl->tr(L"免费，由本机直接抓取目标网页，可访问内网和本机；不支持 JS 渲染、登录页与 PDF。",
+                                 L"Free direct fetch from this machine; can reach localhost and private networks. Does not support JS-rendered pages, login walls, or PDFs."),
+                  [draft_st](std::string v) mutable {
+                    auto d = draft_st.peek();
+                    d.fetch_provider = std::move(v);
+                    d.reset_keys.erase("fetch_provider");
+                    if (d.fetch_provider != "deepseek-fetch-api") {
+                      d.reset_keys.erase("fetch_billing");
+                    }
+                    draft_st.set(std::move(d));
+                  });
 
         if (snap.fetch_provider == "deepseek-fetch-api") {
-          el::ui::Key(fnv1a64("ws:fetch"), [&]() {
+          el::ui::Key(pluginFormKeyHash("ws:fetch"), [&]() {
             fx.subPanel(0.f, [&]() {
               fx.select("fetch_billing", ctrl->tr(L"计费方式", L"Billing"), en ? kBillEn : kBillZh,
                         snap.fetch_billing, billingHintText(ctrl, snap.fetch_billing),
@@ -777,31 +581,46 @@ struct CotTranslationDraft {
   std::unordered_set<std::string> reset_keys;
 };
 
+// 校验 BCP-47 语言标签格式：auto 或 [a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*
 bool isValidTargetLangCode(std::string_view raw) noexcept {
   if (raw.empty() || raw == "auto") return true;
-  if (raw.size() < 2 || raw.size() > 32) return false;
-  bool has_alpha = false;
-  for (unsigned char c : raw) {
-    if (std::isalpha(c)) has_alpha = true;
-    else if (!(std::isdigit(c) || c == '-' || c == '_')) return false;
+  size_t pos = 0;
+  bool first = true;
+  while (pos <= raw.size()) {
+    const size_t dash = raw.find('-', pos);
+    const std::string_view seg = (dash == std::string_view::npos) ? raw.substr(pos) : raw.substr(pos, dash - pos);
+    if (first) {
+      if (seg.size() < 2 || seg.size() > 8) return false;
+      for (unsigned char c : seg) {
+        if (!std::isalpha(c)) return false;
+      }
+      first = false;
+    } else {
+      if (seg.empty() || seg.size() > 8) return false;
+      for (unsigned char c : seg) {
+        if (!std::isalnum(c)) return false;
+      }
+    }
+    if (dash == std::string_view::npos) break;
+    pos = dash + 1;
   }
-  return has_alpha;
+  return !first;
 }
 
 void renderCotTranslationConfigCard(const std::shared_ptr<AppController>& ctrl,
                                     const plugin::PluginRuntimeInfo& p,
                                     const DshPalette& pal) {
-  el::ui::Key(fnv1a64("custom_card:cot-translation"), [&]() {
+  el::ui::Key(pluginFormKeyHash("custom_card:cot-translation"), [&]() {
     auto draft_st = el::ui::UseState(CotTranslationDraft{});
     const bool en = ctrl->isEnglish();
     const std::string cur_sig = p.current_config.dump() + "|" + p.user_config.dump();
 
-    std::string eff_prov = cfgStr(p, "provider", "bing");
+    std::string eff_prov = pluginCfgStr(p, "provider", "bing");
     if (eff_prov != "bing" && eff_prov != "google" && eff_prov != "deepseek-account" && eff_prov != "deepseek-official") {
       eff_prov = "bing";
     }
-    const bool lang_over = isFieldOverridden(p, "target_language");
-    std::string eff_lang = cfgStr(p, "target_language", "auto");
+    const bool lang_over = isPluginFieldOverridden(p, "target_language");
+    std::string eff_lang = pluginCfgStr(p, "target_language", "auto");
     if (!lang_over && (eff_lang.empty() || eff_lang == "Simplified Chinese (简体中文)")) eff_lang = "auto";
 
     if (draft_st.peek().sig != cur_sig) {
@@ -849,11 +668,11 @@ void renderCotTranslationConfigCard(const std::shared_ptr<AppController>& ctrl,
                             L"deepseek-official"});
     }
 
-    const std::string lang_u8 = trimAscii(utf::wideToUtf8(snap.target_language));
+    const std::string lang_u8 = trimAsciiCopy(utf::wideToUtf8(snap.target_language));
     const bool lang_invalid = !isValidTargetLangCode(lang_u8);
     bool dirty = false;
     nlohmann::json patch = nlohmann::json::object();
-    if (snap.reset_keys.contains("provider") && isFieldOverridden(p, "provider")) {
+    if (snap.reset_keys.contains("provider") && isPluginFieldOverridden(p, "provider")) {
       dirty = true;
       patch["provider"] = nullptr;
     } else if (snap.provider != eff_prov) {
@@ -911,6 +730,8 @@ bool renderBuiltinPluginCustomConfigCard(const std::shared_ptr<AppController>& c
   if (p.manifest.id == "cot-translation") { renderCotTranslationConfigCard(ctrl, p, pal); return true; }
   if (p.manifest.id == "computer-use") { renderCuaPermissionConfigCard(ctrl, p, pal); return true; }
   if (p.manifest.id == "timeline") { renderTimelineConfigCard(ctrl, p, pal); return true; }
+  if (p.manifest.id == "voice-input") { renderVoiceInputConfigCard(ctrl, p, pal); return true; }
+  if (p.manifest.id == "read-aloud") { renderReadAloudConfigCard(ctrl, p, pal); return true; }
   return false;
 }
 

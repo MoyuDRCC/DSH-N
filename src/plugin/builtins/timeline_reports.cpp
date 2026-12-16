@@ -1,4 +1,5 @@
 #include "plugin/builtins/timeline_reports.h"
+#include "plugin/builtins/timeline_internal.h"
 #include "plugin/builtins/timeline_store.h"
 
 #include "base/crypto.h"
@@ -121,7 +122,7 @@ int64_t computeActiveWorkMs(const std::vector<std::pair<int64_t, int64_t>>& raw_
   return total;
 }
 
-// 对齐原版 timeline/periods.ts：将周期数组序列化为 JSON.stringify([intervalMs, ...rollupFactors])（最多 5 层，基础周期上限 24h）
+// 将周期数组序列化为 JSON.stringify([intervalMs, ...rollupFactors])（最多 5 层，基础周期上限 24h）
 std::string encodeReportPolicyJson(const std::vector<int64_t>& periods_ms) {
   nlohmann::json arr = nlohmann::json::array();
   const int64_t base = periods_ms.empty() ? 900000 : std::clamp<int64_t>(periods_ms[0], 10000, 86400000);
@@ -144,6 +145,7 @@ std::string encodeReportPolicyJson(const std::vector<int64_t>& periods_ms) {
 
 TimelineReportScheduler::TimelineReportScheduler(std::shared_ptr<llm::ProviderRegistry> providers,
                                                  std::weak_ptr<agent::SessionManager> session_mgr,
+                                                 std::shared_ptr<compat::ConfigStore> config_store,
                                                  ThreadPool* pool,
                                                  std::stop_token ext_stop,
                                                  SnapshotFn snapshot_fn,
@@ -151,6 +153,7 @@ TimelineReportScheduler::TimelineReportScheduler(std::shared_ptr<llm::ProviderRe
                                                  EmitFailureFn fail_fn)
     : providers_(std::move(providers)),
       session_mgr_(std::move(session_mgr)),
+      config_store_(std::move(config_store)),
       pool_(pool),
       snapshot_fn_(std::move(snapshot_fn)),
       emit_fn_(std::move(emit_fn)),
@@ -248,7 +251,7 @@ void TimelineReportScheduler::onSessionEvent(std::string_view session_id,
       ++act.total_tool_count;
       act.last_activity_ms = ts;
       if (ev.data.is_object()) {
-        const std::string tname = ev.data.value("name", std::string{});
+        const std::string tname = llm::jsonStrOr(ev.data, "name");
         if (!tname.empty()) {
           std::string note = "tool:" + tname;
           const nlohmann::json* aobj = nullptr;
@@ -273,27 +276,33 @@ void TimelineReportScheduler::onSessionEvent(std::string_view session_id,
       }
     } else if (ev.type == "assistant/message" && ev.data.is_object()) {
       act.last_activity_ms = ts;
-      if (ev.data.contains("content") && ev.data["content"].is_array()) {
-        for (const auto& blk : ev.data["content"]) {
-          if (blk.is_object() && blk.value("type", std::string{}) == "text") {
-            const std::string txt = trimAscii(blk.value("text", std::string{}));
-            if (!txt.empty()) {
-              pushNote("assistant:" + txt);
-              break;
+      // 优先读取嵌套 message.content，兼容直出 data.content 的字符串或 text 内容块数组
+      const nlohmann::json* content = nullptr;
+      if (ev.data.contains("message") && ev.data["message"].is_object() &&
+          ev.data["message"].contains("content")) {
+        content = &ev.data["message"]["content"];
+      } else if (ev.data.contains("content")) {
+        content = &ev.data["content"];
+      }
+      if (content != nullptr) {
+        if (content->is_string()) {
+          const std::string txt = trimAscii(content->get_ref<const std::string&>());
+          if (!txt.empty()) pushNote("assistant:" + txt);
+        } else if (content->is_array()) {
+          for (const auto& blk : *content) {
+            if (blk.is_object() && llm::jsonStrOr(blk, "type") == "text") {
+              const std::string txt = trimAscii(llm::jsonStrOr(blk, "text"));
+              if (!txt.empty()) {
+                pushNote("assistant:" + txt);
+                break;
+              }
             }
           }
         }
       }
     }
   }
-  for (auto& j : jobs) {
-    auto self = shared_from_this();
-    if (pool_) {
-      pool_->post([self, job = std::move(j)]() mutable { self->executeJob(std::move(job)); });
-    } else {
-      executeJob(std::move(j));
-    }
-  }
+  dispatchJobs(jobs);
 }
 
 void TimelineReportScheduler::timerLoop() {
@@ -308,13 +317,50 @@ void TimelineReportScheduler::timerLoop() {
       if (shutting_down_ || stop_src_.stop_requested()) break;
       pumpLocked(jobs);
     }
-    for (auto& j : jobs) {
-      auto self = shared_from_this();
-      if (pool_) {
-        pool_->post([self, job = std::move(j)]() mutable { self->executeJob(std::move(job)); });
-      } else {
-        executeJob(std::move(j));
+    dispatchJobs(jobs);
+  }
+}
+
+// 统一投递阶段报告任务，通过 RAII 守卫确保线程池停机丢弃任务时仍归还 active_jobs_ 与 inflight 状态
+void TimelineReportScheduler::dispatchJobs(std::vector<PendingJob>& jobs) {
+  if (jobs.empty()) return;
+  struct JobCompletion {
+    std::string sid;
+    int level = 0;
+    int64_t end_ms = 0;
+    int tool_count = 0;
+    bool ran = false;
+    bool ok = false;
+  };
+  auto self = shared_from_this();
+  for (auto& j : jobs) {
+    auto state = std::make_shared<JobCompletion>(
+        JobCompletion{j.session_id, j.level, j.end_ms, j.tool_count, false, false});
+    std::shared_ptr<void> guard(nullptr, [self, state](void*) noexcept {
+      {
+        std::scoped_lock lk(self->mu_);
+        if (auto it = self->sessions_.find(state->sid); it != self->sessions_.end()) {
+          it->second.inflight = false;
+          if (state->ok && state->level == 0) {
+            it->second.window_start_ms = state->end_ms;
+            it->second.tool_count = std::max(0, it->second.tool_count - state->tool_count);
+            it->second.recent_notes.clear();
+          } else if (state->ran && !state->ok) {
+            it->second.retry_after_ms = nowEpochMs() + 30000;
+          }
+        }
+        if (self->active_jobs_ > 0) --self->active_jobs_;
       }
+      self->cv_.notify_all();
+    });
+    auto task = [self, g = std::move(guard), state = std::move(state), job = std::move(j)]() mutable {
+      state->ran = true;
+      state->ok = self->executeJob(std::move(job));
+    };
+    if (pool_) {
+      pool_->post(std::move(task));
+    } else {
+      task();
     }
   }
 }
@@ -404,7 +450,7 @@ void TimelineReportScheduler::pumpLocked(std::vector<PendingJob>& out_jobs) {
       continue;
     }
 
-    // 2) 检查更高层级周期（Level 1+，如 1h / 1d）是否满足向上归并条件（对齐 reports.ts rollupBatch：同策略归并且 covered 继承末位子报告）
+    // 2) 检查更高层级周期（Level 1+，如 1h / 1d）是否满足向上归并条件（同策略归并且 covered 继承末位子报告）
     if (!view || periods_ms_.size() <= 1) continue;
     const size_t max_levels = std::min<size_t>(periods_ms_.size(), 5);
     for (size_t lvl = 1; lvl < max_levels; ++lvl) {
@@ -479,8 +525,11 @@ Result<nlohmann::json> TimelineReportScheduler::runLlmSummary(const PendingJob& 
   }
 
   std::string sys = kReportStylePrompt;
-  if (!job.language.empty() && job.language != "ui" && job.language != "chat") {
-    sys += "\nWrite all report items in " + job.language + ".";
+  // 按宿主 ConfigStore 动态解析输出语言，支持非默认 --dsh-home 配置目录
+  if (const std::string out_lang =
+          timeline_detail::resolveTimelineOutputLanguage(job.language, config_store_.get());
+      !out_lang.empty()) {
+    sys += "\nWrite all report items in " + out_lang + ".";
   }
   std::string focus = job.summary_prompt.empty() ? std::string(kDefaultSummaryFocus) : job.summary_prompt;
   if (!job.level_prompt.empty()) {
@@ -509,47 +558,22 @@ Result<nlohmann::json> TimelineReportScheduler::runLlmSummary(const PendingJob& 
   return parseReportSummaryJson(out);
 }
 
-void TimelineReportScheduler::executeJob(PendingJob job) {
-  struct JobGuard {
-    TimelineReportScheduler* self;
-    std::string sid;
-    bool ok = false;
-    int level = 0;
-    int64_t end_ms = 0;
-    ~JobGuard() {
-      {
-        std::scoped_lock lk(self->mu_);
-        if (auto it = self->sessions_.find(sid); it != self->sessions_.end()) {
-          it->second.inflight = false;
-          if (ok && level == 0) {
-            it->second.window_start_ms = end_ms;
-            it->second.tool_count = 0;
-            it->second.recent_notes.clear();
-          } else if (!ok) {
-            it->second.retry_after_ms = nowEpochMs() + 30000;
-          }
-        }
-        --self->active_jobs_;
-      }
-      self->cv_.notify_all();
-    }
-  } guard{this, job.session_id, false, job.level, job.end_ms};
-
+bool TimelineReportScheduler::executeJob(PendingJob job) {
   const std::string rep_id =
       "report-" +
       crypto::sha256Hex(job.session_id + ":" + std::to_string(job.level) + ":" +
                         std::to_string(job.start_ms) + ":" + std::to_string(job.end_ms))
           .substr(0, 16);
 
-  if (stop_src_.stop_requested()) return;
+  if (stop_src_.stop_requested()) return false;
   auto sum_res = runLlmSummary(job);
-  if (stop_src_.stop_requested()) return;
+  if (stop_src_.stop_requested()) return false;
   if (!sum_res) {
     if (fail_fn_) fail_fn_(job.session_id, rep_id, sum_res.error().message);
-    return;
+    return false;
   }
 
-  // 严格对齐原版 reportRecordSchema + reportSchema.strict() 字段集合，支持原版 DSH 双向读取
+  // 按 reportRecordSchema 严格字段集合序列化报告记录，保证跨端存储兼容读取
   const int64_t created_ms = nowEpochMs();
   const int64_t safe_start = std::max<int64_t>(0, job.start_ms);
   const int64_t safe_end = std::max<int64_t>(safe_start, job.end_ms);
@@ -574,7 +598,7 @@ void TimelineReportScheduler::executeJob(PendingJob job) {
       {"report", std::move(report_obj)},
   };
   if (emit_fn_) emit_fn_(job.session_id, payload);
-  guard.ok = true;
+  return true;
 }
 
 }  // namespace dsh::plugin

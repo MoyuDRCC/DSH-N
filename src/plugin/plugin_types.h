@@ -117,11 +117,12 @@ struct PluginComponentInfo {
   bool enabled = true;     // 单组件开关状态
   bool toggleable = true;  // 是否支持单组件独立开关（world/service 宿主基础项为 false）
   std::string detail_zh;   // 可选中文说明（为空时回退 detail）
+  bool has_config_page = false;  // 是否支持点击进入子组件专属配置页（RowDetail）
 };
 
 struct PluginManifest {
   std::string id;                       // 唯一插件标识，如 "auto-review" / "forge"
-  std::string package_name;             // 对应原版包名，如 "@deepseek-ai/dsh-experimental-auto-review"
+  std::string package_name;             // 完整包名，如 "@deepseek-ai/dsh-experimental-auto-review"
   std::string version = DSH_APP_VERSION;  // 插件版本号（内置插件与主程序同步）
   std::string author;                   // 插件作者（外部扩展包可选）
   std::string name_zh;
@@ -135,8 +136,8 @@ struct PluginManifest {
   bool experimental = false;            // 是否展示“实验性”徽标
   bool listed_by_default = true;        // true = 主列表常驻；false = 归入“更多”列表（启用后浮出至主列表）
   bool hidden_from_manager = false;     // true = 内部宿主模块（如 ssh / action-cards），不在插件管理页展示
-  bool hidden_until_enabled = false;    // true = 原版 listedByDefault:false，未启用前在主列表与更多列表均隐藏
-  bool on_demand_official = false;      // true = 原版官方按需扩展（如 subagent-codex / subagent-claude-code）
+  bool hidden_until_enabled = false;    // true 表示默认不展示（listedByDefault:false），未启用前在主列表与更多列表均隐藏
+  bool on_demand_official = false;      // true 表示官方按需扩展（如 subagent-codex / subagent-claude-code）
   bool official_connector = false;      // true = 官方应用连接器（内置托管但需显式安装，受三态护栏保护）
   bool default_enabled = false;
   std::vector<std::string> depends_on;  // 依赖的上游插件 id

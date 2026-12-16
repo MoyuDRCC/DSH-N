@@ -15,6 +15,7 @@
 #include "plugin/services/session_auto_resume_service.h"
 #include "ui/model/session_activity_hub.h"
 #include "ui/model/session_projector.h"
+#include "ui/model/stats_projector.h"
 #include "ui/model/view_types.h"
 #include "ui/plugin_ui/ui_plugin_host.h"
 #include "ui/state/account_controller.h"
@@ -24,6 +25,7 @@
 #include "update/update_coordinator.h"
 
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <filesystem>
 #include <memory>
@@ -132,7 +134,7 @@ public:
   const std::optional<SidebarToastNotice>& sidebarToast() const noexcept { return sidebar_toast_; }
   const SidebarActionModal& sidebarActionModal() const noexcept { return sidebar_action_modal_; }
   bool isSidebarPanelPinned(std::string_view panel_id, bool default_pinned = true) const noexcept;
-  // 外部插件侧栏分组视图与持久化偏好（全部保存在 dsh-native/config.json，零侵入原版配置）
+  // 外部插件侧栏分组视图与持久化偏好（持久化于 dsh-native/config.json）
   std::string activePluginGroupModeId() const;
   void setPluginSidebarGroupMode(std::string full_mode_id);
   const std::string& sidebarGroupView() const noexcept { return config_.sidebar_group_view; }
@@ -214,6 +216,7 @@ public:
   MainPage currentMainPage() const noexcept override { return active_page_; }
   std::string currentPluginPageId() const override { return active_plugin_page_id_; }
   void postUi(std::function<void()> fn) override { postUi(std::move(fn), el::PostScope::Recompose); }
+  void postUiCallbackOnly(std::function<void()> fn) override { postUi(std::move(fn), el::PostScope::CallbackOnly); }
   void requestRecompose() override { notifyUiChanged(); }
   void navigateMainPage(MainPage page, std::string plugin_page_id = {}) override;
   void openDockTab(std::wstring_view kind, std::wstring_view title = {}) override;
@@ -234,6 +237,13 @@ public:
   }
   void openFileInDock(std::wstring_view path, size_t line = 0) override { openWorkspaceFileInDock(path, line); }
   void appendComposerDraft(std::wstring_view text) override;
+  std::pair<std::wstring, int> snapshotComposerDraftAndCaret() const override;
+  void insertVoiceTranscript(std::wstring_view text,
+                             const std::wstring& recorded_draft_snapshot,
+                             int recorded_caret_pos) override;
+  void onWindowDeactivated();
+  bool isVoiceOnboardingModalOpen() const noexcept { return voice_onboarding_modal_open_; }
+  void dismissVoiceOnboardingModal();
   void showBanner(std::wstring text) override { status_banner_ = std::move(text); notifyUiChanged(); }
   void savePluginConfig(std::string_view plugin_id, nlohmann::json patch) override;
   void pickAndImportDeepSeekChat() override;
@@ -253,10 +263,13 @@ public:
   bool isHeroWorktreeEnabled() const noexcept { return hero_worktree_enabled_; }
   bool isHeroWorktreeBusy() const noexcept { return hero_worktree_busy_; }
   const std::string& heroWorktreeBranch() const noexcept { return hero_worktree_branch_; }
+  void createHeroWorktreeWithOptionsAsync(std::string base_branch, std::string custom_branch_name);
   void toggleHeroWorktree();
   void syncHeroWorktreeBinding();
 
   // 插件中心控制动作
+  bool isRefreshingPlugins() const noexcept { return refreshing_plugins_; }
+  bool isExternalPluginInstalling() const noexcept { return external_plugin_install_inflight_ > 0; }
   void refreshPluginsUi();
   void setPluginEnabledUi(std::string_view plugin_id, bool enabled);
   void restartPluginUi(std::string_view plugin_id);
@@ -304,6 +317,10 @@ public:
   const std::vector<ScheduledItemView>& scheduledItems() const noexcept { return scheduled_items_view_; }
   const TurnStatsView& lastTurnStats() const noexcept { return last_turn_stats_; }
   const SessionStatsSummary& sessionStats() const noexcept { return session_stats_; }
+  const SessionStatsTable& sessionStatsTable() const noexcept { return session_stats_table_; }
+  bool isSessionStatsLoading() const noexcept { return stats_loading_; }
+  uint64_t sessionStatsGeneration() const noexcept { return stats_load_gen_; }
+  void ensureSessionStatsLoaded();
   const ContextMeterView& contextMeter() const noexcept { return context_meter_; }
   const std::vector<TrajectoryRow>& trajectoryRows() const noexcept { return trajectory_rows_; }
   int activeTurnCount() const noexcept { return active_turn_count_; }
@@ -383,6 +400,9 @@ public:
   void openCrashDumpFolder();
   void exportCrashDiagnosticZip();
 
+  bool isPluginActive(std::string_view plugin_id) const noexcept {
+    return plugin_mgr_ && plugin_mgr_->isActive(plugin_id);
+  }
   bool expVoiceInput() const noexcept { return plugin_mgr_ && plugin_mgr_->isActive("voice-input"); }
   bool expPluginIndex() const noexcept { return plugin_mgr_ && plugin_mgr_->isActive("plugin-market"); }
   bool expAutoReview() const noexcept { return plugin_mgr_ && plugin_mgr_->isActive("auto-review"); }
@@ -471,7 +491,7 @@ public:
   void setSessionGroupMode(SessionGroupMode mode);
   void setSessionOrderMode(SessionOrderMode mode);
   void setSidebarPanelPinned(std::string panel_id, bool pinned);
-  // 按原版 toastHoldMs 公式计算停留时长：clamp(text_len * 80, 3000, 8000)
+  // 按文本长度计算提示条停留时长：clamp(text_len * 80, 3000, 8000) 毫秒
   static constexpr int computeToastHoldMs(size_t text_len) noexcept {
     if (text_len >= 100u) return 8000;
     const int scaled = static_cast<int>(text_len * 80u);
@@ -547,6 +567,7 @@ public:
                                std::function<bool()> is_window_visible = {});
   void startUpdateSchedule();
   void onWindowActivatedForUpdateCheck();
+  void onWindowActivatedForForgeRefresh();
   void openUpdatePrompt(bool manual = false);
   void startUpdateDownload();
   void confirmInstallAndRestart();
@@ -794,7 +815,7 @@ public:
     notifyUiChanged();
   }
 
-  // 输入框排队消息条目（对齐原版 QueueDock）
+  // 输入框排队消息条目
   struct QueuedPromptItem {
     std::string id;
     std::wstring text;
@@ -988,6 +1009,7 @@ public:
   void handleDockLayoutChanged();
   void persistDockLayout();
   void pollLocalOpenFilesExternalChanges();
+  void ensureLocalFilePollLoop();
   void setPreferredShell(std::wstring shell_kind);
   void openGuideInDockPane(el::dock::PaneId pane_id = {});
   void openFilesInDock(el::dock::PaneId pane_id = {}, el::dock::TabId replace_tab = {});
@@ -1041,7 +1063,7 @@ public:
                                                             wchar_t prefix = 0,
                                                             bool leading = true) const;
 
-  // 斜杠命令就地选择器（/model、/permission 浮层，对齐原版 PopupSelectView）
+  // 斜杠命令就地选择器（/model、/permission 浮层）
   ComposerCommandPopup composerCommandPopup() const noexcept { return composer_cmd_popup_; }
   void openComposerCommandPopup(ComposerCommandPopup kind,
                                 size_t consume_start = std::wstring::npos,
@@ -1317,6 +1339,8 @@ private:
   std::unordered_set<std::string> yielded_preset_notice_sessions_;
   std::unordered_set<std::string> preserved_question_call_ids_;
   std::unordered_set<std::string> notified_sidechat_parents_;
+  bool refreshing_plugins_ = false;
+  int external_plugin_install_inflight_ = 0;
   bool composer_drop_hovered_ = false;
   bool mcp_import_modal_open_ = false;
   bool mcp_import_busy_ = false;
@@ -1358,6 +1382,7 @@ private:
   std::wstring active_session_title_ = L"新会话";
   std::wstring active_workspace_w_;
   std::wstring status_banner_ = L"就绪";
+  bool local_file_poll_armed_ = false;
   std::wstring composer_draft_;
   std::wstring sidebar_filter_;
   std::wstring trajectory_filter_;
@@ -1369,6 +1394,11 @@ private:
   std::vector<el::ui::SelectOption> effort_select_options_;
   TurnStatsView last_turn_stats_;
   SessionStatsSummary session_stats_;
+  SessionStatsTable session_stats_table_;
+  std::string stats_loaded_sid_;
+  uint64_t stats_loaded_gen_ = 0;
+  uint64_t stats_load_gen_ = 0;
+  bool stats_loading_ = false;
   ContextMeterView context_meter_;
 
   static constexpr int kDefaultHistoryWindowTurns = 8;
@@ -1526,11 +1556,13 @@ private:
   mutable std::string cached_skills_sid_;
   mutable int64_t cached_skills_ms_ = 0;
   mutable std::vector<SlashCommandUiItem> cached_skills_;
-  bool session_panel_pinned_ = true;  // 对齐原版 visibility.ts 默认 pinned = true
+  bool session_panel_pinned_ = true;  // 会话面板默认固定停靠
   bool session_panel_overlay_open_ = false;
   std::vector<std::string> session_panel_section_order_;
   std::unordered_set<std::string> session_panel_expanded_sections_;
   bool action_card_notice_dismissed_ = false;
+  bool voice_onboarding_seen_ = false;
+  bool voice_onboarding_modal_open_ = false;
   bool live_reasoning_open_ = false;
   std::wstring active_session_load_error_;
   std::unordered_map<std::string, QuestionWizardDraft> question_wizard_drafts_;
@@ -1544,6 +1576,7 @@ private:
   std::string pending_add_target_group_;
   // 仅保留当前会话被移出展示窗口的提问，供输入框上下键回溯。
   std::vector<std::pair<int, std::wstring>> earlier_prompts_;
+  std::chrono::steady_clock::time_point last_forge_focus_refresh_{};
 };
 
 // 清理 $DSH_HOME/tmp-attachments 下超过 24 小时的临时剪贴板图片（供后台启动线程与控制器共用）

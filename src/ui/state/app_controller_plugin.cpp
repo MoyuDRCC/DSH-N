@@ -11,6 +11,7 @@
 #include "plugin/services/action_cards_service.h"
 #include "plugin/services/forge_service.h"
 #include "plugin/services/session_ext_services.h"
+#include "plugin/services/voice_input_service.h"
 #include "plugin/services/worktree_service.h"
 #include "ui/state/connectors_controller.h"
 
@@ -179,80 +180,100 @@ void AppController::loadActiveSessionEventsAsync(
   });
 }
 
-// 切换 Welcome Hero 新会话隔离工作树：开启时立即创建并切入 .agents/worktrees 隔离检出，关闭时退回主检出
-void AppController::toggleHeroWorktree() {
-  if (hero_worktree_busy_ || !active_session_id_.empty() || !plugin_mgr_ || !plugin_mgr_->isActive("forge")) return;
+// 统一创建 Welcome Hero 预隔离工作树（同步维护 hero_worktree_* 状态字段并在目录变更时安全回滚）
+void AppController::createHeroWorktreeWithOptionsAsync(std::string base_branch, std::string custom_branch_name) {
+  if (hero_worktree_busy_ || hero_worktree_enabled_ || !active_session_id_.empty() ||
+      !plugin_mgr_ || !plugin_mgr_->isActive("forge")) {
+    return;
+  }
   if (active_workspace_w_.empty() || isActiveWorkspaceRemote()) return;
   auto wt_svc = plugin_mgr_->services().get<plugin::WorktreeService>();
   if (!wt_svc) return;
 
+  const std::string origin_ws = utf::wideToUtf8(active_workspace_w_);
+  if (origin_ws.starts_with("ssh://")) return;
+  hero_worktree_origin_ws_ = origin_ws;
+  hero_worktree_busy_ = true;
+  notifyUiChanged();
+
   std::weak_ptr<AppController> weak_self = shared_from_this();
-  if (!hero_worktree_enabled_) {
-    const std::string origin_ws = utf::wideToUtf8(active_workspace_w_);
-    if (origin_ws.starts_with("ssh://")) return;
-    hero_worktree_origin_ws_ = origin_ws;
-    hero_worktree_busy_ = true;
-    notifyUiChanged();
-    wt_svc->enterWorktreeAsync(
-        "__hero_new_session__", origin_ws, {}, {},
-        [weak_self, wt_svc, origin_ws](Result<plugin::WorktreeBindingInfo> res) {
-          if (auto self = weak_self.lock()) {
-            self->postUi([self, wt_svc, origin_ws, r = std::move(res)]() mutable {
-              self->hero_worktree_busy_ = false;
-              const bool still_matching = self->active_session_id_.empty() && self->plugin_mgr_ &&
-                                          self->plugin_mgr_->isActive("forge") &&
-                                          utf::wideToUtf8(self->active_workspace_w_) == origin_ws;
-              if (!still_matching) {
-                self->hero_worktree_enabled_ = false;
-                self->hero_worktree_slug_.clear();
-                self->hero_worktree_branch_.clear();
-                self->hero_worktree_path_.clear();
-                self->hero_worktree_origin_ws_.clear();
-                if (r) wt_svc->exitWorktreeAsync("__hero_new_session__", [](auto) {});
-                return;
-              }
-              if (!r) {
-                self->hero_worktree_enabled_ = false;
-                self->hero_worktree_origin_ws_.clear();
-                self->showSidebarToast(utf::utf8ToWide(r.error().message), ToastTone::Warning);
-                return;
-              }
-              self->hero_worktree_enabled_ = true;
-              self->hero_worktree_repo_root_ = r.value().repo_root;
-              self->hero_worktree_slug_ = r.value().name;
-              self->hero_worktree_branch_ = r.value().branch;
-              self->hero_worktree_path_ = r.value().worktree_path;
-              self->onWorktreeRootChanged(r.value().worktree_path);
-            }, el::PostScope::Recompose);
-          } else if (res) {
-            wt_svc->exitWorktreeAsync("__hero_new_session__", [](auto) {});
-          }
-        });
-  } else {
-    const std::string restore_ws =
-        !hero_worktree_origin_ws_.empty() ? hero_worktree_origin_ws_ : hero_worktree_repo_root_;
-    hero_worktree_busy_ = true;
-    notifyUiChanged();
-    wt_svc->exitWorktreeAsync("__hero_new_session__", [weak_self, restore_ws](Result<plugin::WorktreeBindingInfo> res) {
-      if (auto self = weak_self.lock()) {
-        self->postUi([self, restore_ws, r = std::move(res)]() {
-          self->hero_worktree_busy_ = false;
+  auto on_done = [weak_self, wt_svc, origin_ws](Result<plugin::WorktreeBindingInfo> res) {
+    if (auto self = weak_self.lock()) {
+      self->postUi([self, wt_svc, origin_ws, r = std::move(res)]() mutable {
+        self->hero_worktree_busy_ = false;
+        const bool still_matching = self->active_session_id_.empty() && self->plugin_mgr_ &&
+                                    self->plugin_mgr_->isActive("forge") &&
+                                    utf::wideToUtf8(self->active_workspace_w_) == origin_ws;
+        if (!still_matching) {
           self->hero_worktree_enabled_ = false;
           self->hero_worktree_slug_.clear();
           self->hero_worktree_branch_.clear();
           self->hero_worktree_path_.clear();
           self->hero_worktree_origin_ws_.clear();
-          if (!r && !restore_ws.empty()) {
-            self->onWorktreeRootChanged(restore_ws);
-          } else if (r && !r.value().repo_root.empty()) {
-            self->onWorktreeRootChanged(r.value().repo_root);
-          } else if (!restore_ws.empty()) {
-            self->onWorktreeRootChanged(restore_ws);
-          }
-        }, el::PostScope::Recompose);
-      }
-    });
+          if (r) wt_svc->exitWorktreeAsync("__hero_new_session__", [](auto) {});
+          return;
+        }
+        if (!r) {
+          self->hero_worktree_enabled_ = false;
+          self->hero_worktree_origin_ws_.clear();
+          self->showSidebarToast(utf::utf8ToWide(r.error().message), ToastTone::Warning);
+          return;
+        }
+        self->hero_worktree_enabled_ = true;
+        self->hero_worktree_repo_root_ = r.value().repo_root;
+        self->hero_worktree_slug_ = r.value().name;
+        self->hero_worktree_branch_ = r.value().branch;
+        self->hero_worktree_path_ = r.value().worktree_path;
+        self->onWorktreeRootChanged(r.value().worktree_path);
+      }, el::PostScope::Recompose);
+    } else if (res) {
+      wt_svc->exitWorktreeAsync("__hero_new_session__", [](auto) {});
+    }
+  };
+
+  if (base_branch.empty() && custom_branch_name.empty()) {
+    wt_svc->enterWorktreeAsync("__hero_new_session__", origin_ws, {}, {}, std::move(on_done));
+  } else {
+    wt_svc->createWorktreeWithOptionsAsync("__hero_new_session__", origin_ws, base_branch, custom_branch_name,
+                                           std::move(on_done));
   }
+}
+
+// 切换 Welcome Hero 新会话隔离工作树：开启时立即创建并切入 .agents/worktrees 隔离检出，关闭时退回主检出
+void AppController::toggleHeroWorktree() {
+  if (hero_worktree_busy_ || !active_session_id_.empty() || !plugin_mgr_ || !plugin_mgr_->isActive("forge")) return;
+  if (active_workspace_w_.empty() || isActiveWorkspaceRemote()) return;
+  if (!hero_worktree_enabled_) {
+    createHeroWorktreeWithOptionsAsync({}, {});
+    return;
+  }
+  auto wt_svc = plugin_mgr_->services().get<plugin::WorktreeService>();
+  if (!wt_svc) return;
+
+  std::weak_ptr<AppController> weak_self = shared_from_this();
+  const std::string restore_ws =
+      !hero_worktree_origin_ws_.empty() ? hero_worktree_origin_ws_ : hero_worktree_repo_root_;
+  hero_worktree_busy_ = true;
+  notifyUiChanged();
+  wt_svc->exitWorktreeAsync("__hero_new_session__", [weak_self, restore_ws](Result<plugin::WorktreeBindingInfo> res) {
+    if (auto self = weak_self.lock()) {
+      self->postUi([self, restore_ws, r = std::move(res)]() {
+        self->hero_worktree_busy_ = false;
+        self->hero_worktree_enabled_ = false;
+        self->hero_worktree_slug_.clear();
+        self->hero_worktree_branch_.clear();
+        self->hero_worktree_path_.clear();
+        self->hero_worktree_origin_ws_.clear();
+        if (!r && !restore_ws.empty()) {
+          self->onWorktreeRootChanged(restore_ws);
+        } else if (r && !r.value().repo_root.empty()) {
+          self->onWorktreeRootChanged(r.value().repo_root);
+        } else if (!restore_ws.empty()) {
+          self->onWorktreeRootChanged(restore_ws);
+        }
+      }, el::PostScope::Recompose);
+    }
+  });
 }
 
 // 当从 Hero 启动新会话或手动切换工作区时，将预创建的隔离工作树绑定至真实会话 ID 或清理过期状态
@@ -313,6 +334,7 @@ bool AppController::isModalObscuringWebView() const noexcept {
          isSignInModalOpen() || isSignOutModalOpen() || isQuitConfirmModalOpen() ||
          isUpdateDialogOpen() ||
          isMcpImportModalOpen() || isChatImportModalOpen() ||
+         voice_onboarding_modal_open_ ||
          has_plugins_connector_modal ||
          (ui_plugin_host_ && ui_plugin_host_->hasActivePluginModal());
 }
@@ -356,6 +378,105 @@ void AppController::appendComposerDraft(std::wstring_view text) {
   notifyUiChanged();
 }
 
+std::pair<std::wstring, int> AppController::snapshotComposerDraftAndCaret() const {
+  return {composer_draft_, composer_caret_pos_};
+}
+
+// 语音转写完成写入输入框：草稿未变动时插回开录时光标处；若录音/转写期间有手工编辑，则保留编辑并插在当前光标处
+void AppController::insertVoiceTranscript(std::wstring_view text,
+                                          const std::wstring& recorded_draft_snapshot,
+                                          int recorded_caret_pos) {
+  if (text.empty()) return;
+  const bool draft_unchanged = (composer_draft_ == recorded_draft_snapshot);
+  const int preferred_caret = draft_unchanged ? recorded_caret_pos : composer_caret_pos_;
+  const size_t pos = (preferred_caret >= 0 && static_cast<size_t>(preferred_caret) <= composer_draft_.size())
+                         ? static_cast<size_t>(preferred_caret)
+                         : composer_draft_.size();
+  auto isAsciiWord = [](wchar_t c) noexcept {
+    return (c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z');
+  };
+  std::wstring ins;
+  ins.reserve(text.size() + 2u);
+  if (pos > 0 && isAsciiWord(composer_draft_[pos - 1]) && isAsciiWord(text.front())) {
+    ins.push_back(L' ');
+  }
+  ins.append(text);
+  if (pos < composer_draft_.size() && isAsciiWord(text.back()) && isAsciiWord(composer_draft_[pos])) {
+    ins.push_back(L' ');
+  }
+  composer_draft_.insert(pos, ins);
+  const int new_caret = static_cast<int>(pos + ins.size());
+  composer_caret_pos_ = new_caret;
+  requestComposerCaretAt(new_caret);
+  saveCurrentSessionDraft();
+  requestFocusComposer();
+}
+
+// 主窗口失去焦点时自动中止进行中的语音录音，防止后台无感知持续采集麦克风
+void AppController::onWindowDeactivated() {
+  if (!plugin_mgr_) return;
+  if (auto vsvc = plugin_mgr_->services().get<plugin::VoiceInputService>();
+      vsvc && vsvc->isRecording()) {
+    vsvc->cancelRecording();
+  }
+}
+
+// 主窗口重获焦点时按 10 秒节流异步刷新当前工作区与右侧栏已打开的 Forge PR/MR 页签
+void AppController::onWindowActivatedForForgeRefresh() {
+  if (!plugin_mgr_) return;
+  auto forge_svc = plugin_mgr_->services().get<plugin::ForgeService>();
+  if (!forge_svc) return;
+
+  const auto now = std::chrono::steady_clock::now();
+  if (last_forge_focus_refresh_ != std::chrono::steady_clock::time_point{} &&
+      (now - last_forge_focus_refresh_) < std::chrono::seconds(10)) {
+    return;
+  }
+
+  std::vector<std::string> targets;
+  bool has_forge_ws_tab = false;
+  if (auto dm = dock_state_.dockModel()) {
+    for (const auto& [_, tab] : dm->state().tabs) {
+      if (tab.kind == L"forge") {
+        has_forge_ws_tab = true;
+      } else if (tab.kind == L"forge-review" && !tab.contentId.empty()) {
+        std::string key = utf::wideToUtf8(tab.contentId);
+        if (std::find(targets.begin(), targets.end(), key) == targets.end()) {
+          targets.push_back(std::move(key));
+        }
+      }
+    }
+  }
+
+  const std::string ws = utf::wideToUtf8(active_workspace_w_);
+  if (!ws.empty()) {
+    const auto snap = forge_svc->snapshotForWorkspace(ws);
+    if (has_forge_ws_tab || snap.readiness != plugin::ForgePrView::Readiness::NotGitRepo) {
+      targets.push_back(ws);
+    }
+  }
+
+  bool triggered = false;
+  for (const auto& key : targets) {
+    if (forge_svc->snapshotForWorkspace(key).action_busy) continue;
+    forge_svc->requestRefresh(active_session_id_, key);
+    triggered = true;
+  }
+  if (triggered) {
+    last_forge_focus_refresh_ = now;
+  }
+}
+
+void AppController::dismissVoiceOnboardingModal() {
+  const bool changed = voice_onboarding_modal_open_ || !voice_onboarding_seen_;
+  voice_onboarding_modal_open_ = false;
+  if (!voice_onboarding_seen_) {
+    voice_onboarding_seen_ = true;
+    persistUiPrefsJsonAsync();
+  }
+  if (changed) notifyUiChanged();
+}
+
 void AppController::savePluginConfig(std::string_view plugin_id, nlohmann::json patch) {
   if (!plugin_mgr_) return;
   auto r = plugin_mgr_->updatePluginConfig(plugin_id, std::move(patch));
@@ -373,22 +494,34 @@ void AppController::savePluginConfig(std::string_view plugin_id, nlohmann::json 
 }
 
 void AppController::refreshPluginsUi() {
-  if (!plugin_mgr_) return;
-  plugin_mgr_->discoverBundles();
+  if (!plugin_mgr_ || refreshing_plugins_) return;
+  refreshing_plugins_ = true;
+  notifyUiChanged();
+
   if (auto msvc = plugin_mgr_->services().get<plugin::PluginMarketService>()) {
     msvc->refreshCatalogAsync();
   }
-  if (connectors_ctrl_) {
-    connectors_ctrl_->checkExternalPatchReload();
-    connectors_ctrl_->refreshAllIdleAccounts();
-  }
-  if (ui_plugin_host_) ui_plugin_host_->bindServiceNotifications();
-  status_banner_ = isEnglish() ? L"Plugins refreshed" : L"已刷新插件列表";
-  notifyUiChanged();
+  auto self = shared_from_this();
+  const auto pm = plugin_mgr_;
+  pool_.post([self, pm]() {
+    pm->discoverBundles();
+    self->postUi([self]() {
+      if (self->connectors_ctrl_) {
+        self->connectors_ctrl_->checkExternalPatchReload();
+        self->connectors_ctrl_->refreshAllIdleAccounts();
+      }
+      if (self->ui_plugin_host_) self->ui_plugin_host_->bindServiceNotifications();
+      self->refreshing_plugins_ = false;
+      self->status_banner_ = self->isEnglish() ? L"Plugins refreshed" : L"已刷新插件列表";
+      self->notifyUiChanged();
+    }, el::PostScope::Recompose);
+  });
 }
 
 void AppController::setPluginEnabledUi(std::string_view plugin_id, bool enabled) {
   if (!plugin_mgr_) return;
+  const auto info_before = plugin_mgr_->getPluginInfo(plugin_id);
+  const bool was_enabled = info_before.has_value() && info_before->enabled_intent;
   const auto wt_svc_before = (!enabled && plugin_id == "forge")
                                  ? plugin_mgr_->services().get<plugin::WorktreeService>()
                                  : nullptr;
@@ -397,6 +530,12 @@ void AppController::setPluginEnabledUi(std::string_view plugin_id, bool enabled)
     status_banner_ = std::wstring(tr(L"切换插件失败: ", L"Failed to toggle plugin: ")) +
                      utf::utf8ToWide(r.error().message);
   } else {
+    // 语音输入首次由关闭切换为启用时弹出一次轻量引导弹窗并持久化已读状态
+    if (enabled && !was_enabled && plugin_id == "voice-input" && !voice_onboarding_seen_) {
+      voice_onboarding_seen_ = true;
+      voice_onboarding_modal_open_ = true;
+      persistUiPrefsJsonAsync();
+    }
     // 停用 Forge 时级联停用 Worktree，并还原尚未开启会话的预创建隔离工作树目录
     if (!enabled && plugin_id == "forge") {
       if (hero_worktree_enabled_) {
@@ -433,7 +572,7 @@ void AppController::setPluginEnabledUi(std::string_view plugin_id, bool enabled)
       }
       resolveActiveWorld();
     }
-    // 停用侧边对话插件时同步关闭右侧栏已打开的侧边子对话页签，并刷新快捷键绑定（对齐原版卸载清理行为）
+    // 停用侧边对话插件时同步关闭右侧栏已打开的侧边子对话页签，并刷新快捷键绑定
     if (plugin_id == "sidechat") {
       if (!enabled) {
         for (const auto& s : sessions_) {
@@ -489,7 +628,7 @@ void AppController::actOnActionCard(std::string card_id,
     phase = "creating";
   }
 
-  // 严格构造原版 action-cards/decision 的 data 对象：
+  // 构造 action-cards/decision 的 data 对象：
   // - create_personalized_page 仅保留 CreationSlot（sidebar-left | sidebar-right | page）与 customLocation（自定义位置保留合法回退 slot）
   // - enable_official_plugin 仅允许 PluginData 白名单键（application / errorCode / pendingBuilds）
   nlohmann::json wire_data = nlohmann::json::object();
@@ -621,6 +760,7 @@ void AppController::installPluginFromPathAsync(std::filesystem::path src_path,
     }
     return;
   }
+  ++external_plugin_install_inflight_;
   status_banner_ = std::wstring(tr(L"正在安装插件…", L"Installing plugin…"));
   notifyUiChanged();
 
@@ -641,6 +781,7 @@ void AppController::installPluginFromPathAsync(std::filesystem::path src_path,
     }
 
     self->postUi([self, is_pkg, enable_immediately, res = std::move(res), cb = std::move(cb)]() mutable {
+      if (self->external_plugin_install_inflight_ > 0) --self->external_plugin_install_inflight_;
       if (res) {
         self->config_.plugins = self->plugin_mgr_->exportSavedStates();
         if (self->ui_plugin_host_) self->ui_plugin_host_->bindServiceNotifications();
@@ -661,6 +802,7 @@ void AppController::installPluginFromPathAsync(std::filesystem::path src_path,
             std::wstring(self->tr(L"安装插件失败: ", L"Failed to install plugin: ")) +
             utf::utf8ToWide(res.error().message);
       }
+      self->notifyUiChanged();
       if (cb) cb(std::move(res));
     }, el::PostScope::Recompose);
   });
@@ -729,6 +871,7 @@ void AppController::installMarketPluginUi(std::string_view entry_id) {
   if (!plugin_mgr_ || entry_id.empty()) return;
   auto msvc = plugin_mgr_->services().get<plugin::PluginMarketService>();
   if (!msvc) return;
+  ++external_plugin_install_inflight_;
   status_banner_ = std::wstring(tr(L"正在下载并安装扩展包…", L"Downloading and installing plugin…"));
   notifyUiChanged();
   const std::string eid(entry_id);
@@ -736,6 +879,7 @@ void AppController::installMarketPluginUi(std::string_view entry_id) {
   pool_.post([self, msvc, eid]() {
     auto r = msvc->installEntry(eid);
     self->postUi([self, r = std::move(r)]() mutable {
+      if (self->external_plugin_install_inflight_ > 0) --self->external_plugin_install_inflight_;
       if (!r) {
         self->status_banner_ =
             std::wstring(self->tr(L"安装扩展包失败: ", L"Failed to install plugin: ")) +
@@ -750,6 +894,7 @@ void AppController::installMarketPluginUi(std::string_view entry_id) {
         self->showSidebarToast(self->status_banner_, ToastTone::Success);
         self->persistConfigAsync();
       }
+      self->notifyUiChanged();
     }, el::PostScope::Recompose);
   });
 }

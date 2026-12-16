@@ -877,7 +877,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     const int hold_ms = std::clamp(static_cast<int>(llm::jsonIntOr(args, "hold_ms", 0)), 0, cfg.max_click_hold_ms);
     auto r = input_.click(sid, *win, pt->first, pt->second, btn, clicks, jsonStringVec(args, "modifiers"), hold_ms, stop);
     if (r && !cfg.sandbox_enabled) {
-      pointer_.triggerClickRipple(sid, win->hwnd_val, pt->first, pt->second);
+      pointer_.triggerClickRipple(sid, win->hwnd_val, pt->first, pt->second, clicks, hold_ms);
     }
     res = r ? makeOkJson(*r) : makeFail(r.error());
     attachMarker(res, *win, pt->first, pt->second, "click");
@@ -907,6 +907,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     if (!p2) return failPhysical(p2.error());
     maybeNudgePip(p1->first, p1->second);
     maybeNudgePip(p2->first, p2->second);
+    const int drag_dur_ms = static_cast<int>(llm::jsonIntOr(args, "duration_ms", cfg.drag_duration_ms));
     const bool show_ptr = !cfg.sandbox_enabled;
     if (show_ptr) {
       const auto fl = pointer_.flyTo(sid, win->hwnd_val, true, p1->first, p1->second, 0, yield_.get(), stop);
@@ -919,7 +920,8 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
       if (fl == CuaPointerFlightOutcome::Cancelled) {
         return failPhysical("CANCELLED", "Drag cancelled");
       }
-      pointer_.triggerClickRipple(sid, win->hwnd_val, p1->first, p1->second);
+      // 拖拽起点进入长按持握态（持续 drag_dur_ms），拖动全程维持下压与呼吸光环，松手自然弹起
+      pointer_.triggerClickRipple(sid, win->hwnd_val, p1->first, p1->second, 1, std::max(120, drag_dur_ms));
     }
     std::function<void(int, int)> on_drag_step;
     if (show_ptr) {
@@ -928,11 +930,11 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     }
     auto r = input_.drag(sid, *win, p1->first, p1->second, p2->first, p2->second,
                          llm::jsonStrOr(args, "button", "left"), jsonStringVec(args, "modifiers"),
-                         static_cast<int>(llm::jsonIntOr(args, "duration_ms", cfg.drag_duration_ms)),
+                         drag_dur_ms,
                          static_cast<int>(llm::jsonIntOr(args, "steps", cfg.drag_steps)), stop,
                          std::move(on_drag_step));
     if (r && show_ptr) {
-      pointer_.triggerClickRipple(sid, win->hwnd_val, p2->first, p2->second);
+      pointer_.snapPose(sid, win->hwnd_val, p2->first, p2->second);
     }
     res = r ? makeOkJson(*r) : makeFail(r.error());
     attachMarker(res, *win, p2->first, p2->second, "drag");

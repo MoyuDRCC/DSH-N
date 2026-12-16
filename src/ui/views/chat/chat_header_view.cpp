@@ -21,7 +21,7 @@ namespace dsh::ui {
 
 namespace {
 
-// 构造顶栏「更多操作 (...)」与「标题右键」分离菜单（对齐原版 HeaderActions vs SessionTitleContextMenu）
+// 构造顶栏「更多操作 (...)」与「标题右键」分离菜单数据
 struct SessionHeaderMenuData {
   std::vector<el::ui::DropdownItem> dd_items;
   std::vector<el::ui::ContextMenuItem> ctx_items;
@@ -198,7 +198,7 @@ void renderSessionHeaderMenuRow(const DshPalette& pal,
       });
 }
 
-// 顶栏当前会话定时任务快捷入口（对齐原版 ScheduleCatalogAction：28x28 纯图标圆钮，仅 1 条时直开详情，多条展示 336px 浮层）
+// 顶栏当前会话定时任务快捷入口（28x28 纯图标圆钮，仅 1 条时直开详情，多条展示 336px 浮层）
 void renderSessionSchedulesHeaderBtn(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
   const std::string& sid = ctrl->activeSessionId();
   if (sid.empty()) return;
@@ -209,7 +209,7 @@ void renderSessionSchedulesHeaderBtn(const std::shared_ptr<AppController>& ctrl,
   const int64_t now_ms = nowEpochMs();
   const std::string sys_tz = agent::detectSystemIanaTimeZone();
 
-  // 单任务时点击直接以右侧 Dock 页签打开任务详情（对齐原版）
+  // 仅存在单条定时任务时点击直接以右侧 Dock 页签打开任务详情
   if (mine.size() == 1u) {
     const std::string sole_id = mine.front()->id;
     el::ui::Key(0xD5081u, [&]() {
@@ -411,7 +411,7 @@ void renderSessionSchedulesHeaderBtn(const std::shared_ptr<AppController>& ctrl,
   });
 }
 
-// 顶栏子代理血缘面包屑与同级子代理切换器（对齐原版 SubagentHeaderLineage.tsx + 标题右键菜单）
+// 顶栏子代理血缘面包屑与同级子代理切换器（附标题右键菜单）
 void renderSessionTitleOrLineage(const std::shared_ptr<AppController>& ctrl,
                                  const DshPalette& pal,
                                  const std::shared_ptr<SessionHeaderMenuData>& hdr_menu) {
@@ -506,7 +506,7 @@ void renderSessionTitleOrLineage(const std::shared_ptr<AppController>& ctrl,
         dp.onCommand = [ctrl](std::wstring cid) { ctrl->selectSession(utf::wideToUtf8(cid)); };
         el::ui::ContextMenu(title_ctx, [&]() {
           el::ui::Dropdown(dp, [&]() {
-            // 对齐原版 SubagentHeaderLineage：28px 无框透明触发器 + ChevronsUpDown 双箭头
+            // 子代理切换触发器：28px 无框透明按钮 + ChevronsUpDown 双箭头
             renderHoverSurface(
                 el::LayoutKind::Row,
                 el::Mod().fixedHeight(28.f).padding(6.f, 0.f).gapSize(4.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
@@ -563,7 +563,14 @@ void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
   mixMenu(std::hash<std::wstring>{}(formatShortcutDisplay(ctrl->config(), "session.archive")));
   const auto hdr_menu = el::ui::UseMemo<std::shared_ptr<SessionHeaderMenuData>>(
       menu_key, [&]() { return std::make_shared<SessionHeaderMenuData>(buildSessionHeaderMenu(ctrl, cur_meta)); });
-  const bool show_tabs = ctrl->config().show_code_work_view;
+  const bool show_code_work_view = ctrl->config().show_code_work_view;
+  const bool stats_tab_enabled = ctrl->isPluginActive("session-inspector");
+  const bool show_tabs = show_code_work_view || stats_tab_enabled;
+  // 若目标页签已隐藏，安全回退至对话页签
+  if ((!stats_tab_enabled && ctrl->activeConversationTab() == ConversationTab::Statistics) ||
+      (!show_code_work_view && ctrl->activeConversationTab() == ConversationTab::Trajectory)) {
+    ctrl->setConversationTab(ConversationTab::Chat);
+  }
 
   // 活跃会话顶栏第 1 行（总高 76px：10px 顶距 + 30px 标题行 + 10px 间距 + 25px 标签栏 + 0.5px 底线）
   el::ui::Row(
@@ -599,7 +606,7 @@ void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
                       tip_text,
                       el::Placement::BelowStart,
                       [&]() {
-                        // 对齐原版 AgentPresetLabel.module.css：窄于 460px 时收拢为纯图标并保留 Tooltip
+                        // 预设标签：窄于 460px 时收拢为纯图标并保留 Tooltip
                         el::ui::Row(
                             el::Mod()
                                 .fixedHeight(22.f)
@@ -679,7 +686,7 @@ void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
         });
       });
 
-  // 活跃会话顶栏第 2 行（对齐原版 ConversationSession.tsx：仅「对话」「轨迹」+ 「...」更多视图菜单）
+  // 活跃会话顶栏第 2 行：按配置与插件状态挂载「对话」「轨迹」「统计」页签 + 「...」更多视图菜单
   if (show_tabs) {
     el::ui::Row(
         el::Mod()
@@ -689,13 +696,16 @@ void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
             .gapSize(20.f)
             .alignItems(el::Align::Center),
         [&]() {
-          const int cur_tab = (ctrl->activeConversationTab() == ConversationTab::Trajectory)
-                                  ? static_cast<int>(ConversationTab::Trajectory)
-                                  : static_cast<int>(ConversationTab::Chat);
-          const std::vector<SlidingTabItem> tabs = {
+          std::vector<SlidingTabItem> tabs = {
               {static_cast<int>(ConversationTab::Chat), ctrl->tr(L"对话", L"Chat")},
-              {static_cast<int>(ConversationTab::Trajectory), ctrl->tr(L"轨迹", L"Trajectory")},
           };
+          if (show_code_work_view) {
+            tabs.push_back({static_cast<int>(ConversationTab::Trajectory), ctrl->tr(L"轨迹", L"Trajectory")});
+          }
+          if (stats_tab_enabled) {
+            tabs.push_back({static_cast<int>(ConversationTab::Statistics), ctrl->tr(L"统计", L"Statistics")});
+          }
+          const int cur_tab = static_cast<int>(ctrl->activeConversationTab());
           renderSlidingUnderlineTabs(
               tabs,
               cur_tab,
@@ -705,7 +715,7 @@ void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
               13.f,
               [ctrl](int k) { ctrl->setConversationTab(static_cast<ConversationTab>(k)); });
 
-          // 原版 ViewsMoreMenu：22×22 触发器 + 13px 横三点，展开「浏览更多插件 / 创建你的插件」
+          // 视图更多菜单：22×22 触发器 + 13px 横三点，展开「浏览更多插件 / 创建你的插件」
           el::ui::Key(0xD50Bu, [&]() {
             auto views_open = el::ui::UseState(false);
             std::vector<el::ui::DropdownItem> view_items = {

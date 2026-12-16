@@ -493,12 +493,16 @@ int main(int argc, char** argv) {
         [win]() {
           return win && win->isVisible() && win->windowState() != el::WindowState::Minimized;
         });
-    // 主窗重获前台焦点时轻量检测原版 cordis.patch.yml 外部变更，并经节流器触发后台更新检查
+    // 主窗失焦时自动取消进行中的语音录音；重获焦点时同步外部配置并触发更新与 Forge 节流刷新
     win->setActivationChangedHandler([&app, win, ctrl](bool active) {
-      if (!active) return;
+      if (!active) {
+        app.post(win, [ctrl]() { ctrl->onWindowDeactivated(); });
+        return;
+      }
       app.post(win, [ctrl]() {
         ctrl->syncExternalSharedConfigIfNeeded();
         ctrl->onWindowActivatedForUpdateCheck();
+        ctrl->onWindowActivatedForForgeRefresh();
       });
     });
   }

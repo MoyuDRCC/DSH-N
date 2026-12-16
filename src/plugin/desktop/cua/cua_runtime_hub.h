@@ -54,6 +54,8 @@ public:
   }
   void revokeApp(std::string_view sid, std::string_view app_id) override { consent_.revokeApp(sid, app_id); }
   void clearRefusal(std::string_view sid, std::string_view app_id) override { consent_.clearRefusal(sid, app_id); }
+  std::vector<CuaAppDecisionRow> listSavedAppDecisions() const override;
+  void resetSavedAppDecision(std::string_view app_id) override;
   void setUiNotify(std::function<void()> notify) override;
 
   CuaLiveSnapshot queryLiveSnapshot() const override;

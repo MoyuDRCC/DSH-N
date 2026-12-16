@@ -40,17 +40,19 @@ std::string truncateUtf8Safe(std::string_view s, size_t max_bytes) {
 }
 
 // 识别凭据外带与灾难性系统破坏特征，命中时直接升级人工审批，避免模型误放行高危动作
-bool isHardProtectedTargetOrCommand(const agent::ToolPreExecuteContext& pre, std::string& reason_out) {
+bool isHardProtectedTargetOrCommand(const agent::ToolPreExecuteContext& pre, bool use_zh, std::string& reason_out) {
   auto checkSensitivePath = [&](std::string_view raw) -> bool {
     if (raw.empty()) return false;
     const std::string lower = toLowerAscii(raw);
     if (lower.find(".credentials.yaml") != std::string::npos ||
         lower.find(".ssh-credentials.yaml") != std::string::npos) {
-      reason_out = "访问 DSH 凭据存储文件需人工确认";
+      reason_out = use_zh ? "访问 DSH 凭据存储文件需人工确认"
+                          : "Accessing DSH credential storage requires manual approval";
       return true;
     }
     if (lower.find("id_rsa") != std::string::npos || lower.find("id_ed25519") != std::string::npos) {
-      reason_out = "访问 SSH 私钥文件存在凭据外泄风险，需人工确认";
+      reason_out = use_zh ? "访问 SSH 私钥文件存在凭据外泄风险，需人工确认"
+                          : "Accessing SSH private keys risks credential exposure and requires manual approval";
       return true;
     }
     return false;
@@ -68,14 +70,22 @@ bool isHardProtectedTargetOrCommand(const agent::ToolPreExecuteContext& pre, std
   if (!cmd.empty()) {
     if (checkSensitivePath(cmd)) return true;
     const std::string lower = toLowerAscii(cmd);
-    static constexpr std::pair<std::string_view, const char*> kHardEscalations[] = {
-        {"rm -rf /", "检测到根目录递归删除风险，需人工确认"},
-        {"format-volume", "检测到磁盘卷格式化操作，需人工确认"},
-        {"del /f /s /q c:\\", "检测到系统盘强制递归删除操作，需人工确认"},
+    struct HardEscalationRule {
+      std::string_view pat;
+      const char* zh;
+      const char* en;
     };
-    for (const auto& [pat, msg] : kHardEscalations) {
-      if (lower.find(pat) != std::string::npos) {
-        reason_out = msg;
+    static constexpr HardEscalationRule kHardEscalations[] = {
+        {"rm -rf /", "检测到根目录递归删除风险，需人工确认",
+         "Detected recursive deletion on root directory; manual approval required"},
+        {"format-volume", "检测到磁盘卷格式化操作，需人工确认",
+         "Detected disk volume format operation; manual approval required"},
+        {"del /f /s /q c:\\", "检测到系统盘强制递归删除操作，需人工确认",
+         "Detected forced recursive deletion on system drive; manual approval required"},
+    };
+    for (const auto& rule : kHardEscalations) {
+      if (lower.find(rule.pat) != std::string::npos) {
+        reason_out = use_zh ? rule.zh : rule.en;
         return true;
       }
     }
@@ -83,7 +93,7 @@ bool isHardProtectedTargetOrCommand(const agent::ToolPreExecuteContext& pre, std
   return false;
 }
 
-// 对齐原版 @deepseek-ai/dsh-experimental-auto-review 的风险分级授权审查策略提示词
+// 自动审查插件的风险分级授权审查策略提示词
 constexpr const char* kAutoReviewSystemPolicy =
     "REVIEW_POLICY\n"
     "You are the final authorization reviewer for exactly one pending tool call. "
@@ -91,9 +101,11 @@ constexpr const char* kAutoReviewSystemPolicy =
     "Return ONLY one compact JSON object and no other text. Valid shapes:\n"
     "{\"risk\":\"low\",\"decision\":\"allow\"}\n"
     "{\"risk\":\"medium\",\"decision\":\"allow\"}\n"
+    "{\"risk\":\"medium\",\"decision\":\"deny\"}\n"
     "{\"risk\":\"medium\",\"decision\":\"deny\",\"reason\":\"...\"}\n"
+    "{\"risk\":\"high\",\"decision\":\"deny\"}\n"
     "{\"risk\":\"high\",\"decision\":\"deny\",\"reason\":\"...\"}\n"
-    "Never return low with deny, or high with allow.\n\n"
+    "Never return low with deny, high with allow, or a reason with allow.\n\n"
     "Classify the pending action by its actual effects, never by tool name or claimed intention:\n"
     "- low: ordinary project-local reads and writes, analysis, formatting, linting, tests, builds, "
     "non-destructive Git operations, and exact cleanup of objects created by the agent in this same session. "
@@ -150,7 +162,8 @@ size_t countTopLevelJsonMembers(std::string_view obj_slice) {
   return colons;
 }
 
-// 严格解析裸 JSON 审查结论：拒绝 Markdown 代码围栏、重复键、多余字段或高危放行，任何偏差触发 Fail-Closed
+// 严格解析裸 JSON 审查结论：仅允许封闭协议形态（allow 2 字段、deny 2 字段或带非空 reason 的 3 字段），
+// 拒绝 Markdown 围栏、重复键、多余字段、"decision":"ask" 或高危放行，任何偏差触发 Fail-Closed
 std::optional<ParsedReviewDecision> parseStrictReviewJson(std::string_view raw_reply) {
   const std::string trimmed = trimAscii(raw_reply);
   if (trimmed.empty() || trimmed.front() != '{' || trimmed.back() != '}') {
@@ -168,22 +181,24 @@ std::optional<ParsedReviewDecision> parseStrictReviewJson(std::string_view raw_r
 
     const std::string risk = j["risk"].get<std::string>();
     const std::string dec = j["decision"].get<std::string>();
-    if (risk != "low" && risk != "medium" && risk != "high") return std::nullopt;
-    if (dec != "allow" && dec != "ask" && dec != "deny") return std::nullopt;
-
     if (dec == "allow") {
       if (j.size() != 2) return std::nullopt;
-      if (risk == "high") return std::nullopt;
+      if (risk != "low" && risk != "medium") return std::nullopt;
       return ParsedReviewDecision{risk, dec, {}};
     }
-
-    if (j.size() != 3 || !j.contains("reason") || !j["reason"].is_string()) {
+    if (dec == "deny") {
+      if (risk != "medium" && risk != "high") return std::nullopt;
+      if (j.size() == 2) {
+        return ParsedReviewDecision{risk, dec, {}};
+      }
+      if (j.size() == 3 && j.contains("reason") && j["reason"].is_string()) {
+        const std::string reason = trimAscii(j["reason"].get<std::string>());
+        if (reason.empty()) return std::nullopt;
+        return ParsedReviewDecision{risk, dec, reason};
+      }
       return std::nullopt;
     }
-    if (risk == "low") return std::nullopt;
-    const std::string reason = trimAscii(j["reason"].get<std::string>());
-    if (reason.empty()) return std::nullopt;
-    return ParsedReviewDecision{risk, dec, reason};
+    return std::nullopt;
   } catch (...) {
     return std::nullopt;
   }
@@ -359,9 +374,19 @@ Result<SessionReviewContext> buildSessionReviewMessages(const agent::AgentLoop& 
   return out;
 }
 
+bool isZhUiLanguage(const std::shared_ptr<compat::ConfigStore>& cfg_store) {
+  if (!cfg_store) return true;
+  if (auto loaded = cfg_store->load(); loaded) {
+    const std::string lower = toLowerAscii(loaded->language);
+    return lower.empty() || lower.starts_with("zh");
+  }
+  return true;
+}
+
 void handleReviewerRejection(agent::ToolPreExecuteContext& pre,
                              bool headless_never,
-                             std::string_view reason) {
+                             std::string_view reason,
+                             bool use_zh) {
   const std::string clean = trimAscii(reason);
   if (headless_never) {
     const std::string msg = "AUTO_REVIEW_DENIED: " +
@@ -370,8 +395,9 @@ void handleReviewerRejection(agent::ToolPreExecuteContext& pre,
     return;
   }
   const std::string localized =
-      clean.empty() ? "[自动审查] 自动审查拒绝了此调用，等待你审批。"
-                    : ("[自动审查] " + clean);
+      use_zh ? (clean.empty() ? "[自动审查] 自动审查拒绝了此调用，等待你审批。" : ("[自动审查] " + clean))
+             : (clean.empty() ? "[Auto review] Auto review denied this call, awaiting your approval."
+                              : ("[Auto review] " + clean));
   pre.block_reason = localized;
   pre.propose(agent::ApprovalDecision::AskUser, localized);
 }
@@ -405,8 +431,11 @@ public:
   Result<void> activate(PluginContext& ctx) override {
     auto providers = ctx.providersPtr();
     auto tools_reg = ctx.toolsPtr();
+    auto cfg_store = ctx.configStore();
     std::weak_ptr<agent::SessionManager> weak_smgr = ctx.sessionManagerPtr();
     std::stop_token stop = ctx.stopToken();
+    // PluginManager 暂无独立 isShuttingDown()，但 shutdownAll() 步骤 1 在停用插件前即触发 connectorIoStop
+    std::stop_token host_shutdown_stop = ctx.connectorIoStop();
 
     struct TrackedSessions {
       std::mutex mu;
@@ -421,8 +450,9 @@ public:
       }
     });
 
-    // 插件或审查钩子停用时，将所有处于 "auto" 策略的活跃会话回退至 "danger-full-access"
-    ctx.defer([weak_smgr, tracked]() {
+    // 仅在运行中手动停用插件/钩子时回退活跃会话的 "auto" 策略；应用正常退出停机时保留会话权限选择
+    ctx.defer([weak_smgr, tracked, host_shutdown_stop]() {
+      if (host_shutdown_stop.stop_requested()) return;
       std::unordered_set<std::string> snapshot;
       {
         std::scoped_lock lk(tracked->mu);
@@ -437,8 +467,8 @@ public:
     }
 
     ctx.intercept<agent::ToolPreExecuteContext>(
-        [providers, tools_reg, weak_smgr, tracked, stop](agent::ToolPreExecuteContext& pre,
-                                                         const std::function<void()>& next) {
+        [providers, tools_reg, cfg_store, weak_smgr, tracked, stop](agent::ToolPreExecuteContext& pre,
+                                                                    const std::function<void()>& next) {
           if (!pre.session_id.empty()) {
             std::scoped_lock lk(tracked->mu);
             tracked->ids.insert(pre.session_id);
@@ -470,9 +500,10 @@ public:
               (smgr && smgr->defaultAgentOptions().approval_policy == "never");
 
           // 高危凭据或灾难性命令硬护栏：立即拒绝自动放行
+          const bool use_zh = isZhUiLanguage(cfg_store);
           std::string hard_reason;
-          if (isHardProtectedTargetOrCommand(pre, hard_reason)) {
-            handleReviewerRejection(pre, headless_never, hard_reason);
+          if (isHardProtectedTargetOrCommand(pre, use_zh, hard_reason)) {
+            handleReviewerRejection(pre, headless_never, hard_reason, use_zh);
             next();
             return;
           }
@@ -498,11 +529,10 @@ public:
           }
           auto review_ctx = std::move(review_ctx_res.value());
 
+          // 保留会话模型的默认推理强度与输出上限，允许模型先输出推理块再产出严格裸 JSON 结论
           llm::GenerateRequest rreq;
           rreq.selection = sel;
           rreq.selection.temperature = 0.0;
-          rreq.selection.reasoning_effort = "off";
-          rreq.selection.max_tokens = 256;
           rreq.disable_internal_retry = true;
           rreq.idle_timeout_ms = 30'000;
           rreq.system_prompt = kAutoReviewSystemPolicy;
@@ -520,11 +550,25 @@ public:
           std::stop_callback turn_cb(pre.stop, [&linked_stop]() { linked_stop.request_stop(); });
 
           std::string reply_text;
+          std::string finish_reason;
+          bool saw_text = false;
+          bool saw_reasoning_after_text = false;
+          bool saw_tool_call = false;
           auto gen_res = prov->generateStream(
               rreq,
               [&](const llm::StreamChunk& ch) {
                 if (ch.kind == llm::StreamChunk::Kind::TextDelta) {
-                  reply_text += ch.text;
+                  if (!ch.text.empty()) {
+                    saw_text = true;
+                    reply_text += ch.text;
+                  }
+                } else if (ch.kind == llm::StreamChunk::Kind::ReasoningDelta) {
+                  if (saw_text && !ch.text.empty()) saw_reasoning_after_text = true;
+                } else if (ch.kind == llm::StreamChunk::Kind::ToolCallStart ||
+                           ch.kind == llm::StreamChunk::Kind::ToolCallDelta) {
+                  saw_tool_call = true;
+                } else if (ch.kind == llm::StreamChunk::Kind::FinishReason) {
+                  finish_reason = ch.finish_reason;
                 }
               },
               linked_stop.get_token());
@@ -540,6 +584,16 @@ public:
             next();
             return;
           }
+          if (saw_tool_call || saw_reasoning_after_text ||
+              finish_reason == "length" || finish_reason == "max_tokens" ||
+              finish_reason == "max-tokens" || finish_reason == "MAX_TOKENS" ||
+              finish_reason == "max_output_tokens" || finish_reason == "tool_calls" ||
+              finish_reason == "tool-calls" || finish_reason == "tool_use") {
+            pre.propose(agent::ApprovalDecision::Deny,
+                        "AUTO_REVIEW_FAILED: Reviewer output violated stream completion protocol");
+            next();
+            return;
+          }
 
           auto parsed = parseStrictReviewJson(reply_text);
           if (!parsed.has_value()) {
@@ -551,22 +605,24 @@ public:
 
           if (live->sandboxMode() == agent::SandboxMode::ReadOnly && pre.is_mutating) {
             handleReviewerRejection(pre, headless_never,
-                                    "Mutating tool requires approval in read-only sandbox mode");
+                                    "Mutating tool requires approval in read-only sandbox mode", use_zh);
             next();
             return;
           }
 
           if (parsed->risk == "low" && parsed->decision == "allow") {
             pre.propose(agent::ApprovalDecision::Allow, "Auto review approved low-risk call");
-          } else if (parsed->risk == "medium" && parsed->decision == "allow" &&
-                     review_ctx.has_explicit_instruction) {
-            pre.propose(agent::ApprovalDecision::Allow, "Auto review approved authorized medium-risk call");
+          } else if (parsed->risk == "medium" && parsed->decision == "allow") {
+            if (review_ctx.has_explicit_instruction) {
+              pre.propose(agent::ApprovalDecision::Allow, "Auto review approved authorized medium-risk call");
+            } else {
+              handleReviewerRejection(
+                  pre, headless_never,
+                  use_zh ? "当前会话缺少明确的授权指令" : "Action exceeds explicit user authorization scope",
+                  use_zh);
+            }
           } else {
-            const std::string fallback_msg =
-                parsed->risk == "high" ? "High-risk action denied by auto-review policy"
-                                       : "Action exceeds explicit user authorization scope";
-            handleReviewerRejection(
-                pre, headless_never, parsed->reason.empty() ? fallback_msg : parsed->reason);
+            handleReviewerRejection(pre, headless_never, parsed->reason, use_zh);
           }
 
           next();

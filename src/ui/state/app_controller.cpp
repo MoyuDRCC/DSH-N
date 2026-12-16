@@ -380,11 +380,10 @@ AppController::~AppController() {
 void AppController::shutdown() {
   if (shut_down_.exchange(true, std::memory_order_acq_rel)) return;
   if (ui_alive_) ui_alive_->store(false, std::memory_order_release);
-  // 正常优雅退出时显式标记 settled=true，避免短时正常关闭被误判为崩溃循环
+  // 退出前断开自动续跑 UI 回调；是否满足稳定期严格由 settle_ms 定时器决定
   if (plugin_mgr_) {
     if (auto ar_svc = plugin_mgr_->services().get<plugin::SessionAutoResumeService>()) {
       ar_svc->setUiNotify(nullptr);
-      ar_svc->markGracefulShutdown();
     }
   }
   if (ui_plugin_host_) ui_plugin_host_->beginShutdown();
@@ -847,7 +846,7 @@ bool AppController::tryEnqueueRunningTurn(std::string text,
   return true;
 }
 
-// 双击 Esc 停止当前轮次（500ms 窗口，对齐原版 stopSequenceMs，过滤只读子代理）
+// 双击 Esc 停止当前轮次（500ms 窗口，过滤只读子代理）
 void AppController::handleEscStopAttempt() {
   if (!isAgentRunning()) return;
   if (active_subagent_lineage_.is_subagent && !active_subagent_lineage_.continuable) return;
@@ -923,7 +922,7 @@ void AppController::editQueuedPrompt(const std::string& id, std::wstring new_tex
   if (id.empty()) return;
   while (!new_text.empty() && std::iswspace(new_text.front())) new_text.erase(new_text.begin());
   while (!new_text.empty() && std::iswspace(new_text.back())) new_text.pop_back();
-  // 空文本禁止静默删除排队消息（对齐原版 QueueDock 禁用保存行为）
+  // 空文本禁止静默删除排队消息
   if (new_text.empty()) return;
   const std::string u8 = utf::wideToUtf8(new_text);
   auto ag = findLiveAgentFor(active_session_id_);
@@ -1049,7 +1048,7 @@ float AppController::windowWidth() const noexcept {
 
 bool AppController::sendTimelineFollowUp(std::string message_utf8) {
   if (update_install_locked_ || message_utf8.empty() || active_session_id_.empty()) return false;
-  // 运行中走 Steering 立即在当前步骤后注入（对齐原版 actions.ts prompt(..., 'steer')），空闲时直接发起新轮次
+  // 运行中通过 Steering 在当前步骤后立即注入，空闲时直接发起新轮次
   if (tryEnqueueRunningTurn(message_utf8, agent::InboxTarget::Steering, {})) {
     notifyUiChanged();
     return true;
@@ -1279,7 +1278,7 @@ void AppController::setSettingsSection(SettingsSection section) {
 }
 
 void AppController::openPluginsPage(std::string focus_plugin_id) {
-  // 对齐原版 PluginsSettingsLink：关闭设置弹窗并切换到主界面插件管理页
+  // 关闭设置弹窗并切换到主界面插件管理页
   settings_open_ = false;
   active_page_ = MainPage::Plugins;
   active_plugin_page_id_.clear();
@@ -1305,7 +1304,7 @@ void AppController::toggleExperimentalPlugin(std::string_view key) {
 }
 
 void AppController::setDefaultPermissionMode(std::string mode) {
-  // 对齐原版：设置页默认权限仅作用于后续新建会话，绝不改写当前或已有历史会话
+  // 设置页默认权限仅作用于后续新建会话，不改写当前或已有历史会话
   config_.default_permission_mode = agent::normalizePermissionPreset(mode);
   const auto parsed = agent::sandboxModeForPermissionPreset(config_.default_permission_mode);
   const std::string policy = agent::approvalPolicyForPermissionPreset(config_.default_permission_mode);
@@ -1528,7 +1527,7 @@ std::string AppController::activeSessionPermissionMode() const {
   } else if (!active_session_permission_mode_.empty()) {
     raw = active_session_permission_mode_;
   } else {
-    // 已有历史会话在异步投影完成前或无权限事件时，对齐原版回退组合基线 workspace-write（绝不套用设置页全局默认权限）
+    // 已有历史会话在异步投影完成前或无权限事件时回退组合基线 workspace-write，不套用设置页全局默认权限
     raw = "workspace-write";
   }
   std::string norm = agent::normalizePermissionPreset(raw);
@@ -1537,7 +1536,7 @@ std::string AppController::activeSessionPermissionMode() const {
 }
 
 void AppController::setSandboxMode(std::string mode) {
-  // 对齐原版：输入框底部权限选择器与 /permission 仅作用于当前会话（不改写设置页全局默认权限）
+  // 输入框底部权限选择器与 /permission 仅作用于当前会话，不改写设置页全局默认权限
   const std::string norm = agent::normalizePermissionPreset(mode);
 
   if (active_session_id_.empty()) {
@@ -1670,6 +1669,9 @@ void AppController::loadPersistedUiState() {
     if (j.contains("actionCardNoticeDismissed") && j["actionCardNoticeDismissed"].is_boolean()) {
       action_card_notice_dismissed_ = j["actionCardNoticeDismissed"].get<bool>();
     }
+    if (j.contains("voiceOnboardingSeen") && j["voiceOnboardingSeen"].is_boolean()) {
+      voice_onboarding_seen_ = j["voiceOnboardingSeen"].get<bool>();
+    }
     if (j.contains("drafts") && j["drafts"].is_object()) {
       for (const auto& [k, v] : j["drafts"].items()) {
         if (!v.is_object()) continue;
@@ -1702,6 +1704,7 @@ void AppController::persistUiPrefsJsonAsync() {
   root["sessionPanelPinned"] = session_panel_pinned_;
   root["sessionPanelOrder"] = session_panel_section_order_;
   root["actionCardNoticeDismissed"] = action_card_notice_dismissed_;
+  root["voiceOnboardingSeen"] = voice_onboarding_seen_;
   nlohmann::json drafts = nlohmann::json::object();
   for (const auto& [k, st] : session_drafts_) {
     nlohmann::json d = nlohmann::json::object();
@@ -1816,7 +1819,7 @@ void appendParagraphText(std::wstring& dst, std::wstring_view addition) {
 
 }  // namespace
 
-// 撤回提问卡片时将用户已答/修改的问题与答案按原版 answerBlockText 格式转入目标会话输入草稿（至多一次）
+// 撤回提问卡片时将用户已答或修改的问题与答案按 answerBlockText 格式转入目标会话输入草稿（至多一次）
 void AppController::preserveWithdrawnQuestionAnswers(
     const std::string& sid,
     const std::string& call_id,

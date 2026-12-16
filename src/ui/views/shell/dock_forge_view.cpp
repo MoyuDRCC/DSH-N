@@ -81,17 +81,6 @@ std::wstring localizeMergeStateBadge(std::string_view ms, bool en) {
   return formatEnumPillText(ms);
 }
 
-std::string formatBlockquoteBody(std::string_view body) {
-  std::string out;
-  out.reserve(body.size() + 16);
-  for (size_t i = 0; i < body.size(); ++i) {
-    if (body[i] == '\r') continue;
-    out.push_back(body[i]);
-    if (body[i] == '\n') out += "> ";
-  }
-  return out;
-}
-
 std::wstring formatForgeUpdatedAge(int64_t fetched_at_ms, bool en) {
   if (fetched_at_ms <= 0) return {};
   const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -246,8 +235,14 @@ void renderForgeSnapshotView(IUiHostBridge& bridge,
   auto inspect_url_draft = el::ui::UseState(std::wstring{});
   auto header_collapsed_manual = el::ui::UseState<int>(0);  // 0=自动 1=强制折叠 -1=强制展开
   auto scrolled_past_48 = el::ui::UseState(false);
+  auto pending_merge_method = el::ui::UseState(std::string{});
+  auto last_merge_pr_num = el::ui::UseState(0);
 
   const auto snap = svc->snapshotForWorkspace(snap_key);
+  if (last_merge_pr_num.peek() != snap.number || snap.state != "OPEN" || snap.action_busy) {
+    last_merge_pr_num.mutate() = snap.number;
+    if (!pending_merge_method.peek().empty()) pending_merge_method.mutate().clear();
+  }
 
   auto last_auto_key = el::ui::UseState(std::string{});
   if (!snap_key.empty() && last_auto_key.peek() != snap_key &&
@@ -374,23 +369,30 @@ void renderForgeSnapshotView(IUiHostBridge& bridge,
 
     if (snap.readiness != plugin::ForgePrView::Readiness::Ready) {
       el::ui::Key(fnv1a64("forge:not_ready"), [&]() {
-        el::ui::Column(
-            el::Mod().fillMaxSize().padding(24.f).gapSize(10.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center),
-            [&]() {
-              const std::wstring msg_w = utf::utf8ToWide(snap.status_message);
-              el::ui::TextProps mp{msg_w, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
-              el::ui::Text(mp);
+        el::ui::Column(el::Mod().fillMaxSize().padding(14.f).gapSize(12.f), [&]() {
+          // 当前分支无 PR/MR 时仍保留同仓库切换器，便于直接浏览或检出其它开放 PR/MR
+          if (snap.readiness == plugin::ForgePrView::Readiness::NoChangeRequest || !snap.open_prs.empty()) {
+            renderForgePrSwitcherBar(bridge, svc, snap, snap_key, pal);
+          }
+          el::ui::Column(
+              el::Mod().fillMaxWidth().growWeight(1.f).padding(10.f).gapSize(10.f)
+                  .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+              [&]() {
+                const std::wstring msg_w = utf::utf8ToWide(snap.status_message);
+                el::ui::TextProps mp{msg_w, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+                el::ui::Text(mp);
 
-              if (!snap.sign_in_command.empty()) {
-                const std::wstring cmd_w = utf::utf8ToWide(snap.sign_in_command);
-                el::ui::TextProps cp{cmd_w, el::Tk::kFontMono, el::Tk::kColorPrimary};
-                el::ui::Text(cp);
-              }
+                if (!snap.sign_in_command.empty()) {
+                  const std::wstring cmd_w = utf::utf8ToWide(snap.sign_in_command);
+                  el::ui::TextProps cp{cmd_w, el::Tk::kFontMono, el::Tk::kColorPrimary};
+                  el::ui::Text(cp);
+                }
 
-              renderSecondaryOutlineBtn(
-                  pal, tr(L"重新检测", L"Retry"), true, false,
-                  [svc, sid, snap_key]() { svc->requestRefresh(sid, snap_key); });
-            });
+                renderSecondaryOutlineBtn(
+                    pal, tr(L"重新检测", L"Retry"), true, false,
+                    [svc, sid, snap_key]() { svc->requestRefresh(sid, snap_key); });
+              });
+        });
       });
       return;
     }
@@ -439,8 +441,8 @@ void renderForgeSnapshotView(IUiHostBridge& bridge,
                 bp.fontSpec = &bf;
                 el::ui::Text(bp);
 
-                if (!snap.merge_state.empty() || !snap.review_decision.empty()) {
-                  el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
+                if (!snap.merge_state.empty() || !snap.review_decision.empty() || snap.auto_merge_enabled) {
+                  el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center).wrapItems(true), [&]() {
                     if (!snap.review_decision.empty()) {
                       const std::wstring rd_txt = localizeReviewDecisionBadge(snap.review_decision, en);
                       el::ui::TagProps rt;
@@ -461,6 +463,15 @@ void renderForgeSnapshotView(IUiHostBridge& bridge,
                       mt.round = true;
                       el::ui::Tag(mt);
                     }
+                    if (snap.auto_merge_enabled) {
+                      el::ui::TagProps at;
+                      at.text = tr(L"自动合并", L"Auto-merge");
+                      at.type = 4;
+                      at.size = el::ControlSize::Sm;
+                      at.effect = el::ui::TagEffect::Light;
+                      at.round = true;
+                      el::ui::Tag(at);
+                    }
                   });
                 }
 
@@ -472,7 +483,8 @@ void renderForgeSnapshotView(IUiHostBridge& bridge,
                         [url_w]() { DockWorkbenchState::openExternal(url_w); });
                     if (!standalone && app_ptr) {
                       const std::string pr_u = snap.url;
-                      const std::wstring pr_tab_title = L"PR #" + std::to_wstring(snap.number);
+                      const std::wstring pr_tab_title =
+                          (snap.forge_kind == "gitlab" ? L"MR #" : L"PR #") + std::to_wstring(snap.number);
                       renderSecondaryOutlineBtn(
                           pal, tr(L"独立页签打开", L"Open Review Tab"), true, false,
                           [weak_app, pr_u, pr_tab_title]() {
@@ -502,21 +514,52 @@ void renderForgeSnapshotView(IUiHostBridge& bridge,
                             if (auto app = weak_app.lock()) app->showBanner(utf::utf8ToWide(err));
                           }
                         });
-                  } else if (snap.state == "OPEN" && snap.merge_state == "CLEAN") {
+                  } else if (snap.state == "OPEN") {
+                    if (snap.merge_state == "CLEAN") {
+                      // 提供 Merge / Squash / Rebase 三种合并方式，点击后进入轻量内联二次确认
+                      renderSecondaryOutlineBtn(
+                          pal, snap.action_busy ? tr(L"合并中…", L"Merging…") : tr(L"Merge 合并", L"Merge"),
+                          true, snap.action_busy,
+                          [pending_merge_method]() mutable { pending_merge_method.set("merge"); });
+                      renderSecondaryOutlineBtn(
+                          pal, tr(L"Squash 合并", L"Squash"), true, snap.action_busy,
+                          [pending_merge_method]() mutable { pending_merge_method.set("squash"); });
+                      renderSecondaryOutlineBtn(
+                          pal, tr(L"Rebase 合并", L"Rebase"), true, snap.action_busy,
+                          [pending_merge_method]() mutable { pending_merge_method.set("rebase"); });
+                    }
                     renderSecondaryOutlineBtn(
-                        pal, snap.action_busy ? tr(L"合并中…", L"Merging…") : tr(L"合并 PR", L"Merge PR"),
+                        pal,
+                        snap.auto_merge_enabled ? tr(L"取消自动合并", L"Disable Auto-Merge")
+                                                : tr(L"开启自动合并", L"Enable Auto-Merge"),
                         true, snap.action_busy,
-                        [svc, snap_key, weak_app]() {
+                        [svc, snap_key, next_on = !snap.auto_merge_enabled, weak_app]() {
                           std::string err;
-                          if (!svc->mergePullRequest(snap_key, "merge", &err) && !err.empty()) {
+                          if (!svc->setAutoMerge(snap_key, next_on, &err) && !err.empty()) {
                             if (auto app = weak_app.lock()) app->showBanner(utf::utf8ToWide(err));
                           }
                         });
-                    renderSecondaryOutlineBtn(
-                        pal, tr(L"压缩合并", L"Squash & Merge"), true, snap.action_busy,
+                  }
+
+                  if (snap.state == "OPEN") {
+                    const std::wstring_view close_lbl =
+                        (snap.forge_kind == "gitlab") ? tr(L"关闭 MR", L"Close MR") : tr(L"关闭 PR", L"Close PR");
+                    renderDangerTextBtn(
+                        pal, close_lbl, true, snap.action_busy,
                         [svc, snap_key, weak_app]() {
                           std::string err;
-                          if (!svc->mergePullRequest(snap_key, "squash", &err) && !err.empty()) {
+                          if (!svc->changePullRequestState(snap_key, false, &err) && !err.empty()) {
+                            if (auto app = weak_app.lock()) app->showBanner(utf::utf8ToWide(err));
+                          }
+                        });
+                  } else if (snap.state == "CLOSED") {
+                    const std::wstring_view reopen_lbl =
+                        (snap.forge_kind == "gitlab") ? tr(L"重新打开", L"Reopen") : tr(L"重新打开", L"Reopen");
+                    renderSecondaryOutlineBtn(
+                        pal, reopen_lbl, true, snap.action_busy,
+                        [svc, snap_key, weak_app]() {
+                          std::string err;
+                          if (!svc->changePullRequestState(snap_key, true, &err) && !err.empty()) {
                             if (auto app = weak_app.lock()) app->showBanner(utf::utf8ToWide(err));
                           }
                         });
@@ -533,16 +576,56 @@ void renderForgeSnapshotView(IUiHostBridge& bridge,
                         });
                     renderPrimaryActionBtn(
                         pal, tr(L"让 AI 排查失败检查", L"Ask AI to Fix Failing Checks"), false,
-                        [weak_app, num = snap.number]() {
+                        [weak_app, num = snap.number, is_gitlab = (snap.forge_kind == "gitlab")]() {
                           if (auto app = weak_app.lock()) {
+                            const std::wstring tag = is_gitlab ? L"MR #" : L"PR #";
                             app->appendComposerDraft(
                                 app->isEnglish()
-                                    ? (L"Inspect the failing CI checks on PR #" + std::to_wstring(num) + L" and propose fixes.\n")
-                                    : (L"请检查当前分支 PR #" + std::to_wstring(num) + L" 中失败的 CI 检查项并给出修复方案。\n"));
+                                    ? (L"Inspect the failing CI checks on " + tag + std::to_wstring(num) + L" and propose fixes.\n")
+                                    : (L"请检查当前分支 " + tag + std::to_wstring(num) + L" 中失败的 CI 检查项并给出修复方案。\n"));
                           }
                         });
                   }
                 });
+
+                // 合并轻量内联二次确认条，防止误点直接触发远端合并
+                const std::string merge_m = pending_merge_method.get();
+                if (!merge_m.empty() && snap.state == "OPEN") {
+                  el::ui::Key(fnv1a64("forge:merge_confirm"), [&]() {
+                    const std::wstring method_lbl = [&]() -> std::wstring {
+                      if (merge_m == "squash") return en ? L"Squash" : L"Squash";
+                      if (merge_m == "rebase") return en ? L"Rebase" : L"Rebase";
+                      return en ? L"Merge" : L"Merge";
+                    }();
+                    const std::wstring prompt_w =
+                        en ? (L"Confirm " + method_lbl + L" merge?")
+                           : (L"确认执行 " + method_lbl + L" 合并？");
+                    el::ui::Row(
+                        el::Mod().fillMaxWidth().background(pal.bg_subtle).border(pal.border_card, 1.f)
+                            .radius(8.f).padding(10.f, 6.f).gapSize(8.f).alignItems(el::Align::Center),
+                        [&]() {
+                          el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
+                          cf.size = 12.f;
+                          cf.weight = 500;
+                          el::ui::TextProps cp{prompt_w, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                          cp.fontSpec = &cf;
+                          el::ui::Text(cp, el::Mod().growWeight(1.f));
+
+                          renderPrimaryActionBtn(
+                              pal, tr(L"确认", L"Confirm"), snap.action_busy,
+                              [svc, snap_key, merge_m, pending_merge_method, weak_app]() mutable {
+                                pending_merge_method.set({});
+                                std::string err;
+                                if (!svc->mergePullRequest(snap_key, merge_m, &err) && !err.empty()) {
+                                  if (auto app = weak_app.lock()) app->showBanner(utf::utf8ToWide(err));
+                                }
+                              });
+                          renderSecondaryOutlineBtn(
+                              pal, tr(L"取消", L"Cancel"), true, false,
+                              [pending_merge_method]() mutable { pending_merge_method.set({}); });
+                        });
+                  });
+                }
 
                 if (!snap.last_action_error.empty()) {
                   const std::wstring err_w = utf::utf8ToWide(snap.last_action_error);
@@ -608,84 +691,8 @@ void renderForgeSnapshotView(IUiHostBridge& bridge,
             }
           });
 
-          // 3) 变更文件 Viewed 清单与代码评审提交区
+          // 3) 变更文件 Viewed 清单、远程 Diff、代码评审提交与统一评审讨论区
           renderForgeReviewFilesAndSubmitSection(bridge, svc, snap, snap_key, pal);
-
-          // 4) 评审讨论列表（支持一键发给 AI 修改）
-          if (!snap.comments.empty()) {
-            el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
-              const std::wstring cm_hdr =
-                  std::wstring(tr(L"评审意见 (", L"Review Comments (")) +
-                  std::to_wstring(snap.comments.size()) + L")";
-              el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
-              sf.size = 12.5f;
-              sf.weight = 600;
-              el::ui::TextProps stp{cm_hdr, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
-              stp.fontSpec = &sf;
-              el::ui::Text(stp);
-
-              size_t cm_idx = 0;
-              for (const auto& cm : snap.comments) {
-                el::ui::Key(cm_idx++, [&]() {
-                  el::ui::Column(
-                      el::Mod().fillMaxWidth().background(pal.bg_surface).border(pal.border_card, 1.f).radius(10.f).padding(12.f, 10.f).gapSize(6.f),
-                      [&]() {
-                        el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-                          std::string loc = cm.author.empty() ? "reviewer" : ("@" + cm.author);
-                          if (!cm.path.empty()) {
-                            loc += " · " + cm.path + (cm.line > 0 ? (":" + std::to_string(cm.line)) : "");
-                          }
-                          const std::wstring loc_w = utf::utf8ToWide(loc);
-                          el::FontSpec af = el::Tok::font(el::Tk::kFontMono);
-                          af.size = 11.5f;
-                          af.weight = 600;
-                          el::ui::TextProps ap{loc_w, el::Tk::kFontMono, el::Tk::kColorTextSecondary};
-                          ap.fontSpec = &af;
-                          ap.maxLines = 1;
-                          ap.ellipsis = true;
-                          el::ui::Text(ap, el::Mod().growWeight(1.f));
-
-                          if (cm.resolved) {
-                            el::ui::TagProps rt;
-                            rt.text = tr(L"已解决", L"Resolved");
-                            rt.type = 1;
-                            rt.size = el::ControlSize::Sm;
-                            rt.effect = el::ui::TagEffect::Light;
-                            rt.round = true;
-                            el::ui::Tag(rt);
-                          }
-
-                          renderSecondaryOutlineBtn(
-                              pal, tr(L"发给 AI 修改", L"Send to AI"), true, false,
-                              [weak_app, cm]() {
-                                if (auto app = weak_app.lock()) {
-                                  const bool is_en = app->isEnglish();
-                                  std::string quote = is_en ? "> Review comment" : "> 评审意见";
-                                  if (!cm.author.empty()) quote += " (@" + cm.author + ")";
-                                  if (!cm.path.empty()) {
-                                    quote += (is_en ? " on `" : " 位于 `") + cm.path +
-                                             (cm.line > 0 ? (":" + std::to_string(cm.line)) : "") + "`";
-                                  }
-                                  quote += (is_en ? ":\n> " : "：\n> ") + formatBlockquoteBody(cm.body) +
-                                           (is_en ? "\n\nPlease address this review comment.\n"
-                                                  : "\n\n请根据上述评审意见修改代码。\n");
-                                  app->appendComposerDraft(utf::utf8ToWide(quote));
-                                }
-                              });
-                        });
-
-                        const std::wstring body_w = utf::utf8ToWide(cm.body);
-                        el::FontSpec bf2 = el::Tok::font(el::Tk::kFontBase);
-                        bf2.size = 12.5f;
-                        el::ui::TextProps btp{body_w, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
-                        btp.fontSpec = &bf2;
-                        btp.selectable = true;
-                        el::ui::Text(btp, el::Mod().fillMaxWidth());
-                      });
-                });
-              }
-            });
-          }
         });
       });
     });

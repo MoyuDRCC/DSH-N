@@ -57,33 +57,11 @@ bool isReadOnlyComputerObservation(std::string_view tool_name, const nlohmann::j
          act == "get_state" || act == "list_actions" || act == "screenshot";
 }
 
-// 判断在 auto 自动审查策略下，Shell 命令是否属于非破坏性常规命令（高危/提权/外联写入仍交由人工审批）
-bool isAutoReviewSafeCommand(std::string_view raw_cmd) {
-  if (raw_cmd.empty()) return false;
-  std::string lower;
-  lower.reserve(raw_cmd.size());
-  for (unsigned char ch : raw_cmd) {
-    lower.push_back(static_cast<char>(std::tolower(ch)));
-  }
-  static constexpr std::string_view kHighRiskPatterns[] = {
-      "rm ", "rm\t", "rm -", "del ", "erase ", "rd ", "rmdir", "remove-item",
-      "format ", "mkfs", "dd ", "shred", "git push", "git reset", "git clean",
-      "git checkout --", "git rebase", "git branch -d", "sudo ", "su ", "runas",
-      "shutdown", "reboot", "kill ", "taskkill", "stop-process", "reg delete",
-      "net user", "icacls", "chmod ", "chown ", "| sh", "| bash", "| pwsh",
-      "| powershell", "iex ", "invoke-expression", "curl ", "wget ",
-      "invoke-webrequest", "iwr ",
-  };
-  for (const auto pat : kHighRiskPatterns) {
-    if (lower.find(pat) != std::string::npos) return false;
-  }
-  return true;
-}
-
 // 判断在当前沙箱与审批策略下，未被前置钩子裁决（Undecided）的变更工具是否由沙箱直接执行而无需人工弹窗
 bool isWorkspaceWriteAutoAllowed(const ToolPreExecuteContext& pre, const BatchExecutionEnv& env) {
-  if (env.approval_policy == "untrusted") return false;
-  if (env.sandbox_mode == SandboxMode::DangerFullAccess && env.approval_policy != "auto") {
+  // untrusted 以及 auto（未由 auto-review 插件前置裁决时）均不自动放行变更工具，严格 fail-closed 走人工审批
+  if (env.approval_policy == "untrusted" || env.approval_policy == "auto") return false;
+  if (env.sandbox_mode == SandboxMode::DangerFullAccess) {
     return true;
   }
   if (isStrictlyWiderSandboxRequest(jsonStrOr(pre.parsed_args, "sandbox_permissions"), env.sandbox_mode)) {
@@ -106,19 +84,13 @@ bool isWorkspaceWriteAutoAllowed(const ToolPreExecuteContext& pre, const BatchEx
   if (pre.tool_name == "write" || pre.tool_name == "write_file" ||
       pre.tool_name == "edit" || pre.tool_name == "edit_file" ||
       pre.tool_name == "apply_patch" || pre.tool_name == "str_replace_editor") {
-    return env.approval_policy != "auto" || env.sandbox_mode != SandboxMode::ReadOnly;
+    return true;
   }
 
-  // 对齐原版 tool-bash：常规 Shell 命令由 OS 沙箱直接隔离执行（ReadOnly/WorkspaceWrite 均不弹窗，仅显式提权或高危拦截才审批）
+  // 常规 Shell 命令由 OS 沙箱直接隔离执行（ReadOnly/WorkspaceWrite 均不弹窗，仅显式提权或高危拦截才审批）
   if (pre.tool_name == "bash" || pre.tool_name == "pwsh" || pre.tool_name == "shell" ||
       pre.tool_name == "run_shell" || pre.tool_name == "run_command" ||
       pre.tool_name == "exec" || pre.tool_name == "execute_command") {
-    if (env.approval_policy == "auto") {
-      if (env.sandbox_mode == SandboxMode::ReadOnly) return false;
-      std::string cmd = jsonStrOr(pre.parsed_args, "command");
-      if (cmd.empty()) cmd = jsonStrOr(pre.parsed_args, "cmd");
-      return isAutoReviewSafeCommand(cmd);
-    }
     return true;
   }
   return false;
@@ -360,7 +332,7 @@ Result<BatchExecutionOutcome> executeToolBatch(
       if (!r) return r.error();
     }
 
-    // 对齐原版 repeat-tool-reminder：在 post-execute 阶段统计（涵盖被拒绝的重复重试），
+    // 在 post-execute 阶段统计重复工具重试（涵盖被拒绝的调用），
     // 并作为独立 user/message（source.kind="repeat-tool-reminder"）投递，不篡改原始 tool/result 输出
     if (env.repeat_reminder) {
       if (auto rem = env.repeat_reminder->observe(tc.tool_name, tc.tool_arguments)) {

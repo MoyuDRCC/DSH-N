@@ -16,6 +16,7 @@ namespace dsh::net {
 struct HttpResponseMeta {
   int status_code = 0;
   std::vector<std::pair<std::string, std::string>> headers;
+  std::string final_url;  // 经历重定向后最终命中的请求 URL
 
   std::string headerValue(std::string_view lower_name) const;
 };
@@ -75,7 +76,7 @@ public:
 
 std::unique_ptr<IHttpTransport> createDefaultHttpTransport();
 
-// 对齐原版 @deepseek-ai/dsh-llm attribution.ts 的统一产品 User-Agent（支持 DSH_USER_AGENT_SUFFIX 环境变量）
+// 构造统一产品 User-Agent 字符串（支持通过 DSH_USER_AGENT_SUFFIX 环境变量追加后缀）
 std::string defaultUserAgent();
 
 }  // namespace dsh::net

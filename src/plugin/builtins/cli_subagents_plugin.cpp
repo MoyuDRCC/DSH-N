@@ -1,10 +1,14 @@
 #include "plugin/builtins/builtin_registrars.h"
+#include "plugin/builtins/cli_subagents_protocol.h"
 
+#include "base/thread_pool.h"
 #include "base/time_utils.h"
 #include "base/utf.h"
 #include "exec/runtime/job_manager.h"
 #include "exec/runtime/shell_probe.h"
 #include "exec/tools/builtin_tools.h"
+#include "llm/types.h"
+#include "plugin/services/cli_process_runner.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -20,12 +24,17 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <stop_token>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace dsh::plugin {
 
@@ -36,10 +45,120 @@ enum class CliProductKind : uint8_t {
   ClaudeCode,
 };
 
-struct CliSubagentConfig {
-  std::string model;
-  std::string permission_mode;
+constexpr int64_t kDefaultDisposeGraceMs = 3000;
+constexpr int64_t kMinDisposeGraceMs = 500;
+constexpr int64_t kMaxDisposeGraceMs = 30'000;
+constexpr int64_t kDefaultSubagentTimeoutMs = 600'000;
+constexpr size_t kClaudeStreamMaxOutputBytes = 16u * 1024u * 1024u;  // 16 MiB 防 stream-json 截断末尾 result
+
+// 受控后台子智能体任务协调器：统一投递线程池、追踪在途任务并在插件停用时广播取消并等待归零
+class CliSubagentTaskCoordinator final : public std::enable_shared_from_this<CliSubagentTaskCoordinator> {
+public:
+  explicit CliSubagentTaskCoordinator(ThreadPool* pool) noexcept : pool_(pool) {}
+
+  bool submit(std::function<void(std::stop_token)> task) {
+    if (!task) return false;
+    {
+      std::scoped_lock lk(mu_);
+      if (stopping_) return false;
+      ++active_bg_tasks_;
+    }
+    auto self = shared_from_this();
+    // 在投递前构造 RAII 计数释放守卫并捕获进闭包，确保线程池停机直接丢弃未执行任务时也能归零唤醒 shutdown
+    std::shared_ptr<void> finish_guard(nullptr, [self](void*) {
+      {
+        std::scoped_lock lk(self->mu_);
+        if (self->active_bg_tasks_ > 0) --self->active_bg_tasks_;
+      }
+      self->cv_.notify_all();
+    });
+    ThreadPool* target = pool_ ? pool_ : &globalToolWorkerPool();
+    target->post([finish_guard = std::move(finish_guard), self = std::move(self), fn = std::move(task)]() mutable {
+      try {
+        fn(self->stop_src_.get_token());
+      } catch (...) {
+      }
+      fn = nullptr;
+      finish_guard.reset();
+    });
+    return true;
+  }
+
+  void shutdown() {
+    {
+      std::scoped_lock lk(mu_);
+      stopping_ = true;
+    }
+    stop_src_.request_stop();
+    std::unique_lock lk(mu_);
+    cv_.wait(lk, [this]() { return active_bg_tasks_ == 0; });
+  }
+
+private:
+  ThreadPool* pool_ = nullptr;
+  std::stop_source stop_src_;
+  std::mutex mu_;
+  std::condition_variable cv_;
+  size_t active_bg_tasks_ = 0;
+  bool stopping_ = false;
 };
+
+bool isValidEnvName(std::string_view name) noexcept {
+  if (name.empty()) return false;
+  const unsigned char first = static_cast<unsigned char>(name.front());
+  if (!std::isalpha(first) && first != '_') return false;
+  for (size_t i = 1; i < name.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(name[i]);
+    if (!std::isalnum(c) && c != '_') return false;
+  }
+  return true;
+}
+
+std::string_view trimAsciiSv(std::string_view sv) noexcept {
+  while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
+    sv.remove_prefix(1);
+  }
+  while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
+    sv.remove_suffix(1);
+  }
+  return sv;
+}
+
+// 解析按行 KEY=VALUE 格式或 JSON 对象格式的额外环境变量，过滤非法变量名防止注入
+std::vector<std::pair<std::string, std::string>> parseExtraEnv(const nlohmann::json& j) {
+  std::vector<std::pair<std::string, std::string>> out;
+  if (!j.is_object() || !j.contains("env")) return out;
+  const auto& raw = j["env"];
+  if (raw.is_string()) {
+    const std::string& text = raw.get_ref<const std::string&>();
+    size_t pos = 0;
+    while (pos <= text.size()) {
+      const size_t nl = text.find('\n', pos);
+      std::string_view line = (nl == std::string::npos) ? std::string_view(text).substr(pos)
+                                                        : std::string_view(text).substr(pos, nl - pos);
+      if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+      const std::string_view trimmed = trimAsciiSv(line);
+      if (!trimmed.empty() && trimmed.front() != '#') {
+        const size_t eq = line.find('=');
+        if (eq != std::string_view::npos) {
+          const std::string_view key = trimAsciiSv(line.substr(0, eq));
+          if (isValidEnvName(key)) {
+            out.emplace_back(std::string(key), std::string(line.substr(eq + 1)));
+          }
+        }
+      }
+      if (nl == std::string::npos) break;
+      pos = nl + 1;
+    }
+  } else if (raw.is_object()) {
+    for (const auto& [k, v] : raw.items()) {
+      if (v.is_string() && isValidEnvName(k)) {
+        out.emplace_back(k, v.get<std::string>());
+      }
+    }
+  }
+  return out;
+}
 
 class SharedCliSubagentConfig {
 public:
@@ -69,12 +188,15 @@ bool isValidCliPermissionMode(CliProductKind kind, std::string_view m) noexcept 
 
 CliSubagentConfig parseCliSubagentConfig(const nlohmann::json& j, CliProductKind kind) {
   CliSubagentConfig c;
-  c.model = j.value("model", std::string{});
+  c.model = llm::jsonStrOr(j, "model");
   const std::string def_mode = (kind == CliProductKind::Codex) ? "never" : "dontAsk";
-  c.permission_mode = j.value("permission_mode", def_mode);
+  c.permission_mode = llm::jsonStrOr(j, "permission_mode", def_mode);
   if (!isValidCliPermissionMode(kind, c.permission_mode)) {
     c.permission_mode = def_mode;
   }
+  c.env = parseExtraEnv(j);
+  const int64_t grace = llm::jsonInt64Or(j, "dispose_grace_ms", kDefaultDisposeGraceMs);
+  c.dispose_grace_ms = std::clamp<int64_t>(grace, kMinDisposeGraceMs, kMaxDisposeGraceMs);
   return c;
 }
 
@@ -129,30 +251,59 @@ std::string utf8TailSafe(std::string_view src, size_t max_bytes) {
   return std::string(src.substr(start));
 }
 
-// 构造清除全部不可信 DSH_* 环境变量后的产品 CLI 调用脚本
-std::string buildCliInvocationCommand(CliProductKind kind,
-                                      const CliSubagentConfig& cfg,
-                                      std::string_view prompt,
-                                      bool is_remote,
-                                      std::optional<std::filesystem::path>& out_temp_prompt_file,
-                                      const std::filesystem::path& dsh_home) {
-  auto buildCodexFlags = [&](auto quoteFn) -> std::string {
-    std::string flags = "exec --color never";
-    if (cfg.permission_mode == "dangerously-bypass-approvals-and-sandbox") {
-      flags += " --dangerously-bypass-approvals-and-sandbox";
-    } else if (cfg.permission_mode == "approve-for-me") {
-      flags += " --full-auto";
-    } else {
-      flags += " -a never -s workspace-write";
-    }
-    if (!cfg.model.empty()) {
-      flags += " -m " + quoteFn(cfg.model);
-    }
-    return flags;
-  };
+// 将提示词原文写入独立 UTF-8 临时文件，供本地 Windows Shell 经 stdin 管道喂入 Claude CLI
+std::optional<std::filesystem::path> writeTempPromptFile(std::string_view prompt,
+                                                         const std::filesystem::path& dsh_home) {
+  static std::atomic<uint64_t> s_seq{1};
+  std::error_code ec;
+  const auto dir = dsh_home.empty()
+                       ? (std::filesystem::temp_directory_path(ec) / "dsh-cli-subagent")
+                       : (dsh_home / "tmp" / "cli-subagent");
+  if (ec) return std::nullopt;
+  std::filesystem::create_directories(dir, ec);
+  if (ec) return std::nullopt;
+  const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::system_clock::now().time_since_epoch())
+                          .count();
+  const auto pfile = dir / ("prompt_" + std::to_string(now_ms) + "_" +
+                            std::to_string(s_seq.fetch_add(1, std::memory_order_relaxed)) + ".txt");
+  std::ofstream ofs(pfile, std::ios::binary | std::ios::trunc);
+  if (!ofs.is_open()) return std::nullopt;
+  ofs.write(prompt.data(), static_cast<std::streamsize>(prompt.size()));
+  ofs.flush();
+  if (!ofs.good()) {
+    ofs.close();
+    std::filesystem::remove(pfile, ec);
+    return std::nullopt;
+  }
+  return pfile;
+}
 
+// 构造不可与提示词正文冲突的 POSIX heredoc 分隔符
+std::string makeUniqueHeredocDelimiter(std::string_view prompt) {
+  static std::atomic<uint64_t> s_seq{1};
+  while (true) {
+    std::string delim = "__DSH_CLAUDE_PROMPT_" +
+                        std::to_string(s_seq.fetch_add(1, std::memory_order_relaxed)) + "__";
+    if (prompt.find(delim) == std::string_view::npos) return delim;
+  }
+}
+
+// 构造 Claude Code CLI（--output-format stream-json --verbose）脱敏环境变量调用脚本，统一经 stdin 喂入提示词
+Result<std::string> buildClaudeInvocationCommand(const CliSubagentConfig& cfg,
+                                                 std::string_view prompt,
+                                                 bool is_remote,
+                                                 std::optional<std::filesystem::path>& out_temp_prompt_file,
+                                                 const std::filesystem::path& dsh_home) {
   auto buildClaudeFlags = [&](auto quoteFn) -> std::string {
-    std::string flags = "-p --output-format text --permission-mode " + quoteFn(cfg.permission_mode);
+    std::string flags = "-p --output-format stream-json --verbose --no-session-persistence --permission-mode " +
+                        quoteFn(cfg.permission_mode);
+    if (cfg.permission_mode == "bypassPermissions") {
+      flags += " --allow-dangerously-skip-permissions";
+    }
+    const std::string_view disallowed =
+        (cfg.permission_mode == "plan") ? "AskUserQuestion,ExitPlanMode" : "AskUserQuestion";
+    flags += " --disallowedTools " + quoteFn(disallowed);
     if (!cfg.model.empty()) {
       flags += " --model " + quoteFn(cfg.model);
     }
@@ -162,13 +313,38 @@ std::string buildCliInvocationCommand(CliProductKind kind,
   if (!is_remote) {
     const auto& shell = exec::detectHostShellRuntime();
     if (shell.kind == exec::ShellKind::Pwsh7 || shell.kind == exec::ShellKind::PowerShell5) {
-      std::string cmd =
-          "Get-ChildItem Env:DSH_* -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue\n"
-          "$env:NO_COLOR = '1'\n";
-      if (kind == CliProductKind::Codex) {
-        cmd += "& codex " + buildCodexFlags(psSingleQuote) + " " + psSingleQuote(prompt);
+      std::string cmd;
+#if defined(_WIN32)
+      if (LPWCH env_block = GetEnvironmentStringsW()) {
+        for (LPCWSTR p = env_block; *p != L'\0';) {
+          const std::wstring entry(p);
+          p += entry.size() + 1;
+          const size_t eq = entry.find(L'=');
+          if (eq == 0 || eq == std::wstring::npos) continue;
+          const std::string name = utf::wideToUtf8(entry.substr(0, eq));
+          if (isValidEnvName(name) && isSensitiveEnvKey(name)) {
+            cmd += "Remove-Item -Path ('Env:' + " + psSingleQuote(name) + ") -ErrorAction SilentlyContinue\n";
+          }
+        }
+        FreeEnvironmentStringsW(env_block);
+      }
+#endif
+      cmd += "Get-ChildItem Env: | Where-Object { $_.Name -imatch '^(DSH_|NODE_OPTIONS$)|KEY|PASSWORD|SECRET|TOKEN' } "
+             "| Remove-Item -ErrorAction SilentlyContinue\n"
+             "$env:NO_COLOR = '1'\n";
+      for (const auto& [k, v] : cfg.env) {
+        cmd += "$env:" + k + " = " + psSingleQuote(v) + "\n";
+      }
+      // 经 UTF-8 临时文件 + PowerShell 管道喂入 stdin，彻底规避 '-' 开头被当选项及 Windows 32KB 命令行上限
+      out_temp_prompt_file = writeTempPromptFile(prompt, dsh_home);
+      cmd += "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+             "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n";
+      if (out_temp_prompt_file.has_value()) {
+        const std::string p_utf8 = utf::wideToUtf8(out_temp_prompt_file->wstring());
+        cmd += "[System.IO.File]::ReadAllText(" + psSingleQuote(p_utf8) +
+               ", [System.Text.UTF8Encoding]::new($false)) | & claude " + buildClaudeFlags(psSingleQuote);
       } else {
-        cmd += "& claude " + buildClaudeFlags(psSingleQuote) + " " + psSingleQuote(prompt);
+        cmd += psSingleQuote(prompt) + " | & claude " + buildClaudeFlags(psSingleQuote);
       }
       return cmd;
     }
@@ -183,87 +359,98 @@ std::string buildCliInvocationCommand(CliProductKind kind,
           const size_t eq = entry.find(L'=');
           if (eq == 0 || eq == std::wstring::npos) continue;
           const std::string name = utf::wideToUtf8(entry.substr(0, eq));
-          if (name.size() >= 4 &&
-              std::toupper(static_cast<unsigned char>(name[0])) == 'D' &&
-              std::toupper(static_cast<unsigned char>(name[1])) == 'S' &&
-              std::toupper(static_cast<unsigned char>(name[2])) == 'H' &&
-              name[3] == '_') {
+          if (isValidEnvName(name) && isSensitiveEnvKey(name)) {
             pre += "set \"" + name + "=\"& ";
           }
         }
         FreeEnvironmentStringsW(env_block);
       }
-      static std::atomic<uint64_t> s_seq{1};
-      std::error_code ec;
-      const auto dir = dsh_home.empty()
-                           ? (std::filesystem::temp_directory_path(ec) / "dsh-cli-subagent")
-                           : (dsh_home / "tmp" / "cli-subagent");
-      std::filesystem::create_directories(dir, ec);
-      const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                              std::chrono::system_clock::now().time_since_epoch())
-                              .count();
-      const auto pfile = dir / ("prompt_" + std::to_string(now_ms) + "_" +
-                                std::to_string(s_seq.fetch_add(1, std::memory_order_relaxed)) + ".txt");
-      {
-        std::ofstream ofs(pfile, std::ios::binary | std::ios::trunc);
-        ofs.write(prompt.data(), static_cast<std::streamsize>(prompt.size()));
-      }
-      out_temp_prompt_file = pfile;
-      auto cmdQuote = [](std::string_view s) {
-        std::string q = "\"";
+      out_temp_prompt_file = writeTempPromptFile(prompt, dsh_home);
+      auto cmdSanitize = [](std::string_view s) {
+        std::string out;
+        out.reserve(s.size());
         for (char c : s) {
-          if (c != '"' && c != '\r' && c != '\n') q.push_back(c);
+          if (c != '"' && c != '\r' && c != '\n') out.push_back(c);
         }
-        q.push_back('"');
-        return q;
+        return out;
       };
-      const std::string p_utf8 = utf::wideToUtf8(pfile.wstring());
-      const std::string cli_cmd = (kind == CliProductKind::Codex)
-                                      ? ("codex " + buildCodexFlags(cmdQuote) + " -")
-                                      : ("claude " + buildClaudeFlags(cmdQuote));
-      pre += "set \"NO_COLOR=1\"& cmd /d /v:on /c \"(type " + cmdQuote(p_utf8) + " | " + cli_cmd +
-             ") & set _ec=!ERRORLEVEL! & del /f /q " + cmdQuote(p_utf8) + " >nul 2>nul & exit /b !_ec!\"";
+      auto cmdQuote = [&](std::string_view s) { return "\"" + cmdSanitize(s) + "\""; };
+      pre += "set \"NO_COLOR=1\"& ";
+      for (const auto& [k, v] : cfg.env) {
+        pre += "set \"" + k + "=" + cmdSanitize(v) + "\"& ";
+      }
+      const std::string p_utf8 = out_temp_prompt_file ? utf::wideToUtf8(out_temp_prompt_file->wstring()) : std::string{};
+      if (p_utf8.empty()) {
+        return Error::make(ErrorDomain::Io, "TEMP_PROMPT_WRITE_FAILED",
+                           "Failed to write temporary prompt file for Claude Code CLI under cmd.exe");
+      }
+      const std::string cli_cmd = "claude " + buildClaudeFlags(cmdQuote);
+      pre += "type " + cmdQuote(p_utf8) + " | " + cli_cmd;
       return pre;
     }
 #endif
   }
 
+  // POSIX / SSH 远端经由单引号 heredoc 管道喂入 stdin，保留原样字节且规避选项注入与参数长度限制
   std::string cmd =
-      "for _dsh_k in $(env | sed -n 's/^\\(DSH_[A-Za-z0-9_]*\\)=.*/\\1/p'); do unset \"$_dsh_k\"; done\n"
+      "for _dsh_k in $(env | cut -d= -f1); do "
+      "case \"$(printf '%s' \"$_dsh_k\" | tr '[:lower:]' '[:upper:]')\" in "
+      "DSH_*|NODE_OPTIONS|*KEY*|*PASSWORD*|*SECRET*|*TOKEN*) unset \"$_dsh_k\" ;; "
+      "esac; done\n"
       "export NO_COLOR='1'\n";
-  if (kind == CliProductKind::Codex) {
-    cmd += "codex " + buildCodexFlags(posixSingleQuote) + " " + posixSingleQuote(prompt);
-  } else {
-    cmd += "claude " + buildClaudeFlags(posixSingleQuote) + " " + posixSingleQuote(prompt);
+  for (const auto& [k, v] : cfg.env) {
+    cmd += "export " + k + "=" + posixSingleQuote(v) + "\n";
   }
+  const std::string delim = makeUniqueHeredocDelimiter(prompt);
+  cmd += "claude " + buildClaudeFlags(posixSingleQuote) + " <<'" + delim + "'\n";
+  cmd.append(prompt);
+  if (prompt.empty() || prompt.back() != '\n') cmd.push_back('\n');
+  cmd += delim;
   return cmd;
 }
 
-// 外部产品单任务委派工具（Codex / Claude Code）
+void emitJobRegisteredEvent(const agent::ToolExecutionContext& ctx,
+                            const std::string& job_id,
+                            const std::string& product_id,
+                            const std::string& desc) {
+  if (!ctx.emit_session_event) return;
+  nlohmann::json ev = {
+      {"jobId", job_id},
+      {"owner", ctx.session_id},
+      {"kind", product_id},
+      {"label", desc.empty() ? product_id : desc},
+      {"startedAt", nowEpochMs()},
+  };
+  if (!ctx.call_id.empty()) {
+    ev["toolCall"] = {{"callId", ctx.call_id}, {"rootCallId", ctx.call_id}};
+  }
+  ctx.emit_session_event("job/registered", std::move(ev));
+}
+
+// 外部产品单任务委派工具（Codex app-server --stdio / Claude Code stream-json）
 class CliProductSubagentTool final : public agent::ITool {
 public:
   CliProductSubagentTool(CliProductKind kind,
                          std::shared_ptr<SharedCliSubagentConfig> cfg,
-                         std::shared_ptr<exec::WorldRegistry> worlds)
-      : kind_(kind), cfg_(std::move(cfg)), worlds_(std::move(worlds)) {}
+                         std::shared_ptr<exec::WorldRegistry> worlds,
+                         std::shared_ptr<CliSubagentTaskCoordinator> coordinator)
+      : kind_(kind),
+        cfg_(std::move(cfg)),
+        worlds_(std::move(worlds)),
+        coordinator_(std::move(coordinator)) {}
 
   llm::ToolSchema schema() const override {
     const bool is_codex = (kind_ == CliProductKind::Codex);
-    nlohmann::json perm_enum =
-        is_codex
-            ? nlohmann::json::array({"never", "approve-for-me", "dangerously-bypass-approvals-and-sandbox"})
-            : nlohmann::json::array({"dontAsk", "acceptEdits", "auto", "plan", "bypassPermissions"});
     return {
         is_codex ? "subagent_codex" : "subagent_claude_code",
         is_codex
-            ? "Delegate one self-contained task to Codex CLI (`codex exec`) using its native authentication and settings."
-            : "Delegate one self-contained task to Claude Code CLI (`claude -p`) using its native authentication and settings.",
+            ? "Delegate one self-contained task to Codex (`codex app-server --stdio`) using its native authentication and settings."
+            : "Delegate one self-contained task to Claude Code (`claude -p --output-format stream-json`) using its native authentication and settings.",
         {{"type", "object"},
          {"properties", {
              {"description", {{"type", "string"}, {"description", "Short (3-5 word) summary of the delegated task."}}},
              {"prompt", {{"type", "string"}, {"description", "Complete, standalone task instructions (no parent conversation history is inherited)."}}},
              {"cwd", {{"type", "string"}, {"description", "Optional working directory inside the workspace."}}},
-             {"permission_mode", {{"type", "string"}, {"enum", std::move(perm_enum)}, {"description", "Optional non-interactive permission mode override."}}},
              {"run_in_background", {{"type", "boolean"}, {"description", "Run asynchronously as a background job and return job_id."}}},
          }},
          {"required", nlohmann::json::array({"description", "prompt"})}},
@@ -271,19 +458,19 @@ public:
   }
 
   bool isConcurrencySafe(const nlohmann::json&) const noexcept override { return true; }
-  int64_t defaultTimeoutMs() const noexcept override { return 600'000; }
+  int64_t defaultTimeoutMs() const noexcept override { return kDefaultSubagentTimeoutMs; }
 
   agent::ToolPresentation presentCall(const nlohmann::json& args, std::string_view) const override {
     const std::string label = (kind_ == CliProductKind::Codex) ? "Codex 子智能体" : "Claude Code 子智能体";
-    const std::string desc = args.value("description", args.value("prompt", std::string{}));
+    const std::string desc = llm::jsonStrOr(args, "description", llm::jsonStrOr(args, "prompt"));
     return {"generic", label, utf::truncateUtf8Safe(desc, 80, "…"), {}};
   }
 
   agent::ToolResult execute(const nlohmann::json& args, const agent::ToolExecutionContext& ctx) override {
-    const std::string prompt = args.value("prompt", std::string{});
+    const std::string prompt = llm::jsonStrOr(args, "prompt");
     if (prompt.empty()) return {"Missing required 'prompt' argument", true};
-    const std::string desc = args.value("description", std::string{
-                                                          kind_ == CliProductKind::Codex ? "Codex task" : "Claude Code task"});
+    const std::string desc = llm::jsonStrOr(
+        args, "description", kind_ == CliProductKind::Codex ? "Codex task" : "Claude Code task");
 
     std::shared_ptr<agent::IExecutionWorld> w = ctx.world;
     if (!w && worlds_ && !ctx.workspace_root.empty()) {
@@ -292,7 +479,7 @@ public:
     if (!w) return {"Execution world is unavailable", true};
 
     std::string resolved_cwd;
-    const std::string raw_cwd = args.value("cwd", std::string{});
+    const std::string raw_cwd = llm::jsonStrOr(args, "cwd");
     if (!raw_cwd.empty()) {
       auto checked = w->resolveWorldPath(raw_cwd, false);
       if (!checked) return {checked.error().message, true};
@@ -300,108 +487,220 @@ public:
     }
     const std::string effective_cwd = resolved_cwd.empty() ? w->workspaceRoot() : resolved_cwd;
 
+    // 权限策略严格由宿主插件配置决定，不接受模型入参覆盖
     CliSubagentConfig cfg = cfg_ ? cfg_->get() : CliSubagentConfig{};
-    if (cfg.permission_mode.empty()) {
+    if (!isValidCliPermissionMode(kind_, cfg.permission_mode)) {
       cfg.permission_mode = (kind_ == CliProductKind::Codex) ? "never" : "dontAsk";
     }
-    if (args.contains("permission_mode") && !args["permission_mode"].is_null()) {
-      if (!args["permission_mode"].is_string()) {
-        return {"INVALID_ARGUMENTS: 'permission_mode' must be a string", true};
-      }
-      const std::string req_mode = args["permission_mode"].get<std::string>();
-      if (!req_mode.empty()) {
-        if (!isValidCliPermissionMode(kind_, req_mode)) {
-          return {"INVALID_ARGUMENTS: Unsupported permission_mode '" + req_mode + "'", true};
-        }
-        cfg.permission_mode = req_mode;
-      }
+    const bool background = llm::jsonBoolOr(args, "run_in_background", false);
+
+    if (kind_ == CliProductKind::Codex) {
+      return executeCodex(cfg, prompt, desc, effective_cwd, w->isRemote(), background, ctx);
     }
+    return executeClaudeCode(cfg, prompt, desc, resolved_cwd, effective_cwd, w, background, ctx);
+  }
+
+private:
+  // Codex 走独立双向管道 JSON-RPC 2.0 协议（codex app-server --stdio）
+  agent::ToolResult executeCodex(const CliSubagentConfig& cfg,
+                                 const std::string& prompt,
+                                 const std::string& desc,
+                                 const std::string& effective_cwd,
+                                 bool is_remote,
+                                 bool run_in_background,
+                                 const agent::ToolExecutionContext& ctx) const {
+    if (is_remote) {
+      return {"subagent_codex app-server stdio protocol requires a local execution world.", true};
+    }
+
+    if (run_in_background) {
+      if (!coordinator_) return {"subagent task coordinator is unavailable.", true};
+      auto [job_id, vjob] = exec::BackgroundJobManager::shared().createVirtualJob(
+          ctx.session_id, "codex: " + desc, desc, effective_cwd);
+      const bool scheduled = coordinator_->submit([vjob, cfg, prompt, effective_cwd](std::stop_token plugin_stop) {
+        std::stop_source combined;
+        std::stop_callback cb_plugin(plugin_stop, [&]() { combined.request_stop(); });
+        std::stop_callback cb_job(vjob->stopToken(), [&]() { combined.request_stop(); });
+        const CodexAppServerResult res =
+            runCodexAppServer(cfg, prompt, effective_cwd, kDefaultSubagentTimeoutMs, combined.get_token());
+        if (res.ok) {
+          const size_t cap_bytes = exec::shellRuntimeLimits().max_output_bytes;
+          const std::string ans = utf8TailSafe(res.answer, cap_bytes);
+          vjob->appendStdout(ans);
+          vjob->complete(0, ans);
+        } else {
+          vjob->appendStderr(res.diagnostic);
+          vjob->complete(res.exit_code.value_or(1), res.diagnostic);
+        }
+      });
+      if (!scheduled) {
+        vjob->complete(-1, "codex subagent plugin is shutting down.");
+        return {"codex subagent plugin is shutting down.", true};
+      }
+      emitJobRegisteredEvent(ctx, job_id, "codex", desc);
+      return {"Started background codex job `" + job_id + "` in " + effective_cwd +
+                  ". Use `job_output` or `job_kill` to inspect or stop it.",
+              false,
+              nlohmann::json{{"kind", "background"}, {"jobId", job_id}, {"product", "codex"}, {"cwd", effective_cwd}}};
+    }
+
+    const CodexAppServerResult res = runCodexAppServer(cfg, prompt, effective_cwd, kDefaultSubagentTimeoutMs, ctx.stop);
+    if (!res.ok) {
+      nlohmann::json meta = {
+          {"product", "codex"},
+          {"stage", res.stage},
+          {"category", res.category},
+          {"stopReason", res.stop_reason},
+          {"cwd", effective_cwd},
+      };
+      if (res.http_status.has_value()) meta["httpStatus"] = *res.http_status;
+      if (res.exit_code.has_value()) meta["exitCode"] = *res.exit_code;
+      if (res.signal.has_value()) meta["signal"] = *res.signal;
+      return {res.diagnostic, true, std::move(meta)};
+    }
+
+    const size_t cap_bytes = exec::shellRuntimeLimits().max_output_bytes;
+    return {utf8TailSafe(res.answer, cap_bytes),
+            false,
+            nlohmann::json{{"cardType", "subagent"},
+                           {"product", "codex"},
+                           {"role", desc},
+                           {"stopReason", res.stop_reason},
+                           {"exitCode", res.exit_code.value_or(0)},
+                           {"cwd", effective_cwd}}};
+  }
+
+  // Claude Code 走 `--output-format stream-json --verbose` 结构化事件流解析与归类诊断
+  agent::ToolResult executeClaudeCode(const CliSubagentConfig& cfg,
+                                      const std::string& prompt,
+                                      const std::string& desc,
+                                      const std::string& resolved_cwd,
+                                      const std::string& effective_cwd,
+                                      const std::shared_ptr<agent::IExecutionWorld>& w,
+                                      bool run_in_background,
+                                      const agent::ToolExecutionContext& ctx) const {
     std::optional<std::filesystem::path> temp_prompt_file;
     struct TempFileGuard {
-      std::optional<std::filesystem::path>& p;
-      bool keep = false;
+      std::optional<std::filesystem::path> path;
+      explicit TempFileGuard(std::optional<std::filesystem::path> p) : path(std::move(p)) {}
+      TempFileGuard(const TempFileGuard&) = delete;
+      TempFileGuard& operator=(const TempFileGuard&) = delete;
       ~TempFileGuard() {
-        if (!keep && p.has_value()) {
+        if (path.has_value()) {
           std::error_code ec;
-          std::filesystem::remove(*p, ec);
+          std::filesystem::remove(*path, ec);
         }
       }
-    } temp_guard{temp_prompt_file, false};
+    };
+
+    auto cmd_res = buildClaudeInvocationCommand(cfg, prompt, w->isRemote(), temp_prompt_file, ctx.dsh_home);
+    auto owned_temp = std::make_shared<TempFileGuard>(std::move(temp_prompt_file));
+    if (!cmd_res) return {cmd_res.error().message, true};
 
     agent::ProcessRequest req;
-    req.command = buildCliInvocationCommand(kind_, cfg, prompt, w->isRemote(), temp_prompt_file, ctx.dsh_home);
+    req.command = std::move(cmd_res.value());
     req.cwd = resolved_cwd;
-    req.timeout_ms = 600'000;
+    req.timeout_ms = kDefaultSubagentTimeoutMs;
+    req.max_output_bytes = kClaudeStreamMaxOutputBytes;
 
     auto spawned = w->spawnProcess(req, ctx.stop);
     if (!spawned) return {spawned.error().message, true};
     auto proc = spawned.value();
 
-    const std::string product_id = (kind_ == CliProductKind::Codex) ? "codex" : "claude-code";
-    if (args.value("run_in_background", false)) {
-      temp_guard.keep = true;
-      const std::string job_id = exec::BackgroundJobManager::shared().adoptProcess(
-          ctx.session_id, product_id + ": " + desc, desc, effective_cwd, proc, 0, 0);
-      if (ctx.emit_session_event) {
-        const std::string label = desc.empty() ? product_id : desc;
-        nlohmann::json ev = {
-            {"jobId", job_id},
-            {"owner", ctx.session_id},
-            {"kind", product_id},
-            {"label", label},
-            {"startedAt", nowEpochMs()},
-        };
-        if (!ctx.call_id.empty()) {
-          ev["toolCall"] = {{"callId", ctx.call_id}, {"rootCallId", ctx.call_id}};
-        }
-        ctx.emit_session_event("job/registered", std::move(ev));
+    if (run_in_background) {
+      if (!coordinator_) {
+        proc->terminateTree();
+        return {"subagent task coordinator is unavailable.", true};
       }
-      return {"Started background " + product_id + " job `" + job_id + "` in " + effective_cwd +
+      auto [job_id, vjob] = exec::BackgroundJobManager::shared().createVirtualJob(
+          ctx.session_id, "claude-code: " + desc, desc, effective_cwd);
+      // 后台任务同样经虚拟作业与协调器托管，结束后通过 stream-json 解析器提取最终答案或结构化诊断
+      const bool scheduled = coordinator_->submit(
+          [vjob, proc, cfg, timeout_ms = req.timeout_ms, owned_temp = std::move(owned_temp)](
+              std::stop_token plugin_stop) mutable {
+            std::stop_source combined;
+            std::stop_callback cb_plugin(plugin_stop, [&]() { combined.request_stop(); });
+            std::stop_callback cb_job(vjob->stopToken(), [&]() { combined.request_stop(); });
+
+            const bool exited = proc->waitForExit(timeout_ms, combined.get_token());
+            if (!exited) {
+              proc->terminateTree();
+              (void)proc->waitForExit(cfg.dispose_grace_ms, {});
+              const std::string msg = combined.stop_requested()
+                                          ? std::string("claude-code subagent cancelled.")
+                                          : ("claude-code subagent timed out after " + std::to_string(timeout_ms) + " ms.");
+              vjob->appendStderr(msg);
+              vjob->complete(-1, msg);
+              return;
+            }
+
+            const int code = proc->exitCode();
+            const size_t cap_bytes = exec::shellRuntimeLimits().max_output_bytes;
+            const std::string stdout_raw = proc->stdoutBuffer().readAll();
+            const std::string err_txt = utf8TailSafe(proc->stderrBuffer().readAll(), cap_bytes);
+            const ClaudeStreamParseResult parsed =
+                parseClaudeStreamJsonOutput(stdout_raw, err_txt, code, cfg.permission_mode);
+            if (parsed.ok) {
+              const std::string ans = utf8TailSafe(parsed.answer, cap_bytes);
+              vjob->appendStdout(ans);
+              vjob->complete(0, ans);
+            } else {
+              vjob->appendStderr(parsed.diagnostic);
+              vjob->complete(code != 0 ? code : 1, parsed.diagnostic);
+            }
+          });
+      if (!scheduled) {
+        proc->terminateTree();
+        vjob->complete(-1, "claude-code subagent plugin is shutting down.");
+        return {"claude-code subagent plugin is shutting down.", true};
+      }
+      emitJobRegisteredEvent(ctx, job_id, "claude-code", desc);
+      return {"Started background claude-code job `" + job_id + "` in " + effective_cwd +
                   ". Use `job_output` or `job_kill` to inspect or stop it.",
               false,
-              nlohmann::json{{"kind", "background"}, {"jobId", job_id}, {"product", product_id}, {"cwd", effective_cwd}}};
+              nlohmann::json{{"kind", "background"}, {"jobId", job_id}, {"product", "claude-code"}, {"cwd", effective_cwd}}};
     }
 
     const bool exited = proc->waitForExit(req.timeout_ms, ctx.stop);
     if (!exited) {
       proc->terminateTree();
-      (void)proc->waitForExit(2000, {});
+      (void)proc->waitForExit(cfg.dispose_grace_ms, {});
       if (ctx.stop.stop_requested()) {
-        return {product_id + " subagent cancelled.", true};
+        return {"claude-code subagent cancelled.", true};
       }
-      return {product_id + " subagent timed out after " + std::to_string(req.timeout_ms) + " ms.", true};
+      return {"claude-code subagent timed out after " + std::to_string(req.timeout_ms) + " ms.", true};
     }
 
     const int code = proc->exitCode();
     const size_t cap_bytes = exec::shellRuntimeLimits().max_output_bytes;
-    const std::string out_txt = utf8TailSafe(proc->stdoutBuffer().readAll(), cap_bytes);
+    const std::string stdout_raw = proc->stdoutBuffer().readAll();
     const std::string err_txt = utf8TailSafe(proc->stderrBuffer().readAll(), cap_bytes);
+    const ClaudeStreamParseResult parsed =
+        parseClaudeStreamJsonOutput(stdout_raw, err_txt, code, cfg.permission_mode);
 
-    if (code != 0) {
-      std::string err_body = product_id + " subagent exited with code " + std::to_string(code) + ".";
-      if (!out_txt.empty()) err_body += "\n" + out_txt;
-      if (!err_txt.empty()) err_body += "\n[stderr]\n" + err_txt;
-      return {std::move(err_body),
+    if (!parsed.ok) {
+      return {parsed.diagnostic,
               true,
-              nlohmann::json{{"product", product_id}, {"exitCode", code}, {"cwd", effective_cwd}}};
+              nlohmann::json{{"product", "claude-code"},
+                             {"stage", parsed.stage},
+                             {"category", parsed.category},
+                             {"exitCode", code},
+                             {"cwd", effective_cwd}}};
     }
 
-    std::string answer = out_txt;
-    if (answer.empty() && !err_txt.empty()) answer = err_txt;
-    if (answer.empty()) answer = "(" + product_id + " completed with empty output)";
-    return {std::move(answer),
+    return {utf8TailSafe(parsed.answer, cap_bytes),
             false,
             nlohmann::json{{"cardType", "subagent"},
-                           {"product", product_id},
+                           {"product", "claude-code"},
                            {"role", desc},
                            {"exitCode", code},
                            {"cwd", effective_cwd}}};
   }
 
-private:
   CliProductKind kind_;
   std::shared_ptr<SharedCliSubagentConfig> cfg_;
   std::shared_ptr<exec::WorldRegistry> worlds_;
+  std::shared_ptr<CliSubagentTaskCoordinator> coordinator_;
 };
 
 class CliSubagentBuiltinPlugin final : public IPlugin {
@@ -411,7 +710,9 @@ public:
   Result<void> activate(PluginContext& ctx) override {
     pruneStalePromptTempFiles(ctx.dshHome());
     cfg_holder_ = std::make_shared<SharedCliSubagentConfig>(parseCliSubagentConfig(ctx.config(), kind_));
-    ctx.registerTool(std::make_shared<CliProductSubagentTool>(kind_, cfg_holder_, ctx.worldRegistryPtr()));
+    auto coordinator = std::make_shared<CliSubagentTaskCoordinator>(ctx.threadPool());
+    ctx.defer([coordinator]() { coordinator->shutdown(); });
+    ctx.registerTool(std::make_shared<CliProductSubagentTool>(kind_, cfg_holder_, ctx.worldRegistryPtr(), coordinator));
     return Result<void>::success();
   }
 
@@ -442,8 +743,8 @@ void registerCliSubagentPlugins(PluginManager& mgr) {
     m.on_demand_official = true;
     m.default_enabled = false;
     m.declared_components = {
-        {"tool", "subagent_codex", "Delegate one standalone task to Codex CLI", true, true,
-         "将单个独立任务委派给本机 Codex CLI 执行"},
+        {"tool", "subagent_codex", "Delegate one standalone task to Codex app-server", true, true,
+         "将单个独立任务委派给本机 Codex app-server 执行"},
     };
     m.config_schema = {
         {"model", "指定模型（可选）", "Model override (optional)",
@@ -451,15 +752,23 @@ void registerCliSubagentPlugins(PluginManager& mgr) {
          "Leave empty to use your native Codex default model configuration.",
          ConfigFieldKind::String, "", 0, 0, {}},
         {"permission_mode", "非交互权限策略", "Permission mode",
-         "控制被委派的 Codex 子进程允许执行的操作范围。",
-         "Control non-interactive approval and sandbox behavior for Codex runs.",
+         "控制被委派的 Codex app-server 线程权限与沙箱策略。",
+         "Control non-interactive approval and sandbox behavior for Codex app-server threads.",
          ConfigFieldKind::Select, "never", 0, 0,
-         {{"never", "工作区写入且不询问 (never)"},
-          {"approve-for-me", "全自动模式 (approve-for-me)"},
+         {{"never", "静默执行且不询问 (never)"},
+          {"approve-for-me", "自动审查模式 (approve-for-me)"},
           {"dangerously-bypass-approvals-and-sandbox", "跳过全部审批与沙箱 (dangerously-bypass-approvals-and-sandbox)"}},
-         {{"never", "Workspace write without approval prompts (-a never -s workspace-write)"},
-          {"approve-for-me", "Full-auto mode (--full-auto)"},
-          {"dangerously-bypass-approvals-and-sandbox", "Bypass approvals and sandbox (--dangerously-bypass-approvals-and-sandbox)"}}},
+         {{"never", "Never request approval (approvalPolicy=never)"},
+          {"approve-for-me", "Auto-review in workspace-write sandbox (approvalPolicy=on-request, approvalsReviewer=auto_review, sandbox=workspace-write)"},
+          {"dangerously-bypass-approvals-and-sandbox", "Bypass approvals and sandbox (approvalPolicy=never, sandbox=danger-full-access)"}}},
+        {"env", "额外环境变量（可选）", "Extra environment variables (optional)",
+         "每行一个 KEY=VALUE，在剥离敏感父进程环境变量后额外注入给子进程。",
+         "One KEY=VALUE per line, overlaid onto the scrubbed child environment.",
+         ConfigFieldKind::String, "", 0, 0, {}},
+        {"dispose_grace_ms", "终止等待时长（毫秒）", "Termination grace period (ms)",
+         "取消或超时终止子进程后的回收等待时长（默认 3000，范围 500–30000）。",
+         "Wait time in milliseconds after terminating the child process on cancel or timeout (default 3000, range 500–30000).",
+         ConfigFieldKind::Int, kDefaultDisposeGraceMs, kMinDisposeGraceMs, kMaxDisposeGraceMs, {}},
     };
     mgr.registerBuiltin(std::move(m),
                         []() { return std::make_unique<CliSubagentBuiltinPlugin>(CliProductKind::Codex); });
@@ -501,6 +810,14 @@ void registerCliSubagentPlugins(PluginManager& mgr) {
           {"auto", "Automatic permission classifier (auto)"},
           {"plan", "Read-only plan mode (plan)"},
           {"bypassPermissions", "Bypass permission checks (bypassPermissions)"}}},
+        {"env", "额外环境变量（可选）", "Extra environment variables (optional)",
+         "每行一个 KEY=VALUE，在剥离敏感父进程环境变量后额外注入给子进程。",
+         "One KEY=VALUE per line, overlaid onto the scrubbed child environment.",
+         ConfigFieldKind::String, "", 0, 0, {}},
+        {"dispose_grace_ms", "终止等待时长（毫秒）", "Termination grace period (ms)",
+         "取消或超时终止子进程后的回收等待时长（默认 3000，范围 500–30000）。",
+         "Wait time in milliseconds after terminating the child process on cancel or timeout (default 3000, range 500–30000).",
+         ConfigFieldKind::Int, kDefaultDisposeGraceMs, kMinDisposeGraceMs, kMaxDisposeGraceMs, {}},
     };
     mgr.registerBuiltin(std::move(m),
                         []() { return std::make_unique<CliSubagentBuiltinPlugin>(CliProductKind::ClaudeCode); });

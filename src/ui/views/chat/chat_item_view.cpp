@@ -9,6 +9,7 @@
 #include "ui/views/chat/action_card_view.h"
 #include "ui/views/chat/chat_context_view.h"
 #include "ui/views/chat/chat_turn_tail_view.h"
+#include "ui/views/plugins/plugins_views.h"
 #include "ui/widgets/native_file_drag.h"
 #include "ui/widgets/view_common.h"
 
@@ -45,7 +46,7 @@ std::wstring formatBytesCompact(int64_t bytes) {
   return buf;
 }
 
-// 对齐原版 token-format.ts：>=100 取整、省略尾部 .0（如 517K / 12K / 4.2K）
+// 简写 Token 数量：>=100 取整并省略尾部 .0（如 517K / 12K / 4.2K）
 std::wstring formatTokensShort(int64_t tok) {
   if (tok < 1000) return std::to_wstring(tok);
   auto fmtScaled = [](int64_t val, int64_t unit, const wchar_t* suf) -> std::wstring {
@@ -108,7 +109,7 @@ void renderMessageCopyBtn(const std::shared_ptr<AppController>& ctrl,
       {}, 350);
 }
 
-// 用户/引导消息气泡（对齐原版 UserBubble：70.2%/82% 上限、多图灯箱与换行附件、无额外引导边框、仅末条用户消息常显时间）
+// 用户/引导消息气泡（70.2%/82% 宽上限、多图灯箱与换行附件、无额外引导边框、仅末条用户消息常显时间）
 void renderUserOrSteeringItem(const std::shared_ptr<AppController>& ctrl,
                               const ChatDisplayItem& item,
                               const DshPalette& pal,
@@ -167,7 +168,7 @@ void renderUserOrSteeringItem(const std::shared_ptr<AppController>& ctrl,
                         auto att_press = el::ui::UseState(el::Point{});
                         el::ui::ImageProps ip;
                         ip.src = local_p;
-                        // 对齐原版 MessageAttachments：仅当整条消息只有 1 个附件且为图片时用大图展示，多附件统一 64x64 紧凑方砖
+                        // 仅当整条消息只有 1 个附件且为图片时用大图展示，多附件统一采用 64x64 紧凑方砖
                         const bool multi_img = (item.attachments.size() > 1);
                         ip.fit = multi_img ? el::ui::ImageFit::Cover : el::ui::ImageFit::Contain;
                         ip.previewList = &preview_urls.peek();
@@ -536,7 +537,7 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
       case ChatDisplayItem::Kind::TurnTrigger: {
         const std::wstring& k = item.tool_name;
         const bool is_continuation = (k == L"continue" || k == L"continuation" || k == L"retry");
-        // 无正文的继续/重试唤醒渲染为单行轻量回执（对齐原版 Continuation receipt：无时间戳、圆形播放图标）
+        // 无正文的继续/重试唤醒渲染为单行轻量回执（无时间戳、圆形播放图标）
         if (is_continuation && item.body.empty()) {
           el::ui::Row(
               el::Mod().fillMaxWidth().padding(4.f, 4.f).gapSize(6.f).alignItems(el::Align::Center),
@@ -562,7 +563,7 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
         else if (k == L"webhook") trig_ic = DshIcon::GlobeBrowser;
         else if (k == L"plugin") trig_ic = DshIcon::CordisPlugin;
 
-        // 对齐原版 TurnTriggerNodeView：20px 圆角整卡悬停反馈、克制中性灰标题、折叠时不预览正文、向下旋转展开箭头
+        // 轮次触发卡片：20px 圆角整卡悬停反馈、中性灰标题、折叠时不预览正文、向下旋转展开箭头
         auto card_hover = el::ui::UseState(false);
         const bool can_toggle = !item.body.empty();
         const el::Color card_bg = (can_toggle && card_hover.get()) ? pal.bg_hover : pal.bg_subtle;
@@ -611,7 +612,7 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
       }
 
       case ChatDisplayItem::Kind::Compaction: {
-        // 对齐原版 CompactionItem：与步骤行共用 24+delta 高度与 16+delta 前导盒，无多余水平缩进
+        // 压缩节点行：与步骤行共用 24+delta 高度与 16+delta 前导盒，无多余水平缩进
         const float delta = body_fs - 14.f;
         const float ic_sz = 14.f + delta;
         const float lead_box = 16.f + delta;
@@ -717,7 +718,7 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
       }
 
       case ChatDisplayItem::Kind::Command: {
-        // 对齐原版 CommandRow：与步骤链一致的 24+delta 扁平 DisclosureRow，展开后显示命令结果
+        // 指令执行行：与步骤链一致的 24+delta 扁平 DisclosureRow，展开后显示命令结果
         auto cmd_open = el::ui::UseState(false);
         auto cmd_hover = el::ui::UseState(false);
         const bool can_expand = !item.body.empty();
@@ -831,7 +832,7 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
       }
 
       case ChatDisplayItem::Kind::TurnError: {
-        // 对齐原版无框内联单行基线错误行：7px 红点 + 标题 + 可选正文与右对齐等宽错误码
+        // 无框内联单行基线错误行：7px 红点 + 标题 + 可选正文与右对齐等宽错误码
         const float line_h = body_fs + 8.f;
         el::ui::Row(
             el::Mod().fillMaxWidth().padding(0.f, 4.f).gapSize(8.f).alignItems(el::Align::Start),
@@ -871,7 +872,7 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
       }
 
       case ChatDisplayItem::Kind::TurnMaxTokens: {
-        // 对齐原版无框内联单行基线提示：7px 琥珀点 + 紧凑提示文案
+        // 无框内联单行基线提示：7px 琥珀点 + 紧凑提示文案
         const float line_h = body_fs + 8.f;
         el::ui::Row(
             el::Mod().fillMaxWidth().padding(0.f, 4.f).gapSize(8.f).alignItems(el::Align::Start),
@@ -981,7 +982,7 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
 
           if (item.interrupted) {
             el::ui::Key(fnv1a64("assistant:stopped_tag"), [&]() {
-              // 对齐原版 AssistantMarkdown.module.css：无框 8px 淡底 11px 小标签
+              // 中断状态标签：无框 8px 淡底 11px 小标签
               el::ui::Row(
                   el::Mod().background(pal.bg_hover).radius(8.f).padding(8.f, 2.f).alignItems(el::Align::Center),
                   [&]() { emitChatText(ctrl->tr(L"已停止", L"Stopped"), 11.f, el::Tk::kColorTextPlaceholder, 400); });
@@ -992,6 +993,9 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
       }
 
       case ChatDisplayItem::Kind::TurnTail: {
+        const std::string tail_msg_id =
+            !item.assistant_msg_id.empty() ? item.assistant_msg_id : ("turn-" + std::to_string(item.stable_id));
+        ScopedAssistantActionContext ra_ctx(tail_msg_id, body_fs);
         renderTurnTailItem(ctrl, item, pal, body_fs, content_w);
         break;
       }

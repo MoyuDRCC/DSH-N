@@ -162,6 +162,47 @@ std::string sanitizeSessionFilename(std::string_view session_id) {
   return out;
 }
 
+bool isRemotePosixPath(std::wstring_view path) noexcept {
+#if defined(_WIN32)
+  return !path.empty() && path.front() == L'/' &&
+         !(path.size() >= 2 && path[1] == L'/');
+#else
+  (void)path;
+  return false;
+#endif
+}
+
+// 判定本地绝对路径是否位于当前工作区根目录内（用于恢复标签时准确设置只读权限）
+bool isLocalPathInsideWorkspace(const std::filesystem::path& file_path,
+                                std::wstring_view workspace_root) {
+  if (workspace_root.empty() || isRemotePosixPath(workspace_root)) return false;
+  std::error_code ec;
+  std::filesystem::path ws = std::filesystem::weakly_canonical(std::filesystem::path(workspace_root), ec);
+  if (ec) ws = std::filesystem::path(workspace_root).lexically_normal();
+  ec.clear();
+  std::filesystem::path fp = std::filesystem::weakly_canonical(file_path, ec);
+  if (ec) fp = file_path.lexically_normal();
+
+  std::wstring ws_str = ws.wstring();
+  std::wstring fp_str = fp.wstring();
+  for (wchar_t& c : ws_str) {
+    if (c == L'\\') c = L'/';
+#if defined(_WIN32)
+    c = static_cast<wchar_t>(std::towlower(c));
+#endif
+  }
+  for (wchar_t& c : fp_str) {
+    if (c == L'\\') c = L'/';
+#if defined(_WIN32)
+    c = static_cast<wchar_t>(std::towlower(c));
+#endif
+  }
+  while (ws_str.size() > 1 && ws_str.back() == L'/') ws_str.pop_back();
+  if (ws_str.empty() || fp_str.size() < ws_str.size()) return false;
+  if (fp_str.compare(0, ws_str.size(), ws_str) != 0) return false;
+  return fp_str.size() == ws_str.size() || fp_str[ws_str.size()] == L'/';
+}
+
 }  // namespace
 
 std::filesystem::path DockWorkbenchState::sessionLayoutFilePath(std::string_view session_id) const {
@@ -350,22 +391,48 @@ void DockWorkbenchState::hydrateRestoredTabs(const std::string& session_id, el::
       to_close.push_back(tid);
     } else if (tab->kind == L"file") {
       if (!open_files_.contains(tab->contentId)) {
+        // 远端 POSIX 路径不走本地 Windows 文件系统探测，先挂加载态并登记待远端工作区就绪后补拉
+        if (isRemotePosixPath(tab->contentId)) {
+          OpenFileTab ft = makeLoadingFileTab(tab->contentId, false, true);
+          ft.controller = el::ui::CodeEditorController::create();
+          if (ft.preview_kind == FilePreviewKind::Html) {
+            ft.webview_ctrl = el::ui::WebViewController::create();
+          }
+          open_files_.emplace(tab->contentId, std::move(ft));
+          pending_remote_restore_files_.push_back(tab->contentId);
+          continue;
+        }
         std::filesystem::path fp(tab->contentId);
+        const bool outside_ws = !isLocalPathInsideWorkspace(fp, active_workspace_root_);
         std::error_code ec;
-        if (fp.is_absolute() && std::filesystem::is_regular_file(compat::toNativeLongPath(fp), ec) && !ec) {
-          if (auto loaded = loadLocalReadOnlyFileTab(fp); loaded) {
-            OpenFileTab ft = std::move(*loaded);
-            ft.read_only = false;  // 保存时仍由 ExecutionWorld 沙箱裁决权限
-            if (!ft.controller) ft.controller = el::ui::CodeEditorController::create();
-            if (ft.preview_kind == FilePreviewKind::Html && !ft.webview_ctrl) {
-              ft.webview_ctrl = el::ui::WebViewController::create();
+        const auto native_p = compat::toNativeLongPath(fp);
+        if (fp.is_absolute() && std::filesystem::exists(native_p, ec) && !ec) {
+          if (std::filesystem::is_regular_file(native_p, ec) && !ec) {
+            if (auto loaded = loadLocalReadOnlyFileTab(fp, cache_root_); loaded) {
+              OpenFileTab ft = std::move(*loaded);
+              ft.read_only = outside_ws;
+              if (!ft.controller) ft.controller = el::ui::CodeEditorController::create();
+              if (ft.preview_kind == FilePreviewKind::Html && !ft.webview_ctrl) {
+                ft.webview_ctrl = el::ui::WebViewController::create();
+              }
+              open_files_.emplace(tab->contentId, std::move(ft));
+            } else {
+              OpenFileTab ft = makeFailedFileTab(tab->contentId, classifyFileLoadFailure(loaded.error()),
+                                                 utf::utf8ToWide(loaded.error().message), outside_ws,
+                                                 parseFileTooLargeLimitBytes(loaded.error()));
+              ft.controller = el::ui::CodeEditorController::create();
+              open_files_.emplace(tab->contentId, std::move(ft));
             }
-            open_files_.emplace(tab->contentId, std::move(ft));
           } else {
-            to_close.push_back(tid);
+            OpenFileTab ft = makeFailedFileTab(tab->contentId, FileLoadFailureKind::NotRegularFile, {}, outside_ws);
+            ft.controller = el::ui::CodeEditorController::create();
+            open_files_.emplace(tab->contentId, std::move(ft));
           }
         } else {
-          to_close.push_back(tid);
+          // 对齐原版：文件已被移动或删除时保留标签页，在右侧展示居中缺失提示而非静默关闭
+          OpenFileTab ft = makeFailedFileTab(tab->contentId, FileLoadFailureKind::NotFound, {}, outside_ws);
+          ft.controller = el::ui::CodeEditorController::create();
+          open_files_.emplace(tab->contentId, std::move(ft));
         }
       }
     } else if (tab->kind == L"browser") {
@@ -505,25 +572,93 @@ std::vector<FileTreeRow> DockWorkbenchState::buildVisibleFileTreeRows(std::wstri
   return rows;
 }
 
-bool DockWorkbenchState::pollLocalOpenFilesExternalChanges() {
-  bool any_newly_modified = false;
+bool DockWorkbenchState::pollLocalOpenFilesExternalChanges(agent::IExecutionWorld* world) {
+  bool any_changed = false;
   for (auto& [_, tab] : open_files_) {
-    if (tab.disk_mtime_ns == 0 || tab.local_preview_path != tab.path) continue;
+    if (tab.loading || tab.is_remote || tab.local_preview_path != tab.path) continue;
     std::error_code ec;
     const auto native_p = compat::toNativeLongPath(std::filesystem::path(tab.path));
+    const bool exists = std::filesystem::exists(native_p, ec) && !ec;
+    if (!exists) {
+      // 文件已被删除或移动：已有内容时挂元数据失败横幅，无内容时切入 NotFound 空态
+      if (tab.has_content) {
+        if (tab.meta_failure != FileLoadFailureKind::NotFound) {
+          tab.meta_failure = FileLoadFailureKind::NotFound;
+          tab.meta_failure_msg.clear();
+          any_changed = true;
+        }
+      } else if (tab.load_failure != FileLoadFailureKind::NotFound) {
+        tab.load_failure = FileLoadFailureKind::NotFound;
+        tab.load_failure_msg.clear();
+        any_changed = true;
+      }
+      continue;
+    }
+
+    ec.clear();
+    const bool is_reg = std::filesystem::is_regular_file(native_p, ec) && !ec;
+    if (!is_reg) {
+      // 文件被替换为目录或非常规条目：切换为 NotRegularFile 状态
+      if (tab.has_content) {
+        if (tab.meta_failure != FileLoadFailureKind::NotRegularFile) {
+          tab.meta_failure = FileLoadFailureKind::NotRegularFile;
+          tab.meta_failure_msg.clear();
+          any_changed = true;
+        }
+      } else if (tab.load_failure != FileLoadFailureKind::NotRegularFile) {
+        tab.load_failure = FileLoadFailureKind::NotRegularFile;
+        tab.load_failure_msg.clear();
+        any_changed = true;
+      }
+      continue;
+    }
+
+    // 常规文件存在：若之前处于缺失或非常规文件失败态则自动清除或自动恢复加载
+    if (tab.meta_failure == FileLoadFailureKind::NotFound ||
+        tab.meta_failure == FileLoadFailureKind::NotRegularFile) {
+      tab.meta_failure = FileLoadFailureKind::None;
+      tab.meta_failure_msg.clear();
+      any_changed = true;
+    }
+    if (!tab.has_content &&
+        (tab.load_failure == FileLoadFailureKind::NotFound ||
+         tab.load_failure == FileLoadFailureKind::NotRegularFile) &&
+        tab.auto_refresh && world != nullptr && !world->isRemote() &&
+        tab.preview_kind != FilePreviewKind::OfficePdf) {
+      if (reloadOpenFileTab(*world, cache_root_, tab)) {
+        if (tab.preview_kind == FilePreviewKind::Html && tab.preview_mode && tab.webview_ctrl) {
+          tab.webview_ctrl->reload();
+        }
+        any_changed = true;
+      }
+      continue;
+    }
+
+    if (tab.disk_mtime_ns == 0) continue;
+    ec.clear();
     const auto wt = std::filesystem::last_write_time(native_p, ec);
     if (ec) continue;
     const int64_t cur_mtime = wt.time_since_epoch().count();
+    ec.clear();
     const uint64_t cur_sz = std::filesystem::file_size(native_p, ec);
     if (ec) continue;
     if (cur_mtime != tab.disk_mtime_ns || cur_sz != tab.disk_size) {
-      if (!tab.externally_modified) {
+      // 对齐原版 autoRefresh：未有本地未保存修改且启用自动刷新时直接原地重载，否则展示更新横幅
+      if (tab.auto_refresh && !tab.dirty && world != nullptr && !world->isRemote() &&
+          tab.preview_kind != FilePreviewKind::OfficePdf) {
+        if (reloadOpenFileTab(*world, cache_root_, tab)) {
+          if (tab.preview_kind == FilePreviewKind::Html && tab.preview_mode && tab.webview_ctrl) {
+            tab.webview_ctrl->reload();
+          }
+          any_changed = true;
+        }
+      } else if (!tab.externally_modified) {
         tab.externally_modified = true;
-        any_newly_modified = true;
+        any_changed = true;
       }
     }
   }
-  return any_newly_modified;
+  return any_changed;
 }
 
 void DockWorkbenchState::openWorkspaceFileAsync(
@@ -542,137 +677,199 @@ void DockWorkbenchState::openWorkspaceFileAsync(
   const std::wstring req_w(rel_or_abs_path);
   const std::string p_utf8 = utf::wideToUtf8(req_w);
 
+  // 本地工作区打开逻辑：无论文件是否存在，都在右侧打开文件页签并呈现对齐原版的状态
   if (!world->isRemote()) {
+    std::wstring key;
+    bool local_outside_ro = false;
     auto rp = world->resolveWorldPath(p_utf8, false);
-    if (!rp) {
+    if (rp) {
+      key = utf::utf8ToWide(*rp);
+    } else {
       std::filesystem::path raw_fs(req_w);
       if (raw_fs.is_absolute()) {
         std::error_code ec;
         std::filesystem::path canon = std::filesystem::weakly_canonical(raw_fs, ec);
         if (ec) canon = raw_fs.lexically_normal();
-        const auto native_p = compat::toNativeLongPath(canon);
-        if (std::filesystem::exists(native_p, ec) && !ec) {
-          if (std::filesystem::is_directory(native_p, ec) && !ec) {
-            openExternal(canon.wstring());
-            if (on_done) on_done(Result<void>::success());
-            return;
-          }
-          if (std::filesystem::is_regular_file(native_p, ec) && !ec) {
-            const std::wstring key = canon.wstring();
-            std::wstring title = extractFileLeafName(key);
-            if (title.empty()) title = key;
-            if (open_files_.contains(key)) {
-              activateLoadedFileTab(key, title, std::nullopt, flash_line, preferred_pane, replace_tab);
-              if (on_done) on_done(Result<void>::success());
-              return;
-            }
-            // Office 文档转换（LibreOffice headless）与大型二进制预览卸载到后台线程池，避免阻塞 UI 线程
-            if (detectFilePreviewKind(key) == FilePreviewKind::OfficePdf && post_ui) {
-              const std::filesystem::path cache_dir = cache_root_;
-              std::weak_ptr<bool> weak_alive = alive_token_;
-              pool.post([this, weak_alive, canon, cache_dir, key, title, flash_line, preferred_pane,
-                         replace_tab, post_ui = std::move(post_ui), on_done = std::move(on_done)]() mutable {
-                auto loaded = loadLocalReadOnlyFileTab(canon, cache_dir);
-                post_ui([this, weak_alive, key, title, flash_line, preferred_pane, replace_tab,
-                         loaded = std::move(loaded), on_done = std::move(on_done)]() mutable {
-                  if (weak_alive.expired()) return;
-                  if (!loaded) {
-                    if (on_done) on_done(loaded.error());
-                    return;
-                  }
-                  activateLoadedFileTab(key, title, std::move(loaded.value()), flash_line,
-                                        preferred_pane, replace_tab);
-                  if (on_done) on_done(Result<void>::success());
-                }, el::PostScope::Recompose);
-              });
-              return;
-            }
-            auto loaded = loadLocalReadOnlyFileTab(canon, cache_root_);
-            if (!loaded) {
-              if (on_done) on_done(loaded.error());
-              return;
-            }
-            activateLoadedFileTab(key, title, std::move(loaded.value()), flash_line,
-                                  preferred_pane, replace_tab);
-            if (on_done) on_done(Result<void>::success());
-            return;
-          }
-        }
+        key = canon.wstring();
+        local_outside_ro = true;
+      } else {
+        std::filesystem::path base(utf::utf8ToWide(world->workspaceRoot()));
+        key = (base / raw_fs).lexically_normal().wstring();
+        local_outside_ro = true;
       }
-      if (on_done) on_done(rp.error());
+    }
+
+    std::error_code ec;
+    const auto native_k = compat::toNativeLongPath(std::filesystem::path(key));
+    const bool exists = std::filesystem::exists(native_k, ec) && !ec;
+    ec.clear();
+    const bool is_dir = exists && std::filesystem::is_directory(native_k, ec) && !ec;
+    if (is_dir) {
+      if (local_outside_ro) {
+        openExternal(key);
+      } else {
+        const std::string rel_u8 = stripWorkspacePrefixUtf8(utf::wideToUtf8(key), world->workspaceRoot());
+        revealWorkspaceDirInFilesTab(utf::utf8ToWide(rel_u8));
+      }
+      if (on_done) on_done(Result<void>::success());
       return;
     }
-    const std::wstring key = utf::utf8ToWide(*rp);
-    {
-      std::error_code ec;
-      const auto native_k = compat::toNativeLongPath(std::filesystem::path(key));
-      if (std::filesystem::is_directory(native_k, ec) && !ec) {
-        const std::string rel_u8 = stripWorkspacePrefixUtf8(*rp, world->workspaceRoot());
-        revealWorkspaceDirInFilesTab(utf::utf8ToWide(rel_u8));
+
+    std::wstring title = extractFileLeafName(key);
+    if (title.empty()) title = key;
+
+    // 已打开标签再次被触发：即时探测文件存在性与内容变化（被删 -> 顶栏提示或空态；已恢复/变更 -> 按需重载）
+    if (auto it = open_files_.find(key); it != open_files_.end()) {
+      OpenFileTab& cur = it->second;
+      if (!exists) {
+        if (cur.has_content) {
+          cur.meta_failure = FileLoadFailureKind::NotFound;
+          cur.meta_failure_msg.clear();
+        } else {
+          cur.load_failure = FileLoadFailureKind::NotFound;
+          cur.load_failure_msg.clear();
+        }
+        activateLoadedFileTab(key, title, std::nullopt, flash_line, preferred_pane, replace_tab);
+        if (on_done) on_done(Result<void>::success());
+        return;
+      }
+      ec.clear();
+      const bool is_reg = std::filesystem::is_regular_file(native_k, ec) && !ec;
+      if (!is_reg) {
+        if (cur.has_content) {
+          cur.meta_failure = FileLoadFailureKind::NotRegularFile;
+          cur.meta_failure_msg.clear();
+        } else {
+          cur.load_failure = FileLoadFailureKind::NotRegularFile;
+          cur.load_failure_msg.clear();
+        }
+        activateLoadedFileTab(key, title, std::nullopt, flash_line, preferred_pane, replace_tab);
+        if (on_done) on_done(Result<void>::success());
+        return;
+      }
+      if (!cur.has_content && cur.load_failure != FileLoadFailureKind::None) {
+        // 此前文件缺失或失败，如今已恢复存在：继续向下重新加载内容
+      } else {
+        const bool was_missing_banner =
+            (cur.meta_failure == FileLoadFailureKind::NotFound ||
+             cur.meta_failure == FileLoadFailureKind::NotRegularFile);
+        if (was_missing_banner) {
+          cur.meta_failure = FileLoadFailureKind::None;
+          cur.meta_failure_msg.clear();
+        }
+        bool disk_changed = was_missing_banner;
+        if (!disk_changed && cur.disk_mtime_ns != 0) {
+          ec.clear();
+          const auto wt = std::filesystem::last_write_time(native_k, ec);
+          if (!ec && wt.time_since_epoch().count() != cur.disk_mtime_ns) disk_changed = true;
+          ec.clear();
+          const auto fsz = std::filesystem::file_size(native_k, ec);
+          if (!ec && fsz != cur.disk_size) disk_changed = true;
+        }
+        if (disk_changed && cur.preview_kind != FilePreviewKind::OfficePdf) {
+          if (cur.auto_refresh && !cur.dirty) {
+            if (reloadOpenFileTab(*world, cache_root_, cur) &&
+                cur.preview_kind == FilePreviewKind::Html && cur.preview_mode && cur.webview_ctrl) {
+              cur.webview_ctrl->reload();
+            }
+          } else {
+            cur.externally_modified = true;
+          }
+        }
+        activateLoadedFileTab(key, title, std::nullopt, flash_line, preferred_pane, replace_tab);
         if (on_done) on_done(Result<void>::success());
         return;
       }
     }
-    std::wstring title = extractFileLeafName(key);
-    if (title.empty()) title = key;
-    if (open_files_.contains(key)) {
-      activateLoadedFileTab(key, title, std::nullopt, flash_line, preferred_pane, replace_tab);
+
+    if (!exists) {
+      activateLoadedFileTab(key, title, makeFailedFileTab(key, FileLoadFailureKind::NotFound, {}, local_outside_ro),
+                            flash_line, preferred_pane, replace_tab);
       if (on_done) on_done(Result<void>::success());
       return;
     }
-    // 本地 Office 文档需要调用外部 LibreOffice 转换，必须异步在后台线程池执行
+    ec.clear();
+    if (!std::filesystem::is_regular_file(native_k, ec) || ec) {
+      activateLoadedFileTab(key, title, makeFailedFileTab(key, FileLoadFailureKind::NotRegularFile, {}, local_outside_ro),
+                            flash_line, preferred_pane, replace_tab);
+      if (on_done) on_done(Result<void>::success());
+      return;
+    }
+
+    // 本地 Office 文档需要调用外部 LibreOffice 转换：先展示居中加载态，后台完成后回填所属会话页签
     if (detectFilePreviewKind(key) == FilePreviewKind::OfficePdf && post_ui) {
+      const std::string owner_session = current_session_key_;
+      activateLoadedFileTab(key, title, makeLoadingFileTab(key, local_outside_ro, false),
+                            flash_line, preferred_pane, replace_tab);
+      if (on_done) on_done(Result<void>::success());
       const std::filesystem::path cache_dir = cache_root_;
       std::weak_ptr<bool> weak_alive = alive_token_;
-      pool.post([this, weak_alive, world = std::move(world), cache_dir, req_w, key, title,
-                 flash_line, preferred_pane, replace_tab, post_ui = std::move(post_ui),
-                 on_done = std::move(on_done)]() mutable {
-        auto loaded = loadNewWorkspaceFileTab(*world, cache_dir, req_w, key);
-        post_ui([this, weak_alive, key, title, flash_line, preferred_pane, replace_tab,
-                 loaded = std::move(loaded), on_done = std::move(on_done)]() mutable {
+      pool.post([this, weak_alive, owner_session, world = std::move(world), cache_dir, req_w, key, title,
+                 local_outside_ro, flash_line, post_ui = std::move(post_ui)]() mutable {
+        auto loaded = local_outside_ro
+                          ? loadLocalReadOnlyFileTab(std::filesystem::path(key), cache_dir)
+                          : loadNewWorkspaceFileTab(*world, cache_dir, req_w, key);
+        post_ui([this, weak_alive, owner_session, key, title, local_outside_ro, flash_line,
+                 loaded = std::move(loaded)]() mutable {
           if (weak_alive.expired()) return;
+          if (!open_files_.contains(key)) return;
           if (!loaded) {
-            if (on_done) on_done(loaded.error());
-            return;
+            updateFileTabInSession(
+                owner_session, key, key, title,
+                makeFailedFileTab(key, classifyFileLoadFailure(loaded.error()),
+                                  utf::utf8ToWide(loaded.error().message), local_outside_ro,
+                                  parseFileTooLargeLimitBytes(loaded.error())),
+                0);
+          } else {
+            updateFileTabInSession(owner_session, key, key, title, std::move(loaded.value()), flash_line);
           }
-          activateLoadedFileTab(key, title, std::move(loaded.value()), flash_line,
-                                preferred_pane, replace_tab);
-          if (on_done) on_done(Result<void>::success());
         }, el::PostScope::Recompose);
       });
       return;
     }
-    auto loaded = loadNewWorkspaceFileTab(*world, cache_root_, req_w, key);
+
+    auto loaded = local_outside_ro
+                      ? loadLocalReadOnlyFileTab(std::filesystem::path(key), cache_root_)
+                      : loadNewWorkspaceFileTab(*world, cache_root_, req_w, key);
     if (!loaded) {
-      if (on_done) on_done(loaded.error());
+      activateLoadedFileTab(key, title,
+                            makeFailedFileTab(key, classifyFileLoadFailure(loaded.error()),
+                                              utf::utf8ToWide(loaded.error().message), local_outside_ro,
+                                              parseFileTooLargeLimitBytes(loaded.error())),
+                            0, preferred_pane, replace_tab);
+      if (on_done) on_done(Result<void>::success());
       return;
     }
-    activateLoadedFileTab(key, title, std::move(loaded.value()), flash_line,
-                          preferred_pane, replace_tab);
+    activateLoadedFileTab(key, title, std::move(loaded.value()), flash_line, preferred_pane, replace_tab);
     if (on_done) on_done(Result<void>::success());
     return;
   }
 
+  // 远程 SFTP 工作区：若已打开且无失败态则直接激活；否则先以居中加载态打开页签，后台完成后回填并校正规范路径键
+  std::wstring prelim_key = req_w;
   if (auto rp = world->resolveWorldPath(p_utf8, false); rp) {
-    const std::wstring fast_key = utf::utf8ToWide(*rp);
-    if (open_files_.contains(fast_key)) {
-      std::wstring title = extractFileLeafName(fast_key);
-      if (title.empty()) title = fast_key;
-      activateLoadedFileTab(fast_key, title, std::nullopt, flash_line, preferred_pane, replace_tab);
+    prelim_key = utf::utf8ToWide(*rp);
+    if (auto it = open_files_.find(prelim_key);
+        it != open_files_.end() && (it->second.has_content || it->second.loading)) {
+      std::wstring title = extractFileLeafName(prelim_key);
+      if (title.empty()) title = prelim_key;
+      activateLoadedFileTab(prelim_key, title, std::nullopt, flash_line, preferred_pane, replace_tab);
       if (on_done) on_done(Result<void>::success());
       return;
     }
   }
 
+  const std::string owner_session = current_session_key_;
+  std::wstring prelim_title = extractFileLeafName(prelim_key);
+  if (prelim_title.empty()) prelim_title = prelim_key;
+  activateLoadedFileTab(prelim_key, prelim_title, makeLoadingFileTab(prelim_key, false, true),
+                        flash_line, preferred_pane, replace_tab);
+  if (on_done) on_done(Result<void>::success());
+
   const std::filesystem::path cache_dir = cache_root_;
   std::weak_ptr<bool> weak_alive = alive_token_;
-  pool.post([this, weak_alive, world = std::move(world), cache_dir, req_w, p_utf8,
-             flash_line, preferred_pane, replace_tab, post_ui = std::move(post_ui),
-             on_done = std::move(on_done)]() mutable {
-    std::wstring prelim_key = req_w;
-    if (auto rp_pre = world->resolveWorldPath(p_utf8, false); rp_pre) {
-      prelim_key = utf::utf8ToWide(*rp_pre);
-    }
+  pool.post([this, weak_alive, owner_session, world = std::move(world), cache_dir, req_w, p_utf8, prelim_key,
+             flash_line, post_ui = std::move(post_ui)]() mutable {
     auto loaded = loadNewWorkspaceFileTab(*world, cache_dir, req_w, prelim_key);
     std::wstring key = prelim_key;
     if (auto rp_post = world->resolveWorldPath(p_utf8, false); rp_post) {
@@ -682,16 +879,20 @@ void DockWorkbenchState::openWorkspaceFileAsync(
     std::wstring title = extractFileLeafName(key);
     if (title.empty()) title = key;
     if (!post_ui) return;
-    post_ui([this, weak_alive, key, title, flash_line, preferred_pane, replace_tab,
-             loaded = std::move(loaded), on_done = std::move(on_done)]() mutable {
+    post_ui([this, weak_alive, owner_session, prelim_key, key, title, flash_line,
+             loaded = std::move(loaded)]() mutable {
       if (weak_alive.expired()) return;
+      if (!open_files_.contains(prelim_key) && !open_files_.contains(key)) return;
       if (!loaded) {
-        if (on_done) on_done(loaded.error());
-        return;
+        OpenFileTab failed = makeFailedFileTab(key, classifyFileLoadFailure(loaded.error()),
+                                               utf::utf8ToWide(loaded.error().message), false,
+                                               parseFileTooLargeLimitBytes(loaded.error()));
+        failed.is_remote = true;
+        updateFileTabInSession(owner_session, prelim_key, key, title, std::move(failed), 0);
+      } else {
+        loaded->is_remote = true;
+        updateFileTabInSession(owner_session, prelim_key, key, title, std::move(loaded.value()), flash_line);
       }
-      activateLoadedFileTab(key, title, std::move(loaded.value()), flash_line,
-                            preferred_pane, replace_tab);
-      if (on_done) on_done(Result<void>::success());
     }, el::PostScope::Recompose);
   });
 }
@@ -708,7 +909,7 @@ void DockWorkbenchState::reloadOpenFileAsync(
     return;
   }
 
-  if (!world->isRemote()) {
+  if (!world->isRemote() && it->second.preview_kind != FilePreviewKind::OfficePdf) {
     auto res = reloadOpenFileTab(*world, cache_root_, it->second);
     if (res && it->second.preview_kind == FilePreviewKind::Html &&
         it->second.preview_mode && it->second.webview_ctrl) {
@@ -718,12 +919,23 @@ void DockWorkbenchState::reloadOpenFileAsync(
     return;
   }
 
+  // Office 转换或远程 SFTP 重载：先重置进入居中加载态，后台完成后回填新内容或失败空态
   const std::wstring cid(content_id);
+  OpenFileTab& cur_tab = it->second;
+  cur_tab.loading = true;
+  cur_tab.has_content = false;
+  cur_tab.load_failure = FileLoadFailureKind::None;
+  cur_tab.load_failure_msg.clear();
+  cur_tab.meta_failure = FileLoadFailureKind::None;
+  cur_tab.meta_failure_msg.clear();
+  cur_tab.externally_modified = false;
+
   OpenFileTab snap;
-  snap.path = it->second.path;
-  snap.local_preview_path = it->second.local_preview_path;
-  snap.preview_kind = it->second.preview_kind;
-  snap.binary_spreadsheet = it->second.binary_spreadsheet;
+  snap.path = cur_tab.path;
+  snap.local_preview_path = cur_tab.local_preview_path;
+  snap.preview_kind = cur_tab.preview_kind;
+  snap.binary_spreadsheet = cur_tab.binary_spreadsheet;
+  snap.read_only = cur_tab.read_only;
   const std::filesystem::path cache_dir = cache_root_;
   std::weak_ptr<bool> weak_alive = alive_token_;
 
@@ -734,21 +946,30 @@ void DockWorkbenchState::reloadOpenFileAsync(
     post_ui([this, weak_alive, cid, snap = std::move(snap), res = std::move(res),
              on_done = std::move(on_done)]() mutable {
       if (weak_alive.expired()) return;
-      if (res) {
-        if (auto* cur = findOpenFileMut(cid)) {
-          cur->content = std::move(snap.content);
-          cur->local_preview_path = std::move(snap.local_preview_path);
-          cur->file_url = std::move(snap.file_url);
-          cur->pdf_doc = std::move(snap.pdf_doc);
-          cur->workbook = std::move(snap.workbook);
-          cur->truncated = snap.truncated;
-          cur->total_bytes = snap.total_bytes;
-          cur->dirty = false;
-          cur->externally_modified = false;
-          ++cur->reload_rev;
-          if (cur->preview_kind == FilePreviewKind::Html && cur->preview_mode && cur->webview_ctrl) {
-            cur->webview_ctrl->reload();
-          }
+      if (auto* cur = findOpenFileMut(cid)) {
+        cur->loading = false;
+        cur->content = std::move(snap.content);
+        cur->local_preview_path = std::move(snap.local_preview_path);
+        cur->file_url = std::move(snap.file_url);
+        cur->pdf_doc = std::move(snap.pdf_doc);
+        cur->workbook = std::move(snap.workbook);
+        cur->office_pdf_error = std::move(snap.office_pdf_error);
+        cur->truncated = snap.truncated;
+        cur->total_bytes = snap.total_bytes;
+        cur->has_content = snap.has_content;
+        cur->load_failure = snap.load_failure;
+        cur->load_failure_msg = std::move(snap.load_failure_msg);
+        cur->load_failure_limit_bytes = snap.load_failure_limit_bytes;
+        cur->meta_failure = snap.meta_failure;
+        cur->meta_failure_msg = std::move(snap.meta_failure_msg);
+        cur->is_remote = snap.is_remote;
+        cur->disk_mtime_ns = snap.disk_mtime_ns;
+        cur->disk_size = snap.disk_size;
+        cur->dirty = false;
+        cur->externally_modified = false;
+        ++cur->reload_rev;
+        if (res && cur->preview_kind == FilePreviewKind::Html && cur->preview_mode && cur->webview_ctrl) {
+          cur->webview_ctrl->reload();
         }
       }
       if (on_done) on_done(std::move(res));

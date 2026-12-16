@@ -92,7 +92,7 @@ void AppController::regenerateLastResponse() {
       self->active_subagent_lineage_ = SubagentLineageView{};
       self->user_collapsed_overrides_.clear();
       ++self->session_switch_seq_;
-      self->dock_state_.switchSession(self->active_session_id_);
+      self->dock_state_.switchSession(self->active_session_id_, self->active_workspace_w_);
       self->staged_preset_id_.reset();
       self->staged_preset_introduce_ = false;
       self->staged_team_mode_.reset();

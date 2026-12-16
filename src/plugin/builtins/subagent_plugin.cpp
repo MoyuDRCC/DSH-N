@@ -1,7 +1,6 @@
 #include "plugin/builtins/builtin_registrars.h"
 
 #include "plugin/builtins/subagent_mount.h"
-#include "proto/lsp_client.h"
 
 #include <algorithm>
 #include <memory>
@@ -109,6 +108,12 @@ public:
     if (!providers) return {"(no LLM providers)", false};
 
     const SubagentMountConfig cfg = cfg_ ? cfg_->get() : SubagentMountConfig{};
+    // 开启模型选择白名单时必须 fail-closed：空白名单拒绝放行
+    if (cfg.allow_model_selection && cfg.allowed_models.empty()) {
+      return {"INVALID_MODEL_SELECTION_SETTINGS: Enabled subagent model selection requires at least one allowed model.",
+              true};
+    }
+
     std::string parent_prov;
     std::string parent_mod;
     if (auto smgr = smgr_.lock()) {
@@ -119,17 +124,14 @@ public:
     }
 
     auto isRouteAllowed = [&](std::string_view prov_id, std::string_view mod_id) -> bool {
-      if (!parent_prov.empty() && !parent_mod.empty() &&
-          prov_id == parent_prov && mod_id == parent_mod) {
-        return true;
+      if (cfg.allow_model_selection) {
+        const std::string combined = std::string(prov_id) + "/" + std::string(mod_id);
+        return std::find(cfg.allowed_models.begin(), cfg.allowed_models.end(), combined) !=
+               cfg.allowed_models.end();
       }
-      if (!cfg.allow_model_selection) {
-        return parent_prov.empty() && parent_mod.empty();
-      }
-      if (cfg.allowed_models.empty()) return true;
-      const std::string combined = std::string(prov_id) + "/" + std::string(mod_id);
-      return std::find(cfg.allowed_models.begin(), cfg.allowed_models.end(), combined) !=
-             cfg.allowed_models.end();
+      // 未开启白名单时仅允许当前父会话路由
+      return !parent_prov.empty() && !parent_mod.empty() &&
+             prov_id == parent_prov && mod_id == parent_mod;
     };
 
     std::string req_prov = (args.contains("provider") && args["provider"].is_string())
@@ -156,12 +158,17 @@ public:
       std::ostringstream ss;
       size_t count = 0;
       for (const auto& p : all_providers) {
-        bool any_allowed = p.models.empty() && cfg.allow_model_selection && cfg.allowed_models.empty();
-        for (const auto& m : p.models) {
-          if (isRouteAllowed(p.id, m.id)) {
-            any_allowed = true;
-            break;
+        bool any_allowed = false;
+        if (cfg.allow_model_selection) {
+          const std::string prefix = p.id + "/";
+          for (const auto& entry : cfg.allowed_models) {
+            if (entry.starts_with(prefix) && entry.size() > prefix.size()) {
+              any_allowed = true;
+              break;
+            }
           }
+        } else {
+          any_allowed = (!parent_prov.empty() && !parent_mod.empty() && p.id == parent_prov);
         }
         if (!any_allowed) continue;
         ss << p.id << " — " << (p.display_name.empty() ? p.id : p.display_name) << "\n";
@@ -225,7 +232,7 @@ private:
   std::shared_ptr<SharedSubagentConfig> cfg_;
 };
 
-// 子智能体与团队协作插件 (spawn/fork + 异步控制 + 共享任务板 + LSP)
+// 子智能体与团队协作插件 (spawn/fork + 异步控制 + 共享任务板)
 class SubagentBuiltinPlugin final : public IPlugin {
 public:
   Result<void> activate(PluginContext& ctx) override {
@@ -267,6 +274,7 @@ private:
 }  // namespace
 
 void registerSubagentBuiltinPlugin(PluginManager& mgr, const compat::NativeUiConfig& initial_cfg) {
+  (void)initial_cfg;
   PluginManifest m;
   m.id = "subagent";
   m.package_name = "@deepseek-ai/dsh-subagent";
@@ -281,7 +289,7 @@ void registerSubagentBuiltinPlugin(PluginManager& mgr, const compat::NativeUiCon
       {"max_depth", "最大递归深度", "Max recursion depth",
        "0 表示禁用子智能体，1 表示只允许主智能体创建子智能体，以此类推。",
        "0 disables subagents, 1 allows only the main agent to spawn subagents, and so on.",
-       ConfigFieldKind::Int, initial_cfg.max_subagent_depth, 0, 0, {}},
+       ConfigFieldKind::Int, 1, 0, 0, {}},
       {"max_active", "子智能体并行数量上限", "Max parallel subagents",
        "同一会话下最多同时存活的子智能体总数；达到上限时会拒绝创建新的子智能体。",
        "Maximum total live subagents under the same root session; new spawns are rejected when reached.",
@@ -295,8 +303,8 @@ void registerSubagentBuiltinPlugin(PluginManager& mgr, const compat::NativeUiCon
        "When enabled, the Agent may pick a model for each subagent from the allowed list.",
        ConfigFieldKind::Bool, false, 0, 0, {}},
       {"allowed_models", "允许使用的模型列表", "Allowed models",
-       "格式为 provider/model；留空表示允许当前已配置的全部模型。",
-       "Entries in provider/model format; leave empty to allow all configured models.",
+       "格式为 provider/model；开启「允许 Agent 为子智能体选择模型」时至少需配置一个模型。",
+       "Entries in provider/model format; at least one model is required when model selection is enabled.",
        ConfigFieldKind::StringList, nlohmann::json::array(), 0, 0, {}},
   };
   m.declared_components = {
@@ -322,8 +330,6 @@ void registerSubagentBuiltinPlugin(PluginManager& mgr, const compat::NativeUiCon
        "读取单个共享团队任务的完整详情"},
       {"tool", "team_task_update", "Compare-and-set update a shared Team task", true, true,
        "原子更新或认领共享团队任务"},
-      {"tool", "lsp", "Query workspace Language Server Protocol diagnostics and symbols", true, true,
-       "查询工作区 LSP 符号定义、引用与诊断"},
       {"command", "/goal", "Start autonomous multi-round goal", true, true,
        "创建长周期自主推进目标"},
       {"service", "team-service", "Shared Team task board coordination service", true, false,

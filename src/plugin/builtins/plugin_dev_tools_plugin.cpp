@@ -419,6 +419,7 @@ void registerPluginDevToolsPlugin(PluginManager& mgr) {
   m.source = PluginSource::Builtin;
   m.default_enabled = true;
   m.listed_by_default = false;
+  m.hidden_from_manager = true;
   mgr.registerBuiltin(std::move(m), []() { return std::make_unique<PluginDevToolsPlugin>(); });
 }
 

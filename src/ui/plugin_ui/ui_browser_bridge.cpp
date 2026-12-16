@@ -3,6 +3,7 @@
 #include "base/utf.h"
 #include "ui/plugin_ui/ui_plugin_host.h"
 #include "ui/state/app_controller.h"
+#include "ui/views/shell/browser_visual_overlay.h"
 
 #include <algorithm>
 #include <atomic>
@@ -39,6 +40,9 @@ bool ensureHostReadyOnUi(AppController& ctrl, BrowserTabState& b) {
   ensureBrowserPersistentCallbacks(ctrl, b);
   el::WebViewConfig cfg;
   cfg.devTools = true;
+  // 透传主窗口 DirectComposition 合成表面，避免预创建宿主退化为传统 HWND 子窗模式（确保弹窗与视觉特效无 Airspace 叠绘）
+  cfg.surface = el::currentSurfaceOrNull();
+  cfg.preferComposition = true;
   return b.controller && b.controller->ensureHost(el::currentWindow(), cfg, el::currentWindowPostToken()) != nullptr;
 }
 
@@ -479,6 +483,75 @@ public:
       return Error::make(ErrorDomain::Tool, "BROWSER_CDP_FAILED", utf::wideToUtf8(waiter->payload));
     }
     return utf::wideToUtf8(waiter->payload);
+  }
+
+  void reportVisualCue(std::string_view session_id,
+                       std::string_view tab_id,
+                       const plugin::BrowserVisualCue& cue,
+                       std::stop_token stop) override {
+    if (stop.stop_requested() || !isAlive()) return;
+    const std::string sid(session_id);
+    const std::wstring tid_w = utf::utf8ToWide(tab_id);
+    int64_t wait_ms = 0;
+
+    if (!runOnUiSync(stop, [&](AppController& ctrl) {
+          BrowserTabState* b = resolveExistingSessionBrowserOnUi(ctrl, sid, tid_w);
+          if (!b) return;
+          if (!b->visual_state) b->visual_state = std::make_shared<BrowserVisualState>();
+          bool is_active_tab = false;
+          for (const auto& ref : ctrl.dockState().listSessionBrowsers(sid)) {
+            if (ref.state == b) {
+              is_active_tab = ref.active;
+              break;
+            }
+          }
+          const bool dcomp = b->controller && b->controller->isCompositionMode();
+          const bool dock_visible = ctrl.isDockVisibleOnCurrentPage() || ctrl.hasDockFloatingPanes();
+          const bool viewport_visible =
+              dcomp && is_active_tab && isCurrentSessionOnUi(ctrl, sid) && dock_visible &&
+              !b->url.empty() && !b->needs_restore;
+          const double zoom = b->controller ? b->controller->zoomFactor() : 1.0;
+          wait_ms = applyBrowserVisualCue(*b->visual_state, sid, cue, zoom, viewport_visible, el::isReducedMotion());
+          el::requestCompose();
+        })) {
+      return;
+    }
+
+    // 仅前台可见且非减动时短暂等待指针飞抵按压触底瞬间，收起/后台任务零等待
+    if (wait_ms > 0) {
+      const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::min<int64_t>(wait_ms, 500));
+      while (std::chrono::steady_clock::now() < end) {
+        if (stop.stop_requested() || !isAlive()) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+      }
+    }
+  }
+
+  void clearVisualSession(std::string_view session_id) override {
+    const std::string sid(session_id);
+    postUiFireAndForget([weak_c = weakController(), sid]() {
+      if (auto ctrl = weak_c.lock()) {
+        bool changed = false;
+        if (sid.empty()) {
+          // 空 session_id 表示关闭全局视觉开关：温和淡出当前会话可见浏览器特效
+          for (const auto& ref : ctrl->dockState().listSessionBrowsers(ctrl->dockState().currentSessionKey())) {
+            if (ref.state && ref.state->visual_state) {
+              ref.state->visual_state->border_presence.releaseAll();
+              ref.state->visual_state->pointer_presence.releaseAll();
+              changed = true;
+            }
+          }
+        } else {
+          for (const auto& ref : ctrl->dockState().listSessionBrowsers(sid)) {
+            if (ref.state && ref.state->visual_state) {
+              clearBrowserVisualSession(*ref.state->visual_state, sid);
+              changed = true;
+            }
+          }
+        }
+        if (changed) el::requestCompose();
+      }
+    });
   }
 
 private:

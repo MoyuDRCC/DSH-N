@@ -390,6 +390,92 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
                          "'. Do not attempt to bypass this refusal.");
 }
 
+Result<void> CuaConsentManager::ensureSystemInputAuthorized(std::string_view session_id,
+                                                            std::string_view call_id,
+                                                            int delegation_depth,
+                                                            agent::IUserInteractionGate* interaction,
+                                                            std::stop_token stop) {
+  if (delegation_depth > 0) {
+    return Error::make(ErrorDomain::Sandbox, "SYSTEM_INPUT_UNAVAILABLE",
+                       "Delegated subagents cannot control the system keyboard or mouse. "
+                       "Use window-directed UI Automation actions or report the required system input to the main session.");
+  }
+
+  const std::string sid = session_id.empty() ? std::string{} : resolveRootSessionId(session_id);
+  if (sid.empty()) {
+    return Error::make(ErrorDomain::Sandbox, "SYSTEM_INPUT_APPROVAL_UNAVAILABLE",
+                       "System keyboard/mouse approval requires an active session");
+  }
+
+  // 按根会话串行化系统键鼠二次审批，防止并发动作弹出重复确认卡
+  std::shared_ptr<std::mutex> ask_mu;
+  {
+    std::scoped_lock lk(ask_locks_mu_);
+    auto& ptr = ask_locks_[sid + "|__system_input__"];
+    if (!ptr) ptr = std::make_shared<std::mutex>();
+    ask_mu = ptr;
+  }
+  std::scoped_lock ask_lk(*ask_mu);
+
+  {
+    std::scoped_lock lk(mu_);
+    if (auto it = session_system_input_approved_.find(sid); it != session_system_input_approved_.end()) {
+      if (it->second) return Result<void>::success();
+      return Error::make(ErrorDomain::Sandbox, "SYSTEM_INPUT_DENIED",
+                         "The user declined system keyboard and mouse input for this session. No input was sent. "
+                         "Use UI Automation actions instead.");
+    }
+  }
+
+  if (!interaction) {
+    return Error::make(ErrorDomain::Sandbox, "SYSTEM_INPUT_APPROVAL_UNAVAILABLE",
+                       "System keyboard/mouse approval requires an interactive session");
+  }
+
+  static constexpr std::string_view kOptAllowSession = "允许（本次会话）/ Allow for this session";
+  static constexpr std::string_view kOptDeny = "拒绝 / Deny";
+
+  agent::UserQuestionItem q;
+  q.header = "自动电脑操作 · 系统键鼠授权 / System Input Approval";
+  q.question =
+      "允许智能体直接控制你的键盘和鼠标吗？\n"
+      "Allow the agent to directly control your keyboard and mouse?\n\n"
+      "允许后，智能体可直接输入按键、移动和点击鼠标，可能会打断你当前的操作。"
+      "授权仅在当前会话内有效，关闭会话或重启 DeepSeek Harness 后自动失效。\n"
+      "Once allowed, the agent can send keystrokes and move or click the mouse, which may interrupt your work. "
+      "This permission applies only to this session and expires when you close the session or restart DeepSeek Harness.";
+  q.options = {
+      {std::string(kOptAllowSession), "仅本次会话允许本机系统键鼠输入 / Allow local system input for this session"},
+      {std::string(kOptDeny), "本次会话拒绝系统键鼠输入 / Decline system input for this session"},
+  };
+  q.multi_select = false;
+
+  const auto resp = interaction->askQuestions(session_id, call_id, {q}, stop);
+  if (stop.stop_requested()) {
+    return Error::make(ErrorDomain::Cancelled, "CANCELLED", "System input approval cancelled");
+  }
+  if (resp.cancelled) {
+    return Error::make(ErrorDomain::Sandbox, "SYSTEM_INPUT_APPROVAL_CANCELLED",
+                       "The system input request was dismissed. Continue without system input unless the user asks to reconsider.");
+  }
+
+  std::string chosen;
+  if (!resp.answers.empty() && !resp.answers[0].empty()) {
+    chosen = trimAscii(resp.answers[0][0]);
+  }
+  const bool granted = (chosen == kOptAllowSession);
+  {
+    std::scoped_lock lk(mu_);
+    session_system_input_approved_[sid] = granted;
+  }
+  fireUiNotify();
+
+  if (granted) return Result<void>::success();
+  return Error::make(ErrorDomain::Sandbox, "SYSTEM_INPUT_DENIED",
+                     "The user declined system keyboard and mouse input for this session. No input was sent. "
+                     "Use UI Automation actions instead.");
+}
+
 Result<CuaAppInfo> CuaConsentManager::resolveAuthorizedApp(std::string_view session_id,
                                                            std::string_view app_handle) const {
   const std::string sid(session_id);
@@ -453,6 +539,7 @@ void CuaConsentManager::clearSession(std::string_view session_id) {
   {
     std::scoped_lock lk(mu_);
     sessions_.erase(sid);
+    session_system_input_approved_.erase(sid);
   }
   {
     std::scoped_lock lk(ask_locks_mu_);
@@ -608,7 +695,7 @@ void CuaConsentManager::revokeApp(std::string_view session_id, std::string_view 
       }
     };
     if (sid.empty()) {
-      // 对齐原版 #10004：撤销跨会话持久化授权仅停止后续会话自动继承，不破坏已运行会话的活跃句柄
+      // 撤销跨会话持久化授权仅停止后续会话自动继承，不影响已运行会话的活跃句柄
       for (auto& [_, st] : sessions_) {
         if (!st) continue;
         for (auto& [k, row] : st->decisions) {
@@ -679,6 +766,99 @@ void CuaConsentManager::clearRefusal(std::string_view session_id, std::string_vi
     }
   }
   fireUiNotify();
+}
+
+std::vector<CuaAppDecisionRow> CuaConsentManager::listSavedAppDecisions() const {
+  std::vector<CuaAppDecisionRow> out;
+  std::scoped_lock lk(mu_);
+  auto pushDedup = [&](const CuaAppDecisionRow& row) {
+    for (const auto& existing : out) {
+      if (existing.app_id == row.app_id ||
+          (!row.attributes.empty() && hasSharedCuaAttribute(existing.attributes, row.attributes))) {
+        return;
+      }
+    }
+    out.push_back(row);
+  };
+  for (const auto& pg : persistent_grants_) {
+    pushDedup(CuaAppDecisionRow{{}, pg.app_id, pg.display_name, pg.exe_path,
+                                CuaAppDecisionState::Allowed, pg.attributes, true});
+  }
+  for (const auto& pd : persistent_denials_) {
+    pushDedup(CuaAppDecisionRow{{}, pd.app_id, pd.display_name, pd.exe_path,
+                                CuaAppDecisionState::Denied, pd.attributes, true});
+  }
+  std::sort(out.begin(), out.end(), [](const CuaAppDecisionRow& a, const CuaAppDecisionRow& b) {
+    if (a.state != b.state) return static_cast<int>(a.state) < static_cast<int>(b.state);
+    return toLowerAscii(a.display_name) < toLowerAscii(b.display_name);
+  });
+  return out;
+}
+
+void CuaConsentManager::resetSavedAppDecision(std::string_view app_id) {
+  const std::string aid(app_id);
+  if (aid.empty()) return;
+  bool changed = false;
+  {
+    std::scoped_lock lk(mu_);
+    std::vector<std::string> target_attrs;
+    auto absorb = [&](const std::vector<std::string>& attrs) {
+      for (const auto& a : attrs) {
+        if (std::find(target_attrs.begin(), target_attrs.end(), a) == target_attrs.end()) {
+          target_attrs.push_back(a);
+        }
+      }
+    };
+    for (const auto& pg : persistent_grants_) {
+      if (pg.app_id == aid) absorb(pg.attributes);
+    }
+    for (const auto& pd : persistent_denials_) {
+      if (pd.app_id == aid) absorb(pd.attributes);
+    }
+
+    const size_t old_pg = persistent_grants_.size();
+    persistent_grants_.erase(
+        std::remove_if(persistent_grants_.begin(), persistent_grants_.end(),
+                       [&](const PersistentGrant& pg) {
+                         return pg.app_id == aid || hasSharedCuaAttribute(pg.attributes, target_attrs);
+                       }),
+        persistent_grants_.end());
+    const size_t old_pd = persistent_denials_.size();
+    persistent_denials_.erase(
+        std::remove_if(persistent_denials_.begin(), persistent_denials_.end(),
+                       [&](const PersistentGrant& pd) {
+                         return pd.app_id == aid || hasSharedCuaAttribute(pd.attributes, target_attrs);
+                       }),
+        persistent_denials_.end());
+
+    if (persistent_grants_.size() != old_pg || persistent_denials_.size() != old_pd) {
+      savePersistentGrantsLocked();
+      changed = true;
+    }
+
+    // 同步更新活跃会话中的持久标记：放行保留当前会话句柄，拒绝条目则解除以恢复再次询问
+    for (auto& [_, st] : sessions_) {
+      if (!st) continue;
+      for (auto it = st->decisions.begin(); it != st->decisions.end();) {
+        const bool match = (it->first == aid || hasSharedCuaAttribute(it->second.attributes, target_attrs));
+        if (!match) {
+          ++it;
+          continue;
+        }
+        if (it->second.state == CuaAppDecisionState::Denied && it->second.persistent) {
+          it = st->decisions.erase(it);
+          changed = true;
+        } else {
+          if (it->second.persistent) {
+            it->second.persistent = false;
+            changed = true;
+          }
+          ++it;
+        }
+      }
+    }
+  }
+  if (changed) fireUiNotify();
 }
 
 }  // namespace dsh::plugin::cua

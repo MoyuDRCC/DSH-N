@@ -748,6 +748,9 @@ public:
         }
       }
 
+      // 回填最终命中的请求 URL（含经历 30x 重定向后的最终地址）
+      meta.final_url = cur_url;
+
       // 通知调用方最终响应头已到达（供流式下载提前获知 Content-Length 总长度）
       if (initial_req.on_headers) {
         initial_req.on_headers(meta);
@@ -871,7 +874,7 @@ std::unique_ptr<IHttpTransport> createDefaultHttpTransport() {
 }
 
 std::string defaultUserAgent() {
-  // 对齐原版 packages/llm/llm/src/attribution.ts：deepseek-harness/<version> (+url) [suffix]
+  // 统一产品 User-Agent 格式：deepseek-harness/<version> (+url) [suffix]
   static constexpr std::string_view kBaseUa =
       "deepseek-harness/" DSH_APP_VERSION " (+https://github.com/deepseek-ai/deepseek-harness)";
   const char* suffix_env = std::getenv("DSH_USER_AGENT_SUFFIX");

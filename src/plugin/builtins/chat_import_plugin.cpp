@@ -26,7 +26,7 @@ namespace {
 constexpr size_t kMaxZipEntries = 100'000;
 constexpr uint64_t kMaxSingleEntryBytes = 256ULL * 1024ULL * 1024ULL;
 constexpr uint64_t kMaxTotalUncompressedBytes = 5ULL * 1024ULL * 1024ULL * 1024ULL;
-constexpr uint64_t kMaxArchiveFileBytes = 5ULL * 1024ULL * 1024ULL * 1024ULL;  // 对齐原版 5 GiB 上限
+constexpr uint64_t kMaxArchiveFileBytes = 5ULL * 1024ULL * 1024ULL * 1024ULL;  // 导入归档单文件大小上限（5 GiB）
 constexpr uint64_t kMaxJsonFileBytes = 256ULL * 1024ULL * 1024ULL;
 constexpr size_t kMaxTitleBytes = 80;
 constexpr const char* kExternalWebNotice =
@@ -525,7 +525,7 @@ Result<ConvertedSessionSeed> convertV3SessionFile(
   return ConvertedSessionSeed{norm_title, events.front().time_ms, std::move(events)};
 }
 
-// 兼容旧版 conversations.json 并归一化为 v3 单会话结构
+// 解析扁平 conversations.json 并归一化为统一单会话结构
 nlohmann::json normalizeLegacyConversationToV3(const nlohmann::json& conv) {
   if (conv.is_object() && conv.contains("messages") && conv["messages"].is_array() &&
       !conv["messages"].empty() && conv["messages"][0].is_object() &&
@@ -1006,6 +1006,7 @@ void registerChatImportPlugin(PluginManager& mgr) {
   m.experimental = false;
   m.default_enabled = true;
   m.listed_by_default = false;
+  m.hidden_from_manager = true;
   m.config_schema = {
       {"max_sessions", "单次最大导入会话数", "Max sessions per import", "每次上传导出包最多导入的最近更新会话数量",
        "Maximum most-recently-updated conversations imported from one archive", ConfigFieldKind::Int, 1000, 1, 5000, {}, {}},

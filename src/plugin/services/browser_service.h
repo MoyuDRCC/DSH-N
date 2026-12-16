@@ -27,6 +27,36 @@ struct DockBrowserNavResult {
   bool newly_opened = false;
 };
 
+// 内置浏览器操控视觉提示动作类型（与右侧工作台原生 UI 叠层解耦传递）
+enum class BrowserVisualAction : uint8_t {
+  Navigate = 0,
+  Snapshot = 1,
+  Click = 2,
+  Type = 3,
+  PressKey = 4,
+  Scroll = 5,
+  Wait = 6,
+  Eval = 7,
+};
+
+struct BrowserVisualCue {
+  BrowserVisualAction action = BrowserVisualAction::Navigate;
+  bool has_point = false;
+  double x = 0.0;
+  double y = 0.0;
+  bool has_rect = false;
+  double rect_x = 0.0;
+  double rect_y = 0.0;
+  double rect_w = 0.0;
+  double rect_h = 0.0;
+  double scroll_dx = 0.0;
+  double scroll_dy = 0.0;
+  int click_count = 1;
+  std::string button;
+  std::string label;
+  bool wait_for_flight = false;
+};
+
 // 右侧工作台内置 WebView2 浏览器桥接服务（由桌面宿主 UiPluginHost 注册，按会话严格隔离）
 class DockBrowserBridgeService {
 public:
@@ -88,6 +118,15 @@ public:
                                       std::string_view params_json,
                                       int64_t timeout_ms,
                                       std::stop_token stop) = 0;
+
+  // 向右侧内置浏览器发送视觉反馈提示（流光边框、物理虚拟指针、元素框选、扫描光带、按键胶囊等；无头端为空操作）
+  virtual void reportVisualCue(std::string_view /*session_id*/,
+                               std::string_view /*tab_id*/,
+                               const BrowserVisualCue& /*cue*/,
+                               std::stop_token /*stop*/ = {}) {}
+
+  // 释放指定会话在内置浏览器上的视觉归属（触发 1.0s 柔和淡出）
+  virtual void clearVisualSession(std::string_view /*session_id*/) {}
 };
 
 }  // namespace dsh::plugin

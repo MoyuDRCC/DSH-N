@@ -13,7 +13,7 @@ namespace dsh::ui {
 
 enum class MainPage : uint8_t { Chat = 0, Plugins = 1, Schedules = 2, PluginPage = 3 };
 
-enum class ConversationTab : uint8_t { Chat = 0, Trajectory = 1 };
+enum class ConversationTab : uint8_t { Chat = 0, Trajectory = 1, Statistics = 2 };
 
 enum class SettingsSection : uint8_t {
   Account = 0,

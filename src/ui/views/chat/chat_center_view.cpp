@@ -7,9 +7,9 @@
 #include "ui/theme/shortcut_catalog.h"
 #include "ui/views/chat/action_card_view.h"
 #include "ui/views/chat/chat_plugin_slots_view.h"
+#include "ui/views/chat/chat_stats_view.h"
 #include "ui/views/chat/session_panel_view.h"
 #include "ui/views/inspect/inspect_views.h"
-#include "ui/views/shell/recovery_banner_view.h"
 #include "ui/widgets/form_controls.h"
 #include "ui/widgets/view_common.h"
 
@@ -24,7 +24,7 @@ namespace dsh::ui {
 
 namespace {
 
-// 悬浮「滚到底部」圆形按钮视觉（对齐原版 ChatView .toBottom：34×34、柔和阴影、0.5px border-l3 轻描边、平滑悬停）
+// 悬浮「滚到底部」圆形按钮视觉（34×34、柔和阴影、0.5px 轻描边与平滑悬停）
 struct ToBottomBtnVisual : el::VisualBase {
   el::Color bg_rest;
   el::Color bg_hover;
@@ -353,7 +353,6 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
               });
 
           renderCrashNoticeBanner(ctrl, pal, content_w);
-          renderAutoResumeBanner(ctrl, pal, content_w);
           el::ui::Key(0xD502u, [&]() { renderWelcomeHero(ctrl, pal); });
           return;
         }
@@ -364,7 +363,6 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
           el::ui::Scope([&]() { renderChatSessionHeader(ctrl, pal, dock_shortcut); });
         });
         el::ui::Key(0xD50A1u, [&]() { renderCrashNoticeBanner(ctrl, pal, content_w, panel_end_inset); });
-        el::ui::Key(0xD50A2u, [&]() { renderAutoResumeBanner(ctrl, pal, content_w, panel_end_inset); });
         el::ui::Key(0xD50A3u, [&]() { renderQuotaNoticeBanner(ctrl, pal, content_w, panel_end_inset); });
 
         struct ChatVlHandle {
@@ -405,8 +403,15 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
         }
         chat_vl->last_tab = ctrl->activeConversationTab();
 
+        if (ctrl->activeConversationTab() == ConversationTab::Statistics &&
+            !ctrl->isPluginActive("session-inspector")) {
+          ctrl->setConversationTab(ConversationTab::Chat);
+        }
+
         if (ctrl->activeConversationTab() == ConversationTab::Trajectory) {
           el::ui::Key(0xD511u, [&]() { renderTrajectoryTab(ctrl, pal); });
+        } else if (ctrl->activeConversationTab() == ConversationTab::Statistics) {
+          el::ui::Key(0xD512u, [&]() { renderChatStatsView(ctrl, pal); });
         } else {
           el::ui::Key(0xD513u, [&]() {
           const bool switch_changed = (chat_vl->seen_switch != ctrl->sessionSwitchSeq());
@@ -899,7 +904,7 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
                 return std::nullopt;
               };
 
-              // 精确对齐原版 ChatView.module.css 相邻节点间距：
+              // 相邻对话节点间距规则：
               // 普通过程行 4px、Assistant 上下 12px、TurnProcess 上下 16px、RunningStatus 上方 12px
               float top_pad = 16.f;
               if (vis_i > 0) {
@@ -919,14 +924,14 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
                   } else if (tail.has_stream_text) {
                     top_pad = (prev_k == ChatDisplayItem::Kind::TurnProcess) ? 16.f : 12.f;
                   } else {
-                    // 纯 RunningStatus 时内部 Row 自带 8px 顶偏，外层固定 8px（含 TurnProcess/Assistant 之后，对齐原版 :not(.running)）
+                    // 纯 RunningStatus 时内部 Row 自带 8px 顶偏，外层固定 8px（含 TurnProcess/Assistant 之后）
                     top_pad = 8.f;
                   }
                 } else if (const auto cur_k = kindAt(vis_i); cur_k.has_value()) {
                   const auto& cur_it = cur_items[(*visible_indices)[vis_i]];
                   top_pad = 4.f;
                   if (*cur_k == ChatDisplayItem::Kind::Steering && cur_it.steering_batch_start) {
-                    // 对齐原版 data-chat-steering-batch="start"：批次首条插话上方预留 44+delta 尾槽防跳动
+                    // 批次首条插话上方预留 44+delta 尾槽防止滚动跳动
                     top_pad = 44.f + (ctrl->resolvedBodyFontSize() - 14.f);
                   } else if (*cur_k == ChatDisplayItem::Kind::TurnProcess ||
                              prev_k == ChatDisplayItem::Kind::TurnProcess) {
@@ -1196,7 +1201,7 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
               }
               return false;
             };
-            // 对齐原版 ConversationRoot.module.css .widthHandle：左右手柄各自按本侧留白独立计算宽度与显隐
+            // 左右调宽手柄各自按本侧留白独立计算宽度与显隐
             // 停靠面板让位期间即使左侧留白 <= 48px 隐藏左手柄，右手柄仍以 10px 保留在正文与面板之间
             const float left_handle_w = std::clamp((pane_w - panel_end_inset - content_w) * 0.5f - 48.f, 0.f, 10.f);
             const float right_handle_w = std::clamp((pane_w + panel_end_inset - content_w) * 0.5f - 48.f, 0.f, 10.f);

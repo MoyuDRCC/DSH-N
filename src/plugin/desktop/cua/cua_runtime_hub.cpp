@@ -301,6 +301,14 @@ CuaEnvStatus CuaRuntimeHub::queryEnvStatus() const {
   return st;
 }
 
+std::vector<CuaAppDecisionRow> CuaRuntimeHub::listSavedAppDecisions() const {
+  return consent_.listSavedAppDecisions();
+}
+
+void CuaRuntimeHub::resetSavedAppDecision(std::string_view app_id) {
+  consent_.resetSavedAppDecision(app_id);
+}
+
 void CuaRuntimeHub::setUiNotify(std::function<void()> notify) {
   {
     std::scoped_lock lk(notify_mu_);

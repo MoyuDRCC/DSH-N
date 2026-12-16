@@ -410,7 +410,8 @@ const std::vector<std::shared_ptr<AssociatedApp>>& cachedAppsForPath(const std::
 
 void renderOpenFileTargetButton(const std::shared_ptr<AppController>& ctrl,
                                 const DshPalette& pal,
-                                const std::wstring& full_path) {
+                                const std::wstring& full_path,
+                                bool prominent) {
   if (!ctrl || full_path.empty() || ctrl->isActiveWorkspaceRemote()) return;
 
   auto tex_cache = el::ui::UseMemo<std::shared_ptr<LocalIconTextureCache>>(
@@ -422,55 +423,75 @@ void renderOpenFileTargetButton(const std::shared_ptr<AppController>& ctrl,
 
   const auto& apps = cachedAppsForPath(full_path);
   const std::shared_ptr<AssociatedApp> preferred = apps.empty() ? nullptr : apps.front();
+  // 对齐原版 OpenTargetButton：无可用关联应用时将「显示文件位置」提升为主按钮并隐藏下拉箭头
+  const bool reveal_primary = !preferred;
+  const bool has_menu = !reveal_primary;
 
+  const std::wstring reveal_label(ctrl->tr(L"显示文件位置", L"Show file location"));
   const std::wstring primary_tip =
       preferred
-          ? (ctrl->isEnglish() ? (L"Open with " + preferred->name) : (L"使用 " + preferred->name + L" 打开"))
-          : std::wstring(ctrl->tr(L"使用默认应用打开", L"Open in default app"));
+          ? (ctrl->isEnglish() ? (L"Open in " + preferred->name) : (L"用 " + preferred->name + L" 打开"))
+          : reveal_label;
+  const std::wstring prominent_label =
+      preferred ? std::wstring(ctrl->tr(L"打开", L"Open")) : reveal_label;
 
-  // 构建下拉菜单项（所有推荐应用 + 分隔线 + 在资源管理器中显示）
+  // 构建下拉菜单项（所有推荐应用 + 分隔线 + 显示文件位置）
   auto menu_items = std::make_shared<std::vector<el::ui::DropdownItem>>();
   auto item_apps = std::make_shared<std::unordered_map<std::wstring, std::shared_ptr<AssociatedApp>>>();
-  for (size_t i = 0; i < apps.size(); ++i) {
-    const auto& app = apps[i];
-    const std::wstring key = L"app:" + std::to_wstring(i);
-    const std::wstring label =
-        app->is_default ? (ctrl->isEnglish() ? (app->name + L" (Default)") : (app->name + L"（默认）")) : app->name;
-    menu_items->push_back(el::ui::DropdownItem{ .key = key, .label = label });
-    item_apps->emplace(key, app);
+  if (has_menu) {
+    for (size_t i = 0; i < apps.size(); ++i) {
+      const auto& app = apps[i];
+      const std::wstring key = L"app:" + std::to_wstring(i);
+      const std::wstring label =
+          app->is_default ? (ctrl->isEnglish() ? (app->name + L" (Default)") : (app->name + L"（默认）")) : app->name;
+      menu_items->push_back(el::ui::DropdownItem{ .key = key, .label = label });
+      item_apps->emplace(key, app);
+    }
+    menu_items->push_back(el::ui::DropdownItem{
+        .key = L"reveal",
+        .label = reveal_label,
+        .divided = !apps.empty(),
+    });
   }
-  menu_items->push_back(el::ui::DropdownItem{
-      .key = L"reveal",
-      .label = std::wstring(ctrl->tr(L"在资源管理器中显示", L"Reveal in Explorer")),
-      .divided = !apps.empty(),
-  });
 
-  const el::Color border_col = pal.border_l4;
+  const el::Color border_col = prominent ? pal.border_hairline : pal.border_l4;
   const el::Color hover_bg = pal.bg_hover;
+  const float btn_h = prominent ? 36.f : 24.f;
+  const float btn_r = prominent ? 12.f : 6.f;
+  const float icon_sz = prominent ? 18.f : 13.f;
+  const float chev_sz = prominent ? 14.f : 10.f;
 
-  // 外框：24px 紧凑分体按钮（对齐 OpenTargetButton.module.css .split[data-size='compact']）
+  // 外框：紧凑态 24px (r=6, border-l4) / 空态突出态 36px (r=12, border-l2)
   el::ui::Row(
       el::Mod()
-          .fixedHeight(24.f)
-          .radius(6.f)
+          .fixedHeight(btn_h)
+          .radius(btn_r)
           .border(border_col, 0.5f)
           .clipContent()
           .alignItems(el::Align::Stretch),
       [&]() {
-        // 左侧主按钮：首选应用真实图标，按下抬起确认后启动对应应用
+        // 左侧主按钮：首选应用真实图标（或无关联应用时为显示文件位置图标）
         renderDshTooltip(
             primary_tip, el::Placement::BelowEnd,
             [&]() {
+              el::Modifier primary_mod = prominent
+                                             ? el::Mod()
+                                                   .minSize(36.f, btn_h)
+                                                   .padding(14.f, 6.f)
+                                                   .gapSize(6.f)
+                                                   .alignItems(el::Align::Center)
+                                                   .justifyContent(el::Justify::Center)
+                                                   .cursorShape(el::CursorShape::Hand)
+                                             : el::Mod()
+                                                   .minSize(24.f, btn_h)
+                                                   .padding(5.f, 0.f)
+                                                   .alignItems(el::Align::Center)
+                                                   .justifyContent(el::Justify::Center)
+                                                   .cursorShape(el::CursorShape::Hand);
               renderHoverSurface(
-                  el::LayoutKind::Row,
-                  el::Mod()
-                      .minSize(24.f, 24.f)
-                      .padding(5.f, 0.f)
-                      .alignItems(el::Align::Center)
-                      .justifyContent(el::Justify::Center)
-                      .cursorShape(el::CursorShape::Hand),
+                  el::LayoutKind::Row, std::move(primary_mod),
                   el::Color(0u), hover_bg, 0.f, el::Color(0u), 0.f,
-                  [ctrl, p = full_path, preferred, primary_armed](el::Event& ev) {
+                  [ctrl, p = full_path, preferred, reveal_primary, primary_armed](el::Event& ev) {
                     if (ev.type == el::EventType::PointerDown && ev.button == 0) {
                       *primary_armed = true;
                       ev.stop();
@@ -483,11 +504,15 @@ void renderOpenFileTargetButton(const std::shared_ptr<AppController>& ctrl,
                     if (ev.type == el::EventType::PointerUp && ev.button == 0 && *primary_armed) {
                       *primary_armed = false;
                       if (ev.insideBounds()) {
+                        if (reveal_primary) {
+                          revealFileInExplorer(ctrl, p);
+                        } else {
 #ifdef _WIN32
-                        launchFileWithApp(ctrl, p, preferred);
+                          launchFileWithApp(ctrl, p, preferred);
 #else
-                        ctrl->openExternalPath(resolveAbsoluteLocalPath(*ctrl, p));
+                          ctrl->openExternalPath(resolveAbsoluteLocalPath(*ctrl, p));
 #endif
+                        }
                       }
                       ev.stop();
                       return true;
@@ -495,19 +520,35 @@ void renderOpenFileTargetButton(const std::shared_ptr<AppController>& ctrl,
                     return false;
                   },
                   [&]() {
-                    el::ui::PaintBoxProps pb;
-                    pb.paint = [tex_cache, preferred, fallback = pal.text_secondary](el::Canvas& cv, const el::Rect& r) {
-                      paintAppIconOrFallback(tex_cache, preferred, cv, r, fallback);
-                    };
-                    el::ui::PaintBox(pb, el::Mod().fixedWidth(14.f).fixedHeight(14.f));
+                    if (reveal_primary) {
+                      renderDshIcon(DshIcon::FolderOpen, icon_sz, pal.text_primary);
+                    } else {
+                      el::ui::PaintBoxProps pb;
+                      pb.paint = [tex_cache, preferred, fallback = pal.text_secondary](el::Canvas& cv, const el::Rect& r) {
+                        paintAppIconOrFallback(tex_cache, preferred, cv, r, fallback);
+                      };
+                      el::ui::PaintBox(pb, el::Mod().fixedWidth(icon_sz).fixedHeight(icon_sz));
+                    }
+                    if (prominent) {
+                      el::FontSpec fs = el::Tok::font(el::Tk::kFontBase);
+                      fs.size = 14.f;
+                      fs.weight = 400;
+                      el::ui::TextProps tp{ prominent_label, el::Tk::kFontBase, el::Tk::kColorTextPrimary };
+                      tp.fontSpec = &fs;
+                      tp.wrap = false;
+                      tp.maxLines = 1;
+                      el::ui::Text(tp);
+                    }
                   });
             },
             {}, 500);
 
+        if (!has_menu) return;
+
         // 中间 0.5px 竖线分隔
         el::ui::Box(el::Mod().fixedWidth(0.5f).fillMaxHeight().background(border_col));
 
-        // 右侧下拉箭头按钮：展开应用选择与「在资源管理器中显示」菜单
+        // 右侧下拉箭头按钮：展开应用选择与「显示文件位置」菜单
         el::ui::DropdownProps dp;
         dp.items = menu_items.get();
         dp.placement = el::Placement::BelowEnd;
@@ -560,16 +601,23 @@ void renderOpenFileTargetButton(const std::shared_ptr<AppController>& ctrl,
           }
         };
         el::ui::Dropdown(dp, [&]() {
+          el::Modifier chev_mod = prominent
+                                      ? el::Mod()
+                                            .fixedHeight(btn_h)
+                                            .padding(10.f, 6.f)
+                                            .alignItems(el::Align::Center)
+                                            .justifyContent(el::Justify::Center)
+                                            .cursorShape(el::CursorShape::Hand)
+                                      : el::Mod()
+                                            .fixedWidth(22.f)
+                                            .fixedHeight(btn_h)
+                                            .alignItems(el::Align::Center)
+                                            .justifyContent(el::Justify::Center)
+                                            .cursorShape(el::CursorShape::Hand);
           renderHoverSurface(
-              el::LayoutKind::Row,
-              el::Mod()
-                  .fixedWidth(22.f)
-                  .fixedHeight(24.f)
-                  .alignItems(el::Align::Center)
-                  .justifyContent(el::Justify::Center)
-                  .cursorShape(el::CursorShape::Hand),
+              el::LayoutKind::Row, std::move(chev_mod),
               el::Color(0u), hover_bg, 0.f, el::Color(0u), 0.f, {},
-              [&]() { renderDshIcon(DshIcon::ChevronDown, 10.f, pal.text_secondary); });
+              [&]() { renderDshIcon(DshIcon::ChevronDown, chev_sz, pal.text_secondary); });
         });
       });
 }

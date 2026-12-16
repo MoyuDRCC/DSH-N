@@ -168,6 +168,16 @@ void ensureWorktreesExcluded(exec::LocalWorld& probe_world,
   }
 }
 
+nlohmann::json makeCreatedPayload(const std::string& wt_path,
+                                  const std::string& branch,
+                                  const std::string& base_commit,
+                                  const std::string& repo_root) {
+  return {{"path", wt_path},
+          {"branch", branch.empty() ? std::string{"HEAD"} : branch},
+          {"baseCommit", base_commit},
+          {"repositoryRoot", repo_root}};
+}
+
 bool isPathStrictlyInsidePool(const std::filesystem::path& wt_path, const std::filesystem::path& repo_path) {
   std::error_code ec;
   const auto pool_norm = std::filesystem::weakly_canonical(repo_path / ".agents" / "worktrees", ec);
@@ -362,21 +372,11 @@ public:
         if (auto loop = sm->findLiveSession(session_id)) {
           loop->setWorkspaceRoot(wt_utf8);
           if (!suppress_loop_event) {
-            // 严格对齐原版 worktree/projection.ts：新建落盘 plugin:worktree/created，进入已有目录落盘 plugin:worktree/entered（分离 HEAD 省略 branch）
             if (!already_exists) {
-              // 原版 createdWorktreeSchema 要求 branch 非空（z.string().min(1)）
-              nlohmann::json created_payload = {
-                  {"path", wt_utf8},
-                  {"branch", branch.empty() ? std::string{"HEAD"} : branch},
-                  {"baseCommit", base_commit},
-                  {"repositoryRoot", repo_root},
-              };
-              (void)loop->appendPluginEvent("worktree", "created", std::move(created_payload));
+              (void)loop->appendPluginEvent("worktree", "created",
+                                            makeCreatedPayload(wt_utf8, branch, base_commit, repo_root));
             } else {
-              nlohmann::json entered_payload = {
-                  {"path", wt_utf8},
-                  {"repositoryRoot", repo_root},
-              };
+              nlohmann::json entered_payload = {{"path", wt_utf8}, {"repositoryRoot", repo_root}};
               if (!branch.empty()) entered_payload["branch"] = branch;
               (void)loop->appendPluginEvent("worktree", "entered", std::move(entered_payload));
             }
@@ -472,31 +472,120 @@ public:
                           std::string_view name,
                           std::string_view from_ref,
                           std::function<void(Result<WorktreeBindingInfo>)> on_done) override {
-    setBusy(true);
     auto self = shared_from_this();
-    auto job = [self,
-                sid = std::string(session_id),
-                ws = std::string(source_workspace),
-                nm = std::string(name),
-                ref = std::string(from_ref),
-                cb = std::move(on_done)]() {
+    auto bg = acquireBusyGuard();
+    postTrackedTask([self, bg = std::move(bg),
+                     sid = std::string(session_id),
+                     ws = std::string(source_workspace),
+                     nm = std::string(name),
+                     ref = std::string(from_ref),
+                     cb = std::move(on_done)]() mutable {
       auto res = self->enterWorktree(sid, ws, nm, ref);
-      self->setBusy(false);
+      bg.reset();
       if (cb) cb(std::move(res));
-    };
-    postTrackedTask(std::move(job));
+    });
   }
 
   void exitWorktreeAsync(std::string_view session_id,
                          std::function<void(Result<WorktreeBindingInfo>)> on_done) override {
-    setBusy(true);
     auto self = shared_from_this();
-    auto job = [self, sid = std::string(session_id), cb = std::move(on_done)]() {
+    auto bg = acquireBusyGuard();
+    postTrackedTask([self, bg = std::move(bg), sid = std::string(session_id), cb = std::move(on_done)]() mutable {
       auto res = self->exitWorktree(sid);
-      self->setBusy(false);
+      bg.reset();
       if (cb) cb(std::move(res));
+    });
+  }
+
+  // 枚举本地分支与 origin/* 远程分支，当前分支固定排在首位
+  Result<std::vector<WorktreeBranchOption>> listCandidateBranches(
+      std::string_view workspace_utf8) const override {
+    const std::filesystem::path src_dir =
+        workspace_utf8.empty() ? std::filesystem::current_path()
+                               : std::filesystem::path(utf::utf8ToWide(workspace_utf8));
+    std::error_code ec;
+    if (!std::filesystem::exists(src_dir, ec)) {
+      return Error::make(ErrorDomain::Tool, "NOT_A_GIT_REPO",
+                         "Workspace directory does not exist: " + std::string(workspace_utf8));
+    }
+    exec::LocalWorld probe(src_dir, agent::SandboxMode::DangerFullAccess);
+    const auto stop = stop_src_.get_token();
+    auto refs = probe.runCommand(
+        {std::string(kGitSafePrefix) + "for-each-ref --format=%(refname) refs/heads refs/remotes/origin", {}, 8000},
+        stop);
+    if (!refs || refs->exit_code != 0) {
+      return Error::make(ErrorDomain::Tool, "NOT_A_GIT_REPO",
+                         "Workspace is not inside a Git repository: " + std::string(workspace_utf8));
+    }
+    std::string cur_branch;
+    if (auto hr = probe.runCommand({std::string(kGitSafePrefix) + "rev-parse --abbrev-ref HEAD", {}, 5000}, stop);
+        hr && hr->exit_code == 0) {
+      const std::string det = trimLine(hr->stdout_text);
+      if (!det.empty() && det != "HEAD") cur_branch = det;
+    }
+
+    std::vector<WorktreeBranchOption> locals;
+    std::vector<WorktreeBranchOption> remotes;
+    const std::string& out = refs->stdout_text;
+    for (size_t pos = 0; pos < out.size();) {
+      const size_t nl = out.find('\n', pos);
+      const std::string ref = trimLine(nl == std::string::npos ? out.substr(pos) : out.substr(pos, nl - pos));
+      if (ref.starts_with("refs/heads/")) {
+        const std::string name = ref.substr(11);
+        if (!name.empty()) locals.push_back({name, name == cur_branch, false});
+      } else if (ref.starts_with("refs/remotes/origin/")) {
+        const std::string tail = ref.substr(20);
+        if (!tail.empty() && tail != "HEAD") remotes.push_back({"origin/" + tail, false, true});
+      }
+      if (nl == std::string::npos) break;
+      pos = nl + 1;
+    }
+    auto byRank = [](const WorktreeBranchOption& a, const WorktreeBranchOption& b) {
+      if (a.is_current != b.is_current) return a.is_current;
+      return a.name < b.name;
     };
-    postTrackedTask(std::move(job));
+    std::sort(locals.begin(), locals.end(), byRank);
+    std::sort(remotes.begin(), remotes.end(), byRank);
+    locals.insert(locals.end(), std::make_move_iterator(remotes.begin()), std::make_move_iterator(remotes.end()));
+    return locals;
+  }
+
+  Result<WorktreeBindingInfo> createWorktreeWithOptions(std::string_view session_id,
+                                                        std::string_view workspace_utf8,
+                                                        std::string_view base_branch,
+                                                        std::string_view custom_branch_name) override {
+    auto ref_res = validateGitRef(base_branch);
+    if (!ref_res) return ref_res.error();
+    auto br_res = validateWorktreeBranch(custom_branch_name);
+    if (!br_res) return br_res.error();
+    return enterWorktreeImpl(session_id, workspace_utf8, br_res.value(), ref_res.value(), false);
+  }
+
+  void listCandidateBranchesAsync(
+      std::string_view workspace_utf8,
+      std::function<void(Result<std::vector<WorktreeBranchOption>>)> on_done) override {
+    auto self = shared_from_this();
+    postTrackedTask([self, ws = std::string(workspace_utf8), cb = std::move(on_done)]() {
+      auto res = self->listCandidateBranches(ws);
+      if (cb) cb(std::move(res));
+    });
+  }
+
+  void createWorktreeWithOptionsAsync(
+      std::string_view session_id,
+      std::string_view workspace_utf8,
+      std::string_view base_branch,
+      std::string_view custom_branch_name,
+      std::function<void(Result<WorktreeBindingInfo>)> on_done) override {
+    auto self = shared_from_this();
+    auto bg = acquireBusyGuard();
+    postTrackedTask([self, bg = std::move(bg), sid = std::string(session_id), ws = std::string(workspace_utf8),
+                     base = std::string(base_branch), br = std::string(custom_branch_name),
+                     cb = std::move(on_done)]() mutable {
+      auto res = self->createWorktreeWithOptions(sid, ws, base, br);
+      bg.reset();
+      if (cb) cb(std::move(res));
+    });
   }
 
   void restoreSessionRecords(
@@ -534,7 +623,7 @@ public:
       } else if (is_exited) {
         active_wt.reset();
       } else if (etype == "workspace-root/change") {
-        // 对齐原版 worktree 投影：工作目录切出当前 worktree 路径（含子目录包含判定）即视为退出 worktree
+        // 工作目录切出当前 worktree 路径（含子目录包含判定）即视为退出 worktree
         const std::string next_cwd = llm::jsonStrOr(data, "cwd");
         if (active_wt.has_value() && !next_cwd.empty() && !isWithinPath(active_wt->worktree_path, next_cwd)) {
           active_wt.reset();
@@ -590,6 +679,44 @@ public:
     scheduleArchiveReclamationCheck(std::string(session_id));
   }
 
+  // Hero 预创建的隔离工作树在新会话启动且目录匹配时自动移交绑定至真实会话 ID
+  void onSessionCreated(std::string_view session_id, bool is_subagent) {
+    pollWorkspaceArchiveChanges();
+    if (is_subagent || session_id.empty()) return;
+    std::optional<WorktreeBindingInfo> hero_info;
+    {
+      std::scoped_lock lk(mu_);
+      if (auto it = snap_->by_session.find("__hero_new_session__"); it != snap_->by_session.end()) {
+        hero_info = it->second;
+      }
+    }
+    if (!hero_info) return;
+    auto sm = smgr_.lock();
+    auto live = sm ? sm->findLiveSession(session_id) : nullptr;
+    if (!live || !isWithinPath(hero_info->worktree_path, live->options().workspace_root)) return;
+
+    WorktreeBindingInfo bound = *hero_info;
+    bound.session_id.assign(session_id);
+    if (worlds_) {
+      worlds_->unbindSessionWorld("__hero_new_session__");
+      const std::filesystem::path wt_p(utf::utf8ToWide(bound.worktree_path));
+      worlds_->bindSessionWorld(bound.session_id, std::make_shared<exec::LocalWorld>(wt_p, worlds_->defaultSandboxMode()));
+    }
+    (void)live->appendPluginEvent("worktree", "created",
+                                  makeCreatedPayload(bound.worktree_path, bound.branch, bound.base_commit, bound.repo_root));
+    std::function<void()> notify;
+    {
+      std::scoped_lock lk(mu_);
+      auto next = std::make_shared<WorktreeSnapshot>(*snap_);
+      next->by_session.erase("__hero_new_session__");
+      next->by_session[bound.session_id] = bound;
+      created_by_session_[bound.session_id].push_back(bound);
+      snap_ = std::move(next);
+      notify = ui_notify_;
+    }
+    if (notify) notify();
+  }
+
   void pollWorkspaceArchiveChanges() {
     scheduleArchiveReclamationCheck({});
   }
@@ -605,12 +732,13 @@ private:
       if (stopping_) return;
       ++active_tasks_;
     }
-    std::shared_ptr<void> guard(nullptr, [this](void*) noexcept {
+    auto self = shared_from_this();
+    std::shared_ptr<void> guard(nullptr, [self](void*) noexcept {
       {
-        std::scoped_lock lk(task_mu_);
-        if (active_tasks_ > 0) --active_tasks_;
+        std::scoped_lock lk(self->task_mu_);
+        if (self->active_tasks_ > 0) --self->active_tasks_;
       }
-      task_cv_.notify_all();
+      self->task_cv_.notify_all();
     });
     if (pool_) {
       pool_->post([fn = std::move(fn), g = std::move(guard)]() { fn(); });
@@ -769,13 +897,23 @@ private:
     }
   }
 
-  void setBusy(bool b) {
+  // 引用计数维护异步忙态，防止并发操作交错完成时提前清零 busy
+  std::shared_ptr<void> acquireBusyGuard() {
+    adjustBusy(+1);
+    auto self = shared_from_this();
+    return std::shared_ptr<void>(nullptr, [self](void*) noexcept { self->adjustBusy(-1); });
+  }
+
+  void adjustBusy(int delta) {
     std::function<void()> notify;
     {
       std::scoped_lock lk(mu_);
-      if (snap_->busy == b) return;
+      if (delta > 0) ++busy_ops_;
+      else if (busy_ops_ > 0) --busy_ops_;
+      const bool next_busy = (busy_ops_ > 0);
+      if (snap_->busy == next_busy) return;
       auto next = std::make_shared<WorktreeSnapshot>(*snap_);
-      next->busy = b;
+      next->busy = next_busy;
       snap_ = std::move(next);
       notify = ui_notify_;
     }
@@ -796,6 +934,7 @@ private:
   size_t active_tasks_ = 0;
 
   mutable std::mutex mu_;
+  size_t busy_ops_ = 0;
   std::shared_ptr<const WorktreeSnapshot> snap_;
   std::unordered_map<std::string, std::vector<WorktreeBindingInfo>> created_by_session_;
   std::unordered_set<std::string> reclaimed_sessions_;
@@ -803,7 +942,7 @@ private:
   std::function<void()> ui_notify_;
 };
 
-// 对齐原版 @deepseek-ai/dsh-experimental-tool-worktree 的 enter_worktree / exit_worktree 工具契约
+// 工作树管理工具组：提供 enter_worktree / exit_worktree 隔离分支切换能力
 class EnterWorktreeTool final : public agent::ITool {
 public:
   explicit EnterWorktreeTool(std::shared_ptr<WorktreeServiceImpl> svc) : svc_(std::move(svc)) {}
@@ -832,30 +971,18 @@ public:
     const auto& info = r.value();
     if (ctx.emit_session_event) {
       if (info.created) {
-        nlohmann::json created_payload = {
-            {"path", info.worktree_path},
-            {"branch", info.branch.empty() ? std::string{"HEAD"} : info.branch},
-            {"baseCommit", info.base_commit},
-            {"repositoryRoot", info.repo_root},
-        };
-        ctx.emit_session_event("plugin:worktree/created", std::move(created_payload));
+        ctx.emit_session_event("plugin:worktree/created",
+                               makeCreatedPayload(info.worktree_path, info.branch, info.base_commit, info.repo_root));
       } else {
-        nlohmann::json entered_payload = {
-            {"path", info.worktree_path},
-            {"repositoryRoot", info.repo_root},
-        };
+        nlohmann::json entered_payload = {{"path", info.worktree_path}, {"repositoryRoot", info.repo_root}};
         if (!info.branch.empty()) entered_payload["branch"] = info.branch;
         ctx.emit_session_event("plugin:worktree/entered", std::move(entered_payload));
       }
     }
 
     nlohmann::json payload = {
-        {"cardType", "worktree"},
-        {"path", info.worktree_path},
-        {"branch", info.branch},
-        {"baseCommit", info.base_commit},
-        {"repositoryRoot", info.repo_root},
-        {"created", info.created},
+        {"cardType", "worktree"}, {"path", info.worktree_path}, {"branch", info.branch},
+        {"baseCommit", info.base_commit}, {"repositoryRoot", info.repo_root}, {"created", info.created},
     };
     return {payload.dump(2), false, payload};
   }
@@ -927,8 +1054,8 @@ public:
     ctx.on<agent::SessionDisposedNotice>([svc](const agent::SessionDisposedNotice& ev) {
       svc->onSessionDisposed(ev.session_id);
     });
-    ctx.on<agent::SessionCreatedNotice>([svc](const agent::SessionCreatedNotice&) {
-      svc->pollWorkspaceArchiveChanges();
+    ctx.on<agent::SessionCreatedNotice>([svc](const agent::SessionCreatedNotice& ev) {
+      svc->onSessionCreated(ev.session_id, ev.is_subagent);
     });
     svc->pollWorkspaceArchiveChanges();
 
@@ -975,16 +1102,10 @@ void registerWorktreePlugin(PluginManager& mgr) {
   m.hidden_from_manager = true;
   m.default_enabled = false;
   m.config_schema = {
-      {"retain_on_archive",
-       "归档会话时保留工作树",
-       "Keep worktrees when archiving sessions",
+      {"retain_on_archive", "归档会话时保留工作树", "Keep worktrees when archiving sessions",
        "开启后归档会话时不自动清理其创建的干净工作树检出目录",
        "Keep clean worktree checkouts created by a session when archiving it",
-       ConfigFieldKind::Bool,
-       false,
-       0,
-       0,
-       {}},
+       ConfigFieldKind::Bool, false, 0, 0, {}},
   };
   mgr.registerBuiltin(std::move(m), []() { return std::make_unique<WorktreePlugin>(); });
 }

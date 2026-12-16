@@ -5,6 +5,7 @@ namespace dsh::plugin {
 void registerDesktopBuiltinPlugins(PluginManager& mgr) {
   registerComputerUsePlugin(mgr);
   registerVoiceInputPlugin(mgr);
+  registerReadAloudPlugin(mgr);
 }
 
 }  // namespace dsh::plugin

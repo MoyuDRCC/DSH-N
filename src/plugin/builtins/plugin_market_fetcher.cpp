@@ -263,8 +263,6 @@ std::vector<std::string> extractConfigIndexes(const nlohmann::json& cfg) {
       if (u.is_string()) pushUnique(u.get<std::string>());
     }
   }
-  const std::string legacy = llm::jsonStrOr(cfg, "index_url");
-  if (!legacy.empty()) pushUnique(legacy);
   return urls;
 }
 
@@ -292,6 +290,327 @@ int compareSemver(std::string_view a, std::string_view b) noexcept {
     if (va[i] != vb[i]) return (va[i] < vb[i]) ? -1 : 1;
   }
   return 0;
+}
+
+namespace {
+
+struct ParsedSemver {
+  int major = 0;
+  int minor = 0;
+  int patch = 0;
+  int parts = 0;
+  bool wildcard_major = false;
+  bool wildcard_minor = false;
+  bool wildcard_patch = false;
+  std::string prerelease;
+  bool valid = false;
+};
+
+ParsedSemver parseSemverSpec(std::string_view raw) {
+  ParsedSemver out;
+  std::string_view s = raw;
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+  if (!s.empty() && (s.front() == 'v' || s.front() == 'V')) s.remove_prefix(1);
+  if (s.empty()) return out;
+  if (const size_t plus = s.find('+'); plus != std::string_view::npos) s = s.substr(0, plus);
+  if (const size_t dash = s.find('-'); dash != std::string_view::npos) {
+    out.prerelease = std::string(s.substr(dash + 1));
+    s = s.substr(0, dash);
+  }
+  auto isWild = [](std::string_view seg) { return seg == "*" || seg == "x" || seg == "X"; };
+  size_t pos = 0;
+  int idx = 0;
+  while (pos <= s.size() && idx < 3) {
+    const size_t dot = s.find('.', pos);
+    const std::string_view seg = (dot == std::string_view::npos) ? s.substr(pos) : s.substr(pos, dot - pos);
+    if (seg.empty()) return out;
+    if (isWild(seg)) {
+      if (idx == 0) out.wildcard_major = true;
+      else if (idx == 1) out.wildcard_minor = true;
+      else out.wildcard_patch = true;
+    } else {
+      int n = 0;
+      for (unsigned char c : seg) {
+        if (!std::isdigit(c)) return out;
+        n = n * 10 + (c - '0');
+      }
+      if (idx == 0) out.major = n;
+      else if (idx == 1) out.minor = n;
+      else out.patch = n;
+    }
+    ++idx;
+    if (dot == std::string_view::npos) break;
+    pos = dot + 1;
+  }
+  out.parts = idx;
+  out.valid = (idx > 0);
+  return out;
+}
+
+int comparePrerelease(std::string_view a, std::string_view b) noexcept {
+  if (a.empty() && b.empty()) return 0;
+  if (a.empty()) return 1;
+  if (b.empty()) return -1;
+  size_t pa = 0;
+  size_t pb = 0;
+  while (pa < a.size() && pb < b.size()) {
+    const size_t da = a.find('.', pa);
+    const size_t db = b.find('.', pb);
+    const std::string_view sa = (da == std::string_view::npos) ? a.substr(pa) : a.substr(pa, da - pa);
+    const std::string_view sb = (db == std::string_view::npos) ? b.substr(pb) : b.substr(pb, db - pb);
+    auto isNum = [](std::string_view s) {
+      return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
+    };
+    const bool na = isNum(sa);
+    const bool nb = isNum(sb);
+    if (na && nb) {
+      int va = 0, vb = 0;
+      for (char c : sa) va = va * 10 + (c - '0');
+      for (char c : sb) vb = vb * 10 + (c - '0');
+      if (va != vb) return va < vb ? -1 : 1;
+    } else if (na != nb) {
+      return na ? -1 : 1;
+    } else if (sa != sb) {
+      return sa < sb ? -1 : 1;
+    }
+    if (da == std::string_view::npos && db == std::string_view::npos) return 0;
+    if (da == std::string_view::npos) return -1;
+    if (db == std::string_view::npos) return 1;
+    pa = da + 1;
+    pb = db + 1;
+  }
+  return 0;
+}
+
+// 比较主次修订三元组；仅当目标边界显式声明 prerelease 且三元组相同时比较预发布标识
+int compareForRange(const ParsedSemver& cur, const ParsedSemver& bound) noexcept {
+  if (cur.major != bound.major) return cur.major < bound.major ? -1 : 1;
+  if (cur.minor != bound.minor) return cur.minor < bound.minor ? -1 : 1;
+  if (cur.patch != bound.patch) return cur.patch < bound.patch ? -1 : 1;
+  if (!bound.prerelease.empty()) return comparePrerelease(cur.prerelease, bound.prerelease);
+  return 0;
+}
+
+bool matchSingleComparator(const ParsedSemver& cur, std::string_view tok, bool& syntax_ok) {
+  if (tok == "*" || tok == "x" || tok == "X" || tok == "any") return true;
+  enum class Op { Eq, Ge, Gt, Le, Lt, Caret, Tilde };
+  Op op = Op::Eq;
+  if (tok.starts_with(">=")) { op = Op::Ge; tok.remove_prefix(2); }
+  else if (tok.starts_with("<=")) { op = Op::Le; tok.remove_prefix(2); }
+  else if (tok.starts_with(">")) { op = Op::Gt; tok.remove_prefix(1); }
+  else if (tok.starts_with("<")) { op = Op::Lt; tok.remove_prefix(1); }
+  else if (tok.starts_with("^")) { op = Op::Caret; tok.remove_prefix(1); }
+  else if (tok.starts_with("~")) { op = Op::Tilde; tok.remove_prefix(1); }
+  else if (tok.starts_with("=")) { op = Op::Eq; tok.remove_prefix(1); }
+
+  const ParsedSemver b = parseSemverSpec(tok);
+  if (!b.valid) {
+    syntax_ok = false;
+    return false;
+  }
+  if (b.wildcard_major) return true;
+  if (op == Op::Eq && (b.wildcard_minor || b.parts == 1)) return cur.major == b.major;
+  if (op == Op::Eq && (b.wildcard_patch || b.parts == 2)) return cur.major == b.major && cur.minor == b.minor;
+
+  const int cmp = compareForRange(cur, b);
+  switch (op) {
+    case Op::Eq: return cmp == 0;
+    case Op::Ge: return cmp >= 0;
+    case Op::Gt: return cmp > 0;
+    case Op::Le: return cmp <= 0;
+    case Op::Lt: return cmp < 0;
+    case Op::Caret: {
+      if (cmp < 0) return false;
+      ParsedSemver upper;
+      if (b.major > 0) { upper.major = b.major + 1; }
+      else if (b.minor > 0 || b.parts == 2) { upper.minor = b.minor + 1; }
+      else { upper.patch = b.patch + 1; }
+      return compareForRange(cur, upper) < 0;
+    }
+    case Op::Tilde: {
+      if (cmp < 0) return false;
+      ParsedSemver upper;
+      if (b.parts == 1) { upper.major = b.major + 1; }
+      else { upper.major = b.major; upper.minor = b.minor + 1; }
+      return compareForRange(cur, upper) < 0;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+SemverCompatResult evaluateSemverRange(std::string_view current_ver, std::string_view range_expr) {
+  const std::string trimmed = trimAscii(range_expr);
+  if (trimmed.empty() || trimmed == "*" || trimmed == "x" || trimmed == "X" || trimmed == "any") {
+    return {true, {}};
+  }
+  const ParsedSemver cur = parseSemverSpec(current_ver);
+  if (!cur.valid) {
+    return {false, "Invalid runtime version: " + std::string(current_ver)};
+  }
+
+  // 按 || 拆分为并集子句，任一子句中全部比较器满足即视为兼容
+  bool any_valid_clause = false;
+  size_t pos = 0;
+  while (pos <= trimmed.size()) {
+    const size_t sep = trimmed.find("||", pos);
+    const std::string clause = trimAscii(sep == std::string::npos ? std::string_view(trimmed).substr(pos)
+                                                                  : std::string_view(trimmed).substr(pos, sep - pos));
+    if (!clause.empty()) {
+      std::vector<std::string> tokens;
+      size_t i = 0;
+      while (i < clause.size()) {
+        while (i < clause.size() && (std::isspace(static_cast<unsigned char>(clause[i])) || clause[i] == ',')) ++i;
+        if (i >= clause.size()) break;
+        size_t j = i;
+        while (j < clause.size() && !std::isspace(static_cast<unsigned char>(clause[j])) && clause[j] != ',') ++j;
+        std::string tok = clause.substr(i, j - i);
+        // 合并运算符与版本号之间的空格（如 ">= 0.3.0"）
+        if ((tok == ">=" || tok == "<=" || tok == ">" || tok == "<" || tok == "=" || tok == "^" || tok == "~") &&
+            j < clause.size()) {
+          size_t k = j;
+          while (k < clause.size() && std::isspace(static_cast<unsigned char>(clause[k]))) ++k;
+          size_t k2 = k;
+          while (k2 < clause.size() && !std::isspace(static_cast<unsigned char>(clause[k2])) && clause[k2] != ',') ++k2;
+          if (k2 > k) {
+            tok += clause.substr(k, k2 - k);
+            j = k2;
+          }
+        }
+        tokens.push_back(std::move(tok));
+        i = j;
+      }
+      if (!tokens.empty()) {
+        bool clause_syntax_ok = true;
+        bool clause_match = true;
+        for (const auto& t : tokens) {
+          if (!matchSingleComparator(cur, t, clause_syntax_ok)) {
+            clause_match = false;
+            break;
+          }
+        }
+        if (clause_syntax_ok) any_valid_clause = true;
+        if (clause_syntax_ok && clause_match) return {true, {}};
+      }
+    }
+    if (sep == std::string::npos) break;
+    pos = sep + 2;
+  }
+
+  if (!any_valid_clause) {
+    return {false, "Unsupported engines.dsh range: " + trimmed};
+  }
+  return {false, "Requires DSH " + trimmed + " (current: " + std::string(current_ver) + ")"};
+}
+
+std::vector<std::string> deriveRemoteReadmeCandidateUrls(std::string_view readme_url,
+                                                         std::string_view repository_url,
+                                                         std::string_view repo_subdir) {
+  std::vector<std::string> urls;
+  const std::string direct = trimAscii(readme_url);
+  if (direct.starts_with("https://") || direct.starts_with("http://")) {
+    urls.push_back(direct);
+    return urls;
+  }
+  std::string repo = trimAscii(repository_url);
+  if (repo.starts_with("git+")) repo.erase(0, 4);
+  if (const size_t h = repo.find('#'); h != std::string::npos) repo.erase(h);
+  if (const size_t q = repo.find('?'); q != std::string::npos) repo.erase(q);
+  if (!repo.starts_with("https://") && !repo.starts_with("http://")) return urls;
+
+  const size_t scheme_end = repo.find("://");
+  const std::string_view rest = std::string_view(repo).substr(scheme_end + 3);
+  const size_t slash = rest.find('/');
+  if (slash == std::string_view::npos) return urls;
+  const std::string host = lowerAscii(rest.substr(0, slash));
+  std::string path(rest.substr(slash + 1));
+  while (!path.empty() && path.back() == '/') path.pop_back();
+
+  std::string subdir = trimAscii(repo_subdir);
+  while (!subdir.empty() && subdir.front() == '/') subdir.erase(subdir.begin());
+  while (!subdir.empty() && subdir.back() == '/') subdir.pop_back();
+  if (!subdir.empty() && !isSafeRelativeIndexPath(subdir)) subdir.clear();
+  const std::string dir_prefix = subdir.empty() ? std::string{} : (subdir + "/");
+
+  if (host == "github.com") {
+    std::string ref = "HEAD";
+    std::string slug = path;
+    if (const size_t tree_pos = path.find("/tree/"); tree_pos != std::string::npos) {
+      slug = path.substr(0, tree_pos);
+      std::string tail = path.substr(tree_pos + 6);
+      const size_t next_sl = tail.find('/');
+      if (next_sl == std::string::npos) {
+        if (!tail.empty() && isSafeGitRefToken(tail)) ref = tail;
+      } else {
+        const std::string cand_ref = tail.substr(0, next_sl);
+        const std::string cand_dir = tail.substr(next_sl + 1);
+        if (isSafeGitRefToken(cand_ref)) ref = cand_ref;
+        if (subdir.empty() && isSafeRelativeIndexPath(cand_dir)) subdir = cand_dir;
+      }
+    }
+    if (slug.size() > 4 && slug.ends_with(".git")) slug.resize(slug.size() - 4);
+    const size_t s1 = slug.find('/');
+    if (s1 != std::string::npos && slug.find('/', s1 + 1) == std::string::npos && isSafeRelativeIndexPath(slug)) {
+      const std::string dp = subdir.empty() ? std::string{} : (subdir + "/");
+      urls.push_back("https://raw.githubusercontent.com/" + slug + "/" + ref + "/" + dp + "README.md");
+      urls.push_back("https://raw.githubusercontent.com/" + slug + "/" + ref + "/" + dp + "readme.md");
+    }
+    return urls;
+  }
+
+  if (host.find("gitlab") != std::string::npos) {
+    if (const size_t dash = path.find("/-/"); dash != std::string::npos) path.erase(dash);
+    if (path.size() > 4 && path.ends_with(".git")) path.resize(path.size() - 4);
+    if (path.find('/') != std::string::npos && isSafeRelativeIndexPath(path)) {
+      urls.push_back("https://" + host + "/" + path + "/-/raw/HEAD/" + dir_prefix + "README.md");
+      urls.push_back("https://" + host + "/" + path + "/-/raw/HEAD/" + dir_prefix + "readme.md");
+    }
+  }
+  return urls;
+}
+
+RemoteReadmeResult fetchRemoteReadmeMarkdown(net::IHttpTransport& http,
+                                             const std::vector<std::string>& candidate_urls,
+                                             const std::filesystem::path& cache_dir,
+                                             int64_t ttl_ms,
+                                             std::stop_token stop) {
+  RemoteReadmeResult out;
+  for (const auto& url : candidate_urls) {
+    if (stop.stop_requested()) break;
+    if (auto cached = readFreshDiskCache(cache_dir, url, ttl_ms); cached.has_value()) {
+      if (!trimAscii(*cached).empty()) {
+        out.found = true;
+        out.markdown = std::move(*cached);
+        out.error.clear();
+        return out;
+      }
+    }
+    net::HttpRequest req;
+    req.method = "GET";
+    req.url = url;
+    req.allow_redirects = true;
+    req.block_cloud_metadata = true;
+    req.idle_timeout_ms = 15'000;
+    auto res = http.sendBuffered(req, stop, 512u * 1024u);
+    if (!res) {
+      out.error = res.error().message;
+      continue;
+    }
+    if (res->first.status_code >= 200 && res->first.status_code < 300) {
+      writeDiskCache(cache_dir, url, res->second);
+      if (!trimAscii(res->second).empty()) {
+        out.found = true;
+        out.markdown = std::move(res->second);
+        out.error.clear();
+        return out;
+      }
+    } else if (res->first.status_code != 404) {
+      out.error = "HTTP " + std::to_string(res->first.status_code);
+    }
+  }
+  return out;
 }
 
 Result<std::filesystem::path> downloadAndVerifyRemotePackage(

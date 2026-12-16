@@ -252,7 +252,10 @@ std::shared_ptr<el::dock::DockModel> DockWorkbenchState::ensureSessionModel(
   return surf ? surf->model : nullptr;
 }
 
-void DockWorkbenchState::switchSession(const std::string& session_id) {
+void DockWorkbenchState::switchSession(const std::string& session_id, std::wstring_view workspace_root) {
+  if (!workspace_root.empty()) {
+    active_workspace_root_ = std::wstring(workspace_root);
+  }
   const std::string key = session_id.empty() ? "__draft__" : session_id;
   if (key == current_session_key_ && current_surface_ && dock_model_) return;
   if (!current_session_key_.empty() && current_surface_) {
@@ -275,6 +278,21 @@ void DockWorkbenchState::switchSession(const std::string& session_id) {
     syncBuiltinTitlesInModel(*dock_model_);
     syncClosableStates();
   }
+}
+
+std::vector<std::wstring> DockWorkbenchState::takePendingRemoteRestoreFiles() {
+  std::vector<std::wstring> out;
+  out.swap(pending_remote_restore_files_);
+  return out;
+}
+
+bool DockWorkbenchState::hasLocalOpenFiles() const noexcept {
+  for (const auto& [_, tab] : open_files_) {
+    if (!tab.loading && !tab.is_remote && tab.local_preview_path == tab.path) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void DockWorkbenchState::bindDraftSession(const std::string& new_session_id) {
@@ -826,12 +844,33 @@ void DockWorkbenchState::activateLoadedFileTab(const std::wstring& key,
                                                el::dock::PaneId preferred_pane,
                                                el::dock::TabId replace_tab) {
   auto existing = open_files_.find(key);
-  if (existing == open_files_.end() && fresh_tab.has_value()) {
-    if (!fresh_tab->controller) fresh_tab->controller = el::ui::CodeEditorController::create();
-    if (fresh_tab->preview_kind == FilePreviewKind::Html && !fresh_tab->webview_ctrl) {
-      fresh_tab->webview_ctrl = el::ui::WebViewController::create();
+  if (fresh_tab.has_value()) {
+    if (existing == open_files_.end()) {
+      if (!fresh_tab->controller) fresh_tab->controller = el::ui::CodeEditorController::create();
+      if (fresh_tab->preview_kind == FilePreviewKind::Html && !fresh_tab->webview_ctrl) {
+        fresh_tab->webview_ctrl = el::ui::WebViewController::create();
+      }
+      existing = open_files_.emplace(key, std::move(*fresh_tab)).first;
+    } else {
+      // 复用已有编辑器/WebView 控制器及用户视图偏好，原地更新加载状态或内容
+      OpenFileTab& dst = existing->second;
+      const bool preserve_wrap = dst.word_wrap;
+      const bool preserve_auto = dst.auto_refresh;
+      const bool preserve_preview = (dst.preview_kind == fresh_tab->preview_kind) ? dst.preview_mode : fresh_tab->preview_mode;
+      const uint64_t next_rev = dst.reload_rev + 1;
+      auto ctrl = dst.controller ? dst.controller : el::ui::CodeEditorController::create();
+      auto wv = dst.webview_ctrl;
+      if (fresh_tab->preview_kind == FilePreviewKind::Html && !wv) {
+        wv = el::ui::WebViewController::create();
+      }
+      dst = std::move(*fresh_tab);
+      dst.controller = std::move(ctrl);
+      dst.webview_ctrl = std::move(wv);
+      dst.word_wrap = preserve_wrap;
+      dst.auto_refresh = preserve_auto;
+      dst.preview_mode = preserve_preview;
+      dst.reload_rev = next_rev;
     }
-    existing = open_files_.emplace(key, std::move(*fresh_tab)).first;
   }
   if (existing == open_files_.end() || !dock_model_) return;
 
@@ -862,9 +901,75 @@ void DockWorkbenchState::activateLoadedFileTab(const std::wstring& key,
   syncClosableStates();
   persistCurrentSessionLayout();
 
-  if (flash_line > 0) {
+  if (flash_line > 0 && tab.has_content && tab.load_failure == FileLoadFailureKind::None) {
     tab.preview_mode = false;
     if (tab.controller) tab.controller->flashLine(flash_line);
+  }
+}
+
+void DockWorkbenchState::updateFileTabInSession(const std::string& session_key,
+                                                const std::wstring& prelim_key,
+                                                const std::wstring& final_key,
+                                                const std::wstring& title,
+                                                OpenFileTab fresh_tab,
+                                                size_t flash_line) {
+  // 找到发起异步加载时所属会话的 DockModel，避免用户中途切会话后污染新会话布局
+  std::shared_ptr<SessionDockSurface> target_surf;
+  if (session_key == current_session_key_) {
+    target_surf = current_surface_;
+  } else if (auto sit = session_surfaces_.find(session_key); sit != session_surfaces_.end()) {
+    target_surf = sit->second;
+  }
+
+  // 合并或迁移 prelim_key -> final_key，保留控制器与用户视图偏好
+  auto src_it = open_files_.find(prelim_key);
+  auto dst_it = open_files_.find(final_key);
+  if (src_it == open_files_.end() && dst_it == open_files_.end()) return;
+
+  OpenFileTab* prev_ptr = (dst_it != open_files_.end()) ? &dst_it->second : &src_it->second;
+  const bool preserve_wrap = prev_ptr->word_wrap;
+  const bool preserve_auto = prev_ptr->auto_refresh;
+  const bool preserve_preview =
+      (prev_ptr->preview_kind == fresh_tab.preview_kind) ? prev_ptr->preview_mode : fresh_tab.preview_mode;
+  const uint64_t next_rev = prev_ptr->reload_rev + 1;
+  auto ctrl = prev_ptr->controller ? prev_ptr->controller : el::ui::CodeEditorController::create();
+  auto wv = prev_ptr->webview_ctrl;
+  if (fresh_tab.preview_kind == FilePreviewKind::Html && !wv) {
+    wv = el::ui::WebViewController::create();
+  }
+  fresh_tab.controller = std::move(ctrl);
+  fresh_tab.webview_ctrl = std::move(wv);
+  fresh_tab.word_wrap = preserve_wrap;
+  fresh_tab.auto_refresh = preserve_auto;
+  fresh_tab.preview_mode = preserve_preview;
+  fresh_tab.reload_rev = next_rev;
+
+  if (prelim_key != final_key && src_it != open_files_.end()) {
+    open_files_.erase(src_it);
+  }
+  auto [ins_it, _] = open_files_.insert_or_assign(final_key, std::move(fresh_tab));
+  OpenFileTab& updated = ins_it->second;
+
+  if (target_surf && target_surf->model && prelim_key != final_key) {
+    auto& dm = *target_surf->model;
+    const auto prelim_tid = dm.findContentTab(L"file", prelim_key);
+    const auto final_tid = dm.findContentTab(L"file", final_key);
+    const std::wstring_view icon_name = guessFileIconName(final_key);
+    const el::Color icon_color = guessFileIconColor(final_key);
+    if (prelim_tid.valid()) {
+      if (final_tid.valid() && final_tid != prelim_tid) {
+        dm.closeTab(prelim_tid);
+        dm.activateTab(final_tid);
+      } else {
+        dm.replaceTab(prelim_tid, L"file", final_key, title, icon_name, icon_color, true, true);
+      }
+      saveSessionSurfaceToDisk(session_key, *target_surf);
+    }
+  }
+
+  if (flash_line > 0 && updated.has_content && updated.load_failure == FileLoadFailureKind::None) {
+    updated.preview_mode = false;
+    if (updated.controller) updated.controller->flashLine(flash_line);
   }
 }
 
@@ -903,219 +1008,6 @@ bool DockWorkbenchState::updateOpenFileContent(std::wstring_view content_id, std
     return true;
   }
   return false;
-}
-
-el::dock::TabId DockWorkbenchState::openPluginTab(std::wstring_view kind,
-                                                  std::wstring_view title,
-                                                  el::dock::PaneId preferred_pane,
-                                                  el::dock::TabId replace_tab) {
-  if (!dock_model_ || kind.empty()) return {};
-  const std::wstring k(kind);
-  const std::wstring lbl = title.empty() ? k : std::wstring(title);
-  if (auto existing = dock_model_->findContentTab(k, k); existing.valid()) {
-    flashIfAlreadyVisible(*dock_model_, existing);
-    dock_model_->activateTab(existing);
-    if (replace_tab.valid() && replace_tab != existing) {
-      if (const auto* rt = dock_model_->findTab(replace_tab); rt && rt->kind == L"guide") {
-        dock_model_->closeTab(replace_tab);
-      }
-    }
-    syncClosableStates();
-    persistCurrentSessionLayout();
-    return existing;
-  }
-  if (!replace_tab.valid()) replace_tab = findActiveGuideInPane(preferred_pane);
-  // 为内置及外部插件页签选择已注册的 elcpp 矢量图标名，避免未知名称回退成黑块
-  std::wstring_view icon_name = L"package";
-  if (k == L"timeline") icon_name = L"list";
-  else if (k == L"forge") icon_name = L"git-pull-request";
-  else if (k == L"worktree") icon_name = L"git-branch";
-  else if (k == L"agent_terminals") icon_name = L"terminal";
-  else if (k == L"inspector") icon_name = L"activity";
-  el::dock::TabId tid = replace_tab.valid()
-                            ? dock_model_->replaceTab(replace_tab, k, k, lbl, icon_name, {}, true, false)
-                            : dock_model_->openContent(k, k, lbl, icon_name, true, false, preferred_pane, true);
-  dock_model_->activateTab(tid);
-  syncClosableStates();
-  persistCurrentSessionLayout();
-  return tid;
-}
-
-el::dock::TabId DockWorkbenchState::openForgeReviewTab(std::wstring_view pr_url,
-                                                       std::wstring title,
-                                                       el::dock::PaneId preferred_pane) {
-  if (!dock_model_ || pr_url.empty()) return {};
-  const std::wstring cid = pr_url.starts_with(L"url:") ? std::wstring(pr_url) : (L"url:" + std::wstring(pr_url));
-  std::wstring lbl = std::move(title);
-  if (lbl.empty()) {
-    const std::wstring_view raw = std::wstring_view(cid).substr(4);
-    const size_t slash = raw.find_last_of(L'/');
-    lbl = (slash != std::wstring_view::npos && slash + 1 < raw.size())
-              ? (L"PR #" + std::wstring(raw.substr(slash + 1)))
-              : builtinTitle(L"PR 评审", L"PR Review");
-  }
-  if (auto existing = dock_model_->findContentTab(L"forge-review", cid); existing.valid()) {
-    flashIfAlreadyVisible(*dock_model_, existing);
-    dock_model_->activateTab(existing);
-    return existing;
-  }
-  const auto replace_tab = findActiveGuideInPane(preferred_pane);
-  el::dock::TabId tid =
-      replace_tab.valid()
-          ? dock_model_->replaceTab(replace_tab, L"forge-review", cid, lbl, L"git-pull-request", {}, true, true)
-          : dock_model_->openContent(L"forge-review", cid, lbl, L"git-pull-request", true, true, preferred_pane, true);
-  dock_model_->activateTab(tid);
-  syncClosableStates();
-  persistCurrentSessionLayout();
-  return tid;
-}
-
-el::dock::TabId DockWorkbenchState::openSessionTab(std::string_view session_id,
-                                                   std::wstring title,
-                                                   el::dock::PaneId preferred_pane) {
-  if (!dock_model_ || session_id.empty()) return {};
-  const std::wstring cid = utf::utf8ToWide(session_id);
-  const std::wstring lbl = title.empty() ? cid : std::move(title);
-  if (auto existing = dock_model_->findContentTab(L"session", cid); existing.valid()) {
-    flashIfAlreadyVisible(*dock_model_, existing);
-    dock_model_->activateTab(existing);
-    return existing;
-  }
-  const auto replace_tab = findActiveGuideInPane(preferred_pane);
-  el::dock::TabId tid =
-      replace_tab.valid()
-          ? dock_model_->replaceTab(replace_tab, L"session", cid, lbl, L"message-square",
-                                    kBrowserIconColor, true, true)
-          : dock_model_->openContent(L"session", cid, lbl, L"message-square", true, true,
-                                     preferred_pane, true, kBrowserIconColor);
-  dock_model_->activateTab(tid);
-  syncClosableStates();
-  persistCurrentSessionLayout();
-  return tid;
-}
-
-el::dock::TabId DockWorkbenchState::openScheduleTaskTab(std::string_view task_id,
-                                                        std::wstring title,
-                                                        el::dock::PaneId preferred_pane) {
-  if (!dock_model_ || task_id.empty()) return {};
-  const std::wstring cid = utf::utf8ToWide(task_id);
-  const std::wstring lbl = title.empty() ? builtinTitle(L"自动化任务", L"Automation") : std::move(title);
-  if (auto existing = dock_model_->findContentTab(L"schedule-task", cid); existing.valid()) {
-    dock_model_->updateTabMeta(existing, lbl);
-    flashIfAlreadyVisible(*dock_model_, existing);
-    dock_model_->activateTab(existing);
-    return existing;
-  }
-  const auto replace_tab = findActiveGuideInPane(preferred_pane);
-  el::dock::TabId tid =
-      replace_tab.valid()
-          ? dock_model_->replaceTab(replace_tab, L"schedule-task", cid, lbl, L"clock", {}, true, true)
-          : dock_model_->openContent(L"schedule-task", cid, lbl, L"clock", true, true, preferred_pane, true);
-  dock_model_->activateTab(tid);
-  syncClosableStates();
-  persistCurrentSessionLayout();
-  return tid;
-}
-
-bool DockWorkbenchState::closeScheduleTaskTab(std::string_view task_id) {
-  if (task_id.empty()) return false;
-  const std::wstring cid = utf::utf8ToWide(task_id);
-  bool closed_any = false;
-  for (auto& [sid_key, surf] : session_surfaces_) {
-    if (!surf || !surf->model) continue;
-    for (auto tid = surf->model->findContentTab(L"schedule-task", cid); tid.valid();
-         tid = surf->model->findContentTab(L"schedule-task", cid)) {
-      const el::dock::DockTab* t = surf->model->findTab(tid);
-      if (!t) break;
-      const el::dock::DockTab snap = *t;
-      if (!surf->model->closeTab(snap.id)) break;
-      if (surf == current_surface_) {
-        handleTabClosed(snap);
-      } else {
-        if (countDockedTabs(*surf->model) == 0) {
-          surf->expanded = false;
-          surf->fullscreen = false;
-        }
-        saveSessionSurfaceToDisk(sid_key, *surf);
-      }
-      closed_any = true;
-    }
-  }
-  return closed_any;
-}
-
-void DockWorkbenchState::updateScheduleTaskTabTitle(std::string_view task_id, std::wstring title) {
-  if (task_id.empty() || title.empty()) return;
-  const std::wstring cid = utf::utf8ToWide(task_id);
-  for (auto& [_, surf] : session_surfaces_) {
-    if (!surf || !surf->model) continue;
-    if (auto tid = surf->model->findContentTab(L"schedule-task", cid); tid.valid()) {
-      surf->model->updateTabMeta(tid, title);
-    }
-  }
-}
-
-bool DockWorkbenchState::floatActiveTab() {
-  if (!dock_model_) return false;
-  const auto* pane = dock_model_->findPane(dock_model_->state().focusedPane);
-  if (!pane || !pane->activeTab.valid()) return false;
-  const el::Rect rect{220.f, 96.f, 760.f, 560.f};
-  const bool ok = dock_model_->floatTab(pane->activeTab, rect);
-  if (ok) {
-    syncClosableStates();
-    persistCurrentSessionLayout();
-  }
-  return ok;
-}
-
-el::dock::TabId DockWorkbenchState::openCompactionPreviewTab(CompactionPreviewTab data,
-                                                             el::dock::PaneId preferred_pane) {
-  if (!dock_model_) return {};
-  if (data.tab_key.empty()) data.tab_key = L"compact-" + std::to_wstring(next_instance_id_++);
-  const std::wstring cid = data.tab_key;
-  const std::wstring title = data.title.empty() ? builtinTitle(L"压缩摘要", L"Compaction") : data.title;
-  compaction_tabs_[cid] = std::move(data);
-  if (auto existing = dock_model_->findContentTab(L"compaction", cid); existing.valid()) {
-    flashIfAlreadyVisible(*dock_model_, existing);
-    dock_model_->activateTab(existing);
-    return existing;
-  }
-  const auto replace_tab = findActiveGuideInPane(preferred_pane);
-  el::dock::TabId tid = replace_tab.valid()
-                            ? dock_model_->replaceTab(replace_tab, L"compaction", cid, title, L"file-text",
-                                                      kBrowserIconColor, true, true)
-                            : dock_model_->openContent(L"compaction", cid, title, L"file-text", true, true,
-                                                       preferred_pane, true, kBrowserIconColor);
-  syncClosableStates();
-  return tid;
-}
-
-el::dock::TabId DockWorkbenchState::openTurnDiffReviewTab(TurnDiffReviewTab data,
-                                                          el::dock::PaneId preferred_pane) {
-  if (!dock_model_) return {};
-  if (data.tab_key.empty()) data.tab_key = L"diff-turn-" + std::to_wstring(data.turn);
-  const std::wstring cid = data.tab_key;
-  const std::wstring title = english_ ? (L"Changes · Turn " + std::to_wstring(data.turn))
-                                      : (L"变更审查 · 第 " + std::to_wstring(data.turn) + L" 轮");
-  // 若该轮审查页签已存在，保留用户当前选择的并排/行内与折行视图模式
-  if (auto it = diff_review_tabs_.find(cid); it != diff_review_tabs_.end()) {
-    data.side_by_side = it->second.side_by_side;
-    data.word_wrap = it->second.word_wrap;
-  }
-  diff_review_tabs_[cid] = std::move(data);
-  if (auto existing = dock_model_->findContentTab(L"turn_diff", cid); existing.valid()) {
-    flashIfAlreadyVisible(*dock_model_, existing);
-    dock_model_->activateTab(existing);
-    return existing;
-  }
-  const auto replace_tab = findActiveGuideInPane(preferred_pane);
-  el::dock::TabId tid = replace_tab.valid()
-                            ? dock_model_->replaceTab(replace_tab, L"turn_diff", cid, title, L"git-compare",
-                                                      kFilesIconColor, true, true)
-                            : dock_model_->openContent(L"turn_diff", cid, title, L"git-compare", true, true,
-                                                       preferred_pane, true, kFilesIconColor);
-  syncClosableStates();
-  return tid;
 }
 
 }  // namespace dsh::ui

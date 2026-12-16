@@ -518,11 +518,29 @@ void testRealDesktopWin32UiaWgcAndInput(const std::filesystem::path& save_shot_p
       "s-win32", &gate);
   CHECK(blocked_res.is_error && blocked_res.output.find("SYSTEM_INPUT_BLOCKED") != std::string::npos);
 
-  // 允许系统键鼠输入（block_system_input=false）后验证 send_key_event：前景激活态测试按住提醒与释放，非活跃桌面态测试 FOREGROUND_REQUIRED 护栏
+  // 允许系统键鼠输入（block_system_input=false）后：先验证拒绝系统键鼠二次审批返回 SYSTEM_INPUT_DENIED
   CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", false}}).ok());
+  {
+    MockInteractionGate deny_gate;
+    deny_gate.reply_label = "拒绝 / Deny";
+    auto deny_app = h.callCua({{"action", "get_app"}, {"selector", target_exe}}, "s-win32-deny", &deny_gate);
+    CHECK(!deny_app.is_error);
+    if (!deny_app.is_error) {
+      const std::string deny_handle = nlohmann::json::parse(deny_app.output).value("app_handle", std::string{});
+      auto denied_res = h.callCua(
+          {{"action", "send_key_event"}, {"app_handle", deny_handle}, {"window_id", wid}, {"key", "Shift"}, {"direction", "down"}},
+          "s-win32-deny", &deny_gate);
+      CHECK(denied_res.is_error && denied_res.output.find("SYSTEM_INPUT_DENIED") != std::string::npos);
+      CHECK(deny_gate.ask_count == 1);
+    }
+  }
+
+  // 将 mock 回复切为「允许（本次会话）/ Allow for this session」放行系统键鼠二次审批，验证后续按住提醒/前景护栏逻辑
+  gate.reply_label = "允许（本次会话）/ Allow for this session";
   auto hold_res = h.callCua(
       {{"action", "send_key_event"}, {"app_handle", handle}, {"window_id", wid}, {"key", "Shift"}, {"direction", "down"}},
       "s-win32", &gate);
+  CHECK(gate.ask_count == 1);
   if (activated) {
     CHECK(!hold_res.is_error);
     CHECK(!hold_res.deferred_messages.empty() &&

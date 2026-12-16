@@ -1,7 +1,6 @@
 #include "ui/views/shell/shell_views.h"
 
 #include "base/time_utils.h"
-#include "el/gfx/svg_doc.h"
 #include "ui/theme/dsh_theme.h"
 #include "ui/theme/motion_primitives.h"
 #include "ui/theme/shortcut_catalog.h"
@@ -30,7 +29,7 @@ constexpr uint64_t fnv1a64(std::string_view s) noexcept {
   return h;
 }
 
-// 全局导航行（对齐原版 SidebarRoot .panelRow：32px 高、12px 圆角、14px 常规主字色、6px 间距，28x28 取消固定钮）
+// 全局导航行（32px 高、12px 圆角、14px 常规主字色、6px 间距与 28x28 取消固定钮）
 void renderSidebarNavRow(const std::shared_ptr<AppController>& ctrl,
                          const DshPalette& pal,
                          DshIcon icon,
@@ -82,7 +81,7 @@ void renderSidebarNavRow(const std::shared_ptr<AppController>& ctrl,
         tp.ellipsis = true;
         el::ui::Text(tp, el::Mod().growWeight(1.f));
 
-        // 对齐原版：除固定常驻的「插件」外，悬停时右侧浮现 28×28 无底色取消固定按钮（14px 图标）
+        // 除固定常驻的「插件」外，悬停时右侧浮现 28×28 无底色取消固定按钮（14px 图标）
         if (is_hover && !unpin_panel_id.empty()) {
           el::ui::Key(0x554E504Eu, [&]() {
             renderDshTooltip(
@@ -99,7 +98,7 @@ void renderSidebarNavRow(const std::shared_ptr<AppController>& ctrl,
       });
 }
 
-// 静默滚动条追踪状态（对齐原版 SidebarRoot .quietBars：移入瞬显，移出停留 500ms 后 200ms 线性淡出；下拉展开时保持可见）
+// 静默滚动条追踪状态（移入瞬显，移出停留 500ms 后 200ms 线性淡出；下拉展开时保持可见）
 struct QuietBarTracker : std::enable_shared_from_this<QuietBarTracker> {
   bool visible = false;
   bool pointer_inside = false;
@@ -159,7 +158,7 @@ struct QuietBarTracker : std::enable_shared_from_this<QuietBarTracker> {
   }
 };
 
-// 左侧底部账号菜单入口（对齐原版 AccountMenu：三项无分割线、动态设置快捷键、未登录态不拉满整栏）
+// 左侧底部账号菜单入口（三项无分割线、动态设置快捷键、未登录态不拉满整栏）
 void renderAccountMenuDropdown(const std::shared_ptr<AppController>& ctrl,
                                const DshPalette& pal,
                                const std::shared_ptr<QuietBarTracker>& quiet_bar,
@@ -276,7 +275,7 @@ void renderAccountMenuDropdown(const std::shared_ptr<AppController>& ctrl,
       el::Mod().fillMaxWidth());
 }
 
-// 顶部居中深色悬浮 Toast 表面绘制（对齐原版 Toast.module.css：明暗双主题统一深色胶囊 + lv3 投影）
+// 顶部居中深色悬浮 Toast 表面绘制（明暗双主题统一深色胶囊 + lv3 投影）
 struct FloatingToastVisual : el::VisualBase {
   el::Color bg;
   float radius = 16.f;
@@ -437,7 +436,7 @@ void renderFloatingToastOverlay(const std::shared_ptr<AppController>& ctrl, cons
       tp.maxLines = 2;
       el::ui::Text(tp);
 
-      // 对齐原版 Toast.tsx：归档通知采用中性无图标胶囊，文案拼接「会话已归档，可 [撤销] 或 [筛选已归档会话]」，双操作同为 #7AAAFF
+      // 归档通知采用中性无图标胶囊，文案拼接「会话已归档，可 [撤销] 或 [筛选已归档会话]」，双操作同为 #7AAAFF
       const el::TokenId action_tok = hoverCardActionToken();
       if (!toast.undo_archive_session_id.empty()) {
         el::ui::Row(
@@ -590,7 +589,7 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
             },
             [&]() { renderBrandWordmark(20.f, pal.text_primary, pal.bg_sidebar); });
 
-        // 2) 38px 抬起圆角胶囊按钮行：「新会话」+ 可选「DeepSeek 会话导入」图标按钮
+        // 2) 38px 抬起圆角胶囊「新会话」按钮行
         el::ui::Row(
             el::Mod().fillMaxWidth().padding(4.f, 2.f, 4.f, 6.f).gapSize(6.f).alignItems(el::Align::Center),
             [&]() {
@@ -659,54 +658,9 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
                           });
                     }
                   });
-
-              if (ctrl->pluginManager().isActive("deepseek-chat-import")) {
-                el::ui::Key(0x494D5042u, [&]() {
-                  static constexpr std::string_view kUploadSvg =
-                      R"(<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">)"
-                      R"(<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>)"
-                      R"(<polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>)";
-                  renderDshTooltip(
-                      ctrl->tr(L"导入 DeepSeek 官网对话", L"Import DeepSeek chats"),
-                      el::Placement::BelowCenter,
-                      [&]() {
-                        renderHoverSurface(
-                            el::LayoutKind::Row,
-                            el::Mod()
-                                .fixedWidth(38.f)
-                                .fixedHeight(38.f)
-                                .alignItems(el::Align::Center)
-                                .justifyContent(el::Justify::Center)
-                                .cursorShape(el::CursorShape::Hand),
-                            pal.bg_elevated_btn, pal.bg_elevated_btn_hover, 12.f, pal.border_card, 1.f,
-                            [ctrl](el::Event& ev) {
-                              if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                                ctrl->uiPluginHost().openChatImportModal();
-                                ev.stop();
-                                return true;
-                              }
-                              return false;
-                            },
-                            [&]() {
-                              el::ui::PaintBoxProps upb;
-                              const el::Color ic_col = pal.text_primary;
-                              upb.paint = [ic_col](el::Canvas& cv, const el::Rect& r) {
-                                static el::SvgDocument doc = []() {
-                                  el::SvgDocument d;
-                                  el::SvgDocument::parse(kUploadSvg, &d);
-                                  return d;
-                                }();
-                                doc.paint(cv, r, ic_col, true);
-                              };
-                              el::ui::PaintBox(upb, el::Mod().fixedWidth(15.5f).fixedHeight(15.5f));
-                            });
-                      },
-                      {}, 350);
-                });
-              }
             });
 
-        // 3+4) 共享滚动交接区（对齐原版 scroll-handoff.ts：同步切分滚轮像素给顶部导航区和下方列表，跨边界零丢帧）
+        // 3+4) 共享滚动交接区（同步切分滚轮像素给顶部导航区和下方列表，跨边界零丢帧）
         el::ui::Column(
             el::Mod().fillMaxWidth().growWeight(1.f).clipContent(),
             [handoff](el::Event& ev) {
@@ -764,7 +718,7 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
                     });
                   }
 
-                  // 「更多」下拉菜单：按值捕获项元数据，固定 288px 宽对齐原版 .moreMenu，并保留 SSH/Dock 扩展入口
+                  // 「更多」下拉菜单：按值捕获项元数据，固定 288px 宽，包含内置插件与 SSH/Dock 扩展入口
                   struct MoreItemMeta {
                     DshIcon icon = DshIcon::Puzzle;
                     std::string repin_panel_id;
@@ -798,7 +752,7 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
                                         std::wstring(ctrl->tr(L"创建你的插件", L"Create your plugin"))});
                   (*more_meta)[L"create_plugin"] = {DshIcon::PlusThin, {}};
 
-                  // 保留的 DSH-N 快捷扩展入口（以分隔线与原版插件区清晰区分）
+                  // 快捷扩展入口（以分隔线与插件面板区清晰区分）
                   more_items.push_back({L"ssh_hosts",
                                         std::wstring(ctrl->tr(L"管理 SSH 远程主机", L"Manage SSH remote hosts")),
                                         {}, false, true});

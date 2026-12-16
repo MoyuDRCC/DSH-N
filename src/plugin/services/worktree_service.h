@@ -25,6 +25,12 @@ struct WorktreeBindingInfo {
   bool created = false;
 };
 
+struct WorktreeBranchOption {
+  std::string name;
+  bool is_current = false;
+  bool is_remote = false;
+};
+
 struct WorktreeSnapshot {
   bool busy = false;
   std::unordered_map<std::string, WorktreeBindingInfo> by_session;
@@ -48,6 +54,24 @@ public:
                                   std::function<void(Result<WorktreeBindingInfo>)> on_done) = 0;
   virtual void exitWorktreeAsync(std::string_view session_id,
                                  std::function<void(Result<WorktreeBindingInfo>)> on_done) = 0;
+  // 枚举工作区候选基线分支（本地分支 + origin/* 远程分支，当前分支排首位）
+  virtual Result<std::vector<WorktreeBranchOption>> listCandidateBranches(
+      std::string_view workspace_utf8) const = 0;
+  // 按指定基线分支与可选自定义分支名创建隔离工作树
+  virtual Result<WorktreeBindingInfo> createWorktreeWithOptions(
+      std::string_view session_id,
+      std::string_view workspace_utf8,
+      std::string_view base_branch,
+      std::string_view custom_branch_name) = 0;
+  virtual void listCandidateBranchesAsync(
+      std::string_view workspace_utf8,
+      std::function<void(Result<std::vector<WorktreeBranchOption>>)> on_done) = 0;
+  virtual void createWorktreeWithOptionsAsync(
+      std::string_view session_id,
+      std::string_view workspace_utf8,
+      std::string_view base_branch,
+      std::string_view custom_branch_name,
+      std::function<void(Result<WorktreeBindingInfo>)> on_done) = 0;
   virtual void restoreSessionRecords(
       std::string_view session_id,
       const std::vector<std::pair<std::string, nlohmann::json>>& records) = 0;

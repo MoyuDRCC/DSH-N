@@ -8,7 +8,9 @@
 #include "base/utf.h"
 #include "compat/paths.h"
 #include "compat/session_store.h"
+#include "exec/runtime/persistent_shell.h"
 #include "plugin/services/forge_service.h"
+#include "plugin/services/session_ext_services.h"
 
 #include <chrono>
 #include <filesystem>
@@ -83,9 +85,28 @@ void AppController::persistDockLayout() {
 }
 
 void AppController::pollLocalOpenFilesExternalChanges() {
-  if (dock_state_.pollLocalOpenFilesExternalChanges()) {
+  if (dock_state_.pollLocalOpenFilesExternalChanges(world_.get())) {
     notifyUiChanged();
   }
+}
+
+void AppController::ensureLocalFilePollLoop() {
+  if (local_file_poll_armed_) return;
+  local_file_poll_armed_ = true;
+  // 以轻量 1s 定时循环驱动本地打开文件外部修改/删除/恢复侦测，窗口完全空闲时也能即时更新
+  auto schedule_next = std::make_shared<std::function<void()>>();
+  std::weak_ptr<AppController> weak = weak_from_this();
+  *schedule_next = [weak, schedule_next]() {
+    el::postDelayed(1.0, [weak, schedule_next]() {
+      auto self = weak.lock();
+      if (!self) return;
+      if (self->dock_state_.hasLocalOpenFiles()) {
+        self->pollLocalOpenFilesExternalChanges();
+      }
+      (*schedule_next)();
+    });
+  };
+  (*schedule_next)();
 }
 
 void AppController::setPreferredShell(std::wstring shell_kind) {
@@ -190,13 +211,26 @@ void AppController::splitDockPane(el::dock::PaneId pane_id) {
 
 void AppController::handleDockTabClosed(const el::dock::DockTab& tab) {
   std::string closed_side_sid;
+  std::string closed_agent_tid;
   if (tab.kind == L"session" && !tab.contentId.empty()) {
     const std::wstring_view raw = tab.contentId.starts_with(L"session:")
                                       ? std::wstring_view(tab.contentId).substr(8)
                                       : std::wstring_view(tab.contentId);
     closed_side_sid = utf::wideToUtf8(raw);
+  } else if (tab.kind == L"terminal" && !tab.contentId.empty()) {
+    if (const auto* st = dock_state_.findTerminal(tab.contentId); st && !st->agent_term_id.empty()) {
+      closed_agent_tid = st->agent_term_id;
+    }
   }
   dock_state_.handleTabClosed(tab);
+  if (!closed_agent_tid.empty()) {
+    // 插件停用后服务句柄不可用时直接回退关闭底层持久 Shell，防止 ConPTY 孤儿进程泄漏
+    if (auto svc = plugin_mgr_ ? plugin_mgr_->services().get<plugin::PersistentTerminalService>() : nullptr) {
+      svc->closeFromUi(closed_agent_tid);
+    } else {
+      (void)exec::PersistentShellManager::shared().closeSession(closed_agent_tid);
+    }
+  }
   if (!closed_side_sid.empty()) {
     archiveUnusedSidechatIfClosed(closed_side_sid);
   }
@@ -206,17 +240,31 @@ void AppController::handleDockTabClosed(const el::dock::DockTab& tab) {
 
 void AppController::closeActiveDockTab() {
   std::string closing_side_sid;
+  std::string closing_agent_tid;
   if (auto dm = dock_state_.dockModel()) {
     if (const auto* pane = dm->findPane(dm->state().focusedPane); pane && pane->activeTab.valid()) {
-      if (const auto* t = dm->findTab(pane->activeTab); t && t->kind == L"session" && !t->contentId.empty()) {
-        const std::wstring_view raw = t->contentId.starts_with(L"session:")
-                                          ? std::wstring_view(t->contentId).substr(8)
-                                          : std::wstring_view(t->contentId);
-        closing_side_sid = utf::wideToUtf8(raw);
+      if (const auto* t = dm->findTab(pane->activeTab)) {
+        if (t->kind == L"session" && !t->contentId.empty()) {
+          const std::wstring_view raw = t->contentId.starts_with(L"session:")
+                                            ? std::wstring_view(t->contentId).substr(8)
+                                            : std::wstring_view(t->contentId);
+          closing_side_sid = utf::wideToUtf8(raw);
+        } else if (t->kind == L"terminal" && !t->contentId.empty()) {
+          if (const auto* st = dock_state_.findTerminal(t->contentId); st && !st->agent_term_id.empty()) {
+            closing_agent_tid = st->agent_term_id;
+          }
+        }
       }
     }
   }
   if (isDockVisibleOnCurrentPage() && dock_state_.closeActiveTab()) {
+    if (!closing_agent_tid.empty()) {
+      if (auto svc = plugin_mgr_ ? plugin_mgr_->services().get<plugin::PersistentTerminalService>() : nullptr) {
+        svc->closeFromUi(closing_agent_tid);
+      } else {
+        (void)exec::PersistentShellManager::shared().closeSession(closing_agent_tid);
+      }
+    }
     if (!closing_side_sid.empty()) archiveUnusedSidechatIfClosed(closing_side_sid);
     if (!dock_state_.isExpanded()) dock_focused_ = false;
     notifyUiChanged();
@@ -259,7 +307,10 @@ bool AppController::canFindInActiveDockFile() const noexcept {
   const el::dock::DockTab* tab = dm->findTab(pane->activeTab);
   if (!tab || tab->kind != L"file") return false;
   const OpenFileTab* ft = dock_state_.findOpenFile(tab->contentId);
-  if (!ft || !ft->controller) return false;
+  if (!ft || !ft->controller || !ft->has_content || ft->loading ||
+      ft->load_failure != FileLoadFailureKind::None) {
+    return false;
+  }
   if (ft->preview_kind == FilePreviewKind::Code) return true;
   if (ft->preview_kind == FilePreviewKind::Markdown || ft->preview_kind == FilePreviewKind::Html ||
       ft->preview_kind == FilePreviewKind::Spreadsheet) {
@@ -291,10 +342,6 @@ void AppController::openWorkspaceFileInDock(std::wstring_view rel_or_abs_path,
                                             size_t flash_line,
                                             el::dock::PaneId preferred_pane,
                                             el::dock::TabId replace_tab) {
-  if (world_ && world_->isRemote()) {
-    status_banner_ = std::wstring(tr(L"正在通过 SFTP 读取远端文件…", L"Loading remote file via SFTP…"));
-    notifyUiChanged();
-  }
   std::weak_ptr<AppController> weak_self = shared_from_this();
   dock_state_.openWorkspaceFileAsync(
       pool_, world_, rel_or_abs_path, flash_line, preferred_pane, makeSafePostUi(),
@@ -308,9 +355,6 @@ void AppController::openWorkspaceFileInDock(std::wstring_view rel_or_abs_path,
           self->active_page_ = MainPage::Chat;
           self->dock_state_.setExpanded(true);
           self->dock_focused_ = true;
-          if (self->world_ && self->world_->isRemote()) {
-            self->status_banner_ = std::wstring(self->tr(L"就绪", L"Ready"));
-          }
         }
         self->notifyUiChanged();
       },
@@ -324,12 +368,10 @@ void AppController::reloadOpenFileInDock(std::wstring_view content_id) {
       [weak_self](Result<void> res) {
         auto self = weak_self.lock();
         if (!self) return;
-        if (!res) {
-          self->status_banner_ = std::wstring(self->tr(L"刷新文件失败: ", L"Failed to reload file: ")) +
-                                 utf::utf8ToWide(res.error().message);
-        }
+        (void)res;
         self->notifyUiChanged();
       });
+  notifyUiChanged();
 }
 
 void AppController::toggleOpenFilePreviewMode(std::wstring_view content_id) {
@@ -393,6 +435,20 @@ void AppController::ensureTerminalStarted(std::wstring_view content_id) {
 }
 
 void AppController::restartTerminal(std::wstring_view content_id) {
+  if (auto* st = dock_state_.findTerminal(content_id); st && !st->agent_term_id.empty()) {
+    const std::string old_tid = std::move(st->agent_term_id);
+    st->agent_term_id.clear();
+    st->agent_owner_session_id.clear();
+    st->agent_display_name.clear();
+    st->agent_user_controlled = false;
+    st->agent_released = false;
+    st->shell_kind = dock_state_.preferredShell();
+    if (auto svc = plugin_mgr_ ? plugin_mgr_->services().get<plugin::PersistentTerminalService>() : nullptr) {
+      svc->closeFromUi(old_tid);
+    } else {
+      (void)exec::PersistentShellManager::shared().closeSession(old_tid);
+    }
+  }
   dock_state_.restartTerminal(content_id, makeSafePostUi());
   notifyUiChanged();
 }
@@ -609,6 +665,163 @@ void AppController::bindLiveBackgroundSessionIfActive(const std::string& session
 
   attachRunStreamObserver(run, live, /*use_incremental_tail=*/false, 0, false);
   syncActiveViewportFromRun(run);
+}
+
+// ---- DockWorkbenchState Agent 持久终端真实交互页签接入 ----
+
+TerminalTabState* DockWorkbenchState::openAgentTerminalTab(
+    std::string_view owner_session_id,
+    std::string_view term_id,
+    std::wstring title,
+    std::wstring working_dir,
+    std::function<void(std::string_view bytes)> on_user_input,
+    bool* out_newly_opened) {
+  if (out_newly_opened) *out_newly_opened = false;
+  if (term_id.empty()) return nullptr;
+
+  const std::wstring cid = utf::utf8ToWide(term_id);
+  const std::string key = owner_session_id.empty() ? current_session_key_ : std::string(owner_session_id);
+  auto surf = ensureSessionSurface(key);
+  auto model = surf ? surf->model : nullptr;
+  if (!model) return nullptr;
+
+  if (auto* existing = findTerminal(cid)) {
+    if (const auto tid = model->findContentTab(L"terminal", cid); tid.valid()) {
+      model->activateTab(tid);
+    }
+    return existing;
+  }
+
+  auto st = std::make_unique<TerminalTabState>();
+  st->content_id = cid;
+  st->agent_term_id = std::string(term_id);
+  st->agent_owner_session_id = key;
+  st->agent_display_name = title;
+  st->shell_kind = L"agent";
+  st->working_dir = std::move(working_dir);
+  st->started = true;
+  st->exited = false;
+  st->agent_user_controlled = false;
+  st->agent_released = false;
+
+  // PersistentShell 输出统一为 \n 换行，开启 convertEol 以保证真终端行首对齐
+  el::terminal::TerminalOptions opt;
+  opt.convertEol = true;
+  st->model = std::make_shared<el::terminal::TerminalModel>(opt);
+
+  std::weak_ptr<bool> weak_alive = alive_token_;
+  st->model->setOnData([this, weak_alive, cid, on_input = std::move(on_user_input)](std::string_view bytes) {
+    if (weak_alive.expired() || bytes.empty()) return;
+    auto* cur = findTerminal(cid);
+    if (!cur || cur->exited) return;
+    // 用户在关联的 Agent 终端页签内直接键入时，自动接管控制权并把原始按键转发至底层 PTY
+    if (!cur->agent_released && !cur->agent_user_controlled) {
+      cur->agent_user_controlled = true;
+      el::requestCompose();
+    }
+    if (on_input) on_input(bytes);
+  });
+
+  TerminalTabState* raw = st.get();
+  terminals_[cid] = std::move(st);
+
+  constexpr el::Color kAgentTerminalIconColor{0xFF3B82F6u};
+  const std::wstring tab_title = title.empty() ? cid : title;
+  el::dock::TabId replace_tid;
+  if (const auto* focused = model->findPane(model->state().focusedPane)) {
+    if (const auto* tab = model->findTab(focused->activeTab); tab && tab->kind == L"guide") {
+      replace_tid = tab->id;
+    }
+  }
+  el::dock::TabId tid =
+      replace_tid.valid()
+          ? model->replaceTab(replace_tid, L"terminal", cid, tab_title, L"terminal",
+                              kAgentTerminalIconColor, true, true)
+          : model->openContent(L"terminal", cid, tab_title, L"terminal", true, true, {}, true,
+                               kAgentTerminalIconColor);
+  model->activateTab(tid);
+
+  if (key == current_session_key_) {
+    syncClosableStates();
+    persistCurrentSessionLayout();
+  } else if (surf) {
+    saveSessionSurfaceToDisk(key, *surf);
+  }
+  if (out_newly_opened) *out_newly_opened = true;
+  return raw;
+}
+
+void DockWorkbenchState::appendAgentTerminalOutput(std::string_view term_id, std::string_view chunk) {
+  if (term_id.empty() || chunk.empty()) return;
+  auto* st = findTerminal(utf::utf8ToWide(term_id));
+  if (!st || !st->model) return;
+  st->model->write(chunk);
+  el::requestRedraw();
+}
+
+void DockWorkbenchState::updateAgentTerminalState(std::string_view term_id,
+                                                  bool user_controlled,
+                                                  bool alive,
+                                                  int exit_code) {
+  if (term_id.empty()) return;
+  auto* st = findTerminal(utf::utf8ToWide(term_id));
+  if (!st) return;
+  if (!st->agent_released) {
+    st->agent_user_controlled = user_controlled;
+  }
+  if (!alive && !st->exited) {
+    st->exited = true;
+    st->exit_code = exit_code;
+    if (st->model) {
+      st->model->write("\r\n[Process exited with code " + std::to_string(exit_code) + "]\r\n");
+    }
+  }
+  el::requestCompose();
+}
+
+void DockWorkbenchState::markAgentTerminalReleased(std::string_view term_id) {
+  if (term_id.empty()) return;
+  auto* st = findTerminal(utf::utf8ToWide(term_id));
+  if (!st) return;
+  st->agent_released = true;
+  st->agent_user_controlled = true;
+  el::requestCompose();
+}
+
+void DockWorkbenchState::closeAgentTerminalTab(std::string_view term_id) {
+  if (term_id.empty()) return;
+  const std::wstring cid = utf::utf8ToWide(term_id);
+  if (const auto* st = findTerminal(cid); st && st->agent_released) return;
+
+  for (auto& [sid_key, surf] : session_surfaces_) {
+    if (!surf || !surf->model) continue;
+    if (const auto tid = surf->model->findContentTab(L"terminal", cid); tid.valid()) {
+      surf->model->closeTab(tid);
+      if (countDockedTabs(*surf->model) == 0) {
+        surf->expanded = false;
+        surf->fullscreen = false;
+      }
+      if (sid_key == current_session_key_) {
+        syncClosableStates();
+        persistCurrentSessionLayout();
+      } else {
+        saveSessionSurfaceToDisk(sid_key, *surf);
+      }
+    }
+  }
+  if (!isContentReferencedInAnySession(L"terminal", cid)) {
+    terminals_.erase(cid);
+  }
+  el::requestCompose();
+}
+
+std::shared_ptr<el::dock::DockModel> DockWorkbenchState::findSessionDockModel(std::string_view session_id) const {
+  if (session_id.empty() || session_id == current_session_key_) return dock_model_;
+  if (auto it = session_surfaces_.find(std::string(session_id)); it != session_surfaces_.end() && it->second) {
+    return it->second->model;
+  }
+  // 未命中的非当前会话返回空指针，严禁回退至当前会话 Dock 导致跨会话终端泄漏
+  return nullptr;
 }
 
 }  // namespace dsh::ui

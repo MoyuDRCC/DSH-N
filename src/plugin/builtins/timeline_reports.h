@@ -2,6 +2,7 @@
 
 #include "agent/session_manager.h"
 #include "base/thread_pool.h"
+#include "compat/config_store.h"
 #include "compat/session_types.h"
 #include "llm/provider.h"
 #include "plugin/services/observability_services.h"
@@ -22,7 +23,7 @@
 
 namespace dsh::plugin {
 
-// 时间线定时阶段报告调度与辅助汇总器（对齐原版 reports.ts + summary.ts + prompt.ts）：
+// 时间线定时阶段报告调度与汇总器：
 // - 追踪顶层会话活跃区间、工具计数与近期进展证据
 // - 按配置周期（默认 15m / 1h / 4h，最多 5 层）在后台线程池发起无工具 LLM 汇总并落盘为 plugin:timeline/report
 // - 失败时发射 plugin:timeline/failure 供时间轴展示告警条，成功后自动清除；支持停用时安全排空
@@ -34,6 +35,7 @@ public:
 
   TimelineReportScheduler(std::shared_ptr<llm::ProviderRegistry> providers,
                           std::weak_ptr<agent::SessionManager> session_mgr,
+                          std::shared_ptr<compat::ConfigStore> config_store,
                           ThreadPool* pool,
                           std::stop_token ext_stop,
                           SnapshotFn snapshot_fn,
@@ -84,7 +86,7 @@ private:
     int64_t work_ms = 0;
     int tool_count = 0;
     int covered = 0;
-    std::string policy_json;  // 对齐原版 JSON.stringify([intervalMs, ...rollupFactors])
+    std::string policy_json;  // 周期策略序列化结果：JSON.stringify([intervalMs, ...rollupFactors])
     llm::ModelSelection selection;
     std::string language;
     std::string summary_prompt;
@@ -95,18 +97,19 @@ private:
 
   void timerLoop();
   void pumpLocked(std::vector<PendingJob>& out_jobs);
-  void executeJob(PendingJob job);
+  void dispatchJobs(std::vector<PendingJob>& jobs);
+  bool executeJob(PendingJob job);
   Result<nlohmann::json> runLlmSummary(const PendingJob& job);
 
   std::shared_ptr<llm::ProviderRegistry> providers_;
   std::weak_ptr<agent::SessionManager> session_mgr_;
+  std::shared_ptr<compat::ConfigStore> config_store_;
   ThreadPool* pool_ = nullptr;
   SnapshotFn snapshot_fn_;
   EmitReportFn emit_fn_;
   EmitFailureFn fail_fn_;
 
   std::stop_source stop_src_;
-  std::stop_callback<std::function<void()>> ext_stop_cb_;
 
   mutable std::mutex mu_;
   std::condition_variable cv_;
@@ -121,6 +124,8 @@ private:
   std::vector<int64_t> periods_ms_ = {900000, 3600000, 14400000};
   std::vector<std::string> level_prompts_;
   std::unordered_map<std::string, SessionActivity> sessions_;
+  // 必须位于成员列表末尾：确保最后构造、最先注销回调，避免回调访问已析构的锁/条件变量/线程
+  std::stop_callback<std::function<void()>> ext_stop_cb_;
 };
 
 }  // namespace dsh::plugin

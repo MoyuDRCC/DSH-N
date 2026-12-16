@@ -16,7 +16,7 @@ namespace dsh::ui {
 
 namespace {
 
-// 对齐原版 GeneralSection.module.css：13px/500 分组标题 + 10px 间距 + 20px 圆角（--dsw-radius-xl）0.5px 描边设置卡片
+// 设置分组卡片容器：13px/500 分组标题 + 10px 间距 + 20px 圆角与 0.5px 描边
 void renderSettingsGroupCard(const DshPalette& pal,
                              std::wstring_view heading,
                              el::Slot body) {
@@ -167,8 +167,6 @@ void renderFullAccessRiskDialog(const std::shared_ptr<AppController>& ctrl,
 
 void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
   auto confirm_full_access = el::ui::UseState(false);
-  auto confirm_auto_review = el::ui::UseState(false);
-  auto auto_risk_acked = el::ui::UseState(false);
   auto fonts_expanded = el::ui::UseState(false);
   auto nightly_clicks = el::ui::UseState(0);
   auto confirm_nightly = el::ui::UseState(false);
@@ -255,7 +253,7 @@ void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshP
               {"system", DshIcon::Monitor, L"跟随系统", L"System"},
           };
           const bool dark = ctrl->isDarkTheme();
-          // 对齐原版 AppearanceRow.module.css：默认无边框中性底色，选中态加深填充 + 0.5px 边框
+          // 外观选项卡片色值：默认无边框中性底色，选中态加深填充并叠加 0.5px 边框
           const el::Color selected_fill = dark ? el::Color(0xFF43454Au) : el::Color(0xFFEBEEF2u);
           const el::Color selected_border = dark ? el::Color(0xFF979DA6u) : el::Color(0xFF61666Bu);
           for (const auto& c : kCubes) {
@@ -366,24 +364,21 @@ void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshP
           ctrl->tr(L"会话默认权限", L"Default session permission"),
           ctrl->tr(L"选择新会话的默认权限模式", L"Choose the default permission mode for new sessions"),
           [&]() {
+            // auto 仅为当前会话级权限预设，不进入全局默认权限；配置为 auto 时展示回退至 workspace-write
             const std::vector<PillOption> kPerms = {
                 {L"read-only", std::wstring(ctrl->tr(L"仅可查看", L"Read Only"))},
                 {L"workspace-write", std::wstring(ctrl->tr(L"工作区内修改", L"Workspace Write"))},
-                {L"auto", std::wstring(ctrl->tr(L"自动审查 (实验)", L"Auto review (Exp)"))},
                 {L"danger-full-access", std::wstring(ctrl->tr(L"完全权限", L"Full access"))},
             };
+            const std::string display_perm =
+                cfg.default_permission_mode == "auto" ? "workspace-write" : cfg.default_permission_mode;
             renderPillSelector(
-                pal, kPerms, utf::utf8ToWide(cfg.default_permission_mode),
-                [ctrl, confirm_full_access, confirm_auto_review, auto_risk_acked](std::wstring v) mutable {
+                pal, kPerms, utf::utf8ToWide(display_perm),
+                [ctrl, confirm_full_access](std::wstring v) mutable {
                   const std::string mode = utf::wideToUtf8(v);
                   if (mode == ctrl->config().default_permission_mode) return;
                   if (mode == "danger-full-access") {
                     confirm_full_access.set(true);
-                    return;
-                  }
-                  if (mode == "auto") {
-                    auto_risk_acked.set(false);
-                    confirm_auto_review.set(true);
                     return;
                   }
                   ctrl->setDefaultPermissionMode(mode);
@@ -628,7 +623,7 @@ void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshP
           false);
     });
 
-    // 分组四：数据管理（严格对齐原版顺序：官方 API 上传 Session Log -> 导入 DeepSeek 会话 -> 命令行工具 PATH）
+    // 分组四：数据管理（官方 API 上传 Session Log -> 导入 DeepSeek 会话 -> 命令行工具 PATH）
     renderSettingsGroupCard(pal, ctrl->tr(L"数据管理", L"Data management"), [&]() {
       renderSettingsFlatRow(
           pal,
@@ -681,7 +676,7 @@ void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshP
       renderCliPathRow(ctrl, pal, false);
     });
 
-    // 分组五：版本与更新（对齐原版 DesktopChannelRow + CurrentVersionRow，含 5 连击解锁每日构建彩蛋）
+    // 分组五：版本与更新（通道选择与当前版本行，含 5 连击解锁每日构建入口）
     renderSettingsGroupCard(pal, ctrl->tr(L"版本与更新", L"Version and updates"), [&]() {
       const std::wstring cur_channel_w = ch_error ? std::wstring{}
                                                   : utf::utf8ToWide(update::channelToString(upd.channel));
@@ -786,51 +781,7 @@ void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshP
         });
   });
 
-  // 实验性「自动审查 (auto)」权限确认弹窗（对齐原版风险告知 + 必须勾选确认）
-  el::ui::Key(0x6E990002ULL, [&]() {
-    el::ui::DialogProps adp;
-    adp.title = ctrl->tr(L"确认启用自动审查（实验）？", L"Enable Auto review (experimental)?");
-    adp.width = 450.f;
-    adp.onClose = [confirm_auto_review]() mutable { confirm_auto_review.set(false); };
-    el::ui::Dialog(
-        adp,
-        [&]() {
-          el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
-            el::ui::Text(
-                el::ui::TextProps{
-                    ctrl->tr(L"自动审查不使用沙箱。每次原生工具调用和 PTC 内层调用前，都会由与当前 agent 相同的模型进行审查；审查拒绝的调用由你批准或拒绝。此功能仍属实验性，可能误放行或误拒绝，并会消耗额外 token。",
-                             L"Auto review runs without a sandbox. Before every native tool call and PTC inner call, the same model as the current agent reviews whether to allow it; you approve or reject each call it denies. This feature is experimental, can falsely allow or deny actions, and uses additional tokens."),
-                    el::Tk::kFontBase, el::Tk::kColorTextRegular},
-                el::Mod().fillMaxWidth());
-            el::ui::CheckboxProps ckp;
-            ckp.label = ctrl->tr(L"我已了解这些风险，并愿意继续", L"I understand these risks and want to continue");
-            ckp.checked = auto_risk_acked.get();
-            ckp.onChange = [auto_risk_acked](bool v) mutable { auto_risk_acked.set(v); };
-            el::ui::Checkbox(ckp);
-          });
-        },
-        confirm_auto_review.get(),
-        [&]() {
-          el::ui::Row(el::Mod().gapSize(8.f), [&]() {
-            el::ui::ButtonProps cancel;
-            cancel.label = ctrl->tr(L"取消", L"Cancel");
-            cancel.onClick = [confirm_auto_review]() mutable { confirm_auto_review.set(false); };
-            el::ui::Button(cancel);
-
-            el::ui::ButtonProps ok;
-            ok.label = ctrl->tr(L"启用自动审查", L"Enable Auto review");
-            ok.type = el::ui::ButtonType::Primary;
-            ok.disabled = !auto_risk_acked.get();
-            ok.onClick = [ctrl, confirm_auto_review]() mutable {
-              confirm_auto_review.set(false);
-              ctrl->setDefaultPermissionMode("auto");
-            };
-            el::ui::Button(ok);
-          });
-        });
-  });
-
-  // 隐藏 5 连击解锁每日构建 (nightly) 风险确认弹窗（对齐原版 CurrentVersionRow.tsx）
+  // 5 连击解锁每日构建 (nightly) 风险确认弹窗
   el::ui::Key(0x6E990003ULL, [&]() {
     el::ui::DialogProps ndp;
     ndp.title = ctrl->tr(L"切换到每日构建更新渠道？", L"Switch to nightly updates?");

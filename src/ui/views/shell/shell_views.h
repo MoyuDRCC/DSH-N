@@ -24,6 +24,8 @@ void renderSidebarWorkspaceTree(const std::shared_ptr<AppController>& ctrl,
                                 const std::shared_ptr<SidebarScrollHandoff>& handoff = nullptr,
                                 const std::shared_ptr<HoverCardGroupState>& hc_group = nullptr);
 void renderFloatingToastOverlay(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);
+// 全局右上角会话恢复浮卡（实现于 recovery_banner_view.cpp，跨页面顶层悬浮可见）
+void renderAutoResumeOverlay(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);
 
 // 一级全屏主页面：插件中心与定时任务中心（实现于 pages_view.cpp）
 void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<double> last_drag_click);
@@ -62,7 +64,30 @@ void renderTurnDiffReviewDockTab(const std::shared_ptr<AppController>& ctrl,
                                  const el::dock::DockTab& tab);
 void renderOfficeDocumentPreview(const std::shared_ptr<AppController>& ctrl,
                                  const OpenFileTab& ft,
+                                 const std::wstring& content_id,
                                  const DshPalette& pal);
+void renderDockFileTab(const std::shared_ptr<AppController>& ctrl,
+                       const DshPalette& pal,
+                       const el::dock::DockTab& tab,
+                       bool active,
+                       el::dock::PaneId owner_pane,
+                       bool is_floating);
+void renderDockPathLabel(const std::shared_ptr<AppController>& ctrl,
+                         const DshPalette& pal,
+                         std::wstring_view full_path,
+                         bool dirty = false,
+                         bool is_dir = false);
+void renderDockToolbarIconBtn(std::wstring_view tooltip_text,
+                              bool disabled,
+                              bool active,
+                              el::Slot icon_slot,
+                              std::function<void()> on_click,
+                              std::wstring_view shortcut = {});
+void renderDockRetryCapsuleBtn(const DshPalette& pal,
+                               std::wstring_view label,
+                               std::function<void()> on_click);
+bool shouldHideDockWebViewForModal(const AppController& ctrl,
+                                   const std::shared_ptr<el::ui::WebViewController>& wv_ctrl) noexcept;
 void renderForgeDockTab(IUiHostBridge& bridge,
                         const std::shared_ptr<plugin::ForgeService>& svc,
                         const DshPalette& pal);

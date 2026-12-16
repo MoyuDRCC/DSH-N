@@ -11,6 +11,8 @@
 #include "compat/session_store.h"
 #include "plugin/services/action_cards_service.h"
 #include "plugin/services/observability_services.h"
+#include "plugin/services/read_aloud_service.h"
+#include "plugin/services/voice_input_service.h"
 #include "plugin/services/worktree_service.h"
 #include "ui/model/session_projector.h"
 #include "ui/state/session_log_ops.h"
@@ -26,6 +28,21 @@
 #endif
 
 namespace dsh::ui {
+
+namespace {
+
+// 会话切换时自动取消进行中的语音录音，并通知朗读服务停止旧会话朗读
+void stopVoiceAndReadAloudForSessionChange(plugin::PluginManager* mgr, std::string_view next_session_id) {
+  if (!mgr) return;
+  if (auto vsvc = mgr->services().get<plugin::VoiceInputService>(); vsvc && vsvc->isRecording()) {
+    vsvc->cancelRecording();
+  }
+  if (auto rsvc = mgr->services().get<plugin::ReadAloudService>()) {
+    rsvc->onSessionChanged(next_session_id);
+  }
+}
+
+}  // namespace
 
 void AppController::upsertSessionRow(SessionListRow row, bool move_to_front) {
   if (row.id.empty()) return;
@@ -60,7 +77,7 @@ void AppController::upsertSessionRow(SessionListRow row, bool move_to_front) {
 void AppController::rebuildWorkspaceGroups(const std::vector<compat::WorkspaceRecord>& known_workspaces) {
   workspace_groups_.clear();
 
-  // 对齐原版 ui-workspace (tree.ts sessionVisible)：隐藏从属子会话，空白会话仅当前选中项可见
+  // 侧边栏会话可见性过滤：隐藏从属子会话，空白会话仅当前选中项可见
   auto shouldIncludeInSidebar = [&](const SessionListRow& row) -> bool {
     if (compat::isHiddenChildOrigin(row.origin)) return false;
     if (row.blank && row.id != active_session_id_) return false;
@@ -152,7 +169,7 @@ void AppController::rebuildWorkspaceGroups(const std::vector<compat::WorkspaceRe
     raw_groups.push_back(std::move(g));
   }
 
-  // 对齐原版 ui-workspace (tree.ts groupByWorkspace)：工作区成员严格以 workspace.json 的 sessionIds 为准，
+  // 按工作区分组会话：成员以 workspace.json 的 sessionIds 为准，
   // 未登记在任何工作区 sessionIds 内的散落会话归入尾部「未分组」，避免按 cwd 强行塞入工作区
   const bool strict_known_ws = workspace_snapshot_.initialized || !known_workspaces.empty();
   for (size_t i = 0; i < sessions_.size(); ++i) {
@@ -191,7 +208,7 @@ void AppController::rebuildWorkspaceGroups(const std::vector<compat::WorkspaceRe
     raw_groups[it->second].session_indices.push_back(i);
   }
 
-  // 仅显示已归档模式下移除无匹配会话的空工作区（对齐原版 tree.ts archivedFilter === 'only'）
+  // 仅显示已归档模式下移除无匹配会话的空工作区
   if (session_filter_mode_ == SessionFilterMode::Archived) {
     raw_groups.erase(
         std::remove_if(raw_groups.begin(), raw_groups.end(),
@@ -199,7 +216,7 @@ void AppController::rebuildWorkspaceGroups(const std::vector<compat::WorkspaceRe
         raw_groups.end());
   }
 
-  // 确保「未分组」始终排在真实工作区之后（对齐原版 UNGROUPED_KEY 尾部规则）
+  // 确保「未分组」始终排在真实工作区之后
   std::stable_partition(raw_groups.begin(), raw_groups.end(),
                         [](const WorkspaceGroup& g) { return g.key != "__ungrouped__"; });
 
@@ -350,7 +367,7 @@ void AppController::startInitialLoad(std::string initial_session_id,
         r.pinned = pinned_set.contains(r.id);
         r.archived = archived_set.contains(r.id);
 
-        // 对齐原版 session-controller (list.ts)：updatedAt = max(createdAt, lastPromptAt)，blank 来自 sessionListMetadata
+        // 计算会话排序时间戳：updatedAt = max(createdAt, lastPromptAt)，blank 状态取自会话列表元数据
         int64_t updated_ms = r.created_ms;
         const auto cached = self->workspace_store_->readCachedSessionMeta(r.id);
         const bool has_cached_blank = cached.has_value() && cached->blank.has_value();
@@ -567,6 +584,7 @@ void AppController::restoreSessionDraft(std::string_view session_id) {
     pending_attachments_.clear();
     pending_quote_chip_.reset();
   }
+  composer_caret_pos_ = -1;
 }
 
 void AppController::offloadActiveSessionBuffersAsync() {
@@ -644,7 +662,7 @@ void AppController::selectSession(const std::string& session_id) {
   }
   if (it == sessions_.end()) return;
 
-  // 对齐原版：已归档会话点击时拦截打开，提示用户先取消归档
+  // 已归档会话点击时拦截打开，提示用户先取消归档
   if (it->archived) {
     showSidebarToast(
         std::wstring(tr(L"已归档对话暂时无法查看，请取消归档后查看",
@@ -672,6 +690,7 @@ void AppController::selectSession(const std::string& session_id) {
   conversation_tab_ = ConversationTab::Chat;
   session_panel_overlay_open_ = false;
   active_session_id_ = it->id;
+  stopVoiceAndReadAloudForSessionChange(plugin_mgr_.get(), active_session_id_);
   publishHostEvent("active_session_changed", buildActiveSessionJson());
   if (reveal_session_id_ != active_session_id_) reveal_session_id_.clear();
   if (reveal_flash_session_id_ != active_session_id_) {
@@ -732,7 +751,8 @@ void AppController::selectSession(const std::string& session_id) {
     cur_key = next_parent;
   }
   if (expanded_changed) persistConfigAsync();
-  dock_state_.switchSession(active_session_id_);
+  const std::wstring next_ws_w = !it->cwd.empty() ? utf::utf8ToWide(it->cwd) : active_workspace_w_;
+  dock_state_.switchSession(active_session_id_, next_ws_w);
   staged_preset_id_.reset();
   staged_preset_introduce_ = false;
   staged_team_mode_.reset();
@@ -744,6 +764,11 @@ void AppController::selectSession(const std::string& session_id) {
     const std::string next_ws_key = normalizeWorkspacePathKey(it->cwd);
     active_workspace_w_ = utf::utf8ToWide(it->cwd);
     resolveActiveWorld();
+    if (world_ && world_->isRemote()) {
+      for (const auto& rpath : dock_state_.takePendingRemoteRestoreFiles()) {
+        reloadOpenFileInDock(rpath);
+      }
+    }
     if (prev_ws_key != next_ws_key) {
       refreshWorkspaceFiles();
     }
@@ -1001,6 +1026,7 @@ void AppController::createNewSession() {
   active_page_ = MainPage::Chat;
   conversation_tab_ = ConversationTab::Chat;
   active_session_id_.clear();
+  stopVoiceAndReadAloudForSessionChange(plugin_mgr_.get(), active_session_id_);
   publishHostEvent("active_session_changed", buildActiveSessionJson());
   active_session_index_.reset();
   active_plugin_records_.clear();
@@ -1160,6 +1186,7 @@ void AppController::forkSessionFromLog(std::string parent_id,
       self->session_load_skeleton_visible_ = false;
       self->scheduleIdleSessionRelease(self->active_session_id_);
       self->active_session_id_ = forked.row.id;
+      stopVoiceAndReadAloudForSessionChange(self->plugin_mgr_.get(), self->active_session_id_);
       self->publishHostEvent("active_session_changed", self->buildActiveSessionJson());
       self->active_log_path_ = forked.row.log_path;
       self->active_session_title_ = forked.row.title;
@@ -1180,7 +1207,7 @@ void AppController::forkSessionFromLog(std::string parent_id,
       self->user_collapsed_overrides_.clear();
       self->last_esc_stop_ms_ = 0;
       ++self->session_switch_seq_;
-      self->dock_state_.switchSession(self->active_session_id_);
+      self->dock_state_.switchSession(self->active_session_id_, self->active_workspace_w_);
       self->staged_preset_id_.reset();
       self->staged_preset_introduce_ = false;
       self->staged_team_mode_.reset();

@@ -39,9 +39,9 @@ std::atomic<uint64_t> g_shell_spill_seq{1};
 }  // namespace
 
 void setShellRuntimeLimits(ShellRuntimeLimits limits) noexcept {
-  g_shell_default_timeout_ms.store(std::clamp<int64_t>(limits.default_timeout_ms, 5'000, 600'000),
+  g_shell_default_timeout_ms.store(std::max<int64_t>(1, limits.default_timeout_ms),
                                    std::memory_order_relaxed);
-  g_shell_max_output_bytes.store(std::clamp<size_t>(limits.max_output_bytes, 4'096, 1'048'576),
+  g_shell_max_output_bytes.store(std::max<size_t>(1, limits.max_output_bytes),
                                  std::memory_order_relaxed);
 }
 
@@ -76,7 +76,7 @@ struct CappedStream {
   std::string spill_path;
 };
 
-// 单流输出超出上限时保留尾部并将完整输出转存至临时文件
+// 单流输出超出上限时保留尾部并将完整输出转存至临时文件（落盘总量封顶 64 MiB）
 CappedStream capStreamOutput(const std::string& text,
                              std::string_view stream_name,
                              size_t max_bytes,
@@ -84,6 +84,7 @@ CappedStream capStreamOutput(const std::string& text,
   if (text.size() <= max_bytes) {
     return {text, text, false, {}};
   }
+  constexpr size_t kMaxSpillBytes = 64u * 1024u * 1024u;
   std::string tail = utf8TailSafe(text, max_bytes);
   std::string display = tail;
   std::string spill_u8;
@@ -100,10 +101,29 @@ CappedStream capStreamOutput(const std::string& text,
       dir / (std::string(stream_name) + "_" + std::to_string(now_ms) + "_" + std::to_string(seq) + ".log");
   std::ofstream ofs(spill_path, std::ios::binary | std::ios::trunc);
   if (ofs) {
-    ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+    const bool spill_capped = text.size() > kMaxSpillBytes;
+    size_t write_len = spill_capped ? kMaxSpillBytes : text.size();
+    if (spill_capped) {
+      // 在 UTF-8 码点边界回退，避免截断多字节字符
+      while (write_len > 0 && (static_cast<unsigned char>(text[write_len]) & 0xC0u) == 0x80u) {
+        --write_len;
+      }
+    }
+    if (write_len > 0) {
+      ofs.write(text.data(), static_cast<std::streamsize>(write_len));
+    }
+    if (spill_capped) {
+      const std::string notice = "\n\n[spill file truncated at 64 MiB limit; " +
+                                 std::to_string(text.size() - write_len) + " bytes omitted]\n";
+      ofs.write(notice.data(), static_cast<std::streamsize>(notice.size()));
+    }
     ofs.close();
     spill_u8 = utf::wideToUtf8(spill_path.wstring());
-    display += "\n[output truncated; full output: " + spill_u8 + "]";
+    if (spill_capped) {
+      display += "\n[output truncated; spilled first 64 MiB (truncated) to: " + spill_u8 + "]";
+    } else {
+      display += "\n[output truncated; full output: " + spill_u8 + "]";
+    }
   } else {
     display += "\n[output truncated]";
   }
@@ -298,7 +318,7 @@ bool isMinimalPreset(std::string_view preset) {
   return false;
 }
 
-// 构造极简模式专用的持久 Shell 工具 Schema（对齐原版 minimal.patch.yml，仅暴露 command 单参数）
+// 构造极简模式专用的持久 Shell 工具 Schema（仅暴露 command 单参数）
 llm::ToolSchema buildMinimalPersistentShellSchema(const ShellRuntimeInfo& info) {
   const bool is_pwsh = (info.kind == ShellKind::Pwsh7 || info.kind == ShellKind::PowerShell5);
   const std::string desc = is_pwsh
@@ -345,9 +365,7 @@ public:
              {"workdir", {{"type", "string"}, {"description", "Optional working directory (alias: `cwd`)."}}},
              {"cwd", {{"type", "string"}, {"description", "Optional working directory inside the workspace."}}},
              {"timeoutMs", {{"type", "integer"},
-                            {"description", "Foreground wait timeout in ms (default " +
-                                                std::to_string(shellRuntimeLimits().default_timeout_ms) +
-                                                ", max 600000)."}}},
+                            {"description", "Optional foreground wait timeout in milliseconds (positive integer; uses configured shell default when omitted)."}}},
              {"timeout", {{"type", "integer"}, {"description", "Alias for `timeoutMs` in milliseconds."}}},
              {"sandbox_permissions",
               {{"type", "string"},
@@ -446,9 +464,8 @@ public:
     agent::ProcessRequest req;
     req.command = wrapCommandWithSanitizedEnv(raw_command, w->isRemote(), ctx);
     req.cwd = args.value("workdir", args.value("cwd", std::string{}));
-    req.timeout_ms = std::clamp<int64_t>(
-        args.value("timeoutMs", args.value("timeout", args.value("timeout_ms", preset_default_timeout))),
-        100, 600'000);
+    req.timeout_ms = std::max<int64_t>(
+        1, args.value("timeoutMs", args.value("timeout", args.value("timeout_ms", preset_default_timeout))));
 
     const std::string desc = args.value("description", std::string{});
     const bool run_bg = args.value("run_in_background", false);

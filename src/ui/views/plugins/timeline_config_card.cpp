@@ -164,7 +164,7 @@ TimelineLoadedConfig loadConfigFromRuntime(const plugin::PluginRuntimeInfo& p) {
   }
   const auto& c = p.current_config;
   cfg.language = c.value("language", std::string{"ui"});
-  cfg.progress_decimals = std::clamp(c.value("progress_decimals", 2), 0, 2);
+  cfg.progress_decimals = std::clamp(c.value("progress_decimals", 2), 0, 3);
   cfg.segmented_progress = c.value("segmented_progress", true);
   cfg.replace_todo = c.value("replace_todo", true);
   cfg.auto_open_sidebar = c.value("auto_open_sidebar", true);
@@ -219,7 +219,7 @@ void resetDraftFromLoaded(TimelineSettingsDraft& d, const TimelineLoadedConfig& 
 
 }  // namespace
 
-// ---- 时间线插件专属设置卡（严格对齐原版 Settings.tsx：进度显示 / 任务跟踪 / 1-5 级定时报告与提示词 / 任务编写提示词）----
+// ---- 时间线插件专属设置卡（进度显示 / 任务跟踪 / 1-5 级定时报告与提示词 / 任务编写提示词）----
 void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
                               const plugin::PluginRuntimeInfo& p,
                               const DshPalette& pal) {
@@ -242,7 +242,7 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
                             ? snap.selected_level
                             : -1;
 
-    // 实时校验：提醒步数、1~5 层递增周期、以及提示词长度约束（对齐 Settings.tsx:201-212）
+    // 实时校验：提醒步数、1~5 层递增周期以及提示词长度约束
     int64_t parsed_reminder = 0;
     const bool invalid_reminder = !parsePositiveIntW(snap.reminder_text, parsed_reminder);
 
@@ -298,18 +298,20 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
       draft_st.set(std::move(d));
     };
 
+    // 报告语言选项（10 语种：ui/chat/en/zh-CN/ja/es/fr/de/ru/pt）与 0..3 位小数精度
     const std::vector<el::ui::SelectOption> lang_opts = {
         {en ? L"Follow app" : L"跟随应用", L"ui"},
         {en ? L"Follow chat" : L"跟随对话", L"chat"},
-        {L"简体中文", L"zh-CN"},
         {L"English", L"en"},
+        {L"简体中文", L"zh-CN"},
         {L"日本語", L"ja"},
         {L"Español", L"es"},
-        {L"한국어", L"ko"},
         {L"Français", L"fr"},
         {L"Deutsch", L"de"},
+        {L"Русский", L"ru"},
+        {L"Português (Brasil)", L"pt"},
     };
-    const std::vector<el::ui::SelectOption> dec_opts = {{L"0", L"0"}, {L"1", L"1"}, {L"2", L"2"}};
+    const std::vector<el::ui::SelectOption> dec_opts = {{L"0", L"0"}, {L"1", L"1"}, {L"2", L"2"}, {L"3", L"3"}};
     const std::vector<el::ui::SelectOption> unit_opts = {
         {en ? L"min" : L"分钟", L"minute"},
         {en ? L"hour" : L"小时", L"hour"},
@@ -393,8 +395,8 @@ void renderTimelineConfigCard(const std::shared_ptr<AppController>& ctrl,
                   sp.options = &dec_opts;
                   sp.value = std::to_wstring(snap.progress_decimals);
                   sp.onChange = [mutateDraft](std::wstring v) mutable {
-                    const int dec = (v == L"0") ? 0 : (v == L"1" ? 1 : 2);
-                    mutateDraft([&](TimelineSettingsDraft& d) { d.progress_decimals = dec; });
+                    const int dec = (v == L"0") ? 0 : (v == L"1" ? 1 : (v == L"3" ? 3 : 2));
+                    mutateDraft([&](TimelineSettingsDraft& d) { d.progress_decimals = std::clamp(dec, 0, 3); });
                   };
                   el::ui::Select(sp, el::Mod().fillMaxWidth());
                 });

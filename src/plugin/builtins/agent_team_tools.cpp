@@ -234,12 +234,13 @@ public:
     agent::AgentOptions child_opts = parent_loop->options();
     child_opts.workspace_root = ctx.workspace_root;
     child_opts.plan_mode = args.value("read_only", ctx.plan_mode);
-    // 对齐原版 child-agent.ts：委派子智能体审批策略固定为 never 并禁用不可见交互门控，避免后台弹出阻塞审批
+    // 委派子智能体审批策略固定为 never 并禁用不可见交互门控，避免后台弹出阻塞审批
     child_opts.approval_policy = "never";
     child_opts.interaction_gate = nullptr;
 
-    // 校验并应用可选的子智能体模型选择（支持分离 provider+model 与兼容的 provider/model 写法）
+    // 校验并应用子智能体模型选择：仅在调用方显式指定路由时校验白名单；未指定时按 default_model 或父路由继承
     bool route_changed = false;
+    bool used_default_model = false;
     if (!fork_mode_) {
       std::string req_prov = (args.contains("provider") && args["provider"].is_string()) ? args["provider"].get<std::string>() : std::string{};
       std::string req_mod = (args.contains("model") && args["model"].is_string()) ? args["model"].get<std::string>() : std::string{};
@@ -250,36 +251,66 @@ public:
           req_mod = req_mod.substr(slash + 1);
         }
       }
-      if (!req_prov.empty() || !req_mod.empty()) {
+      std::string req_effort;
+      if (args.contains("reasoning_effort") && !args["reasoning_effort"].is_null()) {
+        if (!args["reasoning_effort"].is_string()) {
+          return {"INVALID_ARGUMENTS: 'reasoning_effort' must be a string", true};
+        }
+        req_effort = args["reasoning_effort"].get<std::string>();
+      }
+      if (!req_effort.empty()) {
+        if (req_prov.empty() || req_mod.empty()) {
+          return {"INVALID_ARGUMENTS: 'reasoning_effort' requires both 'provider' and 'model'; supply both or omit all three fields.",
+                  true};
+        }
+        if (req_effort != "off" && req_effort != "low" && req_effort != "medium" &&
+            req_effort != "high" && req_effort != "max") {
+          return {"INVALID_ARGUMENTS: Unsupported 'reasoning_effort' value '" + req_effort + "'", true};
+        }
+      }
+
+      auto checkAllowlist = [&](const std::string& combined) -> std::optional<std::string> {
+        if (cfg.allowed_models.empty()) {
+          return std::string("INVALID_MODEL_SELECTION_SETTINGS: Enabled subagent model selection requires at least one allowed model.");
+        }
+        if (std::find(cfg.allowed_models.begin(), cfg.allowed_models.end(), combined) == cfg.allowed_models.end()) {
+          return "MODEL_ROUTE_NOT_ALLOWED: Model '" + combined +
+                 "' is not in the allowed subagent models list. Call `list_subagent_models` to inspect authorized routes.";
+        }
+        return std::nullopt;
+      };
+
+      const bool explicit_route = !req_prov.empty() || !req_mod.empty();
+      if (explicit_route) {
         if (req_prov.empty() || req_mod.empty()) {
           return {"INVALID_MODEL_FORMAT: Both 'provider' and 'model' (or 'provider/model') are required", true};
         }
         const std::string combined = req_prov + "/" + req_mod;
         const bool same_route =
             (req_prov == child_opts.selection.provider && req_mod == child_opts.selection.model);
-        if (!same_route) {
-          if (!cfg.allow_model_selection) {
-            return {"MODEL_SELECTION_DISABLED: Subagent model selection is disabled in settings.", true};
-          }
-          if (!cfg.allowed_models.empty() &&
-              std::find(cfg.allowed_models.begin(), cfg.allowed_models.end(), combined) == cfg.allowed_models.end()) {
-            return {"MODEL_NOT_ALLOWED: Model '" + combined + "' is not in the allowed subagent models list.", true};
-          }
-          route_changed = true;
+        if (cfg.allow_model_selection) {
+          if (auto err = checkAllowlist(combined)) return {*err, true};
+        } else if (!same_route) {
+          return {"MODEL_SELECTION_DISABLED: Subagent model selection is disabled in settings.", true};
         }
+        route_changed = !same_route;
         child_opts.selection.provider = req_prov;
         child_opts.selection.model = req_mod;
-      } else if (!cfg.default_model.empty()) {
-        // 对齐原版 SubagentModelSelectionConfig.defaultRoute()：未显式指定路由时优先使用配置的默认子智能体模型
-        const size_t slash = cfg.default_model.find('/');
-        if (slash != std::string::npos && slash > 0 && slash + 1 < cfg.default_model.size()) {
-          const std::string def_prov = cfg.default_model.substr(0, slash);
-          const std::string def_mod = cfg.default_model.substr(slash + 1);
-          if (def_prov != child_opts.selection.provider || def_mod != child_opts.selection.model) {
-            route_changed = true;
+      } else {
+        std::string eff_prov = child_opts.selection.provider;
+        std::string eff_mod = child_opts.selection.model;
+        if (!cfg.default_model.empty()) {
+          const size_t slash = cfg.default_model.find('/');
+          if (slash != std::string::npos && slash > 0 && slash + 1 < cfg.default_model.size()) {
+            eff_prov = cfg.default_model.substr(0, slash);
+            eff_mod = cfg.default_model.substr(slash + 1);
+            used_default_model = true;
           }
-          child_opts.selection.provider = def_prov;
-          child_opts.selection.model = def_mod;
+        }
+        if (eff_prov != child_opts.selection.provider || eff_mod != child_opts.selection.model) {
+          route_changed = true;
+          child_opts.selection.provider = eff_prov;
+          child_opts.selection.model = eff_mod;
         }
       }
 
@@ -291,16 +322,10 @@ public:
         }
         child_opts.preset = found->id;
       }
-      bool explicit_effort = false;
-      if (args.contains("reasoning_effort") && args["reasoning_effort"].is_string()) {
-        const std::string eff = args["reasoning_effort"].get<std::string>();
-        if (eff == "off" || eff == "low" || eff == "medium" || eff == "high" || eff == "max") {
-          child_opts.selection.reasoning_effort = eff;
-          explicit_effort = true;
-        }
-      }
-      // 对齐原版 child-agent.ts：切换模型但未显式指定 reasoning_effort 时，清除父路由的推理等级避免跨模型不兼容
-      if (route_changed && !explicit_effort) {
+      if (!req_effort.empty()) {
+        child_opts.selection.reasoning_effort = req_effort;
+      } else if (route_changed || explicit_route || used_default_model) {
+        // 显式选择模型、启用设置默认路由或切换路由但未指定 reasoning_effort 时，清除父路由推理等级避免跨模型不兼容
         child_opts.selection.reasoning_effort.clear();
       }
     }
@@ -310,7 +335,7 @@ public:
                                           ? desc_label
                                           : (explicit_name ? req_name : std::string{fork_mode_ ? "Forked Subagent" : "Subagent"});
     const std::string role = args.value("role", fallback_role);
-    // 对齐原版 child-agent.ts：保持 system_prompt 与父会话/预设字节级一致以共享前缀 KV Cache，
+    // 保持 system_prompt 与父会话/预设按字节一致以共享前缀 KV Cache，
     // 将子智能体角色与委派约束放入 runtime-context（user 侧）而非拼接到 system_prompt 首部
     child_opts.subagent_role = role;
     if (!fork_mode_) {
@@ -334,7 +359,7 @@ public:
     // 持久化委派审批策略到子会话日志，确保冷重载后依然保持非交互确定性拒绝
     child->setApprovalPolicy("never");
 
-    // 1) 在子会话内持久化原版标准 subagent/descriptor(v3 严格闭集)
+    // 1) 在子会话内持久化标准 subagent/descriptor(v3 闭集字段)
     const std::string sub_label = !role.empty() ? role : (fork_mode_ ? "Forked Subagent" : "Subagent");
     (void)child->appendDomainEvent("subagent/descriptor", {
         {"version", 3},
@@ -343,7 +368,7 @@ public:
         {"label", sub_label},
     });
 
-    // 2) 在父会话内持久化原版标准 subagent/catalog(v3 严格闭集：name 需满足 /^[a-z][a-z0-9-]{0,31}$/ 且不为 "lead"、同父唯一)
+    // 2) 在父会话内持久化标准 subagent/catalog(v3 闭集：name 需满足 /^[a-z][a-z0-9-]{0,31}$/ 且不为 "lead"、同父唯一)
     auto makeUniqueCatalogName = [&](std::string_view raw) -> std::string {
       std::string base;
       base.reserve(32);
@@ -853,7 +878,7 @@ private:
   std::shared_ptr<SubagentLiveState> state_;
 };
 
-// ---- 按会话动态门控的共享团队任务板工具组（严格对齐 @deepseek-ai/dsh-tool-agent-team） ----
+// ---- 按会话动态门控的共享团队任务板工具组（@deepseek-ai/dsh-tool-agent-team） ----
 
 class TeamTaskCreateTool final : public agent::ITool {
 public:

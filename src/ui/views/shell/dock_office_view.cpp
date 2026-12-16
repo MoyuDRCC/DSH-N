@@ -2,7 +2,8 @@
 
 #include "el/widgets/pdf_viewer.h"
 #include "el/widgets/spreadsheet.h"
-#include "ui/widgets/form_controls.h"
+#include "ui/theme/dsh_icons.h"
+#include "ui/widgets/open_in_app.h"
 
 #include <filesystem>
 
@@ -10,32 +11,52 @@ namespace dsh::ui {
 
 namespace {
 
-// Office 文档加载失败提示卡片（本地工作区附带系统应用打开兜底按钮）
+// 将后端结构化 Office 转换错误码本地化为中英文提示文案
+std::wstring localizeOfficeError(const AppController& ctrl, std::wstring_view raw) {
+  if (raw == L"office:timeout") {
+    return std::wstring(ctrl.tr(L"Office 文档转 PDF 超时，请使用系统应用打开。",
+                                L"Converting Office document to PDF timed out. Please open it in an external app."));
+  }
+  if (raw == L"office:no_soffice") {
+    return std::wstring(ctrl.tr(L"未检测到 LibreOffice (soffice)，无法转换预览该 Office 文档。",
+                                L"LibreOffice (soffice) was not found to convert this Office document."));
+  }
+  if (raw == L"office:spawn_failed") {
+    return std::wstring(ctrl.tr(L"启动 Office 转换进程失败。", L"Failed to launch the Office conversion process."));
+  }
+  if (raw == L"office:convert_failed" || raw.empty()) {
+    return std::wstring(ctrl.tr(L"Office 文档转 PDF 预览失败，请使用系统应用打开。",
+                                L"Failed to convert this Office document to PDF preview."));
+  }
+  return std::wstring(raw);
+}
+
+// 对齐原版 OfficeBody.tsx：居中 36px 文件图标 + 错误提示 + 重试胶囊按钮
 void renderOfficeErrorCard(const std::shared_ptr<AppController>& ctrl,
                            const DshPalette& pal,
                            std::wstring_view message,
-                           const std::wstring& file_path) {
+                           const std::wstring& file_path,
+                           const std::wstring& content_id) {
   el::ui::Column(
       el::Mod()
           .fillMaxSize()
-          .padding(24.f)
-          .gapSize(12.f)
+          .padding(24.f, 0.f)
+          .gapSize(16.f)
           .alignItems(el::Align::Center)
           .justifyContent(el::Justify::Center),
       [&]() {
-        el::ui::TextProps ep{message, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-        el::ui::Text(ep);
-        if (!ctrl->isActiveWorkspaceRemote() && !file_path.empty()) {
-          renderSecondaryOutlineBtn(
-              pal, ctrl->tr(L"使用系统应用打开", L"Open in system app"), true, false,
-              [ctrl, fp = file_path]() {
-                std::filesystem::path target(fp);
-                if (target.is_relative() && !ctrl->activeWorkspacePath().empty()) {
-                  target = std::filesystem::path(ctrl->activeWorkspacePath()) / target;
-                }
-                ctrl->openExternalPath(target.wstring());
-              });
-        }
+        renderFileTypeBadge(file_path, 36.f, /*muted=*/false);
+        el::FontSpec fs = el::Tok::font(el::Tk::kFontBase);
+        fs.size = 13.f;
+        fs.weight = 400;
+        el::ui::TextProps ep{message, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+        ep.fontSpec = &fs;
+        ep.wrap = true;
+        ep.align = el::Align::Center;
+        el::ui::Text(ep, el::Mod().maxSize(420.f, 120.f));
+
+        renderDockRetryCapsuleBtn(pal, ctrl->tr(L"重试", L"Retry"),
+                                  [ctrl, content_id]() { ctrl->reloadOpenFileInDock(content_id); });
       });
 }
 
@@ -43,14 +64,15 @@ void renderOfficeErrorCard(const std::shared_ptr<AppController>& ctrl,
 
 void renderOfficeDocumentPreview(const std::shared_ptr<AppController>& ctrl,
                                  const OpenFileTab& ft,
+                                 const std::wstring& content_id,
                                  const DshPalette& pal) {
   if (ft.preview_kind == FilePreviewKind::Pdf || ft.preview_kind == FilePreviewKind::OfficePdf) {
     if (!ft.pdf_doc) {
       const std::wstring msg =
-          !ft.office_pdf_error.empty()
-              ? ft.office_pdf_error
+          (ft.preview_kind == FilePreviewKind::OfficePdf)
+              ? localizeOfficeError(*ctrl, ft.office_pdf_error)
               : std::wstring(ctrl->tr(L"无法加载 PDF 文档", L"Unable to load PDF document"));
-      renderOfficeErrorCard(ctrl, pal, msg, ft.path);
+      renderOfficeErrorCard(ctrl, pal, msg, ft.path, content_id);
       return;
     }
     el::ui::Key(ft.reload_rev + 0x70DF0000ULL, [&]() {
@@ -70,7 +92,7 @@ void renderOfficeDocumentPreview(const std::shared_ptr<AppController>& ctrl,
     if (!ft.workbook || ft.workbook->empty()) {
       renderOfficeErrorCard(ctrl, pal,
                             ctrl->tr(L"电子表格为空或无法解析", L"Spreadsheet is empty or invalid"),
-                            ft.path);
+                            ft.path, content_id);
       return;
     }
     el::ui::Key(ft.reload_rev + 0x5EE70000ULL, [&]() {

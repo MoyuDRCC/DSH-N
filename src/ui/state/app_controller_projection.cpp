@@ -36,6 +36,27 @@ namespace dsh::ui {
 
 namespace {
 
+constexpr int64_t kLiveStatsThrottleMs = 500;
+
+int64_t steadyNowMs() noexcept {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+// 运行期统计刷新节流状态（仅 UI 线程访问）
+struct LiveStatsThrottleState {
+  const AppController* owner = nullptr;
+  std::string sid;
+  int64_t last_dispatch_steady_ms = 0;
+  bool deferred_retry_armed = false;
+};
+
+LiveStatsThrottleState& liveStatsThrottle() noexcept {
+  static LiveStatsThrottleState st;
+  return st;
+}
+
 SessionViewProjector::Options makeOptsFromPrefs(const AppController::LiveProjectionPrefs& prefs,
                                                 std::string session_id,
                                                 std::string workspace_utf8,
@@ -520,6 +541,20 @@ void AppController::applyProjectedSessionView(ProjectedSessionView&& view, uint6
   session_duration_ms_ = view.session_duration_ms;
   session_stats_ = view.stats;
   ++chat_view_generation_;
+  if (conversation_tab_ == ConversationTab::Statistics) {
+    ensureSessionStatsLoaded();
+  } else if (!session_stats_table_.turns.empty()) {
+    session_stats_table_ = SessionStatsTable{};
+    stats_loaded_sid_.clear();
+    stats_loaded_gen_ = 0;
+    stats_loading_ = false;
+    auto& th = liveStatsThrottle();
+    if (th.owner == this) {
+      th.sid.clear();
+      th.last_dispatch_steady_ms = 0;
+      th.deferred_retry_armed = false;
+    }
+  }
 
   int64_t ctx_win = view.reported_context_window > 0 ? view.reported_context_window : 128000;
   if (view.reported_context_window <= 0) {
@@ -773,6 +808,104 @@ void AppController::applyIncrementalTurnTailView(ProjectedSessionView&& tail_vie
     loadActiveTrajectoryAsync();
   }
   ++chat_view_generation_;
+  if (conversation_tab_ == ConversationTab::Statistics) {
+    if (finalize_turn) {
+      // 回合结束时清除节流计时，确保最终统计数据立即刷新
+      auto& th = liveStatsThrottle();
+      if (th.owner == this) {
+        th.last_dispatch_steady_ms = 0;
+        th.deferred_retry_armed = false;
+      }
+    }
+    ensureSessionStatsLoaded();
+  }
+}
+
+void AppController::ensureSessionStatsLoaded() {
+  auto& th = liveStatsThrottle();
+  if (active_session_id_.empty()) {
+    session_stats_table_ = SessionStatsTable{};
+    stats_loaded_sid_.clear();
+    stats_loaded_gen_ = 0;
+    stats_loading_ = false;
+    if (th.owner == this) {
+      th.sid.clear();
+      th.last_dispatch_steady_ms = 0;
+      th.deferred_retry_armed = false;
+    }
+    return;
+  }
+  if (stats_loaded_sid_ == active_session_id_ && stats_loaded_gen_ == chat_view_generation_) {
+    return;
+  }
+
+  const bool same_sid = (stats_loaded_sid_ == active_session_id_);
+  const bool running = isSessionActivelyExecuting(active_session_id_);
+  const int64_t now_ms = steadyNowMs();
+  // 同一活跃会话流式输出期间按 500ms 节流统计刷新，并在尾部补齐一次延迟刷新；会话空闲或切页时立即刷新
+  if (same_sid && running && th.owner == this && th.sid == active_session_id_ &&
+      th.last_dispatch_steady_ms > 0) {
+    const int64_t elapsed = now_ms - th.last_dispatch_steady_ms;
+    if (elapsed >= 0 && elapsed < kLiveStatsThrottleMs) {
+      if (!th.deferred_retry_armed) {
+        th.deferred_retry_armed = true;
+        const double delay_sec = static_cast<double>(kLiveStatsThrottleMs - elapsed + 10) / 1000.0;
+        auto self = shared_from_this();
+        std::string sid_copy = active_session_id_;
+        el::postDelayed(delay_sec, [self, sid_copy = std::move(sid_copy)]() {
+          if (!self->ui_alive_->load(std::memory_order_acquire)) return;
+          auto& state = liveStatsThrottle();
+          if (state.owner == self.get()) state.deferred_retry_armed = false;
+          if (self->conversation_tab_ == ConversationTab::Statistics &&
+              self->active_session_id_ == sid_copy) {
+            self->ensureSessionStatsLoaded();
+          }
+        });
+      }
+      return;
+    }
+  }
+
+  // 切换至新会话时先清空上一会话的旧统计表，避免首帧闪现旧数据
+  if (!same_sid) {
+    session_stats_table_ = SessionStatsTable{};
+  }
+  th.owner = this;
+  th.sid = active_session_id_;
+  th.last_dispatch_steady_ms = now_ms;
+  th.deferred_retry_armed = false;
+
+  stats_loaded_sid_ = active_session_id_;
+  stats_loaded_gen_ = chat_view_generation_;
+  stats_loading_ = true;
+  const uint64_t req_gen = ++stats_load_gen_;
+
+  const std::string sid = active_session_id_;
+  const std::filesystem::path log_path = active_log_path_;
+  const auto ag = findLiveAgentFor(sid);
+  auto self = shared_from_this();
+  pool_.post([self, req_gen, sid, log_path, ag]() mutable {
+    std::vector<compat::SessionEvent> evs;
+    bool loaded_from_live = false;
+    // 活跃会话优先读取内存事件快照，避免流式期间反复解压磁盘日志
+    if (ag) {
+      if (auto snap = ag->tryEventsSnapshot(); snap) {
+        evs = std::move(snap.value());
+        loaded_from_live = true;
+      }
+    }
+    if (!loaded_from_live && !log_path.empty() && self->session_store_) {
+      if (auto loaded = self->session_store_->readSession(log_path); loaded) {
+        evs = std::move(loaded.value().events);
+      }
+    }
+    SessionStatsTable table = projectSessionStatsTable(evs);
+    self->postUi([self, req_gen, loaded_sid = std::move(sid), table = std::move(table)]() mutable {
+      if (self->stats_load_gen_ != req_gen || self->active_session_id_ != loaded_sid) return;
+      self->session_stats_table_ = std::move(table);
+      self->stats_loading_ = false;
+    }, el::PostScope::Recompose);
+  });
 }
 
 void AppController::offloadTrajectoryRowsAsync() {
@@ -1404,7 +1537,7 @@ void AppController::setTerminalFontSize(int px) {
 }
 
 void AppController::adjustFontSize(int delta) {
-  // 对齐原版 ui-theme：Ctrl+= / Ctrl+- 仅调整正文字号，避免同步改变代码与终端字号
+  // Ctrl+= / Ctrl+- 仅调整正文字号，不影响代码与终端字号
   config_.font_size = std::to_string(std::clamp(textFontSizePx() + delta, 10, 22));
   notifyUiChanged();
   persistConfigAsync();
@@ -2174,7 +2307,7 @@ void AppController::addPendingAttachment(std::wstring path) {
   std::error_code ec;
   const auto fsz = std::filesystem::file_size(compat::toNativeLongPath(std::filesystem::path(path)), ec);
   if (is_img) {
-    // 对齐原版 InputBar：草稿栏阶段按张数/体积预检并允许先贴图后切模型，模型能力在提交时最终拦截
+    // 草稿栏阶段按张数与体积预检并允许先贴图后切模型，模型视觉能力在提交时最终校验
     size_t img_count = 0;
     uint64_t img_bytes = 0;
     for (const auto& existing : pending_attachments_) {
@@ -2224,7 +2357,7 @@ void AppController::addPendingAttachment(std::wstring path) {
   notifyUiChanged();
 }
 
-// 拖放/粘贴文件入口（对齐原版 InputBar intakeFiles + runtime insertFileReferences）：
+// 拖放与粘贴文件入口：
 // 1) 子代理按能力校验（只读全拒；可续写子代理拒绝非图片/目录混合批次）；
 // 2) 图片批次整批原子预检（张数 ≤ 10、单张 ≤ 20 MB、总计 ≤ 40 MB），任一超限整批拒绝仅弹一次提示；
 // 3) 非图片在当前光标处插入 @路径 并将光标落至引用之后。
@@ -2265,7 +2398,7 @@ void AppController::addDroppedFiles(const std::vector<std::wstring>& paths) {
     }
   }
 
-  // 图片批次整批原子预检（与原版 InputBar.tsx 一致）
+  // 图片批次整批原子预检（张数、单张体积与总体积统一校验）
   bool staged_any_img = false;
   if (!batch_imgs.empty()) {
     size_t existing_img_count = 0;
@@ -2340,7 +2473,7 @@ void AppController::addDroppedFiles(const std::vector<std::wstring>& paths) {
   }
 
   if (!batch_tokens.empty()) {
-    // 在当前光标位置就地插入 @路径（自动补前导与尾随空格并将光标移至插入段后，对齐原版 runtime.ts）
+    // 在当前光标位置就地插入 @路径，自动补齐前导与尾随空格并将光标移至插入段之后
     const size_t pos = (composer_caret_pos_ >= 0 &&
                         static_cast<size_t>(composer_caret_pos_) <= composer_draft_.size())
                            ? static_cast<size_t>(composer_caret_pos_)

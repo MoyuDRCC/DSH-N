@@ -440,7 +440,11 @@ void paintDshIcon(DshIcon icon, el::Canvas& cv, const el::Rect& r, el::Color col
       break;
     case DshIcon::WrapLines:
       key = "ic_wrap_lines";
-      xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15"><path d="M2.3457 3.19299H13.6541M2.3457 7.46497H9.19332M2.3457 11.7369H6.4849"/><path d="M9.1936 7.46497H11.5183C12.6981 7.46497 13.6544 8.42132 13.6544 9.60103C13.6544 10.7808 12.6981 11.7371 11.5183 11.7371H9.1936"/><path d="M10.9505 9.7677L9.12262 11.5956C9.04452 11.6737 9.04452 11.8003 9.12262 11.8784L10.9505 13.7063"/></svg>)";
+      xml = R"(<svg viewBox="0 0 16 16" fill="none"><path d="M10.9999 8C10.9999 6.89543 10.1046 6 9 6H4.5V5H9C10.6568 5 11.9999 6.34315 11.9999 8C11.9999 9.65685 10.6568 11 9 11H6.20703L6.85351 11.6465L6.14648 12.3535L4.64652 10.8536C4.45126 10.6583 4.45126 10.3417 4.64652 10.1464L6.14648 8.64648L6.85351 9.35352L6.20703 10H9C10.1046 10 10.9999 9.10457 10.9999 8Z" fill="currentColor"/><path d="M2 15H1V1H2V15Z" fill="currentColor"/><path d="M15 15H14V1H15V15Z" fill="currentColor"/></svg>)";
+      break;
+    case DshIcon::NowrapLines:
+      key = "ic_nowrap_lines";
+      xml = R"(<svg viewBox="0 0 16 16" fill="none"><path d="M2 15H1V1H2V15Z" fill="currentColor"/><path d="M12.3535 7.64645C12.5487 7.84171 12.5487 8.15829 12.3535 8.35355L9.85352 10.8535L9.14648 10.1465L10.793 8.5H3.5V7.5H10.793L9.14648 5.85352L9.85352 5.14648L12.3535 7.64645Z" fill="currentColor"/><path d="M15 15H14V1H15V15Z" fill="currentColor"/></svg>)";
       break;
     case DshIcon::DragHandle:
       key = "ic_drag_handle_bars";
@@ -901,18 +905,29 @@ el::Color fileTypeCatColor(FileTypeCat cat) noexcept {
 
 }  // namespace
 
-void paintFileTypeIcon(std::wstring_view path, el::Canvas& cv, const el::Rect& r) {
+void paintFileTypeIcon(std::wstring_view path, el::Canvas& cv, const el::Rect& r, bool muted) {
   const FileTypeCat cat = classifyFileTypeCat(path);
-  cachedFileTypeSvg(cat).paint(cv, r, fileTypeCatColor(cat), true);
+  el::Color col = fileTypeCatColor(cat);
+  if (muted) {
+    // 按 BT.709 亮度去饱和转灰度；整张图标的 0.6 不透明度由调用方节点 opacity 统一施加
+    const uint8_t cr = static_cast<uint8_t>((col.argb >> 16) & 0xFFu);
+    const uint8_t cg = static_cast<uint8_t>((col.argb >> 8) & 0xFFu);
+    const uint8_t cb = static_cast<uint8_t>(col.argb & 0xFFu);
+    const uint8_t lum = static_cast<uint8_t>(0.2126f * cr + 0.7152f * cg + 0.0722f * cb);
+    col = el::Color(0xFF000000u | (uint32_t(lum) << 16) | (uint32_t(lum) << 8) | uint32_t(lum));
+  }
+  cachedFileTypeSvg(cat).paint(cv, r, col, true);
 }
 
-void renderFileTypeBadge(std::wstring_view path, float size) {
+void renderFileTypeBadge(std::wstring_view path, float size, bool muted) {
   const std::wstring p(path);
   el::ui::PaintBoxProps pb;
-  pb.paint = [p](el::Canvas& cv, const el::Rect& r) {
-    paintFileTypeIcon(p, cv, r);
+  pb.paint = [p, muted](el::Canvas& cv, const el::Rect& r) {
+    paintFileTypeIcon(p, cv, r, muted);
   };
-  el::ui::PaintBox(pb, el::Mod().fixedWidth(size).fixedHeight(size));
+  el::Modifier mod = el::Mod().fixedWidth(size).fixedHeight(size);
+  if (muted) mod.opacity(0.6f);
+  el::ui::PaintBox(pb, std::move(mod));
 }
 
 std::wstring_view guessFileIconName(std::wstring_view path) noexcept {
