@@ -88,6 +88,18 @@ void DockWorkbenchState::persistCurrentSessionLayout() const {
   saveSessionSurfaceToDisk(current_session_key_, *current_surface_);
 }
 
+void DockWorkbenchState::persistSessionLayout(std::string_view session_id) const {
+  if (session_id == "__draft__") return;
+  if (session_id.empty() || session_id == current_session_key_) {
+    persistCurrentSessionLayout();
+    return;
+  }
+  const auto it = session_surfaces_.find(std::string(session_id));
+  if (it != session_surfaces_.end() && it->second) {
+    saveSessionSurfaceToDisk(session_id, *it->second);
+  }
+}
+
 void DockWorkbenchState::saveSessionSurfaceToDisk(std::string_view session_id,
                                                   const SessionDockSurface& surf) const {
   const auto path = sessionLayoutFilePath(session_id);
@@ -108,10 +120,19 @@ void DockWorkbenchState::saveSessionSurfaceToDisk(std::string_view session_id,
   for (const auto& [_, tab] : surf.model->state().tabs) {
     if (tab.kind == L"browser") {
       if (const auto* b = findBrowser(tab.contentId)) {
-        browsers_j[utf::wideToUtf8(tab.contentId)] = {
+        nlohmann::json bj = {
             {"url", utf::wideToUtf8(b->url)},
             {"title", utf::wideToUtf8(b->title)},
         };
+        if (b->viewport.active()) {
+          bj["viewport"] = {
+              {"preset", b->viewport.preset},
+              {"width", b->viewport.width},
+              {"height", b->viewport.height},
+              {"mobile", b->viewport.mobile},
+          };
+        }
+        browsers_j[utf::wideToUtf8(tab.contentId)] = std::move(bj);
       }
     } else if (tab.kind == L"terminal") {
       if (const auto* t = findTerminal(tab.contentId)) {
@@ -216,7 +237,23 @@ bool DockWorkbenchState::tryLoadSessionSurfaceFromDisk(std::string_view session_
       bst.title = utf::utf8ToWide(bj.value("title", std::string{}));
       if (bst.title.empty()) bst.title = builtinTitle(L"浏览器", L"Browser");
       bst.needs_restore = !bst.url.empty();
+      if (bj.contains("viewport") && bj["viewport"].is_object()) {
+        const auto& vj = bj["viewport"];
+        plugin::BrowserViewportSpec spec;
+        if (vj.contains("preset") && vj["preset"].is_string()) {
+          spec.preset = vj["preset"].get<std::string>();
+        } else {
+          spec.preset.clear();
+        }
+        if (vj.contains("width") && vj["width"].is_number_integer()) spec.width = vj["width"].get<int>();
+        if (vj.contains("height") && vj["height"].is_number_integer()) spec.height = vj["height"].get<int>();
+        if (vj.contains("mobile") && vj["mobile"].is_boolean()) spec.mobile = vj["mobile"].get<bool>();
+        bst.viewport = plugin::normalizeBrowserViewportSpec(std::move(spec));
+      }
       bst.controller = el::ui::WebViewController::create();
+      if (bst.viewport.active() && bst.controller) {
+        bst.controller->setVirtualViewport(toElVirtualViewport(bst.viewport));
+      }
       browsers_.emplace(cid, std::move(bst));
     }
   }

@@ -5,6 +5,8 @@
 #include "ui/state/app_controller.h"
 #include "ui/views/shell/browser_visual_overlay.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -33,6 +35,7 @@ plugin::DockBrowserTabInfo makeTabInfo(const BrowserTabState& b, bool active) {
   info.loading = b.loading;
   info.can_go_back = b.can_go_back;
   info.can_go_forward = b.can_go_forward;
+  info.viewport = b.viewport;
   return info;
 }
 
@@ -101,12 +104,15 @@ public:
     return out.value_or(Error::make(ErrorDomain::Internal, "BROWSER_OPEN_FAILED", "Failed to ensure browser tab"));
   }
 
-  Result<plugin::DockBrowserNavResult> navigate(std::string_view session_id,
-                                                std::string_view tab_id,
-                                                std::string_view url,
-                                                bool auto_open_dock,
-                                                int64_t timeout_ms,
-                                                std::stop_token stop) override {
+  Result<plugin::DockBrowserNavResult> navigate(
+      std::string_view session_id,
+      std::string_view tab_id,
+      std::string_view url,
+      bool auto_open_dock,
+      int64_t timeout_ms,
+      std::stop_token stop,
+      const std::optional<plugin::BrowserViewportSpec>& viewport = std::nullopt,
+      const std::optional<plugin::BrowserViewportSpec>& default_viewport_for_new_tab = std::nullopt) override {
     const std::string sid(session_id);
     const std::string url_s(url);
     const std::wstring tid_w = utf::utf8ToWide(tab_id);
@@ -119,7 +125,9 @@ public:
     struct NavWait {
       std::mutex mu;
       std::condition_variable cv;
+      bool nav_started = false;
       bool done = false;
+      bool cancelled = false;
       bool ok = false;
       int err_code = 0;
       std::wstring err_text;
@@ -147,19 +155,62 @@ public:
               [weak_w](const std::wstring& u, bool ok, int code, const std::wstring& err) {
                 if (auto w = weak_w.lock()) {
                   std::scoped_lock lk(w->mu);
-                  if (!w->done) {
-                    w->done = true;
-                    w->ok = ok;
-                    w->err_code = code;
-                    w->err_text = err;
-                    w->final_url = u;
-                    w->cv.notify_all();
-                  }
+                  // 忽略异步 CDP 飞行期间旧页面触发的过期 NavigationCompleted，仅在本次导航发起后结算
+                  if (!w->nav_started || w->done) return;
+                  w->done = true;
+                  w->ok = ok;
+                  w->err_code = code;
+                  w->err_text = err;
+                  w->final_url = u;
+                  w->cv.notify_all();
                 }
               });
 
-          ctrl.dockState().navigateBrowser(b->tab_key, url_w);
-          el::requestCompose();
+          // 优先级：显式传入 viewport > 新建页签默认视口 > 跨重启未同步 CDP 的移动端页签 > 保留页签已有视口
+          std::optional<plugin::BrowserViewportSpec> target_vp;
+          if (viewport.has_value()) {
+            target_vp = *viewport;
+          } else if (newly_opened && default_viewport_for_new_tab.has_value() && default_viewport_for_new_tab->active()) {
+            target_vp = *default_viewport_for_new_tab;
+          } else if (b->viewport.active() && b->viewport.mobile &&
+                     b->viewport_cdp_mode == ViewportCdpUaMode::None) {
+            target_vp = b->viewport;
+          }
+
+          if (target_vp.has_value()) {
+            const std::wstring tab_key = b->tab_key;
+            std::weak_ptr<AppController> weak_c = ctrl.shared_from_this();
+            std::weak_ptr<NavWait> weak_nav = waiter;
+            // 必须在首次 HTTP 请求前完成移动端 UA / 触摸 / Metrics 下发，避免站点先重定向到错误端
+            applyBrowserViewportOnUi(ctrl, *b, *target_vp, false, [weak_c, weak_nav, tab_key, url_w](bool) {
+              auto w = weak_nav.lock();
+              if (!w) return;
+              {
+                std::scoped_lock lk(w->mu);
+                if (w->cancelled || w->done) return;
+                w->nav_started = true;
+              }
+              if (auto c = weak_c.lock(); c && c->dockState().findBrowser(tab_key) != nullptr) {
+                c->dockState().navigateBrowser(tab_key, url_w);
+                el::requestCompose();
+              } else {
+                std::scoped_lock lk(w->mu);
+                if (!w->done) {
+                  w->done = true;
+                  w->ok = false;
+                  w->err_text = L"Browser tab was closed before navigation started";
+                  w->cv.notify_all();
+                }
+              }
+            });
+          } else {
+            {
+              std::scoped_lock lk(waiter->mu);
+              waiter->nav_started = true;
+            }
+            ctrl.dockState().navigateBrowser(b->tab_key, url_w);
+            el::requestCompose();
+          }
         })) {
       return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "Navigation cancelled");
     }
@@ -180,10 +231,12 @@ public:
       while (!waiter->done) {
         if (stop.stop_requested() || !isAlive()) {
           cancelled = true;
+          waiter->cancelled = true;
           break;
         }
         if (waiter->cv.wait_until(lk, deadline) == std::cv_status::timeout) {
           timed_out = !waiter->done;
+          if (timed_out) waiter->cancelled = true;
           break;
         }
       }
@@ -241,10 +294,135 @@ public:
       if (const auto* b = ctrl.dockState().findBrowser(resolved_w)) {
         res.url = utf::wideToUtf8(b->url);
         res.title = utf::wideToUtf8(b->title);
+        res.viewport = b->viewport;
       }
     });
     if (res.url.empty()) res.url = nav_final_url.empty() ? url_s : nav_final_url;
     return res;
+  }
+
+  Result<plugin::DockBrowserTabInfo> setViewport(std::string_view session_id,
+                                                 std::string_view tab_id,
+                                                 const plugin::BrowserViewportSpec& spec,
+                                                 bool reload_on_mode_change,
+                                                 std::stop_token stop) override {
+    const std::string sid(session_id);
+    const std::wstring tid_w = utf::utf8ToWide(tab_id);
+    auto lock = acquireSessionLock(sid);
+    std::scoped_lock op_lk(*lock);
+
+    struct VpWait {
+      std::mutex mu;
+      std::condition_variable cv;
+      bool cdp_done = false;
+      bool reload_armed = false;
+      bool nav_done = false;
+    };
+    auto waiter = std::make_shared<VpWait>();
+    std::weak_ptr<el::ui::WebViewController> weak_wv;
+    uint64_t nav_listener_id = 0;
+    bool expecting_reload = false;
+    std::wstring resolved_tab_w;
+    bool resolved_active = false;
+    std::optional<Error> init_err;
+    std::optional<plugin::DockBrowserTabInfo> info;
+
+    if (!runOnUiSync(stop, [&](AppController& ctrl) {
+          BrowserTabState* b = resolveExistingSessionBrowserOnUi(ctrl, sid, tid_w);
+          if (!b || !b->controller) {
+            init_err = Error::make(ErrorDomain::Tool, "BROWSER_NO_TAB",
+                                   "No active browser tab in this session. Call browser_navigate first.");
+            return;
+          }
+          if (!ensureHostReadyOnUi(ctrl, *b)) {
+            init_err = Error::make(ErrorDomain::Internal, "BROWSER_HOST_UNAVAILABLE",
+                                   "Unable to attach built-in WebView host to desktop window");
+            return;
+          }
+          for (const auto& ref : ctrl.dockState().listSessionBrowsers(sid)) {
+            if (ref.state == b) {
+              resolved_active = ref.active;
+              break;
+            }
+          }
+          resolved_tab_w = b->tab_key;
+          weak_wv = b->controller;
+
+          const plugin::BrowserViewportSpec norm = plugin::normalizeBrowserViewportSpec(spec);
+          const ViewportCdpUaMode next_mode = resolveViewportCdpMode(norm);
+          expecting_reload =
+              reload_on_mode_change && (b->viewport_cdp_mode != next_mode) && !b->url.empty() && !b->needs_restore;
+
+          std::weak_ptr<VpWait> weak_w = waiter;
+          if (expecting_reload) {
+            nav_listener_id = b->controller->addNavigationListener(
+                [weak_w](const std::wstring&, bool, int, const std::wstring&) {
+                  if (auto w = weak_w.lock()) {
+                    std::scoped_lock lk(w->mu);
+                    // 仅在 CDP 落盘并真正触发 reload() 后才接受重载完成事件，屏蔽旧页面误唤醒
+                    if (!w->reload_armed) return;
+                    w->nav_done = true;
+                    w->cv.notify_all();
+                  }
+                });
+          }
+
+          applyBrowserViewportOnUi(ctrl, *b, norm, reload_on_mode_change, [weak_w](bool will_reload) {
+            if (auto w = weak_w.lock()) {
+              std::scoped_lock lk(w->mu);
+              w->cdp_done = true;
+              if (will_reload) {
+                w->reload_armed = true;
+              } else {
+                // 未实际触发重载（如被更新代数取代或宿主不可用），立即置 nav_done 避免持锁干等
+                w->nav_done = true;
+              }
+              w->cv.notify_all();
+            }
+          });
+          info = makeTabInfo(*b, resolved_active);
+        })) {
+      return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "Cancelled");
+    }
+    if (init_err) return *init_err;
+
+    // 等待 CDP Emulation 落盘，并在触发跨端 reload 时等待重载完成，确保后续 snapshot/screenshot 看到新页面
+    {
+      auto wake = [waiter]() {
+        std::scoped_lock lk(waiter->mu);
+        waiter->cv.notify_all();
+      };
+      std::stop_callback scb(stop, wake);
+      std::stop_callback shut_cb(shutdown_stop_.get_token(), wake);
+      const auto deadline =
+          std::chrono::steady_clock::now() + std::chrono::seconds(expecting_reload ? 10 : 5);
+      std::unique_lock lk(waiter->mu);
+      while (!(waiter->cdp_done && (!expecting_reload || waiter->nav_done))) {
+        if (stop.stop_requested() || !isAlive()) {
+          if (nav_listener_id != 0) {
+            postUiFireAndForget([weak_wv, nav_listener_id]() {
+              if (auto wv = weak_wv.lock()) wv->removeNavigationListener(nav_listener_id);
+            });
+          }
+          return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "Cancelled");
+        }
+        if (waiter->cv.wait_until(lk, deadline) == std::cv_status::timeout) break;
+      }
+    }
+    if (nav_listener_id != 0) {
+      postUiFireAndForget([weak_wv, nav_listener_id]() {
+        if (auto wv = weak_wv.lock()) wv->removeNavigationListener(nav_listener_id);
+      });
+    }
+    if (expecting_reload) {
+      (void)runOnUiSync(stop, [&](AppController& ctrl) {
+        if (const auto* b = ctrl.dockState().findBrowser(resolved_tab_w)) {
+          info = makeTabInfo(*b, resolved_active);
+        }
+      });
+    }
+    if (info) return *info;
+    return Error::make(ErrorDomain::Tool, "BROWSER_NO_TAB", "No active browser tab in this session");
   }
 
   Result<plugin::DockBrowserTabInfo> selectTab(std::string_view session_id,
@@ -571,6 +749,7 @@ private:
       std::mutex mu;
       std::condition_variable cv;
       bool done = false;
+      bool cancelled = false;
       bool ok = false;
       std::wstring err_text;
       std::wstring final_url;
@@ -584,7 +763,8 @@ private:
     if (!runOnUiSync(stop, [&](AppController& ctrl) {
           BrowserTabState* b = resolveExistingSessionBrowserOnUi(ctrl, sid, tid_w);
           if (!b || !b->controller) {
-            init_err = Error::make(ErrorDomain::Tool, "BROWSER_NO_TAB", "No active browser tab in this session");
+            init_err = Error::make(ErrorDomain::Tool, "BROWSER_NO_TAB",
+                                   "No active browser tab in this session. Call browser_navigate first.");
             return;
           }
           if (!ensureHostReadyOnUi(ctrl, *b)) {
@@ -642,10 +822,12 @@ private:
       while (!waiter->done) {
         if (stop.stop_requested() || !isAlive()) {
           cancelled = true;
+          waiter->cancelled = true;
           break;
         }
         if (waiter->cv.wait_until(lk, deadline) == std::cv_status::timeout) {
           timed_out = !waiter->done;
+          if (timed_out) waiter->cancelled = true;
           break;
         }
       }
@@ -685,6 +867,7 @@ private:
       if (const auto* b = ctrl.dockState().findBrowser(resolved_w)) {
         res.url = utf::wideToUtf8(b->url);
         res.title = utf::wideToUtf8(b->title);
+        res.viewport = b->viewport;
       }
     });
     return res;
@@ -816,6 +999,126 @@ private:
 };
 
 }  // namespace
+
+void applyBrowserViewportOnUi(AppController& ctrl,
+                              BrowserTabState& b,
+                              const plugin::BrowserViewportSpec& raw_spec,
+                              bool reload_on_mobile_change,
+                              std::function<void(bool will_reload)> on_cdp_done) {
+  const plugin::BrowserViewportSpec spec = plugin::normalizeBrowserViewportSpec(raw_spec);
+  const bool prev_active = b.viewport.active();
+  const bool dim_changed =
+      (b.viewport.active() != spec.active()) || (b.viewport.width != spec.width) || (b.viewport.height != spec.height);
+  const ViewportCdpUaMode prev_mode = b.viewport_cdp_mode;
+  const ViewportCdpUaMode next_mode = resolveViewportCdpMode(spec);
+  const bool ua_mode_changed = (prev_mode != next_mode);
+  const bool should_reload = reload_on_mobile_change && ua_mode_changed && !b.url.empty() && !b.needs_restore;
+  const uint64_t apply_gen = ++b.viewport_apply_gen;
+
+  b.viewport = spec;
+  b.viewport_cdp_mode = next_mode;
+  // 视口尺寸变更后清除在飞元素框选，避免重排前旧矩形短暂错位
+  if (dim_changed && b.visual_state) {
+    b.visual_state->spotlight.start_ms = 0;
+  }
+
+  if (!b.controller) b.controller = el::ui::WebViewController::create();
+  b.controller->setVirtualViewport(toElVirtualViewport(spec));
+  ctrl.dockState().persistSessionLayout(b.owner_session_id);
+  el::requestCompose();
+
+  // DComp 模式下非移动端切换仅需 GPU 舞台缩放，零 CDP 开销；HWND 回退模式则通过 CDP Metrics 维持桌面逻辑视口
+  const bool hwnd_fallback = b.controller->isAvailable() && !b.controller->isCompositionMode();
+  const bool need_hwnd_metrics = hwnd_fallback && (spec.active() || prev_active);
+  if (next_mode == ViewportCdpUaMode::None && prev_mode == ViewportCdpUaMode::None && !need_hwnd_metrics) {
+    if (on_cdp_done) on_cdp_done(false);
+    return;
+  }
+
+  // 宿主不可用时回滚已写入的 CDP 模式并立即回调，避免调用方或加载态永久挂起
+  if (!ensureHostReadyOnUi(ctrl, b)) {
+    b.viewport_cdp_mode = prev_mode;
+    if (on_cdp_done) on_cdp_done(false);
+    return;
+  }
+
+  std::vector<std::pair<std::wstring, std::wstring>> cmds;
+  if (next_mode != ViewportCdpUaMode::None) {
+    const std::string ua =
+        (next_mode == ViewportCdpUaMode::Tablet)
+            ? "Mozilla/5.0 (Linux; Android 14; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/131.0.0.0 Safari/537.36"
+            : "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/131.0.0.0 Mobile Safari/537.36";
+    nlohmann::json metrics = {
+        {"width", spec.width},
+        {"height", spec.height},
+        {"deviceScaleFactor", 0},
+        {"mobile", true},
+        {"screenWidth", spec.width},
+        {"screenHeight", spec.height},
+    };
+    nlohmann::json touch = {{"enabled", true}, {"maxTouchPoints", 5}};
+    nlohmann::json ua_j = {{"userAgent", ua}};
+    cmds.emplace_back(L"Emulation.setDeviceMetricsOverride", utf::utf8ToWide(metrics.dump()));
+    cmds.emplace_back(L"Emulation.setTouchEmulationEnabled", utf::utf8ToWide(touch.dump()));
+    cmds.emplace_back(L"Emulation.setUserAgentOverride", utf::utf8ToWide(ua_j.dump()));
+  } else {
+    if (need_hwnd_metrics && spec.active()) {
+      nlohmann::json metrics = {
+          {"width", spec.width},
+          {"height", spec.height},
+          {"deviceScaleFactor", 0},
+          {"mobile", false},
+          {"screenWidth", spec.width},
+          {"screenHeight", spec.height},
+      };
+      cmds.emplace_back(L"Emulation.setDeviceMetricsOverride", utf::utf8ToWide(metrics.dump()));
+    } else {
+      cmds.emplace_back(L"Emulation.clearDeviceMetricsOverride", L"{}");
+    }
+    if (prev_mode != ViewportCdpUaMode::None) {
+      cmds.emplace_back(L"Emulation.setTouchEmulationEnabled", L"{\"enabled\":false}");
+      cmds.emplace_back(L"Emulation.setUserAgentOverride", L"{\"userAgent\":\"\"}");
+    }
+  }
+
+  struct BatchDone {
+    std::atomic<int> remaining{0};
+    std::weak_ptr<AppController> weak_ctrl;
+    std::wstring tab_key;
+    uint64_t gen = 0;
+    std::weak_ptr<el::ui::WebViewController> weak_wv;
+    bool reload = false;
+    std::function<void(bool)> cb;
+  };
+  auto batch = std::make_shared<BatchDone>();
+  batch->remaining.store(static_cast<int>(cmds.size()), std::memory_order_relaxed);
+  batch->weak_ctrl = ctrl.shared_from_this();
+  batch->tab_key = b.tab_key;
+  batch->gen = apply_gen;
+  batch->weak_wv = b.controller;
+  batch->reload = should_reload;
+  batch->cb = std::move(on_cdp_done);
+
+  for (const auto& [method, params] : cmds) {
+    b.controller->callDevToolsProtocol(method, params, [batch](bool, const std::wstring&) {
+      if (batch->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        // 校验视口变更代数，屏蔽快速连切预设时的过期 reload 回流；先通知回调武装重载监听再触发 reload()
+        bool still_latest = false;
+        if (auto c = batch->weak_ctrl.lock()) {
+          if (const auto* cur = c->dockState().findBrowser(batch->tab_key)) {
+            still_latest = (cur->viewport_apply_gen == batch->gen);
+          }
+        }
+        auto wv = batch->weak_wv.lock();
+        const bool will_reload = still_latest && batch->reload && wv && wv->isAvailable();
+        if (batch->cb) batch->cb(will_reload);
+        if (will_reload) wv->reload();
+      }
+    });
+  }
+}
 
 void ensureBrowserPersistentCallbacks(AppController& ctrl, BrowserTabState& b) {
   if (!b.controller) b.controller = el::ui::WebViewController::create();

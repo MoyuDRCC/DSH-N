@@ -554,7 +554,7 @@ void DockWorkbenchState::navigateBrowser(std::wstring_view content_id, std::wstr
   b->draft_url = target;
   if (!b->controller) b->controller = el::ui::WebViewController::create();
   if (b->controller) b->controller->navigate(target);
-  persistCurrentSessionLayout();
+  persistSessionLayout(b->owner_session_id);
 }
 
 void DockWorkbenchState::restoreBrowserTab(std::wstring_view content_id) {

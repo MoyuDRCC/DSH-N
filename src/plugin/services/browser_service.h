@@ -2,13 +2,56 @@
 
 #include "base/result.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace dsh::plugin {
+
+// 内置浏览器虚拟视口仿真参数（width/height <= 0 或 preset=="responsive" 表示自适应宿主面板）
+struct BrowserViewportSpec {
+  std::string preset = "responsive";  // "responsive" | "desktop" | "desktop_wide" | "tablet" | "mobile" | "custom"
+  int width = 0;                      // CSS 逻辑宽度（320 ~ 2560；0 表示自适应）
+  int height = 0;                     // CSS 逻辑高度（320 ~ 2560；0 表示自适应）
+  bool mobile = false;                // true 时启用移动端视口、触摸与移动 UA 仿真
+
+  bool active() const noexcept { return width > 0 && height > 0 && preset != "responsive"; }
+  bool operator==(const BrowserViewportSpec&) const = default;
+};
+
+// 解析预设名称为标准视口参数（未命中返回 std::nullopt）
+inline std::optional<BrowserViewportSpec> resolveBrowserViewportPreset(std::string_view preset) {
+  if (preset.empty() || preset == "responsive" || preset == "auto") {
+    return BrowserViewportSpec{"responsive", 0, 0, false};
+  }
+  if (preset == "desktop") return BrowserViewportSpec{"desktop", 1280, 800, false};
+  if (preset == "desktop_wide" || preset == "wide") return BrowserViewportSpec{"desktop_wide", 1440, 900, false};
+  if (preset == "tablet" || preset == "ipad") return BrowserViewportSpec{"tablet", 768, 1024, true};
+  if (preset == "mobile" || preset == "phone" || preset == "iphone") {
+    return BrowserViewportSpec{"mobile", 390, 844, true};
+  }
+  return std::nullopt;
+}
+
+// 规范化视口规格：限制合理宽高并自动匹配内置预设标识
+inline BrowserViewportSpec normalizeBrowserViewportSpec(BrowserViewportSpec spec) {
+  if (spec.preset == "responsive" || spec.preset == "auto" || (spec.width <= 0 && spec.height <= 0)) {
+    if (auto p = resolveBrowserViewportPreset(spec.preset); p.has_value()) return *p;
+    return BrowserViewportSpec{"responsive", 0, 0, false};
+  }
+  spec.width = std::clamp(spec.width > 0 ? spec.width : 1280, 320, 2560);
+  spec.height = std::clamp(spec.height > 0 ? spec.height : 800, 320, 2560);
+  if (spec.width == 1280 && spec.height == 800 && !spec.mobile) spec.preset = "desktop";
+  else if (spec.width == 1440 && spec.height == 900 && !spec.mobile) spec.preset = "desktop_wide";
+  else if (spec.width == 768 && spec.height == 1024 && spec.mobile) spec.preset = "tablet";
+  else if (spec.width == 390 && spec.height == 844 && spec.mobile) spec.preset = "mobile";
+  else spec.preset = "custom";
+  return spec;
+}
 
 struct DockBrowserTabInfo {
   std::string tab_id;
@@ -18,6 +61,7 @@ struct DockBrowserTabInfo {
   bool loading = false;
   bool can_go_back = false;
   bool can_go_forward = false;
+  BrowserViewportSpec viewport;
 };
 
 struct DockBrowserNavResult {
@@ -25,6 +69,7 @@ struct DockBrowserNavResult {
   std::string url;
   std::string title;
   bool newly_opened = false;
+  BrowserViewportSpec viewport;
 };
 
 // 内置浏览器操控视觉提示动作类型（与右侧工作台原生 UI 叠层解耦传递）
@@ -73,13 +118,26 @@ public:
                                                bool auto_open_dock,
                                                std::stop_token stop) = 0;
 
-  // 在指定会话的浏览器页签导航并等待页面加载完成
-  virtual Result<DockBrowserNavResult> navigate(std::string_view session_id,
-                                                std::string_view tab_id,
-                                                std::string_view url,
-                                                bool auto_open_dock,
-                                                int64_t timeout_ms,
-                                                std::stop_token stop) = 0;
+  // 在指定会话的浏览器页签导航并等待页面加载完成；可选在导航前应用显式视口或新页签默认视口
+  virtual Result<DockBrowserNavResult> navigate(
+      std::string_view session_id,
+      std::string_view tab_id,
+      std::string_view url,
+      bool auto_open_dock,
+      int64_t timeout_ms,
+      std::stop_token stop,
+      const std::optional<BrowserViewportSpec>& viewport = std::nullopt,
+      const std::optional<BrowserViewportSpec>& default_viewport_for_new_tab = std::nullopt) = 0;
+
+  // 设置指定浏览器页签的虚拟视口仿真参数（桌面端通过 GPU 缩放居中呈现，移动态同步下发 CDP 触摸与 UA）
+  virtual Result<DockBrowserTabInfo> setViewport(std::string_view /*session_id*/,
+                                                 std::string_view /*tab_id*/,
+                                                 const BrowserViewportSpec& /*spec*/,
+                                                 bool /*reload_on_mode_change*/ = true,
+                                                 std::stop_token /*stop*/ = {}) {
+    return Error::make(ErrorDomain::Internal, "BROWSER_VIEWPORT_UNSUPPORTED",
+                       "Viewport emulation is not supported by this host");
+  }
 
   // 选中 / 后退 / 前进 / 刷新 / 关闭指定会话的浏览器页签
   virtual Result<DockBrowserTabInfo> selectTab(std::string_view session_id,

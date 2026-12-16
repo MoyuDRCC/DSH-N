@@ -11,6 +11,7 @@
 #include "exec/runtime/persistent_shell.h"
 #include "plugin/services/forge_service.h"
 #include "plugin/services/session_ext_services.h"
+#include "ui/plugin_ui/ui_plugin_host.h"
 
 #include <chrono>
 #include <filesystem>
@@ -465,13 +466,76 @@ void AppController::setBrowserAddressFocused(std::wstring_view content_id, bool 
 }
 
 void AppController::navigateBrowser(std::wstring_view content_id, std::wstring raw_url) {
+  auto isBlankW = [](std::wstring_view s) {
+    for (wchar_t ch : s) {
+      if (ch != L' ' && ch != L'\t' && ch != L'\r' && ch != L'\n') return false;
+    }
+    return true;
+  };
+  if (isBlankW(raw_url)) return;
+  // 跨重启恢复的移动端页签首次通过地址栏导航时，先同步移动端 CDP 仿真再发请求
+  if (auto* b = dock_state_.findBrowser(content_id);
+      b && b->viewport.active() && b->viewport.mobile && b->viewport_cdp_mode == ViewportCdpUaMode::None) {
+    b->needs_restore = false;
+    b->loading = true;
+    b->url = raw_url;
+    b->draft_url = raw_url;
+    const std::wstring cid(content_id);
+    const std::wstring target_url = raw_url;
+    const uint64_t expected_gen = b->viewport_apply_gen + 1;
+    std::weak_ptr<AppController> weak_self = weak_from_this();
+    applyBrowserViewportOnUi(*this, *b, b->viewport, false,
+                             [weak_self, cid, target_url, expected_gen](bool) {
+                               if (auto self = weak_self.lock()) {
+                                 // 仅当视口代数与目标 URL 均未被后续操作取代时才触发导航
+                                 if (const auto* cur = self->dock_state_.findBrowser(cid);
+                                     cur && cur->viewport_apply_gen == expected_gen && cur->url == target_url) {
+                                   self->dock_state_.navigateBrowser(cid, target_url);
+                                   self->notifyUiChanged();
+                                 }
+                               }
+                             });
+    notifyUiChanged();
+    return;
+  }
   dock_state_.navigateBrowser(content_id, std::move(raw_url));
   notifyUiChanged();
 }
 
 void AppController::restoreBrowserTab(std::wstring_view content_id) {
+  if (auto* b = dock_state_.findBrowser(content_id);
+      b && b->needs_restore && b->viewport.active() && b->viewport.mobile) {
+    // 立即清掉 needs_restore 与置 loading，防止冷启动期双击重复排队 CDP 与导航
+    b->needs_restore = false;
+    b->loading = true;
+    const std::wstring cid(content_id);
+    const std::wstring url = b->url;
+    const uint64_t expected_gen = b->viewport_apply_gen + 1;
+    std::weak_ptr<AppController> weak_self = weak_from_this();
+    applyBrowserViewportOnUi(*this, *b, b->viewport, false, [weak_self, cid, url, expected_gen](bool) {
+      if (auto self = weak_self.lock()) {
+        // 若 CDP 飞行期间用户改了网址或切换了视口模式，避免旧恢复回调覆盖最新状态
+        if (const auto* cur = self->dock_state_.findBrowser(cid);
+            cur && cur->viewport_apply_gen == expected_gen && cur->url == url) {
+          self->dock_state_.navigateBrowser(cid, url);
+          self->notifyUiChanged();
+        }
+      }
+    });
+    notifyUiChanged();
+    return;
+  }
   dock_state_.restoreBrowserTab(content_id);
   notifyUiChanged();
+}
+
+void AppController::setBrowserViewport(std::wstring_view content_id,
+                                       const plugin::BrowserViewportSpec& spec,
+                                       bool reload_on_mobile_change) {
+  if (auto* b = dock_state_.findBrowser(content_id)) {
+    applyBrowserViewportOnUi(*this, *b, spec, reload_on_mobile_change);
+    notifyUiChanged();
+  }
 }
 
 void AppController::updateBrowserMeta(std::wstring_view content_id, const std::wstring* url, const std::wstring* title,

@@ -1047,6 +1047,9 @@ public:
   void setBrowserAddressFocused(std::wstring_view content_id, bool focused);
   void navigateBrowser(std::wstring_view content_id, std::wstring raw_url);
   void restoreBrowserTab(std::wstring_view content_id);
+  void setBrowserViewport(std::wstring_view content_id,
+                          const plugin::BrowserViewportSpec& spec,
+                          bool reload_on_mobile_change = true);
   void updateBrowserMeta(std::wstring_view content_id,
                          const std::wstring* url,
                          const std::wstring* title,

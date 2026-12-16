@@ -99,11 +99,14 @@ void clearBrowserVisualSession(BrowserVisualState& st, std::string_view session_
 bool hasActiveBrowserVisual(const BrowserVisualState& st) noexcept;
 
 // 在 DirectComposition 合成模式下叠绘于 NativeWebView 上方的点击穿透特效层（零截屏污染、零 DOM 侵入）
-void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st, bool english);
+// virtual_vp 非空时自动将坐标、流光边框与元素高亮精准对齐至 GPU 居中舞台矩形
+void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st,
+                                bool english,
+                                el::WebViewVirtualViewport virtual_vp = {},
+                                float corner_radius = 0.f);
 
 // 浏览器顶栏“AI 操控中”徽章（compact=true 用于 DComp 模式防与视口胶囊重复，false 用于 HWND 回退模式展示完整动作）
 void renderBrowserToolbarAgentBadge(const std::shared_ptr<BrowserVisualState>& st,
-                                    const DshPalette& pal,
                                     bool english,
                                     bool compact);
 

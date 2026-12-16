@@ -10,6 +10,7 @@
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -38,12 +39,15 @@ constexpr std::string_view kBrowserPromptGuidance =
     "first use; works even if the user closes the dock or switches sessions), then call `browser_snapshot` to read "
     "interactive element refs (`e1`, `e2`, ...) and page text before calling `browser_click` / `browser_type`. "
     "Refs expire after navigation or major DOM changes—re-run `browser_snapshot` when stale. Prefer `browser_snapshot` "
-    "for reading/clicking and use `browser_screenshot` when visual inspection is needed. If a page requires login, "
+    "for reading/clicking and use `browser_screenshot` when visual inspection is needed. You can pass optional "
+    "`viewport` (`{preset: 'desktop'|'desktop_wide'|'tablet'|'mobile'|'responsive'}` or `{width, height, mobile}`) to "
+    "`browser_navigate` or call `browser_set_viewport` to test desktop/mobile layouts. If a page requires login, "
     "2FA, or CAPTCHA, pause and ask the user to complete it directly in the right-dock browser.";
 
 struct BrowserUseConfig {
   bool auto_open_dock = true;
   bool visual_effects = true;
+  BrowserViewportSpec default_viewport;
   std::vector<std::string> allowed_domains;
   int64_t timeout_ms = 30'000;
 };
@@ -102,11 +106,99 @@ BrowserUseConfig parseBrowserUseConfig(const nlohmann::json& j) {
   if (!j.is_object()) return cfg;
   cfg.auto_open_dock = llm::jsonBoolOr(j, "auto_open_dock", true);
   cfg.visual_effects = llm::jsonBoolOr(j, "visual_effects", true);
+  if (auto vp = resolveBrowserViewportPreset(toLowerAscii(trimAscii(llm::jsonStrOr(j, "default_viewport", "responsive"))))) {
+    cfg.default_viewport = *vp;
+  }
   if (const auto it = j.find("allowed_domains"); it != j.end()) {
     cfg.allowed_domains = parseDomainAllowlist(*it);
   }
   cfg.timeout_ms = std::clamp<int64_t>(llm::jsonIntOr(j, "timeout_ms", 30'000), 5'000, 120'000);
   return cfg;
+}
+
+// 解析工具入参中的 viewport（支持快捷预设字符串或 {preset, width, height, mobile} 对象）
+Result<std::optional<BrowserViewportSpec>> parseViewportParam(const nlohmann::json& args, bool allow_flat_fields) {
+  auto parseObj = [](const nlohmann::json& o) -> Result<BrowserViewportSpec> {
+    BrowserViewportSpec spec;
+    const std::string preset = toLowerAscii(trimAscii(llm::jsonStrOr(o, "preset")));
+    const bool has_w = o.contains("width") && o["width"].is_number();
+    const bool has_h = o.contains("height") && o["height"].is_number();
+    if (!preset.empty()) {
+      auto resolved = resolveBrowserViewportPreset(preset);
+      if (!resolved) {
+        return Error::make(ErrorDomain::Tool, "BROWSER_INVALID_VIEWPORT",
+                           "Unknown viewport preset '" + preset +
+                               "' (expected responsive, desktop, desktop_wide, tablet, mobile)");
+      }
+      spec = *resolved;
+    }
+    if (has_w || has_h) {
+      if (!has_w || !has_h) {
+        return Error::make(ErrorDomain::Tool, "BROWSER_INVALID_VIEWPORT",
+                           "Custom viewport requires both width and height (320-2560)");
+      }
+      auto readDim = [](const nlohmann::json& obj, const char* key) -> int64_t {
+        const auto& v = obj[key];
+        if (v.is_number_unsigned()) {
+          const uint64_t u = v.get<uint64_t>();
+          return (u <= 2560u) ? static_cast<int64_t>(u) : -1;
+        }
+        if (v.is_number_integer()) return v.get<int64_t>();
+        if (v.is_number_float()) {
+          const double d = v.get<double>();
+          return (std::isfinite(d) && d >= 0.0 && d <= 1e9) ? static_cast<int64_t>(std::lround(d)) : -1;
+        }
+        return -1;
+      };
+      const int64_t rw = readDim(o, "width");
+      const int64_t rh = readDim(o, "height");
+      if (rw < 320 || rw > 2560 || rh < 320 || rh > 2560) {
+        return Error::make(ErrorDomain::Tool, "BROWSER_INVALID_VIEWPORT",
+                           "Viewport width and height must be within 320..2560");
+      }
+      spec.width = static_cast<int>(rw);
+      spec.height = static_cast<int>(rh);
+      spec.preset = "custom";
+    } else if (preset.empty()) {
+      return Error::make(ErrorDomain::Tool, "BROWSER_INVALID_VIEWPORT",
+                         "Provide either 'preset' or both 'width' and 'height'");
+    }
+    if (o.contains("mobile") && o["mobile"].is_boolean()) {
+      spec.mobile = o["mobile"].get<bool>();
+    }
+    return normalizeBrowserViewportSpec(std::move(spec));
+  };
+
+  if (const auto it = args.find("viewport"); it != args.end() && !it->is_null()) {
+    if (it->is_string()) {
+      const std::string p = toLowerAscii(trimAscii(it->get_ref<const std::string&>()));
+      if (p.empty()) return std::optional<BrowserViewportSpec>{};
+      auto resolved = resolveBrowserViewportPreset(p);
+      if (!resolved) {
+        return Error::make(ErrorDomain::Tool, "BROWSER_INVALID_VIEWPORT",
+                           "Unknown viewport preset '" + p +
+                               "' (expected responsive, desktop, desktop_wide, tablet, mobile)");
+      }
+      return std::optional<BrowserViewportSpec>{*resolved};
+    }
+    if (it->is_object()) {
+      auto r = parseObj(*it);
+      if (!r) return r.error();
+      return std::optional<BrowserViewportSpec>{*r};
+    }
+    return Error::make(ErrorDomain::Tool, "BROWSER_INVALID_VIEWPORT",
+                       "viewport must be a preset string or {width, height, mobile} object");
+  }
+  if (allow_flat_fields) {
+    auto r = parseObj(args);
+    if (!r) return r.error();
+    return std::optional<BrowserViewportSpec>{*r};
+  }
+  return std::optional<BrowserViewportSpec>{};
+}
+
+nlohmann::json viewportToJson(const BrowserViewportSpec& vp) {
+  return {{"preset", vp.preset}, {"width", vp.width}, {"height", vp.height}, {"mobile", vp.mobile}};
 }
 
 bool hostMatchesAllowlist(std::string_view host, const std::vector<std::string>& allowlist) {
@@ -498,8 +590,28 @@ public:
     std::string sub = llm::jsonStrOr(args, "url");
     if (sub.empty()) sub = llm::jsonStrOr(args, "ref", llm::jsonStrOr(args, "selector"));
     if (sub.empty()) sub = llm::jsonStrOr(args, "key", llm::jsonStrOr(args, "direction"));
-    if (sub.empty()) sub = llm::jsonStrOr(args, "action", llm::jsonStrOr(args, "text"));
-    if (sub.empty()) sub = llm::jsonStrOr(args, "expression");
+    if (sub.empty()) sub = llm::jsonStrOr(args, "action", llm::jsonStrOr(args, "preset"));
+    if (sub.empty()) sub = llm::jsonStrOr(args, "text", llm::jsonStrOr(args, "expression"));
+    if (sub.empty() && args.is_object()) {
+      const nlohmann::json* vp_obj = &args;
+      if (const auto it = args.find("viewport"); it != args.end()) {
+        if (it->is_string()) {
+          sub = it->get<std::string>();
+        } else if (it->is_object()) {
+          vp_obj = &(*it);
+          sub = llm::jsonStrOr(*vp_obj, "preset");
+        }
+      }
+      if (sub.empty() && vp_obj->contains("width") && vp_obj->contains("height")) {
+        auto fmtDim = [](const nlohmann::json& v) -> int {
+          if (v.is_number_integer() || v.is_number_unsigned()) return static_cast<int>(v.get<int64_t>());
+          if (v.is_number_float() && std::isfinite(v.get<double>())) return static_cast<int>(std::lround(v.get<double>()));
+          return 0;
+        };
+        sub = std::to_string(fmtDim((*vp_obj)["width"])) + "×" + std::to_string(fmtDim((*vp_obj)["height"]));
+        if (llm::jsonBoolOr(*vp_obj, "mobile", false)) sub += " · mobile";
+      }
+    }
     if (sub.empty() && args.is_object() && args.contains("ms")) {
       sub = std::to_string(llm::jsonIntOr(args, "ms", 0)) + "ms";
     }
@@ -541,6 +653,10 @@ agent::ToolResult execNavigate(BrowserPluginState& st, const nlohmann::json& arg
   auto valid_url = validateBrowserUrl(llm::jsonStrOr(args, "url"), cfg);
   if (!valid_url) return {valid_url.error().code + ": " + valid_url.error().message, true};
   const std::string req_tab = llm::jsonStrOr(args, "tab_id");
+  auto parsed_vp = parseViewportParam(args, false);
+  if (!parsed_vp) return {parsed_vp.error().code + ": " + parsed_vp.error().message, true};
+  const std::optional<BrowserViewportSpec> def_vp =
+      cfg.default_viewport.active() ? std::optional<BrowserViewportSpec>(cfg.default_viewport) : std::nullopt;
   {
     BrowserVisualCue pre_cue;
     pre_cue.action = BrowserVisualAction::Navigate;
@@ -548,7 +664,7 @@ agent::ToolResult execNavigate(BrowserPluginState& st, const nlohmann::json& arg
     emitVisualCue(**bridge, cfg, ctx, req_tab, pre_cue);
   }
   auto res = (*bridge)->navigate(ctx.session_id, req_tab, *valid_url,
-                                 cfg.auto_open_dock, cfg.timeout_ms, ctx.stop);
+                                 cfg.auto_open_dock, cfg.timeout_ms, ctx.stop, *parsed_vp, def_vp);
   if (!res) return {res.error().code + ": " + res.error().message, true};
   {
     BrowserVisualCue cue;
@@ -560,7 +676,26 @@ agent::ToolResult execNavigate(BrowserPluginState& st, const nlohmann::json& arg
   if (auto policy = validatePageUrlPolicy(res->url, cfg); !policy) {
     return {policy.error().code + ": Redirected to blocked URL (" + res->url + "): " + policy.error().message, true};
   }
-  nlohmann::json out = {{"tab_id", res->tab_id}, {"url", res->url}, {"title", res->title}};
+  nlohmann::json out = {
+      {"tab_id", res->tab_id}, {"url", res->url}, {"title", res->title}, {"viewport", viewportToJson(res->viewport)}};
+  return {out.dump(2), false, out};
+}
+
+agent::ToolResult execSetViewport(BrowserPluginState& st, const nlohmann::json& args, const agent::ToolExecutionContext& ctx) {
+  auto bridge = requireBridgeAndSession(st, ctx);
+  if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
+  auto parsed_vp = parseViewportParam(args, true);
+  if (!parsed_vp || !parsed_vp->has_value()) {
+    return {parsed_vp ? "BROWSER_INVALID_VIEWPORT: Missing viewport specification"
+                      : (parsed_vp.error().code + ": " + parsed_vp.error().message),
+            true};
+  }
+  const std::string tab_id = llm::jsonStrOr(args, "tab_id");
+  const bool reload_on_change = llm::jsonBoolOr(args, "reload", true);
+  auto res = (*bridge)->setViewport(ctx.session_id, tab_id, **parsed_vp, reload_on_change, ctx.stop);
+  if (!res) return {res.error().code + ": " + res.error().message, true};
+  nlohmann::json out = {
+      {"tab_id", res->tab_id}, {"url", res->url}, {"viewport", viewportToJson(res->viewport)}};
   return {out.dump(2), false, out};
 }
 
@@ -939,8 +1074,9 @@ agent::ToolResult execTabs(BrowserPluginState& st, const nlohmann::json& args, c
   const auto cfg = st.config();
   const std::string action = toLowerAscii(llm::jsonStrOr(args, "action", "list"));
   const std::string tab_id = llm::jsonStrOr(args, "tab_id");
-  auto tabJsonResult = [](const std::string& id, const std::string& url, const std::string& title) -> agent::ToolResult {
-    nlohmann::json out = {{"tab_id", id}, {"url", url}, {"title", title}};
+  auto tabJsonResult = [](const std::string& id, const std::string& url, const std::string& title,
+                          const BrowserViewportSpec& vp) -> agent::ToolResult {
+    nlohmann::json out = {{"tab_id", id}, {"url", url}, {"title", title}, {"viewport", viewportToJson(vp)}};
     return {out.dump(2), false, out};
   };
   if (action == "list" || action.empty()) {
@@ -949,7 +1085,8 @@ agent::ToolResult execTabs(BrowserPluginState& st, const nlohmann::json& args, c
     nlohmann::json arr = nlohmann::json::array();
     for (const auto& t : *tabs) {
       arr.push_back({{"tab_id", t.tab_id}, {"url", t.url}, {"title", t.title}, {"active", t.active},
-                     {"loading", t.loading}, {"can_go_back", t.can_go_back}, {"can_go_forward", t.can_go_forward}});
+                     {"loading", t.loading}, {"can_go_back", t.can_go_back}, {"can_go_forward", t.can_go_forward},
+                     {"viewport", viewportToJson(t.viewport)}});
     }
     return {arr.dump(2), false, arr};
   }
@@ -961,28 +1098,47 @@ agent::ToolResult execTabs(BrowserPluginState& st, const nlohmann::json& args, c
       if (!v) return {v.error().code + ": " + v.error().message, true};
       valid_url = *v;
     }
+    // 参数校验前置，避免非法 viewport 泄漏空白页签
+    auto parsed_vp = parseViewportParam(args, false);
+    if (!parsed_vp) return {parsed_vp.error().code + ": " + parsed_vp.error().message, true};
     auto created = (*bridge)->ensureTab(ctx.session_id, {}, true, cfg.auto_open_dock, ctx.stop);
     if (!created) return {created.error().code + ": " + created.error().message, true};
+    const std::optional<BrowserViewportSpec> init_vp =
+        parsed_vp->has_value()
+            ? *parsed_vp
+            : (cfg.default_viewport.active() ? std::optional<BrowserViewportSpec>(cfg.default_viewport) : std::nullopt);
     if (!valid_url.empty()) {
-      auto nav = (*bridge)->navigate(ctx.session_id, created->tab_id, valid_url, false, cfg.timeout_ms, ctx.stop);
+      auto nav = (*bridge)->navigate(ctx.session_id, created->tab_id, valid_url, false, cfg.timeout_ms, ctx.stop, init_vp);
       if (!nav) return {nav.error().code + ": " + nav.error().message, true};
       if (auto policy = validatePageUrlPolicy(nav->url, cfg); !policy) {
         return {policy.error().code + ": Redirected to blocked URL: " + policy.error().message, true};
       }
-      return tabJsonResult(nav->tab_id, nav->url, nav->title);
+      nlohmann::json out = {{"tab_id", nav->tab_id}, {"url", nav->url}, {"title", nav->title},
+                            {"viewport", viewportToJson(nav->viewport)}};
+      return {out.dump(2), false, out};
     }
-    return tabJsonResult(created->tab_id, created->url, created->title);
+    BrowserViewportSpec final_vp = created->viewport;
+    if (init_vp.has_value()) {
+      if (auto vr = (*bridge)->setViewport(ctx.session_id, created->tab_id, *init_vp, false, ctx.stop)) {
+        final_vp = vr->viewport;
+      }
+    }
+    nlohmann::json out = {{"tab_id", created->tab_id}, {"url", created->url}, {"title", created->title},
+                          {"viewport", viewportToJson(final_vp)}};
+    return {out.dump(2), false, out};
   }
   if (action == "select") {
     if (tab_id.empty()) return {"BROWSER_INVALID_ARGS: tab_id is required for select", true};
     auto sel = (*bridge)->selectTab(ctx.session_id, tab_id, ctx.stop);
-    return sel ? tabJsonResult(sel->tab_id, sel->url, sel->title) : agent::ToolResult{sel.error().code + ": " + sel.error().message, true};
+    return sel ? tabJsonResult(sel->tab_id, sel->url, sel->title, sel->viewport)
+               : agent::ToolResult{sel.error().code + ": " + sel.error().message, true};
   }
   if (action == "back" || action == "forward" || action == "reload") {
     auto nav = (action == "back") ? (*bridge)->goBack(ctx.session_id, tab_id, cfg.timeout_ms, ctx.stop)
              : (action == "forward" ? (*bridge)->goForward(ctx.session_id, tab_id, cfg.timeout_ms, ctx.stop)
                                     : (*bridge)->reload(ctx.session_id, tab_id, cfg.timeout_ms, ctx.stop));
-    return nav ? tabJsonResult(nav->tab_id, nav->url, nav->title) : agent::ToolResult{nav.error().code + ": " + nav.error().message, true};
+    return nav ? tabJsonResult(nav->tab_id, nav->url, nav->title, nav->viewport)
+               : agent::ToolResult{nav.error().code + ": " + nav.error().message, true};
   }
   if (action == "close") {
     auto cl = (*bridge)->closeTab(ctx.session_id, tab_id, ctx.stop);
@@ -1035,8 +1191,25 @@ public:
       return o;
     };
     const nlohmann::json strT = {{"type", "string"}}, intT = {{"type", "integer"}}, boolT = {{"type", "boolean"}};
-    reg("browser_navigate", "Navigate this session's built-in dock browser tab to an HTTP(S) URL.",
-        sObj({{"url", strT}, {"tab_id", strT}}, {"url"}), true, std::string(kBrowserPromptGuidance), &execNavigate);
+    const nlohmann::json presetEnum = {
+        {"type", "string"}, {"enum", {"responsive", "desktop", "desktop_wide", "tablet", "mobile"}}};
+    const nlohmann::json vpWidthT = {{"type", "integer"}, {"description", "Custom CSS viewport width in pixels (320-2560)."}};
+    const nlohmann::json vpHeightT = {{"type", "integer"}, {"description", "Custom CSS viewport height in pixels (320-2560)."}};
+    const nlohmann::json vpMobileT = {{"type", "boolean"}, {"description", "Enable mobile touch and mobile User-Agent emulation."}};
+    const nlohmann::json vpReloadT = {{"type", "boolean"}, {"description", "Reload page when switching desktop/mobile UA mode (default true)."}};
+    // 标准对象 Schema（避免 oneOf 导致 Gemini 等严格 Schema 网关报 400）；实现层仍宽容兼容快捷字符串入参
+    const nlohmann::json vpParamSchema = {
+        {"type", "object"},
+        {"description", "Optional emulated viewport: pass {preset} ('responsive'|'desktop'|'desktop_wide'|'tablet'|'mobile') or custom {width, height, mobile}."},
+        {"properties", {{"preset", presetEnum}, {"width", vpWidthT}, {"height", vpHeightT}, {"mobile", vpMobileT}}},
+    };
+    reg("browser_navigate", "Navigate this session's built-in dock browser tab to an HTTP(S) URL (optionally setting emulated viewport).",
+        sObj({{"url", strT}, {"tab_id", strT}, {"viewport", vpParamSchema}}, {"url"}),
+        true, std::string(kBrowserPromptGuidance), &execNavigate);
+    reg("browser_set_viewport", "Set the emulated device viewport preset or custom CSS width/height of a built-in browser tab.",
+        sObj({{"preset", presetEnum}, {"width", vpWidthT}, {"height", vpHeightT}, {"mobile", vpMobileT},
+              {"reload", vpReloadT}, {"tab_id", strT}}),
+        true, {}, &execSetViewport);
     reg("browser_snapshot", "Capture a semantic page snapshot with interactive element refs (e1, e2, ...).",
         sObj({{"tab_id", strT}, {"max_chars", intT}}), false, {}, &execSnapshot);
     reg("browser_click", "Click a page element via trusted CDP mouse input using snapshot ref or CSS selector.",
@@ -1058,7 +1231,7 @@ public:
         sObj({{"expression", strT}, {"tab_id", strT}}, {"expression"}), true, {}, &execEval);
     reg("browser_tabs", "Manage built-in browser tabs owned by this session: list, new, select, back, forward, reload, close.",
         sObj({{"action", {{"type", "string"}, {"enum", {"list", "new", "select", "back", "forward", "reload", "close"}}}},
-              {"tab_id", strT}, {"url", strT}}, {"action"}), true, {}, &execTabs);
+              {"tab_id", strT}, {"url", strT}, {"viewport", vpParamSchema}}, {"action"}), true, {}, &execTabs);
     return Result<void>::success();
   }
 
@@ -1082,7 +1255,7 @@ constexpr const char* kBrowserDetailZh = R"MD(## 功能说明
 免 Node.js、零外部进程，直接通过原生 **Edge WebView2 + CDP** 操控右侧工作台内置浏览器：
 
 - **自动展开且后台无感保活**：当前活跃会话首次导航时自动展开右侧栏实时呈现；即使手动收起右侧栏或切换至其他会话，原会话的浏览器实例仍在独立离屏视口中稳定运行，互不干扰。
-- **语义快照与真实键鼠交互**：提供 `browser_snapshot`、`browser_click`、`browser_type`、`browser_press_key`、`browser_scroll`、`browser_screenshot`、`browser_wait`、`browser_eval` 与 `browser_tabs` 全套能力，支持真实 `isTrusted` 键鼠输入与多模态截屏。
+- **语义快照与真实键鼠交互**：提供 `browser_navigate`、`browser_set_viewport`、`browser_snapshot`、`browser_click`、`browser_type`、`browser_press_key`、`browser_scroll`、`browser_screenshot`、`browser_wait`、`browser_eval` 与 `browser_tabs` 全套能力，支持真实 `isTrusted` 键鼠输入、设备视口仿真与多模态截屏。
 - **人机协同接管**：遇到登录或验证码时可直接在右侧浏览器手动操作，共享当前浏览器会话状态。
 )MD";
 
@@ -1091,7 +1264,7 @@ constexpr const char* kBrowserDetailEn = R"MD(## Overview
 Zero-Node, built-in browser automation powered directly by native **Edge WebView2 + CDP** in the right dock:
 
 - **Auto-open & background keep-alive**: Automatically expands the right dock on the first navigation in the active session; collapsing the right dock or switching to another chat session keeps each session's browser instance alive in its own offscreen viewport without interference.
-- **Semantic snapshots & trusted input**: Exposes `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_press_key`, `browser_scroll`, `browser_screenshot`, `browser_wait`, `browser_eval`, and `browser_tabs` with real `isTrusted` input events and multimodal PNG screenshots.
+- **Semantic snapshots & trusted input**: Exposes `browser_navigate`, `browser_set_viewport`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_press_key`, `browser_scroll`, `browser_screenshot`, `browser_wait`, `browser_eval`, and `browser_tabs` with real `isTrusted` input events, device viewport emulation, and multimodal PNG screenshots.
 )MD";
 
 }  // namespace
@@ -1121,6 +1294,20 @@ void registerBrowserUsePlugin(PluginManager& mgr) {
        "在内置浏览器中展示与电脑操作一致的钴蓝流光边框、物理虚拟指针、点击涟漪、元素高亮与快捷键提示（遵循系统减动设置，绝不污染截图）。",
        "Show cobalt glow border, physical virtual pointer, click ripples, element spotlight, and key HUD in the built-in browser (respects reduced motion and never pollutes screenshots).",
        ConfigFieldKind::Bool, true, 0, 0, {}},
+      {"default_viewport", "新建页签默认视口尺寸", "Default viewport for new tabs",
+       "Agent 新建内置浏览器页签时采用的默认视口预设；已有页签或用户手动切换的尺寸不会被覆盖。",
+       "Default viewport preset when the agent opens a new browser tab; existing or manually changed tabs are preserved.",
+       ConfigFieldKind::Select, "responsive", 0, 0,
+       {{"responsive", "自适应（跟随右侧栏）"},
+        {"desktop", "桌面标准（1280×800）"},
+        {"desktop_wide", "桌面宽屏（1440×900）"},
+        {"tablet", "平板（768×1024）"},
+        {"mobile", "手机（390×844）"}},
+       {{"responsive", "Responsive (fit dock)"},
+        {"desktop", "Desktop (1280×800)"},
+        {"desktop_wide", "Wide desktop (1440×900)"},
+        {"tablet", "Tablet (768×1024)"},
+        {"mobile", "Mobile (390×844)"}}},
       {"allowed_domains", "允许访问的域名白名单", "Allowed domains",
        "可选，用逗号分隔允许访问的域名（如 github.com, example.com）；留空表示不限制。",
        "Optional comma-separated domain allowlist; leave empty to allow all http(s) hosts.",
@@ -1133,6 +1320,7 @@ void registerBrowserUsePlugin(PluginManager& mgr) {
 
   m.declared_components = {
       {"tool", "browser_navigate", "Navigate this session's built-in browser tab to an HTTP(S) URL", true, true, "在当前会话右侧内置浏览器中打开指定 HTTP(S) 网址"},
+      {"tool", "browser_set_viewport", "Set emulated viewport preset or custom dimensions on a browser tab", true, true, "切换右侧内置浏览器的设备尺寸预设或自定义宽高（支持移动端仿真）"},
       {"tool", "browser_snapshot", "Capture semantic page snapshot with interactive element refs", true, true, "抓取当前页面的语义结构快照与可交互元素编号"},
       {"tool", "browser_click", "Click a page element via trusted CDP mouse input", true, true, "按编号或 CSS 选择器以真实鼠标事件点击页面元素"},
       {"tool", "browser_type", "Type Unicode text into a focused input via CDP", true, true, "向页面输入框填写文本（支持清空与回车提交）"},

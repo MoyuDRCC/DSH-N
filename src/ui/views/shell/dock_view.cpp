@@ -254,6 +254,258 @@ void renderFilesTab(const std::shared_ptr<AppController>& ctrl,
   });
 }
 
+// 严格解析视口宽高整数（仅允许首尾空白 + 纯数字；非法或越界返回 std::nullopt）
+std::optional<int> parseViewportIntW(std::wstring_view raw) {
+  while (!raw.empty() && (raw.front() == L' ' || raw.front() == L'\t')) raw.remove_prefix(1);
+  while (!raw.empty() && (raw.back() == L' ' || raw.back() == L'\t')) raw.remove_suffix(1);
+  if (raw.empty() || raw.size() > 5) return std::nullopt;
+  int val = 0;
+  for (wchar_t ch : raw) {
+    if (ch < L'0' || ch > L'9') return std::nullopt;
+    val = val * 10 + static_cast<int>(ch - L'0');
+  }
+  if (val < 320 || val > 2560) return std::nullopt;
+  return val;
+}
+
+// 浏览器工具栏设备视口仿真入口（自适应态仅显图标；仿真态显示紧凑尺寸芯片，点击展开浮层切换）
+void renderBrowserViewportPopover(const std::shared_ptr<AppController>& ctrl,
+                                  const DshPalette& pal,
+                                  const BrowserTabState& bst,
+                                  const std::wstring& cid) {
+  const bool en = ctrl->isEnglish();
+  const auto& vp = bst.viewport;
+  const bool active = vp.active();
+  auto pop_open = el::ui::UseState(false);
+  auto hide_fn = el::ui::UseState<std::function<void()>>({});
+  auto draft_w = el::ui::UseState<std::wstring>(std::to_wstring(active ? vp.width : 1280));
+  auto draft_h = el::ui::UseState<std::wstring>(std::to_wstring(active ? vp.height : 800));
+  auto draft_mobile = el::ui::UseState<bool>(active ? vp.mobile : false);
+
+  const auto parsed_w = parseViewportIntW(draft_w.get());
+  const auto parsed_h = parseViewportIntW(draft_h.get());
+  const bool custom_valid = parsed_w.has_value() && parsed_h.has_value();
+
+  auto applyAndClose = [ctrl, cid, hide_fn](const plugin::BrowserViewportSpec& spec) {
+    ctrl->setBrowserViewport(cid, spec, true);
+    if (auto fn = hide_fn.peek()) fn();
+  };
+
+  auto applyCustom = [applyAndClose, draft_w, draft_h, draft_mobile]() {
+    const auto w = parseViewportIntW(draft_w.peek());
+    const auto h = parseViewportIntW(draft_h.peek());
+    if (!w || !h) return;
+    plugin::BrowserViewportSpec spec;
+    spec.preset = "custom";
+    spec.width = *w;
+    spec.height = *h;
+    spec.mobile = draft_mobile.peek();
+    applyAndClose(spec);
+  };
+
+  el::ui::PopoverProps pp;
+  pp.placement = el::Placement::BelowEnd;
+  pp.trigger = el::ui::PopoverTrigger::Click;
+  pp.showArrow = false;
+  // 浏览器区由 DirectComposition 合成于底层，Skia 毛玻璃无法模糊 WebView 内容，使用不透明浮层底色确保可读性
+  pp.menuSurface = false;
+  pp.customBg = pal.bg_elevated;
+  pp.showBorder = true;
+  pp.radius = 12.f;
+  pp.paddingX = 12.f;
+  pp.paddingY = 12.f;
+  pp.anchorMargin = 6.f;
+  pp.autoClose = true;
+  pp.width = 272.f;
+  pp.onReady = [hide_fn](std::function<void()> h) mutable { hide_fn.set(std::move(h)); };
+  pp.onOpenChange = [pop_open, draft_w, draft_h, draft_mobile, vp](bool o) mutable {
+    pop_open.set(o);
+    if (o) {
+      draft_w.set(std::to_wstring(vp.active() ? vp.width : 1280));
+      draft_h.set(std::to_wstring(vp.active() ? vp.height : 800));
+      draft_mobile.set(vp.active() ? vp.mobile : false);
+    }
+  };
+
+  el::ui::Popover(
+      pp,
+      [&]() {
+        const std::wstring mob_suffix =
+            (active && vp.mobile) ? (en ? L" · Mobile" : L" · 移动端") : L"";
+        const std::wstring tip = active
+                                     ? (en ? (L"Viewport: " + std::to_wstring(vp.width) + L"×" + std::to_wstring(vp.height) + mob_suffix)
+                                           : (L"视口仿真：" + std::to_wstring(vp.width) + L"×" + std::to_wstring(vp.height) + mob_suffix))
+                                     : std::wstring(ctrl->tr(L"视口尺寸仿真", L"Viewport emulation"));
+        renderDshTooltip(
+            tip, el::Placement::BelowCenter,
+            [&]() {
+              if (active) {
+                const std::wstring dim = std::to_wstring(vp.width) + L"×" + std::to_wstring(vp.height);
+                const el::Color bg = pop_open.get() ? pal.accent.withAlpha(0.16f) : pal.accent.withAlpha(0.10f);
+                const el::Color hover_bg = pal.accent.withAlpha(0.18f);
+                renderHoverSurface(
+                    el::LayoutKind::Row,
+                    el::Mod()
+                        .fixedHeight(24.f)
+                        .padding(6.f, 0.f)
+                        .gapSize(4.f)
+                        .alignItems(el::Align::Center)
+                        .cursorShape(el::CursorShape::Hand),
+                    bg, hover_bg, 6.f, pal.accent.withAlpha(0.35f), 1.f, {},
+                    [&]() {
+                      renderDshIcon(DshIcon::Monitor, 13.f, pal.accent);
+                      renderText(dim, 11.f, el::Tk::kColorPrimary, 500, {}, true, el::Tk::kFontMono);
+                    });
+              } else {
+                renderHoverSurface(
+                    el::LayoutKind::Row,
+                    el::Mod()
+                        .fixedWidth(28.f)
+                        .fixedHeight(28.f)
+                        .justifyContent(el::Justify::Center)
+                        .alignItems(el::Align::Center)
+                        .cursorShape(el::CursorShape::Hand),
+                    pop_open.get() ? pal.bg_hover : el::Color(0u), pal.bg_hover, 6.f, {}, 0.f, {},
+                    [&]() { renderDshIcon(DshIcon::Monitor, 14.5f, pal.text_secondary); });
+              }
+            },
+            {}, 500, pop_open.get());
+      },
+      [&]() {
+        el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
+          // 标题栏 + 横竖屏旋转
+          el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Center).gapSize(4.f), [&]() {
+            renderText(ctrl->tr(L"视口尺寸仿真", L"Viewport emulation"), 12.f, el::Tk::kColorTextPrimary, 600,
+                       el::Mod().growWeight(1.f));
+            if (active) {
+              const bool square = (vp.width == vp.height);
+              renderToolbarIconBtn(
+                  ctrl->tr(L"切换横竖屏", L"Rotate orientation"), square, false,
+                  [&]() { renderDshIcon(DshIcon::Refresh, 13.f, square ? pal.text_muted : pal.text_secondary); },
+                  [applyAndClose, vp]() {
+                    plugin::BrowserViewportSpec rot = vp;
+                    std::swap(rot.width, rot.height);
+                    applyAndClose(rot);
+                  });
+            }
+          });
+
+          struct PresetRow {
+            const char* id;
+            const wchar_t* label_zh;
+            const wchar_t* label_en;
+            const wchar_t* dim_zh;
+            const wchar_t* dim_en;
+          };
+          static constexpr PresetRow kPresets[] = {
+              {"responsive", L"自适应", L"Responsive", L"跟随面板", L"Fit dock"},
+              {"desktop", L"桌面标准", L"Desktop", L"1280 × 800", L"1280 × 800"},
+              {"desktop_wide", L"桌面宽屏", L"Wide desktop", L"1440 × 900", L"1440 × 900"},
+              {"tablet", L"平板", L"Tablet", L"768 × 1024 · 移动", L"768 × 1024 · Mobile"},
+              {"mobile", L"手机", L"Mobile", L"390 × 844 · 移动", L"390 × 844 · Mobile"},
+          };
+
+          el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), [&]() {
+            for (const auto& item : kPresets) {
+              const bool selected = (vp.preset == item.id) || (!active && std::string_view(item.id) == "responsive");
+              renderHoverSurface(
+                  el::LayoutKind::Row,
+                  el::Mod()
+                      .fillMaxWidth()
+                      .fixedHeight(28.f)
+                      .padding(8.f, 0.f)
+                      .gapSize(6.f)
+                      .alignItems(el::Align::Center)
+                      .cursorShape(el::CursorShape::Hand),
+                  selected ? pal.accent.withAlpha(0.10f) : el::Color(0u), pal.bg_hover, 6.f, {}, 0.f,
+                  onLeftDown([applyAndClose, id = std::string(item.id)]() {
+                    if (auto resolved = plugin::resolveBrowserViewportPreset(id)) {
+                      applyAndClose(*resolved);
+                    }
+                  }),
+                  [&]() {
+                    renderText(en ? item.label_en : item.label_zh, 12.f,
+                               selected ? el::Tk::kColorPrimary : el::Tk::kColorTextPrimary,
+                               selected ? 600 : 400, el::Mod().growWeight(1.f));
+                    renderText(en ? item.dim_en : item.dim_zh, 11.f, el::Tk::kColorTextPlaceholder, 400);
+                    if (selected) renderDshIcon(DshIcon::CheckMark, 12.f, pal.accent);
+                  });
+            }
+          });
+
+          el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_hairline));
+
+          // 移动端触摸/UA 开关与自定义宽高输入（勾选后再点“应用”一并提交）
+          el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
+            const bool mob_on = draft_mobile.get();
+            renderHoverSurface(
+                el::LayoutKind::Row,
+                el::Mod()
+                    .fillMaxWidth()
+                    .fixedHeight(26.f)
+                    .padding(6.f, 0.f)
+                    .gapSize(6.f)
+                    .alignItems(el::Align::Center)
+                    .cursorShape(el::CursorShape::Hand),
+                el::Color(0u), pal.bg_hover, 6.f, {}, 0.f,
+                onLeftDown([draft_mobile, mob_on]() mutable { draft_mobile.set(!mob_on); }),
+                [&]() {
+                  renderDshIcon(mob_on ? DshIcon::CheckCircle : DshIcon::CircleOutline, 13.f,
+                                mob_on ? pal.accent : pal.text_muted);
+                  renderText(ctrl->tr(L"启用移动端触摸与 UA", L"Mobile touch & User-Agent"), 11.5f,
+                             mob_on ? el::Tk::kColorTextPrimary : el::Tk::kColorTextSecondary, 400);
+                });
+
+            el::ui::Row(el::Mod().fillMaxWidth().gapSize(5.f).alignItems(el::Align::Center), [&]() {
+              el::ui::InputProps wi;
+              wi.value = draft_w.get();
+              wi.placeholder = L"320–2560";
+              wi.size = el::ControlSize::Sm;
+              wi.invalid = !parsed_w.has_value();
+              wi.onChange = [draft_w](std::wstring v) mutable { draft_w.set(std::move(v)); };
+              wi.onKeyDown = [applyCustom](el::Event& ev) -> bool {
+                if (ev.vk == el::Key::kEnter) {
+                  applyCustom();
+                  return true;
+                }
+                return false;
+              };
+              el::ui::Input(wi, el::Mod().growWeight(1.f));
+
+              renderText(L"×", 12.f, el::Tk::kColorTextPlaceholder, 500);
+
+              el::ui::InputProps hi;
+              hi.value = draft_h.get();
+              hi.placeholder = L"320–2560";
+              hi.size = el::ControlSize::Sm;
+              hi.invalid = !parsed_h.has_value();
+              hi.onChange = [draft_h](std::wstring v) mutable { draft_h.set(std::move(v)); };
+              hi.onKeyDown = [applyCustom](el::Event& ev) -> bool {
+                if (ev.vk == el::Key::kEnter) {
+                  applyCustom();
+                  return true;
+                }
+                return false;
+              };
+              el::ui::Input(hi, el::Mod().growWeight(1.f));
+
+              el::ui::ButtonProps ab;
+              ab.label = ctrl->tr(L"应用", L"Apply");
+              ab.type = el::ui::ButtonType::Primary;
+              ab.size = el::ControlSize::Sm;
+              ab.disabled = !custom_valid;
+              ab.onClick = applyCustom;
+              el::ui::Button(ab);
+            });
+            if (!custom_valid) {
+              renderText(ctrl->tr(L"宽高范围：320–2560 px", L"Range: 320–2560 px"), 10.5f,
+                         el::Tk::kColorDanger, 400);
+            }
+          });
+        });
+      });
+}
+
 // 浏览器页（38px 导航栏 + 聚焦显隐 Go 按钮 + DevTools + 跨重启恢复页 + 原生 WebView2）
 void renderBrowserTab(const std::shared_ptr<AppController>& ctrl,
                       const DshPalette& pal,
@@ -264,6 +516,9 @@ void renderBrowserTab(const std::shared_ptr<AppController>& ctrl,
   if (!bst) return;
   const std::wstring reload_sc = formatShortcutDisplay(ctrl->config(), "dock.refreshActiveTab");
   const bool show_go = bst->address_focused || (!bst->draft_url.empty() && bst->draft_url != bst->url);
+  const bool webview_visible = active && !shouldHideDockWebViewForModal(*ctrl, bst->controller) &&
+                               (ctrl->isDockVisibleOnCurrentPage() || is_floating) &&
+                               !bst->url.empty() && !bst->needs_restore;
 
   el::ui::Column(el::Mod().fillMaxSize().background(pal.bg_canvas), [&]() {
     el::ui::Row(
@@ -308,8 +563,8 @@ void renderBrowserTab(const std::shared_ptr<AppController>& ctrl,
               },
               bst->loading ? std::wstring_view{} : std::wstring_view(reload_sc));
 
-          // 地址栏 + 聚焦显隐 Go 跳转按钮（对齐原版 BrowserView）
-          el::ui::Row(el::Mod().growWeight(1.f).gapSize(4.f).alignItems(el::Align::Center), [&]() {
+          // 地址栏 + 聚焦显隐 Go 跳转按钮（对齐原版 BrowserView；保底宽度防止双栏窄窗格挤压归零）
+          el::ui::Row(el::Mod().growWeight(1.f).minSize(72.f, 0.f).gapSize(4.f).alignItems(el::Align::Center), [&]() {
             el::ui::InputProps ai;
             ai.value = bst->draft_url;
             ai.placeholder = ctrl->tr(L"输入网址，按回车访问…", L"Enter URL and press Enter…");
@@ -349,8 +604,14 @@ void renderBrowserTab(const std::shared_ptr<AppController>& ctrl,
             }
           });
 
-          const bool dcomp_visual = bst->controller && bst->controller->isCompositionMode();
-          renderBrowserToolbarAgentBadge(bst->visual_state, pal, ctrl->isEnglish(), dcomp_visual);
+          const bool dcomp_overlay_mounted = webview_visible && bst->controller && bst->controller->isCompositionMode();
+          // 混入 tab.id.v 并用独立 Key 隔离条件 Hook（兼顾停靠与浮窗复用，防 AI 徽章显隐引发 Popover 槽位漂移）
+          el::ui::Key(0x4252414900000000ull ^ tab.id.v, [&]() {
+            renderBrowserToolbarAgentBadge(bst->visual_state, ctrl->isEnglish(), dcomp_overlay_mounted);
+          });
+          el::ui::Key(0x4252565000000000ull ^ tab.id.v, [&]() {
+            renderBrowserViewportPopover(ctrl, pal, *bst, tab.contentId);
+          });
 
           renderToolbarIconBtn(
               ctrl->tr(L"开发者工具", L"DevTools"), bst->url.empty() || bst->needs_restore, false,
@@ -395,19 +656,26 @@ void renderBrowserTab(const std::shared_ptr<AppController>& ctrl,
       ensureBrowserPersistentCallbacks(*ctrl, *mut_bst);
     }
 
-    el::ui::Stack(el::Mod().fillMaxWidth().growWeight(1.f).clipContent(), [&]() {
+    const bool emulated_vp = bst->viewport.active();
+    const el::WebViewVirtualViewport el_vp = toElVirtualViewport(bst->viewport);
+    const el::Color stage_bg =
+        emulated_vp ? (ctrl->isDarkTheme() ? el::Color(0xFF101218u) : el::Color(0xFFEEF1F6u)) : pal.bg_canvas;
+
+    el::ui::Stack(el::Mod().fillMaxWidth().growWeight(1.f).background(stage_bg).clipContent(), [&]() {
       el::ui::NativeWebViewProps wp;
       wp.controller = bst->controller;
-      wp.visible = active && !shouldHideDockWebViewForModal(*ctrl, bst->controller) &&
-                   (ctrl->isDockVisibleOnCurrentPage() || is_floating) &&
-                   !bst->url.empty() && !bst->needs_restore;
+      wp.visible = webview_visible;
       wp.showToolbar = false;
       wp.devTools = true;
       wp.airspaceAutoHide = true;
+      wp.virtualViewport = el_vp;
+      wp.cornerRadius = emulated_vp ? 8.f : 0.f;
       el::ui::NativeWebView(wp, el::Mod().fillMaxSize());
-      if (wp.visible && bst->controller && bst->controller->isCompositionMode() && bst->visual_state) {
-        renderBrowserVisualOverlay(bst->visual_state, ctrl->isEnglish());
-      }
+      el::ui::Key(0x42524F5600000000ull ^ tab.id.v, [&]() {
+        if (webview_visible && bst->controller && bst->controller->isCompositionMode() && bst->visual_state) {
+          renderBrowserVisualOverlay(bst->visual_state, ctrl->isEnglish(), el_vp, wp.cornerRadius);
+        }
+      });
 
       if (bst->needs_restore) {
         // 跨重启恢复的浏览器页签：展示恢复卡片避免冷启动批量加载网页

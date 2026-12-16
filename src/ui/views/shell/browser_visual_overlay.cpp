@@ -95,7 +95,12 @@ std::wstring formatActionTitle(plugin::BrowserVisualAction act, const std::wstri
 }
 
 // 硬件矢量绘制视口钴蓝流光边框（对齐 BorderColor.h 配色、四角柔光与 1.3s 双向扫光入场）
-void drawViewportGlowBorder(el::Canvas& cv, const el::Rect& r, float entrance_sec, float master_alpha, bool animated) {
+void drawViewportGlowBorder(el::Canvas& cv,
+                            const el::Rect& r,
+                            float entrance_sec,
+                            float master_alpha,
+                            bool animated,
+                            float corner_radius) {
   using namespace plugin::visual;
   if (master_alpha <= 0.01f || r.w < 24.f || r.h < 24.f) return;
 
@@ -169,7 +174,8 @@ void drawViewportGlowBorder(el::Canvas& cv, const el::Rect& r, float entrance_se
     rim.count = 4;
 
     if (settled || progress >= 0.25f) {
-      cv.strokeRoundRectGradient(r.inset(1.25f), 2.f, rim, 2.5f);
+      const float rim_rad = std::max(2.f, corner_radius - 1.25f);
+      cv.strokeRoundRectGradient(r.inset(1.25f), rim_rad, rim, 2.5f);
     } else {
       // 入场前 0.65s：描边沿左右两侧向四角和顶底中心推进
       const float frac = clip01(progress / 0.25f);
@@ -192,14 +198,20 @@ void drawViewportGlowBorder(el::Canvas& cv, const el::Rect& r, float entrance_se
       const float u = clip01((sec - 0.45f) / 1.5f);
       const float pulse = smoothStep(0.f, 0.22f, u) * (1.f - smoothStep(0.35f, 1.f, u));
       if (pulse > 0.01f) {
-        cv.strokeRoundRect(r.inset(2.5f), 2.f, col_accent.withAlpha(0.38f * pulse * master_alpha), 5.f);
+        const float surge_rad = std::max(2.f, corner_radius - 2.5f);
+        cv.strokeRoundRect(r.inset(2.5f), surge_rad, col_accent.withAlpha(0.38f * pulse * master_alpha), 5.f);
       }
     }
   }
 }
 
-// 硬件矢量绘制目标 DOM 元素高亮框（圆角柔光 + 轻微入场缩放）
-void drawElementSpotlight(el::Canvas& cv, const el::Rect& vp, const BrowserSpotlightFx& sp, int64_t now_ms, bool animated) {
+// 硬件矢量绘制目标 DOM 元素高亮框（圆角柔光 + 轻微入场缩放；按舞台缩放系数精确映射）
+void drawElementSpotlight(el::Canvas& cv,
+                          const el::Rect& vp,
+                          float display_scale,
+                          const BrowserSpotlightFx& sp,
+                          int64_t now_ms,
+                          bool animated) {
   if (sp.start_ms <= 0 || sp.w <= 1.f || sp.h <= 1.f) return;
   const int64_t elapsed = now_ms - sp.start_ms;
   if (elapsed < 0 || elapsed >= sp.duration_ms) return;
@@ -210,7 +222,12 @@ void drawElementSpotlight(el::Canvas& cv, const el::Rect& vp, const BrowserSpotl
   if (alpha <= 0.01f) return;
 
   const float pad = animated ? (3.5f + 4.f * (1.f - fade_in)) : 3.f;
-  el::Rect box{vp.x + sp.x - pad, vp.y + sp.y - pad, sp.w + pad * 2.f, sp.h + pad * 2.f};
+  el::Rect box{
+      vp.x + sp.x * display_scale - pad,
+      vp.y + sp.y * display_scale - pad,
+      sp.w * display_scale + pad * 2.f,
+      sp.h * display_scale + pad * 2.f,
+  };
   box = box.intersect(vp.inset(2.f));
   if (box.w < 4.f || box.h < 4.f) return;
 
@@ -250,7 +267,12 @@ void drawSnapshotScanSweep(el::Canvas& cv, const el::Rect& vp, int64_t scan_star
 }
 
 // 滚动方向微流向指示（双 chevron 波纹沿滚动方向轻推）
-void drawScrollIndicator(el::Canvas& cv, const el::Rect& vp, const BrowserScrollFx& sf, int64_t now_ms, bool animated) {
+void drawScrollIndicator(el::Canvas& cv,
+                         const el::Rect& vp,
+                         float display_scale,
+                         const BrowserScrollFx& sf,
+                         int64_t now_ms,
+                         bool animated) {
   if (sf.start_ms <= 0) return;
   const int64_t elapsed = now_ms - sf.start_ms;
   if (elapsed < 0 || elapsed >= kScrollFxDurationMs) return;
@@ -264,8 +286,14 @@ void drawScrollIndicator(el::Canvas& cv, const el::Rect& vp, const BrowserScroll
   const float ny = sf.dy / len;
   const float px = -ny;
   const float py = nx;
-  const float cx = std::clamp(vp.x + sf.x, vp.x + 28.f, vp.right() - 28.f);
-  const float cy = std::clamp(vp.y + sf.y, vp.y + 28.f, vp.bottom() - 28.f);
+  const float pad_x = std::min(28.f, vp.w * 0.5f);
+  const float pad_y = std::min(28.f, vp.h * 0.5f);
+  const float lo_x = vp.x + pad_x;
+  const float hi_x = std::max(lo_x, vp.right() - pad_x);
+  const float lo_y = vp.y + pad_y;
+  const float hi_y = std::max(lo_y, vp.bottom() - pad_y);
+  const float cx = std::clamp(vp.x + sf.x * display_scale, lo_x, hi_x);
+  const float cy = std::clamp(vp.y + sf.y * display_scale, lo_y, hi_y);
   const float travel = animated ? (u * 18.f) : 0.f;
 
   const el::Color col = rgbaToEl(plugin::visual::kBorderAccent).withAlpha(0.85f * alpha);
@@ -355,6 +383,7 @@ void drawTopStatusPill(el::Canvas& cv,
 // 硬件矢量绘制原地扩散涟漪 + 物理虚拟鼠标指针（100% 复刻 FeedbackPointer.cs 变换链与高光扫过）
 void drawRipplesAndPointer(el::Canvas& cv,
                            const el::Rect& vp,
+                           float display_scale,
                            float tip_x,
                            float tip_y,
                            float angle_rad,
@@ -372,8 +401,8 @@ void drawRipplesAndPointer(el::Canvas& cv,
   // 1. 先画留在原地的点击涟漪（置于指针下方）
   for (const auto& rp : ripples) {
     if (now_ms < rp.start_ms) continue;
-    const float cx = vp.x + rp.x;
-    const float cy = vp.y + rp.y;
+    const float cx = vp.x + rp.x * display_scale;
+    const float cy = vp.y + rp.y * display_scale;
     const el::Color ring_col = rp.secondary_tint ? el::Color::rgb(0x9E7CEBu) : el::Color::rgb(0x4E85D3u);
     const el::Color soft_col = rp.secondary_tint ? el::Color::rgb(0xC6B2F8u) : el::Color::rgb(0x8EBFF8u);
     const el::Color fill_col = rp.secondary_tint ? el::Color::rgb(0xB496F5u) : el::Color::rgb(0x6AA3E9u);
@@ -402,8 +431,8 @@ void drawRipplesAndPointer(el::Canvas& cv,
   }
 
   if (pointer_alpha <= 0.01f) return;
-  const float px = vp.x + tip_x;
-  const float py = vp.y + tip_y;
+  const float px = vp.x + tip_x * display_scale;
+  const float py = vp.y + tip_y * display_scale;
 
   // 2. 光标背后三层高斯柔化呼吸光晕（借助硬件 drawShadow 真实高斯模糊，消除浅色网页上的硬椭圆边缘）
   {
@@ -653,15 +682,21 @@ bool hasActiveBrowserVisual(const BrowserVisualState& st) noexcept {
   return !st.ripples.empty();
 }
 
-void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st, bool english) {
+void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st,
+                                bool english,
+                                el::WebViewVirtualViewport virtual_vp,
+                                float corner_radius) {
   if (!st || !hasActiveBrowserVisual(*st)) return;
   auto tick = usePaintTick();
   el::ui::PaintBoxProps pb;
   pb.measure = [](const el::Constraints& c) -> el::Size {
     return {c.availableWidth(), c.availableHeight()};
   };
-  pb.paint = [st, tick, english](el::Canvas& cv, const el::Rect& r) {
+  pb.paint = [st, tick, english, virtual_vp, corner_radius](el::Canvas& cv, const el::Rect& r) {
     if (r.w < 24.f || r.h < 24.f) return;
+    const el::WebViewStageLayout stage = el::computeWebViewStageLayout(r, virtual_vp);
+    const el::Rect vr = stage.stageDip;
+    const float ds = stage.displayScale;
     const int64_t now = steadyNowMs();
     const bool animated = !el::isReducedMotion();
     bool need_fast_tick = false;
@@ -682,12 +717,22 @@ void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st, b
       st->border_was_fading = false;
     }
 
-    cv.pushClip(r);
+    // 仅在需要圆角贴合的流光边框与扫描光带阶段按需启用圆角裁剪，其余高亮与 60fps 指针走零离屏层轴对齐裁剪
+    const bool round_clip = (stage.emulated && corner_radius > 0.5f);
+    const bool scan_active = (st->scan_start_ms > 0 && now - st->scan_start_ms < kScanDurationMs);
+    if (st->scan_start_ms > 0 && !scan_active) st->scan_start_ms = 0;
 
     if (border_phase.stage == plugin::visual::PresenceStage::Gone) {
       if (st->toolbar_badge_mounted) {
         st->toolbar_badge_mounted = false;
         el::requestCompose();
+      }
+      if (scan_active) {
+        if (round_clip) cv.pushRoundRectClip(vr, el::Corners(corner_radius));
+        else cv.pushClip(vr);
+        drawSnapshotScanSweep(cv, vr, st->scan_start_ms, now, animated);
+        if (animated) need_fast_tick = true;
+        cv.popClip();
       }
     } else {
       const float bsec =
@@ -700,22 +745,22 @@ void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st, b
           bsec < plugin::visual::kBorderEntranceSec) {
         need_fast_tick = true;
       }
-      drawViewportGlowBorder(cv, r, bsec, border_phase.opacity, animated);
+      if (round_clip) cv.pushRoundRectClip(vr, el::Corners(corner_radius));
+      else cv.pushClip(vr);
+      drawViewportGlowBorder(cv, vr, bsec, border_phase.opacity, animated, corner_radius);
+      if (scan_active) {
+        drawSnapshotScanSweep(cv, vr, st->scan_start_ms, now, animated);
+        if (animated) need_fast_tick = true;
+      }
+      cv.popClip();
     }
 
-    // 2. 快照扫描波纹、目标元素高亮框、滚动流向指示
-    if (st->scan_start_ms > 0) {
-      if (now - st->scan_start_ms < kScanDurationMs) {
-        drawSnapshotScanSweep(cv, r, st->scan_start_ms, now, animated);
-        if (animated) need_fast_tick = true;
-      } else {
-        st->scan_start_ms = 0;
-      }
-    }
+    // 2. 目标元素高亮框、滚动流向指示、点击涟漪与物理虚拟指针（零离屏层轴对齐裁剪）
+    cv.pushClip(vr);
 
     if (st->spotlight.start_ms > 0) {
       if (now - st->spotlight.start_ms < st->spotlight.duration_ms) {
-        drawElementSpotlight(cv, r, st->spotlight, now, animated);
+        drawElementSpotlight(cv, vr, ds, st->spotlight, now, animated);
         need_fast_tick = true;
       } else {
         st->spotlight.start_ms = 0;
@@ -724,7 +769,7 @@ void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st, b
 
     if (st->scroll_fx.start_ms > 0) {
       if (now - st->scroll_fx.start_ms < kScrollFxDurationMs) {
-        drawScrollIndicator(cv, r, st->scroll_fx, now, animated);
+        drawScrollIndicator(cv, vr, ds, st->scroll_fx, now, animated);
         need_fast_tick = true;
       } else {
         st->scroll_fx.start_ms = 0;
@@ -796,16 +841,19 @@ void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st, b
 
       const double aura_sec = static_cast<double>(now - st->aura_epoch_ms) * 0.001;
       const auto aura_pose = plugin::visual::evalPointerAura(aura_sec);
-      drawRipplesAndPointer(cv, r, tip_x, tip_y, angle_rad, axial, press_s, still_pressed, aura_pose,
+      drawRipplesAndPointer(cv, vr, ds, tip_x, tip_y, angle_rad, axial, press_s, still_pressed, aura_pose,
                             st->ripples, now, ptr_phase.opacity, animated);
       if (animated && ptr_phase.stage == plugin::visual::PresenceStage::Shown) {
         need_idle_tick = true;
       }
     } else if (!st->ripples.empty()) {
-      drawRipplesAndPointer(cv, r, tip_x, tip_y, 0.f, 1.f, {}, false, {}, st->ripples, now, 0.f, animated);
+      drawRipplesAndPointer(cv, vr, ds, tip_x, tip_y, 0.f, 1.f, {}, false, {}, st->ripples, now, 0.f, animated);
     }
 
-    // 4. 快捷键胶囊与右上角实时状态胶囊
+    cv.popClip();
+
+    // 4. 快捷键胶囊与右上角实时状态胶囊锚定外层容器，确保窄手机或缩放桌面舞台中始终完整可读
+    cv.pushClip(r);
     if (st->key_hud.start_ms > 0) {
       if (now - st->key_hud.start_ms < kKeyHudDurationMs) {
         drawKeyHudPill(cv, r, st->key_hud, now, animated);
@@ -841,7 +889,6 @@ void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st, b
 }
 
 void renderBrowserToolbarAgentBadge(const std::shared_ptr<BrowserVisualState>& st,
-                                    const DshPalette& pal,
                                     bool english,
                                     bool compact) {
   if (!st) return;
@@ -907,7 +954,6 @@ void renderBrowserToolbarAgentBadge(const std::shared_ptr<BrowserVisualState>& s
         tp.maxLines = 1;
         el::ui::Text(tp, el::Mod().maxSize(compact ? 24.f : 140.f, 18.f));
       });
-  (void)pal;
 }
 
 }  // namespace dsh::ui

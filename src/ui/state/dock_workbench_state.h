@@ -10,6 +10,7 @@
 #include "el/spreadsheet/workbook.h"
 #include "el/terminal/model.h"
 #include "el/terminal/pty.h"
+#include "plugin/services/browser_service.h"
 #include "el/ui.h"
 #include "ui/model/view_types.h"
 
@@ -95,6 +96,33 @@ struct OpenFileTab {
   }
 };
 
+// 浏览器页签当前已下发到 WebView2 的 CDP 移动端仿真模式（区分 Phone 与 Tablet UA）
+enum class ViewportCdpUaMode : uint8_t {
+  None = 0,
+  Phone = 1,
+  Tablet = 2,
+};
+
+// 虚拟视口舞台留白边距（单一数据源，供 NativeWebView、持久化恢复与视觉覆盖层共用）
+inline constexpr float kBrowserViewportStagePadding = 14.f;
+
+// 将 DSH-N 视口规格转换为 elcpp 虚拟视口参数
+inline el::WebViewVirtualViewport toElVirtualViewport(const plugin::BrowserViewportSpec& spec) noexcept {
+  el::WebViewVirtualViewport out{};
+  if (spec.active()) {
+    out.width = spec.width;
+    out.height = spec.height;
+    out.stagePadding = kBrowserViewportStagePadding;
+  }
+  return out;
+}
+
+// 按视口规格判定对应的 CDP 移动端 UA 档位（宽与高均 >= 600 视为平板，否则视为手机）
+inline ViewportCdpUaMode resolveViewportCdpMode(const plugin::BrowserViewportSpec& spec) noexcept {
+  if (!spec.active() || !spec.mobile) return ViewportCdpUaMode::None;
+  return (spec.width >= 600 && spec.height >= 600) ? ViewportCdpUaMode::Tablet : ViewportCdpUaMode::Phone;
+}
+
 struct BrowserTabState {
   std::wstring tab_key;
   std::string owner_session_id;
@@ -108,6 +136,9 @@ struct BrowserTabState {
   bool address_focused = false;
   bool persistent_callbacks_bound = false;
   bool needs_restore = false;  // 跨重启恢复的浏览器页签，等待用户点击恢复加载
+  plugin::BrowserViewportSpec viewport;          // 虚拟视口仿真参数（默认 responsive 自适应）
+  ViewportCdpUaMode viewport_cdp_mode = ViewportCdpUaMode::None;  // 已下发到 CDP 的移动端仿真档位
+  uint64_t viewport_apply_gen = 0;               // 视口变更代数，屏蔽乱序过期 CDP 回调
   std::shared_ptr<el::ui::WebViewController> controller;
   std::shared_ptr<BrowserVisualState> visual_state;
 };
@@ -197,6 +228,7 @@ public:
   void setFullscreen(bool fullscreen);
   void handleLayoutChanged();
   void persistCurrentSessionLayout() const;
+  void persistSessionLayout(std::string_view session_id) const;
 
   // 重复揭示已显示标签时的 600ms 窗格闪烁信号
   el::dock::PaneId flashPaneId() const noexcept { return flash_pane_id_; }

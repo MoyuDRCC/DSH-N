@@ -22,6 +22,7 @@
 namespace dsh::plugin {
 class CotTranslationService;
 class DockBrowserBridgeService;
+struct BrowserViewportSpec;
 class ExternalPluginHostActions;
 class UiContributionStore;
 class UserTerminalInspectorService;
@@ -257,5 +258,10 @@ void bindDockBrowserBridgeController(const std::shared_ptr<plugin::DockBrowserBr
                                      const std::shared_ptr<AppController>& ctrl);
 void shutdownDockBrowserBridge(const std::shared_ptr<plugin::DockBrowserBridgeService>& svc);
 void ensureBrowserPersistentCallbacks(AppController& ctrl, struct BrowserTabState& b);
+void applyBrowserViewportOnUi(AppController& ctrl,
+                              struct BrowserTabState& b,
+                              const plugin::BrowserViewportSpec& raw_spec,
+                              bool reload_on_mobile_change,
+                              std::function<void(bool will_reload)> on_cdp_done = {});
 
 }  // namespace dsh::ui
