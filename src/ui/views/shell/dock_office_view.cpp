@@ -1,5 +1,6 @@
 #include "ui/views/shell/shell_views.h"
 
+#include "el/core/locale.h"
 #include "el/widgets/pdf_viewer.h"
 #include "el/widgets/spreadsheet.h"
 #include "ui/theme/dsh_icons.h"
@@ -96,12 +97,19 @@ void renderOfficeDocumentPreview(const std::shared_ptr<AppController>& ctrl,
       return;
     }
     el::ui::Key(ft.reload_rev + 0x5EE70000ULL, [&]() {
-      el::ui::SpreadsheetViewProps sp;
-      sp.workbook = ft.workbook;
-      sp.showFormulaBar = true;
-      sp.showSheetTabs = true;
-      sp.showGridLines = true;
-      el::ui::SpreadsheetView(sp, el::Mod().fillMaxSize());
+      el::ui::Locale loc = el::ui::locale();
+      loc.sheetDimStats = ctrl->isEnglish() ? L"{0} rows × {1} cols" : L"{0} 行 × {1} 列";
+      el::ui::Provide(loc, [&]() {
+        el::ui::SpreadsheetViewProps sp;
+        sp.workbook = ft.workbook;
+        sp.showFormulaBar = true;
+        sp.showSheetTabs = true;
+        sp.showGridLines = true;
+        sp.allowZoom = true;
+        sp.allowResizeHeaders = true;
+        sp.surfaceMode = el::ui::SpreadsheetSurfaceMode::Auto;
+        el::ui::SpreadsheetView(sp, el::Mod().fillMaxSize());
+      });
     });
   }
 }

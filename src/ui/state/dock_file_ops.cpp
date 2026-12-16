@@ -3,7 +3,6 @@
 #include "base/crypto.h"
 #include "base/utf.h"
 #include "compat/paths.h"
-#include "compat/xlsx_reader.h"
 #include "ui/model/session_projector.h"
 
 #include <algorithm>
@@ -123,36 +122,13 @@ Result<std::wstring> materializeBinaryPreviewPath(agent::IExecutionWorld& world,
 }
 
 std::shared_ptr<el::spreadsheet::Workbook> buildXlsxWorkbook(const std::wstring& local_path) {
-  constexpr int kMaxPreviewRows = 200'000;
-  constexpr int kMaxPreviewCols = 1'024;
-  auto parsed = compat::loadXlsxFile(std::filesystem::path(local_path));
-  if (!parsed) return nullptr;
   auto wb = std::make_shared<el::spreadsheet::Workbook>();
-  for (const auto& xs : parsed->sheets) {
-    el::spreadsheet::Sheet sh;
-    sh.name = utf::utf8ToWide(xs.name.empty() ? "Sheet" : xs.name);
-    sh.rows = std::clamp(xs.max_row, 1, kMaxPreviewRows);
-    sh.cols = std::clamp(xs.max_col, 1, kMaxPreviewCols);
-    sh.frozenRows = sh.rows > 1 ? 1 : 0;
-    for (const auto& xc : xs.cells) {
-      if (xc.row < 0 || xc.row >= kMaxPreviewRows || xc.col < 0 || xc.col >= kMaxPreviewCols) continue;
-      el::spreadsheet::Cell c;
-      c.text = utf::utf8ToWide(xc.text);
-      if (!xc.formula.empty()) {
-        c.formula = xc.formula.starts_with('=') ? utf::utf8ToWide(xc.formula)
-                                                : (L"=" + utf::utf8ToWide(xc.formula));
-      }
-      c.numeric = xc.numeric;
-      c.bold = (xc.row == 0 && sh.rows > 1);
-      sh.setCell(xc.row, xc.col, std::move(c));
-    }
-    for (const auto& m : xs.merges) {
-      if (m.r0 >= 0 && m.r1 < kMaxPreviewRows && m.c0 >= 0 && m.c1 < kMaxPreviewCols) {
-        sh.addMerge(m.r0, m.c0, m.r1, m.c1);
-      }
-    }
-    sh.ensureMetrics();
-    wb->sheets.push_back(std::move(sh));
+  el::spreadsheet::XlsxOptions opt;
+  opt.maxRows = 200'000;
+  opt.maxCols = 1'024;
+  const auto native_p = compat::toNativeLongPath(std::filesystem::path(local_path));
+  if (!el::spreadsheet::Workbook::loadXlsxFile(native_p.wstring(), wb.get(), opt)) {
+    return nullptr;
   }
   return wb;
 }
@@ -816,8 +792,11 @@ Result<void> loadOrRefreshConfigFileTab(const std::filesystem::path& dsh_home,
 
 Result<void> saveOpenFileTab(agent::IExecutionWorld& world, OpenFileTab& tab) {
   if (tab.isReadOnly()) {
-    return Error::make(ErrorDomain::Sandbox, "READ_ONLY_FILE",
-                       tab.truncated ? "Truncated large file is read-only" : "External file is read-only");
+    const char* reason = tab.truncated
+                             ? "Truncated large file is read-only"
+                             : (tab.binary_spreadsheet ? "Binary spreadsheet preview is read-only"
+                                                       : "File is read-only");
+    return Error::make(ErrorDomain::Sandbox, "READ_ONLY_FILE", reason);
   }
   const std::string content_u8 = utf::wideToUtf8(tab.content);
   auto wr = world.writeFile({utf::wideToUtf8(tab.path), content_u8, false});

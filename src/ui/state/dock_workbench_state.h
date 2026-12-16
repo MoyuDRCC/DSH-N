@@ -86,8 +86,11 @@ struct OpenFileTab {
 
   bool isReadOnly() const noexcept {
     return read_only || truncated || !has_content || load_failure != FileLoadFailureKind::None ||
+           binary_spreadsheet ||
            preview_kind == FilePreviewKind::UnsupportedBinary ||
-           preview_kind == FilePreviewKind::OfficePdf;
+           preview_kind == FilePreviewKind::OfficePdf ||
+           preview_kind == FilePreviewKind::Pdf ||
+           preview_kind == FilePreviewKind::Image;
   }
 };
 
