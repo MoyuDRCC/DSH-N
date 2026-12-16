@@ -375,6 +375,8 @@ int main(int argc, char** argv) {
   }
   if (force_theme == "light") ctrl->setTransientThemeOverride(false);
   else if (force_theme == "dark") ctrl->setTransientThemeOverride(true);
+  // 窗口与 D2D/字体初始化之前即启动后台并行扫盘，最大化重叠 I/O 与图形初始化窗口
+  ctrl->startInitialLoad(initial_session_id, initial_dock_schedule_id);
 
   el::AppConfig app_cfg;
   app_cfg.dark = ctrl->isDarkTheme();
@@ -432,7 +434,6 @@ int main(int argc, char** argv) {
           activateMainWindow(el::currentWindow());
         }
       }
-      ctrl->startInitialLoad(initial_session_id, initial_dock_schedule_id);
       if (force_theme == "light") ctrl->setTransientThemeOverride(false);
       else if (force_theme == "dark") ctrl->setTransientThemeOverride(true);
       if (!initial_settings.empty()) {

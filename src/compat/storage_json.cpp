@@ -340,57 +340,208 @@ Result<void> WorkspaceStore::save(const WorkspaceSnapshot& snap) const {
   return saveSingleJsonUnit(storages_root_, doc);
 }
 
-std::optional<CachedSessionListMeta> WorkspaceStore::readCachedSessionMeta(std::string_view session_id) const {
-  // 对齐原版 session-projection-cache/src/spec.ts：version 7，compatibleVersions [3,4,5,6]，表名 sessions
-  static const std::vector<int> kCompatVers = {3, 4, 5, 6};
-  auto rec = loadPerRecordJson(storages_root_, "session_projcache", "sessions", session_id, 7, kCompatVers);
-  if (!rec.has_value() || !rec->is_object()) return std::nullopt;
+namespace {
+
+// 零 DOM 流式提取 session_projcache 元数据：跳过 messageFeedback / systemSections / timeline 等大子树
+struct ProjCacheMetaSax : nlohmann::json_sax<nlohmann::json> {
+  enum class Section { None, SessionListMeta, Title, TurnOutline, Subagent };
+
+  int depth = 0;
+  bool is_root_obj = false;
+  bool has_version = false;
+  int version = -1;
+  bool has_record = false;
+  bool in_record = false;
+  bool in_rows = false;
+  Section section = Section::None;
+  bool in_val = false;
+  bool in_turns = false;
+  int turns_idx = -1;
+  bool in_turn0 = false;
+  bool in_identity = false;
+  std::string cur_key;
 
   CachedSessionListMeta meta;
-  if (rec->contains("rows") && (*rec)["rows"].is_object()) {
-    const auto& rows = (*rec)["rows"];
-    // 1) 会话列表元数据：rows.sessionListMetadata.val.{blank, lastPromptAt}
-    if (rows.contains("sessionListMetadata") && rows["sessionListMetadata"].is_object() &&
-        rows["sessionListMetadata"].contains("val") && rows["sessionListMetadata"]["val"].is_object()) {
-      const auto& slm = rows["sessionListMetadata"]["val"];
-      if (slm.contains("blank") && slm["blank"].is_boolean()) {
-        meta.blank = slm["blank"].get<bool>();
-      }
-      if (slm.contains("lastPromptAt") && slm["lastPromptAt"].is_number()) {
-        meta.last_prompt_at_ms = static_cast<int64_t>(slm["lastPromptAt"].get<double>());
-      }
-    }
-    // 2) 标准标题路径：record.rows.title.val
-    if (rows.contains("title") && rows["title"].is_object()) {
-      const auto& tv = rows["title"];
-      if (tv.contains("val") && tv["val"].is_string() && !tv["val"].get<std::string>().empty()) {
-        meta.title = tv["val"].get<std::string>();
-      }
-    }
-    // 3) 回退：record.rows.turnOutline.val.turns[0].prompt
-    if (!meta.title.has_value() && rows.contains("turnOutline") && rows["turnOutline"].is_object() &&
-        rows["turnOutline"].contains("val") && rows["turnOutline"]["val"].is_object()) {
-      const auto& to = rows["turnOutline"]["val"];
-      if (to.contains("turns") && to["turns"].is_array() && !to["turns"].empty()) {
-        const auto& t0 = to["turns"][0];
-        if (t0.is_object() && t0.contains("prompt") && t0["prompt"].is_string() &&
-            !t0["prompt"].get<std::string>().empty()) {
-          meta.title = t0["prompt"].get<std::string>();
-        }
-      }
-    }
-    // 4) 回退：subagent 标签
-    if (!meta.title.has_value() && rows.contains("subagent") && rows["subagent"].is_object() &&
-        rows["subagent"].contains("val") && rows["subagent"]["val"].is_object()) {
-      const auto& sa = rows["subagent"]["val"];
-      if (sa.contains("identity") && sa["identity"].is_object() &&
-          sa["identity"].contains("label") && sa["identity"]["label"].is_string() &&
-          !sa["identity"]["label"].get<std::string>().empty()) {
-        meta.title = sa["identity"]["label"].get<std::string>();
-      }
-    }
+  std::optional<std::string> primary_title;
+  std::optional<std::string> outline_title;
+  std::optional<std::string> subagent_title;
+
+  void onScalarInTurns() noexcept {
+    if (depth == 6 && in_turns) ++turns_idx;
   }
-  return meta;
+
+  bool null() override {
+    onScalarInTurns();
+    cur_key.clear();
+    return true;
+  }
+
+  bool boolean(bool v) override {
+    onScalarInTurns();
+    if (depth == 5 && in_val && section == Section::SessionListMeta && cur_key == "blank") {
+      meta.blank = v;
+    }
+    cur_key.clear();
+    return true;
+  }
+
+  bool number_integer(number_integer_t v) override {
+    onScalarInTurns();
+    if (depth == 1 && cur_key == "version") {
+      has_version = true;
+      version = static_cast<int>(v);
+    } else if (depth == 5 && in_val && section == Section::SessionListMeta && cur_key == "lastPromptAt") {
+      meta.last_prompt_at_ms = static_cast<int64_t>(v);
+    }
+    cur_key.clear();
+    return true;
+  }
+
+  bool number_unsigned(number_unsigned_t v) override {
+    onScalarInTurns();
+    if (depth == 1 && cur_key == "version") {
+      has_version = true;
+      version = static_cast<int>(v);
+    } else if (depth == 5 && in_val && section == Section::SessionListMeta && cur_key == "lastPromptAt") {
+      meta.last_prompt_at_ms = static_cast<int64_t>(v);
+    }
+    cur_key.clear();
+    return true;
+  }
+
+  bool number_float(number_float_t v, const string_t&) override {
+    onScalarInTurns();
+    if (depth == 5 && in_val && section == Section::SessionListMeta && cur_key == "lastPromptAt") {
+      meta.last_prompt_at_ms = static_cast<int64_t>(v);
+    }
+    cur_key.clear();
+    return true;
+  }
+
+  bool string(string_t& v) override {
+    onScalarInTurns();
+    if (!v.empty()) {
+      if (depth == 4 && section == Section::Title && cur_key == "val") {
+        primary_title = std::move(v);
+      } else if (depth == 7 && in_turn0 && cur_key == "prompt") {
+        outline_title = std::move(v);
+      } else if (depth == 6 && in_identity && cur_key == "label") {
+        subagent_title = std::move(v);
+      }
+    }
+    cur_key.clear();
+    return true;
+  }
+
+  bool binary(binary_t&) override {
+    onScalarInTurns();
+    cur_key.clear();
+    return true;
+  }
+
+  bool start_object(std::size_t) override {
+    if (depth == 0) {
+      is_root_obj = true;
+    } else if (depth == 1 && cur_key == "record") {
+      has_record = true;
+      in_record = true;
+    } else if (depth == 2 && in_record && cur_key == "rows") {
+      in_rows = true;
+    } else if (depth == 3 && in_rows) {
+      if (cur_key == "sessionListMetadata") section = Section::SessionListMeta;
+      else if (cur_key == "title") section = Section::Title;
+      else if (cur_key == "turnOutline") section = Section::TurnOutline;
+      else if (cur_key == "subagent") section = Section::Subagent;
+    } else if (depth == 4 && section != Section::None && section != Section::Title && cur_key == "val") {
+      in_val = true;
+    } else if (depth == 5 && in_val && section == Section::Subagent && cur_key == "identity") {
+      in_identity = true;
+    } else if (depth == 6 && in_turns) {
+      ++turns_idx;
+      if (turns_idx == 0) in_turn0 = true;
+    }
+    ++depth;
+    cur_key.clear();
+    return true;
+  }
+
+  bool end_object() override {
+    --depth;
+    if (depth == 6) in_turn0 = false;
+    else if (depth == 5) in_identity = false;
+    else if (depth == 4) in_val = false;
+    else if (depth == 3) section = Section::None;
+    else if (depth == 2) in_rows = false;
+    else if (depth == 1) in_record = false;
+    cur_key.clear();
+    return true;
+  }
+
+  bool start_array(std::size_t) override {
+    if (depth == 5 && in_val && section == Section::TurnOutline && cur_key == "turns") {
+      in_turns = true;
+      turns_idx = -1;
+    } else if (depth == 6 && in_turns) {
+      ++turns_idx;
+    }
+    ++depth;
+    cur_key.clear();
+    return true;
+  }
+
+  bool end_array() override {
+    --depth;
+    if (depth == 5) in_turns = false;
+    cur_key.clear();
+    return true;
+  }
+
+  bool key(string_t& v) override {
+    const bool track =
+        (depth == 1) ||
+        (depth == 2 && in_record) ||
+        (depth == 3 && in_rows) ||
+        (depth == 4 && section != Section::None) ||
+        (depth == 5 && in_val &&
+         (section == Section::SessionListMeta || section == Section::TurnOutline || section == Section::Subagent)) ||
+        (depth == 6 && in_identity) ||
+        (depth == 7 && in_turn0);
+    if (track) cur_key = std::move(v);
+    else cur_key.clear();
+    return true;
+  }
+
+  bool parse_error(std::size_t, const std::string&, const nlohmann::detail::exception&) override {
+    return false;
+  }
+};
+
+}  // namespace
+
+std::optional<CachedSessionListMeta> WorkspaceStore::readCachedSessionMeta(std::string_view session_id) const {
+  if (!isSafePerRecordKey(session_id)) return std::nullopt;
+  const auto file_path = toNativeLongPath(
+      storages_root_ / "session_projcache" / "sessions" / (std::string(session_id) + ".json"));
+  std::ifstream in(file_path, std::ios::binary | std::ios::ate);
+  if (!in.is_open()) return std::nullopt;
+  const auto sz = in.tellg();
+  if (sz <= 0) return std::nullopt;
+
+  std::string buf(static_cast<size_t>(sz), '\0');
+  in.seekg(0, std::ios::beg);
+  if (!in.read(buf.data(), static_cast<std::streamsize>(buf.size()))) return std::nullopt;
+
+  ProjCacheMetaSax sax;
+  if (!nlohmann::json::sax_parse(buf, &sax)) return std::nullopt;
+  static const std::vector<int> kCompatVers = {3, 4, 5, 6};
+  if (!sax.is_root_obj || !sax.has_version || !sax.has_record ||
+      !isVersionAccepted(sax.version, 7, kCompatVers)) {
+    return std::nullopt;
+  }
+  if (sax.primary_title.has_value()) sax.meta.title = std::move(sax.primary_title);
+  else if (sax.outline_title.has_value()) sax.meta.title = std::move(sax.outline_title);
+  else if (sax.subagent_title.has_value()) sax.meta.title = std::move(sax.subagent_title);
+  return std::move(sax.meta);
 }
 
 std::optional<std::string> WorkspaceStore::readCachedSessionTitle(std::string_view session_id) const {

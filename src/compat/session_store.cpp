@@ -112,25 +112,98 @@ int64_t fileTimeToMs(std::filesystem::file_time_type ft) {
   return sys.time_since_epoch().count();
 }
 
-std::optional<std::pair<int, std::filesystem::path>> findLatestGenerationInDir(
+struct LatestGenerationEntry {
+  int version = 0;
+  std::filesystem::path path;
+  uint64_t file_bytes = 0;
+  int64_t modified_ms = 0;
+  bool has_stat = false;
+};
+
+std::optional<LatestGenerationEntry> findLatestGenerationInDir(
     const std::filesystem::path& raw_dir) {
   std::error_code ec;
   const auto dir = toNativeLongPath(raw_dir);
   if (!std::filesystem::is_directory(dir, ec)) return std::nullopt;
 
-  std::optional<std::pair<int, std::filesystem::path>> best;
+  std::optional<LatestGenerationEntry> best;
   for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
     if (!entry.is_regular_file(ec)) continue;
     const std::string name = utf::wideToUtf8(entry.path().filename().wstring());
     LogCompression comp = LogCompression::Zstd;
     auto ver = parseGenerationLogFilename(name, comp);
     if (!ver.has_value()) continue;
-    if (!best.has_value() || *ver > best->first ||
-        (*ver == best->first && comp == LogCompression::Zstd)) {
-      best = std::make_pair(*ver, stripNativeLongPathPrefix(entry.path()));
+    if (!best.has_value() || *ver > best->version ||
+        (*ver == best->version && comp == LogCompression::Zstd)) {
+      LatestGenerationEntry cand;
+      cand.version = *ver;
+      cand.path = stripNativeLongPathPrefix(entry.path());
+      std::error_code sec;
+      const auto fsz = entry.file_size(sec);
+      std::error_code tec;
+      const auto fmt = entry.last_write_time(tec);
+      if (!sec && !tec) {
+        cand.file_bytes = fsz;
+        cand.modified_ms = fileTimeToMs(fmt);
+        cand.has_stat = true;
+      }
+      best = std::move(cand);
     }
   }
   return best;
+}
+
+Result<SessionSummary> readHeaderImpl(const std::filesystem::path& log_path,
+                                      uint64_t cached_bytes,
+                                      int64_t cached_mtime_ms,
+                                      bool has_cached_stat) {
+  std::error_code ec;
+  const auto native_path = toNativeLongPath(log_path);
+  const std::string fname = utf::wideToUtf8(log_path.filename().wstring());
+  LogCompression comp = LogCompression::Zstd;
+  auto phys_ver = parseGenerationLogFilename(fname, comp);
+  if (!phys_ver.has_value()) {
+    return Error::make(ErrorDomain::Format, "INVALID_LOG_FILENAME", "Non-canonical session log filename: " + fname);
+  }
+
+  std::string header_line;
+  if (comp == LogCompression::Zstd) {
+    // 首帧 Zstd Header 体积仅数百字节，先读 4 KB 前缀；仅在确实被 4 KB 截断时回退读完整文件
+    auto prefix = readPrefixBytes(native_path, 4096);
+    if (!prefix) return prefix.error();
+    auto first = decompressFirstZstdFrame(prefix.value());
+    if (!first && prefix.value().size() == 4096u && first.error().code == "ZSTD_TORN_HEADER_FRAME") {
+      auto all = readAllBytes(native_path);
+      if (!all) return all.error();
+      first = decompressFirstZstdFrame(all.value());
+    }
+    if (!first) return first.error();
+    header_line = std::move(first.value());
+  } else {
+    std::ifstream in(native_path, std::ios::binary);
+    if (!in.is_open()) {
+      return Error::make(ErrorDomain::Io, "FILE_NOT_FOUND", "Failed to open session log");
+    }
+    std::getline(in, header_line);
+  }
+
+  auto parsed = SessionStore::parseHeaderLine(header_line);
+  if (!parsed) return parsed.error();
+
+  SessionSummary s;
+  s.header = std::move(parsed.value());
+  s.log_path = stripNativeLongPathPrefix(log_path);
+  s.physical_version = *phys_ver;
+  if (has_cached_stat) {
+    s.file_bytes = cached_bytes;
+    s.modified_ms = cached_mtime_ms;
+  } else {
+    s.file_bytes = std::filesystem::file_size(native_path, ec);
+    if (auto mt = std::filesystem::last_write_time(native_path, ec); !ec) {
+      s.modified_ms = fileTimeToMs(mt);
+    }
+  }
+  return s;
 }
 
 }  // namespace
@@ -177,48 +250,7 @@ SessionStore::SessionStore(std::filesystem::path sessions_root, LogCompression d
     : root_(std::move(sessions_root)), compression_(default_compression) {}
 
 Result<SessionSummary> SessionStore::readHeader(const std::filesystem::path& log_path) const {
-  std::error_code ec;
-  const auto native_path = toNativeLongPath(log_path);
-  const std::string fname = utf::wideToUtf8(log_path.filename().wstring());
-  LogCompression comp = LogCompression::Zstd;
-  auto phys_ver = parseGenerationLogFilename(fname, comp);
-  if (!phys_ver.has_value()) {
-    return Error::make(ErrorDomain::Format, "INVALID_LOG_FILENAME", "Non-canonical session log filename: " + fname);
-  }
-
-  std::string header_line;
-  if (comp == LogCompression::Zstd) {
-    // 首帧 Zstd Header 体积仅数百字节，先读 4 KB 前缀；首帧不完整时再回退读取完整文件
-    auto prefix = readPrefixBytes(native_path, 4096);
-    if (!prefix) return prefix.error();
-    auto first = decompressFirstZstdFrame(prefix.value());
-    if (!first) {
-      auto all = readAllBytes(native_path);
-      if (!all) return all.error();
-      first = decompressFirstZstdFrame(all.value());
-      if (!first) return first.error();
-    }
-    header_line = std::move(first.value());
-  } else {
-    std::ifstream in(native_path, std::ios::binary);
-    if (!in.is_open()) {
-      return Error::make(ErrorDomain::Io, "FILE_NOT_FOUND", "Failed to open session log");
-    }
-    std::getline(in, header_line);
-  }
-
-  auto parsed = parseHeaderLine(header_line);
-  if (!parsed) return parsed.error();
-
-  SessionSummary s;
-  s.header = std::move(parsed.value());
-  s.log_path = stripNativeLongPathPrefix(log_path);
-  s.physical_version = *phys_ver;
-  s.file_bytes = std::filesystem::file_size(native_path, ec);
-  if (auto mt = std::filesystem::last_write_time(native_path, ec); !ec) {
-    s.modified_ms = fileTimeToMs(mt);
-  }
-  return s;
+  return readHeaderImpl(log_path, 0, 0, false);
 }
 
 SessionListPreview SessionStore::readListPreview(const std::filesystem::path& log_path, size_t max_bytes) const {
@@ -308,27 +340,44 @@ std::string SessionStore::readTitlePreview(const std::filesystem::path& log_path
   return readListPreview(log_path, max_bytes).title;
 }
 
-Result<std::vector<SessionSummary>> SessionStore::listSessions() const {
-  std::vector<SessionSummary> out;
+std::vector<std::filesystem::path> SessionStore::listProjectDirs() const {
+  std::vector<std::filesystem::path> dirs;
   std::error_code ec;
   const auto native_root = toNativeLongPath(root_);
-  if (!std::filesystem::exists(native_root, ec)) {
-    return out;
-  }
-
+  if (!std::filesystem::exists(native_root, ec)) return dirs;
   for (const auto& proj_entry : std::filesystem::directory_iterator(native_root, ec)) {
-    if (!proj_entry.is_directory(ec)) continue;
-    for (const auto& sess_entry : std::filesystem::directory_iterator(toNativeLongPath(proj_entry.path()), ec)) {
-      if (!sess_entry.is_directory(ec)) continue;
-      auto latest = findLatestGenerationInDir(sess_entry.path());
-      if (!latest.has_value()) continue;
-      auto hdr = readHeader(latest->second);
-      if (hdr) {
-        out.push_back(std::move(hdr.value()));
-      }
+    std::error_code dec;
+    if (proj_entry.is_directory(dec) && !dec) {
+      dirs.push_back(stripNativeLongPathPrefix(proj_entry.path()));
     }
   }
+  return dirs;
+}
 
+std::vector<SessionSummary> SessionStore::listSessionsInProjectDir(
+    const std::filesystem::path& project_dir) const {
+  std::vector<SessionSummary> out;
+  std::error_code ec;
+  const auto native_proj = toNativeLongPath(project_dir);
+  for (const auto& sess_entry : std::filesystem::directory_iterator(native_proj, ec)) {
+    std::error_code dec;
+    if (!sess_entry.is_directory(dec) || dec) continue;
+    auto latest = findLatestGenerationInDir(sess_entry.path());
+    if (!latest.has_value()) continue;
+    auto hdr = readHeaderImpl(latest->path, latest->file_bytes, latest->modified_ms, latest->has_stat);
+    if (hdr) {
+      out.push_back(std::move(hdr.value()));
+    }
+  }
+  return out;
+}
+
+Result<std::vector<SessionSummary>> SessionStore::listSessions() const {
+  std::vector<SessionSummary> out;
+  for (const auto& proj_dir : listProjectDirs()) {
+    auto batch = listSessionsInProjectDir(proj_dir);
+    out.insert(out.end(), std::make_move_iterator(batch.begin()), std::make_move_iterator(batch.end()));
+  }
   std::sort(out.begin(), out.end(), [](const SessionSummary& a, const SessionSummary& b) {
     return a.modified_ms > b.modified_ms;
   });
@@ -351,7 +400,7 @@ std::optional<SessionSummary> SessionStore::findSessionById(std::string_view ses
     if (!std::filesystem::is_directory(cand_dir, dec) || dec) continue;
     auto latest = findLatestGenerationInDir(cand_dir);
     if (!latest.has_value()) continue;
-    auto hdr = readHeader(latest->second);
+    auto hdr = readHeaderImpl(latest->path, latest->file_bytes, latest->modified_ms, latest->has_stat);
     if (hdr && hdr.value().header.id == session_id) {
       return std::move(hdr.value());
     }
@@ -990,7 +1039,7 @@ Result<LoadedSession> SessionStore::readSessionById(const std::optional<std::str
     return Error::make(ErrorDomain::Io, "SESSION_NOT_FOUND",
                        "Session not found: " + std::string(session_id));
   }
-  return readSession(latest->second);
+  return readSession(latest->path);
 }
 
 Result<SessionWriteHandle> SessionStore::createSession(const SessionHeader& header,

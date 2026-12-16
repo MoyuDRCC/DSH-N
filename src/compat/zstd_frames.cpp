@@ -158,11 +158,12 @@ Result<std::string> decompressFirstZstdFrame(std::span<const uint8_t> data) {
                        std::string("Corrupt or incomplete Zstd header frame: ") + ZSTD_getErrorName(frame_len));
   }
 
-  ZSTD_DCtx* dctx = ZSTD_createDCtx();
+  // 复用线程局部 ZSTD_DCtx，避免启动扫描数百个会话首帧时反复 malloc/free 128KB 解压上下文
+  thread_local DCtxGuard tl_dctx{ZSTD_createDCtx()};
+  ZSTD_DCtx* dctx = tl_dctx.ctx;
   if (!dctx) {
     return Error::make(ErrorDomain::Internal, "ZSTD_ALLOC", "Failed to create ZSTD_DCtx");
   }
-  DCtxGuard dctx_guard{dctx};
   std::vector<char> scratch;
   auto decoded = decompressOneFrameReuse(dctx, data.data(), frame_len, scratch);
   std::string out;

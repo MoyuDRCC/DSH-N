@@ -114,6 +114,12 @@ public:
   // 仅读取首帧 Header 快速列举所有会话（零全文件解压）
   Result<std::vector<SessionSummary>> listSessions() const;
 
+  // 列举 sessions 根下全部项目目录，供调用方按目录分片并行扫描
+  std::vector<std::filesystem::path> listProjectDirs() const;
+
+  // 扫描单个项目目录下的所有会话首帧 Header（复用目录枚举缓存的 file_size 与 mtime）
+  std::vector<SessionSummary> listSessionsInProjectDir(const std::filesystem::path& project_dir) const;
+
   // 按 session_id 经安全段编码直接定位单会话目录并读取最新代首帧 Header（零全盘扫描）
   std::optional<SessionSummary> findSessionById(std::string_view session_id) const;
 

@@ -458,6 +458,11 @@ void AppController::shutdown() {
     drainStrandMap(session_strands_);
   }
   {
+    std::scoped_lock lk(win_token_mu_);
+    win_token_ = el::WindowPostToken{};
+    pre_bind_ui_queue_.clear();
+  }
+  {
     std::scoped_lock lk(active_runs_mu_);
     active_runs_.clear();
   }
@@ -542,8 +547,15 @@ void AppController::applySystemPreferences(const el::Platform::SystemPreferences
 
 void AppController::bindWindow(el::WindowPostToken token) {
   {
+    // 持锁期间直接冲刷 pre_bind_ui_queue_，确保预热回调严格先于并发 postUi 到达（el::postToWindow 仅入队不重入）
     std::scoped_lock lk(win_token_mu_);
     win_token_ = std::move(token);
+    if (win_token_.valid()) {
+      for (auto& [fn, scope] : pre_bind_ui_queue_) {
+        el::postToWindow(win_token_, std::move(fn), scope);
+      }
+    }
+    pre_bind_ui_queue_.clear();
   }
 
   std::weak_ptr<AppController> weak_self = shared_from_this();
@@ -958,10 +970,14 @@ void AppController::postUi(el::Slot fn, el::PostScope scope) {
   {
     std::scoped_lock lk(win_token_mu_);
     tok = win_token_;
+    if (!tok.valid()) {
+      if (!shut_down_.load(std::memory_order_acquire)) {
+        pre_bind_ui_queue_.emplace_back(std::move(fn), scope);
+      }
+      return;
+    }
   }
-  if (tok.valid()) {
-    el::postToWindow(tok, std::move(fn), scope);
-  }
+  el::postToWindow(tok, std::move(fn), scope);
 }
 
 void AppController::notifyUiChanged() {

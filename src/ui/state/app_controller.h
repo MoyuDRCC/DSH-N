@@ -1297,6 +1297,9 @@ private:
 
   mutable std::mutex win_token_mu_;
   el::WindowPostToken win_token_;
+  // 窗口绑定前（启动预热阶段）到达的 UI 回调暂存队列，bindWindow 时一次性冲刷到主窗消息循环
+  std::vector<std::pair<el::Slot, el::PostScope>> pre_bind_ui_queue_;
+  std::atomic<bool> initial_load_started_{false};
   std::optional<el::State<uint64_t>> ui_rev_state_;
   std::optional<el::State<uint64_t>> chat_stream_rev_state_;
   bool transient_theme_override_ = false;
