@@ -1174,18 +1174,59 @@ void ensureBrowserPersistentCallbacks(AppController& ctrl, BrowserTabState& b) {
       });
     }
   };
-  // 动态读取归属会话 ID（兼容草稿会话转正），并在同会话后台新开页签时初始化宿主，不强行弹开已收起的侧栏
-  cbs.onNewWindowRequested = [weak_ctrl, cid](const std::wstring& u) {
+  // 完整接管网页内新标签/弹窗请求（target="_blank"、中键、Ctrl+点击、window.open、POST 表单与 OAuth 弹窗）：
+  // 通过 WebView2 deferral + put_NewWindow 绑定新建标签页控制器，保留 opener 与请求上下文
+  cbs.onNewWindowRequest = [weak_ctrl, cid](el::WebViewNewWindowRequest req) {
     if (auto c = weak_ctrl.lock()) {
-      static_cast<IUiHostBridge&>(*c).postUi([weak_ctrl, cid, u]() {
+      static_cast<IUiHostBridge&>(*c).postUi([weak_ctrl, cid, req = std::move(req)]() {
+        auto live = weak_ctrl.lock();
+        if (!live) {
+          req.reject();
+          return;
+        }
+        std::string owner_sid = live->dockState().currentSessionKey();
+        if (const auto* src = live->dockState().findBrowser(cid); src && !src->owner_session_id.empty()) {
+          owner_sid = src->owner_session_id;
+        }
+        BrowserTabState* popup = live->dockState().openPopupSessionBrowser(owner_sid, cid, req.url());
+        if (!popup || !popup->controller) {
+          req.reject();
+          return;
+        }
+        const std::wstring popup_cid = popup->tab_key;
+        ensureBrowserPersistentCallbacks(*live, *popup);
+        el::WebViewConfig cfg;
+        cfg.devTools = true;
+        cfg.surface = el::currentSurfaceOrNull();
+        cfg.preferComposition = true;
+        if (!popup->controller->acceptNewWindow(req, el::currentWindow(), cfg, el::currentWindowPostToken())) {
+          req.reject();
+          live->dockState().closeSessionBrowser(owner_sid, popup_cid);
+          live->requestRecompose();
+          return;
+        }
+        // 用户在当前会话（含浮窗浏览器）主动打开新标签时确保停靠区展开可见；非用户触发或后台会话不抢占界面
+        if (req.isUserInitiated() && owner_sid == live->dockState().currentSessionKey() &&
+            live->activePage() == MainPage::Chat) {
+          live->dockState().setExpanded(true);
+        }
+        live->requestRecompose();
+      });
+    } else {
+      req.reject();
+    }
+  };
+  // 支持页面调用 window.close() 自动关闭对应浏览器页签（如 OAuth 登录弹窗完成回调后自关闭）
+  cbs.onWindowCloseRequested = [weak_ctrl, cid]() {
+    if (auto c = weak_ctrl.lock()) {
+      static_cast<IUiHostBridge&>(*c).postUi([weak_ctrl, cid]() {
         if (auto live = weak_ctrl.lock()) {
           std::string owner_sid = live->dockState().currentSessionKey();
-          if (const auto* src = live->dockState().findBrowser(cid); src && !src->owner_session_id.empty()) {
-            owner_sid = src->owner_session_id;
+          if (const auto* cur = live->dockState().findBrowser(cid); cur && !cur->owner_session_id.empty()) {
+            owner_sid = cur->owner_session_id;
           }
-          if (auto* popup = live->dockState().ensureSessionBrowser(owner_sid, {}, true, u)) {
-            ensureHostReadyOnUi(*live, *popup);
-            el::requestCompose();
+          if (live->dockState().closeSessionBrowser(owner_sid, cid)) {
+            live->requestRecompose();
           }
         }
       });

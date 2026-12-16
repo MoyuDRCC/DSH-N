@@ -416,6 +416,9 @@ public:
                                         bool create_new,
                                         std::wstring initial_url,
                                         bool* out_newly_opened = nullptr);
+  BrowserTabState* openPopupSessionBrowser(std::string_view session_id,
+                                           std::wstring_view opener_content_id,
+                                           std::wstring initial_url);
   BrowserTabState* selectSessionBrowser(std::string_view session_id, std::wstring_view content_id);
   bool closeSessionBrowser(std::string_view session_id, std::wstring_view content_id);
   void disposeSessionBrowsers(std::string_view session_id);

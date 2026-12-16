@@ -621,9 +621,10 @@ void renderBrowserTab(const std::shared_ptr<AppController>& ctrl,
               },
               [c = bst->controller]() { if (c) c->openDevTools(); });
 
+          const bool can_open_external = !bst->url.empty() && bst->url != L"about:blank";
           renderToolbarIconBtn(
-              ctrl->tr(L"在外部浏览器打开", L"Open in external browser"), bst->url.empty(), false,
-              [&]() { renderDshIcon(DshIcon::ExternalLink, 14.f, bst->url.empty() ? pal.text_muted : pal.text_secondary); },
+              ctrl->tr(L"在外部浏览器打开", L"Open in external browser"), !can_open_external, false,
+              [&]() { renderDshIcon(DshIcon::ExternalLink, 14.f, !can_open_external ? pal.text_muted : pal.text_secondary); },
               [ctrl, u = bst->url]() { ctrl->openExternalPath(u); });
         });
     el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_l1));

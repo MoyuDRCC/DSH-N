@@ -457,6 +457,51 @@ BrowserTabState* DockWorkbenchState::ensureSessionBrowser(std::string_view sessi
   return &ins_it->second;
 }
 
+BrowserTabState* DockWorkbenchState::openPopupSessionBrowser(std::string_view session_id,
+                                                             std::wstring_view opener_content_id,
+                                                             std::wstring initial_url) {
+  const std::string key = session_id.empty() ? "__draft__" : std::string(session_id);
+  auto model = ensureSessionModel(key);
+  if (!model) return nullptr;
+
+  // 优先在发起新窗口请求的来源浏览器所在分栏打开新标签页，保持分栏阅读连续性
+  el::dock::PaneId preferred_pane{};
+  if (!opener_content_id.empty()) {
+    if (const auto opener_tid = model->findContentTab(L"browser", opener_content_id); opener_tid.valid()) {
+      preferred_pane = model->ownerPaneOf(opener_tid);
+    }
+  }
+
+  const std::wstring cid = L"browser-" + std::to_wstring(next_instance_id_++);
+  const std::wstring normalized = normalizeBrowserInputUrl(initial_url);
+  const std::wstring effective_url = normalized.empty() ? L"about:blank" : normalized;
+  std::wstring initial_title = builtinTitle(L"浏览器", L"Browser");
+  if (effective_url != L"about:blank") {
+    if (const std::wstring host = extractUrlHost(effective_url); !host.empty()) {
+      initial_title = host;
+    }
+  }
+
+  // 不主动调用 controller->navigate，由 WebView2 put_NewWindow 原生接管以保留 opener/POST/空白页脚本上下文
+  BrowserTabState bst;
+  bst.tab_key = cid;
+  bst.owner_session_id = key;
+  bst.url = effective_url;
+  bst.draft_url = (effective_url == L"about:blank") ? std::wstring{} : effective_url;
+  bst.title = initial_title;
+  bst.controller = el::ui::WebViewController::create();
+  auto [ins_it, _] = browsers_.emplace(cid, std::move(bst));
+
+  model->openContent(L"browser", cid, initial_title, L"globe", true, true, preferred_pane, true, kBrowserIconColor);
+  if (key == current_session_key_) {
+    syncClosableStates();
+    persistCurrentSessionLayout();
+  } else if (auto it = session_surfaces_.find(key); it != session_surfaces_.end() && it->second) {
+    saveSessionSurfaceToDisk(key, *it->second);
+  }
+  return &ins_it->second;
+}
+
 BrowserTabState* DockWorkbenchState::selectSessionBrowser(std::string_view session_id,
                                                           std::wstring_view content_id) {
   const std::string key = session_id.empty() ? "__draft__" : std::string(session_id);

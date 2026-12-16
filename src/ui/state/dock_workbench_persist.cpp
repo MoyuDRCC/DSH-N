@@ -162,8 +162,9 @@ void DockWorkbenchState::saveSessionSurfaceToDisk(std::string_view session_id,
   for (const auto& [_, tab] : surf.model->state().tabs) {
     if (tab.kind == L"browser") {
       if (const auto* b = findBrowser(tab.contentId)) {
+        const std::wstring saved_url = (b->url == L"about:blank") ? std::wstring{} : b->url;
         nlohmann::json bj = {
-            {"url", utf::wideToUtf8(b->url)},
+            {"url", utf::wideToUtf8(saved_url)},
             {"title", utf::wideToUtf8(b->title)},
         };
         if (b->viewport.active()) {
