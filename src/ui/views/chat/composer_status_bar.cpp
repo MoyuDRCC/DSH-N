@@ -453,15 +453,21 @@ void renderWelcomeHero(const std::shared_ptr<AppController>& ctrl, const DshPale
               renderCenteredColumn(ctrl, card_max_w, 32.f, 8.f, [&]() {
                 renderHeroHeadline(ctrl, pal);
 
+                // 外层列已承担 16px 侧边距，此处相对卡片仅左缩进 4px（文件夹图标落于卡片内 12px，对齐原版 .heroWorkspaceRow）
+                const float hero_card_w =
+                    std::min(card_max_w, std::max(280.f, resolveCenterPaneWidth(ctrl) - 32.f));
+                const float hero_row_w = std::max(220.f, hero_card_w - 4.f);
+                const float preset_label_cap = std::clamp(hero_row_w * 0.42f - 52.f, 40.f, 188.f);
+                const float ws_label_cap = std::clamp(hero_row_w - (preset_label_cap + 52.f) - 54.f, 64.f, 360.f);
                 el::ui::Row(
-                    el::Mod().fillMaxWidth().padding(20.f, 4.f, 16.f, 0.f).gapSize(2.f).alignItems(el::Align::Center),
+                    el::Mod().fillMaxWidth().padding(4.f, 4.f, 0.f, 0.f).gapSize(2.f).alignItems(el::Align::Center),
                     [](el::Event& ev) {
                       if (ev.type == el::EventType::PointerDown && ev.button == 0) { ev.stop(); return true; }
                       return false;
                     },
                     [&]() {
-                      renderWorkspacePicker(ctrl, pal);
-                      renderHeroPresetSeat(ctrl, pal);
+                      renderWorkspacePicker(ctrl, pal, ws_label_cap);
+                      renderHeroPresetSeat(ctrl, pal, preset_label_cap);
                       el::ui::Box(el::Mod().growWeight(1.f));
                       ctrl->uiPluginHost().renderHeroWorktreeSlot(ctrl, pal);
                     });

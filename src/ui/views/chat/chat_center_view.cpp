@@ -1398,9 +1398,11 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
             },
             [&]() {
               el::ui::Scope([&]() {
+                const float effective_composer_w =
+                    std::min(composer_w, std::max(280.f, resolveCenterPaneWidth(ctrl) - 32.f - panel_end_inset));
                 renderCenteredColumn(ctrl, composer_w, 32.f, 4.f, [&]() {
                   renderSendErrorBanner(ctrl, pal);
-                  renderComposerCard(ctrl, pal, composer_w, false);
+                  renderComposerCard(ctrl, pal, effective_composer_w, false);
                   renderComposerStatusDock(ctrl, pal);
                 });
               });

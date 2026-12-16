@@ -35,7 +35,9 @@ void renderModelsSection(const std::shared_ptr<AppController>& ctrl, const DshPa
 
 // Agent 预设配置页与新会话首屏预设胶囊（实现于 settings_presets_view.cpp）
 void renderSettingsPresetsSection(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);
-void renderHeroPresetSeat(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);
+void renderHeroPresetSeat(const std::shared_ptr<AppController>& ctrl,
+                          const DshPalette& pal,
+                          float max_label_w = 188.f);
 
 // SSH 远程主机配置与连接测试页（实现于 settings_ssh_view.cpp）
 void renderSettingsSshSection(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);

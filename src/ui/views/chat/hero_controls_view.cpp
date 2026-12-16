@@ -220,7 +220,9 @@ void renderModelBadgeTag(std::wstring_view text, std::string_view tone, const Ds
 
 }  // namespace
 
-void renderWorkspacePicker(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
+void renderWorkspacePicker(const std::shared_ptr<AppController>& ctrl,
+                           const DshPalette& pal,
+                           float max_label_w) {
   const auto& workspaces = ctrl->knownWorkspaces();
   const std::wstring active_path = ctrl->activeWorkspacePath();
   const bool has_ws = !active_path.empty();
@@ -259,7 +261,8 @@ void renderWorkspacePicker(const std::shared_ptr<AppController>& ctrl, const Dsh
                                       ? DshIcon::TerminalPrompt
                                       : (has_ws ? DshIcon::FolderOpen : DshIcon::FolderClosed);
             renderDshIcon(ws_ic, 15.f, pal.text_primary);
-            emitMenuText(active_label, 13.f, el::Tk::kColorTextPrimary, 500, false, true, el::Mod().maxSize(360.f, 20.f));
+            emitMenuText(active_label, 13.f, el::Tk::kColorTextPrimary, 500, false, true,
+                         el::Mod().maxSize(std::clamp(max_label_w, 48.f, 360.f), 20.f));
             renderAnimatedChevron(open_st.get(), 11.f, pal.text_muted);
           });
         },
@@ -357,7 +360,29 @@ void renderWorkspacePicker(const std::shared_ptr<AppController>& ctrl, const Dsh
   });
 }
 
-void renderPermissionPicker(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
+float measurePermissionPickerWidth(const std::shared_ptr<AppController>& ctrl, bool compact) {
+  // 触发芯片内边距 8×2 + 15px 图标 + 4px 间距 + 11px 下拉箭头（紧凑态仅隐藏文案，保留下拉箭头）
+  constexpr float kCompactW = 16.f + 15.f + 4.f + 11.f;
+  if (compact) return kCompactW;
+
+  const bool auto_review_on = ctrl->pluginManager().isActive("auto-review");
+  const std::string pmode = ctrl->activeSessionPermissionMode();
+  std::wstring_view perm_lbl = ctrl->tr(L"工作区内修改", L"Workspace Write");
+  if (pmode == "read-only") perm_lbl = ctrl->tr(L"仅可查看", L"Read Only");
+  else if (pmode == "auto" && auto_review_on) perm_lbl = ctrl->tr(L"自动审查", L"Auto review");
+  else if (pmode == "danger-full-access" || (pmode == "auto" && !auto_review_on)) perm_lbl = ctrl->tr(L"完全权限", L"Full access");
+  else if (pmode == "custom") perm_lbl = ctrl->tr(L"自定义权限", L"Custom");
+
+  el::FontSpec pf = el::Tok::font(el::Tk::kFontBase);
+  pf.size = 13.f;
+  pf.weight = 500;
+  const float lbl_w = std::ceil(el::shaper().measure(std::wstring(perm_lbl), pf, el::kInfinity, false).width);
+  return kCompactW + lbl_w + 4.f;
+}
+
+void renderPermissionPicker(const std::shared_ptr<AppController>& ctrl,
+                            const DshPalette& pal,
+                            bool compact) {
   const bool auto_review_on = ctrl->pluginManager().isActive("auto-review");
   const std::string pmode = ctrl->activeSessionPermissionMode();
   DshIcon perm_icon = DshIcon::PermWorkspaceWrite;
@@ -418,12 +443,16 @@ void renderPermissionPicker(const std::shared_ptr<AppController>& ctrl, const Ds
       el::ui::Popover(
           pp,
           [&]() {
+            const std::wstring perm_tip =
+                compact
+                    ? (std::wstring(perm_lbl) + L" · " +
+                       std::wstring(ctrl->tr(L"选择工具执行权限", L"Choose tool permission preset")))
+                    : std::wstring(ctrl->tr(L"选择工具执行权限", L"Choose tool permission preset"));
             renderDshTooltip(
-                ctrl->tr(L"选择工具执行权限", L"Choose tool permission preset"),
+                perm_tip,
                 el::Placement::AboveCenter,
                 [&]() {
-                  renderTriggerChip(open_st.get(), pal, 5.f, [&]() {
-                    const bool compact = (resolveChatContentWidth(ctrl) <= 460.f);
+                  renderTriggerChip(open_st.get(), pal, 4.f, [&]() {
                     renderDshIcon(perm_icon, 15.f, pal.text_secondary);
                     if (!compact) {
                       el::FontSpec pf = el::Tok::font(el::Tk::kFontBase);
@@ -432,8 +461,9 @@ void renderPermissionPicker(const std::shared_ptr<AppController>& ctrl, const Ds
                       el::ui::TextProps tp{perm_lbl, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
                       tp.fontSpec = &pf;
                       el::ui::Text(tp);
-                      renderAnimatedChevron(open_st.get(), 11.f, pal.text_muted);
                     }
+                    // 对齐原版 PermissionSelect.module.css：窄宽收拢文字时始终保留下拉指示箭头
+                    renderAnimatedChevron(open_st.get(), 11.f, pal.text_muted);
                   });
                 },
                 {}, 500, open_st.get());
@@ -547,7 +577,41 @@ void renderPermissionPicker(const std::shared_ptr<AppController>& ctrl, const Ds
   });
 }
 
-void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
+float measureModelEffortPickerWidth(const std::shared_ptr<AppController>& ctrl, bool compact) {
+  // 触发芯片内边距 8×2 + 15px 图标 + 4px 间距 + 11px 下拉箭头（紧凑态保留下拉箭头）
+  if (compact) return 16.f + 15.f + 4.f + 11.f;
+
+  const bool en = ctrl->isEnglish();
+  const std::wstring cur_model_name = ctrl->currentModelDisplayName();
+  std::wstring cur_badge_text;
+  std::string cur_badge_tone;
+  const bool has_cur_badge = ctrl->currentModelBadge(cur_badge_text, cur_badge_tone);
+  const auto cur_sel = ctrl->activeModelSelection();
+  const std::wstring_view cur_effort_lbl = effortDisplayLabel(cur_sel.reasoning_effort, en);
+
+  float w = 16.f + 11.f;
+  if (has_cur_badge && !cur_badge_text.empty()) {
+    el::FontSpec bf = el::Tok::font(el::Tk::kFontBase);
+    bf.size = 10.5f;
+    bf.weight = 500;
+    const float bw = std::ceil(el::shaper().measure(cur_badge_text, bf, el::kInfinity, false).width);
+    w += (bw + 10.f) + 4.f;
+  }
+  el::FontSpec mf = el::Tok::font(el::Tk::kFontBase);
+  mf.size = 13.f;
+  mf.weight = 400;
+  const float name_w = std::min(240.f, std::ceil(el::shaper().measure(cur_model_name, mf, el::kInfinity, false).width));
+  w += name_w + 4.f;
+  if (!cur_effort_lbl.empty() && !cur_sel.reasoning_effort.empty() && cur_sel.reasoning_effort != "off") {
+    const float eff_w = std::ceil(el::shaper().measure(std::wstring(cur_effort_lbl), mf, el::kInfinity, false).width);
+    w += eff_w + 4.f;
+  }
+  return w;
+}
+
+void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
+                             const DshPalette& pal,
+                             bool compact) {
   const bool en = ctrl->isEnglish();
   const std::wstring cur_model_name = ctrl->currentModelDisplayName();
   std::wstring cur_badge_text;
@@ -598,7 +662,6 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl, const D
               el::Placement::AboveCenter,
               [&]() {
                 renderTriggerChip(open_st.get(), pal, 4.f, [&]() {
-                  const bool compact = (resolveChatContentWidth(ctrl) <= 520.f);
                   if (compact) {
                     renderDshIcon(DshIcon::DatabaseModels, 15.f, pal.text_secondary);
                   } else {
@@ -606,12 +669,13 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl, const D
                     if (has_cur_badge) {
                       renderModelBadgeTag(cur_badge_text, cur_badge_tone, pal);
                     }
-                    emitMenuText(cur_model_name, 13.f, el::Tk::kColorTextSecondary, 400, false, true, el::Mod().maxSize(180.f, 20.f));
+                    emitMenuText(cur_model_name, 13.f, el::Tk::kColorTextSecondary, 400, false, true, el::Mod().maxSize(240.f, 20.f));
                     if (!cur_effort_lbl.empty() && !cur_effort.empty() && cur_effort != "off") {
                       emitMenuText(cur_effort_lbl, 13.f, el::Tk::kColorTextPlaceholder);
                     }
-                    renderAnimatedChevron(open_st.get(), 11.f, pal.text_muted);
                   }
+                  // 对齐原版 ModelSelect.tsx：紧凑图标态同样保留下拉指示箭头
+                  renderAnimatedChevron(open_st.get(), 11.f, pal.text_muted);
                 });
               },
               {}, 500, open_st.get());

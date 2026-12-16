@@ -414,7 +414,8 @@ void renderComposerMentionEditor(const std::shared_ptr<AppController>& ctrl,
     mp.whole = false;
     mp.placeholderColor = dark ? el::Color(0xFF81858Cu) : el::Color(0xFFADB2B8u);
     const float body_fs = static_cast<float>(ctrl->textFontSizePx());
-    mp.padX = 10.f;
+    // 配合卡片 8px 水平内边距得到 14px 文本左边距（对齐原版 InputBar .input padding-left: 14px）
+    mp.padX = 6.f;
     mp.minHeight = min_height;
     mp.fontSize = body_fs;
     mp.lineHeight = 24.f + (body_fs - 14.f);

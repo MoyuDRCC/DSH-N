@@ -195,7 +195,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
     el::ui::Stack(el::Mod().fillMaxWidth(), [&]() {
     card_node_ref = el::Emit(
         card_spec,
-        el::Mod().fillMaxWidth().padding(10.f, 8.f, 10.f, 8.f).gapSize(10.f),
+        el::Mod().fillMaxWidth().padding(8.f, 8.f, 8.f, 8.f).gapSize(10.f),
         [&]() {
           // 结构化引用胶囊条（引用消息/代码片段时展示在输入框上方，可一键清除）
           if (const auto& qchip = ctrl->pendingQuoteChip(); qchip.has_value()) {
@@ -312,155 +312,220 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
                 ctrl->yieldComposerPresetNotice();
               });
 
-          // 底部工具栏（常规宽度下由弹性占位严格左右对齐，极窄视口自动换行防裁切）
-          el::Modifier bar_mod = el::Mod().fillMaxWidth().padding(4.f, 0.f, 4.f, 0.f).gapSize(10.f).alignItems(el::Align::Center);
-          if (max_w < 460.f) bar_mod.wrapItems(true);
-          el::ui::Row(std::move(bar_mod), [&]() {
-                el::ui::Row(el::Mod().gapSize(12.f).alignItems(el::Align::Center), [&]() {
-                  renderComposerAddMenu(
-                      ctrl, pal, add_menu_open.get(),
-                      [ctrl, add_menu_open, add_menu_active, add_menu_scroll, focus_composer_seq]() mutable {
-                        const bool next = !add_menu_open.peek();
-                        if (next) {
-                          ctrl->closeComposerCommandPopup(false);
-                          add_menu_active.set(0);
-                          add_menu_scroll.set(0.f);
-                          focus_composer_seq.set(focus_composer_seq.peek() + 1u);
-                        }
-                        add_menu_open.set(next);
-                      });
-                  renderPermissionPicker(ctrl, pal);
-                  renderComposerPresetSeat(ctrl, pal, max_w, [focus_composer_seq]() mutable {
-                    focus_composer_seq.set(focus_composer_seq.peek() + 1u);
-                  });
+          // 底部工具栏（对齐原版 InputBar.module.css + control-row-layout.ts）：
+          // 1) <=560px 收紧组内间距 12→8px；<=620px 预设芯片仅留图标+箭头；<=460px 权限仅留图标+箭头；
+          // 2) 按当前行实际可用宽与控件展开宽实测决定模型选择器是否收拢为图标+箭头；
+          // 3) 常规及窄宽均保持单行弹性左右对齐，仅当极窄视口连图标态仍放不下时回退两行且下行仍右对齐。
+          const float actual_card_w =
+              std::min(max_w, std::max(280.f, resolveCenterPaneWidth(ctrl) - 32.f));
+          const float row_inner_w = std::max(0.f, actual_card_w - 16.f);
+          const float group_gap = (actual_card_w <= 560.f) ? 8.f : 12.f;
+          constexpr float kBarGap = 12.f;
+          const bool perm_compact = (actual_card_w <= 460.f);
 
-                  // Plan 模式激活胶囊（点击退出 Plan 模式）
-                  if (ctrl->isPlanMode()) {
-                    renderPlanModeActivePill(ctrl, pal, [ctrl]() { ctrl->togglePlanMode(); });
-                  }
+          const bool running = ctrl->isAgentRunning();
+          const bool awaiting_input =
+              ctrl->pendingApproval().has_value() || ctrl->pendingUserQuestion().has_value();
+          const bool can_send = !trimmed_draft.empty() || !ctrl->pendingAttachments().empty();
+          const bool busy_send = running && can_send;
+          const bool can_retry = !running && !can_send && ctrl->canRetryLastTurn();
 
-                  ctrl->uiPluginHost().renderComposerLeftSlot(pal);
-                });
+          // 实测左侧控件总宽：+ 按钮 + 权限芯片 + 可选预设芯片 + Plan 胶囊
+          float left_w = 32.f + group_gap + measurePermissionPickerWidth(ctrl, perm_compact);
+          if (!ctrl->activeSessionId().empty() && ctrl->activeTurnCount() > 0 &&
+              ctrl->isActiveSessionPresetSelectable()) {
+            if (actual_card_w <= 620.f) {
+              left_w += group_gap + 43.f;
+            } else {
+              el::FontSpec pf = el::Tok::font(el::Tk::kFontBase);
+              pf.size = 13.f;
+              pf.weight = 500;
+              const float plw = std::min(
+                  148.f,
+                  std::ceil(el::shaper().measure(ctrl->presetDisplayLabel(ctrl->activeSessionPreset()),
+                                                 pf, el::kInfinity, false).width));
+              left_w += group_gap + 16.f + 14.f + 4.f + plw + 4.f + 11.f;
+            }
+          }
+          if (ctrl->isPlanMode()) {
+            left_w += group_gap + 66.f;
+          }
 
-                el::ui::Box(el::Mod().growWeight(1.f));
+          // 实测右侧控件展开宽与紧凑宽：可选语音插件 + 模型选择器 + 可选等待脉冲点 + 发送圆钮
+          float right_fixed_w = 32.f;
+          if (awaiting_input) right_fixed_w += 16.f + group_gap;
+          if (ctrl->pluginManager().isActive("voice-input")) {
+            if (auto vsvc = ctrl->pluginManager().services().get<plugin::VoiceInputService>()) {
+              right_fixed_w += (vsvc->isRecording() || vsvc->isTranscribing() ? 96.f : 28.f) + group_gap;
+            }
+          }
+          const float right_expanded_w =
+              right_fixed_w + group_gap + measureModelEffortPickerWidth(ctrl, false);
+          const float right_compact_w =
+              right_fixed_w + group_gap + measureModelEffortPickerWidth(ctrl, true);
 
-                el::ui::Row(el::Mod().gapSize(12.f).alignItems(el::Align::Center), [&]() {
-                  ctrl->uiPluginHost().renderComposerRightSlot(pal);
-                  renderModelEffortPicker(ctrl, pal);
+          const bool model_compact = (left_w + kBarGap + right_expanded_w > row_inner_w);
+          const bool wrap_two_rows =
+              model_compact && (left_w + kBarGap + right_compact_w > row_inner_w);
 
-                  const bool running = ctrl->isAgentRunning();
-                  const bool awaiting_input =
-                      ctrl->pendingApproval().has_value() || ctrl->pendingUserQuestion().has_value();
-                  const bool can_send = !trimmed_draft.empty() || !ctrl->pendingAttachments().empty();
-                  const bool busy_send = running && can_send;
-                  const bool can_retry = !running && !can_send && ctrl->canRetryLastTurn();
-
-                  if (awaiting_input) {
-                    el::ui::Key(0xD533u, [&]() {
-                      renderDshTooltip(
-                          ctrl->tr(L"等待你的确认或回复", L"Waiting for your approval or answer"),
-                          el::Placement::AboveCenter,
-                          [&]() {
-                            el::ui::Box(
-                                el::Mod().fixedWidth(16.f).fixedHeight(16.f)
-                                    .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
-                                [&]() { renderStatusPulseDot(7.f, pal.warning, true); });
-                          },
-                          {}, 400);
-                    });
-                  }
-
-                  const bool interactive = running || can_send || can_retry;
-                  const el::Color btn_rest = interactive ? pal.accent : pal.accent.withAlpha(0.4f);
-                  const el::Color btn_hover = interactive ? pal.accent_hover : btn_rest;
-
-                  std::wstring_view send_label;
-                  std::wstring_view send_sc;
-                  DshIcon btn_icon = DshIcon::ArrowUp;
-                  if (busy_send) {
-                    const bool is_slash_cmd = trimmed_draft.starts_with(L"/");
-                    if (is_slash_cmd) {
-                      send_label = ctrl->tr(L"发送指令", L"Send");
-                    } else {
-                      const bool steer = (ctrl->config().busy_enter_behavior == "steer");
-                      send_label = steer ? ctrl->tr(L"插话发送", L"Steer") : ctrl->tr(L"排队发送", L"Queue");
+          auto emitLeftControls = [&](bool allow_wrap) {
+            el::Modifier lm = el::Mod().gapSize(group_gap).alignItems(el::Align::Center);
+            if (allow_wrap) lm.fillMaxWidth().wrapItems(true);
+            el::ui::Row(std::move(lm), [&]() {
+              renderComposerAddMenu(
+                  ctrl, pal, add_menu_open.get(),
+                  [ctrl, add_menu_open, add_menu_active, add_menu_scroll, focus_composer_seq]() mutable {
+                    const bool next = !add_menu_open.peek();
+                    if (next) {
+                      ctrl->closeComposerCommandPopup(false);
+                      add_menu_active.set(0);
+                      add_menu_scroll.set(0.f);
+                      focus_composer_seq.set(focus_composer_seq.peek() + 1u);
                     }
-                    send_sc = L"Enter";
-                  } else if (running) {
-                    send_label = ctrl->tr(L"停止生成", L"Stop generating");
-                    send_sc = L"Esc×2";
-                    btn_icon = DshIcon::StopSquare;
-                  } else if (can_retry) {
-                    send_label = ctrl->tr(L"继续生成", L"Continue");
-                    btn_icon = DshIcon::TriangleRight;
-                  } else {
-                    send_label = ctrl->tr(L"发送消息", L"Send message");
-                    send_sc = L"Enter";
-                  }
+                    add_menu_open.set(next);
+                  });
+              renderPermissionPicker(ctrl, pal, perm_compact);
+              renderComposerPresetSeat(ctrl, pal, actual_card_w, [focus_composer_seq]() mutable {
+                focus_composer_seq.set(focus_composer_seq.peek() + 1u);
+              });
 
+              // Plan 模式激活胶囊（点击退出 Plan 模式）
+              if (ctrl->isPlanMode()) {
+                renderPlanModeActivePill(ctrl, pal, [ctrl]() { ctrl->togglePlanMode(); });
+              }
+
+              ctrl->uiPluginHost().renderComposerLeftSlot(pal);
+            });
+          };
+
+          auto emitRightControls = [&]() {
+            el::ui::Row(el::Mod().gapSize(group_gap).alignItems(el::Align::Center), [&]() {
+              ctrl->uiPluginHost().renderComposerRightSlot(pal);
+              renderModelEffortPicker(ctrl, pal, model_compact);
+
+              if (awaiting_input) {
+                el::ui::Key(0xD533u, [&]() {
                   renderDshTooltip(
-                      send_label,
+                      ctrl->tr(L"等待你的确认或回复", L"Waiting for your approval or answer"),
                       el::Placement::AboveCenter,
                       [&]() {
-                        renderHoverSurface(
-                            el::LayoutKind::Stack,
-                            el::Mod().fixedWidth(32.f).fixedHeight(32.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center)
-                                .cursorShape(interactive ? el::CursorShape::Hand : el::CursorShape::Arrow),
-                            btn_rest, btn_hover, 999.f, el::Color(0u), 0.f,
-                            [ctrl, running, can_send, busy_send, can_retry](el::Event& ev) {
-                              if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                                if (busy_send) ctrl->sendPrompt(false);
-                                else if (running) ctrl->stopActiveTurn();
-                                else if (can_send) ctrl->sendPrompt(false);
-                                else if (can_retry) ctrl->retryLastTurn();
-                                ev.stop();
-                                return true;
-                              }
-                              return false;
-                            },
-                            [&]() {
-                              // 仅在刚发送等待首包期间叠加旋转环，流式响应开始后保持静默停止方块
-                              const bool waiting_first_token =
-                                  running && !busy_send && ctrl->streamingText().empty() && ctrl->streamingReasoning().empty();
-                              if (waiting_first_token && !el::isReducedMotion()) {
-                                el::ui::Key(0x5350494EULL, [&]() {
-                                  auto spin_tick = usePaintTick();
-                                  el::ui::PaintBoxProps spb;
-                                  spb.paint = [spin_tick](el::Canvas& cv, const el::Rect& r) {
-                                    const float cx = r.x + r.w * 0.5f;
-                                    const float cy = r.y + r.h * 0.5f;
-                                    const float rad = std::min(r.w, r.h) * 0.5f - 2.f;
-                                    const double now_ms = el::animationNowMs();
-                                    const float a0 = static_cast<float>(std::fmod(now_ms, 800.0) / 800.0) * 6.2831853f;
-                                    static const el::Path kUnitArc = []() {
-                                      el::Path p;
-                                      constexpr float kSpan = 1.65f;
-                                      for (int k = 0; k <= 12; ++k) {
-                                        const float ang = kSpan * (static_cast<float>(k) / 12.f);
-                                        const float px = std::cos(ang);
-                                        const float py = std::sin(ang);
-                                        if (k == 0) p.moveTo(px, py);
-                                        else p.lineTo(px, py);
-                                      }
-                                      return p;
-                                    }();
-                                    const float c = std::cos(a0);
-                                    const float s = std::sin(a0);
-                                    el::Mat3x2 rot{c * rad, s * rad, -s * rad, c * rad, cx, cy};
-                                    cv.pushTransform(rot);
-                                    cv.strokePath(kUnitArc, el::Color(0xA8FFFFFFu), 1.6f / std::max(rad, 1.f));
-                                    cv.popTransform();
-                                    schedulePaintTick(spin_tick, r, 1.f, 1.0 / 30.0);
-                                  };
-                                  el::ui::PaintBox(spb, el::Mod().fixedWidth(32.f).fixedHeight(32.f));
-                                });
-                              }
-                              renderDshIcon(btn_icon, 15.f, el::Color(0xFFFFFFFFu));
-                            });
+                        el::ui::Box(
+                            el::Mod().fixedWidth(16.f).fixedHeight(16.f)
+                                .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+                            [&]() { renderStatusPulseDot(7.f, pal.warning, true); });
                       },
-                      send_sc, 450, !interactive);
+                      {}, 400);
                 });
-              });
+              }
+
+              const bool interactive = running || can_send || can_retry;
+              const el::Color btn_rest = interactive ? pal.accent : pal.accent.withAlpha(0.4f);
+              const el::Color btn_hover = interactive ? pal.accent_hover : btn_rest;
+
+              std::wstring_view send_label;
+              std::wstring_view send_sc;
+              DshIcon btn_icon = DshIcon::ArrowUp;
+              if (busy_send) {
+                const bool is_slash_cmd = trimmed_draft.starts_with(L"/");
+                if (is_slash_cmd) {
+                  send_label = ctrl->tr(L"发送指令", L"Send");
+                } else {
+                  const bool steer = (ctrl->config().busy_enter_behavior == "steer");
+                  send_label = steer ? ctrl->tr(L"插话发送", L"Steer") : ctrl->tr(L"排队发送", L"Queue");
+                }
+                send_sc = L"Enter";
+              } else if (running) {
+                send_label = ctrl->tr(L"停止生成", L"Stop generating");
+                send_sc = L"Esc×2";
+                btn_icon = DshIcon::StopSquare;
+              } else if (can_retry) {
+                send_label = ctrl->tr(L"继续生成", L"Continue");
+                btn_icon = DshIcon::TriangleRight;
+              } else {
+                send_label = ctrl->tr(L"发送消息", L"Send message");
+                send_sc = L"Enter";
+              }
+
+              renderDshTooltip(
+                  send_label,
+                  el::Placement::AboveCenter,
+                  [&]() {
+                    renderHoverSurface(
+                        el::LayoutKind::Stack,
+                        el::Mod().fixedWidth(32.f).fixedHeight(32.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center)
+                            .cursorShape(interactive ? el::CursorShape::Hand : el::CursorShape::Arrow),
+                        btn_rest, btn_hover, 999.f, el::Color(0u), 0.f,
+                        [ctrl, running, can_send, busy_send, can_retry](el::Event& ev) {
+                          if (ev.type == el::EventType::PointerDown && ev.button == 0) {
+                            if (busy_send) ctrl->sendPrompt(false);
+                            else if (running) ctrl->stopActiveTurn();
+                            else if (can_send) ctrl->sendPrompt(false);
+                            else if (can_retry) ctrl->retryLastTurn();
+                            ev.stop();
+                            return true;
+                          }
+                          return false;
+                        },
+                        [&]() {
+                          // 仅在刚发送等待首包期间叠加旋转环，流式响应开始后保持静默停止方块
+                          const bool waiting_first_token =
+                              running && !busy_send && ctrl->streamingText().empty() && ctrl->streamingReasoning().empty();
+                          if (waiting_first_token && !el::isReducedMotion()) {
+                            el::ui::Key(0x5350494EULL, [&]() {
+                              auto spin_tick = usePaintTick();
+                              el::ui::PaintBoxProps spb;
+                              spb.paint = [spin_tick](el::Canvas& cv, const el::Rect& r) {
+                                const float cx = r.x + r.w * 0.5f;
+                                const float cy = r.y + r.h * 0.5f;
+                                const float rad = std::min(r.w, r.h) * 0.5f - 2.f;
+                                const double now_ms = el::animationNowMs();
+                                const float a0 = static_cast<float>(std::fmod(now_ms, 800.0) / 800.0) * 6.2831853f;
+                                static const el::Path kUnitArc = []() {
+                                  el::Path p;
+                                  constexpr float kSpan = 1.65f;
+                                  for (int k = 0; k <= 12; ++k) {
+                                    const float ang = kSpan * (static_cast<float>(k) / 12.f);
+                                    const float px = std::cos(ang);
+                                    const float py = std::sin(ang);
+                                    if (k == 0) p.moveTo(px, py);
+                                    else p.lineTo(px, py);
+                                  }
+                                  return p;
+                                }();
+                                const float c = std::cos(a0);
+                                const float s = std::sin(a0);
+                                el::Mat3x2 rot{c * rad, s * rad, -s * rad, c * rad, cx, cy};
+                                cv.pushTransform(rot);
+                                cv.strokePath(kUnitArc, el::Color(0xA8FFFFFFu), 1.6f / std::max(rad, 1.f));
+                                cv.popTransform();
+                                schedulePaintTick(spin_tick, r, 1.f, 1.0 / 30.0);
+                              };
+                              el::ui::PaintBox(spb, el::Mod().fixedWidth(32.f).fixedHeight(32.f));
+                            });
+                          }
+                          renderDshIcon(btn_icon, 15.f, el::Color(0xFFFFFFFFu));
+                        });
+                  },
+                  send_sc, 450, !interactive);
+            });
+          };
+
+          if (wrap_two_rows) {
+            el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
+              emitLeftControls(true);
+              el::ui::Row(
+                  el::Mod().fillMaxWidth().justifyContent(el::Justify::End).alignItems(el::Align::Center),
+                  [&]() { emitRightControls(); });
+            });
+          } else {
+            el::ui::Row(
+                el::Mod().fillMaxWidth().gapSize(kBarGap).alignItems(el::Align::Center),
+                [&]() {
+                  emitLeftControls(false);
+                  el::ui::Box(el::Mod().growWeight(1.f));
+                  emitRightControls();
+                });
+          }
         });
       const bool can_drop_session =
           !(ctrl->activeSubagentLineage().is_subagent && !ctrl->activeSubagentLineage().continuable);

@@ -768,7 +768,9 @@ void renderSettingsPresetsSection(const std::shared_ptr<AppController>& ctrl, co
       });
 }
 
-void renderHeroPresetSeat(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
+void renderHeroPresetSeat(const std::shared_ptr<AppController>& ctrl,
+                          const DshPalette& pal,
+                          float max_label_w) {
   const bool en = ctrl->isEnglish();
   const bool coding_tools = ctrl->config().show_code_work_view;
   const std::string cur_id = ctrl->heroSelectedPreset();
@@ -858,7 +860,7 @@ void renderHeroPresetSeat(const std::shared_ptr<AppController>& ctrl, const DshP
                       tp.fontSpec = &pf;
                       tp.maxLines = 1;
                       tp.ellipsis = true;
-                      el::ui::Text(tp, el::Mod().maxSize(188.f, 20.f));
+                      el::ui::Text(tp, el::Mod().maxSize(std::clamp(max_label_w, 40.f, 188.f), 20.f));
                       renderAnimatedChevron(seat_open.get(), 11.f, pal.text_muted);
                     });
               },
