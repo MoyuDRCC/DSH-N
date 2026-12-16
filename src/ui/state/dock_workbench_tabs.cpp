@@ -23,6 +23,9 @@ OpenFileTab mergePreservingViewPrefs(const OpenFileTab& prev, OpenFileTab fresh)
   if (prev.preview_kind == fresh.preview_kind) {
     fresh.preview_mode = prev.preview_mode;
   }
+  if (fresh.load_seq == 0) {
+    fresh.load_seq = prev.load_seq;
+  }
   fresh.reload_rev = prev.reload_rev + 1;
   return fresh;
 }

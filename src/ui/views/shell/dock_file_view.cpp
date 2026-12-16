@@ -143,8 +143,23 @@ EmptyRecourse emptyFailureRecourseFor(FileLoadFailureKind kind) noexcept {
   }
 }
 
-// 对齐原版 LoadingIndicator.tsx：28px 旋转呼吸环（label-tertiary）+ 12px 间距 + 14px「文档渲染中...」
-void renderFileLoadingState(const AppController& ctrl, const DshPalette& pal) {
+// 对齐原版 LoadingIndicator.tsx：延迟 100ms 再显现 28px 旋转呼吸环 + 「文档渲染中...」，消除小文件瞬间闪烁
+void renderFileLoadingState(const AppController& ctrl, const OpenFileTab& ft, const DshPalette& pal) {
+  constexpr double kSpinnerDelayMs = 100.0;
+  auto armed_ts = el::ui::UseMemo<std::shared_ptr<double>>(0x10ADu, [] {
+    return std::make_shared<double>(-1.0);
+  });
+  const double elapsed_ms =
+      (ft.loading_started_ms > 0.0) ? std::max(0.0, el::animationNowMs() - ft.loading_started_ms) : kSpinnerDelayMs;
+  if (elapsed_ms < kSpinnerDelayMs) {
+    if (*armed_ts != ft.loading_started_ms) {
+      *armed_ts = ft.loading_started_ms;
+      const double wait_sec = std::max(0.01, (kSpinnerDelayMs - elapsed_ms) / 1000.0);
+      el::postDelayed(wait_sec, []() { el::requestCompose(); });
+    }
+    el::ui::Box(el::Mod().fillMaxSize());
+    return;
+  }
   el::ui::Column(
       el::Mod()
           .fillMaxSize()
@@ -828,7 +843,7 @@ void renderDockFileTab(const std::shared_ptr<AppController>& ctrl,
     // 3. 主内容区 + 三模式响应式浮动 FileNavigator（push / overlay / fill）
     renderFilePreviewWithNavigator(ctrl, pal, owner_pane, tab.id, [&]() {
       if (is_loading) {
-        el::ui::Key(0xD600u, [&]() { renderFileLoadingState(*ctrl, pal); });
+        el::ui::Key(0xD600u, [&]() { renderFileLoadingState(*ctrl, *ft, pal); });
       } else if (has_load_failure) {
         el::ui::Key(0xD607u, [&]() {
           renderFileEmptyState(ctrl, *ft, tab.contentId, pal,

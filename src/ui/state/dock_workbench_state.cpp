@@ -46,6 +46,7 @@ DockWorkbenchState::DockWorkbenchState()
 }
 
 DockWorkbenchState::~DockWorkbenchState() {
+  flushPendingLayoutSaves();
   alive_token_.reset();
   closeAllTerminals();
 }

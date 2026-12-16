@@ -72,6 +72,8 @@ struct OpenFileTab {
   bool loading = false;
   bool reload_in_flight = false;
   bool has_content = false;
+  double loading_started_ms = 0.0;  // 进入加载态的单调时间戳（用于 100ms 延迟显现加载环，消除小文件闪烁）
+  uint64_t load_seq = 0;            // 异步加载代数，屏蔽乱序过期回调覆盖新状态
   uint64_t reload_rev = 0;
   // 读取失败态（无内容时展示居中空态）与元数据失败态（已有内容时在路径栏上方展示横幅）
   FileLoadFailureKind load_failure = FileLoadFailureKind::None;
@@ -440,6 +442,8 @@ private:
   std::filesystem::path sessionLayoutFilePath(std::string_view session_id) const;
   bool tryLoadSessionSurfaceFromDisk(std::string_view session_id, SessionDockSurface& out_surf);
   void saveSessionSurfaceToDisk(std::string_view session_id, const SessionDockSurface& surf) const;
+  void schedulePersistSessionLayout(std::string_view session_id) const;
+  void flushPendingLayoutSaves() const;
   void hydrateRestoredTabs(const std::string& session_id, el::dock::DockModel& model);
 
   void spawnPtyForTerminal(TerminalTabState& st, PostUiFn post_ui);
@@ -488,7 +492,10 @@ private:
 
   std::wstring preferred_shell_ = L"powershell";
   uint64_t next_instance_id_ = 1;
+  uint64_t file_load_seq_ = 0;
   uint64_t file_scan_gen_ = 0;
+  mutable std::unordered_set<std::string> dirty_layout_sessions_;
+  mutable bool persist_flush_scheduled_ = false;
 
   bool show_hidden_files_ = false;
   bool respect_gitignore_ = true;

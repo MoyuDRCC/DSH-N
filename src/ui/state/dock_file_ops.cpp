@@ -3,6 +3,7 @@
 #include "base/crypto.h"
 #include "base/utf.h"
 #include "compat/paths.h"
+#include "el/core/animation.h"
 #include "ui/model/session_projector.h"
 
 #include <algorithm>
@@ -542,6 +543,7 @@ OpenFileTab makeLoadingFileTab(const std::wstring& path, bool read_only, bool is
   tab.language = guessEditorLanguage(path);
   tab.loading = true;
   tab.has_content = false;
+  tab.loading_started_ms = el::animationNowMs();
   return tab;
 }
 
