@@ -6,6 +6,7 @@
 #include "ui/model/session_projector.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cwctype>
 #include <fstream>
@@ -30,6 +31,7 @@ namespace {
 
 constexpr size_t kMaxRemoteBinaryPreviewBytes = 24u * 1024u * 1024u;
 constexpr size_t kMaxTextPreviewBytes = 512u * 1024u;
+constexpr uint64_t kMaxPreviewCacheBytes = 256ull * 1024ull * 1024ull;
 
 bool endsWithCi(std::wstring_view s, std::wstring_view suffix) {
   if (s.size() < suffix.size()) return false;
@@ -84,6 +86,66 @@ Result<void> checkLocalRegularFile(const std::filesystem::path& abs_path) {
   return Result<void>::success();
 }
 
+// 按最后修改时间淘汰过期预览缓存（上限 256MB），跳过 keepPath、临时文件及被占用的活跃文件
+void prunePreviewCacheDir(const std::filesystem::path& dir,
+                          uint64_t maxTotalBytes,
+                          const std::filesystem::path& keepPath) {
+  std::error_code ec;
+  const auto native_dir = compat::toNativeLongPath(dir);
+  if (!std::filesystem::exists(native_dir, ec) || ec ||
+      !std::filesystem::is_directory(native_dir, ec) || ec) {
+    return;
+  }
+  const auto keep_norm =
+      keepPath.empty() ? std::filesystem::path{}
+                       : compat::stripNativeLongPathPrefix(keepPath).lexically_normal();
+  const auto root_norm = compat::stripNativeLongPathPrefix(dir).lexically_normal();
+  struct CacheEntry {
+    std::filesystem::path path;
+    uint64_t size = 0;
+    int64_t mtime = 0;
+    bool keep = false;
+  };
+  std::vector<CacheEntry> entries;
+  uint64_t total_bytes = 0;
+  for (std::filesystem::recursive_directory_iterator it(
+           native_dir, std::filesystem::directory_options::skip_permission_denied, ec);
+       !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+    std::error_code fe;
+    if (!it->is_regular_file(fe) || fe) continue;
+    const auto p = it->path();
+    if (endsWithCi(p.extension().wstring(), L".tmp")) continue;
+    if (p.wstring().find(L"lo-profile") != std::wstring::npos) continue;
+    const uint64_t sz = it->file_size(fe);
+    if (fe) continue;
+    const auto wt = it->last_write_time(fe);
+    const int64_t mt = fe ? 0 : wt.time_since_epoch().count();
+    const bool is_keep =
+        (!keep_norm.empty() && compat::stripNativeLongPathPrefix(p).lexically_normal() == keep_norm);
+    total_bytes += sz;
+    entries.push_back(CacheEntry{p, sz, mt, is_keep});
+  }
+  if (total_bytes <= maxTotalBytes) return;
+
+  std::sort(entries.begin(), entries.end(), [](const CacheEntry& a, const CacheEntry& b) {
+    return a.mtime < b.mtime;
+  });
+  for (const auto& entry : entries) {
+    if (total_bytes <= maxTotalBytes) break;
+    if (entry.keep) continue;
+    std::error_code rm_ec;
+    // 被正在阅读的窗口或 MediaStore 锁定的活跃文件删除会失败，跳过且不扣减配额
+    if (std::filesystem::remove(entry.path, rm_ec) && !rm_ec) {
+      total_bytes = (total_bytes > entry.size) ? (total_bytes - entry.size) : 0;
+      const auto parent = entry.path.parent_path();
+      if (!parent.empty() && compat::stripNativeLongPathPrefix(parent).lexically_normal() != root_norm) {
+        std::error_code dir_ec;
+        std::filesystem::remove(parent, dir_ec);
+      }
+    }
+  }
+}
+
 Result<std::wstring> materializeBinaryPreviewPath(agent::IExecutionWorld& world,
                                                   const std::filesystem::path& cache_root,
                                                   std::string_view raw_req_utf8,
@@ -102,22 +164,55 @@ Result<std::wstring> materializeBinaryPreviewPath(agent::IExecutionWorld& world,
 
   std::filesystem::path ext_src(resolved_key);
   const std::wstring ext = ext_src.extension().wstring();
+  // 使用路径+内容双重摘要命名，确保重载更新不覆写旧版 MediaStore 正在懒读取的缓存文件
+  const std::string content_hash = crypto::sha256Hex(*bytes);
   const std::string key_hash = crypto::sha256Hex(world.worldId() + ":" + utf::wideToUtf8(resolved_key));
   const std::filesystem::path dir =
       cache_root.empty() ? (std::filesystem::temp_directory_path() / "dsh-remote-preview")
                          : (cache_root / "remote-preview");
   std::error_code ec;
   std::filesystem::create_directories(compat::toNativeLongPath(dir), ec);
-  const std::filesystem::path dst = dir / (utf::utf8ToWide(key_hash.substr(0, 24)) + ext);
-  std::ofstream ofs(compat::toNativeLongPath(dst), std::ios::binary | std::ios::trunc);
-  if (!ofs) {
-    return Error::make(ErrorDomain::Io, "CACHE_WRITE_FAILED",
-                       "Failed writing remote preview cache file");
+  const std::filesystem::path dst =
+      dir / (utf::utf8ToWide(key_hash.substr(0, 16) + "_" + content_hash.substr(0, 12)) + ext);
+  if (!std::filesystem::exists(compat::toNativeLongPath(dst), ec) || ec) {
+    static std::atomic<uint64_t> tmp_seq{0};
+#ifdef _WIN32
+    const uint64_t pid = static_cast<uint64_t>(GetCurrentProcessId());
+#else
+    const uint64_t pid = static_cast<uint64_t>(getpid());
+#endif
+    const std::filesystem::path tmp =
+        dst.wstring() + L"." + std::to_wstring(pid) + L"." + std::to_wstring(++tmp_seq) + L".tmp";
+    std::ofstream ofs(compat::toNativeLongPath(tmp), std::ios::binary | std::ios::trunc);
+    if (!ofs) {
+      return Error::make(ErrorDomain::Io, "CACHE_WRITE_FAILED",
+                         "Failed writing remote preview cache file");
+    }
+    if (!bytes->empty()) {
+      ofs.write(bytes->data(), static_cast<std::streamsize>(bytes->size()));
+    }
+    ofs.flush();
+    const bool write_ok = ofs.good();
+    ofs.close();
+    if (!write_ok) {
+      std::error_code rm_ec;
+      std::filesystem::remove(compat::toNativeLongPath(tmp), rm_ec);
+      return Error::make(ErrorDomain::Io, "CACHE_WRITE_FAILED",
+                         "Failed flushing remote preview cache file");
+    }
+    std::error_code ren_ec;
+    std::filesystem::rename(compat::toNativeLongPath(tmp), compat::toNativeLongPath(dst), ren_ec);
+    if (ren_ec) {
+      std::error_code chk_ec;
+      const bool already_present = std::filesystem::exists(compat::toNativeLongPath(dst), chk_ec) && !chk_ec;
+      std::filesystem::remove(compat::toNativeLongPath(tmp), chk_ec);
+      if (!already_present) {
+        return Error::make(ErrorDomain::Io, "CACHE_WRITE_FAILED",
+                           "Failed finalizing remote preview cache file");
+      }
+    }
+    prunePreviewCacheDir(dir, kMaxPreviewCacheBytes, dst);
   }
-  if (!bytes->empty()) {
-    ofs.write(bytes->data(), static_cast<std::streamsize>(bytes->size()));
-  }
-  ofs.close();
   return dst.wstring();
 }
 
@@ -276,9 +371,10 @@ void convertOfficeToPdfCached(const std::wstring& local_path,
       out_err = L"office:spawn_failed";
     }
 #endif
-    // 清理临时 LibreOffice 隔离配置目录，保留转换后的 PDF 缓存
+    // 清理临时 LibreOffice 隔离配置目录，保留转换后的 PDF 缓存并按 256MB 上限淘汰旧条目
     std::error_code rm_ec;
     std::filesystem::remove_all(compat::toNativeLongPath(profile_dir), rm_ec);
+    prunePreviewCacheDir(base_cache / "office-pdf", kMaxPreviewCacheBytes, out_pdf);
   }
 
   ec.clear();
@@ -290,15 +386,65 @@ void convertOfficeToPdfCached(const std::wstring& local_path,
   }
 }
 
+// 加载本地 .docx 文件为原生 Word 文档模型（适配 Windows 长路径）
+std::shared_ptr<el::docx::Document> buildWordDocument(const std::wstring& path, std::wstring& out_err) {
+  auto doc = std::make_shared<el::docx::Document>();
+  std::string err;
+  const auto native_p = compat::toNativeLongPath(std::filesystem::path(path));
+  if (!el::docx::Document::loadDocxFile(native_p.wstring(), doc.get(), {}, &err)) {
+    out_err = utf::utf8ToWide(err);
+    return nullptr;
+  }
+  out_err.clear();
+  return doc;
+}
+
+// 加载本地 .pptx 文件为原生 PowerPoint 演示文稿模型（适配 Windows 长路径）
+std::shared_ptr<el::pptx::Presentation> buildPresentation(const std::wstring& path, std::wstring& out_err) {
+  auto deck = std::make_shared<el::pptx::Presentation>();
+  std::string err;
+  const auto native_p = compat::toNativeLongPath(std::filesystem::path(path));
+  if (!el::pptx::Presentation::loadPptxFile(native_p.wstring(), deck.get(), {}, &err)) {
+    out_err = utf::utf8ToWide(err);
+    return nullptr;
+  }
+  out_err.clear();
+  return deck;
+}
+
+// 统一按预览类型加载本地/落盘后的二进制文档载荷（PDF / OfficePdf / Word / PPT / XLSX）
+void loadBinaryPreviewPayload(FilePreviewKind kind,
+                              bool is_xlsx,
+                              const std::wstring& local_path,
+                              const std::filesystem::path& cache_root,
+                              OpenFileTab& tab) {
+  tab.pdf_doc.reset();
+  tab.workbook.reset();
+  tab.word_doc.reset();
+  tab.ppt_doc.reset();
+  tab.office_pdf_error.clear();
+  if (kind == FilePreviewKind::Pdf) {
+    tab.pdf_doc = el::pdf::PdfDocument::openFile(local_path);
+  } else if (kind == FilePreviewKind::OfficePdf) {
+    convertOfficeToPdfCached(local_path, cache_root, tab.pdf_doc, tab.office_pdf_error);
+  } else if (kind == FilePreviewKind::WordDoc) {
+    tab.word_doc = buildWordDocument(local_path, tab.office_pdf_error);
+  } else if (kind == FilePreviewKind::Presentation) {
+    tab.ppt_doc = buildPresentation(local_path, tab.office_pdf_error);
+  } else if (is_xlsx) {
+    tab.workbook = buildXlsxWorkbook(local_path);
+  }
+}
+
 }  // namespace
 
 FilePreviewKind detectFilePreviewKind(std::wstring_view path) {
   if (endsWithCi(path, L".html") || endsWithCi(path, L".htm")) return FilePreviewKind::Html;
   if (endsWithCi(path, L".md") || endsWithCi(path, L".markdown")) return FilePreviewKind::Markdown;
   if (endsWithCi(path, L".pdf")) return FilePreviewKind::Pdf;
-  if (endsWithCi(path, L".doc") || endsWithCi(path, L".docx") ||
-      endsWithCi(path, L".ppt") || endsWithCi(path, L".pptx") ||
-      endsWithCi(path, L".xls")) {
+  if (endsWithCi(path, L".docx")) return FilePreviewKind::WordDoc;
+  if (endsWithCi(path, L".pptx")) return FilePreviewKind::Presentation;
+  if (endsWithCi(path, L".doc") || endsWithCi(path, L".ppt") || endsWithCi(path, L".xls")) {
     return FilePreviewKind::OfficePdf;
   }
   if (endsWithCi(path, L".xlsx") || endsWithCi(path, L".csv") || endsWithCi(path, L".tsv")) {
@@ -325,7 +471,8 @@ FilePreviewKind detectFilePreviewKind(std::wstring_view path) {
 
 bool isBinaryPreviewKind(FilePreviewKind kind) noexcept {
   return kind == FilePreviewKind::Image || kind == FilePreviewKind::Pdf ||
-         kind == FilePreviewKind::OfficePdf;
+         kind == FilePreviewKind::OfficePdf || kind == FilePreviewKind::WordDoc ||
+         kind == FilePreviewKind::Presentation;
 }
 
 FileLoadFailureKind classifyFileLoadFailure(const Error& err) noexcept {
@@ -435,6 +582,7 @@ std::wstring materializeRemoteHtmlPreview(agent::IExecutionWorld& world,
   if (!ofs) return {};
   ofs.write(html_bytes.data(), static_cast<std::streamsize>(html_bytes.size()));
   ofs.close();
+  prunePreviewCacheDir(dir, kMaxPreviewCacheBytes, dst);
   return dst.wstring();
 }
 
@@ -446,11 +594,8 @@ Result<OpenFileTab> loadNewWorkspaceFileTab(agent::IExecutionWorld& world,
   const FilePreviewKind kind = detectFilePreviewKind(resolved_key);
   const bool is_xlsx = (kind == FilePreviewKind::Spreadsheet && endsWithCi(resolved_key, L".xlsx"));
 
-  std::wstring content_w;
+  OpenFileTab tab;
   std::wstring local_path = resolved_key;
-  std::wstring office_pdf_err;
-  std::shared_ptr<el::pdf::PdfDocument> pdf_doc;
-  std::shared_ptr<el::spreadsheet::Workbook> workbook;
   bool truncated = false;
   uint64_t total_bytes = 0;
 
@@ -477,13 +622,7 @@ Result<OpenFileTab> loadNewWorkspaceFileTab(agent::IExecutionWorld& world,
     auto mat = materializeBinaryPreviewPath(world, cache_root, req_u8, resolved_key);
     if (!mat) return mat.error();
     local_path = std::move(mat.value());
-    if (kind == FilePreviewKind::Pdf) {
-      pdf_doc = el::pdf::PdfDocument::openFile(local_path);
-    } else if (kind == FilePreviewKind::OfficePdf) {
-      convertOfficeToPdfCached(local_path, cache_root, pdf_doc, office_pdf_err);
-    } else if (is_xlsx) {
-      workbook = buildXlsxWorkbook(local_path);
-    }
+    loadBinaryPreviewPayload(kind, is_xlsx, local_path, cache_root, tab);
   } else {
     auto rd = world.readFile({req_u8, 1, 0, kMaxTextPreviewBytes});
     if (!rd) return rd.error();
@@ -501,9 +640,9 @@ Result<OpenFileTab> loadNewWorkspaceFileTab(agent::IExecutionWorld& world,
         if (fsz > kMaxTextPreviewBytes) truncated = true;
       }
     }
-    content_w = utf::utf8ToWide(rd.value().content);
+    tab.content = utf::utf8ToWide(rd.value().content);
     if (kind == FilePreviewKind::Spreadsheet) {
-      workbook = buildCsvWorkbook(rd.value().content, resolved_key);
+      tab.workbook = buildCsvWorkbook(rd.value().content, resolved_key);
     } else if (world.isRemote() && kind == FilePreviewKind::Html) {
       if (auto cached = materializeRemoteHtmlPreview(world, cache_root, resolved_key, rd.value().content);
           !cached.empty()) {
@@ -512,7 +651,6 @@ Result<OpenFileTab> loadNewWorkspaceFileTab(agent::IExecutionWorld& world,
     }
   }
 
-  OpenFileTab tab;
   tab.path = resolved_key;
   tab.local_preview_path = local_path;
   tab.file_url = buildFileUrl(local_path);
@@ -523,15 +661,11 @@ Result<OpenFileTab> loadNewWorkspaceFileTab(agent::IExecutionWorld& world,
   tab.truncated = truncated;
   tab.total_bytes = total_bytes;
   tab.language = guessEditorLanguage(resolved_key);
-  tab.content = std::move(content_w);
   tab.dirty = false;
   tab.loading = false;
   tab.has_content = (kind != FilePreviewKind::UnsupportedBinary);
   tab.load_failure = FileLoadFailureKind::None;
   tab.meta_failure = FileLoadFailureKind::None;
-  tab.pdf_doc = std::move(pdf_doc);
-  tab.workbook = std::move(workbook);
-  tab.office_pdf_error = std::move(office_pdf_err);
   if (!world.isRemote()) {
     captureLocalFileDiskMeta(std::filesystem::path(resolved_key), tab);
   }
@@ -548,36 +682,28 @@ Result<OpenFileTab> loadLocalReadOnlyFileTab(const std::filesystem::path& abs_pa
   const FilePreviewKind kind = detectFilePreviewKind(key);
   const bool is_xlsx = (kind == FilePreviewKind::Spreadsheet && endsWithCi(key, L".xlsx"));
 
-  std::wstring content_w;
-  std::wstring office_pdf_err;
-  std::shared_ptr<el::pdf::PdfDocument> pdf_doc;
-  std::shared_ptr<el::spreadsheet::Workbook> workbook;
+  OpenFileTab tab;
   const uint64_t total_bytes = std::filesystem::file_size(native_p, ec);
   const uint64_t fsz = ec ? 0u : total_bytes;
   bool truncated = false;
 
   if (kind == FilePreviewKind::UnsupportedBinary) {
     // 不可预览的二进制文件跳过内容读取
-  } else if (kind == FilePreviewKind::Pdf) {
-    pdf_doc = el::pdf::PdfDocument::openFile(key);
-  } else if (kind == FilePreviewKind::OfficePdf) {
-    convertOfficeToPdfCached(key, cache_root, pdf_doc, office_pdf_err);
-  } else if (is_xlsx) {
-    workbook = buildXlsxWorkbook(key);
-  } else if (!isBinaryPreviewKind(kind)) {
+  } else if (isBinaryPreviewKind(kind) || is_xlsx) {
+    loadBinaryPreviewPayload(kind, is_xlsx, key, cache_root, tab);
+  } else {
     auto rd = readLocalTextBounded(native_p, kMaxTextPreviewBytes);
     if (!rd) return rd.error();
     if (looksLikeBinaryBytes(*rd)) {
       return Error::make(ErrorDomain::Io, "FILE_NOT_TEXT", "Binary file cannot be previewed as text");
     }
     truncated = (fsz > kMaxTextPreviewBytes);
-    content_w = utf::utf8ToWide(*rd);
+    tab.content = utf::utf8ToWide(*rd);
     if (kind == FilePreviewKind::Spreadsheet) {
-      workbook = buildCsvWorkbook(*rd, key);
+      tab.workbook = buildCsvWorkbook(*rd, key);
     }
   }
 
-  OpenFileTab tab;
   tab.path = key;
   tab.local_preview_path = key;
   tab.file_url = buildFileUrl(key);
@@ -588,15 +714,11 @@ Result<OpenFileTab> loadLocalReadOnlyFileTab(const std::filesystem::path& abs_pa
   tab.truncated = truncated;
   tab.total_bytes = fsz;
   tab.language = guessEditorLanguage(key);
-  tab.content = std::move(content_w);
   tab.dirty = false;
   tab.loading = false;
   tab.has_content = (kind != FilePreviewKind::UnsupportedBinary);
   tab.load_failure = FileLoadFailureKind::None;
   tab.meta_failure = FileLoadFailureKind::None;
-  tab.pdf_doc = std::move(pdf_doc);
-  tab.workbook = std::move(workbook);
-  tab.office_pdf_error = std::move(office_pdf_err);
   captureLocalFileDiskMeta(abs_path, tab);
   return tab;
 }
@@ -609,6 +731,8 @@ Result<void> reloadOpenFileTab(agent::IExecutionWorld& world,
     tab.content.clear();
     tab.pdf_doc.reset();
     tab.workbook.reset();
+    tab.word_doc.reset();
+    tab.ppt_doc.reset();
     tab.office_pdf_error.clear();
     tab.dirty = false;
     tab.loading = false;
@@ -656,13 +780,9 @@ Result<void> reloadOpenFileTab(agent::IExecutionWorld& world,
   // 工作区外本地只读文件直接按原路径重载，避免经过 LocalWorld 沙箱校验
   if (!world.isRemote() && tab.read_only) {
     const auto native_p = compat::toNativeLongPath(std::filesystem::path(tab.path));
-    if (tab.preview_kind == FilePreviewKind::Pdf) {
-      tab.pdf_doc = el::pdf::PdfDocument::openFile(tab.path);
-    } else if (tab.preview_kind == FilePreviewKind::OfficePdf) {
-      convertOfficeToPdfCached(tab.path, cache_root, tab.pdf_doc, tab.office_pdf_error);
-    } else if (tab.binary_spreadsheet) {
-      tab.workbook = buildXlsxWorkbook(tab.path);
-    } else if (!isBinaryPreviewKind(tab.preview_kind)) {
+    if (isBinaryPreviewKind(tab.preview_kind) || tab.binary_spreadsheet) {
+      loadBinaryPreviewPayload(tab.preview_kind, tab.binary_spreadsheet, tab.path, cache_root, tab);
+    } else {
       auto rd = readLocalTextBounded(native_p, kMaxTextPreviewBytes);
       if (!rd) return markReloadFailed(rd.error());
       if (looksLikeBinaryBytes(*rd)) {
@@ -694,13 +814,7 @@ Result<void> reloadOpenFileTab(agent::IExecutionWorld& world,
     if (!mat) return markReloadFailed(mat.error());
     tab.local_preview_path = std::move(mat.value());
     tab.file_url = buildFileUrl(tab.local_preview_path);
-    if (tab.preview_kind == FilePreviewKind::Pdf) {
-      tab.pdf_doc = el::pdf::PdfDocument::openFile(tab.local_preview_path);
-    } else if (tab.preview_kind == FilePreviewKind::OfficePdf) {
-      convertOfficeToPdfCached(tab.local_preview_path, cache_root, tab.pdf_doc, tab.office_pdf_error);
-    } else if (tab.binary_spreadsheet) {
-      tab.workbook = buildXlsxWorkbook(tab.local_preview_path);
-    }
+    loadBinaryPreviewPayload(tab.preview_kind, tab.binary_spreadsheet, tab.local_preview_path, cache_root, tab);
     tab.dirty = false;
     tab.loading = false;
     tab.has_content = true;

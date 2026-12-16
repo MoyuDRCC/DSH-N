@@ -6,7 +6,9 @@
 #include "base/thread_pool.h"
 #include "compat/config_store.h"
 #include "el/dock/model.h"
+#include "el/docx/document.h"
 #include "el/pdf/document.h"
+#include "el/pptx/presentation.h"
 #include "el/spreadsheet/workbook.h"
 #include "el/terminal/model.h"
 #include "el/terminal/pty.h"
@@ -38,6 +40,8 @@ enum class FilePreviewKind : uint8_t {
   Spreadsheet = 5,
   UnsupportedBinary = 6,
   OfficePdf = 7,
+  WordDoc = 8,
+  Presentation = 9,
 };
 
 // 对齐原版 failure-line.ts 的文件读取/元数据失败分类
@@ -84,6 +88,8 @@ struct OpenFileTab {
   std::shared_ptr<el::ui::WebViewController> webview_ctrl;
   std::shared_ptr<el::pdf::PdfDocument> pdf_doc;
   std::shared_ptr<el::spreadsheet::Workbook> workbook;
+  std::shared_ptr<el::docx::Document> word_doc;
+  std::shared_ptr<el::pptx::Presentation> ppt_doc;
   std::wstring office_pdf_error;
 
   bool isReadOnly() const noexcept {
@@ -91,6 +97,8 @@ struct OpenFileTab {
            binary_spreadsheet ||
            preview_kind == FilePreviewKind::UnsupportedBinary ||
            preview_kind == FilePreviewKind::OfficePdf ||
+           preview_kind == FilePreviewKind::WordDoc ||
+           preview_kind == FilePreviewKind::Presentation ||
            preview_kind == FilePreviewKind::Pdf ||
            preview_kind == FilePreviewKind::Image;
   }

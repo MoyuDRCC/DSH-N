@@ -312,8 +312,11 @@ void DockWorkbenchState::hydrateRestoredTabs(const std::string& session_id, el::
         const auto native_p = compat::toNativeLongPath(fp);
         if (fp.is_absolute() && std::filesystem::exists(native_p, ec) && !ec) {
           if (std::filesystem::is_regular_file(native_p, ec) && !ec) {
-            // 本地 OfficePdf 转换耗时，恢复会话时先挂加载态并交由后台异步队列转换，避免阻塞 UI 线程
-            if (detectFilePreviewKind(tab->contentId) == FilePreviewKind::OfficePdf) {
+            // 本地 Office 文档（含外部转换与原生 .docx/.pptx 解析）统一交由后台异步队列加载，避免阻塞 UI 线程
+            const FilePreviewKind restore_kind = detectFilePreviewKind(tab->contentId);
+            if (restore_kind == FilePreviewKind::OfficePdf ||
+                restore_kind == FilePreviewKind::WordDoc ||
+                restore_kind == FilePreviewKind::Presentation) {
               OpenFileTab ft = makeLoadingFileTab(tab->contentId, outside_ws, false);
               ft.controller = el::ui::CodeEditorController::create();
               open_files_.emplace(tab->contentId, std::move(ft));
@@ -426,7 +429,9 @@ bool DockWorkbenchState::pollLocalOpenFilesExternalChanges(agent::IExecutionWorl
         (tab.load_failure == FileLoadFailureKind::NotFound ||
          tab.load_failure == FileLoadFailureKind::NotRegularFile) &&
         tab.auto_refresh && world != nullptr && !world->isRemote() &&
-        tab.preview_kind != FilePreviewKind::OfficePdf) {
+        tab.preview_kind != FilePreviewKind::OfficePdf &&
+        tab.preview_kind != FilePreviewKind::WordDoc &&
+        tab.preview_kind != FilePreviewKind::Presentation) {
       if (reloadOpenFileTab(*world, cache_root_, tab)) {
         if (tab.preview_kind == FilePreviewKind::Html && tab.preview_mode && tab.webview_ctrl) {
           tab.webview_ctrl->reload();
@@ -447,7 +452,9 @@ bool DockWorkbenchState::pollLocalOpenFilesExternalChanges(agent::IExecutionWorl
     if (cur_mtime != tab.disk_mtime_ns || cur_sz != tab.disk_size) {
       // 对齐原版 autoRefresh：未有本地未保存修改且启用自动刷新时直接原地重载，否则展示更新横幅
       if (tab.auto_refresh && !tab.dirty && world != nullptr && !world->isRemote() &&
-          tab.preview_kind != FilePreviewKind::OfficePdf) {
+          tab.preview_kind != FilePreviewKind::OfficePdf &&
+          tab.preview_kind != FilePreviewKind::WordDoc &&
+          tab.preview_kind != FilePreviewKind::Presentation) {
         if (reloadOpenFileTab(*world, cache_root_, tab)) {
           if (tab.preview_kind == FilePreviewKind::Html && tab.preview_mode && tab.webview_ctrl) {
             tab.webview_ctrl->reload();
@@ -569,7 +576,10 @@ void DockWorkbenchState::openWorkspaceFileAsync(
           if (!ec && fsz != cur.disk_size) disk_changed = true;
         }
         if (disk_changed) {
-          if (cur.auto_refresh && !cur.dirty && cur.preview_kind != FilePreviewKind::OfficePdf) {
+          if (cur.auto_refresh && !cur.dirty &&
+              cur.preview_kind != FilePreviewKind::OfficePdf &&
+              cur.preview_kind != FilePreviewKind::WordDoc &&
+              cur.preview_kind != FilePreviewKind::Presentation) {
             if (reloadOpenFileTab(*world, cache_root_, cur) &&
                 cur.preview_kind == FilePreviewKind::Html && cur.preview_mode && cur.webview_ctrl) {
               cur.webview_ctrl->reload();
@@ -598,8 +608,11 @@ void DockWorkbenchState::openWorkspaceFileAsync(
       return;
     }
 
-    // 本地 Office 文档需要调用外部 LibreOffice 转换：先展示居中加载态，后台完成后回填所属会话页签
-    if (detectFilePreviewKind(key) == FilePreviewKind::OfficePdf && post_ui) {
+    // 本地 Office 文档（含原生 .docx/.pptx 解析与旧格式 LibreOffice 转换）：先展示加载态，后台线程解析完成后回填
+    const FilePreviewKind open_kind = detectFilePreviewKind(key);
+    if ((open_kind == FilePreviewKind::OfficePdf ||
+         open_kind == FilePreviewKind::WordDoc ||
+         open_kind == FilePreviewKind::Presentation) && post_ui) {
       const std::string owner_session = current_session_key_;
       activateLoadedFileTab(key, title, makeLoadingFileTab(key, local_outside_ro, false),
                             flash_line, preferred_pane, replace_tab);
@@ -714,7 +727,10 @@ void DockWorkbenchState::reloadOpenFileAsync(
     return;
   }
 
-  if (!world->isRemote() && it->second.preview_kind != FilePreviewKind::OfficePdf) {
+  if (!world->isRemote() &&
+      it->second.preview_kind != FilePreviewKind::OfficePdf &&
+      it->second.preview_kind != FilePreviewKind::WordDoc &&
+      it->second.preview_kind != FilePreviewKind::Presentation) {
     auto res = reloadOpenFileTab(*world, cache_root_, it->second);
     if (res && it->second.preview_kind == FilePreviewKind::Html &&
         it->second.preview_mode && it->second.webview_ctrl) {
@@ -766,6 +782,8 @@ void DockWorkbenchState::reloadOpenFileAsync(
         cur->file_url = std::move(snap.file_url);
         cur->pdf_doc = std::move(snap.pdf_doc);
         cur->workbook = std::move(snap.workbook);
+        cur->word_doc = std::move(snap.word_doc);
+        cur->ppt_doc = std::move(snap.ppt_doc);
         cur->office_pdf_error = std::move(snap.office_pdf_error);
         cur->truncated = snap.truncated;
         cur->total_bytes = snap.total_bytes;

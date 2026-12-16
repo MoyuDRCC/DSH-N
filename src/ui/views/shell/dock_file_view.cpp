@@ -665,6 +665,8 @@ void renderDockFileTab(const std::shared_ptr<AppController>& ctrl,
       (!is_loading && !has_load_failure &&
        (ft->preview_kind == FilePreviewKind::Pdf ||
         ft->preview_kind == FilePreviewKind::OfficePdf ||
+        ft->preview_kind == FilePreviewKind::WordDoc ||
+        ft->preview_kind == FilePreviewKind::Presentation ||
         ft->preview_kind == FilePreviewKind::Spreadsheet) &&
        ft->preview_mode);
   const bool is_source_editor =
