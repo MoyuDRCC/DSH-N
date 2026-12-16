@@ -658,10 +658,9 @@ void renderBrowserTab(const std::shared_ptr<AppController>& ctrl,
 
     const bool emulated_vp = bst->viewport.active();
     const el::WebViewVirtualViewport el_vp = toElVirtualViewport(bst->viewport);
-    const el::Color stage_bg =
-        emulated_vp ? (ctrl->isDarkTheme() ? el::Color(0xFF101218u) : el::Color(0xFFEEF1F6u)) : pal.bg_canvas;
 
-    el::ui::Stack(el::Mod().fillMaxWidth().growWeight(1.f).background(stage_bg).clipContent(), [&]() {
+    // 舞台底色与圆角阴影由 NativeWebView 内置临界阻尼弹簧平滑过渡（与 elcpp demo 一致），外层保持画布实底不抢帧
+    el::ui::Stack(el::Mod().fillMaxWidth().growWeight(1.f).background(pal.bg_canvas), [&]() {
       el::ui::NativeWebViewProps wp;
       wp.controller = bst->controller;
       wp.visible = webview_visible;
