@@ -316,6 +316,7 @@ void AppController::syncHeroWorktreeBinding() {
 }
 
 void AppController::navigateMainPage(MainPage page, std::string plugin_page_id) {
+  ++navigation_intent_seq_;
   active_page_ = page;
   active_plugin_page_id_ = std::move(plugin_page_id);
   publishHostEvent("active_page_changed", buildActivePageJson());

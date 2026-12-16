@@ -59,49 +59,117 @@ void AppController::regenerateLastResponse() {
   }
 
   // 多轮会话精确截取最后一轮 turn/start 之前的全部历史事件创建分支，再重发最后一轮提问（走 pool_ 不被运行中会话阻塞）
+  bool expected_fork = false;
+  if (!fork_in_flight_->compare_exchange_strong(expected_fork, true, std::memory_order_acq_rel)) return;
+  auto in_flight_guard = std::shared_ptr<void>(nullptr, [flag = fork_in_flight_](void*) {
+    flag->store(false, std::memory_order_release);
+  });
+
+  std::string src_cwd;
+  for (const auto& r : sessions_) {
+    if (r.id == active_session_id_) {
+      src_cwd = r.cwd;
+      break;
+    }
+  }
+  ForkSessionDiskRequest req;
+  req.parent_id = active_session_id_;
+  req.src_log_path = active_log_path_;
+  req.base_title = active_session_title_;
+  req.cut_mode = ForkCutMode::BeforeLastTurn;
+  req.taken_titles = collectTakenSessionTitles();
+
+  const uint64_t origin_nav_seq = navigation_intent_seq_;
+  const MainPage origin_page = active_page_;
   auto self = shared_from_this();
   pool_.post([self,
-              parent_id = active_session_id_,
-              src_log_path = active_log_path_,
-              cwd_utf8 = utf::wideToUtf8(active_workspace_w_),
-              base_title = active_session_title_,
-              last_prompt = std::move(last_prompt)]() mutable {
-    auto res = createForkedSessionOnDisk(*self->session_store_, *self->workspace_store_, self->dsh_home_,
-                                         parent_id, src_log_path, cwd_utf8, base_title,
-                                         UINT64_MAX, 0, self->liveProjectionPrefs().english, true);
+              req = std::move(req),
+              cwd_utf8 = std::move(src_cwd),
+              last_prompt = std::move(last_prompt),
+              origin_nav_seq,
+              origin_page,
+              in_flight_guard = std::move(in_flight_guard)]() mutable {
+    req.english = self->liveProjectionPrefs().english;
+    auto res = createForkedSessionOnDisk(*self->session_store_, req);
     if (!res) {
       if (res.error().code == "SINGLE_TURN_SESSION") {
-        self->postUi([self, cwd_utf8, last_prompt = std::move(last_prompt)]() mutable {
+        self->postUi([self, cwd_utf8, last_prompt = std::move(last_prompt),
+                      origin_nav_seq, origin_page,
+                      in_flight_guard = std::move(in_flight_guard)]() mutable {
+          in_flight_guard.reset();
+          // 后台读盘期间若用户已切换会话或离开聊天页，不再抢占焦点新建会话并重发
+          if (self->navigation_intent_seq_ != origin_nav_seq || self->active_page_ != origin_page) {
+            return;
+          }
           self->createNewSessionInWorkspace(cwd_utf8);
           self->dispatchPromptTurn(utf::wideToUtf8(last_prompt), {}, false);
         }, el::PostScope::Recompose);
         return;
       }
-      self->postUi([self, msg = utf::utf8ToWide(res.error().message)]() {
+      self->postUi([self, msg = utf::utf8ToWide(res.error().message),
+                    in_flight_guard = std::move(in_flight_guard)]() mutable {
+        in_flight_guard.reset();
         self->showSidebarToast(msg, ToastTone::Warning);
       }, el::PostScope::Recompose);
       return;
     }
-    self->postUi([self, forked = std::move(res.value()), last_prompt = std::move(last_prompt)]() mutable {
+    self->syncForkedSessionSummary(res.value().row);
+    self->postUi([self, parent_id = std::move(req.parent_id), forked = std::move(res.value()),
+                  last_prompt = std::move(last_prompt),
+                  origin_nav_seq,
+                  origin_page,
+                  in_flight_guard = std::move(in_flight_guard)]() mutable {
+      in_flight_guard.reset();
+      const std::string forked_id = forked.row.id;
+      const std::string forked_cwd = forked.row.cwd;
+      const std::wstring forked_title = forked.row.title;
+      const std::filesystem::path forked_log_path = forked.row.log_path;
+      const std::string forked_origin = forked.row.origin;
+      const std::string forked_preset = forked.row.agent_preset;
+      self->upsertSessionRow(std::move(forked.row), true);
+      self->attachSessionToWorkspace(forked_id, forked_cwd, parent_id);
+      self->placeForkedSessionInManualOrders(forked_id, parent_id);
+      self->rebuildWorkspaceGroups(self->known_workspaces_);
+      // 写盘期间若用户已切换会话或离开聊天页，不再强行抢切视图与重发提问
+      if (self->navigation_intent_seq_ != origin_nav_seq || self->active_page_ != origin_page) {
+        const std::wstring tip =
+            self->isEnglish()
+                ? (L"Branched conversation created: " + forked_title)
+                : (L"已创建分支会话「" + forked_title + L"」");
+        self->showSidebarToast(tip, ToastTone::Success);
+        return;
+      }
+
+      self->cacheCurrentSessionTailSnapshot();
+      self->saveCurrentSessionDraft();
+      ++self->navigation_intent_seq_;
       self->active_page_ = MainPage::Chat;
       self->conversation_tab_ = ConversationTab::Chat;
       self->loading_older_turns_ = false;
       self->scheduleIdleSessionRelease(self->active_session_id_);
-      self->active_session_id_ = forked.row.id;
-      self->active_log_path_ = forked.row.log_path;
-      self->active_session_title_ = forked.row.title;
-      self->active_session_preset_id_ = forked.row.agent_preset;
+      self->active_session_id_ = forked_id;
+      self->active_log_path_ = forked_log_path;
+      self->active_session_title_ = forked_title;
+      self->active_session_origin_ = forked_origin;
+      self->active_session_recorded_preset_ =
+          forked_preset.empty() ? std::nullopt : std::optional<std::string>(forked_preset);
+      self->active_session_preset_id_ = forked_preset;
+      self->active_session_index_.reset();
+      self->restoreSessionDraft(forked_id);
       self->active_subagent_lineage_ = SubagentLineageView{};
       self->user_collapsed_overrides_.clear();
       ++self->session_switch_seq_;
+      if (!forked_cwd.empty()) {
+        self->active_workspace_w_ = utf::utf8ToWide(forked_cwd);
+      }
+      self->resolveActiveWorld();
+      self->publishHostEvent("active_session_changed", self->buildActiveSessionJson());
       self->dock_state_.switchSession(self->active_session_id_, self->active_workspace_w_);
       self->staged_preset_id_.reset();
       self->staged_preset_introduce_ = false;
       self->staged_team_mode_.reset();
       self->pending_team_disable_session_id_.reset();
       if (!self->isPlanModeAllowed()) self->plan_mode_ = false;
-      self->upsertSessionRow(std::move(forked.row), true);
-      self->rebuildWorkspaceGroups(self->known_workspaces_);
       self->rebuildDisplayItemsFromEvents(forked.seed_events);
 
       self->dispatchPromptTurn(utf::wideToUtf8(last_prompt), {}, false);
@@ -839,6 +907,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
     staged_team_mode_.reset();
     staged_permission_mode_.reset();
     staged_model_selection_.reset();
+    ++navigation_intent_seq_;
     active_session_id_ = pre_sid;
     active_log_path_ = pre_log;
     active_session_title_ = utf::utf8ToWide(init_title_utf8);

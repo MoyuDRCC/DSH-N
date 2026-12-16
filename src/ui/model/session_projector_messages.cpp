@@ -383,6 +383,7 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
     last_event_was_steering_ = false;
   } else {
     turn_facts_[cur_turn_].has_steering = true;
+    ta.has_post_prose_block = true;
   }
 
   std::string quote_part;
@@ -539,8 +540,11 @@ void SessionViewProjector::handleAssistantEvent(const compat::SessionEvent& ev) 
   }
   const bool is_interrupted = ev.data.value("interrupted", false);
 
+  bool msg_has_non_ws_text = false;
+  bool msg_has_non_text_block = false;
   for (const auto& blk : msg.content) {
     if (blk.type == llm::ContentBlock::Type::Reasoning) {
+      msg_has_non_text_block = true;
       // 剥离前置 <signature>...</signature> 签名块（对齐原版 reasoning-text.ts）
       std::string cleaned_reasoning = blk.text;
       while (true) {
@@ -602,13 +606,20 @@ void SessionViewProjector::handleAssistantEvent(const compat::SessionEvent& ev) 
       item.collapsed = true;
       raw_items_.push_back(std::move(item));
     } else if (blk.type == llm::ContentBlock::Type::ToolCall) {
+      msg_has_non_text_block = true;
       turns_[turn_num].has_post_prose_block = true;
       ensureToolCallItem(ev.seq, turn_num, step_num,
                          blk.tool_call_id, blk.tool_name, blk.tool_arguments);
     } else if (blk.type == llm::ContentBlock::Type::Text) {
-      if (blk.text.empty()) continue;
-      turns_[turn_num].has_asst_reply = true;
-      turns_[turn_num].has_post_prose_block = false;
+      const bool has_non_ws = std::any_of(blk.text.begin(), blk.text.end(), [](unsigned char ch) {
+        return ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n';
+      });
+      if (!has_non_ws) continue;
+      if (!is_interrupted) {
+        msg_has_non_ws_text = true;
+        turns_[turn_num].has_asst_reply = true;
+        turns_[turn_num].has_post_prose_block = false;
+      }
       const std::string prev = collapsePreviewUtf8(blk.text, 120);
       if (!prev.empty()) turns_[turn_num].response_preview = prev;
 
@@ -626,6 +637,10 @@ void SessionViewProjector::handleAssistantEvent(const compat::SessionEvent& ev) 
       raw_items_.push_back(std::move(item));
     }
   }
+  // 本条定稿助手消息仅含思考/工具而不含非空正文时，不得沿用此前旧正文作为轮末可分支依据
+  if (msg_has_non_text_block && !msg_has_non_ws_text) {
+    turns_[turn_num].has_post_prose_block = true;
+  }
 }
 
 void SessionViewProjector::handleToolCallEvent(const compat::SessionEvent& ev) {
@@ -638,6 +653,7 @@ void SessionViewProjector::handleToolCallEvent(const compat::SessionEvent& ev) {
   }
   const int t = ev.data.value("turn", cur_turn_);
   const int s = ev.data.value("step", cur_step_);
+  turns_[t].has_post_prose_block = true;
   ensureToolCallItem(ev.seq, t, s, cid, tname, targs);
   if (!cid.empty() && call_to_item_idx_.contains(cid)) {
     raw_items_[call_to_item_idx_[cid]].duration_ms = -ev.time_ms;  // 暂存负起始时间戳计算工具耗时
@@ -653,6 +669,19 @@ void SessionViewProjector::handleToolResultEvent(const compat::SessionEvent& ev)
     tool_msg = llm::messageFromJson(ev.data["message"]);
   }
   const std::string& cid = tool_msg.tool_call_id;
+  // 追加至上下文表面的工具结果位于助手文本之后时，阻止该轮以旧正文名义触发分支
+  if (std::holds_alternative<bool>(ev.surface_op) && std::get<bool>(ev.surface_op)) {
+    int result_turn = (ev.data.contains("turn") && ev.data["turn"].is_number_integer())
+                          ? ev.data["turn"].get<int>()
+                          : -1;
+    if (result_turn <= 0 && !cid.empty()) {
+      if (auto it = call_to_item_idx_.find(cid); it != call_to_item_idx_.end() && it->second < raw_items_.size()) {
+        result_turn = raw_items_[it->second].turn;
+      }
+    }
+    if (result_turn <= 0) result_turn = cur_turn_;
+    turns_[result_turn].has_post_prose_block = true;
+  }
   if (!cid.empty() && meta_ptr) {
     // 同步绑定子代理工具结果到 subagent/catalog 记录，更新卡片跳转 ID 与同步完成态
     const std::string child_sid = meta_ptr->value("childSessionId", std::string{});
@@ -922,6 +951,7 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
                     : cur_turn_;
   turns_[t].end_ms = std::max(turns_[t].end_ms, ev.time_ms);
   turns_[t].last_seq = std::max(turns_[t].last_seq, ev.seq);
+  turns_[t].turn_end_seq = ev.seq;
   auto& tf = turn_facts_[t];
   tf.turn = t;
   tf.closed = true;
@@ -982,8 +1012,8 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
       err.body = en ? L"The process exited before this turn finished." : L"应用进程在本轮完成前退出，已恢复历史现场。";
       raw_items_.push_back(std::move(err));
     } else if (rkind == "max-tokens") {
+      // max-tokens 仅在视觉上抑制操作栏常显，允许用户从该轮正文分支（对齐原版 TurnTailNodeView skipWarning）
       turns_[t].hit_max_tokens = true;
-      turns_[t].has_post_prose_block = true;
     }
   }
 

@@ -270,7 +270,7 @@ void SessionViewProjector::emitTurnTailIfNeeded(int turn_num, uint64_t end_seq, 
   ChatDisplayItem tail;
   tail.stable_id = (static_cast<uint64_t>(turn_num) << 32) | 0xE000ULL;
   tail.seq = ta.last_seq;
-  tail.end_seq = ta.last_seq;
+  tail.end_seq = ta.turn_end_seq.value_or(0);
   tail.turn = turn_num;
   tail.kind = ChatDisplayItem::Kind::TurnTail;
   tail.collapsed = false;
@@ -281,8 +281,9 @@ void SessionViewProjector::emitTurnTailIfNeeded(int turn_num, uint64_t end_seq, 
   tail.assistant_msg_id = ta.last_assistant_msg_id;
   tail.feedback = ta.feedback;
   tail.has_asst_reply = ta.has_asst_reply;
-  tail.can_fork_turn = ta.has_asst_reply && !ta.has_post_prose_block;
-  tail.ends_with_response = tail.can_fork_turn;
+  // 仅当本轮已收到正式 turn/end 且以非空助手正文收尾（无后续工具/重试/错误/插话）时允许分支；max-tokens 不阻断分支
+  tail.can_fork_turn = ta.turn_end_seq.has_value() && ta.has_asst_reply && !ta.has_post_prose_block;
+  tail.ends_with_response = ta.has_asst_reply && !ta.has_post_prose_block && !ta.hit_max_tokens;
   tail.timestamp_label = formatTimestampLabel(ta.end_ms > 0 ? ta.end_ms : ta.start_ms, opts_.english);
   tail.changed_files.reserve(ta.changed_files.size());
   for (auto& [_, cf] : ta.changed_files) {
@@ -617,13 +618,15 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
   if (ev.type == "session/end-seed" && ev.data.is_object() && ev.data.value("inherited", false)) {
     // 透传给 Timeline 等插件在 fork 边界清理继承的 prepared pending_import
     plugin_records_.emplace_back(ev.type, ev.data);
-    // 消息撤回（origin="rewind"）复用分叉内核但视觉上保持单会话连续，不渲染继承分隔线
-    if (!compat::isRewindOrigin(opts_.session_origin)) {
+    // 消息撤回（origin="rewind"）保持单会话连续不显示分隔线；多次分叉仅在最后一条继承标记处显示唯一分隔线
+    const bool matches_latest_seed =
+        !opts_.latest_inherited_seed_seq.has_value() || ev.seq == *opts_.latest_inherited_seed_seq;
+    if (!compat::isRewindOrigin(opts_.session_origin) && matches_latest_seed) {
       ChatDisplayItem div;
       div.stable_id = (ev.seq << 16) | (event_local_id_++);
       div.seq = ev.seq;
       div.kind = ChatDisplayItem::Kind::Divider;
-      div.title = en ? L"Inherited from parent session" : L"继承自父会话历史";
+      div.title = en ? L"Inherited history above" : L"以上为继承的历史消息";
       div.collapsed = false;
       raw_items_.push_back(std::move(div));
     }
@@ -911,6 +914,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
   if (ev.type == "llm/retry" && ev.data.is_object()) {
     last_event_was_steering_ = false;
     turns_[cur_turn_].has_process_evidence = true;
+    turns_[cur_turn_].has_post_prose_block = true;
     const std::string rid = ev.data.value("retryId", std::to_string(ev.seq));
     const int attempt = ev.data.value("retry", 1);
     const int max_r = ev.data.value("maxRetries", 0);
@@ -1360,6 +1364,7 @@ ProjectedSessionView SessionViewProjector::finish() {
       }
       if (had_unfinished || ta.response_preview.empty()) {
         tf.aborted = true;
+        ta.has_post_prose_block = true;
       }
     }
   }
@@ -1437,10 +1442,31 @@ ProjectedSessionView SessionViewProjector::finish() {
     out.active_turn_start_ms = turns_[cur_turn_].start_ms;
   }
 
-  const std::string raw_title =
-      !explicit_title_.empty() ? utf::truncateUtf8Safe(explicit_title_, 64, "…") : first_user_title_;
+  // 保留显式 durable session/title 完整文本（UI 侧负责单行省略），防止长标题分叉序号 (1) 被截断破坏去重
+  const std::string raw_title = !explicit_title_.empty() ? explicit_title_ : first_user_title_;
   if (!raw_title.empty()) {
     out.title = utf::utf8ToWide(raw_title);
+  }
+
+  // 全量投影下仅保留最后一条继承历史分隔线，避免多级分叉在窗口内出现多条重复分隔线
+  if (!opts_.latest_inherited_seed_seq.has_value()) {
+    size_t last_div_idx = SIZE_MAX;
+    size_t div_count = 0;
+    for (size_t i = 0; i < raw_items_.size(); ++i) {
+      if (raw_items_[i].kind == ChatDisplayItem::Kind::Divider) {
+        last_div_idx = i;
+        ++div_count;
+      }
+    }
+    if (div_count > 1) {
+      std::vector<ChatDisplayItem> deduped;
+      deduped.reserve(raw_items_.size() - (div_count - 1));
+      for (size_t i = 0; i < raw_items_.size(); ++i) {
+        if (raw_items_[i].kind == ChatDisplayItem::Kind::Divider && i != last_div_idx) continue;
+        deduped.push_back(std::move(raw_items_[i]));
+      }
+      raw_items_ = std::move(deduped);
+    }
   }
 
   // 执行两级过程分组与四档展示密度裁决
@@ -1451,9 +1477,13 @@ ProjectedSessionView SessionViewProjector::finish() {
   g_opts.english = opts_.english;
   out.items = ProcessGrouper::buildGroupedChatStream(std::move(raw_items_), turn_facts_, max_human_turn_, g_opts);
 
-  // 仅当会话流末尾就是该已完成轮的 TurnTail 且轮末为正文回复时常驻显示操作栏（对齐原版 endsWithResponse）
-  if (!opts_.session_live && !out.items.empty() && out.items.back().kind == ChatDisplayItem::Kind::TurnTail) {
-    out.items.back().is_final_turn = out.items.back().ends_with_response;
+  // 跳过流末尾的继承历史分隔线后判定末轮操作栏常显，确保刚分叉的新会话末轮按钮保持可见
+  if (!opts_.session_live && !out.items.empty()) {
+    auto it = out.items.rbegin();
+    while (it != out.items.rend() && it->kind == ChatDisplayItem::Kind::Divider) ++it;
+    if (it != out.items.rend() && it->kind == ChatDisplayItem::Kind::TurnTail) {
+      it->is_final_turn = it->ends_with_response;
+    }
   }
 
   // 构建全量 TurnNavigator 目录：窗口内轮次 loaded=true 指向精确锚点，窗口前被省略的历史轮次 loaded=false 供按需补加载

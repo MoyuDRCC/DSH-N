@@ -852,22 +852,26 @@ void AppController::forkSideSession(std::string initial_prompt, el::dock::PaneId
     }
   }
 
+  ForkSessionDiskRequest req;
+  req.parent_id = active_session_id_;
+  req.src_log_path = active_log_path_;
+  req.base_title = active_session_title_;
+  req.cut_mode = ForkCutMode::HeadWithClosers;
+  req.origin_override = "side";
+
   auto self = shared_from_this();
   pool_.post([self,
-              parent_id = active_session_id_,
-              src_log_path = active_log_path_,
-              cwd_utf8 = utf::wideToUtf8(active_workspace_w_),
-              base_title = active_session_title_,
+              req = std::move(req),
               initial_prompt = std::move(initial_prompt),
               target_pane]() mutable {
-    auto res = createForkedSessionOnDisk(*self->session_store_, *self->workspace_store_, self->dsh_home_,
-                                         parent_id, src_log_path, cwd_utf8, base_title,
-                                         UINT64_MAX, 0, self->liveProjectionPrefs().english, false, "side");
+    req.english = self->liveProjectionPrefs().english;
+    auto res = createForkedSessionOnDisk(*self->session_store_, req);
     if (!res) {
       const auto err = utf::utf8ToWide(res.error().message);
       self->postUi([self, err]() { self->showSidebarToast(err, ToastTone::Warning); }, el::PostScope::Recompose);
       return;
     }
+    self->syncForkedSessionSummary(res.value().row);
     const std::string child_id = res.value().row.id;
     const std::wstring child_title = res.value().row.title;
     if (!initial_prompt.empty() && self->session_mgr_) {

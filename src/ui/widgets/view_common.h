@@ -29,9 +29,16 @@ bool handleTitleBarDragOrMaximize(el::State<double> last_drag_click, el::Event& 
 // 同步当前帧侧栏/右侧栏动画宽度，供主内容区居中列在展开/收起过渡期间平滑跟随
 void setLiveAnimatedPanelWidths(float left_w, float right_w) noexcept;
 
-// 聊天流滚动容器上下文（经 el::ui::Provide 注入，供 Markdown 吸顶代码块定位视口顶边）
+// 聊天流滚动容器上下文（经 el::ui::Provide 注入，供吸顶代码块定位与滚动自动收起点击态 Tooltip）
 struct ChatStreamRefContext {
   el::NodeRef ref{};
+  uint64_t scroll_dismiss_epoch = 0;
+  std::shared_ptr<int> open_click_tooltips;
+  // 提供显式值判等使 el::ui::Provide 启用版本追踪，避免下游 MemoScope 被永久击穿
+  bool operator==(const ChatStreamRefContext& o) const noexcept {
+    return ref.p == o.ref.p && scroll_dismiss_epoch == o.scroll_dismiss_epoch &&
+           open_click_tooltips == o.open_click_tooltips;
+  }
 };
 
 // 解析并异步缓存 Markdown 图片（委托 AppController 持有的有界 MarkdownImageCache）

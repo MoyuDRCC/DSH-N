@@ -553,6 +553,7 @@ Result<SessionViewProjector::IndexedLoadResult> SessionViewProjector::projectInd
   if (tail_opts.initial_header_preset.empty() && index->header.agent_preset.has_value()) {
     tail_opts.initial_header_preset = *index->header.agent_preset;
   }
+  tail_opts.latest_inherited_seed_seq = index->latest_inherited_seed_seq;
 
   SessionViewProjector tail_proj(tail_opts);
 
@@ -632,6 +633,7 @@ Result<SessionViewProjector::TurnRangeSlice> SessionViewProjector::projectTurnRa
   opts.include_trajectory = false;
   opts.session_live = false;
   opts.skip_initial_system_prompt = (from_turn > 1);
+  opts.latest_inherited_seed_seq = index.latest_inherited_seed_seq;
 
   SessionViewProjector range_proj(opts);
   auto res = store.readSessionTurnRange(index, from_turn, to_turn, [&](compat::SessionEvent&& ev) {
@@ -641,9 +643,13 @@ Result<SessionViewProjector::TurnRangeSlice> SessionViewProjector::projectTurnRa
   if (!res) return res.error();
 
   ProjectedSessionView view = range_proj.finish();
-  // 向后翻页可能到达真正的末轮，此时保留末轮操作。
-  if (!index.turns.empty() && to_turn < index.turns.back().turn && !view.items.empty() && view.items.back().kind == ChatDisplayItem::Kind::TurnTail) {
-    view.items.back().is_final_turn = false;
+  // 向后翻页未到达真正末轮时，跳过末尾 Divider 清除前页末轮的 is_final_turn 标记
+  if (!index.turns.empty() && to_turn < index.turns.back().turn && !view.items.empty()) {
+    auto it = view.items.rbegin();
+    while (it != view.items.rend() && it->kind == ChatDisplayItem::Kind::Divider) ++it;
+    if (it != view.items.rend() && it->kind == ChatDisplayItem::Kind::TurnTail) {
+      it->is_final_turn = false;
+    }
   }
 
   TurnRangeSlice slice;

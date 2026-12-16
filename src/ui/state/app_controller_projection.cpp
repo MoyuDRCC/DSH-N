@@ -699,10 +699,13 @@ void AppController::applyIncrementalTurnTailView(ProjectedSessionView&& tail_vie
     }
     active_items_.push_back(std::move(it));
   }
-  // 更新旧尾部最后一项的 is_final_turn（若旧前缀末尾曾是 TurnTail，新轮开始后不再是末尾轮）
-  if (prefix_items > 0 && active_items_.size() > prefix_items &&
-      active_items_[prefix_items - 1].kind == ChatDisplayItem::Kind::TurnTail) {
-    active_items_[prefix_items - 1].is_final_turn = false;
+  // 跳过旧前缀末尾可能紧邻的继承历史分隔线，清除原末轮 TurnTail 的 is_final_turn 避免双操作栏常显
+  if (prefix_items > 0 && active_items_.size() > prefix_items) {
+    size_t idx = prefix_items;
+    while (idx > 0 && active_items_[idx - 1].kind == ChatDisplayItem::Kind::Divider) --idx;
+    if (idx > 0 && active_items_[idx - 1].kind == ChatDisplayItem::Kind::TurnTail) {
+      active_items_[idx - 1].is_final_turn = false;
+    }
   }
 
   for (uint64_t tp_id : auto_folded_tps) {

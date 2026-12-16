@@ -115,6 +115,7 @@ void AppController::setScheduleManualCreateOpen(bool open) {
 
 void AppController::openScheduleDetail(const std::string& task_id) {
   if (task_id.empty()) return;
+  ++navigation_intent_seq_;
   active_page_ = MainPage::Schedules;
   schedule_manual_create_open_ = false;
   selected_schedule_id_ = task_id;
@@ -133,6 +134,7 @@ void AppController::openScheduleDetail(const std::string& task_id) {
 }
 
 void AppController::openScheduleCreateInline() {
+  ++navigation_intent_seq_;
   active_page_ = MainPage::Schedules;
   selected_schedule_id_.clear();
   schedule_manual_create_open_ = true;

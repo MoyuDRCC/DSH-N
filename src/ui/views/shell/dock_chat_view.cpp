@@ -9,8 +9,10 @@
 #include "ui/views/chat/composer_prompts_view.h"
 #include "ui/views/chat/composer_view.h"
 #include "ui/views/chat/hero_controls_view.h"
+#include "ui/widgets/dsh_tooltip.h"
 #include "ui/widgets/view_common.h"
 
+#include <cmath>
 #include <cwctype>
 #include <functional>
 #include <memory>
@@ -49,6 +51,10 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
   auto dock_add_active = el::ui::UseState<int>(0);
   auto dock_add_scroll = el::ui::UseState<float>(0.f);
   auto dock_lightbox = el::ui::UseState(std::wstring{});
+  auto dock_scroll_dismiss = el::ui::UseState<uint64_t>(0u);
+  auto dock_last_scroll_off = el::ui::UseState<float>(0.f);
+  auto dock_open_tips = el::ui::UseMemo<std::shared_ptr<int>>(
+      0xD0C6u, []() { return std::make_shared<int>(0); });
   auto& dock_card_ref = el::ui::UseMemo<el::NodeRef>(0xD0C1u, [] { return el::NodeRef{}; });
   auto cache = cache_st.peek();
 
@@ -84,33 +90,34 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
     cache->error.clear();
 
     if (target_sid == ctrl->activeSessionId()) {
+      ++cache->request_seq;  // 切为主会话同步镜像时作废在途异步投影，防止过期快照倒灌覆盖
       cache->loading = false;
       cache->loaded = true;
       cache->title = ctrl->activeSessionTitle();
       cache->items = ctrl->activeItems();
+    } else if (ctrl->isLoadingSessions()) {
+      // 冷启动会话目录扫描尚未完成前保持未加载态，扫描结束后自动重入加载，避免同步 SESSION_NOT_FOUND 粘滞
+      cache->loading = false;
+      cache->loaded = false;
     } else {
       cache->loading = true;
       cache->loaded = false;
       const uint64_t req_seq = ++cache->request_seq;
-      const bool eng = ctrl->isEnglish();
       const std::wstring fallback_title = tab.title;
-      ctrl->loadSessionEventsSnapshotAsync(
+      // 投影下沉至后台线程池执行，避免大历史非活动会话阻塞 UI 主线程
+      ctrl->loadDockSessionProjectionAsync(
           target_sid,
-          [cache, target_sid, req_seq, eng, fallback_title](
-              Result<std::vector<compat::SessionEvent>> loaded_ev) {
+          is_running_target,
+          [cache, target_sid, req_seq, fallback_title](Result<ProjectedSessionView> projected) {
             if (cache->session_id != target_sid || cache->request_seq != req_seq) return;
             cache->loading = false;
             cache->loaded = true;
-            if (!loaded_ev) {
+            if (!projected) {
               cache->items.clear();
-              cache->error = utf::utf8ToWide(loaded_ev.error().message);
+              cache->error = utf::utf8ToWide(projected.error().message);
             } else {
-              SessionViewProjector::Options popts;
-              popts.english = eng;
-              popts.session_id = target_sid;
-              const auto res = SessionViewProjector::projectEvents(loaded_ev.value(), std::move(popts));
-              cache->items = res.items;
-              cache->title = !res.title.empty() ? res.title : fallback_title;
+              cache->items = std::move(projected.value().items);
+              cache->title = !projected.value().title.empty() ? projected.value().title : fallback_title;
               cache->error.clear();
             }
           });
@@ -145,6 +152,7 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
           renderSmallIconBtn(
               26.f, [&]() { renderDshIcon(DshIcon::Refresh, 13.5f, pal.text_secondary); },
               [cache]() {
+                ++cache->request_seq;
                 cache->loaded = false;
                 cache->loading = false;
                 el::requestCompose();
@@ -176,15 +184,31 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
 
     el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
 
-    // 对话流主体
-    el::ui::Scroll(el::ui::ScrollProps{}, el::Mod().fillMaxWidth().growWeight(1.f).clipContent(), [&]() {
+    // 对话流主体（滚动时自动关闭已点击固定的不可分支提示框）
+    const uint64_t dock_dismiss_epoch = dock_scroll_dismiss.get();
+    el::EmitSpec dock_scroll_spec;
+    dock_scroll_spec.kind = el::ComponentKind::Box;
+    dock_scroll_spec.layout = el::LayoutKind::Scroll;
+    dock_scroll_spec.scroll.axis = el::Orientation::Vertical;
+    dock_scroll_spec.scroll.showBar = true;
+    dock_scroll_spec.scroll.onOffsetObserved = [dock_scroll_dismiss, dock_last_scroll_off,
+                                                dock_open_tips](float off) mutable {
+      if (dock_open_tips && *dock_open_tips > 0 &&
+          std::fabs(off - dock_last_scroll_off.peek()) > 0.5f) {
+        dock_last_scroll_off.mutate() = off;
+        dock_scroll_dismiss.set(dock_scroll_dismiss.peek() + 1u);
+      } else {
+        dock_last_scroll_off.mutate() = off;
+      }
+    };
+    el::Emit(dock_scroll_spec, el::Mod().fillMaxWidth().growWeight(1.f).clipContent(), [&]() {
       el::ui::Column(el::Mod().fillMaxWidth().padding(14.f, 12.f).gapSize(10.f), [&]() {
         if (!cache->error.empty()) {
           el::ui::Text(el::ui::TextProps{cache->error, el::Tk::kFontBase, el::Tk::kColorDanger},
                        el::Mod().fillMaxWidth());
           return;
         }
-        if (cache->loading && cache->items.empty()) {
+        if ((cache->loading || ctrl->isLoadingSessions()) && cache->items.empty()) {
           el::ui::Text(el::ui::TextProps{
                            ctrl->tr(L"正在加载会话记录…", L"Loading session messages…"),
                            el::Tk::kFontBase, el::Tk::kColorTextPlaceholder},
@@ -200,6 +224,7 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
         }
 
         const float body_fs = std::max(12.5f, ctrl->resolvedBodyFontSize() - 1.f);
+        const bool can_fork_session = ctrl->canForkSession(target_sid);
         for (const auto& it : cache->items) {
           el::ui::Key(it.stable_id, [&]() {
             if (it.kind == ChatDisplayItem::Kind::User || it.kind == ChatDisplayItem::Kind::Steering) {
@@ -251,6 +276,55 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
                   });
                 }
               });
+            } else if (it.kind == ChatDisplayItem::Kind::Divider) {
+              el::ui::Row(
+                  el::Mod().fillMaxWidth().padding(0.f, 4.f, 0.f, 6.f).gapSize(8.f).alignItems(el::Align::Center),
+                  [&]() {
+                    el::ui::Box(el::Mod().growWeight(1.f).fixedHeight(0.5f).background(pal.border_hairline));
+                    renderDshIcon(DshIcon::GitFork, 12.f, pal.text_tertiary);
+                    el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
+                    df.size = 11.5f;
+                    el::ui::TextProps dp{it.title, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+                    dp.fontSpec = &df;
+                    el::ui::Text(dp);
+                    el::ui::Box(el::Mod().growWeight(1.f).fixedHeight(0.5f).background(pal.border_hairline));
+                  });
+            } else if (it.kind == ChatDisplayItem::Kind::TurnTail && it.has_asst_reply && can_fork_session) {
+              const bool can_fork = it.can_fork_turn;
+              el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
+                if (can_fork) {
+                  renderDshTooltip(
+                      ctrl->tr(L"在新对话中分支", L"Branch into a new conversation"),
+                      el::Placement::BelowCenter,
+                      [&]() {
+                        renderSmallIconBtn(
+                            24.f,
+                            [&]() { renderDshIcon(DshIcon::GitFork, 13.5f, pal.text_tertiary); },
+                            [ctrl, target_sid, seq = it.end_seq]() {
+                              ctrl->forkSessionAtSeqFor(target_sid, seq);
+                            });
+                      },
+                      {}, 350);
+                } else {
+                  DshRichTooltipOpts tip_opts;
+                  tip_opts.placement = el::Placement::BelowCenter;
+                  tip_opts.delay_ms = 350;
+                  tip_opts.open_on_click = true;
+                  tip_opts.dismiss_epoch = dock_dismiss_epoch;
+                  tip_opts.open_counter = dock_open_tips;
+                  renderDshRichTooltip(
+                      ctrl->tr(L"仅可从已完成轮次的最后一条消息分支",
+                               L"Available only on the last message of a completed turn"),
+                      tip_opts,
+                      [&]() {
+                        el::ui::Box(
+                            el::Mod().fixedWidth(24.f).fixedHeight(24.f).opacity(0.4f)
+                                .cursorShape(el::CursorShape::Arrow)
+                                .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+                            [&]() { renderDshIcon(DshIcon::GitFork, 13.5f, pal.text_tertiary); });
+                      });
+                }
+              });
             } else if (it.kind == ChatDisplayItem::Kind::ToolCall) {
               el::ui::Row(
                   el::Mod()
@@ -296,6 +370,7 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
           target_sid, utf::wideToUtf8(cur_draft), cur_atts,
           [cache](bool ok) {
             if (ok) {
+              ++cache->request_seq;
               cache->loaded = false;
               cache->loading = false;
             }

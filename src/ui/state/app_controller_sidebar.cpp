@@ -691,6 +691,22 @@ void AppController::reorderSession(const std::string& scope_key,
   notifyUiChanged();
 }
 
+void AppController::placeForkedSessionInManualOrders(const std::string& child_id,
+                                                     const std::string& source_id) {
+  if (child_id.empty() || source_id.empty() || child_id == source_id) return;
+  bool changed = false;
+  // 仅在已有手动排序表中将分支紧邻插到源会话正上方，不擅自改变用户的排序模式
+  for (auto& [_, order] : config_.manual_session_orders) {
+    if (std::find(order.begin(), order.end(), child_id) != order.end()) continue;
+    auto it = std::find(order.begin(), order.end(), source_id);
+    if (it != order.end()) {
+      order.insert(it, child_id);
+      changed = true;
+    }
+  }
+  if (changed) persistConfigAsync();
+}
+
 void AppController::pickAndAddWorkspaceFolder() {
   el::ui::FileDialogOptions opt;
   opt.mode = el::ui::FileDialogMode::OpenDirectory;
@@ -711,7 +727,9 @@ void AppController::switchActiveWorkspace(const std::string& path) {
   notifyUiChanged();
 }
 
-void AppController::attachSessionToWorkspace(const std::string& session_id, const std::string& cwd) {
+void AppController::attachSessionToWorkspace(const std::string& session_id,
+                                             const std::string& cwd,
+                                             std::string_view insert_before_session_id) {
   if (session_id.empty() || cwd.empty()) return;
   const std::string key = normalizeWorkspacePathKey(cwd);
   bool updated = false;
@@ -720,7 +738,13 @@ void AppController::attachSessionToWorkspace(const std::string& session_id, cons
     if (normalizeWorkspacePathKey(rec.path) != key) continue;
     auto& sids = rec.session_ids;
     if (std::find(sids.begin(), sids.end(), session_id) == sids.end()) {
-      sids.insert(sids.begin(), session_id);
+      auto insert_pos = sids.begin();
+      if (!insert_before_session_id.empty()) {
+        if (auto src_it = std::find(sids.begin(), sids.end(), insert_before_session_id); src_it != sids.end()) {
+          insert_pos = src_it;
+        }
+      }
+      sids.insert(insert_pos, session_id);
       rec.updated_at_ms = now_ms;
       rec.updated_at_iso = compat::formatIso8601Utc(now_ms);
       if (auto it = workspace_snapshot_.workspaces.find(rec.id); it != workspace_snapshot_.workspaces.end()) {

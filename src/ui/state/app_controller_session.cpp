@@ -863,6 +863,7 @@ void AppController::selectSession(const std::string& session_id) {
   }
 
   // 切换到需读盘的会话时，先在同一后台任务释放大型闲置 Agent，降低新旧会话重叠峰值。
+  ++navigation_intent_seq_;
   const auto leaving = active_session_id_ != session_id && !isSessionActivelyExecuting(active_session_id_)
                            ? active_session_id_ : std::string{};
   cacheCurrentSessionTailSnapshot();
@@ -1242,6 +1243,7 @@ void AppController::selectSession(const std::string& session_id) {
 
 void AppController::createNewSession() {
   scheduleIdleSessionRelease(active_session_id_);
+  ++navigation_intent_seq_;
   cacheCurrentSessionTailSnapshot();
   saveCurrentSessionDraft();
   if (!active_session_id_.empty()) {
@@ -1340,123 +1342,211 @@ void AppController::createNewSessionInWorkspace(const std::string& workspace_pat
   createNewSession();
 }
 
+bool AppController::canForkSession(const SessionListRow& row) const noexcept {
+  if (update_install_locked_ || row.id.empty()) return false;
+  if (row.id == active_session_id_ && (isActiveSessionBlank() || active_log_path_.empty())) return false;
+  return !row.blank && !row.archived && !row.log_path.empty();
+}
+
+bool AppController::canForkSession(std::string_view session_id) const noexcept {
+  if (update_install_locked_ || session_id.empty()) return false;
+  if (session_id == active_session_id_) {
+    if (isActiveSessionBlank() || active_log_path_.empty()) return false;
+  }
+  for (const auto& r : sessions_) {
+    if (r.id == session_id) {
+      return !r.blank && !r.archived && !r.log_path.empty();
+    }
+  }
+  const auto& archived = workspace_snapshot_.archived_session_ids;
+  if (std::find(archived.begin(), archived.end(), session_id) != archived.end()) return false;
+  if (session_id == active_session_id_) return !active_log_path_.empty();
+  return session_mgr_ && session_mgr_->findKnownLogPath(session_id).has_value();
+}
+
+std::optional<AppController::ForkSourceInfo> AppController::resolveForkSource(
+    const std::string& session_id) const {
+  if (session_id.empty()) return std::nullopt;
+  for (const auto& r : sessions_) {
+    if (r.id == session_id) {
+      if (r.log_path.empty()) return std::nullopt;
+      const std::wstring title =
+          (session_id == active_session_id_ && !active_session_title_.empty()) ? active_session_title_ : r.title;
+      return ForkSourceInfo{r.id, r.log_path, title};
+    }
+  }
+  if (session_id == active_session_id_ && !active_log_path_.empty()) {
+    return ForkSourceInfo{active_session_id_, active_log_path_, active_session_title_};
+  }
+  if (session_mgr_) {
+    if (auto lp = session_mgr_->findKnownLogPath(session_id); lp.has_value()) {
+      return ForkSourceInfo{session_id, *lp, {}};
+    }
+  }
+  return std::nullopt;
+}
+
+std::unordered_set<std::wstring> AppController::collectTakenSessionTitles() const {
+  std::unordered_set<std::wstring> taken;
+  taken.reserve(sessions_.size() + 2);
+  for (const auto& r : sessions_) {
+    if (!r.archived && !compat::isHiddenChildOrigin(r.origin) && !r.title.empty()) {
+      taken.insert(r.title);
+    }
+  }
+  if (!active_session_title_.empty()) {
+    taken.insert(active_session_title_);
+  }
+  return taken;
+}
+
+void AppController::syncForkedSessionSummary(const SessionListRow& row) const {
+  if (!session_mgr_) return;
+  compat::SessionSummary sum;
+  sum.header.version = compat::kSessionFormatVersion;
+  sum.header.id = row.id;
+  sum.header.created_at_ms = row.created_ms;
+  if (!row.cwd.empty()) sum.header.cwd = row.cwd;
+  if (!row.agent_preset.empty()) sum.header.agent_preset = row.agent_preset;
+  if (!row.parent_session_id.empty()) sum.header.parent_session = row.parent_session_id;
+  if (!row.origin.empty()) sum.header.origin = row.origin;
+  sum.header.is_seeded = row.is_seeded;
+  sum.log_path = row.log_path;
+  sum.physical_version = compat::kSessionFormatVersion;
+  sum.modified_ms = row.modified_ms;
+  sum.title = utf::wideToUtf8(row.title);
+  session_mgr_->upsertSummary(std::move(sum));
+}
+
 void AppController::forkActiveSession() {
-  if (!active_session_id_.empty()) forkSessionAtSeq(UINT64_MAX, 0);
+  if (!active_session_id_.empty()) forkSessionById(active_session_id_);
 }
 
 void AppController::forkSessionById(const std::string& session_id) {
-  if (session_id == active_session_id_) {
-    if (isActiveSessionBlank()) return;
-    forkSessionAtSeq(UINT64_MAX, 0);
-    return;
-  }
-  auto it = std::find_if(sessions_.begin(), sessions_.end(),
-                         [&](const SessionListRow& r) { return r.id == session_id; });
-  if (it == sessions_.end() || it->blank || it->log_path.empty()) return;
-  const std::string cwd_utf8 = it->cwd.empty() ? utf::wideToUtf8(active_workspace_w_) : it->cwd;
-  forkSessionFromLog(it->id, it->log_path, cwd_utf8, it->title, UINT64_MAX, 0);
+  if (!canForkSession(session_id)) return;
+  auto src = resolveForkSource(session_id);
+  if (!src.has_value()) return;
+  forkSessionFromLog(std::move(*src), ForkCutMode::LatestCompletedTurn, 0);
 }
 
-// 按指定轮次结束位点 end_seq 精确截断创建分叉会话（end_seq == UINT64_MAX 时完整复制）
-void AppController::forkSessionAtSeq(uint64_t end_seq, int turn_num) {
-  if (active_session_id_.empty() || active_log_path_.empty()) {
-    showSidebarToast(std::wstring(tr(L"当前会话尚无历史事件可分叉", L"No session history to fork")),
+void AppController::forkSessionAtSeq(uint64_t end_seq) {
+  forkSessionAtSeqFor(active_session_id_, end_seq);
+}
+
+// 按指定会话与轮末 end_seq 精确截断创建新分支会话
+void AppController::forkSessionAtSeqFor(const std::string& session_id, uint64_t end_seq) {
+  if (!canForkSession(session_id)) {
+    showSidebarToast(std::wstring(tr(L"当前会话尚无已完成轮次可分支", L"No completed turn available to branch from")),
                      ToastTone::Neutral);
     return;
   }
-  forkSessionFromLog(active_session_id_, active_log_path_,
-                     utf::wideToUtf8(active_workspace_w_), active_session_title_,
-                     end_seq, turn_num);
+  auto src = resolveForkSource(session_id);
+  if (!src.has_value()) {
+    showSidebarToast(std::wstring(tr(L"当前会话尚无已完成轮次可分支", L"No completed turn available to branch from")),
+                     ToastTone::Neutral);
+    return;
+  }
+  forkSessionFromLog(std::move(*src), ForkCutMode::ExactSeq, end_seq);
 }
 
-void AppController::forkSessionFromLog(std::string parent_id,
-                                       std::filesystem::path src_log_path,
-                                       std::string cwd_utf8,
-                                       std::wstring base_title,
-                                       uint64_t end_seq,
-                                       int turn_num) {
+void AppController::forkSessionFromLog(ForkSourceInfo src, ForkCutMode cut_mode, uint64_t target_seq) {
+  bool expected = false;
+  if (!fork_in_flight_->compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
+  // RAII 单飞守卫：无论后台成功、报错、抛异常还是提前销毁，析构时必然复位 fork_in_flight_
+  auto in_flight_guard = std::shared_ptr<void>(nullptr, [flag = fork_in_flight_](void*) {
+    flag->store(false, std::memory_order_release);
+  });
+
+  ForkSessionDiskRequest req;
+  req.parent_id = src.id;
+  req.src_log_path = std::move(src.log_path);
+  req.base_title = std::move(src.base_title);
+  req.cut_mode = cut_mode;
+  req.target_seq = target_seq;
+  req.taken_titles = collectTakenSessionTitles();
+
+  const uint64_t origin_nav_seq = navigation_intent_seq_;
+  const MainPage origin_page = active_page_;
+
   auto self = shared_from_this();
   pool_.post([self,
-              parent_id = std::move(parent_id),
-              src_log_path = std::move(src_log_path),
-              cwd_utf8 = std::move(cwd_utf8),
-              base_title = std::move(base_title),
-              end_seq,
-              turn_num]() mutable {
-    auto res = createForkedSessionOnDisk(*self->session_store_, *self->workspace_store_, self->dsh_home_,
-                                         parent_id, src_log_path, cwd_utf8, base_title,
-                                         end_seq, turn_num, self->liveProjectionPrefs().english);
+              req = std::move(req),
+              origin_nav_seq,
+              origin_page,
+              in_flight_guard = std::move(in_flight_guard)]() mutable {
+    req.english = self->liveProjectionPrefs().english;
+    auto res = createForkedSessionOnDisk(*self->session_store_, req);
     if (!res) {
-      const auto err = (res.error().code == "EMPTY_SOURCE_SESSION")
-                           ? utf::utf8ToWide(res.error().message)
-                           : utf::utf8ToWide("分叉会话失败: " + res.error().message);
-      self->postUi([self, err]() { self->showSidebarToast(err, ToastTone::Warning); }, el::PostScope::Recompose);
+      const bool direct_msg =
+          (res.error().code == "EMPTY_SOURCE_SESSION" || res.error().code == "NO_COMPLETED_TURN" ||
+           res.error().code == "FORK_TARGET_NOT_FOUND");
+      const std::string err_utf8 =
+          direct_msg ? res.error().message
+                     : ((req.english ? "Failed to branch conversation: " : "分叉会话失败: ") + res.error().message);
+      const auto err = utf::utf8ToWide(err_utf8);
+      self->postUi([self, err, in_flight_guard = std::move(in_flight_guard)]() mutable {
+        in_flight_guard.reset();
+        self->showSidebarToast(err, ToastTone::Warning);
+      }, el::PostScope::Recompose);
       return;
     }
 
     // 分叉落盘后即时同步元数据至 SessionManager 索引，免去后续冷查定位
-    if (self->session_mgr_) {
-      const auto& frow = res.value().row;
-      compat::SessionSummary sum;
-      sum.header.version = compat::kSessionFormatVersion;
-      sum.header.id = frow.id;
-      sum.header.created_at_ms = frow.created_ms;
-      if (!frow.cwd.empty()) sum.header.cwd = frow.cwd;
-      if (!frow.agent_preset.empty()) sum.header.agent_preset = frow.agent_preset;
-      if (!frow.parent_session_id.empty()) sum.header.parent_session = frow.parent_session_id;
-      if (!frow.origin.empty()) sum.header.origin = frow.origin;
-      sum.header.is_seeded = frow.is_seeded;
-      sum.log_path = frow.log_path;
-      sum.physical_version = compat::kSessionFormatVersion;
-      sum.modified_ms = frow.modified_ms;
-      sum.title = utf::wideToUtf8(frow.title);
-      self->session_mgr_->upsertSummary(std::move(sum));
-    }
+    self->syncForkedSessionSummary(res.value().row);
 
-    self->postUi([self, forked = std::move(res.value())]() mutable {
-      self->active_page_ = MainPage::Chat;
-      self->conversation_tab_ = ConversationTab::Chat;
-      self->loading_active_session_ = false;
-      self->loading_older_turns_ = false;
-      self->session_load_skeleton_visible_ = false;
-      self->scheduleIdleSessionRelease(self->active_session_id_);
-      self->active_session_id_ = forked.row.id;
-      stopVoiceAndReadAloudForSessionChange(self->plugin_mgr_.get(), self->active_session_id_);
-      self->publishHostEvent("active_session_changed", self->buildActiveSessionJson());
-      self->active_log_path_ = forked.row.log_path;
-      self->active_session_title_ = forked.row.title;
-      self->active_session_origin_ = forked.row.origin;
-      compat::SessionHeader fork_hdr;
-      if (!forked.row.agent_preset.empty()) fork_hdr.agent_preset = forked.row.agent_preset;
-      const auto fork_ps = compat::resolveSessionPresetState(fork_hdr, forked.seed_events);
-      self->active_session_recorded_preset_ =
-          fork_ps.recorded_preset.empty() ? std::nullopt : std::optional<std::string>(fork_ps.recorded_preset);
-      self->active_session_preset_id_ =
-          fork_ps.recorded_preset.empty() ? self->defaultAgentPreset() : fork_ps.recorded_preset;
-      self->active_session_preset_selectable_ = fork_ps.selectable;
-      self->restoreSessionDraft(forked.row.id);
-      self->composer_caret_pos_ = 0;
-      self->requestComposerCaretAt(0);
-      self->active_side_conversation_ids_.clear();
-      self->active_subagent_lineage_ = SubagentLineageView{};
-      self->user_collapsed_overrides_.clear();
-      self->last_esc_stop_ms_ = 0;
-      ++self->session_switch_seq_;
-      self->dock_state_.switchSession(self->active_session_id_, self->active_workspace_w_);
-      self->staged_preset_id_.reset();
-      self->staged_preset_introduce_ = false;
-      self->staged_team_mode_.reset();
-      self->pending_team_disable_session_id_.reset();
-      if (!self->isPlanModeAllowed()) self->plan_mode_ = false;
+    self->postUi([self,
+                  parent_id = std::move(req.parent_id),
+                  origin_nav_seq,
+                  origin_page,
+                  forked = std::move(res.value()),
+                  in_flight_guard = std::move(in_flight_guard)]() mutable {
+      in_flight_guard.reset();
       const std::string forked_id = forked.row.id;
       const std::string forked_cwd = forked.row.cwd;
+      const std::wstring forked_title = forked.row.title;
+      // 若源会话为隐藏子会话（subagent / side），沿父链追溯到可见根会话，确保分支归属同一工作区并紧邻插入
+      std::string anchor_parent_id = parent_id;
+      std::string attach_cwd = forked_cwd;
+      for (int depth = 0; depth < 16 && !anchor_parent_id.empty(); ++depth) {
+        auto pit = std::find_if(self->sessions_.begin(), self->sessions_.end(),
+                                [&](const SessionListRow& r) { return r.id == anchor_parent_id; });
+        if (pit == self->sessions_.end()) break;
+        if (!compat::isHiddenChildOrigin(pit->origin)) {
+          // 若子代理在 worktree 等派生目录导致自身 cwd 未命中已登记工作区，则附着到根会话所属工作区
+          if (!pit->cwd.empty()) {
+            const std::string fkey = normalizeWorkspacePathKey(attach_cwd);
+            const bool direct_hit =
+                !fkey.empty() &&
+                std::any_of(self->known_workspaces_.begin(), self->known_workspaces_.end(),
+                            [&](const compat::WorkspaceRecord& rec) {
+                              return normalizeWorkspacePathKey(rec.path) == fkey;
+                            });
+            if (!direct_hit) attach_cwd = pit->cwd;
+          }
+          break;
+        }
+        if (pit->parent_session_id.empty()) break;
+        anchor_parent_id = pit->parent_session_id;
+      }
       self->upsertSessionRow(std::move(forked.row), true);
-      self->attachSessionToWorkspace(forked_id, forked_cwd);
+      self->attachSessionToWorkspace(forked_id, attach_cwd, anchor_parent_id);
+      self->placeForkedSessionInManualOrders(forked_id, anchor_parent_id);
       self->workspace_initial_scan_done_ = true;
       self->rebuildWorkspaceGroups(self->known_workspaces_);
-      self->rebuildDisplayItemsFromEvents(forked.seed_events);
-      self->showSidebarToast(std::wstring(self->tr(L"已创建新分支会话", L"Branched session created")),
-                             ToastTone::Success);
+
+      // 仅当后台拷贝期间未发生任何新的同步导航切换时，统一委托 selectSession 切入新分支
+      if (self->navigation_intent_seq_ == origin_nav_seq && self->active_page_ == origin_page) {
+        self->selectSession(forked_id);
+        self->showSidebarToast(
+            std::wstring(self->tr(L"已在新对话中创建分支", L"Branched into a new conversation")),
+            ToastTone::Success);
+      } else {
+        const std::wstring tip =
+            self->isEnglish()
+                ? (L"Branched conversation created: " + forked_title)
+                : (L"已创建分支会话「" + forked_title + L"」");
+        self->showSidebarToast(tip, ToastTone::Success);
+      }
     }, el::PostScope::Recompose);
   });
 }

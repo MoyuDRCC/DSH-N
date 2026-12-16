@@ -1356,7 +1356,10 @@ std::optional<AppController::SessionScrollMemory> AppController::savedSessionScr
 }
 
 void AppController::setActivePage(MainPage page) {
-  if (active_page_ != page && page != MainPage::Chat) session_panel_overlay_open_ = false;
+  if (active_page_ != page) {
+    ++navigation_intent_seq_;
+    if (page != MainPage::Chat) session_panel_overlay_open_ = false;
+  }
   active_page_ = page;
   if (page != MainPage::PluginPage) active_plugin_page_id_.clear();
   publishHostEvent("active_page_changed", buildActivePageJson());
@@ -1410,6 +1413,7 @@ void AppController::setSettingsSection(SettingsSection section) {
 void AppController::openPluginsPage(std::string focus_plugin_id) {
   // 关闭设置弹窗并切换到主界面插件管理页
   settings_open_ = false;
+  ++navigation_intent_seq_;
   active_page_ = MainPage::Plugins;
   active_plugin_page_id_.clear();
   pending_focus_plugin_id_ = std::move(focus_plugin_id);

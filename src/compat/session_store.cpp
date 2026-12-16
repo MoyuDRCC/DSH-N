@@ -246,6 +246,71 @@ Result<void> SessionWriteHandle::appendEvents(const std::vector<SessionEvent>& e
   return Result<void>::success();
 }
 
+Result<void> SessionWriteHandle::appendEventsChunked(std::span<const SessionEvent> events) {
+  if (!valid()) {
+    return Error::make(ErrorDomain::LockContention, "WRITE_HANDLE_CLOSED",
+                       "Session write handle is closed");
+  }
+  if (events.empty()) return Result<void>::success();
+
+  constexpr size_t kSoftFrameBytes = 32u * 1024u;
+  constexpr size_t kHardFrameBytes = 128u * 1024u;
+  constexpr size_t kHardFrameEvents = 128u;
+
+  SessionSeq expected = next_seq_;
+  std::string out_blob;
+  std::string frame_plain;
+  frame_plain.reserve(kSoftFrameBytes + 4096u);
+  size_t frame_events = 0;
+
+  auto flushFrame = [&]() -> Result<void> {
+    if (frame_plain.empty()) return Result<void>::success();
+    if (compression_ == LogCompression::Zstd) {
+      auto zframe = compressZstdFrame(frame_plain);
+      if (!zframe) return zframe.error();
+      out_blob.append(zframe.value());
+    } else {
+      out_blob.append(frame_plain);
+    }
+    frame_plain.clear();
+    frame_events = 0;
+    return Result<void>::success();
+  };
+
+  for (size_t i = 0; i < events.size(); ++i) {
+    const auto& ev = events[i];
+    if (ev.seq != expected) {
+      return Error::make(ErrorDomain::Format, "NON_CONTIGUOUS_SEQ",
+                         "Expected seq " + std::to_string(expected) +
+                             " but got " + std::to_string(ev.seq));
+    }
+    if (isSurfaceEventType(ev.type) && std::holds_alternative<std::monostate>(ev.surface_op)) {
+      return Error::make(ErrorDomain::Format, "MISSING_SURFACE_OP",
+                         "Surface event missing surfaceOp: " + ev.type);
+    }
+    frame_plain.append(SessionStore::serializeEvent(ev).dump());
+    frame_plain.push_back('\n');
+    ++expected;
+    ++frame_events;
+
+    const bool at_boundary = (ev.type == "turn/end" || ev.type == "session/end-seed");
+    const bool should_cut =
+        (at_boundary && frame_plain.size() >= kSoftFrameBytes) ||
+        frame_plain.size() >= kHardFrameBytes ||
+        frame_events >= kHardFrameEvents ||
+        (i + 1 == events.size());
+    if (should_cut) {
+      if (auto fr = flushFrame(); !fr) return fr.error();
+    }
+  }
+
+  if (auto wr = appendBytesDurable(log_path_, out_blob); !wr) {
+    return wr.error();
+  }
+  next_seq_ = expected;
+  return Result<void>::success();
+}
+
 SessionStore::SessionStore(std::filesystem::path sessions_root, LogCompression default_compression)
     : root_(std::move(sessions_root)), compression_(default_compression) {}
 
@@ -688,8 +753,14 @@ Result<std::shared_ptr<SessionLogIndex>> SessionStore::scanSessionIndexed(
     }
     env.seq = expected_seq;
 
-    if (env.type == "session/end-seed" && env.data_raw.find("\"inherited\":true") != std::string_view::npos) {
-      index->inherited_event_count = expected_seq;
+    if (env.type == "session/end-seed") {
+      // 仅对极少数 session/end-seed 事件解析 JSON，准确识别带空白格式的 inherited:true
+      auto parsed_seed = parseEventLine(line, index->source_version);
+      if (parsed_seed && parsed_seed.value().data.is_object() &&
+          parsed_seed.value().data.value("inherited", false)) {
+        index->inherited_event_count = expected_seq;
+        index->latest_inherited_seed_seq = expected_seq;
+      }
     }
 
     // 同步维护轮次边界表（含紧邻前导轮间事件，如压缩检查点，确保按轮范围加载不丢边界节点）

@@ -600,14 +600,18 @@ Result<std::vector<compat::SessionEvent>> AppController::loadSessionEventsSnapsh
   return Error::make(ErrorDomain::Io, "SESSION_NOT_FOUND", "Session log path not found");
 }
 
-void AppController::loadSessionEventsSnapshotAsync(
+void AppController::loadDockSessionProjectionAsync(
     std::string session_id,
-    std::function<void(Result<std::vector<compat::SessionEvent>>)> on_done) {
+    bool session_live,
+    std::function<void(Result<ProjectedSessionView>)> on_done) {
   if (!on_done) return;
   if (session_id.empty()) {
-    on_done(Error::make(ErrorDomain::Format, "EMPTY_SESSION_ID", "Session id is empty"));
+    on_done(Error::make(ErrorDomain::Io, "SESSION_NOT_FOUND", "Empty session id"));
     return;
   }
+  const std::string origin = resolveSessionOriginForId(session_id);
+  const auto hdr_preset = resolveHeaderPresetForId(session_id);
+  std::string ws_utf8 = utf::wideToUtf8(active_workspace_w_);
   std::filesystem::path log_path;
   if (session_id == active_session_id_ && !active_log_path_.empty()) {
     log_path = active_log_path_;
@@ -615,6 +619,7 @@ void AppController::loadSessionEventsSnapshotAsync(
     for (const auto& s : sessions_) {
       if (s.id == session_id) {
         log_path = s.log_path;
+        if (!s.cwd.empty()) ws_utf8 = s.cwd;
         break;
       }
     }
@@ -624,6 +629,23 @@ void AppController::loadSessionEventsSnapshotAsync(
     live = findLiveAgentFor(session_id);
     if (live && !live->logPath().empty()) log_path = live->logPath();
   }
+
+  auto buildOpts = [this, &session_id, &ws_utf8, &origin, &hdr_preset, session_live]() {
+    const auto prefs = liveProjectionPrefs();
+    SessionViewProjector::Options popts;
+    popts.session_id = session_id;
+    popts.workspace_utf8 = ws_utf8;
+    popts.session_origin = origin;
+    popts.initial_header_preset = hdr_preset.value_or("");
+    popts.step_display_mode = prefs.step_display_mode;
+    popts.step_collapse_timing = prefs.step_collapse_timing;
+    popts.folded_replies = prefs.folded_replies;
+    popts.english = prefs.english;
+    popts.session_live = session_live;
+    popts.include_trajectory = false;
+    popts.tools = tools_.get();
+    return popts;
+  };
   auto detectContinuable = [](const std::vector<compat::SessionEvent>& evs) -> std::optional<bool> {
     for (const auto& ev : evs) {
       if (ev.type == "subagent/descriptor" && ev.data.is_object()) {
@@ -634,32 +656,61 @@ void AppController::loadSessionEventsSnapshotAsync(
     }
     return std::nullopt;
   };
+
   if (!log_path.empty() && session_store_) {
+    auto popts = buildOpts();
+    // Dock 嵌入式视图使用有界尾窗索引加载，避免数百轮大历史会话全量解压与无界 DOM 渲染卡顿
+    popts.max_materialized_turns = 16;
+    popts.short_session_max_turns = 16;
     auto self = shared_from_this();
-    pool_.submit([self, session_id, log_path, detectContinuable, cb = std::move(on_done)]() mutable {
-      auto loaded = self->session_store_->readSession(log_path);
+    pool_.submit([self, session_id, log_path, popts = std::move(popts),
+                  cb = std::move(on_done)]() mutable {
+      auto indexed = SessionViewProjector::projectIndexedLogFile(*self->session_store_, log_path, std::move(popts));
       std::optional<bool> cont;
-      if (loaded) cont = detectContinuable(loaded.value().events);
-      Result<std::vector<compat::SessionEvent>> res =
-          loaded ? Result<std::vector<compat::SessionEvent>>(std::move(loaded.value().events))
-                 : Result<std::vector<compat::SessionEvent>>(loaded.error());
-      self->postUi([self, session_id, cont, cb = std::move(cb), res = std::move(res)]() mutable {
+      if (indexed && compat::isSubagentOrigin(indexed.value().index->header.origin)) {
+        // 子代理会话日志通常较小，按需快速探测 continuable 属性
+        (void)self->session_store_->scanSession(log_path, [&](compat::SessionEvent&& ev) {
+          if (ev.type == "subagent/descriptor" && ev.data.is_object()) {
+            const std::string mode = ev.data.value("mode", std::string{});
+            if (mode == "continuable") {
+              cont = true;
+              return false;
+            }
+            if (!mode.empty()) {
+              cont = false;
+              return false;
+            }
+          }
+          return true;
+        });
+      }
+      Result<ProjectedSessionView> out =
+          indexed ? Result<ProjectedSessionView>(std::move(indexed.value().view))
+                  : Result<ProjectedSessionView>(indexed.error());
+      self->postUi([self, session_id, cont, cb = std::move(cb), out = std::move(out)]() mutable {
         if (cont.has_value()) self->subagent_continuable_cache_[session_id] = *cont;
-        cb(std::move(res));
+        cb(std::move(out));
       }, el::PostScope::Recompose);
     });
     return;
   }
   if (live) {
-    // 投递到后台线程池执行快照读取，避免在 UI 线程同步扫描磁盘或重入回调
+    auto popts = buildOpts();
     auto self = shared_from_this();
-    pool_.submit([self, session_id, live = std::move(live), detectContinuable, cb = std::move(on_done)]() mutable {
-      auto res = live->tryEventsSnapshot();
+    pool_.submit([self, session_id, live = std::move(live), popts = std::move(popts),
+                  detectContinuable, cb = std::move(on_done)]() mutable {
+      auto evs = live->tryEventsSnapshot();
       std::optional<bool> cont;
-      if (res) cont = detectContinuable(res.value());
-      self->postUi([self, session_id, cont, cb = std::move(cb), res = std::move(res)]() mutable {
+      Result<ProjectedSessionView> out =
+          evs ? [&]() {
+            cont = detectContinuable(evs.value());
+            return Result<ProjectedSessionView>(
+                SessionViewProjector::projectEvents(evs.value(), std::move(popts)));
+          }()
+              : Result<ProjectedSessionView>(evs.error());
+      self->postUi([self, session_id, cont, cb = std::move(cb), out = std::move(out)]() mutable {
         if (cont.has_value()) self->subagent_continuable_cache_[session_id] = *cont;
-        cb(std::move(res));
+        cb(std::move(out));
       }, el::PostScope::Recompose);
     });
     return;

@@ -11,6 +11,27 @@ struct ClickTooltipState {
   bool pointer_inside = false;
   bool focus_inside = false;
   uint64_t hover_token = 0;
+  bool counted_open = false;
+  std::shared_ptr<int> counter;
+
+  void syncOpenCount(bool open, const std::shared_ptr<int>& next_counter) noexcept {
+    if (counter != next_counter) {
+      if (counted_open && counter && *counter > 0) --(*counter);
+      counter = next_counter;
+      counted_open = false;
+    }
+    if (open && !counted_open) {
+      if (counter) ++(*counter);
+      counted_open = true;
+    } else if (!open && counted_open) {
+      if (counter && *counter > 0) --(*counter);
+      counted_open = false;
+    }
+  }
+
+  ~ClickTooltipState() {
+    if (counted_open && counter && *counter > 0) --(*counter);
+  }
 };
 
 bool isAnchorWithinWindow(const el::Rect& r) noexcept {
@@ -77,6 +98,7 @@ void renderDshRichTooltip(std::wstring_view tip_text,
     wrap.layout = el::LayoutKind::Stack;
     wrap.capture = true;
     wrap.hitTestable = true;
+    wrap.focusable = true;
     const int delay_ms = opts.delay_ms;
     wrap.onEvent = [tracker, hover_open, pinned, delay_ms](el::Event& ev) mutable -> bool {
       switch (ev.type) {
@@ -165,6 +187,14 @@ void renderDshRichTooltip(std::wstring_view tip_text,
     }
 
     const bool open = has_anchor && (is_pinned || is_hover);
+    tracker->syncOpenCount(open, opts.open_counter);
+    auto last_reported_open = el::ui::UseState<bool>(false);
+    if (opts.on_open_change && last_reported_open.peek() != open) {
+      last_reported_open.mutate() = open;
+      // 延后到微任务通知宿主状态变化，避免在当前 compose 内同步触发二次整树重绘
+      auto cb = opts.on_open_change;
+      el::postDelayed(0.0, [cb = std::move(cb), open]() { cb(open); });
+    }
     el::ui::PopoverProps pop;
     pop.open = &open;
     pop.placement = opts.placement;

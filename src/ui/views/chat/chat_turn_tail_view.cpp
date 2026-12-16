@@ -8,6 +8,7 @@
 #include "ui/theme/dsh_icons.h"
 #include "ui/views/chat/action_card_view.h"
 #include "ui/views/chat/chat_views.h"
+#include "ui/widgets/dsh_tooltip.h"
 #include "ui/widgets/view_common.h"
 
 #include <algorithm>
@@ -105,8 +106,10 @@ void renderTurnTailItem(const std::shared_ptr<AppController>& ctrl,
   const float ic_sz = 16.f + delta;
   auto tail_hover = el::ui::UseState(false);
   auto usage_open = el::ui::UseState(false);
+  auto branch_tip_open = el::ui::UseState(false);
+  const auto stream_ctx = el::ui::UseContext<ChatStreamRefContext>();
 
-  const bool hot = tail_hover.get() || usage_open.get();
+  const bool hot = tail_hover.get() || usage_open.get() || branch_tip_open.get();
   const float row_target_alpha = (item.is_final_turn || hot) ? 1.f : 0.f;
 
   el::ui::Column(
@@ -249,18 +252,19 @@ void renderTurnTailItem(const std::shared_ptr<AppController>& ctrl,
           });
         }
 
-        // 收集本轮全部助手消息中含有的推荐卡片（不覆盖较早一段助手消息的 action-card）
+        // 收集本轮全部定稿助手消息中含有的推荐卡片（排除中断残片，对齐原版 closing === null 隐藏操作栏）
         std::vector<const ChatDisplayItem*> action_assts;
         bool has_asst_reply = item.has_asst_reply;
         for (const auto& it : ctrl->activeItems()) {
           if (it.turn != item.turn || it.kind != ChatDisplayItem::Kind::Assistant || it.body.empty()) continue;
-          has_asst_reply = true;
-          if (!it.interrupted &&
-              (it.body.find(L"```") != std::wstring::npos || it.body.find(L"~~~") != std::wstring::npos) &&
-              containsInsensitiveW(it.body, L"action-card")) {
-            const auto probe = plugin::extractActionCardFences(utf::wideToUtf8(it.body), "probe", false);
-            if (!probe.proposals.empty()) {
-              action_assts.push_back(&it);
+          if (!it.interrupted) {
+            has_asst_reply = true;
+            if ((it.body.find(L"```") != std::wstring::npos || it.body.find(L"~~~") != std::wstring::npos) &&
+                containsInsensitiveW(it.body, L"action-card")) {
+              const auto probe = plugin::extractActionCardFences(utf::wideToUtf8(it.body), "probe", false);
+              if (!probe.proposals.empty()) {
+                action_assts.push_back(&it);
+              }
             }
           }
         }
@@ -341,30 +345,49 @@ void renderTurnTailItem(const std::shared_ptr<AppController>& ctrl,
                 }
               });
 
-              // 对齐原版 TurnTailNodeView：仅在正文收尾无后续工具/错误时允许分叉；不因后续新轮次运行禁用历史已完成轮次
-              const bool can_fork = item.can_fork_turn && !ctrl->activeSessionId().empty();
+              // 对齐原版 TurnTailNodeView：仅在会话允许分叉时显示入口；仅正式结束且以非空正文收尾的轮次可点击
+              const bool fork_allowed = ctrl->canForkSession(ctrl->activeSessionId());
+              const bool can_fork = item.can_fork_turn;
               el::ui::Key(0xD527u, [&]() {
-                renderDshTooltip(
-                    can_fork ? ctrl->tr(L"从此轮次分叉新会话", L"Fork session from this turn")
-                             : ctrl->tr(L"仅可从已完成轮次的最后一条消息分支",
-                                        L"Can only fork from the last message of a completed turn"),
-                    el::Placement::BelowCenter,
-                    [&]() {
-                      if (can_fork) {
+                if (!fork_allowed) return;
+                if (can_fork) {
+                  if (branch_tip_open.peek()) branch_tip_open.set(false);
+                  renderDshTooltip(
+                      ctrl->tr(L"在新对话中分支", L"Branch into a new conversation"),
+                      el::Placement::BelowCenter,
+                      [&]() {
                         renderSmallIconBtn(
                             btn_sz,
                             [&]() { renderDshIcon(DshIcon::GitFork, ic_sz, pal.text_tertiary); },
-                            [ctrl, seq = item.end_seq, t = item.turn]() {
-                              ctrl->forkSessionAtSeq(seq > 0 ? seq : UINT64_MAX, t);
+                            [ctrl, seq = item.end_seq]() {
+                              ctrl->forkSessionAtSeq(seq);
                             });
-                      } else {
+                      },
+                      {}, 350);
+                } else {
+                  DshRichTooltipOpts tip_opts;
+                  tip_opts.placement = el::Placement::BelowCenter;
+                  tip_opts.delay_ms = 350;
+                  tip_opts.open_on_click = true;
+                  tip_opts.dismiss_epoch = stream_ctx.scroll_dismiss_epoch;
+                  tip_opts.open_counter = stream_ctx.open_click_tooltips;
+                  tip_opts.on_open_change = [branch_tip_open](bool open) mutable {
+                    if (branch_tip_open.valid() && branch_tip_open.peek() != open) {
+                      branch_tip_open.set(open);
+                    }
+                  };
+                  renderDshRichTooltip(
+                      ctrl->tr(L"仅可从已完成轮次的最后一条消息分支",
+                               L"Available only on the last message of a completed turn"),
+                      tip_opts,
+                      [&]() {
                         el::ui::Box(
                             el::Mod().fixedWidth(btn_sz).fixedHeight(btn_sz).opacity(0.4f)
+                                .cursorShape(el::CursorShape::Arrow)
                                 .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
                             [&]() { renderDshIcon(DshIcon::GitFork, ic_sz, pal.text_tertiary); });
-                      }
-                    },
-                    {}, 350);
+                      });
+                }
               });
 
               el::ui::Key(0xD526u, [&]() {

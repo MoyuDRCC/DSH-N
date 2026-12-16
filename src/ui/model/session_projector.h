@@ -65,6 +65,7 @@ public:
     std::string session_id;
     std::string session_origin;         // SessionHeader.origin（rewind 隐藏继承分隔线）
     std::string initial_header_preset;  // SessionHeader.agent_preset（空表示未在头记录预设）
+    std::optional<uint64_t> latest_inherited_seed_seq;  // 仅在该位点发射唯一继承历史分隔线（跨分页不重复）
   };
 
   SessionViewProjector();
@@ -153,6 +154,7 @@ private:
   struct TurnAccumulator {
     uint64_t start_seq = 0;
     uint64_t last_seq = 0;
+    std::optional<uint64_t> turn_end_seq;  // 仅在收到正式 turn/end 时记录，供按轮精确分支
     int64_t start_ms = 0;
     int64_t end_ms = 0;
     bool has_human_opener = false;

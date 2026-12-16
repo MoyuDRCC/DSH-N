@@ -118,7 +118,7 @@ SessionHeaderMenuData buildSessionHeaderMenu(const std::shared_ptr<AppController
             is_unread ? DshIcon::MailRead : DshIcon::MailUnread);
   }
   pushCtx(L"fork", std::wstring(ctrl->tr(L"分叉会话", L"Fork session")), DshIcon::GitFork,
-          false, false, false, formatShortcutDisplay(ctrl->config(), "session.fork"));
+          !ctrl->canForkSession(sid), false, false, formatShortcutDisplay(ctrl->config(), "session.fork"));
   pushCtx(L"copy_id", std::wstring(ctrl->tr(L"复制 Session ID", L"Copy Session ID")),
           DshIcon::Copy, sid.empty(), true, false);
   pushCtx(L"open_in", std::wstring(ctrl->tr(L"在应用中打开", L"Open in")), DshIcon::ExternalLink,
@@ -557,7 +557,8 @@ void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
           (static_cast<uint64_t>(cur_meta.unread) << 1) |
           (static_cast<uint64_t>(cur_meta.archived) << 2) |
           (static_cast<uint64_t>(ctrl->activeItems().empty()) << 3) |
-          (static_cast<uint64_t>(ctrl->isEnglish()) << 4));
+          (static_cast<uint64_t>(ctrl->isEnglish()) << 4) |
+          (static_cast<uint64_t>(ctrl->canForkSession(cur_meta.sid)) << 5));
   mixMenu(std::hash<std::wstring>{}(formatShortcutDisplay(ctrl->config(), "session.rename")));
   mixMenu(std::hash<std::wstring>{}(formatShortcutDisplay(ctrl->config(), "session.fork")));
   mixMenu(std::hash<std::wstring>{}(formatShortcutDisplay(ctrl->config(), "session.archive")));

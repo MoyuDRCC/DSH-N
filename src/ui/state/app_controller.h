@@ -60,6 +60,7 @@ class ConnectorsController;
 class CuaPipController;
 class MarkdownImageCache;
 struct ScheduleDraftStore;
+enum class ForkCutMode : uint8_t;
 
 // DSH-N 原生桌面顶层应用协调器（会话路由、Agent 执行调度与跨模块状态协调）
 class AppController : public std::enable_shared_from_this<AppController>,
@@ -735,9 +736,11 @@ public:
   void copyImageToClipboard(std::wstring_view image_path);
   void saveImageAsDialog(std::wstring_view src_path);
   Result<std::vector<compat::SessionEvent>> loadSessionEventsSnapshot(std::string_view session_id) const;
-  void loadSessionEventsSnapshotAsync(
+  // 后台线程池直接完成 Dock 嵌入会话投影，避免大历史会话在 UI 主线程同步投影卡顿
+  void loadDockSessionProjectionAsync(
       std::string session_id,
-      std::function<void(Result<std::vector<compat::SessionEvent>>)> on_done);
+      bool session_live,
+      std::function<void(Result<ProjectedSessionView>)> on_done);
   // 按需懒加载单条轨迹行的正文/输入输出与原始 JSON（避免全量驻留数十 MB 轨迹检查器字符串）
   void loadTrajectoryInspectorDetailAsync(
       uint64_t seq,
@@ -782,9 +785,12 @@ public:
   void setRenameModalOpen(bool open);
   void openRenameForSession(const std::string& session_id);
   void renameActiveSession(std::wstring new_title);
+  bool canForkSession(std::string_view session_id) const noexcept;
+  bool canForkSession(const SessionListRow& row) const noexcept;
   void forkActiveSession();
   void forkSessionById(const std::string& session_id);
-  void forkSessionAtSeq(uint64_t end_seq, int turn_num = 0);
+  void forkSessionAtSeq(uint64_t end_seq);
+  void forkSessionAtSeqFor(const std::string& session_id, uint64_t end_seq);
   void forkSideSession(std::string initial_prompt = {}, el::dock::PaneId target_pane = {});
   void insertSidechatQuoteToMain(std::wstring quote_text);
   void notifySidechatUsageIfNeeded(const std::string& sid);
@@ -1233,14 +1239,20 @@ private:
   void hydrateColdSessionTitlesAsync();
   void runSessionContentSearchAsync(uint64_t search_gen, std::wstring query_w);
   void refreshSubagentLineageAsync(const std::string& session_id);
-  void forkSessionFromLog(std::string parent_id,
-                          std::filesystem::path src_log_path,
-                          std::string cwd_utf8,
-                          std::wstring base_title,
-                          uint64_t end_seq,
-                          int turn_num);
+  struct ForkSourceInfo {
+    std::string id;
+    std::filesystem::path log_path;
+    std::wstring base_title;
+  };
+  std::optional<ForkSourceInfo> resolveForkSource(const std::string& session_id) const;
+  std::unordered_set<std::wstring> collectTakenSessionTitles() const;
+  void syncForkedSessionSummary(const SessionListRow& row) const;
+  void forkSessionFromLog(ForkSourceInfo src, ForkCutMode cut_mode, uint64_t target_seq);
+  void placeForkedSessionInManualOrders(const std::string& child_id, const std::string& source_id);
   void upsertSessionRow(SessionListRow row, bool move_to_front = true);
-  void attachSessionToWorkspace(const std::string& session_id, const std::string& cwd);
+  void attachSessionToWorkspace(const std::string& session_id,
+                                const std::string& cwd,
+                                std::string_view insert_before_session_id = {});
   void rebuildWorkspaceGroups(const std::vector<compat::WorkspaceRecord>& known_workspaces);
   void rebuildModelAndEffortOptions();
   void syncScheduledItemsFromService();
@@ -1586,6 +1598,7 @@ private:
   uint64_t applied_projection_epoch_ = 0;
   uint64_t chat_view_generation_ = 1;
   uint64_t session_switch_seq_ = 1;
+  uint64_t navigation_intent_seq_ = 1;  // 同步导航意图序号（在切会话/新建/切页入口即递增，供异步分支防抢占）
   uint64_t composer_focus_request_seq_ = 0;
   int composer_caret_pos_ = -1;
   uint64_t composer_caret_seq_ = 0;
@@ -1683,6 +1696,7 @@ private:
   };
   std::shared_ptr<StrandUpdateFields> strand_update_fields_ = std::make_shared<StrandUpdateFields>();
   bool update_install_locked_ = false;
+  std::shared_ptr<std::atomic<bool>> fork_in_flight_ = std::make_shared<std::atomic<bool>>(false);
   uint64_t update_prompt_check_seq_ = 0;
   uint64_t update_prompt_check_token_ = 0;
   bool update_prompt_after_download_ = false;

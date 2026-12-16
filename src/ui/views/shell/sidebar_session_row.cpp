@@ -220,7 +220,7 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                             frame_ctx.sc_toggle_read});
     }
     row_specs->push_back({L"fork", std::wstring(ctrl->tr(L"分叉会话", L"Fork session")), DshIcon::GitFork,
-                          false, false, frame_ctx.sc_fork});
+                          false, false, frame_ctx.sc_fork, !ctrl->canForkSession(row)});
     row_specs->push_back({L"copy_id", std::wstring(ctrl->tr(L"复制 Session ID", L"Copy Session ID")),
                           DshIcon::Copy, true, false, {}});
     if (sess_plugin_menus && !sess_plugin_menus->empty()) {

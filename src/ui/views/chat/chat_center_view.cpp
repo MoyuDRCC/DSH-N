@@ -571,10 +571,15 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
                   : 0.f;
 
           auto stream_box_ref = el::ui::UseState<el::NodeRef>(el::NodeRef{});
+          auto scroll_dismiss_epoch = el::ui::UseState<uint64_t>(0u);
+          auto last_dismiss_scroll_off = el::ui::UseState<float>(0.f);
+          auto open_click_tooltips = el::ui::UseMemo<std::shared_ptr<int>>(
+              0xD577ULL ^ ctrl->sessionSwitchSeq(), []() { return std::make_shared<int>(0); });
+          const uint64_t cur_dismiss_epoch = scroll_dismiss_epoch.get();
 
           // 停靠态与覆盖态会话面板、延迟骨架屏与错误提示均内置于同一 Stack，切换期绝不改变视口高度
           stream_box_ref.mutate() = el::ui::Stack(el::Mod().fillMaxWidth().growWeight(1.f).clipContent(), [&]() {
-            el::ui::Provide(ChatStreamRefContext{stream_box_ref.peek()}, [&]() {
+            el::ui::Provide(ChatStreamRefContext{stream_box_ref.peek(), cur_dismiss_epoch, open_click_tooltips}, [&]() {
             el::ui::VirtualListProps cvl;
             cvl.itemCount = total_vrows;
             cvl.dataVersion = ctrl->chatViewGeneration();
@@ -587,7 +592,16 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
             cvl.stickSmoothingMs = 68.f;
             cvl.stickThreshold = 25.f;
             cvl.scrollbarGutter = el::ScrollbarGutter::Stable;
-            cvl.onScroll = [ctrl, chat_vl](float next_off) mutable {
+            cvl.onScroll = [ctrl, chat_vl, scroll_dismiss_epoch, last_dismiss_scroll_off,
+                            open_click_tooltips](float next_off) mutable {
+              // 仅存在已打开的点击态 Tooltip 且发生实际位移时递推 dismiss_epoch，常态滚动零重组开销
+              if (open_click_tooltips && *open_click_tooltips > 0 &&
+                  std::fabs(next_off - last_dismiss_scroll_off.peek()) > 0.5f) {
+                last_dismiss_scroll_off.mutate() = next_off;
+                scroll_dismiss_epoch.set(scroll_dismiss_epoch.peek() + 1u);
+              } else {
+                last_dismiss_scroll_off.mutate() = next_off;
+              }
               // 仅在用户主动向上滚动进入顶部预取带（<= min(720px, maxScroll * 40%)）或顶到 0 时静默按页加载，
               // 直接挂载在非受控滚动回调上，彻底消除 overscan / 高卡片区间内 onVisibleRange 不触发的盲区
               if (chat_vl->suppress_prefetch_scroll || !chat_vl->has_api ||
@@ -777,8 +791,9 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
                 break;
               }
             }
+            const bool can_fork_active = ctrl->canForkSession(ctrl->activeSessionId());
             cvl.item = [ctrl, visible_indices, header_rows, total_vrows, has_streaming_tail, pal, content_w,
-                        pane_w, panel_end_inset, last_user_id](size_t v_idx) {
+                        pane_w, panel_end_inset, last_user_id, cur_dismiss_epoch, can_fork_active](size_t v_idx) {
               // 历史滑动窗口顶部展开条：允许按批或全量展开更早轮次，且由 VirtualList 同帧锚定防跳动
               if (header_rows > 0 && v_idx == 0) {
                 const int unloaded = ctrl->unloadedTurnCount();
@@ -995,7 +1010,9 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
                       (static_cast<uint64_t>(ctrl->isActionCardNoticeDismissed()) << 6) |
                       (static_cast<uint64_t>(ctrl->isActiveWorkspaceRemote()) << 7) |
                       (static_cast<uint64_t>(ctrl->activeSubagentLineage().is_subagent) << 8) |
-                      (static_cast<uint64_t>(ctrl->focusedChatNodeId() == item.stable_id) << 9));
+                      (static_cast<uint64_t>(ctrl->focusedChatNodeId() == item.stable_id) << 9) |
+                      (static_cast<uint64_t>(can_fork_active) << 10));
+                  mix(cur_dismiss_epoch);
                   mix((static_cast<uint64_t>(pal.bg_canvas.argb) << 32) | static_cast<uint64_t>(pal.accent.argb));
                   mix(static_cast<uint64_t>(pal.text_primary.argb));
                   mix(std::hash<std::string>{}(cfg.step_display_mode));

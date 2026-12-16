@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,6 +41,7 @@ struct SessionLogIndex {
   uint64_t event_count = 0;
   uint64_t committed_event_count = 0;
   uint64_t inherited_event_count = 0;
+  std::optional<uint64_t> latest_inherited_seed_seq;  // 全日志最后一条 inherited:true 的 session/end-seed 位点
   size_t committed_bytes = 0;
   bool had_torn_tail = false;
   std::vector<ZstdFrameSpan> frames;
@@ -91,6 +93,8 @@ public:
 
   // 校验 seq 连续性并以多帧带校验和 Zstd 原子追加到日志
   Result<void> appendEvents(const std::vector<SessionEvent>& events);
+  // 将大批量种子事件在内存中按轮次/字节预算压缩为多个独立 Zstd 帧后单次持久化刷盘，兼顾 O(页) 随机读与写盘吞吐
+  Result<void> appendEventsChunked(std::span<const SessionEvent> events);
 
   void close() noexcept { lease_.release(); }
 
