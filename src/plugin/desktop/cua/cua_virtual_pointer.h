@@ -1,5 +1,7 @@
 #pragma once
 
+#include "plugin/services/cua_service.h"
+
 #include <cstdint>
 #include <memory>
 #include <stop_token>
@@ -54,6 +56,9 @@ public:
 
   // 释放指定会话的指针归属（若无其他会话持有则触发 1.0s 淡出或减动即刻隐藏）
   void clearSession(std::string_view session_id);
+
+  // 查询投屏画布所需的虚拟指针归一化快照（若目标句柄不匹配或已淡出/隐藏则返回 visible=false）
+  CuaCastPointerSnapshot queryCastPointer(uintptr_t target_hwnd) const;
 
   void fadeOut();
   void hideImmediate();

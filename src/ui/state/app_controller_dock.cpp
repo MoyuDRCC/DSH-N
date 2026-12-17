@@ -649,7 +649,7 @@ void AppController::loadDockSessionProjectionAsync(
   auto detectContinuable = [](const std::vector<compat::SessionEvent>& evs) -> std::optional<bool> {
     for (const auto& ev : evs) {
       if (ev.type == "subagent/descriptor" && ev.data.is_object()) {
-        const std::string mode = ev.data.value("mode", std::string{});
+        const std::string mode = safeJsonStr(ev.data, "mode");
         if (mode == "continuable") return true;
         if (!mode.empty()) return false;
       }
@@ -671,7 +671,7 @@ void AppController::loadDockSessionProjectionAsync(
         // 子代理会话日志通常较小，按需快速探测 continuable 属性
         (void)self->session_store_->scanSession(log_path, [&](compat::SessionEvent&& ev) {
           if (ev.type == "subagent/descriptor" && ev.data.is_object()) {
-            const std::string mode = ev.data.value("mode", std::string{});
+            const std::string mode = safeJsonStr(ev.data, "mode");
             if (mode == "continuable") {
               cont = true;
               return false;

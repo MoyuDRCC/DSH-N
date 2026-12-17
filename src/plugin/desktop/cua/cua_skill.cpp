@@ -3,8 +3,10 @@
 namespace dsh::plugin::cua {
 
 std::string_view builtinComputerUseSkillDescription() noexcept {
-  return "Guidance for acting safely on the user's computer through Computer Use: "
-         "non-UI routes first, working alongside the user, handovers, confirmations, and privacy.";
+  return "MUST read and follow this entire skill before any cua tool call, including capability queries, "
+         "accessibility reads, screenshots, app/window operations, and input actions. Defines rules for "
+         "minimizing disruption, handling failures, obtaining user approval, and protecting privacy. "
+         "If this skill cannot be read, stop before using cua.";
 }
 
 std::string builtinCuaToolGuidance(bool allow_system_input) {
@@ -30,11 +32,12 @@ std::string builtinCuaToolGuidance(bool allow_system_input) {
       "If `hasUnreadableElements` is true, re-read `get_state` or inspect with `screenshot` before concluding a control is absent.\n";
   if (allow_system_input) {
     out +=
-        "3. Visual fallback when UIA is insufficient: call `screenshot(app_handle, window_id)` (captures only that authorized window), then target elements using either `element_id` (with `snapshot_id`), screenshot pixel coordinates `(x, y)`, or `relative: true` (`0..999` thousandths).\n"
-        "4. Foreground & safety rules: input actions (`click`, `drag`, `scroll`, `type_text`, `paste`, `press_key`, `send_key_event`, `toggle_mouse`) require the target window in foreground (`activate` first if needed). Always release any held keys/buttons (`release_held_inputs`). If `USER_RESUMED_REOBSERVE` is returned after user pause, re-run `get_state` or `screenshot` before acting.";
+        "3. Background window-message input (Level 4, default): `mouse_move`, `click`, `toggle_mouse`, `drag`, `type_text`, `paste`, `press_key`, and `send_key_event` default to background window messages (`use_system_input: false`) without taking focus or moving the physical mouse. Target elements via `element_id` (with `snapshot_id`), `screenshot` pixel `(x, y)`, or `relative: true` (`0..999` thousandths).\n"
+        "4. Level 1 system input fallback: pass `use_system_input: true` (or use `scroll`) only when background messages or UIA do not reach the control (e.g. non-client titlebar/chrome, games, or apps ignoring posted messages). Level 1 requires the target window in foreground (`activate` first if needed) and user approval. Always release any held keys/buttons (`release_held_inputs`). If `USER_RESUMED_REOBSERVE` is returned after user pause, re-run `get_state` or `screenshot` before acting.";
   } else {
     out +=
-        "3. Visual observation: `screenshot(app_handle, window_id)` remains available to inspect window content, while system mouse/keyboard input actions (`mouse_move`, `click`, `drag`, `scroll`, `type_text`, `paste`, `press_key`, `send_key_event`, `toggle_mouse`) are disabled.";
+        "3. Background window-message input (Level 4): `mouse_move`, `click`, `toggle_mouse`, `drag`, `type_text`, `paste`, `press_key`, `send_key_event`, and `release_held_inputs` work in the background without moving the physical mouse or taking focus. Target elements via `element_id` (with `snapshot_id`), `screenshot` pixel `(x, y)`, or `relative: true` (`0..999` thousandths).\n"
+        "4. Level 1 system input (`scroll` and `use_system_input: true`) is disabled by user settings; if a control ignores UIA and background window messages, ask the user rather than trying to force system input.";
   }
   return out;
 }

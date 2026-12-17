@@ -452,6 +452,7 @@ void AppController::applyProjectedSessionView(ProjectedSessionView&& view, uint6
     if (!session_live) {
       if ((it.kind == ChatDisplayItem::Kind::ToolCall || it.kind == ChatDisplayItem::Kind::Command) &&
           !it.tool_done) {
+        it.tool_done = true;
         it.interrupted = true;
       }
       if (it.kind == ChatDisplayItem::Kind::ProcessGroup && it.group_live) {
@@ -460,7 +461,10 @@ void AppController::applyProjectedSessionView(ProjectedSessionView&& view, uint6
         needs_idle_reproject = true;
       }
       for (auto& sc : it.sub_calls) {
-        if (sc.running) sc.running = false;
+        if (sc.running) {
+          sc.running = false;
+          sc.interrupted = true;
+        }
       }
     }
   }
@@ -678,6 +682,7 @@ void AppController::applyIncrementalTurnTailView(ProjectedSessionView&& tail_vie
     if (!session_live) {
       if ((it.kind == ChatDisplayItem::Kind::ToolCall || it.kind == ChatDisplayItem::Kind::Command) &&
           !it.tool_done) {
+        it.tool_done = true;
         it.interrupted = true;
       }
       if (it.kind == ChatDisplayItem::Kind::ProcessGroup && it.group_live) {
@@ -685,7 +690,10 @@ void AppController::applyIncrementalTurnTailView(ProjectedSessionView&& tail_vie
         it.group_live_detail.clear();
       }
       for (auto& sc : it.sub_calls) {
-        if (sc.running) sc.running = false;
+        if (sc.running) {
+          sc.running = false;
+          sc.interrupted = true;
+        }
       }
     }
   }
@@ -1107,6 +1115,7 @@ void AppController::prependProjectedHistorySlice(SessionViewProjector::TurnRange
       }
       if ((it.kind == ChatDisplayItem::Kind::ToolCall || it.kind == ChatDisplayItem::Kind::Command) &&
           !it.tool_done) {
+        it.tool_done = true;
         it.interrupted = true;
       }
       if (it.kind == ChatDisplayItem::Kind::ProcessGroup && it.group_live) {
@@ -1114,7 +1123,10 @@ void AppController::prependProjectedHistorySlice(SessionViewProjector::TurnRange
         it.group_live_detail.clear();
       }
       for (auto& sc : it.sub_calls) {
-        if (sc.running) sc.running = false;
+        if (sc.running) {
+          sc.running = false;
+          sc.interrupted = true;
+        }
       }
       if (it.kind == ChatDisplayItem::Kind::TurnProcess ||
           it.kind == ChatDisplayItem::Kind::ProcessGroup) {

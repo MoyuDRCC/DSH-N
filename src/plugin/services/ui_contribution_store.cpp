@@ -1,6 +1,7 @@
 #include "plugin/services/ui_contribution_store.h"
 
 #include "base/time_utils.h"
+#include "base/utf.h"
 #include "compat/locks.h"
 #include "compat/paths.h"
 
@@ -19,6 +20,27 @@ constexpr int64_t kOptimisticTtlMs = 3'000;
 std::string strOr(const nlohmann::json& j, const char* k, std::string_view fallback = {}) {
   auto it = j.find(k);
   return (it != j.end() && it->is_string()) ? it->get<std::string>() : std::string(fallback);
+}
+
+int intOr(const nlohmann::json& j, const char* k, int fallback = 0) noexcept {
+  auto it = j.find(k);
+  return (it != j.end() && it->is_number_integer()) ? it->get<int>() : fallback;
+}
+
+bool boolOr(const nlohmann::json& j, const char* k, bool fallback = false) noexcept {
+  auto it = j.find(k);
+  return (it != j.end() && it->is_boolean()) ? it->get<bool>() : fallback;
+}
+
+uint64_t uint64Or(const nlohmann::json& j, const char* k, uint64_t fallback = 0) noexcept {
+  auto it = j.find(k);
+  if (it == j.end()) return fallback;
+  if (it->is_number_unsigned()) return it->get<uint64_t>();
+  if (it->is_number_integer()) {
+    const int64_t v = it->get<int64_t>();
+    return v >= 0 ? static_cast<uint64_t>(v) : fallback;
+  }
+  return fallback;
 }
 
 bool isValidHexColor(std::string_view s) noexcept {
@@ -43,13 +65,13 @@ std::vector<SidebarGroupModeSnapshot> parseSidebarModes(std::string_view plugin_
     snap.label_en = strOr(m, "labelEn", strOr(m, "label_en", strOr(m, "label", snap.label_zh)));
     snap.icon = UiContributionStore::sanitizeIconField(strOr(m, "icon", "grid"));
     snap.manage_page_id = strOr(m, "managePageId", strOr(m, "pageId"));
-    snap.supports_drill = m.value("supportsDrill", true);
-    snap.supports_nested_tree = m.value("supportsNestedTree", true);
-    snap.supports_create = m.value("supportsCreate", true);
-    snap.supports_reorder = m.value("supportsReorder", true);
-    snap.supports_assign = m.value("supportsAssign", true);
-    snap.rev = m.value("rev", uint64_t{0});
-    snap.acked_action_seq = m.value("ackedActionSeq", uint64_t{0});
+    snap.supports_drill = boolOr(m, "supportsDrill", true);
+    snap.supports_nested_tree = boolOr(m, "supportsNestedTree", true);
+    snap.supports_create = boolOr(m, "supportsCreate", true);
+    snap.supports_reorder = boolOr(m, "supportsReorder", true);
+    snap.supports_assign = boolOr(m, "supportsAssign", true);
+    snap.rev = uint64Or(m, "rev", 0);
+    snap.acked_action_seq = uint64Or(m, "ackedActionSeq", 0);
 
     if (m.contains("groups") && m["groups"].is_array()) {
       std::unordered_set<std::string> seen;
@@ -62,10 +84,10 @@ std::vector<SidebarGroupModeSnapshot> parseSidebarModes(std::string_view plugin_
         if (item.id.empty() || item.label.empty() || !seen.insert(item.id).second) continue;
         item.color = UiContributionStore::sanitizeColorHex(strOr(g, "color"));
         item.icon = UiContributionStore::sanitizeIconField(strOr(g, "icon"));
-        item.pinned = g.value("pinned", false);
-        item.deletable = g.value("deletable", true);
-        item.renamable = g.value("renamable", true);
-        item.draggable = g.value("draggable", true);
+        item.pinned = boolOr(g, "pinned", false);
+        item.deletable = boolOr(g, "deletable", true);
+        item.renamable = boolOr(g, "renamable", true);
+        item.draggable = boolOr(g, "draggable", true);
         item.badge = strOr(g, "badge");
         snap.groups.push_back(std::move(item));
       }
@@ -149,6 +171,17 @@ void UiContributionStore::configureCacheDir(const std::filesystem::path& native_
   gen_.fetch_add(1, std::memory_order_release);
 }
 
+void UiContributionStore::recomputeHasWorkspaceMarksLocked() noexcept {
+  bool any_marks = false;
+  for (const auto& [_, c] : live_) {
+    if (!c.workspace_marks.empty()) {
+      any_marks = true;
+      break;
+    }
+  }
+  has_workspace_marks_.store(any_marks, std::memory_order_release);
+}
+
 void UiContributionStore::loadColdCacheLocked() {
   cold_cache_.clear();
   if (cache_file_.empty()) return;
@@ -157,7 +190,8 @@ void UiContributionStore::loadColdCacheLocked() {
   std::ostringstream ss;
   ss << in.rdbuf();
   try {
-    auto j = nlohmann::json::parse(ss.str());
+    const std::string raw = ss.str();
+    auto j = nlohmann::json::parse(utf::stripUtf8Bom(raw));
     if (!j.is_object() || !j.contains("plugins") || !j["plugins"].is_object()) return;
     for (auto it = j["plugins"].begin(); it != j["plugins"].end(); ++it) {
       auto modes = parseSidebarModes(it.key(), it.value());
@@ -230,11 +264,11 @@ void UiContributionStore::applyContributionPayload(std::string_view plugin_id, c
         item.icon = sanitizeIconField(strOr(mi, "icon"));
         item.when = strOr(mi, "when");
         item.action_id = strOr(mi, "actionId", strOr(mi, "action_id", item.menu_id));
-        item.order = mi.value("order", 100);
-        item.divided = mi.value("divided", false);
-        item.danger = mi.value("danger", false);
-        item.checked = mi.value("checked", false);
-        item.disabled = mi.value("disabled", false);
+        item.order = intOr(mi, "order", 100);
+        item.divided = boolOr(mi, "divided", false);
+        item.danger = boolOr(mi, "danger", false);
+        item.checked = boolOr(mi, "checked", false);
+        item.disabled = boolOr(mi, "disabled", false);
         dst.dynamic_menus.push_back(std::move(item));
       }
     }
@@ -242,12 +276,12 @@ void UiContributionStore::applyContributionPayload(std::string_view plugin_id, c
     // 3) 会话主区顶栏标签条
     if (payload.contains("headerBar")) {
       const auto& hb = payload["headerBar"];
-      if (hb.is_null() || (hb.is_object() && hb.value("clear", false))) {
+      if (hb.is_null() || (hb.is_object() && boolOr(hb, "clear", false))) {
         dst.header_bar.reset();
       } else if (hb.is_object()) {
         HeaderBarSnapshot snap;
         snap.plugin_id = pid;
-        snap.priority = hb.value("priority", 100);
+        snap.priority = intOr(hb, "priority", 100);
         if (hb.contains("items") && hb["items"].is_array()) {
           for (const auto& it : hb["items"]) {
             if (!it.is_object()) continue;
@@ -261,9 +295,9 @@ void UiContributionStore::applyContributionPayload(std::string_view plugin_id, c
             hi.dot_color = sanitizeColorHex(strOr(it, "dotColor"));
             hi.badge = strOr(it, "badge");
             hi.tooltip = strOr(it, "tooltip");
-            hi.running = it.value("running", false) || hi.status == "running";
-            hi.active = it.value("active", false);
-            hi.closable = it.value("closable", true);
+            hi.running = boolOr(it, "running", false) || hi.status == "running";
+            hi.active = boolOr(it, "active", false);
+            hi.closable = boolOr(it, "closable", true);
             snap.items.push_back(std::move(hi));
           }
         }
@@ -298,7 +332,7 @@ void UiContributionStore::applyContributionPayload(std::string_view plugin_id, c
         snap.summary = strOr(ov, "summary");
         snap.badge = strOr(ov, "badge");
         snap.icon = sanitizeIconField(strOr(ov, "icon"));
-        snap.collapsed = ov.value("collapsed", false);
+        snap.collapsed = boolOr(ov, "collapsed", false);
         if (ov.contains("items") && ov["items"].is_array()) {
           for (const auto& it : ov["items"]) {
             if (!it.is_object() || snap.items.size() >= kMaxOverlayItemsPerPlugin) break;
@@ -366,8 +400,8 @@ void UiContributionStore::applyContributionPayload(std::string_view plugin_id, c
         item.action_id = strOr(act, "actionId", strOr(act, "action_id", item.id));
         item.prompt_template = strOr(act, "promptTemplate", strOr(act, "prompt_template"));
         item.dock_tab_kind = strOr(act, "dockTabKind", strOr(act, "dock_tab_kind"));
-        item.active = act.value("active", false);
-        item.disabled = act.value("disabled", false);
+        item.active = boolOr(act, "active", false);
+        item.disabled = boolOr(act, "disabled", false);
         dst.dynamic_actions.push_back(std::move(item));
       }
     }
@@ -388,10 +422,63 @@ void UiContributionStore::applyContributionPayload(std::string_view plugin_id, c
         item.tooltip_zh = strOr(act, "tooltipZh", strOr(act, "tooltip_zh", strOr(act, "tooltip", item.label_zh)));
         item.tooltip_en = strOr(act, "tooltipEn", strOr(act, "tooltip_en", strOr(act, "tooltip", item.label_en)));
         item.action_id = strOr(act, "actionId", strOr(act, "action_id", item.id));
-        item.order = act.value("order", 100);
-        item.disabled = act.value("disabled", false);
+        item.order = intOr(act, "order", 100);
+        item.disabled = boolOr(act, "disabled", false);
         dst.session_panel_activity_actions.push_back(std::move(item));
       }
+    }
+
+    // 8) 工作区区头动作（sidebar.workspaces.header.action，每插件最多 8 个；传 null 清空）
+    if (payload.contains("workspaceHeaderActions")) {
+      dst.workspace_header_actions.clear();
+      if (payload["workspaceHeaderActions"].is_array()) {
+        for (const auto& act : payload["workspaceHeaderActions"]) {
+          if (!act.is_object() || dst.workspace_header_actions.size() >= 8) break;
+          WorkspaceHeaderActionItem item;
+          item.plugin_id = pid;
+          item.id = strOr(act, "id");
+          if (item.id.empty()) continue;
+          item.label_zh = strOr(act, "labelZh", strOr(act, "label_zh", strOr(act, "label", item.id)));
+          item.label_en = strOr(act, "labelEn", strOr(act, "label_en", strOr(act, "label", item.label_zh)));
+          item.icon = sanitizeIconField(strOr(act, "icon", "puzzle"));
+          item.tooltip_zh = strOr(act, "tooltipZh", strOr(act, "tooltip_zh", strOr(act, "tooltip", item.label_zh)));
+          item.tooltip_en = strOr(act, "tooltipEn", strOr(act, "tooltip_en", strOr(act, "tooltip", item.label_en)));
+          item.action_id = strOr(act, "actionId", strOr(act, "action_id", item.id));
+          item.order = intOr(act, "order", 100);
+          item.disabled = boolOr(act, "disabled", false);
+          dst.workspace_header_actions.push_back(std::move(item));
+        }
+      }
+    }
+
+    // 9) 工作区标记（workspace.mark，按 workspaceId 或 pathKey 索引；传 null 清空）
+    if (payload.contains("workspaceMarks")) {
+      dst.workspace_marks.clear();
+      if (payload["workspaceMarks"].is_object()) {
+        for (auto it = payload["workspaceMarks"].begin(); it != payload["workspaceMarks"].end(); ++it) {
+          if (dst.workspace_marks.size() >= kMaxAssignmentsPerPlugin) break;
+          if (it.key().empty()) continue;
+          nlohmann::json arr = it.value().is_array()
+                                   ? it.value()
+                                   : (it.value().is_object() ? nlohmann::json::array({it.value()})
+                                                             : nlohmann::json::array());
+          std::vector<WorkspaceMarkItem> marks;
+          for (const auto& m : arr) {
+            if (!m.is_object() || marks.size() >= 3) break;
+            WorkspaceMarkItem item;
+            item.plugin_id = pid;
+            item.icon = sanitizeIconField(strOr(m, "icon"));
+            item.badge = strOr(m, "badge", strOr(m, "label"));
+            if (item.icon.empty() && item.badge.empty()) continue;
+            item.color = sanitizeColorHex(strOr(m, "color"));
+            item.tooltip_zh = strOr(m, "tooltipZh", strOr(m, "tooltip_zh", strOr(m, "tooltip")));
+            item.tooltip_en = strOr(m, "tooltipEn", strOr(m, "tooltip_en", strOr(m, "tooltip", item.tooltip_zh)));
+            marks.push_back(std::move(item));
+          }
+          if (!marks.empty()) dst.workspace_marks[it.key()] = std::move(marks);
+        }
+      }
+      recomputeHasWorkspaceMarksLocked();
     }
 
     if (sidebar_updated) persistColdCacheLocked();
@@ -425,6 +512,7 @@ void UiContributionStore::removePlugin(std::string_view plugin_id) {
     live_.erase(pid);
     cold_cache_.erase(pid);
     plugin_order_.erase(std::remove(plugin_order_.begin(), plugin_order_.end(), pid), plugin_order_.end());
+    recomputeHasWorkspaceMarksLocked();
     const std::string prefix = "plugin:" + pid + ":";
     for (auto it = optimistic_.begin(); it != optimistic_.end();) {
       if (it->first.starts_with(prefix)) it = optimistic_.erase(it);
@@ -637,6 +725,52 @@ std::vector<SessionPanelActivityActionItem> UiContributionStore::sessionPanelAct
                    [](const SessionPanelActivityActionItem& a, const SessionPanelActivityActionItem& b) {
                      return a.order < b.order;
                    });
+  return out;
+}
+
+std::vector<WorkspaceHeaderActionItem> UiContributionStore::listWorkspaceHeaderActions() const {
+  std::vector<WorkspaceHeaderActionItem> out;
+  std::scoped_lock lk(mu_);
+  for (const auto& pid : plugin_order_) {
+    auto it = live_.find(pid);
+    if (it == live_.end()) continue;
+    for (const auto& act : it->second.workspace_header_actions) {
+      out.push_back(act);
+    }
+  }
+  std::stable_sort(out.begin(), out.end(),
+                   [](const WorkspaceHeaderActionItem& a, const WorkspaceHeaderActionItem& b) {
+                     return a.order < b.order;
+                   });
+  return out;
+}
+
+bool UiContributionStore::hasAnyWorkspaceMarks() const {
+  return has_workspace_marks_.load(std::memory_order_acquire);
+}
+
+std::vector<WorkspaceMarkItem> UiContributionStore::workspaceMarksFor(std::string_view workspace_id,
+                                                                      std::string_view path_key) const {
+  std::vector<WorkspaceMarkItem> out;
+  if (workspace_id.empty() && path_key.empty()) return out;
+  std::scoped_lock lk(mu_);
+  for (const auto& pid : plugin_order_) {
+    auto it = live_.find(pid);
+    if (it == live_.end() || it->second.workspace_marks.empty()) continue;
+    const auto& mp = it->second.workspace_marks;
+    const std::vector<WorkspaceMarkItem>* matched = nullptr;
+    if (!workspace_id.empty()) {
+      if (auto mit = mp.find(std::string(workspace_id)); mit != mp.end()) matched = &mit->second;
+    }
+    if (!matched && !path_key.empty()) {
+      if (auto mit = mp.find(std::string(path_key)); mit != mp.end()) matched = &mit->second;
+    }
+    if (!matched) continue;
+    for (const auto& m : *matched) {
+      out.push_back(m);
+      if (out.size() >= 4) return out;
+    }
+  }
   return out;
 }
 

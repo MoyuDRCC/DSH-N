@@ -431,6 +431,7 @@ nlohmann::json AcpServer::handleSessionNew(const nlohmann::json& params) {
     opts.context_gov.auto_compact_trigger_tokens = deps_.auto_compact_tokens;
   }
   opts.workspace_root = resolved_cwd;
+  opts.disable_progress_updates = deps_.disable_progress_updates;
 
   auto created = deps_.session_mgr->createAndAttach(hdr, opts);
   if (!created) {
@@ -525,6 +526,7 @@ nlohmann::json AcpServer::handleSessionResume(const nlohmann::json& params) {
     opts.context_gov.auto_compact_trigger_tokens = deps_.auto_compact_tokens;
   }
   opts.workspace_root = *hdr->cwd;
+  opts.disable_progress_updates = deps_.disable_progress_updates;
 
   auto attached = deps_.session_mgr->attachForWrite(*log_path, opts);
   if (!attached) {

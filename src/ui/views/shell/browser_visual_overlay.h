@@ -98,16 +98,17 @@ void clearBrowserVisualSession(BrowserVisualState& st, std::string_view session_
 // 判断当前页签是否存在尚未结束的视觉状态（用于判断是否挂载叠层与工具栏徽章）
 bool hasActiveBrowserVisual(const BrowserVisualState& st) noexcept;
 
+// 格式化当前浏览器最近一次 Agent 动作摘要（供顶栏控制条与折叠迷你状态胶囊复用）
+std::wstring formatBrowserActionSummary(const BrowserVisualState& st, bool english);
+
 // 在 DirectComposition 合成模式下叠绘于 NativeWebView 上方的点击穿透特效层（零截屏污染、零 DOM 侵入）
-// virtual_vp 非空时自动将坐标、流光边框与元素高亮精准对齐至 GPU 居中舞台矩形
+// virtual_vp 非空时自动将坐标、流光边框与元素高亮精准对齐至 GPU 居中舞台矩形；暂停/人工接管时切换暖琥珀边框提示
+// 注意：可在外层 Key 内无条件调用，通过 visible 参数开关绘制以保证内部 usePaintTick Hook 顺序绝对稳定
 void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st,
                                 bool english,
                                 el::WebViewVirtualViewport virtual_vp = {},
-                                float corner_radius = 0.f);
-
-// 浏览器顶栏“AI 操控中”徽章（compact=true 用于 DComp 模式防与视口胶囊重复，false 用于 HWND 回退模式展示完整动作）
-void renderBrowserToolbarAgentBadge(const std::shared_ptr<BrowserVisualState>& st,
-                                    bool english,
-                                    bool compact);
+                                float corner_radius = 0.f,
+                                plugin::BrowserControlState ctrl_state = {},
+                                bool visible = true);
 
 }  // namespace dsh::ui

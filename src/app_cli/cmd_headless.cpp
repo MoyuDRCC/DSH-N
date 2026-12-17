@@ -616,6 +616,7 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
   }
   opts.workspace_root = cwd_utf8;
   opts.ui_locale = rt.cfg.language;
+  opts.disable_progress_updates = rt.cfg.progress_updates_disabled;
   if (!session_id_opt.has_value()) {
     opts.permission_preset = perm_preset;
     opts.sandbox_mode = sandbox_mode;

@@ -37,6 +37,7 @@ struct AgentPresetDescriptor {
   bool complete_persona = false;        // true 时仅输出独占人设，不附加默认身份/工具使用段（minimal/chat）
   bool include_runtime_context = true;  // false 时不注入 runtime-context 环境快照（chat）
   bool enable_latest_reminder = false;  // true 时在含人类输入的步骤追加 latest-reminder（chat）
+  bool enable_progress_updates = false; // true 时注入 behavior:progress-updates 阶段汇报指引（standard）
 
   std::unordered_set<std::string> allow_tools;
   std::unordered_set<std::string> deny_tools;
@@ -60,6 +61,7 @@ struct ResolvedSessionPreset {
   bool complete_persona = false;
   bool include_runtime_context = true;
   bool enable_latest_reminder = false;
+  bool enable_progress_updates = false;
   std::unordered_set<std::string> excluded_skills;
 };
 

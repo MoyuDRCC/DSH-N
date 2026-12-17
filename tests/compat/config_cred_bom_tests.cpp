@@ -1,0 +1,270 @@
+#include "common/test_harness.h"
+
+#include "base/utf.h"
+#include "compat/config_store.h"
+#include "compat/credentials.h"
+#include "proto/mcp_config_importer.h"
+
+#include <fstream>
+#include <sstream>
+#include <string>
+
+namespace {
+
+using namespace dsh;
+using dsh::test::ScopedTempDir;
+
+std::string readWholeFile(const std::filesystem::path& p) {
+  std::ifstream in(p, std::ios::binary);
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
+// 1) UTF-8 BOM 剥离工具与 .credentials.yaml / .env 多层回退（含 has_env_fallback）
+void testBomAndCredentialEnvFallback() {
+  DSH_CHECK(utf::stripUtf8Bom("\xEF\xBB\xBFhello") == "hello");
+  DSH_CHECK(utf::stripUtf8Bom("hello") == "hello");
+  DSH_CHECK(utf::stripUtf8Bom("\xEF\xBB") == "\xEF\xBB");
+  std::string in_place = "\xEF\xBB\xBF中文UTF8";
+  utf::stripUtf8BomInPlace(in_place);
+  DSH_CHECK(in_place == "中文UTF8");
+
+  // parseDotEnv 应正确跳过首部 BOM 并保留首键
+  auto env_map = compat::CredentialStore::parseDotEnv("\xEF\xBB\xBF" "FIRST_KEY=alpha_123\nSECOND_KEY=\"beta_456\"\n");
+  DSH_CHECK(env_map["FIRST_KEY"] == "alpha_123");
+  DSH_CHECK(env_map["SECOND_KEY"] == "beta_456");
+
+  // 带 UTF-8 BOM 的 .credentials.yaml + $DSH_HOME/.env 与 <cwd>/.env 优先级回退
+  ScopedTempDir home("dsh_cred_home_");
+  ScopedTempDir proj("dsh_cred_proj_");
+  home.writeText(".credentials.yaml",
+                 "\xEF\xBB\xBF" "version: 1\nrefs:\n  DSH_TEST_REF_ALPHA: managed-secret-9999\n");
+  home.writeText(".env", "\xEF\xBB\xBF" "DSH_TEST_REF_ALPHA=home-env-secret\nDSH_TEST_REF_BETA=home-only-beta\n");
+  proj.writeText(".env", "DSH_TEST_REF_ALPHA=proj-env-secret\n");
+
+  compat::CredentialStore store(home.path, proj.path);
+  auto r_alpha = store.resolve("DSH_TEST_REF_ALPHA");
+  DSH_CHECK(r_alpha.ok() && r_alpha.value().has_value());
+  DSH_CHECK(r_alpha.value()->source == compat::CredentialSource::ManagedFile);
+  DSH_CHECK(r_alpha.value()->secret.expose() == "managed-secret-9999");
+
+  // ManagedFile 存在且底层 .env 也有同名回退时，has_env_fallback 必须为 true
+  auto d_alpha = store.describe("DSH_TEST_REF_ALPHA");
+  DSH_CHECK(d_alpha.ok() && d_alpha.value().configured);
+  DSH_CHECK(d_alpha.value().source == compat::CredentialSource::ManagedFile);
+  DSH_CHECK(d_alpha.value().has_env_fallback);
+
+  // 移除托管密钥后应平滑回退至 <cwd>/.env（优先级高于 $DSH_HOME/.env）
+  DSH_CHECK(store.unsetRef("DSH_TEST_REF_ALPHA").ok());
+  auto r_alpha2 = store.resolve("DSH_TEST_REF_ALPHA");
+  DSH_CHECK(r_alpha2.ok() && r_alpha2.value().has_value());
+  DSH_CHECK(r_alpha2.value()->source == compat::CredentialSource::ProjectDotEnv);
+  DSH_CHECK(r_alpha2.value()->secret.expose() == "proj-env-secret");
+
+  auto r_beta = store.resolve("DSH_TEST_REF_BETA");
+  DSH_CHECK(r_beta.ok() && r_beta.value().has_value());
+  DSH_CHECK(r_beta.value()->source == compat::CredentialSource::HomeDotEnv);
+  DSH_CHECK(r_beta.value()->secret.expose() == "home-only-beta");
+}
+
+// 2) ui-cua 与 cua-windows 键位拆分、双向顺序优先级及保存写回校验
+void testCuaCordisSplitAndPrecedence() {
+#ifdef _WIN32
+  DSH_CHECK(compat::kDefaultCuaEnabled == true);
+#else
+  DSH_CHECK(compat::kDefaultCuaEnabled == false);
+#endif
+
+  // 情况 A：cua-windows 在前、ui-cua 在后（含旧版遗留 offerSkill/approvalTimeoutMs），cua-windows 必须严格胜出
+  {
+    ScopedTempDir home("dsh_cua_ord_a_");
+    home.writeText("profiles/desktop/cordis.patch.yml",
+                   "\xEF\xBB\xBF"
+                   "- id: cua-windows\n"
+                   "  config:\n"
+                   "    offerSkill: false\n"
+                   "    approvalTimeoutMs: 45000\n"
+                   "- id: ui-cua\n"
+                   "  config:\n"
+                   "    enabled: true\n"
+                   "    blockSystemInput: false\n"
+                   "    blockPreview: true\n"
+                   "    blockAnimations: true\n"
+                   "    offerSkill: true\n"
+                   "    approvalTimeoutMs: 12000\n");
+    compat::ConfigStore cs(home.path);
+    auto loaded = cs.load();
+    DSH_CHECK(loaded.ok());
+    const auto& p = loaded.value().plugins.at("computer-use");
+    DSH_CHECK(p.enabled == true);
+    DSH_CHECK(p.config.value("block_system_input", true) == false);
+    DSH_CHECK(p.config.value("block_preview", false) == true);
+    DSH_CHECK(p.config.value("block_animations", false) == true);
+    DSH_CHECK(p.config.value("offer_skill", true) == false);
+    DSH_CHECK(p.config.value("approval_timeout_ms", 0) == 45000);
+  }
+
+  // 情况 B：ui-cua 在前、cua-windows 在后，同样由 cua-windows 覆盖；save() 拆分写回不串键
+  {
+    ScopedTempDir home("dsh_cua_ord_b_");
+    home.writeText("profiles/desktop/cordis.patch.yml",
+                   "- id: ui-cua\n"
+                   "  config:\n"
+                   "    enabled: false\n"
+                   "    offerSkill: true\n"
+                   "    approvalTimeoutMs: 10000\n"
+                   "- id: cua-windows\n"
+                   "  config:\n"
+                   "    offerSkill: false\n"
+                   "    approvalTimeoutMs: false\n");
+    compat::ConfigStore cs(home.path);
+    auto loaded = cs.load();
+    DSH_CHECK(loaded.ok());
+    auto cfg = loaded.value();
+    DSH_CHECK(cfg.plugins["computer-use"].enabled == false);
+    DSH_CHECK(cfg.plugins["computer-use"].config.value("offer_skill", true) == false);
+    DSH_CHECK(cfg.plugins["computer-use"].config.value("approval_timeout_ms", -1) == 0);
+
+    // 写回后验证 ui-cua 与 cua-windows 各自只携带所属键
+    cfg.plugins["computer-use"].enabled = true;
+    cfg.plugins["computer-use"].config["block_preview"] = true;
+    cfg.plugins["computer-use"].config["offer_skill"] = false;
+    cfg.plugins["computer-use"].config["approval_timeout_ms"] = 60000;
+    DSH_CHECK(cs.save(cfg).ok());
+
+    const std::string patch = readWholeFile(cs.cordisPatchPath());
+    const size_t pos_ui = patch.find("id: ui-cua");
+    const size_t pos_win = patch.find("id: cua-windows");
+    DSH_CHECK(pos_ui != std::string::npos && pos_win != std::string::npos);
+
+    auto reloaded = cs.load();
+    DSH_CHECK(reloaded.ok());
+    DSH_CHECK(reloaded.value().plugins["computer-use"].enabled == true);
+    DSH_CHECK(reloaded.value().plugins["computer-use"].config.value("block_preview", false) == true);
+    DSH_CHECK(reloaded.value().plugins["computer-use"].config.value("offer_skill", true) == false);
+    DSH_CHECK(reloaded.value().plugins["computer-use"].config.value("approval_timeout_ms", 0) == 60000);
+  }
+}
+
+// 3) 重复提供商定义合并（upsertProviderProfile）必须保留 reasoningEfforts: false 与空映射 {}
+void testUpsertProviderPreservesReasoningEffortsFalse() {
+  ScopedTempDir home("dsh_upsert_re_");
+  home.writeText("profiles/desktop/cordis.patch.yml",
+                 "- id: llm-pi-ai\n"
+                 "  config:\n"
+                 "    providers:\n"
+                 "      custom-a:\n"
+                 "        api: openai-completions\n"
+                 "        baseURL: https://a.example/v1\n"
+                 "        apiKeyEnv: CUSTOM_A_KEY\n"
+                 "        models:\n"
+                 "          - id: m-no-think\n"
+                 "            reasoningEfforts: false\n"
+                 "          - id: m-empty-map\n"
+                 "            reasoningEfforts: {}\n"
+                 "- id: llm-pi-ai\n"
+                 "  config:\n"
+                 "    providers:\n"
+                 "      custom-a:\n"
+                 "        api: openai-completions\n"
+                 "        baseURL: https://a.example/v1\n"
+                 "        apiKeyEnv: CUSTOM_A_KEY\n"
+                 "        models:\n"
+                 "          - id: m-no-think\n"
+                 "            contextWindow: 65536\n"
+                 "          - id: m-empty-map\n"
+                 "            maxTokens: 4096\n");
+
+  home.writeText("dsh-native/config.json",
+                 "\xEF\xBB\xBF{\"trayNoticeShown\":true,\"updateChannel\":\"stable\"}\n");
+  compat::ConfigStore cs(home.path);
+  auto loaded = cs.load();
+  DSH_CHECK(loaded.ok());
+  DSH_CHECK(loaded.ok() && loaded.value().tray_notice_shown && loaded.value().update_channel == "stable");
+  // 带 BOM 的 dsh-native/config.json 就地局部更新更新渠道同样必须成功
+  DSH_CHECK(cs.saveNativeUpdateFields("develop", true).ok());
+  auto reloaded = cs.load();
+  DSH_CHECK(reloaded.ok() && reloaded.value().update_channel == "develop" && reloaded.value().update_channel_unlocked);
+  const compat::ModelRouteProfile* prof = nullptr;
+  for (const auto& p : loaded.value().custom_providers) {
+    if (p.provider_id == "custom-a") {
+      prof = &p;
+      break;
+    }
+  }
+  DSH_CHECK(prof != nullptr && prof->models.size() == 2);
+  if (prof && prof->models.size() == 2) {
+    const auto& m0 = prof->models[0];
+    const auto& m1 = prof->models[1];
+    DSH_CHECK(m0.id == "m-no-think" && m0.context_window == 65536);
+    DSH_CHECK(m0.reasoning_efforts_specified && !m0.has_reasoning_efforts);
+    DSH_CHECK(m1.id == "m-empty-map" && m1.max_tokens == 4096);
+    DSH_CHECK(m1.reasoning_efforts_specified && m1.has_reasoning_efforts && m1.reasoning_efforts.empty());
+  }
+}
+
+// 4) 外部 MCP 导入器（含 Kimi Code / ZCode / BOM / type:null / 跨源同名冲突与凭据剥离）
+void testMcpImporterKimiZcodeAndBom() {
+  ScopedTempDir dir("dsh_mcp_imp_");
+  const auto codex_path = dir.writeText(
+      "codex.toml",
+      "\xEF\xBB\xBF[mcp_servers.shared_srv]\n"
+      "command = \"npx\"\n"
+      "args = [\"-y\", \"@demo/srv\"]\n");
+  const auto kimi_path = dir.writeText(
+      "kimi.json",
+      "\xEF\xBB\xBF{\"mcpServers\":{"
+      "\"shared_srv\":{\"command\":\"uvx\",\"args\":[\"demo-srv\"],\"env\":{\"SECRET\":\"leak\"}},"
+      "\"kimi_only\":{\"url\":\"https://mcp.kimi.example/rpc\",\"headers\":{\"Authorization\":\"Bearer tok\"}}"
+      "}}");
+  const auto zcode_path = dir.writeText(
+      "zcode.json",
+      "\xEF\xBB\xBF" "{\"mcp\":{\"servers\":{"
+      "\"zcode_null_type\":{\"type\":null,\"command\":\"node\",\"args\":[\"srv.js\"]}"
+      "}}}");
+
+  auto scan = proto::discoverAllExternalMcpServers(
+      {}, {}, "hmac-test-key", codex_path, dir.path / "missing_claude.json", kimi_path, zcode_path);
+
+  DSH_CHECK(scan.codex.state == proto::McpImportFileState::Read);
+  DSH_CHECK(scan.kimi_code.state == proto::McpImportFileState::Read);
+  DSH_CHECK(scan.zcode.state == proto::McpImportFileState::Read);
+
+  // shared_srv 在 Codex 与 Kimi Code 同时出现：标记跨来源冲突且仅首来源默认勾选
+  DSH_CHECK(scan.codex.items.size() == 1);
+  DSH_CHECK(scan.codex.items[0].same_name_conflict && scan.codex.items[0].default_selected);
+
+  bool saw_kimi_shared = false;
+  bool saw_kimi_http = false;
+  for (const auto& r : scan.kimi_code.resolved) {
+    if (r.preview.name == "shared_srv") {
+      saw_kimi_shared = true;
+      DSH_CHECK(r.preview.same_name_conflict && !r.preview.default_selected);
+      DSH_CHECK(r.server.has_value() && r.server->env.empty());  // env 敏感字段被彻底剥离
+    } else if (r.preview.name == "kimi_only") {
+      saw_kimi_http = true;
+      DSH_CHECK(r.preview.importable() && r.preview.stdio_command_line.empty());
+      DSH_CHECK(r.server.has_value() && r.server->headers.empty());  // Authorization 头被剥离
+    }
+  }
+  DSH_CHECK(saw_kimi_shared && saw_kimi_http);
+
+  // ZCode 中 "type": null 不崩溃，回退为合法 stdio 条目
+  DSH_CHECK(scan.zcode.items.size() == 1);
+  if (!scan.zcode.items.empty()) {
+    DSH_CHECK(scan.zcode.items[0].importable());
+    DSH_CHECK(scan.zcode.items[0].transport == "stdio");
+  }
+}
+
+}  // namespace
+
+int main() {
+  dsh::test::initConsoleUtf8();
+  DSH_RUN_CASE("UTF-8 BOM & CredentialStore env-layer fallback", testBomAndCredentialEnvFallback);
+  DSH_RUN_CASE("ui-cua vs cua-windows split, precedence & save", testCuaCordisSplitAndPrecedence);
+  DSH_RUN_CASE("upsertProviderProfile preserves reasoningEfforts: false", testUpsertProviderPreservesReasoningEffortsFalse);
+  DSH_RUN_CASE("MCP importer Kimi Code / ZCode / BOM / type:null", testMcpImporterKimiZcodeAndBom);
+  return dsh::test::finishAndReturn("dsh_config_cred_bom_tests");
+}

@@ -90,6 +90,7 @@ struct AgentOptions {
   int max_steps_per_turn = 0;       // 0 表示对齐原版不设硬步数上限；正整数表示显式上限
   bool plan_mode = false;
   bool session_log_upload_enabled = false;
+  bool disable_progress_updates = false;
   bool memory_compacted = false;
   uint64_t inherited_event_count = 0;
   std::optional<compat::SessionSeq> pre_pruned_below_seq;

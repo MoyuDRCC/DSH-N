@@ -28,14 +28,7 @@
 namespace dsh::ui {
 namespace {
 
-constexpr uint64_t fnv1a64(std::string_view s) noexcept {
-  uint64_t h = 14695981039346656037ULL;
-  for (unsigned char c : s) {
-    h ^= static_cast<uint64_t>(c);
-    h *= 1099511628211ULL;
-  }
-  return h;
-}
+constexpr uint64_t fnv1a64(std::string_view s) noexcept { return fnv1a64Str(s); }
 
 constexpr uint64_t fnv1a64Wide(std::wstring_view s) noexcept {
   uint64_t h = 14695981039346656037ULL;
@@ -281,8 +274,9 @@ void renderAssistantReadAloudAction(const std::shared_ptr<AppController>& ctrl, 
         (loading || playing) ? ctrl->tr(L"停止朗读", L"Stop reading") : ctrl->tr(L"朗读", L"Read aloud"),
         el::Placement::BelowCenter, [&]() {
           renderSmallIconBtn(btn_sz, [&]() {
-            if (!loading && !playing) { paintInlineSvg("read_aloud_speaker", kSpeakerSvg, ic_sz, pal.text_tertiary); return; }
+            // 无条件分配 PaintTick Hook，避免朗读状态切换时触发条件 Hook 违规
             auto tick = usePaintTick();
+            if (!loading && !playing) { paintInlineSvg("read_aloud_speaker", kSpeakerSvg, ic_sz, pal.text_tertiary); return; }
             el::ui::PaintBoxProps pb;
             pb.paint = [loading, tick, col = pal.accent](el::Canvas& cv, const el::Rect& r) {
               const bool reduced = el::isReducedMotion();
@@ -320,7 +314,7 @@ bool UiPluginHost::renderToolMetaCard(const ChatDisplayItem& item, const DshPale
   const nlohmann::json m = item.parseToolMeta();
   if (!m.is_object() || m.empty()) return false;
   const bool en = bridge_.isEnglish();
-  const std::string ctype = item.tool_card_type.empty() ? m.value("cardType", std::string{}) : item.tool_card_type;
+  const std::string ctype = item.tool_card_type.empty() ? safeJsonStr(m, "cardType") : item.tool_card_type;
   if (ctype.empty() && !(m.contains("timeline") && m["timeline"].is_object())) return false;
 
   auto emitMetaCard = [&](std::wstring_view headline, std::wstring_view detail, el::TokenId det_font = el::Tk::kFontBase) {
@@ -331,9 +325,9 @@ bool UiPluginHost::renderToolMetaCard(const ChatDisplayItem& item, const DshPale
   };
 
   if (ctype == "subagent") {
-    const std::wstring cid = utf::utf8ToWide(m.value("childSessionId", std::string{}));
-    const std::wstring hdr = std::wstring(trW(en, L"子智能体 [", L"Subagent [")) + utf::utf8ToWide(m.value("role", std::string{"Subagent"})) + L"]" +
-                             std::wstring(m.value("forked", false) ? trW(en, L" · 继承前缀缓存", L" · Forked prefix") : trW(en, L" · 独立会话", L" · Fresh session")) +
+    const std::wstring cid = utf::utf8ToWide(safeJsonStr(m, "childSessionId"));
+    const std::wstring hdr = std::wstring(trW(en, L"子智能体 [", L"Subagent [")) + utf::utf8ToWide(safeJsonStr(m, "role", "Subagent")) + L"]" +
+                             std::wstring(safeJsonBool(m, "forked", false) ? trW(en, L" · 继承前缀缓存", L" · Forked prefix") : trW(en, L" · 独立会话", L" · Fresh session")) +
                              (cid.empty() ? L"" : (L" (" + cid + L")"));
     const std::wstring out_w = utf::utf8ToWide(utf::capUtf8Prefix(item.tool_output_utf8, 4500));
     emitMetaCard(hdr, std::wstring_view(out_w).substr(0, std::min<size_t>(out_w.size(), 1500)));
@@ -349,8 +343,8 @@ bool UiPluginHost::renderToolMetaCard(const ChatDisplayItem& item, const DshPale
       size_t ridx = 0;
       for (const auto& r : *ws_arr) {
         if (!r.is_object()) continue;
-        const std::string title = r.value("title", std::string{});
-        const std::string url = r.value("url", std::string{});
+        const std::string title = safeJsonStr(r, "title");
+        const std::string url = safeJsonStr(r, "url");
         el::ui::Key(ridx++, [&]() {
           el::ui::Column(el::Mod().fillMaxWidth().gapSize(1.f), [&]() {
             emitTxt(utf::utf8ToWide(title.empty() ? url : title), el::Tk::kFontBase, el::Tk::kColorPrimary, 12.5f, 600);
@@ -363,8 +357,8 @@ bool UiPluginHost::renderToolMetaCard(const ChatDisplayItem& item, const DshPale
   }
   if (ctype == "worktree") {
     el::ui::Row(surfaceCardMod(pal, 8.f, 8.f).alignItems(el::Align::Center), [&]() {
-      emitTxt(L"⎇ " + utf::utf8ToWide(m.value("branch", std::string{})), el::Tk::kFontMono, el::Tk::kColorPrimary);
-      emitTxt(utf::utf8ToWide(m.value("path", std::string{})), el::Tk::kFontMono, el::Tk::kColorTextSecondary, 0.f, 400, false, 1, el::Mod().growWeight(1.f));
+      emitTxt(L"⎇ " + utf::utf8ToWide(safeJsonStr(m, "branch")), el::Tk::kFontMono, el::Tk::kColorPrimary);
+      emitTxt(utf::utf8ToWide(safeJsonStr(m, "path")), el::Tk::kFontMono, el::Tk::kColorTextSecondary, 0.f, 400, false, 1, el::Mod().growWeight(1.f));
     });
     return true;
   }
@@ -372,75 +366,82 @@ bool UiPluginHost::renderToolMetaCard(const ChatDisplayItem& item, const DshPale
     return renderTimelineTaskCard(bridge_, mgr_ ? mgr_->services().get<plugin::TimelineService>() : nullptr, item, pal, &m);
   }
   if (ctype == "ralph") {
-    const std::wstring st = utf::utf8ToWide(m.value("status", std::string{"complete"})), sum = utf::utf8ToWide(m.value("summary", std::string{}));
-    const int rounds = m.value("roundsStarted", 1);
+    const std::wstring st = utf::utf8ToWide(safeJsonStr(m, "status", "complete")), sum = utf::utf8ToWide(safeJsonStr(m, "summary"));
+    const int rounds = static_cast<int>(safeJsonInt(m, "roundsStarted", 1));
     emitMetaCard(en ? (L"Ralph Loop [" + st + L" · " + std::to_wstring(rounds) + L" rounds]")
                     : (L"Ralph 循环 [" + st + L" · " + std::to_wstring(rounds) + L" 轮]"),
                  std::wstring_view(sum).substr(0, std::min<size_t>(sum.size(), 1200)));
     return true;
   }
   if (ctype == "browser_screenshot") {
-    const int w = m.value("width", 0), h = m.value("height", 0);
+    const int w = static_cast<int>(safeJsonInt(m, "width", 0)), h = static_cast<int>(safeJsonInt(m, "height", 0));
     std::wstring hdr(trW(en, L"内置浏览器截屏", L"Browser Screenshot"));
     if (w > 0 && h > 0) hdr += L" · " + std::to_wstring(w) + L"×" + std::to_wstring(h);
-    if (m.value("fullPage", false)) hdr += std::wstring(trW(en, L" · 整页", L" · Full page"));
-    emitMetaCard(hdr, utf::utf8ToWide(m.value("url", std::string{})), el::Tk::kFontMono);
+    if (safeJsonBool(m, "fullPage", false)) hdr += std::wstring(trW(en, L" · 整页", L" · Full page"));
+    emitMetaCard(hdr, utf::utf8ToWide(safeJsonStr(m, "url")), el::Tk::kFontMono);
     return true;
   }
   // 外部插件自定义工具卡片（结构化原生声明卡 plugin_card 或嵌入式 WebView 卡 plugin_webview）
   if (ctype == "plugin_card") {
-    const std::string pid = m.value("pluginId", std::string{});
-    const std::wstring title = utf::utf8ToWide(m.value("title", std::string{"Plugin Result"}));
-    const std::wstring subtitle = utf::utf8ToWide(m.value("subtitle", std::string{}));
-    const std::wstring summary = utf::utf8ToWide(m.value("summary", std::string{}));
-    el::ui::Column(surfaceCardMod(pal, 9.f, 6.f), [&]() {
-      el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
-        if (const std::string ic = m.value("icon", std::string{}); !ic.empty()) renderPluginSemanticIcon(ic, 14.f, pal.accent);
-        emitTxt(title, el::Tk::kFontBase, el::Tk::kColorTextPrimary, 13.f, 600, false, 1, el::Mod().growWeight(1.f));
-        if (const std::string badge = m.value("badge", std::string{}); !badge.empty()) {
-          el::ui::Box(el::Mod().padding(6.f, 1.f).background(pal.accent_soft).radius(6.f), [&]() {
-            emitTxt(utf::utf8ToWide(badge), el::Tk::kFontBase, el::Tk::kColorPrimary, 11.f, 600);
+    const std::string pid = safeJsonStr(m, "pluginId");
+    const std::wstring title = utf::utf8ToWide(safeJsonStr(m, "title", "Plugin Result"));
+    const std::wstring subtitle = utf::utf8ToWide(safeJsonStr(m, "subtitle"));
+    const std::wstring summary = utf::utf8ToWide(safeJsonStr(m, "summary"));
+    // 独立 Key 隔离 plugin_card 及其动态动作按钮，防止按钮数量变动偏移同组后续组件的 Hook 槽位
+    el::ui::Key(0x504341524400ULL, [&]() {
+      el::ui::Column(surfaceCardMod(pal, 9.f, 6.f), [&]() {
+        el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
+          if (const std::string ic = safeJsonStr(m, "icon"); !ic.empty()) renderPluginSemanticIcon(ic, 14.f, pal.accent);
+          emitTxt(title, el::Tk::kFontBase, el::Tk::kColorTextPrimary, 13.f, 600, false, 1, el::Mod().growWeight(1.f));
+          if (const std::string badge = safeJsonStr(m, "badge"); !badge.empty()) {
+            el::ui::Box(el::Mod().padding(6.f, 1.f).background(pal.accent_soft).radius(6.f), [&]() {
+              emitTxt(utf::utf8ToWide(badge), el::Tk::kFontBase, el::Tk::kColorPrimary, 11.f, 600);
+            });
+          }
+        });
+        if (!subtitle.empty()) emitTxt(subtitle, el::Tk::kFontBase, el::Tk::kColorTextSecondary, 12.f, 400);
+        if (!summary.empty()) emitTxt(summary, el::Tk::kFontBase, el::Tk::kColorTextPrimary, 12.5f, 400, true);
+        if (m.contains("fields") && m["fields"].is_array()) {
+          el::ui::Column(el::Mod().fillMaxWidth().gapSize(3.f), [&]() {
+            size_t fi = 0;
+            for (const auto& f : m["fields"]) {
+              if (!f.is_object() || fi >= 16) break;
+              el::ui::Key(fi++, [&]() {
+                el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+                  emitTxt(utf::utf8ToWide(safeJsonStr(f, "label")), el::Tk::kFontBase, el::Tk::kColorTextPlaceholder, 12.f, 500, false, 1, el::Mod().fixedWidth(112.f));
+                  emitTxt(utf::utf8ToWide(safeJsonStr(f, "value")), el::Tk::kFontMono, el::Tk::kColorTextPrimary, 12.f, 400, true, 0, el::Mod().growWeight(1.f));
+                });
+              });
+            }
+          });
+        }
+        if (!pid.empty() && m.contains("actions") && m["actions"].is_array() && !m["actions"].empty()) {
+          el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).justifyContent(el::Justify::End), [&]() {
+            size_t ai = 0;
+            for (const auto& act : m["actions"]) {
+              if (!act.is_object()) continue;
+              std::string aid = safeJsonStr(act, "actionId");
+              if (aid.empty()) aid = safeJsonStr(act, "id");
+              if (aid.empty()) continue;
+              const nlohmann::json pl = act.contains("payload") ? act["payload"] : nlohmann::json::object();
+              el::ui::Key(fnv1a64("pc_act:" + aid) ^ static_cast<uint64_t>(ai++), [&]() {
+                emitBtn(utf::utf8ToWide(safeJsonStr(act, "label", aid)), [this, pid, aid, pl, call_id = item.call_id]() {
+                  nlohmann::json body = pl.is_object() ? pl : nlohmann::json::object();
+                  body["callId"] = call_id;
+                  dispatchSlotAction(pid, "chat.tool_cards", aid, body);
+                });
+              });
+            }
           });
         }
       });
-      if (!subtitle.empty()) emitTxt(subtitle, el::Tk::kFontBase, el::Tk::kColorTextSecondary, 12.f, 400);
-      if (!summary.empty()) emitTxt(summary, el::Tk::kFontBase, el::Tk::kColorTextPrimary, 12.5f, 400, true);
-      if (m.contains("fields") && m["fields"].is_array()) {
-        el::ui::Column(el::Mod().fillMaxWidth().gapSize(3.f), [&]() {
-          size_t fi = 0;
-          for (const auto& f : m["fields"]) {
-            if (!f.is_object() || fi >= 16) break;
-            el::ui::Key(fi++, [&]() {
-              el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-                emitTxt(utf::utf8ToWide(f.value("label", std::string{})), el::Tk::kFontBase, el::Tk::kColorTextPlaceholder, 12.f, 500, false, 1, el::Mod().fixedWidth(112.f));
-                emitTxt(utf::utf8ToWide(f.value("value", std::string{})), el::Tk::kFontMono, el::Tk::kColorTextPrimary, 12.f, 400, true, 0, el::Mod().growWeight(1.f));
-              });
-            });
-          }
-        });
-      }
-      if (!pid.empty() && m.contains("actions") && m["actions"].is_array() && !m["actions"].empty()) {
-        el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).justifyContent(el::Justify::End), [&]() {
-          for (const auto& act : m["actions"]) {
-            if (!act.is_object()) continue;
-            const std::string aid = act.value("actionId", act.value("id", std::string{}));
-            if (aid.empty()) continue;
-            const nlohmann::json pl = act.contains("payload") ? act["payload"] : nlohmann::json::object();
-            emitBtn(utf::utf8ToWide(act.value("label", aid)), [this, pid, aid, pl, call_id = item.call_id]() {
-              nlohmann::json body = pl.is_object() ? pl : nlohmann::json::object();
-              body["callId"] = call_id;
-              dispatchSlotAction(pid, "chat.tool_cards", aid, body);
-            });
-          }
-        });
-      }
     });
     return true;
   }
   if (ctype == "plugin_webview" && ui_gateway_) {
-    const std::string pid = m.value("pluginId", std::string{});
-    const std::string entry = m.value("entry", std::string{"index.html"});
-    const float h = static_cast<float>(std::clamp(m.value("height", 260), 120, 640));
+    const std::string pid = safeJsonStr(m, "pluginId");
+    const std::string entry = safeJsonStr(m, "entry", "index.html");
+    const float h = static_cast<float>(std::clamp<int64_t>(safeJsonInt(m, "height", 260), 120, 640));
     if (!pid.empty() && ui_gateway_->ensureStarted()) {
       ui_gateway_->updateUiContext(pal, bridge_.isDarkTheme(), en);
       std::string url = ui_gateway_->pageUrl(pid, entry);
@@ -666,25 +667,27 @@ void UiPluginHost::renderHeroWorktreeSlot(const std::shared_ptr<AppController>& 
     };
 
     if (active) {
-      const std::string fb_repo = svc_active ? hero_it->second.repo_root : std::string{};
-      renderDshTooltip(tip, el::Placement::BelowCenter, [&]() {
-        renderTriggerBtn([ctrl, wt_svc, busy, ctrl_active, fb_repo](el::Event& ev) {
-          if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
-          if (!busy) {
-            if (ctrl_active) ctrl->toggleHeroWorktree();
-            else {
-              std::weak_ptr<AppController> wctrl = ctrl;
-              wt_svc->exitWorktreeAsync("__hero_new_session__", [wctrl, fb_repo](Result<plugin::WorktreeBindingInfo> r) {
-                if (auto c = wctrl.lock()) static_cast<IUiHostBridge&>(*c).postUi([c, fb_repo, r = std::move(r)]() {
-                  const std::string t = (r && !r.value().repo_root.empty()) ? r.value().repo_root : fb_repo;
-                  if (!t.empty()) c->onWorktreeRootChanged(t);
+      el::ui::Key(fnv1a64("hero:wt_active"), [&]() {
+        const std::string fb_repo = svc_active ? hero_it->second.repo_root : std::string{};
+        renderDshTooltip(tip, el::Placement::BelowCenter, [&]() {
+          renderTriggerBtn([ctrl, wt_svc, busy, ctrl_active, fb_repo](el::Event& ev) {
+            if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
+            if (!busy) {
+              if (ctrl_active) ctrl->toggleHeroWorktree();
+              else {
+                std::weak_ptr<AppController> wctrl = ctrl;
+                wt_svc->exitWorktreeAsync("__hero_new_session__", [wctrl, fb_repo](Result<plugin::WorktreeBindingInfo> r) {
+                  if (auto c = wctrl.lock()) static_cast<IUiHostBridge&>(*c).postUi([c, fb_repo, r = std::move(r)]() {
+                    const std::string t = (r && !r.value().repo_root.empty()) ? r.value().repo_root : fb_repo;
+                    if (!t.empty()) c->onWorktreeRootChanged(t);
+                  });
                 });
-              });
+              }
             }
-          }
-          ev.stop(); return true;
-        });
-      }, {}, 400);
+            ev.stop(); return true;
+          });
+        }, {}, 400);
+      });
       return;
     }
 
@@ -722,6 +725,7 @@ void UiPluginHost::renderHeroWorktreeSlot(const std::shared_ptr<AppController>& 
       ctrl->createHeroWorktreeWithOptionsAsync(base, slug);
     };
 
+    el::ui::Key(fnv1a64("hero:wt_idle"), [&]() {
     el::ui::Popover(pop, [&]() {
       renderDshTooltip(tip, el::Placement::BelowCenter, [&]() {
         renderTriggerBtn([busy, openMenu](el::Event& ev) mutable {
@@ -736,10 +740,20 @@ void UiPluginHost::renderHeroWorktreeSlot(const std::shared_ptr<AppController>& 
       el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
         emitTxt(trW(en, L"新建隔离工作树", L"Create Isolated Worktree"), el::Tk::kFontBase, el::Tk::kColorTextPrimary, 13.f, 600);
         emitTxt(trW(en, L"基线分支", L"Base branch"), el::Tk::kFontBase, el::Tk::kColorTextSecondary, 11.5f, 500);
-        if (br_st.loading) emitTxt(trW(en, L"正在读取分支列表…", L"Loading branches…"), el::Tk::kFontBase, el::Tk::kColorTextPlaceholder, 12.f);
-        else if (!br_st.error.empty()) emitTxt(utf::utf8ToWide(br_st.error), el::Tk::kFontBase, el::Tk::kColorDanger, 11.5f);
-        else if (br_st.items.empty()) emitTxt(trW(en, L"当前仓库暂无可选分支（将基于 HEAD 创建）", L"No branches found (defaults to HEAD)"), el::Tk::kFontBase, el::Tk::kColorTextPlaceholder, 11.5f);
-        else {
+        // 分支列表的加载/报错/空态文本全部加 Key，与下方带 Key 的 Scroll 保持同等节点序，防止加载完成时重建 Input 丢焦点
+        if (br_st.loading) {
+          el::ui::Key(fnv1a64("hero_br:loading"), [&]() {
+            emitTxt(trW(en, L"正在读取分支列表…", L"Loading branches…"), el::Tk::kFontBase, el::Tk::kColorTextPlaceholder, 12.f);
+          });
+        } else if (!br_st.error.empty()) {
+          el::ui::Key(fnv1a64("hero_br:error"), [&]() {
+            emitTxt(utf::utf8ToWide(br_st.error), el::Tk::kFontBase, el::Tk::kColorDanger, 11.5f);
+          });
+        } else if (br_st.items.empty()) {
+          el::ui::Key(fnv1a64("hero_br:empty"), [&]() {
+            emitTxt(trW(en, L"当前仓库暂无可选分支（将基于 HEAD 创建）", L"No branches found (defaults to HEAD)"), el::Tk::kFontBase, el::Tk::kColorTextPlaceholder, 11.5f);
+          });
+        } else {
           renderBoundedScrollContainer(144.f, true, pal.bg_subtle, 6.f, 4.f, 2.f, [&]() {
             size_t bi = 0;
             for (const auto& opt : br_st.items) {
@@ -772,6 +786,7 @@ void UiPluginHost::renderHeroWorktreeSlot(const std::shared_ptr<AppController>& 
           emitBtn(trW(en, L"创建工作树", L"Create Worktree"), submitCreate, el::ui::ButtonType::Primary, busy || !br_st.error.empty());
         });
       });
+    });
     });
   });
 }

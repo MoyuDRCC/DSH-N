@@ -122,7 +122,7 @@ void renderScheduleDetailView(const std::shared_ptr<AppController>& ctrl,
       const std::wstring err = validateScheduleDraft(e.draft, true, en_now);
       if (!err.empty()) {
         e.error = (err == L"incomplete")
-                      ? std::wstring(ctrl->tr(L"请填写任务名称、执行指令与有效时间",
+                      ? std::wstring(ctrl->tr(L"请填写名称、内容与有效时间",
                                               L"Please complete name, instruction, and timing"))
                       : err;
         ctrl->requestRecompose();
@@ -199,7 +199,8 @@ void renderScheduleDetailView(const std::shared_ptr<AppController>& ctrl,
               .alignItems(el::Align::Center),
           [&]() {
             if (opts.create_mode) {
-              renderScheduleText(ctrl->tr(L"手动创建", L"Manual creation"), 14.f, 500,
+              // 新建页标题统一采用 18px 视觉层级，与详情页标题保持一致
+              renderScheduleText(ctrl->tr(L"新建自动化任务", L"New automation"), 18.f, 500,
                                  el::Tk::kColorTextPrimary, el::Mod().growWeight(1.f));
             } else {
               auto renderTabBtn = [&](std::wstring key_val, std::wstring_view lbl) {
@@ -230,7 +231,7 @@ void renderScheduleDetailView(const std::shared_ptr<AppController>& ctrl,
 
               el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
                 renderTabBtn(L"rules", ctrl->tr(L"规则", L"Rules"));
-                renderTabBtn(L"history", ctrl->tr(L"任务运行记录", L"Delivery history"));
+                renderTabBtn(L"history", ctrl->tr(L"任务运行记录", L"Records"));
               });
               el::ui::Box(el::Mod().growWeight(1.f));
 
@@ -374,7 +375,9 @@ void renderScheduleDetailView(const std::shared_ptr<AppController>& ctrl,
             }
           });
 
-      el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_hairline));
+      if (!opts.create_mode) {
+        el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_hairline));
+      }
 
       // 主体滚动区
       el::ui::Scroll(el::ui::ScrollProps{}, el::Mod().fillMaxWidth().growWeight(1.f), [&]() {
@@ -420,8 +423,8 @@ void renderScheduleDetailView(const std::shared_ptr<AppController>& ctrl,
             if (target_missing) {
               renderScheduleNoticeBanner(
                   pal, pal.warning,
-                  ctrl->tr(L"目标会话已不存在，请重新选择目标会话或切换为固定新会话。",
-                           L"Target session is unavailable. Select another target session."));
+                  ctrl->tr(L"目标会话已不存在，请重新选择目标会话，或切换为新建并复用 / 每次新建会话。",
+                           L"Target session is unavailable. Select another target session or switch session mode."));
             } else if (target_archived) {
               renderScheduleNoticeBanner(
                   pal, pal.warning,
@@ -454,17 +457,20 @@ void renderScheduleDetailView(const std::shared_ptr<AppController>& ctrl,
             }
           }
 
-          if (!entry.error.empty()) {
-            renderScheduleNoticeBanner(pal, pal.danger, entry.error);
-          }
-
           renderScheduleEditorFields(ctrl, pal, task, draft_key, entry.draft, read_only);
         });
       });
 
-      // 底部吸底保存栏 + 内联实时校验提示
+      // 保存/操作错误横幅置于滚动区之外，确保用户在「记录」页签点击保存失败时同样可见
+      if (!entry.error.empty()) {
+        el::ui::Box(el::Mod().fillMaxWidth().padding(16.f, 8.f, 16.f, 4.f), [&]() {
+          renderScheduleNoticeBanner(pal, pal.danger, entry.error);
+        });
+      }
+
+      // 底部吸底保存栏 + 内联实时校验提示（存在未保存修改时切换记录页签也持续可见）
       const bool show_footer = !read_only && (opts.create_mode || dirty);
-      if (show_footer && (opts.create_mode || entry.active_tab == L"rules")) {
+      if (show_footer) {
         const bool timing_dirty =
             opts.create_mode ||
             (buildTimingSpecFromDraft(entry.draft, false) != buildTimingSpecFromDraft(entry.base_draft, false));
@@ -513,7 +519,7 @@ void renderScheduleDetailView(const std::shared_ptr<AppController>& ctrl,
                   });
               renderPrimaryActionBtn(
                   pal,
-                  opts.create_mode ? ctrl->tr(L"创建", L"Create") : ctrl->tr(L"保存修改", L"Save"),
+                  opts.create_mode ? ctrl->tr(L"创建", L"Create") : ctrl->tr(L"保存修改", L"Save changes"),
                   !can_submit,
                   handleSave);
             });

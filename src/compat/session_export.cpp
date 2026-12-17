@@ -474,14 +474,25 @@ std::string exportSessionMarkdown(const SessionHeader& header,
                                   const std::vector<SessionEvent>& events,
                                   const SessionExportOptions& opts) {
   std::string title;
+  std::string fallback_title;
   for (auto it = events.rbegin(); it != events.rend(); ++it) {
     if (it->type != "session/title") continue;
     if (const auto* t = findField(it->data, "title"); t && t->is_string()) {
-      title = trimSpaces(normalizeNewlines(t->get_ref<const std::string&>()));
-      std::replace(title.begin(), title.end(), '\n', ' ');
-      if (!title.empty()) break;
+      std::string cand = trimSpaces(normalizeNewlines(t->get_ref<const std::string&>()));
+      std::replace(cand.begin(), cand.end(), '\n', ' ');
+      if (cand.empty()) continue;
+      const std::string sk = (it->data.is_object() && it->data.contains("source") && it->data["source"].is_object())
+                                 ? it->data["source"].value("kind", std::string{})
+                                 : std::string{};
+      if (sk == "fallback") {
+        if (fallback_title.empty()) fallback_title = std::move(cand);
+      } else {
+        title = std::move(cand);
+        break;
+      }
     }
   }
+  if (title.empty()) title = std::move(fallback_title);
   if (title.empty()) title = header.id.empty() ? std::string("Untitled Session") : ("Session " + header.id);
 
   std::vector<MdTurn> turns;

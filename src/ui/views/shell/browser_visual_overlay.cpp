@@ -94,13 +94,14 @@ std::wstring formatActionTitle(plugin::BrowserVisualAction act, const std::wstri
   return verb + L" · " + label;
 }
 
-// 硬件矢量绘制视口钴蓝流光边框（对齐 BorderColor.h 配色、四角柔光与 1.3s 双向扫光入场）
+// 硬件矢量绘制视口流光边框（AI 操控态为钴蓝，暂停/人工接管态切换为暖琥珀）
 void drawViewportGlowBorder(el::Canvas& cv,
                             const el::Rect& r,
                             float entrance_sec,
                             float master_alpha,
                             bool animated,
-                            float corner_radius) {
+                            float corner_radius,
+                            bool takeover_amber = false) {
   using namespace plugin::visual;
   if (master_alpha <= 0.01f || r.w < 24.f || r.h < 24.f) return;
 
@@ -111,9 +112,9 @@ void drawViewportGlowBorder(el::Canvas& cv,
   const float stroke_vis = settled ? 1.f : smoothStep(0.f, 0.05f, sec);
   const float glow_vis = settled ? 1.f : smoothStep(0.f, 0.25f, spread);
 
-  const el::Color col_base = rgbaToEl(kBorderBase);
-  const el::Color col_mid = rgbaToEl(kBorderMid);
-  const el::Color col_accent = rgbaToEl(kBorderAccent);
+  const el::Color col_base = takeover_amber ? el::Color::rgb(0xD97706u) : rgbaToEl(kBorderBase);
+  const el::Color col_mid = takeover_amber ? el::Color::rgb(0xF59E0Bu) : rgbaToEl(kBorderMid);
+  const el::Color col_accent = takeover_amber ? el::Color::rgb(0xFBBF24u) : rgbaToEl(kBorderAccent);
 
   // 1. 四边多层内发光（模拟 BorderColor.h 的 12px / 24px 柔光带，零 CPU 光栅化）
   const float bloom_alpha = master_alpha * (0.28f + 0.72f * glow_vis);
@@ -342,13 +343,14 @@ void drawKeyHudPill(el::Canvas& cv, const el::Rect& vp, const BrowserKeyHudFx& h
               el::Color::rgb(0xF0F6FFu).withAlpha(alpha));
 }
 
-// 右上角微型“AI 操控中”实时状态胶囊（完全点击穿透）
+// 右上角微型实时状态胶囊（完全点击穿透；接管/暂停态使用暖琥珀强调）
 void drawTopStatusPill(el::Canvas& cv,
                        const el::Rect& vp,
                        const std::wstring& text,
                        int64_t now_ms,
                        float alpha,
-                       bool animated) {
+                       bool animated,
+                       bool takeover_amber = false) {
   if (text.empty() || alpha <= 0.02f || vp.w < 160.f) return;
   el::TextShaper* shaper = el::shaperOrNull();
   if (!shaper) return;
@@ -356,28 +358,28 @@ void drawTopStatusPill(el::Canvas& cv,
   el::FontSpec font;
   font.size = 11.5f;
   font.weight = 500;
-  const float max_tw = std::clamp(vp.w * 0.55f, 80.f, 240.f);
+  const float max_tw = std::clamp(vp.w * 0.62f, 80.f, 280.f);
   const el::TextLayout* tl = shaper->layout(text, font, max_tw, false, true);
   if (!tl) return;
 
   const float pw = tl->width() + 30.f;
   const float ph = 24.f;
   const el::Rect pill{vp.right() - pw - 12.f, vp.y + 10.f, pw, ph};
+  const el::Color dot_col = takeover_amber ? el::Color::rgb(0xFBBF24u) : rgbaToEl(plugin::visual::kBorderAccent);
 
-  cv.fillRoundRect(pill, 12.f, el::Color::argbV(204, 0x0F172Au).scaleAlpha(alpha));
-  cv.strokeRoundRect(pill, 12.f, rgbaToEl(plugin::visual::kBorderAccent).withAlpha(0.50f * alpha), 1.f);
+  cv.fillRoundRect(pill, 12.f, el::Color::argbV(208, 0x0F172Au).scaleAlpha(alpha));
+  cv.strokeRoundRect(pill, 12.f, dot_col.withAlpha(0.55f * alpha), 1.f);
 
-  // 动态钴蓝脉冲圆点
   const float pulse = animated ? (0.5f + 0.5f * std::sin(static_cast<float>(now_ms) * 0.006f)) : 0.75f;
   const float dx = pill.x + 11.f;
   const float dy = pill.y + ph * 0.5f;
   const float halo_r = 4.f + 2.5f * pulse;
   cv.fillEllipse({dx - halo_r, dy - halo_r, halo_r * 2.f, halo_r * 2.f},
-                 rgbaToEl(plugin::visual::kBorderAccent).withAlpha(0.28f * pulse * alpha));
-  cv.fillEllipse({dx - 3.f, dy - 3.f, 6.f, 6.f}, rgbaToEl(plugin::visual::kBorderAccent).withAlpha(alpha));
+                 dot_col.withAlpha(0.28f * pulse * alpha));
+  cv.fillEllipse({dx - 3.f, dy - 3.f, 6.f, 6.f}, dot_col.withAlpha(alpha));
 
   cv.drawText(*tl, {pill.x + 20.f, pill.y + (ph - tl->height()) * 0.5f},
-              el::Color::rgb(0xEAF2FFu).withAlpha(alpha));
+              (takeover_amber ? el::Color::rgb(0xFEF3C7u) : el::Color::rgb(0xEAF2FFu)).withAlpha(alpha));
 }
 
 // 硬件矢量绘制原地扩散涟漪 + 物理虚拟鼠标指针（100% 复刻 FeedbackPointer.cs 变换链与高光扫过）
@@ -682,25 +684,54 @@ bool hasActiveBrowserVisual(const BrowserVisualState& st) noexcept {
   return !st.ripples.empty();
 }
 
+std::wstring formatBrowserActionSummary(const BrowserVisualState& st, bool english) {
+  return formatActionTitle(st.last_action, st.status_label, english);
+}
+
 void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st,
                                 bool english,
                                 el::WebViewVirtualViewport virtual_vp,
-                                float corner_radius) {
-  if (!st || !hasActiveBrowserVisual(*st)) return;
+                                float corner_radius,
+                                plugin::BrowserControlState ctrl_state,
+                                bool visible) {
+  // 无条件持有节流绘制钩子，确保外层 Key 在显示/隐藏与状态切换间 Hook 顺序零偏移
   auto tick = usePaintTick();
+  const bool takeover_or_paused = ctrl_state.manual_takeover || ctrl_state.paused;
+  if (!visible || (!takeover_or_paused && (!st || !hasActiveBrowserVisual(*st)))) return;
   el::ui::PaintBoxProps pb;
   pb.measure = [](const el::Constraints& c) -> el::Size {
     return {c.availableWidth(), c.availableHeight()};
   };
-  pb.paint = [st, tick, english, virtual_vp, corner_radius](el::Canvas& cv, const el::Rect& r) {
+  pb.paint = [st, tick, english, virtual_vp, corner_radius, ctrl_state](el::Canvas& cv, const el::Rect& r) {
     if (r.w < 24.f || r.h < 24.f) return;
     const el::WebViewStageLayout stage = el::computeWebViewStageLayout(r, virtual_vp);
     const el::Rect vr = stage.stageDip;
     const float ds = stage.displayScale;
     const int64_t now = steadyNowMs();
     const bool animated = !el::isReducedMotion();
+    const bool amber = ctrl_state.manual_takeover || ctrl_state.paused;
     bool need_fast_tick = false;
     bool need_idle_tick = false;
+
+    // 当页面尚未产生过 visual_state 但处于人工接管/暂停态时，仅绘制暖琥珀边框与状态胶囊（零逐帧临时分配）
+    if (!st) {
+      if (!amber) return;
+      const bool round_clip = (stage.emulated && corner_radius > 0.5f);
+      if (round_clip) cv.pushRoundRectClip(vr, el::Corners(corner_radius));
+      else cv.pushClip(vr);
+      drawViewportGlowBorder(cv, vr, plugin::visual::kBorderEntranceSec, 0.92f, animated, corner_radius, true);
+      cv.popClip();
+      cv.pushClip(r);
+      const std::wstring banner = ctrl_state.manual_takeover
+                                      ? (english ? L"Manual takeover · Click Resume when done"
+                                                 : L"人工接管中 · 完成后点击继续")
+                                      : (english ? L"Paused · Click Resume to continue"
+                                                 : L"已暂停 · 点击继续恢复操控");
+      drawTopStatusPill(cv, r, banner, now, 0.96f, animated, true);
+      cv.popClip();
+      if (animated) schedulePaintTick(tick, r, 0.f, 1.0 / 20.0);
+      return;
+    }
 
     // 1. 评估边框归属与淡出冻结帧
     const auto border_phase = st->border_presence.evaluate(now, animated);
@@ -722,7 +753,7 @@ void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st,
     const bool scan_active = (st->scan_start_ms > 0 && now - st->scan_start_ms < kScanDurationMs);
     if (st->scan_start_ms > 0 && !scan_active) st->scan_start_ms = 0;
 
-    if (border_phase.stage == plugin::visual::PresenceStage::Gone) {
+    if (border_phase.stage == plugin::visual::PresenceStage::Gone && !amber) {
       if (st->toolbar_badge_mounted) {
         st->toolbar_badge_mounted = false;
         el::requestCompose();
@@ -736,18 +767,20 @@ void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st,
       }
     } else {
       const float bsec =
-          !animated ? plugin::visual::kBorderEntranceSec
-                    : (border_phase.stage == plugin::visual::PresenceStage::Fading
-                           ? st->border_frozen_sec
-                           : std::min(plugin::visual::kBorderEntranceSec,
-                                      static_cast<float>(now - st->border_appear_ms) * 0.001f));
-      if (animated && border_phase.stage == plugin::visual::PresenceStage::Shown &&
+          (!animated || amber)
+              ? plugin::visual::kBorderEntranceSec
+              : (border_phase.stage == plugin::visual::PresenceStage::Fading
+                     ? st->border_frozen_sec
+                     : std::min(plugin::visual::kBorderEntranceSec,
+                                static_cast<float>(now - st->border_appear_ms) * 0.001f));
+      if (animated && !amber && border_phase.stage == plugin::visual::PresenceStage::Shown &&
           bsec < plugin::visual::kBorderEntranceSec) {
         need_fast_tick = true;
       }
       if (round_clip) cv.pushRoundRectClip(vr, el::Corners(corner_radius));
       else cv.pushClip(vr);
-      drawViewportGlowBorder(cv, vr, bsec, border_phase.opacity, animated, corner_radius);
+      const float b_opacity = amber ? 0.92f : border_phase.opacity;
+      drawViewportGlowBorder(cv, vr, bsec, b_opacity, animated, corner_radius, amber);
       if (scan_active) {
         drawSnapshotScanSweep(cv, vr, st->scan_start_ms, now, animated);
         if (animated) need_fast_tick = true;
@@ -863,11 +896,19 @@ void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st,
       }
     }
 
-    if (border_phase.stage != plugin::visual::PresenceStage::Gone && st->status_until_ms > now) {
+    if (amber) {
+      const std::wstring banner = ctrl_state.manual_takeover
+                                      ? (english ? L"Manual takeover · Click Resume when done"
+                                                 : L"人工接管中 · 完成后点击继续")
+                                      : (english ? L"Paused · Click Resume to continue"
+                                                 : L"已暂停 · 点击继续恢复操控");
+      drawTopStatusPill(cv, r, banner, now, 0.96f, animated, true);
+      if (animated) need_idle_tick = true;
+    } else if (border_phase.stage != plugin::visual::PresenceStage::Gone && st->status_until_ms > now) {
       const float rem = static_cast<float>(st->status_until_ms - now);
       const float s_alpha = border_phase.opacity * std::min(1.f, rem / 450.f);
       const std::wstring title = formatActionTitle(st->last_action, st->status_label, english);
-      drawTopStatusPill(cv, r, title, now, s_alpha, animated);
+      drawTopStatusPill(cv, r, title, now, s_alpha, animated, false);
       if (animated) need_idle_tick = true;
       if (rem < 500.f) need_fast_tick = true;
     }
@@ -886,74 +927,6 @@ void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st,
     }
   };
   el::ui::PaintBox(pb, el::Mod().fillMaxSize());
-}
-
-void renderBrowserToolbarAgentBadge(const std::shared_ptr<BrowserVisualState>& st,
-                                    bool english,
-                                    bool compact) {
-  if (!st) return;
-  const int64_t now = steadyNowMs();
-  const bool animated = !el::isReducedMotion();
-  // DComp 模式下只读 peek 避免与视口 PaintBox 交叉推进状态；HWND 回退无视口叠层时由此处推进过期清理
-  const auto phase = compact ? st->border_presence.peek(now, animated) : st->border_presence.evaluate(now, animated);
-  if (phase.stage == plugin::visual::PresenceStage::Gone) {
-    st->toolbar_badge_mounted = false;
-    return;
-  }
-  st->toolbar_badge_mounted = true;
-  const bool active = (phase.stage == plugin::visual::PresenceStage::Shown);
-  const el::Color cobalt = rgbaToEl(plugin::visual::kBorderAccent);
-
-  // HWND 回退无视口 PaintBox 驱动时，通过轻量节流绘制钩子在淡出归零瞬间自动收起顶栏徽章
-  auto badge_tick = usePaintTick();
-  el::ui::Row(
-      el::Mod()
-          .fixedHeight(22.f)
-          .padding(compact ? 6.f : 7.f, 0.f)
-          .gapSize(5.f)
-          .radius(11.f)
-          .background(cobalt.withAlpha((active ? 0.14f : 0.08f) * phase.opacity))
-          .border(cobalt.withAlpha((active ? 0.42f : 0.22f) * phase.opacity), 1.f)
-          .alignItems(el::Align::Center),
-      [&]() {
-        if (!compact) {
-          el::ui::PaintBoxProps watcher;
-          watcher.paint = [st, badge_tick](el::Canvas&, const el::Rect& rr) {
-            const auto p = st->border_presence.evaluate(steadyNowMs(), !el::isReducedMotion());
-            if (p.stage == plugin::visual::PresenceStage::Gone) {
-              if (st->toolbar_badge_mounted) {
-                st->toolbar_badge_mounted = false;
-                el::requestCompose();
-              }
-            } else if (p.stage == plugin::visual::PresenceStage::Fading) {
-              schedulePaintTick(badge_tick, rr, 0.f, 1.0 / 20.0);
-            } else {
-              schedulePaintTick(badge_tick, rr, 0.f, 0.4);
-            }
-          };
-          el::ui::PaintBox(watcher, el::Mod().fixedWidth(0.f).fixedHeight(0.f));
-        }
-        renderStatusPulseDot(6.f, cobalt.withAlpha(phase.opacity), active);
-        std::wstring label;
-        if (compact) {
-          label = L"AI";
-        } else {
-          label = english ? L"AI Control" : L"AI 操控中";
-          if (active && st->status_until_ms > now && !st->status_label.empty()) {
-            label = formatActionTitle(st->last_action, st->status_label, english);
-            if (label.size() > 18) label = label.substr(0, 17) + L"…";
-          }
-        }
-        el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
-        tf.size = 11.f;
-        tf.weight = compact ? 600 : 500;
-        el::ui::TextProps tp;
-        tp.content = label;
-        tp.fontSpec = &tf;
-        tp.color = el::Tk::kColorTextPrimary;
-        tp.maxLines = 1;
-        el::ui::Text(tp, el::Mod().maxSize(compact ? 24.f : 140.f, 18.f));
-      });
 }
 
 }  // namespace dsh::ui

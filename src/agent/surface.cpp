@@ -875,11 +875,20 @@ bool pruneShadowedHistoryEvents(std::vector<compat::SessionEvent>& events,
 
 std::string extractSessionTitle(const std::vector<compat::SessionEvent>& events, size_t max_bytes) {
   std::string explicit_title;
+  std::string fallback_title;
   std::string first_user;
   for (const auto& ev : events) {
     if (ev.type == "session/title" && ev.data.is_object()) {
       if (ev.data.contains("title") && ev.data["title"].is_string()) {
-        explicit_title = ev.data["title"].get<std::string>();
+        const std::string sk = (ev.data.contains("source") && ev.data["source"].is_object())
+                                   ? ev.data["source"].value("kind", std::string{})
+                                   : std::string{};
+        // 兜底标题优先级低于用户/模型显式标题，避免首轮异步标题竞态被迟到的 fallback 覆盖
+        if (sk == "fallback") {
+          fallback_title = ev.data["title"].get<std::string>();
+        } else {
+          explicit_title = ev.data["title"].get<std::string>();
+        }
       }
     } else if (first_user.empty() && ev.type == "user/message") {
       std::string kind = "user";
@@ -894,6 +903,7 @@ std::string extractSessionTitle(const std::vector<compat::SessionEvent>& events,
     }
   }
   if (!explicit_title.empty()) return utf::truncateUtf8Safe(explicit_title, max_bytes);
+  if (!fallback_title.empty()) return utf::truncateUtf8Safe(fallback_title, max_bytes);
   if (!first_user.empty()) return utf::truncateUtf8Safe(first_user, max_bytes);
   return "新会话";
 }

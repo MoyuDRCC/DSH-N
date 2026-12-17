@@ -563,7 +563,7 @@ void ToolCardProjector::populateToolItem(const std::string& name,
     if (cmd.empty()) cmd = getStr("cmd");
     if (cmd.empty()) cmd = getStr("CommandLine");
     const std::string desc = getStr("description");
-    item.run_in_background = a.is_object() && a.value("run_in_background", false);
+    item.run_in_background = safeJsonBool(a, "run_in_background", false);
     item.tool_summary = utf::utf8ToWide(utf::truncateUtf8Safe(desc.empty() ? cmd : desc, 88, "…"));
   } else if (name == "run_code" || name == "cua_run_code") {
     item.tool_variant = ToolVariant::Code;
@@ -637,17 +637,17 @@ void ToolCardProjector::populateToolItem(const std::string& name,
       for (const auto& qj : a["questions"]) {
         if (!qj.is_object()) continue;
         AskQuestionEntryView qe;
-        qe.header = utf::utf8ToWide(qj.value("header", std::string{}));
-        qe.question = utf::utf8ToWide(qj.value("question", std::string{}));
-        qe.multi_select = qj.value("multiSelect", qj.value("is_multi_select", false));
+        qe.header = utf::utf8ToWide(safeJsonStr(qj, "header"));
+        qe.question = utf::utf8ToWide(safeJsonStr(qj, "question"));
+        qe.multi_select = safeJsonBool(qj, "multiSelect", safeJsonBool(qj, "is_multi_select", false));
         if (qj.contains("options") && qj["options"].is_array()) {
           for (const auto& oj : qj["options"]) {
             AskQuestionOptionView opt;
             if (oj.is_string()) {
               opt.label = utf::utf8ToWide(oj.get<std::string>());
             } else if (oj.is_object()) {
-              opt.label = utf::utf8ToWide(oj.value("label", std::string{}));
-              opt.description = utf::utf8ToWide(oj.value("description", std::string{}));
+              opt.label = utf::utf8ToWide(safeJsonStr(oj, "label"));
+              opt.description = utf::utf8ToWide(safeJsonStr(oj, "description"));
             }
             if (!opt.label.empty()) qe.options.push_back(std::move(opt));
           }
@@ -684,8 +684,8 @@ void ToolCardProjector::populateToolItem(const std::string& name,
       for (const auto& td : a["todos"]) {
         if (!td.is_object()) continue;
         TodoItemView tv{
-            utf::utf8ToWide(td.value("content", std::string{})),
-            utf::utf8ToWide(td.value("status", std::string{"pending"})),
+            utf::utf8ToWide(safeJsonStr(td, "content")),
+            utf::utf8ToWide(safeJsonStr(td, "status", "pending")),
         };
         if (tv.status == L"completed") ++done_cnt;
         else if (tv.status == L"in_progress" && active_label.empty()) active_label = tv.content;
@@ -726,7 +726,7 @@ void ToolCardProjector::populateToolItem(const std::string& name,
     if (a.is_object() && a.contains("files") && a["files"].is_array()) {
       for (const auto& f : a["files"]) {
         if (!f.is_object()) continue;
-        const std::string rp = stripWorkspacePrefixUtf8(f.value("path", std::string{}), workspace_utf8);
+        const std::string rp = stripWorkspacePrefixUtf8(safeJsonStr(f, "path"), workspace_utf8);
         if (rp.empty()) continue;
         const std::wstring rpw = utf::utf8ToWide(rp);
         if (!joined_paths.empty()) joined_paths += L", ";
@@ -736,7 +736,7 @@ void ToolCardProjector::populateToolItem(const std::string& name,
                          [&](const DeliverableFileItem& d) { return d.path == rpw; })) {
           DeliverableFileItem dfi;
           dfi.path = rpw;
-          const std::string custom_title = f.value("title", std::string{});
+          const std::string custom_title = safeJsonStr(f, "title");
           if (!custom_title.empty()) {
             dfi.filename = utf::utf8ToWide(custom_title);
           } else {
@@ -744,7 +744,7 @@ void ToolCardProjector::populateToolItem(const std::string& name,
             dfi.filename = fp.filename().wstring();
             if (dfi.filename.empty()) dfi.filename = dfi.path;
           }
-          dfi.description = utf::utf8ToWide(f.value("description", std::string{}));
+          dfi.description = utf::utf8ToWide(safeJsonStr(f, "description"));
           turn_deliverables.push_back(std::move(dfi));
         }
       }
@@ -803,7 +803,7 @@ void ToolCardProjector::attachToolResult(const std::string& output_utf8,
     if (m.contains("signal") && m["signal"].is_string() && !m["signal"].get_ref<const std::string&>().empty()) {
       item.exit_signal = utf::utf8ToWide(m["signal"].get<std::string>());
     }
-    if (m.value("background", false) || m.value("runInBackground", false)) {
+    if (safeJsonBool(m, "background", false) || safeJsonBool(m, "runInBackground", false)) {
       item.run_in_background = true;
     }
     if (m.contains("childSessionId") && m["childSessionId"].is_string()) {
@@ -873,9 +873,9 @@ void ToolCardProjector::attachToolResult(const std::string& output_utf8,
     }
     if (m.contains("timeline") && m["timeline"].is_object()) {
       const auto& tl = m["timeline"];
-      const std::string t_title = tl.value("title", std::string{});
-      const double b = std::clamp(tl.value("before", 0.0), 0.0, 1.0);
-      const double a = std::clamp(tl.value("after", 0.0), 0.0, 1.0);
+      const std::string t_title = safeJsonStr(tl, "title");
+      const double b = std::clamp(safeJsonDouble(tl, "before", 0.0), 0.0, 1.0);
+      const double a = std::clamp(safeJsonDouble(tl, "after", 0.0), 0.0, 1.0);
       auto fmtPct = [](double v) -> std::string {
         double p = std::min(v * 100.0, v < 1.0 ? 99.99 : 100.0);
         char buf[32]{};

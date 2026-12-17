@@ -5,6 +5,7 @@
 #include "base/utf.h"
 #include "ui/state/session_log_ops.h"
 #include "ui/views/chat/chat_views.h"
+#include "ui/views/chat/cua_prompt_seats.h"
 #include "ui/widgets/form_controls.h"
 #include "ui/widgets/view_common.h"
 
@@ -41,36 +42,7 @@ ParsedOptionLabel parseRecommendedOption(const std::string& raw_u8) {
   return {std::move(s), false};
 }
 
-// 提取 Markdown 方案首段非标题摘要（供 PlanReview 席位快速预览）
-std::wstring extractPlanFirstParagraph(const std::wstring& md) {
-  std::wstring out;
-  size_t pos = 0;
-  while (pos < md.size()) {
-    size_t nl = md.find(L'\n', pos);
-    std::wstring line = (nl == std::wstring::npos) ? md.substr(pos) : md.substr(pos, nl - pos);
-    pos = (nl == std::wstring::npos) ? md.size() : nl + 1;
-    while (!line.empty() && (line.front() == L' ' || line.front() == L'\t' || line.front() == L'\r')) line.erase(line.begin());
-    while (!line.empty() && (line.back() == L' ' || line.back() == L'\t' || line.back() == L'\r')) line.pop_back();
-    if (line.empty()) {
-      if (!out.empty()) break;
-      continue;
-    }
-    if (line.front() == L'#' || line.starts_with(L"```")) {
-      if (!out.empty()) break;
-      continue;
-    }
-    if (!out.empty()) out.push_back(L' ');
-    out += line;
-    if (out.size() >= 180) {
-      out.resize(180);
-      out += L"…";
-      break;
-    }
-  }
-  return out;
-}
-
-// 统一原位席位卡片外壳（focusable=true + 挂载自动 requestFocus，确保 Enter/Esc/1-9 立即可用；20px 圆角，宽度对齐 content_w）
+// 内部共享席位外壳与标签辅助（导出供 composer_plan_seat.cpp 共用）
 void renderSeatCardShell(const DshPalette& pal,
                          bool dark,
                          uint64_t focus_key,
@@ -79,51 +51,14 @@ void renderSeatCardShell(const DshPalette& pal,
                          el::EventFn on_event,
                          el::Slot content,
                          bool full_bleed = false) {
-  const el::Color stroke = warm_warning
-                               ? pal.warning.withAlpha(dark ? 0.50f : 0.60f)
-                               : (dark ? el::Color(0x24FFFFFFu) : el::Color(0x1C000000u));
-  el::EmitSpec spec;
-  spec.kind = el::ComponentKind::Box;
-  spec.layout = el::LayoutKind::Column;
-  spec.hitTestable = true;
-  spec.focusable = true;
-  spec.customFocusRing = true;  // 交互卡外壳自带语义边框，挂载落焦用于快捷键捕获而不叠加外焦环
-  spec.onEvent = std::move(on_event);
-  auto ref_box = el::ui::UseMemo<std::shared_ptr<el::NodeRef>>(1u, []() { return std::make_shared<el::NodeRef>(); });
-  el::ui::Row(el::Mod().fillMaxWidth().justifyContent(el::Justify::Center), [&]() {
-    el::Modifier m = el::Mod()
-                         .fixedWidth(std::max(320.f, card_w))
-                         .background(pal.bg_elevated)
-                         .border(stroke, 1.f)
-                         .radius(20.f)
-                         .clipContent();
-    if (!full_bleed) m.padding(16.f, 14.f).gapSize(12.f);
-    *ref_box = el::Emit(spec, std::move(m), std::move(content));
-  });
-  // 延迟至 reconcileTree 节点落位后再请求焦点，确保首次挂载即激活 Enter/Esc/1-9 快捷键
-  el::ui::UseEffect(focus_key, [ref_box]() {
-    el::postDelayed(0.0, [ref_box]() {
-      if (ref_box && ref_box->valid()) {
-        el::requestFocus(*ref_box, false);
-      }
-    });
-  });
+  renderComposerSeatCardShell(pal, dark, focus_key, warm_warning, card_w, std::move(on_event), std::move(content),
+                              full_bleed);
 }
 
-// 轻量文本渲染辅助（收拢重复的 FontSpec + TextProps 模板代码）
 void renderLabel(std::wstring_view text, float size, el::TokenId color,
                  int weight = 400, el::TokenId font = el::Tk::kFontBase,
                  bool ellipsis = false, el::Modifier mod = {}) {
-  el::FontSpec fs = el::Tok::font(font);
-  fs.size = size;
-  fs.weight = weight;
-  el::ui::TextProps tp{text, font, color};
-  tp.fontSpec = &fs;
-  if (ellipsis) {
-    tp.maxLines = 1;
-    tp.ellipsis = true;
-  }
-  el::ui::Text(tp, std::move(mod));
+  renderComposerSeatLabel(text, size, color, weight, font, ellipsis, std::move(mod));
 }
 
 // 原位工具权限审批席位（暖琥珀警示边框与头栏、自动聚焦支持 Enter/Esc、右对齐拒绝/始终允许/允许一次）
@@ -434,8 +369,9 @@ void renderQuestionSeat(const std::shared_ptr<AppController>& ctrl, const DshPal
       }
       feedback_st.set({});
       auto answers = cleanSubmittedAnswers(choices_st.peek(), custom_st.peek());
-      ctrl->clearQuestionWizardDraft(req_id);
+      // 先完成决议再清草稿：若此时刚好命中超时/取消竞态，InteractionGate 同步撤回回调仍能读到未提交草稿
       ctrl->resolveUserQuestion(false, std::move(answers));
+      ctrl->clearQuestionWizardDraft(req_id);
     };
 
     // 最小化折叠条与展开卡片使用独立 Key，确保两者 Hook 槽位互不冲突
@@ -751,7 +687,7 @@ void renderQuestionSeat(const std::shared_ptr<AppController>& ctrl, const DshPal
             skip.label = ctrl->tr(L"跳过", L"Skip");
             skip.size = el::ControlSize::Sm;
             skip.onClick = [ctrl, req_id, choices_st, custom_st, skipped_st, goToPage, missingQuestionMsg, feedback_st,
-                            cur_idx, total_q, findFirstUnanswered, cleanSubmittedAnswers]() mutable {
+                            cur_idx, total_q, findFirstUnanswered, cleanSubmittedAnswers, syncDraftToCtrl]() mutable {
               auto c = choices_st.peek();
               if (cur_idx < c.size()) c[cur_idx].clear();
               auto cu = custom_st.peek();
@@ -769,9 +705,10 @@ void renderQuestionSeat(const std::shared_ptr<AppController>& ctrl, const DshPal
                   return;
                 }
                 feedback_st.set({});
+                syncDraftToCtrl();
                 auto cleaned = cleanSubmittedAnswers(std::move(c), cu);
-                ctrl->clearQuestionWizardDraft(req_id);
                 ctrl->resolveUserQuestion(false, std::move(cleaned));
+                ctrl->clearQuestionWizardDraft(req_id);
               }
             };
             el::ui::Button(skip);
@@ -799,271 +736,69 @@ void renderQuestionSeat(const std::shared_ptr<AppController>& ctrl, const DshPal
   });
 }
 
-// 原位实施方案审阅席位（接入 InteractionGate 同步阻塞审批：首次到达自动在右侧栏打开完整方案，Enter 批准 / Esc 关闭）
-void renderPlanReviewSeat(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal, float seat_w) {
-  const auto& pq = ctrl->pendingUserQuestion();
-  if (!pq.has_value() || !pq->isPlanReview() || pq->questions.empty()) return;
-  const auto& q = pq->questions[0];
-  const std::wstring plan_title =
-      q.header.empty() ? std::wstring(ctrl->tr(L"实施方案", L"Implementation Plan")) : utf::utf8ToWide(q.header);
-  const std::wstring plan_markdown = utf::utf8ToWide(q.detail);
-  const bool dark = ctrl->isDarkTheme();
-  const std::string sid = ctrl->activeSessionId();
-  const uint64_t req_seq = pq->req_seq;
-  const uint64_t pr_key = 0x504C414Eu ^ req_seq;
-
-  el::ui::Key(pr_key, [&]() {
-    // 托管至 AppController：切走再切回不重复强弹右侧 Dock，且保留修订展开态与意见草稿
-    auto& review_ui = ctrl->planReviewUiState(sid, req_seq);
-    if (!plan_markdown.empty() && review_ui.auto_opened_seq != req_seq) {
-      review_ui.auto_opened_seq = req_seq;
-      el::postDelayed(0.0, [ctrl, t = plan_title, md = plan_markdown]() {
-        ctrl->openPlanInDock(t, md);
-      });
-    }
-    const bool is_revising = review_ui.revising;
-    const std::wstring cur_fb = review_ui.feedback;
-
-    renderSeatCardShell(
-        pal, dark, pr_key, true, seat_w,
-        [ctrl, sid, req_seq](el::Event& ev) {
-          if (ev.type == el::EventType::KeyDown && !ev.repeat) {
-            auto& st = ctrl->planReviewUiState(sid, req_seq);
-            if (ev.vk == el::Key::kEscape) {
-              if (st.revising) {
-                st.revising = false;
-                ctrl->requestRecompose();
-              } else {
-                ctrl->resolveUserQuestion(/*cancelled=*/true, {});
-              }
-              ev.stop();
-              return true;
-            }
-            if (ev.vk == el::Key::kEnter && !ev.shift && !ev.ctrl && !ev.alt && !st.revising) {
-              ctrl->resolveUserQuestion(/*cancelled=*/false, {{"Approve"}});
-              ev.stop();
-              return true;
-            }
-          }
-          if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-            ev.stop();
-            return true;
-          }
-          return false;
-        },
-        [&]() {
-          // 通栏暖琥珀「计划待审」眉栏（对齐原版 Approval/PlanReview 视觉）
-          el::ui::Row(
-              el::Mod().fillMaxWidth().background(pal.warning.withAlpha(dark ? 0.14f : 0.10f))
-                  .padding(16.f, 10.f).gapSize(8.f).alignItems(el::Align::Center),
-              [&]() {
-                renderStatusPulseDot(7.f, pal.warning, true);
-                renderLabel(ctrl->tr(L"计划待审", L"Plan review"), 12.f, el::Tk::kColorWarning, 600);
-                renderLabel(L"·", 12.f, el::Tk::kColorTextDisabled);
-                renderLabel(plan_title, 12.5f, el::Tk::kColorTextPrimary, 600, el::Tk::kFontBase, true,
-                            el::Mod().growWeight(1.f));
-                if (!plan_markdown.empty()) {
-                  el::ui::ButtonProps view_btn;
-                  view_btn.label = ctrl->tr(L"在侧边栏查看", L"Open in sidebar");
-                  view_btn.size = el::ControlSize::Sm;
-                  view_btn.onClick = [ctrl, t = plan_title, md = plan_markdown]() {
-                    ctrl->openPlanInDock(t, md);
-                  };
-                  el::ui::Button(view_btn);
-                }
-              });
-
-          el::ui::Column(el::Mod().fillMaxWidth().padding(16.f, 14.f).gapSize(12.f), [&]() {
-          const std::wstring summary = extractPlanFirstParagraph(plan_markdown);
-          renderLabel(summary.empty()
-                          ? ctrl->tr(L"方案已生成，批准后将自动退出 Plan 模式并开始实施。",
-                                     L"Plan ready. Approving exits Plan mode and starts execution.")
-                          : std::wstring_view(summary),
-                      12.5f, el::Tk::kColorTextSecondary, 400, el::Tk::kFontBase, false, el::Mod().fillMaxWidth());
-
-          // 内联修改意见输入框（展开自动聚焦，裁切空白后按 Enter 直接回传修订意见继续同轮修改）
-          renderAnimatedDisclosure(
-              is_revising,
-              [&]() {
-                auto trimFeedback = [](std::wstring s) -> std::wstring {
-                  size_t b = 0;
-                  while (b < s.size() && std::iswspace(s[b])) ++b;
-                  size_t e = s.size();
-                  while (e > b && std::iswspace(s[e - 1])) --e;
-                  return s.substr(b, e - b);
-                };
-                auto submitRevision = [ctrl, sid, req_seq, trimFeedback]() {
-                  auto& st = ctrl->planReviewUiState(sid, req_seq);
-                  const std::wstring fb = trimFeedback(st.feedback);
-                  if (fb.empty()) return;
-                  st.feedback.clear();
-                  st.revising = false;
-                  ctrl->resolveUserQuestion(/*cancelled=*/false, {{"Keep planning", utf::wideToUtf8(fb)}});
-                };
-                el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-                  el::ui::InputProps ip;
-                  ip.value = cur_fb;
-                  ip.placeholder = ctrl->tr(L"输入方案修改意见并按 Enter 发送…", L"Describe changes and press Enter…");
-                  ip.size = el::ControlSize::Sm;
-                  ip.autoFocus = true;
-                  ip.onChange = [ctrl, sid, req_seq](std::wstring v) {
-                    ctrl->planReviewUiState(sid, req_seq).feedback = std::move(v);
-                    ctrl->requestRecompose();
-                  };
-                  ip.onKeyDown = [submitRevision](el::Event& e) mutable {
-                    if (e.type == el::EventType::KeyDown && !e.repeat &&
-                        e.vk == el::Key::kEnter && !e.shift && !e.alt && !e.ctrl) {
-                      submitRevision();
-                      e.stop();
-                      return true;
-                    }
-                    return false;
-                  };
-                  el::ui::Input(ip, el::Mod().growWeight(1.f));
-
-                  el::ui::ButtonProps send_rev;
-                  send_rev.label = ctrl->tr(L"发送意见", L"Send feedback");
-                  send_rev.type = el::ui::ButtonType::Primary;
-                  send_rev.size = el::ControlSize::Sm;
-                  send_rev.disabled = trimFeedback(cur_fb).empty();
-                  send_rev.onClick = submitRevision;
-                  el::ui::Button(send_rev);
-                });
-              });
-
-          el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-            el::ui::ButtonProps reject_btn;
-            reject_btn.label = ctrl->tr(L"忽略", L"Dismiss");
-            reject_btn.size = el::ControlSize::Sm;
-            reject_btn.onClick = [ctrl]() { ctrl->resolveUserQuestion(/*cancelled=*/true, {}); };
-            el::ui::Button(reject_btn);
-
-            el::ui::Box(el::Mod().growWeight(1.f));
-
-            el::ui::ButtonProps rev_btn;
-            rev_btn.label = is_revising ? ctrl->tr(L"取消修改", L"Cancel")
-                                        : ctrl->tr(L"提出修改意见", L"Request changes");
-            rev_btn.size = el::ControlSize::Sm;
-            rev_btn.onClick = [ctrl, sid, req_seq]() {
-              auto& st = ctrl->planReviewUiState(sid, req_seq);
-              st.revising = !st.revising;
-              ctrl->requestRecompose();
-            };
-            el::ui::Button(rev_btn);
-
-            el::ui::ButtonProps approve_btn;
-            approve_btn.label = ctrl->tr(L"批准并执行", L"Approve & Execute");
-            approve_btn.type = el::ui::ButtonType::Primary;
-            approve_btn.size = el::ControlSize::Sm;
-            approve_btn.onClick = [ctrl]() { ctrl->resolveUserQuestion(/*cancelled=*/false, {{"Approve"}}); };
-            el::ui::Button(approve_btn);
-          });
-          });
-        },
-        true);
-  });
-}
-
-// 空工作区引导席位：点击虚线槽上方弹出工作区选择浮层（已有工作区切换 / 添加本地 / 连接 SSH）
-void renderNoWorkspaceSeat(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
-  el::ui::Key(0xD555u, [&]() {
-    auto hide_fn = el::ui::UseState(std::make_shared<std::function<void()>>());
-    el::ui::PopoverProps pp;
-    pp.placement = el::Placement::AboveCenter;
-    pp.trigger = el::ui::PopoverTrigger::Click;
-    pp.showArrow = false;
-    pp.autoClose = true;
-    pp.width = 300.f;
-    pp.onReady = [hide_fn](std::function<void()> h) {
-      if (hide_fn.peek()) *hide_fn.peek() = std::move(h);
-    };
-
-    auto menuRow = [&](std::function<void()> on_click, el::Slot row_content) {
-      renderHoverSurface(
-          el::LayoutKind::Row,
-          el::Mod().fillMaxWidth().fixedHeight(32.f).padding(8.f, 0.f).gapSize(8.f)
-              .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
-          el::Color(0u), pal.bg_hover, 8.f, el::Color(0u), 0.f,
-          [cb = std::move(on_click)](el::Event& ev) {
-            if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
-            if (cb) cb();
-            ev.stop();
-            return true;
-          },
-          std::move(row_content));
-    };
-
-    el::ui::Popover(
-        pp,
-        [&]() {
-          renderDashedSlotBox(pal, 24.f, 92.f, []() {}, [&]() {
-            el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-              renderDshIcon(DshIcon::FolderPlus, 18.f, pal.text_secondary);
-              renderLabel(ctrl->tr(L"选择一个工作区开始", L"Choose a workspace to start"),
-                          14.f, el::Tk::kColorTextSecondary, 500);
-            });
-          }, false);
-        },
-        [&]() {
-          const auto& workspaces = ctrl->knownWorkspaces();
-          el::ui::Column(el::Mod().fillMaxWidth().gapSize(4.f), [&]() {
-            if (!workspaces.empty()) {
-              el::ui::Scroll(el::ui::ScrollProps{}, el::Mod().fillMaxWidth().maxSize(300.f, 200.f), [&]() {
-                el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), [&]() {
-                  for (const auto& ws : workspaces) {
-                    const bool is_ssh = ws.path.starts_with("ssh://");
-                    const std::wstring lbl = ws.title.empty() ? formatWorkspaceDisplayLabel(ws.path)
-                                                              : utf::utf8ToWide(ws.title);
-                    el::ui::Key(std::hash<std::string>{}("nwsp:" + ws.path), [&]() {
-                      menuRow(
-                          [ctrl, hide_fn, path_u8 = ws.path]() {
-                            if (hide_fn.peek() && *hide_fn.peek()) (*hide_fn.peek())();
-                            ctrl->switchActiveWorkspace(path_u8);
-                          },
-                          [&]() {
-                            renderDshIcon(is_ssh ? DshIcon::TerminalPrompt : DshIcon::FolderClosed,
-                                          14.5f, pal.text_secondary);
-                            renderLabel(lbl, 13.f, el::Tk::kColorTextPrimary, 400, el::Tk::kFontBase,
-                                        true, el::Mod().growWeight(1.f));
-                          });
-                    });
-                  }
-                });
-              });
-              el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_l1));
-            }
-            menuRow(
-                [ctrl, hide_fn]() {
-                  if (hide_fn.peek() && *hide_fn.peek()) (*hide_fn.peek())();
-                  ctrl->pickAndAddWorkspaceFolder();
-                },
-                [&]() {
-                  renderVecIcon(L"plus", 14.f, pal.text_secondary);
-                  renderLabel(ctrl->tr(L"添加本地工作区…", L"Add local folder…"),
-                              13.f, el::Tk::kColorTextPrimary);
-                });
-            menuRow(
-                [ctrl, hide_fn]() {
-                  if (hide_fn.peek() && *hide_fn.peek()) (*hide_fn.peek())();
-                  ctrl->openSshWorkspaceModal();
-                },
-                [&]() {
-                  renderDshIcon(DshIcon::TerminalPrompt, 14.f, pal.text_secondary);
-                  renderLabel(ctrl->tr(L"连接 SSH 远程工作区…", L"Connect SSH workspace…"),
-                              13.f, el::Tk::kColorTextPrimary);
-                });
-          });
-        });
-  });
-}
-
 }  // namespace
+
+void renderComposerSeatCardShell(const DshPalette& pal,
+                                 bool dark,
+                                 uint64_t focus_key,
+                                 bool warm_warning,
+                                 float card_w,
+                                 el::EventFn on_event,
+                                 el::Slot content,
+                                 bool full_bleed) {
+  const el::Color stroke = warm_warning
+                               ? pal.warning.withAlpha(dark ? 0.50f : 0.60f)
+                               : (dark ? el::Color(0x24FFFFFFu) : el::Color(0x1C000000u));
+  el::EmitSpec spec;
+  spec.kind = el::ComponentKind::Box;
+  spec.layout = el::LayoutKind::Column;
+  spec.hitTestable = true;
+  spec.focusable = true;
+  spec.customFocusRing = true;  // 交互卡外壳自带语义边框，挂载落焦用于快捷键捕获而不叠加外焦环
+  spec.onEvent = std::move(on_event);
+  auto ref_box = el::ui::UseMemo<std::shared_ptr<el::NodeRef>>(1u, []() { return std::make_shared<el::NodeRef>(); });
+  el::ui::Row(el::Mod().fillMaxWidth().justifyContent(el::Justify::Center), [&]() {
+    el::Modifier m = el::Mod()
+                         .fixedWidth(std::max(320.f, card_w))
+                         .background(pal.bg_elevated)
+                         .border(stroke, 1.f)
+                         .radius(20.f)
+                         .clipContent();
+    if (!full_bleed) m.padding(16.f, 14.f).gapSize(12.f);
+    *ref_box = el::Emit(spec, std::move(m), std::move(content));
+  });
+  // 延迟至 reconcileTree 节点落位后再请求焦点，确保首次挂载即激活 Enter/Esc/1-9 快捷键
+  el::ui::UseEffect(focus_key, [ref_box]() {
+    el::postDelayed(0.0, [ref_box]() {
+      if (ref_box && ref_box->valid()) {
+        el::requestFocus(*ref_box, false);
+      }
+    });
+  });
+}
+
+void renderComposerSeatLabel(std::wstring_view text, float size, el::TokenId color,
+                             int weight, el::TokenId font,
+                             bool ellipsis, el::Modifier mod) {
+  el::FontSpec fs = el::Tok::font(font);
+  fs.size = size;
+  fs.weight = weight;
+  el::ui::TextProps tp{text, font, color};
+  tp.fontSpec = &fs;
+  if (ellipsis) {
+    tp.maxLines = 1;
+    tp.ellipsis = true;
+  }
+  el::ui::Text(tp, std::move(mod));
+}
 
 ComposerSeatKind resolveComposerSeat(const std::shared_ptr<AppController>& ctrl, bool is_hero) {
   if (ctrl->pendingApproval().has_value()) {
     return ComposerSeatKind::ToolApproval;
   }
   if (const auto& pq = ctrl->pendingUserQuestion(); pq.has_value()) {
+    if (pq->isCuaFirstUse()) return ComposerSeatKind::CuaFirstUse;
+    if (pq->isCuaApproval()) return ComposerSeatKind::CuaApproval;
     return pq->isPlanReview() ? ComposerSeatKind::PlanReview : ComposerSeatKind::UserQuestion;
   }
   const auto& lin = ctrl->activeSubagentLineage();
@@ -1085,6 +820,12 @@ void renderComposerSeat(const std::shared_ptr<AppController>& ctrl,
   switch (resolveComposerSeat(ctrl, is_hero)) {
     case ComposerSeatKind::ToolApproval:
       renderApprovalSeat(ctrl, pal, seat_w);
+      return;
+    case ComposerSeatKind::CuaFirstUse:
+      renderCuaFirstUseSeat(ctrl, pal, seat_w);
+      return;
+    case ComposerSeatKind::CuaApproval:
+      renderCuaApprovalSeat(ctrl, pal, seat_w);
       return;
     case ComposerSeatKind::UserQuestion:
       renderQuestionSeat(ctrl, pal, seat_w);

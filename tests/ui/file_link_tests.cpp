@@ -6,6 +6,7 @@
 #include "ui/state/dock_file_ops.h"
 #include "ui/state/dock_workbench_state.h"
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -222,17 +223,17 @@ void testDockWorkspaceIndexAndExternalReadOnlyPreview() {
   dock.initDefaultTabs();
 
   // 1. 异步扫描后验证 O(1) 工作区文件提及索引（精确匹配、唯一文件名匹配、重名歧义拒绝）
-  bool scan_done = false;
+  std::atomic<bool> scan_done{false};
   dock.refreshWorkspaceFilesAsync(
       pool, world, {},
       [&](el::Slot fn, el::PostScope) {
         fn();
-        scan_done = true;
+        scan_done.store(true, std::memory_order_release);
       });
-  for (int i = 0; i < 100 && !scan_done; ++i) {
+  for (int i = 0; i < 100 && !scan_done.load(std::memory_order_acquire); ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
-  CHECK(scan_done);
+  CHECK(scan_done.load(std::memory_order_acquire));
   CHECK(dock.workspaceFilesVersion() > 0);
   CHECK(dock.resolveWorkspaceFileMention(L"src/app.cpp") == L"src/app.cpp");
   CHECK(dock.resolveWorkspaceFileMention(L"./src\\app.cpp") == L"src/app.cpp");

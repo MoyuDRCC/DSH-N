@@ -120,28 +120,30 @@ void renderJsonTreeNode(const nlohmann::json& val, const std::string& key_lbl, c
         ? (empty ? L"{}" : (open ? L"{" : (L"{ " + std::to_wstring(val.size()) + L" }")))
         : (empty ? L"[]" : (open ? L"[" : (L"[ " + std::to_wstring(val.size()) + L" ]")));
     el::ui::Key(fnv1a64(path), [&]() {
-      el::ui::Row(
-          el::Mod().fillMaxWidth().padding(indent, 1.5f, 0.f, 1.5f).gapSize(4.f).alignItems(el::Align::Center)
-              .cursorShape(empty ? el::CursorShape::Arrow : el::CursorShape::Hand),
-          empty ? el::EventFn{} : el::EventFn(onTap([st, path, bump]() {
-            if (!st->toggled_paths.erase(path)) st->toggled_paths.insert(path);
-            bump();
-          })),
-          [&]() {
-            emitTxt(empty ? L"·" : (open ? L"▾" : L"▸"), el::Tk::kFontMono, el::Tk::kColorTextPlaceholder, 11.f);
-            if (!key_lbl.empty()) emitTxt(utf::utf8ToWide(key_lbl) + L":", el::Tk::kFontMono, el::Tk::kColorPrimary, 11.5f, 500);
-            emitTxt(summary, el::Tk::kFontMono, el::Tk::kColorTextSecondary, 11.5f);
-          });
-      if (!open) return;
-      if (val.is_object()) {
-        for (auto it = val.begin(); it != val.end() && budget > 0; ++it)
-          renderJsonTreeNode(it.value(), it.key(), path + "." + it.key(), depth + 1, st, bump, budget);
-      } else {
-        for (size_t i = 0; i < val.size() && budget > 0; ++i) {
-          const std::string idx_k = "[" + std::to_string(i) + "]";
-          renderJsonTreeNode(val[i], idx_k, path + idx_k, depth + 1, st, bump, budget);
+      el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
+        el::ui::Row(
+            el::Mod().fillMaxWidth().padding(indent, 1.5f, 0.f, 1.5f).gapSize(4.f).alignItems(el::Align::Center)
+                .cursorShape(empty ? el::CursorShape::Arrow : el::CursorShape::Hand),
+            empty ? el::EventFn{} : el::EventFn(onTap([st, path, bump]() {
+              if (!st->toggled_paths.erase(path)) st->toggled_paths.insert(path);
+              bump();
+            })),
+            [&]() {
+              emitTxt(empty ? L"·" : (open ? L"▾" : L"▸"), el::Tk::kFontMono, el::Tk::kColorTextPlaceholder, 11.f);
+              if (!key_lbl.empty()) emitTxt(utf::utf8ToWide(key_lbl) + L":", el::Tk::kFontMono, el::Tk::kColorPrimary, 11.5f, 500);
+              emitTxt(summary, el::Tk::kFontMono, el::Tk::kColorTextSecondary, 11.5f);
+            });
+        if (!open) return;
+        if (val.is_object()) {
+          for (auto it = val.begin(); it != val.end() && budget > 0; ++it)
+            renderJsonTreeNode(it.value(), it.key(), path + "." + it.key(), depth + 1, st, bump, budget);
+        } else {
+          for (size_t i = 0; i < val.size() && budget > 0; ++i) {
+            const std::string idx_k = "[" + std::to_string(i) + "]";
+            renderJsonTreeNode(val[i], idx_k, path + idx_k, depth + 1, st, bump, budget);
+          }
         }
-      }
+      });
     });
     return;
   }
@@ -406,6 +408,10 @@ UiPluginHost::UiPluginHost(std::shared_ptr<plugin::PluginManager> plugin_mgr, IU
         }
         std::scoped_lock lk(guard->mu);
         if (!guard->alive.load(std::memory_order_acquire) || !guard->bridge) return;
+        if (ev.plugin_id == "computer-use") {
+          // 无论何种路径启停/故障卸下 computer-use，统一同步 PiP 与本地投屏窗口生命周期
+          guard->bridge->onCuaStateChanged();
+        }
         guard->bridge->requestRecompose();
       });
       contrib_changed_sub_ = bus.subscribe<plugin::PluginContributionChangedEvent>(
@@ -655,23 +661,27 @@ bool UiPluginHost::renderDockTab(std::wstring_view tab_kind, const DshPalette& p
 
           if (!snap->recent_worktrees.empty()) {
             el::ui::Key(fnv1a64("wt:recent"), [&]() {
-              renderSectionHeader(trW(en, L"最近使用的工作树", L"Recent Worktrees"));
-              for (const auto& wt : snap->recent_worktrees) {
-                el::ui::Key(fnv1a64("wt_row:" + wt.worktree_path), [&]() {
-                  const bool is_cur = (it != snap->by_session.end() && it->second.worktree_path == wt.worktree_path);
-                  el::ui::Row(el::Mod().fillMaxWidth().background(pal.bg_surface).border(pal.border_hairline, 1.f).radius(8.f).padding(10.f, 8.f).gapSize(8.f).alignItems(el::Align::Center), [&]() {
-                    el::ui::Column(el::Mod().growWeight(1.f).gapSize(2.f), [&]() {
-                      emitTxt(L"⎇ " + utf::utf8ToWide(wt.branch), el::Tk::kFontMono, el::Tk::kColorPrimary);
-                      emitTxt(utf::utf8ToWide(wt.worktree_path), el::Tk::kFontMono, el::Tk::kColorTextSecondary, 0.f, 400, false, 1);
+              el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
+                renderSectionHeader(trW(en, L"最近使用的工作树", L"Recent Worktrees"));
+                for (const auto& wt : snap->recent_worktrees) {
+                  el::ui::Key(fnv1a64("wt_row:" + wt.worktree_path), [&]() {
+                    const bool is_cur = (it != snap->by_session.end() && it->second.worktree_path == wt.worktree_path);
+                    el::ui::Row(el::Mod().fillMaxWidth().background(pal.bg_surface).border(pal.border_hairline, 1.f).radius(8.f).padding(10.f, 8.f).gapSize(8.f).alignItems(el::Align::Center), [&]() {
+                      el::ui::Column(el::Mod().growWeight(1.f).gapSize(2.f), [&]() {
+                        emitTxt(L"⎇ " + utf::utf8ToWide(wt.branch), el::Tk::kFontMono, el::Tk::kColorPrimary);
+                        emitTxt(utf::utf8ToWide(wt.worktree_path), el::Tk::kFontMono, el::Tk::kColorTextSecondary, 0.f, 400, false, 1);
+                      });
+                      if (!is_cur) {
+                        el::ui::Key(fnv1a64("wt_sw:" + wt.worktree_path), [&]() {
+                          emitBtn(trW(en, L"切换", L"Switch"), [svc, sid, repo = wt.repo_root, slug = wt.name, handleWtRes]() {
+                            svc->enterWorktreeAsync(sid, repo, slug, {}, [handleWtRes](auto r) { handleWtRes(std::move(r), false); });
+                          }, el::ui::ButtonType::Default, snap->busy);
+                        });
+                      }
                     });
-                    if (!is_cur) {
-                      emitBtn(trW(en, L"切换", L"Switch"), [svc, sid, repo = wt.repo_root, slug = wt.name, handleWtRes]() {
-                        svc->enterWorktreeAsync(sid, repo, slug, {}, [handleWtRes](auto r) { handleWtRes(std::move(r), false); });
-                      }, el::ui::ButtonType::Default, snap->busy);
-                    }
                   });
-                });
-              }
+                }
+              });
             });
           }
         });
@@ -833,30 +843,34 @@ bool UiPluginHost::renderDockTab(std::wstring_view tab_kind, const DshPalette& p
             const bool show_tree = tree_mode.get() && jst->valid;
             auto bump_tree = [tree_rev]() mutable { tree_rev.set(tree_rev.peek() + 1u); };
 
-            el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_card));
-            el::ui::Column(el::Mod().fillMaxWidth().fixedHeight(250.f).background(pal.bg_surface), [&]() {
-              el::ui::Row(el::Mod().fillMaxWidth().padding(12.f, 6.f).gapSize(6.f).alignItems(el::Align::Center).background(pal.bg_subtle), [&]() {
-                emitTxt(L"#" + std::to_wstring(sel_row->seq) + L" · " + utf::utf8ToWide(sel_row->type),
-                        el::Tk::kFontMono, el::Tk::kColorPrimary, 12.f, 600, false, 1, el::Mod().growWeight(1.f));
-                if (jst->valid) {
-                  emitBtn(show_tree ? trW(en, L"原始文本", L"Raw") : trW(en, L"JSON 树", L"Tree"),
-                          [tree_mode]() mutable { tree_mode.set(!tree_mode.peek()); });
-                }
-                emitBtn(trW(en, L"复制 JSON", L"Copy JSON"), [raw = sel_row->raw_json]() { el::platform().setClipboardText(utf::utf8ToWide(raw)); });
-                emitBtn(trW(en, L"收起", L"Close"), [selected_seq]() mutable { selected_seq.set(-1); }, el::ui::ButtonType::Text);
-              });
-              el::ui::Scroll(el::ui::ScrollProps{}, el::Mod().growWeight(1.f).fillMaxWidth(), [&]() {
-                el::ui::Column(el::Mod().fillMaxWidth().padding(12.f, 8.f), [&]() {
-                  if (show_tree) {
-                    int budget = 600;
-                    renderJsonTreeNode(jst->doc, {}, "$", 0, jst, bump_tree, budget);
-                    if (budget <= 0) {
-                      emitTxt(trW(en, L"… 节点过多，请切换「原始文本」查看完整内容", L"… Too many nodes, switch to Raw for full JSON"),
-                              el::Tk::kFontBase, el::Tk::kColorTextPlaceholder, 11.f);
-                    }
-                  } else {
-                    emitTxt(utf::utf8ToWide(sel_row->raw_json), el::Tk::kFontMono, el::Tk::kColorTextPrimary, 11.5f, 400, true);
+            el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
+              el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_card));
+              el::ui::Column(el::Mod().fillMaxWidth().fixedHeight(250.f).background(pal.bg_surface), [&]() {
+                el::ui::Row(el::Mod().fillMaxWidth().padding(12.f, 6.f).gapSize(6.f).alignItems(el::Align::Center).background(pal.bg_subtle), [&]() {
+                  emitTxt(L"#" + std::to_wstring(sel_row->seq) + L" · " + utf::utf8ToWide(sel_row->type),
+                          el::Tk::kFontMono, el::Tk::kColorPrimary, 12.f, 600, false, 1, el::Mod().growWeight(1.f));
+                  if (jst->valid) {
+                    el::ui::Key(fnv1a64("inspector:tree_toggle"), [&]() {
+                      emitBtn(show_tree ? trW(en, L"原始文本", L"Raw") : trW(en, L"JSON 树", L"Tree"),
+                              [tree_mode]() mutable { tree_mode.set(!tree_mode.peek()); });
+                    });
                   }
+                  emitBtn(trW(en, L"复制 JSON", L"Copy JSON"), [raw = sel_row->raw_json]() { el::platform().setClipboardText(utf::utf8ToWide(raw)); });
+                  emitBtn(trW(en, L"收起", L"Close"), [selected_seq]() mutable { selected_seq.set(-1); }, el::ui::ButtonType::Text);
+                });
+                el::ui::Scroll(el::ui::ScrollProps{}, el::Mod().growWeight(1.f).fillMaxWidth(), [&]() {
+                  el::ui::Column(el::Mod().fillMaxWidth().padding(12.f, 8.f), [&]() {
+                    if (show_tree) {
+                      int budget = 600;
+                      renderJsonTreeNode(jst->doc, {}, "$", 0, jst, bump_tree, budget);
+                      if (budget <= 0) {
+                        emitTxt(trW(en, L"… 节点过多，请切换「原始文本」查看完整内容", L"… Too many nodes, switch to Raw for full JSON"),
+                                el::Tk::kFontBase, el::Tk::kColorTextPlaceholder, 11.f);
+                      }
+                    } else {
+                      emitTxt(utf::utf8ToWide(sel_row->raw_json), el::Tk::kFontMono, el::Tk::kColorTextPrimary, 11.5f, 400, true);
+                    }
+                  });
                 });
               });
             });

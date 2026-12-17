@@ -22,7 +22,7 @@ void extractStreamAttemptText(const nlohmann::json& stream, std::string& out_rea
   if (!stream.is_array()) return;
   for (const auto& rec : stream) {
     if (!rec.is_object()) continue;
-    const std::string rtype = rec.value("type", std::string{});
+    const std::string rtype = safeJsonStr(rec, "type");
     if ((rtype == "text-chunks" || rtype == "reasoning-chunks") &&
         rec.contains("texts") && rec["texts"].is_array()) {
       std::string& dst = (rtype == "reasoning-chunks") ? out_reasoning : out_text;
@@ -31,7 +31,7 @@ void extractStreamAttemptText(const nlohmann::json& stream, std::string& out_rea
       }
     } else if (rtype == "chunk" && rec.contains("chunk") && rec["chunk"].is_object()) {
       const auto& ch = rec["chunk"];
-      const std::string ctype = ch.value("type", std::string{});
+      const std::string ctype = safeJsonStr(ch, "type");
       if ((ctype == "text-delta" || ctype == "reasoning-delta") && ch.contains("text") && ch["text"].is_string()) {
         std::string& dst = (ctype == "reasoning-delta") ? out_reasoning : out_text;
         if (dst.size() < 65536) dst.append(ch["text"].get_ref<const std::string&>());
@@ -46,10 +46,10 @@ const nlohmann::json* findEventUsageJson(const nlohmann::json& data) {
   if (data.contains("stream") && data["stream"].is_array()) {
     const auto& arr = data["stream"];
     for (auto it = arr.rbegin(); it != arr.rend(); ++it) {
-      if (!it->is_object() || it->value("type", std::string{}) != "chunk") continue;
+      if (!it->is_object() || safeJsonStr(*it, "type") != "chunk") continue;
       if (it->contains("chunk") && (*it)["chunk"].is_object()) {
         const auto& ch = (*it)["chunk"];
-        if (ch.value("type", std::string{}) == "usage" && ch.contains("usage") && ch["usage"].is_object()) {
+        if (safeJsonStr(ch, "type") == "usage" && ch.contains("usage") && ch["usage"].is_object()) {
           return &ch["usage"];
         }
       }
@@ -141,10 +141,7 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
                                        ? ev.data["message"]
                                        : ev.data;
   const llm::Message msg = llm::messageFromJson(msg_json);
-  std::string src_kind = "user";
-  if (msg.source.is_object()) {
-    src_kind = msg.source.value("kind", std::string{"user"});
-  }
+  std::string src_kind = safeJsonStr(msg.source, "kind", "user");
 
   std::string full_text;
   std::vector<UserAttachmentItem> atts;
@@ -174,12 +171,8 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
   // 1) 压缩替换检查点（compact-checkpoint）：原位生成可点击预览摘要的压缩分隔条
   if (src_kind == "compact-checkpoint" || src_kind == "compaction-summary" ||
       std::holds_alternative<compat::SurfaceReplace>(ev.surface_op)) {
-    std::string cid;
-    std::string cmd_id;
-    if (msg.source.is_object()) {
-      cid = msg.source.value("compactionId", std::string{});
-      cmd_id = msg.source.value("sourceCommandId", std::string{});
-    }
+    std::string cid = safeJsonStr(msg.source, "compactionId");
+    std::string cmd_id = safeJsonStr(msg.source, "sourceCommandId");
     auto& crec = compactions_[cid.empty() ? std::to_string(ev.seq) : cid];
     crec.emitted = true;
     if (!cid.empty()) {
@@ -232,11 +225,11 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
     ci.step = cur_step_;
     ci.kind = ChatDisplayItem::Kind::ContextInjection;
     ci.context_role = "recall";
-    ci.context_form = msg.source.is_object() ? msg.source.value("form", std::string{"recall"}) : std::string{"recall"};
+    ci.context_form = safeJsonStr(msg.source, "form", "recall");
     if (msg.source.is_object()) {
       ci.setContextSource(msg.source);
       if (ci.context_form == "notice") {
-        ci.context_notice_summary = utf::utf8ToWide(msg.source.value("summary", std::string{}));
+        ci.context_notice_summary = utf::utf8ToWide(safeJsonStr(msg.source, "summary"));
       }
     }
     ci.title = en ? L"Session recall" : L"跨会话召回";
@@ -247,9 +240,8 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
     return;
   }
   if (src_kind == "skill-invocation") {
-    const std::string sname = msg.source.is_object()
-                                  ? msg.source.value("skillName", msg.source.value("name", std::string{}))
-                                  : std::string{};
+    std::string sname = safeJsonStr(msg.source, "skillName");
+    if (sname.empty()) sname = safeJsonStr(msg.source, "name");
     if (!sname.empty() && last_human_item_idx_ < raw_items_.size() && last_human_turn_ == cur_turn_) {
       raw_items_[last_human_item_idx_].skill_names.push_back(utf::utf8ToWide(sname));
     }
@@ -261,11 +253,11 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
     ci.step = cur_step_;
     ci.kind = ChatDisplayItem::Kind::ContextInjection;
     ci.context_role = "context";
-    ci.context_form = msg.source.is_object() ? msg.source.value("form", std::string{}) : std::string{};
+    ci.context_form = safeJsonStr(msg.source, "form");
     if (msg.source.is_object()) {
       ci.setContextSource(msg.source);
       if (ci.context_form == "notice") {
-        ci.context_notice_summary = utf::utf8ToWide(msg.source.value("summary", std::string{}));
+        ci.context_notice_summary = utf::utf8ToWide(safeJsonStr(msg.source, "summary"));
       }
     }
     ci.title = en ? L"Context injection" : L"上下文注入";
@@ -331,9 +323,9 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
     ci.context_role = "context";
     if (msg.source.is_object()) {
       ci.setContextSource(msg.source);
-      ci.context_form = msg.source.value("form", std::string{});
+      ci.context_form = safeJsonStr(msg.source, "form");
       if (ci.context_form == "notice") {
-        ci.context_notice_summary = utf::utf8ToWide(msg.source.value("summary", std::string{}));
+        ci.context_notice_summary = utf::utf8ToWide(safeJsonStr(msg.source, "summary"));
       }
     }
     ci.title = en ? L"Context injection" : L"上下文注入";
@@ -344,7 +336,7 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
       if (msg.source.contains("changes") && msg.source["changes"].is_array()) {
         for (const auto& ch : msg.source["changes"]) {
           if (!ch.is_object()) continue;
-          const std::string p = stripWorkspacePrefixUtf8(ch.value("path", std::string{}), opts_.workspace_utf8);
+          const std::string p = stripWorkspacePrefixUtf8(safeJsonStr(ch, "path"), opts_.workspace_utf8);
           if (p.empty()) continue;
           if (!paths_joined.empty()) paths_joined += L", ";
           paths_joined += utf::utf8ToWide(p);
@@ -352,7 +344,7 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
       } else if (msg.source.contains("sections") && msg.source["sections"].is_array()) {
         for (const auto& sec : msg.source["sections"]) {
           if (!sec.is_object()) continue;
-          std::string nm = sec.value("name", std::string{});
+          std::string nm = safeJsonStr(sec, "name");
           if (nm.starts_with("agents-md:")) nm.erase(0, 10);
           const std::string p = stripWorkspacePrefixUtf8(nm, opts_.workspace_utf8);
           if (p.empty()) continue;
@@ -429,8 +421,8 @@ void SessionViewProjector::handleAssistantEvent(const compat::SessionEvent& ev) 
   if (is_msg && ev.data.contains("turn") && ev.data["turn"].is_number_integer()) {
     cur_turn_ = ev.data["turn"].get<int>();
   }
-  const int turn_num = is_msg ? cur_turn_ : ev.data.value("turn", cur_turn_);
-  const int step_num = ev.data.value("step", cur_step_);
+  const int turn_num = is_msg ? cur_turn_ : static_cast<int>(safeJsonInt(ev.data, "turn", cur_turn_));
+  const int step_num = static_cast<int>(safeJsonInt(ev.data, "step", cur_step_));
   int64_t step_out_tokens = -1;
 
   std::string msg_provider = open_step_.provider.empty() ? active_provider_ : open_step_.provider;
@@ -438,16 +430,16 @@ void SessionViewProjector::handleAssistantEvent(const compat::SessionEvent& ev) 
   if (ev.data.contains("message") && ev.data["message"].is_object() &&
       ev.data["message"].contains("source") && ev.data["message"]["source"].is_object()) {
     const auto& ms = ev.data["message"]["source"];
-    msg_provider = ms.value("provider", msg_provider);
-    msg_model = ms.value("model", msg_model);
+    msg_provider = safeJsonStr(ms, "provider", msg_provider);
+    msg_model = safeJsonStr(ms, "model", msg_model);
   }
 
   if (const auto* u = findEventUsageJson(ev.data)) {
-    const int64_t in_t = std::max<int64_t>(0, u->value("inputTokens", int64_t{0}));
-    const int64_t out_t = std::max<int64_t>(0, u->value("outputTokens", int64_t{0}));
-    const int64_t cr_t = std::max<int64_t>(0, u->value("cacheReadTokens", int64_t{0}));
-    const int64_t cw_t = std::max<int64_t>(0, u->value("cacheWriteTokens", int64_t{0}));
-    const int64_t rs_t = std::max<int64_t>(0, u->value("reasoningTokens", int64_t{0}));
+    const int64_t in_t = std::max<int64_t>(0, safeJsonInt(*u, "inputTokens", 0));
+    const int64_t out_t = std::max<int64_t>(0, safeJsonInt(*u, "outputTokens", 0));
+    const int64_t cr_t = std::max<int64_t>(0, safeJsonInt(*u, "cacheReadTokens", 0));
+    const int64_t cw_t = std::max<int64_t>(0, safeJsonInt(*u, "cacheWriteTokens", 0));
+    const int64_t rs_t = std::max<int64_t>(0, safeJsonInt(*u, "reasoningTokens", 0));
     step_out_tokens = out_t;
 
     if (last_step_usage_.valid && last_step_usage_.turn == turn_num && last_step_usage_.step == step_num) {
@@ -535,10 +527,10 @@ void SessionViewProjector::handleAssistantEvent(const compat::SessionEvent& ev) 
       turns_[turn_num].feedback = feedback_by_msg_id_[msg.id];
     }
   }
-  if (ev.data.value("finishReason", std::string{}) == "length") {
+  if (safeJsonStr(ev.data, "finishReason") == "length") {
     turns_[turn_num].hit_max_tokens = true;
   }
-  const bool is_interrupted = ev.data.value("interrupted", false);
+  const bool is_interrupted = safeJsonBool(ev.data, "interrupted", false);
 
   bool msg_has_non_ws_text = false;
   bool msg_has_non_text_block = false;
@@ -644,15 +636,17 @@ void SessionViewProjector::handleAssistantEvent(const compat::SessionEvent& ev) 
 }
 
 void SessionViewProjector::handleToolCallEvent(const compat::SessionEvent& ev) {
-  std::string cid = ev.data.value("callId", std::string{});
-  if (cid.empty()) cid = ev.data.value("toolCallId", std::string{});
-  const std::string tname = ev.data.value("name", std::string{});
+  std::string cid = safeJsonStr(ev.data, "callId");
+  if (cid.empty()) cid = safeJsonStr(ev.data, "toolCallId");
+  const std::string tname = safeJsonStr(ev.data, "name");
   std::string targs;
   if (ev.data.contains("arguments")) {
-    targs = ev.data["arguments"].is_string() ? ev.data["arguments"].get<std::string>() : ev.data["arguments"].dump();
+    targs = ev.data["arguments"].is_string()
+                ? ev.data["arguments"].get<std::string>()
+                : ev.data["arguments"].dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
   }
-  const int t = ev.data.value("turn", cur_turn_);
-  const int s = ev.data.value("step", cur_step_);
+  const int t = static_cast<int>(safeJsonInt(ev.data, "turn", cur_turn_));
+  const int s = static_cast<int>(safeJsonInt(ev.data, "step", cur_step_));
   turns_[t].has_post_prose_block = true;
   ensureToolCallItem(ev.seq, t, s, cid, tname, targs);
   if (!cid.empty() && call_to_item_idx_.contains(cid)) {
@@ -684,7 +678,7 @@ void SessionViewProjector::handleToolResultEvent(const compat::SessionEvent& ev)
   }
   if (!cid.empty() && meta_ptr) {
     // 同步绑定子代理工具结果到 subagent/catalog 记录，更新卡片跳转 ID 与同步完成态
-    const std::string child_sid = meta_ptr->value("childSessionId", std::string{});
+    const std::string child_sid = safeJsonStr(*meta_ptr, "childSessionId");
     if (!child_sid.empty()) {
       if (auto sit = subagent_idx_by_id_.find(child_sid);
           sit != subagent_idx_by_id_.end() && sit->second < spawned_subagents_.size()) {
@@ -694,7 +688,7 @@ void SessionViewProjector::handleToolResultEvent(const compat::SessionEvent& ev)
         if (auto cit = call_to_item_idx_.find(cid); cit != call_to_item_idx_.end() && cit->second < raw_items_.size()) {
           raw_items_[cit->second].subagent_session_id = child_sid;
         }
-        if (!meta_ptr->value("background", false)) {
+        if (!safeJsonBool(*meta_ptr, "background", false)) {
           srec.running = false;
           srec.failed = tool_msg.is_error;
         }
@@ -721,9 +715,10 @@ void SessionViewProjector::handleToolResultEvent(const compat::SessionEvent& ev)
       for (const auto& dj : (*meta_ptr)["diffs"]) {
         if (!dj.is_object()) continue;
         ToolDiffRecord rec;
-        rec.file_path = dj.value("path", dj.value("filePath", std::string{}));
-        rec.old_text = utf::capUtf8Prefix(dj.value("oldText", std::string{}), 65536);
-        rec.new_text = utf::capUtf8Prefix(dj.value("newText", std::string{}), 65536);
+        rec.file_path = safeJsonStr(dj, "path");
+        if (rec.file_path.empty()) rec.file_path = safeJsonStr(dj, "filePath");
+        rec.old_text = utf::capUtf8Prefix(safeJsonStr(dj, "oldText"), 65536);
+        rec.new_text = utf::capUtf8Prefix(safeJsonStr(dj, "newText"), 65536);
         dvec.push_back(std::move(rec));
       }
     }
@@ -830,8 +825,8 @@ void SessionViewProjector::handleToolResultEvent(const compat::SessionEvent& ev)
 }
 
 void SessionViewProjector::handleWorkflowEvent(const compat::SessionEvent& ev) {
-  const std::string run_id = ev.data.value("runId", std::string{});
-  std::string call_id = ev.data.value("callId", std::string{});
+  const std::string run_id = safeJsonStr(ev.data, "runId");
+  std::string call_id = safeJsonStr(ev.data, "callId");
   if (!run_id.empty() && !call_id.empty()) {
     wf_run_to_call_[run_id] = call_id;
   } else if (call_id.empty() && !run_id.empty()) {
@@ -871,41 +866,46 @@ void SessionViewProjector::handleWorkflowEvent(const compat::SessionEvent& ev) {
   };
 
   if (ev.type == "tool-workflow/run-start") {
-    const std::string desc = ev.data.value("name", ev.data.value("description", std::string{}));
+    std::string desc = safeJsonStr(ev.data, "name");
+    if (desc.empty()) desc = safeJsonStr(ev.data, "description");
     if (!desc.empty()) meta["description"] = desc;
   } else if (ev.type == "tool-workflow/phase") {
     if (!phases.empty() && phases.back().is_object() &&
-        phases.back().value("status", std::string{}) == "running") {
+        safeJsonStr(phases.back(), "status") == "running") {
       phases.back()["status"] = "completed";
     }
-    const std::string title = ev.data.value("title", std::string{});
+    const std::string title = safeJsonStr(ev.data, "title");
     if (!title.empty()) {
       phases.push_back({{"title", title}, {"status", "running"}, {"members", nlohmann::json::array()}});
     }
   } else if (ev.type == "tool-workflow/agent-start") {
     auto& ph = ensurePhase();
     if (!ph.contains("members") || !ph["members"].is_array()) ph["members"] = nlohmann::json::array();
-    std::string aid = ev.data.value("agentId", std::string{});
+    std::string aid = safeJsonStr(ev.data, "agentId");
     if (aid.empty() && ev.data.contains("seq") && ev.data["seq"].is_number_integer()) {
       aid = "ag_" + std::to_string(ev.data["seq"].get<int>());
     }
-    const std::string lbl = ev.data.value("label", ev.data.value("name", ev.data.value("role", std::string{"worker"})));
-    const std::string child_sid = ev.data.value("childId", ev.data.value("childSessionId", std::string{}));
+    std::string lbl = safeJsonStr(ev.data, "label");
+    if (lbl.empty()) lbl = safeJsonStr(ev.data, "name");
+    if (lbl.empty()) lbl = safeJsonStr(ev.data, "role", "worker");
+    std::string child_sid = safeJsonStr(ev.data, "childId");
+    if (child_sid.empty()) child_sid = safeJsonStr(ev.data, "childSessionId");
     ph["members"].push_back({{"agentId", aid}, {"label", lbl}, {"status", "running"}, {"childSessionId", child_sid}});
   } else if (ev.type == "tool-workflow/agent-end") {
-    std::string aid = ev.data.value("agentId", std::string{});
+    std::string aid = safeJsonStr(ev.data, "agentId");
     if (aid.empty() && ev.data.contains("seq") && ev.data["seq"].is_number_integer()) {
       aid = "ag_" + std::to_string(ev.data["seq"].get<int>());
     }
-    const std::string child_sid = ev.data.value("childId", ev.data.value("childSessionId", std::string{}));
-    const std::string outcome = ev.data.value("outcome", std::string{});
-    const bool ok = outcome.empty() ? ev.data.value("ok", true) : (outcome == "completed");
+    std::string child_sid = safeJsonStr(ev.data, "childId");
+    if (child_sid.empty()) child_sid = safeJsonStr(ev.data, "childSessionId");
+    const std::string outcome = safeJsonStr(ev.data, "outcome");
+    const bool ok = outcome.empty() ? safeJsonBool(ev.data, "ok", true) : (outcome == "completed");
     const std::string st = ok ? "completed" : "failed";
     bool updated = false;
     for (auto pit = phases.rbegin(); pit != phases.rend() && !updated; ++pit) {
       if (!pit->is_object() || !pit->contains("members") || !(*pit)["members"].is_array()) continue;
       for (auto& m : (*pit)["members"]) {
-        if (m.is_object() && !aid.empty() && m.value("agentId", std::string{}) == aid) {
+        if (m.is_object() && !aid.empty() && safeJsonStr(m, "agentId") == aid) {
           m["status"] = st;
           if (!child_sid.empty()) m["childSessionId"] = child_sid;
           updated = true;
@@ -915,14 +915,16 @@ void SessionViewProjector::handleWorkflowEvent(const compat::SessionEvent& ev) {
     }
     if (!updated && !aid.empty()) {
       auto& ph = ensurePhase();
+      std::string lbl = safeJsonStr(ev.data, "label");
+      if (lbl.empty()) lbl = safeJsonStr(ev.data, "role", aid);
       ph["members"].push_back({{"agentId", aid},
-                               {"label", ev.data.value("label", ev.data.value("role", aid))},
+                               {"label", lbl},
                                {"status", st},
                                {"childSessionId", child_sid}});
     }
   } else if (ev.type == "tool-workflow/run-end") {
-    const std::string stop_reason = ev.data.value("stopReason", std::string{});
-    const bool ok = stop_reason.empty() ? ev.data.value("ok", true) : (stop_reason == "completed");
+    const std::string stop_reason = safeJsonStr(ev.data, "stopReason");
+    const bool ok = stop_reason.empty() ? safeJsonBool(ev.data, "ok", true) : (stop_reason == "completed");
     if (ev.data.contains("durationMs") && ev.data["durationMs"].is_number_integer()) {
       meta["durationMs"] = ev.data["durationMs"];
     }
@@ -930,7 +932,7 @@ void SessionViewProjector::handleWorkflowEvent(const compat::SessionEvent& ev) {
       meta["agentCalls"] = ev.data["agentCalls"];
     }
     for (auto& ph : phases) {
-      if (ph.is_object() && ph.value("status", std::string{}) == "running") {
+      if (ph.is_object() && safeJsonStr(ph, "status") == "running") {
         ph["status"] = ok ? "completed" : "failed";
       }
     }
@@ -959,7 +961,7 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
 
   if (ev.data.is_object() && ev.data.contains("reason") && ev.data["reason"].is_object()) {
     const auto& rsn = ev.data["reason"];
-    const std::string rkind = rsn.value("kind", std::string{});
+    const std::string rkind = safeJsonStr(rsn, "kind");
     if (rkind == "error") {
       tf.failed = true;
       turns_[t].has_post_prose_block = true;
@@ -972,8 +974,8 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
       err.is_error = true;
       err.collapsed = false;
       if (rsn.contains("error") && rsn["error"].is_object()) {
-        err.error_code = utf::utf8ToWide(rsn["error"].value("code", std::string{}));
-        err.body = utf::utf8ToWide(rsn["error"].value("message", std::string{"Turn failed"}));
+        err.error_code = utf::utf8ToWide(safeJsonStr(rsn["error"], "code"));
+        err.body = utf::utf8ToWide(safeJsonStr(rsn["error"], "message", "Turn failed"));
       }
       err.title = en ? L"Turn error" : L"执行出错";
       raw_items_.push_back(std::move(err));
@@ -982,7 +984,7 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
       turns_[t].has_post_prose_block = true;
       flushPendingAttemptAsInterrupted(t, ev.seq);
       if (rsn.contains("reason") && rsn["reason"].is_object() &&
-          rsn["reason"].value("reason", std::string{}) == "deepseek-account/signed-out") {
+          safeJsonStr(rsn["reason"], "reason") == "deepseek-account/signed-out") {
         ChatDisplayItem err;
         err.stable_id = (ev.seq << 16) | (event_local_id_++);
         err.seq = ev.seq;

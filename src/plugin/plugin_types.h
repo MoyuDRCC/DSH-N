@@ -140,6 +140,7 @@ struct PluginManifest {
   bool on_demand_official = false;      // true 表示官方按需扩展（如 subagent-codex / subagent-claude-code）
   bool official_connector = false;      // true = 官方应用连接器（内置托管但需显式安装，受三态护栏保护）
   bool default_enabled = false;
+  bool user_toggleable = false;         // true = 即使 default_enabled=true 仍允许用户在插件管理页手动启停
   std::vector<std::string> depends_on;  // 依赖的上游插件 id
   std::vector<ConfigFieldSpec> config_schema;
   std::vector<PluginComponentInfo> declared_components;  // 静态声明组件（未启用时亦可在详情页预览与开关）

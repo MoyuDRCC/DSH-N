@@ -4,6 +4,7 @@ add_library(dsh_llm STATIC
   messages_protocol.cpp
   openai_protocol.cpp
   gemini_protocol.cpp
+  provider_route_utils.cpp
   provider_registry.cpp
   deepseek/image_normalizer.cpp
   deepseek/ds_files_service.cpp

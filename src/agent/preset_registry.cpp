@@ -96,6 +96,7 @@ std::string formatPresetDeclarationJson(const AgentPresetDescriptor& d) {
       {"completePersona", d.complete_persona},
       {"includeRuntimeContext", d.include_runtime_context},
       {"enableLatestReminder", d.enable_latest_reminder},
+      {"enableProgressUpdates", d.enable_progress_updates},
   };
   if (d.allow_tools.empty()) {
     j["tools"] = "all-active-tools";
@@ -223,6 +224,7 @@ std::vector<AgentPresetDescriptor> AgentPresetRegistry::buildBuiltInPresets() {
     p.load_skills = true;
     p.allow_plan_mode = true;
     p.requires_coding_tools = false;
+    p.enable_progress_updates = true;
     p.raw_declaration = formatPresetDeclarationJson(p);
     list.push_back(std::move(p));
   }
@@ -373,6 +375,7 @@ AgentPresetDescriptor AgentPresetRegistry::parseCustomSpec(
   out.complete_persona = bit->complete_persona;
   out.include_runtime_context = bit->include_runtime_context;
   out.enable_latest_reminder = bit->enable_latest_reminder;
+  out.enable_progress_updates = bit->enable_progress_updates;
   out.allow_tools = bit->allow_tools;
   out.deny_tools = bit->deny_tools;
   out.excluded_skills = bit->excluded_skills;
@@ -395,6 +398,7 @@ AgentPresetDescriptor AgentPresetRegistry::parseCustomSpec(
     out.complete_persona = safeJsonBool(*cit, "completePersona", out.complete_persona);
     out.include_runtime_context = safeJsonBool(*cit, "includeRuntimeContext", out.include_runtime_context);
     out.enable_latest_reminder = safeJsonBool(*cit, "enableLatestReminder", out.enable_latest_reminder);
+    out.enable_progress_updates = safeJsonBool(*cit, "enableProgressUpdates", out.enable_progress_updates);
   }
   const std::string exec_mode = safeJsonStr(j, "execution_mode", safeJsonStr(j, "executionMode"));
   if (!exec_mode.empty()) {
@@ -409,6 +413,7 @@ AgentPresetDescriptor AgentPresetRegistry::parseCustomSpec(
   out.load_skills = safeJsonBool(j, "load_skills", out.load_skills);
   out.allow_plan_mode = safeJsonBool(j, "allow_plan_mode", out.allow_plan_mode);
   out.requires_coding_tools = safeJsonBool(j, "requires_coding_tools", out.requires_coding_tools);
+  out.enable_progress_updates = safeJsonBool(j, "enable_progress_updates", out.enable_progress_updates);
 
   const char* allow_key = j.contains("allow_tools") ? "allow_tools" : (j.contains("allowTools") ? "allowTools" : nullptr);
   if (allow_key != nullptr) {
@@ -605,6 +610,7 @@ ResolvedSessionPreset AgentPresetRegistry::resolveForSession(std::string_view pr
   res.complete_persona = desc->complete_persona;
   res.include_runtime_context = desc->include_runtime_context;
   res.enable_latest_reminder = desc->enable_latest_reminder;
+  res.enable_progress_updates = desc->enable_progress_updates;
   res.excluded_skills = desc->excluded_skills;
   return res;
 }

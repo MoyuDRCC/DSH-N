@@ -1,281 +1,218 @@
-add_executable(dsh_tests
-  base_net_tests.cpp
-)
-target_link_libraries(dsh_tests
-  PRIVATE
-    dsh::net
-    dsh::base
-    dsh_compile_flags
-)
-add_test(NAME dsh_base_net_tests COMMAND dsh_tests)
+# 统一测试目标注册辅助：按模块子目录组织源码，并为 CTest 自动打上领域标签（支持 `ctest -L <label>` 精准筛选）
+function(dsh_add_test)
+  cmake_parse_arguments(ARG "" "TARGET;TEST_NAME" "SOURCES;LIBS;LABELS;DEPENDS" ${ARGN})
+  if (NOT ARG_TEST_NAME)
+    set(ARG_TEST_NAME "${ARG_TARGET}")
+  endif()
 
-add_executable(dsh_compat_tests
-  compat_tests.cpp
-)
-target_link_libraries(dsh_compat_tests
-  PRIVATE
-    dsh::compat
-    dsh::base
-    dsh_compile_flags
-)
-add_test(NAME dsh_compat_tests COMMAND dsh_compat_tests)
+  add_executable(${ARG_TARGET} ${ARG_SOURCES})
+  target_include_directories(${ARG_TARGET} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(${ARG_TARGET} PRIVATE ${ARG_LIBS} dsh_compile_flags)
+  if (ARG_DEPENDS)
+    add_dependencies(${ARG_TARGET} ${ARG_DEPENDS})
+  endif()
 
-add_executable(dsh_agent_tests
-  agent_tests.cpp
-)
-target_link_libraries(dsh_agent_tests
-  PRIVATE
-    dsh::agent
-    dsh::llm
-    dsh::compat
-    dsh::net
-    dsh::base
-    dsh_compile_flags
-)
-add_test(NAME dsh_agent_tests COMMAND dsh_agent_tests)
+  add_test(NAME ${ARG_TEST_NAME} COMMAND ${ARG_TARGET})
+  if (ARG_LABELS)
+    set_tests_properties(${ARG_TEST_NAME} PROPERTIES LABELS "${ARG_LABELS}")
+  endif()
+endfunction()
 
-add_executable(dsh_exec_tests
-  exec_tests.cpp
+# ---- Base / Net ----
+dsh_add_test(
+  TARGET dsh_tests
+  TEST_NAME dsh_base_net_tests
+  SOURCES base/base_net_tests.cpp
+  LIBS dsh::net dsh::base
+  LABELS base net
 )
-target_link_libraries(dsh_exec_tests
-  PRIVATE
-    dsh::exec
-    dsh::agent
-    dsh::net
-    dsh::base
-    dsh_compile_flags
-)
-add_test(NAME dsh_exec_tests COMMAND dsh_exec_tests)
 
-add_executable(dsh_mcp_subagent_tests
-  mcp_subagent_tests.cpp
+dsh_add_test(
+  TARGET dsh_net_schedule_tests
+  SOURCES base/net_schedule_tests.cpp
+  LIBS dsh::agent dsh::llm dsh::compat dsh::net dsh::base
+  LABELS base net schedule
 )
-target_link_libraries(dsh_mcp_subagent_tests
-  PRIVATE
-    dsh::proto
-    dsh::agent
-    dsh::llm
-    dsh::compat
-    dsh::net
-    dsh::base
-    dsh_compile_flags
-)
-add_test(NAME dsh_mcp_subagent_tests COMMAND dsh_mcp_subagent_tests)
 
-add_executable(dsh_projector_tests
-  projector_tests.cpp
+# ---- Compat / Account ----
+dsh_add_test(
+  TARGET dsh_compat_tests
+  SOURCES compat/compat_tests.cpp
+  LIBS dsh::compat dsh::base
+  LABELS compat
 )
-target_link_libraries(dsh_projector_tests
-  PRIVATE
-    dsh::ui_model
-    dsh::agent
-    dsh::compat
-    dsh::base
-    dsh_compile_flags
-)
-add_test(NAME dsh_projector_tests COMMAND dsh_projector_tests)
 
-add_executable(dsh_perf_bench
-  perf_bench.cpp
+dsh_add_test(
+  TARGET dsh_config_cred_bom_tests
+  SOURCES compat/config_cred_bom_tests.cpp
+  LIBS dsh::proto dsh::compat dsh::base
+  LABELS compat upgrade
 )
-target_link_libraries(dsh_perf_bench
-  PRIVATE
-    dsh::ui_model
-    dsh::plugin
-    dsh::agent
-    dsh::compat
-    dsh::base
-    dsh_compile_flags
-)
-add_test(NAME dsh_perf_bench COMMAND dsh_perf_bench)
 
-add_executable(dsh_plugin_tests
-  plugin_tests.cpp
-)
-target_link_libraries(dsh_plugin_tests
-  PRIVATE
-    dsh::ui_model
-    dsh::plugin
-    dsh::proto
-    dsh::exec
-    dsh::agent
-    dsh::llm
-    dsh::compat
-    dsh::net
-    dsh::base
-    dsh_compile_flags
-)
-add_test(NAME dsh_plugin_tests COMMAND dsh_plugin_tests)
-
-add_executable(dsh_account_tests
-  account_tests.cpp
-)
-target_link_libraries(dsh_account_tests
-  PRIVATE
-    dsh::llm
-    dsh::account
-    dsh::compat
-    dsh::net
-    dsh::base
-    dsh_compile_flags
-)
+set(_dsh_account_libs dsh::llm dsh::account dsh::compat dsh::net dsh::base)
 if (WIN32)
-  target_link_libraries(dsh_account_tests PRIVATE ws2_32)
+  list(APPEND _dsh_account_libs ws2_32)
 endif()
-add_test(NAME dsh_account_tests COMMAND dsh_account_tests)
+dsh_add_test(
+  TARGET dsh_account_tests
+  SOURCES compat/account_tests.cpp
+  LIBS ${_dsh_account_libs}
+  LABELS compat account
+)
 
-add_executable(dsh_tool_system_tests
-  tool_system_tests.cpp
+# ---- LLM ----
+dsh_add_test(
+  TARGET dsh_llm_reasoning_retry_tests
+  SOURCES llm/reasoning_retry_tests.cpp
+  LIBS dsh::llm dsh::compat dsh::net dsh::base
+  LABELS llm upgrade
 )
-target_link_libraries(dsh_tool_system_tests
-  PRIVATE
-    dsh::ui_model
-    dsh::plugin
-    dsh::proto
-    dsh::exec
-    dsh::agent
-    dsh::llm
-    dsh::compat
-    dsh::net
-    dsh::base
-    dsh_compile_flags
-)
-add_test(NAME dsh_tool_system_tests COMMAND dsh_tool_system_tests)
 
-add_executable(dsh_ptc_preset_tests
-  ptc_preset_tests.cpp
+# ---- Agent / Exec / Proto ----
+dsh_add_test(
+  TARGET dsh_agent_tests
+  SOURCES agent/agent_tests.cpp
+  LIBS dsh::agent dsh::llm dsh::compat dsh::net dsh::base
+  LABELS agent llm
 )
-target_link_libraries(dsh_ptc_preset_tests
-  PRIVATE
-    dsh::ui_model
-    dsh::plugin
-    dsh::proto
-    dsh::exec
-    dsh::agent
-    dsh::llm
-    dsh::compat
-    dsh::net
-    dsh::base
-    dsh_compile_flags
+
+dsh_add_test(
+  TARGET dsh_skills_fork_progress_tests
+  SOURCES agent/skills_fork_progress_tests.cpp
+  LIBS dsh::plugin dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base
+  LABELS agent skills upgrade
 )
+
+dsh_add_test(
+  TARGET dsh_exec_tests
+  SOURCES agent/exec_tests.cpp
+  LIBS dsh::exec dsh::agent dsh::net dsh::base
+  LABELS agent exec
+)
+
+dsh_add_test(
+  TARGET dsh_mcp_subagent_tests
+  SOURCES agent/mcp_subagent_tests.cpp
+  LIBS dsh::proto dsh::agent dsh::llm dsh::compat dsh::net dsh::base
+  LABELS agent mcp subagent
+)
+
+dsh_add_test(
+  TARGET dsh_tool_system_tests
+  SOURCES agent/tool_system_tests.cpp
+  LIBS dsh::ui_model dsh::plugin dsh::proto dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base
+  LABELS agent tools
+)
+
+set(_dsh_ptc_libs dsh::ui_model dsh::plugin dsh::proto dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base)
 if (WIN32)
-  target_link_libraries(dsh_ptc_preset_tests PRIVATE psapi)
+  list(APPEND _dsh_ptc_libs psapi)
 endif()
-add_test(NAME dsh_ptc_preset_tests COMMAND dsh_ptc_preset_tests)
+dsh_add_test(
+  TARGET dsh_ptc_preset_tests
+  SOURCES agent/ptc_preset_tests.cpp
+  LIBS ${_dsh_ptc_libs}
+  LABELS agent ptc
+)
 
-add_executable(dsh_net_schedule_tests
-  net_schedule_tests.cpp
+dsh_add_test(
+  TARGET dsh_rpc_action_cards_tests
+  SOURCES agent/rpc_action_cards_tests.cpp
+  LIBS dsh::plugin dsh::proto dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base
+  LABELS agent rpc
 )
-target_link_libraries(dsh_net_schedule_tests
-  PRIVATE
-    dsh::agent
-    dsh::llm
-    dsh::compat
-    dsh::net
-    dsh::base
-    dsh_compile_flags
-)
-add_test(NAME dsh_net_schedule_tests COMMAND dsh_net_schedule_tests)
 
-add_executable(dsh_rpc_action_cards_tests
-  rpc_action_cards_tests.cpp
+dsh_add_test(
+  TARGET dsh_ssh_xlsx_tests
+  SOURCES agent/ssh_xlsx_tests.cpp
+  LIBS dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base dsh::zlib
+  LABELS agent ssh
 )
-target_link_libraries(dsh_rpc_action_cards_tests
-  PRIVATE
-    dsh::plugin
-    dsh::proto
-    dsh::exec
-    dsh::agent
-    dsh::llm
-    dsh::compat
-    dsh::net
-    dsh::base
-    dsh_compile_flags
-)
-add_test(NAME dsh_rpc_action_cards_tests COMMAND dsh_rpc_action_cards_tests)
 
-add_executable(dsh_ssh_xlsx_tests
-  ssh_xlsx_tests.cpp
+# ---- Plugin / Connectors / CUA ----
+dsh_add_test(
+  TARGET dsh_plugin_tests
+  SOURCES plugin/plugin_tests.cpp
+  LIBS dsh::ui_model dsh::plugin dsh::proto dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base
+  LABELS plugin
 )
-target_link_libraries(dsh_ssh_xlsx_tests
-  PRIVATE
-    dsh::exec
-    dsh::agent
-    dsh::llm
-    dsh::compat
-    dsh::net
-    dsh::base
-    dsh::zlib
-    dsh_compile_flags
-)
-add_test(NAME dsh_ssh_xlsx_tests COMMAND dsh_ssh_xlsx_tests)
 
-add_executable(dsh_connectors_tests
-  connectors_tests.cpp
+dsh_add_test(
+  TARGET dsh_ui_contrib_runtime_tests
+  SOURCES plugin/ui_contrib_runtime_tests.cpp
+  LIBS dsh::plugin dsh::proto dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base
+  LABELS plugin runtime upgrade
 )
-target_link_libraries(dsh_connectors_tests
-  PRIVATE
-    dsh::proto
-    dsh::compat
-    dsh::net
-    dsh::base
-    dsh_compile_flags
-)
+
+set(_dsh_conn_libs dsh::proto dsh::compat dsh::net dsh::base)
 if (WIN32)
-  target_link_libraries(dsh_connectors_tests PRIVATE ws2_32)
+  list(APPEND _dsh_conn_libs ws2_32)
 endif()
-add_test(NAME dsh_connectors_tests COMMAND dsh_connectors_tests)
+dsh_add_test(
+  TARGET dsh_connectors_tests
+  SOURCES plugin/connectors_tests.cpp
+  LIBS ${_dsh_conn_libs}
+  LABELS plugin connectors
+)
+
+# ---- UI / Projector / Perf ----
+dsh_add_test(
+  TARGET dsh_projector_tests
+  SOURCES ui/projector_tests.cpp
+  LIBS dsh::ui_model dsh::agent dsh::compat dsh::base
+  LABELS ui projector
+)
+
+dsh_add_test(
+  TARGET dsh_perf_bench
+  SOURCES perf/perf_bench.cpp
+  LIBS dsh::ui_model dsh::plugin dsh::agent dsh::compat dsh::base
+  LABELS perf
+)
 
 if (DSH_BUILD_DESKTOP)
-  add_executable(dsh_file_link_tests
-    file_link_tests.cpp
+  dsh_add_test(
+    TARGET dsh_file_link_tests
+    SOURCES ui/file_link_tests.cpp
+    LIBS dsh::ui dsh::exec dsh::agent dsh::compat dsh::base elcpp::elcpp
+    LABELS ui
   )
-  target_link_libraries(dsh_file_link_tests
-    PRIVATE
-      dsh::ui
-      dsh::exec
-      dsh::agent
-      dsh::compat
-      dsh::base
-      elcpp::elcpp
-      dsh_compile_flags
+
+  dsh_add_test(
+    TARGET dsh_interaction_gate_tests
+    SOURCES ui/interaction_gate_tests.cpp
+    LIBS dsh::ui dsh::plugin_desktop dsh::plugin dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base elcpp::elcpp
+    LABELS ui cua upgrade
   )
-  add_test(NAME dsh_file_link_tests COMMAND dsh_file_link_tests)
 
   if (WIN32)
-    add_executable(dsh_cua_tests
-      cua_tests.cpp
+    dsh_add_test(
+      TARGET dsh_cua_consent_state_tests
+      SOURCES plugin/cua_consent_state_tests.cpp
+      LIBS dsh::plugin_desktop dsh::plugin dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base
+      LABELS plugin cua upgrade
     )
-    target_link_libraries(dsh_cua_tests
-      PRIVATE
-        dsh::plugin_desktop
-        dsh::plugin
-        dsh::exec
-        dsh::agent
-        dsh::llm
-        dsh::compat
-        dsh::net
-        dsh::base
-        dsh_compile_flags
-    )
-    add_test(NAME dsh_cua_tests COMMAND dsh_cua_tests)
 
-    add_executable(dsh_cua_hybrid_tests
-      cua_hybrid_tests.cpp
+    dsh_add_test(
+      TARGET dsh_cua_tests
+      SOURCES plugin/cua_tests.cpp
+      LIBS dsh::plugin_desktop dsh::plugin dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base
+      LABELS plugin cua
     )
-    target_link_libraries(dsh_cua_hybrid_tests
-      PRIVATE
-        dsh::plugin_desktop
-        dsh::plugin
-        dsh::exec
-        dsh::agent
-        dsh::llm
-        dsh::compat
-        dsh::net
-        dsh::base
-        dsh_compile_flags
+
+    dsh_add_test(
+      TARGET dsh_cua_hybrid_tests
+      SOURCES plugin/cua_hybrid_tests.cpp
+      LIBS dsh::plugin_desktop dsh::plugin dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base ws2_32
+      DEPENDS dsh_cua_agent
+      LABELS plugin cua
     )
-    add_dependencies(dsh_cua_hybrid_tests dsh_cua_agent)
-    add_test(NAME dsh_cua_hybrid_tests COMMAND dsh_cua_hybrid_tests)
+
+    dsh_add_test(
+      TARGET dsh_cua_ptc_bridge_tests
+      SOURCES plugin/cua_ptc_bridge_tests.cpp
+      LIBS dsh::ui_model dsh::plugin_desktop dsh::plugin dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base
+      LABELS plugin cua ptc
+    )
   endif()
 endif()

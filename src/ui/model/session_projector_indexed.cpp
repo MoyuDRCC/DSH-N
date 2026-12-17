@@ -147,8 +147,8 @@ void SessionViewProjector::applyTodoArgsJson(std::string_view raw_args_json) {
     for (const auto& td : a["todos"]) {
       if (!td.is_object()) continue;
       session_todos_.push_back(TodoItemView{
-          utf::utf8ToWide(td.value("content", std::string{})),
-          utf::utf8ToWide(td.value("status", std::string{"pending"})),
+          utf::utf8ToWide(safeJsonStr(td, "content")),
+          utf::utf8ToWide(safeJsonStr(td, "status", "pending")),
       });
     }
   } catch (...) {
@@ -341,9 +341,12 @@ void SessionViewProjector::feedSummaryEnvelope(const compat::SessionEventEnvelop
       auto parsed = compat::SessionStore::parseEventLine(raw_line, source_version);
       if (parsed && parsed.value().data.is_object()) {
         const auto& d = parsed.value().data;
-        const std::string tname = d.value("name", std::string{});
+        const std::string tname = safeJsonStr(d, "name");
         if ((tname == "todo_write" || tname == "update_todos") && d.contains("arguments")) {
-          const std::string args = d["arguments"].is_string() ? d["arguments"].get<std::string>() : d["arguments"].dump();
+          const std::string args =
+              d["arguments"].is_string()
+                  ? d["arguments"].get<std::string>()
+                  : d["arguments"].dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
           applyTodoArgsJson(args);
         }
       }

@@ -16,6 +16,8 @@ namespace dsh::proto {
 enum class McpImportSource : uint8_t {
   Codex = 0,
   ClaudeCode = 1,
+  KimiCode = 2,
+  ZCode = 3,
 };
 
 std::string_view mcpImportSourceName(McpImportSource source) noexcept;
@@ -45,7 +47,7 @@ struct McpImportPreviewItem {
   std::string transport;            // "stdio" | "streamable-http"（阻断项可能为空）
   std::string stdio_command_line;   // 仅 stdio 可导入项填充命令行摘要，远程项严格为空
   bool in_source_disabled = false;  // 原配置工具中是否处于停用状态
-  bool same_name_conflict = false;  // 跨两来源存在 >= 2 个可导入归一化同名项
+  bool same_name_conflict = false;  // 跨多来源（Codex / Claude Code / Kimi Code / ZCode）存在 >= 2 个可导入归一化同名项
   bool default_selected = false;    // 未阻断 && 用户级 && !in_source_disabled && 未被前序默认项占名
   std::optional<McpImportBlock> blocked;
 
@@ -70,16 +72,18 @@ struct McpImportSourceScan {
   size_t held_count = 0;     // 与已有可编辑行同名且核心连接配置完全一致而被隐藏的服务器数量
 };
 
-// 单次全源扫描结果（同步覆盖 Codex 与 Claude Code 并完成跨来源同名冲突与 HMAC 计算）
+// 单次全源扫描结果（同步覆盖 Codex / Claude Code / Kimi Code / ZCode 并完成跨来源同名冲突与 HMAC 计算）
 struct McpImportAllScan {
   McpImportSourceScan codex;
   McpImportSourceScan claude_code;
+  McpImportSourceScan kimi_code;
+  McpImportSourceScan zcode;
 };
 
-// 路径定位：严格仅读取进程继承环境变量 CODEX_HOME / CLAUDE_CONFIG_DIR（绝不读 .env）
+// 路径定位：严格仅读取进程继承环境变量（CODEX_HOME / CLAUDE_CONFIG_DIR / KIMI_CODE_HOME / HOME / USERPROFILE，绝不读 .env）
 std::filesystem::path locateExternalMcpConfig(McpImportSource source);
 
-// 单次全源扫描 Codex 与 Claude Code 配置文件：
+// 单次全源扫描全部支持工具的外部 MCP 配置文件：
 // - 执行白名单字段提取（彻底剥离 env/headers/token/OAuth）
 // - 叠加全部安全阻断规则与 compat::validateMcpServerDraft 校验
 // - 计算跨来源 same_name_conflict、默认勾选与防 TOCTOU 的 HMAC-SHA256 摘要
@@ -88,6 +92,8 @@ McpImportAllScan discoverAllExternalMcpServers(
     const std::vector<std::string>& reserved_official_names,
     std::string_view hmac_key,
     const std::filesystem::path& codex_override_path = {},
-    const std::filesystem::path& claude_override_path = {});
+    const std::filesystem::path& claude_override_path = {},
+    const std::filesystem::path& kimi_override_path = {},
+    const std::filesystem::path& zcode_override_path = {});
 
 }  // namespace dsh::proto

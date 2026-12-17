@@ -149,6 +149,12 @@ int cmdSdkServer(int /*argc*/, char** /*argv*/) {
   deps.default_model = rt.cfg.default_model;
   deps.default_reasoning_effort = rt.cfg.default_reasoning_effort;
   deps.auto_compact_tokens = rt.cfg.auto_compact_tokens;
+  deps.disable_progress_updates = rt.cfg.progress_updates_disabled;
+  {
+    auto def_opts = rt.session_mgr->defaultAgentOptions();
+    def_opts.disable_progress_updates = rt.cfg.progress_updates_disabled;
+    rt.session_mgr->setDefaultAgentOptions(std::move(def_opts));
+  }
 
   struct McpSettleOnce {
     std::mutex mu;
@@ -215,6 +221,7 @@ int cmdAcpServer(int argc, char** argv) {
       def_opts.context_gov.auto_compact_trigger_tokens = rt.cfg.auto_compact_tokens;
     }
     def_opts.ui_locale = rt.cfg.language;
+    def_opts.disable_progress_updates = rt.cfg.progress_updates_disabled;
     rt.session_mgr->setDefaultAgentOptions(std::move(def_opts));
   }
   rt.schedule_svc->loadFromDisk();
@@ -235,6 +242,7 @@ int cmdAcpServer(int argc, char** argv) {
   deps.default_model = acp_model;
   deps.default_reasoning_effort = rt.cfg.default_reasoning_effort;
   deps.auto_compact_tokens = rt.cfg.auto_compact_tokens;
+  deps.disable_progress_updates = rt.cfg.progress_updates_disabled;
 
   struct McpSettleOnce {
     std::mutex mu;

@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -92,6 +93,8 @@ struct ForkSessionDiskRequest {
   std::unordered_set<std::wstring> taken_titles;
   bool english = false;
   std::string origin_override;
+  // 若父会话当前存在活跃写者，写入刷盘同步后捕获的已落盘事件数上界，确保分叉前缀边界严格一致
+  std::optional<compat::SessionSeq> max_persisted_count;
 };
 
 // 按指定切点策略读取源日志并构建新分支会话文件

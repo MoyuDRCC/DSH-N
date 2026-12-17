@@ -1,11 +1,13 @@
 #pragma once
 
 #include "base/result.h"
+#include "plugin/desktop/cua/cua_coord_tracker.h"
 #include "plugin/services/cua_service.h"
 
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -21,6 +23,10 @@ namespace dsh::agent {
 class IUserInteractionGate;
 }  // namespace dsh::agent
 
+namespace dsh::compat {
+struct JsonUnitDocument;
+}  // namespace dsh::compat
+
 namespace dsh::plugin::cua {
 
 // 插件全局运行配置（支持热更新）
@@ -34,6 +40,8 @@ struct CuaConfig {
   int drag_duration_ms = 400;
   int drag_steps = 20;
   int64_t timeout_ms = 30'000;
+  int64_t approval_timeout_ms = 30'000;  // CUA 应用/系统输入审批与首次引导阻塞超时（0 表示永不超时）
+  bool offer_skill = true;               // 默认向技能目录注册内置 computer-use 技能
   // 防抢占（默认本机 A 方案）
   bool yield_on_user_input = true;
   bool preserve_clipboard = true;
@@ -44,6 +52,7 @@ struct CuaConfig {
   bool sandbox_enabled = false;
   std::string sandbox_backend = "windows_sandbox";  // "windows_sandbox" | "remote_agent"
   std::string sandbox_workspace_mount = "readonly"; // "none" | "readonly" | "readwrite"
+  std::string remote_bind_host;                     // 可选：远程代理 TCP 监听绑定的宿主机 IPv4（空为 0.0.0.0）
 };
 
 struct CuaAppInfo {
@@ -73,20 +82,11 @@ struct CuaWindowInfo {
   bool elevated = false;
 };
 
-struct CuaCoordFrame {
-  std::string window_id;
-  int left = 0;
-  int top = 0;
-  int width = 0;
-  int height = 0;
-  uint32_t dpi = 96;
-  bool has_image = false;
-  int img_w = 0;
-  int img_h = 0;
-};
-
 struct CuaHeldInput {
   bool is_mouse = false;
+  bool is_background = false;
+  uintptr_t target_hwnd = 0;
+  uintptr_t recipient_hwnd = 0;
   std::string label;
   uint16_t vk = 0;
   bool extended = false;
@@ -110,6 +110,8 @@ struct CuaUiaStateResult {
   int element_count = 0;
   bool truncated = false;
   bool has_unreadable_elements = false;  // 读取期间有后代节点失效时为 true，树中包含占位标记
+  bool diff_applied = false;             // show_diff=true 且成功产出紧凑增量 Diff 时为 true
+  std::string diff_fallback_reason;      // 溢出或 Diff 过大回退完整树时的说明文本
   CuaWindowInfo window;
 };
 
@@ -144,9 +146,13 @@ std::string extractCuaAppIconPng(std::string_view exe_path, const std::filesyste
 CuaEnvStatus queryNativeEnvStatus();
 Result<void> requireInteractiveDesktop();
 
-// 应用枚举、解析、启动与窗口生命周期管理（硬过滤当前进程自身窗口）
+// 应用枚举、搜索、解析、启动与窗口生命周期管理（硬过滤当前进程自身窗口）
 std::vector<CuaAppInfo> listDesktopApps(const std::vector<std::string>& blocked_apps);
+Result<std::vector<CuaAppInfo>> findDesktopApps(std::string_view query,
+                                                const std::vector<std::string>& blocked_apps,
+                                                int max_matches = 20);
 Result<CuaAppInfo> resolveDesktopApp(std::string_view selector, const std::vector<std::string>& blocked_apps);
+Result<nlohmann::json> getUiaActionSchema(std::string_view uia_action);
 Result<CuaAppInfo> launchDesktopApp(const CuaAppInfo& app, int64_t timeout_ms, std::stop_token stop);
 std::vector<CuaWindowInfo> listAppWindows(std::string_view app_id);
 Result<CuaWindowInfo> resolveAppWindow(std::string_view app_id, std::string_view window_id);
@@ -155,24 +161,9 @@ Result<CuaWindowInfo> showAppWindow(const CuaWindowInfo& win);
 Result<CuaWindowInfo> requireWindowForeground(const CuaWindowInfo& win);
 Result<void> requirePointUnobscured(const CuaWindowInfo& win, int screen_x, int screen_y);
 Result<void> checkNotBlockedWindow(const CuaWindowInfo& win, const std::vector<std::string>& blocked_apps);
-
-// 坐标帧追踪器：绑定窗口最新截屏/观测几何，并在尺寸或 DPI 变更时自动失效
-class CuaCoordTracker {
-public:
-  void observeWindow(std::string_view session_id, const CuaWindowInfo& win);
-  void recordScreenshot(std::string_view session_id, const CuaWindowInfo& win, int img_w, int img_h);
-  Result<std::pair<int, int>> mapToDesktopPixel(std::string_view session_id,
-                                                const CuaWindowInfo& live_win,
-                                                double x,
-                                                double y,
-                                                bool relative) const;
-  void clearSession(std::string_view session_id);
-
-private:
-  static std::string makeKey(std::string_view session_id, std::string_view window_id);
-  mutable std::mutex mu_;
-  std::unordered_map<std::string, CuaCoordFrame> frames_;
-};
+Result<void> checkNotBlockedWindowHwnd(uintptr_t hwnd_val, const std::vector<std::string>& blocked_apps);
+// UIPI 完整性预检：比较 TokenIntegrityLevel RID 与 TokenUIAccess，阻止越权输入与 UIA 写操作
+Result<void> requireWindowControllable(uintptr_t hwnd_val);
 
 // 原生 C++ COM UI Automation (IUIAutomation2) 引擎（独立 MTA 线程运行）
 class CuaUiaEngine {
@@ -189,32 +180,43 @@ public:
                                      int max_elements,
                                      int max_depth,
                                      int64_t timeout_ms,
-                                     std::stop_token stop);
+                                     std::stop_token stop,
+                                     bool show_diff = false);
   Result<nlohmann::json> listActions(std::string_view session_id,
                                      std::string_view snapshot_id,
-                                     std::string_view element_id);
+                                     std::string_view element_id,
+                                     const std::vector<std::string>& blocked_apps = {});
   Result<nlohmann::json> performAction(std::string_view session_id,
                                        std::string_view snapshot_id,
                                        std::string_view element_id,
                                        std::string_view action,
-                                       const nlohmann::json& argument);
+                                       const nlohmann::json& argument,
+                                       const std::vector<std::string>& blocked_apps = {});
   Result<nlohmann::json> invokeElement(std::string_view session_id,
                                        std::string_view snapshot_id,
-                                       std::string_view element_id);
+                                       std::string_view element_id,
+                                       const std::vector<std::string>& blocked_apps = {});
   Result<nlohmann::json> setElementValue(std::string_view session_id,
                                          std::string_view snapshot_id,
                                          std::string_view element_id,
-                                         std::string_view value);
+                                         std::string_view value,
+                                         const std::vector<std::string>& blocked_apps = {});
   Result<nlohmann::json> selectElementText(std::string_view session_id,
                                            std::string_view snapshot_id,
                                            std::string_view element_id,
                                            std::string_view text,
-                                           std::string_view selection_type);
+                                           std::string_view selection_type,
+                                           std::string_view prefix = {},
+                                           std::string_view suffix = {},
+                                           const std::vector<std::string>& blocked_apps = {});
   Result<CuaElementPoint> locateElementCenter(std::string_view session_id,
                                               std::string_view snapshot_id,
-                                              std::string_view element_id);
+                                              std::string_view element_id,
+                                              uintptr_t expected_hwnd = 0,
+                                              const std::vector<std::string>& blocked_apps = {});
   // O(1) 查询快照对应的原生窗口句柄（供 UIA 动作续期窗口高亮边框，不触发 COM 往返）
   uintptr_t snapshotWindowHwnd(std::string_view session_id, std::string_view snapshot_id) const;
+  void notifyWindowClosed(uintptr_t hwnd_val);
   void clearSession(std::string_view session_id);
 
 private:
@@ -235,19 +237,25 @@ public:
                                          const std::filesystem::path& dsh_home,
                                          int64_t timeout_ms,
                                          std::stop_token stop);
+  void releaseWindow(uintptr_t hwnd_val);
+  void releaseAll();
 
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
 
-// 串行化键鼠输入与跨轮按住键追踪引擎
+// 串行化键鼠输入与跨轮按住键追踪引擎（统一路由 Level 4 后台窗口消息与 Level 1 系统键鼠）
 class CuaInputEngine {
 public:
   CuaInputEngine();
   ~CuaInputEngine();
 
-  Result<nlohmann::json> mouseMove(std::string_view session_id, const CuaWindowInfo& win, int sx, int sy);
+  Result<nlohmann::json> mouseMove(std::string_view session_id,
+                                   const CuaWindowInfo& win,
+                                   int sx,
+                                   int sy,
+                                   bool use_system_input = false);
   Result<nlohmann::json> click(std::string_view session_id,
                                const CuaWindowInfo& win,
                                int sx,
@@ -256,11 +264,14 @@ public:
                                int clicks,
                                const std::vector<std::string>& modifiers,
                                int hold_ms,
+                               int max_hold_ms,
+                               bool use_system_input,
                                std::stop_token stop);
   Result<nlohmann::json> toggleMouse(std::string_view session_id,
                                      const CuaWindowInfo& win,
                                      std::string_view button,
-                                     std::string_view direction);
+                                     std::string_view direction,
+                                     bool use_system_input = false);
   Result<nlohmann::json> drag(std::string_view session_id,
                               const CuaWindowInfo& win,
                               int from_x,
@@ -271,6 +282,7 @@ public:
                               const std::vector<std::string>& modifiers,
                               int duration_ms,
                               int steps,
+                              bool use_system_input,
                               std::stop_token stop,
                               std::function<void(int, int)> on_step = nullptr);
   Result<nlohmann::json> scroll(std::string_view session_id,
@@ -282,22 +294,28 @@ public:
   Result<nlohmann::json> typeText(std::string_view session_id,
                                   const CuaWindowInfo& win,
                                   std::string_view text,
+                                  bool use_system_input,
                                   std::stop_token stop);
   Result<nlohmann::json> pasteText(std::string_view session_id,
                                    const CuaWindowInfo& win,
                                    std::string_view text,
                                    std::string_view format,
+                                   bool use_system_input,
                                    std::stop_token stop,
                                    bool preserve_clipboard = true);
   Result<nlohmann::json> pressKey(std::string_view session_id,
                                   const CuaWindowInfo& win,
                                   std::string_view key,
-                                  const std::vector<std::string>& modifiers);
+                                  const std::vector<std::string>& modifiers,
+                                  bool use_system_input = false,
+                                  std::stop_token stop = {});
   Result<nlohmann::json> sendKeyEvent(std::string_view session_id,
                                       const CuaWindowInfo& win,
                                       std::string_view key,
-                                      std::string_view direction);
+                                      std::string_view direction,
+                                      bool use_system_input = false);
 
+  void clearWindowState(uintptr_t hwnd_val);
   std::vector<std::string> heldLabels(std::string_view session_id) const;
   int releaseHeldInputs(std::string_view session_id);
   void releaseAllSessions();
@@ -315,6 +333,7 @@ public:
 
   void setConfig(CuaConfig cfg);
   CuaConfig config() const;
+  bool offerSkill() const noexcept { return offer_skill_.load(std::memory_order_acquire); }
 
   // 在 get_app 时确保目标应用已获授权（未授权时通过 interaction 弹窗 fail-closed 询问）
   Result<std::string> ensureAppAuthorized(std::string_view session_id,
@@ -360,19 +379,42 @@ private:
     std::vector<std::string> attributes;
   };
   void loadPersistentGrantsLocked();
-  void savePersistentGrantsLocked() const;
+  compat::JsonUnitDocument snapshotPersistentGrantsLocked() const;
+  void flushPersistentGrants() const;
+  std::vector<std::string> collectRelatedAttributesLocked(std::string_view app_id,
+                                                          bool include_grants,
+                                                          bool include_denials,
+                                                          bool include_sessions,
+                                                          const std::vector<std::string>& seed_attrs = {}) const;
+  static bool erasePersistentMatchingLocked(std::vector<PersistentGrant>& list,
+                                            std::string_view app_id,
+                                            const std::vector<std::string>& attrs);
+  static void pushDecisionDenyFirst(std::vector<CuaAppDecisionRow>& out, const CuaAppDecisionRow& row);
+  static void sortDecisionRows(std::vector<CuaAppDecisionRow>& out);
+  std::vector<std::string> collectDelegatedTargetSessions(const std::string& sid) const;
   void fireUiNotify() const;
+  bool confirmFirstUseIfNeeded(std::string_view session_id,
+                               int delegation_depth,
+                               agent::IUserInteractionGate* interaction,
+                               std::stop_token stop);
 
   std::filesystem::path storages_root_;
 
   mutable std::mutex cfg_mu_;
   CuaConfig cfg_;
+  std::atomic<bool> offer_skill_{true};
 
+  // 锁序约束：始终 persist_mu_ -> mu_（flushPersistentGrants 在 persist_mu_ 下短持 mu_ 快照最新状态再写盘，避免阻塞 mu_ 或乱序覆盖）
+  mutable std::mutex persist_mu_;
   mutable std::mutex mu_;
+  bool first_use_dismissed_ = false;
   std::unordered_map<std::string, std::shared_ptr<SessionConsentState>> sessions_;
   std::unordered_map<std::string, bool> session_system_input_approved_;  // 根会话 -> 系统键鼠二次审批结果
   std::vector<PersistentGrant> persistent_grants_;
   std::vector<PersistentGrant> persistent_denials_;
+  std::mutex first_use_mu_;
+  std::condition_variable first_use_cv_;
+  bool first_use_in_flight_ = false;
   std::mutex ask_locks_mu_;
   std::unordered_map<std::string, std::shared_ptr<std::mutex>> ask_locks_;
   uint64_t next_handle_seq_ = 1;

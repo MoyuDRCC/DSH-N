@@ -1,8 +1,11 @@
 #include "compat/cordis_patch_sync.h"
 
+#include "base/utf.h"
 #include "compat/cordis_yaml_utils.h"
 #include "compat/locks.h"
 #include "compat/paths.h"
+
+#include <algorithm>
 
 #include <chrono>
 #include <cmath>
@@ -401,31 +404,46 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
   const bool dirty_agent_loop = !samePluginConfigOnly(cfg, baseline, "agent-loop");
   const bool dirty_shell = !samePluginConfigOnly(cfg, baseline, "shell");
   const bool dirty_timeline = !samePluginConfigOnly(cfg, baseline, "timeline");
+  // Windows 默认启用 ui-cua，其余平台默认关闭；恢复平台默认值时清理对应键，反向设置时必须持久写入
   auto cuaEnabled = [](const NativeUiConfig& c) {
     const auto* st = findPluginState(c, "computer-use");
-    return (st && st->enabled.has_value()) ? *st->enabled : false;
+    return (st && st->enabled.has_value()) ? *st->enabled : kDefaultCuaEnabled;
   };
   auto cuaSharedBool = [](const NativeUiConfig& c, const char* key, bool fallback) {
     const auto* st = findPluginState(c, "computer-use");
     if (!st || !st->config.is_object() || !st->config.contains(key) || !st->config[key].is_boolean()) return fallback;
     return st->config[key].get<bool>();
   };
+  auto cuaSharedInt64 = [](const NativeUiConfig& c, const char* key, int64_t fallback) {
+    const auto* st = findPluginState(c, "computer-use");
+    if (!st || !st->config.is_object() || !st->config.contains(key) || !st->config[key].is_number_integer()) {
+      return fallback;
+    }
+    return st->config[key].get<int64_t>();
+  };
   const bool cua_enabled = cuaEnabled(cfg);
   const bool cua_block_input = cuaSharedBool(cfg, "block_system_input", true);
   const bool cua_block_preview = cuaSharedBool(cfg, "block_preview", false);
   const bool cua_block_animations = cuaSharedBool(cfg, "block_animations", false);
+  const bool cua_offer_skill = cuaSharedBool(cfg, "offer_skill", true);
+  const int64_t cua_approval_timeout_ms =
+      std::clamp<int64_t>(cuaSharedInt64(cfg, "approval_timeout_ms", 30'000), 0, 600'000);
   const bool dirty_ui_cua =
       (cua_enabled != cuaEnabled(baseline) ||
        cua_block_input != cuaSharedBool(baseline, "block_system_input", true) ||
        cua_block_preview != cuaSharedBool(baseline, "block_preview", false) ||
        cua_block_animations != cuaSharedBool(baseline, "block_animations", false));
+  const bool dirty_cua_windows =
+      (cua_offer_skill != cuaSharedBool(baseline, "offer_skill", true) ||
+       cua_approval_timeout_ms !=
+           std::clamp<int64_t>(cuaSharedInt64(baseline, "approval_timeout_ms", 30'000), 0, 600'000));
 
   const bool any_dirty =
       dirty_ui_settings || dirty_ui_chat || dirty_ui_theme || dirty_ui_conv || dirty_locale ||
       dirty_action_cards || dirty_session_log || dirty_default_model || dirty_preset ||
       dirty_permission || dirty_deepseek || dirty_providers ||
       dirty_subagent || dirty_web || dirty_cot || dirty_market ||
-      dirty_agent_loop || dirty_shell || dirty_timeline || dirty_ui_cua;
+      dirty_agent_loop || dirty_shell || dirty_timeline || dirty_ui_cua || dirty_cua_windows;
   if (!any_dirty) {
     return false;
   }
@@ -442,6 +460,8 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
       std::ostringstream ss;
       ss << in.rdbuf();
       raw = ss.str();
+      // 剥离前导 UTF-8 BOM，避免首行 "- id:" 匹配失败导致重复追加或误写空数组
+      utf::stripUtf8BomInPlace(raw);
     }
   }
   const bool uses_crlf = (raw.find("\r\n") != std::string::npos);
@@ -825,12 +845,26 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
   }
 
   if (dirty_ui_cua) {
-    // ui-cua 为桌面 profile 内置项，4 项跨端共享键恢复默认时移除对应键并在段空时清理空段
+    // ui-cua（@deepseek-ai/dsh-cua）仅承载 4 项桌面界面偏好键，恢复平台默认值时清理对应键及空段
     any_changed |= yaml::patchSectionInPlace(lines, {"ui-cua", "@deepseek-ai/dsh-cua", {
-        {"enabled", cua_enabled ? "true" : "false", !cua_enabled, true, true},
+        {"enabled", cua_enabled ? "true" : "false", cua_enabled == kDefaultCuaEnabled, true, true},
         {"blockSystemInput", cua_block_input ? "true" : "false", cua_block_input, true, true},
         {"blockPreview", cua_block_preview ? "true" : "false", !cua_block_preview, true, true},
         {"blockAnimations", cua_block_animations ? "true" : "false", !cua_block_animations, true, true},
+    }});
+  }
+
+  if (dirty_cua_windows) {
+    // cua-windows（@deepseek-ai/dsh-cua-windows）承载 offerSkill 与 approvalTimeoutMs，同步清理 ui-cua 遗留副本
+    const std::string timeout_wire =
+        (cua_approval_timeout_ms == 0) ? "false" : std::to_string(cua_approval_timeout_ms);
+    any_changed |= yaml::patchSectionInPlace(lines, {"cua-windows", "@deepseek-ai/dsh-cua-windows", {
+        {"offerSkill", cua_offer_skill ? "true" : "false", cua_offer_skill, true, true},
+        {"approvalTimeoutMs", timeout_wire, cua_approval_timeout_ms == 30'000, true, true},
+    }});
+    any_changed |= yaml::patchSectionInPlace(lines, {"ui-cua", "@deepseek-ai/dsh-cua", {
+        {"offerSkill", "true", true, true, true},
+        {"approvalTimeoutMs", "30000", true, true, true},
     }});
   }
 

@@ -159,8 +159,8 @@ void renderPluginListCard(const std::shared_ptr<AppController>& ctrl,
               el::ui::Text(dtp, el::Mod().fillMaxWidth());
             });
 
-            // 默认关闭的可选启停内置插件（如 Computer Use）在内置配置分组中也提供行尾一键开关
-            if (show_switch || !p.manifest.default_enabled) {
+            // 可选启停的插件在列表行尾始终提供一键开关
+            if (show_switch || !p.manifest.default_enabled || p.manifest.user_toggleable) {
               el::ui::Box(
                   el::Mod().padding(2.f, 2.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center),
                   &stopRowClickBubble,

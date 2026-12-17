@@ -385,7 +385,8 @@ CuaActionModel deriveCuaActionModel(std::string_view args_utf8) {
     model.kind = all ? CuaActionKind::FindAllApps : CuaActionKind::FindApps;
   } else if (method == "getState") {
     const bool app_scoped = readStrField(params, "window_id", "windowId").empty();
-    const bool diff = (params.contains("showDiff") && params["showDiff"].is_boolean() && params["showDiff"].get<bool>());
+    const bool diff = (params.contains("show_diff") && params["show_diff"].is_boolean() && params["show_diff"].get<bool>()) ||
+                      (params.contains("showDiff") && params["showDiff"].is_boolean() && params["showDiff"].get<bool>());
     if (diff) model.kind = app_scoped ? CuaActionKind::GetAppStateChanges : CuaActionKind::GetStateChanges;
     else model.kind = app_scoped ? CuaActionKind::GetAppState : CuaActionKind::GetState;
   } else if (method == "selectText") {
@@ -633,7 +634,8 @@ void renderCuaActionItem(const std::shared_ptr<AppController>& ctrl,
                          const ChatDisplayItem& item,
                          const DshPalette& pal,
                          float body_fs,
-                         float secondary_fs) {
+                         float secondary_fs,
+                         std::function<void()> on_toggle_collapse) {
   const bool en = ctrl->isEnglish();
   const float delta = body_fs - 14.f;
   const float row_lh = 24.f + delta;
@@ -644,15 +646,17 @@ void renderCuaActionItem(const std::shared_ptr<AppController>& ctrl,
   const bool is_open = !item.collapsed;
 
   struct CuaRowCache {
-    uint64_t revision = 0;
+    bool initialized = false;
+    std::string args_utf8;
     CuaActionModel model;
     std::wstring pretty_args_w;
     bool args_formatted = false;
   };
   auto row_cache = el::ui::UseState(std::make_shared<CuaRowCache>());
   auto cache_ptr = row_cache.peek();
-  if (cache_ptr->revision != item.revision) {
-    cache_ptr->revision = item.revision;
+  if (!cache_ptr->initialized || cache_ptr->args_utf8 != item.tool_args_utf8) {
+    cache_ptr->initialized = true;
+    cache_ptr->args_utf8 = item.tool_args_utf8;
     cache_ptr->model = deriveCuaActionModel(item.tool_args_utf8);
     cache_ptr->pretty_args_w.clear();
     cache_ptr->args_formatted = false;
@@ -675,7 +679,7 @@ void renderCuaActionItem(const std::shared_ptr<AppController>& ctrl,
           : formatModifiedLabel(model.modifiers, localizeCuaAction(model.kind, en), plat);
 
   const bool running = !item.tool_done && !item.interrupted && ctrl->isAgentRunning();
-  const bool preparing = (!item.tool_done && !item.interrupted && item.tool_args_utf8.empty() && item.tool_output_utf8.empty());
+  const bool preparing = running && item.tool_args_utf8.empty() && item.tool_output_utf8.empty();
   const bool has_inspect = ctrl->config().show_code_work_view && !item.call_id.empty();
   const bool has_body = !item.tool_args_utf8.empty() || !item.tool_output_utf8.empty() || !item.image_attachment_id.empty();
   const bool expandable = !preparing && (has_body || has_inspect);
@@ -714,7 +718,10 @@ void renderCuaActionItem(const std::shared_ptr<AppController>& ctrl,
                 .gapSize(6.f)
                 .alignItems(el::Align::Center)
                 .cursorShape(expandable ? el::CursorShape::Hand : el::CursorShape::Arrow),
-            makeHoverClickHandler(row_hover, expandable, [ctrl, id = item.stable_id]() { ctrl->toggleItemCollapsed(id); }),
+            makeHoverClickHandler(row_hover, expandable, [ctrl, id = item.stable_id, cb = std::move(on_toggle_collapse)]() {
+              if (cb) cb();
+              else ctrl->toggleItemCollapsed(id);
+            }),
             [&]() {
               const float ic_sz = 14.f + delta;
               renderCrossFadeSlotChevron(
@@ -761,7 +768,9 @@ void renderCuaActionItem(const std::shared_ptr<AppController>& ctrl,
         if (open) {
           // 对齐原版 ActionRow.tsx：成功的 screenshot 展开直接展示捕获图像，仅图像不可用或其它动作展示 IoCard
           std::wstring screenshot_path;
-          if (!item.is_error && !item.interrupted && model.kind == CuaActionKind::Screenshot &&
+          const bool is_screenshot_card =
+              (model.kind == CuaActionKind::Screenshot || item.tool_card_type == "computer_use_screenshot");
+          if (!item.is_error && !item.interrupted && is_screenshot_card &&
               !item.image_attachment_id.empty()) {
             screenshot_path = ctrl->resolveAttachmentImagePath(item.image_attachment_id);
           }
@@ -769,16 +778,18 @@ void renderCuaActionItem(const std::shared_ptr<AppController>& ctrl,
           el::ui::Box(el::Mod().fillMaxWidth().padding(20.f, 4.f, 0.f, 4.f), [&]() {
             el::ui::Stack(el::Mod().fillMaxWidth(), [&]() {
               if (!screenshot_path.empty()) {
-                std::vector<std::wstring> urls = {screenshot_path};
-                if (img_preview_urls.peek() != urls) img_preview_urls.mutate() = urls;
-                el::ui::ImageProps ip;
-                ip.src = screenshot_path;
-                ip.fit = el::ui::ImageFit::Contain;
-                ip.previewList = &img_preview_urls.peek();
-                ip.initialIndex = 0;
-                ip.hideOnClickModal = true;
-                el::ui::Image(ip, el::Mod().maxSize(480.f, 280.f).radius(12.f).border(pal.border_l1, 1.f)
-                                      .cursorShape(el::CursorShape::Hand));
+                el::ui::Key(0x43554153484F54ULL, [&]() {
+                  std::vector<std::wstring> urls = {screenshot_path};
+                  if (img_preview_urls.peek() != urls) img_preview_urls.mutate() = urls;
+                  el::ui::ImageProps ip;
+                  ip.src = screenshot_path;
+                  ip.fit = el::ui::ImageFit::Contain;
+                  ip.previewList = &img_preview_urls.peek();
+                  ip.initialIndex = 0;
+                  ip.hideOnClickModal = true;
+                  el::ui::Image(ip, el::Mod().maxSize(480.f, 280.f).radius(12.f).border(pal.border_l1, 1.f)
+                                        .cursorShape(el::CursorShape::Hand));
+                });
               } else {
                 if (!cache_ptr->args_formatted) {
                   cache_ptr->pretty_args_w = formatPrettyArgs(item.tool_args_utf8);
@@ -787,14 +798,15 @@ void renderCuaActionItem(const std::shared_ptr<AppController>& ctrl,
                 std::wstring out_w = utf::utf8ToWide(item.tool_output_utf8);
                 if (out_w.empty() && !item.image_attachment_id.empty() && item.hasToolMeta()) {
                   const nlohmann::json mj = item.parseToolMeta();
-                  const int w = mj.value("width", 0);
-                  const int h = mj.value("height", 0);
+                  const int w = (mj.contains("width") && mj["width"].is_number()) ? mj["width"].get<int>() : 0;
+                  const int h = (mj.contains("height") && mj["height"].is_number()) ? mj["height"].get<int>() : 0;
                   out_w = utf::utf8ToWide(item.image_attachment_id);
                   if (w > 0 && h > 0) {
                     out_w += L" (" + std::to_wstring(w) + L"x" + std::to_wstring(h) + L"px)";
                   }
                 }
-                renderIoCardBlock(ctrl, cache_ptr->pretty_args_w, out_w, item.is_error, item.tool_done, pal);
+                renderIoCardBlock(ctrl, cache_ptr->pretty_args_w, out_w, item.is_error,
+                                  item.tool_done && !item.interrupted, pal);
               }
 
               if (has_inspect && scope_hover.get()) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "llm/provider.h"
+#include "llm/provider_route_utils.h"
 
 #include <optional>
 #include <string_view>
@@ -15,6 +16,7 @@ struct MessagesWireOptions {
   std::string_view system_prompt_update;  // "in-history" | "leading-only" (空视作 leading-only)
   std::string_view tool_update;           // "in-history" | "addition-only" | "leading-only"
   bool include_session_log = false;
+  ReasoningWireSpec reasoning;
 };
 
 nlohmann::json serializeDeepSeekMessagesBodyEx(
@@ -22,6 +24,24 @@ nlohmann::json serializeDeepSeekMessagesBodyEx(
     const std::unordered_map<std::string, std::string>* file_ids = nullptr,
     const MessagesWireOptions& wire_opts = {},
     bool* out_has_tool_changes = nullptr);
+
+nlohmann::json serializeAnthropicMessagesBodyEx(
+    const GenerateRequest& req,
+    const ReasoningWireSpec& reasoning);
+
+nlohmann::json serializeOpenAiCompletionsBodyEx(
+    const GenerateRequest& req,
+    const ReasoningWireSpec& reasoning,
+    const OpenAiWireOptions& wire_opts = {});
+
+nlohmann::json serializeOpenAiResponsesBodyEx(
+    const GenerateRequest& req,
+    const ReasoningWireSpec& reasoning,
+    const OpenAiWireOptions& wire_opts = {});
+
+nlohmann::json serializeGeminiBodyEx(
+    const GenerateRequest& req,
+    const ReasoningWireSpec& reasoning);
 
 void handleMessagesSseEvent(const net::SseEvent& ev,
                             const ChunkCallback& on_chunk,

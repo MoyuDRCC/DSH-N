@@ -154,6 +154,30 @@ struct SessionPanelActivityActionItem {
   bool disabled = false;
 };
 
+// ---- 8) 侧栏工作区区头动作插槽模型（sidebar.workspaces.header.action） ----
+struct WorkspaceHeaderActionItem {
+  std::string plugin_id;
+  std::string id;
+  std::string label_zh;
+  std::string label_en;
+  std::string icon;
+  std::string tooltip_zh;
+  std::string tooltip_en;
+  std::string action_id;
+  int order = 100;
+  bool disabled = false;
+};
+
+// ---- 9) 工作区标记插槽模型（workspace.mark，供工作区行与空态展示插件标识） ----
+struct WorkspaceMarkItem {
+  std::string plugin_id;
+  std::string icon;
+  std::string badge;
+  std::string color;
+  std::string tooltip_zh;
+  std::string tooltip_en;
+};
+
 // 线程安全的外部插件原生 UI 贡献存储：
 // - UI 帧 O(1) 读取不可变快照；
 // - 入口强制轻量配额护栏防止异常插件 DoS；
@@ -212,6 +236,10 @@ public:
   std::vector<SessionBadgeItem> sessionBadgesFor(std::string_view session_id) const;
   std::vector<DynamicActionItem> listDynamicActions(std::string_view slot) const;
   std::vector<SessionPanelActivityActionItem> sessionPanelActivityActions(std::string_view activity_id) const;
+  std::vector<WorkspaceHeaderActionItem> listWorkspaceHeaderActions() const;
+  bool hasAnyWorkspaceMarks() const;
+  std::vector<WorkspaceMarkItem> workspaceMarksFor(std::string_view workspace_id,
+                                                   std::string_view path_key) const;
 
   // 解析工作区归属分组 ID（优先 workspace_id，次 path_key；空串表示未分类）
   static std::string resolveWorkspaceGroup(const SidebarGroupModeSnapshot& snap,
@@ -240,16 +268,20 @@ private:
     std::unordered_map<std::string, std::vector<SessionBadgeItem>> session_badges;
     std::vector<DynamicActionItem> dynamic_actions;
     std::vector<SessionPanelActivityActionItem> session_panel_activity_actions;
+    std::vector<WorkspaceHeaderActionItem> workspace_header_actions;
+    std::unordered_map<std::string, std::vector<WorkspaceMarkItem>> workspace_marks;
   };
 
   static SidebarGroupModeSnapshot applyOptimisticOverlay(SidebarGroupModeSnapshot base,
                                                          const OptimisticOverlay& ov);
+  void recomputeHasWorkspaceMarksLocked() noexcept;
   void loadColdCacheLocked();
   void persistColdCacheLocked() const;
 
   mutable std::mutex mu_;
   std::atomic<uint64_t> gen_{1};
   std::atomic<uint64_t> action_seq_{0};
+  std::atomic<bool> has_workspace_marks_{false};
   std::filesystem::path cache_file_;
   std::vector<std::string> plugin_order_;
   std::unordered_map<std::string, PluginContributions> live_;

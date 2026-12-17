@@ -271,6 +271,7 @@ private:
   std::string active_reasoning_effort_;
   bool plan_mode_ = false;
   std::string explicit_title_;
+  std::string fallback_title_;
   std::string first_user_title_;
   std::string environment_id_;
   std::string environment_cwd_;

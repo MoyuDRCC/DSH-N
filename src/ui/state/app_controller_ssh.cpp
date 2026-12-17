@@ -387,14 +387,13 @@ void AppController::closeSshPortForwardAsync(std::string forward_id) {
 
 void AppController::openSshWorkspaceModal(std::string preselect_host_id) {
   const auto hosts = listSshHosts();
-  ssh_ws_modal_open_ = true;
-  ssh_modal_error_.clear();
-  ssh_modal_entries_.clear();
+  ssh_modal_.cancelStop();
+  ssh_modal_.open = true;
+  ssh_modal_.resetAttempt();
 
   if (hosts.empty()) {
-    ssh_modal_host_id_.clear();
-    ssh_modal_current_dir_ = L"/";
-    ssh_modal_loading_ = false;
+    ssh_modal_.host_id.clear();
+    ssh_modal_.current_dir = L"/";
     notifyUiChanged();
     return;
   }
@@ -417,9 +416,10 @@ void AppController::openSshWorkspaceModal(std::string preselect_host_id) {
 }
 
 void AppController::closeSshWorkspaceModal(bool clear_pending_group) {
-  ++ssh_modal_req_gen_;
-  ssh_ws_modal_open_ = false;
-  ssh_modal_loading_ = false;
+  ++ssh_modal_.req_gen;
+  ssh_modal_.cancelStop();
+  ssh_modal_.open = false;
+  // 退场动效期间冻结当前进度/目录/错误快照，待 Dialog::onClosed 卸载完毕再由 finalizeSshWorkspaceModalClosed 统一清零
   if (clear_pending_group) {
     pending_add_target_mode_.clear();
     pending_add_target_group_.clear();
@@ -427,11 +427,17 @@ void AppController::closeSshWorkspaceModal(bool clear_pending_group) {
   notifyUiChanged();
 }
 
+void AppController::finalizeSshWorkspaceModalClosed(uint64_t closed_gen) {
+  if (ssh_modal_.req_gen != closed_gen || ssh_modal_.open) return;
+  ssh_modal_.resetAttempt();
+}
+
 void AppController::selectSshModalHost(std::string host_id) {
-  ssh_modal_host_id_ = std::move(host_id);
+  ssh_modal_.host_id = std::move(host_id);
+  ssh_modal_.resetAttempt();
   std::wstring init_dir = L"~";
   if (auto svc = getSshService(plugin_mgr_); svc && svc->host_store) {
-    if (auto prof = svc->host_store->findById(ssh_modal_host_id_);
+    if (auto prof = svc->host_store->findById(ssh_modal_.host_id);
         prof.has_value() && !prof->default_remote_dir.empty()) {
       init_dir = utf::utf8ToWide(prof->default_remote_dir);
     }
@@ -439,37 +445,127 @@ void AppController::selectSshModalHost(std::string host_id) {
   navigateSshModalDir(std::move(init_dir));
 }
 
+void AppController::cancelSshModalConnect() {
+  ++ssh_modal_.req_gen;
+  ssh_modal_.cancelStop();
+  ssh_modal_.loading = false;
+  ssh_modal_.connecting = false;
+  ssh_modal_.show_progress = false;
+  ssh_modal_.progress_delay_elapsed = false;
+  ssh_modal_.error_code = L"SSH_CANCELLED";
+  ssh_modal_.error = std::wstring(tr(L"已取消连接，可重新尝试或切换其他主机。",
+                                     L"Connection cancelled. Retry or select another host."));
+  notifyUiChanged();
+}
+
+void AppController::retrySshModalConnect() {
+  if (ssh_modal_.host_id.empty()) return;
+  navigateSshModalDir(ssh_modal_.current_dir.empty() ? std::wstring(L"~") : ssh_modal_.current_dir);
+}
+
+void AppController::copySshModalLogs() {
+  if (ssh_modal_.logs.empty()) return;
+  std::wstring joined;
+  for (size_t i = 0; i < ssh_modal_.logs.size(); ++i) {
+    if (i > 0) joined.push_back(L'\n');
+    const auto& line = ssh_modal_.logs[i];
+    if (line.level == exec::ssh::SshProgressLogLevel::Warn) joined += L"[WARN] ";
+    else if (line.level == exec::ssh::SshProgressLogLevel::Error) joined += L"[ERROR] ";
+    joined += line.text;
+  }
+  copyTextWithToast(joined, std::wstring(tr(L"已复制连接诊断日志", L"Diagnostic log copied")));
+}
+
 void AppController::navigateSshModalDir(std::wstring remote_dir) {
   auto svc = getSshService(plugin_mgr_);
-  if (!svc || !svc->session_pool || ssh_modal_host_id_.empty()) {
-    ssh_modal_loading_ = false;
+  if (!svc || !svc->session_pool || ssh_modal_.host_id.empty()) {
+    ssh_modal_.loading = false;
+    ssh_modal_.connecting = false;
+    ssh_modal_.show_progress = false;
+    ssh_modal_.progress_delay_elapsed = false;
     notifyUiChanged();
     return;
   }
 
+  ssh_modal_.cancelStop();
+  auto attempt_stop = std::make_shared<std::stop_source>();
+  ssh_modal_.stop = attempt_stop;
+
   if (remote_dir.empty()) remote_dir = L"~";
-  ssh_modal_current_dir_ = remote_dir;
-  ssh_modal_loading_ = true;
-  ssh_modal_error_.clear();
-  const uint64_t req_gen = ++ssh_modal_req_gen_;
+  ssh_modal_.current_dir = remote_dir;
+  ssh_modal_.resetAttempt();
+  ssh_modal_.loading = true;
+  const uint64_t req_gen = ++ssh_modal_.req_gen;
   notifyUiChanged();
 
   auto self = shared_from_this();
   auto pool_svc = svc->session_pool;
   auto* gate = interaction_gate_.get();
-  const auto stop = app_stop_.get_token();
-  const std::string host_id = ssh_modal_host_id_;
+  const std::string host_id = ssh_modal_.host_id;
   const std::string req_u8 = utf::wideToUtf8(remote_dir);
 
-  pool_.post([self, pool_svc, gate, stop, req_gen, host_id, req_u8]() {
-    auto conn = pool_svc->acquire(host_id, gate, stop);
+  // 短延迟 250ms 后才允许展开连接进度面板（与 on_stage 双向交汇，消除线程池排队导致的竞态丢触发）
+  std::weak_ptr<AppController> weak_self = self;
+  el::postDelayed(0.25, [weak_self, req_gen]() {
+    auto c = weak_self.lock();
+    if (!c || c->ssh_modal_.req_gen != req_gen || !c->ssh_modal_.loading) return;
+    c->ssh_modal_.progress_delay_elapsed = true;
+    if (c->ssh_modal_.connecting && !c->ssh_modal_.show_progress) {
+      c->ssh_modal_.show_progress = true;
+      c->notifyUiChanged();
+    }
+  });
+
+  pool_.post([self, pool_svc, gate, attempt_stop, req_gen, host_id, req_u8]() {
+    // 联动应用全局退出令牌，防止应用关闭时残留阻塞连接线程
+    std::stop_callback app_cancel(self->app_stop_.get_token(), [attempt_stop]() {
+      attempt_stop->request_stop();
+    });
+    const auto stop = attempt_stop->get_token();
+
+    exec::ssh::SshConnectProgressReporter progress;
+    progress.on_stage = [self, req_gen](exec::ssh::SshConnectStage st) {
+      self->postUi([self, req_gen, st]() {
+        if (self->ssh_modal_.req_gen != req_gen) return;
+        self->ssh_modal_.connecting = true;
+        self->ssh_modal_.stage = st;
+        if (self->ssh_modal_.progress_delay_elapsed) {
+          self->ssh_modal_.show_progress = true;
+        }
+        if (self->ssh_modal_.show_progress) {
+          self->notifyUiChanged();
+        }
+      }, el::PostScope::CallbackOnly);
+    };
+    progress.on_log = [self, req_gen](exec::ssh::SshProgressLogLevel lv, std::string msg) {
+      std::wstring msg_w = utf::utf8ToWide(msg);
+      self->postUi([self, req_gen, lv, msg_w = std::move(msg_w)]() mutable {
+        if (self->ssh_modal_.req_gen != req_gen) return;
+        // 单次尝试最多保留 200 行诊断日志；进度未展开前静默积累，不触发多余重绘
+        while (self->ssh_modal_.logs.size() >= 200u) {
+          self->ssh_modal_.logs.pop_front();
+        }
+        self->ssh_modal_.logs.push_back(SshModalLogLine{lv, std::move(msg_w)});
+        ++self->ssh_modal_.log_seq;
+        if (self->ssh_modal_.show_progress) {
+          self->notifyUiChanged();
+        }
+      }, el::PostScope::CallbackOnly);
+    };
+
+    auto conn = pool_svc->acquire(host_id, gate, stop, 0, &progress);
     if (!conn) {
+      const std::wstring err_code = utf::utf8ToWide(conn.error().code);
       const std::wstring err = utf::utf8ToWide(conn.error().message);
-      self->postUi([self, req_gen, err]() {
-        if (self->ssh_modal_req_gen_ != req_gen) return;
-        self->ssh_modal_loading_ = false;
-        self->ssh_modal_error_ = err;
-        self->ssh_modal_entries_.clear();
+      self->postUi([self, req_gen, err_code, err]() {
+        if (self->ssh_modal_.req_gen != req_gen) return;
+        self->ssh_modal_.loading = false;
+        self->ssh_modal_.connecting = false;
+        self->ssh_modal_.show_progress = false;
+        self->ssh_modal_.stop.reset();
+        self->ssh_modal_.error_code = err_code;
+        self->ssh_modal_.error = err;
+        self->ssh_modal_.entries.clear();
       }, el::PostScope::Recompose);
       return;
     }
@@ -486,13 +582,18 @@ void AppController::navigateSshModalDir(std::wstring remote_dir) {
 
     auto listed = conn.value()->sftpListDir(target_dir);
     if (!listed) {
+      const std::wstring err_code = utf::utf8ToWide(listed.error().code);
       const std::wstring err = utf::utf8ToWide(listed.error().message);
-      self->postUi([self, req_gen, target_dir, err]() {
-        if (self->ssh_modal_req_gen_ != req_gen) return;
-        self->ssh_modal_current_dir_ = utf::utf8ToWide(target_dir);
-        self->ssh_modal_loading_ = false;
-        self->ssh_modal_error_ = err;
-        self->ssh_modal_entries_.clear();
+      self->postUi([self, req_gen, target_dir, err_code, err]() {
+        if (self->ssh_modal_.req_gen != req_gen) return;
+        self->ssh_modal_.current_dir = utf::utf8ToWide(target_dir);
+        self->ssh_modal_.loading = false;
+        self->ssh_modal_.connecting = false;
+        self->ssh_modal_.show_progress = false;
+        self->ssh_modal_.stop.reset();
+        self->ssh_modal_.error_code = err_code;
+        self->ssh_modal_.error = err;
+        self->ssh_modal_.entries.clear();
       }, el::PostScope::Recompose);
       return;
     }
@@ -517,27 +618,31 @@ void AppController::navigateSshModalDir(std::wstring remote_dir) {
     }
 
     self->postUi([self, req_gen, target_dir, views = std::move(views)]() mutable {
-      if (self->ssh_modal_req_gen_ != req_gen) return;
-      self->ssh_modal_current_dir_ = utf::utf8ToWide(target_dir);
-      self->ssh_modal_loading_ = false;
-      self->ssh_modal_error_.clear();
-      self->ssh_modal_entries_ = std::move(views);
+      if (self->ssh_modal_.req_gen != req_gen) return;
+      self->ssh_modal_.current_dir = utf::utf8ToWide(target_dir);
+      self->ssh_modal_.loading = false;
+      self->ssh_modal_.connecting = false;
+      self->ssh_modal_.show_progress = false;
+      self->ssh_modal_.stop.reset();
+      self->ssh_modal_.error.clear();
+      self->ssh_modal_.error_code.clear();
+      self->ssh_modal_.entries = std::move(views);
     }, el::PostScope::Recompose);
   });
 }
 
 void AppController::navigateSshModalParent() {
-  const std::string cur = utf::wideToUtf8(ssh_modal_current_dir_);
+  const std::string cur = utf::wideToUtf8(ssh_modal_.current_dir);
   if (cur.empty() || cur == "/") return;
   const std::string parent = exec::ssh::normalizeRemotePosixPath("..", cur);
   navigateSshModalDir(utf::utf8ToWide(parent));
 }
 
 void AppController::confirmSshWorkspaceModal(std::wstring override_dir) {
-  if (ssh_modal_host_id_.empty()) return;
-  std::string dir_u8 = utf::wideToUtf8(override_dir.empty() ? ssh_modal_current_dir_ : override_dir);
+  if (ssh_modal_.host_id.empty()) return;
+  std::string dir_u8 = utf::wideToUtf8(override_dir.empty() ? ssh_modal_.current_dir : override_dir);
   if (dir_u8.empty()) dir_u8 = "~";
-  const std::string uri = exec::ssh::formatSshWorkspaceUri(ssh_modal_host_id_, dir_u8);
+  const std::string uri = exec::ssh::formatSshWorkspaceUri(ssh_modal_.host_id, dir_u8);
   closeSshWorkspaceModal(false);
   addWorkspaceFolder(uri);
 }

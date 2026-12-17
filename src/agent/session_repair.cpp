@@ -1,5 +1,8 @@
 #include "agent/session_repair.h"
 
+#include "agent/agent_inbox.h"
+#include "agent/goal_state.h"
+
 #include <algorithm>
 #include <optional>
 #include <set>
@@ -10,16 +13,29 @@ namespace dsh::agent {
 
 namespace {
 
-inline constexpr const char* kNotStartedRepairText =
+inline constexpr const char* kInterruptedNotStartedText =
     "The tool call was interrupted before the Harness recorded it as started. Retry it if it is still needed.";
-inline constexpr const char* kOutcomeUnknownRepairText =
-    "The tool call was interrupted before completion and its outcome is unknown. Inspect workspace state before retrying.";
+inline constexpr const char* kInterruptedOutcomeUnknownText =
+    "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. "
+    "Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it "
+    "may have side effects, first verify external state or ask the user. Do not retry blindly.";
+inline constexpr const char* kForkedNotStartedText =
+    "The history inherited by this branch has no record of this tool call starting. The parent session may have "
+    "executed it after the fork point. Decide whether to retry from the tool semantics: retry only if the operation is "
+    "read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry "
+    "blindly.";
+inline constexpr const char* kForkedOutcomeUnknownText =
+    "The history inherited by this branch records this tool call starting but does not include its result. The parent "
+    "session may have completed it after the fork point. Decide whether to retry from the tool semantics: retry only "
+    "if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the "
+    "user. Do not retry blindly.";
 
 struct PendingToolCall {
   std::string call_id;
   std::string name;
   std::string arguments;
   bool started = false;
+  std::optional<compat::SessionSeq> call_seq;
 };
 
 bool isNonNegSafeIntString(std::string_view s) noexcept {
@@ -44,15 +60,25 @@ bool isValidNotStartedRepair(const compat::SessionEvent& ev,
     return false;
   }
   const std::string id = msg.value("id", std::string{});
-  if (id.starts_with("forked-tool-result-" + call_id + "-")) return true;
-  const std::string prefix = "interrupted-tool-result-" + call_id + "-";
-  if (!id.starts_with(prefix)) return false;
-  if (!isNonNegSafeIntString(std::string_view(id).substr(prefix.size()))) return false;
+  const std::string interrupted_prefix = "interrupted-tool-result-" + call_id + "-";
+  const std::string forked_prefix = "forked-tool-result-" + call_id + "-";
+  std::string_view suffix;
+  const char* expected_text = nullptr;
+  if (id.starts_with(interrupted_prefix)) {
+    suffix = std::string_view(id).substr(interrupted_prefix.size());
+    expected_text = kInterruptedNotStartedText;
+  } else if (id.starts_with(forked_prefix)) {
+    suffix = std::string_view(id).substr(forked_prefix.size());
+    expected_text = kForkedNotStartedText;
+  } else {
+    return false;
+  }
+  if (!isNonNegSafeIntString(suffix)) return false;
   if (!msg.contains("content") || !msg["content"].is_array() || msg["content"].size() != 1) return false;
   const auto& blk = msg["content"][0];
   return blk.is_object() &&
          blk.value("type", std::string{}) == "text" &&
-         blk.value("text", std::string{}) == kNotStartedRepairText;
+         blk.value("text", std::string{}) == expected_text;
 }
 
 }  // namespace
@@ -60,7 +86,10 @@ bool isValidNotStartedRepair(const compat::SessionEvent& ev,
 std::vector<compat::SessionEvent> computeInterruptedTurnClosers(
     const std::vector<compat::SessionEvent>& events,
     compat::SessionSeq next_seq,
-    int64_t now_ms) {
+    int64_t now_ms,
+    std::string_view turn_end_reason) {
+  const std::string reason_kind = turn_end_reason.empty() ? std::string("interrupted") : std::string(turn_end_reason);
+  const bool is_forked = (reason_kind == "forked");
   std::optional<int> open_turn;
   std::optional<int> open_step;
   std::optional<std::string> open_compaction_id;
@@ -129,6 +158,7 @@ std::vector<compat::SessionEvent> computeInterruptedTurnClosers(
       const std::string cid = ev.data.value("callId", std::string{});
       if (auto it = pending_idx.find(cid); it != pending_idx.end()) {
         pending_order[it->second].started = true;
+        pending_order[it->second].call_seq = ev.seq;
       }
     } else if (ev.type == "tool/result" && std::holds_alternative<bool>(ev.surface_op)) {
       std::string cid;
@@ -171,16 +201,23 @@ std::vector<compat::SessionEvent> computeInterruptedTurnClosers(
     for (const auto& pt : pending_order) {
       if (pt.call_id.empty()) continue;
       const compat::SessionSeq tr_seq = seq++;
-      const std::string msg_id = "interrupted-tool-result-" + pt.call_id + "-" + std::to_string(tr_seq);
+      const std::string msg_id =
+          (is_forked ? "forked-tool-result-" : "interrupted-tool-result-") +
+          pt.call_id + "-" + std::to_string(tr_seq);
 
       compat::SessionEvent tr;
       tr.type = "tool/result";
       tr.seq = tr_seq;
       tr.time_ms = now_ms;
       tr.surface_op = true;
+      if (pt.started && pt.call_seq.has_value()) {
+        tr.source_event_seqs = {*pt.call_seq};
+      }
 
-      const char* text = pt.started ? kOutcomeUnknownRepairText : kNotStartedRepairText;
-      const char* err_name = pt.started ? "ToolInterruptedError" : "ToolNotStartedError";
+      const char* text = is_forked
+                             ? (pt.started ? kForkedOutcomeUnknownText : kForkedNotStartedText)
+                             : (pt.started ? kInterruptedOutcomeUnknownText : kInterruptedNotStartedText);
+      const char* err_name = pt.started ? "ToolOutcomeUnknownError" : "ToolNotStartedError";
       const char* err_code = pt.started ? "TOOL_OUTCOME_UNKNOWN" : "TOOL_NOT_STARTED";
 
       tr.data = {
@@ -218,7 +255,7 @@ std::vector<compat::SessionEvent> computeInterruptedTurnClosers(
   te.time_ms = now_ms;
   te.data = {
       {"turn", *open_turn},
-      {"reason", {{"kind", "interrupted"}}},
+      {"reason", {{"kind", reason_kind}}},
   };
   closers.push_back(std::move(te));
   return closers;
@@ -507,6 +544,72 @@ Result<void> validateV4Lifecycle(const std::vector<compat::SessionEvent>& events
     }
   }
   return Result<void>::success();
+}
+
+std::vector<compat::SessionEvent> computeForkResetEvents(
+    const std::vector<compat::SessionEvent>& events,
+    compat::SessionSeq next_seq,
+    int64_t now_ms,
+    bool is_sidechat) {
+  std::vector<compat::SessionEvent> out;
+  auto pushEvent = [&](compat::SessionEvent ev) {
+    ev.seq = next_seq++;
+    out.push_back(std::move(ev));
+  };
+
+  // 所有分支均不继承源会话的排队输入（避免父会话忙碌期分叉出自动重放旧排队的子会话）
+  AgentInbox inherited_inbox;
+  inherited_inbox.hydrateFromEvents(events);
+  if (inherited_inbox.hasNextTurnWork()) {
+    for (auto& ev : inherited_inbox.clear(now_ms)) {
+      pushEvent(std::move(ev));
+    }
+  }
+
+  if (!is_sidechat) return out;
+
+  // 侧边对话额外剥离源会话的 Plan 模式、Todo 清单与 Goal 状态
+  bool plan_active = false;
+  for (const auto& ev : events) {
+    if (ev.type == "plan/mode" && ev.data.is_object()) {
+      if (ev.data.contains("active") && ev.data["active"].is_boolean()) {
+        plan_active = ev.data["active"].get<bool>();
+      } else if (ev.data.contains("enabled") && ev.data["enabled"].is_boolean()) {
+        plan_active = ev.data["enabled"].get<bool>();
+      }
+    }
+  }
+  if (plan_active) {
+    pushEvent({"plan/mode", 0, now_ms, {{"active", false}}});
+  }
+
+  bool has_todos = false;
+  for (size_t i = events.size(); i > 0; --i) {
+    const auto& ev = events[i - 1];
+    if (ev.type == "todo/write" || ev.type == "todo/update") {
+      has_todos = ev.data.is_object() && ev.data.contains("todos") &&
+                  ev.data["todos"].is_array() && !ev.data["todos"].empty();
+      break;
+    }
+    if (ev.type == "tool/result" && ev.data.is_object() &&
+        ev.data.value("name", std::string{}) == "todo_write" &&
+        !ev.data.value("isError", false) && ev.data.contains("meta") &&
+        ev.data["meta"].is_object() && ev.data["meta"].contains("todos") &&
+        ev.data["meta"]["todos"].is_array()) {
+      has_todos = !ev.data["meta"]["todos"].empty();
+      break;
+    }
+  }
+  if (has_todos) {
+    pushEvent({"todo/write", 0, now_ms, {{"todos", nlohmann::json::array()}}});
+  }
+
+  if (auto active_goal = reconstructActiveGoal(events); active_goal.has_value()) {
+    // 目标清除墓碑必须递增 revision，满足上游 V4 回放校验（cleared.revision === current.revision + 1）
+    ++active_goal->revision;
+    pushEvent({"goal/change", 0, now_ms, buildGoalClearData(*active_goal, now_ms)});
+  }
+  return out;
 }
 
 }  // namespace dsh::agent

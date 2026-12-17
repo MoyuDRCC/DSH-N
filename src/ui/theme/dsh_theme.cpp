@@ -172,6 +172,12 @@ el::TokenId captionLabelToken() {
   return tok;
 }
 
+el::TokenId primaryButtonFgToken() {
+  static const el::TokenId tok = el::Theme::current().registerColorToken(
+      "dsh.btn.primary.fg", "#FFFFFF", "#0F1115");
+  return tok;
+}
+
 el::Color subtleShimmerHighlight(el::Color base, bool dark) noexcept {
   return dark ? base.mix(el::Color(0xFFFFFFFFu), 0.45f)
               : base.mix(el::Color(0xFF000000u), 0.30f);

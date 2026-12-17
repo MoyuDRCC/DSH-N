@@ -357,7 +357,17 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::createAndAttach(
   const auto created_norm = std::filesystem::weakly_canonical(created_path, norm_ec);
   const std::wstring created_flight_key = (norm_ec ? created_path : created_norm).wstring();
   if (header.is_seeded && !seed.empty()) {
-    resolved_opts.inherited_event_count = seed.size() - 1;
+    // 精确扫描至最后一条 session/end-seed { inherited: true }，兼容多层嵌套分叉（fork-of-fork）并排除其后追加的重置事件
+    std::optional<size_t> last_inherited;
+    std::optional<size_t> last_any;
+    for (size_t i = 0; i < seed.size(); ++i) {
+      if (seed[i].type != "session/end-seed") continue;
+      last_any = i;
+      if (seed[i].data.is_object() && seed[i].data.value("inherited", false)) {
+        last_inherited = i;
+      }
+    }
+    resolved_opts.inherited_event_count = last_inherited.value_or(last_any.value_or(seed.size() - 1));
   }
   auto loop = makeTrackedAgentLoop(
       created_flight_key,

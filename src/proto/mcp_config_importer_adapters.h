@@ -35,4 +35,10 @@ ParseAdapterResult parseCodexTomlRaw(std::string_view raw_text);
 // 解析 Claude Code .claude.json：严格脱敏语法错并白名单提取用户级与项目级服务器
 ParseAdapterResult parseClaudeCodeJsonRaw(std::string_view raw_text);
 
+// 解析 Kimi Code mcp.json：白名单提取 mcpServers，校验 transport/executor/environment_id
+ParseAdapterResult parseKimiCodeJsonRaw(std::string_view raw_text);
+
+// 解析 ZCode config.json：白名单提取 mcp.servers，兼容 enabled/enable 与 http/remote/streamableHttp
+ParseAdapterResult parseZCodeJsonRaw(std::string_view raw_text);
+
 }  // namespace dsh::proto::importer_detail

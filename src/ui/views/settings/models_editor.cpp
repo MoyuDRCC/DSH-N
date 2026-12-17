@@ -75,6 +75,13 @@ void syncDraftCapacityTexts(ProviderEditorDraft& d) {
   if (d.model_row_uids.size() > d.models.size()) {
     d.model_row_uids.resize(d.models.size());
   }
+  d.model_effort_uids.resize(d.models.size());
+  for (size_t i = 0; i < d.models.size(); ++i) {
+    auto& euids = d.model_effort_uids[i];
+    const size_t n = d.models[i].reasoning_efforts.size();
+    while (euids.size() < n) euids.push_back(d.next_effort_row_uid++);
+    if (euids.size() > n) euids.resize(n);
+  }
 }
 
 ProviderEditorDraft makeDraftFromProvider(const compat::ModelRouteProfile& p) {
@@ -110,12 +117,21 @@ ProviderEditorDraft makeDraftForDeepSeek(const compat::NativeUiConfig& cfg) {
 RetryPolicyDraftValidation evaluateRetryPolicyDraft(const ProviderEditorDraft& d,
                                                     bool is_english,
                                                     compat::RetryPolicyConfig* out_cfg) {
+  constexpr double kMaxTimerDelayMs = 2'147'483'647.0;
+  constexpr double kMaxRetriesLimit = 2'147'483'647.0;
   compat::RetryPolicyConfig cfg;
   if (d.retry_mode.empty()) {
     if (out_cfg) *out_cfg = cfg;
     return {};
   }
   cfg.mode = utf::wideToUtf8(d.retry_mode);
+  if (cfg.mode != "normal" && cfg.mode != "always" && cfg.mode != "off") {
+    return {false, is_english ? L"Unsupported retry policy mode." : L"不支持的重试策略模式。", "mode"};
+  }
+  if (cfg.mode == "off") {
+    if (out_cfg) *out_cfg = std::move(cfg);
+    return {};
+  }
 
   if (cfg.mode == "normal") {
     const std::string mr_s = trimUtf8(utf::wideToUtf8(d.retry_max_retries_text));
@@ -129,6 +145,9 @@ RetryPolicyDraftValidation evaluateRetryPolicyDraft(const ProviderEditorDraft& d
       }
       if (v < 0.0) {
         return {false, is_english ? L"Must be at least 0." : L"不能小于 0。", "maxRetries"};
+      }
+      if (v > kMaxRetriesLimit) {
+        return {false, is_english ? L"Must be at most 2147483647." : L"不能超过 2147483647。", "maxRetries"};
       }
       cfg.max_retries = static_cast<int>(v);
     }
@@ -149,6 +168,9 @@ RetryPolicyDraftValidation evaluateRetryPolicyDraft(const ProviderEditorDraft& d
     if (init_val <= 0.0) {
       return {false, is_english ? L"Must be greater than 0." : L"必须大于 0。", "initialDelayMs"};
     }
+    if (init_val > kMaxTimerDelayMs) {
+      return {false, is_english ? L"Must be at most 2147483647 ms." : L"不能超过 2147483647 毫秒。", "initialDelayMs"};
+    }
     cfg.initial_delay_ms = static_cast<int>(std::llround(init_val));
   }
   if (!trimUtf8(utf::wideToUtf8(d.retry_max_delay_text)).empty()) {
@@ -157,6 +179,9 @@ RetryPolicyDraftValidation evaluateRetryPolicyDraft(const ProviderEditorDraft& d
     }
     if (max_val <= 0.0) {
       return {false, is_english ? L"Must be greater than 0." : L"必须大于 0。", "maxDelayMs"};
+    }
+    if (max_val > kMaxTimerDelayMs) {
+      return {false, is_english ? L"Must be at most 2147483647 ms." : L"不能超过 2147483647 毫秒。", "maxDelayMs"};
     }
     cfg.max_delay_ms = static_cast<int>(std::llround(max_val));
   }
@@ -221,9 +246,20 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
       !is_create_custom && cred_info.configured && !snap.clear_saved_key;
   const bool has_typed_key = !trimUtf8(utf::wideToUtf8(snap.key_input)).empty();
   const bool needs_key = !is_deepseek && protocolNeedsKey(proto_u);
-  // 仅当清除本地密钥后进程环境变量中仍有对应凭据回退时才豁免必填校验（防止 Gemini 无密钥保存）
-  const bool env_fallback_exists =
-      !snap.key_ref.empty() && (std::getenv(snap.key_ref.c_str()) != nullptr);
+  // 经 CredentialStore 统一检测进程环境、.env 及目录 env_fallbacks 回退（清除托管密钥后仍可用时放行）
+  bool env_fallback_exists = cred_info.has_env_fallback;
+  if (!env_fallback_exists && !is_custom_declared && !is_deepseek) {
+    const std::string cid = (snap.target_id == "__add__") ? snap.catalog_choice_id : snap.target_id;
+    if (const auto* spec = findCatalogProviderSpec(cid)) {
+      for (const auto& fb : spec->env_fallbacks) {
+        if (fb == snap.key_ref) continue;
+        if (ctrl->describeCredentialRef(fb).configured) {
+          env_fallback_exists = true;
+          break;
+        }
+      }
+    }
+  }
   const bool allow_clear_saved = !is_create_custom && snap.clear_saved_key && env_fallback_exists;
   const bool proto_key_missing = needs_key && !has_existing_key && !has_typed_key && !allow_clear_saved;
 
@@ -534,6 +570,12 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
           [ctrl, draft_st, open_editor_id, saved_banner, is_deepseek, is_custom_declared,
            is_create_mode, on_close_override]() mutable {
             auto d = draft_st.peek();
+            // 校验与落盘前统一裁剪各模型推理参数值首尾空白（防止未失焦直接提交带空格值）
+            for (auto& m : d.models) {
+              for (auto& [lvl, wire] : m.reasoning_efforts) {
+                wire = trimUtf8(wire);
+              }
+            }
             const bool en_now = ctrl->isEnglish();
             const auto rule = protocolReasoningRule(utf::wideToUtf8(d.protocol));
             const auto mval = validateModelsList(d.models, d.model_capacity_texts, !is_deepseek, rule, en_now);

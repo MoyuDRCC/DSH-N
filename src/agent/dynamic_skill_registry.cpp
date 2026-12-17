@@ -217,6 +217,84 @@ std::string renderProviderSkillContent(std::string_view name,
   return formatSkillContentBlock(name, resources, raw_content);
 }
 
+std::vector<compat::SkillDescriptor> collectOrderedSessionSkills(const SkillCatalogOptions& opts) {
+  std::vector<compat::SkillDescriptor> all_skills;
+  std::unordered_set<std::string> seen_names;
+  std::vector<compat::SkillDescriptor> user_disk_skills;
+
+  // 1) 项目工作区技能（最高优先级：先占名再判断调用权限，确保受限工作区技能正确屏蔽低优先级同名技能）
+  if (!opts.query_ctx.is_remote_host) {
+    for (auto& d : compat::discoverSkills(opts.dsh_home, opts.workspace_root)) {
+      if (d.name.empty()) continue;
+      if (d.from_workspace) {
+        if (!seen_names.insert(d.name).second) continue;
+        const bool allowed = opts.require_user_invocable ? d.user_invocable : !d.disable_model_invocation;
+        if (!allowed) continue;
+        all_skills.push_back(std::move(d));
+      } else {
+        user_disk_skills.push_back(std::move(d));
+      }
+    }
+  }
+
+  // 2) 上下文感知动态技能注册表（含所有已启用插件技能、连接器技能、上游技能与随包技能）
+  if (opts.dynamic_skills != nullptr) {
+    for (auto& entry : opts.dynamic_skills->collectAll(opts.query_ctx)) {
+      if (entry.name.empty()) continue;
+      if (!seen_names.insert(entry.name).second) continue;
+      const bool allowed = opts.require_user_invocable ? entry.user_invocable : entry.model_invocable;
+      if (!allowed) continue;
+      all_skills.push_back({std::move(entry.name), std::move(entry.description), std::move(entry.resource_dir),
+                            !entry.model_invocable, entry.user_invocable, false});
+    }
+  }
+
+  // 3) 引导扩展与内置默认技能（优先于用户全局同名技能，不覆盖项目或动态技能；远端会话跳过本地磁盘技能）
+  if (opts.extra_skills != nullptr) {
+    for (const auto& sk : *opts.extra_skills) {
+      if (sk.name.empty()) continue;
+      if (opts.query_ctx.is_remote_host && !sk.skill_md_path.empty()) continue;
+      if (opts.query_ctx.delegation_depth > 0 &&
+          (sk.name == "official-plugins" || sk.name == "personalized-pages")) {
+        continue;
+      }
+      if (!seen_names.insert(sk.name).second) continue;
+      const bool allowed = opts.require_user_invocable ? sk.user_invocable : !sk.disable_model_invocation;
+      if (!allowed) continue;
+      all_skills.push_back(sk);
+    }
+  }
+
+  auto ensureBuiltinSkill = [&](std::string name, std::string desc) {
+    if (seen_names.insert(name).second) {
+      all_skills.push_back({std::move(name), std::move(desc), {}, false});
+    }
+  };
+  ensureBuiltinSkill(
+      "dsh-doc",
+      "Official guide for authoring custom Agent Presets, Plugin Bundles, and Skills in DSH-N.");
+  ensureBuiltinSkill(
+      "office",
+      "Inspect, render, convert, and recalculate Word (.docx/.doc/.odt), Excel (.xlsx/.xls/.ods), PowerPoint (.pptx/.ppt/.odp), and PDF documents.");
+
+  // 4) 用户全局磁盘技能（~/.dsh/skills、~/.agents/skills 等最低优先级回退）
+  for (auto& d : user_disk_skills) {
+    if (!seen_names.insert(d.name).second) continue;
+    const bool allowed = opts.require_user_invocable ? d.user_invocable : !d.disable_model_invocation;
+    if (!allowed) continue;
+    all_skills.push_back(std::move(d));
+  }
+
+  if (opts.excluded_skills != nullptr && !opts.excluded_skills->empty()) {
+    std::erase_if(all_skills, [&](const compat::SkillDescriptor& d) {
+      return opts.excluded_skills->contains(d.name);
+    });
+  }
+  std::sort(all_skills.begin(), all_skills.end(),
+            [](const compat::SkillDescriptor& a, const compat::SkillDescriptor& b) { return a.name < b.name; });
+  return all_skills;
+}
+
 std::optional<ResolvedSkillBody> resolveSkillContentForSession(
     std::string_view skill_name,
     const std::filesystem::path& dsh_home,
@@ -225,49 +303,66 @@ std::optional<ResolvedSkillBody> resolveSkillContentForSession(
     bool allow_local_disk_skills,
     bool require_user_invocable,
     const SkillQueryContext& query_ctx,
-    std::string* out_error) {
+    std::string* out_error,
+    const std::vector<compat::SkillDescriptor>* extra_skills) {
   if (skill_name.empty()) return std::nullopt;
   const std::string name(skill_name);
 
+  // 双向对齐远端隔离语义：任一侧声明远端宿主时均禁止扫描本地磁盘技能与暴露宿主机路径
+  const bool allow_disk = allow_local_disk_skills && !query_ctx.is_remote_host;
   SkillQueryContext eff_qctx = query_ctx;
-  if (!allow_local_disk_skills) {
-    eff_qctx.is_remote_host = true;
-  }
+  eff_qctx.is_remote_host = !allow_disk;
 
-  // 1) 本机磁盘技能（仅扫描用户与工作区标准技能目录，不盲扫未启用插件包目录）
-  if (allow_local_disk_skills) {
-    const auto disk_skills = compat::discoverSkills(dsh_home, workspace_root);
-    if (auto it = std::find_if(disk_skills.begin(), disk_skills.end(),
-                               [&](const compat::SkillDescriptor& s) { return s.name == name; });
-        it != disk_skills.end()) {
-      if (require_user_invocable && !it->user_invocable) {
-        if (out_error) *out_error = "Skill '" + name + "' is not available for user invocation.";
-        return std::nullopt;
-      }
-      if (!require_user_invocable && it->disable_model_invocation) {
-        if (out_error) *out_error = "Skill '" + name + "' is not available for model invocation.";
-        return std::nullopt;
-      }
-      std::ifstream in(compat::toNativeLongPath(it->skill_md_path), std::ios::binary);
-      if (!in.is_open()) {
-        if (out_error) {
-          *out_error = "Failed to read skill file: " + utf::wideToUtf8(it->skill_md_path.wstring());
-        }
-        return std::nullopt;
-      }
-      std::ostringstream ss;
-      ss << in.rdbuf();
-      std::string body = utf::normalizePipeBytesToUtf8(ss.str());
-      std::string skill_dir = utf::wideToUtf8(it->skill_md_path.parent_path().wstring());
-      ResolvedSkillBody out;
-      out.name = name;
-      out.rendered_xml = renderSkillContent(name, skill_dir, body);
-      out.provider = "filesystem";
-      out.raw_content = std::move(body);
-      out.resource_base_kind = SkillResourceBaseKind::Directory;
-      out.resource_path = std::move(skill_dir);
-      return out;
+  // 统一优先级：项目工作区技能 > 动态注册技能 > 扩展/内置虚拟技能 > 用户全局磁盘技能
+  std::vector<compat::SkillDescriptor> disk_skills;
+  if (allow_disk) {
+    disk_skills = compat::discoverSkills(dsh_home, workspace_root);
+  }
+  struct DiskLookupResult {
+    bool matched = false;
+    std::optional<ResolvedSkillBody> body;
+  };
+  auto resolveDescriptorFromDisk = [&](const compat::SkillDescriptor& desc) -> DiskLookupResult {
+    if (require_user_invocable && !desc.user_invocable) {
+      if (out_error) *out_error = "Skill '" + name + "' is not available for user invocation.";
+      return {true, std::nullopt};
     }
+    if (!require_user_invocable && desc.disable_model_invocation) {
+      if (out_error) *out_error = "Skill '" + name + "' is not available for model invocation.";
+      return {true, std::nullopt};
+    }
+    std::ifstream in(compat::toNativeLongPath(desc.skill_md_path), std::ios::binary);
+    if (!in.is_open()) {
+      if (out_error) {
+        *out_error = "Failed to read skill file: " + utf::wideToUtf8(desc.skill_md_path.wstring());
+      }
+      return {true, std::nullopt};
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    std::string body = utf::normalizePipeBytesToUtf8(ss.str());
+    std::string skill_dir = utf::wideToUtf8(desc.skill_md_path.parent_path().wstring());
+    ResolvedSkillBody out;
+    out.name = name;
+    out.rendered_xml = renderSkillContent(name, skill_dir, body);
+    out.provider = "filesystem";
+    out.raw_content = std::move(body);
+    out.resource_base_kind = SkillResourceBaseKind::Directory;
+    out.resource_path = std::move(skill_dir);
+    return {true, std::move(out)};
+  };
+  auto resolveFromDisk = [&](bool from_workspace) -> DiskLookupResult {
+    if (!allow_disk) return {};
+    auto it = std::find_if(disk_skills.begin(), disk_skills.end(), [&](const compat::SkillDescriptor& s) {
+      return s.from_workspace == from_workspace && s.name == name;
+    });
+    if (it == disk_skills.end()) return {};
+    return resolveDescriptorFromDisk(*it);
+  };
+
+  // 1) 项目工作区技能（最高优先级；命中同名即终结解析，即使调用方未传 out_error 亦不回退低优先级同名技能）
+  if (auto ws = resolveFromDisk(true); ws.matched) {
+    return std::move(ws.body);
   }
 
   // 2) 上下文感知动态技能注册表（含已启用插件注册的技能与虚拟/不透明技能）
@@ -295,7 +390,7 @@ std::optional<ResolvedSkillBody> resolveSkillContentForSession(
       if (entry->resource_base_kind == SkillResourceBaseKind::Opaque) {
         out.opaque_resource_desc = entry->opaque_resource_desc;
         out.rendered_xml = renderOpaqueSkillContent(name, entry->opaque_resource_desc, *body);
-      } else if (!entry->resource_dir.empty()) {
+      } else if (allow_disk && !entry->resource_dir.empty()) {
         out.resource_path = utf::wideToUtf8(entry->resource_dir.wstring());
         out.rendered_xml = renderSkillContent(name, out.resource_path, *body);
       } else {
@@ -305,9 +400,28 @@ std::optional<ResolvedSkillBody> resolveSkillContentForSession(
     }
   }
 
-  // 3) 内置虚拟技能回退（子智能体过滤主会话独占推荐技能）
+  // 3) 引导扩展与内置虚拟技能（子智能体过滤主会话独占推荐技能；远端会话跳过本地磁盘扩展技能）
   const bool blocked_subagent_virtual =
       (eff_qctx.delegation_depth > 0 && (name == "official-plugins" || name == "personalized-pages"));
+  if (!blocked_subagent_virtual && extra_skills != nullptr) {
+    auto eit = std::find_if(extra_skills->begin(), extra_skills->end(), [&](const compat::SkillDescriptor& s) {
+      return s.name == name && (allow_disk || s.skill_md_path.empty());
+    });
+    if (eit != extra_skills->end()) {
+      if (!eit->skill_md_path.empty()) {
+        return std::move(resolveDescriptorFromDisk(*eit).body);
+      }
+      // 无磁盘路径的虚拟扩展描述符：先校验调用权限，再由下方内置虚拟技能解析正文
+      if (require_user_invocable && !eit->user_invocable) {
+        if (out_error) *out_error = "Skill '" + name + "' is not available for user invocation.";
+        return std::nullopt;
+      }
+      if (!require_user_invocable && eit->disable_model_invocation) {
+        if (out_error) *out_error = "Skill '" + name + "' is not available for model invocation.";
+        return std::nullopt;
+      }
+    }
+  }
   if (!blocked_subagent_virtual) {
     if (auto vbody = AgentPresetRegistry::findBuiltinVirtualSkillMarkdown(name, dsh_home)) {
       ResolvedSkillBody out;
@@ -315,7 +429,7 @@ std::optional<ResolvedSkillBody> resolveSkillContentForSession(
       out.provider = "builtin";
       out.raw_content = *vbody;
       out.is_builtin = true;
-      if (allow_local_disk_skills) {
+      if (allow_disk) {
         out.resource_path = utf::wideToUtf8(dsh_home.wstring());
         out.rendered_xml = renderSkillContent(name, out.resource_path, *vbody);
       } else {
@@ -325,7 +439,8 @@ std::optional<ResolvedSkillBody> resolveSkillContentForSession(
     }
   }
 
-  return std::nullopt;
+  // 4) 用户全局磁盘技能（~/.dsh/skills、~/.agents/skills 等最低优先级回退）
+  return std::move(resolveFromDisk(false).body);
 }
 
 }  // namespace dsh::agent

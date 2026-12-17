@@ -4,6 +4,8 @@
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/dsh_theme.h"
 #include "ui/theme/shortcut_catalog.h"
+#include "ui/plugin_ui/ui_plugin_host.h"
+#include "ui/views/shell/browser_control_ui.h"
 #include "ui/views/shell/browser_visual_overlay.h"
 #include "ui/views/shell/dock_chat_view.h"
 #include "ui/views/schedules/schedule_detail_view.h"
@@ -605,9 +607,9 @@ void renderBrowserTab(const std::shared_ptr<AppController>& ctrl,
           });
 
           const bool dcomp_overlay_mounted = webview_visible && bst->controller && bst->controller->isCompositionMode();
-          // 混入 tab.id.v 并用独立 Key 隔离条件 Hook（兼顾停靠与浮窗复用，防 AI 徽章显隐引发 Popover 槽位漂移）
+          // 混入 tab.id.v 并用独立 Key 隔离条件 Hook（兼顾停靠与浮窗复用，防 AI 控制条显隐引发 Popover 槽位漂移）
           el::ui::Key(0x4252414900000000ull ^ tab.id.v, [&]() {
-            renderBrowserToolbarAgentBadge(bst->visual_state, ctrl->isEnglish(), dcomp_overlay_mounted);
+            renderBrowserToolbarControlBar(ctrl, pal, bst->owner_session_id, bst->visual_state, dcomp_overlay_mounted);
           });
           el::ui::Key(0x4252565000000000ull ^ tab.id.v, [&]() {
             renderBrowserViewportPopover(ctrl, pal, *bst, tab.contentId);
@@ -672,9 +674,13 @@ void renderBrowserTab(const std::shared_ptr<AppController>& ctrl,
       wp.cornerRadius = emulated_vp ? 8.f : 0.f;
       el::ui::NativeWebView(wp, el::Mod().fillMaxSize());
       el::ui::Key(0x42524F5600000000ull ^ tab.id.v, [&]() {
-        if (webview_visible && bst->controller && bst->controller->isCompositionMode() && bst->visual_state) {
-          renderBrowserVisualOverlay(bst->visual_state, ctrl->isEnglish(), el_vp, wp.cornerRadius);
-        }
+        const bool overlay_vis = webview_visible && bst->controller && bst->controller->isCompositionMode();
+        const auto br_bridge = ctrl->uiPluginHost().dockBrowserBridge();
+        const std::string ctrl_sid =
+            bst->owner_session_id.empty() ? ctrl->dockState().currentSessionKey() : bst->owner_session_id;
+        const plugin::BrowserControlState br_cs =
+            br_bridge ? br_bridge->queryControlState(ctrl_sid) : plugin::BrowserControlState{};
+        renderBrowserVisualOverlay(bst->visual_state, ctrl->isEnglish(), el_vp, wp.cornerRadius, br_cs, overlay_vis);
       });
 
       if (bst->needs_restore) {

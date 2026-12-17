@@ -76,6 +76,28 @@ struct SshKnownHostKeyEntry {
   std::string fingerprint;
 };
 
+// SSH 连接阶段（按固定推进顺序排列，驱动连接弹窗阶段标签与比例进度条）
+enum class SshConnectStage : uint8_t {
+  Resolve = 0,    // 解析主机与 ~/.ssh/config 参数
+  Connect = 1,    // 建立 TCP / ProxyJump 隧道
+  Handshake = 2,  // SSH 协议握手与主机密钥核验
+  Auth = 3,       // 身份认证
+  Sftp = 4,       // 初始化 SFTP 文件系统子系统
+  Ready = 5,      // 连接就绪
+};
+
+enum class SshProgressLogLevel : uint8_t {
+  Info = 0,
+  Warn = 1,
+  Error = 2,
+};
+
+// 面向调用方的单次连接进度与诊断日志报告器（已复用活跃连接时静默零回调）
+struct SshConnectProgressReporter {
+  std::function<void(SshConnectStage)> on_stage;
+  std::function<void(SshProgressLogLevel, std::string)> on_log;
+};
+
 // 单主机 libssh2 多路复用连接：
 // 内部由唯一专属 I/O 泵线程通过 WSAPoll / poll 串行驱动非阻塞 LIBSSH2_SESSION，
 // 安全并发承载 SFTP 子系统、多个 Exec 子进程通道、交互式 PTY 通道与 ProxyJump 隧道。
@@ -172,7 +194,8 @@ public:
       std::string_view host_id,
       agent::IUserInteractionGate* interaction_gate = nullptr,
       std::stop_token stop = {},
-      int jump_depth = 0);
+      int jump_depth = 0,
+      const SshConnectProgressReporter* progress = nullptr);
 
   Result<SshConnectionTestReport> testConnection(
       std::string_view host_id,

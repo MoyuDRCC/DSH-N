@@ -29,7 +29,8 @@ struct ResolvedCredential {
 struct CredentialStatusInfo {
   bool configured = false;
   CredentialSource source = CredentialSource::ManagedFile;
-  std::string masked;  // 对齐原版 maskCredential（仅 ManagedFile 提供掩码预览，绝不暴露明文）
+  std::string masked;           // 对齐原版 maskCredential（仅 ManagedFile 提供掩码预览，绝不暴露明文）
+  bool has_env_fallback = false; // 进程环境或 .env 中是否存在该凭据回退（清除托管密钥后仍可用）
 };
 
 // $DSH_HOME/.credentials.yaml 管理与多层回退解析：
@@ -90,6 +91,7 @@ private:
 
   Result<void> assertOwnerOnly() const;
   Result<std::unordered_map<std::string, std::string>> readManagedRefs() const;
+  std::optional<ResolvedCredential> resolveFromEnvLayers(std::string_view ref) const;
 
   std::filesystem::path dsh_home_;
   std::filesystem::path file_path_;

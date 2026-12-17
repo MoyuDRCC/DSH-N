@@ -14,6 +14,9 @@ namespace dsh::crypto {
 using Sha1Digest = std::array<uint8_t, 20>;
 using Sha256Digest = std::array<uint8_t, 32>;
 using Sha512Digest = std::array<uint8_t, 64>;
+using Aes256Key = std::array<uint8_t, 32>;
+using AesGcmNonce = std::array<uint8_t, 12>;
+using AesGcmTag = std::array<uint8_t, 16>;
 
 // RFC 3174 标准 SHA-1（仅用于与原版 DSH 内容摘要协议对齐，不用于密码学安全场景）
 Sha1Digest sha1(std::span<const uint8_t> bytes) noexcept;
@@ -73,8 +76,29 @@ std::string sha512Hex(std::string_view text);
 std::string sha512Base64(std::string_view text);
 
 // RFC 2104 标准 HMAC-SHA256（结束时使用 secureWipeMemory 擦除密钥派生栈缓冲）
+Sha256Digest hmacSha256(std::span<const uint8_t> key, std::span<const uint8_t> message) noexcept;
 Sha256Digest hmacSha256(std::string_view key, std::string_view message) noexcept;
 std::string hmacSha256Hex(std::string_view key, std::string_view message);
+
+// RFC 5869 标准 HKDF-SHA256（Extract-then-Expand，内部自动擦除 PRK 与中间块缓冲）
+std::vector<uint8_t> hkdfSha256(std::span<const uint8_t> ikm,
+                                std::span<const uint8_t> salt,
+                                std::string_view info,
+                                size_t out_len);
+
+// AEAD AES-256-GCM 加解密（Windows CNG bcrypt 原生实现，12B Nonce + 16B Tag，析构自动擦除密钥对象）
+bool aes256GcmEncrypt(std::span<const uint8_t, 32> key,
+                      std::span<const uint8_t, 12> nonce,
+                      std::span<const uint8_t> aad,
+                      std::span<const uint8_t> plaintext,
+                      std::vector<uint8_t>& out_ciphertext,
+                      AesGcmTag& out_tag);
+bool aes256GcmDecrypt(std::span<const uint8_t, 32> key,
+                      std::span<const uint8_t, 12> nonce,
+                      std::span<const uint8_t> aad,
+                      std::span<const uint8_t> ciphertext,
+                      std::span<const uint8_t, 16> tag,
+                      std::vector<uint8_t>& out_plaintext);
 
 // RFC 4648 §4 标准带填充 Base64 编解码（多模态图像载荷与协议帧专用）
 std::string toBase64(std::span<const uint8_t> bytes);

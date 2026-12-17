@@ -19,6 +19,7 @@
 #include <fstream>
 #include <future>
 #include <mutex>
+#include <shared_mutex>
 #include <sstream>
 #include <thread>
 #include <unordered_map>
@@ -40,10 +41,26 @@ std::string xmlEscape(std::string_view s) {
   return out;
 }
 
+std::string formatSeqFilename(std::string_view prefix, uint64_t seq, std::string_view suffix) {
+  std::string num = std::to_string(seq);
+  std::string out;
+  out.reserve(prefix.size() + 20u + suffix.size());
+  out.append(prefix);
+  if (num.size() < 20u) out.append(20u - num.size(), '0');
+  out.append(num);
+  out.append(suffix);
+  return out;
+}
+
 std::string makeRandomToken64() {
-  std::string t = crypto::randomUuidV4() + crypto::randomUuidV4();
-  t.erase(std::remove(t.begin(), t.end(), '-'), t.end());
-  return t;
+  std::array<uint8_t, 32> raw{};
+  if (!crypto::randomBytes(raw)) {
+    crypto::secureWipeMemory(raw.data(), raw.size());
+    return {};
+  }
+  const std::string hex = crypto::toHexLower(raw);
+  crypto::secureWipeMemory(raw.data(), raw.size());
+  return hex;
 }
 
 }  // namespace
@@ -65,6 +82,10 @@ struct RemoteCuaBackend::Impl {
   uint64_t next_req_id = 1;
   std::unordered_map<uint64_t, std::shared_ptr<std::promise<CuaBackendResponse>>> pending;
 
+  // 远端顺带捎带的外部窗口活动通知缓冲（免额外 RPC 往返，供宿主机注入 <system-reminder>）
+  std::mutex notices_mu;
+  std::unordered_map<std::string, std::vector<CuaWindowActivityNotice>> remote_notices;
+
   // 预览流开关状态
   std::atomic<bool> preview_wanted{false};
   std::atomic<int> preview_fps{8};
@@ -72,21 +93,32 @@ struct RemoteCuaBackend::Impl {
   std::atomic<uint64_t> takeover_seq{1};
 
   // 3A Windows Sandbox 映射目录通道状态
+  mutable std::shared_mutex ipc_io_mu;  // 共享写 IPC 文件、独占删除临时目录，杜绝停机期重建已删临时目录
   std::filesystem::path sbx_root;
   std::filesystem::path sbx_ipc_dir;
   std::filesystem::path sbx_wsb_path;
-  uint32_t sbx_pid = 0;
+  uintptr_t sbx_process_handle = 0;  // 持有真实进程 HANDLE 而非 PID，杜绝 PID 复用误杀无关进程
 
-  // 3B 远程/VM 反向 TCP 监听通道状态
+  // 3B 远程/VM 反向 TCP + AES-256-GCM 加密监听通道状态
   std::string auth_token;
   uint16_t listen_port = 0;
   std::string host_ip;
   std::mutex sock_mu;
   uintptr_t listen_sock = ~uintptr_t{0};
-  uintptr_t client_sock = ~uintptr_t{0};
+  std::shared_ptr<CuaSecureTcpChannel> active_channel;
 
-  // 后台驱动线程
+  std::shared_ptr<CuaSecureTcpChannel> getActiveChannel() {
+    std::scoped_lock lk(sock_mu);
+    return active_channel;
+  }
+
+  // 后台驱动线程与启停生命周期串行锁（防止并发 Promise.all / UI 启停竞态导致重复 worker 崩溃）
+  std::mutex lifecycle_mu;
+  std::string active_backend_kind;  // 仅在 lifecycle_mu 下读写，区分 windows_sandbox / remote_agent
+  std::string active_bind_host;     // 仅在 lifecycle_mu 下读写，检测 remote_bind_host 变更
+  std::atomic<uint64_t> lifecycle_gen{0};
   std::atomic<bool> stop_flag{false};
+  std::atomic<bool> shut_down{false};
   std::thread worker;
 
   Impl() {
@@ -94,7 +126,11 @@ struct RemoteCuaBackend::Impl {
     host_ip = detectPreferredHostIpv4();
   }
 
-  ~Impl() { stopAll(); }
+  ~Impl() {
+    std::scoped_lock llk(lifecycle_mu);
+    stopAllLocked();
+    if (!auth_token.empty()) crypto::secureWipeMemory(auth_token.data(), auth_token.size());
+  }
 
   void notifyStatus() {
     std::function<void()> cb;
@@ -161,27 +197,41 @@ struct RemoteCuaBackend::Impl {
     cb(std::move(pf));
   }
 
+  std::filesystem::path currentIpcDir() const {
+    std::scoped_lock lk(mu);
+    return sbx_ipc_dir;
+  }
+
   void syncStreamCtrl() {
+    if (stop_flag.load(std::memory_order_acquire)) return;
     const nlohmann::json ctrl = {{"enable", preview_wanted.load(std::memory_order_acquire)},
                                  {"fps", preview_fps.load(std::memory_order_acquire)},
                                  {"max_width", 960},
                                  {"jpeg_quality", 72}};
-    if (!sbx_ipc_dir.empty()) {
-      (void)writeJsonAtomic(sbx_ipc_dir / "stream_ctrl.json", ctrl);
-      return;
+    {
+      std::shared_lock iolk(ipc_io_mu);
+      if (stop_flag.load(std::memory_order_acquire)) return;
+      const auto ipc_dir = currentIpcDir();
+      if (!ipc_dir.empty()) {
+        (void)writeJsonAtomic(ipc_dir / "stream_ctrl.json", ctrl);
+        return;
+      }
     }
 #ifdef _WIN32
-    std::scoped_lock lk(sock_mu);
-    if (client_sock != static_cast<uintptr_t>(INVALID_SOCKET)) {
+    if (auto ch = getActiveChannel()) {
       const std::string s = ctrl.dump();
-      (void)sendSocketFrame(client_sock, CuaRpcFrameType::StreamCtrl,
-                            std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(s.data()), s.size()));
+      (void)ch->sendFrame(CuaRpcFrameType::StreamCtrl,
+                          std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(s.data()), s.size()));
     }
 #endif
   }
 
   // ---- 3A: Windows Sandbox 映射目录零端口通道 ----
-  bool startWindowsSandbox(std::string_view workspace_root, std::string* err_out, std::stop_token stop = {}) {
+  // 须在持有 lifecycle_mu 时启动进程与 worker，随后在锁外等待连入（避免 25s 等待阻塞并发 stop()）
+  bool startWindowsSandboxLocked(std::unique_lock<std::mutex>& lifecycle_lk,
+                                 std::string_view workspace_root,
+                                 std::string* err_out,
+                                 std::stop_token stop = {}) {
 #ifdef _WIN32
     if (!isWindowsSandboxInstalled()) {
       const std::string msg =
@@ -190,24 +240,33 @@ struct RemoteCuaBackend::Impl {
       if (err_out) *err_out = msg;
       return false;
     }
-    const std::filesystem::path agent_exe = app_bin_dir / "dsh_cua_agent.exe";
+    std::filesystem::path bin_dir_snap;
+    std::string mount_mode;
+    {
+      std::scoped_lock lk(mu);
+      bin_dir_snap = app_bin_dir;
+      mount_mode = cfg.sandbox_workspace_mount;
+    }
+    const std::filesystem::path agent_exe = bin_dir_snap / "dsh_cua_agent.exe";
     std::error_code ec;
     if (!std::filesystem::is_regular_file(agent_exe, ec)) {
-      const std::string msg = "未找到隔离代理可执行文件: " + agent_exe.string();
+      const std::string msg = "未找到隔离代理可执行文件: " + utf::wideToUtf8(agent_exe.wstring());
       setState(CuaSandboxState::Error, msg);
       if (err_out) *err_out = msg;
       return false;
     }
 
-    sbx_root = std::filesystem::temp_directory_path(ec) / ("dsh_cua_sbx_" + crypto::randomUuidV4().substr(0, 8));
-    sbx_ipc_dir = sbx_root / "ipc";
-    sbx_wsb_path = sbx_root / "dsh_cua.wsb";
-    std::filesystem::create_directories(sbx_ipc_dir, ec);
-
-    const std::string mount_mode = [&]() {
+    const std::filesystem::path root_dir =
+        std::filesystem::temp_directory_path(ec) / ("dsh_cua_sbx_" + crypto::randomUuidV4().substr(0, 8));
+    const std::filesystem::path ipc_dir = root_dir / "ipc";
+    const std::filesystem::path wsb_path = root_dir / "dsh_cua.wsb";
+    {
       std::scoped_lock lk(mu);
-      return cfg.sandbox_workspace_mount;
-    }();
+      sbx_root = root_dir;
+      sbx_ipc_dir = ipc_dir;
+      sbx_wsb_path = wsb_path;
+    }
+    std::filesystem::create_directories(ipc_dir, ec);
 
     std::ostringstream wsb;
     wsb << "<Configuration>\n"
@@ -218,12 +277,12 @@ struct RemoteCuaBackend::Impl {
         << "  <ProtectedClient>Disable</ProtectedClient>\n"
         << "  <MappedFolders>\n"
         << "    <MappedFolder>\n"
-        << "      <HostFolder>" << xmlEscape(utf::wideToUtf8(app_bin_dir.wstring())) << "</HostFolder>\n"
+        << "      <HostFolder>" << xmlEscape(utf::wideToUtf8(bin_dir_snap.wstring())) << "</HostFolder>\n"
         << "      <SandboxFolder>C:\\DSH-CUA\\bin</SandboxFolder>\n"
         << "      <ReadOnly>true</ReadOnly>\n"
         << "    </MappedFolder>\n"
         << "    <MappedFolder>\n"
-        << "      <HostFolder>" << xmlEscape(utf::wideToUtf8(sbx_ipc_dir.wstring())) << "</HostFolder>\n"
+        << "      <HostFolder>" << xmlEscape(utf::wideToUtf8(ipc_dir.wstring())) << "</HostFolder>\n"
         << "      <SandboxFolder>C:\\DSH-CUA\\ipc</SandboxFolder>\n"
         << "      <ReadOnly>false</ReadOnly>\n"
         << "    </MappedFolder>\n";
@@ -242,14 +301,14 @@ struct RemoteCuaBackend::Impl {
         << "</Configuration>\n";
 
     {
-      std::ofstream ofs(sbx_wsb_path, std::ios::binary | std::ios::trunc);
+      std::ofstream ofs(wsb_path, std::ios::binary | std::ios::trunc);
       ofs << wsb.str();
     }
 
     wchar_t sys_dir[MAX_PATH]{};
     GetSystemDirectoryW(sys_dir, MAX_PATH);
     std::wstring cmd = L"\"" + (std::filesystem::path(sys_dir) / L"WindowsSandbox.exe").wstring() + L"\" \"" +
-                       sbx_wsb_path.wstring() + L"\"";
+                       wsb_path.wstring() + L"\"";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
@@ -261,17 +320,39 @@ struct RemoteCuaBackend::Impl {
       if (err_out) *err_out = msg;
       return false;
     }
-    sbx_pid = pi.dwProcessId;
+    {
+      std::scoped_lock lk(mu);
+      sbx_process_handle = reinterpret_cast<uintptr_t>(pi.hProcess);
+    }
     CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
 
     stop_flag.store(false, std::memory_order_release);
+    const uint64_t my_gen = lifecycle_gen.fetch_add(1, std::memory_order_acq_rel) + 1u;
+    active_backend_kind = "windows_sandbox";
+    active_bind_host.clear();
     setState(CuaSandboxState::WaitingForAgent, "正在启动 Windows Sandbox，等待隔离代理就绪...");
-    worker = std::thread([this]() { runMappedFolderLoop(); });
+    worker = std::thread([this, ipc_dir]() { runMappedFolderLoop(ipc_dir); });
+    lifecycle_lk.unlock();
 
-    // 等待最多 25 秒让沙盒首次启动并回写 agent_ready.json（支持 stop_token 立即取消）
+    return waitSandboxConnected(my_gen, err_out, stop);
+#else
+    (void)lifecycle_lk;
+    (void)workspace_root;
+    (void)stop;
+    if (err_out) *err_out = "Windows Sandbox is only supported on Windows";
+    return false;
+#endif
+  }
+
+  bool waitSandboxConnected(uint64_t expected_gen, std::string* err_out, std::stop_token stop) {
+    // 等待最多 25 秒让沙盒首次启动并回写 agent_ready.json（支持 stop_token 与并发 stop() 立即取消）
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
-    while (std::chrono::steady_clock::now() < deadline && !stop_flag.load(std::memory_order_acquire)) {
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (stop_flag.load(std::memory_order_acquire) ||
+          lifecycle_gen.load(std::memory_order_acquire) != expected_gen) {
+        if (err_out) *err_out = "Windows Sandbox 启动已中止";
+        return false;
+      }
       if (stop.stop_requested()) {
         if (err_out) *err_out = "Windows Sandbox 启动已取消";
         return false;
@@ -279,31 +360,32 @@ struct RemoteCuaBackend::Impl {
       if (state.load(std::memory_order_acquire) == CuaSandboxState::Connected) return true;
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    if (state.load(std::memory_order_acquire) == CuaSandboxState::Connected) return true;
+    if (!stop_flag.load(std::memory_order_acquire) &&
+        lifecycle_gen.load(std::memory_order_acquire) == expected_gen &&
+        state.load(std::memory_order_acquire) == CuaSandboxState::Connected) {
+      return true;
+    }
     const std::string msg = "Windows Sandbox 启动超时（仍可在后台继续等待其连入）";
     if (err_out) *err_out = msg;
     return false;
-#else
-    (void)workspace_root;
-    if (err_out) *err_out = "Windows Sandbox is only supported on Windows";
-    return false;
-#endif
   }
 
-  void runMappedFolderLoop() {
+  void runMappedFolderLoop(std::filesystem::path ipc_dir) {
     auto last_preview_write = std::filesystem::file_time_type::min();
     auto last_hb_seen = std::chrono::steady_clock::now();
     std::error_code ec;
 
     while (!stop_flag.load(std::memory_order_acquire)) {
+      try {
       // 1) 检查就绪握手文件 agent_ready.json
-      const auto ready_file = sbx_ipc_dir / "agent_ready.json";
+      const auto ready_file = ipc_dir / "agent_ready.json";
       if (state.load(std::memory_order_acquire) != CuaSandboxState::Connected &&
           std::filesystem::is_regular_file(ready_file, ec)) {
         std::vector<uint8_t> raw;
         if (readFileBytes(ready_file, raw) && !raw.empty()) {
           try {
             const auto j = nlohmann::json::parse(raw.begin(), raw.end());
+            if (stop_flag.load(std::memory_order_acquire)) break;
             {
               std::scoped_lock lk(mu);
               peer_name = j.value("host_name", std::string{"WindowsSandbox"});
@@ -316,10 +398,10 @@ struct RemoteCuaBackend::Impl {
         }
       }
 
-      // 2) 扫描已完成的 RPC 响应文件 resp_<id>.bin
-      for (const auto& entry : std::filesystem::directory_iterator(sbx_ipc_dir, ec)) {
+      // 2) 扫描已完成的 RPC 响应文件 resp_<id>.bin（使用 UTF-8 宽字符转换避免非 ANSI 文件名抛异常）
+      for (const auto& entry : std::filesystem::directory_iterator(ipc_dir, ec)) {
         if (!entry.is_regular_file(ec)) continue;
-        const std::string fn = entry.path().filename().string();
+        const std::string fn = utf::wideToUtf8(entry.path().filename().wstring());
         if (fn.starts_with("resp_") && fn.ends_with(".bin")) {
           std::vector<uint8_t> bytes;
           if (readFileBytes(entry.path(), bytes)) {
@@ -335,7 +417,7 @@ struct RemoteCuaBackend::Impl {
 
       // 3) 按需读取单槽预览图 preview.jpg，并解析 JPEG SOF 头获取真实像素宽高供画中画精确映射坐标
       if (preview_wanted.load(std::memory_order_acquire)) {
-        const auto pf = sbx_ipc_dir / "preview.jpg";
+        const auto pf = ipc_dir / "preview.jpg";
         if (std::filesystem::is_regular_file(pf, ec)) {
           const auto wt = std::filesystem::last_write_time(pf, ec);
           if (!ec && wt != last_preview_write) {
@@ -367,7 +449,7 @@ struct RemoteCuaBackend::Impl {
 
       // 4) 检测沙盒心跳文件（15 秒无更新判定离线）
       if (state.load(std::memory_order_acquire) == CuaSandboxState::Connected) {
-        const auto hb = sbx_ipc_dir / "heartbeat.ts";
+        const auto hb = ipc_dir / "heartbeat.ts";
         if (std::filesystem::is_regular_file(hb, ec)) {
           const auto wt = std::filesystem::last_write_time(hb, ec);
           if (!ec) {
@@ -381,34 +463,63 @@ struct RemoteCuaBackend::Impl {
           break;
         }
       }
+      } catch (...) {
+      }
 
       std::this_thread::sleep_for(std::chrono::milliseconds(12));
     }
   }
 
-  // ---- 3B: 远程 / Hyper-V VM 反向 TCP + 256-bit Token 通道 ----
+  // ---- 3B: 远程 / Hyper-V VM 反向 TCP + AES-256-GCM 加密通道 ----
   bool startTcpListener(std::string* err_out) {
 #ifdef _WIN32
     if (!ensureWinsockInit()) {
       if (err_out) *err_out = "WSAStartup failed";
       return false;
     }
+    bool token_ready = false;
+    {
+      std::scoped_lock lk(mu);
+      if (auth_token.size() < 64) auth_token = makeRandomToken64();
+      token_ready = (auth_token.size() >= 64);
+    }
+    if (!token_ready) {
+      const std::string msg = "CSPRNG 生成加密配对令牌失败，拒绝启动明文或弱口令监听";
+      setState(CuaSandboxState::Error, msg);
+      if (err_out) *err_out = msg;
+      return false;
+    }
+    const std::string bind_host = [&]() {
+      std::scoped_lock lk(mu);
+      return trimAscii(cfg.remote_bind_host);
+    }();
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    if (bind_host.empty() || bind_host == "0.0.0.0") {
+      addr.sin_addr.s_addr = INADDR_ANY;
+    } else if (inet_pton(AF_INET, bind_host.c_str(), &addr.sin_addr) != 1) {
+      const std::string msg = "无效的 remote_bind_host IPv4 地址: " + bind_host;
+      setState(CuaSandboxState::Error, msg);
+      if (err_out) *err_out = msg;
+      return false;
+    }
+
     SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (ls == INVALID_SOCKET) {
       if (err_out) *err_out = "Failed to create TCP listener socket";
       return false;
     }
-    int opt = 1;
-    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = INADDR_ANY;
+    // Windows 上启用 SO_EXCLUSIVEADDRUSE 防止本地其他进程抢绑同一监听端口（端口占用时自动回退系统临时端口）
+    int excl = 1;
+    setsockopt(ls, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&excl), sizeof(excl));
     addr.sin_port = htons(19471);
     if (bind(ls, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
       addr.sin_port = 0;  // 端口被占用时回退系统随机高端口
       if (bind(ls, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
         closesocket(ls);
-        if (err_out) *err_out = "Failed to bind TCP listener";
+        const std::string msg = "Failed to bind TCP listener on " + (bind_host.empty() ? "0.0.0.0" : bind_host);
+        setState(CuaSandboxState::Error, msg);
+        if (err_out) *err_out = msg;
         return false;
       }
     }
@@ -423,16 +534,19 @@ struct RemoteCuaBackend::Impl {
     {
       std::scoped_lock lk(mu);
       listen_port = ntohs(bound.sin_port);
-      host_ip = detectPreferredHostIpv4();
+      host_ip = (!bind_host.empty() && bind_host != "0.0.0.0") ? bind_host : detectPreferredHostIpv4();
     }
     {
       std::scoped_lock lk(sock_mu);
       listen_sock = static_cast<uintptr_t>(ls);
-      client_sock = static_cast<uintptr_t>(INVALID_SOCKET);
+      active_channel.reset();
     }
 
     stop_flag.store(false, std::memory_order_release);
-    setState(CuaSandboxState::WaitingForAgent, "等待远程/VM 中的 dsh_cua_agent.exe 连入...");
+    lifecycle_gen.fetch_add(1, std::memory_order_acq_rel);
+    active_backend_kind = "remote_agent";
+    active_bind_host = bind_host;
+    setState(CuaSandboxState::WaitingForAgent, "等待远程/VM 中的 dsh_cua_agent.exe 连入（AES-256-GCM 强制加密）...");
     worker = std::thread([this]() { runTcpServerLoop(); });
     return true;
 #else
@@ -444,6 +558,7 @@ struct RemoteCuaBackend::Impl {
   void runTcpServerLoop() {
 #ifdef _WIN32
     while (!stop_flag.load(std::memory_order_acquire)) {
+      try {
       SOCKET ls = INVALID_SOCKET;
       {
         std::scoped_lock lk(sock_mu);
@@ -460,53 +575,51 @@ struct RemoteCuaBackend::Impl {
       SOCKET cs = accept(ls, nullptr, nullptr);
       if (cs == INVALID_SOCKET) continue;
 
-      // 3 秒内必须完成 256-bit Token 首包鉴权，未通过立即断连
-      CuaRpcFrame auth_frame;
-      bool authed = false;
-      if (recvSocketFrame(static_cast<uintptr_t>(cs), auth_frame, 3000) &&
-          auth_frame.type == CuaRpcFrameType::Auth) {
-        try {
-          const auto j = nlohmann::json::parse(auth_frame.payload.begin(), auth_frame.payload.end());
-          std::string expected_tok;
-          {
-            std::scoped_lock lk(mu);
-            expected_tok = auth_token;
-          }
-          if (constantTimeEquals(j.value("token", std::string{}), expected_tok)) {
-            authed = true;
-            {
-              std::scoped_lock lk(mu);
-              peer_name = j.value("host_name", std::string{"RemoteWindows"});
-              if (j.contains("env")) remote_env = deserializeEnvStatus(j["env"]);
-            }
-          }
-        } catch (...) {}
+      // 3 秒内必须完成双向 Nonce+HMAC 鉴权与 HKDF-SHA256 会话密钥协商，未通过立即断连（零明文回退）
+      std::string expected_tok;
+      {
+        std::scoped_lock lk(mu);
+        expected_tok = auth_token;
       }
-      if (!authed) {
-        closesocket(cs);
-        continue;
+      auto ch = std::make_shared<CuaSecureTcpChannel>();
+      std::string connected_peer;
+      CuaEnvStatus connected_env;
+      const bool hs_ok = ch->handshakeAsHost(
+          static_cast<uintptr_t>(cs), expected_tok, connected_peer, connected_env, 3000);
+      if (!expected_tok.empty()) crypto::secureWipeMemory(expected_tok.data(), expected_tok.size());
+      if (!hs_ok) {
+        continue;  // ch 析构自动关闭 cs 并擦除密钥
       }
-
-      const std::string ok_str = nlohmann::json{{"ok", true}}.dump();
-      if (!sendSocketFrame(static_cast<uintptr_t>(cs), CuaRpcFrameType::AuthOk,
-                           std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(ok_str.data()), ok_str.size()))) {
-        closesocket(cs);
-        continue;
+      if (stop_flag.load(std::memory_order_acquire)) {
+        ch->close(false);
+        break;
       }
 
       {
-        std::scoped_lock lk(sock_mu);
-        client_sock = static_cast<uintptr_t>(cs);
+        std::scoped_lock lk(mu);
+        peer_name = connected_peer;
+        remote_env = connected_env;
       }
-      setState(CuaSandboxState::Connected, "已连接远程代理 · " + peer_name);
+      {
+        std::scoped_lock lk(sock_mu);
+        active_channel = ch;
+      }
+      setState(CuaSandboxState::Connected, "已连接远程代理（AES-256-GCM）· " + connected_peer);
       syncStreamCtrl();
 
-      // 接收循环（支持 RPC 响应、JPEG 预览流与心跳保活）
+      // 加密接收循环：无论是否持续收到 PreviewFrame 均每 5 秒发送 Ping 保活，防止远端代理 20s 无下行帧断连
       auto last_ping = std::chrono::steady_clock::now();
+      auto last_rx = std::chrono::steady_clock::now();
       while (!stop_flag.load(std::memory_order_acquire)) {
         CuaRpcFrame fr;
-        if (recvSocketFrame(static_cast<uintptr_t>(cs), fr, 1000)) {
-          if (fr.type == CuaRpcFrameType::RpcResp) {
+        const CuaRecvStatus st = ch->recvFrame(fr, 1000);
+        if (st == CuaRecvStatus::ClosedOrError) break;
+        const auto now = std::chrono::steady_clock::now();
+        if (st == CuaRecvStatus::Ok) {
+          last_rx = now;
+          if (fr.type == CuaRpcFrameType::Shutdown) {
+            break;
+          } else if (fr.type == CuaRpcFrameType::RpcResp) {
             uint64_t rid = 0;
             CuaBackendResponse resp;
             if (deserializeBackendResponse(fr.payload, rid, resp)) {
@@ -515,83 +628,115 @@ struct RemoteCuaBackend::Impl {
           } else if (fr.type == CuaRpcFrameType::PreviewFrame) {
             nlohmann::json pj;
             std::vector<uint8_t> jpg;
-            if (unpackJsonAndBlob(fr.payload, pj, jpg)) {
-              pushPreviewFrame(pj.value("width", 0), pj.value("height", 0), std::move(jpg),
-                               pj.value("title", peer_name));
+            if (unpackJsonAndBlob(fr.payload, pj, jpg) && pj.is_object()) {
+              try {
+                pushPreviewFrame(pj.value("width", 0), pj.value("height", 0), std::move(jpg),
+                                 pj.value("title", connected_peer));
+              } catch (...) {
+              }
             }
           } else if (fr.type == CuaRpcFrameType::Ping) {
-            std::scoped_lock lk(sock_mu);
-            (void)sendSocketFrame(client_sock, CuaRpcFrameType::Pong, {});
+            if (!ch->sendFrame(CuaRpcFrameType::Pong, {})) break;
           }
-          continue;
+        } else if (now - last_rx >= std::chrono::seconds(15)) {
+          break;
         }
-        // select 超时：每 5 秒发一次 Ping 检测断线
-        const auto now = std::chrono::steady_clock::now();
         if (now - last_ping >= std::chrono::seconds(5)) {
           last_ping = now;
-          std::scoped_lock lk(sock_mu);
-          if (!sendSocketFrame(client_sock, CuaRpcFrameType::Ping, {})) break;
+          if (!ch->sendFrame(CuaRpcFrameType::Ping, {})) break;
         }
       }
 
+      ch->close(false);
       {
         std::scoped_lock lk(sock_mu);
-        if (client_sock != static_cast<uintptr_t>(INVALID_SOCKET)) {
-          closesocket(static_cast<SOCKET>(client_sock));
-          client_sock = static_cast<uintptr_t>(INVALID_SOCKET);
-        }
+        if (active_channel == ch) active_channel.reset();
       }
       failAllPending("SANDBOX_DISCONNECTED", "Remote CUA agent disconnected");
       if (!stop_flag.load(std::memory_order_acquire)) {
         setState(CuaSandboxState::WaitingForAgent, "远程代理已断开，等待重新连入...");
       }
+      } catch (...) {
+      }
     }
 #endif
   }
 
-  void stopAll() {
+  void stopAllLocked() {
+    // 1) 率先置位 stop_flag + Stopped 状态并摘除 sbx_ipc_dir，阻断并发 execute/takeover 继续投递新请求
     stop_flag.store(true, std::memory_order_release);
-    if (!sbx_ipc_dir.empty()) {
-      (void)writeJsonAtomic(sbx_ipc_dir / "shutdown.flag", {{"shutdown", true}});
+    state.store(CuaSandboxState::Stopped, std::memory_order_release);
+    lifecycle_gen.fetch_add(1, std::memory_order_acq_rel);
+
+    std::filesystem::path ipc_dir_to_stop;
+    uintptr_t proc_handle_to_term = 0;
+    std::filesystem::path root_to_remove;
+    {
+      std::scoped_lock lk(mu);
+      ipc_dir_to_stop = std::move(sbx_ipc_dir);
+      sbx_ipc_dir.clear();
+      proc_handle_to_term = sbx_process_handle;
+      sbx_process_handle = 0;
+      root_to_remove = std::move(sbx_root);
+      sbx_root.clear();
+      sbx_wsb_path.clear();
+      peer_name.clear();
+      listen_port = 0;
+    }
+    if (!ipc_dir_to_stop.empty()) {
+      std::error_code ec;
+      if (std::filesystem::is_directory(ipc_dir_to_stop, ec)) {
+        (void)writeJsonAtomic(ipc_dir_to_stop / "shutdown.flag", {{"shutdown", true}});
+      }
+    }
+#ifdef _WIN32
+    std::shared_ptr<CuaSecureTcpChannel> ch_to_close;
+    {
+      std::scoped_lock lk(sock_mu);
+      ch_to_close = std::move(active_channel);
+    }
+    if (ch_to_close) ch_to_close->close(true);
+#endif
+    // 2) 等待 worker 退出后再关闭 listen_sock 并清空对端元数据，杜绝停机期状态回跳与残留
+    if (worker.joinable()) worker.join();
+    {
+      std::scoped_lock lk(mu);
+      peer_name.clear();
+      remote_env = {};
     }
 #ifdef _WIN32
     {
       std::scoped_lock lk(sock_mu);
-      if (client_sock != static_cast<uintptr_t>(INVALID_SOCKET)) {
-        (void)sendSocketFrame(client_sock, CuaRpcFrameType::Shutdown, {});
-        closesocket(static_cast<SOCKET>(client_sock));
-        client_sock = static_cast<uintptr_t>(INVALID_SOCKET);
-      }
       if (listen_sock != static_cast<uintptr_t>(INVALID_SOCKET)) {
         closesocket(static_cast<SOCKET>(listen_sock));
         listen_sock = static_cast<uintptr_t>(INVALID_SOCKET);
       }
     }
 #endif
-    if (worker.joinable()) worker.join();
+    // 3) 所有入口均已关闭后统一释放残留挂起请求，避免竞态入队导致 30~60s 挂死
     failAllPending("CANCELLED", "Sandbox backend stopped");
-
+    {
+      std::scoped_lock nlk(notices_mu);
+      remote_notices.clear();
+    }
 #ifdef _WIN32
-    if (sbx_pid != 0) {
-      if (HANDLE hp = OpenProcess(PROCESS_TERMINATE, FALSE, sbx_pid)) {
+    if (proc_handle_to_term != 0) {
+      HANDLE hp = reinterpret_cast<HANDLE>(proc_handle_to_term);
+      // 仅在沙盒进程仍存活时终止，避免 PID 复用或已退出句柄产生误操作
+      if (WaitForSingleObject(hp, 0) == WAIT_TIMEOUT) {
         TerminateProcess(hp, 0);
-        CloseHandle(hp);
       }
-      sbx_pid = 0;
+      CloseHandle(hp);
     }
 #endif
-    if (!sbx_root.empty()) {
+    if (!root_to_remove.empty()) {
+      // 独占 ipc_io_mu 等待全部在途文件写入结束再删除临时目录，杜绝停机期重建已删目录
+      std::unique_lock iolk(ipc_io_mu);
       std::error_code ec;
-      std::filesystem::remove_all(sbx_root, ec);
-      sbx_root.clear();
-      sbx_ipc_dir.clear();
-      sbx_wsb_path.clear();
+      std::filesystem::remove_all(root_to_remove, ec);
     }
-    {
-      std::scoped_lock lk(mu);
-      peer_name.clear();
-      listen_port = 0;
-    }
+    active_backend_kind.clear();
+    active_bind_host.clear();
     setState(CuaSandboxState::Stopped, "");
   }
 };
@@ -606,25 +751,56 @@ void RemoteCuaBackend::configure(const CuaConfig& cfg, const std::filesystem::pa
 }
 
 bool RemoteCuaBackend::start(std::string_view workspace_root, std::string* err_out, std::stop_token stop) {
-  if (impl_->state.load(std::memory_order_acquire) == CuaSandboxState::Connected) return true;
-  if (impl_->state.load(std::memory_order_acquire) == CuaSandboxState::WaitingForAgent &&
-      impl_->worker.joinable()) {
-    if (err_out) *err_out = impl_->status_msg;
+  std::unique_lock llk(impl_->lifecycle_mu);
+  if (impl_->shut_down.load(std::memory_order_acquire)) {
+    if (err_out) *err_out = "Sandbox backend is shutting down";
     return false;
   }
-  impl_->stopAll();
-  const std::string kind = [&]() {
+  std::string kind;
+  std::string bind_host;
+  {
     std::scoped_lock lk(impl_->mu);
-    return impl_->cfg.sandbox_backend;
-  }();
-  if (kind == "remote_agent") return impl_->startTcpListener(err_out);
-  return impl_->startWindowsSandbox(workspace_root, err_out, stop);
+    kind = impl_->cfg.sandbox_backend;
+    bind_host = trimAscii(impl_->cfg.remote_bind_host);
+  }
+  const std::string norm_kind = (kind == "remote_agent") ? "remote_agent" : "windows_sandbox";
+  const bool backend_matches = (impl_->active_backend_kind == norm_kind) &&
+                               (norm_kind != "remote_agent" || impl_->active_bind_host == bind_host);
+  const CuaSandboxState cur_state = impl_->state.load(std::memory_order_acquire);
+  if (cur_state == CuaSandboxState::Connected && backend_matches) return true;
+  if (cur_state == CuaSandboxState::WaitingForAgent && impl_->worker.joinable() && backend_matches) {
+    if (norm_kind != "remote_agent") {
+      // 已有沙盒正在启动中：复用当前启动代际并在锁外等待连入，不重复拉起进程
+      const uint64_t cur_gen = impl_->lifecycle_gen.load(std::memory_order_acquire);
+      llk.unlock();
+      return impl_->waitSandboxConnected(cur_gen, err_out, stop);
+    }
+    if (err_out) *err_out = statusMessage();
+    return false;
+  }
+  impl_->stopAllLocked();
+  if (norm_kind == "remote_agent") return impl_->startTcpListener(err_out);
+  return impl_->startWindowsSandboxLocked(llk, workspace_root, err_out, stop);
 }
 
-void RemoteCuaBackend::stop() { impl_->stopAll(); }
+void RemoteCuaBackend::stop() {
+  std::scoped_lock llk(impl_->lifecycle_mu);
+  impl_->stopAllLocked();
+}
+
+void RemoteCuaBackend::shutdown() {
+  impl_->shut_down.store(true, std::memory_order_release);
+  impl_->stop_flag.store(true, std::memory_order_release);
+  impl_->lifecycle_gen.fetch_add(1, std::memory_order_acq_rel);
+  std::scoped_lock llk(impl_->lifecycle_mu);
+  impl_->stopAllLocked();
+}
 
 void RemoteCuaBackend::regenerateToken() {
   std::scoped_lock lk(impl_->mu);
+  if (!impl_->auth_token.empty()) {
+    crypto::secureWipeMemory(impl_->auth_token.data(), impl_->auth_token.size());
+  }
   impl_->auth_token = makeRandomToken64();
 }
 
@@ -664,7 +840,9 @@ std::string RemoteCuaBackend::peerName() const {
 std::string RemoteCuaBackend::pairCommand() const {
   std::scoped_lock lk(impl_->mu);
   const uint16_t port = impl_->listen_port > 0 ? impl_->listen_port : 19471;
-  return "dsh_cua_agent.exe --connect " + impl_->host_ip + ":" + std::to_string(port) +
+  const std::string bind_host = trimAscii(impl_->cfg.remote_bind_host);
+  const std::string& ip = (!bind_host.empty() && bind_host != "0.0.0.0") ? bind_host : impl_->host_ip;
+  return "dsh_cua_agent.exe --connect " + ip + ":" + std::to_string(port) +
          " --token " + impl_->auth_token;
 }
 
@@ -705,14 +883,23 @@ CuaBackendResponse RemoteCuaBackend::execute(const CuaBackendRequest& req, std::
 
   const nlohmann::json req_json = serializeBackendRequest(req, req_id);
   bool sent = false;
-  if (!impl_->sbx_ipc_dir.empty()) {
-    sent = writeJsonAtomic(impl_->sbx_ipc_dir / ("req_" + std::to_string(req_id) + ".json"), req_json);
-  } else {
+  bool used_ipc_dir = false;
+  {
+    std::shared_lock iolk(impl_->ipc_io_mu);
+    if (!impl_->stop_flag.load(std::memory_order_acquire)) {
+      if (const auto ipc_dir = impl_->currentIpcDir(); !ipc_dir.empty()) {
+        used_ipc_dir = true;
+        sent = writeJsonAtomic(ipc_dir / formatSeqFilename("req_", req_id, ".json"), req_json);
+      }
+    }
+  }
+  if (!used_ipc_dir && !impl_->stop_flag.load(std::memory_order_acquire)) {
 #ifdef _WIN32
-    std::scoped_lock lk(impl_->sock_mu);
-    const std::string s = req_json.dump();
-    sent = sendSocketFrame(impl_->client_sock, CuaRpcFrameType::RpcReq,
+    if (auto ch = impl_->getActiveChannel()) {
+      const std::string s = req_json.dump();
+      sent = ch->sendFrame(CuaRpcFrameType::RpcReq,
                            std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(s.data()), s.size()));
+    }
 #endif
   }
 
@@ -730,7 +917,41 @@ CuaBackendResponse RemoteCuaBackend::execute(const CuaBackendRequest& req, std::
       return {false, "CANCELLED", "Sandbox RPC cancelled", "CANCELLED: Sandbox RPC cancelled"};
     }
     if (fut.wait_for(std::chrono::milliseconds(30)) == std::future_status::ready) {
-      return fut.get();
+      auto resp = fut.get();
+      // 提取远端捎带的外部窗口活动通知并剥离内部元数据字段（防御性类型检查防止恶意外端 JSON 抛异常）
+      if (resp.meta && resp.meta->is_object() && resp.meta->contains("_remote_activity_notices")) {
+        try {
+          const auto& narr = (*resp.meta)["_remote_activity_notices"];
+          if (narr.is_array() && !req.session_id.empty()) {
+            std::scoped_lock nlk(impl_->notices_mu);
+            auto& dst = impl_->remote_notices[req.session_id];
+            for (const auto& item : narr) {
+              if (!item.is_object()) continue;
+              CuaWindowActivityNotice n;
+              if (auto it = item.find("app_handle"); it != item.end() && it->is_string()) {
+                n.app_handle = it->get<std::string>();
+              }
+              if (auto it = item.find("window_id"); it != item.end() && it->is_string()) {
+                n.window_id = it->get<std::string>();
+              }
+              if (auto it = item.find("source"); it != item.end() && it->is_string()) {
+                n.source = it->get<std::string>();
+              }
+              if (!n.window_id.empty()) dst.push_back(std::move(n));
+            }
+          }
+        } catch (...) {
+        }
+        resp.meta->erase("_remote_activity_notices");
+        if (resp.meta->empty()) resp.meta.reset();
+      }
+      return resp;
+    }
+    if (impl_->stop_flag.load(std::memory_order_acquire) ||
+        impl_->state.load(std::memory_order_acquire) != CuaSandboxState::Connected) {
+      std::scoped_lock lk(impl_->pending_mu);
+      impl_->pending.erase(req_id);
+      return {false, "CANCELLED", "Sandbox backend stopped", "CANCELLED: Sandbox backend stopped"};
     }
   }
   {
@@ -742,10 +963,15 @@ CuaBackendResponse RemoteCuaBackend::execute(const CuaBackendRequest& req, std::
 }
 
 void RemoteCuaBackend::clearSession(std::string_view session_id) {
+  {
+    std::scoped_lock nlk(impl_->notices_mu);
+    if (session_id.empty()) impl_->remote_notices.clear();
+    else impl_->remote_notices.erase(std::string(session_id));
+  }
   if (impl_->state.load(std::memory_order_acquire) != CuaSandboxState::Connected) return;
   CuaBackendRequest req;
   req.session_id = std::string(session_id);
-  req.action = "release_held_inputs";
+  req.action = "_clear_session";
   req.config.timeout_ms = 3000;
   std::stop_source ss;
   (void)execute(req, ss.get_token());
@@ -753,6 +979,18 @@ void RemoteCuaBackend::clearSession(std::string_view session_id) {
 
 void RemoteCuaBackend::releaseAllInputs() {
   clearSession("");
+}
+
+std::vector<CuaWindowActivityNotice> RemoteCuaBackend::takeWindowActivityNotices(std::string_view session_id) {
+  std::vector<CuaWindowActivityNotice> out;
+  if (session_id.empty()) return out;
+  std::scoped_lock nlk(impl_->notices_mu);
+  auto it = impl_->remote_notices.find(std::string(session_id));
+  if (it != impl_->remote_notices.end()) {
+    out = std::move(it->second);
+    impl_->remote_notices.erase(it);
+  }
+  return out;
 }
 
 void RemoteCuaBackend::setPreviewCallback(std::function<void(CuaPreviewFrame)> cb) {
@@ -767,17 +1005,26 @@ void RemoteCuaBackend::setPreviewStreaming(bool enabled, int fps) {
 }
 
 bool RemoteCuaBackend::sendTakeoverEvent(const CuaTakeoverEvent& ev) {
-  if (impl_->state.load(std::memory_order_acquire) != CuaSandboxState::Connected) return false;
+  if (impl_->stop_flag.load(std::memory_order_acquire) ||
+      impl_->state.load(std::memory_order_acquire) != CuaSandboxState::Connected) {
+    return false;
+  }
   const nlohmann::json j = serializeTakeoverEvent(ev);
-  if (!impl_->sbx_ipc_dir.empty()) {
-    const uint64_t seq = impl_->takeover_seq.fetch_add(1, std::memory_order_relaxed);
-    return writeJsonAtomic(impl_->sbx_ipc_dir / ("tk_" + std::to_string(seq) + ".json"), j);
+  {
+    std::shared_lock iolk(impl_->ipc_io_mu);
+    if (impl_->stop_flag.load(std::memory_order_acquire)) return false;
+    if (const auto ipc_dir = impl_->currentIpcDir(); !ipc_dir.empty()) {
+      const uint64_t seq = impl_->takeover_seq.fetch_add(1, std::memory_order_relaxed);
+      return writeJsonAtomic(ipc_dir / formatSeqFilename("tk_", seq, ".json"), j);
+    }
   }
 #ifdef _WIN32
-  std::scoped_lock lk(impl_->sock_mu);
-  const std::string s = j.dump();
-  return sendSocketFrame(impl_->client_sock, CuaRpcFrameType::TakeoverInput,
+  if (auto ch = impl_->getActiveChannel()) {
+    const std::string s = j.dump();
+    return ch->sendFrame(CuaRpcFrameType::TakeoverInput,
                          std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(s.data()), s.size()));
+  }
+  return false;
 #else
   return false;
 #endif

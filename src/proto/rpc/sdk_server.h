@@ -43,6 +43,7 @@ struct SdkServerDeps {
   std::string default_model;
   std::string default_reasoning_effort;
   int64_t auto_compact_tokens = 0;
+  bool disable_progress_updates = false;
   bool max_tokens_as_success = false;
 };
 

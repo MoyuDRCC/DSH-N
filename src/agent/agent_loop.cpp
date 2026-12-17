@@ -263,13 +263,14 @@ bool isDirectUserInputMessage(const llm::Message& msg) noexcept {
   return kind == "user" || kind.empty();
 }
 
-// 扫描本轮直接用户输入中的 `/skill-name` 手势，委托统一 3 级技能解析并渲染为 skill-invocation 注入消息
+// 扫描本轮直接用户输入中的 `/skill-name` 手势，委托统一 4 级技能解析并渲染为 skill-invocation 注入消息
 std::vector<llm::Message> resolveExplicitSkillInvocations(
     const std::vector<llm::Message>& messages,
     const ResolvedSessionPreset& preset,
     const std::filesystem::path& dsh_home,
     const std::optional<std::filesystem::path>& ws_opt,
     const std::shared_ptr<DynamicSkillRegistry>& dyn_skills,
+    const std::vector<compat::SkillDescriptor>* extra_skills,
     const SkillQueryContext& qctx,
     bool skills_enabled) {
   if (!skills_enabled) return {};
@@ -291,7 +292,7 @@ std::vector<llm::Message> resolveExplicitSkillInvocations(
     if (preset.excluded_skills.contains(name)) continue;
     auto resolved = resolveSkillContentForSession(
         name, dsh_home, ws_opt, dyn_skills, !qctx.is_remote_host,
-        /*require_user_invocable=*/true, qctx);
+        /*require_user_invocable=*/true, qctx, nullptr, extra_skills);
     if (!resolved.has_value()) continue;
 
     llm::Message sk_msg;
@@ -1820,7 +1821,7 @@ Result<AgentLoop::StepLlmOutcome> AgentLoop::executeStepLlmWithRetry(
     const int64_t server_retry_after = err.retry_after_ms.value_or(0);
     const bool retry_after_too_long =
         (!unbounded_retry && server_retry_after > 0 && server_retry_after > retry_policy.max_delay_ms);
-    if (!retry_after_too_long && retry_policy.shouldRetry(err.code, err.retryable) &&
+    if (!retry_after_too_long && retry_policy.shouldRetry(err) &&
         (unbounded_retry || retry_attempt < retry_policy.max_retries)) {
       const int64_t raw_delay =
           server_retry_after > 0 ? server_retry_after : retry_policy.computeDelayMs(retry_attempt);
@@ -2018,7 +2019,8 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
 
     // 扫描本轮直接用户输入中的 `/skill-name` 手势，提前预解析以便同类工具在同步激活并在 user/message 之后落盘
     auto skill_invocation_msgs = resolveExplicitSkillInvocations(
-        pending_user_msgs, resolved_preset, dsh_home, ws_opt, dyn_skills, skill_qctx, boot.enable_default_skills);
+        pending_user_msgs, resolved_preset, dsh_home, ws_opt, dyn_skills, &boot.extra_skills, skill_qctx,
+        boot.enable_default_skills);
 
     const bool cur_team_mode =
         (resolved_preset.id != "minimal" && tools_) ? tools_->isTeamModeEnabled(sessionId()) : false;
@@ -2118,7 +2120,8 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
                                           act_ctx.delegation_depth,
                                           opts_snap.subagent_role,
                                           std::move(boot_sys_sections),
-                                          std::move(boot_rt_entries)};
+                                          std::move(boot_rt_entries),
+                                          opts_snap.disable_progress_updates};
 
     int64_t ctx_win = provider->info().default_context_window;
     if (auto mdef = providers_->findModelDefinition(sel.provider, sel.model); mdef && mdef->context_window > 0) {
@@ -2308,13 +2311,35 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
       const std::string fallback_title = withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
         return extractSessionTitle(evs, 48);
       });
-      auto tr = appendEvent({"session/title",
-                             0,
-                             nowMs(),
-                             {{"title", fallback_title},
-                              {"messageSeqs", std::move(user_seqs)},
-                              {"source", {{"kind", "fallback"}}}}});
-      if (!tr) return tr.error();
+      if (!fallback_title.empty()) {
+        // 在 write_mu_ + events_mu_ 原子前置条件内复核显式标题，彻底消除与并发异步标题插件的 TOCTOU 竞态
+        std::vector<compat::SessionEvent> fb_batch;
+        fb_batch.push_back({"session/title",
+                            0,
+                            nowMs(),
+                            {{"title", fallback_title},
+                             {"messageSeqs", std::move(user_seqs)},
+                             {"source", {{"kind", "fallback"}}}}});
+        auto tr = appendEventBatchIf(
+            std::move(fb_batch),
+            [](const std::vector<compat::SessionEvent>& evs) -> Result<void> {
+              for (const auto& ev : evs) {
+                if (ev.type == "session/title" && ev.data.is_object() &&
+                    ev.data.contains("title") && ev.data["title"].is_string() &&
+                    !ev.data["title"].get_ref<const std::string&>().empty()) {
+                  const std::string sk = (ev.data.contains("source") && ev.data["source"].is_object())
+                                             ? ev.data["source"].value("kind", std::string{})
+                                             : std::string{};
+                  if (sk != "fallback") {
+                    return Error::make(ErrorDomain::Internal, "EXPLICIT_TITLE_EXISTS",
+                                       "Explicit session title already recorded");
+                  }
+                }
+              }
+              return Result<void>::success();
+            });
+        if (!tr && tr.error().code != "EXPLICIT_TITLE_EXISTS") return tr.error();
+      }
     }
 
     if (auto hr = reconcileStepRequestHeader(step_bundle); !hr) return hr.error();

@@ -303,6 +303,7 @@ int cmdChat(int argc, char** argv) {
   opts.workspace_root = *hdr.cwd;
   opts.preset = preset;
   opts.plan_mode = plan_mode;
+  opts.disable_progress_updates = cfg.progress_updates_disabled;
   opts.interaction_gate = &cli_gate;
   opts.max_steps_per_turn = with_tools ? std::max<int>(cfg.max_agent_steps, 24) : 2;
 

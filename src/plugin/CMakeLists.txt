@@ -110,10 +110,17 @@ if (DSH_BUILD_DESKTOP)
     desktop/desktop_builtins.cpp
     desktop/computer_use_plugin.cpp
     desktop/cua/cua_apps_windows.cpp
+    desktop/cua/cua_coord_tracker.cpp
     desktop/cua/cua_uia.cpp
+    desktop/cua/cua_uia_patterns.cpp
+    desktop/cua/cua_uia_diff.cpp
     desktop/cua/cua_capture.cpp
+    desktop/cua/cua_wgc_stream.cpp
     desktop/cua/cua_input.cpp
+    desktop/cua/cua_bg_input.cpp
     desktop/cua/cua_consent.cpp
+    desktop/cua/cua_consent_store.cpp
+    desktop/cua/cua_ptc_bridge.cpp
     desktop/cua/cua_skill.cpp
     desktop/cua/cua_window_watch.cpp
     desktop/cua/cua_border_overlay.cpp
@@ -121,6 +128,7 @@ if (DSH_BUILD_DESKTOP)
     desktop/visual/agent_feedback_motion.cpp
     desktop/cua/cua_yield_guard.cpp
     desktop/cua/cua_local_backend.cpp
+    desktop/cua/cua_local_preview.cpp
     desktop/cua/cua_rpc_channel.cpp
     desktop/cua/cua_remote_backend.cpp
     desktop/cua/cua_runtime_hub.cpp
@@ -148,6 +156,6 @@ if (DSH_BUILD_DESKTOP)
 
   if (WIN32)
     target_link_libraries(dsh_plugin_desktop PRIVATE
-      ws2_32 winmm user32 gdi32 dwmapi d3d11 dxgi ole32 oleaut32 runtimeobject shell32 propsys)
+      ws2_32 iphlpapi winmm user32 gdi32 dwmapi d3d11 dxgi ole32 oleaut32 runtimeobject shell32 propsys)
   endif()
 endif()

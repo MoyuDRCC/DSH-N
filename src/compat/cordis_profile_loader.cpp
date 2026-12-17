@@ -1,5 +1,6 @@
 #include "compat/cordis_profile_loader.h"
 
+#include "base/utf.h"
 #include "compat/cordis_yaml_utils.h"
 #include "compat/paths.h"
 
@@ -156,7 +157,9 @@ void upsertProviderProfile(std::vector<ModelRouteProfile>& list, ModelRouteProfi
             }
             if (!next_m.reasoning_efforts_specified && !next_m.has_reasoning_efforts &&
                 next_m.reasoning_efforts.empty() &&
-                (old_m.has_reasoning_efforts || !old_m.reasoning_efforts.empty())) {
+                (old_m.reasoning_efforts_specified || old_m.has_reasoning_efforts ||
+                 !old_m.reasoning_efforts.empty())) {
+              next_m.reasoning_efforts_specified = old_m.reasoning_efforts_specified;
               next_m.has_reasoning_efforts = old_m.has_reasoning_efforts;
               next_m.reasoning_efforts = old_m.reasoning_efforts;
             }
@@ -204,6 +207,8 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
     }
   }
   if (raw_lines.empty()) return;
+  // 剥离 Windows 编辑器/PowerShell 可能写入的首行 UTF-8 BOM，避免顶层首个 YAML 项漏解析
+  utf::stripUtf8BomInPlace(raw_lines[0]);
 
   std::string current_top_id;
   int section_config_indent = -1;
@@ -218,6 +223,8 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
   std::string cur_default_mod;
   int market_indexes_indent = -1;
   bool saw_selected_default = false;
+  bool saw_cua_win_offer_skill = false;
+  bool saw_cua_win_timeout = false;
 
   // llm-deepseek 块状态
   int ds_config_indent = -1;
@@ -354,9 +361,9 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
         if (splitKeyValue(rest, k, v) && k == "id") {
           current_top_id = v;
           if (current_top_id == "ui-cua") {
-            // 配置中存在 ui-cua 段时预填 4 项跨端共享默认值，确保省略键保持统一默认语义
+            // 配置中存在 ui-cua 段时预填跨端共享默认值（Windows 默认启用，非 Windows 默认关闭）
             auto& cua_state = cfg.plugins["computer-use"];
-            if (!cua_state.enabled.has_value()) cua_state.enabled = false;
+            if (!cua_state.enabled.has_value()) cua_state.enabled = kDefaultCuaEnabled;
             auto& cua_cfg = ensurePluginCfgObj("computer-use");
             if (!cua_cfg.contains("block_system_input")) cua_cfg["block_system_input"] = true;
             if (!cua_cfg.contains("block_preview")) cua_cfg["block_preview"] = false;
@@ -380,6 +387,7 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
           if (sk == "disabled" && indent == 2) {
             if (current_top_id == "subagent") cfg.plugins["subagent"].enabled = (sv != "true");
             else if (current_top_id == "web") cfg.plugins["web-search"].enabled = (sv != "true");
+            else if (current_top_id == "progress-updates") cfg.progress_updates_disabled = (sv == "true");
             continue;
           }
         }
@@ -685,6 +693,29 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
       continue;
     }
 
+    if (current_top_id == "cua-windows") {
+      if (indent != section_field_indent) continue;
+      std::string k, v;
+      if (splitKeyValue(t, k, v)) {
+        if (k == "offerSkill" && (v == "true" || v == "false")) {
+          ensurePluginCfgObj("computer-use")["offer_skill"] = (v == "true");
+          saw_cua_win_offer_skill = true;
+        } else if (k == "approvalTimeoutMs") {
+          if (v == "false") {
+            ensurePluginCfgObj("computer-use")["approval_timeout_ms"] = 0;
+            saw_cua_win_timeout = true;
+          } else {
+            const int64_t ms = parseInt64Or(v, -1);
+            if (ms >= 0) {
+              ensurePluginCfgObj("computer-use")["approval_timeout_ms"] = ms;
+              saw_cua_win_timeout = true;
+            }
+          }
+        }
+      }
+      continue;
+    }
+
     if (current_top_id == "ui-cua") {
       if (indent != section_field_indent) continue;
       std::string k, v;
@@ -697,6 +728,15 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
           ensurePluginCfgObj("computer-use")["block_preview"] = (v == "true");
         } else if (k == "blockAnimations" && (v == "true" || v == "false")) {
           ensurePluginCfgObj("computer-use")["block_animations"] = (v == "true");
+        } else if (!saw_cua_win_offer_skill && k == "offerSkill" && (v == "true" || v == "false")) {
+          ensurePluginCfgObj("computer-use")["offer_skill"] = (v == "true");
+        } else if (!saw_cua_win_timeout && k == "approvalTimeoutMs") {
+          if (v == "false") {
+            ensurePluginCfgObj("computer-use")["approval_timeout_ms"] = 0;
+          } else {
+            const int64_t ms = parseInt64Or(v, -1);
+            if (ms >= 0) ensurePluginCfgObj("computer-use")["approval_timeout_ms"] = ms;
+          }
         }
       }
       continue;

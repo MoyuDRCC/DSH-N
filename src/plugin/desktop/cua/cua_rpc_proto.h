@@ -1,9 +1,13 @@
 #pragma once
 
+#include "base/crypto.h"
 #include "plugin/desktop/cua/cua_backend.h"
 
+#include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -15,6 +19,7 @@ constexpr uint32_t kCuaFrameMagic = 0x44435541u;  // "DCUA"
 constexpr uint32_t kCuaMaxFrameBytes = 32u * 1024u * 1024u;
 
 enum class CuaRpcFrameType : uint8_t {
+  AuthChallenge = 0x00,
   Auth = 0x01,
   AuthOk = 0x02,
   RpcReq = 0x03,
@@ -25,6 +30,12 @@ enum class CuaRpcFrameType : uint8_t {
   Ping = 0x08,
   Pong = 0x09,
   Shutdown = 0x0A,
+};
+
+enum class CuaRecvStatus : uint8_t {
+  Ok = 0,
+  Timeout = 1,
+  ClosedOrError = 2,
 };
 
 struct CuaRpcFrame {
@@ -53,11 +64,54 @@ bool writeFileAtomic(const std::filesystem::path& target_path, std::span<const u
 bool writeJsonAtomic(const std::filesystem::path& target_path, const nlohmann::json& j);
 bool readFileBytes(const std::filesystem::path& path, std::vector<uint8_t>& out);
 
-// WinSock2 定长帧收发（Remote/VM TcpTokenTransport）
+// 强制端到端 AES-256-GCM 加密 TCP 通道（双向 Nonce+HMAC 握手、HKDF-SHA256 双向独立密钥、严格单调序号，零明文回退）
+class CuaSecureTcpChannel {
+public:
+  CuaSecureTcpChannel() = default;
+  ~CuaSecureTcpChannel();
+
+  CuaSecureTcpChannel(const CuaSecureTcpChannel&) = delete;
+  CuaSecureTcpChannel& operator=(const CuaSecureTcpChannel&) = delete;
+
+  bool handshakeAsHost(uintptr_t sock,
+                       std::string_view pairing_token,
+                       std::string& out_peer_name,
+                       CuaEnvStatus& out_env,
+                       int timeout_ms = 3000);
+  bool handshakeAsAgent(uintptr_t sock,
+                        std::string_view pairing_token,
+                        std::string_view host_name,
+                        const CuaEnvStatus& env,
+                        int timeout_ms = 5000);
+
+  // 线程安全加密发帧：单把 send_mu_ 原子覆盖 seq++ -> AES-256-GCM -> sendAll
+  bool sendFrame(CuaRpcFrameType type, std::span<const uint8_t> payload);
+  // 单读线程加密收帧并校验魔数/帧类型/单调序号/GCM Tag；首字节空闲超时返回 Timeout，其余错误一律返回 ClosedOrError
+  CuaRecvStatus recvFrame(CuaRpcFrame& out, int timeout_ms);
+  // 停止收发并半关闭底层套接字（句柄留待析构关闭，杜绝并发句柄复用竞态）
+  void close(bool send_shutdown = false);
+
+private:
+  bool sendFrameLocked(CuaRpcFrameType type, std::span<const uint8_t> payload, int timeout_ms);
+  bool deriveSessionKeys(std::string_view pairing_token,
+                         std::span<const uint8_t, 32> nonce_h,
+                         std::span<const uint8_t, 32> nonce_a,
+                         bool is_host);
+
+  uintptr_t sock_ = ~uintptr_t{0};
+  std::atomic<bool> closed_{false};
+  bool established_ = false;
+  std::mutex send_mu_;
+  crypto::Aes256Key send_key_{};
+  crypto::Aes256Key recv_key_{};
+  std::array<uint8_t, 4> send_salt_{};
+  std::array<uint8_t, 4> recv_salt_{};
+  uint64_t send_seq_ = 0;
+  uint64_t recv_seq_ = 0;
+};
+
+// WinSock2 初始化与优先真实物理局域网 IPv4 探测（自动过滤 WSL/Docker/Hyper-V/Loopback/APIPA 虚拟网卡）
 bool ensureWinsockInit();
-bool sendSocketFrame(uintptr_t sock, CuaRpcFrameType type, std::span<const uint8_t> payload);
-bool recvSocketFrame(uintptr_t sock, CuaRpcFrame& out, int timeout_ms);
 std::string detectPreferredHostIpv4();
-bool constantTimeEquals(std::string_view a, std::string_view b) noexcept;
 
 }  // namespace dsh::plugin::cua

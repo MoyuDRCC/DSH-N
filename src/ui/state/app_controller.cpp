@@ -182,6 +182,7 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
     def_opts.sandbox_mode = init_sandbox;
     def_opts.approval_policy = agent::approvalPolicyForPermissionPreset(def_opts.permission_preset);
     def_opts.session_log_upload_enabled = config_.session_log_upload_enabled;
+    def_opts.disable_progress_updates = config_.progress_updates_disabled;
     def_opts.workspace_root = utf::wideToUtf8(active_workspace_w_);
     def_opts.ui_locale = config_.language;
     def_opts.interaction_gate = interaction_gate_.get();
@@ -303,10 +304,11 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
         }, el::PostScope::Recompose);
       });
   session_disposed_sub_ = bus_->subscribe<agent::SessionDisposedNotice>(
-      [home = dsh_home_](const agent::SessionDisposedNotice& ev) {
+      [home = dsh_home_, gate = interaction_gate_](const agent::SessionDisposedNotice& ev) {
         exec::ObservedFileTracker::shared().clearSession(ev.session_id);
         exec::BackgroundJobManager::shared().killSessionJobs(ev.session_id);
         exec::purgeOfficeOutputsForSession(home, ev.session_id);
+        if (gate) gate->clearSessionAlwaysAllow(ev.session_id);
       });
   session_created_sub_ = bus_->subscribe<agent::SessionCreatedNotice>(
       [this, ui_alive](const agent::SessionCreatedNotice& ev) {
@@ -484,13 +486,17 @@ void AppController::shutdown() {
   chat_stream_rev_state_.reset();
   title_updated_sub_.reset();
   ui_plugin_host_.reset();
+  // 先彻底停机并销毁 CUA 悬浮窗及 15fps 投屏工作线程，再停机插件后端，防止退出期访问已停机 WGC 管理器或悬空 el::App*
+  if (cua_pip_) {
+    cua_pip_->shutdown();
+    cua_pip_.reset();
+  }
   if (plugin_mgr_) {
     plugin_mgr_->shutdownAll();
   }
   connectors_ctrl_.reset();
   dock_state_.persistCurrentSessionLayout();
   dock_state_.closeAllTerminals();
-  if (cua_pip_) cua_pip_->closeWindow();
   dock_state_.closeAllBrowsers();
   pool_.shutdown();
 }
@@ -765,6 +771,7 @@ Result<std::shared_ptr<agent::AgentLoop>> AppController::attachExistingAgentOnSt
   opts.sandbox_mode = agent::SandboxMode::WorkspaceWrite;
   opts.approval_policy = "on-request";
   opts.session_log_upload_enabled = cfg.session_log_upload_enabled;
+  opts.disable_progress_updates = cfg.progress_updates_disabled;
   opts.interaction_gate = interaction_gate_.get();
   return session_mgr_->attachForWrite(log_path, opts);
 }
@@ -2032,7 +2039,7 @@ bool AppController::isReadOnlySubagentSession(std::string_view session_id) const
     live_child->withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
       for (const auto& ev : evs) {
         if (ev.type == "subagent/descriptor" && ev.data.is_object()) {
-          const std::string mode = ev.data.value("mode", std::string{});
+          const std::string mode = safeJsonStr(ev.data, "mode");
           if (mode == "continuable") cont = true;
           else if (!mode.empty()) cont = false;
         }
@@ -2049,10 +2056,11 @@ bool AppController::isReadOnlySubagentSession(std::string_view session_id) const
       live_parent->withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
         for (const auto& ev : evs) {
           if ((ev.type == "subagent/catalog" || ev.type == "subagent/spawn") && ev.data.is_object()) {
-            const std::string cid = ev.data.value("childId", ev.data.value("childSessionId", std::string{}));
+            std::string cid = safeJsonStr(ev.data, "childId");
+            if (cid.empty()) cid = safeJsonStr(ev.data, "childSessionId");
             if (cid != sid) continue;
-            const std::string mode = ev.data.value("mode", std::string{});
-            const std::string atype = ev.data.value("agentType", std::string{});
+            const std::string mode = safeJsonStr(ev.data, "mode");
+            const std::string atype = safeJsonStr(ev.data, "agentType");
             if (mode == "continuable" || atype == "team" || atype == "teammate" || atype == "persistent") {
               cont = true;
             } else if (!mode.empty() || !atype.empty()) {
@@ -2275,16 +2283,17 @@ void AppController::loadPersistedUiState() {
       for (const auto& [k, v] : j["drafts"].items()) {
         if (!v.is_object()) continue;
         SessionDraftState st;
-        st.draft = utf::utf8ToWide(v.value("text", std::string{}));
+        st.draft = utf::utf8ToWide(safeJsonStr(v, "text"));
         if (v.contains("attachments") && v["attachments"].is_array()) {
           for (const auto& a : v["attachments"]) {
             if (a.is_string()) st.attachments.push_back(utf::utf8ToWide(a.get<std::string>()));
           }
         }
         if (v.contains("quote") && v["quote"].is_object()) {
+          const auto& qj = v["quote"];
           PendingQuoteChip qc;
-          qc.label = utf::utf8ToWide(v["quote"].value("label", v["quote"].value("preview", std::string{})));
-          qc.content = utf::utf8ToWide(v["quote"].value("content", v["quote"].value("fullText", std::string{})));
+          qc.label = utf::utf8ToWide(safeJsonStr(qj, "label", safeJsonStr(qj, "preview")));
+          qc.content = utf::utf8ToWide(safeJsonStr(qj, "content", safeJsonStr(qj, "fullText")));
           if (!qc.content.empty()) st.quote_chip = std::move(qc);
         }
         if (!st.draft.empty() || !st.attachments.empty() || st.quote_chip.has_value()) {

@@ -1,5 +1,7 @@
 #include "compat/credentials_yaml_internal.h"
 
+#include "base/utf.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -382,6 +384,7 @@ size_t findYamlEntryContinuationEnd(const std::vector<std::string>& lines,
 }
 
 std::vector<std::string> splitDocumentLines(std::string_view text) {
+  text = utf::stripUtf8Bom(text);
   std::vector<std::string> lines;
   size_t pos = 0;
   while (pos < text.size()) {

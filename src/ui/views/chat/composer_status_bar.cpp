@@ -108,26 +108,24 @@ std::wstring formatCacheHitText(int64_t cache_read, int64_t billed_input) {
   return buf;
 }
 
-// 带悬停反馈的透明圆角胶囊容器
+// 带悬停反馈的透明圆角胶囊容器（不可点击静态展示胶囊不注册焦点与悬停动画）
 void renderHoverPill(bool active, bool clickable, const DshPalette& pal,
                      float pad_x, float pad_y, float gap, float radius, float height,
                      el::Slot content, std::function<void()> onClick = {}) {
   el::Modifier mod = el::Mod().padding(pad_x, pad_y).gapSize(gap).alignItems(el::Align::Center);
   if (height > 0.f) mod.fixedHeight(height);
-  if (clickable) mod.cursorShape(el::CursorShape::Hand);
+  if (!clickable) {
+    if (active) mod.background(pal.bg_hover).radius(radius);
+    el::ui::Row(std::move(mod), std::move(content));
+    return;
+  }
+  mod.cursorShape(el::CursorShape::Hand);
   renderHoverSurface(
       el::LayoutKind::Row, std::move(mod),
-      active ? pal.bg_hover : el::Color(0u),
-      clickable ? pal.bg_hover : (active ? pal.bg_hover : el::Color(0u)),
+      active ? pal.bg_hover : el::Color(0u), pal.bg_hover,
       radius, el::Color(0u), 0.f,
-      [clickable, onClick = std::move(onClick)](el::Event& ev) {
-        if (clickable && onClick && ev.type == el::EventType::PointerDown && ev.button == 0) {
-          onClick();
-          return true;
-        }
-        return false;
-      },
-      std::move(content));
+      onClick ? el::ui::makeActivatableHandler(std::move(onClick)) : el::EventFn{},
+      std::move(content), pal.bg_active, true);
 }
 
 void emitStatusText(std::wstring_view text, float size, el::TokenId col,
@@ -227,8 +225,9 @@ void renderComposerStatusDockImpl(const std::shared_ptr<AppController>& ctrl,
   const el::Color col_tertiary = dark ? el::Color(0xFFADB2B8u) : el::Color(0xFF81858Cu);
   const el::Color col_secondary = pal.text_secondary;
 
-  const int turns = st.turns > 0 ? st.turns : ctrl->activeTurnCount();
-  const int steps = st.steps > 0 ? st.steps : ctrl->activeStepCount();
+  // 完全依赖全会话 sessionStats 投影，不再从当前页活跃消息计数回退估算
+  const int turns = st.turns;
+  const int steps = st.steps;
   const bool has_tps = (st.decode_ms > 0 && st.decode_tokens > 0);
   const double tps = has_tps ? (static_cast<double>(st.decode_tokens) / (static_cast<double>(st.decode_ms) / 1000.0)) : 0.0;
   const std::wstring tps_text = has_tps ? (formatTpsValue(tps) + L" tok/s") : std::wstring{};
@@ -239,7 +238,8 @@ void renderComposerStatusDockImpl(const std::shared_ptr<AppController>& ctrl,
   const std::wstring cache_pct_str = formatCacheHitText(st.cache_read_tokens, billed_input);
   // 对齐原版 ContextMeter：仅在已产生上下文占用且窗口容量已知时显示，空白新会话不展示 0%
   const bool has_context = (cm.context_window > 0 && cm.estimated_tokens > 0);
-  const bool show_activity = detailed ? (steps > 0) : has_tps;
+  // 紧凑模式与详细模式统一以首个 step/end（steps > 0）作为活动统计显示门槛
+  const bool show_activity = (steps > 0) && (detailed || has_tps);
   const bool show_usage = detailed ? has_usage : (has_usage && !cache_pct_str.empty());
 
   // 对齐原版 InputBar .hero .dock:empty { display: none; }：欢迎页无任何统计胶囊时不占位
@@ -258,9 +258,11 @@ void renderComposerStatusDockImpl(const std::shared_ptr<AppController>& ctrl,
       [&]() {
         if (show_activity) {
           el::ui::Key(0xD531u, [&]() {
+            const int disp_turns = std::max(1, turns);
             const std::wstring counts_str =
-                en ? (std::to_wstring(std::max(1, turns)) + L" turns " + std::to_wstring(steps) + L" steps")
-                   : (std::to_wstring(std::max(1, turns)) + L" 轮 " + std::to_wstring(steps) + L" 步");
+                en ? (std::to_wstring(disp_turns) + (disp_turns == 1 ? L" turn " : L" turns ") +
+                      std::to_wstring(steps) + (steps == 1 ? L" step" : L" steps"))
+                   : (std::to_wstring(disp_turns) + L" 轮 " + std::to_wstring(steps) + L" 步");
             const bool has_activity_dialog =
                 detailed && (st.llm_ms > 0 || st.tool_ms > 0 || st.ttft_steps > 0 || has_tps);
             auto act_open = el::ui::UseState(false);

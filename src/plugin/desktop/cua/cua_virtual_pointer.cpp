@@ -12,6 +12,7 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <dwmapi.h>
 #endif
 
 #include <algorithm>
@@ -93,7 +94,7 @@ struct ActiveRipple {
 }  // namespace
 
 struct CuaVirtualPointer::Impl {
-  enum class CmdKind : uint8_t { Pose, Click, HoldOwner, ClearSession, FadeAll, HideAll, ReducedChanged };
+  enum class CmdKind : uint8_t { Pose, Click, ClearSession, FadeAll, HideAll, ReducedChanged };
   struct Cmd {
     CmdKind kind = CmdKind::HideAll;
     std::string owner;
@@ -106,6 +107,7 @@ struct CuaVirtualPointer::Impl {
     int64_t deadline = 0;
   };
 
+  std::mutex lifecycle_mu;
   std::mutex mu;
   std::condition_variable cv;
   std::thread ui_thread;
@@ -113,18 +115,28 @@ struct CuaVirtualPointer::Impl {
   HWND hwnd = nullptr;
   bool running = false;
   bool ready = false;
+  bool shut_down = false;
 
   std::atomic<bool> config_reduced{false};
   std::atomic<bool> sys_reduced{false};
 
-  // 共享当前位置与姿态（供连续 flyTo 平滑承接上一帧角速度与轴向拉伸）
+  // 共享当前位置、姿态与点击状态（供连续 flyTo 平滑承接及客户端投屏画布指针叠加读取）
   std::mutex pose_mu;
   bool has_pos = false;
+  bool cast_visible = false;
+  uintptr_t cur_target_hwnd = 0;
+  std::string cur_owner;
+  int64_t cast_hold_until_ms = 0;
   double cur_x = 0.0;
   double cur_y = 0.0;
   double cur_angle = 0.0;
   double cur_spin = 0.0;
   double cur_axial = 1.0;
+  uint64_t pose_seq = 0;
+  uint64_t click_seq = 0;
+  int64_t click_at_ms = 0;
+  int click_count = 1;
+  int click_hold_ms = 0;
 
   std::mutex cmd_mu;
   std::vector<Cmd> pending_cmds;
@@ -162,22 +174,31 @@ struct CuaVirtualPointer::Impl {
   int last_canvas_px = kLogicalCanvasSize;
   int last_tip_px = kLogicalTipOffset;
 
+  // 清理投屏叠加指针快照（按可选 owner 过滤，避免在目标窗口切换或释放时残留旧涟漪）
+  void resetCastPointer(std::string_view owner_filter = {}) {
+    std::scoped_lock lk(pose_mu);
+    if (!owner_filter.empty() && cur_owner != owner_filter) return;
+    cast_visible = false;
+    cur_target_hwnd = 0;
+    cast_hold_until_ms = 0;
+    click_at_ms = 0;
+    click_hold_ms = 0;
+    ++pose_seq;
+  }
+
   bool isReducedMotion() const noexcept {
     return config_reduced.load(std::memory_order_acquire) || sys_reduced.load(std::memory_order_acquire);
   }
 
-  void enqueue(Cmd cmd, bool only_if_running = false) {
-    HWND target_w = nullptr;
+  void enqueue(Cmd cmd) {
+    // 严格遵守锁序 lifecycle_mu -> mu -> cmd_mu：持 mu 期间完成入队与异步 PostMessageW，消除与 stop()/DestroyWindow 的 TOCTOU 竞态
+    std::scoped_lock lk(mu);
+    if (!hwnd) return;
     {
-      std::scoped_lock lk(mu);
-      target_w = hwnd;
-    }
-    if (only_if_running && !target_w) return;
-    {
-      std::scoped_lock lk(cmd_mu);
+      std::scoped_lock clk(cmd_mu);
       pending_cmds.push_back(std::move(cmd));
     }
-    if (target_w) PostMessageW(target_w, kMsgDrainCmds, 0, 0);
+    PostMessageW(hwnd, kMsgDrainCmds, 0, 0);
   }
 
   void releaseSurface() noexcept {
@@ -582,10 +603,6 @@ struct CuaVirtualPointer::Impl {
           presence.hold(c.owner, now + kPtrHoldMs);
           break;
         }
-        case CmdKind::HoldOwner:
-          if (c.deadline == 0) presence.release(c.owner);
-          else presence.hold(c.owner, c.deadline);
-          break;
         case CmdKind::ClearSession:
           presence.release(c.owner);
           break;
@@ -632,7 +649,9 @@ struct CuaVirtualPointer::Impl {
   }
 
   void ensureStarted() {
+    std::scoped_lock life_lk(lifecycle_mu);
     std::unique_lock lk(mu);
+    if (shut_down) return;
     if (running) {
       cv.wait(lk, [&]() { return ready; });
       return;
@@ -655,10 +674,19 @@ struct CuaVirtualPointer::Impl {
           WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
           kCls, L"DSH CUA Pointer", WS_POPUP, 0, 0, kLogicalCanvasSize, kLogicalCanvasSize,
           nullptr, nullptr, wc.hInstance, nullptr);
-      if (w) {
-        SetWindowLongPtrW(w, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-        SetWindowDisplayAffinity(w, WDA_EXCLUDEFROMCAPTURE);
+      if (!w) {
+        // 窗口创建失败时未建立线程消息队列，立即标记就绪退出，防止 stop() 投递 WM_QUIT 丢失死锁
+        {
+          std::scoped_lock slk(mu);
+          tid = 0;
+          hwnd = nullptr;
+          ready = true;
+        }
+        cv.notify_all();
+        return;
       }
+      SetWindowLongPtrW(w, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+      SetWindowDisplayAffinity(w, WDA_EXCLUDEFROMCAPTURE);
       {
         std::scoped_lock slk(mu);
         tid = GetCurrentThreadId();
@@ -666,34 +694,44 @@ struct CuaVirtualPointer::Impl {
         ready = true;
       }
       cv.notify_all();
-      if (w) PostMessageW(w, kMsgDrainCmds, 0, 0);
+      PostMessageW(w, kMsgDrainCmds, 0, 0);
 
       MSG msg{};
       while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
       }
-      if (w) KillTimer(w, kPtrScheduleTimer);
-      releaseSurface();
-      if (w) DestroyWindow(w);
+      // 先清零共享句柄再销毁窗口，防止并发 enqueue 向已销毁/复用的 HWND 投递消息
       {
         std::scoped_lock slk(mu);
         hwnd = nullptr;
+        tid = 0;
       }
+      KillTimer(w, kPtrScheduleTimer);
+      releaseSurface();
+      DestroyWindow(w);
     });
     cv.wait(lk, [&]() { return ready; });
   }
 
   void stop() {
+    std::scoped_lock life_lk(lifecycle_mu);
     std::unique_lock lk(mu);
+    shut_down = true;
     if (!running) return;
     cv.wait(lk, [&]() { return ready; });
     const DWORD target_tid = tid;
-    running = false;
     std::thread joining = std::move(ui_thread);
     lk.unlock();
     if (target_tid != 0) PostThreadMessageW(target_tid, WM_QUIT, 0, 0);
     if (joining.joinable()) joining.join();
+    {
+      std::scoped_lock slk(mu);
+      running = false;
+      ready = false;
+      tid = 0;
+      hwnd = nullptr;
+    }
     {
       std::scoped_lock clk(cmd_mu);
       pending_cmds.clear();
@@ -706,7 +744,7 @@ CuaVirtualPointer::~CuaVirtualPointer() { shutdown(); }
 
 void CuaVirtualPointer::setReducedMotion(bool reduced) {
   impl_->config_reduced.store(reduced, std::memory_order_release);
-  impl_->enqueue({Impl::CmdKind::ReducedChanged}, /*only_if_running=*/true);
+  impl_->enqueue({Impl::CmdKind::ReducedChanged});
 }
 
 CuaPointerFlightOutcome CuaVirtualPointer::flyTo(std::string_view session_id,
@@ -718,7 +756,10 @@ CuaPointerFlightOutcome CuaVirtualPointer::flyTo(std::string_view session_id,
                                                  const CuaUserYieldGuard* yield_guard,
                                                  std::stop_token stop) {
   if (stop.stop_requested()) return CuaPointerFlightOutcome::Cancelled;
-  if (yield_guard && (yield_guard->isPaused() || yield_guard->isEmergencyStopped())) {
+  if (yield_guard && yield_guard->isEmergencyStopped()) {
+    return CuaPointerFlightOutcome::Cancelled;
+  }
+  if (yield_guard && yield_guard->isPaused()) {
     return CuaPointerFlightOutcome::UserActive;
   }
   if (require_foreground && target_hwnd != 0 && !targetStillForeground(target_hwnd)) {
@@ -758,11 +799,22 @@ CuaPointerFlightOutcome CuaVirtualPointer::flyTo(std::string_view session_id,
   auto postPose = [&](double x, double y, double ang, double spin, double ax, int64_t deadline) {
     {
       std::scoped_lock lk(impl_->pose_mu);
+      if (impl_->cur_target_hwnd != target_hwnd) {
+        // 切换目标窗口时清除上一窗口的点击涟漪，避免幽灵涟漪跨投屏窗闪现
+        impl_->click_at_ms = 0;
+        impl_->click_hold_ms = 0;
+      }
+      impl_->has_pos = true;
+      impl_->cast_visible = true;
+      impl_->cur_target_hwnd = target_hwnd;
+      impl_->cur_owner = owner;
+      impl_->cast_hold_until_ms = deadline;
       impl_->cur_x = x;
       impl_->cur_y = y;
       impl_->cur_angle = ang;
       impl_->cur_spin = spin;
       impl_->cur_axial = ax;
+      ++impl_->pose_seq;
     }
     impl_->enqueue({Impl::CmdKind::Pose, owner, static_cast<int>(std::lround(x)),
                     static_cast<int>(std::lround(y)), static_cast<float>(ang), static_cast<float>(ax), 1, 0,
@@ -780,7 +832,8 @@ CuaPointerFlightOutcome CuaVirtualPointer::flyTo(std::string_view session_id,
     bool arrived = false;
     ~FlightFinishGuard() {
       if (!impl || arrived) return;
-      impl->enqueue({Impl::CmdKind::HoldOwner, owner, 0, 0, 0.f, 1.f, 1, 0, 0}, /*only_if_running=*/true);
+      impl->resetCastPointer(owner);
+      impl->enqueue({Impl::CmdKind::ClearSession, owner});
     }
   } finish_guard{impl_.get(), owner, false};
 
@@ -792,7 +845,10 @@ CuaPointerFlightOutcome CuaVirtualPointer::flyTo(std::string_view session_id,
 
   while (true) {
     if (stop.stop_requested()) return CuaPointerFlightOutcome::Cancelled;
-    if (yield_guard && (yield_guard->isPaused() || yield_guard->isEmergencyStopped())) {
+    if (yield_guard && yield_guard->isEmergencyStopped()) {
+      return CuaPointerFlightOutcome::Cancelled;
+    }
+    if (yield_guard && yield_guard->isPaused()) {
       return CuaPointerFlightOutcome::UserActive;
     }
     if (require_foreground && target_hwnd != 0 && !targetStillForeground(target_hwnd)) {
@@ -821,45 +877,115 @@ void CuaVirtualPointer::triggerClickRipple(std::string_view session_id,
                                            int hold_ms) {
   if (target_hwnd != 0 && !canShowCuaFeedback(target_hwnd)) return;
   impl_->ensureStarted();
+  const int64_t now = steadyNowMs();
+  const std::string owner = normalizeOwner(session_id);
   {
     std::scoped_lock lk(impl_->pose_mu);
     impl_->has_pos = true;
+    impl_->cast_visible = true;
+    impl_->cur_target_hwnd = target_hwnd;
+    impl_->cur_owner = owner;
+    impl_->cast_hold_until_ms = now + kPtrHoldMs;
     impl_->cur_x = static_cast<double>(at_x);
     impl_->cur_y = static_cast<double>(at_y);
     impl_->cur_angle = 0.0;
     impl_->cur_spin = 0.0;
     impl_->cur_axial = 1.0;
+    ++impl_->pose_seq;
+    ++impl_->click_seq;
+    impl_->click_at_ms = now;
+    impl_->click_count = std::max(1, click_count);
+    impl_->click_hold_ms = std::max(0, hold_ms);
   }
-  impl_->enqueue({Impl::CmdKind::Click, normalizeOwner(session_id), at_x, at_y, 0.f, 1.f,
+  impl_->enqueue({Impl::CmdKind::Click, owner, at_x, at_y, 0.f, 1.f,
                   std::max(1, click_count), std::max(0, hold_ms), 0});
 }
 
 void CuaVirtualPointer::snapPose(std::string_view session_id, uintptr_t target_hwnd, int at_x, int at_y) {
   if (target_hwnd != 0 && !canShowCuaFeedback(target_hwnd)) return;
   impl_->ensureStarted();
+  const int64_t deadline = steadyNowMs() + kPtrHoldMs;
+  const std::string owner = normalizeOwner(session_id);
   {
     std::scoped_lock lk(impl_->pose_mu);
+    if (impl_->cur_target_hwnd != target_hwnd) {
+      impl_->click_at_ms = 0;
+      impl_->click_hold_ms = 0;
+    }
     impl_->has_pos = true;
+    impl_->cast_visible = true;
+    impl_->cur_target_hwnd = target_hwnd;
+    impl_->cur_owner = owner;
+    impl_->cast_hold_until_ms = deadline;
     impl_->cur_x = static_cast<double>(at_x);
     impl_->cur_y = static_cast<double>(at_y);
     impl_->cur_angle = 0.0;
     impl_->cur_spin = 0.0;
     impl_->cur_axial = 1.0;
+    ++impl_->pose_seq;
   }
-  impl_->enqueue({Impl::CmdKind::Pose, normalizeOwner(session_id), at_x, at_y, 0.f, 1.f, 1, 0,
-                  steadyNowMs() + kPtrHoldMs});
+  impl_->enqueue({Impl::CmdKind::Pose, owner, at_x, at_y, 0.f, 1.f, 1, 0, deadline});
+}
+
+CuaCastPointerSnapshot CuaVirtualPointer::queryCastPointer(uintptr_t target_hwnd) const {
+  CuaCastPointerSnapshot out;
+  if (target_hwnd == 0) return out;
+  const int64_t now = steadyNowMs();
+  double px = 0.0, py = 0.0, ang = 0.0;
+  {
+    std::scoped_lock lk(impl_->pose_mu);
+    if (!impl_->cast_visible || impl_->cur_target_hwnd != target_hwnd) return out;
+    if (impl_->cast_hold_until_ms > 0 && impl_->cast_hold_until_ms != std::numeric_limits<int64_t>::max() &&
+        now > impl_->cast_hold_until_ms) {
+      return out;
+    }
+    px = impl_->cur_x;
+    py = impl_->cur_y;
+    ang = impl_->cur_angle;
+    out.pose_seq = impl_->pose_seq;
+    out.click_seq = impl_->click_seq;
+    out.click_count = impl_->click_count;
+    out.hold_ms = impl_->click_hold_ms;
+    if (impl_->click_at_ms > 0) {
+      const int64_t age = now - impl_->click_at_ms;
+      const int64_t max_age = std::max<int64_t>(480, static_cast<int64_t>(impl_->click_hold_ms) + 380);
+      if (age >= 0 && age <= max_age) out.click_age_ms = age;
+    }
+  }
+  HWND hwnd = reinterpret_cast<HWND>(target_hwnd);
+  if (!IsWindow(hwnd) || IsIconic(hwnd)) return out;
+  RECT rc{};
+  if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rc, sizeof(rc)))) {
+    if (!GetWindowRect(hwnd, &rc)) return out;
+  }
+  const double w = static_cast<double>(rc.right - rc.left);
+  const double h = static_cast<double>(rc.bottom - rc.top);
+  if (w < 8.0 || h < 8.0) return out;
+  const double nx = (px - static_cast<double>(rc.left)) / w;
+  const double ny = (py - static_cast<double>(rc.top)) / h;
+  if (nx < -0.05 || nx > 1.05 || ny < -0.05 || ny > 1.05) return out;
+  out.visible = true;
+  out.norm_x = std::clamp(nx, 0.0, 1.0);
+  out.norm_y = std::clamp(ny, 0.0, 1.0);
+  out.angle_rad = static_cast<float>(ang);
+  out.reduced_motion = impl_->isReducedMotion();
+  return out;
 }
 
 void CuaVirtualPointer::clearSession(std::string_view session_id) {
-  impl_->enqueue({Impl::CmdKind::ClearSession, normalizeOwner(session_id)}, /*only_if_running=*/true);
+  const std::string owner = normalizeOwner(session_id);
+  impl_->resetCastPointer(owner);
+  impl_->enqueue({Impl::CmdKind::ClearSession, owner});
 }
 
 void CuaVirtualPointer::fadeOut() {
-  impl_->enqueue({Impl::CmdKind::FadeAll}, /*only_if_running=*/true);
+  impl_->resetCastPointer();
+  impl_->enqueue({Impl::CmdKind::FadeAll});
 }
 
 void CuaVirtualPointer::hideImmediate() {
-  impl_->enqueue({Impl::CmdKind::HideAll}, /*only_if_running=*/true);
+  impl_->resetCastPointer();
+  impl_->enqueue({Impl::CmdKind::HideAll});
 }
 
 void CuaVirtualPointer::shutdown() {
@@ -878,6 +1004,7 @@ CuaPointerFlightOutcome CuaVirtualPointer::flyTo(std::string_view, uintptr_t, bo
 }
 void CuaVirtualPointer::triggerClickRipple(std::string_view, uintptr_t, int, int, int, int) {}
 void CuaVirtualPointer::snapPose(std::string_view, uintptr_t, int, int) {}
+CuaCastPointerSnapshot CuaVirtualPointer::queryCastPointer(uintptr_t) const { return {}; }
 void CuaVirtualPointer::clearSession(std::string_view) {}
 void CuaVirtualPointer::fadeOut() {}
 void CuaVirtualPointer::hideImmediate() {}

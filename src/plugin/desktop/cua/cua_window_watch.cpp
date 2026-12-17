@@ -37,11 +37,24 @@ CuaInputGapOutcome waitForUserInputGap(const CuaInputGapPolicy& policy,
   const int max_wait_ms = std::clamp(policy.max_wait_ms, quiet_ms, 10'000);
   const int64_t start_ms = steadyNowMs();
 
+  auto sampleLastInputSteadyMs = [&]() -> int64_t {
+    if (policy.keyboard_only && yield_guard) {
+      return yield_guard->lastKeyboardInputMs();
+    }
+    if (yield_guard) {
+      return yield_guard->lastAnyInputMs();
+    }
+    LASTINPUTINFO lii{};
+    lii.cbSize = sizeof(LASTINPUTINFO);
+    if (!GetLastInputInfo(&lii)) return 0;
+    const int32_t signed_idle = static_cast<int32_t>(GetTickCount() - lii.dwTime);
+    const int64_t idle_ms = (signed_idle > 0) ? static_cast<int64_t>(signed_idle) : 0;
+    const int64_t now = steadyNowMs();
+    return (now > idle_ms) ? (now - idle_ms) : 1;
+  };
+
   // 记录起始输入时间戳，若等待期间用户再次产生新输入则判定 USER_ACTIVE
-  LASTINPUTINFO initial_lii{};
-  initial_lii.cbSize = sizeof(LASTINPUTINFO);
-  const bool has_initial = (GetLastInputInfo(&initial_lii) != FALSE);
-  const DWORD initial_tick = has_initial ? initial_lii.dwTime : 0;
+  const int64_t initial_ts = sampleLastInputSteadyMs();
 
   while (true) {
     if (stop.stop_requested()) return CuaInputGapOutcome::Cancelled;
@@ -49,20 +62,15 @@ CuaInputGapOutcome waitForUserInputGap(const CuaInputGapPolicy& policy,
       return CuaInputGapOutcome::UserActive;
     }
 
-    LASTINPUTINFO cur{};
-    cur.cbSize = sizeof(LASTINPUTINFO);
-    if (!GetLastInputInfo(&cur)) return CuaInputGapOutcome::Clear;
-
-    const DWORD now_tick = GetTickCount();
-    const DWORD idle_ms = now_tick - cur.dwTime;
-    if (idle_ms >= static_cast<DWORD>(quiet_ms)) {
+    const int64_t now = steadyNowMs();
+    const int64_t last_ts = sampleLastInputSteadyMs();
+    if (last_ts <= 0 || (now - last_ts) >= static_cast<int64_t>(quiet_ms)) {
       return CuaInputGapOutcome::Clear;
     }
 
-    const int64_t elapsed = steadyNowMs() - start_ms;
-    if (elapsed >= max_wait_ms) {
+    if ((now - start_ms) >= static_cast<int64_t>(max_wait_ms)) {
       // 若等待期内有新增物理输入活动，区分为 USER_ACTIVE；否则为 INPUT_GAP_TIMEOUT
-      if (has_initial && cur.dwTime != initial_tick) {
+      if (last_ts > initial_ts + 5) {
         return CuaInputGapOutcome::UserActive;
       }
       return CuaInputGapOutcome::InputGapTimeout;
@@ -86,11 +94,13 @@ struct CuaWindowActivityWatcher::Impl {
     bool was_foreground = false;
   };
 
+  mutable std::mutex lifecycle_mu;
   mutable std::mutex mu;
   std::condition_variable cv;
   std::vector<WatchEntry> watches;
   std::unordered_map<std::string, std::vector<CuaWindowActivityNotice>> pending_notices;
   WindowEventCallback on_win_event;
+  bool shut_down = false;
 
 #ifdef _WIN32
   // WINEVENT_OUTOFCONTEXT 回调始终在挂钩线程的消息循环内派发，使用线程局部指针避免多实例互相覆盖
@@ -114,8 +124,8 @@ struct CuaWindowActivityWatcher::Impl {
                   watches.end());
   }
 
-  void handleWinEvent(DWORD event_id, HWND hwnd, LONG id_object) {
-    if (!hwnd || id_object != OBJID_WINDOW) return;
+  void handleWinEvent(DWORD event_id, HWND hwnd, LONG id_object, LONG id_child) {
+    if (!hwnd || id_object != OBJID_WINDOW || id_child != CHILDID_SELF) return;
     const uintptr_t hv = reinterpret_cast<uintptr_t>(hwnd);
     const int64_t now_ms = steadyNowMs();
 
@@ -150,7 +160,10 @@ struct CuaWindowActivityWatcher::Impl {
     }
     if (cb) {
       for (const auto& [target_hv, ev_kind] : fires) {
-        cb(target_hv, ev_kind);
+        try {
+          cb(target_hv, ev_kind);
+        } catch (...) {
+        }
       }
     }
   }
@@ -159,16 +172,18 @@ struct CuaWindowActivityWatcher::Impl {
                                     DWORD event_id,
                                     HWND hwnd,
                                     LONG id_object,
-                                    LONG /*id_child*/,
+                                    LONG id_child,
                                     DWORD /*event_thread*/,
                                     DWORD /*event_time*/) {
     if (auto* self = t_active) {
-      self->handleWinEvent(event_id, hwnd, id_object);
+      self->handleWinEvent(event_id, hwnd, id_object, id_child);
     }
   }
 
-  void ensureThreadStartedLocked() {
-    if (thread_running) return;
+  void ensureStarted() {
+    std::scoped_lock life_lk(lifecycle_mu);
+    std::unique_lock lk(mu);
+    if (shut_down || thread_running) return;
     thread_running = true;
     thread_ready = false;
     hook_tid = 0;
@@ -185,7 +200,7 @@ struct CuaWindowActivityWatcher::Impl {
                                             &Impl::winEventProc, 0, 0,
                                             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
       {
-        std::scoped_lock lk(mu);
+        std::scoped_lock slk(mu);
         hook_tid = GetCurrentThreadId();
         thread_ready = true;
       }
@@ -201,18 +216,26 @@ struct CuaWindowActivityWatcher::Impl {
       if (h_fg) UnhookWinEvent(h_fg);
       t_active = nullptr;
     });
+    cv.wait(lk, [&]() { return thread_ready; });
   }
 
   void stopThread() {
+    std::scoped_lock life_lk(lifecycle_mu);
     std::unique_lock lk(mu);
+    shut_down = true;
     if (!thread_running) return;
     cv.wait(lk, [&]() { return thread_ready; });
     const DWORD tid = hook_tid;
-    thread_running = false;
     std::thread joining = std::move(hook_thread);
     lk.unlock();
     if (tid != 0) PostThreadMessageW(tid, WM_QUIT, 0, 0);
     if (joining.joinable()) joining.join();
+    {
+      std::scoped_lock slk(mu);
+      thread_running = false;
+      thread_ready = false;
+      hook_tid = 0;
+    }
   }
 #endif
 };
@@ -236,10 +259,13 @@ void CuaWindowActivityWatcher::observeWindow(std::string_view session_id,
 #else
   const bool fg = false;
 #endif
+#ifdef _WIN32
+  impl_->ensureStarted();
+#endif
   std::scoped_lock lk(impl_->mu);
+  if (impl_->shut_down) return;
 #ifdef _WIN32
   impl_->pruneExpiredLocked(now_ms);
-  impl_->ensureThreadStartedLocked();
 #endif
   for (auto& w : impl_->watches) {
     if (w.session_id == session_id && w.hwnd_val == hwnd_val) {
@@ -270,6 +296,11 @@ void CuaWindowActivityWatcher::setWindowEventCallback(WindowEventCallback cb) {
 
 void CuaWindowActivityWatcher::clearSession(std::string_view session_id) {
   std::scoped_lock lk(impl_->mu);
+  if (session_id.empty()) {
+    impl_->watches.clear();
+    impl_->pending_notices.clear();
+    return;
+  }
   impl_->watches.erase(std::remove_if(impl_->watches.begin(), impl_->watches.end(),
                                       [session_id](const Impl::WatchEntry& e) {
                                         return e.session_id == session_id;
@@ -279,15 +310,14 @@ void CuaWindowActivityWatcher::clearSession(std::string_view session_id) {
 }
 
 void CuaWindowActivityWatcher::shutdown() {
-  {
-    std::scoped_lock lk(impl_->mu);
-    impl_->watches.clear();
-    impl_->pending_notices.clear();
-    impl_->on_win_event = nullptr;
-  }
 #ifdef _WIN32
   impl_->stopThread();
 #endif
+  std::scoped_lock lk(impl_->mu);
+  impl_->shut_down = true;
+  impl_->watches.clear();
+  impl_->pending_notices.clear();
+  impl_->on_win_event = nullptr;
 }
 
 }  // namespace dsh::plugin::cua

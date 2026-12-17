@@ -28,7 +28,7 @@ std::string joinTextParts(const nlohmann::json& content, size_t cap) {
       if (blk.is_string()) {
         push(blk.get_ref<const std::string&>());
       } else if (blk.is_object()) {
-        const std::string t = blk.value("type", std::string{"text"});
+        const std::string t = safeJsonStr(blk, "type", "text");
         if ((t == "text" || t == "reasoning" || t == "thinking") &&
             blk.contains("text") && blk["text"].is_string()) {
           push(blk["text"].get_ref<const std::string&>());
@@ -41,7 +41,7 @@ std::string joinTextParts(const nlohmann::json& content, size_t cap) {
 
 std::string safeDumpPretty(const nlohmann::json& j, size_t cap = 32768) {
   try {
-    return utf::capUtf8Prefix(j.dump(2), cap);
+    return utf::capUtf8Prefix(j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace), cap);
   } catch (...) {
     return "{}";
   }
@@ -52,10 +52,10 @@ const nlohmann::json* findUsageObj(const nlohmann::json& data) {
   if (data.contains("usage") && data["usage"].is_object()) return &data["usage"];
   if (data.contains("stream") && data["stream"].is_array()) {
     for (auto it = data["stream"].rbegin(); it != data["stream"].rend(); ++it) {
-      if (!it->is_object() || it->value("type", std::string{}) != "chunk") continue;
+      if (!it->is_object() || safeJsonStr(*it, "type") != "chunk") continue;
       if (it->contains("chunk") && (*it)["chunk"].is_object()) {
         const auto& ch = (*it)["chunk"];
-        if (ch.value("type", std::string{}) == "usage" && ch.contains("usage") && ch["usage"].is_object()) {
+        if (safeJsonStr(ch, "type") == "usage" && ch.contains("usage") && ch["usage"].is_object()) {
           return &ch["usage"];
         }
       }
@@ -206,8 +206,8 @@ void TrajectoryProjector::feed(const compat::SessionEvent& ev, int cur_turn, int
     return;
   }
   if (ev.type == "model/selection" && ev.data.is_object()) {
-    active_provider_ = ev.data.value("provider", active_provider_);
-    active_model_ = ev.data.value("model", active_model_);
+    active_provider_ = safeJsonStr(ev.data, "provider", active_provider_);
+    active_model_ = safeJsonStr(ev.data, "model", active_model_);
     const std::string oj = safeDumpPretty(ev.data, 8192);
     if (!active_options_json_ || *active_options_json_ != oj) {
       active_options_json_ = std::make_shared<const std::string>(oj);
@@ -329,10 +329,10 @@ void TrajectoryProjector::feed(const compat::SessionEvent& ev, int cur_turn, int
     const auto& st = steps_[{cur_turn, cur_step}];
     std::string src_kind = "user";
     if (ev.data.is_object() && ev.data.contains("source") && ev.data["source"].is_object()) {
-      src_kind = ev.data["source"].value("kind", std::string{"user"});
+      src_kind = safeJsonStr(ev.data["source"], "kind", "user");
     } else if (ev.data.is_object() && ev.data.contains("message") && ev.data["message"].is_object() &&
                ev.data["message"].contains("source") && ev.data["message"]["source"].is_object()) {
-      src_kind = ev.data["message"]["source"].value("kind", std::string{"user"});
+      src_kind = safeJsonStr(ev.data["message"]["source"], "kind", "user");
     }
     std::string txt;
     if (ev.data.is_object() && ev.data.contains("content")) txt = joinTextParts(ev.data["content"], 512);
@@ -381,8 +381,8 @@ void TrajectoryProjector::feed(const compat::SessionEvent& ev, int cur_turn, int
   if (ev.type == "assistant/attempt") {
     // 重试步中保留首次流式尝试已产出的首 Token 到达时刻，与会话统计投影保持一致
     if (ev.data.is_object() && ev.data.contains("stream")) {
-      const int t = ev.data.value("turn", cur_turn);
-      const int s = ev.data.value("step", cur_step);
+      const int t = static_cast<int>(safeJsonInt(ev.data, "turn", cur_turn));
+      const int s = static_cast<int>(safeJsonInt(ev.data, "step", cur_step));
       auto sit = steps_.find({t, s});
       if (sit != steps_.end() && sit->second.first_token_ms <= 0) {
         const int64_t ft = llm::extractStreamFirstTokenMs(ev.data["stream"]);
@@ -422,11 +422,11 @@ void TrajectoryProjector::feed(const compat::SessionEvent& ev, int cur_turn, int
 
     int64_t in_t = 0, out_t = 0, cr_t = 0, cw_t = 0, rs_t = 0;
     if (const auto* u = findUsageObj(ev.data)) {
-      in_t = std::max<int64_t>(0, u->value("inputTokens", int64_t{0}));
-      out_t = std::max<int64_t>(0, u->value("outputTokens", int64_t{0}));
-      cr_t = std::max<int64_t>(0, u->value("cacheReadTokens", int64_t{0}));
-      cw_t = std::max<int64_t>(0, u->value("cacheWriteTokens", int64_t{0}));
-      rs_t = std::max<int64_t>(0, u->value("reasoningTokens", int64_t{0}));
+      in_t = std::max<int64_t>(0, safeJsonInt(*u, "inputTokens", 0));
+      out_t = std::max<int64_t>(0, safeJsonInt(*u, "outputTokens", 0));
+      cr_t = std::max<int64_t>(0, safeJsonInt(*u, "cacheReadTokens", 0));
+      cw_t = std::max<int64_t>(0, safeJsonInt(*u, "cacheWriteTokens", 0));
+      rs_t = std::max<int64_t>(0, safeJsonInt(*u, "reasoningTokens", 0));
       latest_context_tokens_ = in_t + cr_t + cw_t;
     }
     const int64_t step_tot = in_t + cr_t + cw_t + out_t;
@@ -480,7 +480,7 @@ void TrajectoryProjector::feed(const compat::SessionEvent& ev, int cur_turn, int
     r.inspector.seq = ev.seq;
     r.inspector.timestamp_ms = ev.time_ms;
     r.inspector.event_type = ev.type;
-    r.inspector.finish_reason = ev.data.is_object() ? ev.data.value("finishReason", std::string{}) : std::string{};
+    r.inspector.finish_reason = safeJsonStr(ev.data, "finishReason");
     r.inspector.has_rendered = !body_md.empty();
     r.inspector.has_output = !body_md.empty();
     ++sr.child_count;
@@ -492,9 +492,9 @@ void TrajectoryProjector::feed(const compat::SessionEvent& ev, int cur_turn, int
   if (ev.type == "tool/call" && ev.data.is_object()) {
     ensureStepRow(cur_turn, cur_step, ev.seq, ev.time_ms);
     auto& st = steps_[{cur_turn, cur_step}];
-    std::string cid = ev.data.value("callId", std::string{});
-    if (cid.empty()) cid = ev.data.value("toolCallId", std::string{});
-    const std::string tname = ev.data.value("name", std::string{});
+    std::string cid = safeJsonStr(ev.data, "callId");
+    if (cid.empty()) cid = safeJsonStr(ev.data, "toolCallId");
+    const std::string tname = safeJsonStr(ev.data, "name");
     std::string targs_preview;
     bool has_args = false;
     if (ev.data.contains("arguments")) {
@@ -504,7 +504,8 @@ void TrajectoryProjector::feed(const compat::SessionEvent& ev, int cur_turn, int
         targs_preview = collapsePreviewUtf8(s, 52);
       } else if (!ev.data["arguments"].is_null()) {
         has_args = true;
-        targs_preview = collapsePreviewUtf8(ev.data["arguments"].dump(), 52);
+        targs_preview = collapsePreviewUtf8(
+            ev.data["arguments"].dump(-1, ' ', false, nlohmann::json::error_handler_t::replace), 52);
       }
     }
 
@@ -544,11 +545,11 @@ void TrajectoryProjector::feed(const compat::SessionEvent& ev, int cur_turn, int
   if (ev.type == "tool/result" && ev.data.is_object() &&
       ev.data.contains("message") && ev.data["message"].is_object()) {
     const auto& mj = ev.data["message"];
-    std::string cid = mj.value("toolCallId", std::string{});
+    std::string cid = safeJsonStr(mj, "toolCallId");
     if (cid.empty() && mj.contains("source") && mj["source"].is_object()) {
-      cid = mj["source"].value("callId", std::string{});
+      cid = safeJsonStr(mj["source"], "callId");
     }
-    const bool is_err = mj.value("isError", false) || ev.data.contains("error");
+    const bool is_err = safeJsonBool(mj, "isError", false) || ev.data.contains("error");
     std::string out_prev;
     if (!ev.packed_tool_content.empty()) {
       const nlohmann::json unpacked = compat::SessionStore::unpackToolResultContent(ev);

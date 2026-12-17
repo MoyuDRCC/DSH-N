@@ -90,6 +90,7 @@ void AppController::regenerateLastResponse() {
               origin_page,
               in_flight_guard = std::move(in_flight_guard)]() mutable {
     req.english = self->liveProjectionPrefs().english;
+    self->syncLiveParentBeforeFork(req);
     auto res = createForkedSessionOnDisk(*self->session_store_, req);
     if (!res) {
       if (res.error().code == "SINGLE_TURN_SESSION") {
@@ -164,6 +165,7 @@ void AppController::regenerateLastResponse() {
       }
       self->resolveActiveWorld();
       self->publishHostEvent("active_session_changed", self->buildActiveSessionJson());
+      self->syncCuaPipWindow();
       self->dock_state_.switchSession(self->active_session_id_, self->active_workspace_w_);
       self->staged_preset_id_.reset();
       self->staged_preset_introduce_ = false;
@@ -648,7 +650,7 @@ void AppController::attachRunStreamObserver(const std::shared_ptr<SessionRunStat
       const std::string& et = u.event->type;
       // 实时同步流式 plan/mode 与 model/selection 事件，驱动底部 Plan 胶囊与模型选择器即时刷新
       if (et == "plan/mode" && u.event->data.is_object()) {
-        const bool active = u.event->data.value("active", u.event->data.value("enabled", false));
+        const bool active = safeJsonBool(u.event->data, "active", safeJsonBool(u.event->data, "enabled", false));
         self->postUi([self, sid, active]() {
           if (self->active_session_id_ == sid && self->plan_mode_ != active) {
             self->plan_mode_ = active;
@@ -657,8 +659,8 @@ void AppController::attachRunStreamObserver(const std::shared_ptr<SessionRunStat
         }, el::PostScope::Recompose);
       } else if (et == "model/selection" && u.event->data.is_object()) {
         llm::ModelSelection next_sel;
-        next_sel.provider = u.event->data.value("provider", std::string{});
-        next_sel.model = u.event->data.value("model", std::string{});
+        next_sel.provider = safeJsonStr(u.event->data, "provider");
+        next_sel.model = safeJsonStr(u.event->data, "model");
         if (u.event->data.contains("reasoningEffort") && u.event->data["reasoningEffort"].is_string()) {
           next_sel.reasoning_effort = u.event->data["reasoningEffort"].get<std::string>();
         }
@@ -919,6 +921,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
     active_session_permission_mode_ = effective_perm;
     active_session_model_selection_ = cur_sel;
     dock_state_.bindDraftSession(pre_sid);
+    syncCuaPipWindow();
 
     SessionListRow row;
     row.id = pre_sid;
@@ -1120,6 +1123,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
       opts.approval_policy = "on-request";
     }
     opts.session_log_upload_enabled = cfg.session_log_upload_enabled;
+    opts.disable_progress_updates = cfg.progress_updates_disabled;
     opts.interaction_gate = self->interaction_gate_.get();
 
     auto restoreDraftOnUi = [self, target_sid, origin_prompt_w, origin_attachments = attached_paths,
@@ -1140,6 +1144,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
           self->staged_permission_mode_ = origin_staged_perm;
         }
         self->resolveActiveWorld();
+        self->syncCuaPipWindow();
       }
     };
 
@@ -1506,8 +1511,8 @@ void AppController::dispatchPromptTurn(std::string prompt,
         if (it->type == "assistant/message" && it->data.is_object() &&
             it->data.contains("usage") && it->data["usage"].is_object()) {
           const auto& u = it->data["usage"];
-          stats.input_tokens = u.value("inputTokens", int64_t{0});
-          stats.output_tokens = u.value("outputTokens", int64_t{0});
+          stats.input_tokens = safeJsonInt(u, "inputTokens", 0);
+          stats.output_tokens = safeJsonInt(u, "outputTokens", 0);
           break;
         }
       }
@@ -1974,6 +1979,16 @@ void AppController::resolveUserQuestion(bool cancelled, std::vector<std::vector<
   interaction_gate_->resolveUserQuestion(cancelled, std::move(answers), active_session_id_);
   updateSidebarPendingInteractionBadges();
   notifyUiChanged();
+}
+
+bool AppController::holdUserQuestionDeadline() {
+  const auto res = interaction_gate_->holdUserQuestionDeadline(active_session_id_);
+  if (res == InteractionGate::DeadlineHoldResult::Noop) return false;
+  if (res == InteractionGate::DeadlineHoldResult::Expired) {
+    updateSidebarPendingInteractionBadges();
+  }
+  notifyUiChanged();
+  return true;
 }
 
 void AppController::resolveSshTofuQuestion(bool trust) {

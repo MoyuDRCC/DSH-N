@@ -159,6 +159,7 @@ add_library(dsh_ui STATIC
   views/shell/sidebar_session_row.cpp
   views/shell/pages_view.cpp
   views/shell/dock_view.cpp
+  views/shell/browser_control_ui.cpp
   views/shell/browser_visual_overlay.cpp
   views/shell/dock_file_view.cpp
   views/shell/dock_chat_view.cpp
@@ -187,17 +188,22 @@ add_library(dsh_ui STATIC
   views/chat/composer_add_menu_view.cpp
   views/chat/composer_dock_view.cpp
   views/chat/composer_editor_primitives.cpp
+  views/chat/composer_plan_seat.cpp
   views/chat/composer_preset_notice.cpp
   views/chat/composer_prompts_view.cpp
   views/chat/composer_session_drop.cpp
   views/chat/composer_status_bar.cpp
   views/chat/composer_view.cpp
+  views/chat/browser_action_row.cpp
   views/chat/cua_action_row.cpp
+  views/chat/cua_prompt_seats.cpp
   views/chat/hero_controls_view.cpp
   views/chat/hero_headline_view.cpp
   views/chat/hero_whale_view.cpp
   views/chat/plugin_recommendation_card.cpp
+  views/chat/ptc_subcall_view.cpp
   views/chat/tool_card_blocks.cpp
+  views/chat/tool_card_io_plan_blocks.cpp
   views/chat/tool_card_rich_blocks.cpp
   views/chat/tool_card_view.cpp
   views/chat/turn_navigator_view.cpp
@@ -228,6 +234,8 @@ add_library(dsh_ui STATIC
   views/plugins/cua_cast_window.cpp
   views/plugins/cua_config_card.cpp
   views/plugins/cua_pip_window.cpp
+  views/plugins/cua_settings_sections.cpp
+  views/plugins/cua_window_helpers.cpp
   views/plugins/custom_mcp_views.cpp
   views/plugins/forge_host_config_view.cpp
   views/plugins/market_detail_view.cpp

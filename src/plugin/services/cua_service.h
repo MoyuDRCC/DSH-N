@@ -107,6 +107,29 @@ struct CuaCastTarget {
   int64_t expires_at_ms = 0;  // 自动回收截止时间戳（操作续期 60s，turn/end 收口至 10s）
 };
 
+// 本地实时投屏窗口单帧 RGBA8888 缓冲（由 WGC 零 Shader GPU 缩放提供，UI 侧零拷贝上传纹理）
+struct CuaCastFrameRgba {
+  int width = 0;
+  int height = 0;
+  uint64_t hash = 0;
+  bool changed = false;
+  std::vector<uint8_t> rgba;
+};
+
+// 客户端投屏画布虚拟指针叠加快照（独立于 WDA_EXCLUDEFROMCAPTURE 截屏绘制）
+struct CuaCastPointerSnapshot {
+  bool visible = false;
+  double norm_x = -1.0;        // 目标窗口内容归一化 X (0..1)
+  double norm_y = -1.0;        // 目标窗口内容归一化 Y (0..1)
+  float angle_rad = 0.f;       // 飞行动态倾角（弧度）
+  uint64_t pose_seq = 0;       // 位置/姿态版本号（驱动静态画面按需重绘）
+  uint64_t click_seq = 0;      // 点击脉冲序号
+  int64_t click_age_ms = -1;   // 距最近点击的经过毫秒数（<0 表示无活跃点击动画）
+  int click_count = 1;         // 单击/双击
+  int hold_ms = 0;             // 长按/拖拽时长
+  bool reduced_motion = false; // 是否启用减动静态反馈
+};
+
 enum class CuaSessionAppStatus : uint8_t {
   Running = 0,   // 60s 活跃窗口内正在操控
   Done = 1,      // 仍持有应用句柄但当前空闲
@@ -158,6 +181,15 @@ public:
   virtual std::optional<CuaPreviewFrame> latestPreviewFrame(uint64_t after_seq) const = 0;
   virtual std::vector<CuaPreviewFrame> listActivePreviewWindows() const { return {}; }
   virtual std::vector<CuaCastTarget> listLocalCastTargets(std::string_view /*session_id*/ = {}) const { return {}; }
+  virtual bool grabLocalCastFrameRgba(uintptr_t /*target_hwnd*/,
+                                      int /*max_edge_px*/,
+                                      uint64_t /*prev_hash*/,
+                                      bool /*force_convert*/,
+                                      CuaCastFrameRgba& /*out*/) {
+    return false;
+  }
+  virtual void releaseLocalCastStream(uintptr_t /*target_hwnd*/) {}
+  virtual CuaCastPointerSnapshot queryCastPointer(uintptr_t /*target_hwnd*/) const { return {}; }
   virtual void dismissLocalCastTarget(std::string_view /*session_id*/,
                                       std::string_view /*window_id*/,
                                       uintptr_t /*hwnd_val*/) {}

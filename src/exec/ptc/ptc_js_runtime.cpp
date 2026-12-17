@@ -171,6 +171,7 @@ struct SessionJsEnv {
   JSRuntime* rt = nullptr;
   JSContext* ctx = nullptr;
   std::vector<std::pair<std::string, std::string>> bindings;  // (name, kind)
+  std::unordered_set<std::string> installed_facades;
   uint64_t lru_tick = 0;
   size_t last_malloc_bytes = 0;
   bool busy = false;
@@ -452,6 +453,20 @@ public:
       res.error_code = "CODE_RUN_FAILED";
       res.error_detail = "CODE_RUN_FAILED:\n" + formatJsException(ctx, exc, /*line_offset=*/1);
     };
+
+    // 按需一次性安装活跃工具声明的 PTC JS 门面（如 globalThis.cua）
+    for (const auto& [fname, fjs] : req.facade_bootstraps) {
+      if (fname.empty() || fjs.empty() || env->installed_facades.contains(fname)) continue;
+      const std::string tag = "<facade:" + fname + ">";
+      JSValue rv = JS_Eval(ctx, fjs.data(), fjs.size(), tag.c_str(), JS_EVAL_TYPE_GLOBAL);
+      if (JS_IsException(rv)) {
+        JSValue exc = JS_GetException(ctx);
+        JS_FreeValue(ctx, exc);
+      } else {
+        JS_FreeValue(ctx, rv);
+        env->installed_facades.insert(fname);
+      }
+    }
 
     factory = JS_Eval(ctx, compiled.code.data(), compiled.code.size(), "<run_code>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(factory)) {

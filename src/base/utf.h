@@ -14,6 +14,26 @@ std::string utf16ToUtf8(std::u16string_view utf16);
 std::wstring utf8ToWide(std::string_view utf8);
 std::string wideToUtf8(std::wstring_view wide);
 
+// 剥离前导 UTF-8 BOM（EF BB BF），供配置、技能与 JSON/YAML 加载器共用
+inline constexpr std::string_view stripUtf8Bom(std::string_view src) noexcept {
+  if (src.size() >= 3 &&
+      static_cast<unsigned char>(src[0]) == 0xEF &&
+      static_cast<unsigned char>(src[1]) == 0xBB &&
+      static_cast<unsigned char>(src[2]) == 0xBF) {
+    src.remove_prefix(3);
+  }
+  return src;
+}
+
+inline void stripUtf8BomInPlace(std::string& src) noexcept {
+  if (src.size() >= 3 &&
+      static_cast<unsigned char>(src[0]) == 0xEF &&
+      static_cast<unsigned char>(src[1]) == 0xBB &&
+      static_cast<unsigned char>(src[2]) == 0xBF) {
+    src.erase(0, 3);
+  }
+}
+
 // 校验输入字节流是否为严格合法的 UTF-8 序列
 bool isValidUtf8(std::string_view src) noexcept;
 

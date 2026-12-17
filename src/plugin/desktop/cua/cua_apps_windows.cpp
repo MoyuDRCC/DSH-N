@@ -174,14 +174,71 @@ LaunchedProcessTracker& launchedProcessTracker() {
   return tracker;
 }
 
-bool isProcessElevated(HANDLE proc_handle) {
+struct ProcessIntegrityInfo {
+  uint32_t integrity_rid = 0;
+  bool ui_access = false;
+  bool elevated = false;
+  bool query_ok = false;
+};
+
+std::string pathFilenameUtf8Lower(std::string_view u8_path) {
+  if (u8_path.empty()) return {};
+  return toLowerAscii(utf::wideToUtf8(std::filesystem::path(utf::utf8ToWide(u8_path)).filename().wstring()));
+}
+
+std::string pathExtUtf8Lower(const std::filesystem::path& p) {
+  return toLowerAscii(utf::wideToUtf8(p.extension().wstring()));
+}
+
+ProcessIntegrityInfo queryProcessIntegrity(HANDLE proc_handle) {
+  ProcessIntegrityInfo out;
   HANDLE tok = nullptr;
-  if (!OpenProcessToken(proc_handle, TOKEN_QUERY, &tok) || !tok) return false;
-  TOKEN_ELEVATION elev{};
+  if (!OpenProcessToken(proc_handle, TOKEN_QUERY, &tok) || !tok) {
+    // Medium 权限进程可按 PROCESS_QUERY_LIMITED_INFORMATION 打开同用户提权进程，但 OpenProcessToken 会返回 ACCESS_DENIED
+    out.elevated = (GetLastError() == ERROR_ACCESS_DENIED);
+    return out;
+  }
+
+  // 读取真实 TokenIntegrityLevel RID（如 Medium 0x2000 / High 0x3000 / System 0x4000）
+  DWORD needed = 0;
+  GetTokenInformation(tok, TokenIntegrityLevel, nullptr, 0, &needed);
+  if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && needed >= sizeof(TOKEN_MANDATORY_LABEL)) {
+    std::vector<uint8_t> buf(needed);
+    if (GetTokenInformation(tok, TokenIntegrityLevel, buf.data(), needed, &needed)) {
+      const auto* label = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(buf.data());
+      if (label->Label.Sid) {
+        const UCHAR count = *GetSidSubAuthorityCount(label->Label.Sid);
+        if (count > 0) {
+          out.integrity_rid = *GetSidSubAuthority(label->Label.Sid, static_cast<DWORD>(count - 1));
+          out.query_ok = true;
+        }
+      }
+    }
+  }
+
+  DWORD ui_acc = 0;
   DWORD sz = 0;
-  const bool ok = GetTokenInformation(tok, TokenElevation, &elev, sizeof(elev), &sz) != FALSE;
+  if (GetTokenInformation(tok, TokenUIAccess, &ui_acc, sizeof(ui_acc), &sz)) {
+    out.ui_access = (ui_acc != 0);
+  }
+  TOKEN_ELEVATION elev{};
+  if (GetTokenInformation(tok, TokenElevation, &elev, sizeof(elev), &sz)) {
+    out.elevated = (elev.TokenIsElevated != 0);
+  }
+  if (out.query_ok && out.integrity_rid >= SECURITY_MANDATORY_HIGH_RID) {
+    out.elevated = true;
+  }
   CloseHandle(tok);
-  return ok && elev.TokenIsElevated != 0;
+  return out;
+}
+
+const ProcessIntegrityInfo& selfProcessIntegrity() {
+  static const ProcessIntegrityInfo s_self = queryProcessIntegrity(GetCurrentProcess());
+  return s_self;
+}
+
+bool isProcessElevated(HANDLE proc_handle) {
+  return queryProcessIntegrity(proc_handle).elevated;
 }
 
 bool queryWindowAumid(HWND hwnd, std::string& out_aumid) {
@@ -264,7 +321,7 @@ std::string resolveKnownFolderAumidExe(std::string_view aumid,
 
   std::filesystem::path full = (base_path / utf::utf8ToWide(aumid.substr(close + 2))).lexically_normal();
   std::error_code ec;
-  if (std::filesystem::is_regular_file(full, ec) && toLowerAscii(full.extension().string()) == ".exe") {
+  if (std::filesystem::is_regular_file(full, ec) && pathExtUtf8Lower(full) == ".exe") {
     return utf::wideToUtf8(full.wstring());
   }
   return {};
@@ -279,6 +336,12 @@ bool isTopLevelCandidateWindow(HWND hwnd) {
   if ((ex & WS_EX_NOACTIVATE) != 0 && GetWindowTextLengthW(hwnd) == 0) return false;
   BOOL cloaked = FALSE;
   if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) {
+    return false;
+  }
+  // 无条件排除顶层 Windows.UI.Core.CoreWindow，过滤 UWP 瞬态内容窗及无宿主系统壳窗（不影响 ApplicationFrameHost 子窗穿透）
+  wchar_t cls[257]{};
+  const int cls_len = GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls)));
+  if (cls_len <= 0 || _wcsicmp(cls, L"Windows.UI.Core.CoreWindow") == 0) {
     return false;
   }
   return true;
@@ -536,6 +599,15 @@ Result<void> checkNotBlockedWindow(const CuaWindowInfo& win, const std::vector<s
   return Result<void>::success();
 }
 
+Result<void> checkNotBlockedWindowHwnd(uintptr_t hwnd_val, const std::vector<std::string>& blocked_apps) {
+  if (hwnd_val == 0) return Result<void>::success();
+  HWND hwnd = reinterpret_cast<HWND>(hwnd_val);
+  if (!IsWindow(hwnd)) {
+    return Error::make(ErrorDomain::Tool, "WINDOW_NOT_FOUND", "Target window no longer exists");
+  }
+  return checkNotBlockedWindow(inspectWindow(hwnd), blocked_apps);
+}
+
 std::vector<CuaAppInfo> listDesktopApps(const std::vector<std::string>& blocked_apps) {
   ScopedComSta com;
   const std::string self_exe = currentSelfExeLower();
@@ -609,21 +681,77 @@ std::vector<CuaAppInfo> listDesktopApps(const std::vector<std::string>& blocked_
   return out;
 }
 
-Result<CuaAppInfo> resolveDesktopApp(std::string_view selector, const std::vector<std::string>& blocked_apps) {
-  std::string raw = trimAscii(selector);
-  if (raw.empty()) {
-    return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "selector is required");
-  }
+Result<std::vector<CuaAppInfo>> findDesktopApps(std::string_view query,
+                                                const std::vector<std::string>& blocked_apps,
+                                                int max_matches) {
+  const int eff_max = std::clamp(max_matches, 1, 200);
+  std::string raw = trimAscii(query);
   if (const std::string expanded = resolveKnownFolderAumidExe(raw); !expanded.empty()) {
     raw = expanded;
   }
+  const auto all = listDesktopApps(blocked_apps);
+  std::vector<CuaAppInfo> matches;
+  if (raw.empty()) {
+    matches = all;
+  } else {
+    const std::string low = toLowerAscii(raw);
+    const std::string canon_path = canonicalizePathKey(raw);
+    std::vector<CuaAppInfo> exact;
+    std::vector<CuaAppInfo> partial;
+    for (const auto& a : all) {
+      const std::string fname = pathFilenameUtf8Lower(a.exe_path);
+      const std::string dlow = toLowerAscii(a.display_name);
+      const std::string alow = toLowerAscii(a.aumid);
+      const std::string elow = toLowerAscii(a.exe_path);
+      if (low == a.app_id || (!alow.empty() && low == alow) ||
+          (!a.exe_path.empty() && canon_path == canonicalizePathKey(a.exe_path)) ||
+          dlow == low || (!fname.empty() && fname == low)) {
+        exact.push_back(a);
+      } else if (dlow.find(low) != std::string::npos || elow.find(low) != std::string::npos ||
+                 alow.find(low) != std::string::npos) {
+        partial.push_back(a);
+      }
+    }
+    matches = std::move(exact);
+    matches.insert(matches.end(), std::make_move_iterator(partial.begin()), std::make_move_iterator(partial.end()));
+  }
+  if (matches.empty() && !raw.empty()) {
+    std::error_code ec;
+    const std::filesystem::path p(utf::utf8ToWide(raw));
+    if (p.is_absolute() && std::filesystem::is_regular_file(p, ec) && pathExtUtf8Lower(p) == ".exe") {
+      const std::string norm = utf::wideToUtf8(std::filesystem::weakly_canonical(p, ec).wstring());
+      if (canonicalizePathKey(norm) != currentSelfExeLower() && !matchesBlockedKeywords(norm, blocked_apps)) {
+        CuaAppInfo info;
+        info.app_id = "exe:" + canonicalizePathKey(norm);
+        info.exe_path = norm;
+        info.display_name = utf::wideToUtf8(p.filename().wstring());
+        matches.push_back(std::move(info));
+      }
+    }
+  }
+  if (static_cast<int>(matches.size()) > eff_max) {
+    std::string preview;
+    const size_t show = std::min<size_t>(matches.size(), 10u);
+    for (size_t i = 0; i < show; ++i) {
+      if (i > 0) preview += ", ";
+      preview += matches[i].display_name;
+    }
+    return Error::make(ErrorDomain::Tool, "AMBIGUOUS_APP",
+                       "Query '" + raw + "' matched " + std::to_string(matches.size()) +
+                           " apps (limit " + std::to_string(eff_max) + "). Candidates: " + preview +
+                           ". Refine query to narrow results.");
+  }
+  return matches;
+}
+
+Result<CuaAppInfo> resolveDesktopApp(std::string_view selector, const std::vector<std::string>& blocked_apps) {
+  std::string raw = trimAscii(selector);
+  if (raw.empty()) return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "selector is required");
+  if (const std::string expanded = resolveKnownFolderAumidExe(raw); !expanded.empty()) raw = expanded;
   const std::string low = toLowerAscii(raw);
   const std::string canon_path = canonicalizePathKey(raw);
   const std::string self_exe = currentSelfExeLower();
-  std::string self_name;
-  if (!self_exe.empty()) {
-    self_name = toLowerAscii(std::filesystem::path(utf::utf8ToWide(self_exe)).filename().string());
-  }
+  const std::string self_name = pathFilenameUtf8Lower(self_exe);
   if (!self_exe.empty() &&
       (canon_path == self_exe || (!self_name.empty() && low == self_name) ||
        low == "dsh_desktop.exe" || low == "deepseek harness")) {
@@ -634,8 +762,6 @@ Result<CuaAppInfo> resolveDesktopApp(std::string_view selector, const std::vecto
     return Error::make(ErrorDomain::Sandbox, "APP_ACCESS_DENIED",
                        "Application selector is blocked by blocked_apps policy");
   }
-
-  // 枚举全量应用再做黑名单判定，避免被拦截应用误报为 APP_NOT_FOUND
   const auto apps = listDesktopApps({});
   const auto checkBlocked = [&](const CuaAppInfo& a) -> Result<CuaAppInfo> {
     const std::string hay = a.display_name + " " + a.exe_path + " " + a.aumid + " " + a.app_id;
@@ -645,20 +771,15 @@ Result<CuaAppInfo> resolveDesktopApp(std::string_view selector, const std::vecto
     }
     return a;
   };
-  // 1) 精确匹配 app_id / aumid / exe_path
   for (const auto& a : apps) {
     if (low == a.app_id || (!a.aumid.empty() && low == toLowerAscii(a.aumid)) ||
         (!a.exe_path.empty() && canon_path == canonicalizePathKey(a.exe_path))) {
       return checkBlocked(a);
     }
   }
-  // 2) 按展示名或进程文件名模糊匹配（优先运行中应用）
   for (const auto& a : apps) {
-    std::string fname;
-    if (!a.exe_path.empty()) fname = toLowerAscii(std::filesystem::path(utf::utf8ToWide(a.exe_path)).filename().string());
-    if (toLowerAscii(a.display_name) == low || (!fname.empty() && fname == low)) {
-      return checkBlocked(a);
-    }
+    const std::string fname = pathFilenameUtf8Lower(a.exe_path);
+    if (toLowerAscii(a.display_name) == low || (!fname.empty() && fname == low)) return checkBlocked(a);
   }
   for (const auto& a : apps) {
     if (toLowerAscii(a.display_name).find(low) != std::string::npos ||
@@ -666,11 +787,9 @@ Result<CuaAppInfo> resolveDesktopApp(std::string_view selector, const std::vecto
       return checkBlocked(a);
     }
   }
-  // 3) 若传入了存在的绝对 .exe 路径，直接构造应用身份（禁止非 .exe 脚本防命令注入）
   std::error_code ec;
   const std::filesystem::path p(utf::utf8ToWide(raw));
-  if (p.is_absolute() && std::filesystem::is_regular_file(p, ec) &&
-      toLowerAscii(p.extension().string()) == ".exe") {
+  if (p.is_absolute() && std::filesystem::is_regular_file(p, ec) && pathExtUtf8Lower(p) == ".exe") {
     const std::string norm = utf::wideToUtf8(std::filesystem::weakly_canonical(p, ec).wstring());
     if (canonicalizePathKey(norm) == self_exe) {
       return Error::make(ErrorDomain::Sandbox, "SELF_CONTROL_FORBIDDEN",
@@ -792,8 +911,8 @@ Result<CuaWindowInfo> resolveAppWindow(std::string_view app_id, std::string_view
       return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "Invalid window_id: " + std::string(window_id));
     }
     HWND hwnd = reinterpret_cast<HWND>(*hv);
-    if (!IsWindow(hwnd) || !IsWindowVisible(hwnd)) {
-      return Error::make(ErrorDomain::Tool, "WINDOW_NOT_FOUND", "Window no longer exists or is hidden");
+    if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || !isTopLevelCandidateWindow(hwnd)) {
+      return Error::make(ErrorDomain::Tool, "WINDOW_NOT_FOUND", "Window no longer exists or is not an eligible top-level window");
     }
     if (isCurrentProcessWindow(hwnd)) {
       return Error::make(ErrorDomain::Sandbox, "SELF_CONTROL_FORBIDDEN",
@@ -866,6 +985,47 @@ Result<CuaWindowInfo> requireWindowForeground(const CuaWindowInfo& win) {
   return inspectWindow(hwnd);
 }
 
+Result<void> requireWindowControllable(uintptr_t hwnd_val) {
+  HWND hwnd = reinterpret_cast<HWND>(hwnd_val);
+  if (!hwnd || !IsWindow(hwnd)) {
+    return Error::make(ErrorDomain::Tool, "WINDOW_NOT_FOUND", "Target window no longer exists");
+  }
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (pid == 0) {
+    return Error::make(ErrorDomain::Tool, "WINDOW_NOT_FOUND", "Target window process is unavailable");
+  }
+  if (pid == GetCurrentProcessId()) {
+    return Error::make(ErrorDomain::Sandbox, "SELF_CONTROL_FORBIDDEN",
+                       "Controlling the DSH desktop window itself is forbidden");
+  }
+
+  const auto& self = selfProcessIntegrity();
+  HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!proc) {
+    const DWORD err = GetLastError();
+    if (err == ERROR_ACCESS_DENIED) {
+      return Error::make(ErrorDomain::Sandbox, "PERMISSION_DENIED",
+                         "Target window runs at a higher privilege/integrity level (UIPI); only read-only inspection and screenshots are permitted");
+    }
+    return Error::make(ErrorDomain::Tool, "WINDOW_NOT_FOUND",
+                       "Target window process could not be opened (err=" + std::to_string(err) + ")");
+  }
+  const ProcessIntegrityInfo target = queryProcessIntegrity(proc);
+  CloseHandle(proc);
+
+  if (!self.query_ok || !target.query_ok) {
+    return Error::make(ErrorDomain::Sandbox, "PERMISSION_DENIED",
+                       "Cannot verify Windows process integrity level (UIPI); only read-only inspection and screenshots are permitted");
+  }
+  if (target.integrity_rid > self.integrity_rid ||
+      (target.integrity_rid == self.integrity_rid && target.ui_access && !self.ui_access)) {
+    return Error::make(ErrorDomain::Sandbox, "PERMISSION_DENIED",
+                       "Target window runs at a higher privilege or UIAccess level (UIPI); only read-only inspection and screenshots are permitted");
+  }
+  return Result<void>::success();
+}
+
 Result<void> requirePointUnobscured(const CuaWindowInfo& win, int screen_x, int screen_y) {
   HWND target = reinterpret_cast<HWND>(win.hwnd_val);
   POINT pt{screen_x, screen_y};
@@ -886,7 +1046,11 @@ Result<void> requirePointUnobscured(const CuaWindowInfo& win, int screen_x, int 
 CuaEnvStatus queryNativeEnvStatus() { return {}; }
 Result<void> requireInteractiveDesktop() { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<void> checkNotBlockedWindow(const CuaWindowInfo&, const std::vector<std::string>&) { return Result<void>::success(); }
+Result<void> checkNotBlockedWindowHwnd(uintptr_t, const std::vector<std::string>&) { return Result<void>::success(); }
 std::vector<CuaAppInfo> listDesktopApps(const std::vector<std::string>&) { return {}; }
+Result<std::vector<CuaAppInfo>> findDesktopApps(std::string_view, const std::vector<std::string>&, int) {
+  return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required");
+}
 Result<CuaAppInfo> resolveDesktopApp(std::string_view, const std::vector<std::string>&) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<CuaAppInfo> launchDesktopApp(const CuaAppInfo&, int64_t, std::stop_token) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 std::vector<CuaWindowInfo> listAppWindows(std::string_view) { return {}; }
@@ -895,102 +1059,9 @@ Result<CuaWindowInfo> activateAppWindow(const CuaWindowInfo&) { return Error::ma
 Result<CuaWindowInfo> showAppWindow(const CuaWindowInfo&) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<CuaWindowInfo> requireWindowForeground(const CuaWindowInfo&) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 bool isWindowsSandboxInstalled() { return false; }
+Result<void> requireWindowControllable(uintptr_t) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<void> requirePointUnobscured(const CuaWindowInfo&, int, int) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 
 #endif
-
-// ---- CuaCoordTracker：严格绑定模型看到的截屏像素或窗口几何，尺寸/DPI 变化自动失效 ----
-
-std::string CuaCoordTracker::makeKey(std::string_view session_id, std::string_view window_id) {
-  return std::string(session_id) + "|" + std::string(window_id);
-}
-
-void CuaCoordTracker::observeWindow(std::string_view session_id, const CuaWindowInfo& win) {
-  std::scoped_lock lk(mu_);
-  const std::string key = makeKey(session_id, win.window_id);
-  auto it = frames_.find(key);
-  if (it != frames_.end() && it->second.width == win.width && it->second.height == win.height &&
-      it->second.dpi == win.dpi) {
-    it->second.left = win.left;
-    it->second.top = win.top;
-    return;
-  }
-  CuaCoordFrame f;
-  f.window_id = win.window_id;
-  f.left = win.left;
-  f.top = win.top;
-  f.width = win.width;
-  f.height = win.height;
-  f.dpi = win.dpi;
-  frames_[key] = f;
-}
-
-void CuaCoordTracker::recordScreenshot(std::string_view session_id, const CuaWindowInfo& win, int img_w, int img_h) {
-  std::scoped_lock lk(mu_);
-  CuaCoordFrame f;
-  f.window_id = win.window_id;
-  f.left = win.left;
-  f.top = win.top;
-  f.width = win.width;
-  f.height = win.height;
-  f.dpi = win.dpi;
-  f.has_image = (img_w > 0 && img_h > 0);
-  f.img_w = img_w;
-  f.img_h = img_h;
-  frames_[makeKey(session_id, win.window_id)] = f;
-}
-
-Result<std::pair<int, int>> CuaCoordTracker::mapToDesktopPixel(std::string_view session_id,
-                                                               const CuaWindowInfo& live_win,
-                                                               double x,
-                                                               double y,
-                                                               bool relative) const {
-  if (live_win.width <= 0 || live_win.height <= 0) {
-    return Error::make(ErrorDomain::Tool, "WINDOW_MINIMIZED", "Target window has empty bounds");
-  }
-  if (relative) {
-    if (x < 0.0 || x >= 1000.0 || y < 0.0 || y >= 1000.0) {
-      return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT",
-                         "Relative coordinates must be in [0, 999]");
-    }
-    const int lx = std::clamp<int>(static_cast<int>(std::lround((x / 1000.0) * live_win.width)), 0, live_win.width - 1);
-    const int ly = std::clamp<int>(static_cast<int>(std::lround((y / 1000.0) * live_win.height)), 0, live_win.height - 1);
-    return std::make_pair(live_win.left + lx, live_win.top + ly);
-  }
-
-  std::scoped_lock lk(mu_);
-  auto it = frames_.find(makeKey(session_id, live_win.window_id));
-  if (it == frames_.end() || !it->second.has_image || it->second.img_w <= 0 || it->second.img_h <= 0) {
-    return Error::make(ErrorDomain::Tool, "SCREENSHOT_REQUIRED",
-                       "Take a screenshot of this window first, or pass relative=true (0..999) or element_id");
-  }
-  const auto& f = it->second;
-  if (f.width != live_win.width || f.height != live_win.height || f.dpi != live_win.dpi) {
-    return Error::make(ErrorDomain::Tool, "WINDOW_CHANGED",
-                       "Window size or DPI changed since last screenshot; take a fresh screenshot first");
-  }
-  if (x < 0.0 || x >= static_cast<double>(f.img_w) || y < 0.0 || y >= static_cast<double>(f.img_h)) {
-    return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT",
-                       "Coordinates (" + std::to_string(static_cast<int>(x)) + "," +
-                           std::to_string(static_cast<int>(y)) + ") out of screenshot bounds (" +
-                           std::to_string(f.img_w) + "x" + std::to_string(f.img_h) + ")");
-  }
-  const int lx = std::clamp<int>(
-      static_cast<int>(std::lround((x * static_cast<double>(live_win.width)) / static_cast<double>(f.img_w))),
-      0, live_win.width - 1);
-  const int ly = std::clamp<int>(
-      static_cast<int>(std::lround((y * static_cast<double>(live_win.height)) / static_cast<double>(f.img_h))),
-      0, live_win.height - 1);
-  return std::make_pair(live_win.left + lx, live_win.top + ly);
-}
-
-void CuaCoordTracker::clearSession(std::string_view session_id) {
-  std::scoped_lock lk(mu_);
-  const std::string prefix = std::string(session_id) + "|";
-  for (auto it = frames_.begin(); it != frames_.end();) {
-    if (it->first.starts_with(prefix)) it = frames_.erase(it);
-    else ++it;
-  }
-}
 
 }  // namespace dsh::plugin::cua

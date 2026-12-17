@@ -14,6 +14,9 @@
 
 #if defined(_WIN32)
 #  include <windows.h>
+#elif defined(__linux__)
+#  include <cstdlib>
+#  include <unistd.h>
 #endif
 
 namespace dsh::ui {
@@ -27,6 +30,13 @@ std::filesystem::path currentExecutableDir() {
   if (len > 0 && len < MAX_PATH) {
     return std::filesystem::path(buf).parent_path();
   }
+#elif defined(__linux__)
+  char buf[4096]{};
+  const ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+  if (len > 0) {
+    buf[len] = '\0';
+    return std::filesystem::path(buf).parent_path();
+  }
 #endif
   return {};
 }
@@ -35,10 +45,15 @@ std::filesystem::path locateBundledCliExe() {
   const auto dir = currentExecutableDir();
   if (dir.empty()) return {};
   std::error_code ec;
-  const auto same_dir = dir / L"dsh_cli.exe";
+#if defined(_WIN32)
+  constexpr const wchar_t* kCliName = L"dsh_cli.exe";
+#else
+  constexpr const char* kCliName = "dsh_cli";
+#endif
+  const auto same_dir = dir / kCliName;
   if (std::filesystem::exists(same_dir, ec)) return same_dir;
   // 开发期构建目录回退：build/src/app_desktop -> build/src/app_cli
-  const auto dev_sibling = dir.parent_path() / L"app_cli" / L"dsh_cli.exe";
+  const auto dev_sibling = dir.parent_path() / "app_cli" / kCliName;
   if (std::filesystem::exists(dev_sibling, ec)) return dev_sibling;
   return {};
 }
@@ -112,24 +127,42 @@ bool isDirInUserPath(const std::filesystem::path& dir) {
   return false;
 }
 
-bool updateDirInUserPath(const std::filesystem::path& dir, bool add) {
-  const std::wstring target_key = normalizeDirCompareKey(dir.wstring());
-  if (target_key.empty()) return false;
+// 单次读-改-写批量更新用户 Path（移除多目录或新增单目录），无变化时跳过写盘与 WM_SETTINGCHANGE 广播
+bool updateDirsInUserPath(const std::vector<std::filesystem::path>& dirs, bool add) {
+  std::vector<std::wstring> target_keys;
+  target_keys.reserve(dirs.size());
+  for (const auto& d : dirs) {
+    const std::wstring k = normalizeDirCompareKey(d.wstring());
+    if (!k.empty()) target_keys.push_back(k);
+  }
+  if (target_keys.empty()) return false;
+  auto matchesAny = [&](std::wstring_view seg) {
+    const std::wstring nk = normalizeDirCompareKey(seg);
+    return std::find(target_keys.begin(), target_keys.end(), nk) != target_keys.end();
+  };
   const std::wstring env = readUserPathEnv();
   std::vector<std::wstring> parts;
+  bool removed_any = false;
   size_t pos = 0;
   while (pos <= env.size()) {
     const size_t semi = env.find(L';', pos);
     const std::wstring_view seg =
         semi == std::wstring::npos ? std::wstring_view(env).substr(pos) : std::wstring_view(env).substr(pos, semi - pos);
-    if (!seg.empty() && normalizeDirCompareKey(seg) != target_key) {
-      parts.emplace_back(seg);
+    if (!seg.empty()) {
+      if (matchesAny(seg)) {
+        removed_any = true;
+      } else {
+        parts.emplace_back(seg);
+      }
     }
     if (semi == std::wstring::npos) break;
     pos = semi + 1;
   }
+  if (!add && !removed_any) return true;
   if (add) {
-    parts.push_back(dir.wstring());
+    for (const auto& d : dirs) {
+      if (!d.empty()) parts.push_back(d.wstring());
+    }
   }
   std::wstring joined;
   for (size_t i = 0; i < parts.size(); ++i) {
@@ -147,6 +180,86 @@ bool ensureCliCmdWrapper(const std::filesystem::path& cli_exe, const std::filesy
   if (!ofs) return false;
   ofs << "@echo off\r\n\"" << utf::wideToUtf8(cli_exe.wstring()) << "\" %*\r\n";
   return static_cast<bool>(ofs);
+}
+#elif defined(__linux__)
+// 探测 Linux ~/.local/bin/dsh 软链状态：0=未安装 1=已指向当前 dsh_cli 2=被外部文件或非 dsh 软链占用 3=旧版/失效 dsh 软链
+int probeLinuxCliSymlinkState(const std::filesystem::path& link_path,
+                              const std::filesystem::path& cli_exe) {
+  if (link_path.empty()) return 0;
+  std::error_code ec;
+  const auto st = std::filesystem::symlink_status(link_path, ec);
+  if (ec || !std::filesystem::exists(st)) return 0;
+  if (!std::filesystem::is_symlink(st)) return 2;
+  const auto target = std::filesystem::read_symlink(link_path, ec);
+  if (ec) return 3;
+  if (!cli_exe.empty() && target == cli_exe) return 1;
+  std::error_code tec;
+  const auto resolved = target.is_absolute() ? target : (link_path.parent_path() / target);
+  const bool broken = !std::filesystem::exists(resolved, tec) || tec;
+  const std::string fname = target.filename().string();
+  return (broken || fname == "dsh_cli") ? 3 : 2;
+}
+// 检查给定目录是否已出现在当前进程 PATH 环境变量中（兼容末尾斜杠差异）
+bool isDirInLinuxPath(const std::filesystem::path& dir) {
+  const char* path_env = std::getenv("PATH");
+  if (!path_env || path_env[0] == '\0' || dir.empty()) return false;
+  std::string tgt = dir.lexically_normal().string();
+  while (tgt.size() > 1 && tgt.back() == '/') tgt.pop_back();
+  std::string_view sv(path_env);
+  size_t pos = 0;
+  while (pos <= sv.size()) {
+    const size_t colon = sv.find(':', pos);
+    const std::string_view seg =
+        (colon == std::string_view::npos) ? sv.substr(pos) : sv.substr(pos, colon - pos);
+    if (!seg.empty()) {
+      std::string norm = std::filesystem::path(seg).lexically_normal().string();
+      while (norm.size() > 1 && norm.back() == '/') norm.pop_back();
+      if (norm == tgt) return true;
+    }
+    if (colon == std::string_view::npos) break;
+    pos = colon + 1;
+  }
+  return false;
+}
+#endif
+
+#if defined(_WIN32) || defined(__linux__)
+// Windows 与 Linux 共用的命令行工具安装/卸载行渲染（支持键盘焦点与回车/空格激活）
+void renderCliActionRow(const std::shared_ptr<AppController>& ctrl,
+                        const DshPalette& pal,
+                        std::wstring_view desc,
+                        std::wstring_view btn_label,
+                        bool can_act,
+                        std::function<void()> on_click,
+                        bool with_divider) {
+  renderSettingsFlatRow(
+      pal,
+      ctrl->tr(L"命令行工具 (dsh)", L"Command-line tool (dsh)"),
+      desc,
+      [&]() {
+        renderHoverSurface(
+            el::LayoutKind::Row,
+            el::Mod()
+                .fixedHeight(36.f)
+                .padding(14.f, 0.f)
+                .alignItems(el::Align::Center)
+                .cursorShape(can_act ? el::CursorShape::Hand : el::CursorShape::Arrow),
+            pal.bg_module_platform, can_act ? pal.bg_hover : pal.bg_module_platform,
+            12.f, pal.border_card, 0.5f,
+            can_act ? el::ui::makeActivatableHandler(std::move(on_click)) : el::EventFn{},
+            [&]() {
+              el::FontSpec bf = el::Tok::font(el::Tk::kFontBase);
+              bf.size = 14.f;
+              bf.weight = 400;
+              bf.lineHeight = 22.f;
+              el::ui::TextProps bp{btn_label, el::Tk::kFontBase,
+                                   can_act ? el::Tk::kColorTextPrimary : el::Tk::kColorTextPlaceholder};
+              bp.fontSpec = &bf;
+              el::ui::Text(bp);
+            },
+            pal.bg_active, can_act, !can_act);
+      },
+      with_divider, true);
 }
 #endif
 
@@ -514,11 +627,14 @@ void renderCliPathRow(const std::shared_ptr<AppController>& ctrl,
                       const DshPalette& pal,
                       bool with_divider) {
 #if defined(_WIN32)
-  const auto cli_exe = locateBundledCliExe();
+  // 首次挂载时惰性探测一次 CLI 路径与用户 PATH，避免常规设置每帧重复查询注册表与文件系统
+  const auto& cli_exe = el::ui::UseMemo<std::filesystem::path>(0x434C4957u, []() {
+    return locateBundledCliExe();
+  });
   const auto bin_dir = ctrl->dshHome() / L"bin";
-  const bool initial_installed =
-      !cli_exe.empty() && (isDirInUserPath(cli_exe.parent_path()) || isDirInUserPath(bin_dir));
-  auto installed_st = el::ui::UseState<bool>(initial_installed);
+  auto installed_st = el::ui::UseStateInit<bool>([&]() {
+    return !cli_exe.empty() && (isDirInUserPath(cli_exe.parent_path()) || isDirInUserPath(bin_dir));
+  });
   auto feedback_st = el::ui::UseState(std::wstring{});
 
   const bool installed = installed_st.get();
@@ -536,59 +652,110 @@ void renderCliPathRow(const std::shared_ptr<AppController>& ctrl,
                                  L"Install the 'dsh' CLI to your user PATH for headless, SDK, ACP, and plugin packaging"));
   }
 
-  renderSettingsFlatRow(
-      pal,
-      ctrl->tr(L"命令行工具 (dsh)", L"Command-line tool (dsh)"),
-      desc,
-      [&]() {
-        const bool can_act = !cli_exe.empty();
-        renderHoverSurface(
-            el::LayoutKind::Row,
-            el::Mod()
-                .fixedHeight(36.f)
-                .padding(14.f, 0.f)
-                .alignItems(el::Align::Center)
-                .cursorShape(can_act ? el::CursorShape::Hand : el::CursorShape::Arrow),
-            pal.bg_module_platform, can_act ? pal.bg_hover : pal.bg_module_platform,
-            12.f, pal.border_card, 0.5f,
-            [ctrl, cli_exe, bin_dir, installed, installed_st, feedback_st](el::Event& ev) mutable {
-              if (cli_exe.empty() || ev.type != el::EventType::PointerDown || ev.button != 0) return false;
-              if (installed) {
-                const bool ok1 = updateDirInUserPath(bin_dir, false);
-                const bool ok2 = updateDirInUserPath(cli_exe.parent_path(), false);
-                std::error_code ec;
-                std::filesystem::remove(bin_dir / L"dsh.cmd", ec);
-                installed_st.set(false);
-                feedback_st.set(std::wstring(
-                    (ok1 || ok2)
-                        ? ctrl->tr(L"已从用户 PATH 移除，重开终端后生效", L"Removed from user PATH (restart terminal)")
-                        : ctrl->tr(L"更新用户 PATH 失败", L"Failed to update user PATH")));
-              } else {
-                const bool wrapped = ensureCliCmdWrapper(cli_exe, bin_dir);
-                const bool ok = wrapped && updateDirInUserPath(bin_dir, true);
-                installed_st.set(ok);
-                feedback_st.set(std::wstring(
-                    ok ? ctrl->tr(L"已安装到用户 PATH，重开终端即可运行 dsh", L"Installed to user PATH (open a new terminal to use 'dsh')")
-                       : ctrl->tr(L"写入用户 PATH 失败", L"Failed to write user PATH")));
-              }
-              ev.stop();
-              return true;
-            },
-            [&]() {
-              el::FontSpec bf = el::Tok::font(el::Tk::kFontBase);
-              bf.size = 14.f;
-              bf.weight = 400;
-              bf.lineHeight = 22.f;
-              el::ui::TextProps bp{
-                  installed ? ctrl->tr(L"从 PATH 移除", L"Uninstall")
-                            : ctrl->tr(L"安装到 PATH", L"Install to PATH"),
-                  el::Tk::kFontBase,
-                  can_act ? el::Tk::kColorTextPrimary : el::Tk::kColorTextPlaceholder};
-              bp.fontSpec = &bf;
-              el::ui::Text(bp);
-            });
+  const bool can_act = !cli_exe.empty();
+  renderCliActionRow(
+      ctrl, pal, desc,
+      installed ? ctrl->tr(L"从 PATH 移除", L"Uninstall") : ctrl->tr(L"安装到 PATH", L"Install to PATH"),
+      can_act,
+      [ctrl, cli_exe, bin_dir, installed, installed_st, feedback_st]() mutable {
+        if (cli_exe.empty()) return;
+        if (installed) {
+          const bool ok = updateDirsInUserPath({bin_dir, cli_exe.parent_path()}, false);
+          if (ok) {
+            std::error_code ec;
+            std::filesystem::remove(bin_dir / L"dsh.cmd", ec);
+          }
+          installed_st.set(isDirInUserPath(cli_exe.parent_path()) || isDirInUserPath(bin_dir));
+          feedback_st.set(std::wstring(
+              ok ? ctrl->tr(L"已从用户 PATH 移除，重开终端后生效", L"Removed from user PATH (restart terminal)")
+                 : ctrl->tr(L"更新用户 PATH 失败", L"Failed to update user PATH")));
+        } else {
+          const bool wrapped = ensureCliCmdWrapper(cli_exe, bin_dir);
+          const bool ok = wrapped && updateDirsInUserPath({bin_dir}, true);
+          installed_st.set(isDirInUserPath(cli_exe.parent_path()) || isDirInUserPath(bin_dir));
+          feedback_st.set(std::wstring(
+              ok ? ctrl->tr(L"已安装到用户 PATH，重开终端即可运行 dsh", L"Installed to user PATH (open a new terminal to use 'dsh')")
+                 : ctrl->tr(L"写入用户 PATH 失败", L"Failed to write user PATH")));
+        }
       },
-      with_divider, true);
+      with_divider);
+#elif defined(__linux__)
+  // Linux 下将内置 dsh_cli 软链安装至 ~/.local/bin/dsh（首次挂载惰性探测，点击操作后按需刷新）
+  const auto& cli_exe = el::ui::UseMemo<std::filesystem::path>(0x434C494Cu, []() {
+    return locateBundledCliExe();
+  });
+  const char* home_env = std::getenv("HOME");
+  const std::filesystem::path link_path =
+      (home_env && home_env[0] != '\0') ? (std::filesystem::path(home_env) / ".local" / "bin" / "dsh")
+                                        : std::filesystem::path{};
+  const bool local_bin_in_path = el::ui::UseMemo<bool>(0x434C4950u, [&]() {
+    return !link_path.empty() && isDirInLinuxPath(link_path.parent_path());
+  });
+  auto state_st = el::ui::UseStateInit<int>([&]() {
+    return probeLinuxCliSymlinkState(link_path, cli_exe);
+  });
+  auto feedback_st = el::ui::UseState(std::wstring{});
+  const int st_val = state_st.get();
+  const bool installed = (st_val == 1);
+  const bool occupied = (st_val == 2);
+
+  std::wstring desc;
+  if (cli_exe.empty()) {
+    desc = std::wstring(ctrl->tr(L"未在应用目录检测到 dsh_cli", L"dsh_cli was not found alongside this application"));
+  } else if (!feedback_st.get().empty()) {
+    desc = feedback_st.get();
+  } else if (installed) {
+    desc = std::wstring(local_bin_in_path
+                            ? ctrl->tr(L"已链接至 ~/.local/bin/dsh，可在终端直接运行 dsh",
+                                       L"Linked at ~/.local/bin/dsh; run 'dsh' in your terminal")
+                            : ctrl->tr(L"已链接至 ~/.local/bin/dsh（请将 ~/.local/bin 加入 PATH 后运行 dsh）",
+                                       L"Linked at ~/.local/bin/dsh (add ~/.local/bin to PATH to run 'dsh')"));
+  } else if (occupied) {
+    desc = std::wstring(ctrl->tr(L"~/.local/bin/dsh 已被其他文件占用，请手动移除后再安装",
+                                 L"~/.local/bin/dsh is occupied by another file; remove it first"));
+  } else {
+    desc = std::wstring(ctrl->tr(L"在 ~/.local/bin/dsh 创建软链，便捷使用 dsh 命令行工具",
+                                 L"Create a symlink at ~/.local/bin/dsh for the 'dsh' CLI"));
+  }
+
+  const bool can_act = !cli_exe.empty() && !link_path.empty() && !occupied;
+  renderCliActionRow(
+      ctrl, pal, desc,
+      installed ? ctrl->tr(L"卸载命令", L"Uninstall") : ctrl->tr(L"安装命令", L"Install"),
+      can_act,
+      [ctrl, cli_exe, link_path, local_bin_in_path, can_act, installed, state_st, feedback_st]() mutable {
+        if (!can_act) return;
+        std::error_code ec;
+        if (installed) {
+          std::filesystem::remove(link_path, ec);
+          state_st.set(probeLinuxCliSymlinkState(link_path, cli_exe));
+          feedback_st.set(std::wstring(
+              !ec ? ctrl->tr(L"已移除 ~/.local/bin/dsh 软链", L"Removed ~/.local/bin/dsh symlink")
+                  : ctrl->tr(L"移除软链失败", L"Failed to remove symlink")));
+        } else {
+          const int cur_state = probeLinuxCliSymlinkState(link_path, cli_exe);
+          if (cur_state == 2) {
+            state_st.set(2);
+            feedback_st.set(std::wstring(ctrl->tr(
+                L"~/.local/bin/dsh 已被其他文件占用，未执行覆盖",
+                L"~/.local/bin/dsh is occupied by another file; not overwritten")));
+            return;
+          }
+          std::filesystem::create_directories(link_path.parent_path(), ec);
+          if (cur_state == 3) {
+            std::filesystem::remove(link_path, ec);
+          }
+          std::filesystem::create_symlink(cli_exe, link_path, ec);
+          state_st.set(probeLinuxCliSymlinkState(link_path, cli_exe));
+          feedback_st.set(std::wstring(
+              !ec ? (local_bin_in_path
+                         ? ctrl->tr(L"已安装至 ~/.local/bin/dsh", L"Installed at ~/.local/bin/dsh")
+                         : ctrl->tr(L"已安装至 ~/.local/bin/dsh（请将 ~/.local/bin 加入 PATH）",
+                                    L"Installed at ~/.local/bin/dsh (add ~/.local/bin to PATH)"))
+                  : ctrl->tr(L"创建 ~/.local/bin/dsh 软链失败", L"Failed to create symlink at ~/.local/bin/dsh")));
+        }
+      },
+      with_divider);
 #else
   (void)ctrl;
   (void)pal;

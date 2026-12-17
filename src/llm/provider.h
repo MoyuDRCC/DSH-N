@@ -24,7 +24,7 @@ namespace dsh::llm {
 using ChunkCallback = std::function<void(const StreamChunk&)>;
 
 struct RetryPolicy {
-  std::string mode = "normal";  // "normal" | "always"
+  std::string mode = "normal";  // "normal" | "always" | "off"
   int max_retries = 5;
   std::vector<std::string> retryable_codes = {
       "EMPTY_RESPONSE", "INVALID_TOOL_ARGUMENTS", "RATE_LIMIT", "SERVER", "TIMEOUT", "TRANSPORT",
@@ -35,14 +35,7 @@ struct RetryPolicy {
 
   static RetryPolicy fromConfig(const compat::RetryPolicyConfig& cfg);
 
-  bool shouldRetry(std::string_view code, bool retryable) const noexcept {
-    if (mode == "off" || max_retries <= 0) return false;
-    if (mode == "always") return true;
-    for (const auto& rc : retryable_codes) {
-      if (rc == code) return true;
-    }
-    return retryable;
-  }
+  bool shouldRetry(const Error& err) const noexcept;
 
   int64_t computeDelayMs(int attempt) const noexcept {
     int64_t d = std::max<int64_t>(50, base_delay_ms);
@@ -105,6 +98,7 @@ struct OpenAiWireOptions {
   std::string prompt_cache_key_mode;                // "" / "auto" | "enabled" | "disabled"
   bool requires_non_null_assistant_content = false; // 纯 tool_calls assistant 消息发 "" 而非 null
   bool requires_tools_with_tool_history = false;    // 历史含工具调用且当前无 tools 时发 "tools": []
+  bool can_disable_reasoning = true;                // 模型是否允许显式关闭思考（无 off 档位的常驻推理模型不发 disabled）
 };
 
 class ProviderRegistry {
@@ -150,9 +144,12 @@ public:
       const GenerateRequest& req,
       std::string_view wire_reasoning_effort = {},
       const OpenAiWireOptions& wire_opts = {});
-  static nlohmann::json serializeAnthropicMessagesBody(const GenerateRequest& req);
+  static nlohmann::json serializeAnthropicMessagesBody(
+      const GenerateRequest& req, bool can_disable_reasoning = true);
   static nlohmann::json serializeGeminiBody(
-      const GenerateRequest& req, std::string_view wire_reasoning_effort = {});
+      const GenerateRequest& req,
+      std::string_view wire_reasoning_effort = {},
+      bool can_disable_reasoning = true);
 
   // 流式 SSE 解析器（公开用于单元测试）
   static void parseOpenAiResponsesSseEvent(const net::SseEvent& ev,

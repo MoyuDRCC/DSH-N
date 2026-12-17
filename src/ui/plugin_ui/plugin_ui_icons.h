@@ -1,12 +1,16 @@
 #pragma once
 
+#include "base/utf.h"
 #include "el/gfx/svg_doc.h"
 #include "el/ui.h"
 #include "plugin/services/ui_contribution_store.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/dsh_theme.h"
+#include "ui/widgets/view_common.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -55,13 +59,32 @@ inline el::Color parseHexColorOr(std::string_view hex, el::Color fallback) noexc
   return el::Color(0xFF000000u | rgb);
 }
 
-inline uint32_t fnv1a32Str(std::string_view s) noexcept {
+inline constexpr uint32_t fnv1a32Str(std::string_view s) noexcept {
   uint32_t h = 2166136261u;
   for (unsigned char c : s) {
     h ^= static_cast<uint32_t>(c);
     h *= 16777619u;
   }
   return h;
+}
+
+// 统一 64 位 FNV-1a 哈希，供 UI 槽位与列表稳定 Key 生成复用
+inline constexpr uint64_t fnv1a64Str(std::string_view s, uint64_t seed = 14695981039346656037ULL) noexcept {
+  uint64_t h = seed;
+  for (unsigned char c : s) {
+    h ^= static_cast<uint64_t>(c);
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+inline constexpr uint64_t fnv1a64Pair(std::string_view a,
+                                      std::string_view b,
+                                      uint64_t seed = 14695981039346656037ULL) noexcept {
+  uint64_t h = fnv1a64Str(a, seed);
+  h ^= 0x3Au;
+  h *= 1099511628211ULL;
+  return fnv1a64Str(b, h);
 }
 
 // 为一组侧栏分组计算最终展示色：优先尊重显式 color，空色按 id 做 FNV-1a 同屏去重分配
@@ -211,6 +234,57 @@ inline void renderPluginSemanticIcon(std::string_view icon_spec, float size, el:
     if (doc) doc->paint(cv, r, color, true);
   };
   el::ui::PaintBox(pb, el::Mod().fixedWidth(size).fixedHeight(size));
+}
+
+// 双语对称回退选取：优先当前语言，缺失时回退另一语言
+inline constexpr std::string_view pickLocalizedPluginText(bool is_en,
+                                                          std::string_view zh,
+                                                          std::string_view en) noexcept {
+  if (is_en) return !en.empty() ? en : zh;
+  return !zh.empty() ? zh : en;
+}
+
+// 统一渲染外部插件注册的工作区标记（workspace.mark）：
+// Key 仅绑定 plugin_id 与槽位序号，避免动态 badge/icon 更新导致 Tooltip 卸载闪烁
+inline void renderWorkspaceMarks(const std::vector<plugin::WorkspaceMarkItem>& marks,
+                                 const DshPalette& pal,
+                                 bool is_en,
+                                 uint64_t key_seed,
+                                 float icon_size,
+                                 el::Placement tip_placement) {
+  for (size_t mi = 0; mi < marks.size(); ++mi) {
+    const auto& mk = marks[mi];
+    const uint64_t mkey = fnv1a64Str(mk.plugin_id, key_seed ^ static_cast<uint64_t>(mi));
+    el::ui::Key(mkey, [&]() {
+      const el::Color col = mk.color.empty()
+                                ? pal.text_tertiary
+                                : parseHexColorOr(mk.color, pal.text_tertiary);
+      const std::wstring tip = utf::utf8ToWide(pickLocalizedPluginText(is_en, mk.tooltip_zh, mk.tooltip_en));
+      auto drawMark = [&]() {
+        el::ui::Row(el::Mod().gapSize(3.f).alignItems(el::Align::Center), [&]() {
+          if (!mk.icon.empty()) renderPluginSemanticIcon(mk.icon, icon_size, col);
+          if (!mk.badge.empty()) {
+            const std::wstring bw = utf::utf8ToWide(mk.badge);
+            el::FontSpec bf = el::Tok::font(el::Tk::kFontBase);
+            bf.size = 11.f;
+            bf.weight = 500;
+            bf.lineHeight = 16.f;
+            el::ui::PaintBoxProps bpb;
+            bpb.measure = [bw, bf](const el::Constraints&) -> el::Size {
+              const float tw = std::min(72.f, std::ceil(el::measureText(bw, bf, el::kInfinity, false).w));
+              return {tw, 16.f};
+            };
+            bpb.paint = [bw, bf, fg = mk.color.empty() ? pal.text_secondary : col](
+                            el::Canvas& cv, const el::Rect& r) {
+              el::paintText(cv, bw, bf, r, fg, el::Align::Start, false, true);
+            };
+            el::ui::PaintBox(bpb);
+          }
+        });
+      };
+      renderDshTooltip(tip, tip_placement, drawMark, {}, 500, tip.empty());
+    });
+  }
 }
 
 }  // namespace dsh::ui

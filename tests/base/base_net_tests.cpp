@@ -92,6 +92,74 @@ void testCrypto() {
   CHECK(uuid1[8] == '-' && uuid1[13] == '-' && uuid1[18] == '-' && uuid1[23] == '-');
   CHECK(uuid1[14] == '4');  // UUID v4
   CHECK(uuid1 != uuid2);
+
+  // RFC 5869 Appendix A.1 HKDF-SHA256 标准测试向量
+  {
+    const std::vector<uint8_t> ikm(22u, 0x0bu);
+    const std::vector<uint8_t> salt = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
+                                       0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c};
+    const uint8_t info_bytes[10] = {0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9};
+    const std::string_view info(reinterpret_cast<const char*>(info_bytes), sizeof(info_bytes));
+    const auto okm = dsh::crypto::hkdfSha256(ikm, salt, info, 42u);
+    CHECK(okm.size() == 42u);
+    CHECK(dsh::crypto::toHexLower(okm) ==
+          "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865");
+    CHECK(dsh::crypto::hkdfSha256(ikm, {}, "", 0u).empty());
+    CHECK(dsh::crypto::hkdfSha256(ikm, {}, "", 256u * 32u).empty());
+  }
+
+#ifdef _WIN32
+  // NIST SP 800-38D AES-256-GCM 测试向量（全零密钥/IV、空明文/空 AAD）与篡改检测
+  {
+    dsh::crypto::Aes256Key zero_key{};
+    dsh::crypto::AesGcmNonce zero_iv{};
+    std::vector<uint8_t> ct;
+    dsh::crypto::AesGcmTag tag{};
+    CHECK(dsh::crypto::aes256GcmEncrypt(zero_key, zero_iv, {}, {}, ct, tag));
+    CHECK(ct.empty());
+    CHECK(dsh::crypto::toHexLower(tag) == "530f8afbc74536b9a963b4f1c4cb738b");
+
+    std::vector<uint8_t> pt;
+    CHECK(dsh::crypto::aes256GcmDecrypt(zero_key, zero_iv, {}, ct, tag, pt));
+    CHECK(pt.empty());
+
+    // 带载荷与 AAD 的正常往返 + 密文/AAD/Tag/密钥篡改均必须失败
+    dsh::crypto::Aes256Key key{};
+    dsh::crypto::AesGcmNonce iv{};
+    for (size_t i = 0; i < key.size(); ++i) key[i] = static_cast<uint8_t>(i + 1u);
+    for (size_t i = 0; i < iv.size(); ++i) iv[i] = static_cast<uint8_t>(0xA0u + i);
+    const std::string aad_str = "DCUA|header|seq=7";
+    const std::string msg_str = "DSH-N AES-256-GCM 中文加密测试载荷!";
+    const std::span<const uint8_t> aad(reinterpret_cast<const uint8_t*>(aad_str.data()), aad_str.size());
+    const std::span<const uint8_t> msg(reinterpret_cast<const uint8_t*>(msg_str.data()), msg_str.size());
+    CHECK(dsh::crypto::aes256GcmEncrypt(key, iv, aad, msg, ct, tag));
+    CHECK(ct.size() == msg.size());
+    CHECK(std::string(reinterpret_cast<const char*>(ct.data()), ct.size()) != msg_str);
+    CHECK(dsh::crypto::aes256GcmDecrypt(key, iv, aad, ct, tag, pt));
+    CHECK(std::string(reinterpret_cast<const char*>(pt.data()), pt.size()) == msg_str);
+
+    // 篡改密文 1 bit
+    auto bad_ct = ct;
+    bad_ct[0] ^= 0x01u;
+    CHECK(!dsh::crypto::aes256GcmDecrypt(key, iv, aad, bad_ct, tag, pt));
+    CHECK(pt.empty());
+
+    // 篡改 AAD 1 bit
+    std::vector<uint8_t> bad_aad(aad.begin(), aad.end());
+    bad_aad[0] ^= 0x01u;
+    CHECK(!dsh::crypto::aes256GcmDecrypt(key, iv, bad_aad, ct, tag, pt));
+
+    // 篡改 Tag 1 bit
+    auto bad_tag = tag;
+    bad_tag[15] ^= 0x80u;
+    CHECK(!dsh::crypto::aes256GcmDecrypt(key, iv, aad, ct, bad_tag, pt));
+
+    // 错误密钥
+    auto bad_key = key;
+    bad_key[31] ^= 0x01u;
+    CHECK(!dsh::crypto::aes256GcmDecrypt(bad_key, iv, aad, ct, tag, pt));
+  }
+#endif
 }
 
 void testEventBus() {

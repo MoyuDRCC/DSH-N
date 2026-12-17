@@ -14,6 +14,7 @@
 #include "plugin/services/voice_input_service.h"
 #include "plugin/services/worktree_service.h"
 #include "ui/state/connectors_controller.h"
+#include "ui/views/plugins/cua_pip_window.h"
 
 #include <algorithm>
 
@@ -355,6 +356,10 @@ void AppController::restartPlugin(std::string_view plugin_id) {
 
 void AppController::restartPluginUi(std::string_view plugin_id) {
   if (!plugin_mgr_ || plugin_id.empty()) return;
+  if (plugin_id == "computer-use" && cua_pip_) {
+    // 重启前先卸载悬浮 PiP 与本地投屏窗，避免重建服务期间残留悬空绑定
+    cua_pip_->closeWindow();
+  }
   auto r = plugin_mgr_->restartPlugin(plugin_id);
   if (!r) {
     showSidebarToast(std::wstring(tr(L"重启插件失败: ", L"Failed to restart plugin: ")) +
@@ -367,6 +372,13 @@ void AppController::restartPluginUi(std::string_view plugin_id) {
                      ToastTone::Success);
     persistConfigAsync();
     ++chat_view_generation_;
+  }
+  if (plugin_id == "computer-use") {
+    if (!plugin_mgr_->isActive("computer-use")) {
+      if (cua_pip_) cua_pip_->closeWindow();
+    } else {
+      syncCuaPipWindow();
+    }
   }
   notifyUiChanged();
 }
@@ -493,6 +505,13 @@ void AppController::savePluginConfig(std::string_view plugin_id, nlohmann::json 
     persistConfigAsync();
     ++chat_view_generation_;
   }
+  if (plugin_id == "computer-use") {
+    if (!plugin_mgr_->isActive("computer-use")) {
+      if (cua_pip_) cua_pip_->closeWindow();
+    } else {
+      syncCuaPipWindow();
+    }
+  }
   notifyUiChanged();
 }
 
@@ -528,6 +547,10 @@ void AppController::setPluginEnabledUi(std::string_view plugin_id, bool enabled)
   const auto wt_svc_before = (!enabled && plugin_id == "forge")
                                  ? plugin_mgr_->services().get<plugin::WorktreeService>()
                                  : nullptr;
+  // 停用自动电脑操作插件前先卸载悬浮 PiP 与本地投屏窗，避免持有旧服务句柄泄漏窗口
+  if (!enabled && plugin_id == "computer-use" && cua_pip_) {
+    cua_pip_->closeWindow();
+  }
   auto r = plugin_mgr_->setPluginEnabled(plugin_id, enabled);
   if (!r) {
     showSidebarToast(
@@ -591,6 +614,13 @@ void AppController::setPluginEnabledUi(std::string_view plugin_id, bool enabled)
     if (ui_plugin_host_) {
       ui_plugin_host_->bindHostController(shared_from_this());
       ui_plugin_host_->bindServiceNotifications();
+    }
+    if (plugin_id == "computer-use") {
+      if (!plugin_mgr_->isActive("computer-use")) {
+        if (cua_pip_) cua_pip_->closeWindow();
+      } else {
+        syncCuaPipWindow();
+      }
     }
     persistConfigAsync();
     ++chat_view_generation_;

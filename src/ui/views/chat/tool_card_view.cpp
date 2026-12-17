@@ -1,5 +1,7 @@
+#include "ui/views/chat/browser_action_row.h"
 #include "ui/views/chat/chat_views.h"
 #include "ui/views/chat/cua_action_row.h"
+#include "ui/views/chat/ptc_subcall_view.h"
 
 #include "base/utf.h"
 #include "ui/model/process_grouper.h"
@@ -18,81 +20,15 @@ namespace dsh::ui {
 
 namespace {
 
-void renderSepDot(const DshPalette& pal) {
-  // 对齐原版 DisclosureRow：2×2 分隔点，固定 6px 宽（配合父 Row 6px gap 形成精确 8px 左右留白，且超长摘要时不收缩）
-  el::ui::Box(el::Mod().fixedWidth(6.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center), [&]() {
-    el::ui::Box(el::Mod().fixedWidth(2.f).fixedHeight(2.f).background(pal.text_muted).radius(1.f));
-  });
-}
-
-// 对齐原版 ToolRow .fileLink / .fileTargetLink：纯文本继承行色 + 1px 点状下划线（无彩色图标与背景胶囊）
-struct DottedLinkVisual : el::VisualBase {
-  el::Color line_color;
-  float font_size = 13.f;
-};
-
-void drawDottedUnderline(const void* vp, el::Canvas& cv) {
-  const auto& v = *static_cast<const DottedLinkVisual*>(vp);
-  if (v.bounds.w <= 2.f) return;
-  // 基线下方 3px（相对行中心居中文字），1px 圆点 + 2px 间距
-  const float y = std::floor(v.bounds.y + (v.bounds.h + v.font_size) * 0.5f + 1.5f);
-  const float x_end = v.bounds.right();
-  for (float x = v.bounds.x; x < x_end; x += 3.f) {
-    cv.fillRect(el::Rect{x, y, 1.f, 1.f}, v.line_color);
-  }
-}
-
-void renderDottedLinkText(std::wstring_view text,
-                          float font_size,
-                          float line_h,
-                          el::TokenId color_tok,
-                          el::Color line_col,
-                          std::function<void()> on_click,
-                          float max_w = 0.f) {
-  auto vis = std::make_shared<DottedLinkVisual>();
-  vis->line_color = line_col;
-  vis->font_size = font_size;
-
-  el::EmitSpec spec;
-  spec.kind = el::ComponentKind::Box;
-  spec.layout = el::LayoutKind::Row;
-  spec.visual = vis;
-  spec.drawOver = drawDottedUnderline;
-  spec.hitTestable = true;
-  spec.onEvent = el::ui::makeClickHandler(std::move(on_click));
-  el::Modifier mod = el::Mod().fixedHeight(line_h).alignItems(el::Align::Center).clipContent().cursorShape(el::CursorShape::Hand);
-  if (max_w > 0.f) mod.maxSize(max_w, line_h);
-  el::Emit(spec, std::move(mod), [&]() {
-    el::FontSpec ff = el::Tok::font(el::Tk::kFontBase);
-    ff.size = font_size;
-    ff.weight = 400;
-    ff.lineHeight = line_h;
-    el::ui::TextProps tp{text, el::Tk::kFontBase, color_tok};
-    tp.fontSpec = &ff;
-    tp.maxLines = 1;
-    tp.ellipsis = true;
-    tp.wrap = false;
-    el::ui::Text(tp);
-  });
-}
-
-void renderToolVariantIcon(ToolVariant variant, float size, el::Color color) {
-  // 对齐原版 GenericToolCard VARIANT_ICONS：Read 用 BrowseDoc、Code 用 CodeHash、Write/Edit 用 EditPen、Todo 用 Checklist、Generic 用 Sparkle
-  switch (variant) {
-    case ToolVariant::Read:     renderDshIcon(DshIcon::BrowseDoc, size, color); break;
-    case ToolVariant::Search:   renderDshIcon(DshIcon::Search, size, color); break;
-    case ToolVariant::Bash:     renderDshIcon(DshIcon::TerminalPrompt, size, color); break;
-    case ToolVariant::Write:
-    case ToolVariant::Edit:
-    case ToolVariant::Patch:    renderDshIcon(DshIcon::EditPen, size, color); break;
-    case ToolVariant::Code:     renderDshIcon(DshIcon::CodeHash, size, color); break;
-    case ToolVariant::Todo:     renderDshIcon(DshIcon::Checklist, size, color); break;
-    case ToolVariant::Question: renderDshIcon(DshIcon::HelpCircle, size, color); break;
-    case ToolVariant::Image:    renderDshIcon(DshIcon::BrowseDoc, size, color); break;
-    case ToolVariant::Subagent: renderDshIcon(DshIcon::BotPreset, size, color); break;
-    case ToolVariant::Web:      renderDshIcon(DshIcon::GlobeBrowser, size, color); break;
-    case ToolVariant::Generic:  renderDshIcon(DshIcon::Sparkle, size, color); break;
-  }
+inline void renderSepDot(const DshPalette& pal) { renderToolSepDot(pal); }
+inline void renderDottedLinkText(std::wstring_view text,
+                                 float font_size,
+                                 float line_h,
+                                 el::TokenId color_tok,
+                                 el::Color line_col,
+                                 std::function<void()> on_click,
+                                 float max_w = 0.f) {
+  renderToolDottedLinkText(text, font_size, line_h, color_tok, line_col, std::move(on_click), max_w);
 }
 
 const wchar_t* detectRunCodeLanguage(std::wstring_view code) noexcept {
@@ -105,191 +41,15 @@ const wchar_t* detectRunCodeLanguage(std::wstring_view code) noexcept {
   return L"typescript";
 }
 
-// 渲染 PTC 子调用列表（对齐原版 SubCallList：>24 条初显 20 条 + 点击翻倍省略行，展开复用统一 IN/OUT 卡）
-void renderPtcSubCallsList(const std::shared_ptr<AppController>& ctrl,
-                           const ChatDisplayItem& item,
-                           const DshPalette& pal,
-                           float body_fs,
-                           float secondary_fs) {
-  if (item.sub_calls.empty()) return;
-  constexpr size_t kSubCallListLimit = 24;
-  constexpr size_t kSubCallListInitial = 20;
-  const float delta = body_fs - 14.f;
-  auto limit_st = el::ui::UseState<size_t>(kSubCallListInitial);
-  const size_t total = item.sub_calls.size();
-  const size_t shown = (total > kSubCallListLimit) ? std::min(total, limit_st.get()) : total;
-  const size_t omitted = total - shown;
-
-  for (size_t i = 0; i < shown; ++i) {
-    const auto& sc = item.sub_calls[i];
-    el::ui::Key(static_cast<uint64_t>(i + 1), [&]() {
-      auto sc_hover = el::ui::UseState(false);
-      auto sc_open = el::ui::UseState(false);
-      const bool hot = sc_hover.get();
-      const bool open = sc_open.get();
-      const bool sc_running = sc.running && ctrl->isAgentRunning();
-      const bool has_io = !sc.args_utf8.empty() || !sc.output_utf8.empty() || sc.hasToolMeta();
-      const el::Color fg = hot ? pal.text_secondary : pal.text_tertiary;
-      const el::TokenId title_tok = hot ? el::Tk::kColorTextSecondary : el::Tk::kColorTextPlaceholder;
-      const el::TokenId summary_tok = sc.is_error ? el::Tk::kColorDanger : title_tok;
-      const std::wstring_view sc_title = localizeSubCallTitle(sc.name, ctrl->isEnglish());
-
-      el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
-        el::ui::Row(
-            el::Mod()
-                .fillMaxWidth()
-                .fixedHeight(24.f + delta)
-                .gapSize(6.f)
-                .alignItems(el::Align::Center)
-                .clipContent()
-                .cursorShape(has_io ? el::CursorShape::Hand : el::CursorShape::Arrow),
-            makeHoverClickHandler(sc_hover, has_io, [sc_open]() mutable { sc_open.set(!sc_open.peek()); }),
-            [&]() {
-              const float ic_sz = 14.f + delta;
-              renderCrossFadeSlotChevron(
-                  has_io && (hot || open), open, ic_sz,
-                  [v = sc.variant, ic_sz, fg]() { renderToolVariantIcon(v, ic_sz, fg); },
-                  fg, false);
-
-              const bool is_file_subcall =
-                  !sc.file_path.empty() &&
-                  (sc.variant == ToolVariant::Read || sc.variant == ToolVariant::Write ||
-                   sc.variant == ToolVariant::Edit);
-
-              if (sc_running) {
-                std::wstring live_txt(sc_title);
-                if (is_file_subcall) live_txt += L" · " + sc.file_path;
-                else if (!sc.summary.empty()) live_txt += L" · " + sc.summary;
-                el::ui::TextShimmerProps sh;
-                sh.text = live_txt;
-                sh.active = true;
-                sh.fontSize = secondary_fs;
-                sh.weight = 400;
-                sh.baseColor = fg;
-                sh.highlightColor = subtleShimmerHighlight(fg, ctrl->isDarkTheme());
-                el::ui::TextShimmer(sh, el::Mod().growWeight(1.f));
-              } else {
-                const float sc_lh = 24.f + delta;
-                el::FontSpec nf = el::Tok::font(el::Tk::kFontBase);
-                nf.size = secondary_fs;
-                nf.weight = 400;
-                nf.lineHeight = sc_lh;
-                const float sc_name_w = std::ceil(el::measureText(std::wstring(sc_title), nf, 1000.f, false).w) + 1.f;
-                el::ui::TextProps np{sc_title, el::Tk::kFontBase, title_tok};
-                np.fontSpec = &nf;
-                np.wrap = false;
-                el::ui::Text(np, el::Mod().fixedWidth(sc_name_w));
-
-                if (is_file_subcall) {
-                  renderSepDot(pal);
-                  const el::TokenId link_tok = sc.is_error ? el::Tk::kColorDanger : title_tok;
-                  const el::Color link_col = sc.is_error ? pal.danger : fg;
-                  const float link_max_w = std::max(120.f, resolveChatContentWidth(ctrl) - 160.f);
-                  renderPathContextMenu(
-                      0x7073637478ULL ^ (item.stable_id * 31ULL + i),
-                      ctrl, sc.file_path, false, [&]() {
-                        renderDottedLinkText(sc.file_path, secondary_fs, sc_lh, link_tok, link_col,
-                                             [ctrl, fp = sc.file_path]() { ctrl->openWorkspaceFileInDock(fp); }, link_max_w);
-                      });
-                } else if (!sc.summary.empty()) {
-                  renderSepDot(pal);
-                  el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
-                  sf.size = secondary_fs;
-                  sf.lineHeight = sc_lh;
-                  el::ui::TextProps sp{sc.summary, el::Tk::kFontBase, summary_tok};
-                  sp.fontSpec = &sf;
-                  sp.maxLines = 1;
-                  sp.ellipsis = true;
-                  el::ui::Text(sp, el::Mod().growWeight(1.f));
-                }
-
-                // PTC 子调用非零退出码徽章
-                if (sc.variant == ToolVariant::Bash && !sc.output_utf8.empty()) {
-                  const size_t ec_pos = sc.output_utf8.rfind("[exit code:");
-                  if (ec_pos != std::string::npos) {
-                    const size_t end_p = sc.output_utf8.find(']', ec_pos);
-                    if (end_p != std::string::npos) {
-                      try {
-                        const int ec = std::stoi(sc.output_utf8.substr(ec_pos + 11, end_p - (ec_pos + 11)));
-                        if (ec != 0) renderExitCodeBadge(ec, pal, ctrl->isEnglish());
-                      } catch (...) {}
-                    }
-                  }
-                }
-              }
-            });
-
-        if (has_io) {
-          renderAnimatedDisclosure(open, [&]() {
-            el::ui::Box(el::Mod().fillMaxWidth().padding(4.f, 4.f, 0.f, 4.f), [&]() {
-              const std::wstring aw = sc.args_utf8.empty() ? std::wstring{} : utf::utf8ToWide(sc.args_utf8);
-              const std::wstring ow = sc.output_utf8.empty() ? std::wstring{} : utf::utf8ToWide(sc.output_utf8);
-              // 已知子调用变体复用富结构渲染器（Bash / Read / Search / Web），其余回退统一 IO 卡
-              ChatDisplayItem synth;
-              synth.stable_id = (item.stable_id * 131ULL) ^ static_cast<uint64_t>(i + 1);
-              synth.tool_name = sc.name;
-              synth.tool_variant = sc.variant;
-              synth.tool_file_path = sc.file_path;
-              synth.tool_args_utf8 = sc.args_utf8;
-              synth.tool_output_utf8 = sc.output_utf8;
-              synth.tool_meta_json = sc.tool_meta_json;
-              synth.is_error = sc.is_error;
-              synth.tool_done = !sc.running;
-              if (synth.hasToolMeta() && ctrl->uiPluginHost().renderToolMetaCard(synth, pal)) {
-              } else if (sc.variant == ToolVariant::Bash) {
-                renderBashToolBlock(ctrl, synth, aw, ow, pal);
-              } else if (!sc.is_error && sc.variant == ToolVariant::Read && !ow.empty()) {
-                renderReadToolBlock(ctrl, synth, ow, pal);
-              } else if (sc.variant == ToolVariant::Search && renderSearchToolBlock(ctrl, synth, ow, pal)) {
-              } else if (sc.variant == ToolVariant::Web && renderWebToolBlock(ctrl, synth, aw, ow, pal, body_fs)) {
-              } else {
-                renderIoCardBlock(ctrl, aw, ow, sc.is_error, !sc.running, pal);
-              }
-            });
-          });
-        }
-      });
-    });
+// 轻量内容摘要（FNV-1a），防止实时投影保持 revision==1 时展开态缓存停留在旧空字符串
+uint64_t fnvMixPayload(uint64_t h, std::string_view sv) noexcept {
+  for (unsigned char c : sv) {
+    h ^= static_cast<uint64_t>(c);
+    h *= 1099511628211ULL;
   }
-
-  if (omitted > 0) {
-    el::ui::Key(0x70FFu, [&]() {
-      auto om_hover = el::ui::UseState(false);
-      const bool hot = om_hover.get();
-      const el::Color fg = hot ? pal.text_secondary : pal.text_tertiary;
-      const el::TokenId txt_tok = hot ? el::Tk::kColorTextSecondary : el::Tk::kColorTextPlaceholder;
-      const std::wstring lbl =
-          ctrl->isEnglish()
-              ? (L"Show more (" + std::to_wstring(omitted) + L" hidden)")
-              : (L"显示更多（已折叠 " + std::to_wstring(omitted) + L" 项）");
-      el::ui::Row(
-          el::Mod()
-              .fillMaxWidth()
-              .fixedHeight(24.f + delta)
-              .gapSize(6.f)
-              .alignItems(el::Align::Center)
-              .cursorShape(el::CursorShape::Hand),
-          makeHoverClickHandler(om_hover, true, [limit_st]() mutable {
-            limit_st.set(limit_st.peek() * 2);
-          }),
-          [&]() {
-            const float lead_box = 16.f + delta;
-            el::ui::Box(
-                el::Mod().fixedWidth(lead_box).fixedHeight(lead_box)
-                    .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
-                [&]() { renderDshIcon(DshIcon::MoreHorizontal, 14.f + delta, fg); });
-            el::FontSpec of = el::Tok::font(el::Tk::kFontBase);
-            of.size = secondary_fs;
-            of.weight = 400;
-            of.lineHeight = 24.f + delta;
-            el::ui::TextProps op{lbl, el::Tk::kFontBase, txt_tok};
-            op.fontSpec = &of;
-            op.maxLines = 1;
-            op.ellipsis = true;
-            el::ui::Text(op, el::Mod().growWeight(1.f));
-          });
-    });
-  }
+  h ^= 0xFFULL;
+  h *= 1099511628211ULL;
+  return h;
 }
 
 // 返回 true 表示卡片内部已承接右上角 Inspect 胶囊（ToolDetails 键值卡），外层不再重复占位
@@ -299,9 +59,14 @@ bool renderExpandedToolBody(const std::shared_ptr<AppController>& ctrl,
                             float body_fs,
                             bool scope_hovered,
                             std::function<void()> on_inspect) {
-  // 仅在展开态按需转换并缓存大文本载荷，闭合态零额外宽字符串分配；Diff 展开态 Hook 置于顶层确保槽位稳定
+  // 仅在展开态按需转换并缓存大文本载荷，按内容摘要+长度失效确保实时流式更新不卡空；Diff 展开态 Hook 置于顶层确保槽位稳定
   struct ExpandedPayloadCache {
-    uint64_t rev = 0;
+    bool valid = false;
+    uint64_t digest = 0;
+    size_t args_len = 0;
+    size_t out_len = 0;
+    size_t before_len = 0;
+    size_t after_len = 0;
     std::wstring args_w;
     std::wstring out_w;
     std::wstring before_w;
@@ -311,8 +76,20 @@ bool renderExpandedToolBody(const std::shared_ptr<AppController>& ctrl,
   auto full_diff = el::ui::UseState(false);
   auto img_preview_urls = el::ui::UseState(std::vector<std::wstring>{});
   auto cache = cache_state.peek();
-  if (cache->rev != item.revision) {
-    cache->rev = item.revision;
+  uint64_t digest = 14695981039346656037ULL;
+  digest = fnvMixPayload(digest, item.tool_args_utf8);
+  digest = fnvMixPayload(digest, item.tool_output_utf8);
+  digest = fnvMixPayload(digest, item.diff_before_utf8);
+  digest = fnvMixPayload(digest, item.diff_after_utf8);
+  if (!cache->valid || cache->digest != digest || cache->args_len != item.tool_args_utf8.size() ||
+      cache->out_len != item.tool_output_utf8.size() || cache->before_len != item.diff_before_utf8.size() ||
+      cache->after_len != item.diff_after_utf8.size()) {
+    cache->valid = true;
+    cache->digest = digest;
+    cache->args_len = item.tool_args_utf8.size();
+    cache->out_len = item.tool_output_utf8.size();
+    cache->before_len = item.diff_before_utf8.size();
+    cache->after_len = item.diff_after_utf8.size();
     cache->args_w = utf::utf8ToWide(item.tool_args_utf8);
     cache->out_w = utf::utf8ToWide(item.tool_output_utf8);
     cache->before_w = utf::utf8ToWide(item.diff_before_utf8);
@@ -420,8 +197,8 @@ bool renderExpandedToolBody(const std::shared_ptr<AppController>& ctrl,
           std::wstring meta_caption = item.tool_file_path;
           if (item.hasToolMeta()) {
             const nlohmann::json mj = item.parseToolMeta();
-            const int w = mj.value("width", 0);
-            const int h = mj.value("height", 0);
+            const int w = (mj.contains("width") && mj["width"].is_number()) ? mj["width"].get<int>() : 0;
+            const int h = (mj.contains("height") && mj["height"].is_number()) ? mj["height"].get<int>() : 0;
             if (w > 0 && h > 0) {
               if (!meta_caption.empty()) meta_caption += L" · ";
               meta_caption += std::to_wstring(w) + L"×" + std::to_wstring(h);
@@ -520,8 +297,8 @@ bool renderExpandedToolBody(const std::shared_ptr<AppController>& ctrl,
       return;
     }
 
-    // 通用 / MCP / 子代理统一 IN / OUT 分栏卡片（KV 详情卡内置右上角 Inspect）
-    if (!cache->args_w.empty() || !cache->out_w.empty() || item.tool_done) {
+    // 通用 / MCP / 子代理统一 IN / OUT 分栏卡片（KV 详情卡内置右上角 Inspect；已中断未完成卡片不展示假「无输出」）
+    if (!cache->args_w.empty() || !cache->out_w.empty() || (item.tool_done && !item.interrupted)) {
       inline_inspect = renderSplitIoToolBlock(ctrl, item, cache->args_w, cache->out_w, pal,
                                               scope_hovered, std::move(on_inspect));
     }
@@ -546,7 +323,7 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
   const bool has_nonzero_exit = (item.has_exit_code && item.exit_code != 0);
   const bool settled_with_cue = (item.is_error || item.interrupted);
   const bool has_inspect = ctrl->config().show_code_work_view && !item.call_id.empty();
-  const bool preparing = (!item.tool_done && !item.interrupted && item.tool_args_utf8.empty() &&
+  const bool preparing = (running && item.tool_args_utf8.empty() &&
                           item.tool_output_utf8.empty() && item.tool_summary.empty() &&
                           item.tool_file_path.empty() && item.sub_calls.empty());
   const bool has_body = as_program_source
@@ -556,13 +333,15 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
                                !item.patch_files.empty() || !item.tool_todos.empty() ||
                                !item.questions.empty() || item.tool_variant == ToolVariant::Image ||
                                item.tool_variant == ToolVariant::Bash ||
-                               item.hasToolMeta() || item.tool_done);
+                               item.hasToolMeta() || (item.tool_done && !item.interrupted));
   const bool expandable = !preparing && (has_body || has_inspect);
 
   const bool is_timeline_tasks =
       (!as_program_source && (item.tool_name == L"timeline_tasks" || item.tool_card_type == "timeline"));
   struct TlSummaryCache {
-    uint64_t rev = 0;
+    bool valid = false;
+    uint64_t meta_digest = 0;
+    size_t meta_len = 0;
     int decimals = -1;
     TimelineTaskReceiptSummary rc;
   };
@@ -576,8 +355,11 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
       }
     }
     auto c = tl_cache_st.peek();
-    if (c->rev != item.revision || c->decimals != dec) {
-      c->rev = item.revision;
+    const uint64_t m_dig = fnvMixPayload(14695981039346656037ULL, item.tool_meta_json);
+    if (!c->valid || c->meta_digest != m_dig || c->meta_len != item.tool_meta_json.size() || c->decimals != dec) {
+      c->valid = true;
+      c->meta_digest = m_dig;
+      c->meta_len = item.tool_meta_json.size();
       c->decimals = dec;
       c->rc = extractTimelineTaskReceiptSummary(item, dec);
     }
@@ -876,7 +658,7 @@ void renderProgramCallItem(const std::shared_ptr<AppController>& ctrl,
 
   const size_t sub_count = item.sub_calls.size();
   const auto shared_act = sharedSubCallActivity(item.sub_calls);
-  const bool preparing = (!item.tool_done && !item.interrupted && item.tool_args_utf8.empty() &&
+  const bool preparing = (running && item.tool_args_utf8.empty() &&
                           item.tool_output_utf8.empty() && description.empty() && sub_count == 0);
   const bool disclosed = !preparing;
   const bool expanded = disclosed && (program_calls_open || !item.collapsed);
@@ -1064,20 +846,27 @@ void renderToolCallItem(const std::shared_ptr<AppController>& ctrl,
                         float body_fs,
                         float secondary_fs) {
   const std::string& card_type = item.tool_card_type;
+  // 按渲染分支独立挂载 Key，防止 tool/result 动态回传 meta.cardType 时跨分支复用错位 Hook 槽位
   if (card_type == "workflow" || item.tool_name == L"workflow" || item.tool_name == L"run_workflow") {
-    renderWorkflowRunCard(ctrl, item, pal);
+    el::ui::Key(0x54434152445746ULL, [&]() { renderWorkflowRunCard(ctrl, item, pal); });
     return;
   }
   if (item.tool_name == L"computer_use" || item.tool_name == L"cua" || card_type == "computer_use_screenshot") {
-    renderCuaActionItem(ctrl, item, pal, body_fs, secondary_fs);
+    el::ui::Key(0x54434152444355ULL, [&]() { renderCuaActionItem(ctrl, item, pal, body_fs, secondary_fs); });
+    return;
+  }
+  if (isBrowserActionToolName(item.tool_name) || card_type == "browser_screenshot") {
+    el::ui::Key(0x54434152444252ULL, [&]() { renderBrowserActionItem(ctrl, item, pal, body_fs, secondary_fs); });
     return;
   }
   if ((card_type == "ptc" || item.tool_variant == ToolVariant::Code) && card_type != "plan_review") {
-    renderProgramCallItem(ctrl, item, pal, body_fs, secondary_fs);
+    el::ui::Key(0x54434152445054ULL, [&]() { renderProgramCallItem(ctrl, item, pal, body_fs, secondary_fs); });
     return;
   }
-  renderSingleToolRow(ctrl, item, pal, body_fs, secondary_fs, false, !item.collapsed,
-                      [ctrl, id = item.stable_id]() { ctrl->toggleItemCollapsed(id); });
+  el::ui::Key(0x54434152445347ULL, [&]() {
+    renderSingleToolRow(ctrl, item, pal, body_fs, secondary_fs, false, !item.collapsed,
+                        [ctrl, id = item.stable_id]() { ctrl->toggleItemCollapsed(id); });
+  });
 }
 
 }  // namespace dsh::ui

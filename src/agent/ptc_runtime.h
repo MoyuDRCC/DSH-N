@@ -62,6 +62,8 @@ struct PtcProgramRequest {
   std::string description;
   int64_t timeout_ms = 120'000;
   bool reset_session_state = false;
+  // 按工具名登记的 PTC JS 门面引导脚本（每个 QuickJS 会话环境仅初始化一次）
+  std::vector<std::pair<std::string, std::string>> facade_bootstraps;
 };
 
 struct PtcProgramResult {

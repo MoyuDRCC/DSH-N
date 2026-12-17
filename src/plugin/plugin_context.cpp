@@ -1,6 +1,11 @@
 #include "plugin/plugin_context.h"
 
+#include "agent/dynamic_skill_registry.h"
+#include "base/utf.h"
 #include "compat/paths.h"
+
+#include <fstream>
+#include <sstream>
 
 namespace dsh::plugin {
 
@@ -111,10 +116,54 @@ void PluginContext::registerSlashCommand(agent::SlashCommandSpec spec, agent::Sl
 }
 
 void PluginContext::registerBundledSkill(compat::SkillDescriptor skill) {
-  if (!host_.bus || skill.name.empty()) return;
+  if (skill.name.empty()) return;
   const bool disabled = isComponentDisabledInConfig(config_, "skill", skill.name);
   scope_.recordComponent({"skill", skill.name, skill.description, !disabled, true});
   if (disabled) return;
+
+  // 优先注入 DynamicSkillRegistry 作为统一单一事实来源，使 <available_skills>、skill 工具与输入栏 /skill 共用同一解析路径
+  if (auto dyn = dynamicSkills()) {
+    class BundledSkillProvider final : public agent::ISkillProvider {
+    public:
+      BundledSkillProvider(std::string pid, compat::SkillDescriptor sk)
+          : pid_(std::move(pid)), sk_(std::move(sk)) {}
+      std::string providerId() const override { return pid_; }
+      std::vector<agent::DynamicSkillEntry> listSkills(const agent::SkillQueryContext& ctx) const override {
+        if (ctx.delegation_depth > 0 &&
+            (sk_.name == "official-plugins" || sk_.name == "personalized-pages")) {
+          return {};
+        }
+        agent::DynamicSkillEntry entry;
+        entry.name = sk_.name;
+        entry.description = sk_.description;
+        entry.model_invocable = !sk_.disable_model_invocation;
+        entry.user_invocable = sk_.user_invocable;
+        entry.resource_base_kind = agent::SkillResourceBaseKind::Directory;
+        entry.resource_dir = sk_.skill_md_path.empty() ? std::filesystem::path{} : sk_.skill_md_path.parent_path();
+        entry.provider_id = pid_;
+        const auto md_path = sk_.skill_md_path;
+        entry.load_markdown = [md_path]() -> std::optional<std::string> {
+          if (md_path.empty()) return std::nullopt;
+          std::ifstream in(compat::toNativeLongPath(md_path), std::ios::binary);
+          if (!in.is_open()) return std::nullopt;
+          std::ostringstream ss;
+          ss << in.rdbuf();
+          return utf::normalizePipeBytesToUtf8(ss.str());
+        };
+        return {std::move(entry)};
+      }
+
+    private:
+      std::string pid_;
+      compat::SkillDescriptor sk_;
+    };
+    auto reg = std::make_shared<agent::DynamicSkillRegistry::Registration>(
+        dyn->registerProviderScoped(std::make_shared<BundledSkillProvider>(plugin_id_, std::move(skill))));
+    scope_.defer([reg]() mutable { reg->reset(); });
+    return;
+  }
+
+  if (!host_.bus) return;
   scope_.bind(host_.bus->intercept<agent::SessionBootstrapContext>(
       [sk = std::move(skill)](agent::SessionBootstrapContext& boot, const std::function<void()>& next) {
         boot.extra_skills.push_back(sk);

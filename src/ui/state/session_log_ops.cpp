@@ -523,6 +523,13 @@ Result<ForkSessionResult> createForkedSessionOnDisk(
   }
   const compat::SessionHeader src_header = std::move(src_loaded.value().header);
   auto events = std::move(src_loaded.value().events);
+  if (req.max_persisted_count.has_value() && events.size() > static_cast<size_t>(*req.max_persisted_count)) {
+    events.resize(static_cast<size_t>(*req.max_persisted_count));
+  }
+  if (events.empty()) {
+    return Error::make(ErrorDomain::Internal, "EMPTY_SOURCE_SESSION",
+                       req.english ? "No session history available to fork" : "当前会话尚无历史事件可分叉");
+  }
 
   if (req.origin_override == "side") {
     if (compat::isSubagentOrigin(src_header.origin)) {
@@ -592,19 +599,27 @@ Result<ForkSessionResult> createForkedSessionOnDisk(
     }
   }
 
-  // 对齐原版：倒序扫描完整源日志继承当前最新 durable session/title（即使用户后期改过名），无则回退首条提问或传入标题
+  // 对齐原版：倒序扫描完整源日志继承当前最新非兜底 durable session/title，无则回退兜底标题、传入标题或首条提问
   std::wstring source_title;
+  std::wstring fallback_source_title;
   for (size_t i = events.size(); i > 0; --i) {
     const auto& ev = events[i - 1];
     if (ev.type == "session/title" && ev.data.is_object() &&
         ev.data.contains("title") && ev.data["title"].is_string()) {
       const std::string& raw = ev.data["title"].get_ref<const std::string&>();
-      if (!raw.empty()) {
+      if (raw.empty()) continue;
+      const std::string sk = (ev.data.contains("source") && ev.data["source"].is_object())
+                                 ? ev.data["source"].value("kind", std::string{})
+                                 : std::string{};
+      if (sk == "fallback") {
+        if (fallback_source_title.empty()) fallback_source_title = utf::utf8ToWide(raw);
+      } else {
         source_title = utf::utf8ToWide(raw);
         break;
       }
     }
   }
+  if (source_title.empty()) source_title = std::move(fallback_source_title);
   if (source_title.empty()) {
     const std::wstring parent_id_w = utf::utf8ToWide(req.parent_id);
     if (!req.base_title.empty() && req.base_title != parent_id_w &&
@@ -656,11 +671,18 @@ Result<ForkSessionResult> createForkedSessionOnDisk(
   seed_marker.data = {{"inherited", true}};
   events.push_back(std::move(seed_marker));
 
-  // 若源会话切点位于开放轮次或未闭合压缩内，统一在 session/end-seed 后补齐 V4 收口事件，确保新分支可直接续跑
+  // 若源会话切点位于开放轮次内，统一在 session/end-seed 后以 forked 原因补齐 V4 收口事件
   auto closers = agent::computeInterruptedTurnClosers(
-      events, static_cast<compat::SessionSeq>(events.size()), h.created_at_ms);
+      events, static_cast<compat::SessionSeq>(events.size()), h.created_at_ms, "forked");
   for (auto& ce : closers) {
     events.push_back(std::move(ce));
+  }
+
+  // 统一委托 agent::computeForkResetEvents 清理所有分支继承的排队输入（sidechat 额外清理 Plan/Todo/Goal）
+  auto resets = agent::computeForkResetEvents(
+      events, static_cast<compat::SessionSeq>(events.size()), h.created_at_ms, req.origin_override == "side");
+  for (auto& re : resets) {
+    events.push_back(std::move(re));
   }
 
   // 先写入 Header 帧，再在内存中按帧预算压缩并单次刷盘，兼顾 O(页) 随机定位与高吞吐；中途失败清理孤儿目录

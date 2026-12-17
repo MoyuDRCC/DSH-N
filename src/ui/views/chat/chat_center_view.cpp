@@ -602,6 +602,12 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
               } else {
                 last_dismiss_scroll_off.mutate() = next_off;
               }
+              // 实时记录未吸底浏览位置，确保切换到插件/计划任务等其他主页面后返回仍能精确恢复阅读位置
+              const bool sticking = chat_vl->api.isSticking ? chat_vl->api.isSticking() : true;
+              if (!chat_vl->suppress_prefetch_scroll && chat_vl->has_api && !chat_vl->active_sid.empty() &&
+                  !ctrl->isLoadingActiveSession() && chat_vl->cached_visible && !chat_vl->cached_visible->empty()) {
+                ctrl->saveSessionScrollState(chat_vl->active_sid, next_off, sticking);
+              }
               // 仅在用户主动向上滚动进入顶部预取带（<= min(720px, maxScroll * 40%)）或顶到 0 时静默按页加载，
               // 直接挂载在非受控滚动回调上，彻底消除 overscan / 高卡片区间内 onVisibleRange 不触发的盲区
               if (chat_vl->suppress_prefetch_scroll || !chat_vl->has_api ||
@@ -609,7 +615,6 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
                   (ctrl->unloadedTurnCount() <= 0 && !ctrl->hasLaterTurns())) {
                 return;
               }
-              const bool sticking = chat_vl->api.isSticking ? chat_vl->api.isSticking() : true;
               const float max_s = chat_vl->api.maxScroll ? chat_vl->api.maxScroll() : 0.f;
               const float prev_off = chat_vl->api.currentOffset ? chat_vl->api.currentOffset() : next_off;
               const float trigger_band = std::min(720.f, max_s * 0.4f);
@@ -641,7 +646,8 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
             };
             cvl.onStickChange = [ctrl, chat_vl, at_bottom_ui](bool sticking) mutable {
               at_bottom_ui.set(sticking);
-              if (chat_vl->has_api && !chat_vl->active_sid.empty() &&
+              // 与 onScroll 保持一致：程序化恢复滚动或聚焦跳转期间禁止写回旧 offset 覆盖已保存阅读位置
+              if (!chat_vl->suppress_prefetch_scroll && chat_vl->has_api && !chat_vl->active_sid.empty() &&
                   !ctrl->isLoadingActiveSession() &&
                   chat_vl->cached_visible && !chat_vl->cached_visible->empty()) {
                 const float off = chat_vl->api.currentOffset ? chat_vl->api.currentOffset() : 0.f;

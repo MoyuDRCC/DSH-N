@@ -10,6 +10,7 @@
 #include "compat/ssh_host_store.h"
 #include "compat/storage_json.h"
 #include "el/ui.h"
+#include "exec/ssh/ssh_session_pool.h"
 #include "llm/provider.h"
 #include "plugin/plugin_manager.h"
 #include "plugin/services/session_auto_resume_service.h"
@@ -60,7 +61,53 @@ class ConnectorsController;
 class CuaPipController;
 class MarkdownImageCache;
 struct ScheduleDraftStore;
+struct ForkSessionDiskRequest;
 enum class ForkCutMode : uint8_t;
+
+// SSH 连接诊断日志条目（仅展示在连接弹窗中，不落盘会话日志，不发送给模型）
+struct SshModalLogLine {
+  exec::ssh::SshProgressLogLevel level = exec::ssh::SshProgressLogLevel::Info;
+  std::wstring text;
+};
+
+// SSH 远程工作区弹窗聚合状态（统一收口连接阶段、取消令牌、诊断日志与目录项生命周期）
+struct SshWorkspaceModalState {
+  bool open = false;
+  std::string host_id;
+  std::wstring current_dir = L"/";
+  bool loading = false;
+  bool connecting = false;
+  bool show_progress = false;
+  bool progress_delay_elapsed = false;
+  exec::ssh::SshConnectStage stage = exec::ssh::SshConnectStage::Resolve;
+  std::wstring error;
+  std::wstring error_code;
+  std::deque<SshModalLogLine> logs;
+  uint64_t log_seq = 0;
+  std::shared_ptr<std::stop_source> stop;
+  std::vector<SshRemoteDirEntryView> entries;
+  uint64_t req_gen = 0;
+
+  void cancelStop() {
+    if (stop) {
+      stop->request_stop();
+      stop.reset();
+    }
+  }
+
+  void resetAttempt() {
+    loading = false;
+    connecting = false;
+    show_progress = false;
+    progress_delay_elapsed = false;
+    stage = exec::ssh::SshConnectStage::Resolve;
+    error.clear();
+    error_code.clear();
+    logs.clear();
+    log_seq = 0;
+    entries.clear();
+  }
+};
 
 // DSH-N 原生桌面顶层应用协调器（会话路由、Agent 执行调度与跨模块状态协调）
 class AppController : public std::enable_shared_from_this<AppController>,
@@ -343,6 +390,7 @@ public:
   int64_t activeTurnStartMs() const noexcept { return active_turn_start_ms_; }
   uint64_t chatViewGeneration() const noexcept override { return chat_view_generation_; }
   uint64_t sessionSwitchSeq() const noexcept { return session_switch_seq_; }
+  uint64_t navigationIntentSeq() const noexcept { return navigation_intent_seq_; }
   uint64_t userSubmitSeq() const noexcept { return user_submit_seq_; }
   uint64_t trajectoryFocusRevision() const noexcept { return trajectory_focus_rev_; }
   const std::string& focusedTrajectoryCallId() const noexcept { return focused_trajectory_call_id_; }
@@ -943,6 +991,7 @@ public:
   bool isSettledJobCleared(const std::string& session_id, const std::string& job_id) const;
   void resolveApproval(bool approved, std::string reason = {}, bool always_allow = false);
   void resolveUserQuestion(bool cancelled, std::vector<std::vector<std::string>> answers = {});
+  bool holdUserQuestionDeadline();
   void resolveSshTofuQuestion(bool trust);
   bool canRetryLastTurn() const noexcept;
   void retryLastTurn();
@@ -1025,17 +1074,28 @@ public:
                                std::function<void(bool ok, std::wstring error)> on_done = {});
   void closeSshPortForwardAsync(std::string forward_id);
 
-  bool isSshWorkspaceModalOpen() const noexcept { return ssh_ws_modal_open_; }
+  bool isSshWorkspaceModalOpen() const noexcept { return ssh_modal_.open; }
+  uint64_t sshModalReqGen() const noexcept { return ssh_modal_.req_gen; }
   void openSshWorkspaceModal(std::string preselect_host_id = {});
   void closeSshWorkspaceModal(bool clear_pending_group = true);
-  const std::string& sshModalSelectedHostId() const noexcept { return ssh_modal_host_id_; }
-  const std::wstring& sshModalCurrentDir() const noexcept { return ssh_modal_current_dir_; }
-  bool isSshModalLoading() const noexcept { return ssh_modal_loading_; }
-  const std::wstring& sshModalError() const noexcept { return ssh_modal_error_; }
-  const std::vector<SshRemoteDirEntryView>& sshModalEntries() const noexcept { return ssh_modal_entries_; }
+  void finalizeSshWorkspaceModalClosed(uint64_t closed_gen);
+  const std::string& sshModalSelectedHostId() const noexcept { return ssh_modal_.host_id; }
+  const std::wstring& sshModalCurrentDir() const noexcept { return ssh_modal_.current_dir; }
+  bool isSshModalLoading() const noexcept { return ssh_modal_.loading; }
+  bool isSshModalConnecting() const noexcept { return ssh_modal_.connecting; }
+  bool shouldShowSshModalProgress() const noexcept { return ssh_modal_.show_progress; }
+  exec::ssh::SshConnectStage sshModalConnectStage() const noexcept { return ssh_modal_.stage; }
+  const std::wstring& sshModalError() const noexcept { return ssh_modal_.error; }
+  const std::wstring& sshModalErrorCode() const noexcept { return ssh_modal_.error_code; }
+  const std::deque<SshModalLogLine>& sshModalLogs() const noexcept { return ssh_modal_.logs; }
+  uint64_t sshModalLogSeq() const noexcept { return ssh_modal_.log_seq; }
+  const std::vector<SshRemoteDirEntryView>& sshModalEntries() const noexcept { return ssh_modal_.entries; }
   void selectSshModalHost(std::string host_id);
   void navigateSshModalDir(std::wstring remote_dir);
   void navigateSshModalParent();
+  void cancelSshModalConnect();
+  void retrySshModalConnect();
+  void copySshModalLogs();
   void confirmSshWorkspaceModal(std::wstring override_dir = {});
 
   // 自动化定时任务
@@ -1247,6 +1307,7 @@ private:
   std::optional<ForkSourceInfo> resolveForkSource(const std::string& session_id) const;
   std::unordered_set<std::wstring> collectTakenSessionTitles() const;
   void syncForkedSessionSummary(const SessionListRow& row) const;
+  void syncLiveParentBeforeFork(ForkSessionDiskRequest& req) const;
   void forkSessionFromLog(ForkSourceInfo src, ForkCutMode cut_mode, uint64_t target_seq);
   void placeForkedSessionInManualOrders(const std::string& child_id, const std::string& source_id);
   void upsertSessionRow(SessionListRow row, bool move_to_front = true);
@@ -1635,13 +1696,7 @@ private:
   std::unordered_map<std::string, SendErrorNotice> send_error_notices_;
   bool shortcuts_modal_open_ = false;
   bool shortcut_recording_ = false;
-  bool ssh_ws_modal_open_ = false;
-  std::string ssh_modal_host_id_;
-  std::wstring ssh_modal_current_dir_ = L"/";
-  bool ssh_modal_loading_ = false;
-  std::wstring ssh_modal_error_;
-  std::vector<SshRemoteDirEntryView> ssh_modal_entries_;
-  uint64_t ssh_modal_req_gen_ = 0;
+  SshWorkspaceModalState ssh_modal_;
   std::unordered_map<std::string, SshConnectionTestUiState> ssh_test_states_;
   bool ssh_forward_busy_ = false;
   std::wstring ssh_forward_error_;

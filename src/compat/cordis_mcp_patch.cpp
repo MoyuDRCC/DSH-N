@@ -1,6 +1,7 @@
 #include "compat/cordis_mcp_patch.h"
 
 #include "base/crypto.h"
+#include "base/utf.h"
 #include "compat/cordis_yaml_utils.h"
 #include "compat/credentials.h"
 #include "compat/locks.h"
@@ -178,7 +179,9 @@ bool readPatchFileLines(const std::filesystem::path& path,
   if (!in.is_open()) return false;
   std::ostringstream ss;
   ss << in.rdbuf();
-  const std::string raw = ss.str();
+  std::string raw = ss.str();
+  // 剥离前导 UTF-8 BOM，确保首行顶层列表项可被准确识别
+  utf::stripUtf8BomInPlace(raw);
   if (out_existed) *out_existed = true;
   if (out_uses_crlf) *out_uses_crlf = (raw.find("\r\n") != std::string::npos);
   if (!raw.empty()) out_lines = splitLines(raw);

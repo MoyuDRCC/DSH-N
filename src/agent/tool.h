@@ -109,6 +109,9 @@ public:
   virtual llm::ToolSchema schemaFor(const ToolActivationContext& /*ctx*/) const { return schema(); }
   // 可选的结构化输出 JSON Schema（用于 PTC 模式自动生成精确 TypeScript ToolOutputMap 类型）
   virtual nlohmann::json outputSchema() const { return {}; }
+  // 可选的 PTC 面向对象门面：非空时在 run_code 主 SDK 中替代平铺 tools.<name> 声明，并在会话首次运行前注入 JS 门面
+  virtual std::string ptcFacadeDts() const { return {}; }
+  virtual std::string ptcFacadeBootstrapJs() const { return {}; }
 
   // 变更性与并发安全性：只读工具默认支持同波次并发执行，支持基于调用参数动态覆盖
   virtual bool isMutating() const noexcept { return false; }

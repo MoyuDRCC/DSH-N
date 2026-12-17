@@ -38,6 +38,13 @@ CuaRuntimeHub::CuaRuntimeHub(std::filesystem::path dsh_home)
 
   auto on_preview = [this](CuaPreviewFrame frame) {
     if (consent_.config().block_preview) return;
+    // 统一在枢纽层分配单调递增 preview_seq 并补齐 captured_at_ms，避免跨后端切换时序列号倒退或永不过期
+    frame.seq = preview_seq_.fetch_add(1, std::memory_order_relaxed);
+    if (frame.captured_at_ms <= 0) {
+      frame.captured_at_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::steady_clock::now().time_since_epoch())
+                                 .count();
+    }
     {
       std::scoped_lock lk(preview_mu_);
       latest_preview_ = frame;
@@ -61,14 +68,19 @@ CuaRuntimeHub::CuaRuntimeHub(std::filesystem::path dsh_home)
   local_backend_.setPreviewCallback(on_preview);
   local_backend_.setCastTargetCallback([this](CuaCastTarget target) {
     if (target.hwnd_val == 0) return;
+    // 在获取 preview_mu_ 前完成配置读取与根会话解析，严格保持锁序一致并避免持锁执行会话存储查找
+    std::string root_sid;
+    if (target.last_active_ms != 0) {
+      if (consent_.config().block_preview) return;
+      root_sid = target.session_id.empty() ? std::string{} : consent_.resolveRootSessionId(target.session_id);
+    }
+    bool target_closed = false;
     {
       std::scoped_lock lk(preview_mu_);
       if (target.last_active_ms == 0) {
+        target_closed = true;
         std::erase_if(local_cast_targets_, [&](const CuaCastTarget& t) { return t.hwnd_val == target.hwnd_val; });
       } else {
-        if (consent_.config().block_preview) return;
-        const std::string root_sid =
-            target.session_id.empty() ? std::string{} : consent_.resolveRootSessionId(target.session_id);
         const std::string wid = !target.window_id.empty() ? target.window_id : formatHwndId(target.hwnd_val);
         target.session_id = root_sid;
         target.window_id = wid;
@@ -97,23 +109,78 @@ CuaRuntimeHub::CuaRuntimeHub(std::filesystem::path dsh_home)
         });
       }
     }
+    if (target_closed) wgc_streams_.releaseWindow(target.hwnd_val);
     fireUiNotify();
   });
   remote_backend_.setPreviewCallback(on_preview);
-  remote_backend_.setStatusCallback([this]() { fireUiNotify(); });
-  yield_guard_->setStateChangedCallback([this]() { fireUiNotify(); });
-  consent_.bindRevokeCallback([this](std::string_view sid) {
-    if (sid.empty()) {
-      local_backend_.releaseAllInputs();
-      remote_backend_.releaseAllInputs();
-      markAllAppsInactive();
-    } else {
-      local_backend_.clearSession(sid);
-      remote_backend_.clearSession(sid);
-      markSessionAppsInactive(sid);
+  remote_backend_.setStatusCallback([this]() {
+    if (remote_backend_.sandboxState() != CuaSandboxState::Connected) {
+      invalidateRemoteSnapshots({});
     }
     fireUiNotify();
   });
+  yield_guard_->setStateChangedCallback([this]() {
+    // Raw Input 双击 Esc 触发急停时同步排入本机+远端按住键异步释放，杜绝按键滞留卡死
+    if (yield_guard_->isEmergencyStopped()) {
+      enqueueAsyncCleanup(/*clear_local=*/true, /*clear_remote=*/true, {});
+    }
+    fireUiNotify();
+  });
+  consent_.bindRevokeCallback([this](std::string_view sid) {
+    // 立即非阻塞清空本地与宿主机侧远端快照有效表，按住键释放与远端清理交由后台队列防止 UI 阻塞
+    local_backend_.clearSessionState(sid);
+    invalidateRemoteSnapshots(sid);
+    enqueueAsyncCleanup(/*clear_local=*/true, /*clear_remote=*/true, std::string(sid));
+    if (sid.empty()) markAllAppsInactive();
+    else markSessionAppsInactive(sid);
+    fireUiNotify();
+  });
+}
+
+void CuaRuntimeHub::enqueueAsyncCleanup(bool clear_local, bool clear_remote, std::string sid) {
+  const bool need_remote = clear_remote && (remote_backend_.sandboxState() == CuaSandboxState::Connected);
+  if (!clear_local && !need_remote) return;
+  std::scoped_lock lk(revoke_mu_);
+  if (revoke_stopping_) return;
+  if (!revoke_worker_.joinable()) {
+    revoke_worker_ = std::thread([this]() {
+      for (;;) {
+        CleanupJob job;
+        {
+          std::unique_lock rlk(revoke_mu_);
+          revoke_cv_.wait(rlk, [&]() { return revoke_stopping_ || !revoke_queue_.empty(); });
+          if (revoke_stopping_ && revoke_queue_.empty()) break;
+          job = std::move(revoke_queue_.front());
+          revoke_queue_.pop_front();
+        }
+        try {
+          if (job.clear_local) {
+            if (job.sid.empty()) local_backend_.releaseAllInputs();
+            else local_backend_.clearSession(job.sid);
+          }
+          if (job.clear_remote) {
+            if (job.sid.empty()) remote_backend_.releaseAllInputs();
+            else remote_backend_.clearSession(job.sid);
+          }
+        } catch (...) {
+        }
+      }
+    });
+  }
+  revoke_queue_.push_back({clear_local, need_remote, std::move(sid)});
+  revoke_cv_.notify_one();
+}
+
+void CuaRuntimeHub::stopRevokeWorker() {
+  std::thread joining;
+  {
+    std::scoped_lock lk(revoke_mu_);
+    revoke_stopping_ = true;
+    revoke_queue_.clear();
+    joining = std::move(revoke_worker_);
+  }
+  revoke_cv_.notify_all();
+  if (joining.joinable()) joining.join();
 }
 
 CuaRuntimeHub::~CuaRuntimeHub() {
@@ -121,41 +188,71 @@ CuaRuntimeHub::~CuaRuntimeHub() {
 }
 
 void CuaRuntimeHub::shutdown() {
+  shut_down_.store(true, std::memory_order_release);
+  // 1) 先解绑所有对外/内部回调，防止停机期触发急停或状态变更再次拉起 revoke_worker_ 或回推 UI
+  yield_guard_->setStateChangedCallback(nullptr);
+  consent_.bindRevokeCallback(nullptr);
+  remote_backend_.setStatusCallback(nullptr);
+  remote_backend_.setPreviewCallback(nullptr);
+  local_backend_.setPreviewCallback(nullptr);
+  local_backend_.setCastTargetCallback(nullptr);
+
+  // 2) 中断活跃输入与监控，永久停机远端通道（阻止停机期线程池异步重启并立即唤醒在途 RPC），再回收异步清理线程
   yield_guard_->requestEmergencyStop();
+  yield_guard_->stopMonitoring();
   {
     std::scoped_lock lk(takeover_mu_);
     manual_takeover_ = false;
   }
   takeover_cv_.notify_all();
+  remote_backend_.shutdown();
+  invalidateRemoteSnapshots({});
+  stopRevokeWorker();
+
+  // 3) 所有后台线程已退出后安全回收本机输入、覆层与 WGC 硬件采集流
   local_backend_.releaseAllInputs();
   local_backend_.shutdownOverlays();
-  remote_backend_.stop();
+  wgc_streams_.shutdown();
 }
 
 void CuaRuntimeHub::applyConfig(const CuaConfig& next) {
   const CuaConfig prev = consent_.config();
   const bool mode_changed = (prev.sandbox_enabled != next.sandbox_enabled) ||
                             (prev.sandbox_backend != next.sandbox_backend) ||
-                            (prev.sandbox_workspace_mount != next.sandbox_workspace_mount);
+                            (prev.sandbox_workspace_mount != next.sandbox_workspace_mount) ||
+                            (prev.remote_bind_host != next.remote_bind_host);
+  const bool blocked_changed = (prev.blocked_apps != next.blocked_apps);
   consent_.setConfig(next);
   local_backend_.setAnimationsReducedMotion(next.block_animations);
   remote_backend_.configure(next, currentExecutableDir());
 
   if (mode_changed) {
-    // 模式切换时强制释放全部按键并清空旧会话句柄，杜绝跨环境句柄串用
-    local_backend_.releaseAllInputs();
-    remote_backend_.releaseAllInputs();
+    // 模式、后端、挂载或监听地址切换时立即失效本地快照与会话句柄、异步释放按住键并停止旧远端通道
+    local_backend_.clearSessionState("");
+    invalidateRemoteSnapshots({});
     consent_.clearAllHandles();
+    enqueueAsyncCleanup(/*clear_local=*/true, /*clear_remote=*/false, {});
     {
       std::scoped_lock lk(takeover_mu_);
       manual_takeover_ = false;
     }
     takeover_cv_.notify_all();
-    if (!next.sandbox_enabled) {
-      remote_backend_.stop();
-    }
+    remote_backend_.stop();
+  } else if (blocked_changed) {
+    // 黑名单变更后立即失效既有应用句柄与 UIA 快照缓存，并异步释放按住键与远端状态，防止 UI 阻塞或旧快照绕过新黑名单
+    local_backend_.clearSessionState("");
+    invalidateRemoteSnapshots({});
+    consent_.clearAllHandles();
+    enqueueAsyncCleanup(/*clear_local=*/true, /*clear_remote=*/true, {});
   }
-  if (next.block_preview) {
+  if (next.block_preview || next.sandbox_enabled || mode_changed) {
+    wgc_streams_.releaseAll();
+  }
+  if (next.sandbox_enabled) {
+    // 切换至沙盒模式后停止宿主机 Raw Input 监听，避免宿主机双击 Esc 误干扰隔离沙盒
+    yield_guard_->stopMonitoring();
+  }
+  if (next.block_preview || mode_changed) {
     std::scoped_lock lk(preview_mu_);
     active_previews_.clear();
     local_cast_targets_.clear();
@@ -165,14 +262,23 @@ void CuaRuntimeHub::applyConfig(const CuaConfig& next) {
 }
 
 ICuaBackend& CuaRuntimeHub::activeBackend() {
-  return consent_.config().sandbox_enabled ? static_cast<ICuaBackend&>(remote_backend_)
-                                           : static_cast<ICuaBackend&>(local_backend_);
+  return backendForMode(consent_.config().sandbox_enabled);
+}
+
+ICuaBackend& CuaRuntimeHub::backendForMode(bool sandbox_enabled) {
+  return sandbox_enabled ? static_cast<ICuaBackend&>(remote_backend_)
+                         : static_cast<ICuaBackend&>(local_backend_);
 }
 
 bool CuaRuntimeHub::ensureSandboxReady(std::string_view workspace_root, std::string& err_out, std::stop_token stop) {
   if (!consent_.config().sandbox_enabled) return true;
   if (remote_backend_.sandboxState() == CuaSandboxState::Connected) return true;
-  return remote_backend_.start(workspace_root, &err_out, stop);
+  if (!remote_backend_.start(workspace_root, &err_out, stop)) return false;
+  if (remote_backend_.sandboxState() != CuaSandboxState::Connected) {
+    if (err_out.empty()) err_out = remote_backend_.statusMessage();
+    return false;
+  }
+  return true;
 }
 
 bool CuaRuntimeHub::waitWhileManualTakeover(std::stop_token stop) {
@@ -189,10 +295,32 @@ bool CuaRuntimeHub::waitWhileManualTakeover(std::stop_token stop) {
   return !stop.stop_requested() && !yield_guard_->isEmergencyStopped();
 }
 
-void CuaRuntimeHub::beginActionTrace(std::string_view action, std::string_view app_name, std::string_view win_title) {
+CuaUserYieldGuard::PauseOutcome CuaRuntimeHub::waitIfSandboxPaused(std::string_view session_id,
+                                                                   std::stop_token stop) {
+  return yield_guard_->waitIfPaused(stop, [&]() {
+    if (remote_backend_.sandboxState() == CuaSandboxState::Connected) {
+      remote_backend_.clearSession(session_id);
+    }
+  });
+}
+
+void CuaRuntimeHub::markSessionUsedCua(std::string_view session_id) {
+  if (session_id.empty()) return;
+  const std::string root_sid = consent_.resolveRootSessionId(session_id);
+  if (root_sid.empty()) return;
+  std::scoped_lock lk(state_mu_);
+  cua_active_root_sessions_.insert(root_sid);
+}
+
+void CuaRuntimeHub::beginActionTrace(std::string_view session_id,
+                                     std::string_view action,
+                                     std::string_view app_name,
+                                     std::string_view win_title) {
+  const std::string root_sid = session_id.empty() ? std::string{} : consent_.resolveRootSessionId(session_id);
   {
     std::scoped_lock lk(state_mu_);
     ++active_calls_;
+    if (!root_sid.empty()) cua_active_root_sessions_.insert(root_sid);
     active_action_ = std::string(action);
     last_action_at_ms_ = nowEpochMs();
     if (!app_name.empty()) active_app_name_ = std::string(app_name);
@@ -214,6 +342,10 @@ void CuaRuntimeHub::endActionTrace() {
 void CuaRuntimeHub::recordSessionAppAccess(std::string_view session_id, const CuaAppInfo& app) {
   if (session_id.empty() || app.app_id.empty()) return;
   const std::string root_sid = consent_.resolveRootSessionId(session_id);
+  if (!root_sid.empty()) {
+    std::scoped_lock slk(state_mu_);
+    cua_active_root_sessions_.insert(root_sid);
+  }
   const int64_t now_ms = nowEpochMs();
   std::string icon_path;
   if (!app.exe_path.empty()) {
@@ -254,14 +386,62 @@ void CuaRuntimeHub::recordActionMarker(double nx, double ny, std::string_view ac
 }
 
 std::vector<CuaWindowActivityNotice> CuaRuntimeHub::takeWindowActivityNotices(std::string_view session_id) {
-  return local_backend_.takeWindowActivityNotices(session_id);
+  return activeBackend().takeWindowActivityNotices(session_id);
+}
+
+uint64_t CuaRuntimeHub::remoteSnapshotEpoch() const {
+  std::scoped_lock lk(remote_snap_mu_);
+  return remote_snap_epoch_;
+}
+
+void CuaRuntimeHub::recordRemoteSnapshot(std::string_view session_id,
+                                         std::string_view snapshot_id,
+                                         uint64_t expected_epoch) {
+  if (session_id.empty() || snapshot_id.empty()) return;
+  std::scoped_lock lk(remote_snap_mu_);
+  if (remote_snap_epoch_ != expected_epoch) return;
+  auto& q = valid_remote_snaps_[std::string(session_id)];
+  if (std::find(q.begin(), q.end(), snapshot_id) != q.end()) return;
+  q.emplace_back(snapshot_id);
+  while (q.size() > 32) q.pop_front();
+}
+
+bool CuaRuntimeHub::isRemoteSnapshotValid(std::string_view session_id, std::string_view snapshot_id) const {
+  if (session_id.empty()) return false;
+  std::scoped_lock lk(remote_snap_mu_);
+  auto it = valid_remote_snaps_.find(std::string(session_id));
+  if (it == valid_remote_snaps_.end() || it->second.empty()) return false;
+  if (snapshot_id.empty()) return true;
+  return std::find(it->second.begin(), it->second.end(), snapshot_id) != it->second.end();
+}
+
+void CuaRuntimeHub::invalidateRemoteSnapshots(std::string_view session_id) {
+  std::scoped_lock lk(remote_snap_mu_);
+  ++remote_snap_epoch_;
+  if (session_id.empty()) {
+    valid_remote_snaps_.clear();
+  } else {
+    valid_remote_snaps_.erase(std::string(session_id));
+  }
 }
 
 void CuaRuntimeHub::onTurnEnd(std::string_view sid) {
   if (sid.empty()) return;
-  // 轮次结束：触发本会话边框与虚拟指针 1.0s 淡出，并将该会话投屏窗口剩余寿命收口至 10s（postTurnIdleMs）
-  local_backend_.clearSessionVisuals(sid);
   const std::string root_sid = consent_.resolveRootSessionId(sid);
+  const bool is_root_session = (root_sid == sid);
+  local_backend_.clearSessionVisuals(sid);
+  // 子智能体轮次结束不得缩减父会话投屏倒计时，亦不得复位全局急停/暂停标志
+  if (!is_root_session) return;
+  bool should_clear_yield = false;
+  {
+    std::scoped_lock lk(state_mu_);
+    const bool was_cua = (cua_active_root_sessions_.erase(root_sid) > 0);
+    // 仅当实际使用过 CUA 的最后一个根会话轮次结束且无在途调用时，才复位全局急停/暂停标志
+    should_clear_yield = was_cua && cua_active_root_sessions_.empty() && (active_calls_ == 0);
+  }
+  if (should_clear_yield) {
+    yield_guard_->clearStopFlag();
+  }
   const int64_t clamp_deadline = nowEpochMs() + 10'000;
   bool changed = false;
   {
@@ -278,8 +458,19 @@ void CuaRuntimeHub::onTurnEnd(std::string_view sid) {
 
 void CuaRuntimeHub::clearSession(std::string_view sid) {
   if (sid.empty()) return;
+  const std::string root_sid = consent_.resolveRootSessionId(sid);
+  bool should_clear_yield = false;
+  if (root_sid == sid) {
+    std::scoped_lock lk(state_mu_);
+    const bool was_cua = (cua_active_root_sessions_.erase(root_sid) > 0);
+    should_clear_yield = was_cua && cua_active_root_sessions_.empty() && (active_calls_ == 0);
+  }
+  if (should_clear_yield) {
+    yield_guard_->clearStopFlag();
+  }
   local_backend_.clearSession(sid);
-  remote_backend_.clearSession(sid);
+  invalidateRemoteSnapshots(sid);
+  enqueueAsyncCleanup(/*clear_local=*/false, /*clear_remote=*/true, std::string(sid));
   consent_.clearSession(sid);
   markSessionAppsInactive(sid);
   {
@@ -409,20 +600,42 @@ std::vector<CuaCastTarget> CuaRuntimeHub::listLocalCastTargets(std::string_view 
   return out;
 }
 
+bool CuaRuntimeHub::grabLocalCastFrameRgba(uintptr_t target_hwnd,
+                                           int max_edge_px,
+                                           uint64_t prev_hash,
+                                           bool force_convert,
+                                           CuaCastFrameRgba& out) {
+  return wgc_streams_.grabFrameRgba(target_hwnd, max_edge_px, prev_hash, force_convert, out);
+}
+
+void CuaRuntimeHub::releaseLocalCastStream(uintptr_t target_hwnd) {
+  wgc_streams_.releaseWindow(target_hwnd);
+}
+
+CuaCastPointerSnapshot CuaRuntimeHub::queryCastPointer(uintptr_t target_hwnd) const {
+  const auto cfg = consent_.config();
+  if (cfg.block_preview || cfg.sandbox_enabled) return {};
+  return local_backend_.queryCastPointer(target_hwnd);
+}
+
 void CuaRuntimeHub::dismissLocalCastTarget(std::string_view session_id,
                                            std::string_view window_id,
                                            uintptr_t hwnd_val) {
   const std::string root_sid = session_id.empty() ? std::string{} : consent_.resolveRootSessionId(session_id);
   const std::string wid = !window_id.empty() ? std::string(window_id) : formatHwndId(hwnd_val);
   if (wid.empty() && hwnd_val == 0) return;
+  uintptr_t release_hwnd = hwnd_val;
   {
     std::scoped_lock lk(preview_mu_);
     if (!wid.empty()) dismissed_cast_windows_[root_sid].insert(wid);
     std::erase_if(local_cast_targets_, [&](const CuaCastTarget& t) {
       if (!root_sid.empty() && t.session_id != root_sid) return false;
-      return (hwnd_val != 0 && t.hwnd_val == hwnd_val) || (!wid.empty() && t.window_id == wid);
+      const bool match = (hwnd_val != 0 && t.hwnd_val == hwnd_val) || (!wid.empty() && t.window_id == wid);
+      if (match && release_hwnd == 0) release_hwnd = t.hwnd_val;
+      return match;
     });
   }
+  if (release_hwnd != 0) wgc_streams_.releaseWindow(release_hwnd);
   fireUiNotify();
 }
 
@@ -491,15 +704,13 @@ void CuaRuntimeHub::requestResume() {
 }
 
 void CuaRuntimeHub::requestEmergencyStop() {
-  yield_guard_->requestEmergencyStop();
   {
     std::scoped_lock lk(takeover_mu_);
     manual_takeover_ = false;
   }
   takeover_cv_.notify_all();
-  local_backend_.releaseAllInputs();
-  remote_backend_.releaseAllInputs();
-  fireUiNotify();
+  // yield_guard_->requestEmergencyStop() 会通过已绑定的状态回调统一排入一次本机+远端异步清理并刷新 UI
+  yield_guard_->requestEmergencyStop();
 }
 
 void CuaRuntimeHub::setManualTakeover(bool enabled) {
@@ -529,12 +740,17 @@ void CuaRuntimeHub::setPipNudgeCallback(std::function<void()> on_nudge) {
 }
 
 bool CuaRuntimeHub::startSandbox(std::string_view workspace_root, std::string* err_out) {
+  if (shut_down_.load(std::memory_order_acquire)) {
+    if (err_out) *err_out = "Computer Use service is shutting down";
+    return false;
+  }
   const bool ok = remote_backend_.start(workspace_root, err_out);
   fireUiNotify();
   return ok;
 }
 
 void CuaRuntimeHub::stopSandbox() {
+  invalidateRemoteSnapshots({});
   remote_backend_.stop();
   fireUiNotify();
 }
@@ -583,14 +799,16 @@ bool CuaRuntimeHub::pullSandboxClipboardToHost(std::string& utf8_out, std::strin
     if (err_out) *err_out = resp.error_message.empty() ? resp.output : resp.error_message;
     return false;
   }
-  utf8_out = resp.program_value->value("text", std::string{});
+  if (auto it = resp.program_value->find("text"); it != resp.program_value->end() && it->is_string()) {
+    utf8_out = it->get<std::string>();
+  }
   return true;
 }
 
 void CuaRuntimeHub::markSessionAppsInactive(std::string_view sid) {
-  const std::string root_sid = consent_.resolveRootSessionId(sid);
+  // session_apps_ 按根会话 ID 建键；直接按 sid 精确匹配，避免子智能体会话销毁误将父会话活跃应用置灰
   std::scoped_lock lk(apps_mu_);
-  if (auto it = session_apps_.find(root_sid); it != session_apps_.end()) {
+  if (auto it = session_apps_.find(std::string(sid)); it != session_apps_.end()) {
     for (auto& e : it->second) e.has_handle = false;
   }
 }

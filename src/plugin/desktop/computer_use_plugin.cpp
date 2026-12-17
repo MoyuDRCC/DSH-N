@@ -1,5 +1,6 @@
 #include "plugin/desktop/desktop_builtins.h"
 
+#include "compat/config_store.h"
 #include "plugin/plugin_context.h"
 #include "plugin/plugin_manager.h"
 
@@ -7,16 +8,14 @@
 #include <utility>
 
 #ifdef _WIN32
+#  include "agent/dynamic_skill_registry.h"
 #  include "agent/tool.h"
-#  include "compat/attachments.h"
-#  include "compat/paths.h"
 #  include "llm/types.h"
+#  include "plugin/desktop/cua/cua_ptc_bridge.h"
 #  include "plugin/desktop/cua/cua_runtime_hub.h"
 #  include "plugin/desktop/cua/cua_skill.h"
 
 #  include <algorithm>
-#  include <filesystem>
-#  include <fstream>
 #  include <optional>
 #  include <string>
 #  include <string_view>
@@ -29,34 +28,68 @@ namespace {
 #ifdef _WIN32
 using namespace cua;
 
-bool isSystemInputAction(std::string_view act) noexcept {
+bool readUseSystemInput(const nlohmann::json& args) noexcept {
+  if (!args.is_object()) return false;
+  if (auto it = args.find("use_system_input"); it != args.end() && it->is_boolean()) {
+    return it->get<bool>();
+  }
+  if (auto it = args.find("useSystemInput"); it != args.end() && it->is_boolean()) {
+    return it->get<bool>();
+  }
+  return false;
+}
+
+bool isLevel4CapableInputAction(std::string_view act) noexcept {
   return act == "mouse_move" || act == "click" || act == "toggle_mouse" || act == "drag" ||
-         act == "scroll" || act == "type_text" || act == "paste" || act == "press_key" ||
-         act == "send_key_event" || act == "release_held_inputs";
+         act == "type_text" || act == "paste" || act == "press_key" || act == "send_key_event";
+}
+
+bool isReleaseUpAction(std::string_view act, const nlohmann::json& args) noexcept {
+  if (act != "toggle_mouse" && act != "send_key_event") return false;
+  return toLowerAscii(trimAscii(llm::jsonStrOr(args, "direction"))) == "up";
+}
+
+// 仅 scroll 与显式 use_system_input=true 需要 Level 1 系统鼠键；其余 8 个动作默认走 Level 4 后台窗口消息，释放按键永不阻断
+bool actionRequiresSystemInput(std::string_view act, const nlohmann::json& args) noexcept {
+  if (act == "release_held_inputs" || isReleaseUpAction(act, args)) return false;
+  if (act == "scroll") return true;
+  if (isLevel4CapableInputAction(act)) return readUseSystemInput(args);
+  return false;
+}
+
+// 判定动作是否会修改桌面/沙盒窗口状态（只读查询与 up 释放动作不阻塞于暂停门控）
+bool isMutatingCuaAction(std::string_view act, bool is_release_up) noexcept {
+  if (is_release_up) return false;
+  return act != "get_capabilities" && act != "list_apps" && act != "find_apps" &&
+         act != "list_windows" && act != "get_state" && act != "list_actions" &&
+         act != "get_action_schema" && act != "screenshot" && act != "release_held_inputs";
 }
 
 CuaConfig parseCuaConfig(const nlohmann::json& cfg) {
   CuaConfig out;
   if (!cfg.is_object()) return out;
-  out.allow_all_apps = cfg.value("allow_all_apps", false);
-  out.block_system_input = cfg.value("block_system_input", true);
-  out.max_elements = std::clamp(cfg.value("max_elements", 2000), 50, 2000);
-  out.max_depth = std::clamp(cfg.value("max_depth", 25), 2, 30);
-  out.yield_on_user_input = cfg.value("yield_on_user_input", true);
-  out.preserve_clipboard = cfg.value("preserve_clipboard", true);
-  out.show_floating_pip = cfg.value("show_floating_pip", true);
-  out.block_preview = cfg.value("block_preview", false);
-  out.block_animations = cfg.value("block_animations", false);
-  out.sandbox_enabled = cfg.value("sandbox_enabled", false);
-  out.sandbox_backend = cfg.value("sandbox_backend", std::string{"windows_sandbox"});
+  out.allow_all_apps = llm::jsonBoolOr(cfg, "allow_all_apps", false);
+  out.block_system_input = llm::jsonBoolOr(cfg, "block_system_input", true);
+  out.max_elements = static_cast<int>(std::clamp<int64_t>(llm::jsonInt64Or(cfg, "max_elements", 2000), 50, 2000));
+  out.max_depth = static_cast<int>(std::clamp<int64_t>(llm::jsonInt64Or(cfg, "max_depth", 25), 2, 30));
+  out.approval_timeout_ms = std::clamp<int64_t>(llm::jsonInt64Or(cfg, "approval_timeout_ms", 30'000), 0, 600'000);
+  out.offer_skill = llm::jsonBoolOr(cfg, "offer_skill", true);
+  out.yield_on_user_input = llm::jsonBoolOr(cfg, "yield_on_user_input", true);
+  out.preserve_clipboard = llm::jsonBoolOr(cfg, "preserve_clipboard", true);
+  out.show_floating_pip = llm::jsonBoolOr(cfg, "show_floating_pip", true);
+  out.block_preview = llm::jsonBoolOr(cfg, "block_preview", false);
+  out.block_animations = llm::jsonBoolOr(cfg, "block_animations", false);
+  out.sandbox_enabled = llm::jsonBoolOr(cfg, "sandbox_enabled", false);
+  out.sandbox_backend = llm::jsonStrOr(cfg, "sandbox_backend", "windows_sandbox");
   if (out.sandbox_backend != "windows_sandbox" && out.sandbox_backend != "remote_agent") {
     out.sandbox_backend = "windows_sandbox";
   }
-  out.sandbox_workspace_mount = cfg.value("sandbox_workspace_mount", std::string{"readonly"});
+  out.sandbox_workspace_mount = llm::jsonStrOr(cfg, "sandbox_workspace_mount", "readonly");
   if (out.sandbox_workspace_mount != "none" && out.sandbox_workspace_mount != "readonly" &&
       out.sandbox_workspace_mount != "readwrite") {
     out.sandbox_workspace_mount = "readonly";
   }
+  out.remote_bind_host = trimAscii(llm::jsonStrOr(cfg, "remote_bind_host"));
   if (cfg.contains("blocked_apps") && cfg["blocked_apps"].is_array()) {
     for (const auto& item : cfg["blocked_apps"]) {
       if (item.is_string()) {
@@ -73,31 +106,34 @@ public:
   explicit ComputerUseTool(std::shared_ptr<CuaRuntimeHub> hub) : hub_(std::move(hub)) {}
 
   llm::ToolSchema schema() const override {
-    const bool allow_sys = !hub_->config().block_system_input;
+    const auto cfg = hub_->config();
+    const bool allow_sys = !cfg.block_system_input || cfg.sandbox_enabled;
     nlohmann::json actions = nlohmann::json::array({
-        "get_capabilities", "list_apps", "get_app", "launch_app",
+        "get_capabilities", "list_apps", "find_apps", "get_app", "launch_app",
         "list_windows", "activate", "show",
-        "get_state", "list_actions", "perform_action", "invoke", "set_value", "select_text",
+        "get_state", "list_actions", "get_action_schema", "perform_action", "invoke", "set_value", "select_text",
         "screenshot",
+        "mouse_move", "click", "toggle_mouse", "drag",
+        "type_text", "paste", "press_key", "send_key_event", "release_held_inputs",
     });
     if (allow_sys) {
-      for (const char* a : {"mouse_move", "click", "toggle_mouse", "drag", "scroll",
-                            "type_text", "paste", "press_key", "send_key_event", "release_held_inputs"}) {
-        actions.push_back(a);
-      }
+      actions.push_back("scroll");
     }
     nlohmann::json params = nlohmann::json::parse(R"JSON({
           "type": "object",
           "properties": {
             "action": { "type": "string" },
+            "query": { "type": "string", "description": "Search query for find_apps (display name, executable name, or absolute .exe path)" },
+            "max_matches": { "type": "integer", "description": "Maximum matches returned by find_apps before AMBIGUOUS_APP (default 20)" },
             "selector": { "type": "string", "description": "App display name, AUMID, or absolute .exe path for get_app" },
             "app_handle": { "type": "string", "description": "Authorized application handle returned by get_app" },
             "window_id": { "type": "string", "description": "Hex HWND string (e.g. 0x1A02B4) from list_windows" },
             "snapshot_id": { "type": "string", "description": "Snapshot ID returned by get_state" },
             "element_id": { "type": "string", "description": "Element reference (e.g. e12) from get_state" },
-            "uia_action": { "type": "string", "description": "Action name from list_actions for perform_action" },
-            "argument": { "description": "Optional argument for perform_action (string or number)" },
+            "uia_action": { "type": "string", "description": "Action name from list_actions for perform_action or get_action_schema" },
+            "argument": { "description": "Optional argument for perform_action (string, number, or object per get_action_schema)" },
             "details": { "type": "boolean", "description": "Include automation_id and window-relative rects in get_state" },
+            "show_diff": { "type": "boolean", "description": "Return compact incremental UIA diff since the previous get_state for this window" },
             "max_elements": { "type": "integer", "description": "Max UIA nodes to collect (50..2000)" },
             "max_depth": { "type": "integer", "description": "Max UIA tree depth (2..30)" },
             "x": { "type": "number", "description": "Target X (screenshot pixels, or 0..999 if relative=true)" },
@@ -113,20 +149,30 @@ public:
             "duration_ms": { "type": "integer" }, "steps": { "type": "integer" },
             "delta_x": { "type": "number" }, "delta_y": { "type": "number" },
             "text": { "type": "string" }, "value": { "type": "string" },
+            "prefix": { "type": "string", "description": "Optional leading context text for select_text disambiguation" },
+            "suffix": { "type": "string", "description": "Optional trailing context text for select_text disambiguation" },
             "format": { "type": "string", "enum": ["text", "html"] },
             "selection_type": { "type": "string", "enum": ["text", "cursor_before", "cursor_after"] },
             "key": { "type": "string", "description": "Key name or combo (e.g. Enter, Tab, Ctrl+S, F5)" }
           },
           "required": ["action"]
         })JSON");
+    if (allow_sys) {
+      params["properties"]["use_system_input"] = {
+          {"type", "boolean"},
+          {"description",
+           "Set true to inject Level 1 physical system mouse/keyboard input (requires foreground window & user approval) "
+           "instead of Level 4 background window messages."},
+      };
+    }
     params["properties"]["action"]["enum"] = std::move(actions);
     return {
         "computer_use",
         allow_sys
             ? "Control authorized Windows desktop applications (locally or inside an isolated sandbox) via UI Automation, "
-              "per-window capture, and coordinate-mapped mouse/keyboard input."
-            : "Inspect and control authorized Windows desktop applications via UI Automation and per-window capture "
-              "(system mouse/keyboard input is disabled).",
+              "per-window capture, Level 4 background window-message input (default), and opt-in Level 1 system input."
+            : "Control authorized Windows desktop applications via UI Automation, per-window capture, and Level 4 background "
+              "window-message input (Level 1 physical system mouse/keyboard input is disabled).",
         std::move(params),
     };
   }
@@ -134,11 +180,19 @@ public:
   bool isMutating() const noexcept override { return true; }
   bool isConcurrencySafe(const nlohmann::json& args) const noexcept override {
     const std::string a = trimAscii(llm::jsonStrOr(args, "action"));
-    return a == "get_capabilities" || a == "list_apps" || a == "list_windows" || a == "get_state" ||
-           a == "list_actions" || a == "screenshot";
+    return a == "get_capabilities" || a == "list_apps" || a == "find_apps" || a == "list_windows" ||
+           a == "get_state" || a == "list_actions" || a == "get_action_schema" || a == "screenshot";
   }
   std::string promptGuidance() const override {
-    return builtinCuaToolGuidance(!hub_->config().block_system_input);
+    const auto cfg = hub_->config();
+    return builtinCuaToolGuidance(!cfg.block_system_input || cfg.sandbox_enabled);
+  }
+  std::string ptcFacadeDts() const override {
+    const auto cfg = hub_->config();
+    return buildCuaPtcFacadeDts(!cfg.block_system_input || cfg.sandbox_enabled);
+  }
+  std::string ptcFacadeBootstrapJs() const override {
+    return buildCuaPtcFacadeJs();
   }
 
   agent::ToolPresentation presentCall(const nlohmann::json& args, std::string_view /*workspace_root*/) const override {
@@ -153,64 +207,150 @@ public:
   agent::ToolResult execute(const nlohmann::json& args, const agent::ToolExecutionContext& ctx) override {
     const std::string act = trimAscii(llm::jsonStrOr(args, "action"));
     if (act.empty()) return {"INVALID_ARGUMENT: action is required", true};
+    // 严格拒绝内部 RPC 保留动作（如 _clipboard_get / _clipboard_set / _resolve_app / _clear_session）
+    if (act.front() == '_') {
+      return {"INVALID_ARGUMENT: Internal computer_use action '" + act + "' is not callable", true};
+    }
     if (ctx.stop.stop_requested()) return {"CANCELLED: Tool call cancelled", true};
 
-    // 新动作开始时清除上一次残留的急停标（若是同轮内由 stop_token 取消会直接在上面拦住）
+    // 在任何急停/人工接管早退门控前登记本轮 CUA 根会话，确保 turn/end 时正常复位全局急停标志
+    hub_->markSessionUsedCua(ctx.session_id);
+
+    // 双击 Esc 急停后持续拦截本轮内后续调用（含 PTC try/catch 循环），直到轮次结束或用户主动恢复
     if (hub_->yieldGuard().isEmergencyStopped()) {
-      hub_->yieldGuard().clearStopFlag();
+      return {"USER_INTERRUPTED: Automation emergency-stopped by user; wait for next turn or resume", true};
     }
 
     const auto cfg = hub_->config();
-    if (cfg.block_system_input && isSystemInputAction(act)) {
+    const bool requires_sys = actionRequiresSystemInput(act, args);
+    const bool is_release_up = isReleaseUpAction(act, args);
+    // 宿主机 block_system_input 仅约束本机桌面 Level 1 系统键鼠；隔离沙盒不抢占宿主机，绝不被宿主机开关误拦截
+    if (!cfg.sandbox_enabled && cfg.block_system_input && requires_sys) {
       return {"SYSTEM_INPUT_BLOCKED: System mouse/keyboard input action '" + act +
                   "' is disabled. System input is disabled by the user in Computer Use settings, so you cannot request it.",
               true};
     }
+    auto makeStopInterruptResult = [&](const char* takeover_msg) -> agent::ToolResult {
+      if (hub_->yieldGuard().isEmergencyStopped()) {
+        return {"USER_INTERRUPTED: " + std::string(takeover_msg), true};
+      }
+      return {"CANCELLED: Tool call cancelled", true};
+    };
+
+    auto checkSandboxGates = [&](bool mutating) -> std::optional<agent::ToolResult> {
+      if (hub_->yieldGuard().isEmergencyStopped()) {
+        return agent::ToolResult{
+            "USER_INTERRUPTED: Automation emergency-stopped by user; wait for next turn or resume", true};
+      }
+      if (ctx.stop.stop_requested()) {
+        return agent::ToolResult{"CANCELLED: Tool call cancelled", true};
+      }
+      if (!hub_->waitWhileManualTakeover(ctx.stop)) {
+        return makeStopInterruptResult("Automation interrupted during manual takeover");
+      }
+      if (mutating) {
+        const auto pw = hub_->waitIfSandboxPaused(ctx.session_id, ctx.stop);
+        if (pw == CuaUserYieldGuard::PauseOutcome::EmergencyStopped) {
+          return agent::ToolResult{"USER_INTERRUPTED: User stopped Computer Use automation", true};
+        }
+        if (pw == CuaUserYieldGuard::PauseOutcome::Cancelled) {
+          return agent::ToolResult{"CANCELLED: Tool call cancelled while paused", true};
+        }
+        if (pw == CuaUserYieldGuard::PauseOutcome::ResumedReobserve) {
+          return agent::ToolResult{
+              "USER_RESUMED_REOBSERVE: User paused and resumed automation; re-check window state via get_state or screenshot before acting",
+              true};
+        }
+        if (!hub_->waitWhileManualTakeover(ctx.stop)) {
+          return makeStopInterruptResult("Automation interrupted during manual takeover");
+        }
+      }
+      return std::nullopt;
+    };
+
+    // 沙盒/远程模式下将外层取消令牌与急停信号合并，确保 PiP 急停可即时中止在途沙盒启动与长耗时 RPC
+    std::stop_source sbx_stop_src;
+    std::stop_callback sbx_outer_cb(ctx.stop, [&sbx_stop_src]() { sbx_stop_src.request_stop(); });
+    CuaUserYieldGuard::ScopedStopLink sbx_emerg_link(
+        cfg.sandbox_enabled ? &hub_->yieldGuard() : nullptr, &sbx_stop_src, /*cancel_on_pause=*/false);
+    const std::stop_token exec_stop = cfg.sandbox_enabled ? sbx_stop_src.get_token() : ctx.stop;
+
     if (cfg.sandbox_enabled) {
       std::string sbx_err;
-      if (!hub_->ensureSandboxReady(ctx.workspace_root, sbx_err, ctx.stop)) {
+      if (!hub_->ensureSandboxReady(ctx.workspace_root, sbx_err, exec_stop)) {
+        if (hub_->yieldGuard().isEmergencyStopped()) {
+          return {"USER_INTERRUPTED: User stopped Computer Use automation", true};
+        }
+        if (ctx.stop.stop_requested()) {
+          return {"CANCELLED: Sandbox startup cancelled", true};
+        }
         return {"SANDBOX_UNAVAILABLE: " + (sbx_err.empty() ? "Sandbox backend is not ready" : sbx_err), true};
       }
       if (!hub_->waitWhileManualTakeover(ctx.stop)) {
-        return {"USER_INTERRUPTED: Automation interrupted during manual takeover", true};
+        return makeStopInterruptResult("Automation interrupted during manual takeover");
       }
     }
 
     // 解析应用授权：get_app 走两段式（先由当前后端只读解析应用身份，再由宿主机统一授权）
     std::optional<CuaAppInfo> auth_app;
     if (act == "get_app") {
-      hub_->beginActionTrace(act, llm::jsonStrOr(args, "selector"), "");
+      hub_->beginActionTrace(ctx.session_id, act, llm::jsonStrOr(args, "selector"), "");
       struct TraceEnd { CuaRuntimeHub* h; ~TraceEnd() { h->endActionTrace(); } } te{hub_.get()};
 
       CuaBackendRequest r_req{ctx.session_id, "_resolve_app", args, std::nullopt, cfg, ctx.model_supports_images, ctx.dsh_home};
-      const auto resolved = hub_->activeBackend().execute(r_req, ctx.stop);
+      const auto resolved = hub_->backendForMode(cfg.sandbox_enabled).execute(r_req, exec_stop);
+      if (hub_->yieldGuard().isEmergencyStopped()) {
+        return {"USER_INTERRUPTED: User stopped Computer Use automation", true};
+      }
       if (!resolved.ok) return {resolved.output, true};
+      if (!resolved.program_value || !resolved.program_value->is_object()) {
+        return {"INTERNAL_ERROR: Invalid application resolution payload from CUA backend", true};
+      }
 
-      const auto& j = resolved.program_value.value();
+      const auto& j = *resolved.program_value;
       CuaAppInfo app;
-      app.app_id = j.value("app_id", std::string{});
-      app.display_name = j.value("display_name", std::string{});
-      app.exe_path = j.value("exe_path", std::string{});
-      app.aumid = j.value("aumid", std::string{});
-      app.running = j.value("running", false);
-      app.window_count = j.value("window_count", 0);
+      app.app_id = llm::jsonStrOr(j, "app_id");
+      app.display_name = llm::jsonStrOr(j, "display_name");
+      app.exe_path = llm::jsonStrOr(j, "exe_path");
+      app.aumid = llm::jsonStrOr(j, "aumid");
+      app.running = llm::jsonBoolOr(j, "running", false);
+      app.window_count = static_cast<int>(llm::jsonIntOr(j, "window_count", 0));
 
       auto handle = hub_->consent().ensureAppAuthorized(
           ctx.session_id, ctx.call_id, ctx.delegation_depth, app, ctx.interaction, ctx.stop);
       if (!handle) return {handle.error().code + ": " + handle.error().message, true};
+      // 授权弹窗可能阻塞较久：重新复核最新配置与急停/暂停/人工接管状态，杜绝审批期间状态漂移后越权启动应用
+      const auto live_cfg = hub_->config();
+      if (live_cfg.sandbox_enabled != cfg.sandbox_enabled ||
+          (live_cfg.sandbox_enabled && live_cfg.sandbox_backend != cfg.sandbox_backend)) {
+        return {"CONFIG_CHANGED: Computer Use execution mode changed during approval; retry get_app", true};
+      }
+      if (hub_->yieldGuard().isEmergencyStopped()) {
+        return {"USER_INTERRUPTED: Automation emergency-stopped by user; wait for next turn or resume", true};
+      }
+      const bool will_launch = !app.running && (!app.exe_path.empty() || !app.aumid.empty());
+      if (live_cfg.sandbox_enabled) {
+        if (auto gate = checkSandboxGates(will_launch)) return *gate;
+      }
       hub_->recordSessionAppAccess(ctx.session_id, app);
 
-      // 若目标应用未运行，在获得用户授权后于后台自动启动
-      if (!app.running && (!app.exe_path.empty() || !app.aumid.empty())) {
+      // 若目标应用未运行，在获得用户授权后于后台自动启动（定向投递到已校验模式对应的后端）
+      if (will_launch) {
         CuaBackendRequest launch_req{ctx.session_id, "launch_app", nlohmann::json::object(),
-                                     app, cfg, ctx.model_supports_images, ctx.dsh_home};
-        const auto launched = hub_->activeBackend().execute(launch_req, ctx.stop);
+                                     app, live_cfg, ctx.model_supports_images, ctx.dsh_home};
+        const auto launched = hub_->backendForMode(live_cfg.sandbox_enabled).execute(launch_req, exec_stop);
+        if (hub_->yieldGuard().isEmergencyStopped()) {
+          return {"USER_INTERRUPTED: User stopped Computer Use automation", true};
+        }
         if (!launched.ok) return {launched.output, true};
         app.running = true;
       }
 
-      CuaBackendRequest lw_req{ctx.session_id, "list_windows", nlohmann::json::object(), app, cfg, ctx.model_supports_images, ctx.dsh_home};
-      const auto lw = hub_->activeBackend().execute(lw_req, ctx.stop);
+      CuaBackendRequest lw_req{ctx.session_id, "list_windows", nlohmann::json::object(), app, live_cfg, ctx.model_supports_images, ctx.dsh_home};
+      const auto lw = hub_->backendForMode(live_cfg.sandbox_enabled).execute(lw_req, exec_stop);
+      if (hub_->yieldGuard().isEmergencyStopped()) {
+        return {"USER_INTERRUPTED: User stopped Computer Use automation", true};
+      }
       nlohmann::json warr = (lw.ok && lw.program_value && lw.program_value->contains("windows"))
                                 ? (*lw.program_value)["windows"]
                                 : nlohmann::json::array();
@@ -223,18 +363,28 @@ public:
       return tr;
     }
 
-    const bool needs_app = (act != "get_capabilities" && act != "list_apps" && act != "list_actions" &&
-                            act != "perform_action" && act != "invoke" && act != "set_value" &&
-                            act != "select_text" && act != "release_held_inputs");
+    const bool is_uia_snap_action =
+        (act == "list_actions" || act == "perform_action" || act == "invoke" ||
+         act == "set_value" || act == "select_text");
+    const bool needs_app = (act != "get_capabilities" && act != "list_apps" && act != "find_apps" &&
+                            !is_uia_snap_action && act != "get_action_schema" &&
+                            act != "release_held_inputs" && !is_release_up);
     if (needs_app) {
       auto resolved = hub_->consent().resolveAuthorizedApp(ctx.session_id, llm::jsonStrOr(args, "app_handle"));
       if (!resolved) return {resolved.error().code + ": " + resolved.error().message, true};
       auth_app = std::move(*resolved);
       hub_->recordSessionAppAccess(ctx.session_id, *auth_app);
+    } else if (is_release_up) {
+      const std::string handle = trimAscii(llm::jsonStrOr(args, "app_handle"));
+      if (!handle.empty()) {
+        if (auto resolved = hub_->consent().resolveAuthorizedApp(ctx.session_id, handle)) {
+          auth_app = std::move(*resolved);
+        }
+      }
     }
 
-    // 仅本机桌面操控（非隔离沙盒）允许系统键鼠时，执行每会话二次审批门控
-    if (!cfg.sandbox_enabled && !cfg.block_system_input && isSystemInputAction(act)) {
+    // 仅本机桌面请求 Level 1 系统键鼠（scroll 或 use_system_input=true）时执行每会话二次审批门控；Level 4 后台消息无需审批
+    if (!cfg.sandbox_enabled && !cfg.block_system_input && requires_sys) {
       auto sys_auth = hub_->consent().ensureSystemInputAuthorized(
           ctx.session_id, ctx.call_id, ctx.delegation_depth, ctx.interaction, ctx.stop);
       if (!sys_auth) {
@@ -242,7 +392,38 @@ public:
       }
     }
 
-    hub_->beginActionTrace(act, auth_app ? auth_app->display_name : std::string{}, "");
+    // 审批门控返回后复核实时配置与应用授权，防止阻塞期间切换沙盒/后端、开启 block_system_input 或撤销应用授权导致越权
+    const auto live_cfg = hub_->config();
+    if (live_cfg.sandbox_enabled != cfg.sandbox_enabled ||
+        (live_cfg.sandbox_enabled && live_cfg.sandbox_backend != cfg.sandbox_backend)) {
+      return {"CONFIG_CHANGED: Computer Use execution mode changed during approval; retry action", true};
+    }
+    if (!live_cfg.sandbox_enabled && live_cfg.block_system_input && requires_sys) {
+      return {"SYSTEM_INPUT_BLOCKED: System mouse/keyboard input action '" + act +
+                  "' is disabled. System input is disabled by the user in Computer Use settings, so you cannot request it.",
+              true};
+    }
+    if (needs_app) {
+      auto recheck = hub_->consent().resolveAuthorizedApp(ctx.session_id, llm::jsonStrOr(args, "app_handle"));
+      if (!recheck) return {recheck.error().code + ": " + recheck.error().message, true};
+      auth_app = std::move(*recheck);
+    }
+    if (hub_->yieldGuard().isEmergencyStopped()) {
+      return {"USER_INTERRUPTED: Automation emergency-stopped by user; wait for next turn or resume", true};
+    }
+    if (live_cfg.sandbox_enabled) {
+      if (auto gate = checkSandboxGates(isMutatingCuaAction(act, is_release_up))) return *gate;
+      if (is_uia_snap_action) {
+        const std::string snap_id = trimAscii(llm::jsonStrOr(args, "snapshot_id"));
+        if (!hub_->isRemoteSnapshotValid(ctx.session_id, snap_id)) {
+          return {"STALE_SNAPSHOT: UIA snapshot is missing or was invalidated; call get_state again", true};
+        }
+      }
+    }
+    const uint64_t pre_remote_snap_epoch =
+        (live_cfg.sandbox_enabled && act == "get_state") ? hub_->remoteSnapshotEpoch() : 0;
+
+    hub_->beginActionTrace(ctx.session_id, act, auth_app ? auth_app->display_name : std::string{}, "");
     struct TraceEnd { CuaRuntimeHub* h; ~TraceEnd() { h->endActionTrace(); } } te{hub_.get()};
 
     CuaBackendRequest req;
@@ -250,24 +431,41 @@ public:
     req.action = act;
     req.args = args;
     req.authorized_app = auth_app;
-    req.config = cfg;
+    req.config = live_cfg;
     req.model_supports_images = ctx.model_supports_images;
     req.dsh_home = ctx.dsh_home;
 
-    auto resp = hub_->activeBackend().execute(req, ctx.stop);
+    auto resp = hub_->backendForMode(live_cfg.sandbox_enabled).execute(req, exec_stop);
+    if (live_cfg.sandbox_enabled && hub_->yieldGuard().isEmergencyStopped()) {
+      return {"USER_INTERRUPTED: User stopped Computer Use automation", true};
+    }
+    if (live_cfg.sandbox_enabled && resp.ok && act == "get_state" &&
+        resp.program_value && resp.program_value->is_object()) {
+      const std::string snap_id = trimAscii(llm::jsonStrOr(*resp.program_value, "snapshot_id"));
+      if (!snap_id.empty()) {
+        hub_->recordRemoteSnapshot(ctx.session_id, snap_id, pre_remote_snap_epoch);
+      }
+    }
 
-    // 记录点击/拖拽归一化落点，供悬浮画中画实时渲染视觉反馈
-    if (resp.ok && resp.meta && resp.meta->is_object() && resp.meta->contains("marker_action")) {
-      const double nx = cfg.sandbox_enabled ? resp.meta->value("screen_nx", -1.0) : resp.meta->value("win_nx", -1.0);
-      const double ny = cfg.sandbox_enabled ? resp.meta->value("screen_ny", -1.0) : resp.meta->value("win_ny", -1.0);
-      hub_->recordActionMarker(nx, ny, resp.meta->value("marker_action", std::string{}));
+    // 记录点击/拖拽归一化落点，供悬浮画中画实时渲染视觉反馈（显式类型校验，防远端异常 JSON 抛异常）
+    if (resp.ok && resp.meta && resp.meta->is_object()) {
+      auto mit = resp.meta->find("marker_action");
+      if (mit != resp.meta->end() && mit->is_string()) {
+        auto readNum = [&](const char* k) -> double {
+          auto it = resp.meta->find(k);
+          return (it != resp.meta->end() && it->is_number()) ? it->get<double>() : -1.0;
+        };
+        const double nx = readNum(live_cfg.sandbox_enabled ? "screen_nx" : "win_nx");
+        const double ny = readNum(live_cfg.sandbox_enabled ? "screen_ny" : "win_ny");
+        hub_->recordActionMarker(nx, ny, mit->get_ref<const std::string&>());
+      }
     }
 
     // get_capabilities 补充宿主机授权模式与执行模式标识
     if (resp.ok && act == "get_capabilities" && resp.program_value && resp.program_value->is_object()) {
       auto j = *resp.program_value;
       j["allow_all_apps"] = hub_->isSessionAllowAll(ctx.session_id);
-      j["execution_mode"] = cfg.sandbox_enabled ? cfg.sandbox_backend : "local";
+      j["execution_mode"] = live_cfg.sandbox_enabled ? live_cfg.sandbox_backend : "local";
       resp.output = j.dump(2);
       resp.program_value = std::move(j);
     }
@@ -338,6 +536,34 @@ public:
 private:
   std::shared_ptr<CuaRuntimeHub> hub_;
 };
+
+// 动态提供内置 computer-use 技能，使 <available_skills>、skill 工具与 /computer-use 统一解析并实时响应 offer_skill 变更
+class ComputerUseSkillProvider final : public agent::ISkillProvider {
+public:
+  explicit ComputerUseSkillProvider(std::shared_ptr<CuaRuntimeHub> hub)
+      : hub_(std::move(hub)) {}
+
+  std::string providerId() const override { return "computer-use"; }
+
+  std::vector<agent::DynamicSkillEntry> listSkills(const agent::SkillQueryContext& ctx) const override {
+    if (!hub_ || !hub_->consent().offerSkill() || ctx.is_remote_host) {
+      return {};
+    }
+    agent::DynamicSkillEntry entry;
+    entry.name = "computer-use";
+    entry.description = std::string(builtinComputerUseSkillDescription());
+    entry.model_invocable = true;
+    entry.user_invocable = true;
+    entry.provider_id = "computer-use";
+    entry.load_markdown = []() -> std::optional<std::string> {
+      return std::string(builtinComputerUseSkillMarkdown());
+    };
+    return {std::move(entry)};
+  }
+
+private:
+  std::shared_ptr<CuaRuntimeHub> hub_;
+};
 #endif
 
 class ComputerUsePlugin final : public IPlugin {
@@ -348,8 +574,9 @@ public:
     (void)ctx;
     return Result<void>::success();
 #else
+    const CuaConfig init_cfg = parseCuaConfig(ctx.config());
     hub_ = std::make_shared<CuaRuntimeHub>(ctx.dshHome());
-    hub_->applyConfig(parseCuaConfig(ctx.config()));
+    hub_->applyConfig(init_cfg);
 
     // 绑定父会话链路解析器，使委托子智能体自动继承根会话的已允许应用授权
     auto smgr = ctx.sessionManagerPtr();
@@ -366,24 +593,22 @@ public:
       return cur;
     });
 
-    // 注册随附的 computer-use 技能文档
+    // 通过 DynamicSkillRegistry 动态提供 computer-use 技能正文与目录（纯内存托管，无需启动期落盘 SKILL.md）
     {
-      std::error_code ec;
-      const auto skill_dir = compat::nativeDataDir(ctx.dshHome()) / "skills" / "computer-use";
-      std::filesystem::create_directories(skill_dir, ec);
-      const auto skill_md = skill_dir / "SKILL.md";
-      const std::string_view body = builtinComputerUseSkillMarkdown();
-      bool need_write = !std::filesystem::is_regular_file(skill_md, ec);
-      if (!need_write && std::filesystem::file_size(skill_md, ec) != body.size()) need_write = true;
-      if (need_write) {
-        std::ofstream fout(compat::toNativeLongPath(skill_md), std::ios::binary | std::ios::trunc);
-        if (fout.is_open()) fout.write(body.data(), static_cast<std::streamsize>(body.size()));
+      const bool skill_disabled = ctx.isComponentDisabled("skill", "computer-use");
+      ctx.recordComponent({"skill", "computer-use", std::string(builtinComputerUseSkillDescription()),
+                           !skill_disabled, true,
+                           "Windows 桌面自动化操作指南技能（UIA 优先、坐标映射与输入安全约定）"});
+      dyn_skills_ = ctx.dynamicSkills();
+      if (!skill_disabled && dyn_skills_) {
+        auto provider = std::make_shared<ComputerUseSkillProvider>(hub_);
+        auto reg = std::make_shared<agent::DynamicSkillRegistry::Registration>(
+            dyn_skills_->registerProviderScoped(std::move(provider)));
+        ctx.defer([this, reg]() mutable {
+          reg->reset();
+          dyn_skills_.reset();
+        });
       }
-      compat::SkillDescriptor sk;
-      sk.name = "computer-use";
-      sk.description = std::string(builtinComputerUseSkillDescription());
-      sk.skill_md_path = skill_md;
-      ctx.registerBundledSkill(std::move(sk));
     }
 
     auto hub = hub_;
@@ -422,7 +647,12 @@ public:
     return true;
 #else
     if (!hub_) return false;
-    hub_->applyConfig(parseCuaConfig(new_cfg));
+    const bool prev_offer = hub_->consent().config().offer_skill;
+    const CuaConfig parsed = parseCuaConfig(new_cfg);
+    hub_->applyConfig(parsed);
+    if (dyn_skills_ && parsed.offer_skill != prev_offer) {
+      dyn_skills_->invalidate();
+    }
     return true;
 #endif
   }
@@ -430,6 +660,7 @@ public:
 #ifdef _WIN32
 private:
   std::shared_ptr<CuaRuntimeHub> hub_;
+  std::shared_ptr<agent::DynamicSkillRegistry> dyn_skills_;
 #endif
 };
 
@@ -466,14 +697,15 @@ void registerComputerUsePlugin(PluginManager& mgr) {
   m.icon = "computer-use";
   m.experimental = false;
   m.listed_by_default = true;
-  m.default_enabled = false;
+  m.default_enabled = compat::kDefaultCuaEnabled;
+  m.user_toggleable = true;
 #ifndef _WIN32
   m.hidden_from_manager = true;
 #endif
   m.config_schema = {
       {"block_system_input", "禁止请求使用系统鼠标和键盘", "Block system mouse and keyboard input requests",
-       "默认开启（禁止请求系统键鼠，仅允许 UI Automation 与截屏）；关闭后允许在会话中申请系统鼠标和键盘控制（对应 ui-cua.blockSystemInput）。",
-       "Blocked by default (UI Automation & screenshots only). Turn off to allow requesting system mouse and keyboard input (ui-cua.blockSystemInput).",
+       "默认开启（禁止 Level 1 系统键鼠，仍可使用 UI Automation、截屏与 Level 4 后台窗口消息）；关闭后允许按需申请系统键鼠（对应 ui-cua.blockSystemInput）。",
+       "Blocked by default (UI Automation, screenshots, and Level 4 background window messages remain available). Turn off to allow requesting Level 1 system input (ui-cua.blockSystemInput).",
        ConfigFieldKind::Bool, true},
       {"block_preview", "关闭实时预览", "Disable live previews",
        "开启后关闭智能体操作应用时的窗口实时预览浮窗（对应 ui-cua.blockPreview）。",
@@ -483,6 +715,14 @@ void registerComputerUsePlugin(PluginManager& mgr) {
        "开启后关闭虚拟指针和边框的动态过渡动画，切换为静态呈现以降低延迟与资源占用（对应 ui-cua.blockAnimations）。",
        "Disable virtual cursor and border transition animations for lower latency and resource usage (ui-cua.blockAnimations).",
        ConfigFieldKind::Bool, false},
+      {"offer_skill", "向模型提供内置桌面操作技能", "Provide built-in Computer Use skill",
+       "默认开启；关闭后不再向会话技能目录暴露 computer-use 操作规范技能。",
+       "Enabled by default; disable to stop exposing the built-in computer-use workflow skill.",
+       ConfigFieldKind::Bool, true},
+      {"approval_timeout_ms", "授权审批等待超时（毫秒）", "Approval prompt timeout (ms)",
+       "应用授权与系统键鼠审批卡片等待响应的超时时间（0 表示不超时，默认 30000ms）。",
+       "Timeout in milliseconds for app/system-input approval prompts (0 disables timeout, default 30000ms).",
+       ConfigFieldKind::Int, 30000, 0, 600000},
       {"allow_all_apps", "允许所有应用（不再逐个询问）", "Allow all apps (skip per-app prompts)",
        "开启后自动放行除黑名单外的全部桌面应用；关闭时默认首次访问应用弹窗确认。",
        "Allow all non-blocked apps without prompting.", ConfigFieldKind::Bool, false},
@@ -510,6 +750,10 @@ void registerComputerUsePlugin(PluginManager& mgr) {
        "Mount mode for host workspace inside Windows Sandbox (default readonly).", ConfigFieldKind::Select, "readonly",
        0, 0, {{"readonly", "只读映射（推荐）"}, {"readwrite", "可读写映射"}, {"none", "不映射工作区"}},
        {{"readonly", "Read-only (recommended)"}, {"readwrite", "Read-write"}, {"none", "Do not mount"}}},
+      {"remote_bind_host", "远程代理监听绑定 IPv4", "Remote agent bind IPv4",
+       "可选：固定远程代理 TCP 监听绑定的宿主机局域网 IPv4（留空或 0.0.0.0 表示全网卡监听并自动跳过 WSL/Docker/Hyper-V 虚拟网卡）。",
+       "Optional host IPv4 address for the AES-256-GCM remote agent TCP listener (empty or 0.0.0.0 binds all interfaces and auto-selects a physical LAN IPv4).",
+       ConfigFieldKind::String, ""},
       {"blocked_apps", "禁止操控的应用/窗口黑名单", "Blocked apps & window keywords",
        "匹配名称、路径或窗口标题的应用始终禁止访问。",
        "Apps matching these keywords are always blocked.", ConfigFieldKind::StringList, nlohmann::json::array()},
@@ -521,8 +765,8 @@ void registerComputerUsePlugin(PluginManager& mgr) {
        "Maximum tree traversal depth per snapshot (default 25).", ConfigFieldKind::Int, 25, 2, 30},
   };
   m.declared_components = {
-      {"tool", "computer_use", "24-action Windows desktop & sandbox automation tool (UIA + WGC + Input)", true, true,
-       "24 动作 Windows 桌面与隔离沙盒操控工具（UIA 语义树、WGC 截屏、多屏键鼠与悬浮画中画）"},
+      {"tool", "computer_use", "26-action Windows desktop & sandbox automation tool (UIA + WGC + Level 4/1 Input)", true, true,
+       "26 动作 Windows 桌面与隔离沙盒操控工具（UIA 增量语义树、WGC 截屏、Level 4 后台输入与悬浮画中画）"},
       {"skill", "computer-use", "Native desktop automation workflow skill for Windows Computer Use", true, true,
        "Windows 桌面自动化操作指南技能（UIA 优先、坐标映射与输入安全约定）"},
       {"service", "cua_access", "Real-time capability, consent, yield & sandbox runtime service", true, false,

@@ -48,8 +48,11 @@ private:
     std::string args_utf8;
     std::string output_utf8;
     std::string tool_meta_json;
+    std::string image_attachment_id;
+    std::string card_type;
     bool running = true;
     bool is_error = false;
+    bool interrupted = false;
     size_t traj_idx = SIZE_MAX;
   };
 

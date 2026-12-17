@@ -192,20 +192,29 @@ bool isLoadedOnDemandMcpTool(std::string_view tool_name,
   return act_ctx.loaded_mcp_tools.contains(std::string(tool_name));
 }
 
-// 将工具列表确定性地渲染为 ToolArgsMap 与 ToolOutputMap 成员声明
+// 将工具列表确定性地渲染为 ToolArgsMap 与 ToolOutputMap 成员声明；若工具声明独立 PTC 门面（如 globalThis.cua），跳过平铺枚举避免双份 Token 冗余
 void renderToolSdkMembers(const ToolRegistry& tools,
                           const std::vector<llm::ToolSchema>& schemas,
                           std::ostringstream& args_out,
-                          std::ostringstream& output_out) {
+                          std::ostringstream& output_out,
+                          std::vector<std::string>* facade_dts_out = nullptr) {
   for (const auto& sc : schemas) {
+    auto tool_ptr = tools.find(sc.name);
+    if (facade_dts_out && tool_ptr) {
+      std::string fdts = tool_ptr->ptcFacadeDts();
+      if (!fdts.empty()) {
+        facade_dts_out->push_back(std::move(fdts));
+        continue;
+      }
+    }
     args_out << formatJsDocLine(sc.description, 1);
     args_out << tsIndent(1) << renderTsKey(sc.name) << ": " << jsonSchemaToTs(sc.input_schema, 1) << ";\n";
 
     std::string out_type = "JsonValue";
     if (sc.name == "read_image") {
       out_type = "Image";
-    } else if (auto t = tools.find(sc.name)) {
-      const nlohmann::json out_sc = t->outputSchema();
+    } else if (tool_ptr) {
+      const nlohmann::json out_sc = tool_ptr->outputSchema();
       if (out_sc.is_object() && !out_sc.empty()) {
         out_type = jsonSchemaToTs(out_sc, 1);
       }
@@ -320,6 +329,36 @@ private:
   std::chrono::steady_clock::time_point pause_start_;
   uint64_t ticket_ = 0;
   bool stopped_ = false;
+};
+
+// 交互门禁代理：仅在工具内部真正阻塞等待用户回答 askQuestions（如 CUA 应用/系统键鼠审批卡）期间精确暂停 PTC 看门狗，
+// 避免放宽整个工具的看门狗防护，同时防止用户阅读审批卡片超过脚本默认超时被强杀。
+class WatchdogPausingInteractionGate final : public IUserInteractionGate {
+public:
+  WatchdogPausingInteractionGate(IUserInteractionGate* inner,
+                                 std::shared_ptr<PtcWatchdogController> watchdog)
+      : inner_(inner), watchdog_(std::move(watchdog)) {}
+
+  UserQuestionResponse askQuestions(std::string_view session_id,
+                                    std::string_view call_id,
+                                    const std::vector<UserQuestionItem>& questions,
+                                    std::stop_token stop) override {
+    struct PauseScope {
+      std::shared_ptr<PtcWatchdogController> ctrl;
+      bool paused = false;
+      explicit PauseScope(std::shared_ptr<PtcWatchdogController> c) : ctrl(std::move(c)) {
+        if (ctrl) paused = ctrl->pauseForInteraction();
+      }
+      ~PauseScope() {
+        if (paused && ctrl) ctrl->resumeAfterInteraction();
+      }
+    } scope(watchdog_);
+    return inner_->askQuestions(session_id, call_id, questions, stop);
+  }
+
+private:
+  IUserInteractionGate* inner_;
+  std::shared_ptr<PtcWatchdogController> watchdog_;
 };
 
 // 宿主桥接实现：管控单次 run_code 内的子调用总额度、图像句柄封装、延迟消息汇总与并发波次调度
@@ -527,6 +566,11 @@ private:
         (has_human_interaction || !watchdog_) ? std::nullopt
                                               : std::optional<std::chrono::steady_clock::time_point>(
                                                     watchdog_->currentDeadline());
+    std::unique_ptr<WatchdogPausingInteractionGate> interaction_proxy;
+    if (sub_env.interaction && watchdog_ && !has_human_interaction) {
+      interaction_proxy = std::make_unique<WatchdogPausingInteractionGate>(sub_env.interaction, watchdog_);
+      sub_env.interaction = interaction_proxy.get();
+    }
     auto results = executeGuardedSubCallWave(root_call_id_, admitted, sub_env, run_stop_, "run_code", wave_deadline);
 
     out.reserve(results.size());
@@ -551,8 +595,11 @@ private:
         item.value = nlohmann::json{{"output", tr.output}};
       }
 
-      // 仅 read_image 返回单一 Image 实例；其余附带截图的工具（如 cua/document_render）保留结构化对象并自动转发图像块给模型
-      const bool maps_to_image = (item.tool_name == "read_image");
+      // read_image 与 computer_use(screenshot) 返回 Image 句柄，仅在脚本显式 inspect(img) 时才进入模型视觉上下文
+      const bool maps_to_image =
+          (item.tool_name == "read_image") ||
+          (item.tool_name == "computer_use" && tr.meta.has_value() && tr.meta->is_object() &&
+           tr.meta->value("cardType", std::string{}) == "computer_use_screenshot");
       if (item.ok) {
         for (const auto& blk : tr.extra_blocks) {
           if (blk.type != llm::ContentBlock::Type::Image || blk.image_hash.empty()) continue;
@@ -561,7 +608,7 @@ private:
             info.attachment_id = blk.image_hash;
             info.media_type = blk.image_media_type.empty() ? "image/png" : blk.image_media_type;
             if (tr.meta.has_value() && tr.meta->is_object()) {
-              info.path = tr.meta->value("path", std::string{});
+              info.path = tr.meta->value("path", tr.meta->value("windowId", std::string{}));
               info.width = tr.meta->value("width", 0);
               info.height = tr.meta->value("height", 0);
             }
@@ -729,7 +776,8 @@ std::string PtcToolExecutor::buildSystemSdkPrompt(const ToolRegistry& tools,
      << "interface ToolArgsMap {\n";
 
   std::ostringstream output_members;
-  renderToolSdkMembers(tools, schemas, ss, output_members);
+  std::vector<std::string> facade_dts_blocks;
+  renderToolSdkMembers(tools, schemas, ss, output_members, &facade_dts_blocks);
 
   ss << "}\n\n"
      << "interface ToolOutputMap {\n"
@@ -742,8 +790,11 @@ std::string PtcToolExecutor::buildSystemSdkPrompt(const ToolRegistry& tools,
      << "}\n\n"
      << "declare const tools: {\n"
      << "  [K in ToolName]: (args: ToolArgsMap[K]) => Promise<ToolOutputMap[K]>;\n"
-     << "};\n"
-     << "```";
+     << "};\n";
+  for (const auto& fdts : facade_dts_blocks) {
+    ss << "\n" << fdts << "\n";
+  }
+  ss << "```";
 
   return ss.str();
 }
@@ -856,6 +907,25 @@ ToolResult PtcToolExecutor::executeRunCode(const std::string& root_call_id,
   req.session_id = env.session.session_id;
   req.code = code;
   req.description = desc;
+  // 收集当前激活工具声明的 PTC JS 门面脚本（如 globalThis.cua），由 QuickJS 按会话惰性安装一次
+  if (env.tools) {
+    ToolActivationContext act_ctx;
+    act_ctx.preset = env.preset;
+    act_ctx.delegation_depth = env.session.delegation_depth;
+    act_ctx.plan_mode = env.session.plan_mode;
+    act_ctx.model_supports_images = env.model_supports_images;
+    act_ctx.team_mode = env.team_mode;
+    act_ctx.loaded_skills = env.loaded_skills;
+    act_ctx.session_id = env.session.session_id;
+    act_ctx.loaded_mcp_tools = env.loaded_mcp_tools;
+    act_ctx.plan_entered = env.plan_entered;
+    for (const auto& sc : env.tools->schemasFor(act_ctx, &env.tool_filter)) {
+      if (auto t = env.tools->find(sc.name)) {
+        std::string fjs = t->ptcFacadeBootstrapJs();
+        if (!fjs.empty()) req.facade_bootstraps.emplace_back(sc.name, std::move(fjs));
+      }
+    }
+  }
   // JS 引擎侧超时放宽为 24h 兜底，由上方 PtcWatchdogController 统一掌管含人工交互豁免的权威计时
   req.timeout_ms = std::max<int64_t>(eff_timeout, 24LL * 60LL * 60LL * 1000LL);
   PtcProgramResult run_res = env.ptc_runtime->runProgram(req, bridge, run_stop_src->get_token());

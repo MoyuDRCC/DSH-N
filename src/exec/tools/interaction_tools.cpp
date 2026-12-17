@@ -155,29 +155,18 @@ public:
       return {std::move(resolve_err), true};
     }
 
-    // 汇总当前上下文实际可用的技能列表用于错误诊断
-    std::set<std::string> available_names;
-    if (!qctx.is_remote_host) {
-      for (const auto& s : compat::discoverSkills(home, ws_opt)) {
-        if (!s.disable_model_invocation && !preset_resolved.excluded_skills.contains(s.name)) {
-          available_names.insert(s.name);
-        }
-      }
-    }
-    if (dynamic_skills_) {
-      for (const auto& ds : dynamic_skills_->collectAll(qctx)) {
-        if (ds.model_invocable && !preset_resolved.excluded_skills.contains(ds.name)) {
-          available_names.insert(ds.name);
-        }
-      }
-    }
-    for (const char* vsk : {"dsh-doc", "office"}) {
-      if (!preset_resolved.excluded_skills.contains(vsk)) available_names.insert(vsk);
-    }
+    // 复用统一 4 级技能目录聚合，确保可用列表与高优先级受限技能屏蔽规则严格一致
+    agent::SkillCatalogOptions cat_opts;
+    cat_opts.dsh_home = home;
+    cat_opts.workspace_root = ws_opt;
+    cat_opts.dynamic_skills = dynamic_skills_.get();
+    cat_opts.query_ctx = qctx;
+    cat_opts.excluded_skills = &preset_resolved.excluded_skills;
+    cat_opts.require_user_invocable = false;
     std::string available;
-    for (const auto& an : available_names) {
+    for (const auto& sk : agent::collectOrderedSessionSkills(cat_opts)) {
       if (!available.empty()) available += ", ";
-      available += an;
+      available += sk.name;
     }
     return {"Unknown skill '" + name + "'. Available skills: " + available, true};
   }

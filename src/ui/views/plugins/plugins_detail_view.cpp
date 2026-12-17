@@ -345,7 +345,8 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
     const bool is_official_connector = p.manifest.official_connector;
     const bool is_builtin_config = isBuiltinPluginConfigView(p);
     const bool show_enable_switch = is_official_connector || p.manifest.experimental || p.manifest.on_demand_official ||
-                                    !p.manifest.default_enabled || p.manifest.source == plugin::PluginSource::Bundle;
+                                    !p.manifest.default_enabled || p.manifest.user_toggleable ||
+                                    p.manifest.source == plugin::PluginSource::Bundle;
     const bool show_uninstall_btn = is_official_connector || p.manifest.source == plugin::PluginSource::Bundle;
     const bool connector_busy = is_official_connector && conn && conn->isOfficialConnectorBusy(p.manifest.id);
     const std::optional<plugin::ConnectorAccountEntry> connector_account =

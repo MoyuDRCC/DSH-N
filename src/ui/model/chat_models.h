@@ -26,6 +26,35 @@ inline nlohmann::json parseCompactJsonObject(std::string_view raw) {
   return nlohmann::json::object();
 }
 
+// 类型安全的 JSON 字段读取（显式校验 is_object 与值类型，防止日志中 null/异型值触发 nlohmann::json::type_error）
+inline std::string safeJsonStr(const nlohmann::json& obj, std::string_view key, std::string_view def = {}) {
+  if (obj.is_object()) {
+    if (auto it = obj.find(key); it != obj.end() && it->is_string()) return it->get<std::string>();
+  }
+  return std::string(def);
+}
+
+inline int64_t safeJsonInt(const nlohmann::json& obj, std::string_view key, int64_t def = 0) noexcept {
+  if (obj.is_object()) {
+    if (auto it = obj.find(key); it != obj.end() && it->is_number_integer()) return it->get<int64_t>();
+  }
+  return def;
+}
+
+inline bool safeJsonBool(const nlohmann::json& obj, std::string_view key, bool def = false) noexcept {
+  if (obj.is_object()) {
+    if (auto it = obj.find(key); it != obj.end() && it->is_boolean()) return it->get<bool>();
+  }
+  return def;
+}
+
+inline double safeJsonDouble(const nlohmann::json& obj, std::string_view key, double def = 0.0) noexcept {
+  if (obj.is_object()) {
+    if (auto it = obj.find(key); it != obj.end() && it->is_number()) return it->get<double>();
+  }
+  return def;
+}
+
 struct DeliverableFileItem {
   std::wstring path;
   std::wstring filename;
@@ -123,7 +152,10 @@ struct ToolSubCallView {
   std::string output_utf8;
   bool running = false;
   bool is_error = false;
+  bool interrupted = false;
   std::string tool_meta_json;
+  std::string image_attachment_id;
+  std::string card_type;
 
   bool hasToolMeta() const noexcept { return !tool_meta_json.empty(); }
   nlohmann::json parseToolMeta() const { return parseCompactJsonObject(tool_meta_json); }
@@ -294,8 +326,13 @@ struct ChatDisplayItem {
     tool_has_plan_review =
         (tool_card_type == "plan_review") ||
         (meta.contains("planReview") && meta["planReview"].is_object());
-    tool_total_lines = meta.value("totalLines", meta.value("total_lines", 0));
-    tool_meta_json = meta.dump();
+    tool_total_lines = 0;
+    if (auto it = meta.find("totalLines"); it != meta.end() && it->is_number_integer()) {
+      tool_total_lines = it->get<int>();
+    } else if (auto it2 = meta.find("total_lines"); it2 != meta.end() && it2->is_number_integer()) {
+      tool_total_lines = it2->get<int>();
+    }
+    tool_meta_json = meta.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
   }
   bool hasContextSource() const noexcept { return !context_source_json.empty(); }
   nlohmann::json parseContextSource() const { return parseCompactJsonObject(context_source_json); }
@@ -304,7 +341,7 @@ struct ChatDisplayItem {
       context_source_json.clear();
       return;
     }
-    context_source_json = src.dump();
+    context_source_json = src.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
   }
 
   // 模型重试与轮次错误元数据

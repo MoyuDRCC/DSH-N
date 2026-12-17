@@ -45,6 +45,7 @@ ToolUpdateMode resolveToolUpdateMode(const llm::ILlmProvider* provider,
 namespace SectionOrders {
 inline constexpr int kHarnessIdentity = -1000;
 inline constexpr int kDeploymentPersonaPrefix = 0;
+inline constexpr int kBehaviorProgressUpdates = 100;
 inline constexpr int kPlanPolicy = 500;
 inline constexpr int kPlanStatus = 501;
 inline constexpr int kSidechatPolicy = 502;
@@ -114,6 +115,7 @@ struct SystemPromptAssemblyInput {
   std::string subagent_role;  // 委派角色放入 runtime-context 而非 system_prompt 首部，保持父子前缀缓存一致
   std::vector<PromptSectionSpec> extra_sections;
   std::vector<RuntimeContextEntry> extra_runtime_context;
+  bool disable_progress_updates = false;
 };
 
 // 严格变量插值（替换 {{provider}} / {{model}} 等已注册变量）

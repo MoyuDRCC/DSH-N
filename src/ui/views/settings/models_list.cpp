@@ -5,6 +5,7 @@
 #include "ui/widgets/view_common.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <limits>
@@ -60,6 +61,9 @@ void moveModelRow(ProviderEditorDraft& d, size_t from, size_t dest) {
     std::rotate(d.model_row_uids.begin() + static_cast<ptrdiff_t>(from),
                 d.model_row_uids.begin() + static_cast<ptrdiff_t>(from + 1),
                 d.model_row_uids.begin() + static_cast<ptrdiff_t>(dest + 1));
+    std::rotate(d.model_effort_uids.begin() + static_cast<ptrdiff_t>(from),
+                d.model_effort_uids.begin() + static_cast<ptrdiff_t>(from + 1),
+                d.model_effort_uids.begin() + static_cast<ptrdiff_t>(dest + 1));
     if (d.expanded_model_idx == static_cast<int>(from)) {
       d.expanded_model_idx = static_cast<int>(dest);
     } else if (d.expanded_model_idx > static_cast<int>(from) &&
@@ -76,6 +80,9 @@ void moveModelRow(ProviderEditorDraft& d, size_t from, size_t dest) {
     std::rotate(d.model_row_uids.begin() + static_cast<ptrdiff_t>(dest),
                 d.model_row_uids.begin() + static_cast<ptrdiff_t>(from),
                 d.model_row_uids.begin() + static_cast<ptrdiff_t>(from + 1));
+    std::rotate(d.model_effort_uids.begin() + static_cast<ptrdiff_t>(dest),
+                d.model_effort_uids.begin() + static_cast<ptrdiff_t>(from),
+                d.model_effort_uids.begin() + static_cast<ptrdiff_t>(from + 1));
     if (d.expanded_model_idx == static_cast<int>(from)) {
       d.expanded_model_idx = static_cast<int>(dest);
     } else if (d.expanded_model_idx >= static_cast<int>(dest) &&
@@ -198,24 +205,29 @@ void renderModelCatalogEditor(const std::shared_ptr<AppController>& ctrl,
       });
 
       if (!is_custom_declared && snap.models_overridden) {
-        renderLinkTextBtn(
-            pal, ctrl->tr(L"恢复默认模型", L"Restore defaults"), false, {},
-            [draft_st, is_deepseek, catalog_id]() mutable {
-              auto d = draft_st.peek();
-              if (is_deepseek) {
-                d.models = defaultDeepSeekCatalog();
-              } else if (const auto* spec = findCatalogProviderSpec(catalog_id)) {
-                d.models = spec->profile.models;
-              }
-              d.models_overridden = false;
-              d.expanded_model_idx = -1;
-              d.model_capacity_texts.clear();
-              syncDraftCapacityTexts(d);
-              draft_st.set(std::move(d));
-            });
+        el::ui::Key(0x6D6F644C01ULL, [&]() {
+          renderLinkTextBtn(
+              pal, ctrl->tr(L"恢复默认模型", L"Restore defaults"), false, {},
+              [draft_st, is_deepseek, catalog_id]() mutable {
+                auto d = draft_st.peek();
+                if (is_deepseek) {
+                  d.models = defaultDeepSeekCatalog();
+                } else if (const auto* spec = findCatalogProviderSpec(catalog_id)) {
+                  d.models = spec->profile.models;
+                }
+                d.models_overridden = false;
+                d.expanded_model_idx = -1;
+                d.model_capacity_texts.clear();
+                d.model_row_uids.clear();
+                d.model_effort_uids.clear();
+                syncDraftCapacityTexts(d);
+                draft_st.set(std::move(d));
+              });
+        });
       }
 
       if (!is_deepseek) {
+        el::ui::Key(0x6D6F644C02ULL, [&]() {
         const bool fetch_disabled = snap.fetching_models || !askable || probe_blocked;
         std::wstring fetch_tip;
         if (probe_blocked) fetch_tip = probe_blocked_tip;
@@ -241,15 +253,26 @@ void renderModelCatalogEditor(const std::shared_ptr<AppController>& ctrl,
 
               // 当配置了 API 地址且具备凭据（或非目录提供商）时优先实时探测远端接口；失败或无凭据时回退内置目录
               if (!base_u.empty() && (catalog_id.empty() || has_key_for_probe)) {
+                static std::atomic<uint64_t> g_fetch_req_seq{1};
+                const uint64_t req_gen = g_fetch_req_seq.fetch_add(1, std::memory_order_relaxed);
+                const std::string expected_target = d.target_id;
+                const std::string expected_catalog = d.catalog_choice_id;
+                d.fetch_req_gen = req_gen;
                 d.fetching_models = true;
                 const std::string proto_u = utf::wideToUtf8(d.protocol);
                 draft_st.set(std::move(d));
 
                 ctrl->discoverProviderModelsAsync(
                     base_u, proto_u, key_arg, use_raw,
-                    [ctrl, draft_st, catalog_id](Result<std::vector<compat::ModelDefinition>> res) mutable {
+                    [ctrl, draft_st, catalog_id, req_gen, expected_target,
+                     expected_catalog](Result<std::vector<compat::ModelDefinition>> res) mutable {
                       if (!draft_st.valid()) return;
                       auto cur = draft_st.peek();
+                      // 仅当回包仍对应当前草稿的同一次探测请求时才回写，防止切换/取消提供商后错写串台
+                      if (!cur.fetching_models || cur.fetch_req_gen != req_gen ||
+                          cur.target_id != expected_target || cur.catalog_choice_id != expected_catalog) {
+                        return;
+                      }
                       cur.fetching_models = false;
                       if (res && !res.value().empty()) {
                         cur.candidates = std::move(res.value());
@@ -303,6 +326,7 @@ void renderModelCatalogEditor(const std::shared_ptr<AppController>& ctrl,
                 }
               }
             });
+        });
       }
     });
 
@@ -603,6 +627,9 @@ void renderModelCatalogEditor(const std::shared_ptr<AppController>& ctrl,
                               if (idx < d.model_row_uids.size()) {
                                 d.model_row_uids.erase(d.model_row_uids.begin() + static_cast<ptrdiff_t>(idx));
                               }
+                              if (idx < d.model_effort_uids.size()) {
+                                d.model_effort_uids.erase(d.model_effort_uids.begin() + static_cast<ptrdiff_t>(idx));
+                              }
                               if (d.expanded_model_idx == static_cast<int>(idx)) d.expanded_model_idx = -1;
                               else if (d.expanded_model_idx > static_cast<int>(idx)) --d.expanded_model_idx;
                               d.models_overridden = true;
@@ -734,6 +761,7 @@ void renderModelCatalogEditor(const std::shared_ptr<AppController>& ctrl,
             d.models.push_back(std::move(nm));
             d.model_capacity_texts.emplace_back(L"", L"");
             d.model_row_uids.push_back(d.next_model_row_uid++);
+            d.model_effort_uids.emplace_back();
             // 新增行立即置为展开编辑态，避免键入首字符后因 m.id 非空瞬间折叠失焦
             d.expanded_model_idx = static_cast<int>(d.models.size() - 1);
             d.models_overridden = true;
@@ -915,6 +943,7 @@ void renderModelCatalogEditor(const std::shared_ptr<AppController>& ctrl,
                                          d.models_overridden = true;
                                          d.model_capacity_texts.clear();
                                          d.model_row_uids.clear();
+                                         d.model_effort_uids.clear();
                                          syncDraftCapacityTexts(d);
                                          d.fetch_modal_open = false;
                                          draft_st.set(std::move(d));

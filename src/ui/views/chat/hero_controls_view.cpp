@@ -1,10 +1,12 @@
 #include "ui/views/chat/hero_controls_view.h"
 
 #include "base/utf.h"
+#include "ui/plugin_ui/plugin_ui_icons.h"
 #include "ui/state/session_log_ops.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/views/settings/settings_views.h"
 #include "ui/views/inspect/inspect_views.h"
+#include "ui/widgets/dsh_tooltip.h"
 #include "ui/widgets/view_common.h"
 
 #include <algorithm>
@@ -231,9 +233,17 @@ void renderWorkspacePicker(const std::shared_ptr<AppController>& ctrl,
              : std::wstring(ctrl->tr(L"选择工作区", L"Choose workspace"));
 
   el::ui::Key(0xD510u, [&]() {
+    struct HeroMarksCache {
+      uint64_t contrib_gen = 0;
+      std::wstring active_path;
+      std::string active_ws_id;
+      std::vector<plugin::WorkspaceMarkItem> marks;
+    };
     auto open_st = el::ui::UseState(false);
     auto query_st = el::ui::UseState(std::wstring{});
     auto hide_fn = el::ui::UseState(std::make_shared<std::function<void()>>());
+    auto marks_cache = el::ui::UseMemo<std::shared_ptr<HeroMarksCache>>(
+        1u, []() { return std::make_shared<HeroMarksCache>(); });
 
     el::ui::PopoverProps pp;
     pp.placement = el::Placement::BelowStart;
@@ -263,6 +273,34 @@ void renderWorkspacePicker(const std::shared_ptr<AppController>& ctrl,
             renderDshIcon(ws_ic, 15.f, pal.text_primary);
             emitMenuText(active_label, 13.f, el::Tk::kColorTextPrimary, 500, false, true,
                          el::Mod().maxSize(std::clamp(max_label_w, 48.f, 360.f), 20.f));
+            // 缓存 Hero 当前工作区的插件标记（按 contribution generation、活跃路径与工作区 ID 失效），避免稳态帧重复锁查询
+            if (has_ws) {
+              if (auto cstore = ctrl->uiPluginHost().uiContributions();
+                  cstore && cstore->hasAnyWorkspaceMarks()) {
+                const std::string active_key = normalizeWorkspacePathKey(utf::wideToUtf8(active_path));
+                std::string active_ws_id;
+                for (const auto& ws : workspaces) {
+                  if (normalizeWorkspacePathKey(ws.path) == active_key) {
+                    active_ws_id = ws.id;
+                    break;
+                  }
+                }
+                const uint64_t cgen = cstore->generation();
+                if (marks_cache->contrib_gen != cgen || marks_cache->active_path != active_path ||
+                    marks_cache->active_ws_id != active_ws_id) {
+                  marks_cache->contrib_gen = cgen;
+                  marks_cache->active_path = active_path;
+                  marks_cache->active_ws_id = active_ws_id;
+                  marks_cache->marks = cstore->workspaceMarksFor(active_ws_id, active_key);
+                }
+                renderWorkspaceMarks(marks_cache->marks, pal, ctrl->isEnglish(), 0x4857534D00ULL,
+                                     12.5f, el::Placement::BelowCenter);
+              } else if (marks_cache->contrib_gen != 0) {
+                marks_cache->contrib_gen = 0;
+                marks_cache->active_ws_id.clear();
+                marks_cache->marks.clear();
+              }
+            }
             renderAnimatedChevron(open_st.get(), 11.f, pal.text_muted);
           });
         },
@@ -731,6 +769,7 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
               const auto groups = ctrl->modelProviderGroups();
               const std::wstring q = query_st.get();
               auto kb_idx = el::ui::UseState<int>(0);
+              auto kb_moved = el::ui::UseState(false);
 
               struct FilteredGroup {
                 std::wstring provider_name;
@@ -770,16 +809,18 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
                                          ? -1
                                          : std::clamp(kb_idx.get(), 0, static_cast<int>(flat_models.size()) - 1);
 
-              auto handlePickerKeys = [ctrl, hide_fn, pane_st, query_st, kb_idx, flat_models](el::Event& ev) mutable -> bool {
+              auto handlePickerKeys = [ctrl, hide_fn, pane_st, query_st, kb_idx, kb_moved, flat_models](el::Event& ev) mutable -> bool {
                 if (ev.type != el::EventType::KeyDown) return false;
                 if (ev.vk == el::Key::kDown && !flat_models.empty()) {
                   kb_idx.set((kb_idx.peek() + 1) % static_cast<int>(flat_models.size()));
+                  if (!kb_moved.peek()) kb_moved.set(true);
                   ev.stop();
                   return true;
                 }
                 if (ev.vk == el::Key::kUp && !flat_models.empty()) {
                   const int n = static_cast<int>(flat_models.size());
                   kb_idx.set((kb_idx.peek() - 1 + n) % n);
+                  if (!kb_moved.peek()) kb_moved.set(true);
                   ev.stop();
                   return true;
                 }
@@ -787,6 +828,7 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
                   // Shift+Tab 与 Esc 均返回上一级并清空检索词（对齐原版 ModelSelect.tsx）
                   pane_st.set(0);
                   query_st.set({});
+                  kb_moved.set(false);
                   ev.stop();
                   return true;
                 }
@@ -826,9 +868,11 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
                         si.size = el::ControlSize::Sm;
                         si.clearable = true;
                         si.autoFocus = true;
-                        si.onChange = [query_st, kb_idx](std::wstring v) mutable {
+                        si.onChange = [query_st, kb_idx, kb_moved](std::wstring v) mutable {
+                          const bool cleared = v.empty();
                           query_st.set(std::move(v));
                           kb_idx.set(0);
+                          if (cleared && kb_moved.peek()) kb_moved.set(false);
                         };
                         // 单行 Input 会消费 Enter，直接将键盘导航委托给 onKeyDown
                         si.onKeyDown = handlePickerKeys;
@@ -856,7 +900,7 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
                               for (const auto* m : fg.models) {
                                 const int my_idx = flat_cursor++;
                                 const bool is_sel = (m->provider_id == cur_provider && m->model_id == cur_model);
-                                const bool is_kb = (my_idx == clamped_kb && !q.empty());
+                                const bool is_kb = (my_idx == clamped_kb && (!q.empty() || kb_moved.get()));
                                 renderMenuRow(
                                     is_kb, false, pal, 34.f,
                                     [ctrl, hide_fn, pid = m->provider_id, mid = m->model_id]() {

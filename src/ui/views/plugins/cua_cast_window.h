@@ -25,8 +25,11 @@ public:
                           const std::shared_ptr<plugin::CuaAccessService>& svc,
                           const plugin::CuaLiveSnapshot& snap);
 
-  // 关闭全部投屏窗并立即停止 15fps 后台采集线程
+  // 仅关闭当前全部投屏窗并让后台采集线程进入空闲等待（运行期切换模式/隐藏预览时调用）
   void closeAll();
+
+  // 永久停止并回收 15fps 采集线程、关闭全部投屏窗并解绑 el::App*（应用退出时在插件停机前调用）
+  void shutdown();
 
 private:
   struct Impl;

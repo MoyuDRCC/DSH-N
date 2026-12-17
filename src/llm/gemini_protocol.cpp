@@ -33,12 +33,12 @@ nlohmann::json sanitizeGeminiSchema(const nlohmann::json& schema) {
   return out;
 }
 
-// Gemini thinkingLevel 仅支持 MINIMAL / LOW / MEDIUM / HIGH
+// Gemini thinkingLevel 支持 MINIMAL / LOW / MEDIUM / HIGH / XHIGH
 std::string toGeminiThinkingLevel(std::string_view effort) {
   std::string upper;
   upper.reserve(effort.size());
   for (unsigned char c : effort) upper.push_back(static_cast<char>(std::toupper(c)));
-  if (upper == "MINIMAL" || upper == "LOW" || upper == "MEDIUM" || upper == "HIGH") {
+  if (upper == "MINIMAL" || upper == "LOW" || upper == "MEDIUM" || upper == "HIGH" || upper == "XHIGH") {
     return upper;
   }
   return {};
@@ -46,8 +46,9 @@ std::string toGeminiThinkingLevel(std::string_view effort) {
 
 }  // namespace
 
-nlohmann::json ProviderRegistry::serializeGeminiBody(
-    const GenerateRequest& req, std::string_view wire_reasoning_effort) {
+namespace detail {
+
+nlohmann::json serializeGeminiBodyEx(const GenerateRequest& req, const ReasoningWireSpec& reasoning) {
   const auto transformed = transformMessagesForTarget(req, TargetProtocol::Gemini);
   std::string combined_system = req.system_prompt;
   nlohmann::json contents = nlohmann::json::array();
@@ -184,12 +185,25 @@ nlohmann::json ProviderRegistry::serializeGeminiBody(
   if (req.selection.temperature.has_value()) {
     gen_cfg["temperature"] = *req.selection.temperature;
   }
-  const std::string thinking_lvl = toGeminiThinkingLevel(wire_reasoning_effort);
-  if (!thinking_lvl.empty()) {
-    gen_cfg["thinkingConfig"] = {
-        {"includeThoughts", true},
-        {"thinkingLevel", thinking_lvl},
-    };
+  if (reasoning.mode == ReasoningWireSpec::Mode::Enable) {
+    const std::string& eff = !reasoning.wire_effort.empty() ? reasoning.wire_effort : reasoning.canonical_effort;
+    if (const std::string thinking_lvl = toGeminiThinkingLevel(eff); !thinking_lvl.empty()) {
+      gen_cfg["thinkingConfig"] = {
+          {"includeThoughts", true},
+          {"thinkingLevel", thinking_lvl},
+      };
+    }
+  } else if (reasoning.mode == ReasoningWireSpec::Mode::Disable) {
+    if (const std::string thinking_lvl = toGeminiThinkingLevel(reasoning.wire_effort); !thinking_lvl.empty()) {
+      gen_cfg["thinkingConfig"] = {
+          {"includeThoughts", false},
+          {"thinkingLevel", thinking_lvl},
+      };
+    } else if (reasoning.wire_effort.empty() || eqAsciiIgnoreCase(reasoning.wire_effort, "none") ||
+               reasoning.wire_effort == "0") {
+      // off 档位映射为 "none"/"0"（忽略大小写）或留空且允许关闭时，下发 thinkingBudget=0 关闭默认动态思考
+      gen_cfg["thinkingConfig"] = {{"thinkingBudget", 0}};
+    }
   }
   if (!gen_cfg.empty()) {
     body["generationConfig"] = std::move(gen_cfg);
@@ -210,6 +224,15 @@ nlohmann::json ProviderRegistry::serializeGeminiBody(
     body["tools"] = nlohmann::json::array({{{"functionDeclarations", std::move(decls)}}});
   }
   return body;
+}
+
+}  // namespace detail
+
+nlohmann::json ProviderRegistry::serializeGeminiBody(
+    const GenerateRequest& req, std::string_view wire_reasoning_effort, bool can_disable_reasoning) {
+  return detail::serializeGeminiBodyEx(
+      req, detail::makeLegacyReasoningSpec(req.selection.reasoning_effort, wire_reasoning_effort,
+                                           can_disable_reasoning));
 }
 
 void ProviderRegistry::parseGeminiSseEvent(const net::SseEvent& ev,

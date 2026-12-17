@@ -215,6 +215,7 @@ SidebarFrameCtx buildSidebarFrameCtx(const std::shared_ptr<AppController>& ctrl,
       pcache.workspace_plugin_menus = cstore->listMenus("workspace.context");
       pcache.view_option_plugin_menus = cstore->listMenus("sidebar.view_options");
       pcache.header_add_plugin_menus = cstore->listMenus("sidebar.header_add");
+      pcache.workspace_header_actions = cstore->listWorkspaceHeaderActions();
       pcache.has_any_groups = false;
       for (const auto& m : pcache.group_modes) {
         if (!m.groups.empty()) {
@@ -223,6 +224,7 @@ SidebarFrameCtx buildSidebarFrameCtx(const std::shared_ptr<AppController>& ctrl,
         }
       }
       pcache.has_session_badges = cstore->hasAnySessionBadges();
+      pcache.has_workspace_marks = cstore->hasAnyWorkspaceMarks();
     }
     ctx.plugins = &pcache;
   }

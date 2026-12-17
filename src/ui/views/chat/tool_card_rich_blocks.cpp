@@ -111,120 +111,130 @@ bool renderWebToolBlock(const std::shared_ptr<AppController>& ctrl,
           else if (parsed.contains("sources") && parsed["sources"].is_array()) search_arr = &parsed["sources"];
         }
         if (search_arr != nullptr) {
-          if (parsed.contains("answer") && parsed["answer"].is_string() && !parsed["answer"].get<std::string>().empty()) {
-            const std::wstring answer_w = utf::utf8ToWide(parsed["answer"].get<std::string>());
-            el::ui::MarkdownProps amp;
-            amp.markdown = answer_w;
-            amp.fontSize = std::max(12.f, body_fs - 1.f);
-            amp.selectable = true;
-            amp.enableGfm = true;
-            amp.onLinkClick = [ctrl](std::wstring_view url) { ctrl->openChatLink(url); };
-            el::ui::Markdown(amp, el::Mod().fillMaxWidth());
-          }
+          el::ui::Key(0x574542535243ULL, [&]() {
+            el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
+              if (parsed.contains("answer") && parsed["answer"].is_string() && !parsed["answer"].get<std::string>().empty()) {
+                el::ui::Key(0x574542414E53ULL, [&]() {
+                  const std::wstring answer_w = utf::utf8ToWide(parsed["answer"].get<std::string>());
+                  el::ui::MarkdownProps amp;
+                  amp.markdown = answer_w;
+                  amp.fontSize = std::max(12.f, body_fs - 1.f);
+                  amp.selectable = true;
+                  amp.enableGfm = true;
+                  amp.onLinkClick = [ctrl](std::wstring_view url) { ctrl->openChatLink(url); };
+                  el::ui::Markdown(amp, el::Mod().fillMaxWidth());
+                });
+              }
 
-          // 对齐原版 WebBlock：可滚动有序列表（max-height 320px），链接前导图标 + 14/20 w500 + 13/19 摘要 + 日期
-          const auto& arr = *search_arr;
-          renderBoundedScrollContainer(
-              320.f, true, pal.bg_subtle, 18.f, 4.f, 10.f,
-              [&]() {
-                int num = 0;
-                for (size_t i = 0; i < arr.size(); ++i) {
-                  const auto& r = arr[i];
-                  if (!r.is_object()) continue;
-                  ++num;
-                  auto pickStr = [](const nlohmann::json& o, std::initializer_list<const char*> keys) -> std::string {
-                    for (const char* k : keys) {
-                      auto it = o.find(k);
-                      if (it != o.end() && it->is_string() && !it->get_ref<const std::string&>().empty()) {
-                        return it->get<std::string>();
-                      }
+              // 对齐原版 WebBlock：可滚动有序列表（max-height 320px），链接前导图标 + 14/20 w500 + 13/19 摘要 + 日期
+              const auto& arr = *search_arr;
+              renderBoundedScrollContainer(
+                  320.f, true, pal.bg_subtle, 18.f, 4.f, 10.f,
+                  [&]() {
+                    int num = 0;
+                    for (size_t i = 0; i < arr.size(); ++i) {
+                      const auto& r = arr[i];
+                      if (!r.is_object()) continue;
+                      ++num;
+                      auto pickStr = [](const nlohmann::json& o, std::initializer_list<const char*> keys) -> std::string {
+                        for (const char* k : keys) {
+                          auto it = o.find(k);
+                          if (it != o.end() && it->is_string() && !it->get_ref<const std::string&>().empty()) {
+                            return it->get<std::string>();
+                          }
+                        }
+                        return {};
+                      };
+                      const std::wstring r_title = utf::utf8ToWide(pickStr(r, {"title"}));
+                      const std::wstring r_url = utf::utf8ToWide(pickStr(r, {"url"}));
+                      const std::wstring r_snip = utf::utf8ToWide(pickStr(r, {"snippet", "summary", "content"}));
+                      const std::wstring r_date = utf::utf8ToWide(pickStr(r, {"publishedAt", "date", "publishedDate"}));
+                      const bool safe_url = r_url.starts_with(L"https://") || r_url.starts_with(L"http://");
+
+                      el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Start), [&]() {
+                        el::FontSpec nf = el::Tok::font(el::Tk::kFontMono);
+                        nf.size = 12.f;
+                        nf.lineHeight = 20.f;
+                        nf.tabularNums = true;
+                        const std::wstring num_w = std::to_wstring(num) + L".";
+                        el::ui::TextProps np{num_w, el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
+                        np.fontSpec = &nf;
+                        el::ui::Text(np, el::Mod().minSize(20.f, 0.f));
+
+                        el::ui::Column(el::Mod().growWeight(1.f).gapSize(2.f), [&]() {
+                          el::ui::Row(
+                              el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center)
+                                  .cursorShape(safe_url ? el::CursorShape::Hand : el::CursorShape::Arrow),
+                              safe_url ? el::ui::makeClickHandler([ctrl, r_url]() { ctrl->openChatLink(r_url); })
+                                       : el::EventFn{},
+                              [&]() {
+                                renderDshIcon(DshIcon::ExternalLink, 13.f, pal.accent);
+                                el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
+                                tf.size = 14.f;
+                                tf.lineHeight = 20.f;
+                                tf.weight = 500;
+                                el::ui::TextProps tp{r_title.empty() ? r_url : r_title, el::Tk::kFontBase,
+                                                     safe_url ? el::Tk::kColorPrimary : el::Tk::kColorTextPrimary};
+                                tp.fontSpec = &tf;
+                                tp.maxLines = 1;
+                                tp.ellipsis = true;
+                                el::ui::Text(tp, el::Mod().growWeight(1.f));
+                              });
+                          if (!r_snip.empty()) {
+                            el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
+                            sf.size = 13.f;
+                            sf.lineHeight = 19.f;
+                            el::ui::TextProps sp{r_snip, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+                            sp.fontSpec = &sf;
+                            sp.maxLines = 3;
+                            sp.ellipsis = true;
+                            el::ui::Text(sp, el::Mod().fillMaxWidth());
+                          }
+                          if (!r_date.empty()) {
+                            el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
+                            df.size = 11.5f;
+                            df.lineHeight = 16.f;
+                            el::ui::TextProps dp{r_date, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+                            dp.fontSpec = &df;
+                            el::ui::Text(dp);
+                          }
+                        });
+                      });
                     }
-                    return {};
-                  };
-                  const std::wstring r_title = utf::utf8ToWide(pickStr(r, {"title"}));
-                  const std::wstring r_url = utf::utf8ToWide(pickStr(r, {"url"}));
-                  const std::wstring r_snip = utf::utf8ToWide(pickStr(r, {"snippet", "summary", "content"}));
-                  const std::wstring r_date = utf::utf8ToWide(pickStr(r, {"publishedAt", "date", "publishedDate"}));
-                  const bool safe_url = r_url.starts_with(L"https://") || r_url.starts_with(L"http://");
-
-                  el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Start), [&]() {
-                    el::FontSpec nf = el::Tok::font(el::Tk::kFontMono);
-                    nf.size = 12.f;
-                    nf.lineHeight = 20.f;
-                    nf.tabularNums = true;
-                    const std::wstring num_w = std::to_wstring(num) + L".";
-                    el::ui::TextProps np{num_w, el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
-                    np.fontSpec = &nf;
-                    el::ui::Text(np, el::Mod().minSize(20.f, 0.f));
-
-                    el::ui::Column(el::Mod().growWeight(1.f).gapSize(2.f), [&]() {
-                      el::ui::Row(
-                          el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center)
-                              .cursorShape(safe_url ? el::CursorShape::Hand : el::CursorShape::Arrow),
-                          safe_url ? el::ui::makeClickHandler([ctrl, r_url]() { ctrl->openChatLink(r_url); })
-                                   : el::EventFn{},
-                          [&]() {
-                            renderDshIcon(DshIcon::ExternalLink, 13.f, pal.accent);
-                            el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
-                            tf.size = 14.f;
-                            tf.lineHeight = 20.f;
-                            tf.weight = 500;
-                            el::ui::TextProps tp{r_title.empty() ? r_url : r_title, el::Tk::kFontBase,
-                                                 safe_url ? el::Tk::kColorPrimary : el::Tk::kColorTextPrimary};
-                            tp.fontSpec = &tf;
-                            tp.maxLines = 1;
-                            tp.ellipsis = true;
-                            el::ui::Text(tp, el::Mod().growWeight(1.f));
-                          });
-                      if (!r_snip.empty()) {
-                        el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
-                        sf.size = 13.f;
-                        sf.lineHeight = 19.f;
-                        el::ui::TextProps sp{r_snip, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
-                        sp.fontSpec = &sf;
-                        sp.maxLines = 3;
-                        sp.ellipsis = true;
-                        el::ui::Text(sp, el::Mod().fillMaxWidth());
-                      }
-                      if (!r_date.empty()) {
-                        el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
-                        df.size = 11.5f;
-                        df.lineHeight = 16.f;
-                        el::ui::TextProps dp{r_date, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-                        dp.fontSpec = &df;
-                        el::ui::Text(dp);
-                      }
-                    });
                   });
-                }
-              });
+            });
+          });
           return;
         }
 
-        // 回退：WebFetch 内容或纯文本摘要
+        // 回退：WebFetch 内容或纯文本摘要（独立 Key 隔离条件 Markdown Hook，防流式结果到达时槽位错位）
         std::wstring body_md = out_w;
         if (has_json && parsed.is_object() && parsed.contains("content") && parsed["content"].is_string()) {
           body_md = utf::utf8ToWide(parsed["content"].get<std::string>());
         }
         if (body_md.empty()) {
-          el::FontSpec nf = el::Tok::font(el::Tk::kFontBase);
-          nf.size = 12.f;
-          el::ui::TextProps np{ctrl->tr(L"无返回内容", L"No content"), el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-          np.fontSpec = &nf;
-          el::ui::Text(np);
+          el::ui::Key(0x574542454D50ULL, [&]() {
+            el::FontSpec nf = el::Tok::font(el::Tk::kFontBase);
+            nf.size = 12.f;
+            el::ui::TextProps np{ctrl->tr(L"无返回内容", L"No content"), el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+            np.fontSpec = &nf;
+            el::ui::Text(np);
+          });
         } else {
-          el::ui::Scroll(
-              el::ui::ScrollProps{},
-              el::Mod().fillMaxWidth().maxSize(10000.f, 260.f),
-              [&]() {
-                el::ui::MarkdownProps mp;
-                mp.markdown = body_md;
-                mp.fontSize = std::max(12.f, body_fs - 1.f);
-                mp.selectable = true;
-                mp.enableGfm = true;
-                mp.onLinkClick = [ctrl](std::wstring_view url) { ctrl->openChatLink(url); };
-                el::ui::Markdown(mp, el::Mod().fillMaxWidth());
-              });
+          el::ui::Key(0x5745424D4400ULL, [&]() {
+            el::ui::Scroll(
+                el::ui::ScrollProps{},
+                el::Mod().fillMaxWidth().maxSize(10000.f, 260.f),
+                [&]() {
+                  el::ui::MarkdownProps mp;
+                  mp.markdown = body_md;
+                  mp.fontSize = std::max(12.f, body_fs - 1.f);
+                  mp.selectable = true;
+                  mp.enableGfm = true;
+                  mp.onLinkClick = [ctrl](std::wstring_view url) { ctrl->openChatLink(url); };
+                  el::ui::Markdown(mp, el::Mod().fillMaxWidth());
+                });
+          });
         }
       });
   return true;
@@ -266,11 +276,30 @@ bool renderSearchToolBlock(const std::shared_ptr<AppController>& ctrl,
     }
   };
 
+  auto jsonStrField = [](const nlohmann::json& obj, const char* k1, const char* k2 = nullptr) -> std::string {
+    if (!obj.is_object()) return {};
+    if (auto it = obj.find(k1); it != obj.end() && it->is_string()) return it->get<std::string>();
+    if (k2) {
+      if (auto it = obj.find(k2); it != obj.end() && it->is_string()) return it->get<std::string>();
+    }
+    return {};
+  };
+  auto jsonIntField = [](const nlohmann::json& obj, const char* k1, const char* k2 = nullptr) -> int {
+    if (!obj.is_object()) return 0;
+    if (auto it = obj.find(k1); it != obj.end() && it->is_number_integer()) return it->get<int>();
+    if (k2) {
+      if (auto it = obj.find(k2); it != obj.end() && it->is_number_integer()) return it->get<int>();
+    }
+    return 0;
+  };
+
   // 优先解析结构化 tool_meta_json（files / paths / matches / total / truncated）
   if (item.hasToolMeta()) {
     const nlohmann::json mj = item.parseToolMeta();
-    meta_total = static_cast<size_t>(std::max(0, mj.value("total", mj.value("totalMatches", 0))));
-    meta_truncated = mj.value("truncated", false);
+    meta_total = static_cast<size_t>(std::max(0, jsonIntField(mj, "total", "totalMatches")));
+    if (auto it = mj.find("truncated"); it != mj.end() && it->is_boolean()) {
+      meta_truncated = it->get<bool>();
+    }
     if (mj.contains("paths") && mj["paths"].is_array()) {
       for (const auto& pj : mj["paths"]) {
         if (pj.is_string()) {
@@ -284,13 +313,13 @@ bool renderSearchToolBlock(const std::shared_ptr<AppController>& ctrl,
           pushGroupLine(utf::utf8ToWide(fj.get<std::string>()), 0, {});
           ++total_lines;
         } else if (fj.is_object()) {
-          const std::wstring fp = utf::utf8ToWide(fj.value("path", fj.value("file", std::string{})));
+          const std::wstring fp = utf::utf8ToWide(jsonStrField(fj, "path", "file"));
           if (fp.empty()) continue;
           if (fj.contains("matches") && fj["matches"].is_array() && !fj["matches"].empty()) {
             for (const auto& m : fj["matches"]) {
               if (!m.is_object()) continue;
-              const size_t ln = static_cast<size_t>(std::max(0, m.value("line", m.value("lineNumber", 0))));
-              const std::wstring tx = utf::utf8ToWide(m.value("text", m.value("content", std::string{})));
+              const size_t ln = static_cast<size_t>(std::max(0, jsonIntField(m, "line", "lineNumber")));
+              const std::wstring tx = utf::utf8ToWide(jsonStrField(m, "text", "content"));
               pushGroupLine(fp, ln, tx);
               ++total_lines;
             }
@@ -411,89 +440,91 @@ bool renderSearchToolBlock(const std::shared_ptr<AppController>& ctrl,
               hidden_rows += group_cost;
               continue;
             }
-            // 每组文件独立 Key 隔离，避免折叠首个文件导致后续文件行 renderSpringChevron 弹簧态重建跳变
+            // 每组文件独立 Key 隔离并以单一 Column 承载文件头与匹配行，防止折叠首个文件引发弹簧态跳变或多根越界
             el::ui::Key(0x535243480000ULL ^ static_cast<uint64_t>(gi + 1), [&]() {
-            renderHoverSurface(
-                el::LayoutKind::Row,
-                el::Mod().fillMaxWidth().fixedHeight(22.f).padding(14.f, 0.f).gapSize(6.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
-                el::Color(0u), pal.bg_hover, 0.f, el::Color(0u), 0.f,
-                el::ui::makeClickHandler([ctrl, fp = g.path, ln = g.lines.empty() ? size_t{0} : g.lines.front().line_no]() {
-                  ctrl->openWorkspaceFileInDock(fp, ln);
-                }),
-                [&]() {
-                  if (!g.lines.empty()) {
-                    el::ui::Box(
-                        el::Mod().fixedWidth(16.f).fixedHeight(16.f).alignItems(el::Align::Center)
-                            .justifyContent(el::Justify::Center).cursorShape(el::CursorShape::Hand),
-                        el::ui::makeClickHandler([collapsed_files, gi]() mutable {
-                          auto next = collapsed_files.peek();
-                          if (next.contains(gi)) next.erase(gi);
-                          else next.insert(gi);
-                          collapsed_files.set(std::move(next));
-                        }),
-                        [&]() { renderSpringChevron(!file_collapsed, 10.f, pal.text_tertiary, true); });
-                  }
-                  el::FontSpec ff = el::Tok::font(el::Tk::kFontMono);
-                  ff.size = code_fs;
-                  ff.weight = 600;
-                  ff.lineHeight = 22.f;
-                  el::ui::TextProps fp{g.path, el::Tk::kFontMono, el::Tk::kColorTextPrimary};
-                  fp.fontSpec = &ff;
-                  fp.maxLines = 1;
-                  fp.ellipsis = true;
-                  el::ui::Text(fp, el::Mod().growWeight(1.f));
-                  if (!g.lines.empty()) {
-                    el::FontSpec cf = el::Tok::font(el::Tk::kFontMono);
-                    cf.size = code_fs;
-                    cf.weight = 400;
-                    cf.lineHeight = 22.f;
-                    const std::wstring cnt_w = std::to_wstring(g.lines.size());
-                    el::ui::TextProps cp{cnt_w, el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
-                    cp.fontSpec = &cf;
-                    el::ui::Text(cp);
-                  }
-                });
-
-            if (g.lines.empty() || file_collapsed) {
-              ++rendered_rows;
-              return;
-            }
-            for (size_t mi = 0; mi < g.lines.size(); ++mi) {
-              const auto& ml = g.lines[mi];
-              if (!expanded_all && rendered_rows >= line_cap) {
-                ++hidden_rows;
-                continue;
-              }
-              ++rendered_rows;
-              el::ui::Key(0x53524C4E0000ULL ^ (static_cast<uint64_t>(gi + 1) << 16) ^ static_cast<uint64_t>(mi + 1), [&]() {
+              el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
                 renderHoverSurface(
                     el::LayoutKind::Row,
-                    el::Mod().fillMaxWidth().fixedHeight(22.f).padding(14.f, 0.f).gapSize(8.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+                    el::Mod().fillMaxWidth().fixedHeight(22.f).padding(14.f, 0.f).gapSize(6.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
                     el::Color(0u), pal.bg_hover, 0.f, el::Color(0u), 0.f,
-                    el::ui::makeClickHandler([ctrl, fp = g.path, ln = ml.line_no]() {
+                    el::ui::makeClickHandler([ctrl, fp = g.path, ln = g.lines.empty() ? size_t{0} : g.lines.front().line_no]() {
                       ctrl->openWorkspaceFileInDock(fp, ln);
                     }),
                     [&]() {
-                      if (ml.line_no > 0) {
-                        el::FontSpec lf = el::Tok::font(el::Tk::kFontMono);
-                        lf.size = code_fs;
-                        lf.lineHeight = 22.f;
-                        const std::wstring line_w = std::to_wstring(ml.line_no);
-                        el::ui::TextProps lp{line_w, el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
-                        lp.fontSpec = &lf;
-                        el::ui::Text(lp, el::Mod().minSize(28.f, 0.f));
+                      if (!g.lines.empty()) {
+                        el::ui::Box(
+                            el::Mod().fixedWidth(16.f).fixedHeight(16.f).alignItems(el::Align::Center)
+                                .justifyContent(el::Justify::Center).cursorShape(el::CursorShape::Hand),
+                            el::ui::makeClickHandler([collapsed_files, gi]() mutable {
+                              auto next = collapsed_files.peek();
+                              if (next.contains(gi)) next.erase(gi);
+                              else next.insert(gi);
+                              collapsed_files.set(std::move(next));
+                            }),
+                            [&]() { renderSpringChevron(!file_collapsed, 10.f, pal.text_tertiary, true); });
                       }
-                      el::FontSpec sf = el::Tok::font(el::Tk::kFontMono);
-                      sf.size = code_fs;
-                      sf.lineHeight = 22.f;
-                      el::ui::TextProps sp{ml.text, el::Tk::kFontMono, el::Tk::kColorTextPrimary};
-                      sp.fontSpec = &sf;
-                      sp.maxLines = 1;
-                      sp.ellipsis = true;
-                      el::ui::Text(sp, el::Mod().growWeight(1.f));
+                      el::FontSpec ff = el::Tok::font(el::Tk::kFontMono);
+                      ff.size = code_fs;
+                      ff.weight = 600;
+                      ff.lineHeight = 22.f;
+                      el::ui::TextProps fp{g.path, el::Tk::kFontMono, el::Tk::kColorTextPrimary};
+                      fp.fontSpec = &ff;
+                      fp.maxLines = 1;
+                      fp.ellipsis = true;
+                      el::ui::Text(fp, el::Mod().growWeight(1.f));
+                      if (!g.lines.empty()) {
+                        el::FontSpec cf = el::Tok::font(el::Tk::kFontMono);
+                        cf.size = code_fs;
+                        cf.weight = 400;
+                        cf.lineHeight = 22.f;
+                        const std::wstring cnt_w = std::to_wstring(g.lines.size());
+                        el::ui::TextProps cp{cnt_w, el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
+                        cp.fontSpec = &cf;
+                        el::ui::Text(cp);
+                      }
                     });
+
+                if (g.lines.empty() || file_collapsed) {
+                  ++rendered_rows;
+                  return;
+                }
+                for (size_t mi = 0; mi < g.lines.size(); ++mi) {
+                  const auto& ml = g.lines[mi];
+                  if (!expanded_all && rendered_rows >= line_cap) {
+                    ++hidden_rows;
+                    continue;
+                  }
+                  ++rendered_rows;
+                  el::ui::Key(0x53524C4E0000ULL ^ (static_cast<uint64_t>(gi + 1) << 16) ^ static_cast<uint64_t>(mi + 1), [&]() {
+                    renderHoverSurface(
+                        el::LayoutKind::Row,
+                        el::Mod().fillMaxWidth().fixedHeight(22.f).padding(14.f, 0.f).gapSize(8.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+                        el::Color(0u), pal.bg_hover, 0.f, el::Color(0u), 0.f,
+                        el::ui::makeClickHandler([ctrl, fp = g.path, ln = ml.line_no]() {
+                          ctrl->openWorkspaceFileInDock(fp, ln);
+                        }),
+                        [&]() {
+                          if (ml.line_no > 0) {
+                            el::FontSpec lf = el::Tok::font(el::Tk::kFontMono);
+                            lf.size = code_fs;
+                            lf.lineHeight = 22.f;
+                            const std::wstring line_w = std::to_wstring(ml.line_no);
+                            el::ui::TextProps lp{line_w, el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
+                            lp.fontSpec = &lf;
+                            el::ui::Text(lp, el::Mod().minSize(28.f, 0.f));
+                          }
+                          el::FontSpec sf = el::Tok::font(el::Tk::kFontMono);
+                          sf.size = code_fs;
+                          sf.lineHeight = 22.f;
+                          el::ui::TextProps sp{ml.text, el::Tk::kFontMono, el::Tk::kColorTextPrimary};
+                          sp.fontSpec = &sf;
+                          sp.maxLines = 1;
+                          sp.ellipsis = true;
+                          el::ui::Text(sp, el::Mod().growWeight(1.f));
+                        });
+                  });
+                }
               });
-            }
             });
           }
 
@@ -554,9 +585,9 @@ void renderTodoDiffBlock(const std::shared_ptr<AppController>& ctrl,
             std::vector<TodoItemView> parsed_todos;
             for (const auto& tj : aj["todos"]) {
               if (!tj.is_object()) continue;
-              const std::string c = tj.value("content", std::string{});
+              const std::string c = safeJsonStr(tj, "content");
               if (c.empty()) continue;
-              parsed_todos.push_back({utf::utf8ToWide(c), utf::utf8ToWide(tj.value("status", std::string{"pending"}))});
+              parsed_todos.push_back({utf::utf8ToWide(c), utf::utf8ToWide(safeJsonStr(tj, "status", "pending"))});
             }
             applyPrevList(parsed_todos);
           }
@@ -751,358 +782,6 @@ void renderTodoDiffBlock(const std::shared_ptr<AppController>& ctrl,
           });
         }
       });
-}
-
-namespace {
-
-// 渲染统一 IO 卡片的单段行（左侧 caption 标签 + 右侧限高 150px 等宽滚动区，复用至 IN/OUT 与 KV 详情卡）
-void renderIoSectionRow(const std::shared_ptr<AppController>& ctrl,
-                        std::wstring_view label,
-                        const std::wstring& content,
-                        bool is_error,
-                        bool show_empty_placeholder,
-                        const DshPalette& pal,
-                        float code_fs,
-                        float io_lh) {
-  el::ui::Row(el::Mod().fillMaxWidth().padding(16.f, 12.f).gapSize(14.f).alignItems(el::Align::Start), [&]() {
-    el::FontSpec lf = el::Tok::font(el::Tk::kFontMono);
-    lf.size = code_fs;
-    lf.weight = 400;
-    lf.lineHeight = io_lh;
-    el::ui::TextProps lp{label, el::Tk::kFontMono, captionLabelToken()};
-    lp.fontSpec = &lf;
-    lp.wrap = false;
-    el::ui::Text(lp, el::Mod().fixedWidth(28.f));
-
-    el::ui::Box(el::Mod().growWeight(1.f), [&]() {
-      if (content.empty()) {
-        if (!show_empty_placeholder) return;
-        el::FontSpec nf = el::Tok::font(el::Tk::kFontMono);
-        nf.size = code_fs;
-        nf.weight = 400;
-        nf.lineHeight = io_lh;
-        el::ui::TextProps np{ctrl->tr(L"无输出", L"No output"), el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
-        np.fontSpec = &nf;
-        el::ui::Text(np);
-      } else {
-        (void)renderBoundedScrollContainer(
-            150.f, false, pal.bg_subtle, 0.f, 0.f, 0.f,
-            [&]() {
-              el::FontSpec bf = el::Tok::font(el::Tk::kFontMono);
-              bf.size = code_fs;
-              bf.weight = 400;
-              bf.lineHeight = io_lh;
-              el::ui::TextProps bp{content, el::Tk::kFontMono,
-                                   is_error ? el::Tk::kColorDanger : el::Tk::kColorTextSecondary};
-              bp.fontSpec = &bf;
-              bp.selectable = true;
-              el::ui::Text(bp, el::Mod().fillMaxWidth());
-            });
-      }
-    });
-  });
-}
-
-}  // namespace
-
-void renderPlanApprovalCard(const std::shared_ptr<AppController>& ctrl,
-                            const nlohmann::json& pr,
-                            const DshPalette& pal,
-                            float body_fs) {
-  const std::wstring plan_title = utf::utf8ToWide(pr.value("title", std::string{"Implementation Plan"}));
-  const std::wstring plan_md = utf::utf8ToWide(pr.value("plan", std::string{}));
-  const std::string status = pr.value("decision", pr.value("status", std::string{}));
-  const std::wstring feedback = utf::utf8ToWide(pr.value("feedback", std::string{}));
-
-  el::ui::Column(
-      el::Mod()
-          .fillMaxWidth()
-          .background(pal.bg_surface)
-          .border(pal.border_card, 1.f)
-          .radius(16.f)
-          .padding(16.f, 14.f)
-          .gapSize(10.f),
-      [&]() {
-        el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-          el::FontSpec ptf = el::Tok::font(el::Tk::kFontBase);
-          ptf.size = 14.5f;
-          ptf.weight = 600;
-          el::ui::TextProps ptp{plan_title, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
-          ptp.fontSpec = &ptf;
-          ptp.maxLines = 1;
-          ptp.ellipsis = true;
-          el::ui::Text(ptp, el::Mod().growWeight(1.f));
-
-          if (!status.empty()) {
-            el::ui::TagProps st;
-            st.size = el::ControlSize::Sm;
-            st.effect = el::ui::TagEffect::Plain;
-            if (status == "approved" || status == "accept" || status == "accepted") {
-              st.text = ctrl->tr(L"已批准", L"Approved");
-              st.type = 1;
-            } else if (status == "rejected" || status == "denied" || status == "deny") {
-              st.text = ctrl->tr(L"已拒绝", L"Rejected");
-              st.type = 3;
-            } else {
-              st.text = ctrl->tr(L"已反馈修改", L"Revision requested");
-              st.type = 2;
-            }
-            el::ui::Tag(st);
-          }
-
-          renderHoverSurface(
-              el::LayoutKind::Row,
-              el::Mod().fixedHeight(24.f).padding(8.f, 0.f).gapSize(4.f)
-                  .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
-              pal.bg_subtle, pal.bg_hover, 6.f, pal.border_hairline, 0.5f,
-              el::ui::makeClickHandler([ctrl, plan_title, plan_md]() {
-                ctrl->openPlanInDock(plan_title, plan_md);
-              }),
-              [&]() {
-                renderDshIcon(DshIcon::PanelRight, 12.f, pal.text_secondary);
-                el::FontSpec bf = el::Tok::font(el::Tk::kFontBase);
-                bf.size = 11.5f;
-                el::ui::TextProps bp{ctrl->tr(L"在侧边栏打开", L"Open in sidebar"),
-                                     el::Tk::kFontBase, el::Tk::kColorTextSecondary};
-                bp.fontSpec = &bf;
-                el::ui::Text(bp);
-              });
-        });
-
-        if (!feedback.empty()) {
-          el::FontSpec ff = el::Tok::font(el::Tk::kFontBase);
-          ff.size = 12.5f;
-          const std::wstring fb_txt = std::wstring(ctrl->tr(L"审阅意见：", L"Feedback: ")) + feedback;
-          el::ui::TextProps fp{fb_txt, el::Tk::kFontBase, el::Tk::kColorWarning};
-          fp.fontSpec = &ff;
-          el::ui::Text(fp, el::Mod().fillMaxWidth());
-        }
-
-        el::ui::MarkdownProps mp;
-        mp.markdown = plan_md;
-        mp.fontSize = body_fs;
-        mp.selectable = true;
-        mp.enableGfm = true;
-        mp.enableLatex = true;
-        mp.enableMermaid = true;
-        mp.onLinkClick = [ctrl](std::wstring_view url) { ctrl->openChatLink(url); };
-        el::ui::Markdown(mp, el::Mod().fillMaxWidth());
-      });
-}
-
-void renderAskQuestionHistoryCard(const std::shared_ptr<AppController>& ctrl,
-                                  const ChatDisplayItem& item,
-                                  const DshPalette& pal) {
-  el::ui::Column(
-      el::Mod()
-          .fillMaxWidth()
-          .background(pal.bg_surface)
-          .border(pal.border_l1, 1.f)
-          .radius(14.f)
-          .padding(14.f, 12.f)
-          .gapSize(10.f),
-      [&]() {
-        for (size_t qi = 0; qi < item.questions.size(); ++qi) {
-          const auto& q = item.questions[qi];
-          el::ui::Key(static_cast<uint64_t>(qi + 1), [&]() {
-            el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
-              if (!q.header.empty()) {
-                el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
-                hf.size = 11.f;
-                hf.weight = 600;
-                el::ui::TextProps hp{q.header, el::Tk::kFontBase, el::Tk::kColorPrimary};
-                hp.fontSpec = &hf;
-                el::ui::Text(hp);
-              }
-              el::FontSpec qf = el::Tok::font(el::Tk::kFontBase);
-              qf.size = 13.f;
-              qf.weight = 500;
-              el::ui::TextProps qp{q.question, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
-              qp.fontSpec = &qf;
-              el::ui::Text(qp, el::Mod().fillMaxWidth());
-
-              for (size_t oi = 0; oi < q.options.size(); ++oi) {
-                const auto& opt = q.options[oi];
-                el::ui::Row(
-                    el::Mod()
-                        .fillMaxWidth()
-                        .background(opt.selected ? pal.accent_soft : pal.bg_subtle)
-                        .border(opt.selected ? pal.accent : pal.border_l1, 1.f)
-                        .radius(10.f)
-                        .padding(10.f, 6.f)
-                        .gapSize(8.f)
-                        .alignItems(el::Align::Center),
-                    [&]() {
-                      renderVecIcon(opt.selected ? L"check-circle" : L"circle", 13.f,
-                                    opt.selected ? pal.accent : pal.text_muted);
-                      el::ui::Column(el::Mod().growWeight(1.f).gapSize(1.f), [&]() {
-                        el::FontSpec lf = el::Tok::font(el::Tk::kFontBase);
-                        lf.size = 12.5f;
-                        lf.weight = opt.selected ? 600 : 400;
-                        el::ui::TextProps lp{opt.label, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
-                        lp.fontSpec = &lf;
-                        el::ui::Text(lp);
-                        if (!opt.description.empty()) {
-                          el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
-                          df.size = 11.5f;
-                          el::ui::TextProps dp{opt.description, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
-                          dp.fontSpec = &df;
-                          el::ui::Text(dp, el::Mod().fillMaxWidth());
-                        }
-                      });
-                    });
-              }
-
-              if (!q.custom_answer.empty()) {
-                const std::wstring custom_lbl =
-                    std::wstring(ctrl->tr(L"补充回答：", L"Answer: ")) + q.custom_answer;
-                el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
-                cf.size = 12.f;
-                el::ui::TextProps cp{custom_lbl, el::Tk::kFontBase, el::Tk::kColorPrimary};
-                cp.fontSpec = &cf;
-                el::ui::Text(cp);
-              }
-            });
-          });
-        }
-      });
-}
-
-void renderIoCardBlock(const std::shared_ptr<AppController>& ctrl,
-                       const std::wstring& args_w,
-                       const std::wstring& out_w,
-                       bool is_error,
-                       bool tool_done,
-                       const DshPalette& pal) {
-  if (args_w.empty() && out_w.empty() && !tool_done) return;
-  const float code_fs = static_cast<float>(ctrl->codeFontSizePx());
-  const float io_lh = 16.f + (code_fs - 11.f);
-
-  // 通用/MCP 工具参数若是紧凑单行 JSON，格式化为 2 空格缩进提高可读性
-  std::wstring pretty_args = args_w;
-  if (args_w.size() >= 2 && (args_w.front() == L'{' || args_w.front() == L'[') &&
-      args_w.find(L'\n') == std::wstring::npos && args_w.size() <= 16384) {
-    try {
-      const auto pj = nlohmann::json::parse(utf::wideToUtf8(args_w));
-      pretty_args = utf::utf8ToWide(pj.dump(2));
-    } catch (...) {}
-  }
-
-  el::ui::Column(
-      el::Mod()
-          .fillMaxWidth()
-          .background(pal.bg_subtle)
-          .border(pal.border_l1, 0.5f)
-          .radius(16.f)
-          .clipContent(),
-      [&]() {
-        if (!pretty_args.empty()) {
-          renderIoSectionRow(ctrl, ctrl->tr(L"输入", L"IN"), pretty_args, false, false, pal, code_fs, io_lh);
-        }
-        if (!pretty_args.empty() && (!out_w.empty() || tool_done)) {
-          el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
-        }
-        if (!out_w.empty() || tool_done) {
-          renderIoSectionRow(ctrl, ctrl->tr(L"输出", L"OUT"), out_w, is_error, true, pal, code_fs, io_lh);
-        }
-      });
-}
-
-bool renderSplitIoToolBlock(const std::shared_ptr<AppController>& ctrl,
-                            const ChatDisplayItem& item,
-                            const std::wstring& args_w,
-                            const std::wstring& out_w,
-                            const DshPalette& pal,
-                            bool scope_hovered,
-                            std::function<void()> on_inspect) {
-  // 对齐原版 ToolDetails：对结构化 JSON 参数工具渲染紧凑键值摘要表，替代冗长原始 JSON
-  std::vector<std::pair<std::wstring, std::wstring>> kv_rows;
-  if (!item.tool_args_utf8.empty() && item.tool_args_utf8.front() == '{') {
-    try {
-      const auto j = nlohmann::json::parse(item.tool_args_utf8);
-      if (j.is_object() && !j.empty() && j.size() <= 8) {
-        bool all_scalar = true;
-        for (auto it = j.begin(); it != j.end(); ++it) {
-          if (it.value().is_object() || it.value().is_array()) {
-            all_scalar = false;
-            break;
-          }
-          std::wstring val;
-          if (it.value().is_string()) val = utf::utf8ToWide(it.value().get<std::string>());
-          else if (it.value().is_boolean()) val = it.value().get<bool>() ? L"true" : L"false";
-          else if (it.value().is_number()) val = utf::utf8ToWide(it.value().dump());
-          if (!val.empty() && val.size() <= 240) {
-            kv_rows.emplace_back(utf::utf8ToWide(it.key()), std::move(val));
-          }
-        }
-        if (!all_scalar) kv_rows.clear();
-      }
-    } catch (...) {}
-  }
-
-  if (kv_rows.empty()) {
-    renderIoCardBlock(ctrl, args_w, out_w, item.is_error, item.tool_done, pal);
-    return false;
-  }
-
-  const float code_fs = static_cast<float>(ctrl->codeFontSizePx());
-  const float io_lh = 16.f + (code_fs - 11.f);
-  const bool has_inspect = static_cast<bool>(on_inspect);
-
-  el::ui::Stack(el::Mod().fillMaxWidth(), [&]() {
-    el::ui::Column(
-        el::Mod()
-            .fillMaxWidth()
-            .background(pal.bg_subtle)
-            .border(pal.border_l1, 0.5f)
-            .radius(16.f)
-            .clipContent(),
-        [&]() {
-          // 对齐原版 ToolDetails：13px/20px 正文字体，caption 弱灰键 + secondary 值；含 Inspect 时右留 88px 避让胶囊
-          el::ui::Column(
-              el::Mod().fillMaxWidth().padding(14.f, 10.f, has_inspect ? 88.f : 14.f, 10.f).gapSize(4.f),
-              [&]() {
-                for (const auto& [k, v] : kv_rows) {
-                  el::ui::Row(el::Mod().fillMaxWidth().gapSize(12.f).alignItems(el::Align::Start), [&]() {
-                    el::FontSpec kf = el::Tok::font(el::Tk::kFontBase);
-                    kf.size = 13.f;
-                    kf.weight = 400;
-                    kf.lineHeight = 20.f;
-                    el::ui::TextProps kp{k, el::Tk::kFontBase, captionLabelToken()};
-                    kp.fontSpec = &kf;
-                    el::ui::Text(kp, el::Mod().minSize(72.f, 0.f));
-
-                    el::FontSpec vf = el::Tok::font(el::Tk::kFontBase);
-                    vf.size = 13.f;
-                    vf.weight = 400;
-                    vf.lineHeight = 20.f;
-                    el::ui::TextProps vp{v, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
-                    vp.fontSpec = &vf;
-                    vp.selectable = true;
-                    el::ui::Text(vp, el::Mod().growWeight(1.f));
-                  });
-                }
-              });
-
-          if (!out_w.empty() || item.tool_done) {
-            el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
-            renderIoSectionRow(ctrl, ctrl->tr(L"输出", L"OUT"), out_w, item.is_error, true, pal, code_fs, io_lh);
-          }
-        });
-
-    // 对齐原版 ToolRow .detailsInspect：卡片右上角 12px 悬停显现 Inspect 胶囊
-    if (has_inspect && scope_hovered) {
-      el::EmitSpec overlay;
-      overlay.kind = el::ComponentKind::Box;
-      overlay.layout = el::LayoutKind::Row;
-      overlay.hitTestable = false;
-      el::Emit(overlay,
-               el::Mod().fillMaxWidth().padding(0.f, 12.f, 12.f, 0.f)
-                   .justifyContent(el::Justify::End).alignItems(el::Align::Start),
-               [&]() { renderInspectPill(ctrl, pal, std::move(on_inspect)); });
-    }
-  });
-  return true;
 }
 
 }  // namespace dsh::ui

@@ -1,5 +1,7 @@
 #include "proto/mcp_config_importer_adapters.h"
 
+#include "base/utf.h"
+
 #include <nlohmann/json.hpp>
 
 #include <cctype>
@@ -11,12 +13,13 @@ namespace dsh::proto::importer_detail {
 
 namespace {
 
-std::string stripUtf8Bom(std::string_view text) {
-  if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
-      static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF) {
-    return std::string(text.substr(3));
+bool parseJsonObjectDoc(std::string_view raw_text, nlohmann::json& out_doc) {
+  try {
+    out_doc = nlohmann::json::parse(utf::stripUtf8Bom(raw_text));
+  } catch (...) {
+    return false;
   }
-  return std::string(text);
+  return out_doc.is_object();
 }
 
 // 剥离行尾 TOML 注释并校验单行引号闭合性
@@ -358,7 +361,7 @@ ParseAdapterResult parseCodexTomlRaw(std::string_view raw_text) {
   bool in_multiline_dq = false;
   bool in_multiline_sq = false;
 
-  std::istringstream iss{stripUtf8Bom(raw_text)};
+  std::istringstream iss{std::string(utf::stripUtf8Bom(raw_text))};
   std::string line;
   while (std::getline(iss, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -395,8 +398,10 @@ ParseAdapterResult parseCodexTomlRaw(std::string_view raw_text) {
     if (clean.empty()) continue;
 
     if (!clean.starts_with("[")) {
-      while (bracketDeltaOutsideQuotes(clean, '[', ']') > 0 ||
-             bracketDeltaOutsideQuotes(clean, '{', '}') > 0) {
+      // 增量累加新增行的括号深度，将多行数组/内联表解析严格约束在 O(L) 线性时间
+      int sq_depth = bracketDeltaOutsideQuotes(clean, '[', ']');
+      int cu_depth = bracketDeltaOutsideQuotes(clean, '{', '}');
+      while (sq_depth > 0 || cu_depth > 0) {
         std::string more;
         if (!std::getline(iss, more)) {
           out.syntax_ok = false;
@@ -410,6 +415,8 @@ ParseAdapterResult parseCodexTomlRaw(std::string_view raw_text) {
         }
         const std::string mt = trimAsciiWhitespace(more_clean);
         if (!mt.empty()) {
+          sq_depth += bracketDeltaOutsideQuotes(mt, '[', ']');
+          cu_depth += bracketDeltaOutsideQuotes(mt, '{', '}');
           clean.push_back(' ');
           clean += mt;
         }
@@ -572,16 +579,55 @@ ParseAdapterResult parseCodexTomlRaw(std::string_view raw_text) {
   return out;
 }
 
+// JSON 外部配置适配器共用的安全字段读取器（仅提取白名单标量与字符串数组，显式 null/异型记入首个错误字段）
+struct JsonServerFields {
+  const nlohmann::json& entry;
+  std::string bad;
+
+  std::optional<std::string> text(const char* key) {
+    if (!entry.contains(key)) return std::nullopt;
+    const auto& v = entry[key];
+    if (!v.is_string()) {
+      if (bad.empty()) bad = key;
+      return std::nullopt;
+    }
+    return v.get<std::string>();
+  }
+
+  std::optional<bool> flag(const char* key) {
+    if (!entry.contains(key)) return std::nullopt;
+    const auto& v = entry[key];
+    if (!v.is_boolean()) {
+      if (bad.empty()) bad = key;
+      return std::nullopt;
+    }
+    return v.get<bool>();
+  }
+
+  std::vector<std::string> list(const char* key) {
+    std::vector<std::string> out;
+    if (!entry.contains(key)) return out;
+    const auto& v = entry[key];
+    if (!v.is_array()) {
+      if (bad.empty()) bad = key;
+      return out;
+    }
+    out.reserve(v.size());
+    for (const auto& elem : v) {
+      if (!elem.is_string()) {
+        if (bad.empty()) bad = key;
+        return {};
+      }
+      out.push_back(elem.get<std::string>());
+    }
+    return out;
+  }
+};
+
 ParseAdapterResult parseClaudeCodeJsonRaw(std::string_view raw_text) {
   ParseAdapterResult out;
   nlohmann::json doc;
-  try {
-    doc = nlohmann::json::parse(stripUtf8Bom(raw_text));
-  } catch (...) {
-    out.syntax_ok = false;
-    return out;
-  }
-  if (!doc.is_object()) {
+  if (!parseJsonObjectDoc(raw_text, doc)) {
     out.syntax_ok = false;
     return out;
   }
@@ -600,60 +646,33 @@ ParseAdapterResult parseClaudeCodeJsonRaw(std::string_view raw_text) {
       return;
     }
 
-    // 条目内显式 null 视作类型错误阻断（顶层 mcpServers/projects 的 null 仍视为空对象）
-    std::string bad_field;
-    auto readString = [&](const char* k, std::string& dst) -> bool {
-      if (!entry.contains(k)) return false;
-      if (!entry[k].is_string()) {
-        if (bad_field.empty()) bad_field = k;
-        return false;
-      }
-      dst = entry[k].get<std::string>();
-      return true;
-    };
-
-    std::string type = "stdio";
-    if (entry.contains("type")) {
-      if (!entry["type"].is_string()) bad_field = "type";
-      else type = entry["type"].get<std::string>();
-    }
-    std::string command;
-    std::string url;
-    const bool has_cmd = readString("command", command);
-    const bool has_url = readString("url", url);
-
-    if (type == "stdio") {
-      std::vector<std::string> args;
-      if (entry.contains("args")) {
-        if (!entry["args"].is_array()) {
-          if (bad_field.empty()) bad_field = "args";
-        } else {
-          for (const auto& a : entry["args"]) {
-            if (!a.is_string()) {
-              if (bad_field.empty()) bad_field = "args";
-              break;
-            }
-            args.push_back(a.get<std::string>());
-          }
-        }
-      }
-      if (!has_cmd || !bad_field.empty()) {
+    JsonServerFields fields{entry, {}};
+    const std::string type = fields.text("type").value_or("stdio");
+    if (!fields.bad.empty()) {
+      item.blocked = McpImportBlock{"entry", fields.bad, {}};
+    } else if (type == "stdio") {
+      // stdio 条目仅校验 command 与 args，避免无关的 url: null 误判为类型错误
+      auto command = fields.text("command");
+      auto args = fields.list("args");
+      if (!command.has_value() || !fields.bad.empty()) {
+        const bool has_url_str = entry.contains("url") && entry["url"].is_string();
         item.blocked = McpImportBlock{
             "entry",
-            !bad_field.empty() ? bad_field : (has_url ? std::string("type") : std::string("command")),
+            !fields.bad.empty() ? fields.bad : (has_url_str ? std::string("type") : std::string("command")),
             {}};
       } else {
         item.transport = "stdio";
-        item.command = std::move(command);
+        item.command = std::move(*command);
         item.args = std::move(args);
         item.cwd = project;
       }
     } else if (type == "http" || type == "streamable-http") {
-      if (!has_url || !bad_field.empty()) {
-        item.blocked = McpImportBlock{"entry", !bad_field.empty() ? bad_field : std::string("url"), {}};
+      auto url = fields.text("url");
+      if (!url.has_value() || !fields.bad.empty()) {
+        item.blocked = McpImportBlock{"entry", !fields.bad.empty() ? fields.bad : std::string("url"), {}};
       } else {
         item.transport = "streamable-http";
-        item.url = std::move(url);
+        item.url = std::move(*url);
       }
     } else {
       item.blocked = McpImportBlock{"transport", type, {}};
@@ -699,6 +718,164 @@ ParseAdapterResult parseClaudeCodeJsonRaw(std::string_view raw_text) {
         }
       }
     }
+  }
+  return out;
+}
+
+ParseAdapterResult parseKimiCodeJsonRaw(std::string_view raw_text) {
+  ParseAdapterResult out;
+  nlohmann::json doc;
+  if (!parseJsonObjectDoc(raw_text, doc)) {
+    out.syntax_ok = false;
+    return out;
+  }
+  if (!doc.contains("mcpServers") || doc["mcpServers"].is_null()) {
+    return out;
+  }
+  if (!doc["mcpServers"].is_object()) {
+    out.syntax_ok = false;
+    return out;
+  }
+
+  // 对齐原版 kimi-code.ts：仅读取 transport（不读 type），缺省按 command/url 推断，校验 local 执行器与环境
+  for (const auto& [name, entry] : doc["mcpServers"].items()) {
+    FoundRawServer item;
+    item.name = name;
+    if (!entry.is_object()) {
+      item.blocked = McpImportBlock{"entry", "mcpServers." + name, {}};
+      out.servers.push_back(std::move(item));
+      continue;
+    }
+
+    JsonServerFields fields{entry, {}};
+    std::optional<std::string> transport;
+    if (entry.contains("transport")) {
+      transport = fields.text("transport");
+    } else if (entry.contains("command") && entry["command"].is_string()) {
+      transport = "stdio";
+    } else if (entry.contains("url") && entry["url"].is_string()) {
+      transport = "http";
+    }
+
+    if (!transport.has_value()) {
+      item.blocked = McpImportBlock{"entry", !fields.bad.empty() ? fields.bad : std::string("command"), {}};
+    } else if (*transport == "stdio") {
+      auto command = fields.text("command");
+      auto args = fields.list("args");
+      auto cwd = fields.text("cwd").value_or("");
+      const bool disabled = (fields.flag("enabled") == false);
+      const std::string executor = fields.text("executor").value_or("local");
+      const std::string env_id = fields.text("environment_id").value_or("local");
+      if (!command.has_value() || !fields.bad.empty()) {
+        item.blocked = McpImportBlock{"entry", !fields.bad.empty() ? fields.bad : std::string("command"), {}};
+      } else if (executor != "local") {
+        item.blocked = McpImportBlock{"entry", "executor", {}};
+      } else if (env_id != "local") {
+        item.blocked = McpImportBlock{"environment", env_id, {}};
+      } else {
+        item.disabled = disabled;
+        item.transport = "stdio";
+        item.command = std::move(*command);
+        item.args = std::move(args);
+        item.cwd = std::move(cwd);
+      }
+    } else if (*transport == "http") {
+      auto url = fields.text("url");
+      const bool disabled = (fields.flag("enabled") == false);
+      if (!url.has_value() || !fields.bad.empty()) {
+        item.blocked = McpImportBlock{"entry", !fields.bad.empty() ? fields.bad : std::string("url"), {}};
+      } else {
+        item.disabled = disabled;
+        item.transport = "streamable-http";
+        item.url = std::move(*url);
+      }
+    } else {
+      item.blocked = McpImportBlock{"transport", *transport, {}};
+    }
+
+    if (item.blocked.has_value()) item.disabled = false;
+    out.servers.push_back(std::move(item));
+  }
+  return out;
+}
+
+ParseAdapterResult parseZCodeJsonRaw(std::string_view raw_text) {
+  ParseAdapterResult out;
+  nlohmann::json doc;
+  if (!parseJsonObjectDoc(raw_text, doc)) {
+    out.syntax_ok = false;
+    return out;
+  }
+  if (!doc.contains("mcp") || doc["mcp"].is_null()) {
+    return out;
+  }
+  if (!doc["mcp"].is_object()) {
+    out.syntax_ok = false;
+    return out;
+  }
+  const auto& mcp_obj = doc["mcp"];
+  if (!mcp_obj.contains("servers") || mcp_obj["servers"].is_null()) {
+    return out;
+  }
+  if (!mcp_obj["servers"].is_object()) {
+    out.syntax_ok = false;
+    return out;
+  }
+
+  // 对齐原版 zcode.ts：兼容 http / remote / streamableHttp 远端类型与 enabled / enable 开关
+  for (const auto& [name, entry] : mcp_obj["servers"].items()) {
+    FoundRawServer item;
+    item.name = name;
+    if (!entry.is_object()) {
+      item.blocked = McpImportBlock{"entry", "mcp.servers." + name, {}};
+      out.servers.push_back(std::move(item));
+      continue;
+    }
+
+    JsonServerFields fields{entry, {}};
+    std::optional<std::string> type;
+    if (entry.contains("type") && !entry["type"].is_null()) {
+      type = fields.text("type");
+    } else if (entry.contains("command") && entry["command"].is_string()) {
+      type = "stdio";
+    } else if (entry.contains("url") && entry["url"].is_string()) {
+      type = "http";
+    }
+    // 两侧布尔标志均先求值校验类型，避免短路漏检非布尔的 enable 字段
+    const auto enabled_flag = fields.flag("enabled");
+    const auto enable_flag = fields.flag("enable");
+    const bool disabled = (enabled_flag == false) || (enable_flag == false);
+
+    if (!type.has_value()) {
+      item.blocked = McpImportBlock{"entry", !fields.bad.empty() ? fields.bad : std::string("command"), {}};
+    } else if (*type == "stdio") {
+      auto command = fields.text("command");
+      auto args = fields.list("args");
+      auto cwd = fields.text("cwd").value_or("");
+      if (!command.has_value() || !fields.bad.empty()) {
+        item.blocked = McpImportBlock{"entry", !fields.bad.empty() ? fields.bad : std::string("command"), {}};
+      } else {
+        item.disabled = disabled;
+        item.transport = "stdio";
+        item.command = std::move(*command);
+        item.args = std::move(args);
+        item.cwd = std::move(cwd);
+      }
+    } else if (*type == "http" || *type == "remote" || *type == "streamableHttp") {
+      auto url = fields.text("url");
+      if (!url.has_value() || !fields.bad.empty()) {
+        item.blocked = McpImportBlock{"entry", !fields.bad.empty() ? fields.bad : std::string("url"), {}};
+      } else {
+        item.disabled = disabled;
+        item.transport = "streamable-http";
+        item.url = std::move(*url);
+      }
+    } else {
+      item.blocked = McpImportBlock{"transport", *type, {}};
+    }
+
+    if (item.blocked.has_value()) item.disabled = false;
+    out.servers.push_back(std::move(item));
   }
   return out;
 }

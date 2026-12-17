@@ -15,7 +15,7 @@ Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private 
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20x64-2ea44f?style=flat-square)](CMakePresets.json)
 [![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.3.0--rc.2-4D6BFE?style=flat-square)](src/compat)
 [![GPU UI](https://img.shields.io/badge/UI%20Engine-elcpp%20(D2D%20%7C%20Vulkan%20%7C%20Cairo)-6E56CF?style=flat-square)](https://github.com/MoyuDRCC/elcpp)
-[![CTest](https://img.shields.io/badge/CTest-18%2F18%20Passing-brightgreen?style=flat-square)](tests/CMakeLists.txt)
+[![CTest](https://img.shields.io/badge/CTest-25%2F25%20Passing-brightgreen?style=flat-square)](tests/CMakeLists.txt)
 
 [Features](#features) · [Benchmarks](#benchmarks) · [Screenshots](#screenshots) · [Plugin System vs DSH](#plugin-differences) · [Connectors & MCP](#connectors) · [Architecture](#architecture) · [Quick Start](#quickstart)
 
@@ -42,8 +42,11 @@ Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private 
 - **🔄 Seamless Bidirectional `$DSH_HOME` Interop**: Directly shares Zstd incremental session logs (`session.v4.jsonl.zstd`), layered `cordis.patch.yml`, and `.credentials.yaml` (with 30 s cross-process file locking) under `~/.dsh`, allowing instant switching between DSH-N and official DSH.
 - **🎨 Native GPU Declarative UI ([elcpp](https://github.com/MoyuDRCC/elcpp))**: Direct2D / DirectComposition on Windows and Vulkan / Cairo on Linux. Compact **`416-byte`** UI nodes, `Scope` localized hover recomposition, multi-dirty-rect partial repaint, and 120 Hz spring animations stay smooth across 800+ sessions. Ships built-in zero-hash `zh-CN` / `en` strings plus external locale JSON support for 6 additional languages (`ja/de/es/fr/pt/ru`).
 - **🧩 Isolated Native Plugin Architecture (`.dshn`)**: Replaces Node.js / Cordis with a topological C++20 `PluginManager` supporting **QuickJS sandboxed scripts**, **native C++ binaries** (`sdk/dsh_plugin_sdk`), and **external commands** over Stdio NDJSON JSON-RPC 2.0, paired with declarative native UI slots and a built-in `PluginUiGateway` (WebView2 DirectComposition + multiplexed SSE).
-- **🔌 7 Official Connectors & Full MCP Ecosystem**: Native support for Feishu, WeCom, DingTalk, Tencent Meeting, Notion, Tencent Docs, and Linear (21 SHA-256 checksums, mirror race probing, 5-phase account management), plus custom MCP servers (`stdio` / `Streamable HTTP` / `SSE`), OAuth 2.1 (RFC 9728 / 8414 / 9207 / 7591), `on-demand` tool loading, and one-click Codex / Claude Code config import.
-- **🧠 Complete Agent Engineering Workbench**: Multi-protocol LLM routing (DeepSeek Messages, OpenAI Completions & Responses, Anthropic Messages, Google Gemini), 3-lane Trajectory Inspector, Win32 ConPTY persistent shell, QuickJS PTC orchestration runtime, multi-level Subagents & Agent Team DAGs, scheduled jobs, Git Worktree, SSH remote workspaces, and Computer Use automation (local, Windows Sandbox, and remote agent backends).
+- **🔌 7 Official Connectors & Full MCP Ecosystem**: Native support for Feishu, WeCom, DingTalk, Tencent Meeting, Notion, Tencent Docs, and Linear (21 SHA-256 checksums, mirror race probing, 5-phase account management), plus custom MCP servers (`stdio` / `Streamable HTTP` / `SSE`), OAuth 2.1 (RFC 9728 / 8414 / 9207 / 7591), `on-demand` tool loading, and one-click 4-source import from **Codex / Claude Code / Kimi Code / ZCode** (with HMAC-SHA256 anti-TOCTOU verification).
+- **🖥️ Native Computer Use & Human-in-the-Loop Built-in Browser**:
+  - **Computer Use (CUA)**: Defaults to non-intrusive **Level 4 background window messages** with on-demand secondary approval for **Level 1 system input**; includes WGC hardware capture (`~61 ms` P50), UIA incremental diff, lossless clipboard preservation, cobalt glow borders & physical virtual pointer, floating PiP & multi-window live cast, double-Esc emergency stop / pause / manual takeover, mutual Nonce+HMAC + HKDF-SHA256 + Windows CNG AES-256-GCM encrypted Sandbox/Remote RPC, and a unified `globalThis.cua` PTC facade.
+  - **Built-in Browser (`browser-use`)**: Zero-Node native **Edge WebView2 + CDP** right-dock browser (offscreen keep-alive, semantic snapshots, responsive & device viewport emulation) sharing CUA's motion & color kernel (cobalt/amber glow border, physical virtual pointer, click ripples, element spotlight & radar scan with zero screenshot pollution), per-session **Pause / Manual Takeover / Emergency Stop** loop, collapsed-dock floating mini status pill, and compact chat action rows with screenshot click-reticle overlays.
+- **🧠 Complete Agent Engineering Workbench**: Multi-protocol LLM routing (DeepSeek Messages, OpenAI Completions & Responses, Anthropic Messages, Google Gemini), 3-lane Trajectory Inspector, Win32 ConPTY persistent shell, QuickJS PTC orchestration runtime, multi-level Subagents & Agent Team DAGs, scheduled jobs, Git Worktree, SSH remote workspaces, Voice Input, and Read Aloud.
 
 ---
 
@@ -144,7 +147,7 @@ Because DSH-N eliminates Node.js and Chromium completely, its plugin system is n
 | Dimension | Official DeepSeek Harness (DSH) | DSH-N (Native C++20) |
 | --- | --- | --- |
 | **Host Framework** | Node.js + **Cordis** DI runtime + `pnpm` | Native C++20 **Topological `PluginManager`**, zero Node/npm/pnpm |
-| **Package Format** | npm packages (`@deepseek-ai/dsh-*`) under profile `node_modules` | Built-in C++ plugins (39 CLI + desktop CUA/Voice) + external **`.dshn` archives** (`$DSH_HOME/plugins/<id>/plugin.json`) |
+| **Package Format** | npm packages (`@deepseek-ai/dsh-*`) under profile `node_modules` | Built-in C++ plugins (CLI built-ins + desktop CUA / Voice / Read Aloud) + external **`.dshn` archives** (`$DSH_HOME/plugins/<id>/plugin.json`) |
 | **External Runtimes** | In-process Node.js ESM / CJS modules | **3 isolated runtimes**: ① **`script`** (embedded **QuickJS** sandbox); ② **`native`** (`bin/<win-x64\|linux-x64>/` + header-only C++ SDK `sdk/dsh_plugin_sdk`); ③ **`command`** (any executable); unified over **Stdio NDJSON full-duplex JSON-RPC 2.0** |
 | **UI Extensions** | Bundled **React** components sharing host DOM / Store | **Dual-track Native + Sandboxed Web UI**: ① declarative native slots (sidebar pages, context menus, composer/message buttons, QuickPick / FormModal / Confirm dialogs); ② built-in **`PluginUiGateway`** (`127.0.0.1:0`, WebView2 DirectComposition, multiplexed SSE, auto-injected `/__dsh/theme.css` & `window.dsh`) |
 | **Isolation & Fault Tolerance** | Shares host Node/Electron process memory | Capability allowlist (`agent_hooks`, `host_ui`, `host_workspaces`, `host_sessions`), hook timeout circuit breaker, per-component toggles, automatic request cancellation on crash |
@@ -202,14 +205,14 @@ int main() {
 
 - **All Transports**: `stdio` (Windows overlapped named pipes with 0% idle CPU; POSIX async-signal-safe pre-built `argv`/`envp`/`PATH` + `FD_CLOEXEC` + `setpgid` process group cleanup), `Streamable HTTP`, and `Legacy SSE` (strict same-origin endpoint validation).
 - **OAuth 2.1 + PKCE S256**: RFC 9728 §3.1 path-priority discovery, RFC 8414, RFC 9207 `iss` verification, RFC 7591 dynamic client registration (isolated per loopback `redirect_uri` and deferred until commit), atomic `can_commit` guard inside the 30 s file lock, and grant-only sign-out.
-- **Layered Patch & One-Click Import**: Dual-layer `cordis.patch.yml` (`$DSH_HOME` inherited layer + `profiles/desktop` override layer) with optimistic `revision` conflict protection and byte-exact preservation of `!!js` / unknown blocks; imports existing MCP configs from **Codex** and **Claude Code** with cross-source deduplication and `stdio` risk confirmation.
+- **Layered Patch & One-Click Import**: Dual-layer `cordis.patch.yml` (`$DSH_HOME` inherited layer + `profiles/desktop` override layer) with optimistic `revision` conflict protection and byte-exact preservation of `!!js` / unknown blocks; imports existing MCP configs from **Codex**, **Claude Code**, **Kimi Code**, and **ZCode** with cross-source deduplication, HMAC-SHA256 anti-TOCTOU verification, and `stdio` risk confirmation.
 
 ---
 
 <a id="architecture"></a>
 ## 🏗️ Architecture
 
-DSH-N enforces a strict acyclic static-library DAG (585 C/C++ source files), keeping business logic cleanly separated from the desktop UI:
+DSH-N enforces a strict acyclic static-library DAG (694 C/C++ source files), keeping business logic cleanly separated from the desktop UI:
 
 ```mermaid
 flowchart TD
@@ -261,7 +264,7 @@ cd DSH-N
 cmake --preset win-x64-release
 cmake --build --preset win-x64-release
 
-# 2) Run all 18 CTest regression suites (including cordis.patch.yml & MCP OAuth 2.1 state machine tests)
+# 2) Run all 25 modular CTest regression suites (base/compat/llm/agent/plugin/ui/perf, including CUA, cordis.patch.yml & MCP OAuth 2.1)
 ctest --preset win-x64-release
 
 # 3) Run core & UI hot-path benchmarks

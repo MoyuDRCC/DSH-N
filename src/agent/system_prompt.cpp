@@ -235,6 +235,19 @@ std::vector<PromptSectionSpec> collectActivePromptSections(const SystemPromptAss
     if (!s.text.empty()) sections.push_back(std::move(s));
   }
 
+  // 2.5) 标准模式多步任务阶段进展简报指引（固定前缀保持 KV Cache 稳定，支持配置关闭）
+  if (input.preset.enable_progress_updates && !input.disable_progress_updates &&
+      input.delegation_depth == 0) {
+    PromptSectionSpec p;
+    p.name = "behavior:progress-updates";
+    p.order = SectionOrders::kBehaviorProgressUpdates;
+    p.interpolate = false;
+    p.text =
+        "Send the user a 1\xE2\x80\x93" "2 sentence update before starting and at natural checkpoints so they can "
+        "follow along. Say what you just found or finished, and what you're doing next.";
+    sections.push_back(std::move(p));
+  }
+
   // 3) Plan Mode 双段策略与状态段落：
   //    - 首次进入 Plan 模式后 plan:policy 常驻不再变更，退出时避免破坏前缀 KV Cache；
   //    - 紧随其后的极短 plan:status 采用显式静默替换切换激活/非激活态，不注入冗余替换通知。

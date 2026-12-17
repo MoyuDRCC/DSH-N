@@ -63,6 +63,12 @@ void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
   const float pad_l = (kSidebarRowInsetX + kSidebarRowPadL) - 8.f * search_t;
   const float pad_r = 3.f + 1.f * search_t;
   const float hdr_gap = 4.f * (1.f - search_t);
+  const auto& ws_hdr_actions = frame_ctx.workspaceHeaderActions();
+  // 按侧栏可用宽度限制行内插件动作数量（预留至少 ~85px 标题空间，超出的项收纳至添加菜单防止区头裁切）
+  const size_t max_inline_ws_hdr = std::min<size_t>(
+      ws_hdr_actions.size(),
+      std::clamp<size_t>(static_cast<size_t>(std::max(0.f, (ctrl->sidebarWidth() - 220.f) / 32.f)), 1u, 3u));
+  const float extra_hdr_w = static_cast<float>(max_inline_ws_hdr) * 32.f;
 
   el::ui::Row(
       el::Mod()
@@ -73,13 +79,13 @@ void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
           .gapSize(hdr_gap)
           .clipContent(),
       [&]() {
-        // 1) 左侧标题：随 search_t 平滑收缩、左移 4px 并在前 120ms 淡出
+        // 1) 左侧标题：随 search_t 平滑收缩、左移 4px 并在前 120ms 淡出（扣除插件动作按钮宽度防止动画溢出）
         if (search_t < 0.99f) {
           el::Modifier lbl_mod = el::Mod().alignItems(el::Align::Center).clipContent();
           if (search_t <= 0.01f) {
             lbl_mod.growWeight(1.f);
           } else {
-            const float rest_w = std::max(0.f, (ctrl->sidebarWidth() - 152.f) * (1.f - search_t));
+            const float rest_w = std::max(0.f, (ctrl->sidebarWidth() - 152.f - extra_hdr_w) * (1.f - search_t));
             lbl_mod.fixedWidth(rest_w).opacity(chrome_op).translate(-4.f * search_t, 0.f);
           }
           el::ui::Row(std::move(lbl_mod), [&]() {
@@ -91,7 +97,8 @@ void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
             wp.fontSpec = &wf;
             wp.wrap = false;
             wp.maxLines = 1;
-            el::ui::Text(wp);
+            wp.ellipsis = true;
+            el::ui::Text(wp, el::Mod().growWeight(1.f));
           });
         }
 
@@ -184,10 +191,11 @@ void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
 
         // 3) 右侧按钮组（独立 Key 隔离，确保搜索动画切换时不发生 Hook 槽位复用与重建）
         if (search_t < 0.99f) {
+          const float actions_base_w = 92.f + extra_hdr_w;
           el::ui::Key(0x4844524143ULL, [&]() {
           el::Modifier act_mod = el::Mod().gapSize(4.f).alignItems(el::Align::Center).clipContent();
           if (search_t > 0.01f) {
-            act_mod.fixedWidth(std::round(92.f * (1.f - search_t)))
+            act_mod.fixedWidth(std::round(actions_base_w * (1.f - search_t)))
                 .opacity(chrome_op)
                 .translate(4.f * search_t, 0.f);
           }
@@ -449,6 +457,8 @@ void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
                 {L"ssh_cfg", std::wstring(ctrl->tr(L"管理 SSH 远程主机…", L"Manage SSH Hosts…")), {}, false, true},
             };
             auto add_plugin_menus = std::make_shared<std::unordered_map<std::wstring, plugin::ContributedMenuItem>>();
+            auto overflow_ws_hdr =
+                std::make_shared<std::unordered_map<std::wstring, plugin::WorkspaceHeaderActionItem>>();
             if (!frame_ctx.headerAddPluginMenus().empty()) {
               bool first_apm = true;
               for (const auto& pm : frame_ctx.headerAddPluginMenus()) {
@@ -461,6 +471,22 @@ void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
                 first_apm = false;
               }
             }
+            if (ws_hdr_actions.size() > max_inline_ws_hdr) {
+              const bool busy_loading = ctrl->isLoadingSessions();
+              const bool is_en = ctrl->isEnglish();
+              bool first_ov = true;
+              for (size_t i = max_inline_ws_hdr; i < ws_hdr_actions.size(); ++i) {
+                const auto& act = ws_hdr_actions[i];
+                const std::wstring wkey = L"wsha:" + utf::utf8ToWide(act.plugin_id + ":" + act.id);
+                std::string_view raw_lbl = pickLocalizedPluginText(is_en, act.label_zh, act.label_en);
+                if (raw_lbl.empty()) raw_lbl = pickLocalizedPluginText(is_en, act.tooltip_zh, act.tooltip_en);
+                if (raw_lbl.empty()) raw_lbl = act.id;
+                add_ws_items.push_back(
+                    {wkey, utf::utf8ToWide(raw_lbl), {}, act.disabled || busy_loading, first_ov, false});
+                (*overflow_ws_hdr)[wkey] = act;
+                first_ov = false;
+              }
+            }
             el::ui::DropdownProps adp;
             adp.items = &add_ws_items;
             adp.placement = el::Placement::BelowEnd;
@@ -470,7 +496,7 @@ void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
               hc_group->setMenuOpen("hdr-add", open);
             };
             const DshPalette* pal_ptr = &pal;
-            adp.itemSlot = [pal_ptr, add_plugin_menus](const el::ui::DropdownItem& item) {
+            adp.itemSlot = [pal_ptr, add_plugin_menus, overflow_ws_hdr](const el::ui::DropdownItem& item) {
               const DshPalette& pal = *pal_ptr;
               DshIcon ic = DshIcon::FolderPlus;
               std::string plugin_ic;
@@ -478,6 +504,8 @@ void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
               else if (item.key == L"ssh_cfg") ic = DshIcon::SettingsGear;
               else if (auto it = add_plugin_menus->find(item.key); it != add_plugin_menus->end()) {
                 plugin_ic = it->second.icon.empty() ? "plus" : it->second.icon;
+              } else if (auto oit = overflow_ws_hdr->find(item.key); oit != overflow_ws_hdr->end()) {
+                plugin_ic = oit->second.icon.empty() ? "puzzle" : oit->second.icon;
               }
               el::ui::Row(
                   el::Mod()
@@ -498,7 +526,8 @@ void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
                     el::ui::Text(tp, el::Mod().growWeight(1.f));
                   });
             };
-            adp.onCommand = [ctrl, active_plugin_mode, active_drill_id, hdr_eval_ctx, add_plugin_menus](std::wstring k) {
+            adp.onCommand = [ctrl, active_plugin_mode, active_drill_id, hdr_eval_ctx, add_plugin_menus,
+                             overflow_ws_hdr](std::wstring k) {
               if (k == L"local") {
                 if (hdr_eval_ctx.in_drill_mode && !active_drill_id.empty() && active_drill_id != "__unassigned__") {
                   (void)ctrl->pickAndAddWorkspaceFolderForGroup(active_plugin_mode, active_drill_id);
@@ -516,6 +545,9 @@ void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
               } else if (auto it = add_plugin_menus->find(k); it != add_plugin_menus->end()) {
                 ctrl->uiPluginHost().dispatchSlotAction(it->second.plugin_id, "sidebar.header_add",
                                                         it->second.action_id, {{"menuId", it->second.menu_id}});
+              } else if (auto oit = overflow_ws_hdr->find(k); oit != overflow_ws_hdr->end()) {
+                ctrl->uiPluginHost().dispatchSlotAction(oit->second.plugin_id, "sidebar.workspaces.header.action",
+                                                        oit->second.action_id, nlohmann::json::object());
               }
             };
             renderDshTooltip(
@@ -536,6 +568,37 @@ void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
                   });
                 },
                 add_ws_sc, 500, add_menu_open.get() || search_t > 0.05f);
+
+            // 紧接添加按钮之后渲染外部插件注册的 sidebar.workspaces.header.action 插槽动作
+            const bool busy = ctrl->isLoadingSessions();
+            for (size_t i = 0; i < max_inline_ws_hdr; ++i) {
+              const auto& act = ws_hdr_actions[i];
+              const uint64_t akey = fnv1a64Pair(act.plugin_id, act.id, 0x5753484100000000ULL ^ 14695981039346656037ULL);
+              el::ui::Key(akey, [&]() {
+                std::string_view raw_tip = pickLocalizedPluginText(ctrl->isEnglish(), act.tooltip_zh, act.tooltip_en);
+                if (raw_tip.empty()) raw_tip = pickLocalizedPluginText(ctrl->isEnglish(), act.label_zh, act.label_en);
+                const std::wstring tip = utf::utf8ToWide(raw_tip);
+                const std::string icon_name = act.icon.empty() ? "puzzle" : act.icon;
+                const bool disabled = act.disabled || busy;
+                renderDshTooltip(
+                    tip, el::Placement::BelowCenter,
+                    [&]() {
+                      renderSmallIconBtn(
+                          28.f,
+                          [&]() {
+                            renderPluginSemanticIcon(icon_name, 14.f,
+                                                     disabled ? pal.text_muted : pal.text_secondary);
+                          },
+                          disabled
+                              ? std::function<void()>{}
+                              : std::function<void()>([ctrl, pid = act.plugin_id, aid = act.action_id]() {
+                                  ctrl->uiPluginHost().dispatchSlotAction(
+                                      pid, "sidebar.workspaces.header.action", aid, nlohmann::json::object());
+                                }));
+                    },
+                    {}, 500, tip.empty() || search_t > 0.05f);
+              });
+            }
           });
           });
         }

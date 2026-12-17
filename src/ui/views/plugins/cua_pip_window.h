@@ -29,9 +29,12 @@ public:
   // 关闭悬浮小窗并停止远程预览流
   void closeWindow();
 
+  // 应用退出期永久回收悬浮窗、本机投屏后台线程并解绑 el::App*
+  void shutdown();
+
 private:
   struct Impl;
-  std::unique_ptr<Impl> impl_;
+  std::shared_ptr<Impl> impl_;
 };
 
 // Computer Use 详情页「偏好设置」即时保存状态（与原版 ui-cua 共享字段对齐）
@@ -39,9 +42,11 @@ struct CuaPreferencesViewState {
   bool block_preview = false;
   bool block_animations = false;
   bool block_system_input = true;
+  bool offer_skill = true;
+  int64_t approval_timeout_ms = 30'000;
 };
 
-// 渲染对齐原版 PermissionPanel 的说明文案与即时保存「偏好设置」卡片（3 个正向开关）
+// 渲染对齐原版 PermissionPanel 的说明文案与即时保存「偏好设置」卡片（4 个开关 + 1 个审批超时下拉）
 void renderCuaGuidanceAndPreferencesSection(
     const std::shared_ptr<AppController>& ctrl,
     const DshPalette& pal,
@@ -49,7 +54,7 @@ void renderCuaGuidanceAndPreferencesSection(
     const CuaPreferencesViewState& prefs,
     bool cua_active);
 
-// 渲染 Computer Use 设置页中的「运行模式、防抢占与隔离沙盒」区块（控制 plugins_schema_form.cpp 行数）
+// 渲染 Computer Use 设置页中的「运行模式、防抢占与隔离沙盒」区块（供 cua_config_card.cpp 调用）
 struct CuaModeDraftState {
   bool yield_on_user_input = true;
   bool preserve_clipboard = true;
@@ -57,6 +62,7 @@ struct CuaModeDraftState {
   bool sandbox_enabled = false;
   std::string sandbox_backend = "windows_sandbox";
   std::string sandbox_workspace_mount = "readonly";
+  std::string remote_bind_host;
 };
 
 void renderCuaModeAndSandboxSection(
@@ -64,6 +70,8 @@ void renderCuaModeAndSandboxSection(
     const DshPalette& pal,
     const std::shared_ptr<plugin::CuaAccessService>& cua_svc,
     const CuaModeDraftState& snap,
+    bool sandbox_draft_dirty,
+    bool bind_host_valid,
     std::function<void(std::string_view key, bool val)> on_toggle,
     std::function<void(std::string_view key, std::string val)> on_select);
 

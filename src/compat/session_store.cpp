@@ -329,6 +329,7 @@ SessionListPreview SessionStore::readListPreview(const std::filesystem::path& lo
   if (!prefix || prefix.value().empty()) return out;
 
   std::string explicit_title;
+  std::string fallback_title;
   std::string first_user;
 
   // 精确对齐原版 sessionListMetadata：turn/start 判定非空白，user/message(source.kind=="user") 更新 lastPromptAt
@@ -346,7 +347,14 @@ SessionListPreview SessionStore::readListPreview(const std::filesystem::path& lo
     }
     const auto& d = ev.value().data;
     if (ev.value().type == "session/title" && d.is_object() && d.contains("title") && d["title"].is_string()) {
-      explicit_title = d["title"].get<std::string>();
+      const std::string sk = (d.contains("source") && d["source"].is_object())
+                                 ? d["source"].value("kind", std::string{})
+                                 : std::string{};
+      if (sk == "fallback") {
+        fallback_title = d["title"].get<std::string>();
+      } else {
+        explicit_title = d["title"].get<std::string>();
+      }
       return true;
     }
     if (ev.value().type == "user/message" && d.is_object()) {
@@ -396,7 +404,8 @@ SessionListPreview SessionStore::readListPreview(const std::filesystem::path& lo
     }
   }
 
-  const std::string& raw_title = !explicit_title.empty() ? explicit_title : first_user;
+  const std::string& raw_title =
+      !explicit_title.empty() ? explicit_title : (!fallback_title.empty() ? fallback_title : first_user);
   out.title = raw_title.empty() ? std::string{} : utf::truncateUtf8Safe(raw_title, max_bytes);
   return out;
 }

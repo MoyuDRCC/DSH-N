@@ -297,7 +297,7 @@ std::optional<SubCallActivity> sharedSubCallActivity(const std::vector<ToolSubCa
       {L"session_event_trace", SubCallActivity::Sessions}, {L"session_search", SubCallActivity::Sessions},
       {L"session_trace", SubCallActivity::Sessions}, {L"list_session", SubCallActivity::Sessions},
       {L"list_workspace", SubCallActivity::Sessions},
-      {L"cua", SubCallActivity::Computer},
+      {L"cua", SubCallActivity::Computer}, {L"computer_use", SubCallActivity::Computer},
       {L"stagehand_act", SubCallActivity::Browser}, {L"stagehand_extract", SubCallActivity::Browser},
       {L"stagehand_navigate", SubCallActivity::Browser}, {L"stagehand_observe", SubCallActivity::Browser},
       {L"stagehand_screenshot", SubCallActivity::Browser}, {L"stagehand_tabs", SubCallActivity::Browser},
@@ -774,7 +774,7 @@ void renderBashToolBlock(const std::shared_ptr<AppController>& ctrl,
         el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
 
         if (out_w.empty()) {
-          if (item.tool_done) {
+          if (item.tool_done && !item.interrupted) {
             el::ui::Box(el::Mod().fillMaxWidth().padding(12.f, 8.f), [&]() {
               el::FontSpec nf = el::Tok::font(el::Tk::kFontMono);
               nf.size = 11.5f;

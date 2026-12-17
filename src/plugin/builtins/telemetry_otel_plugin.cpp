@@ -553,8 +553,9 @@ void registerTelemetryOtelPlugin(PluginManager& mgr) {
   m.desc_en = "Asynchronously uploads redacted canonical session logs via OTLP/HTTP Gzip only upon explicit feedback.";
   m.icon = "activity";
   m.default_enabled = true;
-  m.listed_by_default = true;
-  m.hidden_from_manager = false;
+  m.listed_by_default = false;
+  // 对齐原版 DSH（base/cordis.patch.yml）：作为底层基础服务随宿主运行，不在插件管理页展示
+  m.hidden_from_manager = true;
   m.config_schema = {
       {"telemetryMode", "遥测模式", "Telemetry Mode",
        "默认仅在提交反馈时上报；设为 DISABLED 可关闭（环境变量优先）。",

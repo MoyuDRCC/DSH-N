@@ -26,6 +26,29 @@ namespace {
 constexpr int64_t kDefaultMaxElements = 2000;
 constexpr int64_t kDefaultMaxDepth = 25;
 
+// 严格校验可选 IPv4 地址（空串表示 0.0.0.0 自动绑定；禁止非法字符、端口后缀或超界段值）
+bool isValidOptionalIpv4(std::string_view s) noexcept {
+  if (s.empty()) return true;
+  int parts = 0;
+  size_t pos = 0;
+  while (pos <= s.size()) {
+    const size_t dot = s.find('.', pos);
+    const std::string_view seg = (dot == std::string_view::npos) ? s.substr(pos) : s.substr(pos, dot - pos);
+    if (seg.empty() || seg.size() > 3u) return false;
+    if (seg.size() > 1u && seg[0] == '0') return false;
+    int val = 0;
+    for (char c : seg) {
+      if (c < '0' || c > '9') return false;
+      val = val * 10 + (c - '0');
+    }
+    if (val > 255) return false;
+    ++parts;
+    if (dot == std::string_view::npos) break;
+    pos = dot + 1u;
+  }
+  return parts == 4;
+}
+
 plugin::CuaEnvStatus queryLiveCuaEnvStatus(const std::shared_ptr<plugin::CuaAccessService>& svc) {
   if (svc) return svc->queryEnvStatus();
   plugin::CuaEnvStatus st;
@@ -208,10 +231,11 @@ void renderCuaEnvStatusBadges(const std::shared_ptr<AppController>& ctrl,
 void renderCuaPermissionsList(const std::shared_ptr<AppController>& ctrl,
                               const DshPalette& pal,
                               const std::shared_ptr<plugin::CuaAccessService>& cua_svc,
-                              const std::string& sid) {
+                              const std::string& sid,
+                              bool global_allow_all) {
   if (!cua_svc) return;
   const bool has_session = !sid.empty();
-  const bool sess_allow_all = has_session && cua_svc->isSessionAllowAll(sid);
+  const bool sess_allow_all = has_session && !global_allow_all && cua_svc->isSessionAllowAll(sid);
   const auto rows = has_session ? cua_svc->listSessionDecisions(sid) : cua_svc->listSavedAppDecisions();
 
   std::vector<const plugin::CuaAppDecisionRow*> allowed_rows;
@@ -254,12 +278,26 @@ void renderCuaPermissionsList(const std::shared_ptr<AppController>& ctrl,
                     if (has_session && !r.persistent) {
                       renderPluginStatusTag(ctrl->tr(L"本会话", L"Session"), PluginTagTone::Neutral, pal);
                     }
+                    const bool under_session_allow_all = has_session && (global_allow_all || sess_allow_all);
+                    const std::wstring_view btn_lbl =
+                        under_session_allow_all
+                            ? (is_allow ? ctrl->tr(L"拒绝", L"Deny") : ctrl->tr(L"移除拒绝", L"Unblock"))
+                            : (global_allow_all
+                                   ? (is_allow ? ctrl->tr(L"移除", L"Remove") : ctrl->tr(L"移除拒绝", L"Unblock"))
+                                   : ctrl->tr(L"再次询问", L"Ask again"));
                     renderSecondaryOutlineBtn(
-                        pal, ctrl->tr(L"再次询问", L"Ask again"), true, false,
-                        [cua_svc, sid, has_session, aid = r.app_id, is_allow]() {
-                          if (!has_session) cua_svc->resetSavedAppDecision(aid);
-                          else if (is_allow) cua_svc->revokeApp(sid, aid);
-                          else cua_svc->clearRefusal(sid, aid);
+                        pal, btn_lbl, true, false,
+                        [cua_svc, sid, has_session, aid = r.app_id, is_allow, under_session_allow_all]() {
+                          if (!has_session) {
+                            cua_svc->resetSavedAppDecision(aid);
+                          } else if (is_allow) {
+                            // 普通模式下「再次询问」须先撤销活跃句柄与持久化授权，再清除拒绝覆盖使其真正恢复询问；
+                            // 全部放行模式下「拒绝」保留会话级拒绝覆盖以压过放行规则
+                            cua_svc->revokeApp(sid, aid);
+                            if (!under_session_allow_all) cua_svc->clearRefusal(sid, aid);
+                          } else {
+                            cua_svc->clearRefusal(sid, aid);
+                          }
                         });
                   });
             });
@@ -284,13 +322,17 @@ void renderCuaPermissionsList(const std::shared_ptr<AppController>& ctrl,
                 has_session ? ctrl->tr(L"已保存与当前会话应用授权", L"Saved & session app permissions")
                             : ctrl->tr(L"已保存的应用授权", L"Saved app permissions"),
                 12.5f, 600, el::Tk::kColorTextPrimary, el::Mod().growWeight(1.f));
-            if (sess_allow_all) {
+            if (global_allow_all) {
+              renderPluginStatusTag(ctrl->tr(L"全局全部放行", L"Global Allow-All"), PluginTagTone::Success, pal);
+            } else if (sess_allow_all) {
               renderPluginStatusTag(ctrl->tr(L"本次会话全部放行", L"Session Allow-All"), PluginTagTone::Success, pal);
-              renderLinkTextBtn(pal, ctrl->tr(L"撤销全部放行", L"Revoke allow-all"), false, {},
-                                [cua_svc, sid]() { cua_svc->setSessionAllowAll(sid, false); });
+              el::ui::Key(pluginFormKeyHash("cua:revoke_allow_all"), [&]() {
+                renderLinkTextBtn(pal, ctrl->tr(L"撤销全部放行", L"Revoke allow-all"), false, {},
+                                  [cua_svc, sid]() { cua_svc->setSessionAllowAll(sid, false); });
+              });
             }
           });
-          if (allowed_rows.empty() && denied_rows.empty() && !sess_allow_all) {
+          if (allowed_rows.empty() && denied_rows.empty() && !sess_allow_all && !global_allow_all) {
             renderPluginFormText(
                 has_session ? ctrl->tr(L"当前暂无已保存或本会话的应用授权记录。",
                                        L"No saved or session app permissions recorded yet.")
@@ -324,13 +366,15 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
 
   el::ui::Key(pluginFormKeyHash("custom_card:computer-use"), [&]() {
     auto draft_st = el::ui::UseState(CuaConfigDraft{});
-    // 顶部「偏好设置」三项为即时保存，不纳入下方草稿签名，避免切换偏好时覆盖未保存草稿
+    // 顶部「偏好设置」各项为即时保存，不纳入下方草稿签名，避免切换偏好时覆盖未保存草稿
     auto stripImmediatePrefs = [](const nlohmann::json& j) {
       if (!j.is_object()) return j;
       nlohmann::json out = j;
       out.erase("block_preview");
       out.erase("block_animations");
       out.erase("block_system_input");
+      out.erase("offer_skill");
+      out.erase("approval_timeout_ms");
       return out;
     };
     const std::string cur_sig =
@@ -341,6 +385,8 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
         pluginCfgBool(p, "block_preview", false),
         pluginCfgBool(p, "block_animations", false),
         pluginCfgBool(p, "block_system_input", true),
+        pluginCfgBool(p, "offer_skill", true),
+        std::clamp<int64_t>(pluginCfgInt(p, "approval_timeout_ms", 30'000), 0, 600'000),
     };
     const CuaModeDraftState eff_mode{
         pluginCfgBool(p, "yield_on_user_input", true),
@@ -349,6 +395,7 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
         pluginCfgBool(p, "sandbox_enabled", false),
         pluginCfgStr(p, "sandbox_backend", "windows_sandbox"),
         pluginCfgStr(p, "sandbox_workspace_mount", "readonly"),
+        pluginCfgStr(p, "remote_bind_host", ""),
     };
     const auto eff_blocked = readPluginJsonStringArray(p.current_config, "blocked_apps");
     const int64_t eff_max_el = isPluginFieldOverridden(p, "max_elements")
@@ -396,14 +443,34 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
     stageBool("preserve_clipboard", snap.mode.preserve_clipboard, eff_mode.preserve_clipboard);
     stageBool("show_floating_pip", snap.mode.show_floating_pip, eff_mode.show_floating_pip);
     stageBool("sandbox_enabled", snap.mode.sandbox_enabled, eff_mode.sandbox_enabled);
-    if (snap.mode.sandbox_backend != eff_mode.sandbox_backend) {
+    const bool ws_mount_active =
+        snap.mode.sandbox_enabled && snap.mode.sandbox_backend == "windows_sandbox";
+    const bool remote_bind_active =
+        snap.mode.sandbox_enabled && snap.mode.sandbox_backend == "remote_agent";
+    if (snap.mode.sandbox_enabled && snap.mode.sandbox_backend != eff_mode.sandbox_backend) {
       dirty = true;
       patch["sandbox_backend"] = snap.mode.sandbox_backend;
     }
-    if (snap.mode.sandbox_workspace_mount != eff_mode.sandbox_workspace_mount) {
+    if (ws_mount_active && snap.mode.sandbox_workspace_mount != eff_mode.sandbox_workspace_mount) {
       dirty = true;
       patch["sandbox_workspace_mount"] = snap.mode.sandbox_workspace_mount;
     }
+    const std::string trimmed_bind = trimAsciiCopy(snap.mode.remote_bind_host);
+    const std::string eff_bind = trimAsciiCopy(eff_mode.remote_bind_host);
+    const bool bind_ok = !remote_bind_active || isValidOptionalIpv4(trimmed_bind);
+    if (remote_bind_active && trimmed_bind != eff_bind) {
+      dirty = true;
+      if (trimmed_bind.empty() && isPluginFieldOverridden(p, "remote_bind_host")) {
+        patch["remote_bind_host"] = nullptr;
+      } else {
+        patch["remote_bind_host"] = trimmed_bind;
+      }
+    }
+    const bool sandbox_draft_dirty =
+        (snap.mode.sandbox_enabled != eff_mode.sandbox_enabled) ||
+        (snap.mode.sandbox_enabled && snap.mode.sandbox_backend != eff_mode.sandbox_backend) ||
+        (ws_mount_active && snap.mode.sandbox_workspace_mount != eff_mode.sandbox_workspace_mount) ||
+        (remote_bind_active && trimmed_bind != eff_bind);
     if (snap.reset_keys.contains("blocked_apps") && isPluginFieldOverridden(p, "blocked_apps")) {
       dirty = true;
       patch["blocked_apps"] = nullptr;
@@ -424,7 +491,7 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
       renderCuaGuidanceAndPreferencesSection(ctrl, pal, env, eff_prefs, cua_svc != nullptr);
 
       fx.frame(
-          dirty, el_ok && dp_ok,
+          dirty, el_ok && dp_ok && bind_ok,
           [ctrl, patch]() mutable { ctrl->savePluginConfig("computer-use", std::move(patch)); },
           [&]() {
             renderCuaEnvStatusBadges(ctrl, pal, env, cua_svc != nullptr);
@@ -436,7 +503,7 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
                 true);
 
             renderCuaModeAndSandboxSection(
-                ctrl, pal, cua_svc, snap.mode,
+                ctrl, pal, cua_svc, snap.mode, sandbox_draft_dirty, bind_ok,
                 [draft_st](std::string_view key, bool v) mutable {
                   auto d = draft_st.peek();
                   if (key == "yield_on_user_input") d.mode.yield_on_user_input = v;
@@ -450,6 +517,7 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
                   auto d = draft_st.peek();
                   if (key == "sandbox_backend") d.mode.sandbox_backend = std::move(v);
                   else if (key == "sandbox_workspace_mount") d.mode.sandbox_workspace_mount = std::move(v);
+                  else if (key == "remote_bind_host") d.mode.remote_bind_host = std::move(v);
                   draft_st.set(std::move(d));
                 });
 
@@ -462,7 +530,7 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
                       snap.allow_all_apps,
                       bindStagedField(draft_st, &CuaConfigDraft::allow_all_apps, "allow_all_apps"));
 
-            renderCuaPermissionsList(ctrl, pal, cua_svc, sid);
+            renderCuaPermissionsList(ctrl, pal, cua_svc, sid, eff_allow_all);
 
             fx.divider();
 

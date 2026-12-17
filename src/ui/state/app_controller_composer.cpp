@@ -2,6 +2,7 @@
 #include "ui/state/app_controller.h"
 
 #include "agent/dynamic_skill_registry.h"
+#include "agent/preset_registry.h"
 #include "agent/session_manager.h"
 #include "agent/surface.h"
 #include "agent/tool.h"
@@ -121,7 +122,23 @@ std::vector<SlashCommandUiItem> AppController::listComposerSkillsForSession(std:
   const auto dyn_skills = tools_ ? tools_->dynamicSkills() : nullptr;
   const uint64_t dyn_rev = dyn_skills ? dyn_skills->revision() : 0u;
 
-  const std::string cache_key = target_sid + "|" + utf::wideToUtf8(target_ws_w);
+  std::string preset_id;
+  if (is_active) {
+    preset_id = active_session_id_.empty() ? heroSelectedPreset() : active_session_preset_id_;
+  } else if (auto live = findLiveAgentFor(target_sid)) {
+    preset_id = live->options().preset;
+  }
+  if (preset_id.empty()) {
+    for (const auto& r : sessions_) {
+      if (r.id == target_sid) {
+        preset_id = r.agent_preset;
+        break;
+      }
+    }
+  }
+  if (preset_id.empty()) preset_id = defaultAgentPreset();
+
+  const std::string cache_key = target_sid + "|" + preset_id + "|" + utf::wideToUtf8(target_ws_w);
   if (auto it = skills_cache_.find(cache_key); it != skills_cache_.end()) {
     const auto& entry = it->second;
     const bool gen_ok = !is_active || (entry.chat_gen == chat_view_generation_);
@@ -132,49 +149,21 @@ std::vector<SlashCommandUiItem> AppController::listComposerSkillsForSession(std:
     }
   }
 
-  std::vector<compat::SkillDescriptor> discovered;
-  std::unordered_set<std::string> seen_names;
-  auto appendUnique = [&](std::string name, std::string desc, std::filesystem::path md_path = {}) {
-    if (name.empty() || !seen_names.insert(name).second) return;
-    discovered.push_back({std::move(name), std::move(desc), std::move(md_path), false});
-  };
-
-  // 1) 本机磁盘技能（远端执行宿主过滤本机文件系统技能；过滤 user_invocable == false 的技能）
-  if (!target_remote) {
-    std::optional<std::filesystem::path> ws_opt;
-    if (!target_ws_w.empty()) ws_opt = std::filesystem::path(target_ws_w);
-    for (auto& sk : compat::discoverSkills(dsh_home_, ws_opt)) {
-      if (sk.name.empty() || !sk.user_invocable) continue;
-      appendUnique(std::move(sk.name), std::move(sk.description), std::move(sk.skill_md_path));
-    }
+  std::unordered_set<std::string> excluded_skills;
+  if (auto pdesc = agent::AgentPresetRegistry::shared().find(preset_id);
+      pdesc.has_value() && !pdesc->isBroken()) {
+    for (const auto& ex : pdesc->excluded_skills) excluded_skills.insert(ex);
   }
 
-  // 2) 上下文感知动态技能注册表（按 user_invocable 过滤，避免内部模型专用技能泄漏到用户 / 菜单）
-  if (dyn_skills) {
-    const agent::SkillQueryContext qctx{0, target_remote, target_sid};
-    for (auto& entry : dyn_skills->collectAll(qctx)) {
-      if (entry.name.empty() || !entry.user_invocable) continue;
-      appendUnique(std::move(entry.name), std::move(entry.description), std::move(entry.resource_dir));
-    }
-  }
-
-  // 3) 内置默认技能（不覆盖高优先级同名技能）
-  appendUnique("dsh-doc",
-               "Official guide for authoring custom Agent Presets, Plugin Bundles, and Skills in DSH-N.");
-  appendUnique("office",
-               "Inspect, render, convert, and recalculate Word, Excel, PowerPoint, and PDF documents.");
-
-  // 4) 聚合已启用非官方连接器插件注册的捆绑技能
-  if (plugin_mgr_) {
-    for (const auto& info : plugin_mgr_->listPlugins()) {
-      if (info.state != plugin::PluginState::Active || info.manifest.official_connector) continue;
-      for (const auto& c : info.components) {
-        if (c.kind == "skill" && c.enabled && c.toggleable) appendUnique(c.id, c.detail);
-      }
-    }
-  }
-  std::sort(discovered.begin(), discovered.end(),
-            [](const compat::SkillDescriptor& a, const compat::SkillDescriptor& b) { return a.name < b.name; });
+  // 与模型 <available_skills> 共用单一 4 级技能目录解析器（项目 > 动态注册表 > 内置 > 用户全局）
+  agent::SkillCatalogOptions cat_opts;
+  cat_opts.dsh_home = dsh_home_;
+  if (!target_ws_w.empty()) cat_opts.workspace_root = std::filesystem::path(target_ws_w);
+  cat_opts.dynamic_skills = dyn_skills.get();
+  cat_opts.query_ctx = agent::SkillQueryContext{0, target_remote, target_sid};
+  cat_opts.excluded_skills = excluded_skills.empty() ? nullptr : &excluded_skills;
+  cat_opts.require_user_invocable = true;
+  const auto discovered = agent::collectOrderedSessionSkills(cat_opts);
 
   std::vector<SlashCommandUiItem> out;
   out.reserve(discovered.size());
@@ -865,6 +854,7 @@ void AppController::forkSideSession(std::string initial_prompt, el::dock::PaneId
               initial_prompt = std::move(initial_prompt),
               target_pane]() mutable {
     req.english = self->liveProjectionPrefs().english;
+    self->syncLiveParentBeforeFork(req);
     auto res = createForkedSessionOnDisk(*self->session_store_, req);
     if (!res) {
       const auto err = utf::utf8ToWide(res.error().message);

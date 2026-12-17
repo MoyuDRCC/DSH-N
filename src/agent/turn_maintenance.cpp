@@ -553,62 +553,15 @@ std::vector<compat::SkillDescriptor> collectStepActiveSkills(
     const DynamicSkillRegistry* dynamic_skills,
     const SkillQueryContext& query_ctx) {
   if (!boot.enable_default_skills) return {};
-  std::vector<compat::SkillDescriptor> all_skills;
-  std::unordered_set<std::string> seen_names;
-
-  // 1) 磁盘技能（远端执行宿主过滤本机文件系统技能）
-  if (!query_ctx.is_remote_host) {
-    for (auto& d : compat::discoverSkills(dsh_home, ws_opt)) {
-      if (d.name.empty()) continue;
-      if (!seen_names.insert(d.name).second) continue;
-      if (d.disable_model_invocation) continue;
-      all_skills.push_back(std::move(d));
-    }
-  }
-
-  // 2) 上下文感知动态技能注册表（已内置远端宿主与提供方作用域门控）
-  if (dynamic_skills != nullptr) {
-    for (auto& entry : dynamic_skills->collectAll(query_ctx)) {
-      if (entry.name.empty()) continue;
-      if (!seen_names.insert(entry.name).second) continue;
-      if (!entry.model_invocable) continue;
-      all_skills.push_back({std::move(entry.name), std::move(entry.description), std::move(entry.resource_dir), false});
-    }
-  }
-
-  // 3) 内置默认技能（不覆盖高优先级同名技能）
-  auto ensureBuiltinSkill = [&](std::string name, std::string desc) {
-    if (seen_names.insert(name).second) {
-      all_skills.push_back({std::move(name), std::move(desc), {}, false});
-    }
-  };
-  ensureBuiltinSkill(
-      "dsh-doc",
-      "Official guide for authoring custom Agent Presets, Plugin Bundles, and Skills in DSH-N.");
-  ensureBuiltinSkill(
-      "office",
-      "Inspect, render, convert, and recalculate Word (.docx/.doc/.odt), Excel (.xlsx/.xls/.ods), PowerPoint (.pptx/.ppt/.odp), and PDF documents.");
-
-  // 4) 插件启动钩子附加技能（子智能体过滤主会话独占推荐技能）
-  for (const auto& sk : boot.extra_skills) {
-    if (sk.name.empty()) continue;
-    if (query_ctx.delegation_depth > 0 &&
-        (sk.name == "official-plugins" || sk.name == "personalized-pages")) {
-      continue;
-    }
-    if (!seen_names.insert(sk.name).second) continue;
-    if (sk.disable_model_invocation) continue;
-    all_skills.push_back(sk);
-  }
-
-  if (!preset.excluded_skills.empty()) {
-    std::erase_if(all_skills, [&](const compat::SkillDescriptor& d) {
-      return preset.excluded_skills.contains(d.name);
-    });
-  }
-  std::sort(all_skills.begin(), all_skills.end(),
-            [](const compat::SkillDescriptor& a, const compat::SkillDescriptor& b) { return a.name < b.name; });
-  return all_skills;
+  SkillCatalogOptions opts;
+  opts.dsh_home = dsh_home;
+  opts.workspace_root = ws_opt;
+  opts.dynamic_skills = dynamic_skills;
+  opts.query_ctx = query_ctx;
+  opts.extra_skills = &boot.extra_skills;
+  opts.excluded_skills = &preset.excluded_skills;
+  opts.require_user_invocable = false;
+  return collectOrderedSessionSkills(opts);
 }
 
 std::optional<compat::SessionEvent> reconcileSkillCatalogEvent(

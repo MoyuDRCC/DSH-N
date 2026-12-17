@@ -826,6 +826,7 @@ std::shared_ptr<HarnessSdkServer::OwnedSessionRecord> HarnessSdkServer::openOrRe
       opts.context_gov.auto_compact_trigger_tokens = deps_.auto_compact_tokens;
     }
     opts.workspace_root = base_cwd;
+    opts.disable_progress_updates = deps_.disable_progress_updates;
     opts.interaction_gate = question_gate_.get();
   }
 

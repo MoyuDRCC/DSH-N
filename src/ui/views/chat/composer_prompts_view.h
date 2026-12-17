@@ -14,6 +14,8 @@ namespace dsh::ui {
 // 底部输入席位互斥优先级（对齐原版 ConversationRoot / InputBar 单一席位分发）
 enum class ComposerSeatKind : uint8_t {
   ToolApproval,
+  CuaFirstUse,
+  CuaApproval,
   UserQuestion,
   PlanReview,
   SubagentReadOnly,
@@ -24,12 +26,29 @@ enum class ComposerSeatKind : uint8_t {
 // 解析当前应占据底部输入席位的组件类型（SSH 主机密钥 TOFU 保留独立弹窗，不占用输入席位）
 ComposerSeatKind resolveComposerSeat(const std::shared_ptr<AppController>& ctrl, bool is_hero);
 
-// 单一互斥输入席位分发渲染（ToolApproval > UserQuestion > PlanReview > SubagentReadOnly > NoWorkspaceTrigger > NormalComposer）
+// 单一互斥输入席位分发渲染（ToolApproval > CuaFirstUse > CuaApproval > UserQuestion > PlanReview > SubagentReadOnly > NoWorkspaceTrigger > NormalComposer）
 void renderComposerSeat(const std::shared_ptr<AppController>& ctrl,
                         const DshPalette& pal,
                         float card_max_w,
                         bool is_hero,
                         el::Slot render_normal_composer);
+
+// 内部共享席位外壳与标签辅助（供 composer_prompts_view.cpp 与 composer_plan_seat.cpp 共用）
+void renderComposerSeatCardShell(const DshPalette& pal,
+                                 bool dark,
+                                 uint64_t focus_key,
+                                 bool warm_warning,
+                                 float card_w,
+                                 el::EventFn on_event,
+                                 el::Slot content,
+                                 bool full_bleed = false);
+void renderComposerSeatLabel(std::wstring_view text, float size, el::TokenId color,
+                             int weight = 400, el::TokenId font = el::Tk::kFontBase,
+                             bool ellipsis = false, el::Modifier mod = {});
+
+// 原位实施方案审阅席位与空工作区引导席位（定义于 composer_plan_seat.cpp）
+void renderPlanReviewSeat(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal, float seat_w);
+void renderNoWorkspaceSeat(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);
 
 // 输入框上方可折叠排队消息槽（支持单条内联编辑、移除与全部转为插话）
 void renderComposerQueueDock(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);

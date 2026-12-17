@@ -9,9 +9,12 @@
 #  include <windows.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -22,9 +25,19 @@ namespace dsh::plugin::cua {
 
 namespace {
 
-constexpr DWORD kHookFlagInjected = 0x00000001u;       // LLMHF_INJECTED / LLKHF_INJECTED
-constexpr DWORD kHookFlagLowerInjected = 0x00000002u;  // LLMHF_LOWER_IL_INJECTED / LLKHF_LOWER_IL_INJECTED
+constexpr ULONG kCuaInjectedExtraInfo = 0x44534843u;  // "DSHC" 自身 SendInput 注入标记
 constexpr size_t kMaxSavedClipboardChars = 512u * 1024u;
+constexpr wchar_t kRawInputWndClass[] = L"DSH_CUA_RawInput_Sink";
+
+// 记录自身 SendInput 触发的系统最后输入节拍，防止 GetLastInputInfo 把自身注入误判为用户物理活动
+std::atomic<uint32_t> g_last_agent_lii_tick{0};
+std::atomic<int64_t> g_last_agent_input_ms{0};
+
+int64_t steadyNowMs() noexcept {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
 
 struct ScopedWinClipboard {
   HWND hwnd = nullptr;
@@ -51,142 +64,324 @@ struct ScopedWinClipboard {
 }  // namespace
 
 struct CuaUserYieldGuard::Impl {
-  static inline std::atomic<Impl*> s_active{nullptr};
-
+  // 启停串行锁（锁序严格先 lifecycle_mu 后 mu），确保旧监听线程完成 RIDEV_REMOVE 并 join 后再允许新线程启动
+  std::mutex lifecycle_mu;
   std::mutex mu;
   std::condition_variable cv;
-  int active_scopes = 0;
+  std::atomic<int> active_scopes{0};
   std::atomic<bool> paused{false};
   std::atomic<bool> emergency_stopped{false};
-  std::atomic<bool> anchor_valid{false};
-  std::atomic<int> anchor_x{0};
-  std::atomic<int> anchor_y{0};
-  std::atomic<int64_t> last_esc_ms{0};
+
+  // 非作用域期间无锁原子维护最近物理输入时间戳（零分配、零阻塞）
+  std::atomic<int64_t> last_keyboard_input_ms{0};
+  std::atomic<int64_t> last_any_input_ms{0};
+
+  // GetLastInputInfo 增量追踪（按 dwTime 变更检测，彻底消除 15.625ms GetTickCount 量子漂移与自身 SendInput 误触发）
+  mutable std::mutex lii_mu;
+  mutable bool lii_initialized = false;
+  mutable DWORD lii_last_tick = 0;
+  mutable int64_t lii_last_steady_ms = 0;
+
+  // 作用域内鼠标位移与双击 Esc 边沿状态（仅在 Raw Input 消息线程内读写，beginInputScope 递增值重置）
+  std::atomic<uint64_t> scope_gen{0};
+  uint64_t observed_gen = 0;
+  int rel_acc_x = 0;
+  int rel_acc_y = 0;
+  bool abs_prev_valid = false;
+  int abs_prev_x = 0;
+  int abs_prev_y = 0;
+  bool abs_anchor_valid = false;
+  int abs_anchor_x = 0;
+  int abs_anchor_y = 0;
+  bool esc_currently_down = false;
+  int64_t last_esc_down_ms = 0;
 
   std::mutex cb_mu;
   std::function<void()> on_state_changed;
 
-  std::thread hook_thread;
-  DWORD hook_tid = 0;
+  struct StopLink {
+    uint64_t id = 0;
+    std::stop_source* src = nullptr;
+    bool cancel_on_pause = false;
+  };
+  std::mutex stop_links_mu;
+  std::atomic<int> active_links{0};
+  uint64_t next_stop_link_id = 1;
+  std::vector<StopLink> stop_links;
+
+  void fireStopLinks(bool emergency_stop) noexcept {
+    std::scoped_lock lk(stop_links_mu);
+    for (const auto& l : stop_links) {
+      if (l.src && (emergency_stop || l.cancel_on_pause)) {
+        l.src->request_stop();
+      }
+    }
+  }
+
+  std::thread raw_thread;
+  HWND raw_hwnd = nullptr;
+  DWORD raw_tid = 0;
   bool thread_running = false;
   bool thread_ready = false;
 
-  void notifyStateAsync() {
+  void notifyStateAsync() noexcept {
     std::function<void()> cb;
     {
       std::scoped_lock lk(cb_mu);
       cb = on_state_changed;
     }
-    if (cb) cb();
-  }
-
-  void triggerPauseFromHook() {
-    if (!paused.exchange(true, std::memory_order_acq_rel)) {
-      cv.notify_all();
-      // 严禁在低级钩子回调内执行任何重操作，通知留给等待侧或 UI 线程异步拉取
+    if (cb) {
+      try {
+        cb();
+      } catch (...) {
+      }
     }
   }
 
-  void triggerEmergencyStopFromHook() {
+  void triggerPauseFromRaw() {
+    // 已处于急停状态时忽略并发物理输入触发的暂停，防止 UI 误切回「已暂停/继续」状态
+    if (emergency_stopped.load(std::memory_order_acquire)) return;
+    if (!paused.exchange(true, std::memory_order_acq_rel)) {
+      if (emergency_stopped.load(std::memory_order_acquire)) {
+        paused.store(false, std::memory_order_release);
+        return;
+      }
+      fireStopLinks(/*emergency_stop=*/false);
+      cv.notify_all();
+      notifyStateAsync();
+    }
+  }
+
+  void triggerEmergencyStopFromRaw() {
     emergency_stopped.store(true, std::memory_order_release);
     paused.store(false, std::memory_order_release);
+    fireStopLinks(/*emergency_stop=*/true);
     cv.notify_all();
+    notifyStateAsync();
   }
 
-  static LRESULT CALLBACK mouseProc(int code, WPARAM wp, LPARAM lp) {
-    if (code == HC_ACTION && lp != 0) {
-      auto* self = s_active.load(std::memory_order_acquire);
-      if (self) {
-        const auto* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lp);
-        const bool is_injected = (ms->flags & (kHookFlagInjected | kHookFlagLowerInjected)) != 0;
-        if (!is_injected) {
-          if (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN ||
-              wp == WM_MOUSEWHEEL || wp == WM_MOUSEHWHEEL) {
-            self->triggerPauseFromHook();
-          } else if (wp == WM_MOUSEMOVE) {
-            if (!self->anchor_valid.exchange(true, std::memory_order_acq_rel)) {
-              self->anchor_x.store(ms->pt.x, std::memory_order_relaxed);
-              self->anchor_y.store(ms->pt.y, std::memory_order_relaxed);
-            } else {
-              const int dx = ms->pt.x - self->anchor_x.load(std::memory_order_relaxed);
-              const int dy = ms->pt.y - self->anchor_y.load(std::memory_order_relaxed);
-              // 过滤 < 8px 桌面微抖动，仅明显人工移动才触发礼让暂停
-              if (dx * dx + dy * dy >= 64) {
-                self->triggerPauseFromHook();
-              }
-            }
+  void resetTrackingIfNewScope() noexcept {
+    const uint64_t g = scope_gen.load(std::memory_order_acquire);
+    if (g != observed_gen) {
+      observed_gen = g;
+      rel_acc_x = 0;
+      rel_acc_y = 0;
+      abs_anchor_valid = false;
+    }
+  }
+
+  void handleRawInput(HRAWINPUT hraw) noexcept {
+    alignas(8) uint8_t stack_buf[128]{};
+    UINT sz = static_cast<UINT>(sizeof(stack_buf));
+    if (GetRawInputData(hraw, RID_INPUT, stack_buf, &sz, sizeof(RAWINPUTHEADER)) == static_cast<UINT>(-1)) {
+      return;
+    }
+    const auto* raw = reinterpret_cast<const RAWINPUT*>(stack_buf);
+    const int64_t now_ms = steadyNowMs();
+    const bool in_scope = (active_scopes.load(std::memory_order_acquire) > 0);
+    resetTrackingIfNewScope();
+
+    if (raw->header.dwType == RIM_TYPEKEYBOARD) {
+      const auto& kb = raw->data.keyboard;
+      // 过滤自身 SendInput 注入事件（hDevice == nullptr 且带有 "DSHC" 标记）
+      if (raw->header.hDevice == nullptr && kb.ExtraInformation == kCuaInjectedExtraInfo) {
+        return;
+      }
+      if (kb.VKey == 0xFF) return;
+      const bool is_up = (kb.Flags & RI_KEY_BREAK) != 0;
+      if (kb.VKey == VK_ESCAPE) {
+        if (is_up) {
+          esc_currently_down = false;
+          return;
+        }
+        // 严格边沿检测：过滤按住 Esc 自动连发，650ms 内两次独立按下触发急停
+        if (esc_currently_down) return;
+        esc_currently_down = true;
+        last_keyboard_input_ms.store(now_ms, std::memory_order_release);
+        last_any_input_ms.store(now_ms, std::memory_order_release);
+        const int64_t prev_esc = last_esc_down_ms;
+        last_esc_down_ms = now_ms;
+        // 处于活跃动作（含 Level 4 后台输入与 yield_on_user_input=false）、系统输入窗口或已暂停等待时，650ms 内双击 Esc 均触发急停；
+        // 单击 Esc 仅在 Level 1 系统输入礼让作用域内触发暂停，不打扰 Level 4 后台操作
+        const bool active_or_paused =
+            in_scope || paused.load(std::memory_order_acquire) ||
+            (active_links.load(std::memory_order_acquire) > 0);
+        if (active_or_paused) {
+          if (prev_esc > 0 && (now_ms - prev_esc) <= 650) {
+            triggerEmergencyStopFromRaw();
+          } else if (in_scope) {
+            triggerPauseFromRaw();
           }
         }
+        return;
       }
+      if (!is_up) {
+        last_keyboard_input_ms.store(now_ms, std::memory_order_release);
+        last_any_input_ms.store(now_ms, std::memory_order_release);
+        if (in_scope) triggerPauseFromRaw();
+      }
+      return;
     }
-    return CallNextHookEx(nullptr, code, wp, lp);
-  }
 
-  static LRESULT CALLBACK keyboardProc(int code, WPARAM wp, LPARAM lp) {
-    if (code == HC_ACTION && lp != 0 && (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN)) {
-      auto* self = s_active.load(std::memory_order_acquire);
-      if (self) {
-        const auto* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
-        const bool is_injected = (kb->flags & (kHookFlagInjected | kHookFlagLowerInjected)) != 0;
-        if (!is_injected) {
-          if (kb->vkCode == VK_ESCAPE) {
-            const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                    std::chrono::steady_clock::now().time_since_epoch())
-                                    .count();
-            const int64_t prev = self->last_esc_ms.exchange(now_ms, std::memory_order_acq_rel);
-            if (prev > 0 && (now_ms - prev) <= 650) {
-              self->triggerEmergencyStopFromHook();
-            } else {
-              self->triggerPauseFromHook();
-            }
+    if (raw->header.dwType == RIM_TYPEMOUSE) {
+      const auto& ms = raw->data.mouse;
+      if (raw->header.hDevice == nullptr && ms.ulExtraInformation == kCuaInjectedExtraInfo) {
+        return;
+      }
+
+      const bool has_btn_or_wheel =
+          (ms.usButtonFlags & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN |
+                               RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_BUTTON_4_DOWN |
+                               RI_MOUSE_BUTTON_5_DOWN | RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) != 0;
+      if (has_btn_or_wheel) {
+        last_any_input_ms.store(now_ms, std::memory_order_release);
+        if (in_scope) triggerPauseFromRaw();
+        return;
+      }
+
+      if ((ms.usFlags & MOUSE_MOVE_ABSOLUTE) != 0) {
+        // 触控板 / 数位板 / RDP / Windows Sandbox 绝对坐标模式：将 0..65535 换算为像素坐标并差分
+        const bool vdesk = (ms.usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
+        const int w = std::max(1, GetSystemMetrics(vdesk ? SM_CXVIRTUALSCREEN : SM_CXSCREEN));
+        const int h = std::max(1, GetSystemMetrics(vdesk ? SM_CYVIRTUALSCREEN : SM_CYSCREEN));
+        const int ox = vdesk ? GetSystemMetrics(SM_XVIRTUALSCREEN) : 0;
+        const int oy = vdesk ? GetSystemMetrics(SM_YVIRTUALSCREEN) : 0;
+        const int px = ox + static_cast<int>(std::lround(static_cast<double>(ms.lLastX) * w / 65535.0));
+        const int py = oy + static_cast<int>(std::lround(static_cast<double>(ms.lLastY) * h / 65535.0));
+
+        if (!abs_prev_valid) {
+          abs_prev_valid = true;
+          abs_prev_x = px;
+          abs_prev_y = py;
+        } else if (px != abs_prev_x || py != abs_prev_y) {
+          abs_prev_x = px;
+          abs_prev_y = py;
+          last_any_input_ms.store(now_ms, std::memory_order_release);
+        }
+
+        if (in_scope) {
+          if (!abs_anchor_valid) {
+            abs_anchor_valid = true;
+            abs_anchor_x = px;
+            abs_anchor_y = py;
           } else {
-            self->triggerPauseFromHook();
+            const int dx = px - abs_anchor_x;
+            const int dy = py - abs_anchor_y;
+            if (dx * dx + dy * dy >= 64) {
+              triggerPauseFromRaw();
+            }
+          }
+        }
+      } else {
+        // 物理鼠标相对位移模式：累积像素位移并过滤 < 8px 微抖动
+        if (ms.lLastX != 0 || ms.lLastY != 0) {
+          last_any_input_ms.store(now_ms, std::memory_order_release);
+          if (in_scope) {
+            rel_acc_x += static_cast<int>(ms.lLastX);
+            rel_acc_y += static_cast<int>(ms.lLastY);
+            if (rel_acc_x * rel_acc_x + rel_acc_y * rel_acc_y >= 64) {
+              triggerPauseFromRaw();
+            }
           }
         }
       }
     }
-    return CallNextHookEx(nullptr, code, wp, lp);
   }
 
-  void startHookThreadLocked() {
+  static LRESULT CALLBACK rawWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+      const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+      return TRUE;
+    }
+    if (msg == WM_INPUT) {
+      auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+      if (self) self->handleRawInput(reinterpret_cast<HRAWINPUT>(lp));
+      return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+  }
+
+  void ensureThreadStartedLocked() {
     if (thread_running) return;
-    anchor_valid.store(false, std::memory_order_release);
     thread_ready = false;
     thread_running = true;
-    hook_tid = 0;
-    s_active.store(this, std::memory_order_release);
+    raw_tid = 0;
+    raw_hwnd = nullptr;
+    // 监听线程重启时重置按键边沿与鼠标累计器，避免停机前按住 Esc 导致重启后首次按键被忽略
+    esc_currently_down = false;
+    last_esc_down_ms = 0;
+    rel_acc_x = 0;
+    rel_acc_y = 0;
+    abs_prev_valid = false;
+    abs_anchor_valid = false;
 
-    hook_thread = std::thread([this]() {
+    raw_thread = std::thread([this]() {
+      HINSTANCE hinst = GetModuleHandleW(nullptr);
+      WNDCLASSEXW wc{};
+      wc.cbSize = sizeof(wc);
+      wc.lpfnWndProc = &Impl::rawWndProc;
+      wc.hInstance = hinst;
+      wc.lpszClassName = kRawInputWndClass;
+      RegisterClassExW(&wc);
+
+      // 先强制创建本线程消息队列，确保即使 CreateWindowExW 失败也不会发生 PostThreadMessageW 丢消息挂死
       MSG init_msg{};
       PeekMessageW(&init_msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
-      HHOOK h_mouse = SetWindowsHookExW(WH_MOUSE_LL, &Impl::mouseProc, nullptr, 0);
-      HHOOK h_kb = SetWindowsHookExW(WH_KEYBOARD_LL, &Impl::keyboardProc, nullptr, 0);
+
+      HWND hwnd = CreateWindowExW(0, kRawInputWndClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, hinst, this);
+      bool registered = false;
+      if (hwnd) {
+        RAWINPUTDEVICE devs[2]{};
+        devs[0].usUsagePage = 0x01;
+        devs[0].usUsage = 0x02;  // Mouse
+        devs[0].dwFlags = RIDEV_INPUTSINK;
+        devs[0].hwndTarget = hwnd;
+        devs[1].usUsagePage = 0x01;
+        devs[1].usUsage = 0x06;  // Keyboard
+        devs[1].dwFlags = RIDEV_INPUTSINK;
+        devs[1].hwndTarget = hwnd;
+        registered = (RegisterRawInputDevices(devs, 2, sizeof(RAWINPUTDEVICE)) != FALSE);
+      }
+
       {
         std::scoped_lock lk(mu);
-        hook_tid = GetCurrentThreadId();
+        raw_hwnd = hwnd;
+        raw_tid = hwnd ? GetCurrentThreadId() : 0;
         thread_ready = true;
       }
       cv.notify_all();
 
-      MSG msg{};
-      while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+      if (hwnd) {
+        MSG msg{};
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+          TranslateMessage(&msg);
+          DispatchMessageW(&msg);
+        }
       }
 
-      if (h_kb) UnhookWindowsHookEx(h_kb);
-      if (h_mouse) UnhookWindowsHookEx(h_mouse);
+      if (registered) {
+        RAWINPUTDEVICE unreg[2]{};
+        unreg[0].usUsagePage = 0x01;
+        unreg[0].usUsage = 0x02;
+        unreg[0].dwFlags = RIDEV_REMOVE;
+        unreg[1].usUsagePage = 0x01;
+        unreg[1].usUsage = 0x06;
+        unreg[1].dwFlags = RIDEV_REMOVE;
+        (void)RegisterRawInputDevices(unreg, 2, sizeof(RAWINPUTDEVICE));
+      }
+      if (hwnd) DestroyWindow(hwnd);
     });
   }
 
-  void stopHookThreadLocked(std::unique_lock<std::mutex>& lk) {
+  void stopThreadLocked(std::unique_lock<std::mutex>& lk) {
     if (!thread_running) return;
     cv.wait(lk, [&]() { return thread_ready; });
-    const DWORD tid = hook_tid;
+    const DWORD tid = raw_tid;
     thread_running = false;
-    std::thread joining = std::move(hook_thread);
-    Impl* expected = this;
-    s_active.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+    raw_hwnd = nullptr;
+    raw_tid = 0;
+    std::thread joining = std::move(raw_thread);
     lk.unlock();
     if (tid != 0) PostThreadMessageW(tid, WM_QUIT, 0, 0);
     if (joining.joinable()) joining.join();
@@ -197,27 +392,72 @@ struct CuaUserYieldGuard::Impl {
 CuaUserYieldGuard::CuaUserYieldGuard() : impl_(std::make_unique<Impl>()) {}
 
 CuaUserYieldGuard::~CuaUserYieldGuard() {
+  stopMonitoring();
+}
+
+void CuaUserYieldGuard::ensureMonitoringStarted() {
+  std::scoped_lock llk(impl_->lifecycle_mu);
   std::unique_lock lk(impl_->mu);
-  impl_->active_scopes = 0;
-  impl_->stopHookThreadLocked(lk);
+  impl_->ensureThreadStartedLocked();
+}
+
+void CuaUserYieldGuard::stopMonitoring() {
+  std::scoped_lock llk(impl_->lifecycle_mu);
+  std::unique_lock lk(impl_->mu);
+  impl_->active_scopes.store(0, std::memory_order_release);
+  impl_->stopThreadLocked(lk);
 }
 
 void CuaUserYieldGuard::beginInputScope(bool enabled) {
   if (!enabled) return;
+  std::scoped_lock llk(impl_->lifecycle_mu);
   std::unique_lock lk(impl_->mu);
-  ++impl_->active_scopes;
-  if (impl_->active_scopes == 1) {
-    impl_->startHookThreadLocked();
+  impl_->ensureThreadStartedLocked();
+  if (impl_->active_scopes.fetch_add(1, std::memory_order_acq_rel) == 0) {
+    impl_->scope_gen.fetch_add(1, std::memory_order_acq_rel);
   }
 }
 
 void CuaUserYieldGuard::endInputScope() {
-  std::unique_lock lk(impl_->mu);
-  if (impl_->active_scopes <= 0) return;
-  --impl_->active_scopes;
-  if (impl_->active_scopes == 0) {
-    impl_->stopHookThreadLocked(lk);
+  int cur = impl_->active_scopes.load(std::memory_order_acquire);
+  while (cur > 0 && !impl_->active_scopes.compare_exchange_weak(
+                        cur, cur - 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
   }
+}
+
+int64_t CuaUserYieldGuard::lastKeyboardInputMs() const noexcept {
+  return impl_->last_keyboard_input_ms.load(std::memory_order_acquire);
+}
+
+int64_t CuaUserYieldGuard::lastAnyInputMs() const noexcept {
+  const int64_t raw_ts = impl_->last_any_input_ms.load(std::memory_order_acquire);
+  // 按 GetLastInputInfo dwTime 跳变做 UIPI 兜底（滤除自身 SendInput 节拍并缓存稳定时间戳消除 15.6ms 漂移）
+  int64_t lii_ts = 0;
+  LASTINPUTINFO lii{};
+  lii.cbSize = sizeof(LASTINPUTINFO);
+  if (GetLastInputInfo(&lii)) {
+    const int64_t now = steadyNowMs();
+    const uint32_t agent_tick = g_last_agent_lii_tick.load(std::memory_order_acquire);
+    const int64_t agent_ms = g_last_agent_input_ms.load(std::memory_order_acquire);
+    const bool matches_agent =
+        (agent_ms > 0) &&
+        (lii.dwTime == agent_tick ||
+         ((now - agent_ms) <= 45 && static_cast<uint32_t>(lii.dwTime - agent_tick) <= 45u));
+
+    std::scoped_lock lk(impl_->lii_mu);
+    if (!impl_->lii_initialized || lii.dwTime != impl_->lii_last_tick) {
+      impl_->lii_initialized = true;
+      impl_->lii_last_tick = lii.dwTime;
+      if (!matches_agent) {
+        // 用有符号 32 位差值回溯真实空闲时长，既防无符号下溢回绕，又避免跨轮次陈旧输入误判为当前时刻
+        const int32_t signed_idle = static_cast<int32_t>(GetTickCount() - lii.dwTime);
+        const int64_t idle_ms = (signed_idle > 0) ? static_cast<int64_t>(signed_idle) : 0;
+        impl_->lii_last_steady_ms = (now > idle_ms) ? (now - idle_ms) : 1;
+      }
+    }
+    lii_ts = impl_->lii_last_steady_ms;
+  }
+  return std::max(raw_ts, lii_ts);
 }
 
 bool CuaUserYieldGuard::isPaused() const noexcept {
@@ -231,8 +471,10 @@ bool CuaUserYieldGuard::isEmergencyStopped() const noexcept {
 void CuaUserYieldGuard::requestPause() {
   {
     std::scoped_lock lk(impl_->mu);
+    if (impl_->emergency_stopped.load(std::memory_order_acquire)) return;
     impl_->paused.store(true, std::memory_order_release);
   }
+  impl_->fireStopLinks(/*emergency_stop=*/false);
   impl_->cv.notify_all();
   impl_->notifyStateAsync();
 }
@@ -240,8 +482,9 @@ void CuaUserYieldGuard::requestPause() {
 void CuaUserYieldGuard::requestResume() {
   {
     std::scoped_lock lk(impl_->mu);
+    impl_->emergency_stopped.store(false, std::memory_order_release);
     impl_->paused.store(false, std::memory_order_release);
-    impl_->anchor_valid.store(false, std::memory_order_release);
+    impl_->scope_gen.fetch_add(1, std::memory_order_acq_rel);
   }
   impl_->cv.notify_all();
   impl_->notifyStateAsync();
@@ -253,21 +496,33 @@ void CuaUserYieldGuard::requestEmergencyStop() {
     impl_->emergency_stopped.store(true, std::memory_order_release);
     impl_->paused.store(false, std::memory_order_release);
   }
+  impl_->fireStopLinks(/*emergency_stop=*/true);
   impl_->cv.notify_all();
   impl_->notifyStateAsync();
 }
 
 void CuaUserYieldGuard::clearStopFlag() {
-  impl_->emergency_stopped.store(false, std::memory_order_release);
-  impl_->paused.store(false, std::memory_order_release);
-  impl_->anchor_valid.store(false, std::memory_order_release);
+  bool changed = false;
+  {
+    std::scoped_lock lk(impl_->mu);
+    if (impl_->emergency_stopped.exchange(false, std::memory_order_acq_rel)) changed = true;
+    if (impl_->paused.exchange(false, std::memory_order_acq_rel)) changed = true;
+    impl_->scope_gen.fetch_add(1, std::memory_order_acq_rel);
+  }
+  if (changed) {
+    impl_->cv.notify_all();
+    impl_->notifyStateAsync();
+  }
 }
 
 CuaUserYieldGuard::PauseOutcome CuaUserYieldGuard::waitIfPaused(
     std::stop_token stop,
     const std::function<void()>& on_pause_release) {
-  if (stop.stop_requested() || impl_->emergency_stopped.load(std::memory_order_acquire)) {
+  if (impl_->emergency_stopped.load(std::memory_order_acquire)) {
     return PauseOutcome::EmergencyStopped;
+  }
+  if (stop.stop_requested()) {
+    return PauseOutcome::Cancelled;
   }
   if (!impl_->paused.load(std::memory_order_acquire)) {
     return PauseOutcome::NotPaused;
@@ -284,7 +539,7 @@ CuaUserYieldGuard::PauseOutcome CuaUserYieldGuard::waitIfPaused(
     impl_->cv.notify_all();
   });
   std::unique_lock lk(impl_->mu);
-  // 配合 50ms 有界轮询：低级键鼠钩子不能持锁，避免极端窗口内丢唤醒导致永久挂死
+  // 配合 50ms 有界轮询：Raw Input 回调线程不持 mu，避免极端窗口内丢唤醒导致永久挂死
   while (impl_->paused.load(std::memory_order_acquire) &&
          !impl_->emergency_stopped.load(std::memory_order_acquire) &&
          !stop.stop_requested()) {
@@ -293,10 +548,43 @@ CuaUserYieldGuard::PauseOutcome CuaUserYieldGuard::waitIfPaused(
   lk.unlock();
   impl_->notifyStateAsync();
 
-  if (stop.stop_requested() || impl_->emergency_stopped.load(std::memory_order_acquire)) {
+  if (impl_->emergency_stopped.load(std::memory_order_acquire)) {
     return PauseOutcome::EmergencyStopped;
   }
+  if (stop.stop_requested()) {
+    return PauseOutcome::Cancelled;
+  }
   return PauseOutcome::ResumedReobserve;
+}
+
+CuaUserYieldGuard::ScopedStopLink::ScopedStopLink(
+    CuaUserYieldGuard* guard,
+    std::stop_source* src,
+    bool cancel_on_pause)
+    : guard_(guard) {
+  if (!guard_ || !src) return;
+  bool already_stopped = false;
+  {
+    std::scoped_lock lk(guard_->impl_->stop_links_mu);
+    id_ = guard_->impl_->next_stop_link_id++;
+    guard_->impl_->stop_links.push_back({id_, src, cancel_on_pause});
+    guard_->impl_->active_links.fetch_add(1, std::memory_order_acq_rel);
+    already_stopped = guard_->impl_->emergency_stopped.load(std::memory_order_acquire) ||
+                      (cancel_on_pause && guard_->impl_->paused.load(std::memory_order_acquire));
+  }
+  if (already_stopped) src->request_stop();
+}
+
+CuaUserYieldGuard::ScopedStopLink::~ScopedStopLink() {
+  if (guard_ && id_ != 0) guard_->unregisterStopLink(id_);
+}
+
+void CuaUserYieldGuard::unregisterStopLink(uint64_t id) {
+  std::scoped_lock lk(impl_->stop_links_mu);
+  const size_t removed = std::erase_if(impl_->stop_links, [id](const Impl::StopLink& l) { return l.id == id; });
+  if (removed > 0) {
+    impl_->active_links.fetch_sub(static_cast<int>(removed), std::memory_order_acq_rel);
+  }
 }
 
 void CuaUserYieldGuard::setStateChangedCallback(std::function<void()> cb) {
@@ -324,25 +612,103 @@ bool readClipboardUnicode(std::wstring& out) {
   }
   return ok;
 }
+// 进程级剪贴板互斥锁：串行化 paste / bgPaste / _clipboard_get / _clipboard_set
+std::mutex& cuaClipboardMutex() {
+  static std::mutex s_mu;
+  return s_mu;
+}
+
+// 按 Windows CF_HTML 规范组装带精确 10 位字节偏移头的剪贴板 HTML 载荷
+std::string buildCfHtmlPayload(std::string_view html_fragment) {
+  const std::string pre = "<html><body><!--StartFragment-->";
+  const std::string post = "<!--EndFragment--></body></html>";
+  const std::string header_tmpl =
+      "Version:0.9\r\n"
+      "StartHTML:0000000000\r\n"
+      "EndHTML:0000000000\r\n"
+      "StartFragment:0000000000\r\n"
+      "EndFragment:0000000000\r\n";
+  const size_t start_html = header_tmpl.size();
+  const size_t start_frag = start_html + pre.size();
+  const size_t end_frag = start_frag + html_fragment.size();
+  const size_t end_html = end_frag + post.size();
+  char hdr[256]{};
+  std::snprintf(hdr, sizeof(hdr),
+                "Version:0.9\r\nStartHTML:%010zu\r\nEndHTML:%010zu\r\nStartFragment:%010zu\r\nEndFragment:%010zu\r\n",
+                start_html, end_html, start_frag, end_frag);
+  return std::string(hdr) + pre + std::string(html_fragment) + post;
+}
 }  // namespace
 
 // ---- 剪贴板无损保存与恢复 ----
-ScopedClipboardPreserver::ScopedClipboardPreserver(bool enabled) : enabled_(enabled) {
+ScopedClipboardPreserver::ScopedClipboardPreserver(bool enabled, int settle_ms, std::stop_token stop)
+    : clip_lk_(cuaClipboardMutex()),
+      enabled_(enabled),
+      settle_ms_(std::clamp(settle_ms, 0, 2000)),
+      stop_(std::move(stop)) {
   if (!enabled_) return;
   captured_ = readClipboardUnicode(saved_unicode_);
 }
 
-void ScopedClipboardPreserver::markWrittenAfterPaste() {
-  if (!enabled_ || !captured_) return;
-  (void)readClipboardUnicode(written_unicode_);
+Result<void> ScopedClipboardPreserver::writePayload(std::string_view text, bool is_html) {
+  const std::wstring wt = utf::utf8ToWide(text);
+  {
+    ScopedWinClipboard clip;
+    if (!clip.opened) {
+      return Error::make(ErrorDomain::Tool, "CLIPBOARD_BUSY", "Failed to open Windows clipboard");
+    }
+    if (!EmptyClipboard()) {
+      return Error::make(ErrorDomain::Tool, "CLIPBOARD_FAILED", "EmptyClipboard failed");
+    }
+    auto setMem = [](UINT fmt, const void* src, size_t bytes) -> bool {
+      HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, bytes);
+      if (!hg) return false;
+      void* dst = GlobalLock(hg);
+      if (!dst) { GlobalFree(hg); return false; }
+      std::memcpy(dst, src, bytes);
+      GlobalUnlock(hg);
+      if (!SetClipboardData(fmt, hg)) {
+        GlobalFree(hg);
+        return false;
+      }
+      return true;
+    };
+    if (is_html) {
+      const UINT cf_html = RegisterClipboardFormatW(L"HTML Format");
+      const std::string cf_payload = buildCfHtmlPayload(text);
+      if (cf_html == 0 || !setMem(cf_html, cf_payload.c_str(), cf_payload.size() + 1)) {
+        return Error::make(ErrorDomain::Tool, "CLIPBOARD_FAILED", "Failed to write HTML Format to clipboard");
+      }
+    }
+    // 始终附带 CF_UNICODETEXT 兼容纯文本输入框
+    if (!setMem(CF_UNICODETEXT, wt.c_str(), (wt.size() + 1) * sizeof(wchar_t))) {
+      return Error::make(ErrorDomain::Tool, "CLIPBOARD_FAILED", "Failed to write CF_UNICODETEXT to clipboard");
+    }
+  }
   written_ = true;
+  written_unicode_ = wt;
+  written_seq_ = static_cast<uint32_t>(GetClipboardSequenceNumber());
+  return Result<void>::success();
+}
+
+void ScopedClipboardPreserver::markPasted() {
+  if (!enabled_ || !captured_) return;
+  pasted_ = true;
 }
 
 ScopedClipboardPreserver::~ScopedClipboardPreserver() {
+  // 只要已改写宿主机剪贴板（无论后续 Ctrl+V 是否成功/被取消），退出前均须校验序列号后无损还原
   if (!enabled_ || !captured_ || !written_) return;
-  // 留出 120ms 给目标窗口异步消费 WM_PASTE，防止过早还原导致粘出旧文本
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  // 仅当剪贴板仍是刚才粘贴写入的内容时才还原（避免覆盖用户在 120ms 内新复制的内容，同时不受系统合成格式干扰）
+  if (pasted_ && settle_ms_ > 0) {
+    // 按可取消消化窗口等待目标窗口异步消费 Ctrl+V（前台 120ms / 后台 250ms）
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(settle_ms_);
+    while (std::chrono::steady_clock::now() < end) {
+      if (stop_.stop_requested()) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+  }
+  // 先比对 GetClipboardSequenceNumber()，若用户在等待期内新复制了内容则绝不回写覆盖
+  if (written_seq_ != 0 && static_cast<uint32_t>(GetClipboardSequenceNumber()) != written_seq_) return;
   std::wstring cur_now;
   if (readClipboardUnicode(cur_now) && cur_now != written_unicode_) return;
   ScopedWinClipboard clip;
@@ -361,7 +727,17 @@ ScopedClipboardPreserver::~ScopedClipboardPreserver() {
   }
 }
 
+void notifyCuaAgentSystemInput() noexcept {
+  g_last_agent_input_ms.store(steadyNowMs(), std::memory_order_release);
+  LASTINPUTINFO lii{};
+  lii.cbSize = sizeof(LASTINPUTINFO);
+  if (GetLastInputInfo(&lii)) {
+    g_last_agent_lii_tick.store(lii.dwTime, std::memory_order_release);
+  }
+}
+
 bool readClipboardTextUtf8(std::string& utf8_out) {
+  std::scoped_lock lk(cuaClipboardMutex());
   utf8_out.clear();
   std::wstring w;
   if (!readClipboardUnicode(w)) return false;
@@ -370,6 +746,7 @@ bool readClipboardTextUtf8(std::string& utf8_out) {
 }
 
 bool writeClipboardTextUtf8(std::string_view utf8_text) {
+  std::scoped_lock lk(cuaClipboardMutex());
   const std::wstring w = utf::utf8ToWide(utf8_text);
   ScopedWinClipboard clip;
   if (!clip.opened || !EmptyClipboard()) return false;
@@ -390,8 +767,12 @@ bool writeClipboardTextUtf8(std::string_view utf8_text) {
 struct CuaUserYieldGuard::Impl {};
 CuaUserYieldGuard::CuaUserYieldGuard() : impl_(std::make_unique<Impl>()) {}
 CuaUserYieldGuard::~CuaUserYieldGuard() = default;
+void CuaUserYieldGuard::ensureMonitoringStarted() {}
+void CuaUserYieldGuard::stopMonitoring() {}
 void CuaUserYieldGuard::beginInputScope(bool) {}
 void CuaUserYieldGuard::endInputScope() {}
+int64_t CuaUserYieldGuard::lastKeyboardInputMs() const noexcept { return 0; }
+int64_t CuaUserYieldGuard::lastAnyInputMs() const noexcept { return 0; }
 bool CuaUserYieldGuard::isPaused() const noexcept { return false; }
 bool CuaUserYieldGuard::isEmergencyStopped() const noexcept { return false; }
 void CuaUserYieldGuard::requestPause() {}
@@ -402,9 +783,16 @@ CuaUserYieldGuard::PauseOutcome CuaUserYieldGuard::waitIfPaused(std::stop_token,
   return PauseOutcome::NotPaused;
 }
 void CuaUserYieldGuard::setStateChangedCallback(std::function<void()>) {}
-ScopedClipboardPreserver::ScopedClipboardPreserver(bool) {}
-void ScopedClipboardPreserver::markWrittenAfterPaste() {}
+CuaUserYieldGuard::ScopedStopLink::ScopedStopLink(CuaUserYieldGuard*, std::stop_source*, bool) {}
+CuaUserYieldGuard::ScopedStopLink::~ScopedStopLink() = default;
+void CuaUserYieldGuard::unregisterStopLink(uint64_t) {}
+ScopedClipboardPreserver::ScopedClipboardPreserver(bool, int, std::stop_token) {}
+Result<void> ScopedClipboardPreserver::writePayload(std::string_view, bool) {
+  return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required");
+}
+void ScopedClipboardPreserver::markPasted() {}
 ScopedClipboardPreserver::~ScopedClipboardPreserver() = default;
+void notifyCuaAgentSystemInput() noexcept {}
 bool readClipboardTextUtf8(std::string&) { return false; }
 bool writeClipboardTextUtf8(std::string_view) { return false; }
 

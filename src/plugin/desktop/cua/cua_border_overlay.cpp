@@ -322,6 +322,7 @@ struct CuaBorderOverlay::Impl {
 
   static inline thread_local Impl* t_active = nullptr;
 
+  std::mutex lifecycle_mu;
   std::mutex mu;
   std::condition_variable cv;
   std::thread ui_thread;
@@ -329,6 +330,7 @@ struct CuaBorderOverlay::Impl {
   HWND ctrl_hwnd = nullptr;
   bool running = false;
   bool ready = false;
+  bool shut_down = false;
 
   std::mutex cmd_mu;
   std::vector<Cmd> pending_cmds;
@@ -347,17 +349,17 @@ struct CuaBorderOverlay::Impl {
   }
 
   void enqueue(Cmd cmd, bool only_if_running = false) {
-    HWND target_ctrl = nullptr;
-    {
-      std::scoped_lock lk(mu);
-      target_ctrl = ctrl_hwnd;
+    // 严格遵守锁序 lifecycle_mu -> mu -> cmd_mu：持 mu 期间完成入队与 PostMessageW，杜绝销毁窗口后的 HWND TOCTOU
+    std::scoped_lock lk(mu);
+    if (shut_down || !ctrl_hwnd) {
+      if (only_if_running || shut_down || !running) return;
     }
-    if (only_if_running && !target_ctrl) return;
+    if (!ctrl_hwnd) return;
     {
-      std::scoped_lock lk(cmd_mu);
+      std::scoped_lock clk(cmd_mu);
       pending_cmds.push_back(std::move(cmd));
     }
-    if (target_ctrl) PostMessageW(target_ctrl, kMsgDrainCmds, 0, 0);
+    PostMessageW(ctrl_hwnd, kMsgDrainCmds, 0, 0);
   }
 
   void scheduleCoalescedRefresh() noexcept {
@@ -642,7 +644,9 @@ struct CuaBorderOverlay::Impl {
   }
 
   void ensureStarted() {
+    std::scoped_lock life_lk(lifecycle_mu);
     std::unique_lock lk(mu);
+    if (shut_down) return;
     if (running) {
       cv.wait(lk, [&]() { return ready; });
       return;
@@ -672,9 +676,19 @@ struct CuaBorderOverlay::Impl {
       // 使用不可见顶层 WS_POPUP 作为控制窗（而非 HWND_MESSAGE），以确保能接收系统广播 WM_SETTINGCHANGE
       HWND ctrl = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kCtrlClassName, L"DSH CUA Border Ctrl",
                                   WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, hinst, nullptr);
-      if (ctrl) {
-        SetWindowLongPtrW(ctrl, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+      if (!ctrl) {
+        // 控制窗创建失败时未建立消息队列，立即置就绪退出，防止 stop() 投递 WM_QUIT 丢失死锁
+        t_active = nullptr;
+        {
+          std::scoped_lock slk(mu);
+          tid = 0;
+          ctrl_hwnd = nullptr;
+          ready = true;
+        }
+        cv.notify_all();
+        return;
       }
+      SetWindowLongPtrW(ctrl, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
       {
         std::scoped_lock slk(mu);
         tid = GetCurrentThreadId();
@@ -682,7 +696,7 @@ struct CuaBorderOverlay::Impl {
         ready = true;
       }
       cv.notify_all();
-      if (ctrl) PostMessageW(ctrl, kMsgDrainCmds, 0, 0);
+      PostMessageW(ctrl, kMsgDrainCmds, 0, 0);
 
       MSG msg{};
       while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -690,7 +704,13 @@ struct CuaBorderOverlay::Impl {
         DispatchMessageW(&msg);
       }
 
-      if (ctrl) KillTimer(ctrl, kScheduleTimerId);
+      // 先清零共享控制窗句柄再销毁窗口，防止并发 enqueue 向已销毁/复用的 HWND 投递消息
+      {
+        std::scoped_lock slk(mu);
+        ctrl_hwnd = nullptr;
+        tid = 0;
+      }
+      KillTimer(ctrl, kScheduleTimerId);
       for (auto& [_, s] : surfaces) s.dispose();
       surfaces.clear();
       for (auto& [_, arr] : pid_hooks) {
@@ -699,26 +719,30 @@ struct CuaBorderOverlay::Impl {
         }
       }
       pid_hooks.clear();
-      if (ctrl) DestroyWindow(ctrl);
+      DestroyWindow(ctrl);
       t_active = nullptr;
-      {
-        std::scoped_lock slk(mu);
-        ctrl_hwnd = nullptr;
-      }
     });
     cv.wait(lk, [&]() { return ready; });
   }
 
   void stop() {
+    std::scoped_lock life_lk(lifecycle_mu);
     std::unique_lock lk(mu);
+    shut_down = true;
     if (!running) return;
     cv.wait(lk, [&]() { return ready; });
     const DWORD target_tid = tid;
-    running = false;
     std::thread joining = std::move(ui_thread);
     lk.unlock();
     if (target_tid != 0) PostThreadMessageW(target_tid, WM_QUIT, 0, 0);
     if (joining.joinable()) joining.join();
+    {
+      std::scoped_lock slk(mu);
+      running = false;
+      ready = false;
+      tid = 0;
+      ctrl_hwnd = nullptr;
+    }
     {
       std::scoped_lock clk(cmd_mu);
       pending_cmds.clear();

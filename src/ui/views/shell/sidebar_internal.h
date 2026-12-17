@@ -26,16 +26,7 @@ constexpr float kSidebarOverflowPadL = 31.f;  // 9(内左距) + 16(前置槽) + 
 
 // 零分配双段 FNV-1a 64 位哈希，用于侧栏行级 Key 隔离
 constexpr uint64_t sidebarKeyHash(std::string_view prefix, std::string_view id) noexcept {
-  uint64_t h = 14695981039346656037ULL;
-  for (unsigned char c : prefix) {
-    h ^= static_cast<uint64_t>(c);
-    h *= 1099511628211ULL;
-  }
-  for (unsigned char c : id) {
-    h ^= static_cast<uint64_t>(c);
-    h *= 1099511628211ULL;
-  }
-  return h;
+  return fnv1a64Str(id, fnv1a64Str(prefix));
 }
 
 // 侧边栏 HoverCard 共享分组状态（精确对齐原版 HoverCardGroup：基于指针归属状态机而非时间窗，菜单打开时全局抑制）
@@ -711,8 +702,10 @@ struct SidebarPluginCache {
   std::vector<plugin::ContributedMenuItem> workspace_plugin_menus;
   std::vector<plugin::ContributedMenuItem> view_option_plugin_menus;
   std::vector<plugin::ContributedMenuItem> header_add_plugin_menus;
+  std::vector<plugin::WorkspaceHeaderActionItem> workspace_header_actions;
   bool has_any_groups = false;
   bool has_session_badges = false;
+  bool has_workspace_marks = false;
 };
 
 // 侧栏单帧共享只读快照（插件列表直接引用 SidebarPluginCache，全程零深拷贝）
@@ -747,8 +740,13 @@ struct SidebarFrameCtx {
     static const std::vector<plugin::ContributedMenuItem> kEmpty;
     return plugins ? plugins->header_add_plugin_menus : kEmpty;
   }
+  const std::vector<plugin::WorkspaceHeaderActionItem>& workspaceHeaderActions() const noexcept {
+    static const std::vector<plugin::WorkspaceHeaderActionItem> kEmpty;
+    return plugins ? plugins->workspace_header_actions : kEmpty;
+  }
   bool hasAnyGroups() const noexcept { return plugins && plugins->has_any_groups; }
   bool hasSessionBadges() const noexcept { return plugins && plugins->has_session_badges; }
+  bool hasWorkspaceMarks() const noexcept { return plugins && plugins->has_workspace_marks; }
 
   bool isSessionExecuting(const SessionListRow& row) const noexcept {
     return row.running_bg || live_running_ids.contains(row.id);

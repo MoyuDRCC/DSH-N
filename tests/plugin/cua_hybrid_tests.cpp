@@ -20,6 +20,11 @@
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <winsock2.h>
+#  include <ws2tcpip.h>
 #  include <windows.h>
 #endif
 
@@ -63,11 +68,20 @@ struct TempDir {
 class AllowOneGate final : public dsh::agent::IUserInteractionGate {
 public:
   int ask_count = 0;
+  int first_use_count = 0;
   dsh::agent::UserQuestionResponse askQuestions(
-      std::string_view, std::string_view,
-      const std::vector<dsh::agent::UserQuestionItem>&, std::stop_token) override {
+      std::string_view, std::string_view call_id,
+      const std::vector<dsh::agent::UserQuestionItem>& questions, std::stop_token) override {
+    if (questions.size() == 1 && call_id.empty() && dsh::agent::isCuaFirstUseQuestionItem(questions[0])) {
+      ++first_use_count;
+      dsh::agent::UserQuestionResponse r;
+      r.dismissed_by_user = true;
+      r.answers.push_back({std::string(dsh::agent::kCuaFirstUseAck)});
+      return r;
+    }
     ++ask_count;
     dsh::agent::UserQuestionResponse r;
+    r.dismissed_by_user = true;
     r.answers.push_back({"允许此应用（本次会话）"});
     return r;
   }
@@ -234,13 +248,22 @@ void testLocalAntiContentionAndClipboard() {
 
   CHECK(setWinClipboardText(L"DSH-SENTINEL-CLIP-9988"));
   {
-    dsh::plugin::cua::ScopedClipboardPreserver preserver(true);
-    CHECK(setWinClipboardText(L"AGENT-TEMP-PASTE"));
-    preserver.markWrittenAfterPaste();
+    dsh::plugin::cua::ScopedClipboardPreserver preserver(true, 10);
+    CHECK(preserver.writePayload("AGENT-TEMP-PASTE", false).ok());
+    preserver.markPasted();
     CHECK(getWinClipboardText() == L"AGENT-TEMP-PASTE");
   }
   CHECK(getWinClipboardText() == L"DSH-SENTINEL-CLIP-9988");
-  std::cout << "  clipboard lossless restore: OK\n";
+
+  // 并发用户 Ctrl+C 保护：若外部改写了剪贴板（序列号变化），析构不得覆盖用户新复制的内容
+  {
+    dsh::plugin::cua::ScopedClipboardPreserver preserver(true, 10);
+    CHECK(preserver.writePayload("AGENT-TEMP-PASTE-2", false).ok());
+    preserver.markPasted();
+    CHECK(setWinClipboardText(L"USER-CONCURRENT-COPY"));
+  }
+  CHECK(getWinClipboardText() == L"USER-CONCURRENT-COPY");
+  std::cout << "  clipboard lossless restore & concurrent copy guard: OK\n";
 #endif
 
   // 验证 CuaUserYieldGuard 暂停 -> 恢复返回 ResumedReobserve -> 急停返回 EmergencyStopped
@@ -564,8 +587,213 @@ void testRemoteTcpBackendE2E(const std::filesystem::path& agent_exe) {
   CHECK(stale_h.is_error && stale_h.output.find("APP_ACCESS_DENIED") != std::string::npos);
   CHECK(WaitForSingleObject(hp, 3000) == WAIT_OBJECT_0);
   std::cout << "  Mode-switch handle isolation & agent shutdown: OK\n";
+
+  // 3f) remote_bind_host 指定 IPv4 绑定与非法 IPv4 报错校验
+  CHECK(h.plugin_mgr->updatePluginConfig("computer-use",
+                                         {{"sandbox_enabled", true},
+                                          {"sandbox_backend", "remote_agent"},
+                                          {"remote_bind_host", "127.0.0.1"}})
+            .ok());
+  std::string bind_err;
+  CHECK(svc->startSandbox(dsh::utf::wideToUtf8(h.ws_dir.wstring()), &bind_err));
+  CHECK(svc->queryLiveSnapshot().remote_pair_command.find("--connect 127.0.0.1:") != std::string::npos);
+  svc->stopSandbox();
+
+  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"remote_bind_host", "not-a-valid-ip"}}).ok());
+  std::string bad_ip_err;
+  CHECK(!svc->startSandbox(dsh::utf::wideToUtf8(h.ws_dir.wstring()), &bad_ip_err));
+  CHECK(!bad_ip_err.empty());
+  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"sandbox_enabled", false}, {"remote_bind_host", ""}}).ok());
+  std::cout << "  remote_bind_host explicit bind & validation: OK\n";
 #else
   (void)agent_exe;
+#endif
+}
+
+// 4) CuaSecureTcpChannel 协议层单测：双向握手、并发无串序、空闲超时区分、密文篡改/重放/伪造 Host 拒绝
+void testSecureTcpChannelCryptoAndReplay() {
+  std::cout << "[TEST B3] CuaSecureTcpChannel AES-256-GCM concurrency, tamper & replay checks...\n";
+#ifdef _WIN32
+  CHECK(dsh::plugin::cua::ensureWinsockInit());
+
+  auto makeSocketPair = [](SOCKET& out_server, SOCKET& out_client) -> bool {
+    out_server = INVALID_SOCKET;
+    out_client = INVALID_SOCKET;
+    SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (ls == INVALID_SOCKET) return false;
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(ls, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || listen(ls, 1) != 0) {
+      closesocket(ls);
+      return false;
+    }
+    int alen = sizeof(addr);
+    getsockname(ls, reinterpret_cast<sockaddr*>(&addr), &alen);
+    SOCKET cs = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (cs == INVALID_SOCKET || connect(cs, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+      if (cs != INVALID_SOCKET) closesocket(cs);
+      closesocket(ls);
+      return false;
+    }
+    SOCKET ss = accept(ls, nullptr, nullptr);
+    closesocket(ls);
+    if (ss == INVALID_SOCKET) {
+      closesocket(cs);
+      return false;
+    }
+    out_server = ss;
+    out_client = cs;
+    return true;
+  };
+
+  const std::string token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+  // 4a) 双向握手 + 空闲 Timeout 与正常帧区分 + 并发双线程发 80 帧无序错位检验
+  {
+    SOCKET ss = INVALID_SOCKET, cs = INVALID_SOCKET;
+    CHECK(makeSocketPair(ss, cs));
+    auto host_ch = std::make_shared<dsh::plugin::cua::CuaSecureTcpChannel>();
+    auto agent_ch = std::make_shared<dsh::plugin::cua::CuaSecureTcpChannel>();
+    std::string peer_name;
+    dsh::plugin::CuaEnvStatus peer_env;
+    std::atomic<bool> host_ok{false};
+    std::thread ht([&]() {
+      host_ok.store(host_ch->handshakeAsHost(static_cast<uintptr_t>(ss), token, peer_name, peer_env, 3000));
+    });
+    dsh::plugin::CuaEnvStatus local_env;
+    local_env.desktop_interactive = true;
+    CHECK(agent_ch->handshakeAsAgent(static_cast<uintptr_t>(cs), token, "TestAgent", local_env, 3000));
+    ht.join();
+    CHECK(host_ok.load() && peer_name == "TestAgent" && peer_env.desktop_interactive);
+
+    // 首字节空闲超时必须返回 Timeout（非 ClosedOrError），随后收发仍正常
+    dsh::plugin::cua::CuaRpcFrame idle_fr;
+    CHECK(host_ch->recvFrame(idle_fr, 120) == dsh::plugin::cua::CuaRecvStatus::Timeout);
+
+    // 双线程并发向同一加密通道发送 2x40 帧（含空载荷 Ping），校验收端 80 帧严格验签通过
+    std::thread s1([&]() {
+      for (int i = 0; i < 40; ++i) {
+        const std::string msg = "A:" + std::to_string(i);
+        CHECK(agent_ch->sendFrame(
+            dsh::plugin::cua::CuaRpcFrameType::RpcResp,
+            std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(msg.data()), msg.size())));
+      }
+    });
+    std::thread s2([&]() {
+      for (int i = 0; i < 40; ++i) {
+        CHECK(agent_ch->sendFrame(dsh::plugin::cua::CuaRpcFrameType::Ping, {}));
+      }
+    });
+    int got_resp = 0, got_ping = 0;
+    for (int i = 0; i < 80; ++i) {
+      dsh::plugin::cua::CuaRpcFrame fr;
+      CHECK(host_ch->recvFrame(fr, 3000) == dsh::plugin::cua::CuaRecvStatus::Ok);
+      if (fr.type == dsh::plugin::cua::CuaRpcFrameType::RpcResp) ++got_resp;
+      else if (fr.type == dsh::plugin::cua::CuaRpcFrameType::Ping) ++got_ping;
+    }
+    s1.join();
+    s2.join();
+    CHECK(got_resp == 40 && got_ping == 40);
+    std::cout << "  Secure channel timeout & 2x40 concurrent frames: OK\n";
+  }
+
+  // 4b) 中间人篡改密文 1 bit 必须立即返回 ClosedOrError（绝不误判为超时或放行明文）
+  {
+    SOCKET sock_host = INVALID_SOCKET, sock_mitm_a = INVALID_SOCKET;
+    SOCKET sock_mitm_b = INVALID_SOCKET, sock_agent = INVALID_SOCKET;
+    CHECK(makeSocketPair(sock_host, sock_mitm_a));
+    CHECK(makeSocketPair(sock_mitm_b, sock_agent));
+
+    // MITM 代理：放行 3 条握手明文帧后，在第一条加密应用帧的密文字节上翻转 1 bit
+    std::atomic<bool> stop_mitm{false};
+    std::thread mitm([&]() {
+      auto relayExact = [](SOCKET from, SOCKET to, size_t n, bool flip_last_byte) -> bool {
+        std::vector<uint8_t> buf(n);
+        size_t got = 0;
+        while (got < n) {
+          const int r = recv(from, reinterpret_cast<char*>(buf.data() + got), static_cast<int>(n - got), 0);
+          if (r <= 0) return false;
+          got += static_cast<size_t>(r);
+        }
+        if (flip_last_byte && !buf.empty()) buf.back() ^= 0x01u;
+        size_t sent = 0;
+        while (sent < n) {
+          const int w = send(to, reinterpret_cast<const char*>(buf.data() + sent), static_cast<int>(n - sent), 0);
+          if (w <= 0) return false;
+          sent += static_cast<size_t>(w);
+        }
+        return true;
+      };
+      auto relayHandshake = [&](SOCKET from, SOCKET to) -> bool {
+        uint8_t hdr[9]{};
+        size_t got = 0;
+        while (got < 9) {
+          const int r = recv(from, reinterpret_cast<char*>(hdr + got), static_cast<int>(9 - got), 0);
+          if (r <= 0) return false;
+          got += static_cast<size_t>(r);
+        }
+        const uint32_t len = (uint32_t(hdr[5]) << 24) | (uint32_t(hdr[6]) << 16) |
+                             (uint32_t(hdr[7]) << 8) | uint32_t(hdr[8]);
+        size_t sent = 0;
+        while (sent < 9) {
+          const int w = send(to, reinterpret_cast<const char*>(hdr + sent), static_cast<int>(9 - sent), 0);
+          if (w <= 0) return false;
+          sent += static_cast<size_t>(w);
+        }
+        return len == 0 || relayExact(from, to, len, false);
+      };
+      if (!relayHandshake(sock_mitm_a, sock_mitm_b)) return;  // AuthChallenge
+      if (!relayHandshake(sock_mitm_b, sock_mitm_a)) return;  // Auth
+      if (!relayHandshake(sock_mitm_a, sock_mitm_b)) return;  // AuthOk
+      // 转发一条被篡改 1 bit Tag 的加密帧（17B header + 4B ct + 16B tag = 37B）
+      (void)relayExact(sock_mitm_b, sock_mitm_a, 37u, true);
+      while (!stop_mitm.load()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    });
+
+    auto host_ch = std::make_shared<dsh::plugin::cua::CuaSecureTcpChannel>();
+    auto agent_ch = std::make_shared<dsh::plugin::cua::CuaSecureTcpChannel>();
+    std::string pn;
+    dsh::plugin::CuaEnvStatus pe;
+    std::atomic<bool> hok{false};
+    std::thread ht([&]() {
+      hok.store(host_ch->handshakeAsHost(static_cast<uintptr_t>(sock_host), token, pn, pe, 3000));
+    });
+    CHECK(agent_ch->handshakeAsAgent(static_cast<uintptr_t>(sock_agent), token, "MitmAgent", pe, 3000));
+    ht.join();
+    CHECK(hok.load());
+
+    const std::string p4 = "TEST";
+    CHECK(agent_ch->sendFrame(dsh::plugin::cua::CuaRpcFrameType::RpcResp,
+                              std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(p4.data()), p4.size())));
+    dsh::plugin::cua::CuaRpcFrame tampered_fr;
+    CHECK(host_ch->recvFrame(tampered_fr, 2000) == dsh::plugin::cua::CuaRecvStatus::ClosedOrError);
+
+    stop_mitm.store(true);
+    closesocket(sock_mitm_a);
+    closesocket(sock_mitm_b);
+    mitm.join();
+    std::cout << "  Tampered ciphertext/tag immediate rejection: OK\n";
+  }
+
+  // 4c) 伪造 Host（错误 Token）必须被 Agent 反向 HMAC 校验拒绝
+  {
+    SOCKET ss = INVALID_SOCKET, cs = INVALID_SOCKET;
+    CHECK(makeSocketPair(ss, cs));
+    auto rogue_host = std::make_shared<dsh::plugin::cua::CuaSecureTcpChannel>();
+    auto agent_ch = std::make_shared<dsh::plugin::cua::CuaSecureTcpChannel>();
+    std::string pn;
+    dsh::plugin::CuaEnvStatus pe;
+    std::thread ht([&]() {
+      (void)rogue_host->handshakeAsHost(
+          static_cast<uintptr_t>(ss),
+          "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", pn, pe, 2000);
+    });
+    CHECK(!agent_ch->handshakeAsAgent(static_cast<uintptr_t>(cs), token, "GoodAgent", pe, 2000));
+    ht.join();
+    std::cout << "  Mutual auth wrong-host rejection: OK\n";
+  }
 #endif
 }
 
@@ -580,6 +808,7 @@ int main() {
   CHECK(!agent_exe.empty());
 
   testLocalAntiContentionAndClipboard();
+  testSecureTcpChannelCryptoAndReplay();
   if (!agent_exe.empty()) {
     testMappedFolderAgentE2E(agent_exe);
     testRemoteTcpBackendE2E(agent_exe);

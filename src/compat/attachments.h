@@ -79,6 +79,7 @@ struct SkillDescriptor {
   std::filesystem::path skill_md_path;
   bool disable_model_invocation = false;
   bool user_invocable = true;
+  bool from_workspace = false;  // 标记是否来自项目工作区（确保优先级：项目 > 内置/插件随附 > 用户全局）
 };
 
 struct InstructionFile {

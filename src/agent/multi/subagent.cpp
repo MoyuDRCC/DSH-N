@@ -65,6 +65,12 @@ Result<std::shared_ptr<AgentLoop>> SubagentCoordinator::forkChild(
   const int64_t ts = nowMs();
   const uint64_t safe_prefix = completedTurnPrefixCount(parent_events);
   auto seed = compat::SessionStore::buildForkSeed(parent_events, safe_prefix, ts);
+  // 清理父会话分支点前残留的未消费排队消息，避免子智能体在执行委托任务前误执行父会话后续排队输入
+  auto resets = computeForkResetEvents(
+      seed, static_cast<compat::SessionSeq>(seed.size()), ts, /*is_sidechat=*/false);
+  for (auto& re : resets) {
+    seed.push_back(std::move(re));
+  }
   DSH_LOG_INFO("agent", "Forking subagent from parent=" + parent_header.id +
                             " safe_prefix=" + std::to_string(safe_prefix) +
                             "/" + std::to_string(parent_events.size()));

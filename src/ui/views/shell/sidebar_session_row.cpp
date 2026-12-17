@@ -886,7 +886,19 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
                         gtp.ellipsis = true;
                         el::ui::Text(gtp, el::Mod().growWeight(1.f));
 
+                        // 外部插件注册的工作区标记插槽（workspace.mark）：悬停时仍保持挂载使 Tooltip 可稳定触达，并支持 icon + 彩色截断 badge
+                        if (can_manage && frame_ctx.hasWorkspaceMarks()) {
+                          el::ui::Key(0x57534D4B01ULL, [&]() {
+                            if (auto cstore = ctrl->uiPluginHost().uiContributions()) {
+                              const auto marks = cstore->workspaceMarksFor(group.workspace_id, group.key);
+                              renderWorkspaceMarks(marks, pal, ctrl->isEnglish(), 0x57534D4B10ULL,
+                                                   13.f, el::Placement::RightCenter);
+                            }
+                          });
+                        }
+
                         if (is_hover) {
+                          el::ui::Key(0x57534D4B02ULL, [&]() {
                           el::ui::Row(
                               el::Mod().gapSize(12.f).alignItems(el::Align::Center).padding(4.f, 0.f, 0.f, 0.f),
                               [&]() {
@@ -925,6 +937,7 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
                                       new_sess_sc, 500, any_row_menu_open || hc_group->hasOpenMenu());
                                 }
                               });
+                          });
                         }
                       });
                 });

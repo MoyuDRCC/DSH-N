@@ -142,11 +142,9 @@ void handleOpenAiCompletionsSseEvent(const net::SseEvent& ev,
   }
 }
 
-}  // namespace detail
-
-nlohmann::json ProviderRegistry::serializeOpenAiCompletionsBody(
+nlohmann::json serializeOpenAiCompletionsBodyEx(
     const GenerateRequest& req,
-    std::string_view wire_reasoning_effort,
+    const ReasoningWireSpec& reasoning,
     const OpenAiWireOptions& wire_opts) {
   const auto transformed = transformMessagesForTarget(req, TargetProtocol::OpenAiCompletions);
   nlohmann::json msgs = nlohmann::json::array();
@@ -224,11 +222,11 @@ nlohmann::json ProviderRegistry::serializeOpenAiCompletionsBody(
     } else if (m.role == Message::Role::Assistant) {
       seen_non_system = true;
       std::string txt;
-      std::string reasoning;
+      std::string reasoning_txt;
       nlohmann::json tool_calls = nlohmann::json::array();
       for (const auto& b : m.content) {
         if (b.type == ContentBlock::Type::Text) txt += b.text;
-        else if (b.type == ContentBlock::Type::Reasoning) reasoning += b.text;
+        else if (b.type == ContentBlock::Type::Reasoning) reasoning_txt += b.text;
         else if (b.type == ContentBlock::Type::ToolCall) {
           tool_calls.push_back({
               {"id", b.tool_call_id},
@@ -244,7 +242,7 @@ nlohmann::json ProviderRegistry::serializeOpenAiCompletionsBody(
       } else {
         am["content"] = txt;
       }
-      if (!reasoning.empty() && wire_opts.supports_reasoning_content) am["reasoning_content"] = reasoning;
+      if (!reasoning_txt.empty() && wire_opts.supports_reasoning_content) am["reasoning_content"] = reasoning_txt;
       if (!tool_calls.empty()) {
         has_tool_history = true;
         am["tool_calls"] = std::move(tool_calls);
@@ -308,22 +306,34 @@ nlohmann::json ProviderRegistry::serializeOpenAiCompletionsBody(
       {wire_opts.use_max_completion_tokens ? "max_completion_tokens" : "max_tokens", req.selection.max_tokens},
       {"messages", std::move(msgs)},
   };
-  // 对齐原版 pi-ai openai-completions.js：按路由 thinking_format 映射思考开关字段
-  const bool think_on =
-      !wire_reasoning_effort.empty() ||
-      (!req.selection.reasoning_effort.empty() && req.selection.reasoning_effort != "off");
+  // 对齐原版 pi-ai openai-completions.js：按统一 ReasoningWireSpec 与路由 thinking_format 映射思考字段
+  const bool think_on = (reasoning.mode == ReasoningWireSpec::Mode::Enable);
+  const bool think_off = (reasoning.mode == ReasoningWireSpec::Mode::Disable);
   if (wire_opts.thinking_format == "deepseek" || wire_opts.thinking_format == "zai") {
-    body["thinking"] = {{"type", think_on ? "enabled" : "disabled"}};
-  } else if (wire_opts.thinking_format == "qwen") {
-    body["enable_thinking"] = think_on;
-  } else if (wire_opts.thinking_format == "openrouter") {
-    if (!wire_reasoning_effort.empty()) {
-      body["reasoning"] = {{"effort", std::string(wire_reasoning_effort)}};
-    } else if (req.selection.reasoning_effort == "off") {
-      body["reasoning"] = {{"enabled", false}};
+    if (think_on || think_off) {
+      body["thinking"] = {{"type", think_on ? "enabled" : "disabled"}};
     }
-  } else if (!wire_reasoning_effort.empty()) {
-    body["reasoning_effort"] = std::string(wire_reasoning_effort);
+  } else if (wire_opts.thinking_format == "qwen") {
+    if (think_on || think_off) {
+      body["enable_thinking"] = think_on;
+    }
+  } else if (wire_opts.thinking_format == "qwen-chat-template") {
+    if (think_on || think_off) {
+      body["chat_template_kwargs"] = {{"enable_thinking", think_on}};
+    }
+  } else if (wire_opts.thinking_format == "openrouter") {
+    if (think_on) {
+      const std::string& eff = !reasoning.wire_effort.empty() ? reasoning.wire_effort : reasoning.canonical_effort;
+      if (!eff.empty()) body["reasoning"] = {{"effort", eff}};
+    } else if (think_off) {
+      if (!reasoning.wire_effort.empty()) {
+        body["reasoning"] = {{"effort", reasoning.wire_effort}};
+      } else {
+        body["reasoning"] = {{"enabled", false}};
+      }
+    }
+  } else if ((think_on || think_off) && !reasoning.wire_effort.empty()) {
+    body["reasoning_effort"] = reasoning.wire_effort;
   }
   if (req.selection.temperature.has_value()) {
     body["temperature"] = *req.selection.temperature;
@@ -348,9 +358,9 @@ nlohmann::json ProviderRegistry::serializeOpenAiCompletionsBody(
   return body;
 }
 
-nlohmann::json ProviderRegistry::serializeOpenAiResponsesBody(
+nlohmann::json serializeOpenAiResponsesBodyEx(
     const GenerateRequest& req,
-    std::string_view wire_reasoning_effort,
+    const ReasoningWireSpec& reasoning,
     const OpenAiWireOptions& wire_opts) {
   const auto transformed = transformMessagesForTarget(req, TargetProtocol::OpenAiResponses);
   std::string instructions = req.system_prompt;
@@ -494,9 +504,18 @@ nlohmann::json ProviderRegistry::serializeOpenAiResponsesBody(
   if (!instructions.empty()) {
     body["instructions"] = instructions;
   }
-  if (!wire_reasoning_effort.empty()) {
-    body["reasoning"] = {{"effort", std::string(wire_reasoning_effort)}};
-    body["include"] = nlohmann::json::array({"reasoning.encrypted_content"});
+  if (reasoning.mode == ReasoningWireSpec::Mode::Enable) {
+    const std::string& eff = !reasoning.wire_effort.empty() ? reasoning.wire_effort : reasoning.canonical_effort;
+    if (!eff.empty()) {
+      body["reasoning"] = {{"effort", eff}};
+      if (!eqAsciiIgnoreCase(eff, "none")) {
+        body["include"] = nlohmann::json::array({"reasoning.encrypted_content"});
+      }
+    }
+  } else if (reasoning.mode == ReasoningWireSpec::Mode::Disable) {
+    // off 档位未填自定义 wire 值时，按上游 Responses 规范默认下发 effort="none"
+    const std::string& eff = !reasoning.wire_effort.empty() ? reasoning.wire_effort : std::string{"none"};
+    body["reasoning"] = {{"effort", eff}};
   }
   if (req.selection.temperature.has_value()) {
     body["temperature"] = *req.selection.temperature;
@@ -514,6 +533,29 @@ nlohmann::json ProviderRegistry::serializeOpenAiResponsesBody(
     body["tools"] = std::move(tools);
   }
   return body;
+}
+
+}  // namespace detail
+
+nlohmann::json ProviderRegistry::serializeOpenAiCompletionsBody(
+    const GenerateRequest& req,
+    std::string_view wire_reasoning_effort,
+    const OpenAiWireOptions& wire_opts) {
+  return detail::serializeOpenAiCompletionsBodyEx(
+      req, detail::makeLegacyReasoningSpec(req.selection.reasoning_effort, wire_reasoning_effort,
+                                           wire_opts.can_disable_reasoning,
+                                           detail::isBooleanThinkingFormat(wire_opts.thinking_format)),
+      wire_opts);
+}
+
+nlohmann::json ProviderRegistry::serializeOpenAiResponsesBody(
+    const GenerateRequest& req,
+    std::string_view wire_reasoning_effort,
+    const OpenAiWireOptions& wire_opts) {
+  return detail::serializeOpenAiResponsesBodyEx(
+      req, detail::makeLegacyReasoningSpec(req.selection.reasoning_effort, wire_reasoning_effort,
+                                           wire_opts.can_disable_reasoning),
+      wire_opts);
 }
 
 void ProviderRegistry::parseOpenAiResponsesSseEvent(const net::SseEvent& ev,

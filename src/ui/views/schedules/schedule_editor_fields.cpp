@@ -43,19 +43,19 @@ std::string repeatDropdownValue(const ScheduleEditorDraft& draft) {
 
 std::wstring repeatDropdownLabel(std::string_view key, bool en) {
   if (key == "once") return en ? L"Once" : L"仅一次";
-  if (key == "minutely") return en ? L"Minutely" : L"按分钟";
-  if (key == "hourly") return en ? L"Hourly" : L"按小时";
+  if (key == "minutely") return en ? L"Every minute" : L"每分钟";
+  if (key == "hourly") return en ? L"Every hour" : L"每小时";
   if (key == "daily") return en ? L"Daily" : L"每天";
   if (key == "weekdays") return en ? L"Monday to Friday" : L"周一至周五";
   if (key == "weekly") return en ? L"Weekly" : L"每周";
   if (key == "monthly") return en ? L"Monthly" : L"每月";
-  return en ? L"Custom (Cron / RRULE)" : L"高级（Cron / RRULE）";
+  return en ? L"Custom" : L"自定义";
 }
 
 std::wstring targetKindLabel(std::string_view kind, bool en) {
-  if (kind == "new") return en ? L"New session each run" : L"每次新建会话";
+  if (kind == "new") return en ? L"New for every run" : L"每次新建";
   if (kind == "session") return en ? L"Existing session" : L"指定现有会话";
-  return en ? L"Dedicated session" : L"固定新会话";
+  return en ? L"Create and reuse" : L"新建并复用";
 }
 
 bool isCustomRuleEmbeddedTzRRule(std::string_view rule) {
@@ -91,9 +91,9 @@ void renderScheduleEditorFields(const std::shared_ptr<AppController>& ctrl,
     ctrl->requestRecompose();
   };
 
-  // 1) 任务名称（上限 120 字符）
+  // 1) 名称（上限 120 字符）
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(4.f), [&]() {
-    renderSectionHeading(ctrl->tr(L"任务名称", L"Name"));
+    renderSectionHeading(ctrl->tr(L"名称", L"Name"));
     el::ui::InputProps ni;
     ni.value = draft.title;
     ni.placeholder = ctrl->tr(L"例如：每日构建健康检查", L"e.g. Daily build health check");
@@ -105,9 +105,9 @@ void renderScheduleEditorFields(const std::shared_ptr<AppController>& ctrl,
     el::ui::Input(ni, el::Mod().fillMaxWidth());
   });
 
-  // 2) 执行指令（多行自适应）
+  // 2) 内容（多行自适应）
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(4.f), [&]() {
-    renderSectionHeading(ctrl->tr(L"执行指令", L"Instruction"));
+    renderSectionHeading(ctrl->tr(L"内容", L"Instruction"));
     el::ui::InputProps pi;
     pi.value = draft.prompt;
     pi.placeholder = ctrl->tr(L"描述到期后需要智能体执行的任务…", L"Describe what the agent should do…");
@@ -123,9 +123,9 @@ void renderScheduleEditorFields(const std::shared_ptr<AppController>& ctrl,
     el::ui::Input(pi, el::Mod().fillMaxWidth());
   });
 
-  // 3) 投递目标与工作区卡片
+  // 3) 运行位置（会话与工作区卡片）
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(4.f), [&]() {
-    renderSectionHeading(ctrl->tr(L"投递目标", L"Delivery target"));
+    renderSectionHeading(ctrl->tr(L"运行位置", L"Run location"));
     el::ui::Column(
         el::Mod()
             .fillMaxWidth()
@@ -135,11 +135,11 @@ void renderScheduleEditorFields(const std::shared_ptr<AppController>& ctrl,
         [&]() {
           std::vector<RuleSelectOption> tgt_opts = {
               {"new_once",
-               std::wstring(ctrl->tr(L"固定新会话", L"Dedicated session")),
+               std::wstring(ctrl->tr(L"新建并复用", L"Create and reuse")),
                std::wstring(ctrl->tr(L"首次触发时创建独立会话，后续持续复用",
                                      L"Creates one session on first run and reuses it"))},
               {"new",
-               std::wstring(ctrl->tr(L"每次新建会话", L"New session each run")),
+               std::wstring(ctrl->tr(L"每次新建", L"New for every run")),
                std::wstring(ctrl->tr(L"每次触发均在全新会话中运行，互不干扰",
                                      L"Starts a fresh session on every trigger"))},
               {"session",
@@ -149,7 +149,7 @@ void renderScheduleEditorFields(const std::shared_ptr<AppController>& ctrl,
           };
           renderRuleSelectRow(
               0x544754u, pal,
-              ctrl->tr(L"目标会话", L"Target"),
+              ctrl->tr(L"会话", L"Session"),
               targetKindLabel(draft.target_kind, en),
               draft.target_kind, tgt_opts, 320.f, read_only,
               [ctrl, mutateDraft](std::string next_kind) {
@@ -190,7 +190,7 @@ void renderScheduleEditorFields(const std::shared_ptr<AppController>& ctrl,
               }
               renderRuleSelectRow(
                   0x534553u, pal,
-                  ctrl->tr(L"会话", L"Session"),
+                  ctrl->tr(L"目标会话", L"Target session"),
                   cur_sess_label, draft.session_id, sess_opts, 320.f, read_only,
                   [mutateDraft](std::string sid) {
                     mutateDraft([sid = std::move(sid)](ScheduleEditorDraft& d) mutable { d.session_id = std::move(sid); });
@@ -223,7 +223,7 @@ void renderScheduleEditorFields(const std::shared_ptr<AppController>& ctrl,
               }
               renderRuleSelectRow(
                   0x575350u, pal,
-                  ctrl->tr(L"关联工作区", L"Workspace"),
+                  ctrl->tr(L"工作区", L"Workspace"),
                   cur_ws_label, draft.cwd, ws_opts, 320.f, read_only,
                   [mutateDraft](std::string cwd) {
                     mutateDraft([cwd = std::move(cwd)](ScheduleEditorDraft& d) mutable { d.cwd = std::move(cwd); });
@@ -235,9 +235,9 @@ void renderScheduleEditorFields(const std::shared_ptr<AppController>& ctrl,
     if (draft.target_kind == "new") {
       const int min_sec = ctrl->scheduleDeliveryLimits().new_session_interval_sec;
       const std::wstring lim_msg =
-          en ? (L"To prevent rapid session bursts, consecutive runs in new sessions are spaced at least " +
+          en ? (L"To prevent rapid session bursts, consecutive runs for New for every run are spaced at least " +
                 std::to_wstring(min_sec) + L" seconds apart.")
-             : (L"为避免频繁创建新会话，每次新建会话的最小触发间隔为 " +
+             : (L"为避免频繁创建新会话，每次新建的最小触发间隔为 " +
                 std::to_wstring(min_sec) + L" 秒。");
       renderScheduleText(lim_msg, 11.5f, 400, el::Tk::kColorTextPlaceholder,
                          el::Mod().fillMaxWidth().padding(4.f, 2.f, 4.f, 0.f), false);
@@ -305,12 +305,13 @@ void renderScheduleEditorFields(const std::shared_ptr<AppController>& ctrl,
           const auto row_label_mod = read_only ? el::Mod().opacity(0.55f) : el::Mod();
           el::ui::Key(0x465100u + static_cast<uint64_t>(draft.frequency), [&]() {
             if (draft.frequency == ScheduleFrequencyPreset::Once) {
+              // 拆分日期与时间两行，防止窄详情栏（360px）或大字号下单行横向挤压溢出
               renderCardDivider(pal);
               el::ui::Row(
                   el::Mod().fillMaxWidth().minSize(0.f, 44.f).padding(12.f, 6.f).gapSize(8.f)
                       .alignItems(el::Align::Center),
                   [&]() {
-                    renderScheduleText(ctrl->tr(L"触发时间", L"Trigger at"), 13.f, 400,
+                    renderScheduleText(ctrl->tr(L"日期", L"Date"), 13.f, 400,
                                        el::Tk::kColorTextPrimary, row_label_mod);
                     el::ui::Box(el::Mod().growWeight(1.f));
                     renderDatePickerChip(
@@ -321,6 +322,15 @@ void renderScheduleEditorFields(const std::shared_ptr<AppController>& ctrl,
                             d.retained_timing.reset();
                           });
                         });
+                  });
+              renderCardDivider(pal);
+              el::ui::Row(
+                  el::Mod().fillMaxWidth().minSize(0.f, 44.f).padding(12.f, 6.f).gapSize(8.f)
+                      .alignItems(el::Align::Center),
+                  [&]() {
+                    renderScheduleText(ctrl->tr(L"时间", L"Time"), 13.f, 400,
+                                       el::Tk::kColorTextPrimary, row_label_mod);
+                    el::ui::Box(el::Mod().growWeight(1.f));
                     renderClockPickerChip(
                         0x43504Bu, pal, draft.start_time, true, en, read_only,
                         [mutateDraft](std::string hms) {
@@ -491,11 +501,12 @@ void renderScheduleEditorFields(const std::shared_ptr<AppController>& ctrl,
             } else {
               renderCardDivider(pal);
               el::ui::Column(el::Mod().fillMaxWidth().padding(12.f, 8.f).gapSize(6.f), [&]() {
-                renderScheduleText(ctrl->tr(L"Cron 表达式或 RFC 5545 RRULE", L"5-field Cron or RFC 5545 RRULE"),
-                                   12.f, 400, el::Tk::kColorTextSecondary);
+                // 自定义标签与占位不暴露底层定时规则语法名称
+                renderScheduleText(ctrl->tr(L"自定义", L"Custom"),
+                                   12.f, 400, el::Tk::kColorTextSecondary, row_label_mod);
                 el::ui::InputProps ci;
                 ci.value = utf::utf8ToWide(draft.custom_rule);
-                ci.placeholder = L"0 9 * * 1-5";
+                ci.placeholder = ctrl->tr(L"输入自定义时间规则…", L"Enter custom schedule rule…");
                 ci.multiline = true;
                 ci.autosize = true;
                 ci.minLines = 2;
@@ -512,10 +523,12 @@ void renderScheduleEditorFields(const std::shared_ptr<AppController>& ctrl,
             }
           });
 
-          // 对齐原版：高级模式填写内置 TZID 的 DTSTART/RRULE 时隐藏外部时区选择器
+          // 高级模式为空或已内嵌 DTSTART/TZID 时隐藏外部时区选择器，避免清空规则时界面抖动
+          const bool custom_empty =
+              (draft.custom_rule.find_first_not_of(" \t\r\n") == std::string::npos);
           const bool hide_tz =
               (draft.frequency == ScheduleFrequencyPreset::Advanced &&
-               isCustomRuleEmbeddedTzRRule(draft.custom_rule));
+               (custom_empty || isCustomRuleEmbeddedTzRRule(draft.custom_rule)));
           if (!hide_tz) {
             renderCardDivider(pal);
             renderTimeZonePickerRow(

@@ -1,6 +1,7 @@
 #include "ui/model/ptc_projection.h"
 
 #include "base/utf.h"
+#include "compat/attachments.h"
 #include "ui/model/session_projector.h"
 
 #include <algorithm>
@@ -153,7 +154,7 @@ void summarizeSubCallArgs(const std::string& name,
       }
     }
   }
-  for (const char* k : {"pattern", "command", "description", "url", "query", "title", "name", "prompt", "tree", "task"}) {
+  for (const char* k : {"action", "pattern", "command", "description", "url", "query", "selector", "title", "name", "prompt", "tree", "task"}) {
     if (args.contains(k) && args[k].is_string()) {
       const std::string v = collapsePreviewUtf8(args[k].get_ref<const std::string&>(), 64);
       if (!v.empty()) {
@@ -165,12 +166,30 @@ void summarizeSubCallArgs(const std::string& name,
   if (!out_rel_file.empty()) out_summary = out_rel_file;
 }
 
+std::string jsonStrOrEmpty(const nlohmann::json& obj, const char* key) {
+  if (!obj.is_object()) return {};
+  if (auto it = obj.find(key); it != obj.end() && it->is_string()) return it->get<std::string>();
+  return {};
+}
+
+double jsonDoubleOr(const nlohmann::json& obj, const char* key, double def) {
+  if (!obj.is_object()) return def;
+  if (auto it = obj.find(key); it != obj.end() && it->is_number()) return it->get<double>();
+  return def;
+}
+
+bool jsonBoolOr(const nlohmann::json& obj, const char* key, bool def) {
+  if (!obj.is_object()) return def;
+  if (auto it = obj.find(key); it != obj.end() && it->is_boolean()) return it->get<bool>();
+  return def;
+}
+
 std::string formatTimelineMetaSummary(const nlohmann::json& meta) {
   if (!meta.is_object() || !meta.contains("timeline") || !meta["timeline"].is_object()) return {};
   const auto& tl = meta["timeline"];
-  const std::string title = tl.value("title", std::string{});
-  const double before = std::clamp(tl.value("before", 0.0), 0.0, 1.0);
-  const double after = std::clamp(tl.value("after", 0.0), 0.0, 1.0);
+  const std::string title = jsonStrOrEmpty(tl, "title");
+  const double before = std::clamp(jsonDoubleOr(tl, "before", 0.0), 0.0, 1.0);
+  const double after = std::clamp(jsonDoubleOr(tl, "after", 0.0), 0.0, 1.0);
   auto fmtPct = [](double v) -> std::string {
     const double p = std::min(v * 100.0, v < 1.0 ? 99.99 : 100.0);
     char buf[32]{};
@@ -195,11 +214,13 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
   if (!ev.data.is_object()) return false;
   if (ev.type != "tool/ptc-dispatch-start" && ev.type != "tool/ptc-dispatch") return false;
 
-  // 优先按 rootCallId 归属至顶层 run_code/cua_run_code，避免多层嵌套 PTC 子调用丢失
-  const std::string parent_id = ev.data.value("rootCallId", ev.data.value("parentCallId", std::string{}));
-  const std::string sub_id = ev.data.value("subCallId", std::string{});
-  const std::string name = ev.data.value("name", std::string{});
-  const nlohmann::json args = ev.data.value("arguments", nlohmann::json::object());
+  // 优先按非空 rootCallId 归属至顶层 run_code/cua_run_code，缺失或为空时回退 parentCallId
+  std::string parent_id = jsonStrOrEmpty(ev.data, "rootCallId");
+  if (parent_id.empty()) parent_id = jsonStrOrEmpty(ev.data, "parentCallId");
+  const std::string sub_id = jsonStrOrEmpty(ev.data, "subCallId");
+  const std::string name = jsonStrOrEmpty(ev.data, "name");
+  const nlohmann::json args =
+      ev.data.contains("arguments") ? ev.data["arguments"] : nlohmann::json::object();
   if (parent_id.empty() || sub_id.empty()) return true;
 
   if (ev.type == "tool/ptc-dispatch-start") {
@@ -210,7 +231,9 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
     e.running = true;
     std::string raw_args;
     try {
-      raw_args = args.is_string() ? args.get<std::string>() : args.dump(2);
+      raw_args = args.is_string()
+                     ? args.get<std::string>()
+                     : args.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
     } catch (...) {
     }
     e.args_utf8 = utf::capUtf8Prefix(raw_args, 4096);
@@ -225,15 +248,20 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
     return true;
   }
 
-  const bool is_err = ev.data.value("isError", false);
+  const bool is_err = jsonBoolOr(ev.data, "isError", false);
   std::string out_full;
   std::string res_preview;
-  if (ev.data.contains("content") && ev.data["content"].is_array() && !ev.data["content"].empty() &&
-      ev.data["content"][0].is_object() && ev.data["content"][0].contains("text") &&
-      ev.data["content"][0]["text"].is_string()) {
-    out_full = ev.data["content"][0]["text"].get<std::string>();
-    res_preview = collapsePreviewUtf8(out_full, 48);
-  } else if (ev.data.contains("output") && ev.data["output"].is_string()) {
+  if (ev.data.contains("content") && ev.data["content"].is_array()) {
+    for (const auto& blk : ev.data["content"]) {
+      if (!blk.is_object()) continue;
+      if (blk.contains("text") && blk["text"].is_string()) {
+        out_full = blk["text"].get<std::string>();
+        res_preview = collapsePreviewUtf8(out_full, 48);
+        break;
+      }
+    }
+  }
+  if (out_full.empty() && ev.data.contains("output") && ev.data["output"].is_string()) {
     out_full = ev.data["output"].get<std::string>();
     res_preview = collapsePreviewUtf8(out_full, 48);
   }
@@ -241,6 +269,40 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
   std::optional<nlohmann::json> meta_opt;
   if (ev.data.contains("meta") && ev.data["meta"].is_object()) {
     meta_opt = ev.data["meta"];
+  }
+  std::string card_type;
+  std::string img_att_id;
+  if (meta_opt.has_value()) {
+    if (auto it = meta_opt->find("cardType"); it != meta_opt->end() && it->is_string()) {
+      card_type = it->get<std::string>();
+    }
+    if (auto it = meta_opt->find("attachmentId"); it != meta_opt->end() && it->is_string()) {
+      img_att_id = it->get<std::string>();
+    }
+  }
+  if (img_att_id.empty() && ev.data.contains("content") && ev.data["content"].is_array()) {
+    for (const auto& blk : ev.data["content"]) {
+      if (!blk.is_object() || !blk.contains("type") || !blk["type"].is_string() ||
+          blk["type"].get<std::string>() != "image") {
+        continue;
+      }
+      // 优先读取规范 attachment.attachmentId / attachment.sha256，兼容顶层 attachmentId（绝不误将 inline base64 当附件 ID）
+      if (blk.contains("attachment") && blk["attachment"].is_object()) {
+        const auto& att = blk["attachment"];
+        if (att.contains("attachmentId") && att["attachmentId"].is_string()) {
+          img_att_id = att["attachmentId"].get<std::string>();
+        } else if (att.contains("sha256") && att["sha256"].is_string()) {
+          img_att_id = att["sha256"].get<std::string>();
+        }
+      }
+      if (img_att_id.empty() && blk.contains("attachmentId") && blk["attachmentId"].is_string()) {
+        img_att_id = blk["attachmentId"].get<std::string>();
+      }
+      if (!img_att_id.empty()) break;
+    }
+  }
+  if (!img_att_id.empty()) {
+    img_att_id = compat::canonicalAttachmentId(img_att_id);
   }
   const std::string tl_sum = meta_opt.has_value() ? formatTimelineMetaSummary(*meta_opt) : std::string{};
 
@@ -253,8 +315,10 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
       entry.is_error = is_err;
       if (!out_full.empty()) entry.output_utf8 = utf::capUtf8Prefix(out_full, 6144);
       if (meta_opt.has_value() && meta_opt->is_object() && !meta_opt->empty()) {
-        entry.tool_meta_json = meta_opt->dump();
+        entry.tool_meta_json = meta_opt->dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
       }
+      if (!card_type.empty()) entry.card_type = card_type;
+      if (!img_att_id.empty()) entry.image_attachment_id = img_att_id;
       if (!tl_sum.empty()) entry.summary = tl_sum;
       if (traj && entry.traj_idx != SIZE_MAX) {
         traj->settleSubToolCall(entry.traj_idx, ev.seq, ev.time_ms, is_err, out_full, res_preview);
@@ -267,11 +331,15 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
     summarizeSubCallArgs(name, args, workspace_utf8, e.summary, e.file_path);
     if (!tl_sum.empty()) e.summary = tl_sum;
     if (meta_opt.has_value() && meta_opt->is_object() && !meta_opt->empty()) {
-      e.tool_meta_json = meta_opt->dump();
+      e.tool_meta_json = meta_opt->dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     }
+    e.card_type = card_type;
+    e.image_attachment_id = img_att_id;
     std::string raw_args;
     try {
-      raw_args = args.is_string() ? args.get<std::string>() : args.dump(2);
+      raw_args = args.is_string()
+                     ? args.get<std::string>()
+                     : args.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
     } catch (...) {
     }
     e.args_utf8 = utf::capUtf8Prefix(raw_args, 4096);
@@ -294,9 +362,11 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
       todos.clear();
       for (const auto& td : m["todos"]) {
         if (!td.is_object()) continue;
+        std::string status = jsonStrOrEmpty(td, "status");
+        if (status.empty()) status = "pending";
         todos.push_back({
-            utf::utf8ToWide(td.value("content", std::string{})),
-            utf::utf8ToWide(td.value("status", std::string{"pending"})),
+            utf::utf8ToWide(jsonStrOrEmpty(td, "content")),
+            utf::utf8ToWide(status),
         });
       }
       latest_ptc_todos_ = todos;
@@ -310,14 +380,20 @@ void PtcSubCallAggregator::settleParent(const std::string& root_call_id) {
   auto it = by_parent_.find(root_call_id);
   if (it == by_parent_.end()) return;
   for (auto& sc : it->second) {
-    sc.running = false;
+    if (sc.running) {
+      sc.running = false;
+      sc.interrupted = true;
+    }
   }
 }
 
 void PtcSubCallAggregator::settleAllRunning() {
   for (auto& [_, vec] : by_parent_) {
     for (auto& sc : vec) {
-      sc.running = false;
+      if (sc.running) {
+        sc.running = false;
+        sc.interrupted = true;
+      }
     }
   }
 }
@@ -346,8 +422,8 @@ void PtcSubCallAggregator::attachToRunCodeItem(const std::string& call_id,
     if (!raw_args.empty()) parsed = nlohmann::json::parse(raw_args);
   } catch (...) {
   }
-  const std::string code = parsed.is_object() ? parsed.value("code", std::string{}) : std::string{};
-  const std::string desc = parsed.is_object() ? parsed.value("description", std::string{}) : std::string{};
+  const std::string code = jsonStrOrEmpty(parsed, "code");
+  const std::string desc = jsonStrOrEmpty(parsed, "description");
 
   item.title = english ? L"Run program" : L"执行程序";
   item.tool_variant = ToolVariant::Code;
@@ -382,7 +458,10 @@ void PtcSubCallAggregator::attachToRunCodeItem(const std::string& call_id,
             sc.output_utf8,
             sc.running,
             sc.is_error,
+            sc.interrupted,
             sc.tool_meta_json,
+            sc.image_attachment_id,
+            sc.card_type,
         });
       }
     }

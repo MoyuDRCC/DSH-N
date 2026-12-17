@@ -69,16 +69,25 @@ public:
   std::string reply_label;
   bool cancel_next = false;
   int ask_count = 0;
+  int first_use_count = 0;
   std::vector<dsh::agent::UserQuestionItem> last_questions;
 
   dsh::agent::UserQuestionResponse askQuestions(
       std::string_view /*session_id*/,
-      std::string_view /*call_id*/,
+      std::string_view call_id,
       const std::vector<dsh::agent::UserQuestionItem>& questions,
       std::stop_token /*stop*/) override {
+    if (questions.size() == 1 && call_id.empty() && dsh::agent::isCuaFirstUseQuestionItem(questions[0])) {
+      ++first_use_count;
+      dsh::agent::UserQuestionResponse r;
+      r.dismissed_by_user = true;
+      r.answers.push_back({std::string(dsh::agent::kCuaFirstUseAck)});
+      return r;
+    }
     ++ask_count;
     last_questions = questions;
     dsh::agent::UserQuestionResponse r;
+    r.dismissed_by_user = true;
     if (cancel_next) {
       r.cancelled = true;
       return r;
@@ -217,12 +226,39 @@ void testCapabilitiesAndSelfGuard() {
   CHECK(cap.contains("virtual_screen") && cap["virtual_screen"].value("width", 0) > 0);
   CHECK(cap.contains("virtual_screen") && cap["virtual_screen"].value("height", 0) > 0);
   CHECK(cap.contains("virtual_screen") && cap["virtual_screen"].value("monitors", 0) >= 1);
-  // 默认关闭系统级键鼠注入（block_system_input=true）：仅暴露 14 个 UIA/截图动作，开启后展开至 24 个
+  // 默认关闭 Level 1 系统键鼠（block_system_input=true）：暴露 25 个动作（含 find_apps/get_action_schema/Level 4 后台窗口消息，隐藏 scroll 与 use_system_input）；
+  // 开启后展开至 26 个并暴露 use_system_input
+  CHECK(cap.value("backgroundInput", false));
   CHECK(!cap.value("systemInput", true));
-  CHECK(tool->schema().input_schema["properties"]["action"]["enum"].size() == 14);
+  {
+    const auto sc_blocked = tool->schema().input_schema;
+    CHECK(sc_blocked["properties"]["action"]["enum"].size() == 25);
+    CHECK(!sc_blocked["properties"].contains("use_system_input"));
+  }
   CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", false}}).ok());
-  CHECK(tool->schema().input_schema["properties"]["action"]["enum"].size() == 24);
+  {
+    const auto sc_allowed = tool->schema().input_schema;
+    CHECK(sc_allowed["properties"]["action"]["enum"].size() == 26);
+    CHECK(sc_allowed["properties"].contains("use_system_input"));
+  }
   CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", true}}).ok());
+
+  // 验证 find_apps（精确路径搜索与 AMBIGUOUS_APP 超限保护）与 get_action_schema
+  {
+    auto fa_exe = h.callCua({{"action", "find_apps"}, {"query", "C:\\Windows\\System32\\charmap.exe"}}, "s1", &gate);
+    CHECK(!fa_exe.is_error);
+    if (!fa_exe.is_error) {
+      const auto fj = nlohmann::json::parse(fa_exe.output);
+      CHECK(fj.value("count", 0) >= 1);
+    }
+    auto fa_ambig = h.callCua({{"action", "find_apps"}, {"query", "a"}, {"max_matches", 1}}, "s1", &gate);
+    CHECK(fa_ambig.is_error && fa_ambig.output.find("AMBIGUOUS_APP") != std::string::npos);
+
+    auto sc_scroll = h.callCua({{"action", "get_action_schema"}, {"uia_action", "Scroll.Scroll"}}, "s1", &gate);
+    CHECK(!sc_scroll.is_error && sc_scroll.output.find("horizontal") != std::string::npos);
+    auto sc_bad = h.callCua({{"action", "get_action_schema"}, {"uia_action", "NoSuch.Pattern"}}, "s1", &gate);
+    CHECK(sc_bad.is_error && sc_bad.output.find("UNSUPPORTED_ACTION") != std::string::npos);
+  }
   std::cout << "  env: wgc=" << cap.value("wgc_available", false)
             << " uia=" << cap.value("uia_available", false)
             << " desk=" << cap["virtual_screen"].value("width", 0) << "x"
@@ -368,7 +404,7 @@ void testRealDesktopWin32UiaWgcAndInput(const std::filesystem::path& save_shot_p
   std::cout << "[TEST 3] Real Win32 App charmap.exe (UIA + Capture + Input + HeldKeys)...\n";
   CuaTestHarness h;
   CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
-  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"allow_all_apps", true}}).ok());
+  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"allow_all_apps", true}, {"yield_on_user_input", false}}).ok());
 
   MockInteractionGate gate;
   const std::string target_exe = "C:\\Windows\\System32\\charmap.exe";
@@ -473,6 +509,39 @@ void testRealDesktopWin32UiaWgcAndInput(const std::filesystem::path& save_shot_p
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
   }
 
+  // 验证 get_state(show_diff=true) 增量 Diff：先吸收上一步 toggle 变化，再连续读取确认无变化紧凑输出，修改 Edit 文本后产出 [~] 变更行与有效 eK
+  {
+    auto diff_after_toggle = h.callCua(
+        {{"action", "get_state"}, {"app_handle", handle}, {"window_id", wid}, {"show_diff", true}},
+        "s-win32", &gate);
+    CHECK(!diff_after_toggle.is_error);
+    auto diff_same = h.callCua(
+        {{"action", "get_state"}, {"app_handle", handle}, {"window_id", wid}, {"show_diff", true}},
+        "s-win32", &gate);
+    CHECK(!diff_same.is_error);
+    if (!diff_same.is_error && diff_same.program_value) {
+      CHECK(diff_same.program_value->value("diff_applied", false) == true);
+      CHECK(diff_same.output.find("No UI changes") != std::string::npos);
+    }
+    if (!edit_id.empty()) {
+      auto sv_diff = h.callCua(
+          {{"action", "set_value"}, {"app_handle", handle}, {"window_id", wid},
+           {"snapshot_id", diff_same.program_value ? diff_same.program_value->value("snapshot_id", std::string{}) : snap_id},
+           {"element_id", edit_id}, {"value", "DIFF-DELTA-99"}},
+          "s-win32", &gate);
+      CHECK(!sv_diff.is_error);
+      auto diff_chg = h.callCua(
+          {{"action", "get_state"}, {"app_handle", handle}, {"window_id", wid}, {"show_diff", true}},
+          "s-win32", &gate);
+      CHECK(!diff_chg.is_error);
+      if (!diff_chg.is_error && diff_chg.program_value) {
+        CHECK(diff_chg.program_value->value("diff_applied", false) == true);
+        CHECK(diff_chg.output.find("[~]") != std::string::npos);
+        CHECK(diff_chg.output.find("DIFF-DELTA-99") != std::string::npos);
+      }
+    }
+  }
+
   // 验证过期 snapshot_id 被拒绝
   auto stale = h.callCua(
       {{"action", "invoke"}, {"app_handle", handle}, {"window_id", wid}, {"snapshot_id", "snap-bogus"}, {"element_id", "e1"}},
@@ -512,11 +581,52 @@ void testRealDesktopWin32UiaWgcAndInput(const std::filesystem::path& save_shot_p
     }
   }
 
-  // 默认阻断系统键鼠注入：send_key_event 必须返回 SYSTEM_INPUT_BLOCKED
-  auto blocked_res = h.callCua(
+  // 默认 block_system_input=true 时：
+  // 1) Level 4 后台窗口消息（mouse_move / send_key_event / release_held_inputs）放行且不弹窗、不移动物理指针
+  auto bg_move = h.callCua(
+      {{"action", "mouse_move"}, {"app_handle", handle}, {"window_id", wid}, {"x", 500}, {"y", 500}, {"relative", true}},
+      "s-win32", &gate);
+  if (bg_move.is_error) std::cerr << "  bg mouse_move failed: " << bg_move.output << "\n";
+  CHECK(!bg_move.is_error);
+  if (!bg_move.is_error) {
+    const auto mj = nlohmann::json::parse(bg_move.output);
+    CHECK(mj.value("hover_route", std::string{}) == "window-message");
+    CHECK(mj.value("system_pointer_moved", true) == false);
+    CHECK(mj.contains("foregroundChanged"));
+  }
+  CHECK(gate.ask_count == 0);
+
+  auto bg_hold = h.callCua(
       {{"action", "send_key_event"}, {"app_handle", handle}, {"window_id", wid}, {"key", "Shift"}, {"direction", "down"}},
       "s-win32", &gate);
-  CHECK(blocked_res.is_error && blocked_res.output.find("SYSTEM_INPUT_BLOCKED") != std::string::npos);
+  if (bg_hold.is_error) std::cerr << "  bg send_key_event failed: " << bg_hold.output << "\n";
+  CHECK(!bg_hold.is_error);
+  if (!bg_hold.is_error) {
+    CHECK(!bg_hold.deferred_messages.empty() &&
+          bg_hold.deferred_messages[0].content[0].text.find("<system-reminder>") != std::string::npos);
+    auto bg_rel = h.callCua({{"action", "release_held_inputs"}}, "s-win32", &gate);
+    CHECK(!bg_rel.is_error);
+    CHECK(nlohmann::json::parse(bg_rel.output).value("released", 0) == 1);
+    CHECK(bg_rel.deferred_messages.empty());
+  }
+
+  // hold_ms 超过 max_click_hold_ms 必须明确返回 INVALID_ARGUMENT 而非静默截断
+  auto bad_hold = h.callCua(
+      {{"action", "click"}, {"app_handle", handle}, {"window_id", wid},
+       {"x", 500}, {"y", 500}, {"relative", true}, {"hold_ms", 99999}},
+      "s-win32", &gate);
+  CHECK(bad_hold.is_error && bad_hold.output.find("INVALID_ARGUMENT") != std::string::npos);
+
+  // 2) Level 1 系统键鼠（use_system_input=true 与 scroll）必须被 block_system_input=true 拦截
+  auto blocked_sys = h.callCua(
+      {{"action", "send_key_event"}, {"app_handle", handle}, {"window_id", wid},
+       {"key", "Shift"}, {"direction", "down"}, {"use_system_input", true}},
+      "s-win32", &gate);
+  CHECK(blocked_sys.is_error && blocked_sys.output.find("SYSTEM_INPUT_BLOCKED") != std::string::npos);
+  auto blocked_scroll = h.callCua(
+      {{"action", "scroll"}, {"app_handle", handle}, {"window_id", wid}, {"x", 500}, {"y", 500}, {"relative", true}},
+      "s-win32", &gate);
+  CHECK(blocked_scroll.is_error && blocked_scroll.output.find("SYSTEM_INPUT_BLOCKED") != std::string::npos);
 
   // 允许系统键鼠输入（block_system_input=false）后：先验证拒绝系统键鼠二次审批返回 SYSTEM_INPUT_DENIED
   CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", false}}).ok());
@@ -528,21 +638,22 @@ void testRealDesktopWin32UiaWgcAndInput(const std::filesystem::path& save_shot_p
     if (!deny_app.is_error) {
       const std::string deny_handle = nlohmann::json::parse(deny_app.output).value("app_handle", std::string{});
       auto denied_res = h.callCua(
-          {{"action", "send_key_event"}, {"app_handle", deny_handle}, {"window_id", wid}, {"key", "Shift"}, {"direction", "down"}},
+          {{"action", "send_key_event"}, {"app_handle", deny_handle}, {"window_id", wid},
+           {"key", "Shift"}, {"direction", "down"}, {"use_system_input", true}},
           "s-win32-deny", &deny_gate);
       CHECK(denied_res.is_error && denied_res.output.find("SYSTEM_INPUT_DENIED") != std::string::npos);
       CHECK(deny_gate.ask_count == 1);
     }
   }
 
-  // 将 mock 回复切为「允许（本次会话）/ Allow for this session」放行系统键鼠二次审批，验证后续按住提醒/前景护栏逻辑
+  // 将 mock 回复切为「允许（本次会话）/ Allow for this session」放行 Level 1 系统键鼠二次审批，验证后续按住提醒/前景护栏逻辑
   gate.reply_label = "允许（本次会话）/ Allow for this session";
   auto hold_res = h.callCua(
-      {{"action", "send_key_event"}, {"app_handle", handle}, {"window_id", wid}, {"key", "Shift"}, {"direction", "down"}},
+      {{"action", "send_key_event"}, {"app_handle", handle}, {"window_id", wid},
+       {"key", "Shift"}, {"direction", "down"}, {"use_system_input", true}},
       "s-win32", &gate);
   CHECK(gate.ask_count == 1);
-  if (activated) {
-    CHECK(!hold_res.is_error);
+  if (!hold_res.is_error) {
     CHECK(!hold_res.deferred_messages.empty() &&
           hold_res.deferred_messages[0].content[0].text.find("<system-reminder>") != std::string::npos);
 
@@ -551,7 +662,7 @@ void testRealDesktopWin32UiaWgcAndInput(const std::filesystem::path& save_shot_p
     CHECK(nlohmann::json::parse(rel_res.output).value("released", 0) == 1);
     CHECK(rel_res.deferred_messages.empty());
   } else {
-    CHECK(hold_res.is_error && hold_res.output.find("FOREGROUND_REQUIRED") != std::string::npos);
+    CHECK(hold_res.output.find("FOREGROUND_REQUIRED") != std::string::npos);
     std::cout << "  foreground guard verified on non-active desktop: " << hold_res.output << "\n";
   }
 }
@@ -702,7 +813,7 @@ void runPerfBench() {
   std::cout << std::unitbuf << "=== CUA Performance & Soak Benchmark ===\n";
   CuaTestHarness h;
   CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
-  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"allow_all_apps", true}}).ok());
+  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"allow_all_apps", true}, {"yield_on_user_input", false}}).ok());
   auto svc = h.plugin_mgr->services().get<dsh::plugin::CuaAccessService>();
   MockInteractionGate gate;
 

@@ -93,7 +93,8 @@ std::string folderOfPath(std::string_view path) {
 
 template <typename Fn>
 void forEachScannedItem(const proto::McpImportAllScan& scan, Fn&& fn) {
-  const std::array<const proto::McpImportSourceScan*, 2> sources{&scan.codex, &scan.claude_code};
+  const std::array<const proto::McpImportSourceScan*, 4> sources{
+      &scan.codex, &scan.claude_code, &scan.kimi_code, &scan.zcode};
   for (const proto::McpImportSourceScan* s : sources) {
     if (s->state == proto::McpImportFileState::Read) {
       for (const auto& item : s->items) fn(item);
@@ -172,11 +173,12 @@ std::vector<ServerGroup> groupSourceItems(const proto::McpImportSourceScan& sour
 
 proto::McpImportSource resolveShownSource(const McpImportModalState& st) noexcept {
   if (st.active_tab.has_value()) return *st.active_tab;
-  if (st.scan.codex.state == proto::McpImportFileState::Read && !st.scan.codex.items.empty()) {
-    return proto::McpImportSource::Codex;
-  }
-  if (st.scan.claude_code.state == proto::McpImportFileState::Read && !st.scan.claude_code.items.empty()) {
-    return proto::McpImportSource::ClaudeCode;
+  const std::array<const proto::McpImportSourceScan*, 4> sources{
+      &st.scan.codex, &st.scan.claude_code, &st.scan.kimi_code, &st.scan.zcode};
+  for (const auto* s : sources) {
+    if (s->state == proto::McpImportFileState::Read && !s->items.empty()) {
+      return s->source;
+    }
   }
   return proto::McpImportSource::Codex;
 }
@@ -208,7 +210,7 @@ std::wstring formatBlockReason(const proto::McpImportBlock& block, bool en) {
   if (block.kind == "template") return en ? L"It contains a ${…} expression that DSH can’t keep." : L"含有 DSH 无法保留的 ${…} 表达式";
   if (block.kind == "directory") return en ? L"Its project folder no longer exists." : L"所属的项目目录已不存在";
   if (block.kind == "transport") return en ? (L"The " + detail + L" connection type isn’t supported.") : (L"不支持 " + detail + L" 连接方式");
-  if (block.kind == "environment") return en ? (L"It runs in the Codex environment " + detail + L", not on this computer.") : (L"在 Codex 环境 " + detail + L" 中运行，不在这台电脑上");
+  if (block.kind == "environment") return en ? (L"It runs in the environment " + detail + L", not directly on this computer.") : (L"在环境 " + detail + L" 中运行，而不是直接在这台电脑上运行");
   if (block.kind == "entry") return en ? (L"The " + detail + L" setting is missing or can’t be used.") : (L"配置项 " + detail + L" 缺失或无法使用");
   if (block.kind == "name-taken") return en ? (L"Its name conflicts with the existing server “" + detail + L"”.") : (L"名称与已有的服务器“" + detail + L"”冲突");
   if (block.kind == "draft") {
@@ -370,7 +372,7 @@ void startImportAsync(const std::shared_ptr<McpImportModalState>& st, const std:
         // 三态结算：① 全 Skipped 自动重扫置顶告警；② 全 Imported 静默关闭；③ 混合/含失败切 Done 聚焦完成
         if (all_skipped) { startScanAsync(s, c, weak_conn.lock(), true, importing_cb); c->requestRecompose(); return; }
         syncImportingState(*s, false, importing_cb);
-        if (all_imported) { ++s->req_gen; if (close_cb) close_cb(); c->requestRecompose(); return; }
+        if (all_imported) { if (close_cb) close_cb(); c->requestRecompose(); return; }
         s->results = std::move(outcomes);
         s->phase = ImportModalPhase::Done;
         s->need_focus_done = true;
@@ -423,7 +425,7 @@ el::NodeRef renderModalButton(const DshPalette& pal, ModalBtnVariant variant, st
       [&]() {
         if (leading) leading();
         renderModalText(label, is_ghost_sm ? 12.f : 14.f, is_ghost_sm ? 18.f : 20.f,
-                        is_primary ? 500 : 400, is_primary ? el::Tk::kColorBgPage : el::Tk::kColorTextPrimary, {}, true);
+                        is_primary ? 500 : 400, is_primary ? primaryButtonFgToken() : el::Tk::kColorTextPrimary, {}, true);
       });
 }
 
@@ -459,7 +461,7 @@ void renderServerCheckbox(const DshPalette& pal, std::wstring_view name_w, bool 
           }
         };
         el::ui::PaintBox(pb, el::Mod().fixedWidth(16.f).fixedHeight(16.f).margin(el::Edges{0.f, 2.f, 0.f, 0.f}));
-        renderModalText(name_w, 14.f, 20.f, 500, el::Tk::kColorTextPrimary, el::Mod().growWeight(1.f));
+        renderModalText(name_w, 14.f, 20.f, 500, el::Tk::kColorTextPrimary, el::Mod().growWeight(1.f), true);
       });
 }
 
@@ -475,7 +477,8 @@ void renderRowTagBadge(const DshPalette& pal, const RowTag& tag, bool panel_hidd
     f.size = 11.f; f.lineHeight = 17.f; f.weight = 500;
     el::EmitSpec btn;
     btn.kind = el::ComponentKind::Button; btn.layout = el::LayoutKind::Stack;
-    btn.hitTestable = true; btn.focusable = !panel_hidden;
+    // 外层 renderDshRichTooltip(open_on_click=true) 已提供可聚焦容器，内层不再重复注册 Tab 停靠点
+    btn.hitTestable = true; btn.focusable = false;
 
     el::Emit(btn, el::Mod().radius(999.f).cursorShape(el::CursorShape::Hand), [&]() {
       el::ui::PaintBoxProps pb;
@@ -640,8 +643,7 @@ RiskConfirmModalProps buildRiskConfirmProps(const std::shared_ptr<AppController>
       single_cmd ? ctrl->tr(L"我了解这个命令会以我的权限运行", L"I understand this command runs with my permissions")
                  : ctrl->tr(L"我了解这些命令会以我的权限运行", L"I understand these commands run with my permissions"));
   props.cancel_label = std::wstring(ctrl->tr(L"取消", L"Cancel"));
-  props.confirm_label = en ? (L"Import " + std::to_wstring(view.picks.size()))
-                           : (L"导入 " + std::to_wstring(view.picks.size()) + L" 个");
+  props.confirm_label = std::wstring(ctrl->tr(L"导入", L"Import"));
   props.on_cancel = [st, ctrl]() {
     st->risk_open = false;
     syncRiskOpenToController(ctrl, st, false);
@@ -691,12 +693,15 @@ void renderMcpImportModal(const std::shared_ptr<AppController>& ctrl,
     const proto::McpImportSource shown = resolveShownSource(*st);
     const bool importing = st->importing;
     const bool has_importable = !view.importable.empty();
+    const float win_w = el::currentWindow() ? el::currentWindow()->size().w : 1440.f;
     const float win_h = el::currentWindow() ? el::currentWindow()->size().h : 900.f;
-    const float panel_max_h = std::min(388.f, win_h * 0.5f);
+    const float dialog_w = std::min(540.f, std::max(360.f, win_w - 48.f));
+    const float max_body_h = std::max(160.f, std::min(800.f, win_h * 0.85f) - 124.f);
+    // 扣除说明文案、报错横幅与来源标签栏高度，避免短窗口下出现内外双层滚动条
+    const float panel_max_h = std::max(140.f, std::min(388.f, max_body_h - 132.f));
 
     auto requestClose = [st, ctrl, on_close, open]() {
       if (!open || st->importing) return;
-      ++st->req_gen;
       st->risk_open = false;
       syncRiskOpenToController(ctrl, st, false);
       if (on_close) on_close();
@@ -704,8 +709,8 @@ void renderMcpImportModal(const std::shared_ptr<AppController>& ctrl,
 
     el::ui::DialogProps dp;
     dp.title = ctrl->tr(L"导入 MCP 服务器", L"Import MCP servers");
-    dp.width = 480.f;
-    dp.maxBodyHeight = std::max(140.f, std::min(800.f, win_h * 0.85f) - 124.f);
+    dp.width = dialog_w;
+    dp.maxBodyHeight = max_body_h;
     dp.titleWeight = 500;
     dp.closeOnEsc = true;
     dp.beforeClose = [st]() { return !st->importing; };
@@ -713,6 +718,12 @@ void renderMcpImportModal(const std::shared_ptr<AppController>& ctrl,
     dp.closeOnClickModal = !importing;
     dp.autoFocus = true;
     dp.onClose = requestClose;
+    // 退场动效完全卸载后再清空扫描快照与选中集，并通过 req_gen 代次守卫防止快速重开后过期 onClosed 误清活跃会话
+    dp.onClosed = [st, close_gen = st->req_gen]() {
+      if (st->req_gen != close_gen) return;
+      st->scan = {};
+      st->resetSession();
+    };
 
     el::ui::Dialog(
         dp,
@@ -765,24 +776,35 @@ void renderMcpImportModal(const std::shared_ptr<AppController>& ctrl,
                                     13.f, 18.f, 400, el::Tk::kColorDanger, el::Mod().fillMaxWidth());
                   }
 
-                  const std::vector<SegmentedSliderItem> tab_items = {{"codex", L"Codex", false}, {"claude-code", L"Claude Code", false}};
-                  const std::string_view active_key = (shown == proto::McpImportSource::Codex) ? "codex" : "claude-code";
+                  static const std::vector<SegmentedSliderItem> tab_items = {
+                      {"codex", L"Codex", false},
+                      {"claude-code", L"Claude Code", false},
+                      {"kimi-code", L"Kimi Code", false},
+                      {"zcode", L"ZCode", false},
+                  };
+                  const std::string_view active_key = proto::mcpImportSourceName(shown);
+                  // 使 4 来源分段滑块贴齐弹窗内容区全宽，消除右侧视觉留白
+                  const float slider_w = std::max(280.f, dialog_w - 48.f);
                   el::ui::Row(el::Mod().fillMaxWidth(), [&]() {
                     renderDshSegmentedSlider(
                         SegmentedSliderPreset::Control, tab_items, active_key, pal,
                         [st, ctrl, open](const std::string& next_key) {
                           if (!open || st->importing) return;
-                          st->active_tab = (next_key == "claude-code") ? proto::McpImportSource::ClaudeCode
-                                                                       : proto::McpImportSource::Codex;
+                          if (next_key == "claude-code") st->active_tab = proto::McpImportSource::ClaudeCode;
+                          else if (next_key == "kimi-code") st->active_tab = proto::McpImportSource::KimiCode;
+                          else if (next_key == "zcode") st->active_tab = proto::McpImportSource::ZCode;
+                          else st->active_tab = proto::McpImportSource::Codex;
                           ctrl->requestRecompose();
                         },
-                        0.f, importing);
+                        slider_w, importing);
                   });
 
-                  // 同格叠放 Codex / Claude Code 两面板，切换来源时锁定最大高度杜绝弹窗跳动
+                  // 同格叠放 4 个来源面板，切换来源时锁定最大高度杜绝弹窗跳动
                   el::ui::Stack(el::Mod().fillMaxWidth(), [&]() {
                     renderSourcePanel(st->scan.codex, shown != proto::McpImportSource::Codex, open, st, ctrl, view, pal, panel_max_h);
                     renderSourcePanel(st->scan.claude_code, shown != proto::McpImportSource::ClaudeCode, open, st, ctrl, view, pal, panel_max_h);
+                    renderSourcePanel(st->scan.kimi_code, shown != proto::McpImportSource::KimiCode, open, st, ctrl, view, pal, panel_max_h);
+                    renderSourcePanel(st->scan.zcode, shown != proto::McpImportSource::ZCode, open, st, ctrl, view, pal, panel_max_h);
                   });
                 });
               });
@@ -795,7 +817,14 @@ void renderMcpImportModal(const std::shared_ptr<AppController>& ctrl,
         },
         open,
         [&]() {
-          el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+          el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+            if (st->phase == ImportModalPhase::Preview && has_importable) {
+              const std::wstring picked_lbl =
+                  en ? (std::to_wstring(view.picks.size()) + L" selected")
+                     : (L"已选 " + std::to_wstring(view.picks.size()) + L" 个");
+              renderModalText(picked_lbl, 13.f, 20.f, 400, el::Tk::kColorTextSecondary, {}, true);
+            }
+            el::ui::Box(el::Mod().growWeight(1.f));
             if (st->phase == ImportModalPhase::Scanning) {
               (void)renderModalButton(pal, ModalBtnVariant::Outline, ctrl->tr(L"取消", L"Cancel"), false, requestClose);
             } else if (st->phase == ImportModalPhase::Failed || (st->phase == ImportModalPhase::Preview && !has_importable)) {
@@ -804,8 +833,7 @@ void renderMcpImportModal(const std::shared_ptr<AppController>& ctrl,
               (void)renderModalButton(pal, ModalBtnVariant::Outline, ctrl->tr(L"取消", L"Cancel"), importing, requestClose);
               const std::wstring btn_lbl =
                   importing ? std::wstring(ctrl->tr(L"正在导入…", L"Importing…"))
-                            : (en ? (L"Import " + std::to_wstring(view.picks.size()))
-                                  : (L"导入 " + std::to_wstring(view.picks.size()) + L" 个"));
+                            : std::wstring(ctrl->tr(L"导入", L"Import"));
               el::Slot spinner_slot;
               if (importing) {
                 spinner_slot = [col = pal.btn_primary_fg]() { renderStateDot(SessionDotState::Ongoing, col, 14.f); };

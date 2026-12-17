@@ -89,7 +89,7 @@ public:
 
 struct TestHarness {
   TempDir tmp;
-  dsh::ThreadPool pool{2};
+  dsh::ThreadPool pool{4};
   std::shared_ptr<dsh::EventBus> bus = std::make_shared<dsh::EventBus>();
   std::shared_ptr<dsh::net::IHttpTransport> http = dsh::net::createDefaultHttpTransport();
   std::shared_ptr<dsh::compat::SessionStore> session_store;
@@ -208,6 +208,8 @@ void testLifecycleTopologyAndKvCacheOrder() {
 void testAutoReviewAndMonotonicApproval() {
   TestHarness h;
   dsh::compat::NativeUiConfig cfg;
+  // 单元测试禁用远端市场外网拉取，避免后台 HTTPS 请求抢占线程池导致异步标题测试抖动
+  cfg.plugins["plugin-market"].config = {{"indexes", nlohmann::json::array()}};
   dsh::plugin::registerHeadlessBuiltinPlugins(*h.plugin_mgr, cfg);
   h.plugin_mgr->startAll();
   CHECK(h.plugin_mgr->setPluginEnabled("auto-review", true).ok());
@@ -267,6 +269,8 @@ void testAutoReviewAndMonotonicApproval() {
 void testWorktreeSessionIsolation() {
   TestHarness h;
   dsh::compat::NativeUiConfig cfg;
+  // 单元测试禁用远端市场外网拉取，避免后台 HTTPS 请求抢占线程池导致异步标题测试抖动
+  cfg.plugins["plugin-market"].config = {{"indexes", nlohmann::json::array()}};
   dsh::plugin::registerHeadlessBuiltinPlugins(*h.plugin_mgr, cfg);
   h.plugin_mgr->startAll();
   CHECK(h.plugin_mgr->setPluginEnabled("worktree", true).ok());
@@ -329,6 +333,8 @@ void testWorktreeSessionIsolation() {
 void testAllRemainingPluginsAndBundleLoader() {
   TestHarness h;
   dsh::compat::NativeUiConfig cfg;
+  // 单元测试禁用远端市场外网拉取，避免后台 HTTPS 请求抢占线程池导致异步标题测试抖动
+  cfg.plugins["plugin-market"].config = {{"indexes", nlohmann::json::array()}};
   dsh::plugin::registerHeadlessBuiltinPlugins(*h.plugin_mgr, cfg);
   h.plugin_mgr->startAll();
 
@@ -432,7 +438,7 @@ void testAllRemainingPluginsAndBundleLoader() {
   CHECK(loop->runPendingTurns().ok());
 
   std::string updated_title;
-  for (int attempt = 0; attempt < 25; ++attempt) {
+  for (int attempt = 0; attempt < 75; ++attempt) {
     updated_title = dsh::agent::extractSessionTitle(loop->eventsSnapshot(), 80);
     if (updated_title.find("Refactor C++ PluginManager") != std::string::npos) break;
     std::this_thread::sleep_for(std::chrono::milliseconds(20));

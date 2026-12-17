@@ -44,15 +44,30 @@ bool isPluginFieldOverridden(const plugin::PluginRuntimeInfo& p, std::string_vie
 }
 
 std::string pluginCfgStr(const plugin::PluginRuntimeInfo& p, const char* key, std::string_view def) {
-  return p.current_config.is_object() ? p.current_config.value(key, std::string(def)) : std::string(def);
+  if (p.current_config.is_object()) {
+    if (auto it = p.current_config.find(key); it != p.current_config.end() && it->is_string()) {
+      return it->get<std::string>();
+    }
+  }
+  return std::string(def);
 }
 
 int64_t pluginCfgInt(const plugin::PluginRuntimeInfo& p, const char* key, int64_t def) {
-  return p.current_config.is_object() ? p.current_config.value(key, def) : def;
+  if (p.current_config.is_object()) {
+    if (auto it = p.current_config.find(key); it != p.current_config.end() && it->is_number_integer()) {
+      return it->get<int64_t>();
+    }
+  }
+  return def;
 }
 
 bool pluginCfgBool(const plugin::PluginRuntimeInfo& p, const char* key, bool def) {
-  return p.current_config.is_object() ? p.current_config.value(key, def) : def;
+  if (p.current_config.is_object()) {
+    if (auto it = p.current_config.find(key); it != p.current_config.end() && it->is_boolean()) {
+      return it->get<bool>();
+    }
+  }
+  return def;
 }
 
 std::vector<std::string> readPluginJsonStringArray(const nlohmann::json& obj, const char* key) {

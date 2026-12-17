@@ -26,6 +26,7 @@
 #  endif
 #  include <windows.h>
 #  include <d3d11.h>
+#  include <d3d11_4.h>
 #  include <dwmapi.h>
 #  include <dxgi1_2.h>
 #  include <roapi.h>
@@ -146,10 +147,14 @@ Result<std::vector<uint8_t>> captureViaPrintWindow(HWND hwnd, int w, int h, std:
   out_method = "print_window";
   if (!captured) {
     RECT rc{};
-    GetWindowRect(hwnd, &rc);
+    if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rc, sizeof(rc)))) {
+      GetWindowRect(hwnd, &rc);
+    }
     captured = (BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, rc.left, rc.top, SRCCOPY) != FALSE);
     out_method = "bitblt";
   }
+  // Win32 GetDIBits 要求位图不得处于选中到 DC 的状态，须先还原旧对象再读取像素
+  SelectObject(hdc_mem, old);
 
   BITMAPINFO bi{};
   bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -162,7 +167,6 @@ Result<std::vector<uint8_t>> captureViaPrintWindow(HWND hwnd, int w, int h, std:
   std::vector<uint8_t> bgr(stride * static_cast<size_t>(h));
   const int rows = captured ? GetDIBits(hdc_mem, hbm, 0, static_cast<UINT>(h), bgr.data(), &bi, DIB_RGB_COLORS) : 0;
 
-  SelectObject(hdc_mem, old);
   DeleteObject(hbm);
   DeleteDC(hdc_mem);
   ReleaseDC(nullptr, hdc_screen);
@@ -192,14 +196,70 @@ Result<std::vector<uint8_t>> captureViaPrintWindow(HWND hwnd, int w, int h, std:
 struct CuaCaptureEngine::Impl {
 #ifdef _WIN32
   std::mutex mu;
+  CO_MTA_USAGE_COOKIE mta_cookie = nullptr;
   ID3D11Device* d3d_dev = nullptr;
   ID3D11DeviceContext* d3d_ctx = nullptr;
   ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice* winrt_dev = nullptr;
   std::chrono::steady_clock::time_point wgc_cooldown_until{};
 
-  ~Impl() { releaseDevice(); }
+  // 复用单窗口无边框 WGC 采集会话，避免高频截屏反复创建 CreateFreeThreaded 帧池产生内核句柄积累
+  HWND cached_hwnd = nullptr;
+  ABI::Windows::Graphics::Capture::IGraphicsCaptureItem* cached_item = nullptr;
+  ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool* cached_pool = nullptr;
+  ABI::Windows::Graphics::Capture::IGraphicsCaptureSession* cached_session = nullptr;
+  EventRegistrationToken cached_tok{};
+  bool cached_has_tok = false;
+  std::shared_ptr<WgcFrameHandler::Signal> cached_sig;
+  int cached_pool_w = 0;
+  int cached_pool_h = 0;
+  std::vector<uint8_t> cached_raw_png;
+  int cached_raw_w = 0;
+  int cached_raw_h = 0;
+
+  Impl() { (void)CoIncrementMTAUsage(&mta_cookie); }
+
+  ~Impl() {
+    releaseDevice();
+    if (mta_cookie) {
+      (void)CoDecrementMTAUsage(mta_cookie);
+      mta_cookie = nullptr;
+    }
+  }
+
+  template <typename T>
+  static void closeAndRelease(T*& p) noexcept {
+    if (!p) return;
+    ABI::Windows::Foundation::IClosable* cl = nullptr;
+    if (SUCCEEDED(p->QueryInterface(IID_PPV_ARGS(&cl))) && cl) {
+      cl->Close();
+      cl->Release();
+    }
+    p->Release();
+    p = nullptr;
+  }
+
+  void releaseCachedSessionLocked() noexcept {
+    if (cached_pool && cached_has_tok) {
+      cached_pool->remove_FrameArrived(cached_tok);
+    }
+    cached_has_tok = false;
+    closeAndRelease(cached_session);
+    closeAndRelease(cached_pool);
+    if (cached_item) {
+      cached_item->Release();
+      cached_item = nullptr;
+    }
+    cached_sig.reset();
+    cached_hwnd = nullptr;
+    cached_pool_w = 0;
+    cached_pool_h = 0;
+    cached_raw_png.clear();
+    cached_raw_w = 0;
+    cached_raw_h = 0;
+  }
 
   void releaseDevice() {
+    releaseCachedSessionLocked();
     if (winrt_dev) { winrt_dev->Release(); winrt_dev = nullptr; }
     if (d3d_ctx) { d3d_ctx->Release(); d3d_ctx = nullptr; }
     if (d3d_dev) { d3d_dev->Release(); d3d_dev = nullptr; }
@@ -225,6 +285,12 @@ struct CuaCaptureEngine::Impl {
       return false;
     }
 
+    ID3D11Multithread* mt = nullptr;
+    if (SUCCEEDED(d3d_dev->QueryInterface(IID_PPV_ARGS(&mt))) && mt) {
+      mt->SetMultithreadProtected(TRUE);
+      mt->Release();
+    }
+
     IDXGIDevice* dxgi_dev = nullptr;
     if (FAILED(d3d_dev->QueryInterface(IID_PPV_ARGS(&dxgi_dev))) || !dxgi_dev) {
       releaseDevice();
@@ -246,161 +312,236 @@ struct CuaCaptureEngine::Impl {
     return true;
   }
 
-  // 原生 WinRT WGC 单窗口采集（CreateFreeThreaded，无需 DispatcherQueue，自动隐藏鼠标光标）
+  // 原生 WinRT WGC 单窗口采集（复用活跃窗口无边框帧池以杜绝句柄泄漏，自动隐藏鼠标光标）
   Result<std::vector<uint8_t>> captureViaWgc(HWND hwnd, int& out_w, int& out_h, int64_t timeout_ms, std::stop_token stop) {
     using namespace ABI::Windows::Graphics;
     using namespace ABI::Windows::Graphics::Capture;
     using namespace ABI::Windows::Graphics::DirectX;
     using namespace ABI::Windows::Graphics::DirectX::Direct3D11;
 
-    const HRESULT ro_hr = RoInitialize(RO_INIT_MULTITHREADED);
-    const bool ro_owned = (ro_hr == S_OK || ro_hr == S_FALSE);
-    struct RoGuard { bool own; ~RoGuard() { if (own) RoUninitialize(); } } ro_guard{ro_owned};
-
     if (!ensureD3dDevice()) {
       return Error::make(ErrorDomain::Internal, "WGC_UNAVAILABLE", "Failed to create D3D11/WinRT capture device");
     }
 
-    // 1) 通过 IGraphicsCaptureItemInterop 为目标 HWND 创建捕获项
-    HSTRING item_cls = nullptr;
-    const wchar_t* const kItemCls = RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem;
-    if (FAILED(WindowsCreateString(kItemCls, static_cast<UINT32>(std::wcslen(kItemCls)), &item_cls))) {
-      return Error::make(ErrorDomain::Internal, "WGC_UNAVAILABLE", "WindowsCreateString failed");
-    }
-    IGraphicsCaptureItemInterop* interop = nullptr;
-    HRESULT hr = RoGetActivationFactory(item_cls, IID_PPV_ARGS(&interop));
-    WindowsDeleteString(item_cls);
-    if (FAILED(hr) || !interop) {
-      return Error::make(ErrorDomain::Internal, "WGC_UNAVAILABLE", "WGC interop factory unavailable");
-    }
-    IGraphicsCaptureItem* item = nullptr;
-    hr = interop->CreateForWindow(hwnd, IID_PPV_ARGS(&item));
-    interop->Release();
-    if (FAILED(hr) || !item) {
-      return Error::make(ErrorDomain::Tool, "WGC_ITEM_FAILED", "CreateForWindow failed");
-    }
-    struct ItemGuard { IGraphicsCaptureItem* p; ~ItemGuard() { if (p) p->Release(); } } item_g{item};
-
-    SizeInt32 sz{};
-    if (FAILED(item->get_Size(&sz)) || sz.Width <= 0 || sz.Height <= 0) {
-      return Error::make(ErrorDomain::Tool, "WGC_EMPTY_SIZE", "WGC capture item size is empty");
+    bool reused = false;
+    bool keep_cached = true;
+    if (cached_hwnd == hwnd && cached_item && cached_pool && cached_session && cached_sig) {
+      SizeInt32 cur_sz{};
+      if (SUCCEEDED(cached_item->get_Size(&cur_sz)) && cur_sz.Width > 0 && cur_sz.Height > 0) {
+        if (cur_sz.Width != cached_pool_w || cur_sz.Height != cached_pool_h) {
+          if (SUCCEEDED(cached_pool->Recreate(
+                  winrt_dev, DirectXPixelFormat_B8G8R8A8UIntNormalized, 2, cur_sz))) {
+            cached_pool_w = cur_sz.Width;
+            cached_pool_h = cur_sz.Height;
+            cached_raw_png.clear();
+            reused = true;
+          } else {
+            releaseCachedSessionLocked();
+          }
+        } else {
+          reused = true;
+        }
+      } else {
+        releaseCachedSessionLocked();
+      }
     }
 
-    // 2) 创建 CreateFreeThreaded 帧池与捕获会话
-    HSTRING pool_cls = nullptr;
-    const wchar_t* const kPoolCls = RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool;
-    if (FAILED(WindowsCreateString(kPoolCls, static_cast<UINT32>(std::wcslen(kPoolCls)), &pool_cls))) {
-      return Error::make(ErrorDomain::Internal, "WGC_UNAVAILABLE", "WindowsCreateString failed");
+    if (!reused) {
+      releaseCachedSessionLocked();
+      // 1) 通过 IGraphicsCaptureItemInterop 为目标 HWND 创建捕获项
+      HSTRING item_cls = nullptr;
+      const wchar_t* const kItemCls = RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem;
+      if (FAILED(WindowsCreateString(kItemCls, static_cast<UINT32>(std::wcslen(kItemCls)), &item_cls))) {
+        return Error::make(ErrorDomain::Internal, "WGC_UNAVAILABLE", "WindowsCreateString failed");
+      }
+      IGraphicsCaptureItemInterop* interop = nullptr;
+      HRESULT hr = RoGetActivationFactory(item_cls, IID_PPV_ARGS(&interop));
+      WindowsDeleteString(item_cls);
+      if (FAILED(hr) || !interop) {
+        return Error::make(ErrorDomain::Internal, "WGC_UNAVAILABLE", "WGC interop factory unavailable");
+      }
+      IGraphicsCaptureItem* item = nullptr;
+      hr = interop->CreateForWindow(hwnd, IID_PPV_ARGS(&item));
+      interop->Release();
+      if (FAILED(hr) || !item) {
+        return Error::make(ErrorDomain::Tool, "WGC_ITEM_FAILED", "CreateForWindow failed");
+      }
+
+      SizeInt32 sz{};
+      if (FAILED(item->get_Size(&sz)) || sz.Width <= 0 || sz.Height <= 0) {
+        item->Release();
+        return Error::make(ErrorDomain::Tool, "WGC_EMPTY_SIZE", "WGC capture item size is empty");
+      }
+
+      // 2) 创建 CreateFreeThreaded 帧池与捕获会话
+      HSTRING pool_cls = nullptr;
+      const wchar_t* const kPoolCls = RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool;
+      if (FAILED(WindowsCreateString(kPoolCls, static_cast<UINT32>(std::wcslen(kPoolCls)), &pool_cls))) {
+        item->Release();
+        return Error::make(ErrorDomain::Internal, "WGC_UNAVAILABLE", "WindowsCreateString failed");
+      }
+      IDirect3D11CaptureFramePoolStatics2* pool_statics = nullptr;
+      hr = RoGetActivationFactory(pool_cls, IID_PPV_ARGS(&pool_statics));
+      WindowsDeleteString(pool_cls);
+      if (FAILED(hr) || !pool_statics) {
+        item->Release();
+        return Error::make(ErrorDomain::Internal, "WGC_UNAVAILABLE", "WGC CreateFreeThreaded unavailable");
+      }
+      IDirect3D11CaptureFramePool* pool = nullptr;
+      // 使用双缓冲池避免单缓冲被空闲光标闪烁填满后反压 DWM 丢弃后续动作重绘
+      hr = pool_statics->CreateFreeThreaded(
+          winrt_dev, DirectXPixelFormat_B8G8R8A8UIntNormalized, 2, sz, &pool);
+      pool_statics->Release();
+      if (FAILED(hr) || !pool) {
+        item->Release();
+        return Error::make(ErrorDomain::Internal, "WGC_POOL_FAILED", "Failed to create WGC frame pool");
+      }
+
+      IGraphicsCaptureSession* session = nullptr;
+      if (FAILED(pool->CreateCaptureSession(item, &session)) || !session) {
+        closeAndRelease(pool);
+        item->Release();
+        return Error::make(ErrorDomain::Internal, "WGC_SESSION_FAILED", "Failed to create WGC session");
+      }
+
+      // 关闭鼠标指针与边框高亮；不支持隐藏边框的旧系统不常驻缓存，采集完立即释放
+      IGraphicsCaptureSession2* sess2 = nullptr;
+      if (SUCCEEDED(session->QueryInterface(IID_PPV_ARGS(&sess2))) && sess2) {
+        sess2->put_IsCursorCaptureEnabled(FALSE);
+        sess2->Release();
+      }
+      keep_cached = false;
+      IGraphicsCaptureSession3* sess3 = nullptr;
+      if (SUCCEEDED(session->QueryInterface(IID_PPV_ARGS(&sess3))) && sess3) {
+        if (SUCCEEDED(sess3->put_IsBorderRequired(FALSE))) keep_cached = true;
+        sess3->Release();
+      }
+
+      auto sig = std::make_shared<WgcFrameHandler::Signal>();
+      auto* handler = new WgcFrameHandler(sig);
+      EventRegistrationToken tok{};
+      hr = pool->add_FrameArrived(handler, &tok);
+      handler->Release();
+      if (FAILED(hr)) {
+        closeAndRelease(session);
+        closeAndRelease(pool);
+        item->Release();
+        return Error::make(ErrorDomain::Internal, "WGC_EVENT_FAILED", "add_FrameArrived failed");
+      }
+
+      cached_hwnd = hwnd;
+      cached_item = item;
+      cached_pool = pool;
+      cached_session = session;
+      cached_tok = tok;
+      cached_has_tok = true;
+      cached_sig = std::move(sig);
+      cached_pool_w = sz.Width;
+      cached_pool_h = sz.Height;
+
+      if (FAILED(cached_session->StartCapture())) {
+        releaseCachedSessionLocked();
+        return Error::make(ErrorDomain::Tool, "WGC_START_FAILED", "StartCapture failed");
+      }
     }
-    IDirect3D11CaptureFramePoolStatics2* pool_statics = nullptr;
-    hr = RoGetActivationFactory(pool_cls, IID_PPV_ARGS(&pool_statics));
-    WindowsDeleteString(pool_cls);
-    if (FAILED(hr) || !pool_statics) {
-      return Error::make(ErrorDomain::Internal, "WGC_UNAVAILABLE", "WGC CreateFreeThreaded unavailable");
-    }
-    IDirect3D11CaptureFramePool* pool = nullptr;
-    hr = pool_statics->CreateFreeThreaded(
-        winrt_dev, DirectXPixelFormat_B8G8R8A8UIntNormalized, 1, sz, &pool);
-    pool_statics->Release();
-    if (FAILED(hr) || !pool) {
-      return Error::make(ErrorDomain::Internal, "WGC_POOL_FAILED", "Failed to create WGC frame pool");
-    }
-    struct PoolGuard {
-      IDirect3D11CaptureFramePool* p;
-      ~PoolGuard() {
-        if (p) {
-          ABI::Windows::Foundation::IClosable* cl = nullptr;
-          if (SUCCEEDED(p->QueryInterface(IID_PPV_ARGS(&cl))) && cl) { cl->Close(); cl->Release(); }
-          p->Release();
+
+    auto drainLatest = [&]() -> IDirect3D11CaptureFrame* {
+      {
+        std::scoped_lock slk(cached_sig->mu);
+        cached_sig->arrived = false;
+      }
+      IDirect3D11CaptureFrame* latest = nullptr;
+      for (int i = 0; i < 8; ++i) {
+        IDirect3D11CaptureFrame* next = nullptr;
+        if (FAILED(cached_pool->TryGetNextFrame(&next)) || !next) break;
+        closeAndRelease(latest);
+        latest = next;
+      }
+      return latest;
+    };
+
+    // 3) 优先抽干帧池中已有帧并释放池槽位；复用会话下额外短暂等待最新 DWM 合成帧，避免返回操作前积压旧帧
+    IDirect3D11CaptureFrame* frame = drainLatest();
+    if (reused && frame) {
+      // 抽干操作已向 2-buffer 帧池腾出空槽：短暂等待 45ms（约 2~3 个 vsync）捕获可能被反压的最新动作画面
+      auto sig = cached_sig;
+      {
+        std::stop_callback scb(stop, [sig]() {
+          std::scoped_lock lk(sig->mu);
+          sig->cv.notify_all();
+        });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(45);
+        std::unique_lock lk(sig->mu);
+        while (!sig->arrived && !stop.stop_requested()) {
+          if (sig->cv.wait_until(lk, deadline) == std::cv_status::timeout) break;
         }
       }
-    } pool_g{pool};
-
-    IGraphicsCaptureSession* session = nullptr;
-    if (FAILED(pool->CreateCaptureSession(item, &session)) || !session) {
-      return Error::make(ErrorDomain::Internal, "WGC_SESSION_FAILED", "Failed to create WGC session");
-    }
-    struct SessionGuard {
-      IGraphicsCaptureSession* p;
-      ~SessionGuard() {
-        if (p) {
-          ABI::Windows::Foundation::IClosable* cl = nullptr;
-          if (SUCCEEDED(p->QueryInterface(IID_PPV_ARGS(&cl))) && cl) { cl->Close(); cl->Release(); }
-          p->Release();
+      if (stop.stop_requested()) {
+        closeAndRelease(frame);
+        if (!keep_cached) releaseCachedSessionLocked();
+        return Error::make(ErrorDomain::Cancelled, "CANCELLED", "Screenshot cancelled");
+      }
+      if (IDirect3D11CaptureFrame* newer = drainLatest()) {
+        closeAndRelease(frame);
+        frame = newer;
+      }
+    } else if (!frame) {
+      const bool has_warm_cache = reused && !cached_raw_png.empty();
+      const int64_t wait_ms = has_warm_cache ? 45 : std::clamp<int64_t>(timeout_ms, 500, 10'000);
+      auto sig = cached_sig;
+      {
+        std::stop_callback scb(stop, [sig]() {
+          std::scoped_lock lk(sig->mu);
+          sig->cv.notify_all();
+        });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
+        std::unique_lock lk(sig->mu);
+        while (!sig->arrived && !stop.stop_requested()) {
+          if (sig->cv.wait_until(lk, deadline) == std::cv_status::timeout) break;
         }
       }
-    } sess_g{session};
-
-    // 关闭鼠标指针与边框高亮（若当前 Win10/11 版本支持）
-    IGraphicsCaptureSession2* sess2 = nullptr;
-    if (SUCCEEDED(session->QueryInterface(IID_PPV_ARGS(&sess2))) && sess2) {
-      sess2->put_IsCursorCaptureEnabled(FALSE);
-      sess2->Release();
-    }
-    IGraphicsCaptureSession3* sess3 = nullptr;
-    if (SUCCEEDED(session->QueryInterface(IID_PPV_ARGS(&sess3))) && sess3) {
-      sess3->put_IsBorderRequired(FALSE);
-      sess3->Release();
-    }
-
-    auto sig = std::make_shared<WgcFrameHandler::Signal>();
-    auto* handler = new WgcFrameHandler(sig);
-    EventRegistrationToken tok{};
-    hr = pool->add_FrameArrived(handler, &tok);
-    handler->Release();
-    if (FAILED(hr)) {
-      return Error::make(ErrorDomain::Internal, "WGC_EVENT_FAILED", "add_FrameArrived failed");
-    }
-    if (FAILED(session->StartCapture())) {
-      pool->remove_FrameArrived(tok);
-      return Error::make(ErrorDomain::Tool, "WGC_START_FAILED", "StartCapture failed");
-    }
-
-    // 3) 等待首帧到达（支持 stop_token 立即中断）
-    {
-      std::stop_callback scb(stop, [sig]() {
-        std::scoped_lock lk(sig->mu);
-        sig->cv.notify_all();
-      });
-      const auto deadline = std::chrono::steady_clock::now() +
-                            std::chrono::milliseconds(std::clamp<int64_t>(timeout_ms, 500, 10'000));
-      std::unique_lock lk(sig->mu);
-      while (!sig->arrived && !stop.stop_requested()) {
-        if (sig->cv.wait_until(lk, deadline) == std::cv_status::timeout) break;
+      if (stop.stop_requested()) {
+        if (!keep_cached) releaseCachedSessionLocked();
+        return Error::make(ErrorDomain::Cancelled, "CANCELLED", "Screenshot cancelled");
+      }
+      frame = drainLatest();
+      if (!frame) {
+        if (has_warm_cache) {
+          out_w = cached_raw_w;
+          out_h = cached_raw_h;
+          return cached_raw_png;
+        }
+        releaseCachedSessionLocked();
+        return Error::make(ErrorDomain::Tool, "WGC_TIMEOUT", "Timed out waiting for WGC frame");
       }
     }
-    pool->remove_FrameArrived(tok);
-    if (stop.stop_requested()) return Error::make(ErrorDomain::Cancelled, "CANCELLED", "Screenshot cancelled");
 
-    IDirect3D11CaptureFrame* frame = nullptr;
-    if (FAILED(pool->TryGetNextFrame(&frame)) || !frame) {
-      return Error::make(ErrorDomain::Tool, "WGC_TIMEOUT", "Timed out waiting for WGC frame");
-    }
     struct FrameGuard {
       IDirect3D11CaptureFrame* p;
-      ~FrameGuard() {
-        if (p) {
-          ABI::Windows::Foundation::IClosable* cl = nullptr;
-          if (SUCCEEDED(p->QueryInterface(IID_PPV_ARGS(&cl))) && cl) { cl->Close(); cl->Release(); }
-          p->Release();
-        }
-      }
+      ~FrameGuard() { closeAndRelease(p); }
     } frame_g{frame};
 
     IDirect3DSurface* surf = nullptr;
     if (FAILED(frame->get_Surface(&surf)) || !surf) {
+      if (!keep_cached) releaseCachedSessionLocked();
       return Error::make(ErrorDomain::Internal, "WGC_SURFACE_FAILED", "get_Surface failed");
     }
+    struct SurfGuard {
+      IDirect3DSurface* p;
+      ~SurfGuard() { closeAndRelease(p); }
+    } surf_g{surf};
+
     Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess* access = nullptr;
-    hr = surf->QueryInterface(IID_PPV_ARGS(&access));
-    surf->Release();
+    HRESULT hr = surf->QueryInterface(IID_PPV_ARGS(&access));
     if (FAILED(hr) || !access) {
+      if (!keep_cached) releaseCachedSessionLocked();
       return Error::make(ErrorDomain::Internal, "WGC_ACCESS_FAILED", "IDirect3DDxgiInterfaceAccess unavailable");
     }
     ID3D11Texture2D* tex = nullptr;
     hr = access->GetInterface(IID_PPV_ARGS(&tex));
     access->Release();
     if (FAILED(hr) || !tex) {
+      if (!keep_cached) releaseCachedSessionLocked();
       return Error::make(ErrorDomain::Internal, "WGC_TEX_FAILED", "GetInterface(ID3D11Texture2D) failed");
     }
 
@@ -415,6 +556,7 @@ struct CuaCaptureEngine::Impl {
     hr = d3d_dev->CreateTexture2D(&stage_desc, nullptr, &staging);
     if (FAILED(hr) || !staging) {
       tex->Release();
+      if (!keep_cached) releaseCachedSessionLocked();
       return Error::make(ErrorDomain::Internal, "WGC_STAGING_FAILED", "CreateTexture2D staging failed");
     }
     d3d_ctx->CopyResource(staging, tex);
@@ -424,6 +566,7 @@ struct CuaCaptureEngine::Impl {
     hr = d3d_ctx->Map(staging, 0, D3D11_MAP_READ, 0, &mapped);
     if (FAILED(hr) || !mapped.pData) {
       staging->Release();
+      if (!keep_cached) releaseCachedSessionLocked();
       return Error::make(ErrorDomain::Internal, "WGC_MAP_FAILED", "D3D11 Map failed");
     }
 
@@ -447,7 +590,17 @@ struct CuaCaptureEngine::Impl {
     out_h = fh;
     auto png = encodeRgbToPng(rgb.data(), fw, fh);
     if (d3d_ctx) d3d_ctx->Flush();
-    if (png.empty()) return Error::make(ErrorDomain::Internal, "CAPTURE_FAILED", "PNG encoding failed");
+    if (png.empty()) {
+      if (!keep_cached) releaseCachedSessionLocked();
+      return Error::make(ErrorDomain::Internal, "CAPTURE_FAILED", "PNG encoding failed");
+    }
+    if (keep_cached) {
+      cached_raw_png = png;
+      cached_raw_w = fw;
+      cached_raw_h = fh;
+    } else {
+      releaseCachedSessionLocked();
+    }
     return png;
   }
 #endif
@@ -455,6 +608,25 @@ struct CuaCaptureEngine::Impl {
 
 CuaCaptureEngine::CuaCaptureEngine() : impl_(std::make_unique<Impl>()) {}
 CuaCaptureEngine::~CuaCaptureEngine() = default;
+
+void CuaCaptureEngine::releaseWindow(uintptr_t hwnd_val) {
+#ifdef _WIN32
+  if (hwnd_val == 0) return;
+  std::scoped_lock lk(impl_->mu);
+  if (impl_->cached_hwnd == reinterpret_cast<HWND>(hwnd_val)) {
+    impl_->releaseCachedSessionLocked();
+  }
+#else
+  (void)hwnd_val;
+#endif
+}
+
+void CuaCaptureEngine::releaseAll() {
+#ifdef _WIN32
+  std::scoped_lock lk(impl_->mu);
+  impl_->releaseCachedSessionLocked();
+#endif
+}
 
 Result<CuaCapturedImage> CuaCaptureEngine::captureWindow(const CuaWindowInfo& win,
                                                          const std::filesystem::path& dsh_home,

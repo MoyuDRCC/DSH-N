@@ -49,6 +49,8 @@ struct ProviderEditorDraft {
   std::vector<std::pair<std::wstring, std::wstring>> model_capacity_texts;  // (contextWindow, maxTokens)
   std::vector<uint64_t> model_row_uids;
   uint64_t next_model_row_uid = 1u;
+  std::vector<std::vector<uint64_t>> model_effort_uids;
+  uint64_t next_effort_row_uid = 1u;
   int expanded_model_idx = -1;
   int drag_source_idx = -1;
   int drag_target_idx = -1;
@@ -59,6 +61,7 @@ struct ProviderEditorDraft {
   std::wstring error_msg;
 
   // 在线模型探测弹窗状态
+  uint64_t fetch_req_gen = 0;
   bool fetching_models = false;
   bool fetch_modal_open = false;
   std::wstring fetch_search;

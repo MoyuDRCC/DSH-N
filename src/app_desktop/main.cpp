@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <optional>
 #include <stop_token>
@@ -114,7 +115,7 @@ std::filesystem::path resolveBundledIconPath(std::wstring_view filename) {
   if (len > 0 && len < MAX_PATH) {
     exe_dir = std::filesystem::path(buf).parent_path();
   }
-#else
+#elif defined(__linux__)
   char buf[4096]{};
   const ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
   if (len > 0) {
@@ -153,6 +154,77 @@ std::vector<el::TrayMenuItem> buildTrayMenuItems(const dsh::ui::AppController& c
 }
 
 #if !defined(_WIN32)
+// Linux 桌面环境下自动注册用户级 .desktop 入口身份（适配 xdg-desktop-portal 与任务栏图标）
+void ensureLinuxDesktopIntegration() {
+#if defined(__linux__)
+  const char* home = std::getenv("HOME");
+  const char* xdg_data = std::getenv("XDG_DATA_HOME");
+  std::filesystem::path data_home;
+  if (xdg_data && xdg_data[0] == '/') {
+    data_home = std::filesystem::path(xdg_data);
+  } else if (home && home[0] != '\0') {
+    data_home = std::filesystem::path(home) / ".local" / "share";
+  } else {
+    return;
+  }
+  char exe_buf[4096]{};
+  const ssize_t len = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+  if (len <= 0) return;
+  exe_buf[len] = '\0';
+  const std::filesystem::path exe_path(exe_buf);
+  const std::filesystem::path apps_dir = data_home / "applications";
+  const std::filesystem::path desktop_file = apps_dir / "dsh-native.desktop";
+  std::error_code ec;
+  std::filesystem::create_directories(apps_dir, ec);
+  if (ec) return;
+  const std::string exe_str = exe_path.string();
+  if (exe_str.find('\n') != std::string::npos || exe_str.find('\r') != std::string::npos) return;
+  const auto icon_path = resolveBundledIconPath(L"dsh-native-256.png");
+  const std::string icon_str = icon_path.string();
+  if (icon_str.find('\n') != std::string::npos || icon_str.find('\r') != std::string::npos) return;
+  // 按 Freedesktop Desktop Entry 规范执行双层转义：先满足 string 值层反转义，再满足 Exec 引号参数层反转义，并转义 % 字段码
+  std::string escaped_exe;
+  for (char ch : exe_str) {
+    if (ch == '%') {
+      escaped_exe += "%%";
+    } else if (ch == '\\') {
+      escaped_exe += "\\\\\\\\";
+    } else if (ch == '"' || ch == '$' || ch == '`') {
+      escaped_exe += "\\\\";
+      escaped_exe.push_back(ch);
+    } else {
+      escaped_exe.push_back(ch);
+    }
+  }
+  std::string escaped_icon;
+  for (char ch : icon_str) {
+    if (ch == '\\') escaped_icon += "\\\\";
+    else escaped_icon.push_back(ch);
+  }
+  std::string wm_class = exe_path.filename().string();
+  if (wm_class.empty()) wm_class = "dsh_desktop";
+  std::string content;
+  content += "[Desktop Entry]\n";
+  content += "Type=Application\n";
+  content += "Name=DeepSeek Harness\n";
+  content += "Exec=\"" + escaped_exe + "\"\n";
+  if (!escaped_icon.empty()) content += "Icon=" + escaped_icon + "\n";
+  content += "Terminal=false\n";
+  content += "Categories=Development;Utility;\n";
+  content += "StartupWMClass=" + wm_class + "\n";
+  // 仅当内容变化或文件缺失时落盘，避免每次启动无谓写盘
+  std::string existing;
+  if (std::ifstream in(desktop_file, std::ios::binary); in.is_open()) {
+    existing.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  }
+  if (existing != content) {
+    if (std::ofstream out(desktop_file, std::ios::binary | std::ios::trunc); out.is_open()) {
+      out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    }
+  }
+#endif
+}
+
 // Linux/macOS 桌面图标启动时安全继承用户登录 Shell 的环境变量（直接 fork+exec，带 2s poll 超时与哨兵边界）
 void inheritLoginShellEnvironment() {
   const char* shell = std::getenv("SHELL");
@@ -287,6 +359,7 @@ int main(int argc, char** argv) {
   const auto t_start = std::chrono::steady_clock::now();
 #if !defined(_WIN32)
   inheritLoginShellEnvironment();
+  ensureLinuxDesktopIntegration();
 #endif
 
   dsh::log::Config log_cfg;
@@ -574,6 +647,18 @@ int main(int argc, char** argv) {
             });
           }
         }
+        return false;
+      });
+    } else {
+      // 无可用系统托盘时（如 Linux GNOME/Wayland 无 StatusNotifierWatcher），异步投递退出检查，避免在 WndProc 同步 quit
+      win->setCloseHandler(&tray_host, [](void* user) -> bool {
+        auto* h = static_cast<TrayHost*>(user);
+        if (!h || !h->ctrl || !h->app || !h->main_window) return true;
+        h->app->post(h->main_window, [ctrl = h->ctrl, w = h->main_window, a = h->app]() {
+          ctrl->requestAppQuit(
+              [w]() { activateMainWindow(w); },
+              [a]() { a->quit(); });
+        });
         return false;
       });
     }

@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -24,13 +25,21 @@ inline int64_t jsonInt64Or(const nlohmann::json& j, const char* key, int64_t def
   if (!j.is_object()) return def;
   auto it = j.find(key);
   if (it == j.end()) return def;
+  // nlohmann::json::is_number_integer() 同时包含 number_unsigned，必须先判断 unsigned 防 > INT64_MAX 回绕为负
+  if (it->is_number_unsigned()) {
+    const uint64_t u = it->get<uint64_t>();
+    constexpr uint64_t kMaxI64 = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+    return static_cast<int64_t>(u > kMaxI64 ? kMaxI64 : u);
+  }
   if (it->is_number_integer()) return it->get<int64_t>();
-  if (it->is_number_unsigned()) return static_cast<int64_t>(it->get<uint64_t>());
   return def;
 }
 
 inline int jsonIntOr(const nlohmann::json& j, const char* key, int def = 0) noexcept {
-  return static_cast<int>(jsonInt64Or(j, key, def));
+  const int64_t v = jsonInt64Or(j, key, def);
+  constexpr int64_t kMinI32 = static_cast<int64_t>(std::numeric_limits<int>::min());
+  constexpr int64_t kMaxI32 = static_cast<int64_t>(std::numeric_limits<int>::max());
+  return static_cast<int>(v < kMinI32 ? kMinI32 : (v > kMaxI32 ? kMaxI32 : v));
 }
 
 inline bool jsonBoolOr(const nlohmann::json& j, const char* key, bool def = false) noexcept {

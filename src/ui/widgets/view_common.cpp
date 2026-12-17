@@ -772,6 +772,17 @@ void renderVerticalDragSplitter(const DshPalette& pal,
     if (ev.type == el::EventType::PointerMove && dragging.peek()) {
       const float dx = ev.windowPos.x - start_x.peek();
       const float next = std::round(drag_grows_left ? (start_w.peek() - dx) : (start_w.peek() + dx));
+#ifdef _WIN32
+      // 用 GetAsyncKeyState 实时探测主鼠标键状态（遵循左手鼠标键位交换；跨 WebView2 丢 PointerUp 时可靠收口）
+      const int primary_vk = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+      if ((GetAsyncKeyState(primary_vk) & 0x8000) == 0) {
+        dragging.set(false);
+        AppController::splitterLiveDraggingFlag() = false;
+        if (cb) cb(current_width);
+        ev.stop();
+        return true;
+      }
+#endif
       // 拖拽过程中仅实时更新布局宽度，松手时统一持久化一次，避免高频写盘
       AppController::splitterLiveDraggingFlag() = true;
       if (cb) cb(next);
@@ -1046,56 +1057,38 @@ void renderCopyFeedbackIconBtn(const std::shared_ptr<AppController>& ctrl,
   });
 }
 
-void renderPathContextMenu(uint64_t key,
-                           const std::shared_ptr<AppController>& ctrl,
-                           std::wstring path_w,
-                           bool is_dir,
-                           el::Slot child) {
+void renderPathContextMenu(uint64_t key, const std::shared_ptr<AppController>& ctrl,
+                           std::wstring path_w, bool is_dir, el::Slot child) {
   el::ui::Key(key, [&]() {
     std::vector<el::ui::ContextMenuItem> items;
-    if (!is_dir) {
-      items.push_back({L"open", std::wstring(ctrl->tr(L"在右侧栏打开", L"Open in sidebar")), L"panel-right"});
-    }
-    if (!ctrl->isActiveWorkspaceRemote()) {
-      items.push_back({L"reveal", std::wstring(ctrl->tr(L"在资源管理器中显示", L"Reveal in Explorer")), L"folder"});
-    }
+    if (!is_dir) items.push_back({L"open", std::wstring(ctrl->tr(L"在右侧栏打开", L"Open in sidebar")), L"panel-right"});
+    if (!ctrl->isActiveWorkspaceRemote()) items.push_back({L"reveal", std::wstring(ctrl->tr(L"在资源管理器中显示", L"Reveal in Explorer")), L"folder"});
     items.push_back({L"copy", std::wstring(ctrl->tr(L"复制路径", L"Copy path")), L"copy"});
-
     el::ui::ContextMenuProps cm;
     cm.items = &items;
     cm.minWidth = 172.f;
     cm.onCommand = [ctrl, path_w = std::move(path_w)](const std::wstring& cmd) {
-      if (cmd == L"open") {
-        ctrl->openWorkspaceFileInDock(path_w);
-      } else if (cmd == L"reveal") {
-        ctrl->revealPathInFileManager(path_w);
-      } else if (cmd == L"copy") {
-        ctrl->copyTextWithToast(path_w, std::wstring(ctrl->tr(L"已复制路径", L"Path copied")));
-      }
+      if (cmd == L"open") ctrl->openWorkspaceFileInDock(path_w);
+      else if (cmd == L"reveal") ctrl->revealPathInFileManager(path_w);
+      else if (cmd == L"copy") ctrl->copyTextWithToast(path_w, std::wstring(ctrl->tr(L"已复制路径", L"Path copied")));
     };
     el::ui::ContextMenu(cm, std::move(child));
   });
 }
 
-void renderUrlContextMenu(uint64_t key,
-                          const std::shared_ptr<AppController>& ctrl,
-                          std::wstring url_w,
-                          el::Slot child) {
+void renderUrlContextMenu(uint64_t key, const std::shared_ptr<AppController>& ctrl,
+                          std::wstring url_w, el::Slot child) {
   el::ui::Key(key, [&]() {
     std::vector<el::ui::ContextMenuItem> items = {
         {L"open", std::wstring(ctrl->tr(L"在浏览器中打开", L"Open in browser")), L"external-link"},
         {L"copy", std::wstring(ctrl->tr(L"复制链接", L"Copy URL")), L"copy"},
     };
-
     el::ui::ContextMenuProps cm;
     cm.items = &items;
     cm.minWidth = 156.f;
     cm.onCommand = [ctrl, url_w = std::move(url_w)](const std::wstring& cmd) {
-      if (cmd == L"open") {
-        ctrl->openChatLink(url_w);
-      } else if (cmd == L"copy") {
-        ctrl->copyTextWithToast(url_w, std::wstring(ctrl->tr(L"已复制链接", L"URL copied")));
-      }
+      if (cmd == L"open") ctrl->openChatLink(url_w);
+      else if (cmd == L"copy") ctrl->copyTextWithToast(url_w, std::wstring(ctrl->tr(L"已复制链接", L"URL copied")));
     };
     el::ui::ContextMenu(cm, std::move(child));
   });

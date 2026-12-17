@@ -122,9 +122,22 @@ struct PendingUserQuestion {
   std::string call_id;
   std::vector<agent::UserQuestionItem> questions;
   uint64_t req_seq = 0;
+  int64_t deadline_steady_ms = 0;  // >0 表示存在进行中的阻塞超时截止点（steady_clock 毫秒时间戳）
+  bool deadline_held = false;      // 用户与卡片发生指针/焦点/按键交互后永久取消本次超时
 
   bool isPlanReview() const noexcept {
     return !questions.empty() && questions[0].intent_kind == "plan-review";
+  }
+
+  bool isCuaFirstUse() const noexcept {
+    return call_id.empty() && questions.size() == 1 &&
+           agent::isCuaFirstUseQuestionItem(questions[0]);
+  }
+
+  bool isCuaApproval() const noexcept {
+    return questions.size() == 1 &&
+           (questions[0].intent_kind == "cua-app-approval" ||
+            questions[0].intent_kind == "cua-system-input");
   }
 };
 

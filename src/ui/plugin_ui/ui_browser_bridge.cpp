@@ -62,7 +62,21 @@ public:
     ctrl_ = ctrl;
   }
 
-  void beginShutdown() { shutdown_stop_.request_stop(); }
+  void beginShutdown() {
+    shutdown_stop_.request_stop();
+    std::vector<std::shared_ptr<std::stop_source>> to_stop;
+    {
+      std::scoped_lock lk(control_mu_);
+      for (auto& [_, sc] : controls_) {
+        sc.paused = false;
+        sc.manual_takeover = false;
+        sc.emergency_stopped = true;
+        if (sc.stop_src) to_stop.push_back(sc.stop_src);
+      }
+    }
+    for (auto& ss : to_stop) ss->request_stop();
+    control_cv_.notify_all();
+  }
 
   Result<std::vector<plugin::DockBrowserTabInfo>> listTabs(std::string_view session_id,
                                                            std::stop_token stop) override {
@@ -217,8 +231,10 @@ public:
     if (init_err) return *init_err;
 
     const int64_t eff_timeout = std::clamp<int64_t>(timeout_ms, 1000, 120'000);
+    const std::stop_token ctrl_stop = sessionControlStopToken(sid);
     bool timed_out = false;
     bool cancelled = false;
+    bool user_stopped = false;
     {
       auto wake = [waiter]() {
         std::scoped_lock lk(waiter->mu);
@@ -226,9 +242,16 @@ public:
       };
       std::stop_callback scb(stop, wake);
       std::stop_callback shut_cb(shutdown_stop_.get_token(), wake);
+      std::stop_callback ctrl_cb(ctrl_stop, wake);
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(eff_timeout);
       std::unique_lock lk(waiter->mu);
       while (!waiter->done) {
+        if (ctrl_stop.stop_requested()) {
+          cancelled = true;
+          user_stopped = true;
+          waiter->cancelled = true;
+          break;
+        }
         if (stop.stop_requested() || !isAlive()) {
           cancelled = true;
           waiter->cancelled = true;
@@ -261,6 +284,9 @@ public:
       });
     }
 
+    if (user_stopped) {
+      return Error::make(ErrorDomain::Cancelled, "USER_INTERRUPTED", "User stopped browser automation");
+    }
     if (cancelled) {
       return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "Navigation cancelled");
     }
@@ -317,6 +343,7 @@ public:
       bool cdp_done = false;
       bool reload_armed = false;
       bool nav_done = false;
+      bool cancelled = false;
     };
     auto waiter = std::make_shared<VpWait>();
     std::weak_ptr<el::ui::WebViewController> weak_wv;
@@ -367,26 +394,46 @@ public:
                 });
           }
 
-          applyBrowserViewportOnUi(ctrl, *b, norm, reload_on_mode_change, [weak_w](bool will_reload) {
-            if (auto w = weak_w.lock()) {
-              std::scoped_lock lk(w->mu);
-              w->cdp_done = true;
-              if (will_reload) {
-                w->reload_armed = true;
-              } else {
-                // 未实际触发重载（如被更新代数取代或宿主不可用），立即置 nav_done 避免持锁干等
-                w->nav_done = true;
-              }
-              w->cv.notify_all();
-            }
-          });
+          // 由 on_cdp_done 校验 cancelled 与代际后再触发 reload()，杜绝急停/取消返回后异步 CDP 完成误重载页面
+          const uint64_t expected_gen = b->viewport_apply_gen + 1;
+          const std::weak_ptr<AppController> weak_c = ctrl.shared_from_this();
+          const std::wstring tab_key = b->tab_key;
+          applyBrowserViewportOnUi(
+              ctrl, *b, norm, /*reload_on_mode_change=*/false,
+              [weak_w, weak_c, weak_wv, tab_key, expected_gen, expecting_reload](bool) {
+                auto w = weak_w.lock();
+                if (!w) return;
+                bool still_latest = false;
+                if (expecting_reload) {
+                  if (auto c = weak_c.lock()) {
+                    if (const auto* cur = c->dockState().findBrowser(tab_key)) {
+                      still_latest = (cur->viewport_apply_gen == expected_gen);
+                    }
+                  }
+                }
+                auto wv = weak_wv.lock();
+                bool should_reload_now = false;
+                {
+                  std::scoped_lock lk(w->mu);
+                  w->cdp_done = true;
+                  if (!w->cancelled && expecting_reload && still_latest && wv && wv->isAvailable()) {
+                    w->reload_armed = true;
+                    should_reload_now = true;
+                  } else {
+                    w->nav_done = true;
+                  }
+                  w->cv.notify_all();
+                }
+                if (should_reload_now && wv) wv->reload();
+              });
           info = makeTabInfo(*b, resolved_active);
         })) {
       return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "Cancelled");
     }
     if (init_err) return *init_err;
 
-    // 等待 CDP Emulation 落盘，并在触发跨端 reload 时等待重载完成，确保后续 snapshot/screenshot 看到新页面
+    // 等待 CDP Emulation 落盘，并在触发跨端 reload 时等待重载完成，确保后续 snapshot/screenshot 看到新页面；支持急停即刻中断
+    const std::stop_token ctrl_stop = sessionControlStopToken(sid);
     {
       auto wake = [waiter]() {
         std::scoped_lock lk(waiter->mu);
@@ -394,19 +441,31 @@ public:
       };
       std::stop_callback scb(stop, wake);
       std::stop_callback shut_cb(shutdown_stop_.get_token(), wake);
+      std::stop_callback ctrl_cb(ctrl_stop, wake);
       const auto deadline =
           std::chrono::steady_clock::now() + std::chrono::seconds(expecting_reload ? 10 : 5);
       std::unique_lock lk(waiter->mu);
       while (!(waiter->cdp_done && (!expecting_reload || waiter->nav_done))) {
-        if (stop.stop_requested() || !isAlive()) {
-          if (nav_listener_id != 0) {
-            postUiFireAndForget([weak_wv, nav_listener_id]() {
-              if (auto wv = weak_wv.lock()) wv->removeNavigationListener(nav_listener_id);
+        const bool user_stopped = ctrl_stop.stop_requested();
+        if (user_stopped || stop.stop_requested() || !isAlive()) {
+          waiter->cancelled = true;
+          if (nav_listener_id != 0 || expecting_reload) {
+            postUiFireAndForget([weak_wv, nav_listener_id, stop_reload = expecting_reload]() {
+              if (auto wv = weak_wv.lock()) {
+                if (nav_listener_id != 0) wv->removeNavigationListener(nav_listener_id);
+                if (stop_reload) wv->stop();
+              }
             });
+          }
+          if (user_stopped) {
+            return Error::make(ErrorDomain::Cancelled, "USER_INTERRUPTED", "User stopped browser automation");
           }
           return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "Cancelled");
         }
-        if (waiter->cv.wait_until(lk, deadline) == std::cv_status::timeout) break;
+        if (waiter->cv.wait_until(lk, deadline) == std::cv_status::timeout) {
+          waiter->cancelled = true;
+          break;
+        }
       }
     }
     if (nav_listener_id != 0) {
@@ -499,6 +558,16 @@ public:
   void disposeSession(std::string_view session_id) override {
     if (session_id.empty()) return;
     const std::string sid(session_id);
+    std::shared_ptr<std::stop_source> ss;
+    {
+      std::scoped_lock lk(control_mu_);
+      if (auto it = controls_.find(normalizeSessionKey(sid)); it != controls_.end()) {
+        ss = it->second.stop_src;
+        controls_.erase(it);
+      }
+    }
+    if (ss) ss->request_stop();
+    control_cv_.notify_all();
     {
       std::scoped_lock lk(session_locks_mu_);
       session_locks_.erase(sid);
@@ -561,15 +630,20 @@ public:
     if (init_err) return *init_err;
 
     const int64_t eff_timeout = std::clamp<int64_t>(timeout_ms, 1000, 120'000);
+    const std::stop_token ctrl_stop = sessionControlStopToken(sid);
     auto wake = [waiter]() {
       std::scoped_lock lk(waiter->mu);
       waiter->cv.notify_all();
     };
     std::stop_callback scb(stop, wake);
     std::stop_callback shut_cb(shutdown_stop_.get_token(), wake);
+    std::stop_callback ctrl_cb(ctrl_stop, wake);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(eff_timeout);
     std::unique_lock lk(waiter->mu);
     while (!waiter->done) {
+      if (ctrl_stop.stop_requested()) {
+        return Error::make(ErrorDomain::Cancelled, "USER_INTERRUPTED", "User stopped browser automation");
+      }
       if (stop.stop_requested() || !isAlive()) {
         return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "evalJs cancelled");
       }
@@ -637,15 +711,20 @@ public:
     if (init_err) return *init_err;
 
     const int64_t eff_timeout = std::clamp<int64_t>(timeout_ms, 1000, 120'000);
+    const std::stop_token ctrl_stop = sessionControlStopToken(sid);
     auto wake = [waiter]() {
       std::scoped_lock lk(waiter->mu);
       waiter->cv.notify_all();
     };
     std::stop_callback scb(stop, wake);
     std::stop_callback shut_cb(shutdown_stop_.get_token(), wake);
+    std::stop_callback ctrl_cb(ctrl_stop, wake);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(eff_timeout);
     std::unique_lock lk(waiter->mu);
     while (!waiter->done) {
+      if (ctrl_stop.stop_requested()) {
+        return Error::make(ErrorDomain::Cancelled, "USER_INTERRUPTED", "User stopped browser automation");
+      }
       if (stop.stop_requested() || !isAlive()) {
         return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "CDP call cancelled");
       }
@@ -695,11 +774,14 @@ public:
       return;
     }
 
-    // 仅前台可见且非减动时短暂等待指针飞抵按压触底瞬间，收起/后台任务零等待
+    // 仅前台可见且非减动时短暂等待指针飞抵按压触底瞬间，收起/后台任务零等待；急停或暂停时即刻退出等待
     if (wait_ms > 0) {
+      const std::stop_token ctrl_stop = sessionControlStopToken(sid);
       const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::min<int64_t>(wait_ms, 500));
       while (std::chrono::steady_clock::now() < end) {
-        if (stop.stop_requested() || !isAlive()) break;
+        if (stop.stop_requested() || ctrl_stop.stop_requested() || !isAlive()) break;
+        const auto cs = queryControlState(sid);
+        if (cs.paused || cs.manual_takeover || cs.emergency_stopped) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
       }
     }
@@ -730,6 +812,154 @@ public:
         if (changed) el::requestCompose();
       }
     });
+  }
+
+  // 每会话人机协同门控：支持暂停/人工接管挂起、恢复后强制先重新观察、急停即时拦截
+  plugin::BrowserControlGateOutcome waitForControlGate(std::string_view session_id,
+                                                       plugin::BrowserGateAccess access,
+                                                       std::stop_token stop) override {
+    const std::string key = normalizeSessionKey(session_id);
+    auto wake = [this]() {
+      std::scoped_lock lk(control_mu_);
+      control_cv_.notify_all();
+    };
+    std::stop_callback scb(stop, wake);
+    std::stop_callback shut_cb(shutdown_stop_.get_token(), wake);
+
+    std::unique_lock lk(control_mu_);
+    if (!isAlive() || stop.stop_requested()) return plugin::BrowserControlGateOutcome::Cancelled;
+    auto& init_sc = controls_[key];
+    if (init_sc.emergency_stopped) return plugin::BrowserControlGateOutcome::EmergencyStopped;
+
+    bool waited_paused = false;
+    while (true) {
+      auto it = controls_.find(key);
+      if (it == controls_.end() || !isAlive() || stop.stop_requested()) {
+        return plugin::BrowserControlGateOutcome::Cancelled;
+      }
+      if (it->second.emergency_stopped) {
+        return plugin::BrowserControlGateOutcome::EmergencyStopped;
+      }
+      if (!it->second.paused && !it->second.manual_takeover) {
+        if (access == plugin::BrowserGateAccess::Observe) {
+          it->second.need_reobserve = false;
+          return plugin::BrowserControlGateOutcome::Clear;
+        }
+        if (access == plugin::BrowserGateAccess::Mutating && (waited_paused || it->second.need_reobserve)) {
+          it->second.need_reobserve = true;
+          return plugin::BrowserControlGateOutcome::ResumedReobserve;
+        }
+        return plugin::BrowserControlGateOutcome::Clear;
+      }
+      waited_paused = true;
+      control_cv_.wait(lk);
+    }
+  }
+
+  std::stop_token sessionControlStopToken(std::string_view session_id) override {
+    const std::string key = normalizeSessionKey(session_id);
+    std::scoped_lock lk(control_mu_);
+    auto& sc = controls_[key];
+    if (!sc.stop_src) sc.stop_src = std::make_shared<std::stop_source>();
+    return sc.stop_src->get_token();
+  }
+
+  void onTurnEndControl(std::string_view session_id) override {
+    const std::string key = normalizeSessionKey(session_id);
+    bool changed = false;
+    {
+      std::scoped_lock lk(control_mu_);
+      if (auto it = controls_.find(key); it != controls_.end()) {
+        auto& sc = it->second;
+        changed = sc.paused || sc.manual_takeover || sc.emergency_stopped || sc.need_reobserve;
+        sc.paused = false;
+        sc.manual_takeover = false;
+        sc.emergency_stopped = false;
+        sc.need_reobserve = false;
+        sc.stop_src = std::make_shared<std::stop_source>();
+      }
+    }
+    if (changed) {
+      control_cv_.notify_all();
+      postUiFireAndForget([]() { el::requestCompose(); });
+    }
+  }
+
+  plugin::BrowserControlState queryControlState(std::string_view session_id) const override {
+    const std::string key = normalizeSessionKey(session_id);
+    std::scoped_lock lk(control_mu_);
+    if (auto it = controls_.find(key); it != controls_.end()) {
+      return {it->second.paused, it->second.manual_takeover, it->second.emergency_stopped};
+    }
+    return {};
+  }
+
+  void setSessionPaused(std::string_view session_id, bool paused) override {
+    const std::string key = normalizeSessionKey(session_id);
+    {
+      std::scoped_lock lk(control_mu_);
+      auto& sc = controls_[key];
+      if (paused) {
+        if (!sc.emergency_stopped) {
+          sc.paused = true;
+          sc.need_reobserve = true;
+        }
+      } else {
+        sc.paused = false;
+        sc.manual_takeover = false;
+        if (sc.emergency_stopped) {
+          sc.emergency_stopped = false;
+          sc.stop_src = std::make_shared<std::stop_source>();
+        }
+      }
+    }
+    control_cv_.notify_all();
+    postUiFireAndForget([]() { el::requestCompose(); });
+  }
+
+  void setSessionTakeover(std::string_view session_id, bool takeover) override {
+    const std::string key = normalizeSessionKey(session_id);
+    {
+      std::scoped_lock lk(control_mu_);
+      auto& sc = controls_[key];
+      if (takeover) {
+        sc.manual_takeover = true;
+        sc.paused = false;
+        if (sc.emergency_stopped) {
+          sc.emergency_stopped = false;
+          sc.stop_src = std::make_shared<std::stop_source>();
+        }
+        sc.need_reobserve = true;
+      } else {
+        sc.manual_takeover = false;
+        sc.paused = false;
+        if (sc.emergency_stopped) {
+          sc.emergency_stopped = false;
+          sc.stop_src = std::make_shared<std::stop_source>();
+        }
+      }
+    }
+    control_cv_.notify_all();
+    postUiFireAndForget([]() { el::requestCompose(); });
+  }
+
+  void requestSessionStop(std::string_view session_id) override {
+    const std::string key = normalizeSessionKey(session_id);
+    std::shared_ptr<std::stop_source> ss;
+    {
+      std::scoped_lock lk(control_mu_);
+      auto& sc = controls_[key];
+      sc.emergency_stopped = true;
+      sc.paused = false;
+      sc.manual_takeover = false;
+      sc.need_reobserve = false;
+      if (!sc.stop_src) sc.stop_src = std::make_shared<std::stop_source>();
+      ss = sc.stop_src;
+    }
+    if (ss) ss->request_stop();
+    control_cv_.notify_all();
+    clearVisualSession(session_id);
+    postUiFireAndForget([]() { el::requestCompose(); });
   }
 
 private:
@@ -808,8 +1038,10 @@ private:
     if (init_err) return *init_err;
 
     const int64_t eff_timeout = std::clamp<int64_t>(timeout_ms, 1000, 120'000);
+    const std::stop_token ctrl_stop = sessionControlStopToken(sid);
     bool timed_out = false;
     bool cancelled = false;
+    bool user_stopped = false;
     {
       auto wake = [waiter]() {
         std::scoped_lock lk(waiter->mu);
@@ -817,9 +1049,16 @@ private:
       };
       std::stop_callback scb(stop, wake);
       std::stop_callback shut_cb(shutdown_stop_.get_token(), wake);
+      std::stop_callback ctrl_cb(ctrl_stop, wake);
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(eff_timeout);
       std::unique_lock lk(waiter->mu);
       while (!waiter->done) {
+        if (ctrl_stop.stop_requested()) {
+          cancelled = true;
+          user_stopped = true;
+          waiter->cancelled = true;
+          break;
+        }
         if (stop.stop_requested() || !isAlive()) {
           cancelled = true;
           waiter->cancelled = true;
@@ -851,6 +1090,7 @@ private:
         }
       });
     }
+    if (user_stopped) return Error::make(ErrorDomain::Cancelled, "USER_INTERRUPTED", "User stopped browser automation");
     if (cancelled) return Error::make(ErrorDomain::Cancelled, "BROWSER_CANCELLED", "Cancelled");
     if (timed_out) return Error::make(ErrorDomain::Network, "BROWSER_NAV_TIMEOUT", "History navigation timed out", true);
 
@@ -889,9 +1129,12 @@ private:
     return ptr;
   }
 
+  static std::string normalizeSessionKey(std::string_view sid) {
+    return sid.empty() ? std::string("__draft__") : std::string(sid);
+  }
+
   static bool isCurrentSessionOnUi(AppController& ctrl, std::string_view sid) {
-    const std::string key = sid.empty() ? "__draft__" : std::string(sid);
-    return ctrl.dockState().currentSessionKey() == key;
+    return ctrl.dockState().currentSessionKey() == normalizeSessionKey(sid);
   }
 
   BrowserTabState* resolveExistingSessionBrowserOnUi(AppController& ctrl,
@@ -988,11 +1231,23 @@ private:
     return true;
   }
 
+  struct SessionControl {
+    bool paused = false;
+    bool manual_takeover = false;
+    bool emergency_stopped = false;
+    bool need_reobserve = false;
+    std::shared_ptr<std::stop_source> stop_src = std::make_shared<std::stop_source>();
+  };
+
   mutable std::mutex ctrl_mu_;
   std::weak_ptr<AppController> ctrl_;
   std::shared_ptr<std::atomic<bool>> host_alive_;
   std::thread::id ui_thread_id_;
   std::stop_source shutdown_stop_;
+
+  mutable std::mutex control_mu_;
+  std::condition_variable control_cv_;
+  std::unordered_map<std::string, SessionControl> controls_;
 
   std::mutex session_locks_mu_;
   std::unordered_map<std::string, std::shared_ptr<std::mutex>> session_locks_;

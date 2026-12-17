@@ -483,7 +483,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
 
     if (ev.data.is_object() && ev.data.contains("trigger") && ev.data["trigger"].is_object()) {
       const auto& trig = ev.data["trigger"];
-      const std::string tkind = trig.value("kind", std::string{});
+      const std::string tkind = safeJsonStr(trig, "kind");
       if (!tkind.empty() && tkind != "user") {
         // 标记已存在轮首唤醒锚点，避免后续合成 user/message 重复发射 TurnTrigger
         ta.has_turn_opener = true;
@@ -495,7 +495,9 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
         ti.collapsed = false;
         ti.tool_name = utf::utf8ToWide(tkind);
         ti.title = formatTurnTriggerTitle(tkind, en);
-        const std::string detail = trig.value("body", trig.value("title", trig.value("reason", std::string{})));
+        std::string detail = safeJsonStr(trig, "body");
+        if (detail.empty()) detail = safeJsonStr(trig, "title");
+        if (detail.empty()) detail = safeJsonStr(trig, "reason");
         if (!detail.empty()) {
           ti.body = utf::utf8ToWide(utf::capUtf8Prefix(detail, 16384));
         }
@@ -525,8 +527,8 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     std::string cmd_id;
     if (std::holds_alternative<compat::SurfaceReplace>(ev.surface_op) &&
         ev.data.is_object() && ev.data.contains("source") && ev.data["source"].is_object()) {
-      cid = ev.data["source"].value("compactionId", std::string{});
-      cmd_id = ev.data["source"].value("sourceCommandId", std::string{});
+      cid = safeJsonStr(ev.data["source"], "compactionId");
+      cmd_id = safeJsonStr(ev.data["source"], "sourceCommandId");
     }
     int64_t ev_bytes = static_cast<int64_t>(ev.raw_data_bytes);
     if (ev_bytes == 0 && !ev.data.is_null()) {
@@ -562,7 +564,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       std::vector<std::wstring> sec_names;
       for (const auto& sec : sm.source["sections"]) {
         if (sec.is_object()) {
-          const std::string sn = sec.value("name", std::string{});
+          const std::string sn = safeJsonStr(sec, "name");
           if (!sn.empty()) sec_names.push_back(utf::utf8ToWide(sn));
         }
       }
@@ -597,10 +599,21 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     return;
   }
 
-  // 会话标题与继承标记
+  // 会话标题与继承标记：兜底标题优先级低于用户/模型显式标题，避免与并发标题插件产生展示分歧
   if (ev.type == "session/title" && ev.data.is_object() &&
       ev.data.contains("title") && ev.data["title"].is_string()) {
-    explicit_title_ = ev.data["title"].get<std::string>();
+    std::string sk;
+    if (ev.data.contains("source") && ev.data["source"].is_object()) {
+      const auto& src = ev.data["source"];
+      if (auto it = src.find("kind"); it != src.end() && it->is_string()) {
+        sk = it->get<std::string>();
+      }
+    }
+    if (sk == "fallback") {
+      fallback_title_ = ev.data["title"].get<std::string>();
+    } else {
+      explicit_title_ = ev.data["title"].get<std::string>();
+    }
     return;
   }
   if (ev.type == "agent-preset/selected" && ev.data.is_object()) {
@@ -615,7 +628,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     }
     return;
   }
-  if (ev.type == "session/end-seed" && ev.data.is_object() && ev.data.value("inherited", false)) {
+  if (ev.type == "session/end-seed" && ev.data.is_object() && safeJsonBool(ev.data, "inherited", false)) {
     // 透传给 Timeline 等插件在 fork 边界清理继承的 prepared pending_import
     plugin_records_.emplace_back(ev.type, ev.data);
     // 消息撤回（origin="rewind"）保持单会话连续不显示分隔线；多次分叉仅在最后一条继承标记处显示唯一分隔线
@@ -698,7 +711,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
 
   // 活跃目标状态投影（兼容原版 goal/change 墓碑/phase 与 DSH-N goal/update 载荷）
   if ((ev.type == "goal/update" || ev.type == "goal/change") && ev.data.is_object()) {
-    if (ev.data.value("operation", std::string{}) == "clear") {
+    if (safeJsonStr(ev.data, "operation") == "clear") {
       active_goal_.reset();
       return;
     }
@@ -731,7 +744,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
   // DSH-N 伴随插件事件：叠加更新同 id 活跃目标的验收清单 criteria
   if (ev.type == agent::kGoalCriteriaEventType && ev.data.is_object()) {
     if (active_goal_.has_value() &&
-        ev.data.value("goalId", std::string{}) == active_goal_->id &&
+        safeJsonStr(ev.data, "goalId") == active_goal_->id &&
         ev.data.contains("criteria") && ev.data["criteria"].is_array()) {
       auto trimWs = [](std::string_view sv) {
         while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
@@ -747,9 +760,11 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       for (const auto& item : ev.data["criteria"]) {
         if (item.is_object()) {
           agent::GoalCriterion c;
-          c.id = item.value("id", "c" + std::to_string(idx));
-          c.description = trimWs(item.value("description", item.value("text", std::string{})));
-          c.met = item.value("met", false);
+          c.id = safeJsonStr(item, "id", "c" + std::to_string(idx));
+          std::string desc = safeJsonStr(item, "description");
+          if (desc.empty()) desc = safeJsonStr(item, "text");
+          c.description = trimWs(desc);
+          c.met = safeJsonBool(item, "met", false);
           if (!c.description.empty()) criteria.push_back(std::move(c));
         } else if (item.is_string()) {
           std::string desc = trimWs(item.get_ref<const std::string&>());
@@ -763,7 +778,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
   }
   // 压缩生命周期事件（compaction/start 实时进度条 + compaction/summary 与 compact-checkpoint 交互式压缩条）
   if (ev.type == "compaction/start" && ev.data.is_object()) {
-    const std::string cid = ev.data.value("compactionId", std::to_string(ev.seq));
+    const std::string cid = safeJsonStr(ev.data, "compactionId", std::to_string(ev.seq));
     auto& crec = compactions_[cid];
     if (ev.data.contains("sourceCommandId") && !ev.data["sourceCommandId"].is_null()) {
       crec.manual = true;
@@ -785,7 +800,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     return;
   }
   if (ev.type == "compaction/summary" && ev.data.is_object()) {
-    const std::string cid = ev.data.value("compactionId", std::to_string(ev.seq));
+    const std::string cid = safeJsonStr(ev.data, "compactionId", std::to_string(ev.seq));
     auto& crec = compactions_[cid];
     if (ev.data.contains("shadowedSeqs") && ev.data["shadowedSeqs"].is_array()) {
       crec.shadowed_count = static_cast<int>(ev.data["shadowedSeqs"].size());
@@ -813,7 +828,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     return;
   }
   if (ev.type == "compaction/end" && ev.data.is_object()) {
-    const std::string cid = ev.data.value("compactionId", std::string{});
+    const std::string cid = safeJsonStr(ev.data, "compactionId");
     // 标记未完结的 compaction/start 占位项待 finish() 清理，避免 feed() 期间 erase 破坏既有索引映射
     if (!cid.empty()) {
       for (auto& it : raw_items_) {
@@ -843,9 +858,9 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
 
   // 斜杠命令生命周期（command/run + command/done；轮间执行的命令归属 turn=0 会话级，避免被吸入上一已闭合轮的 TurnProcess）
   if (ev.type == "command/run" && ev.data.is_object()) {
-    const std::string cmd_id = ev.data.value("commandId", std::to_string(ev.seq));
-    const std::string name = ev.data.value("name", std::string{"command"});
-    const std::string args = ev.data.value("args", std::string{});
+    const std::string cmd_id = safeJsonStr(ev.data, "commandId", std::to_string(ev.seq));
+    const std::string name = safeJsonStr(ev.data, "name", "command");
+    const std::string args = safeJsonStr(ev.data, "args");
     const int cmd_turn = in_turn_ ? cur_turn_ : 0;
     if (name == "team") {
       pending_team_cmds_[cmd_id] = PendingTeamCmd{ev.seq, cmd_turn, args};
@@ -869,11 +884,11 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     return;
   }
   if (ev.type == "command/done" && ev.data.is_object()) {
-    const std::string cmd_id = ev.data.value("commandId", std::string{});
+    const std::string cmd_id = safeJsonStr(ev.data, "commandId");
     if (auto tit = pending_team_cmds_.find(cmd_id); tit != pending_team_cmds_.end()) {
-      const bool is_err = (ev.data.value("kind", std::string{}) == "error");
+      const bool is_err = (safeJsonStr(ev.data, "kind") == "error");
       if (is_err) {
-        const std::string raw_txt = ev.data.value("text", std::string{});
+        const std::string raw_txt = safeJsonStr(ev.data, "text");
         std::string first_line;
         std::istringstream iss(raw_txt);
         while (std::getline(iss, first_line)) {
@@ -902,7 +917,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     if (it != cmd_to_item_idx_.end() && it->second < raw_items_.size()) {
       auto& target = raw_items_[it->second];
       target.tool_done = true;
-      target.is_error = (ev.data.value("kind", std::string{}) == "error");
+      target.is_error = (safeJsonStr(ev.data, "kind") == "error");
       if (ev.data.contains("text") && ev.data["text"].is_string()) {
         target.body = utf::utf8ToWide(ev.data["text"].get<std::string>());
       }
@@ -915,16 +930,16 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     last_event_was_steering_ = false;
     turns_[cur_turn_].has_process_evidence = true;
     turns_[cur_turn_].has_post_prose_block = true;
-    const std::string rid = ev.data.value("retryId", std::to_string(ev.seq));
-    const int attempt = ev.data.value("retry", 1);
-    const int max_r = ev.data.value("maxRetries", 0);
-    const int64_t delay_ms = ev.data.value("delayMs", int64_t{0});
-    const bool is_inf = (ev.data.value("mode", std::string{}) == "infinite") || (max_r <= 0);
+    const std::string rid = safeJsonStr(ev.data, "retryId", std::to_string(ev.seq));
+    const int attempt = static_cast<int>(safeJsonInt(ev.data, "retry", 1));
+    const int max_r = static_cast<int>(safeJsonInt(ev.data, "maxRetries", 0));
+    const int64_t delay_ms = safeJsonInt(ev.data, "delayMs", 0);
+    const bool is_inf = (safeJsonStr(ev.data, "mode") == "infinite") || (max_r <= 0);
     std::string err_msg;
     std::string err_code;
     if (ev.data.contains("failure") && ev.data["failure"].is_object()) {
-      err_msg = ev.data["failure"].value("message", std::string{});
-      err_code = ev.data["failure"].value("code", std::string{});
+      err_msg = safeJsonStr(ev.data["failure"], "message");
+      err_code = safeJsonStr(ev.data["failure"], "code");
     }
     const uint64_t step_key = (static_cast<uint64_t>(std::max(0, cur_turn_)) << 32) |
                               static_cast<uint64_t>(std::max(0, cur_step_));
@@ -964,8 +979,8 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     return;
   }
   if (ev.type == "llm/retry-started" && ev.data.is_object()) {
-    const int t = ev.data.value("turn", cur_turn_);
-    const int s = ev.data.value("step", cur_step_);
+    const int t = static_cast<int>(safeJsonInt(ev.data, "turn", cur_turn_));
+    const int s = static_cast<int>(safeJsonInt(ev.data, "step", cur_step_));
     if (last_step_usage_.valid && last_step_usage_.turn == t && last_step_usage_.step == s) {
       last_step_usage_.valid = false;
     }
@@ -982,8 +997,11 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
   if ((ev.type == "subagent/catalog" || ev.type == "subagent/spawn" ||
        ev.type == "subagent/descriptor" || ev.type == "subagent/end") &&
       ev.data.is_object()) {
-    std::string child_id = ev.data.value("childId", ev.data.value("childSessionId", ev.data.value("sessionId", std::string{})));
-    std::string call_id = ev.data.value("callId", ev.data.value("toolCallId", std::string{}));
+    std::string child_id = safeJsonStr(ev.data, "childId");
+    if (child_id.empty()) child_id = safeJsonStr(ev.data, "childSessionId");
+    if (child_id.empty()) child_id = safeJsonStr(ev.data, "sessionId");
+    std::string call_id = safeJsonStr(ev.data, "callId");
+    if (call_id.empty()) call_id = safeJsonStr(ev.data, "toolCallId");
     if (!child_id.empty()) {
       size_t idx = SIZE_MAX;
       if (auto it = subagent_idx_by_id_.find(child_id); it != subagent_idx_by_id_.end()) {
@@ -1023,7 +1041,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       }
       if (ev.type == "subagent/end") {
         rec.running = false;
-        rec.failed = ev.data.value("isError", false) || ev.data.contains("error");
+        rec.failed = safeJsonBool(ev.data, "isError", false) || ev.data.contains("error");
         if (ev.data.contains("summary") && ev.data["summary"].is_string()) {
           rec.result_summary = utf::utf8ToWide(collapsePreviewUtf8(ev.data["summary"].get<std::string>(), 96));
         }
@@ -1034,7 +1052,8 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
 
   // 用户提问卡应答回写
   if (ev.type == "user-question/answer" && ev.data.is_object()) {
-    const std::string cid = ev.data.value("callId", ev.data.value("toolCallId", std::string{}));
+    std::string cid = safeJsonStr(ev.data, "callId");
+    if (cid.empty()) cid = safeJsonStr(ev.data, "toolCallId");
     if (!cid.empty() && call_to_item_idx_.contains(cid)) {
       ToolCardProjector::attachQuestionAnswers(ev.data, raw_items_[call_to_item_idx_[cid]]);
     }
@@ -1049,11 +1068,17 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     }
     const nlohmann::json& src =
         (ev.data.contains("item") && ev.data["item"].is_object()) ? ev.data["item"] : ev.data;
-    const std::string mid = src.value("messageId", std::string{});
-    const std::string rating = src.value("rating", src.value("value", std::string{}));
-    const int fb = (rating == "positive" || rating == "up" || rating == "like" || rating == "1")
-                       ? 1
-                       : ((rating == "negative" || rating == "down" || rating == "dislike" || rating == "-1") ? -1 : 0);
+    const std::string mid = safeJsonStr(src, "messageId");
+    std::string rating = safeJsonStr(src, "rating");
+    if (rating.empty()) rating = safeJsonStr(src, "value");
+    int fb = (rating == "positive" || rating == "up" || rating == "like" || rating == "1")
+                 ? 1
+                 : ((rating == "negative" || rating == "down" || rating == "dislike" || rating == "-1") ? -1 : 0);
+    if (fb == 0 && src.is_object()) {
+      const int64_t rnum = safeJsonInt(src, "rating", safeJsonInt(src, "value", 0));
+      if (rnum > 0) fb = 1;
+      else if (rnum < 0) fb = -1;
+    }
     if (!mid.empty() && fb != 0) {
       feedback_by_msg_id_[mid] = fb;
       if (msg_id_to_turn_.contains(mid)) {
@@ -1071,7 +1096,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
         ev.data["sessionId"].get_ref<const std::string&>() != opts_.session_id) {
       return;
     }
-    const std::string mid = ev.data.value("messageId", std::string{});
+    const std::string mid = safeJsonStr(ev.data, "messageId");
     feedback_by_msg_id_.erase(mid);
     if (msg_id_to_turn_.contains(mid)) {
       const int t = msg_id_to_turn_[mid];
@@ -1114,9 +1139,9 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       ci.kind = ChatDisplayItem::Kind::ContextInjection;
       if (dmsg.source.is_object()) {
         ci.setContextSource(dmsg.source);
-        ci.context_form = dmsg.source.value("form", std::string{});
+        ci.context_form = safeJsonStr(dmsg.source, "form");
         if (ci.context_form == "notice") {
-          ci.context_notice_summary = utf::utf8ToWide(dmsg.source.value("summary", std::string{}));
+          ci.context_notice_summary = utf::utf8ToWide(safeJsonStr(dmsg.source, "summary"));
         }
       }
       if (full_text.empty() && (!added_tools.empty() || !removed_tools.empty())) {
@@ -1148,8 +1173,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       } else {
         ci.context_role = "context";
         ci.title = en ? L"Context injection" : L"上下文注入";
-        ci.tool_summary = utf::utf8ToWide(
-            dmsg.source.is_object() ? dmsg.source.value("kind", std::string{"developer"}) : std::string{"developer"});
+        ci.tool_summary = utf::utf8ToWide(safeJsonStr(dmsg.source, "kind", "developer"));
         ci.body = utf::utf8ToWide(utf::capUtf8Prefix(full_text, 20000));
       }
       ci.collapsed = true;
@@ -1162,20 +1186,20 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
   if (ev.type == "user/message" && ev.data.is_object()) {
     if (ev.data.contains("source") && ev.data["source"].is_object()) {
       const auto& src = ev.data["source"];
-      const std::string sk = src.value("kind", std::string{});
+      const std::string sk = safeJsonStr(src, "kind");
       // 同步推进 Goal 轮次计数（对齐原版 fold.ts）
       if (sk == "goal" && active_goal_.has_value() &&
-          src.value("goalId", std::string{}) == active_goal_->id &&
+          safeJsonStr(src, "goalId") == active_goal_->id &&
           src.contains("round") && src["round"].is_number_integer()) {
         active_goal_->rounds_used = std::max(active_goal_->rounds_used, src["round"].get<int>());
       } else if (sk == "subagent-settled" || sk == "subagent-notification") {
         // 后台子代理结束通知同步更新子智能体面板完成态
-        const std::string cid = src.value("senderSessionId", std::string{});
+        const std::string cid = safeJsonStr(src, "senderSessionId");
         if (auto it = subagent_idx_by_id_.find(cid); it != subagent_idx_by_id_.end() && it->second < spawned_subagents_.size()) {
           auto& rec = spawned_subagents_[it->second];
           rec.running = false;
-          rec.failed = (src.value("stopReason", std::string{}) == "error");
-          const std::string sum = src.value("summary", std::string{});
+          rec.failed = (safeJsonStr(src, "stopReason") == "error");
+          const std::string sum = safeJsonStr(src, "summary");
           if (!sum.empty()) rec.result_summary = utf::utf8ToWide(collapsePreviewUtf8(sum, 96));
         }
       }
@@ -1219,15 +1243,15 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
   // 轮末交付文件与工作区变更补充
   if (ev.type == "deliverables/presented" && ev.data.is_object() &&
       ev.data.contains("files") && ev.data["files"].is_array()) {
-    const int t = ev.data.value("turn", cur_turn_);
+    const int t = static_cast<int>(safeJsonInt(ev.data, "turn", cur_turn_));
     for (const auto& f : ev.data["files"]) {
       if (!f.is_object()) continue;
-      const std::string raw_p = f.value("path", std::string{});
+      const std::string raw_p = safeJsonStr(f, "path");
       if (raw_p.empty()) continue;
       const std::string rel_p = stripWorkspacePrefixUtf8(raw_p, opts_.workspace_utf8);
       DeliverableFileItem dfi;
       dfi.path = utf::utf8ToWide(rel_p);
-      const std::string custom_title = f.value("title", std::string{});
+      const std::string custom_title = safeJsonStr(f, "title");
       if (!custom_title.empty()) {
         dfi.filename = utf::utf8ToWide(custom_title);
       } else {
@@ -1235,7 +1259,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
         dfi.filename = fp.filename().wstring();
         if (dfi.filename.empty()) dfi.filename = dfi.path;
       }
-      dfi.description = utf::utf8ToWide(f.value("description", std::string{}));
+      dfi.description = utf::utf8ToWide(safeJsonStr(f, "description"));
       turns_[t].deliverables.push_back(std::move(dfi));
     }
     return;
@@ -1269,8 +1293,8 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     // 仅读取 host 对象，缺失时视为本机工作目录
     if (ev.data.contains("host") && ev.data["host"].is_object()) {
       const auto& host_obj = ev.data["host"];
-      environment_id_ = host_obj.value("id", std::string{});
-      environment_cwd_ = host_obj.value("cwd", std::string{});
+      environment_id_ = safeJsonStr(host_obj, "id");
+      environment_cwd_ = safeJsonStr(host_obj, "cwd");
     } else {
       environment_id_.clear();
       environment_cwd_.clear();
@@ -1280,18 +1304,18 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
 
   if (ev.type == "workspace/changes" && ev.data.is_object() &&
       ev.data.contains("changes") && ev.data["changes"].is_array()) {
-    const int t = ev.data.value("turn", cur_turn_);
+    const int t = static_cast<int>(safeJsonInt(ev.data, "turn", cur_turn_));
     for (const auto& ch : ev.data["changes"]) {
       if (!ch.is_object()) continue;
-      const std::string raw_p = ch.value("path", std::string{});
+      const std::string raw_p = safeJsonStr(ch, "path");
       if (raw_p.empty()) continue;
       const std::wstring rel_w = utf::utf8ToWide(stripWorkspacePrefixUtf8(raw_p, opts_.workspace_utf8));
       auto& cf = turns_[t].changed_files[rel_w];
       cf.rel_path = rel_w;
       cf.language = guessEditorLanguage(rel_w);
-      cf.added = std::max(cf.added, ch.value("added", 0));
-      cf.removed = std::max(cf.removed, ch.value("removed", 0));
-      const std::string kind = ch.value("kind", std::string{});
+      cf.added = std::max(cf.added, static_cast<int>(safeJsonInt(ch, "added", 0)));
+      cf.removed = std::max(cf.removed, static_cast<int>(safeJsonInt(ch, "removed", 0)));
+      const std::string kind = safeJsonStr(ch, "kind");
       if (kind == "added" || kind == "created") cf.is_new = true;
       if (kind == "deleted" || kind == "removed") cf.is_deleted = true;
     }
@@ -1302,8 +1326,8 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       ev.type == "session/end-seed") {
     // 严格按原版 pluginRecordOf() 仅采纳 ignorable=true 且 sourceId 匹配当前会话的侧边对话记录
     if (ev.type == compat::kSidechatForkedRecordType && ev.ignorable && ev.data.is_object()) {
-      const std::string src_id = ev.data.value("sourceId", std::string{});
-      const std::string child_id = ev.data.value("childId", std::string{});
+      const std::string src_id = safeJsonStr(ev.data, "sourceId");
+      const std::string child_id = safeJsonStr(ev.data, "childId");
       if (!child_id.empty() && (opts_.session_id.empty() || src_id == opts_.session_id)) {
         if (std::find(side_conversation_ids_.begin(), side_conversation_ids_.end(), child_id) ==
             side_conversation_ids_.end()) {
@@ -1443,7 +1467,8 @@ ProjectedSessionView SessionViewProjector::finish() {
   }
 
   // 保留显式 durable session/title 完整文本（UI 侧负责单行省略），防止长标题分叉序号 (1) 被截断破坏去重
-  const std::string raw_title = !explicit_title_.empty() ? explicit_title_ : first_user_title_;
+  const std::string& raw_title =
+      !explicit_title_.empty() ? explicit_title_ : (!fallback_title_.empty() ? fallback_title_ : first_user_title_);
   if (!raw_title.empty()) {
     out.title = utf::utf8ToWide(raw_title);
   }

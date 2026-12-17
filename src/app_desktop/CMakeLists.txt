@@ -41,6 +41,7 @@ if (WIN32)
     PRIVATE
       dsh::plugin_desktop
       ws2_32
+      shell32
       dsh_compile_flags
   )
   add_dependencies(dsh_desktop dsh_cua_agent)

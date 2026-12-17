@@ -94,11 +94,7 @@ std::optional<SkillDescriptor> parseSkillMarkdownFile(const std::filesystem::pat
     if (first_line) {
       first_line = false;
       // 剥离 Windows 编辑器可能写入的 UTF-8 BOM
-      if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
-          static_cast<unsigned char>(line[1]) == 0xBB &&
-          static_cast<unsigned char>(line[2]) == 0xBF) {
-        line.erase(0, 3);
-      }
+      utf::stripUtf8BomInPlace(line);
       // 对齐原版 skill-filesystem：首行与闭合分隔符必须精确等于 "---"，禁止吞掉缩进
       if (line != "---") return std::nullopt;
       saw_open = true;
@@ -739,8 +735,10 @@ std::vector<SkillDescriptor> discoverSkills(const std::filesystem::path& dsh_hom
   std::vector<SkillDescriptor> out;
   std::unordered_set<std::string> seen_names;
   if (workspace_root.has_value() && !workspace_root->empty()) {
+    const size_t before = out.size();
     scanSkillDirectory(*workspace_root / ".dsh" / "skills", false, seen_names, out);
     scanSkillDirectory(*workspace_root / ".agents" / "skills", false, seen_names, out);
+    for (size_t i = before; i < out.size(); ++i) out[i].from_workspace = true;
   }
   if (!dsh_home.empty()) {
     scanSkillDirectory(dsh_home / "skills", true, seen_names, out);

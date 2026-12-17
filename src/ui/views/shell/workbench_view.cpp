@@ -8,6 +8,7 @@
 #include "ui/views/chat/chat_views.h"
 #include "ui/views/plugins/mcp_import_modal.h"
 #include "ui/views/settings/settings_views.h"
+#include "ui/views/shell/browser_control_ui.h"
 #include "ui/views/shell/update_views.h"
 #include "ui/widgets/view_common.h"
 
@@ -61,6 +62,7 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
   auto was_narrow = el::ui::UseState(false);
   auto narrow_auto_collapsed = el::ui::UseState(false);
   auto was_dock_open = el::ui::UseState(false);
+  auto last_session_switch_seq = el::ui::UseState<uint64_t>(0u);
   auto last_title = el::ui::UseState(std::wstring{});
   auto sidebar_anim = el::ui::UseMemo<std::shared_ptr<SmoothTransition>>(
       1u, []() { return std::make_shared<SmoothTransition>(); });
@@ -142,11 +144,19 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
     }
   }
 
+  // 切换会话或切入新会话时按同步导航序号取消右侧栏过渡动画，冷切换首帧即瞬时贴合且不干扰聊天视图切换序号
+  const uint64_t cur_switch_seq = ctrl->navigationIntentSeq();
+  const bool session_switched = (cur_switch_seq != last_session_switch_seq.peek());
+  if (session_switched) {
+    last_session_switch_seq.mutate() = cur_switch_seq;
+  }
+
   // 侧栏、右侧栏及全屏过渡统一采用 300ms ease-in-out 动画
   const float sidebar_t =
       stepSmoothTransition(sidebar_anim, ctrl->isSidebarOpen() ? 1.f : 0.f, 300.0, snap_sidebar_resize);
-  const float dock_t = stepSmoothTransition(dock_anim, dock_open_now ? 1.f : 0.f, 300.0, false);
-  const float fs_t = stepSmoothTransition(fs_anim, effective_fullscreen ? 1.f : 0.f, 300.0, !dock_open_now);
+  const float dock_t = stepSmoothTransition(dock_anim, dock_open_now ? 1.f : 0.f, 300.0, session_switched);
+  const float fs_t =
+      stepSmoothTransition(fs_anim, effective_fullscreen ? 1.f : 0.f, 300.0, !dock_open_now || session_switched);
 
   const float vis_sidebar_w = std::round(target_sidebar_w * sidebar_t);
   const float resolved_dock_w = ctrl->resolveEffectiveDockWidth(win_w, vis_sidebar_w);
@@ -330,6 +340,11 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
                                     });
                                   });
                                 });
+                              });
+
+                              // 右侧栏折叠且当前会话仍有浏览器 AI 操控/人工接管时，在画布右下角呈现轻量迷你控制胶囊
+                              el::ui::Key(0x42524D49u, [&]() {
+                                renderCollapsedBrowserMiniPill(ctrl, pal, on_chat && !dock_open_now && vis_dock_w < 1.f);
                               });
 
                               // 右侧面板左边界 10px 跨骑拖拽热区（置于右侧面板之上、无裁剪遮挡）

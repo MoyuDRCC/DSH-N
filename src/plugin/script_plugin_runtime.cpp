@@ -456,7 +456,11 @@ struct ScriptPluginRuntime::ActorImpl {
         for (auto it = opts.begin(); it != opts.end(); ++it) p[it.key()] = it.value();
       }
     }
-    HostApiDispatcher::dispatchNotification(self->makeHostContext(), "notifications/dsh/toast", p);
+    try {
+      HostApiDispatcher::dispatchNotification(self->makeHostContext(), "notifications/dsh/toast", p);
+    } catch (const std::exception& ex) {
+      return JS_ThrowInternalError(ctx, "dsh.host.toast failed: %s", ex.what());
+    }
     return JS_UNDEFINED;
   }
 
@@ -468,9 +472,13 @@ struct ScriptPluginRuntime::ActorImpl {
       std::string err;
       (void)exec::jsToJson(ctx, argv[1], payload, err, false);
     }
-    HostApiDispatcher::dispatchNotification(
-        self->makeHostContext(), "notifications/dsh/ui_event",
-        {{"topic", exec::jsToStdString(ctx, argv[0])}, {"payload", std::move(payload)}});
+    try {
+      HostApiDispatcher::dispatchNotification(
+          self->makeHostContext(), "notifications/dsh/ui_event",
+          {{"topic", exec::jsToStdString(ctx, argv[0])}, {"payload", std::move(payload)}});
+    } catch (const std::exception& ex) {
+      return JS_ThrowInternalError(ctx, "dsh.host.emitUiEvent failed: %s", ex.what());
+    }
     return JS_UNDEFINED;
   }
 
@@ -484,8 +492,12 @@ struct ScriptPluginRuntime::ActorImpl {
     if (!exec::jsToJson(ctx, argv[0], payload, err, false)) {
       return JS_ThrowTypeError(ctx, "Invalid slot contribution: %s", err.c_str());
     }
-    HostApiDispatcher::dispatchNotification(
-        self->makeHostContext(), "notifications/dsh/contribution_changed", payload);
+    try {
+      HostApiDispatcher::dispatchNotification(
+          self->makeHostContext(), "notifications/dsh/contribution_changed", payload);
+    } catch (const std::exception& ex) {
+      return JS_ThrowInternalError(ctx, "dsh.slots.contribute failed: %s", ex.what());
+    }
     return JS_UNDEFINED;
   }
 
@@ -529,34 +541,47 @@ struct ScriptPluginRuntime::ActorImpl {
     if (!exec::jsToJson(ctx, argv[0], def, err, false) || !def.is_object()) {
       return JS_ThrowTypeError(ctx, "Invalid tool definition: %s", err.c_str());
     }
-    const std::string name = def.value("name", std::string{});
+    auto strField = [&](const char* key) -> std::string {
+      auto it = def.find(key);
+      return (it != def.end() && it->is_string()) ? it->get<std::string>() : std::string{};
+    };
+    const std::string name = strField("name");
     if (name.empty()) return JS_ThrowTypeError(ctx, "Tool definition requires non-empty name");
-    const std::string desc = def.value("description", std::string{});
-    const bool read_only = def.value("readOnly", def.value("read_only", false));
+    const std::string desc = strField("description");
+    bool read_only = false;
+    if (auto it = def.find("readOnly"); it != def.end() && it->is_boolean()) {
+      read_only = it->get<bool>();
+    } else if (auto it2 = def.find("read_only"); it2 != def.end() && it2->is_boolean()) {
+      read_only = it2->get<bool>();
+    }
     nlohmann::json schema = (def.contains("inputSchema") && def["inputSchema"].is_object())
                                 ? def["inputSchema"]
                                 : nlohmann::json{{"type", "object"}, {"properties", nlohmann::json::object()}};
 
-    if (auto it = self->tool_handlers.find(name); it != self->tool_handlers.end()) {
-      JS_FreeValue(ctx, it->second);
-    }
-    self->tool_handlers[name] = JS_DupValue(ctx, argv[1]);
-
-    // 实时注册至宿主 ToolRegistry，并在卸载时统一注销
-    const std::string qname = proto::McpClient::formatQualifiedToolName(self->owner->spec_.plugin_id, name);
-    const bool disabled = self->owner->spec_.disabled_tools.contains(qname);
-    if (self->owner->deps_.record_component) {
-      self->owner->deps_.record_component({"tool", qname, desc, !disabled, true});
-    }
-    if (!disabled && self->owner->deps_.tools) {
-      auto adapter = std::make_shared<ScriptMcpToolAdapter>(
-          self->owner->weak_from_this(), name, read_only, llm::ToolSchema{qname, desc, std::move(schema)});
-      self->owner->deps_.tools->registerTool(std::move(adapter));
-      std::scoped_lock lk(self->owner->tools_mu_);
-      if (std::find(self->owner->mounted_tool_names_.begin(), self->owner->mounted_tool_names_.end(), qname) ==
-          self->owner->mounted_tool_names_.end()) {
-        self->owner->mounted_tool_names_.push_back(qname);
+    try {
+      if (auto it = self->tool_handlers.find(name); it != self->tool_handlers.end()) {
+        JS_FreeValue(ctx, it->second);
       }
+      self->tool_handlers[name] = JS_DupValue(ctx, argv[1]);
+
+      // 实时注册至宿主 ToolRegistry，并在卸载时统一注销
+      const std::string qname = proto::McpClient::formatQualifiedToolName(self->owner->spec_.plugin_id, name);
+      const bool disabled = self->owner->spec_.disabled_tools.contains(qname);
+      if (self->owner->deps_.record_component) {
+        self->owner->deps_.record_component({"tool", qname, desc, !disabled, true});
+      }
+      if (!disabled && self->owner->deps_.tools) {
+        auto adapter = std::make_shared<ScriptMcpToolAdapter>(
+            self->owner->weak_from_this(), name, read_only, llm::ToolSchema{qname, desc, std::move(schema)});
+        self->owner->deps_.tools->registerTool(std::move(adapter));
+        std::scoped_lock lk(self->owner->tools_mu_);
+        if (std::find(self->owner->mounted_tool_names_.begin(), self->owner->mounted_tool_names_.end(), qname) ==
+            self->owner->mounted_tool_names_.end()) {
+          self->owner->mounted_tool_names_.push_back(qname);
+        }
+      }
+    } catch (const std::exception& ex) {
+      return JS_ThrowInternalError(ctx, "dsh.tools.add failed: %s", ex.what());
     }
     return JS_UNDEFINED;
   }

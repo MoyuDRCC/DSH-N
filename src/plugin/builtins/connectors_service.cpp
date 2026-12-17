@@ -485,60 +485,52 @@ Result<std::vector<McpImportItemOutcome>> ConnectorsService::importServers(
       return makeRefused("custom MCP servers require ConfigStore, CredentialStore, and McpManagerService");
     }
 
-    for (const auto& pick : picks) {
-      // 逐项重读磁盘最新配置与外部配置文件，复算 HMAC 与归一化重名（彻底杜绝 TOCTOU）
-      auto snap_res = loadSnapshotFromDiskLocked();
-      if (!snap_res) {
-        outcomes.push_back({pick.id, McpImportItemOutcomeStatus::Failed, snap_res.error().message});
-        continue;
+    // 锁内单次读取磁盘快照与 4 路外部配置，避免导入 K 个服务器时重复磁盘解析 K 遍（同时保留逐项 HMAC 与实时重名复核）
+    auto init_snap = loadSnapshotFromDiskLocked();
+    if (!init_snap) {
+      for (const auto& pick : picks) {
+        outcomes.push_back({pick.id, McpImportItemOutcomeStatus::Failed, init_snap.error().message});
       }
-      const auto& cur_rows = snap_res.value().rows;
-      const std::vector<std::string> reserved_official = mcp_mgr_->managedServerNames();
-      const auto rescan =
-          proto::discoverAllExternalMcpServers(cur_rows, reserved_official, hmac_key_);
+      return outcomes;
+    }
+    ConnectorsSnapshot cur_snap = std::move(init_snap.value());
+    const auto rescan =
+        proto::discoverAllExternalMcpServers(cur_snap.rows, mcp_mgr_->managedServerNames(), hmac_key_);
 
-      const proto::McpImportResolvedItem* found = nullptr;
-      auto findIn = [&](const proto::McpImportSourceScan& scan) {
+    auto findInRescan = [&](std::string_view pick_id) -> const proto::McpImportResolvedItem* {
+      auto findIn = [&](const proto::McpImportSourceScan& scan) -> const proto::McpImportResolvedItem* {
         for (const auto& item : scan.resolved) {
-          if (item.preview.id == pick.id) {
-            found = &item;
-            return true;
-          }
+          if (item.preview.id == pick_id) return &item;
         }
-        return false;
+        return nullptr;
       };
-      if (!findIn(rescan.codex)) (void)findIn(rescan.claude_code);
+      if (const auto* r = findIn(rescan.codex)) return r;
+      if (const auto* r = findIn(rescan.claude_code)) return r;
+      if (const auto* r = findIn(rescan.kimi_code)) return r;
+      return findIn(rescan.zcode);
+    };
 
+    // 锁内直接在内存中推进 cur_snap（由 saveServerLocked 返回最新快照），避免每项重复读盘与冗余重检官方名
+    for (const auto& pick : picks) {
+      const proto::McpImportResolvedItem* found = findInRescan(pick.id);
       if (!found || !found->draft.has_value() ||
           !crypto::constantTimeEquals(found->preview.hmac_digest, pick.hmac_digest)) {
         outcomes.push_back({pick.id, McpImportItemOutcomeStatus::Skipped, {}});
         continue;
       }
 
-      // 复检归一化名称是否已被前序导入项或已加载官方连接器占用
       const std::string target_norm = compat::makeMcpCredentialRef(found->draft->name, "");
-      bool taken = false;
-      for (const auto& r : cur_rows) {
-        if (compat::makeMcpCredentialRef(r.name, "") == target_norm) {
-          taken = true;
-          break;
-        }
-      }
-      if (!taken) {
-        for (const auto& official : reserved_official) {
-          if (compat::makeMcpCredentialRef(official, "") == target_norm) {
-            taken = true;
-            break;
-          }
-        }
-      }
+      const bool taken = std::any_of(cur_snap.rows.begin(), cur_snap.rows.end(), [&](const auto& r) {
+        return compat::makeMcpCredentialRef(r.name, "") == target_norm;
+      });
       if (taken) {
         outcomes.push_back({pick.id, McpImportItemOutcomeStatus::Skipped, {}});
         continue;
       }
 
-      auto saved = saveServerLocked(*found->draft, snap_res.value().revision, std::nullopt);
+      auto saved = saveServerLocked(*found->draft, cur_snap.revision, std::nullopt);
       if (saved) {
+        cur_snap = std::move(saved.value());
         outcomes.push_back({pick.id, McpImportItemOutcomeStatus::Imported, {}});
       } else {
         outcomes.push_back({pick.id, McpImportItemOutcomeStatus::Failed, saved.error().message});

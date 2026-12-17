@@ -66,7 +66,7 @@ bool AppController::closeTopmostModal() {
     notifyUiChanged();
     return true;
   }
-  if (ssh_ws_modal_open_) { closeSshWorkspaceModal(); return true; }
+  if (ssh_modal_.open) { closeSshWorkspaceModal(); return true; }
   if (sidebar_action_modal_.kind != SidebarModalKind::None) { closeSidebarActionModal(); return true; }
   if (pending_team_disable_session_id_.has_value()) { cancelDisableTeamMode(); return true; }
   if (quit_confirm_open_) { cancelAppQuit(); return true; }

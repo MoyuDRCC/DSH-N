@@ -4,18 +4,8 @@
 #include "ui/state/app_controller.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/dsh_theme.h"
+#include "ui/views/plugins/cua_window_helpers.h"
 #include "ui/widgets/view_common.h"
-
-#ifdef _WIN32
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  include <windows.h>
-#  include <dwmapi.h>
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -34,9 +24,9 @@ namespace {
 
 constexpr size_t kMaxCastWindows = 3;
 constexpr int kCastFpsIntervalMs = 66;     // ~15fps 实时画面采集间隔
-constexpr int kInitialLongEdgePx = 360;    // 对齐原版初始长边 360px
-constexpr int kMinLongEdgePx = 240;        // 缩放下限长边 240px
-constexpr int kMaxLongEdgePx = 720;        // 缩放上限长边 720px（同时 <= 屏幕短边 60%）
+constexpr int kInitialLongEdgeDip = 360;   // 对齐原版初始长边 360 DIP
+constexpr int kMinLongEdgeDip = 240;       // 缩放下限长边 240 DIP
+constexpr int kMaxLongEdgeDip = 720;       // 缩放上限长边 720 DIP（同时 <= 屏幕短边 60%）
 constexpr int kCaptureMaxEdgePx = 720;
 
 int64_t epochNowMs() noexcept {
@@ -50,144 +40,27 @@ double computeClampedAspect(int w, int h) noexcept {
   return std::clamp(static_cast<double>(w) / static_cast<double>(h), 0.4, 2.8);
 }
 
-// 按长边目标值与宽高比计算悬浮窗宽高
-std::pair<int, int> sizeForLongEdge(double aspect, int long_edge) noexcept {
+// 按长边目标值、宽高比与 Per-Monitor DPI 缩放比计算悬浮窗宽高（保证最小短边随 DPI 缩放）
+std::pair<int, int> sizeForLongEdge(double aspect, int long_edge, float dpi_scale = 1.f) noexcept {
+  const float s = std::max(1.f, dpi_scale);
   if (aspect >= 1.0) {
-    const int w = long_edge;
-    const int h = std::max(120, static_cast<int>(std::lround(static_cast<double>(long_edge) / aspect)));
-    return {w, h};
+    const int min_h = static_cast<int>(std::lround(120.f * s));
+    const int h = std::max(min_h, static_cast<int>(std::lround(static_cast<double>(long_edge) / aspect)));
+    return {long_edge, h};
   }
-  const int h = long_edge;
-  const int w = std::max(160, static_cast<int>(std::lround(static_cast<double>(long_edge) * aspect)));
-  return {w, h};
+  const int min_w = static_cast<int>(std::lround(160.f * s));
+  const int w = std::max(min_w, static_cast<int>(std::lround(static_cast<double>(long_edge) * aspect)));
+  return {w, long_edge};
 }
 
 #ifdef _WIN32
-
-struct GdiCaptureFrame {
-  int width = 0;
-  int height = 0;
-  uint64_t hash = 0;
-  std::vector<uint8_t> rgba;
-};
-
-// 安全捕获目标 HWND 并缩放至 <= 720px 长边的 RGBA8888 缓冲（全程 RAII 释放 GDI 句柄，零泄漏）
-bool captureWindowRgba(HWND target_hwnd, GdiCaptureFrame& out) {
-  if (!target_hwnd || !IsWindow(target_hwnd) || IsIconic(target_hwnd)) return false;
-
-  RECT rc{};
-  if (FAILED(DwmGetWindowAttribute(target_hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rc, sizeof(rc)))) {
-    if (!GetWindowRect(target_hwnd, &rc)) return false;
-  }
-  const int src_w = static_cast<int>(rc.right - rc.left);
-  const int src_h = static_cast<int>(rc.bottom - rc.top);
-  if (src_w < 8 || src_h < 8) return false;
-
-  const int max_src = std::max(src_w, src_h);
-  const double scale = (max_src > kCaptureMaxEdgePx)
-                           ? (static_cast<double>(kCaptureMaxEdgePx) / static_cast<double>(max_src))
-                           : 1.0;
-  const int dst_w = std::max(16, static_cast<int>(std::lround(static_cast<double>(src_w) * scale)));
-  const int dst_h = std::max(16, static_cast<int>(std::lround(static_cast<double>(src_h) * scale)));
-
-  struct GdiGuard {
-    HDC screen_dc = nullptr;
-    HDC src_dc = nullptr;
-    HBITMAP src_bm = nullptr;
-    HGDIOBJ src_old = nullptr;
-    HDC dst_dc = nullptr;
-    HBITMAP dst_dib = nullptr;
-    HGDIOBJ dst_old = nullptr;
-    ~GdiGuard() {
-      if (dst_dc && dst_old) SelectObject(dst_dc, dst_old);
-      if (dst_dib) DeleteObject(dst_dib);
-      if (dst_dc) DeleteDC(dst_dc);
-      if (src_dc && src_old) SelectObject(src_dc, src_old);
-      if (src_bm) DeleteObject(src_bm);
-      if (src_dc) DeleteDC(src_dc);
-      if (screen_dc) ReleaseDC(nullptr, screen_dc);
-    }
-  } g;
-
-  g.screen_dc = GetDC(nullptr);
-  if (!g.screen_dc) return false;
-  g.src_dc = CreateCompatibleDC(g.screen_dc);
-  g.src_bm = g.src_dc ? CreateCompatibleBitmap(g.screen_dc, src_w, src_h) : nullptr;
-  if (!g.src_dc || !g.src_bm) return false;
-  g.src_old = SelectObject(g.src_dc, g.src_bm);
-
-  if (!PrintWindow(target_hwnd, g.src_dc, PW_RENDERFULLCONTENT)) {
-    if (!BitBlt(g.src_dc, 0, 0, src_w, src_h, g.screen_dc, rc.left, rc.top, SRCCOPY)) {
-      return false;
-    }
-  }
-
-  g.dst_dc = CreateCompatibleDC(g.screen_dc);
-  if (!g.dst_dc) return false;
-  BITMAPINFO bi{};
-  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  bi.bmiHeader.biWidth = dst_w;
-  bi.bmiHeader.biHeight = -dst_h;  // top-down
-  bi.bmiHeader.biPlanes = 1;
-  bi.bmiHeader.biBitCount = 32;
-  bi.bmiHeader.biCompression = BI_RGB;
-  void* bits = nullptr;
-  g.dst_dib = CreateDIBSection(g.dst_dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-  if (!g.dst_dib || !bits) return false;
-  g.dst_old = SelectObject(g.dst_dc, g.dst_dib);
-
-  SetStretchBltMode(g.dst_dc, HALFTONE);
-  SetBrushOrgEx(g.dst_dc, 0, 0, nullptr);
-  if (!StretchBlt(g.dst_dc, 0, 0, dst_w, dst_h, g.src_dc, 0, 0, src_w, src_h, SRCCOPY)) {
-    return false;
-  }
-
-  const size_t pixel_count = static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h);
-  const auto* src_px = static_cast<const uint8_t*>(bits);
-
-  // 采样 FNV-1a 哈希：静态画面跳过纹理上传，显著降低 GPU 与 UI 线程开销
-  uint64_t h = 14695981039346656037ULL;
-  h ^= static_cast<uint64_t>(dst_w) ^ (static_cast<uint64_t>(dst_h) << 16);
-  const size_t stride_step = std::max<size_t>(1, pixel_count / 2048u);
-  for (size_t i = 0; i < pixel_count; i += stride_step) {
-    const uint8_t* p = src_px + i * 4u;
-    const uint32_t v = static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
-                       (static_cast<uint32_t>(p[2]) << 16);
-    h ^= v;
-    h *= 1099511628211ULL;
-  }
-  out.width = dst_w;
-  out.height = dst_h;
-  out.hash = h;
-  out.rgba.resize(pixel_count * 4u);
-  auto* dst_px = out.rgba.data();
-  for (size_t i = 0; i < pixel_count; ++i) {
-    dst_px[i * 4 + 0] = src_px[i * 4 + 2];  // R
-    dst_px[i * 4 + 1] = src_px[i * 4 + 1];  // G
-    dst_px[i * 4 + 2] = src_px[i * 4 + 0];  // B
-    dst_px[i * 4 + 3] = 255;                // A
-  }
-  return true;
-}
-
-RECT monitorWorkAreaForWindow(HWND hwnd) noexcept {
-  RECT work{};
-  HMONITOR mon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
-  MONITORINFO mi{};
-  mi.cbSize = sizeof(mi);
-  if (mon && GetMonitorInfoW(mon, &mi)) {
-    return mi.rcWork;
-  }
-  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-  return work;
-}
 
 int maxLongEdgeForMonitor(HWND hwnd) noexcept {
   const RECT work = monitorWorkAreaForWindow(hwnd);
   const int mw = std::max<int>(400, work.right - work.left);
   const int mh = std::max<int>(400, work.bottom - work.top);
   const int cap_60 = static_cast<int>(std::lround(static_cast<double>(std::min(mw, mh)) * 0.60));
-  return std::clamp(cap_60, kMinLongEdgePx, kMaxLongEdgePx);
+  return std::clamp(cap_60, scaleDipToPx(hwnd, kMinLongEdgeDip), scaleDipToPx(hwnd, kMaxLongEdgeDip));
 }
 
 #endif
@@ -201,7 +74,8 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
     std::string window_id;
     std::string app_name;
     std::string title;
-    double aspect = 16.0 / 10.0;
+    double aspect = 16.0 / 10.0;      // 窗口缩放用夹紧宽高比 [0.4, 2.8]
+    double raw_aspect = 16.0 / 10.0;  // 图像真实未夹紧宽高比（供指针叠加层精确对齐 ImageFit::Contain 内容框）
     int slot_index = 0;
     std::weak_ptr<plugin::CuaAccessService> bound_svc;
 
@@ -221,8 +95,10 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
     int resize_start_r = 0;
     int resize_start_b = 0;
 
-    // 阻尼弹簧边界回弹状态（UI 线程）
+    // 刷新率无关的阻尼指数回弹状态（UI 线程定时推进，零重组/零重绘）
     bool rebounding = false;
+    uint64_t rb_gen = 0;
+    int64_t rb_last_ms = 0;
     double rb_x = 0.0;
     double rb_y = 0.0;
     double rb_tx = 0.0;
@@ -230,9 +106,10 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
     int rb_w = 360;
     int rb_h = 225;
 
-    // 后台 15fps 采集线程与 UI 线程共享帧缓冲
+    // 后台 15fps 采集线程与 UI 线程共享帧缓冲、虚拟指针快照及弱引用投递令牌
     std::mutex frame_mu;
     bool closed = false;
+    el::WindowPostToken post_token{};
     int64_t last_active_ms = 0;
     int64_t expires_at_ms = 0;
     uint64_t frame_seq = 0;
@@ -240,37 +117,56 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
     int frame_w = 0;
     int frame_h = 0;
     std::vector<uint8_t> rgba_pixels;
+    plugin::CuaCastPointerSnapshot pointer_snap;
+    int64_t pointer_snap_steady_ms = 0;
+    uint64_t last_pointer_pose_seq = 0;
+    uint64_t last_pointer_click_seq = 0;
+    double last_pointer_nx = -1.0;
+    double last_pointer_ny = -1.0;
+    bool last_pointer_visible = false;
+    bool last_pointer_clicking = false;
   };
 
   el::App* app = nullptr;
   std::mutex slots_mu;
   std::vector<std::shared_ptr<CastSlot>> slots;
 
+  // 常驻按需休眠的采集线程：无活跃槽位时 0% CPU 挂起，交互关窗绝不在 UI 线程同步 join() 阻塞
   std::mutex worker_mu;
   std::condition_variable worker_cv;
   std::thread worker_thread;
-  bool worker_running = false;
+  bool worker_started = false;
   bool worker_stop = false;
+  bool worker_has_work = false;
+  uint64_t worker_gen = 0;
 
-  void ensureWorkerRunning() {
-    std::scoped_lock lk(worker_mu);
-    if (worker_running) return;
-    worker_stop = false;
-    worker_running = true;
-    std::weak_ptr<Impl> weak_self = weak_from_this();
-    worker_thread = std::thread([weak_self]() {
-      if (auto self = weak_self.lock()) self->captureLoop();
-    });
+  void wakeWorker(bool has_work) {
+    {
+      std::scoped_lock lk(worker_mu);
+      ++worker_gen;
+      worker_has_work = has_work;
+      if (has_work && !worker_started && !worker_stop) {
+        worker_started = true;
+        std::weak_ptr<Impl> weak_self = weak_from_this();
+        worker_thread = std::thread([weak_self]() {
+          if (auto self = weak_self.lock()) self->captureLoop();
+        });
+      }
+    }
+    worker_cv.notify_all();
   }
 
-  void stopWorker() {
+  void shutdownWorker() {
     std::thread joining;
     {
       std::scoped_lock lk(worker_mu);
-      if (!worker_running) return;
+      // 无条件置位 worker_stop，即使从未启动过采集线程也可阻断退出期迟到的 wakeWorker 再次建线程
+      ++worker_gen;
       worker_stop = true;
+      worker_has_work = false;
+      if (!worker_started) return;
       joining = std::move(worker_thread);
-      worker_running = false;
+      worker_started = false;
     }
     worker_cv.notify_all();
     if (joining.joinable()) joining.join();
@@ -280,67 +176,180 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
 #ifdef _WIN32
     GdiCaptureFrame tmp;
     while (true) {
+      uint64_t snap_gen = 0;
+      {
+        std::unique_lock lk(worker_mu);
+        worker_cv.wait(lk, [&]() { return worker_stop || worker_has_work; });
+        if (worker_stop) break;
+        snap_gen = worker_gen;
+      }
+
       std::vector<std::shared_ptr<CastSlot>> active_copy;
       {
         std::scoped_lock lk(slots_mu);
         active_copy = slots;
       }
-      if (!active_copy.empty()) {
-        const int64_t now_ms = epochNowMs();
-        for (const auto& slot : active_copy) {
-          int64_t exp_ms = 0;
-          el::Window* target_win = nullptr;
+      if (active_copy.empty()) {
+        // 仅当期间未收到新的 wakeWorker 递增代次时才进入休眠，彻底消除 lost-wakeup 竞态
+        std::scoped_lock lk(worker_mu);
+        if (worker_gen == snap_gen) {
+          worker_has_work = false;
+        }
+        continue;
+      }
+
+      const int64_t now_ms = epochNowMs();
+      for (const auto& slot : active_copy) {
+        int64_t exp_ms = 0;
+        el::WindowPostToken tok{};
+        uint64_t prev_hash = 0;
+        uint64_t prev_seq = 0;
+        std::weak_ptr<plugin::CuaAccessService> svc_weak;
+        {
+          std::scoped_lock fk(slot->frame_mu);
+          if (slot->closed) continue;
+          exp_ms = slot->expires_at_ms;
+          tok = slot->post_token;
+          prev_hash = slot->last_hash;
+          prev_seq = slot->frame_seq;
+          svc_weak = slot->bound_svc;
+        }
+        HWND target = reinterpret_cast<HWND>(slot->target_hwnd);
+        const bool expired = (exp_ms > 0 && now_ms > exp_ms);
+        const bool dead = (!target || !IsWindow(target) || svc_weak.expired());
+        if (expired || dead) {
+          if (auto svc = svc_weak.lock()) {
+            svc->releaseLocalCastStream(slot->target_hwnd);
+          }
+          // 目标窗口已关闭或超过空闲时限：通过弱引用 WindowPostToken 切回 UI 线程自动关闭该路投屏窗
+          if (tok.valid()) {
+            std::weak_ptr<Impl> weak_self = weak_from_this();
+            std::weak_ptr<CastSlot> ws = slot;
+            el::postToWindow(tok, [weak_self, ws]() {
+              auto self = weak_self.lock();
+              auto s = ws.lock();
+              if (!self || !s) return;
+              bool empty = false;
+              {
+                std::scoped_lock lk(self->slots_mu);
+                std::erase_if(self->slots, [&](const auto& x) { return x.get() == s.get(); });
+                empty = self->slots.empty();
+              }
+              self->closeSlot(s);
+              if (empty) self->wakeWorker(false);
+            }, el::PostScope::Recompose);
+          }
+          continue;
+        }
+
+        // 优先走独立 WGC 零 Shader GPU 硬件流式采集，首帧未就绪或像素为空时无缝回退 GDI 捕获
+        bool captured_ok = false;
+        bool attempted_wgc = false;
+        if (auto svc = svc_weak.lock()) {
+          attempted_wgc = true;
+          plugin::CuaCastFrameRgba wgc_frame;
+          if (svc->grabLocalCastFrameRgba(slot->target_hwnd, kCaptureMaxEdgePx, prev_hash, prev_seq == 0, wgc_frame)) {
+            if (prev_seq > 0 || !wgc_frame.rgba.empty()) {
+              tmp.width = wgc_frame.width;
+              tmp.height = wgc_frame.height;
+              tmp.hash = wgc_frame.hash;
+              tmp.changed = wgc_frame.changed;
+              tmp.rgba.swap(wgc_frame.rgba);
+              captured_ok = true;
+            }
+          }
+        }
+        if (!captured_ok) {
+          captured_ok = captureWindowRgba(target, kCaptureMaxEdgePx, tmp, prev_hash, prev_seq == 0);
+        }
+        if (!captured_ok) {
+          // 目标窗口最小化或暂时不可捕获时清除活跃指针/涟漪快照；若期间槽位已关闭则立即释放刚刚新建的 WGC 流
+          el::WindowPostToken notify_tok{};
+          bool closed_mid_grab = false;
           {
             std::scoped_lock fk(slot->frame_mu);
-            if (slot->closed) continue;
-            exp_ms = slot->expires_at_ms;
-            target_win = slot->win;
+            if (slot->closed) {
+              closed_mid_grab = true;
+            } else if (slot->pointer_snap.visible) {
+              slot->pointer_snap.visible = false;
+              slot->pointer_snap.click_age_ms = -1;
+              slot->last_pointer_visible = false;
+              slot->last_pointer_clicking = false;
+              notify_tok = slot->post_token;
+            }
           }
-          HWND target = reinterpret_cast<HWND>(slot->target_hwnd);
-          const bool expired = (exp_ms > 0 && now_ms > exp_ms);
-          const bool dead = (!target || !IsWindow(target));
-          if (expired || dead) {
-            // 目标窗口已关闭或超过空闲时限：切回 UI 线程自动关闭该路投屏窗（weak_ptr 防析构悬空）
-            if (app && target_win) {
-              std::weak_ptr<Impl> weak_self = weak_from_this();
-              std::weak_ptr<CastSlot> ws = slot;
-              app->post(target_win, [weak_self, ws]() {
-                auto self = weak_self.lock();
-                auto s = ws.lock();
-                if (!self || !s) return;
-                bool empty = false;
-                {
-                  std::scoped_lock lk(self->slots_mu);
-                  std::erase_if(self->slots, [&](const auto& x) { return x.get() == s.get(); });
-                  empty = self->slots.empty();
-                }
-                self->closeSlot(s);
-                if (empty) self->stopWorker();
-              });
+          if (closed_mid_grab) {
+            if (attempted_wgc) {
+              if (auto svc = svc_weak.lock()) svc->releaseLocalCastStream(slot->target_hwnd);
             }
             continue;
           }
-          if (!captureWindowRgba(target, tmp)) continue;
+          if (notify_tok.valid()) {
+            el::postToWindow(notify_tok, []() {}, el::PostScope::Recompose);
+          }
+          continue;
+        }
 
-          {
-            std::scoped_lock fk(slot->frame_mu);
-            if (slot->closed || !slot->win) continue;
-            if (tmp.hash != slot->last_hash || slot->frame_seq == 0) {
+        plugin::CuaCastPointerSnapshot ptr_snap;
+        if (auto svc = svc_weak.lock()) {
+          ptr_snap = svc->queryCastPointer(slot->target_hwnd);
+        }
+
+        el::WindowPostToken redraw_tok{};
+        bool slot_closed_mid_grab = false;
+        {
+          std::scoped_lock fk(slot->frame_mu);
+          if (slot->closed) {
+            slot_closed_mid_grab = true;
+          } else {
+            bool need_redraw = false;
+            if ((tmp.changed || slot->frame_seq == 0) && !tmp.rgba.empty()) {
               slot->last_hash = tmp.hash;
               slot->frame_w = tmp.width;
               slot->frame_h = tmp.height;
-              slot->rgba_pixels = tmp.rgba;
+              slot->rgba_pixels.swap(tmp.rgba);
               ++slot->frame_seq;
-              if (app) app->post(slot->win, []() {});
+              need_redraw = true;
             }
+            const bool ptr_moved =
+                ptr_snap.visible &&
+                (std::abs(ptr_snap.norm_x - slot->last_pointer_nx) > 1e-4 ||
+                 std::abs(ptr_snap.norm_y - slot->last_pointer_ny) > 1e-4);
+            const bool ptr_clicking = (ptr_snap.visible && ptr_snap.click_age_ms >= 0);
+            const bool ptr_changed =
+                (ptr_snap.visible != slot->last_pointer_visible) ||
+                (ptr_clicking != slot->last_pointer_clicking) ||
+                ptr_moved ||
+                (ptr_snap.visible && (ptr_snap.pose_seq != slot->last_pointer_pose_seq ||
+                                      ptr_snap.click_seq != slot->last_pointer_click_seq ||
+                                      ptr_clicking));
+            slot->pointer_snap = ptr_snap;
+            slot->pointer_snap_steady_ms = steadyNowMs();
+            slot->last_pointer_visible = ptr_snap.visible;
+            slot->last_pointer_clicking = ptr_clicking;
+            slot->last_pointer_pose_seq = ptr_snap.pose_seq;
+            slot->last_pointer_click_seq = ptr_snap.click_seq;
+            slot->last_pointer_nx = ptr_snap.norm_x;
+            slot->last_pointer_ny = ptr_snap.norm_y;
+            if (ptr_changed) need_redraw = true;
+            if (need_redraw) redraw_tok = slot->post_token;
           }
+        }
+        if (slot_closed_mid_grab) {
+          if (attempted_wgc) {
+            if (auto svc = svc_weak.lock()) svc->releaseLocalCastStream(slot->target_hwnd);
+          }
+          continue;
+        }
+        if (redraw_tok.valid()) {
+          el::postToWindow(redraw_tok, []() {}, el::PostScope::Recompose);
         }
       }
 
       std::unique_lock lk(worker_mu);
       if (worker_cv.wait_for(lk, std::chrono::milliseconds(kCastFpsIntervalMs),
-                             [&]() { return worker_stop; })) {
-        break;
+                             [&]() { return worker_stop || !worker_has_work; })) {
+        if (worker_stop) break;
       }
     }
 #endif
@@ -348,15 +357,25 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
 
   void closeSlot(const std::shared_ptr<CastSlot>& slot) {
     if (!slot) return;
-    el::Window* w = nullptr;
+    slot->rebounding = false;
+    ++slot->rb_gen;
+    std::weak_ptr<plugin::CuaAccessService> svc_weak;
     {
       std::scoped_lock fk(slot->frame_mu);
       slot->closed = true;
-      w = slot->win;
-      slot->win = nullptr;
+      slot->post_token = {};
+      svc_weak = slot->bound_svc;
     }
+    if (auto svc = svc_weak.lock()) {
+      svc->releaseLocalCastStream(slot->target_hwnd);
+    }
+    el::Window* w = slot->win;
+    slot->win = nullptr;
     if (slot->img_handle.valid()) {
-      if (auto* store = el::imagesOrNull()) store->release(slot->img_handle);
+      // 仅当当前作用域正好是该投屏窗时释放纹理，严禁误用主窗口的 ImageStore 释放跨窗句柄 ID
+      if (w && el::currentWindow() == w) {
+        if (auto* store = el::imagesOrNull()) store->release(slot->img_handle);
+      }
       slot->img_handle = {};
     }
     if (app && w) {
@@ -371,7 +390,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
       old.swap(slots);
     }
     for (auto& s : old) closeSlot(s);
-    stopWorker();
+    wakeWorker(false);
   }
 
   void beginSpringRebound(const std::shared_ptr<CastSlot>& slot, el::Window* cw) {
@@ -384,11 +403,11 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
     const RECT work = monitorWorkAreaForWindow(hwnd);
     const int cur_w = static_cast<int>(wr.right - wr.left);
     const int cur_h = static_cast<int>(wr.bottom - wr.top);
-    constexpr int kPad = 12;
-    const int min_x = work.left + kPad;
-    const int max_x = std::max(min_x, static_cast<int>(work.right) - cur_w - kPad);
-    const int min_y = work.top + kPad;
-    const int max_y = std::max(min_y, static_cast<int>(work.bottom) - cur_h - kPad);
+    const int pad = scaleDipToPx(hwnd, 12);
+    const int min_x = work.left + pad;
+    const int max_x = std::max(min_x, static_cast<int>(work.right) - cur_w - pad);
+    const int min_y = work.top + pad;
+    const int max_y = std::max(min_y, static_cast<int>(work.bottom) - cur_h - pad);
     const int tx = std::clamp(static_cast<int>(wr.left), min_x, max_x);
     const int ty = std::clamp(static_cast<int>(wr.top), min_y, max_y);
     if (tx == wr.left && ty == wr.top) {
@@ -401,30 +420,57 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
       return;
     }
     slot->rebounding = true;
+    const uint64_t gen = ++slot->rb_gen;
+    slot->rb_last_ms = steadyNowMs();
     slot->rb_x = static_cast<double>(wr.left);
     slot->rb_y = static_cast<double>(wr.top);
     slot->rb_tx = static_cast<double>(tx);
     slot->rb_ty = static_cast<double>(ty);
     slot->rb_w = cur_w;
     slot->rb_h = cur_h;
-    el::requestCompose();
+    scheduleSpringTick(slot, gen);
 #else
     (void)slot;
     (void)cw;
 #endif
   }
 
-  void stepSpringRebound(const std::shared_ptr<CastSlot>& slot, el::Window* cw) {
+  void scheduleSpringTick(const std::shared_ptr<CastSlot>& slot, uint64_t gen) {
 #ifdef _WIN32
-    if (!slot || !slot->rebounding || !cw) return;
+    std::weak_ptr<Impl> weak_self = weak_from_this();
+    std::weak_ptr<CastSlot> weak_slot = slot;
+    el::postDelayed(1.0 / 60.0, [weak_self, weak_slot, gen]() {
+      auto self = weak_self.lock();
+      auto s = weak_slot.lock();
+      if (!self || !s || !s->rebounding || s->rb_gen != gen || !s->win) return;
+      if (self->stepSpringRebound(s, s->win)) {
+        self->scheduleSpringTick(s, gen);
+      }
+    });
+#else
+    (void)slot;
+    (void)gen;
+#endif
+  }
+
+  // 返回 true 表示仍需下一帧定时器继续推进（仅移动 HWND，不触发组件树重组与 D2D 重绘）
+  bool stepSpringRebound(const std::shared_ptr<CastSlot>& slot, el::Window* cw) {
+#ifdef _WIN32
+    if (!slot || !slot->rebounding || !cw) return false;
     auto* hwnd = static_cast<HWND>(cw->nativeHandle());
     if (!hwnd) {
       slot->rebounding = false;
-      return;
+      return false;
     }
-    // 阻尼弹簧平滑插值回弹至安全工作区边界
-    slot->rb_x += (slot->rb_tx - slot->rb_x) * 0.28;
-    slot->rb_y += (slot->rb_ty - slot->rb_y) * 0.28;
+    // 刷新率无关的阻尼指数衰减，保证 60Hz/120Hz/240Hz 显示器回弹时长一致
+    const int64_t now_ms = steadyNowMs();
+    const double dt_sec = std::clamp(
+        (slot->rb_last_ms > 0 ? static_cast<double>(now_ms - slot->rb_last_ms) : 16.0) * 0.001,
+        0.001, 0.05);
+    slot->rb_last_ms = now_ms;
+    const double alpha = 1.0 - std::exp(-dt_sec * 20.0);
+    slot->rb_x += (slot->rb_tx - slot->rb_x) * alpha;
+    slot->rb_y += (slot->rb_ty - slot->rb_y) * alpha;
     const bool done = std::abs(slot->rb_tx - slot->rb_x) < 0.75 && std::abs(slot->rb_ty - slot->rb_y) < 0.75;
     if (done) {
       slot->rb_x = slot->rb_tx;
@@ -435,22 +481,23 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
                  static_cast<int>(std::lround(slot->rb_x)),
                  static_cast<int>(std::lround(slot->rb_y)),
                  slot->rb_w, slot->rb_h, SWP_NOACTIVATE | SWP_NOSIZE);
-    if (!done) el::requestCompose();
+    return !done;
 #else
     (void)slot;
     (void)cw;
+    return false;
 #endif
   }
 
   void openSlotWindow(const std::shared_ptr<CastSlot>& slot,
                       const std::shared_ptr<AppController>& ctrl) {
     if (!app || !slot) return;
-    const auto [init_w, init_h] = sizeForLongEdge(slot->aspect, kInitialLongEdgePx);
+    const auto [init_w, init_h] = sizeForLongEdge(slot->aspect, kInitialLongEdgeDip);
 
     el::WindowConfig wcfg;
     wcfg.title = utf::utf8ToWide(slot->app_name.empty() ? "CUA Cast" : slot->app_name);
     wcfg.size = el::Size{static_cast<float>(init_w), static_cast<float>(init_h)};
-    wcfg.resizable = false;  // 由内置 4 角等比缩放控制，保证宽高比锁定在 240–720px
+    wcfg.resizable = false;  // 由内置 4 角等比缩放控制，保证宽高比锁定在 240–720 DIP
     wcfg.customChrome = true;
     wcfg.skipTaskbar = true;
     wcfg.activateOnShow = false;
@@ -464,26 +511,33 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
       auto self = weak_self.lock();
       auto c = weak_ctrl.lock();
       auto s = weak_slot.lock();
-      if (!self || !c || !s) return;
-
       el::Window* cw = el::currentWindow();
+      // 防止 closeWindowDeferred() 后同帧 tick 在待销毁投屏窗上继续上传 RGBA 纹理或回写 token
+      if (!self || !c || !s || !cw || s->closed || s->win != cw) return;
+
+      {
+        std::scoped_lock fk(s->frame_mu);
+        if (!s->closed && !s->post_token.valid()) {
+          s->post_token = el::currentWindowPostToken();
+        }
+      }
 #ifdef _WIN32
       if (cw && !s->hwnd_configured) {
         s->hwnd_configured = true;
         if (auto* hwnd = static_cast<HWND>(cw->nativeHandle())) {
           SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
           const RECT work = monitorWorkAreaForWindow(hwnd);
-          const auto [iw, ih] = sizeForLongEdge(s->aspect, kInitialLongEdgePx);
-          constexpr int kMargin = 20;
-          constexpr int kCascadeGap = 14;
-          const int x = std::max<int>(work.left + kMargin, work.right - iw - kMargin - s->slot_index * 18);
-          const int y = std::max<int>(work.top + kMargin,
-                                      work.bottom - ih - kMargin - s->slot_index * (ih + kCascadeGap));
+          const float dpi = dpiScaleForWindow(hwnd);
+          // 按目标显示器 Per-Monitor DPI 将 DIP 常量换算为物理像素，防止高分屏浮窗缩半
+          const auto [iw, ih] = sizeForLongEdge(s->aspect, scaleDipToPx(hwnd, kInitialLongEdgeDip), dpi);
+          const int margin = scaleDipToPx(hwnd, 20);
+          const int cascade_gap = scaleDipToPx(hwnd, 14);
+          const int cascade_x = scaleDipToPx(hwnd, 18);
+          const int x = std::max<int>(work.left + margin, work.right - iw - margin - s->slot_index * cascade_x);
+          const int y = std::max<int>(work.top + margin,
+                                      work.bottom - ih - margin - s->slot_index * (ih + cascade_gap));
           SetWindowPos(hwnd, HWND_TOPMOST, x, y, iw, ih, SWP_NOACTIVATE);
         }
-      }
-      if (cw && s->rebounding) {
-        self->stepSpringRebound(s, cw);
       }
 #endif
 
@@ -495,7 +549,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
         {
           std::scoped_lock fk(s->frame_mu);
           if (s->frame_seq != s->uploaded_seq && !s->rgba_pixels.empty()) {
-            upload_buf = s->rgba_pixels;
+            upload_buf.swap(s->rgba_pixels);
             fw = s->frame_w;
             fh = s->frame_h;
             fseq = s->frame_seq;
@@ -507,6 +561,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
             s->img_handle = store->createRgba(fw, fh, fw * 4, upload_buf.data());
             s->uploaded_seq = fseq;
             s->aspect = computeClampedAspect(fw, fh);
+            s->raw_aspect = (fh > 0) ? (static_cast<double>(fw) / static_cast<double>(fh)) : s->aspect;
           }
         }
       }
@@ -544,6 +599,13 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
             return true;
           }
           if (ev.type == el::EventType::PointerMove && s->resizing && s->resize_corner == corner) {
+            if (!isPrimaryMouseButtonDown()) {
+              s->resizing = false;
+              s->resize_corner = -1;
+              self_inner->beginSpringRebound(s, cur_w);
+              ev.stop();
+              return true;
+            }
             POINT pt{};
             if (!GetCursorPos(&pt)) return false;
             const int dx = pt.x - s->resize_start_cx;
@@ -555,9 +617,10 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
             const int raw_w = orig_w + (west ? -dx : dx);
             const int raw_h = orig_h + (north ? -dy : dy);
             const int max_edge = maxLongEdgeForMonitor(hwnd);
+            const int min_edge = scaleDipToPx(hwnd, kMinLongEdgeDip);
             const int target_edge =
-                std::clamp(std::max(raw_w, raw_h), kMinLongEdgePx, max_edge);
-            const auto [nw, nh] = sizeForLongEdge(s->aspect, target_edge);
+                std::clamp(std::max(raw_w, raw_h), min_edge, std::max(min_edge, max_edge));
+            const auto [nw, nh] = sizeForLongEdge(s->aspect, target_edge, dpiScaleForWindow(hwnd));
             const int nl = west ? (s->resize_start_r - nw) : s->resize_start_l;
             const int nt = north ? (s->resize_start_b - nh) : s->resize_start_t;
             SetWindowPos(hwnd, HWND_TOPMOST, nl, nt, nw, nh, SWP_NOACTIVATE);
@@ -586,6 +649,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
               .background(el::Color(0xFF0B1018u))
               .border(pal.accent.withAlpha(0.55f), 1.f)
               .radius(10.f)
+              .clipContent()
               .cursorShape(el::CursorShape::Move),
           [weak_self, s, hovered](el::Event& ev) mutable -> bool {
             if (ev.type == el::EventType::PointerEnter) {
@@ -600,21 +664,33 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
               s->rebounding = false;
               if (auto* cur_w = el::currentWindow()) {
                 cur_w->beginWindowDrag();
+                // Win32 模态拖拽循环期间窗口可能已关闭并销毁，返回后须重新查询当前存活窗口再触发边界回弹
+                if (auto* live_w = el::currentWindow()) {
+                  if (auto self_inner = weak_self.lock(); self_inner && s->win == live_w) {
+                    self_inner->beginSpringRebound(s, live_w);
+                  }
+                }
                 return true;
               }
             }
             if (ev.type == el::EventType::PointerUp && !s->resizing) {
-              if (auto self_inner = weak_self.lock()) self_inner->beginSpringRebound(s, el::currentWindow());
+              if (auto* live_w = el::currentWindow()) {
+                if (auto self_inner = weak_self.lock(); self_inner && !s->closed && s->win == live_w) {
+                  self_inner->beginSpringRebound(s, live_w);
+                }
+              }
             }
             return false;
           },
           [&]() {
             // 1) 实时 15fps 窗口画面层
             if (s->img_handle.valid()) {
-              el::ui::ImageProps ip;
-              ip.handle = s->img_handle;
-              ip.fit = el::ui::ImageFit::Contain;
-              el::ui::Image(ip, el::Mod().fillMaxSize().radius(9.f));
+              el::ui::Key(0x43415354494D47ULL, [&]() {
+                el::ui::ImageProps ip;
+                ip.handle = s->img_handle;
+                ip.fit = el::ui::ImageFit::Contain;
+                el::ui::Image(ip, el::Mod().fillMaxSize().radius(9.f));
+              });
             } else {
               el::ui::Box(
                   el::Mod().fillMaxSize().alignItems(el::Align::Center).justifyContent(el::Justify::Center),
@@ -628,41 +704,137 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
                   });
             }
 
-            // 2) 四角 14×14px 透明等比缩放热区（NW / NE / SW / SE，位于标题栏之下以免遮挡关闭按钮）
-            el::ui::Column(el::Mod().fillMaxSize(), [&]() {
-              el::ui::Row(el::Mod().fillMaxWidth(), [&]() {
-                el::ui::Box(el::Mod().fixedWidth(14.f).fixedHeight(14.f).cursorShape(el::CursorShape::SizeNWSE),
-                            makeCornerHandle(0), []() {});
-                el::ui::Box(el::Mod().growWeight(1.f).fixedHeight(1.f), []() {});
-                el::ui::Box(el::Mod().fixedWidth(14.f).fixedHeight(14.f).cursorShape(el::CursorShape::SizeNESW),
-                            makeCornerHandle(1), []() {});
+            // 1.5) 客户端虚拟指针与点击涟漪叠加层（独立绘制于投屏画布之上，不受 WDA_EXCLUDEFROMCAPTURE 隐身影响）
+            plugin::CuaCastPointerSnapshot ptr_draw;
+            int64_t ptr_snap_ms = 0;
+            {
+              std::scoped_lock fk(s->frame_mu);
+              ptr_draw = s->pointer_snap;
+              ptr_snap_ms = s->pointer_snap_steady_ms;
+            }
+            if (s->img_handle.valid() && ptr_draw.visible) {
+              el::ui::Key(0x43505452u, [&]() {
+                const double frame_aspect = s->raw_aspect;
+                const el::Color accent = pal.accent;
+                el::ui::PaintBoxProps pb;
+                pb.paint = [ptr_draw, ptr_snap_ms, frame_aspect, accent](el::Canvas& cv, const el::Rect& r) {
+                  if (r.w <= 4.f || r.h <= 4.f) return;
+                  const el::Rect ir = computeContainRectForAspect(frame_aspect, r.w, r.h);
+                  const float cx = r.x + ir.x;
+                  const float cy = r.y + ir.y;
+                  const float tip_x = cx + static_cast<float>(std::clamp(ptr_draw.norm_x, 0.0, 1.0)) * ir.w;
+                  const float tip_y = cy + static_cast<float>(std::clamp(ptr_draw.norm_y, 0.0, 1.0)) * ir.h;
+
+                  cv.pushClip({cx, cy, ir.w, ir.h});
+
+                  if (ptr_draw.click_age_ms >= 0) {
+                    const int64_t live_age_ms =
+                        ptr_draw.click_age_ms +
+                        (ptr_snap_ms > 0 ? std::max<int64_t>(0, steadyNowMs() - ptr_snap_ms) : 0);
+                    if (ptr_draw.reduced_motion) {
+                      if (live_age_ms <= 220) {
+                        const float rr = 11.f;
+                        cv.fillEllipse({tip_x - rr, tip_y - rr, rr * 2.f, rr * 2.f}, accent.withAlpha(0.24f));
+                        cv.strokeRoundRect({tip_x - rr, tip_y - rr, rr * 2.f, rr * 2.f}, rr,
+                                           accent.withAlpha(0.85f), 1.6f);
+                        el::requestPaintFrame();
+                      }
+                    } else {
+                      const float dur = static_cast<float>(std::max(450, ptr_draw.hold_ms + 360));
+                      const float age = static_cast<float>(live_age_ms);
+                      if (age < dur) {
+                        const float t = std::clamp(age / dur, 0.f, 1.f);
+                        const float ease = 1.f - (1.f - t) * (1.f - t);
+                        const float r1 = 5.f + 16.f * ease;
+                        const float a1 = (1.f - t) * 0.85f;
+                        cv.strokeRoundRect({tip_x - r1, tip_y - r1, r1 * 2.f, r1 * 2.f}, r1,
+                                           accent.withAlpha(a1), 1.8f);
+                        constexpr float kSecondRingDelayMs = 180.f;
+                        if (ptr_draw.click_count >= 2 && age > kSecondRingDelayMs) {
+                          const float t2 = std::clamp(
+                              (age - kSecondRingDelayMs) / std::max(1.f, dur - kSecondRingDelayMs), 0.f, 1.f);
+                          const float r2 = 4.f + 19.f * (1.f - (1.f - t2) * (1.f - t2));
+                          cv.strokeRoundRect({tip_x - r2, tip_y - r2, r2 * 2.f, r2 * 2.f}, r2,
+                                             accent.withAlpha((1.f - t2) * 0.65f), 1.4f);
+                        }
+                        el::requestPaintFrame();
+                      }
+                    }
+                  }
+
+                  const float cs = std::cos(ptr_draw.angle_rad);
+                  const float sn = std::sin(ptr_draw.angle_rad);
+                  auto buildArrow = [&](float ox, float oy) {
+                    auto xf = [&](float lx, float ly) -> el::Point {
+                      return {tip_x + ox + lx * cs - ly * sn, tip_y + oy + lx * sn + ly * cs};
+                    };
+                    static constexpr float kPts[][2] = {
+                        {0.f, 0.f}, {0.f, 15.f}, {3.8f, 11.4f}, {6.8f, 16.8f},
+                        {9.0f, 15.6f}, {6.1f, 10.3f}, {11.2f, 10.3f},
+                    };
+                    el::Path p;
+                    const el::Point p0 = xf(kPts[0][0], kPts[0][1]);
+                    p.moveTo(p0.x, p0.y);
+                    for (size_t i = 1; i < std::size(kPts); ++i) {
+                      const el::Point pi = xf(kPts[i][0], kPts[i][1]);
+                      p.lineTo(pi.x, pi.y);
+                    }
+                    p.close();
+                    return p;
+                  };
+                  cv.fillPath(buildArrow(1.0f, 1.6f), el::Color(0x55000000u));
+                  const el::Path arrow = buildArrow(0.f, 0.f);
+                  cv.fillPath(arrow, el::Color(0xFF3B82F6u));
+                  cv.strokePath(arrow, el::Color(0xFFF0F6FFu), 1.8f);
+                  cv.popClip();
+                };
+                el::ui::PaintBox(pb, el::Mod().fillMaxSize());
               });
-              el::ui::Box(el::Mod().growWeight(1.f).fillMaxWidth(), []() {});
-              el::ui::Row(el::Mod().fillMaxWidth(), [&]() {
-                el::ui::Box(el::Mod().fixedWidth(14.f).fixedHeight(14.f).cursorShape(el::CursorShape::SizeNESW),
-                            makeCornerHandle(2), []() {});
-                el::ui::Box(el::Mod().growWeight(1.f).fixedHeight(1.f), []() {});
-                el::ui::Box(el::Mod().fixedWidth(14.f).fixedHeight(14.f).cursorShape(el::CursorShape::SizeNWSE),
-                            makeCornerHandle(3), []() {});
+            }
+
+            // 2) 四角 14×14px 透明等比缩放热区（NW / NE / SW / SE，位于标题栏之下以免遮挡关闭按钮）
+            el::ui::Key(0x4348444Cu, [&]() {
+              el::ui::Column(el::Mod().fillMaxSize(), [&]() {
+                el::ui::Row(el::Mod().fillMaxWidth(), [&]() {
+                  el::ui::Box(el::Mod().fixedWidth(14.f).fixedHeight(14.f).cursorShape(el::CursorShape::SizeNWSE),
+                              makeCornerHandle(0), []() {});
+                  el::ui::Box(el::Mod().growWeight(1.f).fixedHeight(1.f), []() {});
+                  el::ui::Box(el::Mod().fixedWidth(14.f).fixedHeight(14.f).cursorShape(el::CursorShape::SizeNESW),
+                              makeCornerHandle(1), []() {});
+                });
+                el::ui::Box(el::Mod().growWeight(1.f).fillMaxWidth(), []() {});
+                el::ui::Row(el::Mod().fillMaxWidth(), [&]() {
+                  el::ui::Box(el::Mod().fixedWidth(14.f).fixedHeight(14.f).cursorShape(el::CursorShape::SizeNESW),
+                              makeCornerHandle(2), []() {});
+                  el::ui::Box(el::Mod().growWeight(1.f).fixedHeight(1.f), []() {});
+                  el::ui::Box(el::Mod().fixedWidth(14.f).fixedHeight(14.f).cursorShape(el::CursorShape::SizeNWSE),
+                              makeCornerHandle(3), []() {});
+                });
               });
             });
 
             // 3) 节点级零重组悬停淡入半透明浮层标题栏（含实时绿点、窗口标题与关闭按钮）
-            el::EmitSpec hdr_col;
-            hdr_col.kind = el::ComponentKind::Box;
-            hdr_col.layout = el::LayoutKind::Column;
-            hdr_col.hitTestable = false;
-            hdr_col.inert = !hovered.get();
-            hdr_col.transition.mask = el::kTransOpacity;
-            hdr_col.transition.durationMs = 180;
-            hdr_col.transition.curve = el::Easing::EaseOut;
-            el::Emit(hdr_col, el::Mod().fillMaxSize().opacity(hovered.get() ? 1.f : 0.f), [&]() {
-              el::ui::Row(
+            el::ui::Key(0x43484452u, [&]() {
+              el::EmitSpec hdr_col;
+              hdr_col.kind = el::ComponentKind::Box;
+              hdr_col.layout = el::LayoutKind::Column;
+              hdr_col.hitTestable = false;
+              hdr_col.inert = !hovered.get();
+              hdr_col.transition.mask = el::kTransOpacity;
+              hdr_col.transition.durationMs = 180;
+              hdr_col.transition.curve = el::Easing::EaseOut;
+              el::Emit(hdr_col, el::Mod().fillMaxSize().opacity(hovered.get() ? 1.f : 0.f), [&]() {
+                el::EmitSpec hdr_row;
+                hdr_row.kind = el::ComponentKind::Box;
+                hdr_row.layout = el::LayoutKind::Row;
+                hdr_row.hitTestable = false;
+                el::Emit(
+                    hdr_row,
                     el::Mod()
                         .fillMaxWidth()
                         .fixedHeight(30.f)
                         .background(el::Color(0xC80F172Au))
-                        .padding(10.f, 0.f, 6.f, 0.f)
+                        .padding(16.f, 0.f, 16.f, 0.f)
                         .gapSize(6.f)
                         .alignItems(el::Align::Center),
                     [&]() {
@@ -682,38 +854,36 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
                               .alignItems(el::Align::Center).justifyContent(el::Justify::Center)
                               .cursorShape(el::CursorShape::Hand),
                           el::Color(0x00000000u), el::Color(0x38FFFFFFu), 5.f, el::Color(0u), 0.f,
-                          [weak_self, s](el::Event& ev) {
-                            if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                              if (auto self_inner = weak_self.lock()) {
-                                if (auto svc = s->bound_svc.lock()) {
-                                  svc->dismissLocalCastTarget(s->session_id, s->window_id, s->target_hwnd);
-                                }
-                                bool empty = false;
-                                {
-                                  std::scoped_lock lk(self_inner->slots_mu);
-                                  std::erase_if(self_inner->slots, [&](const auto& x) { return x.get() == s.get(); });
-                                  empty = self_inner->slots.empty();
-                                }
-                                self_inner->closeSlot(s);
-                                if (empty) self_inner->stopWorker();
+                          el::ui::makeActivatableHandler([weak_self, s]() {
+                            if (auto self_inner = weak_self.lock()) {
+                              std::weak_ptr<plugin::CuaAccessService> svc_weak;
+                              {
+                                std::scoped_lock fk(s->frame_mu);
+                                svc_weak = s->bound_svc;
                               }
-                              ev.stop();
-                              return true;
+                              if (auto svc = svc_weak.lock()) {
+                                svc->dismissLocalCastTarget(s->session_id, s->window_id, s->target_hwnd);
+                              }
+                              bool empty = false;
+                              {
+                                std::scoped_lock lk(self_inner->slots_mu);
+                                std::erase_if(self_inner->slots, [&](const auto& x) { return x.get() == s.get(); });
+                                empty = self_inner->slots.empty();
+                              }
+                              self_inner->closeSlot(s);
+                              if (empty) self_inner->wakeWorker(false);
                             }
-                            return false;
-                          },
-                          [&]() { renderVecIcon(L"close", 9.f, el::Color(0xE8FFFFFFu)); });
+                          }),
+                          [&]() { renderVecIcon(L"close", 9.f, el::Color(0xE8FFFFFFu)); },
+                          el::Color(0x52FFFFFFu), true);
                     });
+              });
             });
           });
     });
 
-    {
-      std::scoped_lock fk(slot->frame_mu);
-      slot->win = opened;
-    }
+    slot->win = opened;
     if (opened) {
-      // 区分用户主动关闭（系统关闭/Alt+F4）与程序化回收：仅在 !slot->closed 时向服务端登记会话内关闭记忆
       struct CloseCtx {
         std::weak_ptr<Impl> self;
         std::weak_ptr<CastSlot> slot;
@@ -731,14 +901,18 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
             user_closed = true;
             s->closed = true;
           }
-          s->win = nullptr;
+          s->post_token = {};
         }
-        if (s->img_handle.valid()) {
-          if (auto* store = el::imagesOrNull()) store->release(s->img_handle);
-          s->img_handle = {};
-        }
+        s->win = nullptr;
+        s->img_handle = {};
         if (user_closed) {
-          if (auto svc = s->bound_svc.lock()) {
+          std::weak_ptr<plugin::CuaAccessService> svc_weak;
+          {
+            std::scoped_lock fk(s->frame_mu);
+            svc_weak = s->bound_svc;
+          }
+          if (auto svc = svc_weak.lock()) {
+            svc->releaseLocalCastStream(s->target_hwnd);
             svc->dismissLocalCastTarget(s->session_id, s->window_id, s->target_hwnd);
           }
           bool empty = false;
@@ -747,7 +921,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
             std::erase_if(self->slots, [&](const auto& x) { return x.get() == s.get(); });
             empty = self->slots.empty();
           }
-          if (empty) self->stopWorker();
+          if (empty) self->wakeWorker(false);
         }
       });
     }
@@ -759,7 +933,7 @@ CuaLocalCastManager::CuaLocalCastManager(el::App* app) : impl_(std::make_shared<
 }
 
 CuaLocalCastManager::~CuaLocalCastManager() {
-  closeAll();
+  shutdown();
 }
 
 void CuaLocalCastManager::setApp(el::App* app) {
@@ -768,6 +942,13 @@ void CuaLocalCastManager::setApp(el::App* app) {
 
 void CuaLocalCastManager::closeAll() {
   impl_->closeAllSlots();
+}
+
+void CuaLocalCastManager::shutdown() {
+  // 先停止并等待采集线程退出，再关闭槽位并释放 WGC 硬件捕获流，最后解绑 el::App* 防止退出期悬空指针
+  impl_->shutdownWorker();
+  impl_->closeAllSlots();
+  impl_->app = nullptr;
 }
 
 bool CuaLocalCastManager::syncWithController(const std::shared_ptr<AppController>& ctrl,
@@ -785,6 +966,11 @@ bool CuaLocalCastManager::syncWithController(const std::shared_ptr<AppController
 
   const int64_t now_ms = epochNowMs();
   const std::string active_sid = ctrl->activeSessionId();
+  if (active_sid.empty()) {
+    // 空白新会话页严禁展示其他历史会话的本地投屏窗（空串传入 listLocalCastTargets 会关闭会话过滤）
+    closeAll();
+    return false;
+  }
   auto targets = svc->listLocalCastTargets(active_sid);
   std::vector<plugin::CuaCastTarget> live_targets;
   for (auto& t : targets) {
@@ -804,7 +990,6 @@ bool CuaLocalCastManager::syncWithController(const std::shared_ptr<AppController
     return false;
   }
 
-  // 关闭已不在当前会话活跃集合中的旧槽位
   std::vector<std::shared_ptr<Impl::CastSlot>> to_close;
   {
     std::scoped_lock lk(impl_->slots_mu);
@@ -825,7 +1010,6 @@ bool CuaLocalCastManager::syncWithController(const std::shared_ptr<AppController
   }
   for (auto& s : to_close) impl_->closeSlot(s);
 
-  // 更新或创建新的悬浮投屏窗（每会话最多 3 路）
   for (size_t idx = 0; idx < live_targets.size(); ++idx) {
     const auto& t = live_targets[idx];
     std::shared_ptr<Impl::CastSlot> existing;
@@ -842,9 +1026,9 @@ bool CuaLocalCastManager::syncWithController(const std::shared_ptr<AppController
       existing->app_name = t.app_name;
       existing->title = t.title;
       existing->slot_index = static_cast<int>(idx);
-      existing->bound_svc = svc;
       {
         std::scoped_lock fk(existing->frame_mu);
+        existing->bound_svc = svc;
         existing->last_active_ms = t.last_active_ms;
         existing->expires_at_ms = t.expires_at_ms;
       }
@@ -864,14 +1048,20 @@ bool CuaLocalCastManager::syncWithController(const std::shared_ptr<AppController
     slot->expires_at_ms = t.expires_at_ms;
 
     impl_->openSlotWindow(slot, ctrl);
+    if (!slot->win) continue;
     {
       std::scoped_lock lk(impl_->slots_mu);
       impl_->slots.push_back(std::move(slot));
     }
   }
 
-  impl_->ensureWorkerRunning();
-  return true;
+  bool has_slots = false;
+  {
+    std::scoped_lock lk(impl_->slots_mu);
+    has_slots = !impl_->slots.empty();
+  }
+  impl_->wakeWorker(has_slots);
+  return has_slots;
 }
 
 }  // namespace dsh::ui

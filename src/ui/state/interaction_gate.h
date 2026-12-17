@@ -79,6 +79,15 @@ public:
   void resolveUserQuestion(bool cancelled,
                            std::vector<std::vector<std::string>> answers = {},
                            std::string_view expected_session_id = {});
+  // holdUserQuestionDeadline 精确结果：区分无操作、成功锁定倒计时、以及临界点已超时撤回
+  enum class DeadlineHoldResult : uint8_t {
+    Noop = 0,
+    Held = 1,
+    Expired = 2,
+  };
+
+  // 永久取消指定会话当前阻塞提问的倒计时（要求非空 expected_session_id；用户移入鼠标、聚焦或按键时触发）
+  DeadlineHoldResult holdUserQuestionDeadline(std::string_view expected_session_id);
   void resolveSshTofuQuestion(bool trust);
   void cancelPendingForSession(std::string_view session_id);
   void clearSessionAlwaysAllow(std::string_view session_id = {});
@@ -95,8 +104,14 @@ private:
   struct QuestionWait {
     uint64_t req_seq = 0;
     bool ready = false;
+    bool has_deadline = false;
+    bool deadline_held = false;
+    bool timed_out = false;
+    std::chrono::steady_clock::time_point deadline{};
     agent::UserQuestionResponse response;
   };
+
+  void notifyQuestionWithdrawnIfNeeded(PendingUserQuestion&& pq);
 
   PostUiFn post_ui_;
   BannerFn on_banner_;

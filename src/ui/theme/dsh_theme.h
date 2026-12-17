@@ -71,6 +71,8 @@ el::TokenId hoverCardActionToken();
 // 执行步骤语义文本 Token（对齐原版 --dsw-alias-state-warn-label 与 --dsw-alias-label-caption）
 el::TokenId warnLabelToken();
 el::TokenId captionLabelToken();
+// 高对比主按钮前景文本 Token（与 DshPalette::btn_primary_fg 保持一致）
+el::TokenId primaryButtonFgToken();
 // 执行步骤柔和流光高亮色（对齐原版 --dsw-alias-label-shimmer：浅色混 30% 黑，深色混 45% 白）
 el::Color subtleShimmerHighlight(el::Color base, bool dark) noexcept;
 void applyDshThemeTokens(bool dark,

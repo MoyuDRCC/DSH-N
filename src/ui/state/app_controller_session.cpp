@@ -889,6 +889,7 @@ void AppController::selectSession(const std::string& session_id) {
   }
   stopVoiceAndReadAloudForSessionChange(plugin_mgr_.get(), active_session_id_);
   publishHostEvent("active_session_changed", buildActiveSessionJson());
+  syncCuaPipWindow();
   if (reveal_session_id_ != active_session_id_) reveal_session_id_.clear();
   if (reveal_flash_session_id_ != active_session_id_) {
     reveal_flash_session_id_.clear();
@@ -1261,6 +1262,7 @@ void AppController::createNewSession() {
   }
   stopVoiceAndReadAloudForSessionChange(plugin_mgr_.get(), active_session_id_);
   publishHostEvent("active_session_changed", buildActiveSessionJson());
+  syncCuaPipWindow();
   active_session_index_.reset();
   active_plugin_records_.clear();
   active_feedback_by_msg_id_.clear();
@@ -1449,6 +1451,17 @@ void AppController::forkSessionAtSeqFor(const std::string& session_id, uint64_t 
   forkSessionFromLog(std::move(*src), ForkCutMode::ExactSeq, end_seq);
 }
 
+void AppController::syncLiveParentBeforeFork(ForkSessionDiskRequest& req) const {
+  if (!session_mgr_ || req.parent_id.empty()) return;
+  auto live = session_mgr_->findLiveSession(req.parent_id);
+  if (!live) return;
+  // 通过活跃 AgentLoop 的 write_mu_ 同步等待已接受写入完成刷盘，并锁定一致的前缀上界与当前日志代际路径
+  req.max_persisted_count = live->nextSeq();
+  if (const auto& lp = live->logPath(); !lp.empty()) {
+    req.src_log_path = lp;
+  }
+}
+
 void AppController::forkSessionFromLog(ForkSourceInfo src, ForkCutMode cut_mode, uint64_t target_seq) {
   bool expected = false;
   if (!fork_in_flight_->compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
@@ -1475,6 +1488,7 @@ void AppController::forkSessionFromLog(ForkSourceInfo src, ForkCutMode cut_mode,
               origin_page,
               in_flight_guard = std::move(in_flight_guard)]() mutable {
     req.english = self->liveProjectionPrefs().english;
+    self->syncLiveParentBeforeFork(req);
     auto res = createForkedSessionOnDisk(*self->session_store_, req);
     if (!res) {
       const bool direct_msg =

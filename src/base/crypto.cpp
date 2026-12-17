@@ -1,8 +1,17 @@
 #include "base/crypto.h"
 
+#include <algorithm>
 #include <cstring>
+#include <limits>
+#include <mutex>
 
 #if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
 #  include <windows.h>
 #  include <bcrypt.h>
 #else
@@ -211,6 +220,8 @@ void Sha256::compress(const uint8_t block[64]) noexcept {
   state_[5] += f;
   state_[6] += g;
   state_[7] += h;
+  // 立即清零消息扩展调度表，避免 HMAC/HKDF 密钥块在栈帧残留
+  secureWipeMemory(w, sizeof(w));
 }
 
 void Sha256::update(const void* data, size_t len) noexcept {
@@ -360,6 +371,8 @@ void Sha512::compress(const uint8_t block[128]) noexcept {
   state_[5] += f;
   state_[6] += g;
   state_[7] += h;
+  // 立即清零消息扩展调度表，避免 HMAC/HKDF 密钥块在栈帧残留
+  secureWipeMemory(w, sizeof(w));
 }
 
 void Sha512::update(const void* data, size_t len) noexcept {
@@ -456,7 +469,7 @@ std::string sha512Base64(std::string_view text) {
   return toBase64(d);
 }
 
-Sha256Digest hmacSha256(std::string_view key, std::string_view message) noexcept {
+Sha256Digest hmacSha256(std::span<const uint8_t> key, std::span<const uint8_t> message) noexcept {
   // RFC 2104：SHA-256 分组长度 B = 64 字节
   uint8_t key_block[64]{};
   if (key.size() > sizeof(key_block)) {
@@ -494,9 +507,208 @@ Sha256Digest hmacSha256(std::string_view key, std::string_view message) noexcept
   return out;
 }
 
+Sha256Digest hmacSha256(std::string_view key, std::string_view message) noexcept {
+  return hmacSha256(
+      std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(key.data()), key.size()),
+      std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(message.data()), message.size()));
+}
+
 std::string hmacSha256Hex(std::string_view key, std::string_view message) {
   const auto d = hmacSha256(key, message);
   return toHexLower(d);
+}
+
+std::vector<uint8_t> hkdfSha256(std::span<const uint8_t> ikm,
+                                std::span<const uint8_t> salt,
+                                std::string_view info,
+                                size_t out_len) {
+  constexpr size_t kHashLen = 32;
+  if (out_len == 0 || out_len > 255u * kHashLen) return {};
+
+  // RFC 5869 §2.2 Extract：salt 为空时以 32 字节全 0 替代
+  uint8_t zero_salt[kHashLen]{};
+  const std::span<const uint8_t> eff_salt = salt.empty() ? std::span<const uint8_t>(zero_salt) : salt;
+  Sha256Digest prk = hmacSha256(eff_salt, ikm);
+
+  // RFC 5869 §2.3 Expand：按 32 字节分组迭代生成派生密钥材料
+  std::vector<uint8_t> okm;
+  okm.reserve(out_len);
+  Sha256Digest prev_t{};
+  std::vector<uint8_t> step_in;
+  step_in.reserve(kHashLen + info.size() + 1u);
+
+  const size_t rounds = (out_len + kHashLen - 1u) / kHashLen;
+  for (size_t i = 1; i <= rounds; ++i) {
+    step_in.clear();
+    if (i > 1) {
+      step_in.insert(step_in.end(), prev_t.begin(), prev_t.end());
+    }
+    if (!info.empty()) {
+      const auto* p = reinterpret_cast<const uint8_t*>(info.data());
+      step_in.insert(step_in.end(), p, p + info.size());
+    }
+    step_in.push_back(static_cast<uint8_t>(i));
+    prev_t = hmacSha256(std::span<const uint8_t>(prk), std::span<const uint8_t>(step_in));
+    const size_t take = std::min(kHashLen, out_len - okm.size());
+    okm.insert(okm.end(), prev_t.begin(), prev_t.begin() + static_cast<ptrdiff_t>(take));
+  }
+
+  secureWipeMemory(prk.data(), prk.size());
+  secureWipeMemory(prev_t.data(), prev_t.size());
+  if (!step_in.empty()) secureWipeMemory(step_in.data(), step_in.size());
+  return okm;
+}
+
+#if defined(_WIN32)
+namespace {
+
+struct CngAesGcmAlg {
+  BCRYPT_ALG_HANDLE handle = nullptr;
+  DWORD key_obj_len = 0;
+
+  ~CngAesGcmAlg() {
+    if (handle) BCryptCloseAlgorithmProvider(handle, 0);
+  }
+};
+
+const CngAesGcmAlg& getCngAesGcmAlg() {
+  static CngAesGcmAlg s_alg;
+  static std::once_flag s_once;
+  std::call_once(s_once, []() {
+    BCRYPT_ALG_HANDLE h = nullptr;
+    if (BCryptOpenAlgorithmProvider(&h, BCRYPT_AES_ALGORITHM, nullptr, 0) < 0 || !h) return;
+    if (BCryptSetProperty(h, BCRYPT_CHAINING_MODE,
+                          reinterpret_cast<PUCHAR>(const_cast<wchar_t*>(BCRYPT_CHAIN_MODE_GCM)),
+                          static_cast<ULONG>(sizeof(BCRYPT_CHAIN_MODE_GCM)), 0) < 0) {
+      BCryptCloseAlgorithmProvider(h, 0);
+      return;
+    }
+    DWORD obj_len = 0;
+    DWORD cb = 0;
+    if (BCryptGetProperty(h, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&obj_len), sizeof(obj_len), &cb, 0) < 0 ||
+        obj_len == 0) {
+      BCryptCloseAlgorithmProvider(h, 0);
+      return;
+    }
+    s_alg.handle = h;
+    s_alg.key_obj_len = obj_len;
+  });
+  return s_alg;
+}
+
+struct ScopedCngKey {
+  BCRYPT_KEY_HANDLE key = nullptr;
+  std::vector<uint8_t> key_obj;
+
+  bool init(const CngAesGcmAlg& alg, std::span<const uint8_t, 32> raw_key) {
+    if (!alg.handle || alg.key_obj_len == 0) return false;
+    key_obj.resize(alg.key_obj_len);
+    const NTSTATUS st = BCryptGenerateSymmetricKey(
+        alg.handle, &key, key_obj.data(), static_cast<ULONG>(key_obj.size()),
+        const_cast<PUCHAR>(raw_key.data()), static_cast<ULONG>(raw_key.size()), 0);
+    return st >= 0 && key != nullptr;
+  }
+
+  ~ScopedCngKey() {
+    if (key) BCryptDestroyKey(key);
+    if (!key_obj.empty()) secureWipeMemory(key_obj.data(), key_obj.size());
+  }
+};
+
+}  // namespace
+#endif
+
+bool aes256GcmEncrypt(std::span<const uint8_t, 32> key,
+                      std::span<const uint8_t, 12> nonce,
+                      std::span<const uint8_t> aad,
+                      std::span<const uint8_t> plaintext,
+                      std::vector<uint8_t>& out_ciphertext,
+                      AesGcmTag& out_tag) {
+  out_ciphertext.clear();
+  out_tag.fill(0);
+#if defined(_WIN32)
+  if (plaintext.size() > static_cast<size_t>(std::numeric_limits<ULONG>::max()) ||
+      aad.size() > static_cast<size_t>(std::numeric_limits<ULONG>::max())) {
+    return false;
+  }
+  const auto& alg = getCngAesGcmAlg();
+  ScopedCngKey sk;
+  if (!sk.init(alg, key)) return false;
+
+  BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO info;
+  BCRYPT_INIT_AUTH_MODE_INFO(info);
+  info.pbNonce = const_cast<PUCHAR>(nonce.data());
+  info.cbNonce = static_cast<ULONG>(nonce.size());
+  info.pbAuthData = aad.empty() ? nullptr : const_cast<PUCHAR>(aad.data());
+  info.cbAuthData = static_cast<ULONG>(aad.size());
+  info.pbTag = out_tag.data();
+  info.cbTag = static_cast<ULONG>(out_tag.size());
+
+  out_ciphertext.resize(plaintext.size());
+  uint8_t dummy = 0;
+  PUCHAR in_ptr = plaintext.empty() ? &dummy : const_cast<PUCHAR>(plaintext.data());
+  PUCHAR out_ptr = out_ciphertext.empty() ? &dummy : out_ciphertext.data();
+  ULONG cb_result = 0;
+  const NTSTATUS st = BCryptEncrypt(sk.key, in_ptr, static_cast<ULONG>(plaintext.size()), &info, nullptr, 0,
+                                    out_ptr, static_cast<ULONG>(out_ciphertext.size()), &cb_result, 0);
+  if (st < 0 || cb_result != plaintext.size()) {
+    out_ciphertext.clear();
+    out_tag.fill(0);
+    return false;
+  }
+  return true;
+#else
+  (void)key; (void)nonce; (void)aad; (void)plaintext;
+  return false;
+#endif
+}
+
+bool aes256GcmDecrypt(std::span<const uint8_t, 32> key,
+                      std::span<const uint8_t, 12> nonce,
+                      std::span<const uint8_t> aad,
+                      std::span<const uint8_t> ciphertext,
+                      std::span<const uint8_t, 16> tag,
+                      std::vector<uint8_t>& out_plaintext) {
+  out_plaintext.clear();
+#if defined(_WIN32)
+  if (ciphertext.size() > static_cast<size_t>(std::numeric_limits<ULONG>::max()) ||
+      aad.size() > static_cast<size_t>(std::numeric_limits<ULONG>::max())) {
+    return false;
+  }
+  const auto& alg = getCngAesGcmAlg();
+  ScopedCngKey sk;
+  if (!sk.init(alg, key)) return false;
+
+  AesGcmTag tag_copy{};
+  std::memcpy(tag_copy.data(), tag.data(), tag_copy.size());
+
+  BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO info;
+  BCRYPT_INIT_AUTH_MODE_INFO(info);
+  info.pbNonce = const_cast<PUCHAR>(nonce.data());
+  info.cbNonce = static_cast<ULONG>(nonce.size());
+  info.pbAuthData = aad.empty() ? nullptr : const_cast<PUCHAR>(aad.data());
+  info.cbAuthData = static_cast<ULONG>(aad.size());
+  info.pbTag = tag_copy.data();
+  info.cbTag = static_cast<ULONG>(tag_copy.size());
+
+  out_plaintext.resize(ciphertext.size());
+  uint8_t dummy = 0;
+  PUCHAR in_ptr = ciphertext.empty() ? &dummy : const_cast<PUCHAR>(ciphertext.data());
+  PUCHAR out_ptr = out_plaintext.empty() ? &dummy : out_plaintext.data();
+  ULONG cb_result = 0;
+  const NTSTATUS st = BCryptDecrypt(sk.key, in_ptr, static_cast<ULONG>(ciphertext.size()), &info, nullptr, 0,
+                                    out_ptr, static_cast<ULONG>(out_plaintext.size()), &cb_result, 0);
+  secureWipeMemory(tag_copy.data(), tag_copy.size());
+  if (st < 0 || cb_result != ciphertext.size()) {
+    if (!out_plaintext.empty()) secureWipeMemory(out_plaintext.data(), out_plaintext.size());
+    out_plaintext.clear();
+    return false;
+  }
+  return true;
+#else
+  (void)key; (void)nonce; (void)aad; (void)ciphertext; (void)tag;
+  return false;
+#endif
 }
 
 std::string toBase64(std::span<const uint8_t> bytes) {
@@ -547,14 +759,14 @@ std::optional<std::vector<uint8_t>> fromBase64(std::string_view encoded) {
   out.reserve((encoded.size() * 3) / 4);
   uint32_t val = 0;
   int bits = -8;
-  bool seen_pad = false;
+  size_t pad_count = 0;
   for (unsigned char c : encoded) {
     if (c == ' ' || c == '\r' || c == '\n' || c == '\t') continue;
     if (c == '=') {
-      seen_pad = true;
+      ++pad_count;
       continue;
     }
-    if (seen_pad) return std::nullopt;
+    if (pad_count > 0) return std::nullopt;
     const int d = decodeSextet(c);
     if (d < 0) return std::nullopt;
     val = (val << 6) | static_cast<uint32_t>(d);
@@ -564,7 +776,14 @@ std::optional<std::vector<uint8_t>> fromBase64(std::string_view encoded) {
       bits -= 8;
     }
   }
-  if (bits >= 6) return std::nullopt;
+  // 4k+1 个非填充字符（bits==-2）必然截断；按 RFC 4648 §3.5 拒绝非零冗余填充位及错误 '=' 数量
+  if (bits == -2) return std::nullopt;
+  if (bits == -4 && (val & 0x0Fu) != 0) return std::nullopt;
+  if (bits == -6 && (val & 0x03u) != 0) return std::nullopt;
+  if (pad_count > 0) {
+    const size_t expected_pad = (bits == -4) ? 2u : ((bits == -6) ? 1u : 0u);
+    if (expected_pad == 0 || pad_count != expected_pad) return std::nullopt;
+  }
   return out;
 }
 

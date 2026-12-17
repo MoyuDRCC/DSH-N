@@ -2,6 +2,7 @@
 
 #include "base/utf.h"
 #include "ui/theme/dsh_icons.h"
+#include "ui/widgets/dsh_tooltip.h"
 #include "ui/widgets/view_common.h"
 
 #include <algorithm>
@@ -19,6 +20,13 @@ std::wstring joinEnvVars(const std::vector<std::string>& envs, std::string_view 
     out += envs[i];
   }
   return utf::utf8ToWide(out);
+}
+
+std::string trimAsciiWs(std::string_view s) {
+  const size_t b = s.find_first_not_of(" \t\r\n");
+  if (b == std::string_view::npos) return {};
+  const size_t e = s.find_last_not_of(" \t\r\n");
+  return std::string(s.substr(b, e - b + 1));
 }
 
 }  // namespace
@@ -165,11 +173,13 @@ void renderRetryPolicyEditor(const std::shared_ptr<AppController>& ctrl,
       {L"默认（仅临时错误）", L"default"},
       {L"仅临时错误", L"normal"},
       {L"所有错误", L"always"},
+      {L"不重试", L"off"},
   };
   static const std::vector<el::ui::SelectOption> kRetryModesEn = {
       {L"Default (Transient errors)", L"default"},
       {L"Transient errors", L"normal"},
       {L"All errors", L"always"},
+      {L"Off (No retry)", L"off"},
   };
 
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
@@ -197,10 +207,12 @@ void renderRetryPolicyEditor(const std::shared_ptr<AppController>& ctrl,
       el::ui::Text(hp, el::Mod().fillMaxWidth());
     }
 
-    if (!snap.retry_mode.empty()) {
+    if (!snap.retry_mode.empty() && snap.retry_mode != L"off") {
+      el::ui::Key(0x524554525901ULL, [&]() {
       el::ui::Column(el::Mod().fillMaxWidth().padding(0.f, 4.f, 0.f, 0.f).gapSize(12.f), [&]() {
         // normal 模式：最大重试次数 + 错误码勾选与自定义添加
         if (snap.retry_mode == L"normal") {
+          el::ui::Key(0x524554525902ULL, [&]() {
           el::ui::Column(el::Mod().fixedWidth(160.f).gapSize(6.f), [&]() {
             renderModelsFieldLabel(ctrl->tr(L"最大重试次数", L"Max retries"), pal);
             el::ui::InputProps mr;
@@ -326,33 +338,38 @@ void renderRetryPolicyEditor(const std::shared_ptr<AppController>& ctrl,
               renderSecondaryOutlineBtn(pal, ctrl->tr(L"添加", L"Add"), true, empty_c, addCustomCode);
             });
           });
+          });
         }
 
-        // 折叠的「▸ 退避 (Backoff)」参数区（初始延迟 / 最大延迟 / 抖动比例）
+        // 折叠的「▸ 退避 (Backoff)」参数区（支持键盘焦点与回车/空格展开，含初始延迟 / 最大延迟 / 抖动比例）
+        el::ui::Key(0x524554525903ULL, [&]() {
         el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
-          el::ui::Row(
-              el::Mod().gapSize(6.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
-              [draft_st](el::Event& ev) mutable {
-                if (ev.type == el::EventType::PointerDown && ev.button == 0) {
+          el::ui::Row(el::Mod().fillMaxWidth(), [&]() {
+            renderHoverSurface(
+                el::LayoutKind::Row,
+                el::Mod().fixedHeight(24.f).padding(6.f, 0.f).gapSize(6.f)
+                    .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+                el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f,
+                el::ui::makeActivatableHandler([draft_st]() mutable {
                   auto d = draft_st.peek();
                   d.retry_backoff_open = !d.retry_backoff_open;
                   draft_st.set(std::move(d));
-                  return true;
-                }
-                return false;
-              },
-              [&]() {
-                renderDshIcon(snap.retry_backoff_open ? DshIcon::ChevronDown : DshIcon::ChevronRight,
-                              12.f, pal.text_tertiary);
-                el::FontSpec bf = el::Tok::font(el::Tk::kFontBase);
-                bf.size = 12.f;
-                el::ui::TextProps bp{ctrl->tr(L"退避", L"Backoff"),
-                                     el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-                bp.fontSpec = &bf;
-                el::ui::Text(bp);
-              });
+                }),
+                [&]() {
+                  renderDshIcon(snap.retry_backoff_open ? DshIcon::ChevronDown : DshIcon::ChevronRight,
+                                12.f, pal.text_tertiary);
+                  el::FontSpec bf = el::Tok::font(el::Tk::kFontBase);
+                  bf.size = 12.f;
+                  el::ui::TextProps bp{ctrl->tr(L"退避", L"Backoff"),
+                                       el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+                  bp.fontSpec = &bf;
+                  el::ui::Text(bp);
+                },
+                pal.bg_active, true);
+          });
 
           if (snap.retry_backoff_open) {
+            el::ui::Key(0x524554525904ULL, [&]() {
             el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::End), [&]() {
               el::ui::Column(el::Mod().growWeight(1.f).gapSize(6.f), [&]() {
                 renderModelsFieldLabel(ctrl->tr(L"初始延迟 (ms)", L"Initial delay (ms)"), pal);
@@ -399,8 +416,11 @@ void renderRetryPolicyEditor(const std::shared_ptr<AppController>& ctrl,
                 el::ui::Input(jtr, el::Mod().fillMaxWidth());
               });
             });
+            });
           }
         });
+        });
+      });
       });
     }
 
@@ -425,14 +445,36 @@ void renderModelReasoningEfforts(const std::shared_ptr<AppController>& ctrl,
   const bool en = ctrl->isEnglish();
 
   const std::wstring help_text =
-      en ? L"The API value is sent in the request's reasoning-effort field, such as OpenAI's reasoning_effort. It defaults to the level name. Off turns reasoning off and needs no value."
-         : L"API 参数值会写入请求的推理强度字段（如 OpenAI 的 reasoning_effort），默认与档位名相同；如有不同，以模型提供商的 API 文档为准。Off 表示关闭思考，不需要填写参数值。";
+      en ? L"The API value is sent in the request's reasoning-effort field, such as OpenAI's reasoning_effort. It defaults to the level name; if the model provider's API documentation specifies another value, use that. Add Off only if the model can turn reasoning off. Its API value is optional: when empty, the API protocol's own off instruction is sent, if any; when filled, protocols that accept a value send it as written."
+         : L"API 参数值会写入请求的推理强度字段（如 OpenAI 的 reasoning_effort），默认与档位名相同；如有不同，以模型提供商的 API 文档为准。只有模型支持关闭思考时才添加 Off。它的参数值可以留空：留空时发送 API 协议自带的关闭指令，协议没有则不发送；填写后，接受参数值的协议会原样发送。";
 
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
-    // 顶部行：推理等级 + ? Tooltip + 黑白高对比开关 Switch
+    // 顶部行：推理等级 + 可点击/键盘可聚焦的 ? 富文本提示 + 黑白高对比开关 Switch
     el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Center), [&]() {
-      el::ui::Row(el::Mod().growWeight(1.f).alignItems(el::Align::Center), [&]() {
-        renderModelsFieldLabel(ctrl->tr(L"推理等级", L"Reasoning levels"), pal, help_text, true);
+      el::ui::Row(el::Mod().growWeight(1.f).gapSize(4.f).alignItems(el::Align::Center), [&]() {
+        el::FontSpec lf = el::Tok::font(el::Tk::kFontBase);
+        lf.size = 13.f;
+        lf.weight = 400;
+        el::ui::TextProps ltp{ctrl->tr(L"推理等级", L"Reasoning levels"),
+                              el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+        ltp.fontSpec = &lf;
+        el::ui::Text(ltp);
+
+        DshRichTooltipOpts tip_opts;
+        tip_opts.placement = el::Placement::AboveStart;
+        tip_opts.delay_ms = 250;
+        tip_opts.max_width = 360.f;
+        tip_opts.open_on_click = true;
+        renderDshRichTooltip(help_text, tip_opts, [&]() {
+          renderHoverSurface(
+              el::LayoutKind::Row,
+              el::Mod().fixedWidth(20.f).fixedHeight(20.f)
+                  .alignItems(el::Align::Center).justifyContent(el::Justify::Center)
+                  .cursorShape(el::CursorShape::Hand),
+              el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f, nullptr,
+              [&]() { renderDshIcon(DshIcon::InfoCircle, 12.f, pal.text_muted); },
+              pal.bg_active, false);
+        });
       });
 
       renderMonochromeSwitch(
@@ -440,20 +482,24 @@ void renderModelReasoningEfforts(const std::shared_ptr<AppController>& ctrl,
           [draft_st, model_idx, rule](bool on) mutable {
             auto d = draft_st.peek();
             if (model_idx >= d.models.size()) return;
+            syncDraftCapacityTexts(d);
             auto& tm = d.models[model_idx];
+            auto& euids = d.model_effort_uids[model_idx];
             d.models_overridden = true;
             tm.reasoning_efforts_specified = true;
             tm.has_reasoning_efforts = on;
             if (on && tm.reasoning_efforts.empty()) {
-              static constexpr const char* kInitial[] = {"off", "low", "medium", "high"};
+              // 仅预填 low/medium/high，Off 需由用户在模型支持关闭思考时手动添加
+              static constexpr const char* kInitial[] = {"low", "medium", "high"};
               for (const char* lvl : kInitial) {
                 if (std::find(rule.levels.begin(), rule.levels.end(), lvl) != rule.levels.end()) {
-                  tm.reasoning_efforts.emplace_back(
-                      lvl, std::string_view(lvl) == "off" ? std::string{} : std::string(lvl));
+                  tm.reasoning_efforts.emplace_back(lvl, std::string(lvl));
+                  euids.push_back(d.next_effort_row_uid++);
                 }
               }
             } else if (!on) {
               tm.reasoning_efforts.clear();
+              euids.clear();
             }
             draft_st.set(std::move(d));
           });
@@ -490,7 +536,7 @@ void renderModelReasoningEfforts(const std::shared_ptr<AppController>& ctrl,
       if (rule.levels_only && (!in_rule || wire != lvl)) any_outside = true;
       if (lvl != "off") {
         has_non_off = true;
-        if (wire.empty()) any_missing_val = true;
+        if (trimAsciiWs(wire).empty()) any_missing_val = true;
       }
 
       std::vector<el::ui::SelectOption> row_opts;
@@ -505,13 +551,23 @@ void renderModelReasoningEfforts(const std::shared_ptr<AppController>& ctrl,
         }
       }
 
-      el::ui::Key(0xEFFE0000ULL + model_idx * 32ULL + eidx, [&]() {
+      // 按稳定行 UID 作为 Key（独立于模型索引与行序），删行或拖拽模型均不发生焦点/状态串位
+      const uint64_t effort_uid =
+          (model_idx < snap.model_effort_uids.size() && eidx < snap.model_effort_uids[model_idx].size())
+              ? snap.model_effort_uids[model_idx][eidx]
+              : ((static_cast<uint64_t>(model_idx) << 32) | static_cast<uint64_t>(eidx) | 0x8000000000000000ULL);
+      el::ui::Key(0xEFFE000000000000ULL ^ effort_uid, [&]() {
+        // 聚焦编辑缓冲：仅键入期间按本地缓冲展示，非编辑态直接以草稿 wire 为唯一数据源
+        auto editing = el::ui::UseState(false);
+        auto edit_buf = el::ui::UseState(std::wstring{});
+        const std::wstring display_val = editing.get() ? edit_buf.get() : utf::utf8ToWide(wire);
+
         el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
           el::ui::SelectProps ls;
           ls.options = &row_opts;
           ls.value = utf::utf8ToWide(lvl);
           ls.size = el::ControlSize::Md;
-          ls.onChange = [draft_st, model_idx, eidx, rule](std::wstring next_w) mutable {
+          ls.onChange = [draft_st, model_idx, eidx, rule, editing](std::wstring next_w) mutable {
             auto d = draft_st.peek();
             if (model_idx >= d.models.size() || eidx >= d.models[model_idx].reasoning_efforts.size()) return;
             auto& entry = d.models[model_idx].reasoning_efforts[eidx];
@@ -522,6 +578,7 @@ void renderModelReasoningEfforts(const std::shared_ptr<AppController>& ctrl,
                                from != "off" && to != "off";
             entry.first = to;
             entry.second = carry ? old_wire : (to == "off" ? std::string{} : to);
+            editing.set(false);
             d.models[model_idx].reasoning_efforts_specified = true;
             d.models_overridden = true;
             draft_st.set(std::move(d));
@@ -530,55 +587,72 @@ void renderModelReasoningEfforts(const std::shared_ptr<AppController>& ctrl,
 
           const std::wstring lvl_w = utf::utf8ToWide(lvl);
           el::ui::InputProps vi;
-          vi.value = utf::utf8ToWide(wire);
-          vi.placeholder = (lvl == "off") ? ctrl->tr(L"关闭思考", L"Turns reasoning off") : std::wstring_view(lvl_w);
+          vi.value = display_val;
+          vi.placeholder = (lvl == "off") ? ctrl->tr(L"可选", L"Optional") : std::wstring_view(lvl_w);
           vi.size = el::ControlSize::Md;
-          vi.disabled = (lvl == "off") || rule.levels_only;
-          vi.invalid = (lvl != "off" && wire.empty()) || (rule.levels_only && (!in_rule || wire != lvl));
-          vi.onChange = [draft_st, model_idx, eidx](std::wstring v) mutable {
+          vi.disabled = rule.levels_only;
+          vi.invalid = (lvl != "off" && trimAsciiWs(wire).empty()) ||
+                       (rule.levels_only && (!in_rule || wire != lvl));
+          vi.onChange = [draft_st, model_idx, eidx, editing, edit_buf](std::wstring v) mutable {
+            editing.set(true);
+            edit_buf.set(v);
             auto d = draft_st.peek();
             if (model_idx >= d.models.size() || eidx >= d.models[model_idx].reasoning_efforts.size()) return;
-            d.models[model_idx].reasoning_efforts[eidx].second = utf::wideToUtf8(v);
+            auto& entry = d.models[model_idx].reasoning_efforts[eidx];
+            const std::string u8 = utf::wideToUtf8(v);
+            const std::string trimmed = trimAsciiWs(u8);
+            // 非 Off 档位清空时草稿侧回退为默认档位名，保留输入框空态等待继续键入，避免误报红锁保存
+            entry.second = (entry.first != "off" && trimmed.empty()) ? entry.first : u8;
             d.models[model_idx].reasoning_efforts_specified = true;
             d.models_overridden = true;
             draft_st.set(std::move(d));
           };
-          vi.onBlur = [draft_st, model_idx, eidx]() mutable {
+          vi.onBlur = [draft_st, model_idx, eidx, editing, edit_buf]() mutable {
+            if (!editing.peek()) return;
+            editing.set(false);
             auto d = draft_st.peek();
             if (model_idx >= d.models.size() || eidx >= d.models[model_idx].reasoning_efforts.size()) return;
             auto& entry = d.models[model_idx].reasoning_efforts[eidx];
-            if (entry.first != "off" && entry.second.find_first_not_of(" \t\r\n") == std::string::npos) {
-              entry.second = entry.first;
+            const std::string trimmed = trimAsciiWs(utf::wideToUtf8(edit_buf.peek()));
+            // 失焦时统一清理首尾空白；Off 留空归为空串（序列化为 null），其余档位留空回填档位名
+            const std::string normalized =
+                trimmed.empty() ? ((entry.first == "off") ? std::string{} : entry.first) : trimmed;
+            if (normalized != entry.second) {
+              entry.second = normalized;
               draft_st.set(std::move(d));
             }
           };
-          el::ui::Input(vi, el::Mod().growWeight(1.f).opacity(vi.disabled ? 0.6f : 1.f));
+          // 禁用态直接复用 el::ui::Input 内置禁用配色，避免二次叠乘 opacity 导致对比度过低
+          el::ui::Input(vi, el::Mod().growWeight(1.f));
 
-          renderHoverSurface(
-              el::LayoutKind::Row,
-              el::Mod()
-                  .fixedWidth(28.f)
-                  .fixedHeight(28.f)
-                  .alignItems(el::Align::Center)
-                  .justifyContent(el::Justify::Center)
-                  .cursorShape(el::CursorShape::Hand),
-              el::Color(0u), pal.hover_danger, 8.f, el::Color(0u), 0.f,
-              [draft_st, model_idx, eidx](el::Event& ev) mutable {
-                if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                  auto d = draft_st.peek();
-                  if (model_idx < d.models.size() && eidx < d.models[model_idx].reasoning_efforts.size()) {
-                    auto& vec = d.models[model_idx].reasoning_efforts;
-                    vec.erase(vec.begin() + static_cast<ptrdiff_t>(eidx));
-                    d.models[model_idx].reasoning_efforts_specified = true;
-                    d.models_overridden = true;
-                    draft_st.set(std::move(d));
-                  }
-                  ev.stop();
-                  return true;
-                }
-                return false;
-              },
-              [&]() { renderDshIcon(DshIcon::Trash, 13.5f, pal.text_tertiary); });
+          renderDshTooltip(
+              ctrl->tr(L"移除档位", L"Remove level"), el::Placement::AboveCenter,
+              [&]() {
+                renderHoverSurface(
+                    el::LayoutKind::Row,
+                    el::Mod()
+                        .fixedWidth(28.f)
+                        .fixedHeight(28.f)
+                        .alignItems(el::Align::Center)
+                        .justifyContent(el::Justify::Center)
+                        .cursorShape(el::CursorShape::Hand),
+                    el::Color(0u), pal.hover_danger, 8.f, el::Color(0u), 0.f,
+                    el::ui::makeActivatableHandler([draft_st, model_idx, eidx]() mutable {
+                      auto d = draft_st.peek();
+                      if (model_idx < d.models.size() && eidx < d.models[model_idx].reasoning_efforts.size()) {
+                        syncDraftCapacityTexts(d);
+                        auto& vec = d.models[model_idx].reasoning_efforts;
+                        vec.erase(vec.begin() + static_cast<ptrdiff_t>(eidx));
+                        auto& euids = d.model_effort_uids[model_idx];
+                        if (eidx < euids.size()) euids.erase(euids.begin() + static_cast<ptrdiff_t>(eidx));
+                        d.models[model_idx].reasoning_efforts_specified = true;
+                        d.models_overridden = true;
+                        draft_st.set(std::move(d));
+                      }
+                    }),
+                    [&]() { renderDshIcon(DshIcon::Trash, 13.5f, pal.text_tertiary); },
+                    pal.bg_active, true);
+              });
         });
       });
     }
@@ -587,8 +661,8 @@ void renderModelReasoningEfforts(const std::shared_ptr<AppController>& ctrl,
     std::wstring err_txt;
     if (any_outside) {
       err_txt = std::wstring(ctrl->tr(
-          L"此 API 协议仅接受 minimal、low、medium 和 high 档位，且每个档位的 API 参数值须与档位名称相同。请修改或删除其他档位。",
-          L"This API protocol accepts only minimal, low, medium, and high levels, each with its level name as the API value."));
+          L"此 API 协议仅接受 minimal、low、medium、high 和 xhigh 档位，且每个档位的 API 参数值须与档位名称相同。请修改或删除其他档位。",
+          L"This API protocol accepts only the minimal, low, medium, high, and xhigh levels, each with its level name as the API value. Change or remove the other levels."));
     } else if (any_missing_val) {
       err_txt = std::wstring(ctrl->tr(
           L"Off 以外的档位都需要填写 API 参数值，且参数值不能为空字符串。",
@@ -615,55 +689,53 @@ void renderModelReasoningEfforts(const std::shared_ptr<AppController>& ctrl,
       }
     }
     el::ui::Row(el::Mod().fillMaxWidth(), [&]() {
-      el::ui::Row(
+      renderHoverSurface(
+          el::LayoutKind::Row,
           el::Mod()
               .fixedHeight(30.f)
               .padding(10.f, 0.f)
-              .radius(10.f)
-              .border(pal.border_card, 1.f)
               .gapSize(6.f)
               .opacity(all_used ? 0.4f : 1.f)
               .alignItems(el::Align::Center)
-              .cursorShape(all_used ? el::CursorShape::Arrow : el::CursorShape::Hand),
-          [draft_st, model_idx, rule, all_used](el::Event& ev) mutable {
-            if (!all_used && ev.type == el::EventType::PointerDown && ev.button == 0) {
-              auto d = draft_st.peek();
-              if (model_idx >= d.models.size()) return true;
-              auto& vec = d.models[model_idx].reasoning_efforts;
-              std::unordered_set<std::string> cur_used;
-              int highest = -1;
-              for (const auto& [lv, _] : vec) {
-                cur_used.insert(lv);
-                auto it = std::find(rule.levels.begin(), rule.levels.end(), lv);
-                if (it != rule.levels.end()) {
-                  highest = std::max(highest, static_cast<int>(it - rule.levels.begin()));
-                }
+              .cursorShape(all_used ? el::CursorShape::NotAllowed : el::CursorShape::Hand),
+          el::Color(0u), all_used ? el::Color(0u) : pal.bg_hover, 10.f, pal.border_card, 1.f,
+          all_used ? el::EventFn{} : el::ui::makeActivatableHandler([draft_st, model_idx, rule]() mutable {
+            auto d = draft_st.peek();
+            if (model_idx >= d.models.size()) return;
+            auto& vec = d.models[model_idx].reasoning_efforts;
+            std::unordered_set<std::string> cur_used;
+            int highest = -1;
+            for (const auto& [lv, _] : vec) {
+              cur_used.insert(lv);
+              auto it = std::find(rule.levels.begin(), rule.levels.end(), lv);
+              if (it != rule.levels.end()) {
+                highest = std::max(highest, static_cast<int>(it - rule.levels.begin()));
               }
-              std::string picked;
-              for (int i = highest + 1; i < static_cast<int>(rule.levels.size()); ++i) {
-                if (!cur_used.contains(rule.levels[static_cast<size_t>(i)])) {
-                  picked = rule.levels[static_cast<size_t>(i)];
+            }
+            std::string picked;
+            for (int i = highest + 1; i < static_cast<int>(rule.levels.size()); ++i) {
+              if (!cur_used.contains(rule.levels[static_cast<size_t>(i)])) {
+                picked = rule.levels[static_cast<size_t>(i)];
+                break;
+              }
+            }
+            if (picked.empty()) {
+              for (const auto& cand : rule.levels) {
+                if (!cur_used.contains(cand)) {
+                  picked = cand;
                   break;
                 }
               }
-              if (picked.empty()) {
-                for (const auto& cand : rule.levels) {
-                  if (!cur_used.contains(cand)) {
-                    picked = cand;
-                    break;
-                  }
-                }
-              }
-              if (!picked.empty()) {
-                vec.emplace_back(picked, picked == "off" ? std::string{} : picked);
-                d.models[model_idx].reasoning_efforts_specified = true;
-                d.models_overridden = true;
-                draft_st.set(std::move(d));
-              }
-              return true;
             }
-            return false;
-          },
+            if (!picked.empty()) {
+              syncDraftCapacityTexts(d);
+              d.models[model_idx].reasoning_efforts.emplace_back(picked, picked == "off" ? std::string{} : picked);
+              d.model_effort_uids[model_idx].push_back(d.next_effort_row_uid++);
+              d.models[model_idx].reasoning_efforts_specified = true;
+              d.models_overridden = true;
+              draft_st.set(std::move(d));
+            }
+          }),
           [&]() {
             renderVecIcon(L"plus", 12.f, pal.text_primary);
             el::FontSpec af = el::Tok::font(el::Tk::kFontBase);
@@ -672,7 +744,8 @@ void renderModelReasoningEfforts(const std::shared_ptr<AppController>& ctrl,
                                  el::Tk::kFontBase, el::Tk::kColorTextPrimary};
             ap.fontSpec = &af;
             el::ui::Text(ap);
-          });
+          },
+          pal.bg_active, !all_used, all_used);
     });
   });
 }

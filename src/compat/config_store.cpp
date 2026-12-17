@@ -1,5 +1,6 @@
 #include "compat/config_store.h"
 
+#include "base/utf.h"
 #include "compat/cordis_mcp_patch.h"
 #include "compat/cordis_patch_sync.h"
 #include "compat/cordis_profile_loader.h"
@@ -47,6 +48,7 @@ void resetSharedFieldsToDefaults(NativeUiConfig& cfg) {
   cfg.link_opening = def.link_opening;
   cfg.show_usage_stats = def.show_usage_stats;
   cfg.action_cards_enabled = def.action_cards_enabled;
+  cfg.progress_updates_disabled = def.progress_updates_disabled;
   cfg.session_log_upload_enabled = def.session_log_upload_enabled;
   cfg.max_subagent_depth = def.max_subagent_depth;
   cfg.show_code_work_view = def.show_code_work_view;
@@ -73,12 +75,14 @@ void resetSharedFieldsToDefaults(NativeUiConfig& cfg) {
       it->second.config = nlohmann::json::object();
       ++it;
     } else if (it->first == "computer-use") {
-      // ui-cua 跨端共享 4 项（enabled 与三项偏好）归属 cordis.patch.yml，重载前清除避免残留状态反向覆盖
+      // ui-cua（4 项界面偏好）与 cua-windows（offerSkill / approvalTimeoutMs）均归属 cordis.patch.yml，重载前清除避免残留状态反向覆盖
       it->second.enabled.reset();
       if (it->second.config.is_object()) {
         it->second.config.erase("block_system_input");
         it->second.config.erase("block_preview");
         it->second.config.erase("block_animations");
+        it->second.config.erase("approval_timeout_ms");
+        it->second.config.erase("offer_skill");
       }
       ++it;
     } else {
@@ -116,7 +120,8 @@ void inheritDesktopPackageJsonStateReadOnly(const std::filesystem::path& package
 
   nlohmann::json j;
   try {
-    j = nlohmann::json::parse(ss.str());
+    const std::string raw = ss.str();
+    j = nlohmann::json::parse(utf::stripUtf8Bom(raw));
   } catch (...) {
     return;
   }
@@ -218,7 +223,8 @@ Result<NativeUiConfig> ConfigStore::load() const {
 
     nlohmann::json j;
     try {
-      j = nlohmann::json::parse(ss.str());
+      const std::string raw = ss.str();
+      j = nlohmann::json::parse(utf::stripUtf8Bom(raw));
     } catch (const std::exception& e) {
       return Error::make(ErrorDomain::Format, "CONFIG_PARSE_FAILED",
                          std::string("Invalid dsh-native/config.json: ") + e.what());
@@ -388,7 +394,7 @@ Result<NativeUiConfig> ConfigStore::load() const {
         if (it.value().contains("installed") && it.value()["installed"].is_boolean()) {
           dst.installed = it.value()["installed"].get<bool>();
         }
-        // computer-use 的 enabled 与三项 ui-cua 偏好唯一归属 cordis.patch.yml，避免本地 config.json 反向覆盖
+        // computer-use 的 enabled 与跨端共享 ui-cua 键唯一归属 cordis.patch.yml，避免本地 config.json 反向覆盖
         if (it.key() != "computer-use" &&
             it.value().contains("enabled") && it.value()["enabled"].is_boolean()) {
           dst.enabled = it.value()["enabled"].get<bool>();
@@ -400,8 +406,10 @@ Result<NativeUiConfig> ConfigStore::load() const {
             if (!dst.config.is_object()) dst.config = nlohmann::json::object();
             for (auto cit = it.value()["config"].begin(); cit != it.value()["config"].end(); ++cit) {
               if (cit.key() == "block_system_input" || cit.key() == "block_preview" ||
-                  cit.key() == "block_animations" || cit.key() == "blockSystemInput" ||
-                  cit.key() == "blockPreview" || cit.key() == "blockAnimations") {
+                  cit.key() == "block_animations" || cit.key() == "approval_timeout_ms" ||
+                  cit.key() == "offer_skill" || cit.key() == "blockSystemInput" ||
+                  cit.key() == "blockPreview" || cit.key() == "blockAnimations" ||
+                  cit.key() == "approvalTimeoutMs" || cit.key() == "offerSkill") {
                 continue;
               }
               dst.config[cit.key()] = cit.value();
@@ -526,13 +534,17 @@ Result<void> ConfigStore::save(const NativeUiConfig& cfg) const {
     if (!shared_cfg_only) {
       nlohmann::json local_cfg = ps.config.is_object() ? ps.config : nlohmann::json::object();
       if (pid == "computer-use") {
-        // 4 项跨端共享键唯一归属 cordis.patch.yml，本地 config.json 仅持久化沙盒/黑名单等原生独有字段
+        // 跨端共享键唯一归属 cordis.patch.yml，本地 config.json 仅持久化沙盒/黑名单等原生独有字段
         local_cfg.erase("block_system_input");
         local_cfg.erase("block_preview");
         local_cfg.erase("block_animations");
         local_cfg.erase("blockSystemInput");
         local_cfg.erase("blockPreview");
         local_cfg.erase("blockAnimations");
+        local_cfg.erase("approval_timeout_ms");
+        local_cfg.erase("approvalTimeoutMs");
+        local_cfg.erase("offer_skill");
+        local_cfg.erase("offerSkill");
       }
       entry["config"] = std::move(local_cfg);
     } else if (entry.empty()) {
@@ -620,7 +632,8 @@ Result<void> ConfigStore::saveNativeUpdateFields(std::string_view channel, bool 
     std::ostringstream ss;
     ss << in.rdbuf();
     try {
-      j = nlohmann::json::parse(ss.str());
+      const std::string raw = ss.str();
+      j = nlohmann::json::parse(utf::stripUtf8Bom(raw));
     } catch (const std::exception& e) {
       return Error::make(ErrorDomain::Format, "CONFIG_PARSE_FAILED",
                          std::string("Invalid dsh-native/config.json: ") + e.what());

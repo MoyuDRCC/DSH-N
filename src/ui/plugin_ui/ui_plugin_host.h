@@ -191,6 +191,11 @@ public:
   // 7) 通用 ConfigFieldSpec 声明式设置表单自动渲染器
   void renderSchemaConfigForm(const plugin::PluginRuntimeInfo& info, const DshPalette& pal);
 
+  // 8) 获取内置浏览器桥接服务（供右侧栏控制条与折叠迷你状态胶囊读取/控制人机接管状态）
+  std::shared_ptr<plugin::DockBrowserBridgeService> dockBrowserBridge() const noexcept {
+    return dock_browser_bridge_;
+  }
+
 private:
   struct AliveGuard {
     std::mutex mu;

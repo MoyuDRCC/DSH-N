@@ -1,6 +1,9 @@
 #include "ui/state/interaction_gate.h"
 
+#include "base/time_utils.h"
 #include "base/utf.h"
+
+#include <chrono>
 
 namespace dsh::ui {
 
@@ -242,6 +245,17 @@ agent::UserQuestionResponse InteractionGate::askQuestions(
   wait = std::make_shared<QuestionWait>();
   req_seq = ++question_req_seq_;
   wait->req_seq = req_seq;
+  const int64_t blocking_timeout_ms =
+      (!questions.empty() && questions[0].blocking_timeout_ms > 0) ? questions[0].blocking_timeout_ms : 0;
+  int64_t deadline_steady_ms = 0;
+  if (blocking_timeout_ms > 0) {
+    wait->has_deadline = true;
+    wait->deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(blocking_timeout_ms);
+    // 统一使用 steady_clock 毫秒时间戳，杜绝 NTP 校时或系统时钟回拨造成倒计时与真实截止点漂移
+    deadline_steady_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             wait->deadline.time_since_epoch())
+                             .count();
+  }
   question_waits_[sid] = wait;
   lk.unlock();
 
@@ -250,6 +264,8 @@ agent::UserQuestionResponse InteractionGate::askQuestions(
   pq.call_id = std::string(call_id);
   pq.questions = questions;
   pq.req_seq = req_seq;
+  pq.deadline_steady_ms = deadline_steady_ms;
+  pq.deadline_held = false;
 
   if (post_ui_) {
     std::weak_ptr<InteractionGate> weak_self = weak_from_this();
@@ -258,27 +274,41 @@ agent::UserQuestionResponse InteractionGate::askQuestions(
       if (!self || self->shutting_down_.load(std::memory_order_acquire)) return;
       {
         std::scoped_lock slk(self->question_mu_);
-        if (wait->ready) return;
+        if (wait->ready || wait->timed_out) return;
       }
       const bool is_plan_review = isPlanReviewQuestion(pq);
+      const bool is_cua = pq.isCuaFirstUse() || pq.isCuaApproval();
       self->pending_questions_[sid] = std::move(pq);
       if (self->on_banner_) {
         self->on_banner_(sid, isGlobalInteractionSession(sid)
                                   ? L"等待确认 SSH 主机密钥指纹…"
-                                  : (is_plan_review ? L"等待审阅执行方案…" : L"等待回答澄清问题…"));
+                                  : (is_plan_review ? L"等待审阅执行方案…"
+                                                    : (is_cua ? L"等待确认自动电脑操作…" : L"等待回答澄清问题…")));
       }
     });
   }
 
   lk.lock();
-  question_cv_.wait(lk, [&]() { return wait->ready || isCancelled(); });
+  while (!wait->ready && !isCancelled()) {
+    if (wait->has_deadline && !wait->deadline_held) {
+      if (std::chrono::steady_clock::now() >= wait->deadline) {
+        wait->timed_out = true;
+        break;
+      }
+      (void)question_cv_.wait_until(lk, wait->deadline);
+    } else {
+      question_cv_.wait(lk);
+    }
+  }
 
-  const bool resolved_by_ui = wait->ready;
+  const bool resolved_by_ui = wait->ready && !wait->timed_out;
+  const bool expired = wait->timed_out;
   agent::UserQuestionResponse out_resp;
   if (resolved_by_ui) {
     out_resp = std::move(wait->response);
   } else {
     out_resp.cancelled = true;
+    out_resp.timed_out = expired;
   }
   wait->ready = true;
   if (auto it = question_waits_.find(sid); it != question_waits_.end() && it->second == wait) {
@@ -296,15 +326,7 @@ agent::UserQuestionResponse InteractionGate::askQuestions(
           it != self->pending_questions_.end() && it->second.has_value() && it->second->req_seq == req_seq) {
         PendingUserQuestion withdrawn = std::move(*it->second);
         self->pending_questions_.erase(it);
-        // 提问被超时/PTC 截止/外部停止撤回时通知宿主保留未提交草稿到输入框
-        // 全局 ssh-tofu 与 plan-review 同步方案审阅跳过草稿回灌，避免把整篇 Markdown 方案灌入输入框
-        if (self->on_question_withdrawn_ &&
-            !isGlobalInteractionSession(withdrawn.session_id) &&
-            !isPlanReviewQuestion(withdrawn)) {
-          self->on_question_withdrawn_(std::move(withdrawn.session_id),
-                                       std::move(withdrawn.call_id),
-                                       std::move(withdrawn.questions));
-        }
+        self->notifyQuestionWithdrawnIfNeeded(std::move(withdrawn));
       }
     });
   }
@@ -385,20 +407,94 @@ void InteractionGate::resolveUserQuestion(bool cancelled,
   }
   if (target_sid.empty()) return;
 
-  const uint64_t modal_seq = pending_questions_[target_sid]->req_seq;
+  PendingUserQuestion pq = std::move(*pending_questions_[target_sid]);
+  const uint64_t modal_seq = pq.req_seq;
   pending_questions_.erase(target_sid);
 
+  bool should_notify = false;
+  bool expired_now = false;
   {
     std::scoped_lock lk(question_mu_);
     auto wit = question_waits_.find(target_sid);
     if (wit == question_waits_.end() || wit->second->req_seq != modal_seq || wit->second->ready) {
-      return;
+      // 工作线程在提交前已超时/外部取消并移出 wait（其排队清理回调因 pending_questions_ 已被擦除将空跑），
+      // 由此处单次补发撤回回调以保全用户已填写的草稿
+      if (!shutting_down_.load(std::memory_order_acquire)) {
+        expired_now = true;
+      }
+    } else if (wit->second->has_deadline && !wit->second->deadline_held &&
+               std::chrono::steady_clock::now() >= wit->second->deadline) {
+      // 即使定时唤醒略微延迟，Host 仍严格复检截止点，拒绝到期后的迟到回答
+      wit->second->timed_out = true;
+      expired_now = true;
+      should_notify = true;
+    } else {
+      wit->second->response.cancelled = cancelled;
+      wit->second->response.dismissed_by_user = true;
+      wit->second->response.answers = std::move(answers);
+      wit->second->ready = true;
+      should_notify = true;
     }
-    wit->second->response.cancelled = cancelled;
-    wit->second->response.answers = std::move(answers);
-    wit->second->ready = true;
   }
-  question_cv_.notify_all();
+  if (should_notify) question_cv_.notify_all();
+  if (expired_now) notifyQuestionWithdrawnIfNeeded(std::move(pq));
+}
+
+void InteractionGate::notifyQuestionWithdrawnIfNeeded(PendingUserQuestion&& pq) {
+  // 提问被超时/PTC 截止/外部停止撤回时通知宿主保留未提交草稿；全局 ssh-tofu、plan-review 与 CUA 专属卡片跳过回灌
+  if (on_question_withdrawn_ &&
+      !isGlobalInteractionSession(pq.session_id) &&
+      !isPlanReviewQuestion(pq) &&
+      !pq.isCuaFirstUse() &&
+      !pq.isCuaApproval()) {
+    on_question_withdrawn_(std::move(pq.session_id), std::move(pq.call_id), std::move(pq.questions));
+  }
+}
+
+InteractionGate::DeadlineHoldResult InteractionGate::holdUserQuestionDeadline(std::string_view expected_session_id) {
+  if (expected_session_id.empty()) return DeadlineHoldResult::Noop;
+  auto it = pending_questions_.find(std::string(expected_session_id));
+  if (it == pending_questions_.end() || !it->second.has_value()) return DeadlineHoldResult::Noop;
+  const std::string target_sid = it->first;
+  auto& pq = *it->second;
+  if (pq.deadline_held || pq.deadline_steady_ms <= 0) return DeadlineHoldResult::Noop;
+  const uint64_t modal_seq = pq.req_seq;
+
+  bool held_now = false;
+  bool expired_now = false;
+  bool should_notify = false;
+  {
+    std::scoped_lock lk(question_mu_);
+    auto wit = question_waits_.find(target_sid);
+    if (wit == question_waits_.end() || wit->second->req_seq != modal_seq || wit->second->ready) {
+      if (shutting_down_.load(std::memory_order_acquire)) return DeadlineHoldResult::Noop;
+      expired_now = true;
+    } else if (wit->second->has_deadline && !wit->second->deadline_held) {
+      if (std::chrono::steady_clock::now() >= wit->second->deadline) {
+        wit->second->timed_out = true;
+        expired_now = true;
+        should_notify = true;
+      } else {
+        wit->second->deadline_held = true;
+        held_now = true;
+        should_notify = true;
+      }
+    }
+  }
+  if (expired_now) {
+    PendingUserQuestion withdrawn = std::move(pq);
+    pending_questions_.erase(target_sid);
+    if (should_notify) question_cv_.notify_all();
+    notifyQuestionWithdrawnIfNeeded(std::move(withdrawn));
+    return DeadlineHoldResult::Expired;
+  }
+  if (held_now) {
+    pq.deadline_held = true;
+    pq.deadline_steady_ms = 0;
+    question_cv_.notify_all();
+    return DeadlineHoldResult::Held;
+  }
+  return DeadlineHoldResult::Noop;
 }
 
 void InteractionGate::resolveSshTofuQuestion(bool trust) {
@@ -459,11 +555,7 @@ void InteractionGate::cancelPendingForSession(std::string_view session_id) {
     }
   }
   for (auto& wq : withdrawn_questions) {
-    if (on_question_withdrawn_ &&
-        !isGlobalInteractionSession(wq.session_id) &&
-        !isPlanReviewQuestion(wq)) {
-      on_question_withdrawn_(std::move(wq.session_id), std::move(wq.call_id), std::move(wq.questions));
-    }
+    notifyQuestionWithdrawnIfNeeded(std::move(wq));
   }
   bool wake_question = false;
   {

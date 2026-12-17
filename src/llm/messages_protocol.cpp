@@ -175,9 +175,7 @@ void handleMessagesSseEvent(const net::SseEvent& ev,
   }
 }
 
-}  // namespace detail
-
-nlohmann::json detail::serializeDeepSeekMessagesBodyEx(
+nlohmann::json serializeDeepSeekMessagesBodyEx(
     const GenerateRequest& req,
     const std::unordered_map<std::string, std::string>* file_ids,
     const MessagesWireOptions& wire_opts,
@@ -251,7 +249,7 @@ nlohmann::json detail::serializeDeepSeekMessagesBodyEx(
     }
   };
 
-  const bool think_on = (req.selection.reasoning_effort != "off" && !req.selection.reasoning_effort.empty());
+  const bool think_on = (wire_opts.reasoning.mode == ReasoningWireSpec::Mode::Enable);
   const auto target_proto = is_ds ? TargetProtocol::DeepSeekMessages : TargetProtocol::AnthropicMessages;
   const auto transformed = transformMessagesForTarget(req, target_proto, think_on);
   if (!is_ds && req.on_prefix_digest && !transformed.prefix_digest.empty()) {
@@ -403,11 +401,16 @@ nlohmann::json detail::serializeDeepSeekMessagesBodyEx(
       {"stream", true},
       {"max_tokens", req.selection.max_tokens},
       {"messages", std::move(wire_messages)},
-      {"thinking", {{"type", think_on ? "enabled" : "disabled"}}},
   };
+  if (wire_opts.reasoning.mode == ReasoningWireSpec::Mode::Enable ||
+      wire_opts.reasoning.mode == ReasoningWireSpec::Mode::Disable) {
+    body["thinking"] = {{"type", think_on ? "enabled" : "disabled"}};
+  }
   if (think_on) {
-    // 对齐原版 llm-deepseek/serialize.ts：DeepSeek Messages 仅透传 low | high | max，其余挡位省略 output_config
-    const auto& eff = req.selection.reasoning_effort;
+    // 对齐原版 llm-deepseek/serialize.ts：DeepSeek Messages 优先取映射后 wire_effort，仅透传 low | high | max
+    const auto& eff = !wire_opts.reasoning.wire_effort.empty()
+                          ? wire_opts.reasoning.wire_effort
+                          : wire_opts.reasoning.canonical_effort;
     if (eff == "low" || eff == "high" || eff == "max") {
       body["output_config"] = {{"effort", eff}};
     }
@@ -441,27 +444,20 @@ nlohmann::json detail::serializeDeepSeekMessagesBodyEx(
   return body;
 }
 
-nlohmann::json ProviderRegistry::serializeDeepSeekMessagesBody(const GenerateRequest& req) {
-  detail::MessagesWireOptions opts;
-  opts.is_deepseek_protocol = true;
-  if (req.selection.model == "deepseek-flash" || req.selection.model.empty()) {
-    opts.system_prompt_update = "in-history";
-    opts.tool_update = "addition-only";
-  }
-  return detail::serializeDeepSeekMessagesBodyEx(req, nullptr, opts, nullptr);
-}
-
-nlohmann::json ProviderRegistry::serializeAnthropicMessagesBody(const GenerateRequest& req) {
-  detail::MessagesWireOptions opts;
+nlohmann::json serializeAnthropicMessagesBodyEx(const GenerateRequest& req,
+                                                const ReasoningWireSpec& reasoning) {
+  MessagesWireOptions opts;
   opts.is_deepseek_protocol = false;
-  auto body = detail::serializeDeepSeekMessagesBodyEx(req, nullptr, opts, nullptr);
+  opts.reasoning = reasoning;
+  auto body = serializeDeepSeekMessagesBodyEx(req, nullptr, opts, nullptr);
   if (body.contains("output_config")) body.erase("output_config");
   if (body.contains("thinking") && body["thinking"].is_object() &&
       jsonStrOr(body["thinking"], "type") == "enabled") {
+    const std::string& eff = !reasoning.wire_effort.empty() ? reasoning.wire_effort : reasoning.canonical_effort;
     int budget = 4096;
-    if (req.selection.reasoning_effort == "low") budget = 2048;
-    else if (req.selection.reasoning_effort == "high") budget = 8192;
-    else if (req.selection.reasoning_effort == "xhigh" || req.selection.reasoning_effort == "max") budget = 16384;
+    if (eff == "low") budget = 2048;
+    else if (eff == "high") budget = 8192;
+    else if (eff == "xhigh" || eff == "max") budget = 16384;
     if (req.selection.max_tokens > 1024) {
       budget = std::min(budget, std::max(1024, req.selection.max_tokens - 1024));
     }
@@ -531,6 +527,25 @@ nlohmann::json ProviderRegistry::serializeAnthropicMessagesBody(const GenerateRe
     }
   }
   return body;
+}
+
+}  // namespace detail
+
+nlohmann::json ProviderRegistry::serializeDeepSeekMessagesBody(const GenerateRequest& req) {
+  detail::MessagesWireOptions opts;
+  opts.is_deepseek_protocol = true;
+  opts.reasoning = detail::makeLegacyReasoningSpec(req.selection.reasoning_effort, {}, true, true);
+  if (req.selection.model == "deepseek-flash" || req.selection.model.empty()) {
+    opts.system_prompt_update = "in-history";
+    opts.tool_update = "addition-only";
+  }
+  return detail::serializeDeepSeekMessagesBodyEx(req, nullptr, opts, nullptr);
+}
+
+nlohmann::json ProviderRegistry::serializeAnthropicMessagesBody(
+    const GenerateRequest& req, bool can_disable_reasoning) {
+  return detail::serializeAnthropicMessagesBodyEx(
+      req, detail::makeLegacyReasoningSpec(req.selection.reasoning_effort, {}, can_disable_reasoning));
 }
 
 }  // namespace dsh::llm

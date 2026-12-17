@@ -86,6 +86,7 @@ Result<void> CredentialStore::assertOwnerOnly() const {
 
 std::unordered_map<std::string, std::string> CredentialStore::parseDotEnv(std::string_view text) {
   std::unordered_map<std::string, std::string> out;
+  text = utf::stripUtf8Bom(text);
   size_t pos = 0;
   while (pos < text.size()) {
     size_t end = text.find('\n', pos);
@@ -154,6 +155,35 @@ Result<std::unordered_map<std::string, std::string>> CredentialStore::readManage
   return refs;
 }
 
+std::optional<ResolvedCredential> CredentialStore::resolveFromEnvLayers(std::string_view ref) const {
+  if (managed_file_only_ || ref.empty()) return std::nullopt;
+
+  // 2) 进程环境变量
+  if (std::string env_val = getEnvValue(ref); !env_val.empty()) {
+    return ResolvedCredential{SecretString(std::move(env_val)), CredentialSource::ProcessEnv};
+  }
+
+  // 3) <project_cwd>/.env
+  if (project_cwd_.has_value()) {
+    if (auto txt = readTextFile(*project_cwd_ / ".env"); txt.has_value()) {
+      auto map = parseDotEnv(*txt);
+      if (auto it = map.find(std::string(ref)); it != map.end() && !it->second.empty()) {
+        return ResolvedCredential{SecretString(std::move(it->second)), CredentialSource::ProjectDotEnv};
+      }
+    }
+  }
+
+  // 4) $DSH_HOME/.env
+  if (auto txt = readTextFile(dsh_home_ / ".env"); txt.has_value()) {
+    auto map = parseDotEnv(*txt);
+    if (auto it = map.find(std::string(ref)); it != map.end() && !it->second.empty()) {
+      return ResolvedCredential{SecretString(std::move(it->second)), CredentialSource::HomeDotEnv};
+    }
+  }
+
+  return std::nullopt;
+}
+
 Result<std::optional<ResolvedCredential>> CredentialStore::resolve(std::string_view ref) const {
   if (ref.empty()) {
     return std::optional<ResolvedCredential>{std::nullopt};
@@ -165,37 +195,7 @@ Result<std::optional<ResolvedCredential>> CredentialStore::resolve(std::string_v
     return std::optional<ResolvedCredential>{
         ResolvedCredential{SecretString(it->second), CredentialSource::ManagedFile}};
   }
-  if (managed_file_only_) {
-    return std::optional<ResolvedCredential>{std::nullopt};
-  }
-
-  // 2) 进程环境变量
-  if (std::string env_val = getEnvValue(ref); !env_val.empty()) {
-    return std::optional<ResolvedCredential>{
-        ResolvedCredential{SecretString(std::move(env_val)), CredentialSource::ProcessEnv}};
-  }
-
-  // 3) <project_cwd>/.env
-  if (project_cwd_.has_value()) {
-    if (auto txt = readTextFile(*project_cwd_ / ".env"); txt.has_value()) {
-      auto map = parseDotEnv(*txt);
-      if (auto it = map.find(std::string(ref)); it != map.end() && !it->second.empty()) {
-        return std::optional<ResolvedCredential>{
-            ResolvedCredential{SecretString(std::move(it->second)), CredentialSource::ProjectDotEnv}};
-      }
-    }
-  }
-
-  // 4) $DSH_HOME/.env
-  if (auto txt = readTextFile(dsh_home_ / ".env"); txt.has_value()) {
-    auto map = parseDotEnv(*txt);
-    if (auto it = map.find(std::string(ref)); it != map.end() && !it->second.empty()) {
-      return std::optional<ResolvedCredential>{
-          ResolvedCredential{SecretString(std::move(it->second)), CredentialSource::HomeDotEnv}};
-    }
-  }
-
-  return std::optional<ResolvedCredential>{std::nullopt};
+  return resolveFromEnvLayers(ref);
 }
 
 std::string CredentialStore::maskSecretPreview(std::string_view secret) {
@@ -233,6 +233,9 @@ Result<CredentialStatusInfo> CredentialStore::describe(std::string_view ref) con
   info.source = res.value()->source;
   if (info.source == CredentialSource::ManagedFile) {
     info.masked = maskSecretPreview(res.value()->secret.expose());
+    info.has_env_fallback = resolveFromEnvLayers(ref).has_value();
+  } else {
+    info.has_env_fallback = true;
   }
   return info;
 }

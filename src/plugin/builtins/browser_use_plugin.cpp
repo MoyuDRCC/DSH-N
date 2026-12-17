@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace dsh::plugin {
@@ -42,7 +43,9 @@ constexpr std::string_view kBrowserPromptGuidance =
     "for reading/clicking and use `browser_screenshot` when visual inspection is needed. You can pass optional "
     "`viewport` (`{preset: 'desktop'|'desktop_wide'|'tablet'|'mobile'|'responsive'}` or `{width, height, mobile}`) to "
     "`browser_navigate` or call `browser_set_viewport` to test desktop/mobile layouts. If a page requires login, "
-    "2FA, or CAPTCHA, pause and ask the user to complete it directly in the right-dock browser.";
+    "2FA, or CAPTCHA, pause and ask the user to complete it directly in the right-dock browser. If the user pauses "
+    "or takes over the browser and resumes (`USER_RESUMED_REOBSERVE`), call `browser_snapshot` or `browser_screenshot` "
+    "to re-observe the page before acting again.";
 
 struct BrowserUseConfig {
   bool auto_open_dock = true;
@@ -272,6 +275,14 @@ bool readPngDimensions(const std::vector<uint8_t>& png, int& out_w, int& out_h) 
   return out_w > 0 && out_h > 0;
 }
 
+double readJsonDouble(const nlohmann::json& o, const char* key, double fallback = 0.0) noexcept {
+  if (!o.is_object()) return fallback;
+  auto it = o.find(key);
+  if (it == o.end() || !it->is_number()) return fallback;
+  const double v = it->get<double>();
+  return std::isfinite(v) ? v : fallback;
+}
+
 nlohmann::json parseJsEvalPayload(std::string_view raw_json) {
   auto parsed = nlohmann::json::parse(raw_json, nullptr, false);
   if (parsed.is_discarded()) return nlohmann::json();
@@ -424,22 +435,87 @@ std::string buildLocateElementScript(std::string_view ref, std::string_view sele
          "const rawLb=(el.getAttribute&&el.getAttribute('aria-label'))||(el.innerText||el.textContent||'')||(el.getAttribute&&(el.getAttribute('placeholder')||el.getAttribute('title')||el.getAttribute('alt')))||'';"
          "const lb=String(rawLb).replace(/\\s+/g,' ').trim().slice(0,32);"
          "return JSON.stringify({ok:true,x:Math.round(ox+r.left+r.width/2),y:Math.round(oy+r.top+r.height/2),"
-         "rx:Math.round(ox+r.left),ry:Math.round(oy+r.top),rw:Math.round(r.width),rh:Math.round(r.height),label:lb});"
+         "rx:Math.round(ox+r.left),ry:Math.round(oy+r.top),rw:Math.round(r.width),rh:Math.round(r.height),"
+         "vw:Math.round(window.innerWidth||0),vh:Math.round(window.innerHeight||0),label:lb});"
          "})(" +
          params.dump() + ")";
+}
+
+struct BrowserClickMarker {
+  std::string tab_id;
+  std::string action;
+  double nx = -1.0;
+  double ny = -1.0;
+  int64_t at_ms = 0;
+};
+
+int64_t steadyMsNow() noexcept {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
 }
 
 struct BrowserPluginState {
   std::shared_ptr<ServiceRegistry> services;
   std::mutex cfg_mu;
   BrowserUseConfig cfg;
+  // 按会话记录最近一次点击/输入落点，供紧随其后的视口截图在聊天卡片中叠加准星回显
+  std::mutex marker_mu;
+  std::unordered_map<std::string, BrowserClickMarker> last_markers;
 
   BrowserUseConfig config() { std::scoped_lock lk(cfg_mu); return cfg; }
   void setConfig(BrowserUseConfig next) { std::scoped_lock lk(cfg_mu); cfg = std::move(next); }
   std::shared_ptr<DockBrowserBridgeService> bridge() const {
     return services ? services->get<DockBrowserBridgeService>() : nullptr;
   }
+
+  void recordClickMarker(std::string_view sid, std::string_view tab_id, std::string_view action,
+                         double x, double y, double vw, double vh) {
+    if (sid.empty() || vw <= 1.0 || vh <= 1.0) return;
+    const double nx = std::clamp(x / vw, 0.0, 1.0);
+    const double ny = std::clamp(y / vh, 0.0, 1.0);
+    std::scoped_lock lk(marker_mu);
+    last_markers[std::string(sid)] = {std::string(tab_id), std::string(action), nx, ny, steadyMsNow()};
+  }
+
+  std::optional<BrowserClickMarker> recentClickMarker(std::string_view sid, std::string_view tab_id) {
+    if (sid.empty()) return std::nullopt;
+    std::scoped_lock lk(marker_mu);
+    auto it = last_markers.find(std::string(sid));
+    if (it == last_markers.end()) return std::nullopt;
+    if ((steadyMsNow() - it->second.at_ms) > 20'000) return std::nullopt;
+    if (!tab_id.empty() && !it->second.tab_id.empty() && it->second.tab_id != tab_id) return std::nullopt;
+    return it->second;
+  }
+
+  void clearClickMarker(std::string_view sid) {
+    if (sid.empty()) return;
+    std::scoped_lock lk(marker_mu);
+    last_markers.erase(std::string(sid));
+  }
 };
+
+// 统一校验浏览器人机协同门控（暂停阻塞 / 接管恢复强制复查 / 急停即时拦截）
+std::optional<agent::ToolResult> checkBrowserControlGate(DockBrowserBridgeService& bridge,
+                                                         const agent::ToolExecutionContext& ctx,
+                                                         BrowserGateAccess access) {
+  switch (bridge.waitForControlGate(ctx.session_id, access, ctx.stop)) {
+    case BrowserControlGateOutcome::Clear:
+      return std::nullopt;
+    case BrowserControlGateOutcome::ResumedReobserve:
+      return agent::ToolResult{
+          "USER_RESUMED_REOBSERVE: User paused or took over the browser and resumed automation; "
+          "call browser_snapshot or browser_screenshot to re-observe the page before acting.",
+          true};
+    case BrowserControlGateOutcome::EmergencyStopped:
+      return agent::ToolResult{
+          "USER_INTERRUPTED: User stopped browser automation; wait for the next turn or user instruction.",
+          true};
+    case BrowserControlGateOutcome::Cancelled:
+      return agent::ToolResult{"BROWSER_CANCELLED: Browser action cancelled", true};
+  }
+  return std::nullopt;
+}
 
 Result<std::shared_ptr<DockBrowserBridgeService>> requireBridgeAndSession(
     const BrowserPluginState& st, const agent::ToolExecutionContext& ctx) {
@@ -649,6 +725,7 @@ std::string shortHostLabel(std::string_view raw_url) {
 agent::ToolResult execNavigate(BrowserPluginState& st, const nlohmann::json& args, const agent::ToolExecutionContext& ctx) {
   auto bridge = requireBridgeAndSession(st, ctx);
   if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
+  if (auto gate = checkBrowserControlGate(**bridge, ctx, BrowserGateAccess::Mutating)) return *gate;
   const auto cfg = st.config();
   auto valid_url = validateBrowserUrl(llm::jsonStrOr(args, "url"), cfg);
   if (!valid_url) return {valid_url.error().code + ": " + valid_url.error().message, true};
@@ -657,6 +734,7 @@ agent::ToolResult execNavigate(BrowserPluginState& st, const nlohmann::json& arg
   if (!parsed_vp) return {parsed_vp.error().code + ": " + parsed_vp.error().message, true};
   const std::optional<BrowserViewportSpec> def_vp =
       cfg.default_viewport.active() ? std::optional<BrowserViewportSpec>(cfg.default_viewport) : std::nullopt;
+  st.clearClickMarker(ctx.session_id);
   {
     BrowserVisualCue pre_cue;
     pre_cue.action = BrowserVisualAction::Navigate;
@@ -684,6 +762,7 @@ agent::ToolResult execNavigate(BrowserPluginState& st, const nlohmann::json& arg
 agent::ToolResult execSetViewport(BrowserPluginState& st, const nlohmann::json& args, const agent::ToolExecutionContext& ctx) {
   auto bridge = requireBridgeAndSession(st, ctx);
   if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
+  if (auto gate = checkBrowserControlGate(**bridge, ctx, BrowserGateAccess::Mutating)) return *gate;
   auto parsed_vp = parseViewportParam(args, true);
   if (!parsed_vp || !parsed_vp->has_value()) {
     return {parsed_vp ? "BROWSER_INVALID_VIEWPORT: Missing viewport specification"
@@ -692,6 +771,7 @@ agent::ToolResult execSetViewport(BrowserPluginState& st, const nlohmann::json& 
   }
   const std::string tab_id = llm::jsonStrOr(args, "tab_id");
   const bool reload_on_change = llm::jsonBoolOr(args, "reload", true);
+  st.clearClickMarker(ctx.session_id);
   auto res = (*bridge)->setViewport(ctx.session_id, tab_id, **parsed_vp, reload_on_change, ctx.stop);
   if (!res) return {res.error().code + ": " + res.error().message, true};
   nlohmann::json out = {
@@ -702,6 +782,7 @@ agent::ToolResult execSetViewport(BrowserPluginState& st, const nlohmann::json& 
 agent::ToolResult execSnapshot(BrowserPluginState& st, const nlohmann::json& args, const agent::ToolExecutionContext& ctx) {
   auto bridge = requireBridgeAndSession(st, ctx);
   if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
+  if (auto gate = checkBrowserControlGate(**bridge, ctx, BrowserGateAccess::Observe)) return *gate;
   const auto cfg = st.config();
   const std::string tab_id = llm::jsonStrOr(args, "tab_id");
   {
@@ -744,6 +825,7 @@ agent::ToolResult execSnapshot(BrowserPluginState& st, const nlohmann::json& arg
 agent::ToolResult execClick(BrowserPluginState& st, const nlohmann::json& args, const agent::ToolExecutionContext& ctx) {
   auto bridge = requireBridgeAndSession(st, ctx);
   if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
+  if (auto gate = checkBrowserControlGate(**bridge, ctx, BrowserGateAccess::Mutating)) return *gate;
   const auto cfg = st.config();
   const std::string tab_id = llm::jsonStrOr(args, "tab_id");
   const std::string ref = llm::jsonStrOr(args, "ref", llm::jsonStrOr(args, "uid"));
@@ -755,7 +837,8 @@ agent::ToolResult execClick(BrowserPluginState& st, const nlohmann::json& args, 
   if (!loc.is_object() || !llm::jsonBoolOr(loc, "ok", false)) {
     return {"BROWSER_ELEMENT_NOT_FOUND: " + llm::jsonStrOr(loc, "error", "Element not located"), true};
   }
-  const double x = loc.value("x", 0.0), y = loc.value("y", 0.0);
+  const double x = readJsonDouble(loc, "x"), y = readJsonDouble(loc, "y");
+  const double vw = readJsonDouble(loc, "vw"), vh = readJsonDouble(loc, "vh");
   const std::string btn = llm::jsonStrOr(args, "button", "left");
   const bool dbl = llm::jsonBoolOr(args, "double_click", false);
   {
@@ -764,19 +847,23 @@ agent::ToolResult execClick(BrowserPluginState& st, const nlohmann::json& args, 
     cue.has_point = true;
     cue.x = x;
     cue.y = y;
-    cue.has_rect = (loc.value("rw", 0.0) > 0.5 && loc.value("rh", 0.0) > 0.5);
-    cue.rect_x = loc.value("rx", 0.0);
-    cue.rect_y = loc.value("ry", 0.0);
-    cue.rect_w = loc.value("rw", 0.0);
-    cue.rect_h = loc.value("rh", 0.0);
+    const double rw = readJsonDouble(loc, "rw"), rh = readJsonDouble(loc, "rh");
+    cue.has_rect = (rw > 0.5 && rh > 0.5);
+    cue.rect_x = readJsonDouble(loc, "rx");
+    cue.rect_y = readJsonDouble(loc, "ry");
+    cue.rect_w = rw;
+    cue.rect_h = rh;
     cue.click_count = dbl ? 2 : 1;
     cue.button = btn;
     cue.label = llm::jsonStrOr(loc, "label", ref.empty() ? sel : ref);
     cue.wait_for_flight = true;
     emitVisualCue(**bridge, cfg, ctx, tab_id, cue);
   }
+  // 虚拟指针飞行结束后复核人机门控，防止飞行期间用户点击暂停/接管/急停仍误派发真实点击
+  if (auto post_gate = checkBrowserControlGate(**bridge, ctx, BrowserGateAccess::Mutating)) return *post_gate;
   auto r = dispatchCdpMouseClick(**bridge, ctx.session_id, tab_id, x, y, btn, dbl, cfg.timeout_ms, ctx.stop);
   if (!r) return {r.error().code + ": " + r.error().message, true};
+  st.recordClickMarker(ctx.session_id, tab_id, "click", x, y, vw, vh);
   return {"Clicked " + (ref.empty() ? sel : ref) + " at (" + std::to_string(static_cast<int>(x)) + ", " +
               std::to_string(static_cast<int>(y)) + ").", false};
 }
@@ -784,6 +871,7 @@ agent::ToolResult execClick(BrowserPluginState& st, const nlohmann::json& args, 
 agent::ToolResult execType(BrowserPluginState& st, const nlohmann::json& args, const agent::ToolExecutionContext& ctx) {
   auto bridge = requireBridgeAndSession(st, ctx);
   if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
+  if (auto gate = checkBrowserControlGate(**bridge, ctx, BrowserGateAccess::Mutating)) return *gate;
   const auto cfg = st.config();
   const std::string tab_id = llm::jsonStrOr(args, "tab_id");
   const std::string ref = llm::jsonStrOr(args, "ref", llm::jsonStrOr(args, "uid"));
@@ -796,26 +884,30 @@ agent::ToolResult execType(BrowserPluginState& st, const nlohmann::json& args, c
     if (!loc.is_object() || !llm::jsonBoolOr(loc, "ok", false)) {
       return {"BROWSER_ELEMENT_NOT_FOUND: " + llm::jsonStrOr(loc, "error", "Element not located"), true};
     }
-    const double x = loc.value("x", 0.0), y = loc.value("y", 0.0);
+    const double x = readJsonDouble(loc, "x"), y = readJsonDouble(loc, "y");
+    const double vw = readJsonDouble(loc, "vw"), vh = readJsonDouble(loc, "vh");
     {
       BrowserVisualCue cue;
       cue.action = BrowserVisualAction::Type;
       cue.has_point = true;
       cue.x = x;
       cue.y = y;
-      cue.has_rect = (loc.value("rw", 0.0) > 0.5 && loc.value("rh", 0.0) > 0.5);
-      cue.rect_x = loc.value("rx", 0.0);
-      cue.rect_y = loc.value("ry", 0.0);
-      cue.rect_w = loc.value("rw", 0.0);
-      cue.rect_h = loc.value("rh", 0.0);
+      const double rw = readJsonDouble(loc, "rw"), rh = readJsonDouble(loc, "rh");
+      cue.has_rect = (rw > 0.5 && rh > 0.5);
+      cue.rect_x = readJsonDouble(loc, "rx");
+      cue.rect_y = readJsonDouble(loc, "ry");
+      cue.rect_w = rw;
+      cue.rect_h = rh;
       cue.label = llm::jsonStrOr(loc, "label", ref.empty() ? sel : ref);
       cue.wait_for_flight = true;
       emitVisualCue(**bridge, cfg, ctx, tab_id, cue);
     }
+    if (auto post_gate = checkBrowserControlGate(**bridge, ctx, BrowserGateAccess::Mutating)) return *post_gate;
     if (auto clk = dispatchCdpMouseClick(**bridge, ctx.session_id, tab_id, x, y,
                                          "left", false, cfg.timeout_ms, ctx.stop); !clk) {
       return {clk.error().code + ": " + clk.error().message, true};
     }
+    st.recordClickMarker(ctx.session_id, tab_id, "type", x, y, vw, vh);
   } else {
     BrowserVisualCue cue;
     cue.action = BrowserVisualAction::Type;
@@ -846,6 +938,7 @@ agent::ToolResult execType(BrowserPluginState& st, const nlohmann::json& args, c
 agent::ToolResult execPressKey(BrowserPluginState& st, const nlohmann::json& args, const agent::ToolExecutionContext& ctx) {
   auto bridge = requireBridgeAndSession(st, ctx);
   if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
+  if (auto gate = checkBrowserControlGate(**bridge, ctx, BrowserGateAccess::Mutating)) return *gate;
   const auto cfg = st.config();
   const std::string key = llm::jsonStrOr(args, "key");
   const std::string tab_id = llm::jsonStrOr(args, "tab_id");
@@ -863,6 +956,8 @@ agent::ToolResult execPressKey(BrowserPluginState& st, const nlohmann::json& arg
 agent::ToolResult execScroll(BrowserPluginState& st, const nlohmann::json& args, const agent::ToolExecutionContext& ctx) {
   auto bridge = requireBridgeAndSession(st, ctx);
   if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
+  if (auto gate = checkBrowserControlGate(**bridge, ctx, BrowserGateAccess::Mutating)) return *gate;
+  st.clearClickMarker(ctx.session_id);
   const auto cfg = st.config();
   const std::string tab_id = llm::jsonStrOr(args, "tab_id");
   const std::string dir = toLowerAscii(llm::jsonStrOr(args, "direction", "down"));
@@ -878,14 +973,20 @@ agent::ToolResult execScroll(BrowserPluginState& st, const nlohmann::json& args,
   if (!ref.empty() || !sel.empty()) {
     if (auto loc_res = (*bridge)->evalJs(ctx.session_id, tab_id, buildLocateElementScript(ref, sel, false), cfg.timeout_ms, ctx.stop)) {
       const auto loc = parseJsEvalPayload(*loc_res);
-      if (loc.is_object() && llm::jsonBoolOr(loc, "ok", false)) { x = loc.value("x", x); y = loc.value("y", y); }
+      if (loc.is_object() && llm::jsonBoolOr(loc, "ok", false)) {
+        x = readJsonDouble(loc, "x", x);
+        y = readJsonDouble(loc, "y", y);
+      }
     }
   } else if (auto vp = (*bridge)->evalJs(
                  ctx.session_id, tab_id,
                  "JSON.stringify({x:Math.max(10,Math.round(window.innerWidth/2)),y:Math.max(10,Math.round(window.innerHeight/2))})",
                  5'000, ctx.stop)) {
     const auto p = parseJsEvalPayload(*vp);
-    if (p.is_object()) { x = p.value("x", x); y = p.value("y", y); }
+    if (p.is_object()) {
+      x = readJsonDouble(p, "x", x);
+      y = readJsonDouble(p, "y", y);
+    }
   }
 
   {
@@ -926,6 +1027,7 @@ agent::ToolResult execScroll(BrowserPluginState& st, const nlohmann::json& args,
 agent::ToolResult execScreenshot(BrowserPluginState& st, const nlohmann::json& args, const agent::ToolExecutionContext& ctx) {
   auto bridge = requireBridgeAndSession(st, ctx);
   if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
+  if (auto gate = checkBrowserControlGate(**bridge, ctx, BrowserGateAccess::Observe)) return *gate;
   const auto cfg = st.config();
   const std::string tab_id = llm::jsonStrOr(args, "tab_id");
   auto page_url = verifyActiveTabPolicy(**bridge, ctx.session_id, tab_id, cfg, ctx.stop);
@@ -942,9 +1044,11 @@ agent::ToolResult execScreenshot(BrowserPluginState& st, const nlohmann::json& a
                            ? mj["cssContentSize"]
                            : ((mj.is_object() && mj.contains("contentSize") && mj["contentSize"].is_object())
                                   ? mj["contentSize"] : nlohmann::json{});
-      if (cs.is_object() && cs.value("width", 0.0) > 0.0 && cs.value("height", 0.0) > 0.0) {
-        params["clip"] = {{"x", 0.0}, {"y", 0.0}, {"width", std::clamp(cs.value("width", 0.0), 1.0, 16384.0)},
-                          {"height", std::clamp(cs.value("height", 0.0), 1.0, 16384.0)}, {"scale", 1.0}};
+      const double csw = readJsonDouble(cs, "width", 0.0);
+      const double csh = readJsonDouble(cs, "height", 0.0);
+      if (csw > 0.0 && csh > 0.0) {
+        params["clip"] = {{"x", 0.0}, {"y", 0.0}, {"width", std::clamp(csw, 1.0, 16384.0)},
+                          {"height", std::clamp(csh, 1.0, 16384.0)}, {"scale", 1.0}};
       }
     }
   }
@@ -961,6 +1065,13 @@ agent::ToolResult execScreenshot(BrowserPluginState& st, const nlohmann::json& a
   agent::ToolResult tr;
   nlohmann::json meta = {{"cardType", "browser_screenshot"}, {"width", w}, {"height", h},
                          {"fullPage", full_page}, {"url", *page_url}};
+  if (!full_page) {
+    if (auto mk = st.recentClickMarker(ctx.session_id, tab_id)) {
+      meta["marker_nx"] = mk->nx;
+      meta["marker_ny"] = mk->ny;
+      meta["marker_action"] = mk->action;
+    }
+  }
   if (ctx.attachments) {
     if (auto stored = ctx.attachments->putBytes(png_bytes)) {
       const std::string canonical_id = compat::canonicalAttachmentId(stored.value());
@@ -988,6 +1099,7 @@ agent::ToolResult execScreenshot(BrowserPluginState& st, const nlohmann::json& a
 agent::ToolResult execWait(BrowserPluginState& st, const nlohmann::json& args, const agent::ToolExecutionContext& ctx) {
   auto bridge = requireBridgeAndSession(st, ctx);
   if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
+  if (auto gate = checkBrowserControlGate(**bridge, ctx, BrowserGateAccess::Mutating)) return *gate;
   const std::string tab_id = llm::jsonStrOr(args, "tab_id");
   const std::string sel = llm::jsonStrOr(args, "selector"), txt = llm::jsonStrOr(args, "text");
   {
@@ -996,17 +1108,22 @@ agent::ToolResult execWait(BrowserPluginState& st, const nlohmann::json& args, c
     cue.label = !txt.empty() ? utf::capUtf8Prefix(txt, 24) : utf::capUtf8Prefix(sel, 24);
     emitVisualCue(**bridge, st.config(), ctx, tab_id, cue);
   }
-  auto sleepInterruptible = [&](int64_t total_ms) -> bool {
+  const std::stop_token ctrl_stop = (*bridge)->sessionControlStopToken(ctx.session_id);
+  auto sleepInterruptible = [&](int64_t total_ms) -> int {
     const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(total_ms);
     while (std::chrono::steady_clock::now() < end) {
-      if (ctx.stop.stop_requested()) return false;
+      if (ctrl_stop.stop_requested()) return 2;
+      if (ctx.stop.stop_requested()) return 1;
       std::this_thread::sleep_for(std::chrono::milliseconds(40));
     }
-    return !ctx.stop.stop_requested();
+    if (ctrl_stop.stop_requested()) return 2;
+    return ctx.stop.stop_requested() ? 1 : 0;
   };
   if (sel.empty() && txt.empty()) {
     const int64_t ms = std::clamp<int64_t>(llm::jsonIntOr(args, "ms", 1000), 50, 15'000);
-    if (!sleepInterruptible(ms)) return {"BROWSER_CANCELLED: Wait cancelled", true};
+    const int st_res = sleepInterruptible(ms);
+    if (st_res == 2) return {"USER_INTERRUPTED: User stopped browser automation", true};
+    if (st_res != 0) return {"BROWSER_CANCELLED: Wait cancelled", true};
     return {"Waited " + std::to_string(ms) + "ms.", false};
   }
   const int64_t timeout = std::clamp<int64_t>(llm::jsonIntOr(args, "timeout_ms", 10'000), 500, 60'000);
@@ -1024,12 +1141,15 @@ agent::ToolResult execWait(BrowserPluginState& st, const nlohmann::json& args, c
       "if(p.txt&&!hasTxt(document,0))return'false';return'true';})(" +
       nlohmann::json{{"sel", sel}, {"txt", txt}}.dump() + ")";
   while (std::chrono::steady_clock::now() < deadline) {
+    if (ctrl_stop.stop_requested()) return {"USER_INTERRUPTED: User stopped browser automation", true};
     if (ctx.stop.stop_requested()) return {"BROWSER_CANCELLED: Wait cancelled", true};
     auto r = (*bridge)->evalJs(ctx.session_id, tab_id, script, 5'000, ctx.stop);
     if (!r) return {r.error().code + ": " + r.error().message, true};
     if (r->find("invalid") != std::string::npos) return {"BROWSER_INVALID_SELECTOR: Invalid CSS selector", true};
     if (r->find("true") != std::string::npos) return {"Condition matched.", false};
-    if (!sleepInterruptible(160)) return {"BROWSER_CANCELLED: Wait cancelled", true};
+    const int st_res = sleepInterruptible(160);
+    if (st_res == 2) return {"USER_INTERRUPTED: User stopped browser automation", true};
+    if (st_res != 0) return {"BROWSER_CANCELLED: Wait cancelled", true};
   }
   return {"BROWSER_WAIT_TIMEOUT: Timed out waiting for condition", true};
 }
@@ -1037,6 +1157,7 @@ agent::ToolResult execWait(BrowserPluginState& st, const nlohmann::json& args, c
 agent::ToolResult execEval(BrowserPluginState& st, const nlohmann::json& args, const agent::ToolExecutionContext& ctx) {
   auto bridge = requireBridgeAndSession(st, ctx);
   if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
+  if (auto gate = checkBrowserControlGate(**bridge, ctx, BrowserGateAccess::Mutating)) return *gate;
   const auto cfg = st.config();
   const std::string tab_id = llm::jsonStrOr(args, "tab_id");
   auto policy = verifyActiveTabPolicy(**bridge, ctx.session_id, tab_id, cfg, ctx.stop);
@@ -1062,7 +1183,7 @@ agent::ToolResult execEval(BrowserPluginState& st, const nlohmann::json& args, c
     if (r.contains("value")) val_str = r["value"].is_string() ? r["value"].get<std::string>() : r["value"].dump(2);
     else if (r.contains("unserializableValue") && r["unserializableValue"].is_string()) val_str = r["unserializableValue"].get<std::string>();
     else if (r.contains("description") && r["description"].is_string()) val_str = r["description"].get<std::string>();
-    else if (r.value("type", std::string{}) != "undefined") val_str = r.dump(2);
+    else if (llm::jsonStrOr(r, "type") != "undefined") val_str = r.dump(2);
   }
   if (val_str.size() > 64u * 1024u) val_str = utf::capUtf8Prefix(val_str, 64u * 1024u) + "\n...(truncated)";
   return {std::string(kUntrustedNotice) + "\n\n" + val_str, false};
@@ -1073,6 +1194,11 @@ agent::ToolResult execTabs(BrowserPluginState& st, const nlohmann::json& args, c
   if (!bridge) return {bridge.error().code + ": " + bridge.error().message, true};
   const auto cfg = st.config();
   const std::string action = toLowerAscii(llm::jsonStrOr(args, "action", "list"));
+  const bool is_list = (action == "list" || action.empty());
+  if (auto gate = checkBrowserControlGate(**bridge, ctx, is_list ? BrowserGateAccess::ReadOnly : BrowserGateAccess::Mutating)) {
+    return *gate;
+  }
+  if (!is_list) st.clearClickMarker(ctx.session_id);
   const std::string tab_id = llm::jsonStrOr(args, "tab_id");
   auto tabJsonResult = [](const std::string& id, const std::string& url, const std::string& title,
                           const BrowserViewportSpec& vp) -> agent::ToolResult {
@@ -1156,6 +1282,7 @@ public:
 
     auto st = state_;
     ctx.on<agent::SessionDisposedNotice>([st](const agent::SessionDisposedNotice& ev) {
+      st->clearClickMarker(ev.session_id);
       if (auto b = st->bridge()) {
         if (!ev.session_id.empty()) b->clearVisualSession(ev.session_id);
         b->disposeSession(ev.session_id);
@@ -1163,7 +1290,11 @@ public:
     });
     ctx.on<agent::SessionEventNotice>([st](const agent::SessionEventNotice& ev) {
       if ((ev.event.type == "turn/end" || ev.event.type == "agent/idle") && !ev.session.session_id.empty()) {
-        if (auto b = st->bridge()) b->clearVisualSession(ev.session.session_id);
+        st->clearClickMarker(ev.session.session_id);
+        if (auto b = st->bridge()) {
+          b->clearVisualSession(ev.session.session_id);
+          b->onTurnEndControl(ev.session.session_id);
+        }
       }
     });
     // 只读 browser_tabs(list) 无需弹出审批对话框

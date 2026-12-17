@@ -15,7 +15,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20x64-2ea44f?style=flat-square)](CMakePresets.json)
 [![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.3.0--rc.2-4D6BFE?style=flat-square)](src/compat)
 [![GPU UI](https://img.shields.io/badge/UI%20Engine-elcpp%20(D2D%20%7C%20Vulkan%20%7C%20Cairo)-6E56CF?style=flat-square)](https://github.com/MoyuDRCC/elcpp)
-[![CTest](https://img.shields.io/badge/CTest-18%2F18%20Passing-brightgreen?style=flat-square)](tests/CMakeLists.txt)
+[![CTest](https://img.shields.io/badge/CTest-25%2F25%20Passing-brightgreen?style=flat-square)](tests/CMakeLists.txt)
 
 [核心特性](#features) · [性能与体积实测](#benchmarks) · [界面展示](#screenshots) · [插件系统与原版差异](#plugin-differences) · [官方连接器与 MCP](#connectors) · [架构设计](#architecture) · [构建与使用](#quickstart)
 
@@ -42,8 +42,11 @@
 - **🔄 与原版 DSH `$DSH_HOME` 无缝互通**：直接共用 `~/.dsh` 下的 Zstd 增量事件日志（`session.v4.jsonl.zstd`）、双层 `cordis.patch.yml`、加密凭据库 `.credentials.yaml`（30s 跨进程文件锁），支持聚焦轻量外部变更检测，与官方版可随时切换。
 - **🎨 自研声明式 GPU UI 引擎（[elcpp](https://github.com/MoyuDRCC/elcpp)）**：Windows 采用 Direct2D / DirectComposition，Linux 支持 Vulkan / Cairo；单 UI 节点仅 **`416 bytes`**，通过 `Scope` 局部重组隔离、多脏区局部重绘与 120Hz 物理动效，在 800+ 历史会话下保持毫秒级帧率。内置 `zh-CN` / `en` 零哈希查表译文，并通过 `$DSH_HOME/locales/<lang>.json` 与高频回退词库扩展至 8 语种（`zh/en/ja/de/es/fr/pt/ru`）。
 - **🧩 原生隔离插件系统（`.dshn`）**：以拓扑 C++ 插件管理器替代 Node/Cordis，支持 **QuickJS 沙盒脚本 / C++ Native 二进制 SDK / 外部命令** 三种插件运行时、声明式原生 UI 槽位与内置 `PluginUiGateway`（WebView2 DirectComposition 合成 + SSE 复用），插件崩溃不拖垮宿主。
-- **🔌 官方 7 大连接器与完整 MCP 生态**：内置飞书、企业微信、钉钉、腾讯会议、Notion、腾讯文档、Linear 7 大官方连接器（镜像竞速 + 21 组 SHA-256 校验 + 5 态账号管理），完整支持自定义 MCP（`stdio` / `Streamable HTTP` / `SSE`）、OAuth 2.1（RFC 9728 / 8414 / 9207 / 7591）、`on-demand` 按需工具加载与 Codex / Claude Code 一键导入。
-- **🧠 全功能 Agent 工程工作台**：覆盖多协议 LLM 路由（DeepSeek Messages / OpenAI Completions & Responses / Anthropic / Gemini）、三泳道轨迹分析器、Win32 ConPTY 常驻终端、QuickJS PTC 编排运行时、多层级子智能体与 Agent Team DAG、定时任务、Git Worktree、SSH 远程工作区与 Computer Use 桌面自动化（含隔离沙盒与退让护栏）。
+- **🔌 官方 7 大连接器与完整 MCP 生态**：内置飞书、企业微信、钉钉、腾讯会议、Notion、腾讯文档、Linear 7 大官方连接器（镜像竞速 + 21 组 SHA-256 校验 + 5 态账号管理），完整支持自定义 MCP（`stdio` / `Streamable HTTP` / `SSE`）、OAuth 2.1（RFC 9728 / 8414 / 9207 / 7591）、`on-demand` 按需工具加载与 **Codex / Claude Code / Kimi Code / ZCode** 4 来源一键导入（防 TOCTOU HMAC 验签）。
+- **🖥️ 原生 Computer Use 与内置浏览器人机协同**：
+  - **Computer Use（CUA）**：默认采用 **Level 4 后台窗口消息**（不抢占宿主机物理键鼠），按需经二次审批启用 **Level 1 系统键鼠**；具备 WGC 硬件截屏（P50 `~61 ms`）、UIA 增量 Diff、剪贴板无损保护、原生钴蓝流光边框与物理虚拟指针、悬浮画中画（PiP）及多窗口本机投屏、双击 Esc 急停 / 暂停 / 人工接管；Windows Sandbox 与远端代理通过 **双向 Nonce+HMAC + HKDF-SHA256 + Windows CNG AES-256-GCM** 加密通道互联，并在 PTC 中暴露 `globalThis.cua` 统一门面。
+  - **内置浏览器（`browser-use`）**：免 Node.js 原生 **Edge WebView2 + CDP** 右侧浏览器（支持离屏保活、语义快照与多端设备视口仿真），与 CUA 共用物理与色彩视觉内核（钴蓝/暖琥珀边框、物理虚拟指针、点击涟漪、元素高亮与雷达扫描，零截屏污染、零 DOM 侵入），内置每会话**暂停 / 人工接管 / 急停**闭环、侧栏折叠迷你状态胶囊，以及聊天流紧凑动作行与截图点击准星回显。
+- **🧠 全功能 Agent 工程工作台**：覆盖多协议 LLM 路由（DeepSeek Messages / OpenAI Completions & Responses / Anthropic / Gemini）、三泳道轨迹分析器、Win32 ConPTY 常驻终端、QuickJS PTC 编排运行时、多层级子智能体与 Agent Team DAG、定时任务、Git Worktree、SSH 远程工作区、语音输入与语音朗读（Read Aloud）。
 
 ---
 
@@ -117,7 +120,7 @@
 
 ### 官方连接器、自定义 MCP 与插件中心
 
-对齐原版「已安装 / 连接器」分段滑块、7 大品牌矢量 SVG 图标、2× 中英文预览图、5 态账号管理、Codex / Claude Code 零跳动导入弹窗与自定义 MCP 表单：
+对齐原版「已安装 / 连接器」分段滑块、7 大品牌矢量 SVG 图标、2× 中英文预览图、5 态账号管理、Codex / Claude Code / Kimi Code / ZCode 4 来源导入弹窗与自定义 MCP 表单：
 
 <table>
   <tr>
@@ -148,7 +151,7 @@
 | 对比维度 | 原版 DeepSeek Harness (DSH) | DSH-N (Native C++20) |
 | --- | --- | --- |
 | **宿主插件框架** | Node.js + **Cordis** 服务依赖注入 + `pnpm` 依赖树 | 纯 C++20 **拓扑插件管理器 (`PluginManager`)**，零 Node / npm / pnpm |
-| **分发包格式** | npm 包（`@deepseek-ai/dsh-*`），安装至 profile `node_modules` | 内置 C++ 编译期插件（CLI 39 项 + 桌面端 CUA / 语音输入）+ 外部 **`.dshn` 归档包**（`$DSH_HOME/plugins/<id>/plugin.json`） |
+| **分发包格式** | npm 包（`@deepseek-ai/dsh-*`），安装至 profile `node_modules` | 内置 C++ 编译期插件（CLI 内置模块 + 桌面端 CUA / 语音输入 / 语音朗读）+ 外部 **`.dshn` 归档包**（`$DSH_HOME/plugins/<id>/plugin.json`） |
 | **外部插件运行时** | 进程内 Node.js ESM / CJS 模块，直接共享宿主进程内存 | **3 种隔离运行时**：① **`script`**（内置 **QuickJS** 沙盒，零外部依赖即时执行）；② **`native`**（`bin/<win-x64\|linux-x64>/` 原生二进制 + 极简 C++ SDK `sdk/dsh_plugin_sdk`）；③ **`command`**（任意外部命令）；统一走 **Stdio NDJSON 全双工 JSON-RPC 2.0** |
 | **UI 扩展机制** | 前端打包注入 **React** 组件，直接读写宿主 DOM / Store | **原生槽位 + 沙盒网关双轨**：① 声明式原生槽位（侧栏导航页、右键菜单、输入框/消息按钮、QuickPick / FormModal / Confirm 原生弹窗）；② 内置 **`PluginUiGateway`**（`127.0.0.1:0` + WebView2 DirectComposition 合成 + SSE 复用 + 自动注入 `/__dsh/theme.css` 与 `window.dsh` 桥） |
 | **权限隔离与容错** | 插件异常可能影响主进程稳定性 | 细粒度 `capabilities` 白名单（`agent_hooks` / `host_ui` / `host_workspaces` / `host_sessions`）、Hook 超时熔断器、单组件独立开关、插件崩溃自动取消在途请求且不拖垮主进程 |
@@ -206,14 +209,14 @@ int main() {
 
 - **全传输协议**：支持 `stdio`（Windows 异步重叠命名管道零空闲 CPU；POSIX `fork()` 前预构造 `argv`/`envp`/`PATH` + `FD_CLOEXEC` + `setpgid` 进程组隔离）、`Streamable HTTP` 与 `Legacy SSE`（严格同源校验）。
 - **标准 OAuth 2.1 + PKCE S256**：完整实现 RFC 9728 §3.1 路径优先发现、RFC 8414、RFC 9207 `iss` 校验、RFC 7591 动态客户端注册（按完整回环 `redirect_uri` 隔离 `clientKey` 且延迟落盘）、`commitGrant` 锁内原子提交守卫与仅删 Grant 的安全登出。
-- **配置分层与一键导入**：基于双层 `cordis.patch.yml`（`$DSH_HOME` 继承层 + `profiles/desktop` 覆写层），乐观锁 `revision` 冲突防护，字节级无损保留 `!!js` 不可编辑行与未知段；支持从 **Codex** / **Claude Code** 一键解析并迁移 MCP 配置（跨源去重 + `stdio` 风险二次确认）。
+- **配置分层与一键导入**：基于双层 `cordis.patch.yml`（`$DSH_HOME` 继承层 + `profiles/desktop` 覆写层），乐观锁 `revision` 冲突防护，字节级无损保留 `!!js` 不可编辑行与未知段；支持从 **Codex / Claude Code / Kimi Code / ZCode** 4 来源一键解析并迁移 MCP 配置（跨源同名去重、HMAC-SHA256 防 TOCTOU 验签与 `stdio` 风险二次确认）。
 
 ---
 
 <a id="architecture"></a>
 ## 🏗️ 架构设计
 
-DSH-N 采用严格无环 DAG 静态库分层（共 585 个 C/C++ 源码文件），业务内核与桌面图形层彻底解耦：
+DSH-N 采用严格无环 DAG 静态库分层（共 694 个 C/C++ 源码文件），业务内核与桌面图形层彻底解耦：
 
 ```mermaid
 flowchart TD
@@ -261,7 +264,7 @@ DSH-N/
 │   └── app_desktop/    # 原生桌面端入口（dsh_desktop）
 ├── sdk/dsh_plugin_sdk/ # C++20 外部原生插件极简头文件 SDK（Stdio NDJSON JSON-RPC 2.0）
 ├── res/                # 品牌图标、7 大连接器矢量 SVG、2× 中英文预览图与内嵌 SKILL.md
-├── tests/              # 18 组 CTest 自动化回归测试与性能基准（dsh_perf_bench）
+├── tests/              # 25 组模块化 CTest 自动化测试（base/compat/llm/agent/plugin/ui/perf）与性能基准
 ├── docs/screenshots/   # 项目展示截图
 ├── cmake/              # CMake 构建选项与三方依赖装配
 └── tools/              # 资源同步脚本与 Windows NSIS/ZIP 打包脚本
@@ -290,7 +293,7 @@ cd DSH-N
 cmake --preset win-x64-release
 cmake --build --preset win-x64-release
 
-# 2) 运行全部 18 组 CTest 回归测试（含 cordis.patch.yml 与 MCP OAuth 2.1 状态机单测）
+# 2) 运行全部 25 组 CTest 回归测试（含 CUA 授权/沙盒/PTC 桥接、cordis.patch.yml 与 MCP OAuth 2.1 状态机单测）
 ctest --preset win-x64-release
 
 # 3) 运行核心与 UI 热路径性能基准

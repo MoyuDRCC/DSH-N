@@ -243,7 +243,7 @@ std::wstring protocolBaseUrlPlaceholder(std::string_view protocol) {
 
 ProtocolReasoningRule protocolReasoningRule(std::string_view protocol) {
   if (protocol == "google-generative-ai") {
-    return {{"minimal", "low", "medium", "high"}, true};
+    return {{"minimal", "low", "medium", "high", "xhigh"}, true};
   }
   return {{"off", "minimal", "low", "medium", "high", "xhigh", "max"}, false};
 }
@@ -403,13 +403,13 @@ ModelsListValidation validateModelsList(
           if (!in_allowed || wire != lvl) {
             return {false, i,
                     is_english
-                        ? L"This API protocol accepts only minimal, low, medium, and high levels, each with its level name as the API value."
-                        : L"此 API 协议仅接受 minimal、low、medium 和 high 档位，且每个档位的 API 参数值须与档位名称相同。请修改或删除其他档位。"};
+                        ? L"This API protocol accepts only the minimal, low, medium, high, and xhigh levels, each with its level name as the API value. Change or remove the other levels."
+                        : L"此 API 协议仅接受 minimal、low、medium、high 和 xhigh 档位，且每个档位的 API 参数值须与档位名称相同。请修改或删除其他档位。"};
           }
         }
         if (lvl != "off") {
           has_non_off = true;
-          if (wire.empty()) {
+          if (wire.find_first_not_of(" \t\r\n") == std::string::npos) {
             return {false, i,
                     is_english ? L"Every level besides Off needs an API value, and no value can be empty."
                                : L"Off 以外的档位都需要填写 API 参数值，且参数值不能为空字符串。"};

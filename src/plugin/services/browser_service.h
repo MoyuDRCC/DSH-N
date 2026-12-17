@@ -72,6 +72,26 @@ struct DockBrowserNavResult {
   BrowserViewportSpec viewport;
 };
 
+// 内置浏览器人机协同控制门控结果与动作级别（对齐 CUA 暂停/接管/急停语义）
+enum class BrowserControlGateOutcome : uint8_t {
+  Clear = 0,
+  ResumedReobserve = 1,
+  EmergencyStopped = 2,
+  Cancelled = 3,
+};
+
+enum class BrowserGateAccess : uint8_t {
+  ReadOnly = 0,   // 纯只读列表（如 browser_tabs list）
+  Observe = 1,    // 页面观察动作（browser_snapshot / browser_screenshot），恢复后放行并清除待复查标记
+  Mutating = 2,   // 页面变更/交互动作，暂停或接管恢复后要求先重新观察
+};
+
+struct BrowserControlState {
+  bool paused = false;
+  bool manual_takeover = false;
+  bool emergency_stopped = false;
+};
+
 // 内置浏览器操控视觉提示动作类型（与右侧工作台原生 UI 叠层解耦传递）
 enum class BrowserVisualAction : uint8_t {
   Navigate = 0,
@@ -185,6 +205,25 @@ public:
 
   // 释放指定会话在内置浏览器上的视觉归属（触发 1.0s 柔和淡出）
   virtual void clearVisualSession(std::string_view /*session_id*/) {}
+
+  // 执行浏览器工具前的人机协同门控（支持暂停阻塞、接管恢复强制复查、急停即时拦截）
+  virtual BrowserControlGateOutcome waitForControlGate(std::string_view /*session_id*/,
+                                                       BrowserGateAccess /*access*/,
+                                                       std::stop_token /*stop*/) {
+    return BrowserControlGateOutcome::Clear;
+  }
+
+  // 返回绑定到该会话急停信号的 stop_token，用于在途等待（如 browser_wait / 导航 / CDP）即时中断
+  virtual std::stop_token sessionControlStopToken(std::string_view /*session_id*/) { return {}; }
+
+  // 轮次结束或会话空闲时复位急停/暂停/待复查状态，避免遗留状态阻塞下一轮
+  virtual void onTurnEndControl(std::string_view /*session_id*/) {}
+
+  // UI 侧查询与切换每会话暂停 / 人工接管 / 急停状态
+  virtual BrowserControlState queryControlState(std::string_view /*session_id*/) const { return {}; }
+  virtual void setSessionPaused(std::string_view /*session_id*/, bool /*paused*/) {}
+  virtual void setSessionTakeover(std::string_view /*session_id*/, bool /*takeover*/) {}
+  virtual void requestSessionStop(std::string_view /*session_id*/) {}
 };
 
 }  // namespace dsh::plugin

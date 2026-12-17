@@ -10,6 +10,7 @@
 #include "plugin/builtins/connectors_service.h"
 #include "plugin/services/mcp_manager_service.h"
 #include "ui/state/connectors_controller.h"
+#include "ui/views/plugins/cua_pip_window.h"
 
 #include <algorithm>
 #include <chrono>
@@ -772,6 +773,7 @@ void AppController::syncExternalSharedConfigIfNeeded() {
     def.sandbox_mode = agent::sandboxModeForPermissionPreset(config_.default_permission_mode);
     def.approval_policy = agent::approvalPolicyForPermissionPreset(config_.default_permission_mode);
     def.ui_locale = config_.language;
+    def.disable_progress_updates = config_.progress_updates_disabled;
     session_mgr_->setDefaultAgentOptions(std::move(def));
   }
 
@@ -787,7 +789,7 @@ void AppController::syncExternalSharedConfigIfNeeded() {
   }
 
   // 4. 共享插件热同步：常驻基础插件同步开关与配置，实验性共享配置插件仅同步 config（保留本地启停开关），
-  //    computer-use 同步启用意图与 3 个跨端共享偏好键（保留沙盒/黑名单等本地独有键）
+  //    computer-use 同步启用意图与跨端共享偏好键（保留沙盒/黑名单等本地独有键）
   if (plugin_mgr_) {
     bool shared_plugin_changed = false;
     auto syncEnabledIntent = [&](std::string_view pid) {
@@ -829,7 +831,15 @@ void AppController::syncExternalSharedConfigIfNeeded() {
     syncPlugin("cot-translation", false);
     syncPlugin("plugin-market", false);
 
-    // 同步 computer-use：启用意图 + 3 个跨端共享偏好键（缺失键置 null 以清除旧 user_config 并触发热更新）
+    // 同步 computer-use：启用意图 + 5 个跨端共享偏好键（缺失键置 null 以清除旧 user_config 并触发热更新）
+    if (const auto cua_pre = plugin_mgr_->getPluginInfo("computer-use")) {
+      const auto next_it = config_.plugins.find("computer-use");
+      const bool next_en = (next_it != config_.plugins.end() && next_it->second.enabled.has_value())
+                               ? *next_it->second.enabled
+                               : cua_pre->manifest.default_enabled;
+      // 外部同步停用 computer-use 前先关闭悬浮 PiP 与投屏窗，避免持有旧服务句柄泄漏窗口
+      if (!next_en && cua_pip_) cua_pip_->closeWindow();
+    }
     syncEnabledIntent("computer-use");
     if (const auto cua_info = plugin_mgr_->getPluginInfo("computer-use")) {
       const auto prev_it = prev.plugins.find("computer-use");
@@ -842,7 +852,8 @@ void AppController::syncExternalSharedConfigIfNeeded() {
                                                                                    : nlohmann::json::object();
       nlohmann::json cua_patch = nlohmann::json::object();
       bool cua_cfg_changed = false;
-      for (const char* k : {"block_system_input", "block_preview", "block_animations"}) {
+      for (const char* k : {"block_system_input", "block_preview", "block_animations",
+                            "approval_timeout_ms", "offer_skill"}) {
         const bool prev_has = prev_cfg.contains(k);
         const bool next_has = next_cfg.contains(k);
         const bool cur_has = cua_info->user_config.is_object() && cua_info->user_config.contains(k);
@@ -860,6 +871,11 @@ void AppController::syncExternalSharedConfigIfNeeded() {
 
     if (shared_plugin_changed && ui_plugin_host_) {
       ui_plugin_host_->bindServiceNotifications();
+    }
+    if (!plugin_mgr_->isActive("computer-use")) {
+      if (cua_pip_) cua_pip_->closeWindow();
+    } else if (shared_plugin_changed) {
+      syncCuaPipWindow();
     }
   }
 

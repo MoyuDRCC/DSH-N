@@ -1,5 +1,7 @@
 #pragma once
 
+#include "compat/attachments.h"
+
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -9,6 +11,7 @@
 #include <shared_mutex>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace dsh::agent {
@@ -112,7 +115,7 @@ std::string renderProviderSkillContent(std::string_view name,
                                        std::string_view provider,
                                        std::string_view raw_content);
 
-// 会话级技能 3 级解析结果（同时承载渲染后的 <skill_content> 块与工具元数据）
+// 会话级技能 4 级解析结果（同时承载渲染后的 <skill_content> 块与工具元数据）
 struct ResolvedSkillBody {
   std::string name;
   std::string rendered_xml;
@@ -124,7 +127,22 @@ struct ResolvedSkillBody {
   bool is_builtin = false;
 };
 
-// 统一按「本机磁盘技能 -> 动态技能注册表 -> 内置虚拟技能」3 级顺序解析并渲染技能正文，
+// 会话级技能目录聚合选项（供模型 <available_skills> 与输入栏 /skill 补全共用单一 4 级顺序）
+struct SkillCatalogOptions {
+  std::filesystem::path dsh_home;
+  std::optional<std::filesystem::path> workspace_root;
+  const DynamicSkillRegistry* dynamic_skills = nullptr;
+  SkillQueryContext query_ctx;
+  const std::vector<compat::SkillDescriptor>* extra_skills = nullptr;
+  const std::unordered_set<std::string>* excluded_skills = nullptr;
+  bool require_user_invocable = false;  // true=用户输入栏 / 菜单；false=模型 <available_skills>
+};
+
+// 统一按「项目工作区 > 动态技能注册表 > 内置/随附技能 > 用户全局磁盘技能」4 级顺序收集并去重会话技能目录；
+// 高优先级同名技能即使调用权限受限亦屏蔽低优先级同名项，确保目录展示与正文解析严格一致
+std::vector<compat::SkillDescriptor> collectOrderedSessionSkills(const SkillCatalogOptions& opts);
+
+// 统一按「项目工作区 > 动态技能注册表 > 扩展/内置虚拟技能 > 用户全局磁盘技能」4 级顺序解析并渲染技能正文，
 // 不盲扫未启用插件包目录，消除 N+1 遍扫描与已禁用插件技能泄露
 std::optional<ResolvedSkillBody> resolveSkillContentForSession(
     std::string_view skill_name,
@@ -134,6 +152,7 @@ std::optional<ResolvedSkillBody> resolveSkillContentForSession(
     bool allow_local_disk_skills,
     bool require_user_invocable = false,
     const SkillQueryContext& query_ctx = {},
-    std::string* out_error = nullptr);
+    std::string* out_error = nullptr,
+    const std::vector<compat::SkillDescriptor>* extra_skills = nullptr);
 
 }  // namespace dsh::agent

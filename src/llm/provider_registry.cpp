@@ -6,136 +6,11 @@
 #include "llm/deepseek/image_normalizer.h"
 
 #include <algorithm>
-#include <chrono>
-#include <cmath>
-#include <cstdlib>
 #include <mutex>
-#include <random>
-#include <thread>
 
 namespace dsh::llm {
 
-RetryPolicy RetryPolicy::fromConfig(const compat::RetryPolicyConfig& cfg) {
-  RetryPolicy rp;
-  if (cfg.mode == "always" || cfg.mode == "normal") {
-    rp.mode = cfg.mode;
-  }
-  if (cfg.max_retries.has_value()) {
-    rp.max_retries = std::max(0, *cfg.max_retries);
-  }
-  if (!cfg.retryable_codes.empty()) {
-    rp.retryable_codes = cfg.retryable_codes;
-  }
-  if (cfg.initial_delay_ms.has_value()) {
-    rp.base_delay_ms = std::clamp<int64_t>(*cfg.initial_delay_ms, 1, 300'000);
-  }
-  if (cfg.max_delay_ms.has_value()) {
-    rp.max_delay_ms = std::clamp<int64_t>(*cfg.max_delay_ms, rp.base_delay_ms, 600'000);
-  } else {
-    rp.max_delay_ms = std::max(rp.base_delay_ms, rp.max_delay_ms);
-  }
-  if (cfg.jitter_ratio.has_value()) {
-    rp.jitter_ratio = std::clamp(*cfg.jitter_ratio, 0.0, 1.0);
-  }
-  return rp;
-}
-
 namespace {
-
-std::optional<int64_t> parseRetryAfterMs(std::string_view val) noexcept {
-  while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) val.remove_prefix(1);
-  if (val.empty()) return std::nullopt;
-  char* end_p = nullptr;
-  const std::string s(val);
-  const double sec = std::strtod(s.c_str(), &end_p);
-  if (end_p != s.c_str() && sec > 0.0 && sec <= 600.0) {
-    return static_cast<int64_t>(std::llround(sec * 1000.0));
-  }
-  return std::nullopt;
-}
-
-// 将 HTTP 错误响应映射为与原版 retry-policy.ts 对齐的稳定错误码
-Error classifyHttpError(int status_code, std::string_view body, std::string_view retry_after_hdr = {}) {
-  std::string preview(body.substr(0, std::min<size_t>(body.size(), 400)));
-  const auto server_retry_ms = parseRetryAfterMs(retry_after_hdr);
-  if (status_code == 401 || status_code == 403) {
-    return Error::make(ErrorDomain::Credential, "INVALID_CREDENTIAL",
-                       "Provider rejected API key (HTTP " + std::to_string(status_code) + "): " + preview, false);
-  }
-  if (status_code == 402 || preview.find("insufficient_quota") != std::string::npos ||
-      preview.find("quota") != std::string::npos) {
-    return Error::make(ErrorDomain::Llm, "QUOTA",
-                       "Quota exceeded (HTTP " + std::to_string(status_code) + "): " + preview, true, server_retry_ms);
-  }
-  if (status_code == 429) {
-    return Error::make(ErrorDomain::Llm, "RATE_LIMIT",
-                       "Rate limited by provider (HTTP 429): " + preview, true,
-                       server_retry_ms.value_or(1500));
-  }
-  if (status_code == 408 || status_code == 504) {
-    return Error::make(ErrorDomain::Llm, "TIMEOUT",
-                       "Provider timed out (HTTP " + std::to_string(status_code) + "): " + preview, true, server_retry_ms);
-  }
-  if (status_code == 500 || status_code == 502 || status_code == 503 || status_code == 529) {
-    return Error::make(ErrorDomain::Llm, "SERVER",
-                       "Provider temporarily unavailable (HTTP " + std::to_string(status_code) + "): " + preview,
-                       true, server_retry_ms);
-  }
-  if (status_code == 413 ||
-      preview.find("context_length") != std::string::npos ||
-      preview.find("maximum context length") != std::string::npos ||
-      preview.find("context window") != std::string::npos ||
-      preview.find("prompt is too long") != std::string::npos) {
-    return Error::make(ErrorDomain::Llm, "CONTEXT_LENGTH_EXCEEDED",
-                       "Prompt exceeded model context window: " + preview, false);
-  }
-  return Error::make(ErrorDomain::Llm, "HTTP_" + std::to_string(status_code),
-                     "LLM request failed (HTTP " + std::to_string(status_code) + "): " + preview, false);
-}
-
-// 归并传输层错误码到重试策略可匹配的规范码
-std::string canonicalRetryCode(const Error& err) {
-  if (err.code.find("TIMEOUT") != std::string::npos) {
-    return "TIMEOUT";
-  }
-  if (err.domain == ErrorDomain::Network || err.code == "STREAM_CLOSED") {
-    return "TRANSPORT";
-  }
-  return err.code;
-}
-
-bool isErrorEligibleForRetry(const RetryPolicy& rp, const Error& err) {
-  if (err.domain == ErrorDomain::Cancelled) return false;
-  if (rp.mode == "always") return true;
-  const std::string code = canonicalRetryCode(err);
-  return std::find(rp.retryable_codes.begin(), rp.retryable_codes.end(), code) != rp.retryable_codes.end();
-}
-
-int64_t applySymmetricJitter(int64_t delay_ms, double jitter_ratio) {
-  if (jitter_ratio <= 0.0 || delay_ms <= 0) return delay_ms;
-  thread_local std::mt19937_64 rng{std::random_device{}()};
-  std::uniform_real_distribution<double> dist(1.0 - jitter_ratio, 1.0 + jitter_ratio);
-  return std::max<int64_t>(1, static_cast<int64_t>(std::llround(static_cast<double>(delay_ms) * dist(rng))));
-}
-
-// 可中断等待：每 50ms 响应一次 stop_token，保证用户点击停止可立刻退出 always 重试
-bool sleepInterruptible(int64_t total_ms, std::stop_token stop) {
-  auto remaining = std::chrono::milliseconds(std::max<int64_t>(0, total_ms));
-  while (remaining.count() > 0) {
-    if (stop.stop_requested()) return false;
-    const auto slice = std::min(remaining, std::chrono::milliseconds(50));
-    std::this_thread::sleep_for(slice);
-    remaining -= slice;
-  }
-  return !stop.stop_requested();
-}
-
-std::string normalizeMessagesEndpoint(std::string base) {
-  while (!base.empty() && base.back() == '/') base.pop_back();
-  if (base.ends_with("/messages")) return base;
-  if (base.ends_with("/v1")) return base + "/messages";
-  return base + "/v1/messages";
-}
 
 enum class DeepSeekAuthOrder : uint8_t {
   ApiKeyOnly = 0,
@@ -200,45 +75,8 @@ public:
   RetryPolicy retryPolicy() const override { return retry_; }
 
   bool supportsDeepSeekSessionLogUpload() const noexcept override {
-    if (profile_.protocol != "deepseek-messages") return false;
-    std::string_view url = profile_.base_url;
-    // 仅允许 https 官方端点；零分配校验协议、端口范围（1..65535）与主机字符，拒绝 userinfo(@) 并将反斜杠视为路径分隔符
-    constexpr std::string_view kHttps = "https://";
-    if (url.size() <= kHttps.size()) return false;
-    for (size_t i = 0; i < kHttps.size(); ++i) {
-      if (std::tolower(static_cast<unsigned char>(url[i])) != kHttps[i]) return false;
-    }
-    url.remove_prefix(kHttps.size());
-    const size_t delim = url.find_first_of("/?#\\");
-    if (delim != std::string_view::npos) url = url.substr(0, delim);
-    if (url.empty() || url.find('@') != std::string_view::npos || url.front() == '[') return false;
-    if (const size_t colon = url.rfind(':'); colon != std::string_view::npos) {
-      const std::string_view port = url.substr(colon + 1);
-      if (port.empty() || port.size() > 5) return false;
-      uint32_t port_num = 0;
-      for (char c : port) {
-        if (!std::isdigit(static_cast<unsigned char>(c))) return false;
-        port_num = port_num * 10u + static_cast<uint32_t>(c - '0');
-      }
-      if (port_num == 0 || port_num > 65535u) return false;
-      url = url.substr(0, colon);
-    }
-    if (url.empty()) return false;
-    for (char c : url) {
-      const unsigned char uc = static_cast<unsigned char>(c);
-      if (!std::isalnum(uc) && c != '.' && c != '-') return false;
-    }
-    auto eqLower = [](std::string_view a, std::string_view b) noexcept {
-      if (a.size() != b.size()) return false;
-      for (size_t i = 0; i < a.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(a[i])) != b[i]) return false;
-      }
-      return true;
-    };
-    constexpr std::string_view kRoot = "deepseek.com";
-    constexpr std::string_view kSub = ".deepseek.com";
-    return eqLower(url, kRoot) ||
-           (url.size() > kSub.size() && eqLower(url.substr(url.size() - kSub.size()), kSub));
+    return profile_.protocol == "deepseek-messages" &&
+           detail::isOfficialDeepSeekHttpsUrl(profile_.base_url);
   }
 
   Result<void> generateStream(const GenerateRequest& req,
@@ -247,7 +85,6 @@ public:
     GenerateRequest effective_req = req;
     // 在各协议序列化前统一将 File 附件块投影为只读路径句柄文本
     projectFilesToText(effective_req.messages, effective_req.resolve_file_world_path);
-    std::string wire_effort;
     compat::ModelDefinition matched_model;
     bool has_matched_model = false;
     std::shared_ptr<compat::AttachmentStore> cur_att;
@@ -271,28 +108,8 @@ public:
     const compat::ModelDefinition* mdef = has_matched_model ? &matched_model : nullptr;
     const bool model_disables_reasoning =
         (mdef != nullptr && mdef->reasoning_efforts_specified && !mdef->has_reasoning_efforts);
-    if (mdef != nullptr) {
-      if (mdef->max_tokens > 0 && effective_req.selection.max_tokens > mdef->max_tokens) {
-        effective_req.selection.max_tokens = mdef->max_tokens;
-      }
-      if (model_disables_reasoning) {
-        effective_req.selection.reasoning_effort = "off";
-      } else if (!mdef->reasoning_efforts.empty()) {
-        for (const auto& [lvl, wire] : mdef->reasoning_efforts) {
-          if (lvl == effective_req.selection.reasoning_effort) {
-            wire_effort = wire;
-            break;
-          }
-        }
-      } else if ((profile_.protocol == "openai-responses" || profile_.protocol == "google-generative-ai") &&
-                 !effective_req.selection.reasoning_effort.empty() &&
-                 effective_req.selection.reasoning_effort != "off") {
-        wire_effort = effective_req.selection.reasoning_effort;
-      }
-    } else if ((profile_.protocol == "openai-responses" || profile_.protocol == "google-generative-ai") &&
-               !effective_req.selection.reasoning_effort.empty() &&
-               effective_req.selection.reasoning_effort != "off") {
-      wire_effort = effective_req.selection.reasoning_effort;
+    if (mdef != nullptr && mdef->max_tokens > 0 && effective_req.selection.max_tokens > mdef->max_tokens) {
+      effective_req.selection.max_tokens = mdef->max_tokens;
     }
 
     const bool is_deepseek_messages = (profile_.protocol == "deepseek-messages");
@@ -300,29 +117,11 @@ public:
         (is_deepseek_messages || profile_.protocol == "anthropic-messages");
     const bool is_responses_proto = (profile_.protocol == "openai-responses");
     const bool is_gemini_proto = (profile_.protocol == "google-generative-ai");
-
-    auto hasEmptyUrlPath = [](std::string_view url) -> bool {
-      const size_t scheme_end = url.find("://");
-      if (scheme_end == std::string_view::npos) return false;
-      return url.find('/', scheme_end + 3) == std::string_view::npos;
-    };
-
-    std::string endpoint = profile_.base_url;
-    while (!endpoint.empty() && endpoint.back() == '/') endpoint.pop_back();
-    if (is_messages_proto) {
-      endpoint = normalizeMessagesEndpoint(std::move(endpoint));
-    } else if (is_gemini_proto) {
-      if (hasEmptyUrlPath(endpoint)) endpoint += "/v1beta";
-      std::string model_seg = effective_req.selection.model;
-      if (model_seg.starts_with("models/")) model_seg.erase(0, 7);
-      endpoint += "/models/" + model_seg + ":streamGenerateContent?alt=sse";
-    } else if (is_responses_proto) {
-      if (hasEmptyUrlPath(endpoint)) endpoint += "/v1";
-      if (!endpoint.ends_with("/responses")) endpoint += "/responses";
-    } else {
-      if (hasEmptyUrlPath(endpoint)) endpoint += "/v1";
-      if (!endpoint.ends_with("/chat/completions")) endpoint += "/chat/completions";
-    }
+    const std::string endpoint = detail::resolveRouteEndpoint(profile_, effective_req.selection.model);
+    const std::string effective_thinking_format =
+        detail::resolveEffectiveThinkingFormat(profile_, endpoint, model_disables_reasoning);
+    const detail::ReasoningWireSpec reasoning_spec = detail::resolveReasoningWireSpec(
+        profile_.protocol, effective_thinking_format, mdef, effective_req.selection.reasoning_effort);
 
     // 对齐原版 deepseek-auth：先行解析鉴权头（同时服务于 Files API 预上传与 /models 动态目录刷新）
     bool used_account_token = false;
@@ -503,6 +302,7 @@ public:
         detail::MessagesWireOptions msg_opts;
         msg_opts.is_deepseek_protocol = true;
         msg_opts.include_session_log = is_official_ds;
+        msg_opts.reasoning = reasoning_spec;
         if (mdef != nullptr) {
           msg_opts.system_prompt_update = mdef->system_prompt_update;
           msg_opts.tool_update = mdef->tool_update;
@@ -525,32 +325,18 @@ public:
           beta_flags.emplace_back("mid-conversation-tool-changes-2026-07-01");
         }
       } else if (profile_.protocol == "anthropic-messages") {
-        if (mdef != nullptr && mdef->has_reasoning_efforts) {
-          effective_req.selection.reasoning_effort = wire_effort.empty() ? "off" : wire_effort;
-        }
-        body_json = ProviderRegistry::serializeAnthropicMessagesBody(effective_req);
+        body_json = detail::serializeAnthropicMessagesBodyEx(effective_req, reasoning_spec);
       } else if (is_gemini_proto) {
-        body_json = ProviderRegistry::serializeGeminiBody(effective_req, wire_effort);
+        body_json = detail::serializeGeminiBodyEx(effective_req, reasoning_spec);
       } else if (is_responses_proto) {
         ProviderRegistry::OpenAiWireOptions resp_opts;
         resp_opts.prompt_cache_key_mode = profile_.compat.prompt_cache_key_mode;
-        body_json = ProviderRegistry::serializeOpenAiResponsesBody(effective_req, wire_effort, resp_opts);
+        body_json = detail::serializeOpenAiResponsesBodyEx(effective_req, reasoning_spec, resp_opts);
       } else {
         const bool is_openai_direct = (endpoint.find("api.openai.com") != std::string::npos);
         const bool is_openrouter = (endpoint.find("openrouter.ai") != std::string::npos);
         ProviderRegistry::OpenAiWireOptions wire_opts;
-        if (!model_disables_reasoning) {
-          wire_opts.thinking_format = profile_.thinking_format;
-          if (wire_opts.thinking_format.empty()) {
-            if (endpoint.find("api.deepseek.com") != std::string::npos) {
-              wire_opts.thinking_format = "deepseek";
-            } else if (is_openrouter) {
-              wire_opts.thinking_format = "openrouter";
-            } else if (endpoint.find("dashscope") != std::string::npos) {
-              wire_opts.thinking_format = "qwen";
-            }
-          }
-        }
+        wire_opts.thinking_format = effective_thinking_format;
         wire_opts.use_max_completion_tokens =
             is_openai_direct || (endpoint.find("openai.azure.com") != std::string::npos);
         wire_opts.supports_reasoning_content = !is_openai_direct;
@@ -560,7 +346,7 @@ public:
         wire_opts.requires_tools_with_tool_history =
             profile_.compat.requires_tools_with_tool_history.value_or(false);
 
-        body_json = ProviderRegistry::serializeOpenAiCompletionsBody(effective_req, wire_effort, wire_opts);
+        body_json = detail::serializeOpenAiCompletionsBodyEx(effective_req, reasoning_spec, wire_opts);
         const bool send_cache_key =
             (wire_opts.prompt_cache_key_mode == "enabled") ||
             (wire_opts.prompt_cache_key_mode != "disabled" && is_openai_direct);
@@ -571,44 +357,7 @@ public:
         }
         // 对齐原版 pi-ai：OpenRouter 路由下的 Anthropic 模型自动附加三段 cache_control 断点
         if (is_openrouter && effective_req.selection.model.starts_with("anthropic/")) {
-          const nlohmann::json ephemeral_cc = {{"type", "ephemeral"}};
-          auto markTextMsg = [&](nlohmann::json& m) -> bool {
-            if (!m.is_object() || !m.contains("content")) return false;
-            if (m["content"].is_string()) {
-              const std::string txt = m["content"].get<std::string>();
-              if (txt.empty()) return false;
-              m["content"] = nlohmann::json::array({{{"type", "text"}, {"text", txt}, {"cache_control", ephemeral_cc}}});
-              return true;
-            }
-            if (m["content"].is_array()) {
-              for (auto it = m["content"].rbegin(); it != m["content"].rend(); ++it) {
-                if (it->is_object() && it->value("type", std::string{}) == "text") {
-                  (*it)["cache_control"] = ephemeral_cc;
-                  return true;
-                }
-              }
-            }
-            return false;
-          };
-          if (body_json.contains("messages") && body_json["messages"].is_array()) {
-            auto& msgs = body_json["messages"];
-            for (auto& m : msgs) {
-              const std::string r = m.is_object() ? m.value("role", std::string{}) : std::string{};
-              if (r == "system" || r == "developer") {
-                markTextMsg(m);
-                break;
-              }
-            }
-            for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
-              const std::string r = it->is_object() ? it->value("role", std::string{}) : std::string{};
-              if ((r == "user" || r == "assistant" || r == "tool") && markTextMsg(*it)) break;
-            }
-          }
-          if (body_json.contains("tools") && body_json["tools"].is_array() && !body_json["tools"].empty()) {
-            if (body_json["tools"].back().is_object()) {
-              body_json["tools"].back()["cache_control"] = ephemeral_cc;
-            }
-          }
+          detail::applyOpenRouterAnthropicCacheControl(body_json);
         }
       }
 
@@ -823,13 +572,17 @@ public:
           cur_files->invalidateMappings(profile_.base_url, auth_headers, used_variant_file_pairs);
           if (!stale_file_retried) {
             stale_file_retried = true;
-            if (auto re_prep = buildAttemptHttpRequest(false); re_prep) {
+            auto re_prep = buildAttemptHttpRequest(false);
+            if (re_prep) {
               --attempt;
               continue;
             }
+            if (re_prep.error().domain == ErrorDomain::Cancelled) {
+              return re_prep.error();
+            }
           }
         }
-        attempt_err = classifyHttpError(
+        attempt_err = detail::classifyHttpError(
             meta.value().status_code, error_body, meta.value().headerValue("retry-after"));
       }
 
@@ -838,7 +591,7 @@ public:
                               attempt_err->message);
 
       const bool last_attempt = effective_req.disable_internal_retry || (!unbounded && attempt >= retry_.max_retries);
-      if (emitted_any || last_attempt || !isErrorEligibleForRetry(retry_, *attempt_err)) {
+      if (emitted_any || last_attempt || !retry_.shouldRetry(*attempt_err)) {
         return *attempt_err;
       }
 
@@ -846,8 +599,8 @@ public:
       if (attempt_err->retry_after_ms.has_value()) {
         wait_ms = std::max(wait_ms, *attempt_err->retry_after_ms);
       }
-      wait_ms = applySymmetricJitter(wait_ms, retry_.jitter_ratio);
-      if (!sleepInterruptible(wait_ms, stop)) {
+      wait_ms = detail::applySymmetricJitter(wait_ms, retry_.jitter_ratio);
+      if (!detail::sleepInterruptible(wait_ms, stop)) {
         return Error::make(ErrorDomain::Cancelled, "ABORTED", "LLM request cancelled");
       }
       delay_ms = std::min(delay_ms * 2, retry_.max_delay_ms);
