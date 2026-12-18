@@ -74,6 +74,8 @@ struct UserAttachmentItem {
   std::wstring file_name;
   std::wstring media_type;
   int64_t bytes = 0;
+  int image_width = 0;
+  int image_height = 0;
 };
 
 // 轮末变更文件条目（供 TurnTail ChangedFiles 卡片与右侧 Diff 审查页签消费）

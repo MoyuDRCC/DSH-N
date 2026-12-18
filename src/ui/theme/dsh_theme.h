@@ -57,6 +57,7 @@ struct DshPalette {
   el::Color nav_active_bg;        // 设置导航选中底色 (--dsw-specific-sidebar-nav-item-active: #EBEEF2 / #43454A)
   el::Color border_selected;      // 选中卡片描边 (--dsw-alias-border-selected: #ADB2B8)
   el::Color switch_thumb_off;     // Switch 关闭态滑块色 (--dsw-alias-switch-thumb: #FFFFFF / #ADB2B8)
+  el::Color border_image;         // 图片缩略图细描边 (--dsw-alias-border-l2-darkmode-thin)
 };
 
 // 规范化逗号分隔的字体列表，并提取首个可用字体族名

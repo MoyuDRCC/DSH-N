@@ -1072,6 +1072,9 @@ void AppController::selectSession(const std::string& session_id) {
         const std::filesystem::path fp(p);
         ua.type = isSupportedVisionImagePath(p) ? UserAttachmentItem::Type::Image : UserAttachmentItem::Type::File;
         ua.file_name = fp.filename().wstring();
+        if (ua.type == UserAttachmentItem::Type::Image) {
+          fillImageDimensionsFromPath(fp, ua.image_width, ua.image_height);
+        }
         user_item.attachments.push_back(std::move(ua));
       }
       active_items_.push_back(std::move(user_item));

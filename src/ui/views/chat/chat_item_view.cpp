@@ -7,6 +7,7 @@
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/motion_primitives.h"
 #include "ui/views/chat/action_card_view.h"
+#include "ui/views/chat/chat_user_image.h"
 #include "ui/views/chat/chat_context_view.h"
 #include "ui/views/chat/chat_turn_tail_view.h"
 #include "ui/views/chat/user_skill_tokens.h"
@@ -153,322 +154,277 @@ void renderUserOrSteeringItem(const std::shared_ptr<AppController>& ctrl,
         return false;
       },
       [&]() {
-        // 多模态附件区（支持换行，图片缩略图点击弹灯箱 + 通用文件卡片）
-        if (!item.attachments.empty()) {
-          el::ui::Row(
-              el::Mod().maxSize(bubble_max_w, 600.f).gapSize(8.f).wrapItems(true)
-                  .justifyContent(el::Justify::End).alignItems(el::Align::Center),
-              [&]() {
-                size_t img_idx = 0;
-                for (size_t i = 0; i < item.attachments.size(); ++i) {
-                  const auto& att = item.attachments[i];
-                  el::ui::Key(static_cast<uint64_t>(i + 1), [&]() {
-                    if (att.type == UserAttachmentItem::Type::Image) {
-                      const std::wstring local_p = ctrl->resolveAttachmentImagePath(att.attachment_id);
-                      if (!local_p.empty()) {
+        el::ui::Column(el::Mod().gapSize(8.f).alignItems(el::Align::End), [&]() {
+          // 多模态附件区（支持换行，图片缩略图点击弹灯箱 + 通用文件卡片）
+          if (!item.attachments.empty()) {
+            el::ui::Row(
+                el::Mod().maxSize(bubble_max_w, el::kInfinity).gapSize(8.f).wrapItems(true)
+                    .justifyContent(el::Justify::End).alignItems(el::Align::Center),
+                [&]() {
+                  size_t img_idx = 0;
+                  for (size_t i = 0; i < item.attachments.size(); ++i) {
+                    const auto& att = item.attachments[i];
+                    el::ui::Key(static_cast<uint64_t>(i + 1), [&]() {
+                      if (att.type == UserAttachmentItem::Type::Image) {
+                        const std::wstring local_p = ctrl->resolveAttachmentImagePath(att.attachment_id);
+                        if (!local_p.empty()) {
+                          const bool multi_img = (item.attachments.size() > 1);
+                          renderUserMessageImage(
+                              ctrl, pal, {local_p, att.file_name, att.image_width, att.image_height},
+                              {multi_img, &preview_urls.peek(), img_idx++});
+                        }
+                      } else {
+                        std::wstring ext = std::filesystem::path(att.file_name).extension().wstring();
+                        if (!ext.empty() && ext.front() == L'.') ext.erase(ext.begin());
+                        for (wchar_t& ch : ext) ch = static_cast<wchar_t>(std::towupper(ch));
+                        const std::wstring btxt = formatBytesCompact(att.bytes);
+                        std::wstring meta = ext;
+                        if (!btxt.empty()) meta += (meta.empty() ? L"" : L" · ") + btxt;
+
+                        const std::wstring local_att = ctrl->resolveAttachmentImagePath(att.attachment_id);
                         auto att_armed = el::ui::UseState(false);
                         auto att_press = el::ui::UseState(el::Point{});
-                        el::ui::ImageProps ip;
-                        ip.src = local_p;
-                        // 仅当整条消息只有 1 个附件且为图片时用大图展示，多附件统一采用 64x64 紧凑方砖
-                        const bool multi_img = (item.attachments.size() > 1);
-                        ip.fit = multi_img ? el::ui::ImageFit::Cover : el::ui::ImageFit::Contain;
-                        ip.previewList = &preview_urls.peek();
-                        ip.initialIndex = img_idx++;
-                        ip.hideOnClickModal = true;
-                        const el::Modifier img_mod =
-                            multi_img
-                                ? el::Mod().fixedWidth(64.f).fixedHeight(64.f).radius(16.f).border(pal.border_hairline, 0.5f)
-                                : el::Mod().maxSize(240.f, 240.f).radius(16.f).border(pal.border_hairline, 0.5f);
-                        std::vector<el::ui::ContextMenuItem> img_ctx_items = {
-                            {L"copy_img", std::wstring(ctrl->tr(L"复制图片", L"Copy image")), L"copy"},
-                            {L"save_img", std::wstring(ctrl->tr(L"图片另存为…", L"Save image as…")), L"download"},
-                            {L"reveal_img", std::wstring(ctrl->tr(L"在资源管理器中显示", L"Reveal in Explorer")), L"folder", {}, false, true},
-                        };
-                        el::ui::ContextMenuProps img_cmp;
-                        img_cmp.items = &img_ctx_items;
-                        img_cmp.minWidth = 180.f;
-                        img_cmp.onCommand = [ctrl, local_p](const std::wstring& cmd) {
-                          if (cmd == L"copy_img") ctrl->copyImageToClipboard(local_p);
-                          else if (cmd == L"save_img") ctrl->saveImageAsDialog(local_p);
-                          else if (cmd == L"reveal_img") ctrl->revealPathInFileManager(local_p);
-                        };
-                        el::ui::ContextMenu(img_cmp, [&]() {
-                          el::ui::Box(
-                              el::Mod().cursorShape(el::CursorShape::Hand),
-                              [local_p, fname = att.file_name, att_armed, att_press](el::Event& ev) mutable {
-                                if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                                  att_press.set(ev.pos);
-                                  att_armed.set(true);
-                                  return false;
-                                }
-                                if (ev.type == el::EventType::PointerMove && att_armed.peek()) {
-                                  const el::Point p0 = att_press.peek();
-                                  if (exceedsSystemDragThreshold(ev.pos.x - p0.x, ev.pos.y - p0.y)) {
-                                    att_armed.set(false);
-                                    (void)startNativeFileDrag(local_p, fname);
-                                    return true;
-                                  }
-                                }
-                                if (ev.type == el::EventType::PointerUp && ev.button == 0) {
-                                  att_armed.set(false);
-                                }
-                                return false;
-                              },
-                              [&]() { el::ui::Image(ip, img_mod); });
-                        });
-                      }
-                    } else {
-                      std::wstring ext = std::filesystem::path(att.file_name).extension().wstring();
-                      if (!ext.empty() && ext.front() == L'.') ext.erase(ext.begin());
-                      for (wchar_t& ch : ext) ch = static_cast<wchar_t>(std::towupper(ch));
-                      const std::wstring btxt = formatBytesCompact(att.bytes);
-                      std::wstring meta = ext;
-                      if (!btxt.empty()) meta += (meta.empty() ? L"" : L" · ") + btxt;
-
-                      const std::wstring local_att = ctrl->resolveAttachmentImagePath(att.attachment_id);
-                      auto att_armed = el::ui::UseState(false);
-                      auto att_press = el::ui::UseState(el::Point{});
-                      el::ui::Row(
-                          el::Mod().fixedWidth(240.f).fixedHeight(64.f).background(pal.bg_card_fill)
-                              .border(pal.border_card, 0.5f).radius(16.f).padding(12.f, 8.f).gapSize(10.f)
-                              .alignItems(el::Align::Center)
-                              .cursorShape(local_att.empty() ? el::CursorShape::Arrow : el::CursorShape::Hand),
-                          [local_att, fname = att.file_name, att_armed, att_press](el::Event& ev) mutable {
-                            if (local_att.empty()) return false;
-                            if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                              att_press.set(ev.pos);
-                              att_armed.set(true);
-                              return true;
-                            }
-                            if (ev.type == el::EventType::PointerMove && att_armed.peek()) {
-                              const el::Point p0 = att_press.peek();
-                              if (exceedsSystemDragThreshold(ev.pos.x - p0.x, ev.pos.y - p0.y)) {
-                                att_armed.set(false);
-                                (void)startNativeFileDrag(local_att, fname);
+                        el::ui::Row(
+                            el::Mod().fixedWidth(240.f).fixedHeight(64.f).background(pal.bg_card_fill)
+                                .border(pal.border_card, 0.5f).radius(16.f).padding(12.f, 8.f).gapSize(10.f)
+                                .alignItems(el::Align::Center)
+                                .cursorShape(local_att.empty() ? el::CursorShape::Arrow : el::CursorShape::Hand),
+                            [local_att, fname = att.file_name, att_armed, att_press](el::Event& ev) mutable {
+                              if (local_att.empty()) return false;
+                              if (ev.type == el::EventType::PointerDown && ev.button == 0) {
+                                att_press.set(ev.pos);
+                                att_armed.set(true);
                                 return true;
                               }
-                            }
-                            if (ev.type == el::EventType::PointerUp && ev.button == 0) {
-                              att_armed.set(false);
+                              if (ev.type == el::EventType::PointerMove && att_armed.peek()) {
+                                const el::Point p0 = att_press.peek();
+                                if (exceedsSystemDragThreshold(ev.pos.x - p0.x, ev.pos.y - p0.y)) {
+                                  att_armed.set(false);
+                                  (void)startNativeFileDrag(local_att, fname);
+                                  return true;
+                                }
+                              }
+                              if (ev.type == el::EventType::PointerUp && ev.button == 0) {
+                                att_armed.set(false);
+                              }
+                              return false;
+                            },
+                            [&]() {
+                              renderFileTypeBadge(att.file_name, 28.f);
+                              el::ui::Column(el::Mod().growWeight(1.f).gapSize(2.f), [&]() {
+                                emitChatText(att.file_name, 14.f, el::Tk::kColorTextPrimary, 500, false, true, false, el::Mod().fillMaxWidth());
+                                if (!meta.empty()) emitChatText(meta, 12.f, el::Tk::kColorTextPlaceholder);
+                              });
+                            });
+                      }
+                    });
+                  }
+                });
+          }
+
+          // 文本与前置引用块气泡（自适应内容宽度，上限 70.2%/82%，User 与 Steering 视觉完全统一）
+          if (!item.body.empty() || !item.quoted_text.empty()) {
+            const float bubble_inner_max_w = std::max(40.f, bubble_max_w - 32.f);
+            el::ui::Column(
+                el::Mod().maxSize(bubble_max_w, el::kInfinity).alignItems(el::Align::Start)
+                    .background(pal.bg_user_bubble)
+                    .radius(20.f).padding(16.f, 10.f).gapSize(8.f),
+                [&]() {
+                  if (!item.quoted_text.empty()) {
+                    el::ui::Key(0x71756F7465ULL, [&]() {
+                      const std::wstring masked_quote = maskUserSecretsForDisplay(item.quoted_text);
+                      std::wstring single_line_quote;
+                      single_line_quote.reserve(masked_quote.size());
+                      bool prev_sp = false;
+                      for (wchar_t ch : masked_quote) {
+                        if (ch == L'\r' || ch == L'\n' || ch == L'\t' || ch == L' ') {
+                          if (!prev_sp && !single_line_quote.empty()) single_line_quote.push_back(L' ');
+                          prev_sp = true;
+                        } else {
+                          single_line_quote.push_back(ch);
+                          prev_sp = false;
+                        }
+                      }
+                      el::ui::PopoverProps qp;
+                      qp.trigger = el::ui::PopoverTrigger::Hover;
+                      qp.placement = el::Placement::AboveStart;
+                      qp.showArrow = false;
+                      qp.menuSurface = true;
+                      qp.paddingX = 12.f;
+                      qp.paddingY = 10.f;
+                      qp.anchorMargin = 6.f;
+                      qp.width = std::min(360.f, bubble_max_w);
+                      el::ui::Popover(
+                          qp,
+                          [&]() {
+                            el::ui::Row(
+                                el::Mod().maxSize(bubble_inner_max_w, 30.f).alignItems(el::Align::Center)
+                                    .background(pal.bg_canvas.withAlpha(0.45f)).radius(8.f).padding(8.f, 4.f).gapSize(6.f),
+                                [&]() {
+                                  el::ui::Box(el::Mod().fixedWidth(2.5f).fixedHeight(14.f).background(pal.accent).radius(1.5f));
+                                  emitChatText(single_line_quote, std::max(12.f, body_fs - 1.5f),
+                                               el::Tk::kColorTextSecondary, 400, false, true, false,
+                                               el::Mod().maxSize(std::max(40.f, bubble_inner_max_w - 26.f), 20.f));
+                                });
+                          },
+                          [&]() {
+                            (void)renderBoundedScrollContainer(
+                                220.f, false, el::Color(0u), 0.f, 0.f, 0.f,
+                                [&]() {
+                                  emitChatText(masked_quote, 12.5f, el::Tk::kColorTextSecondary, 400,
+                                               false, false, true, el::Mod().fillMaxWidth(), 19.f);
+                                });
+                          });
+                    });
+                  }
+                  if (!item.body.empty()) {
+                    const bool has_secret = containsLikelySecret(item.body);
+                    const std::wstring display_body =
+                        (has_secret && !reveal_secrets.get())
+                            ? maskUserSecretsForDisplay(item.body)
+                            : item.body;
+                    const float body_lh = 22.f + (body_fs - 14.f);
+                    const auto body_spans = splitUserSkillTokens(display_body, item.skill_names, pal.accent);
+                    if (!body_spans.empty()) {
+                      el::FontSpec rf = el::Tok::font(el::Tk::kFontBase);
+                      rf.size = body_fs;
+                      rf.weight = 400;
+                      rf.lineHeight = body_lh;
+                      el::ui::RichTextProps rp;
+                      rp.spans = &body_spans;
+                      rp.fontSpec = &rf;
+                      rp.defaultColor = el::Tk::kColorTextPrimary;
+                      rp.wrap = true;
+                      rp.selectable = true;
+                      rp.onLinkClick = [ctrl](std::wstring_view name) { ctrl->openSkillInDock(name); };
+                      el::ui::RichText(rp, el::Mod().maxSize(bubble_inner_max_w, el::kInfinity));
+                    } else {
+                      emitChatText(display_body, body_fs, el::Tk::kColorTextPrimary, 400, false, false, true,
+                                   el::Mod().maxSize(bubble_inner_max_w, el::kInfinity), body_lh);
+                    }
+
+                    // 解析显示正文中的内联 @file / @folder 引用（尊重脱敏正文，允许中文/标点紧邻，过滤非路径版本串，并独立 Key 隔离右键菜单）
+                    std::vector<std::wstring> inline_refs;
+                    auto isAsciiWordChar = [](wchar_t ch) {
+                      return (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
+                             (ch >= L'0' && ch <= L'9') || ch == L'_';
+                    };
+                    auto looksLikePathRef = [](const std::wstring& tok) {
+                      if (tok.empty() || tok.starts_with(L"session:")) return false;
+                      if (tok.find(L'/') != std::wstring::npos || tok.find(L'\\') != std::wstring::npos) {
+                        // 排除 @scope/pkg 类纯双段短名若不含扩展名且不以 / 结尾？允许含斜杠相对路径（排除 URL）
+                        return !tok.starts_with(L"//");
+                      }
+                      const size_t dot = tok.rfind(L'.');
+                      if (dot == std::wstring::npos || dot == 0 || dot + 1 >= tok.size()) return false;
+                      // 排除 @v1.2.3 等纯数字版本号
+                      bool ext_all_digits = true;
+                      for (size_t k = dot + 1; k < tok.size(); ++k) {
+                        if (!std::iswdigit(tok[k])) { ext_all_digits = false; break; }
+                      }
+                      return !ext_all_digits && (tok.size() - dot - 1) <= 10;
+                    };
+                    for (size_t i = 0; i < display_body.size(); ++i) {
+                      if (display_body[i] != L'@') continue;
+                      if (i > 0 && isAsciiWordChar(display_body[i - 1])) continue;
+                      size_t j = i + 1;
+                      std::wstring tok;
+                      if (j < display_body.size() && display_body[j] == L'"') {
+                        ++j;
+                        const size_t close_q = display_body.find(L'"', j);
+                        if (close_q != std::wstring::npos) {
+                          tok = display_body.substr(j, close_q - j);
+                          i = close_q;
+                        }
+                      } else {
+                        while (j < display_body.size() && !std::iswspace(display_body[j]) &&
+                               display_body[j] != L')' && display_body[j] != L'）' &&
+                               display_body[j] != L']' && display_body[j] != L'】') {
+                          ++j;
+                        }
+                        tok = display_body.substr(i + 1, j - (i + 1));
+                        while (!tok.empty() && (tok.back() == L',' || tok.back() == L'.' || tok.back() == L';' ||
+                                                tok.back() == L'，' || tok.back() == L'。' || tok.back() == L'、')) {
+                          tok.pop_back();
+                        }
+                        i = j;
+                      }
+                      if (!looksLikePathRef(tok)) continue;
+                      if (std::find(inline_refs.begin(), inline_refs.end(), tok) == inline_refs.end()) {
+                        inline_refs.push_back(std::move(tok));
+                      }
+                    }
+                    el::ui::Key(0x7572656673ULL, [&]() {
+                      if (!inline_refs.empty()) {
+                        el::ui::Row(
+                            el::Mod().maxSize(bubble_inner_max_w, 160.f).gapSize(6.f).wrapItems(true)
+                                .alignItems(el::Align::Center),
+                            [&]() {
+                              for (size_t ri = 0; ri < inline_refs.size(); ++ri) {
+                                const auto& ref_p = inline_refs[ri];
+                                const bool is_dir = (!ref_p.empty() && (ref_p.back() == L'/' || ref_p.back() == L'\\'));
+                                renderPathContextMenu(
+                                    0x7572637478ULL ^ fnv1a64(utf::wideToUtf8(ref_p)) ^ ri,
+                                    ctrl, ref_p, is_dir, [&]() {
+                                      renderHoverSurface(
+                                          el::LayoutKind::Row,
+                                          el::Mod().fixedHeight(22.f).padding(7.f, 0.f).gapSize(4.f)
+                                              .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+                                          pal.accent.withAlpha(0.10f), pal.accent.withAlpha(0.18f), 8.f,
+                                          pal.accent.withAlpha(0.24f), 0.5f,
+                                          el::ui::makeActivatableHandler([ctrl, ref_p]() {
+                                            ctrl->openWorkspaceFileInDock(ref_p);
+                                          }),
+                                          [&]() {
+                                            renderDshIcon(is_dir ? DshIcon::FolderOutline : DshIcon::FileText, 12.f, pal.accent);
+                                            emitChatText(ref_p, 12.f, el::Tk::kColorPrimary, 500, false, true, false,
+                                                         el::Mod().maxSize(220.f, 18.f));
+                                          },
+                                          pal.accent.withAlpha(0.24f), true);
+                                    });
+                              }
+                            });
+                      }
+                    });
+                    if (has_secret) {
+                      const bool rev = reveal_secrets.get();
+                      renderHoverSurface(
+                          el::LayoutKind::Row,
+                          el::Mod().fixedHeight(22.f).padding(8.f, 0.f).gapSize(5.f)
+                              .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+                          pal.bg_canvas.withAlpha(0.55f), pal.bg_hover, 999.f, pal.border_hairline, 0.5f,
+                          [reveal_secrets](el::Event& ev) mutable {
+                            if (ev.type == el::EventType::PointerDown && ev.button == 0) {
+                              reveal_secrets.set(!reveal_secrets.peek());
+                              ev.stop();
+                              return true;
                             }
                             return false;
                           },
                           [&]() {
-                            renderFileTypeBadge(att.file_name, 28.f);
-                            el::ui::Column(el::Mod().growWeight(1.f).gapSize(2.f), [&]() {
-                              emitChatText(att.file_name, 14.f, el::Tk::kColorTextPrimary, 500, false, true, false, el::Mod().fillMaxWidth());
-                              if (!meta.empty()) emitChatText(meta, 12.f, el::Tk::kColorTextPlaceholder);
-                            });
+                            renderDshIcon(rev ? DshIcon::EyeOff : DshIcon::Eye, 12.f, pal.text_secondary);
+                            emitChatText(rev ? ctrl->tr(L"隐藏敏感凭证", L"Mask secret")
+                                             : ctrl->tr(L"显示敏感凭证", L"Reveal secret"),
+                                         11.5f, el::Tk::kColorTextSecondary, 500);
                           });
                     }
-                  });
-                }
-              });
-        }
-
-        // 文本与前置引用块气泡（自适应内容宽度，上限 70.2%/82%，User 与 Steering 视觉完全统一）
-        if (!item.body.empty() || !item.quoted_text.empty()) {
-          const float bubble_inner_max_w = std::max(40.f, bubble_max_w - 32.f);
-          el::ui::Column(
-              el::Mod().maxSize(bubble_max_w, el::kInfinity).alignItems(el::Align::Start)
-                  .background(pal.bg_user_bubble)
-                  .radius(20.f).padding(16.f, 10.f).gapSize(8.f),
-              [&]() {
-                if (!item.quoted_text.empty()) {
-                  el::ui::Key(0x71756F7465ULL, [&]() {
-                    const std::wstring masked_quote = maskUserSecretsForDisplay(item.quoted_text);
-                    std::wstring single_line_quote;
-                    single_line_quote.reserve(masked_quote.size());
-                    bool prev_sp = false;
-                    for (wchar_t ch : masked_quote) {
-                      if (ch == L'\r' || ch == L'\n' || ch == L'\t' || ch == L' ') {
-                        if (!prev_sp && !single_line_quote.empty()) single_line_quote.push_back(L' ');
-                        prev_sp = true;
-                      } else {
-                        single_line_quote.push_back(ch);
-                        prev_sp = false;
-                      }
-                    }
-                    el::ui::PopoverProps qp;
-                    qp.trigger = el::ui::PopoverTrigger::Hover;
-                    qp.placement = el::Placement::AboveStart;
-                    qp.showArrow = false;
-                    qp.menuSurface = true;
-                    qp.paddingX = 12.f;
-                    qp.paddingY = 10.f;
-                    qp.anchorMargin = 6.f;
-                    qp.width = std::min(360.f, bubble_max_w);
-                    el::ui::Popover(
-                        qp,
-                        [&]() {
-                          el::ui::Row(
-                              el::Mod().maxSize(bubble_inner_max_w, 30.f).alignItems(el::Align::Center)
-                                  .background(pal.bg_canvas.withAlpha(0.45f)).radius(8.f).padding(8.f, 4.f).gapSize(6.f),
-                              [&]() {
-                                el::ui::Box(el::Mod().fixedWidth(2.5f).fixedHeight(14.f).background(pal.accent).radius(1.5f));
-                                emitChatText(single_line_quote, std::max(12.f, body_fs - 1.5f),
-                                             el::Tk::kColorTextSecondary, 400, false, true, false,
-                                             el::Mod().maxSize(std::max(40.f, bubble_inner_max_w - 26.f), 20.f));
-                              });
-                        },
-                        [&]() {
-                          (void)renderBoundedScrollContainer(
-                              220.f, false, el::Color(0u), 0.f, 0.f, 0.f,
-                              [&]() {
-                                emitChatText(masked_quote, 12.5f, el::Tk::kColorTextSecondary, 400,
-                                             false, false, true, el::Mod().fillMaxWidth(), 19.f);
-                              });
-                        });
-                  });
-                }
-                if (!item.body.empty()) {
-                  const bool has_secret = containsLikelySecret(item.body);
-                  const std::wstring display_body =
-                      (has_secret && !reveal_secrets.get())
-                          ? maskUserSecretsForDisplay(item.body)
-                          : item.body;
-                  const float body_lh = 22.f + (body_fs - 14.f);
-                  const auto body_spans = splitUserSkillTokens(display_body, item.skill_names, pal.accent);
-                  if (!body_spans.empty()) {
-                    el::FontSpec rf = el::Tok::font(el::Tk::kFontBase);
-                    rf.size = body_fs;
-                    rf.weight = 400;
-                    rf.lineHeight = body_lh;
-                    el::ui::RichTextProps rp;
-                    rp.spans = &body_spans;
-                    rp.fontSpec = &rf;
-                    rp.defaultColor = el::Tk::kColorTextPrimary;
-                    rp.wrap = true;
-                    rp.selectable = true;
-                    rp.onLinkClick = [ctrl](std::wstring_view name) { ctrl->openSkillInDock(name); };
-                    el::ui::RichText(rp, el::Mod().maxSize(bubble_inner_max_w, el::kInfinity));
-                  } else {
-                    emitChatText(display_body, body_fs, el::Tk::kColorTextPrimary, 400, false, false, true,
-                                 el::Mod().maxSize(bubble_inner_max_w, el::kInfinity), body_lh);
                   }
-
-                  // 解析显示正文中的内联 @file / @folder 引用（尊重脱敏正文，允许中文/标点紧邻，过滤非路径版本串，并独立 Key 隔离右键菜单）
-                  std::vector<std::wstring> inline_refs;
-                  auto isAsciiWordChar = [](wchar_t ch) {
-                    return (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
-                           (ch >= L'0' && ch <= L'9') || ch == L'_';
-                  };
-                  auto looksLikePathRef = [](const std::wstring& tok) {
-                    if (tok.empty() || tok.starts_with(L"session:")) return false;
-                    if (tok.find(L'/') != std::wstring::npos || tok.find(L'\\') != std::wstring::npos) {
-                      // 排除 @scope/pkg 类纯双段短名若不含扩展名且不以 / 结尾？允许含斜杠相对路径（排除 URL）
-                      return !tok.starts_with(L"//");
-                    }
-                    const size_t dot = tok.rfind(L'.');
-                    if (dot == std::wstring::npos || dot == 0 || dot + 1 >= tok.size()) return false;
-                    // 排除 @v1.2.3 等纯数字版本号
-                    bool ext_all_digits = true;
-                    for (size_t k = dot + 1; k < tok.size(); ++k) {
-                      if (!std::iswdigit(tok[k])) { ext_all_digits = false; break; }
-                    }
-                    return !ext_all_digits && (tok.size() - dot - 1) <= 10;
-                  };
-                  for (size_t i = 0; i < display_body.size(); ++i) {
-                    if (display_body[i] != L'@') continue;
-                    if (i > 0 && isAsciiWordChar(display_body[i - 1])) continue;
-                    size_t j = i + 1;
-                    std::wstring tok;
-                    if (j < display_body.size() && display_body[j] == L'"') {
-                      ++j;
-                      const size_t close_q = display_body.find(L'"', j);
-                      if (close_q != std::wstring::npos) {
-                        tok = display_body.substr(j, close_q - j);
-                        i = close_q;
-                      }
-                    } else {
-                      while (j < display_body.size() && !std::iswspace(display_body[j]) &&
-                             display_body[j] != L')' && display_body[j] != L'）' &&
-                             display_body[j] != L']' && display_body[j] != L'】') {
-                        ++j;
-                      }
-                      tok = display_body.substr(i + 1, j - (i + 1));
-                      while (!tok.empty() && (tok.back() == L',' || tok.back() == L'.' || tok.back() == L';' ||
-                                              tok.back() == L'，' || tok.back() == L'。' || tok.back() == L'、')) {
-                        tok.pop_back();
-                      }
-                      i = j;
-                    }
-                    if (!looksLikePathRef(tok)) continue;
-                    if (std::find(inline_refs.begin(), inline_refs.end(), tok) == inline_refs.end()) {
-                      inline_refs.push_back(std::move(tok));
-                    }
-                  }
-                  el::ui::Key(0x7572656673ULL, [&]() {
-                    if (!inline_refs.empty()) {
-                      el::ui::Row(
-                          el::Mod().maxSize(bubble_inner_max_w, 160.f).gapSize(6.f).wrapItems(true)
-                              .alignItems(el::Align::Center),
-                          [&]() {
-                            for (size_t ri = 0; ri < inline_refs.size(); ++ri) {
-                              const auto& ref_p = inline_refs[ri];
-                              const bool is_dir = (!ref_p.empty() && (ref_p.back() == L'/' || ref_p.back() == L'\\'));
-                              renderPathContextMenu(
-                                  0x7572637478ULL ^ fnv1a64(utf::wideToUtf8(ref_p)) ^ ri,
-                                  ctrl, ref_p, is_dir, [&]() {
-                                    renderHoverSurface(
-                                        el::LayoutKind::Row,
-                                        el::Mod().fixedHeight(22.f).padding(7.f, 0.f).gapSize(4.f)
-                                            .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
-                                        pal.accent.withAlpha(0.10f), pal.accent.withAlpha(0.18f), 8.f,
-                                        pal.accent.withAlpha(0.24f), 0.5f,
-                                        el::ui::makeActivatableHandler([ctrl, ref_p]() {
-                                          ctrl->openWorkspaceFileInDock(ref_p);
-                                        }),
-                                        [&]() {
-                                          renderDshIcon(is_dir ? DshIcon::FolderOutline : DshIcon::FileText, 12.f, pal.accent);
-                                          emitChatText(ref_p, 12.f, el::Tk::kColorPrimary, 500, false, true, false,
-                                                       el::Mod().maxSize(220.f, 18.f));
-                                        },
-                                        pal.accent.withAlpha(0.24f), true);
-                                  });
-                            }
-                          });
-                    }
-                  });
-                  if (has_secret) {
-                    const bool rev = reveal_secrets.get();
-                    renderHoverSurface(
-                        el::LayoutKind::Row,
-                        el::Mod().fixedHeight(22.f).padding(8.f, 0.f).gapSize(5.f)
-                            .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
-                        pal.bg_canvas.withAlpha(0.55f), pal.bg_hover, 999.f, pal.border_hairline, 0.5f,
-                        [reveal_secrets](el::Event& ev) mutable {
-                          if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                            reveal_secrets.set(!reveal_secrets.peek());
-                            ev.stop();
-                            return true;
-                          }
-                          return false;
-                        },
-                        [&]() {
-                          renderDshIcon(rev ? DshIcon::EyeOff : DshIcon::Eye, 12.f, pal.text_secondary);
-                          emitChatText(rev ? ctrl->tr(L"隐藏敏感凭证", L"Mask secret")
-                                           : ctrl->tr(L"显示敏感凭证", L"Reveal secret"),
-                                       11.5f, el::Tk::kColorTextSecondary, 500);
-                        });
-                  }
-                }
-              });
-        }
-
-        // 会话引用副标题
-        if (!item.reference_labels.empty()) {
-          std::wstring joined;
-          const std::wstring_view sep = ctrl->isEnglish() ? L", " : L"、";
-          for (size_t i = 0; i < item.reference_labels.size(); ++i) {
-            if (i > 0) joined += sep;
-            joined += item.reference_labels[i];
+                });
           }
-          const std::wstring ref_cap = std::wstring(ctrl->tr(L"引用会话 · ", L"Referenced · ")) + joined;
-          emitChatText(ref_cap, 12.f, el::Tk::kColorTextPlaceholder, 400, false, true, false,
-                       el::Mod().maxSize(bubble_max_w, 20.f));
-        }
+
+          // 会话引用副标题
+          if (!item.reference_labels.empty()) {
+            std::wstring joined;
+            const std::wstring_view sep = ctrl->isEnglish() ? L", " : L"、";
+            for (size_t i = 0; i < item.reference_labels.size(); ++i) {
+              if (i > 0) joined += sep;
+              joined += item.reference_labels[i];
+            }
+            const std::wstring ref_cap = std::wstring(ctrl->tr(L"引用会话 · ", L"Referenced · ")) + joined;
+            emitChatText(ref_cap, 12.f, el::Tk::kColorTextPlaceholder, 400, false, true, false,
+                         el::Mod().maxSize(bubble_max_w, 20.f));
+          }
+        });
 
         // 仅最后一条用户消息常显复制钮与时间，其余历史用户消息采用节点级零重组透明度过渡渐显
         const float btn_sz = 28.f + delta;

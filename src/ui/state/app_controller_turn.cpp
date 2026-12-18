@@ -892,6 +892,9 @@ void AppController::dispatchPromptTurn(std::string prompt,
       std::error_code ec;
       const auto sz = std::filesystem::file_size(fp, ec);
       if (!ec) ua.bytes = static_cast<int64_t>(sz);
+      if (ua.type == UserAttachmentItem::Type::Image) {
+        fillImageDimensionsFromPath(fp, ua.image_width, ua.image_height);
+      }
       user_item.attachments.push_back(std::move(ua));
     }
     const size_t new_anchor_idx = active_items_.size();

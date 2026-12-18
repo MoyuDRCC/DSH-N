@@ -939,6 +939,8 @@ public:
     std::wstring local_path;
     std::wstring name;
     int64_t bytes = 0;
+    int width = 0;
+    int height = 0;
   };
 
   // 输入框排队消息条目
@@ -1396,6 +1398,7 @@ private:
   std::shared_ptr<SerialStrand> goalStrandFor(const std::string& session_id);
   enum class SteerItemOutcome { Steered, Gone, HardError };
   static std::vector<QueuedPromptAttachment> buildQueuedAttachmentMetas(const std::vector<std::wstring>& paths);
+  static void fillImageDimensionsFromPath(const std::filesystem::path& file_path, int& width, int& height);
   std::vector<QueuedPromptItem> snapshotSessionInbox(std::string_view session_id) const;
   SteerItemOutcome steerOneQueuedItem(const std::string& sid,
                                       bool is_active,

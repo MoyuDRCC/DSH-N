@@ -1472,6 +1472,8 @@ std::vector<PendingInboxItem> AgentLoop::pendingInboxSnapshot() const {
           att.attachment_id = blk.image_hash;
           att.name = blk.file_name;
           att.bytes = blk.file_bytes;
+          att.width = blk.image_width;
+          att.height = blk.image_height;
           item.attachments.push_back(std::move(att));
         }
       }

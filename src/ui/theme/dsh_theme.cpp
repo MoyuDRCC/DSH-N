@@ -89,6 +89,7 @@ const DshPalette& dshPalette(bool dark) noexcept {
       el::Color(0xFF43454Au),  // nav_active_bg (dark: neutral-bluish-750)
       el::Color(0xFFADB2B8u),  // border_selected (neutral-bluish-400)
       el::Color(0xFFADB2B8u),  // switch_thumb_off (dark: neutral-bluish-400)
+      el::Color(0x0FFFFFFFu),  // border_image (rgba(255,255,255,0.06))
   };
   static const DshPalette kLight{
       el::Color(0xFFFFFFFFu),  // bg_canvas
@@ -138,6 +139,7 @@ const DshPalette& dshPalette(bool dark) noexcept {
       el::Color(0xFFEBEEF2u),  // nav_active_bg (light: neutral-bluish-100)
       el::Color(0xFFADB2B8u),  // border_selected (neutral-bluish-400)
       el::Color(0xFFFFFFFFu),  // switch_thumb_off (light: #FFFFFF)
+      el::Color(0x1A000000u),  // border_image (rgba(0,0,0,0.10))
   };
   return dark ? kDark : kLight;
 }

@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -1021,9 +1022,21 @@ std::vector<AppController::QueuedPromptAttachment> AppController::buildQueuedAtt
     std::error_code ec;
     const auto fsz = std::filesystem::file_size(compat::toNativeLongPath(fp), ec);
     if (!ec) meta.bytes = static_cast<int64_t>(fsz);
+    if (meta.is_image) fillImageDimensionsFromPath(fp, meta.width, meta.height);
     out.push_back(std::move(meta));
   }
   return out;
+}
+
+void AppController::fillImageDimensionsFromPath(const std::filesystem::path& file_path,
+                                                int& width,
+                                                int& height) {
+  el::ImageStore* store = el::imagesOrNull();
+  if (!store) return;
+  const el::ImageInfo info = store->info(compat::toNativeLongPath(file_path).wstring());
+  if (!info.ready || info.width <= 0.f || info.height <= 0.f) return;
+  width = static_cast<int>(std::lround(info.width));
+  height = static_cast<int>(std::lround(info.height));
 }
 
 // 统一装配指定会话的待消费队列快照（合并已挂载 AgentLoop 收件箱与挂接前预入队缓冲）
@@ -1056,6 +1069,8 @@ std::vector<AppController::QueuedPromptItem> AppController::snapshotSessionInbox
           meta.local_path = resolveAttachmentImagePath(att.attachment_id);
           meta.name = utf::utf8ToWide(att.name);
           meta.bytes = att.bytes;
+          meta.width = att.width;
+          meta.height = att.height;
           qi.attachment_metas.push_back(std::move(meta));
         }
       } else if (!qi.attachments.empty()) {

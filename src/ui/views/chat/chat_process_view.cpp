@@ -8,6 +8,7 @@
 #include "ui/theme/motion_primitives.h"
 #include "ui/views/chat/action_card_view.h"
 #include "ui/views/chat/chat_context_view.h"
+#include "ui/views/chat/chat_user_image.h"
 #include "ui/views/chat/hero_whale_view.h"
 #include "ui/widgets/view_common.h"
 
@@ -1230,6 +1231,12 @@ void renderStreamingTailRow(const std::shared_ptr<AppController>& ctrl,
             auto copied_until = el::ui::UseState<int64_t>(0);
             const bool hot = row_hover.get();
             const bool copied = (copied_until.get() > nowEpochMs());
+            std::vector<std::wstring> image_paths;
+            for (const auto& att : q.attachment_metas) {
+              if (att.is_image && !att.local_path.empty()) image_paths.push_back(att.local_path);
+            }
+            auto preview_urls = el::ui::UseState(std::vector<std::wstring>{});
+            if (preview_urls.peek() != image_paths) preview_urls.mutate() = image_paths;
             el::ui::Column(
                 el::Mod().fillMaxWidth().padding(0.f, top_gap, 0.f, 0.f).gapSize(6.f).alignItems(el::Align::End),
                 [row_hover](el::Event& ev) mutable {
@@ -1238,81 +1245,79 @@ void renderStreamingTailRow(const std::shared_ptr<AppController>& ctrl,
                   return false;
                 },
                 [&]() {
-                  if (has_atts) {
-                    el::ui::Row(
-                        el::Mod().maxSize(max_bubble_w, 600.f).gapSize(8.f).wrapItems(true)
-                            .justifyContent(el::Justify::End).alignItems(el::Align::Center),
-                        [&]() {
-                          const bool multi_att = (q.attachment_metas.size() > 1);
-                          for (size_t i = 0; i < q.attachment_metas.size(); ++i) {
-                            const auto& att = q.attachment_metas[i];
-                            el::ui::Key(static_cast<uint64_t>(i + 1), [&]() {
-                              if (att.is_image && !att.local_path.empty()) {
-                                el::ui::ImageProps ip;
-                                ip.src = att.local_path;
-                                ip.fit = multi_att ? el::ui::ImageFit::Cover : el::ui::ImageFit::Contain;
-                                const el::Modifier img_mod =
-                                    multi_att
-                                        ? el::Mod().fixedWidth(64.f).fixedHeight(64.f).radius(16.f).border(pal.border_hairline, 0.5f)
-                                        : el::Mod().maxSize(240.f, 240.f).radius(16.f).border(pal.border_hairline, 0.5f);
-                                el::ui::Image(ip, img_mod);
-                              } else {
-                                const std::wstring fname =
-                                    att.name.empty() ? std::wstring(ctrl->tr(L"文件", L"File")) : att.name;
-                                std::wstring ext = std::filesystem::path(fname).extension().wstring();
-                                if (!ext.empty() && ext.front() == L'.') ext.erase(ext.begin());
-                                for (wchar_t& ch : ext) ch = static_cast<wchar_t>(std::towupper(ch));
-                                const std::wstring btxt = fmtBytes(att.bytes);
-                                std::wstring meta = ext;
-                                if (!btxt.empty()) meta += (meta.empty() ? L"" : L" · ") + btxt;
-                                el::ui::Row(
-                                    el::Mod().fixedWidth(240.f).fixedHeight(64.f).background(pal.bg_card_fill)
-                                        .border(pal.border_card, 0.5f).radius(16.f).padding(12.f, 8.f).gapSize(10.f)
-                                        .alignItems(el::Align::Center),
-                                    [&]() {
-                                      renderFileTypeBadge(fname, 28.f);
-                                      el::ui::Column(el::Mod().growWeight(1.f).gapSize(2.f), [&]() {
-                                        el::FontSpec nf = el::Tok::font(el::Tk::kFontBase);
-                                        nf.size = 14.f;
-                                        nf.weight = 500;
-                                        el::ui::TextProps np{fname, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
-                                        np.fontSpec = &nf;
-                                        np.maxLines = 1;
-                                        np.ellipsis = true;
-                                        el::ui::Text(np, el::Mod().fillMaxWidth());
-                                        if (!meta.empty()) {
-                                          el::FontSpec mf = el::Tok::font(el::Tk::kFontBase);
-                                          mf.size = 12.f;
-                                          el::ui::TextProps mp{meta, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-                                          mp.fontSpec = &mf;
-                                          el::ui::Text(mp);
-                                        }
+                  el::ui::Column(el::Mod().gapSize(8.f).alignItems(el::Align::End), [&]() {
+                    if (has_atts) {
+                      el::ui::Row(
+                          el::Mod().maxSize(max_bubble_w, el::kInfinity).gapSize(8.f).wrapItems(true)
+                              .justifyContent(el::Justify::End).alignItems(el::Align::Center),
+                          [&]() {
+                            const bool multi_att = (q.attachment_metas.size() > 1);
+                            size_t img_idx = 0;
+                            for (size_t i = 0; i < q.attachment_metas.size(); ++i) {
+                              const auto& att = q.attachment_metas[i];
+                              el::ui::Key(static_cast<uint64_t>(i + 1), [&]() {
+                                if (att.is_image && !att.local_path.empty()) {
+                                  renderUserMessageImage(
+                                      ctrl, pal, {att.local_path, att.name, att.width, att.height},
+                                      {multi_att, &preview_urls.peek(), img_idx++});
+                                } else {
+                                  const std::wstring fname =
+                                      att.name.empty() ? std::wstring(ctrl->tr(L"文件", L"File")) : att.name;
+                                  std::wstring ext = std::filesystem::path(fname).extension().wstring();
+                                  if (!ext.empty() && ext.front() == L'.') ext.erase(ext.begin());
+                                  for (wchar_t& ch : ext) ch = static_cast<wchar_t>(std::towupper(ch));
+                                  const std::wstring btxt = fmtBytes(att.bytes);
+                                  std::wstring meta = ext;
+                                  if (!btxt.empty()) meta += (meta.empty() ? L"" : L" · ") + btxt;
+                                  el::ui::Row(
+                                      el::Mod().fixedWidth(240.f).fixedHeight(64.f).background(pal.bg_card_fill)
+                                          .border(pal.border_card, 0.5f).radius(16.f).padding(12.f, 8.f).gapSize(10.f)
+                                          .alignItems(el::Align::Center),
+                                      [&]() {
+                                        renderFileTypeBadge(fname, 28.f);
+                                        el::ui::Column(el::Mod().growWeight(1.f).gapSize(2.f), [&]() {
+                                          el::FontSpec nf = el::Tok::font(el::Tk::kFontBase);
+                                          nf.size = 14.f;
+                                          nf.weight = 500;
+                                          el::ui::TextProps np{fname, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                                          np.fontSpec = &nf;
+                                          np.maxLines = 1;
+                                          np.ellipsis = true;
+                                          el::ui::Text(np, el::Mod().fillMaxWidth());
+                                          if (!meta.empty()) {
+                                            el::FontSpec mf = el::Tok::font(el::Tk::kFontBase);
+                                            mf.size = 12.f;
+                                            el::ui::TextProps mp{meta, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+                                            mp.fontSpec = &mf;
+                                            el::ui::Text(mp);
+                                          }
+                                        });
                                       });
-                                    });
-                              }
-                            });
-                          }
-                        });
-                  }
+                                }
+                              });
+                            }
+                          });
+                    }
 
-                  if (!q.text.empty()) {
-                    const std::wstring display_txt = maskUserSecretsForDisplay(q.text);
-                    el::ui::Box(
-                        el::Mod()
-                            .maxSize(max_bubble_w, el::kInfinity)
-                            .background(pal.bg_user_bubble)
-                            .radius(20.f)
-                            .padding(16.f, 10.f),
-                        [&]() {
-                          el::FontSpec uf = el::Tok::font(el::Tk::kFontBase);
-                          uf.size = body_fs;
-                          uf.lineHeight = body_fs + 10.f;
-                          el::ui::TextProps ut{display_txt, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
-                          ut.fontSpec = &uf;
-                          ut.selectable = true;
-                          el::ui::Text(ut);
-                        });
-                  }
+                    if (!q.text.empty()) {
+                      const std::wstring display_txt = maskUserSecretsForDisplay(q.text);
+                      el::ui::Box(
+                          el::Mod()
+                              .maxSize(max_bubble_w, el::kInfinity)
+                              .background(pal.bg_user_bubble)
+                              .radius(20.f)
+                              .padding(16.f, 10.f),
+                          [&]() {
+                            el::FontSpec uf = el::Tok::font(el::Tk::kFontBase);
+                            uf.size = body_fs;
+                            uf.lineHeight = body_fs + 10.f;
+                            el::ui::TextProps ut{display_txt, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                            ut.fontSpec = &uf;
+                            ut.selectable = true;
+                            el::ui::Text(ut);
+                          });
+                    }
+                  });
 
                   // 保持与正式用户气泡一致的 24px 底部操作槽（悬停显现复制，认领落地时零高度跳动）
                   el::ui::Row(

@@ -205,21 +205,23 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
       if (!full_text.empty()) full_text.push_back('\n');
       full_text.append(blk.text);
     } else if (blk.type == llm::ContentBlock::Type::Image) {
-      atts.push_back({
-          UserAttachmentItem::Type::Image,
-          blk.image_hash,
-          utf::utf8ToWide(blk.file_name),
-          utf::utf8ToWide(blk.image_media_type),
-          blk.file_bytes,
-      });
+      UserAttachmentItem att;
+      att.type = UserAttachmentItem::Type::Image;
+      att.attachment_id = blk.image_hash;
+      att.file_name = utf::utf8ToWide(blk.file_name);
+      att.media_type = utf::utf8ToWide(blk.image_media_type);
+      att.bytes = blk.file_bytes;
+      att.image_width = blk.image_width;
+      att.image_height = blk.image_height;
+      atts.push_back(std::move(att));
     } else if (blk.type == llm::ContentBlock::Type::File) {
-      atts.push_back({
-          UserAttachmentItem::Type::File,
-          blk.image_hash,
-          utf::utf8ToWide(blk.file_name.empty() ? "attachment" : blk.file_name),
-          utf::utf8ToWide(blk.image_media_type),
-          blk.file_bytes,
-      });
+      UserAttachmentItem att;
+      att.type = UserAttachmentItem::Type::File;
+      att.attachment_id = blk.image_hash;
+      att.file_name = utf::utf8ToWide(blk.file_name.empty() ? "attachment" : blk.file_name);
+      att.media_type = utf::utf8ToWide(blk.image_media_type);
+      att.bytes = blk.file_bytes;
+      atts.push_back(std::move(att));
     }
   }
 

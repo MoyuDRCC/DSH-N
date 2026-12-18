@@ -182,6 +182,7 @@ add_library(dsh_ui STATIC
   views/chat/session_panel_view.cpp
   views/chat/session_panel_row.cpp
   views/chat/chat_item_view.cpp
+  views/chat/chat_user_image.cpp
   views/chat/chat_turn_tail_view.cpp
   views/chat/chat_context_view.cpp
   views/chat/chat_process_view.cpp

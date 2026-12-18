@@ -45,6 +45,8 @@ struct PendingInboxAttachment {
   std::string attachment_id;
   std::string name;
   int64_t bytes = 0;
+  int width = 0;
+  int height = 0;
 };
 
 // 收件箱中待执行的排队项轻量快照（供 UI 切换会话与侧边栏回填 QueueDock）
