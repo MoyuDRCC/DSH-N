@@ -6,7 +6,7 @@
 
 **基于现代 C++20 与自研 GPU 桌面引擎打造的高性能 DeepSeek Harness 原生桌面端 & 无头 CLI**
 
-零 Electron · 零 Node.js 运行时 · `160 ms` 冷启动 · `57 MB` 私有内存 · `10.9 MB` 安装包 · 与原版 DSH `0.3.0-rc.2` 共享 `$DSH_HOME` 数据生态
+零 Electron · 零 Node.js 运行时 · `160 ms` 冷启动 · `57 MB` 私有内存 · `10.9 MB` 安装包 · 与原版 DSH `0.3.0-rc.3` 共享 `$DSH_HOME` 数据生态
 
 **中文** | [English](README.en.md)
 
@@ -34,7 +34,7 @@
 <a id="features"></a>
 ## ✨ 为什么选择 DSH-N？
 
-**DSH-N** 是 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的社区独立原生 C++20 实现（含桌面端与无头 CLI）。它在完整对齐原版 `0.3.0-rc.2` 核心功能、交互细节、7 大官方连接器与 MCP 生态的同时，以原生系统级工程彻底移除了 Electron / Chromium / Node.js 带来的体积与内存负担。
+**DSH-N** 是 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的社区独立原生 C++20 实现（含桌面端与无头 CLI）。它在完整对齐原版 `0.3.0-rc.3` 核心功能、交互细节、7 大官方连接器与 MCP 生态的同时，以原生系统级工程彻底移除了 Electron / Chromium / Node.js 带来的体积与内存负担。
 
 ### 核心特点
 
@@ -362,5 +362,5 @@ DSH-N 默认读写 `$DSH_HOME`（通常为 `~/.dsh`，亦可通过 `--dsh-home <
 ## 📄 开源协议与致谢
 
 - 本项目基于 [Apache License 2.0](LICENSE) 开源。
-- 本项目为社区独立发起的原生 C++20 重构实现，并非 DeepSeek 官方发行版；数据格式、配置规范与官方连接器生态对齐 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.2`。
+- 本项目为社区独立发起的原生 C++20 重构实现，并非 DeepSeek 官方发行版；数据格式、配置规范与官方连接器生态对齐 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.3`。
 - 桌面端图形渲染、布局与硬件加速由原生 C++20 声明式 UI 引擎 [elcpp](https://github.com/MoyuDRCC/elcpp) 提供支持。

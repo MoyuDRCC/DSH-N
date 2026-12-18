@@ -26,7 +26,7 @@ inline std::vector<std::pair<std::string, std::string>> clientIdentityHeaders(bo
 #ifdef DSH_APP_VERSION
       DSH_APP_VERSION;
 #else
-      "0.3.0-rc.2";
+      "0.3.0-rc.3";
 #endif
   return {
       {"x-client-platform", clientPlatformHeaderValue(is_desktop)},

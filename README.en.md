@@ -6,7 +6,7 @@
 
 **A high-performance native C++20 desktop application & headless CLI for DeepSeek Harness**
 
-Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private RAM · `10.9 MB` Installer · Shared `$DSH_HOME` Ecosystem with DSH `0.3.0-rc.2`
+Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private RAM · `10.9 MB` Installer · Shared `$DSH_HOME` Ecosystem with DSH `0.3.0-rc.3`
 
 [中文](README.md) | **English**
 
@@ -34,7 +34,7 @@ Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private 
 <a id="features"></a>
 ## ✨ Why DSH-N?
 
-**DSH-N** is an independent, community-built native C++20 implementation of [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), shipping both a GPU-accelerated desktop application and a zero-UI headless CLI. It aligns with official DSH `0.3.0-rc.2` capabilities, UI interactions, 7 official Connectors, and the MCP ecosystem while eliminating the Electron, Chromium, and Node.js memory and disk overhead.
+**DSH-N** is an independent, community-built native C++20 implementation of [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), shipping both a GPU-accelerated desktop application and a zero-UI headless CLI. It aligns with official DSH `0.3.0-rc.3` capabilities, UI interactions, 7 official Connectors, and the MCP ecosystem while eliminating the Electron, Chromium, and Node.js memory and disk overhead.
 
 ### Key Highlights
 
@@ -325,5 +325,5 @@ DSH-N reads and writes `$DSH_HOME` (`~/.dsh` by default, or isolated via `--dsh-
 ## 📄 License & Acknowledgements
 
 - Licensed under the [Apache License 2.0](LICENSE).
-- Independent community native C++20 implementation — not an official DeepSeek release. Data formats, config schemas, and official connectors align with [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.2`.
+- Independent community native C++20 implementation — not an official DeepSeek release. Data formats, config schemas, and official connectors align with [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.3`.
 - Powered by the native C++20 declarative GPU UI framework [elcpp](https://github.com/MoyuDRCC/elcpp).
