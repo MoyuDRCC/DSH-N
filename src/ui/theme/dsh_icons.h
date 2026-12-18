@@ -130,6 +130,8 @@ enum class DshIcon : uint8_t {
   Timeline,
   CubePlaceholder,
   LocateCrosshair,
+  Wifi,
+  WifiOff,
 };
 
 void renderVecIcon(std::wstring_view icon_name, float size, el::Color color);

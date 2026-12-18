@@ -1028,13 +1028,14 @@ std::string AgentLoop::enqueueMessageWithSource(std::string text,
   msg.id = "msg-" + crypto::randomUuidV4();
   msg.role = llm::Message::Role::User;
   msg.source = source.is_object() ? std::move(source) : nlohmann::json{{"kind", "user"}};
-  if (!text.empty() || extra_blocks.empty()) {
+  const std::string src_kind =
+      msg.source.is_object() ? msg.source.value("kind", std::string{}) : std::string{};
+  // 对齐原版原地续跑语义：source.kind == "retry" 且无文本/附件时保持 content 为空数组 []
+  const bool empty_retry_marker = (src_kind == "retry" && text.empty() && extra_blocks.empty());
+  if (!empty_retry_marker && (!text.empty() || extra_blocks.empty())) {
     msg.content.push_back({llm::ContentBlock::Type::Text, std::move(text)});
   }
   for (auto& blk : extra_blocks) msg.content.push_back(std::move(blk));
-
-  const std::string src_kind =
-      msg.source.is_object() ? msg.source.value("kind", std::string{}) : std::string{};
   const bool is_background_auto_notice =
       (src_kind == "subagent-settled" || src_kind == "subagent-notification" || src_kind == "tool-job");
 
@@ -1089,6 +1090,22 @@ Result<bool> AgentLoop::replaceQueuedMessage(std::string_view message_id,
   }
   if (!spliced.has_value()) return false;
   auto r = appendEvent(std::move(*spliced));
+  if (!r) return r.error();
+  return true;
+}
+
+Result<bool> AgentLoop::steerQueuedMessage(std::string_view message_id) {
+  std::vector<compat::SessionEvent> splices;
+  {
+    std::scoped_lock lk(mu_);
+    splices = inbox_.steerById(message_id, nowMs());
+  }
+  if (splices.empty()) return false;
+  {
+    std::scoped_lock clk(cancel_mu_);
+    step_steer_src_.request_stop();
+  }
+  auto r = appendEventBatch(std::move(splices));
   if (!r) return r.error();
   return true;
 }
@@ -1437,26 +1454,40 @@ bool AgentLoop::isActivelyRunning() const {
 
 std::vector<PendingInboxItem> AgentLoop::pendingInboxSnapshot() const {
   std::vector<PendingInboxItem> out;
-  auto extractText = [](const llm::Message& msg) {
-    std::string text;
+  auto buildItem = [](const llm::Message& msg, bool steering) {
+    PendingInboxItem item;
+    item.id = msg.id;
+    item.steering = steering;
     for (const auto& blk : msg.content) {
-      if (blk.type == llm::ContentBlock::Type::Text && !blk.text.empty()) {
-        if (!text.empty()) text.push_back('\n');
-        text.append(blk.text);
+      if (blk.type == llm::ContentBlock::Type::Text) {
+        if (!blk.text.empty()) {
+          if (!item.text.empty()) item.text.push_back('\n');
+          item.text.append(blk.text);
+        }
+      } else {
+        item.has_non_text = true;
+        if (blk.type == llm::ContentBlock::Type::Image || blk.type == llm::ContentBlock::Type::File) {
+          PendingInboxAttachment att;
+          att.is_image = (blk.type == llm::ContentBlock::Type::Image);
+          att.attachment_id = blk.image_hash;
+          att.name = blk.file_name;
+          att.bytes = blk.file_bytes;
+          item.attachments.push_back(std::move(att));
+        }
       }
     }
-    return text;
+    return item;
   };
   std::scoped_lock lk(mu_);
   for (const auto& msg : inbox_.nextStepQueue()) {
     const std::string kind = msg.source.is_object() ? msg.source.value("kind", std::string{}) : std::string{};
     if (kind != "steering") continue;
-    out.push_back({msg.id, extractText(msg), true});
+    out.push_back(buildItem(msg, true));
   }
   for (const auto& msg : inbox_.nextTurnQueue()) {
     const std::string kind = msg.source.is_object() ? msg.source.value("kind", std::string{}) : std::string{};
     if (kind != "user" && !kind.empty()) continue;
-    out.push_back({msg.id, extractText(msg), false});
+    out.push_back(buildItem(msg, false));
   }
   return out;
 }

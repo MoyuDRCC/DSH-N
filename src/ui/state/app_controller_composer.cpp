@@ -671,70 +671,110 @@ void AppController::addDroppedFilesForSession(std::string_view session_id,
   }
 }
 
-void AppController::steerQueuedPrompt(const std::string& id) {
-  if (update_install_locked_ || id.empty()) return;
-  if (!isAgentRunning()) {
-    // 停止后处于空闲态时，将选中排队项作为首轮立即发出，其余保留项按原序重新挂入新轮次队列
-    std::optional<QueuedPromptItem> chosen;
-    std::vector<QueuedPromptItem> rest;
-    for (const auto& q : queued_prompts_) {
-      if (!chosen.has_value() && q.id == id && !q.steering) {
-        chosen = q;
-      } else {
-        rest.push_back(q);
+// 原子将单条排队消息转为插话并同步活跃会话 UI 缓存（已被认领时静默收敛，硬错误向上回报）
+AppController::SteerItemOutcome AppController::steerOneQueuedItem(
+    const std::string& sid,
+    bool is_active,
+    const std::shared_ptr<agent::AgentLoop>& ag,
+    const std::shared_ptr<SessionRunState>& run,
+    const std::string& id) {
+  (void)sid;
+  SteerItemOutcome outcome = SteerItemOutcome::Gone;
+  if (id.starts_with("pre-")) {
+    if (run) {
+      std::scoped_lock rlk(run->mu);
+      for (auto& pre : run->pre_attach_inbox) {
+        if (pre.id == id && pre.target != agent::InboxTarget::Steering) {
+          pre.target = agent::InboxTarget::Steering;
+          outcome = SteerItemOutcome::Steered;
+          break;
+        }
       }
     }
-    if (!chosen.has_value()) return;
-    dispatchQueuedSequenceFromIdle(std::move(*chosen), std::move(rest));
-    return;
+  } else if (ag) {
+    auto res = ag->steerQueuedMessage(id);
+    if (!res) return SteerItemOutcome::HardError;
+    outcome = res.value() ? SteerItemOutcome::Steered : SteerItemOutcome::Gone;
   }
 
-  std::wstring txt;
-  std::vector<std::wstring> atts;
-  bool found = false;
-  for (const auto& q : queued_prompts_) {
-    if (q.id == id && !q.steering) {
-      txt = q.text;
-      atts = q.attachments;
-      found = true;
-      break;
+  if (is_active) {
+    if (outcome == SteerItemOutcome::Steered) {
+      for (auto& q : queued_prompts_) {
+        if (q.id == id) {
+          q.steering = true;
+          break;
+        }
+      }
+    } else {
+      queued_prompts_.erase(
+          std::remove_if(queued_prompts_.begin(), queued_prompts_.end(),
+                         [&](const QueuedPromptItem& q) { return q.id == id; }),
+          queued_prompts_.end());
     }
   }
-  if (!found) return;
-  removeQueuedPrompt(id);
-  (void)tryEnqueueRunningTurn(utf::wideToUtf8(txt), agent::InboxTarget::Steering, std::move(atts));
-  showSidebarToast(std::wstring(tr(L"已将该条排队消息转为插话发送", L"Steered queued message")),
-                   ToastTone::Neutral);
+  return outcome;
+}
+
+void AppController::steerQueuedPrompt(const std::string& id) {
+  steerQueuedPromptForSession(active_session_id_, id);
+}
+
+void AppController::steerQueuedPromptForSession(std::string_view session_id, const std::string& id) {
+  if (update_install_locked_ || session_id.empty() || id.empty()) return;
+  const std::string sid(session_id);
+  const bool is_active = (sid == active_session_id_);
+  const bool running = is_active ? isAgentRunning() : isSessionActivelyExecuting(sid);
+  // 严格对齐原版：仅运行中可插话发送，空闲态停泊队列不可直接插话
+  if (!running) return;
+
+  const auto outcome = steerOneQueuedItem(sid, is_active, findLiveAgentFor(sid), findRunState(sid), id);
+  if (outcome == SteerItemOutcome::HardError) {
+    showSidebarToast(std::wstring(tr(L"插话发送失败，请重试。", L"Failed to steer queued message. Please try again.")),
+                     ToastTone::Warning);
+  } else if (outcome == SteerItemOutcome::Steered && is_active) {
+    ++user_submit_seq_;
+  }
   notifyUiChanged();
 }
 
 void AppController::steerAllQueuedPrompts() {
-  if (update_install_locked_ || queued_prompts_.empty()) return;
-  if (!isAgentRunning()) {
-    for (const auto& q : queued_prompts_) {
-      if (!q.steering) {
-        steerQueuedPrompt(q.id);
-        return;
-      }
-    }
-    return;
-  }
+  steerAllQueuedPromptsForSession(active_session_id_);
+}
 
-  std::vector<std::pair<std::wstring, std::vector<std::wstring>>> pending;
-  std::vector<std::string> ids_to_remove;
-  for (const auto& q : queued_prompts_) {
-    if (!q.steering) {
-      pending.emplace_back(q.text, q.attachments);
-      ids_to_remove.push_back(q.id);
+void AppController::steerAllQueuedPromptsForSession(std::string_view session_id) {
+  if (update_install_locked_ || session_id.empty()) return;
+  const std::string sid(session_id);
+  const bool is_active = (sid == active_session_id_);
+  const bool running = is_active ? isAgentRunning() : isSessionActivelyExecuting(sid);
+  if (!running) return;
+
+  std::vector<std::string> next_turn_ids;
+  const auto items = is_active ? queued_prompts_ : queuedPromptsForSession(sid);
+  for (const auto& q : items) {
+    if (!q.steering) next_turn_ids.push_back(q.id);
+  }
+  if (next_turn_ids.empty()) return;
+
+  auto ag = findLiveAgentFor(sid);
+  auto run = findRunState(sid);
+  bool any_steered = false;
+  for (const auto& id : next_turn_ids) {
+    const auto outcome = steerOneQueuedItem(sid, is_active, ag, run, id);
+    if (outcome == SteerItemOutcome::HardError) {
+      showSidebarToast(std::wstring(tr(L"插话发送失败，请重试。", L"Failed to steer queued message. Please try again.")),
+                       ToastTone::Warning);
+      break;
+    }
+    if (outcome == SteerItemOutcome::Steered) {
+      any_steered = true;
+    } else {
+      // 已被认领离队或停止：对齐原版 steerQueue 静默收敛并终止剩余遍历
+      break;
     }
   }
-  if (pending.empty()) return;
-  for (const auto& id : ids_to_remove) removeQueuedPrompt(id);
-  for (auto& [t, atts] : pending) {
-    (void)tryEnqueueRunningTurn(utf::wideToUtf8(t), agent::InboxTarget::Steering, std::move(atts));
+  if (is_active && any_steered) {
+    ++user_submit_seq_;
   }
-  showSidebarToast(std::wstring(tr(L"已将排队消息转为插话发送", L"Steered queued messages")),
-                   ToastTone::Neutral);
   notifyUiChanged();
 }
 

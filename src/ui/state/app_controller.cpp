@@ -932,6 +932,7 @@ bool AppController::tryEnqueueRunningTurn(std::string text,
     primary_enqueued = true;
   }
 
+  auto att_metas = buildQueuedAttachmentMetas(attachments);
   std::string msg_id;
   if (live_loop && primary_enqueued) {
     msg_id = live_loop->enqueueMessage(llm_text, target, std::move(extra_blocks));
@@ -953,6 +954,7 @@ bool AppController::tryEnqueueRunningTurn(std::string text,
       item.target = target;
       item.blocks = std::move(extra_blocks);
       item.attachments = attachments;
+      item.attachment_metas = att_metas;
       run->pre_attach_inbox.push_back(std::move(item));
     }
   } else {
@@ -969,6 +971,8 @@ bool AppController::tryEnqueueRunningTurn(std::string text,
   qi.id = std::move(msg_id);
   qi.text = utf::utf8ToWide(text);
   qi.steering = (target == agent::InboxTarget::Steering);
+  qi.has_non_text = !attachments.empty();
+  qi.attachment_metas = std::move(att_metas);
   qi.attachments = std::move(attachments);
   queued_prompts_.push_back(std::move(qi));
   ++user_submit_seq_;
@@ -1004,6 +1008,94 @@ bool AppController::hasNextTurnQueue() const noexcept {
   return false;
 }
 
+std::vector<AppController::QueuedPromptAttachment> AppController::buildQueuedAttachmentMetas(
+    const std::vector<std::wstring>& paths) {
+  std::vector<QueuedPromptAttachment> out;
+  out.reserve(paths.size());
+  for (const auto& att_p : paths) {
+    QueuedPromptAttachment meta;
+    meta.is_image = isSupportedVisionImagePath(att_p);
+    meta.local_path = att_p;
+    const std::filesystem::path fp(att_p);
+    meta.name = fp.filename().wstring();
+    std::error_code ec;
+    const auto fsz = std::filesystem::file_size(compat::toNativeLongPath(fp), ec);
+    if (!ec) meta.bytes = static_cast<int64_t>(fsz);
+    out.push_back(std::move(meta));
+  }
+  return out;
+}
+
+// 统一装配指定会话的待消费队列快照（合并已挂载 AgentLoop 收件箱与挂接前预入队缓冲）
+std::vector<AppController::QueuedPromptItem> AppController::snapshotSessionInbox(
+    std::string_view session_id) const {
+  if (session_id.empty()) return {};
+  const std::string sid(session_id);
+  std::vector<QueuedPromptItem> out;
+  auto target_run = findRunState(sid);
+  std::unordered_map<std::string, std::vector<std::wstring>> att_map;
+  if (target_run) {
+    std::scoped_lock rlk(target_run->mu);
+    att_map = target_run->queued_attachments;
+  }
+  if (auto live = findLiveAgentFor(sid)) {
+    for (auto& item : live->pendingInboxSnapshot()) {
+      QueuedPromptItem qi;
+      qi.id = std::move(item.id);
+      qi.text = utf::utf8ToWide(item.text);
+      qi.steering = item.steering;
+      qi.has_non_text = item.has_non_text;
+      if (auto ait = att_map.find(qi.id); ait != att_map.end()) {
+        qi.attachments = std::move(ait->second);
+      }
+      if (!item.attachments.empty()) {
+        qi.attachment_metas.reserve(item.attachments.size());
+        for (const auto& att : item.attachments) {
+          QueuedPromptAttachment meta;
+          meta.is_image = att.is_image;
+          meta.local_path = resolveAttachmentImagePath(att.attachment_id);
+          meta.name = utf::utf8ToWide(att.name);
+          meta.bytes = att.bytes;
+          qi.attachment_metas.push_back(std::move(meta));
+        }
+      } else if (!qi.attachments.empty()) {
+        qi.has_non_text = true;
+        qi.attachment_metas = buildQueuedAttachmentMetas(qi.attachments);
+      }
+      out.push_back(std::move(qi));
+    }
+  }
+  if (target_run) {
+    std::scoped_lock rlk(target_run->mu);
+    for (const auto& pre : target_run->pre_attach_inbox) {
+      QueuedPromptItem qi;
+      qi.id = pre.id;
+      qi.text = pre.display_text;
+      qi.steering = (pre.target == agent::InboxTarget::Steering);
+      qi.has_non_text = !pre.attachments.empty();
+      qi.attachments = pre.attachments;
+      qi.attachment_metas = pre.attachment_metas;
+      out.push_back(std::move(qi));
+    }
+  }
+  return out;
+}
+
+std::vector<AppController::QueuedPromptItem> AppController::queuedPromptsForSession(
+    std::string_view session_id) const {
+  if (session_id.empty()) return {};
+  if (session_id == active_session_id_) return queued_prompts_;
+  return snapshotSessionInbox(session_id);
+}
+
+bool AppController::hasNextTurnQueueForSession(std::string_view session_id) const {
+  if (session_id == active_session_id_) return hasNextTurnQueue();
+  for (const auto& q : queuedPromptsForSession(session_id)) {
+    if (!q.steering) return true;
+  }
+  return false;
+}
+
 // 仅回溯当前会话内用户历史输入，剥离合成附件尾巴且不向空白会话泄漏跨会话历史
 std::vector<std::wstring> AppController::sessionPromptHistory() const {
   if (active_session_id_.empty()) return {};
@@ -1026,53 +1118,118 @@ std::vector<std::wstring> AppController::sessionPromptHistory() const {
   return out;
 }
 
-void AppController::removeQueuedPrompt(const std::string& id) {
-  if (id.empty()) return;
-  auto ag = findLiveAgentFor(active_session_id_);
-  if (ag && !id.starts_with("pre-")) {
-    (void)ag->removeQueuedMessage(id);
+bool AppController::removeQueuedPrompt(const std::string& id) {
+  return removeQueuedPromptForSession(active_session_id_, id);
+}
+
+bool AppController::removeQueuedPromptForSession(std::string_view session_id, const std::string& id) {
+  if (id.empty() || session_id.empty()) return false;
+  const std::string sid(session_id);
+  const bool is_active = (sid == active_session_id_);
+
+  bool removed_backend = false;
+  bool backend_attempted = false;
+  if (!id.starts_with("pre-")) {
+    if (auto ag = findLiveAgentFor(sid)) {
+      backend_attempted = true;
+      auto res = ag->removeQueuedMessage(id);
+      if (res && res.value()) {
+        removed_backend = true;
+      }
+    }
   }
-  if (auto run = findRunState(active_session_id_)) {
+  if (auto run = findRunState(sid)) {
     std::scoped_lock rlk(run->mu);
     run->queued_attachments.erase(id);
+    if (id.starts_with("pre-")) backend_attempted = true;
+    const size_t before = run->pre_attach_inbox.size();
     run->pre_attach_inbox.erase(
         std::remove_if(run->pre_attach_inbox.begin(), run->pre_attach_inbox.end(),
                        [&](const auto& item) { return item.id == id; }),
         run->pre_attach_inbox.end());
+    if (run->pre_attach_inbox.size() < before) {
+      removed_backend = true;
+    }
   }
-  queued_prompts_.erase(
-      std::remove_if(queued_prompts_.begin(), queued_prompts_.end(),
-                     [&](const QueuedPromptItem& q) { return q.id == id; }),
-      queued_prompts_.end());
+  if (is_active) {
+    queued_prompts_.erase(
+        std::remove_if(queued_prompts_.begin(), queued_prompts_.end(),
+                       [&](const QueuedPromptItem& q) { return q.id == id; }),
+        queued_prompts_.end());
+  }
+  if (backend_attempted && !removed_backend) {
+    showSidebarToast(std::wstring(tr(L"删除失败：这条消息可能已经开始发送。",
+                                     L"Failed to remove: this message may already be sending.")),
+                     ToastTone::Warning);
+    notifyUiChanged();
+    return false;
+  }
   notifyUiChanged();
+  return true;
 }
 
-void AppController::editQueuedPrompt(const std::string& id, std::wstring new_text) {
-  if (id.empty()) return;
+bool AppController::editQueuedPrompt(const std::string& id, std::wstring new_text) {
+  return editQueuedPromptForSession(active_session_id_, id, std::move(new_text));
+}
+
+bool AppController::editQueuedPromptForSession(std::string_view session_id,
+                                               const std::string& id,
+                                               std::wstring new_text) {
+  if (id.empty() || session_id.empty()) return false;
   while (!new_text.empty() && std::iswspace(new_text.front())) new_text.erase(new_text.begin());
   while (!new_text.empty() && std::iswspace(new_text.back())) new_text.pop_back();
-  // 空文本禁止静默删除排队消息
-  if (new_text.empty()) return;
+  if (new_text.empty()) return false;
+
+  const std::string sid(session_id);
+  const bool is_active = (sid == active_session_id_);
   const std::string u8 = utf::wideToUtf8(new_text);
-  auto ag = findLiveAgentFor(active_session_id_);
-  if (ag && !id.starts_with("pre-")) {
-    (void)ag->replaceQueuedMessage(id, u8);
-  } else if (auto run = findRunState(active_session_id_)) {
+
+  bool updated_backend = false;
+  bool backend_attempted = false;
+  if (!id.starts_with("pre-")) {
+    if (auto ag = findLiveAgentFor(sid)) {
+      backend_attempted = true;
+      auto res = ag->replaceQueuedMessage(id, u8);
+      if (res && res.value()) {
+        updated_backend = true;
+      }
+    }
+  } else if (auto run = findRunState(sid)) {
+    backend_attempted = true;
     std::scoped_lock rlk(run->mu);
     for (auto& item : run->pre_attach_inbox) {
       if (item.id == id) {
         item.llm_text = u8;
         item.display_text = new_text;
+        updated_backend = true;
       }
     }
   }
-  for (auto& q : queued_prompts_) {
-    if (q.id == id) {
-      q.text = std::move(new_text);
-      break;
+
+  if (backend_attempted && !updated_backend) {
+    if (is_active) {
+      queued_prompts_.erase(
+          std::remove_if(queued_prompts_.begin(), queued_prompts_.end(),
+                         [&](const QueuedPromptItem& q) { return q.id == id; }),
+          queued_prompts_.end());
+    }
+    showSidebarToast(std::wstring(tr(L"编辑失败：这条消息可能已经开始发送。",
+                                     L"Failed to edit: this message may already be sending.")),
+                     ToastTone::Warning);
+    notifyUiChanged();
+    return false;
+  }
+
+  if (is_active) {
+    for (auto& q : queued_prompts_) {
+      if (q.id == id) {
+        q.text = std::move(new_text);
+        break;
+      }
     }
   }
   notifyUiChanged();
+  return true;
 }
 
 void AppController::postUi(el::Slot fn, el::PostScope scope) {

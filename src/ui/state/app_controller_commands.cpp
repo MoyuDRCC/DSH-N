@@ -887,7 +887,8 @@ void AppController::dispatchBackgroundGoalCommand(const std::string& sid,
 void AppController::deliverBackgroundSessionMessage(const std::string& sid,
                                                     std::string message,
                                                     std::vector<std::wstring> attachments,
-                                                    std::function<void(bool)> on_done) {
+                                                    std::function<void(bool)> on_done,
+                                                    bool use_complementary) {
   std::filesystem::path target_log;
   std::string target_cwd = utf::wideToUtf8(active_workspace_w_);
   std::string target_preset = active_session_preset_id_;
@@ -905,7 +906,8 @@ void AppController::deliverBackgroundSessionMessage(const std::string& sid,
 
   sessionStrandFor(sid)->post(
       [self, sid, target_log, target_cwd, target_preset, target_sel, cfg,
-       msg = std::move(message), atts = std::move(attachments), cb = std::move(on_done)]() mutable {
+       msg = std::move(message), atts = std::move(attachments), cb = std::move(on_done),
+       use_complementary]() mutable {
         auto attached = self->attachExistingAgentOnStrand(sid, target_log, target_cwd, target_preset, target_sel, cfg);
         if (!attached) {
           const std::wstring err = utf::utf8ToWide(attached.error().message);
@@ -920,8 +922,11 @@ void AppController::deliverBackgroundSessionMessage(const std::string& sid,
         auto loop = attached.value();
         const std::filesystem::path eff_log = !loop->logPath().empty() ? loop->logPath() : target_log;
         auto extra_blocks = self->encodeAttachmentBlocks(atts, loop->options().selection);
-        (void)loop->enqueueMessageWithSource(
-            std::move(msg), {{"kind", "user"}}, agent::InboxTarget::NextTurn, std::move(extra_blocks));
+        const bool running_now = (loop->status() != agent::AgentStatus::Idle) || loop->isActivelyRunning();
+        const bool prefer_steer = (cfg.busy_enter_behavior == "steer");
+        const bool actual_steer = running_now && (use_complementary ? !prefer_steer : prefer_steer);
+        const auto target = actual_steer ? agent::InboxTarget::Steering : agent::InboxTarget::NextTurn;
+        (void)loop->enqueueMessage(std::move(msg), target, std::move(extra_blocks));
 
         self->postUi([self, sid, cb = std::move(cb)]() mutable {
           self->notifySidechatUsageIfNeeded(sid);
@@ -950,7 +955,8 @@ void AppController::deliverBackgroundSessionMessage(const std::string& sid,
 void AppController::sendToSession(std::string_view session_id,
                                   std::string message,
                                   std::vector<std::wstring> attachments,
-                                  std::function<void(bool)> on_done) {
+                                  std::function<void(bool)> on_done,
+                                  bool use_complementary) {
   if (update_install_locked_) {
     showSidebarToast(std::wstring(tr(L"正在准备重启安装更新…", L"Preparing to restart for update…")),
                      ToastTone::Warning);
@@ -973,7 +979,7 @@ void AppController::sendToSession(std::string_view session_id,
   }
 
   const auto status = dispatchSlashCommandForSession(
-      sid, /*is_main_composer=*/false, /*use_complementary=*/false, trimmed, attachments, on_done);
+      sid, /*is_main_composer=*/false, use_complementary, trimmed, attachments, on_done);
   if (status != SlashDispatchStatus::NotSlashOrPassThrough) return;
 
   if (!checkVisionImagesForSession(sid, attachments)) {
@@ -983,12 +989,12 @@ void AppController::sendToSession(std::string_view session_id,
   consumeSessionDraftAndAttachments(sid);
 
   if (sid == active_session_id_) {
-    dispatchPromptTurn(std::move(trimmed), std::move(attachments), false);
+    dispatchPromptTurn(std::move(trimmed), std::move(attachments), use_complementary);
     notifySidechatUsageIfNeeded(sid);
     if (on_done) on_done(true);
     return;
   }
-  deliverBackgroundSessionMessage(sid, std::move(trimmed), std::move(attachments), std::move(on_done));
+  deliverBackgroundSessionMessage(sid, std::move(trimmed), std::move(attachments), std::move(on_done), use_complementary);
 }
 
 }  // namespace dsh::ui

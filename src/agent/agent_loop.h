@@ -39,11 +39,21 @@ struct AgentCancelCause {
   std::string reason;
 };
 
-// 收件箱中待执行的排队项轻量快照（供 UI 切换会话时回填 QueueDock）
+// 收件箱中待执行排队项的轻量附件元数据（供 QueueDock 与 PendingSteeringBubble 跨会话回显）
+struct PendingInboxAttachment {
+  bool is_image = false;
+  std::string attachment_id;
+  std::string name;
+  int64_t bytes = 0;
+};
+
+// 收件箱中待执行的排队项轻量快照（供 UI 切换会话与侧边栏回填 QueueDock）
 struct PendingInboxItem {
   std::string id;
   std::string text;
   bool steering = false;
+  bool has_non_text = false;
+  std::vector<PendingInboxAttachment> attachments;
 };
 
 // 实时流式推送给 UI / CLI 的轻量不可变通知帧
@@ -182,11 +192,12 @@ public:
                                        InboxTarget target = InboxTarget::NextTurn,
                                        std::vector<llm::ContentBlock> extra_blocks = {});
 
-  // 按 message_id 撤回或原位编辑尚未被认领的排队消息，并写入 agent/inbox/spliced 审计事件
+  // 按 message_id 撤回、原位编辑或原子转为插话尚未被认领的排队消息，并写入 agent/inbox/spliced 审计事件
   Result<bool> removeQueuedMessage(std::string_view message_id);
   Result<bool> replaceQueuedMessage(std::string_view message_id,
                                     std::string new_text,
                                     std::vector<llm::ContentBlock> extra_blocks = {});
+  Result<bool> steerQueuedMessage(std::string_view message_id);
   bool hasPendingTurnWork() const;
   // 判断循环是否真正处于活跃执行态（运行/维护中，或未取消且仍有待自动续跑的排队轮次）
   bool isActivelyRunning() const;

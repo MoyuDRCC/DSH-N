@@ -994,6 +994,7 @@ void AppController::selectSession(const std::string& session_id) {
   session_stats_ = {};
   context_meter_ = {};
   active_turn_start_ms_ = 0;
+  active_continuable_error_seq_ = 0;
   queued_prompts_.clear();
   auto target_run = findRunState(session_id);
   if (target_run) {
@@ -1009,35 +1010,7 @@ void AppController::selectSession(const std::string& session_id) {
   } else {
     plan_mode_ = false;
   }
-  if (live) {
-    // 回填活体会话收件箱中尚未被认领的排队项（含附件元数据恢复）
-    std::unordered_map<std::string, std::vector<std::wstring>> att_map;
-    if (target_run) {
-      std::scoped_lock rlk(target_run->mu);
-      att_map = target_run->queued_attachments;
-    }
-    for (auto& item : live->pendingInboxSnapshot()) {
-      QueuedPromptItem qi;
-      qi.id = std::move(item.id);
-      qi.text = utf::utf8ToWide(item.text);
-      qi.steering = item.steering;
-      if (auto ait = att_map.find(qi.id); ait != att_map.end()) {
-        qi.attachments = std::move(ait->second);
-      }
-      queued_prompts_.push_back(std::move(qi));
-    }
-  }
-  if (target_run) {
-    std::scoped_lock rlk(target_run->mu);
-    for (const auto& pre : target_run->pre_attach_inbox) {
-      QueuedPromptItem qi;
-      qi.id = pre.id;
-      qi.text = pre.display_text;
-      qi.steering = (pre.target == agent::InboxTarget::Steering);
-      qi.attachments = pre.attachments;
-      queued_prompts_.push_back(std::move(qi));
-    }
-  }
+  queued_prompts_ = snapshotSessionInbox(session_id);
   if (!isPlanModeAllowed()) plan_mode_ = false;
   last_esc_stop_ms_ = 0;  // 切换会话时重置双击 Esc 停止计时
   streaming_text_.clear();
@@ -1300,6 +1273,7 @@ void AppController::createNewSession() {
   offloadActiveSessionBuffersAsync();
   queued_prompts_.clear();
   active_turn_start_ms_ = 0;
+  active_continuable_error_seq_ = 0;
   applied_projection_epoch_ = nextProjectionEpoch();
   clearFocusedChatNode();
   active_subagent_lineage_ = SubagentLineageView{};
@@ -1746,24 +1720,20 @@ void AppController::renameActiveSession(std::wstring new_title) {
 }
 
 bool AppController::canRetryLastTurn() const noexcept {
-  if (isAgentRunning() || active_items_.empty()) return false;
-  bool has_err = false;
-  for (auto it = active_items_.rbegin(); it != active_items_.rend(); ++it) {
-    if (it->kind == ChatDisplayItem::Kind::TurnError) {
-      has_err = true;
-      continue;
-    }
-    if (it->kind == ChatDisplayItem::Kind::User && !it->body.empty()) {
-      return has_err;
-    }
-    if (it->kind == ChatDisplayItem::Kind::Assistant && !has_err) return false;
+  if (isAgentRunning() || loading_active_session_ || active_session_id_.empty() ||
+      active_log_path_.empty() || active_continuable_error_seq_ == 0 ||
+      !queued_prompts_.empty() || hasLaterTurns()) {
+    return false;
   }
-  return false;
+  if (compat::isHiddenChildOrigin(active_session_origin_) || active_session_origin_ == "subagent") {
+    return false;
+  }
+  return true;
 }
 
 void AppController::retryLastTurn() {
   if (!canRetryLastTurn()) return;
-  regenerateLastResponse();
+  dispatchContinuationTurn();
 }
 
 // 流式导出当前会话规范 V4 归档 ZIP（含全部子代理与附件）或单文件 Markdown / JSONL / JSON

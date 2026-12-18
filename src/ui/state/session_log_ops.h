@@ -71,12 +71,11 @@ std::string expandReferencedSessionsInPrompt(
     const std::vector<ReferencedSessionTarget>& targets,
     size_t max_bytes_per_session = 10240);
 
-// 会话分叉切点策略（隔离按轮精确分支、整会话分支、侧边对话与重发最后一轮的语义）
+// 会话分叉切点策略（隔离按轮精确分支、整会话分支与侧边对话的语义）
 enum class ForkCutMode : uint8_t {
   ExactSeq = 0,         // 精确截断到 target_seq（含边界）；不存在即报错
   LatestCompletedTurn,  // 截断到最后一个已完成轮次及紧随的独立尾部事件；无已完成轮次即报错
   HeadWithClosers,      // 复制当前日志末尾并在开放轮次处补收口事件（供侧边对话使用）
-  BeforeLastTurn,       // 截断到最后一轮 turn/start 之前（供重发最后一轮使用）
 };
 
 // 按原版递增规则生成不冲突的分支标题：原标题 -> 原标题 (1) -> 原标题 (2)（兼容全角括号）

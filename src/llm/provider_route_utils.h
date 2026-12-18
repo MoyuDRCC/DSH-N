@@ -55,8 +55,9 @@ bool isOfficialDeepSeekHttpsUrl(std::string_view url) noexcept;
 // 为 OpenRouter 路由下的 Anthropic 模型自动附加三段 cache_control 断点
 void applyOpenRouterAnthropicCacheControl(nlohmann::json& body_json);
 
-// HTTP 错误分类与重试退避辅助
+// HTTP / 传输错误分类、清洗与重试退避辅助
 Error classifyHttpError(int status_code, std::string_view body, std::string_view retry_after_hdr = {});
+Error normalizeTransportError(Error err);
 int64_t applySymmetricJitter(int64_t delay_ms, double jitter_ratio);
 bool sleepInterruptible(int64_t total_ms, std::stop_token stop);
 

@@ -184,6 +184,9 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
 
     el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
 
+    // 单帧仅取一次会话排队快照，同时服务 PendingSteeringBubble、占位提示与 QueueDock，避免重复加锁与拷贝
+    const auto dock_pending_items = ctrl->queuedPromptsForSession(target_sid);
+
     // 对话流主体（滚动时自动关闭已点击固定的不可分支提示框）
     const uint64_t dock_dismiss_epoch = dock_scroll_dismiss.get();
     el::EmitSpec dock_scroll_spec;
@@ -349,10 +352,73 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
             }
           });
         }
+
+        // 运行中待注入插话气泡即时回显（支持纯附件与混合内容，与主区 PendingSteeringBubble 一致）
+        if (is_running_target) {
+          for (const auto& pq : dock_pending_items) {
+            if (!pq.steering || (pq.text.empty() && pq.attachment_metas.empty())) continue;
+            el::ui::Key(std::hash<std::string>{}("dock-steer:" + pq.id), [&]() {
+              el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::End), [&]() {
+                if (!pq.attachment_metas.empty()) {
+                  el::ui::Row(
+                      el::Mod().fillMaxWidth().gapSize(6.f).wrapItems(true)
+                          .justifyContent(el::Justify::End).alignItems(el::Align::Center),
+                      [&]() {
+                        for (size_t i = 0; i < pq.attachment_metas.size(); ++i) {
+                          const auto& att = pq.attachment_metas[i];
+                          el::ui::Key(static_cast<uint64_t>(i + 1), [&]() {
+                            if (att.is_image && !att.local_path.empty()) {
+                              el::ui::ImageProps ip;
+                              ip.src = att.local_path;
+                              ip.fit = el::ui::ImageFit::Cover;
+                              el::ui::Image(ip, el::Mod().fixedWidth(56.f).fixedHeight(56.f).radius(12.f)
+                                                    .border(pal.border_hairline, 0.5f));
+                            } else {
+                              const std::wstring fname =
+                                  att.name.empty() ? std::wstring(ctrl->tr(L"文件", L"File")) : att.name;
+                              el::ui::Row(
+                                  el::Mod().fixedHeight(28.f).padding(8.f, 0.f).gapSize(6.f)
+                                      .background(pal.bg_card_fill).border(pal.border_card, 0.5f)
+                                      .radius(10.f).alignItems(el::Align::Center),
+                                  [&]() {
+                                    renderFileTypeBadge(fname, 16.f);
+                                    el::FontSpec nf = el::Tok::font(el::Tk::kFontBase);
+                                    nf.size = 12.f;
+                                    el::ui::TextProps np{fname, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                                    np.fontSpec = &nf;
+                                    np.maxLines = 1;
+                                    np.ellipsis = true;
+                                    el::ui::Text(np, el::Mod().maxSize(160.f, 20.f));
+                                  });
+                            }
+                          });
+                        }
+                      });
+                }
+                if (!pq.text.empty()) {
+                  const std::wstring masked = maskUserSecretsForDisplay(pq.text);
+                  el::ui::Box(
+                      el::Mod()
+                          .fillMaxWidth()
+                          .background(pal.bg_user_bubble)
+                          .radius(14.f)
+                          .padding(12.f, 9.f),
+                      [&]() {
+                        el::FontSpec uf = el::Tok::font(el::Tk::kFontBase);
+                        uf.size = body_fs;
+                        el::ui::TextProps up{masked, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                        up.fontSpec = &uf;
+                        el::ui::Text(up, el::Mod().fillMaxWidth());
+                      });
+                }
+              });
+            });
+          }
+        }
       });
     });
 
-    // 底部会话级隔离输入框（共享无状态编辑器/附件轨/+ 面板/补全子组件，与主区零串台）
+    // 底部会话级隔离输入框（共享无状态编辑器/附件轨/+ 面板/补全子组件与 QueueDock，与主区零串台）
     el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
 
     auto trimWideLocal = [](std::wstring_view s) {
@@ -361,7 +427,7 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
       return std::wstring(s);
     };
     const bool is_readonly_subagent = ctrl->isReadOnlySubagentSession(target_sid);
-    auto submitDockSession = [ctrl, target_sid, cache, is_readonly_subagent, trimWideLocal]() {
+    auto submitDockSession = [ctrl, target_sid, cache, is_readonly_subagent, trimWideLocal](bool use_complementary) {
       if (is_readonly_subagent) return;
       const std::wstring cur_draft = ctrl->sessionDraft(target_sid);
       const auto cur_atts = ctrl->sessionAttachments(target_sid);
@@ -374,7 +440,8 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
               cache->loaded = false;
               cache->loading = false;
             }
-          });
+          },
+          use_complementary);
     };
 
     ComposerBinding dock_binding;
@@ -409,7 +476,17 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
                                              size_t queryEnd) mutable -> bool {
       return executeComposerSlashPick(ctrl, dock_binding, item, /*from_add_menu=*/false, trigPos, queryEnd, dock_focus_seq);
     };
-    dock_binding.on_submit = [submitDockSession](bool) { submitDockSession(); };
+    dock_binding.on_submit = [ctrl, target_sid, is_running_target, is_readonly_subagent,
+                              trimWideLocal, submitDockSession](bool ctrl_pressed) {
+      if (is_readonly_subagent) return;
+      const std::wstring cur_trimmed = trimWideLocal(ctrl->sessionDraft(target_sid));
+      const bool cur_empty = cur_trimmed.empty() && ctrl->sessionAttachments(target_sid).empty();
+      if (is_running_target && ctrl_pressed && cur_empty && ctrl->hasNextTurnQueueForSession(target_sid)) {
+        ctrl->steerAllQueuedPromptsForSession(target_sid);
+        return;
+      }
+      submitDockSession(is_running_target && ctrl_pressed);
+    };
 
     // 缓存上一帧非空 "+" 菜单候选，确保面板退场动效期间仍有内容可绘制
     auto& cached_dock_add_items = el::ui::UseMemo<std::vector<el::ui::MentionItem>>(
@@ -424,12 +501,23 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
                                      std::wstring::npos, 0, dock_focus_seq);
     };
 
+    const bool dock_has_next_turn = std::any_of(
+        dock_pending_items.begin(), dock_pending_items.end(),
+        [](const AppController::QueuedPromptItem& q) { return !q.steering; });
+
     const std::wstring dock_draft = ctrl->sessionDraft(target_sid);
+    const std::wstring dock_trimmed = trimWideLocal(dock_draft);
     const auto dock_atts = ctrl->sessionAttachments(target_sid);
     const bool dock_plan_mode = !is_readonly_subagent && ctrl->isPlanModeForSession(target_sid);
-    const bool dock_can_send = !is_readonly_subagent && (!trimWideLocal(dock_draft).empty() || !dock_atts.empty());
+    const bool dock_can_send = !is_readonly_subagent && (!dock_trimmed.empty() || !dock_atts.empty());
+    const bool dock_empty_with_queue =
+        !is_readonly_subagent && is_running_target && !dock_add_open.get() &&
+        dock_trimmed.empty() && dock_atts.empty() && dock_has_next_turn;
 
-    el::ui::Box(el::Mod().fillMaxWidth().padding(10.f, 8.f), [&]() {
+    el::ui::Column(el::Mod().fillMaxWidth().padding(10.f, 8.f).gapSize(0.f), [&]() {
+      if (!is_readonly_subagent) {
+        renderComposerQueueDock(ctrl, pal, target_sid, 8.f, true, &dock_pending_items);
+      }
       el::EmitSpec dock_card_spec;
       dock_card_spec.kind = el::ComponentKind::Box;
       dock_card_spec.layout = el::LayoutKind::Column;
@@ -461,10 +549,12 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
             const std::wstring_view dock_placeholder =
                 is_readonly_subagent
                     ? ctrl->tr(L"子代理委派历史为只读会话", L"Subagent transcript is read-only")
-                    : (dock_plan_mode
-                           ? ctrl->tr(L"描述你的任务以生成计划", L"Describe your task to generate plan")
-                           : ctrl->tr(L"向此会话发送消息, / 指令, @ 文件或对话…",
-                                      L"Message this session, / commands, @ files or sessions…"));
+                    : (dock_empty_with_queue
+                           ? ctrl->tr(L"Ctrl+Enter 插话发送全部排队消息", L"Ctrl+Enter steers all queued messages")
+                           : (dock_plan_mode
+                                  ? ctrl->tr(L"描述你的任务以生成计划", L"Describe your task to generate plan")
+                                  : ctrl->tr(L"向此会话发送消息, / 指令, @ 文件或对话…",
+                                             L"Message this session, / commands, @ files or sessions…")));
             renderComposerMentionEditor(
                 ctrl, pal, dock_binding, dock_card_ref, dock_focus_seq,
                 dock_add_open, dock_add_active, dock_add_scroll, dock_add_items, execDockAddItem,
@@ -497,51 +587,57 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
 
               el::ui::Box(el::Mod().growWeight(1.f));
 
-              // 目标会话运行或压缩中渲染独立停止按钮（仅停止 target_sid，不影响主区）
-              if (is_running_target && !is_readonly_subagent) {
-                el::ui::Key(0xD0C5u, [&]() {
-                  renderDshTooltip(
-                      ctrl->tr(L"停止此会话运行", L"Stop this session"),
-                      el::Placement::AboveCenter,
-                      [&]() {
-                        renderHoverSurface(
-                            el::LayoutKind::Row,
-                            el::Mod().fixedWidth(28.f).fixedHeight(28.f)
-                                .alignItems(el::Align::Center).justifyContent(el::Justify::Center)
-                                .cursorShape(el::CursorShape::Hand),
-                            pal.danger.withAlpha(0.14f), pal.danger.withAlpha(0.24f), 999.f,
-                            pal.danger.withAlpha(0.35f), 0.5f,
-                            [ctrl, target_sid](el::Event& ev) {
-                              if (ev.type == el::EventType::PointerDown && ev.button == 0) {
-                                ctrl->stopSessionById(target_sid);
-                                ev.stop();
-                                return true;
-                              }
-                              return false;
-                            },
-                            [&]() { renderDshIcon(DshIcon::StopSquare, 12.f, pal.danger); });
-                      },
-                      {}, 350);
-                });
+              // 对齐原版 InputBar 单一主按钮语义：运行且空草稿为停止，运行且非空草稿遵循繁忙发送行为，空闲为发送
+              const bool dock_busy_send = !is_readonly_subagent && is_running_target && dock_can_send;
+              const bool dock_primary_stops = !is_readonly_subagent && is_running_target && !dock_can_send;
+              const bool dock_interactive = dock_primary_stops || dock_can_send;
+              const el::Color send_bg = dock_interactive ? pal.accent : pal.accent.withAlpha(0.4f);
+              const el::Color send_hover = dock_interactive ? pal.accent_hover : send_bg;
+
+              std::wstring_view dock_btn_label;
+              DshIcon dock_btn_icon = DshIcon::ArrowUp;
+              if (dock_primary_stops) {
+                dock_btn_label = ctrl->tr(L"停止生成", L"Stop generating");
+                dock_btn_icon = DshIcon::StopSquare;
+              } else if (dock_busy_send) {
+                if (dock_trimmed.starts_with(L"/")) {
+                  dock_btn_label = ctrl->tr(L"发送消息", L"Send message");
+                } else {
+                  const bool steer = (ctrl->config().busy_enter_behavior == "steer");
+                  dock_btn_label = steer ? ctrl->tr(L"插话发送", L"Steer message")
+                                         : ctrl->tr(L"排队发送", L"Queue message");
+                }
+              } else {
+                dock_btn_label = ctrl->tr(L"发送消息", L"Send message");
               }
 
-              const el::Color send_bg = dock_can_send ? pal.accent : pal.accent.withAlpha(0.4f);
-              const el::Color send_hover = dock_can_send ? pal.accent_hover : send_bg;
-              renderHoverSurface(
-                  el::LayoutKind::Row,
-                  el::Mod().fixedWidth(28.f).fixedHeight(28.f)
-                      .alignItems(el::Align::Center).justifyContent(el::Justify::Center)
-                      .cursorShape(dock_can_send ? el::CursorShape::Hand : el::CursorShape::Arrow),
-                  send_bg, send_hover, 999.f, el::Color(0u), 0.f,
-                  [dock_can_send, submitDockSession](el::Event& ev) {
-                    if (dock_can_send && ev.type == el::EventType::PointerDown && ev.button == 0) {
-                      submitDockSession();
-                      ev.stop();
-                      return true;
-                    }
-                    return false;
+              renderDshTooltip(
+                  dock_btn_label,
+                  el::Placement::AboveCenter,
+                  [&]() {
+                    renderHoverSurface(
+                        el::LayoutKind::Row,
+                        el::Mod().fixedWidth(28.f).fixedHeight(28.f)
+                            .alignItems(el::Align::Center).justifyContent(el::Justify::Center)
+                            .cursorShape(dock_interactive ? el::CursorShape::Hand : el::CursorShape::Arrow),
+                        send_bg, send_hover, 999.f, el::Color(0u), 0.f,
+                        [ctrl, target_sid, dock_primary_stops, dock_can_send, submitDockSession](el::Event& ev) {
+                          if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
+                          if (dock_primary_stops) {
+                            ctrl->stopSessionById(target_sid);
+                            ev.stop();
+                            return true;
+                          }
+                          if (dock_can_send) {
+                            submitDockSession(false);
+                            ev.stop();
+                            return true;
+                          }
+                          return false;
+                        },
+                        [&]() { renderDshIcon(dock_btn_icon, 14.f, el::Color(0xFFFFFFFFu)); });
                   },
-                  [&]() { renderDshIcon(DshIcon::ArrowUp, 14.f, el::Color(0xFFFFFFFFu)); });
+                  {}, 500, !dock_interactive);
             });
           });
       renderComposerAddMenuOverlay(ctrl, pal, dock_card_ref, dock_add_open, dock_add_active,

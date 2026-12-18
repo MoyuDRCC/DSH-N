@@ -696,6 +696,14 @@ void paintDshIcon(DshIcon icon, el::Canvas& cv, const el::Rect& r, el::Color col
       // 准星定位图标（外环 + 四向短刻度 + 实心中心点，用于定位当前打开的会话）
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><circle cx="8" cy="8" r="4.5"/><circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none"/><path d="M8 1.5V3.5M8 12.5V14.5M1.5 8H3.5M12.5 8H14.5"/></svg>)";
       break;
+    case DshIcon::Wifi:
+      key = "ic_wifi_dsh";
+      xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6.2C5.3 3.3 10.7 3.3 14 6.2"/><path d="M4.3 8.8C6.4 7.0 9.6 7.0 11.7 8.8"/><path d="M6.6 11.3C7.4 10.6 8.6 10.6 9.4 11.3"/><circle cx="8" cy="13.2" r="0.75" fill="currentColor" stroke="none"/></svg>)";
+      break;
+    case DshIcon::WifiOff:
+      key = "ic_wifi_off_dsh";
+      xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2L14 14"/><path d="M2 6.2C3.3 5.1 4.8 4.4 6.4 4.1"/><path d="M9.6 4.1C11.2 4.4 12.7 5.1 14 6.2"/><path d="M4.3 8.8C5.4 7.9 6.7 7.4 8 7.4"/><path d="M10.4 8.0C10.9 8.2 11.3 8.5 11.7 8.8"/><path d="M6.6 11.3C7.4 10.6 8.6 10.6 9.4 11.3"/><circle cx="8" cy="13.2" r="0.75" fill="currentColor" stroke="none"/></svg>)";
+      break;
   }
 
   (void)key;

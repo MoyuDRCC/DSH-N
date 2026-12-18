@@ -797,7 +797,8 @@ public:
   void sendToSession(std::string_view session_id,
                      std::string message,
                      std::vector<std::wstring> attachments = {},
-                     std::function<void(bool)> on_done = {});
+                     std::function<void(bool)> on_done = {},
+                     bool use_complementary = false);
   void openSessionInDock(std::string_view session_id, std::wstring title = {}, el::dock::PaneId pane = {});
   void openChatLinkInFloat(std::wstring_view url, std::wstring_view base_dir = {});
   bool closeTopmostModal();
@@ -895,7 +896,6 @@ public:
   void toggleTurnDiffSideBySide(std::wstring_view content_id);
   void toggleTurnDiffWordWrap(std::wstring_view content_id);
   void renameSessionDirect(const std::string& session_id, std::wstring new_title);
-  void regenerateLastResponse();
   // 实施方案审阅席位持久化状态（按 session_id 托管，切走再切回不重复强弹 Dock 且保留修订草稿）
   struct PlanReviewUiState {
     uint64_t req_seq = 0;
@@ -933,12 +933,22 @@ public:
     notifyUiChanged();
   }
 
+  // 输入框排队消息附件元数据（统一本地草稿路径与收件箱快照回显）
+  struct QueuedPromptAttachment {
+    bool is_image = false;
+    std::wstring local_path;
+    std::wstring name;
+    int64_t bytes = 0;
+  };
+
   // 输入框排队消息条目
   struct QueuedPromptItem {
     std::string id;
     std::wstring text;
     bool steering = false;
+    bool has_non_text = false;
     std::vector<std::wstring> attachments;
+    std::vector<QueuedPromptAttachment> attachment_metas;
   };
 
   // 对话执行、附件与审批
@@ -996,11 +1006,17 @@ public:
   bool canRetryLastTurn() const noexcept;
   void retryLastTurn();
   const std::vector<QueuedPromptItem>& queuedPrompts() const noexcept { return queued_prompts_; }
+  std::vector<QueuedPromptItem> queuedPromptsForSession(std::string_view session_id) const;
   bool hasNextTurnQueue() const noexcept;
-  void removeQueuedPrompt(const std::string& id);
-  void editQueuedPrompt(const std::string& id, std::wstring new_text);
+  bool hasNextTurnQueueForSession(std::string_view session_id) const;
+  bool removeQueuedPrompt(const std::string& id);
+  bool removeQueuedPromptForSession(std::string_view session_id, const std::string& id);
+  bool editQueuedPrompt(const std::string& id, std::wstring new_text);
+  bool editQueuedPromptForSession(std::string_view session_id, const std::string& id, std::wstring new_text);
   void steerQueuedPrompt(const std::string& id);
+  void steerQueuedPromptForSession(std::string_view session_id, const std::string& id);
   void steerAllQueuedPrompts();
+  void steerAllQueuedPromptsForSession(std::string_view session_id);
   std::vector<std::wstring> sessionPromptHistory() const;
 
   // DeepSeek 账号与余额动作（委托 AccountController）
@@ -1330,6 +1346,7 @@ private:
       agent::InboxTarget target = agent::InboxTarget::NextTurn;
       std::vector<llm::ContentBlock> blocks;
       std::vector<std::wstring> attachments;
+      std::vector<QueuedPromptAttachment> attachment_metas;
     };
 
     std::string session_id;
@@ -1377,6 +1394,14 @@ private:
 
   std::shared_ptr<SerialStrand> sessionStrandFor(const std::string& session_id);
   std::shared_ptr<SerialStrand> goalStrandFor(const std::string& session_id);
+  enum class SteerItemOutcome { Steered, Gone, HardError };
+  static std::vector<QueuedPromptAttachment> buildQueuedAttachmentMetas(const std::vector<std::wstring>& paths);
+  std::vector<QueuedPromptItem> snapshotSessionInbox(std::string_view session_id) const;
+  SteerItemOutcome steerOneQueuedItem(const std::string& sid,
+                                      bool is_active,
+                                      const std::shared_ptr<agent::AgentLoop>& ag,
+                                      const std::shared_ptr<SessionRunState>& run,
+                                      const std::string& id);
   std::shared_ptr<SessionRunState> findRunState(std::string_view session_id) const;
   std::shared_ptr<agent::AgentLoop> findLiveAgentFor(std::string_view session_id) const;
   bool hasAnyActiveRun() const noexcept;
@@ -1402,7 +1427,8 @@ private:
   void deliverBackgroundSessionMessage(const std::string& sid,
                                        std::string message,
                                        std::vector<std::wstring> attachments,
-                                       std::function<void(bool)> on_done);
+                                       std::function<void(bool)> on_done,
+                                       bool use_complementary = false);
   void dispatchBackgroundGoalCommand(const std::string& sid,
                                      const std::filesystem::path& target_log,
                                      const std::string& target_cwd,
@@ -1655,6 +1681,7 @@ private:
   int cache_hit_percent_ = 0;
   int64_t session_duration_ms_ = 0;
   int64_t active_turn_start_ms_ = 0;
+  uint64_t active_continuable_error_seq_ = 0;  // 末轮可原地续跑的 turn/end 序号（0 表示不可续跑）
   std::atomic<uint64_t> projection_epoch_{0};
   uint64_t applied_projection_epoch_ = 0;
   uint64_t chat_view_generation_ = 1;
@@ -1713,7 +1740,9 @@ private:
   void dispatchPromptTurn(std::string prompt,
                           std::vector<std::wstring> attached_paths,
                           bool use_complementary = false,
-                          std::optional<std::string> seed_goal_objective = std::nullopt);
+                          std::optional<std::string> seed_goal_objective = std::nullopt,
+                          bool is_continuation = false);
+  void dispatchContinuationTurn();
   void dispatchQueuedSequenceFromIdle(QueuedPromptItem first,
                                       std::vector<QueuedPromptItem> rest);
 

@@ -93,7 +93,6 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
 
   renderComposerSeat(ctrl, pal, max_w, is_hero, [&]() {
     renderComposerTodoBar(ctrl, pal);
-    renderComposerQueueDock(ctrl, pal);
 
     const bool dark = ctrl->isDarkTheme();
     auto card_vis = std::make_shared<DshComposerCardVisual>();
@@ -164,9 +163,10 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
     };
     binding.on_submit = [ctrl, hist_idx](bool ctrl_pressed) mutable {
       const std::wstring cur_trimmed = trimWideComposer(ctrl->composerDraft());
+      const bool draft_empty =
+          cur_trimmed.empty() && ctrl->pendingAttachments().empty() && !ctrl->pendingQuoteChip().has_value();
       if (ctrl->isAgentRunning()) {
-        if (ctrl_pressed && cur_trimmed.empty() && ctrl->pendingAttachments().empty() &&
-            ctrl->hasNextTurnQueue()) {
+        if (ctrl_pressed && draft_empty && ctrl->hasNextTurnQueue()) {
           ctrl->steerAllQueuedPrompts();
           return;
         }
@@ -192,6 +192,9 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
     };
 
     const std::wstring trimmed_draft = trimWideComposer(ctrl->composerDraft());
+    // 零间隙包裹 QueueDock 与输入卡片：QueueDock 底边向下内嵌 3px 被下方输入卡片不透明顶边自然压住，形成附着一体感
+    el::ui::Column(el::Mod().fillMaxWidth().gapSize(0.f), [&]() {
+    renderComposerQueueDock(ctrl, pal);
     el::ui::Stack(el::Mod().fillMaxWidth(), [&]() {
     card_node_ref = el::Emit(
         card_spec,
@@ -239,12 +242,13 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
 
           // 多行富文本编辑区（共享无状态 Mention 子组件）
           const bool empty_with_queue =
-              ctrl->isAgentRunning() && trimmed_draft.empty() &&
-              ctrl->pendingAttachments().empty() && ctrl->hasNextTurnQueue();
+              ctrl->isAgentRunning() && !add_menu_open.get() && trimmed_draft.empty() &&
+              ctrl->pendingAttachments().empty() && !ctrl->pendingQuoteChip().has_value() &&
+              ctrl->hasNextTurnQueue();
           const std::wstring_view placeholder =
               empty_with_queue
-                  ? ctrl->tr(L"按 Ctrl+Enter 将排队消息立即插话发送",
-                             L"Press Ctrl+Enter to steer queued messages")
+                  ? ctrl->tr(L"Ctrl+Enter 插话发送全部排队消息",
+                             L"Ctrl+Enter steers all queued messages")
                   : (is_hero
                          ? ctrl->tr(L"描述你想要构建的内容, / 调用指令, @ 文件或对话",
                                     L"Describe what you want to build, / commands, @ files or sessions")
@@ -326,7 +330,8 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
           const bool running = ctrl->isAgentRunning();
           const bool awaiting_input =
               ctrl->pendingApproval().has_value() || ctrl->pendingUserQuestion().has_value();
-          const bool can_send = !trimmed_draft.empty() || !ctrl->pendingAttachments().empty();
+          const bool can_send =
+              !trimmed_draft.empty() || !ctrl->pendingAttachments().empty() || ctrl->pendingQuoteChip().has_value();
           const bool busy_send = running && can_send;
           const bool can_retry = !running && !can_send && ctrl->canRetryLastTurn();
 
@@ -428,22 +433,21 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
               if (busy_send) {
                 const bool is_slash_cmd = trimmed_draft.starts_with(L"/");
                 if (is_slash_cmd) {
-                  send_label = ctrl->tr(L"发送指令", L"Send");
+                  send_label = ctrl->tr(L"发送消息", L"Send message");
                 } else {
                   const bool steer = (ctrl->config().busy_enter_behavior == "steer");
-                  send_label = steer ? ctrl->tr(L"插话发送", L"Steer") : ctrl->tr(L"排队发送", L"Queue");
+                  send_label = steer ? ctrl->tr(L"插话发送", L"Steer message")
+                                     : ctrl->tr(L"排队发送", L"Queue message");
                 }
-                send_sc = L"Enter";
               } else if (running) {
                 send_label = ctrl->tr(L"停止生成", L"Stop generating");
-                send_sc = L"Esc×2";
+                send_sc = L"Esc Esc";
                 btn_icon = DshIcon::StopSquare;
               } else if (can_retry) {
-                send_label = ctrl->tr(L"继续生成", L"Continue");
+                send_label = ctrl->tr(L"继续生成", L"Continue generating");
                 btn_icon = DshIcon::TriangleRight;
               } else {
                 send_label = ctrl->tr(L"发送消息", L"Send message");
-                send_sc = L"Enter";
               }
 
               renderDshTooltip(
@@ -467,46 +471,10 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
                           return false;
                         },
                         [&]() {
-                          // 仅在刚发送等待首包期间叠加旋转环，流式响应开始后保持静默停止方块
-                          const bool waiting_first_token =
-                              running && !busy_send && ctrl->streamingText().empty() && ctrl->streamingReasoning().empty();
-                          if (waiting_first_token && !el::isReducedMotion()) {
-                            el::ui::Key(0x5350494EULL, [&]() {
-                              auto spin_tick = usePaintTick();
-                              el::ui::PaintBoxProps spb;
-                              spb.paint = [spin_tick](el::Canvas& cv, const el::Rect& r) {
-                                const float cx = r.x + r.w * 0.5f;
-                                const float cy = r.y + r.h * 0.5f;
-                                const float rad = std::min(r.w, r.h) * 0.5f - 2.f;
-                                const double now_ms = el::animationNowMs();
-                                const float a0 = static_cast<float>(std::fmod(now_ms, 800.0) / 800.0) * 6.2831853f;
-                                static const el::Path kUnitArc = []() {
-                                  el::Path p;
-                                  constexpr float kSpan = 1.65f;
-                                  for (int k = 0; k <= 12; ++k) {
-                                    const float ang = kSpan * (static_cast<float>(k) / 12.f);
-                                    const float px = std::cos(ang);
-                                    const float py = std::sin(ang);
-                                    if (k == 0) p.moveTo(px, py);
-                                    else p.lineTo(px, py);
-                                  }
-                                  return p;
-                                }();
-                                const float c = std::cos(a0);
-                                const float s = std::sin(a0);
-                                el::Mat3x2 rot{c * rad, s * rad, -s * rad, c * rad, cx, cy};
-                                cv.pushTransform(rot);
-                                cv.strokePath(kUnitArc, el::Color(0xA8FFFFFFu), 1.6f / std::max(rad, 1.f));
-                                cv.popTransform();
-                                schedulePaintTick(spin_tick, r, 1.f, 1.0 / 30.0);
-                              };
-                              el::ui::PaintBox(spb, el::Mod().fixedWidth(32.f).fixedHeight(32.f));
-                            });
-                          }
                           renderDshIcon(btn_icon, 15.f, el::Color(0xFFFFFFFFu));
                         });
                   },
-                  send_sc, 450, !interactive);
+                  send_sc, 500, !interactive);
             });
           };
 
@@ -530,6 +498,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
       const bool can_drop_session =
           !(ctrl->activeSubagentLineage().is_subagent && !ctrl->activeSubagentLineage().continuable);
       renderComposerSessionDropOverlay(ctrl, pal, can_drop_session);
+    });
     });
 
     renderComposerAddMenuOverlay(ctrl, pal, card_node_ref, add_menu_open, add_menu_active, add_menu_scroll,

@@ -161,7 +161,7 @@ std::string cancelCauseKindString(AgentCancelCause::Kind k) {
 }
 
 bool isContextOverflowError(const Error& err) {
-  if (err.code == "CONTEXT_LENGTH_EXCEEDED" || err.code == "CONTEXT_WINDOW_EXCEEDED") return true;
+  if (err.code == "CONTEXT_WINDOW_EXCEEDED") return true;
   const std::string m = toLowerAscii(err.message);
   return m.find("context_length_exceeded") != std::string::npos ||
          m.find("maximum context length") != std::string::npos ||

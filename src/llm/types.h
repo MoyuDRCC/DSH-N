@@ -48,20 +48,8 @@ inline bool jsonBoolOr(const nlohmann::json& j, const char* key, bool def = fals
   return (it != j.end() && it->is_boolean()) ? it->get<bool>() : def;
 }
 
-// 将各协议 SSE 流内错误码归一化为标准可重试错误码（RATE_LIMIT / SERVER）
-inline Error classifySseStreamError(std::string_view raw_code, std::string msg) {
-  if (raw_code == "rate_limit_error" || raw_code == "rate_limit_exceeded" ||
-      raw_code == "RESOURCE_EXHAUSTED") {
-    return Error::make(ErrorDomain::Llm, "RATE_LIMIT", std::move(msg), true);
-  }
-  if (raw_code == "overloaded_error" || raw_code == "api_error" ||
-      raw_code == "server_error" || raw_code == "internal_error" ||
-      raw_code == "UNAVAILABLE" || raw_code == "INTERNAL") {
-    return Error::make(ErrorDomain::Llm, "SERVER", std::move(msg), true);
-  }
-  std::string code = raw_code.empty() ? std::string{"SSE_STREAM_ERROR"} : std::string(raw_code);
-  return Error::make(ErrorDomain::Llm, std::move(code), std::move(msg), false);
-}
+// 将各协议 SSE 流内错误码归一化为标准错误码（实现位于 provider_route_utils.cpp，与 HTTP 错误共用判定规则）
+Error classifySseStreamError(std::string_view raw_code, std::string msg);
 
 struct ContentBlock {
   enum class Type : uint8_t {

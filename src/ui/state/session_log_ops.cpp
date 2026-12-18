@@ -551,22 +551,6 @@ Result<ForkSessionResult> createForkedSessionOnDisk(
 
   uint64_t cut_count = 0;
   switch (req.cut_mode) {
-    case ForkCutMode::BeforeLastTurn: {
-      int seen_turns = 0;
-      size_t last_turn_idx = 0;
-      for (size_t i = 0; i < events.size(); ++i) {
-        if (events[i].type == "turn/start") {
-          ++seen_turns;
-          last_turn_idx = i;
-        }
-      }
-      if (seen_turns < 2 || last_turn_idx == 0) {
-        return Error::make(ErrorDomain::Internal, "SINGLE_TURN_SESSION",
-                           "Session has fewer than two turns");
-      }
-      cut_count = last_turn_idx;
-      break;
-    }
     case ForkCutMode::ExactSeq: {
       bool found = false;
       for (size_t i = 0; i < events.size(); ++i) {
@@ -737,11 +721,6 @@ Result<ForkSessionResult> createForkedSessionOnDisk(
   out.row.log_path = created_log_path;
   out.row.created_ms = h.created_at_ms;
   out.row.modified_ms = h.created_at_ms;
-  // 仅同步重发最后一轮路径需要内存 seed_events（同步纳入 title_ev 保持与磁盘一致）；普通/侧边分支就地释放内存
-  if (req.cut_mode == ForkCutMode::BeforeLastTurn) {
-    events.push_back(std::move(title_ev));
-    out.seed_events = std::move(events);
-  }
   return out;
 }
 

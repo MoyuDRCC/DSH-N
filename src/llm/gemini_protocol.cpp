@@ -168,7 +168,7 @@ nlohmann::json serializeGeminiBodyEx(const GenerateRequest& req, const Reasoning
           parts.push_back({{"text", fileHandleText(b, std::nullopt)}});
         }
       }
-      if (parts.empty() && m.role == Message::Role::User) parts.push_back({{"text", ""}});
+      // 跳过空内容 user 消息（如原地续跑的 retry 标记），避免向模型注入空用户轮次
       if (!parts.empty()) appendContent("user", std::move(parts));
     }
   }

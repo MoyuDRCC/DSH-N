@@ -544,8 +544,24 @@ void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshP
           false);
     });
 
-    // 分组三：交互与快捷键（网页链接打开方式 / 繁忙发送行为 / 快捷键）
+    // 分组三：交互与快捷键（繁忙发送行为 / 网页链接打开方式 / 快捷键，对齐原版 order 0 / 10 / 20）
     renderSettingsGroupCard(pal, ctrl->tr(L"交互与快捷键", L"Interaction and shortcuts"), [&]() {
+      renderSettingsFlatRow(
+          pal,
+          ctrl->tr(L"繁忙时的发送行为", L"Send behavior while busy"),
+          ctrl->tr(L"智能体运行时 Enter 键和发送按钮的行为；Ctrl+Enter 使用另一行为",
+                   L"What Enter and the Send button do while the agent is running; Ctrl+Enter uses the other behavior"),
+          [&]() {
+            const std::vector<PillOption> kEnterOpts = {
+                {L"queue", std::wstring(ctrl->tr(L"排队发送", L"Queue"))},
+                {L"steer", std::wstring(ctrl->tr(L"插话发送", L"Steer"))},
+            };
+            renderPillSelector(
+                pal, kEnterOpts, utf::utf8ToWide(cfg.busy_enter_behavior),
+                [ctrl](std::wstring v) { ctrl->setBusyEnterBehavior(utf::wideToUtf8(v)); },
+                164.f);
+          });
+
       renderSettingsFlatRow(
           pal,
           ctrl->tr(L"网页链接默认打开方式", L"Default link opening"),
@@ -559,22 +575,6 @@ void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshP
                 pal, kLinks, utf::utf8ToWide(cfg.link_opening),
                 [ctrl](std::wstring v) { ctrl->setLinkOpening(utf::wideToUtf8(v)); },
                 180.f);
-          });
-
-      renderSettingsFlatRow(
-          pal,
-          ctrl->tr(L"繁忙时的发送行为", L"Send behavior when busy"),
-          ctrl->tr(L"智能体运行时 Enter 键和发送按钮的行为；Ctrl+Enter 使用另一行为",
-                   L"Behavior of Enter and Send while running; Ctrl+Enter uses the other behavior"),
-          [&]() {
-            const std::vector<PillOption> kEnterOpts = {
-                {L"queue", std::wstring(ctrl->tr(L"排队发送", L"Queue"))},
-                {L"steer", std::wstring(ctrl->tr(L"插话发送", L"Steer"))},
-            };
-            renderPillSelector(
-                pal, kEnterOpts, utf::utf8ToWide(cfg.busy_enter_behavior),
-                [ctrl](std::wstring v) { ctrl->setBusyEnterBehavior(utf::wideToUtf8(v)); },
-                164.f);
           });
 
       renderSettingsFlatRow(

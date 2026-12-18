@@ -958,6 +958,135 @@ void testPruneIdempotencyAndStrictSnapshotIntegrity() {
   }
 }
 
+// 验证 AgentInbox::steerById 与 AgentLoop::steerQueuedMessage 原子迁移、多模态快照与步间插话投递
+void testInboxAtomicSteerAndMultimodalSnapshot() {
+  using namespace dsh;
+
+  // 1) AgentInbox::steerById 原子性：保留原 id 与多模态块，改写 source=steering，产出双条标准 splice 事件且幂等
+  agent::AgentInbox inbox;
+  llm::Message mm;
+  mm.id = "msg-mm-steer-1";
+  mm.role = llm::Message::Role::User;
+  mm.source = {{"kind", "user"}};
+  mm.content.push_back({llm::ContentBlock::Type::Text, "Inspect diagram and log"});
+  llm::ContentBlock img_blk;
+  img_blk.type = llm::ContentBlock::Type::Image;
+  img_blk.image_hash = "att-img-01";
+  img_blk.image_media_type = "image/png";
+  img_blk.file_name = "arch.png";
+  img_blk.file_bytes = 2048;
+  mm.content.push_back(img_blk);
+  llm::ContentBlock file_blk;
+  file_blk.type = llm::ContentBlock::Type::File;
+  file_blk.image_hash = "att-file-02";
+  file_blk.image_media_type = "text/plain";
+  file_blk.file_name = "trace.log";
+  file_blk.file_bytes = 4096;
+  mm.content.push_back(file_blk);
+
+  (void)inbox.enqueueWithEvent(mm, agent::InboxQueueKind::NextTurn, 1000);
+  CHECK(inbox.nextTurnSize() == 1 && inbox.nextStepSize() == 0);
+
+  auto splices = inbox.steerById(mm.id, 1010);
+  CHECK(splices.size() == 2);
+  CHECK(splices[0].type == "agent/inbox/spliced" && splices[0].data.value("target", "") == "next-turn" &&
+        splices[0].data.value("removedCount", 0) == 1 && splices[0].data.value("outcome", "") == "canceled");
+  CHECK(splices[1].type == "agent/inbox/spliced" && splices[1].data.value("target", "") == "next-step" &&
+        splices[1].data.value("removedCount", 0) == 0 && splices[1].data["inserted"].size() == 1);
+  CHECK(inbox.nextTurnSize() == 0 && inbox.nextStepSize() == 1);
+  CHECK(inbox.nextStepQueue().front().id == mm.id);
+  CHECK(inbox.nextStepQueue().front().source.value("kind", "") == "steering");
+  CHECK(inbox.nextStepQueue().front().content.size() == 3);
+  // 重复迁移同一 id 返回空（幂等防重发）
+  CHECK(inbox.steerById(mm.id, 1020).empty());
+  CHECK(inbox.steerById("msg-nonexistent", 1021).empty());
+
+  // 2) AgentLoop::steerQueuedMessage + pendingInboxSnapshot + 步间插话消费闭环
+  TempDir tmp;
+  auto store = std::make_shared<compat::SessionStore>(tmp.path / "sessions");
+  auto att = std::make_shared<compat::AttachmentStore>(tmp.path);
+  auto bus = std::make_shared<EventBus>();
+  auto creds = std::make_shared<compat::CredentialStore>(tmp.path);
+  auto registry = std::make_shared<llm::ProviderRegistry>(net::createDefaultHttpTransport(), creds);
+  auto mock = std::make_shared<MockProvider>();
+
+  bool step2_saw_steered_prompt = false;
+  mock->steps.push_back([](const llm::GenerateRequest&, const llm::ChunkCallback& cb, std::stop_token) {
+    cb({llm::StreamChunk::Kind::ToolCallStart, 100, 0, "", "tc-steer-1", "echo", std::nullopt, ""});
+    cb({llm::StreamChunk::Kind::ToolCallDelta, 110, 0, R"({"msg":"step1"})", "tc-steer-1", "echo", std::nullopt, ""});
+    cb({llm::StreamChunk::Kind::FinishReason, 120, 0, "", "", "", std::nullopt, "tool_calls"});
+    return Result<void>::success();
+  });
+  mock->steps.push_back([&](const llm::GenerateRequest& req, const llm::ChunkCallback& cb, std::stop_token) {
+    for (const auto& m : req.messages) {
+      if (m.role == llm::Message::Role::User && m.id.starts_with("msg-")) {
+        for (const auto& b : m.content) {
+          if (b.type == llm::ContentBlock::Type::Text && b.text == "Steered multimodal focus") {
+            step2_saw_steered_prompt = true;
+          }
+        }
+      }
+    }
+    cb({llm::StreamChunk::Kind::TextDelta, 200, 0, "Adjusted on steered focus.", "", "", std::nullopt, ""});
+    cb({llm::StreamChunk::Kind::FinishReason, 210, 0, "", "", "", std::nullopt, "stop"});
+    return Result<void>::success();
+  });
+  registry->registerProvider(mock);
+
+  auto tools = std::make_shared<agent::ToolRegistry>();
+  tools->registerTool(std::make_shared<EchoTool>("echo", false));
+
+  compat::SessionHeader hdr;
+  hdr.id = "steer-atomic-sess";
+  hdr.created_at_ms = 3000;
+  hdr.cwd = utf::wideToUtf8(tmp.path.wstring());
+  auto wh = store->createSession(hdr);
+  CHECK(wh.ok());
+
+  agent::AgentOptions opts;
+  opts.selection = {"mock", "mock-1", "off", 16384, std::nullopt};
+  opts.workspace_root = *hdr.cwd;
+  agent::AgentLoop loop(std::move(wh.value()), {}, registry, tools, att, bus, opts);
+
+  (void)loop.enqueueMessage("Turn 1 initial prompt", agent::InboxTarget::NextTurn);
+  const std::string q_mm =
+      loop.enqueueMessage("Steered multimodal focus", agent::InboxTarget::NextTurn, {img_blk, file_blk});
+
+  auto snap_before = loop.pendingInboxSnapshot();
+  CHECK(snap_before.size() == 2);
+  CHECK(!snap_before[1].steering && snap_before[1].has_non_text && snap_before[1].attachments.size() == 2);
+  CHECK(snap_before[1].attachments[0].is_image && snap_before[1].attachments[0].name == "arch.png" &&
+        snap_before[1].attachments[0].bytes == 2048);
+  CHECK(!snap_before[1].attachments[1].is_image && snap_before[1].attachments[1].name == "trace.log" &&
+        snap_before[1].attachments[1].bytes == 4096);
+
+  auto steer_res1 = loop.steerQueuedMessage(q_mm);
+  CHECK(steer_res1.ok() && steer_res1.value());
+  auto steer_res2 = loop.steerQueuedMessage(q_mm);
+  CHECK(steer_res2.ok() && !steer_res2.value());
+
+  auto snap_after = loop.pendingInboxSnapshot();
+  CHECK(snap_after.size() == 2);
+  // pendingInboxSnapshot 按优先队列顺序先输出 next-step（插话），再输出 next-turn（排队）
+  CHECK(snap_after[0].steering && snap_after[0].id == q_mm &&
+        snap_after[0].has_non_text && snap_after[0].attachments.size() == 2);
+  CHECK(!snap_after[1].steering);
+
+  CHECK(loop.runPendingTurns().ok());
+  CHECK(step2_saw_steered_prompt);
+  CHECK(loop.pendingInboxSnapshot().empty());
+
+  const auto evs = loop.eventsSnapshot();
+  bool found_steered_user_msg = false;
+  for (const auto& ev : evs) {
+    if (ev.type == "user/message" && ev.data.value("id", "") == q_mm) {
+      found_steered_user_msg = (ev.data.contains("source") && ev.data["source"].value("kind", "") == "steering");
+    }
+  }
+  CHECK(found_steered_user_msg);
+  CHECK(agent::validateV4Lifecycle(evs).ok());
+}
+
 }  // namespace
 
 int main() {
@@ -968,6 +1097,7 @@ int main() {
   testPhase2LoopMeterPromptAndCompaction();
   testFeedbackPersistenceAndAutoApprovalPolicy();
   testPruneIdempotencyAndStrictSnapshotIntegrity();
+  testInboxAtomicSteerAndMultimodalSnapshot();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All M2 dsh_llm & dsh_agent tests passed!\n";

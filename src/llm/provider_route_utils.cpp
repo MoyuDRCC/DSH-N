@@ -1,5 +1,7 @@
 #include "llm/provider_route_utils.h"
 
+#include "base/utf.h"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -40,7 +42,7 @@ bool RetryPolicy::shouldRetry(const Error& err) const noexcept {
   if (err.domain == ErrorDomain::Cancelled || mode == "off") return false;
   if (mode == "always") return true;
   if (max_retries <= 0) return false;
-  // 将网络/超时细分错误码归一为标准重试码，严格按 retryable_codes 判定（不兜底重试 402 QUOTA 等未列错误）
+  // 严格按 retryable_codes 判定（传输/超时与中途断流归一为 TIMEOUT / TRANSPORT）
   std::string_view code = err.code;
   if (code.find("TIMEOUT") != std::string_view::npos) {
     code = "TIMEOUT";
@@ -295,42 +297,229 @@ void applyOpenRouterAnthropicCacheControl(nlohmann::json& body_json) {
   }
 }
 
+namespace {
+
+std::string toLowerAscii(std::string_view src) {
+  std::string out;
+  out.reserve(src.size());
+  for (char c : src) {
+    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+  }
+  return out;
+}
+
+std::string_view trimAsciiSv(std::string_view sv) noexcept {
+  while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
+  while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
+  return sv;
+}
+
+// 识别上下文窗口超限表述（对齐原版 llm/error.ts isContextWindowExceededError）
+bool isContextWindowExceededDetail(std::string_view detail) {
+  const std::string low = toLowerAscii(detail);
+  return low.find("context_length_exceeded") != std::string::npos ||
+         low.find("context_window_exceeded") != std::string::npos ||
+         low.find("context length exceeded") != std::string::npos ||
+         low.find("context window exceeded") != std::string::npos ||
+         low.find("context_length_overflow") != std::string::npos ||
+         low.find("maximum context length") != std::string::npos ||
+         low.find("max context length") != std::string::npos ||
+         low.find("maximum context window") != std::string::npos ||
+         low.find("prompt is too long") != std::string::npos ||
+         low.find("input is too long") != std::string::npos ||
+         low.find("too long for this model") != std::string::npos ||
+         low.find("too large for this model") != std::string::npos ||
+         low.find("too long for context") != std::string::npos ||
+         low.find("too large for context") != std::string::npos ||
+         low.find("exceeds the context") != std::string::npos ||
+         low.find("exceeds model context") != std::string::npos ||
+         low.find("token count exceeds") != std::string::npos;
+}
+
+// 识别额度/余额用尽表述（对齐原版 llm/error.ts isQuotaExceededError）
+bool isQuotaExceededDetail(std::string_view detail) {
+  const std::string low = toLowerAscii(detail);
+  return low.find("insufficient_quota") != std::string::npos ||
+         low.find("insufficient quota") != std::string::npos ||
+         low.find("insufficient_balance") != std::string::npos ||
+         low.find("insufficient balance") != std::string::npos ||
+         low.find("insufficient_credit") != std::string::npos ||
+         low.find("insufficient credit") != std::string::npos ||
+         low.find("quota_exceeded") != std::string::npos ||
+         low.find("quota exceeded") != std::string::npos ||
+         low.find("quota_exhausted") != std::string::npos ||
+         low.find("quota exhausted") != std::string::npos ||
+         low.find("usage_limit_exceeded") != std::string::npos ||
+         low.find("usage limit exceeded") != std::string::npos ||
+         low.find("usage limit reached") != std::string::npos ||
+         low.find("exceeded your current quota") != std::string::npos ||
+         low.find("exceeded your quota") != std::string::npos ||
+         low.find("balance exhausted") != std::string::npos ||
+         low.find("balance depleted") != std::string::npos ||
+         low.find("credits exhausted") != std::string::npos ||
+         low.find("out of credits") != std::string::npos ||
+         low.find("out of budget") != std::string::npos;
+}
+
+// 从 HTML 网关错误页中提取 <title> 文本并解码常见实体，避免将整段源码暴露到聊天区
+std::string extractHtmlTitle(std::string_view body) {
+  const std::string low = toLowerAscii(body);
+  const size_t open_pos = low.find("<title");
+  if (open_pos == std::string::npos) return {};
+  const size_t gt_pos = low.find('>', open_pos + 6);
+  if (gt_pos == std::string::npos) return {};
+  const size_t close_pos = low.find("</title>", gt_pos + 1);
+  if (close_pos == std::string::npos || close_pos <= gt_pos + 1) return {};
+  std::string raw(body.substr(gt_pos + 1, close_pos - gt_pos - 1));
+  auto replaceAll = [&](std::string_view from, std::string_view to) {
+    size_t pos = 0;
+    while ((pos = raw.find(from, pos)) != std::string::npos) {
+      raw.replace(pos, from.size(), to);
+      pos += to.size();
+    }
+  };
+  replaceAll("&amp;", "&");
+  replaceAll("&lt;", "<");
+  replaceAll("&gt;", ">");
+  replaceAll("&quot;", "\"");
+  replaceAll("&#39;", "'");
+  replaceAll("&nbsp;", " ");
+  return utf::truncateUtf8Safe(raw, 240);
+}
+
+bool looksLikeHtmlBody(std::string_view trimmed) {
+  const std::string head = toLowerAscii(trimmed.substr(0, std::min<size_t>(trimmed.size(), 128)));
+  return head.starts_with("<!doctype html") || head.starts_with("<html") ||
+         head.find("<head") != std::string::npos || head.find("<title") != std::string::npos;
+}
+
+struct ParsedHttpBodyError {
+  std::string err_type;
+  std::string err_code;
+  std::string message;
+};
+
+// 解析响应体：优先抽取 JSON 错误字段；HTML 网关页仅提取标题摘要；纯文本按 UTF-8 码点边界安全截断
+ParsedHttpBodyError parseHttpErrorBody(int status_code, std::string_view body) {
+  ParsedHttpBodyError out;
+  const std::string fallback = "LLM request failed (HTTP " + std::to_string(status_code) + ")";
+  const std::string_view trimmed = trimAsciiSv(body);
+  if (trimmed.empty()) {
+    out.message = fallback;
+    return out;
+  }
+  if (trimmed.front() == '{') {
+    const auto parsed = nlohmann::json::parse(trimmed, nullptr, false);
+    if (parsed.is_object()) {
+      std::string extracted;
+      if (parsed.contains("error") && parsed["error"].is_object()) {
+        const auto& eo = parsed["error"];
+        if (eo.contains("type") && eo["type"].is_string()) out.err_type = eo["type"].get<std::string>();
+        if (eo.contains("code") && eo["code"].is_string()) out.err_code = eo["code"].get<std::string>();
+        if (eo.contains("message") && eo["message"].is_string()) extracted = eo["message"].get<std::string>();
+      } else if (parsed.contains("error") && parsed["error"].is_string()) {
+        extracted = parsed["error"].get<std::string>();
+      }
+      if (extracted.empty() && parsed.contains("message") && parsed["message"].is_string()) {
+        extracted = parsed["message"].get<std::string>();
+      }
+      if (extracted.empty() && parsed.contains("detail") && parsed["detail"].is_string()) {
+        extracted = parsed["detail"].get<std::string>();
+      }
+      if (!extracted.empty()) {
+        out.message = (extracted.size() > 600) ? (utf::capUtf8Prefix(extracted, 600) + "...") : std::move(extracted);
+        return out;
+      }
+    }
+  }
+  if (looksLikeHtmlBody(trimmed)) {
+    const std::string title = extractHtmlTitle(trimmed);
+    out.message = title.empty() ? fallback : (fallback + ": " + title);
+    return out;
+  }
+  const std::string preview = (trimmed.size() > 400)
+                                  ? (utf::capUtf8Prefix(trimmed, 400) + "...")
+                                  : std::string(trimmed);
+  out.message = fallback + ": " + preview;
+  return out;
+}
+
+}  // namespace
+
 Error classifyHttpError(int status_code, std::string_view body, std::string_view retry_after_hdr) {
-  std::string preview(body.substr(0, std::min<size_t>(body.size(), 400)));
+  const auto parsed = parseHttpErrorBody(status_code, body);
+  const std::string detail = parsed.err_type + " " + parsed.err_code + " " + parsed.message;
   const auto server_retry_ms = parseRetryAfterMs(retry_after_hdr);
-  if (status_code == 401 || status_code == 403) {
-    return Error::make(ErrorDomain::Credential, "INVALID_CREDENTIAL",
-                       "Provider rejected API key (HTTP " + std::to_string(status_code) + "): " + preview, false);
+
+  if (status_code == 401 || status_code == 403 ||
+      parsed.err_type == "authentication_error" || parsed.err_type == "permission_error") {
+    return Error::make(ErrorDomain::Credential, "AUTH", parsed.message, false);
   }
-  if (status_code == 402 || preview.find("insufficient_quota") != std::string::npos ||
-      preview.find("quota") != std::string::npos) {
-    return Error::make(ErrorDomain::Llm, "QUOTA",
-                       "Quota exceeded (HTTP " + std::to_string(status_code) + "): " + preview, true, server_retry_ms);
+  if (status_code == 402 || isQuotaExceededDetail(detail)) {
+    return Error::make(ErrorDomain::Llm, "QUOTA", parsed.message, false, server_retry_ms);
   }
-  if (status_code == 429) {
-    return Error::make(ErrorDomain::Llm, "RATE_LIMIT",
-                       "Rate limited by provider (HTTP 429): " + preview, true,
-                       server_retry_ms.value_or(1500));
+  if (status_code == 429 || parsed.err_type == "rate_limit_error" || parsed.err_code == "rate_limit_exceeded") {
+    return Error::make(ErrorDomain::Llm, "RATE_LIMIT", parsed.message, true, server_retry_ms);
+  }
+  if (isContextWindowExceededDetail(detail)) {
+    return Error::make(ErrorDomain::Llm, "CONTEXT_WINDOW_EXCEEDED", parsed.message, false);
+  }
+  if (status_code == 400 || status_code == 413 || parsed.err_type == "invalid_request_error") {
+    return Error::make(ErrorDomain::Llm, "INVALID_REQUEST", parsed.message, false);
   }
   if (status_code == 408 || status_code == 504) {
-    return Error::make(ErrorDomain::Llm, "TIMEOUT",
-                       "Provider timed out (HTTP " + std::to_string(status_code) + "): " + preview, true, server_retry_ms);
+    return Error::make(ErrorDomain::Llm, "TIMEOUT", parsed.message, true, server_retry_ms);
   }
-  if (status_code == 500 || status_code == 502 || status_code == 503 || status_code == 529) {
-    return Error::make(ErrorDomain::Llm, "SERVER",
-                       "Provider temporarily unavailable (HTTP " + std::to_string(status_code) + "): " + preview,
-                       true, server_retry_ms);
+  if (status_code >= 500 || parsed.err_type == "api_error" || parsed.err_type == "overloaded_error") {
+    return Error::make(ErrorDomain::Llm, "SERVER", parsed.message, true, server_retry_ms);
   }
-  if (status_code == 413 ||
-      preview.find("context_length") != std::string::npos ||
-      preview.find("maximum context length") != std::string::npos ||
-      preview.find("context window") != std::string::npos ||
-      preview.find("prompt is too long") != std::string::npos) {
-    return Error::make(ErrorDomain::Llm, "CONTEXT_LENGTH_EXCEEDED",
-                       "Prompt exceeded model context window: " + preview, false);
+  return Error::make(ErrorDomain::Llm, "HTTP_" + std::to_string(status_code), parsed.message, false);
+}
+
+Error normalizeTransportError(Error err) {
+  if (err.domain == ErrorDomain::Cancelled) return err;
+  const std::string low_code = toLowerAscii(err.code);
+  if (low_code.find("timeout") != std::string::npos) {
+    err.domain = ErrorDomain::Llm;
+    err.code = "TIMEOUT";
+    err.retryable = true;
+    return err;
   }
-  return Error::make(ErrorDomain::Llm, "HTTP_" + std::to_string(status_code),
-                     "LLM request failed (HTTP " + std::to_string(status_code) + "): " + preview, false);
+  if (err.domain == ErrorDomain::Network) {
+    err.domain = ErrorDomain::Llm;
+    err.code = "TRANSPORT";
+    err.retryable = true;
+    return err;
+  }
+  return err;
+}
+
+Error classifySseStreamErrorImpl(std::string_view raw_code, std::string msg) {
+  const std::string detail = std::string(raw_code) + " " + msg;
+  if (raw_code == "authentication_error" || raw_code == "permission_error" ||
+      raw_code == "UNAUTHENTICATED" || raw_code == "PERMISSION_DENIED") {
+    return Error::make(ErrorDomain::Credential, "AUTH", std::move(msg), false);
+  }
+  if (isQuotaExceededDetail(detail)) {
+    return Error::make(ErrorDomain::Llm, "QUOTA", std::move(msg), false);
+  }
+  if (raw_code == "rate_limit_error" || raw_code == "rate_limit_exceeded" ||
+      raw_code == "RESOURCE_EXHAUSTED") {
+    return Error::make(ErrorDomain::Llm, "RATE_LIMIT", std::move(msg), true);
+  }
+  if (isContextWindowExceededDetail(detail)) {
+    return Error::make(ErrorDomain::Llm, "CONTEXT_WINDOW_EXCEEDED", std::move(msg), false);
+  }
+  if (raw_code == "invalid_request_error" || raw_code == "INVALID_ARGUMENT") {
+    return Error::make(ErrorDomain::Llm, "INVALID_REQUEST", std::move(msg), false);
+  }
+  if (raw_code == "overloaded_error" || raw_code == "api_error" ||
+      raw_code == "server_error" || raw_code == "internal_error" ||
+      raw_code == "UNAVAILABLE" || raw_code == "INTERNAL") {
+    return Error::make(ErrorDomain::Llm, "SERVER", std::move(msg), true);
+  }
+  std::string code = raw_code.empty() ? std::string{"SSE_STREAM_ERROR"} : std::string(raw_code);
+  return Error::make(ErrorDomain::Llm, std::move(code), std::move(msg), false);
 }
 
 int64_t applySymmetricJitter(int64_t delay_ms, double jitter_ratio) {
@@ -352,4 +541,9 @@ bool sleepInterruptible(int64_t total_ms, std::stop_token stop) {
 }
 
 }  // namespace detail
+
+Error classifySseStreamError(std::string_view raw_code, std::string msg) {
+  return detail::classifySseStreamErrorImpl(raw_code, std::move(msg));
+}
+
 }  // namespace dsh::llm

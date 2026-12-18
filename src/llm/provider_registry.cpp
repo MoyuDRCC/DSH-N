@@ -521,7 +521,7 @@ public:
       if (sse_error.has_value()) {
         attempt_err = *sse_error;
       } else if (!meta) {
-        attempt_err = meta.error();
+        attempt_err = detail::normalizeTransportError(meta.error());
       } else if (meta.value().status_code >= 200 && meta.value().status_code < 300) {
         sse.finish();
         const bool stream_completed = is_messages_proto
@@ -584,6 +584,11 @@ public:
         }
         attempt_err = detail::classifyHttpError(
             meta.value().status_code, error_body, meta.value().headerValue("retry-after"));
+      }
+
+      // 官方账号认证路径的额度耗尽归类为 ACCOUNT_QUOTA，对齐原版账号计费提示链路
+      if (attempt_err.has_value() && used_account_token && attempt_err->code == "QUOTA") {
+        attempt_err->code = "ACCOUNT_QUOTA";
       }
 
       DSH_LOG_WARN("llm", "Provider=" + profile_.provider_id + " model=" + effective_req.selection.model +

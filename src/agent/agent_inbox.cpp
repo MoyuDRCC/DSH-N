@@ -243,4 +243,23 @@ std::optional<compat::SessionEvent> AgentInbox::replaceById(std::string_view mes
   return tryReplace(next_step_, "next-step");
 }
 
+std::vector<compat::SessionEvent> AgentInbox::steerById(std::string_view message_id, int64_t now_ms) {
+  std::vector<compat::SessionEvent> out;
+  for (size_t i = 0; i < next_turn_.size(); ++i) {
+    if (next_turn_[i].id == message_id) {
+      llm::Message msg = std::move(next_turn_[i]);
+      next_turn_.erase(next_turn_.begin() + static_cast<std::ptrdiff_t>(i));
+      msg.role = llm::Message::Role::User;
+      msg.source = nlohmann::json{{"kind", "steering"}};
+      const nlohmann::json serialized = llm::messageToJson(msg);
+      const size_t insert_idx = next_step_.size();
+      next_step_.push_back(std::move(msg));
+      out.push_back(makeSpliceEvent("next-turn", i, 1, nlohmann::json::array(), /*canceled=*/true, now_ms));
+      out.push_back(makeSpliceEvent("next-step", insert_idx, 0, nlohmann::json::array({serialized}), false, now_ms));
+      return out;
+    }
+  }
+  return out;
+}
+
 }  // namespace dsh::agent

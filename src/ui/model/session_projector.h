@@ -241,9 +241,38 @@ private:
   std::unordered_map<std::string, int> feedback_by_msg_id_;
   std::unordered_map<std::string, int> msg_id_to_turn_;
 
+  // 对齐原版 session-controller/continuation.ts：常数空间追踪末轮是否具备原地续跑资格
+  struct ContinuationTracker {
+    bool admitted = false;
+    bool failed_attempt = false;
+    uint64_t ending_seq = 0;
+
+    void onTurnStart() noexcept {
+      admitted = false;
+      failed_attempt = false;
+      ending_seq = 0;
+    }
+    void onStepOrAssistantMessage() noexcept { failed_attempt = false; }
+    void onUserMessage(bool is_append, std::string_view src_kind, bool has_content) noexcept {
+      if (!admitted && is_append &&
+          ((src_kind == "user" && has_content) || (src_kind == "retry" && !has_content))) {
+        admitted = true;
+      }
+    }
+    void onAssistantAttempt() noexcept { failed_attempt = true; }
+    void onTurnEnd(uint64_t seq, std::string_view reason_kind, std::string_view err_code) noexcept {
+      const bool ok =
+          (reason_kind == "error" && isContinuableFailureCode(err_code) && admitted && failed_attempt);
+      admitted = false;
+      failed_attempt = false;
+      ending_seq = ok ? seq : 0;
+    }
+  };
+
   OpenStepState open_step_;
   StepUsageRecord last_step_usage_;
   PendingAttemptState pending_attempt_;
+  ContinuationTracker continuation_;
   SessionStatsSummary stats_;
 
   uint64_t event_local_id_ = 1;

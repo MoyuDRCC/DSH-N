@@ -640,7 +640,13 @@ void renderComposerMentionEditor(const std::shared_ptr<AppController>& ctrl,
         }
       }
       if (extra_keydown && extra_keydown(e)) return true;
-      if (e.vk == el::Key::kEnter && !e.shift && !e.alt) {
+      if (e.vk == el::Key::kEnter) {
+        // 对齐原版 keymap.ts：Alt+Enter 与 Ctrl+Shift+Enter 不换行也不提交，纯 Shift+Enter 保留原生换行
+        if (e.alt || (e.shift && e.ctrl)) {
+          e.stop();
+          return true;
+        }
+        if (e.shift) return false;
         if (e.repeat) {
           e.stop();
           return true;

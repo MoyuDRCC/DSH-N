@@ -37,146 +37,9 @@
 
 namespace dsh::ui {
 
-void AppController::regenerateLastResponse() {
-  if (update_install_locked_ || isAgentRunning()) return;
-  std::wstring last_prompt;
-  int last_turn = 0;
-  for (auto it = active_items_.rbegin(); it != active_items_.rend(); ++it) {
-    if (it->kind == ChatDisplayItem::Kind::User && !it->body.empty()) {
-      last_prompt = it->body;
-      last_turn = it->turn;
-      break;
-    }
-  }
-  if (last_prompt.empty()) return;
-
-  // 单轮会话直接新建干净同工作区会话重发，避免在旧回答后重复堆叠同一问题且不干扰用户当前输入草稿
-  if (last_turn <= 1 || active_session_id_.empty() || active_log_path_.empty()) {
-    const std::string cur_ws = utf::wideToUtf8(active_workspace_w_);
-    createNewSessionInWorkspace(cur_ws);
-    dispatchPromptTurn(utf::wideToUtf8(last_prompt), {}, false);
-    return;
-  }
-
-  // 多轮会话精确截取最后一轮 turn/start 之前的全部历史事件创建分支，再重发最后一轮提问（走 pool_ 不被运行中会话阻塞）
-  bool expected_fork = false;
-  if (!fork_in_flight_->compare_exchange_strong(expected_fork, true, std::memory_order_acq_rel)) return;
-  auto in_flight_guard = std::shared_ptr<void>(nullptr, [flag = fork_in_flight_](void*) {
-    flag->store(false, std::memory_order_release);
-  });
-
-  std::string src_cwd;
-  for (const auto& r : sessions_) {
-    if (r.id == active_session_id_) {
-      src_cwd = r.cwd;
-      break;
-    }
-  }
-  ForkSessionDiskRequest req;
-  req.parent_id = active_session_id_;
-  req.src_log_path = active_log_path_;
-  req.base_title = active_session_title_;
-  req.cut_mode = ForkCutMode::BeforeLastTurn;
-  req.taken_titles = collectTakenSessionTitles();
-
-  const uint64_t origin_nav_seq = navigation_intent_seq_;
-  const MainPage origin_page = active_page_;
-  auto self = shared_from_this();
-  pool_.post([self,
-              req = std::move(req),
-              cwd_utf8 = std::move(src_cwd),
-              last_prompt = std::move(last_prompt),
-              origin_nav_seq,
-              origin_page,
-              in_flight_guard = std::move(in_flight_guard)]() mutable {
-    req.english = self->liveProjectionPrefs().english;
-    self->syncLiveParentBeforeFork(req);
-    auto res = createForkedSessionOnDisk(*self->session_store_, req);
-    if (!res) {
-      if (res.error().code == "SINGLE_TURN_SESSION") {
-        self->postUi([self, cwd_utf8, last_prompt = std::move(last_prompt),
-                      origin_nav_seq, origin_page,
-                      in_flight_guard = std::move(in_flight_guard)]() mutable {
-          in_flight_guard.reset();
-          // 后台读盘期间若用户已切换会话或离开聊天页，不再抢占焦点新建会话并重发
-          if (self->navigation_intent_seq_ != origin_nav_seq || self->active_page_ != origin_page) {
-            return;
-          }
-          self->createNewSessionInWorkspace(cwd_utf8);
-          self->dispatchPromptTurn(utf::wideToUtf8(last_prompt), {}, false);
-        }, el::PostScope::Recompose);
-        return;
-      }
-      self->postUi([self, msg = utf::utf8ToWide(res.error().message),
-                    in_flight_guard = std::move(in_flight_guard)]() mutable {
-        in_flight_guard.reset();
-        self->showSidebarToast(msg, ToastTone::Warning);
-      }, el::PostScope::Recompose);
-      return;
-    }
-    self->syncForkedSessionSummary(res.value().row);
-    self->postUi([self, parent_id = std::move(req.parent_id), forked = std::move(res.value()),
-                  last_prompt = std::move(last_prompt),
-                  origin_nav_seq,
-                  origin_page,
-                  in_flight_guard = std::move(in_flight_guard)]() mutable {
-      in_flight_guard.reset();
-      const std::string forked_id = forked.row.id;
-      const std::string forked_cwd = forked.row.cwd;
-      const std::wstring forked_title = forked.row.title;
-      const std::filesystem::path forked_log_path = forked.row.log_path;
-      const std::string forked_origin = forked.row.origin;
-      const std::string forked_preset = forked.row.agent_preset;
-      self->upsertSessionRow(std::move(forked.row), true);
-      self->attachSessionToWorkspace(forked_id, forked_cwd, parent_id);
-      self->placeForkedSessionInManualOrders(forked_id, parent_id);
-      self->rebuildWorkspaceGroups(self->known_workspaces_);
-      // 写盘期间若用户已切换会话或离开聊天页，不再强行抢切视图与重发提问
-      if (self->navigation_intent_seq_ != origin_nav_seq || self->active_page_ != origin_page) {
-        const std::wstring tip =
-            self->isEnglish()
-                ? (L"Branched conversation created: " + forked_title)
-                : (L"已创建分支会话「" + forked_title + L"」");
-        self->showSidebarToast(tip, ToastTone::Success);
-        return;
-      }
-
-      self->cacheCurrentSessionTailSnapshot();
-      self->saveCurrentSessionDraft();
-      ++self->navigation_intent_seq_;
-      self->active_page_ = MainPage::Chat;
-      self->conversation_tab_ = ConversationTab::Chat;
-      self->loading_older_turns_ = false;
-      self->scheduleIdleSessionRelease(self->active_session_id_);
-      self->active_session_id_ = forked_id;
-      self->active_log_path_ = forked_log_path;
-      self->active_session_title_ = forked_title;
-      self->active_session_origin_ = forked_origin;
-      self->active_session_recorded_preset_ =
-          forked_preset.empty() ? std::nullopt : std::optional<std::string>(forked_preset);
-      self->active_session_preset_id_ = forked_preset;
-      self->active_session_index_.reset();
-      self->restoreSessionDraft(forked_id);
-      self->active_subagent_lineage_ = SubagentLineageView{};
-      self->user_collapsed_overrides_.clear();
-      ++self->session_switch_seq_;
-      if (!forked_cwd.empty()) {
-        self->active_workspace_w_ = utf::utf8ToWide(forked_cwd);
-      }
-      self->resolveActiveWorld();
-      self->publishHostEvent("active_session_changed", self->buildActiveSessionJson());
-      self->syncCuaPipWindow();
-      self->dock_state_.switchSession(self->active_session_id_, self->active_workspace_w_);
-      self->staged_preset_id_.reset();
-      self->staged_preset_introduce_ = false;
-      self->staged_team_mode_.reset();
-      self->pending_team_disable_session_id_.reset();
-      if (!self->isPlanModeAllowed()) self->plan_mode_ = false;
-      self->rebuildDisplayItemsFromEvents(forked.seed_events);
-
-      self->dispatchPromptTurn(utf::wideToUtf8(last_prompt), {}, false);
-    }, el::PostScope::Recompose);
-  });
+void AppController::dispatchContinuationTurn() {
+  if (!canRetryLastTurn()) return;
+  dispatchPromptTurn({}, {}, false, std::nullopt, /*is_continuation=*/true);
 }
 
 void AppController::setItemFeedback(uint64_t stable_id,
@@ -834,10 +697,14 @@ void AppController::dismissActiveSendErrorNotice() {
 void AppController::dispatchPromptTurn(std::string prompt,
                                        std::vector<std::wstring> attached_paths,
                                        bool use_complementary,
-                                       std::optional<std::string> seed_goal_objective) {
+                                       std::optional<std::string> seed_goal_objective,
+                                       bool is_continuation) {
   if (update_install_locked_) {
     showSidebarToast(std::wstring(tr(L"正在准备重启安装更新…", L"Preparing to restart for update…")),
                      ToastTone::Warning);
+    return;
+  }
+  if (is_continuation && (active_session_id_.empty() || active_log_path_.empty() || isAgentRunning())) {
     return;
   }
   send_error_notices_.erase(active_session_id_);
@@ -847,21 +714,14 @@ void AppController::dispatchPromptTurn(std::string prompt,
   const bool prefer_steer = (config_.busy_enter_behavior == "steer");
   const bool actual_steer = use_complementary ? !prefer_steer : prefer_steer;
   const auto busy_target = actual_steer ? agent::InboxTarget::Steering : agent::InboxTarget::NextTurn;
-  if (!seed_goal_objective.has_value() &&
+  if (!is_continuation && !seed_goal_objective.has_value() &&
       tryEnqueueRunningTurn(user_visible_prompt, busy_target, attached_paths)) {
-    showSidebarToast(
-        actual_steer
-            ? std::wstring(tr(L"已插话发送，将在当前步骤完成后注入",
-                              L"Sent as steer; will inject after current step"))
-            : std::wstring(tr(L"已加入排队队列，将在本轮结束后发送",
-                              L"Queued; will send after current turn")),
-        ToastTone::Neutral);
     notifyUiChanged();
     return;
   }
 
   // 空闲态且 QueueDock 仍有停止后保留的排队消息时，优先按 FIFO 启动首条非 steering 排队项，避免隐藏插话项被误升格为主轮次
-  if (!seed_goal_objective.has_value() && !queued_prompts_.empty()) {
+  if (!is_continuation && !seed_goal_objective.has_value() && !queued_prompts_.empty()) {
     QueuedPromptItem appended;
     appended.text = utf::utf8ToWide(user_visible_prompt);
     appended.steering = false;
@@ -986,8 +846,11 @@ void AppController::dispatchPromptTurn(std::string prompt,
   viewport_stream_epoch_ = 0;
   viewport_synced_text_bytes_ = 0;
   viewport_synced_reasoning_bytes_ = 0;
-  foldPreviousTurnsForNextInput();
-  // 在插入本轮乐观用户气泡前冻结历史前缀快照（Turns 1..N-1），续跑期间仅增量投影本轮尾部事件
+  // 原地续跑属于当前轮次上下文的延续（原版 groupTree: 'input'），不折叠上一轮过程
+  if (!is_continuation) {
+    foldPreviousTurnsForNextInput();
+  }
+  // 在插入本轮乐观节点前冻结历史前缀快照（Turns 1..N-1），续跑期间仅增量投影本轮尾部事件
   captureLiveTurnPrefixSnapshot();
   const bool detached_middle_window = hasLaterTurns();
   if (detached_middle_window) {
@@ -997,41 +860,53 @@ void AppController::dispatchPromptTurn(std::string prompt,
   }
   loading_older_turns_ = false;
   active_turn_start_ms_ = prompt_ms;
-  applied_projection_epoch_ = nextProjectionEpoch();  // 推进已应用代次，严格丢弃此前在途的旧扫描，防止覆盖乐观用户气泡
+  applied_projection_epoch_ = nextProjectionEpoch();  // 推进已应用代次，严格丢弃此前在途的旧扫描，防止覆盖乐观节点
   ++user_submit_seq_;
 
   const int next_turn_num = active_turn_nav_.empty()
                                 ? (active_turn_count_ + 1)
                                 : (std::max(active_turn_count_, active_turn_nav_.back().turn) + 1);
-  ChatDisplayItem user_item;
-  user_item.stable_id = static_cast<uint64_t>(prompt_ms);
-  user_item.turn = next_turn_num;
-  user_item.kind = ChatDisplayItem::Kind::User;
-  user_item.title = std::wstring(tr(L"用户", L"User"));
-  user_item.body = utf::utf8ToWide(user_visible_prompt);
-  user_item.collapsed = false;
-  for (const auto& p : attached_paths) {
-    UserAttachmentItem ua;
-    const std::filesystem::path fp(p);
-    ua.type = isSupportedVisionImagePath(p) ? UserAttachmentItem::Type::Image : UserAttachmentItem::Type::File;
-    ua.file_name = fp.filename().wstring();
-    std::error_code ec;
-    const auto sz = std::filesystem::file_size(fp, ec);
-    if (!ec) ua.bytes = static_cast<int64_t>(sz);
-    user_item.attachments.push_back(std::move(ua));
-  }
-  const size_t new_anchor_idx = active_items_.size();
-  active_items_.push_back(std::move(user_item));
+  if (is_continuation) {
+    // 乐观渲染轻量「已请求继续生成」回执，不创建空白用户气泡与大纲条目
+    ChatDisplayItem trig;
+    trig.stable_id = static_cast<uint64_t>(prompt_ms);
+    trig.turn = next_turn_num;
+    trig.kind = ChatDisplayItem::Kind::TurnTrigger;
+    trig.tool_name = L"retry";
+    trig.title = std::wstring(tr(L"继续生成", L"Continuation"));
+    trig.collapsed = false;
+    active_items_.push_back(std::move(trig));
+  } else {
+    ChatDisplayItem user_item;
+    user_item.stable_id = static_cast<uint64_t>(prompt_ms);
+    user_item.turn = next_turn_num;
+    user_item.kind = ChatDisplayItem::Kind::User;
+    user_item.title = std::wstring(tr(L"用户", L"User"));
+    user_item.body = utf::utf8ToWide(user_visible_prompt);
+    user_item.collapsed = false;
+    for (const auto& p : attached_paths) {
+      UserAttachmentItem ua;
+      const std::filesystem::path fp(p);
+      ua.type = isSupportedVisionImagePath(p) ? UserAttachmentItem::Type::Image : UserAttachmentItem::Type::File;
+      ua.file_name = fp.filename().wstring();
+      std::error_code ec;
+      const auto sz = std::filesystem::file_size(fp, ec);
+      if (!ec) ua.bytes = static_cast<int64_t>(sz);
+      user_item.attachments.push_back(std::move(ua));
+    }
+    const size_t new_anchor_idx = active_items_.size();
+    active_items_.push_back(std::move(user_item));
 
-  TurnNavItem optimistic_nav;
-  optimistic_nav.turn = next_turn_num;
-  optimistic_nav.prompt = utf::utf8ToWide(collapsePreviewUtf8(user_visible_prompt, 50));
-  optimistic_nav.anchor_item_index = new_anchor_idx;
-  optimistic_nav.loaded = true;
-  active_turn_nav_.push_back(std::move(optimistic_nav));
-  if (detached_middle_window) {
-    active_loaded_from_turn_ = next_turn_num;
-    active_unloaded_turn_count_ = static_cast<int>(active_turn_nav_.size()) - 1;
+    TurnNavItem optimistic_nav;
+    optimistic_nav.turn = next_turn_num;
+    optimistic_nav.prompt = utf::utf8ToWide(collapsePreviewUtf8(user_visible_prompt, 50));
+    optimistic_nav.anchor_item_index = new_anchor_idx;
+    optimistic_nav.loaded = true;
+    active_turn_nav_.push_back(std::move(optimistic_nav));
+    if (detached_middle_window) {
+      active_loaded_from_turn_ = next_turn_num;
+      active_unloaded_turn_count_ = static_cast<int>(active_turn_nav_.size()) - 1;
+    }
   }
   ++chat_view_generation_;
 
@@ -1096,7 +971,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
        ref_sessions = std::move(ref_sessions), target_log_path, cwd_utf8, cfg, plan, preset,
        effective_perm, origin_staged_perm, has_pending_perm_override, has_pending_model_override,
        init_team_override, seed_goal_objective = std::move(seed_goal_objective),
-       is_new_draft, prompt_ms]() {
+       is_new_draft, is_continuation, prompt_ms]() {
     const auto t_start = std::chrono::steady_clock::now();
 
     agent::AgentOptions opts;
@@ -1422,7 +1297,11 @@ void AppController::dispatchPromptTurn(std::string prompt,
     }
 
     if (!stop_before_start) {
-      loop->enqueueMessage(effective_prompt, agent::InboxTarget::NextTurn, std::move(user_att_blocks));
+      if (is_continuation) {
+        loop->enqueueMessageWithSource({}, {{"kind", "retry"}}, agent::InboxTarget::NextTurn);
+      } else {
+        loop->enqueueMessage(effective_prompt, agent::InboxTarget::NextTurn, std::move(user_att_blocks));
+      }
     }
     while (true) {
       std::vector<SessionRunState::PreAttachInboxItem> pre_items;
@@ -1568,14 +1447,16 @@ void AppController::dispatchPromptTurn(std::string prompt,
     std::wstring error_title;
     std::wstring error_detail;
     bool quota_hit = false;
+    bool quota_is_account = false;
     std::wstring quota_detail;
     if (!run_res) {
       final_banner = utf::utf8ToWide((en_ui ? "Error [" : "错误 [") + run_res.error().code + "]: " +
                                      run_res.error().message);
       error_title = utf::utf8ToWide((en_ui ? "Send failed [" : "发送失败 [") + run_res.error().code + "]");
       error_detail = utf::utf8ToWide(run_res.error().message);
-      if (run_res.error().code == "QUOTA") {
+      if (run_res.error().code == "QUOTA" || run_res.error().code == "ACCOUNT_QUOTA") {
         quota_hit = true;
+        quota_is_account = (run_res.error().code == "ACCOUNT_QUOTA");
         quota_detail = utf::utf8ToWide(run_res.error().message);
       }
     }
@@ -1595,7 +1476,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
     bool has_visible_error_item = false;
     if (turn_failed && user_msg_admitted) {
       for (auto it = final_projected.items.rbegin(); it != final_projected.items.rend(); ++it) {
-        if (it->kind == ChatDisplayItem::Kind::User) break;
+        if (it->kind == ChatDisplayItem::Kind::User || it->kind == ChatDisplayItem::Kind::TurnTrigger) break;
         if (it->kind == ChatDisplayItem::Kind::TurnError) {
           has_visible_error_item = true;
           break;
@@ -1609,7 +1490,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
                   final_admitted_ids = std::move(final_admitted_ids), final_banner,
                   error_title = std::move(error_title), error_detail = std::move(error_detail),
                   stats, turn_failed, turn_cancelled, has_visible_error_item,
-                  user_msg_admitted, quota_hit, quota_detail = std::move(quota_detail)]() mutable {
+                  user_msg_admitted, quota_hit, quota_is_account, quota_detail = std::move(quota_detail)]() mutable {
       {
         std::scoped_lock rlk(run->mu);
         run->tail_holding = false;
@@ -1633,7 +1514,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
       self->updateSidebarPendingInteractionBadges();
 
       if (quota_hit) {
-        const bool acct = self->providers_ && self->providers_->routeUsesAccountBilling(turn_provider);
+        const bool acct = quota_is_account || (self->providers_ && self->providers_->routeUsesAccountBilling(turn_provider));
         self->quota_notice_ = {true, false, acct, std::move(quota_detail)};
       } else if (!turn_failed && self->active_session_id_ == sid) {
         self->quota_notice_.visible = false;

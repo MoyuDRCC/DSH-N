@@ -135,6 +135,35 @@ void accumulateTurnRouteUsage(TurnUsageBreakdown& ub,
 
 }  // namespace
 
+bool isContinuableFailureCode(std::string_view code) noexcept {
+  return code == "RATE_LIMIT" || code == "SERVER" || code == "TIMEOUT" ||
+         code == "TRANSPORT" || code == "EMPTY_RESPONSE" ||
+         code == "STREAM_CLOSED" || code == "INVALID_TOOL_ARGUMENTS";
+}
+
+std::wstring formatFailureMessage(std::string_view code, std::string_view raw_message, bool english) {
+  if (code == "ACCOUNT_SIGNED_OUT") {
+    return english ? L"Stopped because you signed out of DeepSeek."
+                   : L"任务已因退出 DeepSeek 登录而停止。";
+  }
+  if (code == "INTERRUPTED") {
+    return english ? L"The DSH process exited before this turn finished."
+                   : L"DSH 进程在本轮完成前退出（例如被强制结束、崩溃或关闭超时），重新启动后本轮已中止。未完成的工具调用结果未知。";
+  }
+  if (code == "ACCOUNT_SIGN_IN_REQUIRED") {
+    return english ? L"Sign in to DeepSeek and make sure the endpoint supports account authentication."
+                   : L"请先登录 DeepSeek，并确认请求地址支持账号认证。";
+  }
+  if (code == "QUOTA" || code == "ACCOUNT_QUOTA") {
+    return english ? L"Quota exceeded for this request" : L"当前请求的额度已用尽";
+  }
+  // 脱敏 AUTH 原始错误，防止服务端回显 API 密钥或令牌片段（对齐原版 displayFailure）
+  if (code == "AUTH") {
+    return english ? L"Invalid API key" : L"API 密钥无效";
+  }
+  return utf::utf8ToWide(raw_message);
+}
+
 void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev) {
   const bool en = opts_.english;
   const nlohmann::json& msg_json = (ev.data.contains("message") && ev.data["message"].is_object())
@@ -142,6 +171,9 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
                                        : ev.data;
   const llm::Message msg = llm::messageFromJson(msg_json);
   std::string src_kind = safeJsonStr(msg.source, "kind", "user");
+  const bool is_append_surface = !std::holds_alternative<compat::SurfaceReplace>(ev.surface_op) &&
+                                 !(std::holds_alternative<bool>(ev.surface_op) && !std::get<bool>(ev.surface_op));
+  continuation_.onUserMessage(is_append_surface, src_kind, !msg.content.empty());
 
   std::string full_text;
   std::vector<UserAttachmentItem> atts;
@@ -462,6 +494,7 @@ void SessionViewProjector::handleAssistantEvent(const compat::SessionEvent& ev) 
   }
 
   if (!is_msg) {
+    continuation_.onAssistantAttempt();
     if (ev.data.contains("stream")) {
       if (open_step_.active && open_step_.turn == turn_num && open_step_.step == step_num &&
           open_step_.first_token_ms < 0) {
@@ -477,6 +510,7 @@ void SessionViewProjector::handleAssistantEvent(const compat::SessionEvent& ev) 
   }
 
   // 正式 assistant/message 落盘，清空未结算 attempt 缓存并标记本步重试已成功完成
+  continuation_.onStepOrAssistantMessage();
   last_event_was_steering_ = false;
   {
     const uint64_t step_key = (static_cast<uint64_t>(std::max(0, turn_num)) << 32) |
@@ -959,9 +993,12 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
   tf.closed = true;
   tf.end_ms = std::max(tf.end_ms, ev.time_ms);
 
+  std::string turn_end_kind;
+  std::string turn_end_err_code;
   if (ev.data.is_object() && ev.data.contains("reason") && ev.data["reason"].is_object()) {
     const auto& rsn = ev.data["reason"];
     const std::string rkind = safeJsonStr(rsn, "kind");
+    turn_end_kind = rkind;
     if (rkind == "error") {
       tf.failed = true;
       turns_[t].has_post_prose_block = true;
@@ -973,11 +1010,18 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
       err.kind = ChatDisplayItem::Kind::TurnError;
       err.is_error = true;
       err.collapsed = false;
+      std::string raw_code;
+      std::string raw_msg = "Turn failed";
       if (rsn.contains("error") && rsn["error"].is_object()) {
-        err.error_code = utf::utf8ToWide(safeJsonStr(rsn["error"], "code"));
-        err.body = utf::utf8ToWide(safeJsonStr(rsn["error"], "message", "Turn failed"));
+        raw_code = safeJsonStr(rsn["error"], "code");
+        raw_msg = safeJsonStr(rsn["error"], "message", "Turn failed");
       }
-      err.title = en ? L"Turn error" : L"执行出错";
+      turn_end_err_code = raw_code;
+      err.error_code = utf::utf8ToWide(raw_code);
+      err.body = formatFailureMessage(raw_code, raw_msg, en);
+      const bool is_stopped = (raw_code == "ACCOUNT_SIGNED_OUT" || raw_code == "INTERRUPTED");
+      err.title = is_stopped ? (en ? L"Task stopped" : L"任务已停止")
+                             : (en ? L"Turn failed" : L"本轮运行失败");
       raw_items_.push_back(std::move(err));
     } else if (rkind == "aborted") {
       tf.aborted = true;
@@ -994,7 +1038,7 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
         err.collapsed = false;
         err.error_code = L"ACCOUNT_SIGNED_OUT";
         err.title = en ? L"Task stopped" : L"任务已停止";
-        err.body = en ? L"Stopped because you signed out of DeepSeek." : L"由于退出 DeepSeek 账号登录，本轮生成已中止。";
+        err.body = formatFailureMessage("ACCOUNT_SIGNED_OUT", {}, en);
         raw_items_.push_back(std::move(err));
       }
     } else if (rkind == "interrupted") {
@@ -1011,13 +1055,14 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
       err.collapsed = false;
       err.error_code = L"INTERRUPTED";
       err.title = en ? L"Task stopped" : L"任务已停止";
-      err.body = en ? L"The process exited before this turn finished." : L"应用进程在本轮完成前退出，已恢复历史现场。";
+      err.body = formatFailureMessage("INTERRUPTED", {}, en);
       raw_items_.push_back(std::move(err));
     } else if (rkind == "max-tokens") {
       // max-tokens 仅在视觉上抑制操作栏常显，允许用户从该轮正文分支（对齐原版 TurnTailNodeView skipWarning）
       turns_[t].hit_max_tokens = true;
     }
   }
+  continuation_.onTurnEnd(ev.seq, turn_end_kind, turn_end_err_code);
 
   // 结算本轮尚未收到结果的悬挂工具调用及名下 PTC 子调用与未决重试状态
   if (tf.aborted || tf.failed) {

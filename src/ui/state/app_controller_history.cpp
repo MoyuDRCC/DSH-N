@@ -275,6 +275,7 @@ void AppController::cacheCurrentSessionTailSnapshot() {
   snap.context_breakdown = context_meter_.breakdown;
   snap.plugin_records = active_plugin_records_;
   snap.max_human_turn = active_max_human_turn_;
+  snap.continuable_error_seq = active_continuable_error_seq_;
   snap.feedback_by_msg_id = active_feedback_by_msg_id_;
   snap.compaction_shadows = active_compaction_shadows_;
   snap.turn_nav_items = active_turn_nav_;

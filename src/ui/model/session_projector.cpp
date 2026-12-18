@@ -459,6 +459,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       preset_commitment_ = compat::SessionPresetCommitment::Started;
     }
     in_turn_ = true;
+    continuation_.onTurnStart();
     cur_turn_ = (ev.data.is_object() && ev.data.contains("turn") && ev.data["turn"].is_number_integer())
                     ? ev.data["turn"].get<int>()
                     : (turn_count_ + 1);
@@ -507,6 +508,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     }
   } else if (ev.type == "step/start") {
     ++step_count_;
+    continuation_.onStepOrAssistantMessage();
     if (ev.data.is_object() && ev.data.contains("turn") && ev.data["turn"].is_number_integer()) {
       cur_turn_ = ev.data["turn"].get<int>();
     }
@@ -934,13 +936,14 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     const int attempt = static_cast<int>(safeJsonInt(ev.data, "retry", 1));
     const int max_r = static_cast<int>(safeJsonInt(ev.data, "maxRetries", 0));
     const int64_t delay_ms = safeJsonInt(ev.data, "delayMs", 0);
-    const bool is_inf = (safeJsonStr(ev.data, "mode") == "infinite") || (max_r <= 0);
+    const bool is_inf = (safeJsonStr(ev.data, "mode") == "always") || (max_r <= 0);
     std::string err_msg;
     std::string err_code;
     if (ev.data.contains("failure") && ev.data["failure"].is_object()) {
-      err_msg = safeJsonStr(ev.data["failure"], "message");
       err_code = safeJsonStr(ev.data["failure"], "code");
+      err_msg = safeJsonStr(ev.data["failure"], "message");
     }
+    const std::wstring formatted_err = formatFailureMessage(err_code, err_msg, en);
     const uint64_t step_key = (static_cast<uint64_t>(std::max(0, cur_turn_)) << 32) |
                               static_cast<uint64_t>(std::max(0, cur_step_));
     auto it = retry_to_item_idx_.find(rid);
@@ -953,7 +956,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       r.retry_event_ms = ev.time_ms;
       r.retry_state = ChatDisplayItem::RetryState::Scheduled;
       r.error_code = utf::utf8ToWide(err_code);
-      if (!err_msg.empty()) r.body = utf::utf8ToWide(err_msg);
+      if (!formatted_err.empty()) r.body = formatted_err;
       retry_step_to_idx_[step_key] = it->second;
     } else {
       ChatDisplayItem r;
@@ -969,7 +972,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       r.retry_event_ms = ev.time_ms;
       r.retry_state = ChatDisplayItem::RetryState::Scheduled;
       r.error_code = utf::utf8ToWide(err_code);
-      r.body = utf::utf8ToWide(err_msg);
+      r.body = formatted_err;
       r.collapsed = true;
       const size_t ridx = raw_items_.size();
       retry_to_item_idx_[rid] = ridx;
@@ -1590,6 +1593,7 @@ ProjectedSessionView SessionViewProjector::finish() {
                                      ? last_reported_context_tokens_
                                      : std::max<int64_t>(0, (est_sys_bytes + est_msg_bytes) / 4 + tools_tokens_est_);
   out.max_human_turn = max_human_turn_;
+  out.continuable_error_seq = continuation_.ending_seq;
   out.feedback_by_msg_id = std::move(feedback_by_msg_id_);
   if (!compactions_.empty()) {
     out.compaction_shadows.reserve(compactions_.size());

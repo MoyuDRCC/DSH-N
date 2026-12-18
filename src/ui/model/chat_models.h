@@ -446,8 +446,15 @@ struct ProjectedSessionView {
   std::vector<std::pair<std::string, nlohmann::json>> plugin_records;
   // 跨轮基线上下文（供区间精准解码与增量前插复用，保证折叠策略、点赞态与旧格式压缩统计与全量投影一致）
   int max_human_turn = 0;
+  uint64_t continuable_error_seq = 0;  // 末轮因可续跑瞬态错误结束时的 turn/end seq（对齐原版 conversationContinuation）
   std::unordered_map<std::string, int> feedback_by_msg_id;
   std::unordered_map<std::string, CompactionShadowSeed> compaction_shadows;
 };
+
+// 判断错误码是否属于原版允许手动原地续跑的 7 个瞬态失败码
+bool isContinuableFailureCode(std::string_view code) noexcept;
+
+// 对齐原版 displayFailure + failureMessage：统一处理 AUTH 脱敏与常见失败码本地化文案
+std::wstring formatFailureMessage(std::string_view code, std::string_view raw_message, bool english);
 
 }  // namespace dsh::ui

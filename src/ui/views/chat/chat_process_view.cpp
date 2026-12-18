@@ -2,6 +2,7 @@
 
 #include "base/time_utils.h"
 #include "ui/model/process_grouper.h"
+#include "ui/model/secret_text_masker.h"
 #include "ui/model/tool_card_projector.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/motion_primitives.h"
@@ -11,7 +12,9 @@
 #include "ui/widgets/view_common.h"
 
 #include <algorithm>
+#include <cwchar>
 #include <cwctype>
+#include <filesystem>
 #include <string>
 
 namespace dsh::ui {
@@ -675,9 +678,9 @@ void renderModelRetryItem(const std::shared_ptr<AppController>& ctrl,
     }
   }
 
-  const el::Color fg = is_failed ? pal.danger : (hot ? pal.text_secondary : pal.text_tertiary);
-  const el::TokenId txt_tok = is_failed ? el::Tk::kColorDanger
-                                        : (hot ? el::Tk::kColorTextSecondary : el::Tk::kColorTextPlaceholder);
+  // 对齐原版 MessageItem ModelRetry：失败态仅切换 WifiOff 图标，文字维持常规弱化色不整行标红
+  const el::Color fg = hot ? pal.text_secondary : pal.text_tertiary;
+  const el::TokenId txt_tok = hot ? el::Tk::kColorTextSecondary : el::Tk::kColorTextPlaceholder;
   const std::wstring max_s = (item.retry_infinite || item.retry_max <= 0) ? L"∞" : std::to_wstring(item.retry_max);
   const std::wstring attempt_tag = en ? (L" (" + std::to_wstring(item.retry_attempt) + L"/" + max_s + L")")
                                       : (L"（" + std::to_wstring(item.retry_attempt) + L"/" + max_s + L"）");
@@ -686,11 +689,11 @@ void renderModelRetryItem(const std::shared_ptr<AppController>& ctrl,
   if (is_active_retry) {
     base_lbl = (en ? L"Retrying model request" : L"正在重试模型请求") + attempt_tag;
   } else if (is_cancelled) {
-    base_lbl = (en ? L"Model retry cancelled" : L"模型请求重试已取消") + attempt_tag;
-  } else if (is_failed) {
-    base_lbl = (en ? L"Model retry failed" : L"模型请求重试失败") + attempt_tag;
-  } else {
+    base_lbl = (en ? L"Model request retry cancelled" : L"模型请求重试已取消") + attempt_tag;
+  } else if (is_started || is_failed) {
     base_lbl = (en ? L"Retried model request" : L"已重试模型请求") + attempt_tag;
+  } else {
+    base_lbl = (en ? L"Scheduled model request retry" : L"等待重试模型请求") + attempt_tag;
   }
 
   const int64_t sec_ms = counting ? rem_ms : item.retry_delay_ms;
@@ -710,8 +713,8 @@ void renderModelRetryItem(const std::shared_ptr<AppController>& ctrl,
         [&]() {
           const float ic_sz = 14.f + delta;
           const DshIcon lead_ic = (item.error_code == L"EMPTY_RESPONSE")
-                                      ? DshIcon::InfoCircle
-                                      : DshIcon::GlobeBrowser;
+                                      ? DshIcon::WarningTriangle
+                                      : (is_failed ? DshIcon::WifiOff : DshIcon::Wifi);
           renderCrossFadeIconChevron(hot || !item.collapsed, !item.collapsed, lead_ic, ic_sz, fg, fg, false);
 
           if (is_active_retry) {
@@ -753,16 +756,8 @@ void renderModelRetryItem(const std::shared_ptr<AppController>& ctrl,
 
     renderAnimatedDisclosure(!item.collapsed, [&]() {
       const float detail_lh = 18.f + (secondary_fs - 13.f);
-      // 脱敏 AUTH 等敏感鉴权失败原文，避免回显密钥/Token
-      std::wstring reason_w = item.body;
-      if (item.error_code == L"AUTH") {
-        reason_w = en ? L"Authentication failed. Check your provider credentials or sign in again."
-                      : L"身份验证失败，请检查密钥配置或重新登录。";
-      } else if (item.error_code == L"QUOTA" || item.error_code == L"ACCOUNT_QUOTA") {
-        if (reason_w.empty()) {
-          reason_w = en ? L"Model quota or rate limit exceeded." : L"模型额度或请求频率已达上限。";
-        }
-      }
+      // 脱敏与本地化文案已在投影层通过 formatFailureMessage 统一完成
+      const std::wstring& reason_w = item.body;
       el::ui::Column(el::Mod().fillMaxWidth().padding(22.f + delta, 3.f, 0.f, 2.f).gapSize(4.f), [&]() {
         if (item.retry_delay_ms > 0) {
           el::ui::Row(el::Mod().fillMaxWidth().gapSize(4.f).alignItems(el::Align::Center), [&]() {
@@ -1209,32 +1204,142 @@ void renderStreamingTailRow(const std::shared_ptr<AppController>& ctrl,
       el::ui::Key(0x57B4u, drawRunningRow);
     }
 
-    // 4. 运行中 Steering 气泡即时回显（紧贴 RunningStatus 下方，间距 0px，对齐原版 PendingSteeringBubble）
+    // 4. 运行中 Steering 气泡即时回显（严格对齐原版 PendingSteeringBubble：紧贴 RunningStatus 下方 0px、无半透明闪变、支持纯附件与操作行）
     if (running_now) {
       el::ui::Key(0x57B5u, [&]() {
         const auto& qps = ctrl->queuedPrompts();
         const float col_w = resolveChatContentWidth(ctrl);
-        const float max_bubble_w = std::min(col_w * 0.702f, col_w * 0.82f);
+        const float max_bubble_w = std::min(col_w * 0.702f, resolveCenterPaneWidth(ctrl) * 0.82f);
+        auto fmtBytes = [](int64_t bytes) -> std::wstring {
+          if (bytes <= 0) return {};
+          wchar_t buf[32]{};
+          if (bytes < 1024) std::swprintf(buf, 32, L"%lld B", static_cast<long long>(bytes));
+          else if (bytes < 1024 * 1024) std::swprintf(buf, 32, L"%.1f KB", static_cast<double>(bytes) / 1024.0);
+          else std::swprintf(buf, 32, L"%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+          return buf;
+        };
+
+        size_t steer_idx = 0;
         for (const auto& q : qps) {
-          if (!q.steering || q.text.empty()) continue;
+          if (!q.steering) continue;
+          const bool has_atts = !q.attachment_metas.empty();
+          if (q.text.empty() && !has_atts) continue;
+          const float top_gap = (steer_idx++ == 0) ? 0.f : 4.f;
           el::ui::Key(fnv1a64(q.id), [&]() {
-            el::ui::Row(
-                el::Mod().fillMaxWidth().padding(0.f, 4.f, 0.f, 0.f).justifyContent(el::Justify::End),
+            auto row_hover = el::ui::UseState(false);
+            auto copied_until = el::ui::UseState<int64_t>(0);
+            const bool hot = row_hover.get();
+            const bool copied = (copied_until.get() > nowEpochMs());
+            el::ui::Column(
+                el::Mod().fillMaxWidth().padding(0.f, top_gap, 0.f, 0.f).gapSize(6.f).alignItems(el::Align::End),
+                [row_hover](el::Event& ev) mutable {
+                  if (ev.type == el::EventType::PointerEnter) row_hover.set(true);
+                  else if (ev.type == el::EventType::PointerLeave) row_hover.set(false);
+                  return false;
+                },
                 [&]() {
-                  el::ui::Box(
-                      el::Mod()
-                          .maxSize(max_bubble_w, el::kInfinity)
-                          .background(pal.bg_user_bubble)
-                          .radius(20.f)
-                          .padding(16.f, 10.f)
-                          .opacity(0.76f),
+                  if (has_atts) {
+                    el::ui::Row(
+                        el::Mod().maxSize(max_bubble_w, 600.f).gapSize(8.f).wrapItems(true)
+                            .justifyContent(el::Justify::End).alignItems(el::Align::Center),
+                        [&]() {
+                          const bool multi_att = (q.attachment_metas.size() > 1);
+                          for (size_t i = 0; i < q.attachment_metas.size(); ++i) {
+                            const auto& att = q.attachment_metas[i];
+                            el::ui::Key(static_cast<uint64_t>(i + 1), [&]() {
+                              if (att.is_image && !att.local_path.empty()) {
+                                el::ui::ImageProps ip;
+                                ip.src = att.local_path;
+                                ip.fit = multi_att ? el::ui::ImageFit::Cover : el::ui::ImageFit::Contain;
+                                const el::Modifier img_mod =
+                                    multi_att
+                                        ? el::Mod().fixedWidth(64.f).fixedHeight(64.f).radius(16.f).border(pal.border_hairline, 0.5f)
+                                        : el::Mod().maxSize(240.f, 240.f).radius(16.f).border(pal.border_hairline, 0.5f);
+                                el::ui::Image(ip, img_mod);
+                              } else {
+                                const std::wstring fname =
+                                    att.name.empty() ? std::wstring(ctrl->tr(L"文件", L"File")) : att.name;
+                                std::wstring ext = std::filesystem::path(fname).extension().wstring();
+                                if (!ext.empty() && ext.front() == L'.') ext.erase(ext.begin());
+                                for (wchar_t& ch : ext) ch = static_cast<wchar_t>(std::towupper(ch));
+                                const std::wstring btxt = fmtBytes(att.bytes);
+                                std::wstring meta = ext;
+                                if (!btxt.empty()) meta += (meta.empty() ? L"" : L" · ") + btxt;
+                                el::ui::Row(
+                                    el::Mod().fixedWidth(240.f).fixedHeight(64.f).background(pal.bg_card_fill)
+                                        .border(pal.border_card, 0.5f).radius(16.f).padding(12.f, 8.f).gapSize(10.f)
+                                        .alignItems(el::Align::Center),
+                                    [&]() {
+                                      renderFileTypeBadge(fname, 28.f);
+                                      el::ui::Column(el::Mod().growWeight(1.f).gapSize(2.f), [&]() {
+                                        el::FontSpec nf = el::Tok::font(el::Tk::kFontBase);
+                                        nf.size = 14.f;
+                                        nf.weight = 500;
+                                        el::ui::TextProps np{fname, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                                        np.fontSpec = &nf;
+                                        np.maxLines = 1;
+                                        np.ellipsis = true;
+                                        el::ui::Text(np, el::Mod().fillMaxWidth());
+                                        if (!meta.empty()) {
+                                          el::FontSpec mf = el::Tok::font(el::Tk::kFontBase);
+                                          mf.size = 12.f;
+                                          el::ui::TextProps mp{meta, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+                                          mp.fontSpec = &mf;
+                                          el::ui::Text(mp);
+                                        }
+                                      });
+                                    });
+                              }
+                            });
+                          }
+                        });
+                  }
+
+                  if (!q.text.empty()) {
+                    const std::wstring display_txt = maskUserSecretsForDisplay(q.text);
+                    el::ui::Box(
+                        el::Mod()
+                            .maxSize(max_bubble_w, el::kInfinity)
+                            .background(pal.bg_user_bubble)
+                            .radius(20.f)
+                            .padding(16.f, 10.f),
+                        [&]() {
+                          el::FontSpec uf = el::Tok::font(el::Tk::kFontBase);
+                          uf.size = body_fs;
+                          uf.lineHeight = body_fs + 10.f;
+                          el::ui::TextProps ut{display_txt, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                          ut.fontSpec = &uf;
+                          ut.selectable = true;
+                          el::ui::Text(ut);
+                        });
+                  }
+
+                  // 保持与正式用户气泡一致的 24px 底部操作槽（悬停显现复制，认领落地时零高度跳动）
+                  el::ui::Row(
+                      el::Mod().fixedHeight(24.f).gapSize(4.f).alignItems(el::Align::Center)
+                          .opacity(hot || copied ? 1.f : 0.f),
                       [&]() {
-                        el::FontSpec uf = el::Tok::font(el::Tk::kFontBase);
-                        uf.size = body_fs;
-                        uf.lineHeight = body_fs + 10.f;
-                        el::ui::TextProps ut{q.text, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
-                        ut.fontSpec = &uf;
-                        el::ui::Text(ut);
+                        if (!q.text.empty()) {
+                          renderDshTooltip(
+                              copied ? ctrl->tr(L"已复制", L"Copied") : ctrl->tr(L"复制", L"Copy"),
+                              el::Placement::BelowCenter,
+                              [&]() {
+                                renderSmallIconBtn(
+                                    24.f,
+                                    [&]() {
+                                      if (copied) renderVecIcon(L"check", 12.f, pal.success);
+                                      else renderDshIcon(DshIcon::Copy, 14.f, pal.text_tertiary);
+                                    },
+                                    [ctrl, txt = q.text, copied_until]() mutable {
+                                      ctrl->copyToClipboard(txt);
+                                      copied_until.set(nowEpochMs() + 1500);
+                                      el::postDelayed(1.55, [copied_until]() mutable {
+                                        if (copied_until.valid()) copied_until.set(0);
+                                      });
+                                    });
+                              },
+                              {}, 350);
+                        }
                       });
                 });
           });

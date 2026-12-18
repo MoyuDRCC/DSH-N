@@ -50,8 +50,13 @@ void renderComposerSeatLabel(std::wstring_view text, float size, el::TokenId col
 void renderPlanReviewSeat(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal, float seat_w);
 void renderNoWorkspaceSeat(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);
 
-// 输入框上方可折叠排队消息槽（支持单条内联编辑、移除与全部转为插话）
-void renderComposerQueueDock(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);
+// 输入框上方附着式排队消息托盘（对齐原版 QueueDock：支持单条行内多行编辑、删除与运行中插话）
+void renderComposerQueueDock(const std::shared_ptr<AppController>& ctrl,
+                             const DshPalette& pal,
+                             std::string_view session_id = {},
+                             float inset_x = 16.f,
+                             bool bottom_tuck = true,
+                             const std::vector<AppController::QueuedPromptItem>* preloaded_items = nullptr);
 
 // 输入框上方可折叠 Todo 任务进度汇总条（默认折叠，展开显示三态圆点清单）
 void renderComposerTodoBar(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);

@@ -832,41 +832,57 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
       }
 
       case ChatDisplayItem::Kind::TurnError: {
-        // 无框内联单行基线错误行：7px 红点 + 标题 + 可选正文与右对齐等宽错误码
-        const float line_h = body_fs + 8.f;
+        // 对齐原版 MessageItem TurnError：10px 槽位居中 6px 红点 + 红 600 标题 + 次级灰 400 正文 + 右对齐等宽错误码
+        const float line_h = 20.f + (secondary_fs - 13.f);
+        const bool show_code = !item.error_code.empty() && item.error_code != L"INTERRUPTED";
+
+        el::FontSpec title_f = el::Tok::font(el::Tk::kFontBase);
+        title_f.size = secondary_fs;
+        title_f.weight = 600;
+        el::FontSpec body_f = el::Tok::font(el::Tk::kFontBase);
+        body_f.size = secondary_fs;
+        body_f.weight = 400;
+        el::FontSpec code_f = el::Tok::font(el::Tk::kFontMono);
+        code_f.size = 11.f;
+        code_f.weight = 400;
+
+        const float title_w = el::shaper().measure(item.title, title_f, el::kInfinity, false).width;
+        const float body_w =
+            item.body.empty() ? 0.f : el::shaper().measure(item.body, body_f, el::kInfinity, false).width;
+        const float code_w =
+            show_code ? el::shaper().measure(item.error_code, code_f, el::kInfinity, false).width : 0.f;
+        const float avail_w = std::max(120.f, content_w - 10.f - 8.f - (show_code ? (code_w + 8.f) : 0.f));
+        const bool inline_single_line = !item.body.empty() &&
+                                        item.body.find(L'\n') == std::wstring::npos &&
+                                        (title_w + 6.f + body_w <= avail_w);
+
         el::ui::Row(
-            el::Mod().fillMaxWidth().padding(0.f, 4.f).gapSize(8.f).alignItems(el::Align::Start),
+            el::Mod().fillMaxWidth().padding(0.f, 2.f).gapSize(8.f).alignItems(el::Align::Start),
             [&]() {
-              el::ui::Box(el::Mod().padding(0.f, (line_h - 7.f) * 0.5f, 0.f, 0.f),
-                          [&]() { renderStatusPulseDot(7.f, pal.danger, false); });
+              el::ui::Box(
+                  el::Mod().fixedWidth(10.f).fixedHeight(line_h)
+                      .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+                  [&]() { renderStatusPulseDot(6.f, pal.danger, false); });
               el::ui::Column(el::Mod().growWeight(1.f).gapSize(2.f), [&]() {
-                el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-                  std::wstring head = item.title;
-                  const bool single_inline = !item.body.empty() && item.body.size() <= 96 &&
-                                             item.body.find(L'\n') == std::wstring::npos &&
-                                             item.error_code != L"ACCOUNT_SIGNED_OUT";
-                  if (single_inline) head += L" — " + item.body;
-                  emitChatText(head, secondary_fs, el::Tk::kColorDanger, 500, false, false, true,
-                               el::Mod().growWeight(1.f), line_h);
-                  if (!item.error_code.empty() && item.error_code != L"INTERRUPTED") {
-                    emitChatText(item.error_code, 11.f, el::Tk::kColorTextPlaceholder, 400, true);
+                el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
+                  if (inline_single_line) {
+                    emitChatText(item.title, secondary_fs, el::Tk::kColorDanger, 600, false, true, false, {}, line_h);
+                    emitChatText(item.body, secondary_fs, el::Tk::kColorTextSecondary, 400, false, false, true,
+                                 el::Mod().growWeight(1.f), line_h);
+                  } else {
+                    emitChatText(item.title, secondary_fs, el::Tk::kColorDanger, 600, false, false, true,
+                                 el::Mod().growWeight(1.f), line_h);
+                  }
+                  if (show_code) {
+                    emitChatText(item.error_code, 11.f, el::Tk::kColorTextPlaceholder, 400, true, true, false,
+                                 el::Mod().padding(2.f, 0.f, 0.f, 0.f), line_h);
                   }
                 });
-                const bool show_multi_body = !item.body.empty() &&
-                                             (item.body.size() > 96 || item.body.find(L'\n') != std::wstring::npos ||
-                                              item.error_code == L"ACCOUNT_SIGNED_OUT");
-                if (show_multi_body) {
+                if (!inline_single_line && !item.body.empty()) {
                   emitChatText(item.body, secondary_fs, el::Tk::kColorTextSecondary, 400, false, false, true,
                                el::Mod().fillMaxWidth(), line_h);
                 }
               });
-              if (item.error_code == L"ACCOUNT_SIGNED_OUT") {
-                el::ui::ButtonProps btn;
-                btn.label = ctrl->tr(L"重新登录", L"Sign in");
-                btn.size = el::ControlSize::Sm;
-                btn.onClick = [ctrl]() { ctrl->openAccountSignInModal(true); };
-                el::ui::Button(btn);
-              }
             });
         break;
       }

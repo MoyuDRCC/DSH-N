@@ -198,6 +198,7 @@ void SessionViewProjector::feedSummaryEnvelope(const compat::SessionEventEnvelop
   }
 
   if (env.type == "turn/start") {
+    continuation_.onTurnStart();
     if (preset_commitment_ == compat::SessionPresetCommitment::Recorded) {
       preset_commitment_ = compat::SessionPresetCommitment::Started;
     }
@@ -217,6 +218,7 @@ void SessionViewProjector::feedSummaryEnvelope(const compat::SessionEventEnvelop
 
   if (env.type == "step/start") {
     ++step_count_;
+    continuation_.onStepOrAssistantMessage();
     if (env.has_data_turn) cur_turn_ = env.data_turn;
     if (env.has_data_step) cur_step_ = env.data_step;
     open_step_ = {true, cur_turn_, cur_step_, env.time_ms, -1, active_provider_, active_model_};
@@ -238,6 +240,7 @@ void SessionViewProjector::feedSummaryEnvelope(const compat::SessionEventEnvelop
 
   if (env.type == "turn/end") {
     in_turn_ = false;
+    continuation_.onTurnEnd(env.seq, {}, {});
     const int t = env.has_data_turn ? env.data_turn : cur_turn_;
     turns_[t].end_ms = std::max(turns_[t].end_ms, env.time_ms);
     turns_[t].last_seq = std::max(turns_[t].last_seq, env.seq);
@@ -366,6 +369,7 @@ void SessionViewProjector::feedSummaryEnvelope(const compat::SessionEventEnvelop
   }
 
   if (env.type == "assistant/attempt") {
+    continuation_.onAssistantAttempt();
     compat::AssistantLightSummary sum;
     compat::SessionStore::extractAssistantLightSummary(env.data_raw, sum);
     const int turn_num = sum.has_turn ? sum.turn : cur_turn_;
@@ -383,6 +387,7 @@ void SessionViewProjector::feedSummaryEnvelope(const compat::SessionEventEnvelop
   }
 
   if (env.type == "assistant/message") {
+    continuation_.onStepOrAssistantMessage();
     compat::AssistantLightSummary sum;
     compat::SessionStore::extractAssistantLightSummary(env.data_raw, sum);
     if (sum.has_turn) cur_turn_ = sum.turn;
@@ -585,6 +590,7 @@ Result<SessionViewProjector::IndexedLoadResult> SessionViewProjector::projectInd
   // 将尾窗展示节点与精确锚点合并到全会话摘要视图中
   summary_view.items = std::move(tail_view.items);
   summary_view.active_turn_start_ms = tail_view.active_turn_start_ms;
+  summary_view.continuable_error_seq = tail_view.continuable_error_seq;
   if (summary_view.title.empty() && !tail_view.title.empty()) {
     summary_view.title = tail_view.title;
   }

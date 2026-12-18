@@ -6,6 +6,7 @@
 #include "ui/widgets/view_common.h"
 
 #include <algorithm>
+#include <cwchar>
 #include <cwctype>
 #include <filesystem>
 #include <functional>
@@ -238,28 +239,141 @@ void renderComposerGoalBar(const std::shared_ptr<AppController>& ctrl, const Dsh
   });
 }
 
+// 附着式排队托盘外框绘制：上圆下平（16px 顶部圆角、底部直角）、无底边框、毛玻璃菜单底色，并向下微延 3px 贴合输入框卡片
+struct QueueDockPanelVisual : el::VisualBase {
+  el::Color bg;
+  el::Color border;
+  float radius = 16.f;
+  float blur_sigma = 16.f;
+  float tuck_px = 3.f;
+};
+
+void drawQueueDockPanel(const void* raw, el::Canvas& c) {
+  const auto& v = *static_cast<const QueueDockPanelVisual*>(raw);
+  const el::Rect ext{v.bounds.x, v.bounds.y, v.bounds.w, v.bounds.h + v.tuck_px};
+  const el::Corners radii{v.radius, v.radius, 0.f, 0.f};
+  c.pushRoundRectClip(ext, radii);
+  if (v.blur_sigma > 0.5f) {
+    c.fillBackdropBlur(ext, v.radius, v.blur_sigma, 1.5f, v.bg);
+  } else {
+    c.fillRoundRect(ext, radii, v.bg);
+  }
+  c.popClip();
+
+  // 仅绘制左、顶、右三条 0.5px 发丝描边（底边被 ext 裁剪，由下方输入框卡片顶边自然封口）
+  c.pushClip(ext);
+  c.strokeRoundRect(el::Rect{ext.x, ext.y, ext.w, ext.h + 2.f}, radii, v.border, 0.5f);
+  c.popClip();
+}
+
+// 折叠多行与连续空白为单空格并去除首尾空白（对齐原版 QueueDock QUEUE_TEXT_FACTS）
+std::wstring collapseQueuePreviewText(std::wstring_view raw) {
+  std::wstring out;
+  out.reserve(raw.size());
+  bool prev_ws = true;
+  for (wchar_t ch : raw) {
+    if (std::iswspace(static_cast<wint_t>(ch)) != 0) {
+      if (!prev_ws) {
+        out.push_back(L' ');
+        prev_ws = true;
+      }
+    } else {
+      out.push_back(ch);
+      prev_ws = false;
+    }
+  }
+  while (!out.empty() && out.back() == L' ') out.pop_back();
+  return out;
+}
+
+std::wstring formatQueueFileSize(int64_t bytes) {
+  if (bytes <= 0) return {};
+  wchar_t buf[32]{};
+  if (bytes < 1024) {
+    std::swprintf(buf, 32, L"%lld B", static_cast<long long>(bytes));
+  } else if (bytes < 1024 * 1024) {
+    std::swprintf(buf, 32, L"%.1f KB", static_cast<double>(bytes) / 1024.0);
+  } else {
+    std::swprintf(buf, 32, L"%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+  }
+  return buf;
+}
+
+// QueueDock 28×28 圆形图标按钮（支持禁用置灰与悬停提示，对齐原版 .action）
+void renderQueueActionBtn(const DshPalette& pal,
+                          std::wstring_view tooltip,
+                          bool disabled,
+                          el::Slot icon_slot,
+                          std::function<void()> on_click) {
+  renderDshTooltip(
+      tooltip,
+      el::Placement::BelowCenter,
+      [&]() {
+        el::ui::Box(el::Mod().opacity(disabled ? 0.45f : 1.f), [&]() {
+          renderHoverSurface(
+              el::LayoutKind::Row,
+              el::Mod().fixedWidth(28.f).fixedHeight(28.f).alignItems(el::Align::Center)
+                  .justifyContent(el::Justify::Center)
+                  .cursorShape(disabled ? el::CursorShape::Arrow : el::CursorShape::Hand),
+              el::Color(0u), disabled ? el::Color(0u) : pal.bg_hover, 999.f, el::Color(0u), 0.f,
+              [disabled, cb = std::move(on_click)](el::Event& ev) {
+                if (disabled || ev.type != el::EventType::PointerDown || ev.button != 0) return false;
+                if (cb) cb();
+                ev.stop();
+                return true;
+              },
+              std::move(icon_slot));
+        });
+      },
+      {}, 500);
+}
+
 }  // namespace
 
-// 输入框上方内缩排队托盘（对齐原版 QueueDock：仅展示 next-turn 排队项、多条默认折叠、按 ID 键控、24px 图片缩略图、空闲禁用插话）
-void renderComposerQueueDock(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
+// 输入框上方附着式排队托盘（严格对齐原版 QueueDock：上圆下平毛玻璃抽屉、整行折叠头栏、透明分割线行、左附件含大小、28px 圆形 [编辑][删除][插话] 中性灰按钮、空闲禁用插话、多行行内编辑）
+void renderComposerQueueDock(const std::shared_ptr<AppController>& ctrl,
+                             const DshPalette& pal,
+                             std::string_view session_id,
+                             float inset_x,
+                             bool bottom_tuck,
+                             const std::vector<AppController::QueuedPromptItem>* preloaded_items) {
+  const std::string sid = session_id.empty() ? ctrl->activeSessionId() : std::string(session_id);
+  const bool is_active = (sid == ctrl->activeSessionId());
+  std::vector<AppController::QueuedPromptItem> owned_items;
+  const std::vector<AppController::QueuedPromptItem>* src_items = preloaded_items;
+  if (!src_items) {
+    if (is_active) {
+      src_items = &ctrl->queuedPrompts();
+    } else {
+      owned_items = ctrl->queuedPromptsForSession(sid);
+      src_items = &owned_items;
+    }
+  }
   std::vector<const AppController::QueuedPromptItem*> items;
-  for (const auto& q : ctrl->queuedPrompts()) {
+  items.reserve(src_items->size());
+  for (const auto& q : *src_items) {
     if (!q.steering) items.push_back(&q);
   }
 
-  const bool running = ctrl->isAgentRunning();
-  const uint64_t qd_key = std::hash<std::string>{}("qdock:" + ctrl->activeSessionId());
+  const bool running = is_active ? ctrl->isAgentRunning() : ctrl->isSessionActivelyExecuting(sid);
+  const bool queue_mutable = !ctrl->isReadOnlySubagentSession(sid);
+  const uint64_t qd_key = std::hash<std::string>{}("qdock:" + sid);
   el::ui::Key(qd_key, [&]() {
-    auto expanded_st = el::ui::UseState(false);
+    auto collapsed_st = el::ui::UseState(true);
     auto editing_id = el::ui::UseState(std::string{});
     auto editing_text = el::ui::UseState(std::wstring{});
     auto editing_orig = el::ui::UseState(std::wstring{});
 
-    // 若正在行内编辑的排队项在保存前离开队列（被 Agent 认领、插话或删除），将已改动的未保存文本追加到输入框草稿（至多一次）
+    // 队列清空时自动复位折叠态，避免下次仅新增多条时沿用旧展开态
+    if (items.empty() && !collapsed_st.peek()) {
+      collapsed_st.mutate() = true;
+    }
+
+    // 若正在行内编辑的排队项在保存前离开队列（被 Agent 认领、插话或删除），将已改动的未保存文本追加到对应会话草稿
     if (!editing_id.peek().empty()) {
       const std::string& eid = editing_id.peek();
-      const bool still_present = std::any_of(items.begin(), items.end(),
-                                             [&](const auto* p) { return p->id == eid; });
+      const bool still_present = queue_mutable && std::any_of(
+          items.begin(), items.end(), [&](const auto* p) { return p->id == eid; });
       if (!still_present) {
         std::wstring unsaved = editing_text.peek();
         const std::wstring orig = editing_orig.peek();
@@ -268,218 +382,256 @@ void renderComposerQueueDock(const std::shared_ptr<AppController>& ctrl, const D
         editing_orig.mutate().clear();
         const bool has_non_ws = std::any_of(unsaved.begin(), unsaved.end(),
                                             [](wchar_t ch) { return !std::iswspace(ch); });
-        if (has_non_ws && unsaved != orig) {
-          std::string owner_sid = ctrl->activeSessionId();
-          el::postDelayed(0.0, [ctrl, owner_sid = std::move(owner_sid), unsaved = std::move(unsaved)]() mutable {
-            ctrl->preserveUnsavedQueuedEditToComposer(std::move(owner_sid), std::move(unsaved));
+        if (queue_mutable && has_non_ws && unsaved != orig) {
+          el::postDelayed(0.0, [ctrl, sid, unsaved = std::move(unsaved)]() mutable {
+            ctrl->preserveUnsavedQueuedEditToComposer(sid, std::move(unsaved));
           });
         }
       }
     }
 
     if (items.empty()) return;
-    const bool any_editing = !editing_id.get().empty();
 
-    // 内缩托盘，顶部 16px 圆角，列表上限 180px 可滚动，贴合下方输入卡片顶边
-    el::ui::Box(el::Mod().fillMaxWidth().padding(14.f, 0.f, 14.f, 0.f), [&]() {
-      el::ui::Column(
-          el::Mod().fillMaxWidth().background(pal.bg_surface).border(pal.border_hairline, 1.f)
-              .radius(16.f).padding(12.f, 8.f).gapSize(6.f),
-          [&]() {
-            if (items.size() > 1) {
-              el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-                renderHoverSurface(
-                    el::LayoutKind::Row,
-                    el::Mod().gapSize(6.f).padding(4.f, 2.f).alignItems(el::Align::Center)
-                        .cursorShape(any_editing ? el::CursorShape::Arrow : el::CursorShape::Hand),
-                    el::Color(0u), any_editing ? el::Color(0u) : pal.bg_hover, 6.f, el::Color(0u), 0.f,
-                    [expanded_st, any_editing](el::Event& ev) mutable {
-                      if (any_editing || ev.type != el::EventType::PointerDown || ev.button != 0) return false;
-                      expanded_st.set(!expanded_st.peek());
-                      ev.stop();
-                      return true;
-                    },
-                    [&]() {
-                      renderDshIcon(DshIcon::QueueChat, 14.f, pal.accent);
-                      const std::wstring title =
-                          std::wstring(ctrl->tr(L"排队消息", L"Queued messages")) + L" (" +
-                          std::to_wstring(items.size()) + L")";
-                      renderDockLabel(title, 12.f, el::Tk::kColorTextPrimary, 600);
-                      // 输入框上方抽屉：折叠态箭头朝上（待向上展开），展开态箭头朝下（对齐原版 QueueDock）
-                      renderSpringChevron(!expanded_st.get(), 11.f, pal.text_muted, false);
-                    });
+    const bool interaction_active = queue_mutable && !editing_id.get().empty();
+    const bool expanded = !collapsed_st.get() || interaction_active;
+    const bool list_visible = (items.size() == 1) || expanded;
 
-                el::ui::Box(el::Mod().growWeight(1.f));
+    auto panel_vis = std::make_shared<QueueDockPanelVisual>();
+    const el::TokenId surface_tok = el::Theme::current().find("menu.surface.fill");
+    const el::TokenId blur_tok = el::Theme::current().find("menu.backdrop.blur");
+    panel_vis->bg = (surface_tok != el::kInvalidToken) ? el::Tok::color(surface_tok) : pal.bg_surface;
+    panel_vis->border = pal.border_l1;
+    panel_vis->radius = 16.f;
+    panel_vis->blur_sigma = (blur_tok != el::kInvalidToken) ? el::Tok::number(blur_tok) : 16.f;
+    panel_vis->tuck_px = bottom_tuck ? 3.f : 0.f;
 
-                renderDshTooltip(
-                    running ? ctrl->tr(L"将全部排队消息转为插话立即注入", L"Steer all queued messages now")
-                            : ctrl->tr(L"按顺序发送全部排队消息", L"Send all queued messages in order"),
-                    el::Placement::AboveCenter,
-                    [&]() {
-                      renderHoverSurface(
-                          el::LayoutKind::Row,
-                          el::Mod().fixedHeight(22.f).padding(8.f, 0.f).gapSize(4.f).alignItems(el::Align::Center)
-                              .cursorShape(el::CursorShape::Hand),
-                          pal.bg_subtle, pal.bg_hover, 6.f, pal.border_hairline, 1.f,
-                          [ctrl](el::Event& ev) {
-                            if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
-                            ctrl->steerAllQueuedPrompts();
-                            ev.stop();
-                            return true;
-                          },
-                          [&]() {
-                            renderDockLabel(running ? ctrl->tr(L"全部插话", L"Steer all")
-                                                    : ctrl->tr(L"全部发送", L"Send all"),
-                                            11.5f, el::Tk::kColorPrimary, 500);
-                          });
-                    },
-                    std::wstring_view(L"Ctrl+Enter"));
+    el::EmitSpec panel_spec;
+    panel_spec.kind = el::ComponentKind::Box;
+    panel_spec.layout = el::LayoutKind::Column;
+    panel_spec.visual = panel_vis;
+    panel_spec.draw = drawQueueDockPanel;
+
+    el::ui::Box(el::Mod().fillMaxWidth().padding(inset_x, 0.f, inset_x, 0.f), [&]() {
+      el::Emit(panel_spec, el::Mod().fillMaxWidth().padding(0.f, 2.f), [&]() {
+        if (items.size() > 1) {
+          renderHoverSurface(
+              el::LayoutKind::Row,
+              el::Mod().fillMaxWidth().fixedHeight(36.f).padding(12.f, 4.f).gapSize(10.f)
+                  .alignItems(el::Align::Center)
+                  .cursorShape(interaction_active ? el::CursorShape::Arrow : el::CursorShape::Hand),
+              el::Color(0u), interaction_active ? el::Color(0u) : pal.bg_hover, 12.f, el::Color(0u), 0.f,
+              [collapsed_st, interaction_active](el::Event& ev) mutable {
+                if (interaction_active || ev.type != el::EventType::PointerDown || ev.button != 0) return false;
+                collapsed_st.set(!collapsed_st.peek());
+                ev.stop();
+                return true;
+              },
+              [&]() {
+                renderDshIcon(DshIcon::QueueChat, 14.f, pal.text_tertiary);
+                const std::wstring count_lbl =
+                    ctrl->isEnglish()
+                        ? (std::to_wstring(items.size()) + L" queued messages")
+                        : (std::to_wstring(items.size()) + L" 条排队消息");
+                renderDockLabel(count_lbl, 13.f, el::Tk::kColorTextPrimary, 500,
+                                el::Tk::kFontBase, true, el::Mod().growWeight(1.f));
+                renderSpringChevron(!expanded, 14.f, pal.text_tertiary, false);
               });
-            }
+        }
 
-            renderAnimatedDisclosure(
-                items.size() == 1 || expanded_st.get() || any_editing,
-                [&]() {
-                  el::ui::Scroll(
-                      el::ui::ScrollProps{},
-                      el::Mod().fillMaxWidth().maxSize(10000.f, 180.f),
-                      [&]() {
-                        el::ui::Column(el::Mod().fillMaxWidth().gapSize(5.f), [&]() {
-                          for (const auto* qp : items) {
-                            const auto& q = *qp;
-                            const bool is_editing = (editing_id.get() == q.id);
-                            const uint64_t row_key = std::hash<std::string>{}("qd:" + q.id);
-                            el::ui::Key(row_key, [&]() {
-                              el::ui::Row(
-                                  el::Mod().fillMaxWidth().background(pal.bg_subtle).radius(9.f).padding(8.f, 5.f).gapSize(8.f).alignItems(el::Align::Center),
-                                  [&]() {
-                                    // 若排队消息附带图片，展示最多 3 张 24×24 缩略图
-                                    int thumb_cnt = 0;
-                                    for (const auto& att_p : q.attachments) {
-                                      if (AppController::isSupportedVisionImagePath(att_p)) {
-                                        el::ui::ImageProps ip;
-                                        ip.src = att_p;
-                                        ip.fit = el::ui::ImageFit::Cover;
-                                        el::ui::Image(ip, el::Mod().fixedWidth(24.f).fixedHeight(24.f).radius(5.f).border(pal.border_hairline, 1.f));
-                                        if (++thumb_cnt >= 3) break;
-                                      }
+        renderAnimatedDisclosure(list_visible, [&]() {
+          el::ui::Scroll(
+              el::ui::ScrollProps{},
+              el::Mod().fillMaxWidth().maxSize(10000.f, 180.f),
+              [&]() {
+                el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
+                  for (size_t idx = 0; idx < items.size(); ++idx) {
+                    const auto& q = *items[idx];
+                    const bool is_editing = queue_mutable && (editing_id.get() == q.id);
+                    const uint64_t row_key = std::hash<std::string>{}("qd:" + q.id);
+                    el::ui::Key(row_key, [&]() {
+                      el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
+                        if (idx > 0) {
+                          el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_l1));
+                        }
+                        el::ui::Row(
+                            el::Mod().fillMaxWidth().minSize(0.f, 36.f).padding(12.f, 4.f, 5.f, 4.f)
+                                .gapSize(10.f).alignItems(el::Align::Center),
+                            [&]() {
+                              // 仅 1 条时无多条计数头栏，由该行自身承载左侧队列图标
+                              if (items.size() == 1) {
+                                renderDshIcon(DshIcon::QueueChat, 14.f, pal.text_tertiary);
+                              }
+
+                              if (is_editing) {
+                                el::ui::Key(0x90E1u, [&]() {
+                                  auto isBlankW = [](const std::wstring& s) {
+                                    for (wchar_t ch : s) if (!std::iswspace(ch)) return false;
+                                    return true;
+                                  };
+                                  const bool blank = isBlankW(editing_text.get());
+                                  auto doSave = [ctrl, sid, id = q.id, editing_id, editing_text, editing_orig,
+                                                 isBlankW]() mutable {
+                                    if (isBlankW(editing_text.peek())) return;
+                                    const std::wstring next_txt = editing_text.peek();
+                                    editing_id.set({});
+                                    editing_text.set({});
+                                    editing_orig.set({});
+                                    (void)ctrl->editQueuedPromptForSession(sid, id, next_txt);
+                                  };
+
+                                  el::ui::InputProps ip;
+                                  ip.value = editing_text.get();
+                                  ip.size = el::ControlSize::Sm;
+                                  ip.multiline = true;
+                                  ip.autosize = true;
+                                  ip.minLines = 1;
+                                  ip.maxLines = 6;
+                                  ip.minHeight = 28.f;
+                                  ip.fontSize = 13.f;
+                                  ip.lineHeight = 20.f;
+                                  ip.autoFocus = true;
+                                  ip.onChange = [editing_text](std::wstring v) mutable {
+                                    editing_text.set(std::move(v));
+                                  };
+                                  ip.onKeyDown = [doSave, editing_id, editing_text, editing_orig](el::Event& ev) mutable {
+                                    if (ev.type == el::EventType::KeyDown && ev.vk == el::Key::kEnter &&
+                                        !ev.shift && !ev.ctrl && !ev.alt) {
+                                      doSave();
+                                      ev.stop();
+                                      return true;
                                     }
+                                    if (ev.type == el::EventType::KeyDown && ev.vk == el::Key::kEscape) {
+                                      editing_id.set({});
+                                      editing_text.set({});
+                                      editing_orig.set({});
+                                      ev.stop();
+                                      return true;
+                                    }
+                                    return false;
+                                  };
+                                  el::ui::Input(ip, el::Mod().growWeight(1.f));
 
-                                    if (is_editing) {
-                                      el::ui::Key(0x90E1u, [&]() {
-                                        auto isBlankW = [](const std::wstring& s) {
-                                          for (wchar_t ch : s) if (!std::iswspace(ch)) return false;
-                                          return true;
-                                        };
-                                        const bool blank = isBlankW(editing_text.get());
-                                        el::ui::InputProps ip;
-                                        ip.value = editing_text.get();
-                                        ip.size = el::ControlSize::Sm;
-                                        ip.autoFocus = true;
-                                        ip.onChange = [editing_text](std::wstring v) mutable { editing_text.set(std::move(v)); };
-                                        ip.onKeyDown = [ctrl, id = q.id, editing_id, editing_text, editing_orig, isBlankW](el::Event& ev) mutable {
-                                          if (ev.type == el::EventType::KeyDown && ev.vk == el::Key::kEnter && !ev.shift) {
-                                            if (!isBlankW(editing_text.peek())) {
-                                              ctrl->editQueuedPrompt(id, editing_text.peek());
-                                              editing_id.set({});
-                                              editing_orig.set({});
-                                            }
-                                            ev.stop();
-                                            return true;
-                                          }
-                                          if (ev.type == el::EventType::KeyDown && ev.vk == el::Key::kEscape) {
-                                            editing_id.set({});
-                                            editing_orig.set({});
-                                            ev.stop();
-                                            return true;
-                                          }
-                                          return false;
-                                        };
-                                        el::ui::Input(ip, el::Mod().growWeight(1.f));
-
-                                        el::ui::Box(el::Mod().opacity(blank ? 0.4f : 1.f), [&]() {
-                                          renderSmallIconBtn(
-                                              22.f, [&]() { renderVecIcon(L"check", 12.f, pal.accent); },
-                                              [ctrl, id = q.id, editing_id, editing_text, editing_orig, isBlankW]() mutable {
-                                                if (!isBlankW(editing_text.peek())) {
-                                                  ctrl->editQueuedPrompt(id, editing_text.peek());
-                                                  editing_id.set({});
-                                                  editing_orig.set({});
-                                                }
-                                              },
-                                              false, 5.f);
+                                  el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+                                    renderQueueActionBtn(
+                                        pal,
+                                        ctrl->tr(L"保存排队消息", L"Save queued message"),
+                                        blank,
+                                        [&]() { renderVecIcon(L"check", 14.f, pal.text_tertiary); },
+                                        doSave);
+                                    renderQueueActionBtn(
+                                        pal,
+                                        ctrl->tr(L"取消编辑", L"Cancel edit"),
+                                        false,
+                                        [&]() { renderVecIcon(L"close", 14.f, pal.text_tertiary); },
+                                        [editing_id, editing_text, editing_orig]() mutable {
+                                          editing_id.set({});
+                                          editing_text.set({});
+                                          editing_orig.set({});
                                         });
-
-                                        renderSmallIconBtn(
-                                            22.f, [&]() { renderVecIcon(L"close", 11.f, pal.text_tertiary); },
-                                            [editing_id, editing_orig]() mutable {
-                                              editing_id.set({});
-                                              editing_orig.set({});
-                                            },
-                                            false, 5.f);
-                                      });
-                                    } else {
-                                      el::ui::Key(0x90E2u, [&]() {
-                                        renderDockLabel(q.text, 12.5f, el::Tk::kColorTextPrimary, 400,
-                                                        el::Tk::kFontBase, true, el::Mod().growWeight(1.f));
-
-                                        if (!q.attachments.empty()) {
-                                          // 非图片附件展示文件名与文件图标胶囊（对齐原版 QueueDock）
-                                          int non_img_shown = 0;
-                                          for (const auto& att_p : q.attachments) {
-                                            if (AppController::isSupportedVisionImagePath(att_p)) continue;
-                                            const std::wstring fn = std::filesystem::path(att_p).filename().wstring();
-                                            el::ui::Row(
-                                                el::Mod().fixedHeight(20.f).padding(6.f, 0.f).gapSize(4.f)
-                                                    .background(pal.bg_elevated).border(pal.border_hairline, 0.5f)
-                                                    .radius(6.f).alignItems(el::Align::Center),
-                                                [&]() {
-                                                  renderFileTypeBadge(fn, 12.f);
-                                                  renderDockLabel(fn, 11.f, el::Tk::kColorTextSecondary, 400,
-                                                                  el::Tk::kFontBase, true, el::Mod().maxSize(100.f, 16.f));
-                                                });
-                                            if (++non_img_shown >= 2) break;
-                                          }
-                                        }
-
-                                        renderDshTooltip(
-                                            running ? ctrl->tr(L"立即作为插话注入", L"Steer now")
-                                                    : ctrl->tr(L"立即发送此条排队消息", L"Send queued message now"),
-                                            el::Placement::AboveCenter,
-                                            [&]() {
-                                              renderSmallIconBtn(
-                                                  22.f, [&]() { renderDshIcon(DshIcon::ArrowUp, 12.f, pal.accent); },
-                                                  [ctrl, id = q.id]() {
-                                                    ctrl->steerQueuedPrompt(id);
-                                                  },
-                                                  false, 5.f);
-                                            },
-                                            {}, 350);
-
-                                        // 携带附件的排队项禁用行内文本编辑（对齐原版 QueueDock，避免误改或丢失附件关联）
-                                        if (q.attachments.empty()) {
-                                          renderSmallIconBtn(
-                                              22.f, [&]() { renderDshIcon(DshIcon::EditPen, 12.f, pal.text_secondary); },
-                                              [id = q.id, txt = q.text, editing_id, editing_text, editing_orig]() mutable {
-                                                editing_id.set(id);
-                                                editing_text.set(txt);
-                                                editing_orig.set(txt);
-                                              },
-                                              false, 5.f);
-                                        }
-
-                                        renderSmallIconBtn(
-                                            22.f, [&]() { renderDshIcon(DshIcon::Trash, 12.f, pal.text_tertiary); },
-                                            [ctrl, id = q.id]() { ctrl->removeQueuedPrompt(id); }, false, 5.f);
-                                      });
-                                    }
                                   });
+                                });
+                              } else {
+                                el::ui::Key(0x90E2u, [&]() {
+                                  // 图片缩略图与文件胶囊统一置于文本左侧，限制总宽避免挤压预览与右侧操作按钮（对齐原版 max-width: 55%）
+                                  if (!q.attachment_metas.empty()) {
+                                    const float max_att_w = (inset_x < 12.f) ? 180.f : 360.f;
+                                    el::ui::Row(
+                                        el::Mod().maxSize(max_att_w, 28.f).gapSize(4.f)
+                                            .alignItems(el::Align::Center).clipContent(),
+                                        [&]() {
+                                          int shown = 0;
+                                          for (const auto& meta : q.attachment_metas) {
+                                            if (meta.is_image) {
+                                              if (!meta.local_path.empty()) {
+                                                el::ui::ImageProps ip;
+                                                ip.src = meta.local_path;
+                                                ip.fit = el::ui::ImageFit::Cover;
+                                                el::ui::Image(
+                                                    ip,
+                                                    el::Mod().fixedWidth(24.f).fixedHeight(24.f).radius(4.f)
+                                                        .border(pal.border_l1, 0.5f).background(pal.bg_canvas));
+                                              } else {
+                                                el::ui::Box(
+                                                    el::Mod().fixedWidth(24.f).fixedHeight(24.f).radius(4.f)
+                                                        .border(pal.border_l1, 0.5f).background(pal.bg_canvas));
+                                              }
+                                            } else {
+                                              const std::wstring fname =
+                                                  meta.name.empty() ? std::wstring(ctrl->tr(L"文件", L"File")) : meta.name;
+                                              const std::wstring fsize = formatQueueFileSize(meta.bytes);
+                                              el::ui::Row(
+                                                  el::Mod().fixedHeight(24.f).padding(6.f, 0.f).gapSize(4.f)
+                                                      .background(pal.bg_canvas).border(pal.border_l1, 0.5f)
+                                                      .radius(8.f).alignItems(el::Align::Center),
+                                                  [&]() {
+                                                    renderFileTypeBadge(fname, 16.f);
+                                                    renderDockLabel(fname, 13.f, el::Tk::kColorTextSecondary, 400,
+                                                                    el::Tk::kFontBase, true,
+                                                                    el::Mod().maxSize(120.f, 20.f));
+                                                    if (!fsize.empty()) {
+                                                      renderDockLabel(fsize, 10.f, el::Tk::kColorTextPlaceholder, 400,
+                                                                      el::Tk::kFontBase, false);
+                                                    }
+                                                  });
+                                            }
+                                            if (++shown >= 4) break;
+                                          }
+                                        });
+                                  }
+
+                                  const std::wstring preview = collapseQueuePreviewText(q.text);
+                                  renderDockLabel(preview, 13.f, el::Tk::kColorTextSecondary, 400,
+                                                  el::Tk::kFontBase, true, el::Mod().growWeight(1.f));
+
+                                  if (queue_mutable) {
+                                    const bool can_edit = !q.has_non_text && q.attachment_metas.empty() && q.attachments.empty();
+                                    el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+                                      // 1) 编辑排队消息（含附件时保留禁用占位与提示）
+                                      renderQueueActionBtn(
+                                          pal,
+                                          can_edit ? ctrl->tr(L"编辑排队消息", L"Edit queued message")
+                                                   : ctrl->tr(L"包含非文本内容，暂不支持编辑",
+                                                              L"Cannot edit messages with attachments"),
+                                          !can_edit,
+                                          [&]() { renderDshIcon(DshIcon::EditPen, 14.f, pal.text_tertiary); },
+                                          [id = q.id, txt = q.text, editing_id, editing_text, editing_orig]() mutable {
+                                            editing_id.set(id);
+                                            editing_text.set(txt);
+                                            editing_orig.set(txt);
+                                          });
+
+                                      // 2) 删除排队消息
+                                      renderQueueActionBtn(
+                                          pal,
+                                          ctrl->tr(L"删除排队消息", L"Remove queued message"),
+                                          false,
+                                          [&]() { renderDshIcon(DshIcon::Trash, 14.f, pal.text_tertiary); },
+                                          [ctrl, sid, id = q.id]() {
+                                            (void)ctrl->removeQueuedPromptForSession(sid, id);
+                                          });
+
+                                      // 3) 插话发送（仅运行中可用，空闲态禁用并提示）
+                                      renderQueueActionBtn(
+                                          pal,
+                                          running ? ctrl->tr(L"插话发送", L"Steer")
+                                                  : ctrl->tr(L"仅运行中可插话发送", L"Only available while running"),
+                                          !running,
+                                          [&]() { renderDshIcon(DshIcon::ArrowUp, 14.f, pal.text_tertiary); },
+                                          [ctrl, sid, id = q.id]() {
+                                            ctrl->steerQueuedPromptForSession(sid, id);
+                                          });
+                                    });
+                                  }
+                                });
+                              }
                             });
-                          }
-                        });
                       });
+                    });
+                  }
                 });
-          });
+              });
+        });
+      });
     });
   });
 }

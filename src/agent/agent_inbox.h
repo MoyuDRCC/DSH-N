@@ -58,6 +58,8 @@ public:
   std::optional<compat::SessionEvent> replaceById(std::string_view message_id,
                                                   llm::Message replacement,
                                                   int64_t now_ms);
+  // 原子将 next-turn 中的排队消息转为 next-step 插话（保留原 id 与多模态附件，产出两条标准 splice 审计事件）
+  std::vector<compat::SessionEvent> steerById(std::string_view message_id, int64_t now_ms);
 
 private:
   std::deque<llm::Message> next_turn_;

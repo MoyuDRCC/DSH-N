@@ -270,7 +270,8 @@ nlohmann::json serializeOpenAiCompletionsBodyEx(
             txt += fileHandleText(b, std::nullopt);
           }
         }
-        if (!txt.empty() || m.role == Message::Role::User) {
+        // 跳过空内容 user 消息（如原地续跑的 retry 标记），与 Messages 协议及原版保持一致
+        if (!txt.empty()) {
           msgs.push_back({{"role", "user"}, {"content", txt}});
         }
       } else {
@@ -474,8 +475,7 @@ nlohmann::json serializeOpenAiResponsesBodyEx(
         }
       }
       if (content.empty()) {
-        if (m.role != Message::Role::User) continue;
-        content.push_back({{"type", "input_text"}, {"text", ""}});
+        continue;
       }
       input.push_back({
           {"type", "message"},

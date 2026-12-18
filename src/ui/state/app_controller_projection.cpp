@@ -564,6 +564,7 @@ void AppController::applyProjectedSessionView(ProjectedSessionView&& view, uint6
   active_team_projection_ = std::move(view.agent_team);
   active_turn_count_ = view.turn_count;
   active_step_count_ = view.step_count;
+  active_continuable_error_seq_ = view.continuable_error_seq;
   active_unloaded_turn_count_ = view.unloaded_turn_count;
   active_loaded_from_turn_ = view.loaded_from_turn;
   total_session_tokens_ = view.total_session_tokens;
@@ -806,6 +807,7 @@ void AppController::applyIncrementalTurnTailView(ProjectedSessionView&& tail_vie
   const int max_nav_turn = active_turn_nav_.empty() ? 0 : active_turn_nav_.back().turn;
   active_turn_count_ = std::max(live_turn_prefix_.turn_count + tail_view.turn_count, max_nav_turn);
   active_step_count_ = live_turn_prefix_.step_count + tail_view.step_count;
+  active_continuable_error_seq_ = tail_view.continuable_error_seq;
   merged.turns = active_turn_count_;
   merged.steps = active_step_count_;
   session_stats_ = merged;
