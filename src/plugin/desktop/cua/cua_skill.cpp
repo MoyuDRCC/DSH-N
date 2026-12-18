@@ -28,16 +28,24 @@ std::string builtinCuaToolGuidance(bool allow_system_input) {
       "Use `activate` only when the operation needs the foreground (level 2); explain the focus change first.\n\n"
       "1. Discover & authorize an app first: call `list_apps`, then `get_app(selector)` (triggers user approval: allow this session, allow always, allow all apps in this session, or deny; never bypass a refusal). "
       "If the application is not running, `get_app` implicitly launches it in the background; use the returned `app_handle` directly (e.g. `list_windows(app_handle)`). Reserve `launch_app(app_handle)` only when the task requires a new application instance.\n"
-      "2. Prefer UI Automation over raw pixels: call `get_state(app_handle, window_id)` to inspect the accessibility tree (`snapshot_id` + element refs `e1`, `e2`, ...) and interact via `invoke`, `set_value`, `select_text`, `list_actions`, or `perform_action`. "
+      "2. Prefer UI Automation over raw pixels: call `get_state(app_handle, window_id)` to inspect the accessibility tree (`snapshot_id` + element refs `e1`, `e2`, ...) and interact via `invoke`, `set_value` (preferred for editable fields supporting ValuePattern), `select_text`, `list_actions`, or `perform_action` (e.g. `Scroll.Scroll` / `Scroll.SetScrollPercent` for background scrolling without taking focus). "
       "If `hasUnreadableElements` is true, re-read `get_state` or inspect with `screenshot` before concluding a control is absent.\n";
+  const char* bg_limits =
+      "Windows background input (`PostMessage`) limits: simulated keyboard does not support UWP apps (`AttachThreadInput` unavailable); "
+      "modifier/multi-key chords may be unreliable in some apps; simulated mouse does not support frameworks with `EnableMouseInPointer` "
+      "(UWP, WPF, WinUI), whereas Chromium/Win32 apps usually work. Prefer UIA patterns on UWP/WinUI/WPF before falling back.\n";
   if (allow_system_input) {
     out +=
-        "3. Background window-message input (Level 4, default): `mouse_move`, `click`, `toggle_mouse`, `drag`, `type_text`, `paste`, `press_key`, and `send_key_event` default to background window messages (`use_system_input: false`) without taking focus or moving the physical mouse. Target elements via `element_id` (with `snapshot_id`), `screenshot` pixel `(x, y)`, or `relative: true` (`0..999` thousandths).\n"
-        "4. Level 1 system input fallback: pass `use_system_input: true` (or use `scroll`) only when background messages or UIA do not reach the control (e.g. non-client titlebar/chrome, games, or apps ignoring posted messages). Level 1 requires the target window in foreground (`activate` first if needed) and user approval. Always release any held keys/buttons (`release_held_inputs`). If `USER_RESUMED_REOBSERVE` is returned after user pause, re-run `get_state` or `screenshot` before acting.";
+        "3. Background window-message input (Level 4, default): `mouse_move`, `click`, `toggle_mouse`, `drag`, `type_text`, `paste`, `press_key`, and `send_key_event` default to background window messages (`use_system_input: false`) without taking focus or moving the physical mouse. Target elements via `element_id` (with `snapshot_id`), `screenshot` pixel `(x, y)`, or `relative: true` (`0..999` thousandths). ";
+    out += bg_limits;
+    out +=
+        "4. Level 1 system input fallback: pass `use_system_input: true` (or use `scroll` when UIA `Scroll.Scroll` is unavailable) only when background messages or UIA do not reach the control (e.g. non-client titlebar/chrome, WinUI/UWP/WPF controls without UIA patterns, or apps ignoring posted messages). Level 1 requires the target window in foreground (`activate` first if needed) and user approval. Always release any held keys/buttons (`release_held_inputs`). If `USER_RESUMED_REOBSERVE` is returned after user pause, re-run `get_state` or `screenshot` before acting.";
   } else {
     out +=
-        "3. Background window-message input (Level 4): `mouse_move`, `click`, `toggle_mouse`, `drag`, `type_text`, `paste`, `press_key`, `send_key_event`, and `release_held_inputs` work in the background without moving the physical mouse or taking focus. Target elements via `element_id` (with `snapshot_id`), `screenshot` pixel `(x, y)`, or `relative: true` (`0..999` thousandths).\n"
-        "4. Level 1 system input (`scroll` and `use_system_input: true`) is disabled by user settings; if a control ignores UIA and background window messages, ask the user rather than trying to force system input.";
+        "3. Background window-message input (Level 4): `mouse_move`, `click`, `toggle_mouse`, `drag`, `type_text`, `paste`, `press_key`, `send_key_event`, and `release_held_inputs` work in the background without moving the physical mouse or taking focus. Target elements via `element_id` (with `snapshot_id`), `screenshot` pixel `(x, y)`, or `relative: true` (`0..999` thousandths). ";
+    out += bg_limits;
+    out +=
+        "4. Level 1 system input (`scroll` and `use_system_input: true`) is disabled by user settings; use UIA `Scroll.Scroll` / `Scroll.SetScrollPercent` for scrolling, and if a control ignores both UIA and background window messages, ask the user rather than trying to force system input.";
   }
   return out;
 }

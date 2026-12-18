@@ -131,12 +131,6 @@ public:
     vec.push_back(Entry{pid, hproc});
   }
 
-  void recordPid(const std::string& app_id, DWORD pid) {
-    if (app_id.empty() || pid == 0) return;
-    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (h) recordHandle(app_id, h);
-  }
-
   bool ownsPid(std::string_view app_id, uint32_t pid) {
     if (app_id.empty() || pid == 0) return false;
     std::scoped_lock lk(mu_);
@@ -814,47 +808,35 @@ Result<CuaAppInfo> launchDesktopApp(const CuaAppInfo& app, int64_t timeout_ms, s
   if (auto desk = requireInteractiveDesktop(); !desk) return desk.error();
   ScopedComSta com;
 
-  bool launched_ok = false;
+  std::wstring target;
+  std::wstring work_dir;
   if (!app.aumid.empty()) {
-    // Windows 10/11 Store/UWP/MSIX 应用通过 IApplicationActivationManager 激活（无命令行参数，安全且可靠）
-    IApplicationActivationManager* aam = nullptr;
-    HRESULT hr = CoCreateInstance(CLSID_ApplicationActivationManager, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&aam));
-    if (SUCCEEDED(hr) && aam) {
-      const std::wstring aumid_w = utf::utf8ToWide(app.aumid);
-      DWORD activated_pid = 0;
-      hr = aam->ActivateApplication(aumid_w.c_str(), nullptr, AO_NONE, &activated_pid);
-      aam->Release();
-      if (SUCCEEDED(hr)) {
-        launched_ok = true;
-        launchedProcessTracker().recordPid(app.app_id, activated_pid);
-      }
+    target = L"shell:AppsFolder\\" + utf::utf8ToWide(app.aumid);
+  } else if (!app.exe_path.empty()) {
+    target = utf::utf8ToWide(app.exe_path);
+    const std::filesystem::path exe_p(target);
+    if (exe_p.is_absolute() && exe_p.has_parent_path()) {
+      work_dir = exe_p.parent_path().wstring();
     }
+  } else {
+    return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "Application has neither AUMID nor executable path");
   }
 
-  if (!launched_ok) {
-    std::wstring target;
-    if (!app.aumid.empty()) {
-      target = L"shell:AppsFolder\\" + utf::utf8ToWide(app.aumid);
-    } else if (!app.exe_path.empty()) {
-      target = utf::utf8ToWide(app.exe_path);
-    } else {
-      return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "Application has neither AUMID nor executable path");
-    }
-    // 通过 ShellExecuteExW 启动且严禁命令行参数，防止命令注入；保留进程句柄追踪子窗口归属
-    SHELLEXECUTEINFOW sei{};
-    sei.cbSize = sizeof(sei);
-    sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS;
-    sei.lpVerb = L"open";
-    sei.lpFile = target.c_str();
-    sei.lpParameters = nullptr;
-    sei.nShow = SW_SHOWNOACTIVATE;
-    if (!ShellExecuteExW(&sei)) {
-      return Error::make(ErrorDomain::Tool, "LAUNCH_FAILED",
-                         "ShellExecuteExW failed (err=" + std::to_string(GetLastError()) + ")");
-    }
-    if (sei.hProcess) {
-      launchedProcessTracker().recordHandle(app.app_id, sei.hProcess);
-    }
+  // 统一通过 ShellExecuteExW 以 SW_SHOWNOACTIVATE 无 UI 方式启动，避免强行激活抢占前台且严禁命令行参数
+  SHELLEXECUTEINFOW sei{};
+  sei.cbSize = sizeof(sei);
+  sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+  sei.lpVerb = L"open";
+  sei.lpFile = target.c_str();
+  sei.lpParameters = nullptr;
+  sei.lpDirectory = work_dir.empty() ? nullptr : work_dir.c_str();
+  sei.nShow = SW_SHOWNOACTIVATE;
+  if (!ShellExecuteExW(&sei)) {
+    return Error::make(ErrorDomain::Tool, "LAUNCH_FAILED",
+                       "ShellExecuteExW failed (err=" + std::to_string(GetLastError()) + ")");
+  }
+  if (sei.hProcess) {
+    launchedProcessTracker().recordHandle(app.app_id, sei.hProcess);
   }
 
   const auto deadline = std::chrono::steady_clock::now() +
@@ -870,9 +852,10 @@ Result<CuaAppInfo> launchDesktopApp(const CuaAppInfo& app, int64_t timeout_ms, s
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
   }
+  const auto final_wins = listAppWindows(app.app_id);
   CuaAppInfo updated = app;
-  updated.running = !listAppWindows(app.app_id).empty();
-  updated.window_count = static_cast<int>(listAppWindows(app.app_id).size());
+  updated.running = !final_wins.empty();
+  updated.window_count = static_cast<int>(final_wins.size());
   return updated;
 }
 

@@ -85,6 +85,13 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
     bool hwnd_configured = false;
     uint64_t uploaded_seq = 0;
 
+    // 无激活拖拽位移状态（UI 线程，避免 beginWindowDrag 触发系统激活抢焦点）
+    bool dragging = false;
+    int drag_start_cx = 0;
+    int drag_start_cy = 0;
+    int drag_start_l = 0;
+    int drag_start_t = 0;
+
     // 4 角等比缩放状态（UI 线程）
     bool resizing = false;
     int resize_corner = -1;  // 0=NW 1=NE 2=SW 3=SE
@@ -525,6 +532,11 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
       if (cw && !s->hwnd_configured) {
         s->hwnd_configured = true;
         if (auto* hwnd = static_cast<HWND>(cw->nativeHandle())) {
+          // 附加 WS_EX_NOACTIVATE 确保本机只读投屏窗在点击、拖拽和缩放时绝不抢占宿主机前台焦点
+          const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+          if ((ex & WS_EX_NOACTIVATE) == 0) {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE);
+          }
           SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
           const RECT work = monitorWorkAreaForWindow(hwnd);
           const float dpi = dpiScaleForWindow(hwnd);
@@ -536,7 +548,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
           const int x = std::max<int>(work.left + margin, work.right - iw - margin - s->slot_index * cascade_x);
           const int y = std::max<int>(work.top + margin,
                                       work.bottom - ih - margin - s->slot_index * (ih + cascade_gap));
-          SetWindowPos(hwnd, HWND_TOPMOST, x, y, iw, ih, SWP_NOACTIVATE);
+          SetWindowPos(hwnd, HWND_TOPMOST, x, y, iw, ih, SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
       }
 #endif
@@ -585,6 +597,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
             POINT pt{};
             RECT wr{};
             if (GetCursorPos(&pt) && GetWindowRect(hwnd, &wr)) {
+              s->dragging = false;
               s->resizing = true;
               s->resize_corner = corner;
               s->rebounding = false;
@@ -623,7 +636,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
             const auto [nw, nh] = sizeForLongEdge(s->aspect, target_edge, dpiScaleForWindow(hwnd));
             const int nl = west ? (s->resize_start_r - nw) : s->resize_start_l;
             const int nt = north ? (s->resize_start_b - nh) : s->resize_start_t;
-            SetWindowPos(hwnd, HWND_TOPMOST, nl, nt, nw, nh, SWP_NOACTIVATE);
+            SetWindowPos(hwnd, nullptr, nl, nt, nw, nh, SWP_NOACTIVATE | SWP_NOZORDER);
             ev.stop();
             return true;
           }
@@ -661,24 +674,51 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
               return false;
             }
             if (ev.type == el::EventType::PointerDown && ev.button == 0 && !s->resizing) {
-              s->rebounding = false;
-              if (auto* cur_w = el::currentWindow()) {
-                cur_w->beginWindowDrag();
-                // Win32 模态拖拽循环期间窗口可能已关闭并销毁，返回后须重新查询当前存活窗口再触发边界回弹
-                if (auto* live_w = el::currentWindow()) {
-                  if (auto self_inner = weak_self.lock(); self_inner && s->win == live_w) {
-                    self_inner->beginSpringRebound(s, live_w);
-                  }
+#ifdef _WIN32
+              auto* cur_w = el::currentWindow();
+              HWND hwnd = cur_w ? static_cast<HWND>(cur_w->nativeHandle()) : nullptr;
+              POINT pt{};
+              RECT wr{};
+              if (hwnd && GetCursorPos(&pt) && GetWindowRect(hwnd, &wr)) {
+                s->dragging = true;
+                s->rebounding = false;
+                s->drag_start_cx = pt.x;
+                s->drag_start_cy = pt.y;
+                s->drag_start_l = wr.left;
+                s->drag_start_t = wr.top;
+                return true;
+              }
+#endif
+            }
+            if (ev.type == el::EventType::PointerMove && s->dragging && !s->resizing) {
+#ifdef _WIN32
+              auto* cur_w = el::currentWindow();
+              HWND hwnd = cur_w ? static_cast<HWND>(cur_w->nativeHandle()) : nullptr;
+              if (!hwnd) { s->dragging = false; return false; }
+              if (!isPrimaryMouseButtonDown()) {
+                s->dragging = false;
+                if (auto self_inner = weak_self.lock(); self_inner && !s->closed && s->win == cur_w) {
+                  self_inner->beginSpringRebound(s, cur_w);
                 }
                 return true;
               }
+              POINT pt{};
+              if (GetCursorPos(&pt)) {
+                SetWindowPos(hwnd, nullptr, s->drag_start_l + (pt.x - s->drag_start_cx),
+                             s->drag_start_t + (pt.y - s->drag_start_cy), 0, 0,
+                             SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
+                return true;
+              }
+#endif
             }
-            if (ev.type == el::EventType::PointerUp && !s->resizing) {
+            if (ev.type == el::EventType::PointerUp && s->dragging && !s->resizing) {
+              s->dragging = false;
               if (auto* live_w = el::currentWindow()) {
                 if (auto self_inner = weak_self.lock(); self_inner && !s->closed && s->win == live_w) {
                   self_inner->beginSpringRebound(s, live_w);
                 }
               }
+              return true;
             }
             return false;
           },

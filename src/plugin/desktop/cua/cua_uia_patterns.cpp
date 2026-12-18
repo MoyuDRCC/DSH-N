@@ -360,6 +360,9 @@ Result<nlohmann::json> selectUiaElementText(IUIAutomationElement* el,
                                             std::string_view prefix,
                                             std::string_view suffix) {
   const std::string stype = toLowerAscii(selection_type.empty() ? "text" : selection_type);
+  if (text.empty()) {
+    return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "text is required for select_text");
+  }
   // 禁止对密码框执行 FindText，防止借 TEXT_NOT_FOUND 逐字侧信道探测密码内容
   BOOL is_password = FALSE;
   if (SUCCEEDED(el->get_CurrentIsPassword(&is_password)) && is_password) {
@@ -369,6 +372,11 @@ Result<nlohmann::json> selectUiaElementText(IUIAutomationElement* el,
   ComPtr<IUIAutomationTextPattern> pat;
   if (FAILED(el->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(pat.put()))) || !pat) {
     return Error::make(ErrorDomain::Tool, "UNSUPPORTED_ACTION", "Element does not support TextPattern");
+  }
+  SupportedTextSelection supported_sel = SupportedTextSelection_None;
+  if (SUCCEEDED(pat->get_SupportedTextSelection(&supported_sel)) &&
+      supported_sel == SupportedTextSelection_None) {
+    return Error::make(ErrorDomain::Tool, "UNSUPPORTED_ACTION", "Element does not support text selection");
   }
   ComPtr<IUIAutomationTextRange> doc_range;
   if (FAILED(pat->get_DocumentRange(doc_range.put())) || !doc_range) {
@@ -414,11 +422,33 @@ Result<nlohmann::json> selectUiaElementText(IUIAutomationElement* el,
   } else if (stype == "cursor_after") {
     found->MoveEndpointByRange(TextPatternRangeEndpoint_Start, found.p, TextPatternRangeEndpoint_End);
   }
-  el->SetFocus();
+  // 不调用 el->SetFocus() 避免跨进程抢占前台窗口，直接选区并严格校验控件是否保留目标选区
   const HRESULT hr = found->Select();
   if (FAILED(hr)) {
     return Error::make(ErrorDomain::Tool, "UIA_ACTION_FAILED",
                        "TextRange.Select failed (HRESULT=" + std::to_string(static_cast<long>(hr)) + ")");
+  }
+  bool retained = false;
+  ComPtr<IUIAutomationTextRangeArray> actual_sel;
+  if (SUCCEEDED(pat->GetSelection(actual_sel.put())) && actual_sel) {
+    int sel_len = 0;
+    if (SUCCEEDED(actual_sel->get_Length(&sel_len)) && sel_len == 1) {
+      ComPtr<IUIAutomationTextRange> cur_range;
+      if (SUCCEEDED(actual_sel->GetElement(0, cur_range.put())) && cur_range) {
+        int cmp_start = 1;
+        int cmp_end = 1;
+        if (SUCCEEDED(cur_range->CompareEndpoints(
+                TextPatternRangeEndpoint_Start, found.p, TextPatternRangeEndpoint_Start, &cmp_start)) &&
+            SUCCEEDED(cur_range->CompareEndpoints(
+                TextPatternRangeEndpoint_End, found.p, TextPatternRangeEndpoint_End, &cmp_end))) {
+          retained = (cmp_start == 0 && cmp_end == 0);
+        }
+      }
+    }
+  }
+  if (!retained) {
+    return Error::make(ErrorDomain::Tool, "SELECTION_CHANGED",
+                       "Target element did not retain the requested text selection; read fresh state");
   }
   return nlohmann::json{{"dispatched", true}, {"element_id", std::string(element_id)}, {"selection_type", stype}};
 }

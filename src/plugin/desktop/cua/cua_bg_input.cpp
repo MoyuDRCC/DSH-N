@@ -390,15 +390,7 @@ struct CuaBgInputEngine::Impl {
 
     HWND recipient = saved_recipient;
     if (!recipient) {
-      // 优先沿用目标窗口内已有焦点的子控件（不调用 SetFocus 以免抹除子控件焦点或激活背景窗口）
-      GUITHREADINFO gti{};
-      gti.cbSize = sizeof(gti);
-      if (GetGUIThreadInfo(target_tid, &gti) && gti.hwndFocus &&
-          (gti.hwndFocus == top_hwnd || IsChild(top_hwnd, gti.hwndFocus))) {
-        recipient = gti.hwndFocus;
-      } else {
-        recipient = top_hwnd;
-      }
+      recipient = pickGuiInputRecipient(top_hwnd, target_tid);
     }
 
     if (!saved_kbd) {
@@ -478,20 +470,27 @@ struct CuaBgInputEngine::Impl {
     return recipient;
   }
 
+  // 无侵入查询后台键盘接收子控件：按焦点控件 -> 插入符控件（失焦后仍常指向活跃编辑框）-> 顶层窗顺序解析，不调用 SetFocus
+  static HWND pickGuiInputRecipient(HWND top_hwnd, DWORD target_tid) noexcept {
+    GUITHREADINFO gti{};
+    gti.cbSize = sizeof(gti);
+    if (GetGUIThreadInfo(target_tid, &gti)) {
+      auto belongs = [top_hwnd](HWND h) noexcept {
+        return h != nullptr && IsWindow(h) && (h == top_hwnd || IsChild(top_hwnd, h));
+      };
+      if (belongs(gti.hwndFocus)) return gti.hwndFocus;
+      if (belongs(gti.hwndCaret)) return gti.hwndCaret;
+    }
+    return top_hwnd;
+  }
+
   Result<HWND> resolveFocusRecipientOnThread(HWND top_hwnd) {
     if (auto resp = ensureWindowResponsive(top_hwnd); !resp) return resp.error();
     const DWORD target_tid = GetWindowThreadProcessId(top_hwnd, nullptr);
     if (target_tid == 0) {
       return Error::make(ErrorDomain::Tool, "WINDOW_CHANGED", "Target window thread unavailable");
     }
-    // 无侵入查询目标线程当前焦点子控件，不调用 SetFocus 避免强行激活后台窗口或破坏子控件焦点
-    GUITHREADINFO gti{};
-    gti.cbSize = sizeof(gti);
-    if (GetGUIThreadInfo(target_tid, &gti) && gti.hwndFocus &&
-        (gti.hwndFocus == top_hwnd || IsChild(top_hwnd, gti.hwndFocus))) {
-      return gti.hwndFocus;
-    }
-    return top_hwnd;
+    return pickGuiInputRecipient(top_hwnd, target_tid);
   }
 
   void postToQueueThread(std::function<void()> fn) {
