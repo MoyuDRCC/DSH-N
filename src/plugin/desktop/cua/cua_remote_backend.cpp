@@ -11,11 +11,17 @@
 #  include <winsock2.h>
 #  include <ws2tcpip.h>
 #  include <windows.h>
+#  include <tlhelp32.h>
 #endif
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#ifdef _WIN32
+#  include <cwchar>
+#endif
 #include <fstream>
 #include <future>
 #include <mutex>
@@ -23,6 +29,8 @@
 #include <sstream>
 #include <thread>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace dsh::plugin::cua {
 
@@ -63,6 +71,130 @@ std::string makeRandomToken64() {
   return hex;
 }
 
+#ifdef _WIN32
+// Windows Sandbox 的真实窗口由 RemoteSession 托管；启动器会提前退出，不能把它当活体句柄。
+constexpr wchar_t kSandboxSessionExe[] = L"WindowsSandboxRemoteSession.exe";
+constexpr wchar_t kSandboxServerExe[] = L"WindowsSandboxServer.exe";
+
+std::vector<DWORD> listProcessPidsByExe(const wchar_t* exe_name) {
+  std::vector<DWORD> pids;
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return pids;
+  PROCESSENTRY32W entry{};
+  entry.dwSize = sizeof(entry);
+  if (Process32FirstW(snap, &entry)) {
+    do {
+      if (_wcsicmp(entry.szExeFile, exe_name) == 0) pids.push_back(entry.th32ProcessID);
+    } while (Process32NextW(snap, &entry));
+  }
+  CloseHandle(snap);
+  return pids;
+}
+
+bool isWindowsSandboxWindow(HWND hwnd) {
+  if (!IsWindowVisible(hwnd)) return false;
+  wchar_t title[256]{};
+  const int n = GetWindowTextW(hwnd, title, 256);
+  if (n <= 0) return false;
+  const std::wstring_view t(title, static_cast<size_t>(n));
+  return t.find(L"Windows Sandbox") != std::wstring_view::npos ||
+         t.find(L"Windows 沙盒") != std::wstring_view::npos;
+}
+
+// 只跟踪本次启动后新出现的 RemoteSession，避免按进程名误杀用户原有的 Windows Sandbox。
+std::vector<uintptr_t> openNewWindowsSandboxSessionHandles(const std::vector<DWORD>& baseline) {
+  struct Scan {
+    std::vector<DWORD> seen;
+    std::vector<uintptr_t> handles;
+    void add(DWORD pid) {
+      if (pid == 0 || std::find(seen.begin(), seen.end(), pid) != seen.end()) return;
+      seen.push_back(pid);
+      HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+      if (!h) h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+      if (h) handles.push_back(reinterpret_cast<uintptr_t>(h));
+    }
+  } scan;
+  scan.seen = baseline;
+  for (DWORD pid : listProcessPidsByExe(kSandboxSessionExe)) scan.add(pid);
+  EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+    auto& s = *reinterpret_cast<Scan*>(lp);
+    if (!isWindowsSandboxWindow(hwnd)) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    s.add(pid);
+    return TRUE;
+  }, reinterpret_cast<LPARAM>(&scan));
+  return scan.handles;
+}
+
+// Server 是 VM 生命周期管理进程，必须让它随 RemoteSession 自然退出，不能一并强杀；这里只持有等待句柄。
+std::vector<uintptr_t> openNewWindowsSandboxServerHandle(const std::vector<DWORD>& baseline) {
+  std::vector<uintptr_t> handles;
+  for (DWORD pid : listProcessPidsByExe(kSandboxServerExe)) {
+    if (std::find(baseline.begin(), baseline.end(), pid) != baseline.end()) continue;
+    HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) h = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (h) handles.push_back(reinterpret_cast<uintptr_t>(h));
+  }
+  return handles;
+}
+
+bool waitForHandlesSignaled(const std::vector<uintptr_t>& handles, std::chrono::milliseconds timeout) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  for (;;) {
+    bool all_done = true;
+    for (uintptr_t value : handles) {
+      if (WaitForSingleObject(reinterpret_cast<HANDLE>(value), 0) == WAIT_TIMEOUT) {
+        all_done = false;
+        break;
+      }
+    }
+    if (all_done) return true;
+    if (std::chrono::steady_clock::now() >= deadline) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  }
+}
+
+uint64_t processCreationTime(HANDLE process) {
+  FILETIME created{}, exited{}, kernel{}, user{};
+  if (!GetProcessTimes(process, &created, &exited, &kernel, &user)) return 0;
+  ULARGE_INTEGER value{};
+  value.LowPart = created.dwLowDateTime;
+  value.HighPart = created.dwHighDateTime;
+  return value.QuadPart;
+}
+
+bool processMatchesIdentity(uint32_t pid, uint64_t created) {
+  if (pid == 0 || created == 0) return false;
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+  if (!h) return false;
+  const bool same = processCreationTime(h) == created;
+  CloseHandle(h);
+  return same;
+}
+#endif
+
+// 沙盒 VM 释放映射有延迟：确认句柄退出后重试删除，避免留下无法启动下一次的孤儿目录。
+bool removeSandboxRootWithRetry(const std::filesystem::path& root,
+                                std::chrono::milliseconds timeout,
+                                std::string* error_out = nullptr) {
+  if (root.empty()) return true;
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  std::string last_error;
+  for (;;) {
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::error_code check_ec;
+    const bool still_exists = std::filesystem::exists(root, check_ec);
+    if (!still_exists && !check_ec) return true;
+    last_error = ec ? ec.message() : (check_ec ? check_ec.message() : "目录仍然存在");
+    if (std::chrono::steady_clock::now() >= deadline) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  }
+  if (error_out) *error_out = last_error;
+  return false;
+}
+
 }  // namespace
 
 struct RemoteCuaBackend::Impl {
@@ -97,7 +229,14 @@ struct RemoteCuaBackend::Impl {
   std::filesystem::path sbx_root;
   std::filesystem::path sbx_ipc_dir;
   std::filesystem::path sbx_wsb_path;
-  uintptr_t sbx_process_handle = 0;  // 持有真实进程 HANDLE 而非 PID，杜绝 PID 复用误杀无关进程
+#ifdef _WIN32
+  std::vector<uintptr_t> sbx_session_handles;  // 本次启动的 WindowsSandboxRemoteSession 句柄
+  std::vector<uintptr_t> sbx_server_handles;  // 本次启动的 WindowsSandboxServer 等待句柄（只等待自然退出，不可强杀）
+  std::vector<DWORD> sbx_baseline_session_pids;  // 启动前已有的 RemoteSession，绝不误杀
+  std::vector<DWORD> sbx_baseline_server_pids;  // 启动前已有的 Server，用于精确匹配本次子进程
+#endif
+  // 停止时若 VM 尚未释放映射目录则保留路径，由下一次启动继续回收（仅 lifecycle_mu 下访问）
+  std::filesystem::path pending_cleanup_root;
 
   // 3B 远程/VM 反向 TCP + AES-256-GCM 加密监听通道状态
   std::string auth_token;
@@ -202,6 +341,134 @@ struct RemoteCuaBackend::Impl {
     return sbx_ipc_dir;
   }
 
+#ifdef _WIN32
+  // 把本实例持有的真实进程身份写入映射目录；宿主意外退出后，下一次启动可凭 PID + 创建时间精确续接。
+  // 仅在尚未启动 worker 或持有 mu 时调用。
+  void writeSandboxOwnerFile(const std::filesystem::path& root) {
+    if (root.empty()) return;
+    nlohmann::json record;
+    record["owner_pid"] = static_cast<uint32_t>(GetCurrentProcessId());
+    record["owner_created"] = processCreationTime(GetCurrentProcess());
+    record["sessions"] = nlohmann::json::array();
+    for (uintptr_t value : sbx_session_handles) {
+      HANDLE h = reinterpret_cast<HANDLE>(value);
+      record["sessions"].push_back({{"pid", static_cast<uint32_t>(GetProcessId(h))},
+                                      {"created", processCreationTime(h)}});
+    }
+    (void)writeJsonAtomic(root / "owner.json", record);
+  }
+
+  // 在沙盒就绪后、暴露 Connected 状态前调用，保证停止时已有可精确终止的窗口进程句柄。
+  void captureSandboxSessionHandles() {
+    std::vector<DWORD> baseline;
+    std::vector<DWORD> baseline_server;
+    {
+      std::scoped_lock lk(mu);
+      if (stop_flag.load(std::memory_order_acquire)) return;
+      baseline = sbx_baseline_session_pids;
+      baseline_server = sbx_baseline_server_pids;
+    }
+    auto opened = openNewWindowsSandboxSessionHandles(baseline);
+    auto servers = openNewWindowsSandboxServerHandle(baseline_server);
+    if (opened.empty() && servers.empty()) return;
+    std::scoped_lock lk(mu);
+    if (stop_flag.load(std::memory_order_acquire)) {
+      for (uintptr_t h : opened) CloseHandle(reinterpret_cast<HANDLE>(h));
+      for (uintptr_t h : servers) CloseHandle(reinterpret_cast<HANDLE>(h));
+      return;
+    }
+    sbx_session_handles.insert(sbx_session_handles.end(), opened.begin(), opened.end());
+    sbx_server_handles.insert(sbx_server_handles.end(), servers.begin(), servers.end());
+    writeSandboxOwnerFile(sbx_root);
+  }
+#endif
+
+#ifdef _WIN32
+  // 清理先前失败/崩溃遗留的本应用映射目录。活动实例按 owner 身份跳过；确认 owner 已死的旧会话按身份终止后重试删除。
+  bool cleanupOrphanSandboxRoots(std::string* err_out) {
+    std::error_code ec;
+    const auto base = std::filesystem::temp_directory_path(ec);
+    if (ec) return true;
+    std::filesystem::directory_iterator it(base, std::filesystem::directory_options::skip_permission_denied, ec);
+    const std::filesystem::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec)) {
+      std::error_code type_ec;
+      if (!it->is_directory(type_ec)) continue;
+      if (it->path().filename().wstring().rfind(L"dsh_cua_sbx_", 0) != 0) continue;
+      if (!std::filesystem::is_regular_file(it->path() / "dsh_cua.wsb", type_ec) ||
+          !std::filesystem::is_directory(it->path() / "ipc", type_ec)) continue;
+
+      std::vector<uint8_t> raw;
+      uint32_t owner_pid = 0;
+      uint64_t owner_created = 0;
+      std::vector<std::pair<uint32_t, uint64_t>> sessions;
+      if (readFileBytes(it->path() / "owner.json", raw)) {
+        try {
+          const auto owner = nlohmann::json::parse(raw.begin(), raw.end());
+          owner_pid = owner.value("owner_pid", uint32_t{0});
+          owner_created = owner.value("owner_created", uint64_t{0});
+          for (const auto& s : owner.value("sessions", nlohmann::json::array())) {
+            if (s.is_object()) sessions.emplace_back(s.value("pid", uint32_t{0}), s.value("created", uint64_t{0}));
+          }
+        } catch (...) {
+          owner_pid = 0;
+          owner_created = 0;
+          sessions.clear();
+        }
+      }
+      // 另一个仍在运行的 DSH 实例拥有该沙盒，不能碰它。
+      if (processMatchesIdentity(owner_pid, owner_created)) continue;
+      if (owner_pid != 0 && owner_created != 0) {
+        // owner 已死：只终止身份仍匹配的已登记 RemoteSession；Server 会随它自然退出，VM 随后释放目录。
+        for (auto [pid, created] : sessions) {
+          if (!processMatchesIdentity(pid, created)) continue;
+          HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+          if (!h) continue;
+          (void)TerminateProcess(h, 1);
+          (void)WaitForSingleObject(h, 3000);
+          CloseHandle(h);
+        }
+        std::string detail;
+        if (!removeSandboxRootWithRetry(it->path(), std::chrono::seconds(15), &detail)) {
+          if (err_out) {
+            *err_out = "Windows Sandbox 残余映射目录无法回收: " +
+                        utf::wideToUtf8(it->path().filename().wstring()) + " (" + detail + ")";
+          }
+          return false;
+        }
+      } else {
+        // 没有 owner 记录只能是旧版本残留或未完成初始化；仅在目录未被占用时删除，否则拒绝再拉起新 VM。
+        std::error_code remove_ec;
+        std::filesystem::remove_all(it->path(), remove_ec);
+        std::error_code check_ec;
+        if (std::filesystem::exists(it->path(), check_ec) || check_ec) {
+          if (err_out) {
+            *err_out = "发现无法识别归属的 Windows Sandbox 临时目录，请先关闭残留的 Windows Sandbox 窗口: " +
+                        utf::wideToUtf8(it->path().filename().wstring());
+          }
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+#endif
+
+  // 上一次停止未删掉的根目录先重试；仍被占用时拒绝再拉起新沙盒，避免两个 VM 相互卡住。
+  bool ensureNoPendingCleanup(std::string* err_out) {
+    if (pending_cleanup_root.empty()) return true;
+    std::string err;
+    if (!removeSandboxRootWithRetry(pending_cleanup_root, std::chrono::seconds(2), &err)) {
+      if (err_out) {
+        *err_out = "上次 Windows Sandbox 临时映射目录仍无法释放: " +
+                    utf::wideToUtf8(pending_cleanup_root.filename().wstring()) + " (" + err + ")";
+      }
+      return false;
+    }
+    pending_cleanup_root.clear();
+    return true;
+  }
+
   void syncStreamCtrl() {
     if (stop_flag.load(std::memory_order_acquire)) return;
     const nlohmann::json ctrl = {{"enable", preview_wanted.load(std::memory_order_acquire)},
@@ -235,9 +502,20 @@ struct RemoteCuaBackend::Impl {
 #ifdef _WIN32
     if (!isWindowsSandboxInstalled()) {
       const std::string msg =
-          "Windows Sandbox 未启用。请以管理员运行: Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All";
+          "Windows Sandbox 未启用。请以管理员运行: dism /online /enable-feature /featurename:Containers-DisposableClientVM /all";
       setState(CuaSandboxState::Error, msg);
       if (err_out) *err_out = msg;
+      return false;
+    }
+    std::string cleanup_err;
+    if (!ensureNoPendingCleanup(&cleanup_err)) {
+      setState(CuaSandboxState::Error, cleanup_err);
+      if (err_out) *err_out = cleanup_err;
+      return false;
+    }
+    if (!cleanupOrphanSandboxRoots(&cleanup_err)) {
+      setState(CuaSandboxState::Error, cleanup_err);
+      if (err_out) *err_out = cleanup_err;
       return false;
     }
     std::filesystem::path bin_dir_snap;
@@ -258,6 +536,7 @@ struct RemoteCuaBackend::Impl {
 
     const std::filesystem::path root_dir =
         std::filesystem::temp_directory_path(ec) / ("dsh_cua_sbx_" + crypto::randomUuidV4().substr(0, 8));
+    const std::filesystem::path stage_bin_dir = root_dir / "bin";
     const std::filesystem::path ipc_dir = root_dir / "ipc";
     const std::filesystem::path wsb_path = root_dir / "dsh_cua.wsb";
     {
@@ -266,7 +545,37 @@ struct RemoteCuaBackend::Impl {
       sbx_ipc_dir = ipc_dir;
       sbx_wsb_path = wsb_path;
     }
+    std::filesystem::create_directories(stage_bin_dir, ec);
     std::filesystem::create_directories(ipc_dir, ec);
+    writeSandboxOwnerFile(root_dir);
+
+    // 独立暂存代理程序与 MSVC C++ 运行时 DLL（纯净 Windows Sandbox 默认无 vcruntime140/msvcp140，且避免暴露宿主整个程序目录）
+    wchar_t sys_dir[MAX_PATH]{};
+    GetSystemDirectoryW(sys_dir, MAX_PATH);
+    const std::filesystem::path sys_dir_path(sys_dir);
+    std::filesystem::copy_file(agent_exe, stage_bin_dir / "dsh_cua_agent.exe",
+                               std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+      const std::string msg = "暂存隔离代理文件失败: " + ec.message();
+      setState(CuaSandboxState::Error, msg);
+      if (err_out) *err_out = msg;
+      return false;
+    }
+    static constexpr const wchar_t* kMsvcRuntimeDlls[] = {
+        L"vcruntime140.dll",
+        L"vcruntime140_1.dll",
+        L"msvcp140.dll",
+        L"msvcp140_atomic_wait.dll",
+    };
+    for (const wchar_t* dll : kMsvcRuntimeDlls) {
+      std::error_code dll_ec;
+      const auto local_dll = bin_dir_snap / dll;
+      const auto src_dll = std::filesystem::is_regular_file(local_dll, dll_ec) ? local_dll : (sys_dir_path / dll);
+      if (std::filesystem::is_regular_file(src_dll, dll_ec)) {
+        std::filesystem::copy_file(src_dll, stage_bin_dir / dll,
+                                   std::filesystem::copy_options::overwrite_existing, dll_ec);
+      }
+    }
 
     std::ostringstream wsb;
     wsb << "<Configuration>\n"
@@ -277,7 +586,7 @@ struct RemoteCuaBackend::Impl {
         << "  <ProtectedClient>Disable</ProtectedClient>\n"
         << "  <MappedFolders>\n"
         << "    <MappedFolder>\n"
-        << "      <HostFolder>" << xmlEscape(utf::wideToUtf8(bin_dir_snap.wstring())) << "</HostFolder>\n"
+        << "      <HostFolder>" << xmlEscape(utf::wideToUtf8(stage_bin_dir.wstring())) << "</HostFolder>\n"
         << "      <SandboxFolder>C:\\DSH-CUA\\bin</SandboxFolder>\n"
         << "      <ReadOnly>true</ReadOnly>\n"
         << "    </MappedFolder>\n"
@@ -305,15 +614,17 @@ struct RemoteCuaBackend::Impl {
       ofs << wsb.str();
     }
 
-    wchar_t sys_dir[MAX_PATH]{};
-    GetSystemDirectoryW(sys_dir, MAX_PATH);
-    std::wstring cmd = L"\"" + (std::filesystem::path(sys_dir) / L"WindowsSandbox.exe").wstring() + L"\" \"" +
+    std::wstring cmd = L"\"" + (sys_dir_path / L"WindowsSandbox.exe").wstring() + L"\" \"" +
                        wsb_path.wstring() + L"\"";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_SHOWNOACTIVATE;
     PROCESS_INFORMATION pi{};
+    const std::vector<DWORD> baseline_session_pids = listProcessPidsByExe(kSandboxSessionExe);
+    const std::vector<DWORD> baseline_server_pids = listProcessPidsByExe(kSandboxServerExe);
+    // WindowsSandboxRemoteSession 可能拒绝加入调用方 Job；采用启动前基线 + 就绪后精确句柄，
+    // 并把身份写入 owner.json，供宿主意外退出后的下一次启动恢复。
     if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
       const std::string msg = "启动 WindowsSandbox.exe 失败 (err=" + std::to_string(GetLastError()) + ")";
       setState(CuaSandboxState::Error, msg);
@@ -322,9 +633,11 @@ struct RemoteCuaBackend::Impl {
     }
     {
       std::scoped_lock lk(mu);
-      sbx_process_handle = reinterpret_cast<uintptr_t>(pi.hProcess);
+      sbx_baseline_session_pids = baseline_session_pids;
+      sbx_baseline_server_pids = baseline_server_pids;
     }
     CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
 
     stop_flag.store(false, std::memory_order_release);
     const uint64_t my_gen = lifecycle_gen.fetch_add(1, std::memory_order_acq_rel) + 1u;
@@ -345,8 +658,8 @@ struct RemoteCuaBackend::Impl {
   }
 
   bool waitSandboxConnected(uint64_t expected_gen, std::string* err_out, std::stop_token stop) {
-    // 等待最多 25 秒让沙盒首次启动并回写 agent_ready.json（支持 stop_token 与并发 stop() 立即取消）
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
+    // 等待最多 45 秒让沙盒完成首次启动并回写 agent_ready.json（支持 stop_token 与并发 stop() 立即取消）
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(45);
     while (std::chrono::steady_clock::now() < deadline) {
       if (stop_flag.load(std::memory_order_acquire) ||
           lifecycle_gen.load(std::memory_order_acquire) != expected_gen) {
@@ -392,6 +705,7 @@ struct RemoteCuaBackend::Impl {
               if (j.contains("env")) remote_env = deserializeEnvStatus(j["env"]);
             }
             last_hb_seen = std::chrono::steady_clock::now();
+            captureSandboxSessionHandles();
             setState(CuaSandboxState::Connected, "已连接 Windows Sandbox");
             syncStreamCtrl();
           } catch (...) {}
@@ -663,30 +977,51 @@ struct RemoteCuaBackend::Impl {
   }
 
   void stopAllLocked() {
-    // 1) 率先置位 stop_flag + Stopped 状态并摘除 sbx_ipc_dir，阻断并发 execute/takeover 继续投递新请求
+    // 1) 先推进代次并停止投递；状态等真实窗口与映射目录回收后再收口，避免提前报告 Stopped。
     stop_flag.store(true, std::memory_order_release);
-    state.store(CuaSandboxState::Stopped, std::memory_order_release);
     lifecycle_gen.fetch_add(1, std::memory_order_acq_rel);
 
     std::filesystem::path ipc_dir_to_stop;
-    uintptr_t proc_handle_to_term = 0;
     std::filesystem::path root_to_remove;
+#ifdef _WIN32
+    std::vector<uintptr_t> session_handles;
+    std::vector<uintptr_t> server_handles;
+    std::vector<DWORD> baseline_session_pids;
+    std::vector<DWORD> baseline_server_pids;
+#endif
     {
       std::scoped_lock lk(mu);
       ipc_dir_to_stop = std::move(sbx_ipc_dir);
       sbx_ipc_dir.clear();
-      proc_handle_to_term = sbx_process_handle;
-      sbx_process_handle = 0;
       root_to_remove = std::move(sbx_root);
       sbx_root.clear();
       sbx_wsb_path.clear();
       peer_name.clear();
       listen_port = 0;
+#ifdef _WIN32
+      session_handles = std::move(sbx_session_handles);
+      sbx_session_handles.clear();
+      server_handles = std::move(sbx_server_handles);
+      sbx_server_handles.clear();
+      baseline_session_pids = std::move(sbx_baseline_session_pids);
+      sbx_baseline_session_pids.clear();
+      baseline_server_pids = std::move(sbx_baseline_server_pids);
+      sbx_baseline_server_pids.clear();
+#endif
     }
+    if (root_to_remove.empty()) root_to_remove = std::move(pending_cleanup_root);
+    pending_cleanup_root.clear();
     if (!ipc_dir_to_stop.empty()) {
       std::error_code ec;
       if (std::filesystem::is_directory(ipc_dir_to_stop, ec)) {
         (void)writeJsonAtomic(ipc_dir_to_stop / "shutdown.flag", {{"shutdown", true}});
+        // 代理回执只是礼貌等待；即使代理卡死，稍后仍会对已登记的真实窗口进程执行回收。
+        const auto ack_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+        while (std::chrono::steady_clock::now() < ack_deadline &&
+               !std::filesystem::is_regular_file(ipc_dir_to_stop / "agent_stopping.json", ec)) {
+          ec.clear();
+          std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
       }
     }
 #ifdef _WIN32
@@ -719,25 +1054,44 @@ struct RemoteCuaBackend::Impl {
       std::scoped_lock nlk(notices_mu);
       remote_notices.clear();
     }
+    bool processes_closed = true;
 #ifdef _WIN32
-    if (proc_handle_to_term != 0) {
-      HANDLE hp = reinterpret_cast<HANDLE>(proc_handle_to_term);
-      // 仅在沙盒进程仍存活时终止，避免 PID 复用或已退出句柄产生误操作
-      if (WaitForSingleObject(hp, 0) == WAIT_TIMEOUT) {
-        TerminateProcess(hp, 0);
-      }
-      CloseHandle(hp);
+    // 若就绪时捕获存在竞争，这里按启动前快照补扫一次；匹配不到旧实例，绝不误杀其他沙盒窗口。
+    if (session_handles.empty()) {
+      auto late = openNewWindowsSandboxSessionHandles(baseline_session_pids);
+      session_handles.insert(session_handles.end(), late.begin(), late.end());
     }
+    if (server_handles.empty()) {
+      auto late = openNewWindowsSandboxServerHandle(baseline_server_pids);
+      server_handles.insert(server_handles.end(), late.begin(), late.end());
+    }
+    for (uintptr_t value : session_handles) {
+      HANDLE hp = reinterpret_cast<HANDLE>(value);
+      if (WaitForSingleObject(hp, 0) == WAIT_TIMEOUT) (void)TerminateProcess(hp, 1);
+    }
+    if (!waitForHandlesSignaled(session_handles, std::chrono::seconds(3))) processes_closed = false;
+    // Server 是 VM 的正常关闭通道，只等它随窗口进程退出；强杀会把 vmwp/vmmem 留在僵尸状态并锁死映射目录。
+    if (!waitForHandlesSignaled(server_handles, std::chrono::seconds(5))) processes_closed = false;
+    for (uintptr_t value : session_handles) CloseHandle(reinterpret_cast<HANDLE>(value));
+    for (uintptr_t value : server_handles) CloseHandle(reinterpret_cast<HANDLE>(value));
 #endif
+    std::string cleanup_detail;
+    bool root_removed = true;
     if (!root_to_remove.empty()) {
-      // 独占 ipc_io_mu 等待全部在途文件写入结束再删除临时目录，杜绝停机期重建已删目录
+      // VM 退出后映射句柄才会释放；独占 ipc_io_mu 并重试，不能一次 remove_all 失败就放弃。
       std::unique_lock iolk(ipc_io_mu);
-      std::error_code ec;
-      std::filesystem::remove_all(root_to_remove, ec);
+      root_removed = removeSandboxRootWithRetry(root_to_remove, std::chrono::seconds(15), &cleanup_detail);
     }
+    if (!root_removed) pending_cleanup_root = root_to_remove;
     active_backend_kind.clear();
     active_bind_host.clear();
-    setState(CuaSandboxState::Stopped, "");
+    if (!root_removed) {
+      setState(CuaSandboxState::Error, "Windows Sandbox 已停止，但临时映射目录回收失败: " + cleanup_detail);
+    } else if (!processes_closed) {
+      setState(CuaSandboxState::Error, "Windows Sandbox 停止超时：仍有沙盒进程未退出");
+    } else {
+      setState(CuaSandboxState::Stopped, "");
+    }
   }
 };
 

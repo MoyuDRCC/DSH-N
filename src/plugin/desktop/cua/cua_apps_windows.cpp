@@ -523,7 +523,8 @@ CuaEnvStatus queryNativeEnvStatus() {
   const auto now = std::chrono::steady_clock::now();
   {
     std::scoped_lock lk(s_mu);
-    if (s_has && (now - s_at) < std::chrono::seconds(2)) {
+    // 仅缓存桌面已就绪态；锁屏/登录切换期的短暂 false 不缓存，便于解锁或沙盒登录完成后立即恢复
+    if (s_has && s_cached.desktop_interactive && (now - s_at) < std::chrono::seconds(2)) {
       return s_cached;
     }
   }

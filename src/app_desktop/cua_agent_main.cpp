@@ -59,7 +59,12 @@ int runMappedFolderAgent(const std::filesystem::path& ipc_dir) {
   std::filesystem::create_directories(ipc_dir, ec);
 
   LocalCuaBackend backend;
-  const auto env = backend.queryEnvStatus();
+  // Windows Sandbox LogonCommand 启动瞬间可能仍在 Winlogon→Default 桌面切换期，短暂等待桌面就绪避免误报“已锁屏”
+  auto env = backend.queryEnvStatus();
+  for (int i = 0; i < 15 && !env.desktop_interactive; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    env = backend.queryEnvStatus();
+  }
   (void)writeJsonAtomic(ipc_dir / "agent_ready.json",
                         {{"host_name", localComputerName()}, {"version", DSH_APP_VERSION}, {"env", serializeEnvStatus(env)}});
 
@@ -144,6 +149,7 @@ int runMappedFolderAgent(const std::filesystem::path& ipc_dir) {
     bool did_work = false;
     try {
       if (std::filesystem::is_regular_file(ipc_dir / "shutdown.flag", ec)) {
+        (void)writeJsonAtomic(ipc_dir / "agent_stopping.json", {{"ok", true}});
         requestStopAll();
         break;
       }
