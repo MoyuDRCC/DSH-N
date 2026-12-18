@@ -7,8 +7,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <ctime>
+#include <iomanip>
+#include <locale>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <thread>
 
 namespace dsh::llm {
@@ -59,14 +63,36 @@ namespace detail {
 
 namespace {
 
-std::optional<int64_t> parseRetryAfterMs(std::string_view val) noexcept {
+// 解析数值秒或 RFC 7231 IMF-fixdate 格式的 Retry-After（对齐原版 transport.ts retryAfterMs）
+std::optional<int64_t> parseRetryAfterMs(std::string_view val) {
   while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) val.remove_prefix(1);
+  while (!val.empty() && (val.back() == ' ' || val.back() == '\t' || val.back() == '\r' || val.back() == '\n')) {
+    val.remove_suffix(1);
+  }
   if (val.empty()) return std::nullopt;
-  char* end_p = nullptr;
   const std::string s(val);
+  char* end_p = nullptr;
   const double sec = std::strtod(s.c_str(), &end_p);
-  if (end_p != s.c_str() && sec > 0.0 && sec <= 600.0) {
+  if (end_p != s.c_str() && *end_p == '\0' && sec > 0.0 && sec <= 600.0) {
     return static_cast<int64_t>(std::llround(sec * 1000.0));
+  }
+  std::tm tm{};
+  std::istringstream iss(s);
+  iss.imbue(std::locale::classic());
+  iss >> std::get_time(&tm, "%a, %d %b %Y %H:%M:%S GMT");
+  if (!iss.fail()) {
+#ifdef _WIN32
+    const std::time_t target_sec = _mkgmtime(&tm);
+#else
+    const std::time_t target_sec = timegm(&tm);
+#endif
+    if (target_sec > 0) {
+      const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::system_clock::now().time_since_epoch())
+                              .count();
+      const int64_t delta_ms = static_cast<int64_t>(target_sec) * 1000 - now_ms;
+      if (delta_ms > 0 && delta_ms <= 600'000) return delta_ms;
+    }
   }
   return std::nullopt;
 }
@@ -408,23 +434,33 @@ ParsedHttpBodyError parseHttpErrorBody(int status_code, std::string_view body) {
     out.message = fallback;
     return out;
   }
-  if (trimmed.front() == '{') {
+  if (trimmed.front() == '{' || trimmed.front() == '[') {
     const auto parsed = nlohmann::json::parse(trimmed, nullptr, false);
+    // 兼容 Gemini 流式接口返回的数组包裹错误体 [{"error": {...}}]
+    const nlohmann::json* root = nullptr;
     if (parsed.is_object()) {
+      root = &parsed;
+    } else if (parsed.is_array() && !parsed.empty() && parsed.front().is_object()) {
+      root = &parsed.front();
+    }
+    if (root != nullptr) {
       std::string extracted;
-      if (parsed.contains("error") && parsed["error"].is_object()) {
-        const auto& eo = parsed["error"];
+      if (root->contains("error") && (*root)["error"].is_object()) {
+        const auto& eo = (*root)["error"];
         if (eo.contains("type") && eo["type"].is_string()) out.err_type = eo["type"].get<std::string>();
         if (eo.contains("code") && eo["code"].is_string()) out.err_code = eo["code"].get<std::string>();
+        if (out.err_code.empty() && eo.contains("status") && eo["status"].is_string()) {
+          out.err_code = eo["status"].get<std::string>();
+        }
         if (eo.contains("message") && eo["message"].is_string()) extracted = eo["message"].get<std::string>();
-      } else if (parsed.contains("error") && parsed["error"].is_string()) {
-        extracted = parsed["error"].get<std::string>();
+      } else if (root->contains("error") && (*root)["error"].is_string()) {
+        extracted = (*root)["error"].get<std::string>();
       }
-      if (extracted.empty() && parsed.contains("message") && parsed["message"].is_string()) {
-        extracted = parsed["message"].get<std::string>();
+      if (extracted.empty() && root->contains("message") && (*root)["message"].is_string()) {
+        extracted = (*root)["message"].get<std::string>();
       }
-      if (extracted.empty() && parsed.contains("detail") && parsed["detail"].is_string()) {
-        extracted = parsed["detail"].get<std::string>();
+      if (extracted.empty() && root->contains("detail") && (*root)["detail"].is_string()) {
+        extracted = (*root)["detail"].get<std::string>();
       }
       if (!extracted.empty()) {
         out.message = (extracted.size() > 600) ? (utf::capUtf8Prefix(extracted, 600) + "...") : std::move(extracted);
@@ -452,25 +488,29 @@ Error classifyHttpError(int status_code, std::string_view body, std::string_view
   const auto server_retry_ms = parseRetryAfterMs(retry_after_hdr);
 
   if (status_code == 401 || status_code == 403 ||
-      parsed.err_type == "authentication_error" || parsed.err_type == "permission_error") {
+      parsed.err_type == "authentication_error" || parsed.err_type == "permission_error" ||
+      parsed.err_code == "UNAUTHENTICATED" || parsed.err_code == "PERMISSION_DENIED") {
     return Error::make(ErrorDomain::Credential, "AUTH", parsed.message, false);
   }
   if (status_code == 402 || isQuotaExceededDetail(detail)) {
     return Error::make(ErrorDomain::Llm, "QUOTA", parsed.message, false, server_retry_ms);
   }
-  if (status_code == 429 || parsed.err_type == "rate_limit_error" || parsed.err_code == "rate_limit_exceeded") {
+  if (status_code == 429 || parsed.err_type == "rate_limit_error" ||
+      parsed.err_code == "rate_limit_exceeded" || parsed.err_code == "RESOURCE_EXHAUSTED") {
     return Error::make(ErrorDomain::Llm, "RATE_LIMIT", parsed.message, true, server_retry_ms);
   }
   if (isContextWindowExceededDetail(detail)) {
     return Error::make(ErrorDomain::Llm, "CONTEXT_WINDOW_EXCEEDED", parsed.message, false);
   }
-  if (status_code == 400 || status_code == 413 || parsed.err_type == "invalid_request_error") {
+  if (status_code == 400 || status_code == 413 ||
+      parsed.err_type == "invalid_request_error" || parsed.err_code == "INVALID_ARGUMENT") {
     return Error::make(ErrorDomain::Llm, "INVALID_REQUEST", parsed.message, false);
   }
-  if (status_code == 408 || status_code == 504) {
+  if (status_code == 408 || status_code == 504 || parsed.err_code == "DEADLINE_EXCEEDED") {
     return Error::make(ErrorDomain::Llm, "TIMEOUT", parsed.message, true, server_retry_ms);
   }
-  if (status_code >= 500 || parsed.err_type == "api_error" || parsed.err_type == "overloaded_error") {
+  if (status_code >= 500 || parsed.err_type == "api_error" || parsed.err_type == "overloaded_error" ||
+      parsed.err_code == "UNAVAILABLE" || parsed.err_code == "INTERNAL") {
     return Error::make(ErrorDomain::Llm, "SERVER", parsed.message, true, server_retry_ms);
   }
   return Error::make(ErrorDomain::Llm, "HTTP_" + std::to_string(status_code), parsed.message, false);
@@ -512,6 +552,9 @@ Error classifySseStreamErrorImpl(std::string_view raw_code, std::string msg) {
   }
   if (raw_code == "invalid_request_error" || raw_code == "INVALID_ARGUMENT") {
     return Error::make(ErrorDomain::Llm, "INVALID_REQUEST", std::move(msg), false);
+  }
+  if (raw_code == "DEADLINE_EXCEEDED") {
+    return Error::make(ErrorDomain::Llm, "TIMEOUT", std::move(msg), true);
   }
   if (raw_code == "overloaded_error" || raw_code == "api_error" ||
       raw_code == "server_error" || raw_code == "internal_error" ||

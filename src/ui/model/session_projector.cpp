@@ -1381,11 +1381,17 @@ ProjectedSessionView SessionViewProjector::finish() {
         had_unfinished = true;
       }
       for (auto& item : raw_items_) {
-        if (item.turn == t_num && item.kind == ChatDisplayItem::Kind::ToolCall && !item.tool_done) {
+        if (item.turn != t_num) continue;
+        if (item.kind == ChatDisplayItem::Kind::ToolCall && !item.tool_done) {
           item.tool_done = true;
           item.interrupted = true;
           if (item.duration_ms < 0) item.duration_ms = 0;
           ptc_agg_.settleParent(item.call_id);
+          had_unfinished = true;
+        } else if (item.kind == ChatDisplayItem::Kind::ModelRetry &&
+                   (item.retry_state == ChatDisplayItem::RetryState::Scheduled ||
+                    item.retry_state == ChatDisplayItem::RetryState::Started)) {
+          item.retry_state = ChatDisplayItem::RetryState::Cancelled;
           had_unfinished = true;
         }
       }

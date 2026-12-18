@@ -1450,14 +1450,14 @@ void AppController::dispatchPromptTurn(std::string prompt,
     bool quota_is_account = false;
     std::wstring quota_detail;
     if (!run_res) {
-      final_banner = utf::utf8ToWide((en_ui ? "Error [" : "错误 [") + run_res.error().code + "]: " +
-                                     run_res.error().message);
+      const std::wstring safe_msg = formatFailureMessage(run_res.error().code, run_res.error().message, en_ui);
+      final_banner = utf::utf8ToWide((en_ui ? "Error [" : "错误 [") + run_res.error().code + "]: ") + safe_msg;
       error_title = utf::utf8ToWide((en_ui ? "Send failed [" : "发送失败 [") + run_res.error().code + "]");
-      error_detail = utf::utf8ToWide(run_res.error().message);
+      error_detail = safe_msg;
       if (run_res.error().code == "QUOTA" || run_res.error().code == "ACCOUNT_QUOTA") {
         quota_hit = true;
         quota_is_account = (run_res.error().code == "ACCOUNT_QUOTA");
-        quota_detail = utf::utf8ToWide(run_res.error().message);
+        quota_detail = safe_msg;
       }
     }
 

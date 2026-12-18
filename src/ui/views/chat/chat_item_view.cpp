@@ -14,6 +14,7 @@
 #include "ui/widgets/view_common.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cwchar>
 #include <cwctype>
 #include <filesystem>
@@ -846,15 +847,15 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
         code_f.size = 11.f;
         code_f.weight = 400;
 
-        const float title_w = el::shaper().measure(item.title, title_f, el::kInfinity, false).width;
+        const float title_w = std::ceil(el::shaper().measure(item.title, title_f, el::kInfinity, false).width);
         const float body_w =
-            item.body.empty() ? 0.f : el::shaper().measure(item.body, body_f, el::kInfinity, false).width;
+            item.body.empty() ? 0.f : std::ceil(el::shaper().measure(item.body, body_f, el::kInfinity, false).width);
         const float code_w =
-            show_code ? el::shaper().measure(item.error_code, code_f, el::kInfinity, false).width : 0.f;
-        const float avail_w = std::max(120.f, content_w - 10.f - 8.f - (show_code ? (code_w + 8.f) : 0.f));
+            show_code ? std::ceil(el::shaper().measure(item.error_code, code_f, el::kInfinity, false).width) : 0.f;
+        const float avail_w = std::max(120.f, content_w - 10.f - 8.f - (show_code ? (code_w + 10.f) : 0.f));
         const bool inline_single_line = !item.body.empty() &&
                                         item.body.find(L'\n') == std::wstring::npos &&
-                                        (title_w + 6.f + body_w <= avail_w);
+                                        (title_w + 6.f + body_w + 8.f <= avail_w);
 
         el::ui::Row(
             el::Mod().fillMaxWidth().padding(0.f, 2.f).gapSize(8.f).alignItems(el::Align::Start),

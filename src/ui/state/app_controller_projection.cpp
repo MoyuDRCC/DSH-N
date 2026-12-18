@@ -807,7 +807,10 @@ void AppController::applyIncrementalTurnTailView(ProjectedSessionView&& tail_vie
   const int max_nav_turn = active_turn_nav_.empty() ? 0 : active_turn_nav_.back().turn;
   active_turn_count_ = std::max(live_turn_prefix_.turn_count + tail_view.turn_count, max_nav_turn);
   active_step_count_ = live_turn_prefix_.step_count + tail_view.step_count;
-  active_continuable_error_seq_ = tail_view.continuable_error_seq;
+  // 仅当本轮增量确实产生新轮次或更新了续跑锚点时才覆写，防止未启动即取消（stop_before_start）误清上一轮续跑资格
+  if (tail_view.turn_count > 0 || tail_view.continuable_error_seq != 0) {
+    active_continuable_error_seq_ = tail_view.continuable_error_seq;
+  }
   merged.turns = active_turn_count_;
   merged.steps = active_step_count_;
   session_stats_ = merged;

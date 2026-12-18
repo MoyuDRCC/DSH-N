@@ -154,6 +154,10 @@ std::wstring formatFailureMessage(std::string_view code, std::string_view raw_me
     return english ? L"Sign in to DeepSeek and make sure the endpoint supports account authentication."
                    : L"请先登录 DeepSeek，并确认请求地址支持账号认证。";
   }
+  if (code == "ACCOUNT_EXPIRED") {
+    return english ? L"Session expired. Please sign in to DeepSeek again."
+                   : L"登录信息已失效，请重新登录 DeepSeek。";
+  }
   if (code == "QUOTA" || code == "ACCOUNT_QUOTA") {
     return english ? L"Quota exceeded for this request" : L"当前请求的额度已用尽";
   }
@@ -337,9 +341,10 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
       }
       ti.timestamp_label = formatTimestampLabel(ev.time_ms, en);
       ti.collapsed = false;
+      const std::string fallback_preview = utf::wideToUtf8(ti.title);
       raw_items_.push_back(std::move(ti));
       if (turns_[cur_turn_].prompt_preview.empty()) {
-        turns_[cur_turn_].prompt_preview = collapsePreviewUtf8(full_text.empty() ? src_kind : full_text, 50);
+        turns_[cur_turn_].prompt_preview = collapsePreviewUtf8(full_text.empty() ? fallback_preview : full_text, 50);
       }
       return;
     }
