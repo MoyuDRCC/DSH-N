@@ -88,6 +88,25 @@ void splitLeadingQuoteBlock(std::string_view src, std::string& out_quote, std::s
   }
 }
 
+// 将技能名批次裁剪到最近的无边界 run：仅保留最后一个边界之后的直接用户/引导消息
+void trimSkillBatchToBoundary(const std::vector<ChatDisplayItem>& raw_items, std::vector<size_t>& batch) {
+  size_t last_boundary = SIZE_MAX;
+  for (size_t i = raw_items.size(); i-- > 0;) {
+    const auto k = raw_items[i].kind;
+    if (k != ChatDisplayItem::Kind::User && k != ChatDisplayItem::Kind::Steering &&
+        k != ChatDisplayItem::Kind::ContextInjection) {
+      last_boundary = i;
+      break;
+    }
+  }
+  batch.erase(std::remove_if(batch.begin(), batch.end(), [&](size_t idx) {
+    return idx >= raw_items.size() ||
+           (raw_items[idx].kind != ChatDisplayItem::Kind::User &&
+            raw_items[idx].kind != ChatDisplayItem::Kind::Steering) ||
+           (last_boundary != SIZE_MAX && idx <= last_boundary);
+  }), batch.end());
+}
+
 // 按模型路由维度累加单轮输入、缓存命中、输出与思考 Token 明细
 void accumulateTurnRouteUsage(TurnUsageBreakdown& ub,
                               const std::string& provider,
@@ -278,8 +297,15 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
   if (src_kind == "skill-invocation") {
     std::string sname = safeJsonStr(msg.source, "skillName");
     if (sname.empty()) sname = safeJsonStr(msg.source, "name");
-    if (!sname.empty() && last_human_item_idx_ < raw_items_.size() && last_human_turn_ == cur_turn_) {
-      raw_items_[last_human_item_idx_].skill_names.push_back(utf::utf8ToWide(sname));
+    if (!sname.empty()) {
+      // 对齐原版无边界 run：skill-invocation 回填到同一批次内每条直接用户/引导消息；
+      // 任一非消息、非上下文节点都会截断批次。
+      trimSkillBatchToBoundary(raw_items_, skill_batch_human_indices_);
+      const std::wstring wide_name = utf::utf8ToWide(sname);
+      for (size_t idx : skill_batch_human_indices_) {
+        auto& names = raw_items_[idx].skill_names;
+        if (std::find(names.begin(), names.end(), wide_name) == names.end()) names.push_back(wide_name);
+      }
     }
     turns_[cur_turn_].has_process_evidence = true;
     ChatDisplayItem ci;
@@ -447,8 +473,19 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
   item.timestamp_label = formatTimestampLabel(ev.time_ms > 0 ? ev.time_ms : ta.start_ms, en);
   item.collapsed = false;
 
-  last_human_item_idx_ = raw_items_.size();
+  // 新加入的直接消息继承当前无边界批次已注入的技能名，使整批消息共享同一技能集合
+  trimSkillBatchToBoundary(raw_items_, skill_batch_human_indices_);
+  for (size_t idx : skill_batch_human_indices_) {
+    for (const auto& name : raw_items_[idx].skill_names) {
+      if (std::find(item.skill_names.begin(), item.skill_names.end(), name) == item.skill_names.end()) {
+        item.skill_names.push_back(name);
+      }
+    }
+  }
+  const size_t item_idx = raw_items_.size();
+  last_human_item_idx_ = item_idx;
   last_human_turn_ = cur_turn_;
+  skill_batch_human_indices_.push_back(item_idx);
   raw_items_.push_back(std::move(item));
 }
 

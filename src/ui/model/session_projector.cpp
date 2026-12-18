@@ -371,6 +371,12 @@ void SessionViewProjector::pruneMaterializedBeforeTurn(int cutoff_turn) {
   } else {
     last_human_item_idx_ = SIZE_MAX;
   }
+  for (auto& idx : skill_batch_human_indices_) {
+    idx = idx < remap.size() ? remap[idx] : SIZE_MAX;
+  }
+  skill_batch_human_indices_.erase(
+      std::remove(skill_batch_human_indices_.begin(), skill_batch_human_indices_.end(), SIZE_MAX),
+      skill_batch_human_indices_.end());
   if (pending_attempt_.active && pending_attempt_.turn < cutoff_turn) {
     pending_attempt_.active = false;
   }
@@ -455,6 +461,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
 
   // 先推进结构化轮次/步骤定位，再送入轨迹投影器
   if (ev.type == "turn/start") {
+    skill_batch_human_indices_.clear();
     if (preset_commitment_ == compat::SessionPresetCommitment::Recorded) {
       preset_commitment_ = compat::SessionPresetCommitment::Started;
     }

@@ -279,6 +279,8 @@ private:
   std::unordered_map<std::string, int64_t> summary_call_start_ms_;
   nlohmann::json last_tools_json_;
   size_t last_human_item_idx_ = SIZE_MAX;
+  // 当前无边界消息批次内的直接用户/引导消息索引（skill-invocation 回填到批内全部气泡）
+  std::vector<size_t> skill_batch_human_indices_;
   int last_human_turn_ = 0;
   int max_human_turn_ = 0;
   int last_closed_turn_ = -1;

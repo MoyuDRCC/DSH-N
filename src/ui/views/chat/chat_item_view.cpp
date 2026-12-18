@@ -9,6 +9,7 @@
 #include "ui/views/chat/action_card_view.h"
 #include "ui/views/chat/chat_context_view.h"
 #include "ui/views/chat/chat_turn_tail_view.h"
+#include "ui/views/chat/user_skill_tokens.h"
 #include "ui/views/plugins/plugins_views.h"
 #include "ui/widgets/native_file_drag.h"
 #include "ui/widgets/view_common.h"
@@ -327,9 +328,25 @@ void renderUserOrSteeringItem(const std::shared_ptr<AppController>& ctrl,
                       (has_secret && !reveal_secrets.get())
                           ? maskUserSecretsForDisplay(item.body)
                           : item.body;
-                  emitChatText(display_body, body_fs, el::Tk::kColorTextPrimary, 400, false, false, true,
-                               el::Mod().maxSize(bubble_inner_max_w, el::kInfinity),
-                               22.f + (body_fs - 14.f));
+                  const float body_lh = 22.f + (body_fs - 14.f);
+                  const auto body_spans = splitUserSkillTokens(display_body, item.skill_names, pal.accent);
+                  if (!body_spans.empty()) {
+                    el::FontSpec rf = el::Tok::font(el::Tk::kFontBase);
+                    rf.size = body_fs;
+                    rf.weight = 400;
+                    rf.lineHeight = body_lh;
+                    el::ui::RichTextProps rp;
+                    rp.spans = &body_spans;
+                    rp.fontSpec = &rf;
+                    rp.defaultColor = el::Tk::kColorTextPrimary;
+                    rp.wrap = true;
+                    rp.selectable = true;
+                    rp.onLinkClick = [ctrl](std::wstring_view name) { ctrl->openSkillInDock(name); };
+                    el::ui::RichText(rp, el::Mod().maxSize(bubble_inner_max_w, el::kInfinity));
+                  } else {
+                    emitChatText(display_body, body_fs, el::Tk::kColorTextPrimary, 400, false, false, true,
+                                 el::Mod().maxSize(bubble_inner_max_w, el::kInfinity), body_lh);
+                  }
 
                   // 解析显示正文中的内联 @file / @folder 引用（尊重脱敏正文，允许中文/标点紧邻，过滤非路径版本串，并独立 Key 隔离右键菜单）
                   std::vector<std::wstring> inline_refs;
@@ -440,7 +457,7 @@ void renderUserOrSteeringItem(const std::shared_ptr<AppController>& ctrl,
               });
         }
 
-        // 会话引用副标题与技能标签行
+        // 会话引用副标题
         if (!item.reference_labels.empty()) {
           std::wstring joined;
           const std::wstring_view sep = ctrl->isEnglish() ? L", " : L"、";
@@ -451,26 +468,6 @@ void renderUserOrSteeringItem(const std::shared_ptr<AppController>& ctrl,
           const std::wstring ref_cap = std::wstring(ctrl->tr(L"引用会话 · ", L"Referenced · ")) + joined;
           emitChatText(ref_cap, 12.f, el::Tk::kColorTextPlaceholder, 400, false, true, false,
                        el::Mod().maxSize(bubble_max_w, 20.f));
-        }
-        if (!item.skill_names.empty()) {
-          el::ui::Row(el::Mod().maxSize(bubble_max_w, 120.f).gapSize(6.f).wrapItems(true).alignItems(el::Align::Center), [&]() {
-            for (size_t si = 0; si < item.skill_names.size(); ++si) {
-              const auto& sk = item.skill_names[si];
-              el::ui::Key(0x75736B696CULL ^ fnv1a64(utf::wideToUtf8(sk)) ^ si, [&]() {
-                renderHoverSurface(
-                    el::LayoutKind::Row,
-                    el::Mod().fixedHeight(22.f).padding(8.f, 0.f).gapSize(4.f)
-                        .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
-                    pal.accent.withAlpha(0.10f), pal.accent.withAlpha(0.18f), 999.f,
-                    pal.accent.withAlpha(0.24f), 0.5f,
-                    el::ui::makeActivatableHandler([ctrl, sk]() { ctrl->openSkillInDock(sk); }),
-                    [&]() {
-                      emitChatText(L"/" + sk, 12.f, el::Tk::kColorPrimary, 500, false, true, false);
-                    },
-                    pal.accent.withAlpha(0.24f), true);
-              });
-            }
-          });
         }
 
         // 仅最后一条用户消息常显复制钮与时间，其余历史用户消息采用节点级零重组透明度过渡渐显
