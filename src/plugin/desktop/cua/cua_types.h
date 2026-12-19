@@ -165,8 +165,6 @@ std::vector<std::string> collectCuaAppAttributes(const CuaAppInfo& app);
 bool hasSharedCuaAttribute(const std::vector<std::string>& a, const std::vector<std::string>& b);
 
 // 字符串黑名单匹配（进程名、完整路径、AUMID 或窗口标题包含任一关键词即阻断）
-bool matchesBlockedKeywords(std::string_view hay, const std::vector<std::string>& blocked);
-
 // 提取 Windows 应用可执行文件的 32x32 图标并缓存为 PNG 文件路径（失败返回空串）
 std::string extractCuaAppIconPng(std::string_view exe_path, const std::filesystem::path& cache_dir);
 
@@ -175,11 +173,9 @@ CuaEnvStatus queryNativeEnvStatus();
 Result<void> requireInteractiveDesktop();
 
 // 应用枚举、搜索、解析、启动与窗口生命周期管理（硬过滤当前进程自身窗口）
-std::vector<CuaAppInfo> listDesktopApps(const std::vector<std::string>& blocked_apps);
-Result<std::vector<CuaAppInfo>> findDesktopApps(std::string_view query,
-                                                const std::vector<std::string>& blocked_apps,
-                                                int max_matches = 20);
-Result<CuaAppInfo> resolveDesktopApp(std::string_view selector, const std::vector<std::string>& blocked_apps);
+std::vector<CuaAppInfo> listDesktopApps();
+Result<std::vector<CuaAppInfo>> findDesktopApps(std::string_view query, int max_matches = 20);
+Result<CuaAppInfo> resolveDesktopApp(std::string_view selector);
 Result<nlohmann::json> getUiaActionSchema(std::string_view uia_action);
 Result<CuaAppInfo> launchDesktopApp(const CuaAppInfo& app, int64_t timeout_ms, std::stop_token stop);
 std::vector<CuaWindowInfo> listAppWindows(std::string_view app_id);
@@ -188,8 +184,8 @@ Result<CuaWindowInfo> activateAppWindow(const CuaWindowInfo& win);
 Result<CuaWindowInfo> showAppWindow(const CuaWindowInfo& win);
 Result<CuaWindowInfo> requireWindowForeground(const CuaWindowInfo& win);
 Result<void> requirePointUnobscured(const CuaWindowInfo& win, int screen_x, int screen_y);
-Result<void> checkNotBlockedWindow(const CuaWindowInfo& win, const std::vector<std::string>& blocked_apps);
-Result<void> checkNotBlockedWindowHwnd(uintptr_t hwnd_val, const std::vector<std::string>& blocked_apps);
+Result<void> checkNotBlockedWindow(const CuaWindowInfo& win);
+Result<void> checkNotBlockedWindowHwnd(uintptr_t hwnd_val);
 // UIPI 完整性预检：比较 TokenIntegrityLevel RID 与 TokenUIAccess，阻止越权输入与 UIA 写操作
 Result<void> requireWindowControllable(uintptr_t hwnd_val);
 
@@ -213,36 +209,30 @@ public:
                                      bool include_menus = false);
   Result<nlohmann::json> listActions(std::string_view session_id,
                                      std::string_view snapshot_id,
-                                     std::string_view element_id,
-                                     const std::vector<std::string>& blocked_apps = {});
+                                     std::string_view element_id);
   Result<nlohmann::json> performAction(std::string_view session_id,
                                        std::string_view snapshot_id,
                                        std::string_view element_id,
                                        std::string_view action,
-                                       const nlohmann::json& argument,
-                                       const std::vector<std::string>& blocked_apps = {});
+                                       const nlohmann::json& argument);
   Result<nlohmann::json> invokeElement(std::string_view session_id,
                                        std::string_view snapshot_id,
-                                       std::string_view element_id,
-                                       const std::vector<std::string>& blocked_apps = {});
+                                       std::string_view element_id);
   Result<nlohmann::json> setElementValue(std::string_view session_id,
                                          std::string_view snapshot_id,
                                          std::string_view element_id,
-                                         std::string_view value,
-                                         const std::vector<std::string>& blocked_apps = {});
+                                         std::string_view value);
   Result<nlohmann::json> selectElementText(std::string_view session_id,
                                            std::string_view snapshot_id,
                                            std::string_view element_id,
                                            std::string_view text,
                                            std::string_view selection_type,
                                            std::string_view prefix = {},
-                                           std::string_view suffix = {},
-                                           const std::vector<std::string>& blocked_apps = {});
+                                           std::string_view suffix = {});
   Result<CuaElementPoint> locateElementCenter(std::string_view session_id,
                                               std::string_view snapshot_id,
                                               std::string_view element_id,
-                                              uintptr_t expected_hwnd = 0,
-                                              const std::vector<std::string>& blocked_apps = {});
+                                              uintptr_t expected_hwnd = 0);
   // O(1) 查询快照对应的原生窗口句柄（供 UIA 动作续期窗口高亮边框，不触发 COM 往返）
   uintptr_t snapshotWindowHwnd(std::string_view session_id, std::string_view snapshot_id) const;
   void notifyWindowClosed(uintptr_t hwnd_val);

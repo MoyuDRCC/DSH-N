@@ -63,16 +63,6 @@ std::optional<uintptr_t> parseHwndId(std::string_view raw) {
   }
 }
 
-bool matchesBlockedKeywords(std::string_view hay, const std::vector<std::string>& blocked) {
-  if (blocked.empty()) return false;
-  const std::string low = toLowerAscii(hay);
-  for (const auto& kw : blocked) {
-    const std::string lkw = toLowerAscii(trimAscii(kw));
-    if (!lkw.empty() && low.find(lkw) != std::string::npos) return true;
-  }
-  return false;
-}
-
 #ifdef _WIN32
 
 namespace {
@@ -564,36 +554,24 @@ Result<void> requireInteractiveDesktop() {
   return Result<void>::success();
 }
 
-Result<void> checkNotBlockedWindow(const CuaWindowInfo& win, const std::vector<std::string>& blocked_apps) {
+Result<void> checkNotBlockedWindow(const CuaWindowInfo& win) {
   if (win.pid == GetCurrentProcessId()) {
     return Error::make(ErrorDomain::Sandbox, "SELF_CONTROL_FORBIDDEN",
                        "Controlling the DSH desktop window itself is forbidden");
   }
-  if (!blocked_apps.empty()) {
-    // 提权窗口无法读取 exe 路径且配置了黑名单时保守拒绝，防止绕过按进程名的黑名单
-    if (win.elevated && win.exe_path.empty()) {
-      return Error::make(ErrorDomain::Sandbox, "ELEVATION_REQUIRED",
-                         "Cannot verify executable identity of elevated window against blocked_apps");
-    }
-    const std::string hay = win.exe_name + " " + win.exe_path + " " + win.app_id + " " + win.title;
-    if (matchesBlockedKeywords(hay, blocked_apps)) {
-      return Error::make(ErrorDomain::Sandbox, "APP_ACCESS_DENIED",
-                         "Window is blocked by computer-use blocked_apps policy: " + win.title);
-    }
-  }
   return Result<void>::success();
 }
 
-Result<void> checkNotBlockedWindowHwnd(uintptr_t hwnd_val, const std::vector<std::string>& blocked_apps) {
+Result<void> checkNotBlockedWindowHwnd(uintptr_t hwnd_val) {
   if (hwnd_val == 0) return Result<void>::success();
   HWND hwnd = reinterpret_cast<HWND>(hwnd_val);
   if (!IsWindow(hwnd)) {
     return Error::make(ErrorDomain::Tool, "WINDOW_NOT_FOUND", "Target window no longer exists");
   }
-  return checkNotBlockedWindow(inspectWindow(hwnd), blocked_apps);
+  return checkNotBlockedWindow(inspectWindow(hwnd));
 }
 
-std::vector<CuaAppInfo> listDesktopApps(const std::vector<std::string>& blocked_apps) {
+std::vector<CuaAppInfo> listDesktopApps() {
   ScopedComSta com;
   const std::string self_exe = currentSelfExeLower();
   std::unordered_map<std::string, CuaAppInfo> by_id;
@@ -601,9 +579,8 @@ std::vector<CuaAppInfo> listDesktopApps(const std::vector<std::string>& blocked_
   // 1) 枚举当前运行中的顶层窗口应用（硬排除当前 DSH 进程）
   struct EnumCtx {
     std::unordered_map<std::string, CuaAppInfo>* map;
-    const std::vector<std::string>* blocked;
     const std::string* self_exe;
-  } ectx{&by_id, &blocked_apps, &self_exe};
+  } ectx{&by_id, &self_exe};
 
   EnumWindows(
       [](HWND hwnd, LPARAM lp) -> BOOL {
@@ -612,8 +589,6 @@ std::vector<CuaAppInfo> listDesktopApps(const std::vector<std::string>& blocked_
         CuaWindowInfo w = inspectWindow(hwnd);
         if (w.title.empty() && w.exe_name.empty()) return TRUE;
         if (!c->self_exe->empty() && canonicalizePathKey(w.exe_path) == *c->self_exe) return TRUE;
-        const std::string hay = w.exe_name + " " + w.exe_path + " " + w.app_id + " " + w.title;
-        if (matchesBlockedKeywords(hay, *c->blocked)) return TRUE;
 
         auto& app = (*c->map)[w.app_id];
         if (app.app_id.empty()) {
@@ -632,7 +607,6 @@ std::vector<CuaAppInfo> listDesktopApps(const std::vector<std::string>& blocked_
   const auto installed = queryInstalledAppsCached();
   for (const auto& row : installed) {
     if (!row.resolved_exe.empty() && !self_exe.empty() && canonicalizePathKey(row.resolved_exe) == self_exe) continue;
-    if (matchesBlockedKeywords(row.name + " " + row.aumid + " " + row.resolved_exe, blocked_apps)) continue;
 
     // 传统 Win32 开始菜单项统一归并为 exe: 身份，避免与运行中窗口分裂成两个应用并导致重复授权
     const std::string key = !row.resolved_exe.empty()
@@ -666,9 +640,7 @@ std::vector<CuaAppInfo> listDesktopApps(const std::vector<std::string>& blocked_
   return out;
 }
 
-Result<std::vector<CuaAppInfo>> findDesktopApps(std::string_view query,
-                                                const std::vector<std::string>& blocked_apps,
-                                                int max_matches) {
+Result<std::vector<CuaAppInfo>> findDesktopApps(std::string_view query, int max_matches) {
   const int eff_max = std::clamp(max_matches, 1, 200);
   // 契约：空/null 列出全部且不受 max 限制；空白 query 拒绝；非空 query 原样匹配不 trim
   const std::string raw_arg(query);
@@ -681,7 +653,7 @@ Result<std::vector<CuaAppInfo>> findDesktopApps(std::string_view query,
   if (const std::string expanded = resolveKnownFolderAumidExe(raw); !expanded.empty()) {
     raw = expanded;
   }
-  const auto all = listDesktopApps(blocked_apps);
+  const auto all = listDesktopApps();
   std::vector<CuaAppInfo> matches;
   if (raw.empty()) {
     matches = all;
@@ -712,7 +684,7 @@ Result<std::vector<CuaAppInfo>> findDesktopApps(std::string_view query,
     const std::filesystem::path p(utf::utf8ToWide(raw));
     if (p.is_absolute() && std::filesystem::is_regular_file(p, ec) && pathExtUtf8Lower(p) == ".exe") {
       const std::string norm = utf::wideToUtf8(std::filesystem::weakly_canonical(p, ec).wstring());
-      if (canonicalizePathKey(norm) != currentSelfExeLower() && !matchesBlockedKeywords(norm, blocked_apps)) {
+      if (canonicalizePathKey(norm) != currentSelfExeLower()) {
         CuaAppInfo info;
         info.app_id = "exe:" + canonicalizePathKey(norm);
         info.exe_path = norm;
@@ -736,7 +708,7 @@ Result<std::vector<CuaAppInfo>> findDesktopApps(std::string_view query,
   return matches;
 }
 
-Result<CuaAppInfo> resolveDesktopApp(std::string_view selector, const std::vector<std::string>& blocked_apps) {
+Result<CuaAppInfo> resolveDesktopApp(std::string_view selector) {
   std::string raw = trimAscii(selector);
   if (raw.empty()) return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "selector is required");
   if (const std::string expanded = resolveKnownFolderAumidExe(raw); !expanded.empty()) raw = expanded;
@@ -750,28 +722,16 @@ Result<CuaAppInfo> resolveDesktopApp(std::string_view selector, const std::vecto
     return Error::make(ErrorDomain::Sandbox, "SELF_CONTROL_FORBIDDEN",
                        "Controlling the DSH desktop application itself is forbidden");
   }
-  if (matchesBlockedKeywords(raw, blocked_apps)) {
-    return Error::make(ErrorDomain::Sandbox, "APP_ACCESS_DENIED",
-                       "Application selector is blocked by blocked_apps policy");
-  }
-  const auto apps = listDesktopApps({});
-  const auto checkBlocked = [&](const CuaAppInfo& a) -> Result<CuaAppInfo> {
-    const std::string hay = a.display_name + " " + a.exe_path + " " + a.aumid + " " + a.app_id;
-    if (matchesBlockedKeywords(hay, blocked_apps)) {
-      return Error::make(ErrorDomain::Sandbox, "APP_ACCESS_DENIED",
-                         "Application '" + a.display_name + "' is blocked by blocked_apps policy");
-    }
-    return a;
-  };
+  const auto apps = listDesktopApps();
   for (const auto& a : apps) {
     if (low == a.app_id || (!a.aumid.empty() && low == toLowerAscii(a.aumid)) ||
         (!a.exe_path.empty() && canon_path == canonicalizePathKey(a.exe_path))) {
-      return checkBlocked(a);
+      return a;
     }
   }
   for (const auto& a : apps) {
     const std::string fname = pathFilenameUtf8Lower(a.exe_path);
-    if (toLowerAscii(a.display_name) == low || (!fname.empty() && fname == low)) return checkBlocked(a);
+    if (toLowerAscii(a.display_name) == low || (!fname.empty() && fname == low)) return a;
   }
   std::vector<const CuaAppInfo*> partial;
   for (const auto& a : apps) {
@@ -781,7 +741,7 @@ Result<CuaAppInfo> resolveDesktopApp(std::string_view selector, const std::vecto
       partial.push_back(&a);
     }
   }
-  if (partial.size() == 1) return checkBlocked(*partial.front());
+  if (partial.size() == 1) return *partial.front();
   if (partial.size() > 1) {
     std::string preview;
     const size_t show = std::min<size_t>(partial.size(), 10u);
@@ -801,10 +761,6 @@ Result<CuaAppInfo> resolveDesktopApp(std::string_view selector, const std::vecto
     if (canonicalizePathKey(norm) == self_exe) {
       return Error::make(ErrorDomain::Sandbox, "SELF_CONTROL_FORBIDDEN",
                          "Controlling the DSH desktop application itself is forbidden");
-    }
-    if (matchesBlockedKeywords(norm, blocked_apps)) {
-      return Error::make(ErrorDomain::Sandbox, "APP_ACCESS_DENIED",
-                         "Executable is blocked by blocked_apps policy");
     }
     CuaAppInfo info;
     info.app_id = "exe:" + canonicalizePathKey(norm);
@@ -1041,13 +997,13 @@ Result<void> requirePointUnobscured(const CuaWindowInfo& win, int screen_x, int 
 
 CuaEnvStatus queryNativeEnvStatus() { return {}; }
 Result<void> requireInteractiveDesktop() { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
-Result<void> checkNotBlockedWindow(const CuaWindowInfo&, const std::vector<std::string>&) { return Result<void>::success(); }
-Result<void> checkNotBlockedWindowHwnd(uintptr_t, const std::vector<std::string>&) { return Result<void>::success(); }
-std::vector<CuaAppInfo> listDesktopApps(const std::vector<std::string>&) { return {}; }
-Result<std::vector<CuaAppInfo>> findDesktopApps(std::string_view, const std::vector<std::string>&, int) {
+Result<void> checkNotBlockedWindow(const CuaWindowInfo&) { return Result<void>::success(); }
+Result<void> checkNotBlockedWindowHwnd(uintptr_t) { return Result<void>::success(); }
+std::vector<CuaAppInfo> listDesktopApps() { return {}; }
+Result<std::vector<CuaAppInfo>> findDesktopApps(std::string_view, int) {
   return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required");
 }
-Result<CuaAppInfo> resolveDesktopApp(std::string_view, const std::vector<std::string>&) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
+Result<CuaAppInfo> resolveDesktopApp(std::string_view) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<CuaAppInfo> launchDesktopApp(const CuaAppInfo&, int64_t, std::stop_token) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 std::vector<CuaWindowInfo> listAppWindows(std::string_view) { return {}; }
 Result<CuaWindowInfo> resolveAppWindow(std::string_view, std::string_view) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }

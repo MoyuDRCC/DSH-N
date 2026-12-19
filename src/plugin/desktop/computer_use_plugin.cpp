@@ -860,7 +860,7 @@ constexpr const char* kCuaDetailZh = R"MD(### 当前版本说明（DSH-N 原生�
 
 - **模型工具**：原始 `cua` 协议通过 UI Automation、窗口截图、后台窗口消息与按需系统键鼠输入操作桌面；其他预设还可使用独立的 `cua_run_code` 持久 TypeScript 环境。
 - **本机防抢占（默认）**：优先使用 `IUIAutomation2` 语义树与 WGC 窗口捕获在后台操控应用，配合目标窗口光晕边框、虚拟指针、剪贴板快照恢复、物理键鼠自动礼让、最近活动观察与实时预览浮窗。
-- **权限与安全**：支持按应用显式授权（本次会话允许 / 始终允许 / 拒绝 / 始终拒绝）、子代理继承、全局黑名单、按会话持久授权及自身窗口保护。
+- **权限与安全**：支持按应用显式授权（本次会话允许 / 始终允许 / 拒绝 / 始终拒绝）、子代理继承、按会话持久授权及自身窗口保护。
 )MD";
 
 constexpr const char* kCuaDetailEn = R"MD(### Current Version Notes (DSH-N Native)
@@ -869,7 +869,7 @@ This build uses a pure native Windows C++20 implementation with no external help
 
 - **Model tools**: The raw `cua` protocol drives the desktop through UI Automation, window capture, background window messages, and opt-in system input. Other presets can use the persistent TypeScript `cua_run_code` environment.
 - **Local Anti-Contention Mode (Default)**: Uses `IUIAutomation2` and WGC window capture in the background with target window glow, smooth virtual pointer, clipboard snapshot restoration, physical input yield guard, recent-activity monitoring, and floating live preview.
-- **Permissions & Safety**: Per-application consent (allow for this session / always allow / deny / always deny), delegated subagent inheritance, global blocklist, session grants, and self-window protection.
+- **Permissions & Safety**: Per-application consent (allow for this session / always allow / deny / always deny), delegated subagent inheritance, session grants, and self-window protection.
 )MD";
 
 }  // namespace

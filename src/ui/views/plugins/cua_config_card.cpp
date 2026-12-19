@@ -15,6 +15,7 @@
 #include <windows.h>
 #endif
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -48,12 +49,9 @@ plugin::CuaEnvStatus queryLiveCuaEnvStatus(const std::shared_ptr<plugin::CuaAcce
 // 渲染已保存应用权限：与原版 PermissionPanel 一致按「始终允许」「始终拒绝」分组，逐项可再次询问或解除拒绝
 void renderCuaPermissionsList(const std::shared_ptr<AppController>& ctrl,
                               const DshPalette& pal,
-                              const std::shared_ptr<plugin::CuaAccessService>& cua_svc,
-                              const std::string& sid) {
+                              const std::shared_ptr<plugin::CuaAccessService>& cua_svc) {
   if (!cua_svc) return;
-  const bool has_session = !sid.empty();
-  const bool sess_allow_all = has_session && cua_svc->isSessionAllowAll(sid);
-  const auto rows = has_session ? cua_svc->listSessionDecisions(sid) : cua_svc->listSavedAppDecisions();
+  const auto rows = cua_svc->listSavedAppDecisions();
 
   std::vector<const plugin::CuaAppDecisionRow*> allowed_rows;
   std::vector<const plugin::CuaAppDecisionRow*> denied_rows;
@@ -92,28 +90,9 @@ void renderCuaPermissionsList(const std::shared_ptr<AppController>& ctrl,
                     const std::wstring title = utf::utf8ToWide(r.display_name.empty() ? r.app_id : r.display_name);
                     renderPluginFormText(title, 12.5f, 500, el::Tk::kColorTextPrimary, el::Mod().growWeight(1.f), false,
                                          true);
-                    if (has_session && !r.persistent) {
-                      renderPluginStatusTag(ctrl->tr(L"本会话", L"Session"), PluginTagTone::Neutral, pal);
-                    }
-                    const bool under_session_allow_all = has_session && sess_allow_all;
-                    const std::wstring_view btn_lbl =
-                        under_session_allow_all
-                            ? (is_allow ? ctrl->tr(L"拒绝", L"Deny") : ctrl->tr(L"移除拒绝", L"Unblock"))
-                            : ctrl->tr(L"再次询问", L"Ask again");
                     renderSecondaryOutlineBtn(
-                        pal, btn_lbl, true, false,
-                        [cua_svc, sid, has_session, aid = r.app_id, is_allow, under_session_allow_all]() {
-                          if (!has_session) {
-                            cua_svc->resetSavedAppDecision(aid);
-                          } else if (is_allow) {
-                            // 普通模式下「再次询问」须先撤销活跃句柄与持久化授权，再清除拒绝覆盖使其真正恢复询问；
-                            // 全部放行模式下「拒绝」保留会话级拒绝覆盖以压过放行规则
-                            cua_svc->revokeApp(sid, aid);
-                            if (!under_session_allow_all) cua_svc->clearRefusal(sid, aid);
-                          } else {
-                            cua_svc->clearRefusal(sid, aid);
-                          }
-                        });
+                        pal, ctrl->tr(L"再次询问", L"Ask again"), true, false,
+                        [cua_svc, aid = r.app_id]() { cua_svc->resetSavedAppDecision(aid); });
                   });
             });
           }
@@ -134,7 +113,7 @@ void renderCuaPermissionsList(const std::shared_ptr<AppController>& ctrl,
         [&]() {
           renderPluginFormText(ctrl->tr(L"已保存的应用权限", L"Saved application permissions"),
                                12.5f, 600, el::Tk::kColorTextPrimary, el::Mod().growWeight(1.f));
-          if (allowed_rows.empty() && denied_rows.empty() && !sess_allow_all) {
+          if (allowed_rows.empty() && denied_rows.empty()) {
             renderPluginFormText(ctrl->tr(L"当前暂无已保存的应用授权记录。",
                                           L"No saved application permissions recorded yet."),
                                  12.f, 400, el::Tk::kColorTextSecondary);
@@ -164,12 +143,11 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
   };
   auto cua_svc = ctrl->pluginManager().services().get<plugin::CuaAccessService>();
   const auto env = queryLiveCuaEnvStatus(cua_svc);
-  const std::string sid = ctrl->activeSessionId();
 
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(24.f), [&]() {
     renderCuaGuidanceAndPreferencesSection(ctrl, pal, env, prefs, cua_svc != nullptr);
 
-    renderCuaPermissionsList(ctrl, pal, cua_svc, sid);
+    renderCuaPermissionsList(ctrl, pal, cua_svc);
   });
 }
 

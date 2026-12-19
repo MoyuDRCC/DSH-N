@@ -292,7 +292,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
 
   // 内部只读解析：供宿主机 CuaConsentManager 先解析应用身份再做统一授权裁决
   if (act == "_resolve_app") {
-    auto app = resolveDesktopApp(llm::jsonStrOr(args, "selector"), std::vector<std::string>{});
+    auto app = resolveDesktopApp(llm::jsonStrOr(args, "selector"));
     if (!app) return makeFail(app.error());
     return makeOkJson({{"app_id", app->app_id},
                        {"display_name", app->display_name},
@@ -476,7 +476,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     }
     auto win = resolveAppWindow(req.authorized_app->app_id, llm::jsonStrOr(args, "window_id"));
     if (!win) return win.error();
-    if (auto blk = checkNotBlockedWindow(*win, std::vector<std::string>{}); !blk) return blk.error();
+    if (auto blk = checkNotBlockedWindow(*win); !blk) return blk.error();
     // 记录窗口外部活动监控并点亮目标窗口钴蓝边框（边框独立于 block_preview，由 block_animations 切换减动模式）
     if (cfg.recent_activity_window_ms > 0) {
       watcher_.observeWindow(sid, llm::jsonStrOr(args, "app_handle"), win->window_id, win->hwnd_val,
@@ -566,7 +566,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
                       {"coordinate_modes", {"screenshot-pixels", "relative-thousandths", "uia-element-id"}},
                       {"defaults", {{"max_elements", cfg.max_elements}, {"max_depth", cfg.max_depth}, {"max_click_hold_ms", cfg.max_click_hold_ms}}}});
   } else if (act == "list_apps") {
-    auto apps = listDesktopApps(std::vector<std::string>{});
+    auto apps = listDesktopApps();
     nlohmann::json arr = nlohmann::json::array();
     for (const auto& a : apps) {
       arr.push_back({{"selector", !a.aumid.empty() ? a.aumid : a.exe_path},
@@ -576,7 +576,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     res = makeOkJson({{"count", arr.size()}, {"apps", std::move(arr)}});
   } else if (act == "find_apps") {
     const int max_m = static_cast<int>(std::clamp<int64_t>(llm::jsonInt64Or(args, "max_matches", 20), 1, 1000));
-    auto found = findDesktopApps(llm::jsonStrOr(args, "query"), std::vector<std::string>{}, max_m);
+    auto found = findDesktopApps(llm::jsonStrOr(args, "query"), max_m);
     if (!found) return makeFail(found.error());
     nlohmann::json arr = nlohmann::json::array();
     for (const auto& a : *found) {
@@ -652,22 +652,21 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     }
     res.program_value = std::move(pv);
   } else if (act == "list_actions") {
-    auto r = uia_.listActions(sid, llm::jsonStrOr(args, "snapshot_id"), llm::jsonStrOr(args, "element_id"),
-                              std::vector<std::string>{});
+    auto r = uia_.listActions(sid, llm::jsonStrOr(args, "snapshot_id"), llm::jsonStrOr(args, "element_id"));
     res = r ? makeOkJson(*r) : makeFail(r.error());
   } else if (act == "perform_action") {
     const std::string snap_id = llm::jsonStrOr(args, "snapshot_id");
     const std::string eid = llm::jsonStrOr(args, "element_id");
     const uintptr_t hv = uia_.snapshotWindowHwnd(sid, snap_id);
     if (hv != 0) {
-      if (auto blk = checkNotBlockedWindowHwnd(hv, std::vector<std::string>{}); !blk) return makeFail(blk.error());
+      if (auto blk = checkNotBlockedWindowHwnd(hv); !blk) return makeFail(blk.error());
       if (auto uipi = requireWindowControllable(hv); !uipi) return makeFail(uipi.error());
       border_.showForWindow(hv, sid);
     }
     std::optional<std::pair<int, int>> action_pt;
     uintptr_t action_hwnd = 0;
     if (!snap_id.empty() && !eid.empty()) {
-      if (auto pt = uia_.locateElementCenter(sid, snap_id, eid, 0, std::vector<std::string>{})) {
+      if (auto pt = uia_.locateElementCenter(sid, snap_id, eid, 0)) {
         action_hwnd = pt->hwnd_val;
         if (action_hwnd != 0) border_.showForWindow(action_hwnd, sid);
         const auto fl = pointer_.flyTo(sid, action_hwnd, false, pt->screen_x, pt->screen_y, 0, yield_.get(), exec_stop);
@@ -678,7 +677,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     if (auto stp = checkStopBeforeMutate()) return *stp;
     const uintptr_t fg_before = sampleForegroundHwnd();
     const nlohmann::json arg_val = args.contains("argument") ? args["argument"] : nlohmann::json{};
-    auto r = uia_.performAction(sid, snap_id, eid, llm::jsonStrOr(args, "uia_action"), arg_val, std::vector<std::string>{});
+    auto r = uia_.performAction(sid, snap_id, eid, llm::jsonStrOr(args, "uia_action"), arg_val);
     if (r && action_pt.has_value()) pointer_.triggerClickRipple(sid, action_hwnd, action_pt->first, action_pt->second);
     res = r ? makeOkJson(*r) : makeFail(r.error());
     attachForegroundChanged(res, fg_before);
@@ -686,13 +685,13 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     const std::string snap_id = llm::jsonStrOr(args, "snapshot_id");
     const std::string eid = llm::jsonStrOr(args, "element_id");
     if (const uintptr_t hv = uia_.snapshotWindowHwnd(sid, snap_id); hv != 0) {
-      if (auto blk = checkNotBlockedWindowHwnd(hv, std::vector<std::string>{}); !blk) return makeFail(blk.error());
+      if (auto blk = checkNotBlockedWindowHwnd(hv); !blk) return makeFail(blk.error());
       if (auto uipi = requireWindowControllable(hv); !uipi) return makeFail(uipi.error());
     }
     std::optional<std::pair<int, int>> invoke_pt;
     uintptr_t invoke_hwnd = 0;
     if (!snap_id.empty() && !eid.empty()) {
-      if (auto pt = uia_.locateElementCenter(sid, snap_id, eid, 0, std::vector<std::string>{})) {
+      if (auto pt = uia_.locateElementCenter(sid, snap_id, eid, 0)) {
         invoke_hwnd = pt->hwnd_val;
         if (invoke_hwnd != 0) border_.showForWindow(invoke_hwnd, sid);
         const auto fl = pointer_.flyTo(sid, invoke_hwnd, false, pt->screen_x, pt->screen_y, 0, yield_.get(), exec_stop);
@@ -702,7 +701,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     }
     if (auto stp = checkStopBeforeMutate()) return *stp;
     const uintptr_t fg_before = sampleForegroundHwnd();
-    auto r = uia_.invokeElement(sid, snap_id, eid, std::vector<std::string>{});
+    auto r = uia_.invokeElement(sid, snap_id, eid);
     if (r && invoke_pt.has_value()) {
       pointer_.triggerClickRipple(sid, invoke_hwnd, invoke_pt->first, invoke_pt->second);
     }
@@ -713,14 +712,14 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     const std::string eid = llm::jsonStrOr(args, "element_id");
     const uintptr_t hv = uia_.snapshotWindowHwnd(sid, snap_id);
     if (hv != 0) {
-      if (auto blk = checkNotBlockedWindowHwnd(hv, std::vector<std::string>{}); !blk) return makeFail(blk.error());
+      if (auto blk = checkNotBlockedWindowHwnd(hv); !blk) return makeFail(blk.error());
       if (auto uipi = requireWindowControllable(hv); !uipi) return makeFail(uipi.error());
       border_.showForWindow(hv, sid);
     }
     std::optional<std::pair<int, int>> value_pt;
     uintptr_t value_hwnd = 0;
     if (!snap_id.empty() && !eid.empty()) {
-      if (auto pt = uia_.locateElementCenter(sid, snap_id, eid, 0, std::vector<std::string>{})) {
+      if (auto pt = uia_.locateElementCenter(sid, snap_id, eid, 0)) {
         value_hwnd = pt->hwnd_val;
         if (value_hwnd != 0) border_.showForWindow(value_hwnd, sid);
         const auto fl = pointer_.flyTo(sid, value_hwnd, false, pt->screen_x, pt->screen_y, 0, yield_.get(), exec_stop);
@@ -730,7 +729,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     }
     if (auto stp = checkStopBeforeMutate()) return *stp;
     const uintptr_t fg_before = sampleForegroundHwnd();
-    auto r = uia_.setElementValue(sid, snap_id, eid, llm::jsonStrOr(args, "value", llm::jsonStrOr(args, "text")), std::vector<std::string>{});
+    auto r = uia_.setElementValue(sid, snap_id, eid, llm::jsonStrOr(args, "value", llm::jsonStrOr(args, "text")));
     if (r && value_pt.has_value()) pointer_.triggerClickRipple(sid, value_hwnd, value_pt->first, value_pt->second);
     res = r ? makeOkJson(*r) : makeFail(r.error());
     attachForegroundChanged(res, fg_before);
@@ -738,7 +737,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     const std::string snap_id = llm::jsonStrOr(args, "snapshot_id");
     const uintptr_t hv = uia_.snapshotWindowHwnd(sid, snap_id);
     if (hv != 0) {
-      if (auto blk = checkNotBlockedWindowHwnd(hv, std::vector<std::string>{}); !blk) return makeFail(blk.error());
+      if (auto blk = checkNotBlockedWindowHwnd(hv); !blk) return makeFail(blk.error());
       if (auto uipi = requireWindowControllable(hv); !uipi) return makeFail(uipi.error());
       border_.showForWindow(hv, sid);
     }
@@ -746,7 +745,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     const uintptr_t fg_before = sampleForegroundHwnd();
     auto r = uia_.selectElementText(sid, snap_id, llm::jsonStrOr(args, "element_id"),
                                     llm::jsonStrOr(args, "text"), llm::jsonStrOr(args, "selection_type", "text"),
-                                    llm::jsonStrOr(args, "prefix"), llm::jsonStrOr(args, "suffix"), std::vector<std::string>{});
+                                    llm::jsonStrOr(args, "prefix"), llm::jsonStrOr(args, "suffix"));
     res = r ? makeOkJson(*r) : makeFail(r.error());
     attachForegroundChanged(res, fg_before);
   } else if (act == "screenshot") {

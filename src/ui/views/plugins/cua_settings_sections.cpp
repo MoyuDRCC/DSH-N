@@ -1,6 +1,5 @@
 #include "ui/views/plugins/cua_pip_window.h"
 
-#include "base/utf.h"
 #include "ui/state/app_controller.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/views/plugins/plugins_views.h"

@@ -149,6 +149,9 @@ void testDenyPrecedenceAllowAllAndTransitiveAliasClosure() {
   mgr.clearRefusal("s1", "exe:c:\\windows\\system32\\notepad.exe");
   auto h3 = mgr.ensureAppAuthorized("s1", "c3", 0, app, nullptr, {});
   DSH_CHECK(h3.ok());
+  // 关闭会话全部放行后，自动签发的许可与句柄需要一并回收
+  mgr.setSessionAllowAll("s1", false);
+  DSH_CHECK(!mgr.resolveAuthorizedApp("s1", h3.value()).ok());
 }
 
 // 3) 委托子会话共享根会话授权、父会话 revokeApp / clearRefusal 同步传播至子会话，且展示列表严格拒绝优先

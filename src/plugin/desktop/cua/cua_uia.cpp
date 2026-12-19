@@ -486,17 +486,13 @@ Result<CuaUiaStateResult> CuaUiaEngine::getState(std::string_view session_id,
 
 Result<nlohmann::json> CuaUiaEngine::listActions(std::string_view session_id,
                                                  std::string_view snapshot_id,
-                                                 std::string_view element_id,
-                                                 const std::vector<std::string>& blocked_apps) {
+                                                 std::string_view element_id) {
   std::string sid(session_id), snap(snapshot_id), eid(element_id);
-  std::vector<std::string> blocked = blocked_apps;
-  return impl_->runOnMta([this, sid = std::move(sid), snap = std::move(snap), eid = std::move(eid),
-                          blocked = std::move(blocked)]() -> Result<nlohmann::json> {
+  return impl_->runOnMta([this, sid = std::move(sid), snap = std::move(snap), eid = std::move(eid)]() -> Result<nlohmann::json> {
     uintptr_t matched_hwnd = 0;
     auto el = impl_->findElementOnMta(sid, snap, eid, &matched_hwnd);
     if (!el) return el.error();
     if (matched_hwnd != 0) {
-      if (auto blk = checkNotBlockedWindowHwnd(matched_hwnd, blocked); !blk) return blk.error();
     }
     return detail::listUiaElementActions(el->p, eid);
   });
@@ -506,19 +502,16 @@ Result<nlohmann::json> CuaUiaEngine::performAction(std::string_view session_id,
                                                    std::string_view snapshot_id,
                                                    std::string_view element_id,
                                                    std::string_view action,
-                                                   const nlohmann::json& argument,
-                                                   const std::vector<std::string>& blocked_apps) {
+                                                   const nlohmann::json& argument) {
   std::string sid(session_id), snap(snapshot_id), eid(element_id), act(action);
   nlohmann::json arg_copy = argument;
-  std::vector<std::string> blocked = blocked_apps;
   return impl_->runOnMta(
       [this, sid = std::move(sid), snap = std::move(snap), eid = std::move(eid), act = std::move(act),
-       arg = std::move(arg_copy), blocked = std::move(blocked)]() -> Result<nlohmann::json> {
+       arg = std::move(arg_copy)]() -> Result<nlohmann::json> {
         uintptr_t matched_hwnd = 0;
         auto el = impl_->findElementOnMta(sid, snap, eid, &matched_hwnd);
         if (!el) return el.error();
         if (matched_hwnd != 0) {
-          if (auto blk = checkNotBlockedWindowHwnd(matched_hwnd, blocked); !blk) return blk.error();
           if (auto uipi = requireWindowControllable(matched_hwnd); !uipi) return uipi.error();
         }
         auto r = detail::performUiaElementAction(el->p, eid, act, arg);
@@ -536,17 +529,13 @@ Result<nlohmann::json> CuaUiaEngine::performAction(std::string_view session_id,
 
 Result<nlohmann::json> CuaUiaEngine::invokeElement(std::string_view session_id,
                                                    std::string_view snapshot_id,
-                                                   std::string_view element_id,
-                                                   const std::vector<std::string>& blocked_apps) {
+                                                   std::string_view element_id) {
   std::string sid(session_id), snap(snapshot_id), eid(element_id);
-  std::vector<std::string> blocked = blocked_apps;
-  return impl_->runOnMta([this, sid = std::move(sid), snap = std::move(snap), eid = std::move(eid),
-                          blocked = std::move(blocked)]() -> Result<nlohmann::json> {
+  return impl_->runOnMta([this, sid = std::move(sid), snap = std::move(snap), eid = std::move(eid)]() -> Result<nlohmann::json> {
     uintptr_t matched_hwnd = 0;
     auto el = impl_->findElementOnMta(sid, snap, eid, &matched_hwnd);
     if (!el) return el.error();
     if (matched_hwnd != 0) {
-      if (auto blk = checkNotBlockedWindowHwnd(matched_hwnd, blocked); !blk) return blk.error();
       if (auto uipi = requireWindowControllable(matched_hwnd); !uipi) return uipi.error();
     }
     ComPtr<IUIAutomationInvokePattern> inv;
@@ -584,18 +573,14 @@ Result<nlohmann::json> CuaUiaEngine::invokeElement(std::string_view session_id,
 Result<nlohmann::json> CuaUiaEngine::setElementValue(std::string_view session_id,
                                                      std::string_view snapshot_id,
                                                      std::string_view element_id,
-                                                     std::string_view value,
-                                                     const std::vector<std::string>& blocked_apps) {
+                                                     std::string_view value) {
   std::string sid(session_id), snap(snapshot_id), eid(element_id), val(value);
-  std::vector<std::string> blocked = blocked_apps;
   return impl_->runOnMta(
-      [this, sid = std::move(sid), snap = std::move(snap), eid = std::move(eid), val = std::move(val),
-       blocked = std::move(blocked)]() -> Result<nlohmann::json> {
+      [this, sid = std::move(sid), snap = std::move(snap), eid = std::move(eid), val = std::move(val)]() -> Result<nlohmann::json> {
         uintptr_t matched_hwnd = 0;
         auto el = impl_->findElementOnMta(sid, snap, eid, &matched_hwnd);
         if (!el) return el.error();
         if (matched_hwnd != 0) {
-          if (auto blk = checkNotBlockedWindowHwnd(matched_hwnd, blocked); !blk) return blk.error();
           if (auto uipi = requireWindowControllable(matched_hwnd); !uipi) return uipi.error();
         }
         ComPtr<IUIAutomationValuePattern> pat;
@@ -623,20 +608,16 @@ Result<nlohmann::json> CuaUiaEngine::selectElementText(std::string_view session_
                                                        std::string_view text,
                                                        std::string_view selection_type,
                                                        std::string_view prefix,
-                                                       std::string_view suffix,
-                                                       const std::vector<std::string>& blocked_apps) {
+                                                       std::string_view suffix) {
   std::string sid(session_id), snap(snapshot_id), eid(element_id), txt(text),
       sel_type(selection_type), pre(prefix), suf(suffix);
-  std::vector<std::string> blocked = blocked_apps;
   return impl_->runOnMta(
       [this, sid = std::move(sid), snap = std::move(snap), eid = std::move(eid), txt = std::move(txt),
-       sel_type = std::move(sel_type), pre = std::move(pre), suf = std::move(suf),
-       blocked = std::move(blocked)]() -> Result<nlohmann::json> {
+       sel_type = std::move(sel_type), pre = std::move(pre), suf = std::move(suf)]() -> Result<nlohmann::json> {
         uintptr_t matched_hwnd = 0;
         auto el = impl_->findElementOnMta(sid, snap, eid, &matched_hwnd);
         if (!el) return el.error();
         if (matched_hwnd != 0) {
-          if (auto blk = checkNotBlockedWindowHwnd(matched_hwnd, blocked); !blk) return blk.error();
           if (auto uipi = requireWindowControllable(matched_hwnd); !uipi) return uipi.error();
         }
         return detail::selectUiaElementText(el->p, eid, txt, sel_type, pre, suf);
@@ -646,12 +627,10 @@ Result<nlohmann::json> CuaUiaEngine::selectElementText(std::string_view session_
 Result<CuaElementPoint> CuaUiaEngine::locateElementCenter(std::string_view session_id,
                                                           std::string_view snapshot_id,
                                                           std::string_view element_id,
-                                                          uintptr_t expected_hwnd,
-                                                          const std::vector<std::string>& blocked_apps) {
+                                                          uintptr_t expected_hwnd) {
   std::string sid(session_id), snap(snapshot_id), eid(element_id);
-  std::vector<std::string> blocked = blocked_apps;
   return impl_->runOnMta([this, sid = std::move(sid), snap = std::move(snap), eid = std::move(eid),
-                          expected_hwnd, blocked = std::move(blocked)]() -> Result<CuaElementPoint> {
+                          expected_hwnd]() -> Result<CuaElementPoint> {
     uintptr_t snap_hwnd = 0;
     auto el = impl_->findElementOnMta(sid, snap, eid, &snap_hwnd);
     if (!el) return el.error();
@@ -659,9 +638,8 @@ Result<CuaElementPoint> CuaUiaEngine::locateElementCenter(std::string_view sessi
       return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT",
                          "Target element_id belongs to a different window than window_id");
     }
-    // 执行 ScrollIntoView 前先复核黑名单与 UIPI 可控性，杜绝绕过阻断列表或跨权限触发滚动
+    // 执行 ScrollIntoView 前先复核 UIPI 可控性，杜绝跨权限触发滚动
     if (snap_hwnd != 0) {
-      if (auto blk = checkNotBlockedWindowHwnd(snap_hwnd, blocked); !blk) return blk.error();
       if (auto uipi = requireWindowControllable(snap_hwnd); !uipi) return uipi.error();
     }
     ComPtr<IUIAutomationScrollItemPattern> scr;

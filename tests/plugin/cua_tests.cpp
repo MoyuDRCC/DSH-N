@@ -285,7 +285,7 @@ void testCapabilitiesAndSelfGuard() {
 }
 
 // 2) 验证三选项授权状态机（拒绝/单应用允许/会话全放行）、撤销与子代理拦截
-void testConsentModesAndBlacklist() {
+void testConsentModesAndSessionGrants() {
   std::cout << "[TEST 2] Consent state machine, session allow-all & subagent guard...\n";
   CuaTestHarness h;
   CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
@@ -1048,7 +1048,7 @@ int main(int argc, char** argv) {
     testLiveAgentE2E(save_shot);
   } else {
     testCapabilitiesAndSelfGuard();
-    testConsentModesAndBlacklist();
+    testConsentModesAndSessionGrants();
     testRealDesktopWin32UiaWgcAndInput(save_shot);
   }
 
