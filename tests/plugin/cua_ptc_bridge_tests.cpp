@@ -220,10 +220,7 @@ void testPtcCuaExecutionWatchdogAndInspect() {
 #ifdef _WIN32
   PtcCuaHarness h;
   CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
-  CHECK(h.plugin_mgr->updatePluginConfig(
-                        "computer-use",
-                        {{"allow_all_apps", false}, {"block_system_input", true}, {"yield_on_user_input", false}})
-            .ok());
+  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", true}}).ok());
 
   // 2a) 先热身 QuickJS 与 UIA，再将看门狗超时设为 1200ms、审批等待设为 2200ms：
   // 总墙钟 > 2200ms，但非审批耗时仅数毫秒；有 WatchdogPausingInteractionGate 保护必须成功！

@@ -167,17 +167,9 @@ void CuaRuntimeHub::shutdown() {
 }
 
 void CuaRuntimeHub::applyConfig(const CuaConfig& next) {
-  const CuaConfig prev = consent_.config();
-  const bool blocked_changed = (prev.blocked_apps != next.blocked_apps);
   consent_.setConfig(next);
   local_backend_.setAnimationsReducedMotion(next.block_animations);
 
-  if (blocked_changed) {
-    // 黑名单变更后立即失效既有应用句柄与 UIA 快照缓存，并异步释放按住键，防止旧快照绕过新黑名单
-    local_backend_.clearSessionState("");
-    consent_.clearAllHandles();
-    enqueueAsyncCleanup({});
-  }
   if (next.block_preview) {
     wgc_streams_.releaseAll();
     std::scoped_lock lk(preview_mu_);
@@ -354,10 +346,10 @@ void CuaRuntimeHub::setUiNotify(std::function<void()> notify) {
 CuaLiveSnapshot CuaRuntimeHub::queryLiveSnapshot() const {
   const auto cfg = consent_.config();
   CuaLiveSnapshot snap;
-  snap.show_pip_enabled = cfg.show_floating_pip && !cfg.block_preview;
+  snap.show_pip_enabled = !cfg.block_preview;
   snap.block_preview = cfg.block_preview;
   snap.block_animations = cfg.block_animations;
-  snap.yield_enabled = cfg.yield_on_user_input;
+  snap.yield_enabled = true;
 
   {
     std::scoped_lock lk(state_mu_);

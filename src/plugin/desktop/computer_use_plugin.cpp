@@ -63,7 +63,6 @@ bool actionRequiresSystemInput(std::string_view act, const nlohmann::json& args)
 CuaConfig parseCuaConfig(const nlohmann::json& cfg) {
   CuaConfig out;
   if (!cfg.is_object()) return out;
-  out.allow_all_apps = llm::jsonBoolOr(cfg, "allow_all_apps", false);
   out.block_system_input = llm::jsonBoolOr(cfg, "blockSystemInput", llm::jsonBoolOr(cfg, "block_system_input", true));
   out.max_elements = static_cast<int>(std::clamp<int64_t>(
       llm::jsonInt64Or(cfg, "max_elements", llm::jsonInt64Or(cfg, "maxElements", 2000)), 1, 10'000));
@@ -160,22 +159,8 @@ CuaConfig parseCuaConfig(const nlohmann::json& cfg) {
       }
     }
   }
-  out.yield_on_user_input = llm::jsonBoolOr(cfg, "yield_on_user_input", true);
-  out.preserve_clipboard = llm::jsonBoolOr(cfg, "preserve_clipboard", true);
-  out.show_floating_pip = llm::jsonBoolOr(cfg, "show_floating_pip", true);
   out.block_preview = llm::jsonBoolOr(cfg, "block_preview", false);
   out.block_animations = llm::jsonBoolOr(cfg, "block_animations", false);
-  // 与设置页同一口径：只要还留有任一旧版隔离配置键，就先要求用户确认清除，避免静默切换执行域
-  out.legacy_sandbox_config = cfg.contains("sandbox_enabled") || cfg.contains("sandbox_backend") ||
-                              cfg.contains("sandbox_workspace_mount") || cfg.contains("remote_bind_host");
-  if (cfg.contains("blocked_apps") && cfg["blocked_apps"].is_array()) {
-    for (const auto& item : cfg["blocked_apps"]) {
-      if (item.is_string()) {
-        const std::string s = toLowerAscii(trimAscii(item.get_ref<const std::string&>()));
-        if (!s.empty()) out.blocked_apps.push_back(s);
-      }
-    }
-  }
   return out;
 }
 
@@ -295,12 +280,6 @@ public:
     }
 
     const auto cfg = hub_->config();
-    if (cfg.legacy_sandbox_config) {
-      return {"LEGACY_SANDBOX_DISABLED: Legacy Windows Sandbox / remote VM settings are retired; Computer Use now runs "
-                  "only on this local Windows desktop. Open Computer Use settings, confirm the local execution "
-                  "notice and clear the legacy sandbox configuration before using CUA again.",
-              true};
-    }
     const bool requires_sys = actionRequiresSystemInput(act, args);
     const bool is_release_up = isReleaseUpAction(act, args);
     if (cfg.block_system_input && requires_sys) {
@@ -960,22 +939,6 @@ void registerComputerUsePlugin(PluginManager& mgr) {
       {"dragSteps", "拖拽默认步数", "Default drag steps",
        "未指定 steps 时的拖拽步数（默认 20）。", "Default drag steps when omitted (default 20).",
        ConfigFieldKind::Int, 20, 1, 240},
-      {"allow_all_apps", "允许所有应用（不再逐个询问）", "Allow all apps (skip per-app prompts)",
-       "开启后自动放行除黑名单外的全部桌面应用；关闭时默认首次访问应用弹窗确认。",
-       "Allow all non-blocked apps without prompting.", ConfigFieldKind::Bool, false},
-      {"yield_on_user_input", "物理键鼠自动礼让暂停", "Auto-yield on physical input",
-       "本机模式下检测到物理鼠标移动或键盘按键时立即暂停操控，避免抢鼠标。",
-       "Pause local automation immediately when physical mouse or keyboard input is detected.",
-       ConfigFieldKind::Bool, true},
-      {"preserve_clipboard", "粘贴后自动恢复剪贴板", "Restore clipboard after paste",
-       "执行 paste 前后快照并恢复宿主机原剪贴板内容。",
-       "Snapshot and restore host clipboard contents around paste.", ConfigFieldKind::Bool, true},
-       {"show_floating_pip", "运行时显示本机窗口投屏", "Show live local window previews",
-        "桌面操控期间自动展示被操控窗口的实时投屏；主控制悬浮小窗需从设置页或会话活动行手动打开。",
-        "Automatically show live previews of controlled windows while active. Open the main PiP from settings or the active session row.", ConfigFieldKind::Bool, true},
-      {"blocked_apps", "禁止操控的应用/窗口黑名单", "Blocked apps & window keywords",
-       "匹配名称、路径或窗口标题的应用始终禁止访问。",
-       "Apps matching these keywords are always blocked.", ConfigFieldKind::StringList, nlohmann::json::array()},
       {"max_elements", "单次 UI 树最大元素数", "Max UI elements per snapshot",
        "单次 get_state 收集的最大无障碍节点数（默认 2000）。",
        "Maximum UI Automation elements collected per snapshot (default 2000).", ConfigFieldKind::Int, 2000, 1, 10000},

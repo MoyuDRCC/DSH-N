@@ -14,22 +14,17 @@ std::string buildCuaWindowsGuidance(const CuaConfig& cfg) {
     return "- " + std::string(action) + " requires " + std::to_string(gap.quiet_for_ms) + " ms without " +
            (gap.keyboard_only ? "keyboard" : "desktop") + " input and waits up to " + std::to_string(gap.max_wait_ms) + " ms.";
   };
-  std::string waiting;
-  if (!cfg.yield_on_user_input) {
-    waiting = "Input-gap waits are disabled in Computer Use settings. After approval, actions are dispatched without waiting for a quiet desktop interval.\n\n";
-  } else {
-    waiting =
-        "Before dispatch, Windows checks for a quiet interval. If input is recent, it checks again at the interval shown below and once at the deadline.\n\n";
-    waiting += cfg.input_gap.show.enabled ? requirement("`show()`", cfg.input_gap.show)
-                                         : std::string("- `show()` does not wait for an input gap.");
-    waiting += "\n" + requirement("`activate()`", cfg.input_gap.activate) + "\n" +
-               requirement("A Windows `typeText()`, `paste()` or `scroll()` call", cfg.input_gap.use_system_input);
-    if (!cfg.block_system_input) {
-      waiting += "\n" + requirement("An action using `useSystemInput: true`", cfg.input_gap.use_system_input) +
-                 " Explicit releases skip this check.";
-    }
-    waiting += "\n\n";
+  std::string waiting =
+      "Before dispatch, Windows checks for a quiet interval. If input is recent, it checks again at the interval shown below and once at the deadline.\n\n";
+  waiting += cfg.input_gap.show.enabled ? requirement("`show()`", cfg.input_gap.show)
+                                       : std::string("- `show()` does not wait for an input gap.");
+  waiting += "\n" + requirement("`activate()`", cfg.input_gap.activate) + "\n" +
+             requirement("A Windows `typeText()`, `paste()` or `scroll()` call", cfg.input_gap.use_system_input);
+  if (!cfg.block_system_input) {
+    waiting += "\n" + requirement("An action using `useSystemInput: true`", cfg.input_gap.use_system_input) +
+               " Explicit releases skip this check.";
   }
+  waiting += "\n\n";
   static constexpr std::string_view kWaitStart =
       "Before dispatch, Windows checks for a quiet interval. If input is recent, it checks again at the interval shown below and once at the deadline.";
   static constexpr std::string_view kLaunch =

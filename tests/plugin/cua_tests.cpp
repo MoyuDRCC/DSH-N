@@ -276,17 +276,17 @@ void testCapabilitiesAndSelfGuard() {
     CHECK(ex.find(self_exe) == std::string::npos);
   }
 
-  // 即使开启 allow_all_apps，尝试操控自身进程也必须被 SELF_CONTROL_FORBIDDEN 硬拦截
-  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"allow_all_apps", true}}).ok());
+  // 即使处于会话全部放行，尝试操控自身进程也必须被 SELF_CONTROL_FORBIDDEN 硬拦截
+  svc->setSessionAllowAll("s1", true);
   auto self_res = h.callCua({{"action", "get_app"}, {"selector", self_exe}}, "s1", &gate);
   CHECK(self_res.is_error);
   CHECK(self_res.output.find("SELF_CONTROL_FORBIDDEN") != std::string::npos);
   CHECK(gate.ask_count == 0);
 }
 
-// 2) 验证三选项授权状态机（拒绝/单应用允许/会话全放行）、配置全放行、黑名单、撤销与子代理拦截
+// 2) 验证三选项授权状态机（拒绝/单应用允许/会话全放行）、撤销与子代理拦截
 void testConsentModesAndBlacklist() {
-  std::cout << "[TEST 2] Consent state machine, allow-all, blacklist & subagent guard...\n";
+  std::cout << "[TEST 2] Consent state machine, session allow-all & subagent guard...\n";
   CuaTestHarness h;
   CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
   auto svc = h.plugin_mgr->services().get<dsh::plugin::CuaAccessService>();
@@ -345,18 +345,13 @@ void testConsentModesAndBlacklist() {
   auto after_revoke = h.callCua({{"action", "list_windows"}, {"app_handle", handle1}}, "s-deny", &gate);
   CHECK(after_revoke.is_error && after_revoke.output.find("APP_ACCESS_DENIED") != std::string::npos);
 
-  // 2d) 全局配置 allow_all_apps=true + blocked_apps 硬黑名单始终优先
-  CHECK(h.plugin_mgr->updatePluginConfig(
-                        "computer-use",
-                        {{"allow_all_apps", true}, {"blocked_apps", nlohmann::json::array({app1_name})}})
-            .ok());
+  // 2d) 会话全部放行：新会话不弹窗直接放行
+  svc->setSessionAllowAll("s-cfg", true);
   gate.ask_count = 0;
-  auto blk_res = h.callCua({{"action", "get_app"}, {"selector", app1_sel}}, "s-cfg", &gate);
-  CHECK(blk_res.is_error && blk_res.output.find("APP_ACCESS_DENIED") != std::string::npos);
-  CHECK(gate.ask_count == 0);
-
-  auto pass_res = h.callCua({{"action", "get_app"}, {"selector", app2_sel}}, "s-cfg", &gate);
+  auto pass_res = h.callCua({{"action", "get_app"}, {"selector", app1_sel}}, "s-cfg", &gate);
   CHECK(!pass_res.is_error);
+  auto pass_res2 = h.callCua({{"action", "get_app"}, {"selector", app2_sel}}, "s-cfg", &gate);
+  CHECK(!pass_res2.is_error);
   CHECK(gate.ask_count == 0);
 }
 
@@ -387,7 +382,9 @@ void testRealDesktopWin32UiaWgcAndInput(const std::filesystem::path& save_shot_p
   std::cout << "[TEST 3] Real Win32 App charmap.exe (UIA + Capture + Input + HeldKeys)...\n";
   CuaTestHarness h;
   CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
-  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"allow_all_apps", true}, {"yield_on_user_input", false}}).ok());
+  auto svc = h.plugin_mgr->services().get<dsh::plugin::CuaAccessService>();
+  CHECK(svc != nullptr);
+  svc->setSessionAllowAll("s-win32", true);
 
   MockInteractionGate gate;
   const std::string target_exe = "C:\\Windows\\System32\\charmap.exe";
@@ -650,11 +647,13 @@ void testRealDesktopWin32UiaWgcAndInput(const std::filesystem::path& save_shot_p
   CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", false}}).ok());
   {
     MockInteractionGate deny_gate;
-    deny_gate.reply_label = "拒绝 / Deny";
+    deny_gate.reply_label = "允许此应用（本次会话）";
     auto deny_app = h.callCua({{"action", "get_app"}, {"selector", target_exe}}, "s-win32-deny", &deny_gate);
     CHECK(!deny_app.is_error);
     if (!deny_app.is_error) {
       const std::string deny_handle = nlohmann::json::parse(deny_app.output).value("app_handle", std::string{});
+      deny_gate.reply_label = "拒绝 / Deny";
+      deny_gate.ask_count = 0;
       auto denied_res = h.callCua(
           {{"action", "send_key_event"}, {"app_handle", deny_handle}, {"window_id", wid},
            {"key", "Shift"}, {"direction", "down"}, {"use_system_input", true}},
@@ -691,8 +690,6 @@ void testLiveAgentE2E(const std::filesystem::path& save_shot_path) {
   CuaTestHarness h(/*load_real_user_providers=*/true);
   CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
   // 默认开启逐应用授权模式，验证真实 AgentLoop 中的授权弹窗闭环
-  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"allow_all_apps", false}}).ok());
-
   const char* up = std::getenv("USERPROFILE");
   dsh::compat::ConfigStore cfg_store(up ? (std::filesystem::path(up) / ".dsh") : h.tmp.path);
   auto cfg_res = cfg_store.load();
@@ -831,8 +828,8 @@ void runPerfBench() {
   std::cout << std::unitbuf << "=== CUA Performance & Soak Benchmark ===\n";
   CuaTestHarness h;
   CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
-  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"allow_all_apps", true}, {"yield_on_user_input", false}}).ok());
   auto svc = h.plugin_mgr->services().get<dsh::plugin::CuaAccessService>();
+  svc->setSessionAllowAll("s-perf", true);
   MockInteractionGate gate;
 
   // 1) queryEnvStatus (UI 设置页重绘路径)

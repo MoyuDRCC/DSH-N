@@ -60,9 +60,7 @@ struct CuaScreenshotTargetConfig {
 
 // 插件全局运行配置（支持热更新）
 struct CuaConfig {
-  bool allow_all_apps = false;
   bool block_system_input = true;  // 默认禁止显式 Level 1 系统输入；scroll 始终走系统指针，不受此开关限制
-  std::vector<std::string> blocked_apps;
   int max_elements = 2000;
   int max_depth = 25;
   int max_app_matches = 20;
@@ -81,13 +79,8 @@ struct CuaConfig {
   bool agent_preset_all = false;
   std::string agent_preset = "ptc";
   CuaStandaloneRunCodeConfig standalone_run_code;
-  // 防抢占（默认本机 A 方案）
-  bool yield_on_user_input = true;
-  bool preserve_clipboard = true;
-  bool show_floating_pip = true;
   bool block_preview = false;     // 显式屏蔽实时画面推流浮窗（对应配置键 ui-cua.blockPreview）
   bool block_animations = false;  // 以静态或减动模式呈现操作反馈（对应配置键 ui-cua.blockAnimations）
-  bool legacy_sandbox_config = false;  // 旧版隔离沙盒配置尚未确认清除时阻止执行，避免静默切换执行域
 };
 
 struct CuaAppInfo {

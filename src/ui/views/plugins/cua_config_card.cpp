@@ -21,14 +21,6 @@
 namespace dsh::ui {
 namespace {
 
-bool hasLegacySandboxConfig(const nlohmann::json& cfg) {
-  if (!cfg.is_object()) return false;
-  for (const char* key : {"sandbox_enabled", "sandbox_backend", "sandbox_workspace_mount", "remote_bind_host"}) {
-    if (cfg.contains(key)) return true;
-  }
-  return false;
-}
-
 plugin::CuaEnvStatus queryLiveCuaEnvStatus(const std::shared_ptr<plugin::CuaAccessService>& svc) {
   if (svc) return svc->queryEnvStatus();
   plugin::CuaEnvStatus st;
@@ -57,11 +49,10 @@ plugin::CuaEnvStatus queryLiveCuaEnvStatus(const std::shared_ptr<plugin::CuaAcce
 void renderCuaPermissionsList(const std::shared_ptr<AppController>& ctrl,
                               const DshPalette& pal,
                               const std::shared_ptr<plugin::CuaAccessService>& cua_svc,
-                              const std::string& sid,
-                              bool global_allow_all) {
+                              const std::string& sid) {
   if (!cua_svc) return;
   const bool has_session = !sid.empty();
-  const bool sess_allow_all = has_session && !global_allow_all && cua_svc->isSessionAllowAll(sid);
+  const bool sess_allow_all = has_session && cua_svc->isSessionAllowAll(sid);
   const auto rows = has_session ? cua_svc->listSessionDecisions(sid) : cua_svc->listSavedAppDecisions();
 
   std::vector<const plugin::CuaAppDecisionRow*> allowed_rows;
@@ -104,13 +95,11 @@ void renderCuaPermissionsList(const std::shared_ptr<AppController>& ctrl,
                     if (has_session && !r.persistent) {
                       renderPluginStatusTag(ctrl->tr(L"本会话", L"Session"), PluginTagTone::Neutral, pal);
                     }
-                    const bool under_session_allow_all = has_session && (global_allow_all || sess_allow_all);
+                    const bool under_session_allow_all = has_session && sess_allow_all;
                     const std::wstring_view btn_lbl =
                         under_session_allow_all
                             ? (is_allow ? ctrl->tr(L"拒绝", L"Deny") : ctrl->tr(L"移除拒绝", L"Unblock"))
-                            : (global_allow_all
-                                   ? (is_allow ? ctrl->tr(L"移除", L"Remove") : ctrl->tr(L"移除拒绝", L"Unblock"))
-                                   : ctrl->tr(L"再次询问", L"Ask again"));
+                            : ctrl->tr(L"再次询问", L"Ask again");
                     renderSecondaryOutlineBtn(
                         pal, btn_lbl, true, false,
                         [cua_svc, sid, has_session, aid = r.app_id, is_allow, under_session_allow_all]() {
@@ -145,7 +134,7 @@ void renderCuaPermissionsList(const std::shared_ptr<AppController>& ctrl,
         [&]() {
           renderPluginFormText(ctrl->tr(L"已保存的应用权限", L"Saved application permissions"),
                                12.5f, 600, el::Tk::kColorTextPrimary, el::Mod().growWeight(1.f));
-          if (allowed_rows.empty() && denied_rows.empty() && !sess_allow_all && !global_allow_all) {
+          if (allowed_rows.empty() && denied_rows.empty() && !sess_allow_all) {
             renderPluginFormText(ctrl->tr(L"当前暂无已保存的应用授权记录。",
                                           L"No saved application permissions recorded yet."),
                                  12.f, 400, el::Tk::kColorTextSecondary);
@@ -180,29 +169,7 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(24.f), [&]() {
     renderCuaGuidanceAndPreferencesSection(ctrl, pal, env, prefs, cua_svc != nullptr);
 
-    if (hasLegacySandboxConfig(p.user_config) || hasLegacySandboxConfig(p.current_config)) {
-      renderNoticeBanner(
-          pal,
-          ctrl->tr(L"检测到已停用的旧版 Windows Sandbox / 远程 VM 配置。Computer Use 现在只在本机 Windows 执行；请确认后清除旧配置再继续。已有“始终允许”应用授权会保留。",
-                   L"Retired Windows Sandbox / remote VM settings were found. Computer Use now runs only on this local Windows desktop. Confirm and clear the legacy settings to continue. Existing always-allow app grants are kept."),
-          true);
-      el::ui::Key(pluginFormKeyHash("cua_clear_legacy_sandbox"), [&]() {
-        el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Center), [&]() {
-          el::ui::ButtonProps bp;
-          bp.label = ctrl->tr(L"确认并在本机运行（清除旧配置）", L"Continue locally (clear legacy settings)");
-          bp.size = el::ControlSize::Sm;
-          bp.type = el::ui::ButtonType::Default;
-          bp.onClick = [ctrl]() {
-            ctrl->savePluginConfig("computer-use",
-                                    {{"sandbox_enabled", nullptr}, {"sandbox_backend", nullptr},
-                                     {"sandbox_workspace_mount", nullptr}, {"remote_bind_host", nullptr}});
-          };
-          el::ui::Button(bp);
-        });
-      });
-    }
-
-    renderCuaPermissionsList(ctrl, pal, cua_svc, sid, pluginCfgBool(p, "allow_all_apps", false));
+    renderCuaPermissionsList(ctrl, pal, cua_svc, sid);
   });
 }
 

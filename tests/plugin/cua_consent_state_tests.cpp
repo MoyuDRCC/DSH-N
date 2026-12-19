@@ -126,17 +126,15 @@ void testFirstUseNoticePersistenceAndSubagentGuard() {
   }
 }
 
-// 2) allow_all_apps / allow_all_in_session 下显式 revokeApp 严格拦截（拒绝优先）且 AUMID<->exe 别名闭包撤销
+// 2) allow_all_in_session 下显式 revokeApp 严格拦截（拒绝优先）且 AUMID<->exe 别名闭包撤销
 void testDenyPrecedenceAllowAllAndTransitiveAliasClosure() {
   ScopedTempDir dir("dsh_cua_deny_");
   CuaConsentManager mgr(dir.path);
-  CuaConfig cfg;
-  cfg.allow_all_apps = true;
-  mgr.setConfig(cfg);
+  mgr.setSessionAllowAll("s1", true);
 
   const auto app = makeNotepadAumidApp();
   ScriptedConsentGate gate;
-  // allow_all_apps=true 下直接签发句柄（首次引导前无互动门禁时跳过）
+  // 会话全部放行下直接签发句柄（首次引导前无互动门禁时跳过）
   auto h1 = mgr.ensureAppAuthorized("s1", "c1", 0, app, nullptr, {});
   DSH_CHECK(h1.ok());
   DSH_CHECK(mgr.resolveAuthorizedApp("s1", h1.value()).ok());
@@ -147,7 +145,7 @@ void testDenyPrecedenceAllowAllAndTransitiveAliasClosure() {
   auto h2 = mgr.ensureAppAuthorized("s1", "c2", 0, app, &gate, {});
   DSH_CHECK(!h2.ok() && h2.error().code == "APP_ACCESS_DENIED");
 
-  // 解除拒绝（同样使用规范 exe: 前缀别名）后恢复 allow_all_apps 放行
+  // 解除拒绝（同样使用规范 exe: 前缀别名）后恢复会话全部放行
   mgr.clearRefusal("s1", "exe:c:\\windows\\system32\\notepad.exe");
   auto h3 = mgr.ensureAppAuthorized("s1", "c3", 0, app, nullptr, {});
   DSH_CHECK(h3.ok());
@@ -222,12 +220,10 @@ void testDelegatedChildPropagationAndListDenyFirst() {
   DSH_CHECK(saved.size() == 1 && saved[0].state == plugin::CuaAppDecisionState::Denied);
 
   // 持久拒绝快速路径命中同时携带 {aumid, exe} 的应用后，必须将新发现的 aumid 别名归并落盘；
-  // 即使后续新会话在 allow_all_apps=true 下仅以 aumid 查询，仍必须保持拒绝
+  // 即使后续新会话处于全部放行状态且仅以 aumid 查询，仍必须保持拒绝
   DSH_CHECK(!mgr.ensureAppAuthorized("sess-absorb", "c7", 0, app, &deny_gate, {}).ok());
   CuaConsentManager mgr_reloaded(dir.path);
-  CuaConfig allow_all_cfg;
-  allow_all_cfg.allow_all_apps = true;
-  mgr_reloaded.setConfig(allow_all_cfg);
+  mgr_reloaded.setSessionAllowAll("sess-after-reload", true);
   CuaAppInfo aumid_only;
   aumid_only.app_id = app.app_id;
   aumid_only.display_name = "Notepad";

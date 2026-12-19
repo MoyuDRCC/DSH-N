@@ -33,7 +33,7 @@ MatchedDecision matchSessionDecisions(const std::unordered_map<std::string, CuaA
 struct CuaConsentManager::SessionConsentState {
   bool allow_all_in_session = false;
   std::unordered_map<std::string, CuaAppDecisionRow> decisions;  // key = app_id
-  // 由 allow_all_apps / allow_all_in_session 快速路径自动放行的 decision 键；
+  // 由 allow_all_in_session 快速路径自动放行的 decision 键；
   // 仅用于在关闭“全部放行”时回收自动许可，显式 allow_once / allow_always 不在此集合中
   std::unordered_set<std::string> auto_allowed;
   std::unordered_map<std::string, CuaAppInfo> handles;           // key = app_handle
@@ -218,49 +218,9 @@ bool CuaConsentManager::confirmFirstUseIfNeeded(std::string_view session_id,
 
 void CuaConsentManager::setConfig(CuaConfig cfg) {
   offer_skill_.store(cfg.offer_skill, std::memory_order_release);
-  bool allow_all_disabled = false;
   {
     std::scoped_lock lk(cfg_mu_);
-    allow_all_disabled = cfg_.allow_all_apps && !cfg.allow_all_apps;
     cfg_ = std::move(cfg);
-  }
-  if (allow_all_disabled) {
-    // allow_all_apps 关闭：回收自动放行的许可与句柄，并通过 revoke 回调失效 UIA 快照与按住输入；
-    // 仍处于会话级全部放行（本会话或委托根会话）的会话保持有效。根会话映射在锁外解析，避免持 mu_ 访问会话存储。
-    std::unordered_map<std::string, std::string> root_of;
-    {
-      std::scoped_lock lk(mu_);
-      for (const auto& [sid, st] : sessions_) {
-        if (st) root_of.emplace(sid, std::string{});
-      }
-    }
-    for (auto& [sid, root] : root_of) root = resolveRootSessionId(sid);
-
-    std::vector<std::string> revoked_sids;
-    {
-      std::scoped_lock lk(mu_);
-      for (auto& [sid, st] : sessions_) {
-        if (!st) continue;
-        bool still_allow_all = st->allow_all_in_session;
-        if (!still_allow_all) {
-          if (auto rit = root_of.find(sid);
-              rit != root_of.end() && !rit->second.empty() && rit->second != sid) {
-            if (auto parent = sessions_.find(rit->second); parent != sessions_.end() && parent->second) {
-              still_allow_all = parent->second->allow_all_in_session;
-            }
-          }
-        }
-        if (!still_allow_all && clearAutoAllowedLocked(*st)) revoked_sids.push_back(sid);
-      }
-    }
-    std::function<void(std::string_view)> cb;
-    {
-      std::scoped_lock lk(notify_mu_);
-      cb = on_revoke_;
-    }
-    if (cb) {
-      for (const auto& rsid : revoked_sids) cb(rsid);
-    }
   }
   fireUiNotify();
 }
@@ -316,12 +276,6 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
   const std::string sid(session_id);
   const auto cfg = config();
 
-  // 硬黑名单始终优先于所有授权（含 allow_all_apps）
-  const std::string hay = app.display_name + " " + app.exe_path + " " + app.aumid + " " + app.app_id;
-  if (matchesBlockedKeywords(hay, cfg.blocked_apps)) {
-    return Error::make(ErrorDomain::Sandbox, "APP_ACCESS_DENIED",
-                       "Application '" + app.display_name + "' is blocked by blocked_apps policy");
-  }
 
   // 按 (session_id, app_id) 串行化提问，防止并发工具波次弹出重复授权卡
   std::shared_ptr<std::mutex> ask_mu;
@@ -365,11 +319,6 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
   // 单次持锁完成全部免弹窗快速判定（持久化拒绝 / 会话既有决定 / 父会话继承 / 持久化允许 / 会话全放行），
   // 并在首次引导确认返回后二次复核，避免等待引导卡期间已被其他调用、黑名单或设置页变更绕过
   auto tryFastAuthorize = [&]() -> std::optional<Result<std::string>> {
-    const auto latest_cfg = config();
-    if (matchesBlockedKeywords(hay, latest_cfg.blocked_apps)) {
-      return Error::make(ErrorDomain::Sandbox, "APP_ACCESS_DENIED",
-                         "Application '" + app.display_name + "' is blocked by blocked_apps policy");
-    }
     bool need_persist = false;
     bool need_ui_notify = false;
     std::optional<Result<std::string>> fast_res;
@@ -425,7 +374,7 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
       }
 
       // 按 app_id 精确匹配或按共享权限属性（共同 AUMID / 可执行文件路径）复用会话内决定；
-      // 严格遵循拒绝优先（不受哈希表遍历顺序影响），且优先于 allow_all_apps / allow_all_in_session
+      // 严格遵循拒绝优先（不受哈希表遍历顺序影响），且优先于 allow_all_in_session
       if (!fast_res.has_value()) {
         const auto m = matchSessionDecisions(st->decisions, app.app_id, app_attrs);
         if (m == MatchedDecision::Denied) {
@@ -487,8 +436,8 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
         }
       }
 
-      // 若已显式配置 allow_all_apps 或当前会话已授权允许所有应用，直接放行且不再弹出逐应用首次引导卡
-      if (!fast_res.has_value() && (latest_cfg.allow_all_apps || st->allow_all_in_session)) {
+      // 若当前会话已授权允许所有应用，直接放行且不再弹出逐应用首次引导卡
+      if (!fast_res.has_value() && st->allow_all_in_session) {
         setDecision(*st, CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
                                            CuaAppDecisionState::Allowed, app_attrs, false}, true);
         fast_res = issueHandleLocked(*st);
@@ -565,12 +514,6 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
   std::string handle;
   bool need_persist = false;
   std::vector<std::string> revoked_sids;
-  // 弹窗阻塞期间配置可能已更新 blocked_apps：通过 config()（持 cfg_mu_）安全复核硬黑名单（Fail-closed）
-  const auto post_ask_cfg = config();
-  if (matchesBlockedKeywords(hay, post_ask_cfg.blocked_apps)) {
-    return Error::make(ErrorDomain::Sandbox, "APP_ACCESS_DENIED",
-                       "Application '" + app.display_name + "' is blocked by blocked_apps policy");
-  }
   {
     std::unique_lock lk(mu_);
     if (sessionEpochLocked(sid) != session_epoch) {
@@ -815,7 +758,6 @@ Result<CuaAppInfo> CuaConsentManager::resolveAuthorizedApp(std::string_view sess
   if (handle.empty()) {
     return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "app_handle is required (call get_app first)");
   }
-  const auto cfg = config();
   std::scoped_lock lk(mu_);
   auto sit = sessions_.find(sid);
   if (sit == sessions_.end() || !sit->second) {
@@ -829,11 +771,6 @@ Result<CuaAppInfo> CuaConsentManager::resolveAuthorizedApp(std::string_view sess
                        "Unknown or revoked app_handle '" + handle + "'; call get_app again");
   }
   const auto& app = hit->second;
-  const std::string hay = app.display_name + " " + app.exe_path + " " + app.aumid + " " + app.app_id;
-  if (matchesBlockedKeywords(hay, cfg.blocked_apps)) {
-    return Error::make(ErrorDomain::Sandbox, "APP_ACCESS_DENIED",
-                       "Application '" + app.display_name + "' is blocked by blocked_apps policy");
-  }
   const auto app_attrs = collectCuaAppAttributes(app);
   for (const auto& pd : persistent_denials_) {
     if (pd.app_id == app.app_id || hasSharedCuaAttribute(pd.attributes, app_attrs)) {
@@ -841,13 +778,13 @@ Result<CuaAppInfo> CuaConsentManager::resolveAuthorizedApp(std::string_view sess
                          "Access to '" + app.display_name + "' was persistently denied");
     }
   }
-  // 会话内显式拒绝/撤销始终优先于 allow_all_apps 与 allow_all_in_session（严格拒绝优先，不受哈希顺序影响）
+  // 会话内显式拒绝/撤销始终优先于 allow_all_in_session（严格拒绝优先，不受哈希顺序影响）
   const auto sm = matchSessionDecisions(st.decisions, app.app_id, app_attrs);
   if (sm == MatchedDecision::Denied) {
     return Error::make(ErrorDomain::Sandbox, "APP_ACCESS_DENIED",
                        "Authorization for '" + app.display_name + "' was denied in this session");
   }
-  if (!cfg.allow_all_apps && !st.allow_all_in_session) {
+  if (!st.allow_all_in_session) {
     bool allowed = (sm == MatchedDecision::Allowed);
     if (!allowed) {
       for (const auto& pg : persistent_grants_) {
@@ -901,7 +838,6 @@ CuaEnvStatus CuaConsentManager::queryEnvStatus() const {
 }
 
 bool CuaConsentManager::isSessionAllowAll(std::string_view session_id) const {
-  if (config().allow_all_apps) return true;
   std::scoped_lock lk(mu_);
   auto it = sessions_.find(std::string(session_id));
   return it != sessions_.end() && it->second && it->second->allow_all_in_session;
