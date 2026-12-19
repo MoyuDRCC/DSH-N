@@ -360,8 +360,13 @@ public:
         buildShellToolDescription(info),
         {{"type", "object"},
          {"properties", {
+             {"description", {{"type", "string"},
+                             {"description", "Clear, concise description of what this command does in active voice, "
+                                             "5-10 words (shown in the UI). Examples: \"ls\" → \"List files in current directory\"; "
+                                             "\"git status\" → \"Show working tree status\"; "
+                                             "\"npm install\" → \"Install package dependencies\". "
+                                             "Provide `description` before `command` in the arguments."}}},
              {"command", {{"type", "string"}, {"description", "Command or script to execute."}}},
-             {"description", {{"type", "string"}, {"description", "Concise 3-8 word summary of what this command does."}}},
              {"workdir", {{"type", "string"}, {"description", "Optional working directory (alias: `cwd`)."}}},
              {"cwd", {{"type", "string"}, {"description", "Optional working directory inside the workspace."}}},
              {"timeoutMs", {{"type", "integer"},
@@ -375,7 +380,7 @@ public:
                                 {"description", "Reason shown to the user when widening `sandbox_permissions`."}}},
              {"run_in_background", {{"type", "boolean"}, {"description", "Start immediately in background and return job_id."}}},
          }},
-         {"required", nlohmann::json::array({"command", "description"})}},
+         {"required", nlohmann::json::array({"description", "command"})}},
     };
   }
 
@@ -453,6 +458,16 @@ public:
 
     const std::string raw_command = args.value("command", std::string{});
     if (raw_command.empty()) return {"Missing required 'command' argument", true};
+
+    // 模型 schema 仍要求 description，但执行入口允许省略；一旦传入必须为非空白字符串
+    if (args.contains("description")) {
+      const auto& desc_arg = args["description"];
+      if (!desc_arg.is_string()) return {"Invalid 'description' argument: expected a non-empty string", true};
+      const auto& desc_text = desc_arg.get_ref<const std::string&>();
+      if (std::all_of(desc_text.begin(), desc_text.end(), [](unsigned char c) { return std::isspace(c) != 0; })) {
+        return {"Invalid 'description' argument: expected a non-empty string", true};
+      }
+    }
 
     const auto limits = shellRuntimeLimits();
     const bool minimal_mode = isMinimalPreset(ctx.preset);

@@ -331,21 +331,27 @@ std::string cachedHostShellVersion() {
 }
 
 std::string buildShellToolDescription(const ShellRuntimeInfo& info) {
+  std::string description;
   switch (info.kind) {
     case ShellKind::Pwsh7:
-      return "Execute a command in PowerShell 7 (pwsh.exe) inside the workspace sandbox with UTF-8 pipes, "
-             "timeout_ms, optional run_in_background, and automatic timeout promotion to background job.";
+      description = "Execute a command in PowerShell 7 (pwsh.exe) inside the workspace sandbox with UTF-8 pipes, "
+                    "timeout_ms, optional run_in_background, and automatic timeout promotion to background job.";
+      break;
     case ShellKind::PowerShell5:
-      return "Execute a command in Windows PowerShell 5.1 (powershell.exe) inside the workspace sandbox. "
-             "Note: PowerShell 5.1 does not support '&&' or '||'; chain statements with ';' and '$LASTEXITCODE'.";
+      description = "Execute a command in Windows PowerShell 5.1 (powershell.exe) inside the workspace sandbox. "
+                    "Note: PowerShell 5.1 does not support '&&' or '||'; chain statements with ';' and '$LASTEXITCODE'.";
+      break;
     case ShellKind::Cmd:
-      return "Execute a command in Windows cmd.exe (/d /s /c) inside the workspace sandbox.";
+      description = "Execute a command in Windows cmd.exe (/d /s /c) inside the workspace sandbox.";
+      break;
     case ShellKind::PosixBash:
     case ShellKind::PosixSh:
-      return "Execute a shell command in " + info.display_name +
-             " inside the workspace sandbox with timeout_ms and optional run_in_background.";
+      description = "Execute a shell command in " + info.display_name +
+                    " inside the workspace sandbox with timeout_ms and optional run_in_background.";
+      break;
   }
-  return "Execute a shell command inside the workspace sandbox.";
+  if (description.empty()) description = "Execute a shell command inside the workspace sandbox.";
+  return description + " Provide `description` before `command` in the arguments.";
 }
 
 std::string buildShellPromptGuidance(const ShellRuntimeInfo& info) {

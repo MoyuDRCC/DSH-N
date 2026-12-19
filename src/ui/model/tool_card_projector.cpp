@@ -4,6 +4,7 @@
 #include "ui/model/session_projector.h"
 
 #include <algorithm>
+#include <cctype>
 #include <climits>
 #include <cstdlib>
 #include <filesystem>
@@ -371,6 +372,35 @@ void mergeChangedFile(std::map<std::wstring, ChangedFileEntry>& table,
   }
 }
 
+// 传入 description 时必须为非空白字符串；省略则有效，由结果元数据决定是否为一次性 Bash
+bool bashArgsAllowTerminal(const nlohmann::json& args) {
+  if (!args.is_object()) return false;
+  const auto it = args.find("description");
+  if (it == args.end()) return true;
+  if (!it->is_string()) return false;
+  const auto& text = it->get_ref<const std::string&>();
+  return !std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isspace(c) != 0; });
+}
+
+// 记录的工作区路径可能来自 Windows 本地或 Linux/macOS 远端，不能依赖宿主平台的 path::is_absolute
+bool isAbsoluteRecordedPath(std::string_view raw) {
+  if (raw.empty()) return false;
+  if (raw.front() == '/' || raw.front() == '\\') return true;
+  return raw.size() >= 3 && std::isalpha(static_cast<unsigned char>(raw[0])) != 0 && raw[1] == ':' &&
+         (raw[2] == '/' || raw[2] == '\\');
+}
+
+// 原版只把记录绝对 cwd 的一次性 Bash 展示为终端；DSH-N 持久 Shell 也记录 cwd，
+// 因此再排除 kind=persistent，避免为持久 Shell 推断一次性退出状态。
+bool isSettledOneShotBash(const ChatDisplayItem& item, const nlohmann::json& meta) {
+  if (item.tool_name != L"bash" || !meta.is_object()) return false;
+  const auto cwd_it = meta.find("cwd");
+  if (cwd_it == meta.end() || !cwd_it->is_string() || cwd_it->get_ref<const std::string&>().empty()) return false;
+  if (!isAbsoluteRecordedPath(cwd_it->get_ref<const std::string&>())) return false;
+  const auto kind_it = meta.find("kind");
+  return kind_it == meta.end() || !kind_it->is_string() || kind_it->get<std::string>() != "persistent";
+}
+
 }  // namespace
 
 void ToolCardProjector::populateToolItem(const std::string& name,
@@ -557,7 +587,7 @@ void ToolCardProjector::populateToolItem(const std::string& name,
     if (q.empty()) q = stripWorkspacePrefixUtf8(getStr("path"), workspace_utf8);
     item.tool_summary = utf::utf8ToWide(utf::truncateUtf8Safe(q, 84, "…"));
   } else if (name == "bash" || name == "pwsh" || name == "powershell" || name == "run_shell" || name == "run_command") {
-    item.tool_variant = ToolVariant::Bash;
+    item.tool_variant = bashArgsAllowTerminal(a) ? ToolVariant::Bash : ToolVariant::Generic;
     item.title = english ? L"Run command" : L"运行命令";
     std::string cmd = getStr("command");
     if (cmd.empty()) cmd = getStr("cmd");
@@ -789,6 +819,18 @@ void ToolCardProjector::attachToolResult(const std::string& output_utf8,
 
   if (result_meta && result_meta->is_object()) {
     const auto& m = *result_meta;
+    // 省略 description 的 Bash 仅在结果记录绝对 cwd（且非持久 Shell）时保留终端卡片
+    if (item.tool_variant == ToolVariant::Bash) {
+      nlohmann::json args = nlohmann::json::object();
+      try {
+        if (!item.tool_args_utf8.empty()) args = nlohmann::json::parse(item.tool_args_utf8);
+      } catch (...) {
+      }
+      const bool omitted = args.is_object() && !args.contains("description");
+      if (!bashArgsAllowTerminal(args) || (omitted && !isSettledOneShotBash(item, m))) {
+        item.tool_variant = ToolVariant::Generic;
+      }
+    }
     if (m.contains("exitCode")) {
       if (m["exitCode"].is_number_integer()) {
         item.exit_code = m["exitCode"].get<int>();
