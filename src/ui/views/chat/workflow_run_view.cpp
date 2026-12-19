@@ -102,7 +102,7 @@ void renderWorkflowRunCard(const std::shared_ptr<AppController>& ctrl,
   if (is_background && !bg_job_id.empty()) {
     const auto snap = ctrl->buildActiveSessionPanelSnapshot();
     for (const auto& sec : snap.sections) {
-      if (sec.id != "jobs") continue;
+      if (sec.id != "background-jobs") continue;
       for (const auto& r : sec.rows) {
         if (r.id == bg_job_id || r.target_id == bg_job_id) {
           bg_live_status = r.status;

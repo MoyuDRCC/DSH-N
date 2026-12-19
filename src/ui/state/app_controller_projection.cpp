@@ -545,22 +545,16 @@ void AppController::applyProjectedSessionView(ProjectedSessionView&& view, uint6
   } else if (!trajectory_rows_.empty()) {
     offloadTrajectoryRowsAsync();
   }
-  active_spawned_subagents_ = std::move(view.spawned_subagents);
   if (!active_session_id_.empty()) {
-    int running_sub = 0;
-    for (auto& sp : active_spawned_subagents_) {
+    for (auto& sp : view.spawned_subagents) {
       if (sp.running && !session_live && !isSessionActivelyExecuting(sp.child_session_id)) {
         sp.running = false;
       }
-      if (sp.running) ++running_sub;
     }
-    for (auto& r : sessions_) {
-      if (r.id == active_session_id_) {
-        r.running_subagents = running_sub;
-        break;
-      }
-    }
+    // 完整投影只替换当前父会话的目录；其它父行与它们的运行计数原样保留。
+    subagent_catalog_store_.replaceProjection(active_session_id_, view.spawned_subagents);
   }
+  syncSubagentCatalogDerived();
   active_team_projection_ = std::move(view.agent_team);
   active_turn_count_ = view.turn_count;
   active_step_count_ = view.step_count;
@@ -767,26 +761,15 @@ void AppController::applyIncrementalTurnTailView(ProjectedSessionView&& tail_vie
     active_session_permission_mode_ = tail_view.permission_preset;
     resolveActiveWorld();
   }
-  for (auto& sp : tail_view.spawned_subagents) {
-    if (sp.running && !session_live && !isSessionActivelyExecuting(sp.child_session_id)) {
-      sp.running = false;
-    }
-    auto it = std::find_if(active_spawned_subagents_.begin(), active_spawned_subagents_.end(),
-                           [&](const SubagentSpawnRecord& r) { return r.child_session_id == sp.child_session_id; });
-    if (it != active_spawned_subagents_.end()) *it = std::move(sp);
-    else active_spawned_subagents_.push_back(std::move(sp));
-  }
-  if (!active_session_id_.empty()) {
-    int running_sub = 0;
-    for (const auto& sp : active_spawned_subagents_) {
-      if (sp.running) ++running_sub;
-    }
-    for (auto& r : sessions_) {
-      if (r.id == active_session_id_) {
-        r.running_subagents = running_sub;
-        break;
+  if (!active_session_id_.empty() && !tail_view.spawned_subagents.empty()) {
+    for (auto& sp : tail_view.spawned_subagents) {
+      if (sp.running && !session_live && !isSessionActivelyExecuting(sp.child_session_id)) {
+        sp.running = false;
       }
     }
+    // tail 是增量目录；只合并本批受影响子项，不把未出现的其他父行/子项清掉。
+    subagent_catalog_store_.mergeProjection(active_session_id_, tail_view.spawned_subagents);
+    syncSubagentCatalogDerived();
   }
   if (tail_view.agent_team.enabled || !tail_view.agent_team.tasks.empty()) {
     active_team_projection_ = std::move(tail_view.agent_team);

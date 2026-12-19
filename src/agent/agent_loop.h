@@ -22,6 +22,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace dsh::agent {
@@ -205,6 +206,11 @@ public:
   bool isActivelyRunning() const;
   // 读取当前收件箱中尚未被认领的用户排队项与插话项快照
   std::vector<PendingInboxItem> pendingInboxSnapshot() const;
+  // 订阅收件箱新输入信号（不消费队列），供 wait_agent 等待下一步输入时被跨线程唤醒
+  uint64_t subscribeInboxSignal(std::function<void()> listener);
+  void unsubscribeInboxSignal(uint64_t id);
+  // 当前下一步（next-step）待认领输入的 message id，wait_agent 用于判断是否有尚未报告的新输入
+  std::vector<std::string> pendingNextStepMessageIds() const;
 
   // 驱动所有待执行的排队轮次（每轮认领至多 1 条 NextTurn 提问与全部待注入 NextStep 项）
   Result<void> runPendingTurns(std::stop_token external_stop = {});
@@ -288,6 +294,7 @@ private:
   CompactionTxHooks makeCompactionTxHooks();
   void emit(StreamUpdate upd);
   void setStatus(AgentStatus next);
+  void nudgeInboxSignals();
   Result<void> recoverOrphanedTurnIfNeeded();
   // 统一执行一次流式 LLM 压缩事务：先落盘 compaction/start，流式完成后落盘摘要与 compaction/end（失败则落盘带错 end）
   Result<bool> executeLlmCompactionTransaction(int64_t retain_tok,
@@ -332,6 +339,9 @@ private:
   StreamListener listener_;
   uint64_t next_stream_sub_id_ = 1;
   std::vector<std::pair<uint64_t, StreamListener>> stream_subscribers_;
+  mutable std::mutex inbox_signal_mu_;
+  std::unordered_map<uint64_t, std::function<void()>> inbox_signal_listeners_;
+  uint64_t next_inbox_signal_id_ = 1;
   ApprovalCallback approval_cb_;
   RepeatToolReminder repeat_reminder_;
 

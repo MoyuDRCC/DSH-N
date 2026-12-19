@@ -14,7 +14,6 @@ struct CuaEnvStatus {
   bool wgc_available = false;
   bool uia_available = false;
   bool process_elevated = false;
-  bool sandbox_feature_available = false;
   int virtual_w = 0;
   int virtual_h = 0;
   int monitor_count = 0;
@@ -35,43 +34,18 @@ struct CuaAppDecisionRow {
   bool persistent = false;              // 跨会话持久化（始终允许 / 始终拒绝）标记
 };
 
-enum class CuaExecutionMode : uint8_t {
-  Local = 0,
-  WindowsSandbox = 1,
-  RemoteAgent = 2,
-};
-
 enum class CuaRunState : uint8_t {
   Idle = 0,
   Running = 1,
   PausedByUser = 2,
-  ManualTakeover = 3,
-};
-
-enum class CuaSandboxState : uint8_t {
-  Stopped = 0,
-  Starting = 1,
-  WaitingForAgent = 2,
-  Connected = 3,
-  Error = 4,
 };
 
 struct CuaLiveSnapshot {
-  CuaExecutionMode mode = CuaExecutionMode::Local;
   CuaRunState run_state = CuaRunState::Idle;
-  CuaSandboxState sandbox_state = CuaSandboxState::Stopped;
-  bool sandbox_enabled = false;
-  bool sandbox_available = false;
   bool show_pip_enabled = true;
   bool block_preview = false;
   bool block_animations = false;
   bool yield_enabled = true;
-  int64_t last_action_at_ms = 0;
-  std::string sandbox_backend = "windows_sandbox";
-  std::string sandbox_workspace_mount = "readonly";
-  std::string sandbox_status_msg;
-  std::string remote_peer_name;
-  std::string remote_pair_command;
   std::string active_app_name;
   std::string active_window_title;
   std::string active_action;
@@ -105,6 +79,15 @@ struct CuaCastTarget {
   int height = 0;
   int64_t last_active_ms = 0;
   int64_t expires_at_ms = 0;  // 自动回收截止时间戳（操作续期 60s，turn/end 收口至 10s）
+};
+
+// 自动投屏预览窗的屏幕避让矩形；id 为 UI 侧窗口标识（当前使用预览窗 HWND）
+struct CuaPreviewAvoidRect {
+  uintptr_t id = 0;
+  int left = 0;
+  int top = 0;
+  int right = 0;
+  int bottom = 0;
 };
 
 // 本地实时投屏窗口单帧 RGBA8888 缓冲（由 WGC 零 Shader GPU 缩放提供，UI 侧零拷贝上传纹理）
@@ -146,20 +129,7 @@ struct CuaSessionAppRow {
   int64_t last_used_at_ms = 0;
 };
 
-struct CuaTakeoverEvent {
-  std::string kind;  // "move" | "down" | "up" | "wheel" | "key_down" | "key_up" | "char"
-  double norm_x = 0.0;
-  double norm_y = 0.0;
-  int button = 0;        // 0=left, 1=right, 2=middle
-  int wheel_delta = 0;   // 120 倍数
-  uint32_t vk = 0;
-  uint32_t ch = 0;
-  bool shift = false;
-  bool ctrl = false;
-  bool alt = false;
-};
-
-// Computer Use 运行态、授权管理与隔离沙盒控制服务（由 dsh_plugin_desktop 注册，供 UI 零耦合读写）
+// Computer Use 本机运行态与授权管理服务（由 dsh_plugin_desktop 注册，供 UI 零耦合读写）
 class CuaAccessService {
 public:
   virtual ~CuaAccessService() = default;
@@ -176,7 +146,7 @@ public:
   virtual void resetSavedAppDecision(std::string_view /*app_id*/) {}
   virtual void setUiNotify(std::function<void()> notify) = 0;
 
-  // 运行态控制、悬浮画中画与人工接管
+  // 运行态控制与悬浮画中画
   virtual CuaLiveSnapshot queryLiveSnapshot() const = 0;
   virtual std::optional<CuaPreviewFrame> latestPreviewFrame(uint64_t after_seq) const = 0;
   virtual std::vector<CuaPreviewFrame> listActivePreviewWindows() const { return {}; }
@@ -197,23 +167,14 @@ public:
   virtual void requestPause() = 0;
   virtual void requestResume() = 0;
   virtual void requestEmergencyStop() = 0;
-  virtual void setManualTakeover(bool enabled) = 0;
-  virtual bool sendTakeoverEvent(const CuaTakeoverEvent& ev) = 0;
-  virtual void setPreviewStreamWanted(bool wanted) = 0;
 
   // 悬浮小窗区域回报与自动避让通知（本机模式下防止点击点落入悬浮窗自身）
   virtual void updatePipBounds(int left, int top, int right, int bottom, bool visible) = 0;
   virtual void setPipNudgeCallback(std::function<void()> on_nudge) = 0;
-
-  // 隔离沙盒生命周期控制（仅在手动开启沙盒后触发）
-  virtual bool startSandbox(std::string_view workspace_root, std::string* err_out = nullptr) = 0;
-  virtual void stopSandbox() = 0;
-  virtual void regenerateRemoteToken() = 0;
-  virtual void showNativeSandboxWindow() = 0;
-
-  // 宿主机 ⇄ 隔离沙盒剪贴板双向文本同步（仅在沙盒已连接时可用）
-  virtual bool pushHostClipboardToSandbox(std::string_view utf8_text, std::string* err_out = nullptr) = 0;
-  virtual bool pullSandboxClipboardToHost(std::string& utf8_out, std::string* err_out = nullptr) = 0;
+  // 自动投屏窗集合的可见屏幕矩形快照（不含手动 PiP）；有窗口移动/缩放/关闭时应整体重报
+  virtual void updateCastPreviewBounds(const std::vector<CuaPreviewAvoidRect>& /*rects*/) {}
+  // 点击点命中一个或多个自动投屏窗时通知 UI 挪动这些窗口；PiP 仍走既有回调
+  virtual void setCastPreviewNudgeCallback(std::function<void(const std::vector<uintptr_t>&, int, int)> /*on_nudge*/) {}
 };
 
 }  // namespace dsh::plugin

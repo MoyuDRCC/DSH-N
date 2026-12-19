@@ -493,46 +493,58 @@ void renderReadToolBlock(const std::shared_ptr<AppController>& ctrl,
     full_clean += clean_lines[i];
   }
 
-  constexpr size_t kFoldHead = 8;
-  constexpr size_t kFoldTail = 8;
+  // 对齐原版 ReadBlock：CHAT_READ_MAX_LINES=8，折叠取头 4 + 尾 4
+  constexpr size_t kFoldHead = 4;
+  constexpr size_t kFoldTail = 4;
   const size_t total = clean_lines.size();
-  const bool need_fold = (total > kFoldHead + kFoldTail + 2);
+  const bool need_fold = (total > kFoldHead + kFoldTail);
   const bool is_expanded = !need_fold || expanded_st.get();
   const bool is_wrapped = wrap_st.get();
   const float code_fs = static_cast<float>(ctrl->codeFontSizePx());
 
   // 计算文件总行数（若 meta 携带，直接读取投影期提取的热字段）
   const int meta_total_lines = item.tool_total_lines;
-  std::wstring range_hdr;
+  std::wstring window_hdr;
   if (meta_total_lines > 0 && static_cast<size_t>(meta_total_lines) > total) {
-    range_hdr = ctrl->isEnglish()
-                    ? (L"Showing " + std::to_wstring(total) + L" of " + std::to_wstring(meta_total_lines) + L" lines")
-                    : (L"显示 " + std::to_wstring(total) + L" / " + std::to_wstring(meta_total_lines) + L" 行");
-  } else if (!notice_line.empty()) {
-    range_hdr = notice_line;
-  } else {
-    range_hdr = ctrl->isEnglish() ? (std::to_wstring(total) + L" lines")
-                                  : (L"共 " + std::to_wstring(total) + L" 行");
+    window_hdr = ctrl->isEnglish()
+                     ? (L"Showing " + std::to_wstring(total) + L" of " + std::to_wstring(meta_total_lines) + L" lines")
+                     : (L"显示 " + std::to_wstring(total) + L" / " + std::to_wstring(meta_total_lines) + L" 行");
   }
 
   el::ui::Column(
       el::Mod().fillMaxWidth().background(pal.bg_subtle).border(pal.border_l1, 0.5f).radius(16.f).clipContent(),
       [&]() {
-        // 顶栏：文件名 + 行范围摘要 + 折行切换 + 纯净复制（不含行号）
+        // 顶栏对齐原版 CodeToolbar：路径 + 语言 + 仅窗口读取时的状态 + 折行 / 复制
         el::ui::Row(
             el::Mod().fillMaxWidth().padding(14.f, 7.f).gapSize(8.f).alignItems(el::Align::Center),
             [&]() {
               el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
               hf.size = 12.f;
               hf.lineHeight = 18.f;
-              const std::wstring hdr_lbl = !item.tool_file_path.empty()
-                                               ? (item.tool_file_path + L" · " + range_hdr)
-                                               : range_hdr;
+              const std::wstring hdr_lbl = !item.tool_file_path.empty() ? item.tool_file_path : std::wstring{};
               el::ui::TextProps hp{hdr_lbl, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
               hp.fontSpec = &hf;
               hp.maxLines = 1;
               hp.ellipsis = true;
               el::ui::Text(hp, el::Mod().growWeight(1.f));
+
+              if (!item.diff_lang.empty()) {
+                el::FontSpec lf = el::Tok::font(el::Tk::kFontBase);
+                lf.size = 11.f;
+                el::ui::TextProps lp{item.diff_lang, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+                lp.fontSpec = &lf;
+                lp.wrap = false;
+                el::ui::Text(lp);
+              }
+
+              if (!window_hdr.empty()) {
+                el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
+                sf.size = 11.f;
+                el::ui::TextProps sp{window_hdr, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+                sp.fontSpec = &sf;
+                sp.wrap = false;
+                el::ui::Text(sp);
+              }
 
               renderHoverSurface(
                   el::LayoutKind::Row,
@@ -553,57 +565,28 @@ void renderReadToolBlock(const std::shared_ptr<AppController>& ctrl,
 
         el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
 
-        std::wstring shown_code;
-        if (is_expanded) {
-          shown_code = full_clean;
-        } else {
-          for (size_t i = 0; i < kFoldHead; ++i) {
-            if (i > 0) shown_code.push_back(L'\n');
-            shown_code += clean_lines[i];
+        auto joinRange = [&](size_t from, size_t to) {
+          std::wstring code;
+          for (size_t i = from; i < to; ++i) {
+            if (i > from) code.push_back(L'\n');
+            code += clean_lines[i];
           }
-          const size_t hidden = total - kFoldHead - kFoldTail;
-          shown_code += ctrl->isEnglish()
-                            ? (L"\n… " + std::to_wstring(hidden) + L" lines hidden …\n")
-                            : (L"\n… 已折叠 " + std::to_wstring(hidden) + L" 行 …\n");
-          for (size_t i = total - kFoldTail; i < total; ++i) {
-            if (i > total - kFoldTail) shown_code.push_back(L'\n');
-            shown_code += clean_lines[i];
-          }
-        }
-
-        if (is_wrapped) {
-          el::ui::Key(0x524541441ULL, [&]() {
-            (void)renderBoundedScrollContainer(
-                is_expanded ? 360.f : 320.f, false, pal.bg_subtle, 0.f, 0.f, 0.f,
-                [&]() {
-                  el::FontSpec mf = el::Tok::font(el::Tk::kFontMono);
-                  mf.size = code_fs;
-                  mf.lineHeight = code_fs + 8.f;
-                  el::ui::TextProps mp{shown_code, el::Tk::kFontMono, el::Tk::kColorTextPrimary};
-                  mp.fontSpec = &mf;
-                  mp.selectable = true;
-                  mp.wrap = true;
-                  el::ui::Text(mp, el::Mod().fillMaxWidth().padding(14.f, 10.f));
-                });
-          });
-        } else {
-          el::ui::Key(0x524541442ULL, [&]() {
-            el::ui::CodeBlockProps cb;
-            cb.code = shown_code;
-            cb.language = item.diff_lang.empty() ? L"text" : item.diff_lang.c_str();
-            cb.fontSize = code_fs;
-            cb.lineHeight = code_fs + 8.f;
-            cb.showLineNumbers = is_expanded;
-            cb.lineNumberStart = static_cast<int>(detected_start);
-            cb.showHeader = false;
-            cb.framed = false;
-            cb.maxHeight = is_expanded ? 360.f : 320.f;
-            el::ui::CodeBlock(cb, el::Mod().fillMaxWidth());
-          });
-        }
-
-        if (need_fold) {
-          el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
+          return code;
+        };
+        auto renderCodeBlock = [&](const std::wstring& code, int start_line, float max_h) {
+          el::ui::CodeBlockProps cb;
+          cb.code = code;
+          cb.language = item.diff_lang.empty() ? L"text" : item.diff_lang.c_str();
+          cb.fontSize = code_fs;
+          cb.lineHeight = code_fs + 8.f;
+          cb.showLineNumbers = true;
+          cb.lineNumberStart = start_line;
+          cb.showHeader = false;
+          cb.framed = false;
+          cb.maxHeight = max_h;
+          el::ui::CodeBlock(cb, el::Mod().fillMaxWidth());
+        };
+        auto renderFoldToggle = [&]() {
           renderHoverSurface(
               el::LayoutKind::Row,
               el::Mod().fillMaxWidth().fixedHeight(26.f).padding(14.f, 0.f).alignItems(el::Align::Center)
@@ -623,6 +606,58 @@ void renderReadToolBlock(const std::shared_ptr<AppController>& ctrl,
                 bp.fontSpec = &bf;
                 el::ui::Text(bp);
               });
+        };
+
+        if (is_wrapped) {
+          std::wstring shown_code;
+          if (is_expanded) {
+            shown_code = full_clean;
+          } else {
+            shown_code = joinRange(0, kFoldHead);
+            const size_t hidden = total - kFoldHead - kFoldTail;
+            shown_code += ctrl->isEnglish()
+                              ? (L"\n… " + std::to_wstring(hidden) + L" lines hidden …\n")
+                              : (L"\n… 已折叠 " + std::to_wstring(hidden) + L" 行 …\n");
+            shown_code += joinRange(total - kFoldTail, total);
+          }
+          el::ui::Key(0x524541441ULL, [&]() {
+            (void)renderBoundedScrollContainer(
+                is_expanded ? 360.f : 320.f, false, pal.bg_subtle, 0.f, 0.f, 0.f,
+                [&]() {
+                  el::FontSpec mf = el::Tok::font(el::Tk::kFontMono);
+                  mf.size = code_fs;
+                  mf.lineHeight = code_fs + 8.f;
+                  el::ui::TextProps mp{shown_code, el::Tk::kFontMono, el::Tk::kColorTextPrimary};
+                  mp.fontSpec = &mf;
+                  mp.selectable = true;
+                  mp.wrap = true;
+                  el::ui::Text(mp, el::Mod().fillMaxWidth().padding(14.f, 10.f));
+                });
+          });
+          if (need_fold) {
+            el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
+            el::ui::Key(0x5245414446ULL, [&]() { renderFoldToggle(); });
+          }
+        } else if (need_fold && !is_expanded) {
+          // 折叠态分段渲染，头尾各自携带真实行号
+          el::ui::Key(0x5245414448ULL, [&]() {
+            renderCodeBlock(joinRange(0, kFoldHead), static_cast<int>(detected_start), 320.f);
+          });
+          el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
+          el::ui::Key(0x5245414446ULL, [&]() { renderFoldToggle(); });
+          el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
+          el::ui::Key(0x5245414454ULL, [&]() {
+            renderCodeBlock(joinRange(total - kFoldTail, total),
+                            static_cast<int>(detected_start + total - kFoldTail), 320.f);
+          });
+        } else {
+          el::ui::Key(0x524541442ULL, [&]() {
+            renderCodeBlock(full_clean, static_cast<int>(detected_start), is_expanded ? 360.f : 320.f);
+          });
+          if (need_fold) {
+            el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
+            el::ui::Key(0x5245414446ULL, [&]() { renderFoldToggle(); });
+          }
         }
       });
 }
@@ -700,7 +735,7 @@ void renderBashToolBlock(const std::shared_ptr<AppController>& ctrl,
                                                    ? pal.danger
                                                    : pal.success));
         el::ui::Row(
-            el::Mod().fillMaxWidth().padding(10.f, 9.f, 14.f, 9.f).gapSize(8.f).alignItems(el::Align::Start),
+            el::Mod().fillMaxWidth().padding(2.f, 9.f, 14.f, 9.f).gapSize(8.f).alignItems(el::Align::Start),
             [&]() {
               el::ui::Box(
                   el::Mod().fixedWidth(20.f).fixedHeight(18.f).alignItems(el::Align::Center)
@@ -751,9 +786,9 @@ void renderBashToolBlock(const std::shared_ptr<AppController>& ctrl,
               if (item.has_exit_code && item.exit_code != 0) {
                 renderExitCodeBadge(item.exit_code, pal, ctrl->isEnglish());
               } else if (!item.exit_signal.empty()) {
-                renderStatusPillBadge(L"signal " + item.exit_signal, pal.danger, pal);
+                renderStatusPillBadge(std::wstring(ctrl->tr(L"信号 ", L"signal ")) + item.exit_signal, pal.danger, pal);
               } else if (item.null_exit_code) {
-                renderStatusPillBadge(ctrl->tr(L"无退出码", L"no exit code"), pal.warning, pal);
+                renderStatusPillBadge(ctrl->tr(L"未正常退出", L"no exit code"), pal.warning, pal);
               } else if (item.interrupted) {
                 renderStatusPillBadge(ctrl->tr(L"已停止", L"Stopped"), pal.warning, pal);
               }

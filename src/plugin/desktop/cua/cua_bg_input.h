@@ -69,7 +69,8 @@ public:
                                  std::string_view text,
                                  std::string_view format,
                                  std::stop_token stop,
-                                 bool preserve_clipboard);
+                                 bool preserve_clipboard,
+                                 size_t max_clipboard_bytes = 32u * 1024u * 1024u);
 
   void clearWindowState(uintptr_t hwnd_val);
   void shutdown();

@@ -712,6 +712,7 @@ struct SidebarPluginCache {
 struct SidebarFrameCtx {
   int64_t now_epoch_ms = 0;
   std::unordered_set<std::string> live_running_ids;
+  const SubagentCatalogStore* subagent_catalog = nullptr;
   std::string active_plugin_mode_id;
   const SidebarPluginCache* plugins = nullptr;
   std::wstring sc_rename;
@@ -751,8 +752,11 @@ struct SidebarFrameCtx {
   bool isSessionExecuting(const SessionListRow& row) const noexcept {
     return row.running_bg || live_running_ids.contains(row.id);
   }
+  int runningSubagents(const SessionListRow& row) const noexcept {
+    return subagent_catalog ? subagent_catalog->runningCount(row.id) : row.running_subagents;
+  }
   bool isSessionLive(const SessionListRow& row) const noexcept {
-    return isSessionExecuting(row) || row.running_subagents > 0;
+    return isSessionExecuting(row) || runningSubagents(row) > 0;
   }
 };
 

@@ -3,11 +3,13 @@
 #include "base/utf.h"
 #include "compat/attachments.h"
 #include "ui/model/session_projector.h"
+#include "ui/model/tool_card_projector.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <ctime>
 #include <cwchar>
+#include <filesystem>
 
 namespace dsh::ui {
 
@@ -133,37 +135,137 @@ std::wstring formatTimestampLabel(int64_t epoch_ms, bool english) {
 
 namespace {
 
+struct SubCallSummaryData {
+  std::string summary;
+  std::string file_path;
+  std::wstring suffix;
+  std::vector<ToolPatchFileLink> patch_files;
+  bool file_link = false;
+};
+
+// 对齐原版 firstLine：仅取第一个换行前的原文，不折叠空白，由渲染层按宽度省略。
+std::string firstLineUtf8(std::string_view s) {
+  const size_t nl = s.find('\n');
+  return std::string(nl == std::string_view::npos ? s : s.substr(0, nl));
+}
+
+bool isAbsoluteUtf8Path(std::string_view raw) {
+  if (raw.empty()) return false;
+  std::error_code ec;
+  return std::filesystem::path(utf::utf8ToWide(raw)).is_absolute();
+}
+
+bool patchHasAbsolutePath(std::string_view patch) {
+  size_t pos = 0;
+  while (pos <= patch.size()) {
+    const size_t nl = patch.find('\n', pos);
+    std::string_view line = patch.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    for (std::string_view prefix : {"*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "}) {
+      if (line.starts_with(prefix) && isAbsoluteUtf8Path(line.substr(prefix.size()))) return true;
+    }
+    if (nl == std::string_view::npos) break;
+    pos = nl + 1;
+  }
+  return false;
+}
+
+std::string pickFirstLineField(const nlohmann::json& args, std::initializer_list<const char*> keys) {
+  if (!args.is_object()) return {};
+  for (const char* key : keys) {
+    auto it = args.find(key);
+    if (it != args.end() && it->is_string() && !it->get_ref<const std::string&>().empty()) {
+      return firstLineUtf8(it->get_ref<const std::string&>());
+    }
+  }
+  return {};
+}
+
+std::string patchSummaryText(const std::vector<ToolPatchFileLink>& links) {
+  std::wstring joined;
+  for (size_t i = 0; i < links.size(); ++i) {
+    if (i > 0) joined += L", ";
+    if (!links[i].moved_from.empty()) joined += links[i].moved_from + L" → ";
+    joined += links[i].path;
+  }
+  return utf::wideToUtf8(joined);
+}
+
 void summarizeSubCallArgs(const std::string& name,
                           const nlohmann::json& args,
                           std::string_view workspace_utf8,
-                          std::string& out_summary,
-                          std::string& out_rel_file) {
-  out_summary.clear();
-  out_rel_file.clear();
+                          SubCallSummaryData& out) {
+  out = SubCallSummaryData{};
+  if (args.is_string()) {
+    out.summary = firstLineUtf8(args.get_ref<const std::string&>());
+    return;
+  }
   if (!args.is_object()) return;
 
-  for (const char* fk : {"file_path", "path"}) {
-    if (args.contains(fk) && args[fk].is_string()) {
-      const std::string raw = args[fk].get<std::string>();
-      if (!raw.empty()) {
-        out_rel_file = stripWorkspacePrefixUtf8(raw, workspace_utf8);
-        if (name == "read" || name == "write" || name == "edit" || name == "read_image") {
-          out_summary = out_rel_file;
-          return;
-        }
-      }
+  auto bind_file = [&](bool with_summary) -> bool {
+    for (const char* fk : {"file_path", "path"}) {
+      auto it = args.find(fk);
+      if (it == args.end() || !it->is_string()) continue;
+      const std::string raw = it->get<std::string>();
+      if (raw.empty()) continue;
+      out.file_path = stripWorkspacePrefixUtf8(raw, workspace_utf8);
+      out.file_link = isAbsoluteUtf8Path(raw);
+      if (with_summary) out.summary = out.file_path;
+      return true;
+    }
+    return false;
+  };
+
+  if (name == "apply_patch") {
+    auto it = args.find("input");
+    if (it != args.end() && it->is_string()) {
+      const std::string& patch = it->get_ref<const std::string&>();
+      parseApplyPatchFileLinks(patch, workspace_utf8, out.patch_files);
+      out.summary = patchSummaryText(out.patch_files);
+      out.file_link = patchHasAbsolutePath(patch);
+      const bool single_plain = out.patch_files.size() == 1 && out.patch_files.front().moved_from.empty() &&
+                                out.patch_files.front().op != 'D';
+      if (single_plain) out.file_path = utf::wideToUtf8(out.patch_files.front().path);
+    }
+    return;
+  }
+
+  if (name == "read" || name == "read_file" || name == "view_file" || name == "read_image" ||
+      name == "view_image") {
+    if (bind_file(true)) return;
+    out.summary = pickFirstLineField(args, {"url"});
+    return;
+  }
+  if (name == "write" || name == "write_file" || name == "edit" || name == "edit_file") {
+    bind_file(true);
+    out.suffix = fileMutationSizeSuffix(args);
+    return;
+  }
+  if (name == "bash" || name == "pwsh" || name == "powershell") {
+    out.summary = pickFirstLineField(args, {"description", "command", "cmd"});
+    return;
+  }
+  if (name == "grep" || name == "glob" || name == "list_dir" || name == "web_search" || name == "web_fetch" ||
+      name == "fetch_url") {
+    out.summary = pickFirstLineField(args, {"query", "pattern", "url", "path"});
+    if (out.summary.empty()) bind_file(true);
+    return;
+  }
+  if (name == "run_code" || name == "cua_run_code") {
+    out.summary = pickFirstLineField(args, {"description"});
+    if (out.summary.empty()) {
+      auto it = args.find("code");
+      if (it != args.end() && it->is_string()) out.summary = firstLineUtf8(it->get_ref<const std::string&>());
+    }
+    return;
+  }
+  // 原版 others 变体：按参数值顺序取首个非空字符串的首行
+  for (auto it = args.begin(); it != args.end(); ++it) {
+    if (it.value().is_string() && !it.value().get_ref<const std::string&>().empty()) {
+      out.summary = firstLineUtf8(it.value().get_ref<const std::string&>());
+      return;
     }
   }
-  for (const char* k : {"action", "pattern", "command", "description", "url", "query", "selector", "title", "name", "prompt", "tree", "task"}) {
-    if (args.contains(k) && args[k].is_string()) {
-      const std::string v = collapsePreviewUtf8(args[k].get_ref<const std::string&>(), 64);
-      if (!v.empty()) {
-        out_summary = v;
-        return;
-      }
-    }
-  }
-  if (!out_rel_file.empty()) out_summary = out_rel_file;
 }
 
 std::string jsonStrOrEmpty(const nlohmann::json& obj, const char* key) {
@@ -227,7 +329,13 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
     SubCallEntry e;
     e.sub_call_id = sub_id;
     e.name = name;
-    summarizeSubCallArgs(name, args, workspace_utf8, e.summary, e.file_path);
+    SubCallSummaryData sum;
+    summarizeSubCallArgs(name, args, workspace_utf8, sum);
+    e.summary = std::move(sum.summary);
+    e.file_path = std::move(sum.file_path);
+    e.summary_suffix = std::move(sum.suffix);
+    e.patch_files = std::move(sum.patch_files);
+    e.file_link = sum.file_link;
     e.running = true;
     std::string raw_args;
     try {
@@ -236,7 +344,7 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
                      : args.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
     } catch (...) {
     }
-    e.args_utf8 = utf::capUtf8Prefix(raw_args, 4096);
+    e.args_utf8 = std::move(raw_args);
     if (traj) {
       e.traj_idx = traj->appendSubToolCall(ev.seq, ev.time_ms, cur_turn, cur_step,
                                            sub_id, name, e.summary, raw_args);
@@ -251,13 +359,24 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
   const bool is_err = jsonBoolOr(ev.data, "isError", false);
   std::string out_full;
   std::string res_preview;
+  std::string image_extra;
+  auto is_image_envelope = [](std::string_view text) {
+    return text.starts_with("<path>") && text.find("</path>\n<type>image</type>\n<content>\n") != std::string_view::npos &&
+           text.ends_with("\n</content>");
+  };
   if (ev.data.contains("content") && ev.data["content"].is_array()) {
     for (const auto& blk : ev.data["content"]) {
       if (!blk.is_object()) continue;
       if (blk.contains("text") && blk["text"].is_string()) {
-        out_full = blk["text"].get<std::string>();
-        res_preview = collapsePreviewUtf8(out_full, 48);
-        break;
+        const std::string text = blk["text"].get<std::string>();
+        if (out_full.empty()) {
+          out_full = text;
+          res_preview = collapsePreviewUtf8(out_full, 48);
+        }
+        if (!is_image_envelope(text)) {
+          if (!image_extra.empty()) image_extra.push_back('\n');
+          image_extra.append(text);
+        }
       }
     }
   }
@@ -272,6 +391,7 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
   }
   std::string card_type;
   std::string img_att_id;
+  ToolImageRef image_ref;
   if (meta_opt.has_value()) {
     if (auto it = meta_opt->find("cardType"); it != meta_opt->end() && it->is_string()) {
       card_type = it->get<std::string>();
@@ -279,30 +399,54 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
     if (auto it = meta_opt->find("attachmentId"); it != meta_opt->end() && it->is_string()) {
       img_att_id = it->get<std::string>();
     }
+    if (auto it = meta_opt->find("path"); it != meta_opt->end() && it->is_string()) {
+      image_ref.path = it->get<std::string>();
+    }
   }
-  if (img_att_id.empty() && ev.data.contains("content") && ev.data["content"].is_array()) {
+  if (ev.data.contains("content") && ev.data["content"].is_array()) {
     for (const auto& blk : ev.data["content"]) {
       if (!blk.is_object() || !blk.contains("type") || !blk["type"].is_string() ||
           blk["type"].get<std::string>() != "image") {
         continue;
       }
       // 优先读取规范 attachment.attachmentId / attachment.sha256，兼容顶层 attachmentId（绝不误将 inline base64 当附件 ID）
-      if (blk.contains("attachment") && blk["attachment"].is_object()) {
-        const auto& att = blk["attachment"];
-        if (att.contains("attachmentId") && att["attachmentId"].is_string()) {
-          img_att_id = att["attachmentId"].get<std::string>();
-        } else if (att.contains("sha256") && att["sha256"].is_string()) {
-          img_att_id = att["sha256"].get<std::string>();
+      const nlohmann::json* att = nullptr;
+      if (blk.contains("attachment") && blk["attachment"].is_object()) att = &blk["attachment"];
+      std::string id;
+      if (att) {
+        if (att->contains("attachmentId") && (*att)["attachmentId"].is_string()) id = (*att)["attachmentId"].get<std::string>();
+        else if (att->contains("sha256") && (*att)["sha256"].is_string()) id = (*att)["sha256"].get<std::string>();
+      }
+      if (id.empty() && blk.contains("attachmentId") && blk["attachmentId"].is_string()) {
+        id = blk["attachmentId"].get<std::string>();
+      }
+      if (!id.empty()) {
+        if (img_att_id.empty()) img_att_id = id;
+        if (image_ref.attachment_id.empty()) {
+          image_ref.attachment_id = compat::canonicalAttachmentId(id);
+          if (att) {
+            if (att->contains("bytes") && (*att)["bytes"].is_number_integer()) image_ref.bytes = (*att)["bytes"].get<int64_t>();
+            if (att->contains("width") && (*att)["width"].is_number_integer()) image_ref.width = (*att)["width"].get<int>();
+            if (att->contains("height") && (*att)["height"].is_number_integer()) image_ref.height = (*att)["height"].get<int>();
+            if (att->contains("originalDimensions") && (*att)["originalDimensions"].is_object()) {
+              const auto& original = (*att)["originalDimensions"];
+              if (original.contains("width") && original["width"].is_number_integer() &&
+                  original.contains("height") && original["height"].is_number_integer()) {
+                image_ref.original_width = original["width"].get<int>();
+                image_ref.original_height = original["height"].get<int>();
+              }
+            }
+          }
         }
       }
-      if (img_att_id.empty() && blk.contains("attachmentId") && blk["attachmentId"].is_string()) {
-        img_att_id = blk["attachmentId"].get<std::string>();
-      }
-      if (!img_att_id.empty()) break;
     }
   }
   if (!img_att_id.empty()) {
     img_att_id = compat::canonicalAttachmentId(img_att_id);
+  }
+  if (!image_ref.attachment_id.empty()) {
+    if (!image_extra.empty()) image_ref.extra_text = utf::utf8ToWide(image_extra);
+    image_ref.path = image_ref.path.empty() ? std::string{} : image_ref.path;
   }
   const std::string tl_sum = meta_opt.has_value() ? formatTimelineMetaSummary(*meta_opt) : std::string{};
 
@@ -313,12 +457,16 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
       auto& entry = vec[iit->second.second];
       entry.running = false;
       entry.is_error = is_err;
-      if (!out_full.empty()) entry.output_utf8 = utf::capUtf8Prefix(out_full, 6144);
+      if (!out_full.empty()) entry.output_utf8 = out_full;
       if (meta_opt.has_value() && meta_opt->is_object() && !meta_opt->empty()) {
         entry.tool_meta_json = meta_opt->dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
       }
       if (!card_type.empty()) entry.card_type = card_type;
       if (!img_att_id.empty()) entry.image_attachment_id = img_att_id;
+      if (!image_ref.attachment_id.empty()) {
+        if (image_ref.path.empty()) image_ref.path = entry.file_path;
+        entry.tool_image = image_ref;
+      }
       if (!tl_sum.empty()) entry.summary = tl_sum;
       if (traj && entry.traj_idx != SIZE_MAX) {
         traj->settleSubToolCall(entry.traj_idx, ev.seq, ev.time_ms, is_err, out_full, res_preview);
@@ -328,13 +476,23 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
     SubCallEntry e;
     e.sub_call_id = sub_id;
     e.name = name;
-    summarizeSubCallArgs(name, args, workspace_utf8, e.summary, e.file_path);
+    SubCallSummaryData sum;
+    summarizeSubCallArgs(name, args, workspace_utf8, sum);
+    e.summary = std::move(sum.summary);
+    e.file_path = std::move(sum.file_path);
+    e.summary_suffix = std::move(sum.suffix);
+    e.patch_files = std::move(sum.patch_files);
+    e.file_link = sum.file_link;
     if (!tl_sum.empty()) e.summary = tl_sum;
     if (meta_opt.has_value() && meta_opt->is_object() && !meta_opt->empty()) {
       e.tool_meta_json = meta_opt->dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     }
     e.card_type = card_type;
     e.image_attachment_id = img_att_id;
+    if (!image_ref.attachment_id.empty()) {
+      if (image_ref.path.empty()) image_ref.path = e.file_path;
+      e.tool_image = image_ref;
+    }
     std::string raw_args;
     try {
       raw_args = args.is_string()
@@ -342,8 +500,8 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
                      : args.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
     } catch (...) {
     }
-    e.args_utf8 = utf::capUtf8Prefix(raw_args, 4096);
-    if (!out_full.empty()) e.output_utf8 = utf::capUtf8Prefix(out_full, 6144);
+    e.args_utf8 = std::move(raw_args);
+    if (!out_full.empty()) e.output_utf8 = out_full;
     e.running = false;
     e.is_error = is_err;
     if (traj) {
@@ -425,7 +583,7 @@ void PtcSubCallAggregator::attachToRunCodeItem(const std::string& call_id,
   const std::string code = jsonStrOrEmpty(parsed, "code");
   const std::string desc = jsonStrOrEmpty(parsed, "description");
 
-  item.title = english ? L"Run program" : L"执行程序";
+  item.title = english ? L"Source code" : L"源代码";
   item.tool_variant = ToolVariant::Code;
   if (!code.empty()) {
     item.tool_args_utf8 = utf::capUtf8Prefix(code, 32768);
@@ -442,28 +600,29 @@ void PtcSubCallAggregator::attachToRunCodeItem(const std::string& call_id,
   item.sub_calls.clear();
   if (auto pit = by_parent_.find(call_id); pit != by_parent_.end()) {
     total_sub = pit->second.size();
-    item.sub_calls.reserve(std::min<size_t>(total_sub, 128));
-    for (size_t i = 0; i < pit->second.size(); ++i) {
-      const auto& sc = pit->second[i];
+    item.sub_calls.reserve(total_sub);
+    for (const auto& sc : pit->second) {
       if (sc.running) ++running_sub;
       if (sc.is_error) ++err_sub;
-      if (item.sub_calls.size() < 128) {
-        item.sub_calls.push_back({
-            sc.sub_call_id,
-            utf::utf8ToWide(sc.name),
-            utf::utf8ToWide(sc.summary),
-            utf::utf8ToWide(sc.file_path),
-            ProcessActivityCounts::classifyToolVariant(sc.name),
-            sc.args_utf8,
-            sc.output_utf8,
-            sc.running,
-            sc.is_error,
-            sc.interrupted,
-            sc.tool_meta_json,
-            sc.image_attachment_id,
-            sc.card_type,
-        });
-      }
+      item.sub_calls.push_back({
+          sc.sub_call_id,
+          utf::utf8ToWide(sc.name),
+          utf::utf8ToWide(sc.summary),
+          utf::utf8ToWide(sc.file_path),
+          ProcessActivityCounts::classifyToolVariant(sc.name),
+          sc.args_utf8,
+          sc.output_utf8,
+          sc.running,
+          sc.is_error,
+          sc.interrupted,
+          sc.tool_meta_json,
+          sc.image_attachment_id,
+          sc.tool_image,
+          sc.card_type,
+          sc.summary_suffix,
+          sc.patch_files,
+          sc.file_link,
+      });
     }
   }
   if (total_sub == 0 && meta.contains("subCallCount") && meta["subCallCount"].is_number_integer()) {
@@ -473,11 +632,7 @@ void PtcSubCallAggregator::attachToRunCodeItem(const std::string& call_id,
   meta["runningSubCalls"] = running_sub;
   meta["errorSubCalls"] = err_sub;
 
-  std::wstring summary_w = utf::utf8ToWide(utf::truncateUtf8Safe(desc.empty() ? code : desc, 72, "…"));
-  if (total_sub > 0) {
-    summary_w += english ? (L"  (" + std::to_wstring(total_sub) + L" tool calls)")
-                         : (L"  （" + std::to_wstring(total_sub) + L" 次工具调用）");
-  }
+  std::wstring summary_w = utf::utf8ToWide(desc.empty() ? code : desc);
   item.tool_summary = std::move(summary_w);
   item.setToolMeta(meta);
 }

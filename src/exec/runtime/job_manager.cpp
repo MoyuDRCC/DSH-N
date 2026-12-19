@@ -7,6 +7,23 @@
 
 namespace dsh::exec {
 
+namespace {
+
+// 进程结束/查询时由当前生命周期收口：停止请求产生 Canceled，其余按退出码 Completed/Failed。
+JobLifecycle settledLifecycle(JobLifecycle current, int exit_code) noexcept {
+  if (current == JobLifecycle::Stopping) return JobLifecycle::Canceled;
+  if (current == JobLifecycle::Running) return exit_code == 0 ? JobLifecycle::Completed : JobLifecycle::Failed;
+  return current;
+}
+
+void settleJobView(JobView& meta, int exit_code) {
+  meta.lifecycle = settledLifecycle(meta.lifecycle, exit_code);
+  meta.exit_code = exit_code;
+  if (meta.finished_at_ms == 0) meta.finished_at_ms = nowEpochMs();
+}
+
+}  // namespace
+
 // ---- VirtualJobHandle ----
 
 void VirtualJobHandle::appendStdout(std::string_view chunk) {
@@ -139,7 +156,8 @@ std::string BackgroundJobManager::adoptProcess(std::string session_id,
     rec->meta.command = std::move(command);
     rec->meta.description = std::move(description);
     rec->meta.cwd = std::move(cwd);
-    rec->meta.running = proc->isRunning();
+    rec->meta.lifecycle = proc->isRunning() ? JobLifecycle::Running
+                                              : (proc->exitCode() == 0 ? JobLifecycle::Completed : JobLifecycle::Failed);
     rec->meta.started_at_ms = nowEpochMs();
     rec->proc = proc;
     rec->out_cursor = initial_out_cursor;
@@ -168,12 +186,10 @@ std::string BackgroundJobManager::adoptProcess(std::string session_id,
     bool invoke_cb = false;
     {
       std::scoped_lock lk(mu_);
-      r->meta.running = false;
-      r->meta.exit_code = code;
-      r->meta.finished_at_ms = nowEpochMs();
+      settleJobView(r->meta, code);
       r->meta.combined_output_preview = std::move(combined);
       snapshot = r->meta;
-      if (notifier_ && !snapshot.killed) {
+      if (notifier_ && snapshot.lifecycle != JobLifecycle::Canceled) {
         cb = notifier_;
         ++active_notifier_calls_;
         invoke_cb = true;
@@ -213,7 +229,7 @@ std::pair<std::string, std::shared_ptr<VirtualJobHandle>> BackgroundJobManager::
     rec->meta.command = std::move(command);
     rec->meta.description = std::move(description);
     rec->meta.cwd = std::move(cwd);
-    rec->meta.running = true;
+    rec->meta.lifecycle = JobLifecycle::Running;
     rec->meta.started_at_ms = nowEpochMs();
     rec->vjob = handle;
     jobs_[rec->meta.job_id] = rec;
@@ -238,12 +254,10 @@ std::pair<std::string, std::shared_ptr<VirtualJobHandle>> BackgroundJobManager::
     bool invoke_cb = false;
     {
       std::scoped_lock lk(mu_);
-      r->meta.running = false;
-      r->meta.exit_code = code;
-      r->meta.finished_at_ms = nowEpochMs();
+      settleJobView(r->meta, code);
       r->meta.combined_output_preview = std::move(preview);
       snapshot = r->meta;
-      if (notifier_ && !snapshot.killed) {
+      if (notifier_ && snapshot.lifecycle != JobLifecycle::Canceled) {
         cb = notifier_;
         ++active_notifier_calls_;
         invoke_cb = true;
@@ -305,13 +319,9 @@ Result<JobOutputChunk> BackgroundJobManager::readOutput(std::string_view job_id,
   {
     std::scoped_lock lk(mu_);
     if (rec->proc && !rec->proc->isRunning()) {
-      rec->meta.running = false;
-      rec->meta.exit_code = rec->proc->exitCode();
-      if (rec->meta.finished_at_ms == 0) rec->meta.finished_at_ms = nowEpochMs();
+      settleJobView(rec->meta, rec->proc->exitCode());
     } else if (rec->vjob && !rec->vjob->isRunning()) {
-      rec->meta.running = false;
-      rec->meta.exit_code = rec->vjob->exitCode();
-      if (rec->meta.finished_at_ms == 0) rec->meta.finished_at_ms = nowEpochMs();
+      settleJobView(rec->meta, rec->vjob->exitCode());
     }
     out.view = rec->meta;
     read_hook = output_read_hook_;
@@ -332,7 +342,7 @@ Result<JobOutputChunk> BackgroundJobManager::readOutput(std::string_view job_id,
     }
   }
   if (read_hook) {
-    read_hook(out.view.session_id, out.view.job_id, !out.view.running);
+    read_hook(out.view.session_id, out.view.job_id, out.view.isSettled());
   }
   return out;
 }
@@ -352,11 +362,9 @@ Result<JobOutputChunk> BackgroundJobManager::peekOutput(std::string_view job_id,
     out.view = rec->meta;
   }
   if (rec->proc && !rec->proc->isRunning()) {
-    out.view.running = false;
-    out.view.exit_code = rec->proc->exitCode();
+    settleJobView(out.view, rec->proc->exitCode());
   } else if (rec->vjob && !rec->vjob->isRunning()) {
-    out.view.running = false;
-    out.view.exit_code = rec->vjob->exitCode();
+    settleJobView(out.view, rec->vjob->exitCode());
   }
   if (rec->proc) {
     out.stdout_delta = rec->proc->stdoutBuffer().readAll();
@@ -368,6 +376,42 @@ Result<JobOutputChunk> BackgroundJobManager::peekOutput(std::string_view job_id,
   return out;
 }
 
+Result<JobOutputChunk> BackgroundJobManager::peekOutputTail(std::string_view job_id,
+                                                          size_t max_bytes,
+                                                          std::string_view caller_session_id) const {
+  std::shared_ptr<JobRecord> rec;
+  JobOutputChunk out;
+  {
+    std::scoped_lock lk(mu_);
+    auto it = jobs_.find(std::string(job_id));
+    if (it == jobs_.end() ||
+        (!caller_session_id.empty() && it->second->meta.session_id != caller_session_id)) {
+      return Error::make(ErrorDomain::Tool, "JOB_NOT_FOUND", "Unknown job_id: " + std::string(job_id));
+    }
+    rec = it->second;
+    out.view = rec->meta;
+  }
+  if (rec->proc && !rec->proc->isRunning()) {
+    settleJobView(out.view, rec->proc->exitCode());
+  } else if (rec->vjob && !rec->vjob->isRunning()) {
+    settleJobView(out.view, rec->vjob->exitCode());
+  }
+  const size_t limit = std::max<size_t>(1, max_bytes);
+  const RingStreamBuffer* out_buf = rec->proc ? &rec->proc->stdoutBuffer()
+                                               : (rec->vjob ? &rec->vjob->stdoutBuffer() : nullptr);
+  const RingStreamBuffer* err_buf = rec->proc ? &rec->proc->stderrBuffer()
+                                               : (rec->vjob ? &rec->vjob->stderrBuffer() : nullptr);
+  if (out_buf != nullptr) {
+    out.truncated = out_buf->totalWritten() > limit;
+    out.stdout_delta = out_buf->readTail(limit);
+  }
+  if (err_buf != nullptr) {
+    out.truncated = out.truncated || err_buf->totalWritten() > limit;
+    out.stderr_delta = err_buf->readTail(limit);
+  }
+  return out;
+}
+
 std::vector<JobView> BackgroundJobManager::listJobs(std::string_view session_id) const {
   std::scoped_lock lk(mu_);
   std::vector<JobView> views;
@@ -375,11 +419,9 @@ std::vector<JobView> BackgroundJobManager::listJobs(std::string_view session_id)
     if (!session_id.empty() && rec->meta.session_id != session_id) continue;
     JobView v = rec->meta;
     if (rec->proc && !rec->proc->isRunning()) {
-      v.running = false;
-      v.exit_code = rec->proc->exitCode();
+      settleJobView(v, rec->proc->exitCode());
     } else if (rec->vjob && !rec->vjob->isRunning()) {
-      v.running = false;
-      v.exit_code = rec->vjob->exitCode();
+      settleJobView(v, rec->vjob->exitCode());
     }
     views.push_back(std::move(v));
   }
@@ -388,12 +430,12 @@ std::vector<JobView> BackgroundJobManager::listJobs(std::string_view session_id)
   return views;
 }
 
-Result<JobView> BackgroundJobManager::killJob(std::string_view job_id,
-                                              std::string_view caller_session_id,
-                                              bool* out_was_running) {
+Result<JobView> BackgroundJobManager::requestStopJob(std::string_view job_id,
+                                                    std::string_view caller_session_id,
+                                                    bool* out_was_running) {
   std::shared_ptr<JobRecord> rec;
-  bool was_running = false;
-  JobView already_settled;
+  JobView snapshot;
+  bool accepted = false;
   {
     std::scoped_lock lk(mu_);
     auto it = jobs_.find(std::string(job_id));
@@ -403,38 +445,48 @@ Result<JobView> BackgroundJobManager::killJob(std::string_view job_id,
     }
     rec = it->second;
     const bool proc_alive = rec->proc ? rec->proc->isRunning() : (rec->vjob ? rec->vjob->isRunning() : false);
-    was_running = rec->meta.running && proc_alive;
-    if (was_running) {
-      rec->meta.killed = true;
-    } else {
-      // 作业已自然结束或此前已终止：保持原终态与 finished_at_ms 不被误覆写
-      rec->meta.running = false;
-      if (rec->proc) rec->meta.exit_code = rec->proc->exitCode();
-      else if (rec->vjob) rec->meta.exit_code = rec->vjob->exitCode();
-      if (rec->meta.finished_at_ms == 0) rec->meta.finished_at_ms = nowEpochMs();
-      already_settled = rec->meta;
+    if (rec->meta.lifecycle == JobLifecycle::Running && proc_alive) {
+      rec->meta.lifecycle = JobLifecycle::Stopping;
+      accepted = true;
+    } else if (rec->meta.lifecycle == JobLifecycle::Running) {
+      // 进程已退出但回调尚未落盘：先用实际退出码补一次终态，不能把已结束作业变成 Stopping。
+      const int code = rec->proc ? rec->proc->exitCode() : (rec->vjob ? rec->vjob->exitCode() : -1);
+      settleJobView(rec->meta, code);
+    }
+    snapshot = rec->meta;
+  }
+  if (out_was_running) *out_was_running = accepted;
+  if (!accepted) return snapshot;
+  if (rec->proc) rec->proc->terminateTree();
+  if (rec->vjob) rec->vjob->requestCancel();
+  notifyStateChanged(snapshot.session_id);
+  return snapshot;
+}
+
+Result<JobView> BackgroundJobManager::killJob(std::string_view job_id,
+                                              std::string_view caller_session_id,
+                                              bool* out_was_running) {
+  auto requested = requestStopJob(job_id, caller_session_id, out_was_running);
+  if (!requested) return requested;
+  JobView view = requested.value();
+  if (view.isStopping()) {
+    std::shared_ptr<JobRecord> rec;
+    {
+      std::scoped_lock lk(mu_);
+      auto it = jobs_.find(std::string(job_id));
+      if (it != jobs_.end()) rec = it->second;
+    }
+    if (rec) {
+      // 旧工具/调用方仍期望阻塞到结果；UI 走 requestStopJob 立即拿到 Stopping。
+      if (rec->proc) rec->proc->waitForExit(3000, {});
+      else if (rec->vjob) rec->vjob->complete(-1, "Cancelled");
+      std::scoped_lock lk(mu_);
+      if (rec->proc && !rec->proc->isRunning()) settleJobView(rec->meta, rec->proc->exitCode());
+      else if (rec->vjob && !rec->vjob->isRunning()) settleJobView(rec->meta, rec->vjob->exitCode());
+      view = rec->meta;
     }
   }
-  if (out_was_running) *out_was_running = was_running;
-  if (!was_running) return already_settled;
-
-  if (rec->proc) {
-    rec->proc->terminateTree();
-  }
-  if (rec->vjob) {
-    rec->vjob->requestCancel();
-    rec->vjob->complete(-1, "Cancelled");
-  }
-  JobView snap;
-  {
-    std::scoped_lock lk(mu_);
-    rec->meta.running = false;
-    rec->meta.exit_code = rec->proc ? rec->proc->exitCode() : (rec->vjob ? rec->vjob->exitCode() : -1);
-    if (rec->meta.finished_at_ms == 0) rec->meta.finished_at_ms = nowEpochMs();
-    snap = rec->meta;
-  }
-  notifyStateChanged(snap.session_id);
-  return snap;
+  return view;
 }
 
 void BackgroundJobManager::killSessionJobs(std::string_view session_id) {
@@ -443,9 +495,8 @@ void BackgroundJobManager::killSessionJobs(std::string_view session_id) {
   {
     std::scoped_lock lk(mu_);
     for (auto& [_, rec] : jobs_) {
-      if (rec->meta.session_id == session_id && rec->meta.running) {
-        rec->meta.killed = true;
-        rec->meta.running = false;
+      if (rec->meta.session_id == session_id && rec->meta.lifecycle == JobLifecycle::Running) {
+        rec->meta.lifecycle = JobLifecycle::Stopping;
         if (rec->proc) procs.push_back(rec->proc);
         if (rec->vjob) vjobs.push_back(rec->vjob);
       }
@@ -468,8 +519,8 @@ void BackgroundJobManager::shutdownAll() {
     state_notifier_ = nullptr;
     output_read_hook_ = nullptr;
     for (auto& [_, rec] : jobs_) {
-      rec->meta.killed = true;
-      rec->meta.running = false;
+      rec->meta.lifecycle = JobLifecycle::Canceled;
+      rec->meta.finished_at_ms = nowEpochMs();
       if (rec->proc) procs.push_back(rec->proc);
       if (rec->vjob) vjobs.push_back(rec->vjob);
     }

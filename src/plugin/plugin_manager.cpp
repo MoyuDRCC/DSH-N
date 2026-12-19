@@ -1,5 +1,6 @@
 #include "plugin/plugin_manager.h"
 
+#include "agent/subagent_events.h"
 #include "compat/paths.h"
 #include "plugin/services/external_plugin_service.h"
 #include "plugin/services/ui_contribution_store.h"
@@ -71,6 +72,21 @@ PluginManager::PluginManager(PluginHostServices host)
   // 由 PluginManager 统一持有并暴露连接器独立 I/O 池与全局停机取消令牌
   host_.connector_io_pool = connector_io_pool_.get();
   host_.connector_io_stop = connector_io_stop_.get_token();
+  if (host_.bus) {
+    // 上游 subagent/start|end 是宿主事件；插件通过 dsh.on('host_event', topic, payload) 订阅，不写会话日志。
+    subagent_lifecycle_sub_ = host_.bus->subscribe<agent::SubagentLifecycleNotice>(
+        [bus = host_.bus](const agent::SubagentLifecycleNotice& ev) {
+          nlohmann::json payload = {
+              {"runId", ev.run_id}, {"provider", ev.provider}, {"parentSessionId", ev.parent_session_id},
+              {"id", ev.id}, {"local", ev.local},
+          };
+          if (!ev.start) {
+            payload["stopReason"] = ev.stop_reason;
+            payload["lastAssistantMessage"] = ev.last_assistant_message;
+          }
+          bus->publish(PluginHostEventNotice{ev.start ? "subagent/start" : "subagent/end", std::move(payload)});
+        });
+  }
 
   if (!host_.service_registry) {
     host_.service_registry = std::make_shared<ServiceRegistry>();

@@ -49,7 +49,11 @@ private:
     std::string output_utf8;
     std::string tool_meta_json;
     std::string image_attachment_id;
+    ToolImageRef tool_image;
     std::string card_type;
+    std::wstring summary_suffix;
+    std::vector<ToolPatchFileLink> patch_files;
+    bool file_link = false;
     bool running = true;
     bool is_error = false;
     bool interrupted = false;

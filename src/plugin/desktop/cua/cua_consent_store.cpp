@@ -1,5 +1,6 @@
 #include "plugin/desktop/cua/cua_types.h"
 
+#include "base/log.h"
 #include "compat/storage_json.h"
 
 #include <algorithm>
@@ -105,6 +106,7 @@ void CuaConsentManager::sortDecisionRows(std::vector<CuaAppDecisionRow>& out) {
 void CuaConsentManager::loadPersistentGrantsLocked() {
   persistent_grants_.clear();
   persistent_denials_.clear();
+  persistent_session_grants_.clear();
   auto loaded = compat::loadSingleJsonUnit(storages_root_, "cua_permissions", 1);
   if (!loaded || !loaded->global.is_object()) {
     return;
@@ -135,6 +137,24 @@ void CuaConsentManager::loadPersistentGrantsLocked() {
   };
   parseList(loaded->global, "grants", persistent_grants_);
   parseList(loaded->global, "denials", persistent_denials_);
+  if (auto sit = loaded->global.find("session_grants"); sit != loaded->global.end() && sit->is_array()) {
+    for (const auto& sg : *sit) {
+      if (!sg.is_object()) continue;
+      PersistentSessionGrant psg;
+      psg.session_id = readStr(sg, "session_id");
+      psg.grant.app_id = readStr(sg, "app_id");
+      psg.grant.display_name = readStr(sg, "display_name");
+      psg.grant.exe_path = readStr(sg, "exe_path");
+      if (sg.contains("attributes") && sg["attributes"].is_array()) {
+        for (const auto& a : sg["attributes"]) {
+          if (a.is_string() && !a.get_ref<const std::string&>().empty()) psg.grant.attributes.push_back(a.get<std::string>());
+        }
+      }
+      if (!psg.session_id.empty() && (!psg.grant.app_id.empty() || !psg.grant.attributes.empty())) {
+        persistent_session_grants_.push_back(std::move(psg));
+      }
+    }
+  }
   bool dismissed = false;
   if (auto it = loaded->global.find("first_use_dismissed"); it != loaded->global.end() && it->is_boolean()) {
     dismissed = it->get<bool>();
@@ -155,18 +175,29 @@ compat::JsonUnitDocument CuaConsentManager::snapshotPersistentGrantsLocked() con
     }
     return arr;
   };
+  nlohmann::json session_arr = nlohmann::json::array();
+  for (const auto& sg : persistent_session_grants_) {
+    session_arr.push_back({
+        {"session_id", sg.session_id},
+        {"app_id", sg.grant.app_id},
+        {"display_name", sg.grant.display_name},
+        {"exe_path", sg.grant.exe_path},
+        {"attributes", sg.grant.attributes},
+    });
+  }
   compat::JsonUnitDocument doc;
   doc.name = "cua_permissions";
   doc.version = 1;
   doc.global = {
       {"grants", encodeList(persistent_grants_)},
       {"denials", encodeList(persistent_denials_)},
+      {"session_grants", std::move(session_arr)},
       {"first_use_dismissed", first_use_dismissed_},
   };
   return doc;
 }
 
-void CuaConsentManager::flushPersistentGrants() const {
+bool CuaConsentManager::flushPersistentGrants() const {
   // 固定锁序 persist_mu_ -> mu_：仅在锁内快照内存状态，随后在 mu_ 外完成 FileLock 与落盘 I/O，杜绝阻塞并发读与乱序覆盖
   std::scoped_lock plk(persist_mu_);
   compat::JsonUnitDocument doc;
@@ -174,7 +205,13 @@ void CuaConsentManager::flushPersistentGrants() const {
     std::scoped_lock lk(mu_);
     doc = snapshotPersistentGrantsLocked();
   }
-  (void)compat::saveSingleJsonUnit(storages_root_, doc);
+  auto saved = compat::saveSingleJsonUnit(storages_root_, doc);
+  if (!saved) {
+    // 写盘失败不能静默吞掉：记录告警并返回 false，调用方可感知（内存态授权在当前进程仍生效）
+    DSH_LOG_WARN("cua.consent", "Persist CUA permissions failed: " + saved.error().message);
+    return false;
+  }
+  return true;
 }
 
 bool CuaConsentManager::erasePersistentMatchingLocked(std::vector<PersistentGrant>& list,

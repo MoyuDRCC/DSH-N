@@ -9,6 +9,7 @@
 #include "agent/multi/team_service.h"
 #include "agent/preset_registry.h"
 #include "agent/session_manager.h"
+#include "agent/subagent_events.h"
 #include "base/crypto.h"
 #include "base/log.h"
 #include "base/time_utils.h"
@@ -149,7 +150,7 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
       session_store_, providers_, tools_, att_store_, bus_, 1);
   session_mgr_->setRunningJobCheck([](std::string_view sid) {
     const auto jobs = exec::BackgroundJobManager::shared().listJobs(sid);
-    return std::any_of(jobs.begin(), jobs.end(), [](const auto& job) { return job.running; });
+    return std::any_of(jobs.begin(), jobs.end(), [](const auto& job) { return job.isRunning(); });
   });
   session_mgr_->setWorldResolver(
       [wr = world_registry_, smgr_weak = std::weak_ptr<agent::SessionManager>(session_mgr_)](
@@ -360,7 +361,7 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
             if (r.id == sid) {
               if (running || !fg_running) {
                 r.running_bg = running;
-                if (!running) r.running_subagents = 0;
+                // 父轮次结束不等于子代理结束：计数由 SubagentLifecycleNotice 的权威值更新，不能在此清零。
               }
               r.modified_ms = nowEpochMs();
               bumpSidebarSearchRev();
@@ -380,6 +381,18 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
             } else if (!fg_running) {
               reloadActiveSessionProjectionAsync();
             }
+          }
+        }, el::PostScope::Recompose);
+      });
+  subagent_lifecycle_sub_ = bus_->subscribe<agent::SubagentLifecycleNotice>(
+      [this, ui_alive](const agent::SubagentLifecycleNotice& ev) {
+        if (!ui_alive->load(std::memory_order_acquire)) return;
+        postUi([this, ui_alive, notice = ev]() mutable {
+          if (!ui_alive->load(std::memory_order_acquire)) return;
+          // 事件只写共享目录；行计数、活动血缘和面板都不再各自维护第二套事实。
+          if (subagent_catalog_store_.noteLifecycle(notice)) {
+            syncSubagentCatalogDerived();
+            bumpSidebarSearchRev();
           }
         }, el::PostScope::Recompose);
       });
@@ -2182,14 +2195,12 @@ bool AppController::isReadOnlySubagentSession(std::string_view session_id) const
     return !cit->second;
   }
 
-  auto isContinuableType = [](std::wstring_view t) {
-    return t == L"team" || t == L"teammate" || t == L"persistent" || t == L"continuable";
-  };
+  // mode 只取 descriptor/catalog 的规范字段；缺失或非法值按只读 unknown 处理，绝不由 agent_type/preset 猜。
   for (const auto& sp : active_spawned_subagents_) {
-    if (sp.child_session_id == sid) return !isContinuableType(sp.agent_type);
+    if (sp.child_session_id == sid && !sp.mode.empty()) return sp.mode != "continuable";
   }
   for (const auto& sp : active_subagent_lineage_.siblings) {
-    if (sp.child_session_id == sid) return !isContinuableType(sp.agent_type);
+    if (sp.child_session_id == sid && !sp.mode.empty()) return sp.mode != "continuable";
   }
   const std::string parent_id =
       (row && !row->parent_session_id.empty())
@@ -2198,7 +2209,7 @@ bool AppController::isReadOnlySubagentSession(std::string_view session_id) const
   for (const auto& entry : cached_tail_views_) {
     if (!parent_id.empty() && entry.session_id != parent_id) continue;
     for (const auto& sp : entry.view.spawned_subagents) {
-      if (sp.child_session_id == sid) return !isContinuableType(sp.agent_type);
+      if (sp.child_session_id == sid && !sp.mode.empty()) return sp.mode != "continuable";
     }
   }
   for (const auto& task : active_team_projection_.tasks) {
@@ -2214,6 +2225,7 @@ bool AppController::isReadOnlySubagentSession(std::string_view session_id) const
           const std::string mode = safeJsonStr(ev.data, "mode");
           if (mode == "continuable") cont = true;
           else if (!mode.empty()) cont = false;
+          else cont.reset();
         }
       }
     });
@@ -2232,10 +2244,9 @@ bool AppController::isReadOnlySubagentSession(std::string_view session_id) const
             if (cid.empty()) cid = safeJsonStr(ev.data, "childSessionId");
             if (cid != sid) continue;
             const std::string mode = safeJsonStr(ev.data, "mode");
-            const std::string atype = safeJsonStr(ev.data, "agentType");
-            if (mode == "continuable" || atype == "team" || atype == "teammate" || atype == "persistent") {
+            if (mode == "continuable") {
               cont = true;
-            } else if (!mode.empty() || !atype.empty()) {
+            } else if (!mode.empty()) {
               cont = false;
             }
           }

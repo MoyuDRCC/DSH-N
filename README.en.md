@@ -6,7 +6,7 @@
 
 **A high-performance native C++20 desktop application & headless CLI for DeepSeek Harness**
 
-Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private RAM · `10.9 MB` Installer · Shared `$DSH_HOME` Ecosystem with DSH `0.3.0-rc.3`
+Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private RAM · `11.7 MB` Installer · Shared `$DSH_HOME` Ecosystem with DSH `0.3.0-rc.3`
 
 [中文](README.md) | **English**
 
@@ -38,13 +38,13 @@ Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private 
 
 ### Key Highlights
 
-- **⚡ Ultra-Lightweight & Zero Idle CPU**: The complete Windows x64 release folder (desktop + CLI + CUA sandbox agent + icons) is **`41.86 MB`** and the NSIS installer is **`10.90 MB`** (a **96.3%** reduction vs. the `1,120.1 MB` Electron install directory). Cold startup to first frame takes **`160.6 ms`**, steady private memory is **`57.2 MB`**, and idle CPU usage over 1.5 s is **`0.00 ms` (0.0%)**.
+- **⚡ Ultra-Lightweight & Zero Idle CPU**: The complete Windows x64 release folder (desktop + CLI + icons) is **`46.74 MB`** and the NSIS installer is **`11.73 MB`** (a **95.8%** reduction vs. the `1,120.1 MB` Electron install directory). Cold startup to first frame takes **`160.6 ms`**, steady private memory is **`57.2 MB`**, and idle CPU usage over 1.5 s is **`0.00 ms` (0.0%)**.
 - **🔄 Seamless Bidirectional `$DSH_HOME` Interop**: Directly shares Zstd incremental session logs (`session.v4.jsonl.zstd`), layered `cordis.patch.yml`, and `.credentials.yaml` (with 30 s cross-process file locking) under `~/.dsh`, allowing instant switching between DSH-N and official DSH.
 - **🎨 Native GPU Declarative UI ([elcpp](https://github.com/MoyuDRCC/elcpp))**: Direct2D / DirectComposition on Windows and Vulkan / Cairo on Linux. Compact **`416-byte`** UI nodes, `Scope` localized hover recomposition, multi-dirty-rect partial repaint, and 120 Hz spring animations stay smooth across 800+ sessions. Ships built-in zero-hash `zh-CN` / `en` strings plus external locale JSON support for 6 additional languages (`ja/de/es/fr/pt/ru`).
 - **🧩 Isolated Native Plugin Architecture (`.dshn`)**: Replaces Node.js / Cordis with a topological C++20 `PluginManager` supporting **QuickJS sandboxed scripts**, **native C++ binaries** (`sdk/dsh_plugin_sdk`), and **external commands** over Stdio NDJSON JSON-RPC 2.0, paired with declarative native UI slots and a built-in `PluginUiGateway` (WebView2 DirectComposition + multiplexed SSE).
 - **🔌 7 Official Connectors & Full MCP Ecosystem**: Native support for Feishu, WeCom, DingTalk, Tencent Meeting, Notion, Tencent Docs, and Linear (21 SHA-256 checksums, mirror race probing, 5-phase account management), plus custom MCP servers (`stdio` / `Streamable HTTP` / `SSE`), OAuth 2.1 (RFC 9728 / 8414 / 9207 / 7591), `on-demand` tool loading, and one-click 4-source import from **Codex / Claude Code / Kimi Code / ZCode** (with HMAC-SHA256 anti-TOCTOU verification).
 - **🖥️ Native Computer Use & Human-in-the-Loop Built-in Browser**:
-  - **Computer Use (CUA)**: Defaults to non-intrusive **Level 4 background window messages** with on-demand secondary approval for **Level 1 system input**; includes WGC hardware capture (`~61 ms` P50), UIA incremental diff, lossless clipboard preservation, cobalt glow borders & physical virtual pointer, floating PiP & multi-window live cast, double-Esc emergency stop / pause / manual takeover, mutual Nonce+HMAC + HKDF-SHA256 + Windows CNG AES-256-GCM encrypted Sandbox/Remote RPC, and a unified `globalThis.cua` PTC facade.
+- **Computer Use (CUA)**: Runs on the local Windows desktop only — defaults to non-intrusive **Level 4 background window messages**, with on-demand secondary approval for explicit **Level 1 system input** (`scroll` uses the system pointer without a separate approval); includes WGC hardware capture (`~61 ms` P50), UIA incremental diff, lossless clipboard preservation, cobalt glow borders & physical virtual pointer, floating PiP & multi-window live cast, double-Esc emergency stop / pause, and a unified `globalThis.cua` PTC facade.
   - **Built-in Browser (`browser-use`)**: Zero-Node native **Edge WebView2 + CDP** right-dock browser (offscreen keep-alive, semantic snapshots, responsive & device viewport emulation) sharing CUA's motion & color kernel (cobalt/amber glow border, physical virtual pointer, click ripples, element spotlight & radar scan with zero screenshot pollution), per-session **Pause / Manual Takeover / Emergency Stop** loop, collapsed-dock floating mini status pill, and compact chat action rows with screenshot click-reticle overlays.
 - **🧠 Complete Agent Engineering Workbench**: Multi-protocol LLM routing (DeepSeek Messages, OpenAI Completions & Responses, Anthropic Messages, Google Gemini), 3-lane Trajectory Inspector, Win32 ConPTY persistent shell, QuickJS PTC orchestration runtime, multi-level Subagents & Agent Team DAGs, scheduled jobs, Git Worktree, SSH remote workspaces, Voice Input, and Read Aloud.
 
@@ -53,16 +53,16 @@ Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private 
 <a id="benchmarks"></a>
 ## 📊 Measured Performance & Footprint
 
-> Environment: Windows 11 x64 (MSVC Release `/O2`), measured on `dist/DSH-N-win64-0.3.0-rc.1`, a real `~/.dsh/sessions` corpus of 813 sessions, `dsh_desktop --budget`, and `dsh_perf_bench`.
+> Environment: Windows 11 x64 (MSVC Release `/O2`), measured on `dist/DSH-N-win64-0.3.0-rc.3`, a real `~/.dsh/sessions` corpus of 813 sessions, `dsh_desktop --budget`, and `dsh_perf_bench`.
 
 ### 1. Distribution Size (Apples-to-Apples)
 
 | Artifact | DSH-N (Native C++20) | Official DSH (Electron / Node.js) | Comparison |
 | --- | --- | --- | --- |
-| Complete Windows x64 release folder | **`41.86 MB`** (7 files: desktop + CLI + CUA agent + icons) | `1,120.1 MB` (measured install dir) | **-96.3% (~26.8× smaller)** |
-| Windows graphical installer (NSIS) | **`10.90 MB`** (`DSH-N-Setup-0.3.0-rc.1-win64.exe`) | — | Single lightweight installer |
-| Desktop binary (`dsh_desktop.exe`) | **`29.91 MB`** | Bundles Chromium + Node.js runtime | Self-contained native binary |
-| Headless CLI (`dsh_cli.exe`) | **`11.09 MB`** | Requires Node.js + `node_modules` | Zero GUI dependencies |
+| Complete Windows x64 release folder | **`46.74 MB`** (6 files: desktop + CLI + icons) | `1,120.1 MB` (measured install dir) | **-95.8% (~24.0× smaller)** |
+| Windows graphical installer (NSIS) | **`11.73 MB`** (`DSH-N-Setup-0.3.0-rc.3-win64.exe`) | — | Single lightweight installer |
+| Desktop binary (`dsh_desktop.exe`) | **`34.36 MB`** | Bundles Chromium + Node.js runtime | Self-contained native binary |
+| Headless CLI (`dsh_cli.exe`) | **`12.36 MB`** | Requires Node.js + `node_modules` | Zero GUI dependencies |
 
 ### 2. Runtime Resource Budget & 813-Session Real Corpus
 
@@ -264,7 +264,7 @@ cd DSH-N
 cmake --preset win-x64-release
 cmake --build --preset win-x64-release
 
-# 2) Run all 25 modular CTest regression suites (base/compat/llm/agent/plugin/ui/perf, including CUA, cordis.patch.yml & MCP OAuth 2.1)
+# 2) Run all 24 modular CTest regression suites (base/compat/llm/agent/plugin/ui/perf, including CUA, cordis.patch.yml & MCP OAuth 2.1)
 ctest --preset win-x64-release
 
 # 3) Run core & UI hot-path benchmarks

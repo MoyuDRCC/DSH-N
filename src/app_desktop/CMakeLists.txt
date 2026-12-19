@@ -33,18 +33,6 @@ if (WIN32)
         "$<TARGET_FILE_DIR:dsh_desktop>/pdfium.dll"
     )
   endif()
-  # 隔离桌面端单文件无头 CUA 代理（与 dsh_desktop.exe 输出至同一目录，供 Windows Sandbox / 远程 VM 复用）
-  add_executable(dsh_cua_agent
-    cua_agent_main.cpp
-  )
-  target_link_libraries(dsh_cua_agent
-    PRIVATE
-      dsh::plugin_desktop
-      ws2_32
-      shell32
-      dsh_compile_flags
-  )
-  add_dependencies(dsh_desktop dsh_cua_agent)
 else()
   # Linux 无 .rc 内嵌资源：同步透明 PNG 窗口与托盘图标到可执行目录旁
   add_custom_command(TARGET dsh_desktop POST_BUILD

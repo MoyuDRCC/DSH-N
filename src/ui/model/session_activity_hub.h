@@ -1,52 +1,79 @@
 #pragma once
 
 #include "plugin/services/cua_service.h"
+#include "plugin/services/forge_service.h"
 #include "ui/model/chat_models.h"
 #include "ui/model/view_types.h"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace dsh::ui {
 
-// 严格对齐原版 sessionActivities 状态枚举；会话岛仅统计 Running 与 Stopping
+// 对齐原版 SessionPanelActivityItem 七态；Stopping 只是 Running 的展示文案，不是状态
 enum class SessionActivityStatus : uint8_t {
-  Queued = 0,
+  Attention = 0,
   Running = 1,
-  Stopping = 2,
+  Waiting = 2,
   Done = 3,
   Failed = 4,
-  Inactive = 5,
+  Canceled = 5,
+  Inactive = 6,
 };
 
-inline bool isActivityInProgress(SessionActivityStatus st) noexcept {
-  return st == SessionActivityStatus::Running || st == SessionActivityStatus::Stopping;
+// 会话岛只统计 running 与 attention；waiting 仍属于活跃组但不计入岛
+inline bool isActivityIslandCounted(SessionActivityStatus st) noexcept {
+  return st == SessionActivityStatus::Running || st == SessionActivityStatus::Attention;
 }
+
+// 统一活动排序的活跃组：attention / running / waiting
+inline bool isActivityActiveGroup(SessionActivityStatus st) noexcept {
+  return st == SessionActivityStatus::Attention || st == SessionActivityStatus::Running ||
+         st == SessionActivityStatus::Waiting;
+}
+
+// 仍在执行/可被停止的状态（Stopping 归入 Running）
+inline bool isActivityInProgress(SessionActivityStatus st) noexcept {
+  return st == SessionActivityStatus::Running;
+}
+
+// 活动时间：数值时间用于排序、运行时长或相对时间；固定标签原样显示，不用 0 兼作“无”。
+enum class ActivityTimeKind : uint8_t { None, Timestamp, Label };
+struct ActivityTime {
+  ActivityTimeKind kind = ActivityTimeKind::None;
+  int64_t at_ms = 0;
+  std::wstring label;
+};
 
 struct SessionPanelRow {
   std::string id;
   std::string target_id;        // 如子会话 id / job id / 文件路径
   std::wstring title;
-  std::wstring detail;
-  std::wstring extra_detail;    // 展开态补充说明（任务描述 / 作业输出预览 / 环境完整路径）
-  std::wstring trailing;
-  std::string icon_png_path;    // 可选原生 PNG 图标路径（如 CUA 操控应用图标）
+  std::wstring detail;          // 悬停详情补充行（不再画成行内第二行）
+  std::wstring extra_detail;    // 展开态/详情附加说明
+  std::wstring status_text;     // 数据源覆盖的状态与时间文案（CUA: 操作中 / 空闲 / 已结束）
+  ActivityTime time;            // 唯一时间来源：不把 started/finished/lastUsed 混用
+  std::string icon_png_path;    // 可选原生 PNG 图标路径，提供时覆盖状态图标
   SessionActivityStatus status = SessionActivityStatus::Inactive;
   bool clickable = false;
-  bool blocked = false;         // 共享任务存在未解除的前置依赖
-  int64_t started_at_ms = 0;
-  int64_t finished_at_ms = 0;
-  int64_t last_used_at_ms = 0;
+  bool blocked = false;
+  bool may_stop = false;        // 只有实际 Running 且有停止权限的任务才为 true
+  bool has_output = false;      // jobs 有可展开输出
+  int64_t duration_ms = 0;      // 有已计算耗时但无绝对起点的来源（如子智能体）
+  int64_t total_tokens = 0;
+  double fold_weight = 1.0;     // 原版权重缺省 1；已结束 jobs 为 0
 };
 
 struct SessionPanelSection {
-  std::string id;               // "environment" | "forge" | "subagents" | "sidechats" | "team" | "jobs"
+  std::string id;               // environment | change-requests | subagents | sidechat | shared-tasks | background-jobs | computer-use-apps
   int order = 0;
   std::wstring label;
-  std::wstring count_summary;   // 可选自定义计数文案（如共享任务 "2 完成 · 1 进行中"）
+  std::wstring count_summary;   // 旧字段保留空；标题统一展示总项数
   std::vector<SessionPanelRow> rows;
-  int active_count = 0;         // Running + Stopping 计数（用于会话岛聚合）
-  bool uncounted = false;       // 如单进程类来源，不展示数字
+  int active_count = 0;
+  bool uncounted = false;
+  bool activity = true;         // false = 环境/变更请求等静态分栏，不参与活动预算
 };
 
 struct SessionIslandPart {
@@ -62,14 +89,19 @@ struct SessionPanelSnapshot {
   int total_active = 0;
 };
 
+enum class SessionJobState : uint8_t { Running, Stopping, Completed, Failed, Canceled };
+
 struct SessionJobSummary {
   std::string id;
+  std::string session_id;          // 作业所属会话；停止权限按该会话所有权判定
   std::wstring command;
-  bool running = false;
+  SessionJobState state = SessionJobState::Running;
   int exit_code = 0;
   int64_t started_at_ms = 0;
   int64_t finished_at_ms = 0;
   std::wstring output_preview;
+  bool has_output = false;
+  bool may_stop = false;           // 由 composer 按 session ownership + JobLifecycle 显式计算
 };
 
 struct SessionActivityInputs {
@@ -82,6 +114,7 @@ struct SessionActivityInputs {
   std::string forge_pr_title;
   int forge_pr_number = 0;
   std::string forge_checks_rollup;
+  const std::vector<plugin::ForgePrSummaryItem>* forge_change_requests = nullptr;
   const std::vector<SubagentSpawnRecord>* subagents = nullptr;
   const std::vector<SessionListRow>* all_sessions = nullptr;
   bool sidechat_enabled = false;
@@ -90,10 +123,7 @@ struct SessionActivityInputs {
   const std::vector<plugin::CuaSessionAppRow>* cua_apps = nullptr;
 };
 
-// 聚合当前活跃会话的环境、Forge、子智能体、侧栏对话、共享任务与后台任务，构建面板与会话岛快照
 SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in);
-
-// 将本机家目录前缀缩写为 "~" 以便单行展示
 std::wstring abbreviateHomePathWide(std::string_view path_utf8);
 
 }  // namespace dsh::ui

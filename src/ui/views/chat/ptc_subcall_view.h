@@ -18,7 +18,9 @@ void renderToolDottedLinkText(std::wstring_view text,
                               el::TokenId color_tok,
                               el::Color line_col,
                               std::function<void()> on_click,
-                              float max_w = 0.f);
+                              float max_w = 0.f,
+                              bool running = false,
+                              el::Color highlight_col = el::Color(0u));
 
 // 渲染 PTC run_code 折叠卡片内的子工具调用列表（computer_use 子调用直接委托原生 CUA 动作行与截图灯箱）
 void renderPtcSubCallsList(const std::shared_ptr<AppController>& ctrl,

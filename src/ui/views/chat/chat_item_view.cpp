@@ -507,15 +507,15 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
         const bool open = trig_open.get();
         DshIcon trig_ic = is_continuation ? DshIcon::PlayTriangle : DshIcon::CordisPlugin;
         if (k == L"schedule") trig_ic = DshIcon::CalendarClock;
-        else if (k == L"job") trig_ic = DshIcon::QueueChat;
+        else if (k == L"job" || k == L"tool-jobs") trig_ic = DshIcon::QueueChat;
         else if (k == L"request") trig_ic = DshIcon::ContextInjection;
-        else if (k == L"agent") trig_ic = DshIcon::PaperPlane;
-        else if (k == L"team") trig_ic = DshIcon::BotPreset;
-        else if (k == L"subagent") trig_ic = DshIcon::UsersOutline;
+        else if (k == L"agent" || k == L"agent-message") trig_ic = DshIcon::PaperPlane;
+        else if (k == L"team" || k == L"team-message") trig_ic = DshIcon::BotPreset;
+        else if (k == L"subagent" || k == L"subagent-settled" || k == L"subagent-notification") trig_ic = DshIcon::UsersOutline;
+        else if (k == L"plugin" || k == L"cordis-host-runner") trig_ic = DshIcon::CordisPlugin;
         else if (k == L"goal") trig_ic = DshIcon::GoalTarget;
         else if (k == L"github") trig_ic = DshIcon::GitFork;
         else if (k == L"webhook") trig_ic = DshIcon::GlobeBrowser;
-        else if (k == L"plugin") trig_ic = DshIcon::CordisPlugin;
 
         // 轮次触发卡片：20px 圆角整卡悬停反馈、中性灰标题、折叠时不预览正文、向下旋转展开箭头
         auto card_hover = el::ui::UseState(false);
@@ -552,6 +552,11 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
                   el::ui::Column(el::Mod().fillMaxWidth().padding(28.f, 2.f, 8.f, 6.f).gapSize(6.f), [&]() {
                     emitChatText(ctrl->tr(L"这条通知触发了本轮回复。", L"This notification triggered this turn."),
                                  11.5f, el::Tk::kColorTextPlaceholder);
+                    if (!item.trigger_sender_session_id.empty()) {
+                      emitChatText(std::wstring(ctrl->tr(L"来源会话：", L"From session: ")) +
+                                       utf::utf8ToWide(item.trigger_sender_session_id),
+                                   11.5f, el::Tk::kColorTextPlaceholder);
+                    }
                     (void)renderBoundedScrollContainer(
                         240.f, false, pal.bg_canvas, 0.f, 0.f, 0.f,
                         [&]() {

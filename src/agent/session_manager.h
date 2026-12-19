@@ -50,6 +50,7 @@ public:
   void setDefaultApprovalCallback(ApprovalCallback cb);
   void setWakeupDriver(std::weak_ptr<ISessionWakeupDriver> driver);
   std::shared_ptr<ISessionWakeupDriver> wakeupDriver() const;
+  std::shared_ptr<EventBus> eventBus() const { return bus_; }
   void setDefaultAgentOptions(AgentOptions defaults);
   AgentOptions defaultAgentOptions() const;
 
@@ -72,6 +73,10 @@ public:
   std::optional<compat::SessionHeader> findKnownHeader(std::string_view session_id) const;
   std::optional<std::filesystem::path> findKnownLogPath(std::string_view session_id) const;
   std::vector<compat::SessionEvent> readKnownSessionEvents(std::string_view session_id) const;
+  // 目录诊断专用：区分缺失/不可读/损坏日志并返回具体错误
+  Result<std::vector<compat::SessionEvent>> readKnownSessionEventsChecked(std::string_view session_id) const;
+  // 已结算子代理的本地运行时回收：仅当 SessionManager 是唯一持有者且空闲时摘除 live_agent
+  void releaseSettledSubagent(std::string_view session_id, const AgentLoop* expected);
   std::vector<compat::SessionSummary> listChildSessions(std::string_view parent_session_id,
                                                         std::string_view origin_filter = {}) const;
   // 单次扫盘合并活跃会话构建 parent->children 邻接表，O(N) BFS 收集全部子代理后代

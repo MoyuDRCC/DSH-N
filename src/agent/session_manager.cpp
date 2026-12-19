@@ -481,6 +481,86 @@ std::vector<compat::SessionEvent> SessionManager::readKnownSessionEvents(std::st
   return {};
 }
 
+Result<std::vector<compat::SessionEvent>> SessionManager::readKnownSessionEventsChecked(
+    std::string_view session_id) const {
+  if (session_id.empty()) {
+    return Error::make(ErrorDomain::Io, "SESSION_NOT_FOUND", "Session id is empty");
+  }
+  std::shared_ptr<AgentLoop> live;
+  std::optional<compat::LoadedSession> cold;
+  {
+    std::scoped_lock lk(mu_);
+    auto it = entries_.find(std::string(session_id));
+    if (it != entries_.end()) {
+      if (it->second.live_agent) live = it->second.live_agent;
+      else if (it->second.cold_log.has_value()) cold = it->second.cold_log;
+    }
+  }
+  if (live) {
+    auto snap = live->tryEventsSnapshot();
+    if (!snap) return snap.error();
+    return std::move(snap.value());
+  }
+  if (cold.has_value()) return std::move(cold->events);
+  auto path = findKnownLogPath(session_id);
+  if (!path.has_value()) {
+    return Error::make(ErrorDomain::Io, "SESSION_NOT_FOUND",
+                       "Session log not found: " + std::string(session_id));
+  }
+  if (!store_) {
+    return Error::make(ErrorDomain::Io, "SESSION_STORE_UNAVAILABLE", "Session store is unavailable");
+  }
+  auto loaded = store_->readSession(*path);
+  if (!loaded) return loaded.error();
+  return std::move(loaded.value().events);
+}
+
+void SessionManager::releaseSettledSubagent(std::string_view session_id, const AgentLoop* expected) {
+  if (session_id.empty() || !expected) return;
+  std::shared_ptr<AgentLoop> dropped;
+  std::wstring key;
+  {
+    std::scoped_lock lk(mu_);
+    auto it = entries_.find(std::string(session_id));
+    if (it == entries_.end()) return;
+    auto& e = it->second;
+    // 仅在没有任何其他持有者且确为空闲结算态时回收，重挂载/并发唤醒/pin 路径自动跳过
+    if (e.live_agent.get() != expected || e.live_agent.use_count() != 1 || e.pin_count) return;
+    if (expected->status() != AgentStatus::Idle || expected->hasPendingTurnWork() ||
+        expected->isGoalArmed() || expected->hasRunningBackgroundSubagents()) {
+      return;
+    }
+    if (has_running_jobs_ && has_running_jobs_(e.session_id)) return;
+    key = e.flight_key;
+    if (key.empty()) {
+      std::error_code ec;
+      const auto normalized = std::filesystem::weakly_canonical(expected->logPath(), ec);
+      key = (ec ? expected->logPath() : normalized).wstring();
+    }
+    // 占用写租约路径直到析构归还；期间同路径 attach 等待 lease，不会看到空窗后误挂两个 live loop。
+    if (!in_flight_attaches_.insert(key).second) return;
+    dropped = std::move(e.live_agent);
+    e.cold_log.reset();
+    e.state = ResidencyState::MetadataOnly;
+    lru_order_.remove(e.session_id);
+  }
+  struct KeyReleaseGuard {
+    SessionManager* self;
+    std::wstring key;
+    ~KeyReleaseGuard() {
+      {
+        std::scoped_lock lk(self->mu_);
+        self->in_flight_attaches_.erase(key);
+      }
+      self->attach_cv_.notify_all();
+    }
+  } release_guard{this, std::move(key)};
+  dropped.reset();
+#if defined(_WIN32)
+  _heapmin();
+#endif
+}
+
 std::vector<compat::SessionSummary> SessionManager::listChildSessions(
     std::string_view parent_session_id,
     std::string_view origin_filter) const {

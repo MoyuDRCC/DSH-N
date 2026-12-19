@@ -502,14 +502,6 @@ std::vector<InstalledAppRaw> queryInstalledAppsCached() {
 
 }  // namespace
 
-bool isWindowsSandboxInstalled() {
-  wchar_t sys_dir[MAX_PATH]{};
-  const UINT n = GetSystemDirectoryW(sys_dir, MAX_PATH);
-  if (n == 0 || n >= MAX_PATH) return false;
-  std::error_code ec;
-  return std::filesystem::is_regular_file(std::filesystem::path(sys_dir) / L"WindowsSandbox.exe", ec);
-}
-
 CuaEnvStatus queryNativeEnvStatus() {
   // 2 秒 TTL 缓存：保持桌面锁屏/多屏变化实时可见，同时避免 UI 重绘每帧触发 42ms WinRT 激活导致掉帧
   static std::mutex s_mu;
@@ -518,12 +510,11 @@ CuaEnvStatus queryNativeEnvStatus() {
   static CuaEnvStatus s_cached;
   static const bool s_wgc_ok = checkWgcSupported();
   static const bool s_elev = isProcessElevated(GetCurrentProcess());
-  static const bool s_sbx_ok = isWindowsSandboxInstalled();
 
   const auto now = std::chrono::steady_clock::now();
   {
     std::scoped_lock lk(s_mu);
-    // 仅缓存桌面已就绪态；锁屏/登录切换期的短暂 false 不缓存，便于解锁或沙盒登录完成后立即恢复
+    // 仅缓存桌面已就绪态；锁屏/登录切换期的短暂 false 不缓存，便于解锁后立即恢复
     if (s_has && s_cached.desktop_interactive && (now - s_at) < std::chrono::seconds(2)) {
       return s_cached;
     }
@@ -542,7 +533,6 @@ CuaEnvStatus queryNativeEnvStatus() {
   st.wgc_available = s_wgc_ok;
   st.uia_available = true;
   st.process_elevated = s_elev;
-  st.sandbox_feature_available = s_sbx_ok;
   st.virtual_w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
   st.virtual_h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
   st.monitor_count = GetSystemMetrics(SM_CMONITORS);
@@ -680,7 +670,14 @@ Result<std::vector<CuaAppInfo>> findDesktopApps(std::string_view query,
                                                 const std::vector<std::string>& blocked_apps,
                                                 int max_matches) {
   const int eff_max = std::clamp(max_matches, 1, 200);
-  std::string raw = trimAscii(query);
+  // 契约：空/null 列出全部且不受 max 限制；空白 query 拒绝；非空 query 原样匹配不 trim
+  const std::string raw_arg(query);
+  if (!raw_arg.empty() &&
+      std::all_of(raw_arg.begin(), raw_arg.end(), [](unsigned char c) { return std::isspace(c) != 0; })) {
+    return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT",
+                       "query must not be whitespace-only; pass an empty string or null to list all applications");
+  }
+  std::string raw = raw_arg;
   if (const std::string expanded = resolveKnownFolderAumidExe(raw); !expanded.empty()) {
     raw = expanded;
   }
@@ -724,7 +721,7 @@ Result<std::vector<CuaAppInfo>> findDesktopApps(std::string_view query,
       }
     }
   }
-  if (static_cast<int>(matches.size()) > eff_max) {
+  if (!raw.empty() && static_cast<int>(matches.size()) > eff_max) {
     std::string preview;
     const size_t show = std::min<size_t>(matches.size(), 10u);
     for (size_t i = 0; i < show; ++i) {
@@ -776,11 +773,26 @@ Result<CuaAppInfo> resolveDesktopApp(std::string_view selector, const std::vecto
     const std::string fname = pathFilenameUtf8Lower(a.exe_path);
     if (toLowerAscii(a.display_name) == low || (!fname.empty() && fname == low)) return checkBlocked(a);
   }
+  std::vector<const CuaAppInfo*> partial;
   for (const auto& a : apps) {
     if (toLowerAscii(a.display_name).find(low) != std::string::npos ||
-        toLowerAscii(a.exe_path).find(low) != std::string::npos) {
-      return checkBlocked(a);
+        toLowerAscii(a.exe_path).find(low) != std::string::npos ||
+        (!a.aumid.empty() && toLowerAscii(a.aumid).find(low) != std::string::npos)) {
+      partial.push_back(&a);
     }
+  }
+  if (partial.size() == 1) return checkBlocked(*partial.front());
+  if (partial.size() > 1) {
+    std::string preview;
+    const size_t show = std::min<size_t>(partial.size(), 10u);
+    for (size_t i = 0; i < show; ++i) {
+      if (i > 0) preview += ", ";
+      preview += partial[i]->display_name + " (" + partial[i]->app_id + ")";
+    }
+    return Error::make(ErrorDomain::Tool, "AMBIGUOUS_APP",
+                       "Selector '" + raw + "' is ambiguous: matched " + std::to_string(partial.size()) +
+                           " apps. Candidates: " + preview +
+                           ". Refine the selector to an exact app_id, display name, AUMID or executable path.");
   }
   std::error_code ec;
   const std::filesystem::path p(utf::utf8ToWide(raw));
@@ -1042,7 +1054,6 @@ Result<CuaWindowInfo> resolveAppWindow(std::string_view, std::string_view) { ret
 Result<CuaWindowInfo> activateAppWindow(const CuaWindowInfo&) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<CuaWindowInfo> showAppWindow(const CuaWindowInfo&) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<CuaWindowInfo> requireWindowForeground(const CuaWindowInfo&) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
-bool isWindowsSandboxInstalled() { return false; }
 Result<void> requireWindowControllable(uintptr_t) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<void> requirePointUnobscured(const CuaWindowInfo&, int, int) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 

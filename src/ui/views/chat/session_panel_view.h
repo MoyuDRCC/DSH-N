@@ -22,6 +22,9 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
 // 判断当前主聊天区是否满足会话面板停靠条件（需满足 center_w - content_w - 32 >= 348）
 bool canDockSessionPanel(const std::shared_ptr<AppController>& ctrl);
 
+// 关闭浮层后把键盘焦点还给会话岛切换器（按窗口隔离，下一帧节点仍存活时生效）。
+void restoreSessionPanelToggleFocus(bool keyboard);
+
 // 计算停靠态会话面板向右侧预留的平移量（不压缩正文宽度，利用左侧余量整体左移留出 348px 通道）
 float sessionPanelEndInset(const std::shared_ptr<AppController>& ctrl);
 

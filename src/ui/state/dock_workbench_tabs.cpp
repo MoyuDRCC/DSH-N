@@ -240,11 +240,15 @@ el::dock::TabId DockWorkbenchState::openForgeReviewTab(std::wstring_view pr_url,
 
 el::dock::TabId DockWorkbenchState::openSessionTab(std::string_view session_id,
                                                    std::wstring title,
-                                                   el::dock::PaneId preferred_pane) {
+                                                   el::dock::PaneId preferred_pane,
+                                                   SubagentTabMeta subagent_meta) {
   if (!dock_model_ || session_id.empty()) return {};
   const std::wstring cid = utf::utf8ToWide(session_id);
-  const std::wstring lbl = title.empty() ? cid : std::move(title);
+  const bool has_title = !title.empty();
+  const std::wstring lbl = has_title ? std::move(title) : cid;
   if (auto existing = dock_model_->findContentTab(L"session", cid); existing.valid()) {
+    if (has_title) dock_model_->updateTabMeta(existing, lbl);
+    rememberSubagentTabMeta(session_id, subagent_meta);
     flashIfAlreadyVisible(*dock_model_, existing);
     dock_model_->activateTab(existing);
     return existing;
@@ -256,10 +260,73 @@ el::dock::TabId DockWorkbenchState::openSessionTab(std::string_view session_id,
                                     kBrowserIconColor, true, true)
           : dock_model_->openContent(L"session", cid, lbl, L"message-square", true, true,
                                      preferred_pane, true, kBrowserIconColor);
+  if (tid.valid()) rememberSubagentTabMeta(session_id, subagent_meta);
   dock_model_->activateTab(tid);
   syncClosableStates();
   persistCurrentSessionLayout();
   return tid;
+}
+
+el::dock::TabId DockWorkbenchState::openSubagentChatTab(std::string_view session_id,
+                                                       std::wstring title,
+                                                       SubagentTabMeta subagent_meta) {
+  if (!dock_model_ || session_id.empty()) return {};
+  const std::wstring cid = utf::utf8ToWide(session_id);
+  const bool has_title = !title.empty();
+  const std::wstring lbl = has_title ? std::move(title) : cid;
+  if (auto existing = dock_model_->findContentTab(L"session", cid); existing.valid()) {
+    if (has_title) dock_model_->updateTabMeta(existing, lbl);
+    // 去重聚焦与标题更新都不丢失子代理资源来源。
+    rememberSubagentTabMeta(session_id, subagent_meta);
+    flashIfAlreadyVisible(*dock_model_, existing);
+    dock_model_->activateTab(existing);
+    return existing;
+  }
+  // 当前聚焦窗格若仍是开始引导页，先遵循其他 open*Tab 的原地替换，避免残留 guide 窗格。
+  const el::dock::PaneId focused = dock_model_->state().focusedPane;
+  if (findActiveGuideInPane(focused).valid()) {
+    return openSessionTab(session_id, lbl, focused, std::move(subagent_meta));
+  }
+  if (dock_model_->canSplitMore()) {
+    const el::dock::TabId tid = dock_model_->splitPaneWithNewTab(
+        focused, el::Orientation::Horizontal, L"session", cid, lbl, L"message-square",
+        kBrowserIconColor, true, true, true);
+    if (tid.valid()) {
+      rememberSubagentTabMeta(session_id, subagent_meta);
+      dock_model_->activateTab(tid);
+      syncClosableStates();
+      persistCurrentSessionLayout();
+      return tid;
+    }
+  }
+  return openSessionTab(session_id, lbl, {}, std::move(subagent_meta));
+}
+
+const SubagentTabMeta* DockWorkbenchState::findSubagentTabMeta(std::string_view session_id) const {
+  if (!current_surface_ || session_id.empty()) return nullptr;
+  auto it = current_surface_->subagent_tabs.find(std::string(session_id));
+  return it == current_surface_->subagent_tabs.end() ? nullptr : &it->second;
+}
+
+void DockWorkbenchState::rememberSubagentTabMeta(std::string_view session_id,
+                                                 const SubagentTabMeta& meta) {
+  if (!current_surface_ || session_id.empty() || meta.empty()) return;
+  auto& stored = current_surface_->subagent_tabs[std::string(session_id)];
+  // 去重/再次打开时只互补非空字段，保留先前已知的 parent/mode。
+  bool changed = false;
+  if (!meta.parent_session_id.empty() && stored.parent_session_id != meta.parent_session_id) {
+    stored.parent_session_id = meta.parent_session_id;
+    changed = true;
+  }
+  // unknown 只是暂时占位：不能用它覆盖已知的真实 mode，只有已知值才能覆盖。
+  const bool incoming_known = !meta.mode.empty() && meta.mode != "unknown";
+  if (!meta.mode.empty() && stored.mode != meta.mode &&
+      (stored.mode.empty() || stored.mode == "unknown" || incoming_known)) {
+    stored.mode = meta.mode;
+    changed = true;
+  }
+  // 已有页签首次补元数据或修正 mode 时也立即进入持久化队列，避免只在关闭前偶然落盘。
+  if (changed) persistCurrentSessionLayout();
 }
 
 el::dock::TabId DockWorkbenchState::openScheduleTaskTab(std::string_view task_id,

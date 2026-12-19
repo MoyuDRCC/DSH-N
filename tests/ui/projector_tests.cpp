@@ -311,9 +311,126 @@ void testV4HeaderCompactionArrayPositionalShadowAndToolCards() {
     CHECK(comp_item->compaction_summary_utf8.find("Next Step") != std::string::npos);
   }
   CHECK(ws_item != nullptr && ws_item->tool_summary == L"cpp20 coroutines, conpty win11");
-  CHECK(fork_item != nullptr && fork_item->title == L"分叉子代理" && fork_item->tool_summary == L"auditor");
+  CHECK(fork_item != nullptr && fork_item->title == L"派生子智能体" && fork_item->tool_summary == L"auditor");
   CHECK(patch_item != nullptr && patch_item->tool_file_path == L"src/a.cpp" && patch_item->diff_added == 1);
   CHECK(mcp_item != nullptr && mcp_item->title == L"MCP · github" && mcp_item->tool_summary == L"search_code");
+}
+
+void testSubagentForkSeedAndSettledTrigger() {
+  std::vector<dsh::compat::SessionEvent> fork_events;
+  fork_events.push_back(parseLine(R"({"seq":1,"type":"subagent/catalog","time":1700000001000,"data":{"childId":"inherited-child","mode":"continuable","label":"Parent child"}})"));
+  fork_events.push_back(parseLine(R"({"seq":2,"type":"session/end-seed","time":1700000002000,"data":{"inherited":true}})"));
+  fork_events.push_back(parseLine(R"({"seq":3,"type":"subagent/catalog","time":1700000003000,"data":{"childId":"own-child","mode":"continuable","label":"Own child"}})"));
+  dsh::ui::SessionViewProjector::Options fork_opts;
+  fork_opts.session_id = "fork-session";
+  const auto fork_view = dsh::ui::SessionViewProjector::projectEvents(fork_events, fork_opts);
+  CHECK(fork_view.spawned_subagents.size() == 1);
+  if (fork_view.spawned_subagents.size() == 1) {
+    CHECK(fork_view.spawned_subagents[0].child_session_id == "own-child");
+    CHECK(fork_view.spawned_subagents[0].mode == "continuable");
+  }
+
+  std::vector<dsh::compat::SessionEvent> settled_events;
+  settled_events.push_back(parseLine(R"({"seq":1,"type":"turn/start","time":1700000001000,"data":{"turn":1}})"));
+  settled_events.push_back(parseLine(R"({"seq":2,"type":"subagent/catalog","time":1700000001001,"data":{"childId":"child-42","mode":"continuable","label":"Worker"}})"));
+  settled_events.push_back(parseLine(R"({"seq":3,"type":"user/message","time":1700000001002,"surfaceOp":"append","data":{"role":"user","source":{"kind":"subagent-settled","form":"notice","senderSessionId":"child-42","stopReason":"aborted","summary":"Stopped by user"},"content":[{"type":"text","text":"Subagent run aborted by user"}]}})"));
+  dsh::ui::SessionViewProjector::Options settled_opts;
+  settled_opts.english = false;
+  const auto settled_view = dsh::ui::SessionViewProjector::projectEvents(settled_events, settled_opts);
+  const dsh::ui::ChatDisplayItem* trig = nullptr;
+  for (const auto& it : settled_view.items) {
+    if (it.kind == dsh::ui::ChatDisplayItem::Kind::TurnTrigger) trig = &it;
+  }
+  CHECK(trig != nullptr);
+  if (trig) {
+    CHECK(trig->tool_name == L"subagent-settled");
+    CHECK(trig->title == L"子智能体任务已停止");
+    CHECK(trig->trigger_stop_reason == "aborted");
+    CHECK(trig->trigger_sender_session_id == "child-42");
+    CHECK(trig->body.find(L"Subagent run aborted by user") != std::wstring::npos);
+  }
+  CHECK(settled_view.spawned_subagents.size() == 1);
+  if (settled_view.spawned_subagents.size() == 1) {
+    CHECK(!settled_view.spawned_subagents[0].running);
+    CHECK(!settled_view.spawned_subagents[0].last_turn_completed);
+  }
+  // 同一 settled 投影路径需覆盖非正常结束的其他 stopReason，不能让 refusal/max-tokens 显示完成。
+  auto settled_title_for = [&](const char* reason, const char* body, std::wstring& title) {
+    auto events = settled_events;
+    events[2].data["source"]["stopReason"] = reason;
+    events[2].data["content"][0]["text"] = body;
+    const auto view = dsh::ui::SessionViewProjector::projectEvents(events, settled_opts);
+    for (const auto& item : view.items) {
+      if (item.kind == dsh::ui::ChatDisplayItem::Kind::TurnTrigger) {
+        title = item.title;
+        return;
+      }
+    }
+  };
+  std::wstring refusal_title;
+  settled_title_for("refusal", "Subagent declined the task", refusal_title);
+  CHECK(refusal_title == L"子智能体拒绝执行");
+  std::wstring limit_title;
+  settled_title_for("max-tokens", "Subagent reached the token limit", limit_title);
+  CHECK(limit_title == L"子智能体已达 token 上限");
+}
+
+void testReadImageProjectionFacts() {
+  const std::string envelope = "<path>E:/ws/shots/panel.png</path>\n<type>image</type>\n<content>\nimage/png image, 800x600 px, 4096 bytes (downscaled from 1600x1200 px; multiply coordinates by 2.00 to locate features in the original file)\n</content>";
+  const std::string root_line = std::string(R"({"seq":1,"type":"tool/call","time":1700000001000,"data":{"turn":1,"step":1,"callId":"call_img","name":"read_image","arguments":"{\"file_path\":\"shots/panel.png\"}"}})"
+      + "\n" + R"({"seq":2,"type":"tool/result","time":1700000001100,"data":{"turn":1,"step":1,"meta":{"path":"E:/ws/shots/panel.png"},"message":{"role":"tool","toolCallId":"call_img","toolName":"read_image","content":[{"type":"text","text":")" + envelope + R"("},{"type":"image","attachment":{"attachmentId":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mediaType":"image/png","bytes":4096,"width":800,"height":600,"originalDimensions":{"width":1600,"height":1200}}}]}}})" + "\n" + R"({"seq":3,"type":"tool/result","time":1700000001200,"data":{"message":{"role":"tool","toolCallId":"call_img","content":[{"type":"text","text":"hook note"}]}}})";
+  std::vector<dsh::compat::SessionEvent> events;
+  for (const auto& line : {std::string(R"({"seq":0,"type":"session","version":4,"id":"img-ui","cwd":"E:/ws"})"), root_line}) {
+    std::istringstream in(line);
+    std::string one;
+    while (std::getline(in, one)) {
+      if (!one.empty()) events.push_back(parseLine(one));
+    }
+  }
+  dsh::ui::SessionViewProjector::Options opts;
+  opts.workspace_utf8 = "E:/ws";
+  opts.english = false;
+  auto view = dsh::ui::SessionViewProjector::projectEvents(events, opts);
+  const dsh::ui::ChatDisplayItem* item = nullptr;
+  for (const auto& it : view.items) {
+    if (it.kind == dsh::ui::ChatDisplayItem::Kind::ToolCall && it.tool_name == L"read_image") item = &it;
+  }
+  CHECK(item != nullptr);
+  if (item) {
+    CHECK(item->tool_variant == dsh::ui::ToolVariant::Image);
+    CHECK(item->tool_image.isValid());
+    CHECK(item->tool_image.attachment_id == "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    CHECK(item->tool_image.path == "E:/ws/shots/panel.png");
+    CHECK(item->tool_image.width == 800 && item->tool_image.height == 600);
+    CHECK(item->tool_image.bytes == 4096);
+    CHECK(item->tool_image.original_width == 1600 && item->tool_image.original_height == 1200);
+    CHECK(item->tool_image.extra_text.find(L"hook note") != std::wstring::npos);
+  }
+
+  // PTC 子调用同样从 tool/ptc-dispatch 的 image block 提取完整事实
+  std::vector<dsh::compat::SessionEvent> ptc_events;
+  const std::string run_code_call = R"({"seq":1,"type":"tool/call","time":1700000002000,"data":{"turn":1,"step":1,"callId":"call_code","name":"run_code","arguments":"{\"code\":\"inspect(await tools.read_image({file_path: \\\"panel.png\\\"}))\"}"}})";
+  const std::string dispatch_start = R"({"seq":2,"type":"tool/ptc-dispatch-start","time":1700000002100,"data":{"rootCallId":"call_code","parentCallId":"call_code","subCallId":"call_code:ptc:1","name":"read_image","arguments":{"file_path":"E:/ws/panel.png"}}})";
+  const std::string dispatch = std::string(R"({"seq":3,"type":"tool/ptc-dispatch","time":1700000002200,"data":{"rootCallId":"call_code","parentCallId":"call_code","subCallId":"call_code:ptc:1","name":"read_image","arguments":{"file_path":"E:/ws/panel.png"},"meta":{"path":"E:/ws/panel.png"},"isError":false,"content":[{"type":"text","text":")") + envelope + R"("},{"type":"image","attachment":{"attachmentId":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","mediaType":"image/png","bytes":4096,"width":800,"height":600,"originalDimensions":{"width":1600,"height":1200}}}]}})";
+  const std::string run_result = R"({"seq":4,"type":"tool/result","time":1700000002300,"data":{"turn":1,"step":1,"message":{"role":"tool","toolCallId":"call_code","toolName":"run_code","content":[{"type":"text","text":"(inspected 1 image)"}]}}})";
+  {
+    std::istringstream in(std::string(R"({"seq":0,"type":"session","version":4,"id":"img-ptc","cwd":"E:/ws"})") + "\n" + run_code_call + "\n" + dispatch_start + "\n" + dispatch + "\n" + run_result);
+    std::string one;
+    while (std::getline(in, one)) if (!one.empty()) ptc_events.push_back(parseLine(one));
+  }
+  auto ptc_view = dsh::ui::SessionViewProjector::projectEvents(ptc_events, opts);
+  const dsh::ui::ChatDisplayItem* run_item = nullptr;
+  for (const auto& it : ptc_view.items) {
+    if (it.kind == dsh::ui::ChatDisplayItem::Kind::ToolCall && it.tool_name == L"run_code") run_item = &it;
+  }
+  CHECK(run_item != nullptr && !run_item->sub_calls.empty());
+  if (run_item && !run_item->sub_calls.empty()) {
+    const auto& sc = run_item->sub_calls[0];
+    CHECK(sc.tool_image.isValid());
+    CHECK(sc.tool_image.width == 800 && sc.tool_image.height == 600 && sc.tool_image.bytes == 4096);
+    CHECK(sc.tool_image.original_width == 1600 && sc.tool_image.original_height == 1200);
+    CHECK(sc.tool_image.path == "E:/ws/panel.png");
+  }
 }
 
 }  // namespace
@@ -323,6 +440,8 @@ int main() {
   testEnglishLocalizationAndHelpers();
   testAgentTeamProjectionAndForkIsolation();
   testV4HeaderCompactionArrayPositionalShadowAndToolCards();
+  testSubagentForkSeedAndSettledTrigger();
+  testReadImageProjectionFacts();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All SessionViewProjector headless tests passed!\n";

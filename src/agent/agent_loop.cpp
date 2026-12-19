@@ -1058,6 +1058,8 @@ std::string AgentLoop::enqueueMessageWithSource(std::string text,
   }
   // 持久化 agent/inbox/spliced 审计事件，使排队消息在崩溃或重载后不丢失
   (void)appendEvent(std::move(enq.second));
+  // 入队已写入持久日志，通知所有等待新输入的观察者（wait_agent 等）
+  nudgeInboxSignals();
   return enq.first;
 }
 
@@ -1107,6 +1109,8 @@ Result<bool> AgentLoop::steerQueuedMessage(std::string_view message_id) {
   }
   auto r = appendEventBatch(std::move(splices));
   if (!r) return r.error();
+  // 排队消息被转成下一步插话也是一次新的 next-step 输入
+  nudgeInboxSignals();
   return true;
 }
 
@@ -1491,6 +1495,38 @@ std::vector<PendingInboxItem> AgentLoop::pendingInboxSnapshot() const {
     if (kind != "user" && !kind.empty()) continue;
     out.push_back(buildItem(msg, false));
   }
+  return out;
+}
+
+uint64_t AgentLoop::subscribeInboxSignal(std::function<void()> listener) {
+  std::scoped_lock lk(inbox_signal_mu_);
+  const uint64_t id = next_inbox_signal_id_++;
+  inbox_signal_listeners_.emplace(id, std::move(listener));
+  return id;
+}
+
+void AgentLoop::unsubscribeInboxSignal(uint64_t id) {
+  std::scoped_lock lk(inbox_signal_mu_);
+  inbox_signal_listeners_.erase(id);
+}
+
+void AgentLoop::nudgeInboxSignals() {
+  std::vector<std::function<void()>> listeners;
+  {
+    std::scoped_lock lk(inbox_signal_mu_);
+    listeners.reserve(inbox_signal_listeners_.size());
+    for (const auto& [_, fn] : inbox_signal_listeners_) listeners.push_back(fn);
+  }
+  // 回调在信号锁外执行，避免与等待方持有的互斥量形成锁序反转
+  for (auto& fn : listeners) {
+    if (fn) fn();
+  }
+}
+
+std::vector<std::string> AgentLoop::pendingNextStepMessageIds() const {
+  std::vector<std::string> out;
+  std::scoped_lock lk(mu_);
+  for (const auto& msg : inbox_.nextStepQueue()) out.push_back(msg.id);
   return out;
 }
 

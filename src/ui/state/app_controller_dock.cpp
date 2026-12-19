@@ -556,7 +556,65 @@ void AppController::openSessionInDock(std::string_view session_id,
   active_page_ = MainPage::Chat;
   dock_state_.setExpanded(true);
   dock_focused_ = true;
-  dock_state_.openSessionTab(session_id, std::move(title), pane);
+  const std::string origin = resolveSessionOriginForId(session_id);
+  SubagentTabMeta subagent_meta;
+  const std::string sid(session_id);
+  const SessionListRow* row = nullptr;
+  for (const auto& r : sessions_) {
+    if (r.id == sid) { row = &r; break; }
+  }
+  const bool active_child = sid == active_session_id_ && active_subagent_lineage_.is_subagent;
+  const SubagentCatalogEntry* catalog_entry = subagent_catalog_store_.findEntryByChild(sid);
+  if (origin == "subagent" || active_child || catalog_entry != nullptr) {
+    // 资源身份优先取共享目录：生命周期先到的条目也有 parent，catalog/projection 后续补 mode。
+    if (catalog_entry && !catalog_entry->parent_session_id.empty()) {
+      subagent_meta.parent_session_id = catalog_entry->parent_session_id;
+    } else if (row && !row->parent_session_id.empty()) subagent_meta.parent_session_id = row->parent_session_id;
+    else if (active_child) subagent_meta.parent_session_id = active_subagent_lineage_.parent_session_id;
+    else if (session_mgr_) {
+      if (auto hdr = session_mgr_->findKnownHeader(sid); hdr && hdr->parent_session) {
+        subagent_meta.parent_session_id = *hdr->parent_session;
+      }
+    }
+    auto take_mode = [&](std::string_view mode) {
+      if (mode.empty()) return;
+      // 初始化的 unknown 只是占位：后到的真实 descriptor/catalog mode 优先。
+      if (subagent_meta.mode.empty() || subagent_meta.mode == "unknown") subagent_meta.mode = std::string(mode);
+    };
+    if (catalog_entry) take_mode(catalog_entry->mode);
+    if (active_child) take_mode(active_subagent_lineage_.mode);
+    auto take_from = [&](const std::vector<SubagentSpawnRecord>& spawns) {
+      for (const auto& sp : spawns) {
+        if (sp.child_session_id == sid) take_mode(sp.mode);
+      }
+    };
+    take_from(active_spawned_subagents_);
+    take_from(active_subagent_lineage_.siblings);
+    take_from(active_subagent_lineage_.children);
+    if (subagent_meta.mode.empty()) {
+      for (const auto& entry : cached_tail_views_) take_from(entry.view.spawned_subagents);
+    }
+    if (subagent_meta.mode.empty()) {
+      if (auto cit = subagent_continuable_cache_.find(sid);
+          cit != subagent_continuable_cache_.end() && cit->second) {
+        take_mode("continuable");
+      }
+    }
+    // 已打开的 session 页签或恢复布局保存的 parent/mode 是最新已知事实源；重开时避免退化为 unknown。
+    if (const auto* prev = dock_state_.findSubagentTabMeta(sid)) {
+      if (subagent_meta.parent_session_id.empty()) subagent_meta.parent_session_id = prev->parent_session_id;
+      if (subagent_meta.mode.empty()) take_mode(prev->mode);
+    }
+    if (subagent_meta.mode.empty()) subagent_meta.mode = "unknown";
+  }
+  // 子代理 chats 优先新窗格（上游 subagentchat preferNewPane）；显式指定 pane 的调用方仍尊重目标窗格。
+  const float dock_w = dockWidth();
+  const bool room_ok = dock_w <= 1.f || dock_w >= 440.f;  // 同 dock_view Room Rule，过窄不自动分屏
+  if (pane == el::dock::PaneId{} && room_ok && origin == "subagent") {
+    dock_state_.openSubagentChatTab(session_id, std::move(title), std::move(subagent_meta));
+  } else {
+    dock_state_.openSessionTab(session_id, std::move(title), pane, std::move(subagent_meta));
+  }
   notifyUiChanged();
 }
 
@@ -647,14 +705,17 @@ void AppController::loadDockSessionProjectionAsync(
     return popts;
   };
   auto detectContinuable = [](const std::vector<compat::SessionEvent>& evs) -> std::optional<bool> {
+    // descriptor last-wins：fork 种子可能先重放祖先 descriptor，子会话自己的 descriptor 必须覆盖它。
+    std::optional<bool> cont;
     for (const auto& ev : evs) {
       if (ev.type == "subagent/descriptor" && ev.data.is_object()) {
         const std::string mode = safeJsonStr(ev.data, "mode");
-        if (mode == "continuable") return true;
-        if (!mode.empty()) return false;
+        if (mode == "continuable") cont = true;
+        else if (!mode.empty()) cont = false;
+        else cont.reset();
       }
     }
-    return std::nullopt;
+    return cont;
   };
 
   if (!log_path.empty() && session_store_) {
@@ -669,20 +730,17 @@ void AppController::loadDockSessionProjectionAsync(
       std::optional<bool> cont;
       if (indexed && compat::isSubagentOrigin(indexed.value().index->header.origin)) {
         // 子代理会话日志通常较小，按需快速探测 continuable 属性
+        std::string last_mode;
         (void)self->session_store_->scanSession(log_path, [&](compat::SessionEvent&& ev) {
           if (ev.type == "subagent/descriptor" && ev.data.is_object()) {
             const std::string mode = safeJsonStr(ev.data, "mode");
-            if (mode == "continuable") {
-              cont = true;
-              return false;
-            }
-            if (!mode.empty()) {
-              cont = false;
-              return false;
-            }
+            if (mode.empty()) last_mode.clear();
+            else last_mode = mode;
           }
           return true;
         });
+        if (last_mode == "continuable") cont = true;
+        else if (!last_mode.empty()) cont = false;
       }
       Result<ProjectedSessionView> out =
           indexed ? Result<ProjectedSessionView>(std::move(indexed.value().view))

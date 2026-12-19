@@ -32,8 +32,10 @@ MatchedDecision matchSessionDecisions(const std::unordered_map<std::string, CuaA
 
 struct CuaConsentManager::SessionConsentState {
   bool allow_all_in_session = false;
-  uint64_t revoke_gen = 0;
   std::unordered_map<std::string, CuaAppDecisionRow> decisions;  // key = app_id
+  // 由 allow_all_apps / allow_all_in_session 快速路径自动放行的 decision 键；
+  // 仅用于在关闭“全部放行”时回收自动许可，显式 allow_once / allow_always 不在此集合中
+  std::unordered_set<std::string> auto_allowed;
   std::unordered_map<std::string, CuaAppInfo> handles;           // key = app_handle
   std::unordered_map<std::string, std::string> app_to_handle;    // key = app_id -> app_handle
 };
@@ -43,6 +45,31 @@ CuaConsentManager::CuaConsentManager(std::filesystem::path storages_root)
                                            : std::move(storages_root)) {
   std::scoped_lock lk(mu_);
   loadPersistentGrantsLocked();
+}
+
+bool CuaConsentManager::clearAutoAllowedLocked(SessionConsentState& st) {
+  if (st.auto_allowed.empty()) return false;
+  bool changed = false;
+  for (const auto& aid : st.auto_allowed) {
+    // 仅删除仍为 Allowed 的自动行；用户显式拒绝覆盖过的行保留 Denied 语义
+    if (auto dit = st.decisions.find(aid);
+        dit != st.decisions.end() && dit->second.state == CuaAppDecisionState::Allowed) {
+      st.decisions.erase(dit);
+      changed = true;
+    }
+    if (auto hit = st.app_to_handle.find(aid); hit != st.app_to_handle.end()) {
+      st.handles.erase(hit->second);
+      st.app_to_handle.erase(hit);
+      changed = true;
+    }
+  }
+  st.auto_allowed.clear();
+  return changed;
+}
+
+uint64_t CuaConsentManager::sessionEpochLocked(std::string_view session_id) const {
+  auto it = session_clear_epochs_.find(std::string(session_id));
+  return it == session_clear_epochs_.end() ? 0 : it->second;
 }
 
 std::vector<std::string> CuaConsentManager::collectRelatedAttributesLocked(
@@ -99,6 +126,12 @@ std::vector<std::string> CuaConsentManager::collectRelatedAttributesLocked(
           if (h_app.app_id == app_id || hasSharedCuaAttribute(h_attrs, attrs)) {
             changed |= absorb(h_attrs);
           }
+        }
+      }
+      // 跨重启保留的“本会话允许”授权同样参与 AUMID <-> exe 属性闭包
+      for (const auto& sg : persistent_session_grants_) {
+        if (sg.grant.app_id == app_id || hasSharedCuaAttribute(sg.grant.attributes, attrs)) {
+          changed |= absorb(sg.grant.attributes);
         }
       }
     }
@@ -185,9 +218,49 @@ bool CuaConsentManager::confirmFirstUseIfNeeded(std::string_view session_id,
 
 void CuaConsentManager::setConfig(CuaConfig cfg) {
   offer_skill_.store(cfg.offer_skill, std::memory_order_release);
+  bool allow_all_disabled = false;
   {
     std::scoped_lock lk(cfg_mu_);
+    allow_all_disabled = cfg_.allow_all_apps && !cfg.allow_all_apps;
     cfg_ = std::move(cfg);
+  }
+  if (allow_all_disabled) {
+    // allow_all_apps 关闭：回收自动放行的许可与句柄，并通过 revoke 回调失效 UIA 快照与按住输入；
+    // 仍处于会话级全部放行（本会话或委托根会话）的会话保持有效。根会话映射在锁外解析，避免持 mu_ 访问会话存储。
+    std::unordered_map<std::string, std::string> root_of;
+    {
+      std::scoped_lock lk(mu_);
+      for (const auto& [sid, st] : sessions_) {
+        if (st) root_of.emplace(sid, std::string{});
+      }
+    }
+    for (auto& [sid, root] : root_of) root = resolveRootSessionId(sid);
+
+    std::vector<std::string> revoked_sids;
+    {
+      std::scoped_lock lk(mu_);
+      for (auto& [sid, st] : sessions_) {
+        if (!st) continue;
+        bool still_allow_all = st->allow_all_in_session;
+        if (!still_allow_all) {
+          if (auto rit = root_of.find(sid);
+              rit != root_of.end() && !rit->second.empty() && rit->second != sid) {
+            if (auto parent = sessions_.find(rit->second); parent != sessions_.end() && parent->second) {
+              still_allow_all = parent->second->allow_all_in_session;
+            }
+          }
+        }
+        if (!still_allow_all && clearAutoAllowedLocked(*st)) revoked_sids.push_back(sid);
+      }
+    }
+    std::function<void(std::string_view)> cb;
+    {
+      std::scoped_lock lk(notify_mu_);
+      cb = on_revoke_;
+    }
+    if (cb) {
+      for (const auto& rsid : revoked_sids) cb(rsid);
+    }
   }
   fireUiNotify();
 }
@@ -260,6 +333,21 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
   }
   std::scoped_lock ask_lk(*ask_mu);
 
+  // 会话清理代际：审批弹窗阻塞期间会话若被 clearSession 销毁，代际变化后不得重建 Allowed 行或 session grant
+  uint64_t session_epoch = 0;
+  {
+    std::scoped_lock lk(mu_);
+    session_epoch = sessionEpochLocked(sid);
+  }
+
+  // 统一写入会话决定并维护来源标记：auto_allowed=true 表示该行由 allow_all 快速路径自动生成，可被整体回收
+  auto setDecision = [](SessionConsentState& st, CuaAppDecisionRow row, bool auto_allowed) {
+    const std::string key = row.app_id;
+    if (auto_allowed) st.auto_allowed.insert(key);
+    else st.auto_allowed.erase(key);
+    st.decisions[key] = std::move(row);
+  };
+
   auto issueHandleLocked = [&](SessionConsentState& st) -> std::string {
     if (auto it = st.app_to_handle.find(app.app_id); it != st.app_to_handle.end()) {
       st.handles[it->second] = app;
@@ -287,8 +375,29 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
     std::optional<Result<std::string>> fast_res;
     {
       std::unique_lock lk(mu_);
+      if (sessionEpochLocked(sid) != session_epoch) {
+        // 会话在等待串行化 / 引导期间已被销毁：返回取消且不重建任何会话状态
+        return Result<std::string>(Error::make(ErrorDomain::Cancelled, "CANCELLED",
+                                               "Application authorization cancelled because the session was closed"));
+      }
       auto& st = sessions_[sid];
       if (!st) st = std::make_shared<SessionConsentState>();
+
+      // 恢复跨重启的 “Allow for this session”：clearSession 只清内存句柄；子会话继承根会话的 grant
+      for (auto& sg : persistent_session_grants_) {
+        const bool same_session = sg.session_id == sid ||
+            (delegation_depth > 0 && root_sid != sid && sg.session_id == root_sid);
+        if (!same_session) continue;
+        if (sg.grant.app_id != app.app_id && !hasSharedCuaAttribute(sg.grant.attributes, app_attrs)) continue;
+        for (const auto& a : app_attrs) {
+          if (std::find(sg.grant.attributes.begin(), sg.grant.attributes.end(), a) == sg.grant.attributes.end()) {
+            sg.grant.attributes.push_back(a);
+            need_persist = true;
+          }
+        }
+        setDecision(*st, CuaAppDecisionRow{sid, sg.grant.app_id, sg.grant.display_name, sg.grant.exe_path,
+                                            CuaAppDecisionState::Allowed, sg.grant.attributes, false}, false);
+      }
 
       // 跨会话持久化“始终拒绝”优先于非黑名单自动放行（支持共享 AUMID / exe 属性并自动归并新别名，除非用户显式清除拒绝）
       for (auto& pd : persistent_denials_) {
@@ -304,8 +413,8 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
           const bool keep_local_refusal = (existing_it != st->decisions.end() &&
                                            existing_it->second.state == CuaAppDecisionState::Denied &&
                                            !existing_it->second.persistent);
-          st->decisions[app.app_id] = CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
-                                                        CuaAppDecisionState::Denied, pd.attributes, !keep_local_refusal};
+          setDecision(*st, CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
+                                              CuaAppDecisionState::Denied, pd.attributes, !keep_local_refusal}, false);
           fast_res = Error::make(
               ErrorDomain::Sandbox, "APP_ACCESS_DENIED",
               "Access to '" + app.display_name +
@@ -338,8 +447,21 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
             fast_res = Error::make(ErrorDomain::Sandbox, "APP_ACCESS_DENIED",
                                    "Access to '" + app.display_name + "' was denied in the parent session.");
           } else if (rm == MatchedDecision::Allowed || root_st.allow_all_in_session) {
-            st->decisions[app.app_id] = CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
-                                                          CuaAppDecisionState::Allowed, app_attrs, false};
+            // 父会话显式允许（allow_once / allow_always / 持久化会话授权）继承为显式许可；
+            // 仅由父会话 allow_all 自动放行而来的行继续标记为自动，根会话关闭放行时一并回收
+            bool inherited_explicit = false;
+            if (rm == MatchedDecision::Allowed) {
+              for (const auto& [rk, rr] : root_st.decisions) {
+                if (rr.state == CuaAppDecisionState::Allowed &&
+                    (rr.app_id == app.app_id || hasSharedCuaAttribute(rr.attributes, app_attrs)) &&
+                    !root_st.auto_allowed.contains(rk)) {
+                  inherited_explicit = true;
+                  break;
+                }
+              }
+            }
+            setDecision(*st, CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
+                                               CuaAppDecisionState::Allowed, app_attrs, false}, !inherited_explicit);
             fast_res = issueHandleLocked(*st);
             need_ui_notify = true;
           }
@@ -356,8 +478,8 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
                 need_persist = true;
               }
             }
-            st->decisions[app.app_id] = CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
-                                                          CuaAppDecisionState::Allowed, pg.attributes, true};
+            setDecision(*st, CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
+                                                CuaAppDecisionState::Allowed, pg.attributes, true}, false);
             fast_res = issueHandleLocked(*st);
             need_ui_notify = true;
             break;
@@ -367,8 +489,8 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
 
       // 若已显式配置 allow_all_apps 或当前会话已授权允许所有应用，直接放行且不再弹出逐应用首次引导卡
       if (!fast_res.has_value() && (latest_cfg.allow_all_apps || st->allow_all_in_session)) {
-        st->decisions[app.app_id] = CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
-                                                      CuaAppDecisionState::Allowed, app_attrs, false};
+        setDecision(*st, CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
+                                           CuaAppDecisionState::Allowed, app_attrs, false}, true);
         fast_res = issueHandleLocked(*st);
         need_ui_notify = true;
       }
@@ -399,8 +521,7 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
 
   static constexpr std::string_view kOptAllowOne = "允许此应用（本次会话）";
   static constexpr std::string_view kOptAllowAlways = "始终允许此应用（跨会话）";
-  static constexpr std::string_view kOptAllowAll = "允许所有应用（本次会话不再询问）";
-  static constexpr std::string_view kOptDeny = "拒绝（本次会话）";
+  static constexpr std::string_view kOptDeny = "拒绝";
   static constexpr std::string_view kOptDenyAlways = "始终拒绝此应用（跨会话）";
 
   agent::UserQuestionItem q;
@@ -414,8 +535,7 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
   q.options = {
       {std::string(kOptAllowOne), "仅在当前会话内放行该应用，不反复弹窗确认", "allow_once"},
       {std::string(kOptAllowAlways), "跨会话持久放行该应用及共享同一 AUMID/路径的启动器", "allow_always"},
-      {std::string(kOptAllowAll), "当前会话内放行所有非黑名单应用，不再逐个询问", "allow_all"},
-      {std::string(kOptDeny), "本次会话拒绝控制此应用", "deny_once"},
+      {std::string(kOptDeny), "本次拒绝不记录；再次访问时会重新询问", "deny_once"},
       {std::string(kOptDenyAlways), "跨会话持久拒绝此应用（可在插件设置中清除）", "deny_always"},
   };
   q.multi_select = false;
@@ -440,7 +560,6 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
   }
   const bool allow_one = (chosen == kOptAllowOne || chosen == "allow_once");
   const bool allow_always = (chosen == kOptAllowAlways || chosen == "allow_always");
-  const bool allow_all = (chosen == kOptAllowAll || chosen == "allow_all");
   const bool deny_always = (chosen == kOptDenyAlways || chosen == "deny_always");
 
   std::string handle;
@@ -454,9 +573,13 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
   }
   {
     std::unique_lock lk(mu_);
+    if (sessionEpochLocked(sid) != session_epoch) {
+      // 审批弹窗阻塞期间会话已被销毁：绝不重建 Allowed 行、句柄或 session grant
+      return Error::make(ErrorDomain::Cancelled, "CANCELLED",
+                         "Application approval cancelled because the session was closed");
+    }
     auto& st = sessions_[sid];
     if (!st) st = std::make_shared<SessionConsentState>();
-    if (allow_all) st->allow_all_in_session = true;
     // 展开含活跃会话桥接在内的传递闭包，确保反向持久化条目（始终允许 vs 始终拒绝）无别名残留冲突
     const auto closure_attrs =
         (allow_always || deny_always) ? collectRelatedAttributesLocked(app.app_id, true, true, true, app_attrs)
@@ -484,19 +607,19 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
       erasePersistentMatchingLocked(persistent_denials_, app.app_id, closure_attrs);
       const PersistentGrant merged = mergeIntoList(persistent_grants_);
       need_persist = true;
-      st->decisions[app.app_id] = CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
-                                                    CuaAppDecisionState::Allowed, merged.attributes, true};
+      setDecision(*st, CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
+                                         CuaAppDecisionState::Allowed, merged.attributes, true}, false);
       handle = issueHandleLocked(*st);
-    } else if (allow_one || allow_all) {
-      st->decisions[app.app_id] = CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
-                                                    CuaAppDecisionState::Allowed, app_attrs, false};
+    } else if (allow_one) {
+      setDecision(*st, CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
+                                         CuaAppDecisionState::Allowed, app_attrs, false}, false);
       handle = issueHandleLocked(*st);
     } else if (deny_always) {
       erasePersistentMatchingLocked(persistent_grants_, app.app_id, closure_attrs);
       const PersistentGrant merged = mergeIntoList(persistent_denials_);
       need_persist = true;
-      st->decisions[app.app_id] = CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
-                                                    CuaAppDecisionState::Denied, merged.attributes, true};
+      setDecision(*st, CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
+                                         CuaAppDecisionState::Denied, merged.attributes, true}, false);
       // 跨会话始终拒绝必须同步吊销其他活跃会话匹配该应用（含共享 AUMID/exe 别名）的句柄并失效其 UIA 快照
       for (auto& [other_sid, other_st] : sessions_) {
         if (!other_st) continue;
@@ -510,6 +633,7 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
             } else if (other_sid == sid) {
               row.persistent = true;
             }
+            other_st->auto_allowed.erase(k);
             if (auto hit = other_st->app_to_handle.find(k); hit != other_st->app_to_handle.end()) {
               other_st->handles.erase(hit->second);
               other_st->app_to_handle.erase(hit);
@@ -528,13 +652,42 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
           }
         }
         if (revoked_in_session) {
-          ++other_st->revoke_gen;
           revoked_sids.push_back(other_sid);
         }
       }
-    } else {
-      st->decisions[app.app_id] = CuaAppDecisionRow{sid, app.app_id, app.display_name, app.exe_path,
-                                                    CuaAppDecisionState::Denied, app_attrs, false};
+    }
+    // 普通 Deny 不写入任何状态：下次访问重新询问（对齐上游）
+    if (allow_one || allow_always) {
+      const auto& grant_attrs = allow_always ? closure_attrs : app_attrs;
+      bool merged_session = false;
+      for (auto& sg : persistent_session_grants_) {
+        if (sg.session_id != sid) continue;
+        if (sg.grant.app_id != app.app_id && !hasSharedCuaAttribute(sg.grant.attributes, grant_attrs)) continue;
+        for (const auto& a : grant_attrs) {
+          if (std::find(sg.grant.attributes.begin(), sg.grant.attributes.end(), a) == sg.grant.attributes.end()) {
+            sg.grant.attributes.push_back(a);
+          }
+        }
+        sg.grant.app_id = app.app_id;
+        sg.grant.display_name = app.display_name;
+        sg.grant.exe_path = app.exe_path;
+        merged_session = true;
+        break;
+      }
+      if (!merged_session) {
+        persistent_session_grants_.push_back(PersistentSessionGrant{sid,
+            PersistentGrant{app.app_id, app.display_name, app.exe_path, grant_attrs}});
+      }
+      need_persist = true;
+    }
+    if (deny_always) {
+      persistent_session_grants_.erase(
+          std::remove_if(persistent_session_grants_.begin(), persistent_session_grants_.end(),
+                         [&](const PersistentSessionGrant& sg) {
+                           return sg.grant.app_id == app.app_id ||
+                                  hasSharedCuaAttribute(sg.grant.attributes, closure_attrs);
+                         }),
+          persistent_session_grants_.end());
     }
   }
   if (need_persist) flushPersistentGrants();
@@ -580,8 +733,10 @@ Result<void> CuaConsentManager::ensureSystemInputAuthorized(std::string_view ses
   }
   std::scoped_lock ask_lk(*ask_mu);
 
+  uint64_t session_epoch = 0;
   {
     std::scoped_lock lk(mu_);
+    session_epoch = sessionEpochLocked(sid);
     if (auto it = session_system_input_approved_.find(sid); it != session_system_input_approved_.end()) {
       if (it->second) return Result<void>::success();
       return Error::make(ErrorDomain::Sandbox, "SYSTEM_INPUT_DENIED",
@@ -638,6 +793,11 @@ Result<void> CuaConsentManager::ensureSystemInputAuthorized(std::string_view ses
   const bool granted = (chosen == kOptAllowSession || chosen == "allow_session");
   {
     std::scoped_lock lk(mu_);
+    if (sessionEpochLocked(sid) != session_epoch) {
+      // 审批弹窗阻塞期间会话已被销毁：不写入已失效会话的系统键鼠批准状态
+      return Error::make(ErrorDomain::Cancelled, "CANCELLED",
+                         "System input approval cancelled because the session was closed");
+    }
     session_system_input_approved_[sid] = granted;
   }
   fireUiNotify();
@@ -711,6 +871,7 @@ void CuaConsentManager::clearSession(std::string_view session_id) {
     std::scoped_lock lk(mu_);
     sessions_.erase(sid);
     session_system_input_approved_.erase(sid);
+    ++session_clear_epochs_[sid];  // 递增代际，使阻塞中的审批返回后失效
   }
   {
     std::scoped_lock lk(ask_locks_mu_);
@@ -730,7 +891,6 @@ void CuaConsentManager::clearAllHandles() {
       if (!st) continue;
       st->handles.clear();
       st->app_to_handle.clear();
-      ++st->revoke_gen;
     }
   }
   fireUiNotify();
@@ -750,19 +910,30 @@ bool CuaConsentManager::isSessionAllowAll(std::string_view session_id) const {
 void CuaConsentManager::setSessionAllowAll(std::string_view session_id, bool allow_all) {
   const std::string sid(session_id);
   if (sid.empty()) return;
+  // 撤销放行时同步覆盖委托子会话已继承的自动许可；解析子会话关系不持 mu_
+  const auto target_sids = allow_all ? std::vector<std::string>{} : collectDelegatedTargetSessions(sid);
   {
     std::unique_lock lk(mu_);
     auto& st = sessions_[sid];
     if (!st) st = std::make_shared<SessionConsentState>();
     st->allow_all_in_session = allow_all;
     if (!allow_all) {
-      ++st->revoke_gen;
+      for (const auto& tsid : target_sids) {
+        auto it = sessions_.find(tsid);
+        if (it == sessions_.end() || !it->second) continue;
+        // 子会话若自身仍处于“全部放行”，其自动许可保持有效
+        if (tsid != sid && it->second->allow_all_in_session) continue;
+        clearAutoAllowedLocked(*it->second);
+      }
     }
   }
   if (!allow_all) {
+    // 即使没有自动许可行，也通知清理该会话及其委托子会话的 UIA 快照与按住输入
     std::function<void(std::string_view)> cb;
     { std::scoped_lock lk(notify_mu_); cb = on_revoke_; }
-    if (cb) cb(sid);
+    if (cb) {
+      for (const auto& tsid : target_sids) cb(tsid);
+    }
   }
   fireUiNotify();
 }
@@ -782,6 +953,13 @@ std::vector<CuaAppDecisionRow> CuaConsentManager::listSessionDecisions(std::stri
     }
   } else if (auto it = sessions_.find(std::string(session_id)); it != sessions_.end() && it->second) {
     for (const auto& [_, row] : it->second->decisions) pushDecisionDenyFirst(out, row);
+  }
+  // 合并跨重启保留的“Allow for this session”授权，避免重启后列表丢失本会话已保存的许可
+  for (const auto& sg : persistent_session_grants_) {
+    if (!session_id.empty() && sg.session_id != session_id) continue;
+    pushDecisionDenyFirst(out, CuaAppDecisionRow{sg.session_id, sg.grant.app_id, sg.grant.display_name,
+                                                 sg.grant.exe_path, CuaAppDecisionState::Allowed,
+                                                 sg.grant.attributes, false});
   }
   for (const auto& pg : persistent_grants_) {
     pushDecisionDenyFirst(out, CuaAppDecisionRow{std::string(session_id), pg.app_id, pg.display_name, pg.exe_path,
@@ -859,7 +1037,6 @@ void CuaConsentManager::revokeApp(std::string_view session_id, std::string_view 
     need_persist = (erased_denials || erased_grants);
 
     auto revokeIn = [&](SessionConsentState& st, const std::string& row_sid, bool ensure_denied_entry) {
-      ++st.revoke_gen;
       bool matched_any = false;
       std::vector<std::string> matched_ids;
       for (auto& [k, row] : st.decisions) {
@@ -868,11 +1045,14 @@ void CuaConsentManager::revokeApp(std::string_view session_id, std::string_view 
           row.persistent = false;
           matched_any = true;
           matched_ids.push_back(k);
+          // 显式撤销后该行不再是自动放行许可，关闭 allow_all 时不得再按自动行处理
+          st.auto_allowed.erase(k);
         }
       }
       if (ensure_denied_entry && !matched_any && !aid.empty()) {
         st.decisions[aid] = CuaAppDecisionRow{row_sid, aid, disp_name, exe_path,
                                               CuaAppDecisionState::Denied, target_attrs, false};
+        st.auto_allowed.erase(aid);
         matched_ids.push_back(aid);
       }
       for (const auto& mid : matched_ids) {
@@ -908,6 +1088,17 @@ void CuaConsentManager::revokeApp(std::string_view session_id, std::string_view 
       for (const auto& tsid : target_sids) {
         if (auto it = sessions_.find(tsid); it != sessions_.end() && it->second) {
           revokeIn(*it->second, tsid, true);
+        }
+      }
+      // 显式撤销当前会话授权时，同步删除已落盘的 session grant；全局撤销（sid 空）保留现有会话授权
+      for (auto it = persistent_session_grants_.begin(); it != persistent_session_grants_.end();) {
+        const bool same_session = it->session_id == sid ||
+            std::find(target_sids.begin(), target_sids.end(), it->session_id) != target_sids.end();
+        if (same_session && (it->grant.app_id == aid || hasSharedCuaAttribute(it->grant.attributes, target_attrs))) {
+          it = persistent_session_grants_.erase(it);
+          need_persist = true;
+        } else {
+          ++it;
         }
       }
     }

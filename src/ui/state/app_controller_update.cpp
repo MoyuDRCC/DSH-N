@@ -155,7 +155,7 @@ bool AppController::hasActiveUpdateBlockingTasks() const {
     if (isSessionRunningLive(r.id)) return true;
   }
   for (const auto& j : exec::BackgroundJobManager::shared().listJobs()) {
-    if (j.running) return true;
+    if (j.isRunning()) return true;
   }
   return false;
 }

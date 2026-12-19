@@ -3,42 +3,19 @@
 #include "base/time_utils.h"
 #include "compat/paths.h"
 
-#ifdef _WIN32
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  include <windows.h>
-#endif
-
 #include <algorithm>
 #include <chrono>
 
 namespace dsh::plugin::cua {
-
-namespace {
-
-std::filesystem::path currentExecutableDir() {
-#ifdef _WIN32
-  wchar_t buf[MAX_PATH]{};
-  const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
-  if (n > 0 && n < MAX_PATH) return std::filesystem::path(buf).parent_path();
-#endif
-  return {};
-}
-
-}  // namespace
 
 CuaRuntimeHub::CuaRuntimeHub(std::filesystem::path dsh_home)
     : dsh_home_(dsh_home.empty() ? compat::resolveDshHome() : std::move(dsh_home)),
       consent_(compat::nativeDataDir(dsh_home_)),
       yield_guard_(std::make_shared<CuaUserYieldGuard>()),
       local_backend_(yield_guard_) {
-  const auto bin_dir = currentExecutableDir();
-  remote_backend_.configure(CuaConfig{}, bin_dir);
-
   auto on_preview = [this](CuaPreviewFrame frame) {
     if (consent_.config().block_preview) return;
-    // 统一在枢纽层分配单调递增 preview_seq 并补齐 captured_at_ms，避免跨后端切换时序列号倒退或永不过期
+    // 统一在枢纽层分配单调递增 preview_seq 并补齐 captured_at_ms，确保预览槽位排序稳定且不会永不过期
     frame.seq = preview_seq_.fetch_add(1, std::memory_order_relaxed);
     if (frame.captured_at_ms <= 0) {
       frame.captured_at_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -112,34 +89,24 @@ CuaRuntimeHub::CuaRuntimeHub(std::filesystem::path dsh_home)
     if (target_closed) wgc_streams_.releaseWindow(target.hwnd_val);
     fireUiNotify();
   });
-  remote_backend_.setPreviewCallback(on_preview);
-  remote_backend_.setStatusCallback([this]() {
-    if (remote_backend_.sandboxState() != CuaSandboxState::Connected) {
-      invalidateRemoteSnapshots({});
-    }
-    fireUiNotify();
-  });
   yield_guard_->setStateChangedCallback([this]() {
-    // Raw Input 双击 Esc 触发急停时同步排入本机+远端按住键异步释放，杜绝按键滞留卡死
+    // Raw Input 双击 Esc 触发急停时异步释放本机按住键，杜绝按键滞留卡死
     if (yield_guard_->isEmergencyStopped()) {
-      enqueueAsyncCleanup(/*clear_local=*/true, /*clear_remote=*/true, {});
+      enqueueAsyncCleanup({});
     }
     fireUiNotify();
   });
   consent_.bindRevokeCallback([this](std::string_view sid) {
-    // 立即非阻塞清空本地与宿主机侧远端快照有效表，按住键释放与远端清理交由后台队列防止 UI 阻塞
+    // 立即非阻塞清空本地快照与坐标状态，按住键释放交由后台队列防止 UI 阻塞
     local_backend_.clearSessionState(sid);
-    invalidateRemoteSnapshots(sid);
-    enqueueAsyncCleanup(/*clear_local=*/true, /*clear_remote=*/true, std::string(sid));
+    enqueueAsyncCleanup(std::string(sid));
     if (sid.empty()) markAllAppsInactive();
     else markSessionAppsInactive(sid);
     fireUiNotify();
   });
 }
 
-void CuaRuntimeHub::enqueueAsyncCleanup(bool clear_local, bool clear_remote, std::string sid) {
-  const bool need_remote = clear_remote && (remote_backend_.sandboxState() == CuaSandboxState::Connected);
-  if (!clear_local && !need_remote) return;
+void CuaRuntimeHub::enqueueAsyncCleanup(std::string sid) {
   std::scoped_lock lk(revoke_mu_);
   if (revoke_stopping_) return;
   if (!revoke_worker_.joinable()) {
@@ -154,20 +121,14 @@ void CuaRuntimeHub::enqueueAsyncCleanup(bool clear_local, bool clear_remote, std
           revoke_queue_.pop_front();
         }
         try {
-          if (job.clear_local) {
-            if (job.sid.empty()) local_backend_.releaseAllInputs();
-            else local_backend_.clearSession(job.sid);
-          }
-          if (job.clear_remote) {
-            if (job.sid.empty()) remote_backend_.releaseAllInputs();
-            else remote_backend_.clearSession(job.sid);
-          }
+          if (job.sid.empty()) local_backend_.releaseAllInputs();
+          else local_backend_.clearSession(job.sid);
         } catch (...) {
         }
       }
     });
   }
-  revoke_queue_.push_back({clear_local, need_remote, std::move(sid)});
+  revoke_queue_.push_back({std::move(sid)});
   revoke_cv_.notify_one();
 }
 
@@ -188,25 +149,15 @@ CuaRuntimeHub::~CuaRuntimeHub() {
 }
 
 void CuaRuntimeHub::shutdown() {
-  shut_down_.store(true, std::memory_order_release);
   // 1) 先解绑所有对外/内部回调，防止停机期触发急停或状态变更再次拉起 revoke_worker_ 或回推 UI
   yield_guard_->setStateChangedCallback(nullptr);
   consent_.bindRevokeCallback(nullptr);
-  remote_backend_.setStatusCallback(nullptr);
-  remote_backend_.setPreviewCallback(nullptr);
   local_backend_.setPreviewCallback(nullptr);
   local_backend_.setCastTargetCallback(nullptr);
 
-  // 2) 中断活跃输入与监控，永久停机远端通道（阻止停机期线程池异步重启并立即唤醒在途 RPC），再回收异步清理线程
+  // 2) 中断活跃输入与监控，再回收异步清理线程
   yield_guard_->requestEmergencyStop();
   yield_guard_->stopMonitoring();
-  {
-    std::scoped_lock lk(takeover_mu_);
-    manual_takeover_ = false;
-  }
-  takeover_cv_.notify_all();
-  remote_backend_.shutdown();
-  invalidateRemoteSnapshots({});
   stopRevokeWorker();
 
   // 3) 所有后台线程已退出后安全回收本机输入、覆层与 WGC 硬件采集流
@@ -217,91 +168,24 @@ void CuaRuntimeHub::shutdown() {
 
 void CuaRuntimeHub::applyConfig(const CuaConfig& next) {
   const CuaConfig prev = consent_.config();
-  const bool mode_changed = (prev.sandbox_enabled != next.sandbox_enabled) ||
-                            (prev.sandbox_backend != next.sandbox_backend) ||
-                            (prev.sandbox_workspace_mount != next.sandbox_workspace_mount) ||
-                            (prev.remote_bind_host != next.remote_bind_host);
   const bool blocked_changed = (prev.blocked_apps != next.blocked_apps);
   consent_.setConfig(next);
   local_backend_.setAnimationsReducedMotion(next.block_animations);
-  remote_backend_.configure(next, currentExecutableDir());
 
-  if (mode_changed) {
-    // 模式、后端、挂载或监听地址切换时立即失效本地快照与会话句柄、异步释放按住键并停止旧远端通道
+  if (blocked_changed) {
+    // 黑名单变更后立即失效既有应用句柄与 UIA 快照缓存，并异步释放按住键，防止旧快照绕过新黑名单
     local_backend_.clearSessionState("");
-    invalidateRemoteSnapshots({});
     consent_.clearAllHandles();
-    enqueueAsyncCleanup(/*clear_local=*/true, /*clear_remote=*/false, {});
-    {
-      std::scoped_lock lk(takeover_mu_);
-      manual_takeover_ = false;
-    }
-    takeover_cv_.notify_all();
-    remote_backend_.stop();
-  } else if (blocked_changed) {
-    // 黑名单变更后立即失效既有应用句柄与 UIA 快照缓存，并异步释放按住键与远端状态，防止 UI 阻塞或旧快照绕过新黑名单
-    local_backend_.clearSessionState("");
-    invalidateRemoteSnapshots({});
-    consent_.clearAllHandles();
-    enqueueAsyncCleanup(/*clear_local=*/true, /*clear_remote=*/true, {});
+    enqueueAsyncCleanup({});
   }
-  if (next.block_preview || next.sandbox_enabled || mode_changed) {
+  if (next.block_preview) {
     wgc_streams_.releaseAll();
-  }
-  if (next.sandbox_enabled) {
-    // 切换至沙盒模式后停止宿主机 Raw Input 监听，避免宿主机双击 Esc 误干扰隔离沙盒
-    yield_guard_->stopMonitoring();
-  }
-  if (next.block_preview || mode_changed) {
     std::scoped_lock lk(preview_mu_);
     active_previews_.clear();
     local_cast_targets_.clear();
     latest_preview_.reset();
   }
   fireUiNotify();
-}
-
-ICuaBackend& CuaRuntimeHub::activeBackend() {
-  return backendForMode(consent_.config().sandbox_enabled);
-}
-
-ICuaBackend& CuaRuntimeHub::backendForMode(bool sandbox_enabled) {
-  return sandbox_enabled ? static_cast<ICuaBackend&>(remote_backend_)
-                         : static_cast<ICuaBackend&>(local_backend_);
-}
-
-bool CuaRuntimeHub::ensureSandboxReady(std::string_view workspace_root, std::string& err_out, std::stop_token stop) {
-  if (!consent_.config().sandbox_enabled) return true;
-  if (remote_backend_.sandboxState() == CuaSandboxState::Connected) return true;
-  if (!remote_backend_.start(workspace_root, &err_out, stop)) return false;
-  if (remote_backend_.sandboxState() != CuaSandboxState::Connected) {
-    if (err_out.empty()) err_out = remote_backend_.statusMessage();
-    return false;
-  }
-  return true;
-}
-
-bool CuaRuntimeHub::waitWhileManualTakeover(std::stop_token stop) {
-  std::stop_callback scb(stop, [this]() {
-    {
-      std::scoped_lock slk(takeover_mu_);
-    }
-    takeover_cv_.notify_all();
-  });
-  std::unique_lock lk(takeover_mu_);
-  while (manual_takeover_ && !stop.stop_requested() && !yield_guard_->isEmergencyStopped()) {
-    takeover_cv_.wait_for(lk, std::chrono::milliseconds(50));
-  }
-  return !stop.stop_requested() && !yield_guard_->isEmergencyStopped();
-}
-
-CuaUserYieldGuard::PauseOutcome CuaRuntimeHub::waitIfSandboxPaused(std::string_view session_id,
-                                                                   std::stop_token stop) {
-  return yield_guard_->waitIfPaused(stop, [&]() {
-    if (remote_backend_.sandboxState() == CuaSandboxState::Connected) {
-      remote_backend_.clearSession(session_id);
-    }
-  });
 }
 
 void CuaRuntimeHub::markSessionUsedCua(std::string_view session_id) {
@@ -322,7 +206,6 @@ void CuaRuntimeHub::beginActionTrace(std::string_view session_id,
     ++active_calls_;
     if (!root_sid.empty()) cua_active_root_sessions_.insert(root_sid);
     active_action_ = std::string(action);
-    last_action_at_ms_ = nowEpochMs();
     if (!app_name.empty()) active_app_name_ = std::string(app_name);
     if (!win_title.empty()) active_window_title_ = std::string(win_title);
   }
@@ -333,7 +216,6 @@ void CuaRuntimeHub::endActionTrace() {
   {
     std::scoped_lock lk(state_mu_);
     if (active_calls_ > 0) --active_calls_;
-    last_action_at_ms_ = nowEpochMs();
     if (active_calls_ == 0) active_action_.clear();
   }
   fireUiNotify();
@@ -386,43 +268,7 @@ void CuaRuntimeHub::recordActionMarker(double nx, double ny, std::string_view ac
 }
 
 std::vector<CuaWindowActivityNotice> CuaRuntimeHub::takeWindowActivityNotices(std::string_view session_id) {
-  return activeBackend().takeWindowActivityNotices(session_id);
-}
-
-uint64_t CuaRuntimeHub::remoteSnapshotEpoch() const {
-  std::scoped_lock lk(remote_snap_mu_);
-  return remote_snap_epoch_;
-}
-
-void CuaRuntimeHub::recordRemoteSnapshot(std::string_view session_id,
-                                         std::string_view snapshot_id,
-                                         uint64_t expected_epoch) {
-  if (session_id.empty() || snapshot_id.empty()) return;
-  std::scoped_lock lk(remote_snap_mu_);
-  if (remote_snap_epoch_ != expected_epoch) return;
-  auto& q = valid_remote_snaps_[std::string(session_id)];
-  if (std::find(q.begin(), q.end(), snapshot_id) != q.end()) return;
-  q.emplace_back(snapshot_id);
-  while (q.size() > 32) q.pop_front();
-}
-
-bool CuaRuntimeHub::isRemoteSnapshotValid(std::string_view session_id, std::string_view snapshot_id) const {
-  if (session_id.empty()) return false;
-  std::scoped_lock lk(remote_snap_mu_);
-  auto it = valid_remote_snaps_.find(std::string(session_id));
-  if (it == valid_remote_snaps_.end() || it->second.empty()) return false;
-  if (snapshot_id.empty()) return true;
-  return std::find(it->second.begin(), it->second.end(), snapshot_id) != it->second.end();
-}
-
-void CuaRuntimeHub::invalidateRemoteSnapshots(std::string_view session_id) {
-  std::scoped_lock lk(remote_snap_mu_);
-  ++remote_snap_epoch_;
-  if (session_id.empty()) {
-    valid_remote_snaps_.clear();
-  } else {
-    valid_remote_snaps_.erase(std::string(session_id));
-  }
+  return local_backend_.takeWindowActivityNotices(session_id);
 }
 
 void CuaRuntimeHub::onTurnEnd(std::string_view sid) {
@@ -456,6 +302,11 @@ void CuaRuntimeHub::onTurnEnd(std::string_view sid) {
   if (changed) fireUiNotify();
 }
 
+void CuaRuntimeHub::releaseProgram(std::string_view sid) {
+  if (sid.empty()) return;
+  local_backend_.clearSession(sid);
+}
+
 void CuaRuntimeHub::clearSession(std::string_view sid) {
   if (sid.empty()) return;
   const std::string root_sid = consent_.resolveRootSessionId(sid);
@@ -469,8 +320,6 @@ void CuaRuntimeHub::clearSession(std::string_view sid) {
     yield_guard_->clearStopFlag();
   }
   local_backend_.clearSession(sid);
-  invalidateRemoteSnapshots(sid);
-  enqueueAsyncCleanup(/*clear_local=*/false, /*clear_remote=*/true, std::string(sid));
   consent_.clearSession(sid);
   markSessionAppsInactive(sid);
   {
@@ -483,13 +332,7 @@ void CuaRuntimeHub::clearSession(std::string_view sid) {
 }
 
 CuaEnvStatus CuaRuntimeHub::queryEnvStatus() const {
-  CuaEnvStatus st = queryNativeEnvStatus();
-  if (consent_.config().sandbox_enabled && remote_backend_.sandboxState() == CuaSandboxState::Connected) {
-    auto r_st = const_cast<RemoteCuaBackend&>(remote_backend_).queryEnvStatus();
-    r_st.sandbox_feature_available = st.sandbox_feature_available;
-    return r_st;
-  }
-  return st;
+  return queryNativeEnvStatus();
 }
 
 std::vector<CuaAppDecisionRow> CuaRuntimeHub::listSavedAppDecisions() const {
@@ -511,22 +354,10 @@ void CuaRuntimeHub::setUiNotify(std::function<void()> notify) {
 CuaLiveSnapshot CuaRuntimeHub::queryLiveSnapshot() const {
   const auto cfg = consent_.config();
   CuaLiveSnapshot snap;
-  snap.sandbox_enabled = cfg.sandbox_enabled;
-  snap.sandbox_available = isWindowsSandboxInstalled();
   snap.show_pip_enabled = cfg.show_floating_pip && !cfg.block_preview;
   snap.block_preview = cfg.block_preview;
   snap.block_animations = cfg.block_animations;
   snap.yield_enabled = cfg.yield_on_user_input;
-  snap.sandbox_backend = cfg.sandbox_backend;
-  snap.sandbox_workspace_mount = cfg.sandbox_workspace_mount;
-  snap.mode = !cfg.sandbox_enabled
-                  ? CuaExecutionMode::Local
-                  : (cfg.sandbox_backend == "remote_agent" ? CuaExecutionMode::RemoteAgent
-                                                           : CuaExecutionMode::WindowsSandbox);
-  snap.sandbox_state = remote_backend_.sandboxState();
-  snap.sandbox_status_msg = remote_backend_.statusMessage();
-  snap.remote_peer_name = remote_backend_.peerName();
-  snap.remote_pair_command = remote_backend_.pairCommand();
 
   {
     std::scoped_lock lk(state_mu_);
@@ -534,20 +365,13 @@ CuaLiveSnapshot CuaRuntimeHub::queryLiveSnapshot() const {
     snap.active_window_title = active_window_title_;
     snap.active_action = active_action_;
     snap.active_call_count = active_calls_;
-    snap.last_action_at_ms = last_action_at_ms_;
     snap.last_marker_nx = last_marker_nx_;
     snap.last_marker_ny = last_marker_ny_;
     snap.last_marker_ms = last_marker_ms_;
     snap.last_marker_action = last_marker_action_;
   }
 
-  bool takeover = false;
-  {
-    std::scoped_lock lk(takeover_mu_);
-    takeover = manual_takeover_;
-  }
-  if (takeover) snap.run_state = CuaRunState::ManualTakeover;
-  else if (yield_guard_->isPaused()) snap.run_state = CuaRunState::PausedByUser;
+  if (yield_guard_->isPaused()) snap.run_state = CuaRunState::PausedByUser;
   else if (snap.active_call_count > 0) snap.run_state = CuaRunState::Running;
   else snap.run_state = CuaRunState::Idle;
   return snap;
@@ -575,7 +399,7 @@ std::vector<CuaPreviewFrame> CuaRuntimeHub::listActivePreviewWindows() const {
 
 std::vector<CuaCastTarget> CuaRuntimeHub::listLocalCastTargets(std::string_view session_id) const {
   const auto cfg = consent_.config();
-  if (cfg.block_preview || cfg.sandbox_enabled) return {};
+  if (cfg.block_preview) return {};
   // 无活跃投屏目标时 O(1) 短路返回，避免每帧触发跨层根会话解析
   {
     std::scoped_lock lk(preview_mu_);
@@ -614,7 +438,7 @@ void CuaRuntimeHub::releaseLocalCastStream(uintptr_t target_hwnd) {
 
 CuaCastPointerSnapshot CuaRuntimeHub::queryCastPointer(uintptr_t target_hwnd) const {
   const auto cfg = consent_.config();
-  if (cfg.block_preview || cfg.sandbox_enabled) return {};
+  if (cfg.block_preview) return {};
   return local_backend_.queryCastPointer(target_hwnd);
 }
 
@@ -694,41 +518,13 @@ void CuaRuntimeHub::requestPause() {
 }
 
 void CuaRuntimeHub::requestResume() {
-  {
-    std::scoped_lock lk(takeover_mu_);
-    manual_takeover_ = false;
-  }
-  takeover_cv_.notify_all();
   yield_guard_->requestResume();
   fireUiNotify();
 }
 
 void CuaRuntimeHub::requestEmergencyStop() {
-  {
-    std::scoped_lock lk(takeover_mu_);
-    manual_takeover_ = false;
-  }
-  takeover_cv_.notify_all();
-  // yield_guard_->requestEmergencyStop() 会通过已绑定的状态回调统一排入一次本机+远端异步清理并刷新 UI
+  // yield_guard_->requestEmergencyStop() 会通过已绑定的状态回调排入本机按住键异步清理并刷新 UI
   yield_guard_->requestEmergencyStop();
-}
-
-void CuaRuntimeHub::setManualTakeover(bool enabled) {
-  {
-    std::scoped_lock lk(takeover_mu_);
-    manual_takeover_ = enabled;
-  }
-  takeover_cv_.notify_all();
-  fireUiNotify();
-}
-
-bool CuaRuntimeHub::sendTakeoverEvent(const CuaTakeoverEvent& ev) {
-  if (!consent_.config().sandbox_enabled) return false;
-  return remote_backend_.sendTakeoverEvent(ev);
-}
-
-void CuaRuntimeHub::setPreviewStreamWanted(bool wanted) {
-  remote_backend_.setPreviewStreaming(wanted, 8);
 }
 
 void CuaRuntimeHub::updatePipBounds(int left, int top, int right, int bottom, bool visible) {
@@ -739,70 +535,12 @@ void CuaRuntimeHub::setPipNudgeCallback(std::function<void()> on_nudge) {
   local_backend_.setPipNudgeCallback(std::move(on_nudge));
 }
 
-bool CuaRuntimeHub::startSandbox(std::string_view workspace_root, std::string* err_out) {
-  if (shut_down_.load(std::memory_order_acquire)) {
-    if (err_out) *err_out = "Computer Use service is shutting down";
-    return false;
-  }
-  const bool ok = remote_backend_.start(workspace_root, err_out);
-  fireUiNotify();
-  return ok;
+void CuaRuntimeHub::updateCastPreviewBounds(const std::vector<CuaPreviewAvoidRect>& rects) {
+  local_backend_.setCastPreviewAvoidBounds(rects);
 }
 
-void CuaRuntimeHub::stopSandbox() {
-  invalidateRemoteSnapshots({});
-  remote_backend_.stop();
-  fireUiNotify();
-}
-
-void CuaRuntimeHub::regenerateRemoteToken() {
-  remote_backend_.regenerateToken();
-  fireUiNotify();
-}
-
-void CuaRuntimeHub::showNativeSandboxWindow() {
-  remote_backend_.showNativeSandboxWindow();
-}
-
-bool CuaRuntimeHub::pushHostClipboardToSandbox(std::string_view utf8_text, std::string* err_out) {
-  if (!consent_.config().sandbox_enabled || remote_backend_.sandboxState() != CuaSandboxState::Connected) {
-    if (err_out) *err_out = "隔离沙盒未连接";
-    return false;
-  }
-  CuaBackendRequest req;
-  req.session_id = "_clip";
-  req.action = "_clipboard_set";
-  req.args = {{"text", std::string(utf8_text)}};
-  req.config = consent_.config();
-  std::stop_source ss;
-  const auto resp = remote_backend_.execute(req, ss.get_token());
-  if (!resp.ok) {
-    if (err_out) *err_out = resp.error_message.empty() ? resp.output : resp.error_message;
-    return false;
-  }
-  return true;
-}
-
-bool CuaRuntimeHub::pullSandboxClipboardToHost(std::string& utf8_out, std::string* err_out) {
-  utf8_out.clear();
-  if (!consent_.config().sandbox_enabled || remote_backend_.sandboxState() != CuaSandboxState::Connected) {
-    if (err_out) *err_out = "隔离沙盒未连接";
-    return false;
-  }
-  CuaBackendRequest req;
-  req.session_id = "_clip";
-  req.action = "_clipboard_get";
-  req.config = consent_.config();
-  std::stop_source ss;
-  const auto resp = remote_backend_.execute(req, ss.get_token());
-  if (!resp.ok || !resp.program_value || !resp.program_value->is_object()) {
-    if (err_out) *err_out = resp.error_message.empty() ? resp.output : resp.error_message;
-    return false;
-  }
-  if (auto it = resp.program_value->find("text"); it != resp.program_value->end() && it->is_string()) {
-    utf8_out = it->get<std::string>();
-  }
-  return true;
+void CuaRuntimeHub::setCastPreviewNudgeCallback(std::function<void(const std::vector<uintptr_t>&, int, int)> on_nudge) {
+  local_backend_.setCastPreviewNudgeCallback(std::move(on_nudge));
 }
 
 void CuaRuntimeHub::markSessionAppsInactive(std::string_view sid) {

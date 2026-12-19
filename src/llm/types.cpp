@@ -388,6 +388,12 @@ nlohmann::json messageToJson(const Message& msg) {
             {"height", b.image_height > 0 ? b.image_height : 1},
         };
         if (!b.file_name.empty()) att["name"] = b.file_name;
+        if (b.image_original_width > 0 && b.image_original_height > 0) {
+          att["originalDimensions"] = {
+              {"width", b.image_original_width},
+              {"height", b.image_original_height},
+          };
+        }
         nlohmann::json blk = {{"type", "image"}, {"attachment", std::move(att)}};
         if (b.image_offloaded) blk["offloaded"] = true;
         content.push_back(std::move(blk));
@@ -573,6 +579,14 @@ Message messageFromJson(const nlohmann::json& j) {
           }
           if (att.contains("height") && att["height"].is_number_integer()) {
             b.image_height = att["height"].get<int>();
+          }
+          if (att.contains("originalDimensions") && att["originalDimensions"].is_object()) {
+            const auto& original = att["originalDimensions"];
+            if (original.contains("width") && original["width"].is_number_integer() &&
+                original.contains("height") && original["height"].is_number_integer()) {
+              b.image_original_width = original["width"].get<int>();
+              b.image_original_height = original["height"].get<int>();
+            }
           }
         }
         if (item.contains("offloaded") && item["offloaded"].is_boolean()) {

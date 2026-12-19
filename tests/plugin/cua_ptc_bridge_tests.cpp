@@ -15,6 +15,10 @@
 #include "llm/provider.h"
 #include "net/http_transport.h"
 #include "plugin/desktop/cua/cua_types.h"
+#include "plugin/desktop/cua/cua_program_host.h"
+#include "plugin/desktop/cua/cua_protocol.h"
+#include "plugin/desktop/cua/cua_ptc_bridge.h"
+#include "plugin/desktop/cua/cua_runtime_hub.h"
 #include "plugin/desktop/cua/cua_uia_diff.h"
 #include "plugin/desktop/desktop_builtins.h"
 #include "plugin/plugin_manager.h"
@@ -162,6 +166,7 @@ struct PtcCuaHarness {
     env.session.session_id = std::string(sid);
     env.session.workspace_uri = dsh::utf::wideToUtf8(ws_dir.wstring());
     env.execution_mode = dsh::agent::ToolExecutionMode::Ptc;
+    env.preset = "ptc";
     env.dsh_home = tmp.path;
     env.approval_policy = "auto";
     env.model_supports_images = true;
@@ -177,33 +182,41 @@ struct PtcCuaHarness {
   }
 };
 
-// 1) 验证 PTC System SDK 提示词：省略冗余扁平 tools.computer_use，暴露简洁 declare const cua 并随 block_system_input 动态变化
-void testPtcSystemSdkPromptFacade() {
-  std::cout << "[TEST 1] PTC System SDK prompt exposes concise cua facade...\n";
+// 1) 验证 PTC System SDK 提示词直接暴露 raw cua 协议工具 Schema（旧 globalThis.cua 对象门面 DTS 已移除），并随 block_system_input 切换协议分支
+void testPtcSystemSdkPromptRawCua() {
+  std::cout << "[TEST 1] PTC System SDK prompt exposes raw cua protocol schema...\n";
   PtcCuaHarness h;
   CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
   CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", true}}).ok());
 
   dsh::agent::ToolActivationContext act_ctx;
+  act_ctx.preset = "ptc";
   dsh::agent::ScopedToolFilter filter;
 
   const std::string sdk_blocked = dsh::agent::PtcToolExecutor::buildSystemSdkPrompt(*h.tools, act_ctx, filter);
-  CHECK(sdk_blocked.find("declare const cua:") != std::string::npos);
-  CHECK(sdk_blocked.find("interface CuaWindowHandle") != std::string::npos);
-  CHECK(sdk_blocked.find("computer_use(args:") == std::string::npos);
-  CHECK(sdk_blocked.find("use_system_input?:") == std::string::npos);
+  CHECK(sdk_blocked.find("\n  cua: {") != std::string::npos);
+  CHECK(sdk_blocked.find("\n  cua_run_code: {") == std::string::npos);
+  dsh::agent::ToolActivationContext standalone_ctx;
+  standalone_ctx.preset = "standard";
+  const std::string sdk_standalone =
+      dsh::agent::PtcToolExecutor::buildSystemSdkPrompt(*h.tools, standalone_ctx, filter);
+  CHECK(sdk_standalone.find("\n  cua_run_code: {") != std::string::npos);
+  CHECK(sdk_standalone.find("timeoutMs?: number;") != std::string::npos);
+  CHECK(sdk_blocked.find("interface CuaWindowHandle") == std::string::npos);
+  CHECK(sdk_blocked.find("CuaAppHandle") == std::string::npos);
+  CHECK(sdk_blocked.find("\n  computer_use: {") == std::string::npos);
+  CHECK(sdk_blocked.find("useSystemInput") == std::string::npos);
 
   CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", false}}).ok());
   const std::string sdk_allowed = dsh::agent::PtcToolExecutor::buildSystemSdkPrompt(*h.tools, act_ctx, filter);
-  CHECK(sdk_allowed.find("declare const cua:") != std::string::npos);
-  CHECK(sdk_allowed.find("use_system_input?:") != std::string::npos);
-  CHECK(sdk_allowed.find("scroll(") != std::string::npos);
-  std::cout << "  PTC CUA SDK facade & system-input gating: OK\n";
+  CHECK(sdk_allowed.find("\n  cua: {") != std::string::npos);
+  CHECK(sdk_allowed.find("useSystemInput") != std::string::npos);
+  std::cout << "  PTC raw cua protocol schema & system-input gating: OK\n";
 }
 
-// 2) 验证 PTC 运行期闭环：globalThis.cua 调用、WatchdogPausingInteractionGate 慢审批不误杀、inspect(screenshot) 按需注图、内部动作拦截与 UI 子卡片投影
+// 2) 验证 PTC 运行期闭环：raw cua 对象 API（connectCua bridge）调用、WatchdogPausingInteractionGate 慢审批不误杀、inspect(screenshot) 按需注图、内部动作拦截与 UI 子卡片投影
 void testPtcCuaExecutionWatchdogAndInspect() {
-  std::cout << "[TEST 2] PTC globalThis.cua execution, watchdog pause & inspect(img)...\n";
+  std::cout << "[TEST 2] PTC raw cua object API execution, watchdog pause & inspect(img)...\n";
 #ifdef _WIN32
   PtcCuaHarness h;
   CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
@@ -224,7 +237,7 @@ void testPtcCuaExecutionWatchdogAndInspect() {
     auto warm = dsh::agent::PtcToolExecutor::executeRunCode(
         "call-ptc-warm",
         {{"description", "Warm up QuickJS, AppsFolder cache and CUA"},
-         {"code", "const c = await cua.getCapabilities(); await cua.listApps(); inspect(c.platform);"}},
+         {"code", "var { connectCua } = await import('dsh:cua-bridge'); var cua = connectCua(() => tools.cua); const c = await cua.getCapabilities(); await cua.listApps(); inspect(c.platform);"}},
         env, ss.get_token(), warm_cfg);
     CHECK(!warm.is_error);
   }
@@ -239,8 +252,8 @@ void testPtcCuaExecutionWatchdogAndInspect() {
     const app = await cua.getApp("C:\\Windows\\System32\\charmap.exe");
     console.log(JSON.stringify({
       platform: caps.platform,
-      backgroundInput: caps.backgroundInput,
-      appId: app.app_id
+      systemInput: caps.systemInput,
+      appId: app.appHandle
     }));
   )JS";
 
@@ -256,7 +269,7 @@ void testPtcCuaExecutionWatchdogAndInspect() {
   CHECK(!res_wd.is_error);
   CHECK(wd_elapsed_ms >= 2000);
   CHECK(gate.ask_count.load() == 1);
-  CHECK(res_wd.output.find("\"backgroundInput\":true") != std::string::npos);
+  CHECK(res_wd.output.find("\"systemInput\":false") != std::string::npos);
 
   // 2b) 未调用 inspect(shot) 时，win.screenshot() 返回 Image 句柄但绝不自动注入 extra_blocks
   gate.delay_ms = 0;
@@ -265,16 +278,16 @@ void testPtcCuaExecutionWatchdogAndInspect() {
   const std::string code_no_inspect = R"JS(
     const found = await cua.findApps("charmap");
     const app = await cua.getApp("C:\\Windows\\System32\\charmap.exe");
-    let wins = await app.listWindows();
+    let wins = await app.getWindows();
     if (!wins.length) {
       await app.launch();
-      wins = await app.listWindows();
+      wins = await app.getWindows();
     }
     const win = wins[0];
-    const shot = await win.screenshot();
+    const shot = await (await app.getWindow(win.windowId)).getScreenshot();
     console.log(JSON.stringify({
-      foundCount: found.apps ? found.apps.length : 0,
-      windowId: win.window_id,
+      foundCount: found.length,
+      windowId: win.windowId,
       shotW: shot ? shot.width : 0,
       shotH: shot ? shot.height : 0
     }));
@@ -329,10 +342,12 @@ void testPtcCuaExecutionWatchdogAndInspect() {
   // 2c) 显式调用 inspect(shot) 时，截图必须进入 extra_blocks
   const std::string code_with_inspect = R"JS(
     const app = await cua.getApp("C:\\Windows\\System32\\charmap.exe");
-    const wins = await app.listWindows();
-    const img = await wins[0].screenshot();
+    const wins = await app.getWindows();
+    const win = await app.getWindow(wins[0].windowId);
+    const img = await win.getScreenshot();
+    const tree = await win.getAccessibilityTree();
     inspect(img, "charmap-verify");
-    inspect({ inspected: true, w: img.width, h: img.height });
+    inspect({ inspected: true, w: img.width, h: img.height, treeHasEdit: /edit/i.test(tree) });
   )JS";
   auto res2 = dsh::agent::PtcToolExecutor::executeRunCode(
       "call-ptc-2", {{"description", "Capture and inspect charmap screenshot"}, {"code", code_with_inspect}},
@@ -341,6 +356,7 @@ void testPtcCuaExecutionWatchdogAndInspect() {
     std::cerr << "  res2 error: " << res2.output << "\n";
   }
   CHECK(!res2.is_error);
+  CHECK(res2.output.find("\"treeHasEdit\": true") != std::string::npos);
   CHECK(res2.extra_blocks.size() == 1);
   if (!res2.extra_blocks.empty()) {
     CHECK(res2.extra_blocks[0].type == dsh::llm::ContentBlock::Type::Image);
@@ -454,6 +470,291 @@ void testUiaDiffTrackerAddModifyRemove() {
 #endif
 }
 
+
+// 4) 协议适配：25 个上游方法均可通过 schema 校验并映射到旧引擎 action；setValue 非字符串必须显式拒绝
+void testCuaProtocolAdapter() {
+  using namespace dsh::plugin::cua;
+  std::cout << "[TEST 4] CUA protocol adapter: 25 methods & setValue type guard...\n";
+
+  struct MethodCase {
+    const char* method;
+    nlohmann::json params;
+    const char* legacy_action;
+  };
+  const std::vector<MethodCase> cases = {
+      {"getCapabilities", nlohmann::json::object(), "get_capabilities"},
+      {"listApps", nlohmann::json::object(), "list_apps"},
+      {"findApps", {{"query", "notepad"}}, "find_apps"},
+      {"getApp", {{"selector", "notepad"}}, "get_app"},
+      {"launchApp", {{"appHandle", "app"}}, "launch_app"},
+      {"activate", {{"appHandle", "app"}}, "activate"},
+      {"show", {{"appHandle", "app"}, {"windowId", "0x1"}}, "show"},
+      {"listWindows", {{"appHandle", "app"}}, "list_windows"},
+      {"getState",
+       {{"appHandle", "app"}, {"windowId", "0x1"}, {"includeMenus", true}, {"showDiff", true},
+        {"maxElements", 50}, {"maxDepth", 4}},
+       "get_state"},
+      {"listActions", {{"appHandle", "app"}, {"snapshotId", "s"}, {"elementId", "e1"}}, "list_actions"},
+      {"getActionSchema", {{"action", "Invoke"}}, "get_action_schema"},
+      {"performAction",
+       {{"appHandle", "app"}, {"snapshotId", "s"}, {"elementId", "e1"}, {"action", "Invoke"},
+        {"argument", nullptr}},
+       "perform_action"},
+      {"invoke", {{"appHandle", "app"}, {"snapshotId", "s"}, {"elementId", "e1"}}, "invoke"},
+      {"toggleMouse",
+       {{"appHandle", "app"}, {"windowId", "0x1"}, {"mouseButton", "left"}, {"direction", "down"}},
+       "toggle_mouse"},
+      {"mouseMove", {{"appHandle", "app"}, {"snapshotId", "s"}, {"elementId", "e1"}}, "mouse_move"},
+      {"click",
+       {{"appHandle", "app"}, {"windowId", "0x1"}, {"x", 12}, {"y", 34}, {"mouseButton", "right"},
+        {"clickCount", 2}, {"holdMs", 120}, {"modifiers", nlohmann::json::array({"ctrl"})}},
+       "click"},
+      {"setValue", {{"appHandle", "app"}, {"snapshotId", "s"}, {"elementId", "e1"}, {"value", "hello"}},
+       "set_value"},
+      {"selectText", {{"appHandle", "app"}, {"snapshotId", "s"}, {"elementId", "e1"}, {"text", "hello"}},
+       "select_text"},
+      {"typeText", {{"appHandle", "app"}, {"text", "hello"}}, "type_text"},
+      {"paste", {{"appHandle", "app"}, {"text", "hello"}, {"format", "text"}}, "paste"},
+      {"pressKey", {{"appHandle", "app"}, {"key", "Enter"}}, "press_key"},
+      {"sendKeyEvent", {{"appHandle", "app"}, {"key", "Enter"}, {"direction", "down"}}, "send_key_event"},
+      {"scroll",
+       {{"appHandle", "app"}, {"windowId", "0x1"}, {"x", 12}, {"y", 34}, {"deltaLinesX", 1},
+        {"deltaLinesY", -1}},
+       "scroll"},
+      {"drag",
+       {{"appHandle", "app"}, {"windowId", "0x1"}, {"fromX", 1}, {"fromY", 2}, {"toX", 3}, {"toY", 4}},
+       "drag"},
+      {"screenshot", {{"appHandle", "app"}, {"windowId", "0x1"}}, "screenshot"},
+  };
+
+  CHECK(cases.size() == 25);
+  CHECK(cuaProtocolMethods().size() == 25);
+  for (const auto& c : cases) {
+    std::string err;
+    const nlohmann::json args = {{"method", c.method}, {"params", c.params}};
+    const auto req = parseCuaRequest(args, false, err);
+    CHECK(req.has_value());
+    if (!req) {
+      std::cerr << "  parse failed for " << c.method << ": " << err << "\n";
+      continue;
+    }
+    const auto legacy = cuaRequestToLegacyArgs(*req, err);
+    CHECK(legacy.has_value());
+    if (!legacy) {
+      std::cerr << "  convert failed for " << c.method << ": " << err << "\n";
+      continue;
+    }
+    CHECK((*legacy).value("action", std::string()) == c.legacy_action);
+  }
+
+  // 关键字段映射（协议驼峰 → 旧引擎 action 参数）
+  {
+    std::string err;
+    const auto req = parseCuaRequest(
+        {{"method", "getState"},
+         {"params", {{"appHandle", "app"}, {"includeMenus", true}, {"showDiff", true},
+                     {"maxElements", 50}, {"maxDepth", 4}}}},
+        false, err);
+    CHECK(req.has_value());
+    if (req) {
+      const auto legacy = cuaRequestToLegacyArgs(*req, err);
+      CHECK(legacy.has_value());
+      if (legacy) {
+        CHECK(legacy->value("include_menus", false) == true);
+        CHECK(legacy->value("show_diff", false) == true);
+        CHECK(legacy->value("max_elements", 0) == 50);
+        CHECK(legacy->value("max_depth", 0) == 4);
+      }
+    }
+  }
+  {
+    std::string err;
+    const auto req = parseCuaRequest(
+        {{"method", "scroll"},
+         {"params", {{"appHandle", "app"}, {"windowId", "0x1"}, {"x", 12}, {"y", 34},
+                     {"deltaLinesX", 1}, {"deltaLinesY", -1}}}},
+        false, err);
+    CHECK(req.has_value());
+    if (req) {
+      const auto legacy = cuaRequestToLegacyArgs(*req, err);
+      CHECK(legacy.has_value());
+      if (legacy) {
+        CHECK(legacy->value("delta_x", 0) == 1);
+        CHECK(legacy->value("delta_y", 0) == -1);
+      }
+    }
+  }
+
+  // useSystemInput 仅在 SystemInputRequest 分支可接受，并映射为旧引擎 use_system_input
+  {
+    std::string err;
+    const nlohmann::json args = {{"method", "click"},
+                                 {"params", {{"appHandle", "app"}, {"windowId", "0x1"}, {"x", 10},
+                                             {"y", 20}, {"useSystemInput", true}}}};
+    CHECK(!parseCuaRequest(args, false, err).has_value());
+    const auto req = parseCuaRequest(args, true, err);
+    CHECK(req.has_value());
+    if (req) {
+      const auto legacy = cuaRequestToLegacyArgs(*req, err);
+      CHECK(legacy.has_value());
+      if (legacy) CHECK(legacy->value("use_system_input", false) == true);
+    }
+  }
+
+  // setValue：上游 schema 的 value 是任意 JsonValue，本地只支持字符串；非字符串必须显式报错，不得静默置空
+  const std::vector<nlohmann::json> non_string_values = {
+      nlohmann::json(42), nlohmann::json(true), nlohmann::json(nullptr),
+      nlohmann::json::array({"x"}), nlohmann::json::object({{"checked", true}}),
+  };
+  for (const auto& bad : non_string_values) {
+    std::string err;
+    const nlohmann::json args = {{"method", "setValue"},
+                                 {"params", {{"appHandle", "app"}, {"snapshotId", "s"},
+                                             {"elementId", "e1"}, {"value", bad}}}};
+    const auto req = parseCuaRequest(args, false, err);
+    CHECK(req.has_value());
+    if (!req) continue;
+    const auto legacy = cuaRequestToLegacyArgs(*req, err);
+    CHECK(!legacy.has_value());
+    CHECK(err.find("setValue") != std::string::npos);
+    CHECK(err.find("string") != std::string::npos);
+  }
+  {
+    std::string err;
+    const auto req = parseCuaRequest(
+        {{"method", "setValue"},
+         {"params", {{"appHandle", "app"}, {"snapshotId", "s"}, {"elementId", "e1"}, {"value", ""}}}},
+        false, err);
+    CHECK(req.has_value());
+    if (req) {
+      const auto legacy = cuaRequestToLegacyArgs(*req, err);
+      CHECK(legacy.has_value());
+      if (legacy) CHECK(legacy->value("value", std::string("x")).empty());
+    }
+  }
+
+  // 未映射方法必须报错
+  {
+    std::string err;
+    CuaRequest unknown;
+    unknown.method = "_clipboard_get";
+    unknown.params = nlohmann::json::object();
+    CHECK(!cuaRequestToLegacyArgs(unknown, err).has_value());
+    CHECK(err.find("UNSUPPORTED_METHOD") != std::string::npos);
+  }
+  // 真实 raw 对象 API 桥接脚本保留，旧门面 DTS/JS 已删除
+  CHECK(buildCuaPtcBridgeModuleJs().find("export function connectCua") != std::string::npos);
+  CHECK(buildCuaProgramInitializerJs().find("createCuaApi") != std::string::npos);
+  std::cout << "  protocol 25-method mapping & setValue type guard: OK\n";
+}
+
+#ifdef _WIN32
+// 5) CuaProgramHost：成功保留会话；JS 异常/悬空 Promise/超时/取消释放 runtime 与 native 程序状态并清理登记；错误行号不再被初始化脚本偏移
+void testCuaProgramHostReleaseAndKnownSessions() {
+  std::cout << "[TEST 5] CuaProgramHost release on failure/timeout/stop & known session cleanup...\n";
+  struct HostHarness {
+    TempDir tmp;
+    std::string sid = "sess-cua-program-host";
+    std::shared_ptr<dsh::plugin::cua::CuaRuntimeHub> hub;
+    std::unique_ptr<dsh::plugin::cua::CuaProgramHost> host;
+    dsh::agent::BatchExecutionEnv batch;
+
+    HostHarness() {
+      hub = std::make_shared<dsh::plugin::cua::CuaRuntimeHub>(tmp.path);
+      host = std::make_unique<dsh::plugin::cua::CuaProgramHost>(hub);
+      batch.session.session_id = sid;
+      batch.execution_mode = dsh::agent::ToolExecutionMode::Ptc;
+    }
+
+    dsh::agent::ToolResult run(const nlohmann::json& args) {
+      dsh::agent::ToolExecutionContext ctx;
+      ctx.session_id = sid;
+      ctx.call_id = "call-cua-program";
+      ctx.batch_env = &batch;
+      return host->run(ctx, args);
+    }
+  } h;
+
+  // 成功执行保留 REPL 状态与待释放登记
+  auto r1 = h.run({{"description", "declare marker"}, {"code", "var marker = 7; inspect('ready');"}});
+  CHECK(!r1.is_error);
+  CHECK(r1.output.find("ready") != std::string::npos);
+  CHECK(h.host->knownSessionCount() == 1);
+  auto r2 = h.run({{"description", "reuse marker"}, {"code", "inspect(marker + 1);"}});
+  CHECK(!r2.is_error);
+  CHECK(r2.output.find("8") != std::string::npos);
+
+  // JS 异常（is_error）必须 disposeSession + releaseProgram，并清理 known_sessions_
+  auto r_fail = h.run({{"description", "js exception"},
+                       {"code", "marker = 100;\ninspect('before-error');\nthrow new Error('boom-js');"}});
+  CHECK(r_fail.is_error);
+  CHECK(r_fail.output.find("boom-js") != std::string::npos);
+  CHECK(h.host->knownSessionCount() == 0);
+  // disposeSession 标记状态丢失后，宿主把 fresh-environment reminder 并入本次结果
+  CHECK(!r_fail.deferred_messages.empty());
+  auto r_fresh = h.run({{"description", "fresh after js error"}, {"code", "inspect(typeof marker);"}});
+  CHECK(!r_fresh.is_error);
+  CHECK(r_fresh.output.find("undefined") != std::string::npos);
+  CHECK(h.host->knownSessionCount() == 1);
+
+  // 悬空 Promise（runtime 判定 is_error）同样释放
+  auto r_dangle = h.run({{"description", "dangling promise"},
+                         {"code", "var danglingMarker = 1;\nawait new Promise(() => {});"}});
+  CHECK(r_dangle.is_error);
+  CHECK(h.host->knownSessionCount() == 0);
+  auto r_after_dangle = h.run({{"description", "fresh after dangling promise"},
+                               {"code", "inspect(typeof danglingMarker);"}});
+  CHECK(!r_after_dangle.is_error);
+  CHECK(r_after_dangle.output.find("undefined") != std::string::npos);
+
+  // 错误行号对应用户源码，不再被初始化脚本整体偏移
+  auto r_line = h.run({{"description", "error line mapping"},
+                       {"code", "const l1 = 1;\nconst l2 = 2;\nthrow new Error('line-marker');"}});
+  CHECK(r_line.is_error);
+  CHECK(r_line.output.find("line-marker") != std::string::npos);
+  CHECK(r_line.output.find("<run_code>:3") != std::string::npos);
+  CHECK(h.host->knownSessionCount() == 0);
+
+  // 超时：保持既有 CODE_RUN_TIMEOUT 行为并释放登记
+  auto r_timeout = h.run({{"description", "timeout loop"}, {"timeoutMs", 120}, {"code", "while (true) {}"}});
+  CHECK(r_timeout.is_error);
+  CHECK(r_timeout.output.find("CODE_RUN_TIMEOUT") != std::string::npos);
+  CHECK(h.host->knownSessionCount() == 0);
+
+  // 运行中 requestRelease：停止由 run() 收尾释放，登记不得在运行中被提前清理
+  auto r_before_stop =
+      h.run({{"description", "state before stop"}, {"code", "var stopMarker = 5; inspect(stopMarker);"}});
+  CHECK(!r_before_stop.is_error);
+  CHECK(h.host->knownSessionCount() == 1);
+  h.host->requestReleaseAll();
+  CHECK(h.host->knownSessionCount() == 0);
+
+  dsh::agent::ToolResult r_stop;
+  std::thread runner([&] {
+    r_stop = h.run({{"description", "stop while running"}, {"timeoutMs", 5000}, {"code", "while (true) {}"}});
+  });
+  for (int i = 0; i < 400 && h.host->knownSessionCount() == 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(h.host->knownSessionCount() == 1);
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  h.host->requestRelease(h.sid);
+  runner.join();
+  CHECK(r_stop.is_error);
+  CHECK(r_stop.output.find("tool call aborted") != std::string::npos);
+  CHECK(r_stop.output.find("CODE_RUN_TIMEOUT") == std::string::npos);
+  CHECK(h.host->knownSessionCount() == 0);
+
+  auto r_after_stop = h.run({{"description", "fresh after stop"}, {"code", "inspect(typeof stopMarker);"}});
+  CHECK(!r_after_stop.is_error);
+  CHECK(r_after_stop.output.find("undefined") != std::string::npos);
+  CHECK(h.host->knownSessionCount() == 1);
+  h.host->requestReleaseAll();
+  CHECK(h.host->knownSessionCount() == 0);
+  std::cout << "  program host release/known-session/line-map checks: OK\n";
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -461,9 +762,13 @@ int main() {
   SetConsoleOutputCP(CP_UTF8);
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 #endif
-  testPtcSystemSdkPromptFacade();
+  testPtcSystemSdkPromptRawCua();
   testPtcCuaExecutionWatchdogAndInspect();
   testUiaDiffTrackerAddModifyRemove();
+  testCuaProtocolAdapter();
+#ifdef _WIN32
+  testCuaProgramHostReleaseAndKnownSessions();
+#endif
 
   if (g_failures == 0) {
     std::cout << "[PASS] All CUA PTC bridge, watchdog & UIPI checks passed!\n";

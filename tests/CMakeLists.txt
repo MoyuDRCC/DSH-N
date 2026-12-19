@@ -100,7 +100,7 @@ dsh_add_test(
 dsh_add_test(
   TARGET dsh_tool_system_tests
   SOURCES agent/tool_system_tests.cpp
-  LIBS dsh::ui_model dsh::plugin dsh::proto dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base
+  LIBS dsh::ui_model dsh::plugin dsh::proto dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base dsh::stb
   LABELS agent tools
 )
 
@@ -164,6 +164,13 @@ dsh_add_test(
 )
 
 dsh_add_test(
+  TARGET dsh_session_panel_rules_tests
+  SOURCES ui/session_panel_rules_tests.cpp
+  LIBS dsh::ui_model dsh::exec dsh::agent dsh::plugin dsh::base
+  LABELS ui session-panel
+)
+
+dsh_add_test(
   TARGET dsh_perf_bench
   SOURCES perf/perf_bench.cpp
   LIBS dsh::ui_model dsh::plugin dsh::agent dsh::compat dsh::base
@@ -197,14 +204,6 @@ if (DSH_BUILD_DESKTOP)
       TARGET dsh_cua_tests
       SOURCES plugin/cua_tests.cpp
       LIBS dsh::plugin_desktop dsh::plugin dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base
-      LABELS plugin cua
-    )
-
-    dsh_add_test(
-      TARGET dsh_cua_hybrid_tests
-      SOURCES plugin/cua_hybrid_tests.cpp
-      LIBS dsh::plugin_desktop dsh::plugin dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base ws2_32
-      DEPENDS dsh_cua_agent
       LABELS plugin cua
     )
 

@@ -311,8 +311,9 @@ private:
         nlohmann::json sa_args = {
             {"description", !task.name.empty() ? task.name : (role_label + " subtask")},
             {"prompt", prompt},
+            // 内部同步委派：workflow 需要拿回最终回答/做 JSON 校验重试，不属于模型可见的激活式协议
+            {"__dsh_internal_sync", true},
         };
-        if (!task.role.empty()) sa_args["role"] = task.role;
         if (!task.name.empty()) sa_args["name"] = task.name;
         if (!task.model.empty() && task.model.find('/') != std::string::npos) {
           sa_args["model"] = task.model;

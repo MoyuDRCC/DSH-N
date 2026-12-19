@@ -34,6 +34,7 @@ void computeLineDiffCounts(std::string_view old_s, std::string_view new_s, int& 
 std::string collapsePreviewUtf8(std::string_view src, size_t max_codepoints);
 std::wstring formatTimestampLabel(int64_t epoch_ms, bool english);
 std::wstring formatTurnTriggerTitle(std::string_view kind, bool english);
+std::wstring formatSubagentSettledTitle(std::string_view stop_reason, bool english);
 
 // 单遍无损流式会话投影器：
 // - 展示层与模型 Prompt Surface 解耦，压缩检查点原位渲染为交互摘要条，完整保留压缩前全部历史轮次；

@@ -13,6 +13,7 @@
 #include "exec/world/world_registry.h"
 #include "llm/provider.h"
 #include "net/http_transport.h"
+#include "plugin/desktop/cua/cua_backend.h"
 #include "plugin/desktop/desktop_builtins.h"
 #include "plugin/plugin_manager.h"
 #include "plugin/services/cua_service.h"
@@ -226,13 +227,12 @@ void testCapabilitiesAndSelfGuard() {
   CHECK(cap.contains("virtual_screen") && cap["virtual_screen"].value("width", 0) > 0);
   CHECK(cap.contains("virtual_screen") && cap["virtual_screen"].value("height", 0) > 0);
   CHECK(cap.contains("virtual_screen") && cap["virtual_screen"].value("monitors", 0) >= 1);
-  // 默认关闭 Level 1 系统键鼠（block_system_input=true）：暴露 25 个动作（含 find_apps/get_action_schema/Level 4 后台窗口消息，隐藏 scroll 与 use_system_input）；
-  // 开启后展开至 26 个并暴露 use_system_input
+  // 全部 26 个动作始终暴露；block_system_input 只隐藏显式 Level 1 的 use_system_input 选项，scroll 按上游语义始终可用
   CHECK(cap.value("backgroundInput", false));
   CHECK(!cap.value("systemInput", true));
   {
     const auto sc_blocked = tool->schema().input_schema;
-    CHECK(sc_blocked["properties"]["action"]["enum"].size() == 25);
+    CHECK(sc_blocked["properties"]["action"]["enum"].size() == 26);
     CHECK(!sc_blocked["properties"].contains("use_system_input"));
   }
   CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", false}}).ok());
@@ -317,27 +317,25 @@ void testConsentModesAndBlacklist() {
   CHECK(sub_res.is_error && sub_res.output.find("APP_APPROVAL_UNAVAILABLE") != std::string::npos);
   CHECK(gate.ask_count == 0);
 
-  // 2b) 用户选择「拒绝（本次会话）」-> 缓存拒绝结果不重复弹窗 -> clearRefusal 后重新询问
-  gate.reply_label = "拒绝（本次会话）";
+  // 2b) 普通拒绝不记录：再次访问会重新询问，也不产生会话拒绝行
+  gate.reply_label = "拒绝";
   auto deny1 = h.callCua({{"action", "get_app"}, {"selector", app1_sel}}, "s-deny", &gate);
   CHECK(deny1.is_error && deny1.output.find("APP_ACCESS_DENIED") != std::string::npos);
   CHECK(gate.ask_count == 1);
-  CHECK(gate.last_questions.size() == 1 && gate.last_questions[0].options.size() == 5);
+  CHECK(gate.last_questions.size() == 1 && gate.last_questions[0].options.size() == 4);
 
   auto deny2 = h.callCua({{"action", "get_app"}, {"selector", app1_sel}}, "s-deny", &gate);
   CHECK(deny2.is_error && deny2.output.find("APP_ACCESS_DENIED") != std::string::npos);
-  CHECK(gate.ask_count == 1);  // 绝不重复弹窗
+  CHECK(gate.ask_count == 2);
 
   auto rows_deny = svc->listSessionDecisions("s-deny");
-  CHECK(rows_deny.size() == 1 && rows_deny[0].state == dsh::plugin::CuaAppDecisionState::Denied);
-  svc->clearRefusal("s-deny", app1_id);
-  CHECK(svc->listSessionDecisions("s-deny").empty());
+  CHECK(rows_deny.empty());
 
   // 2c) 用户选择「允许此应用（本次会话）」-> 颁发 handle -> revokeApp 立即失效
   gate.reply_label = "允许此应用（本次会话）";
   auto allow1 = h.callCua({{"action", "get_app"}, {"selector", app1_sel}}, "s-deny", &gate);
   CHECK(!allow1.is_error);
-  CHECK(gate.ask_count == 2);
+  CHECK(gate.ask_count == 3);
   const std::string handle1 = nlohmann::json::parse(allow1.output).value("app_handle", std::string{});
   CHECK(!handle1.empty());
   auto rows_allow = svc->listSessionDecisions("s-deny");
@@ -347,22 +345,7 @@ void testConsentModesAndBlacklist() {
   auto after_revoke = h.callCua({{"action", "list_windows"}, {"app_handle", handle1}}, "s-deny", &gate);
   CHECK(after_revoke.is_error && after_revoke.output.find("APP_ACCESS_DENIED") != std::string::npos);
 
-  // 2d) 用户在弹窗中选择「允许所有应用（本次会话不再询问）」-> 第二个应用免询问放行 -> 可撤销
-  gate.ask_count = 0;
-  gate.reply_label = "允许所有应用（本次会话不再询问）";
-  auto all1 = h.callCua({{"action", "get_app"}, {"selector", app1_sel}}, "s-all", &gate);
-  CHECK(!all1.is_error);
-  CHECK(gate.ask_count == 1);
-  CHECK(svc->isSessionAllowAll("s-all"));
-
-  auto all2 = h.callCua({{"action", "get_app"}, {"selector", app2_sel}}, "s-all", &gate);
-  CHECK(!all2.is_error);
-  CHECK(gate.ask_count == 1);  // 第二个应用不再弹窗
-
-  svc->setSessionAllowAll("s-all", false);
-  CHECK(!svc->isSessionAllowAll("s-all"));
-
-  // 2e) 全局配置 allow_all_apps=true + blocked_apps 硬黑名单始终优先
+  // 2d) 全局配置 allow_all_apps=true + blocked_apps 硬黑名单始终优先
   CHECK(h.plugin_mgr->updatePluginConfig(
                         "computer-use",
                         {{"allow_all_apps", true}, {"blocked_apps", nlohmann::json::array({app1_name})}})
@@ -581,6 +564,40 @@ void testRealDesktopWin32UiaWgcAndInput(const std::filesystem::path& save_shot_p
     }
   }
 
+  // 显式 screenshotTarget 必须把长边与编码后字节数收敛到配置上限，清除配置后恢复默认归一化
+  {
+    nlohmann::json target_cfg = nlohmann::json::object();
+    target_cfg["screenshotTarget"] = {{"longEdge", 64}, {"maxBytes", 16384}};
+    CHECK(h.plugin_mgr->updatePluginConfig("computer-use", target_cfg).ok());
+    auto small_shot = h.callCua({{"action", "screenshot"}, {"app_handle", handle}, {"window_id", wid}}, "s-win32", &gate);
+    CHECK(!small_shot.is_error);
+    if (!small_shot.is_error) {
+      const int tw = small_shot.meta ? small_shot.meta->value("width", 0) : 0;
+      const int th = small_shot.meta ? small_shot.meta->value("height", 0) : 0;
+      CHECK(tw > 0 && th > 0 && std::max(tw, th) <= 64);
+      CHECK(!small_shot.extra_blocks.empty());
+      if (!small_shot.extra_blocks.empty()) {
+        auto small_bytes = h.att_store->getBytes(small_shot.extra_blocks[0].image_hash);
+        CHECK(small_bytes && small_bytes->size() <= 16384);
+      }
+    }
+    nlohmann::json reset_cfg = nlohmann::json::object();
+    reset_cfg["screenshotTarget"] = nullptr;
+    CHECK(h.plugin_mgr->updatePluginConfig("computer-use", reset_cfg).ok());
+  }
+
+  // maxClipboardBytes 同时约束 paste 载荷自身；超限必须在改写剪贴板之前返回 CLIPBOARD_LIMIT
+  {
+    dsh::plugin::cua::ScopedClipboardPreserver guard(false, 0, {}, 1024);
+    const std::string oversized(600, 'a');  // UTF-16 含 NUL 共 1202 字节
+    auto limit = guard.writePayload(oversized, false);
+    CHECK(!limit && limit.error().code == "CLIPBOARD_LIMIT");
+    std::string cjk;
+    for (int i = 0; i < 300; ++i) cjk += "\xE4\xB8\xAD";  // 300 个 UTF-8 汉字：UTF-16 载荷 602 字节，CF_HTML 载荷超 1024
+    auto html_limit = guard.writePayload(cjk, true);
+    CHECK(!html_limit && html_limit.error().code == "CLIPBOARD_LIMIT");
+  }
+
   // 默认 block_system_input=true 时：
   // 1) Level 4 后台窗口消息（mouse_move / send_key_event / release_held_inputs）放行且不弹窗、不移动物理指针
   auto bg_move = h.callCua(
@@ -617,16 +634,17 @@ void testRealDesktopWin32UiaWgcAndInput(const std::filesystem::path& save_shot_p
       "s-win32", &gate);
   CHECK(bad_hold.is_error && bad_hold.output.find("INVALID_ARGUMENT") != std::string::npos);
 
-  // 2) Level 1 系统键鼠（use_system_input=true 与 scroll）必须被 block_system_input=true 拦截
+  // 2) 显式 Level 1 系统键鼠（use_system_input=true）必须被 block_system_input=true 拦截；scroll 始终使用系统指针且不单独申请审批
   auto blocked_sys = h.callCua(
       {{"action", "send_key_event"}, {"app_handle", handle}, {"window_id", wid},
        {"key", "Shift"}, {"direction", "down"}, {"use_system_input", true}},
       "s-win32", &gate);
   CHECK(blocked_sys.is_error && blocked_sys.output.find("SYSTEM_INPUT_BLOCKED") != std::string::npos);
-  auto blocked_scroll = h.callCua(
+  auto allowed_scroll = h.callCua(
       {{"action", "scroll"}, {"app_handle", handle}, {"window_id", wid}, {"x", 500}, {"y", 500}, {"relative", true}},
       "s-win32", &gate);
-  CHECK(blocked_scroll.is_error && blocked_scroll.output.find("SYSTEM_INPUT_BLOCKED") != std::string::npos);
+  CHECK(allowed_scroll.output.find("SYSTEM_INPUT_BLOCKED") == std::string::npos);
+  CHECK(gate.ask_count == 0);
 
   // 允许系统键鼠输入（block_system_input=false）后：先验证拒绝系统键鼠二次审批返回 SYSTEM_INPUT_DENIED
   CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", false}}).ok());

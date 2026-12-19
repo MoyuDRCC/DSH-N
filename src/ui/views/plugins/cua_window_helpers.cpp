@@ -1,7 +1,5 @@
 #include "ui/views/plugins/cua_window_helpers.h"
 
-#include "base/utf.h"
-
 #ifdef _WIN32
 #  include <dwmapi.h>
 #endif
@@ -178,46 +176,6 @@ bool captureWindowRgba(HWND target_hwnd,
   }
   return true;
 }
-
-void copyUtf8ToWinClipboard(std::string_view utf8) {
-  const std::wstring w = utf::utf8ToWide(utf8);
-  HWND ch = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
-  if (OpenClipboard(ch)) {
-    if (EmptyClipboard()) {
-      const size_t bytes = (w.size() + 1u) * sizeof(wchar_t);
-      if (HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-        if (void* dst = GlobalLock(hmem)) {
-          std::memcpy(dst, w.c_str(), bytes);
-          GlobalUnlock(hmem);
-          if (!SetClipboardData(CF_UNICODETEXT, hmem)) GlobalFree(hmem);
-        } else {
-          GlobalFree(hmem);
-        }
-      }
-    }
-    CloseClipboard();
-  }
-  if (ch) DestroyWindow(ch);
-}
-
-std::string readUtf8FromWinClipboard() {
-  std::string out;
-  HWND ch = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
-  if (OpenClipboard(ch)) {
-    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
-      if (const auto* p = static_cast<const wchar_t*>(GlobalLock(h))) {
-        const size_t raw_max = GlobalSize(h) / sizeof(wchar_t);
-        const size_t limit = (raw_max > 0) ? std::min<size_t>(raw_max, 512u * 1024u) : (512u * 1024u);
-        out = utf::wideToUtf8(std::wstring_view(p, wcsnlen(p, limit)));
-        GlobalUnlock(h);
-      }
-    }
-    CloseClipboard();
-  }
-  if (ch) DestroyWindow(ch);
-  return out;
-}
-
 #endif
 
 }  // namespace dsh::ui

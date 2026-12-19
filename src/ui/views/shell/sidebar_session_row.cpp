@@ -68,14 +68,15 @@ ResolvedSessionStatus resolveSessionStatus(const std::shared_ptr<AppController>&
     out.lines.push_back({SessionDotState::Ongoing, std::wstring(ctrl->tr(L"进行中", L"Running"))});
   }
 
-  // 2) 运行中子智能体可与主状态并列展示
-  if (row.running_subagents > 0) {
+  // 2) 运行中子智能体可与主状态并列展示（直接读共享目录，不依赖某次行快照是否已刷新）
+  const int running_subagents = frame_ctx.runningSubagents(row);
+  if (running_subagents > 0) {
     const std::wstring sub_lbl =
         ctrl->isEnglish()
-            ? (row.running_subagents == 1
+            ? (running_subagents == 1
                    ? L"1 subagent running"
-                   : (std::to_wstring(row.running_subagents) + L" subagents running"))
-            : (std::to_wstring(row.running_subagents) + L" 个子智能体运行中");
+                   : (std::to_wstring(running_subagents) + L" subagents running"))
+            : (std::to_wstring(running_subagents) + L" 个子智能体运行中");
     out.lines.push_back({SessionDotState::Ongoing, sub_lbl});
   }
 

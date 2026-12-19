@@ -4,11 +4,13 @@
 #include "plugin/desktop/cua/cua_uia_internal.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -139,6 +141,8 @@ struct CuaUiaEngine::Impl {
     using Ret = decltype(fn());
     auto prom = std::make_shared<std::promise<Ret>>();
     auto fut = prom->get_future();
+    // 调用方超时返回后置位：队列中尚未开始的任务（尤其是写操作）必须跳过，不能稍后落地
+    auto cancelled = std::make_shared<std::atomic<bool>>(false);
     {
       std::scoped_lock lk(q_mu);
       if (stopping) {
@@ -148,7 +152,8 @@ struct CuaUiaEngine::Impl {
           return;
         }
       }
-      queue.push_back([this, prom, f = std::forward<Fn>(fn)]() mutable {
+      queue.push_back([this, prom, cancelled, f = std::forward<Fn>(fn)]() mutable {
+        if (cancelled->load(std::memory_order_acquire)) return;
         initComOnMta();
         if constexpr (std::is_void_v<Ret>) {
           try {
@@ -171,12 +176,15 @@ struct CuaUiaEngine::Impl {
     const auto eff_wait = std::chrono::milliseconds(std::clamp<int64_t>(wait_timeout_ms, 1000, 65'000));
     if constexpr (!std::is_void_v<Ret>) {
       if (fut.wait_for(eff_wait) != std::future_status::ready) {
+        cancelled->store(true, std::memory_order_release);
         return Error::make(ErrorDomain::Tool, "UIA_TIMEOUT",
                            "UI Automation call timed out waiting on target window");
       }
       return fut.get();
     } else {
-      (void)fut.wait_for(eff_wait);
+      if (fut.wait_for(eff_wait) != std::future_status::ready) {
+        cancelled->store(true, std::memory_order_release);
+      }
     }
   }
 
@@ -191,6 +199,51 @@ struct CuaUiaEngine::Impl {
       }
     });
     q_cv.notify_one();
+  }
+
+  // 将 UIA 动作映射到其依赖的 Pattern 可用性属性（0 表示无需特定 Pattern 或未知动作）
+  static PROPERTYID requiredPatternProperty(std::string_view action) {
+    const std::string low = toLowerAscii(trimAscii(action));
+    if (low == "invoke" || low == "invoke.invoke") return UIA_IsInvokePatternAvailablePropertyId;
+    if (low == "toggle" || low == "toggle.toggle") return UIA_IsTogglePatternAvailablePropertyId;
+    if (low == "setvalue" || low == "value.setvalue") return UIA_IsValuePatternAvailablePropertyId;
+    if (low == "expand" || low == "expandcollapse.expand" || low == "collapse" ||
+        low == "expandcollapse.collapse") {
+      return UIA_IsExpandCollapsePatternAvailablePropertyId;
+    }
+    if (low == "select" || low.starts_with("selectionitem.")) return UIA_IsSelectionItemPatternAvailablePropertyId;
+    if (low == "scrollintoview" || low == "scrollitem.scrollintoview") {
+      return UIA_IsScrollItemPatternAvailablePropertyId;
+    }
+    if (low == "rangevalue.setvalue") return UIA_IsRangeValuePatternAvailablePropertyId;
+    if (low == "scroll" || low == "scroll.scroll" || low == "setscrollpercent" ||
+        low == "scroll.setscrollpercent") {
+      return UIA_IsScrollPatternAvailablePropertyId;
+    }
+    if (low.starts_with("window.") || low == "close" || low == "setwindowvisualstate") {
+      return UIA_IsWindowPatternAvailablePropertyId;
+    }
+    if (low.starts_with("transform.") || low == "move" || low == "resize" || low == "rotate") {
+      return UIA_IsTransformPatternAvailablePropertyId;
+    }
+    return 0;
+  }
+
+  static bool patternAvailable(IUIAutomationElement* el, PROPERTYID prop_id) {
+    VARIANT v;
+    VariantInit(&v);
+    bool avail = false;
+    if (SUCCEEDED(el->GetCachedPropertyValue(prop_id, &v)) && v.vt == VT_BOOL) {
+      avail = (v.boolVal == VARIANT_TRUE);
+    } else {
+      VariantClear(&v);
+      VariantInit(&v);
+      if (SUCCEEDED(el->GetCurrentPropertyValue(prop_id, &v)) && v.vt == VT_BOOL) {
+        avail = (v.boolVal == VARIANT_TRUE);
+      }
+    }
+    VariantClear(&v);
+    return avail;
   }
 
   Result<ComPtr<IUIAutomationElement>> findElementOnMta(std::string_view session_id,
@@ -234,17 +287,18 @@ Result<CuaUiaStateResult> CuaUiaEngine::getState(std::string_view session_id,
                                                  int max_depth,
                                                  int64_t timeout_ms,
                                                  std::stop_token stop,
-                                                 bool show_diff) {
+                                                 bool show_diff,
+                                                 bool include_menus) {
   const std::string sid(session_id);
   const CuaWindowInfo win_copy = win;
-  const int eff_max_el = std::clamp(max_elements, 50, 5000);
-  const int eff_max_depth = std::clamp(max_depth, 2, 50);
+  const int eff_max_el = std::clamp(max_elements, 1, 10000);
+  const int eff_max_depth = std::clamp(max_depth, 1, 100);
   const int64_t eff_timeout = std::clamp<int64_t>(timeout_ms, 1000, 60'000);
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(eff_timeout);
 
   // 所有入参按值捕获：即使调用方超时返回，MTA 后台任务仍在执行时也绝不悬空引用栈帧
   return impl_->runOnMta(
-      [this, sid, win = win_copy, details, eff_max_el, eff_max_depth, deadline, stop, show_diff]()
+      [this, sid, win = win_copy, details, eff_max_el, eff_max_depth, deadline, stop, show_diff, include_menus]()
           -> Result<CuaUiaStateResult> {
     if (!impl_->uia || !impl_->walker) {
       return Error::make(ErrorDomain::Internal, "UIA_UNAVAILABLE", "Failed to initialize Windows UI Automation");
@@ -277,7 +331,8 @@ Result<CuaUiaStateResult> CuaUiaEngine::getState(std::string_view session_id,
     bool cancelled = false;
 
     std::function<void(IUIAutomationElement*, int, int)> walk = [&](IUIAutomationElement* el, int depth, int parent_idx) {
-      if (!el || truncated || cancelled || depth > eff_max_depth) return;
+      if (!el || truncated || cancelled) return;
+      if (depth >= eff_max_depth) { truncated = true; return; }
       if ((++visited & 31) == 0) {
         if (stop.stop_requested()) { cancelled = true; return; }
         if (std::chrono::steady_clock::now() >= deadline) { truncated = true; return; }
@@ -366,6 +421,11 @@ Result<CuaUiaStateResult> CuaUiaEngine::getState(std::string_view session_id,
 
       const int my_idx = static_cast<int>(records.size());
       records.push_back({parent_idx, depth, eid, readCachedRuntimeId(el), line_str, fingerprint});
+      if (!include_menus && ct == UIA_MenuControlTypeId) {
+        for (int i = 0; i <= depth; ++i) ss << "  ";
+        ss << "[menu contents omitted; includeMenus:true]\n";
+        return;
+      }
 
       ComPtr<IUIAutomationElement> child;
       HRESULT chr = impl_->cache_req
@@ -461,7 +521,16 @@ Result<nlohmann::json> CuaUiaEngine::performAction(std::string_view session_id,
           if (auto blk = checkNotBlockedWindowHwnd(matched_hwnd, blocked); !blk) return blk.error();
           if (auto uipi = requireWindowControllable(matched_hwnd); !uipi) return uipi.error();
         }
-        return detail::performUiaElementAction(el->p, eid, act, arg);
+        auto r = detail::performUiaElementAction(el->p, eid, act, arg);
+        // 目标缺少所需 Pattern 时按契约归类为 UNSUPPORTED_ACTION，而不是笼统的 UIA_ACTION_FAILED
+        if (!r && r.error().code == "UIA_ACTION_FAILED") {
+          const PROPERTYID need = Impl::requiredPatternProperty(act);
+          if (need != 0 && !Impl::patternAvailable(el->p, need)) {
+            return Error::make(ErrorDomain::Tool, "UNSUPPORTED_ACTION",
+                               "Element does not support the requested UIA pattern; call list_actions to inspect available actions");
+          }
+        }
+        return r;
       });
 }
 
@@ -624,11 +693,14 @@ Result<CuaElementPoint> CuaUiaEngine::locateElementCenter(std::string_view sessi
 
 uintptr_t CuaUiaEngine::snapshotWindowHwnd(std::string_view session_id,
                                            std::string_view snapshot_id) const {
+  // 空 snapshot_id 的回退查找可命中旧快照中的 element，与"最新快照窗口"并不一致；
+  // 此时不提供窗口预检，交由 MTA 侧按实际匹配元素校验黑名单/UIPI。
+  if (snapshot_id.empty()) return 0;
   std::scoped_lock lk(impl_->snap_hwnd_mu);
   auto sit = impl_->snap_hwnds.find(std::string(session_id));
   if (sit == impl_->snap_hwnds.end() || sit->second.empty()) return 0;
   for (auto it = sit->second.rbegin(); it != sit->second.rend(); ++it) {
-    if (snapshot_id.empty() || it->first == snapshot_id) return it->second;
+    if (it->first == snapshot_id) return it->second;
   }
   return 0;
 }
@@ -668,7 +740,7 @@ void CuaUiaEngine::clearSession(std::string_view session_id) {
 struct CuaUiaEngine::Impl {};
 CuaUiaEngine::CuaUiaEngine() : impl_(std::make_unique<Impl>()) {}
 CuaUiaEngine::~CuaUiaEngine() = default;
-Result<CuaUiaStateResult> CuaUiaEngine::getState(std::string_view, const CuaWindowInfo&, bool, int, int, int64_t, std::stop_token, bool) {
+Result<CuaUiaStateResult> CuaUiaEngine::getState(std::string_view, const CuaWindowInfo&, bool, int, int, int64_t, std::stop_token, bool, bool) {
   return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required");
 }
 Result<nlohmann::json> CuaUiaEngine::listActions(std::string_view, std::string_view, std::string_view, const std::vector<std::string>&) {

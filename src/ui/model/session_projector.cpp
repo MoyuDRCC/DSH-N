@@ -1,5 +1,6 @@
 #include "ui/model/session_projector.h"
 
+#include "base/time_utils.h"
 #include "base/utf.h"
 #include "compat/session_store.h"
 
@@ -79,15 +80,30 @@ std::string stripWorkspacePrefixUtf8(std::string_view path, std::string_view ws_
   return norm_p;
 }
 
+std::wstring formatSubagentSettledTitle(std::string_view reason, bool en) {
+  if (reason == "completed") return en ? L"Subagent run completed" : L"子智能体已完成任务";
+  if (reason == "aborted") return en ? L"Subagent run stopped" : L"子智能体任务已停止";
+  if (reason == "error") return en ? L"Subagent run failed" : L"子智能体执行失败";
+  if (reason == "max-tokens") return en ? L"Subagent reached the token limit" : L"子智能体已达 token 上限";
+  if (reason == "refusal") return en ? L"Subagent declined the task" : L"子智能体拒绝执行";
+  if (reason.empty()) return en ? L"Subtask status updated" : L"子任务状态更新";
+  return en ? L"Subagent run ended unexpectedly" : L"子智能体异常结束";
+}
+
 std::wstring formatTurnTriggerTitle(std::string_view k, bool en) {
   if (k == "goal") return en ? L"Goal check" : L"目标推进";
+  if (k == "agent-message") return en ? L"Task message received" : L"收到任务消息";
+  if (k == "team-message") return en ? L"Team message received" : L"收到团队消息";
+  if (k == "subagent-settled" || k == "subagent-notification") return en ? L"Subtask status updated" : L"子任务状态更新";
+  if (k == "tool-jobs") return en ? L"Background task updated" : L"后台任务状态更新";
+  if (k == "cordis-host-runner") return en ? L"Plugin status updated" : L"插件状态更新";
   if (k == "schedule") return en ? L"Automation task" : L"自动化任务";
   if (k == "subagent") return en ? L"Subagent update" : L"子代理汇报";
   if (k == "team") return en ? L"Team message" : L"团队协作通知";
-  if (k == "job") return en ? L"Background job" : L"后台任务完成";
+  if (k == "job") return en ? L"Background task updated" : L"后台任务状态更新";
   if (k == "github") return en ? L"GitHub event" : L"GitHub 事件";
   if (k == "webhook") return en ? L"Webhook" : L"Webhook 触发";
-  if (k == "plugin") return en ? L"Plugin trigger" : L"插件触发";
+  if (k == "plugin") return en ? L"Plugin status updated" : L"插件状态更新";
   if (k == "request") return en ? L"External request" : L"外部请求";
   if (k == "session-auto-resume") return en ? L"Auto resume" : L"自动续跑";
   if (k == "im") return en ? L"IM message" : L"外部 IM 消息";
@@ -502,7 +518,11 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
         ti.kind = ChatDisplayItem::Kind::TurnTrigger;
         ti.collapsed = false;
         ti.tool_name = utf::utf8ToWide(tkind);
-        ti.title = formatTurnTriggerTitle(tkind, en);
+        ti.trigger_stop_reason = safeJsonStr(trig, "stopReason");
+        ti.trigger_sender_session_id = safeJsonStr(trig, "senderSessionId");
+        ti.title = (tkind == "subagent-settled")
+                       ? formatSubagentSettledTitle(ti.trigger_stop_reason, en)
+                       : formatTurnTriggerTitle(tkind, en);
         std::string detail = safeJsonStr(trig, "body");
         if (detail.empty()) detail = safeJsonStr(trig, "title");
         if (detail.empty()) detail = safeJsonStr(trig, "reason");
@@ -638,6 +658,10 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     return;
   }
   if (ev.type == "session/end-seed" && ev.data.is_object() && safeJsonBool(ev.data, "inherited", false)) {
+    // fork 种子继承的 subagent/catalog 属于父会话，不是本会话自己的子代理目录。
+    spawned_subagents_.clear();
+    subagent_idx_by_id_.clear();
+    subagent_idx_by_call_.clear();
     // 透传给 Timeline 等插件在 fork 边界清理继承的 prepared pending_import
     plugin_records_.emplace_back(ev.type, ev.data);
     // 消息撤回（origin="rewind"）保持单会话连续不显示分隔线；多次分叉仅在最后一条继承标记处显示唯一分隔线
@@ -1023,6 +1047,8 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
         rec.child_session_id = child_id;
         rec.turn = cur_turn_;
         rec.running = true;
+        rec.parent_session_id = opts_.session_id;
+        rec.started_at_ms = ev.time_ms > 0 ? ev.time_ms : nowEpochMs();
         spawned_subagents_.push_back(std::move(rec));
       }
       auto& rec = spawned_subagents_[idx];
@@ -1035,6 +1061,10 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       }
       if (ev.data.contains("name") && ev.data["name"].is_string()) {
         rec.name = utf::utf8ToWide(ev.data["name"].get<std::string>());
+      }
+      if (ev.data.contains("mode") && ev.data["mode"].is_string()) {
+        rec.mode = ev.data["mode"].get<std::string>();
+        rec.external = (rec.mode == "external");
       }
       if (ev.data.contains("agentType") && ev.data["agentType"].is_string()) {
         rec.agent_type = utf::utf8ToWide(ev.data["agentType"].get<std::string>());
@@ -1052,6 +1082,12 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       if (ev.type == "subagent/end") {
         rec.running = false;
         rec.failed = safeJsonBool(ev.data, "isError", false) || ev.data.contains("error");
+        std::string stop_reason = safeJsonStr(ev.data, "stopReason");
+        if (stop_reason.empty() && ev.data.contains("reason") && ev.data["reason"].is_object()) {
+          stop_reason = safeJsonStr(ev.data["reason"], "kind");
+        }
+        rec.last_turn_completed = (stop_reason == "completed");
+        rec.ended_at_ms = ev.time_ms > 0 ? ev.time_ms : nowEpochMs();
         if (ev.data.contains("summary") && ev.data["summary"].is_string()) {
           rec.result_summary = utf::utf8ToWide(collapsePreviewUtf8(ev.data["summary"].get<std::string>(), 96));
         }
@@ -1208,7 +1244,11 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
         if (auto it = subagent_idx_by_id_.find(cid); it != subagent_idx_by_id_.end() && it->second < spawned_subagents_.size()) {
           auto& rec = spawned_subagents_[it->second];
           rec.running = false;
-          rec.failed = (safeJsonStr(src, "stopReason") == "error");
+          const std::string stop_reason = safeJsonStr(src, "stopReason");
+          rec.failed = (stop_reason == "error");
+          // 只有 completed 是正常完成；aborted/refusal/max-tokens/未知原因不得显示 Done。
+          rec.last_turn_completed = (stop_reason == "completed");
+          rec.ended_at_ms = ev.time_ms > 0 ? ev.time_ms : nowEpochMs();
           const std::string sum = safeJsonStr(src, "summary");
           if (!sum.empty()) rec.result_summary = utf::utf8ToWide(collapsePreviewUtf8(sum, 96));
         }

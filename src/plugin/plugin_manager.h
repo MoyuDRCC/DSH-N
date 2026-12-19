@@ -119,6 +119,7 @@ private:
   Result<void> activateOneById(const std::string& id);
   void deactivateOneById(const std::string& id, PluginState target_state = PluginState::Disabled);
 
+  Subscription subagent_lifecycle_sub_;
   PluginHostServices host_;
   std::stop_source connector_io_stop_;
   std::unique_ptr<ThreadPool> connector_io_pool_;

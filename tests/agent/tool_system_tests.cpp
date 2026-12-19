@@ -37,6 +37,10 @@
 #include <thread>
 #include <vector>
 
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
+
 namespace {
 
 int g_failures = 0;
@@ -423,13 +427,12 @@ void testMultimodalReadImageAndFourWireProtocols() {
   dsh::agent::ToolRegistry reg;
   dsh::exec::registerBuiltinTools(reg, world, dsh::net::createDefaultHttpTransport());
 
-  // 写入最小合法 16x9 PNG 头
+  // 写入真实可完整解码的 16x9 纯色 PNG（83 字节，8-bit RGB，无元数据）
   const std::vector<uint8_t> fake_png = {
-      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-      0x00, 0x00, 0x00, 0x0D, 'I',  'H',  'D',  'R',
-      0x00, 0x00, 0x00, 0x10,  // width = 16
-      0x00, 0x00, 0x00, 0x09,  // height = 9
-      0x08, 0x02, 0x00, 0x00, 0x00,
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 16, 0, 0, 0, 9,
+      8, 2, 0, 0, 0, 180, 72, 59, 101, 0, 0, 0, 26, 73, 68, 65, 84, 120, 156, 99, 148, 171,
+      184, 195, 64, 10, 96, 34, 73, 53, 195, 168, 6, 226, 0, 201, 193, 10, 0, 139, 24, 1, 132,
+      242, 64, 13, 65, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
   };
   {
     std::ofstream ofs(tmp.path / "chart.png", std::ios::binary);
@@ -451,8 +454,89 @@ void testMultimodalReadImageAndFourWireProtocols() {
   ctx.model_supports_images = true;
   auto ok = reg.find("read_image")->execute({{"file_path", "chart.png"}}, ctx);
   CHECK(!ok.is_error);
-  CHECK(ok.output.find("16x9") != std::string::npos);
+  CHECK(ok.output.find("<path>") != std::string::npos && ok.output.find("image/png image, 16x9 px, 83 bytes") != std::string::npos);
   CHECK(ok.extra_blocks.size() == 1 && ok.extra_blocks[0].type == dsh::llm::ContentBlock::Type::Image);
+  CHECK(ok.meta.has_value() && (*ok.meta)["width"] == 16 && (*ok.meta)["height"] == 9 && (*ok.meta)["bytes"] == 83);
+
+  // 显式不支持的扩展名在文件 I/O 前拒绝；无扩展名则按文件签名识别
+  auto bad_ext = reg.find("read_image")->execute({{"file_path", "chart.txt"}}, ctx);
+  CHECK(bad_ext.is_error && bad_ext.output.find("UNSUPPORTED_IMAGE_FORMAT") != std::string::npos);
+  std::filesystem::copy_file(tmp.path / "chart.png", tmp.path / "extensionless",
+                             std::filesystem::copy_options::overwrite_existing);
+  auto no_ext = reg.find("read_image")->execute({{"file_path", "extensionless"}}, ctx);
+  CHECK(!no_ext.is_error && no_ext.output.find("16x9") != std::string::npos);
+  // 截断/损坏 PNG 必须在读取期完整解码校验中失败，不再先显示成功再让模型请求报错
+  {
+    std::ofstream bad(tmp.path / "broken.png", std::ios::binary);
+    bad.write(reinterpret_cast<const char*>(fake_png.data()), 40);
+  }
+  auto broken = reg.find("read_image")->execute({{"file_path", "broken.png"}}, ctx);
+  CHECK(broken.is_error && broken.output.find("INVALID_IMAGE") != std::string::npos);
+
+  // 16-bit PNG 必须转成 8-bit 可请求格式（不能原字节透传）
+  const std::vector<uint8_t> png16 = {
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2,
+      16, 0, 0, 0, 0, 10, 83, 254, 252, 0, 0, 0, 22, 73, 68, 65, 84, 120, 156, 99, 96, 96,
+      96, 126, 225, 167, 240, 255, 63, 35, 3, 23, 4, 2, 0, 39, 249, 3, 129, 203, 172, 66,
+      114, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+  };
+  {
+    std::ofstream ofs(tmp.path / "deep16.png", std::ios::binary);
+    ofs.write(reinterpret_cast<const char*>(png16.data()), static_cast<std::streamsize>(png16.size()));
+  }
+  auto deep16 = reg.find("read_image")->execute({{"file_path", "deep16.png"}}, ctx);
+  CHECK(!deep16.is_error && (*deep16.meta)["width"] == 4 && (*deep16.meta)["height"] == 2);
+  CHECK((*deep16.meta)["mediaType"] == "image/jpeg");
+  auto deep16_bytes = att->getBytes((*deep16.meta)["attachmentId"].get<std::string>());
+  CHECK(deep16_bytes.ok() && deep16_bytes.value() != png16);
+
+  // 大图按 2048x2048 总像素预算缩小，并记录 originalDimensions / 坐标换算提示
+  std::vector<uint8_t> large_pixels(static_cast<size_t>(3000) * 1600 * 3, 128);
+  CHECK(stbi_write_png((tmp.path / "large.png").string().c_str(), 3000, 1600, 3,
+                       large_pixels.data(), 3000 * 3) != 0);
+  auto large = reg.find("read_image")->execute({{"file_path", "large.png"}}, ctx);
+  CHECK(!large.is_error && (*large.meta)["width"].get<int>() < 3000 && (*large.meta)["height"].get<int>() < 1600);
+  CHECK((*large.meta)["originalWidth"] == 3000 && (*large.meta)["originalHeight"] == 1600);
+  CHECK(large.output.find("downscaled from 3000x1600 px") != std::string::npos);
+  CHECK(large.extra_blocks.size() == 1 && large.extra_blocks[0].image_original_width == 3000 &&
+        large.extra_blocks[0].image_original_height == 1600);
+
+  // EXIF Orientation=6 的 JPEG 必须应用方向（2x3 存储旋转为 3x2 感知）
+  const std::vector<uint8_t> orient6_jpeg = {
+      255,216,255,224,0,16,74,70,73,70,0,1,1,0,0,1,0,1,0,0,255,225,0,34,69,120,105,102,0,0,77,77,0,42,0,0,0,8,0,1,1,18,0,3,0,0,0,1,0,6,0,0,0,0,0,0,255,219,0,67,0,3,2,2,3,2,2,3,3,3,3,4,3,3,4,5,8,5,5,4,4,5,10,7,7,6,8,12,10,12,12,11,10,11,11,13,14,18,16,13,14,17,14,11,11,16,22,16,17,19,20,21,21,21,12,15,23,24,22,20,24,18,20,21,20,255,219,0,67,1,3,4,4,5,4,5,9,5,5,9,20,13,11,13,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,255,192,0,17,8,0,3,0,2,3,1,34,0,2,17,1,3,17,1,255,196,0,31,0,0,1,5,1,1,1,1,1,1,0,0,0,0,0,0,0,0,1,2,3,4,5,6,7,8,9,10,11,255,196,0,181,16,0,2,1,3,3,2,4,3,5,5,4,4,0,0,1,125,1,2,3,0,4,17,5,18,33,49,65,6,19,81,97,7,34,113,20,50,129,145,161,8,35,66,177,193,21,82,209,240,36,51,98,114,130,9,10,22,23,24,25,26,37,38,39,40,41,42,52,53,54,55,56,57,58,67,68,69,70,71,72,73,74,83,84,85,86,87,88,89,90,99,100,101,102,103,104,105,106,115,116,117,118,119,120,121,122,131,132,133,134,135,136,137,138,146,147,148,149,150,151,152,153,154,162,163,164,165,166,167,168,169,170,178,179,180,181,182,183,184,185,186,194,195,196,197,198,199,200,201,202,210,211,212,213,214,215,216,217,218,225,226,227,228,229,230,231,232,233,234,241,242,243,244,245,246,247,248,249,250,255,196,0,31,1,0,3,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,1,2,3,4,5,6,7,8,9,10,11,255,196,0,181,17,0,2,1,2,4,4,3,4,7,5,4,4,0,1,2,119,0,1,2,3,17,4,5,33,49,6,18,65,81,7,97,113,19,34,50,129,8,20,66,145,161,177,193,9,35,51,82,240,21,98,114,209,10,22,36,52,225,37,241,23,24,25,26,38,39,40,41,42,53,54,55,56,57,58,67,68,69,70,71,72,73,74,83,84,85,86,87,88,89,90,99,100,101,102,103,104,105,106,115,116,117,118,119,120,121,122,130,131,132,133,134,135,136,137,138,146,147,148,149,150,151,152,153,154,162,163,164,165,166,167,168,169,170,178,179,180,181,182,183,184,185,186,194,195,196,197,198,199,200,201,202,210,211,212,213,214,215,216,217,218,226,227,228,229,230,231,232,233,234,242,243,244,245,246,247,248,249,250,255,218,0,12,3,1,0,2,17,3,17,0,63,0,249,210,138,40,175,195,15,245,76,255,217,
+  };
+  {
+    std::ofstream ofs(tmp.path / "rotate.jpg", std::ios::binary);
+    ofs.write(reinterpret_cast<const char*>(orient6_jpeg.data()), static_cast<std::streamsize>(orient6_jpeg.size()));
+  }
+  auto rotated = reg.find("read_image")->execute({{"file_path", "rotate.jpg"}}, ctx);
+  CHECK(!rotated.is_error && (*rotated.meta)["width"] == 3 && (*rotated.meta)["height"] == 2);
+
+  // 单边 65535 / 6400 万像素 / 50 MiB 上限
+  std::vector<uint8_t> wide_header = fake_png;
+  wide_header[16] = 0; wide_header[17] = 1; wide_header[18] = 0; wide_header[19] = 0;
+  {
+    std::ofstream ofs(tmp.path / "wide.png", std::ios::binary);
+    ofs.write(reinterpret_cast<const char*>(wide_header.data()), static_cast<std::streamsize>(wide_header.size()));
+  }
+  auto wide = reg.find("read_image")->execute({{"file_path", "wide.png"}}, ctx);
+  CHECK(wide.is_error && wide.output.find("IMAGE_DIMENSION_TOO_LARGE") != std::string::npos);
+  std::vector<uint8_t> many_header = fake_png;
+  many_header[16] = 0; many_header[17] = 0; many_header[18] = 0x1f; many_header[19] = 0x41;
+  many_header[20] = 0; many_header[21] = 0; many_header[22] = 0x1f; many_header[23] = 0x41;
+  {
+    std::ofstream ofs(tmp.path / "many.png", std::ios::binary);
+    ofs.write(reinterpret_cast<const char*>(many_header.data()), static_cast<std::streamsize>(many_header.size()));
+  }
+  auto many = reg.find("read_image")->execute({{"file_path", "many.png"}}, ctx);
+  CHECK(many.is_error && many.output.find("IMAGE_TOO_MANY_PIXELS") != std::string::npos);
+  {
+    std::ofstream ofs(tmp.path / "huge.png", std::ios::binary);
+    ofs.seekp(static_cast<std::streamoff>(50u * 1024u * 1024u + 16u));
+    ofs.put(0);
+  }
+  auto huge = reg.find("read_image")->execute({{"file_path", "huge.png"}}, ctx);
+  CHECK(huge.is_error && huge.output.find("IMAGE_TOO_LARGE") != std::string::npos);
 
   // 构造单步 2 个连续 tool_calls (read_image + read)，测试全部 4 套协议序列化器合规性
   dsh::llm::GenerateRequest req;
@@ -980,6 +1064,8 @@ void testScheduleGoalDriverAndAsyncAgentTeam() {
 
   // 后台具名子代理 (name="worker") 继承父会话团队模式，认领并完成 task-1
   bool child_saw_team_policy = false;
+  bool saw_worker_initial_notice = false;
+  bool saw_worker_followup_notice = false;
   mock_llm->handlers.push_back([&](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback& cb, std::stop_token) {
     for (const auto& m : req.messages) {
       for (const auto& b : m.content) {
@@ -1004,8 +1090,29 @@ void testScheduleGoalDriverAndAsyncAgentTeam() {
     cb({dsh::llm::StreamChunk::Kind::FinishReason, 12, 0, "", "", "", std::nullopt, "stop"});
     return dsh::Result<void>::success();
   });
+  // 结算通知通过父会话 inbox 投递；父会话下一轮模型应看到子代理 closing message
+  mock_llm->handlers.push_back([&](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+    for (const auto& m : req.messages) {
+      for (const auto& b : m.content) {
+        if (b.text.find("Worker initial task finished.") != std::string::npos) saw_worker_initial_notice = true;
+      }
+    }
+    cb({dsh::llm::StreamChunk::Kind::TextDelta, 10, 0, "Worker initial notice acknowledged.", "", "", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::FinishReason, 12, 0, "", "", "", std::nullopt, "stop"});
+    return dsh::Result<void>::success();
+  });
   mock_llm->handlers.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
     cb({dsh::llm::StreamChunk::Kind::TextDelta, 10, 0, "Worker follow-up reply.", "", "", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::FinishReason, 12, 0, "", "", "", std::nullopt, "stop"});
+    return dsh::Result<void>::success();
+  });
+  mock_llm->handlers.push_back([&](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+    for (const auto& m : req.messages) {
+      for (const auto& b : m.content) {
+        if (b.text.find("Worker follow-up reply.") != std::string::npos) saw_worker_followup_notice = true;
+      }
+    }
+    cb({dsh::llm::StreamChunk::Kind::TextDelta, 10, 0, "Worker follow-up notice acknowledged.", "", "", std::nullopt, ""});
     cb({dsh::llm::StreamChunk::Kind::FinishReason, 12, 0, "", "", "", std::nullopt, "stop"});
     return dsh::Result<void>::success();
   });
@@ -1014,10 +1121,12 @@ void testScheduleGoalDriverAndAsyncAgentTeam() {
       {{"prompt", "Claim and complete task-1"}, {"name", "worker"}, {"role", "Worker"}, {"run_in_background", true}}, pctx);
   CHECK(!bg_sub.is_error);
 
-  // 按队友名称 "worker" 等待完成并验证 task-1 已持久化为 rev=3 completed, owner="worker"
-  auto wait_res = tools->find("wait_agent")->execute({{"agent_ids", nlohmann::json::array({"worker"})}}, pctx);
-  CHECK(!wait_res.is_error && wait_res.output.find("Worker initial task finished.") != std::string::npos);
+  // 新 wait_agent 只返回 {"timedOut":false} 状态；结算通知进入父会话 inbox，由下一轮模型消费
+  auto wait_res = tools->find("wait_agent")->execute({{"timeout_ms", 20000}}, pctx);
+  CHECK(!wait_res.is_error);
+  if (!wait_res.is_error) CHECK(nlohmann::json::parse(wait_res.output).value("timedOut", true) == false);
   CHECK(child_saw_team_policy);
+  CHECK(gloop->runPendingTurns().ok() && saw_worker_initial_notice);
 
   auto t1_get = tools->find("team_task_get")->execute({{"task_id", "task-1"}}, pctx);
   CHECK(!t1_get.is_error);
@@ -1034,8 +1143,12 @@ void testScheduleGoalDriverAndAsyncAgentTeam() {
   CHECK(!t_overlap.is_error && t_overlap.output.find("write scopes overlap with task-2") != std::string::npos);
 
   auto follow_res = tools->find("send_message")->execute(
-      {{"agent_id", "worker"}, {"message", "Give follow-up"}}, pctx);
-  CHECK(!follow_res.is_error && follow_res.output.find("Worker follow-up reply.") != std::string::npos);
+      {{"agent", "worker"}, {"message", "Give follow-up"}}, pctx);
+  CHECK(!follow_res.is_error && follow_res.output.find("message delivered to agent worker") != std::string::npos);
+  auto follow_wait = tools->find("wait_agent")->execute({{"timeout_ms", 20000}}, pctx);
+  CHECK(!follow_wait.is_error);
+  if (!follow_wait.is_error) CHECK(nlohmann::json::parse(follow_wait.output).value("timedOut", true) == false);
+  CHECK(gloop->runPendingTurns().ok() && saw_worker_followup_notice);
 
   // 对话中途关闭团队协作：下一轮注入退役提醒且隐藏团队工具，重新开启后任务板无损保留
   CHECK(team_svc->setEnabled("goal-sess", false).ok());

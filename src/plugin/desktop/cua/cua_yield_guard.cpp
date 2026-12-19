@@ -240,7 +240,7 @@ struct CuaUserYieldGuard::Impl {
       }
 
       if ((ms.usFlags & MOUSE_MOVE_ABSOLUTE) != 0) {
-        // 触控板 / 数位板 / RDP / Windows Sandbox 绝对坐标模式：将 0..65535 换算为像素坐标并差分
+        // 触控板 / 数位板 / RDP 绝对坐标模式：将 0..65535 换算为像素坐标并差分
         const bool vdesk = (ms.usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
         const int w = std::max(1, GetSystemMetrics(vdesk ? SM_CXVIRTUALSCREEN : SM_CXSCREEN));
         const int h = std::max(1, GetSystemMetrics(vdesk ? SM_CYVIRTUALSCREEN : SM_CYSCREEN));
@@ -612,7 +612,89 @@ bool readClipboardUnicode(std::wstring& out) {
   }
   return ok;
 }
-// 进程级剪贴板互斥锁：串行化 paste / bgPaste / _clipboard_get / _clipboard_set
+
+// GDI 句柄、所有者绘制等格式不能按全局内存字节克隆，遇到则视为无法完整保存
+bool isCloneableClipboardFormat(UINT fmt) noexcept {
+  switch (fmt) {
+    case CF_BITMAP:
+    case CF_METAFILEPICT:
+    case CF_PALETTE:
+    case CF_ENHMETAFILE:
+    case CF_OWNERDISPLAY:
+    case CF_DSPBITMAP:
+    case CF_DSPMETAFILEPICT:
+    case CF_DSPENHMETAFILE:
+      return false;
+    default:
+      return true;
+  }
+}
+
+// 捕获剪贴板全部可克隆格式的原始字节；空剪贴板得到空列表，任一格式无法保存则返回 false
+bool captureClipboard(std::vector<std::pair<UINT, std::string>>& formats, size_t max_saved_bytes) {
+  formats.clear();
+  ScopedWinClipboard clip;
+  if (!clip.opened) return false;
+  size_t total_bytes = 0;
+  UINT fmt = 0;
+  while ((fmt = EnumClipboardFormats(fmt)) != 0) {
+    if (!isCloneableClipboardFormat(fmt)) return false;
+    HANDLE handle = GetClipboardData(fmt);
+    if (!handle) return false;
+    const SIZE_T bytes = GlobalSize(handle);
+    if (bytes == 0 || bytes > max_saved_bytes - total_bytes) return false;
+    const void* src = GlobalLock(handle);
+    if (!src) return false;
+    std::string data(static_cast<const char*>(src), bytes);
+    GlobalUnlock(handle);
+    formats.emplace_back(fmt, std::move(data));
+    total_bytes += bytes;
+  }
+  return true;
+}
+
+// 恢复前先分配并填充全部格式的内存，再 EmptyClipboard，杜绝分配失败时清空用户剪贴板
+bool restoreClipboard(const std::vector<std::pair<UINT, std::string>>& formats) {
+  ScopedWinClipboard clip;
+  if (!clip.opened) return false;
+  std::vector<std::pair<UINT, HGLOBAL>> staged;
+  staged.reserve(formats.size());
+  auto freeStaged = [](std::vector<std::pair<UINT, HGLOBAL>>& items) {
+    for (auto& [fmt, hmem] : items) {
+      if (hmem) GlobalFree(hmem);
+    }
+    items.clear();
+  };
+  for (const auto& [fmt, data] : formats) {
+    HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, data.size());
+    if (!hmem) {
+      freeStaged(staged);
+      return false;
+    }
+    void* dst = GlobalLock(hmem);
+    if (!dst) {
+      GlobalFree(hmem);
+      freeStaged(staged);
+      return false;
+    }
+    std::memcpy(dst, data.data(), data.size());
+    GlobalUnlock(hmem);
+    staged.emplace_back(fmt, hmem);
+  }
+  if (!EmptyClipboard()) {
+    freeStaged(staged);
+    return false;
+  }
+  for (auto& [fmt, hmem] : staged) {
+    if (!SetClipboardData(fmt, hmem)) {
+      GlobalFree(hmem);
+    }
+    hmem = nullptr;  // SetClipboardData 成功时所有权归系统，失败时已释放
+  }
+  staged.clear();
+  return true;
+}
+// 进程级剪贴板互斥锁：串行化 paste / bgPaste 与后台剪贴板保存恢复
 std::mutex& cuaClipboardMutex() {
   static std::mutex s_mu;
   return s_mu;
@@ -641,17 +723,41 @@ std::string buildCfHtmlPayload(std::string_view html_fragment) {
 }  // namespace
 
 // ---- 剪贴板无损保存与恢复 ----
-ScopedClipboardPreserver::ScopedClipboardPreserver(bool enabled, int settle_ms, std::stop_token stop)
-    : clip_lk_(cuaClipboardMutex()),
-      enabled_(enabled),
+ScopedClipboardPreserver::ScopedClipboardPreserver(bool enabled, int settle_ms, std::stop_token stop,
+                                                   size_t max_saved_bytes)
+    : enabled_(enabled),
       settle_ms_(std::clamp(settle_ms, 0, 2000)),
+      max_saved_bytes_(std::max<size_t>(max_saved_bytes, 1024)),
       stop_(std::move(stop)) {
   if (!enabled_) return;
-  captured_ = readClipboardUnicode(saved_unicode_);
+  // 仅启用保存时才占用进程级剪贴板锁，preserve_clipboard=false 不阻塞其他剪贴板操作
+  clip_lk_ = std::unique_lock<std::mutex>(cuaClipboardMutex());
+  captured_ = captureClipboard(saved_formats_, max_saved_bytes);
 }
 
 Result<void> ScopedClipboardPreserver::writePayload(std::string_view text, bool is_html) {
+  // 已启用保存但原剪贴板无法完整捕获时，必须在改写前拒绝，不能静默覆盖用户数据
+  if (enabled_ && !captured_) {
+    return Error::make(ErrorDomain::Tool, "CLIPBOARD_UNPRESERVED",
+                       "The current clipboard contents cannot be preserved; refusing to overwrite them. "
+                       "Clear or replace the clipboard, or disable preserve_clipboard to paste without restoring it.");
+  }
   const std::wstring wt = utf::utf8ToWide(text);
+  // 与上游 ClipboardPaste 一致：paste 载荷本身也受 maxClipboardBytes 限制（文本按 UTF-16 含 NUL 计）
+  if ((wt.size() + 1) * sizeof(wchar_t) > max_saved_bytes_) {
+    return Error::make(ErrorDomain::Tool, "CLIPBOARD_LIMIT", "The paste content exceeds maxClipboardBytes");
+  }
+  // HTML 载荷同样在改写剪贴板前完成组装与限额检查，超限时不触碰宿主剪贴板
+  const UINT cf_html = is_html ? RegisterClipboardFormatW(L"HTML Format") : 0;
+  const std::string cf_payload = is_html ? buildCfHtmlPayload(text) : std::string{};
+  if (is_html) {
+    if (cf_html == 0) {
+      return Error::make(ErrorDomain::Tool, "CLIPBOARD_FAILED", "Failed to register HTML Format");
+    }
+    if (cf_payload.size() + 1 > max_saved_bytes_) {
+      return Error::make(ErrorDomain::Tool, "CLIPBOARD_LIMIT", "The paste content exceeds maxClipboardBytes");
+    }
+  }
   {
     ScopedWinClipboard clip;
     if (!clip.opened) {
@@ -660,6 +766,12 @@ Result<void> ScopedClipboardPreserver::writePayload(std::string_view text, bool 
     if (!EmptyClipboard()) {
       return Error::make(ErrorDomain::Tool, "CLIPBOARD_FAILED", "EmptyClipboard failed");
     }
+    // 剪贴板从此刻起已被改写：后续即使写入失败，析构也必须用已捕获快照恢复原内容
+    written_ = true;
+    auto fail = [&](const char* code, const char* message) {
+      written_seq_ = static_cast<uint32_t>(GetClipboardSequenceNumber());
+      return Error::make(ErrorDomain::Tool, code, message);
+    };
     auto setMem = [](UINT fmt, const void* src, size_t bytes) -> bool {
       HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, bytes);
       if (!hg) return false;
@@ -674,18 +786,15 @@ Result<void> ScopedClipboardPreserver::writePayload(std::string_view text, bool 
       return true;
     };
     if (is_html) {
-      const UINT cf_html = RegisterClipboardFormatW(L"HTML Format");
-      const std::string cf_payload = buildCfHtmlPayload(text);
-      if (cf_html == 0 || !setMem(cf_html, cf_payload.c_str(), cf_payload.size() + 1)) {
-        return Error::make(ErrorDomain::Tool, "CLIPBOARD_FAILED", "Failed to write HTML Format to clipboard");
+      if (!setMem(cf_html, cf_payload.c_str(), cf_payload.size() + 1)) {
+        return fail("CLIPBOARD_FAILED", "Failed to write HTML Format to clipboard");
       }
     }
     // 始终附带 CF_UNICODETEXT 兼容纯文本输入框
     if (!setMem(CF_UNICODETEXT, wt.c_str(), (wt.size() + 1) * sizeof(wchar_t))) {
-      return Error::make(ErrorDomain::Tool, "CLIPBOARD_FAILED", "Failed to write CF_UNICODETEXT to clipboard");
+      return fail("CLIPBOARD_FAILED", "Failed to write CF_UNICODETEXT to clipboard");
     }
   }
-  written_ = true;
   written_unicode_ = wt;
   written_seq_ = static_cast<uint32_t>(GetClipboardSequenceNumber());
   return Result<void>::success();
@@ -711,20 +820,8 @@ ScopedClipboardPreserver::~ScopedClipboardPreserver() {
   if (written_seq_ != 0 && static_cast<uint32_t>(GetClipboardSequenceNumber()) != written_seq_) return;
   std::wstring cur_now;
   if (readClipboardUnicode(cur_now) && cur_now != written_unicode_) return;
-  ScopedWinClipboard clip;
-  if (!clip.opened) return;
-  if (EmptyClipboard()) {
-    const size_t bytes = (saved_unicode_.size() + 1u) * sizeof(wchar_t);
-    if (HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-      if (void* dst = GlobalLock(hmem)) {
-        std::memcpy(dst, saved_unicode_.c_str(), bytes);
-        GlobalUnlock(hmem);
-        if (!SetClipboardData(CF_UNICODETEXT, hmem)) GlobalFree(hmem);
-      } else {
-        GlobalFree(hmem);
-      }
-    }
-  }
+  // 原剪贴板为空时 formats 为空：restoreClipboard 只执行 EmptyClipboard，恢复为空状态
+  restoreClipboard(saved_formats_);
 }
 
 void notifyCuaAgentSystemInput() noexcept {
@@ -734,6 +831,13 @@ void notifyCuaAgentSystemInput() noexcept {
   if (GetLastInputInfo(&lii)) {
     g_last_agent_lii_tick.store(lii.dwTime, std::memory_order_release);
   }
+}
+
+uint32_t lastCuaAgentSystemInputTick() noexcept {
+  return g_last_agent_lii_tick.load(std::memory_order_acquire);
+}
+int64_t lastCuaAgentSystemInputMs() noexcept {
+  return g_last_agent_input_ms.load(std::memory_order_acquire);
 }
 
 bool readClipboardTextUtf8(std::string& utf8_out) {
@@ -786,13 +890,15 @@ void CuaUserYieldGuard::setStateChangedCallback(std::function<void()>) {}
 CuaUserYieldGuard::ScopedStopLink::ScopedStopLink(CuaUserYieldGuard*, std::stop_source*, bool) {}
 CuaUserYieldGuard::ScopedStopLink::~ScopedStopLink() = default;
 void CuaUserYieldGuard::unregisterStopLink(uint64_t) {}
-ScopedClipboardPreserver::ScopedClipboardPreserver(bool, int, std::stop_token) {}
+ScopedClipboardPreserver::ScopedClipboardPreserver(bool, int, std::stop_token, size_t) {}
 Result<void> ScopedClipboardPreserver::writePayload(std::string_view, bool) {
   return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required");
 }
 void ScopedClipboardPreserver::markPasted() {}
 ScopedClipboardPreserver::~ScopedClipboardPreserver() = default;
 void notifyCuaAgentSystemInput() noexcept {}
+uint32_t lastCuaAgentSystemInputTick() noexcept { return 0; }
+int64_t lastCuaAgentSystemInputMs() noexcept { return 0; }
 bool readClipboardTextUtf8(std::string&) { return false; }
 bool writeClipboardTextUtf8(std::string_view) { return false; }
 

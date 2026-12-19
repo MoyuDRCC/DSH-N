@@ -372,7 +372,8 @@ public:
                 int64_t timeout_ms,
                 int64_t max_sub_calls,
                 size_t max_parallel,
-                size_t max_output_bytes)
+                size_t max_output_bytes,
+                std::string caller_label)
       : root_call_id_(std::move(root_call_id)),
         env_(env),
         turn_stop_(turn_stop),
@@ -382,6 +383,7 @@ public:
         max_sub_calls_(max_sub_calls),
         max_parallel_(max_parallel),
         max_output_bytes_(max_output_bytes),
+        caller_label_(std::move(caller_label)),
         session_loaded_mcp_tools_(env.loaded_mcp_tools) {}
 
   PtcSubCallOutcome invokeOne(const PtcSubCallSpec& spec) override {
@@ -439,7 +441,9 @@ public:
              std::to_string(timeout_ms_) + " ms)";
     }
     std::scoped_lock lk(abort_mu_);
-    return quota_abort_msg_;
+    if (!quota_abort_msg_.empty()) return quota_abort_msg_;
+    if (run_stop_.stop_requested()) return "ABORTED: tool call aborted";
+    return {};
   }
 
   int64_t maxSubCalls() const noexcept override { return max_sub_calls_; }
@@ -487,20 +491,35 @@ public:
 private:
   void appendBoundedLocked(std::string& dst, std::string_view chunk, bool add_newline) {
     if (chunk.empty()) return;
-    if (dst.size() >= max_output_bytes_) {
+    if (add_newline && !dst.empty() && dst.back() != '\n') {
+      if (outputBytesLocked() >= max_output_bytes_) {
+        output_truncated_ = true;
+        return;
+      }
+      dst.push_back('\n');
+    }
+    // inspect 与 print 共用同一份输出预算；目标缓冲为空而另一路非空时，合并输出还会插入一个换行分隔符
+    size_t used = outputBytesLocked();
+    const bool other_has_data = (&dst == &inspect_buf_) ? !print_buf_.empty() : !inspect_buf_.empty();
+    if (dst.empty() && other_has_data) ++used;
+    if (used >= max_output_bytes_) {
       output_truncated_ = true;
       return;
     }
-    if (add_newline && !dst.empty() && dst.back() != '\n') {
-      dst.push_back('\n');
-    }
-    const size_t remain = max_output_bytes_ > dst.size() ? (max_output_bytes_ - dst.size()) : 0;
+    const size_t remain = max_output_bytes_ - used;
     if (chunk.size() <= remain) {
       dst.append(chunk);
     } else {
       dst.append(utf::capUtf8Prefix(chunk, remain));
       output_truncated_ = true;
     }
+  }
+
+  // 当前两路缓冲合并后的总字节数（含合并时插入的换行分隔符）
+  size_t outputBytesLocked() const {
+    size_t n = inspect_buf_.size() + print_buf_.size();
+    if (!inspect_buf_.empty() && !print_buf_.empty()) ++n;
+    return n;
   }
 
   std::vector<PtcSubCallOutcome> invokeBatchInternal(const std::vector<PtcSubCallSpec>& specs) {
@@ -571,7 +590,7 @@ private:
       interaction_proxy = std::make_unique<WatchdogPausingInteractionGate>(sub_env.interaction, watchdog_);
       sub_env.interaction = interaction_proxy.get();
     }
-    auto results = executeGuardedSubCallWave(root_call_id_, admitted, sub_env, run_stop_, "run_code", wave_deadline);
+    auto results = executeGuardedSubCallWave(root_call_id_, admitted, sub_env, run_stop_, caller_label_, wave_deadline);
 
     out.reserve(results.size());
     for (size_t i = 0; i < results.size(); ++i) {
@@ -598,8 +617,8 @@ private:
       // read_image 与 computer_use(screenshot) 返回 Image 句柄，仅在脚本显式 inspect(img) 时才进入模型视觉上下文
       const bool maps_to_image =
           (item.tool_name == "read_image") ||
-          (item.tool_name == "computer_use" && tr.meta.has_value() && tr.meta->is_object() &&
-           tr.meta->value("cardType", std::string{}) == "computer_use_screenshot");
+          ((item.tool_name == "computer_use" || item.tool_name == "cua") && tr.meta.has_value() &&
+           tr.meta->is_object() && tr.meta->value("cardType", std::string{}) == "computer_use_screenshot");
       if (item.ok) {
         for (const auto& blk : tr.extra_blocks) {
           if (blk.type != llm::ContentBlock::Type::Image || blk.image_hash.empty()) continue;
@@ -608,9 +627,12 @@ private:
             info.attachment_id = blk.image_hash;
             info.media_type = blk.image_media_type.empty() ? "image/png" : blk.image_media_type;
             if (tr.meta.has_value() && tr.meta->is_object()) {
-              info.path = tr.meta->value("path", tr.meta->value("windowId", std::string{}));
+              info.path = tr.meta->value("path", std::string{});
               info.width = tr.meta->value("width", 0);
               info.height = tr.meta->value("height", 0);
+            }
+            if (info.path.empty() && env_.attachments && !blk.image_hash.empty()) {
+              info.path = dsh::utf::wideToUtf8(env_.attachments->objectPath(blk.image_hash).wstring());
             }
             item.image = std::move(info);
             break;
@@ -659,6 +681,7 @@ private:
   int64_t max_sub_calls_ = 2048;
   size_t max_parallel_ = 10;
   size_t max_output_bytes_ = 65'536;
+  std::string caller_label_ = "run_code";
 
   std::atomic<int64_t> sub_seq_{0};
   std::atomic<int64_t> dispatched_count_{0};
@@ -852,7 +875,8 @@ ToolResult PtcToolExecutor::executeRunCode(const std::string& root_call_id,
                                            const nlohmann::json& parsed_args,
                                            const BatchExecutionEnv& env,
                                            std::stop_token call_stop,
-                                           const PtcExecutorConfig& cfg) {
+                                           const PtcExecutorConfig& cfg,
+                                           std::string_view caller_label) {
   if (!env.ptc_runtime) {
     return {"CODE_RUN_UNAVAILABLE: PTC runtime is not mounted in current host", true};
   }
@@ -901,7 +925,8 @@ ToolResult PtcToolExecutor::executeRunCode(const std::string& root_call_id,
   } watchdog_guard{watchdog};
 
   PtcCallBridge bridge(root_call_id, env, call_stop, run_stop_src->get_token(), watchdog,
-                       eff_timeout, max_sub_calls, cfg.max_parallel_sub_calls, cfg.max_output_bytes);
+                       eff_timeout, max_sub_calls, cfg.max_parallel_sub_calls, cfg.max_output_bytes,
+                       std::string(caller_label));
 
   PtcProgramRequest req;
   req.session_id = env.session.session_id;
@@ -911,6 +936,7 @@ ToolResult PtcToolExecutor::executeRunCode(const std::string& root_call_id,
   if (env.tools) {
     ToolActivationContext act_ctx;
     act_ctx.preset = env.preset;
+    act_ctx.caller_tool = std::string(caller_label);
     act_ctx.delegation_depth = env.session.delegation_depth;
     act_ctx.plan_mode = env.session.plan_mode;
     act_ctx.model_supports_images = env.model_supports_images;
@@ -923,8 +949,15 @@ ToolResult PtcToolExecutor::executeRunCode(const std::string& root_call_id,
       if (auto t = env.tools->find(sc.name)) {
         std::string fjs = t->ptcFacadeBootstrapJs();
         if (!fjs.empty()) req.facade_bootstraps.emplace_back(sc.name, std::move(fjs));
+        for (auto& m : t->ptcHostModules()) {
+          if (!m.specifier.empty() && !m.source.empty()) req.host_modules.push_back(std::move(m));
+        }
       }
     }
+  }
+  // 宿主固定引导脚本（如 cua_run_code 的对象 API 初始化）同样在会话环境首次运行前安装，避免拼入用户源码
+  for (const auto& [name, js] : cfg.facade_bootstraps) {
+    if (!name.empty() && !js.empty()) req.facade_bootstraps.emplace_back(name, js);
   }
   // JS 引擎侧超时放宽为 24h 兜底，由上方 PtcWatchdogController 统一掌管含人工交互豁免的权威计时
   req.timeout_ms = std::max<int64_t>(eff_timeout, 24LL * 60LL * 60LL * 1000LL);

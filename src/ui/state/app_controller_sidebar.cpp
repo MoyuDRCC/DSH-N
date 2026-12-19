@@ -225,10 +225,7 @@ void AppController::copyTextWithToast(std::wstring_view text, std::wstring toast
 
 bool AppController::isSessionRunningLive(const std::string& session_id) const noexcept {
   if (isSessionActivelyExecuting(session_id)) return true;
-  for (const auto& r : sessions_) {
-    if (r.id == session_id) return r.running_subagents > 0;
-  }
-  return false;
+  return subagent_catalog_store_.runningCount(session_id) > 0;
 }
 
 void AppController::setSidebarFilter(std::wstring text) {
@@ -980,7 +977,6 @@ void AppController::confirmStopAndArchiveSession() {
     for (auto& r : sessions_) {
       if (r.id == sid) {
         r.running_bg = false;
-        r.running_subagents = 0;
         r.pending_interaction.clear();
         break;
       }

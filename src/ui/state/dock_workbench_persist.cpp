@@ -157,6 +157,19 @@ void DockWorkbenchState::saveSessionSurfaceToDisk(std::string_view session_id,
     return;
   }
 
+  // 子代理 session 页签复用普通 session 类型，另存资源元数据；只保留仍打开的页签。
+  nlohmann::json subagent_tabs_j = nlohmann::json::object();
+  for (const auto& [child_sid, meta] : surf.subagent_tabs) {
+    if (child_sid.empty()) continue;
+    const std::wstring cid = utf::utf8ToWide(child_sid);
+    if (!surf.model->findContentTab(L"session", cid).valid()) continue;
+    subagent_tabs_j[child_sid] = {
+        {"parentSessionId", meta.parent_session_id},
+        {"mode", meta.mode},
+    };
+  }
+  if (!subagent_tabs_j.empty()) root["subagentTabs"] = std::move(subagent_tabs_j);
+
   nlohmann::json browsers_j = nlohmann::json::object();
   nlohmann::json terminals_j = nlohmann::json::object();
   for (const auto& [_, tab] : surf.model->state().tabs) {
@@ -251,6 +264,16 @@ bool DockWorkbenchState::tryLoadSessionSurfaceFromDisk(std::string_view session_
   out_surf.expanded = root.value("expanded", false);
   out_surf.fullscreen = root.value("fullscreen", false);
 
+  if (root.contains("subagentTabs") && root["subagentTabs"].is_object()) {
+    for (const auto& [child_sid, meta_j] : root["subagentTabs"].items()) {
+      if (child_sid.empty() || !meta_j.is_object()) continue;
+      SubagentTabMeta meta;
+      meta.parent_session_id = meta_j.value("parentSessionId", std::string{});
+      meta.mode = meta_j.value("mode", std::string{});
+      if (!meta.empty()) out_surf.subagent_tabs[child_sid] = std::move(meta);
+    }
+  }
+
   if (root.contains("paneNav") && root["paneNav"].is_object()) {
     for (const auto& [k, v] : root["paneNav"].items()) {
       if (!v.is_object()) continue;
@@ -319,6 +342,10 @@ bool DockWorkbenchState::tryLoadSessionSurfaceFromDisk(std::string_view session_
   }
 
   hydrateRestoredTabs(sid, *out_surf.model);
+  for (auto it = out_surf.subagent_tabs.begin(); it != out_surf.subagent_tabs.end();) {
+    if (out_surf.model->findContentTab(L"session", utf::utf8ToWide(it->first)).valid()) ++it;
+    else it = out_surf.subagent_tabs.erase(it);
+  }
 
   // 过滤瞬态/失效标签后若停靠区为空，确保收起且退出全屏
   if (countDockedTabs(*out_surf.model) == 0) {

@@ -172,6 +172,8 @@ struct SessionJsEnv {
   JSContext* ctx = nullptr;
   std::vector<std::pair<std::string, std::string>> bindings;  // (name, kind)
   std::unordered_set<std::string> installed_facades;
+  // 当前会话可见的宿主 ES 模块；QuickJS 只从该白名单解析动态 import，不访问文件系统
+  std::unordered_map<std::string, std::string> host_modules;
   uint64_t lru_tick = 0;
   size_t last_malloc_bytes = 0;
   bool busy = false;
@@ -214,6 +216,30 @@ struct SessionJsEnv {
   }
 };
 
+// 宿主模块只按完整 specifier 精确匹配；不做路径归一化，也不允许读取任意文件
+char* normalizePtcHostModule(JSContext* ctx, const char* /*base*/, const char* module_name, void* /*opaque*/) {
+  return js_strdup(ctx, module_name ? module_name : "");
+}
+
+JSModuleDef* loadPtcHostModule(JSContext* ctx, const char* module_name, void* opaque) {
+  auto* env = static_cast<SessionJsEnv*>(opaque);
+  if (!env) {
+    JS_ThrowReferenceError(ctx, "could not load module '%s'", module_name ? module_name : "");
+    return nullptr;
+  }
+  const auto it = env->host_modules.find(module_name ? module_name : "");
+  if (it == env->host_modules.end()) {
+    JS_ThrowReferenceError(ctx, "could not load module '%s'", module_name ? module_name : "");
+    return nullptr;
+  }
+  JSValue module = JS_Eval(ctx, it->second.c_str(), it->second.size(), module_name,
+                           JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+  if (JS_IsException(module)) return nullptr;
+  auto* def = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(module));
+  JS_FreeValue(ctx, module);
+  return def;
+}
+
 std::shared_ptr<SessionJsEnv> createFreshSessionEnv(std::string& err_out) {
   auto env = std::make_shared<SessionJsEnv>();
   env->rt = JS_NewRuntime();
@@ -230,6 +256,7 @@ std::shared_ptr<SessionJsEnv> createFreshSessionEnv(std::string& err_out) {
     err_out = "Failed to create QuickJS context";
     return nullptr;
   }
+  JS_SetModuleLoaderFunc(env->rt, &normalizePtcHostModule, &loadPtcHostModule, env.get());
 
   JSValue global = JS_GetGlobalObject(env->ctx);
   JSValue host_obj = JS_NewObject(env->ctx);
@@ -396,6 +423,9 @@ public:
     }
 
     // 2) 编译 TypeScript 为 Scoped REPL JS 包装函数（不污染会话环境）
+    for (const auto& m : req.host_modules) {
+      if (!m.specifier.empty() && !m.source.empty()) env->host_modules[m.specifier] = m.source;
+    }
     const TsCompileResult compiled =
         QjsTsCompiler::instance().compilePtcScopedRepl(req.code, env->bindings);
     if (!compiled.ok) {

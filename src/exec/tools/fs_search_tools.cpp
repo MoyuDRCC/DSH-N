@@ -5,6 +5,7 @@
 #include "exec/world/local_world.h"
 #include "exec/world/observed_files.h"
 #include "exec/world/patch_applier.h"
+#include "llm/deepseek/image_normalizer.h"
 
 #include <algorithm>
 #include <cctype>
@@ -233,9 +234,10 @@ public:
   llm::ToolSchema schema() const override {
     return {
         "read_image",
-        "Read a PNG, JPEG, WebP, or GIF image file from the workspace and attach it for visual inspection.",
+        "Read a PNG/JPEG/WebP/GIF file and return the image itself. "
+        "Large images are downscaled automatically; do not install image libraries or create thumbnails to inspect an image.",
         {{"type", "object"},
-         {"properties", {{"file_path", {{"type", "string"}, {"description", "Workspace image path to inspect."}}}}},
+         {"properties", {{"file_path", {{"type", "string"}, {"description", "Path to the image file, resolved by the filesystem backend."}}}}},
          {"required", nlohmann::json::array({"file_path"})}},
     };
   }
@@ -244,8 +246,10 @@ public:
   }
   agent::ToolPresentation presentCall(const nlohmann::json& args, std::string_view ws) const override {
     auto p = agent::ITool::presentCall(args, ws);
-    p.kind = "image";
-    p.title = "读取图像";
+    p.kind = "read";
+    const std::string fp = pickPathArg(args);
+    p.title = "Read image " + fp;
+    p.file_path = fp;
     return p;
   }
   agent::ToolResult execute(const nlohmann::json& args, const agent::ToolExecutionContext& ctx) override {
@@ -255,26 +259,45 @@ public:
               "Switch to a vision-capable model before calling `read_image`.",
               true};
     }
+    if (raw_path.find_first_not_of(" \t\r\n") == std::string::npos) {
+      return {"file_path must be a non-empty string", true};
+    }
     if (!ctx.attachments) {
       return {"AttachmentStore is unavailable in current execution context", true};
+    }
+
+    // 对齐原版：显式扩展名必须是受支持的图片格式；无扩展名时交由文件签名判断
+    const size_t slash = raw_path.find_last_of("/\\");
+    const size_t dot = raw_path.find_last_of('.');
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash + 1)) {
+      std::string ext = raw_path.substr(dot);
+      for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".webp" && ext != ".gif") {
+        return {"UNSUPPORTED_IMAGE_FORMAT: the " + ext +
+                    " extension does not declare a supported image format; read_image accepts PNG/JPEG/WebP/GIF files, including extension-less files in those formats",
+                true};
+      }
     }
     const auto& w = selectWorld(ctx, world_);
     auto res_path = w->resolveWorldPath(raw_path, false);
     if (!res_path) return {res_path.error().message, true};
 
-    auto raw_bytes = w->readBinaryFile(raw_path, 20u * 1024u * 1024u);
-    if (!raw_bytes) return {raw_bytes.error().message, true};
-    if (raw_bytes.value().empty()) {
-      return {"Image file must be non-empty and <= 20 MB: " + raw_path, true};
+    auto raw_bytes = w->readBinaryFile(raw_path, 50u * 1024u * 1024u);
+    if (!raw_bytes) {
+      if (raw_bytes.error().code == "FILE_TOO_LARGE") {
+        return {"IMAGE_TOO_LARGE: image exceeds the 50 MiB per-image limit: " + raw_path, true};
+      }
+      return {raw_bytes.error().message, true};
     }
+    if (raw_bytes.value().empty()) return {"INVALID_IMAGE: Image file is empty: " + raw_path, true};
     std::vector<uint8_t> bytes(raw_bytes.value().begin(), raw_bytes.value().end());
 
-    auto info = probeImageHeader(bytes);
-    if (!info) {
-      return {"UNSUPPORTED_IMAGE_FORMAT: Only PNG, JPEG, WebP, and GIF images are supported (" + raw_path + ")", true};
+    // 读取期完整解码、准入与规范化，确保持久附件就是模型实际看到的 8-bit 图像
+    auto normalized = llm::normalizeReadImage(bytes);
+    if (!normalized) {
+      return {normalized.error().code + ": " + normalized.error().message + " (" + raw_path + ")", true};
     }
-
-    auto stored = ctx.attachments->putBytes(bytes);
+    auto stored = ctx.attachments->putBytes(normalized.value().bytes);
     if (!stored) return {"Failed to store image attachment: " + stored.error().message, true};
 
     const std::string resolved_u8 = res_path.value();
@@ -284,34 +307,56 @@ public:
     }
 
     agent::ToolResult tr;
-    tr.output = "Loaded image " + resolved_u8 + " (" + info->media_type + ", " +
-                std::to_string(info->width) + "x" + std::to_string(info->height) + ", " +
-                std::to_string(bytes.size()) + " bytes)";
+    std::string envelope = "<path>" + resolved_u8 + "</path>\n<type>image</type>\n<content>\n" +
+                           normalized.value().media_type + " image, " +
+                           std::to_string(normalized.value().width) + "x" +
+                           std::to_string(normalized.value().height) + " px, " +
+                           std::to_string(normalized.value().bytes.size()) + " bytes";
+    if (normalized.value().original_width > 0 && normalized.value().original_height > 0) {
+      char xbuf[32]{};
+      char ybuf[32]{};
+      const double rx = static_cast<double>(normalized.value().original_width) / normalized.value().width;
+      const double ry = static_cast<double>(normalized.value().original_height) / normalized.value().height;
+      std::snprintf(xbuf, sizeof(xbuf), "%.2f", rx);
+      std::snprintf(ybuf, sizeof(ybuf), "%.2f", ry);
+      envelope += " (downscaled from " + std::to_string(normalized.value().original_width) + "x" +
+                  std::to_string(normalized.value().original_height) + " px; ";
+      if (std::string(xbuf) == std::string(ybuf)) envelope += "multiply coordinates by " + std::string(xbuf);
+      else envelope += "multiply x coordinates by " + std::string(xbuf) + " and y coordinates by " + std::string(ybuf);
+      envelope += " to locate features in the original file)";
+    }
+    envelope += "\n</content>";
+    tr.output = std::move(envelope);
     const std::string canonical_id = compat::canonicalAttachmentId(stored.value());
     llm::ContentBlock img_blk;
     img_blk.type = llm::ContentBlock::Type::Image;
     img_blk.image_hash = canonical_id;
-    img_blk.image_media_type = info->media_type;
-    img_blk.image_width = info->width;
-    img_blk.image_height = info->height;
-    img_blk.file_bytes = static_cast<int64_t>(bytes.size());
-    tr.extra_blocks.push_back(std::move(img_blk));
+    img_blk.image_media_type = normalized.value().media_type;
+    img_blk.image_width = normalized.value().width;
+    img_blk.image_height = normalized.value().height;
+    img_blk.file_bytes = static_cast<int64_t>(normalized.value().bytes.size());
+    img_blk.file_name = utf::wideToUtf8(std::filesystem::path(utf::utf8ToWide(resolved_u8)).filename().wstring());
+    img_blk.image_original_width = normalized.value().original_width;
+    img_blk.image_original_height = normalized.value().original_height;
+    tr.extra_blocks.push_back(img_blk);
     tr.meta = nlohmann::json{
         {"cardType", "image"},
         {"path", resolved_u8},
         {"attachmentId", canonical_id},
-        {"mediaType", info->media_type},
-        {"width", info->width},
-        {"height", info->height},
-        {"bytes", bytes.size()},
+        {"mediaType", normalized.value().media_type},
+        {"width", normalized.value().width},
+        {"height", normalized.value().height},
+        {"bytes", normalized.value().bytes.size()},
+        {"originalWidth", normalized.value().original_width},
+        {"originalHeight", normalized.value().original_height},
     };
     if (ctx.for_program) {
       tr.program_value = nlohmann::json{
           {"path", resolved_u8},
-          {"width", info->width},
-          {"height", info->height},
-          {"bytes", bytes.size()},
-          {"media_type", info->media_type},
+          {"width", normalized.value().width},
+          {"height", normalized.value().height},
+          {"bytes", normalized.value().bytes.size()},
+          {"media_type", normalized.value().media_type},
           {"hash", stored.value()},
       };
     }

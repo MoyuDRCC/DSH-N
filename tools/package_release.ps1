@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   构建并打包 DSH-N Windows 64 位发行版：
   - 带图形安装向导的 NSIS 安装包：dist/DSH-N-Setup-<ver>-win64.exe
@@ -168,21 +168,20 @@ function Find-MakeNsis {
 
 if (-not $SkipBuild) {
   $vcvars = Find-VcVars "vcvars64.bat"
-  Write-Host "[1/5] 使用 MSVC 构建 dsh_desktop、dsh_cua_agent 与 dsh_cli..."
-  & cmd.exe /c "call `"$vcvars`" >nul && cmake --build `"$BuildDir`" --target dsh_desktop dsh_cua_agent dsh_cli -j 8"
+  Write-Host "[1/5] 使用 MSVC 构建 dsh_desktop 与 dsh_cli..."
+  & cmd.exe /c "call `"$vcvars`" >nul && cmake --build `"$BuildDir`" --target dsh_desktop dsh_cli -j 8"
   if ($LASTEXITCODE -ne 0) { throw "CMake 构建失败 (exit=$LASTEXITCODE)" }
 } else {
   Write-Host "[1/5] 跳过构建，使用现有编译产物..."
 }
 
 $AppExe = Join-Path $BuildDir "src\app_desktop\dsh_desktop.exe"
-$AgentExe = Join-Path $BuildDir "src\app_desktop\dsh_cua_agent.exe"
 $CliExe = Join-Path $BuildDir "src\app_cli\dsh_cli.exe"
 $TrayIco = Join-Path $RepoRoot "res\icons\dsh-native-tray.ico"
 $AppIco = Join-Path $RepoRoot "res\icons\dsh-native.ico"
 $NsiScript = Join-Path $RepoRoot "tools\installer\dsh_setup.nsi"
 
-foreach ($req in @($AppExe, $AgentExe, $CliExe, $TrayIco, $AppIco)) {
+ foreach ($req in @($AppExe, $CliExe, $TrayIco, $AppIco)) {
   if (-not (Test-Path $req)) { throw "缺少打包必需文件: $req" }
 }
 
@@ -193,7 +192,6 @@ if (Test-Path $SetupPath) { Remove-Item $SetupPath -Force }
 New-Item -ItemType Directory -Path (Join-Path $StageDir "icons") -Force | Out-Null
 
 Copy-Item $AppExe -Destination (Join-Path $StageDir "dsh_desktop.exe")
-Copy-Item $AgentExe -Destination (Join-Path $StageDir "dsh_cua_agent.exe")
 Copy-Item $CliExe -Destination (Join-Path $StageDir "dsh_cli.exe")
 Copy-Item $TrayIco -Destination (Join-Path $StageDir "icons\dsh-native-tray.ico")
 Write-Utf8NoBom (Join-Path $StageDir "dsh.cmd") "@echo off`r`n`"%~dp0dsh_cli.exe`" %*`r`n"
@@ -204,7 +202,6 @@ DeepSeek Harness Native (DSH-N) $Version — Windows x64
 
 文件清单：
 - dsh_desktop.exe        主桌面端程序（原生 C++20，零 Electron/Node 依赖）
-- dsh_cua_agent.exe      Computer Use 隔离沙盒/远程 Windows 桌面代理
 - dsh_cli.exe / dsh.cmd  无头 CLI、SDK/ACP 服务与原生插件打包工具
 - icons\                 系统托盘多 DPI 图标资源
 
@@ -212,14 +209,13 @@ DeepSeek Harness Native (DSH-N) $Version — Windows x64
 1. 直接启动 dsh_desktop.exe；用户数据默认保存在 %USERPROFILE%\.dsh\。
 2. 可在「设置 -> 通用 -> 命令行工具 (dsh)」一键将 dsh 命令安装到用户 PATH，或在终端直接运行 dsh.cmd。
 3. Computer Use 默认采用本机防抢占模式（UI Automation 优先 + 物理键鼠自动礼让暂停 + 置顶悬浮监控窗）。
-4. 如需在隔离桌面运行，可在「插件 -> Computer Use」手动开启隔离沙盒（支持 Windows Sandbox 或将 dsh_cua_agent.exe 拷贝至 Hyper-V VM / 远程 Windows 中按页面配对命令运行）。
-5. 若发生异常崩溃，诊断转储会自动保存至 %USERPROFILE%\.dsh\crashes\（最多保留 5 份）。
+4. 若发生异常崩溃，诊断转储会自动保存至 %USERPROFILE%\.dsh\crashes\（最多保留 5 份）。
 "@
 Write-Utf8NoBom (Join-Path $StageDir "README.txt") $readme
 
 # 生成无 BOM UTF-8 SHA-256 校验清单（兼容 sha256sum -c）
 $hashLines = @()
-foreach ($rel in @("dsh_desktop.exe", "dsh_cua_agent.exe", "dsh_cli.exe", "dsh.cmd", "icons\dsh-native-tray.ico", "README.txt")) {
+ foreach ($rel in @("dsh_desktop.exe", "dsh_cli.exe", "dsh.cmd", "icons\dsh-native-tray.ico", "README.txt")) {
   $fp = Join-Path $StageDir $rel
   $h = (Get-FileHash -Path $fp -Algorithm SHA256).Hash.ToLowerInvariant()
   $hashLines += "$h  $($rel -replace '\\','/')"
@@ -228,10 +224,6 @@ Write-Utf8NoBom (Join-Path $StageDir "SHA256SUMS.txt") (($hashLines -join "`n") 
 
 if (-not $SkipSmoke) {
   Write-Host "[3/5] 校验打包产物可执行性与烟雾启动..."
-  $agentVer = & (Join-Path $StageDir "dsh_cua_agent.exe") --version
-  if ($LASTEXITCODE -ne 0) { throw "dsh_cua_agent.exe --version 校验失败 (exit=$LASTEXITCODE)" }
-  Write-Host "  agent: $agentVer"
-
   $null = & (Join-Path $StageDir "dsh_cli.exe") --help
   if ($LASTEXITCODE -ne 0) { throw "dsh_cli.exe --help 校验失败 (exit=$LASTEXITCODE)" }
   Write-Host "  cli  : dsh_cli.exe --help OK"
@@ -346,14 +338,12 @@ if ($Targets.Count -gt 0) {
 }
 
 $appSizeMb = [math]::Round((Get-Item (Join-Path $StageDir "dsh_desktop.exe")).Length / 1MB, 2)
-$agentSizeKb = [math]::Round((Get-Item (Join-Path $StageDir "dsh_cua_agent.exe")).Length / 1KB, 1)
 $cliSizeMb = [math]::Round((Get-Item (Join-Path $StageDir "dsh_cli.exe")).Length / 1MB, 2)
 Write-Host ""
 Write-Host "打包完成:"
 Write-Host "  版本 / 渠道 : $Version ($Channel)"
 Write-Host "  主程序     : dsh_desktop.exe ($appSizeMb MB)"
 Write-Host "  命令行工具 : dsh_cli.exe ($cliSizeMb MB)"
-Write-Host "  隔离代理   : dsh_cua_agent.exe ($agentSizeKb KB)"
 if ($builtSetup) {
   $setupSizeMb = [math]::Round((Get-Item $SetupPath).Length / 1MB, 2)
   Write-Host "  安装向导包 : $SetupPath ($setupSizeMb MB)"

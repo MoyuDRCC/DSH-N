@@ -26,6 +26,7 @@
 namespace dsh::agent {
 
 class IExecutionWorld;
+struct BatchExecutionEnv;
 
 // 工具作用域与动态可见性判定上下文
 struct ToolActivationContext {
@@ -38,6 +39,7 @@ struct ToolActivationContext {
   std::string session_id;
   std::unordered_set<std::string> loaded_mcp_tools;
   bool plan_entered = false;        // 当前会话是否曾进入过 Plan 模式（供 exit_plan_mode 渐进披露）
+  std::string caller_tool;          // 受控子调用来源（run_code / cua_run_code），用于内部工具可见性
 };
 
 // 工具调用自描述 UI 卡片摘要（解耦投影器对具体工具名的硬编码）
@@ -86,6 +88,8 @@ struct ToolExecutionContext {
   std::shared_ptr<IExecutionWorld> world;
   std::shared_ptr<compat::AttachmentStore> attachments;
   IUserInteractionGate* interaction = nullptr;
+  // 当前工具调用所属批次环境；仅在一次 execute 内有效（cua_run_code 独立程序宿主复用 PTC 管线）
+  BatchExecutionEnv* batch_env = nullptr;
   std::function<void(std::string_view event_type, nlohmann::json data)> emit_session_event;
   // 受控子工具调用通道：复用完整预检瀑布、沙箱/计划模式与人工审批门禁（透传单任务取消令牌）
   std::function<ToolResult(std::string_view sub_id,
@@ -112,6 +116,8 @@ public:
   // 可选的 PTC 面向对象门面：非空时在 run_code 主 SDK 中替代平铺 tools.<name> 声明，并在会话首次运行前注入 JS 门面
   virtual std::string ptcFacadeDts() const { return {}; }
   virtual std::string ptcFacadeBootstrapJs() const { return {}; }
+  // 该工具提供的只读 PTC 宿主模块（动态 import 可解析）；默认无模块
+  virtual std::vector<PtcHostModule> ptcHostModules() const { return {}; }
 
   // 变更性与并发安全性：只读工具默认支持同波次并发执行，支持基于调用参数动态覆盖
   virtual bool isMutating() const noexcept { return false; }
@@ -119,6 +125,8 @@ public:
   // 声明工具内部是否会重入 AgentLoop / executeToolBatch，避免占用固定叶子工作池引发池饥饿死锁
   virtual bool spawnsNestedTurn() const noexcept { return false; }
   virtual int64_t defaultTimeoutMs() const noexcept { return 0; }
+  // 工具自带受控计时（如 cua_run_code 的交互可暂停看门狗），外层不再另装看门狗
+  virtual bool managesOwnTimeout() const noexcept { return false; }
   // 按激活上下文（如 minimal 持久终端模式）返回精准外层看门狗超时，默认复用 defaultTimeoutMs()
   virtual int64_t defaultTimeoutMs(const ToolActivationContext& /*ctx*/) const noexcept { return defaultTimeoutMs(); }
   // 显式参数 timeout_ms 允许的最大上限（外层看门狗按此上限裁剪，默认 600s）
@@ -127,6 +135,8 @@ public:
   // 作用域可见性与按需拼装的工具使用规范提示词
   virtual bool isEnabled(const ToolActivationContext& /*ctx*/) const noexcept { return true; }
   virtual std::string promptGuidance() const { return {}; }
+  // 仅 PTC 模式下追加的初始化指导（如 raw CUA 的 bridge 导入）
+  virtual std::string ptcPromptGuidance() const { return {}; }
   virtual ToolPresentation presentCall(const nlohmann::json& args, std::string_view workspace_root) const;
 
   virtual ToolResult execute(const nlohmann::json& args, const ToolExecutionContext& ctx) = 0;

@@ -27,6 +27,10 @@ int64_t steadyNowMs() noexcept {
       .count();
 }
 
+#ifdef _WIN32
+constexpr UINT kCuaWatchTimerSyncMessage = WM_APP + 0x41;
+#endif
+
 }  // namespace
 
 CuaInputGapOutcome waitForUserInputGap(const CuaInputGapPolicy& policy,
@@ -92,6 +96,7 @@ struct CuaWindowActivityWatcher::Impl {
     uintptr_t hwnd_val = 0;
     int64_t expires_at_ms = 0;
     bool was_foreground = false;
+    uint32_t last_input_tick = 0;
   };
 
   mutable std::mutex lifecycle_mu;
@@ -109,6 +114,8 @@ struct CuaWindowActivityWatcher::Impl {
   DWORD hook_tid = 0;
   bool thread_running = false;
   bool thread_ready = false;
+  // 50ms 输入轮询计时器仅由监听线程创建/销毁，无观察窗口时保持不存在（零轮询开销）
+  UINT_PTR input_timer = 0;
 
   void appendNoticeLocked(const WatchEntry& w, std::string_view source) {
     auto& list = pending_notices[w.session_id];
@@ -122,6 +129,51 @@ struct CuaWindowActivityWatcher::Impl {
     watches.erase(std::remove_if(watches.begin(), watches.end(),
                                  [now_ms](const WatchEntry& e) { return e.expires_at_ms <= now_ms; }),
                   watches.end());
+  }
+
+  // 轮询系统最后输入时间：观察窗口处于前台时，外部键鼠输入记为 external-input 活动
+  // 返回是否仍有观察窗口（false 表示可停用计时器进入休眠）
+  bool pollInputActivity() {
+    LASTINPUTINFO lii{};
+    lii.cbSize = sizeof(lii);
+    const bool have_lii = GetLastInputInfo(&lii) != FALSE;
+    HWND fg = GetForegroundWindow();
+    const int64_t now_ms = steadyNowMs();
+    const uint32_t agent_tick = lastCuaAgentSystemInputTick();
+    const int64_t agent_ms = lastCuaAgentSystemInputMs();
+    const bool matches_agent =
+        have_lii && agent_ms > 0 &&
+        (lii.dwTime == agent_tick ||
+         ((now_ms - agent_ms) <= 45 && static_cast<uint32_t>(lii.dwTime - agent_tick) <= 45u));
+    std::scoped_lock lk(mu);
+    pruneExpiredLocked(now_ms);
+    if (watches.empty()) return false;
+    if (!have_lii) return true;
+    for (auto& w : watches) {
+      if (w.last_input_tick == lii.dwTime) continue;
+      // 本进程 CUA 自己 SendInput 触发的节拍不算外部输入
+      if (!matches_agent && fg && w.hwnd_val == reinterpret_cast<uintptr_t>(fg)) {
+        appendNoticeLocked(w, "external-input");
+      }
+      w.last_input_tick = lii.dwTime;
+    }
+    return true;
+  }
+
+  void syncPollTimer() {
+    std::scoped_lock lk(mu);
+    const bool need = !shut_down && !watches.empty();
+    if (need && input_timer == 0) {
+      input_timer = SetTimer(nullptr, 0, 50, nullptr);
+    } else if (!need && input_timer != 0) {
+      KillTimer(nullptr, input_timer);
+      input_timer = 0;
+    }
+  }
+
+  // 在持有 mu 时通知监听线程按 watches 状态启停轮询计时器
+  void postTimerSync() noexcept {
+    if (hook_tid != 0) PostThreadMessageW(hook_tid, kCuaWatchTimerSyncMessage, 0, 0);
   }
 
   void handleWinEvent(DWORD event_id, HWND hwnd, LONG id_object, LONG id_child) {
@@ -208,10 +260,25 @@ struct CuaWindowActivityWatcher::Impl {
 
       MSG msg{};
       while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == kCuaWatchTimerSyncMessage) {
+          syncPollTimer();
+          continue;
+        }
+        if (msg.message == WM_TIMER && msg.hwnd == nullptr) {
+          if (!pollInputActivity() && input_timer != 0) {
+            KillTimer(nullptr, input_timer);
+            input_timer = 0;
+          }
+          continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
       }
 
+      if (input_timer) {
+        KillTimer(nullptr, input_timer);
+        input_timer = 0;
+      }
       if (h_des) UnhookWinEvent(h_des);
       if (h_fg) UnhookWinEvent(h_fg);
       t_active = nullptr;
@@ -256,8 +323,12 @@ void CuaWindowActivityWatcher::observeWindow(std::string_view session_id,
   const int64_t exp_ms = now_ms + std::clamp(duration_ms, 1000, 120'000);
 #ifdef _WIN32
   const bool fg = (GetForegroundWindow() == reinterpret_cast<HWND>(hwnd_val));
+  LASTINPUTINFO lii{};
+  lii.cbSize = sizeof(lii);
+  const uint32_t input_tick = GetLastInputInfo(&lii) ? lii.dwTime : 0;
 #else
   const bool fg = false;
+  const uint32_t input_tick = 0;
 #endif
 #ifdef _WIN32
   impl_->ensureStarted();
@@ -273,11 +344,18 @@ void CuaWindowActivityWatcher::observeWindow(std::string_view session_id,
       w.window_id = std::string(window_id);
       w.expires_at_ms = exp_ms;
       w.was_foreground = fg;
+      w.last_input_tick = input_tick;
+#ifdef _WIN32
+      impl_->postTimerSync();
+#endif
       return;
     }
   }
   impl_->watches.push_back(
-      {std::string(session_id), std::string(app_handle), std::string(window_id), hwnd_val, exp_ms, fg});
+      {std::string(session_id), std::string(app_handle), std::string(window_id), hwnd_val, exp_ms, fg, input_tick});
+#ifdef _WIN32
+  impl_->postTimerSync();
+#endif
 }
 
 std::vector<CuaWindowActivityNotice> CuaWindowActivityWatcher::takeNotices(std::string_view session_id) {
@@ -299,6 +377,9 @@ void CuaWindowActivityWatcher::clearSession(std::string_view session_id) {
   if (session_id.empty()) {
     impl_->watches.clear();
     impl_->pending_notices.clear();
+#ifdef _WIN32
+    impl_->postTimerSync();
+#endif
     return;
   }
   impl_->watches.erase(std::remove_if(impl_->watches.begin(), impl_->watches.end(),
@@ -307,6 +388,9 @@ void CuaWindowActivityWatcher::clearSession(std::string_view session_id) {
                                       }),
                        impl_->watches.end());
   impl_->pending_notices.erase(std::string(session_id));
+#ifdef _WIN32
+  impl_->postTimerSync();
+#endif
 }
 
 void CuaWindowActivityWatcher::shutdown() {

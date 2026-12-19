@@ -28,6 +28,7 @@ constexpr int kInitialLongEdgeDip = 360;   // 对齐原版初始长边 360 DIP
 constexpr int kMinLongEdgeDip = 240;       // 缩放下限长边 240 DIP
 constexpr int kMaxLongEdgeDip = 720;       // 缩放上限长边 720 DIP（同时 <= 屏幕短边 60%）
 constexpr int kCaptureMaxEdgePx = 720;
+constexpr int64_t kPreviewIdleTimeoutMs = 60'000;
 
 int64_t epochNowMs() noexcept {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -59,8 +60,15 @@ int maxLongEdgeForMonitor(HWND hwnd) noexcept {
   const RECT work = monitorWorkAreaForWindow(hwnd);
   const int mw = std::max<int>(400, work.right - work.left);
   const int mh = std::max<int>(400, work.bottom - work.top);
-  const int cap_60 = static_cast<int>(std::lround(static_cast<double>(std::min(mw, mh)) * 0.60));
-  return std::clamp(cap_60, scaleDipToPx(hwnd, kMinLongEdgeDip), scaleDipToPx(hwnd, kMaxLongEdgeDip));
+  const int min_dim = std::min(mw, mh);
+  int cap = static_cast<int>(std::lround(static_cast<double>(min_dim) * 0.60));
+  // 竖屏/窄屏上留出两侧 20px 边距后，窗口长边不能超过半区，否则避让左右移动仍会覆盖点击点
+  if (mw < mh) {
+    const int margin = scaleDipToPx(hwnd, 20);
+    cap = std::min(cap, std::max(120, (mw - 2 * margin) / 2));
+  }
+  const int min_edge = std::min(scaleDipToPx(hwnd, kMinLongEdgeDip), cap);
+  return std::clamp(cap, min_edge, scaleDipToPx(hwnd, kMaxLongEdgeDip));
 }
 
 #endif
@@ -116,6 +124,11 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
     // 后台 15fps 采集线程与 UI 线程共享帧缓冲、虚拟指针快照及弱引用投递令牌
     std::mutex frame_mu;
     bool closed = false;
+    bool capture_failed = false;       // WGC 与 GDI 均失败后停采，UI 显示错误与 Retry
+    uint64_t capture_epoch = 0;        // 每次 Retry 递增，丢弃重试前仍在途的采集结果
+    bool retry_extended = false;       // Retry 的本地空闲时限，服务端给出新时限后让位
+    bool retry_timer_pending = false;  // Retry 后首帧成功时，从画面就绪重新计时
+    int64_t service_expires_at_ms = 0; // 最近一次由 CUA 服务同步来的到期时间
     el::WindowPostToken post_token{};
     int64_t last_active_ms = 0;
     int64_t expires_at_ms = 0;
@@ -137,6 +150,15 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
   el::App* app = nullptr;
   std::mutex slots_mu;
   std::vector<std::shared_ptr<CastSlot>> slots;
+
+  struct AvoidTarget {
+    uintptr_t id = 0;
+    el::WindowPostToken token{};
+  };
+  // 自动投屏窗避让：UI 线程报告当前矩形，CUA 后端命中任一行时按 id 回调 UI 挪窗
+  std::weak_ptr<plugin::CuaAccessService> avoid_svc;
+  std::mutex avoid_targets_mu;
+  std::vector<AvoidTarget> avoid_targets;
 
   // 常驻按需休眠的采集线程：无活跃槽位时 0% CPU 挂起，交互关窗绝不在 UI 线程同步 join() 阻塞
   std::mutex worker_mu;
@@ -163,6 +185,172 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
     worker_cv.notify_all();
   }
 
+  static uintptr_t previewId(el::Window* win) noexcept {
+#ifdef _WIN32
+    auto* hwnd = win ? static_cast<HWND>(win->nativeHandle()) : nullptr;
+    return reinterpret_cast<uintptr_t>(hwnd);
+#else
+    (void)win;
+    return 0;
+#endif
+  }
+
+  // 把当前全部可见自动投屏窗的屏幕矩形合并成一次快照交给 CUA 后端；移动/缩放/关闭均走此入口
+  void reportAvoidBounds() {
+    auto svc = avoid_svc.lock();
+    if (!svc) return;
+    std::vector<plugin::CuaPreviewAvoidRect> rects;
+    std::vector<AvoidTarget> targets;
+    std::vector<std::shared_ptr<CastSlot>> snapshot;
+    {
+      std::scoped_lock lk(slots_mu);
+      snapshot = slots;
+    }
+    for (const auto& slot : snapshot) {
+      if (!slot || slot->closed || !slot->win) continue;
+#ifdef _WIN32
+      HWND hwnd = reinterpret_cast<HWND>(previewId(slot->win));
+      RECT rc{};
+      if (!hwnd || !IsWindowVisible(hwnd) || !GetWindowRect(hwnd, &rc) ||
+          rc.right <= rc.left || rc.bottom <= rc.top) {
+        continue;
+      }
+      const uintptr_t id = reinterpret_cast<uintptr_t>(hwnd);
+      rects.push_back({id, rc.left, rc.top, rc.right, rc.bottom});
+      el::WindowPostToken token{};
+      {
+        std::scoped_lock fk(slot->frame_mu);
+        token = slot->post_token;
+      }
+      if (token.valid()) targets.push_back({id, token});
+#endif
+    }
+    {
+      std::scoped_lock lk(avoid_targets_mu);
+      avoid_targets = std::move(targets);
+    }
+    svc->updateCastPreviewBounds(rects);
+  }
+
+  // 通过窗口投递令牌回到 UI 线程再移动；UI 销毁后 weak_from_this 自动失效
+  void bindAvoidService(const std::shared_ptr<plugin::CuaAccessService>& svc) {
+    if (!svc) return;
+    auto previous = avoid_svc.lock();
+    if (previous == svc) return;
+    if (previous) {
+      previous->setCastPreviewNudgeCallback(nullptr);
+      previous->updateCastPreviewBounds({});
+    }
+    avoid_svc = svc;
+    std::weak_ptr<Impl> weak_self = weak_from_this();
+    svc->setCastPreviewNudgeCallback([weak_self](const std::vector<uintptr_t>& hit_ids, int target_x, int target_y) {
+      auto self = weak_self.lock();
+      if (!self) return;
+      std::vector<AvoidTarget> hit_targets;
+      {
+        std::scoped_lock lk(self->avoid_targets_mu);
+        for (const auto& target : self->avoid_targets) {
+          if (std::find(hit_ids.begin(), hit_ids.end(), target.id) != hit_ids.end()) hit_targets.push_back(target);
+        }
+      }
+      for (const auto& target : hit_targets) {
+        el::postToWindow(target.token, [weak_self, id = target.id, target_x, target_y]() {
+          if (auto owner = weak_self.lock()) owner->nudgeSlotByOwner(id, target_x, target_y);
+        }, el::PostScope::Recompose);
+      }
+    });
+  }
+
+  void unbindAvoidService() {
+    if (auto svc = avoid_svc.lock()) {
+      svc->setCastPreviewNudgeCallback(nullptr);
+      svc->updateCastPreviewBounds({});
+    }
+    avoid_svc.reset();
+    {
+      std::scoped_lock lk(avoid_targets_mu);
+      avoid_targets.clear();
+    }
+  }
+
+  // 系统鼠标将落入自动投屏窗时，把命中窗移到所在显示器的另一侧；保留当前纵向位置
+  void nudgeSlotByOwner(uintptr_t id, int target_x, int target_y) {
+#ifdef _WIN32
+    std::shared_ptr<CastSlot> target;
+    {
+      std::scoped_lock lk(slots_mu);
+      for (const auto& slot : slots) {
+        if (!slot->closed && slot->win && previewId(slot->win) == id) {
+          target = slot;
+          break;
+        }
+      }
+    }
+    if (!target || target->closed || !target->win) return;
+    HWND hwnd = reinterpret_cast<HWND>(previewId(target->win));
+    RECT wr{}, work{};
+    if (!hwnd || !GetWindowRect(hwnd, &wr)) return;
+    work = monitorWorkAreaForWindow(hwnd);
+    const bool on_left = (wr.left + wr.right) < (work.left + work.right);
+    const int w = wr.right - wr.left;
+    const int h = wr.bottom - wr.top;
+    const int margin = scaleDipToPx(hwnd, 20);
+    auto fitX = [&](int x) { return std::max<int>(work.left + margin, std::min<int>(x, work.right - w - margin)); };
+    auto fitY = [&](int y) { return std::max<int>(work.top + margin, std::min<int>(y, work.bottom - h - margin)); };
+    POINT pt{};
+    const bool have_pt = GetCursorPos(&pt) != 0;
+    auto covers = [&](int x, int y, int px, int py) {
+      return px >= x && px < x + w && py >= y && py < y + h;
+    };
+    auto overlaps = [&](int x, int y) {
+      return covers(x, y, target_x, target_y) || (have_pt && covers(x, y, pt.x, pt.y));
+    };
+    const int left_x = fitX(work.left + margin);
+    const int right_x = fitX(work.right - w - margin);
+    std::vector<std::pair<int, int>> candidates;
+    if (on_left) {
+      candidates.emplace_back(right_x, fitY(wr.top));
+      candidates.emplace_back(left_x, fitY(wr.top));
+    } else {
+      candidates.emplace_back(left_x, fitY(wr.top));
+      candidates.emplace_back(right_x, fitY(wr.top));
+    }
+    candidates.emplace_back(fitX(wr.left), fitY(work.top + margin));
+    candidates.emplace_back(fitX(wr.left), fitY(work.bottom - h - margin));
+    int x = candidates.front().first;
+    int y = candidates.front().second;
+    bool found = false;
+    for (const auto& c : candidates) {
+      if (!overlaps(c.first, c.second)) {
+        x = c.first;
+        y = c.second;
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      // 极端布局下所有候选都覆盖旧光标：优先保证不覆盖本次真实目标点
+      for (const auto& c : candidates) {
+        if (!covers(c.first, c.second, target_x, target_y)) {
+          x = c.first;
+          y = c.second;
+          break;
+        }
+      }
+    }
+    target->dragging = false;
+    target->resizing = false;
+    target->rebounding = false;
+    ++target->rb_gen;
+    SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE);
+    reportAvoidBounds();
+#else
+    (void)id;
+    (void)target_x;
+    (void)target_y;
+#endif
+  }
+
   void shutdownWorker() {
     std::thread joining;
     {
@@ -177,6 +365,46 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
     }
     worker_cv.notify_all();
     if (joining.joinable()) joining.join();
+  }
+
+  // 仅重建命中的自动投屏窗：释放该窗流、清空本槽缓存与失败态，并重新开始空闲计时
+  void retrySlot(const std::shared_ptr<CastSlot>& slot) {
+    if (!slot || slot->closed || !slot->win) return;
+    std::weak_ptr<plugin::CuaAccessService> svc_weak;
+    el::WindowPostToken notify_tok{};
+    const int64_t now_ms = epochNowMs();
+    {
+      std::scoped_lock fk(slot->frame_mu);
+      if (slot->closed) return;
+      svc_weak = slot->bound_svc;
+      ++slot->capture_epoch;
+      slot->capture_failed = false;
+      slot->retry_extended = true;
+      slot->retry_timer_pending = true;
+      slot->expires_at_ms = now_ms + kPreviewIdleTimeoutMs;
+      slot->last_hash = 0;
+      slot->frame_seq = 0;
+      slot->frame_w = 0;
+      slot->frame_h = 0;
+      slot->rgba_pixels.clear();
+      slot->pointer_snap = {};
+      slot->pointer_snap_steady_ms = 0;
+      slot->last_pointer_visible = false;
+      slot->last_pointer_clicking = false;
+      slot->last_pointer_nx = -1.0;
+      slot->last_pointer_ny = -1.0;
+      notify_tok = slot->post_token;
+    }
+    if (auto svc = svc_weak.lock()) svc->releaseLocalCastStream(slot->target_hwnd);
+    if (slot->img_handle.valid()) {
+      if (el::currentWindow() == slot->win) {
+        if (auto* store = el::imagesOrNull()) store->release(slot->img_handle);
+      }
+      slot->img_handle = {};
+    }
+    slot->uploaded_seq = 0;
+    wakeWorker(true);
+    if (notify_tok.valid()) el::postToWindow(notify_tok, []() {}, el::PostScope::Recompose);
   }
 
   void captureLoop() {
@@ -211,6 +439,8 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
         el::WindowPostToken tok{};
         uint64_t prev_hash = 0;
         uint64_t prev_seq = 0;
+        bool failed = false;
+        uint64_t capture_epoch = 0;
         std::weak_ptr<plugin::CuaAccessService> svc_weak;
         {
           std::scoped_lock fk(slot->frame_mu);
@@ -219,6 +449,8 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
           tok = slot->post_token;
           prev_hash = slot->last_hash;
           prev_seq = slot->frame_seq;
+          failed = slot->capture_failed;
+          capture_epoch = slot->capture_epoch;
           svc_weak = slot->bound_svc;
         }
         HWND target = reinterpret_cast<HWND>(slot->target_hwnd);
@@ -232,10 +464,16 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
           if (tok.valid()) {
             std::weak_ptr<Impl> weak_self = weak_from_this();
             std::weak_ptr<CastSlot> ws = slot;
-            el::postToWindow(tok, [weak_self, ws]() {
+            el::postToWindow(tok, [weak_self, ws, capture_epoch, exp_ms, expired]() {
               auto self = weak_self.lock();
               auto s = ws.lock();
               if (!self || !s) return;
+              {
+                std::scoped_lock fk(s->frame_mu);
+                // Retry 会递增 epoch 并重置期限；旧投递不得关闭已经重试或续期的窗口
+                if (s->closed || s->capture_epoch != capture_epoch || s->expires_at_ms != exp_ms) return;
+                if (expired && (s->expires_at_ms <= 0 || epochNowMs() <= s->expires_at_ms)) return;
+              }
               bool empty = false;
               {
                 std::scoped_lock lk(self->slots_mu);
@@ -248,6 +486,8 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
           }
           continue;
         }
+        // 失败后等待该槽的 Retry；其他投屏窗继续正常采集
+        if (failed) continue;
 
         // 优先走独立 WGC 零 Shader GPU 硬件流式采集，首帧未就绪或像素为空时无缝回退 GDI 捕获
         bool captured_ok = false;
@@ -273,19 +513,29 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
           // 目标窗口最小化或暂时不可捕获时清除活跃指针/涟漪快照；若期间槽位已关闭则立即释放刚刚新建的 WGC 流
           el::WindowPostToken notify_tok{};
           bool closed_mid_grab = false;
+          bool retry_superseded = false;
           {
             std::scoped_lock fk(slot->frame_mu);
             if (slot->closed) {
               closed_mid_grab = true;
-            } else if (slot->pointer_snap.visible) {
-              slot->pointer_snap.visible = false;
-              slot->pointer_snap.click_age_ms = -1;
-              slot->last_pointer_visible = false;
-              slot->last_pointer_clicking = false;
+            } else if (slot->capture_epoch != capture_epoch) {
+              // 重试已在本轮采集途中发生：旧结果作废，由新一轮按正常路径继续
+              retry_superseded = true;
+            } else {
+              // 双路均失败才进入失败态；此后停采，直到用户点 Retry
+              slot->capture_failed = true;
+              // 本次 Retry 未产出首帧，待下一次 Retry 再重新计时
+              slot->retry_timer_pending = false;
               notify_tok = slot->post_token;
+              if (slot->pointer_snap.visible) {
+                slot->pointer_snap.visible = false;
+                slot->pointer_snap.click_age_ms = -1;
+                slot->last_pointer_visible = false;
+                slot->last_pointer_clicking = false;
+              }
             }
           }
-          if (closed_mid_grab) {
+          if (closed_mid_grab || retry_superseded) {
             if (attempted_wgc) {
               if (auto svc = svc_weak.lock()) svc->releaseLocalCastStream(slot->target_hwnd);
             }
@@ -304,11 +554,21 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
 
         el::WindowPostToken redraw_tok{};
         bool slot_closed_mid_grab = false;
+        bool retry_superseded = false;
         {
           std::scoped_lock fk(slot->frame_mu);
           if (slot->closed) {
             slot_closed_mid_grab = true;
+          } else if (slot->capture_epoch != capture_epoch) {
+            retry_superseded = true;
           } else {
+            // 画面恢复即退出失败态；若这是一次 Retry，则从首帧就绪时重新计算空闲时限
+            slot->capture_failed = false;
+            if (slot->retry_timer_pending) {
+              slot->expires_at_ms = now_ms + kPreviewIdleTimeoutMs;
+              slot->retry_extended = true;
+              slot->retry_timer_pending = false;
+            }
             bool need_redraw = false;
             if ((tmp.changed || slot->frame_seq == 0) && !tmp.rgba.empty()) {
               slot->last_hash = tmp.hash;
@@ -342,7 +602,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
             if (need_redraw) redraw_tok = slot->post_token;
           }
         }
-        if (slot_closed_mid_grab) {
+        if (slot_closed_mid_grab || retry_superseded) {
           if (attempted_wgc) {
             if (auto svc = svc_weak.lock()) svc->releaseLocalCastStream(slot->target_hwnd);
           }
@@ -378,6 +638,8 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
     }
     el::Window* w = slot->win;
     slot->win = nullptr;
+    // 立即从避让集合中移除，不等延迟销毁完成
+    reportAvoidBounds();
     if (slot->img_handle.valid()) {
       // 仅当当前作用域正好是该投屏窗时释放纹理，严禁误用主窗口的 ImageStore 释放跨窗句柄 ID
       if (w && el::currentWindow() == w) {
@@ -397,6 +659,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
       old.swap(slots);
     }
     for (auto& s : old) closeSlot(s);
+    reportAvoidBounds();
     wakeWorker(false);
   }
 
@@ -423,6 +686,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
     }
     if (el::isReducedMotion()) {
       SetWindowPos(hwnd, HWND_TOPMOST, tx, ty, cur_w, cur_h, SWP_NOACTIVATE | SWP_NOSIZE);
+      reportAvoidBounds();
       slot->rebounding = false;
       return;
     }
@@ -488,6 +752,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
                  static_cast<int>(std::lround(slot->rb_x)),
                  static_cast<int>(std::lround(slot->rb_y)),
                  slot->rb_w, slot->rb_h, SWP_NOACTIVATE | SWP_NOSIZE);
+    reportAvoidBounds();
     return !done;
 #else
     (void)slot;
@@ -549,6 +814,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
           const int y = std::max<int>(work.top + margin,
                                       work.bottom - ih - margin - s->slot_index * (ih + cascade_gap));
           SetWindowPos(hwnd, HWND_TOPMOST, x, y, iw, ih, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+          self->reportAvoidBounds();
         }
       }
 #endif
@@ -637,6 +903,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
             const int nl = west ? (s->resize_start_r - nw) : s->resize_start_l;
             const int nt = north ? (s->resize_start_b - nh) : s->resize_start_t;
             SetWindowPos(hwnd, nullptr, nl, nt, nw, nh, SWP_NOACTIVATE | SWP_NOZORDER);
+            self_inner->reportAvoidBounds();
             ev.stop();
             return true;
           }
@@ -707,6 +974,10 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
                 SetWindowPos(hwnd, nullptr, s->drag_start_l + (pt.x - s->drag_start_cx),
                              s->drag_start_t + (pt.y - s->drag_start_cy), 0, 0,
                              SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
+                if (auto self_inner = weak_self.lock();
+                    self_inner && !s->closed && s->win == cur_w) {
+                  self_inner->reportAvoidBounds();
+                }
                 return true;
               }
 #endif
@@ -723,8 +994,45 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
             return false;
           },
           [&]() {
-            // 1) 实时 15fps 窗口画面层
-            if (s->img_handle.valid()) {
+            // 1) 实时 15fps 窗口画面层 / 双路采集失败的错误卡
+            bool capture_failed = false;
+            {
+              std::scoped_lock fk(s->frame_mu);
+              capture_failed = s->capture_failed;
+            }
+            if (capture_failed) {
+              el::ui::Box(
+                  el::Mod().fillMaxSize().padding(24.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+                  [&]() {
+                    el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+                      el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
+                      tf.size = 13.f;
+                      tf.weight = 600;
+                      el::ui::TextProps tp{c->tr(L"实时预览不可用", L"Live preview unavailable"),
+                                           el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                      tp.fontSpec = &tf;
+                      el::ui::Text(tp);
+                      el::FontSpec bf = el::Tok::font(el::Tk::kFontBase);
+                      bf.size = 11.5f;
+                      el::ui::TextProps body{
+                          c->tr(L"无法采集此窗口的画面。请确认窗口未最小化，然后重试。",
+                                L"Could not capture this window. Make sure it is not minimized, then try again."),
+                          el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+                      body.fontSpec = &bf;
+                      body.maxLines = 2;
+                      body.ellipsis = true;
+                      el::ui::Text(body, el::Mod().fillMaxWidth());
+                      el::ui::ButtonProps retry;
+                      retry.label = c->tr(L"重试", L"Retry");
+                      retry.size = el::ControlSize::Sm;
+                      retry.type = el::ui::ButtonType::Default;
+                      retry.onClick = [weak_self, s]() {
+                        if (auto self = weak_self.lock()) self->retrySlot(s);
+                      };
+                      el::ui::Button(retry);
+                    });
+                  });
+            } else if (s->img_handle.valid()) {
               el::ui::Key(0x43415354494D47ULL, [&]() {
                 el::ui::ImageProps ip;
                 ip.handle = s->img_handle;
@@ -752,7 +1060,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
               ptr_draw = s->pointer_snap;
               ptr_snap_ms = s->pointer_snap_steady_ms;
             }
-            if (s->img_handle.valid() && ptr_draw.visible) {
+            if (!capture_failed && s->img_handle.valid() && ptr_draw.visible) {
               el::ui::Key(0x43505452u, [&]() {
                 const double frame_aspect = s->raw_aspect;
                 const el::Color accent = pal.accent;
@@ -945,6 +1253,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
         }
         s->win = nullptr;
         s->img_handle = {};
+        self->reportAvoidBounds();
         if (user_closed) {
           std::weak_ptr<plugin::CuaAccessService> svc_weak;
           {
@@ -965,6 +1274,7 @@ struct CuaLocalCastManager::Impl : std::enable_shared_from_this<CuaLocalCastMana
         }
       });
     }
+    reportAvoidBounds();
   }
 };
 
@@ -986,6 +1296,7 @@ void CuaLocalCastManager::closeAll() {
 
 void CuaLocalCastManager::shutdown() {
   // 先停止并等待采集线程退出，再关闭槽位并释放 WGC 硬件捕获流，最后解绑 el::App* 防止退出期悬空指针
+  impl_->unbindAvoidService();
   impl_->shutdownWorker();
   impl_->closeAllSlots();
   impl_->app = nullptr;
@@ -995,11 +1306,14 @@ bool CuaLocalCastManager::syncWithController(const std::shared_ptr<AppController
                                              const std::shared_ptr<plugin::CuaAccessService>& svc,
                                              const plugin::CuaLiveSnapshot& snap) {
   if (!impl_->app || !ctrl || !svc) {
+    impl_->unbindAvoidService();
     closeAll();
     return false;
   }
+  // 每次同步确认当前服务实例；插件重载换实例时解绑旧回调并重报现有窗口矩形
+  impl_->bindAvoidService(svc);
 
-  if (snap.sandbox_enabled || snap.block_preview || !snap.show_pip_enabled) {
+  if (snap.block_preview || !snap.show_pip_enabled) {
     closeAll();
     return false;
   }
@@ -1015,7 +1329,7 @@ bool CuaLocalCastManager::syncWithController(const std::shared_ptr<AppController
   std::vector<plugin::CuaCastTarget> live_targets;
   for (auto& t : targets) {
     if (t.hwnd_val == 0) continue;
-    const int64_t exp_ms = (t.expires_at_ms > 0) ? t.expires_at_ms : (t.last_active_ms + 60'000);
+    const int64_t exp_ms = (t.expires_at_ms > 0) ? t.expires_at_ms : (t.last_active_ms + kPreviewIdleTimeoutMs);
     if (exp_ms > 0 && now_ms > exp_ms) continue;
 #ifdef _WIN32
     if (!IsWindow(reinterpret_cast<HWND>(t.hwnd_val))) continue;
@@ -1025,9 +1339,36 @@ bool CuaLocalCastManager::syncWithController(const std::shared_ptr<AppController
     if (live_targets.size() >= kMaxCastWindows) break;
   }
 
+  // Retry 后由本槽独立延续空闲时限；服务端目标已滑出活跃列表时，仍在本地时限内保留错误恢复机会
+  auto locallyRetained = [&](const std::shared_ptr<Impl::CastSlot>& s) {
+    if (!s || s->session_id != active_sid) return false;
+    bool retained = false;
+    {
+      std::scoped_lock fk(s->frame_mu);
+      retained = !s->closed && s->retry_extended && s->expires_at_ms > now_ms;
+    }
+    if (!retained) return false;
+#ifdef _WIN32
+    return IsWindow(reinterpret_cast<HWND>(s->target_hwnd)) != 0;
+#else
+    return true;
+#endif
+  };
   if (live_targets.empty()) {
-    closeAll();
-    return false;
+    bool has_local = false;
+    {
+      std::scoped_lock lk(impl_->slots_mu);
+      for (const auto& s : impl_->slots) {
+        if (locallyRetained(s)) {
+          has_local = true;
+          break;
+        }
+      }
+    }
+    if (!has_local) {
+      closeAll();
+      return false;
+    }
   }
 
   std::vector<std::shared_ptr<Impl::CastSlot>> to_close;
@@ -1036,10 +1377,11 @@ bool CuaLocalCastManager::syncWithController(const std::shared_ptr<AppController
     for (auto it = impl_->slots.begin(); it != impl_->slots.end();) {
       const uintptr_t hv = (*it)->target_hwnd;
       const std::string& sid = (*it)->session_id;
-      const bool keep = std::any_of(live_targets.begin(), live_targets.end(),
-                                    [&](const plugin::CuaCastTarget& t) {
-                                      return t.hwnd_val == hv && t.session_id == sid;
-                                    });
+      const bool keep_live = std::any_of(live_targets.begin(), live_targets.end(),
+                                         [&](const plugin::CuaCastTarget& t) {
+                                           return t.hwnd_val == hv && t.session_id == sid;
+                                         });
+      const bool keep = keep_live || locallyRetained(*it);
       if (!keep) {
         to_close.push_back(*it);
         it = impl_->slots.erase(it);
@@ -1070,7 +1412,14 @@ bool CuaLocalCastManager::syncWithController(const std::shared_ptr<AppController
         std::scoped_lock fk(existing->frame_mu);
         existing->bound_svc = svc;
         existing->last_active_ms = t.last_active_ms;
-        existing->expires_at_ms = t.expires_at_ms;
+        // 服务端时限只在发生变化时覆盖本地倒计时；Retry 延长的计时不被普通同步回滚
+        const bool deadline_changed = t.expires_at_ms != existing->service_expires_at_ms;
+        existing->service_expires_at_ms = t.expires_at_ms;
+        if (deadline_changed || !existing->retry_extended) {
+          existing->expires_at_ms = t.expires_at_ms;
+          existing->retry_extended = false;
+          existing->retry_timer_pending = false;
+        }
       }
       continue;
     }
@@ -1086,6 +1435,7 @@ bool CuaLocalCastManager::syncWithController(const std::shared_ptr<AppController
     slot->bound_svc = svc;
     slot->last_active_ms = t.last_active_ms;
     slot->expires_at_ms = t.expires_at_ms;
+    slot->service_expires_at_ms = t.expires_at_ms;
 
     impl_->openSlotWindow(slot, ctrl);
     if (!slot->win) continue;
@@ -1093,8 +1443,10 @@ bool CuaLocalCastManager::syncWithController(const std::shared_ptr<AppController
       std::scoped_lock lk(impl_->slots_mu);
       impl_->slots.push_back(std::move(slot));
     }
+    impl_->reportAvoidBounds();
   }
 
+  impl_->reportAvoidBounds();
   bool has_slots = false;
   {
     std::scoped_lock lk(impl_->slots_mu);

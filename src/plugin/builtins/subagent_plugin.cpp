@@ -48,6 +48,19 @@ SubagentMountConfig parseSubagentConfig(const nlohmann::json& raw) {
       }
     }
   }
+  if (raw.is_object() && raw.contains("allowed_agent_presets") && raw["allowed_agent_presets"].is_array()) {
+    for (const auto& item : raw["allowed_agent_presets"]) {
+      if (!item.is_string() || item.get<std::string>().empty()) continue;
+      const std::string id = item.get<std::string>();
+      if (std::find(cfg.allowed_agent_presets.begin(), cfg.allowed_agent_presets.end(), id) ==
+          cfg.allowed_agent_presets.end()) {
+        cfg.allowed_agent_presets.push_back(id);
+      }
+    }
+  }
+  if (raw.is_object() && raw.contains("default_agent_preset") && raw["default_agent_preset"].is_string()) {
+    cfg.default_agent_preset = raw["default_agent_preset"].get<std::string>();
+  }
   cfg.allow_fork = raw.value("allow_fork", true);
   cfg.team_max_tasks = static_cast<size_t>(std::clamp(raw.value("team_max_tasks", 256), 1, 4096));
   cfg.team_default_enabled = raw.value("team_default_enabled", false);
@@ -306,6 +319,14 @@ void registerSubagentBuiltinPlugin(PluginManager& mgr, const compat::NativeUiCon
        "格式为 provider/model；开启「允许 Agent 为子智能体选择模型」时至少需配置一个模型。",
        "Entries in provider/model format; at least one model is required when model selection is enabled.",
        ConfigFieldKind::StringList, nlohmann::json::array(), 0, 0, {}},
+      {"allowed_agent_presets", "允许的 Agent 预设列表", "Allowed agent presets",
+       "仅当列表非空时，subagent 才向模型暴露 agent_preset 字段并把选择限制在这些预设 ID 内；留空则不暴露并保持继承父预设的默认行为。",
+       "Only a non-empty list exposes agent_preset to the model and restricts selection to these preset IDs; leave empty to keep the field hidden and inherit the parent preset.",
+       ConfigFieldKind::StringList, nlohmann::json::array(), 0, 0, {}},
+      {"default_agent_preset", "默认子智能体预设", "Default subagent preset",
+       "仅本地 spawn 生效：显式 agent_preset 缺失时使用该预设；留空则继承父预设。fork 不接受预设覆盖。若配置了允许列表，该默认值必须包含在列表中。",
+       "Local spawn only: used when agent_preset is omitted; leave empty to inherit the parent preset. Fork does not accept preset overrides. When an allowlist is configured, the default must be included in it.",
+       ConfigFieldKind::String, std::string{}, 0, 0, {}},
   };
   m.declared_components = {
       {"tool", "subagent", "Spawn an isolated child agent session", true, true,

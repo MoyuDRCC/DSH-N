@@ -33,6 +33,19 @@ bool hasNonWhitespace(std::wstring_view s) noexcept {
   return false;
 }
 
+// 子代理/侧会话不单独出现在普通侧栏列表，高亮沿 origin 父链回退到最近普通祖先（缺父或环即停止）。
+std::string sidebarSelectedRowId(const std::vector<SessionListRow>& sessions, std::string_view active_id) {
+  std::string cur(active_id);
+  std::unordered_set<std::string> seen;
+  while (!cur.empty() && seen.insert(cur).second) {
+    auto it = std::find_if(sessions.begin(), sessions.end(), [&](const SessionListRow& r) { return r.id == cur; });
+    if (it == sessions.end()) break;
+    if (it->origin != "subagent" && it->origin != "side") break;
+    cur = it->parent_session_id;
+  }
+  return cur;
+}
+
 // 拖拽排序跟手半透明幽灵预览卡片（局部 Scope 隔离跟手位置，零全树重组）
 struct DragPreviewVisual : el::VisualBase {
   el::Color bg;
@@ -205,6 +218,7 @@ SidebarFrameCtx buildSidebarFrameCtx(const std::shared_ptr<AppController>& ctrl,
   SidebarFrameCtx ctx;
   ctx.now_epoch_ms = nowEpochMs();
   ctx.live_running_ids = ctrl->collectLiveRunningSessionIds();
+  ctx.subagent_catalog = &ctrl->subagentCatalogStore();
   ctx.active_plugin_mode_id = active_plugin_mode;
   if (auto cstore = ctrl->uiPluginHost().uiContributions()) {
     const uint64_t g = cstore->generation();
@@ -339,6 +353,7 @@ void renderWorkspaceSessionItemsWithWatermark(
     int depth_override) {
   const int eff_depth = (depth_override >= 0) ? depth_override : group.depth;
   const auto& sessions = ctrl->sessions();
+  const std::string selected_id = sidebarSelectedRowId(sessions, active_id);
   // 空白占位行位于组首且不占用基础 5 条配额（对齐原版 WorkspaceBrowser.tsx）
   size_t leading_blank = 0;
   for (size_t idx : group.session_indices) {
@@ -352,7 +367,7 @@ void renderWorkspaceSessionItemsWithWatermark(
     const bool is_reveal = (!reveal_id.empty() && r.id == reveal_id);
     const bool attention =
         (pos < kSessionWatermarkAutoMax + leading_blank) &&
-        ((r.id == active_id) || frame_ctx.isSessionLive(r) ||
+        ((r.id == selected_id) || frame_ctx.isSessionLive(r) ||
          !r.pending_interaction.empty() || (!r.archived && (r.unread || r.failed)));
     if (attention || is_reveal) baseline = std::max(baseline, pos + 1);
   }
@@ -370,7 +385,7 @@ void renderWorkspaceSessionItemsWithWatermark(
 
   for (size_t pos = 0; pos < visible_limit; ++pos) {
     const auto& row = sessions[group.session_indices[pos]];
-    const bool selected = (ctrl->activePage() == MainPage::Chat && row.id == active_id);
+    const bool selected = (ctrl->activePage() == MainPage::Chat && row.id == selected_id);
     const float sess_slot_y = global_slot_y;
     global_slot_y += 34.f;
     el::ui::Key(sidebarKeyHash("srw:", row.id), [&]() {
@@ -557,6 +572,7 @@ void renderSidebarWorkspaceTree(const std::shared_ptr<AppController>& ctrl,
     const auto& sessions = ctrl->sessions();
     const auto& groups = ctrl->workspaceGroups();
     const std::string& active_id = ctrl->activeSessionId();
+    const std::string selected_id = sidebarSelectedRowId(sessions, active_id);
     const std::string& reveal_id = ctrl->pendingRevealSessionId();
     const std::string active_ws_key = ctrl->activeWorkspaceUtf8().empty()
                                           ? std::string{}
@@ -650,7 +666,7 @@ void renderSidebarWorkspaceTree(const std::shared_ptr<AppController>& ctrl,
                       float flat_slot_y = 0.f;
                       for (size_t idx : flat_grp.session_indices) {
                         const auto& row = sessions[idx];
-                        const bool selected = (ctrl->activePage() == MainPage::Chat && row.id == active_id);
+                        const bool selected = (ctrl->activePage() == MainPage::Chat && row.id == selected_id);
                         const float row_slot_y = flat_slot_y;
                         flat_slot_y += 34.f;
                         el::ui::Key(sidebarKeyHash("flt:", row.id), [&]() {
@@ -721,7 +737,7 @@ void renderSidebarWorkspaceTree(const std::shared_ptr<AppController>& ctrl,
 
                           // 2+3) 当前工作区的可见会话行 + 展开其余按钮
                           renderWorkspaceSessionItemsWithWatermark(
-                              ctrl, pal, group, active_id, reveal_id, drag_state, hc_group, flip,
+                              ctrl, pal, group, selected_id, reveal_id, drag_state, hc_group, flip,
                               watermarks, wm_motion_key, scroll_node, handoff, frame_ctx, global_slot_y, "ovf:");
                         }
                       });

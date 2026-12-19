@@ -17,6 +17,23 @@ namespace dsh::compat {
 
 namespace {
 
+// computer-use 的跨端共享配置键（含别名）；本地 config.json 不持久化，唯一来源为 cordis.patch.yml
+constexpr std::string_view kCuaSharedConfigKeys[] = {
+    "block_system_input", "block_preview", "block_animations", "approval_timeout_ms", "offer_skill",
+    "blockSystemInput", "blockPreview", "blockAnimations", "approvalTimeoutMs", "offerSkill",
+    "requireSystemInputApproval", "agentPreset", "recentActivityWindowMs", "maxAppMatches", "timeoutMs",
+    "maxElements", "maxDepth", "maxClickHoldMs", "dragDurationMs", "dragSteps", "inputGap", "standaloneRunCode",
+    "maxClipboardBytes", "screenshotTarget",
+    "max_elements", "max_depth", "max_app_matches", "timeout_ms", "max_click_hold_ms", "drag_duration_ms",
+    "drag_steps"};
+
+bool isSharedCuaConfigKey(std::string_view key) {
+  for (const auto k : kCuaSharedConfigKeys) {
+    if (k == key) return true;
+  }
+  return false;
+}
+
 struct OfficialPackageMapping {
   const char* plugin_id;
   const char* package_name;
@@ -78,11 +95,7 @@ void resetSharedFieldsToDefaults(NativeUiConfig& cfg) {
       // ui-cua（4 项界面偏好）与 cua-windows（offerSkill / approvalTimeoutMs）均归属 cordis.patch.yml，重载前清除避免残留状态反向覆盖
       it->second.enabled.reset();
       if (it->second.config.is_object()) {
-        it->second.config.erase("block_system_input");
-        it->second.config.erase("block_preview");
-        it->second.config.erase("block_animations");
-        it->second.config.erase("approval_timeout_ms");
-        it->second.config.erase("offer_skill");
+        for (const auto key : kCuaSharedConfigKeys) it->second.config.erase(std::string(key));
       }
       ++it;
     } else {
@@ -405,13 +418,7 @@ Result<NativeUiConfig> ConfigStore::load() const {
           if (it.key() == "computer-use") {
             if (!dst.config.is_object()) dst.config = nlohmann::json::object();
             for (auto cit = it.value()["config"].begin(); cit != it.value()["config"].end(); ++cit) {
-              if (cit.key() == "block_system_input" || cit.key() == "block_preview" ||
-                  cit.key() == "block_animations" || cit.key() == "approval_timeout_ms" ||
-                  cit.key() == "offer_skill" || cit.key() == "blockSystemInput" ||
-                  cit.key() == "blockPreview" || cit.key() == "blockAnimations" ||
-                  cit.key() == "approvalTimeoutMs" || cit.key() == "offerSkill") {
-                continue;
-              }
+              if (isSharedCuaConfigKey(cit.key())) continue;
               dst.config[cit.key()] = cit.value();
             }
           } else {
@@ -535,16 +542,7 @@ Result<void> ConfigStore::save(const NativeUiConfig& cfg) const {
       nlohmann::json local_cfg = ps.config.is_object() ? ps.config : nlohmann::json::object();
       if (pid == "computer-use") {
         // 跨端共享键唯一归属 cordis.patch.yml，本地 config.json 仅持久化沙盒/黑名单等原生独有字段
-        local_cfg.erase("block_system_input");
-        local_cfg.erase("block_preview");
-        local_cfg.erase("block_animations");
-        local_cfg.erase("blockSystemInput");
-        local_cfg.erase("blockPreview");
-        local_cfg.erase("blockAnimations");
-        local_cfg.erase("approval_timeout_ms");
-        local_cfg.erase("approvalTimeoutMs");
-        local_cfg.erase("offer_skill");
-        local_cfg.erase("offerSkill");
+        for (const auto key : kCuaSharedConfigKeys) local_cfg.erase(std::string(key));
       }
       entry["config"] = std::move(local_cfg);
     } else if (entry.empty()) {

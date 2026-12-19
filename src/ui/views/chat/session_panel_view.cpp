@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <unordered_map>
 
 namespace dsh::ui {
 
@@ -46,6 +47,22 @@ constexpr float kPanelMinW = 300.f;
 constexpr float kPanelMaxW = 360.f;
 constexpr float kPanelReserve = kPanelClear + kPanelEdge + kPanelMinW;
 constexpr float kSideClearance = 32.f;
+
+// 会话岛切换器是浮层的键盘焦点返回点；保存的是可跨帧查询的 NodeRef，不在浮层里保留旧 NodeRef。
+std::shared_ptr<el::NodeRef> islandToggleNodeSlot() {
+  // NodeRef 的 elementId 只在所属 View 内有意义；焦点返回点必须按窗口隔离。
+  static std::unordered_map<const el::Window*, std::shared_ptr<el::NodeRef>> slots;
+  auto& slot = slots[el::currentWindow()];
+  if (!slot) slot = std::make_shared<el::NodeRef>();
+  return slot;
+}
+
+void restoreIslandToggleFocus(bool keyboard) {
+  auto slot = islandToggleNodeSlot();
+  el::postDelayed(0.0, [slot, keyboard]() {
+    if (slot->valid()) el::requestFocus(*slot, keyboard);
+  });
+}
 
 // 采样圆角矩形顺时针周长坐标（起点为左上圆角终点，对齐原版 glow.ts buildGlowTrack）
 el::Point sampleRoundRectPerimeter(const el::Rect& r, float rad, float s) noexcept {
@@ -183,6 +200,7 @@ void emitSessionPanelCard(const std::shared_ptr<AppController>& ctrl,
     spec.onEvent = [ctrl, block_pointer_down, esc_closes](el::Event& ev) {
       if (esc_closes && ev.type == el::EventType::KeyDown && ev.vk == el::Key::kEscape) {
         ctrl->setSessionPanelOverlayOpen(false);
+        restoreIslandToggleFocus(true);
         ev.stop();
         return true;
       }
@@ -251,6 +269,8 @@ el::PresenceState stepSessionPanelPresence(const std::shared_ptr<AppController>&
 
 }  // namespace
 
+void restoreSessionPanelToggleFocus(bool keyboard) { restoreIslandToggleFocus(keyboard); }
+
 bool canDockSessionPanel(const std::shared_ptr<AppController>& ctrl) {
   if (!ctrl || ctrl->activeConversationTab() != ConversationTab::Chat) {
     return false;
@@ -277,11 +297,21 @@ void renderSessionIslandToggle(const std::shared_ptr<AppController>& ctrl, const
   const bool panel_visible = in_chat && (docked_visible || overlay_visible);
 
   const auto snap = ctrl->buildActiveSessionPanelSnapshot();
-  const bool has_running = !snap.island_parts.empty();
-  const bool show_glow = in_chat && has_running;
-  const bool show_island = show_glow && !panel_visible;
+  // 会话岛顺序跟随用户保存的分栏顺序（原版 islandSource 按 section roster 排序）
+  std::vector<SessionIslandPart> island_parts = snap.island_parts;
+  const auto& saved_order = ctrl->sessionPanelSectionOrder();
+  auto order_rank = [&](const std::string& id) -> size_t {
+    for (size_t i = 0; i < saved_order.size(); ++i) if (saved_order[i] == id) return i;
+    return saved_order.size();
+  };
+  std::stable_sort(island_parts.begin(), island_parts.end(), [&](const SessionIslandPart& a, const SessionIslandPart& b) {
+    return order_rank(a.section_id) < order_rank(b.section_id);
+  });
+  const bool has_running = !island_parts.empty();
+  const bool show_glow = has_running;
+  const bool show_island = in_chat && has_running && !panel_visible;
   const float win_w = el::currentWindow() ? el::currentWindow()->size().w : 1440.f;
-  const bool show_title = (snap.island_parts.size() == 1 && win_w >= 768.f);
+  const bool show_title = (island_parts.size() == 1 && win_w >= 768.f);
 
   el::TweenOptions glow_opt;
   glow_opt.durationMs = el::isReducedMotion() ? 0 : 400;
@@ -349,13 +379,13 @@ void renderSessionIslandToggle(const std::shared_ptr<AppController>& ctrl, const
           mod.fixedWidth(28.f);
         }
 
-        el::Emit(spec, std::move(mod), [&]() {
+        *islandToggleNodeSlot() = el::Emit(spec, std::move(mod), [&]() {
           if (show_island) {
-            for (size_t i = 0; i < snap.island_parts.size(); ++i) {
+            for (size_t i = 0; i < island_parts.size(); ++i) {
               if (i > 0) {
                 el::ui::Box(el::Mod().fixedWidth(0.5f).fixedHeight(11.f).background(pal.border_card));
               }
-              const auto& part = snap.island_parts[i];
+              const auto& part = island_parts[i];
               el::ui::Key(0x53495000ULL ^ std::hash<std::string>{}(part.section_id), [&]() {
                 el::ui::Row(
                     el::Mod().fillMaxHeight().padding(8.f, 0.f).gapSize(5.f).alignItems(el::Align::Center),
@@ -518,7 +548,7 @@ void renderSessionPanelOverlay(const std::shared_ptr<AppController>& ctrl, const
   ov_wrap.hitTestable = want_open;
   ov_wrap.inert = !want_open;
   el::EmitOverlay(os, ov_wrap, el::Mod(), [&]() {
-    emitSessionPanelCard(ctrl, pal, snap, ov_w, max_h, true, true, ps.progress, false);
+    emitSessionPanelCard(ctrl, pal, snap, ov_w, max_h, true, true, ps.progress, true);
   });
 }
 

@@ -191,11 +191,18 @@ struct FileExclusionRule {
 };
 
 // 按会话独立持有的右侧面板表面状态
+struct SubagentTabMeta {
+  std::string parent_session_id;
+  std::string mode;
+  bool empty() const noexcept { return parent_session_id.empty() && mode.empty(); }
+};
+
 struct SessionDockSurface {
   std::shared_ptr<el::dock::DockModel> model;
   bool expanded = false;
   bool fullscreen = false;
   std::unordered_map<uint64_t, PaneNavigatorState> pane_nav;
+  std::unordered_map<std::string, SubagentTabMeta> subagent_tabs;  // 子代理 session 页签资源元数据
 };
 
 // 右侧工作台领域状态机（按会话独立布局与持久化、本地与远程 SFTP 文件树及预览、本地与 SSH 交互终端、内置浏览器）
@@ -330,7 +337,14 @@ public:
                                      el::dock::PaneId preferred_pane = {});
   el::dock::TabId openSessionTab(std::string_view session_id,
                                  std::wstring title,
-                                 el::dock::PaneId preferred_pane = {});
+                                 el::dock::PaneId preferred_pane = {},
+                                 SubagentTabMeta subagent_meta = {});
+  // 子代理会话优先在新窗格打开（上游 subagentchat preferNewPane）；已有页签则聚焦，无法再分屏时复用当前窗格。
+  el::dock::TabId openSubagentChatTab(std::string_view session_id,
+                                       std::wstring title,
+                                       SubagentTabMeta subagent_meta = {});
+  // 当前会话右侧栏中，某个 session 页签携带的子代理资源元数据（无则返回 nullptr）。
+  const SubagentTabMeta* findSubagentTabMeta(std::string_view session_id) const;
   el::dock::TabId openScheduleTaskTab(std::string_view task_id,
                                       std::wstring title,
                                       el::dock::PaneId preferred_pane = {});
@@ -347,6 +361,7 @@ public:
   bool closeSessionTab(std::string_view session_id);
   bool closeActiveTab();
   void syncClosableStates();
+  void rememberSubagentTabMeta(std::string_view session_id, const SubagentTabMeta& meta);
 
   // 文件打开、预览切换与保存（支持 replace_tab 原地替换当前预览页）
   void openWorkspaceFileAsync(ThreadPool& pool,

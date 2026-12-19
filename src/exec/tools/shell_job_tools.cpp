@@ -171,7 +171,7 @@ nlohmann::json jobViewOutputSchema() {
 }
 
 nlohmann::json jobViewToProgramJson(const JobView& j) {
-  const char* status = j.running ? "running" : (j.killed ? "killed" : (j.exit_code == 0 ? "completed" : "failed"));
+  const char* status = j.isRunning() ? "running" : (j.wasCanceled() ? "killed" : (j.exit_code == 0 ? "completed" : "failed"));
   nlohmann::json obj = {
       {"id", j.job_id},
       {"kind", "shell"},
@@ -179,7 +179,7 @@ nlohmann::json jobViewToProgramJson(const JobView& j) {
       {"status", status},
       {"startedAt", j.started_at_ms},
   };
-  if (!j.running) {
+  if (!j.isRunning()) {
     obj["detail"] = "exit code " + std::to_string(j.exit_code);
     if (j.finished_at_ms > 0) obj["finishedAt"] = j.finished_at_ms;
   }
@@ -783,13 +783,13 @@ public:
 
     const auto& chunk = res.value();
     const bool steered_early =
-        wait && chunk.view.running && ctx.steer_stop.stop_requested() && !ctx.stop.stop_requested();
-    if (!chunk.view.running && ctx.emit_session_event) {
+        wait && chunk.view.isRunning() && ctx.steer_stop.stop_requested() && !ctx.stop.stop_requested();
+    if (!chunk.view.isRunning() && ctx.emit_session_event) {
       const std::string label = chunk.view.description.empty()
                                     ? utf::truncateUtf8Safe(chunk.view.command, 80, "…")
                                     : chunk.view.description;
       const int64_t now_ms = nowEpochMs();
-      const std::string status = chunk.view.killed ? "killed" : "completed";
+      const std::string status = chunk.view.wasCanceled() ? "killed" : "completed";
       nlohmann::json ev = {
           {"jobId", jid},
           {"owner", chunk.view.session_id.empty() ? ctx.session_id : chunk.view.session_id},
@@ -798,7 +798,7 @@ public:
           {"startedAt", chunk.view.started_at_ms > 0 ? chunk.view.started_at_ms : now_ms},
           {"finishedAt", chunk.view.finished_at_ms > 0 ? chunk.view.finished_at_ms : now_ms},
           {"status", status},
-          {"cause", chunk.view.killed ? "kill" : "producer"},
+          {"cause", chunk.view.wasCanceled() ? "kill" : "producer"},
           {"producerReported", true},
           {"detail", "exit code: " + std::to_string(chunk.view.exit_code)},
       };
@@ -807,8 +807,8 @@ public:
 
     std::ostringstream ss;
     ss << "job_id=" << chunk.view.job_id << " status="
-       << (chunk.view.running ? "running" : (chunk.view.killed ? "killed" : "exited"));
-    if (!chunk.view.running) ss << " exit_code=" << chunk.view.exit_code;
+       << (chunk.view.isRunning() ? "running" : (chunk.view.wasCanceled() ? "killed" : "exited"));
+    if (!chunk.view.isRunning()) ss << " exit_code=" << chunk.view.exit_code;
     if (steered_early) ss << " (user steered; paused wait early)";
     else if (chunk.timed_out_waiting) ss << " (still running after wait window)";
     ss << "\n";
@@ -829,7 +829,7 @@ public:
 
     nlohmann::json meta = {
         {"jobId", chunk.view.job_id},
-        {"running", chunk.view.running},
+        {"running", chunk.view.isRunning()},
         {"exitCode", chunk.view.exit_code},
     };
     if (steered_early) meta["steered"] = true;
@@ -877,8 +877,8 @@ public:
     std::ostringstream ss;
     nlohmann::json arr = nlohmann::json::array();
     for (const auto& j : jobs) {
-      ss << "- " << j.job_id << " [" << (j.running ? "running" : (j.killed ? "killed" : "exited")) << "]";
-      if (!j.running) ss << " (exit=" << j.exit_code << ")";
+        ss << "- " << j.job_id << " [" << (j.isRunning() ? "running" : (j.wasCanceled() ? "killed" : "exited")) << "]";
+        if (!j.isRunning()) ss << " (exit=" << j.exit_code << ")";
       ss << ": " << (j.description.empty() ? utf::truncateUtf8Safe(j.command, 72, "…") : j.description) << "\n";
       if (ctx.for_program) arr.push_back(jobViewToProgramJson(j));
     }

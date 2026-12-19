@@ -853,7 +853,10 @@ void AppController::syncExternalSharedConfigIfNeeded() {
       nlohmann::json cua_patch = nlohmann::json::object();
       bool cua_cfg_changed = false;
       for (const char* k : {"block_system_input", "block_preview", "block_animations",
-                            "approval_timeout_ms", "offer_skill"}) {
+                            "approval_timeout_ms", "offer_skill", "requireSystemInputApproval", "agentPreset",
+                            "recentActivityWindowMs", "maxAppMatches", "timeoutMs", "maxElements", "maxDepth",
+                            "maxClickHoldMs", "dragDurationMs", "dragSteps", "inputGap", "standaloneRunCode",
+                            "max_elements", "max_depth"}) {
         const bool prev_has = prev_cfg.contains(k);
         const bool next_has = next_cfg.contains(k);
         const bool cur_has = cua_info->user_config.is_object() && cua_info->user_config.contains(k);

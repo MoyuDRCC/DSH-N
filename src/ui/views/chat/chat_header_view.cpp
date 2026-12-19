@@ -445,6 +445,85 @@ void renderSessionTitleOrLineage(const std::shared_ptr<AppController>& ctrl,
   }
 
   el::ui::Row(el::Mod().gapSize(6.f).alignItems(el::Align::Center), [&]() {
+    // 多级祖先：从根到祖父依次可点击；超过两层时首尾保留，中段收进键盘可达的菜单。
+    auto render_ancestor_sep = [&]() {
+      el::ui::TextProps ap_sep{L"/", el::Tk::kFontBase, el::Tk::kColorTextDisabled};
+      el::FontSpec ap_sep_f = el::Tok::font(el::Tk::kFontBase);
+      ap_sep_f.size = 13.5f;
+      ap_sep.fontSpec = &ap_sep_f;
+      el::ui::Text(ap_sep);
+    };
+    auto ancestor_title = [&](const SubagentLineageCrumb& anc) {
+      // anc.title 已由 AppController 用共享 catalog 的 role/name 校正；只用真实会话标题覆盖，不让占位 raw id 反向覆盖。
+      std::wstring title = anc.title;
+      const std::wstring idw = utf::utf8ToWide(anc.session_id);
+      for (const auto& sr : ctrl->sessions()) {
+        if (sr.id != anc.session_id || sr.title.empty()) continue;
+        const bool placeholder = sr.title.size() <= idw.size() && idw.compare(0, sr.title.size(), sr.title) == 0;
+        if (!placeholder) title = sr.title;
+        break;
+      }
+      return title;
+    };
+    const size_t anc_count = lin.ancestors.size();
+    for (size_t ai = 0; ai < anc_count; ++ai) {
+      if (anc_count > 2 && ai > 0 && ai + 1 < anc_count) {
+        if (ai == 1) {
+          // 折叠中段不再丢失：点击或聚焦后 Enter/Space 展开菜单，选择后回到该祖先会话。
+          std::vector<el::ui::DropdownItem> hidden_items;
+          for (size_t hi = 1; hi + 1 < anc_count; ++hi) {
+            const auto& hidden = lin.ancestors[hi];
+            if (hidden.session_id.empty()) continue;
+            hidden_items.push_back({utf::utf8ToWide(hidden.session_id), ancestor_title(hidden)});
+          }
+          if (!hidden_items.empty()) {
+            el::ui::DropdownProps hp;
+            hp.items = &hidden_items;
+            hp.placement = el::Placement::BelowStart;
+            hp.minWidth = 180.f;
+            hp.onCommand = [ctrl](std::wstring sid) {
+              if (!sid.empty()) ctrl->selectSession(utf::wideToUtf8(sid));
+            };
+            el::ui::Dropdown(hp, [&]() {
+              renderHoverSurface(
+                  el::LayoutKind::Row,
+                  el::Mod().fixedHeight(28.f).padding(5.f, 0.f).gapSize(2.f)
+                      .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+                  el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f, {},
+                  [&]() {
+                    el::FontSpec mf = el::Tok::font(el::Tk::kFontBase);
+                    mf.size = 13.5f;
+                    el::ui::TextProps more{L"…", el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+                    more.fontSpec = &mf;
+                    el::ui::Text(more);
+                    renderDshIcon(DshIcon::ChevronDown, 10.f, pal.text_tertiary);
+                  });
+            });
+          }
+          render_ancestor_sep();
+        }
+        continue;
+      }
+      const auto& anc = lin.ancestors[ai];
+      if (anc.session_id.empty()) continue;
+      const std::wstring anc_title = ancestor_title(anc);
+      renderHoverSurface(
+          el::LayoutKind::Row,
+          el::Mod().fixedHeight(28.f).padding(6.f, 0.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+          el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f,
+          el::ui::makeActivatableHandler([ctrl, aid = anc.session_id]() { ctrl->selectSession(aid); }),
+          [&]() {
+            el::FontSpec af = el::Tok::font(el::Tk::kFontBase);
+            af.size = 13.5f;
+            el::ui::TextProps ap{anc_title, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+            ap.fontSpec = &af;
+            ap.maxLines = 1;
+            ap.ellipsis = true;
+            el::ui::Text(ap, el::Mod().maxSize(180.f, 22.f));
+          },
+          el::Color(0u), true);
+      render_ancestor_sep();
+    }
     // 父会话面包屑绑定到父会话 ID 的专属右键菜单，避免在子代理页右键父标题误操作子代理
     const SessionHeaderMeta parent_meta = resolveSessionHeaderMeta(ctrl, lin.parent_session_id);
     auto parent_menu = std::make_shared<SessionHeaderMenuData>(
@@ -489,14 +568,22 @@ void renderSessionTitleOrLineage(const std::shared_ptr<AppController>& ctrl,
 
     std::vector<el::ui::DropdownItem> sib_items;
     for (const auto& sb : lin.siblings) {
-      if (sb.child_session_id.empty()) continue;
+      if (sb.child_session_id.empty() || sb.external || sb.mode == "external") continue;
       std::wstring lbl = !sb.role_title.empty() ? sb.role_title : (!sb.agent_type.empty() ? sb.agent_type : L"subagent");
       if (sb.child_session_id == ctrl->activeSessionId()) lbl = L"✓ " + lbl;
       sib_items.push_back({utf::utf8ToWide(sb.child_session_id), std::move(lbl)});
     }
+    // 当前子代理自己已派生的直接子智能体（实时来自 active projection）；缩进区分层级。
+    bool has_usable_child = false;
+    for (const auto& ch : lin.children) {
+      if (ch.child_session_id.empty() || ch.external || ch.mode == "external") continue;
+      has_usable_child = true;
+      std::wstring lbl = !ch.role_title.empty() ? ch.role_title : (!ch.agent_type.empty() ? ch.agent_type : L"subagent");
+      sib_items.push_back({utf::utf8ToWide(ch.child_session_id), L"  ↳ " + lbl});
+    }
 
     const std::wstring cur_lbl = !lin.self_role.empty() ? lin.self_role : ctrl->activeSessionTitle();
-    if (sib_items.size() > 1) {
+    if (sib_items.size() > 1 || has_usable_child) {
       el::ui::Key(0xD505u, [&]() {
         auto sub_open = el::ui::UseState(false);
         el::ui::DropdownProps dp;

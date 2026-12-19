@@ -55,33 +55,24 @@ std::wstring lowercaseFirstAscii(std::wstring s) {
 
 ProcessActivityCategory ProcessActivityCounts::classifyTool(std::wstring_view tool_name) {
   const std::wstring n = toLowerWideAscii(tool_name);
-  if (n == L"read" || n == L"read_file" || n == L"view_file" ||
-      n == L"document_render" || n == L"office_render") return ProcessActivityCategory::Read;
-  if (n == L"read_image" || n == L"view_image") return ProcessActivityCategory::ReadImage;
-  if (n == L"grep" || n == L"grep_search" || n == L"glob" || n == L"glob_files" || n == L"list_dir" ||
-      n.ends_with(L"_inspect")) {
-    return ProcessActivityCategory::Search;
-  }
-  if (n == L"write" || n == L"write_file") return ProcessActivityCategory::Write;
-  if (n == L"edit" || n == L"edit_file" || n == L"apply_patch") return ProcessActivityCategory::Edit;
-  if (n == L"bash" || n == L"pwsh" || n == L"powershell" || n == L"run_shell" || n == L"run_command" ||
-      n == L"exec_command" || n == L"write_stdin" || n.starts_with(L"terminal_")) {
+  // 对齐原版 process-activity.ts：只按内置精确工具名归类，其余一律归入 tools
+  if (n == L"read") return ProcessActivityCategory::Read;
+  if (n == L"read_image") return ProcessActivityCategory::ReadImage;
+  if (n == L"grep" || n == L"glob" || n.ends_with(L"_inspect")) return ProcessActivityCategory::Search;
+  if (n == L"write") return ProcessActivityCategory::Write;
+  if (n == L"edit" || n == L"apply_patch") return ProcessActivityCategory::Edit;
+  if (n == L"bash" || n == L"pwsh" || n == L"exec_command" || n == L"write_stdin" ||
+      n.starts_with(L"terminal_")) {
     return ProcessActivityCategory::Commands;
   }
   if (n == L"run_code" || n == L"cua_run_code") return ProcessActivityCategory::Code;
-  if (n == L"web_search" || n == L"search_web") return ProcessActivityCategory::WebSearch;
-  if (n == L"web_fetch" || n == L"fetch_url") return ProcessActivityCategory::WebFetch;
-  if (n == L"subagent" || n == L"spawn_subagent" || n == L"fork_subagent" || n == L"invoke_subagent" ||
-      n == L"task" || n == L"delegate" || n.starts_with(L"subagent_")) {
-    return ProcessActivityCategory::Subagents;
-  }
-  if (n == L"todo_write" || n == L"update_todos" || n == L"create_goal" || n == L"update_goal" || n == L"get_goal" ||
-      n == L"timeline_tree" || n == L"timeline_tasks" || n == L"timeline_pull" || n == L"timeline_read" || n == L"timeline_reply") {
+  if (n == L"web_search") return ProcessActivityCategory::WebSearch;
+  if (n == L"web_fetch") return ProcessActivityCategory::WebFetch;
+  if (n == L"subagent" || n.starts_with(L"subagent_")) return ProcessActivityCategory::Subagents;
+  if (n == L"todo_write" || n == L"create_goal" || n == L"update_goal" || n == L"get_goal") {
     return ProcessActivityCategory::Plan;
   }
-  if (n == L"ask_user_question" || n == L"ask_question" || n == L"user_question" || n == L"request_user_input") {
-    return ProcessActivityCategory::Questions;
-  }
+  if (n == L"ask_user_question" || n == L"request_user_input") return ProcessActivityCategory::Questions;
   return ProcessActivityCategory::Tools;
 }
 
@@ -154,7 +145,7 @@ std::wstring ProcessActivityCounts::formatPrepareVerb(ProcessActivityCategory ca
     case ProcessActivityCategory::WebFetch:  return english ? L"Preparing to visit web pages" : L"准备访问网页";
     case ProcessActivityCategory::Subagents: return english ? L"Preparing to coordinate subagents" : L"准备协调子智能体";
     case ProcessActivityCategory::Plan:      return english ? L"Preparing to update the plan" : L"准备更新计划";
-    case ProcessActivityCategory::Questions: return english ? L"Preparing questions" : L"准备向你提问";
+    case ProcessActivityCategory::Questions: return english ? L"Preparing questions" : L"准备提问";
     case ProcessActivityCategory::Tools:     return english ? L"Preparing to call tools" : L"准备调用工具";
     case ProcessActivityCategory::Thinking:
     case ProcessActivityCategory::Context:   return english ? L"Analyzing the request" : L"正在分析请求";
@@ -403,6 +394,16 @@ bool isSettledOneShotBash(const ChatDisplayItem& item, const nlohmann::json& met
 
 }  // namespace
 
+void parseApplyPatchFileLinks(std::string_view patch_text,
+                              std::string_view workspace_utf8,
+                              std::vector<ToolPatchFileLink>& out_links) {
+  std::string before;
+  std::string after;
+  int added = 0;
+  int removed = 0;
+  parseApplyPatchText(patch_text, workspace_utf8, out_links, before, after, added, removed);
+}
+
 void ToolCardProjector::populateToolItem(const std::string& name,
                                          const std::string& raw_args,
                                          const std::string& call_id,
@@ -436,6 +437,10 @@ void ToolCardProjector::populateToolItem(const std::string& name,
   auto getInt = [&](const char* k, int fallback = 0) -> int {
     return (a.is_object() && a.contains(k) && a[k].is_number_integer()) ? a[k].get<int>() : fallback;
   };
+  auto firstLine = [](std::string s) {
+    if (const size_t nl = s.find('\n'); nl != std::string::npos) s.resize(nl);
+    return s;
+  };
   auto bindRelFile = [&]() {
     std::string fp = getStr("file_path");
     if (fp.empty()) fp = getStr("path");
@@ -446,7 +451,7 @@ void ToolCardProjector::populateToolItem(const std::string& name,
 
   if (name == "read" || name == "read_file" || name == "view_file") {
     item.tool_variant = ToolVariant::Read;
-    item.title = english ? L"Read" : L"读取文件";
+    item.title = english ? L"Read" : L"读取";
     bindRelFile();
     item.diff_lang = guessEditorLanguage(item.tool_file_path);
     const int offset = getInt("offset", getInt("start_line", getInt("StartLine", 0)));
@@ -456,15 +461,10 @@ void ToolCardProjector::populateToolItem(const std::string& name,
       item.tool_line_start = static_cast<size_t>(offset);
       if (end_ln >= offset) item.tool_line_end = static_cast<size_t>(end_ln);
       else if (limit > 0) item.tool_line_end = static_cast<size_t>(offset + limit - 1);
-      std::wstring range_tag = L" L" + std::to_wstring(item.tool_line_start);
-      if (item.tool_line_end > item.tool_line_start) {
-        range_tag += L"–" + std::to_wstring(item.tool_line_end);
-      }
-      item.tool_summary += range_tag;
     }
   } else if (name == "apply_patch") {
     item.tool_variant = ToolVariant::Patch;
-    item.title = english ? L"Apply patch" : L"应用补丁";
+    item.title = english ? L"Edit" : L"编辑";
     std::string patch_src = getStr("patch");
     if (patch_src.empty()) patch_src = getStr("input");
     if (patch_src.empty() && a.is_string()) patch_src = a.get<std::string>();
@@ -501,15 +501,20 @@ void ToolCardProjector::populateToolItem(const std::string& name,
     }
 
     if (!item.patch_files.empty()) {
-      item.tool_file_path = item.patch_files.front().path;
       item.tool_line_start = item.patch_files.front().first_line;
-      item.diff_lang = guessEditorLanguage(item.tool_file_path);
-      if (item.patch_files.size() == 1) {
-        item.tool_summary = item.patch_files.front().path;
-      } else {
-        item.tool_summary = item.patch_files.front().path + L" +" +
-                            std::to_wstring(item.patch_files.size() - 1) +
-                            (english ? L" files" : L" 个文件");
+      item.diff_lang = guessEditorLanguage(item.patch_files.front().path);
+      std::wstring joined;
+      for (size_t pi = 0; pi < item.patch_files.size(); ++pi) {
+        if (pi > 0) joined += L", ";
+        if (!item.patch_files[pi].moved_from.empty()) {
+          joined += item.patch_files[pi].moved_from + L" → ";
+        }
+        joined += item.patch_files[pi].path;
+      }
+      item.tool_summary = std::move(joined);
+      const auto& only = item.patch_files.front();
+      if (item.patch_files.size() == 1 && only.moved_from.empty() && only.op != 'D') {
+        item.tool_file_path = only.path;
       }
       for (size_t pi = 0; pi < item.patch_files.size(); ++pi) {
         const auto& pf = item.patch_files[pi];
@@ -538,7 +543,7 @@ void ToolCardProjector::populateToolItem(const std::string& name,
     }
   } else if (name == "edit" || name == "edit_file") {
     item.tool_variant = ToolVariant::Edit;
-    item.title = english ? L"Edit" : L"编辑文件";
+    item.title = english ? L"Edit" : L"编辑";
     bindRelFile();
     item.diff_lang = guessEditorLanguage(item.tool_file_path);
     item.diff_before_utf8 = utf::capUtf8Prefix(getStr("old_string").empty() ? getStr("Target") : getStr("old_string"), 65536);
@@ -548,23 +553,17 @@ void ToolCardProjector::populateToolItem(const std::string& name,
       if (!(*recorded_diffs)[0].new_text.empty()) item.diff_after_utf8 = (*recorded_diffs)[0].new_text;
     }
     computeLineDiffCounts(item.diff_before_utf8, item.diff_after_utf8, item.diff_added, item.diff_removed);
-    if (item.diff_after_utf8.size() >= 1024) {
-      const size_t kb = std::max<size_t>(1, (item.diff_after_utf8.size() + 512) / 1024);
-      item.tool_summary_suffix = std::to_wstring(kb) + L"KB";
-    }
+    item.tool_summary_suffix = fileMutationSizeSuffix(a);
     mergeChangedFile(turn_changed_files, item.tool_file_path, item.diff_added, item.diff_removed,
                      false, false, {}, item.diff_before_utf8, item.diff_after_utf8);
   } else if (name == "write" || name == "write_file") {
     item.tool_variant = ToolVariant::Write;
-    item.title = english ? L"Write" : L"写入文件";
+    item.title = english ? L"Write" : L"写入";
     bindRelFile();
     item.diff_lang = guessEditorLanguage(item.tool_file_path);
     std::string content = getStr("content");
     if (content.empty()) content = getStr("Content");
-    if (content.size() >= 1024) {
-      const size_t kb = std::max<size_t>(1, (content.size() + 512) / 1024);
-      item.tool_summary_suffix = std::to_wstring(kb) + L"KB";
-    }
+    item.tool_summary_suffix = fileMutationSizeSuffix(a);
     item.diff_after_utf8 = utf::capUtf8Prefix(content, 65536);
     if (recorded_diffs && !recorded_diffs->empty()) {
       item.diff_before_utf8 = (*recorded_diffs)[0].old_text;
@@ -581,35 +580,38 @@ void ToolCardProjector::populateToolItem(const std::string& name,
              name == "grep" || name == "grep_search") {
     item.tool_variant = ToolVariant::Search;
     const bool is_grep = (name.find("grep") != std::string::npos);
-    item.title = is_grep ? (english ? L"Search code" : L"搜索代码") : (english ? L"Find files" : L"检索文件");
+    if (is_grep) item.title = english ? L"Grep" : L"搜索文件内容";
+    else if (name == "list_dir") item.title = english ? L"Find files" : L"检索文件";
+    else item.title = english ? L"Glob" : L"查找文件";
     std::string q = getStr("pattern");
     if (q.empty()) q = getStr("query");
     if (q.empty()) q = stripWorkspacePrefixUtf8(getStr("path"), workspace_utf8);
-    item.tool_summary = utf::utf8ToWide(utf::truncateUtf8Safe(q, 84, "…"));
+    item.tool_summary = utf::utf8ToWide(firstLine(std::move(q)));
   } else if (name == "bash" || name == "pwsh" || name == "powershell" || name == "run_shell" || name == "run_command") {
     item.tool_variant = bashArgsAllowTerminal(a) ? ToolVariant::Bash : ToolVariant::Generic;
-    item.title = english ? L"Run command" : L"运行命令";
+    const bool is_pwsh = (name == "pwsh" || name == "powershell");
+    item.title = english ? (is_pwsh ? L"Pwsh" : L"Bash") : L"运行命令";
     std::string cmd = getStr("command");
     if (cmd.empty()) cmd = getStr("cmd");
     if (cmd.empty()) cmd = getStr("CommandLine");
     const std::string desc = getStr("description");
     item.run_in_background = safeJsonBool(a, "run_in_background", false);
-    item.tool_summary = utf::utf8ToWide(utf::truncateUtf8Safe(desc.empty() ? cmd : desc, 88, "…"));
+    item.tool_summary = utf::utf8ToWide(firstLine(desc.empty() ? std::move(cmd) : std::move(desc)));
   } else if (name == "run_code" || name == "cua_run_code") {
     item.tool_variant = ToolVariant::Code;
-    item.title = english ? L"Run program" : L"执行程序";
+    item.title = english ? L"Source code" : L"源代码";
     const std::string desc = getStr("description");
     const std::string code = getStr("code");
-    item.tool_summary = utf::utf8ToWide(utf::truncateUtf8Safe(desc.empty() ? code : desc, 84, "…"));
+    item.tool_summary = utf::utf8ToWide(firstLine(desc.empty() ? code : desc));
   } else if (name == "read_image" || name == "view_image") {
     item.tool_variant = ToolVariant::Image;
-    item.title = english ? L"View image" : L"查看图片";
+    item.title = english ? L"Read image" : L"读取图片";
     bindRelFile();
   } else if (name == "web_search" || name == "search_web" || name == "web_fetch" || name == "fetch_url") {
     item.tool_variant = ToolVariant::Web;
     item.title = (name.find("fetch") != std::string::npos)
-                     ? (english ? L"Fetch page" : L"读取网页")
-                     : (english ? L"Search web" : L"搜索网页");
+                     ? (english ? L"Fetch" : L"网页获取")
+                     : (english ? L"Search" : L"网页搜索");
     std::string q = getStr("query");
     if (q.empty() && a.is_object() && a.contains("queries") && a["queries"].is_array()) {
       for (const auto& elem : a["queries"]) {
@@ -623,20 +625,20 @@ void ToolCardProjector::populateToolItem(const std::string& name,
       item.tool_web_url = utf::utf8ToWide(arg_url);
     }
     if (q.empty()) q = arg_url;
-    item.tool_summary = utf::utf8ToWide(utf::truncateUtf8Safe(q, 88, "…"));
+    item.tool_summary = utf::utf8ToWide(firstLine(std::move(q)));
   } else if (name == "subagent" || name == "spawn_subagent" || name == "subagent_fork" ||
              name == "fork_subagent" || name == "invoke_subagent" || name == "task" || name == "delegate") {
     item.tool_variant = ToolVariant::Subagent;
     const bool is_fork = (name == "subagent_fork" || name == "fork_subagent");
-    item.title = is_fork ? (english ? L"Fork subagent" : L"分叉子代理")
-                         : (english ? L"Subagent" : L"委派子代理");
+    item.title = is_fork ? (english ? L"Fork subagent" : L"派生子智能体")
+                         : (english ? L"Create subagent" : L"创建子智能体");
     std::string role = getStr("role");
     if (role.empty()) role = getStr("name");
     if (role.empty()) role = getStr("agent_type");
     if (role.empty()) role = getStr("description");
     if (role.empty()) role = getStr("subagent_type");
     if (role.empty()) role = getStr("prompt");
-    item.tool_summary = utf::utf8ToWide(utf::truncateUtf8Safe(role, 84, "…"));
+    item.tool_summary = utf::utf8ToWide(firstLine(std::move(role)));
   } else if (name == "team_task_create" || name == "team_task_list" ||
              name == "team_task_get" || name == "team_task_update") {
     item.tool_variant = ToolVariant::Todo;
@@ -662,7 +664,7 @@ void ToolCardProjector::populateToolItem(const std::string& name,
     }
   } else if (name == "ask_question" || name == "ask_user_question" || name == "user_question") {
     item.tool_variant = ToolVariant::Question;
-    item.title = english ? L"Ask question" : L"向用户提问";
+    item.title = english ? L"Ask question" : L"提问";
     if (a.is_object() && a.contains("questions") && a["questions"].is_array()) {
       for (const auto& qj : a["questions"]) {
         if (!qj.is_object()) continue;
@@ -705,7 +707,7 @@ void ToolCardProjector::populateToolItem(const std::string& name,
                      : (english ? L"Read timeline" : L"查看时间线");
   } else if (name == "todo_write" || name == "update_todos") {
     item.tool_variant = ToolVariant::Todo;
-    item.title = english ? L"Update todos" : L"更新待办清单";
+    item.title = english ? L"Update to-do list" : L"更新任务清单";
     if (a.is_object() && a.contains("todos") && a["todos"].is_array()) {
       const auto prev_todos = session_todos;
       session_todos.clear();

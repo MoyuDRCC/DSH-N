@@ -478,6 +478,7 @@ void testAllRemainingPluginsAndBundleLoader() {
     return true;
   });
   h.mock_llm->call_idx = h.mock_llm->steps.size();
+  bool saw_denied_notice = false;
   h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
     cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", "sub_mut_1", "write", std::nullopt, ""});
     cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0, R"({"file_path":"child_wrote.txt","content":"ok","sandbox_permissions":"require_escalated"})", "sub_mut_1", "write", std::nullopt, ""});
@@ -497,13 +498,29 @@ void testAllRemainingPluginsAndBundleLoader() {
     cb({dsh::llm::StreamChunk::Kind::FinishReason, 20, 0, "", "", "", std::nullopt, "stop"});
     return dsh::Result<void>::success();
   });
+  // 子代理默认异步激活；等待结算后由父会话下一轮模型消费带 closing message 的 inbox 通知
+  h.mock_llm->steps.push_back([&](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+    for (const auto& m : req.messages) {
+      for (const auto& b : m.content) {
+        if (b.text.find("Escalation denied as expected") != std::string::npos) saw_denied_notice = true;
+      }
+    }
+    cb({dsh::llm::StreamChunk::Kind::TextDelta, 10, 0, "Denial notice acknowledged.", "", "", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::FinishReason, 20, 0, "", "", "", std::nullopt, "stop"});
+    return dsh::Result<void>::success();
+  });
   dsh::agent::ToolExecutionContext sub_ctx;
   sub_ctx.session_id = "sess-main";
   sub_ctx.workspace_root = ws;
   auto sub_mut_res = h.tools->find("subagent")->execute(
       {{"prompt", "Create child_wrote.txt"}, {"description", "Writer"}, {"readonly", false}}, sub_ctx);
   CHECK(!sub_mut_res.is_error && inherited_approvals == 0);
-  CHECK(sub_mut_res.output.find("Escalation denied as expected") != std::string::npos);
+  CHECK(sub_mut_res.output.find("Started subagent") != std::string::npos);
+  auto wait_res = h.tools->find("wait_agent")->execute({{"timeout_ms", 20000}}, sub_ctx);
+  CHECK(!wait_res.is_error);
+  if (!wait_res.is_error) CHECK(nlohmann::json::parse(wait_res.output).value("timedOut", true) == false);
+  CHECK(loop->runPendingTurns().ok() && saw_denied_notice);
+  CHECK(inherited_approvals == 0);
   CHECK(!std::filesystem::exists(h.tmp.path / "workspace" / "child_wrote.txt"));
 
   // 验证 /ralph 斜杠指令已挂载并正确展开目标提示词

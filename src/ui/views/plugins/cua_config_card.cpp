@@ -16,6 +16,7 @@
 #endif
 
 #include <algorithm>
+#include <iterator>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -26,27 +27,12 @@ namespace {
 constexpr int64_t kDefaultMaxElements = 2000;
 constexpr int64_t kDefaultMaxDepth = 25;
 
-// 严格校验可选 IPv4 地址（空串表示 0.0.0.0 自动绑定；禁止非法字符、端口后缀或超界段值）
-bool isValidOptionalIpv4(std::string_view s) noexcept {
-  if (s.empty()) return true;
-  int parts = 0;
-  size_t pos = 0;
-  while (pos <= s.size()) {
-    const size_t dot = s.find('.', pos);
-    const std::string_view seg = (dot == std::string_view::npos) ? s.substr(pos) : s.substr(pos, dot - pos);
-    if (seg.empty() || seg.size() > 3u) return false;
-    if (seg.size() > 1u && seg[0] == '0') return false;
-    int val = 0;
-    for (char c : seg) {
-      if (c < '0' || c > '9') return false;
-      val = val * 10 + (c - '0');
-    }
-    if (val > 255) return false;
-    ++parts;
-    if (dot == std::string_view::npos) break;
-    pos = dot + 1u;
+bool hasLegacySandboxConfig(const nlohmann::json& cfg) {
+  if (!cfg.is_object()) return false;
+  for (const char* key : {"sandbox_enabled", "sandbox_backend", "sandbox_workspace_mount", "remote_bind_host"}) {
+    if (cfg.contains(key)) return true;
   }
-  return parts == 4;
+  return false;
 }
 
 plugin::CuaEnvStatus queryLiveCuaEnvStatus(const std::shared_ptr<plugin::CuaAccessService>& svc) {
@@ -81,7 +67,69 @@ struct CuaConfigDraft {
   std::wstring blocked_input;
   std::wstring max_elements_str;
   std::wstring max_depth_str;
+  std::wstring max_app_matches_str;
+  std::wstring recent_activity_ms_str;
+  std::wstring timeout_ms_str;
+  std::wstring max_click_hold_ms_str;
+  std::wstring drag_duration_ms_str;
+  std::wstring drag_steps_str;
+  std::wstring max_clipboard_bytes_str;
+  std::string agent_preset;
+  // inputGap 三方静默策略（show 可整体关闭为 'off'）
+  bool input_gap_show_enabled = false;
+  std::wstring input_gap_show_quiet_str;
+  std::wstring input_gap_show_max_wait_str;
+  std::string input_gap_show_events;
+  std::wstring input_gap_activate_quiet_str;
+  std::wstring input_gap_activate_max_wait_str;
+  std::string input_gap_activate_events;
+  std::wstring input_gap_system_quiet_str;
+  std::wstring input_gap_system_max_wait_str;
+  std::string input_gap_system_events;
+  // standaloneRunCode 独立 runtime 与子调用调度限额
+  std::wstring standalone_runtime_timeout_str;
+  std::wstring standalone_runtime_max_timeout_str;
+  std::wstring standalone_runtime_max_output_str;
+  std::wstring standalone_executor_per_minute_str;
+  std::wstring standalone_executor_parallel_str;
+  // screenshotTarget 未启用时按模型路由，启用后固定长边与编码字节上限
+  bool screenshot_target_enabled = false;
+  std::wstring screenshot_target_long_edge_str;
+  std::wstring screenshot_target_max_bytes_str;
   std::unordered_set<std::string> reset_keys;
+};
+
+struct CuaAdvancedIntField {
+  const char* key;
+  const wchar_t* label_zh;
+  const wchar_t* label_en;
+  const wchar_t* desc_zh;
+  const wchar_t* desc_en;
+  int64_t default_value;
+  int64_t min_value;
+  int64_t max_value;
+  std::wstring CuaConfigDraft::*member;
+};
+
+// 嵌套配置对象的生效值：缺失字段按上游默认值回填，供回填比较与校验使用
+struct CuaInputGapPolicyValue {
+  bool enabled = true;
+  int64_t quiet_for_ms = 500;
+  int64_t max_wait_ms = 1000;
+  std::string events = "keyboard";
+};
+
+struct CuaStandaloneRunCodeValue {
+  int64_t timeout_ms = 120'000;
+  int64_t max_timeout_ms = 600'000;
+  int64_t max_output_bytes = 67'108'864;
+  int64_t max_sub_calls_per_minute = 1024;
+  int64_t max_parallel_sub_calls = 10;
+};
+
+struct CuaIntDraftCheck {
+  bool ok = false;
+  int64_t value = 0;
 };
 
 void renderCuaKeywordTagEditor(const PluginFormCtx& fx,
@@ -386,16 +434,13 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
         pluginCfgBool(p, "block_animations", false),
         pluginCfgBool(p, "block_system_input", true),
         pluginCfgBool(p, "offer_skill", true),
-        std::clamp<int64_t>(pluginCfgInt(p, "approval_timeout_ms", 30'000), 0, 600'000),
+        std::clamp<int64_t>(pluginCfgInt(p, "approval_timeout_ms", 30'000), 0, kCuaApprovalTimeoutMaxMs),
     };
     const CuaModeDraftState eff_mode{
         pluginCfgBool(p, "yield_on_user_input", true),
         pluginCfgBool(p, "preserve_clipboard", true),
         pluginCfgBool(p, "show_floating_pip", true),
-        pluginCfgBool(p, "sandbox_enabled", false),
-        pluginCfgStr(p, "sandbox_backend", "windows_sandbox"),
-        pluginCfgStr(p, "sandbox_workspace_mount", "readonly"),
-        pluginCfgStr(p, "remote_bind_host", ""),
+        pluginCfgBool(p, "requireSystemInputApproval", true),
     };
     const auto eff_blocked = readPluginJsonStringArray(p.current_config, "blocked_apps");
     const int64_t eff_max_el = isPluginFieldOverridden(p, "max_elements")
@@ -404,6 +449,106 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
     const int64_t eff_max_dp = isPluginFieldOverridden(p, "max_depth")
                                    ? pluginCfgInt(p, "max_depth", kDefaultMaxDepth)
                                    : kDefaultMaxDepth;
+    // 上游 CUA 的其余可调参数；此前仅在配置文件中生效，详情页需提供同一入口
+    const CuaAdvancedIntField adv_fields[] = {
+        {"maxAppMatches", L"应用搜索最大匹配数", L"Max app search matches",
+         L"findApps 模糊搜索最多返回多少个匹配（默认 20）。", L"Maximum number of matches returned by findApps (default 20).",
+         20, 1, 1000, &CuaConfigDraft::max_app_matches_str},
+        {"timeoutMs", L"原生操作超时（毫秒）", L"Native operation timeout (ms)",
+         L"窗口读取、UI Automation 与原生输入操作的超时（默认 60000）。",
+         L"Timeout for native window reads, UI Automation and input operations (default 60000).",
+         60'000, 1, 2'147'483'647, &CuaConfigDraft::timeout_ms_str},
+        {"maxClickHoldMs", L"单次点击最大按住时长（毫秒）", L"Max click hold (ms)",
+         L"click 的 holdMs 上限（默认 5000）。", L"Maximum click holdMs (default 5000).",
+         5000, 0, 2'147'483'647, &CuaConfigDraft::max_click_hold_ms_str},
+        {"dragDurationMs", L"拖拽默认持续时间（毫秒）", L"Default drag duration (ms)",
+         L"未指定 durationMs 时的拖拽持续时间（默认 400）。", L"Default drag duration when durationMs is omitted (default 400).",
+         400, 1, 5000, &CuaConfigDraft::drag_duration_ms_str},
+        {"dragSteps", L"拖拽默认步数", L"Default drag steps",
+         L"未指定 steps 时的拖拽步数（默认 20）。", L"Default drag steps when omitted (default 20).",
+         20, 1, 240, &CuaConfigDraft::drag_steps_str},
+        {"maxClipboardBytes", L"剪贴板快照最大字节数", L"Clipboard snapshot byte limit",
+         L"粘贴载荷与粘贴前保存宿主机剪贴板的字节上限（默认 33554432，即 32 MiB）。",
+         L"Maximum bytes for the paste payload and for snapshotting the host clipboard before paste (default 33554432, 32 MiB).",
+         33'554'432, 1024, 2'147'483'647, &CuaConfigDraft::max_clipboard_bytes_str},
+    };
+    auto effAdvanced = [&](const CuaAdvancedIntField& f) {
+      return isPluginFieldOverridden(p, f.key) ? pluginCfgInt(p, f.key, f.default_value) : f.default_value;
+    };
+    std::wstring eff_recent_activity = L"30000";
+    if (p.current_config.is_object()) {
+      if (const auto it = p.current_config.find("recentActivityWindowMs"); it != p.current_config.end()) {
+        if (it->is_string() && it->get<std::string>() == "off") eff_recent_activity = L"off";
+        else if (it->is_number_integer()) eff_recent_activity = std::to_wstring(it->get<int64_t>());
+      }
+    }
+    std::string eff_agent_preset = "ptc";
+    if (p.current_config.is_object()) {
+      if (const auto it = p.current_config.find("agentPreset"); it != p.current_config.end()) {
+        if (it->is_boolean() && !it->get<bool>()) eff_agent_preset = "false";
+        else if (it->is_string() && !it->get_ref<const std::string&>().empty()) eff_agent_preset = it->get<std::string>();
+      }
+    }
+
+    // inputGap：show 可为 'off'，其余策略固定为对象；缺失字段按上游默认值回填
+    nlohmann::json cur_input_gap = nlohmann::json::object();
+    if (p.current_config.is_object()) {
+      if (const auto it = p.current_config.find("inputGap"); it != p.current_config.end() && it->is_object()) {
+        cur_input_gap = *it;
+      }
+    }
+    auto readGapPolicy = [&cur_input_gap](const char* key, CuaInputGapPolicyValue def, bool allow_off) {
+      const auto it = cur_input_gap.find(key);
+      if (it == cur_input_gap.end()) return def;
+      if (allow_off && it->is_string() && it->get<std::string>() == "off") {
+        def.enabled = false;
+        return def;
+      }
+      if (!it->is_object()) return def;
+      def.enabled = true;
+      if (auto v = it->find("quietForMs"); v != it->end() && v->is_number_integer()) {
+        def.quiet_for_ms = v->get<int64_t>();
+      }
+      if (auto v = it->find("maxWaitMs"); v != it->end() && v->is_number_integer()) {
+        def.max_wait_ms = v->get<int64_t>();
+      }
+      if (auto v = it->find("events"); v != it->end() && v->is_string()) {
+        const auto& ev = v->get_ref<const std::string&>();
+        if (ev == "keyboard" || ev == "all") def.events = ev;
+      }
+      return def;
+    };
+    const auto eff_gap_show = readGapPolicy("show", CuaInputGapPolicyValue{false, 500, 2000, "keyboard"}, true);
+    const auto eff_gap_activate = readGapPolicy("activate", CuaInputGapPolicyValue{true, 1000, 4000, "keyboard"}, false);
+    const auto eff_gap_system = readGapPolicy("useSystemInput", CuaInputGapPolicyValue{true, 500, 1000, "all"}, false);
+
+    CuaStandaloneRunCodeValue eff_sc;
+    nlohmann::json cur_standalone = nlohmann::json::object();
+    if (p.current_config.is_object()) {
+      if (const auto it = p.current_config.find("standaloneRunCode"); it != p.current_config.end() && it->is_object()) {
+        cur_standalone = *it;
+        if (const auto rt = it->find("runtime"); rt != it->end() && rt->is_object()) {
+          if (auto v = rt->find("timeoutMs"); v != rt->end() && v->is_number_integer()) eff_sc.timeout_ms = v->get<int64_t>();
+          if (auto v = rt->find("maxTimeoutMs"); v != rt->end() && v->is_number_integer()) eff_sc.max_timeout_ms = v->get<int64_t>();
+          if (auto v = rt->find("maxOutputBytes"); v != rt->end() && v->is_number_integer()) eff_sc.max_output_bytes = v->get<int64_t>();
+        }
+        if (const auto ex = it->find("executor"); ex != it->end() && ex->is_object()) {
+          if (auto v = ex->find("maxSubCallsPerMinute"); v != ex->end() && v->is_number_integer()) eff_sc.max_sub_calls_per_minute = v->get<int64_t>();
+          if (auto v = ex->find("maxParallelSubCalls"); v != ex->end() && v->is_number_integer()) eff_sc.max_parallel_sub_calls = v->get<int64_t>();
+        }
+      }
+    }
+
+    bool eff_screenshot_enabled = false;
+    int64_t eff_screenshot_long_edge = 2048;
+    int64_t eff_screenshot_max_bytes = 2'097'152;
+    if (p.current_config.is_object()) {
+      if (const auto it = p.current_config.find("screenshotTarget"); it != p.current_config.end() && it->is_object()) {
+        eff_screenshot_enabled = true;
+        if (auto v = it->find("longEdge"); v != it->end() && v->is_number_integer()) eff_screenshot_long_edge = v->get<int64_t>();
+        if (auto v = it->find("maxBytes"); v != it->end() && v->is_number_integer()) eff_screenshot_max_bytes = v->get<int64_t>();
+      }
+    }
 
     if (draft_st.peek().sig != cur_sig) {
       auto& d = draft_st.mutate();
@@ -413,16 +558,66 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
       d.blocked_apps = eff_blocked;
       d.max_elements_str = std::to_wstring(eff_max_el);
       d.max_depth_str = std::to_wstring(eff_max_dp);
+      for (const auto& f : adv_fields) d.*f.member = std::to_wstring(effAdvanced(f));
+      d.recent_activity_ms_str = eff_recent_activity;
+      d.agent_preset = eff_agent_preset;
+      d.input_gap_show_enabled = eff_gap_show.enabled;
+      d.input_gap_show_quiet_str = std::to_wstring(eff_gap_show.quiet_for_ms);
+      d.input_gap_show_max_wait_str = std::to_wstring(eff_gap_show.max_wait_ms);
+      d.input_gap_show_events = eff_gap_show.events;
+      d.input_gap_activate_quiet_str = std::to_wstring(eff_gap_activate.quiet_for_ms);
+      d.input_gap_activate_max_wait_str = std::to_wstring(eff_gap_activate.max_wait_ms);
+      d.input_gap_activate_events = eff_gap_activate.events;
+      d.input_gap_system_quiet_str = std::to_wstring(eff_gap_system.quiet_for_ms);
+      d.input_gap_system_max_wait_str = std::to_wstring(eff_gap_system.max_wait_ms);
+      d.input_gap_system_events = eff_gap_system.events;
+      d.standalone_runtime_timeout_str = std::to_wstring(eff_sc.timeout_ms);
+      d.standalone_runtime_max_timeout_str = std::to_wstring(eff_sc.max_timeout_ms);
+      d.standalone_runtime_max_output_str = std::to_wstring(eff_sc.max_output_bytes);
+      d.standalone_executor_per_minute_str = std::to_wstring(eff_sc.max_sub_calls_per_minute);
+      d.standalone_executor_parallel_str = std::to_wstring(eff_sc.max_parallel_sub_calls);
+      d.screenshot_target_enabled = eff_screenshot_enabled;
+      d.screenshot_target_long_edge_str = std::to_wstring(eff_screenshot_long_edge);
+      d.screenshot_target_max_bytes_str = std::to_wstring(eff_screenshot_max_bytes);
       d.reset_keys.clear();
     }
 
     const auto snap = draft_st.get();
-    PluginFormCtx fx{ctrl, p, pal, &snap.reset_keys, [draft_st](std::string_view key) mutable {
+    PluginFormCtx fx{ctrl, p, pal, &snap.reset_keys, [draft_st, adv_fields](std::string_view key) mutable {
       auto d = draft_st.peek();
       if (key == "allow_all_apps") d.allow_all_apps = false;
       else if (key == "blocked_apps") d.blocked_apps.clear();
       else if (key == "max_elements") d.max_elements_str = std::to_wstring(kDefaultMaxElements);
       else if (key == "max_depth") d.max_depth_str = std::to_wstring(kDefaultMaxDepth);
+      else if (key == "recentActivityWindowMs") d.recent_activity_ms_str = L"30000";
+      else if (key == "agentPreset") d.agent_preset = "ptc";
+      else if (key == "inputGap") {
+        d.input_gap_show_enabled = false;
+        d.input_gap_show_quiet_str = L"500";
+        d.input_gap_show_max_wait_str = L"2000";
+        d.input_gap_show_events = "keyboard";
+        d.input_gap_activate_quiet_str = L"1000";
+        d.input_gap_activate_max_wait_str = L"4000";
+        d.input_gap_activate_events = "keyboard";
+        d.input_gap_system_quiet_str = L"500";
+        d.input_gap_system_max_wait_str = L"1000";
+        d.input_gap_system_events = "all";
+      } else if (key == "standaloneRunCode") {
+        d.standalone_runtime_timeout_str = L"120000";
+        d.standalone_runtime_max_timeout_str = L"600000";
+        d.standalone_runtime_max_output_str = L"67108864";
+        d.standalone_executor_per_minute_str = L"1024";
+        d.standalone_executor_parallel_str = L"10";
+      } else if (key == "screenshotTarget") {
+        d.screenshot_target_enabled = false;
+        d.screenshot_target_long_edge_str = L"2048";
+        d.screenshot_target_max_bytes_str = L"2097152";
+      }
+      else {
+        for (const auto& f : adv_fields) {
+          if (key == f.key) { d.*f.member = std::to_wstring(f.default_value); break; }
+        }
+      }
       d.reset_keys.emplace(key);
       draft_st.set(std::move(d));
     }};
@@ -442,35 +637,8 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
     stageBool("yield_on_user_input", snap.mode.yield_on_user_input, eff_mode.yield_on_user_input);
     stageBool("preserve_clipboard", snap.mode.preserve_clipboard, eff_mode.preserve_clipboard);
     stageBool("show_floating_pip", snap.mode.show_floating_pip, eff_mode.show_floating_pip);
-    stageBool("sandbox_enabled", snap.mode.sandbox_enabled, eff_mode.sandbox_enabled);
-    const bool ws_mount_active =
-        snap.mode.sandbox_enabled && snap.mode.sandbox_backend == "windows_sandbox";
-    const bool remote_bind_active =
-        snap.mode.sandbox_enabled && snap.mode.sandbox_backend == "remote_agent";
-    if (snap.mode.sandbox_enabled && snap.mode.sandbox_backend != eff_mode.sandbox_backend) {
-      dirty = true;
-      patch["sandbox_backend"] = snap.mode.sandbox_backend;
-    }
-    if (ws_mount_active && snap.mode.sandbox_workspace_mount != eff_mode.sandbox_workspace_mount) {
-      dirty = true;
-      patch["sandbox_workspace_mount"] = snap.mode.sandbox_workspace_mount;
-    }
-    const std::string trimmed_bind = trimAsciiCopy(snap.mode.remote_bind_host);
-    const std::string eff_bind = trimAsciiCopy(eff_mode.remote_bind_host);
-    const bool bind_ok = !remote_bind_active || isValidOptionalIpv4(trimmed_bind);
-    if (remote_bind_active && trimmed_bind != eff_bind) {
-      dirty = true;
-      if (trimmed_bind.empty() && isPluginFieldOverridden(p, "remote_bind_host")) {
-        patch["remote_bind_host"] = nullptr;
-      } else {
-        patch["remote_bind_host"] = trimmed_bind;
-      }
-    }
-    const bool sandbox_draft_dirty =
-        (snap.mode.sandbox_enabled != eff_mode.sandbox_enabled) ||
-        (snap.mode.sandbox_enabled && snap.mode.sandbox_backend != eff_mode.sandbox_backend) ||
-        (ws_mount_active && snap.mode.sandbox_workspace_mount != eff_mode.sandbox_workspace_mount) ||
-        (remote_bind_active && trimmed_bind != eff_bind);
+    stageBool("requireSystemInputApproval", snap.mode.require_system_input_approval,
+              eff_mode.require_system_input_approval);
     if (snap.reset_keys.contains("blocked_apps") && isPluginFieldOverridden(p, "blocked_apps")) {
       dirty = true;
       patch["blocked_apps"] = nullptr;
@@ -478,10 +646,167 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
       dirty = true;
       patch["blocked_apps"] = snap.blocked_apps;
     }
-    const bool el_ok = evaluateStagedIntField(snap.max_elements_str, 50, 2000, true, p, "max_elements", eff_max_el,
+    const bool el_ok = evaluateStagedIntField(snap.max_elements_str, 1, 10000, true, p, "max_elements", eff_max_el,
                                               snap.reset_keys, dirty, patch);
-    const bool dp_ok = evaluateStagedIntField(snap.max_depth_str, 2, 30, true, p, "max_depth", eff_max_dp,
+    const bool dp_ok = evaluateStagedIntField(snap.max_depth_str, 1, 100, true, p, "max_depth", eff_max_dp,
                                               snap.reset_keys, dirty, patch);
+    std::vector<bool> adv_valid(std::size(adv_fields), true);
+    for (size_t i = 0; i < std::size(adv_fields); ++i) {
+      const auto& f = adv_fields[i];
+      const int64_t eff = effAdvanced(f);
+      adv_valid[i] = evaluateStagedIntField(snap.*f.member, f.min_value, f.max_value, true, p, f.key, eff,
+                                            snap.reset_keys, dirty, patch);
+    }
+    bool recent_activity_ok = true;
+    {
+      const std::wstring raw = trimWideCopy(snap.recent_activity_ms_str);
+      const bool reset = snap.reset_keys.contains("recentActivityWindowMs");
+      if (reset && isPluginFieldOverridden(p, "recentActivityWindowMs")) {
+        dirty = true;
+        patch["recentActivityWindowMs"] = nullptr;
+      } else if (raw == L"off") {
+        if (eff_recent_activity != L"off") {
+          dirty = true;
+          patch["recentActivityWindowMs"] = "off";
+        }
+      } else {
+        int64_t n = 0;
+        if (parseStrictInt64(raw, n) && n >= 1 && n <= 2'147'483'647) {
+          int64_t eff_n = 30'000;
+          const bool eff_is_off = eff_recent_activity == L"off";
+          if (!eff_is_off) parseStrictInt64(eff_recent_activity, eff_n);
+          if (eff_is_off || n != eff_n) {
+            dirty = true;
+            patch["recentActivityWindowMs"] = n;
+          }
+        } else {
+          recent_activity_ok = false;
+        }
+      }
+    }
+    if (snap.reset_keys.contains("agentPreset") && isPluginFieldOverridden(p, "agentPreset")) {
+      dirty = true;
+      patch["agentPreset"] = nullptr;
+    } else if (snap.agent_preset != eff_agent_preset) {
+      dirty = true;
+      patch["agentPreset"] = (snap.agent_preset == "false") ? nlohmann::json(false) : nlohmann::json(snap.agent_preset);
+    }
+
+    // inputGap / standaloneRunCode / screenshotTarget 的嵌套整数校验与完整对象 patch
+    auto checkCuaInt = [](const std::wstring& raw, int64_t def_v, int64_t min_v, int64_t max_v) -> CuaIntDraftCheck {
+      const std::wstring trimmed = trimWideCopy(raw);
+      if (trimmed.empty()) return {true, def_v};
+      int64_t v = 0;
+      if (!parseStrictInt64(trimmed, v) || v < min_v || v > max_v) return {false, 0};
+      return {true, v};
+    };
+    const auto gap_show_quiet = checkCuaInt(snap.input_gap_show_quiet_str, 500, 1, 2'147'483'647);
+    const auto gap_show_wait = checkCuaInt(snap.input_gap_show_max_wait_str, 2000, 1, 2'147'483'647);
+    const auto gap_act_quiet = checkCuaInt(snap.input_gap_activate_quiet_str, 1000, 1, 2'147'483'647);
+    const auto gap_act_wait = checkCuaInt(snap.input_gap_activate_max_wait_str, 4000, 1, 2'147'483'647);
+    const auto gap_sys_quiet = checkCuaInt(snap.input_gap_system_quiet_str, 500, 1, 2'147'483'647);
+    const auto gap_sys_wait = checkCuaInt(snap.input_gap_system_max_wait_str, 1000, 1, 2'147'483'647);
+    const bool input_gap_ok = (!snap.input_gap_show_enabled || (gap_show_quiet.ok && gap_show_wait.ok)) &&
+                              gap_act_quiet.ok && gap_act_wait.ok && gap_sys_quiet.ok && gap_sys_wait.ok;
+    auto gapPolicyEqual = [](const CuaInputGapPolicyValue& a, const CuaInputGapPolicyValue& b) {
+      if (a.enabled != b.enabled) return false;
+      return !a.enabled || (a.quiet_for_ms == b.quiet_for_ms && a.max_wait_ms == b.max_wait_ms &&
+                            a.events == b.events);
+    };
+    const CuaInputGapPolicyValue next_gap_show{snap.input_gap_show_enabled, gap_show_quiet.value,
+                                              gap_show_wait.value, snap.input_gap_show_events};
+    const CuaInputGapPolicyValue next_gap_activate{true, gap_act_quiet.value, gap_act_wait.value,
+                                                  snap.input_gap_activate_events};
+    const CuaInputGapPolicyValue next_gap_system{true, gap_sys_quiet.value, gap_sys_wait.value,
+                                                snap.input_gap_system_events};
+    const bool input_gap_changed = !gapPolicyEqual(next_gap_show, eff_gap_show) ||
+                                   !gapPolicyEqual(next_gap_activate, eff_gap_activate) ||
+                                   !gapPolicyEqual(next_gap_system, eff_gap_system);
+    if (snap.reset_keys.contains("inputGap") && isPluginFieldOverridden(p, "inputGap")) {
+      dirty = true;
+      patch["inputGap"] = nullptr;
+    } else if (input_gap_ok && input_gap_changed) {
+      dirty = true;
+      // 以现有 inputGap 为底合并，保留 UI 未暴露的 settings；未编辑的策略也从当前生效值补齐为完整对象
+      nlohmann::json merged = cur_input_gap.is_object() ? cur_input_gap : nlohmann::json::object();
+      auto putGapPolicy = [&merged](const char* key, const CuaInputGapPolicyValue& v, bool allow_off) {
+        if (allow_off && !v.enabled) {
+          merged[key] = "off";
+          return;
+        }
+        nlohmann::json obj = (merged.contains(key) && merged[key].is_object()) ? merged[key] : nlohmann::json::object();
+        obj["quietForMs"] = v.quiet_for_ms;
+        obj["maxWaitMs"] = v.max_wait_ms;
+        obj["events"] = v.events;
+        merged[key] = std::move(obj);
+      };
+      putGapPolicy("show", next_gap_show, true);
+      putGapPolicy("activate", next_gap_activate, false);
+      putGapPolicy("useSystemInput", next_gap_system, false);
+      patch["inputGap"] = std::move(merged);
+    }
+
+    const auto sc_timeout = checkCuaInt(snap.standalone_runtime_timeout_str, 120'000, 1, 2'147'483'647);
+    const auto sc_max_timeout = checkCuaInt(snap.standalone_runtime_max_timeout_str, 600'000, 1, 2'147'483'647);
+    const auto sc_output = checkCuaInt(snap.standalone_runtime_max_output_str, 67'108'864, 1024, 2'147'483'647);
+    const auto sc_per_minute = checkCuaInt(snap.standalone_executor_per_minute_str, 1024, 1, 1'000'000);
+    const auto sc_parallel = checkCuaInt(snap.standalone_executor_parallel_str, 10, 1, 1024);
+    const bool sc_max_timeout_order_ok = !sc_timeout.ok || !sc_max_timeout.ok || sc_max_timeout.value >= sc_timeout.value;
+    const bool sc_max_timeout_ok = sc_max_timeout.ok && sc_max_timeout_order_ok;
+    const bool standalone_ok = sc_timeout.ok && sc_max_timeout_ok && sc_output.ok && sc_per_minute.ok && sc_parallel.ok;
+    const CuaStandaloneRunCodeValue next_sc{sc_timeout.value, sc_max_timeout.value, sc_output.value,
+                                            sc_per_minute.value, sc_parallel.value};
+    const bool standalone_changed = next_sc.timeout_ms != eff_sc.timeout_ms ||
+                                    next_sc.max_timeout_ms != eff_sc.max_timeout_ms ||
+                                    next_sc.max_output_bytes != eff_sc.max_output_bytes ||
+                                    next_sc.max_sub_calls_per_minute != eff_sc.max_sub_calls_per_minute ||
+                                    next_sc.max_parallel_sub_calls != eff_sc.max_parallel_sub_calls;
+    if (snap.reset_keys.contains("standaloneRunCode") && isPluginFieldOverridden(p, "standaloneRunCode")) {
+      dirty = true;
+      patch["standaloneRunCode"] = nullptr;
+    } else if (standalone_ok && standalone_changed) {
+      dirty = true;
+      // 以现有 standaloneRunCode 为底合并，保留详情页未展示的 runtime/executor 字段
+      nlohmann::json standalone = cur_standalone.is_object() ? cur_standalone : nlohmann::json::object();
+      nlohmann::json runtime =
+          (standalone.contains("runtime") && standalone["runtime"].is_object()) ? standalone["runtime"] : nlohmann::json::object();
+      runtime["timeoutMs"] = next_sc.timeout_ms;
+      runtime["maxTimeoutMs"] = next_sc.max_timeout_ms;
+      runtime["maxOutputBytes"] = next_sc.max_output_bytes;
+      nlohmann::json executor =
+          (standalone.contains("executor") && standalone["executor"].is_object()) ? standalone["executor"] : nlohmann::json::object();
+      executor["maxSubCallsPerMinute"] = next_sc.max_sub_calls_per_minute;
+      executor["maxParallelSubCalls"] = next_sc.max_parallel_sub_calls;
+      standalone["runtime"] = std::move(runtime);
+      standalone["executor"] = std::move(executor);
+      patch["standaloneRunCode"] = std::move(standalone);
+    }
+
+    const auto ss_long = checkCuaInt(snap.screenshot_target_long_edge_str, 2048, 1, 16'384);
+    const auto ss_bytes = checkCuaInt(snap.screenshot_target_max_bytes_str, 2'097'152, 1024, 2'147'483'647);
+    const bool screenshot_range_ok = ss_long.ok && ss_bytes.ok;
+    const bool screenshot_ok = !snap.screenshot_target_enabled || screenshot_range_ok;
+    if (snap.reset_keys.contains("screenshotTarget") && isPluginFieldOverridden(p, "screenshotTarget")) {
+      dirty = true;
+      patch["screenshotTarget"] = nullptr;
+    } else if (snap.screenshot_target_enabled != eff_screenshot_enabled) {
+      if (snap.screenshot_target_enabled) {
+        if (screenshot_range_ok) {
+          dirty = true;
+          patch["screenshotTarget"] = {{"longEdge", ss_long.value}, {"maxBytes", ss_bytes.value}};
+        }
+      } else {
+        // patch 顶层替换且 null 会删除 user_config 键，关闭后即回到按模型路由
+        dirty = true;
+        patch["screenshotTarget"] = nullptr;
+      }
+    } else if (snap.screenshot_target_enabled &&
+               (ss_long.value != eff_screenshot_long_edge || ss_bytes.value != eff_screenshot_max_bytes)) {
+      dirty = true;
+      patch["screenshotTarget"] = {{"longEdge", ss_long.value}, {"maxBytes", ss_bytes.value}};
+    }
+
+    const bool nested_ok = input_gap_ok && standalone_ok && screenshot_ok;
 
     auto cua_svc = ctrl->pluginManager().services().get<plugin::CuaAccessService>();
     const auto env = queryLiveCuaEnvStatus(cua_svc);
@@ -491,33 +816,50 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
       renderCuaGuidanceAndPreferencesSection(ctrl, pal, env, eff_prefs, cua_svc != nullptr);
 
       fx.frame(
-          dirty, el_ok && dp_ok && bind_ok,
+          dirty, el_ok && dp_ok && recent_activity_ok && nested_ok &&
+                     std::all_of(adv_valid.begin(), adv_valid.end(), [](bool ok) { return ok; }),
           [ctrl, patch]() mutable { ctrl->savePluginConfig("computer-use", std::move(patch)); },
           [&]() {
             renderCuaEnvStatusBadges(ctrl, pal, env, cua_svc != nullptr);
 
+            if (hasLegacySandboxConfig(p.user_config) || hasLegacySandboxConfig(p.current_config)) {
+              renderNoticeBanner(
+                  pal,
+                  ctrl->tr(L"检测到已停用的旧版 Windows Sandbox / 远程 VM 配置。Computer Use 现在只在本机 Windows 执行；请确认后清除旧配置再继续。已有“始终允许”应用授权会保留。",
+                           L"Retired Windows Sandbox / remote VM settings were found. Computer Use now runs only on this local Windows desktop. Confirm and clear the legacy settings to continue. Existing always-allow app grants are kept."),
+                  true);
+              el::ui::Key(pluginFormKeyHash("cua_clear_legacy_sandbox"), [&]() {
+                el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Center), [&]() {
+                  el::ui::ButtonProps bp;
+                  bp.label = ctrl->tr(L"确认并在本机运行（清除旧配置）", L"Continue locally (clear legacy settings)");
+                  bp.size = el::ControlSize::Sm;
+                  bp.type = el::ui::ButtonType::Default;
+                  bp.onClick = [ctrl]() {
+                    ctrl->savePluginConfig("computer-use",
+                                            {{"sandbox_enabled", nullptr}, {"sandbox_backend", nullptr},
+                                             {"sandbox_workspace_mount", nullptr}, {"remote_bind_host", nullptr}});
+                  };
+                  el::ui::Button(bp);
+                });
+              });
+            }
+
             renderNoticeBanner(
                 pal,
-                ctrl->tr(L"默认采用本机增强模式（后台 UIA 优先 + 物理键鼠自动礼让 + 置顶悬浮窗）；也可在下方手动开启隔离沙盒实现 100% 零抢占。",
-                         L"Defaults to enhanced local mode (UIA-first, physical input yield & floating PiP). Enable isolated sandbox below for 100% zero host contention."),
+                ctrl->tr(L"当前为本机增强模式（后台 UIA 优先 + 物理键鼠自动礼让 + 置顶悬浮窗）。",
+                         L"Runs in enhanced local mode (UIA-first, physical input yield & floating PiP)."),
                 true);
 
-            renderCuaModeAndSandboxSection(
-                ctrl, pal, cua_svc, snap.mode, sandbox_draft_dirty, bind_ok,
+            renderCuaLocalOptionsSection(
+                ctrl, pal, snap.mode,
+                cua_svc != nullptr, eff_prefs.block_preview,
                 [draft_st](std::string_view key, bool v) mutable {
                   auto d = draft_st.peek();
                   if (key == "yield_on_user_input") d.mode.yield_on_user_input = v;
                   else if (key == "preserve_clipboard") d.mode.preserve_clipboard = v;
                   else if (key == "show_floating_pip") d.mode.show_floating_pip = v;
-                  else if (key == "sandbox_enabled") d.mode.sandbox_enabled = v;
+                  else if (key == "requireSystemInputApproval") d.mode.require_system_input_approval = v;
                   d.reset_keys.erase(std::string(key));
-                  draft_st.set(std::move(d));
-                },
-                [draft_st](std::string_view key, std::string v) mutable {
-                  auto d = draft_st.peek();
-                  if (key == "sandbox_backend") d.mode.sandbox_backend = std::move(v);
-                  else if (key == "sandbox_workspace_mount") d.mode.sandbox_workspace_mount = std::move(v);
-                  else if (key == "remote_bind_host") d.mode.remote_bind_host = std::move(v);
                   draft_st.set(std::move(d));
                 });
 
@@ -544,16 +886,209 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
               el::ui::Column(el::Mod().growWeight(1.f), [&]() {
                 fx.input("max_elements", ctrl->tr(L"单次 UI 树最大元素数", L"Max UI elements"), snap.max_elements_str,
                          L"2000", !el_ok,
-                         el_ok ? ctrl->tr(L"范围 50–2000，默认 2000", L"Range 50–2000, default 2000")
-                               : ctrl->tr(L"请输入 50 到 2000 之间的整数", L"Enter an integer between 50 and 2000"),
+                         el_ok ? ctrl->tr(L"范围 1–10000，默认 2000", L"Range 1–10000, default 2000")
+                               : ctrl->tr(L"请输入 1 到 10000 之间的整数", L"Enter an integer between 1 and 10000"),
                          bindStagedField(draft_st, &CuaConfigDraft::max_elements_str, "max_elements"));
               });
               el::ui::Column(el::Mod().growWeight(1.f), [&]() {
                 fx.input("max_depth", ctrl->tr(L"UI 树最大遍历深度", L"Max UI tree depth"), snap.max_depth_str, L"25",
                          !dp_ok,
-                         dp_ok ? ctrl->tr(L"范围 2–30，默认 25", L"Range 2–30, default 25")
-                               : ctrl->tr(L"请输入 2 到 30 之间的整数", L"Enter an integer between 2 and 30"),
+                         dp_ok ? ctrl->tr(L"范围 1–100，默认 25", L"Range 1–100, default 25")
+                               : ctrl->tr(L"请输入 1 到 100 之间的整数", L"Enter an integer between 1 and 100"),
                          bindStagedField(draft_st, &CuaConfigDraft::max_depth_str, "max_depth"));
+              });
+            });
+
+            fx.divider();
+            renderPluginFormText(ctrl->tr(L"高级设置", L"Advanced"), 13.f, 600, el::Tk::kColorTextPrimary,
+                                 el::Mod().fillMaxWidth());
+            const std::wstring preset_current = utf::utf8ToWide(snap.agent_preset);
+            std::vector<el::ui::SelectOption> preset_opts = {
+                {std::wstring(ctrl->tr(L"PTC（默认）", L"PTC (default)")), L"ptc"},
+                {std::wstring(ctrl->tr(L"标准模式", L"Standard")), L"standard"},
+                {std::wstring(ctrl->tr(L"对话模式", L"Chat")), L"chat"},
+                {std::wstring(ctrl->tr(L"极简模式", L"Minimal")), L"minimal"},
+                {std::wstring(ctrl->tr(L"Cordis 模式", L"Cordis")), L"cordis"},
+                {std::wstring(ctrl->tr(L"全局注册（所有预设可用）", L"Register globally (all presets)")), L"false"},
+            };
+            if (std::none_of(preset_opts.begin(), preset_opts.end(),
+                             [&](const el::ui::SelectOption& o) { return o.value == preset_current; })) {
+              preset_opts.push_back({preset_current, preset_current});
+            }
+            fx.select("agentPreset", ctrl->tr(L"原始 cua 工具所属的 Agent 预设", L"Agent preset for raw cua"),
+                      preset_opts, snap.agent_preset,
+                      ctrl->tr(L"该预设下注册原始 cua；其他预设获得 cua_run_code。选择“全局注册”后所有预设均可直接使用 cua。",
+                               L"Register raw cua for this preset and cua_run_code for the others. Global registration exposes cua to every preset."),
+                      [draft_st](std::string v) mutable {
+                        auto d = draft_st.peek();
+                        d.agent_preset = std::move(v);
+                        d.reset_keys.erase("agentPreset");
+                        draft_st.set(std::move(d));
+                      });
+            fx.input("recentActivityWindowMs", ctrl->tr(L"窗口活动观察时长（毫秒）", L"Recent activity watch window (ms)"),
+                     snap.recent_activity_ms_str, L"30000", !recent_activity_ok,
+                     recent_activity_ok
+                         ? ctrl->tr(L"范围 1–2147483647 毫秒（默认 30000），或输入 off 关闭活动提醒",
+                                    L"1–2147483647 ms (default 30000), or off to disable activity notices")
+                         : ctrl->tr(L"请输入有效毫秒数，或输入 off 关闭", L"Enter a valid millisecond value, or off"),
+                     bindStagedField(draft_st, &CuaConfigDraft::recent_activity_ms_str, "recentActivityWindowMs"));
+            for (size_t i = 0; i < std::size(adv_fields); ++i) {
+              const auto& f = adv_fields[i];
+              const std::wstring_view label = ctrl->tr(f.label_zh, f.label_en);
+              const std::wstring_view desc = ctrl->tr(f.desc_zh, f.desc_en);
+              const std::wstring invalid_hint =
+                  ctrl->isEnglish()
+                      ? (L"Enter an integer in [" + std::to_wstring(f.min_value) + L".." +
+                         std::to_wstring(f.max_value) + L"]")
+                      : (L"请输入 " + std::to_wstring(f.min_value) + L" 到 " +
+                         std::to_wstring(f.max_value) + L" 之间的整数");
+              fx.input(f.key, label, snap.*f.member, std::to_wstring(f.default_value), !adv_valid[i],
+                       adv_valid[i] ? std::wstring_view(desc) : std::wstring_view(invalid_hint),
+                       bindStagedField(draft_st, f.member, f.key));
+            }
+
+            auto rangeHint = [&](bool ok, int64_t def_v, int64_t min_v, int64_t max_v) -> std::wstring {
+              const std::wstring lo = std::to_wstring(min_v);
+              const std::wstring hi = std::to_wstring(max_v);
+              const std::wstring dv = std::to_wstring(def_v);
+              if (ctrl->isEnglish()) {
+                return ok ? (L"Range " + lo + L"–" + hi + L", default " + dv)
+                          : (L"Enter an integer from " + lo + L" to " + hi);
+              }
+              return ok ? (L"范围 " + lo + L"–" + hi + L"，默认 " + dv)
+                        : (L"请输入 " + lo + L" 到 " + hi + L" 之间的整数");
+            };
+            const std::vector<el::ui::SelectOption> gap_event_opts = {
+                {std::wstring(ctrl->tr(L"仅键盘（keyboard）", L"Keyboard only (keyboard)")), L"keyboard"},
+                {std::wstring(ctrl->tr(L"全部输入（all）", L"All input (all)")), L"all"},
+            };
+            // inputGap 三方策略共用同一编辑器：策略名作标题，带前缀的 key 保证各字段独立稳定
+            auto renderGapPolicy = [&](const char* prefix, std::wstring_view title,
+                                       const std::wstring& quiet_val, const std::wstring& wait_val,
+                                       const std::string& events_val, bool quiet_ok, bool wait_ok,
+                                       int64_t quiet_def, int64_t wait_def,
+                                       std::wstring CuaConfigDraft::*quiet_mem,
+                                       std::wstring CuaConfigDraft::*wait_mem,
+                                       std::string CuaConfigDraft::*events_mem) {
+              auto titleWith = [&](const wchar_t* zh, const wchar_t* en) {
+                std::wstring s(title);
+                s += std::wstring(ctrl->tr(zh, en));
+                return s;
+              };
+              const std::wstring quiet_label = titleWith(L" · 静默时长（毫秒）", L" · quiet for (ms)");
+              const std::wstring wait_label = titleWith(L" · 最长等待（毫秒）", L" · max wait (ms)");
+              const std::wstring events_label = titleWith(L" · 监听事件", L" · events");
+              const std::string key_prefix(prefix);
+              fx.input(key_prefix + ".quietForMs", quiet_label, quiet_val, std::to_wstring(quiet_def), !quiet_ok,
+                       rangeHint(quiet_ok, quiet_def, 1, 2'147'483'647),
+                       bindStagedField(draft_st, quiet_mem, "inputGap"));
+              fx.input(key_prefix + ".maxWaitMs", wait_label, wait_val, std::to_wstring(wait_def), !wait_ok,
+                       rangeHint(wait_ok, wait_def, 1, 2'147'483'647),
+                       bindStagedField(draft_st, wait_mem, "inputGap"));
+              fx.select(key_prefix + ".events", events_label, gap_event_opts, events_val,
+                        ctrl->tr(L"keyboard 仅监听键盘按键，all 同时监听鼠标与键盘输入。",
+                                 L"keyboard watches keys only; all watches pointer and keyboard input."),
+                        bindStagedField(draft_st, events_mem, "inputGap"));
+            };
+
+            el::ui::Key(pluginFormKeyHash("cua_adv:inputGap"), [&]() {
+              fx.subPanel(12.f, [&]() {
+                fx.headRow("inputGap", ctrl->tr(L"输入静默等待（inputGap）", L"Input gap (inputGap)"));
+                renderFieldHint(ctrl->tr(
+                    L"在 show、activate 与系统输入前等待物理键鼠静默。保存时提交完整 inputGap，并保留未在界面展示的设置。",
+                    L"Wait for physical input to go quiet before show, activate, and system input. Saving submits a complete inputGap while preserving settings not shown here."));
+                fx.toggle("inputGap.show",
+                          ctrl->tr(L"show() 前等待输入静默", L"Wait for quiet input before show()"),
+                          ctrl->tr(L"关闭时保存为 show: 'off'；开启后使用下方 show() 策略。",
+                                   L"When off, saves show: 'off'. When on, the show() policy below applies."),
+                          snap.input_gap_show_enabled,
+                          bindStagedField(draft_st, &CuaConfigDraft::input_gap_show_enabled, "inputGap"));
+                if (snap.input_gap_show_enabled) {
+                  renderGapPolicy("inputGap.show", ctrl->tr(L"show()", L"show()"),
+                                  snap.input_gap_show_quiet_str, snap.input_gap_show_max_wait_str,
+                                  snap.input_gap_show_events, gap_show_quiet.ok, gap_show_wait.ok, 500, 2000,
+                                  &CuaConfigDraft::input_gap_show_quiet_str,
+                                  &CuaConfigDraft::input_gap_show_max_wait_str,
+                                  &CuaConfigDraft::input_gap_show_events);
+                }
+                renderGapPolicy("inputGap.activate", ctrl->tr(L"activate()", L"activate()"),
+                                snap.input_gap_activate_quiet_str, snap.input_gap_activate_max_wait_str,
+                                snap.input_gap_activate_events, gap_act_quiet.ok, gap_act_wait.ok, 1000, 4000,
+                                &CuaConfigDraft::input_gap_activate_quiet_str,
+                                &CuaConfigDraft::input_gap_activate_max_wait_str,
+                                &CuaConfigDraft::input_gap_activate_events);
+                renderGapPolicy("inputGap.useSystemInput",
+                                ctrl->tr(L"useSystemInput（使用系统输入前）", L"useSystemInput (before system input)"),
+                                snap.input_gap_system_quiet_str, snap.input_gap_system_max_wait_str,
+                                snap.input_gap_system_events, gap_sys_quiet.ok, gap_sys_wait.ok, 500, 1000,
+                                &CuaConfigDraft::input_gap_system_quiet_str,
+                                &CuaConfigDraft::input_gap_system_max_wait_str,
+                                &CuaConfigDraft::input_gap_system_events);
+              });
+            });
+
+            el::ui::Key(pluginFormKeyHash("cua_adv:standaloneRunCode"), [&]() {
+              fx.subPanel(12.f, [&]() {
+                fx.headRow("standaloneRunCode", ctrl->tr(L"独立代码运行（standaloneRunCode）", L"Standalone code run (standaloneRunCode)"));
+                renderFieldHint(ctrl->tr(
+                    L"cua_run_code 独立运行时的默认/最大超时、输出上限与子调用限额；保存时提交完整 runtime 与 executor。",
+                    L"Default and maximum timeout, output limit and sub-call limits for the standalone cua_run_code runtime. Saves the complete runtime and executor objects."));
+                std::wstring max_timeout_hint = rangeHint(sc_max_timeout.ok, 600'000, 1, 2'147'483'647);
+                if (sc_max_timeout.ok && !sc_max_timeout_order_ok) {
+                  max_timeout_hint = std::wstring(ctrl->tr(L"必须不小于 runtime.timeoutMs（当前为 ",
+                                                      L"Must be greater than or equal to runtime.timeoutMs (currently "));
+                  max_timeout_hint += std::to_wstring(sc_timeout.value);
+                  max_timeout_hint += std::wstring(ctrl->tr(L" 毫秒）。", L" ms)."));
+                }
+                fx.input("standaloneRunCode.runtime.timeoutMs",
+                         ctrl->tr(L"runtime.timeoutMs · 默认执行超时（毫秒）", L"runtime.timeoutMs · default run timeout (ms)"),
+                         snap.standalone_runtime_timeout_str, L"120000", !sc_timeout.ok,
+                         rangeHint(sc_timeout.ok, 120'000, 1, 2'147'483'647),
+                         bindStagedField(draft_st, &CuaConfigDraft::standalone_runtime_timeout_str, "standaloneRunCode"));
+                fx.input("standaloneRunCode.runtime.maxTimeoutMs",
+                         ctrl->tr(L"runtime.maxTimeoutMs · 最大执行超时（毫秒）", L"runtime.maxTimeoutMs · max run timeout (ms)"),
+                         snap.standalone_runtime_max_timeout_str, L"600000", !sc_max_timeout_ok, max_timeout_hint,
+                         bindStagedField(draft_st, &CuaConfigDraft::standalone_runtime_max_timeout_str, "standaloneRunCode"));
+                fx.input("standaloneRunCode.runtime.maxOutputBytes",
+                         ctrl->tr(L"runtime.maxOutputBytes · 最大输出字节数", L"runtime.maxOutputBytes · max output bytes"),
+                         snap.standalone_runtime_max_output_str, L"67108864", !sc_output.ok,
+                         rangeHint(sc_output.ok, 67'108'864, 1024, 2'147'483'647),
+                         bindStagedField(draft_st, &CuaConfigDraft::standalone_runtime_max_output_str, "standaloneRunCode"));
+                fx.input("standaloneRunCode.executor.maxSubCallsPerMinute",
+                         ctrl->tr(L"executor.maxSubCallsPerMinute · 每分钟最大子调用数", L"executor.maxSubCallsPerMinute · max sub-calls per minute"),
+                         snap.standalone_executor_per_minute_str, L"1024", !sc_per_minute.ok,
+                         rangeHint(sc_per_minute.ok, 1024, 1, 1'000'000),
+                         bindStagedField(draft_st, &CuaConfigDraft::standalone_executor_per_minute_str, "standaloneRunCode"));
+                fx.input("standaloneRunCode.executor.maxParallelSubCalls",
+                         ctrl->tr(L"executor.maxParallelSubCalls · 最大并行子调用数", L"executor.maxParallelSubCalls · max parallel sub-calls"),
+                         snap.standalone_executor_parallel_str, L"10", !sc_parallel.ok,
+                         rangeHint(sc_parallel.ok, 10, 1, 1024),
+                         bindStagedField(draft_st, &CuaConfigDraft::standalone_executor_parallel_str, "standaloneRunCode"));
+              });
+            });
+
+            el::ui::Key(pluginFormKeyHash("cua_adv:screenshotTarget"), [&]() {
+              fx.subPanel(12.f, [&]() {
+                fx.headRow("screenshotTarget", ctrl->tr(L"固定截图目标（screenshotTarget）", L"Fixed screenshot target (screenshotTarget)"));
+                renderFieldHint(ctrl->tr(
+                    L"关闭时按模型路由选择截图规格；开启后固定长边与编码字节上限。",
+                    L"When off, screenshot sizing follows the model route. When on, a fixed long edge and encoded byte limit apply."));
+                fx.toggle("screenshotTarget.enabled",
+                          ctrl->tr(L"启用固定截图目标", L"Enable fixed screenshot target"),
+                          ctrl->tr(L"关闭时保存为 null（移除用户覆盖），重新按模型路由。",
+                                   L"When off, saves null (removes the user override) and returns to model routing."),
+                          snap.screenshot_target_enabled,
+                          bindStagedField(draft_st, &CuaConfigDraft::screenshot_target_enabled, "screenshotTarget"));
+                if (snap.screenshot_target_enabled) {
+                  fx.input("screenshotTarget.longEdge", ctrl->tr(L"长边上限（像素）", L"Long edge limit (px)"),
+                           snap.screenshot_target_long_edge_str, L"2048", !ss_long.ok,
+                           rangeHint(ss_long.ok, 2048, 1, 16'384),
+                           bindStagedField(draft_st, &CuaConfigDraft::screenshot_target_long_edge_str, "screenshotTarget"));
+                  fx.input("screenshotTarget.maxBytes", ctrl->tr(L"编码后字节上限", L"Encoded byte limit"),
+                           snap.screenshot_target_max_bytes_str, L"2097152", !ss_bytes.ok,
+                           rangeHint(ss_bytes.ok, 2'097'152, 1024, 2'147'483'647),
+                           bindStagedField(draft_st, &CuaConfigDraft::screenshot_target_max_bytes_str, "screenshotTarget"));
+                }
               });
             });
           });

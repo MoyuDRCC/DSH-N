@@ -144,6 +144,49 @@ void testCuaCordisSplitAndPrecedence() {
     DSH_CHECK(reloaded.value().plugins["computer-use"].config.value("block_preview", false) == true);
     DSH_CHECK(reloaded.value().plugins["computer-use"].config.value("offer_skill", true) == false);
     DSH_CHECK(reloaded.value().plugins["computer-use"].config.value("approval_timeout_ms", 0) == 60000);
+
+    // 嵌套 inputGap/standaloneRunCode 与 screenshotTarget/maxClipboardBytes 必须经 cordis 往返持久化
+    auto nested_cfg = reloaded.value();
+    auto& ccfg = nested_cfg.plugins["computer-use"].config;
+    ccfg["inputGap"] = nlohmann::json::parse(R"JSON({
+      "show": {"quietForMs": 700, "maxWaitMs": 2500, "events": "all"},
+      "activate": {"quietForMs": 1200, "maxWaitMs": 4500, "events": "keyboard"},
+      "useSystemInput": {"quietForMs": 600, "maxWaitMs": 1300, "events": "all"}
+    })JSON");
+    ccfg["standaloneRunCode"] = nlohmann::json::parse(R"JSON({
+      "runtime": {"timeoutMs": 130000, "maxTimeoutMs": 610000, "maxOutputBytes": 1048576, "maxOldGenerationSizeMb": 768},
+      "executor": {"maxSubCallsPerMinute": 2048, "maxParallelSubCalls": 12, "unknownFutureSetting": true}
+    })JSON");
+    ccfg["screenshotTarget"] = {{"longEdge", 1280}, {"maxBytes", 1048576}};
+    ccfg["maxClipboardBytes"] = 1048576;
+    DSH_CHECK(cs.save(nested_cfg).ok());
+    auto nested_loaded = cs.load();
+    DSH_CHECK(nested_loaded.ok());
+    const auto& ncfg = nested_loaded.value().plugins["computer-use"].config;
+    DSH_CHECK(ncfg.value("maxClipboardBytes", 0) == 1048576);
+    DSH_CHECK(ncfg.value("screenshotTarget", nlohmann::json()).value("longEdge", 0) == 1280);
+    DSH_CHECK(ncfg.value("screenshotTarget", nlohmann::json()).value("maxBytes", 0) == 1048576);
+    DSH_CHECK(ncfg.value("inputGap", nlohmann::json()).value("show", nlohmann::json()).value("quietForMs", 0) == 700);
+    DSH_CHECK(ncfg.value("inputGap", nlohmann::json()).value("activate", nlohmann::json()).value("maxWaitMs", 0) == 4500);
+    DSH_CHECK(ncfg.value("inputGap", nlohmann::json()).value("useSystemInput", nlohmann::json()).value("events", std::string{}) == "all");
+    DSH_CHECK(ncfg.value("standaloneRunCode", nlohmann::json()).value("runtime", nlohmann::json()).value("timeoutMs", 0) == 130000);
+    DSH_CHECK(ncfg.value("standaloneRunCode", nlohmann::json()).value("runtime", nlohmann::json()).value("maxOldGenerationSizeMb", 0) == 768);
+    DSH_CHECK(ncfg.value("standaloneRunCode", nlohmann::json()).value("executor", nlohmann::json()).value("maxParallelSubCalls", 0) == 12);
+    DSH_CHECK(ncfg.value("standaloneRunCode", nlohmann::json()).value("executor", nlohmann::json()).value("unknownFutureSetting", false) == true);
+
+    // 恢复默认（删除覆盖）后重载不再出现这些共享键
+    auto cleared_cfg = nested_loaded.value();
+    auto& cclear = cleared_cfg.plugins["computer-use"].config;
+    cclear.erase("inputGap");
+    cclear.erase("standaloneRunCode");
+    cclear.erase("screenshotTarget");
+    cclear.erase("maxClipboardBytes");
+    DSH_CHECK(cs.save(cleared_cfg).ok());
+    auto cleared_loaded = cs.load();
+    DSH_CHECK(cleared_loaded.ok());
+    const auto& rcfg = cleared_loaded.value().plugins["computer-use"].config;
+    DSH_CHECK(!rcfg.contains("inputGap") && !rcfg.contains("standaloneRunCode") &&
+              !rcfg.contains("screenshotTarget") && !rcfg.contains("maxClipboardBytes"));
   }
 }
 

@@ -5,6 +5,7 @@
 #include "el/widgets/interaction.h"
 #include "exec/runtime/job_manager.h"
 #include "plugin/services/ui_contribution_store.h"
+#include "ui/model/activity_rules.h"
 #include "ui/model/session_panel_budget.h"
 #include "ui/plugin_ui/ui_plugin_host.h"
 #include "ui/theme/dsh_icons.h"
@@ -12,13 +13,27 @@
 #include "ui/widgets/view_common.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace dsh::ui {
 
 namespace {
+
+bool primaryPointerDown() noexcept {
+#ifdef _WIN32
+  return (::GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+#else
+  return true;
+#endif
+}
 
 uint64_t hashStr64(std::string_view sv) noexcept {
   uint64_t h = 14695981039346656037ULL;
@@ -31,11 +46,12 @@ uint64_t hashStr64(std::string_view sv) noexcept {
 
 el::Color dotColorForStatus(SessionActivityStatus st, const DshPalette& pal) noexcept {
   switch (st) {
-    case SessionActivityStatus::Running:
-    case SessionActivityStatus::Stopping: return pal.accent;
-    case SessionActivityStatus::Queued:   return pal.warning;
+    case SessionActivityStatus::Attention: return pal.warning;
+    case SessionActivityStatus::Running:  return pal.accent;
+    case SessionActivityStatus::Waiting:  return pal.text_muted;
     case SessionActivityStatus::Done:     return pal.success;
     case SessionActivityStatus::Failed:   return pal.danger;
+    case SessionActivityStatus::Canceled: return pal.text_muted;
     case SessionActivityStatus::Inactive: return pal.text_muted;
   }
   return pal.text_muted;
@@ -43,11 +59,12 @@ el::Color dotColorForStatus(SessionActivityStatus st, const DshPalette& pal) noe
 
 std::wstring_view statusLabelFor(SessionActivityStatus st, const std::shared_ptr<AppController>& ctrl) noexcept {
   switch (st) {
+    case SessionActivityStatus::Attention: return ctrl->tr(L"需要处理", L"Needs attention");
     case SessionActivityStatus::Running:  return ctrl->tr(L"运行中", L"Running");
-    case SessionActivityStatus::Stopping: return ctrl->tr(L"正在停止", L"Stopping");
-    case SessionActivityStatus::Queued:   return ctrl->tr(L"等待中", L"Waiting");
+    case SessionActivityStatus::Waiting:  return ctrl->tr(L"等待中", L"Waiting");
     case SessionActivityStatus::Done:     return ctrl->tr(L"已完成", L"Done");
     case SessionActivityStatus::Failed:   return ctrl->tr(L"失败", L"Failed");
+    case SessionActivityStatus::Canceled: return ctrl->tr(L"已取消", L"Canceled");
     case SessionActivityStatus::Inactive: return ctrl->tr(L"未运行", L"Inactive");
   }
   return ctrl->tr(L"未运行", L"Inactive");
@@ -66,15 +83,22 @@ DshIcon mapExternalActionIcon(std::string_view name) noexcept {
   return DshIcon::ChevronRight;
 }
 
-std::wstring formatJobElapsedCompact(int64_t started_ms, int64_t finished_ms, bool running) {
-  if (started_ms <= 0) return {};
-  const int64_t end_ms = running ? nowEpochMs() : (finished_ms > started_ms ? finished_ms : nowEpochMs());
-  const int64_t sec = std::max<int64_t>(0, (end_ms - started_ms) / 1000);
-  if (sec < 60) return std::to_wstring(sec) + L"s";
-  const int64_t min = sec / 60;
-  const int64_t rem = sec % 60;
-  if (min < 60) return std::to_wstring(min) + L"m" + std::to_wstring(rem) + L"s";
-  return std::to_wstring(min / 60) + L"h" + std::to_wstring(min % 60) + L"m";
+void drawActivityStatusIcon(SessionActivityStatus st, const DshPalette& pal, bool blocked) {
+  if (st == SessionActivityStatus::Running) {
+    renderStateDot(SessionDotState::Ongoing, pal.text_tertiary, 14.f);
+    return;
+  }
+  DshIcon icon = DshIcon::CircleOutline;
+  el::Color col = pal.text_tertiary;
+  switch (st) {
+    case SessionActivityStatus::Attention: icon = DshIcon::WarningTriangle; col = pal.warning; break;
+    case SessionActivityStatus::Waiting: icon = DshIcon::CircleOutline; col = blocked ? pal.warning : pal.text_tertiary; break;
+    case SessionActivityStatus::Done: icon = DshIcon::CheckCircle; col = pal.success; break;
+    case SessionActivityStatus::Failed: icon = DshIcon::CloseCircle; col = pal.danger; break;
+    case SessionActivityStatus::Canceled: icon = DshIcon::StopSquare; col = pal.text_tertiary; break;
+    default: icon = DshIcon::CircleOutline; col = pal.text_tertiary; break;
+  }
+  renderDshIcon(icon, 14.f, col);
 }
 
 // 点击活动行主体触发的主导航动作（对齐原版：子智能体主行点击跳转主对话，行尾按钮在侧边栏打开）
@@ -82,20 +106,15 @@ void triggerSectionRowAction(const std::shared_ptr<AppController>& ctrl,
                              const SessionPanelSection& sec,
                              const SessionPanelRow& row) {
   if (!row.clickable) return;
-  if (sec.id == "environment" && !row.target_id.empty()) {
-    ctrl->revealWorkspaceInExplorer(row.target_id);
-  } else if (sec.id == "forge") {
+  if (sec.id == "change-requests") {
     ctrl->openDockTab(L"forge", ctrl->tr(L"变更请求", L"Change requests"));
   } else if (sec.id == "subagents" && !row.target_id.empty()) {
     ctrl->selectSession(row.target_id);
-  } else if (sec.id == "sidechats" && !row.target_id.empty()) {
+  } else if (sec.id == "sidechat" && !row.target_id.empty()) {
     ctrl->openSessionInDock(row.target_id, row.title);
-  } else if (sec.id == "jobs") {
-    ctrl->openDockTab(L"terminal", ctrl->tr(L"终端", L"Terminal"));
-  } else if (sec.id == "cua") {
-    ctrl->openCuaPipWindow();
   }
   ctrl->setSessionPanelOverlayOpen(false);
+  restoreSessionPanelToggleFocus(false);
 }
 
 // 渲染活动行左侧悬浮详情卡内容（对齐原版 PanelDetails：标题、状态行、描述正文）
@@ -115,29 +134,26 @@ void renderActivityHoverCardContent(const std::shared_ptr<AppController>& ctrl,
     ttp.ellipsis = true;
     el::ui::Text(ttp, el::Mod().fillMaxWidth());
 
-    if (row.status != SessionActivityStatus::Inactive || !trail_label.empty()) {
-      el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
-        if (row.status != SessionActivityStatus::Inactive) {
-          const el::Color dot_col = row.blocked ? pal.warning : dotColorForStatus(row.status, pal);
-          el::ui::Box(el::Mod().fixedWidth(6.f).fixedHeight(6.f).radius(3.f).background(dot_col));
-          el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
-          sf.size = 12.f;
-          sf.lineHeight = 16.f;
-          el::ui::TextProps stp{statusLabelFor(row.status, ctrl), el::Tk::kFontBase, el::Tk::kColorTextSecondary};
-          stp.fontSpec = &sf;
-          el::ui::Text(stp);
-        }
-        if (!trail_label.empty() && trail_label != statusLabelFor(row.status, ctrl)) {
-          el::FontSpec trf = el::Tok::font(el::Tk::kFontMono);
-          trf.size = 11.5f;
-          trf.lineHeight = 16.f;
-          trf.tabularNums = true;
-          el::ui::TextProps trp{trail_label, el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
-          trp.fontSpec = &trf;
-          el::ui::Text(trp);
-        }
-      });
-    }
+    el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
+      drawActivityStatusIcon(row.status, pal, row.blocked);
+      el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
+      sf.size = 12.f;
+      sf.lineHeight = 16.f;
+      // 活动可提供专用状态文案（CUA: 操作中/空闲/已结束）；没有时落七态默认文案
+      const std::wstring status_label = !row.status_text.empty() ? row.status_text : std::wstring(statusLabelFor(row.status, ctrl));
+      el::ui::TextProps stp{status_label, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+      stp.fontSpec = &sf;
+      el::ui::Text(stp);
+      if (!trail_label.empty() && trail_label != status_label) {
+        el::FontSpec trf = el::Tok::font(el::Tk::kFontBase);
+        trf.size = 12.f;
+        trf.lineHeight = 16.f;
+        trf.tabularNums = true;
+        el::ui::TextProps trp{trail_label, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+        trp.fontSpec = &trf;
+        el::ui::Text(trp);
+      }
+    });
 
     if (!row.detail.empty()) {
       el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
@@ -150,7 +166,7 @@ void renderActivityHoverCardContent(const std::shared_ptr<AppController>& ctrl,
       el::ui::Text(dtp, el::Mod().fillMaxWidth());
     }
 
-    if (sec.id != "jobs" && !row.extra_detail.empty() && row.extra_detail != row.detail) {
+    if (sec.id != "background-jobs" && !row.extra_detail.empty() && row.extra_detail != row.detail) {
       el::FontSpec ef = el::Tok::font(sec.id == "environment" ? el::Tk::kFontMono : el::Tk::kFontBase);
       ef.size = 11.5f;
       ef.lineHeight = 16.f;
@@ -162,6 +178,22 @@ void renderActivityHoverCardContent(const std::shared_ptr<AppController>& ctrl,
       etp.ellipsis = true;
       el::ui::Text(etp, el::Mod().fillMaxWidth());
     }
+    const bool has_duration = row.duration_ms > 0 && !isActivityActiveGroup(row.status);
+    if (row.total_tokens > 0 || has_duration) {
+      std::wstring facts;
+      if (row.total_tokens > 0) facts += formatActivityTokens(row.total_tokens);
+      if (has_duration) {
+        if (!facts.empty()) facts += L" · ";
+        facts += formatActivityDuration(row.duration_ms, ctrl->isEnglish());
+      }
+      el::FontSpec ff = el::Tok::font(el::Tk::kFontBase);
+      ff.size = 12.f;
+      ff.lineHeight = 16.f;
+      ff.tabularNums = true;
+      el::ui::TextProps ftp{facts, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+      ftp.fontSpec = &ff;
+      el::ui::Text(ftp);
+    }
   });
 }
 
@@ -171,23 +203,62 @@ namespace detail {
 
 DshIcon iconForSessionPanelSection(std::string_view sec_id) noexcept {
   if (sec_id == "environment") return DshIcon::FolderOpen;
-  if (sec_id == "forge") return DshIcon::GitFork;
+  if (sec_id == "change-requests") return DshIcon::GitFork;
   if (sec_id == "subagents") return DshIcon::BotPreset;
-  if (sec_id == "sidechats") return DshIcon::SplitColumns;
-  if (sec_id == "team") return DshIcon::QueueChat;
-  if (sec_id == "jobs") return DshIcon::LayersStack;
-  if (sec_id == "cua") return DshIcon::WindowOutline;
+  if (sec_id == "sidechat") return DshIcon::SplitColumns;
+  if (sec_id == "shared-tasks") return DshIcon::QueueChat;
+  if (sec_id == "background-jobs") return DshIcon::TerminalPrompt;
+  if (sec_id == "computer-use-apps") return DshIcon::WindowOutline;
   return DshIcon::InfoCircle;
 }
+
+// 面板行同时接受鼠标点击与键盘 Enter/Space（焦点由 renderHoverSurface 的 focusable 提供）
+el::EventFn makeRowActivationHandler(el::State<bool> hover_st, bool clickable, std::function<void()> on_click,
+                                      std::function<void()> on_leave = {}) {
+  auto activate = el::ui::makeActivatableHandler(std::move(on_click));
+  return [hover_st, clickable, activate = std::move(activate), on_leave = std::move(on_leave)](el::Event& ev) mutable {
+    if (ev.type == el::EventType::PointerEnter) { hover_st.set(true); return false; }
+    if (ev.type == el::EventType::PointerLeave) {
+      hover_st.set(false);
+      if (on_leave) on_leave();
+      return false;
+    }
+    if (!clickable) return false;
+    return activate(ev);
+  };
+}
+
 
 void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                const DshPalette& pal,
                                const SessionPanelSnapshot& snap,
                                float panel_w,
                                float max_h) {
-  auto expanded_rows = el::ui::UseState(std::unordered_set<std::string>{});
-  auto settled_jobs_open = el::ui::UseState(false);
+  auto expanded_rows = el::ui::UseState(std::unordered_map<std::string, std::string>{});
+  auto expanded_folds = el::ui::UseState(std::unordered_set<std::string>{});
+  auto collapsed_sections = el::ui::UseState(std::unordered_set<std::string>{});
+  auto drag_section_id = el::ui::UseState(std::string{});
+  auto drag_start_y = el::ui::UseState(0.f);
+  auto drag_drop_target = el::ui::UseState(std::string{});
+  auto drag_drop_after = el::ui::UseState(false);
+  auto live_tick_pending = el::ui::UseState(false);
   auto stop_confirm_job = el::ui::UseState(std::string{});
+  auto stop_failed_job = el::ui::UseState(std::string{});
+  auto stop_failed_until = el::ui::UseState<int64_t>(0);
+  auto panel_session = el::ui::UseState(ctrl->activeSessionId());
+  if (panel_session.get() != ctrl->activeSessionId()) {
+    // 展开/折叠等瞬态属于当前会话，切换会话后不沿用上一会话的 UI 状态。
+    expanded_rows.set({});
+    expanded_folds.set({});
+    collapsed_sections.set({});
+    drag_section_id.set({});
+    drag_drop_target.set({});
+    drag_drop_after.set(false);
+    stop_confirm_job.set({});
+    stop_failed_job.set({});
+    stop_failed_until.set(0);
+    panel_session.set(ctrl->activeSessionId());
+  }
   // 面板级共享悬浮卡分组协调器：同列表行间切换 0ms 热态即显，离开面板后 180ms 冷却
   auto hc_group = el::ui::UseMemo<std::shared_ptr<el::ui::HoverCardGroup>>(
       0x5EC40001ULL, []() { return std::make_shared<el::ui::HoverCardGroup>(); });
@@ -222,6 +293,9 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
       ordered_ids.push_back(s.id);
     }
   }
+  // 记录每个分栏的窗口矩形，供拖拽时按指针落点半区计算 before/after 目标。
+  auto section_refs = el::ui::UseState(std::make_shared<std::vector<el::NodeRef>>()).peek();
+  section_refs->assign(ordered_secs.size(), el::NodeRef{});
 
   el::EmitSpec sspec;
   sspec.kind = el::ComponentKind::Box;
@@ -253,27 +327,49 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
               for (const auto* sp : ordered_secs) {
                 SessionPanelBudgetSection bs;
                 bs.id = sp->id;
-                bs.items.reserve(sp->rows.size());
-                const double sec_weight =
-                    (sp->id == "environment") ? 3.0
-                    : (sp->id == "subagents" || sp->id == "sidechats" || sp->id == "cua") ? 1.5
-                    : 1.0;
-                for (const auto& r : sp->rows) {
-                  SessionPanelBudgetItem bi;
-                  bi.active = isActivityInProgress(r.status) || r.status == SessionActivityStatus::Queued;
-                  bi.active_tier = (r.status == SessionActivityStatus::Stopping) ? 0
-                                   : (r.status == SessionActivityStatus::Running ? 1
-                                      : (r.status == SessionActivityStatus::Queued ? 2 : 3));
-                  bi.time_ms = std::max({r.last_used_at_ms, r.started_at_ms, r.finished_at_ms});
-                  bi.weight = bi.active ? (sec_weight * 2.0) : sec_weight;
-                  bs.items.push_back(bi);
+                bs.items.reserve(sp->activity ? sp->rows.size() : 0);
+                // 用户手动折叠标题后，该分栏全部条目退出预算，避免把别的分栏误折叠
+                if (sp->activity && !collapsed_sections.get().contains(sp->id)) {
+                  for (const auto& r : sp->rows) {
+                    SessionPanelBudgetItem bi;
+                    bi.active = isActivityActiveGroup(r.status);
+                    bi.active_tier = (r.status == SessionActivityStatus::Attention) ? 0
+                                     : (r.status == SessionActivityStatus::Running ? 1
+                                        : (r.status == SessionActivityStatus::Waiting ? 2 : 3));
+                    bi.time_ms = r.time.kind == ActivityTimeKind::Timestamp ? r.time.at_ms : 0;
+                    bi.weight = r.fold_weight;
+                    bs.items.push_back(bi);
+                  }
                 }
                 budget_inputs.push_back(std::move(bs));
               }
               const auto auto_collapsed_secs = selectAutoCollapsedPanelSections(budget_inputs, 10);
 
+              // 计时只跟随实际显示的条目：有运行项 1s，否则有已结束相对时间 30s，否则不挂 timer。
+              std::vector<const SessionPanelRow*> visible_rows;
+              for (size_t i = 0; i < ordered_secs.size(); ++i) {
+                const auto* sp = ordered_secs[i];
+                if (!sp->activity || collapsed_sections.get().contains(sp->id)) continue;
+                size_t shown = 0, hidden = 0;
+                const bool folded = computeSectionFoldSplit(budget_inputs[i].items, shown, hidden) &&
+                                   auto_collapsed_secs.contains(sp->id) &&
+                                   !expanded_folds.get().contains(sp->id);
+                const size_t count = folded ? shown : sp->rows.size();
+                for (size_t ri = 0; ri < count; ++ri) visible_rows.push_back(&sp->rows[ri]);
+              }
+              const int clock_ms = activityClockIntervalMs(visible_rows);
+              if (clock_ms > 0 && !live_tick_pending.peek()) {
+                live_tick_pending.mutate() = true;
+                el::postDelayed(static_cast<double>(clock_ms) / 1000.0, [live_tick_pending]() mutable {
+                  if (!live_tick_pending.valid()) return;
+                  live_tick_pending.mutate() = false;
+                  el::requestCompose();
+                });
+              }
+
               for (size_t sec_idx = 0; sec_idx < ordered_secs.size(); ++sec_idx) {
                 const auto& sec = *ordered_secs[sec_idx];
+                const bool sec_collapsed = collapsed_sections.get().contains(sec.id);
                 const auto& sec_budget = budget_inputs[sec_idx];
                 const auto ext_actions =
                     contrib_store ? contrib_store->sessionPanelActivityActions(sec.id)
@@ -289,17 +385,117 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                   const bool movable = (sec.id != "environment");
                   const size_t first_movable_idx =
                       (!ordered_secs.empty() && ordered_secs.front()->id == "environment") ? 1u : 0u;
-                  el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), [&]() {
+                  const bool drop_before = drag_drop_target.get() == sec.id && !drag_drop_after.get();
+                  const bool drop_after = drag_drop_target.get() == sec.id && drag_drop_after.get();
+                  if (drop_before) {
+                    el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(2.f).background(pal.accent));
+                  }
+                  auto section_drag_event = [drag_section_id, drag_drop_target, drag_drop_after, ctrl, ordered_ids, sec_idx, section_refs, sid = sec.id](el::Event& ev) mutable -> bool {
+                    if (ev.type == el::EventType::DragEnd) {
+                      drag_section_id.set({}); drag_drop_target.set({}); drag_drop_after.set(false);
+                      return false;
+                    }
+                    if (ev.drag == nullptr || ev.drag->mimeType != "application/x-dsh-session-panel-section") return false;
+                    const std::string* src = static_cast<const std::string*>(ev.drag->data.get());
+                    if (src == nullptr) return false;
+                    if (ev.type == el::EventType::DragLeave) {
+                      if (drag_drop_target.peek() == sid && sec_idx < section_refs->size()) {
+                        el::Rect r{};
+                        const bool inside = el::nodeWindowRect((*section_refs)[sec_idx], &r) &&
+                                           ev.windowPos.x >= r.x && ev.windowPos.x < r.x + r.w &&
+                                           ev.windowPos.y >= r.y && ev.windowPos.y < r.y + r.h;
+                        if (!inside) { drag_drop_target.set({}); drag_drop_after.set(false); }
+                      }
+                      return false;
+                    }
+                    if (ev.type != el::EventType::DragEnter && ev.type != el::EventType::DragOver &&
+                        ev.type != el::EventType::Drop) return false;
+                    if (*src == sid) {
+                      if (!drag_drop_target.peek().empty()) { drag_drop_target.set({}); drag_drop_after.set(false); }
+                      ev.dropEffect = el::DropEffect::Move; ev.stop(); return true;
+                    }
+                    const bool after = (sid == "environment") || ev.pos.y >= ev.bounds.h * 0.5f;
+                    if (ev.type == el::EventType::Drop) {
+                      auto next_ids = ordered_ids;
+                      if (moveActivitySection(next_ids, *src, sid, after)) ctrl->setSessionPanelSectionOrder(std::move(next_ids));
+                      drag_section_id.set({}); drag_drop_target.set({}); drag_drop_after.set(false);
+                      ev.dropEffect = el::DropEffect::Move; ev.stop(); return true;
+                    }
+                    if (drag_drop_target.peek() != sid || drag_drop_after.peek() != after) {
+                      drag_drop_target.set(sid); drag_drop_after.set(after);
+                    }
+                    ev.dropEffect = el::DropEffect::Move; ev.stop();
+                    return true;
+                  };
+                  const el::NodeRef section_node = el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), std::move(section_drag_event), [&]() {
                     auto head_hover = el::ui::UseState(false);
                     // 分栏标题 + 悬停排序控件 + 计数
-                    el::ui::Row(
-                        el::Mod().fillMaxWidth().fixedHeight(24.f).padding(6.f, 0.f).gapSize(4.f).alignItems(el::Align::Center),
-                        [head_hover](el::Event& ev) mutable {
+                    auto toggleSection = [collapsed_sections, sid = sec.id]() mutable {
+                      auto next = collapsed_sections.peek();
+                      if (next.contains(sid)) next.erase(sid);
+                      else next.insert(sid);
+                      collapsed_sections.set(std::move(next));
+                    };
+                    auto activateSection = el::ui::makeActivatableHandler(std::move(toggleSection));
+                    renderHoverSurface(
+                        el::LayoutKind::Row,
+                        el::Mod().fillMaxWidth().fixedHeight(24.f).padding(6.f, 0.f).gapSize(4.f)
+                            .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+                        el::Color(0u), pal.bg_hover.withAlpha(0.65f), 6.f, el::Color(0u), 0.f,
+                        [head_hover, activateSection = std::move(activateSection)](el::Event& ev) mutable {
                           if (ev.type == el::EventType::PointerEnter) { head_hover.set(true); return false; }
                           if (ev.type == el::EventType::PointerLeave) { head_hover.set(false); return false; }
-                          return false;
+                          return activateSection(ev);
                         },
                         [&]() {
+                          // 悬停时标题左侧显示拖动手柄：上下拖动超过阈值即与相邻分栏交换（左右箭头仍作键盘可达的备用入口）
+                          if (movable && head_hover.get() && ordered_ids.size() - first_movable_idx > 1) {
+                            el::ui::Key(0x5EC0A020ULL, [&]() {
+                              renderHoverSurface(
+                                  el::LayoutKind::Row,
+                                  el::Mod().fixedWidth(14.f).fixedHeight(18.f).alignItems(el::Align::Center)
+                                      .justifyContent(el::Justify::Center).cursorShape(el::CursorShape::SizeNS),
+                                  el::Color(0u), pal.bg_hover, 4.f, el::Color(0u), 0.f,
+                                  [drag_section_id, drag_start_y, drag_drop_target, drag_drop_after, section_refs, sec_idx, sid = sec.id](el::Event& ev) mutable {
+                                    if (ev.type == el::EventType::PointerDown && ev.button == 0) {
+                                      drag_section_id.set(sid);
+                                      drag_start_y.set(ev.windowPos.y);
+                                      drag_drop_target.set({});
+                                      drag_drop_after.set(false);
+                                      ev.stop();
+                                      return true;
+                                    }
+                                    if (drag_section_id.peek() != sid) return false;
+                                    if (ev.type == el::EventType::PointerMove) {
+                                      if (!primaryPointerDown()) {
+                                        drag_section_id.set({}); drag_drop_target.set({}); drag_drop_after.set(false);
+                                        return false;
+                                      }
+                                      if (std::abs(ev.windowPos.y - drag_start_y.peek()) >= 4.f && !el::isDragging()) {
+                                        el::DragPayload payload;
+                                        payload.mimeType = "application/x-dsh-session-panel-section";
+                                        payload.data = std::make_shared<std::string>(sid);
+                                        el::NodeRef source{};
+                                        if (section_refs && sec_idx < section_refs->size()) source = (*section_refs)[sec_idx];
+                                        el::beginDrag(std::move(payload), source);
+                                      }
+                                      ev.stop();
+                                      return true;
+                                    }
+                                    if (ev.type == el::EventType::PointerUp) {
+                                      drag_section_id.set({}); drag_drop_target.set({}); drag_drop_after.set(false);
+                                      ev.stop();
+                                      return true;
+                                    }
+                                    if (ev.type == el::EventType::DragEnd) {
+                                      drag_section_id.set({}); drag_drop_target.set({}); drag_drop_after.set(false);
+                                      return false;
+                                    }
+                                    return false;
+                                  },
+                                  [&]() { renderDshIcon(DshIcon::DragHandle, 12.f, pal.text_tertiary); });
+                            });
+                          }
                           el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
                           hf.size = 12.f;
                           hf.lineHeight = 18.f;
@@ -334,62 +530,57 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                             }
                           });
 
-                          if (!sec.count_summary.empty() || sec.rows.size() > 1 || sec.active_count > 0) {
-                            const std::wstring cnt =
-                                !sec.count_summary.empty()
-                                    ? sec.count_summary
-                                    : (sec.active_count > 0
-                                           ? (std::to_wstring(sec.active_count) + L"/" +
-                                              std::to_wstring(sec.rows.size()))
-                                           : std::to_wstring(sec.rows.size()));
+                          // 活动分栏标题旁只展示总项数徽标（对齐原版 items.length，不再显示 active/total 或自造摘要）
+                          if (sec.activity && !sec.rows.empty()) {
+                            const std::wstring cnt = std::to_wstring(sec.rows.size());
                             el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
-                            cf.size = 11.5f;
-                            cf.lineHeight = 18.f;
-                            el::ui::TextProps ctp{cnt, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-                            ctp.fontSpec = &cf;
-                            ctp.maxLines = 1;
-                            ctp.ellipsis = true;
-                            el::ui::Text(ctp);
+                            cf.size = 11.f;
+                            cf.lineHeight = 16.f;
+                            cf.weight = 500;
+                            cf.tabularNums = true;
+                            el::ui::Box(el::Mod().fixedHeight(16.f).minSize(16.f, 16.f).padding(5.f, 0.f).radius(8.f)
+                                             .background(pal.bg_hover).alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+                                         [&]() {
+                                           el::ui::TextProps ctp{cnt, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+                                           ctp.fontSpec = &cf;
+                                           el::ui::Text(ctp);
+                                         });
                           }
-                        });
+                          // 标题折叠箭头常显，指向下一状态（原版 ChevronRight/ChevronDown）
+                          el::ui::Box(el::Mod().fixedWidth(16.f).fixedHeight(18.f)
+                                          .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+                                      [&]() {
+                                        renderDshIcon(sec_collapsed ? DshIcon::ChevronRight : DshIcon::ChevronDown,
+                                                      14.f, pal.text_tertiary);
+                                      });
+                        }, el::Color(0u), true);
 
-                    const bool is_jobs_sec = (sec.id == "jobs");
-                    const bool is_team_sec = (sec.id == "team");
+                    const bool is_jobs_sec = (sec.id == "background-jobs");
+                    const bool is_team_sec = (sec.id == "shared-tasks");
                     size_t fold_shown = sec.rows.size();
                     size_t fold_hidden = 0;
-                    const bool eligible_fold =
-                        !is_jobs_sec && computeSectionFoldSplit(sec_budget.items, fold_shown, fold_hidden);
+                    const bool eligible_fold = computeSectionFoldSplit(sec_budget.items, fold_shown, fold_hidden);
                     const bool can_fold = eligible_fold && auto_collapsed_secs.contains(sec.id);
-                    const bool is_exp = ctrl->isSessionPanelSectionExpanded(sec.id);
-                    const size_t visible_cnt = (can_fold && !is_exp) ? fold_shown : sec.rows.size();
-
-                    std::vector<const SessionPanelRow*> live_rows;
-                    std::vector<const SessionPanelRow*> settled_rows;
-                    if (is_jobs_sec) {
-                      for (const auto& r : sec.rows) {
-                        if (isActivityInProgress(r.status)) live_rows.push_back(&r);
-                        else settled_rows.push_back(&r);
-                      }
-                    }
+                    const bool is_exp = expanded_folds.get().contains(sec.id);
+                    const size_t visible_cnt = sec_collapsed ? 0 : ((can_fold && !is_exp) ? fold_shown : sec.rows.size());
 
                     auto emitSingleRow = [&](const SessionPanelRow& row, size_t idx_salt) {
                       const std::string rkey_str = sec.id + ":" + row.id + ":" + std::to_string(idx_salt);
                       const bool can_inline_expand =
-                          (is_team_sec && !row.extra_detail.empty()) || is_jobs_sec;
-                      const bool row_expanded = can_inline_expand && expanded_rows.get().contains(rkey_str);
+                          is_team_sec || (is_jobs_sec && row.has_output);
+                      const auto exp_it = expanded_rows.get().find(sec.id);
+                      const bool row_expanded = can_inline_expand && exp_it != expanded_rows.get().end() &&
+                                                exp_it->second == rkey_str;
                       const bool row_running = isActivityInProgress(row.status);
                       const bool interactive_row = row.clickable || can_inline_expand;
-                      const bool two_line = !row.detail.empty();
 
-                      std::wstring trail = row.trailing;
-                      if (row.status == SessionActivityStatus::Stopping) {
-                        trail = std::wstring(ctrl->tr(L"正在停止", L"Stopping"));
-                      } else if (is_jobs_sec && row.started_at_ms > 0) {
-                        trail = formatJobElapsedCompact(row.started_at_ms, row.finished_at_ms, row_running);
-                      }
+                      const std::wstring trail = activityRowTime(row, nowEpochMs(), ctrl->isEnglish());
+                      const bool stop_failed = row.may_stop && stop_failed_job.get() == row.id &&
+                                               nowEpochMs() <= stop_failed_until.get();
 
                       el::ui::Key(0x5EC10000ULL ^ hashStr64(rkey_str), [&]() {
                         auto row_hover = el::ui::UseState(false);
+                        auto row_focus = el::ui::UseState(false);
                         auto on_actions = el::ui::UseState(false);
                         auto on_stop_btn = el::ui::UseState(false);
                         auto ctx_menu_open = el::ui::UseState(false);
@@ -402,10 +593,13 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                         } else if (row.clickable) {
                           ctx_items.push_back({L"open", std::wstring(ctrl->tr(L"打开", L"Open")), L"panel-right"});
                         }
-                        if (sec.id == "environment" && !row.extra_detail.empty()) {
+                        if (sec.id == "change-requests" && !row.target_id.empty()) {
+                          ctx_items.push_back({L"open_url", std::wstring(ctrl->tr(L"在浏览器中打开", L"Open in browser")), L"external-link"});
+                        }
+                        if (sec.id == "environment" && !row.target_id.empty()) {
+                          ctx_items.push_back({L"reveal_path", std::wstring(ctrl->tr(L"在文件资源管理器中显示", L"Reveal in File Explorer")), L"folder-open"});
                           ctx_items.push_back({L"copy_path", std::wstring(ctrl->tr(L"复制完整路径", L"Copy full path")), L"copy"});
                         }
-                        ctx_items.push_back({L"copy", std::wstring(ctrl->tr(L"复制标题", L"Copy title")), L"copy"});
 
                         el::ui::ContextMenuProps cm;
                         cm.items = &ctx_items;
@@ -417,10 +611,13 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                           } else if (cmd == L"open_sidebar" && !row.target_id.empty()) {
                             ctrl->openSessionInDock(row.target_id, row.title);
                             ctrl->setSessionPanelOverlayOpen(false);
+                            restoreSessionPanelToggleFocus(false);
+                          } else if (cmd == L"open_url") {
+                            ctrl->openExternalPath(utf::utf8ToWide(row.target_id));
+                          } else if (cmd == L"reveal_path") {
+                            ctrl->revealPathInFileManager(utf::utf8ToWide(row.target_id));
                           } else if (cmd == L"copy_path") {
-                            ctrl->copyTextWithToast(row.extra_detail, std::wstring(ctrl->tr(L"已复制路径", L"Copied path")));
-                          } else if (cmd == L"copy") {
-                            ctrl->copyTextWithToast(row.title, std::wstring(ctrl->tr(L"已复制", L"Copied")));
+                            ctrl->copyTextWithToast(utf::utf8ToWide(row.target_id), std::wstring(ctrl->tr(L"已复制路径", L"Copied path")));
                           }
                         };
 
@@ -441,11 +638,35 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                         pop.group = hc_group;
                         pop.disabled = row_expanded || on_actions.get() || on_stop_btn.get() || ctx_menu_open.get();
 
+                        std::function<void()> row_on_click = [ctrl, sec, row, can_inline_expand, expanded_rows, rkey_str]() mutable {
+                          if (can_inline_expand) {
+                            auto next = expanded_rows.peek();
+                            auto it = next.find(sec.id);
+                            if (it != next.end() && it->second == rkey_str) next.erase(it);
+                            else next[sec.id] = rkey_str;
+                            expanded_rows.set(std::move(next));
+                          } else {
+                            triggerSectionRowAction(ctrl, sec, row);
+                          }
+                        };
+                        auto row_activate = makeRowActivationHandler(row_hover, interactive_row, row_on_click,
+                            [stop_confirm_job, jid = row.id]() mutable {
+                              if (stop_confirm_job.get() == jid) stop_confirm_job.set({});
+                            });
+                        auto row_events = [row_focus, row_activate = std::move(row_activate)](el::Event& ev) mutable {
+                          if (ev.type == el::EventType::FocusIn) { row_focus.set(true); return false; }
+                          if (ev.type == el::EventType::FocusOut) { row_focus.set(false); return false; }
+                          return row_activate(ev);
+                        };
                         el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), [&]() {
                           el::ui::Popover(
                               pop,
                               [&]() {
                                 el::ui::ContextMenu(cm, [&]() {
+                                  auto row_sem = el::ui::SemanticsOf(el::Role::ListItem).label(row.title);
+                                  if (interactive_row) row_sem.invoke(row_on_click);
+                                  if (can_inline_expand) row_sem.expanded(row_expanded);
+                                  el::ui::WithSemantics(row_sem, [&]() {
                                   renderHoverSurface(
                                       el::LayoutKind::Row,
                                       el::Mod()
@@ -457,56 +678,104 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                           .cursorShape(interactive_row ? el::CursorShape::Hand : el::CursorShape::Arrow),
                                       el::Color(0u), interactive_row ? pal.bg_hover : el::Color(0u), 8.f,
                                       el::Color(0u), 0.f,
-                                      makeHoverClickHandler(
-                                          row_hover, interactive_row,
-                                          [ctrl, sec, row, can_inline_expand, expanded_rows, rkey_str]() mutable {
-                                            if (can_inline_expand) {
-                                              auto next = expanded_rows.peek();
-                                              if (next.contains(rkey_str)) next.erase(rkey_str);
-                                              else next.insert(rkey_str);
-                                              expanded_rows.set(std::move(next));
-                                            } else {
-                                              triggerSectionRowAction(ctrl, sec, row);
-                                            }
-                                          }),
+                                      row_events,
                                       [&]() {
-                                        // 1) 行首图标 / 状态点
-                                        if (!row.icon_png_path.empty()) {
-                                          const std::wstring icon_path_w = utf::utf8ToWide(row.icon_png_path);
-                                          el::ui::ImageProps ip;
-                                          ip.src = icon_path_w;
-                                          ip.fit = el::ui::ImageFit::Contain;
-                                          el::ui::Image(ip, el::Mod().fixedWidth(16.f).fixedHeight(16.f).radius(3.f));
-                                        } else {
-                                          renderDshIcon(iconForSessionPanelSection(sec.id), 16.f, pal.text_secondary);
-                                        }
+                                        // 1) 统一行首状态图标：仅活动自定义 PNG 可覆盖，不再拿分栏图标冒充状态
+                                        el::ui::Box(el::Mod().fixedWidth(16.f).fixedHeight(20.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center), [&]() {
+                                          if (!row.icon_png_path.empty()) {
+                                            const std::wstring icon_path_w = utf::utf8ToWide(row.icon_png_path);
+                                            el::ui::ImageProps ip;
+                                            ip.src = icon_path_w;
+                                            ip.fit = el::ui::ImageFit::Contain;
+                                            el::ui::Image(ip, el::Mod().fixedWidth(16.f).fixedHeight(16.f).radius(3.f));
+                                          } else {
+                                            drawActivityStatusIcon(row.status, pal, row.blocked);
+                                          }
+                                        });
 
-                                        // 2) 主体标题与副行摘要
-                                        el::ui::Column(el::Mod().growWeight(1.f).gapSize(1.f), [&]() {
+                                        // 2) 主体单行：环境行附三级色父目录；活动行只显示标题，摘要在悬停卡
+                                        if (sec.id == "environment" && !row.detail.empty()) {
+                                          el::ui::Row(el::Mod().growWeight(1.f).gapSize(4.f).alignItems(el::Align::Center), [&]() {
+                                            el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
+                                            tf.size = 13.f;
+                                            tf.lineHeight = 20.f;
+                                            el::ui::TextProps ttp{row.title, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                                            ttp.fontSpec = &tf; ttp.maxLines = 1; ttp.ellipsis = true;
+                                            el::ui::Text(ttp);
+                                            el::ui::TextProps sep{L"·", el::Tk::kFontBase, el::Tk::kColorTextPlaceholder}; sep.fontSpec = &tf;
+                                            el::ui::Text(sep);
+                                            el::ui::TextProps ptp{row.detail, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder}; ptp.fontSpec = &tf; ptp.maxLines = 1; ptp.ellipsis = true;
+                                            el::ui::Text(ptp, el::Mod().growWeight(1.f));
+                                          });
+                                        } else {
                                           el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
                                           tf.size = 13.f;
                                           tf.lineHeight = 20.f;
                                           el::ui::TextProps ttp{row.title, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
-                                          ttp.fontSpec = &tf;
-                                          ttp.maxLines = 1;
-                                          ttp.ellipsis = true;
-                                          el::ui::Text(ttp);
-                                          if (two_line) {
-                                            el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
-                                            df.size = 12.f;
-                                            df.lineHeight = 17.f;
-                                            el::ui::TextProps dtp{row.detail, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-                                            dtp.fontSpec = &df;
-                                            dtp.maxLines = 1;
-                                            dtp.ellipsis = true;
-                                            el::ui::Text(dtp);
-                                          }
-                                        });
+                                          ttp.fontSpec = &tf; ttp.maxLines = 1; ttp.ellipsis = true;
+                                          el::ui::Text(ttp, el::Mod().growWeight(1.f));
+                                        }
 
-                                        // 3) 尾部时长/状态标签 + 运行中作业两段式停止按钮
-                                        const bool show_job_stop = (is_jobs_sec && row_running);
+                                        // 3) 尾部时长/固定标签 + 可停止任务的确认入口
+                                        const bool show_job_stop = row.may_stop && row_running;
                                         const bool stop_armed = show_job_stop && (stop_confirm_job.get() == row.id);
-                                        if (show_job_stop && (row_hover.get() || stop_armed)) {
+                                        if (show_job_stop && (row_hover.get() || row_focus.get() || on_stop_btn.get() || stop_armed || stop_failed)) {
+                                          const std::wstring stop_label =
+                                              stop_failed
+                                                  ? std::wstring(ctrl->tr(L"无法停止", L"Could not stop"))
+                                                  : std::wstring(stop_armed ? ctrl->tr(L"再次点击停止", L"Click again to stop")
+                                                                           : ctrl->tr(L"停止", L"Stop"));
+                                          auto stop_action = [ctrl, stop_confirm_job, stop_failed_job, stop_failed_until, on_stop_btn,
+                                                              jid = row.id, stop_armed]() mutable {
+                                            if (!stop_armed) {
+                                              stop_confirm_job.set(jid);
+                                            } else {
+                                              stop_confirm_job.set({});
+                                              on_stop_btn.set(false);
+                                              auto stopped = exec::BackgroundJobManager::shared().requestStopJob(
+                                                  jid, ctrl->activeSessionId());
+                                              if (!stopped) {
+                                                const int64_t until = nowEpochMs() + 4000;
+                                                stop_failed_job.set(jid);
+                                                stop_failed_until.set(until);
+                                                el::postDelayed(4.05, [stop_failed_job, stop_failed_until, jid, until]() mutable {
+                                                  if (!stop_failed_job.valid() || !stop_failed_until.valid()) return;
+                                                  if (stop_failed_until.peek() == until) {
+                                                    stop_failed_job.set({});
+                                                    stop_failed_until.set(0);
+                                                    el::requestCompose();
+                                                  }
+                                                });
+                                              } else {
+                                                stop_failed_job.set({});
+                                                stop_failed_until.set(0);
+                                              }
+                                              ctrl->requestRecompose();
+                                            }
+                                          };
+                                          auto stop_activate = el::ui::makeActivatableHandler(stop_action);
+                                          auto stop_events = [on_stop_btn, stop_confirm_job, jid = row.id,
+                                                              stop_activate = std::move(stop_activate)](el::Event& ev) mutable {
+                                            if (ev.type == el::EventType::FocusIn) { on_stop_btn.set(true); return false; }
+                                            if (ev.type == el::EventType::FocusOut) {
+                                              on_stop_btn.set(false);
+                                              if (stop_confirm_job.peek() == jid) stop_confirm_job.set({});
+                                              return false;
+                                            }
+                                            if (ev.type == el::EventType::PointerEnter) { on_stop_btn.set(true); return false; }
+                                            if (ev.type == el::EventType::PointerLeave) {
+                                              on_stop_btn.set(false);
+                                              if (stop_confirm_job.peek() == jid) stop_confirm_job.set({});
+                                              return false;
+                                            }
+                                            if (ev.type == el::EventType::KeyDown && ev.vk == el::Key::kEscape) {
+                                              if (stop_confirm_job.peek() != jid) return false;  // 未武装时交给浮层关闭
+                                              stop_confirm_job.set({});
+                                              ev.stop();
+                                              return true;
+                                            }
+                                            return stop_activate(ev);
+                                          };
                                           el::EmitSpec stop_wrap;
                                           stop_wrap.kind = el::ComponentKind::Box;
                                           stop_wrap.layout = el::LayoutKind::Row;
@@ -517,49 +786,37 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                             return false;
                                           };
                                           el::Emit(stop_wrap, el::Mod(), [&]() {
-                                            renderHoverSurface(
-                                                el::LayoutKind::Row,
-                                                el::Mod().fixedHeight(20.f).padding(6.f, 0.f).alignItems(el::Align::Center)
-                                                    .cursorShape(el::CursorShape::Hand),
-                                                stop_armed ? pal.danger.withAlpha(0.16f) : pal.bg_subtle,
-                                                stop_armed ? pal.danger.withAlpha(0.24f) : pal.bg_hover,
-                                                6.f, stop_armed ? pal.danger.withAlpha(0.45f) : pal.border_hairline, 0.5f,
-                                                el::ui::makeClickHandler([ctrl, stop_confirm_job, on_stop_btn, jid = row.id, stop_armed]() mutable {
-                                                  if (!stop_armed) {
-                                                    stop_confirm_job.set(jid);
-                                                  } else {
-                                                    stop_confirm_job.set({});
-                                                    on_stop_btn.set(false);
-                                                    (void)exec::BackgroundJobManager::shared().killJob(jid, ctrl->activeSessionId());
-                                                    ctrl->requestRecompose();
-                                                  }
-                                                }),
-                                                [&]() {
-                                                  el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
-                                                  sf.size = 11.f;
-                                                  sf.weight = stop_armed ? 600 : 400;
-                                                  el::ui::TextProps sp{stop_armed ? ctrl->tr(L"再次点击停止", L"Click again to stop")
-                                                                                  : ctrl->tr(L"停止", L"Stop"),
-                                                                       el::Tk::kFontBase,
-                                                                       stop_armed ? el::Tk::kColorDanger : el::Tk::kColorTextSecondary};
-                                                  sp.fontSpec = &sf;
-                                                  el::ui::Text(sp);
-                                                });
+                                            auto stop_sem = el::ui::SemanticsOf(el::Role::Button).label(stop_label).invoke(stop_action);
+                                            el::ui::WithSemantics(stop_sem, [&]() {
+                                              renderHoverSurface(
+                                                  el::LayoutKind::Row,
+                                                  el::Mod().fixedHeight(20.f).padding(6.f, 0.f).alignItems(el::Align::Center)
+                                                      .cursorShape(el::CursorShape::Hand),
+                                                  stop_armed ? pal.danger.withAlpha(0.16f) : pal.bg_subtle,
+                                                  stop_armed ? pal.danger.withAlpha(0.24f) : pal.bg_hover,
+                                                  6.f, stop_armed ? pal.danger.withAlpha(0.45f) : pal.border_hairline, 0.5f,
+                                                  std::move(stop_events),
+                                                  [&]() {
+                                                    el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
+                                                    sf.size = 11.f;
+                                                    sf.weight = stop_armed ? 600 : 400;
+                                                    el::ui::TextProps sp{stop_label,
+                                                                         el::Tk::kFontBase,
+                                                                         (stop_armed || stop_failed) ? el::Tk::kColorDanger : el::Tk::kColorTextSecondary};
+                                                    sp.fontSpec = &sf;
+                                                    el::ui::Text(sp);
+                                                  },
+                                                  el::Color(0u), true);
+                                            });
                                           });
                                         } else if (!trail.empty()) {
-                                          el::FontSpec trf = el::Tok::font(el::Tk::kFontMono);
-                                          trf.size = 11.5f;
-                                          trf.lineHeight = 17.f;
+                                          el::FontSpec trf = el::Tok::font(el::Tk::kFontBase);
+                                          trf.size = 12.f;
+                                          trf.lineHeight = 20.f;
                                           trf.tabularNums = true;
-                                          el::ui::TextProps trp{trail, el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
+                                          el::ui::TextProps trp{trail, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
                                           trp.fontSpec = &trf;
                                           el::ui::Text(trp);
-                                        }
-
-                                        if (row.status != SessionActivityStatus::Inactive) {
-                                          const el::Color dot_col =
-                                              row.blocked ? pal.warning : dotColorForStatus(row.status, pal);
-                                          el::ui::Box(el::Mod().fixedWidth(6.f).fixedHeight(6.f).radius(3.f).background(dot_col));
                                         }
 
                                         // 4) 行尾 actions 槽位（conversation.session.panel.activity.item.actions）：
@@ -589,6 +846,7 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                                           [ctrl, tid = row.target_id, title = row.title]() {
                                                             ctrl->openSessionInDock(tid, title);
                                                             ctrl->setSessionPanelOverlayOpen(false);
+                                                            restoreSessionPanelToggleFocus(false);
                                                           });
                                                     },
                                                     {}, 500);
@@ -617,6 +875,7 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                                                        {"targetId", target_id},
                                                                        {"sessionId", ctrl->activeSessionId()}});
                                                                   ctrl->setSessionPanelOverlayOpen(false);
+                                                                  restoreSessionPanelToggleFocus(false);
                                                                 }));
                                                     },
                                                     {}, 500, ea.disabled);
@@ -648,31 +907,45 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                         }
                                       },
                                       interactive_row ? pal.bg_active : el::Color(0u), interactive_row);
+                                  });
                                 });
                               },
                               [&]() { renderActivityHoverCardContent(ctrl, pal, sec, row, trail); });
 
                           if (can_inline_expand) {
                             renderAnimatedDisclosure(row_expanded, [&]() {
-                              std::wstring body_txt = row.extra_detail;
-                              if (is_jobs_sec) {
-                                auto peeked = exec::BackgroundJobManager::shared().peekOutput(
-                                    row.id, ctrl->activeSessionId());
-                                if (peeked) {
-                                  std::string merged = peeked.value().stdout_delta + peeked.value().stderr_delta;
-                                  if (!merged.empty()) body_txt = utf::utf8ToWide(merged);
+              std::wstring body_txt = row.extra_detail;
+              if (is_jobs_sec) {
+                                auto peeked = exec::BackgroundJobManager::shared().peekOutputTail(
+                                    row.id, 64u * 1024u, ctrl->activeSessionId());
+                                if (!peeked) {
+                                  body_txt = utf::utf8ToWide(peeked.error().message);
+                                } else {
+                                  const auto& chunk = peeked.value();
+                                  std::string merged;
+                                  if (chunk.truncated) merged = "…\n";
+                                  merged += chunk.stdout_delta;
+                                  if (!chunk.stderr_delta.empty()) {
+                                    if (!merged.empty()) merged.push_back('\n');
+                                    merged += "[stderr]\n" + chunk.stderr_delta;
+                                  }
+                                  body_txt = merged.empty() ? std::wstring(ctrl->tr(L"暂无输出", L"No output yet"))
+                                                            : utf::utf8ToWide(merged);
                                 }
-                                if (body_txt.empty()) {
-                                  body_txt = std::wstring(ctrl->tr(L"暂无输出", L"No output yet"));
-                                }
-                              }
+              } else if (is_team_sec) {
+                if (!row.extra_detail.empty()) body_txt = row.extra_detail;
+                if (!row.detail.empty()) {
+                  if (!body_txt.empty()) body_txt += L"\n\n";
+                  body_txt += std::wstring(ctrl->tr(L"负责人：", L"Owner: ")) + row.detail;
+                }
+              }
                               el::ui::Box(el::Mod().fillMaxWidth().padding(28.f, 2.f, 6.f, 4.f), [&]() {
                                 el::ui::Box(
                                     el::Mod().fillMaxWidth().background(pal.bg_subtle)
                                         .border(pal.border_hairline, 0.5f).radius(8.f).padding(8.f, 6.f),
                                     [&]() {
                                       (void)renderBoundedScrollContainer(
-                                          140.f, false, pal.bg_subtle, 0.f, 0.f, 0.f,
+                                          is_jobs_sec ? 288.f : 140.f, false, pal.bg_subtle, 0.f, 0.f, 0.f,
                                           [&]() {
                                             el::FontSpec bf = el::Tok::font(is_jobs_sec ? el::Tk::kFontMono : el::Tk::kFontBase);
                                             bf.size = 11.5f;
@@ -692,81 +965,23 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                       });
                     };
 
-                    if (is_jobs_sec) {
-                      for (size_t i = 0; i < live_rows.size(); ++i) emitSingleRow(*live_rows[i], i);
-                      if (!settled_rows.empty()) {
-                        el::ui::Key(0x5EC30001ULL, [&]() {
-                          el::ui::Row(
-                              el::Mod().fillMaxWidth().fixedHeight(24.f).padding(6.f, 0.f).gapSize(6.f).alignItems(el::Align::Center),
-                              [&]() {
-                                renderHoverSurface(
-                                    el::LayoutKind::Row,
-                                    el::Mod().growWeight(1.f).fixedHeight(22.f).gapSize(4.f)
-                                        .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
-                                    el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f,
-                                    el::ui::makeClickHandler([settled_jobs_open]() mutable {
-                                      settled_jobs_open.set(!settled_jobs_open.peek());
-                                    }),
-                                    [&]() {
-                                      renderSpringChevron(settled_jobs_open.get(), 10.f, pal.text_tertiary, true);
-                                      const std::wstring slbl =
-                                          ctrl->isEnglish()
-                                              ? (L"Settled (" + std::to_wstring(settled_rows.size()) + L")")
-                                              : (L"已结束（" + std::to_wstring(settled_rows.size()) + L"）");
-                                      el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
-                                      sf.size = 11.5f;
-                                      el::ui::TextProps sp{slbl, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-                                      sp.fontSpec = &sf;
-                                      el::ui::Text(sp);
-                                    });
-                                std::vector<std::string> clear_ids;
-                                clear_ids.reserve(settled_rows.size());
-                                for (const auto* sr : settled_rows) clear_ids.push_back(sr->id);
-                                renderHoverSurface(
-                                    el::LayoutKind::Row,
-                                    el::Mod().fixedHeight(20.f).padding(6.f, 0.f).alignItems(el::Align::Center)
-                                        .cursorShape(el::CursorShape::Hand),
-                                    el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f,
-                                    el::ui::makeClickHandler([ctrl, ids = std::move(clear_ids)]() {
-                                      ctrl->markSettledJobsCleared(ctrl->activeSessionId(), ids);
-                                    }),
-                                    [&]() {
-                                      el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
-                                      cf.size = 11.f;
-                                      el::ui::TextProps cp{ctrl->tr(L"清除", L"Clear"),
-                                                           el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-                                      cp.fontSpec = &cf;
-                                      el::ui::Text(cp);
-                                    });
-                              });
-                          renderAnimatedDisclosure(settled_jobs_open.get(), [&]() {
-                            el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), [&]() {
-                              for (size_t i = 0; i < settled_rows.size(); ++i) {
-                                emitSingleRow(*settled_rows[i], 1000u + i);
-                              }
-                            });
-                          });
-                        });
-                      }
-                    } else {
-                      for (size_t i = 0; i < visible_cnt; ++i) emitSingleRow(sec.rows[i], i);
-                    }
+                    for (size_t i = 0; i < visible_cnt; ++i) emitSingleRow(sec.rows[i], i);
 
-                    if (can_fold) {
+                    if (can_fold && !sec_collapsed) {
                       const std::wstring fold_lbl =
                           is_exp
                               ? std::wstring(ctrl->tr(L"收起", L"Show less"))
-                              : (ctrl->isEnglish()
-                                     ? (L"Show " + std::to_wstring(fold_hidden) + L" more")
-                                     : (L"展开其余 " + std::to_wstring(fold_hidden) + L" 项"));
+                              : std::wstring(ctrl->tr(L"展开", L"Show more"));
                       renderHoverSurface(
                           el::LayoutKind::Row,
                           el::Mod().fillMaxWidth().fixedHeight(28.f).padding(6.f, 0.f).gapSize(8.f)
                               .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
                           el::Color(0u), pal.bg_hover, 8.f, el::Color(0u), 0.f,
-                          [ctrl, sid = sec.id](el::Event& ev) {
+                          [expanded_folds, sid = sec.id](el::Event& ev) {
                             if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
-                            ctrl->toggleSessionPanelSectionExpanded(sid);
+                            auto next = expanded_folds.peek();
+                            if (!next.erase(sid)) next.insert(sid);
+                            expanded_folds.set(std::move(next));
                             ev.stop();
                             return true;
                           },
@@ -787,6 +1002,10 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                           });
                     }
                   });
+                  if (sec_idx < section_refs->size()) (*section_refs)[sec_idx] = section_node;
+                  if (drop_after) {
+                    el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(2.f).background(pal.accent));
+                  }
                 });
               }
             });

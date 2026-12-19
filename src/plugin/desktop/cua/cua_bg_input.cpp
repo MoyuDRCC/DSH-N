@@ -889,13 +889,14 @@ Result<nlohmann::json> CuaBgInputEngine::bgPaste(const CuaWindowInfo& win,
                                                  std::string_view text,
                                                  std::string_view format,
                                                  std::stop_token stop,
-                                                 bool preserve_clipboard) {
+                                                 bool preserve_clipboard,
+                                                 size_t max_clipboard_bytes) {
   const std::string fmt = toLowerAscii(format.empty() ? "text" : format);
   if (fmt != "text" && fmt != "html") {
     return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "format must be 'text' or 'html'");
   }
   // 进程级剪贴板互斥锁 + 250ms 可取消后台消化窗口 + GetClipboardSequenceNumber() 防覆盖用户新复制内容
-  ScopedClipboardPreserver clip_guard(preserve_clipboard, /*settle_ms=*/250, stop);
+  ScopedClipboardPreserver clip_guard(preserve_clipboard, /*settle_ms=*/250, stop, max_clipboard_bytes);
   if (auto cw = clip_guard.writePayload(text, fmt == "html"); !cw) return cw.error();
 
   const std::vector<BgKeyStep> ctrl_v = {
@@ -926,7 +927,7 @@ Result<nlohmann::json> CuaBgInputEngine::bgTypeText(const CuaWindowInfo&, std::s
 Result<nlohmann::json> CuaBgInputEngine::bgPressKey(const CuaWindowInfo&, std::string_view, const std::vector<BgKeyStep>&, std::stop_token) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<uintptr_t> CuaBgInputEngine::bgSendKeyDown(const CuaWindowInfo&, uint16_t, bool) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<void> CuaBgInputEngine::bgSendKeyUp(uintptr_t, uintptr_t, uint16_t, bool) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
-Result<nlohmann::json> CuaBgInputEngine::bgPaste(const CuaWindowInfo&, std::string_view, std::string_view, std::stop_token, bool) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
+Result<nlohmann::json> CuaBgInputEngine::bgPaste(const CuaWindowInfo&, std::string_view, std::string_view, std::stop_token, bool, size_t) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 
 #endif
 

@@ -55,6 +55,47 @@ inline double safeJsonDouble(const nlohmann::json& obj, std::string_view key, do
   return def;
 }
 
+// 原版 FileMutationRow contentKilobytes：任一内容字段存在即对总 UTF-16 长度按 KB 向上取整。
+inline size_t utf16CodeUnits(std::string_view s) noexcept {
+  size_t units = 0;
+  for (size_t i = 0; i < s.size();) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    size_t cp_len = 1;
+    uint32_t cp = c;
+    if ((c & 0xE0u) == 0xC0u && i + 1 < s.size()) {
+      cp_len = 2;
+      cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3Fu);
+    } else if ((c & 0xF0u) == 0xE0u && i + 2 < s.size()) {
+      cp_len = 3;
+      cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) |
+           (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
+    } else if ((c & 0xF8u) == 0xF0u && i + 3 < s.size()) {
+      cp_len = 4;
+      cp = ((c & 0x07u) << 18) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 12) |
+           ((static_cast<unsigned char>(s[i + 2]) & 0x3Fu) << 6) |
+           (static_cast<unsigned char>(s[i + 3]) & 0x3Fu);
+    }
+    units += cp > 0xFFFFu ? 2 : 1;
+    i += cp_len;
+  }
+  return units;
+}
+
+inline std::wstring fileMutationSizeSuffix(const nlohmann::json& args) {
+  if (!args.is_object()) return {};
+  bool any = false;
+  size_t units = 0;
+  for (const char* key : {"content", "old_string", "new_string"}) {
+    auto it = args.find(key);
+    if (it != args.end() && it->is_string()) {
+      any = true;
+      units += utf16CodeUnits(it->get_ref<const std::string&>());
+    }
+  }
+  if (!any) return {};
+  return std::to_wstring((units + 1023) / 1024) + L"KB";
+}
+
 struct DeliverableFileItem {
   std::wstring path;
   std::wstring filename;
@@ -143,6 +184,23 @@ enum class ToolVariant : uint8_t {
   Web,
 };
 
+// 图片工具结果块里的持久附件引用（对齐原版 imageCardModel 的图片事实来源）
+struct ToolImageRef {
+  std::string attachment_id;
+  std::string path;                 // 持久化后的完整路径；嵌套历史缺失时回退调用参数
+  std::wstring extra_text;          // 图片信封外的追加文本
+  int64_t bytes = 0;
+  int width = 0;
+  int height = 0;
+  int original_width = 0;
+  int original_height = 0;
+
+  bool hasDimensions() const noexcept { return width > 0 && height > 0; }
+  bool isValid() const noexcept {
+    return !attachment_id.empty() && bytes > 0 && hasDimensions() && !path.empty();
+  }
+};
+
 // 递归嵌套子工具调用节点（PTC 或工作流子调用）
 struct ToolSubCallView {
   std::string call_id;
@@ -157,7 +215,11 @@ struct ToolSubCallView {
   bool interrupted = false;
   std::string tool_meta_json;
   std::string image_attachment_id;
+  ToolImageRef tool_image;
   std::string card_type;
+  std::wstring summary_suffix;              // 文件改写大小后缀（对齐原版 summarySuffix）
+  std::vector<ToolPatchFileLink> patch_files;  // apply_patch 子调用目标文件
+  bool file_link = false;                   // 参数路径是否为原版允许点击打开的绝对工作区路径
 
   bool hasToolMeta() const noexcept { return !tool_meta_json.empty(); }
   nlohmann::json parseToolMeta() const { return parseCompactJsonObject(tool_meta_json); }
@@ -188,10 +250,24 @@ struct SubagentSpawnRecord {
   std::wstring role_title;
   std::wstring prompt_preview;
   std::wstring result_summary;
-  int64_t duration_ms = 0;
+  int64_t duration_ms = 0;         // 子会话 timing 的累计已结束耗时
   int64_t total_tokens = 0;
+  int64_t started_at_ms = 0;       // catalog 创建时间（也作为无 activeSince 时的起点）
+  int64_t ended_at_ms = 0;         // 最近一轮结束时间（来自子会话 turn/end）
+  int64_t active_since_ms = 0;     // 子会话当前打开回合的 turn/start
+  std::string parent_session_id;   // 父会话 id
+  std::string mode;                // catalog/descriptor：continuable / one-shot / external
+  int depth = 0;
+  bool external = false;
   bool running = false;
   bool failed = false;
+  bool last_turn_completed = false; // 无失败正常结束才显示 Done；其余非运行态保持 Inactive
+};
+
+// 子代理血缘中可点击的祖先面包屑
+struct SubagentLineageCrumb {
+  std::string session_id;
+  std::wstring title;
 };
 
 // 当前会话的子代理血缘面包屑视图
@@ -202,8 +278,11 @@ struct SubagentLineageView {
   std::wstring self_role;
   std::wstring self_agent_type;
   bool self_running = false;
+  std::string mode = "unknown";  // descriptor mode：continuable / one-shot / unknown / external
   bool continuable = false;
+  std::vector<SubagentLineageCrumb> ancestors;  // 从根到祖父（不含直接父；直接父沿用 parent_title）
   std::vector<SubagentSpawnRecord> siblings;
+  std::vector<SubagentSpawnRecord> children;    // 当前子代理自己的直接子目录
 };
 
 // 单条展示节点模型（完整对齐原版 conversation-nodes 全部节点形态与两级过程折叠）
@@ -242,6 +321,8 @@ struct ChatDisplayItem {
   std::wstring body;
   std::wstring quoted_text;
   std::wstring timestamp_label;
+  std::string trigger_stop_reason;       // TurnTrigger：上游 subagent-settled stopReason
+  std::string trigger_sender_session_id; // TurnTrigger：来源子代理/发送者 Session id
 
   // 用户/引导消息多模态附件与引用胶囊
   std::vector<UserAttachmentItem> attachments;
@@ -279,6 +360,7 @@ struct ChatDisplayItem {
   std::string call_id;
   std::string subagent_session_id;
   std::string image_attachment_id;
+  ToolImageRef tool_image;
   std::wstring tool_name;
   std::wstring tool_summary;
   std::wstring tool_summary_suffix;   // 不截断后缀（如 "+3 / ✓2"、"4KB"）
@@ -312,6 +394,7 @@ struct ChatDisplayItem {
 
   bool isPlanReviewCard() const noexcept { return kind == Kind::ToolCall && tool_has_plan_review; }
   bool isPtcCard() const noexcept { return tool_variant == ToolVariant::Code || tool_card_type == "ptc"; }
+  bool hasImageCard() const noexcept { return tool_variant == ToolVariant::Image && !is_error && tool_image.isValid(); }
   bool hasToolMeta() const noexcept { return !tool_meta_json.empty(); }
   nlohmann::json parseToolMeta() const { return parseCompactJsonObject(tool_meta_json); }
   void setToolMeta(const nlohmann::json& meta) {

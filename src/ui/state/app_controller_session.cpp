@@ -47,6 +47,7 @@ void stopVoiceAndReadAloudForSessionChange(plugin::PluginManager* mgr, std::stri
 void AppController::upsertSessionRow(SessionListRow row, bool move_to_front) {
   if (row.id.empty()) return;
   ++sidebar_search_rev_;
+  row.running_subagents = subagent_catalog_store_.runningCount(row.id);
   auto it = std::find_if(sessions_.begin(), sessions_.end(),
                          [&](const SessionListRow& r) { return r.id == row.id; });
   if (it == sessions_.end()) {
@@ -70,6 +71,7 @@ void AppController::upsertSessionRow(SessionListRow row, bool move_to_front) {
   it->blank = row.blank;
   it->is_seeded = it->is_seeded || row.is_seeded;
   it->title_hydrated = it->title_hydrated || row.title_hydrated;
+  it->running_subagents = row.running_subagents;
   if (move_to_front && it != sessions_.begin()) {
     std::rotate(sessions_.begin(), it, it + 1);
   }
@@ -492,6 +494,7 @@ void AppController::startInitialLoad(std::string initial_session_id,
             self->archived_sessions_sync_->ids.insert(id);
           }
         }
+        for (auto& row : rows) row.running_subagents = self->subagent_catalog_store_.runningCount(row.id);
         self->sessions_ = std::move(rows);
         ++self->sidebar_search_rev_;
         // 恢复持久化的未读标记并裁剪已删除、已归档、空白或隐藏子会话的过期 ID，避免配置无限增长
@@ -696,6 +699,43 @@ std::unordered_set<std::string> AppController::collectLiveRunningSessionIds() co
   return ids;
 }
 
+void AppController::syncSubagentCatalogDerived() {
+  active_spawned_subagents_ =
+      active_session_id_.empty() ? std::vector<SubagentSpawnRecord>{}
+                                : subagent_catalog_store_.recordsFor(active_session_id_);
+  for (auto& row : sessions_) {
+    row.running_subagents = subagent_catalog_store_.runningCount(row.id);
+    // 子会话行可能以 session id 作为占位标题；catalog 到达后同步角色名，供祖先面包屑与重开页使用。
+    const std::wstring idw = utf::utf8ToWide(row.id);
+    // 会话摘要会把 raw id 截成前缀，因此用前缀匹配识别占位标题。
+    if (row.origin == "subagent" && (row.title.empty() || (row.title.size() <= idw.size() && idw.compare(0, row.title.size(), row.title) == 0))) {
+      if (const auto* ce = subagent_catalog_store_.findEntryByChild(row.id)) {
+        if (!ce->label.empty()) row.title = ce->label;
+        else if (!ce->name.empty()) row.title = ce->name;
+      }
+    }
+  }
+  if (active_subagent_lineage_.is_subagent) {
+    const std::string parent_id = active_subagent_lineage_.parent_session_id;
+    if (!parent_id.empty()) {
+      active_subagent_lineage_.siblings = subagent_catalog_store_.recordsFor(parent_id);
+      for (const auto& sibling : active_subagent_lineage_.siblings) {
+        if (sibling.child_session_id != active_session_id_) continue;
+        active_subagent_lineage_.self_running = sibling.running;
+        if (!sibling.role_title.empty()) active_subagent_lineage_.self_role = sibling.role_title;
+        if (!sibling.agent_type.empty()) active_subagent_lineage_.self_agent_type = sibling.agent_type;
+        if (!sibling.mode.empty() && sibling.mode != "unknown") {
+          active_subagent_lineage_.mode = sibling.mode;
+          active_subagent_lineage_.continuable = sibling.mode == "continuable";
+          subagent_continuable_cache_[active_session_id_] = active_subagent_lineage_.continuable;
+        }
+        break;
+      }
+    }
+    active_subagent_lineage_.children = subagent_catalog_store_.recordsFor(active_session_id_);
+  }
+}
+
 void AppController::refreshSubagentLineageAsync(const std::string& session_id) {
   auto it = std::find_if(sessions_.begin(), sessions_.end(),
                          [&](const SessionListRow& r) { return r.id == session_id; });
@@ -704,10 +744,18 @@ void AppController::refreshSubagentLineageAsync(const std::string& session_id) {
     return;
   }
 
+  // 子会话在 sessions_ 中可能只有 session id 作为标题；面包屑优先用共享 catalog 的 role/name。
+  auto catalog_title = [this](const std::string& sid, std::wstring fallback) {
+    if (const auto* ce = subagent_catalog_store_.findEntryByChild(sid)) {
+      if (!ce->label.empty()) return ce->label;
+      if (!ce->name.empty()) return ce->name;
+    }
+    return fallback;
+  };
   SubagentLineageView init_lin;
   init_lin.is_subagent = true;
   init_lin.parent_session_id = it->parent_session_id;
-  init_lin.self_role = it->title;
+  init_lin.self_role = catalog_title(session_id, it->title);
   auto pit = std::find_if(sessions_.begin(), sessions_.end(),
                           [&](const SessionListRow& r) { return r.id == init_lin.parent_session_id; });
   std::filesystem::path parent_log;
@@ -716,6 +764,26 @@ void AppController::refreshSubagentLineageAsync(const std::string& session_id) {
     parent_log = pit->log_path;
   } else {
     init_lin.parent_title = std::wstring(tr(L"主会话", L"Parent Session"));
+  }
+  init_lin.parent_title = catalog_title(init_lin.parent_session_id, init_lin.parent_title);
+  // 多级血缘：沿 parent_session_id 构造从根到祖父的可点击面包屑（直接父仍由 parent_title 呈现）。
+  {
+    std::vector<SubagentLineageCrumb> reversed;
+    std::string cur = it->parent_session_id;
+    for (int guard = 0; !cur.empty() && guard < 64; ++guard) {
+      auto cit = std::find_if(sessions_.begin(), sessions_.end(),
+                              [&](const SessionListRow& r) { return r.id == cur; });
+      if (cit == sessions_.end()) break;
+      reversed.push_back(SubagentLineageCrumb{cit->id, catalog_title(cit->id, cit->title.empty() ? std::wstring(tr(L"会话", L"Session")) : cit->title)});
+      if (cit->origin != "subagent" && cit->origin != "side") break;
+      const std::string next = cit->parent_session_id;
+      if (next.empty() || next == session_id || std::any_of(reversed.begin(), reversed.end(),
+                                      [&](const SubagentLineageCrumb& c) { return c.session_id == next; })) break;
+      cur = next;
+    }
+    std::reverse(reversed.begin(), reversed.end());
+    if (!reversed.empty() && reversed.back().session_id == it->parent_session_id) reversed.pop_back();
+    init_lin.ancestors = std::move(reversed);
   }
   active_subagent_lineage_ = init_lin;
   if (parent_log.empty()) return;
@@ -733,22 +801,31 @@ void AppController::refreshSubagentLineageAsync(const std::string& session_id) {
       self->active_subagent_lineage_.is_subagent = true;
       self->active_subagent_lineage_.parent_session_id = parent_id;
       if (!ptitle.empty()) self->active_subagent_lineage_.parent_title = ptitle;
+      // 父会话投影标题可能仍是 session id：再用 catalog 的 role/name 校正一次。
+      if (const auto* pe = self->subagent_catalog_store_.findEntryByChild(parent_id)) {
+        if (!pe->label.empty()) self->active_subagent_lineage_.parent_title = pe->label;
+        else if (!pe->name.empty()) self->active_subagent_lineage_.parent_title = pe->name;
+      }
       const bool parent_live = self->isSessionActivelyExecuting(parent_id);
       for (auto& sp : spawns) {
         if (sp.running && !parent_live && !self->isSessionActivelyExecuting(sp.child_session_id)) {
           sp.running = false;
         }
+      }
+      // 父会话完整目录进入共享事实源；不去清活动子自己的目录，也不影响其它父行。
+      self->subagent_catalog_store_.replaceProjection(parent_id, spawns);
+      for (const auto& sp : spawns) {
         if (sp.child_session_id == session_id) {
           if (!sp.role_title.empty()) self->active_subagent_lineage_.self_role = sp.role_title;
           self->active_subagent_lineage_.self_agent_type = sp.agent_type;
           self->active_subagent_lineage_.self_running = sp.running;
-          const bool cont = (sp.agent_type == L"team" || sp.agent_type == L"teammate" ||
-                             sp.agent_type == L"persistent" || sp.agent_type == L"continuable");
+          self->active_subagent_lineage_.mode = sp.mode.empty() ? "unknown" : sp.mode;
+          const bool cont = (sp.mode == "continuable");
           self->active_subagent_lineage_.continuable = cont;
           self->subagent_continuable_cache_[session_id] = cont;
         }
       }
-      self->active_subagent_lineage_.siblings = std::move(spawns);
+      self->syncSubagentCatalogDerived();
     }, el::PostScope::Recompose);
   });
 }
@@ -846,7 +923,13 @@ void AppController::selectSession(const std::string& session_id) {
       dyn.log_path = compat::generationLogPath(dsh_home_ / "sessions", hdr->cwd, hdr->id, 4);
       dyn.created_ms = hdr->created_at_ms;
       dyn.modified_ms = hdr->created_at_ms;
+      // 动态打开的子会话没有侧栏标题：用共享 catalog 的 role/name，多级祖先面包屑才显示可读名称。
+      if (const auto* ce = subagent_catalog_store_.findEntryByChild(session_id)) {
+        if (!ce->label.empty()) dyn.title = ce->label;
+        else if (!ce->name.empty()) dyn.title = ce->name;
+      }
       sessions_.push_back(std::move(dyn));
+      sessions_.back().running_subagents = subagent_catalog_store_.runningCount(session_id);
       bumpSidebarSearchRev();
       it = sessions_.end() - 1;
     }

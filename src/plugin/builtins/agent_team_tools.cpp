@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <mutex>
 #include <sstream>
 
@@ -75,44 +76,78 @@ public:
         fork_mode_(fork_mode) {}
 
   llm::ToolSchema schema() const override {
-    // 保持 Schema 静态不变以稳定命中前缀 KV Cache；仅 subagent 暴露模型路由参数
+    // 对齐上游 tool-subagent：模型可见参数按 provider 能力与 host 模型选择设置门控；fork 不继承任何模型/预设覆盖
+    const SubagentMountConfig cfg = state_ ? state_->snapshot() : SubagentMountConfig{};
+    const auto external_providers = agent::ExternalSubagentProviderRegistry::instance().list();
+    std::string external_ids;
+    for (const auto& ep : external_providers) {
+      if (!external_ids.empty()) external_ids += ", ";
+      external_ids += ep.id;
+    }
     nlohmann::json props = {
-        {"description", {{"type", "string"}, {"description", "Short (3-5 word) summary of the delegated task."}}},
-        {"prompt", {{"type", "string"}, {"description", fork_mode_ ? "Actionable instruction for the forked subagent." : "Clear, self-contained task specification and completion criteria."}}},
-        {"name", {{"type", "string"}, {"description", "Optional unique sibling handle matching [a-z][a-z0-9-]{0,31} ('lead' is reserved; defaults to agent-1, agent-2, ...)."}}},
-        {"role", {{"type", "string"}, {"description", fork_mode_ ? "Optional short role label." : "Short role title, e.g. 'Code Researcher'."}}},
-        {"read_only", {{"type", "boolean"}, {"description", "Restrict child to read-only sandbox."}}},
-        {"run_in_background", {{"type", "boolean"}, {"description", "Launch asynchronously; completion reply is delivered automatically."}}},
+        {"description", {{"type", "string"},
+                         {"description", "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."}}},
+        {"prompt", {{"type", "string"},
+                     {"description", fork_mode_
+                                         ? "The task for the subagent. It already sees this conversation's completed turns, so build on them freely and state only what is new."
+                                         : "The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs."}}},
+        {"name", {{"type", "string"},
+                   {"description", "Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on."}}},
     };
     if (!fork_mode_) {
-      props["agent_preset"] = {{"type", "string"},
-                               {"description", "Optional agent preset ID for this child (omit to inherit parent preset)."}};
-      props["provider"] = {{"type", "string"},
-                           {"description", "Optional LLM provider ID (call list_subagent_models to inspect authorized models)."}};
-      props["model"] = {{"type", "string"},
-                        {"description", "Optional model ID (paired with 'provider', or combined 'provider/model')."}};
-      props["reasoning_effort"] = {
-          {"type", "string"},
-          {"enum", nlohmann::json::array({"off", "low", "medium", "high", "max"})},
-          {"description", "Optional reasoning effort override for the child session."},
-      };
+      // 只暴露可实际应用的预设 ID：legacy agent_type 别名与不存在/损坏的预设不能作为可选 enum。
+      std::vector<std::string> exposed_presets;
+      for (const auto& id : cfg.allowed_agent_presets) {
+        if (id == "subagent" || id == "general-purpose") continue;
+        auto found = agent::AgentPresetRegistry::shared().find(id);
+        if (found.has_value() && !found->isBroken()) exposed_presets.push_back(id);
+      }
+      if (!exposed_presets.empty()) {
+        props["agent_preset"] = {
+            {"type", "string"},
+            {"enum", exposed_presets},
+            {"description", "Agent preset for this child. Must be one of the configured allowed presets; omit to inherit the parent preset."},
+        };
+      }
+      if (cfg.allow_model_selection) {
+        props["provider"] = {{"type", "string"},
+                             {"description", "LLM provider id paired with model for a local child, or an installed external one-shot provider (" +
+                                                 (external_ids.empty() ? std::string("none currently installed") : external_ids) +
+                                                 "). External runs are not continuable."}};
+        props["model"] = {{"type", "string"},
+                          {"description", "Model id within a local LLM provider (or an optional native model override for an external provider); omit for the default."}};
+        props["reasoning_effort"] = {{"type", "string"},
+                                      {"description", "Reasoning effort id; requires provider and model. Omit to use that model's default effort."}};
+      } else if (!external_providers.empty()) {
+        props["provider"] = {{"type", "string"},
+                             {"description", "Optional installed external one-shot provider (" + external_ids +
+                                                 "). External runs are not continuable; omit to delegate a normal local child agent."}};
+      }
+    }
+    const std::string tool_desc = fork_mode_
+        ? "Delegate a task to a subagent that inherits this conversation: a child agent seeded with all completed turns so far (it does not see the current in-flight turn). Use this when the subtask builds on this conversation's context - a follow-up analysis, a review, a continuation - without consuming this conversation's context for the work itself. You receive its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its name. If you are still online when it finishes, the runtime automatically delivers its completion notice. The notice includes the final answer unless the child sent you a message just before finishing. Use send_message to steer it while running or continue its conversation after it finishes."
+        : "Delegate a self-contained task to a subagent (a separate agent that works in its own context) to offload focused, independent work - research, a scoped implementation, an analysis - so it does not consume this conversation's context. The subagent returns its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its name. If you are still online when it finishes, the runtime automatically delivers its completion notice. The notice includes the final answer unless the child sent you a message just before finishing. Use send_message to steer it while running or continue its conversation after it finishes.";
+    std::string effective_desc = tool_desc;
+    if (!fork_mode_ && !external_ids.empty()) {
+      effective_desc += " Installed external one-shot providers: " + external_ids +
+                        ". Set provider to use one; external runs do not create a local child session, cannot be continued with send_message, and deliver their result only through the settlement notice.";
     }
     if (fork_mode_) {
       return {
           "subagent_fork",
-          "Fork a child agent inheriting the current conversation prefix (reusing KV cache). Supports parallel calls or run_in_background.",
+          effective_desc,
           {{"type", "object"}, {"properties", std::move(props)}, {"required", nlohmann::json::array({"description", "prompt"})}},
       };
     }
     return {
         "subagent",
-        "Spawn an isolated child agent session (runs concurrently when called in parallel, or asynchronously with run_in_background=true).",
+        effective_desc,
         {{"type", "object"}, {"properties", std::move(props)}, {"required", nlohmann::json::array({"description", "prompt"})}},
     };
   }
 
   nlohmann::json outputSchema() const override {
-    nlohmann::json act_arm = {
+    return {
         {"type", "object"},
         {"additionalProperties", false},
         {"properties", {
@@ -121,17 +156,6 @@ public:
         }},
         {"required", nlohmann::json::array({"kind", "name"})},
     };
-    nlohmann::json res_arm = {
-        {"type", "object"},
-        {"additionalProperties", false},
-        {"properties", {
-            {"kind", {{"const", "result"}}},
-            {"name", {{"type", "string"}}},
-            {"output", {{"type", "string"}}},
-        }},
-        {"required", nlohmann::json::array({"kind", "name", "output"})},
-    };
-    return {{"oneOf", nlohmann::json::array({std::move(act_arm), std::move(res_arm)})}};
   }
 
   bool isConcurrencySafe(const nlohmann::json&) const noexcept override { return true; }
@@ -142,17 +166,15 @@ public:
   std::string promptGuidance() const override {
     if (fork_mode_ || !state_) return {};
     const size_t limit = state_->maxActive();
-    return "Delegate independent research, verification, or bounded subtasks to `subagent` (or `subagent_fork` when the child needs the current conversation prefix).\n"
-           "- Up to " +
+    return "Start independent delegations with subagent or subagent_fork together in one assistant message and continue useful work while they run. The concurrency limit of all the subagents is " +
            std::to_string(limit) +
-           " subagents may run concurrently in the same session tree; batch independent read-only or disjoint subtasks in parallel tool calls.\n"
-           "- Assign disjoint file write scopes when running mutating subagents in parallel to avoid edit conflicts.\n"
-           "- Background subagents (`run_in_background=true`) deliver their closing reply automatically in a wakeup notice — avoid polling `wait_agent` unless you must block immediately.";
+           ". When only waiting for their results remains, end your turn instead of sleeping or polling; the next result starts a new turn. Collect the subagent results required to complete the task before giving the user a final answer.\n\n"
+           "Bash, formatters, code generators, and scripts can overwrite concurrent edits without conflict detection; coordinate their changes explicitly. The agent integrating the work must review the final diff and run relevant tests.";
   }
 
   agent::ToolPresentation presentCall(const nlohmann::json& args, std::string_view) const override {
     std::string label = args.value(
-        "role", args.value("description", args.value("name", std::string{fork_mode_ ? "Forked Agent" : "Subagent"})));
+        "description", args.value("name", std::string{fork_mode_ ? "Forked Agent" : "Subagent"}));
     return {"generic", (fork_mode_ ? "分叉子代理 · " : "委派子代理 · ") + label,
             utf::truncateUtf8Safe(args.value("prompt", std::string{}), 80, "…"), {}};
   }
@@ -182,8 +204,12 @@ public:
       const bool has_prov = args.contains("provider") && args["provider"].is_string() && !args["provider"].get<std::string>().empty();
       const bool has_mod = args.contains("model") && args["model"].is_string() && !args["model"].get<std::string>().empty();
       const bool has_eff = args.contains("reasoning_effort") && args["reasoning_effort"].is_string() && !args["reasoning_effort"].get<std::string>().empty();
+      const bool has_preset = args.contains("agent_preset") && args["agent_preset"].is_string() && !args["agent_preset"].get<std::string>().empty();
       if (has_prov || has_mod || has_eff) {
         return {"FORK_MODEL_OVERRIDE_FORBIDDEN: subagent_fork inherits the parent model route for KV-cache reuse; use 'subagent' to select another model.", true};
+      }
+      if (has_preset) {
+        return {"FORK_AGENT_PRESET_FORBIDDEN: subagent_fork inherits the parent preset composition without overrides.", true};
       }
     }
 
@@ -198,7 +224,8 @@ public:
 
     std::string root_id = smgr->resolveRootSessionId(ctx.session_id);
     if (root_id.empty()) root_id = ctx.session_id;
-    const bool bg = args.value("run_in_background", false);
+    // 模型可见委派一律为激活式；仅内部调用方（workflow 同步取回最终文本）可显式请求等待到结算
+    const bool internal_sync = args.value("__dsh_internal_sync", false);
     const size_t max_active = std::max<size_t>(1, cfg.max_active);
 
     // 前台与后台统一原子预占并发名额与唯一兄弟名称，消除并行委派竞态冲突
@@ -230,18 +257,67 @@ public:
     slot_guard.name = req_name;
     slot_guard.name_active = true;
 
-    const bool read_only = args.value("read_only", false);
+    // 统一入口按已安装 external provider 选择：不创建本地子会话，仅登记 external 目录项并异步运行
+    if (!fork_mode_) {
+      std::string requested_provider;
+      if (args.contains("provider") && args["provider"].is_string()) {
+        requested_provider = args["provider"].get<std::string>();
+      }
+      auto external_spec = agent::ExternalSubagentProviderRegistry::instance().find(requested_provider);
+      if (external_spec.has_value()) {
+        if (args.contains("agent_preset") && args["agent_preset"].is_string() &&
+            !args["agent_preset"].get<std::string>().empty()) {
+          return {"EXTERNAL_PRESET_UNSUPPORTED: an external provider owns its own agent preset; omit agent_preset.", true};
+        }
+        if (args.contains("reasoning_effort") && args["reasoning_effort"].is_string() &&
+            !args["reasoning_effort"].get<std::string>().empty()) {
+          return {"EXTERNAL_REASONING_UNSUPPORTED: configure reasoning settings in the external provider plugin instead.", true};
+        }
+        const std::string ext_model = args.value("model", std::string{});
+        const std::string desc_label = args.value("description", std::string{});
+        const std::string label = !desc_label.empty() ? desc_label
+                                                       : (explicit_name ? req_name : std::string{"External Subagent"});
+        auto started = async_reg_->startExternal(
+            ctx.session_id, root_id, label, req_name, external_spec->id, prompt, ext_model, parent_loop,
+            ctx.workspace_root, ctx.dsh_home, ctx.call_id, root_id);
+        if (!started) {
+          return {started.error().code + ": " + started.error().message, true};
+        }
+        slot_guard.slot_active = false;
+        slot_guard.name_active = false;
+        const auto& view = started.value();
+        nlohmann::json meta = {
+            {"cardType", "subagent"},
+            {"agentId", view.agent_id},
+            {"name", view.full_path},
+            {"childSessionId", view.child_session_id},
+            {"role", view.role},
+            {"provider", external_spec->id},
+            {"external", true},
+            {"continuable", false},
+            {"background", true},
+        };
+        agent::ToolResult tr{
+            "Started external " + external_spec->display_name + " subagent " + view.full_path +
+                " (agent_id=" + view.agent_id +
+                "). It is one-shot and cannot be continued with send_message; its result will be delivered automatically when it finishes.",
+            false, std::move(meta)};
+        if (ctx.for_program) tr.program_value = nlohmann::json{{"kind", "activation"}, {"name", view.full_path}};
+        return tr;
+      }
+      if (!requested_provider.empty() && !cfg.allow_model_selection &&
+          (requested_provider == "codex" || requested_provider == "claude-code")) {
+        return {"EXTERNAL_PROVIDER_UNAVAILABLE: external provider '" + requested_provider +
+                    "' is not installed. Enable its subagent plugin in settings and retry.",
+                true};
+      }
+    }
+
     agent::SubagentCoordinator coord(smgr, cfg.max_depth);
     agent::AgentOptions child_opts = parent_loop->options();
     child_opts.workspace_root = ctx.workspace_root;
-    // 只读子代理强制锁定 ReadOnly 沙箱与 read-only 预设，彻底与 Plan 模式解耦
-    if (read_only) {
-      child_opts.sandbox_mode = agent::SandboxMode::ReadOnly;
-      child_opts.permission_preset = "read-only";
-      child_opts.plan_mode = false;
-    } else {
-      child_opts.plan_mode = ctx.plan_mode;
-    }
+    // 委派子代理沿用父会话的权限/沙箱边界（上游 captureDelegatedPolicyOverrides），不再支持模型私有 read_only 开关
+    child_opts.plan_mode = ctx.plan_mode;
     // 委派子智能体审批策略固定为 never 并禁用不可见交互门控，避免后台弹出阻塞审批
     child_opts.approval_policy = "never";
     child_opts.pin_approval_never = true;
@@ -250,16 +326,10 @@ public:
     // 校验并应用子智能体模型选择：仅在调用方显式指定路由时校验白名单；未指定时按 default_model 或父路由继承
     bool route_changed = false;
     bool used_default_model = false;
+    std::string requested_preset;
     if (!fork_mode_) {
       std::string req_prov = (args.contains("provider") && args["provider"].is_string()) ? args["provider"].get<std::string>() : std::string{};
       std::string req_mod = (args.contains("model") && args["model"].is_string()) ? args["model"].get<std::string>() : std::string{};
-      if (req_prov.empty() && !req_mod.empty()) {
-        const size_t slash = req_mod.find('/');
-        if (slash != std::string::npos && slash > 0 && slash + 1 < req_mod.size()) {
-          req_prov = req_mod.substr(0, slash);
-          req_mod = req_mod.substr(slash + 1);
-        }
-      }
       std::string req_effort;
       if (args.contains("reasoning_effort") && !args["reasoning_effort"].is_null()) {
         if (!args["reasoning_effort"].is_string()) {
@@ -292,14 +362,14 @@ public:
       const bool explicit_route = !req_prov.empty() || !req_mod.empty();
       if (explicit_route) {
         if (req_prov.empty() || req_mod.empty()) {
-          return {"INVALID_MODEL_FORMAT: Both 'provider' and 'model' (or 'provider/model') are required", true};
+          return {"INVALID_MODEL_FORMAT: Both 'provider' and 'model' are required", true};
         }
         const std::string combined = req_prov + "/" + req_mod;
         const bool same_route =
             (req_prov == child_opts.selection.provider && req_mod == child_opts.selection.model);
         if (cfg.allow_model_selection) {
           if (auto err = checkAllowlist(combined)) return {*err, true};
-        } else if (!same_route) {
+        } else if (!internal_sync) {
           return {"MODEL_SELECTION_DISABLED: Subagent model selection is disabled in settings.", true};
         }
         route_changed = !same_route;
@@ -324,6 +394,29 @@ public:
       }
 
       std::string req_preset = args.value("agent_preset", args.value("agent_type", std::string{}));
+      // 显式选择优先；缺省用本地 spawn 的配置默认；都没有则沿用父预设（不修改 child_opts.preset）。
+      // 配置默认不在 allowed 列表内属于配置错误（对齐上游加载期拒绝），无论本次是否显式传入都先报错。
+      if (!cfg.default_agent_preset.empty() && !cfg.allowed_agent_presets.empty() &&
+          std::find(cfg.allowed_agent_presets.begin(), cfg.allowed_agent_presets.end(),
+                    cfg.default_agent_preset) == cfg.allowed_agent_presets.end()) {
+        return {"INVALID_AGENT_PRESET_SETTINGS: default_agent_preset '" + cfg.default_agent_preset +
+                    "' must be included in allowed_agent_presets",
+                true};
+      }
+      if (req_preset.empty() && !cfg.default_agent_preset.empty()) {
+        req_preset = cfg.default_agent_preset;
+      }
+      requested_preset = req_preset;
+      if (!req_preset.empty() && !cfg.allowed_agent_presets.empty() &&
+          std::find(cfg.allowed_agent_presets.begin(), cfg.allowed_agent_presets.end(), req_preset) ==
+              cfg.allowed_agent_presets.end()) {
+        std::string choices;
+        for (const auto& p : cfg.allowed_agent_presets) {
+          if (!choices.empty()) choices += ", ";
+          choices += p;
+        }
+        return {"PRESET_NOT_ALLOWED: agent_preset must be one of: " + choices, true};
+      }
       if (!req_preset.empty() && req_preset != "subagent" && req_preset != "general-purpose") {
         auto found = agent::AgentPresetRegistry::shared().find(req_preset);
         if (!found.has_value() || found->isBroken()) {
@@ -343,7 +436,7 @@ public:
     const std::string fallback_role = !desc_label.empty()
                                           ? desc_label
                                           : (explicit_name ? req_name : std::string{fork_mode_ ? "Forked Subagent" : "Subagent"});
-    const std::string role = args.value("role", fallback_role);
+    const std::string role = fallback_role;
     // 保持 system_prompt 与父会话/预设按字节一致以共享前缀 KV Cache，
     // 将子智能体角色与委派约束放入 runtime-context（user 侧）而非拼接到 system_prompt 首部
     child_opts.subagent_role = role;
@@ -364,15 +457,7 @@ public:
     }
     if (!child_res) return {child_res.error().message, true};
 
-    auto child = child_res.value();
-    if (read_only && (fork_mode_ || child->sandboxMode() != agent::SandboxMode::ReadOnly ||
-                      child->permissionPreset() != "read-only")) {
-      // fork 子会话会回放父会话历史权限事件，此处强制持久化 read-only 沙箱，确保运行期与冷重载均受只读硬保护
-      child->setPermissionPreset("read-only", /*force_persist=*/true);
-    }
-    if (read_only && child->planMode()) {
-      child->setPlanMode(false);
-    }
+    auto child = std::move(child_res).value();  // 移走 Result 内唯一副本，避免后续 releaseSettledSubagent 因多余强引用失效
     // 持久化委派审批策略到子会话日志，确保冷重载后依然保持非交互确定性拒绝
     child->setApprovalPolicy("never");
 
@@ -381,9 +466,20 @@ public:
     (void)child->appendDomainEvent("subagent/descriptor", {
         {"version", 3},
         {"mode", "continuable"},
-        {"provider", "dsh-subagent"},
+        {"provider", fork_mode_ ? "fork" : "spawn"},
         {"label", sub_label},
     });
+    // 对齐上游 manager.ts：创建即落盘模型选择，冷恢复/后续轮次按子日志重建同一路由
+    (void)child->appendDomainEvent("model/selection", {
+        {"provider", child_opts.selection.provider},
+        {"model", child_opts.selection.model},
+        {"reasoningEffort",
+         child_opts.selection.reasoning_effort.empty() ? nlohmann::json(nullptr)
+                                                       : nlohmann::json(child_opts.selection.reasoning_effort)},
+    });
+    if (!fork_mode_ && !requested_preset.empty() && requested_preset != "subagent" && requested_preset != "general-purpose") {
+      (void)child->appendDomainEvent("agent-preset/selected", {{"agentPreset", child_opts.preset}});
+    }
 
     // 2) 在父会话内持久化标准 subagent/catalog(v3 闭集：name 需满足 /^[a-z][a-z0-9-]{0,31}$/ 且不为 "lead"、同父唯一)
     auto makeUniqueCatalogName = [&](std::string_view raw) -> std::string {
@@ -435,7 +531,7 @@ public:
         {"label", sub_label},
     });
 
-    if (bg) {
+    if (!internal_sync) {
       const std::string aid = async_reg_->startBackground(
           ctx.session_id, role, fork_mode_, child, parent_loop, prompt, req_name, ctx.call_id, root_id);
       slot_guard.slot_active = false;
@@ -448,11 +544,12 @@ public:
           {"childSessionId", child->sessionId()},
           {"role", role},
           {"forked", fork_mode_},
+          {"agentPreset", child_opts.preset},
           {"background", true},
       };
       agent::ToolResult tr{
-          "Started background subagent `" + full_name + "` (agent_id=`" + aid + "`, role=" + role +
-              "). Its closing message will be delivered automatically when finished.",
+          "Started subagent " + full_name + " (agent_id=" + aid +
+              "). Its result will be delivered automatically when it finishes.",
           false, std::move(meta)};
       if (ctx.for_program) {
         tr.program_value = nlohmann::json{{"kind", "activation"}, {"name", full_name}};
@@ -468,6 +565,7 @@ public:
                              {"childSessionId", child->sessionId()},
                              {"name", catalog_name},
                              {"role", role},
+                             {"agentPreset", child_opts.preset},
                              {"background", false}}};
     }
 
@@ -486,6 +584,7 @@ public:
     }
     if (final_reply.empty()) final_reply = "(subagent completed with empty text output)";
 
+    const std::string child_sid = child->sessionId();
     const std::string aid = async_reg_->registerCompleted(
         ctx.session_id, role, fork_mode_, child, final_reply, catalog_name);
     slot_guard.name_active = false;
@@ -494,11 +593,18 @@ public:
         {"cardType", "subagent"},
         {"agentId", aid},
         {"name", full_name},
-        {"childSessionId", child->sessionId()},
+        {"childSessionId", child_sid},
         {"role", role},
         {"forked", fork_mode_},
+        {"agentPreset", child_opts.preset},
         {"depth", parent_loop->sessionHeader().delegation_depth + 1},
     };
+    // 内部同步委派也属于已结算子会话：释放本地 loop 引用并按 SessionManager 唯一持有条件立即摘除
+    if (auto sm = smgr_.lock()) {
+      agent::AgentLoop* settled = child.get();
+      child.reset();
+      if (settled) sm->releaseSettledSubagent(child_sid, settled);
+    }
     agent::ToolResult tr{"[agent_id: " + aid + ", name: " + full_name + "]\n" + final_reply, false, std::move(meta)};
     if (ctx.for_program) {
       tr.program_value = nlohmann::json{{"kind", "result"}, {"name", full_name}, {"output", final_reply}};
@@ -540,7 +646,7 @@ public:
                                    {"properties", {
                                        {"name", {{"type", "string"}}},
                                        {"status", {{"type", "string"},
-                                                   {"enum", nlohmann::json::array({"running", "inactive", "failed"})}}},
+                                                   {"enum", nlohmann::json::array({"running", "inactive", "corrupt", "unsupported", "unavailable"})}}},
                                        {"description", {{"type", "string"}}},
                                    }},
                                    {"required", nlohmann::json::array({"name", "status"})}}}}},
@@ -566,31 +672,39 @@ public:
 
     std::ostringstream ss;
     ss << "Subagent capacity: running=" << active_cnt << ", limit=" << limit << "\n";
-    ss << "- lead [" << (lead_running ? "running" : "inactive") << "] — root agent\n";
+    ss << "lead [" << (lead_running ? "running" : "inactive") << "] — root agent\n";
     nlohmann::json agents_arr = nlohmann::json::array();
     if (ctx.for_program) {
       agents_arr.push_back({{"name", "lead"}, {"status", lead_running ? "running" : "inactive"}, {"description", "root agent"}});
     }
+    size_t listed_count = 0;
     for (const auto& a : list) {
-      ss << "- " << a.full_path;
-      if (a.full_path != a.agent_id) ss << " [id=" << a.agent_id << "]";
-      ss << " (" << a.role << ") ["
-         << (a.running ? "running" : (a.failed ? "failed" : "idle"))
-         << ", turns=" << a.completed_turns << "]";
-      if (!a.running && !a.last_reply.empty()) {
-        ss << ": " << utf::truncateUtf8Safe(a.last_reply, 96, "…");
+      const std::string name = a.full_path.empty() ? a.agent_id : a.full_path;
+      if (!a.diagnostic.empty()) {
+        // 目录/日志不可读的分支保留为诊断行，模型仍可看到该成员名称与原因
+        ++listed_count;
+        ss << name << " [" << a.diagnostic << "]\n";
+        if (ctx.for_program) {
+          agents_arr.push_back(nlohmann::json{{"name", name}, {"status", a.diagnostic}});
+        }
+        continue;
       }
+      // 上游只列 continuable；external/one-shot 不可 send_message，不进入模型可选列表（仍可被 interrupt_agent 寻址）
+      if (!a.mode.empty() && a.mode != "continuable") continue;
+      ++listed_count;
+      ss << name << " [" << (a.running ? "running" : "inactive") << "]";
+      if (!a.role.empty()) ss << " — " << a.role;
       ss << "\n";
       if (ctx.for_program) {
         nlohmann::json row = {
-            {"name", a.full_path.empty() ? a.agent_id : a.full_path},
-            {"status", a.running ? "running" : (a.failed ? "failed" : "inactive")},
+            {"name", name},
+            {"status", a.running ? "running" : "inactive"},
         };
         if (!a.role.empty()) row["description"] = a.role;
         agents_arr.push_back(std::move(row));
       }
     }
-    agent::ToolResult tr{ss.str(), false, nlohmann::json{{"count", list.size()}, {"running", active_cnt}, {"limit", limit}}};
+    agent::ToolResult tr{ss.str(), false, nlohmann::json{{"count", listed_count}, {"running", active_cnt}, {"limit", limit}}};
     if (ctx.for_program) {
       tr.program_value = nlohmann::json{
           {"running", active_cnt},
@@ -609,18 +723,15 @@ private:
 
 class WaitAgentTool final : public agent::ITool {
 public:
-  WaitAgentTool(std::shared_ptr<agent::AsyncAgentRegistry> reg,
-                std::shared_ptr<SubagentLiveState> state)
-      : reg_(std::move(reg)), state_(std::move(state)) {}
+  explicit WaitAgentTool(std::shared_ptr<agent::SessionManager> smgr) : smgr_(std::move(smgr)) {}
   llm::ToolSchema schema() const override {
     return {
         "wait_agent",
-        "Wait for one or more background subagents to complete and retrieve their full responses. Omit agent_ids to wait for all running child subagents.",
+        "Wait for input at your next step: agent messages, subagent completion notices, and user steering. Call this instead of polling or sleeping when only pending subagent results remain. Returns immediately if unreported input is already waiting; otherwise blocks until input arrives or the timeout elapses. To end your turn instead, simply finish without calling this tool; the next result starts a new turn. timeout_ms defaults to 30000 and must be an integer from 10000 through 3600000.",
         {{"type", "object"},
          {"properties", {
-             {"agent_ids", {{"type", "array"}, {"items", {{"type", "string"}}}}},
-             {"wait_any", {{"type", "boolean"}, {"description", "Return as soon as any listed agent finishes."}}},
-             {"timeout_ms", {{"type", "integer"}, {"description", "Max wait time in ms (default 120000)."}}},
+             {"timeout_ms", {{"type", "integer"},
+                             {"description", "Maximum time to wait in milliseconds, from 10000 through 3600000. Defaults to 30000."}}},
          }},
          {"required", nlohmann::json::array()}},
     };
@@ -631,99 +742,104 @@ public:
         {"additionalProperties", false},
         {"properties", {
             {"timedOut", {{"type", "boolean"}}},
-            {"agents", {{"type", "array"},
-                        {"items", {{"type", "object"},
-                                   {"additionalProperties", false},
-                                   {"properties", {
-                                       {"name", {{"type", "string"}}},
-                                       {"status", {{"type", "string"},
-                                                   {"enum", nlohmann::json::array({"running", "completed", "failed"})}}},
-                                       {"output", {{"type", "string"}}},
-                                       {"error", {{"type", "string"}}},
-                                   }},
-                                   {"required", nlohmann::json::array({"name", "status"})}}}}},
         }},
-        {"required", nlohmann::json::array({"timedOut", "agents"})},
+        {"required", nlohmann::json::array({"timedOut"})},
     };
   }
-  int64_t defaultTimeoutMs() const noexcept override { return 600'000; }
-  bool isEnabled(const agent::ToolActivationContext& act) const noexcept override {
-    const int max_d = state_ ? state_->maxDepth() : 1;
-    return max_d > 0 && act.delegation_depth < max_d;
-  }
+  int64_t defaultTimeoutMs() const noexcept override { return 3'600'000; }
+  bool isEnabled(const agent::ToolActivationContext&) const noexcept override { return true; }
   agent::ToolResult execute(const nlohmann::json& args, const agent::ToolExecutionContext& ctx) override {
-    std::vector<std::string> ids;
-    if (args.contains("agent_ids") && args["agent_ids"].is_array()) {
-      for (const auto& v : args["agent_ids"]) {
-        if (v.is_string()) ids.push_back(v.get<std::string>());
+    constexpr int64_t kDefaultTimeoutMs = 30'000;
+    constexpr int64_t kMinTimeoutMs = 10'000;
+    constexpr int64_t kMaxTimeoutMs = 3'600'000;
+    int64_t timeout_ms = kDefaultTimeoutMs;
+    if (args.contains("timeout_ms") && !args["timeout_ms"].is_null()) {
+      if (!args["timeout_ms"].is_number_integer()) {
+        return {"WAIT_INVALID_TIMEOUT: timeout_ms must be an integer from 10000 through 3600000", true};
       }
-    } else if (args.contains("agent_id") && args["agent_id"].is_string()) {
-      ids.push_back(args["agent_id"].get<std::string>());
-    } else if (args.contains("agent") && args["agent"].is_string()) {
-      ids.push_back(args["agent"].get<std::string>());
-    }
-    if (ids.empty()) {
-      for (const auto& a : reg_->listForParent(ctx.session_id)) {
-        if (a.running) ids.push_back(a.agent_id);
-      }
-      if (ids.empty()) {
-        agent::ToolResult tr{"(no running background subagents to wait for)", false};
-        if (ctx.for_program) {
-          tr.program_value = nlohmann::json{{"timedOut", false}, {"agents", nlohmann::json::array()}};
-        }
-        return tr;
+      timeout_ms = args["timeout_ms"].get<int64_t>();
+      if (timeout_ms < kMinTimeoutMs || timeout_ms > kMaxTimeoutMs) {
+        return {"WAIT_INVALID_TIMEOUT: timeout_ms must be an integer from 10000 through 3600000", true};
       }
     }
-    const bool wait_any = args.value("wait_any", false);
-    const int64_t timeout_ms =
-        std::clamp<int64_t>(args.value("timeout", args.value("timeout_ms", int64_t{120'000})), 50, 600'000);
-    std::stop_source wait_stop_src;
-    std::stop_callback turn_cb(ctx.stop, [&wait_stop_src]() { wait_stop_src.request_stop(); });
-    std::stop_callback steer_cb(ctx.steer_stop, [&wait_stop_src]() { wait_stop_src.request_stop(); });
+    auto smgr = smgr_.lock();
+    auto loop = smgr ? smgr->findLiveSession(ctx.session_id) : nullptr;
+    if (!loop) return {"WAIT_UNAVAILABLE: wait_agent requires a live calling agent", true};
 
-    auto res = reg_->waitAgents(ids, wait_any, timeout_ms, wait_stop_src.get_token());
-    if (!res) return {res.error().message, true};
-
-    const bool steered_early = ctx.steer_stop.stop_requested() && !ctx.stop.stop_requested();
-    std::ostringstream ss;
-    nlohmann::json agents_arr = nlohmann::json::array();
-    bool any_running = false;
-    bool all_running = !res.value().empty();
-    for (const auto& a : res.value()) {
-      if (a.running) any_running = true;
-      else all_running = false;
-      const std::string label = a.full_path.empty() ? a.agent_id : a.full_path;
-      ss << "### " << label << " (" << a.role << ") — "
-         << (a.running ? "still running" : (a.failed ? "failed" : "completed")) << "\n";
-      if (a.failed) ss << "Error: " << a.last_error << "\n\n";
-      else if (!a.running) ss << a.last_reply << "\n\n";
-      if (ctx.for_program) {
-        nlohmann::json row = {
-            {"name", label},
-            {"status", a.running ? "running" : (a.failed ? "failed" : "completed")},
-        };
-        if (a.failed) row["error"] = a.last_error;
-        else if (!a.running) row["output"] = a.last_reply;
-        agents_arr.push_back(std::move(row));
+    // 上游以 rootCallId 去重：同一外层 PTC 调用内已报告过的挂起输入不再结束后续等待
+    const std::string root_key = (ctx.parent.has_value() && !ctx.parent->token.empty())
+                                     ? ctx.parent->token
+                                     : (ctx.call_id.empty() ? std::string("call") : ctx.call_id);
+    auto fresh_pending = [&]() {
+      std::vector<std::string> fresh;
+      const auto pending = loop->pendingNextStepMessageIds();
+      std::scoped_lock lk(report_mu_);
+      auto& rec = reported_[ctx.session_id];
+      if (rec.root_key != root_key) {
+        rec.root_key = root_key;
+        rec.ids.clear();
       }
+      for (const auto& id : pending) {
+        if (!rec.ids.contains(id)) fresh.push_back(id);
+      }
+      if (!fresh.empty()) {
+        for (const auto& id : pending) rec.ids.insert(id);
+      }
+      return fresh;
+    };
+    auto finish = [&](bool timed_out) {
+      agent::ToolResult tr{timed_out ? "{\"timedOut\":true}" : "{\"timedOut\":false}", false};
+      if (ctx.for_program) tr.program_value = nlohmann::json{{"timedOut", timed_out}};
+      return tr;
+    };
+
+    if (!fresh_pending().empty()) return finish(false);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    // 回调可能被 AgentLoop 复制后在退订之后才执行；等待状态必须用 shared_ptr，不能捕获栈引用。
+    struct WaitState {
+      std::mutex mu;
+      std::condition_variable cv;
+      uint64_t version = 0;
+    };
+    auto wait_state = std::make_shared<WaitState>();
+    auto nudge = [wait_state]() {
+      {
+        std::scoped_lock lk(wait_state->mu);
+        ++wait_state->version;
+      }
+      wait_state->cv.notify_all();
+    };
+    const uint64_t sub_id = loop->subscribeInboxSignal(nudge);
+    struct UnsubscribeGuard {
+      std::shared_ptr<agent::AgentLoop> loop;
+      uint64_t id = 0;
+      ~UnsubscribeGuard() {
+        if (loop) loop->unsubscribeInboxSignal(id);
+      }
+    } unsub_guard{loop, sub_id};
+    std::stop_callback cancel_cb(ctx.stop, nudge);
+    while (true) {
+      if (ctx.stop.stop_requested()) return {"wait_agent cancelled", true};
+      if (!fresh_pending().empty()) return finish(false);
+      if (std::chrono::steady_clock::now() >= deadline) return finish(true);
+      std::unique_lock lk(wait_state->mu);
+      const uint64_t seen = wait_state->version;
+      // 持锁复查，避免入队通知恰在检查与进入等待之间丢失
+      if (!fresh_pending().empty()) return finish(false);
+      wait_state->cv.wait_until(lk, deadline, [&]() {
+        return wait_state->version != seen || ctx.stop.stop_requested();
+      });
     }
-    const bool still_waiting = wait_any ? all_running : any_running;
-    if (steered_early && still_waiting) {
-      ss << "(paused wait early due to user steering message)\n";
-    }
-    agent::ToolResult tr{ss.str(), false};
-    if (ctx.for_program) {
-      tr.program_value = nlohmann::json{
-          {"timedOut", steered_early ? false : still_waiting},
-          {"agents", std::move(agents_arr)},
-      };
-    }
-    return tr;
   }
 
 private:
-  std::shared_ptr<agent::AsyncAgentRegistry> reg_;
-  std::shared_ptr<SubagentLiveState> state_;
+  struct Reported {
+    std::string root_key;
+    std::unordered_set<std::string> ids;
+  };
+  std::weak_ptr<agent::SessionManager> smgr_;
+  mutable std::mutex report_mu_;
+  mutable std::unordered_map<std::string, Reported> reported_;
 };
 
 class SendAgentMessageTool final : public agent::ITool {
@@ -735,15 +851,13 @@ public:
   llm::ToolSchema schema() const override {
     return {
         "send_message",
-        "Send a follow-up instruction or report to an existing subagent (or 'lead') within the current session tree.",
+        "Send a message to an agent. A working agent receives it at its next step; an idle agent starts a new turn with it. Returns delivery confirmation.",
         {{"type", "object"},
          {"properties", {
-             {"agent", {{"type", "string"}, {"description", "Target subagent name, agent_id, or 'lead'."}}},
-             {"agent_id", {{"type", "string"}, {"description", "Alias for target subagent name or agent_id."}}},
-             {"message", {{"type", "string"}}},
-             {"run_in_background", {{"type", "boolean"}, {"description", "Continue asynchronously without blocking."}}},
+             {"agent", {{"type", "string"}, {"description", "The name of another agent in your subagent tree, as shown by list_agents."}}},
+             {"message", {{"type", "string"}, {"description", "The message to deliver to the agent."}}},
          }},
-         {"required", nlohmann::json::array({"message"})}},
+         {"required", nlohmann::json::array({"agent", "message"})}},
     };
   }
   nlohmann::json outputSchema() const override {
@@ -751,66 +865,73 @@ public:
         {"type", "object"},
         {"additionalProperties", false},
         {"properties", {
-            {"delivered", {{"type", "boolean"}}},
-            {"agent", {{"type", "string"}}},
-            {"reply", {{"type", "string"}}},
+            {"messageId", {{"type", "string"}}},
         }},
-        {"required", nlohmann::json::array({"delivered", "agent"})},
+        {"required", nlohmann::json::array({"messageId"})},
     };
   }
-  bool spawnsNestedTurn() const noexcept override { return true; }
-  int64_t defaultTimeoutMs() const noexcept override { return 600'000; }
-  bool isEnabled(const agent::ToolActivationContext& act) const noexcept override {
-    return act.delegation_depth <= std::max(0, state_ ? state_->maxDepth() : 1);
-  }
+  bool isEnabled(const agent::ToolActivationContext&) const noexcept override { return true; }
   agent::ToolResult execute(const nlohmann::json& args, const agent::ToolExecutionContext& ctx) override {
-    const std::string aid =
-        args.value("agent", args.value("agent_id", args.value("recipient", std::string{})));
+    const std::string aid = args.value("agent", std::string{});
     const std::string msg = args.value("message", std::string{});
-    if (aid.empty() || msg.empty()) return {"Both target 'agent' and 'message' must be non-empty", true};
+    if (aid.empty() || msg.empty()) return {"Both 'agent' and 'message' must be non-empty", true};
 
     auto smgr = smgr_.lock();
-    std::string root_id = smgr ? smgr->resolveRootSessionId(ctx.session_id) : std::string{};
+    if (!smgr || !reg_) return {"SessionManager unavailable", true};
+    auto sender = smgr->findLiveSession(ctx.session_id);
+    if (!sender) return {"SENDER_NOT_LIVE: send_message requires a live calling agent", true};
+    std::string root_id = smgr->resolveRootSessionId(ctx.session_id);
     if (root_id.empty()) root_id = ctx.session_id;
+    const std::string sender_name = reg_->memberNameOf(root_id, ctx.session_id);
+    const nlohmann::json source = {
+        {"kind", "agent-message"}, {"form", "relay"}, {"senderSessionId", ctx.session_id}};
+    const std::string text = "Agent " + sender_name + " sent a message: " + msg;
 
     if (aid == "lead") {
-      if (!smgr) return {"SessionManager unavailable", true};
       if (root_id == ctx.session_id) {
         return {"CANNOT_MESSAGE_SELF: Current session is already lead", true};
       }
       auto lead = smgr->findLiveSession(root_id);
       if (!lead) return {"LEAD_NOT_LIVE: Root lead session is not attached", true};
-      const std::string sender = reg_ ? reg_->memberNameOf(root_id, ctx.session_id) : ctx.session_id;
-      lead->enqueueMessage("[Message from `" + sender + "`]\n" + msg, agent::InboxTarget::Steering);
-      if (reg_) reg_->markSentToParent(ctx.session_id);
-      agent::ToolResult tr{"Delivered message to `lead`.", false};
-      if (ctx.for_program) tr.program_value = nlohmann::json{{"delivered", true}, {"agent", "lead"}};
-      return tr;
-    }
-
-    // 限定仅允许向同一根会话树内的子智能体发送消息
-    if (smgr) {
-      auto member = reg_->resolveMemberInTree(root_id, aid);
-      if (!member) return {member.error().code + ": " + member.error().message, true};
-      if (!member.value().first.empty() && member.value().first == ctx.session_id) {
-        return {"CANNOT_MESSAGE_SELF: Cannot send_message to current session", true};
+      std::string message_id;
+      if (lead->status() == agent::AgentStatus::Running) {
+        message_id = lead->enqueueMessageWithSource(text, source, agent::InboxTarget::Steering);
+      } else if (auto driver = smgr->wakeupDriver()) {
+        auto wr = driver->wakeSession(root_id, text, source, agent::InboxTarget::Steering);
+        if (!wr) return {wr.error().message, true};
+        message_id = wr.value().message_id;
+      } else {
+        message_id = lead->enqueueMessageWithSource(text, source, agent::InboxTarget::Steering);
       }
-    }
-
-    const bool bg = args.value("run_in_background", false);
-    auto parent = smgr ? smgr->findLiveSession(ctx.session_id) : nullptr;
-    auto res = reg_->sendMessage(aid, msg, bg, parent, ctx.stop, state_ ? state_->maxActive() : 8);
-    if (!res) return {res.error().message, true};
-    const std::string label = res.value().full_path.empty() ? aid : res.value().full_path;
-    if (bg || res.value().running) {
-      agent::ToolResult tr{"Queued message for `" + label + "` (running in background).", false};
-      if (ctx.for_program) tr.program_value = nlohmann::json{{"delivered", true}, {"agent", label}};
+      // 只有发给直接父代理才可能省略子代理的 closing text；顶层与 PTC 嵌套同样登记，
+      // 之后若还有任何顶层/PTC 嵌套工具调用由注册表按事件顺序撤销省略。
+      if (sender->sessionHeader().parent_session.has_value() &&
+          *sender->sessionHeader().parent_session == root_id) {
+        reg_->markSentToParent(ctx.session_id, ctx.call_id);
+      }
+      agent::ToolResult tr{"message delivered to agent lead (messageId: " + message_id + ")", false,
+                           nlohmann::json{{"messageId", message_id}, {"agent", "lead"}}};
+      if (ctx.for_program) tr.program_value = nlohmann::json{{"messageId", message_id}};
       return tr;
     }
-    agent::ToolResult tr{"[" + label + "]\n" + res.value().last_reply, false};
-    if (ctx.for_program) {
-      tr.program_value = nlohmann::json{{"delivered", true}, {"agent", label}, {"reply", res.value().last_reply}};
+
+    // 限定仅允许向同一根会话树内的子智能体发送消息；按名称解析后投递并立即返回 messageId
+    auto member = reg_->resolveMemberInTree(root_id, aid);
+    if (!member) return {member.error().code + ": " + member.error().message, true};
+    if (!member.value().first.empty() && member.value().first == ctx.session_id) {
+      return {"CANNOT_MESSAGE_SELF: Cannot send_message to current session", true};
     }
+    auto res = reg_->sendMessage(member.value().first, msg, sender, ctx.stop, state_ ? state_->maxActive() : 8);
+    if (!res) return {res.error().message, true};
+    const std::string message_id = res.value();
+    // 任何非根层的直接父代理（不只是根 lead）收到最后消息时，都应省略重复 closing text。
+    if (sender->sessionHeader().parent_session.has_value() &&
+        *sender->sessionHeader().parent_session == member.value().first) {
+      reg_->markSentToParent(ctx.session_id, ctx.call_id);
+    }
+    agent::ToolResult tr{"message delivered to agent " + aid + " (messageId: " + message_id + ")", false,
+                         nlohmann::json{{"messageId", message_id}, {"agent", aid}}};
+    if (ctx.for_program) tr.program_value = nlohmann::json{{"messageId", message_id}};
     return tr;
   }
 
@@ -829,10 +950,13 @@ public:
   llm::ToolSchema schema() const override {
     return {
         "interrupt_agent",
-        "Cancel a currently running background subagent in the current session tree.",
+        "Interrupt one running agent in the current session tree, such as a background subagent that is no longer needed. Stops only the target's current turn; it remains resumable with send_message. Descendant agents are not interrupted. Returns once cancellation is requested; does not wait for the target to stop.",
         {{"type", "object"},
-         {"properties", {{"agent", {{"type", "string"}}}, {"agent_id", {{"type", "string"}}}}},
-         {"required", nlohmann::json::array()}},
+         {"properties", {
+             {"agent", {{"type", "string"},
+                         {"description", "The name of the agent to interrupt, as shown by list_agents."}}},
+         }},
+         {"required", nlohmann::json::array({"agent"})}},
     };
   }
   nlohmann::json outputSchema() const override {
@@ -840,26 +964,28 @@ public:
         {"type", "object"},
         {"additionalProperties", false},
         {"properties", {
-            {"interrupted", {{"type", "boolean"}}},
-            {"agent", {{"type", "string"}}},
+            {"accepted", {{"type", "boolean"}}},
         }},
-        {"required", nlohmann::json::array({"interrupted", "agent"})},
+        {"required", nlohmann::json::array({"accepted"})},
     };
   }
   bool isMutating() const noexcept override { return true; }
-  bool isEnabled(const agent::ToolActivationContext& act) const noexcept override {
-    const int max_d = state_ ? state_->maxDepth() : 1;
-    return max_d > 0 && act.delegation_depth < max_d;
-  }
+  bool isEnabled(const agent::ToolActivationContext&) const noexcept override { return true; }
   agent::ToolResult execute(const nlohmann::json& args, const agent::ToolExecutionContext& ctx) override {
-    const std::string aid = args.value("agent", args.value("agent_id", std::string{}));
-    if (aid.empty()) return {"Missing target 'agent' or 'agent_id'", true};
-    if (aid == "lead") return {"CANNOT_INTERRUPT_LEAD: Root 'lead' agent cannot be interrupted via interrupt_agent", true};
+    const std::string aid = args.value("agent", std::string{});
+    if (aid.empty()) return {"Missing target 'agent'", true};
 
-    std::string target_slot_id = aid;
+    std::string target_slot_id;
     if (auto smgr = smgr_.lock(); smgr && !ctx.session_id.empty()) {
       std::string root_id = smgr->resolveRootSessionId(ctx.session_id);
       if (root_id.empty()) root_id = ctx.session_id;
+      if (aid == "lead") {
+        // 根代理不是任何子代理激活；子代理调用这项是已接受的无操作，与上游 manager.interrupt 对无激活目标一致
+        if (root_id == ctx.session_id) return {"CANNOT_INTERRUPT_SELF: Cannot interrupt current session", true};
+        agent::ToolResult tr{"interrupt requested for agent lead", false, nlohmann::json{{"accepted", true}}};
+        if (ctx.for_program) tr.program_value = nlohmann::json{{"accepted", true}};
+        return tr;
+      }
       const auto tree = reg_->listTreeForRoot(root_id);
       bool matched = false;
       for (const auto& m : tree) {
@@ -880,11 +1006,13 @@ public:
       }
     }
 
+    if (target_slot_id.empty()) target_slot_id = aid;
     auto res = reg_->interruptAgent(target_slot_id);
     if (!res) return {res.error().message, true};
-    agent::ToolResult tr{"Interrupted subagent `" + aid + "`.", false};
+    // 上游 interrupt 只请求取消并立即返回；不等待子代理退出、不 join worker
+    agent::ToolResult tr{"interrupt requested for agent " + aid, false, nlohmann::json{{"accepted", true}}};
     if (ctx.for_program) {
-      tr.program_value = nlohmann::json{{"interrupted", true}, {"agent", aid}};
+      tr.program_value = nlohmann::json{{"accepted", true}};
     }
     return tr;
   }
@@ -1353,7 +1481,7 @@ void mountMultiAgentAndGoalTools(PluginContext& ctx,
     ctx.registerTool(std::make_shared<SpawnOrForkSubagentTool>(smgr, out_async_reg, live_state, true));
   }
   ctx.registerTool(std::make_shared<ListAgentsTool>(smgr, out_async_reg, live_state));
-  ctx.registerTool(std::make_shared<WaitAgentTool>(out_async_reg, live_state));
+  ctx.registerTool(std::make_shared<WaitAgentTool>(smgr));
   ctx.registerTool(std::make_shared<SendAgentMessageTool>(smgr, out_async_reg, live_state));
   ctx.registerTool(std::make_shared<InterruptAgentTool>(smgr, out_async_reg, live_state));
 

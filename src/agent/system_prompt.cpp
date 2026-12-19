@@ -373,6 +373,10 @@ std::vector<PromptSectionSpec> collectActivePromptSections(const SystemPromptAss
       auto tool = input.tools->find(sc.name);
       if (!tool) continue;
       std::string g = trimView(tool->promptGuidance());
+      if (is_ptc) {
+        const std::string suffix = tool->ptcPromptGuidance();
+        if (!suffix.empty()) g = g.empty() ? suffix : g + "\n\n" + suffix;
+      }
       if (g.empty()) continue;
       const std::string sec_name = sectionNameForToolGuidance(sc.name);
       if (!seen_sec.insert(sec_name).second) continue;

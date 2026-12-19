@@ -1533,7 +1533,6 @@ void AppController::dispatchPromptTurn(std::string prompt,
       for (auto& r : self->sessions_) {
         if (r.id == sid) {
           r.running_bg = false;
-          r.running_subagents = 0;
           r.failed = turn_failed;
           r.modified_ms = nowEpochMs();
           self->bumpSidebarSearchRev();

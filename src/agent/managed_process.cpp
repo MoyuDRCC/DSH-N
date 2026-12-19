@@ -56,6 +56,22 @@ std::string RingStreamBuffer::readAll() const {
   return utf::normalizePipeBytesToUtf8(raw);
 }
 
+std::string RingStreamBuffer::readTail(size_t max_bytes) const {
+  std::string raw;
+  {
+    std::scoped_lock lk(mu_);
+    if (buf_.size() <= max_bytes) {
+      raw = buf_;
+    } else {
+      size_t start = buf_.size() - max_bytes;
+      // 跳过从多字节字符中间开始的字节，避免生成无效 UTF-8。
+      while (start < buf_.size() && (static_cast<unsigned char>(buf_[start]) & 0xC0u) == 0x80u) ++start;
+      raw = buf_.substr(start);
+    }
+  }
+  return utf::normalizePipeBytesToUtf8(raw);
+}
+
 uint64_t RingStreamBuffer::totalWritten() const noexcept {
   std::scoped_lock lk(mu_);
   return base_offset_ + buf_.size();

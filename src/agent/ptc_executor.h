@@ -5,6 +5,7 @@
 #include "agent/tool_batch.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace dsh::agent {
@@ -15,6 +16,8 @@ struct PtcExecutorConfig {
   int64_t default_timeout_ms = 120'000;
   int64_t max_timeout_ms = 600'000;
   size_t max_output_bytes = 65'536;
+  // 宿主额外注入的 PTC JS 门面引导脚本（名称、源码）：每个会话环境首次运行前安装一次，不拼入用户源码
+  std::vector<std::pair<std::string, std::string>> facade_bootstraps;
 };
 
 struct PtcMcpSdkSection {
@@ -44,7 +47,8 @@ public:
                                    const nlohmann::json& parsed_args,
                                    const BatchExecutionEnv& env,
                                    std::stop_token call_stop,
-                                   const PtcExecutorConfig& cfg = {});
+                                   const PtcExecutorConfig& cfg = {},
+                                   std::string_view caller_label = "run_code");
 };
 
 }  // namespace dsh::agent

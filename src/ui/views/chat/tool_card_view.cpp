@@ -31,6 +31,13 @@ inline void renderDottedLinkText(std::wstring_view text,
   renderToolDottedLinkText(text, font_size, line_h, color_tok, line_col, std::move(on_click), max_w);
 }
 
+// 原版 read/read_image/web/search 与文件改写行的展开态不展示入参 JSON，只保留 OUT 文本
+bool isOutputOnlyVariant(ToolVariant v) noexcept {
+  return v == ToolVariant::Read || v == ToolVariant::Write || v == ToolVariant::Edit ||
+         v == ToolVariant::Patch || v == ToolVariant::Search || v == ToolVariant::Web ||
+         v == ToolVariant::Image;
+}
+
 const wchar_t* detectRunCodeLanguage(std::wstring_view code) noexcept {
   if (code.find(L"def ") != std::wstring_view::npos || code.find(L"import ") != std::wstring_view::npos ||
       code.find(L"except ") != std::wstring_view::npos) {
@@ -157,6 +164,12 @@ bool renderExpandedToolBody(const std::shared_ptr<AppController>& ctrl,
       return;
     }
 
+    // 读取/改写/搜索/网页/图片行失败时与原版 ToolRow 一致：不显示 Diff 或入参 JSON，只展示错误 OUT
+    if (item.is_error && isOutputOnlyVariant(item.tool_variant) && !cache->out_w.empty()) {
+      renderIoCardBlock(ctrl, {}, cache->out_w, true, true, pal);
+      return;
+    }
+
     // 待办清单更新卡片（委托结构化 Todo Diff 块）
     if (item.tool_variant == ToolVariant::Todo && !item.tool_todos.empty()) {
       renderTodoDiffBlock(ctrl, item, pal);
@@ -173,59 +186,79 @@ bool renderExpandedToolBody(const std::shared_ptr<AppController>& ctrl,
       return;
     }
 
-    // 图片读取内联预览（使用 previewList 灯箱模态，出错时不回退读取本地旧文件，并附带 imageMeta 说明行）
-    if (item.tool_variant == ToolVariant::Image) {
-      std::wstring img_path = ctrl->resolveAttachmentImagePath(item.image_attachment_id);
-      if (img_path.empty() && !item.is_error && !item.tool_file_path.empty() && !ctrl->isActiveWorkspaceRemote()) {
-        std::filesystem::path wp(ctrl->activeWorkspacePath());
-        std::filesystem::path cand = wp / std::filesystem::path(item.tool_file_path);
-        std::error_code ec;
-        if (std::filesystem::exists(cand, ec)) img_path = cand.wstring();
+    // 图片读取卡：严格使用结果图片块的持久附件与事实，仅在非错误且引用完整时渲染
+    if (item.tool_variant == ToolVariant::Image && !item.is_error) {
+      ToolImageRef ref = item.tool_image;
+      if (ref.attachment_id.empty()) ref.attachment_id = item.image_attachment_id;
+      if (ref.path.empty() && !item.tool_file_path.empty()) ref.path = utf::wideToUtf8(item.tool_file_path);
+      if (item.hasToolMeta() && (!ref.hasDimensions() || ref.bytes <= 0)) {
+        const nlohmann::json mj = item.parseToolMeta();
+        if (ref.bytes <= 0 && mj.contains("bytes") && mj["bytes"].is_number_integer()) ref.bytes = mj["bytes"].get<int64_t>();
+        if (!ref.hasDimensions()) {
+          ref.width = (mj.contains("width") && mj["width"].is_number_integer()) ? mj["width"].get<int>() : 0;
+          ref.height = (mj.contains("height") && mj["height"].is_number_integer()) ? mj["height"].get<int>() : 0;
+        }
+        if (ref.original_width <= 0 && mj.contains("originalWidth") && mj["originalWidth"].is_number_integer())
+          ref.original_width = mj["originalWidth"].get<int>();
+        if (ref.original_height <= 0 && mj.contains("originalHeight") && mj["originalHeight"].is_number_integer())
+          ref.original_height = mj["originalHeight"].get<int>();
       }
-      if (!img_path.empty()) {
-        std::vector<std::wstring> urls = {img_path};
-        if (img_preview_urls.peek() != urls) img_preview_urls.mutate() = urls;
-        el::ui::Column(el::Mod().fillMaxWidth().gapSize(4.f), [&]() {
-          el::ui::ImageProps ip;
-          ip.src = img_path;
-          ip.fit = el::ui::ImageFit::Contain;
-          ip.previewList = &img_preview_urls.peek();
-          ip.initialIndex = 0;
-          ip.hideOnClickModal = true;
-          el::ui::Image(ip, el::Mod().maxSize(480.f, 280.f).radius(12.f).border(pal.border_l1, 1.f)
-                                .cursorShape(el::CursorShape::Hand));
-          std::wstring meta_caption = item.tool_file_path;
-          if (item.hasToolMeta()) {
-            const nlohmann::json mj = item.parseToolMeta();
-            const int w = (mj.contains("width") && mj["width"].is_number()) ? mj["width"].get<int>() : 0;
-            const int h = (mj.contains("height") && mj["height"].is_number()) ? mj["height"].get<int>() : 0;
-            if (w > 0 && h > 0) {
-              if (!meta_caption.empty()) meta_caption += L" · ";
-              meta_caption += std::to_wstring(w) + L"×" + std::to_wstring(h);
-            }
-          }
-          if (!meta_caption.empty()) {
+      if (ref.isValid()) {
+        std::wstring img_path = ctrl->resolveAttachmentImagePath(ref.attachment_id);
+        if (img_path.empty() && !ctrl->isActiveWorkspaceRemote()) {
+          std::filesystem::path wp(ctrl->activeWorkspacePath());
+          std::filesystem::path cand = wp / std::filesystem::path(utf::utf8ToWide(ref.path));
+          std::error_code ec;
+          if (std::filesystem::exists(cand, ec)) img_path = cand.wstring();
+        }
+        if (!img_path.empty()) {
+          std::vector<std::wstring> urls = {img_path};
+          if (img_preview_urls.peek() != urls) img_preview_urls.mutate() = urls;
+          el::ui::Column(el::Mod().fillMaxWidth().gapSize(4.f), [&]() {
+            el::ui::ImageProps ip;
+            ip.src = img_path;
+            ip.fit = el::ui::ImageFit::Contain;
+            ip.previewList = &img_preview_urls.peek();
+            ip.initialIndex = 0;
+            ip.hideOnClickModal = true;
+            el::ui::Image(ip, el::Mod().maxSize(480.f, 280.f).radius(12.f).border(pal.border_l1, 1.f)
+                                  .cursorShape(el::CursorShape::Hand));
             el::FontSpec mf = el::Tok::font(el::Tk::kFontMono);
             mf.size = 11.f;
-            el::ui::TextProps mp{meta_caption, el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
-            mp.fontSpec = &mf;
-            mp.maxLines = 1;
-            mp.ellipsis = true;
-            el::ui::Text(mp);
-          }
-        });
-        return;
+            el::ui::TextProps path_props{utf::utf8ToWide(ref.path), el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
+            path_props.fontSpec = &mf;
+            path_props.wrap = true;
+            el::ui::Text(path_props);
+            std::wstring size_line = std::to_wstring(ref.width) + L"x" + std::to_wstring(ref.height) + L"px，" +
+                                      std::to_wstring(ref.bytes) + L" 字节";
+            if (ref.original_width > 0 && ref.original_height > 0) {
+              size_line = std::to_wstring(ref.width) + L"x" + std::to_wstring(ref.height) + L"px（由 " +
+                          std::to_wstring(ref.original_width) + L"x" + std::to_wstring(ref.original_height) +
+                          L"px 缩小），" + std::to_wstring(ref.bytes) + L" 字节";
+            }
+            el::ui::TextProps size_props{size_line, el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
+            size_props.fontSpec = &mf;
+            el::ui::Text(size_props);
+            if (!ref.extra_text.empty()) {
+              el::ui::TextProps extra_props{ref.extra_text, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+              extra_props.wrap = true;
+              el::ui::Text(extra_props);
+            }
+          });
+          return;
+        }
       }
     }
 
-    // 代码编辑 / 写入 / 补丁：按实际改动行数自适应高度（默认上限 16 行，超出提供一键展开）
-    if (!cache->before_w.empty() || !cache->after_w.empty()) {
+    // 代码编辑 / 写入 / 补丁：仅成功态展示 Diff（原版 diffCardModel 对失败调用返回 null）
+    if (!item.is_error && (!cache->before_w.empty() || !cache->after_w.empty())) {
       const size_t approx_lines =
           std::max<size_t>(4, static_cast<size_t>(item.diff_added + item.diff_removed) + 6u);
-      const bool needs_expand = (approx_lines > 16u);
+      // 对齐原版 CHAT_DIFF_MAX_LINES=9：超过 9 行即折叠中段并提供展开
+      const bool needs_expand = (approx_lines > 9u);
       const float diff_h = full_diff.get()
                                ? std::clamp(static_cast<float>(approx_lines) * 20.f + 56.f, 200.f, 640.f)
-                               : std::clamp(static_cast<float>(std::min<size_t>(approx_lines, 16u)) * 20.f + 52.f, 120.f, 360.f);
+                               : std::clamp(static_cast<float>(std::min<size_t>(approx_lines, 9u)) * 20.f + 52.f, 120.f, 360.f);
       el::ui::CodeDiffProps diff;
       diff.leftText = cache->before_w;
       diff.rightText = cache->after_w;
@@ -257,10 +290,6 @@ bool renderExpandedToolBody(const std::shared_ptr<AppController>& ctrl,
               tp.fontSpec = &tf;
               el::ui::Text(tp);
             });
-      }
-      // 对齐原版 ToolRow.tsx:354-361：Diff 失败时复用统一 .ioCard 展示红字 OUT，不再使用红底警告框
-      if (item.is_error && !cache->out_w.empty()) {
-        renderIoCardBlock(ctrl, {}, cache->out_w, true, true, pal);
       }
       return;
     }
@@ -297,6 +326,11 @@ bool renderExpandedToolBody(const std::shared_ptr<AppController>& ctrl,
       return;
     }
 
+    if (isOutputOnlyVariant(item.tool_variant)) {
+      renderIoCardBlock(ctrl, {}, cache->out_w, item.is_error, item.tool_done && !item.interrupted, pal);
+      return;
+    }
+
     // 通用 / MCP / 子代理统一 IN / OUT 分栏卡片（KV 详情卡内置右上角 Inspect；已中断未完成卡片不展示假「无输出」）
     if (!cache->args_w.empty() || !cache->out_w.empty() || (item.tool_done && !item.interrupted)) {
       inline_inspect = renderSplitIoToolBlock(ctrl, item, cache->args_w, cache->out_w, pal,
@@ -328,10 +362,10 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
                           item.tool_file_path.empty() && item.sub_calls.empty());
   const bool has_body = as_program_source
                             ? (!item.tool_args_utf8.empty() || !item.tool_output_utf8.empty())
-                            : (!item.tool_args_utf8.empty() || !item.tool_output_utf8.empty() ||
+                            : ((!item.tool_args_utf8.empty() && item.tool_variant != ToolVariant::Image) || !item.tool_output_utf8.empty() ||
                                !item.diff_before_utf8.empty() || !item.diff_after_utf8.empty() ||
                                !item.patch_files.empty() || !item.tool_todos.empty() ||
-                               !item.questions.empty() || item.tool_variant == ToolVariant::Image ||
+                               !item.questions.empty() || item.hasImageCard() ||
                                item.tool_variant == ToolVariant::Bash ||
                                item.hasToolMeta() || (item.tool_done && !item.interrupted));
   const bool expandable = !preparing && (has_body || has_inspect);
@@ -454,7 +488,7 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
 
                   // 独立弹性内容槽：仅摘要/路径可收缩省略，固定宽度的 Suffix / Diff 统计与 ExitCode 紧随其后且永不被挤压
                   el::ui::Row(
-                      el::Mod().growWeight(1.f).fixedHeight(row_lh).gapSize(6.f).alignItems(el::Align::Center).clipContent(),
+                      el::Mod().growWeight(1.f).fixedHeight(row_lh).gapSize(4.f).alignItems(el::Align::Center).clipContent(),
                       [&]() {
                         if (item.interrupted && !has_nonzero_exit) {
                           el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
@@ -482,8 +516,7 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
                           el::ui::Text(sp, el::Mod().growWeight(1.f));
                         } else if (!item.patch_files.empty() && !settled_with_cue) {
                           el::ui::Row(el::Mod().alignItems(el::Align::Center).clipContent(), [&]() {
-                            const size_t inline_cap = std::min<size_t>(item.patch_files.size(), 3);
-                            for (size_t pi = 0; pi < inline_cap; ++pi) {
+                            for (size_t pi = 0; pi < item.patch_files.size(); ++pi) {
                               if (pi > 0) {
                                 el::FontSpec cmf = el::Tok::font(el::Tk::kFontBase);
                                 cmf.size = secondary_fs;
@@ -494,23 +527,32 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
                                 el::ui::Text(cmp);
                               }
                               const auto& pf = item.patch_files[pi];
-                              const std::wstring base = std::filesystem::path(pf.path).filename().wstring();
-                              renderPathContextMenu(
-                                  0x7066637478ULL ^ (item.stable_id * 31ULL + pi),
-                                  ctrl, pf.path, false, [&]() {
-                                    renderDottedLinkText(base.empty() ? pf.path : base, secondary_fs, row_lh, title_tok, fg,
-                                                         [ctrl, fp = pf.path]() { ctrl->openWorkspaceFileInDock(fp); }, 160.f);
-                                  });
-                            }
-                            if (item.patch_files.size() > inline_cap) {
-                              el::FontSpec mf = el::Tok::font(el::Tk::kFontBase);
-                              mf.size = secondary_fs;
-                              mf.lineHeight = row_lh;
-                              const std::wstring more_s = L", +" + std::to_wstring(item.patch_files.size() - inline_cap);
-                              el::ui::TextProps mp{more_s, el::Tk::kFontBase, title_tok};
-                              mp.fontSpec = &mf;
-                              mp.wrap = false;
-                              el::ui::Text(mp);
+                              if (!pf.moved_from.empty()) {
+                                el::FontSpec mf = el::Tok::font(el::Tk::kFontBase);
+                                mf.size = secondary_fs;
+                                mf.lineHeight = row_lh;
+                                const std::wstring mv = pf.moved_from + L" → ";
+                                el::ui::TextProps mp{mv, el::Tk::kFontBase, title_tok};
+                                mp.fontSpec = &mf;
+                                mp.wrap = false;
+                                el::ui::Text(mp);
+                              }
+                              if (pf.op == 'D') {
+                                el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
+                                df.size = secondary_fs;
+                                df.lineHeight = row_lh;
+                                el::ui::TextProps dp{pf.path, el::Tk::kFontBase, title_tok};
+                                dp.fontSpec = &df;
+                                dp.wrap = false;
+                                el::ui::Text(dp);
+                              } else {
+                                renderPathContextMenu(
+                                    0x7066637478ULL ^ (item.stable_id * 31ULL + pi),
+                                    ctrl, pf.path, false, [&]() {
+                                      renderDottedLinkText(pf.path, secondary_fs, row_lh, title_tok, fg,
+                                                           [ctrl, fp = pf.path]() { ctrl->openWorkspaceFileInDock(fp); });
+                                    });
+                              }
                             }
                           });
                         } else if (!item.tool_file_path.empty() && !settled_with_cue) {
@@ -562,11 +604,12 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
                         }
 
                         if (!item.is_error && !item.interrupted && !item.tool_summary_suffix.empty()) {
-                          el::FontSpec sff = el::Tok::font(el::Tk::kFontMono);
-                          sff.size = std::max(10.5f, secondary_fs - 1.5f);
+                          el::FontSpec sff = el::Tok::font(el::Tk::kFontBase);
+                          sff.size = secondary_fs;
+                          sff.weight = 400;
                           sff.lineHeight = row_lh;
                           const float sw = std::ceil(el::measureText(item.tool_summary_suffix, sff, 1000.f, false).w) + 2.f;
-                          el::ui::TextProps sfp{item.tool_summary_suffix, el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
+                          el::ui::TextProps sfp{item.tool_summary_suffix, el::Tk::kFontBase, title_tok};
                           sfp.fontSpec = &sff;
                           sfp.wrap = false;
                           el::ui::Text(sfp, el::Mod().fixedWidth(sw));
@@ -575,7 +618,7 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
                         if (!item.is_error && !item.interrupted) {
                           renderDiffStatBadges(item.diff_added, item.diff_removed,
                                                std::max(9.f, secondary_fs - 2.f), hot || is_open,
-                                               true, 400, 4.f);
+                                               true, 400, 10.f);
                         }
 
                         if (item.run_in_background) {
@@ -654,7 +697,10 @@ void renderProgramCallItem(const std::shared_ptr<AppController>& ctrl,
       ChatPresentationPolicy::forMode(ctrl->config().step_display_mode).program_calls_open;
   const bool running = !item.tool_done && !item.interrupted && ctrl->isAgentRunning();
 
-  const std::wstring& description = !item.tool_description.empty() ? item.tool_description : item.tool_summary;
+  const bool denied =
+      item.is_error && item.tool_error_summary.find(L"AutoReviewDeniedError") != std::wstring::npos;
+  const std::wstring description =
+      denied ? std::wstring{} : (!item.tool_description.empty() ? item.tool_description : item.tool_summary);
 
   const size_t sub_count = item.sub_calls.size();
   const auto shared_act = sharedSubCallActivity(item.sub_calls);
@@ -677,7 +723,7 @@ void renderProgramCallItem(const std::shared_ptr<AppController>& ctrl,
   }
 
   const std::wstring_view state_detail =
-      item.is_error ? ctrl->tr(L"失败", L"Failed")
+      item.is_error ? (denied ? ctrl->tr(L"自动审核已拦截", L"Denied by auto-review") : ctrl->tr(L"失败", L"Failed"))
                     : (item.interrupted ? ctrl->tr(L"已停止", L"Stopped") : std::wstring_view{});
   const el::TokenId state_tok = item.is_error ? el::Tk::kColorDanger : warnLabelToken();
 
@@ -739,13 +785,13 @@ void renderProgramCallItem(const std::shared_ptr<AppController>& ctrl,
 
               if (sub_count > 1) {
                 const std::wstring cnt_s = L"×" + std::to_wstring(sub_count);
-                el::FontSpec cf = el::Tok::font(el::Tk::kFontMono);
+                el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
                 cf.size = secondary_fs;
                 cf.weight = 400;
                 cf.lineHeight = row_lh;
                 const float cnt_w = std::ceil(el::measureText(cnt_s, cf, 1000.f, false).w) + 1.f;
                 el::ui::Box(el::Mod().fixedWidth(cnt_w + 5.f).padding(5.f, 0.f, 0.f, 0.f).alignItems(el::Align::Center), [&]() {
-                  el::ui::TextProps cp{cnt_s, el::Tk::kFontMono, captionLabelToken()};
+                  el::ui::TextProps cp{cnt_s, el::Tk::kFontBase, captionLabelToken()};
                   cp.fontSpec = &cf;
                   cp.wrap = false;
                   el::ui::Text(cp);

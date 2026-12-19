@@ -121,7 +121,10 @@ if (DSH_BUILD_DESKTOP)
     desktop/cua/cua_consent.cpp
     desktop/cua/cua_consent_store.cpp
     desktop/cua/cua_ptc_bridge.cpp
+    desktop/cua/cua_protocol.cpp
+    desktop/cua/cua_program_host.cpp
     desktop/cua/cua_skill.cpp
+  desktop/cua/cua_guidance.cpp
     desktop/cua/cua_window_watch.cpp
     desktop/cua/cua_border_overlay.cpp
     desktop/cua/cua_virtual_pointer.cpp
@@ -129,8 +132,6 @@ if (DSH_BUILD_DESKTOP)
     desktop/cua/cua_yield_guard.cpp
     desktop/cua/cua_local_backend.cpp
     desktop/cua/cua_local_preview.cpp
-    desktop/cua/cua_rpc_channel.cpp
-    desktop/cua/cua_remote_backend.cpp
     desktop/cua/cua_runtime_hub.cpp
     desktop/audio/deepseek_audio_client.cpp
     desktop/audio/pcm_audio_player.cpp

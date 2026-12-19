@@ -631,7 +631,8 @@ void CuaCaptureEngine::releaseAll() {
 Result<CuaCapturedImage> CuaCaptureEngine::captureWindow(const CuaWindowInfo& win,
                                                          const std::filesystem::path& dsh_home,
                                                          int64_t timeout_ms,
-                                                         std::stop_token stop) {
+                                                         std::stop_token stop,
+                                                         const CuaScreenshotTargetConfig* screenshot_target) {
 #ifdef _WIN32
   if (auto desk = requireInteractiveDesktop(); !desk) return desk.error();
   HWND hwnd = reinterpret_cast<HWND>(win.hwnd_val);
@@ -690,7 +691,18 @@ Result<CuaCapturedImage> CuaCaptureEngine::captureWindow(const CuaWindowInfo& wi
   // 按模型视觉预算立即归一化，保证回传给模型的最终像素宽高与坐标映射帧 1:1 对齐
   const std::string raw_hash = crypto::sha256Hex(
       std::string_view(reinterpret_cast<const char*>(raw_png.data()), raw_png.size()));
-  auto norm = llm::normalizeDeepSeekRequestImage(raw_hash, raw_png, dsh_home);
+  auto norm = [&]() -> Result<llm::NormalizedImageVariant> {
+    if (!screenshot_target) return llm::normalizeDeepSeekRequestImage(raw_hash, raw_png, dsh_home);
+    // 显式 screenshotTarget：按目标长边与编码后字节上限归一化，缓存命名空间区分不同策略
+    llm::ImageNormalizePolicy policy;
+    policy.cache_namespace = "cua-" + std::to_string(screenshot_target->long_edge) + "-" +
+                             std::to_string(screenshot_target->max_bytes);
+    policy.max_grid_tokens = 0;
+    policy.max_width = screenshot_target->long_edge;
+    policy.max_height = screenshot_target->long_edge;
+    policy.max_bytes = screenshot_target->max_bytes;
+    return llm::normalizeRequestImage(raw_hash, raw_png, policy, dsh_home);
+  }();
   if (!norm) return norm.error();
 
   CuaCapturedImage out;

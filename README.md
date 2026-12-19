@@ -6,7 +6,7 @@
 
 **基于现代 C++20 与自研 GPU 桌面引擎打造的高性能 DeepSeek Harness 原生桌面端 & 无头 CLI**
 
-零 Electron · 零 Node.js 运行时 · `160 ms` 冷启动 · `57 MB` 私有内存 · `10.9 MB` 安装包 · 与原版 DSH `0.3.0-rc.3` 共享 `$DSH_HOME` 数据生态
+零 Electron · 零 Node.js 运行时 · `160 ms` 冷启动 · `57 MB` 私有内存 · `11.7 MB` 安装包 · 与原版 DSH `0.3.0-rc.3` 共享 `$DSH_HOME` 数据生态
 
 **中文** | [English](README.en.md)
 
@@ -38,13 +38,13 @@
 
 ### 核心特点
 
-- **⚡ 极致轻量与零空闲耗电**：完整 Windows x64 发行目录（含桌面端 + CLI + CUA 隔离代理）仅 **`41.86 MB`**、NSIS 图形安装程序仅 **`10.90 MB`**（对比原版安装目录 `1,120.1 MB` 缩减 **96.3%**）；冷启动首屏 **`160.6 ms`**，启动稳态私有内存 **`57.2 MB`**，纯空闲 CPU 消耗 **`0.00 ms`（0.0%）**。
+- **⚡ 极致轻量与零空闲耗电**：完整 Windows x64 发行目录（含桌面端 + CLI + 图标）仅 **`46.74 MB`**、NSIS 图形安装程序仅 **`11.73 MB`**（对比原版安装目录 `1,120.1 MB` 缩减 **95.8%**）；冷启动首屏 **`160.6 ms`**，启动稳态私有内存 **`57.2 MB`**，纯空闲 CPU 消耗 **`0.00 ms`（0.0%）**。
 - **🔄 与原版 DSH `$DSH_HOME` 无缝互通**：直接共用 `~/.dsh` 下的 Zstd 增量事件日志（`session.v4.jsonl.zstd`）、双层 `cordis.patch.yml`、加密凭据库 `.credentials.yaml`（30s 跨进程文件锁），支持聚焦轻量外部变更检测，与官方版可随时切换。
 - **🎨 自研声明式 GPU UI 引擎（[elcpp](https://github.com/MoyuDRCC/elcpp)）**：Windows 采用 Direct2D / DirectComposition，Linux 支持 Vulkan / Cairo；单 UI 节点仅 **`416 bytes`**，通过 `Scope` 局部重组隔离、多脏区局部重绘与 120Hz 物理动效，在 800+ 历史会话下保持毫秒级帧率。内置 `zh-CN` / `en` 零哈希查表译文，并通过 `$DSH_HOME/locales/<lang>.json` 与高频回退词库扩展至 8 语种（`zh/en/ja/de/es/fr/pt/ru`）。
 - **🧩 原生隔离插件系统（`.dshn`）**：以拓扑 C++ 插件管理器替代 Node/Cordis，支持 **QuickJS 沙盒脚本 / C++ Native 二进制 SDK / 外部命令** 三种插件运行时、声明式原生 UI 槽位与内置 `PluginUiGateway`（WebView2 DirectComposition 合成 + SSE 复用），插件崩溃不拖垮宿主。
 - **🔌 官方 7 大连接器与完整 MCP 生态**：内置飞书、企业微信、钉钉、腾讯会议、Notion、腾讯文档、Linear 7 大官方连接器（镜像竞速 + 21 组 SHA-256 校验 + 5 态账号管理），完整支持自定义 MCP（`stdio` / `Streamable HTTP` / `SSE`）、OAuth 2.1（RFC 9728 / 8414 / 9207 / 7591）、`on-demand` 按需工具加载与 **Codex / Claude Code / Kimi Code / ZCode** 4 来源一键导入（防 TOCTOU HMAC 验签）。
 - **🖥️ 原生 Computer Use 与内置浏览器人机协同**：
-  - **Computer Use（CUA）**：默认采用 **Level 4 后台窗口消息**（不抢占宿主机物理键鼠），按需经二次审批启用 **Level 1 系统键鼠**；具备 WGC 硬件截屏（P50 `~61 ms`）、UIA 增量 Diff、剪贴板无损保护、原生钴蓝流光边框与物理虚拟指针、悬浮画中画（PiP）及多窗口本机投屏、双击 Esc 急停 / 暂停 / 人工接管；Windows Sandbox 与远端代理通过 **双向 Nonce+HMAC + HKDF-SHA256 + Windows CNG AES-256-GCM** 加密通道互联，并在 PTC 中暴露 `globalThis.cua` 统一门面。
+- **Computer Use（CUA）**：仅在本机 Windows 执行，默认采用 **Level 4 后台窗口消息**（不抢占宿主机物理键鼠），显式请求时经二次审批启用 **Level 1 系统键鼠**（`scroll` 使用系统指针且不单独申请审批）；具备 WGC 硬件截屏（P50 `~61 ms`）、UIA 增量 Diff、剪贴板无损保护、原生钴蓝流光边框与物理虚拟指针、悬浮画中画（PiP）及多窗口本机投屏、双击 Esc 急停 / 暂停，并在 PTC 中暴露 `globalThis.cua` 统一门面。
   - **内置浏览器（`browser-use`）**：免 Node.js 原生 **Edge WebView2 + CDP** 右侧浏览器（支持离屏保活、语义快照与多端设备视口仿真），与 CUA 共用物理与色彩视觉内核（钴蓝/暖琥珀边框、物理虚拟指针、点击涟漪、元素高亮与雷达扫描，零截屏污染、零 DOM 侵入），内置每会话**暂停 / 人工接管 / 急停**闭环、侧栏折叠迷你状态胶囊，以及聊天流紧凑动作行与截图点击准星回显。
 - **🧠 全功能 Agent 工程工作台**：覆盖多协议 LLM 路由（DeepSeek Messages / OpenAI Completions & Responses / Anthropic / Gemini）、三泳道轨迹分析器、Win32 ConPTY 常驻终端、QuickJS PTC 编排运行时、多层级子智能体与 Agent Team DAG、定时任务、Git Worktree、SSH 远程工作区、语音输入与语音朗读（Read Aloud）。
 
@@ -53,16 +53,16 @@
 <a id="benchmarks"></a>
 ## 📊 性能与体积实测
 
-> 测试环境：Windows 11 x64（Release `/O2` 构建），基于本机 `dist/DSH-N-win64-0.3.0-rc.1`、原版 DeepSeek Harness 安装目录、真实 `~/.dsh/sessions` 813 会话数据集、`dsh_desktop --budget` 与 `dsh_perf_bench` 实测。
+> 测试环境：Windows 11 x64（Release `/O2` 构建），基于本机 `dist/DSH-N-win64-0.3.0-rc.3`、原版 DeepSeek Harness 安装目录、真实 `~/.dsh/sessions` 813 会话数据集、`dsh_desktop --budget` 与 `dsh_perf_bench` 实测。
 
 ### 1. 同口径分发体积实测对比
 
 | 交付形态 | DSH-N（原生 C++20） | 原版 DSH（Electron / Node.js） | 对比 |
 | --- | --- | --- | --- |
-| 完整 Windows x64 发行目录 | **`41.86 MB`**（7 个文件，含桌面端 + CLI + CUA 代理 + 图标） | `1,120.1 MB`（本机安装目录实测） | **缩减 96.3%（~26.8×）** |
-| Windows 图形安装包（NSIS） | **`10.90 MB`**（`DSH-N-Setup-0.3.0-rc.1-win64.exe`） | — | 单文件轻量分发 |
-| 桌面端主程序 (`dsh_desktop.exe`) | **`29.91 MB`** | 含 Chromium + Node.js 运行时 | 无外部运行时依赖 |
-| 独立无头 CLI (`dsh_cli.exe`) | **`11.09 MB`** | 依赖 Node.js + `node_modules` | 零图形库依赖 |
+| 完整 Windows x64 发行目录 | **`46.74 MB`**（6 个文件，含桌面端 + CLI + 图标） | `1,120.1 MB`（本机安装目录实测） | **缩减 95.8%（~24.0×）** |
+| Windows 图形安装包（NSIS） | **`11.73 MB`**（`DSH-N-Setup-0.3.0-rc.3-win64.exe`） | — | 单文件轻量分发 |
+| 桌面端主程序 (`dsh_desktop.exe`) | **`34.36 MB`** | 含 Chromium + Node.js 运行时 | 无外部运行时依赖 |
+| 独立无头 CLI (`dsh_cli.exe`) | **`12.36 MB`** | 依赖 Node.js + `node_modules` | 零图形库依赖 |
 
 ### 2. DSH-N 运行时资源预算与 813 真实会话压测
 
@@ -264,7 +264,7 @@ DSH-N/
 │   └── app_desktop/    # 原生桌面端入口（dsh_desktop）
 ├── sdk/dsh_plugin_sdk/ # C++20 外部原生插件极简头文件 SDK（Stdio NDJSON JSON-RPC 2.0）
 ├── res/                # 品牌图标、7 大连接器矢量 SVG、2× 中英文预览图与内嵌 SKILL.md
-├── tests/              # 25 组模块化 CTest 自动化测试（base/compat/llm/agent/plugin/ui/perf）与性能基准
+├── tests/              # 24 组模块化 CTest 自动化测试（base/compat/llm/agent/plugin/ui/perf）与性能基准
 ├── docs/screenshots/   # 项目展示截图
 ├── cmake/              # CMake 构建选项与三方依赖装配
 └── tools/              # 资源同步脚本与 Windows NSIS/ZIP 打包脚本
@@ -293,7 +293,7 @@ cd DSH-N
 cmake --preset win-x64-release
 cmake --build --preset win-x64-release
 
-# 2) 运行全部 25 组 CTest 回归测试（含 CUA 授权/沙盒/PTC 桥接、cordis.patch.yml 与 MCP OAuth 2.1 状态机单测）
+# 2) 运行全部 24 组 CTest 回归测试（含 CUA 授权/PTC 桥接、cordis.patch.yml 与 MCP OAuth 2.1 状态机单测）
 ctest --preset win-x64-release
 
 # 3) 运行核心与 UI 热路径性能基准

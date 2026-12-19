@@ -365,8 +365,9 @@ bool renderSearchToolBlock(const std::shared_ptr<AppController>& ctrl,
 
   auto show_all = el::ui::UseState(false);
   const bool expanded_all = show_all.get();
-  constexpr size_t kHeadCap = 8;
-  constexpr size_t kTailCap = 8;
+  // 对齐原版 CHAT_SEARCH_MAX_LINES=8：折叠时头 4 + 尾 4
+  constexpr size_t kHeadCap = 4;
+  constexpr size_t kTailCap = 4;
   const size_t line_cap = kHeadCap + kTailCap;
 
   const float code_fs = static_cast<float>(ctrl->codeFontSizePx());

@@ -409,7 +409,7 @@ Result<BatchExecutionOutcome> executeToolBatch(
 
     uint64_t timer_ticket = 0;
     const int64_t timeout_ms = cs.effective_timeout_ms;
-    if (timeout_ms > 0) {
+    if (timeout_ms > 0 && !(cs.tool && cs.tool->managesOwnTimeout())) {
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
       timer_ticket = sharedToolDeadlineWatchdog().arm(deadline, [timeout_state]() {
         timeout_state->timed_out.store(true, std::memory_order_release);
@@ -434,6 +434,7 @@ Result<BatchExecutionOutcome> executeToolBatch(
       exec_ctx.world = env.resolve_world ? env.resolve_world() : nullptr;
       exec_ctx.attachments = env.attachments;
       exec_ctx.interaction = env.interaction;
+      exec_ctx.batch_env = const_cast<BatchExecutionEnv*>(&env);
       exec_ctx.emit_session_event = [&](std::string_view ev_type, nlohmann::json ev_data) {
         if (!canEmitCustomSessionEvent(ev_type)) return;
         compat::SessionEvent ev{std::string(ev_type), 0, nowMs(), std::move(ev_data)};
@@ -773,6 +774,7 @@ std::vector<ToolResult> executeGuardedSubCallWave(
 
   ToolActivationContext act_ctx;
   act_ctx.preset = env.preset;
+  act_ctx.caller_tool = std::string(caller_label);
   act_ctx.delegation_depth = env.session.delegation_depth;
   act_ctx.plan_mode = env.session.plan_mode;
   act_ctx.plan_entered = env.plan_entered;
@@ -934,6 +936,7 @@ std::vector<ToolResult> executeGuardedSubCallWave(
       };
       exec_ctx.attachments = env.attachments;
       exec_ctx.interaction = env.interaction;
+      exec_ctx.batch_env = const_cast<BatchExecutionEnv*>(&env);
       exec_ctx.emit_session_event = [&](std::string_view ev_type, nlohmann::json ev_data) {
         if (!canEmitCustomSessionEvent(ev_type)) return;
         emitLogEvent(std::string(ev_type), std::move(ev_data), false);
@@ -1012,9 +1015,18 @@ std::vector<ToolResult> executeGuardedSubCallWave(
 
       // 仅对已发出 tool/ptc-dispatch-start 的子调用写入 tool/ptc-dispatch，杜绝中止路径孤立事件
       if (sp.started) {
+        // 对齐原版 tools/ptc-dispatch-log：保留正文换行，超长结果按 spill 生成内联头尾预览与落盘地址
+        std::string log_output = tr.output;
+        if (env.attachments) {
+          size_t inline_imgs = 0;
+          for (const auto& blk : tr.extra_blocks) {
+            if (blk.type == llm::ContentBlock::Type::Image && !blk.image_offloaded) ++inline_imgs;
+          }
+          log_output = applySpillPolicy(tr.output, *env.attachments, env.context_gov, {}, inline_imgs);
+        }
         nlohmann::json content = nlohmann::json::array({{
             {"type", "text"},
-            {"text", utf::truncateUtf8Safe(tr.output, 4096, "\n...[truncated in ptc log]")},
+            {"text", std::move(log_output)},
         }});
         if (!tr.extra_blocks.empty()) {
           llm::Message extra_msg;

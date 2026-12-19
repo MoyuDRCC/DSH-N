@@ -30,18 +30,26 @@ Result<std::shared_ptr<ManagedProcess>> spawnSandboxedManagedProcess(
     agent::SandboxMode mode,
     std::stop_token stop = {});
 
+enum class JobLifecycle : uint8_t { Running, Stopping, Completed, Failed, Canceled };
+
 struct JobView {
   std::string job_id;
   std::string session_id;
   std::string command;
   std::string description;
   std::string cwd;
-  bool running = true;
-  bool killed = false;
+  JobLifecycle lifecycle = JobLifecycle::Running;
   int exit_code = 0;
   int64_t started_at_ms = 0;
   int64_t finished_at_ms = 0;
   std::string combined_output_preview;
+
+  bool isRunning() const noexcept {
+    return lifecycle == JobLifecycle::Running || lifecycle == JobLifecycle::Stopping;
+  }
+  bool isStopping() const noexcept { return lifecycle == JobLifecycle::Stopping; }
+  bool isSettled() const noexcept { return !isRunning(); }
+  bool wasCanceled() const noexcept { return lifecycle == JobLifecycle::Canceled; }
 };
 
 struct JobOutputChunk {
@@ -49,6 +57,7 @@ struct JobOutputChunk {
   std::string stdout_delta;
   std::string stderr_delta;
   bool timed_out_waiting = false;
+  bool truncated = false;  // 只读尾窗读取时，更早的输出已被截断
 };
 
 // 进程内异步任务（如后台 workflow）挂载到 BackgroundJobManager 的控制句柄
@@ -123,6 +132,14 @@ public:
   Result<JobView> killJob(std::string_view job_id,
                           std::string_view caller_session_id = {},
                           bool* out_was_running = nullptr);
+  // 请求停止并立即返回 Stopping；进程真正退出后由完成回调把状态收口为 Canceled/Failed。
+  Result<JobView> requestStopJob(std::string_view job_id,
+                                 std::string_view caller_session_id = {},
+                                 bool* out_was_running = nullptr);
+  // 只读尾窗：不推进 readOutput 游标、不触发 output_read_hook；更早输出用 truncated 表示。
+  Result<JobOutputChunk> peekOutputTail(std::string_view job_id,
+                                        size_t max_bytes,
+                                        std::string_view caller_session_id = {}) const;
   void killSessionJobs(std::string_view session_id);
   void shutdownAll();
 

@@ -884,7 +884,7 @@ extern "C" __declspec(dllexport) int __cdecl InstallerTakeFinishChoice(HWND wind
     return choice;
 }
 
-// 仅终止指定安装目录下的 dsh_desktop.exe 与 dsh_cua_agent.exe（规范化 8.3 短路径）。
+// 仅终止指定安装目录下的 dsh_desktop.exe 与旧版遗留 dsh_cua_agent.exe（规范化 8.3 短路径）。
 // 返回值：0=已全部清理无占用；1=存在无法终止的残留进程（如高权限运行或超时未退出）。
 extern "C" __declspec(dllexport) int __cdecl InstallerTerminateDirProcesses(LPCWSTR installDir) {
     const std::wstring dirPrefix = NormalizeLongDir(installDir);

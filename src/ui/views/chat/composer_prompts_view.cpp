@@ -837,13 +837,21 @@ void renderComposerSeat(const std::shared_ptr<AppController>& ctrl,
       el::ui::Key(0xD578u, [&]() {
       const auto& lin = ctrl->activeSubagentLineage();
       el::ui::Row(
-          el::Mod().fillMaxWidth().fixedHeight(48.f).background(pal.bg_surface).border(pal.border_card, 1.f)
-              .radius(16.f).padding(16.f, 0.f).gapSize(10.f).alignItems(el::Align::Center),
+          el::Mod().fillMaxWidth().background(pal.bg_surface).border(pal.border_card, 1.f)
+              .radius(16.f).padding(16.f, 8.f).gapSize(10.f).alignItems(el::Align::Center),
           [&]() {
             renderDshIcon(DshIcon::BotPreset, 16.f, pal.text_tertiary);
-            renderLabel(ctrl->tr(L"子代理委派历史为只读会话，请在主会话中继续指令交互。",
-                                 L"Subagent transcripts are read-only. Continue in the parent session."),
-                        13.f, el::Tk::kColorTextSecondary, 400, el::Tk::kFontBase, false, el::Mod().growWeight(1.f));
+            const bool one_shot = (lin.mode == "one-shot");
+            el::ui::Column(el::Mod().growWeight(1.f).gapSize(1.f), [&]() {
+              renderLabel(ctrl->tr(one_shot ? L"一次性子智能体记录" : L"此子智能体暂时只读",
+                                   one_shot ? L"One-shot subagent record" : L"This subagent is read-only for now"),
+                          13.f, el::Tk::kColorTextPrimary, 600, el::Tk::kFontBase, false);
+              renderLabel(ctrl->tr(one_shot ? L"一次性任务不支持后续消息，可在这里查看完整执行记录。"
+                                            : L"读取子会话后才能确定是否可继续。",
+                                   one_shot ? L"One-shot tasks do not accept follow-ups; review the full execution record here."
+                                            : L"Read the child session to determine whether it can be continued."),
+                          12.f, el::Tk::kColorTextSecondary, 400, el::Tk::kFontBase, false);
+            });
 
             if (!lin.parent_session_id.empty()) {
               el::ui::ButtonProps back_btn;

@@ -1,6 +1,8 @@
 #include "plugin/builtins/builtin_registrars.h"
 #include "plugin/builtins/cli_subagents_protocol.h"
 
+#include "agent/multi/async_agents.h"
+
 #include "base/thread_pool.h"
 #include "base/time_utils.h"
 #include "base/utf.h"
@@ -337,12 +339,13 @@ Result<std::string> buildClaudeInvocationCommand(const CliSubagentConfig& cfg,
       }
       // 经 UTF-8 临时文件 + PowerShell 管道喂入 stdin，彻底规避 '-' 开头被当选项及 Windows 32KB 命令行上限
       out_temp_prompt_file = writeTempPromptFile(prompt, dsh_home);
-      cmd += "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
-             "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n";
+      // 只读沙箱下 Windows PowerShell 处于 ConstrainedLanguage：避免 ::new 与 .NET 方法调用，用 cmdlet 读取 UTF-8 临时提示词。
+      cmd += "$OutputEncoding = [System.Text.Encoding]::UTF8\n"
+             "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}\n";
       if (out_temp_prompt_file.has_value()) {
         const std::string p_utf8 = utf::wideToUtf8(out_temp_prompt_file->wstring());
-        cmd += "[System.IO.File]::ReadAllText(" + psSingleQuote(p_utf8) +
-               ", [System.Text.UTF8Encoding]::new($false)) | & claude " + buildClaudeFlags(psSingleQuote);
+        cmd += "Get-Content -LiteralPath " + psSingleQuote(p_utf8) +
+               " -Raw -Encoding UTF8 | & claude " + buildClaudeFlags(psSingleQuote);
       } else {
         cmd += psSingleQuote(prompt) + " | & claude " + buildClaudeFlags(psSingleQuote);
       }
@@ -427,6 +430,106 @@ void emitJobRegisteredEvent(const agent::ToolExecutionContext& ctx,
   ctx.emit_session_event("job/registered", std::move(ev));
 }
 
+// 统一 external provider 的同步 runner：复用既有产品协议，把结果映射到上游 stopReason 词汇
+agent::ExternalSubagentRunResult runCliExternalSync(CliProductKind kind,
+                                                    const CliSubagentConfig& base_cfg,
+                                                    const std::shared_ptr<exec::WorldRegistry>& worlds,
+                                                    const agent::ExternalSubagentRunRequest& req,
+                                                    int64_t timeout_ms,
+                                                    std::stop_token stop) {
+  agent::ExternalSubagentRunResult out;
+  CliSubagentConfig cfg = base_cfg;
+  if (!req.model.empty()) cfg.model = req.model;
+  auto fail = [&out](std::string diagnostic) {
+    out.ok = false;
+    out.stop_reason = "error";
+    out.diagnostic = std::move(diagnostic);
+    return out;
+  };
+  if (!worlds) return fail("Execution world registry is unavailable.");
+  auto w = worlds->resolve(req.session_id, req.workspace_root);
+  if (!w) return fail("Execution world is unavailable.");
+  const std::string effective_cwd = req.workspace_root.empty() ? w->workspaceRoot() : req.workspace_root;
+  const size_t cap_bytes = exec::shellRuntimeLimits().max_output_bytes;
+
+  if (kind == CliProductKind::Codex) {
+    if (w->isRemote()) return fail("codex app-server stdio protocol requires a local execution world.");
+    const CodexAppServerResult res =
+        runCodexAppServer(cfg, req.prompt, effective_cwd, timeout_ms, stop);
+    out.output = utf8TailSafe(res.answer, cap_bytes);
+    out.meta = {{"product", "codex"}, {"stage", res.stage}, {"category", res.category}, {"cwd", effective_cwd}};
+    if (res.http_status.has_value()) out.meta["httpStatus"] = *res.http_status;
+    if (res.exit_code.has_value()) out.meta["exitCode"] = *res.exit_code;
+    if (res.signal.has_value()) out.meta["signal"] = *res.signal;
+    if (res.ok) {
+      out.ok = true;
+      out.stop_reason = res.stop_reason.empty() ? "completed"
+                                                : (res.stop_reason == "cancelled" ? "aborted" : res.stop_reason);
+    } else {
+      out.ok = false;
+      out.stop_reason = (res.cancelled || res.stop_reason == "cancelled" || stop.stop_requested())
+                            ? "aborted"
+                            : (res.stop_reason.empty() || res.stop_reason == "completed" ? "error" : res.stop_reason);
+      out.diagnostic = res.diagnostic;
+    }
+    return out;
+  }
+
+  std::optional<std::filesystem::path> temp_prompt_file;
+  struct TempFileGuard {
+    std::optional<std::filesystem::path> path;
+    explicit TempFileGuard(std::optional<std::filesystem::path> p) : path(std::move(p)) {}
+    TempFileGuard(const TempFileGuard&) = delete;
+    TempFileGuard& operator=(const TempFileGuard&) = delete;
+    ~TempFileGuard() {
+      if (path.has_value()) {
+        std::error_code ec;
+        std::filesystem::remove(*path, ec);
+      }
+    }
+  };
+  auto cmd_res = buildClaudeInvocationCommand(cfg, req.prompt, w->isRemote(), temp_prompt_file, req.dsh_home);
+  TempFileGuard cleanup(std::move(temp_prompt_file));
+  if (!cmd_res) return fail(cmd_res.error().message);
+
+  agent::ProcessRequest pr;
+  pr.command = std::move(cmd_res.value());
+  pr.cwd = effective_cwd;
+  pr.timeout_ms = timeout_ms;
+  pr.max_output_bytes = kClaudeStreamMaxOutputBytes;
+  auto spawned = w->spawnProcess(pr, stop);
+  if (!spawned) return fail(spawned.error().message);
+  auto proc = spawned.value();
+  const bool exited = proc->waitForExit(timeout_ms, stop);
+  if (!exited) {
+    proc->terminateTree();
+    (void)proc->waitForExit(cfg.dispose_grace_ms, {});
+    out.ok = false;
+    out.stop_reason = stop.stop_requested() ? "aborted" : "error";
+    out.diagnostic = stop.stop_requested()
+                         ? std::string("claude-code subagent cancelled.")
+                         : ("claude-code subagent timed out after " + std::to_string(timeout_ms) + " ms.");
+    return out;
+  }
+  const int code = proc->exitCode();
+  const std::string stdout_raw = proc->stdoutBuffer().readAll();
+  const std::string err_txt = utf8TailSafe(proc->stderrBuffer().readAll(), cap_bytes);
+  const ClaudeStreamParseResult parsed =
+      parseClaudeStreamJsonOutput(stdout_raw, err_txt, code, cfg.permission_mode);
+  out.meta = {{"product", "claude-code"}, {"stage", parsed.stage}, {"category", parsed.category},
+              {"cwd", effective_cwd}, {"exitCode", code}};
+  if (parsed.ok) {
+    out.ok = true;
+    out.output = utf8TailSafe(parsed.answer, cap_bytes);
+    out.stop_reason = "completed";
+  } else {
+    out.ok = false;
+    out.stop_reason = stop.stop_requested() ? "aborted" : "error";
+    out.diagnostic = parsed.diagnostic;
+  }
+  return out;
+}
+
 // 外部产品单任务委派工具（Codex app-server --stdio / Claude Code stream-json）
 class CliProductSubagentTool final : public agent::ITool {
 public:
@@ -458,6 +561,10 @@ public:
   }
 
   bool isConcurrencySafe(const nlohmann::json&) const noexcept override { return true; }
+  // 统一 subagent 运行时挂载时隐藏旧产品专用工具，避免模型同时看到两个重复入口；统一插件禁用时仍可回退使用
+  bool isEnabled(const agent::ToolActivationContext&) const noexcept override {
+    return !agent::AsyncAgentRegistry::unifiedRuntimeActive();
+  }
   int64_t defaultTimeoutMs() const noexcept override { return kDefaultSubagentTimeoutMs; }
 
   agent::ToolPresentation presentCall(const nlohmann::json& args, std::string_view) const override {
@@ -712,6 +819,28 @@ public:
     cfg_holder_ = std::make_shared<SharedCliSubagentConfig>(parseCliSubagentConfig(ctx.config(), kind_));
     auto coordinator = std::make_shared<CliSubagentTaskCoordinator>(ctx.threadPool());
     ctx.defer([coordinator]() { coordinator->shutdown(); });
+    auto worlds = ctx.worldRegistryPtr();
+    agent::ExternalSubagentProvider provider;
+    provider.id = (kind_ == CliProductKind::Codex) ? "codex" : "claude-code";
+    provider.display_name = (kind_ == CliProductKind::Codex) ? "Codex" : "Claude Code";
+    provider.continuable = false;
+    provider.description = (kind_ == CliProductKind::Codex)
+                               ? "Codex app-server one-shot external subagent"
+                               : "Claude Code CLI one-shot external subagent";
+    auto cfg = cfg_holder_;
+    const CliProductKind kind = kind_;
+    provider.run = [kind, cfg, worlds](const agent::ExternalSubagentRunRequest& req, std::stop_token stop) {
+      CliSubagentConfig current = cfg ? cfg->get() : CliSubagentConfig{};
+      if (!isValidCliPermissionMode(kind, current.permission_mode)) {
+        current.permission_mode = (kind == CliProductKind::Codex) ? "never" : "dontAsk";
+      }
+      return runCliExternalSync(kind, current, worlds, req, kDefaultSubagentTimeoutMs, stop);
+    };
+    const uint64_t provider_token = agent::ExternalSubagentProviderRegistry::instance().registerProvider(std::move(provider));
+    ctx.defer([id = (kind_ == CliProductKind::Codex) ? std::string("codex") : std::string("claude-code"),
+               provider_token]() {
+      agent::ExternalSubagentProviderRegistry::instance().unregisterProvider(id, provider_token);
+    });
     ctx.registerTool(std::make_shared<CliProductSubagentTool>(kind_, cfg_holder_, ctx.worldRegistryPtr(), coordinator));
     return Result<void>::success();
   }

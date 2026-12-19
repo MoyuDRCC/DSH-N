@@ -29,30 +29,65 @@ struct JsonUnitDocument;
 
 namespace dsh::plugin::cua {
 
+// 上游 standaloneRunCode 的默认执行参数（cua_run_code 独立 runtime）
+struct CuaStandaloneRunCodeConfig {
+  int64_t default_timeout_ms = 120'000;
+  int64_t max_timeout_ms = 600'000;
+  size_t max_output_bytes = 67'108'864;
+  int max_sub_calls_per_minute = 1024;
+  size_t max_parallel_sub_calls = 10;
+};
+
+// 上游 inputGap 的单动作静默策略
+struct CuaInputGapPolicyConfig {
+  bool enabled = true;
+  int quiet_for_ms = 500;
+  int max_wait_ms = 1000;
+  bool keyboard_only = false;
+};
+
+struct CuaInputGapConfig {
+  CuaInputGapPolicyConfig show{false, 500, 2000, true};
+  CuaInputGapPolicyConfig activate{true, 1000, 4000, true};
+  CuaInputGapPolicyConfig use_system_input{true, 500, 1000, false};
+};
+
+// 上游 screenshotTarget：未配置时沿用按模型路由的默认图像归一化
+struct CuaScreenshotTargetConfig {
+  int long_edge = 2048;
+  int64_t max_bytes = 2'097'152;
+};
+
 // 插件全局运行配置（支持热更新）
 struct CuaConfig {
   bool allow_all_apps = false;
-  bool block_system_input = true;  // 默认禁止请求系统鼠键输入，需用户在插件详情页显式开启
+  bool block_system_input = true;  // 默认禁止显式 Level 1 系统输入；scroll 始终走系统指针，不受此开关限制
   std::vector<std::string> blocked_apps;
   int max_elements = 2000;
   int max_depth = 25;
+  int max_app_matches = 20;
+  int recent_activity_window_ms = 30'000;  // 0 表示关闭最近活动监控（上游 recentActivityWindowMs: 'off'）
+  CuaInputGapConfig input_gap;
   int max_click_hold_ms = 5000;
   int drag_duration_ms = 400;
   int drag_steps = 20;
-  int64_t timeout_ms = 30'000;
+  int64_t timeout_ms = 60'000;
   int64_t approval_timeout_ms = 30'000;  // CUA 应用/系统输入审批与首次引导阻塞超时（0 表示永不超时）
+  bool require_system_input_approval = true;  // 上游 requireSystemInputApproval
   bool offer_skill = true;               // 默认向技能目录注册内置 computer-use 技能
+  size_t max_clipboard_bytes = 32u * 1024u * 1024u;  // 上游 maxClipboardBytes：paste 载荷与宿主机剪贴板快照的字节上限
+  std::optional<CuaScreenshotTargetConfig> screenshot_target;  // 上游 screenshotTarget：显式固定截图的目标长边与编码字节上限
+  // 上游 agentPreset：false 表示所有 Agent 都直接暴露 cua；字符串限定哪个 Agent preset 用 raw cua
+  bool agent_preset_all = false;
+  std::string agent_preset = "ptc";
+  CuaStandaloneRunCodeConfig standalone_run_code;
   // 防抢占（默认本机 A 方案）
   bool yield_on_user_input = true;
   bool preserve_clipboard = true;
   bool show_floating_pip = true;
   bool block_preview = false;     // 显式屏蔽实时画面推流浮窗（对应配置键 ui-cua.blockPreview）
   bool block_animations = false;  // 以静态或减动模式呈现操作反馈（对应配置键 ui-cua.blockAnimations）
-  // 隔离沙盒模式（默认关闭，需用户在插件配置页手动开启）
-  bool sandbox_enabled = false;
-  std::string sandbox_backend = "windows_sandbox";  // "windows_sandbox" | "remote_agent"
-  std::string sandbox_workspace_mount = "readonly"; // "none" | "readonly" | "readwrite"
-  std::string remote_bind_host;                     // 可选：远程代理 TCP 监听绑定的宿主机 IPv4（空为 0.0.0.0）
+  bool legacy_sandbox_config = false;  // 旧版隔离沙盒配置尚未确认清除时阻止执行，避免静默切换执行域
 };
 
 struct CuaAppInfo {
@@ -181,7 +216,8 @@ public:
                                      int max_depth,
                                      int64_t timeout_ms,
                                      std::stop_token stop,
-                                     bool show_diff = false);
+                                     bool show_diff = false,
+                                     bool include_menus = false);
   Result<nlohmann::json> listActions(std::string_view session_id,
                                      std::string_view snapshot_id,
                                      std::string_view element_id,
@@ -236,7 +272,8 @@ public:
   Result<CuaCapturedImage> captureWindow(const CuaWindowInfo& win,
                                          const std::filesystem::path& dsh_home,
                                          int64_t timeout_ms,
-                                         std::stop_token stop);
+                                         std::stop_token stop,
+                                         const CuaScreenshotTargetConfig* screenshot_target = nullptr);
   void releaseWindow(uintptr_t hwnd_val);
   void releaseAll();
 
@@ -302,7 +339,8 @@ public:
                                    std::string_view format,
                                    bool use_system_input,
                                    std::stop_token stop,
-                                   bool preserve_clipboard = true);
+                                   bool preserve_clipboard = true,
+                                   size_t max_clipboard_bytes = 32u * 1024u * 1024u);
   Result<nlohmann::json> pressKey(std::string_view session_id,
                                   const CuaWindowInfo& win,
                                   std::string_view key,
@@ -350,7 +388,7 @@ public:
                                            agent::IUserInteractionGate* interaction,
                                            std::stop_token stop);
 
-  // 根据 app_handle 校验会话内授权是否依然有效（含黑名单与撤销代际复核）
+  // 根据 app_handle 校验会话内授权是否依然有效（含黑名单、持久化拒绝与会话决定的实时复核）
   Result<CuaAppInfo> resolveAuthorizedApp(std::string_view session_id, std::string_view app_handle) const;
 
   void clearSession(std::string_view session_id);
@@ -380,7 +418,12 @@ private:
   };
   void loadPersistentGrantsLocked();
   compat::JsonUnitDocument snapshotPersistentGrantsLocked() const;
-  void flushPersistentGrants() const;
+  // 落盘授权状态；失败时记录日志并返回 false，由调用方决定是否提示
+  bool flushPersistentGrants() const;
+  // 撤销会话内由 allow_all 快速路径自动写入的许可与句柄，保留显式 allow_once / allow_always
+  static bool clearAutoAllowedLocked(SessionConsentState& st);
+  // 会话清理代际：阻塞审批返回后若代际变化，说明会话已被销毁，不得回写授权
+  uint64_t sessionEpochLocked(std::string_view session_id) const;
   std::vector<std::string> collectRelatedAttributesLocked(std::string_view app_id,
                                                           bool include_grants,
                                                           bool include_denials,
@@ -410,8 +453,14 @@ private:
   bool first_use_dismissed_ = false;
   std::unordered_map<std::string, std::shared_ptr<SessionConsentState>> sessions_;
   std::unordered_map<std::string, bool> session_system_input_approved_;  // 根会话 -> 系统键鼠二次审批结果
+  struct PersistentSessionGrant {
+    std::string session_id;
+    PersistentGrant grant;
+  };
   std::vector<PersistentGrant> persistent_grants_;
   std::vector<PersistentGrant> persistent_denials_;
+  std::vector<PersistentSessionGrant> persistent_session_grants_;  // Allow for this session，跨重启保留
+  std::unordered_map<std::string, uint64_t> session_clear_epochs_;  // session_id -> clearSession 次数（不随会话删除）
   std::mutex first_use_mu_;
   std::condition_variable first_use_cv_;
   bool first_use_in_flight_ = false;

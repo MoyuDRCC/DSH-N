@@ -294,14 +294,14 @@ void testSystemInputApprovalAnd64BitTimeoutClamp() {
   DSH_CHECK(llm::jsonInt64Or(huge_u64, "v", 0) == std::numeric_limits<int64_t>::max());
   DSH_CHECK(llm::jsonIntOr(huge_u64, "v", 0) == std::numeric_limits<int>::max());
 
-  // 3,000,000,000 超出 32 位 int 上限：若截断会变成负数并被误夹紧为 0（禁用超时），正确应夹紧至 600,000
+  // 3,000,000,000 超出 32 位 int 上限：若截断会变成负数并被误夹紧为 0（禁用超时），正确应饱和至 INT32_MAX
   DSH_CHECK(pmgr.updatePluginConfig("computer-use", {{"approval_timeout_ms", int64_t{3'000'000'000LL}}}).ok());
   auto info = pmgr.getPluginInfo("computer-use");
   DSH_CHECK(info.has_value() && info->manifest.user_toggleable);
 
   // 通过真实 computer_use 工具验证：
   // 1) 首轮刚确认过 first-use 时同次授权 blocking_timeout_ms=0（用户在场不倒计时）；
-  // 2) 第二次授权不再经 first-use，blocking_timeout_ms 必须为 600,000（而非 32 位截断回绕后的 0）
+  // 2) 第二次授权不再经 first-use，blocking_timeout_ms 必须饱和为 INT32_MAX（而非 32 位截断回绕后的 0）
   auto cua_tool = tools->find("computer_use");
   DSH_CHECK(cua_tool != nullptr);
   if (cua_tool) {
@@ -319,12 +319,12 @@ void testSystemInputApprovalAnd64BitTimeoutClamp() {
     tctx.call_id = "call-to-2";
     (void)cua_tool->execute({{"action", "get_app"}, {"selector", "C:\\Windows\\System32\\charmap.exe"}}, tctx);
     DSH_CHECK(timeout_gate.first_use_prompts == 1 && timeout_gate.approval_prompts == 2);
-    DSH_CHECK(timeout_gate.last_questions.size() == 1 && timeout_gate.last_questions[0].blocking_timeout_ms == 600'000);
+    DSH_CHECK(timeout_gate.last_questions.size() == 1 && timeout_gate.last_questions[0].blocking_timeout_ms == 2'147'483'647);
   }
 }
 
-// 5) 跨会话 deny_always 同步吊销其他活跃会话的既有句柄并触发 on_revoke；宿主机远端快照有效表随撤销同步失效
-void testCrossSessionDenyAlwaysAndRemoteSnapInvalidation() {
+// 5) 跨会话 deny_always 同步吊销其他活跃会话的既有句柄并触发 on_revoke
+void testCrossSessionDenyAlwaysRevokesHandles() {
   ScopedTempDir dir("dsh_cua_xdeny_");
   const auto app = makeNotepadAumidApp();
   CuaConsentManager mgr(dir.path);
@@ -345,30 +345,6 @@ void testCrossSessionDenyAlwaysAndRemoteSnapInvalidation() {
   DSH_CHECK(!h_b.ok());
   DSH_CHECK(!mgr.resolveAuthorizedApp("sess-a", *h_a).ok());
   DSH_CHECK(std::find(revoked_sids.begin(), revoked_sids.end(), "sess-a") != revoked_sids.end());
-
-  // 验证宿主机远端 UIA 快照有效表在撤销/黑名单变更时同步失效，且并发在途 get_state 不会写入过期快照
-  CuaRuntimeHub hub(dir.path);
-  const uint64_t ep0 = hub.remoteSnapshotEpoch();
-  hub.recordRemoteSnapshot("sess-a", "snap-1", ep0);
-  DSH_CHECK(hub.isRemoteSnapshotValid("sess-a", "snap-1"));
-  DSH_CHECK(hub.isRemoteSnapshotValid("sess-a", ""));
-  DSH_CHECK(!hub.isRemoteSnapshotValid("sess-a", "snap-999"));
-
-  hub.invalidateRemoteSnapshots("sess-a");
-  DSH_CHECK(!hub.isRemoteSnapshotValid("sess-a", "snap-1"));
-  DSH_CHECK(!hub.isRemoteSnapshotValid("sess-a", ""));
-  // 持有旧纪元 ep0 的并发 get_state 返回结果不得重新写入已撤销会话
-  hub.recordRemoteSnapshot("sess-a", "snap-stale", ep0);
-  DSH_CHECK(!hub.isRemoteSnapshotValid("sess-a", "snap-stale"));
-
-  const uint64_t ep1 = hub.remoteSnapshotEpoch();
-  hub.recordRemoteSnapshot("sess-a", "snap-2", ep1);
-  DSH_CHECK(hub.isRemoteSnapshotValid("sess-a", "snap-2"));
-  // blocked_apps 变更同步清扫全部远端快照
-  CuaConfig next_cfg = hub.config();
-  next_cfg.blocked_apps.push_back("notepad");
-  hub.applyConfig(next_cfg);
-  DSH_CHECK(!hub.isRemoteSnapshotValid("sess-a", "snap-2"));
 }
 
 }  // namespace
@@ -379,6 +355,6 @@ int main() {
   DSH_RUN_CASE("Deny precedence under allow_all & transitive alias closure", testDenyPrecedenceAllowAllAndTransitiveAliasClosure);
   DSH_RUN_CASE("Delegated child propagation & listSessionDecisions deny-first", testDelegatedChildPropagationAndListDenyFirst);
   DSH_RUN_CASE("System-input approval & 64-bit approval_timeout_ms clamp", testSystemInputApprovalAnd64BitTimeoutClamp);
-  DSH_RUN_CASE("Cross-session deny_always & remote snapshot invalidation", testCrossSessionDenyAlwaysAndRemoteSnapInvalidation);
+  DSH_RUN_CASE("Cross-session deny_always revokes existing handles", testCrossSessionDenyAlwaysRevokesHandles);
   return dsh::test::finishAndReturn("dsh_cua_consent_state_tests");
 }

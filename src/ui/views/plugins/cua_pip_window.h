@@ -12,7 +12,10 @@ namespace dsh::ui {
 
 class AppController;
 
-// Computer Use 置顶悬浮监控 / 沙盒画中画窗口控制器（仅在 UI 线程调用）
+// 审批超时配置的统一上限（毫秒，2^31-1）：设置页与配置卡共用，避免保存值被界面截短
+inline constexpr int64_t kCuaApprovalTimeoutMaxMs = 2'147'483'647;
+
+// Computer Use 置顶悬浮监控窗口控制器（仅在 UI 线程调用）
 class CuaPipController {
 public:
   explicit CuaPipController(el::App* app);
@@ -20,13 +23,13 @@ public:
 
   void setApp(el::App* app);
 
-  // 根据 CuaAccessService 实时状态自动打开/刷新/收起悬浮窗
+  // 根据 CuaAccessService 实时状态同步多窗口投屏，并刷新/收起用户手动钉选的主悬浮窗
   void syncWithController(const std::shared_ptr<AppController>& ctrl);
 
   // 用户在插件设置页手动点击「打开悬浮小窗」时置顶弹出并保持常驻
   void openPinned(const std::shared_ptr<AppController>& ctrl);
 
-  // 关闭悬浮小窗并停止远程预览流
+  // 关闭悬浮小窗并停止预览帧流
   void closeWindow();
 
   // 应用退出期永久回收悬浮窗、本机投屏后台线程并解绑 el::App*
@@ -54,25 +57,20 @@ void renderCuaGuidanceAndPreferencesSection(
     const CuaPreferencesViewState& prefs,
     bool cua_active);
 
-// 渲染 Computer Use 设置页中的「运行模式、防抢占与隔离沙盒」区块（供 cua_config_card.cpp 调用）
+// 渲染 Computer Use 设置页中的本地执行选项区块（供 cua_config_card.cpp 调用）
 struct CuaModeDraftState {
   bool yield_on_user_input = true;
   bool preserve_clipboard = true;
   bool show_floating_pip = true;
-  bool sandbox_enabled = false;
-  std::string sandbox_backend = "windows_sandbox";
-  std::string sandbox_workspace_mount = "readonly";
-  std::string remote_bind_host;
+  bool require_system_input_approval = true;
 };
 
-void renderCuaModeAndSandboxSection(
+void renderCuaLocalOptionsSection(
     const std::shared_ptr<AppController>& ctrl,
     const DshPalette& pal,
-    const std::shared_ptr<plugin::CuaAccessService>& cua_svc,
     const CuaModeDraftState& snap,
-    bool sandbox_draft_dirty,
-    bool bind_host_valid,
-    std::function<void(std::string_view key, bool val)> on_toggle,
-    std::function<void(std::string_view key, std::string val)> on_select);
+    bool show_open_pip,
+    bool open_pip_disabled,
+    std::function<void(std::string_view key, bool val)> on_toggle);
 
 }  // namespace dsh::ui

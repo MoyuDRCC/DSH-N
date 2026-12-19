@@ -74,6 +74,8 @@ struct ContentBlock {
   int image_width = 0;            // Intrinsic image width in pixels
   int image_height = 0;           // Intrinsic image height in pixels
   bool image_offloaded = false;   // Marked offloaded by image/offload projection
+  int image_original_width = 0;   // 规范化前原图宽（仅图片被缩小后记录）
+  int image_original_height = 0;  // 规范化前原图高（仅图片被缩小后记录）
 };
 
 struct Message {

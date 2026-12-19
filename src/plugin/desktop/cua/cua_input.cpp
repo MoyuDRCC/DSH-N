@@ -177,6 +177,52 @@ void stampExtraInfo(std::vector<INPUT>& inputs) noexcept {
   }
 }
 
+// 针对 SendInput 实际发送的前缀，模拟按放状态并生成剩余按下项的逆序释放事件
+std::vector<INPUT> buildReleaseInputsForSentPrefix(const std::vector<INPUT>& inputs, UINT sent) {
+  std::vector<INPUT> pending_downs;
+  bool left = false, right = false, middle = false;
+  auto sameKey = [](const INPUT& down, const INPUT& up) {
+    const bool d_unicode = (down.ki.dwFlags & KEYEVENTF_UNICODE) != 0;
+    const bool u_unicode = (up.ki.dwFlags & KEYEVENTF_UNICODE) != 0;
+    if (d_unicode != u_unicode) return false;
+    if (d_unicode) return down.ki.wScan == up.ki.wScan;
+    return down.ki.wVk == up.ki.wVk &&
+           ((down.ki.dwFlags & KEYEVENTF_EXTENDEDKEY) == (up.ki.dwFlags & KEYEVENTF_EXTENDEDKEY));
+  };
+  for (UINT i = 0; i < sent && i < inputs.size(); ++i) {
+    const INPUT& in = inputs[i];
+    if (in.type == INPUT_KEYBOARD) {
+      if ((in.ki.dwFlags & KEYEVENTF_KEYUP) == 0) {
+        pending_downs.push_back(in);
+        continue;
+      }
+      for (size_t j = pending_downs.size(); j-- > 0;) {
+        if (sameKey(pending_downs[j], in)) {
+          pending_downs.erase(pending_downs.begin() + static_cast<ptrdiff_t>(j));
+          break;
+        }
+      }
+    } else if (in.type == INPUT_MOUSE) {
+      if (in.mi.dwFlags & MOUSEEVENTF_LEFTDOWN) left = true;
+      if (in.mi.dwFlags & MOUSEEVENTF_LEFTUP) left = false;
+      if (in.mi.dwFlags & MOUSEEVENTF_RIGHTDOWN) right = true;
+      if (in.mi.dwFlags & MOUSEEVENTF_RIGHTUP) right = false;
+      if (in.mi.dwFlags & MOUSEEVENTF_MIDDLEDOWN) middle = true;
+      if (in.mi.dwFlags & MOUSEEVENTF_MIDDLEUP) middle = false;
+    }
+  }
+  std::vector<INPUT> releases;
+  if (left) releases.push_back(makeMouseFlagInput(MOUSEEVENTF_LEFTUP));
+  if (right) releases.push_back(makeMouseFlagInput(MOUSEEVENTF_RIGHTUP));
+  if (middle) releases.push_back(makeMouseFlagInput(MOUSEEVENTF_MIDDLEUP));
+  for (auto it = pending_downs.rbegin(); it != pending_downs.rend(); ++it) {
+    INPUT up = *it;
+    up.ki.dwFlags |= KEYEVENTF_KEYUP;
+    releases.push_back(up);
+  }
+  return releases;
+}
+
 Result<void> dispatchInputs(std::vector<INPUT>& inputs) {
   if (inputs.empty()) return Result<void>::success();
   stampExtraInfo(inputs);
@@ -184,6 +230,16 @@ Result<void> dispatchInputs(std::vector<INPUT>& inputs) {
   if (sent > 0) notifyCuaAgentSystemInput();
   if (sent != static_cast<UINT>(inputs.size())) {
     const DWORD err = GetLastError();
+    if (sent > 0) {
+      // 部分成功：按已发送前缀补齐抬起事件，防止按下未抬起的键鼠粘滞
+      std::vector<INPUT> rollback = buildReleaseInputsForSentPrefix(inputs, sent);
+      if (!rollback.empty()) {
+        stampExtraInfo(rollback);
+        if (SendInput(static_cast<UINT>(rollback.size()), rollback.data(), sizeof(INPUT)) > 0) {
+          notifyCuaAgentSystemInput();
+        }
+      }
+    }
     if (sent == 0) {
       return Error::make(ErrorDomain::Sandbox, "ELEVATION_REQUIRED",
                          "SendInput was blocked (likely UIPI elevated target window, err=" + std::to_string(err) + ")");
@@ -248,13 +304,15 @@ Result<std::pair<std::vector<KeySpec>, KeySpec>> parseKeyChord(
 
 struct CuaInputEngine::Impl {
   mutable std::mutex mu;
-  // 锁序：mu -> closed_mu；clearWindowState 在 WinEventHook 线程上只取叶锁 closed_mu，禁止争抢 mu
+  // 锁序：mu -> held_mu -> closed_mu；clearWindowState 在 WinEventHook 线程上只取叶锁 closed_mu
   mutable std::mutex closed_mu;
+  // 仅保护按住键表，使急停/释放不必等待 click/drag 长按期间持有的 mu
+  mutable std::mutex held_mu;
   mutable std::unordered_set<uintptr_t> closed_hwnds;
   mutable std::unordered_map<std::string, std::vector<CuaHeldInput>> held_by_session;
   CuaBgInputEngine bg;
 
-  // 清理已关闭目标窗口遗留的 Level 4 按住状态，防止窗口销毁后永久阻塞后续输入或误发到复用 HWND
+  // 清理已关闭目标窗口遗留的 Level 4 按住状态，调用方必须已持有 held_mu
   void pruneDeadBackgroundLocked() const {
     std::unordered_set<uintptr_t> closed;
     {
@@ -287,6 +345,7 @@ struct CuaInputEngine::Impl {
   }
 
   bool hasHeldKey(std::string_view sid, uint16_t vk, uintptr_t target_hwnd) const {
+    std::scoped_lock hlk(held_mu);
     pruneDeadBackgroundLocked();
     for (const auto& [owner_sid, list] : held_by_session) {
       for (const auto& h : list) {
@@ -299,6 +358,7 @@ struct CuaInputEngine::Impl {
   }
 
   bool hasHeldMouse(std::string_view sid, std::string_view btn, uintptr_t target_hwnd) const {
+    std::scoped_lock hlk(held_mu);
     pruneDeadBackgroundLocked();
     for (const auto& [owner_sid, list] : held_by_session) {
       for (const auto& h : list) {
@@ -311,6 +371,7 @@ struct CuaInputEngine::Impl {
   }
 
   bool hasAnyHeld(std::string_view sid, uintptr_t target_hwnd) const {
+    std::scoped_lock hlk(held_mu);
     pruneDeadBackgroundLocked();
     for (const auto& [owner_sid, list] : held_by_session) {
       for (const auto& h : list) {
@@ -320,13 +381,18 @@ struct CuaInputEngine::Impl {
     return false;
   }
 
-  // 严格逆序统一释放指定会话按住的 Level 1 与 Level 4 键鼠，防止粘滞键
-  int releaseSessionLocked(const std::string& sid) {
-    pruneDeadBackgroundLocked();
-    auto it = held_by_session.find(sid);
-    if (it == held_by_session.end() || it->second.empty()) return 0;
-    auto list = std::move(it->second);
-    held_by_session.erase(it);
+  // 严格逆序统一释放指定会话按住的 Level 1 与 Level 4 键鼠，防止粘滞键；
+  // 只在摘除表项时短暂持有 held_mu，实际发送释放事件不持锁，避免阻塞其他输入操作
+  int releaseSession(const std::string& sid) {
+    std::vector<CuaHeldInput> list;
+    {
+      std::scoped_lock hlk(held_mu);
+      pruneDeadBackgroundLocked();
+      auto it = held_by_session.find(sid);
+      if (it == held_by_session.end() || it->second.empty()) return 0;
+      list = std::move(it->second);
+      held_by_session.erase(it);
+    }
 
     std::vector<INPUT> sys_ups;
     auto flushSysUps = [&]() {
@@ -510,7 +576,10 @@ Result<nlohmann::json> CuaInputEngine::toggleMouse(std::string_view session_id,
                                                    std::string_view direction,
                                                    bool use_system_input) {
   std::scoped_lock lk(impl_->mu);
-  impl_->pruneDeadBackgroundLocked();
+  {
+    std::scoped_lock hlk(impl_->held_mu);
+    impl_->pruneDeadBackgroundLocked();
+  }
   DWORD down_f = 0, up_f = 0;
   std::string norm_btn;
   if (!mapMouseButtonFlags(button, down_f, up_f, norm_btn)) {
@@ -529,8 +598,11 @@ Result<nlohmann::json> CuaInputEngine::toggleMouse(std::string_view session_id,
     if (!use_system_input) {
       auto bg_r = impl_->bg.bgToggleMouseDown(win, norm_btn);
       if (!bg_r) return bg_r.error();
-      impl_->held_by_session[sid].push_back(
-          CuaHeldInput{true, true, bg_r->target_hwnd, bg_r->recipient_hwnd, "mouse:" + norm_btn, 0, false, norm_btn});
+      {
+        std::scoped_lock hlk(impl_->held_mu);
+        impl_->held_by_session[sid].push_back(
+            CuaHeldInput{true, true, bg_r->target_hwnd, bg_r->recipient_hwnd, "mouse:" + norm_btn, 0, false, norm_btn});
+      }
       return nlohmann::json{{"dispatched", true}, {"button", norm_btn}, {"direction", dir}, {"route", "window-message"}};
     }
     auto fg = requireWindowForeground(win);
@@ -541,11 +613,16 @@ Result<nlohmann::json> CuaInputEngine::toggleMouse(std::string_view session_id,
     }
     std::vector<INPUT> seq{makeMouseFlagInput(down_f)};
     if (auto r = dispatchInputs(seq); !r) return r.error();
-    impl_->held_by_session[sid].push_back(CuaHeldInput{true, false, win.hwnd_val, 0, "mouse:" + norm_btn, 0, false, norm_btn});
+    {
+      std::scoped_lock hlk(impl_->held_mu);
+      impl_->held_by_session[sid].push_back(
+          CuaHeldInput{true, false, win.hwnd_val, 0, "mouse:" + norm_btn, 0, false, norm_btn});
+    }
     return nlohmann::json{{"dispatched", true}, {"button", norm_btn}, {"direction", dir}, {"route", "system-input"}};
   }
 
   // 释放键自动沿用按住时记录的真实路由（Level 1 或 Level 4），跳过前台窗口校验防粘滞键
+  std::scoped_lock hlk(impl_->held_mu);
   auto sit = impl_->held_by_session.find(sid);
   if (sit == impl_->held_by_session.end()) {
     return Error::make(ErrorDomain::Tool, "INPUT_NOT_HELD", "Mouse button is not currently held by this session");
@@ -770,13 +847,14 @@ Result<nlohmann::json> CuaInputEngine::pasteText(std::string_view session_id,
                                                  std::string_view format,
                                                  bool use_system_input,
                                                  std::stop_token stop,
-                                                 bool preserve_clipboard) {
+                                                 bool preserve_clipboard,
+                                                 size_t max_clipboard_bytes) {
   std::scoped_lock lk(impl_->mu);
   if (impl_->hasAnyHeld(session_id, win.hwnd_val)) {
     return Error::make(ErrorDomain::Tool, "INPUT_BUSY", "Release held keys/buttons before calling paste");
   }
   if (!use_system_input) {
-    return impl_->bg.bgPaste(win, text, format, stop, preserve_clipboard);
+    return impl_->bg.bgPaste(win, text, format, stop, preserve_clipboard, max_clipboard_bytes);
   }
 
   const std::string fmt = toLowerAscii(format.empty() ? "text" : format);
@@ -786,7 +864,7 @@ Result<nlohmann::json> CuaInputEngine::pasteText(std::string_view session_id,
   auto fg = requireWindowForeground(win);
   if (!fg) return fg.error();
 
-  ScopedClipboardPreserver clip_guard(preserve_clipboard, /*settle_ms=*/120, stop);
+  ScopedClipboardPreserver clip_guard(preserve_clipboard, /*settle_ms=*/120, stop, max_clipboard_bytes);
   if (auto cw = clip_guard.writePayload(text, fmt == "html"); !cw) return cw.error();
 
   std::vector<INPUT> seq{
@@ -849,7 +927,10 @@ Result<nlohmann::json> CuaInputEngine::sendKeyEvent(std::string_view session_id,
                                                     std::string_view direction,
                                                     bool use_system_input) {
   std::scoped_lock lk(impl_->mu);
-  impl_->pruneDeadBackgroundLocked();
+  {
+    std::scoped_lock hlk(impl_->held_mu);
+    impl_->pruneDeadBackgroundLocked();
+  }
   const std::string dir = toLowerAscii(trimAscii(direction));
   if (dir != "down" && dir != "up") {
     return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT", "direction must be 'down' or 'up'");
@@ -873,14 +954,20 @@ Result<nlohmann::json> CuaInputEngine::sendKeyEvent(std::string_view session_id,
     if (!use_system_input) {
       auto rec = impl_->bg.bgSendKeyDown(win, sp->vk, sp->extended);
       if (!rec) return rec.error();
-      impl_->held_by_session[sid].push_back(
-          CuaHeldInput{false, true, win.hwnd_val, *rec, sp->norm_label, sp->vk, sp->extended, {}});
+      {
+        std::scoped_lock hlk(impl_->held_mu);
+        impl_->held_by_session[sid].push_back(
+            CuaHeldInput{false, true, win.hwnd_val, *rec, sp->norm_label, sp->vk, sp->extended, {}});
+      }
       return nlohmann::json{{"dispatched", true}, {"key", sp->norm_label}, {"direction", dir}, {"route", "window-message"}};
     }
     std::vector<INPUT> seq{makeKeyInput(sp->vk, sp->extended, false)};
     if (auto r = dispatchInputs(seq); !r) return r.error();
-    impl_->held_by_session[sid].push_back(
-        CuaHeldInput{false, false, win.hwnd_val, 0, sp->norm_label, sp->vk, sp->extended, {}});
+    {
+      std::scoped_lock hlk(impl_->held_mu);
+      impl_->held_by_session[sid].push_back(
+          CuaHeldInput{false, false, win.hwnd_val, 0, sp->norm_label, sp->vk, sp->extended, {}});
+    }
     return nlohmann::json{{"dispatched", true}, {"key", sp->norm_label}, {"direction", dir}, {"route", "system-input"}};
   }
 
@@ -894,6 +981,8 @@ Result<nlohmann::json> CuaInputEngine::sendKeyEvent(std::string_view session_id,
   }
   const std::string norm_key = sp ? sp->norm_label : trimmed_key;
 
+  std::scoped_lock hlk(impl_->held_mu);
+  impl_->pruneDeadBackgroundLocked();
   auto sit = impl_->held_by_session.find(sid);
   if (sit != impl_->held_by_session.end()) {
     auto& vec = sit->second;
@@ -926,7 +1015,7 @@ Result<nlohmann::json> CuaInputEngine::sendKeyEvent(std::string_view session_id,
 }
 
 std::vector<std::string> CuaInputEngine::heldLabels(std::string_view session_id) const {
-  std::scoped_lock lk(impl_->mu);
+  std::scoped_lock lk(impl_->held_mu);
   impl_->pruneDeadBackgroundLocked();
   std::vector<std::string> out;
   if (auto it = impl_->held_by_session.find(std::string(session_id)); it != impl_->held_by_session.end()) {
@@ -936,16 +1025,19 @@ std::vector<std::string> CuaInputEngine::heldLabels(std::string_view session_id)
 }
 
 int CuaInputEngine::releaseHeldInputs(std::string_view session_id) {
-  std::scoped_lock lk(impl_->mu);
-  return impl_->releaseSessionLocked(std::string(session_id));
+  // 不获取 mu：click/drag 长按睡眠期间也须能立即释放已登记的按住输入
+  return impl_->releaseSession(std::string(session_id));
 }
 
 void CuaInputEngine::releaseAllSessions() {
-  std::scoped_lock lk(impl_->mu);
-  impl_->pruneDeadBackgroundLocked();
   std::vector<std::string> sids;
-  for (const auto& [k, _] : impl_->held_by_session) sids.push_back(k);
-  for (const auto& s : sids) (void)impl_->releaseSessionLocked(s);
+  {
+    std::scoped_lock hlk(impl_->held_mu);
+    impl_->pruneDeadBackgroundLocked();
+    sids.reserve(impl_->held_by_session.size());
+    for (const auto& [k, _] : impl_->held_by_session) sids.push_back(k);
+  }
+  for (const auto& s : sids) (void)impl_->releaseSession(s);
 }
 
 #else
@@ -960,7 +1052,7 @@ Result<nlohmann::json> CuaInputEngine::toggleMouse(std::string_view, const CuaWi
 Result<nlohmann::json> CuaInputEngine::drag(std::string_view, const CuaWindowInfo&, int, int, int, int, std::string_view, const std::vector<std::string>&, int, int, bool, std::stop_token, std::function<void(int, int)>) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<nlohmann::json> CuaInputEngine::scroll(std::string_view, const CuaWindowInfo&, int, int, double, double) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<nlohmann::json> CuaInputEngine::typeText(std::string_view, const CuaWindowInfo&, std::string_view, bool, std::stop_token) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
-Result<nlohmann::json> CuaInputEngine::pasteText(std::string_view, const CuaWindowInfo&, std::string_view, std::string_view, bool, std::stop_token, bool) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
+Result<nlohmann::json> CuaInputEngine::pasteText(std::string_view, const CuaWindowInfo&, std::string_view, std::string_view, bool, std::stop_token, bool, size_t) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<nlohmann::json> CuaInputEngine::pressKey(std::string_view, const CuaWindowInfo&, std::string_view, const std::vector<std::string>&, bool, std::stop_token) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<nlohmann::json> CuaInputEngine::sendKeyEvent(std::string_view, const CuaWindowInfo&, std::string_view, std::string_view, bool) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 std::vector<std::string> CuaInputEngine::heldLabels(std::string_view) const { return {}; }

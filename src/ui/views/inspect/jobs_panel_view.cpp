@@ -30,7 +30,7 @@ std::wstring formatElapsed(int64_t ms) {
 int countRunningSessionJobs(const std::string& session_id) {
   int cnt = 0;
   for (const auto& j : exec::BackgroundJobManager::shared().listJobs(session_id)) {
-    if (j.running) ++cnt;
+    if (j.isRunning()) ++cnt;
   }
   return cnt;
 }
@@ -54,7 +54,7 @@ void renderJobsSection(const std::shared_ptr<AppController>& ctrl,
   std::vector<exec::JobView> live;
   std::vector<exec::JobView> settled;
   for (const auto& j : jobs) {
-    if (j.running) {
+    if (j.isRunning()) {
       live.push_back(j);
     } else if (!ctrl->isSettledJobCleared(sid, j.job_id)) {
       settled.push_back(j);
@@ -148,14 +148,14 @@ void renderJobsSection(const std::shared_ptr<AppController>& ctrl,
       auto row_hover = el::ui::UseState(false);
       const bool expanded = (expanded_job_id.get() == j.job_id);
       const bool armed = (armed_kill_job.get() == j.job_id && now_ms <= armed_kill_until_ms.peek());
-      const int64_t dur = j.running ? (now_ms - j.started_at_ms) : std::max<int64_t>(0, j.finished_at_ms - j.started_at_ms);
+      const int64_t dur = j.isRunning() ? (now_ms - j.started_at_ms) : std::max<int64_t>(0, j.finished_at_ms - j.started_at_ms);
       const SessionDotState dot_st =
-          j.running ? SessionDotState::Ongoing
-                    : (j.killed ? SessionDotState::Warning
+          j.isRunning() ? SessionDotState::Ongoing
+                        : (j.wasCanceled() ? SessionDotState::Warning
                                 : (j.exit_code == 0 ? SessionDotState::Done : SessionDotState::Error));
       const el::Color dot_col =
-          j.running ? pal.accent
-                    : (j.killed ? pal.warning
+          j.isRunning() ? pal.accent
+                        : (j.wasCanceled() ? pal.warning
                                 : (j.exit_code == 0 ? pal.success : pal.danger));
 
       el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), [&]() {
@@ -192,7 +192,7 @@ void renderJobsSection(const std::shared_ptr<AppController>& ctrl,
               el::ui::Text(dp);
 
               el::ui::Key(0x6A6B696CULL ^ (armed ? 1ULL : 0ULL), [&]() {
-              if (j.running) {
+              if (j.lifecycle == exec::JobLifecycle::Running) {
                 if (armed) {
                   renderHoverSurface(
                       el::LayoutKind::Row,
@@ -201,7 +201,7 @@ void renderJobsSection(const std::shared_ptr<AppController>& ctrl,
                       pal.danger.withAlpha(0.16f), pal.danger.withAlpha(0.24f), 999.f,
                       pal.danger.withAlpha(0.35f), 0.5f,
                       el::ui::makeActivatableHandler([armed_kill_job, armed_kill_until_ms, jid = j.job_id, sid]() mutable {
-                        (void)exec::BackgroundJobManager::shared().killJob(jid, sid);
+                        (void)exec::BackgroundJobManager::shared().requestStopJob(jid, sid);
                         armed_kill_job.set(std::string{});
                         armed_kill_until_ms.set(0);
                       }),

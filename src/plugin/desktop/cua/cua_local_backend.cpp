@@ -28,26 +28,14 @@ void attachMarker(CuaBackendResponse& resp,
                   const CuaWindowInfo& win,
                   int px,
                   int py,
-                  std::string_view action,
-                  const CuaCaptureRect& preview_rect) {
+                  std::string_view action) {
   if (!resp.ok) return;
   nlohmann::json m = (resp.meta && resp.meta->is_object()) ? *resp.meta : nlohmann::json::object();
   const double wnx = (win.width > 0) ? std::clamp(static_cast<double>(px - win.left) / win.width, 0.0, 1.0) : -1.0;
   const double wny = (win.height > 0) ? std::clamp(static_cast<double>(py - win.top) / win.height, 0.0, 1.0) : -1.0;
-  double snx = -1.0;
-  double sny = -1.0;
-  // 与预览图及人工接管共享同一截图矩形（覆盖多显示器及负坐标副屏）
-  if (preview_rect.width > 0 && preview_rect.height > 0 &&
-      px >= preview_rect.left && px < preview_rect.left + preview_rect.width &&
-      py >= preview_rect.top && py < preview_rect.top + preview_rect.height) {
-    snx = static_cast<double>(px - preview_rect.left) / preview_rect.width;
-    sny = static_cast<double>(py - preview_rect.top) / preview_rect.height;
-  }
   m["marker_action"] = std::string(action);
   m["win_nx"] = wnx;
   m["win_ny"] = wny;
-  m["screen_nx"] = snx;
-  m["screen_ny"] = sny;
   resp.meta = std::move(m);
 }
 
@@ -286,6 +274,16 @@ void LocalCuaBackend::setPipNudgeCallback(std::function<void()> cb) {
   pip_nudge_cb_ = std::move(cb);
 }
 
+void LocalCuaBackend::setCastPreviewAvoidBounds(const std::vector<CuaPreviewAvoidRect>& rects) {
+  std::scoped_lock lk(pip_mu_);
+  cast_preview_rects_ = rects;
+}
+
+void LocalCuaBackend::setCastPreviewNudgeCallback(std::function<void(const std::vector<uintptr_t>&, int, int)> cb) {
+  std::scoped_lock lk(pip_mu_);
+  cast_preview_nudge_cb_ = std::move(cb);
+}
+
 CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::stop_token stop) {
   const std::string& act = req.action;
   const auto& args = req.args;
@@ -304,41 +302,14 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
                        {"window_count", app->window_count}});
   }
 
-  // 内部剪贴板读写：复用统一安全剪贴板封装，供宿主机与隔离沙盒按需双向同步
-  if (act == "_clipboard_get") {
-    std::string utf8;
-    (void)readClipboardTextUtf8(utf8);
-    return makeOkJson({{"text", std::move(utf8)}});
-  }
-  if (act == "_clipboard_set") {
-    const std::string text = llm::jsonStrOr(args, "text");
-    if (!writeClipboardTextUtf8(text)) {
-      return makeFail("CLIPBOARD_FAILED", "Failed to write Windows clipboard");
-    }
-    return makeOkJson({{"ok", true}, {"bytes", text.size()}});
-  }
-  // 内部会话/全局清理：供 RemoteCuaBackend 完整释放远端 UIA 快照、坐标帧、观察器、捕获会话与按住键鼠
-  if (act == "_clear_session") {
-    clearSession(sid);
-    return makeOkJson({{"cleared", sid.empty() ? std::string{"all"} : sid}});
-  }
-  if (act == "_take_activity_notices") {
-    nlohmann::json arr = nlohmann::json::array();
-    for (const auto& n : takeWindowActivityNotices(sid)) {
-      arr.push_back({{"app_handle", n.app_handle}, {"window_id", n.window_id}, {"source", n.source}});
-    }
-    return makeOkJson({{"notices", std::move(arr)}});
-  }
-
-  // 归一化方向与输入路由：本机默认走 Level 4 后台窗口消息，仅 scroll 或显式 use_system_input=true 走 Level 1 系统键鼠；隔离沙盒默认使用系统键鼠
+  // 归一化方向与输入路由：默认走 Level 4 后台窗口消息，scroll 或显式 use_system_input=true 走 Level 1 系统键鼠
   const std::string dir_norm = toLowerAscii(trimAscii(llm::jsonStrOr(args, "direction")));
   const bool is_release_up =
       (act == "toggle_mouse" || act == "send_key_event") && dir_norm == "up";
   const bool is_routed_input = isRoutedInputAction(act);
   const bool is_input_action = is_routed_input || act == "scroll";
   const bool is_physical_input = is_input_action || act == "activate";
-  const bool use_system_input =
-      (act == "scroll") || (is_routed_input && (cfg.sandbox_enabled || readUseSystemInput(args)));
+  const bool use_system_input = (act == "scroll") || (is_routed_input && readUseSystemInput(args));
 
   // 本机物理键鼠礼让守卫：仅对 Level 1 系统键鼠与前景激活挂载实时礼让作用域，避免用户正常操作误中断 Level 4 后台窗口消息
   struct YieldScope {
@@ -406,7 +377,8 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
   // 所有桌面变更动作（含 UIA 写入与窗口显隐）均须遵守暂停等待门控；静默探针与物理礼让作用域仅覆盖键鼠/激活/启动
   const bool check_pause =
       (yield_ && !is_release_up && (is_input_action || is_uia_write || act == "activate" || act == "launch_app" || act == "show"));
-  const bool check_yield = (yield_ && !is_release_up && (is_input_action || act == "activate" || act == "launch_app"));
+  const bool check_yield =
+      (yield_ && !is_release_up && (is_input_action || act == "activate" || act == "launch_app" || act == "show"));
   if (check_pause) {
     yield_->ensureMonitoringStarted();
     const auto pre_wait = yield_->waitIfPaused(stop, [&]() { pre_released += input_.releaseHeldInputs(sid); });
@@ -428,23 +400,16 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
       arm_emergency_link ? yield_.get() : nullptr, &exec_stop_src, cancel_on_pause);
 
   if (check_yield) {
-    // 细粒度静默探针（对齐上游 InputGap.cs）：
-    // - activate / launch_app 仅看键盘（quiet 1000ms / maxWait 4000ms）；
-    // - Level 1 系统键鼠与 type_text / paste 看全输入（quiet 500ms / maxWait 1000ms）。
-    const bool needs_input_gap =
-        cfg.yield_on_user_input &&
-        (act == "activate" || act == "launch_app" || use_system_input || act == "type_text" || act == "paste");
-    if (needs_input_gap) {
+    // 静默探针策略来自上游 inputGap；show 可为 'off'，其余按事件集合选择键盘或全输入。
+    const CuaInputGapPolicyConfig* gap_cfg = nullptr;
+    if (act == "activate" || act == "launch_app") gap_cfg = &cfg.input_gap.activate;
+    else if (act == "show") gap_cfg = &cfg.input_gap.show;
+    else if (use_system_input || act == "type_text" || act == "paste") gap_cfg = &cfg.input_gap.use_system_input;
+    if (cfg.yield_on_user_input && gap_cfg != nullptr && gap_cfg->enabled) {
       CuaInputGapPolicy gap_pol;
-      if (act == "activate" || act == "launch_app") {
-        gap_pol.keyboard_only = true;
-        gap_pol.quiet_for_ms = 1000;
-        gap_pol.max_wait_ms = 4000;
-      } else {
-        gap_pol.keyboard_only = false;
-        gap_pol.quiet_for_ms = 500;
-        gap_pol.max_wait_ms = 1000;
-      }
+      gap_pol.keyboard_only = gap_cfg->keyboard_only;
+      gap_pol.quiet_for_ms = gap_cfg->quiet_for_ms;
+      gap_pol.max_wait_ms = gap_cfg->max_wait_ms;
       const auto gap = waitForUserInputGap(gap_pol, yield_.get(), stop);
       if (gap == CuaInputGapOutcome::Cancelled) {
         return failPhysical("CANCELLED", "Operation cancelled while waiting for user input gap", pre_released);
@@ -512,29 +477,30 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     auto win = resolveAppWindow(req.authorized_app->app_id, llm::jsonStrOr(args, "window_id"));
     if (!win) return win.error();
     if (auto blk = checkNotBlockedWindow(*win, cfg.blocked_apps); !blk) return blk.error();
-    // 记录 30s 窗口外部活动监控并点亮目标窗口钴蓝边框（边框独立于 block_preview，由 block_animations 切换减动模式）
-    watcher_.observeWindow(sid, llm::jsonStrOr(args, "app_handle"), win->window_id, win->hwnd_val, 30'000);
-    if (!cfg.sandbox_enabled) {
-      border_.showForWindow(win->hwnd_val, sid);
-      if (!cfg.block_preview) {
-        std::function<void(CuaCastTarget)> ccb;
-        {
-          std::scoped_lock lk(preview_mu_);
-          ccb = cast_target_cb_;
-        }
-        if (ccb && win->hwnd_val != 0) {
-          CuaCastTarget target;
-          target.session_id = sid;
-          target.window_id = win->window_id;
-          target.hwnd_val = win->hwnd_val;
-          target.app_name = req.authorized_app->display_name;
-          target.title = win->title;
-          target.width = win->width;
-          target.height = win->height;
-          target.last_active_ms = nowEpochMs();
-          target.expires_at_ms = target.last_active_ms + 60'000;
-          ccb(std::move(target));
-        }
+    // 记录窗口外部活动监控并点亮目标窗口钴蓝边框（边框独立于 block_preview，由 block_animations 切换减动模式）
+    if (cfg.recent_activity_window_ms > 0) {
+      watcher_.observeWindow(sid, llm::jsonStrOr(args, "app_handle"), win->window_id, win->hwnd_val,
+                             cfg.recent_activity_window_ms);
+    }
+    border_.showForWindow(win->hwnd_val, sid);
+    if (!cfg.block_preview) {
+      std::function<void(CuaCastTarget)> ccb;
+      {
+        std::scoped_lock lk(preview_mu_);
+        ccb = cast_target_cb_;
+      }
+      if (ccb && win->hwnd_val != 0) {
+        CuaCastTarget target;
+        target.session_id = sid;
+        target.window_id = win->window_id;
+        target.hwnd_val = win->hwnd_val;
+        target.app_name = req.authorized_app->display_name;
+        target.title = win->title;
+        target.width = win->width;
+        target.height = win->height;
+        target.last_active_ms = nowEpochMs();
+        target.expires_at_ms = target.last_active_ms + 60'000;
+        ccb(std::move(target));
       }
     }
     return win;
@@ -555,18 +521,35 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
                                      llm::jsonBoolOr(args, "relative", false));
   };
 
-  auto maybeNudgePip = [&](int sx, int sy) {
-    std::function<void()> nudge;
+  auto maybeNudgePreview = [&](int sx, int sy) {
+    std::function<void()> pip_nudge;
+    std::function<void(const std::vector<uintptr_t>&, int, int)> cast_nudge;
+    std::vector<uintptr_t> hit_cast_ids;
     {
       std::scoped_lock lk(pip_mu_);
       if (pip_visible_ && sx >= pip_l_ && sx <= pip_r_ && sy >= pip_t_ && sy <= pip_b_) {
-        nudge = pip_nudge_cb_;
+        pip_nudge = pip_nudge_cb_;
+      }
+      cast_nudge = cast_preview_nudge_cb_;
+      if (cast_nudge) {
+        // 同一点可能同时压住多个自动投屏窗：全部交给 UI 挪开，避免挪走一层后仍命中下一层
+        for (const auto& rect : cast_preview_rects_) {
+          if (rect.id != 0 && sx >= rect.left && sx <= rect.right && sy >= rect.top && sy <= rect.bottom) {
+            hit_cast_ids.push_back(rect.id);
+          }
+        }
       }
     }
-    if (nudge) {
-      nudge();
-      std::this_thread::sleep_for(std::chrono::milliseconds(45));
+    bool nudged = false;
+    if (pip_nudge) {
+      pip_nudge();
+      nudged = true;
     }
+    if (cast_nudge && !hit_cast_ids.empty()) {
+      cast_nudge(hit_cast_ids, sx, sy);
+      nudged = true;
+    }
+    if (nudged) std::this_thread::sleep_for(std::chrono::milliseconds(45));
   };
 
   CuaBackendResponse res;
@@ -577,10 +560,8 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
                       {"wgc_available", env.wgc_available},
                       {"uia_available", env.uia_available},
                       {"backgroundInput", true},
-                      {"systemInput", !cfg.block_system_input || cfg.sandbox_enabled},
-                      {"defaultInputMode", cfg.sandbox_enabled ? "system-input" : "background-window-message"},
+                      {"systemInput", !cfg.block_system_input},
                       {"process_elevated", env.process_elevated},
-                      {"sandbox_feature_available", env.sandbox_feature_available},
                       {"virtual_screen", {{"width", env.virtual_w}, {"height", env.virtual_h}, {"monitors", env.monitor_count}}},
                       {"coordinate_modes", {"screenshot-pixels", "relative-thousandths", "uia-element-id"}},
                       {"defaults", {{"max_elements", cfg.max_elements}, {"max_depth", cfg.max_depth}, {"max_click_hold_ms", cfg.max_click_hold_ms}}}});
@@ -594,7 +575,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     }
     res = makeOkJson({{"count", arr.size()}, {"apps", std::move(arr)}});
   } else if (act == "find_apps") {
-    const int max_m = static_cast<int>(std::clamp<int64_t>(llm::jsonInt64Or(args, "max_matches", 20), 1, 200));
+    const int max_m = static_cast<int>(std::clamp<int64_t>(llm::jsonInt64Or(args, "max_matches", 20), 1, 1000));
     auto found = findDesktopApps(llm::jsonStrOr(args, "query"), cfg.blocked_apps, max_m);
     if (!found) return makeFail(found.error());
     nlohmann::json arr = nlohmann::json::array();
@@ -617,7 +598,8 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
       coords_.observeWindow(sid, w);
       warr.push_back(windowToJson(w));
     }
-    res = makeOkJson({{"launched", true}, {"name", launched->display_name}, {"windows", std::move(warr)}});
+    // 启动等待超时未出现窗口时不能谎报 launched:true；由调用方决定是否提示稍后刷新窗口
+    res = makeOkJson({{"launched", launched->running}, {"name", launched->display_name}, {"windows", std::move(warr)}});
   } else if (act == "list_windows") {
     if (!req.authorized_app) return makeFail("APP_ACCESS_DENIED", "Authorized application required");
     auto wins = listAppWindows(req.authorized_app->app_id);
@@ -640,9 +622,10 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     if (!win) return makeFail(win.error());
     const bool details = llm::jsonBoolOr(args, "details", false);
     const bool show_diff = llm::jsonBoolOr(args, "show_diff", llm::jsonBoolOr(args, "showDiff", false));
-    const int max_el = static_cast<int>(std::clamp<int64_t>(llm::jsonInt64Or(args, "max_elements", cfg.max_elements), 50, 5000));
-    const int max_d = static_cast<int>(std::clamp<int64_t>(llm::jsonInt64Or(args, "max_depth", cfg.max_depth), 2, 50));
-    auto st = uia_.getState(sid, *win, details, max_el, max_d, cfg.timeout_ms, exec_stop, show_diff);
+    const int max_el = static_cast<int>(std::clamp<int64_t>(llm::jsonInt64Or(args, "max_elements", cfg.max_elements), 1, 10000));
+    const int max_d = static_cast<int>(std::clamp<int64_t>(llm::jsonInt64Or(args, "max_depth", cfg.max_depth), 1, 100));
+    const bool include_menus = llm::jsonBoolOr(args, "include_menus", false);
+    auto st = uia_.getState(sid, *win, details, max_el, max_d, cfg.timeout_ms, exec_stop, show_diff, include_menus);
     if (!st) return failPhysical(st.error());
     coords_.observeWindow(sid, st->window);
     std::ostringstream ss;
@@ -659,6 +642,14 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
                          {"hasUnreadableElements", st->has_unreadable_elements},
                          {"diff_applied", st->diff_applied}, {"tree", st->tree_text}};
     if (!st->diff_fallback_reason.empty()) pv["diff_fallback_reason"] = st->diff_fallback_reason;
+    if (req.authorized_app) {
+      nlohmann::json warr = nlohmann::json::array();
+      for (const auto& aw : listAppWindows(req.authorized_app->app_id)) {
+        coords_.observeWindow(sid, aw);
+        warr.push_back(windowToJson(aw));
+      }
+      pv["windows"] = std::move(warr);
+    }
     res.program_value = std::move(pv);
   } else if (act == "list_actions") {
     auto r = uia_.listActions(sid, llm::jsonStrOr(args, "snapshot_id"), llm::jsonStrOr(args, "element_id"),
@@ -666,17 +657,29 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     res = r ? makeOkJson(*r) : makeFail(r.error());
   } else if (act == "perform_action") {
     const std::string snap_id = llm::jsonStrOr(args, "snapshot_id");
+    const std::string eid = llm::jsonStrOr(args, "element_id");
     const uintptr_t hv = uia_.snapshotWindowHwnd(sid, snap_id);
     if (hv != 0) {
       if (auto blk = checkNotBlockedWindowHwnd(hv, cfg.blocked_apps); !blk) return makeFail(blk.error());
       if (auto uipi = requireWindowControllable(hv); !uipi) return makeFail(uipi.error());
-      if (!cfg.sandbox_enabled) border_.showForWindow(hv, sid);
+      border_.showForWindow(hv, sid);
+    }
+    std::optional<std::pair<int, int>> action_pt;
+    uintptr_t action_hwnd = 0;
+    if (!snap_id.empty() && !eid.empty()) {
+      if (auto pt = uia_.locateElementCenter(sid, snap_id, eid, 0, cfg.blocked_apps)) {
+        action_hwnd = pt->hwnd_val;
+        if (action_hwnd != 0) border_.showForWindow(action_hwnd, sid);
+        const auto fl = pointer_.flyTo(sid, action_hwnd, false, pt->screen_x, pt->screen_y, 0, yield_.get(), exec_stop);
+        if (auto fail = handleFlight(fl, "element action")) return *fail;
+        action_pt = std::make_pair(pt->screen_x, pt->screen_y);
+      }
     }
     if (auto stp = checkStopBeforeMutate()) return *stp;
     const uintptr_t fg_before = sampleForegroundHwnd();
     const nlohmann::json arg_val = args.contains("argument") ? args["argument"] : nlohmann::json{};
-    auto r = uia_.performAction(sid, snap_id, llm::jsonStrOr(args, "element_id"),
-                                llm::jsonStrOr(args, "uia_action"), arg_val, cfg.blocked_apps);
+    auto r = uia_.performAction(sid, snap_id, eid, llm::jsonStrOr(args, "uia_action"), arg_val, cfg.blocked_apps);
+    if (r && action_pt.has_value()) pointer_.triggerClickRipple(sid, action_hwnd, action_pt->first, action_pt->second);
     res = r ? makeOkJson(*r) : makeFail(r.error());
     attachForegroundChanged(res, fg_before);
   } else if (act == "invoke") {
@@ -688,7 +691,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     }
     std::optional<std::pair<int, int>> invoke_pt;
     uintptr_t invoke_hwnd = 0;
-    if (!cfg.sandbox_enabled && !snap_id.empty() && !eid.empty()) {
+    if (!snap_id.empty() && !eid.empty()) {
       if (auto pt = uia_.locateElementCenter(sid, snap_id, eid, 0, cfg.blocked_apps)) {
         invoke_hwnd = pt->hwnd_val;
         if (invoke_hwnd != 0) border_.showForWindow(invoke_hwnd, sid);
@@ -707,16 +710,28 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     attachForegroundChanged(res, fg_before);
   } else if (act == "set_value") {
     const std::string snap_id = llm::jsonStrOr(args, "snapshot_id");
+    const std::string eid = llm::jsonStrOr(args, "element_id");
     const uintptr_t hv = uia_.snapshotWindowHwnd(sid, snap_id);
     if (hv != 0) {
       if (auto blk = checkNotBlockedWindowHwnd(hv, cfg.blocked_apps); !blk) return makeFail(blk.error());
       if (auto uipi = requireWindowControllable(hv); !uipi) return makeFail(uipi.error());
-      if (!cfg.sandbox_enabled) border_.showForWindow(hv, sid);
+      border_.showForWindow(hv, sid);
+    }
+    std::optional<std::pair<int, int>> value_pt;
+    uintptr_t value_hwnd = 0;
+    if (!snap_id.empty() && !eid.empty()) {
+      if (auto pt = uia_.locateElementCenter(sid, snap_id, eid, 0, cfg.blocked_apps)) {
+        value_hwnd = pt->hwnd_val;
+        if (value_hwnd != 0) border_.showForWindow(value_hwnd, sid);
+        const auto fl = pointer_.flyTo(sid, value_hwnd, false, pt->screen_x, pt->screen_y, 0, yield_.get(), exec_stop);
+        if (auto fail = handleFlight(fl, "element set_value")) return *fail;
+        value_pt = std::make_pair(pt->screen_x, pt->screen_y);
+      }
     }
     if (auto stp = checkStopBeforeMutate()) return *stp;
     const uintptr_t fg_before = sampleForegroundHwnd();
-    auto r = uia_.setElementValue(sid, snap_id, llm::jsonStrOr(args, "element_id"),
-                                  llm::jsonStrOr(args, "value", llm::jsonStrOr(args, "text")), cfg.blocked_apps);
+    auto r = uia_.setElementValue(sid, snap_id, eid, llm::jsonStrOr(args, "value", llm::jsonStrOr(args, "text")), cfg.blocked_apps);
+    if (r && value_pt.has_value()) pointer_.triggerClickRipple(sid, value_hwnd, value_pt->first, value_pt->second);
     res = r ? makeOkJson(*r) : makeFail(r.error());
     attachForegroundChanged(res, fg_before);
   } else if (act == "select_text") {
@@ -725,7 +740,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     if (hv != 0) {
       if (auto blk = checkNotBlockedWindowHwnd(hv, cfg.blocked_apps); !blk) return makeFail(blk.error());
       if (auto uipi = requireWindowControllable(hv); !uipi) return makeFail(uipi.error());
-      if (!cfg.sandbox_enabled) border_.showForWindow(hv, sid);
+      border_.showForWindow(hv, sid);
     }
     if (auto stp = checkStopBeforeMutate()) return *stp;
     const uintptr_t fg_before = sampleForegroundHwnd();
@@ -741,7 +756,8 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     }
     auto win = resolveWin();
     if (!win) return makeFail(win.error());
-    auto cap = capture_.captureWindow(*win, req.dsh_home, cfg.timeout_ms, exec_stop);
+    auto cap = capture_.captureWindow(*win, req.dsh_home, cfg.timeout_ms, exec_stop,
+                                       cfg.screenshot_target ? &*cfg.screenshot_target : nullptr);
     if (!cap) return failPhysical(cap.error());
     coords_.recordScreenshot(sid, cap->window, cap->width, cap->height);
 
@@ -754,7 +770,6 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
       }
       if (cb && !cfg.block_preview) {
         CuaPreviewFrame pf;
-        pf.seq = preview_seq_.fetch_add(1, std::memory_order_relaxed);
         pf.width = cap->width;
         pf.height = cap->height;
         pf.jpeg_bytes = cap->bytes;
@@ -789,6 +804,9 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
                           {"dpi", cap->window.dpi},
                           {"capture_method", cap->capture_method},
                           {"coordinate_space", "screenshot-pixels"}};
+    out["bounds"] = {{"x", cap->window.left}, {"y", cap->window.top},
+                      {"width", cap->window.width}, {"height", cap->window.height}};
+    out["mime_type"] = cap->media_type;
     res.output = out.dump(2);
     res.program_value = std::move(out);
   } else if (act == "mouse_move") {
@@ -797,40 +815,36 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     if (auto uipi = requireWindowControllable(win->hwnd_val); !uipi) return failPhysical(uipi.error());
     auto pt = resolvePt(*win);
     if (!pt) return failPhysical(pt.error());
-    if (use_system_input) maybeNudgePip(pt->first, pt->second);
-    if (!cfg.sandbox_enabled) {
-      const auto fl = pointer_.flyTo(sid, win->hwnd_val, use_system_input, pt->first, pt->second, 0, yield_.get(), exec_stop);
-      if (auto fail = handleFlight(fl, "pointer movement")) return *fail;
-      if (auto ref = refreshWindowAfterFlight(*win, *pt); !ref) return failPhysical(ref.error());
-      if (yield_ && yield_->isEmergencyStopped()) {
-        return failPhysical("USER_INTERRUPTED", "User stopped Computer Use automation");
-      }
-      if (use_system_input && cfg.yield_on_user_input && yield_ && yield_->isPaused()) {
-        return failPhysical("USER_ACTIVE", "User input interrupted pointer movement");
-      }
+    if (use_system_input) maybeNudgePreview(pt->first, pt->second);
+    const auto fl = pointer_.flyTo(sid, win->hwnd_val, use_system_input, pt->first, pt->second, 0, yield_.get(), exec_stop);
+    if (auto fail = handleFlight(fl, "pointer movement")) return *fail;
+    if (auto ref = refreshWindowAfterFlight(*win, *pt); !ref) return failPhysical(ref.error());
+    if (yield_ && yield_->isEmergencyStopped()) {
+      return failPhysical("USER_INTERRUPTED", "User stopped Computer Use automation");
+    }
+    if (use_system_input && cfg.yield_on_user_input && yield_ && yield_->isPaused()) {
+      return failPhysical("USER_ACTIVE", "User input interrupted pointer movement");
     }
     const uintptr_t fg_before = sampleForegroundHwnd();
     auto r = input_.mouseMove(sid, *win, pt->first, pt->second, use_system_input);
     res = r ? makeOkJson(*r) : makeFail(r.error());
     if (!use_system_input) attachForegroundChanged(res, fg_before);
-    attachMarker(res, *win, pt->first, pt->second, "mouse_move", currentPreviewRect());
+    attachMarker(res, *win, pt->first, pt->second, "mouse_move");
   } else if (act == "click") {
     auto win = resolveWin();
     if (!win) return failPhysical(win.error());
     if (auto uipi = requireWindowControllable(win->hwnd_val); !uipi) return failPhysical(uipi.error());
     auto pt = resolvePt(*win);
     if (!pt) return failPhysical(pt.error());
-    if (use_system_input) maybeNudgePip(pt->first, pt->second);
-    if (!cfg.sandbox_enabled) {
-      const auto fl = pointer_.flyTo(sid, win->hwnd_val, use_system_input, pt->first, pt->second, 0, yield_.get(), exec_stop);
-      if (auto fail = handleFlight(fl, "click")) return *fail;
-      if (auto ref = refreshWindowAfterFlight(*win, *pt); !ref) return failPhysical(ref.error());
-      if (yield_ && yield_->isEmergencyStopped()) {
-        return failPhysical("USER_INTERRUPTED", "User stopped Computer Use automation");
-      }
-      if (use_system_input && cfg.yield_on_user_input && yield_ && yield_->isPaused()) {
-        return failPhysical("USER_ACTIVE", "User input interrupted click");
-      }
+    if (use_system_input) maybeNudgePreview(pt->first, pt->second);
+    const auto fl = pointer_.flyTo(sid, win->hwnd_val, use_system_input, pt->first, pt->second, 0, yield_.get(), exec_stop);
+    if (auto fail = handleFlight(fl, "click")) return *fail;
+    if (auto ref = refreshWindowAfterFlight(*win, *pt); !ref) return failPhysical(ref.error());
+    if (yield_ && yield_->isEmergencyStopped()) {
+      return failPhysical("USER_INTERRUPTED", "User stopped Computer Use automation");
+    }
+    if (use_system_input && cfg.yield_on_user_input && yield_ && yield_->isPaused()) {
+      return failPhysical("USER_ACTIVE", "User input interrupted click");
     }
     const std::string btn = llm::jsonStrOr(args, "button", "left");
     const int clicks = static_cast<int>(std::clamp<int64_t>(llm::jsonInt64Or(args, "clicks", 1), 1, 3));
@@ -844,12 +858,12 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     const uintptr_t fg_before = sampleForegroundHwnd();
     auto r = input_.click(sid, *win, pt->first, pt->second, btn, clicks, jsonStringVec(args, "modifiers"),
                           hold_ms, cfg.max_click_hold_ms, use_system_input, exec_stop);
-    if (r && !cfg.sandbox_enabled) {
+    if (r) {
       pointer_.triggerClickRipple(sid, win->hwnd_val, pt->first, pt->second, clicks, std::max(0, hold_ms));
     }
     res = r ? makeOkJson(*r) : makeExecFail(r.error());
     if (!use_system_input) attachForegroundChanged(res, fg_before);
-    attachMarker(res, *win, pt->first, pt->second, "click", currentPreviewRect());
+    attachMarker(res, *win, pt->first, pt->second, "click");
   } else if (act == "toggle_mouse") {
     if (is_release_up) {
       // 释放鼠标按键不依赖目标窗口存活或前景状态，且自动沿用按下时的 Level 1 / Level 4 通道
@@ -879,68 +893,61 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     auto p2 = coords_.mapToDesktopPixel(sid, *win, args["to_x"].get<double>(), args["to_y"].get<double>(), rel);
     if (!p2) return failPhysical(p2.error());
     if (use_system_input) {
-      maybeNudgePip(p1->first, p1->second);
-      maybeNudgePip(p2->first, p2->second);
+      maybeNudgePreview(p1->first, p1->second);
+      maybeNudgePreview(p2->first, p2->second);
     }
     const int drag_dur_ms = static_cast<int>(std::clamp<int64_t>(llm::jsonInt64Or(args, "duration_ms", cfg.drag_duration_ms), 20, 6000));
-    const bool show_ptr = !cfg.sandbox_enabled;
-    if (show_ptr) {
-      const auto fl = pointer_.flyTo(sid, win->hwnd_val, use_system_input, p1->first, p1->second, 0, yield_.get(), exec_stop);
-      if (auto fail = handleFlight(fl, "drag")) return *fail;
-      if (auto ref = refreshWindowAfterFlight(*win, *p1, &(*p2)); !ref) return failPhysical(ref.error());
-      if (yield_ && yield_->isEmergencyStopped()) {
-        return failPhysical("USER_INTERRUPTED", "User stopped Computer Use automation");
-      }
-      if (use_system_input && cfg.yield_on_user_input && yield_ && yield_->isPaused()) {
-        return failPhysical("USER_ACTIVE", "User input interrupted drag");
-      }
-      // 拖拽起点进入长按持握态（持续 drag_dur_ms），拖动全程维持下压与呼吸光环，松手自然弹起
-      pointer_.triggerClickRipple(sid, win->hwnd_val, p1->first, p1->second, 1, std::max(120, drag_dur_ms));
+    const auto fl = pointer_.flyTo(sid, win->hwnd_val, use_system_input, p1->first, p1->second, 0, yield_.get(), exec_stop);
+    if (auto fail = handleFlight(fl, "drag")) return *fail;
+    if (auto ref = refreshWindowAfterFlight(*win, *p1, &(*p2)); !ref) return failPhysical(ref.error());
+    if (yield_ && yield_->isEmergencyStopped()) {
+      return failPhysical("USER_INTERRUPTED", "User stopped Computer Use automation");
     }
-    std::function<void(int, int)> on_drag_step;
-    if (show_ptr) {
-      const uintptr_t drag_hwnd = win->hwnd_val;
-      on_drag_step = [this, sid, drag_hwnd](int sx, int sy) { pointer_.snapPose(sid, drag_hwnd, sx, sy); };
+    if (use_system_input && cfg.yield_on_user_input && yield_ && yield_->isPaused()) {
+      return failPhysical("USER_ACTIVE", "User input interrupted drag");
     }
+    // 拖拽起点进入长按持握态（持续 drag_dur_ms），拖动全程维持下压与呼吸光环，松手自然弹起
+    pointer_.triggerClickRipple(sid, win->hwnd_val, p1->first, p1->second, 1, std::max(120, drag_dur_ms));
+    const uintptr_t drag_hwnd = win->hwnd_val;
+    std::function<void(int, int)> on_drag_step = [this, sid, drag_hwnd](int sx, int sy) {
+      pointer_.snapPose(sid, drag_hwnd, sx, sy);
+    };
     const uintptr_t fg_before = sampleForegroundHwnd();
     const int drag_steps = static_cast<int>(std::clamp<int64_t>(llm::jsonInt64Or(args, "steps", cfg.drag_steps), 4, 60));
     auto r = input_.drag(sid, *win, p1->first, p1->second, p2->first, p2->second,
                          llm::jsonStrOr(args, "button", "left"), jsonStringVec(args, "modifiers"),
                          drag_dur_ms, drag_steps,
                          use_system_input, exec_stop, std::move(on_drag_step));
-    if (r && show_ptr) {
+    if (r) {
       pointer_.snapPose(sid, win->hwnd_val, p2->first, p2->second);
     }
     res = r ? makeOkJson(*r) : makeExecFail(r.error());
     if (!use_system_input) attachForegroundChanged(res, fg_before);
-    attachMarker(res, *win, p2->first, p2->second, "drag", currentPreviewRect());
+    attachMarker(res, *win, p2->first, p2->second, "drag");
   } else if (act == "scroll") {
     auto win = resolveWin();
     if (!win) return failPhysical(win.error());
     if (auto uipi = requireWindowControllable(win->hwnd_val); !uipi) return failPhysical(uipi.error());
     auto pt = resolvePt(*win);
     if (!pt) return failPhysical(pt.error());
-    maybeNudgePip(pt->first, pt->second);
-    const bool show_ptr = !cfg.sandbox_enabled;
-    if (show_ptr) {
-      const auto fl = pointer_.flyTo(sid, win->hwnd_val, true, pt->first, pt->second, 0, yield_.get(), exec_stop);
-      if (auto fail = handleFlight(fl, "scroll")) return *fail;
-      if (auto ref = refreshWindowAfterFlight(*win, *pt); !ref) return failPhysical(ref.error());
-      if (yield_ && yield_->isEmergencyStopped()) {
-        return failPhysical("USER_INTERRUPTED", "User stopped Computer Use automation");
-      }
-      if (cfg.yield_on_user_input && yield_ && yield_->isPaused()) {
-        return failPhysical("USER_ACTIVE", "User input interrupted scroll");
-      }
+    maybeNudgePreview(pt->first, pt->second);
+    const auto fl = pointer_.flyTo(sid, win->hwnd_val, true, pt->first, pt->second, 0, yield_.get(), exec_stop);
+    if (auto fail = handleFlight(fl, "scroll")) return *fail;
+    if (auto ref = refreshWindowAfterFlight(*win, *pt); !ref) return failPhysical(ref.error());
+    if (yield_ && yield_->isEmergencyStopped()) {
+      return failPhysical("USER_INTERRUPTED", "User stopped Computer Use automation");
+    }
+    if (cfg.yield_on_user_input && yield_ && yield_->isPaused()) {
+      return failPhysical("USER_ACTIVE", "User input interrupted scroll");
     }
     const double dx = args.contains("delta_x") && args["delta_x"].is_number() ? args["delta_x"].get<double>() : 0.0;
     const double dy = args.contains("delta_y") && args["delta_y"].is_number() ? args["delta_y"].get<double>() : -3.0;
     auto r = input_.scroll(sid, *win, pt->first, pt->second, dx, dy);
-    if (r && show_ptr) {
+    if (r) {
       pointer_.triggerClickRipple(sid, win->hwnd_val, pt->first, pt->second);
     }
     res = r ? makeOkJson(*r) : makeFail(r.error());
-    attachMarker(res, *win, pt->first, pt->second, "scroll", currentPreviewRect());
+    attachMarker(res, *win, pt->first, pt->second, "scroll");
   } else if (act == "type_text") {
     auto win = resolveWin();
     if (!win) return failPhysical(win.error());
@@ -955,7 +962,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     if (auto uipi = requireWindowControllable(win->hwnd_val); !uipi) return failPhysical(uipi.error());
     const uintptr_t fg_before = sampleForegroundHwnd();
     auto r = input_.pasteText(sid, *win, llm::jsonStrOr(args, "text"), llm::jsonStrOr(args, "format", "text"),
-                              use_system_input, exec_stop, cfg.preserve_clipboard);
+                              use_system_input, exec_stop, cfg.preserve_clipboard, cfg.max_clipboard_bytes);
     res = r ? makeOkJson(*r) : makeExecFail(r.error());
     if (!use_system_input) attachForegroundChanged(res, fg_before);
   } else if (act == "press_key") {
@@ -1001,19 +1008,6 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     if (rel > 0) res.output += "\n(Auto-released " + std::to_string(rel) + " held input(s).)";
   } else {
     res.held_labels = input_.heldLabels(sid);
-  }
-  // 远程/沙盒代理执行完毕时顺带捎带该会话积累的外部窗口活动通知，零额外往返
-  if (cfg.sandbox_enabled && !sid.empty()) {
-    const auto notices = watcher_.takeNotices(sid);
-    if (!notices.empty()) {
-      nlohmann::json narr = nlohmann::json::array();
-      for (const auto& n : notices) {
-        narr.push_back({{"app_handle", n.app_handle}, {"window_id", n.window_id}, {"source", n.source}});
-      }
-      nlohmann::json m = (res.meta && res.meta->is_object()) ? *res.meta : nlohmann::json::object();
-      m["_remote_activity_notices"] = std::move(narr);
-      res.meta = std::move(m);
-    }
   }
   return res;
 }

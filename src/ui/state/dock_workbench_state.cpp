@@ -743,6 +743,9 @@ bool DockWorkbenchState::isContentReferencedInAnySession(std::wstring_view kind,
 }
 
 void DockWorkbenchState::handleTabClosed(const el::dock::DockTab& tab) {
+  if (tab.kind == L"session" && current_surface_ && !tab.contentId.empty()) {
+    current_surface_->subagent_tabs.erase(utf::wideToUtf8(tab.contentId));
+  }
   if (!isContentReferencedInAnySession(tab.kind, tab.contentId)) {
     if (tab.kind == L"terminal") {
       if (auto it = terminals_.find(tab.contentId); it != terminals_.end()) {

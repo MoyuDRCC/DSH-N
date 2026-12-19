@@ -17,6 +17,8 @@ struct NormalizedImageVariant {
   std::string media_type;     // "image/png" | "image/jpeg" | "image/webp"
   int width = 0;
   int height = 0;
+  int original_width = 0;   // 仅读取期规范化：图片被缩小前的原始宽高
+  int original_height = 0;
   bool has_alpha = false;
   std::vector<uint8_t> bytes;
 };
@@ -50,5 +52,11 @@ Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
     std::string_view attachment_hash,
     std::span<const uint8_t> raw_bytes,
     const std::filesystem::path& dsh_home = {});
+
+// 读取期准入：完整解码校验，对齐原版 50 MiB / 6400 万像素 / 65535 单边限制，
+// 清理元数据并将结果限制在 2048x2048 总像素、8192 长边与 4 MiB 内；干净的
+// 单帧 8-bit sRGB/sRGBA PNG/JPEG/WebP 在限制内逐字节直通。
+Result<NormalizedImageVariant> normalizeReadImage(
+    std::span<const uint8_t> raw_bytes);
 
 }  // namespace dsh::llm

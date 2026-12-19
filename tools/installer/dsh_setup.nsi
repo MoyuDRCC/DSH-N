@@ -20,7 +20,7 @@ SetCompressorDictSize 32
 !define APP_NAME "DeepSeek Harness Native"
 !define APP_PUBLISHER "DeepSeek Harness Native"
 !define APP_EXE "dsh_desktop.exe"
-!define AGENT_EXE "dsh_cua_agent.exe"
+!define LEGACY_AGENT_EXE "dsh_cua_agent.exe"
 !define CLI_EXE "dsh_cli.exe"
 !define CLI_CMD "dsh.cmd"
 !define UNINSTALL_EXE "Uninstall DeepSeek Harness Native.exe"
@@ -208,8 +208,9 @@ Section "-Core"
 
   !insertmacro PublishInstallStage 1
   SetOutPath "$INSTDIR"
+  ; 旧版沙盒/VM 代理已移除；升级安装时清理遗留可执行文件
+  Delete "$INSTDIR\${LEGACY_AGENT_EXE}"
   File "${STAGE_DIR}\${APP_EXE}"
-  File "${STAGE_DIR}\${AGENT_EXE}"
   File "${STAGE_DIR}\${CLI_EXE}"
   File "${STAGE_DIR}\${CLI_CMD}"
   File "${STAGE_DIR}\README.txt"
@@ -271,7 +272,7 @@ Section "Uninstall"
   RMDir "$SMPROGRAMS\${APP_NAME}"
 
   Delete "$INSTDIR\${APP_EXE}"
-  Delete "$INSTDIR\${AGENT_EXE}"
+  Delete "$INSTDIR\${LEGACY_AGENT_EXE}"
   Delete "$INSTDIR\${CLI_EXE}"
   Delete "$INSTDIR\${CLI_CMD}"
   Delete "$INSTDIR\README.txt"

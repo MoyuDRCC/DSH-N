@@ -351,10 +351,14 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
     const bool wakes_turn = !turns_[cur_turn_].has_turn_opener &&
                             !turns_[cur_turn_].has_assistant_activity && cur_step_ <= 1 &&
                             (src_kind == "retry" || src_kind == "schedule" || src_kind == "job" ||
-                             src_kind == "subagent" || src_kind == "goal" || src_kind == "team" ||
+                             src_kind == "subagent" || src_kind == "subagent-settled" || src_kind == "subagent-notification" ||
+                             src_kind == "agent-message" || src_kind == "team-message" ||
+                             src_kind == "tool-jobs" || src_kind == "cordis-host-runner" ||
+                             src_kind == "goal" || src_kind == "team" ||
                              src_kind == "session-auto-resume" ||
                              src_kind == "continuation" || src_kind == "continue" || src_kind == "github" ||
-                             src_kind == "webhook" || src_kind == "plugin" || src_kind == "request");
+                             src_kind == "webhook" || src_kind == "plugin" || src_kind == "request") &&
+                            (src_kind != "retry" || full_text.empty());
     if (wakes_turn) {
       turns_[cur_turn_].has_turn_opener = true;
       ChatDisplayItem ti;
@@ -363,7 +367,11 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
       ti.turn = cur_turn_;
       ti.kind = ChatDisplayItem::Kind::TurnTrigger;
       ti.tool_name = utf::utf8ToWide(src_kind);
-      ti.title = formatTurnTriggerTitle(src_kind, en);
+      ti.trigger_stop_reason = safeJsonStr(msg.source, "stopReason");
+      ti.trigger_sender_session_id = safeJsonStr(msg.source, "senderSessionId");
+      ti.title = (src_kind == "subagent-settled")
+                     ? formatSubagentSettledTitle(ti.trigger_stop_reason, en)
+                     : formatTurnTriggerTitle(src_kind, en);
       if (!full_text.empty()) {
         ti.body = utf::utf8ToWide(utf::capUtf8Prefix(full_text, 16384));
       }
@@ -804,12 +812,30 @@ void SessionViewProjector::handleToolResultEvent(const compat::SessionEvent& ev)
 
   std::string joined_out;
   std::string img_hash;
+  ToolImageRef image_ref;
+  std::string image_extra;
+  auto is_image_envelope = [](std::string_view text) {
+    return text.starts_with("<path>") && text.find("</path>\n<type>image</type>\n<content>\n") != std::string_view::npos &&
+           text.ends_with("\n</content>");
+  };
   for (const auto& blk : tool_msg.content) {
     if (blk.type == llm::ContentBlock::Type::Text && !blk.text.empty()) {
       if (!joined_out.empty()) joined_out.push_back('\n');
       joined_out.append(blk.text);
+      if (!is_image_envelope(blk.text)) {
+        if (!image_extra.empty()) image_extra.push_back('\n');
+        image_extra.append(blk.text);
+      }
     } else if (blk.type == llm::ContentBlock::Type::Image && !blk.image_hash.empty()) {
       img_hash = blk.image_hash;
+      if (image_ref.attachment_id.empty()) {
+        image_ref.attachment_id = compat::canonicalAttachmentId(blk.image_hash);
+        image_ref.bytes = blk.file_bytes;
+        image_ref.width = blk.image_width;
+        image_ref.height = blk.image_height;
+        image_ref.original_width = blk.image_original_width;
+        image_ref.original_height = blk.image_original_height;
+      }
     }
   }
 
@@ -825,6 +851,16 @@ void SessionViewProjector::handleToolResultEvent(const compat::SessionEvent& ev)
         target.duration_ms = 0;
       }
       if (!img_hash.empty()) target.image_attachment_id = img_hash;
+      if (!image_ref.attachment_id.empty()) {
+        if (meta_ptr && meta_ptr->contains("path") && (*meta_ptr)["path"].is_string()) {
+          image_ref.path = (*meta_ptr)["path"].get<std::string>();
+        }
+        if (image_ref.path.empty() && !target.tool_file_path.empty()) {
+          image_ref.path = utf::wideToUtf8(target.tool_file_path);
+        }
+        if (!image_extra.empty()) image_ref.extra_text = utf::utf8ToWide(image_extra);
+        target.tool_image = std::move(image_ref);
+      }
       ToolCardProjector::attachToolResult(joined_out, tool_msg.is_error || ev.data.contains("error"),
                                           meta_ptr, opts_.workspace_utf8, target);
       if (target.tool_name == L"run_code" || target.tool_name == L"cua_run_code") {

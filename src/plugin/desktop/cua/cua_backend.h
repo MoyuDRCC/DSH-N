@@ -11,11 +11,12 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace dsh::plugin::cua {
 
-// 统一后端执行请求信封（覆盖全部 24 动作及内部 _resolve_app / _capture_preview）
+// 本机 CUA 执行请求信封（覆盖全部桌面动作及内部应用解析）
 struct CuaBackendRequest {
   std::string session_id;
   std::string action;
@@ -102,12 +103,16 @@ private:
 
 // 在执行 Level 1 SendInput 后记录系统输入节拍，避免 GetLastInputInfo 将自身注入误判为用户活动
 void notifyCuaAgentSystemInput() noexcept;
+uint32_t lastCuaAgentSystemInputTick() noexcept;
+int64_t lastCuaAgentSystemInputMs() noexcept;
 
-// 剪贴板快照辅助：持有进程级剪贴板互斥锁，写入并记录 GetClipboardSequenceNumber()，
-// 粘贴后经可取消消化窗口校验序列号无变更再无损恢复（避免覆盖用户并发 Ctrl+C）
+// 剪贴板快照辅助：仅在启用保存时持有进程级剪贴板互斥锁；捕获全部可克隆格式（含空剪贴板），
+// 写入并记录 GetClipboardSequenceNumber()，粘贴后经可取消消化窗口校验序列号无变更再无损恢复。
+// 无法完整捕获原剪贴板时 writePayload 在改写前拒绝，避免破坏用户数据。
 class ScopedClipboardPreserver {
 public:
-  explicit ScopedClipboardPreserver(bool enabled, int settle_ms = 120, std::stop_token stop = {});
+  explicit ScopedClipboardPreserver(bool enabled, int settle_ms = 120, std::stop_token stop = {},
+                                     size_t max_saved_bytes = 32u * 1024u * 1024u);
   ~ScopedClipboardPreserver();
 
   ScopedClipboardPreserver(const ScopedClipboardPreserver&) = delete;
@@ -123,67 +128,38 @@ private:
   bool written_ = false;
   bool pasted_ = false;
   int settle_ms_ = 120;
+  size_t max_saved_bytes_ = 32u * 1024u * 1024u;
   uint32_t written_seq_ = 0;
   std::stop_token stop_;
-  std::wstring saved_unicode_;
+  // 原剪贴板各格式的原始全局内存字节；空列表表示原剪贴板为空
+  std::vector<std::pair<unsigned int, std::string>> saved_formats_;
   std::wstring written_unicode_;
 };
 
-struct CuaCaptureRect {
-  int left = 0;
-  int top = 0;
-  int width = 0;
-  int height = 0;
-};
-
-// Computer Use 统一后端接口：LocalCuaBackend（本机与沙盒代理共用）与 RemoteCuaBackend（隔离沙盒/远程 VM）
-class ICuaBackend {
-public:
-  virtual ~ICuaBackend() = default;
-
-  virtual CuaExecutionMode mode() const noexcept = 0;
-  virtual CuaEnvStatus queryEnvStatus() = 0;
-  virtual CuaBackendResponse execute(const CuaBackendRequest& req, std::stop_token stop) = 0;
-  virtual void clearSession(std::string_view session_id) = 0;
-  virtual void releaseAllInputs() = 0;
-  virtual std::vector<CuaWindowActivityNotice> takeWindowActivityNotices(std::string_view /*session_id*/) {
-    return {};
-  }
-
-  // 悬浮小窗实时预览与人工接管（本地后端推送最近截图缩略图，远程后端支持 5~10fps 画面流与接管透传）
-  virtual void setPreviewCallback(std::function<void(CuaPreviewFrame)> cb) = 0;
-  virtual void setPreviewStreaming(bool /*enabled*/, int /*fps*/ = 8) {}
-  virtual bool sendTakeoverEvent(const CuaTakeoverEvent& /*ev*/) { return false; }
-};
-
 // 本机后端：直接驱动当前桌面 CuaUiaEngine / CuaCaptureEngine / CuaInputEngine / CuaCoordTracker
-// （宿主机本机模式与沙盒内 dsh_cua_agent.exe 复用同一份实现）
-class LocalCuaBackend final : public ICuaBackend {
+class LocalCuaBackend final {
 public:
   explicit LocalCuaBackend(std::shared_ptr<CuaUserYieldGuard> yield_guard = nullptr);
-  ~LocalCuaBackend() override;
+  ~LocalCuaBackend();
 
-  CuaExecutionMode mode() const noexcept override { return CuaExecutionMode::Local; }
-  CuaEnvStatus queryEnvStatus() override;
-  CuaBackendResponse execute(const CuaBackendRequest& req, std::stop_token stop) override;
-  void clearSession(std::string_view session_id) override;
+  CuaEnvStatus queryEnvStatus();
+  CuaBackendResponse execute(const CuaBackendRequest& req, std::stop_token stop);
+  void clearSession(std::string_view session_id);
   // 非阻塞清理本地会话快照/坐标/观察器/视觉状态（不获取输入互斥锁，供 UI 线程撤销与配置变更即时失效状态）
   void clearSessionState(std::string_view session_id);
-  void releaseAllInputs() override;
-  std::vector<CuaWindowActivityNotice> takeWindowActivityNotices(std::string_view session_id) override;
-  void setPreviewCallback(std::function<void(CuaPreviewFrame)> cb) override;
+  void releaseAllInputs();
+  std::vector<CuaWindowActivityNotice> takeWindowActivityNotices(std::string_view session_id);
+  void setPreviewCallback(std::function<void(CuaPreviewFrame)> cb);
   void setCastTargetCallback(std::function<void(CuaCastTarget)> cb);
-  bool sendTakeoverEvent(const CuaTakeoverEvent& ev) override;
-
-  // 抓取整个虚拟主屏缩略 JPEG（供 dsh_cua_agent.exe 实时预览流使用）
-  bool captureDesktopPreviewJpeg(int max_width, int jpeg_quality, CuaPreviewFrame& out, uint64_t& last_hash);
 
   // 本机模式下回报悬浮小窗屏幕矩形，若目标点击点落入悬浮窗内自动触发对角避让
   void setPipAvoidBounds(int left, int top, int right, int bottom, bool visible);
   void setPipNudgeCallback(std::function<void()> cb);
+  // 自动投屏窗可能同时存在多路，逐窗登记矩形并在命中时通知 UI 集体避让
+  void setCastPreviewAvoidBounds(const std::vector<CuaPreviewAvoidRect>& rects);
+  void setCastPreviewNudgeCallback(std::function<void(const std::vector<uintptr_t>&, int, int)> cb);
 
-  // 同步减动偏好、查询当前截图矩形、按会话淡出视觉覆层并安全关闭覆层线程
-  CuaCaptureRect currentPreviewRect() const;
+  // 同步减动偏好、按会话淡出视觉覆层并安全关闭覆层线程
   void setAnimationsReducedMotion(bool reduced);
   CuaCastPointerSnapshot queryCastPointer(uintptr_t target_hwnd) const;
   void clearSessionVisuals(std::string_view session_id);
@@ -202,52 +178,16 @@ private:
   mutable std::mutex preview_mu_;
   std::function<void(CuaPreviewFrame)> preview_cb_;
   std::function<void(CuaCastTarget)> cast_target_cb_;
-  CuaCaptureRect last_capture_rect_{};
-  std::atomic<uint64_t> preview_seq_{1};
   std::mutex pip_mu_;
   int pip_l_ = 0, pip_t_ = 0, pip_r_ = 0, pip_b_ = 0;
   bool pip_visible_ = false;
   std::function<void()> pip_nudge_cb_;
+  // 与 pip_mu_ 共用一把锁：单路手动 PiP 与多路自动投屏的避让规则一致
+  std::vector<CuaPreviewAvoidRect> cast_preview_rects_;
+  std::function<void(const std::vector<uintptr_t>&, int, int)> cast_preview_nudge_cb_;
 };
 
-// 远程/沙盒后端：通过 MappedFolderTransport（3A Windows Sandbox）或 TcpTokenTransport（3B 远程/VM）驱动 dsh_cua_agent.exe
-class RemoteCuaBackend final : public ICuaBackend {
-public:
-  RemoteCuaBackend();
-  ~RemoteCuaBackend() override;
-
-  void configure(const CuaConfig& cfg, const std::filesystem::path& app_bin_dir);
-  bool start(std::string_view workspace_root, std::string* err_out = nullptr, std::stop_token stop = {});
-  void stop();
-  // 永久停机：封锁后续异步 start() 请求并立即中断/回收所有远端连接与沙盒进程
-  void shutdown();
-  void regenerateToken();
-  void showNativeSandboxWindow();
-
-  CuaSandboxState sandboxState() const;
-  std::string statusMessage() const;
-  std::string peerName() const;
-  std::string pairCommand() const;
-  void setStatusCallback(std::function<void()> cb);
-
-  CuaExecutionMode mode() const noexcept override;
-  CuaEnvStatus queryEnvStatus() override;
-  CuaBackendResponse execute(const CuaBackendRequest& req, std::stop_token stop) override;
-  void clearSession(std::string_view session_id) override;
-  void releaseAllInputs() override;
-  std::vector<CuaWindowActivityNotice> takeWindowActivityNotices(std::string_view session_id) override;
-  void setPreviewCallback(std::function<void(CuaPreviewFrame)> cb) override;
-  void setPreviewStreaming(bool enabled, int fps = 8) override;
-  bool sendTakeoverEvent(const CuaTakeoverEvent& ev) override;
-
-private:
-  struct Impl;
-  std::unique_ptr<Impl> impl_;
-};
-
-bool isWindowsSandboxInstalled();
-
-// 基于独立 HWND_MESSAGE 宿主的安全剪贴板 UTF-8 文本读写（供本机防抢占与沙盒剪贴板同步共用）
+// 基于独立 HWND_MESSAGE 宿主的安全剪贴板 UTF-8 文本读写
 bool readClipboardTextUtf8(std::string& utf8_out);
 bool writeClipboardTextUtf8(std::string_view utf8_text);
 

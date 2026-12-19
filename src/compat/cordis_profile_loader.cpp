@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -57,6 +58,88 @@ std::optional<double> parseDoubleOpt(std::string_view s) {
   const double v = std::strtod(std::string(s).c_str(), &end);
   if (!end || *end != '\0') return std::nullopt;
   return v;
+}
+
+// 将 YAML 标量转换回 JSON，供 standaloneRunCode 的未知 runtime/executor 字段无损回写
+nlohmann::json yamlScalarToJson(std::string_view v) {
+  if (v == "true") return true;
+  if (v == "false") return false;
+  if (v == "null" || v == "~") return nullptr;
+  const int64_t n = parseInt64Or(v, (std::numeric_limits<int64_t>::min)());
+  if (n != (std::numeric_limits<int64_t>::min)()) return n;
+  if (const auto d = parseDoubleOpt(v); d.has_value()) return *d;
+  return std::string(v);
+}
+
+void skipFlowWs(std::string_view& s) {
+  while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
+    s.remove_prefix(1);
+  }
+}
+
+bool parseFlowObject(std::string_view& s, nlohmann::json& out);
+
+bool parseFlowValue(std::string_view& s, nlohmann::json& out) {
+  skipFlowWs(s);
+  if (s.empty()) return false;
+  if (s.front() == '{') return parseFlowObject(s, out);
+  size_t i = 0;
+  bool in_single = false, in_double = false, escaped = false;
+  for (; i < s.size(); ++i) {
+    const char c = s[i];
+    if (escaped) { escaped = false; continue; }
+    if (c == '\\' && in_double) { escaped = true; continue; }
+    if (c == '\'' && !in_double) { in_single = !in_single; continue; }
+    if (c == '"' && !in_single) { in_double = !in_double; continue; }
+    if (!in_single && !in_double && (c == ',' || c == '}' || c == ']')) break;
+  }
+  if (in_single || in_double) return false;
+  const std::string tok = trim(s.substr(0, i));
+  s.remove_prefix(i);
+  if (tok.empty() || tok.front() == '[') return false;
+  if (tok.front() == '"' || tok.front() == '\'') { out = unquote(tok); return true; }
+  if (tok == "true") { out = true; return true; }
+  if (tok == "false") { out = false; return true; }
+  if (tok == "null" || tok == "~") { out = nullptr; return true; }
+  const int64_t n = parseInt64Or(tok, std::numeric_limits<int64_t>::min());
+  if (n != std::numeric_limits<int64_t>::min()) { out = n; return true; }
+  out = tok;
+  return true;
+}
+
+bool parseFlowObject(std::string_view& s, nlohmann::json& out) {
+  skipFlowWs(s);
+  if (s.empty() || s.front() != '{') return false;
+  s.remove_prefix(1);
+  out = nlohmann::json::object();
+  while (true) {
+    skipFlowWs(s);
+    if (s.empty()) return false;
+    if (s.front() == '}') { s.remove_prefix(1); return true; }
+    size_t colon = std::string_view::npos;
+    bool in_single = false, in_double = false, escaped = false;
+    for (size_t i = 0; i < s.size(); ++i) {
+      const char c = s[i];
+      if (escaped) { escaped = false; continue; }
+      if (c == '\\' && in_double) { escaped = true; continue; }
+      if (c == '\'' && !in_double) { in_single = !in_single; continue; }
+      if (c == '"' && !in_single) { in_double = !in_double; continue; }
+      if (!in_single && !in_double && c == ':') { colon = i; break; }
+      if (!in_single && !in_double && (c == ',' || c == '}')) break;
+    }
+    if (colon == std::string_view::npos) return false;
+    std::string key = unquote(trim(s.substr(0, colon)));
+    if (key.empty()) return false;
+    s.remove_prefix(colon + 1);
+    nlohmann::json val;
+    if (!parseFlowValue(s, val)) return false;
+    out[key] = std::move(val);
+    skipFlowWs(s);
+    if (s.empty()) return false;
+    if (s.front() == ',') { s.remove_prefix(1); continue; }
+    if (s.front() == '}') { s.remove_prefix(1); return true; }
+    return false;
+  }
 }
 
 // 解析单个 YAML 重试策略块（供 llm-deepseek 与 llm-pi-ai 共用）
@@ -225,6 +308,12 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
   bool saw_selected_default = false;
   bool saw_cua_win_offer_skill = false;
   bool saw_cua_win_timeout = false;
+  // blockSystemInput 以 ui-cua（UI 写入权威）为准；cua-windows 仅作旧配置兼容读取，在 ui-cua 缺省时兜底
+  std::optional<bool> ui_cua_block_input;
+  std::optional<bool> cua_win_block_input;
+  std::string cua_nested_top;
+  std::string cua_nested_sub;
+  int cua_nested_sub_indent = -1;
 
   // llm-deepseek 块状态
   int ds_config_indent = -1;
@@ -351,6 +440,9 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
       section_config_indent = -1;
       section_field_indent = -1;
       saw_selected_default = false;
+      cua_nested_top.clear();
+      cua_nested_sub.clear();
+      cua_nested_sub_indent = -1;
 
       const std::string rest = trim(std::string_view(t).substr(2));
       const bool is_insert_hdr = rest.starts_with("insert:") &&
@@ -694,8 +786,68 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
     }
 
     if (current_top_id == "cua-windows") {
-      if (indent != section_field_indent) continue;
       std::string k, v;
+      // inputGap / standaloneRunCode 是上游唯一的嵌套配置块；逐层读取直接子对象与标量字段
+      if (indent > section_field_indent && !cua_nested_top.empty()) {
+        if (!splitKeyValue(t, k, v)) continue;
+        auto& cua_cfg = ensurePluginCfgObj("computer-use");
+        if (cua_nested_top == "inputGap") {
+          if (cua_nested_sub.empty() || indent <= cua_nested_sub_indent) {
+            if (k == "show" || k == "activate" || k == "useSystemInput") {
+              auto& gap_cfg = cua_cfg["inputGap"];
+              if (!gap_cfg.is_object()) gap_cfg = nlohmann::json::object();
+              if (k == "show" && v == "off") {
+                gap_cfg["show"] = "off";
+                cua_nested_sub.clear();
+                cua_nested_sub_indent = -1;
+              } else if (v.empty()) {
+                if (!gap_cfg[k].is_object()) gap_cfg[k] = nlohmann::json::object();
+                cua_nested_sub = k;
+                cua_nested_sub_indent = indent;
+              }
+            }
+          } else {
+            auto& gap_cfg = cua_cfg["inputGap"][cua_nested_sub];
+            if (k == "quietForMs" || k == "maxWaitMs") {
+              if (const int64_t n = parseInt64Or(v, -1); n >= 1) gap_cfg[k] = n;
+            } else if (k == "events" && (v == "keyboard" || v == "all")) {
+              gap_cfg[k] = v;
+            }
+          }
+        } else if (cua_nested_top == "standaloneRunCode") {
+          if (cua_nested_sub.empty() || indent <= cua_nested_sub_indent) {
+            if ((k == "runtime" || k == "executor") && v.empty()) {
+              auto& sc = cua_cfg["standaloneRunCode"];
+              if (!sc.is_object()) sc = nlohmann::json::object();
+              if (!sc[k].is_object()) sc[k] = nlohmann::json::object();
+              cua_nested_sub = k;
+              cua_nested_sub_indent = indent;
+            }
+          } else if (k == "timeoutMs" || k == "maxTimeoutMs" || k == "maxOutputBytes" ||
+                     k == "maxSubCallsPerMinute" || k == "maxParallelSubCalls") {
+            if (const int64_t n = parseInt64Or(v, -1); n >= 1) {
+              cua_cfg["standaloneRunCode"][cua_nested_sub][k] = n;
+            }
+          } else if (indent == cua_nested_sub_indent + 2 && !v.empty() && v.front() != '{' && v.front() != '[' &&
+                     v.front() != '|' && v.front() != '>') {
+            // 未知直接子标量原样保留，避免详情页保存时丢失上游 Node runtime 的其他设置
+            cua_cfg["standaloneRunCode"][cua_nested_sub][k] = yamlScalarToJson(v);
+          }
+        } else if (cua_nested_top == "screenshotTarget") {
+          if (k == "longEdge" || k == "maxBytes") {
+            if (const int64_t n = parseInt64Or(v, -1); n >= 1) {
+              auto& target = cua_cfg["screenshotTarget"];
+              if (!target.is_object()) target = nlohmann::json::object();
+              target[k] = n;
+            }
+          }
+        }
+        continue;
+      }
+      if (indent != section_field_indent) continue;
+      cua_nested_top.clear();
+      cua_nested_sub.clear();
+      cua_nested_sub_indent = -1;
       if (splitKeyValue(t, k, v)) {
         if (k == "offerSkill" && (v == "true" || v == "false")) {
           ensurePluginCfgObj("computer-use")["offer_skill"] = (v == "true");
@@ -711,6 +863,32 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
               saw_cua_win_timeout = true;
             }
           }
+        } else if (k == "blockSystemInput" && (v == "true" || v == "false")) {
+          cua_win_block_input = (v == "true");
+        } else if (k == "requireSystemInputApproval" && (v == "true" || v == "false")) {
+          ensurePluginCfgObj("computer-use")["requireSystemInputApproval"] = (v == "true");
+        } else if (k == "agentPreset") {
+          auto& cua_cfg = ensurePluginCfgObj("computer-use");
+          if (v == "false") cua_cfg["agentPreset"] = false;
+          else if (!v.empty()) cua_cfg["agentPreset"] = v;
+        } else if (k == "recentActivityWindowMs") {
+          auto& cua_cfg = ensurePluginCfgObj("computer-use");
+          if (v == "off") cua_cfg["recentActivityWindowMs"] = "off";
+          else if (const int64_t n = parseInt64Or(v, -1); n >= 1) cua_cfg["recentActivityWindowMs"] = n;
+        } else if (k == "maxAppMatches" || k == "timeoutMs" || k == "maxElements" || k == "maxDepth" ||
+                   k == "maxClickHoldMs" || k == "dragDurationMs" || k == "dragSteps" || k == "maxClipboardBytes") {
+          if (const int64_t n = parseInt64Or(v, -1); n >= 0) {
+            // UI/manifest 与旧配置用 snake 的键统一落 snake；其余新键用上游 camel
+            const std::string key = k == "maxElements" ? "max_elements" : (k == "maxDepth" ? "max_depth" : k);
+            ensurePluginCfgObj("computer-use")[key] = n;
+          }
+        } else if ((k == "inputGap" || k == "standaloneRunCode" || k == "screenshotTarget") && !v.empty()) {
+          // YAML flow-style 单行映射（上游合法写法），如 inputGap: { show: { quietForMs: 100 } }
+          std::string_view flow(v);
+          nlohmann::json obj;
+          if (flow.front() == '{' && parseFlowObject(flow, obj)) ensurePluginCfgObj("computer-use")[k] = std::move(obj);
+        } else if ((k == "inputGap" || k == "standaloneRunCode" || k == "screenshotTarget") && v.empty()) {
+          cua_nested_top = k;
         }
       }
       continue;
@@ -723,7 +901,7 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
         if (k == "enabled" && (v == "true" || v == "false")) {
           cfg.plugins["computer-use"].enabled = (v == "true");
         } else if (k == "blockSystemInput" && (v == "true" || v == "false")) {
-          ensurePluginCfgObj("computer-use")["block_system_input"] = (v == "true");
+          ui_cua_block_input = (v == "true");
         } else if (k == "blockPreview" && (v == "true" || v == "false")) {
           ensurePluginCfgObj("computer-use")["block_preview"] = (v == "true");
         } else if (k == "blockAnimations" && (v == "true" || v == "false")) {
@@ -1008,6 +1186,13 @@ void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
     }
 
     // 其余未在白名单中的外部插件段落静默跳过
+  }
+
+  // 统一在解析结束后裁决 blockSystemInput：ui-cua 权威优先，cua-windows 仅在 ui-cua 未显式设置时兼容生效
+  if (ui_cua_block_input.has_value()) {
+    ensurePluginCfgObj("computer-use")["block_system_input"] = *ui_cua_block_input;
+  } else if (cua_win_block_input.has_value()) {
+    ensurePluginCfgObj("computer-use")["block_system_input"] = *cua_win_block_input;
   }
 
   flushAllowedModelItem();

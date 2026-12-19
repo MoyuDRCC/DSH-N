@@ -11,6 +11,7 @@
 #include "ui/views/shell/shell_views.h"
 #include "update/update_installer.h"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -48,6 +49,26 @@ double processCpuTimeMs() {
   return static_cast<double>(to100ns(kernel_t) + to100ns(user_t)) / 10'000.0;
 }
 
+// 初始窗口按主显示器工作区的 DIP 上限取值：高 DPI 下固定 1440x900 会超出工作区被裁剪；
+// 直接截到可用工作区的 90%，让面板按设计走浮层而不是硬挤 dock。
+el::Size resolveInitialWindowSize() {
+  RECT work{0, 0, 1440, 900};
+  HMONITOR monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  MONITORINFO info{sizeof(info)};
+  if (monitor != nullptr && GetMonitorInfoW(monitor, &info)) work = info.rcWork;
+  UINT dpi = 96;
+  if (HMODULE user = GetModuleHandleW(L"user32.dll")) {
+    using GetDpiForSystemFn = UINT(WINAPI*)();
+    if (auto fn = reinterpret_cast<GetDpiForSystemFn>(
+            reinterpret_cast<void*>(GetProcAddress(user, "GetDpiForSystem")))) {
+      if (const UINT v = fn(); v > 0) dpi = v;
+    }
+  }
+  const float scale = static_cast<float>(dpi) / 96.f;
+  const float work_w = static_cast<float>(work.right - work.left) / scale;
+  const float work_h = static_cast<float>(work.bottom - work.top) / scale;
+  return {std::min(1440.f, work_w * 0.9f), std::min(900.f, work_h * 0.9f)};
+}
 void printBudgetReport(double startup_ms, double idle_cpu_delta_ms, const el::FrameWorkStats& fw) {
   PROCESS_MEMORY_COUNTERS_EX pmc{};
   pmc.cb = sizeof(pmc);
@@ -457,7 +478,11 @@ int main(int argc, char** argv) {
 
   el::WindowConfig win_cfg;
   win_cfg.title = L"DeepSeek Harness";
+#if defined(_WIN32)
+  win_cfg.size = resolveInitialWindowSize();
+#else
   win_cfg.size = {1440.f, 900.f};
+#endif
   win_cfg.customChrome = true;
   win_cfg.chromeThemeMode = el::ChromeThemeMode::FollowTheme;
   win_cfg.placement = el::WindowPlacement::Center;

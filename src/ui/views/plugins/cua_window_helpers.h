@@ -58,10 +58,6 @@ bool captureWindowRgba(HWND target_hwnd,
                        uint64_t prev_hash,
                        bool force_convert);
 
-// Win32 UTF-8 剪贴板读写辅助（供沙盒剪贴板推拉与配置页复制命令共用）
-void copyUtf8ToWinClipboard(std::string_view utf8);
-std::string readUtf8FromWinClipboard();
-
 #endif
 
 }  // namespace dsh::ui

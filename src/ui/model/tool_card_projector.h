@@ -67,6 +67,11 @@ struct ToolDiffRecord {
   std::string new_text;
 };
 
+// 解析 apply_patch 正文中的目标文件列表（供顶层补丁行与 PTC 子调用共用）
+void parseApplyPatchFileLinks(std::string_view patch_text,
+                              std::string_view workspace_utf8,
+                              std::vector<ToolPatchFileLink>& out_links);
+
 // 解析工具调用参数、执行结果与元数据，填充富卡片模型并汇总本轮文件变更与交付物
 class ToolCardProjector {
 public:

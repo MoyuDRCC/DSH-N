@@ -31,6 +31,12 @@ struct PtcImageInfo {
   int height = 0;
 };
 
+// 宿主向 PTC 环境提供的只读 ES 模块（例如 CUA 的 connectCua bridge）
+struct PtcHostModule {
+  std::string specifier;
+  std::string source;
+};
+
 struct PtcSubCallOutcome {
   bool ok = false;
   std::string tool_name;
@@ -64,6 +70,8 @@ struct PtcProgramRequest {
   bool reset_session_state = false;
   // 按工具名登记的 PTC JS 门面引导脚本（每个 QuickJS 会话环境仅初始化一次）
   std::vector<std::pair<std::string, std::string>> facade_bootstraps;
+  // 当前请求可由 `await import(specifier)` 加载的宿主模块；由 PTC 宿主按 exact specifier 解析
+  std::vector<PtcHostModule> host_modules;
 };
 
 struct PtcProgramResult {

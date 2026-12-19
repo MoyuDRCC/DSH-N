@@ -607,7 +607,7 @@ Result<std::filesystem::path> preparePortablePayload(const std::filesystem::path
   }
 
 #if !defined(_WIN32)
-  for (const char* bin_name : {"dsh_desktop", "dsh_cua_agent", "dsh_cli"}) {
+  for (const char* bin_name : {"dsh_desktop", "dsh_cli"}) {
     const auto bp = payload_root / bin_name;
     if (std::filesystem::is_regular_file(bp, ec) && !ec) {
       (void)::chmod(bp.c_str(), 0755);

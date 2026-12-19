@@ -1,4 +1,5 @@
 add_library(dsh_ui_model STATIC
+  activity_rules.cpp
   process_grouper.cpp
   ptc_projection.cpp
   secret_text_masker.cpp
@@ -9,6 +10,7 @@ add_library(dsh_ui_model STATIC
   session_panel_budget.cpp
   sidebar_search_index.cpp
   stats_projector.cpp
+  subagent_catalog_store.cpp
   tool_card_projector.cpp
   trajectory_projector.cpp
 )

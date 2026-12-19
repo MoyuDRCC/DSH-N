@@ -36,6 +36,8 @@ public:
   void append(std::string_view chunk);
   std::string readDelta(uint64_t& cursor) const;
   std::string readAll() const;
+  // 只读最后 max_bytes（按 UTF-8 边界裁剪），不推进游标。
+  std::string readTail(size_t max_bytes) const;
   uint64_t totalWritten() const noexcept;
 
 private:

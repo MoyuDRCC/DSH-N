@@ -117,6 +117,41 @@ std::string jsonStrOr(const nlohmann::json& obj, const char* key) {
   return obj[key].get<std::string>();
 }
 
+// CUA 嵌套配置块回写：按 JSON 对象结构生成 YAML 标量树（仅需对象/标量，不含列表）
+void appendJsonYamlChildren(const nlohmann::json& obj, int indent, std::vector<std::string>& out) {
+  for (const auto& item : obj.items()) {
+    const std::string pad = yaml::indentStr(indent);
+    const std::string key = yaml::formatKey(item.key());
+    if (item.value().is_object()) {
+      if (item.value().empty()) {
+        out.push_back(pad + key + ": {}");
+      } else {
+        out.push_back(pad + key + ":");
+        appendJsonYamlChildren(item.value(), indent + 2, out);
+      }
+      continue;
+    }
+    if (item.value().is_boolean()) {
+      out.push_back(pad + key + ": " + (item.value().get<bool>() ? "true" : "false"));
+    } else if (item.value().is_number_integer() || item.value().is_number_unsigned()) {
+      out.push_back(pad + key + ": " + std::to_string(item.value().get<int64_t>()));
+    } else if (item.value().is_number_float()) {
+      out.push_back(pad + key + ": " + yaml::formatDoubleClean(item.value().get<double>()));
+    } else if (item.value().is_string()) {
+      out.push_back(pad + key + ": " + yaml::formatScalar(item.value().get<std::string>()));
+    } else if (item.value().is_null()) {
+      out.push_back(pad + key + ": null");
+    }
+  }
+}
+
+// 生成 section.config 下缩进 4 的命名对象块；空对象表示删除该块
+void appendJsonYamlBlock(std::string_view key, const nlohmann::json& value, std::vector<std::string>& out) {
+  if (!value.is_object() || value.empty()) return;
+  out.push_back("    " + yaml::formatKey(key) + ":");
+  appendJsonYamlChildren(value, 6, out);
+}
+
 // ---- YAML 片段渲染（遵循 llm-pi-ai / llm-deepseek / mcp-client 配置 Schema） ----
 
 void appendRetryPolicyYaml(std::vector<std::string>& out, int base_indent, const RetryPolicyConfig& rp) {
@@ -422,12 +457,38 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
     return st->config[key].get<int64_t>();
   };
   const bool cua_enabled = cuaEnabled(cfg);
+  auto cuaCfgJson = [](const NativeUiConfig& c, const char* wire_key, const char* legacy_key,
+                       const nlohmann::json& fallback) -> nlohmann::json {
+    const auto* st = findPluginState(c, "computer-use");
+    if (!st || !st->config.is_object()) return fallback;
+    if (st->config.contains(wire_key) && !st->config[wire_key].is_null()) return st->config[wire_key];
+    if (legacy_key && st->config.contains(legacy_key) && !st->config[legacy_key].is_null()) return st->config[legacy_key];
+    return fallback;
+  };
   const bool cua_block_input = cuaSharedBool(cfg, "block_system_input", true);
   const bool cua_block_preview = cuaSharedBool(cfg, "block_preview", false);
   const bool cua_block_animations = cuaSharedBool(cfg, "block_animations", false);
   const bool cua_offer_skill = cuaSharedBool(cfg, "offer_skill", true);
   const int64_t cua_approval_timeout_ms =
-      std::clamp<int64_t>(cuaSharedInt64(cfg, "approval_timeout_ms", 30'000), 0, 600'000);
+      std::clamp<int64_t>(cuaSharedInt64(cfg, "approval_timeout_ms", 30'000), 0, 2'147'483'647);
+  // 新 cua-windows 共享字段：UI 内部旧 snake 键与上游 camelCase 键归一后参与 dirty 判定
+  const nlohmann::json cua_require_sys = cuaCfgJson(cfg, "requireSystemInputApproval", nullptr, true);
+  const nlohmann::json cua_agent_preset = cuaCfgJson(cfg, "agentPreset", nullptr, "ptc");
+  const nlohmann::json cua_recent_activity = cuaCfgJson(cfg, "recentActivityWindowMs", nullptr, 30'000);
+  const nlohmann::json cua_max_app_matches = cuaCfgJson(cfg, "maxAppMatches", "max_app_matches", 20);
+  const nlohmann::json cua_timeout = cuaCfgJson(cfg, "timeoutMs", "timeout_ms", 60'000);
+  const nlohmann::json cua_max_elements = cuaCfgJson(cfg, "max_elements", "maxElements", 2000);
+  const nlohmann::json cua_max_depth = cuaCfgJson(cfg, "max_depth", "maxDepth", 25);
+  const nlohmann::json cua_max_hold = cuaCfgJson(cfg, "maxClickHoldMs", "max_click_hold_ms", 5000);
+  const nlohmann::json cua_drag_duration = cuaCfgJson(cfg, "dragDurationMs", "drag_duration_ms", 400);
+  const nlohmann::json cua_drag_steps = cuaCfgJson(cfg, "dragSteps", "drag_steps", 20);
+  const nlohmann::json cua_max_clipboard_bytes = cuaCfgJson(cfg, "maxClipboardBytes", nullptr, 33'554'432);
+  const nlohmann::json cua_input_gap = cuaCfgJson(cfg, "inputGap", nullptr, nlohmann::json());
+  const nlohmann::json cua_standalone_run_code = cuaCfgJson(cfg, "standaloneRunCode", nullptr, nlohmann::json());
+  const nlohmann::json cua_screenshot_target = cuaCfgJson(cfg, "screenshotTarget", nullptr, nlohmann::json());
+  auto cuaValChanged = [&](const char* wire_key, const char* legacy_key, const nlohmann::json& fallback) {
+    return cuaCfgJson(cfg, wire_key, legacy_key, fallback) != cuaCfgJson(baseline, wire_key, legacy_key, fallback);
+  };
   const bool dirty_ui_cua =
       (cua_enabled != cuaEnabled(baseline) ||
        cua_block_input != cuaSharedBool(baseline, "block_system_input", true) ||
@@ -436,7 +497,21 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
   const bool dirty_cua_windows =
       (cua_offer_skill != cuaSharedBool(baseline, "offer_skill", true) ||
        cua_approval_timeout_ms !=
-           std::clamp<int64_t>(cuaSharedInt64(baseline, "approval_timeout_ms", 30'000), 0, 600'000));
+           std::clamp<int64_t>(cuaSharedInt64(baseline, "approval_timeout_ms", 30'000), 0, 2'147'483'647) ||
+       cuaValChanged("requireSystemInputApproval", nullptr, true) ||
+       cuaValChanged("agentPreset", nullptr, "ptc") ||
+       cuaValChanged("recentActivityWindowMs", nullptr, 30'000) ||
+       cuaValChanged("maxAppMatches", "max_app_matches", 20) ||
+       cuaValChanged("timeoutMs", "timeout_ms", 60'000) ||
+       cuaValChanged("max_elements", "maxElements", 2000) ||
+       cuaValChanged("max_depth", "maxDepth", 25) ||
+       cuaValChanged("maxClickHoldMs", "max_click_hold_ms", 5000) ||
+       cuaValChanged("dragDurationMs", "drag_duration_ms", 400) ||
+       cuaValChanged("dragSteps", "drag_steps", 20) ||
+       cuaValChanged("maxClipboardBytes", nullptr, 33'554'432) ||
+       cuaValChanged("inputGap", nullptr, nlohmann::json()) ||
+       cuaValChanged("standaloneRunCode", nullptr, nlohmann::json()) ||
+       cuaValChanged("screenshotTarget", nullptr, nlohmann::json()));
 
   const bool any_dirty =
       dirty_ui_settings || dirty_ui_chat || dirty_ui_theme || dirty_ui_conv || dirty_locale ||
@@ -844,6 +919,18 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
     }
   }
 
+  // blockSystemInput 以 ui-cua 为唯一写入权威：确保 ui-cua 承载当前有效值，并移除 cua-windows 的遗留副本，
+  // 否则 ui-cua 恢复默认值（键被清理）后，旧版 cua-windows 键仍会在加载时兜底生效，导致热更新失效
+  auto syncBlockInputAuthority = [&]() -> bool {
+    bool changed = yaml::patchSectionInPlace(lines, {"ui-cua", "@deepseek-ai/dsh-cua", {
+        {"blockSystemInput", cua_block_input ? "true" : "false", cua_block_input, true, true},
+    }});
+    changed |= yaml::patchSectionInPlace(lines, {"cua-windows", "@deepseek-ai/dsh-cua-windows", {
+        {"blockSystemInput", "", true, true, true},
+    }});
+    return changed;
+  };
+
   if (dirty_ui_cua) {
     // ui-cua（@deepseek-ai/dsh-cua）仅承载 4 项桌面界面偏好键，恢复平台默认值时清理对应键及空段
     any_changed |= yaml::patchSectionInPlace(lines, {"ui-cua", "@deepseek-ai/dsh-cua", {
@@ -852,16 +939,64 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
         {"blockPreview", cua_block_preview ? "true" : "false", !cua_block_preview, true, true},
         {"blockAnimations", cua_block_animations ? "true" : "false", !cua_block_animations, true, true},
     }});
+    any_changed |= syncBlockInputAuthority();
   }
 
   if (dirty_cua_windows) {
-    // cua-windows（@deepseek-ai/dsh-cua-windows）承载 offerSkill 与 approvalTimeoutMs，同步清理 ui-cua 遗留副本
+    // cua-windows（@deepseek-ai/dsh-cua-windows）承载除 blockSystemInput 外的 CUA 共享字段；同步清理 ui-cua 中已归口的旧副本
     const std::string timeout_wire =
         (cua_approval_timeout_ms == 0) ? "false" : std::to_string(cua_approval_timeout_ms);
-    any_changed |= yaml::patchSectionInPlace(lines, {"cua-windows", "@deepseek-ai/dsh-cua-windows", {
-        {"offerSkill", cua_offer_skill ? "true" : "false", cua_offer_skill, true, true},
-        {"approvalTimeoutMs", timeout_wire, cua_approval_timeout_ms == 30'000, true, true},
-    }});
+    std::vector<yaml::SyncKv> entries;
+    entries.push_back({"offerSkill", cua_offer_skill ? "true" : "false", cua_offer_skill, true, true});
+    entries.push_back({"approvalTimeoutMs", timeout_wire, cua_approval_timeout_ms == 30'000, true, true});
+    auto pushJsonScalar = [&](const char* key, const nlohmann::json& value, const nlohmann::json& def) {
+      yaml::SyncKv kv;
+      kv.key = key;
+      kv.is_default = (value == def);
+      kv.remove_when_default = true;
+      if (value.is_boolean()) {
+        kv.value = value.get<bool>() ? "true" : "false";
+        kv.raw_literal = true;
+      } else if (value.is_number_integer()) {
+        kv.value = std::to_string(value.get<int64_t>());
+        kv.raw_literal = true;
+      } else if (value.is_string()) {
+        kv.value = value.get<std::string>();
+        kv.raw_literal = false;
+      } else {
+        return;
+      }
+      entries.push_back(std::move(kv));
+    };
+    pushJsonScalar("requireSystemInputApproval", cua_require_sys, true);
+    pushJsonScalar("agentPreset", cua_agent_preset, "ptc");
+    pushJsonScalar("recentActivityWindowMs", cua_recent_activity, 30'000);
+    pushJsonScalar("maxAppMatches", cua_max_app_matches, 20);
+    pushJsonScalar("timeoutMs", cua_timeout, 60'000);
+    pushJsonScalar("maxElements", cua_max_elements, 2000);
+    pushJsonScalar("maxDepth", cua_max_depth, 25);
+    pushJsonScalar("maxClickHoldMs", cua_max_hold, 5000);
+    pushJsonScalar("dragDurationMs", cua_drag_duration, 400);
+    pushJsonScalar("dragSteps", cua_drag_steps, 20);
+    pushJsonScalar("maxClipboardBytes", cua_max_clipboard_bytes, 33'554'432);
+    any_changed |= yaml::patchSectionInPlace(lines, {"cua-windows", "@deepseek-ai/dsh-cua-windows", std::move(entries)});
+
+    // blockSystemInput 已归口 ui-cua：移除 cua-windows 遗留键，并在 ui-cua 承载当前有效值
+    any_changed |= syncBlockInputAuthority();
+
+    // 嵌套块与 screenshotTarget 由详情页直接编辑，缺失即删除覆盖块以回到上游默认
+    std::vector<std::string> gap_blk;
+    appendJsonYamlBlock("inputGap", cua_input_gap, gap_blk);
+    any_changed |= yaml::patchConfigSubBlock(lines, "cua-windows", "@deepseek-ai/dsh-cua-windows", "inputGap", gap_blk);
+    std::vector<std::string> standalone_blk;
+    appendJsonYamlBlock("standaloneRunCode", cua_standalone_run_code, standalone_blk);
+    any_changed |= yaml::patchConfigSubBlock(lines, "cua-windows", "@deepseek-ai/dsh-cua-windows", "standaloneRunCode",
+                                             standalone_blk);
+    std::vector<std::string> screenshot_blk;
+    appendJsonYamlBlock("screenshotTarget", cua_screenshot_target, screenshot_blk);
+    any_changed |= yaml::patchConfigSubBlock(lines, "cua-windows", "@deepseek-ai/dsh-cua-windows", "screenshotTarget",
+                                             screenshot_blk);
+
     any_changed |= yaml::patchSectionInPlace(lines, {"ui-cua", "@deepseek-ai/dsh-cua", {
         {"offerSkill", "true", true, true, true},
         {"approvalTimeoutMs", "30000", true, true, true},

@@ -17,6 +17,7 @@
 #include "ui/model/session_activity_hub.h"
 #include "ui/model/session_projector.h"
 #include "ui/model/stats_projector.h"
+#include "ui/model/subagent_catalog_store.h"
 #include "ui/model/view_types.h"
 #include "ui/plugin_ui/ui_plugin_host.h"
 #include "ui/state/account_controller.h"
@@ -258,6 +259,8 @@ public:
   const std::optional<agent::GoalRecord>& activeGoal() const noexcept { return active_goal_; }
   const std::vector<SubagentSpawnRecord>& spawnedSubagents() const noexcept { return active_spawned_subagents_; }
   const SubagentLineageView& activeSubagentLineage() const noexcept { return active_subagent_lineage_; }
+  // 共享子代理目录：侧栏/Dock/live lineage 与 R1–R8 面板都从这一份内存事实读取。
+  const SubagentCatalogStore& subagentCatalogStore() const noexcept { return subagent_catalog_store_; }
   const agent::TeamProjection& activeTeamProjection() const noexcept { return active_team_projection_; }
   bool canConfigureTeamMode() const noexcept;
   bool isTeamModeEnabled() const noexcept;
@@ -855,16 +858,9 @@ public:
   void toggleSessionPanel(bool can_dock);
   const std::vector<std::string>& sessionPanelSectionOrder() const noexcept { return session_panel_section_order_; }
   void setSessionPanelSectionOrder(std::vector<std::string> order);
-  bool isSessionPanelSectionExpanded(const std::string& id) const noexcept {
-    return session_panel_expanded_sections_.contains(id);
-  }
-  void toggleSessionPanelSectionExpanded(const std::string& id) {
-    if (!session_panel_expanded_sections_.erase(id)) session_panel_expanded_sections_.insert(id);
-    notifyUiChanged();
-  }
   bool isActionCardNoticeDismissed() const noexcept { return action_card_notice_dismissed_; }
   void setActionCardNoticeDismissed(bool v) { action_card_notice_dismissed_ = v; notifyUiChanged(); }
-  SessionPanelSnapshot buildActiveSessionPanelSnapshot() const;
+  SessionPanelSnapshot buildActiveSessionPanelSnapshot();
   void inspectToolCallInTrajectory(const std::string& call_id, uint64_t fallback_seq = 0);
   void openCompactionInDock(const ChatDisplayItem& item);
   void openPlanInDock(std::wstring title, std::wstring markdown);
@@ -1317,6 +1313,8 @@ private:
   void hydrateColdSessionTitlesAsync();
   void runSessionContentSearchAsync(uint64_t search_gen, std::wstring query_w);
   void refreshSubagentLineageAsync(const std::string& session_id);
+  // 把共享目录的当前父会话/活动血缘/所有父行计数派生到 UI 视图缓冲；不读盘、不清其他父行。
+  void syncSubagentCatalogDerived();
   struct ForkSourceInfo {
     std::string id;
     std::filesystem::path log_path;
@@ -1551,6 +1549,7 @@ private:
   Subscription session_disposed_sub_;
   Subscription session_created_sub_;
   Subscription bg_turn_state_sub_;
+  Subscription subagent_lifecycle_sub_;
 
   bool sidebar_open_ = true;
   bool sidebar_search_open_ = false;
@@ -1629,6 +1628,14 @@ private:
   std::optional<agent::GoalRecord> active_goal_;
   std::vector<TrajectoryRow> trajectory_rows_;
   std::vector<SubagentSpawnRecord> active_spawned_subagents_;
+  SubagentCatalogStore subagent_catalog_store_;
+  mutable std::string subagent_catalog_root_;
+  mutable uint64_t subagent_catalog_fp_ = 0;
+  mutable int64_t subagent_catalog_built_ms_ = 0;
+  bool subagent_catalog_refreshing_ = false;
+  bool subagent_catalog_refresh_scheduled_ = false;
+  uint64_t subagent_catalog_generation_ = 0;
+  std::shared_ptr<std::atomic<int>> subagent_catalog_workers_ = std::make_shared<std::atomic<int>>(0);
   SubagentLineageView active_subagent_lineage_;
   agent::TeamProjection active_team_projection_;
   std::string active_session_id_;
@@ -1823,7 +1830,6 @@ private:
   bool session_panel_pinned_ = true;  // 会话面板默认固定停靠
   bool session_panel_overlay_open_ = false;
   std::vector<std::string> session_panel_section_order_;
-  std::unordered_set<std::string> session_panel_expanded_sections_;
   bool action_card_notice_dismissed_ = false;
   bool voice_onboarding_seen_ = false;
   bool voice_onboarding_modal_open_ = false;
