@@ -8,10 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include <algorithm>
-#include <functional>
 #include <string>
-#include <vector>
 
 namespace dsh::ui {
 
@@ -28,30 +25,6 @@ void emitSectionText(std::wstring_view text, float sz, int weight, el::TokenId c
   tp.fontSpec = &f;
   if (single) { tp.maxLines = 1; tp.ellipsis = true; }
   el::ui::Text(tp, std::move(mod));
-}
-
-void emitSectionSmallBtn(std::wstring_view label, el::ui::ButtonType type, bool disabled,
-                         std::function<void()> on_click) {
-  el::ui::ButtonProps bp;
-  bp.label = label;
-  bp.size = el::ControlSize::Sm;
-  bp.type = type;
-  bp.disabled = disabled;
-  bp.onClick = std::move(on_click);
-  el::ui::Button(bp);
-}
-
-// 自定义超时按毫秒精度展示为秒，避免四舍五入让标签与实际等待时长不一致
-std::wstring formatCustomTimeoutLabel(int64_t ms, bool english) {
-  std::wstring secs = std::to_wstring(ms / 1000);
-  const int64_t frac = ms % 1000;
-  if (frac > 0) {
-    std::wstring digits = std::to_wstring(frac + 1000).substr(1);
-    while (!digits.empty() && digits.back() == L'0') digits.pop_back();
-    secs += L"." + digits;
-  }
-  secs += english ? L" seconds (custom)" : L" 秒（自定义）";
-  return secs;
 }
 
 }  // namespace
@@ -160,123 +133,8 @@ void renderCuaGuidanceAndPreferencesSection(
               ctrl->tr(L"允许智能体在会话中申请接管你的鼠标和键盘。每次会话仍需你手动确认后才会生效。",
                        L"Let the agent request control of your mouse and keyboard during a session. Your manual approval is still required once per session."),
               !prefs.block_system_input);
-          el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline), []() {});
-          el::ui::Row(
-              el::Mod().fillMaxWidth().minSize(0.f, 72.f).padding(16.f, 14.f).gapSize(12.f).alignItems(el::Align::Center),
-              [&]() {
-                el::ui::Column(el::Mod().growWeight(1.f).gapSize(4.f), [&]() {
-                  emitSectionText(ctrl->tr(L"提供内置 computer-use 技能", L"Offer built-in computer-use skill"),
-                                  13.f, 500, el::Tk::kColorTextPrimary, el::Mod().fillMaxWidth(), false, false);
-                  emitSectionText(
-                      ctrl->tr(L"在可用技能目录中公开 computer-use 操作规范，指导智能体优先走后台无侵入路径。",
-                               L"Expose the built-in computer-use workflow skill to guide background-first desktop automation."),
-                      12.5f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth(), false, false);
-                });
-                el::ui::SwitchProps sw;
-                sw.checked = prefs.offer_skill;
-                sw.onChange = [ctrl](bool val) {
-                  nlohmann::json patch = nlohmann::json::object();
-                  patch["offer_skill"] = val;
-                  ctrl->savePluginConfig("computer-use", std::move(patch));
-                };
-                el::ui::Switch(sw);
-              });
-          el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline), []() {});
-          el::ui::Row(
-              el::Mod().fillMaxWidth().minSize(0.f, 72.f).padding(16.f, 14.f).gapSize(12.f).alignItems(el::Align::Center),
-              [&]() {
-                el::ui::Column(el::Mod().growWeight(1.f).gapSize(4.f), [&]() {
-                  emitSectionText(ctrl->tr(L"审批弹窗超时时间", L"Approval prompt timeout"),
-                                  13.f, 500, el::Tk::kColorTextPrimary, el::Mod().fillMaxWidth(), false, false);
-                  emitSectionText(
-                      ctrl->tr(L"等待用户确认应用授权或系统键鼠审批的最长时长（指针悬停或聚焦卡片时自动暂停倒计时）。",
-                               L"Wait timeout for app and system-input approval prompts (countdown pauses automatically on hover/focus)."),
-                      12.5f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth(), false, false);
-                });
-                std::vector<el::ui::SelectOption> opts = {
-                    {std::wstring(ctrl->tr(L"15 秒", L"15 seconds")), L"15000"},
-                    {std::wstring(ctrl->tr(L"30 秒（默认）", L"30 seconds (default)")), L"30000"},
-                    {std::wstring(ctrl->tr(L"60 秒", L"60 seconds")), L"60000"},
-                    {std::wstring(ctrl->tr(L"不自动超时", L"No timeout")), L"0"},
-                };
-                const std::wstring cur_val = std::to_wstring(prefs.approval_timeout_ms);
-                const bool matched = std::any_of(opts.begin(), opts.end(),
-                                                 [&](const el::ui::SelectOption& o) { return o.value == cur_val; });
-                if (!matched) {
-                  opts.push_back({formatCustomTimeoutLabel(prefs.approval_timeout_ms, ctrl->isEnglish()), cur_val});
-                }
-                el::ui::SelectProps sel;
-                sel.options = &opts;
-                sel.value = cur_val;
-                sel.size = el::ControlSize::Sm;
-                sel.onChange = [ctrl](std::wstring v) {
-                  try {
-                    const int64_t ms = std::clamp<int64_t>(std::stoll(v), 0, kCuaApprovalTimeoutMaxMs);
-                    nlohmann::json patch = nlohmann::json::object();
-                    patch["approval_timeout_ms"] = ms;
-                    ctrl->savePluginConfig("computer-use", std::move(patch));
-                  } catch (...) {
-                  }
-                };
-                el::ui::Select(sel, el::Mod().fixedWidth(164.f));
-              });
         });
   });
-}
-
-void renderCuaLocalOptionsSection(
-    const std::shared_ptr<AppController>& ctrl,
-    const DshPalette& pal,
-    const CuaModeDraftState& snap,
-    bool show_open_pip,
-    bool open_pip_disabled,
-    std::function<void(std::string_view key, bool val)> on_toggle) {
-  auto renderToggleRow = [&](std::string_view key, std::wstring_view title, std::wstring_view desc, bool checked) {
-    el::ui::Column(el::Mod().fillMaxWidth().gapSize(4.f), [&]() {
-      el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Center).gapSize(12.f), [&]() {
-        emitSectionText(title, 13.f, 500, el::Tk::kColorTextPrimary, el::Mod().growWeight(1.f), false, false);
-        el::ui::SwitchProps sw;
-        sw.checked = checked;
-        sw.onChange = [on_toggle, k = std::string(key)](bool v) { if (on_toggle) on_toggle(k, v); };
-        el::ui::Switch(sw);
-      });
-      emitSectionText(desc, 12.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth(), false, false);
-    });
-  };
-  el::ui::Column(
-      el::Mod().fillMaxWidth().background(pal.bg_subtle).border(pal.border_hairline, 1.f).radius(10.f).padding(12.f, 10.f).gapSize(10.f),
-      [&]() {
-        el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Center).gapSize(8.f), [&]() {
-          emitSectionText(ctrl->tr(L"本机防抢占与悬浮监控", L"Local anti-contention & PiP monitor"),
-                          12.5f, 600, el::Tk::kColorTextPrimary, el::Mod().growWeight(1.f));
-          if (show_open_pip) {
-            el::ui::Key(0x4355415049ULL, [&]() {
-              emitSectionSmallBtn(ctrl->tr(L"打开悬浮小窗", L"Open PiP"), el::ui::ButtonType::Default,
-                                  open_pip_disabled, [ctrl]() { ctrl->openCuaPipWindow(); });
-            });
-          }
-        });
-        renderToggleRow("yield_on_user_input",
-                        ctrl->tr(L"物理键鼠自动礼让暂停", L"Auto-yield on physical mouse/keyboard"),
-                        ctrl->tr(L"执行键鼠操控时监测真实物理输入，检测到你动鼠标或按键立即暂停并交还控制权（双击 Esc 急停）。",
-                                 L"Pause automation immediately if physical mouse movement or keypress is detected (double-Esc to stop)."),
-                        snap.yield_on_user_input);
-        renderToggleRow("preserve_clipboard",
-                        ctrl->tr(L"粘贴后自动无损恢复剪贴板", L"Restore clipboard after paste"),
-                        ctrl->tr(L"执行 paste 前自动快照原剪贴板文本并在粘贴落定后还原。",
-                                 L"Snapshot host clipboard text before paste and restore after target consumes it."),
-                        snap.preserve_clipboard);
-        renderToggleRow("show_floating_pip",
-                        ctrl->tr(L"运行时自动显示本机窗口投屏", L"Show live local window previews when running"),
-                        ctrl->tr(L"操控应用时自动弹出不抢焦点且对截屏隐身的窗口投屏；主悬浮小窗可从上方「打开悬浮小窗」或会话活动行手动打开。",
-                                 L"Show capture-excluded live previews of controlled windows. Open the main PiP manually from the button above or the active session row."),
-                        snap.show_floating_pip);
-        renderToggleRow("requireSystemInputApproval",
-                        ctrl->tr(L"系统键鼠输入需要二次审批", L"Require approval for system input"),
-                        ctrl->tr(L"关闭后，已开启系统输入时显式键鼠请求不再单独弹审批卡，但仍受总开关与前台窗口约束。",
-                                 L"When off, explicit system input requests skip the separate approval prompt while still respecting the master switch and foreground window."),
-                        snap.require_system_input_approval);
-      });
 }
 
 }  // namespace dsh::ui

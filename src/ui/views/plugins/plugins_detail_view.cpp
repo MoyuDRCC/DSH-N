@@ -468,9 +468,6 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
           });
         });
       }
-      if (is_cua && !detail_u8.empty()) {
-        el::ui::Key(pluginFormKeyHash("detail:cua_version_notes"), [&]() { renderPluginMarkdownDetailCard(ctrl, pal, detail_u8, false); });
-      }
       if (is_builtin_config) return;
 
       // 5) 组件列表区（统一汇总统计、合并筛选框、未启用只读预览、子组件配置入口）
