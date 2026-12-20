@@ -5,9 +5,16 @@
 #include "plugin/services/ui_contribution_store.h"
 #include "proto/rpc/jsonrpc_peer.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <fstream>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace dsh::plugin {
 
@@ -48,12 +55,495 @@ std::string strParam(const nlohmann::json& params, const char* k, std::string_vi
   return (it != params.end() && it->is_string()) ? it->get<std::string>() : std::string(fallback);
 }
 
+int intParam(const nlohmann::json& params, const char* k, int fallback = 0) {
+  if (!params.is_object()) return fallback;
+  auto it = params.find(k);
+  if (it == params.end()) return fallback;
+  if (it->is_number_integer()) return it->get<int>();
+  if (it->is_number_unsigned()) return static_cast<int>(it->get<uint64_t>());
+  return fallback;
+}
+
+uint64_t uintParam(const nlohmann::json& params, const char* k, uint64_t fallback = 0) {
+  if (!params.is_object()) return fallback;
+  auto it = params.find(k);
+  if (it == params.end()) return fallback;
+  if (it->is_number_unsigned()) return it->get<uint64_t>();
+  if (it->is_number_integer()) {
+    const int64_t v = it->get<int64_t>();
+    return v > 0 ? static_cast<uint64_t>(v) : fallback;
+  }
+  return fallback;
+}
+
+// ---- rc.4 SlotCore 等价的动态槽位注册表（作用于 DSH-N 声明式原生槽位） ----
+// 证据：
+//   packages/client/ui-slots/src/client/index.ts —— SlotCore.register / entriesOfSlot 的必填项、priority 冲突、排序与遮蔽规则；
+//   packages/extensions/cordis-client-runner/src/client/slot-catalog.ts —— SlotMap 键与 cardinality（下表的 rc4_alias 列）；
+//   packages/client/store/src/client/index.ts —— defineStore({ init, actions }) 的 Store seat 契约。
+// DSH-N 原生槽位没有 React 组件，注册项即 UiContributionStore 已能渲染的可序列化条目；Store seat 的状态投影到条目字段上，
+// 动作仍由插件脚本在自身运行时内执行，再经 dsh/host/slots/store_sync 把新状态回投宿主。
+
+enum class SlotGroup { DynamicActions, ActivityActions, WorkspaceHeaderActions, CornerOverlays };
+
+struct NativeSlotDef {
+  std::string_view name;       // DSH-N 原生槽位键（UiContributionStore 的贡献家族）
+  std::string_view rc4_alias;  // 可接受的 rc.4 SlotMap 键（空 = 无对应项，只接受 DSH-N 键）
+  SlotGroup group;
+  bool keyed;                  // true = rc.4 keyed（cell = key）；false = rc.4 list（cell = id）
+  bool session_scope;          // rc.4 scope：session/session-maybe = true，root = false
+};
+
+constexpr NativeSlotDef kNativeSlots[] = {
+    {"composer.actions", "conversation.input.left", SlotGroup::DynamicActions, false, true},
+    {"message.actions", "conversation.chat.assistant-actions", SlotGroup::DynamicActions, false, true},
+    {"conversation.session.panel.activity.item.actions",
+     "conversation.session.panel.activity.item.actions", SlotGroup::ActivityActions, true, true},
+    {"sidebar.workspaces.header.action", "", SlotGroup::WorkspaceHeaderActions, false, false},
+    {"chat.corner_overlay", "", SlotGroup::CornerOverlays, false, true},
+};
+
+const NativeSlotDef* findNativeSlot(std::string_view raw_name) {
+  for (const auto& def : kNativeSlots) {
+    if (def.name == raw_name) return &def;
+    if (!def.rc4_alias.empty() && def.rc4_alias == raw_name) return &def;
+  }
+  return nullptr;
+}
+
+struct SlotEntry {
+  uint64_t id = 0;                 // 注册句柄（disposer 凭此注销）
+  std::string plugin_id;
+  const NativeSlotDef* def = nullptr;
+  std::string cell_id;             // list 的 id（keyed 时可空）
+  std::string cell_key;            // keyed 的 key（= activityId）
+  int order = 0;
+  int priority = 0;
+  uint64_t seq = 0;                // 注册顺序：同 priority 的稳定 tie-break
+  nlohmann::json item = nlohmann::json::object();  // 声明式条目（已剔除注册字段）
+  bool has_seat = false;
+  uint64_t seat = 0;
+};
+
+struct SeatPin {
+  bool session_scope = true;
+  int refs = 0;
+  nlohmann::json state = nlohmann::json::object();
+};
+
+struct PluginSlotTable {
+  std::vector<SlotEntry> entries;
+  std::unordered_map<uint64_t, SeatPin> seats;
+  // 全局遮蔽：其他插件注册/注销/停用后要给本插件重投影，故保留其最近的宿主上下文引用
+  std::shared_ptr<ServiceRegistry> services;
+  std::shared_ptr<EventBus> bus;
+  // 已投影过的组位：本插件在该组已无胜出条目时负责投空载荷，清掉自己残留在（单插件）store 里的旧家族
+  uint32_t projected_mask = 0;
+};
+
+constexpr uint32_t slotGroupBit(SlotGroup group) { return 1u << static_cast<uint32_t>(group); }
+
+struct SlotCleanupHook {
+  std::weak_ptr<EventBus> bus;  // 以弱引用辨认总线：旧管理器销毁后同地址的新总线不会被误判为已挂接
+  std::string plugin_id;
+  Subscription on_will_disable;
+  Subscription on_state_changed;
+};
+
+struct SlotRegistry {
+  std::mutex mu;
+  uint64_t next_entry_id = 1;
+  uint64_t next_seq = 1;
+  std::unordered_map<std::string, PluginSlotTable> plugins;
+  std::vector<std::unique_ptr<SlotCleanupHook>> hooks;
+};
+
+SlotRegistry& slotRegistry() {
+  static SlotRegistry registry;
+  return registry;
+}
+
+// Store seat 状态覆盖在静态条目之上；身份字段在投影时再回写，状态不能篡改 cell 归属
+nlohmann::json effectiveEntryItem(const SlotEntry& entry, const PluginSlotTable& table) {
+  nlohmann::json item = entry.item.is_object() ? entry.item : nlohmann::json::object();
+  if (entry.has_seat) {
+    auto sit = table.seats.find(entry.seat);
+    if (sit != table.seats.end() && sit->second.state.is_object()) {
+      for (auto it = sit->second.state.begin(); it != sit->second.state.end(); ++it) item[it.key()] = it.value();
+    }
+  }
+  return item;
+}
+
+struct PendingSlotApply {
+  std::shared_ptr<ServiceRegistry> services;
+  std::shared_ptr<EventBus> bus;
+  std::string plugin_id;
+  nlohmann::json payload;
+};
+
+// 写 store 必须仍在注册表锁内完成：全局胜出者由所有插件共同决定，若解锁后再写，
+// 另一个插件的并发注册可能先用更新的投影覆盖 store，本线程随后又把旧快照写回去。
+void applyPendingSlotStores(std::vector<PendingSlotApply>& pending) {
+  for (auto& p : pending) {
+    if (auto store = p.services ? p.services->get<UiContributionStore>() : nullptr) {
+      store->applyContributionPayload(p.plugin_id, p.payload);
+    }
+  }
+}
+
+// UI 通知在释放注册表锁之后发出（订阅者可能重入注册表）；订阅者只读 store 的最新快照。
+void publishPendingSlotChanges(const std::vector<PendingSlotApply>& pending) {
+  for (const auto& p : pending) {
+    if (p.bus) p.bus->publish(PluginContributionChangedEvent{p.plugin_id});
+  }
+}
+
+nlohmann::json slotGroupPayload(SlotGroup group, const std::vector<nlohmann::json>& items) {
+  nlohmann::json arr = nlohmann::json::array();
+  for (const auto& it : items) arr.push_back(it);
+  switch (group) {
+    case SlotGroup::DynamicActions: return {{"actions", std::move(arr)}};
+    case SlotGroup::ActivityActions: return {{"sessionPanelActivityActions", std::move(arr)}};
+    case SlotGroup::WorkspaceHeaderActions: return {{"workspaceHeaderActions", std::move(arr)}};
+    case SlotGroup::CornerOverlays: return {{"cornerOverlays", std::move(arr)}};
+  }
+  return nlohmann::json::object();
+}
+
+// 按 rc.4 SlotCore 的全局注册表语义重算一个组：条目来自所有插件（同 cell 同 priority 的冲突在注册时已全局拒绝），
+// 先按 priority 升序（list 再按 order 升序）并以全局注册顺序 seq 兜底排序，每个 (槽位, cell) 取首个胜出者；
+// cell 去重键含槽位名：composer.actions 与 message.actions 的同名 id 是两个独立 cell，不会互相吞掉。
+// 胜出者只保留在其所属插件的载荷里；被跨插件遮蔽的条目不再投影，胜出者注销/停用后自动恢复。
+// 受影响插件 = 本组有存活条目的插件 + 此前投影过本组但本次已无胜出者的插件（给它们投空载荷清旧家族）。
+std::vector<PendingSlotApply> recomputeSlotGroupLocked(SlotRegistry& reg, SlotGroup group) {
+  struct Candidate {
+    PluginSlotTable* table;
+    const SlotEntry* entry;
+  };
+  std::vector<Candidate> all;
+  for (auto& [plugin_id, table] : reg.plugins) {
+    for (const auto& entry : table.entries) {
+      if (entry.def && entry.def->group == group) all.push_back({&table, &entry});
+    }
+  }
+  const bool list_like = group != SlotGroup::ActivityActions;
+  std::stable_sort(all.begin(), all.end(), [list_like](const Candidate& a, const Candidate& b) {
+    if (a.entry->priority != b.entry->priority) return a.entry->priority < b.entry->priority;
+    if (list_like && a.entry->order != b.entry->order) return a.entry->order < b.entry->order;
+    return a.entry->seq < b.entry->seq;
+  });
+
+  std::vector<std::string> winner_order;
+  std::unordered_map<std::string, std::vector<nlohmann::json>> winners;
+  std::unordered_set<std::string> seen_cells;
+  for (const Candidate& cand : all) {
+    const SlotEntry& entry = *cand.entry;
+    std::string cell_key(entry.def->name);
+    cell_key.push_back('\x1f');
+    cell_key.append(group == SlotGroup::ActivityActions ? entry.cell_key : entry.cell_id);
+    if (!seen_cells.insert(std::move(cell_key)).second) continue;
+    nlohmann::json item = effectiveEntryItem(entry, *cand.table);
+    switch (group) {
+      case SlotGroup::DynamicActions:
+        item["slot"] = entry.def->name == "composer.actions" ? "composer" : "message";
+        item["id"] = entry.cell_id;
+        break;
+      case SlotGroup::ActivityActions:
+        item["activityId"] = entry.cell_key;
+        item["id"] = entry.cell_id.empty() ? entry.cell_key : entry.cell_id;
+        item["order"] = entry.order;
+        break;
+      case SlotGroup::WorkspaceHeaderActions:
+        item["id"] = entry.cell_id;
+        item["order"] = entry.order;
+        break;
+      case SlotGroup::CornerOverlays:
+        item["id"] = entry.cell_id;
+        break;
+    }
+    auto& own = winners[entry.plugin_id];
+    if (own.empty()) winner_order.push_back(entry.plugin_id);
+    own.push_back(std::move(item));
+  }
+
+  std::vector<std::string> affected = winner_order;
+  for (const auto& [plugin_id, table] : reg.plugins) {
+    if ((table.projected_mask & slotGroupBit(group)) == 0) continue;
+    if (std::find(affected.begin(), affected.end(), plugin_id) == affected.end()) affected.push_back(plugin_id);
+  }
+
+  static const std::vector<nlohmann::json> kNoItems;
+  std::vector<PendingSlotApply> pending;
+  pending.reserve(affected.size());
+  for (const std::string& plugin_id : affected) {
+    auto tit = reg.plugins.find(plugin_id);
+    if (tit == reg.plugins.end()) continue;
+    PluginSlotTable& table = tit->second;
+    auto wit = winners.find(plugin_id);
+    const bool has_winners = wit != winners.end() && !wit->second.empty();
+    pending.push_back(PendingSlotApply{table.services, table.bus, plugin_id,
+                                       slotGroupPayload(group, has_winners ? wit->second : kNoItems)});
+    if (has_winners) table.projected_mask |= slotGroupBit(group);
+    else table.projected_mask &= ~slotGroupBit(group);
+  }
+  return pending;
+}
+
+// 首次动态注册时挂接停用/失败回收钩子：插件被停用、重启、卸载或运行时失败后其动态槽位随之消失
+void ensureSlotCleanupHooks(const HostApiDispatcher::Context& ctx) {
+  if (!ctx.bus) return;
+  auto& reg = slotRegistry();
+  std::scoped_lock lk(reg.mu);
+  for (const auto& hook : reg.hooks) {
+    if (hook && hook->plugin_id == ctx.plugin_id && hook->bus.lock().get() == ctx.bus.get()) return;
+  }
+  auto hook = std::make_unique<SlotCleanupHook>();
+  hook->bus = ctx.bus;
+  hook->plugin_id = ctx.plugin_id;
+  const std::string pid = ctx.plugin_id;
+  hook->on_will_disable = ctx.bus->subscribe<PluginWillDisableEvent>([pid](const PluginWillDisableEvent& ev) {
+    if (ev.plugin_id == pid) HostApiDispatcher::clearSlotsForPlugin(pid);
+  });
+  hook->on_state_changed = ctx.bus->subscribe<PluginStateChangedEvent>([pid](const PluginStateChangedEvent& ev) {
+    if (ev.plugin_id == pid && (ev.state == PluginState::Failed || ev.state == PluginState::Disabled)) {
+      HostApiDispatcher::clearSlotsForPlugin(pid);
+    }
+  });
+  reg.hooks.push_back(std::move(hook));
+}
+
 }  // namespace
+
+nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohmann::json& options) {
+  requireAnyCap(ctx.capabilities, {"ui_contributions"}, "ui_contributions");
+  if (!options.is_object()) throw JsonRpcErrorException::invalidParams("slot registration options must be an object");
+  const std::string raw_name = strParam(options, "name");
+  const NativeSlotDef* def = findNativeSlot(raw_name);
+  if (!def) throw JsonRpcErrorException::invalidParams("slot \"" + raw_name + "\" is not declared");
+
+  const int priority = intParam(options, "priority", 0);
+  const int order = intParam(options, "order", 0);
+  std::string cell_id;
+  std::string cell_key;
+  if (def->keyed) {
+    cell_key = strParam(options, "key");
+    if (cell_key.empty()) {
+      throw JsonRpcErrorException::invalidParams("keyed slot \"" + std::string(def->name) + "\" requires options.key");
+    }
+    cell_id = strParam(options, "id");
+  } else {
+    cell_id = strParam(options, "id");
+    if (cell_id.empty()) {
+      throw JsonRpcErrorException::invalidParams("list slot \"" + std::string(def->name) + "\" requires options.id");
+    }
+  }
+
+  nlohmann::json item = nlohmann::json::object();
+  for (auto it = options.begin(); it != options.end(); ++it) {
+    const std::string& k = it.key();
+    if (k == "name" || k == "id" || k == "key" || k == "order" || k == "priority" || k == "store") continue;
+    item[k] = it.value();
+  }
+  // rc.4 list 槽位的 label 选项是显示文本；DSH-N 原生条目双语，未显式给 labelZh/labelEn 时两边都用它
+  if (item.contains("label") && item["label"].is_string()) {
+    if (!item.contains("labelZh")) item["labelZh"] = item["label"];
+    if (!item.contains("labelEn")) item["labelEn"] = item["label"];
+  }
+
+  bool has_seat = false;
+  uint64_t seat = 0;
+  nlohmann::json seat_state = nlohmann::json::object();
+  auto sit = options.find("store");
+  if (sit != options.end() && !sit->is_null()) {
+    if (!sit->is_object()) {
+      throw JsonRpcErrorException::invalidParams("store must be a seat returned by dsh.slots.defineStore");
+    }
+    seat = uintParam(*sit, "seatId", 0);
+    if (seat == 0) throw JsonRpcErrorException::invalidParams("store seat requires a positive seatId");
+    has_seat = true;
+    auto st = sit->find("state");
+    if (st != sit->end() && !st->is_null()) {
+      if (!st->is_object()) throw JsonRpcErrorException::invalidParams("store seat state must be an object");
+      seat_state = *st;
+    }
+  }
+
+  ensureSlotCleanupHooks(ctx);
+  std::vector<PendingSlotApply> pending;
+  uint64_t registration_id = 0;
+  {
+    auto& reg = slotRegistry();
+    std::scoped_lock lk(reg.mu);
+    auto& table = reg.plugins[ctx.plugin_id];
+    table.services = ctx.services;
+    table.bus = ctx.bus;
+    // 冲突判定是全局的（rc.4 只有一个 SlotCore 注册表）：任一已注册插件的同槽位同 cell 同 priority 都算占用
+    for (const auto& kv : reg.plugins) {
+      for (const auto& existing : kv.second.entries) {
+        if (existing.def != def || existing.priority != priority) continue;
+        if (def->keyed ? (existing.cell_key == cell_key) : (existing.cell_id == cell_id)) {
+          const std::string cell = def->keyed ? ("entry for key \"" + cell_key + "\"")
+                                              : ("entry with id \"" + cell_id + "\"");
+          throw JsonRpcErrorException::invalidParams(
+              "slot \"" + std::string(def->name) + "\" already has an " + cell + " at priority " +
+              std::to_string(priority) + " — register at a different priority to shadow it (lowest renders)");
+        }
+      }
+    }
+    if (has_seat) {
+      auto pin = table.seats.find(seat);
+      if (pin == table.seats.end()) {
+        table.seats.emplace(seat, SeatPin{def->session_scope, 1, std::move(seat_state)});
+      } else if (pin->second.session_scope != def->session_scope) {
+        throw JsonRpcErrorException::invalidParams(
+            "store handle mounted under \"" + std::string(def->name) + "\" (scope \"" +
+            (def->session_scope ? "session" : "root") + "\") is already mounted under scope \"" +
+            (pin->second.session_scope ? "session" : "root") + "\" — one handle, one scope");
+      } else {
+        pin->second.refs += 1;
+      }
+    }
+    SlotEntry entry;
+    entry.id = reg.next_entry_id++;
+    entry.plugin_id = ctx.plugin_id;
+    entry.def = def;
+    entry.cell_id = std::move(cell_id);
+    entry.cell_key = std::move(cell_key);
+    entry.order = order;
+    entry.priority = priority;
+    entry.seq = reg.next_seq++;
+    entry.item = std::move(item);
+    entry.has_seat = has_seat;
+    entry.seat = seat;
+    registration_id = entry.id;
+    table.entries.push_back(std::move(entry));
+    pending = recomputeSlotGroupLocked(reg, def->group);
+    applyPendingSlotStores(pending);
+  }
+  publishPendingSlotChanges(pending);
+  return {{"ok", true}, {"id", registration_id}};
+}
+
+nlohmann::json HostApiDispatcher::unregisterSlot(const Context& ctx, uint64_t registration_id) {
+  requireAnyCap(ctx.capabilities, {"ui_contributions"}, "ui_contributions");
+  std::vector<PendingSlotApply> pending;
+  bool removed = false;
+  {
+    auto& reg = slotRegistry();
+    std::scoped_lock lk(reg.mu);
+    auto pit = reg.plugins.find(ctx.plugin_id);
+    if (pit == reg.plugins.end()) return {{"ok", true}, {"removed", false}};
+    auto& table = pit->second;
+    auto eit = std::find_if(table.entries.begin(), table.entries.end(),
+                            [registration_id](const SlotEntry& e) { return e.id == registration_id; });
+    if (eit == table.entries.end()) return {{"ok", true}, {"removed", false}};
+    const NativeSlotDef* def = eit->def;
+    if (eit->has_seat) {
+      auto pin = table.seats.find(eit->seat);
+      if (pin != table.seats.end() && --pin->second.refs <= 0) table.seats.erase(pin);
+    }
+    table.entries.erase(eit);
+    pending = recomputeSlotGroupLocked(reg, def->group);
+    applyPendingSlotStores(pending);
+    removed = true;
+  }
+  publishPendingSlotChanges(pending);
+  return {{"ok", true}, {"removed", removed}};
+}
+
+nlohmann::json HostApiDispatcher::syncSlotStore(const Context& ctx, uint64_t seat_id, const nlohmann::json& state) {
+  requireAnyCap(ctx.capabilities, {"ui_contributions"}, "ui_contributions");
+  if (seat_id == 0) throw JsonRpcErrorException::invalidParams("seat is required");
+  if (!state.is_object()) throw JsonRpcErrorException::invalidParams("store state must be an object");
+
+  std::vector<PendingSlotApply> pending;
+  int bound_entries = 0;
+  {
+    auto& reg = slotRegistry();
+    std::scoped_lock lk(reg.mu);
+    auto pit = reg.plugins.find(ctx.plugin_id);
+    if (pit == reg.plugins.end()) throw JsonRpcErrorException::invalidParams("unknown store seat: " + std::to_string(seat_id));
+    auto& table = pit->second;
+    auto pin = table.seats.find(seat_id);
+    if (pin == table.seats.end()) throw JsonRpcErrorException::invalidParams("unknown store seat: " + std::to_string(seat_id));
+    pin->second.state = state;
+    std::vector<SlotGroup> groups;
+    for (const auto& entry : table.entries) {
+      if (!entry.has_seat || entry.seat != seat_id || !entry.def) continue;
+      ++bound_entries;
+      if (std::find(groups.begin(), groups.end(), entry.def->group) == groups.end()) groups.push_back(entry.def->group);
+    }
+    for (SlotGroup group : groups) {
+      auto part = recomputeSlotGroupLocked(reg, group);
+      pending.insert(pending.end(), std::make_move_iterator(part.begin()), std::make_move_iterator(part.end()));
+    }
+    applyPendingSlotStores(pending);
+  }
+  publishPendingSlotChanges(pending);
+  return {{"ok", true}, {"updated", bound_entries}};
+}
+
+nlohmann::json HostApiDispatcher::listSlots(const Context& ctx) {
+  requireAnyCap(ctx.capabilities, {"ui_contributions"}, "ui_contributions");
+  nlohmann::json out = nlohmann::json::array();
+  auto& reg = slotRegistry();
+  std::scoped_lock lk(reg.mu);
+  auto pit = reg.plugins.find(ctx.plugin_id);
+  if (pit == reg.plugins.end()) return {{"entries", std::move(out)}};
+  for (const auto& entry : pit->second.entries) {
+    if (!entry.def) continue;
+    out.push_back({{"registrationId", entry.id},
+                   {"slot", entry.def->name},
+                   {"entryId", entry.cell_id},
+                   {"entryKey", entry.cell_key},
+                   {"order", entry.order},
+                   {"priority", entry.priority},
+                   {"seat", entry.has_seat ? entry.seat : 0}});
+  }
+  return {{"entries", std::move(out)}};
+}
+
+void HostApiDispatcher::clearSlotsForPlugin(std::string_view plugin_id) {
+  auto& reg = slotRegistry();
+  std::vector<PendingSlotApply> pending;
+  {
+    std::scoped_lock lk(reg.mu);
+    auto pit = reg.plugins.find(std::string(plugin_id));
+    if (pit == reg.plugins.end()) return;
+    std::vector<SlotGroup> groups;
+    for (const auto& entry : pit->second.entries) {
+      if (!entry.def) continue;
+      if (std::find(groups.begin(), groups.end(), entry.def->group) == groups.end()) groups.push_back(entry.def->group);
+    }
+    reg.plugins.erase(pit);
+    // 本插件的 UiContributionStore 家族由 PluginManager::removePlugin（或 Bundle 的清理回调）负责；
+    // 这里负责把被它遮蔽的其他插件条目按全局排序重新胜出
+    for (SlotGroup group : groups) {
+      auto part = recomputeSlotGroupLocked(reg, group);
+      pending.insert(pending.end(), std::make_move_iterator(part.begin()), std::make_move_iterator(part.end()));
+    }
+    applyPendingSlotStores(pending);
+  }
+  publishPendingSlotChanges(pending);
+}
 
 nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
                                                   std::string_view method,
                                                   const nlohmann::json& params,
                                                   std::stop_token stop) {
+  // 0) rc.4 SlotCore 等价的动态槽位注册 / 注销 / store 同步 / 自省（不依赖桌面 host actions，无头环境同样可用）
+  if (method == "dsh/host/slots/register") return registerSlot(ctx, params);
+  if (method == "dsh/host/slots/unregister") {
+    const uint64_t id = uintParam(params, "id", 0);
+    if (id == 0) throw JsonRpcErrorException::invalidParams("id is required");
+    return unregisterSlot(ctx, id);
+  }
+  if (method == "dsh/host/slots/store_sync") {
+    return syncSlotStore(ctx, uintParam(params, "seat", 0), params.is_object() && params.contains("state") ? params["state"] : nlohmann::json::object());
+  }
+  if (method == "dsh/host/slots/list") return listSlots(ctx);
+
   // 1) storage_kv：不依赖桌面 UI，无头 CLI 与桌面端通用（严格限定在插件专属 data_dir/kv.json）
   if (method == "dsh/host/kv_get" || method == "dsh/host/kv_set" ||
       method == "dsh/host/kv_delete" || method == "dsh/host/kv_keys") {

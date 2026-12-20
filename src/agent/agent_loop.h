@@ -296,6 +296,10 @@ private:
   void setStatus(AgentStatus next);
   void nudgeInboxSignals();
   Result<void> recoverOrphanedTurnIfNeeded();
+  // 归还本进程已认领但尚未随 step/start 提交的收件箱消息（对齐原版 returnClaims）
+  Result<void> returnPendingInboxClaims();
+  // 将中断轮次遗留的未打开 step claim 恢复到 next-turn 队首（对齐原版 restoreInterrupted）
+  Result<void> restoreInterruptedInboxClaims();
   // 统一执行一次流式 LLM 压缩事务：先落盘 compaction/start，流式完成后落盘摘要与 compaction/end（失败则落盘带错 end）
   Result<bool> executeLlmCompactionTransaction(int64_t retain_tok,
                                                const llm::ModelSelection& comp_sel,
@@ -335,6 +339,11 @@ private:
   std::atomic<bool> events_pruned_{false};
   std::atomic<compat::SessionSeq> pruned_below_seq_{0};
   bool resumed_header_pending_ = false;
+  // 对齐原版 ReactLoopAgent.requestHeaderLogged / requestSurfaceGeneration：请求头 series 归属状态
+  bool request_header_logged_ = false;
+  uint64_t request_surface_generation_ = 0;
+  // 表面内容代次：每次提交有效 SurfaceReplace 或命中活跃节点的 image/offload 推进一代（对应原版 contentGeneration）
+  std::atomic<uint64_t> surface_content_generation_{0};
   AgentInbox inbox_;
   StreamListener listener_;
   uint64_t next_stream_sub_id_ = 1;

@@ -1,8 +1,10 @@
 #include "plugin/services/cli_process_runner.h"
 
+#include "base/crypto.h"
 #include "base/utf.h"
 #include "base/win_args.h"
 #include "compat/paths.h"
+#include "exec/runtime/child_environment.h"
 
 #include <algorithm>
 #include <array>
@@ -30,7 +32,6 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
-extern char** environ;
 #endif
 
 namespace dsh::plugin {
@@ -38,31 +39,6 @@ namespace dsh::plugin {
 namespace {
 
 constexpr std::string_view kUtf8Replacement = "\xEF\xBF\xBD";
-
-bool equalsAsciiCaseInsensitive(std::string_view a, std::string_view upper_b) noexcept {
-  if (a.size() != upper_b.size()) return false;
-  for (size_t i = 0; i < a.size(); ++i) {
-    unsigned char c = static_cast<unsigned char>(a[i]);
-    if (c >= 'a' && c <= 'z') c = static_cast<unsigned char>(c - 'a' + 'A');
-    if (c != static_cast<unsigned char>(upper_b[i])) return false;
-  }
-  return true;
-}
-
-bool startsWithAsciiCaseInsensitive(std::string_view s, std::string_view upper_prefix) noexcept {
-  if (s.size() < upper_prefix.size()) return false;
-  return equalsAsciiCaseInsensitive(s.substr(0, upper_prefix.size()), upper_prefix);
-}
-
-bool containsAsciiCaseInsensitive(std::string_view hay, std::string_view upper_needle) noexcept {
-  if (upper_needle.empty() || hay.size() < upper_needle.size()) return false;
-  for (size_t i = 0; i + upper_needle.size() <= hay.size(); ++i) {
-    if (equalsAsciiCaseInsensitive(hay.substr(i, upper_needle.size()), upper_needle)) {
-      return true;
-    }
-  }
-  return false;
-}
 
 // 流式严格 UTF-8 解码器：跨 chunk 保留不完整多字节前缀（最多 3 字节），非法字节替换为 U+FFFD
 class Utf8StreamDecoder {
@@ -342,70 +318,14 @@ struct WinHandleGuard {
   bool valid() const noexcept { return h != nullptr && h != INVALID_HANDLE_VALUE; }
 };
 
-std::wstring toUpperWideAscii(std::wstring_view sv) {
-  std::wstring out;
-  out.reserve(sv.size());
-  for (wchar_t ch : sv) {
-    if (ch >= L'a' && ch <= L'z') {
-      out.push_back(static_cast<wchar_t>(ch - L'a' + L'A'));
-    } else {
-      out.push_back(ch);
-    }
-  }
-  return out;
-}
-
-// 构造 UTF-16LE 字典序排序的环境块：先脱敏父进程环境，再叠加调用方显式传入的 env
-std::wstring buildSanitizedWinEnvBlock(const std::unordered_map<std::string, std::string>& extra_env) {
-  std::vector<std::pair<std::wstring, std::wstring>> entries;
-  std::unordered_map<std::wstring, size_t> upper_index;
-  if (LPWCH raw = GetEnvironmentStringsW(); raw != nullptr) {
-    const wchar_t* p = raw;
-    while (*p != L'\0') {
-      const std::wstring_view kv(p);
-      const size_t eq = kv.find(L'=');
-      if (eq != std::wstring_view::npos && eq > 0) {
-        const std::wstring_view key = kv.substr(0, eq);
-        if (!isSensitiveEnvKey(utf::wideToUtf8(key))) {
-          const std::wstring upper = toUpperWideAscii(key);
-          upper_index[upper] = entries.size();
-          entries.emplace_back(std::wstring(key), std::wstring(kv.substr(eq + 1)));
-        }
-      }
-      p += kv.size() + 1;
-    }
-    FreeEnvironmentStringsW(raw);
-  }
-
+// 构造 UTF-16 排序环境块：统一走 ChildEnvironment（仅剥 DSH_* 与 KEY/PASSWORD/SECRET/TOKEN），再叠加显式 env
+std::vector<wchar_t> buildSanitizedWinEnvBlock(const std::unordered_map<std::string, std::string>& extra_env) {
+  exec::ChildEnvEntries explicit_env;
+  explicit_env.reserve(extra_env.size());
   for (const auto& [k, v] : extra_env) {
-    if (k.empty()) continue;
-    std::wstring wk = utf::utf8ToWide(k);
-    std::wstring wv = utf::utf8ToWide(v);
-    const std::wstring upper = toUpperWideAscii(wk);
-    if (auto it = upper_index.find(upper); it != upper_index.end()) {
-      entries[it->second].second = std::move(wv);
-    } else {
-      upper_index[upper] = entries.size();
-      entries.emplace_back(std::move(wk), std::move(wv));
-    }
+    if (!k.empty()) explicit_env.emplace_back(k, v);
   }
-
-  std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
-    return toUpperWideAscii(a.first) < toUpperWideAscii(b.first);
-  });
-
-  std::wstring block;
-  for (const auto& [k, v] : entries) {
-    block.append(k);
-    block.push_back(L'=');
-    block.append(v);
-    block.push_back(L'\0');
-  }
-  if (block.empty()) {
-    block.push_back(L'\0');
-  }
-  block.push_back(L'\0');
-  return block;
+  return exec::buildChildEnvironmentBlock(explicit_env);
 }
 
 int64_t remainingMsUntil(std::chrono::steady_clock::time_point deadline) noexcept {
@@ -497,7 +417,7 @@ Result<CliProcessResult> runWindows(const CliProcessOptions& opts, std::stop_tok
   std::vector<wchar_t> cmd_buf(cmdline.begin(), cmdline.end());
   cmd_buf.push_back(L'\0');
 
-  std::wstring env_block = buildSanitizedWinEnvBlock(opts.env);
+  std::vector<wchar_t> env_block = buildSanitizedWinEnvBlock(opts.env);
   const std::filesystem::path cwd_path = opts.cwd.empty() ? CliProcessRunner::userHomeDir() : opts.cwd;
   const std::wstring cwd_w = cwd_path.wstring();
 
@@ -510,6 +430,7 @@ Result<CliProcessResult> runWindows(const CliProcessOptions& opts, std::stop_tok
       env_block.data(), cwd_w.empty() ? nullptr : cwd_w.c_str(),
       &siex.StartupInfo, &pi);
   const DWORD create_err = created ? 0 : GetLastError();
+  crypto::secureWipeMemory(env_block.data(), env_block.size() * sizeof(wchar_t));
 
   // 立即关闭子端句柄，避免父进程自身持有写端导致读端无法感知 EOF
   nul_stdin.reset();
@@ -680,26 +601,17 @@ Result<CliProcessResult> runWindows(const CliProcessOptions& opts, std::stop_tok
 
 #else
 
-// 构造脱敏后的 POSIX 子进程环境数组，并叠加调用方显式传入的 env
+// 构造脱敏后的 POSIX 子进程环境数组：统一走 ChildEnvironment 并在其后叠加调用方显式 env
 std::vector<std::string> buildSanitizedPosixEnv(const std::unordered_map<std::string, std::string>& extra_env) {
-  std::unordered_map<std::string, std::string> env_map;
-  if (environ != nullptr) {
-    for (char** p = environ; *p != nullptr; ++p) {
-      const std::string_view kv(*p);
-      const size_t eq = kv.find('=');
-      if (eq == std::string_view::npos || eq == 0) continue;
-      env_map.emplace(std::string(kv.substr(0, eq)), std::string(kv.substr(eq + 1)));
-    }
-  }
-  scrubSensitiveEnv(env_map);
+  exec::ChildEnvEntries explicit_env;
+  explicit_env.reserve(extra_env.size());
   for (const auto& [k, v] : extra_env) {
-    if (!k.empty()) env_map[k] = v;
+    if (!k.empty()) explicit_env.emplace_back(k, v);
   }
+  const exec::ChildEnvEntries entries = exec::buildChildEnvironment(explicit_env);
   std::vector<std::string> out;
-  out.reserve(env_map.size());
-  for (const auto& [k, v] : env_map) {
-    out.push_back(k + "=" + v);
-  }
+  out.reserve(entries.size());
+  for (const auto& [k, v] : entries) out.push_back(k + "=" + v);
   return out;
 }
 
@@ -976,14 +888,9 @@ Result<CliProcessResult> runPosix(const CliProcessOptions& opts, std::stop_token
 
 }  // namespace
 
+// 与 ChildEnvironment 保持单一语义：仅剥离 DSH_* 及名称含 KEY/PASSWORD/SECRET/TOKEN 的变量（不剥离 NODE_OPTIONS）。
 bool isSensitiveEnvKey(std::string_view key) noexcept {
-  if (key.empty()) return false;
-  return startsWithAsciiCaseInsensitive(key, "DSH_") ||
-         equalsAsciiCaseInsensitive(key, "NODE_OPTIONS") ||
-         containsAsciiCaseInsensitive(key, "KEY") ||
-         containsAsciiCaseInsensitive(key, "PASSWORD") ||
-         containsAsciiCaseInsensitive(key, "SECRET") ||
-         containsAsciiCaseInsensitive(key, "TOKEN");
+  return exec::isSensitiveChildEnvName(key);
 }
 
 void scrubSensitiveEnv(std::unordered_map<std::string, std::string>& env) {

@@ -3,16 +3,33 @@
 #include "compat/config_store.h"
 
 #include <filesystem>
+#include <string>
 #include <vector>
 
 namespace dsh::compat {
 
-// 按 provider_id 更新或追加提供商路由配置
+// 按 provider_id 更新或追加提供商路由配置（合并同一 provider 的后续片段）
 void upsertProviderProfile(std::vector<ModelRouteProfile>& list, ModelRouteProfile profile);
 
-// 解析原版 $DSH_HOME/profiles/desktop/cordis.patch.yml 中的非 MCP 共享配置：
-// 严格按白名单读取 DSH 与 DSH-N 双方支持的公共功能，自动屏蔽未知插件、不支持嵌套块与 !!js 表达式
-void mergeCordisProfileFiles(const std::filesystem::path& desktop_patch_path,
-                             NativeUiConfig& cfg);
+// 一层 cordis.patch.yml 的定位信息。required=false 时文件缺失按空层处理（profile / home 层）；
+// required=true 时缺失或不可读返回错误（启动器显式传入的 --patch overlay）。
+struct CordisPatchLayer {
+  ConfigLayerKind kind = ConfigLayerKind::Profile;
+  std::string label;
+  std::filesystem::path path;
+  bool required = false;
+};
+
+// 按 layers 给出顺序解析 rc.4 include 方言 patch 列表并映射到 NativeUiConfig：
+// - 后层逐键覆盖前层，生效键来源写入 out_sources（可为空）；
+// - 被消费字段中的 !!js 记录 UNSUPPORTED_JS_CONFIG 并停用受影响条目（不执行 JS）；
+// - 未知段 / 未知嵌套块 / 不支持的行选项记录对应诊断，不静默丢弃；
+// - 支持顶层 insert 与以 group 行为目标的行内 insert（向目标 config 追加子项）；省略 id 的 insert 项
+//   （含 group 的 config 子项）分配确定性唯一 id（dsh-auto-N，避开全部层显式 id）；目标不存在/非 group 记诊断；
+// - 平台专属行（pwsh-sandbox / bash-sandbox）在不匹配的平台上诊断跳过；disabled 按 rc.4 生效。
+Result<void> mergeCordisProfileLayers(const std::vector<CordisPatchLayer>& layers,
+                                      NativeUiConfig& cfg,
+                                      std::vector<ConfigSource>* out_sources,
+                                      std::vector<ConfigDiagnostic>* out_diagnostics);
 
 }  // namespace dsh::compat

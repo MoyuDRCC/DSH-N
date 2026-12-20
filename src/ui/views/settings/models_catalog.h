@@ -14,7 +14,7 @@ namespace dsh::ui {
 // 内置第三方提供商目录条目（对齐原版 llm-pi-ai/src/provider-data.generated.ts）
 struct CatalogProviderSpec {
   compat::ModelRouteProfile profile;
-  std::vector<std::string> env_fallbacks;  // 环境认证候选变量列表（用于 ? 帮助提示）
+  std::vector<std::string> env_fallbacks;  // 可直接作为凭据的 env 候选（目录 credential_envs；运行期按此顺序回退，界面用于 ? 提示与密钥探测）
   std::vector<std::string> base_url_env;   // 端点环境变量名（如 AZURE_OPENAI_BASE_URL）
 };
 

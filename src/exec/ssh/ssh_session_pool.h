@@ -152,12 +152,14 @@ public:
       std::string_view command,
       std::string_view cwd);
 
+  // exec_command 为空时启动登录 shell；受限沙箱下传入 bwrap 包裹后的交互命令，经同一 PTY 通道执行。
   Result<std::unique_ptr<agent::IWorldPtySession>> openPtySession(
       std::string_view cwd,
       int cols,
       int rows,
       agent::IWorldPtySession::DataCallback on_data,
-      agent::IWorldPtySession::ExitCallback on_exit);
+      agent::IWorldPtySession::ExitCallback on_exit,
+      std::string_view exec_command = {});
 
   // 为下一跳 ProxyJump 建立本地 127.0.0.1 回环转发端口 -> 远端 direct-tcpip 通道
   Result<uint16_t> openLocalProxyJumpListener(std::string_view target_host, uint16_t target_port);

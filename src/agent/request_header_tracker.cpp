@@ -3,6 +3,7 @@
 #include "agent/surface.h"
 #include "llm/provider.h"
 
+#include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -112,11 +113,51 @@ RequestHeaderTracker::RequestHeaderTracker(const std::vector<compat::SessionEven
   }
 }
 
+uint64_t RequestHeaderTracker::computeSurfaceGeneration(const std::vector<compat::SessionEvent>& events) {
+  std::vector<compat::SessionSeq> live;
+  uint64_t generation = 0;
+  for (const auto& ev : events) {
+    // image/offload 是投影型内容变更：命中活跃 Surface 节点即推进一代
+    if (ev.type == "image/offload" && ev.data.is_object() && ev.data.contains("targets") &&
+        ev.data["targets"].is_array()) {
+      for (const auto& tgt : ev.data["targets"]) {
+        if (!tgt.is_object() || !tgt.contains("seq") ||
+            (!tgt["seq"].is_number_unsigned() && !tgt["seq"].is_number_integer())) {
+          continue;
+        }
+        if (std::find(live.begin(), live.end(), tgt["seq"].get<compat::SessionSeq>()) != live.end()) {
+          ++generation;
+          break;
+        }
+      }
+      continue;
+    }
+    if (!compat::isSurfaceEventType(ev.type)) continue;
+    if (const auto* keep = std::get_if<bool>(&ev.surface_op)) {
+      if (*keep) live.push_back(ev.seq);
+      continue;
+    }
+    const auto* rep = std::get_if<compat::SurfaceReplace>(&ev.surface_op);
+    if (rep == nullptr) continue;
+    auto first = std::find(live.begin(), live.end(), rep->start_seq);
+    auto last = (first == live.end()) ? live.end() : std::find(first, live.end(), rep->end_seq);
+    if (first == live.end() || last == live.end()) continue;
+    // 有效区间替换：旧节点被遮蔽并写入新节点，推进一代内容代次
+    auto pos = live.erase(first, std::next(last));
+    live.insert(pos, ev.seq);
+    ++generation;
+  }
+  return generation;
+}
+
 std::vector<compat::SessionEvent> RequestHeaderTracker::reconcile(
     const llm::ModelSelection& sel,
     const std::vector<llm::ToolSchema>& tool_schemas,
     int64_t context_window,
     bool& resumed_header_pending,
+    bool& request_header_logged,
+    uint64_t& request_surface_generation,
+    uint64_t current_surface_generation,
     compat::SessionSeq next_seq,
     int turn,
     int step,
@@ -139,16 +180,32 @@ std::vector<compat::SessionEvent> RequestHeaderTracker::reconcile(
   }
 
   const bool header_changed = (!has_any_header_ || hdr_json != last_header_json_);
-  if (header_changed || resumed_header_pending) {
-    const std::string reason = !has_any_header_ ? "initial" : (header_changed ? "change" : "resume");
+  // 对齐原版 buildRequest：表面内容代次变化（压缩/替换/投影）或显式声明时开始新的消息 series
+  bool starts_series = (current_surface_generation != request_surface_generation);
+  if (request_header_logged && resumed_header_pending) starts_series = true;
+  std::string reason;
+  if (!request_header_logged) {
+    // 循环实例的首个请求：空日志为 initial，已有历史为 resume（重载/分叉种子）
+    reason = has_any_header_ ? "resume" : "initial";
+  } else if (header_changed) {
+    reason = "change";
+  } else if (starts_series) {
+    reason = "series";
+  }
+
+  if (!reason.empty()) {
     const bool had_prev_header = has_any_header_;
     resumed_header_pending = false;
     has_any_header_ = true;
+    request_header_logged = true;
 
+    nlohmann::json header_data = {{"reason", reason}, {"header", hdr_json}};
+    // reason=series 本身即新系列；其余原因仅在同时开启新 series 时附带 startsSeries:true
+    if (reason != "series" && starts_series) header_data["startsSeries"] = true;
     const compat::SessionSeq header_seq = next_seq++;
-    out.push_back({"request/header", 0, now_ms, {{"reason", reason}, {"header", hdr_json}}});
+    out.push_back({"request/header", 0, now_ms, std::move(header_data)});
 
-    if (had_prev_header && header_changed) {
+    if (reason != "series" && had_prev_header && header_changed) {
       llm::Message dev_msg;
       dev_msg.role = llm::Message::Role::Developer;
       dev_msg.source = {{"kind", "tool-registry"}};
@@ -184,6 +241,8 @@ std::vector<compat::SessionEvent> RequestHeaderTracker::reconcile(
     last_header_tools_ordered_ = tool_schemas;
     last_header_selection_ = sel;
   }
+  resumed_header_pending = false;
+  request_surface_generation = current_surface_generation;
 
   const std::string route_key = sel.provider + "/" + sel.model;
   if (route_key != prev_route_key_ || (context_window > 0 && context_window != last_context_window_)) {
@@ -222,6 +281,18 @@ std::vector<llm::ToolSchema> RequestHeaderTracker::projectWireTools(
     }
     const auto& hdr = ev.data["header"];
     if (!hdr.contains("tools") || !hdr["tools"].is_array()) continue;
+    // 对齐原版 tool-history：series 边界（reason=series 或 startsSeries）重置基线，之前的工具不再延续 defer_loading 归属
+    const bool reason_series = ev.data.contains("reason") && ev.data["reason"].is_string() &&
+                               ev.data["reason"].get_ref<const std::string&>() == "series";
+    const bool starts_series = reason_series ||
+                              (ev.data.contains("startsSeries") && ev.data["startsSeries"].is_boolean() &&
+                               ev.data["startsSeries"].get<bool>());
+    if (starts_series) {
+      found_baseline = false;
+      seen.clear();
+      baseline_names.clear();
+      history_tools.clear();
+    }
 
     if (!found_baseline) {
       found_baseline = true;

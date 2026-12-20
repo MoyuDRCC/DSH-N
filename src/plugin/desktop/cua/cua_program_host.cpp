@@ -114,7 +114,17 @@ agent::ToolResult CuaProgramHost::run(const agent::ToolExecutionContext& ctx, co
 
   if (release_needed) {
     runtime->disposeSession(ctx.session_id);
-    hub_->releaseProgram(ctx.session_id);
+    // releaseProgram 经 native releaseHeldInputs 释放并返回条目；与原版 held-inputs.ts 一样在清理发生时告知本次已松开的输入。
+    const std::string released_notice = renderCuaHeldInputsNotice(hub_->releaseProgram(ctx.session_id), true);
+    if (!released_notice.empty()) {
+      llm::Message rem;
+      rem.role = llm::Message::Role::User;
+      llm::ContentBlock blk;
+      blk.type = llm::ContentBlock::Type::Text;
+      blk.text = released_notice;
+      rem.content.push_back(std::move(blk));
+      out.deferred_messages.push_back(std::move(rem));
+    }
     std::scoped_lock lk(mu_);
     known_sessions_.erase(ctx.session_id);
   }

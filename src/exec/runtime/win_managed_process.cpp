@@ -2,6 +2,7 @@
 
 #include "base/crypto.h"
 #include "base/utf.h"
+#include "exec/runtime/child_environment.h"
 #include "exec/runtime/sandbox_runner.h"
 #include "exec/runtime/shell_probe.h"
 
@@ -491,11 +492,13 @@ WarmStandbySlot spawnWarmStandbySlot(const ShellRuntimeInfo& info) {
   wchar_t temp_dir[MAX_PATH]{};
   GetTempPathW(MAX_PATH, temp_dir);
   std::wstring cmdline = buildWarmStandbyCommandLine(info);
+  // 预热槽是真实子进程，同样必须只继承净化后的环境，不能把宿主密钥留在待命 pwsh 中。
+  std::vector<wchar_t> env_block = buildChildEnvironmentBlock({});
 
   PROCESS_INFORMATION pi{};
   const BOOL ok = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
-                                 CREATE_NO_WINDOW | CREATE_SUSPENDED | ext_flag,
-                                 nullptr, temp_dir[0] != L'\0' ? temp_dir : nullptr,
+                                 CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | ext_flag,
+                                 env_block.data(), temp_dir[0] != L'\0' ? temp_dir : nullptr,
                                  &siex.StartupInfo, &pi);
   if (attr_ok) DeleteProcThreadAttributeList(siex.lpAttributeList);
   CloseHandle(in_rd);

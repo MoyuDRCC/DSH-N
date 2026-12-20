@@ -4,6 +4,7 @@
 #include "base/utf.h"
 #include "compat/paths.h"
 #include "el/core/animation.h"
+#include "exec/runtime/child_environment.h"
 #include "ui/model/session_projector.h"
 
 #include <algorithm>
@@ -310,8 +311,10 @@ void convertOfficeToPdfCached(const std::wstring& local_path,
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
-    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                       nullptr, nullptr, &si, &pi)) {
+    // 统一 ChildEnvironment：LibreOffice 转换子进程不继承宿主敏感变量。
+    std::vector<wchar_t> env_block = exec::buildChildEnvironmentBlock({});
+    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                       env_block.data(), nullptr, &si, &pi)) {
       const DWORD wait_rc = WaitForSingleObject(pi.hProcess, 25000);
       if (wait_rc == WAIT_TIMEOUT) {
         TerminateProcess(pi.hProcess, 1);
@@ -327,8 +330,18 @@ void convertOfficeToPdfCached(const std::wstring& local_path,
     const std::string profile_arg = "-env:UserInstallation=" + utf::wideToUtf8(profile_url);
     const std::string out_dir_u8 = out_dir.string();
     const std::string src_u8 = utf::wideToUtf8(local_path);
+    // 统一 ChildEnvironment：fork 前算好净化后的环境与需要移除的宿主变量名。
+    const exec::ChildEnvEntries sanitized_env = exec::buildChildEnvironment({});
+    std::vector<std::string> ambient_env_names;
+    for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+      const std::string_view entry(*e);
+      const size_t eq = entry.find('=');
+      if (eq != std::string_view::npos && eq > 0) ambient_env_names.emplace_back(entry.substr(0, eq));
+    }
     const pid_t pid = ::fork();
     if (pid == 0) {
+      for (const auto& name : ambient_env_names) ::unsetenv(name.c_str());
+      for (const auto& [k, v] : sanitized_env) ::setenv(k.c_str(), v.c_str(), 1);
       std::vector<char*> argv = {
           const_cast<char*>("soffice"),
           const_cast<char*>(profile_arg.c_str()),

@@ -2,11 +2,13 @@
 
 #include "compat/config_store.h"
 #include "plugin/bundle_plugin.h"
+#include "plugin/plugin_compatibility.h"
 #include "plugin/plugin_context.h"
 
 #include <atomic>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -85,6 +87,17 @@ public:
                                         bool enable_immediately = true);
   Result<void> uninstallBundle(std::string_view id, bool purge_data = false);
   Result<void> restartPlugin(std::string_view id);
+
+  // 更新（目标版本必须严格高于已安装版本）与回滚（切回保留的 last-good 版本）
+  // 两者都把被替换版本留作新的 last-good；失败时自动恢复原版本，用户配置与启用意图保持不变
+  Result<PluginUpdateInfo> updateBundleFromPackage(const std::filesystem::path& pkg_path);
+  Result<PluginUpdateInfo> updateBundleFromDirectory(const std::filesystem::path& src_dir);
+  Result<PluginUpdateInfo> rollbackBundle(std::string_view id);
+
+  // rc.4 profiles/desktop/compatibility.json：精确 id@version → 允许的精确宿主版本列表
+  std::map<std::string, std::vector<std::string>> pluginVersionExemptions(std::vector<std::string>* warnings = nullptr) const;
+  Result<void> setPluginVersionExemption(std::string_view package_version, std::string_view runtime_version,
+                                         bool enabled, bool accept_risk);
   void reportPluginFailure(std::string_view id, std::string error_msg);
 
   std::vector<PluginRuntimeInfo> listPlugins() const;
@@ -109,6 +122,9 @@ private:
     nlohmann::json user_config = nlohmann::json::object();
     nlohmann::json effective_config = nlohmann::json::object();
     std::string last_error;
+    PluginHostRequirement host_requirement;  // 原始 plugin.json 声明的宿主版本要求
+    PluginHostCompatibility host_compat;     // 最近一次预检结果（含精确版本豁免）
+    std::string last_good_version;           // 非空表示 history/<id>/last-good 可回滚
     std::unique_ptr<PluginScope> scope;
     std::unique_ptr<IPlugin> instance;
   };
@@ -119,10 +135,18 @@ private:
   Result<void> activateOneById(const std::string& id);
   void deactivateOneById(const std::string& id, PluginState target_state = PluginState::Disabled);
 
-  Subscription subagent_lifecycle_sub_;
+  // 宿主版本兼容性预检（实现于 plugin_manager_install.cpp）
+  PluginHostCompatibility evaluateHostCompatibility(const std::string& id, const std::string& version,
+                                                    const PluginHostRequirement& requirement) const;
+  // 用已校验的 staged_src 替换已安装目录：旧版本留作 last-good，失败时自动恢复（实现于 plugin_manager_install.cpp）
+  Result<void> replaceInstalledBundleLocked(const std::string& id, const std::filesystem::path& staged_src,
+                                            bool enable_after);
+
   PluginHostServices host_;
   std::stop_source connector_io_stop_;
   std::unique_ptr<ThreadPool> connector_io_pool_;
+  // 声明在 host_ 之后：成员逆序析构，保证在总线释放前先退订（同时析构函数显式 reset）
+  Subscription subagent_lifecycle_sub_;
   std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
   std::recursive_mutex lifecycle_mu_;
   mutable std::recursive_mutex mu_;

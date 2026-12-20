@@ -3,6 +3,7 @@
 #include "agent/session_manager.h"
 #include "base/utf.h"
 #include "compat/session_store.h"
+#include "exec/runtime/child_environment.h"
 #include "exec/runtime/job_manager.h"
 #include "llm/types.h"
 
@@ -26,6 +27,7 @@
 #  include <signal.h>
 #  include <sys/wait.h>
 #  include <unistd.h>
+extern char** environ;
 #endif
 
 namespace dsh::plugin {
@@ -157,8 +159,10 @@ DirectProcOut runDirectArgvProcess(const std::vector<std::string>& argv,
   si.hStdOutput = out_w;
   si.hStdError = err_w;
   PROCESS_INFORMATION pi{};
+  // 统一 ChildEnvironment：外部子代理进程不继承宿主敏感变量。
+  std::vector<wchar_t> env_block = exec::buildChildEnvironmentBlock({});
   const BOOL ok = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
-                                 CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
+                                 CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, env_block.data(),
                                  cwd_w.empty() ? nullptr : cwd_w.c_str(), &si, &pi);
   CloseHandle(in_r);
   CloseHandle(out_w);
@@ -216,8 +220,18 @@ DirectProcOut runDirectArgvProcess(const std::vector<std::string>& argv,
 #else
   int in_p[2]{-1, -1}, out_p[2]{-1, -1}, err_p[2]{-1, -1};
   if (pipe(in_p) != 0 || pipe(out_p) != 0 || pipe(err_p) != 0) return out;
+  // 统一 ChildEnvironment：fork 前算好净化后的环境与需要移除的宿主变量名。
+  const exec::ChildEnvEntries sanitized_env = exec::buildChildEnvironment({});
+  std::vector<std::string> ambient_env_names;
+  for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+    const std::string_view entry(*e);
+    const size_t eq = entry.find('=');
+    if (eq != std::string_view::npos && eq > 0) ambient_env_names.emplace_back(entry.substr(0, eq));
+  }
   const pid_t pid = fork();
   if (pid == 0) {
+    for (const auto& name : ambient_env_names) unsetenv(name.c_str());
+    for (const auto& [k, v] : sanitized_env) setenv(k.c_str(), v.c_str(), 1);
     setpgid(0, 0);
     dup2(in_p[0], STDIN_FILENO);
     dup2(out_p[1], STDOUT_FILENO);

@@ -172,14 +172,23 @@ class RequestHeaderTracker {
 public:
   explicit RequestHeaderTracker(const std::vector<compat::SessionEvent>& existing_events);
 
+  // 对齐原版 buildRequest：resumed_header_pending 标记首请求/压缩后的强制头；
+  // request_header_logged 与 request_surface_generation 对应原版 Agent 实例的 requestHeaderLogged/requestSurfaceGeneration，
+  // current_surface_generation 是本次构请求时的表面内容代次（替换或投影各推进一代）。
   std::vector<compat::SessionEvent> reconcile(const llm::ModelSelection& sel,
                                               const std::vector<llm::ToolSchema>& tool_schemas,
                                               int64_t context_window,
                                               bool& resumed_header_pending,
+                                              bool& request_header_logged,
+                                              uint64_t& request_surface_generation,
+                                              uint64_t current_surface_generation,
                                               compat::SessionSeq next_seq,
                                               int turn,
                                               int step,
                                               int64_t now_ms);
+
+  // 统计事件日志中的表面内容代次：有效 SurfaceReplace 与命中活跃节点的 image/offload 各推进一代
+  static uint64_t computeSurfaceGeneration(const std::vector<compat::SessionEvent>& events);
 
   // 返回最近一次已提交 request/header 的工具列表与路由信息（供 Compaction 复用热前缀与切小窗预压缩）
   const std::vector<llm::ToolSchema>& previousHeaderTools() const noexcept { return last_header_tools_ordered_; }

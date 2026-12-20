@@ -2,6 +2,7 @@
 
 #include "base/utf.h"
 #include "el/widgets/interaction.h"
+#include "llm/provider_catalog.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/views/settings/models_form_sections.h"
 #include "ui/widgets/view_common.h"
@@ -94,6 +95,25 @@ ProviderEditorDraft makeDraftFromProvider(const compat::ModelRouteProfile& p) {
   d.key_ref = p.api_key_env.empty() ? deriveKeyRefFromRoute(p.provider_id) : p.api_key_env;
   d.models_overridden = p.models_overridden;
   d.models = p.models;
+  // 按 llm 目录的协议支持信息过滤草稿（UI 的 builtinThirdPartyCatalogSpecs 已剔除不支持 provider；
+  // 这里兼容 rc.4 配置/旧版展开列表中的 models）；rc.4 最小配置仍以目录模型补齐草稿，避免显示为空列表。
+  if (const auto* bp = llm::findBuiltinProviderSpec(p.provider_id)) {
+    const bool route_override = p.api_explicit && !p.protocol.empty();
+    const bool route_override_supported = route_override && llm::isSupportedCatalogProtocol(p.protocol);
+    if (d.models.empty() && !p.models_overridden) {
+      for (const auto& cm : bp->models) {
+        if (route_override ? route_override_supported : llm::isSupportedCatalogProtocol(cm.protocol)) {
+          d.models.push_back(llm::builtinModelToDefinition(cm));
+        }
+      }
+    } else {
+      std::erase_if(d.models, [&](const compat::ModelDefinition& def) {
+        if (route_override) return !route_override_supported;
+        const auto* cm = llm::findBuiltinModelSpec(*bp, def.id);
+        return cm != nullptr && !llm::isSupportedCatalogProtocol(cm->protocol);
+      });
+    }
+  }
   populateRetryDraft(d, p.retry_policy);
   syncDraftCapacityTexts(d);
   return d;
@@ -220,8 +240,21 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
   const auto snap = draft_st.get();
   const bool en = ctrl->isEnglish();
   const std::string proto_u = utf::wideToUtf8(snap.protocol);
-  const auto reasoning_rule = protocolReasoningRule(proto_u);
+  // 目录路由的推理档位来自 pi-ai 1.9.0 快照（逐模型精确档位）；手写协议的严格档位约束只用于自定义路由，避免编辑目录路由被误阻断。
+  const auto reasoning_rule = is_custom_declared ? protocolReasoningRule(proto_u) : ProtocolReasoningRule{};
   const bool is_create_custom = is_create_mode && is_custom_declared;
+  // 目录提供商在本构建没有任何已实现协议的模型（bedrock/vertex/mistral/interactions/codex/radius 等）→ 禁止探测与保存并明确提示。
+  bool catalog_protocol_unsupported = false;
+  if (!is_custom_declared && !is_deepseek) {
+    const std::string cid = (snap.target_id == "__add__") ? snap.catalog_choice_id : snap.target_id;
+    if (const auto* llm_spec = llm::findBuiltinProviderSpec(cid)) {
+      bool any_supported = false;
+      for (const auto& cm : llm_spec->models) {
+        if (llm::isSupportedCatalogProtocol(cm.protocol)) { any_supported = true; break; }
+      }
+      catalog_protocol_unsupported = !any_supported;
+    }
+  }
 
   // 实时校验状态（决定底部提交按钮禁用态与下一步提示 hint，严格对齐 ProviderEditor / CustomProviderCard）
   const std::string route_u = utf::wideToUtf8(snap.route_id);
@@ -268,6 +301,7 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
       snap.models, snap.model_capacity_texts, !is_deepseek, reasoning_rule, en);
 
   bool submit_disabled = !key_err.empty() || proto_key_missing || !retry_val.ok || !models_val.ok || base_url_invalid;
+  if (catalog_protocol_unsupported) submit_disabled = true;
   if (is_create_custom) {
     if (route_u.empty() || route_invalid || route_taken || base_u.empty() || snap.models.empty()) {
       submit_disabled = true;
@@ -288,10 +322,11 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
     }
   }
 
-  const bool probe_blocked = base_url_invalid || !key_err.empty() || snap.clear_saved_key;
+  const bool probe_blocked = base_url_invalid || !key_err.empty() || snap.clear_saved_key || catalog_protocol_unsupported;
   std::wstring probe_blocked_tip;
   if (base_url_invalid) probe_blocked_tip = std::wstring(ctrl->tr(L"请输入有效的 HTTP 或 HTTPS 地址。", L"Enter a valid HTTP or HTTPS URL."));
   else if (snap.clear_saved_key) probe_blocked_tip = std::wstring(ctrl->tr(L"保存以清除已保存的 API 密钥。", L"Apply to clear the saved API key."));
+  else if (catalog_protocol_unsupported) probe_blocked_tip = std::wstring(ctrl->tr(L"此提供商的协议当前版本尚未支持，无法获取或保存模型。", L"This provider uses a protocol this build does not implement yet; model discovery is unavailable."));
   else probe_blocked_tip = key_err;
 
   el::Modifier root_mod = el::Mod().fillMaxWidth().gapSize(14.f);
@@ -624,6 +659,8 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
             const std::string dname_u = trimUtf8(utf::wideToUtf8(d.display_name));
             prof.display_name = dname_u.empty() ? pid : dname_u;
             prof.protocol = utf::wideToUtf8(d.protocol);
+            // rc.4：自定义声明路由必须显式写 api；目录路由的协议来自目录逐模型数据，仅原配置显式 api 覆盖时保留标记。
+            prof.api_explicit = is_custom_declared;
             prof.base_url = trimUtf8(utf::wideToUtf8(d.base_url));
             // 对齐原版 CustomProviderCard.tsx：无密钥自定义提供商留空 api_key_env，不误显红点
             const bool custom_keyless =
@@ -641,6 +678,27 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
             prof.is_catalog = !is_custom_declared;
             prof.models_overridden = is_custom_declared ? true : d.models_overridden;
             prof.models = std::move(d.models);
+            // 设置页 UI 不编辑 rc.4 高级路由字段：保存时从现有配置原样带过，避免被整条覆盖丢失；
+            // 用户手工改写模型目录后不再保留 modelOverrides（运行期只对目录默认模型应用覆盖）。
+            for (const auto& existing : ctrl->config().custom_providers) {
+              if (existing.provider_id != pid) continue;
+              if (!is_custom_declared) prof.api_explicit = existing.api_explicit;
+              prof.headers = existing.headers;
+              if (!prof.models_overridden) prof.model_overrides = existing.model_overrides;
+              prof.thinking_budgets = existing.thinking_budgets;
+              prof.cache_retention = existing.cache_retention;
+              prof.transport = existing.transport;
+              prof.timeout_ms = existing.timeout_ms;
+              break;
+            }
+            // 目录路由未自定义时保持“省略即继承目录”：不把展开的 models / 默认 baseURL 写回 YAML。
+            if (!is_custom_declared) {
+              if (!prof.models_overridden) prof.models.clear();
+              if (const auto* llm_spec = llm::findBuiltinProviderSpec(pid);
+                  llm_spec != nullptr && prof.base_url == llm_spec->default_base_url) {
+                prof.base_url.clear();
+              }
+            }
 
             ctrl->addOrUpdateCustomProvider(prof);
             saved_banner.set(en_now ? (L"Saved " + utf::utf8ToWide(prof.display_name) + L".")

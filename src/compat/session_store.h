@@ -159,7 +159,8 @@ public:
       int to_turn,
       const std::function<bool(SessionEvent&&)>& on_event) const;
 
-  // 冷读完整会话（无需写锁；自动支持 v0-v4 升维与尾帧截断恢复；内置轻量会话 2 槽位 ColdLogMemo）
+  // 冷读完整会话（无需写锁；自动支持 v0-v4 解码与尾帧截断恢复；内置轻量会话 2 槽位 ColdLogMemo）。
+  // v0–v3 旧格式在这里只做宽容只读解码（不迁移、不写盘），返回旧事件原貌；语义迁移只发生在 openForWrite。
   Result<LoadedSession> readSession(const std::filesystem::path& log_path) const;
   Result<LoadedSession> readSessionById(const std::optional<std::string>& cwd,
                                         std::string_view session_id) const;
@@ -168,7 +169,8 @@ public:
   Result<SessionWriteHandle> createSession(const SessionHeader& header,
                                            const std::vector<SessionEvent>& initial_events = {});
 
-  // 打开已有会话以续写：获取 Protocol B 写租约，自动修复截断尾帧，若源为 v0-v3 则原子发布 v4；
+  // 打开已有会话以续写：获取 Protocol B 写租约，自动修复截断尾帧，若源为 v0-v3 则走完整相邻迁移链并原子发布 v4
+  // （成功后写 <v4 日志名>.migrated.json 一次性标记；v4 无标记又残留旧语义时从最高旧 generation 重建并备份原 v4）；
   // 可选传入 on_event 在校验扫描同遍流式消费事件，避免挂载大历史会话时二次全量解压。
   Result<SessionWriteHandle> openForWrite(
       const std::filesystem::path& log_path,

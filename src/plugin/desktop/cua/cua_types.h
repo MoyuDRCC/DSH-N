@@ -119,6 +119,8 @@ struct CuaHeldInput {
   uint16_t vk = 0;
   bool extended = false;
   std::string mouse_button;  // "left" | "right" | "middle"
+  std::string app_handle;   // 上游 appHandle：按下时所用的应用句柄，供 native getHeldInputs 原样报告
+  std::string window_id;    // 上游 windowId：DSH-N 的窗口 ID（如 0x1A02B4），即按下时解析到的目标窗口
 };
 
 struct CuaCapturedImage {
@@ -168,6 +170,11 @@ bool hasSharedCuaAttribute(const std::vector<std::string>& a, const std::vector<
 std::string cachedCuaAppIconPng(std::string_view exe_path, const std::filesystem::path& cache_dir);
 // 提取 Windows 应用可执行文件的 32x32 图标并缓存为 PNG 文件路径（失败返回空串）
 std::string extractCuaAppIconPng(std::string_view exe_path, const std::filesystem::path& cache_dir);
+// 读取原生应用图标并编码为上游 ApplicationIcon（64x64 限定的 data:image/png;base64,...）。
+// 目标不存在（或 shell:AppsFolder 无法解析）返回空串；目标存在但 artwork 不可读时使用系统通用应用图标。
+std::string readCuaAppIconDataUrl(std::string_view path);
+// 把 native applicationIcons 返回的 PNG data URL 解码并原子写入该可执行文件的应用图标缓存，返回缓存文件路径（失败为空）。
+std::string writeCuaAppIconCachePng(std::string_view exe_path, const std::filesystem::path& cache_dir, std::string_view data_url);
 
 // 实时环境探测与桌面会话锁屏检查
 CuaEnvStatus queryNativeEnvStatus();
@@ -292,7 +299,8 @@ public:
                                      const CuaWindowInfo& win,
                                      std::string_view button,
                                      std::string_view direction,
-                                     bool use_system_input = false);
+                                     bool use_system_input = false,
+                                     std::string_view app_handle = {});
   Result<nlohmann::json> drag(std::string_view session_id,
                               const CuaWindowInfo& win,
                               int from_x,
@@ -335,11 +343,16 @@ public:
                                       const CuaWindowInfo& win,
                                       std::string_view key,
                                       std::string_view direction,
-                                      bool use_system_input = false);
+                                      bool use_system_input = false,
+                                      std::string_view app_handle = {});
 
   void clearWindowState(uintptr_t hwnd_val);
   std::vector<std::string> heldLabels(std::string_view session_id) const;
   int releaseHeldInputs(std::string_view session_id);
+  // 当前按住输入的完整记录（只读快照，供 native getHeldInputs 按原版字段报告）
+  std::vector<CuaHeldInput> heldInputs(std::string_view session_id) const;
+  // 逆序释放并返回本次释放的记录（供 native releaseHeldInputs 的数组结果）
+  std::vector<CuaHeldInput> releaseHeldInputsDetailed(std::string_view session_id);
   void releaseAllSessions();
 
 private:

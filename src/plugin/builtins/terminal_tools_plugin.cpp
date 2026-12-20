@@ -5,6 +5,7 @@
 #include "base/utf.h"
 #include "exec/runtime/job_manager.h"
 #include "exec/runtime/persistent_shell.h"
+#include "exec/world/local_world.h"
 #include "exec/world/world_registry.h"
 #include "llm/types.h"
 
@@ -232,13 +233,23 @@ public:
 
   Result<std::string> openTerminal(std::string_view session_id, std::string_view initial_cwd,
                                    std::string display_name,
-                                   std::optional<agent::SandboxMode> sandbox_override = std::nullopt) {
+                                   std::optional<agent::SandboxMode> sandbox_override = std::nullopt,
+                                   std::string_view workspace_root = {},
+                                   const std::vector<std::string>& extra_writable_dirs = {},
+                                   const std::vector<std::string>& extra_readonly_subpaths = {}) {
     if (isShuttingDown()) {
       return Error::make(ErrorDomain::Tool, "SERVICE_SHUTTING_DOWN", "Terminal service is shutting down");
     }
+    // 持久终端服务只实现本地 PTY；任何 ssh:// 路径都不允许落入本机 openSession。
+    if (initial_cwd.starts_with("ssh://") || workspace_root.starts_with("ssh://")) {
+      return Error::make(ErrorDomain::Tool, "TERMINAL_REMOTE_UNSUPPORTED",
+                         "terminal_open opens persistent terminals only in local workspaces; remote SSH sessions cannot use the local PTY service");
+    }
     const auto mode = sandbox_override.value_or(
         worlds_ ? worlds_->defaultSandboxMode() : agent::SandboxMode::DangerFullAccess);
-    auto res = exec::PersistentShellManager::shared().openSession(session_id, initial_cwd, mode);
+    // workspace-write 的 ACL 授权以真实工作区根为准（而非可能更深一层的初始 cwd），并继承当前世界的 linked worktree 附加目录。
+    auto res = exec::PersistentShellManager::shared().openSession(
+        session_id, initial_cwd, mode, workspace_root, extra_writable_dirs, extra_readonly_subpaths);
     if (!res) return res;
 
     const std::string& tid = res.value();
@@ -834,6 +845,13 @@ public:
         // 子智能体无法访问用户右侧栏，拒绝创建可见终端
         if (ctx.delegation_depth > 0) return {kSubagentOpenRefusal, true, std::nullopt};
         std::string raw_cwd = llm::jsonStrOr(args, "cwd");
+        // 远端 SSH 世界（ssh:// 工作区或远端 IExecutionWorld）不能落入本机 ConPTY/openpty 假成功。
+        if ((ctx.world && ctx.world->isRemote()) || raw_cwd.starts_with("ssh://") ||
+            ctx.workspace_root.starts_with("ssh://")) {
+          return {"TERMINAL_REMOTE_UNSUPPORTED: terminal_open opens persistent terminals only in local workspaces; "
+                  "this session uses a remote SSH world. Use ssh_exec for remote commands.",
+                  true, std::nullopt};
+        }
         std::string cwd = ctx.workspace_root;
         if (ctx.world) {
           auto resolved = ctx.world->resolveWorldPath(raw_cwd.empty() ? "." : raw_cwd, false);
@@ -874,8 +892,15 @@ public:
           }
         }
 
+        // 与一次性 bash 共用同一沙箱边界：把当前 LocalWorld 的 linked worktree 可写目录/只读子路径传给受限持久 PTY。
+        std::vector<std::string> extra_writable_dirs;
+        std::vector<std::string> extra_readonly_subpaths;
+        if (const auto* local = dynamic_cast<const exec::LocalWorld*>(ctx.world.get())) {
+          extra_writable_dirs = local->sandboxExtraWritableDirs();
+          extra_readonly_subpaths = local->sandboxExtraReadonlySubpaths();
+        }
         const std::string name = llm::jsonStrOr(args, "name");
-        auto r = svc_->openTerminal(ctx.session_id, cwd, name, mode);
+        auto r = svc_->openTerminal(ctx.session_id, cwd, name, mode, ws_root, extra_writable_dirs, extra_readonly_subpaths);
         if (!r) return {r.error().message, true, std::nullopt};
         return {"Opened persistent terminal: " + r.value() + (name.empty() ? "" : (" (" + name + ")")) + " [cwd=" + cwd + "]",
                 false, nlohmann::json{{"terminalId", r.value()}, {"sessionId", r.value()}, {"cwd", cwd}}};

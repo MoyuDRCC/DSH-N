@@ -8,6 +8,53 @@
 
 namespace dsh::plugin::cua {
 
+namespace {
+
+nlohmann::json nativeOnlyRequest(const char* method, nlohmann::json params) {
+  return nlohmann::json{{"method", method}, {"params", std::move(params)}};
+}
+
+// 把 native permissionStatus / requestPermission 结果转成 UI 侧 typed 状态。
+CuaSystemPermissionState permissionStateFromReply(const CuaNativeControlReply& reply) {
+  CuaSystemPermissionState out;
+  out.ok = reply.ok;
+  out.error_code = reply.error_code;
+  out.error_message = reply.error_message;
+  if (!reply.ok || !reply.result.is_object()) return out;
+  const auto& r = reply.result;
+  if (auto it = r.find("sessionLocked"); it != r.end() && it->is_boolean()) {
+    out.session_locked_known = true;
+    out.session_locked = it->get<bool>();
+  }
+  out.capture_available = r.value("captureAvailable", false);
+  out.elevated = r.value("elevated", false);
+  if (auto h = r.find("helper"); h != r.end() && h->is_object()) {
+    out.helper_path = h->value("path", std::string{});
+    out.helper_name = h->value("name", std::string{});
+  }
+  return out;
+}
+
+std::vector<CuaHeldInputRow> heldRowsFromJson(const nlohmann::json& rows) {
+  std::vector<CuaHeldInputRow> out;
+  if (!rows.is_array()) return out;
+  out.reserve(rows.size());
+  for (const auto& item : rows) {
+    if (!item.is_object()) continue;
+    CuaHeldInputRow row;
+    row.kind = item.value("kind", std::string{});
+    row.key = item.value("key", std::string{});
+    row.button = item.value("button", std::string{});
+    row.app_handle = item.value("appHandle", std::string{});
+    row.window_id = item.value("windowId", std::string{});
+    row.mode = item.value("mode", std::string{});
+    out.push_back(std::move(row));
+  }
+  return out;
+}
+
+}  // namespace
+
 CuaRuntimeHub::CuaRuntimeHub(std::filesystem::path dsh_home)
     : dsh_home_(dsh_home.empty() ? compat::resolveDshHome() : std::move(dsh_home)),
       consent_(compat::nativeDataDir(dsh_home_)),
@@ -139,7 +186,12 @@ void CuaRuntimeHub::iconWorkerLoop() const {
     }
     // 后台线程入口不允许异常逃逸；提取或通知失败都按“本路径无图标”负缓存并继续服务后续请求
     try {
-      std::string path = extractCuaAppIconPng(exe_path, cache_dir);
+      // 保存的应用图标经 native applicationIcons（data URL）取得，再落到 UI 仍读取的 PNG 缓存文件。
+      const auto icons = applicationIcons(std::vector<std::string>{exe_path});
+      std::string path;
+      if (auto it = icons.find(exe_path); it != icons.end()) {
+        path = writeCuaAppIconCachePng(exe_path, cache_dir, it->second);
+      }
       bool stopping = false;
       {
         std::scoped_lock lk(icon_mu_);
@@ -160,11 +212,6 @@ std::string CuaRuntimeHub::savedAppIcon(std::string_view exe_path) const {
   std::scoped_lock lk(icon_mu_);
   if (auto it = icon_paths_.find(key); it != icon_paths_.end()) return it->second;
   if (icon_stopping_ || !icon_requested_.insert(key).second) return {};
-  std::string cached = cachedCuaAppIconPng(key, dsh_home_ / "cache" / "cua-icons");
-  if (!cached.empty()) {
-    icon_paths_.emplace(key, cached);
-    return cached;
-  }
   if (!icon_worker_.joinable()) icon_worker_ = std::thread([this]() { iconWorkerLoop(); });
   icon_queue_.push_back(key);
   icon_cv_.notify_one();
@@ -292,9 +339,12 @@ void CuaRuntimeHub::onTurnEnd(std::string_view sid) {
   if (changed) fireUiNotify();
 }
 
-void CuaRuntimeHub::releaseProgram(std::string_view sid) {
-  if (sid.empty()) return;
+std::vector<CuaHeldInputRow> CuaRuntimeHub::releaseProgram(std::string_view sid) {
+  if (sid.empty()) return {};
+  // 先经 native releaseHeldInputs 拿到本次释放的条目（上游在程序失败/取消后给出 released 通知），再清其余运行态。
+  auto released = releaseHeldInputs(sid);
   local_backend_.clearSession(sid);
+  return released;
 }
 
 void CuaRuntimeHub::clearSession(std::string_view sid) {
@@ -323,6 +373,116 @@ void CuaRuntimeHub::clearSession(std::string_view sid) {
 
 CuaEnvStatus CuaRuntimeHub::queryEnvStatus() const {
   return queryNativeEnvStatus();
+}
+
+CuaNativeControlReply CuaRuntimeHub::executeNativeControl(const nlohmann::json& request,
+                                                         std::string_view session_id,
+                                                         std::stop_token stop) {
+  CuaNativeControlReply reply;
+  std::string err;
+  const auto parsed = parseCuaNativeOnlyRequest(request, err);
+  if (!parsed) {
+    reply.error_code = "INVALID_ARGUMENT";
+    reply.error_message = err;
+    return reply;
+  }
+  const auto legacy_args = cuaNativeOnlyRequestToLegacyArgs(*parsed, err);
+  if (!legacy_args) {
+    reply.error_code = "INVALID_ARGUMENT";
+    reply.error_message = err;
+    return reply;
+  }
+  // native 控制面不经过模型工具的应用/系统输入门控：这是宿主服务自身的通道。
+  CuaBackendRequest backend_request;
+  backend_request.session_id = std::string(session_id);
+  backend_request.action = legacy_args->value("action", std::string{});
+  backend_request.args = *legacy_args;
+  backend_request.config = config();
+  auto response = local_backend_.execute(backend_request, stop);
+  if (!response.ok) {
+    reply.error_code = response.error_code;
+    reply.error_message = response.error_message;
+    return reply;
+  }
+  if (!response.program_value) {
+    reply.error_code = "INTERNAL_ERROR";
+    reply.error_message = "CUA native operation returned no structured result";
+    return reply;
+  }
+  auto converted = cuaNativeOnlyResultFromLegacy(*parsed, *response.program_value, err);
+  if (!converted) {
+    reply.error_code = "INTERNAL_ERROR";
+    reply.error_message = err;
+    return reply;
+  }
+  reply.ok = true;
+  reply.result = std::move(*converted);
+  return reply;
+}
+
+CuaSystemPermissionState CuaRuntimeHub::systemStatus() const {
+  auto* self = const_cast<CuaRuntimeHub*>(this);
+  return permissionStateFromReply(self->executeNativeControl(nativeOnlyRequest("permissionStatus", nlohmann::json::object()), {}, {}));
+}
+
+std::map<std::string, std::string> CuaRuntimeHub::applicationIcons(const std::vector<std::string>& paths) const {
+  std::map<std::string, std::string> out;
+  if (paths.empty()) return out;
+  nlohmann::json list = nlohmann::json::array();
+  for (const auto& path : paths) list.push_back(path);
+  auto* self = const_cast<CuaRuntimeHub*>(this);
+  const auto reply = self->executeNativeControl(
+      nativeOnlyRequest("applicationIcons", nlohmann::json{{"paths", std::move(list)}}), {}, {});
+  if (!reply.ok || !reply.result.is_object()) return out;
+  for (auto it = reply.result.begin(); it != reply.result.end(); ++it) {
+    if (it->is_string()) out[it.key()] = it->get<std::string>();
+  }
+  return out;
+}
+
+CuaSystemPermissionState CuaRuntimeHub::requestPermission(std::string_view permission) const {
+  auto* self = const_cast<CuaRuntimeHub*>(this);
+  return permissionStateFromReply(self->executeNativeControl(
+      nativeOnlyRequest("requestPermission", nlohmann::json{{"permission", std::string(permission)}}), {}, {}));
+}
+
+CuaSystemPermissionState CuaRuntimeHub::openPermissionSettings(std::string_view permission) const {
+  auto* self = const_cast<CuaRuntimeHub*>(this);
+  return permissionStateFromReply(self->executeNativeControl(
+      nativeOnlyRequest("openPermissionSettings", nlohmann::json{{"permission", std::string(permission)}}), {}, {}));
+}
+
+std::vector<CuaHeldInputRow> CuaRuntimeHub::heldInputs(std::string_view session_id) const {
+  auto* self = const_cast<CuaRuntimeHub*>(this);
+  const auto reply = self->executeNativeControl(nativeOnlyRequest("getHeldInputs", nlohmann::json::object()), session_id, {});
+  return reply.ok ? heldRowsFromJson(reply.result) : std::vector<CuaHeldInputRow>{};
+}
+
+std::vector<CuaHeldInputRow> CuaRuntimeHub::releaseHeldInputs(std::string_view session_id) {
+  const auto reply = executeNativeControl(nativeOnlyRequest("releaseHeldInputs", nlohmann::json::object()), session_id, {});
+  return reply.ok ? heldRowsFromJson(reply.result) : std::vector<CuaHeldInputRow>{};
+}
+
+std::string renderCuaHeldInputsNotice(const std::vector<CuaHeldInputRow>& inputs, bool released) {
+  if (inputs.empty()) return {};
+  // 文本逐字对应上游 held-inputs.ts renderInputs：未释放提示继续按住，清理确认说明已不再按住。
+  std::string text = "<system-reminder>\n";
+  text += released ? "CUA inputs were released during cleanup:" : "CUA inputs are still held:";
+  for (const auto& in : inputs) {
+    if (in.kind == "key") {
+      text += "\n- Key " + nlohmann::json(in.key).dump() + ", appHandle " + nlohmann::json(in.app_handle).dump();
+      if (!in.window_id.empty()) text += ", windowId " + nlohmann::json(in.window_id).dump();
+      text += " (" + in.mode + " input).";
+    } else {
+      text += "\n- Mouse " + in.button + ", appHandle " + nlohmann::json(in.app_handle).dump() +
+              ", windowId " + nlohmann::json(in.window_id).dump() + " (" + in.mode + " input).";
+    }
+  }
+  text += released ? "\nThese inputs are no longer held."
+                   : "\nThey remain pressed across programs and turns. To release them, call sendKeyEvent or "
+                     "toggleMouse on the same target with direction 'up' and the same input options as the down.";
+  text += "\n</system-reminder>";
+  return text;
 }
 
 std::vector<CuaAppDecisionRow> CuaRuntimeHub::listSavedAppDecisions() const {

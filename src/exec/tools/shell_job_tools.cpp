@@ -509,8 +509,16 @@ public:
 
     // minimal 预设前台执行默认复用会话绑定的本地 ConPTY/PTY 持久 Shell；直接下发原始命令以保留跨调用环境变量与工作目录状态
     if (!w->isRemote() && !want_full_access && minimal_mode && !run_bg && !ctx.session_id.empty()) {
+      // 持久 Shell 与一次性受限进程共享同一沙箱边界：传递当前世界的 linked worktree 可写目录与只读子路径。
+      std::vector<std::string> extra_writable_dirs;
+      std::vector<std::string> extra_readonly_subpaths;
+      if (const auto* local = dynamic_cast<const LocalWorld*>(w.get())) {
+        extra_writable_dirs = local->sandboxExtraWritableDirs();
+        extra_readonly_subpaths = local->sandboxExtraReadonlySubpaths();
+      }
       auto tid = PersistentShellManager::shared().ensureDefaultForSession(
-          ctx.session_id, effective_cwd, w->sandboxMode());
+          ctx.session_id, effective_cwd, w->sandboxMode(), w->workspaceRoot(),
+          extra_writable_dirs, extra_readonly_subpaths);
       if (tid) {
         bool cwd_matches = !has_explicit_cwd;
         if (has_explicit_cwd) {

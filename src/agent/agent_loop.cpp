@@ -468,6 +468,17 @@ AgentLoop::AgentLoop(compat::SessionWriteHandle write_handle,
   }
   // 从持久化日志水合尚未认领的收件箱排队消息；冷重载时 goal_armed_ 保持 false，避免旧目标意外自启
   inbox_.hydrateFromEvents(events_);
+  // 表面内容代次基线（对应原版 attach 时的 contentGeneration）；请求头 series 判定以此为起点
+  surface_content_generation_.store(RequestHeaderTracker::computeSurfaceGeneration(events_), std::memory_order_release);
+  request_surface_generation_ = surface_content_generation_.load(std::memory_order_acquire);
+  request_header_logged_ = false;
+  // 崩溃遗留的未闭合轮次即将由 repair 以 interrupted 闭合：先按其投影结算 pending claim，再随 attach 恢复未打开 step 的消息
+  if (findUnclosedTurn(events_).has_value()) {
+    inbox_.markTurnEnded("interrupted");
+  }
+  if (auto rr = restoreInterruptedInboxClaims(); !rr) {
+    DSH_LOG_ERROR("agent", "restore interrupted inbox claims failed: " + rr.error().message);
+  }
   // 检查冷重载阶段是否跳过遥测或流式预裁剪导致 seq 断层/瘦身，确保全量快照读取时回源磁盘补齐
   compat::SessionSeq max_omitted_seq = 0;
   bool has_omitted = false;
@@ -1292,6 +1303,7 @@ Result<std::vector<compat::SessionSeq>> AgentLoop::appendEventBatchIf(
       if (auto pr = precondition(events_); !pr) return pr.error();
     }
     compat::SessionSeq seq = write_handle_.nextSeq();
+    uint64_t generation_bumps = 0;
     std::optional<compat::SessionSeq> batch_header_seq;
     // 记录同批 compaction/start 与 compaction/summary 分配前的占位序号与分配后的真实序号，精确回填检查点引用
     std::optional<std::pair<compat::SessionSeq, compat::SessionSeq>> batch_compaction_start_remap;
@@ -1342,12 +1354,20 @@ Result<std::vector<compat::SessionSeq>> AgentLoop::appendEventBatchIf(
       }
       if (std::holds_alternative<compat::SurfaceReplace>(ev.surface_op)) {
         has_replace = true;
+        ++generation_bumps;
+      } else if (ev.type == "image/offload" && ev.data.is_object() && ev.data.contains("targets") &&
+                 ev.data["targets"].is_array() && !ev.data["targets"].empty()) {
+        // image/offload 属于投影型内容变更：与原版一致推进内容代次，使下一请求头开启新 series
+        ++generation_bumps;
       }
       assigned.push_back(ev.seq);
     }
     // 先将完整未裁剪事件持久化落盘，再向内存 events_ 写入精简副本，保证磁盘原始记录 100% 无损
     auto res = write_handle_.appendEvents(batch);
     if (!res) return res.error();
+    if (generation_bumps > 0) {
+      surface_content_generation_.fetch_add(generation_bumps, std::memory_order_acq_rel);
+    }
 
     std::vector<compat::SessionEvent> memory_events;
     memory_events.reserve(batch.size());
@@ -1411,15 +1431,62 @@ Result<void> AgentLoop::appendEvent(compat::SessionEvent ev) {
   return Result<void>::success();
 }
 
+Result<void> AgentLoop::returnPendingInboxClaims() {
+  std::vector<compat::SessionEvent> splices;
+  AgentInbox backup;
+  {
+    std::scoped_lock lk(mu_);
+    backup = inbox_;
+    splices = inbox_.returnPendingClaims(nowMs());
+  }
+  if (splices.empty()) return Result<void>::success();
+  auto r = appendEventBatch(std::move(splices));
+  if (!r) {
+    // 落盘失败：回滚内存认领状态，保持内存与日志一致
+    std::scoped_lock lk(mu_);
+    inbox_ = std::move(backup);
+    return r.error();
+  }
+  return Result<void>::success();
+}
+
+Result<void> AgentLoop::restoreInterruptedInboxClaims() {
+  std::vector<compat::SessionEvent> splices;
+  AgentInbox backup;
+  {
+    std::scoped_lock lk(mu_);
+    backup = inbox_;
+    splices = inbox_.restoreInterruptedClaims(nowMs());
+  }
+  if (splices.empty()) return Result<void>::success();
+  auto r = appendEventBatch(std::move(splices));
+  if (!r) {
+    std::scoped_lock lk(mu_);
+    inbox_ = std::move(backup);
+    return r.error();
+  }
+  return Result<void>::success();
+}
+
 Result<void> AgentLoop::recoverOrphanedTurnIfNeeded() {
   auto closers = withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
     return computeInterruptedTurnClosers(evs, 0, nowMs());
   });
-  if (closers.empty()) return Result<void>::success();
-  DSH_LOG_WARN("agent", "Recovering interrupted V4 turn in session=" + sessionId());
-  auto r = appendEventBatch(std::move(closers));
-  if (!r) return r.error();
-  return Result<void>::success();
+  bool closes_turn = false;
+  for (const auto& ev : closers) {
+    if (ev.type == "turn/end") closes_turn = true;
+  }
+  if (!closers.empty()) {
+    DSH_LOG_WARN("agent", "Recovering interrupted V4 turn in session=" + sessionId());
+    auto r = appendEventBatch(std::move(closers));
+    if (!r) return r.error();
+    if (closes_turn) {
+      // 未打开 step 的认领随 interrupted turn/end 转为待恢复 claim，随后立即归还 next-turn 队首
+      std::scoped_lock lk(mu_);
+      inbox_.markTurnEnded("interrupted");
+    }
+  }
+  return restoreInterruptedInboxClaims();
 }
 
 Result<bool> AgentLoop::mutateGoalEvent(
@@ -1492,7 +1559,8 @@ std::vector<PendingInboxItem> AgentLoop::pendingInboxSnapshot() const {
   }
   for (const auto& msg : inbox_.nextTurnQueue()) {
     const std::string kind = msg.source.is_object() ? msg.source.value("kind", std::string{}) : std::string{};
-    if (kind != "user" && !kind.empty()) continue;
+    // 被归还的 next-step 插话以原 source 落回 next-turn 队首，仍属待展示的排队输入
+    if (kind != "user" && kind != "steering" && !kind.empty()) continue;
     out.push_back(buildItem(msg, false));
   }
   return out;
@@ -1596,6 +1664,8 @@ Result<void> AgentLoop::runPendingTurns(std::stop_token external_stop) {
         disposed = (cancel_cause_.kind == AgentCancelCause::Kind::Disposed);
       }
       if (!res) {
+        // 若失败发生在 turn/start 或 claim splice 落盘前，这里兜底把仍挂在内存认领中的消息归还队列
+        (void)returnPendingInboxClaims();
         goal_armed_.store(false, std::memory_order_release);
         if (turn_stop_src_.stop_requested() || external_stop.stop_requested() ||
             res.error().domain == ErrorDomain::Cancelled) {
@@ -1696,11 +1766,21 @@ Result<void> AgentLoop::reconcileStepRequestHeader(const StepRuntimeBundle& ctx)
     std::scoped_lock lk(write_mu_);
     peek_seq = write_handle_.nextSeq();
   }
+  const uint64_t prev_request_generation = request_surface_generation_;
+  const bool prev_header_logged = request_header_logged_;
+  const bool prev_resumed_pending = resumed_header_pending_;
   auto hdr_evs = ctx.header_tracker.reconcile(
       ctx.step_ctx.selection, ctx.step_ctx.tool_schemas, ctx.ctx_win,
-      resumed_header_pending_, peek_seq, ctx.turn, ctx.step, nowMs());
+      resumed_header_pending_, request_header_logged_, request_surface_generation_,
+      surface_content_generation_.load(std::memory_order_acquire), peek_seq, ctx.turn, ctx.step, nowMs());
   if (!hdr_evs.empty()) {
-    if (auto r = appendEventBatch(std::move(hdr_evs)); !r) return r.error();
+    if (auto r = appendEventBatch(std::move(hdr_evs)); !r) {
+      // 落盘失败回滚 series 归属状态，避免下次请求误判代次已对齐
+      request_surface_generation_ = prev_request_generation;
+      request_header_logged_ = prev_header_logged;
+      resumed_header_pending_ = prev_resumed_pending;
+      return r.error();
+    }
   }
   return Result<void>::success();
 }
@@ -1926,6 +2006,11 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
                                       std::vector<compat::SessionEvent> claim_splices,
                                       std::stop_token turn_stop) {
   const int turn = ++last_turn_;
+  // turn/start 落盘前失败时，claim splice 尚未写入日志：只撤销内存认领还原队列，绝不追加归还事件
+  auto undoUnpersistedClaim = [this]() {
+    std::scoped_lock lk(mu_);
+    inbox_.undoUnpersistedClaims();
+  };
 
   // 判定本轮是否为直接人类轮次以及连续自主 Goal 轮数（供 Goal 权威校验与 3 轮 blocked 阈值校验）
   {
@@ -1965,15 +2050,22 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     });
     if (pstate.recorded_preset.empty() && !cur_preset_id.empty()) {
       if (auto pr = appendDomainEvent("agent-preset/selected", {{"agentPreset", cur_preset_id}}); !pr) {
+        undoUnpersistedClaim();
         return pr.error();
       }
     }
   }
 
-  if (auto r = appendEvent({"turn/start", 0, nowMs(), {{"turn", turn}}}); !r) return r.error();
+  if (auto r = appendEvent({"turn/start", 0, nowMs(), {{"turn", turn}}}); !r) {
+    undoUnpersistedClaim();
+    return r.error();
+  }
   // 对齐原版 agent-loop 时序：在 turn/start 之后、step/start 之前持久化本轮认领的 inbox splice
   if (!claim_splices.empty()) {
-    if (auto r = appendEventBatch(std::move(claim_splices)); !r) return r.error();
+    if (auto r = appendEventBatch(std::move(claim_splices)); !r) {
+      undoUnpersistedClaim();
+      return r.error();
+    }
   }
 
   // 回合级本地 Git 变更追踪（单条 git 命令 3s 硬超时，绝不阻塞工具调用）
@@ -1985,11 +2077,23 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     AgentLoop* self;
     bool* closed_flag;
     ~OpenTurnStepGuard() {
-      if (!*closed_flag) {
-        auto closers = self->withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
-          return computeInterruptedTurnClosers(evs, 0, nowMs());
-        });
-        if (!closers.empty()) (void)self->appendEventBatch(std::move(closers));
+      if (*closed_flag) return;
+      // 对齐原版 catch 路径：先在 turn/end 之前归还尚未打开 step 的认领消息（已被 cancel 清空时不归还）
+      (void)self->returnPendingInboxClaims();
+      auto closers = self->withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
+        return computeInterruptedTurnClosers(evs, 0, nowMs());
+      });
+      bool closes_turn = false;
+      for (const auto& ev : closers) {
+        if (ev.type == "turn/end") closes_turn = true;
+      }
+      if (!closers.empty()) {
+        if (auto wr = self->appendEventBatch(std::move(closers)); wr) {
+          if (closes_turn) {
+            std::scoped_lock lk(self->mu_);
+            self->inbox_.markTurnEnded("interrupted");
+          }
+        }
       }
     }
   } turn_guard{this, &turn_closed_cleanly};
@@ -2002,6 +2106,7 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
   std::string end_kind = "completed";
   std::optional<Error> end_error;
   bool concluded_by_tool = false;
+  bool max_tokens_sticky = false;  // 对齐原版 turnEnds：max-tokens 为粘性结束原因，后续正常完成不降级
   bool boot_extra_emitted = (initial_next_seq_ > 0);
   auto emitStepEnd = [&](int s) { return appendEvent({"step/end", 0, nowMs(), {{"turn", turn}, {"step", s}}}); };
 
@@ -2373,6 +2478,11 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
 
     auto admitted_seqs = appendEventBatch(std::move(admit_batch));
     if (!admitted_seqs) return admitted_seqs.error();
+    {
+      // step/start 已落盘：本步认领的收件箱消息随 user/message 提交，结算 pending claim
+      std::scoped_lock lk(mu_);
+      inbox_.markStepStarted();
+    }
 
     if (turn == 1 && step == 1 && !human_batch_indices.empty()) {
       nlohmann::json user_seqs = nlohmann::json::array();
@@ -2468,10 +2578,9 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     }
 
     if (hit_max_tok) {
+      // 对齐原版：max-tokens 记为粘性结束原因，但不直接结束 turn；仍可被 next-step 插话或 turn-stopping 续接
+      max_tokens_sticky = true;
       goal_armed_.store(false, std::memory_order_release);
-      if (auto sr = emitStepEnd(step); !sr) return sr.error();
-      end_kind = "max-tokens";
-      break;
     }
 
     std::vector<llm::ContentBlock> tool_calls;
@@ -2488,7 +2597,13 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
           step_claim = inbox_.claimNextStepWithEvents(nowMs());
         }
         if (!step_claim.events.empty()) {
-          if (auto sr = appendEventBatch(std::move(step_claim.events)); !sr) return sr.error();
+          if (auto sr = appendEventBatch(std::move(step_claim.events)); !sr) {
+            {
+              std::scoped_lock lk(mu_);
+              inbox_.undoUnpersistedClaims();
+            }
+            return sr.error();
+          }
         }
         pending_user_msgs = std::move(step_claim.messages);
         if (pending_user_msgs.empty() && bus_) {
@@ -2503,7 +2618,8 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
       }
       if (auto sr = emitStepEnd(step); !sr) return sr.error();
       if (!pending_user_msgs.empty()) continue;
-      end_kind = "completed";
+      // 粘性 max-tokens 优先于后续正常完成；无后续输入时才真正结束本轮
+      end_kind = max_tokens_sticky ? "max-tokens" : "completed";
       break;
     }
 
@@ -2597,7 +2713,13 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
         step_claim = inbox_.claimNextStepWithEvents(nowMs());
       }
       if (!step_claim.events.empty()) {
-        if (auto sr = appendEventBatch(std::move(step_claim.events)); !sr) return sr.error();
+        if (auto sr = appendEventBatch(std::move(step_claim.events)); !sr) {
+          {
+            std::scoped_lock lk(mu_);
+            inbox_.undoUnpersistedClaims();
+          }
+          return sr.error();
+        }
       }
       pending_user_msgs = std::move(step_claim.messages);
       for (auto& dm : batch_res.value().deferred_messages) {
@@ -2608,8 +2730,13 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
       }
     }
     if (auto sr = emitStepEnd(step); !sr) return sr.error();
+    // max-tokens 粘性：后续步骤即使以工具结论正常收尾，本轮结束原因仍为 max-tokens
+    if (concluded_by_tool && end_kind != "aborted" && max_tokens_sticky) end_kind = "max-tokens";
     if (end_kind == "aborted" || concluded_by_tool) break;
   }
+
+  // 对齐原版 catch/turn 收尾：turn/end 之前归还尚未进入 step 的认领消息（保持原顺序回到 next-turn 队首）
+  if (auto rr = returnPendingInboxClaims(); !rr) return rr.error();
 
   AgentCancelCause end_cancel;
   {
@@ -2626,6 +2753,11 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     return r.error();
   }
   turn_closed_cleanly = true;
+  {
+    // turn/end 落盘后同步 inbox 投影：pending claim 结算，仅 interrupted 保留为待恢复 claim
+    std::scoped_lock lk(mu_);
+    inbox_.markTurnEnded(end_kind);
+  }
   flushPendingPlanIntentIfSafe();
 
   StreamUpdate done_u;

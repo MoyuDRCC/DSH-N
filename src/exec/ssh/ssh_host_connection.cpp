@@ -687,7 +687,8 @@ Result<std::unique_ptr<agent::IWorldPtySession>> SshHostConnection::openPtySessi
     int cols,
     int rows,
     agent::IWorldPtySession::DataCallback on_data,
-    agent::IWorldPtySession::ExitCallback on_exit) {
+    agent::IWorldPtySession::ExitCallback on_exit,
+    std::string_view exec_command) {
   const std::string init_dir = expandLeadingTilde(cwd, impl_->remote_home);
   std::weak_ptr<SshHostConnection> weak_self = shared_from_this();
 
@@ -711,8 +712,11 @@ Result<std::unique_ptr<agent::IWorldPtySession>> SshHostConnection::openPtySessi
       (void)libssh2_channel_free(ch);
       return Error::make(ErrorDomain::Network, "SSH_PTY_REQ_FAILED", "Failed to request remote PTY");
     }
+    const bool use_exec = !exec_command.empty();
     if (impl_->driveEagain([&]() {
-          return libssh2_channel_process_startup(ch, "shell", 5, nullptr, 0);
+          return use_exec ? libssh2_channel_process_startup(ch, "exec", 4, exec_command.data(),
+                                                             static_cast<unsigned int>(exec_command.size()))
+                          : libssh2_channel_process_startup(ch, "shell", 5, nullptr, 0);
         }) < 0) {
       (void)libssh2_channel_free(ch);
       return Error::make(ErrorDomain::Network, "SSH_SHELL_START_FAILED", "Failed to start remote shell");

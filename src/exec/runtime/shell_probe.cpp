@@ -2,6 +2,7 @@
 
 #include "base/crypto.h"
 #include "base/utf.h"
+#include "exec/runtime/child_environment.h"
 
 #include <algorithm>
 #include <atomic>
@@ -275,8 +276,11 @@ std::string runVersionProbeSync(const ShellRuntimeInfo& info) {
   si.hStdOutput = out_w;
   si.hStdError = out_w;
   PROCESS_INFORMATION pi{};
-  const BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-                                 nullptr, nullptr, &si, &pi);
+  // 统一 ChildEnvironment：版本探测子进程同样不继承宿主敏感变量。
+  std::vector<wchar_t> env_block = buildChildEnvironmentBlock({});
+  const BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
+                                 CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                                 env_block.data(), nullptr, &si, &pi);
   CloseHandle(out_w);
   if (!ok) {
     CloseHandle(out_r);

@@ -6,6 +6,7 @@
 #include "compat/zip_archive.h"
 #include "plugin/agent_hook_bridge.h"
 #include "plugin/native_plugin_host.h"
+#include "plugin/plugin_compatibility.h"
 #include "plugin/script_plugin_runtime.h"
 #include "plugin/services/external_plugin_service.h"
 #include "plugin/services/ui_contribution_store.h"
@@ -353,6 +354,11 @@ public:
       : dir_(std::move(dir)), manifest_(std::move(manifest)), spec_(std::move(raw_spec)) {}
 
   Result<void> activate(PluginContext& ctx) override {
+    // 动态槽位/声明式 UI 的贡献家族无条件随 PluginScope 回收：激活中途失败（脚本顶层抛错等）也不能留幽灵 UI
+    if (auto contrib = ctx.service<UiContributionStore>()) {
+      const std::string pid = ctx.pluginId();
+      ctx.defer([contrib, pid]() { contrib->removePlugin(pid); });
+    }
     // 1) 挂载目录包内置提示词或上下文文件
     std::string sys_text = spec_.value("system_prompt", std::string{});
     if (spec_.contains("context_file") && spec_["context_file"].is_string()) {
@@ -465,8 +471,6 @@ public:
           items.push_back(std::move(ci));
         }
         contrib->setManifestMenus(ctx.pluginId(), items);
-        const std::string pid = ctx.pluginId();
-        ctx.defer([contrib, pid]() { contrib->removePlugin(pid); });
       }
     }
 
@@ -477,11 +481,14 @@ public:
     } else if (manifest_.runtime.type == "script") {
       auto r = activateScriptRuntime(ctx);
       if (!r) return r;
+    } else if (!manifest_.runtime.type.empty()) {
+      // 与安装/激活预检一致：command 只是 MCP server 声明，其他未知类型也不是等价插件运行时；
+      // 不再静默降级成“只注册页面”的假成功
+      const std::string diag = unsupportedRuntimeDiagnostic(manifest_.runtime.type);
+      return Error::make(ErrorDomain::Format, "UNSUPPORTED_RUNTIME",
+                         diag.empty() ? ("Unsupported plugin runtime.type: " + manifest_.runtime.type) : diag);
     } else {
-      if (manifest_.runtime.type == "command" ||
-          (spec_.contains("mcp_server") && spec_["mcp_server"].is_object())) {
-        activateCommandMcpRuntime(ctx);
-      }
+      // 无 runtime 节点的声明式目录包（skills / commands / menus / ui 页面）：只注册声明式贡献
       if (!manifest_.nav_pages.empty() || !manifest_.dock_tabs.empty() || !manifest_.overlays.empty() ||
           !manifest_.composer_actions.empty() || !manifest_.message_actions.empty()) {
         registerUiPagesOnly(ctx, nullptr);

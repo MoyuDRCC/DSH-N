@@ -1,6 +1,7 @@
 #include "ui/views/settings/models_catalog.h"
 
 #include "base/utf.h"
+#include "llm/provider_catalog.h"
 
 #include <algorithm>
 #include <cctype>
@@ -42,169 +43,45 @@ std::vector<compat::ModelDefinition> defaultDeepSeekCatalog() {
 const std::vector<CatalogProviderSpec>& builtinThirdPartyCatalogSpecs() {
   static const std::vector<CatalogProviderSpec> kCatalog = []() {
     std::vector<CatalogProviderSpec> list;
-    auto add = [&](const char* id,
-                   const char* name,
-                   const char* proto,
-                   const char* url,
-                   std::vector<std::string> envs,
-                   std::vector<compat::ModelDefinition> models,
-                   std::vector<std::string> base_url_env = {}) {
+    // 目录事实源为 dsh::llm::builtinProviderCatalog()（rc.4 provider-data.generated.ts + pi-ai 1.9.0 模型快照）；
+    // 界面层只做投影，不再手写 provider 名单。
+    for (const auto& bp : llm::builtinProviderCatalog()) {
       CatalogProviderSpec spec;
-      spec.profile.provider_id = id;
-      spec.profile.display_name = name;
-      spec.profile.protocol = proto;
-      spec.profile.base_url = url;
-      spec.profile.api_key_env = envs.empty() ? deriveKeyRefFromRoute(id) : envs.front();
+      spec.profile.provider_id = bp.id;
+      spec.profile.display_name = bp.display_name;
+      spec.profile.protocol = bp.protocol;
+      spec.profile.base_url = bp.default_base_url;
+      // 设置页的 api_key_env 是用户输入密钥的托管引用名：优先选目录凭据里的 *_API_KEY（如 Anthropic 选 ANTHROPIC_API_KEY，
+      // 而不是环境层的 ANTHROPIC_AUTH_TOKEN），运行期仍会按目录凭据顺序回退 ANTHROPIC_AUTH_TOKEN。
+      std::string key_ref;
+      for (const auto& env_name : bp.credential_envs) {
+        if (env_name.size() > 8 && env_name.ends_with("_API_KEY")) {
+          key_ref = env_name;
+          break;
+        }
+      }
+      if (key_ref.empty()) {
+        key_ref = bp.credential_envs.empty() ? deriveKeyRefFromRoute(bp.id) : bp.credential_envs.front();
+      }
+      spec.profile.api_key_env = std::move(key_ref);
       spec.profile.is_catalog = true;
-      spec.profile.models = std::move(models);
-      spec.env_fallbacks = std::move(envs);
-      spec.base_url_env = std::move(base_url_env);
+      spec.profile.models.reserve(bp.models.size());
+      // pi-ai 目录中本构建未实现线协议的模型（bedrock/vertex/mistral/interactions/codex/radius）不进入可选/可保存目录；
+      // 整个 provider 没有可用模型时（typesafe 等）也不出现在“添加提供商”列表中。
+      for (const auto& bm : bp.models) {
+        if (!llm::isSupportedCatalogProtocol(bm.protocol)) continue;
+        spec.profile.models.push_back(llm::builtinModelToDefinition(bm));
+      }
+      if (spec.profile.models.empty()) continue;
+      spec.env_fallbacks = bp.credential_envs;
+      spec.base_url_env = bp.base_url_env;
       list.push_back(std::move(spec));
-    };
-
-    // 按原版 llm-pi-ai/src/provider-data.generated.ts 完整对齐常用第三方提供商目录
-    add("openai", "OpenAI", "openai-responses", "https://api.openai.com/v1", {"OPENAI_API_KEY"},
-        {mkModel("gpt-5.4", "GPT-5.4", 400'000, 128'000, {"text", "image"},
-                 {{"low", "low"}, {"medium", "medium"}, {"high", "high"}}),
-         mkModel("gpt-5", "GPT-5", 400'000, 128'000, {"text", "image"},
-                 {{"minimal", "minimal"}, {"low", "low"}, {"medium", "medium"}, {"high", "high"}}),
-         mkModel("gpt-4.1", "GPT-4.1", 1'047'576, 32'768, {"text", "image"})});
-
-    add("anthropic", "Anthropic", "anthropic-messages", "https://api.anthropic.com",
-        {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"},
-        {mkModel("claude-sonnet-4-6", "Claude Sonnet 4.6", 200'000, 64'000, {"text", "image"},
-                 {{"off", ""}, {"low", "low"}, {"medium", "medium"}, {"high", "high"}}),
-         mkModel("claude-opus-4-6", "Claude Opus 4.6", 200'000, 64'000, {"text", "image"},
-                 {{"off", ""}, {"low", "low"}, {"medium", "medium"}, {"high", "high"}})});
-
-    add("google", "Google (Gemini)", "google-generative-ai",
-        "https://generativelanguage.googleapis.com/v1beta", {"GEMINI_API_KEY"},
-        {mkModel("gemini-2.5-pro", "Gemini 2.5 Pro", 1'048'576, 65'536, {"text", "image"},
-                 {{"low", "low"}, {"medium", "medium"}, {"high", "high"}}),
-         mkModel("gemini-2.5-flash", "Gemini 2.5 Flash", 1'048'576, 65'536, {"text", "image"},
-                 {{"minimal", "minimal"}, {"low", "low"}, {"medium", "medium"}, {"high", "high"}})});
-
-    add("moonshotai-cn", "Moonshot AI (CN)", "openai-completions", "https://api.moonshot.cn/v1",
-        {"MOONSHOT_API_KEY"},
-        {mkModel("kimi-k2-0905-preview", "Kimi K2", 256'000, 32'768, {"text"})});
-
-    add("moonshotai", "Moonshot AI", "openai-completions", "https://api.moonshot.ai/v1",
-        {"MOONSHOT_API_KEY"},
-        {mkModel("kimi-k2-0905-preview", "Kimi K2", 256'000, 32'768, {"text"})});
-
-    add("kimi-coding", "Kimi Coding", "openai-completions", "https://api.kimi.com/coding/v1",
-        {"KIMI_API_KEY"},
-        {mkModel("kimi-for-coding", "Kimi for Coding", 256'000, 32'768, {"text"})});
-
-    add("zai-coding-cn", "智谱 Z.ai Coding (CN)", "openai-completions",
-        "https://open.bigmodel.cn/api/coding/paas/v4", {"ZAI_CODING_CN_API_KEY"},
-        {mkModel("glm-4.6", "GLM-4.6", 200'000, 16'384, {"text", "image"})});
-
-    add("zai", "Z.ai", "openai-completions", "https://api.z.ai/api/coding/paas/v4", {"ZAI_API_KEY"},
-        {mkModel("glm-4.6", "GLM-4.6", 200'000, 16'384, {"text", "image"})});
-
-    add("minimax-cn", "MiniMax (CN)", "anthropic-messages", "https://api.minimaxi.com/anthropic",
-        {"MINIMAX_CN_API_KEY"},
-        {mkModel("MiniMax-M2", "MiniMax-M2", 200'000, 16'384, {"text"})});
-
-    add("minimax", "MiniMax", "anthropic-messages", "https://api.minimax.io/anthropic",
-        {"MINIMAX_API_KEY"},
-        {mkModel("MiniMax-M2", "MiniMax-M2", 200'000, 16'384, {"text"})});
-
-    add("qwen-token-plan-cn", "Qwen Token Plan (CN)", "openai-completions",
-        "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
-        {"QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY"},
-        {mkModel("qwen3-coder-plus", "Qwen3 Coder Plus", 1'000'000, 65'536, {"text"})});
-
-    add("qwen-token-plan", "Qwen Token Plan", "openai-completions",
-        "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
-        {"QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"},
-        {mkModel("qwen3-coder-plus", "Qwen3 Coder Plus", 1'000'000, 65'536, {"text"})});
-
-    add("qwen-token-plan-individual-cn", "Qwen Token Plan Individual (CN)", "openai-completions",
-        "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
-        {"QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY"},
-        {mkModel("qwen3-coder-plus", "Qwen3 Coder Plus", 1'000'000, 65'536, {"text"})});
-
-    add("qwen-token-plan-individual", "Qwen Token Plan Individual", "openai-completions",
-        "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
-        {"QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"},
-        {mkModel("qwen3-coder-plus", "Qwen3 Coder Plus", 1'000'000, 65'536, {"text"})});
-
-    add("openrouter", "OpenRouter", "openai-completions", "https://openrouter.ai/api/v1",
-        {"OPENROUTER_API_KEY"},
-        {mkModel("openai/gpt-4.1", "OpenAI: GPT-4.1", 1'047'576, 32'768, {"text", "image"}),
-         mkModel("anthropic/claude-sonnet-4.5", "Anthropic: Claude Sonnet 4.5", 200'000, 64'000, {"text", "image"}),
-         mkModel("google/gemini-2.5-pro", "Google: Gemini 2.5 Pro", 1'048'576, 65'536, {"text", "image"})});
-
-    add("xai", "xAI", "openai-completions", "https://api.x.ai/v1", {"XAI_API_KEY"},
-        {mkModel("grok-4", "Grok 4", 256'000, 32'768, {"text", "image"})});
-
-    add("groq", "Groq", "openai-completions", "https://api.groq.com/openai/v1", {"GROQ_API_KEY"},
-        {mkModel("openai/gpt-oss-120b", "GPT-OSS 120B", 131'072, 32'768, {"text"})});
-
-    add("mistral", "Mistral", "openai-completions", "https://api.mistral.ai/v1", {"MISTRAL_API_KEY"},
-        {mkModel("mistral-large-latest", "Mistral Large", 128'000, 16'384, {"text"})});
-
-    add("together", "Together AI", "openai-completions", "https://api.together.ai/v1", {"TOGETHER_API_KEY"},
-        {mkModel("deepseek-ai/DeepSeek-V3", "DeepSeek-V3", 128'000, 8'192, {"text"})});
-
-    add("fireworks", "Fireworks AI", "openai-completions", "https://api.fireworks.ai/inference/v1",
-        {"FIREWORKS_API_KEY"},
-        {mkModel("accounts/fireworks/models/deepseek-v3", "DeepSeek-V3", 128'000, 16'384, {"text"})});
-
-    add("nvidia", "NVIDIA NIM", "openai-completions", "https://integrate.api.nvidia.com/v1",
-        {"NVIDIA_API_KEY"},
-        {mkModel("deepseek-ai/deepseek-r1", "DeepSeek-R1", 128'000, 16'384, {"text"})});
-
-    add("huggingface", "Hugging Face", "openai-completions", "https://router.huggingface.co/v1",
-        {"HF_TOKEN"},
-        {mkModel("Qwen/Qwen2.5-Coder-32B-Instruct", "Qwen2.5 Coder 32B", 128'000, 16'384, {"text"})});
-
-    add("cerebras", "Cerebras", "openai-completions", "https://api.cerebras.ai/v1", {"CEREBRAS_API_KEY"},
-        {mkModel("qwen-3-32b", "Qwen 3 32B", 128'000, 16'384, {"text"})});
-
-    add("siliconflow", "SiliconFlow (硅基流动)", "openai-completions", "https://api.siliconflow.cn/v1",
-        {"SILICONFLOW_API_KEY"},
-        {mkModel("deepseek-ai/DeepSeek-V3", "DeepSeek-V3", 128'000, 8'192, {"text"}),
-         mkModel("deepseek-ai/DeepSeek-R1", "DeepSeek-R1", 128'000, 8'192, {"text"})});
-
-    add("xiaomi", "Xiaomi MiMo", "openai-completions", "https://api.xiaomimimo.com/v1", {"XIAOMI_API_KEY"},
-        {mkModel("mimo-v2-flash", "MiMo V2 Flash", 128'000, 16'384, {"text"})});
-
-    add("xiaomi-token-plan-cn", "Xiaomi Token Plan (CN)", "openai-completions",
-        "https://token-plan-cn.xiaomimimo.com/v1", {"XIAOMI_TOKEN_PLAN_CN_API_KEY"},
-        {mkModel("mimo-v2-flash", "MiMo V2 Flash", 128'000, 16'384, {"text"})});
-
-    add("xiaomi-token-plan-sgp", "Xiaomi Token Plan (SGP)", "openai-completions",
-        "https://token-plan-sgp.xiaomimimo.com/v1", {"XIAOMI_TOKEN_PLAN_SGP_API_KEY"},
-        {mkModel("mimo-v2-flash", "MiMo V2 Flash", 128'000, 16'384, {"text"})});
-
-    add("xiaomi-token-plan-ams", "Xiaomi Token Plan (AMS)", "openai-completions",
-        "https://token-plan-ams.xiaomimimo.com/v1", {"XIAOMI_TOKEN_PLAN_AMS_API_KEY"},
-        {mkModel("mimo-v2-flash", "MiMo V2 Flash", 128'000, 16'384, {"text"})});
-
-    add("ant-ling", "Ant Ling", "openai-completions", "https://api.ant-ling.com/v1", {"ANT_LING_API_KEY"},
-        {mkModel("Ling-1T", "Ling-1T", 128'000, 16'384, {"text"})});
-
-    add("baseten", "Baseten", "openai-completions", "https://inference.baseten.co/v1", {"BASETEN_API_KEY"},
-        {mkModel("deepseek-ai/DeepSeek-V3", "DeepSeek-V3", 128'000, 16'384, {"text"})});
-
-    add("meta", "Meta AI", "openai-completions", "https://api.meta.ai/v1", {"META_API_KEY"},
-        {mkModel("Llama-4-Maverick-17B-128E-Instruct-FP8", "Llama 4 Maverick", 128'000, 16'384, {"text", "image"})});
-
-    add("vercel-ai-gateway", "Vercel AI Gateway", "openai-completions", "https://ai-gateway.vercel.sh/v1",
-        {"AI_GATEWAY_API_KEY"},
-        {mkModel("anthropic/claude-sonnet-4.5", "Claude Sonnet 4.5", 200'000, 64'000, {"text", "image"})});
-
-    add("azure", "Azure OpenAI", "openai-responses", "", {"AZURE_OPENAI_API_KEY"},
-        {mkModel("gpt-4.1", "GPT-4.1", 1'047'576, 32'768, {"text", "image"})},
-        {"AZURE_OPENAI_BASE_URL", "AZURE_OPENAI_RESOURCE_NAME"});
-
+    }
     return list;
   }();
   return kCatalog;
 }
+
 
 const CatalogProviderSpec* findCatalogProviderSpec(std::string_view provider_id) {
   for (const auto& spec : builtinThirdPartyCatalogSpecs()) {

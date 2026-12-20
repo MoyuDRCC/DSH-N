@@ -56,6 +56,8 @@ void handleOpenAiCompletionsSseEvent(const net::SseEvent& ev,
       u.output_tokens = jsonInt64Or(uj, "completion_tokens", 0);
       u.cache_read_tokens = cache_read;
       u.cache_write_tokens = cache_write;
+      // pi-ai parseChunkUsage：totalTokens 为四个互斥分量之和（input + output + cacheRead + cacheWrite）
+      u.total_tokens = u.input_tokens + u.output_tokens + cache_read + cache_write;
       if (uj.contains("completion_tokens_details") && uj["completion_tokens_details"].is_object()) {
         u.reasoning_tokens = jsonInt64Or(uj["completion_tokens_details"], "reasoning_tokens", 0);
       }
@@ -674,6 +676,8 @@ void ProviderRegistry::parseOpenAiResponsesSseEvent(const net::SseEvent& ev,
         tu.output_tokens = jsonInt64Or(u, "output_tokens", 0);
         tu.cache_read_tokens = cache_read;
         tu.cache_write_tokens = cache_write;
+        // pi-ai openai-responses-shared：直接保留提供方聚合的 total_tokens（缺失记 0 视为未知）
+        tu.total_tokens = jsonInt64Or(u, "total_tokens", 0);
         if (u.contains("output_tokens_details") && u["output_tokens_details"].is_object()) {
           tu.reasoning_tokens = jsonInt64Or(u["output_tokens_details"], "reasoning_tokens", 0);
         }

@@ -2,7 +2,9 @@
 #include "base/utf.h"
 #include "compat/paths.h"
 #include "crash_guard.h"
+#include "crash_report.h"
 #include "el/ui.h"
+#include "fatal_recovery.h"
 #ifdef EL_ENABLE_INSPECTOR
 #include "el/devtools/inspector.h"
 #endif
@@ -20,6 +22,7 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -369,9 +372,17 @@ void emergencyReleaseInputsOnCrash() noexcept {
 #endif
 }
 
+// 顶层异常逃出会话主体后仍要读取的恢复上下文（由 runDesktopMain 在最早时机填充）。
+std::filesystem::path g_recovery_home;
+std::string g_recovery_language;
+std::wstring g_recovery_command_line;
+std::wstring g_recovery_working_directory;
+dsh::app::CrashReportPhase g_recovery_phase = dsh::app::CrashReportPhase::Startup;
+
 }  // namespace
 
-int main(int argc, char** argv) {
+// 会话主体：正常启动、ui 事件循环与清理都在这里；致命异常交给文件末尾的 main 包装进入恢复面板。
+int runDesktopMain(int argc, char** argv) {
   // 便携版/Linux 自替换模式必须在抢占单实例互斥锁之前拦截执行并退出
   if (auto update_rc = dsh::update::tryRunPortableSelfUpdateFromArgs(argc, argv)) {
     return *update_rc;
@@ -386,6 +397,14 @@ int main(int argc, char** argv) {
   dsh::log::Config log_cfg;
   log_cfg.min_level = dsh::log::Level::Info;
   dsh::log::configure(log_cfg);
+#if defined(_WIN32)
+  g_recovery_command_line = GetCommandLineW();  // 恢复面板的“重启”原样重建当前命令行
+  {
+    std::error_code cwd_ec;
+    const std::filesystem::path startup_cwd = std::filesystem::current_path(cwd_ec);
+    if (!cwd_ec) g_recovery_working_directory = startup_cwd.wstring();  // 重启时显式沿用最初工作目录
+  }
+#endif
 
   bool smoke_exit = false;
   bool budget_mode = false;
@@ -431,10 +450,28 @@ int main(int argc, char** argv) {
     }
   }
 
+  const std::filesystem::path dsh_home = dsh::compat::resolveDshHome(override_home);
+  g_recovery_home = dsh_home;
+
+#if defined(_WIN32)
+  // rc.4：只有 packaged 构建或 DSH_DESKTOP_DEV_APP=1 的开发构建才 setAsDefaultProtocolClient('dsh')。
+  // DSH-N 用更新模块的安装形态检测映射 isPackaged：CMake 构建树内是 DevBuild，安装版/便携版不是。
+  bool protocol_registration_enabled = false;
+  {
+    const char* dev_flag = std::getenv("DSH_DESKTOP_DEV_APP");
+    protocol_registration_enabled =
+        (dev_flag != nullptr && std::string_view(dev_flag) == "1") ||
+        dsh::update::detectInstallMode(dsh::update::currentExecutablePath()) !=
+            dsh::update::UpdateInstallMode::DevBuild;
+  }
+#endif
+
   auto activation_state = std::make_shared<PrimaryActivationState>();
   el::SingleInstance single(L"dsh-native-desktop-v1");
   if (!smoke_exit && !budget_mode && !override_home.has_value()) {
     const bool is_primary = single.acquire([activation_state](std::wstring_view) {
+      // 二次启动（无论携带什么 dsh:// URL）都只前置已有主窗口，对齐 rc.4 second-instance 的 focusOwner；
+      // rc.4 的 dsh://open 精确过滤属于 open-url（macOS）路径，不能用来吞掉 Windows 二次启动的聚焦。
       el::WindowPostToken tok;
       {
         std::lock_guard<std::mutex> lk(activation_state->mu);
@@ -456,11 +493,16 @@ int main(int argc, char** argv) {
   }
 
   // 在构造 AppController 之前即安装崩溃守卫，覆盖启动期与插件加载期崩溃
-  const std::filesystem::path dsh_home = dsh::compat::resolveDshHome(override_home);
   dsh::app::installCrashGuard(dsh_home / L"crashes", 5);
   dsh::app::setCrashCleanupHook(&emergencyReleaseInputsOnCrash);
+  // 原生崩溃报告头的 locale：语言未确定前按系统 locale（与原版 resolveDesktopLocale 的回退一致）。
+  dsh::app::setCrashGuardLocale(dsh::app::recoveryLocaleId(""));
+  // 原版启动时保留最新十份 crash-*.log 并删除更早的（只动严格匹配命名规则的文件）
+  dsh::app::pruneCrashReports(dsh_home / L"crashes");
 
   auto ctrl = std::make_shared<dsh::ui::AppController>(override_home);
+  g_recovery_language = ctrl->config().language;
+  dsh::app::setCrashGuardLocale(dsh::app::recoveryLocaleId(g_recovery_language));
   if (preview_turn > 0) {
     ctrl->setPreviewTurnOverride(preview_turn);
   }
@@ -517,6 +559,20 @@ int main(int argc, char** argv) {
       }
       const auto post_token = el::currentWindowPostToken();
       ctrl->bindWindow(post_token);
+      // 主窗口已呈现：原生崩溃的可读报告改记 phase=running。
+      g_recovery_phase = dsh::app::CrashReportPhase::Running;
+      dsh::app::setCrashGuardRunning(true);
+#if defined(_WIN32)
+      // rc.4：if (app.isPackaged || process.env.DSH_DESKTOP_DEV_APP === '1') app.setAsDefaultProtocolClient('dsh')
+      // DSH-N 的 packaged 判定复用更新模块的安装形态检测（构建树内为 DevBuild）。只有安装形态或
+      // 显式 DSH_DESKTOP_DEV_APP=1 的开发构建才写 HKCU\Software\Classes\dsh，并照旧跳过 smoke/budget/--dsh-home。
+      if (protocol_registration_enabled && !smoke_exit && !budget_mode && !override_home.has_value()) {
+        if (auto* platform = el::platformOrNull()) {
+          const el::Platform::UriSchemeInfo scheme = platform->queryUriScheme(L"dsh");
+          if (!scheme.matchesCurrentApp) platform->registerUriScheme(L"dsh", L"DeepSeek Harness");
+        }
+      }
+#endif
       if (!smoke_exit && !budget_mode) {
         ctrl->startUpdateSchedule();
       }
@@ -580,6 +636,8 @@ int main(int argc, char** argv) {
 
     dsh::ui::renderWorkbench(ctrl);
   });
+  // 窗口创建失败属于原版“主窗口创建失败”类致命错误：抛给顶层进入恢复面板，而不是继续跑空循环。
+  if (!win) throw std::runtime_error("The main window could not be created.");
 
   // 常规桌面启动时创建常驻系统托盘，采用无角标高对比托盘专用图标
   tray_host.main_window = win;
@@ -755,4 +813,28 @@ int main(int argc, char** argv) {
     }
   }
   return rc;
+}
+
+// 最外层：任何从会话主体逃出的 C++ 异常（启动/主窗口/事件循环）都进入原版致命恢复流程；
+// 原生 SEH 崩溃不走这里，由 crash_guard 落 minidump 与同目录的可读 crash-*.log。
+int main(int argc, char** argv) {
+  auto recoveryOptions = []() {
+    dsh::app::FatalRecoveryOptions options;
+    options.dsh_home = g_recovery_home.empty() ? dsh::compat::resolveDshHome(std::nullopt) : g_recovery_home;
+    options.app_version = DSH_APP_VERSION;
+    options.language = g_recovery_language;
+    options.command_line = g_recovery_command_line;
+    options.working_directory = g_recovery_working_directory;
+    options.phase = g_recovery_phase;
+    return options;
+  };
+  try {
+    return runDesktopMain(argc, argv);
+  } catch (const std::exception& failure) {
+    dsh::log::error("desktop", std::string("fatal error: ") + failure.what());
+    return dsh::app::runFatalRecovery(recoveryOptions(), failure.what());
+  } catch (...) {
+    dsh::log::error("desktop", "fatal error: unknown exception");
+    return dsh::app::runFatalRecovery(recoveryOptions(), "Unknown exception");
+  }
 }

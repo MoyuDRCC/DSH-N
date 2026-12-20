@@ -71,6 +71,48 @@ void renderPackagePreviewCard(const std::shared_ptr<AppController>& ctrl,
           renderPluginDetailText(pdesc, 12.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth());
         }
 
+        // 宿主版本 preflight 未通过：按 rc.4 原文说明并阻止安装
+        // requirements 格式对齐 rc.4 presentation.ts：'<name> <range>' 以 ', ' 连接；无法给出具名要求时用 reasonIncompatibleVersionUnnamed
+        if (!info.host_compatibility.compatible) {
+          std::string requirements;
+          if (info.host_compatibility.unmet.is_object()) {
+            for (auto it = info.host_compatibility.unmet.begin(); it != info.host_compatibility.unmet.end(); ++it) {
+              if (!requirements.empty()) requirements += ", ";
+              requirements += it.key() + " " + (it.value().is_string() ? it.value().get<std::string>() : it.value().dump());
+            }
+          }
+          std::wstring msg;
+          if (requirements.empty()) {
+            msg = utf::utf8ToWide(en
+                ? "This plugin is incompatible with the running DSH version; running it may cause crashes or data loss."
+                : "这个插件与当前 DSH 版本不兼容，运行它可能导致崩溃或数据丢失。");
+          } else {
+            msg = utf::utf8ToWide(en
+                ? "{plugin} is incompatible with DSH {runtime} (requires {requirements}); running it may cause crashes or data loss."
+                : "{plugin} 与 DSH {runtime} 不兼容（要求 {requirements}），运行它可能导致崩溃或数据丢失。");
+            auto replaceToken = [&msg](const wchar_t* token, const std::wstring& value) {
+              const std::wstring from(token);
+              for (size_t pos = msg.find(from); pos != std::wstring::npos; pos = msg.find(from, pos + value.size())) {
+                msg.replace(pos, from.size(), value);
+              }
+            };
+            // rc.4：{plugin} 为 '<名>@<版本>'，{requirements} 为 '名字 范围' 列表
+            replaceToken(L"{plugin}", utf::utf8ToWide((m.package_name.empty() ? m.id : m.package_name) + "@" + m.version));
+            replaceToken(L"{runtime}", utf::utf8ToWide(std::string(plugin::hostRuntimeVersion())));
+            replaceToken(L"{requirements}", utf::utf8ToWide(requirements));
+          }
+          el::ui::Box(el::Mod().fillMaxWidth().background(pal.hover_danger).radius(8.f).padding(10.f, 8.f), [&]() {
+            renderPluginDetailText(msg, 12.f, 400, el::Tk::kColorDanger, el::Mod().fillMaxWidth());
+          });
+        }
+        // command/未知运行时：给出明确诊断，不当作等价插件运行时安装
+        if (!info.runtime_diagnostic.empty()) {
+          el::ui::Box(el::Mod().fillMaxWidth().background(pal.hover_danger).radius(8.f).padding(10.f, 8.f), [&]() {
+            renderPluginDetailText(utf::utf8ToWide(info.runtime_diagnostic), 12.f, 400, el::Tk::kColorDanger,
+                                   el::Mod().fillMaxWidth());
+          });
+        }
+
         std::wstring caps;
         auto pushCap = [&](std::wstring_view text) {
           if (text.empty()) return;
@@ -136,7 +178,9 @@ void renderPluginInstallModal(const std::shared_ptr<AppController>& ctrl,
     }
 
     const CachedPkgPreview& cur_pkg = pkg_cache.peek();
-    const bool blocked_by_pkg = is_dshn && (!cur_pkg.valid || !cur_pkg.info.platform_supported);
+    const bool blocked_by_pkg = is_dshn && (!cur_pkg.valid || !cur_pkg.info.platform_supported ||
+                                              !cur_pkg.info.host_compatibility.compatible ||
+                                              !cur_pkg.info.runtime_diagnostic.empty());
     const bool install_busy = ctrl->isExternalPluginInstalling();
 
     // 实际触发异步安装流程（普通目录/非原生包直接进入，原生二进制 .dshn 经风险弹窗勾选确认后进入）
@@ -222,7 +266,10 @@ void renderPluginInstallModal(const std::shared_ptr<AppController>& ctrl,
           pkg_cache.set(fresh);
           cached = std::move(fresh);
         }
-        if (!cached.valid || !cached.info.platform_supported) return;
+        if (!cached.valid || !cached.info.platform_supported || !cached.info.host_compatibility.compatible ||
+            !cached.info.runtime_diagnostic.empty()) {
+          return;
+        }
         if (cached.info.manifest.runtime.type == "native") {
           native_risk_open.set(true);
           return;

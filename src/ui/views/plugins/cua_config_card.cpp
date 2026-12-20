@@ -25,7 +25,20 @@ namespace dsh::ui {
 namespace {
 
 plugin::CuaEnvStatus queryLiveCuaEnvStatus(const std::shared_ptr<plugin::CuaAccessService>& svc) {
-  if (svc) return svc->queryEnvStatus();
+  if (svc) {
+    // 对齐原版 PermissionPanel：状态由 CuaAccess.systemStatus → native permissionStatus 给出。
+    const auto permission = svc->systemStatus();
+    if (permission.ok) {
+      plugin::CuaEnvStatus st;
+      st.desktop_status_known = permission.session_locked_known;
+      st.desktop_interactive = permission.session_locked_known && !permission.session_locked;
+      st.wgc_available = permission.capture_available;
+      st.uia_available = true;
+      st.process_elevated = permission.elevated;
+      return st;
+    }
+    return svc->queryEnvStatus();
+  }
   plugin::CuaEnvStatus st;
 #ifdef _WIN32
   if (HDESK hd = OpenInputDesktop(0, FALSE, DESKTOP_WRITEOBJECTS)) {

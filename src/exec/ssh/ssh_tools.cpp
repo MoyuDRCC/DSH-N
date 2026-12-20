@@ -239,7 +239,23 @@ public:
     const int64_t timeout_ms = std::clamp<int64_t>(
         args.value("timeout_ms", args.value("timeout", limits.default_timeout_ms)), 100, 600'000);
 
-    auto spawned = conn->spawnExecProcess(command, cwd);
+    // ssh_exec 不再直接 conn->spawnExecProcess 裸跑：与 bash/PTY 等共用同一会话沙箱策略与世界边界。
+    // 当前会话为 SSH 世界时沿用其远端根，否则以该主机的 default_remote_dir 为 workspace 根。
+    const agent::SandboxMode policy_mode =
+        ctx.world ? ctx.world->sandboxMode() : agent::SandboxMode::WorkspaceWrite;
+    std::string policy_root = default_dir;
+    if (ctx.world && ctx.world->isRemote()) {
+      if (const auto* remote = dynamic_cast<const SshWorld*>(ctx.world.get());
+          remote != nullptr && remote->hostId() == host_id) {
+        policy_root = remote->remoteRootPath();
+      }
+    }
+    SshWorld policy_world(pool_, host_id, policy_root, policy_mode, ctx.interaction);
+    agent::ProcessRequest preq;
+    preq.command = command;
+    preq.cwd = cwd;
+    preq.timeout_ms = timeout_ms;
+    auto spawned = policy_world.spawnProcess(preq, ctx.stop);
     if (!spawned) return {spawned.error().message, true};
     const auto& proc = spawned.value();
 

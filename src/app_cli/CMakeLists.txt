@@ -1,6 +1,7 @@
 add_executable(dsh_cli
   main.cpp
   cmd_chat_mcp.cpp
+  cmd_plugins.cpp
   cmd_headless.cpp
   cmd_rpc_servers.cpp
   cmd_inspect_audit.cpp

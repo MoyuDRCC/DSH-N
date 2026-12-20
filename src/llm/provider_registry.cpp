@@ -1,4 +1,5 @@
 #include "llm/protocol_wire.h"
+#include "llm/provider_catalog.h"
 
 #include "account/client_identity.h"
 #include "base/crypto.h"
@@ -6,11 +7,106 @@
 #include "llm/deepseek/image_normalizer.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <mutex>
 
 namespace dsh::llm {
 
 namespace {
+
+void upsertHeader(std::vector<std::pair<std::string, std::string>>& headers,
+                  std::string_view name, std::string value) {
+  for (auto& [existing_name, existing_value] : headers) {
+    if (detail::eqAsciiIgnoreCase(existing_name, name)) {
+      existing_value = std::move(value);
+      return;
+    }
+  }
+  headers.emplace_back(std::string(name), std::move(value));
+}
+
+
+void warnOnce(const std::string& key, const std::string& message) {
+  static std::mutex mu;
+  static std::vector<std::string> seen;
+  std::scoped_lock lk(mu);
+  if (std::find(seen.begin(), seen.end(), key) != seen.end()) return;
+  seen.push_back(key);
+  DSH_LOG_WARN("llm", message);
+}
+
+// 将 rc.4 thinkingBudgets 映射到当前 canonical effort（xhigh/max 归入 high，与 pi-ai clampReasoning 一致）。
+std::optional<int64_t> pickThinkingBudget(const compat::ThinkingBudgets& tb, std::string_view canonical_effort) {
+  if (canonical_effort == "minimal") return tb.minimal;
+  if (canonical_effort == "low") return tb.low;
+  if (canonical_effort == "medium") return tb.medium;
+  if (canonical_effort == "high" || canonical_effort == "xhigh" || canonical_effort == "max") return tb.high;
+  return std::nullopt;
+}
+
+// 对应 pi-ai google-shared.ts usesGoogleThinkingLevel：Gemini 3/4、flash-latest、Gemma 4 用离散 thinkingLevel，
+// 其余（含 2.5 系列）走 token 预算 thinkingBudget。
+bool usesGeminiThinkingLevel(std::string_view model_id) {
+  std::string id(model_id);
+  for (char& c : id) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  if (id == "gemini-flash-latest" || id == "gemini-flash-lite-latest") return true;
+  if (id.find("gemma-4") != std::string::npos || id.find("gemma4") != std::string::npos) return true;
+  if (!id.starts_with("gemini-")) return false;
+  size_t pos = 7;
+  size_t digits_begin = pos;
+  while (pos < id.size() && id[pos] >= '0' && id[pos] <= '9') ++pos;
+  if (pos > digits_begin) {
+    long major = 0;
+    for (size_t i = digits_begin; i < pos; ++i) major = major * 10 + (id[i] - '0');
+    if (major >= 4) return true;
+    if (major == 3) {
+      if (pos < id.size() && id[pos] == '.') {
+        ++pos;
+        while (pos < id.size() && id[pos] >= '0' && id[pos] <= '9') ++pos;
+      }
+      if (pos < id.size() && id[pos] == '-' &&
+          (id.compare(pos + 1, 3, "pro") == 0 || id.compare(pos + 1, 5, "flash") == 0)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+std::string trimAsciiCopy(std::string_view text) {
+  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
+  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
+  return std::string(text);
+}
+
+// 对齐 pi-ai 1.9.0 azure-openai-config.js：Azure 主机上的裸路径/错误路径归一为 /openai/v1。
+// 保留端口与查询串（上游仅在把 Azure 主机归一为 /openai/v1 时清空 search）；host:port 的主机名判定忽略端口。
+std::string normalizeAzureBaseUrl(std::string base) {
+  base = trimAsciiCopy(base);
+  const size_t scheme = base.find("://");
+  if (scheme == std::string::npos) return base;
+  const size_t host_begin = scheme + 3;
+  size_t host_end = base.find_first_of("/?#", host_begin);
+  if (host_end == std::string::npos) host_end = base.size();
+  const std::string host_port = base.substr(host_begin, host_end - host_begin);
+  const size_t port_colon = host_port.find(':');
+  const std::string host = port_colon == std::string::npos ? host_port : host_port.substr(0, port_colon);
+  std::string rest = base.substr(host_end);
+  const size_t query = rest.find_first_of("?#");
+  const std::string suffix = query == std::string::npos ? std::string{} : rest.substr(query);
+  std::string path = query == std::string::npos ? rest : rest.substr(0, query);
+  while (!path.empty() && path.back() == '/') path.pop_back();
+  auto endsWith = [](std::string_view s, std::string_view suffix_view) {
+    return s.size() >= suffix_view.size() && s.substr(s.size() - suffix_view.size()) == suffix_view;
+  };
+  const bool azure_host = endsWith(host, ".openai.azure.com") || endsWith(host, ".cognitiveservices.azure.com") ||
+                          endsWith(host, ".ai.azure.com");
+  if (azure_host && (path.empty() || path == "/openai" || path == "/openai/v1/responses")) {
+    return base.substr(0, host_end) + "/openai/v1";
+  }
+  return base.substr(0, host_end) + path + suffix;
+}
 
 enum class DeepSeekAuthOrder : uint8_t {
   ApiKeyOnly = 0,
@@ -112,20 +208,159 @@ public:
       effective_req.selection.max_tokens = mdef->max_tokens;
     }
 
-    const bool is_deepseek_messages = (profile_.protocol == "deepseek-messages");
-    const bool is_messages_proto =
-        (is_deepseek_messages || profile_.protocol == "anthropic-messages");
-    const bool is_responses_proto = (profile_.protocol == "openai-responses");
-    const bool is_gemini_proto = (profile_.protocol == "google-generative-ai");
-    const std::string endpoint = detail::resolveRouteEndpoint(profile_, effective_req.selection.model);
+    // 内置目录的逐模型方言/模型级 baseUrl/请求头来自 pi-ai 1.9.0 快照；自定义路由仍只使用 profile 字段。
+    const CatalogProviderSpec* catalog_provider = findBuiltinProviderSpec(profile_.provider_id);
+    const CatalogModelSpec* catalog_model =
+        catalog_provider ? findBuiltinModelSpec(*catalog_provider, effective_req.selection.model) : nullptr;
+    // rc.4 语义：route 显式声明的 api 覆盖该路由所有模型；未显式声明（api_explicit=false）则每个目录模型走自己的协议。
+    // 兼容层会把缺省 protocol 归一为 openai-completions，故必须依据 api_explicit 而不是 protocol 是否为空来判断。
+    const bool route_protocol_override = profile_.api_explicit && !profile_.protocol.empty();
+    const std::string wire_protocol =
+        route_protocol_override
+            ? profile_.protocol
+            : (catalog_model != nullptr && !catalog_model->protocol.empty() ? catalog_model->protocol : profile_.protocol);
+    if (!isSupportedCatalogProtocol(wire_protocol)) {
+      return Error::make(ErrorDomain::Llm, "UNSUPPORTED_PROTOCOL",
+                         "Provider '" + profile_.provider_id + "' model '" + effective_req.selection.model +
+                             "' uses pi-ai protocol '" + wire_protocol +
+                             "', which this build does not implement yet",
+                         false);
+    }
+    if (!profile_.transport.empty() && profile_.transport != "sse" && profile_.transport != "auto") {
+      return Error::make(ErrorDomain::Llm, "UNSUPPORTED_TRANSPORT",
+                         "Provider '" + profile_.provider_id + "' requests transport '" + profile_.transport +
+                             "'; this build only implements SSE streaming",
+                         false);
+    }
+    const bool is_azure_provider = (catalog_provider != nullptr && catalog_provider->auth == CatalogAuth::Azure);
+    const bool is_azure_responses = (wire_protocol == "azure-openai-responses");
+    const bool is_deepseek_messages = (wire_protocol == "deepseek-messages");
+    const bool is_messages_proto = (is_deepseek_messages || wire_protocol == "anthropic-messages");
+    const bool is_responses_proto = (wire_protocol == "openai-responses" || is_azure_responses);
+    const bool is_gemini_proto = (wire_protocol == "google-generative-ai");
+
+    // rc.4 的 baseURLEnv / {ENV} 占位符只读进程环境变量：不能从 .credentials.yaml 取同名的托管凭据（如 AZURE_OPENAI_API_KEY 之类的误用）。
+    auto resolveEnvVar = [&](std::string_view name) -> std::string {
+      if (name.empty()) return {};
+      const std::string key(name);
+      const char* value = std::getenv(key.c_str());
+      return value != nullptr ? std::string(value) : std::string{};
+    };
+    std::string missing_base_url_env;
+    auto expandBaseUrlEnv = [&](std::string url) -> std::string {
+      const std::pair<const char*, const char*> placeholders[] = {
+          {"{CLOUDFLARE_ACCOUNT_ID}", "CLOUDFLARE_ACCOUNT_ID"},
+          {"{CLOUDFLARE_GATEWAY_ID}", "CLOUDFLARE_GATEWAY_ID"},
+          {"{location}", "GOOGLE_CLOUD_LOCATION"},
+      };
+      for (const auto& [token, env_name] : placeholders) {
+        const std::string marker(token);
+        size_t pos = url.find(marker);
+        if (pos == std::string::npos) continue;
+        const std::string value = resolveEnvVar(env_name);
+        if (value.empty()) {
+          missing_base_url_env = env_name;
+          return {};
+        }
+        while (pos != std::string::npos) {
+          url.replace(pos, marker.size(), value);
+          pos = url.find(marker, pos + value.size());
+        }
+      }
+      return url;
+    };
+
+    std::string route_base_url = profile_.base_url;
+    bool use_catalog_model_base = false;
+    if (catalog_provider != nullptr) {
+      // rc.4 目录路由未写 baseURL 时沿用已安装目录的端点（逐模型 baseUrl）；DSH-N 设置页会把目录默认值
+      // 预填进 base_url，因此与 defaultBaseURL 相同的值同样按“未自定义”处理。
+      const bool unset_or_default = profile_.base_url.empty() ||
+                                    (!is_azure_provider && profile_.base_url == catalog_provider->default_base_url);
+      if (is_azure_provider) {
+        if (profile_.base_url.empty()) {
+          route_base_url = resolveEnvVar("AZURE_OPENAI_BASE_URL");
+          if (route_base_url.empty()) {
+            const std::string resource = resolveEnvVar("AZURE_OPENAI_RESOURCE_NAME");
+            if (!resource.empty()) route_base_url = "https://" + resource + ".openai.azure.com/openai/v1";
+          }
+        }
+      } else if (unset_or_default && catalog_model != nullptr && !catalog_model->base_url.empty()) {
+        route_base_url = expandBaseUrlEnv(catalog_model->base_url);
+        if (!missing_base_url_env.empty()) {
+          return Error::make(ErrorDomain::Llm, "MISSING_BASE_URL_ENV",
+                             "Provider '" + profile_.provider_id + "' needs environment variable '" +
+                                 missing_base_url_env + "' to resolve its base URL",
+                             false);
+        }
+        use_catalog_model_base = true;
+      } else if (route_base_url.empty()) {
+        route_base_url = catalog_provider->default_base_url;
+        use_catalog_model_base = true;
+      }
+    }
+    if (is_azure_provider) {
+      if (route_base_url.empty()) {
+        return Error::make(ErrorDomain::Llm, "AZURE_BASE_URL_MISSING",
+                           "Azure OpenAI base URL is required: set AZURE_OPENAI_BASE_URL or AZURE_OPENAI_RESOURCE_NAME",
+                           false);
+      }
+      route_base_url = normalizeAzureBaseUrl(std::move(route_base_url));
+    }
+
+    compat::ModelRouteProfile effective_profile = profile_;
+    effective_profile.protocol = wire_protocol;
+    effective_profile.base_url = route_base_url;
+    if (effective_profile.thinking_format.empty() && catalog_model != nullptr) {
+      effective_profile.thinking_format = catalog_model->thinking_format;
+    }
+    std::string endpoint;
+    if (is_azure_provider) {
+      // Azure 的 base URL 可能带查询串（如 api-version 或代理参数）：只在路径部分追加协议路径，再合并原查询。
+      const size_t qpos = route_base_url.find_first_of("?#");
+      std::string path_part = qpos == std::string::npos ? route_base_url : route_base_url.substr(0, qpos);
+      const std::string suffix_part = qpos == std::string::npos ? std::string{} : route_base_url.substr(qpos);
+      while (!path_part.empty() && path_part.back() == '/') path_part.pop_back();
+      if (is_azure_responses) {
+        if (!path_part.ends_with("/responses")) path_part += "/responses";
+        std::string api_version = resolveEnvVar("AZURE_OPENAI_API_VERSION");
+        if (api_version.empty()) api_version = "v1";
+        if (suffix_part.empty()) {
+          endpoint = path_part + "?api-version=" + api_version;
+        } else if (suffix_part.find("api-version=") != std::string::npos) {
+          endpoint = path_part + suffix_part;
+        } else {
+          endpoint = path_part + suffix_part + (suffix_part.find('?') != std::string::npos ? "&" : "?") +
+                     "api-version=" + api_version;
+        }
+      } else {
+        // 对齐 pi-ai azure openai-completions：generic OpenAI SDK 直接 base + /chat/completions，模型字段即部署名。
+        if (!path_part.ends_with("/chat/completions")) path_part += "/chat/completions";
+        endpoint = path_part + suffix_part;
+      }
+    } else if (use_catalog_model_base) {
+      // pi-ai 的 SDK 以模型的 baseUrl 字面值为前缀追加协议路径（OpenAI SDK 不再补 /v1；Copilot 无版本前缀）。
+      endpoint = route_base_url;
+      while (!endpoint.empty() && endpoint.back() == '/') endpoint.pop_back();
+      if (wire_protocol == "openai-responses") {
+        if (!endpoint.ends_with("/responses")) endpoint += "/responses";
+      } else if (wire_protocol == "openai-completions") {
+        if (!endpoint.ends_with("/chat/completions")) endpoint += "/chat/completions";
+      } else {
+        endpoint = detail::resolveRouteEndpoint(effective_profile, effective_req.selection.model);
+      }
+    } else {
+      endpoint = detail::resolveRouteEndpoint(effective_profile, effective_req.selection.model);
+    }
     const std::string effective_thinking_format =
-        detail::resolveEffectiveThinkingFormat(profile_, endpoint, model_disables_reasoning);
+        detail::resolveEffectiveThinkingFormat(effective_profile, endpoint, model_disables_reasoning);
     const detail::ReasoningWireSpec reasoning_spec = detail::resolveReasoningWireSpec(
-        profile_.protocol, effective_thinking_format, mdef, effective_req.selection.reasoning_effort);
+        wire_protocol, effective_thinking_format, mdef, effective_req.selection.reasoning_effort);
 
     // 对齐原版 deepseek-auth：先行解析鉴权头（同时服务于 Files API 预上传与 /models 动态目录刷新）
     bool used_account_token = false;
     SecretString resolved_secret;
+    std::string resolved_env_ref;  // 实际命中的凭据引用名（决定 Anthropic 令牌走 Bearer 还是 x-api-key）
     const bool is_official_ds = (account_ != nullptr && account_->isOfficialInferenceUrl(endpoint));
     const bool allow_account_here = (auth_order_ != DeepSeekAuthOrder::ApiKeyOnly && is_official_ds);
 
@@ -141,14 +376,31 @@ public:
       return false;
     };
 
-    auto tryResolveApiKey = [&]() -> Result<bool> {
-      if (!credentials_ || profile_.api_key_env.empty()) return false;
-      auto cred_res = credentials_->resolve(profile_.api_key_env);
+    auto tryResolveOneRef = [&](std::string_view ref) -> Result<bool> {
+      if (!credentials_ || ref.empty()) return false;
+      auto cred_res = credentials_->resolve(ref);
       if (!cred_res) return cred_res.error();
       if (cred_res.value().has_value() && !cred_res.value()->secret.empty()) {
         resolved_secret = std::move(cred_res.value()->secret);
+        resolved_env_ref = std::string(ref);
         used_account_token = false;
         return true;
+      }
+      return false;
+    };
+    auto tryResolveApiKey = [&]() -> Result<bool> {
+      if (!credentials_) return false;
+      // 显式凭据引用优先，其次按 provider-data 顺序尝试目录回退变量，使 env_fallbacks 真正参与运行期解析。
+      if (!profile_.api_key_env.empty()) {
+        auto ok = tryResolveOneRef(profile_.api_key_env);
+        if (!ok || ok.value()) return ok;
+      }
+      if (catalog_provider != nullptr) {
+        for (const auto& ref : catalog_provider->credential_envs) {
+          if (ref == profile_.api_key_env) continue;
+          auto ok = tryResolveOneRef(ref);
+          if (!ok || ok.value()) return ok;
+        }
       }
       return false;
     };
@@ -169,8 +421,9 @@ public:
       }
     }
 
-    // 非官方 DeepSeek 且非 Gemini 协议、且未配置 api_key_env 的自定义端点允许无密钥直连（如本地 Ollama/vLLM）
+    // 仅非目录的自定义端点且未命名任何凭据时允许无密钥直连（如本地 Ollama/vLLM）；目录 provider 必须真实解析到凭据。
     const bool allow_keyless_custom =
+        catalog_provider == nullptr &&
         profile_.provider_id != "deepseek-official" &&
         profile_.provider_id != "deepseek-account" &&
         !is_gemini_proto &&
@@ -178,12 +431,35 @@ public:
         !profile_.base_url.empty();
 
     if (resolved_secret.empty() && !allow_keyless_custom) {
-      const std::string hint = allow_account_here
-                                   ? "Sign in with DeepSeek account or configure '" + profile_.api_key_env + "'"
-                                   : "No API key configured for credential ref '" + profile_.api_key_env + "'";
+      if (catalog_provider != nullptr && catalog_provider->credential_envs.empty()) {
+        return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
+                           "Provider '" + profile_.provider_id +
+                               "' authenticates through OAuth sign-in, which this build does not implement yet");
+      }
+      std::string fallback_list;
+      if (catalog_provider != nullptr) {
+        for (const auto& ref : catalog_provider->credential_envs) {
+          if (!fallback_list.empty()) fallback_list += ", ";
+          fallback_list += ref;
+        }
+      }
+      const std::string hint =
+          allow_account_here
+              ? "Sign in with DeepSeek account or configure '" + profile_.api_key_env + "'"
+              : "No API key configured for credential ref '" + profile_.api_key_env + "'" +
+                    (fallback_list.empty() ? std::string{} : " (env fallbacks: " + fallback_list + ")");
       return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL", hint);
     }
 
+    // rc.4：不在内置目录里的路由必须显式声明 api；兼容层缺省填充的 openai-completions（api_explicit=false）不是真实的显式声明。
+    // DeepSeek 官方/账号路由是 DSH-N 代码固定 protocol 的程序化路由，不受此约束；放在凭据解析之后以保留既有鉴权错误优先级。
+    if (catalog_provider == nullptr && !profile_.api_explicit && !is_deepseek_messages &&
+        profile_.provider_id != "deepseek-official" && profile_.provider_id != "deepseek-account") {
+      return Error::make(ErrorDomain::Llm, "MISSING_PROTOCOL",
+                         "Provider '" + profile_.provider_id +
+                             "' is not a built-in catalog route and does not declare an explicit api protocol",
+                         false);
+    }
     std::vector<std::pair<std::string, std::string>> auth_headers;
     if (!resolved_secret.empty()) {
       if (used_account_token) {
@@ -193,13 +469,30 @@ public:
         for (auto& kv : account::clientIdentityHeaders(true)) {
           auth_headers.push_back(std::move(kv));
         }
-      } else if (profile_.protocol == "anthropic-messages" || profile_.protocol == "deepseek-messages") {
-        // 对齐原版 llm-deepseek-api-key：DeepSeek Messages API Key 模式与 Anthropic 统一走 x-api-key，保证 files-v3.json scope 跨端共享
-        auth_headers.emplace_back("x-api-key", std::string(resolved_secret.expose()));
-      } else if (is_gemini_proto) {
-        auth_headers.emplace_back("x-goog-api-key", std::string(resolved_secret.expose()));
       } else {
-        auth_headers.emplace_back("Authorization", "Bearer " + std::string(resolved_secret.expose()));
+        const std::string secret(resolved_secret.expose());
+        const CatalogAuth auth_kind = catalog_provider != nullptr ? catalog_provider->auth : CatalogAuth::ByProtocol;
+        if (auth_kind == CatalogAuth::CloudflareGateway) {
+          // Cloudflare AI Gateway：凭据走 cf-aig-authorization，上游/下游认证头被显式清空
+          auth_headers.emplace_back("cf-aig-authorization", "Bearer " + secret);
+        } else if (auth_kind == CatalogAuth::Azure) {
+          if (is_azure_responses) auth_headers.emplace_back("api-key", secret);
+          else auth_headers.emplace_back("Authorization", "Bearer " + secret);
+        } else if (auth_kind == CatalogAuth::AnthropicTokenAware) {
+          // pi-ai anthropic resolver：ANTHROPIC_AUTH_TOKEN 与 ANTHROPIC_OAUTH_TOKEN 是 Bearer 令牌；ANTHROPIC_API_KEY 才走 x-api-key。
+          if (resolved_env_ref == "ANTHROPIC_AUTH_TOKEN" || resolved_env_ref == "ANTHROPIC_OAUTH_TOKEN") {
+            auth_headers.emplace_back("Authorization", "Bearer " + secret);
+          } else {
+            auth_headers.emplace_back("x-api-key", secret);
+          }
+        } else if (wire_protocol == "anthropic-messages" || wire_protocol == "deepseek-messages") {
+          // 对齐原版 llm-deepseek-api-key：DeepSeek Messages API Key 模式与 Anthropic 统一走 x-api-key，保证 files-v3.json scope 跨端共享
+          auth_headers.emplace_back("x-api-key", secret);
+        } else if (is_gemini_proto || auth_kind == CatalogAuth::GoogleCloud) {
+          auth_headers.emplace_back("x-goog-api-key", secret);
+        } else {
+          auth_headers.emplace_back("Authorization", "Bearer " + secret);
+        }
       }
     }
 
@@ -324,13 +617,15 @@ public:
         if (has_tool_changes) {
           beta_flags.emplace_back("mid-conversation-tool-changes-2026-07-01");
         }
-      } else if (profile_.protocol == "anthropic-messages") {
+      } else if (wire_protocol == "anthropic-messages") {
         body_json = detail::serializeAnthropicMessagesBodyEx(effective_req, reasoning_spec);
       } else if (is_gemini_proto) {
         body_json = detail::serializeGeminiBodyEx(effective_req, reasoning_spec);
       } else if (is_responses_proto) {
         ProviderRegistry::OpenAiWireOptions resp_opts;
-        resp_opts.prompt_cache_key_mode = profile_.compat.prompt_cache_key_mode;
+        resp_opts.prompt_cache_key_mode = !profile_.compat.prompt_cache_key_mode.empty()
+                                              ? profile_.compat.prompt_cache_key_mode
+                                              : (catalog_model != nullptr ? catalog_model->prompt_cache_key_mode : std::string{});
         body_json = detail::serializeOpenAiResponsesBodyEx(effective_req, reasoning_spec, resp_opts);
       } else {
         const bool is_openai_direct = (endpoint.find("api.openai.com") != std::string::npos);
@@ -340,11 +635,15 @@ public:
         wire_opts.use_max_completion_tokens =
             is_openai_direct || (endpoint.find("openai.azure.com") != std::string::npos);
         wire_opts.supports_reasoning_content = !is_openai_direct;
-        wire_opts.prompt_cache_key_mode = profile_.compat.prompt_cache_key_mode;
+        wire_opts.prompt_cache_key_mode = !profile_.compat.prompt_cache_key_mode.empty()
+                                              ? profile_.compat.prompt_cache_key_mode
+                                              : (catalog_model != nullptr ? catalog_model->prompt_cache_key_mode : std::string{});
         wire_opts.requires_non_null_assistant_content =
-            profile_.compat.requires_non_null_assistant_content.value_or(false);
+            profile_.compat.requires_non_null_assistant_content.value_or(
+                catalog_model != nullptr && catalog_model->requires_non_null_assistant_content);
         wire_opts.requires_tools_with_tool_history =
-            profile_.compat.requires_tools_with_tool_history.value_or(false);
+            profile_.compat.requires_tools_with_tool_history.value_or(
+                catalog_model != nullptr && catalog_model->requires_tools_with_tool_history);
 
         body_json = detail::serializeOpenAiCompletionsBodyEx(effective_req, reasoning_spec, wire_opts);
         const bool send_cache_key =
@@ -356,8 +655,132 @@ public:
           body_json["prompt_cache_key"] = std::move(cache_key);
         }
         // 对齐原版 pi-ai：OpenRouter 路由下的 Anthropic 模型自动附加三段 cache_control 断点
-        if (is_openrouter && effective_req.selection.model.starts_with("anthropic/")) {
+        if (is_openrouter && effective_req.selection.model.starts_with("anthropic/") &&
+            profile_.cache_retention != "none") {
           detail::applyOpenRouterAnthropicCacheControl(body_json);
+        }
+      }
+
+      // Azure：请求体 model 发送部署名（AZURE_OPENAI_DEPLOYMENT_NAME_MAP 可按模型 id 覆盖，默认同名）。
+      if (is_azure_provider && body_json.is_object()) {
+        std::string deployment = effective_req.selection.model;
+        const std::string map = resolveEnvVar("AZURE_OPENAI_DEPLOYMENT_NAME_MAP");
+        size_t start = 0;
+        while (!map.empty() && start <= map.size()) {
+          const size_t comma = map.find(',', start);
+          const std::string entry = trimAsciiCopy(map.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
+          const size_t eq = entry.find('=');
+          if (eq != std::string::npos && trimAsciiCopy(entry.substr(0, eq)) == effective_req.selection.model) {
+            const std::string mapped = trimAsciiCopy(entry.substr(eq + 1));
+            if (!mapped.empty()) deployment = mapped;
+            break;
+          }
+          if (comma == std::string::npos) break;
+          start = comma + 1;
+        }
+        body_json["model"] = deployment;
+      }
+
+      // rc.4 supportsLongCacheRetention：目录模型用 pi-ai 1.9.0 快照值；自定义路由按 openai-completions 的主机探测规则保守判定。
+      bool supports_long_cache_retention = true;
+      if (catalog_model != nullptr) {
+        supports_long_cache_retention = catalog_model->supports_long_cache_retention;
+      } else if (wire_protocol == "openai-completions") {
+        auto has = [](std::string_view haystack, std::string_view needle) {
+          return haystack.find(needle) != std::string_view::npos;
+        };
+        const std::string& pid_ = profile_.provider_id;
+        const bool blocked = pid_ == "together" || pid_ == "cloudflare-workers-ai" || pid_ == "cloudflare-ai-gateway" ||
+                             pid_ == "nvidia" || pid_ == "ant-ling" || has(route_base_url, "api.together.") ||
+                             has(route_base_url, "api.cloudflare.com") || has(route_base_url, "gateway.ai.cloudflare.com") ||
+                             has(route_base_url, "integrate.api.nvidia.com") || has(route_base_url, "api.ant-ling.com");
+        supports_long_cache_retention = !blocked;
+      }
+      const bool cache_long_requested = (profile_.cache_retention == "long");
+      if (cache_long_requested && !supports_long_cache_retention) {
+        warnOnce("cache-long-" + profile_.provider_id,
+                 "Provider=" + profile_.provider_id + " model=" + effective_req.selection.model +
+                     ": cacheRetention=long is not supported by this model (supportsLongCacheRetention=false); using short retention");
+      }
+      if (!profile_.cache_retention.empty() && wire_protocol == "google-generative-ai") {
+        warnOnce("cache-google-" + profile_.provider_id,
+                 "Provider=" + profile_.provider_id +
+                     ": cacheRetention is not applicable to google-generative-ai (pi-ai 1.9.0) and has no effect");
+      }
+      // rc.4 cacheRetention 消费：none 抑制缓存字段；long 仅在模型支持时下发 24h 保留；Anthropic 路由按显式 short/long 附加 cache_control 断点。
+      if (profile_.cache_retention == "none" && body_json.is_object()) {
+        body_json.erase("prompt_cache_key");
+        body_json.erase("prompt_cache_retention");
+      } else if (cache_long_requested && supports_long_cache_retention &&
+                 (is_responses_proto || wire_protocol == "openai-completions")) {
+        body_json["prompt_cache_retention"] = "24h";
+      }
+      if (wire_protocol == "anthropic-messages" &&
+          (profile_.cache_retention == "short" || profile_.cache_retention == "long") && body_json.is_object()) {
+        nlohmann::json cache_control = {{"type", "ephemeral"}};
+        if (profile_.cache_retention == "long" && supports_long_cache_retention) cache_control["ttl"] = "1h";
+        auto attachToLastBlock = [&](nlohmann::json& owner) {
+          if (owner.is_object()) {
+            owner["cache_control"] = cache_control;
+          } else if (owner.is_array() && !owner.empty() && owner.back().is_object()) {
+            owner.back()["cache_control"] = cache_control;
+          }
+        };
+        if (body_json.contains("system")) {
+          auto& sys = body_json["system"];
+          if (sys.is_string()) {
+            const std::string text = sys.get<std::string>();
+            if (!text.empty()) {
+              sys = nlohmann::json::array({{{"type", "text"}, {"text", text}, {"cache_control", cache_control}}});
+            }
+          } else {
+            attachToLastBlock(sys);
+          }
+        }
+        if (body_json.contains("tools")) attachToLastBlock(body_json["tools"]);
+        if (body_json.contains("messages") && body_json["messages"].is_array() && !body_json["messages"].empty()) {
+          auto& last_msg = body_json["messages"].back();
+          if (last_msg.is_object() && last_msg.contains("content")) {
+            auto& content = last_msg["content"];
+            if (content.is_string()) {
+              const std::string text = content.get<std::string>();
+              if (!text.empty()) {
+                content = nlohmann::json::array({{{"type", "text"}, {"text", text}, {"cache_control", cache_control}}});
+              }
+            } else {
+              attachToLastBlock(content);
+            }
+          }
+        }
+      }
+      // rc.4 thinkingBudgets：Anthropic 覆盖 thinking.budget_tokens；Gemini 预算型模型写入 thinkingBudget；其余协议给出显式诊断。
+      if (!profile_.thinking_budgets.empty() && body_json.is_object()) {
+        const std::optional<int64_t> budget = pickThinkingBudget(profile_.thinking_budgets, reasoning_spec.canonical_effort);
+        if (wire_protocol == "anthropic-messages") {
+          if (budget.has_value() && *budget > 0 && body_json.contains("thinking") && body_json["thinking"].is_object() &&
+              jsonStrOr(body_json["thinking"], "type") == "enabled") {
+            const int64_t room = std::max<int64_t>(1024, static_cast<int64_t>(effective_req.selection.max_tokens) - 1024);
+            body_json["thinking"]["budget_tokens"] = std::min(*budget, room);
+          }
+        } else if (wire_protocol == "google-generative-ai") {
+          if (body_json.contains("generationConfig") && body_json["generationConfig"].is_object() &&
+              body_json["generationConfig"].contains("thinkingConfig") &&
+              body_json["generationConfig"]["thinkingConfig"].is_object()) {
+            auto& tc = body_json["generationConfig"]["thinkingConfig"];
+            if (usesGeminiThinkingLevel(effective_req.selection.model)) {
+              warnOnce("budget-level-" + profile_.provider_id + "-" + effective_req.selection.model,
+                       "Provider=" + profile_.provider_id + " model=" + effective_req.selection.model +
+                           ": thinkingBudgets is ignored for Gemini thinking-level models (pi-ai only honors it for thinkingBudget models)");
+            } else if (budget.has_value() && *budget > 0 && tc.contains("thinkingLevel")) {
+              // 预算型 Gemini：pi-ai 用 thinkingBudget 而非 thinkingLevel；用显式档位预算替换 DSH-N 原本下发的 thinkingLevel。
+              tc.erase("thinkingLevel");
+              tc["thinkingBudget"] = *budget;
+            }
+          }
+        } else {
+          warnOnce("budget-proto-" + profile_.provider_id + "-" + wire_protocol,
+                   "Provider=" + profile_.provider_id + ": thinkingBudgets is not wired for protocol '" + wire_protocol +
+                       "' in this build; the configured budgets are ignored");
         }
       }
 
@@ -366,25 +789,52 @@ public:
       http_req.url = endpoint;
       http_req.body = body_json.dump();
       http_req.idle_timeout_ms = effective_req.idle_timeout_ms;
+      // rc.4 timeoutMs 是整次请求超时预算（pi-ai options.timeoutMs），映射到传输层总超时。
+      if (profile_.timeout_ms.has_value() && *profile_.timeout_ms > 0) {
+        http_req.total_timeout_ms = *profile_.timeout_ms;
+      }
       http_req.allow_redirects = false;
       // 对齐原版 attributionHeaders()：所有 LLM 请求统一发送产品 User-Agent
       http_req.headers.emplace_back("User-Agent", net::defaultUserAgent());
       http_req.headers.emplace_back("Content-Type", "application/json");
       http_req.headers.emplace_back("Accept", "text/event-stream");
-      for (const auto& [hk, hv] : auth_headers) {
-        http_req.headers.emplace_back(hk, hv);
+      // pi-ai 目录模型自带的请求头（Copilot 客户端标识、NVIDIA NVCF 等）；协议/认证保留头稍后由认证与协议层覆盖。
+      if (catalog_model != nullptr) {
+        for (const auto& [hk, hv] : catalog_model->headers) {
+          if (detail::eqAsciiIgnoreCase(hk, "Content-Type") || detail::eqAsciiIgnoreCase(hk, "Accept") ||
+              detail::eqAsciiIgnoreCase(hk, "Authorization") || detail::eqAsciiIgnoreCase(hk, "x-api-key") ||
+              detail::eqAsciiIgnoreCase(hk, "api-key")) {
+            continue;
+          }
+          upsertHeader(http_req.headers, hk, hv);
+        }
       }
+      // rc.4 路由自定义请求头（llm-pi-ai.providers.<id>.headers）：排在模型自带头之后、认证头之前。
+      for (const auto& [hk, hv] : profile_.headers) {
+        if (hk.empty() || hv.empty()) continue;
+        if (detail::eqAsciiIgnoreCase(hk, "Content-Length") || detail::eqAsciiIgnoreCase(hk, "Host") ||
+            detail::eqAsciiIgnoreCase(hk, "Transfer-Encoding") || detail::eqAsciiIgnoreCase(hk, "Connection")) {
+          continue;
+        }
+        upsertHeader(http_req.headers, hk, hv);
+      }
+      for (const auto& [hk, hv] : auth_headers) {
+        upsertHeader(http_req.headers, hk, hv);
+      }
+      // Harness attribution wins：User-Agent 始终为产品标识（覆盖目录模型自带的 Copilot User-Agent）。
+      upsertHeader(http_req.headers, "User-Agent", net::defaultUserAgent());
+      // 协议自动头一律 upsert：与 route headers / 模型 headers 同名时替换而不是重复（rc.4 不发送重复头）。
       if (!effective_req.deepseek_ext.session_id.empty()) {
         const bool is_openrouter = (endpoint.find("openrouter.ai") != std::string::npos);
         if (is_openrouter) {
-          http_req.headers.emplace_back("x-session-id", effective_req.deepseek_ext.session_id);
+          upsertHeader(http_req.headers, "x-session-id", effective_req.deepseek_ext.session_id);
         } else if (is_responses_proto) {
-          http_req.headers.emplace_back("session_id", effective_req.deepseek_ext.session_id);
-          http_req.headers.emplace_back("x-client-request-id", effective_req.deepseek_ext.session_id);
+          upsertHeader(http_req.headers, "session_id", effective_req.deepseek_ext.session_id);
+          upsertHeader(http_req.headers, "x-client-request-id", effective_req.deepseek_ext.session_id);
         }
       }
       if (is_messages_proto) {
-        http_req.headers.emplace_back("anthropic-version", "2023-06-01");
+        upsertHeader(http_req.headers, "anthropic-version", "2023-06-01");
       }
       if (!beta_flags.empty()) {
         std::string joined;
@@ -392,24 +842,24 @@ public:
           if (i > 0) joined.push_back(',');
           joined.append(beta_flags[i]);
         }
-        http_req.headers.emplace_back("anthropic-beta", std::move(joined));
+        upsertHeader(http_req.headers, "anthropic-beta", std::move(joined));
       }
       if (is_deepseek_messages && is_official_ds) {
         if (!effective_req.deepseek_ext.user_id.empty()) {
-          http_req.headers.emplace_back("x-deepseek-harness-user-id", effective_req.deepseek_ext.user_id);
+          upsertHeader(http_req.headers, "x-deepseek-harness-user-id", effective_req.deepseek_ext.user_id);
         }
         if (!effective_req.deepseek_ext.session_id.empty()) {
-          http_req.headers.emplace_back("x-deepseek-harness-session-id", effective_req.deepseek_ext.session_id);
+          upsertHeader(http_req.headers, "x-deepseek-harness-session-id", effective_req.deepseek_ext.session_id);
         }
         if (!effective_req.deepseek_ext.session_type.empty()) {
-          http_req.headers.emplace_back("x-deepseek-harness-session-type", effective_req.deepseek_ext.session_type);
+          upsertHeader(http_req.headers, "x-deepseek-harness-session-type", effective_req.deepseek_ext.session_type);
         }
         if (!effective_req.deepseek_ext.parent_session_id.empty()) {
-          http_req.headers.emplace_back("x-deepseek-harness-subagent-parent-session-id",
-                                        effective_req.deepseek_ext.parent_session_id);
+          upsertHeader(http_req.headers, "x-deepseek-harness-subagent-parent-session-id",
+                       effective_req.deepseek_ext.parent_session_id);
         }
         if (effective_req.deepseek_ext.is_compact) {
-          http_req.headers.emplace_back("x-deepseek-harness-compact", "1");
+          upsertHeader(http_req.headers, "x-deepseek-harness-compact", "1");
         }
       }
       return Result<void>::success();
@@ -858,9 +1308,55 @@ void ProviderRegistry::loadFromConfig(const compat::NativeUiConfig& cfg) {
   }
 
   for (auto it = cfg.custom_providers.rbegin(); it != cfg.custom_providers.rend(); ++it) {
+    compat::ModelRouteProfile prof = *it;
+    const CatalogProviderSpec* spec = findBuiltinProviderSpec(prof.provider_id);
+    if (spec != nullptr) {
+      prof.is_catalog = true;
+      // rc.4 目录路由：凭据引用未写时用该提供商的首选环境变量；未写 models 时展开已安装目录的模型与能力。
+      if (prof.api_key_env.empty() && !spec->credential_envs.empty()) prof.api_key_env = spec->credential_envs.front();
+      if (prof.display_name.empty()) prof.display_name = spec->display_name;
+      if (prof.models.empty() && !prof.models_overridden) {
+        prof.models.reserve(spec->models.size());
+        for (const auto& cm : spec->models) prof.models.push_back(builtinModelToDefinition(cm));
+      }
+      // 目录里本构建未实现协议的模型不得进入可选列表（bedrock/vertex/mistral/interactions/codex/radius 等）。
+      // 路由显式声明 api 时全路由共用该协议（按覆盖协议判定）；否则逐模型按目录协议过滤。
+      if (prof.api_explicit && !prof.protocol.empty()) {
+        if (!isSupportedCatalogProtocol(prof.protocol)) prof.models.clear();
+      } else {
+        std::erase_if(prof.models, [&](const compat::ModelDefinition& def) {
+          const CatalogModelSpec* cm = findBuiltinModelSpec(*spec, def.id);
+          if (cm == nullptr) return false;
+          const std::string& protocol = !cm->protocol.empty() ? cm->protocol : prof.protocol;
+          return !isSupportedCatalogProtocol(protocol);
+        });
+      }
+      // rc.4 modelOverrides：仅对目录路由且未显式替换 models 列表时生效（原版拒绝 models 与 modelOverrides 并存）。
+      if (!prof.models_overridden && !prof.model_overrides.empty()) {
+        for (const auto& [model_id, ov] : prof.model_overrides) {
+          for (auto& def : prof.models) {
+            if (def.id != model_id) continue;
+            if (!ov.name.empty()) def.name = ov.name;
+            if (ov.context_window > 0) def.context_window = ov.context_window;
+            if (ov.max_tokens > 0) def.max_tokens = ov.max_tokens;
+            if (!ov.input_modalities.empty()) def.input_modalities = ov.input_modalities;
+            if (ov.disable_reasoning) {
+              def.reasoning_efforts_specified = true;
+              def.has_reasoning_efforts = false;
+              def.reasoning_efforts.clear();
+            } else if (ov.reasoning_efforts_specified) {
+              def.reasoning_efforts_specified = true;
+              def.has_reasoning_efforts = !ov.reasoning_efforts.empty();
+              def.reasoning_efforts = ov.reasoning_efforts;
+            }
+            break;
+          }
+        }
+      }
+    }
     registerProvider(std::make_shared<HttpLlmProvider>(
-                         *it, transport_, credentials_, nullptr, DeepSeekAuthOrder::ApiKeyOnly,
-                         RetryPolicy::fromConfig(it->retry_policy), cur_att, cur_home),
+                         prof, transport_, credentials_, nullptr, DeepSeekAuthOrder::ApiKeyOnly,
+                         RetryPolicy::fromConfig(prof.retry_policy), cur_att, cur_home),
                      /*prioritize=*/true);
   }
 }

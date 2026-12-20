@@ -32,6 +32,7 @@ add_library(dsh_plugin STATIC
   native_plugin_host.cpp
   script_plugin_runtime.cpp
   bundle_plugin.cpp
+  plugin_compatibility.cpp
   plugin_manager.cpp
   plugin_manager_install.cpp
   services/connector_account_service.cpp

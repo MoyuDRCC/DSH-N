@@ -1,6 +1,7 @@
 #pragma once
 
 #include "plugin/desktop/cua/cua_backend.h"
+#include "plugin/desktop/cua/cua_protocol.h"
 #include "plugin/desktop/cua/cua_wgc_stream.h"
 #include "plugin/services/cua_service.h"
 
@@ -19,8 +20,8 @@
 
 namespace dsh::plugin::cua {
 
-// 本机 CUA 运行时枢纽：实现 CuaAccessService，协调本地执行器、授权策略与投屏/悬浮窗状态
-class CuaRuntimeHub final : public CuaAccessService {
+// 本机 CUA 运行时枢纽：实现 CuaAccessService 与宿主 native 控制通道，协调本地执行器、授权策略与投屏/悬浮窗状态
+class CuaRuntimeHub final : public CuaAccessService, public CuaNativeControl {
 public:
   explicit CuaRuntimeHub(std::filesystem::path dsh_home = {});
   ~CuaRuntimeHub() override;
@@ -42,8 +43,9 @@ public:
   // 轮次结束：淡出该会话边框与虚拟指针，并将该会话投屏窗口剩余寿命收口至 10s
   void onTurnEnd(std::string_view sid);
   void clearSession(std::string_view sid);
-  // 独立 cua_run_code 释放：只清该会话的原生运行态并松开仍按住的输入，不动应用授权
-  void releaseProgram(std::string_view sid);
+  // 独立 cua_run_code 释放：经 native releaseHeldInputs 松开仍按住的输入并返回本次释放条目，
+  // 再清该会话的原生运行态；不动应用授权。
+  std::vector<CuaHeldInputRow> releaseProgram(std::string_view sid);
 
   // ---- CuaAccessService 实现 ----
   CuaEnvStatus queryEnvStatus() const override;
@@ -55,6 +57,19 @@ public:
   std::vector<CuaAppDecisionRow> listSavedAppDecisions() const override;
   void resetSavedAppDecision(std::string_view app_id) override;
   void setUiNotify(std::function<void()> notify) override;
+
+  // ---- native-only 控制面的 UI 侧对等入口（原版 CuaAccess / held-inputs 的 remote 方法）----
+  CuaSystemPermissionState systemStatus() const override;
+  std::map<std::string, std::string> applicationIcons(const std::vector<std::string>& paths) const override;
+  CuaSystemPermissionState requestPermission(std::string_view permission) const override;
+  CuaSystemPermissionState openPermissionSettings(std::string_view permission) const override;
+  std::vector<CuaHeldInputRow> heldInputs(std::string_view session_id) const override;
+  std::vector<CuaHeldInputRow> releaseHeldInputs(std::string_view session_id) override;
+
+  // ---- CuaNativeControl（原版 NativeOnlyOperations 的宿主 native 控制面）----
+  CuaNativeControlReply executeNativeControl(const nlohmann::json& request,
+                                             std::string_view session_id,
+                                             std::stop_token stop) override;
 
   bool isPreviewBlocked() const override;
   std::vector<CuaCastTarget> listLocalCastTargets(std::string_view session_id = {}) const override;
@@ -133,5 +148,8 @@ private:
   mutable std::thread icon_worker_;
   mutable bool icon_stopping_ = false;
 };
+
+// 将 native getHeldInputs/releaseHeldInputs 的条目渲染为原版 held-inputs.ts 的 system-reminder 正文（released 控制标题/尾注）。
+std::string renderCuaHeldInputsNotice(const std::vector<CuaHeldInputRow>& inputs, bool released);
 
 }  // namespace dsh::plugin::cua

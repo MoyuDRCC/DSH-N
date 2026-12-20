@@ -70,7 +70,7 @@ struct PluginActionSlotDecl {
 };
 
 struct PluginRuntimeDecl {
-  std::string type;                  // "" | "native" | "script" | "command"
+  std::string type;                  // "" | "native" | "script"；"command"/未知类型在预检阶段被拒绝
   std::string activation = "eager";  // "eager" | "on_demand"
   std::unordered_map<std::string, std::string> binaries;
   std::string entry;                 // script 模式入口脚本（相对包根，如 "main.js"）
@@ -154,6 +154,23 @@ struct PluginManifest {
   std::vector<PluginActionSlotDecl> message_actions;     // 声明式消息操作按钮
 };
 
+// 插件清单声明的宿主版本要求（从原始 plugin.json 读取；engines.dsh 优先于 @deepseek-ai/dsh* peerDependencies）
+struct PluginHostRequirement {
+  bool has_engines_dsh = false;                               // 存在 engines.dsh（单独决定，忽略 peerDependencies）
+  std::string engines_dsh;                                    // engines.dsh 原文（语义化范围）
+  std::vector<std::pair<std::string, std::string>> dsh_peers;  // 仅 @deepseek-ai/dsh 与 @deepseek-ai/dsh-* 的 peerDependencies
+  std::string invalid_reason;                                 // 非空 = 声明字段无法校验（按不兼容拒绝）
+};
+
+// 宿主版本兼容性预检结果（对齐 rc.4 evaluatePluginCompatibility 语义）
+struct PluginHostCompatibility {
+  bool declared = false;                     // 清单声明了宿主版本要求
+  bool compatible = true;                    // 当前宿主可加载（满足要求，或命中精确版本豁免）
+  bool exempted = false;                     // 命中 compatibility.json 的精确 id@version 豁免
+  nlohmann::json unmet = nlohmann::json::object();  // 仅未满足项：字段名 -> 声明范围
+  std::string warning;                       // 不满足或声明无法校验时的结构化诊断
+};
+
 // .dshn 安装包预检摘要（用于安装弹窗确认与 CLI inspect）
 struct PackagePreviewInfo {
   PluginManifest manifest;
@@ -161,6 +178,8 @@ struct PackagePreviewInfo {
   bool platform_supported = true;
   bool already_installed = false;
   std::string installed_version;
+  PluginHostCompatibility host_compatibility;
+  std::string runtime_diagnostic;  // 非空 = runtime.type 非受支持插件运行时（command 仅为 MCP 声明，其他未知类型同样拒绝）
 };
 
 enum class PluginState : uint8_t {
@@ -180,6 +199,16 @@ struct PluginRuntimeInfo {
   std::filesystem::path bundle_dir;
   std::vector<PluginComponentInfo> components;  // 活跃期间或静态声明的工具/命令/技能/服务组件
   bool installed = true;                        // 官方连接器三态标志（未安装时拒绝激活）
+  PluginHostCompatibility host_compatibility;  // 当前宿主版本兼容性（含精确版本豁免）
+  std::string last_good_version;                // 非空表示可通过 rollbackBundle 回滚到该版本
+  std::string runtime_diagnostic;               // 非空 = runtime.type 不受支持（command 仅为 MCP server 声明）
+};
+
+// 更新（必须为新版本）与回滚（切回 last-good）的结果
+struct PluginUpdateInfo {
+  std::string id;
+  std::string from_version;
+  std::string to_version;
 };
 
 // EventBus 通知：插件即将停用（供 UiPluginHost 先行卸载 UI 槽位并回退活跃页面）

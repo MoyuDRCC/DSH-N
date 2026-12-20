@@ -1,10 +1,24 @@
 #pragma once
 
+#include "base/result.h"
+
+#include <nlohmann/json.hpp>
+
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace dsh::compat::yaml {
+
+// 按 rc.4 Include 方言解析一份 loader patch 列表（顶层 YAML 数组或等价 JSON）：
+// - 块/流式映射与序列、引号标量、块标量、注释与 UTF-8 BOM；
+// - `!!js` 标量保留为 {"__jsExpr": "<源码>"}（与 rc.4 运行时同一标记对象，本机不执行）；
+// - entry_lines 给出顶层每个 patch 条目的起始行号（1 起），用于诊断定位。
+struct EntryYamlDocument {
+  nlohmann::ordered_json value = nlohmann::ordered_json::array();
+  std::vector<int> entry_lines;
+};
+Result<EntryYamlDocument> parseEntryYamlDocument(std::string_view content);
 
 struct SyncKv {
   std::string key;

@@ -101,7 +101,7 @@ int main(int argc, char** argv) {
             << "  dsh_cli --inspect-home [dsh_home_path]\n"
             << "  dsh_cli --audit-history [dsh_home_path]\n"
             << "  dsh_cli --list-models\n"
-            << "  dsh_cli --plugins [list | enable <id> | disable <id> | pack <dir> [-o out.dshn] | inspect <file.dshn> | install <file.dshn|dir|connector_id|pkg> | uninstall <id> [--purge-data]]\n"
+            << "  dsh_cli --plugins [list | enable <id> | disable <id> | pack <dir> [-o out.dshn] | inspect <file.dshn> | install <file.dshn|dir|connector_id|pkg> | update <file.dshn|dir> | rollback <id> | uninstall <id> [--purge-data] | allow-version <id@version> --dsh-version <exact> --accept-risk | revoke-version <id@version> --dsh-version <exact> | version-exemptions]\n"
             << "  dsh_cli --chat \"<prompt>\" [--provider P] [--model M] [--effort E] [--with-tools]\n"
             << "  dsh_cli --test-mcp [server_name]\n";
   return 0;

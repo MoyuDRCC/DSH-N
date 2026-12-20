@@ -21,6 +21,9 @@ public:
   void setSandboxMode(agent::SandboxMode mode) override { mode_.store(mode, std::memory_order_release); }
   agent::WorldExecutionFacts executionFacts() const override;
   void addWritableRoot(std::filesystem::path root_dir);
+  // 受限子进程（含持久 PTY）需继承的额外沙箱目录：linked worktree 共享可写目录与必须保持只读的子路径（如 common .git/hooks）。
+  std::vector<std::string> sandboxExtraWritableDirs() const;
+  std::vector<std::string> sandboxExtraReadonlySubpaths() const;
   // 按目标沙箱模式构造单次放宽克隆并保留附加可写目录，避免修改共享/缓存的常驻 World
   std::shared_ptr<LocalWorld> cloneWithSandboxMode(agent::SandboxMode new_mode) const;
   // 按工具参数 sandbox_permissions 解析单次放宽后的本地执行世界（仅放宽、绝不收窄）

@@ -1,7 +1,9 @@
 #include "plugin/builtins/cli_subagents_protocol.h"
 
+#include "base/crypto.h"
 #include "base/utf.h"
 #include "base/win_args.h"
+#include "exec/runtime/child_environment.h"
 #include "plugin/services/cli_process_runner.h"
 
 #include <nlohmann/json.hpp>
@@ -31,7 +33,6 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
-extern char** environ;
 #endif
 
 namespace dsh::plugin {
@@ -97,11 +98,11 @@ public:
 
   bool spawn(const std::vector<std::string>& args, std::string_view cwd,
              const std::vector<std::pair<std::string, std::string>>& extra_env, std::string& out_error) {
-    auto env_map = captureScrubbedEnv(extra_env);
+    const exec::ChildEnvEntries env_entries = captureScrubbedEnv(extra_env);
 #if defined(_WIN32)
-    return spawnWindows(args, cwd, env_map, out_error);
+    return spawnWindows(args, cwd, env_entries, out_error);
 #else
-    return spawnPosix(args, cwd, env_map, out_error);
+    return spawnPosix(args, cwd, env_entries, out_error);
 #endif
   }
 
@@ -297,43 +298,16 @@ public:
   const std::string& stderrTail() const noexcept { return stderr_tail_; }
 
 private:
-  static std::unordered_map<std::string, std::string> captureScrubbedEnv(
+  // 统一走 ChildEnvironment：默认剥离 DSH_* 与 KEY/PASSWORD/SECRET/TOKEN；NO_COLOR 为默认显式项，调用方显式 env 仍可覆盖它。
+  static exec::ChildEnvEntries captureScrubbedEnv(
       const std::vector<std::pair<std::string, std::string>>& extra_env) {
-    std::unordered_map<std::string, std::string> env_map;
-#if defined(_WIN32)
-    if (LPWCH raw = GetEnvironmentStringsW()) {
-      for (const wchar_t* p = raw; *p != L'\0';) {
-        const std::wstring_view kv(p);
-        p += kv.size() + 1;
-        const size_t eq = kv.find(L'=');
-        if (eq != std::wstring_view::npos && eq > 0) {
-          env_map.emplace(utf::wideToUtf8(kv.substr(0, eq)), utf::wideToUtf8(kv.substr(eq + 1)));
-        }
-      }
-      FreeEnvironmentStringsW(raw);
-    }
-#else
-    if (environ) {
-      for (char** p = environ; *p; ++p) {
-        const std::string_view kv(*p);
-        const size_t eq = kv.find('=');
-        if (eq != std::string_view::npos && eq > 0) env_map.emplace(std::string(kv.substr(0, eq)), std::string(kv.substr(eq + 1)));
-      }
-    }
-#endif
-    scrubSensitiveEnv(env_map);
-    env_map["NO_COLOR"] = "1";
+    exec::ChildEnvEntries explicit_env;
+    explicit_env.reserve(extra_env.size() + 1);
+    explicit_env.emplace_back("NO_COLOR", "1");
     for (const auto& [k, v] : extra_env) {
-      if (k.empty()) continue;
-#if defined(_WIN32)
-      const std::string uk = toUpperAscii(k);
-      for (auto it = env_map.begin(); it != env_map.end();) {
-        it = (toUpperAscii(it->first) == uk) ? env_map.erase(it) : std::next(it);
-      }
-#endif
-      env_map[k] = v;
+      if (!k.empty()) explicit_env.emplace_back(k, v);
     }
-    return env_map;
+    return exec::buildChildEnvironment(explicit_env);
   }
 
   PipeReadStatus resetOverflow() noexcept {
@@ -395,9 +369,9 @@ private:
 
 #if defined(_WIN32)
   bool spawnWindows(const std::vector<std::string>& args, std::string_view cwd,
-                    const std::unordered_map<std::string, std::string>& env_map, std::string& out_error) {
+                    const exec::ChildEnvEntries& env_entries, std::string& out_error) {
     std::wstring path_override;
-    for (const auto& [k, v] : env_map) {
+    for (const auto& [k, v] : env_entries) {
       if (toUpperAscii(k) == "PATH") { path_override = utf::utf8ToWide(v); break; }
     }
     std::array<wchar_t, 4096> pbuf{};
@@ -451,18 +425,7 @@ private:
                          UpdateProcThreadAttribute(siex.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
                                                    inherit_list, sizeof(inherit_list), nullptr, nullptr) != FALSE;
 
-    std::vector<std::pair<std::wstring, std::wstring>> env_pairs;
-    env_pairs.reserve(env_map.size());
-    for (const auto& [k, v] : env_map) env_pairs.emplace_back(utf::utf8ToWide(k), utf::utf8ToWide(v));
-    std::sort(env_pairs.begin(), env_pairs.end(), [](const auto& a, const auto& b) {
-      return toUpperAscii(utf::wideToUtf8(a.first)) < toUpperAscii(utf::wideToUtf8(b.first));
-    });
-    std::wstring env_block;
-    for (const auto& [wk, wv] : env_pairs) {
-      env_block.append(wk).push_back(L'='); env_block.append(wv).push_back(L'\0');
-    }
-    if (env_block.empty()) env_block.push_back(L'\0');
-    env_block.push_back(L'\0');
+    std::vector<wchar_t> env_block = exec::buildChildEnvironmentBlock(env_entries);
 
     std::vector<wchar_t> cmd_buf(cmdline.begin(), cmdline.end());
     cmd_buf.push_back(L'\0');
@@ -474,6 +437,7 @@ private:
     const BOOL ok = CreateProcessW(app_w.c_str(), cmd_buf.data(), nullptr, nullptr, TRUE, flags,
                                    env_block.data(), cwd_w.empty() ? nullptr : cwd_w.c_str(), &siex.StartupInfo, &pi);
     const DWORD err = ok ? 0 : GetLastError();
+    crypto::secureWipeMemory(env_block.data(), env_block.size() * sizeof(wchar_t));
     if (attr_init) DeleteProcThreadAttributeList(siex.lpAttributeList);
     CloseHandle(in_r); CloseHandle(out_w); CloseHandle(err_w);
     if (!ok) {
@@ -497,10 +461,15 @@ private:
   }
 #else
   bool spawnPosix(const std::vector<std::string>& args, std::string_view cwd,
-                  const std::unordered_map<std::string, std::string>& env_map, std::string& out_error) {
+                  const exec::ChildEnvEntries& env_entries, std::string& out_error) {
     std::string path_val;
-    if (auto it = env_map.find("PATH"); it != env_map.end()) path_val = it->second;
-    else if (const char* p = std::getenv("PATH")) path_val = p;
+    bool have_path = false;
+    for (const auto& [k, v] : env_entries) {
+      if (k == "PATH") { path_val = v; have_path = true; break; }
+    }
+    if (!have_path) {
+      if (const char* p = std::getenv("PATH")) path_val = p;
+    }
     std::string exe;
     for (size_t pos = 0; pos <= path_val.size();) {
       const size_t sep = path_val.find(':', pos);
@@ -535,7 +504,8 @@ private:
     argv_p.push_back(nullptr);
 
     std::vector<std::string> env_s;
-    for (const auto& [k, v] : env_map) env_s.push_back(k + "=" + v);
+    env_s.reserve(env_entries.size());
+    for (const auto& [k, v] : env_entries) env_s.push_back(k + "=" + v);
     std::vector<char*> env_p;
     for (auto& s : env_s) env_p.push_back(s.data());
     env_p.push_back(nullptr);

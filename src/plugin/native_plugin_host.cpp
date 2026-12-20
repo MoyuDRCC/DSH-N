@@ -1,8 +1,10 @@
 #include "plugin/native_plugin_host.h"
 
+#include "base/crypto.h"
 #include "base/pipe_io.h"
 #include "base/utf.h"
 #include "compat/session_store.h"
+#include "exec/runtime/child_environment.h"
 #include "plugin/host_api_dispatcher.h"
 #include "proto/mcp_client.h"
 #include "proto/rpc/jsonrpc_peer.h"
@@ -25,6 +27,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+extern char** environ;
 #endif
 
 namespace dsh::plugin {
@@ -210,50 +213,9 @@ Result<void> NativePluginClient::spawnProcessLocked() {
     cmdline.append(quoteWinArg(utf::utf8ToWide(a)));
   }
 
-  auto upperKeyW = [](std::wstring_view k) {
-    std::wstring u(k);
-    for (wchar_t& ch : u) {
-      if (ch >= L'a' && ch <= L'z') ch = static_cast<wchar_t>(ch - L'a' + L'A');
-    }
-    return u;
-  };
-  std::vector<std::pair<std::wstring, std::wstring>> merged_env;
-  if (LPWCH cur = GetEnvironmentStringsW()) {
-    const wchar_t* p = cur;
-    while (*p != L'\0') {
-      std::wstring entry(p);
-      p += entry.size() + 1;
-      if (const size_t eq = entry.find(L'=', 1); eq != std::wstring::npos) {
-        merged_env.emplace_back(entry.substr(0, eq), entry.substr(eq + 1));
-      }
-    }
-    FreeEnvironmentStringsW(cur);
-  }
-  for (const auto& [k, v] : env) {
-    const std::wstring wk = utf::utf8ToWide(k);
-    const std::wstring wv = utf::utf8ToWide(v);
-    const std::wstring uk = upperKeyW(wk);
-    bool replaced = false;
-    for (auto& [ek, ev_val] : merged_env) {
-      if (upperKeyW(ek) == uk) {
-        ek = wk;
-        ev_val = wv;
-        replaced = true;
-        break;
-      }
-    }
-    if (!replaced) merged_env.emplace_back(wk, wv);
-  }
-  std::sort(merged_env.begin(), merged_env.end(),
-            [&](const auto& a, const auto& b) { return upperKeyW(a.first) < upperKeyW(b.first); });
-  std::wstring env_block;
-  for (const auto& [ek, ev_val] : merged_env) {
-    env_block.append(ek);
-    env_block.push_back(L'=');
-    env_block.append(ev_val);
-    env_block.push_back(L'\0');
-  }
-  env_block.push_back(L'\0');
+  // 统一 ChildEnvironment：宿主敏感变量（*KEY*/*TOKEN*/*SECRET*/*PASSWORD*/DSH_*）默认不继承；
+  // 上面的 spec.env 与 DSH_PLUGIN_* 均为显式放行的覆盖项。
+  std::vector<wchar_t> env_block = exec::buildChildEnvironmentBlock(env);
 
   STARTUPINFOEXW siex{};
   siex.StartupInfo.cb = sizeof(siex);
@@ -288,6 +250,7 @@ Result<void> NativePluginClient::spawnProcessLocked() {
                            env_block.data(), cwd_w.empty() ? nullptr : cwd_w.c_str(),
                            &siex.StartupInfo, &pi);
   const DWORD err_code = ok ? 0 : GetLastError();
+  crypto::secureWipeMemory(env_block.data(), env_block.size() * sizeof(wchar_t));
   if (attr_ok) DeleteProcThreadAttributeList(siex.lpAttributeList);
   CloseHandle(child_stdin_r);
   CloseHandle(child_stdout_w);
@@ -320,6 +283,14 @@ Result<void> NativePluginClient::spawnProcessLocked() {
   if (::pipe(in_p) != 0 || ::pipe(out_p) != 0 || ::pipe(err_p) != 0) {
     return Error::make(ErrorDomain::Io, "PLUGIN_PIPE_FAILED", "pipe() failed for native plugin");
   }
+  // 统一 ChildEnvironment：fork 前计算净化后的最终环境和需要移除的宿主机变量名，子进程只做 unsetenv/setenv。
+  const exec::ChildEnvEntries sanitized_env = exec::buildChildEnvironment(env);
+  std::vector<std::string> ambient_env_names;
+  for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+    const std::string_view entry(*e);
+    const size_t eq = entry.find('=');
+    if (eq != std::string_view::npos && eq > 0) ambient_env_names.emplace_back(entry.substr(0, eq));
+  }
   pid_t pid = ::fork();
   if (pid < 0) {
     ::close(in_p[0]); ::close(in_p[1]);
@@ -336,7 +307,8 @@ Result<void> NativePluginClient::spawnProcessLocked() {
     ::close(out_p[0]); ::close(out_p[1]);
     ::close(err_p[0]); ::close(err_p[1]);
     if (!spec_.bundle_dir.empty()) (void)::chdir(spec_.bundle_dir.c_str());
-    for (const auto& [k, v] : env) ::setenv(k.c_str(), v.c_str(), 1);
+    for (const auto& name : ambient_env_names) ::unsetenv(name.c_str());
+    for (const auto& [k, v] : sanitized_env) ::setenv(k.c_str(), v.c_str(), 1);
     const std::string bin_u8 = spec_.binary_path.string();
     std::vector<char*> argv;
     argv.push_back(const_cast<char*>(bin_u8.c_str()));

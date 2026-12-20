@@ -6,6 +6,7 @@
 #include "ui/theme/dsh_theme.h"
 #include "ui/views/chat/action_card_view.h"
 #include "ui/views/inspect/inspect_views.h"
+#include "ui/views/shell/crash_recovery_view.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -736,6 +737,91 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
 
   // 9) SSH 主机密钥首次信任 (TOFU) 安全弹窗（置于末尾，确保始终覆盖设置窗口、SSH 工作区弹窗及所有页面）
   renderSshTofuModal(ctrl);
+}
+
+// 原版 Desktop 致命故障恢复面板：错误摘要 + 详情 + 退出/重启/禁用第三方插件并重启/获取诊断报告。
+void renderCrashRecoveryPanel(const CrashRecoveryPanelModel& initial_model,
+                              CrashRecoveryActionHandler on_action) {
+  // 视图模型放在本视图的状态槽位：同一窗口内 state.set 只触发重组，不重建 el::App/窗口。
+  const el::State<CrashRecoveryPanelModel> panel_state =
+      el::ui::UseState<CrashRecoveryPanelModel>(initial_model);
+  const CrashRecoveryPanelModel& model = panel_state.get();
+  const DshPalette pal = dshPalette(el::Theme::current().dark());
+  const std::function<void(CrashRecoveryAction)> choose =
+      [on_action, panel_state](CrashRecoveryAction action) {
+        if (!on_action) return;
+        if (auto next = on_action(action); next.has_value()) panel_state.set(std::move(*next));
+      };
+
+  el::ui::DialogProps dp;
+  dp.title = model.title;
+  dp.width = 640.f;
+  dp.titleWeight = 600;
+  dp.showClose = false;
+  dp.closeOnClickModal = false;
+  dp.closeOnEsc = true;
+  dp.onClose = [choose]() { choose(CrashRecoveryAction::Exit); };  // 原版 cancelId=0：Esc/关窗等同退出
+
+  el::ui::Stack(el::Mod().fillMaxSize().background(pal.bg_canvas), [&]() {
+    el::ui::Dialog(
+        dp,
+        [&]() {
+          el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
+            el::ui::Row(el::Mod().fillMaxWidth().gapSize(10.f).alignItems(el::Align::Start), [&]() {
+              renderDshIcon(DshIcon::WarningTriangle, 20.f, pal.danger);
+              el::FontSpec mf = el::Tok::font(el::Tk::kFontBase);
+              mf.size = 14.5f;
+              mf.weight = 600;
+              el::ui::TextProps mp{model.message, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+              mp.fontSpec = &mf;
+              mp.selectable = true;
+              el::ui::Text(mp, el::Mod().growWeight(1.f));
+            });
+            // 原版 detail 已限制为 1200 个 UTF-16 单元、尾部最多 8 行；超长时 Dialog 正文区内部滚动。
+            el::ui::Column(el::Mod()
+                               .fillMaxWidth()
+                               .background(pal.bg_subtle)
+                               .border(pal.border_hairline, 1.f)
+                               .radius(10.f)
+                               .padding(12.f, 10.f),
+                           [&]() {
+                             el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
+                             df.size = 12.5f;
+                             el::ui::TextProps detail_props{model.detail, el::Tk::kFontBase,
+                                                            el::Tk::kColorTextSecondary};
+                             detail_props.fontSpec = &df;
+                             detail_props.selectable = true;
+                             el::ui::Text(detail_props, el::Mod().fillMaxWidth());
+                           });
+          });
+        },
+        true,
+        [&]() {
+          el::ui::ButtonProps exit_btn;
+          exit_btn.label = model.exit_label;
+          exit_btn.onClick = [choose]() { choose(CrashRecoveryAction::Exit); };
+          el::ui::Button(exit_btn);
+
+          el::ui::ButtonProps restart_btn;
+          restart_btn.label = model.restart_label;
+          restart_btn.type = el::ui::ButtonType::Primary;  // 原版 defaultId=1：默认按钮为“重启”
+          restart_btn.onClick = [choose]() { choose(CrashRecoveryAction::Restart); };
+          el::ui::Button(restart_btn);
+
+          if (model.show_disable_plugins) {
+            el::ui::ButtonProps disable_btn;
+            disable_btn.label = model.disable_plugins_label;
+            disable_btn.onClick = [choose]() { choose(CrashRecoveryAction::DisablePlugins); };
+            el::ui::Button(disable_btn);
+          }
+          if (model.show_get_report) {
+            el::ui::ButtonProps report_btn;
+            report_btn.label = model.get_report_label;
+            report_btn.onClick = [choose]() { choose(CrashRecoveryAction::GetReport); };
+            el::ui::Button(report_btn);
+          }
+        });
+  });
 }
 
 }  // namespace dsh::ui

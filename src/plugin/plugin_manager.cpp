@@ -74,8 +74,11 @@ PluginManager::PluginManager(PluginHostServices host)
   host_.connector_io_stop = connector_io_stop_.get_token();
   if (host_.bus) {
     // 上游 subagent/start|end 是宿主事件；插件通过 dsh.on('host_event', topic, payload) 订阅，不写会话日志。
+    // 弱引用捕获事件总线：订阅槽位由 EventBus 自身持有，强捕获 bus 会形成引用环导致总线与处理器永不释放
     subagent_lifecycle_sub_ = host_.bus->subscribe<agent::SubagentLifecycleNotice>(
-        [bus = host_.bus](const agent::SubagentLifecycleNotice& ev) {
+        [weak_bus = std::weak_ptr<EventBus>(host_.bus)](const agent::SubagentLifecycleNotice& ev) {
+          auto bus = weak_bus.lock();
+          if (!bus) return;
           nlohmann::json payload = {
               {"runId", ev.run_id}, {"provider", ev.provider}, {"parentSessionId", ev.parent_session_id},
               {"id", ev.id}, {"local", ev.local},
@@ -122,6 +125,8 @@ PluginManager::PluginManager(PluginHostServices host)
 
 PluginManager::~PluginManager() {
   alive_->store(false, std::memory_order_release);
+  // 必须先于 host_（及其事件总线）退订，避免总线析构持锁时销毁本订阅而重入死锁
+  subagent_lifecycle_sub_.reset();
   shutdownAll();
 }
 
@@ -311,6 +316,10 @@ Result<void> PluginManager::activateOneById(const std::string& id) {
   PluginFactory factory;
   nlohmann::json eff_cfg;
   std::string dep_err;
+  std::string preflight_code;
+  std::string preflight_err;
+  // 先读豁免文件再做锁内判定：避免在 mu_ 内做文件 I/O，也保证同一批判定使用同一份快照
+  const auto exemptions = readVersionExemptions(host_.dsh_home).exemptions;
   {
     std::scoped_lock lk(mu_);
     auto it = entries_.find(id);
@@ -335,14 +344,35 @@ Result<void> PluginManager::activateOneById(const std::string& id) {
       }
     }
     if (dep_err.empty()) {
-      entry.effective_config = resolveEffectiveConfig(entry.manifest, entry.user_config);
-      eff_cfg = entry.effective_config;
-      factory = entry.factory;
+      // 先做运行时类型与宿主版本 preflight：不通过则进入 Failed 并保留可读诊断
+      const std::string runtime_diag = unsupportedRuntimeDiagnostic(entry.manifest.runtime.type);
+      if (!runtime_diag.empty()) {
+        preflight_code = "UNSUPPORTED_RUNTIME";
+        preflight_err = runtime_diag;
+      } else {
+        entry.host_compat = evaluatePluginHostCompatibility(id, entry.manifest.version, entry.host_requirement, exemptions);
+        if (!entry.host_compat.compatible) {
+          preflight_code = "HOST_INCOMPATIBLE";
+          preflight_err = entry.host_compat.warning;
+        }
+      }
+      if (preflight_err.empty()) {
+        entry.effective_config = resolveEffectiveConfig(entry.manifest, entry.user_config);
+        eff_cfg = entry.effective_config;
+        factory = entry.factory;
+      } else {
+        entry.state = PluginState::Failed;
+        entry.last_error = preflight_err;
+      }
     }
   }
   if (!dep_err.empty()) {
     if (host_.bus) host_.bus->publish(PluginStateChangedEvent{id, PluginState::BlockedByDependency});
     return Error::make(ErrorDomain::Internal, "PLUGIN_DEPENDENCY_INACTIVE", dep_err);
+  }
+  if (!preflight_err.empty()) {
+    if (host_.bus) host_.bus->publish(PluginStateChangedEvent{id, PluginState::Failed});
+    return Error::make(ErrorDomain::Internal, preflight_code, preflight_err);
   }
 
   auto scope = std::make_unique<PluginScope>();
@@ -856,6 +886,9 @@ std::vector<PluginRuntimeInfo> PluginManager::listPlugins() const {
         e.bundle_dir,
         buildRuntimeComponents(e.manifest, e.scope.get(), e.user_config),
         e.installed,
+        e.host_compat,
+        e.last_good_version,
+        unsupportedRuntimeDiagnostic(e.manifest.runtime.type),
     });
   }
   return out;
@@ -876,6 +909,9 @@ std::optional<PluginRuntimeInfo> PluginManager::getPluginInfo(std::string_view i
       e.bundle_dir,
       buildRuntimeComponents(e.manifest, e.scope.get(), e.user_config),
       e.installed,
+      e.host_compat,
+      e.last_good_version,
+      unsupportedRuntimeDiagnostic(e.manifest.runtime.type),
   };
 }
 
@@ -889,6 +925,28 @@ bool PluginManager::isEnabledIntent(std::string_view id) const {
   std::scoped_lock lk(mu_);
   auto it = entries_.find(std::string(id));
   return it != entries_.end() && it->second.enabled_intent;
+}
+
+std::map<std::string, std::vector<std::string>> PluginManager::pluginVersionExemptions(
+    std::vector<std::string>* warnings) const {
+  VersionExemptionFile file = readVersionExemptions(host_.dsh_home);
+  if (warnings) *warnings = std::move(file.warnings);
+  return file.exemptions;
+}
+
+Result<void> PluginManager::setPluginVersionExemption(std::string_view package_version,
+                                                       std::string_view runtime_version, bool enabled,
+                                                       bool accept_risk) {
+  auto written = writeVersionExemption(host_.dsh_home, package_version, runtime_version, enabled, accept_risk);
+  if (!written) return written;
+  // 豁免变化后刷新当前宿主判定；不重载已运行插件（rc.4：重试安装或重启后生效）
+  const auto exemptions = readVersionExemptions(host_.dsh_home).exemptions;
+  std::scoped_lock lk(mu_);
+  for (auto& [id, entry] : entries_) {
+    if (entry.manifest.source != PluginSource::Bundle) continue;
+    entry.host_compat = evaluatePluginHostCompatibility(id, entry.manifest.version, entry.host_requirement, exemptions);
+  }
+  return Result<void>::success();
 }
 
 }  // namespace dsh::plugin

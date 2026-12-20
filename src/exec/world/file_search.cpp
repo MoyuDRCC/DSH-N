@@ -3,6 +3,7 @@
 #include "agent/tool_batch.h"
 #include "base/utf.h"
 #include "compat/paths.h"
+#include "exec/runtime/child_environment.h"
 #include "exec/runtime/shell_probe.h"
 #include "exec/world/gitignore_matcher.h"
 #include "libregexp.h"
@@ -446,14 +447,16 @@ DirectProcOutput runRipgrepWin32(const std::string& rg_exe_utf8,
 
   PROCESS_INFORMATION pi{};
   const std::wstring cwd_w = cwd.wstring();
+  // 统一 ChildEnvironment：rg.exe 只继承净化后的宿主变量。
+  std::vector<wchar_t> env_block = buildChildEnvironmentBlock({});
   const BOOL ok = CreateProcessW(
       nullptr,
       cmdline.data(),
       nullptr,
       nullptr,
       TRUE,
-      CREATE_NO_WINDOW,
-      nullptr,
+      CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+      env_block.data(),
       cwd_w.empty() ? nullptr : cwd_w.c_str(),
       &si,
       &pi);

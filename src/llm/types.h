@@ -165,6 +165,9 @@ struct TokenUsage {
   int64_t cache_read_tokens = 0;
   int64_t cache_write_tokens = 0;
   int64_t reasoning_tokens = 0;
+  // 一次调用的完整总量（聚合 prompt + output）；0 表示提供方未给出且无法据权威分量推出（对齐 rc.4 TokenUsage.totalTokens 可选语义）
+  // 追加在末尾以保持既有聚合初始化的字段顺序不变。
+  int64_t total_tokens = 0;
 };
 
 struct ModelSelection {

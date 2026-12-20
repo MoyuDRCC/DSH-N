@@ -541,7 +541,7 @@ Result<std::vector<agent::SearchMatch>> SshWorld::searchFiles(const agent::Searc
   preq.command = std::move(cmd);
   preq.cwd = run_cwd;
   preq.timeout_ms = 30'000;
-  auto pres = runTrustedRemoteCommand(preq, stop);
+  auto pres = runCommand(preq, stop);
   if (!pres) return pres.error();
 
   std::vector<agent::SearchMatch> matches;
@@ -588,10 +588,10 @@ bool SshWorld::probeRemoteBwrap(const std::shared_ptr<SshHostConnection>& conn,
                                 std::stop_token stop) const {
   const int st = bwrap_probe_state_.load(std::memory_order_acquire);
   if (st != 0) return st > 0;
-  // 按运行时完全一致的标志探活（含 --dev/--proc/--tmpfs/--die-with-parent），超时不永久写死失败
+  // 按运行时完全一致的标志探活（含 --dev/--unshare-pid/--proc/--die-with-parent/--tmpfs），超时不永久写死失败
   auto proc = conn->spawnExecProcess(
-      "command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp "
-      "--die-with-parent -- /bin/sh -c true 2>/dev/null",
+      "command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc "
+      "--die-with-parent --tmpfs /tmp -- /bin/sh -c true 2>/dev/null",
       "/");
   bool available = false;
   bool definitive = false;
@@ -609,18 +609,28 @@ bool SshWorld::probeRemoteBwrap(const std::shared_ptr<SshHostConnection>& conn,
   return available;
 }
 
-std::string SshWorld::wrapRemoteSandboxCommand(const std::shared_ptr<SshHostConnection>& conn,
-                                               std::string_view raw_cmd,
-                                               std::string_view canon_cwd,
-                                               std::stop_token stop) const {
-  if (sandboxMode() != agent::SandboxMode::WorkspaceWrite) return std::string(raw_cmd);
-  if (!probeRemoteBwrap(conn, stop)) return std::string(raw_cmd);
-  auto root_res = resolveCanonicalRemotePath(conn, remote_root_, false);
-  const std::string root_dir = root_res ? root_res.value() : remote_root_;
-  return "bwrap --ro-bind / / --bind " + shellQuotePosixSingle(root_dir) + " " +
-         shellQuotePosixSingle(root_dir) +
-         " --dev /dev --proc /proc --tmpfs /tmp --die-with-parent --chdir " +
-         shellQuotePosixSingle(canon_cwd) + " -- /bin/sh -lc " + shellQuotePosixSingle(raw_cmd);
+Result<std::string> SshWorld::wrapRemoteSandboxCommand(const std::shared_ptr<SshHostConnection>& conn,
+                                                       std::string_view raw_cmd,
+                                                       std::string_view canon_cwd,
+                                                       std::stop_token stop) const {
+  const agent::SandboxMode mode = sandboxMode();
+  if (mode == agent::SandboxMode::DangerFullAccess) return std::string(raw_cmd);
+  // 远端缺少可用 bwrap 时明确拒绝，绝不静默降级为裸命令（与原版 SandboxUnavailableError 同一 fail-closed 语义）。
+  if (!probeRemoteBwrap(conn, stop)) {
+    return Error::make(ErrorDomain::Sandbox, "SANDBOX_UNAVAILABLE",
+                       "sandbox mode \"" + std::string(agent::sandboxModeName(mode)) +
+                           "\" is requested but no sandbox backend is usable on SSH host '" + host_id_ +
+                           "'; refusing to run the command unconfined.");
+  }
+  // 与原版 rc.4 bwrapProfileArgs 一致：只读根 + 私有 /dev、/proc、PID 命名空间；仅 workspace-write 追加可写 /tmp 与工作区绑定。
+  std::string cmd = "bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent";
+  if (mode == agent::SandboxMode::WorkspaceWrite) {
+    auto root_res = resolveCanonicalRemotePath(conn, remote_root_, false);
+    const std::string root_dir = root_res ? root_res.value() : remote_root_;
+    cmd += " --tmpfs /tmp --bind " + shellQuotePosixSingle(root_dir) + " " + shellQuotePosixSingle(root_dir);
+  }
+  cmd += " --chdir " + shellQuotePosixSingle(canon_cwd) + " -- /bin/sh -lc " + shellQuotePosixSingle(raw_cmd);
+  return cmd;
 }
 
 Result<std::shared_ptr<agent::ManagedProcess>> SshWorld::spawnProcess(const agent::ProcessRequest& req,
@@ -628,14 +638,11 @@ Result<std::shared_ptr<agent::ManagedProcess>> SshWorld::spawnProcess(const agen
   auto conn_res = connect(stop);
   if (!conn_res) return conn_res.error();
   const auto& conn = conn_res.value();
-  if (sandboxMode() == agent::SandboxMode::ReadOnly) {
-    return Error::make(ErrorDomain::Sandbox, "SSH_HOST_READ_ONLY",
-                       "Remote command execution is blocked in read-only sandbox on SSH host '" + host_id_ + "'");
-  }
   auto cwd_res = resolveCanonicalRemotePath(conn, req.cwd.empty() ? remote_root_ : req.cwd, false);
   if (!cwd_res) return cwd_res.error();
-  const std::string eff_cmd = wrapRemoteSandboxCommand(conn, req.command, *cwd_res, {});
-  return conn->spawnExecProcess(eff_cmd, *cwd_res);
+  auto wrapped = wrapRemoteSandboxCommand(conn, req.command, *cwd_res, stop);
+  if (!wrapped) return wrapped.error();
+  return conn->spawnExecProcess(wrapped.value(), *cwd_res);
 }
 
 Result<agent::ProcessResult> SshWorld::runTrustedRemoteCommand(const agent::ProcessRequest& req,
@@ -675,30 +682,16 @@ Result<agent::ProcessResult> SshWorld::runCommand(const agent::ProcessRequest& r
                                                   std::stop_token stop) {
   auto conn_res = connect(stop);
   if (!conn_res) return conn_res.error();
-  if (sandboxMode() == agent::SandboxMode::ReadOnly) {
-    const bool has_shell_meta = std::any_of(req.command.begin(), req.command.end(), [](char c) {
-      return c == ';' || c == '|' || c == '&' || c == '`' || c == '$' || c == '\n' ||
-             c == '\r' || c == '>' || c == '<' || c == '(' || c == ')' || c == '\\' ||
-             c == '\'' || c == '"';
-    });
-    const bool is_safe_ro_probe =
-        !has_shell_meta &&
-        (req.command == "git remote get-url origin" ||
-         req.command == "glab mr view -F json" ||
-         req.command.starts_with("gh pr view --json "));
-    if (!is_safe_ro_probe) {
-      return Error::make(ErrorDomain::Sandbox, "SSH_HOST_READ_ONLY",
-                         "Remote command execution is blocked in read-only sandbox on SSH host '" + host_id_ + "'");
-    }
-  }
-  if (sandboxMode() == agent::SandboxMode::WorkspaceWrite) {
-    auto cwd_res = resolveCanonicalRemotePath(conn_res.value(), req.cwd.empty() ? remote_root_ : req.cwd, false);
-    if (!cwd_res) return cwd_res.error();
-    agent::ProcessRequest wrapped = req;
-    wrapped.command = wrapRemoteSandboxCommand(conn_res.value(), req.command, *cwd_res, stop);
-    return runTrustedRemoteCommand(wrapped, stop);
-  }
-  return runTrustedRemoteCommand(req, stop);
+  const agent::SandboxMode mode = sandboxMode();
+  if (mode == agent::SandboxMode::DangerFullAccess) return runTrustedRemoteCommand(req, stop);
+  // read-only 与 workspace-write 同样经远端沙箱包裹：不再有“三条只读白名单”或 raw 回退。
+  auto cwd_res = resolveCanonicalRemotePath(conn_res.value(), req.cwd.empty() ? remote_root_ : req.cwd, false);
+  if (!cwd_res) return cwd_res.error();
+  auto wrapped = wrapRemoteSandboxCommand(conn_res.value(), req.command, *cwd_res, stop);
+  if (!wrapped) return wrapped.error();
+  agent::ProcessRequest confined = req;
+  confined.command = wrapped.value();
+  return runTrustedRemoteCommand(confined, stop);
 }
 
 Result<std::string> SshWorld::gitDiff(std::string_view extra_args, std::stop_token stop) {
@@ -710,7 +703,8 @@ Result<std::string> SshWorld::gitDiff(std::string_view extra_args, std::stop_tok
                          "Shell metacharacters are forbidden in git_diff args");
     }
   }
-  std::string cmd = "git --no-pager diff --no-ext-diff";
+  // 只读 bwrap 下根文件系统不可写：禁用 optional locks，避免 git diff 刷新索引时尝试创建 .git/index.lock 失败。
+  std::string cmd = "GIT_OPTIONAL_LOCKS=0 git --no-pager diff --no-ext-diff";
   {
     std::istringstream iss{std::string(extra_args)};
     std::string tok;
@@ -731,7 +725,7 @@ Result<std::string> SshWorld::gitDiff(std::string_view extra_args, std::stop_tok
   req.command = std::move(cmd);
   req.cwd = remote_root_;
   req.timeout_ms = 15'000;
-  auto res = runTrustedRemoteCommand(req, stop);
+  auto res = runCommand(req, stop);
   if (!res) return res.error();
   return res->stdout_text;
 }
@@ -755,8 +749,27 @@ Result<std::unique_ptr<agent::IWorldPtySession>> SshWorld::openPtySession(
   const std::string raw_cwd = expandTilde(cwd);
   const std::string target_cwd =
       raw_cwd.empty() ? root_expanded : normalizeRemotePosixPath(raw_cwd, root_expanded);
+  const agent::SandboxMode mode = sandboxMode();
+  std::string exec_command;
+  if (mode != agent::SandboxMode::DangerFullAccess) {
+    // 远端交互 PTY 同样受统一沙箱策略约束：缺 bwrap 明确 SANDBOX_UNAVAILABLE，绝不裸开 shell。
+    if (!probeRemoteBwrap(conn, {})) {
+      return Error::make(ErrorDomain::Sandbox, "SANDBOX_UNAVAILABLE",
+                         "sandbox mode \"" + std::string(agent::sandboxModeName(mode)) +
+                             "\" is requested but no sandbox backend is usable on SSH host '" + host_id_ +
+                             "'; refusing to open an unconfined remote PTY.");
+    }
+    std::string cmd = "bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent";
+    if (mode == agent::SandboxMode::WorkspaceWrite) {
+      auto root_res = resolveCanonicalRemotePath(conn, remote_root_, false);
+      const std::string root_dir = root_res ? root_res.value() : remote_root_;
+      cmd += " --tmpfs /tmp --bind " + shellQuotePosixSingle(root_dir) + " " + shellQuotePosixSingle(root_dir);
+    }
+    cmd += " --chdir " + shellQuotePosixSingle(target_cwd) + " -- /bin/sh -i";
+    exec_command = std::move(cmd);
+  }
   return conn->openPtySession(
-      target_cwd, cols, rows, std::move(on_data), std::move(on_exit));
+      target_cwd, cols, rows, std::move(on_data), std::move(on_exit), exec_command);
 }
 
 }  // namespace dsh::exec::ssh

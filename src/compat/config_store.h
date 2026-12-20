@@ -82,15 +82,45 @@ struct ModelDefinition {
   std::vector<std::pair<std::string, std::string>> reasoning_efforts;
 };
 
+// 模型级覆盖（rc.4 llm-pi-ai providers.<id>.modelOverrides.<modelId>）：仅保存显式声明的字段
+struct ModelOverride {
+  std::string name;                              // 空表示未覆盖
+  int64_t context_window = 0;                    // <=0 表示未覆盖
+  int max_tokens = 0;                            // <=0 表示未覆盖
+  std::vector<std::string> input_modalities;     // 空表示未覆盖
+  bool disable_reasoning = false;                // rc.4 reasoningEfforts: false
+  bool reasoning_efforts_specified = false;      // rc.4 reasoningEfforts 以映射声明（可为空映射）
+  std::vector<std::pair<std::string, std::string>> reasoning_efforts;  // 等级 -> wire 拼写（空串表示 null）
+};
+
+// rc.4 thinkingBudgets：各思考等级的可选 token 预算
+struct ThinkingBudgets {
+  std::optional<int64_t> minimal;
+  std::optional<int64_t> low;
+  std::optional<int64_t> medium;
+  std::optional<int64_t> high;
+  bool empty() const noexcept { return !minimal && !low && !medium && !high; }
+};
+
 struct ModelRouteProfile {
   std::string provider_id;      // e.g. "k40", "google", "openai", "deepseek-official"
   std::string display_name;
   std::string protocol;         // "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai" | "deepseek-messages"
+  // 配置中是否显式写了 api:（loader 仅在显式声明时置 true）。协议缺省时 protocol 仍是兼容默认 "openai-completions"，
+  // 运行时据此区分：true 用显式 protocol 覆盖目录路由；false 时内置目录路由按各模型目录协议，写回器也据此决定是否输出 api:。
+  bool api_explicit = false;
   std::string base_url;
   std::string api_key_env;      // Credential ref name, e.g. "GEMINI_API_KEY"
   std::string thinking_format;  // 对齐原版 SUPPORTED_THINKING_FORMATS（如 "deepseek"|"openai"|"qwen"|"zai" 等）
   RetryPolicyConfig retry_policy;
   OpenAiCompatConfig compat;    // OpenAI 协议兼容选项（对齐 llm-pi-ai compat）
+  // rc.4 llm-pi-ai 高级路由字段（空 / nullopt 表示未配置，由 llm 消费方按原版默认语义处理）
+  std::vector<std::pair<std::string, std::string>> headers;  // 保序请求头
+  std::vector<std::pair<std::string, ModelOverride>> model_overrides;  // 保序模型级覆盖（key = 模型 id）
+  ThinkingBudgets thinking_budgets;
+  std::string cache_retention;  // ""(未设置) | "none" | "short" | "long"
+  std::string transport;        // ""(未设置) | "sse" | "websocket" | "websocket-cached" | "auto"
+  std::optional<int64_t> timeout_ms;
   int request_image_max_dimension = 0;  // 第三方路由请求图片单边像素上限（<=0 采用默认 2000px）
   bool is_catalog = false;      // 内置第三方目录提供商标识（区分自定义标签）
   bool models_overridden = false;
@@ -201,19 +231,81 @@ struct NativeUiConfig {
   std::unordered_map<std::string, PluginSavedState> plugins;
 };
 
-// 双层单一事实来源配置存储：
-// 1. 公共配置（模型提供商、DeepSeek 官方设置、MCP、通用/主题字体设置与共享插件）：唯一持久化于 $DSH_HOME/profiles/desktop/cordis.patch.yml
-//    （按白名单读取并屏蔽不支持功能，保存时仅原位回写脏段，保留未知段落与 !!js 表达式）
+// ---- 配置解析诊断与来源（rc.4 的 profile / home / --patch overlay 层叠） ----
+
+enum class ConfigLayerKind : uint8_t { Profile, Home, Overlay };
+
+struct ConfigLayerInfo {
+  ConfigLayerKind kind = ConfigLayerKind::Profile;
+  std::string label;  // "profile" | "home" | "overlay[i]"
+  std::filesystem::path path;
+};
+
+// 一个生效配置键的来源（key 形如 "ui-theme.fontSize"、"llm-pi-ai.providers.k40.headers.X-Trace"）
+struct ConfigSource {
+  std::string layer;            // 层标签，同 ConfigLayerInfo::label
+  ConfigLayerKind kind = ConfigLayerKind::Profile;
+  std::filesystem::path file;
+  int patch_index = -1;         // 该层内第几个顶层 patch（0 起）
+  int line = 0;                 // 该 patch 起始行（1 起）
+  std::string row_id;           // patch 目标行 id
+  std::string key;              // 生效键路径（写入 sources 时填充）
+};
+
+// 无法等价应用、被拒绝或未识别的配置项诊断
+struct ConfigDiagnostic {
+  std::string code;             // 稳定诊断码，见 kConfigDiag* 常量
+  std::string message;          // 人读说明
+  std::string layer;            // 来自哪一层
+  std::filesystem::path file;
+  int line = 0;
+  std::string path;             // 定位路径（行 id 或行 id + '.' + 配置键）
+  std::string detail;           // !!js 原文等附加信息
+};
+
+inline constexpr std::string_view kConfigDiagUnsupportedJs = "UNSUPPORTED_JS_CONFIG";
+inline constexpr std::string_view kConfigDiagUnsupportedSection = "UNSUPPORTED_CONFIG_SECTION";
+inline constexpr std::string_view kConfigDiagUnsupportedField = "UNSUPPORTED_CONFIG_FIELD";
+inline constexpr std::string_view kConfigDiagUnsupportedOption = "UNSUPPORTED_CONFIG_OPTION";
+inline constexpr std::string_view kConfigDiagPlatformSkipped = "CONFIG_ROW_PLATFORM_SKIPPED";
+inline constexpr std::string_view kConfigDiagInvalidValue = "CONFIG_VALUE_INVALID";
+inline constexpr std::string_view kConfigDiagPatchInvalid = "CONFIG_PATCH_INVALID";
+inline constexpr std::string_view kConfigDiagPatchNameMismatch = "CONFIG_PATCH_NAME_MISMATCH";
+
+struct ConfigResolution {
+  NativeUiConfig config;
+  std::vector<ConfigLayerInfo> layers;
+  std::vector<ConfigSource> sources;          // 逐键来源（后层覆盖后仅保留生效值来源）
+  std::vector<ConfigDiagnostic> diagnostics;  // 未静默丢弃的配置项
+
+  const ConfigSource* sourceOf(std::string_view key) const noexcept;
+  bool hasDiagnostic(std::string_view code) const noexcept;
+  bool hasDiagnostic(std::string_view code, std::string_view path) const noexcept;
+};
+
+// 单一事实来源配置存储：
+// 1. 公共配置（模型提供商、DeepSeek 官方设置、通用/主题字体设置与共享插件）按 rc.4 顺序解析：
+//    profiles/desktop/cordis.patch.yml -> $DSH_HOME/cordis.patch.yml -> 启动器 --patch overlay（argv 顺序）；
+//    逐键保留最后写入来源，无法等价应用的 !!js / 未知段 / 嵌套块进入 ConfigResolution::diagnostics。
+//    保存时仅原位回写 profiles/desktop/cordis.patch.yml 的脏段，保留未知段落与 !!js 表达式。
 // 2. DSH-N 特有配置（快捷键、窗口/侧栏布局、LSP 与原生独有插件）：唯一持久化于 $DSH_HOME/dsh-native/config.json
 class ConfigStore {
 public:
-  explicit ConfigStore(std::filesystem::path dsh_home);
+  explicit ConfigStore(std::filesystem::path dsh_home, std::vector<std::filesystem::path> overlay_paths = {});
+
+  // 启动器 --patch overlay 路径（argv 顺序，应用在 profile 与 home 层之上）；可在构造后设置
+  void setOverlayPaths(std::vector<std::filesystem::path> overlay_paths);
+  const std::vector<std::filesystem::path>& overlayPaths() const noexcept { return overlay_paths_; }
 
   const std::filesystem::path& nativeConfigPath() const noexcept { return native_config_path_; }
   const std::filesystem::path& homeCordisPatchPath() const noexcept { return home_cordis_patch_path_; }
   const std::filesystem::path& cordisPatchPath() const noexcept { return cordis_patch_path_; }
 
+  // 解析完整配置层次并返回生效配置、逐键来源与诊断；load() 成功后会缓存同一份分辨率
+  Result<ConfigResolution> resolve() const;
   Result<NativeUiConfig> load() const;
+  // 最近一次 load()/resolve()/reloadSharedIfModified() 的来源与诊断快照（供设置界面/诊断命令展示）
+  ConfigResolution lastResolution() const;
   Result<void> save(const NativeUiConfig& cfg) const;
   // 仅原位更新 dsh-native/config.json 中的更新渠道与解锁标志（线程安全、不触碰其他字段或 cordis.patch.yml）
   Result<void> saveNativeUpdateFields(std::string_view channel, bool unlocked) const;
@@ -252,6 +344,9 @@ private:
   mutable FileStamp last_home_patch_stamp_;
   mutable FileStamp last_desktop_patch_stamp_;
   mutable NativeUiConfig shared_baseline_;
+  std::vector<std::filesystem::path> overlay_paths_;
+  mutable std::mutex resolution_mu_;
+  mutable ConfigResolution last_resolution_;
 };
 
 }  // namespace dsh::compat

@@ -57,10 +57,11 @@ public:
 private:
   Result<std::shared_ptr<SshHostConnection>> connect(std::stop_token stop = {}) const;
   bool probeRemoteBwrap(const std::shared_ptr<SshHostConnection>& conn, std::stop_token stop) const;
-  std::string wrapRemoteSandboxCommand(const std::shared_ptr<SshHostConnection>& conn,
-                                       std::string_view raw_cmd,
-                                       std::string_view canon_cwd,
-                                       std::stop_token stop) const;
+  // 受限模式一律返回可执行的 bwrap 包裹命令；远端无可用 bwrap 时返回 SANDBOX_UNAVAILABLE，绝不回退裸跑。
+  Result<std::string> wrapRemoteSandboxCommand(const std::shared_ptr<SshHostConnection>& conn,
+                                               std::string_view raw_cmd,
+                                               std::string_view canon_cwd,
+                                               std::stop_token stop) const;
   Result<agent::ProcessResult> runTrustedRemoteCommand(const agent::ProcessRequest& req,
                                                        std::stop_token stop);
   Result<std::string> resolveCanonicalRemotePath(const std::shared_ptr<SshHostConnection>& conn,

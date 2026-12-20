@@ -104,16 +104,50 @@ void resetSharedFieldsToDefaults(NativeUiConfig& cfg) {
   }
 }
 
-void loadSharedCordisLayers(const std::filesystem::path& home_patch_path,
-                            const std::filesystem::path& desktop_patch_path,
-                            NativeUiConfig& cfg,
-                            std::unordered_set<std::string>* out_disabled_connectors) {
-  mergeCordisProfileFiles(desktop_patch_path, cfg);
+// rc.4 层序：profile -> home -> 启动器 --patch overlay（argv 顺序）。MCP 与官方连接器仍由各自解析器读取。
+std::vector<CordisPatchLayer> buildSharedLayers(const std::filesystem::path& home_patch_path,
+                                                const std::filesystem::path& desktop_patch_path,
+                                                const std::vector<std::filesystem::path>& overlay_paths) {
+  std::vector<CordisPatchLayer> layers;
+  layers.push_back({ConfigLayerKind::Profile, "profile", desktop_patch_path, false});
+  layers.push_back({ConfigLayerKind::Home, "home", home_patch_path, false});
+  for (size_t i = 0; i < overlay_paths.size(); ++i) {
+    layers.push_back({ConfigLayerKind::Overlay, "overlay[" + std::to_string(i) + "]", overlay_paths[i], true});
+  }
+  return layers;
+}
+
+void describeLayers(const std::vector<CordisPatchLayer>& layers, std::vector<ConfigLayerInfo>& out) {
+  out.clear();
+  out.reserve(layers.size());
+  for (const auto& layer : layers) {
+    ConfigLayerInfo info;
+    info.kind = layer.kind;
+    info.label = layer.label;
+    info.path = layer.path;
+    out.push_back(std::move(info));
+  }
+}
+
+Result<void> loadSharedCordisLayers(const std::filesystem::path& home_patch_path,
+                                    const std::filesystem::path& desktop_patch_path,
+                                    const std::vector<std::filesystem::path>& overlay_paths,
+                                    NativeUiConfig& cfg,
+                                    std::unordered_set<std::string>* out_disabled_connectors,
+                                    std::vector<ConfigSource>* out_sources = nullptr,
+                                    std::vector<ConfigDiagnostic>* out_diagnostics = nullptr,
+                                    std::vector<ConfigLayerInfo>* out_layers = nullptr) {
+  const auto layers = buildSharedLayers(home_patch_path, desktop_patch_path, overlay_paths);
+  if (out_layers != nullptr) describeLayers(layers, *out_layers);
+  auto merged = mergeCordisProfileLayers(layers, cfg, out_sources, out_diagnostics);
+  if (!merged) return merged.error();
+  // 官方连接器与 MCP 的层叠语义由各自模块拥有：保持既有 home -> profile 读取顺序不变（见交付说明残余项）
   parseOfficialConnectorConfigsFromPatch(home_patch_path, cfg, out_disabled_connectors);
   parseOfficialConnectorConfigsFromPatch(desktop_patch_path, cfg, out_disabled_connectors);
   if (auto snap = loadLayeredMcpPatch(home_patch_path, desktop_patch_path); snap.ok()) {
     cfg.mcp_servers = std::move(snap.value().rows);
   }
+  return Result<void>::success();
 }
 
 // 只读解析原版 $DSH_HOME/profiles/desktop/package.json（若存在）：
@@ -189,26 +223,67 @@ ConfigStore::FileStamp ConfigStore::readFileStamp(const std::filesystem::path& p
   return stamp;
 }
 
-ConfigStore::ConfigStore(std::filesystem::path dsh_home)
+ConfigStore::ConfigStore(std::filesystem::path dsh_home, std::vector<std::filesystem::path> overlay_paths)
     : dsh_home_(std::move(dsh_home)),
       native_config_path_(nativeDataDir(dsh_home_) / "config.json"),
       home_cordis_patch_path_(dsh_home_ / "cordis.patch.yml"),
       cordis_patch_path_(dsh_home_ / "profiles" / "desktop" / "cordis.patch.yml"),
-      desktop_package_json_path_(dsh_home_ / "profiles" / "desktop" / "package.json") {}
+      desktop_package_json_path_(dsh_home_ / "profiles" / "desktop" / "package.json"),
+      overlay_paths_(std::move(overlay_paths)) {}
+
+void ConfigStore::setOverlayPaths(std::vector<std::filesystem::path> overlay_paths) {
+  overlay_paths_ = std::move(overlay_paths);
+}
+
+const ConfigSource* ConfigResolution::sourceOf(std::string_view key) const noexcept {
+  for (const auto& s : sources) {
+    if (s.key == key) return &s;
+  }
+  return nullptr;
+}
+
+bool ConfigResolution::hasDiagnostic(std::string_view code) const noexcept {
+  for (const auto& d : diagnostics) {
+    if (d.code == code) return true;
+  }
+  return false;
+}
+
+bool ConfigResolution::hasDiagnostic(std::string_view code, std::string_view path) const noexcept {
+  for (const auto& d : diagnostics) {
+    if (d.code == code && d.path == path) return true;
+  }
+  return false;
+}
 
 void ConfigStore::mergeCordisProfileDefaults(NativeUiConfig& cfg) const {
-  loadSharedCordisLayers(home_cordis_patch_path_, cordis_patch_path_, cfg, nullptr);
+  (void)loadSharedCordisLayers(home_cordis_patch_path_, cordis_patch_path_, overlay_paths_, cfg, nullptr);
+}
+
+ConfigResolution ConfigStore::lastResolution() const {
+  std::scoped_lock lk(resolution_mu_);
+  return last_resolution_;
 }
 
 Result<NativeUiConfig> ConfigStore::load() const {
-  // 1. 公共配置唯一来源：双层 cordis.patch.yml（$DSH_HOME 继承层 + profiles/desktop 覆盖层）
-  NativeUiConfig cfg;
+  auto resolved = resolve();
+  if (!resolved) return resolved.error();
+  return std::move(resolved.value().config);
+}
+
+Result<ConfigResolution> ConfigStore::resolve() const {
+  ConfigResolution resolution;
+  NativeUiConfig& cfg = resolution.config;
+  // 1. 公共配置：profile -> home -> --patch overlays 逐键合并，保留逐键来源与诊断
   std::unordered_set<std::string> disabled_connectors;
   {
     std::scoped_lock lk(state_mu_);
     const FileStamp home_stamp = readFileStamp(home_cordis_patch_path_);
     const FileStamp desktop_stamp = readFileStamp(cordis_patch_path_);
-    loadSharedCordisLayers(home_cordis_patch_path_, cordis_patch_path_, cfg, &disabled_connectors);
+    auto layer_res = loadSharedCordisLayers(home_cordis_patch_path_, cordis_patch_path_, overlay_paths_, cfg,
+                                             &disabled_connectors, &resolution.sources, &resolution.diagnostics,
+                                             &resolution.layers);
+    if (!layer_res) return layer_res.error();
     shared_baseline_ = cfg;
     has_shared_baseline_ = true;
     last_home_patch_stamp_ = home_stamp;
@@ -431,7 +506,11 @@ Result<NativeUiConfig> ConfigStore::load() const {
 
   // 3. 只读感知原版 profiles/desktop/package.json（仅填充尚未落盘本地决策的 connectors 与 7 个官方连接器）
   inheritDesktopPackageJsonStateReadOnly(desktop_package_json_path_, disabled_connectors, cfg);
-  return cfg;
+  {
+    std::scoped_lock rlk(resolution_mu_);
+    last_resolution_ = resolution;
+  }
+  return resolution;
 }
 
 Result<McpPatchSnapshot> ConfigStore::loadMcpPatchSnapshot() const {
@@ -468,11 +547,22 @@ Result<McpPatchSnapshot> ConfigStore::mutateMcpPatch(
 
   // 同步刷新 shared_baseline_ 与双文件签名，确保自身写入不触发伪外部热重载
   resetSharedFieldsToDefaults(shared_baseline_);
-  loadSharedCordisLayers(home_cordis_patch_path_, cordis_patch_path_, shared_baseline_, nullptr);
+  std::vector<ConfigSource> srcs;
+  std::vector<ConfigDiagnostic> diags;
+  std::vector<ConfigLayerInfo> layers;
+  auto refreshed = loadSharedCordisLayers(home_cordis_patch_path_, cordis_patch_path_, overlay_paths_, shared_baseline_,
+                                          nullptr, &srcs, &diags, &layers);
   shared_baseline_.mcp_servers = next_snap.value().rows;
   has_shared_baseline_ = true;
   last_home_patch_stamp_ = readFileStamp(home_cordis_patch_path_);
   last_desktop_patch_stamp_ = readFileStamp(cordis_patch_path_);
+  if (refreshed) {
+    std::scoped_lock rlk(resolution_mu_);
+    last_resolution_.config = shared_baseline_;
+    last_resolution_.layers = std::move(layers);
+    last_resolution_.sources = std::move(srcs);
+    last_resolution_.diagnostics = std::move(diags);
+  }
   return next_snap;
 }
 
@@ -486,11 +576,23 @@ Result<bool> ConfigStore::reloadSharedIfModified(NativeUiConfig& cfg) const {
     return false;
   }
   resetSharedFieldsToDefaults(cfg);
-  loadSharedCordisLayers(home_cordis_patch_path_, cordis_patch_path_, cfg, nullptr);
+  std::vector<ConfigSource> srcs;
+  std::vector<ConfigDiagnostic> diags;
+  std::vector<ConfigLayerInfo> layers;
+  auto refreshed = loadSharedCordisLayers(home_cordis_patch_path_, cordis_patch_path_, overlay_paths_, cfg, nullptr,
+                                          &srcs, &diags, &layers);
+  if (!refreshed) return refreshed.error();
   shared_baseline_ = cfg;
   has_shared_baseline_ = true;
   last_home_patch_stamp_ = home_stamp;
   last_desktop_patch_stamp_ = desktop_stamp;
+  {
+    std::scoped_lock rlk(resolution_mu_);
+    last_resolution_.config = cfg;
+    last_resolution_.layers = std::move(layers);
+    last_resolution_.sources = std::move(srcs);
+    last_resolution_.diagnostics = std::move(diags);
+  }
   return true;
 }
 

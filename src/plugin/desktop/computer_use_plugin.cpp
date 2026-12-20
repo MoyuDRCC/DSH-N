@@ -510,21 +510,18 @@ public:
       }
     }
 
-    // 仍有按住键时附带跨轮提醒
-    if (!tr.is_error && !resp.held_labels.empty()) {
-      std::string list;
-      for (size_t i = 0; i < resp.held_labels.size(); ++i) {
-        if (i > 0) list += ", ";
-        list += resp.held_labels[i];
+    // 仍有按住输入时附带跨轮提醒：经 native getHeldInputs 读取结构化条目，并由原版 held-inputs.ts 的句式渲染。
+    if (!tr.is_error) {
+      const std::string notice = renderCuaHeldInputsNotice(hub_->heldInputs(ctx.session_id), false);
+      if (!notice.empty()) {
+        llm::Message rem;
+        rem.role = llm::Message::Role::User;
+        llm::ContentBlock blk;
+        blk.type = llm::ContentBlock::Type::Text;
+        blk.text = notice;
+        rem.content.push_back(std::move(blk));
+        tr.deferred_messages.push_back(std::move(rem));
       }
-      llm::Message rem;
-      rem.role = llm::Message::Role::User;
-      llm::ContentBlock blk;
-      blk.type = llm::ContentBlock::Type::Text;
-      blk.text = "<system-reminder>Computer Use currently holds these inputs down: [" + list +
-                 "]. Release them with send_key_event/toggle_mouse(direction=\"up\") or release_held_inputs when finished.</system-reminder>";
-      rem.content.push_back(std::move(blk));
-      tr.deferred_messages.push_back(std::move(rem));
     }
     return tr;
   }
@@ -765,6 +762,9 @@ public:
     auto hub = hub_;
     auto phost = program_host_;
     ctx.provideService<CuaAccessService>(hub);
+    // 宿主 native 控制通道（原版 CuaAccess / held-inputs 直连 NativeClient 的进程内对等面）：
+    // 仅暴露 NativeOnlyOperations 六方法，不注册为工具，模型 cua 请求不会路由到该服务。
+    ctx.provideService<CuaNativeControl>(hub);
     ctx.defer([this, hub]() {
       hub->shutdown();
       hub_.reset();

@@ -1,9 +1,12 @@
 #include "exec/runtime/sandbox_runner.h"
 
 #include "exec/runtime/job_manager.h"
+#include "exec/runtime/child_environment.h"
 #include "exec/runtime/shell_probe.h"
 
 #include <cerrno>
+#include <cstdlib>
+#include <string_view>
 #include <chrono>
 #include <cstring>
 #include <fcntl.h>
@@ -25,24 +28,6 @@ namespace dsh::exec {
 
 namespace {
 
-bool hasExecutableInPath(const char* name) {
-  const char* path_env = std::getenv("PATH");
-  if (!path_env) return false;
-  std::string_view sv(path_env);
-  size_t pos = 0;
-  while (pos < sv.size()) {
-    size_t next = sv.find(':', pos);
-    if (next == std::string_view::npos) next = sv.size();
-    std::string candidate(sv.substr(pos, next - pos));
-    if (!candidate.empty()) {
-      candidate.push_back('/');
-      candidate.append(name);
-      if (::access(candidate.c_str(), X_OK) == 0) return true;
-    }
-    pos = next + 1;
-  }
-  return false;
-}
 
 inline constexpr size_t kPipeBufferBytes = 65536;
 inline constexpr int kMaxSyncReadsPerTurn = 8;
@@ -305,13 +290,14 @@ Result<std::shared_ptr<ManagedProcess>> spawnSandboxedManagedProcess(
   if (stop.stop_requested()) {
     return Error::make(ErrorDomain::Cancelled, "ABORTED", "Command cancelled before launch");
   }
-  const std::string cwd = req.cwd.empty() ? std::string(workspace_root) : req.cwd;
-  const bool use_bwrap = (mode != agent::SandboxMode::DangerFullAccess);
-  if (use_bwrap && !hasExecutableInPath("bwrap")) {
-    return Error::make(ErrorDomain::Sandbox, "SANDBOX_BWRAP_MISSING",
-                       "Fail-closed: bubblewrap (bwrap) is required for Linux sandboxed execution. "
-                       "Install 'bubblewrap' or explicitly switch permission mode to danger-full-access.");
+  // Linux/macOS 本地沙箱 provider 仅占位，不实现 bwrap/Landlock/Seatbelt；受限模式必须明确失败关闭，绝不裸跑。
+  if (mode != agent::SandboxMode::DangerFullAccess) {
+    return Error::make(ErrorDomain::Sandbox, "SANDBOX_UNAVAILABLE",
+                       "sandbox mode \"" + std::string(agent::sandboxModeName(mode)) +
+                           "\" is requested but no local sandbox provider is implemented on this platform; "
+                           "refusing to run the command unconfined.");
   }
+  const std::string cwd = req.cwd.empty() ? std::string(workspace_root) : req.cwd;
 
   int out_pipe[2]{-1, -1};
   int err_pipe[2]{-1, -1};
@@ -323,6 +309,14 @@ Result<std::shared_ptr<ManagedProcess>> spawnSandboxedManagedProcess(
 
   const auto& shell_info = detectHostShellRuntime();
   const std::string shell_bin = shell_info.executable_path.empty() ? "/bin/sh" : shell_info.executable_path;
+  // 统一子进程环境：宿主敏感变量默认不继承。fork 前拍好宿主变量名，子进程只做 unsetenv/setenv。
+  const ChildEnvEntries child_env = buildChildEnvironment({});
+  std::vector<std::string> ambient_names;
+  for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+    const std::string_view entry(*e);
+    const size_t eq = entry.find('=');
+    if (eq != std::string_view::npos && eq > 0) ambient_names.emplace_back(entry.substr(0, eq));
+  }
 
   const pid_t pid = ::fork();
   if (pid < 0) {
@@ -334,7 +328,6 @@ Result<std::shared_ptr<ManagedProcess>> spawnSandboxedManagedProcess(
   if (pid == 0) {
     ::setsid();
     ::prctl(PR_SET_PDEATHSIG, SIGKILL);
-    ::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
     const int dev_null = ::open("/dev/null", O_RDONLY);
     if (dev_null >= 0) {
       ::dup2(dev_null, STDIN_FILENO);
@@ -348,54 +341,11 @@ Result<std::shared_ptr<ManagedProcess>> spawnSandboxedManagedProcess(
     if (::chdir(cwd.c_str()) != 0) {
       _exit(126);
     }
-
-    if (use_bwrap) {
-      std::vector<std::string> argv_s = {
-          "bwrap",
-          "--die-with-parent",
-          "--ro-bind", "/", "/",
-          "--dev", "/dev",
-          "--proc", "/proc",
-          "--tmpfs", "/tmp",
-      };
-      if (mode == agent::SandboxMode::WorkspaceWrite && !workspace_root.empty()) {
-        argv_s.emplace_back("--bind");
-        argv_s.emplace_back(workspace_root);
-        argv_s.emplace_back(workspace_root);
-        for (const auto& extra_w : req.extra_writable_dirs) {
-          if (extra_w.empty()) continue;
-          argv_s.emplace_back("--bind");
-          argv_s.emplace_back(extra_w);
-          argv_s.emplace_back(extra_w);
-        }
-        // 强制只读子路径（如 linked worktree 的 .git/hooks）覆写回只读，防钩子逃逸
-        for (const auto& extra_ro : req.extra_readonly_subpaths) {
-          if (extra_ro.empty()) continue;
-          argv_s.emplace_back("--ro-bind");
-          argv_s.emplace_back(extra_ro);
-          argv_s.emplace_back(extra_ro);
-        }
-      }
-      if (!req.allow_network) {
-        argv_s.emplace_back("--unshare-net");
-      }
-      argv_s.emplace_back("--chdir");
-      argv_s.emplace_back(cwd);
-      argv_s.emplace_back("--");
-      argv_s.push_back(shell_bin);
-      argv_s.emplace_back("-c");
-      argv_s.push_back(req.command);
-
-      std::vector<char*> argv_c;
-      for (auto& s : argv_s) argv_c.push_back(s.data());
-      argv_c.push_back(nullptr);
-      ::execvp("bwrap", argv_c.data());
-      _exit(127);
-    } else {
-      const char* argv_c[] = {shell_bin.c_str(), "-c", req.command.c_str(), nullptr};
-      ::execv(shell_bin.c_str(), const_cast<char* const*>(argv_c));
-      _exit(127);
-    }
+    for (const auto& name : ambient_names) ::unsetenv(name.c_str());
+    for (const auto& [name, value] : child_env) ::setenv(name.c_str(), value.c_str(), 1);
+    const char* argv_c[] = {shell_bin.c_str(), "-c", req.command.c_str(), nullptr};
+    ::execv(shell_bin.c_str(), const_cast<char* const*>(argv_c));
+    _exit(127);
   }
 
   ::close(out_pipe[1]);

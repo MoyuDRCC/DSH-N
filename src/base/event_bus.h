@@ -55,10 +55,17 @@ class EventBus {
 public:
   EventBus() : alive_(std::make_shared<bool>(true)) {}
   ~EventBus() {
-    std::scoped_lock lk(mu_);
-    *alive_ = false;
-    broadcast_slots_.clear();
-    waterfall_slots_.clear();
+    // 先在锁内摘除槽位并使 alive_ 过期，再在锁外析构槽位捕获对象：
+    // 处理器析构可能触发其持有的 Subscription 退订，持锁析构会重入本锁（EDEADLK）
+    std::unordered_map<std::type_index, std::vector<BroadcastEntry>> old_broadcast;
+    std::unordered_map<std::type_index, std::vector<WaterfallEntry>> old_waterfall;
+    {
+      std::scoped_lock lk(mu_);
+      if (alive_) *alive_ = false;
+      old_broadcast.swap(broadcast_slots_);
+      old_waterfall.swap(waterfall_slots_);
+      alive_.reset();
+    }
   }
 
   EventBus(const EventBus&) = delete;
@@ -77,13 +84,19 @@ public:
     std::weak_ptr<bool> weak_alive = alive_;
     return Subscription([this, weak_alive, key, id]() {
       if (weak_alive.expired()) return;
-      std::scoped_lock lk(mu_);
-      auto it = broadcast_slots_.find(key);
-      if (it == broadcast_slots_.end()) return;
-      auto& vec = it->second;
-      vec.erase(std::remove_if(vec.begin(), vec.end(),
-                               [id](const BroadcastEntry& e) { return e.id == id; }),
-                vec.end());
+      std::vector<BroadcastEntry> removed;
+      {
+        std::scoped_lock lk(mu_);
+        auto it = broadcast_slots_.find(key);
+        if (it == broadcast_slots_.end()) return;
+        auto& vec = it->second;
+        auto tail = std::remove_if(vec.begin(), vec.end(),
+                                   [id](const BroadcastEntry& e) { return e.id == id; });
+        removed.reserve(static_cast<size_t>(vec.end() - tail));
+        for (auto m = tail; m != vec.end(); ++m) removed.push_back(std::move(*m));
+        vec.erase(tail, vec.end());
+      }
+      // removed 在锁外析构：捕获对象析构若重入退订/订阅不会与 mu_ 死锁
     });
   }
 
@@ -120,13 +133,18 @@ public:
     std::weak_ptr<bool> weak_alive = alive_;
     return Subscription([this, weak_alive, key, id]() {
       if (weak_alive.expired()) return;
-      std::scoped_lock lk(mu_);
-      auto it = waterfall_slots_.find(key);
-      if (it == waterfall_slots_.end()) return;
-      auto& vec = it->second;
-      vec.erase(std::remove_if(vec.begin(), vec.end(),
-                               [id](const WaterfallEntry& e) { return e.id == id; }),
-                vec.end());
+      std::vector<WaterfallEntry> removed;
+      {
+        std::scoped_lock lk(mu_);
+        auto it = waterfall_slots_.find(key);
+        if (it == waterfall_slots_.end()) return;
+        auto& vec = it->second;
+        auto tail = std::remove_if(vec.begin(), vec.end(),
+                                   [id](const WaterfallEntry& e) { return e.id == id; });
+        removed.reserve(static_cast<size_t>(vec.end() - tail));
+        for (auto m = tail; m != vec.end(); ++m) removed.push_back(std::move(*m));
+        vec.erase(tail, vec.end());
+      }
     });
   }
 

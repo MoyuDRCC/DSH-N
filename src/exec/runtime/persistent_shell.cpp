@@ -4,6 +4,7 @@
 
 #include "base/crypto.h"
 #include "base/utf.h"
+#include "exec/runtime/child_environment.h"
 #include "exec/runtime/shell_probe.h"
 
 #include <algorithm>
@@ -17,10 +18,13 @@
 #  include <windows.h>
 #else
 #  include <csignal>
+#  include <cstdlib>
 #  include <fcntl.h>
 #  include <pty.h>
 #  include <sys/wait.h>
 #  include <unistd.h>
+#  include <vector>
+extern char** environ;
 #endif
 
 namespace dsh::exec {
@@ -139,6 +143,7 @@ struct PersistentShellManager::ImplSession {
   std::condition_variable cv;
 
   std::string cwd;
+  std::string workspace_root;
   std::string last_command;
   std::string clean_buffer;
   uint64_t base_offset = 0;
@@ -152,6 +157,7 @@ struct PersistentShellManager::ImplSession {
 
 #if defined(_WIN32)
   HPCON hpcon = nullptr;
+  std::filesystem::path sandbox_temp_dir;  // workspace-write 会话私有临时目录（会话结束回收 ACL 并删除）
   HANDLE pipe_in_write = INVALID_HANDLE_VALUE;
   HANDLE pipe_out_read = INVALID_HANDLE_VALUE;
   HANDLE h_process = INVALID_HANDLE_VALUE;
@@ -267,6 +273,10 @@ struct PersistentShellManager::ImplSession {
       ::CloseHandle(h_job);
       h_job = nullptr;
     }
+    if (!sandbox_temp_dir.empty()) {
+      cleanupWinSandboxTempDir(sandbox_temp_dir);
+      sandbox_temp_dir.clear();
+    }
 #else
     if (master_fd >= 0) {
       ::close(master_fd);
@@ -305,16 +315,17 @@ PersistentShellManager::~PersistentShellManager() {
 
 Result<std::string> PersistentShellManager::openSession(std::string_view owner_session_id,
                                                         std::string_view initial_cwd,
-                                                        agent::SandboxMode sandbox_mode) {
-#if defined(_WIN32)
-  // Windows 受限沙箱模式禁用无令牌隔离的 ConPTY，回退至受限令牌子进程
-  if (sandbox_mode == agent::SandboxMode::ReadOnly ||
-      sandbox_mode == agent::SandboxMode::WorkspaceWrite) {
-    return Error::make(ErrorDomain::Sandbox, "SANDBOX_FALLBACK",
-                       "ConPTY persistent shell is disabled under restricted sandbox modes; fall back to sandboxed process.");
+                                                        agent::SandboxMode sandbox_mode,
+                                                        std::string_view workspace_root,
+                                                        const std::vector<std::string>& extra_writable_dirs,
+                                                        const std::vector<std::string>& extra_readonly_subpaths) {
+#if !defined(_WIN32)
+  // Linux/macOS 本地沙箱 provider 仅占位：受限模式没有本平台可用的 PTY 约束实现，明确拒绝、绝不裸跑。
+  if (sandbox_mode != agent::SandboxMode::DangerFullAccess) {
+    return Error::make(ErrorDomain::Sandbox, "SANDBOX_UNAVAILABLE",
+                       "local persistent PTY confinement is not implemented on this platform; refusing to run unconfined under sandbox mode \"" +
+                           std::string(agent::sandboxModeName(sandbox_mode)) + "\"");
   }
-#else
-  (void)sandbox_mode;
 #endif
 
   std::error_code ec;
@@ -325,14 +336,45 @@ Result<std::string> PersistentShellManager::openSession(std::string_view owner_s
     start_dir = std::filesystem::current_path(ec);
   }
 
+  // workspace-write 的唯一可写根：显式传入的会话工作区根；缺省时退化为启动目录（较窄但绝不放大权限）。
+  std::filesystem::path workspace_base = start_dir;
+  if (!workspace_root.empty()) {
+    workspace_base = std::filesystem::path(utf::utf8ToWide(workspace_root));
+    const auto canon_ws = std::filesystem::weakly_canonical(workspace_base, ec);
+    if (!ec && !canon_ws.empty()) workspace_base = canon_ws;
+  }
+
   auto sess = std::make_shared<ImplSession>();
   sess->owner_session_id = std::string(owner_session_id);
   sess->cwd = utf::wideToUtf8(start_dir.wstring());
+  sess->workspace_root = utf::wideToUtf8(workspace_base.wstring());
   const auto& host_sh = detectHostShellRuntime();
   sess->shell_kind = host_sh.kind;
   sess->sandbox_mode = sandbox_mode;
 
 #if defined(_WIN32)
+  // 受限模式：与普通沙箱进程共用限制令牌/ACL；read-only 无写授权，workspace-write 仅授权工作区与会话私有临时目录。
+  HANDLE restricted_token = nullptr;
+  struct TokenCloser {
+    HANDLE h = nullptr;
+    ~TokenCloser() {
+      if (h != nullptr) ::CloseHandle(h);
+    }
+  } token_closer;
+  if (sandbox_mode != agent::SandboxMode::DangerFullAccess) {
+    if (sandbox_mode == agent::SandboxMode::WorkspaceWrite) {
+      wchar_t sys_tmp[MAX_PATH]{};
+      ::GetTempPathW(MAX_PATH, sys_tmp);
+      sess->sandbox_temp_dir = std::filesystem::path(sys_tmp) / L"dsh-sandbox-temp" /
+                               utf::utf8ToWide("pty-" + crypto::randomUuidV4());
+    }
+    auto token = prepareWinRestrictedProcessToken(sandbox_mode, workspace_base, sess->sandbox_temp_dir,
+                                                  extra_writable_dirs, extra_readonly_subpaths);
+    if (!token) return token.error();
+    restricted_token = static_cast<HANDLE>(token.value());
+    token_closer.h = restricted_token;
+  }
+
   HANDLE pty_in_read = INVALID_HANDLE_VALUE;
   HANDLE pty_out_write = INVALID_HANDLE_VALUE;
   if (!::CreatePipe(&pty_in_read, &sess->pipe_in_write, nullptr, 0) ||
@@ -368,9 +410,39 @@ Result<std::string> PersistentShellManager::openSession(std::string_view owner_s
                                 L" -NoLogo -NoProfile -ExecutionPolicy Bypass -NoExit -Command "
                                 L"\"Remove-Module PSReadLine -ErrorAction SilentlyContinue; function prompt { ' ' }\"");
 
+  // 统一子进程环境：只继承净化后的宿主变量，并显式声明持久 Shell 的 DSH_* 身份与终端变量。
+  ChildEnvEntries explicit_env{
+      {"DSH_SHELL", "1"},
+      {"DSH_SESSION_ID", std::string(owner_session_id)},
+      {"NO_COLOR", "1"},
+      {"PAGER", "cat"},
+      {"GIT_PAGER", "cat"},
+  };
+  if (sandbox_mode == agent::SandboxMode::WorkspaceWrite && !sess->sandbox_temp_dir.empty()) {
+    const std::string temp_utf8 = utf::wideToUtf8(sess->sandbox_temp_dir.wstring());
+    explicit_env.emplace_back("TEMP", temp_utf8);
+    explicit_env.emplace_back("TMP", temp_utf8);
+  }
+  std::vector<wchar_t> env_block = buildChildEnvironmentBlock(explicit_env);
+
+  std::wstring desktop_name = L"WinSta0\\Default";
+  {
+    wchar_t winsta[128]{};
+    wchar_t desk[128]{};
+    DWORD needed_bytes = 0;
+    const bool has_ws = ::GetProcessWindowStation() != nullptr &&
+                        ::GetUserObjectInformationW(::GetProcessWindowStation(), UOI_NAME, winsta, sizeof(winsta), &needed_bytes);
+    const bool has_dk = ::GetThreadDesktop(::GetCurrentThreadId()) != nullptr &&
+                        ::GetUserObjectInformationW(::GetThreadDesktop(::GetCurrentThreadId()), UOI_NAME, desk, sizeof(desk), &needed_bytes);
+    if (has_ws && winsta[0] != L'\0' && std::wstring_view(winsta) != L"WinSta0" && has_dk && desk[0] != L'\0') {
+      desktop_name = std::wstring(winsta) + L"\\" + desk;
+    }
+  }
+
   STARTUPINFOEXW si{};
   si.StartupInfo.cb = sizeof(STARTUPINFOEXW);
   si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  si.StartupInfo.lpDesktop = desktop_name.data();
   si.StartupInfo.hStdInput = nullptr;
   si.StartupInfo.hStdOutput = nullptr;
   si.StartupInfo.hStdError = nullptr;
@@ -385,15 +457,26 @@ Result<std::string> PersistentShellManager::openSession(std::string_view owner_s
     ::SetInformationJobObject(h_job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
   }
 
-  const BOOL spawned = ::CreateProcessW(
-      nullptr, cmdline.data(), nullptr, nullptr, FALSE,
-      EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, nullptr, cwd_w.c_str(), &si.StartupInfo, &pi);
+  BOOL spawned = FALSE;
+  DWORD spawn_err = 0;
+  if (restricted_token == nullptr) {
+    spawned = ::CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE,
+                               EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                               env_block.data(), cwd_w.c_str(), &si.StartupInfo, &pi);
+    spawn_err = ::GetLastError();
+  } else {
+    // 受限令牌 + 同一受限 Token/ACL 边界启动 ConPTY 子进程（伪控制台由父进程注入，低完整性进程无需自建 conhost）。
+    spawned = ::CreateProcessAsUserW(restricted_token, nullptr, cmdline.data(), nullptr, nullptr, FALSE,
+                                     EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                                     env_block.data(), cwd_w.c_str(), &si.StartupInfo, &pi);
+    spawn_err = ::GetLastError();
+  }
   ::DeleteProcThreadAttributeList(attr_list);
 
   if (!spawned) {
     if (h_job != nullptr) ::CloseHandle(h_job);
     return Error::make(ErrorDomain::Io, "CONPTY_SPAWN_FAILED",
-                       "CreateProcessW for ConPTY shell failed: win32=" + std::to_string(::GetLastError()));
+                       "CreateProcess for ConPTY shell failed: win32=" + std::to_string(spawn_err));
   }
 
   if (h_job != nullptr) {
@@ -432,6 +515,18 @@ Result<std::string> PersistentShellManager::openSession(std::string_view owner_s
     }
   });
 #else
+  // 子进程不继承宿主敏感变量：fork 前先拍下宿主变量名与净化后的环境集合，避免多线程 fork 后子进程内再分配。
+  std::vector<std::string> ambient_names;
+  for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+    const std::string_view entry(*e);
+    const size_t eq = entry.find('=');
+    if (eq != std::string_view::npos && eq > 0) ambient_names.emplace_back(entry.substr(0, eq));
+  }
+  const ChildEnvEntries sanitized_env = buildChildEnvironment({{"DSH_SHELL", "1"},
+                                                                {"DSH_SESSION_ID", std::string(owner_session_id)},
+                                                                {"NO_COLOR", "1"},
+                                                                {"PAGER", "cat"},
+                                                                {"GIT_PAGER", "cat"}});
   int master = -1;
   pid_t pid = ::forkpty(&master, nullptr, nullptr, nullptr);
   if (pid < 0) {
@@ -439,6 +534,8 @@ Result<std::string> PersistentShellManager::openSession(std::string_view owner_s
   }
   if (pid == 0) {
     (void)::chdir(sess->cwd.c_str());
+    for (const auto& name : ambient_names) ::unsetenv(name.c_str());
+    for (const auto& [name, value] : sanitized_env) ::setenv(name.c_str(), value.c_str(), 1);
     ::setenv("PS1", "", 1);
     ::setenv("TERM", "xterm-256color", 1);
     ::execlp("bash", "bash", "--noprofile", "--norc", "+o", "history", nullptr);
@@ -475,8 +572,19 @@ Result<std::string> PersistentShellManager::openSession(std::string_view owner_s
 }
 
 Result<std::string> PersistentShellManager::ensureDefaultForSession(std::string_view owner_session_id,
+                                                                    std::string_view initial_cwd,
+                                                                    agent::SandboxMode sandbox_mode,
                                                                     std::string_view workspace_root,
-                                                                    agent::SandboxMode sandbox_mode) {
+                                                                    const std::vector<std::string>& extra_writable_dirs,
+                                                                    const std::vector<std::string>& extra_readonly_subpaths) {
+  // 工作区根规范化后参与复用判定：切换工作区/树时不能沿用旧 ACL 授权的持久 Shell。
+  std::string normalized_ws;
+  if (!workspace_root.empty()) {
+    std::error_code ec;
+    const std::filesystem::path raw(utf::utf8ToWide(workspace_root));
+    const auto canon = std::filesystem::weakly_canonical(raw, ec);
+    normalized_ws = utf::wideToUtf8((ec || canon.empty() ? raw : canon).wstring());
+  }
   std::shared_ptr<ImplSession> stale_to_close;
   {
     std::scoped_lock lk(mu_);
@@ -485,7 +593,8 @@ Result<std::string> PersistentShellManager::ensureDefaultForSession(std::string_
       auto sit = sessions_.find(it->second);
       if (sit != sessions_.end() && sit->second->alive.load(std::memory_order_acquire)) {
         // 沙箱模式变更（尤其是降权至 read-only / workspace-write）时严禁复用高权限旧 ConPTY，立即销毁重建或回退受限沙箱
-        if (sit->second->sandbox_mode == sandbox_mode) {
+        if (sit->second->sandbox_mode == sandbox_mode &&
+            (normalized_ws.empty() || sit->second->workspace_root == normalized_ws)) {
           return it->second;
         }
         stale_to_close = std::move(sit->second);
@@ -495,7 +604,8 @@ Result<std::string> PersistentShellManager::ensureDefaultForSession(std::string_
     }
   }
   if (stale_to_close) stale_to_close->closeNow();
-  auto opened = openSession(owner_session_id, workspace_root, sandbox_mode);
+  auto opened = openSession(owner_session_id, initial_cwd, sandbox_mode, workspace_root,
+                            extra_writable_dirs, extra_readonly_subpaths);
   if (!opened) return opened.error();
   std::shared_ptr<ImplSession> duplicate_to_close;
   std::string winner_id = opened.value();
@@ -585,12 +695,14 @@ Result<PersistentShellExecResult> PersistentShellManager::execCommand(std::strin
               "\r\necho.__DSH_DONE_%__dsh_t%__:%ERRORLEVEL%:%CD%\r\n";
   } else if (sess->shell_kind == ShellKind::Pwsh7 || sess->shell_kind == ShellKind::PowerShell5) {
     const std::string body = quoteForPwshDoubleString(command);
-    payload = "[Console]::Out.WriteLine('__DSH_BEGIN_' + '" + short_id +
+    // 只读受限模式下 pwsh 处于 ConstrainedLanguage：不能调用 [Console] 等非核心类型的方法；
+    // 哨兵改用 Write-Output（两种语言模式均可用），其余只用变量赋值、字符串拼接与 Get-Location。
+    payload = "Write-Output ('__DSH_BEGIN_' + '" + short_id +
               "__'); $global:LASTEXITCODE = $null; $__s = 1; try { Invoke-Expression \"" + body +
-              "\"; $__ok = $? } catch { [Console]::Out.WriteLine($_); $__ok = $false }; "
+              "\"; $__ok = $? } catch { Write-Output $_; $__ok = $false }; "
               "if ($null -ne $global:LASTEXITCODE) { $__s = [int]$global:LASTEXITCODE } "
               "else { $__s = if ($__ok) { 0 } else { 1 } }; "
-              "[Console]::Out.WriteLine(\"`n__DSH_DONE_\" + '" + short_id + "__:' + $__s + ':' + (Get-Location).Path)\r\n";
+              "Write-Output (\"`n__DSH_DONE_\" + '" + short_id + "__:' + $__s + ':' + (Get-Location).Path)\r\n";
   } else {
     payload = "printf '__DSH_BEGIN_%s__\\n' '" + short_id + "'; eval -- " + quoteForBashAnsiC(command) +
               "; __ec=$?; printf '\\n__DSH_DONE_%s__:%d:%s\\n' '" + short_id + "' \"$__ec\" \"$PWD\"\n";

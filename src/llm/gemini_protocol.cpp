@@ -263,6 +263,8 @@ void ProviderRegistry::parseGeminiSseEvent(const net::SseEvent& ev,
       tu.output_tokens = jsonInt64Or(u, "candidatesTokenCount", 0) + reasoning;
       tu.cache_read_tokens = cache_read;
       tu.reasoning_tokens = reasoning;
+      // pi-ai google-generative-ai：totalTokens 取 usageMetadata.totalTokenCount
+      tu.total_tokens = jsonInt64Or(u, "totalTokenCount", 0);
       StreamChunk uc;
       uc.kind = StreamChunk::Kind::Usage;
       uc.time_ms = ts;

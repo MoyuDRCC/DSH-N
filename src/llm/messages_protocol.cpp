@@ -45,6 +45,9 @@ void handleMessagesSseEvent(const net::SseEvent& ev,
       if (uj.contains("cache_creation_input_tokens") && uj["cache_creation_input_tokens"].is_number_integer()) {
         acc_usage.cache_write_tokens = jsonInt64Or(uj, "cache_creation_input_tokens", acc_usage.cache_write_tokens);
       }
+      // Anthropic 不提供 total_tokens：与 pi-ai anthropic-messages 一致，由四个互斥分量持续重算
+      acc_usage.total_tokens = acc_usage.input_tokens + acc_usage.output_tokens + acc_usage.cache_read_tokens +
+                               acc_usage.cache_write_tokens;
     };
 
     if (type == "error") {

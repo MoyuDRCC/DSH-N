@@ -7,6 +7,7 @@
 #include "compat/paths.h"
 #include "compat/tar_gz_archive.h"
 #include "compat/zip_archive.h"
+#include "exec/runtime/child_environment.h"
 
 #include <nlohmann/json.hpp>
 
@@ -88,6 +89,8 @@ bool spawnDetachedWinProcess(const std::filesystem::path& exe, const std::wstrin
   PROCESS_INFORMATION pi{};
   std::wstring mutable_cmd = cmd_line;
   const std::wstring exe_w = exe.wstring();
+  // 统一 ChildEnvironment：更新器/重启器同样不继承宿主敏感变量。
+  std::vector<wchar_t> env_block = exec::buildChildEnvironmentBlock({});
   const BOOL ok = CreateProcessW(
       exe_w.c_str(),
       mutable_cmd.data(),
@@ -95,7 +98,7 @@ bool spawnDetachedWinProcess(const std::filesystem::path& exe, const std::wstrin
       nullptr,
       FALSE,
       DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT,
-      nullptr,
+      env_block.data(),
       exe.parent_path().wstring().c_str(),
       &si,
       &pi);
@@ -149,6 +152,14 @@ bool spawnDetachedPosixProcess(const std::filesystem::path& exe, const std::vect
   for (auto& s : owned) argv.push_back(s.data());
   argv.push_back(nullptr);
   const std::string cwd_dir = exe.parent_path().string();
+  // 统一 ChildEnvironment：fork 前算好净化后的环境与需要移除的宿主变量名。
+  const exec::ChildEnvEntries sanitized_env = exec::buildChildEnvironment({});
+  std::vector<std::string> ambient_env_names;
+  for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+    const std::string_view entry(*e);
+    const size_t eq = entry.find('=');
+    if (eq != std::string_view::npos && eq > 0) ambient_env_names.emplace_back(entry.substr(0, eq));
+  }
 
   const pid_t first = ::fork();
   if (first < 0) return false;
@@ -167,6 +178,8 @@ bool spawnDetachedPosixProcess(const std::filesystem::path& exe, const std::vect
     }
     closeInheritedFdsFrom3();
     if (!cwd_dir.empty()) (void)::chdir(cwd_dir.c_str());
+    for (const auto& name : ambient_env_names) ::unsetenv(name.c_str());
+    for (const auto& [k, v] : sanitized_env) ::setenv(k.c_str(), v.c_str(), 1);
     ::execv(exe.c_str(), argv.data());
     ::_exit(127);
   }

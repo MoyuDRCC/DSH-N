@@ -54,14 +54,22 @@ public:
   PersistentShellManager() = default;
   ~PersistentShellManager();
 
+  // workspace_root 为会话工作区根（受限模式下作为 workspace-write 的基础可写根）；省略时退化为 initial_cwd。
+  // extra_writable_dirs / extra_readonly_subpaths 承接当前世界的沙箱附加目录（linked worktree 共享目录与只读 hooks 等）。
   Result<std::string> openSession(std::string_view owner_session_id,
                                   std::string_view initial_cwd,
-                                  agent::SandboxMode sandbox_mode = agent::SandboxMode::DangerFullAccess);
+                                  agent::SandboxMode sandbox_mode = agent::SandboxMode::DangerFullAccess,
+                                  std::string_view workspace_root = {},
+                                  const std::vector<std::string>& extra_writable_dirs = {},
+                                  const std::vector<std::string>& extra_readonly_subpaths = {});
 
   // 获取或自动创建指定 Agent 会话绑定的默认持久 Shell（供 minimal 预设持久 Shell 复用）
   Result<std::string> ensureDefaultForSession(std::string_view owner_session_id,
-                                              std::string_view workspace_root,
-                                              agent::SandboxMode sandbox_mode);
+                                              std::string_view initial_cwd,
+                                              agent::SandboxMode sandbox_mode,
+                                              std::string_view workspace_root = {},
+                                              const std::vector<std::string>& extra_writable_dirs = {},
+                                              const std::vector<std::string>& extra_readonly_subpaths = {});
 
   // 在持久终端中执行完整命令并等待哨兵返回退出码与最新工作目录
   Result<PersistentShellExecResult> execCommand(std::string_view term_id,

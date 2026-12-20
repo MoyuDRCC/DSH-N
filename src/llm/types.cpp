@@ -643,6 +643,7 @@ nlohmann::json usageToJson(const TokenUsage& u) {
       {"inputTokens", u.input_tokens},
       {"outputTokens", u.output_tokens},
   };
+  if (u.total_tokens > 0) j["totalTokens"] = u.total_tokens;
   if (u.cache_read_tokens > 0) j["cacheReadTokens"] = u.cache_read_tokens;
   if (u.cache_write_tokens > 0) j["cacheWriteTokens"] = u.cache_write_tokens;
   if (u.reasoning_tokens > 0) j["reasoningTokens"] = u.reasoning_tokens;

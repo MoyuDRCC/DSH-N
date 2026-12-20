@@ -1,6 +1,7 @@
 #include "agent/workspace_changes.h"
 
 #include "base/utf.h"
+#include "exec/runtime/child_environment.h"
 
 #include <algorithm>
 #include <chrono>
@@ -74,9 +75,11 @@ QuickGitResult runQuickGit(const std::string& cwd_utf8,
 
   PROCESS_INFORMATION pi{};
   const std::wstring w_cwd = utf::utf8ToWide(cwd_utf8);
-  const DWORD flags = CREATE_NO_WINDOW | (job != nullptr ? CREATE_SUSPENDED : 0u);
+  // 统一 ChildEnvironment：内部 git 子进程同样不继承宿主敏感变量。
+  std::vector<wchar_t> env_block = exec::buildChildEnvironmentBlock({});
+  const DWORD flags = CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | (job != nullptr ? CREATE_SUSPENDED : 0u);
   const BOOL ok = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
-                                 flags, nullptr, w_cwd.c_str(), &si, &pi);
+                                 flags, env_block.data(), w_cwd.c_str(), &si, &pi);
   CloseHandle(out_wr);
   if (!ok) {
     if (job != nullptr) CloseHandle(job);
@@ -132,6 +135,14 @@ QuickGitResult runQuickGit(const std::string& cwd_utf8,
 #else
   int pipefd[2]{-1, -1};
   if (::pipe(pipefd) != 0) return res;
+  // 统一 ChildEnvironment：fork 前算好净化后的环境与需要移除的宿主变量名。
+  const exec::ChildEnvEntries sanitized_env = exec::buildChildEnvironment({});
+  std::vector<std::string> ambient_env_names;
+  for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+    const std::string_view entry(*e);
+    const size_t eq = entry.find('=');
+    if (eq != std::string_view::npos && eq > 0) ambient_env_names.emplace_back(entry.substr(0, eq));
+  }
   const pid_t pid = ::fork();
   if (pid < 0) {
     ::close(pipefd[0]);
@@ -139,6 +150,8 @@ QuickGitResult runQuickGit(const std::string& cwd_utf8,
     return res;
   }
   if (pid == 0) {
+    for (const auto& name : ambient_env_names) ::unsetenv(name.c_str());
+    for (const auto& [k, v] : sanitized_env) ::setenv(k.c_str(), v.c_str(), 1);
     ::close(pipefd[0]);
     ::dup2(pipefd[1], STDOUT_FILENO);
     ::dup2(pipefd[1], STDERR_FILENO);

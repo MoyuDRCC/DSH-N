@@ -3,6 +3,7 @@
 #include "base/crypto.h"
 #include "base/log.h"
 #include "base/utf.h"
+#include "exec/runtime/child_environment.h"
 #include "exec/runtime/job_manager.h"
 #include "exec/runtime/shell_probe.h"
 #include "exec/runtime/win_managed_process.h"
@@ -67,6 +68,24 @@ std::wstring canonicalizeDirWide(const std::filesystem::path& p) {
     w.pop_back();
   }
   return w;
+}
+
+// 目录路径按不区分大小写归一（去尾分隔符），用于判断只读子路径与可写授权目录是否重叠。
+std::wstring foldDirKeyForContainment(const std::wstring& path) {
+  std::wstring key = std::filesystem::path(path).lexically_normal().wstring();
+  while (key.size() > 1 && (key.back() == L'\\' || key.back() == L'/')) key.pop_back();
+  for (wchar_t& ch : key) ch = static_cast<wchar_t>(std::towlower(ch));
+  return key;
+}
+
+bool isSameOrNestedDir(const std::wstring& ancestor, const std::wstring& candidate) {
+  const std::wstring a = foldDirKeyForContainment(ancestor);
+  const std::wstring c = foldDirKeyForContainment(candidate);
+  if (a.empty() || c.empty()) return false;
+  if (a == c) return true;
+  if (c.size() <= a.size() || c.compare(0, a.size(), a) != 0) return false;
+  const wchar_t boundary = a.back();
+  return boundary == L'\\' || boundary == L'/' || c[a.size()] == L'\\' || c[a.size()] == L'/';
 }
 
 // 确定性工作区写 SID（S-1-4-x-y）：同一规范化工作区路径跨会话/重启复用同一 SID
@@ -465,55 +484,15 @@ Result<HANDLE> buildRestrictedSandboxToken(agent::SandboxMode mode,
   return restricted;
 }
 
-// 构造注入私有 TEMP/TMP 路径的 UTF-16 环境变量块（供 CREATE_UNICODE_ENVIRONMENT 使用）
+// 经统一 ChildEnvironment 净化宿主环境；workspace-write 再显式注入会话私有 TEMP/TMP。
 std::vector<wchar_t> buildSandboxEnvironmentBlock(const std::wstring& private_temp_dir) {
-  struct EnvEntry {
-    std::wstring upper_key;
-    std::wstring raw_line;
-  };
-  std::vector<EnvEntry> entries;
-  bool has_temp = false;
-  bool has_tmp = false;
-
-  if (LPWCH raw = GetEnvironmentStringsW(); raw != nullptr) {
-    const wchar_t* p = raw;
-    while (*p != L'\0') {
-      const size_t len = std::wcslen(p);
-      std::wstring line(p, len);
-      p += len + 1;
-      const size_t eq = (line[0] == L'=') ? line.find(L'=', 1) : line.find(L'=');
-      if (eq == std::wstring::npos) continue;
-      std::wstring ukey = line.substr(0, eq);
-      for (wchar_t& ch : ukey) ch = static_cast<wchar_t>(std::towupper(ch));
-      if (!private_temp_dir.empty()) {
-        if (ukey == L"TEMP") {
-          line = L"TEMP=" + private_temp_dir;
-          has_temp = true;
-        } else if (ukey == L"TMP") {
-          line = L"TMP=" + private_temp_dir;
-          has_tmp = true;
-        }
-      }
-      entries.push_back({std::move(ukey), std::move(line)});
-    }
-    FreeEnvironmentStringsW(raw);
-  }
-
+  ChildEnvEntries explicit_env;
   if (!private_temp_dir.empty()) {
-    if (!has_temp) entries.push_back({L"TEMP", L"TEMP=" + private_temp_dir});
-    if (!has_tmp) entries.push_back({L"TMP", L"TMP=" + private_temp_dir});
+    const std::string temp_utf8 = utf::wideToUtf8(private_temp_dir);
+    explicit_env.emplace_back("TEMP", temp_utf8);
+    explicit_env.emplace_back("TMP", temp_utf8);
   }
-
-  std::sort(entries.begin(), entries.end(),
-            [](const EnvEntry& a, const EnvEntry& b) { return a.upper_key < b.upper_key; });
-
-  std::vector<wchar_t> block;
-  for (const auto& e : entries) {
-    block.insert(block.end(), e.raw_line.begin(), e.raw_line.end());
-    block.push_back(L'\0');
-  }
-  block.push_back(L'\0');
-  return block;
+  return buildChildEnvironmentBlock(explicit_env);
 }
 
 }  // namespace
@@ -523,6 +502,107 @@ WinSandboxGrantStats winSandboxGrantStats() noexcept {
       g_grant_exact_skips.load(std::memory_order_relaxed),
       g_grant_acl_applies.load(std::memory_order_relaxed),
   };
+}
+
+// 为 ConPTY 等 CreateProcessAsUserW 入口准备受限令牌：复用普通沙箱的目录 ACL、限制 SID 与完整性设置。
+Result<void*> prepareWinRestrictedProcessToken(agent::SandboxMode mode,
+                                               const std::filesystem::path& workspace_root,
+                                               const std::filesystem::path& private_temp_dir,
+                                               const std::vector<std::string>& extra_writable_dirs,
+                                               const std::vector<std::string>& extra_readonly_subpaths) {
+  if (mode == agent::SandboxMode::DangerFullAccess) {
+    return Error::make(ErrorDomain::Sandbox, "SANDBOX_MODE_INVALID",
+                       "danger-full-access does not use a restricted process token");
+  }
+  alignas(8) BYTE world_sid_buf[SECURITY_MAX_SID_SIZE]{};
+  DWORD world_sz = sizeof(world_sid_buf);
+  alignas(8) BYTE low_sid_buf[SECURITY_MAX_SID_SIZE]{};
+  DWORD low_sz = sizeof(low_sid_buf);
+  if (!CreateWellKnownSid(WinWorldSid, nullptr, world_sid_buf, &world_sz) ||
+      !CreateWellKnownSid(WinLowLabelSid, nullptr, low_sid_buf, &low_sz)) {
+    return Error::make(ErrorDomain::Sandbox, "WELL_KNOWN_SID_FAILED", "CreateWellKnownSid failed");
+  }
+
+  PSID ws_sid = nullptr;
+  PSID temp_sid = nullptr;
+  LocalFreeGuard ws_sid_guard;
+  LocalFreeGuard temp_sid_guard;
+  struct ExtraSidList {
+    std::vector<PSID> owned;
+    ~ExtraSidList() {
+      for (PSID p : owned) {
+        if (p != nullptr) LocalFree(p);
+      }
+    }
+  } extra_sid_guard;
+  std::vector<PSID> extra_write_sids;
+  if (mode == agent::SandboxMode::WorkspaceWrite) {
+    std::error_code ec;
+    if (workspace_root.empty() || !std::filesystem::is_directory(workspace_root, ec)) {
+      return Error::make(ErrorDomain::Sandbox, "WORKSPACE_DIR_MISSING",
+                         "Workspace root directory does not exist: " + utf::wideToUtf8(workspace_root.wstring()));
+    }
+    const std::wstring ws_dir = canonicalizeDirWide(workspace_root);
+    const std::wstring ws_sddl = deriveWorkspaceWriteSid(utf::wideToUtf8(ws_dir));
+    if (!ConvertStringSidToSidW(ws_sddl.c_str(), &ws_sid) || ws_sid == nullptr) {
+      return Error::make(ErrorDomain::Sandbox, "WS_SID_CONVERT_FAILED", "ConvertStringSidToSidW failed");
+    }
+    ws_sid_guard.ptr = ws_sid;
+    if (auto gw = grantWriteDirectory(ws_dir, ws_sid, low_sid_buf, world_sid_buf); !gw) return gw.error();
+
+    // 会话私有临时目录：与普通受限进程同语义（独立 temp capability SID，只允许该沙箱会话写入）。
+    if (!private_temp_dir.empty()) {
+      std::filesystem::create_directories(private_temp_dir, ec);
+      if (ec || !std::filesystem::is_directory(private_temp_dir, ec)) {
+        return Error::make(ErrorDomain::Sandbox, "SANDBOX_TEMP_CREATE_FAILED",
+                           "Failed to create private sandbox temp directory");
+      }
+      const std::wstring temp_dir = canonicalizeDirWide(private_temp_dir);
+      const std::wstring temp_sddl = deriveTempWriteSid(utf::wideToUtf8(temp_dir));
+      if (!ConvertStringSidToSidW(temp_sddl.c_str(), &temp_sid) || temp_sid == nullptr) {
+        return Error::make(ErrorDomain::Sandbox, "TEMP_SID_CONVERT_FAILED", "ConvertStringSidToSidW failed");
+      }
+      temp_sid_guard.ptr = temp_sid;
+      if (auto gt = grantWriteDirectory(temp_dir, temp_sid, low_sid_buf, world_sid_buf); !gt) return gt.error();
+    }
+
+    // 与一次性受限进程一致的 linked worktree 额外可写目录：独立 capability SID 授权并加入限制 SID 列表。
+    // 只读子路径（common/.git/hooks 等）与可写候选重叠时一律跳过授权，确保 hooks 永远不可被持久 PTY 篡改。
+    std::vector<std::wstring> readonly_canon;
+    for (const auto& ro_u8 : extra_readonly_subpaths) {
+      if (ro_u8.empty()) continue;
+      const std::filesystem::path rp(utf::utf8ToWide(ro_u8));
+      std::error_code rec;
+      if (std::filesystem::is_directory(rp, rec)) readonly_canon.push_back(canonicalizeDirWide(rp));
+    }
+    for (const auto& extra_u8 : extra_writable_dirs) {
+      if (extra_u8.empty()) continue;
+      const std::filesystem::path ep(utf::utf8ToWide(extra_u8));
+      std::error_code eec;
+      if (!std::filesystem::is_directory(ep, eec)) continue;
+      const std::wstring canon_ep = canonicalizeDirWide(ep);
+      bool overlaps_readonly = false;
+      for (const auto& ro : readonly_canon) {
+        if (isSameOrNestedDir(ro, canon_ep) || isSameOrNestedDir(canon_ep, ro)) {
+          overlaps_readonly = true;
+          break;
+        }
+      }
+      if (overlaps_readonly) continue;
+      const std::wstring ep_sddl = deriveWorkspaceWriteSid(utf::wideToUtf8(canon_ep));
+      PSID ep_sid = nullptr;
+      if (ConvertStringSidToSidW(ep_sddl.c_str(), &ep_sid) && ep_sid != nullptr) {
+        extra_sid_guard.owned.push_back(ep_sid);
+        if (auto ge = grantWriteDirectory(canon_ep, ep_sid, low_sid_buf, world_sid_buf); ge) {
+          extra_write_sids.push_back(ep_sid);
+        }
+      }
+    }
+  }
+
+  auto tok = buildRestrictedSandboxToken(mode, world_sid_buf, low_sid_buf, ws_sid, temp_sid, extra_write_sids);
+  if (!tok) return tok.error();
+  return static_cast<void*>(tok.value());
 }
 
 bool isCurrentProcessWriteRestricted() noexcept {
@@ -740,9 +820,11 @@ Result<std::shared_ptr<ManagedProcess>> spawnSandboxedManagedProcess(
   std::optional<std::filesystem::path> owned_sandbox_temp;
 
   if (mode == agent::SandboxMode::DangerFullAccess) {
+    // 完全访问模式同样使用净化后的环境块：只保留非敏感宿主变量，绝不让密钥因继承进入子进程。
+    std::vector<wchar_t> full_env = buildSandboxEnvironmentBlock({});
     launched = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
-                              CREATE_NO_WINDOW | CREATE_SUSPENDED | ext_flag,
-                              nullptr, w_cwd.c_str(), &siex.StartupInfo, &pi);
+                              CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | ext_flag,
+                              full_env.data(), w_cwd.c_str(), &siex.StartupInfo, &pi);
     launch_err = GetLastError();
   } else {
     alignas(8) BYTE world_sid_buf[SECURITY_MAX_SID_SIZE]{};
@@ -869,21 +951,15 @@ Result<std::shared_ptr<ManagedProcess>> spawnSandboxedManagedProcess(
     }
 
     // 传 STARTUPINFOW（不带 PROC_THREAD_ATTRIBUTE_HANDLE_LIST 与 CREATE_NO_WINDOW），
-    // 与原版 DSH windows-acl 沙箱保持一致
-    std::vector<wchar_t> env_block;
-    void* env_ptr = nullptr;
-    DWORD flags = CREATE_SUSPENDED;
-    if (!canon_temp_w.empty()) {
-      env_block = buildSandboxEnvironmentBlock(canon_temp_w);
-      env_ptr = env_block.data();
-      flags |= CREATE_UNICODE_ENVIRONMENT;
-    }
+    // 与原版 DSH windows-acl 沙箱保持一致；环境块始终显式提供，避免绕过净化继承宿主敏感变量。
+    std::vector<wchar_t> restricted_env = buildSandboxEnvironmentBlock(canon_temp_w);
+    const DWORD flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
 
     STARTUPINFOW si_restricted = siex.StartupInfo;
     si_restricted.cb = sizeof(STARTUPINFOW);
     si_restricted.lpDesktop = desktop_name.data();
     launched = CreateProcessAsUserW(tok.value(), nullptr, cmdline.data(), nullptr, nullptr, TRUE,
-                                    flags, env_ptr, w_cwd.c_str(), &si_restricted, &pi);
+                                    flags, restricted_env.data(), w_cwd.c_str(), &si_restricted, &pi);
     launch_err = GetLastError();
     CloseHandle(tok.value());
   }

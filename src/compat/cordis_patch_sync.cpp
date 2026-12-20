@@ -62,12 +62,35 @@ bool sameModelDef(const ModelDefinition& a, const ModelDefinition& b) {
          a.reasoning_efforts == b.reasoning_efforts;
 }
 
+bool sameThinkingBudgets(const ThinkingBudgets& a, const ThinkingBudgets& b) {
+  return a.minimal == b.minimal && a.low == b.low && a.medium == b.medium && a.high == b.high;
+}
+
+bool sameModelOverride(const ModelOverride& a, const ModelOverride& b) {
+  return a.name == b.name && a.context_window == b.context_window && a.max_tokens == b.max_tokens &&
+         a.input_modalities == b.input_modalities && a.disable_reasoning == b.disable_reasoning &&
+         a.reasoning_efforts_specified == b.reasoning_efforts_specified &&
+         a.reasoning_efforts == b.reasoning_efforts;
+}
+
+bool sameModelOverrides(const std::vector<std::pair<std::string, ModelOverride>>& a,
+                        const std::vector<std::pair<std::string, ModelOverride>>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (a[i].first != b[i].first || !sameModelOverride(a[i].second, b[i].second)) return false;
+  }
+  return true;
+}
+
 bool sameProvider(const ModelRouteProfile& a, const ModelRouteProfile& b) {
   if (a.provider_id != b.provider_id || a.display_name != b.display_name ||
-      a.protocol != b.protocol || a.base_url != b.base_url ||
+      a.protocol != b.protocol || a.api_explicit != b.api_explicit || a.base_url != b.base_url ||
       a.api_key_env != b.api_key_env || a.thinking_format != b.thinking_format ||
       a.request_image_max_dimension != b.request_image_max_dimension ||
       a.models_overridden != b.models_overridden ||
+      a.headers != b.headers || !sameThinkingBudgets(a.thinking_budgets, b.thinking_budgets) ||
+      a.cache_retention != b.cache_retention || a.transport != b.transport ||
+      a.timeout_ms != b.timeout_ms || !sameModelOverrides(a.model_overrides, b.model_overrides) ||
       !sameRetryPolicy(a.retry_policy, b.retry_policy) ||
       !sameCompat(a.compat, b.compat) ||
       a.models.size() != b.models.size()) {
@@ -226,6 +249,90 @@ void appendModelsYaml(std::vector<std::string>& out,
   }
 }
 
+// 任意字符串值始终加双引号：headers / override 名称等是字符串类型，纯数字、版本号、1e3 等
+// 不加引号会被 YAML 解析成数字或布尔而丢失原拼写（rc.4 schema 也要求 string）
+std::string formatQuotedYamlString(std::string_view val) {
+  std::string out;
+  out.reserve(val.size() + 2);
+  out.push_back('"');
+  for (const char c : val) {
+    if (c == '\\' || c == '"') {
+      out.push_back('\\');
+      out.push_back(c);
+    } else if (c == '\n') {
+      out.append("\\n");
+    } else if (c == '\r') {
+      out.append("\\r");
+    } else if (c == '\t') {
+      out.append("\\t");
+    } else {
+      out.push_back(c);
+    }
+  }
+  out.push_back('"');
+  return out;
+}
+
+// rc.4 headers: Record<string,string>，按键的原始顺序逐行输出
+void appendHeadersYaml(std::vector<std::string>& out,
+                       int base_indent,
+                       const std::vector<std::pair<std::string, std::string>>& headers) {
+  if (headers.empty()) return;
+  out.push_back(yaml::indentStr(base_indent) + "headers:");
+  for (const auto& [name, value] : headers) {
+    out.push_back(yaml::indentStr(base_indent + 2) + yaml::formatKey(name) + ": " + formatQuotedYamlString(value));
+  }
+}
+
+// rc.4 modelOverrides: Record<modelId, Omit<ModelProfile, "id">>，保留顺序与显式声明的字段
+void appendModelOverridesYaml(std::vector<std::string>& out,
+                              int base_indent,
+                              const std::vector<std::pair<std::string, ModelOverride>>& overrides) {
+  if (overrides.empty()) return;
+  out.push_back(yaml::indentStr(base_indent) + "modelOverrides:");
+  const int mi = base_indent + 2;
+  for (const auto& [model_id, ov] : overrides) {
+    const bool has_fields = !ov.name.empty() || ov.context_window > 0 || ov.max_tokens > 0 ||
+                            !ov.input_modalities.empty() || ov.disable_reasoning ||
+                            ov.reasoning_efforts_specified || !ov.reasoning_efforts.empty();
+    if (!has_fields) {
+      // 空覆盖必须写成流式空映射，否则读回会变成 null
+      out.push_back(yaml::indentStr(mi) + yaml::formatKey(model_id) + ": {}");
+      continue;
+    }
+    out.push_back(yaml::indentStr(mi) + yaml::formatKey(model_id) + ":");
+    const int oi = mi + 2;
+    if (!ov.name.empty()) {
+      out.push_back(yaml::indentStr(oi) + "name: " + formatQuotedYamlString(ov.name));
+    }
+    if (ov.context_window > 0) {
+      out.push_back(yaml::indentStr(oi) + "contextWindow: " + std::to_string(ov.context_window));
+    }
+    if (ov.max_tokens > 0) {
+      out.push_back(yaml::indentStr(oi) + "maxTokens: " + std::to_string(ov.max_tokens));
+    }
+    if (!ov.input_modalities.empty()) {
+      out.push_back(yaml::indentStr(oi) + "input:");
+      for (const auto& mod : ov.input_modalities) {
+        out.push_back(yaml::indentStr(oi + 2) + "- " + formatQuotedYamlString(mod));
+      }
+    }
+    if (ov.disable_reasoning) {
+      out.push_back(yaml::indentStr(oi) + "reasoningEfforts: false");
+    } else if (ov.reasoning_efforts_specified || !ov.reasoning_efforts.empty()) {
+      if (ov.reasoning_efforts.empty()) {
+        out.push_back(yaml::indentStr(oi) + "reasoningEfforts: {}");
+      } else {
+        out.push_back(yaml::indentStr(oi) + "reasoningEfforts:");
+        for (const auto& [lvl, wire] : ov.reasoning_efforts) {
+          out.push_back(yaml::indentStr(oi + 2) + yaml::formatKey(lvl) + ": " +
+                        (wire.empty() ? "null" : formatQuotedYamlString(wire)));
+        }
+      }
+    }
+  }
+}
+
 void appendSingleProviderYaml(std::vector<std::string>& out,
                               int key_indent,
                               const ModelRouteProfile& p) {
@@ -238,7 +345,11 @@ void appendSingleProviderYaml(std::vector<std::string>& out,
   if (!p.api_key_env.empty()) {
     out.push_back(yaml::indentStr(fi) + "apiKeyEnv: " + yaml::formatScalar(p.api_key_env));
   }
-  if (!p.protocol.empty()) {
+  // 协议覆盖仅在显式声明时写回；目录路由严格依据 api_explicit。
+  // 非目录的自定义路由保留旧程序化入口兼容：直接设置了非默认 protocol 而尚未带标记时仍写出 api。
+  const bool emit_api = !p.protocol.empty() &&
+                        (p.api_explicit || (!p.is_catalog && p.protocol != "openai-completions"));
+  if (emit_api) {
     out.push_back(yaml::indentStr(fi) + "api: " + yaml::formatScalar(p.protocol));
   }
   if (!p.base_url.empty()) {
@@ -247,6 +358,31 @@ void appendSingleProviderYaml(std::vector<std::string>& out,
   if (p.request_image_max_dimension > 0) {
     out.push_back(yaml::indentStr(fi) + "requestImageMaxDimension: " +
                   std::to_string(p.request_image_max_dimension));
+  }
+  appendHeadersYaml(out, fi, p.headers);
+  if (!p.thinking_budgets.empty()) {
+    out.push_back(yaml::indentStr(fi) + "thinkingBudgets:");
+    if (p.thinking_budgets.minimal.has_value()) {
+      out.push_back(yaml::indentStr(fi + 2) + "minimal: " + std::to_string(*p.thinking_budgets.minimal));
+    }
+    if (p.thinking_budgets.low.has_value()) {
+      out.push_back(yaml::indentStr(fi + 2) + "low: " + std::to_string(*p.thinking_budgets.low));
+    }
+    if (p.thinking_budgets.medium.has_value()) {
+      out.push_back(yaml::indentStr(fi + 2) + "medium: " + std::to_string(*p.thinking_budgets.medium));
+    }
+    if (p.thinking_budgets.high.has_value()) {
+      out.push_back(yaml::indentStr(fi + 2) + "high: " + std::to_string(*p.thinking_budgets.high));
+    }
+  }
+  if (!p.cache_retention.empty()) {
+    out.push_back(yaml::indentStr(fi) + "cacheRetention: " + yaml::formatScalar(p.cache_retention));
+  }
+  if (!p.transport.empty()) {
+    out.push_back(yaml::indentStr(fi) + "transport: " + yaml::formatScalar(p.transport));
+  }
+  if (p.timeout_ms.has_value()) {
+    out.push_back(yaml::indentStr(fi) + "timeoutMs: " + std::to_string(*p.timeout_ms));
   }
   auto isSupportedThinkingFormat = [](std::string_view tf) noexcept {
     return tf == "openai" || tf == "deepseek" || tf == "openrouter" || tf == "together" ||
@@ -276,6 +412,7 @@ void appendSingleProviderYaml(std::vector<std::string>& out,
   if (p.models_overridden || !p.models.empty()) {
     appendModelsYaml(out, fi, p.models, false);
   }
+  appendModelOverridesYaml(out, fi, p.model_overrides);
 }
 
 // 从现有 llm-pi-ai.config.providers 中提取各 provider 的原始 YAML 片段（归一化到 6 空格缩进），供未变动项原样保留

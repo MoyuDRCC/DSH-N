@@ -36,6 +36,25 @@ std::vector<std::string> jsonStringVec(const nlohmann::json& j, const char* key)
   return out;
 }
 
+// 将按住输入记录整理为原版 getHeldInputs / releaseHeldInputs 的条目形状。
+// appHandle 为按下时使用的句柄；windowId 为当时解析到的 DSH-N 窗口 ID；mode 区分后台窗口消息与系统输入。
+nlohmann::json heldInputToUpstream(const CuaHeldInput& h) {
+  nlohmann::json row = nlohmann::json::object();
+  row["kind"] = h.is_mouse ? "mouse" : "key";
+  if (h.is_mouse) row["button"] = h.mouse_button;
+  else row["key"] = h.label;
+  row["appHandle"] = h.app_handle;
+  if (h.is_mouse || !h.window_id.empty()) row["windowId"] = h.window_id;
+  row["mode"] = h.is_background ? "window" : "system";
+  return row;
+}
+
+nlohmann::json heldInputsToUpstream(const std::vector<CuaHeldInput>& list) {
+  nlohmann::json out = nlohmann::json::array();
+  for (const auto& h : list) out.push_back(heldInputToUpstream(h));
+  return out;
+}
+
 nlohmann::json windowToJson(const CuaWindowInfo& w) {
   return {{"window_id", w.window_id},
           {"title", w.title},
@@ -51,6 +70,12 @@ nlohmann::json windowToJson(const CuaWindowInfo& w) {
 bool isRoutedInputAction(std::string_view act) noexcept {
   return act == "mouse_move" || act == "click" || act == "toggle_mouse" || act == "drag" ||
          act == "type_text" || act == "paste" || act == "press_key" || act == "send_key_event";
+}
+
+// 宿主 native 控制面的只读/能力探测动作：不涉及输入注入，也不应启动急停监听或等待输入静默。
+bool isNativeControlQuery(std::string_view act) noexcept {
+  return act == "permission_status" || act == "application_icons" || act == "get_held_inputs" ||
+         act == "request_permission" || act == "open_permission_settings";
 }
 
 bool readUseSystemInput(const nlohmann::json& args) noexcept {
@@ -331,7 +356,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
 
   // 所有活跃桌面动作统一在静默探针之前懒启动 Raw Input 监听，确保等待期及默认 Level 4 动作全程支持双击 Esc 急停
   const bool arm_emergency_link =
-      (!is_release_up && yield_ && act != "get_capabilities" && act != "list_apps" &&
+      (!is_release_up && !isNativeControlQuery(act) && yield_ && act != "get_capabilities" && act != "list_apps" &&
        act != "find_apps" && act != "get_action_schema" && act != "release_held_inputs");
   if (arm_emergency_link) {
     yield_->ensureMonitoringStarted();
@@ -509,7 +534,56 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
   };
 
   CuaBackendResponse res;
-  if (act == "get_capabilities") {
+  if (act == "permission_status") {
+    // 原版 Windows DesktopSession.Status 的形状：会话锁屏状态可为 null，captureAvailable 为系统捕获能力探测。
+    const auto env = queryNativeEnvStatus();
+    nlohmann::json helper = nlohmann::json::object();
+#ifdef _WIN32
+    std::wstring exe_buf(32768, L'\0');
+    const DWORD exe_len = GetModuleFileNameW(nullptr, exe_buf.data(), static_cast<DWORD>(exe_buf.size()));
+    if (exe_len > 0 && exe_len < exe_buf.size()) {
+      exe_buf.resize(exe_len);
+      const std::string exe_utf8 = utf::wideToUtf8(exe_buf);
+      const size_t slash = exe_utf8.find_last_of("\\/");
+      const std::string filename = slash == std::string::npos ? exe_utf8 : exe_utf8.substr(slash + 1);
+      const size_t dot = filename.find_last_of('.');
+      helper["path"] = exe_utf8;
+      helper["name"] = dot == std::string::npos ? filename : filename.substr(0, dot);
+    }
+#endif
+    nlohmann::json out = nlohmann::json::object();
+    out["platform"] = "windows";
+    out["sessionLocked"] = env.desktop_status_known ? nlohmann::json(!env.desktop_interactive) : nlohmann::json(nullptr);
+    out["captureAvailable"] = env.wgc_available;
+    out["elevated"] = env.process_elevated;
+    out["helper"] = std::move(helper);
+    res = makeOkJson(std::move(out));
+  } else if (act == "application_icons") {
+    // 原版 applicationIcons：仅返回读到 artwork 的路径键；缺失目标跳过，不视为错误。
+    if (!args.contains("paths") || !args["paths"].is_array()) {
+      return makeFail("INVALID_ARGUMENT", "paths must be an array");
+    }
+    nlohmann::json icons = nlohmann::json::object();
+    // 原版 protocol.ts ApplicationIcon = z.string().max(65536)，超限条目不得进入响应。
+    constexpr size_t kApplicationIconMaxLength = 65536;
+    for (const auto& item : args["paths"]) {
+      // 与 native 请求的取消信号对齐：长图标列表逐项检查，取消后立即停止读取与编码。
+      if (stop.stop_requested()) return makeFail("CANCELLED", "Operation cancelled");
+      if (!item.is_string() || item.get_ref<const std::string&>().empty()) {
+        return makeFail("INVALID_ARGUMENT", "paths must contain nonempty strings");
+      }
+      const auto& path = item.get_ref<const std::string&>();
+      std::string icon = readCuaAppIconDataUrl(path);
+      if (stop.stop_requested()) return makeFail("CANCELLED", "Operation cancelled");
+      if (!icon.empty() && icon.size() <= kApplicationIconMaxLength) icons[path] = std::move(icon);
+    }
+    res = makeOkJson(std::move(icons));
+  } else if (act == "request_permission" || act == "open_permission_settings") {
+    // 原版 Windows native 与 macOS 不同：没有可请求/可打开的系统权限开关，固定返回 UNSUPPORTED。
+    return makeFail("UNSUPPORTED", "Windows desktop access has no macOS permission switches; inspect the Windows session status");
+  } else if (act == "get_held_inputs") {
+    res = makeOkJson(heldInputsToUpstream(input_.heldInputs(sid)));
+  } else if (act == "get_capabilities") {
     const auto env = queryNativeEnvStatus();
     res = makeOkJson({{"platform", "windows"},
                       {"desktop_status_known", env.desktop_status_known},
@@ -806,7 +880,8 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
       if (!win) return failPhysical(win.error());
       if (auto uipi = requireWindowControllable(win->hwnd_val); !uipi) return failPhysical(uipi.error());
       const uintptr_t fg_before = sampleForegroundHwnd();
-      auto r = input_.toggleMouse(sid, *win, llm::jsonStrOr(args, "button", "left"), dir_norm, use_system_input);
+      auto r = input_.toggleMouse(sid, *win, llm::jsonStrOr(args, "button", "left"), dir_norm, use_system_input,
+                                  llm::jsonStrOr(args, "app_handle"));
       res = r ? makeOkJson(*r) : makeFail(r.error());
       if (!use_system_input) attachForegroundChanged(res, fg_before);
     }
@@ -913,20 +988,22 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
           win_or_empty = *win;
         }
       }
-      auto r = input_.sendKeyEvent(sid, win_or_empty, llm::jsonStrOr(args, "key"), dir_norm, use_system_input);
+      auto r = input_.sendKeyEvent(sid, win_or_empty, llm::jsonStrOr(args, "key"), dir_norm, use_system_input,
+                                   llm::jsonStrOr(args, "app_handle"));
       res = r ? makeOkJson(*r) : makeFail(r.error());
     } else {
       auto win = resolveWin();
       if (!win) return failPhysical(win.error());
       if (auto uipi = requireWindowControllable(win->hwnd_val); !uipi) return failPhysical(uipi.error());
       const uintptr_t fg_before = sampleForegroundHwnd();
-      auto r = input_.sendKeyEvent(sid, *win, llm::jsonStrOr(args, "key"), dir_norm, use_system_input);
+      auto r = input_.sendKeyEvent(sid, *win, llm::jsonStrOr(args, "key"), dir_norm, use_system_input,
+                                   llm::jsonStrOr(args, "app_handle"));
       res = r ? makeOkJson(*r) : makeFail(r.error());
       if (!use_system_input) attachForegroundChanged(res, fg_before);
     }
   } else if (act == "release_held_inputs") {
-    const int n = input_.releaseHeldInputs(sid);
-    res = makeOkJson({{"released", n}});
+    const auto released = input_.releaseHeldInputsDetailed(sid);
+    res = makeOkJson({{"released", released.size()}, {"inputs", heldInputsToUpstream(released)}});
   } else {
     return makeFail("INVALID_ARGUMENT", "Unknown computer_use action '" + act + "'");
   }

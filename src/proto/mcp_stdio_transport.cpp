@@ -4,6 +4,7 @@
 #include "base/pipe_io.h"
 #include "base/utf.h"
 #include "base/win_args.h"
+#include "exec/runtime/child_environment.h"
 
 #include <algorithm>
 #include <atomic>
@@ -72,13 +73,6 @@ bool createWinOverlappedStdoutPipe(HANDLE* out_parent_read, HANDLE* out_child_wr
   return true;
 }
 
-std::wstring upperKeyW(std::wstring_view k) {
-  std::wstring u(k);
-  for (wchar_t& ch : u) {
-    if (ch >= L'a' && ch <= L'z') ch = static_cast<wchar_t>(ch - L'a' + L'A');
-  }
-  return u;
-}
 #endif
 
 }  // namespace
@@ -361,68 +355,12 @@ Result<void> McpClient::ensureStdioStarted() {
   // 复用 base/win_args.h 构建符合 CommandLineToArgvW 规范的宽字符命令行
   const std::wstring cmdline = buildWinCommandLine(cmd_res.value(), resolved_args);
 
-  std::wstring env_block;
-  void* env_ptr = nullptr;
+  // 统一 ChildEnvironment：默认剥离宿主敏感变量（*KEY*/*TOKEN*/*SECRET*/*PASSWORD*/DSH_*），
+  // 仅 MCP 配置显式声明的 env 追加在后并覆盖同名项。
+  std::vector<wchar_t> env_block = exec::buildChildEnvironmentBlock(resolved_env);
+  void* env_ptr = env_block.data();
   // 以挂起态创建子进程，确保先完成 Job Object 绑定再恢复执行，消除孙进程逃逸窗口
-  DWORD create_flags = CREATE_NO_WINDOW | CREATE_SUSPENDED;
-  if (!resolved_env.empty()) {
-    std::vector<std::pair<std::wstring, std::wstring>> merged_env;
-    struct WideEnvWiper {
-      std::vector<std::pair<std::wstring, std::wstring>>* env;
-      ~WideEnvWiper() {
-        for (auto& [_, ev_val] : *env) {
-          if (!ev_val.empty()) {
-            crypto::secureWipeMemory(ev_val.data(), ev_val.size() * sizeof(wchar_t));
-          }
-        }
-      }
-    } wide_env_wiper{&merged_env};
-
-    if (LPWCH cur_env = GetEnvironmentStringsW(); cur_env != nullptr) {
-      const wchar_t* p = cur_env;
-      while (*p != L'\0') {
-        std::wstring entry(p);
-        p += entry.size() + 1;
-        const size_t eq = entry.find(L'=', 1);
-        if (eq != std::wstring::npos) {
-          merged_env.emplace_back(entry.substr(0, eq), entry.substr(eq + 1));
-        }
-      }
-      FreeEnvironmentStringsW(cur_env);
-    }
-    for (const auto& [k, v] : resolved_env) {
-      const std::wstring wk = utf::utf8ToWide(k);
-      std::wstring wv = utf::utf8ToWide(v);
-      const std::wstring uk = upperKeyW(wk);
-      bool replaced = false;
-      for (auto& [ek, ev_val] : merged_env) {
-        if (upperKeyW(ek) == uk) {
-          if (!ev_val.empty()) {
-            crypto::secureWipeMemory(ev_val.data(), ev_val.size() * sizeof(wchar_t));
-          }
-          ek = wk;
-          ev_val = std::move(wv);
-          replaced = true;
-          break;
-        }
-      }
-      if (!replaced) merged_env.emplace_back(wk, std::move(wv));
-      if (!wv.empty()) {
-        crypto::secureWipeMemory(wv.data(), wv.size() * sizeof(wchar_t));
-      }
-    }
-    std::sort(merged_env.begin(), merged_env.end(),
-              [](const auto& a, const auto& b) { return upperKeyW(a.first) < upperKeyW(b.first); });
-    for (const auto& [ek, ev_val] : merged_env) {
-      env_block.append(ek);
-      env_block.push_back(L'=');
-      env_block.append(ev_val);
-      env_block.push_back(L'\0');
-    }
-    env_block.push_back(L'\0');
-    env_ptr = env_block.data();
-    create_flags |= CREATE_UNICODE_ENVIRONMENT;
-  }
+  DWORD create_flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
 
   STARTUPINFOEXW siex{};
   siex.StartupInfo.cb = sizeof(siex);
@@ -467,9 +405,7 @@ Result<void> McpClient::ensureStdioStarted() {
                            w_cwd.empty() ? nullptr : w_cwd.c_str(),
                            &siex.StartupInfo, &pi);
   const DWORD spawn_err = ok ? 0 : GetLastError();
-  if (!env_block.empty()) {
-    crypto::secureWipeMemory(env_block.data(), env_block.size() * sizeof(wchar_t));
-  }
+  crypto::secureWipeMemory(env_block.data(), env_block.size() * sizeof(wchar_t));
   if (attr_initialized) DeleteProcThreadAttributeList(siex.lpAttributeList);
 
   CloseHandle(child_stdin_read);
@@ -538,19 +474,12 @@ Result<void> McpClient::ensureStdioStarted() {
   for (auto& s : argv_storage) argv_ptrs.push_back(s.data());
   argv_ptrs.push_back(nullptr);
 
+  // 统一 ChildEnvironment：宿主敏感变量默认剥离，仅显式配置的 env 覆盖/追加。
+  exec::ChildEnvEntries env_entries = exec::buildChildEnvironment(resolved_env);
   std::unordered_map<std::string, std::string> env_map;
-  if (environ) {
-    for (char** p = environ; *p != nullptr; ++p) {
-      std::string_view entry(*p);
-      const size_t eq = entry.find('=');
-      if (eq != std::string_view::npos && eq > 0) {
-        env_map[std::string(entry.substr(0, eq))] = std::string(entry.substr(eq + 1));
-      }
-    }
-  }
-  for (const auto& [k, v] : resolved_env) {
-    env_map[k] = v;
-  }
+  env_map.reserve(env_entries.size());
+  for (const auto& [k, v] : env_entries) env_map.emplace(k, v);
+  for (auto& e : env_entries) crypto::secureWipeMemory(e.second.data(), e.second.size());
   std::vector<std::string> env_storage;
   env_storage.reserve(env_map.size());
   for (const auto& [k, v] : env_map) {

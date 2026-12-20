@@ -1,6 +1,8 @@
 add_executable(dsh_desktop
   main.cpp
   crash_guard.cpp
+  crash_report.cpp
+  fatal_recovery.cpp
 )
 target_link_libraries(dsh_desktop
   PRIVATE

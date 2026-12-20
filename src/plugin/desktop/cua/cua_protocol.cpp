@@ -15,6 +15,9 @@ const char* kBasicInputSchemaLiteral =
 const char* kSystemInputSchemaLiteral =
 #include "plugin/desktop/cua/cua_protocol_schema_system.inc"
     ;
+const char* kNativeOnlySchemaLiteral =
+#include "plugin/desktop/cua/cua_protocol_schema_native_only.inc"
+    ;
 
 std::string childPath(const std::string& path, const std::string& key) {
   return path.empty() ? key : path + "." + key;
@@ -251,6 +254,59 @@ const std::vector<std::string>& cuaProtocolMethods() {
   return methods;
 }
 
+const nlohmann::json& cuaNativeOnlyOperations() {
+  static const nlohmann::json operations = [] {
+    try { return nlohmann::json::parse(kNativeOnlySchemaLiteral); }
+    catch (...) { return nlohmann::json::array(); }
+  }();
+  return operations;
+}
+
+const std::vector<std::string>& cuaNativeOnlyMethods() {
+  static const std::vector<std::string> methods = [] {
+    std::vector<std::string> out;
+    for (const auto& branch : cuaNativeOnlyOperations()) {
+      if (branch.is_object() && branch.contains("properties") && branch["properties"].is_object()) {
+        const auto& mp = branch["properties"];
+        if (mp.contains("method") && mp["method"].is_object() && mp["method"].contains("const") &&
+            mp["method"]["const"].is_string()) {
+          out.push_back(mp["method"]["const"].get<std::string>());
+        }
+      }
+    }
+    return out;
+  }();
+  return methods;
+}
+
+const nlohmann::json& cuaNativeOnlySchema() {
+  static const nlohmann::json schema = [] {
+    nlohmann::json out = nlohmann::json::object();
+    out["$schema"] = "https://json-schema.org/draft/2020-12/schema";
+    out["oneOf"] = cuaNativeOnlyOperations();
+    return out;
+  }();
+  return schema;
+}
+
+std::optional<CuaRequest> parseCuaNativeOnlyRequest(const nlohmann::json& args, std::string& error) {
+  const auto& schema = cuaNativeOnlySchema();
+  if (!schema.contains("oneOf") || !schema["oneOf"].is_array() || schema["oneOf"].empty()) {
+    error = "native-only schema unavailable";
+    return std::nullopt;
+  }
+  if (auto err = validateAt(args, schema, schema, "")) {
+    const std::string method = args.is_object() && args.contains("method") && args["method"].is_string()
+                                   ? args["method"].get<std::string>() : std::string();
+    error = (method.empty() ? std::string() : method + " ") + *err;
+    return std::nullopt;
+  }
+  CuaRequest request;
+  request.method = args["method"].get<std::string>();
+  request.params = args["params"];
+  return request;
+}
+
 std::optional<CuaRequest> parseCuaRequest(const nlohmann::json& args, bool system_input, std::string& error) {
   const auto& schema = cuaProtocolInputSchema(system_input);
   if (auto err = validateAt(args, schema, schema, "")) {
@@ -408,6 +464,33 @@ std::optional<nlohmann::json> cuaRequestToLegacyArgs(const CuaRequest& request, 
     a["action"] = "screenshot";
     copyIfPresent(p, "appHandle", a, "app_handle");
     copyIfPresent(p, "windowId", a, "window_id");
+  } else {
+    error = "UNSUPPORTED_METHOD: " + m;
+    return std::nullopt;
+  }
+  return a;
+}
+
+std::optional<nlohmann::json> cuaNativeOnlyRequestToLegacyArgs(const CuaRequest& request, std::string& error) {
+  // native-only 请求与模型方法分开映射：params 本身已由 schema 校验，这里只做后端动作名与字段转写。
+  const json& p = request.params;
+  const std::string& m = request.method;
+  json a = json::object();
+  if (m == "permissionStatus") {
+    a["action"] = "permission_status";
+  } else if (m == "applicationIcons") {
+    a["action"] = "application_icons";
+    a["paths"] = p.at("paths");
+  } else if (m == "requestPermission") {
+    a["action"] = "request_permission";
+    a["permission"] = p.at("permission");
+  } else if (m == "openPermissionSettings") {
+    a["action"] = "open_permission_settings";
+    a["permission"] = p.at("permission");
+  } else if (m == "getHeldInputs") {
+    a["action"] = "get_held_inputs";
+  } else if (m == "releaseHeldInputs") {
+    a["action"] = "release_held_inputs";
   } else {
     error = "UNSUPPORTED_METHOD: " + m;
     return std::nullopt;
@@ -589,6 +672,39 @@ std::optional<nlohmann::json> cuaResultFromLegacy(const CuaRequest& request, con
       m == "selectText" || m == "toggleMouse" || m == "click" || m == "drag" || m == "scroll" ||
       m == "typeText" || m == "paste" || m == "pressKey" || m == "sendKeyEvent") {
     return upstreamActionResult(legacy);
+  }
+  error = "UNSUPPORTED_METHOD: " + m;
+  return std::nullopt;
+}
+
+std::optional<nlohmann::json> cuaNativeOnlyResultFromLegacy(const CuaRequest& request, const nlohmann::json& legacy,
+                                                            std::string& error) {
+  // 后端已在各动作中产出原版字段；这里只做结构校验与 release 数组的取值收窄。
+  const std::string& m = request.method;
+  if (m == "permissionStatus" || m == "applicationIcons") {
+    if (!legacy.is_object()) {
+      error = m + " backend result must be an object";
+      return std::nullopt;
+    }
+    return legacy;
+  }
+  if (m == "getHeldInputs") {
+    if (!legacy.is_array()) {
+      error = "getHeldInputs backend result must be an array";
+      return std::nullopt;
+    }
+    return legacy;
+  }
+  if (m == "releaseHeldInputs") {
+    if (!legacy.is_object() || !legacy.contains("inputs") || !legacy["inputs"].is_array()) {
+      error = "releaseHeldInputs backend result has no inputs array";
+      return std::nullopt;
+    }
+    return legacy["inputs"];
+  }
+  if (m == "requestPermission" || m == "openPermissionSettings") {
+    // Windows native 对两者固定返回 UNSUPPORTED；若未来平台返回成功，结果已是原版结构。
+    return legacy;
   }
   error = "UNSUPPORTED_METHOD: " + m;
   return std::nullopt;

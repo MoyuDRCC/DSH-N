@@ -144,6 +144,20 @@ LocalWorld::~LocalWorld() {
 #endif
 }
 
+std::vector<std::string> LocalWorld::sandboxExtraWritableDirs() const {
+  std::vector<std::string> out;
+  out.reserve(worktree_writable_dirs_.size());
+  for (const auto& wd : worktree_writable_dirs_) out.push_back(utf::wideToUtf8(wd.wstring()));
+  return out;
+}
+
+std::vector<std::string> LocalWorld::sandboxExtraReadonlySubpaths() const {
+  std::vector<std::string> out;
+  out.reserve(worktree_readonly_subpaths_.size());
+  for (const auto& ro : worktree_readonly_subpaths_) out.push_back(utf::wideToUtf8(ro.wstring()));
+  return out;
+}
+
 agent::ProcessRequest LocalWorld::enrichSandboxProcessRequest(const agent::ProcessRequest& req) const {
   agent::ProcessRequest effective = req;
   if (effective.sandbox_temp_dir.empty() && !sandbox_temp_dir_.empty()) {
@@ -172,12 +186,8 @@ agent::WorldExecutionFacts LocalWorld::executionFacts() const {
     f.sandbox_runner = "windows-acl";
     f.sandbox_enforcement = "partial";
   }
-#elif defined(__linux__)
-  if (sandboxMode() != agent::SandboxMode::DangerFullAccess) {
-    f.sandbox_runner = "bwrap";
-    f.sandbox_enforcement = "full";
-  }
 #endif
+  // 非 Windows 本地沙箱仅为占位（受限模式由 sandbox_linux 明确返回 SANDBOX_UNAVAILABLE），不得宣称任何 runner。
   return f;
 }
 

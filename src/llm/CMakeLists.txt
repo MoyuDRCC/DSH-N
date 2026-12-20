@@ -5,6 +5,7 @@ add_library(dsh_llm STATIC
   openai_protocol.cpp
   gemini_protocol.cpp
   provider_route_utils.cpp
+  provider_catalog.cpp
   provider_registry.cpp
   deepseek/image_geometry.cpp
   deepseek/image_normalizer.cpp

@@ -4,6 +4,10 @@ add_library(dsh_compat STATIC
   zstd_frames.cpp
   session_codec.cpp
   session_store.cpp
+  session_migration.cpp
+  session_migration_v1_v2.cpp
+  session_migration_v2_v3.cpp
+  session_migration_v3_v4.cpp
   session_export.cpp
   session_export_archive.cpp
   storage_json.cpp

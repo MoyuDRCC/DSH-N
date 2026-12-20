@@ -72,6 +72,35 @@ constexpr const char* kScriptBootstrapJs = R"JS(
   h.pinSession = (sessionId, pinned) => c('dsh/host/pin_session', { sessionId, pinned: pinned !== false });
   h.renameSession = (sessionId, title) => c('dsh/host/rename_session', { sessionId, title });
   h.emitPluginEvent = (sessionId, eventName, data) => c('dsh/host/emit_plugin_event', { sessionId, eventName, data: data || {} });
+
+  // rc.4 Store seat 的 DSH-N 等价：state 为纯 JSON；actions 是草稿式变更函数 (draft, payload)。
+  // 动作在插件自己的 QuickJS 运行时内执行，随后经 dsh/host/slots/store_sync 回投宿主槽位注册表并投影到条目字段。
+  const seats = new Map();
+  let nextSeat = 1;
+  class StoreSeat {
+    constructor(id) { this.seatId = id; }
+    get state() { const r = seats.get(this.seatId); return r ? JSON.parse(JSON.stringify(r.state)) : {}; }
+    dispatch(name, payload) {
+      const rec = seats.get(this.seatId);
+      if (!rec) throw new Error('Unknown store seat: ' + this.seatId);
+      const fn = rec.actions && rec.actions[name];
+      if (typeof fn !== 'function') throw new Error('Unknown store action: ' + name);
+      const draft = JSON.parse(JSON.stringify(rec.state || {}));
+      fn(draft, payload);
+      rec.state = draft;
+      return c('dsh/host/slots/store_sync', { seat: this.seatId, state: draft });
+    }
+  }
+  g.dsh.slots.defineStore = function(def) {
+    const d = def || {};
+    const seed = typeof d.init === 'function' ? d.init() : (d.init !== undefined ? d.init : {});
+    const id = nextSeat++;
+    seats.set(id, { state: JSON.parse(JSON.stringify(seed === undefined ? {} : seed)), actions: d.actions || {} });
+    return new StoreSeat(id);
+  };
+  // DSH-N 原生槽位始终已声明：inject 立即执行注册工厂；未声明的槽位键仍由 register 抛出
+  g.dsh.slots.inject = function(name, factory) { return factory(); };
+
   g.console = { log: (...a) => g.dsh.log('INFO', ...a), info: (...a) => g.dsh.log('INFO', ...a), warn: (...a) => g.dsh.log('WARN', ...a), error: (...a) => g.dsh.log('ERROR', ...a) };
 })();
 )JS";
@@ -372,9 +401,9 @@ struct ScriptPluginRuntime::ActorImpl {
     auto host_ctx = self->makeHostContext();
     auto stop_tok = self->owner->runtime_stop_src_.get_token();
 
-    // storage_kv（kv_get/kv_set/kv_delete/kv_keys）为纯本地文件操作，在插件 Actor 线程按 FIFO 同步落盘，
-    // 避免并发线程池乱序导致旧 kvSet 覆盖新状态，或重启时与后台未落盘写入竞态。
-    if (method.starts_with("dsh/host/kv_")) {
+    // storage_kv（kv_get/kv_set/kv_delete/kv_keys）与动态槽位注册（dsh/host/slots/*）都是宿主状态操作：
+    // 在插件 Actor 线程按 FIFO 同步执行，避免线程池乱序导致旧 kvSet 覆盖新状态、store_sync 倒序或注销后重建。
+    if (method.starts_with("dsh/host/kv_") || method.starts_with("dsh/host/slots/")) {
       bool ok = false;
       nlohmann::json res = nlohmann::json::object();
       std::string err_msg;
@@ -497,6 +526,71 @@ struct ScriptPluginRuntime::ActorImpl {
           self->makeHostContext(), "notifications/dsh/contribution_changed", payload);
     } catch (const std::exception& ex) {
       return JS_ThrowInternalError(ctx, "dsh.slots.contribute failed: %s", ex.what());
+    }
+    return JS_UNDEFINED;
+  }
+
+  // dsh.slots.register(options)：rc.4 SlotCore.register 语义的同步原生绑定，返回幂等 disposer。
+  // options.store 若是 defineStore 返回的 StoreSeat（自有属性只有 seatId），这里补上当前 state。
+  static JSValue jsSlotsRegister(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    auto* self = static_cast<ActorImpl*>(JS_GetContextOpaque(ctx));
+    if (!self || !self->owner) return JS_ThrowInternalError(ctx, "Runtime unavailable");
+    if (argc < 1 || !JS_IsObject(argv[0]) || JS_IsNull(argv[0])) {
+      return JS_ThrowTypeError(ctx, "dsh.slots.register(options) requires an options object");
+    }
+    if (argc >= 2 && !JS_IsUndefined(argv[1])) {
+      return JS_ThrowTypeError(
+          ctx, "dsh.slots.register(options) only accepts declarative options in DSH-N; component functions are not supported");
+    }
+    nlohmann::json params = nlohmann::json::object();
+    std::string err;
+    if (!exec::jsToJson(ctx, argv[0], params, err, false) || !params.is_object()) {
+      return JS_ThrowTypeError(ctx, "Invalid slot registration: %s", err.c_str());
+    }
+    JSValue store_val = JS_GetPropertyStr(ctx, argv[0], "store");
+    if (JS_IsException(store_val)) {
+      JS_FreeValue(ctx, JS_GetException(ctx));
+      store_val = JS_UNDEFINED;
+    }
+    if (JS_IsObject(store_val) && !JS_IsNull(store_val) && params.contains("store") && params["store"].is_object()) {
+      JSValue state_val = JS_GetPropertyStr(ctx, store_val, "state");
+      nlohmann::json state = nlohmann::json::object();
+      std::string state_err;
+      if (!JS_IsException(state_val) && !exec::jsToJson(ctx, state_val, state, state_err, false)) {
+        state = nlohmann::json::object();
+      }
+      JS_FreeValue(ctx, state_val);
+      params["store"]["state"] = std::move(state);
+    }
+    JS_FreeValue(ctx, store_val);
+
+    try {
+      const nlohmann::json res = HostApiDispatcher::registerSlot(self->makeHostContext(), params);
+      const uint64_t rid = res.value("id", uint64_t{0});
+      JSValue rid_val = JS_NewInt64(ctx, static_cast<int64_t>(rid));
+      JSValue disposer = JS_NewCFunctionData(ctx, &ActorImpl::jsSlotsDispose, 0, 0, 1, &rid_val);
+      JS_FreeValue(ctx, rid_val);
+      return disposer;
+    } catch (const std::exception& ex) {
+      // quickjs-ng 将 InternalError 标记为不可捕获；注册冲突/校验失败必须是脚本可 try/catch 的普通 Error（同 rc.4 register 抛 Error）
+      return JS_ThrowPlainError(ctx, "dsh.slots.register failed: %s", ex.what());
+    }
+  }
+
+  static JSValue jsSlotsDispose(JSContext* ctx,
+                                JSValueConst,
+                                int /*argc*/,
+                                JSValueConst* /*argv*/,
+                                int /*magic*/,
+                                JSValue* func_data) {
+    auto* self = static_cast<ActorImpl*>(JS_GetContextOpaque(ctx));
+    int64_t rid = 0;
+    JS_ToInt64(ctx, &rid, func_data[0]);
+    if (!self || !self->owner || rid <= 0) return JS_UNDEFINED;
+    try {
+      (void)HostApiDispatcher::unregisterSlot(self->makeHostContext(), static_cast<uint64_t>(rid));
+    } catch (const std::exception& ex) {
+      self->owner->appendLog("ERROR", std::string("dsh.slots disposer failed: ") + ex.what());
     }
     return JS_UNDEFINED;
   }
@@ -659,6 +753,7 @@ struct ScriptPluginRuntime::ActorImpl {
 
     JSValue slots_obj = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, slots_obj, "contribute", JS_NewCFunction(ctx, &jsSlotsContribute, "contribute", 1));
+    JS_SetPropertyStr(ctx, slots_obj, "register", JS_NewCFunction(ctx, &jsSlotsRegister, "register", 1));
     JS_SetPropertyStr(ctx, slots_obj, "onAction", JS_NewCFunction(ctx, &jsSlotsOnAction, "onAction", 1));
     JS_SetPropertyStr(ctx, dsh_obj, "slots", slots_obj);
 
@@ -1131,6 +1226,7 @@ void ScriptPluginRuntime::shutdown() {
     actor_thread_.join();
   }
   unregisterMountedTools();
+  HostApiDispatcher::clearSlotsForPlugin(spec_.plugin_id);
   owned_pool_.reset();
 }
 
