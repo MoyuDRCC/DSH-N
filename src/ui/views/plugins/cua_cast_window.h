@@ -23,7 +23,7 @@ public:
   // 按 CuaAccessService 的本机活跃窗口目标列表同步多路投屏窗（返回当前是否至少有一路投屏窗处于打开态）
   bool syncWithController(const std::shared_ptr<AppController>& ctrl,
                           const std::shared_ptr<plugin::CuaAccessService>& svc,
-                          const plugin::CuaLiveSnapshot& snap);
+                          bool block_preview);
 
   // 仅关闭当前全部投屏窗并让后台采集线程进入空闲等待（运行期切换模式/隐藏预览时调用）
   void closeAll();

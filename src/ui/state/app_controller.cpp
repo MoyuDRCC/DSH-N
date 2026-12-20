@@ -520,10 +520,6 @@ void AppController::bindAuxApp(el::App* app) {
   else cua_pip_->setApp(app);
 }
 
-void AppController::openCuaPipWindow() {
-  if (cua_pip_) cua_pip_->openPinned(shared_from_this());
-}
-
 void AppController::syncCuaPipWindow() {
   if (cua_pip_) cua_pip_->syncWithController(shared_from_this());
 }

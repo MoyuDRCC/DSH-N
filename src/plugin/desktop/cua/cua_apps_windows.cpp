@@ -516,9 +516,14 @@ CuaEnvStatus queryNativeEnvStatus() {
     wchar_t name[128]{};
     DWORD needed = 0;
     if (GetUserObjectInformationW(desk, UOI_NAME, name, sizeof(name), &needed)) {
+      st.desktop_status_known = true;
       st.desktop_interactive = (toLowerAscii(utf::wideToUtf8(name)) == "default");
     }
     CloseDesktop(desk);
+  } else if (GetLastError() == ERROR_ACCESS_DENIED) {
+    // 锁屏/登录切换到 Winlogon 安全桌面时普通进程无权打开输入桌面，据此报告“已锁定”而非未知
+    st.desktop_status_known = true;
+    st.desktop_interactive = false;
   }
   st.wgc_available = s_wgc_ok;
   st.uia_available = true;
@@ -603,7 +608,7 @@ std::vector<CuaAppInfo> listDesktopApps() {
       },
       reinterpret_cast<LPARAM>(&ectx));
 
-  // 2) 合并 shell:AppsFolder 已安装应用清单（15s TTL 缓存 + 实时过滤黑名单与自身进程）
+  // 2) 合并 shell:AppsFolder 已安装应用清单（15s TTL 缓存 + 实时排除自身进程）
   const auto installed = queryInstalledAppsCached();
   for (const auto& row : installed) {
     if (!row.resolved_exe.empty() && !self_exe.empty() && canonicalizePathKey(row.resolved_exe) == self_exe) continue;

@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <functional>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -10,6 +9,7 @@
 namespace dsh::plugin {
 
 struct CuaEnvStatus {
+  bool desktop_status_known = false;  // 桌面探测是否成功；失败时界面区分“无法检测”而非已锁定
   bool desktop_interactive = false;
   bool wgc_available = false;
   bool uia_available = false;
@@ -32,40 +32,7 @@ struct CuaAppDecisionRow {
   CuaAppDecisionState state = CuaAppDecisionState::Denied;
   std::vector<std::string> attributes;  // 共享权限属性（aumid:<lower> / exe:<lower>）
   bool persistent = false;              // 跨会话持久化（始终允许 / 始终拒绝）标记
-};
-
-enum class CuaRunState : uint8_t {
-  Idle = 0,
-  Running = 1,
-  PausedByUser = 2,
-};
-
-struct CuaLiveSnapshot {
-  CuaRunState run_state = CuaRunState::Idle;
-  bool show_pip_enabled = true;
-  bool block_preview = false;
-  bool block_animations = false;
-  bool yield_enabled = true;
-  std::string active_app_name;
-  std::string active_window_title;
-  std::string active_action;
-  int active_call_count = 0;
-  // 最近一次点击/拖拽落点可视化反馈（预览图归一化坐标 0..1，< 0 表示无）
-  double last_marker_nx = -1.0;
-  double last_marker_ny = -1.0;
-  int64_t last_marker_ms = 0;
-  std::string last_marker_action;
-};
-
-struct CuaPreviewFrame {
-  uint64_t seq = 0;
-  int width = 0;
-  int height = 0;
-  std::vector<uint8_t> jpeg_bytes;
-  std::string window_id;
-  std::string app_name;
-  std::string target_title;
-  int64_t captured_at_ms = 0;
+  std::string icon_png_path;            // 已保存应用的可选图标缓存路径（仅服务层填充）
 };
 
 // 本机 CUA 活跃实时投屏目标（由本地窗口操作自动登记，驱动多窗口 15fps 原生悬浮预览）
@@ -136,8 +103,6 @@ public:
 
   // 环境与授权管理
   virtual CuaEnvStatus queryEnvStatus() const = 0;
-  virtual bool isSessionAllowAll(std::string_view session_id) const = 0;
-  virtual void setSessionAllowAll(std::string_view session_id, bool allow_all) = 0;
   virtual std::vector<CuaAppDecisionRow> listSessionDecisions(std::string_view session_id) const = 0;
   virtual void revokeApp(std::string_view session_id, std::string_view app_id) = 0;
   virtual void clearRefusal(std::string_view session_id, std::string_view app_id) = 0;
@@ -146,10 +111,8 @@ public:
   virtual void resetSavedAppDecision(std::string_view /*app_id*/) {}
   virtual void setUiNotify(std::function<void()> notify) = 0;
 
-  // 运行态控制与悬浮画中画
-  virtual CuaLiveSnapshot queryLiveSnapshot() const = 0;
-  virtual std::optional<CuaPreviewFrame> latestPreviewFrame(uint64_t after_seq) const = 0;
-  virtual std::vector<CuaPreviewFrame> listActivePreviewWindows() const { return {}; }
+  // 运行态控制与本地实时投屏
+  virtual bool isPreviewBlocked() const { return false; }
   virtual std::vector<CuaCastTarget> listLocalCastTargets(std::string_view /*session_id*/ = {}) const { return {}; }
   virtual bool grabLocalCastFrameRgba(uintptr_t /*target_hwnd*/,
                                       int /*max_edge_px*/,
@@ -164,16 +127,10 @@ public:
                                       std::string_view /*window_id*/,
                                       uintptr_t /*hwnd_val*/) {}
   virtual std::vector<CuaSessionAppRow> listSessionApps(std::string_view /*session_id*/) const { return {}; }
-  virtual void requestPause() = 0;
-  virtual void requestResume() = 0;
-  virtual void requestEmergencyStop() = 0;
 
-  // 悬浮小窗区域回报与自动避让通知（本机模式下防止点击点落入悬浮窗自身）
-  virtual void updatePipBounds(int left, int top, int right, int bottom, bool visible) = 0;
-  virtual void setPipNudgeCallback(std::function<void()> on_nudge) = 0;
-  // 自动投屏窗集合的可见屏幕矩形快照（不含手动 PiP）；有窗口移动/缩放/关闭时应整体重报
+  // 自动投屏窗集合的可见屏幕矩形快照；有窗口移动/缩放/关闭时应整体重报
   virtual void updateCastPreviewBounds(const std::vector<CuaPreviewAvoidRect>& /*rects*/) {}
-  // 点击点命中一个或多个自动投屏窗时通知 UI 挪动这些窗口；PiP 仍走既有回调
+  // 点击点命中一个或多个自动投屏窗时通知 UI 挪动这些窗口
   virtual void setCastPreviewNudgeCallback(std::function<void(const std::vector<uintptr_t>&, int, int)> /*on_nudge*/) {}
 };
 

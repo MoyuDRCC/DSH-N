@@ -164,7 +164,8 @@ std::optional<uintptr_t> parseHwndId(std::string_view raw);
 std::vector<std::string> collectCuaAppAttributes(const CuaAppInfo& app);
 bool hasSharedCuaAttribute(const std::vector<std::string>& a, const std::vector<std::string>& b);
 
-// 字符串黑名单匹配（进程名、完整路径、AUMID 或窗口标题包含任一关键词即阻断）
+// 仅查询已缓存的 Windows 应用图标 PNG 路径（不触发提取或文件系统写入；未命中返回空串）
+std::string cachedCuaAppIconPng(std::string_view exe_path, const std::filesystem::path& cache_dir);
 // 提取 Windows 应用可执行文件的 32x32 图标并缓存为 PNG 文件路径（失败返回空串）
 std::string extractCuaAppIconPng(std::string_view exe_path, const std::filesystem::path& cache_dir);
 
@@ -346,7 +347,7 @@ private:
   std::unique_ptr<Impl> impl_;
 };
 
-// 会话级按应用授权管理器（支持单应用允许、允许所有应用、拒绝、撤销与实时 UI 同步）
+// 会话级按应用授权管理器（支持单应用允许、拒绝、撤销与实时 UI 同步）
 class CuaConsentManager {
 public:
   explicit CuaConsentManager(std::filesystem::path storages_root = {});
@@ -371,7 +372,7 @@ public:
                                            agent::IUserInteractionGate* interaction,
                                            std::stop_token stop);
 
-  // 根据 app_handle 校验会话内授权是否依然有效（含黑名单、持久化拒绝与会话决定的实时复核）
+  // 根据 app_handle 校验会话内授权是否依然有效（含持久化拒绝与会话决定的实时复核）
   Result<CuaAppInfo> resolveAuthorizedApp(std::string_view session_id, std::string_view app_handle) const;
 
   void clearSession(std::string_view session_id);
@@ -382,8 +383,6 @@ public:
   std::string resolveRootSessionId(std::string_view session_id) const;
 
   CuaEnvStatus queryEnvStatus() const;
-  bool isSessionAllowAll(std::string_view session_id) const;
-  void setSessionAllowAll(std::string_view session_id, bool allow_all);
   std::vector<CuaAppDecisionRow> listSessionDecisions(std::string_view session_id) const;
   void revokeApp(std::string_view session_id, std::string_view app_id);
   void clearRefusal(std::string_view session_id, std::string_view app_id);
@@ -403,8 +402,6 @@ private:
   compat::JsonUnitDocument snapshotPersistentGrantsLocked() const;
   // 落盘授权状态；失败时记录日志并返回 false，由调用方决定是否提示
   bool flushPersistentGrants() const;
-  // 撤销会话内由 allow_all 快速路径自动写入的许可与句柄，保留显式 allow_once / allow_always
-  static bool clearAutoAllowedLocked(SessionConsentState& st);
   // 会话清理代际：阻塞审批返回后若代际变化，说明会话已被销毁，不得回写授权
   uint64_t sessionEpochLocked(std::string_view session_id) const;
   std::vector<std::string> collectRelatedAttributesLocked(std::string_view app_id,

@@ -20,7 +20,7 @@
 
 namespace dsh::ui {
 
-// 单调时钟毫秒戳（供悬浮窗动画回弹与淡出计时共用，不受系统校时影响）
+// 单调时钟毫秒戳（供投屏预览交互计时使用，不受系统校时影响）
 inline int64_t steadyNowMs() noexcept {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
              std::chrono::steady_clock::now().time_since_epoch())
@@ -28,7 +28,6 @@ inline int64_t steadyNowMs() noexcept {
 }
 
 // 按 ImageFit::Contain 语义在容器尺寸 (box_w, box_h) 中计算内接内容矩形（相对容器左上角）
-el::Rect computeContainRectForSize(int frame_w, int frame_h, float box_w, float box_h) noexcept;
 el::Rect computeContainRectForAspect(double frame_aspect, float box_w, float box_h) noexcept;
 
 // 查询当前物理主鼠标按键是否按下（Windows 下尊重系统左手鼠标 SM_SWAPBUTTON 设置）

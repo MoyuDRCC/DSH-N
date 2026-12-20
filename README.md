@@ -44,7 +44,7 @@
 - **🧩 原生隔离插件系统（`.dshn`）**：以拓扑 C++ 插件管理器替代 Node/Cordis，支持 **QuickJS 沙盒脚本 / C++ Native 二进制 SDK / 外部命令** 三种插件运行时、声明式原生 UI 槽位与内置 `PluginUiGateway`（WebView2 DirectComposition 合成 + SSE 复用），插件崩溃不拖垮宿主。
 - **🔌 官方 7 大连接器与完整 MCP 生态**：内置飞书、企业微信、钉钉、腾讯会议、Notion、腾讯文档、Linear 7 大官方连接器（镜像竞速 + 21 组 SHA-256 校验 + 5 态账号管理），完整支持自定义 MCP（`stdio` / `Streamable HTTP` / `SSE`）、OAuth 2.1（RFC 9728 / 8414 / 9207 / 7591）、`on-demand` 按需工具加载与 **Codex / Claude Code / Kimi Code / ZCode** 4 来源一键导入（防 TOCTOU HMAC 验签）。
 - **🖥️ 原生 Computer Use 与内置浏览器人机协同**：
-- **Computer Use（CUA）**：仅在本机 Windows 执行，默认采用 **Level 4 后台窗口消息**（不抢占宿主机物理键鼠），显式请求时经二次审批启用 **Level 1 系统键鼠**（`scroll` 使用系统指针且不单独申请审批）；具备 WGC 硬件截屏（P50 `~61 ms`）、UIA 增量 Diff、剪贴板无损保护、原生钴蓝流光边框与物理虚拟指针、悬浮画中画（PiP）及多窗口本机投屏、双击 Esc 急停 / 暂停，并在 PTC 中暴露 `globalThis.cua` 统一门面。
+- **Computer Use（CUA）**：仅在本机 Windows 执行，默认采用 **Level 4 后台窗口消息**（不抢占宿主机物理键鼠），显式请求时经二次审批启用 **Level 1 系统键鼠**（`scroll` 使用系统指针且不单独申请审批）；具备 WGC 硬件截屏（P50 `~61 ms`）、UIA 增量 Diff、剪贴板无损保护、原生钴蓝流光边框与物理虚拟指针、多窗口本机悬浮投屏、双击 Esc 急停 / 暂停，并在 PTC 中暴露 `globalThis.cua` 统一门面。
   - **内置浏览器（`browser-use`）**：免 Node.js 原生 **Edge WebView2 + CDP** 右侧浏览器（支持离屏保活、语义快照与多端设备视口仿真），与 CUA 共用物理与色彩视觉内核（钴蓝/暖琥珀边框、物理虚拟指针、点击涟漪、元素高亮与雷达扫描，零截屏污染、零 DOM 侵入），内置每会话**暂停 / 人工接管 / 急停**闭环、侧栏折叠迷你状态胶囊，以及聊天流紧凑动作行与截图点击准星回显。
 - **🧠 全功能 Agent 工程工作台**：覆盖多协议 LLM 路由（DeepSeek Messages / OpenAI Completions & Responses / Anthropic / Gemini）、三泳道轨迹分析器、Win32 ConPTY 常驻终端、QuickJS PTC 编排运行时、多层级子智能体与 Agent Team DAG、定时任务、Git Worktree、SSH 远程工作区、语音输入与语音朗读（Read Aloud）。
 

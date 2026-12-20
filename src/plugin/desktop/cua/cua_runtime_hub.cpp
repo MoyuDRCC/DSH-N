@@ -13,36 +13,6 @@ CuaRuntimeHub::CuaRuntimeHub(std::filesystem::path dsh_home)
       consent_(compat::nativeDataDir(dsh_home_)),
       yield_guard_(std::make_shared<CuaUserYieldGuard>()),
       local_backend_(yield_guard_) {
-  auto on_preview = [this](CuaPreviewFrame frame) {
-    if (consent_.config().block_preview) return;
-    // 统一在枢纽层分配单调递增 preview_seq 并补齐 captured_at_ms，确保预览槽位排序稳定且不会永不过期
-    frame.seq = preview_seq_.fetch_add(1, std::memory_order_relaxed);
-    if (frame.captured_at_ms <= 0) {
-      frame.captured_at_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                 std::chrono::steady_clock::now().time_since_epoch())
-                                 .count();
-    }
-    {
-      std::scoped_lock lk(preview_mu_);
-      latest_preview_ = frame;
-      // 多窗口实时预览槽位（最多保留最近 3 个活跃窗口）
-      const std::string key = frame.window_id.empty() ? frame.target_title : frame.window_id;
-      auto it = std::find_if(active_previews_.begin(), active_previews_.end(), [&](const CuaPreviewFrame& x) {
-        const std::string xk = x.window_id.empty() ? x.target_title : x.window_id;
-        return xk == key;
-      });
-      if (it != active_previews_.end()) {
-        *it = std::move(frame);
-      } else {
-        active_previews_.push_back(std::move(frame));
-      }
-      std::sort(active_previews_.begin(), active_previews_.end(),
-                [](const CuaPreviewFrame& a, const CuaPreviewFrame& b) { return a.seq > b.seq; });
-      if (active_previews_.size() > 3u) active_previews_.resize(3u);
-    }
-    fireUiNotify();
-  };
-  local_backend_.setPreviewCallback(on_preview);
   local_backend_.setCastTargetCallback([this](CuaCastTarget target) {
     if (target.hwnd_val == 0) return;
     // 在获取 preview_mu_ 前完成配置读取与根会话解析，严格保持锁序一致并避免持锁执行会话存储查找
@@ -144,15 +114,73 @@ void CuaRuntimeHub::stopRevokeWorker() {
   if (joining.joinable()) joining.join();
 }
 
+void CuaRuntimeHub::stopIconWorker() const {
+  std::thread joining;
+  {
+    std::scoped_lock lk(icon_mu_);
+    icon_stopping_ = true;
+    icon_queue_.clear();
+    joining = std::move(icon_worker_);
+  }
+  icon_cv_.notify_all();
+  if (joining.joinable()) joining.join();
+}
+
+void CuaRuntimeHub::iconWorkerLoop() const {
+  const auto cache_dir = dsh_home_ / "cache" / "cua-icons";
+  for (;;) {
+    std::string exe_path;
+    {
+      std::unique_lock lk(icon_mu_);
+      icon_cv_.wait(lk, [this]() { return icon_stopping_ || !icon_queue_.empty(); });
+      if (icon_stopping_ && icon_queue_.empty()) return;
+      exe_path = std::move(icon_queue_.front());
+      icon_queue_.pop_front();
+    }
+    // 后台线程入口不允许异常逃逸；提取或通知失败都按“本路径无图标”负缓存并继续服务后续请求
+    try {
+      std::string path = extractCuaAppIconPng(exe_path, cache_dir);
+      bool stopping = false;
+      {
+        std::scoped_lock lk(icon_mu_);
+        icon_paths_[exe_path] = std::move(path);
+        stopping = icon_stopping_;
+      }
+      if (!stopping) fireUiNotify();
+    } catch (...) {
+      std::scoped_lock lk(icon_mu_);
+      icon_paths_[exe_path].clear();
+    }
+  }
+}
+
+std::string CuaRuntimeHub::savedAppIcon(std::string_view exe_path) const {
+  if (exe_path.empty()) return {};
+  const std::string key(exe_path);
+  std::scoped_lock lk(icon_mu_);
+  if (auto it = icon_paths_.find(key); it != icon_paths_.end()) return it->second;
+  if (icon_stopping_ || !icon_requested_.insert(key).second) return {};
+  std::string cached = cachedCuaAppIconPng(key, dsh_home_ / "cache" / "cua-icons");
+  if (!cached.empty()) {
+    icon_paths_.emplace(key, cached);
+    return cached;
+  }
+  if (!icon_worker_.joinable()) icon_worker_ = std::thread([this]() { iconWorkerLoop(); });
+  icon_queue_.push_back(key);
+  icon_cv_.notify_one();
+  return {};
+}
+
 CuaRuntimeHub::~CuaRuntimeHub() {
   shutdown();
 }
 
 void CuaRuntimeHub::shutdown() {
+  // 图标补提取线程可能回推 UI，先停止并回收，再解绑通知
+  stopIconWorker();
   // 1) 先解绑所有对外/内部回调，防止停机期触发急停或状态变更再次拉起 revoke_worker_ 或回推 UI
   yield_guard_->setStateChangedCallback(nullptr);
   consent_.bindRevokeCallback(nullptr);
-  local_backend_.setPreviewCallback(nullptr);
   local_backend_.setCastTargetCallback(nullptr);
 
   // 2) 中断活跃输入与监控，再回收异步清理线程
@@ -173,9 +201,7 @@ void CuaRuntimeHub::applyConfig(const CuaConfig& next) {
   if (next.block_preview) {
     wgc_streams_.releaseAll();
     std::scoped_lock lk(preview_mu_);
-    active_previews_.clear();
     local_cast_targets_.clear();
-    latest_preview_.reset();
   }
   fireUiNotify();
 }
@@ -188,29 +214,16 @@ void CuaRuntimeHub::markSessionUsedCua(std::string_view session_id) {
   cua_active_root_sessions_.insert(root_sid);
 }
 
-void CuaRuntimeHub::beginActionTrace(std::string_view session_id,
-                                     std::string_view action,
-                                     std::string_view app_name,
-                                     std::string_view win_title) {
+void CuaRuntimeHub::beginActionTrace(std::string_view session_id) {
   const std::string root_sid = session_id.empty() ? std::string{} : consent_.resolveRootSessionId(session_id);
-  {
-    std::scoped_lock lk(state_mu_);
-    ++active_calls_;
-    if (!root_sid.empty()) cua_active_root_sessions_.insert(root_sid);
-    active_action_ = std::string(action);
-    if (!app_name.empty()) active_app_name_ = std::string(app_name);
-    if (!win_title.empty()) active_window_title_ = std::string(win_title);
-  }
-  fireUiNotify();
+  std::scoped_lock lk(state_mu_);
+  ++active_calls_;
+  if (!root_sid.empty()) cua_active_root_sessions_.insert(root_sid);
 }
 
 void CuaRuntimeHub::endActionTrace() {
-  {
-    std::scoped_lock lk(state_mu_);
-    if (active_calls_ > 0) --active_calls_;
-    if (active_calls_ == 0) active_action_.clear();
-  }
-  fireUiNotify();
+  std::scoped_lock lk(state_mu_);
+  if (active_calls_ > 0) --active_calls_;
 }
 
 void CuaRuntimeHub::recordSessionAppAccess(std::string_view session_id, const CuaAppInfo& app) {
@@ -240,21 +253,6 @@ void CuaRuntimeHub::recordSessionAppAccess(std::string_view session_id, const Cu
       list.push_back({app.app_id, app.display_name.empty() ? app.app_id : app.display_name,
                       app.exe_path, std::move(icon_path), true, now_ms});
     }
-  }
-  fireUiNotify();
-}
-
-void CuaRuntimeHub::recordActionMarker(double nx, double ny, std::string_view action) {
-  if (nx < 0.0 || ny < 0.0) return;
-  const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                          std::chrono::steady_clock::now().time_since_epoch())
-                          .count();
-  {
-    std::scoped_lock lk(state_mu_);
-    last_marker_nx_ = nx;
-    last_marker_ny_ = ny;
-    last_marker_ms_ = now_ms;
-    last_marker_action_ = std::string(action);
   }
   fireUiNotify();
 }
@@ -328,7 +326,13 @@ CuaEnvStatus CuaRuntimeHub::queryEnvStatus() const {
 }
 
 std::vector<CuaAppDecisionRow> CuaRuntimeHub::listSavedAppDecisions() const {
-  return consent_.listSavedAppDecisions();
+  auto rows = consent_.listSavedAppDecisions();
+  for (auto& row : rows) {
+    if (!row.exe_path.empty()) {
+      row.icon_png_path = savedAppIcon(row.exe_path);
+    }
+  }
+  return rows;
 }
 
 void CuaRuntimeHub::resetSavedAppDecision(std::string_view app_id) {
@@ -343,50 +347,8 @@ void CuaRuntimeHub::setUiNotify(std::function<void()> notify) {
   consent_.setUiNotify(std::move(notify));
 }
 
-CuaLiveSnapshot CuaRuntimeHub::queryLiveSnapshot() const {
-  const auto cfg = consent_.config();
-  CuaLiveSnapshot snap;
-  snap.show_pip_enabled = !cfg.block_preview;
-  snap.block_preview = cfg.block_preview;
-  snap.block_animations = cfg.block_animations;
-  snap.yield_enabled = true;
-
-  {
-    std::scoped_lock lk(state_mu_);
-    snap.active_app_name = active_app_name_;
-    snap.active_window_title = active_window_title_;
-    snap.active_action = active_action_;
-    snap.active_call_count = active_calls_;
-    snap.last_marker_nx = last_marker_nx_;
-    snap.last_marker_ny = last_marker_ny_;
-    snap.last_marker_ms = last_marker_ms_;
-    snap.last_marker_action = last_marker_action_;
-  }
-
-  if (yield_guard_->isPaused()) snap.run_state = CuaRunState::PausedByUser;
-  else if (snap.active_call_count > 0) snap.run_state = CuaRunState::Running;
-  else snap.run_state = CuaRunState::Idle;
-  return snap;
-}
-
-std::optional<CuaPreviewFrame> CuaRuntimeHub::latestPreviewFrame(uint64_t after_seq) const {
-  std::scoped_lock lk(preview_mu_);
-  if (!latest_preview_.has_value() || latest_preview_->seq <= after_seq) return std::nullopt;
-  return latest_preview_;
-}
-
-std::vector<CuaPreviewFrame> CuaRuntimeHub::listActivePreviewWindows() const {
-  if (consent_.config().block_preview) return {};
-  const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                             std::chrono::steady_clock::now().time_since_epoch())
-                             .count();
-  std::scoped_lock lk(preview_mu_);
-  std::vector<CuaPreviewFrame> out;
-  for (const auto& f : active_previews_) {
-    if (f.captured_at_ms > 0 && (now_ms - f.captured_at_ms) > 60'000) continue;
-    out.push_back(f);
-  }
-  return out;
+bool CuaRuntimeHub::isPreviewBlocked() const {
+  return consent_.config().block_preview;
 }
 
 std::vector<CuaCastTarget> CuaRuntimeHub::listLocalCastTargets(std::string_view session_id) const {
@@ -503,28 +465,6 @@ std::vector<CuaSessionAppRow> CuaRuntimeHub::listSessionApps(std::string_view se
     return a.last_used_at_ms > b.last_used_at_ms;
   });
   return out;
-}
-
-void CuaRuntimeHub::requestPause() {
-  yield_guard_->requestPause();
-}
-
-void CuaRuntimeHub::requestResume() {
-  yield_guard_->requestResume();
-  fireUiNotify();
-}
-
-void CuaRuntimeHub::requestEmergencyStop() {
-  // yield_guard_->requestEmergencyStop() 会通过已绑定的状态回调排入本机按住键异步清理并刷新 UI
-  yield_guard_->requestEmergencyStop();
-}
-
-void CuaRuntimeHub::updatePipBounds(int left, int top, int right, int bottom, bool visible) {
-  local_backend_.setPipAvoidBounds(left, top, right, bottom, visible);
-}
-
-void CuaRuntimeHub::setPipNudgeCallback(std::function<void()> on_nudge) {
-  local_backend_.setPipNudgeCallback(std::move(on_nudge));
 }
 
 void CuaRuntimeHub::updateCastPreviewBounds(const std::vector<CuaPreviewAvoidRect>& rects) {

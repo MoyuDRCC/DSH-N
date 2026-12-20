@@ -10,16 +10,6 @@
 
 namespace dsh::ui {
 
-el::Rect computeContainRectForSize(int frame_w, int frame_h, float box_w, float box_h) noexcept {
-  if (frame_w <= 0 || frame_h <= 0 || box_w <= 1.f || box_h <= 1.f) {
-    return {0.f, 0.f, box_w, box_h};
-  }
-  const float sc = std::min(box_w / static_cast<float>(frame_w), box_h / static_cast<float>(frame_h));
-  const float dw = static_cast<float>(frame_w) * sc;
-  const float dh = static_cast<float>(frame_h) * sc;
-  return {(box_w - dw) * 0.5f, (box_h - dh) * 0.5f, dw, dh};
-}
-
 el::Rect computeContainRectForAspect(double frame_aspect, float box_w, float box_h) noexcept {
   if (box_w <= 1.f || box_h <= 1.f) return {0.f, 0.f, box_w, box_h};
   const double safe_aspect = std::max(0.1, frame_aspect);

@@ -26,7 +26,7 @@ std::string builtinCuaToolGuidance(bool allow_system_input) {
       "`invoke` usually does not require activating the app and never moves the system pointer. "
       "If a minimized window must be visible, use `show` to restore it in the background (level 3) and check its state. "
       "Use `activate` only when the operation needs the foreground (level 2); explain the focus change first.\n\n"
-      "1. Discover & authorize an app first: call `list_apps`, then `get_app(selector)` (triggers user approval: allow this session, allow always, allow all apps in this session, or deny; never bypass a refusal). "
+      "1. Discover & authorize an app first: call `list_apps`, then `get_app(selector)` (triggers user approval: allow this session, allow always, deny, or deny always; never bypass a refusal). "
       "If the application is not running, `get_app` implicitly launches it in the background; use the returned `app_handle` directly (e.g. `list_windows(app_handle)`). Reserve `launch_app(app_handle)` only when the task requires a new application instance.\n"
       "2. Prefer UI Automation over raw pixels: call `get_state(app_handle, window_id)` to inspect the accessibility tree (`snapshot_id` + element refs `e1`, `e2`, ...) and interact via `invoke`, `set_value` (preferred for editable fields supporting ValuePattern), `select_text`, `list_actions`, or `perform_action` (e.g. `Scroll.Scroll` / `Scroll.SetScrollPercent` for background scrolling without taking focus). "
       "If `hasUnreadableElements` is true, re-read `get_state` or inspect with `screenshot` before concluding a control is absent.\n";

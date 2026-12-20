@@ -40,12 +40,7 @@ void jpegVecCallback(void* ctx, void* data, int size) {
   out->insert(out->end(), p, p + size);
 }
 
-}  // namespace
-#endif
-
-std::string extractCuaAppIconPng(std::string_view exe_path, const std::filesystem::path& cache_dir) {
-#ifdef _WIN32
-  if (exe_path.empty() || cache_dir.empty()) return {};
+std::filesystem::path cuaAppIconCachePath(std::string_view exe_path, const std::filesystem::path& cache_dir) {
   uint64_t h = 14695981039346656037ULL;
   for (unsigned char c : toLowerAscii(exe_path)) {
     h ^= static_cast<uint64_t>(c);
@@ -53,12 +48,35 @@ std::string extractCuaAppIconPng(std::string_view exe_path, const std::filesyste
   }
   std::ostringstream fn;
   fn << std::hex << h << ".png";
+  return cache_dir / fn.str();
+}
+
+}  // namespace
+#endif
+
+std::string cachedCuaAppIconPng(std::string_view exe_path, const std::filesystem::path& cache_dir) {
+#ifdef _WIN32
+  if (exe_path.empty() || cache_dir.empty()) return {};
   std::error_code ec;
-  std::filesystem::create_directories(cache_dir, ec);
-  const std::filesystem::path out_path = cache_dir / fn.str();
+  const std::filesystem::path out_path = cuaAppIconCachePath(exe_path, cache_dir);
   if (std::filesystem::is_regular_file(out_path, ec) && std::filesystem::file_size(out_path, ec) > 0) {
     return utf::wideToUtf8(out_path.wstring());
   }
+  return {};
+#else
+  (void)exe_path;
+  (void)cache_dir;
+  return {};
+#endif
+}
+
+std::string extractCuaAppIconPng(std::string_view exe_path, const std::filesystem::path& cache_dir) {
+#ifdef _WIN32
+  if (exe_path.empty() || cache_dir.empty()) return {};
+  if (std::string cached = cachedCuaAppIconPng(exe_path, cache_dir); !cached.empty()) return cached;
+  std::error_code ec;
+  std::filesystem::create_directories(cache_dir, ec);
+  const std::filesystem::path out_path = cuaAppIconCachePath(exe_path, cache_dir);
 
   const std::wstring wexe = utf::utf8ToWide(exe_path);
   HICON hicon = nullptr;

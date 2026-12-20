@@ -9,6 +9,7 @@
 #include "compat/attachments.h"
 #include "compat/session_store.h"
 #include "plugin/services/action_cards_service.h"
+#include "plugin/services/cua_service.h"
 #include "plugin/services/forge_service.h"
 #include "plugin/services/session_ext_services.h"
 #include "plugin/services/voice_input_service.h"
@@ -357,7 +358,7 @@ void AppController::restartPlugin(std::string_view plugin_id) {
 void AppController::restartPluginUi(std::string_view plugin_id) {
   if (!plugin_mgr_ || plugin_id.empty()) return;
   if (plugin_id == "computer-use" && cua_pip_) {
-    // 重启前先卸载悬浮 PiP 与本地投屏窗，避免重建服务期间残留悬空绑定
+    // 重启前先卸载本地投屏窗，避免重建服务期间残留悬空绑定
     cua_pip_->closeWindow();
   }
   auto r = plugin_mgr_->restartPlugin(plugin_id);
@@ -432,6 +433,25 @@ void AppController::onWindowDeactivated() {
       vsvc && vsvc->isRecording()) {
     vsvc->cancelRecording();
   }
+}
+
+// 主窗口重获焦点时重新探测桌面环境；仅状态变化时重绘 CUA 详情页，避免 alt-tab 触发整窗重组
+void AppController::onWindowActivatedForCuaStatus() {
+  if (!plugin_mgr_) return;
+  auto svc = plugin_mgr_->services().get<plugin::CuaAccessService>();
+  if (!svc) return;
+  const auto env = svc->queryEnvStatus();
+  const bool changed = !last_cua_env_status_ ||
+      last_cua_env_status_->desktop_status_known != env.desktop_status_known ||
+      last_cua_env_status_->desktop_interactive != env.desktop_interactive ||
+      last_cua_env_status_->wgc_available != env.wgc_available ||
+      last_cua_env_status_->uia_available != env.uia_available ||
+      last_cua_env_status_->process_elevated != env.process_elevated ||
+      last_cua_env_status_->virtual_w != env.virtual_w ||
+      last_cua_env_status_->virtual_h != env.virtual_h ||
+      last_cua_env_status_->monitor_count != env.monitor_count;
+  last_cua_env_status_ = env;
+  if (changed) notifyUiChanged();
 }
 
 // 主窗口重获焦点时按 10 秒节流异步刷新当前工作区与右侧栏已打开的 Forge PR/MR 页签
@@ -547,7 +567,7 @@ void AppController::setPluginEnabledUi(std::string_view plugin_id, bool enabled)
   const auto wt_svc_before = (!enabled && plugin_id == "forge")
                                  ? plugin_mgr_->services().get<plugin::WorktreeService>()
                                  : nullptr;
-  // 停用自动电脑操作插件前先卸载悬浮 PiP 与本地投屏窗，避免持有旧服务句柄泄漏窗口
+  // 停用自动电脑操作插件前先卸载本地投屏窗，避免持有旧服务句柄泄漏窗口
   if (!enabled && plugin_id == "computer-use" && cua_pip_) {
     cua_pip_->closeWindow();
   }

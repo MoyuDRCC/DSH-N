@@ -441,32 +441,44 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
       const bool is_cua = (p.manifest.id == "computer-use");
       const std::string& detail_u8 = en ? (!p.manifest.detail_en.empty() ? p.manifest.detail_en : p.manifest.detail_zh)
                                         : (!p.manifest.detail_zh.empty() ? p.manifest.detail_zh : p.manifest.detail_en);
-      if (hasConnectorPreviewImage(p.manifest.id)) {
-        el::ui::Key(pluginFormKeyHash("detail:preview_banner"), [&]() {
-          renderConnectorPreviewImage(p.manifest.id, en, pal, is_cua ? 960.f : 640.f);
-        });
-      }
-      if (!is_cua && !detail_u8.empty()) {
-        el::ui::Key(pluginFormKeyHash("detail:markdown"), [&]() { renderPluginMarkdownDetailCard(ctrl, pal, detail_u8, !is_builtin_config); });
-      }
-
-      // 3) 官方连接器账号管理区块（仅启用态展示）
-      if (connector_account.has_value()) {
-        el::ui::Key(pluginFormKeyHash("detail:connector_account"), [&]() { renderConnectorAccountSection(ctrl, conn, *connector_account, pal); });
-      }
-
-      // 4) 配置区：专属配置卡片或暂存式 Schema 表单
       const bool has_custom_card = (p.manifest.id == "subagent" || p.manifest.id == "web-search" ||
                                     p.manifest.id == "cot-translation" || p.manifest.id == "computer-use" ||
                                     p.manifest.id == "timeline" || p.manifest.id == "voice-input" ||
                                     p.manifest.id == "read-aloud");
-      if (!is_official_connector && (has_custom_card || !p.manifest.config_schema.empty())) {
-        el::ui::Key(pluginFormKeyHash("detail:config_card"), [&]() {
-          el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
-            if (!is_builtin_config) renderPluginDetailSectionTitle(ctrl->tr(L"配置", L"Configuration"));
-            if (!renderBuiltinPluginCustomConfigCard(ctrl, p, pal)) renderStagedPluginSchemaForm(ctrl, p, pal);
+      auto renderPreview = [&]() {
+        if (hasConnectorPreviewImage(p.manifest.id)) {
+          el::ui::Key(pluginFormKeyHash("detail:preview_banner"), [&]() {
+            renderConnectorPreviewImage(p.manifest.id, en, pal, is_cua ? 0.f : 640.f);
           });
+        }
+      };
+      auto renderConfig = [&]() {
+        if (!is_official_connector && (has_custom_card || !p.manifest.config_schema.empty())) {
+          el::ui::Key(pluginFormKeyHash("detail:config_card"), [&]() {
+            el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
+              if (!is_builtin_config) renderPluginDetailSectionTitle(ctrl->tr(L"配置", L"Configuration"));
+              if (!renderBuiltinPluginCustomConfigCard(ctrl, p, pal)) renderStagedPluginSchemaForm(ctrl, p, pal);
+            });
+          });
+        }
+      };
+      if (is_cua) {
+        // ComputerUseSettings 的预览图下边距为 24px，后面紧跟权限面板
+        el::ui::Column(el::Mod().fillMaxWidth().gapSize(24.f), [&]() {
+          renderPreview();
+          renderConfig();
         });
+      } else {
+        renderPreview();
+        if (!detail_u8.empty()) {
+          el::ui::Key(pluginFormKeyHash("detail:markdown"), [&]() { renderPluginMarkdownDetailCard(ctrl, pal, detail_u8, !is_builtin_config); });
+        }
+        // 3) 官方连接器账号管理区块（仅启用态展示）
+        if (connector_account.has_value()) {
+          el::ui::Key(pluginFormKeyHash("detail:connector_account"), [&]() { renderConnectorAccountSection(ctrl, conn, *connector_account, pal); });
+        }
+        // 4) 配置区：专属配置卡片或暂存式 Schema 表单
+        renderConfig();
       }
       if (is_builtin_config) return;
 

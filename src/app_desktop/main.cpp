@@ -602,6 +602,7 @@ int main(int argc, char** argv) {
         ctrl->syncExternalSharedConfigIfNeeded();
         ctrl->onWindowActivatedForUpdateCheck();
         ctrl->onWindowActivatedForForgeRefresh();
+        ctrl->onWindowActivatedForCuaStatus();
       });
     });
   }

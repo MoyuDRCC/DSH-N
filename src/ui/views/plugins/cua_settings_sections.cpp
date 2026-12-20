@@ -1,4 +1,4 @@
-#include "ui/views/plugins/cua_pip_window.h"
+#include "ui/views/plugins/cua_settings_sections.h"
 
 #include "ui/state/app_controller.h"
 #include "ui/theme/dsh_icons.h"
@@ -33,7 +33,7 @@ void renderCuaGuidanceAndPreferencesSection(
     const DshPalette& pal,
     const plugin::CuaEnvStatus& env,
     const CuaPreferencesViewState& prefs,
-    bool cua_active) {
+    bool cua_service_present) {
   auto renderEnvNotice = [&](bool is_danger, std::wstring_view title, std::wstring_view body) {
     const el::Color bg = is_danger ? pal.danger.withAlpha(0.08f) : pal.warning.withAlpha(0.10f);
     const el::Color icon_col = is_danger ? pal.danger : pal.warning;
@@ -52,13 +52,19 @@ void renderCuaGuidanceAndPreferencesSection(
 
   // 对齐原版 PermissionPanel.tsx WindowsGuidance：桌面异常提示 + 功能说明 + 风险强调 + 桌面/权限提示 + PTC 推荐
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
-    if (!env.desktop_interactive) {
+    if (!env.desktop_status_known) {
+      renderEnvNotice(
+          true,
+          ctrl->tr(L"无法检测到可用桌面", L"Desktop session unavailable"),
+          ctrl->tr(L"无法检测到可用的桌面。请在已登录的桌面环境中运行 DeepSeek Harness，然后重试。",
+                   L"Could not detect an available desktop. Run DeepSeek Harness in a signed-in desktop session and try again."));
+    } else if (!env.desktop_interactive) {
       renderEnvNotice(
           true,
           ctrl->tr(L"桌面已锁定", L"Desktop is locked"),
           ctrl->tr(L"请解锁桌面，以便智能体查看并操作应用。",
                    L"Unlock the desktop so the agent can view and operate apps."));
-    } else if (cua_active && !env.wgc_available) {
+    } else if (cua_service_present && !env.wgc_available) {
       renderEnvNotice(
           false,
           ctrl->tr(L"窗口截图不可用", L"Window screenshots unavailable"),
@@ -89,7 +95,7 @@ void renderCuaGuidanceAndPreferencesSection(
   });
 
   // 对齐原版 PreferencesSection：独立「偏好设置」卡片，各项即改即存
-  el::ui::Column(el::Mod().fillMaxWidth().gapSize(10.f), [&]() {
+  el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
     emitSectionText(ctrl->tr(L"偏好设置", L"Preferences"), 14.f, 500, el::Tk::kColorTextPrimary);
     el::ui::Column(
         el::Mod().fillMaxWidth().background(pal.bg_surface).border(pal.border_hairline, 0.5f).radius(12.f).gapSize(0.f),

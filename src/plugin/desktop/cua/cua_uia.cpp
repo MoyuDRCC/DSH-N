@@ -672,7 +672,7 @@ Result<CuaElementPoint> CuaUiaEngine::locateElementCenter(std::string_view sessi
 uintptr_t CuaUiaEngine::snapshotWindowHwnd(std::string_view session_id,
                                            std::string_view snapshot_id) const {
   // 空 snapshot_id 的回退查找可命中旧快照中的 element，与"最新快照窗口"并不一致；
-  // 此时不提供窗口预检，交由 MTA 侧按实际匹配元素校验黑名单/UIPI。
+  // 此时不提供窗口预检，交由 MTA 侧按实际匹配元素校验 UIPI。
   if (snapshot_id.empty()) return 0;
   std::scoped_lock lk(impl_->snap_hwnd_mu);
   auto sit = impl_->snap_hwnds.find(std::string(session_id));

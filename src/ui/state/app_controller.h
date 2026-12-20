@@ -13,6 +13,7 @@
 #include "exec/ssh/ssh_session_pool.h"
 #include "llm/provider.h"
 #include "plugin/plugin_manager.h"
+#include "plugin/services/cua_service.h"
 #include "plugin/services/session_auto_resume_service.h"
 #include "ui/model/session_activity_hub.h"
 #include "ui/model/session_projector.h"
@@ -123,7 +124,6 @@ public:
   void bindReactiveStates(el::State<uint64_t> ui_rev, el::State<uint64_t> chat_stream_rev);
   void observeChatStream() const;
   void applySystemPreferences(const el::Platform::SystemPreferences& prefs);
-  void openCuaPipWindow();
   void syncCuaPipWindow();
   void onCuaStateChanged() override;
   void startInitialLoad(std::string initial_session_id = {},
@@ -631,6 +631,7 @@ public:
   void startUpdateSchedule();
   void onWindowActivatedForUpdateCheck();
   void onWindowActivatedForForgeRefresh();
+  void onWindowActivatedForCuaStatus();
   void openUpdatePrompt(bool manual = false);
   void startUpdateDownload();
   void confirmInstallAndRestart();
@@ -1847,6 +1848,7 @@ private:
   // 仅保留当前会话被移出展示窗口的提问，供输入框上下键回溯。
   std::vector<std::pair<int, std::wstring>> earlier_prompts_;
   std::chrono::steady_clock::time_point last_forge_focus_refresh_{};
+  std::optional<plugin::CuaEnvStatus> last_cua_env_status_;
 };
 
 // 清理 $DSH_HOME/tmp-attachments 下超过 24 小时的临时剪贴板图片（供后台启动线程与控制器共用）

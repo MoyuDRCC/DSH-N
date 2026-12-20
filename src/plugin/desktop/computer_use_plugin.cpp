@@ -291,7 +291,7 @@ public:
     // 解析应用授权：get_app 走两段式（先由本地后端只读解析应用身份，再由宿主机统一授权）
     std::optional<CuaAppInfo> auth_app;
     if (act == "get_app") {
-      hub_->beginActionTrace(ctx.session_id, act, llm::jsonStrOr(args, "selector"), "");
+      hub_->beginActionTrace(ctx.session_id);
       struct TraceEnd { CuaRuntimeHub* h; ~TraceEnd() { h->endActionTrace(); } } te{hub_.get()};
 
       CuaBackendRequest r_req{ctx.session_id, "_resolve_app", args, std::nullopt, cfg, ctx.model_supports_images, ctx.dsh_home};
@@ -397,7 +397,7 @@ public:
     if (hub_->yieldGuard().isEmergencyStopped()) {
       return {"USER_INTERRUPTED: Automation emergency-stopped by user; wait for next turn or resume", true};
     }
-    hub_->beginActionTrace(ctx.session_id, act, auth_app ? auth_app->display_name : std::string{}, "");
+    hub_->beginActionTrace(ctx.session_id);
     struct TraceEnd { CuaRuntimeHub* h; ~TraceEnd() { h->endActionTrace(); } } te{hub_.get()};
 
     CuaBackendRequest req;
@@ -410,28 +410,6 @@ public:
     req.dsh_home = ctx.dsh_home;
 
     auto resp = hub_->backend().execute(req, ctx.stop);
-
-    // 记录点击/拖拽在目标窗口内的归一化落点，供只显示窗口截图的悬浮画中画渲染视觉反馈
-    if (resp.ok && resp.meta && resp.meta->is_object()) {
-      auto mit = resp.meta->find("marker_action");
-      if (mit != resp.meta->end() && mit->is_string()) {
-        auto readNum = [&](const char* k) -> double {
-          auto it = resp.meta->find(k);
-          return (it != resp.meta->end() && it->is_number()) ? it->get<double>() : -1.0;
-        };
-        const double nx = readNum("win_nx");
-        const double ny = readNum("win_ny");
-        hub_->recordActionMarker(nx, ny, mit->get_ref<const std::string&>());
-      }
-    }
-
-    // get_capabilities 补充宿主机会话级授权状态
-    if (resp.ok && act == "get_capabilities" && resp.program_value && resp.program_value->is_object()) {
-      auto j = *resp.program_value;
-      j["allow_all_apps"] = hub_->isSessionAllowAll(ctx.session_id);
-      resp.output = j.dump(2);
-      resp.program_value = std::move(j);
-    }
 
     agent::ToolResult tr;
     tr.is_error = !resp.ok;
@@ -808,7 +786,7 @@ public:
       }
     });
 
-    // CUA 采用按应用显式授权（允许此应用 / 允许所有应用 / 拒绝）+ 硬黑名单，放行已授权路径避免双重弹窗打扰
+    // CUA 采用按应用显式授权（本次会话允许 / 始终允许 / 拒绝 / 始终拒绝），放行已授权路径避免双重弹窗打扰
     ctx.intercept<agent::ToolPreExecuteContext>(
         [](agent::ToolPreExecuteContext& pre, const std::function<void()>& next) {
           if (pre.tool_name == "computer_use" || pre.tool_name == "cua") {

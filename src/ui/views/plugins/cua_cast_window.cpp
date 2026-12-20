@@ -1304,7 +1304,7 @@ void CuaLocalCastManager::shutdown() {
 
 bool CuaLocalCastManager::syncWithController(const std::shared_ptr<AppController>& ctrl,
                                              const std::shared_ptr<plugin::CuaAccessService>& svc,
-                                             const plugin::CuaLiveSnapshot& snap) {
+                                             bool block_preview) {
   if (!impl_->app || !ctrl || !svc) {
     impl_->unbindAvoidService();
     closeAll();
@@ -1313,7 +1313,7 @@ bool CuaLocalCastManager::syncWithController(const std::shared_ptr<AppController
   // 每次同步确认当前服务实例；插件重载换实例时解绑旧回调并重报现有窗口矩形
   impl_->bindAvoidService(svc);
 
-  if (snap.block_preview || !snap.show_pip_enabled) {
+  if (block_preview) {
     closeAll();
     return false;
   }

@@ -82,7 +82,6 @@ int computeRemainingSeconds(int64_t deadline_steady_ms) noexcept {
 // 按后端提供的语义选项 ID 映射简洁双语标签（不依赖解析中文文案子串）
 std::wstring localizeCuaSecondaryOptionLabel(const agent::QuestionOption& opt, bool en) {
   if (opt.id == "allow_always") return en ? L"Always allow" : L"始终允许";
-  if (opt.id == "allow_all") return en ? L"Allow all" : L"允许全部";
   if (opt.id == "deny_always") return en ? L"Always deny" : L"始终拒绝";
   return utf::utf8ToWide(opt.label);
 }

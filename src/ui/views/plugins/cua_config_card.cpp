@@ -2,8 +2,10 @@
 
 #include "base/utf.h"
 #include "plugin/services/cua_service.h"
-#include "ui/views/plugins/cua_pip_window.h"
+#include "ui/theme/dsh_icons.h"
+#include "ui/views/plugins/cua_settings_sections.h"
 #include "ui/widgets/form_controls.h"
+#include "ui/widgets/view_common.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -27,8 +29,16 @@ plugin::CuaEnvStatus queryLiveCuaEnvStatus(const std::shared_ptr<plugin::CuaAcce
   plugin::CuaEnvStatus st;
 #ifdef _WIN32
   if (HDESK hd = OpenInputDesktop(0, FALSE, DESKTOP_WRITEOBJECTS)) {
-    st.desktop_interactive = true;
+    wchar_t name[128]{};
+    DWORD needed = 0;
+    if (GetUserObjectInformationW(hd, UOI_NAME, name, sizeof(name), &needed)) {
+      st.desktop_status_known = true;
+      st.desktop_interactive = (_wcsicmp(name, L"default") == 0);
+    }
     CloseDesktop(hd);
+  } else if (GetLastError() == ERROR_ACCESS_DENIED) {
+    st.desktop_status_known = true;
+    st.desktop_interactive = false;
   }
   st.virtual_w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
   st.virtual_h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
@@ -83,13 +93,42 @@ void renderCuaPermissionsList(const std::shared_ptr<AppController>& ctrl,
                       .background(pal.bg_elevated)
                       .border(pal.border_hairline, 0.5f)
                       .radius(8.f)
-                      .padding(10.f, 6.f)
+                      .padding(10.f, 8.f)
                       .alignItems(el::Align::Center)
                       .gapSize(8.f),
                   [&]() {
                     const std::wstring title = utf::utf8ToWide(r.display_name.empty() ? r.app_id : r.display_name);
-                    renderPluginFormText(title, 12.5f, 500, el::Tk::kColorTextPrimary, el::Mod().growWeight(1.f), false,
-                                         true);
+                    auto renderAppIdentity = [&]() {
+                      el::ui::Row(
+                          el::Mod().fillMaxWidth().minSize(0.f, 0.f).alignItems(el::Align::Center).gapSize(10.f),
+                          [&]() {
+                            el::ui::Box(
+                                el::Mod().fixedWidth(32.f).fixedHeight(32.f)
+                                    .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+                                [&]() {
+                                  if (!r.icon_png_path.empty()) {
+                                    const std::wstring icon_path_w = utf::utf8ToWide(r.icon_png_path);
+                                    el::ui::ImageProps ip;
+                                    ip.src = icon_path_w;
+                                    ip.fit = el::ui::ImageFit::Contain;
+                                    el::ui::Image(ip, el::Mod().fixedWidth(32.f).fixedHeight(32.f));
+                                  } else {
+                                    renderDshIcon(DshIcon::WarningTriangle, 22.f, pal.warning);
+                                  }
+                                });
+                            renderPluginFormText(title, 12.5f, 500, el::Tk::kColorTextPrimary,
+                                                 el::Mod().growWeight(1.f).minSize(0.f, 0.f));
+                          });
+                    };
+                    // Tooltip 外壳是自然宽度 Stack；外层 growWeight 盒让应用身份占满剩余宽度，
+                    // 保证名称完整换行且“再次询问”始终贴右，与原版 .application { flex:1 } 一致
+                    el::ui::Box(el::Mod().growWeight(1.f).minSize(0.f, 0.f), [&]() {
+                      if (!r.exe_path.empty()) {
+                        renderDshTooltip(utf::utf8ToWide(r.exe_path), el::Placement::BelowCenter, renderAppIdentity);
+                      } else {
+                        renderAppIdentity();
+                      }
+                    });
                     renderSecondaryOutlineBtn(
                         pal, ctrl->tr(L"再次询问", L"Ask again"), true, false,
                         [cua_svc, aid = r.app_id]() { cua_svc->resetSavedAppDecision(aid); });
@@ -144,7 +183,8 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
   auto cua_svc = ctrl->pluginManager().services().get<plugin::CuaAccessService>();
   const auto env = queryLiveCuaEnvStatus(cua_svc);
 
-  el::ui::Column(el::Mod().fillMaxWidth().gapSize(24.f), [&]() {
+  // PermissionPanel .panels 的区块间距为 32px；预览图到首个区块由详情页外层保持 24px
+  el::ui::Column(el::Mod().fillMaxWidth().gapSize(32.f), [&]() {
     renderCuaGuidanceAndPreferencesSection(ctrl, pal, env, prefs, cua_svc != nullptr);
 
     renderCuaPermissionsList(ctrl, pal, cua_svc);

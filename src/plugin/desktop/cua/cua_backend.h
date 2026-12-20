@@ -71,9 +71,7 @@ public:
   bool isPaused() const noexcept;
   bool isEmergencyStopped() const noexcept;
 
-  // UI 或外部主动暂停 / 恢复 / 急停
-  void requestPause();
-  void requestResume();
+  // 外部急停与清除停止标志（暂停/恢复由输入礼让自动驱动）
   void requestEmergencyStop();
   void clearStopFlag();
 
@@ -149,12 +147,8 @@ public:
   void clearSessionState(std::string_view session_id);
   void releaseAllInputs();
   std::vector<CuaWindowActivityNotice> takeWindowActivityNotices(std::string_view session_id);
-  void setPreviewCallback(std::function<void(CuaPreviewFrame)> cb);
   void setCastTargetCallback(std::function<void(CuaCastTarget)> cb);
 
-  // 本机模式下回报悬浮小窗屏幕矩形，若目标点击点落入悬浮窗内自动触发对角避让
-  void setPipAvoidBounds(int left, int top, int right, int bottom, bool visible);
-  void setPipNudgeCallback(std::function<void()> cb);
   // 自动投屏窗可能同时存在多路，逐窗登记矩形并在命中时通知 UI 集体避让
   void setCastPreviewAvoidBounds(const std::vector<CuaPreviewAvoidRect>& rects);
   void setCastPreviewNudgeCallback(std::function<void(const std::vector<uintptr_t>&, int, int)> cb);
@@ -176,13 +170,8 @@ private:
   CuaVirtualPointer pointer_;
   CuaWindowActivityWatcher watcher_;
   mutable std::mutex preview_mu_;
-  std::function<void(CuaPreviewFrame)> preview_cb_;
   std::function<void(CuaCastTarget)> cast_target_cb_;
-  std::mutex pip_mu_;
-  int pip_l_ = 0, pip_t_ = 0, pip_r_ = 0, pip_b_ = 0;
-  bool pip_visible_ = false;
-  std::function<void()> pip_nudge_cb_;
-  // 与 pip_mu_ 共用一把锁：单路手动 PiP 与多路自动投屏的避让规则一致
+  std::mutex cast_preview_mu_;
   std::vector<CuaPreviewAvoidRect> cast_preview_rects_;
   std::function<void(const std::vector<uintptr_t>&, int, int)> cast_preview_nudge_cb_;
 };

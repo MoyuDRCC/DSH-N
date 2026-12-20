@@ -10,7 +10,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -35,13 +34,9 @@ public:
   LocalCuaBackend& backend() { return local_backend_; }
 
   void markSessionUsedCua(std::string_view session_id);
-  void beginActionTrace(std::string_view session_id,
-                        std::string_view action,
-                        std::string_view app_name,
-                        std::string_view win_title);
+  void beginActionTrace(std::string_view session_id);
   void endActionTrace();
   void recordSessionAppAccess(std::string_view session_id, const CuaAppInfo& app);
-  void recordActionMarker(double nx, double ny, std::string_view action);
   std::vector<CuaWindowActivityNotice> takeWindowActivityNotices(std::string_view session_id);
 
   // 轮次结束：淡出该会话边框与虚拟指针，并将该会话投屏窗口剩余寿命收口至 10s
@@ -52,8 +47,6 @@ public:
 
   // ---- CuaAccessService 实现 ----
   CuaEnvStatus queryEnvStatus() const override;
-  bool isSessionAllowAll(std::string_view sid) const override { return consent_.isSessionAllowAll(sid); }
-  void setSessionAllowAll(std::string_view sid, bool v) override { consent_.setSessionAllowAll(sid, v); }
   std::vector<CuaAppDecisionRow> listSessionDecisions(std::string_view sid) const override {
     return consent_.listSessionDecisions(sid);
   }
@@ -63,9 +56,7 @@ public:
   void resetSavedAppDecision(std::string_view app_id) override;
   void setUiNotify(std::function<void()> notify) override;
 
-  CuaLiveSnapshot queryLiveSnapshot() const override;
-  std::optional<CuaPreviewFrame> latestPreviewFrame(uint64_t after_seq) const override;
-  std::vector<CuaPreviewFrame> listActivePreviewWindows() const override;
+  bool isPreviewBlocked() const override;
   std::vector<CuaCastTarget> listLocalCastTargets(std::string_view session_id = {}) const override;
   bool grabLocalCastFrameRgba(uintptr_t target_hwnd,
                               int max_edge_px,
@@ -79,11 +70,6 @@ public:
                               uintptr_t hwnd_val) override;
   std::vector<CuaSessionAppRow> listSessionApps(std::string_view session_id) const override;
 
-  void requestPause() override;
-  void requestResume() override;
-  void requestEmergencyStop() override;
-  void updatePipBounds(int left, int top, int right, int bottom, bool visible) override;
-  void setPipNudgeCallback(std::function<void()> on_nudge) override;
   void updateCastPreviewBounds(const std::vector<CuaPreviewAvoidRect>& rects) override;
   void setCastPreviewNudgeCallback(std::function<void(const std::vector<uintptr_t>&, int, int)> on_nudge) override;
 
@@ -106,6 +92,10 @@ private:
   void enqueueAsyncCleanup(std::string sid);
   void stopRevokeWorker();
   void fireUiNotify() const;
+  // 已保存权限列表只读内存/缓存；缺失图标交给后台单线程补提取一次，完成后通知 UI 刷新
+  std::string savedAppIcon(std::string_view exe_path) const;
+  void iconWorkerLoop() const;
+  void stopIconWorker() const;
 
   std::filesystem::path dsh_home_;
   CuaConsentManager consent_;
@@ -114,21 +104,11 @@ private:
   CuaWgcStreamManager wgc_streams_;
 
   mutable std::mutex state_mu_;
-  std::string active_app_name_;
-  std::string active_window_title_;
-  std::string active_action_;
   int active_calls_ = 0;
   // 记录当前轮次中实际参与过 CUA 操作的根会话集合，隔离无关非 CUA 会话的 turn/end 不误清全局急停/暂停
   std::unordered_set<std::string> cua_active_root_sessions_;
-  double last_marker_nx_ = -1.0;
-  double last_marker_ny_ = -1.0;
-  int64_t last_marker_ms_ = 0;
-  std::string last_marker_action_;
 
   mutable std::mutex preview_mu_;
-  std::atomic<uint64_t> preview_seq_{1};
-  std::optional<CuaPreviewFrame> latest_preview_;
-  std::vector<CuaPreviewFrame> active_previews_;
   std::vector<CuaCastTarget> local_cast_targets_;
   std::unordered_map<std::string, std::unordered_set<std::string>> dismissed_cast_windows_;
 
@@ -144,6 +124,14 @@ private:
   std::deque<CleanupJob> revoke_queue_;
   bool revoke_stopping_ = false;
   std::thread revoke_worker_;
+
+  mutable std::mutex icon_mu_;
+  mutable std::condition_variable icon_cv_;
+  mutable std::deque<std::string> icon_queue_;
+  mutable std::unordered_set<std::string> icon_requested_;
+  mutable std::unordered_map<std::string, std::string> icon_paths_;
+  mutable std::thread icon_worker_;
+  mutable bool icon_stopping_ = false;
 };
 
 }  // namespace dsh::plugin::cua

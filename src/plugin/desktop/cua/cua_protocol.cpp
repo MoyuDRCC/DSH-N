@@ -464,7 +464,10 @@ std::optional<nlohmann::json> cuaResultFromLegacy(const CuaRequest& request, con
     out["appLevelAccessibility"] = false;
     out["systemInput"] = legacy.value("systemInput", true);
     out["keyboard"] = nlohmann::json::array({"window"});
-    out["sessionLocked"] = !legacy.value("desktop_interactive", true);
+    // 探测失败且非明确拒绝访问时，会话锁屏状态未知（上游协议允许 null）
+    out["sessionLocked"] = legacy.value("desktop_status_known", true)
+                                 ? nlohmann::json(!legacy.value("desktop_interactive", true))
+                                 : nlohmann::json(nullptr);
     out["methods"] = cuaProtocolMethods();
     out["coordinateSpace"] = "screenshot-pixels";
     out["browser"] = false;

@@ -243,17 +243,21 @@ void renderConnectorPreviewImage(std::string_view plugin_id,
   if (asset_index < 0) return;
 
   constexpr float kPreviewAspectRatio = 300.f / 640.f;
-  const float capped_max_w = (max_width > 0.f && std::isfinite(max_width)) ? max_width : 640.f;
+  // 非正数表示不设上限、铺满容器宽度；正数保留旧的最大宽度上限
+  const bool has_max_w = max_width > 0.f && std::isfinite(max_width);
+  const float capped_max_w = has_max_w ? max_width : 0.f;
 
-  // 外层锁定 maxWidth = min(max_width, container_w) 与 12px 圆角裁剪，避免 2× 1280×600 位图按 96 DPI 撑破布局
+  // 外层按需锁定 maxWidth 与 12px 圆角裁剪，避免 2× 1280×600 位图按 96 DPI 撑破布局
   el::Modifier box_mod = el::Mod().fillMaxWidth().background(pal.bg_subtle).radius(12.f).clipContent();
-  box_mod.set |= el::kModMaxWidth;
-  box_mod.maxWidth = capped_max_w;
+  if (has_max_w) {
+    box_mod.set |= el::kModMaxWidth;
+    box_mod.maxWidth = capped_max_w;
+  }
 
-  el::ui::Box(box_mod, [asset_index, english, capped_max_w]() {
+  el::ui::Box(box_mod, [asset_index, english, capped_max_w, has_max_w]() {
     el::ui::PaintBoxProps pb;
-    pb.measure = [capped_max_w](const el::Constraints& c) -> el::Size {
-      const float w = std::clamp(c.availableWidth(capped_max_w), 0.f, capped_max_w);
+    pb.measure = [capped_max_w, has_max_w](const el::Constraints& c) -> el::Size {
+      const float w = has_max_w ? std::clamp(c.availableWidth(capped_max_w), 0.f, capped_max_w) : c.availableWidth(960.f);
       return {w, w * kPreviewAspectRatio};
     };
     pb.paint = [asset_index, english](el::Canvas& cv, const el::Rect& r) {

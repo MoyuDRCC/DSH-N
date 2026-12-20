@@ -208,7 +208,7 @@ DeepSeek Harness Native (DSH-N) $Version — Windows x64
 快速说明：
 1. 直接启动 dsh_desktop.exe；用户数据默认保存在 %USERPROFILE%\.dsh\。
 2. 可在「设置 -> 通用 -> 命令行工具 (dsh)」一键将 dsh 命令安装到用户 PATH，或在终端直接运行 dsh.cmd。
-3. Computer Use 默认采用本机防抢占模式（UI Automation 优先 + 物理键鼠自动礼让暂停 + 置顶悬浮监控窗）。
+3. Computer Use 默认采用本机防抢占模式（UI Automation 优先 + 物理键鼠自动礼让暂停 + 多窗口本机实时投屏）。
 4. 若发生异常崩溃，诊断转储会自动保存至 %USERPROFILE%\.dsh\crashes\（最多保留 5 份）。
 "@
 Write-Utf8NoBom (Join-Path $StageDir "README.txt") $readme

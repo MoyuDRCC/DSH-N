@@ -409,7 +409,7 @@ UiPluginHost::UiPluginHost(std::shared_ptr<plugin::PluginManager> plugin_mgr, IU
         std::scoped_lock lk(guard->mu);
         if (!guard->alive.load(std::memory_order_acquire) || !guard->bridge) return;
         if (ev.plugin_id == "computer-use") {
-          // 无论何种路径启停/故障卸下 computer-use，统一同步 PiP 与本地投屏窗口生命周期
+          // 无论何种路径启停/故障卸下 computer-use，统一同步本地投屏窗口生命周期
           guard->bridge->onCuaStateChanged();
         }
         guard->bridge->requestRecompose();

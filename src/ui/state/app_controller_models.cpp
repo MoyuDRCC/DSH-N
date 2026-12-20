@@ -789,7 +789,7 @@ void AppController::syncExternalSharedConfigIfNeeded() {
   }
 
   // 4. 共享插件热同步：常驻基础插件同步开关与配置，实验性共享配置插件仅同步 config（保留本地启停开关），
-  //    computer-use 同步启用意图与跨端共享偏好键（保留沙盒/黑名单等本地独有键）
+  //    computer-use 同步启用意图与跨端共享偏好键（保留沙盒等本地独有键）
   if (plugin_mgr_) {
     bool shared_plugin_changed = false;
     auto syncEnabledIntent = [&](std::string_view pid) {
@@ -837,7 +837,7 @@ void AppController::syncExternalSharedConfigIfNeeded() {
       const bool next_en = (next_it != config_.plugins.end() && next_it->second.enabled.has_value())
                                ? *next_it->second.enabled
                                : cua_pre->manifest.default_enabled;
-      // 外部同步停用 computer-use 前先关闭悬浮 PiP 与投屏窗，避免持有旧服务句柄泄漏窗口
+      // 外部同步停用 computer-use 前先关闭本地投屏窗，避免持有旧服务句柄泄漏窗口
       if (!next_en && cua_pip_) cua_pip_->closeWindow();
     }
     syncEnabledIntent("computer-use");

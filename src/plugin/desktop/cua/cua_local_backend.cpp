@@ -24,21 +24,6 @@ namespace dsh::plugin::cua {
 
 namespace {
 
-void attachMarker(CuaBackendResponse& resp,
-                  const CuaWindowInfo& win,
-                  int px,
-                  int py,
-                  std::string_view action) {
-  if (!resp.ok) return;
-  nlohmann::json m = (resp.meta && resp.meta->is_object()) ? *resp.meta : nlohmann::json::object();
-  const double wnx = (win.width > 0) ? std::clamp(static_cast<double>(px - win.left) / win.width, 0.0, 1.0) : -1.0;
-  const double wny = (win.height > 0) ? std::clamp(static_cast<double>(py - win.top) / win.height, 0.0, 1.0) : -1.0;
-  m["marker_action"] = std::string(action);
-  m["win_nx"] = wnx;
-  m["win_ny"] = wny;
-  resp.meta = std::move(m);
-}
-
 std::vector<std::string> jsonStringVec(const nlohmann::json& j, const char* key) {
   std::vector<std::string> out;
   if (!j.is_object() || !j.contains(key) || !j[key].is_array()) return out;
@@ -250,37 +235,18 @@ void LocalCuaBackend::shutdownOverlays() {
   pointer_.shutdown();
 }
 
-void LocalCuaBackend::setPreviewCallback(std::function<void(CuaPreviewFrame)> cb) {
-  std::scoped_lock lk(preview_mu_);
-  preview_cb_ = std::move(cb);
-}
-
 void LocalCuaBackend::setCastTargetCallback(std::function<void(CuaCastTarget)> cb) {
   std::scoped_lock lk(preview_mu_);
   cast_target_cb_ = std::move(cb);
 }
 
-void LocalCuaBackend::setPipAvoidBounds(int left, int top, int right, int bottom, bool visible) {
-  std::scoped_lock lk(pip_mu_);
-  pip_l_ = left;
-  pip_t_ = top;
-  pip_r_ = right;
-  pip_b_ = bottom;
-  pip_visible_ = visible;
-}
-
-void LocalCuaBackend::setPipNudgeCallback(std::function<void()> cb) {
-  std::scoped_lock lk(pip_mu_);
-  pip_nudge_cb_ = std::move(cb);
-}
-
 void LocalCuaBackend::setCastPreviewAvoidBounds(const std::vector<CuaPreviewAvoidRect>& rects) {
-  std::scoped_lock lk(pip_mu_);
+  std::scoped_lock lk(cast_preview_mu_);
   cast_preview_rects_ = rects;
 }
 
 void LocalCuaBackend::setCastPreviewNudgeCallback(std::function<void(const std::vector<uintptr_t>&, int, int)> cb) {
-  std::scoped_lock lk(pip_mu_);
+  std::scoped_lock lk(cast_preview_mu_);
   cast_preview_nudge_cb_ = std::move(cb);
 }
 
@@ -522,14 +488,10 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
   };
 
   auto maybeNudgePreview = [&](int sx, int sy) {
-    std::function<void()> pip_nudge;
     std::function<void(const std::vector<uintptr_t>&, int, int)> cast_nudge;
     std::vector<uintptr_t> hit_cast_ids;
     {
-      std::scoped_lock lk(pip_mu_);
-      if (pip_visible_ && sx >= pip_l_ && sx <= pip_r_ && sy >= pip_t_ && sy <= pip_b_) {
-        pip_nudge = pip_nudge_cb_;
-      }
+      std::scoped_lock lk(cast_preview_mu_);
       cast_nudge = cast_preview_nudge_cb_;
       if (cast_nudge) {
         // 同一点可能同时压住多个自动投屏窗：全部交给 UI 挪开，避免挪走一层后仍命中下一层
@@ -540,22 +502,17 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
         }
       }
     }
-    bool nudged = false;
-    if (pip_nudge) {
-      pip_nudge();
-      nudged = true;
-    }
     if (cast_nudge && !hit_cast_ids.empty()) {
       cast_nudge(hit_cast_ids, sx, sy);
-      nudged = true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(45));
     }
-    if (nudged) std::this_thread::sleep_for(std::chrono::milliseconds(45));
   };
 
   CuaBackendResponse res;
   if (act == "get_capabilities") {
     const auto env = queryNativeEnvStatus();
     res = makeOkJson({{"platform", "windows"},
+                      {"desktop_status_known", env.desktop_status_known},
                       {"desktop_interactive", env.desktop_interactive},
                       {"wgc_available", env.wgc_available},
                       {"uia_available", env.uia_available},
@@ -760,28 +717,6 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     if (!cap) return failPhysical(cap.error());
     coords_.recordScreenshot(sid, cap->window, cap->width, cap->height);
 
-    // 若绑定了悬浮窗预览回调，同步推送本次窗口截图供小窗实时刷新
-    {
-      std::function<void(CuaPreviewFrame)> cb;
-      {
-        std::scoped_lock lk(preview_mu_);
-        cb = preview_cb_;
-      }
-      if (cb && !cfg.block_preview) {
-        CuaPreviewFrame pf;
-        pf.width = cap->width;
-        pf.height = cap->height;
-        pf.jpeg_bytes = cap->bytes;
-        pf.window_id = cap->window.window_id;
-        pf.app_name = req.authorized_app ? req.authorized_app->display_name : cap->window.exe_name;
-        pf.target_title = cap->window.title;
-        pf.captured_at_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                std::chrono::steady_clock::now().time_since_epoch())
-                                .count();
-        cb(std::move(pf));
-      }
-    }
-
     res.ok = true;
     res.image_bytes = std::move(cap->bytes);
     res.image_media_type = std::move(cap->media_type);
@@ -828,7 +763,6 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     auto r = input_.mouseMove(sid, *win, pt->first, pt->second, use_system_input);
     res = r ? makeOkJson(*r) : makeFail(r.error());
     if (!use_system_input) attachForegroundChanged(res, fg_before);
-    attachMarker(res, *win, pt->first, pt->second, "mouse_move");
   } else if (act == "click") {
     auto win = resolveWin();
     if (!win) return failPhysical(win.error());
@@ -862,7 +796,6 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     }
     res = r ? makeOkJson(*r) : makeExecFail(r.error());
     if (!use_system_input) attachForegroundChanged(res, fg_before);
-    attachMarker(res, *win, pt->first, pt->second, "click");
   } else if (act == "toggle_mouse") {
     if (is_release_up) {
       // 释放鼠标按键不依赖目标窗口存活或前景状态，且自动沿用按下时的 Level 1 / Level 4 通道
@@ -922,7 +855,6 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     }
     res = r ? makeOkJson(*r) : makeExecFail(r.error());
     if (!use_system_input) attachForegroundChanged(res, fg_before);
-    attachMarker(res, *win, p2->first, p2->second, "drag");
   } else if (act == "scroll") {
     auto win = resolveWin();
     if (!win) return failPhysical(win.error());
@@ -946,7 +878,6 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
       pointer_.triggerClickRipple(sid, win->hwnd_val, pt->first, pt->second);
     }
     res = r ? makeOkJson(*r) : makeFail(r.error());
-    attachMarker(res, *win, pt->first, pt->second, "scroll");
   } else if (act == "type_text") {
     auto win = resolveWin();
     if (!win) return failPhysical(win.error());

@@ -468,28 +468,6 @@ bool CuaUserYieldGuard::isEmergencyStopped() const noexcept {
   return impl_->emergency_stopped.load(std::memory_order_acquire);
 }
 
-void CuaUserYieldGuard::requestPause() {
-  {
-    std::scoped_lock lk(impl_->mu);
-    if (impl_->emergency_stopped.load(std::memory_order_acquire)) return;
-    impl_->paused.store(true, std::memory_order_release);
-  }
-  impl_->fireStopLinks(/*emergency_stop=*/false);
-  impl_->cv.notify_all();
-  impl_->notifyStateAsync();
-}
-
-void CuaUserYieldGuard::requestResume() {
-  {
-    std::scoped_lock lk(impl_->mu);
-    impl_->emergency_stopped.store(false, std::memory_order_release);
-    impl_->paused.store(false, std::memory_order_release);
-    impl_->scope_gen.fetch_add(1, std::memory_order_acq_rel);
-  }
-  impl_->cv.notify_all();
-  impl_->notifyStateAsync();
-}
-
 void CuaUserYieldGuard::requestEmergencyStop() {
   {
     std::scoped_lock lk(impl_->mu);
@@ -528,7 +506,7 @@ CuaUserYieldGuard::PauseOutcome CuaUserYieldGuard::waitIfPaused(
     return PauseOutcome::NotPaused;
   }
 
-  // 进入礼让暂停：先立即释放按住的修饰键/鼠标键并通知悬浮小窗刷新
+  // 进入礼让暂停：先立即释放按住的修饰键/鼠标键并通知 UI 刷新运行态
   if (on_pause_release) on_pause_release();
   impl_->notifyStateAsync();
 
@@ -879,8 +857,6 @@ int64_t CuaUserYieldGuard::lastKeyboardInputMs() const noexcept { return 0; }
 int64_t CuaUserYieldGuard::lastAnyInputMs() const noexcept { return 0; }
 bool CuaUserYieldGuard::isPaused() const noexcept { return false; }
 bool CuaUserYieldGuard::isEmergencyStopped() const noexcept { return false; }
-void CuaUserYieldGuard::requestPause() {}
-void CuaUserYieldGuard::requestResume() {}
 void CuaUserYieldGuard::requestEmergencyStop() {}
 void CuaUserYieldGuard::clearStopFlag() {}
 CuaUserYieldGuard::PauseOutcome CuaUserYieldGuard::waitIfPaused(std::stop_token, const std::function<void()>&) {
