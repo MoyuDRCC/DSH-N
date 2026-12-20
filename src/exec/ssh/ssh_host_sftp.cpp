@@ -365,6 +365,23 @@ Result<void> SshHostConnection::sftpWriteAtomic(std::string_view remote_path,
   return {};
 }
 
+Result<void> SshHostConnection::sftpSetPermissions(std::string_view remote_path, uint32_t permissions) {
+  const std::string p = resolveSftpPath(remote_path, impl_->remote_home);
+  return impl_->runSyncOnPump([&]() -> Result<void> {
+    LIBSSH2_SFTP_ATTRIBUTES attrs{};
+    attrs.flags = LIBSSH2_SFTP_ATTR_PERMISSIONS;
+    attrs.permissions = static_cast<unsigned long>(permissions);
+    const int rc = impl_->driveEagain([&]() {
+      return libssh2_sftp_stat_ex(impl_->sftp, p.c_str(), static_cast<unsigned int>(p.size()), LIBSSH2_SFTP_SETSTAT, &attrs);
+    });
+    if (rc < 0) {
+      return Error::make(ErrorDomain::Io, "SSH_SFTP_SETSTAT_FAILED",
+                         lastLibssh2ErrorText(impl_->session, "Failed to set permissions on remote file " + p));
+    }
+    return {};
+  });
+}
+
 Result<void> SshHostConnection::sftpRemoveFile(std::string_view remote_path) {
   const std::string p = resolveSftpPath(remote_path, impl_->remote_home);
   return impl_->runSyncOnPump([&]() -> Result<void> {

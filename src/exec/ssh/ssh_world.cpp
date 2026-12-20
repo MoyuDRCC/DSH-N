@@ -114,7 +114,22 @@ public:
     return a.display == b.display;
   }
   Result<void> writeAtomic(const Target& target, std::string_view content) override {
-    return conn_->sftpWriteAtomic(target.display, content, true);
+    auto st = conn_->sftpStat(target.display, true);
+    const bool existed = st && st->exists && !st->is_dir;
+    const uint32_t mode = existed ? st->permissions : 0;
+    auto wr = conn_->sftpWriteAtomic(target.display, content, !existed);
+    if (!wr) return wr;
+    // SFTP 临时文件固定 0644：覆盖已有文件时恢复原权限（0755 脚本的可执行位等）。
+    if (mode != 0) return conn_->sftpSetPermissions(target.display, mode);
+    return Result<void>::success();
+  }
+  Result<void> writeMovedAtomic(const Target& from, const Target& to, std::string_view content) override {
+    auto st = conn_->sftpStat(from.display, true);
+    const uint32_t mode = (st && st->exists) ? st->permissions : 0;
+    auto wr = writeAtomic(to, content);
+    if (!wr) return wr;
+    if (mode != 0) return conn_->sftpSetPermissions(to.display, mode);
+    return Result<void>::success();
   }
   Result<void> deleteFile(const Target& target) override {
     auto st_res = conn_->sftpStat(target.display, true);
@@ -306,7 +321,23 @@ Result<std::string> SshWorld::resolveCanonicalRemotePath(
     std::vector<std::string> suffix_parts;
     bool resolved_ancestor = false;
     for (int depth = 0; depth < 128; ++depth) {
-      if (auto lst = conn->sftpStat(cur, false); !lst || (lst->exists && lst->is_symlink)) {
+      const auto lst = conn->sftpStat(cur, false);
+      if (!lst) {
+        return Error::make(ErrorDomain::Sandbox, "SSH_DANGLING_SYMLINK",
+                           "Refusing to traverse unresolved or dangling remote symlink: " + cur);
+      }
+      if (lst->exists && lst->is_symlink) {
+        // 已存在的符号链接祖先（如工作区根 current -> /srv/app）先 realpath 再拼接待创建后缀；
+        // 只有无法解析的悬空链接才拒绝。
+        if (auto rp = conn->sftpRealpath(cur); rp) {
+          canon_target = rp.value();
+          for (auto it = suffix_parts.rbegin(); it != suffix_parts.rend(); ++it) {
+            if (canon_target != "/") canon_target.push_back('/');
+            canon_target.append(*it);
+          }
+          resolved_ancestor = true;
+          break;
+        }
         return Error::make(ErrorDomain::Sandbox, "SSH_DANGLING_SYMLINK",
                            "Refusing to traverse unresolved or dangling remote symlink: " + cur);
       }

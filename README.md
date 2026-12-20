@@ -41,7 +41,7 @@
 - **⚡ 极致轻量与零空闲耗电**：完整 Windows x64 发行目录（含桌面端 + CLI + 图标）仅 **`46.74 MB`**、NSIS 图形安装程序仅 **`11.73 MB`**（对比原版安装目录 `1,120.1 MB` 缩减 **95.8%**）；冷启动首屏 **`160.6 ms`**，启动稳态私有内存 **`57.2 MB`**，纯空闲 CPU 消耗 **`0.00 ms`（0.0%）**。
 - **🔄 与原版 DSH `$DSH_HOME` 无缝互通**：直接共用 `~/.dsh` 下的 Zstd 增量事件日志（`session.v4.jsonl.zstd`）、双层 `cordis.patch.yml`、加密凭据库 `.credentials.yaml`（30s 跨进程文件锁），支持聚焦轻量外部变更检测，与官方版可随时切换。
 - **🎨 自研声明式 GPU UI 引擎（[elcpp](https://github.com/MoyuDRCC/elcpp)）**：Windows 采用 Direct2D / DirectComposition，Linux 支持 Vulkan / Cairo；单 UI 节点仅 **`416 bytes`**，通过 `Scope` 局部重组隔离、多脏区局部重绘与 120Hz 物理动效，在 800+ 历史会话下保持毫秒级帧率。内置 `zh-CN` / `en` 零哈希查表译文，并通过 `$DSH_HOME/locales/<lang>.json` 与高频回退词库扩展至 8 语种（`zh/en/ja/de/es/fr/pt/ru`）。
-- **🧩 原生隔离插件系统（`.dshn`）**：以拓扑 C++ 插件管理器替代 Node/Cordis，支持 **QuickJS 沙盒脚本 / C++ Native 二进制 SDK / 外部命令** 三种插件运行时、声明式原生 UI 槽位与内置 `PluginUiGateway`（WebView2 DirectComposition 合成 + SSE 复用），插件崩溃不拖垮宿主。
+- **🧩 原生隔离插件系统（`.dshn`）**：以拓扑 C++ 插件管理器替代 Node/Cordis，支持 **QuickJS 沙盒脚本（`script`）/ C++ Native 二进制 SDK（`native`）** 两种插件运行时（无 `runtime` 字段为声明式原生界面包）、声明式原生 UI 槽位与内置 `PluginUiGateway`（WebView2 DirectComposition 合成 + SSE 复用），插件崩溃不拖垮宿主。
 - **🔌 官方 7 大连接器与完整 MCP 生态**：内置飞书、企业微信、钉钉、腾讯会议、Notion、腾讯文档、Linear 7 大官方连接器（镜像竞速 + 21 组 SHA-256 校验 + 5 态账号管理），完整支持自定义 MCP（`stdio` / `Streamable HTTP` / `SSE`）、OAuth 2.1（RFC 9728 / 8414 / 9207 / 7591）、`on-demand` 按需工具加载与 **Codex / Claude Code / Kimi Code / ZCode** 4 来源一键导入（防 TOCTOU HMAC 验签）。
 - **🖥️ 原生 Computer Use 与内置浏览器人机协同**：
 - **Computer Use（CUA）**：仅在本机 Windows 执行，默认采用 **Level 4 后台窗口消息**（不抢占宿主机物理键鼠），显式请求时经二次审批启用 **Level 1 系统键鼠**（`scroll` 使用系统指针且不单独申请审批）；具备 WGC 硬件截屏（P50 `~61 ms`）、UIA 增量 Diff、剪贴板无损保护、原生钴蓝流光边框与物理虚拟指针、多窗口本机悬浮投屏、双击 Esc 急停 / 暂停，并在 PTC 中暴露 `globalThis.cua` 统一门面。
@@ -152,7 +152,7 @@
 | --- | --- | --- |
 | **宿主插件框架** | Node.js + **Cordis** 服务依赖注入 + `pnpm` 依赖树 | 纯 C++20 **拓扑插件管理器 (`PluginManager`)**，零 Node / npm / pnpm |
 | **分发包格式** | npm 包（`@deepseek-ai/dsh-*`），安装至 profile `node_modules` | 内置 C++ 编译期插件（CLI 内置模块 + 桌面端 CUA / 语音输入 / 语音朗读）+ 外部 **`.dshn` 归档包**（`$DSH_HOME/plugins/<id>/plugin.json`） |
-| **外部插件运行时** | 进程内 Node.js ESM / CJS 模块，直接共享宿主进程内存 | **3 种隔离运行时**：① **`script`**（内置 **QuickJS** 沙盒，零外部依赖即时执行）；② **`native`**（`bin/<win-x64\|linux-x64>/` 原生二进制 + 极简 C++ SDK `sdk/dsh_plugin_sdk`）；③ **`command`**（任意外部命令）；统一走 **Stdio NDJSON 全双工 JSON-RPC 2.0** |
+| **外部插件运行时** | 进程内 Node.js ESM / CJS 模块，直接共享宿主进程内存 | **2 种隔离运行时**：① **`script`**（内置 **QuickJS** 沙盒，零外部依赖即时执行）；② **`native`**（`bin/<win-x64\|linux-x64>/` 原生二进制 + 极简 C++ SDK `sdk/dsh_plugin_sdk`）；统一走 **Stdio NDJSON 全双工 JSON-RPC 2.0**。无 `runtime` 字段为声明式原生界面包；`command` 只是 MCP server 声明，不能作为 `.dshn` 插件运行时安装 |
 | **UI 扩展机制** | 前端打包注入 **React** 组件，直接读写宿主 DOM / Store | **原生槽位 + 沙盒网关双轨**：① 声明式原生槽位（侧栏导航页、右键菜单、输入框/消息按钮、QuickPick / FormModal / Confirm 原生弹窗）；② 内置 **`PluginUiGateway`**（`127.0.0.1:0` + WebView2 DirectComposition 合成 + SSE 复用 + 自动注入 `/__dsh/theme.css` 与 `window.dsh` 桥） |
 | **权限隔离与容错** | 插件异常可能影响主进程稳定性 | 细粒度 `capabilities` 白名单（`agent_hooks` / `host_ui` / `host_workspaces` / `host_sessions`）、Hook 超时熔断器、单组件独立开关、插件崩溃自动取消在途请求且不拖垮主进程 |
 | **创造模式闭环** | 基于 Cordis 动态加载器热重载（`dsh-cordis-host-runner`） | 内置 `plugin-dev-tools` 自省/调试工具：Agent 可直接脚手架生成、打包、热安装 QuickJS / Native `.dshn` 插件并读取运行时日志排错 |
@@ -163,7 +163,7 @@
 
 ```text
 my-plugin.dshn (ZIP 归档)
-├── plugin.json                 # 清单：id、runtime(script|native|command)、capabilities、UI 槽位与 config_schema
+├── plugin.json                 # 清单：id、runtime(script|native)、capabilities、UI 槽位与 config_schema
 ├── main.js                     # script 模式：QuickJS 沙盒入口（零外部依赖）
 ├── bin/
 │   ├── win-x64/my_plugin.exe   # native 模式：Windows 原生二进制

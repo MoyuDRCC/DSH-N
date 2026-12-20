@@ -36,16 +36,29 @@ void warnOnce(const std::string& key, const std::string& message) {
   DSH_LOG_WARN("llm", message);
 }
 
-// cacheRetention:none 时清除请求体中已有的 cache_control（包括回放消息里携带的断点）。
-void eraseCacheControlKeys(nlohmann::json& node) {
-  if (node.is_object()) {
-    node.erase("cache_control");
-    for (auto& [key, value] : node.items()) {
-      (void)key;
-      eraseCacheControlKeys(value);
+// cacheRetention:none 时只清除 Anthropic 消息体自身会携带断点的固定位置，
+// 不能递归进工具 JSON Schema，否则会误删模型可见的 cache_control 属性。
+void eraseAnthropicCacheControl(nlohmann::json& body) {
+  auto eraseBlocks = [](nlohmann::json& blocks) {
+    if (blocks.is_object()) {
+      blocks.erase("cache_control");
+    } else if (blocks.is_array()) {
+      for (auto& block : blocks) {
+        if (block.is_object()) block.erase("cache_control");
+      }
     }
-  } else if (node.is_array()) {
-    for (auto& value : node) eraseCacheControlKeys(value);
+  };
+  if (!body.is_object()) return;
+  if (body.contains("system")) eraseBlocks(body["system"]);
+  if (body.contains("tools") && body["tools"].is_array()) {
+    for (auto& tool : body["tools"]) {
+      if (tool.is_object()) tool.erase("cache_control");
+    }
+  }
+  if (body.contains("messages") && body["messages"].is_array()) {
+    for (auto& message : body["messages"]) {
+      if (message.is_object() && message.contains("content")) eraseBlocks(message["content"]);
+    }
   }
 }
 
@@ -725,7 +738,7 @@ public:
       if (profile_.cache_retention == "none" && body_json.is_object()) {
         body_json.erase("prompt_cache_key");
         body_json.erase("prompt_cache_retention");
-        eraseCacheControlKeys(body_json);
+        if (wire_protocol == "anthropic-messages") eraseAnthropicCacheControl(body_json);
       } else if (cache_long_requested && supports_long_cache_retention &&
                  (is_responses_proto || wire_protocol == "openai-completions")) {
         body_json["prompt_cache_retention"] = "24h";

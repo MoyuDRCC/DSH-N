@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <limits>
 #include <optional>
@@ -1702,15 +1703,148 @@ RowInfo& ensureRow(RowComposition& comp, const std::string& id, const ConfigSour
   return inserted->second;
 }
 
+// 受限的 disabled: !!js 求值：只支持平台/架构常量、字符串/布尔字面量、比较与逻辑运算，
+// 足以正确判定 rc.4 官方层（如 cua.patch.yml）的平台门控，不执行任意 JS。
+namespace disabled_js {
+struct Value {
+  bool is_bool = false;
+  bool b = false;
+  std::string s;
+};
+struct Parser {
+  std::string_view src;
+  size_t pos = 0;
+  bool ok = true;
+
+  void ws() {
+    while (pos < src.size() && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\n' || src[pos] == '\r')) ++pos;
+  }
+  bool eat(std::string_view token) {
+    ws();
+    if (src.substr(pos, token.size()) == token) {
+      pos += token.size();
+      return true;
+    }
+    return false;
+  }
+  std::optional<Value> parseOr() {
+    auto left = parseAnd();
+    if (!left) return std::nullopt;
+    while (ok) {
+      const size_t save = pos;
+      if (!eat("||")) { pos = save; break; }
+      auto right = parseAnd();
+      if (!right) return std::nullopt;
+      left = Value{true, truthy(*left) || truthy(*right), {}};
+    }
+    return left;
+  }
+  std::optional<Value> parseAnd() {
+    auto left = parseUnary();
+    if (!left) return std::nullopt;
+    while (ok) {
+      const size_t save = pos;
+      if (!eat("&&")) { pos = save; break; }
+      auto right = parseUnary();
+      if (!right) return std::nullopt;
+      left = Value{true, truthy(*left) && truthy(*right), {}};
+    }
+    return left;
+  }
+  std::optional<Value> parseUnary() {
+    if (eat("!")) {
+      auto v = parseUnary();
+      if (!v) return std::nullopt;
+      return Value{true, !truthy(*v), {}};
+    }
+    return parseCompare();
+  }
+  std::optional<Value> parseCompare() {
+    auto left = parsePrimary();
+    if (!left) return std::nullopt;
+    ws();
+    static constexpr const char* ops[] = {"===", "!==", "==", "!="};
+    for (const char* op : ops) {
+      if (src.substr(pos, std::strlen(op)) != op) continue;
+      pos += std::strlen(op);
+      auto right = parsePrimary();
+      if (!right) return std::nullopt;
+      const bool equal = scalar(*left) == scalar(*right);
+      return Value{true, std::string_view(op).starts_with("!=") ? !equal : equal, {}};
+    }
+    return left;
+  }
+  std::optional<Value> parsePrimary() {
+    ws();
+    if (pos >= src.size()) return std::nullopt;
+    if (src[pos] == '(') {
+      ++pos;
+      auto v = parseOr();
+      if (!v || !eat(")")) return std::nullopt;
+      return v;
+    }
+    if (src[pos] == '\'' || src[pos] == '"') {
+      const char quote = src[pos++];
+      std::string out;
+      while (pos < src.size() && src[pos] != quote) {
+        if (src[pos] == '\\' && pos + 1 < src.size()) ++pos;
+        out.push_back(src[pos++]);
+      }
+      if (pos >= src.size()) return std::nullopt;
+      ++pos;
+      return Value{false, false, out};
+    }
+    size_t start = pos;
+    while (pos < src.size() && (std::isalnum(static_cast<unsigned char>(src[pos])) || src[pos] == '_' || src[pos] == '.')) ++pos;
+    if (pos == start) return std::nullopt;
+    const std::string_view ident = src.substr(start, pos - start);
+    if (ident == "true") return Value{true, true, {}};
+    if (ident == "false") return Value{true, false, {}};
+    if (ident == "process.platform") {
+#if defined(_WIN32)
+      return Value{false, false, "win32"};
+#elif defined(__APPLE__)
+      return Value{false, false, "darwin"};
+#else
+      return Value{false, false, "linux"};
+#endif
+    }
+    if (ident == "process.arch") {
+#if defined(_M_ARM64) || defined(__aarch64__)
+      return Value{false, false, "arm64"};
+#else
+      return Value{false, false, "x64"};
+#endif
+    }
+    return std::nullopt;
+  }
+  static bool truthy(const Value& v) { return v.is_bool ? v.b : !v.s.empty(); }
+  static std::string scalar(const Value& v) { return v.is_bool ? (v.b ? "true" : "false") : v.s; }
+};
+}  // namespace disabled_js
+
+std::optional<bool> evaluateDisabledJs(const std::string& expr) {
+  disabled_js::Parser p{expr, 0, true};
+  auto v = p.parseOr();
+  p.ws();
+  if (!v || !p.ok || p.pos != expr.size()) return std::nullopt;
+  return disabled_js::Parser::truthy(*v);
+}
+
 void applyDisabledValue(RowInfo& row, const OJson& v, const ConfigSource& src, std::vector<ConfigDiagnostic>& diags) {
   ConfigSource s = src;
   s.row_id = row.id;
   if (isJsExpr(v)) {
     row.disabled.present = true;
-    row.disabled.value = true;  // 无法求值：按停用拒绝
-    row.disabled.is_js = true;
-    row.disabled.js_source = v["__jsExpr"].get<std::string>();
     row.disabled.src = s;
+    row.disabled.js_source = v["__jsExpr"].get<std::string>();
+    if (const auto evaluated = evaluateDisabledJs(row.disabled.js_source); evaluated.has_value()) {
+      row.disabled.value = *evaluated;
+      row.disabled.is_js = false;
+    } else {
+      row.disabled.value = true;  // 无法求值：按停用拒绝
+      row.disabled.is_js = true;
+    }
     return;
   }
   if (const auto b = asBool(v); b.has_value()) {
@@ -1736,6 +1870,24 @@ void applyDisabledValue(RowInfo& row, const OJson& v, const ConfigSource& src, s
 void assignInsertIdsInList(OJson& list,
                            std::unordered_set<std::string>& used,
                            uint64_t& next_id);
+
+// rc.4 group config 数组覆盖是整体替换：先卸载该 group 的整个旧子树（行、子行与已累积的配置片段），再挂载新数组。
+void removeGroupChildren(RowComposition& comp, const std::string& group_id) {
+  std::unordered_set<std::string> removed;
+  std::vector<std::string> stack{group_id};
+  while (!stack.empty()) {
+    const std::string pid = stack.back();
+    stack.pop_back();
+    for (const auto& rid : comp.row_order) {
+      const auto it = comp.rows.find(rid);
+      if (it != comp.rows.end() && it->second.parent_id == pid && removed.insert(rid).second) stack.push_back(rid);
+    }
+  }
+  if (removed.empty()) return;
+  std::erase_if(comp.rows, [&](const auto& kv) { return removed.contains(kv.first); });
+  std::erase_if(comp.row_order, [&](const std::string& id) { return removed.contains(id); });
+  std::erase_if(comp.fragments, [&](const ConfigFragment& f) { return removed.contains(f.row_id); });
+}
 
 // 把一条 patch（id 定向覆盖或 insert 子项）应用到行组合：后写覆盖 disabled/name，config 片段按顺序累积。
 // parent_id 仅对 insert 生效：group 的 config 子项与行内 insert 子项记录父行，供 disabled 传播。
@@ -1797,7 +1949,8 @@ void applyRowPatch(RowComposition& comp,
   if (row.is_group) {
     auto cit = patch.find("config");
     if (cit != patch.end() && cit->is_array()) {
-      // rc.4 对 group 行的 config 数组也执行 ensureIds；先补 id 再逐项挂载
+      // rc.4：group 的 config 数组赋值先卸载旧子树整体替换，再执行 ensureIds 并逐项挂载新子项
+      removeGroupChildren(comp, id);
       OJson configured = *cit;
       assignInsertIdsInList(configured, comp.used_ids, comp.next_auto_id);
       for (size_t j = 0; j < configured.size(); ++j) {

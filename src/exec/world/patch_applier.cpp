@@ -510,7 +510,7 @@ Result<PatchApplySummary> applyMultiFilePatch(
                              "Failed to rename " + resolved_u8 + " -> " + dest_u8);
         }
       } else {
-        auto wr = file_system.writeAtomic(dest, sc.after_text);
+        auto wr = file_system.writeMovedAtomic(sc.target, dest, sc.after_text);
         if (!wr) return wr.error();
         auto rm = file_system.deleteFile(sc.target);
         if (!rm) {

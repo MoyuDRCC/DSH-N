@@ -42,6 +42,10 @@ public:
   virtual Result<bool> exists(const Target& target) = 0;
   virtual Result<bool> sameFile(const Target& a, const Target& b) = 0;
   virtual Result<void> writeAtomic(const Target& target, std::string_view content) = 0;
+  // 移动时写出目标：默认等同 writeAtomic；远端后端可借此保留源文件权限位。
+  virtual Result<void> writeMovedAtomic(const Target& /*from*/, const Target& to, std::string_view content) {
+    return writeAtomic(to, content);
+  }
   virtual Result<void> deleteFile(const Target& target) = 0;
   virtual Result<void> renameFile(const Target& from, const Target& to) = 0;
   virtual void recordObservation(std::string_view session_id, const Target& target) = 0;

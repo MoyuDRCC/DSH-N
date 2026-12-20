@@ -135,6 +135,8 @@ public:
                                bool create_dirs,
                                std::stop_token stop = {});
   Result<void> sftpRemoveFile(std::string_view remote_path);
+  // 设置远端文件权限位（保留原 mode，例如 SFTP 原子替换后恢复 0755 可执行位）。
+  Result<void> sftpSetPermissions(std::string_view remote_path, uint32_t permissions);
 
   Result<uint64_t> sftpDownloadStream(
       std::string_view remote_path,
