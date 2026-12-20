@@ -92,16 +92,23 @@ ProviderEditorDraft makeDraftFromProvider(const compat::ModelRouteProfile& p) {
   d.display_name = utf::utf8ToWide(p.display_name);
   d.protocol = utf::utf8ToWide(p.protocol.empty() ? "openai-completions" : p.protocol);
   d.base_url = utf::utf8ToWide(p.base_url);
-  d.key_ref = p.api_key_env.empty() ? deriveKeyRefFromRoute(p.provider_id) : p.api_key_env;
+  const auto* catalog_provider = llm::findBuiltinProviderSpec(p.provider_id);
+  // 目录路由未写 apiKeyEnv 时用目录统一挑选的 ref 做展示/探测；保存时仍保持省略（见保存分支）。
+  d.key_ref = !p.api_key_env.empty()
+                  ? p.api_key_env
+                  : (catalog_provider != nullptr ? catalogApiKeyEnvRef(p.provider_id)
+                                                 : deriveKeyRefFromRoute(p.provider_id));
   d.models_overridden = p.models_overridden;
   d.models = p.models;
   // 按 llm 目录的协议支持信息过滤草稿（UI 的 builtinThirdPartyCatalogSpecs 已剔除不支持 provider；
   // 这里兼容 rc.4 配置/旧版展开列表中的 models）；rc.4 最小配置仍以目录模型补齐草稿，避免显示为空列表。
-  if (const auto* bp = llm::findBuiltinProviderSpec(p.provider_id)) {
+  if (catalog_provider != nullptr) {
+    // rc.4 目录路由 models: [] 等同省略：空数组按继承目录处理，不视为“已自定义为空目录”。
+    if (p.models.empty()) d.models_overridden = false;
     const bool route_override = p.api_explicit && !p.protocol.empty();
     const bool route_override_supported = route_override && llm::isSupportedCatalogProtocol(p.protocol);
-    if (d.models.empty() && !p.models_overridden) {
-      for (const auto& cm : bp->models) {
+    if (d.models.empty() && !d.models_overridden) {
+      for (const auto& cm : catalog_provider->models) {
         if (route_override ? route_override_supported : llm::isSupportedCatalogProtocol(cm.protocol)) {
           d.models.push_back(llm::builtinModelToDefinition(cm));
         }
@@ -109,7 +116,7 @@ ProviderEditorDraft makeDraftFromProvider(const compat::ModelRouteProfile& p) {
     } else {
       std::erase_if(d.models, [&](const compat::ModelDefinition& def) {
         if (route_override) return !route_override_supported;
-        const auto* cm = llm::findBuiltinModelSpec(*bp, def.id);
+        const auto* cm = llm::findBuiltinModelSpec(*catalog_provider, def.id);
         return cm != nullptr && !llm::isSupportedCatalogProtocol(cm->protocol);
       });
     }
@@ -127,8 +134,9 @@ ProviderEditorDraft makeDraftForDeepSeek(const compat::NativeUiConfig& cfg) {
   d.protocol = L"deepseek-messages";
   d.base_url = utf::utf8ToWide(cfg.deepseek_base_url);
   d.key_ref = "DEEPSEEK_API_KEY";
-  d.models_overridden = cfg.deepseek_models_overridden;
-  d.models = cfg.deepseek_models_overridden ? cfg.deepseek_models : defaultDeepSeekCatalog();
+  // rc.4：空 models 列表等同省略，继承默认目录。
+  d.models_overridden = cfg.deepseek_models_overridden && !cfg.deepseek_models.empty();
+  d.models = d.models_overridden ? cfg.deepseek_models : defaultDeepSeekCatalog();
   populateRetryDraft(d, cfg.deepseek_retry_policy);
   syncDraftCapacityTexts(d);
   return d;
@@ -612,7 +620,8 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
               }
             }
             const bool en_now = ctrl->isEnglish();
-            const auto rule = protocolReasoningRule(utf::wideToUtf8(d.protocol));
+            // 与渲染期一致：仅自定义声明路由套用严格协议档位约束；目录路由的档位来自 pi-ai 逐模型快照（Gemini 可有自定义 wire 值）。
+            const auto rule = is_custom_declared ? protocolReasoningRule(utf::wideToUtf8(d.protocol)) : ProtocolReasoningRule{};
             const auto mval = validateModelsList(d.models, d.model_capacity_texts, !is_deepseek, rule, en_now);
             if (!mval.ok) {
               d.error_msg = std::wstring(ctrl->tr(L"模型 ", L"Model ")) +
@@ -637,8 +646,10 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
             if (is_deepseek) {
               if (d.clear_saved_key) ctrl->unsetCredentialRef("DEEPSEEK_API_KEY");
               else if (!key_val.empty()) ctrl->saveCredentialRef("DEEPSEEK_API_KEY", key_val);
+              // 空模型目录等同省略：继承默认模型，不写回 models: []。
+              const bool ds_keep_overridden = d.models_overridden && !d.models.empty();
               ctrl->saveDeepSeekOfficialSettings(trimUtf8(utf::wideToUtf8(d.base_url)),
-                                                 d.models_overridden, d.models, rp_cfg);
+                                                 ds_keep_overridden, d.models, rp_cfg);
               saved_banner.set(std::wstring(ctrl->tr(L"已保存 DeepSeek。", L"Saved DeepSeek.")));
               if (on_close_override) on_close_override();
               else open_editor_id.set("");
@@ -662,22 +673,48 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
             // rc.4：自定义声明路由必须显式写 api；目录路由的协议来自目录逐模型数据，仅原配置显式 api 覆盖时保留标记。
             prof.api_explicit = is_custom_declared;
             prof.base_url = trimUtf8(utf::wideToUtf8(d.base_url));
-            // 对齐原版 CustomProviderCard.tsx：无密钥自定义提供商留空 api_key_env，不误显红点
-            const bool custom_keyless =
-                is_custom_declared && key_val.empty() &&
-                (is_create_mode || d.clear_saved_key || !ctrl->describeCredentialRef(d.key_ref).configured);
-            if (custom_keyless) {
-              if (d.clear_saved_key && !d.key_ref.empty()) ctrl->unsetCredentialRef(d.key_ref);
-              prof.api_key_env.clear();
+            const compat::ModelRouteProfile* existing_provider = nullptr;
+            for (const auto& existing : ctrl->config().custom_providers) {
+              if (existing.provider_id == pid) {
+                existing_provider = &existing;
+                break;
+              }
+            }
+            if (!is_custom_declared) {
+              // 目录路由：apiKeyEnv 仅在原配置已显式设置、或用户本次输入/替换密钥时写入；原空且未输入保持省略，
+              // 避免把界面用于展示/探测的目录首选环境引用名当成用户配置写回。
+              const bool had_key_env = existing_provider != nullptr && !existing_provider->api_key_env.empty();
+              const std::string env_ref =
+                  !d.key_ref.empty() ? d.key_ref : catalogApiKeyEnvRef(pid);
+              if (d.clear_saved_key) {
+                if (!env_ref.empty()) ctrl->unsetCredentialRef(env_ref);
+                prof.api_key_env = had_key_env ? existing_provider->api_key_env : std::string{};
+              } else if (!key_val.empty()) {
+                prof.api_key_env = env_ref;
+                if (!prof.api_key_env.empty()) ctrl->saveCredentialRef(prof.api_key_env, key_val);
+              } else if (had_key_env) {
+                prof.api_key_env = existing_provider->api_key_env;
+              }
             } else {
-              prof.api_key_env = d.key_ref.empty() ? deriveKeyRefFromRoute(pid) : d.key_ref;
-              if (d.clear_saved_key) ctrl->unsetCredentialRef(prof.api_key_env);
-              else if (!key_val.empty()) ctrl->saveCredentialRef(prof.api_key_env, key_val);
+              // 对齐原版 CustomProviderCard.tsx：无密钥自定义提供商留空 api_key_env，不误显红点
+              const bool custom_keyless = key_val.empty() &&
+                                          (is_create_mode || d.clear_saved_key ||
+                                           !ctrl->describeCredentialRef(d.key_ref).configured);
+              if (custom_keyless) {
+                if (d.clear_saved_key && !d.key_ref.empty()) ctrl->unsetCredentialRef(d.key_ref);
+                prof.api_key_env.clear();
+              } else {
+                prof.api_key_env = d.key_ref.empty() ? deriveKeyRefFromRoute(pid) : d.key_ref;
+                if (d.clear_saved_key) ctrl->unsetCredentialRef(prof.api_key_env);
+                else if (!key_val.empty()) ctrl->saveCredentialRef(prof.api_key_env, key_val);
+              }
             }
             prof.retry_policy = std::move(rp_cfg);
             prof.is_catalog = !is_custom_declared;
             prof.models_overridden = is_custom_declared ? true : d.models_overridden;
             prof.models = std::move(d.models);
+            // rc.4：目录路由空 models 等同省略继承目录；保存层归一，避免把 models: [] 写回配置。
+            if (!is_custom_declared && prof.models.empty()) prof.models_overridden = false;
             // 设置页 UI 不编辑 rc.4 高级路由字段：保存时从现有配置原样带过，避免被整条覆盖丢失；
             // 用户手工改写模型目录后不再保留 modelOverrides（运行期只对目录默认模型应用覆盖）。
             for (const auto& existing : ctrl->config().custom_providers) {

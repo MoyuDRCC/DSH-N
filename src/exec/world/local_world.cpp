@@ -488,6 +488,13 @@ Result<agent::FsEditResult> LocalWorld::editFile(const agent::FsEditRequest& req
   return res;
 }
 
+Result<PatchApplySummary> LocalWorld::applyPatch(std::string_view patch_text, std::string_view session_id) {
+  PatchPathResolver resolve_path = [this](std::string_view raw_path, bool for_write) {
+    return resolveWorkspacePath(raw_path, for_write);
+  };
+  return applyMultiFilePatch(patch_text, session_id, resolve_path);
+}
+
 Result<std::vector<agent::DirEntry>> LocalWorld::listDir(std::string_view path) {
   auto path_res = resolveWorkspacePath(path, false);
   if (!path_res) return path_res.error();

@@ -38,6 +38,8 @@ struct ModelsListValidation {
 // 内置目录与默认模型
 const std::vector<CatalogProviderSpec>& builtinThirdPartyCatalogSpecs();
 const CatalogProviderSpec* findCatalogProviderSpec(std::string_view provider_id);
+// 目录提供商在设置页展示/托管密钥时首选的环境引用名：优先 *_API_KEY，其次 credential_envs 首项，最后按路由派生。
+std::string catalogApiKeyEnvRef(std::string_view provider_id);
 std::vector<compat::ModelDefinition> defaultDeepSeekCatalog();
 
 // 4 种原版 API 协议选项与约束规则（protocol-label.ts / protocol-rules.ts）

@@ -8,6 +8,7 @@
 #include "compat/zstd_frames.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <fstream>
 
@@ -1387,6 +1388,72 @@ std::vector<nlohmann::json> collectHistoricalChildFacts(const SessionStore& stor
   return facts;
 }
 
+// 流式 SHA-256（十六进制小写），用于核对迁移标记记录的 v4 摘要
+std::optional<std::string> sha256FileHex(const std::filesystem::path& path) {
+  std::ifstream in(toNativeLongPath(path), std::ios::binary);
+  if (!in.is_open()) return std::nullopt;
+  crypto::Sha256 hasher;
+  std::array<char, 64 * 1024> buf{};
+  while (in) {
+    in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+    const std::streamsize got = in.gcount();
+    if (got > 0) hasher.update(buf.data(), static_cast<size_t>(got));
+  }
+  return crypto::toHexLower(hasher.finalize());
+}
+
+// 一次性迁移标记 <v4 文件名>.migrated.json：证明该 v4 是本存储从旧 generation 迁移发布的产物
+struct MigrationMarker {
+  std::filesystem::path v4_path;
+  std::string v4_file;
+  std::optional<std::string> v4_sha256;
+};
+
+// 找出目录中有效的迁移标记：JSON 合法、v4File 是合法 v4 generation 文件名且该文件确实存在（否则视为陈旧标记）。
+// 同时存在多枚时优先指向当前默认压缩格式的那枚。
+std::optional<MigrationMarker> findMigrationMarker(const std::filesystem::path& dir,
+                                                    const std::string& preferred_v4_file) {
+  std::optional<MigrationMarker> best;
+  bool best_preferred = false;
+  std::error_code ec;
+  for (const auto& entry : std::filesystem::directory_iterator(toNativeLongPath(dir), ec)) {
+    std::error_code fec;
+    if (!entry.is_regular_file(fec) || fec) continue;
+    const std::string name = utf::wideToUtf8(entry.path().filename().wstring());
+    if (!name.ends_with(".migrated.json")) continue;
+    auto bytes = readAllBytes(stripNativeLongPathPrefix(entry.path()));
+    if (!bytes) continue;
+    nlohmann::json j;
+    try {
+      const std::string text(reinterpret_cast<const char*>(bytes.value().data()), bytes.value().size());
+      j = nlohmann::json::parse(text);
+    } catch (const std::exception&) {
+      continue;
+    }
+    if (!j.is_object() || !j.contains("v4File") || !j["v4File"].is_string()) continue;
+    const std::string v4_file = j["v4File"].get<std::string>();
+    if (v4_file.empty() || v4_file == "." || v4_file == ".." || v4_file.find('/') != std::string::npos ||
+        v4_file.find('\\') != std::string::npos) {
+      continue;
+    }
+    LogCompression mc = LogCompression::Zstd;
+    const auto mv = parseGenerationLogFilename(v4_file, mc);
+    if (!mv.has_value() || *mv != kSessionFormatVersion) continue;
+    std::error_code e2;
+    const auto v4_path = dir / v4_file;
+    if (!std::filesystem::is_regular_file(toNativeLongPath(v4_path), e2) || e2) continue;
+    const bool preferred = v4_file == preferred_v4_file;
+    if (best.has_value() && (best_preferred || !preferred)) continue;
+    MigrationMarker marker;
+    marker.v4_path = v4_path;
+    marker.v4_file = v4_file;
+    if (j.contains("v4Sha256") && j["v4Sha256"].is_string()) marker.v4_sha256 = j["v4Sha256"].get<std::string>();
+    best = std::move(marker);
+    best_preferred = preferred;
+  }
+  return best;
+}
+
 }  // namespace
 
 Result<SessionWriteHandle> SessionStore::openForWrite(
@@ -1401,154 +1468,32 @@ Result<SessionWriteHandle> SessionStore::openForWrite(
   auto head = readHeader(log_path);
   if (!head) return head.error();
   const int source_version = head.value().header.version;
+  const std::string session_id = head.value().header.id;
+  const std::string canonical_v4_name = generationLogFilename(kSessionFormatVersion, compression_);
 
-  // 旧格式（v0–v3）或伪 v4 修复：迁移结果先完整校验，再原子发布为新的 v4 generation；失败不写任何字节，源文件不动
-  auto migrate_and_publish = [&](const std::filesystem::path& source_log, int version) -> Result<SessionWriteHandle> {
-    const std::string fname = utf::wideToUtf8(source_log.filename().wstring());
-    LogCompression src_comp = LogCompression::Zstd;
-    if (!parseGenerationLogFilename(fname, src_comp).has_value()) {
-      return Error::make(ErrorDomain::Format, "INVALID_LOG_FILENAME", "Non-canonical session log filename: " + fname);
-    }
-    auto phys = readPhysicalLogForMigration(toNativeLongPath(source_log), src_comp);
-    if (!phys) return phys.error();
-    // v3→v4 的 catalog 补齐要读外部子会话证据：从同一 sessions 根收集当前会话的直属 subagent 子会话
-    std::vector<nlohmann::json> children;
-    if (phys.value().header.is_object() && phys.value().header.contains("id") &&
-        phys.value().header["id"].is_string()) {
-      children = collectHistoricalChildFacts(*this, phys.value().header["id"].get<std::string>());
-    }
-    auto migrated = migrateSessionToV4(phys.value().header, phys.value().rows, children);
-    if (!migrated) return migrated.error();
-
-    const auto v4_path = dir / generationLogFilename(kSessionFormatVersion, compression_);
-    const std::string hline = serializeHeader(migrated.value().header).dump() + "\n";
-    std::string payload;
-    if (compression_ == LogCompression::Zstd) {
-      auto f0 = compressZstdFrame(hline);
-      if (!f0) return f0.error();
-      payload = std::move(f0.value());
-      if (!migrated.value().events.empty()) {
-        std::string ev_lines;
-        ev_lines.reserve(migrated.value().events.size() * 128u);
-        for (const auto& ev : migrated.value().events) {
-          ev_lines.append(serializeEvent(ev).dump());
-          ev_lines.push_back('\n');
-        }
-        auto f1 = compressZstdFrame(ev_lines);
-        if (!f1) return f1.error();
-        payload.append(f1.value());
-      }
-    } else {
-      payload = hline;
-      for (const auto& ev : migrated.value().events) {
-        payload.append(serializeEvent(ev).dump());
-        payload.push_back('\n');
-      }
-    }
-
-    // 目录里已存在的 v4 generation（例如旧版 DSH-N 把旧事件原样改 header 写出的“伪 v4”）绝不作为迁移输入；
-    // 权威源始终是上面读取的旧 generation。二者字节不同则先备份旧 v4 并记录哈希，再原子替换。
-    std::error_code exists_ec;
-    const auto native_v4 = toNativeLongPath(v4_path);
-    if (std::filesystem::exists(native_v4, exists_ec) && !exists_ec) {
-      auto old_bytes = readAllBytes(v4_path);
-      if (!old_bytes) return old_bytes.error();
-      const std::string_view old_view(reinterpret_cast<const char*>(old_bytes.value().data()), old_bytes.value().size());
-      if (old_view != payload) {
-        const std::string old_hash = crypto::sha256Hex(old_view);
-        const std::string backup_name = v4_path.filename().string() + ".pre-migration-" + old_hash.substr(0, 16) + ".bak";
-        auto backup = writeFileAtomic(v4_path.parent_path() / backup_name, std::string(old_view), false);
-        if (!backup) return backup.error();
-        DSH_LOG_WARN("compat", "Replaced conflicting v4 generation id=" + migrated.value().header.id +
-                                   " replaced_sha256=" + old_hash + " backup=" + backup_name +
-                                   " authoritative_source_version=" + std::to_string(version));
-        auto wr = writeFileAtomic(v4_path, payload, false);
-        if (!wr) return wr.error();
-      }
-    } else {
-      auto wr = writeFileAtomic(v4_path, payload, false);
-      if (!wr) return wr.error();
-    }
-
-    // 一次性迁移标记：证明这份 v4 是本存储从旧 generation 迁移发布的产物。
-    // 之后即便目录里仍留着旧 generation，打开 v4 也直接信任它，不再走语义启发式探测。
-    {
-      const auto marker_path = v4_path.parent_path() / (v4_path.filename().string() + ".migrated.json");
-      const nlohmann::json marker = {{"v4File", v4_path.filename().string()},
-                                     {"v4Sha256", crypto::sha256Hex(payload)},
-                                     {"sourceVersion", version}};
-      auto mres = writeFileAtomic(marker_path, marker.dump(), false);
-      if (!mres) {
-        DSH_LOG_WARN("compat", "Failed to write migration marker for " + v4_path.filename().string() +
-                                   ": " + mres.error().message);
-      }
-    }
-
-    if (on_event) {
-      for (const auto& ev : migrated.value().events) {
-        SessionEvent copy = ev;
-        if (!on_event(std::move(copy))) break;
-      }
-    }
-    if (out_inherited_event_count) *out_inherited_event_count = migrated.value().inherited_event_count;
-    {
-      std::scoped_lock lk(memo_mu_);
-      cold_memo_.clear();
-    }
-    SessionWriteHandle handle;
-    handle.header_ = std::move(migrated.value().header);
-    handle.log_path_ = v4_path;
-    handle.compression_ = compression_;
-    handle.lease_ = std::move(lease.value());
-    handle.next_seq_ = static_cast<SessionSeq>(migrated.value().events.size());
-    DSH_LOG_INFO("compat", "Migrated session v" + std::to_string(version) + " -> v4 id=" + handle.header_.id +
-                               " events=" + std::to_string(handle.next_seq_));
-    return handle;
-  };
-
-  if (source_version < kSessionFormatVersion) {
-    return migrate_and_publish(log_path, source_version);
-  }
-
-  // 伪 v4 体检：若目录里仍有更早 generation，而这份 v4 残留旧语义（未迁移直接改 header），
-  // 则旧 generation 才是权威源——先备份伪 v4，再从旧 generation 迁移发布，绝不在伪 v4 上继续追加。
-  {
-    std::error_code ec;
-    std::optional<LatestGenerationEntry> lower;
-    for (const auto& entry : std::filesystem::directory_iterator(toNativeLongPath(dir), ec)) {
-      if (!entry.is_regular_file(ec)) continue;
-      const std::string name = utf::wideToUtf8(entry.path().filename().wstring());
-      LogCompression c = LogCompression::Zstd;
-      const auto v = parseGenerationLogFilename(name, c);
-      if (!v.has_value() || *v >= kSessionFormatVersion) continue;
-      if (!lower.has_value() || *v > lower->version || (*v == lower->version && c == LogCompression::Zstd)) {
-        LatestGenerationEntry cand;
-        cand.version = *v;
-        cand.path = stripNativeLongPathPrefix(entry.path());
-        lower = std::move(cand);
-      }
-    }
-    if (lower.has_value()) {
-      // 有迁移标记（v4File 指向当前这份 v4）说明它是本存储的迁移产物，直接信任，不做启发式探测
-      bool migration_marked = false;
-      {
-        const auto marker_path = dir / (log_path.filename().string() + ".migrated.json");
-        auto marker_bytes = readAllBytes(marker_path);
-        if (marker_bytes) {
-          try {
-            const std::string marker_text(reinterpret_cast<const char*>(marker_bytes.value().data()),
-                                          marker_bytes.value().size());
-            const nlohmann::json marker = nlohmann::json::parse(marker_text);
-            migration_marked = marker.is_object() && marker.contains("v4File") && marker["v4File"].is_string() &&
-                               marker["v4File"] == log_path.filename().string();
-          } catch (const std::exception&) {
-            migration_marked = false;
-          }
+  // v4 打开/校验路径（给定一份 v4 日志文件）。marked=true 表示该文件有一次性迁移标记兜底，跳过伪 v4 语义探测。
+  auto open_v4 = [&](const std::filesystem::path& v4_log, bool marked) -> Result<SessionWriteHandle> {
+    // 伪 v4 体检：若目录里仍有更早 generation，而这份 v4 残留旧语义（未迁移直接改 header），
+    // 则拒绝写入：没有迁移标记时绝不自动用旧 generation 覆盖/替换现有 v4（R2-1）。
+    if (!marked) {
+      std::error_code ec;
+      std::optional<LatestGenerationEntry> lower;
+      for (const auto& entry : std::filesystem::directory_iterator(toNativeLongPath(dir), ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        const std::string name = utf::wideToUtf8(entry.path().filename().wstring());
+        LogCompression c = LogCompression::Zstd;
+        const auto v = parseGenerationLogFilename(name, c);
+        if (!v.has_value() || *v >= kSessionFormatVersion) continue;
+        if (!lower.has_value() || *v > lower->version || (*v == lower->version && c == LogCompression::Zstd)) {
+          LatestGenerationEntry cand;
+          cand.version = *v;
+          cand.path = stripNativeLongPathPrefix(entry.path());
+          lower = std::move(cand);
         }
       }
-      if (!migration_marked) {
+      if (lower.has_value()) {
         bool evidence = false;
-        auto probe = scanSession(log_path, [&](SessionEvent&& ev) {
+        auto probe = scanSession(v4_log, [&](SessionEvent&& ev) {
           if (looksLikeUnmigratedV4(ev)) {
             evidence = true;
             return false;
@@ -1557,69 +1502,203 @@ Result<SessionWriteHandle> SessionStore::openForWrite(
         });
         (void)probe;  // 探测失败时交给下方 v4 主路径按原错误报告
         if (evidence) {
-          DSH_LOG_WARN("compat", "Detected un-migrated legacy semantics in v4 generation id=" + head.value().header.id +
-                                     "; rebuilding from authoritative v" + std::to_string(lower->version) + " generation");
-          return migrate_and_publish(lower->path, lower->version);
+          DSH_LOG_WARN("compat", "Refusing write to un-marked v4 generation with legacy semantics id=" + session_id +
+                                     " v4=" + v4_log.filename().string());
+          return Error::make(ErrorDomain::Format, "SESSION_MIGRATION_CONFLICT",
+                             "Session " + session_id + " migration conflict: " + v4_log.filename().string() +
+                                 " contains un-migrated legacy semantics while historical generation v" +
+                                 std::to_string(lower->version) + " (" + lower->path.filename().string() +
+                                 ") exists without a migration marker; refusing to overwrite existing v4");
         }
       }
     }
-  }
 
-  // 单遍流式校验并可选转发给调用方 on_event（如 attachForWrite 边扫边瘦身）；
-  // 仅在尾部断帧抢救时才回退 readSession 完成磁盘重写，不重复回调 on_event。
-  auto meta = scanSession(log_path, on_event);
-  if (!meta) return meta.error();
-  if (out_inherited_event_count) {
-    *out_inherited_event_count = meta.value().inherited_event_count;
-  }
+    // 单遍流式校验并可选转发给调用方 on_event（如 attachForWrite 边扫边瘦身）；
+    // 仅在尾部断帧抢救时才回退 readSession 完成磁盘重写，不重复回调 on_event。
+    auto meta = scanSession(v4_log, on_event);
+    if (!meta) return meta.error();
+    if (out_inherited_event_count) {
+      *out_inherited_event_count = meta.value().inherited_event_count;
+    }
 
-  const std::string fname = utf::wideToUtf8(log_path.filename().wstring());
-  LogCompression comp = LogCompression::Zstd;
-  (void)parseGenerationLogFilename(fname, comp);
+    const std::string fname = utf::wideToUtf8(v4_log.filename().wstring());
+    LogCompression comp = LogCompression::Zstd;
+    (void)parseGenerationLogFilename(fname, comp);
 
-  if (!meta.value().had_torn_tail) {
+    if (!meta.value().had_torn_tail) {
+      SessionWriteHandle handle;
+      handle.header_ = std::move(meta.value().header);
+      handle.log_path_ = stripNativeLongPathPrefix(v4_log);
+      handle.compression_ = comp;
+      handle.lease_ = std::move(lease.value());
+      handle.next_seq_ = static_cast<SessionSeq>(meta.value().event_count);
+      DSH_LOG_DEBUG("compat", "Opened session for write id=" + handle.header_.id +
+                                  " next_seq=" + std::to_string(handle.next_seq_));
+      return handle;
+    }
+
+    auto loaded = readSession(v4_log);
+    if (!loaded) return loaded.error();
+
     SessionWriteHandle handle;
-    handle.header_ = std::move(meta.value().header);
-    handle.log_path_ = stripNativeLongPathPrefix(log_path);
+    handle.header_ = std::move(loaded.value().header);
+    handle.log_path_ = v4_log;
     handle.compression_ = comp;
     handle.lease_ = std::move(lease.value());
-    handle.next_seq_ = static_cast<SessionSeq>(meta.value().event_count);
+
+    DSH_LOG_WARN("compat", "Truncating torn session tail to committed_bytes=" +
+                               std::to_string(loaded.value().committed_bytes) +
+                               " id=" + handle.header_.id);
+    auto tr = truncateFileTo(v4_log, loaded.value().committed_bytes);
+    if (!tr) return tr.error();
+    {
+      std::scoped_lock lk(memo_mu_);
+      cold_memo_.clear();
+    }
+    // 截断至最后一个完整校验帧后，将残帧内已抢救出的完整行重压为合法 Zstd 帧落盘，保证磁盘与内存 seq 严格连续
+    handle.next_seq_ = static_cast<SessionSeq>(loaded.value().committed_event_count);
+    if (loaded.value().events.size() > loaded.value().committed_event_count) {
+      std::vector<SessionEvent> salvaged(
+          loaded.value().events.begin() +
+              static_cast<std::ptrdiff_t>(loaded.value().committed_event_count),
+          loaded.value().events.end());
+      auto reapp = handle.appendEvents(salvaged);
+      if (!reapp) return reapp.error();
+    }
+
     DSH_LOG_DEBUG("compat", "Opened session for write id=" + handle.header_.id +
                                 " next_seq=" + std::to_string(handle.next_seq_));
     return handle;
+  };
+
+  // 迁移标记摘要核对：未追加时 marker.v4Sha256 应与当前文件一致；不一致说明迁移后已有追加（仍以现有 v4 为准）。
+  auto marker_matches_current = [&](const MigrationMarker& marker) -> bool {
+    const auto actual = sha256FileHex(marker.v4_path);
+    if (!actual.has_value()) return false;
+    return marker.v4_sha256.has_value() && *actual == *marker.v4_sha256;
+  };
+
+  if (source_version >= kSessionFormatVersion) {
+    // v4 直接打开：marker 指向这份 v4 才视为已标记。
+    const auto marker = findMigrationMarker(dir, log_path.filename().string());
+    const bool marked = marker.has_value() && marker->v4_file == log_path.filename().string();
+    if (marked) {
+      DSH_LOG_DEBUG("compat", "Migration marker for id=" + session_id +
+                                  (marker_matches_current(*marker) ? " verified (unmodified v4)"
+                                                                  : " verified (v4 has appends after migration)"));
+    }
+    return open_v4(log_path, marked);
   }
 
-  auto loaded = readSession(log_path);
-  if (!loaded) return loaded.error();
+  // ---------------- 旧格式（v0–v3）迁移发布 ----------------
+  // R2-1：旧 generation 路径同样先看迁移标记。迁移成功后 v4 可能已被继续追加（标题/新消息），
+  // 绝不能从旧源重迁覆盖：标记指向的 v4 才是现行文件，直接走现有 v4 验证打开，并让调用方从 handle.logPath() 拿到新路径。
+  if (const auto marker = findMigrationMarker(dir, canonical_v4_name); marker.has_value()) {
+    DSH_LOG_DEBUG("compat", "Migration marker for id=" + session_id +
+                                (marker_matches_current(*marker) ? " verified (unmodified v4)"
+                                                                : " verified (v4 has appends after migration)"));
+    return open_v4(marker->v4_path, true);
+  }
 
-  SessionWriteHandle handle;
-  handle.header_ = std::move(loaded.value().header);
-  handle.log_path_ = log_path;
-  handle.compression_ = comp;
-  handle.lease_ = std::move(lease.value());
+  // 无有效迁移标记：读旧源完整迁移 → 再与目录中已有 v4 对比。无标记的已有 v4 绝不自动覆盖。
+  const std::string fname = utf::wideToUtf8(log_path.filename().wstring());
+  LogCompression src_comp = LogCompression::Zstd;
+  if (!parseGenerationLogFilename(fname, src_comp).has_value()) {
+    return Error::make(ErrorDomain::Format, "INVALID_LOG_FILENAME", "Non-canonical session log filename: " + fname);
+  }
+  auto phys = readPhysicalLogForMigration(toNativeLongPath(log_path), src_comp);
+  if (!phys) return phys.error();
+  // v3→v4 的 catalog 补齐要读外部子会话证据：从同一 sessions 根收集当前会话的直属 subagent 子会话
+  std::vector<nlohmann::json> children;
+  if (phys.value().header.is_object() && phys.value().header.contains("id") && phys.value().header["id"].is_string()) {
+    children = collectHistoricalChildFacts(*this, phys.value().header["id"].get<std::string>());
+  }
+  auto migrated = migrateSessionToV4(phys.value().header, phys.value().rows, children);
+  if (!migrated) return migrated.error();
 
-  DSH_LOG_WARN("compat", "Truncating torn session tail to committed_bytes=" +
-                             std::to_string(loaded.value().committed_bytes) +
-                             " id=" + handle.header_.id);
-  auto tr = truncateFileTo(log_path, loaded.value().committed_bytes);
-  if (!tr) return tr.error();
+  const auto v4_path = dir / canonical_v4_name;
+  const std::string hline = serializeHeader(migrated.value().header).dump() + "\n";
+  std::string payload;
+  if (compression_ == LogCompression::Zstd) {
+    auto f0 = compressZstdFrame(hline);
+    if (!f0) return f0.error();
+    payload = std::move(f0.value());
+    if (!migrated.value().events.empty()) {
+      std::string ev_lines;
+      ev_lines.reserve(migrated.value().events.size() * 128u);
+      for (const auto& ev : migrated.value().events) {
+        ev_lines.append(serializeEvent(ev).dump());
+        ev_lines.push_back('\n');
+      }
+      auto f1 = compressZstdFrame(ev_lines);
+      if (!f1) return f1.error();
+      payload.append(f1.value());
+    }
+  } else {
+    payload = hline;
+    for (const auto& ev : migrated.value().events) {
+      payload.append(serializeEvent(ev).dump());
+      payload.push_back('\n');
+    }
+  }
+
+  // 已有 v4：字节一致 → 视为同一份已落盘的迁移产物（可能仅 marker 写出失败），只补写标记；
+  // 字节不同 → 显式冲突返回，不写任何字节、不自动备份或替换（避免覆盖迁移后追加的数据或伪 v4 现场）。
+  std::error_code exists_ec;
+  const auto native_v4 = toNativeLongPath(v4_path);
+  if (std::filesystem::exists(native_v4, exists_ec) && !exists_ec) {
+    auto existing = readAllBytes(v4_path);
+    if (!existing) return existing.error();
+    const std::string existing_text(reinterpret_cast<const char*>(existing.value().data()), existing.value().size());
+    if (existing_text != payload) {
+      const std::string existing_hash = crypto::sha256Hex(existing_text);
+      const std::string migrated_hash = crypto::sha256Hex(payload);
+      DSH_LOG_WARN("compat", "Migration conflict id=" + migrated.value().header.id + " v4=" + canonical_v4_name +
+                                 " existing_sha256=" + existing_hash + " migrated_sha256=" + migrated_hash);
+      return Error::make(ErrorDomain::Format, "SESSION_MIGRATION_CONFLICT",
+                         "Session " + migrated.value().header.id + " migration conflict: existing " + canonical_v4_name +
+                             " has no migration marker and differs from the migration product of " + fname +
+                             " (existing sha256=" + existing_hash.substr(0, 16) + ", migrated sha256=" +
+                             migrated_hash.substr(0, 16) + "); refusing to overwrite existing v4");
+    }
+  } else {
+    auto wr = writeFileAtomic(v4_path, payload, false);
+    if (!wr) return wr.error();
+  }
+
+  // 一次性迁移标记：证明这份 v4 是本存储从旧 generation 迁移发布的产物。
+  // 之后即便目录里仍留着旧 generation，打开 v4 或旧 generation 路径都直接信任它，不再重迁或探测。
+  {
+    const auto marker_path = v4_path.parent_path() / (v4_path.filename().string() + ".migrated.json");
+    const nlohmann::json marker = {{"v4File", v4_path.filename().string()},
+                                   {"v4Sha256", crypto::sha256Hex(payload)},
+                                   {"sourceVersion", source_version}};
+    auto mres = writeFileAtomic(marker_path, marker.dump(), false);
+    if (!mres) {
+      DSH_LOG_WARN("compat", "Failed to write migration marker for " + v4_path.filename().string() +
+                                 ": " + mres.error().message);
+    }
+  }
+
+  if (on_event) {
+    for (const auto& ev : migrated.value().events) {
+      SessionEvent copy = ev;
+      if (!on_event(std::move(copy))) break;
+    }
+  }
+  if (out_inherited_event_count) *out_inherited_event_count = migrated.value().inherited_event_count;
   {
     std::scoped_lock lk(memo_mu_);
     cold_memo_.clear();
   }
-  // 截断至最后一个完整校验帧后，将残帧内已抢救出的完整行重压为合法 Zstd 帧落盘，保证磁盘与内存 seq 严格连续
-  handle.next_seq_ = static_cast<SessionSeq>(loaded.value().committed_event_count);
-  if (loaded.value().events.size() > loaded.value().committed_event_count) {
-    std::vector<SessionEvent> salvaged(
-        loaded.value().events.begin() +
-            static_cast<std::ptrdiff_t>(loaded.value().committed_event_count),
-        loaded.value().events.end());
-    auto reapp = handle.appendEvents(salvaged);
-    if (!reapp) return reapp.error();
-  }
-
-  DSH_LOG_DEBUG("compat", "Opened session for write id=" + handle.header_.id +
-                              " next_seq=" + std::to_string(handle.next_seq_));
+  SessionWriteHandle handle;
+  handle.header_ = std::move(migrated.value().header);
+  handle.log_path_ = v4_path;
+  handle.compression_ = compression_;
+  handle.lease_ = std::move(lease.value());
+  handle.next_seq_ = static_cast<SessionSeq>(migrated.value().events.size());
+  DSH_LOG_INFO("compat", "Migrated session v" + std::to_string(source_version) + " -> v4 id=" + handle.header_.id +
+                             " events=" + std::to_string(handle.next_seq_));
   return handle;
 }
 

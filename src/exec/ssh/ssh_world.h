@@ -12,6 +12,8 @@
 
 namespace dsh::exec::ssh {
 
+class SshPatchFileSystem;
+
 // 远程 SSH 工作区执行世界（对应工作区 URI "ssh://<host_id>/<remote_path>"）：
 // - 所有路径解析保持纯正 POSIX '/' 与大小写敏感，并在 WorkspaceWrite 模式下执行 SFTP realpath 越界防御；
 // - 与普通会话 ssh_* 工具共享 ObservedFileTracker 远程键（"ssh://<host_id>\0<canonical_sftp_path>"）；
@@ -49,12 +51,14 @@ public:
   Result<std::string> readBinaryFile(std::string_view raw_path, size_t max_bytes) override;
   Result<std::string> writeFile(const agent::FsWriteRequest& req) override;
   Result<agent::FsEditResult> editFile(const agent::FsEditRequest& req) override;
+  Result<PatchApplySummary> applyPatch(std::string_view patch_text, std::string_view session_id) override;
   Result<std::vector<agent::DirEntry>> listDir(std::string_view path) override;
   Result<std::vector<agent::SearchMatch>> searchFiles(const agent::SearchRequest& req, std::stop_token stop) override;
   Result<agent::ProcessResult> runCommand(const agent::ProcessRequest& req, std::stop_token stop) override;
   Result<std::string> gitDiff(std::string_view extra_args, std::stop_token stop) override;
 
 private:
+  friend class SshPatchFileSystem;
   Result<std::shared_ptr<SshHostConnection>> connect(std::stop_token stop = {}) const;
   bool probeRemoteBwrap(const std::shared_ptr<SshHostConnection>& conn, std::stop_token stop) const;
   // 受限模式一律返回可执行的 bwrap 包裹命令；远端无可用 bwrap 时返回 SANDBOX_UNAVAILABLE，绝不回退裸跑。

@@ -269,12 +269,100 @@ Result<std::vector<std::string>> applyHunksToLines(const std::vector<std::string
   return cur;
 }
 
+std::string makeLocalPathKey(const std::filesystem::path& p) {
+  std::wstring w = p.lexically_normal().wstring();
+  for (wchar_t& ch : w) {
+    if (ch == L'\\') ch = L'/';
+#ifdef _WIN32
+    ch = static_cast<wchar_t>(std::towlower(ch));
+#endif
+  }
+  return utf::wideToUtf8(w);
+}
+
+PatchFileSystem::Target makeLocalTarget(const std::filesystem::path& p) {
+  return PatchFileSystem::Target{utf::wideToUtf8(p.wstring()), makeLocalPathKey(p)};
+}
+
+std::filesystem::path localPathFromTarget(const PatchFileSystem::Target& target) {
+  return std::filesystem::path(utf::utf8ToWide(target.display));
+}
+
+// 既有本地回调接口的适配器：本机读取/原子写/ObservedFileTracker CAS 语义保持原实现不变。
+class CallbackPatchFileSystem final : public PatchFileSystem {
+public:
+  explicit CallbackPatchFileSystem(PatchPathResolver resolver) : resolve_(std::move(resolver)) {}
+
+  Result<Target> resolve(std::string_view raw_path, bool for_write) override {
+    auto resolved = resolve_(raw_path, for_write);
+    if (!resolved) return resolved.error();
+    return makeLocalTarget(resolved.value());
+  }
+  Result<void> verifyForWrite(std::string_view session_id, const Target& target) override {
+    return ObservedFileTracker::shared().verifyForWrite(session_id, localPathFromTarget(target));
+  }
+  Result<void> verifyForEdit(std::string_view session_id, const Target& target) override {
+    return ObservedFileTracker::shared().verifyForEdit(session_id, localPathFromTarget(target));
+  }
+  Result<std::optional<std::string>> readFile(const Target& target) override {
+    std::ifstream in(compat::toNativeLongPath(localPathFromTarget(target)), std::ios::binary);
+    if (!in.is_open()) return std::optional<std::string>{};
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return std::optional<std::string>(ss.str());
+  }
+  Result<bool> exists(const Target& target) override {
+    std::error_code ec;
+    const bool present = std::filesystem::exists(compat::toNativeLongPath(localPathFromTarget(target)), ec);
+    return !ec && present;
+  }
+  Result<bool> sameFile(const Target& a, const Target& b) override {
+    std::error_code ec;
+    const bool equivalent = std::filesystem::equivalent(
+        compat::toNativeLongPath(localPathFromTarget(a)), compat::toNativeLongPath(localPathFromTarget(b)), ec);
+    return !ec && equivalent;
+  }
+  Result<void> writeAtomic(const Target& target, std::string_view content) override {
+    return compat::writeFileAtomic(localPathFromTarget(target), content, false);
+  }
+  Result<void> deleteFile(const Target& target) override {
+    std::error_code ec;
+    std::filesystem::remove(compat::toNativeLongPath(localPathFromTarget(target)), ec);
+    if (ec) return Error::make(ErrorDomain::Io, "DELETE_FAILED", "Failed to delete " + target.display);
+    return Result<void>::success();
+  }
+  Result<void> renameFile(const Target& from, const Target& to) override {
+    std::error_code ec;
+    std::filesystem::rename(compat::toNativeLongPath(localPathFromTarget(from)),
+                            compat::toNativeLongPath(localPathFromTarget(to)), ec);
+    if (ec) return Error::make(ErrorDomain::Io, "MOVE_FAILED", "Failed to rename " + from.display + " -> " + to.display);
+    return Result<void>::success();
+  }
+  void recordObservation(std::string_view session_id, const Target& target) override {
+    ObservedFileTracker::shared().recordObservation(session_id, localPathFromTarget(target));
+  }
+  Result<Target> adjustMoveDestination(const Target& dest, std::string_view raw_move_path) override {
+    std::filesystem::path dest_path = localPathFromTarget(dest);
+    // 保留用户指定的目标文件名大小写（避免 Windows weakly_canonical 将仅改大小写的文件名还原为旧磁盘名）
+    const auto req_leaf = std::filesystem::path(utf::utf8ToWide(raw_move_path)).filename();
+    if (!req_leaf.empty() && req_leaf != L"." && req_leaf != L".." &&
+        makeLocalPathKey(dest_path.filename()) == makeLocalPathKey(req_leaf)) {
+      dest_path = dest_path.parent_path() / req_leaf;
+    }
+    return makeLocalTarget(dest_path);
+  }
+
+private:
+  PatchPathResolver resolve_;
+};
+
 }  // namespace
+
 
 Result<PatchApplySummary> applyMultiFilePatch(
     std::string_view patch_text,
     std::string_view session_id,
-    const std::function<Result<std::filesystem::path>(std::string_view raw_path, bool for_write)>& resolve_path) {
+    PatchFileSystem& file_system) {
   const auto lines = splitLinesNormalized(patch_text);
   const bool is_envelope = patch_text.find("*** Begin Patch") != std::string_view::npos ||
                            patch_text.find("*** Update File:") != std::string_view::npos ||
@@ -290,104 +378,96 @@ Result<PatchApplySummary> applyMultiFilePatch(
   struct StagedCommit {
     FilePatchKind kind;
     std::string raw_path;
-    std::filesystem::path resolved;
-    std::optional<std::filesystem::path> move_dest;
+    PatchFileSystem::Target target;
+    std::optional<PatchFileSystem::Target> move_dest;
+    bool case_only_self_rename = false;
     std::string before_text;
     std::string after_text;
   };
 
   std::vector<StagedCommit> staged;
   staged.reserve(parsed_ops.value().size());
+  std::unordered_set<std::string> seen_paths;
 
-  auto makePathKey = [](const std::filesystem::path& p) -> std::wstring {
-    std::wstring w = p.lexically_normal().wstring();
-    for (wchar_t& ch : w) {
-      if (ch == L'\\') ch = L'/';
-#ifdef _WIN32
-      ch = static_cast<wchar_t>(std::towlower(ch));
-#endif
-    }
-    return w;
-  };
-  std::unordered_set<std::wstring> seen_paths;
-
-  // 第一阶段：全量内存预演与 CAS 校验（任一失败零磁盘写入）
+  // 第一阶段：全量内存预演与 CAS 校验（任一失败零写入）
   for (const auto& op : parsed_ops.value()) {
     if (op.raw_path.empty()) {
       return Error::make(ErrorDomain::Tool, "INVALID_PATCH_PATH", "Patch operation missing file path");
     }
-    auto res_p = resolve_path(op.raw_path, true);
+    auto res_p = file_system.resolve(op.raw_path, true);
     if (!res_p) return res_p.error();
-    const auto& canon = res_p.value();
-    if (!seen_paths.insert(makePathKey(canon)).second) {
+    const PatchFileSystem::Target target = res_p.value();
+    if (!seen_paths.insert(target.key).second) {
       return Error::make(ErrorDomain::Tool, "DUPLICATE_PATCH_TARGET",
                          "Patch contains duplicate or overlapping operations for: " + op.raw_path);
     }
 
     if (op.kind == FilePatchKind::Add) {
-      auto vw = ObservedFileTracker::shared().verifyForWrite(session_id, canon);
+      auto vw = file_system.verifyForWrite(session_id, target);
       if (!vw) return vw.error();
       const std::string after = joinLinesWithEol(op.add_lines, false, true);
-      staged.push_back({FilePatchKind::Add, op.raw_path, canon, std::nullopt, {}, after});
+      staged.push_back({FilePatchKind::Add, op.raw_path, target, std::nullopt, false, {}, after});
     } else if (op.kind == FilePatchKind::Delete) {
-      auto ve = ObservedFileTracker::shared().verifyForEdit(session_id, canon);
+      auto ve = file_system.verifyForEdit(session_id, target);
       if (!ve) return ve.error();
-      std::ifstream in(compat::toNativeLongPath(canon), std::ios::binary);
-      std::ostringstream ss;
-      if (in.is_open()) ss << in.rdbuf();
-      staged.push_back({FilePatchKind::Delete, op.raw_path, canon, std::nullopt, ss.str(), {}});
+      std::string before;
+      auto content_res = file_system.readFile(target);
+      if (content_res && content_res.value().has_value()) before = *content_res.value();
+      staged.push_back({FilePatchKind::Delete, op.raw_path, target, std::nullopt, false, before, {}});
     } else {
-      auto ve = ObservedFileTracker::shared().verifyForEdit(session_id, canon);
+      auto ve = file_system.verifyForEdit(session_id, target);
       if (!ve) return ve.error();
-      std::optional<std::filesystem::path> dest_canon;
+      std::optional<PatchFileSystem::Target> dest_target;
+      bool case_only_self_rename = false;
       if (!op.move_to_raw_path.empty()) {
-        auto dest_res = resolve_path(op.move_to_raw_path, true);
+        auto dest_res = file_system.resolve(op.move_to_raw_path, true);
         if (!dest_res) return dest_res.error();
-        std::filesystem::path dest_path = dest_res.value();
-        // 保留用户指定的目标文件名大小写（避免 Windows weakly_canonical 将仅改大小写的文件名还原为旧磁盘名）
-        const auto req_leaf = std::filesystem::path(utf::utf8ToWide(op.move_to_raw_path)).filename();
-        if (!req_leaf.empty() && req_leaf != L"." && req_leaf != L".." &&
-            makePathKey(dest_path.filename()) == makePathKey(req_leaf)) {
-          dest_path = dest_path.parent_path() / req_leaf;
-        }
-        if (dest_path.wstring() != canon.wstring()) {
-          std::error_code eq_ec;
-          const bool dest_exists = std::filesystem::exists(compat::toNativeLongPath(dest_path), eq_ec);
-          const bool same_inode = dest_exists &&
-                                  std::filesystem::equivalent(compat::toNativeLongPath(canon),
-                                                              compat::toNativeLongPath(dest_path), eq_ec);
-          const bool case_only_self_rename = same_inode && (makePathKey(dest_path) == makePathKey(canon));
-          if (!case_only_self_rename) {
+        auto dest_adj = file_system.adjustMoveDestination(dest_res.value(), op.move_to_raw_path);
+        if (!dest_adj) return dest_adj.error();
+        const PatchFileSystem::Target& dest = dest_adj.value();
+        if (dest.display != target.display) {
+          auto dest_exists_res = file_system.exists(dest);
+          if (!dest_exists_res) return dest_exists_res.error();
+          const bool dest_exists = dest_exists_res.value();
+          bool same_inode = false;
+          if (dest_exists) {
+            auto same_res = file_system.sameFile(target, dest);
+            if (!same_res) return same_res.error();
+            same_inode = same_res.value();
+          }
+          const bool case_only = same_inode && dest.key == target.key;
+          if (!case_only) {
             if (dest_exists) {
               return Error::make(ErrorDomain::Tool, "MOVE_TARGET_EXISTS",
                                  "Move destination already exists: " + op.move_to_raw_path);
             }
-            if (!seen_paths.insert(makePathKey(dest_path)).second) {
+            if (!seen_paths.insert(dest.key).second) {
               return Error::make(ErrorDomain::Tool, "DUPLICATE_PATCH_TARGET",
                                  "Patch move destination collides with another operation: " + op.move_to_raw_path);
             }
-            auto vw = ObservedFileTracker::shared().verifyForWrite(session_id, dest_path);
+            auto vw = file_system.verifyForWrite(session_id, dest);
             if (!vw) return vw.error();
+          } else {
+            case_only_self_rename = true;
           }
-          dest_canon = std::move(dest_path);
+          dest_target = dest;
         }
       }
-      std::ifstream in(compat::toNativeLongPath(canon), std::ios::binary);
-      if (!in.is_open()) {
+      auto content_res = file_system.readFile(target);
+      if (!content_res) return content_res.error();
+      if (!content_res.value().has_value()) {
         return Error::make(ErrorDomain::Io, "FILE_NOT_FOUND", "Cannot open file for patch: " + op.raw_path);
       }
-      std::ostringstream ss;
-      ss << in.rdbuf();
-      const std::string raw_before = ss.str();
+      const std::string raw_before = *content_res.value();
       bool had_crlf = false;
       const bool had_trailing_nl = !raw_before.empty() && raw_before.back() == '\n';
       const auto orig_lines = splitLinesNormalized(raw_before, &had_crlf);
       auto patched_lines = applyHunksToLines(orig_lines, op.hunks, op.raw_path);
       if (!patched_lines) return patched_lines.error();
-
       const std::string after =
           op.hunks.empty() ? raw_before : joinLinesWithEol(patched_lines.value(), had_crlf, had_trailing_nl);
-      staged.push_back({FilePatchKind::Update, op.raw_path, canon, std::move(dest_canon), raw_before, after});
+      staged.push_back({FilePatchKind::Update, op.raw_path, target, std::move(dest_target),
+                         case_only_self_rename, raw_before, after});
     }
   }
 
@@ -396,14 +476,13 @@ Result<PatchApplySummary> applyMultiFilePatch(
   std::ostringstream out;
   int op_index = 0;
   for (const auto& sc : staged) {
-    const std::string resolved_u8 = utf::wideToUtf8(sc.resolved.wstring());
+    const std::string resolved_u8 = sc.target.display;
     if (sc.kind == FilePatchKind::Delete) {
-      std::error_code ec;
-      std::filesystem::remove(compat::toNativeLongPath(sc.resolved), ec);
-      if (ec) {
+      auto rm = file_system.deleteFile(sc.target);
+      if (!rm) {
         return Error::make(ErrorDomain::Io, "DELETE_FAILED", "Failed to delete " + resolved_u8);
       }
-      ObservedFileTracker::shared().recordObservation(session_id, sc.resolved);
+      file_system.recordObservation(session_id, sc.target);
       ++summary.deleted_files;
       out << "Deleted " << resolved_u8 << "\n";
       summary.affected_paths.push_back(resolved_u8);
@@ -420,34 +499,27 @@ Result<PatchApplySummary> applyMultiFilePatch(
           {"newText", sc.after_text},
       });
     } else if (sc.move_dest.has_value()) {
-      const std::string dest_u8 = utf::wideToUtf8(sc.move_dest->wstring());
-      std::error_code eq_ec;
-      const bool same_inode = std::filesystem::exists(compat::toNativeLongPath(*sc.move_dest), eq_ec) &&
-                              std::filesystem::equivalent(compat::toNativeLongPath(sc.resolved),
-                                                          compat::toNativeLongPath(*sc.move_dest), eq_ec);
-      const bool case_only_self_rename = same_inode && (makePathKey(*sc.move_dest) == makePathKey(sc.resolved));
-      if (case_only_self_rename) {
-        auto wr = compat::writeFileAtomic(sc.resolved, sc.after_text, false);
+      const PatchFileSystem::Target& dest = *sc.move_dest;
+      const std::string dest_u8 = dest.display;
+      if (sc.case_only_self_rename) {
+        auto wr = file_system.writeAtomic(sc.target, sc.after_text);
         if (!wr) return wr.error();
-        std::error_code ren_ec;
-        std::filesystem::rename(compat::toNativeLongPath(sc.resolved),
-                                compat::toNativeLongPath(*sc.move_dest), ren_ec);
-        if (ren_ec) {
+        auto rn = file_system.renameFile(sc.target, dest);
+        if (!rn) {
           return Error::make(ErrorDomain::Io, "MOVE_FAILED",
                              "Failed to rename " + resolved_u8 + " -> " + dest_u8);
         }
       } else {
-        auto wr = compat::writeFileAtomic(*sc.move_dest, sc.after_text, false);
+        auto wr = file_system.writeAtomic(dest, sc.after_text);
         if (!wr) return wr.error();
-        std::error_code rm_ec;
-        std::filesystem::remove(compat::toNativeLongPath(sc.resolved), rm_ec);
-        if (rm_ec) {
+        auto rm = file_system.deleteFile(sc.target);
+        if (!rm) {
           return Error::make(ErrorDomain::Io, "MOVE_CLEANUP_FAILED",
                              "Moved destination written, but failed to remove source: " + resolved_u8);
         }
       }
-      ObservedFileTracker::shared().recordObservation(session_id, sc.resolved);
-      ObservedFileTracker::shared().recordObservation(session_id, *sc.move_dest);
+      file_system.recordObservation(session_id, sc.target);
+      file_system.recordObservation(session_id, dest);
       ++summary.updated_files;
       out << "Moved " << resolved_u8 << " -> " << dest_u8 << "\n";
       summary.affected_paths.push_back(resolved_u8);
@@ -470,9 +542,9 @@ Result<PatchApplySummary> applyMultiFilePatch(
           {"newText", sc.after_text},
       });
     } else {
-      auto wr = compat::writeFileAtomic(sc.resolved, sc.after_text, false);
+      auto wr = file_system.writeAtomic(sc.target, sc.after_text);
       if (!wr) return wr.error();
-      ObservedFileTracker::shared().recordObservation(session_id, sc.resolved);
+      file_system.recordObservation(session_id, sc.target);
       const bool is_add = (sc.kind == FilePatchKind::Add);
       if (is_add) {
         ++summary.added_files;
@@ -502,6 +574,14 @@ Result<PatchApplySummary> applyMultiFilePatch(
   }
   summary.human_summary = out.str();
   return summary;
+}
+
+Result<PatchApplySummary> applyMultiFilePatch(
+    std::string_view patch_text,
+    std::string_view session_id,
+    const PatchPathResolver& resolve_path) {
+  CallbackPatchFileSystem file_system(resolve_path);
+  return applyMultiFilePatch(patch_text, session_id, file_system);
 }
 
 }  // namespace dsh::exec

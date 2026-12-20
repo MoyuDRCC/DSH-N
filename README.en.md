@@ -6,7 +6,7 @@
 
 **A high-performance native C++20 desktop application & headless CLI for DeepSeek Harness**
 
-Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private RAM · `11.7 MB` Installer · Shared `$DSH_HOME` Ecosystem with DSH `0.3.0-rc.3`
+Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private RAM · `11.7 MB` Installer · Shared `$DSH_HOME` Ecosystem with DSH `0.3.0-rc.4`
 
 [中文](README.md) | **English**
 
@@ -34,7 +34,7 @@ Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private 
 <a id="features"></a>
 ## ✨ Why DSH-N?
 
-**DSH-N** is an independent, community-built native C++20 implementation of [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), shipping both a GPU-accelerated desktop application and a zero-UI headless CLI. It aligns with official DSH `0.3.0-rc.3` capabilities, UI interactions, 7 official Connectors, and the MCP ecosystem while eliminating the Electron, Chromium, and Node.js memory and disk overhead.
+**DSH-N** is an independent, community-built native C++20 implementation of [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), shipping both a GPU-accelerated desktop application and a zero-UI headless CLI. It aligns with official DSH `0.3.0-rc.4` capabilities, UI interactions, 7 official Connectors, and the MCP ecosystem while eliminating the Electron, Chromium, and Node.js memory and disk overhead.
 
 ### Key Highlights
 
@@ -184,6 +184,32 @@ int main() {
 
 </details>
 
+### Host Version Compatibility & Exact-Version Exemptions
+
+Before installing, updating, rolling back or enabling an external plugin, DSH-N checks the DSH host version declared by the plugin using rc.4 semantics: `engines.dsh` takes priority and decides alone (ignoring `peerDependencies`); otherwise every `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` peer range must be satisfied; `workspace:^` / `workspace:~` / `workspace:*` resolve to the current host version. Prerelease versions participate in comparisons (for example `0.3.0-rc.4` satisfies `^0.3.0-rc.1` but not `>=0.3.0`); empty, malformed or invalid ranges are rejected.
+
+When an incompatible exact version must run, grant an exact-version exemption in `$DSH_HOME/profiles/desktop/compatibility.json` (same file and semantics as rc.4):
+
+```json
+{
+  "my-plugin@1.2.3": ["0.3.0-rc.4"],
+  "@scope/some-plugin@2.0.0": ["0.2.5", "0.3.0-rc.4"]
+}
+```
+
+- Keys are `<owner>@<exact SemVer>` and values must be arrays of exact DSH versions (no ranges, wildcards or `v` prefixes). A grant applies only to that exact plugin version and exact host version; plugin or DSH upgrades never inherit it.
+- `<owner>` accepts both DSH-N plugin ids (e.g. `my-plugin`) and rc.4-style npm package names (including `@scope/name`). Both key families coexist in one file, and rc.4 entries no longer make the file look corrupt to DSH-N. DSH-N plugins match by their manifest `id@version` (an unscoped npm name equal to the id is the same key); scoped rc.4 entries are preserved and can be managed with the CLI below, but DSH-N plugin ids are unscoped — use the plugin's `id@version` key to exempt a DSH-N plugin.
+- If the file is unreadable, not JSON, not an object, or any record has a non-exact key or version list, the offending record is ignored with a warning; while warnings exist the whole file is not rewritable until repaired, and the remaining valid records still apply.
+
+```bash
+dsh_cli --plugins version-exemptions
+dsh_cli --plugins allow-version my-plugin@1.2.3 --dsh-version 0.3.0-rc.4 --accept-risk
+dsh_cli --plugins allow-version @scope/some-plugin@2.0.0 --dsh-version 0.3.0-rc.4 --accept-risk
+dsh_cli --plugins revoke-version @scope/some-plugin@2.0.0 --dsh-version 0.2.5
+```
+
+Granting requires an explicit `--accept-risk` and may only approve the exact version of the running host; revocation may remove a current or historical host version selected with `--dsh-version`. Writes are atomic under a cross-process file lock. Granting or revoking does not reload live plugins (retry activation, restart the app, or reinstall for the change to take effect).
+
 ---
 
 <a id="connectors"></a>
@@ -317,6 +343,7 @@ DSH-N reads and writes `$DSH_HOME` (`~/.dsh` by default, or isolated via `--dsh-
 | `sessions/` | **Fully Shared** | `session.v4.jsonl.zstd` event logs & directory index |
 | `cordis.patch.yml` & `profiles/desktop/cordis.patch.yml` | **Fully Shared** | Model routes, general settings, official connectors & custom MCP layered config |
 | `.credentials.yaml` | **Fully Shared** | API keys, DeepSeek account & MCP OAuth grants / client records (POSIX `0600`) |
+| `profiles/desktop/compatibility.json` | **Shared, rc.4-compatible** | Exact-version exemptions (DSH-N `id@version` and rc.4 npm `package@version` keys coexist) |
 | `plugins/<id>/` | DSH-N Specific | Unpacked `.dshn` external plugins (QuickJS / native binaries / web assets) |
 | `dsh-native/config.json` | DSH-N Specific | Native window layout, custom shortcuts, LSP & desktop preferences |
 
@@ -325,5 +352,5 @@ DSH-N reads and writes `$DSH_HOME` (`~/.dsh` by default, or isolated via `--dsh-
 ## 📄 License & Acknowledgements
 
 - Licensed under the [Apache License 2.0](LICENSE).
-- Independent community native C++20 implementation — not an official DeepSeek release. Data formats, config schemas, and official connectors align with [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.3`.
+- Independent community native C++20 implementation — not an official DeepSeek release. Data formats, config schemas, and official connectors align with [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.4`.
 - Powered by the native C++20 declarative GPU UI framework [elcpp](https://github.com/MoyuDRCC/elcpp).

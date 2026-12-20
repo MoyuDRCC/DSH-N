@@ -3,6 +3,7 @@
 #include "agent/managed_process.h"
 #include "base/result.h"
 #include "base/utf.h"
+#include "exec/world/patch_applier.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -219,6 +220,11 @@ public:
   virtual Result<std::vector<SearchMatch>> searchFiles(const SearchRequest& req, std::stop_token stop) = 0;
   virtual Result<ProcessResult> runCommand(const ProcessRequest& req, std::stop_token stop) = 0;
   virtual Result<std::string> gitDiff(std::string_view extra_args, std::stop_token stop) = 0;
+  // 多文件原子补丁：本地世界用本机文件系统后端，SSH 世界用 SFTP 后端；未实现的世界明确拒绝。
+  // 追加在接口末尾，保持既有虚函数表槽位不变。
+  virtual Result<exec::PatchApplySummary> applyPatch(std::string_view /*patch_text*/, std::string_view /*session_id*/) {
+    return Error::make(ErrorDomain::Tool, "PATCH_UNSUPPORTED", "apply_patch is not supported by this execution world");
+  }
 };
 
 }  // namespace dsh::agent

@@ -448,7 +448,8 @@ nlohmann::json serializeDeepSeekMessagesBodyEx(
 }
 
 nlohmann::json serializeAnthropicMessagesBodyEx(const GenerateRequest& req,
-                                                const ReasoningWireSpec& reasoning) {
+                                                const ReasoningWireSpec& reasoning,
+                                                bool attach_default_cache_control) {
   MessagesWireOptions opts;
   opts.is_deepseek_protocol = false;
   opts.reasoning = reasoning;
@@ -499,33 +500,35 @@ nlohmann::json serializeAnthropicMessagesBodyEx(const GenerateRequest& req,
     }
     body["messages"] = std::move(filtered);
   }
-  const nlohmann::json ephemeral_cc = {{"type", "ephemeral"}};
-  if (body.contains("system") && body["system"].is_string()) {
-    const std::string sys_str = body["system"].get<std::string>();
-    body["system"] = nlohmann::json::array({{
-        {"type", "text"},
-        {"text", sys_str},
-        {"cache_control", ephemeral_cc},
-    }});
-  }
-  // 对齐原版 pi-ai anthropic-messages.js：在末尾工具定义与末尾 user/system 消息上打上 cache_control 断点，
-  // 使工具列表与整个对话历史前缀都能命中服务端 KV Cache
-  if (body.contains("tools") && body["tools"].is_array() && !body["tools"].empty()) {
-    auto& last_tool = body["tools"].back();
-    if (last_tool.is_object()) {
-      last_tool["cache_control"] = ephemeral_cc;
+  if (attach_default_cache_control) {
+    const nlohmann::json ephemeral_cc = {{"type", "ephemeral"}};
+    if (body.contains("system") && body["system"].is_string()) {
+      const std::string sys_str = body["system"].get<std::string>();
+      body["system"] = nlohmann::json::array({{
+          {"type", "text"},
+          {"text", sys_str},
+          {"cache_control", ephemeral_cc},
+      }});
     }
-  }
-  if (body.contains("messages") && body["messages"].is_array() && !body["messages"].empty()) {
-    auto& last_msg = body["messages"].back();
-    const std::string role = last_msg.is_object() ? jsonStrOr(last_msg, "role") : std::string{};
-    if ((role == "user" || role == "system") && last_msg.contains("content") &&
-        last_msg["content"].is_array() && !last_msg["content"].empty()) {
-      auto& last_blk = last_msg["content"].back();
-      const std::string btype = last_blk.is_object() ? jsonStrOr(last_blk, "type") : std::string{};
-      if (btype == "text" || btype == "image" || btype == "tool_result" ||
-          btype == "tool_addition" || btype == "tool_removal") {
-        last_blk["cache_control"] = ephemeral_cc;
+    // 对齐原版 pi-ai anthropic-messages.js：在末尾工具定义与末尾 user/system 消息上打上 cache_control 断点，
+    // 使工具列表与整个对话历史前缀都能命中服务端 KV Cache；cacheRetention:none 时整段跳过。
+    if (body.contains("tools") && body["tools"].is_array() && !body["tools"].empty()) {
+      auto& last_tool = body["tools"].back();
+      if (last_tool.is_object()) {
+        last_tool["cache_control"] = ephemeral_cc;
+      }
+    }
+    if (body.contains("messages") && body["messages"].is_array() && !body["messages"].empty()) {
+      auto& last_msg = body["messages"].back();
+      const std::string role = last_msg.is_object() ? jsonStrOr(last_msg, "role") : std::string{};
+      if ((role == "user" || role == "system") && last_msg.contains("content") &&
+          last_msg["content"].is_array() && !last_msg["content"].empty()) {
+        auto& last_blk = last_msg["content"].back();
+        const std::string btype = last_blk.is_object() ? jsonStrOr(last_blk, "type") : std::string{};
+        if (btype == "text" || btype == "image" || btype == "tool_result" ||
+            btype == "tool_addition" || btype == "tool_removal") {
+          last_blk["cache_control"] = ephemeral_cc;
+        }
       }
     }
   }

@@ -41,6 +41,7 @@ public:
   Result<std::string> readBinaryFile(std::string_view raw_path, size_t max_bytes) override;
   Result<std::string> writeFile(const agent::FsWriteRequest& req) override;
   Result<agent::FsEditResult> editFile(const agent::FsEditRequest& req) override;
+  Result<PatchApplySummary> applyPatch(std::string_view patch_text, std::string_view session_id) override;
   Result<std::vector<agent::DirEntry>> listDir(std::string_view path) override;
   Result<std::vector<agent::SearchMatch>> searchFiles(const agent::SearchRequest& req, std::stop_token stop) override;
   Result<agent::ProcessResult> runCommand(const agent::ProcessRequest& req, std::stop_token stop) override;

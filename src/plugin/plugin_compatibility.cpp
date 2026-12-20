@@ -439,6 +439,30 @@ bool isValidPluginIdToken(std::string_view id) {
   return true;
 }
 
+// rc.4 PACKAGE_NAME（profile-compatibility.ts）：可带一个 @scope/ 的 npm 包名，小写字母/数字开头，后续允许 . _ -
+bool isLowerNpmPackageSegment(std::string_view s) {
+  if (s.empty()) return false;
+  const auto alnum_lower = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
+  if (!alnum_lower(s.front())) return false;
+  for (char c : s) {
+    if (!(alnum_lower(c) || c == '.' || c == '_' || c == '-')) return false;
+  }
+  return true;
+}
+
+bool isRc4NpmPackageName(std::string_view name) {
+  if (name.empty()) return false;
+  if (name.front() != '@') return isLowerNpmPackageSegment(name);
+  const size_t slash = name.find('/');
+  if (slash == std::string_view::npos) return false;
+  return isLowerNpmPackageSegment(name.substr(1, slash - 1)) && isLowerNpmPackageSegment(name.substr(slash + 1));
+}
+
+// 豁免键 owner 同时接受 DSH-N 插件 id 与 rc.4 npm 包名（含 @scope/name），两套键共享同一文件与精确版本语义
+bool isValidExemptionOwner(std::string_view name) {
+  return isValidPluginIdToken(name) || isRc4NpmPackageName(name);
+}
+
 std::string readTextFile(const std::filesystem::path& p) {
   std::ifstream in(compat::toNativeLongPath(p), std::ios::binary);
   if (!in.is_open()) return {};
@@ -617,7 +641,7 @@ VersionExemptionFile readVersionExemptions(const std::filesystem::path& dsh_home
     return out;
   }
   if (!value.is_object()) {
-    out.warnings.push_back(file_u8 + " must map exact plugin-id@version keys to DSH version lists; treating the profile as having no exemptions");
+    out.warnings.push_back(file_u8 + " must map exact plugin-id@version or npm package-name@version keys to DSH version lists; treating the profile as having no exemptions");
     out.rewritable = false;
     return out;
   }
@@ -626,8 +650,8 @@ VersionExemptionFile readVersionExemptions(const std::filesystem::path& dsh_home
     const size_t sep = key.rfind('@');
     const std::string name = sep == std::string::npos ? std::string{} : key.substr(0, sep);
     const std::string ver = sep == std::string::npos ? std::string{} : key.substr(sep + 1);
-    if (sep == std::string::npos || sep == 0 || !isValidPluginIdToken(name) || !isExactPluginVersion(ver)) {
-      out.warnings.push_back(file_u8 + ": \"" + key + "\" is not an exact plugin-id@version key; the record is ignored");
+    if (sep == std::string::npos || sep == 0 || !isValidExemptionOwner(name) || !isExactPluginVersion(ver)) {
+      out.warnings.push_back(file_u8 + ": \"" + key + "\" is not an exact plugin-id@version or npm package-name@version key; the record is ignored");
       continue;
     }
     bool ok = it.value().is_array();
@@ -656,10 +680,10 @@ Result<void> writeVersionExemption(const std::filesystem::path& dsh_home, std::s
   const size_t sep = package_version.rfind('@');
   const std::string name = sep == std::string_view::npos ? std::string{} : std::string(package_version.substr(0, sep));
   const std::string version = sep == std::string_view::npos ? std::string{} : std::string(package_version.substr(sep + 1));
-  if (sep == std::string_view::npos || sep == 0 || !isValidPluginIdToken(name) || !isExactPluginVersion(version) ||
+  if (sep == std::string_view::npos || sep == 0 || !isValidExemptionOwner(name) || !isExactPluginVersion(version) ||
       !isExactPluginVersion(runtime_version)) {
     return Error::make(ErrorDomain::Format, "INVALID_VERSION_EXEMPTION",
-                       "Version exemptions require an exact plugin-id@version and an exact DSH runtime version");
+                       "Version exemptions require an exact plugin-id@version or npm package-name@version and an exact DSH runtime version");
   }
   if (enabled && !accept_risk) {
     return Error::make(ErrorDomain::Format, "CONSENT_REQUIRED",

@@ -604,12 +604,7 @@ public:
     const std::string patch = args.value("input", args.value("patch", std::string{}));
     if (patch.empty()) return {"Missing required 'input' patch text", true};
     const auto w = selectEscalatedFsWorld(selectWorld(ctx, world_), args);
-    if (w->isRemote()) {
-      return {"apply_patch is only supported on local workspaces; use edit_file/write_file on SSH remotes", true};
-    }
-    auto res = applyMultiFilePatch(
-        patch, ctx.session_id,
-        [&w](std::string_view raw_path, bool for_write) { return w->resolveWorkspacePath(raw_path, for_write); });
+    auto res = w->applyPatch(patch, ctx.session_id);
     if (!res) return {res.error().message, true};
     agent::ToolResult tr{
         res.value().human_summary,

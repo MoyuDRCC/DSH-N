@@ -202,11 +202,12 @@ void publishPendingSlotChanges(const std::vector<PendingSlotApply>& pending) {
 nlohmann::json slotGroupPayload(SlotGroup group, const std::vector<nlohmann::json>& items) {
   nlohmann::json arr = nlohmann::json::array();
   for (const auto& it : items) arr.push_back(it);
+  // 动态注册投影写独立家族（registered*），与旧 dsh.slots.contribute 的快照家族（actions / …）分开，互不清空
   switch (group) {
-    case SlotGroup::DynamicActions: return {{"actions", std::move(arr)}};
-    case SlotGroup::ActivityActions: return {{"sessionPanelActivityActions", std::move(arr)}};
-    case SlotGroup::WorkspaceHeaderActions: return {{"workspaceHeaderActions", std::move(arr)}};
-    case SlotGroup::CornerOverlays: return {{"cornerOverlays", std::move(arr)}};
+    case SlotGroup::DynamicActions: return {{"registeredActions", std::move(arr)}};
+    case SlotGroup::ActivityActions: return {{"registeredActivityActions", std::move(arr)}};
+    case SlotGroup::WorkspaceHeaderActions: return {{"registeredWorkspaceHeaderActions", std::move(arr)}};
+    case SlotGroup::CornerOverlays: return {{"registeredCornerOverlays", std::move(arr)}};
   }
   return nlohmann::json::object();
 }
@@ -262,6 +263,10 @@ std::vector<PendingSlotApply> recomputeSlotGroupLocked(SlotRegistry& reg, SlotGr
         item["id"] = entry.cell_id;
         break;
     }
+    // 全局排序键随条目投影给 store：getter 跨插件按 (priority, order, seq) 全局排序，不再按 plugin_order 分组
+    item["priority"] = entry.priority;
+    item["order"] = entry.order;
+    item["seq"] = entry.seq;
     auto& own = winners[entry.plugin_id];
     if (own.empty()) winner_order.push_back(entry.plugin_id);
     own.push_back(std::move(item));

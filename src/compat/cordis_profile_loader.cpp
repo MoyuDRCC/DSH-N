@@ -242,7 +242,8 @@ struct RowInfo {
   std::string id;
   bool has_name = false;
   std::string name;
-  bool is_group = false;  // rc.4 group entry：后续行内 insert 可向其 config 追加子项
+  bool is_group = false;      // rc.4 group entry：后续行内 insert 可向其 config 追加子项
+  std::string parent_id;      // 所属 group 行；根行与 group 自身为空（用于 disabled 向下传播）
   ConfigSource origin;
   DisabledFinal disabled;
 };
@@ -251,6 +252,9 @@ struct RowComposition {
   std::unordered_map<std::string, RowInfo> rows;
   std::vector<std::string> row_order;
   std::vector<ConfigFragment> fragments;
+  // ensureInsertIds / ensureIds 共享的已用 id 与确定性计数器（跨全部层唯一）
+  std::unordered_set<std::string> used_ids;
+  uint64_t next_auto_id = 1;
 };
 
 }  // namespace
@@ -1630,10 +1634,45 @@ void ConfigMapper::run(const RowComposition& comp) {
     if (!ccfg.contains("block_preview")) ccfg["block_preview"] = false;
     if (!ccfg.contains("block_animations")) ccfg["block_animations"] = false;
   }
-  // disabled 以最终声明为准（rc.4 后写覆盖）；JS 表达式无法求值时按停用拒绝
+  // disabled 以最终声明为准（rc.4 后写覆盖）。group 行自身始终启用（rc.4 Entry.disabled: group always enabled），
+  // 但其 disabled 选项沿父链传给全部非 group 子孙行：任一祖先为 true / 不可求值 !!js，子行整体不生效。
   for (const auto& rid : comp.row_order) {
     const RowInfo& row = comp.rows.at(rid);
-    if (row.disabled.present) applyFinalDisabled(row);
+    if (row.is_group) {
+      if (row.disabled.present && row.disabled.is_js) {
+        ConfigSource src = row.disabled.src;
+        src.row_id = rid;
+        addDiagnostic(diags_, src, std::string(kConfigDiagUnsupportedJs), rid + ".disabled",
+                      "!!js expression in group '" + rid + "' disabled cannot be evaluated; its child rows are treated as disabled",
+                      row.disabled.js_source);
+      }
+      continue;
+    }
+    const RowInfo* disabled_parent = nullptr;
+    std::string parent_id = row.parent_id;
+    for (size_t depth = 0; !parent_id.empty() && depth <= comp.rows.size(); ++depth) {
+      const auto parent = comp.rows.find(parent_id);
+      if (parent == comp.rows.end()) break;
+      const RowInfo& p = parent->second;
+      if (p.is_group && p.disabled.present && (p.disabled.is_js || p.disabled.value)) {
+        disabled_parent = &p;
+        break;
+      }
+      parent_id = p.parent_id;
+    }
+    if (disabled_parent != nullptr) {
+      // 父组停用优先于子行自己的 disabled:false；子行按停用处理并跳过配置覆写
+      RowInfo effective = row;
+      effective.disabled.present = true;
+      effective.disabled.value = true;
+      effective.disabled.is_js = false;
+      effective.disabled.js_source.clear();
+      effective.disabled.src = disabled_parent->disabled.src;
+      applyFinalDisabled(effective);
+      disabled_rows_.insert(rid);
+    } else if (row.disabled.present) {
+      applyFinalDisabled(row);
+    }
   }
   for (const auto& frag : comp.fragments) applyConfig(frag);
   // blockSystemInput：ui-cua（UI 写入权威）优先，cua-windows 仅缺省兜底
@@ -1694,13 +1733,19 @@ void applyDisabledValue(RowInfo& row, const OJson& v, const ConfigSource& src, s
                 "disabled must be a boolean or a !!js expression");
 }
 
+void assignInsertIdsInList(OJson& list,
+                           std::unordered_set<std::string>& used,
+                           uint64_t& next_id);
+
 // 把一条 patch（id 定向覆盖或 insert 子项）应用到行组合：后写覆盖 disabled/name，config 片段按顺序累积。
+// parent_id 仅对 insert 生效：group 的 config 子项与行内 insert 子项记录父行，供 disabled 传播。
 void applyRowPatch(RowComposition& comp,
                    const OJson& patch,
                    const ConfigSource& src,
                    std::vector<ConfigDiagnostic>& diags,
                    bool is_insert,
-                   const std::string& loc) {
+                   const std::string& loc,
+                   const std::string& parent_id) {
   if (!patch.is_object()) {
     addDiagnostic(diags, src, std::string(kConfigDiagPatchInvalid), loc, "patch entry must be a mapping");
     return;
@@ -1726,6 +1771,7 @@ void applyRowPatch(RowComposition& comp,
     }
   }
   RowInfo& row = ensureRow(comp, id, src);
+  if (is_insert) row.parent_id = parent_id;
   ConfigSource row_src = src;
   row_src.row_id = id;
   const auto name_it = patch.find("name");
@@ -1743,13 +1789,20 @@ void applyRowPatch(RowComposition& comp,
                     "patch option '" + key + "' on row '" + id + "' is not supported by DSH-N and was ignored");
     }
   }
+  // 先记录本行 disabled（group 行也要），后续覆盖 disabled:false 才能真正解除组禁用
+  const auto dit = patch.find("disabled");
+  if (dit != patch.end()) applyDisabledValue(row, *dit, row_src, diags);
   // rc.4 的 group 是行自身属性：insert 设置、后续覆盖未声明 group 时沿用既有值
   if (patch.contains("group") && patch["group"].is_boolean()) row.is_group = patch["group"].get<bool>();
   if (row.is_group) {
-    const auto cit = patch.find("config");
+    auto cit = patch.find("config");
     if (cit != patch.end() && cit->is_array()) {
-      for (size_t j = 0; j < cit->size(); ++j) {
-        applyRowPatch(comp, (*cit)[j], row_src, diags, true, loc + ".config[" + std::to_string(j) + "]");
+      // rc.4 对 group 行的 config 数组也执行 ensureIds；先补 id 再逐项挂载
+      OJson configured = *cit;
+      assignInsertIdsInList(configured, comp.used_ids, comp.next_auto_id);
+      for (size_t j = 0; j < configured.size(); ++j) {
+        applyRowPatch(comp, configured[j], row_src, diags, true,
+                      loc + ".config[" + std::to_string(j) + "]", id);
       }
     }
     return;
@@ -1776,8 +1829,6 @@ void applyRowPatch(RowComposition& comp,
                     "config must be a mapping");
     }
   }
-  const auto dit = patch.find("disabled");
-  if (dit != patch.end()) applyDisabledValue(row, *dit, row_src, diags);
 }
 
 // JS 真值语义：null/false/空串/0 视为缺省 id，其余值（含非空字符串、数字、对象/数组）保留给后续校验
@@ -1876,17 +1927,19 @@ void handlePatch(RowComposition& comp,
         return;
       }
       for (size_t j = 0; j < ins->size(); ++j) {
-        applyRowPatch(comp, (*ins)[j], src, diags, true, loc + ".insert[" + std::to_string(j) + "]");
+        applyRowPatch(comp, (*ins)[j], src, diags, true, loc + ".insert[" + std::to_string(j) + "]",
+                      target_id);
       }
       return;
     }
     // 顶层匿名 insert：追加到根行集合
     for (size_t j = 0; j < ins->size(); ++j) {
-      applyRowPatch(comp, (*ins)[j], src, diags, true, loc + ".insert[" + std::to_string(j) + "]");
+      applyRowPatch(comp, (*ins)[j], src, diags, true, loc + ".insert[" + std::to_string(j) + "]",
+                    std::string());
     }
     return;
   }
-  applyRowPatch(comp, patch, src, diags, false, loc);
+  applyRowPatch(comp, patch, src, diags, false, loc, std::string());
 }
 
 }  // namespace
@@ -1935,16 +1988,15 @@ Result<void> mergeCordisProfileLayers(const std::vector<CordisPatchLayer>& layer
     docs.push_back({&layer, std::move(doc.value())});
   }
 
-  // rc.4 ensureInsertIds：先收齐全部层显式 id，再按层序为 insert 省略 id 的条目分配确定性唯一 id
-  std::unordered_set<std::string> used_ids;
-  for (const auto& loaded : docs) collectDeclaredIds(loaded.doc.value, used_ids);
-  uint64_t next_auto_id = 1;
+  // rc.4 ensureInsertIds / ensureIds：先收齐全部层显式 id，再按层序为省略 id 的 insert 与 group config 条目
+  // 分配确定性唯一 id（insert 在应用前预分配；group config 在挂载时按目标是否 group 补分配）
   RowComposition comp;
+  for (const auto& loaded : docs) collectDeclaredIds(loaded.doc.value, comp.used_ids);
   for (auto& loaded : docs) {
     const CordisPatchLayer& layer = *loaded.layer;
     auto& entries = loaded.doc.value;
     for (size_t i = 0; i < entries.size(); ++i) {
-      assignPatchInsertIds(entries[i], used_ids, next_auto_id);
+      assignPatchInsertIds(entries[i], comp.used_ids, comp.next_auto_id);
       ConfigSource src;
       src.layer = layer.label;
       src.kind = layer.kind;

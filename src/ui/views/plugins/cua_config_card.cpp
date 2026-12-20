@@ -29,11 +29,11 @@ plugin::CuaEnvStatus queryLiveCuaEnvStatus(const std::shared_ptr<plugin::CuaAcce
     // 对齐原版 PermissionPanel：状态由 CuaAccess.systemStatus → native permissionStatus 给出。
     const auto permission = svc->systemStatus();
     if (permission.ok) {
-      plugin::CuaEnvStatus st;
+      // permissionStatus 不含 UIA 可用性；其余实时环境字段（含 uia_available）取自 CUA 宿主状态探测。
+      auto st = svc->queryEnvStatus();
       st.desktop_status_known = permission.session_locked_known;
       st.desktop_interactive = permission.session_locked_known && !permission.session_locked;
       st.wgc_available = permission.capture_available;
-      st.uia_available = true;
       st.process_elevated = permission.elevated;
       return st;
     }

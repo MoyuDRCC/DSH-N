@@ -451,6 +451,119 @@ void UiContributionStore::applyContributionPayload(std::string_view plugin_id, c
       }
     }
 
+    // 8b) 动态槽位注册表（dsh.slots.register）投影：与上面的旧快照字段分开存放，两套 API 互不清空。
+    //      条目带全局排序键 priority/order/seq，getter 据此跨插件全局排序（旧快照项不在这些字段里）。
+    if (payload.contains("registeredActions") && payload["registeredActions"].is_array()) {
+      dst.registered_dynamic_actions.clear();
+      for (const auto& act : payload["registeredActions"]) {
+        if (!act.is_object() || dst.registered_dynamic_actions.size() >= 24) break;
+        DynamicActionItem item;
+        item.plugin_id = pid;
+        item.id = strOr(act, "id");
+        item.slot = strOr(act, "slot", "composer");
+        if (item.id.empty()) continue;
+        item.label_zh = strOr(act, "labelZh", strOr(act, "label_zh", strOr(act, "label", item.id)));
+        item.label_en = strOr(act, "labelEn", strOr(act, "label_en", strOr(act, "label", item.label_zh)));
+        item.icon = sanitizeIconField(strOr(act, "icon"));
+        item.badge = strOr(act, "badge");
+        item.action_id = strOr(act, "actionId", strOr(act, "action_id", item.id));
+        item.prompt_template = strOr(act, "promptTemplate", strOr(act, "prompt_template"));
+        item.dock_tab_kind = strOr(act, "dockTabKind", strOr(act, "dock_tab_kind"));
+        item.active = boolOr(act, "active", false);
+        item.disabled = boolOr(act, "disabled", false);
+        item.priority = intOr(act, "priority", 0);
+        item.order = intOr(act, "order", 0);
+        item.seq = uint64Or(act, "seq", 0);
+        dst.registered_dynamic_actions.push_back(std::move(item));
+      }
+    }
+    if (payload.contains("registeredActivityActions") && payload["registeredActivityActions"].is_array()) {
+      dst.registered_activity_actions.clear();
+      for (const auto& act : payload["registeredActivityActions"]) {
+        if (!act.is_object() || dst.registered_activity_actions.size() >= 32) break;
+        SessionPanelActivityActionItem item;
+        item.plugin_id = pid;
+        item.activity_id = strOr(act, "activityId", strOr(act, "activity_id"));
+        item.id = strOr(act, "id");
+        if (item.activity_id.empty() || item.id.empty()) continue;
+        item.label_zh = strOr(act, "labelZh", strOr(act, "label_zh", strOr(act, "label", item.id)));
+        item.label_en = strOr(act, "labelEn", strOr(act, "label_en", strOr(act, "label", item.label_zh)));
+        item.icon = sanitizeIconField(strOr(act, "icon"));
+        item.tooltip_zh = strOr(act, "tooltipZh", strOr(act, "tooltip_zh", strOr(act, "tooltip", item.label_zh)));
+        item.tooltip_en = strOr(act, "tooltipEn", strOr(act, "tooltip_en", strOr(act, "tooltip", item.label_en)));
+        item.action_id = strOr(act, "actionId", strOr(act, "action_id", item.id));
+        item.order = intOr(act, "order", 100);
+        item.disabled = boolOr(act, "disabled", false);
+        item.priority = intOr(act, "priority", 0);
+        item.seq = uint64Or(act, "seq", 0);
+        dst.registered_activity_actions.push_back(std::move(item));
+      }
+    }
+    if (payload.contains("registeredWorkspaceHeaderActions") &&
+        payload["registeredWorkspaceHeaderActions"].is_array()) {
+      dst.registered_header_actions.clear();
+      for (const auto& act : payload["registeredWorkspaceHeaderActions"]) {
+        if (!act.is_object() || dst.registered_header_actions.size() >= 8) break;
+        WorkspaceHeaderActionItem item;
+        item.plugin_id = pid;
+        item.id = strOr(act, "id");
+        if (item.id.empty()) continue;
+        item.label_zh = strOr(act, "labelZh", strOr(act, "label_zh", strOr(act, "label", item.id)));
+        item.label_en = strOr(act, "labelEn", strOr(act, "label_en", strOr(act, "label", item.label_zh)));
+        item.icon = sanitizeIconField(strOr(act, "icon", "puzzle"));
+        item.tooltip_zh = strOr(act, "tooltipZh", strOr(act, "tooltip_zh", strOr(act, "tooltip", item.label_zh)));
+        item.tooltip_en = strOr(act, "tooltipEn", strOr(act, "tooltip_en", strOr(act, "tooltip", item.label_en)));
+        item.action_id = strOr(act, "actionId", strOr(act, "action_id", item.id));
+        item.order = intOr(act, "order", 100);
+        item.disabled = boolOr(act, "disabled", false);
+        item.priority = intOr(act, "priority", 0);
+        item.seq = uint64Or(act, "seq", 0);
+        dst.registered_header_actions.push_back(std::move(item));
+      }
+    }
+    if (payload.contains("registeredCornerOverlays") && payload["registeredCornerOverlays"].is_array()) {
+      dst.registered_corner_overlays.clear();
+      for (const auto& ov : payload["registeredCornerOverlays"]) {
+        if (!ov.is_object() || dst.registered_corner_overlays.size() >= 4) continue;
+        CornerOverlaySnapshot snap;
+        snap.plugin_id = pid;
+        snap.overlay_id = strOr(ov, "id", "default");
+        snap.title = strOr(ov, "title");
+        if (snap.title.empty()) continue;
+        snap.summary = strOr(ov, "summary");
+        snap.badge = strOr(ov, "badge");
+        snap.icon = sanitizeIconField(strOr(ov, "icon"));
+        snap.collapsed = boolOr(ov, "collapsed", false);
+        if (ov.contains("items") && ov["items"].is_array()) {
+          for (const auto& it : ov["items"]) {
+            if (!it.is_object() || snap.items.size() >= kMaxOverlayItemsPerPlugin) break;
+            CornerOverlayListItem li;
+            li.id = strOr(it, "id");
+            li.text = strOr(it, "text", strOr(it, "title"));
+            li.status = strOr(it, "status", "pending");
+            li.detail = strOr(it, "detail");
+            if (!li.text.empty()) snap.items.push_back(std::move(li));
+          }
+        }
+        if (ov.contains("actions") && ov["actions"].is_array()) {
+          for (const auto& act : ov["actions"]) {
+            if (!act.is_object() || snap.actions.size() >= 6) continue;
+            HeaderBarAction a;
+            a.id = strOr(act, "id");
+            if (a.id.empty()) continue;
+            a.label = strOr(act, "label");
+            a.icon = sanitizeIconField(strOr(act, "icon"));
+            a.tooltip = strOr(act, "tooltip", a.label);
+            snap.actions.push_back(std::move(a));
+          }
+        }
+        snap.priority = intOr(ov, "priority", 0);
+        snap.order = intOr(ov, "order", 0);
+        snap.seq = uint64Or(ov, "seq", 0);
+        dst.registered_corner_overlays.push_back(std::move(snap));
+      }
+    }
+
     // 9) 工作区标记（workspace.mark，按 workspaceId 或 pathKey 索引；传 null 清空）
     if (payload.contains("workspaceMarks")) {
       dst.workspace_marks.clear();
@@ -666,6 +779,25 @@ std::vector<CornerOverlaySnapshot> UiContributionStore::listCornerOverlays() con
     if (it == live_.end()) continue;
     for (const auto& ov : it->second.corner_overlays) out.push_back(ov);
   }
+  // 注册表投影跨插件按全局 (priority, order, seq) 排序：不再按 plugin_order 把插件块拼在一起
+  std::vector<CornerOverlaySnapshot> registered;
+  for (const auto& pid : plugin_order_) {
+    auto it = live_.find(pid);
+    if (it == live_.end()) continue;
+    for (const auto& ov : it->second.registered_corner_overlays) registered.push_back(ov);
+  }
+  std::stable_sort(registered.begin(), registered.end(),
+                   [](const CornerOverlaySnapshot& a, const CornerOverlaySnapshot& b) {
+                     if (a.priority != b.priority) return a.priority < b.priority;
+                     if (a.order != b.order) return a.order < b.order;
+                     return a.seq < b.seq;
+                   });
+  out.insert(out.end(), registered.begin(), registered.end());
+  // 旧快照项 priority/order 为 0，稳定排序后仍保持原有顺序，并排在等键注册项之前
+  std::stable_sort(out.begin(), out.end(), [](const CornerOverlaySnapshot& a, const CornerOverlaySnapshot& b) {
+    if (a.priority != b.priority) return a.priority < b.priority;
+    return a.order < b.order;
+  });
   return out;
 }
 
@@ -706,6 +838,26 @@ std::vector<DynamicActionItem> UiContributionStore::listDynamicActions(std::stri
       if (act.slot == slot) out.push_back(act);
     }
   }
+  // 注册表投影跨插件按全局 (priority, order, seq) 排序：不再按 plugin_order 把插件块拼在一起
+  std::vector<DynamicActionItem> registered;
+  for (const auto& pid : plugin_order_) {
+    auto it = live_.find(pid);
+    if (it == live_.end()) continue;
+    for (const auto& act : it->second.registered_dynamic_actions) {
+      if (act.slot == slot) registered.push_back(act);
+    }
+  }
+  std::stable_sort(registered.begin(), registered.end(), [](const DynamicActionItem& a, const DynamicActionItem& b) {
+    if (a.priority != b.priority) return a.priority < b.priority;
+    if (a.order != b.order) return a.order < b.order;
+    return a.seq < b.seq;
+  });
+  out.insert(out.end(), registered.begin(), registered.end());
+  // 旧快照项 priority/order 为 0，稳定排序后仍保持原有顺序，并排在等键注册项之前
+  std::stable_sort(out.begin(), out.end(), [](const DynamicActionItem& a, const DynamicActionItem& b) {
+    if (a.priority != b.priority) return a.priority < b.priority;
+    return a.order < b.order;
+  });
   return out;
 }
 
@@ -721,8 +873,26 @@ std::vector<SessionPanelActivityActionItem> UiContributionStore::sessionPanelAct
       if (act.activity_id == activity_id) out.push_back(act);
     }
   }
+  // 注册表投影跨插件按全局 (priority, order, seq) 排序：不再按 plugin_order 把插件块拼在一起
+  std::vector<SessionPanelActivityActionItem> registered;
+  for (const auto& pid : plugin_order_) {
+    auto it = live_.find(pid);
+    if (it == live_.end()) continue;
+    for (const auto& act : it->second.registered_activity_actions) {
+      if (act.activity_id == activity_id) registered.push_back(act);
+    }
+  }
+  std::stable_sort(registered.begin(), registered.end(),
+                   [](const SessionPanelActivityActionItem& a, const SessionPanelActivityActionItem& b) {
+                     if (a.priority != b.priority) return a.priority < b.priority;
+                     if (a.order != b.order) return a.order < b.order;
+                     return a.seq < b.seq;
+                   });
+  out.insert(out.end(), registered.begin(), registered.end());
+  // 旧快照项 priority 为 0：稳定排序保持原有的按 order 展示顺序
   std::stable_sort(out.begin(), out.end(),
                    [](const SessionPanelActivityActionItem& a, const SessionPanelActivityActionItem& b) {
+                     if (a.priority != b.priority) return a.priority < b.priority;
                      return a.order < b.order;
                    });
   return out;
@@ -738,8 +908,24 @@ std::vector<WorkspaceHeaderActionItem> UiContributionStore::listWorkspaceHeaderA
       out.push_back(act);
     }
   }
+  // 注册表投影跨插件按全局 (priority, order, seq) 排序：不再按 plugin_order 把插件块拼在一起
+  std::vector<WorkspaceHeaderActionItem> registered;
+  for (const auto& pid : plugin_order_) {
+    auto it = live_.find(pid);
+    if (it == live_.end()) continue;
+    for (const auto& act : it->second.registered_header_actions) registered.push_back(act);
+  }
+  std::stable_sort(registered.begin(), registered.end(),
+                   [](const WorkspaceHeaderActionItem& a, const WorkspaceHeaderActionItem& b) {
+                     if (a.priority != b.priority) return a.priority < b.priority;
+                     if (a.order != b.order) return a.order < b.order;
+                     return a.seq < b.seq;
+                   });
+  out.insert(out.end(), registered.begin(), registered.end());
+  // 旧快照项 priority 为 0：稳定排序保持原有的按 order 展示顺序
   std::stable_sort(out.begin(), out.end(),
                    [](const WorkspaceHeaderActionItem& a, const WorkspaceHeaderActionItem& b) {
+                     if (a.priority != b.priority) return a.priority < b.priority;
                      return a.order < b.order;
                    });
   return out;

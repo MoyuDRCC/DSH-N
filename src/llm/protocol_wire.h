@@ -25,9 +25,11 @@ nlohmann::json serializeDeepSeekMessagesBodyEx(
     const MessagesWireOptions& wire_opts = {},
     bool* out_has_tool_changes = nullptr);
 
+// attach_default_cache_control=false（cacheRetention:none）时不注入任何默认 cache_control 断点。
 nlohmann::json serializeAnthropicMessagesBodyEx(
     const GenerateRequest& req,
-    const ReasoningWireSpec& reasoning);
+    const ReasoningWireSpec& reasoning,
+    bool attach_default_cache_control = true);
 
 nlohmann::json serializeOpenAiCompletionsBodyEx(
     const GenerateRequest& req,

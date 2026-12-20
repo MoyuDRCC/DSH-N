@@ -64,6 +64,103 @@ std::string buildCompactDiff(std::string_view path_label,
 
 }  // namespace
 
+// SshWorld 的 SFTP 补丁后端：沿用统一的 ObservedFileTracker 远端键与 SshWorld 的 canonical 路径解析。
+class SshPatchFileSystem final : public PatchFileSystem {
+public:
+  SshPatchFileSystem(SshWorld& world, std::shared_ptr<SshHostConnection> conn)
+      : world_(world), conn_(std::move(conn)) {}
+
+  Result<Target> resolve(std::string_view raw_path, bool for_write) override {
+    auto canon = world_.resolveCanonicalRemotePath(conn_, raw_path, for_write);
+    if (!canon) return canon.error();
+    return Target{canon.value(), canon.value()};
+  }
+  Result<void> verifyForWrite(std::string_view session_id, const Target& target) override {
+    if (session_id.empty()) return Result<void>::success();
+    auto stamp = currentStamp(target);
+    if (!stamp) return stamp.error();
+    return ObservedFileTracker::shared().verifyWorldWrite(session_id, world_.worldId(), target.display, stamp.value());
+  }
+  Result<void> verifyForEdit(std::string_view session_id, const Target& target) override {
+    if (session_id.empty()) return Result<void>::success();
+    auto stamp = currentStamp(target);
+    if (!stamp) return stamp.error();
+    return ObservedFileTracker::shared().verifyWorldEdit(session_id, world_.worldId(), target.display, stamp.value());
+  }
+  Result<std::optional<std::string>> readFile(const Target& target) override {
+    auto st_res = conn_->sftpStat(target.display, true);
+    if (!st_res) return st_res.error();
+    if (!st_res->exists || st_res->is_dir) return std::optional<std::string>{};
+    if (st_res->size_bytes > kMaxPatchFileBytes) {
+      return Error::make(ErrorDomain::Tool, "SSH_PATCH_FILE_TOO_LARGE",
+                         "Remote file exceeds 16 MiB patch limit: " + target.display);
+    }
+    bool truncated = false;
+    auto bytes_res = conn_->sftpReadBytes(target.display, kMaxPatchFileBytes, truncated);
+    if (!bytes_res) return bytes_res.error();
+    if (truncated) {
+      return Error::make(ErrorDomain::Tool, "SSH_PATCH_FILE_TOO_LARGE",
+                         "Remote file exceeds 16 MiB patch limit: " + target.display);
+    }
+    return std::optional<std::string>(std::move(bytes_res.value()));
+  }
+  Result<bool> exists(const Target& target) override {
+    auto st_res = conn_->sftpStat(target.display, true);
+    if (!st_res) return st_res.error();
+    return st_res->exists;
+  }
+  Result<bool> sameFile(const Target& a, const Target& b) override {
+    // SFTP stat 不提供硬链接 inode；canonical 路径相等就是同一文件，否则按不同文件处理（不覆盖已存在目标）。
+    return a.display == b.display;
+  }
+  Result<void> writeAtomic(const Target& target, std::string_view content) override {
+    return conn_->sftpWriteAtomic(target.display, content, true);
+  }
+  Result<void> deleteFile(const Target& target) override {
+    auto st_res = conn_->sftpStat(target.display, true);
+    if (!st_res) return st_res.error();
+    if (!st_res->exists) return Result<void>::success();
+    return conn_->sftpRemoveFile(target.display);
+  }
+  Result<void> renameFile(const Target&, const Target&) override {
+    // 远端 POSIX 大小写敏感，不存在本地 Windows 的仅改大小写自改名路径。
+    return Error::make(ErrorDomain::Tool, "PATCH_RENAME_UNSUPPORTED", "Remote patch rename is not supported by this backend");
+  }
+  void recordObservation(std::string_view session_id, const Target& target) override {
+    if (session_id.empty()) return;
+    auto st_res = conn_->sftpStat(target.display, true);
+    if (!st_res) return;
+    std::optional<uint64_t> hash;
+    if (st_res->exists && !st_res->is_dir && st_res->size_bytes <= kHashLimit) {
+      bool truncated = false;
+      auto bytes = conn_->sftpReadBytes(target.display, kHashLimit + 1, truncated);
+      if (bytes && !truncated && bytes->size() <= kHashLimit) hash = SshWorld::computeFnv1a64(bytes.value());
+    }
+    ObservedFileTracker::shared().recordWorldObservation(
+        session_id, world_.worldId(), target.display, SshWorld::makeStampFromRemoteStat(st_res.value(), hash));
+  }
+
+private:
+  static constexpr size_t kHashLimit = 8u * 1024u * 1024u;
+  static constexpr size_t kMaxPatchFileBytes = 16u * 1024u * 1024u;
+
+  // 与 SshWorld::readFile/editFile 保存的指纹一致：<=8 MiB 的文件携带内容 hash，否则按 stat 大小/mtime。
+  Result<agent::WorldFileStamp> currentStamp(const Target& target) {
+    auto st_res = conn_->sftpStat(target.display, true);
+    if (!st_res) return st_res.error();
+    std::optional<uint64_t> hash;
+    if (st_res->exists && !st_res->is_dir && st_res->size_bytes <= kHashLimit) {
+      bool truncated = false;
+      auto bytes = conn_->sftpReadBytes(target.display, kHashLimit + 1, truncated);
+      if (bytes && !truncated && bytes->size() <= kHashLimit) hash = SshWorld::computeFnv1a64(bytes.value());
+    }
+    return SshWorld::makeStampFromRemoteStat(st_res.value(), hash);
+  }
+
+  SshWorld& world_;
+  std::shared_ptr<SshHostConnection> conn_;
+};
+
 SshWorld::SshWorld(std::shared_ptr<SshSessionPool> pool,
                    std::string host_id,
                    std::string remote_workspace_root,
@@ -486,6 +583,13 @@ Result<agent::FsEditResult> SshWorld::editFile(const agent::FsEditRequest& req) 
   out.before_text = src_lf;
   out.after_text = updated_lf;
   return out;
+}
+
+Result<PatchApplySummary> SshWorld::applyPatch(std::string_view patch_text, std::string_view session_id) {
+  auto conn_res = connect();
+  if (!conn_res) return conn_res.error();
+  SshPatchFileSystem file_system(*this, conn_res.value());
+  return applyMultiFilePatch(patch_text, session_id, file_system);
 }
 
 Result<std::vector<agent::DirEntry>> SshWorld::listDir(std::string_view path) {

@@ -31,6 +31,14 @@ compat::ModelDefinition mkModel(std::string id,
   return m;
 }
 
+std::string chooseCatalogKeyRef(const llm::CatalogProviderSpec& bp) {
+  for (const auto& env_name : bp.credential_envs) {
+    if (env_name.size() > 8 && env_name.ends_with("_API_KEY")) return env_name;
+  }
+  if (!bp.credential_envs.empty()) return bp.credential_envs.front();
+  return deriveKeyRefFromRoute(bp.id);
+}
+
 }  // namespace
 
 std::vector<compat::ModelDefinition> defaultDeepSeekCatalog() {
@@ -51,19 +59,9 @@ const std::vector<CatalogProviderSpec>& builtinThirdPartyCatalogSpecs() {
       spec.profile.display_name = bp.display_name;
       spec.profile.protocol = bp.protocol;
       spec.profile.base_url = bp.default_base_url;
-      // 设置页的 api_key_env 是用户输入密钥的托管引用名：优先选目录凭据里的 *_API_KEY（如 Anthropic 选 ANTHROPIC_API_KEY，
-      // 而不是环境层的 ANTHROPIC_AUTH_TOKEN），运行期仍会按目录凭据顺序回退 ANTHROPIC_AUTH_TOKEN。
-      std::string key_ref;
-      for (const auto& env_name : bp.credential_envs) {
-        if (env_name.size() > 8 && env_name.ends_with("_API_KEY")) {
-          key_ref = env_name;
-          break;
-        }
-      }
-      if (key_ref.empty()) {
-        key_ref = bp.credential_envs.empty() ? deriveKeyRefFromRoute(bp.id) : bp.credential_envs.front();
-      }
-      spec.profile.api_key_env = std::move(key_ref);
+      // 设置页的 api_key_env 是用户输入密钥的托管引用名：由 catalogApiKeyEnvRef 统一挑选（优先 *_API_KEY，如 Anthropic 选
+      // ANTHROPIC_API_KEY 而不是环境层的 ANTHROPIC_AUTH_TOKEN），运行期仍会按目录凭据顺序回退。
+      spec.profile.api_key_env = chooseCatalogKeyRef(bp);
       spec.profile.is_catalog = true;
       spec.profile.models.reserve(bp.models.size());
       // pi-ai 目录中本构建未实现线协议的模型（bedrock/vertex/mistral/interactions/codex/radius）不进入可选/可保存目录；
@@ -82,6 +80,11 @@ const std::vector<CatalogProviderSpec>& builtinThirdPartyCatalogSpecs() {
   return kCatalog;
 }
 
+
+std::string catalogApiKeyEnvRef(std::string_view provider_id) {
+  if (const auto* bp = llm::findBuiltinProviderSpec(provider_id)) return chooseCatalogKeyRef(*bp);
+  return deriveKeyRefFromRoute(provider_id);
+}
 
 const CatalogProviderSpec* findCatalogProviderSpec(std::string_view provider_id) {
   for (const auto& spec : builtinThirdPartyCatalogSpecs()) {

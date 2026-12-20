@@ -6,7 +6,7 @@
 
 **基于现代 C++20 与自研 GPU 桌面引擎打造的高性能 DeepSeek Harness 原生桌面端 & 无头 CLI**
 
-零 Electron · 零 Node.js 运行时 · `160 ms` 冷启动 · `57 MB` 私有内存 · `11.7 MB` 安装包 · 与原版 DSH `0.3.0-rc.3` 共享 `$DSH_HOME` 数据生态
+零 Electron · 零 Node.js 运行时 · `160 ms` 冷启动 · `57 MB` 私有内存 · `11.7 MB` 安装包 · 与原版 DSH `0.3.0-rc.4` 共享 `$DSH_HOME` 数据生态
 
 **中文** | [English](README.en.md)
 
@@ -34,7 +34,7 @@
 <a id="features"></a>
 ## ✨ 为什么选择 DSH-N？
 
-**DSH-N** 是 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的社区独立原生 C++20 实现（含桌面端与无头 CLI）。它在完整对齐原版 `0.3.0-rc.3` 核心功能、交互细节、7 大官方连接器与 MCP 生态的同时，以原生系统级工程彻底移除了 Electron / Chromium / Node.js 带来的体积与内存负担。
+**DSH-N** 是 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的社区独立原生 C++20 实现（含桌面端与无头 CLI）。它在完整对齐原版 `0.3.0-rc.4` 核心功能、交互细节、7 大官方连接器与 MCP 生态的同时，以原生系统级工程彻底移除了 Electron / Chromium / Node.js 带来的体积与内存负担。
 
 ### 核心特点
 
@@ -187,6 +187,32 @@ int main() {
 ```
 
 </details>
+
+### 宿主版本兼容与精确版本豁免
+
+安装、更新、回滚或启用外部插件前，DSH-N 按 rc.4 语义校验插件声明的 DSH 宿主版本：`engines.dsh` 优先且单独决定（忽略 `peerDependencies`）；未声明时逐个校验 `@deepseek-ai/dsh` 与 `@deepseek-ai/dsh-*` peer 范围；`workspace:^` / `workspace:~` / `workspace:*` 等同当前宿主版本。预发布版本参与比较（例如 `0.3.0-rc.4` 满足 `^0.3.0-rc.1`，不满足 `>=0.3.0`），空区间、非法区间与格式错误的声明一律拒绝。
+
+确需运行不兼容的精确版本时，可在 `$DSH_HOME/profiles/desktop/compatibility.json` 写入精确版本豁免（与 rc.4 同文件、同语义）：
+
+```json
+{
+  "my-plugin@1.2.3": ["0.3.0-rc.4"],
+  "@scope/some-plugin@2.0.0": ["0.2.5", "0.3.0-rc.4"]
+}
+```
+
+- 键为 `<owner>@<精确 SemVer>`，值必须是精确 DSH 版本的数组（不接受范围、通配或 `v` 前缀）。只有同一精确版本、同一精确宿主版本才生效，升级插件或 DSH 不会继承。
+- `<owner>` 同时接受 DSH-N 插件 `id`（如 `my-plugin`）与 rc.4 风格 npm 包名（含 `@scope/name`）。两类键可共存于同一文件，rc.4 写入的条目不会再被 DSH-N 视为损坏文件。DSH-N 插件按自身 manifest 的 `id@version` 命中（无 scope 的 npm 包名与 id 相同时两种写法等价）；带 scope 的 rc.4 条目会被原样保留并可由下列 CLI 管理，但 DSH-N 的插件 id 不含 scope，对 DSH-N 插件授权请使用其 `id@version` 键。
+- 文件不可读、非 JSON、非对象，或任一记录的键/版本列表不是精确 SemVer 时，该记录被忽略并产生警告；存在警告时整个文件不可重写，需手工修复后才能由 CLI 修改，其余合法记录仍生效。
+
+```bash
+dsh_cli --plugins version-exemptions
+dsh_cli --plugins allow-version my-plugin@1.2.3 --dsh-version 0.3.0-rc.4 --accept-risk
+dsh_cli --plugins allow-version @scope/some-plugin@2.0.0 --dsh-version 0.3.0-rc.4 --accept-risk
+dsh_cli --plugins revoke-version @scope/some-plugin@2.0.0 --dsh-version 0.2.5
+```
+
+授予豁免必须显式传入 `--accept-risk` 且只能批准当前宿主的精确版本；撤销可按 `--dsh-version` 移除当前或历史宿主版本；写入在跨进程文件锁内原子落盘。授予/撤销不会重载已运行的插件（重试激活、重启应用或重新安装后生效）。
 
 ---
 
@@ -354,6 +380,7 @@ DSH-N 默认读写 `$DSH_HOME`（通常为 `~/.dsh`，亦可通过 `--dsh-home <
 | `sessions/` | **完全共享** | `session.v4.jsonl.zstd` 增量事件流与目录索引 |
 | `cordis.patch.yml` & `profiles/desktop/cordis.patch.yml` | **完全共享** | 模型路由、通用设置、官方连接器与自定义 MCP 分层配置（30s 文件锁 + 乐观锁 revision） |
 | `.credentials.yaml` | **完全共享** | API Key、DeepSeek 账号与 MCP OAuth Grant / 动态客户端记录（POSIX `0600`） |
+| `profiles/desktop/compatibility.json` | **与 rc.4 兼容共享** | 精确版本豁免（DSH-N `id@version` 与 rc.4 npm `package@version` 两套键共存） |
 | `plugins/<id>/` | DSH-N 专属 | 外部 `.dshn` 插件解包目录（QuickJS 脚本 / 原生二进制 / Web 资源） |
 | `dsh-native/config.json` | DSH-N 专属 | 原生桌面窗口布局、自定义快捷键、LSP 与桌面端特有偏好 |
 
@@ -362,5 +389,5 @@ DSH-N 默认读写 `$DSH_HOME`（通常为 `~/.dsh`，亦可通过 `--dsh-home <
 ## 📄 开源协议与致谢
 
 - 本项目基于 [Apache License 2.0](LICENSE) 开源。
-- 本项目为社区独立发起的原生 C++20 重构实现，并非 DeepSeek 官方发行版；数据格式、配置规范与官方连接器生态对齐 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.3`。
+- 本项目为社区独立发起的原生 C++20 重构实现，并非 DeepSeek 官方发行版；数据格式、配置规范与官方连接器生态对齐 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.4`。
 - 桌面端图形渲染、布局与硬件加速由原生 C++20 声明式 UI 引擎 [elcpp](https://github.com/MoyuDRCC/elcpp) 提供支持。

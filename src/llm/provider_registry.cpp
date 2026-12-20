@@ -36,6 +36,19 @@ void warnOnce(const std::string& key, const std::string& message) {
   DSH_LOG_WARN("llm", message);
 }
 
+// cacheRetention:none 时清除请求体中已有的 cache_control（包括回放消息里携带的断点）。
+void eraseCacheControlKeys(nlohmann::json& node) {
+  if (node.is_object()) {
+    node.erase("cache_control");
+    for (auto& [key, value] : node.items()) {
+      (void)key;
+      eraseCacheControlKeys(value);
+    }
+  } else if (node.is_array()) {
+    for (auto& value : node) eraseCacheControlKeys(value);
+  }
+}
+
 // 将 rc.4 thinkingBudgets 映射到当前 canonical effort（xhigh/max 归入 high，与 pi-ai clampReasoning 一致）。
 std::optional<int64_t> pickThinkingBudget(const compat::ThinkingBudgets& tb, std::string_view canonical_effort) {
   if (canonical_effort == "minimal") return tb.minimal;
@@ -618,7 +631,8 @@ public:
           beta_flags.emplace_back("mid-conversation-tool-changes-2026-07-01");
         }
       } else if (wire_protocol == "anthropic-messages") {
-        body_json = detail::serializeAnthropicMessagesBodyEx(effective_req, reasoning_spec);
+        body_json = detail::serializeAnthropicMessagesBodyEx(
+            effective_req, reasoning_spec, profile_.cache_retention != "none");
       } else if (is_gemini_proto) {
         body_json = detail::serializeGeminiBodyEx(effective_req, reasoning_spec);
       } else if (is_responses_proto) {
@@ -711,6 +725,7 @@ public:
       if (profile_.cache_retention == "none" && body_json.is_object()) {
         body_json.erase("prompt_cache_key");
         body_json.erase("prompt_cache_retention");
+        eraseCacheControlKeys(body_json);
       } else if (cache_long_requested && supports_long_cache_retention &&
                  (is_responses_proto || wire_protocol == "openai-completions")) {
         body_json["prompt_cache_retention"] = "24h";
@@ -740,15 +755,21 @@ public:
         if (body_json.contains("tools")) attachToLastBlock(body_json["tools"]);
         if (body_json.contains("messages") && body_json["messages"].is_array() && !body_json["messages"].empty()) {
           auto& last_msg = body_json["messages"].back();
-          if (last_msg.is_object() && last_msg.contains("content")) {
+          const std::string role = last_msg.is_object() ? jsonStrOr(last_msg, "role") : std::string{};
+          // 对齐 pi-ai：只给末尾 user/system 消息挂缓存断点；assistant 消息（预填/工具回合）不挂。
+          if ((role == "user" || role == "system") && last_msg.contains("content")) {
             auto& content = last_msg["content"];
             if (content.is_string()) {
               const std::string text = content.get<std::string>();
               if (!text.empty()) {
                 content = nlohmann::json::array({{{"type", "text"}, {"text", text}, {"cache_control", cache_control}}});
               }
-            } else {
-              attachToLastBlock(content);
+            } else if (content.is_array() && !content.empty() && content.back().is_object()) {
+              const std::string btype = jsonStrOr(content.back(), "type");
+              if (btype == "text" || btype == "image" || btype == "tool_result" ||
+                  btype == "tool_addition" || btype == "tool_removal") {
+                content.back()["cache_control"] = cache_control;
+              }
             }
           }
         }
@@ -1252,7 +1273,9 @@ void ProviderRegistry::unregisterProvider(std::string_view provider_id) {
 void ProviderRegistry::loadFromConfig(const compat::NativeUiConfig& cfg) {
   const std::string ds_url =
       cfg.deepseek_base_url.empty() ? "https://api.deepseek.com/anthropic" : cfg.deepseek_base_url;
-  deepseek_models_overridden_.store(cfg.deepseek_models_overridden, std::memory_order_release);
+  // rc.4：目录模型列表为空数组等同省略继承；兼容层会把显式 [] 标成 overridden，这里归一为 effective 语义。
+  const bool deepseek_models_explicit = cfg.deepseek_models_overridden && !cfg.deepseek_models.empty();
+  deepseek_models_overridden_.store(deepseek_models_explicit, std::memory_order_release);
   std::shared_ptr<compat::AttachmentStore> cur_att;
   std::filesystem::path cur_home;
   std::shared_ptr<DsFilesService> cur_files;
@@ -1264,8 +1287,8 @@ void ProviderRegistry::loadFromConfig(const compat::NativeUiConfig& cfg) {
     cur_files = files_service_;
     cur_cat = models_catalog_;
   }
-  auto ds_models = cfg.deepseek_models_overridden ? cfg.deepseek_models : defaultDeepSeekModels();
-  if (!cfg.deepseek_models_overridden && cur_cat) {
+  auto ds_models = deepseek_models_explicit ? cfg.deepseek_models : defaultDeepSeekModels();
+  if (!deepseek_models_explicit && cur_cat) {
     if (auto cached = cur_cat->loadCached(ds_url)) {
       ds_models = std::move(*cached);
     }
@@ -1285,7 +1308,7 @@ void ProviderRegistry::loadFromConfig(const compat::NativeUiConfig& cfg) {
     ds_acc.base_url = ds_url;
     ds_acc.api_key_env = "DEEPSEEK_API_KEY";
     ds_acc.thinking_format = "deepseek";
-    ds_acc.models_overridden = cfg.deepseek_models_overridden;
+    ds_acc.models_overridden = deepseek_models_explicit;
     ds_acc.models = ds_models;
     registerProvider(std::make_shared<HttpLlmProvider>(
         ds_acc, transport_, credentials_, account_, DeepSeekAuthOrder::PreferAccountThenApiKey, ds_retry,
@@ -1300,7 +1323,7 @@ void ProviderRegistry::loadFromConfig(const compat::NativeUiConfig& cfg) {
     ds.base_url = ds_url;
     ds.api_key_env = "DEEPSEEK_API_KEY";
     ds.thinking_format = "deepseek";
-    ds.models_overridden = cfg.deepseek_models_overridden;
+    ds.models_overridden = deepseek_models_explicit;
     ds.models = ds_models;
     registerProvider(std::make_shared<HttpLlmProvider>(
         ds, transport_, credentials_, account_, DeepSeekAuthOrder::PreferApiKeyThenAccount, ds_retry,
@@ -1315,6 +1338,8 @@ void ProviderRegistry::loadFromConfig(const compat::NativeUiConfig& cfg) {
       // rc.4 目录路由：凭据引用未写时用该提供商的首选环境变量；未写 models 时展开已安装目录的模型与能力。
       if (prof.api_key_env.empty() && !spec->credential_envs.empty()) prof.api_key_env = spec->credential_envs.front();
       if (prof.display_name.empty()) prof.display_name = spec->display_name;
+      // rc.4：目录路由 models: [] 等同省略并继承目录；兼容层会把显式空数组标成 models_overridden，这里归一。
+      if (prof.models.empty()) prof.models_overridden = false;
       if (prof.models.empty() && !prof.models_overridden) {
         prof.models.reserve(spec->models.size());
         for (const auto& cm : spec->models) prof.models.push_back(builtinModelToDefinition(cm));

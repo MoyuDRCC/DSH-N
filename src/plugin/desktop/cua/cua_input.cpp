@@ -382,7 +382,9 @@ struct CuaInputEngine::Impl {
   }
 
   // 严格逆序统一释放指定会话按住的 Level 1 与 Level 4 键鼠，防止粘滞键；
-  // 只在摘除表项时短暂持有 held_mu，实际发送释放事件不持锁，避免阻塞其他输入操作
+  // 只在摘除表项时短暂持有 held_mu，实际发送释放事件不持锁，避免阻塞其他输入操作。
+  // 只有 up 发送返回成功才计入 released/返回值；发送失败的条目放回跟踪表，
+  // 使 heldInputs 与后续重试仍能如实反映未松开的键鼠。
   int releaseSession(const std::string& sid, std::vector<CuaHeldInput>* released = nullptr) {
     std::vector<CuaHeldInput> list;
     {
@@ -394,37 +396,41 @@ struct CuaInputEngine::Impl {
       held_by_session.erase(it);
     }
 
-    std::vector<INPUT> sys_ups;
-    auto flushSysUps = [&]() {
-      if (sys_ups.empty()) return;
-      stampExtraInfo(sys_ups);
-      if (SendInput(static_cast<UINT>(sys_ups.size()), sys_ups.data(), sizeof(INPUT)) > 0) {
-        notifyCuaAgentSystemInput();
-      }
-      sys_ups.clear();
-    };
-
+    int released_count = 0;
+    std::vector<CuaHeldInput> failed;  // 按释放顺序（新→旧）收集，放回时再恢复原按下顺序
     for (auto rit = list.rbegin(); rit != list.rend(); ++rit) {
-      if (released) released->push_back(*rit);
+      bool ok = false;
       if (rit->is_background) {
-        flushSysUps();
         if (rit->is_mouse) {
-          (void)bg.bgToggleMouseUp(rit->target_hwnd, rit->recipient_hwnd, rit->mouse_button);
+          ok = bg.bgToggleMouseUp(rit->target_hwnd, rit->recipient_hwnd, rit->mouse_button).ok();
         } else {
-          (void)bg.bgSendKeyUp(rit->target_hwnd, rit->recipient_hwnd, rit->vk, rit->extended);
+          ok = bg.bgSendKeyUp(rit->target_hwnd, rit->recipient_hwnd, rit->vk, rit->extended).ok();
         }
       } else if (rit->is_mouse) {
         DWORD d = 0, u = 0;
         std::string norm;
         if (mapMouseButtonFlags(rit->mouse_button, d, u, norm)) {
-          sys_ups.push_back(makeMouseFlagInput(u));
+          std::vector<INPUT> up{makeMouseFlagInput(u)};
+          ok = dispatchInputs(up).ok();
         }
       } else {
-        sys_ups.push_back(makeKeyInput(rit->vk, rit->extended, true));
+        std::vector<INPUT> up{makeKeyInput(rit->vk, rit->extended, true)};
+        ok = dispatchInputs(up).ok();
+      }
+      if (ok) {
+        if (released) released->push_back(*rit);
+        ++released_count;
+      } else {
+        failed.push_back(*rit);
       }
     }
-    flushSysUps();
-    return static_cast<int>(list.size());
+    if (!failed.empty()) {
+      std::scoped_lock hlk(held_mu);
+      auto& vec = held_by_session[sid];
+      // failed 为新→旧；逐项插到最前最终恢复旧→新，且排在本轮期间新按下的条目之前。
+      for (auto& item : failed) vec.insert(vec.begin(), std::move(item));
+    }
+    return released_count;
   }
 };
 

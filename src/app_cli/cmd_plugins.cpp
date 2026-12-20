@@ -69,7 +69,7 @@ int cmdPluginVersionExemptions(const std::string& sub, int argc, char** argv) {
   if (parse_error.empty() && sub == "version-exemptions" && argc > 3) parse_error = "usage: dsh_cli --plugins version-exemptions";
   if (parse_error.empty() && sub != "version-exemptions") {
     if (package_version.empty() || runtime_version.empty()) {
-      parse_error = "usage: dsh_cli --plugins " + sub + " <plugin-id@version> --dsh-version <exact>" +
+      parse_error = "usage: dsh_cli --plugins " + sub + " <id-or-package@version> --dsh-version <exact>" +
                     (sub == "allow-version" ? " --accept-risk" : "");
     }
   }
@@ -115,7 +115,7 @@ int cmdPlugins(int argc, char** argv) {
                          sub == "install" || sub == "update" || sub == "rollback" || sub == "uninstall";
   if (!known_sub) {
     std::cerr << "Unknown --plugins subcommand: " << sub << '\n'
-              << "Usage: dsh_cli --plugins [list | enable <id> | disable <id> | pack <dir> [-o out.dshn] | inspect <file.dshn> | install <file.dshn|dir|connector_id|pkg> | update <file.dshn|dir> | rollback <id> | uninstall <id> [--purge-data] | allow-version <id@version> --dsh-version <exact> --accept-risk | revoke-version <id@version> --dsh-version <exact> | version-exemptions]\n";
+              << "Usage: dsh_cli --plugins [list | enable <id> | disable <id> | pack <dir> [-o out.dshn] | inspect <file.dshn> | install <file.dshn|dir|connector_id|pkg> | update <file.dshn|dir> | rollback <id> | uninstall <id> [--purge-data] | allow-version <id-or-package@version> --dsh-version <exact> --accept-risk | revoke-version <id-or-package@version> --dsh-version <exact> | version-exemptions]\n";
     return 2;
   }
 

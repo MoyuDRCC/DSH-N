@@ -169,8 +169,10 @@ public:
   Result<SessionWriteHandle> createSession(const SessionHeader& header,
                                            const std::vector<SessionEvent>& initial_events = {});
 
-  // 打开已有会话以续写：获取 Protocol B 写租约，自动修复截断尾帧，若源为 v0-v3 则走完整相邻迁移链并原子发布 v4
-  // （成功后写 <v4 日志名>.migrated.json 一次性标记；v4 无标记又残留旧语义时从最高旧 generation 重建并备份原 v4）；
+  // 打开已有会话以续写：获取 Protocol B 写租约，自动修复截断尾帧，若源为 v0-v3 则走完整相邻迁移链并原子发布 v4。
+  // 迁移成功后写 <v4 日志名>.migrated.json 一次性标记（{v4File,v4Sha256,sourceVersion}）；之后无论用 v4 还是旧 generation
+  // 路径打开，都先看标记并转去验证/打开现有 v4（不重迁；返回的 handle.logPath() 给出当前 v4 路径）。无有效标记时绝不
+  // 覆盖已有 v4：字节与迁移产物一致才沿用；不一致或 v4 残留未迁移旧语义 → 返回 SESSION_MIGRATION_CONFLICT。
   // 可选传入 on_event 在校验扫描同遍流式消费事件，避免挂载大历史会话时二次全量解压。
   Result<SessionWriteHandle> openForWrite(
       const std::filesystem::path& log_path,

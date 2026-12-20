@@ -113,6 +113,10 @@ struct CornerOverlaySnapshot {
   bool collapsed = false;
   std::vector<CornerOverlayListItem> items;
   std::vector<HeaderBarAction> actions;
+  // 动态槽位注册表投影的全局排序键（dsh.slots.register）；旧 dsh.slots.contribute 快照项保持 0 与其原顺序
+  int priority = 0;
+  int order = 0;
+  uint64_t seq = 0;
 };
 
 // ---- 5) 会话行微标模型（sidebar.session.badges） ----
@@ -137,6 +141,9 @@ struct DynamicActionItem {
   std::string dock_tab_kind;
   bool active = false;
   bool disabled = false;
+  int priority = 0;
+  int order = 0;
+  uint64_t seq = 0;
 };
 
 // ---- 7) 会话面板活动行尾控制动作模型（conversation.session.panel.activity.item.actions） ----
@@ -152,6 +159,8 @@ struct SessionPanelActivityActionItem {
   std::string action_id;
   int order = 100;
   bool disabled = false;
+  int priority = 0;
+  uint64_t seq = 0;
 };
 
 // ---- 8) 侧栏工作区区头动作插槽模型（sidebar.workspaces.header.action） ----
@@ -166,6 +175,8 @@ struct WorkspaceHeaderActionItem {
   std::string action_id;
   int order = 100;
   bool disabled = false;
+  int priority = 0;
+  uint64_t seq = 0;
 };
 
 // ---- 9) 工作区标记插槽模型（workspace.mark，供工作区行与空态展示插件标识） ----
@@ -269,6 +280,11 @@ private:
     std::vector<DynamicActionItem> dynamic_actions;
     std::vector<SessionPanelActivityActionItem> session_panel_activity_actions;
     std::vector<WorkspaceHeaderActionItem> workspace_header_actions;
+    // 动态槽位注册表（dsh.slots.register）的投影，与上面的旧快照字段分开存放：两套 API 互不清空
+    std::vector<DynamicActionItem> registered_dynamic_actions;
+    std::vector<SessionPanelActivityActionItem> registered_activity_actions;
+    std::vector<WorkspaceHeaderActionItem> registered_header_actions;
+    std::vector<CornerOverlaySnapshot> registered_corner_overlays;
     std::unordered_map<std::string, std::vector<WorkspaceMarkItem>> workspace_marks;
   };
 
