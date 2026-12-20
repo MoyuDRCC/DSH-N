@@ -35,7 +35,7 @@ constexpr std::string_view kCurrentDshVersion =
 #ifdef DSH_APP_VERSION
     DSH_APP_VERSION;
 #else
-    "0.3.0-rc.3";
+    "0.3.0-rc.4";
 #endif
 
 int64_t steadyNowMs() noexcept {
