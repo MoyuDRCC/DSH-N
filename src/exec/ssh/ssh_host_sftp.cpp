@@ -220,6 +220,11 @@ Result<uint64_t> SshHostConnection::sftpUploadStream(
   const std::string tmp_path =
       (parent_dir == "/" ? "/.dsh-tmp-" : (parent_dir + "/.dsh-tmp-")) +
       crypto::randomUuidV4();
+  // 覆盖已有文件时保留原权限位：临时文件固定 0644，rename 后恢复目标的 mode（0755 可执行脚本等）。
+  uint32_t preserved_mode = 0;
+  if (auto old_stat = sftpStat(remote_path, true); old_stat && old_stat->exists && !old_stat->is_dir) {
+    preserved_mode = old_stat->permissions;
+  }
 
   if (create_dirs && parent_dir != "/") {
     auto mkdir_res = impl_->runSyncOnPump([&]() -> Result<void> {
@@ -342,6 +347,9 @@ Result<uint64_t> SshHostConnection::sftpUploadStream(
     return {};
   });
   if (!commit_res) return commit_res.error();
+  if (preserved_mode != 0) {
+    if (auto mode_res = sftpSetPermissions(remote_path, preserved_mode); !mode_res) return mode_res.error();
+  }
   return total_written;
 }
 

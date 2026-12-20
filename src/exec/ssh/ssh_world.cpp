@@ -116,12 +116,8 @@ public:
   Result<void> writeAtomic(const Target& target, std::string_view content) override {
     auto st = conn_->sftpStat(target.display, true);
     const bool existed = st && st->exists && !st->is_dir;
-    const uint32_t mode = existed ? st->permissions : 0;
-    auto wr = conn_->sftpWriteAtomic(target.display, content, !existed);
-    if (!wr) return wr;
-    // SFTP 临时文件固定 0644：覆盖已有文件时恢复原权限（0755 脚本的可执行位等）。
-    if (mode != 0) return conn_->sftpSetPermissions(target.display, mode);
-    return Result<void>::success();
+    // 权限由 sftpUploadStream 统一保留；已存在文件不再隐性重建父目录。
+    return conn_->sftpWriteAtomic(target.display, content, !existed);
   }
   Result<void> writeMovedAtomic(const Target& from, const Target& to, std::string_view content) override {
     auto st = conn_->sftpStat(from.display, true);
