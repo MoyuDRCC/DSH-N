@@ -49,7 +49,8 @@ private:
     std::string output_utf8;
     std::string tool_meta_json;
     std::string image_attachment_id;
-    ToolImageRef tool_image;
+    std::vector<ToolImageRef> tool_images;
+    bool image_card_valid = false;
     std::string card_type;
     std::wstring summary_suffix;
     std::vector<ToolPatchFileLink> patch_files;

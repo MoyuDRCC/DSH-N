@@ -3,6 +3,7 @@
 #include "ui/model/session_projector.h"
 
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -376,12 +377,14 @@ void testSubagentForkSeedAndSettledTrigger() {
 }
 
 void testReadImageProjectionFacts() {
-  const std::string envelope = "<path>E:/ws/shots/panel.png</path>\n<type>image</type>\n<content>\nimage/png image, 800x600 px, 4096 bytes (downscaled from 1600x1200 px; multiply coordinates by 2.00 to locate features in the original file)\n</content>";
-  const std::string root_line = std::string(R"({"seq":1,"type":"tool/call","time":1700000001000,"data":{"turn":1,"step":1,"callId":"call_img","name":"read_image","arguments":"{\"file_path\":\"shots/panel.png\"}"}})"
-      + "\n" + R"({"seq":2,"type":"tool/result","time":1700000001100,"data":{"turn":1,"step":1,"meta":{"path":"E:/ws/shots/panel.png"},"message":{"role":"tool","toolCallId":"call_img","toolName":"read_image","content":[{"type":"text","text":")" + envelope + R"("},{"type":"image","attachment":{"attachmentId":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mediaType":"image/png","bytes":4096,"width":800,"height":600,"originalDimensions":{"width":1600,"height":1200}}}]}}})" + "\n" + R"({"seq":3,"type":"tool/result","time":1700000001200,"data":{"message":{"role":"tool","toolCallId":"call_img","content":[{"type":"text","text":"hook note"}]}}})";
+  // JSON 正文里的换行需要保留为 \\n 转义；raw string 中直接写反斜杠 n
+  const std::string envelope = R"(<path>E:/ws/shots/panel.png</path>\n<type>image</type>\n<content>\nimage/png image, 800x600 px, 4096 bytes (downscaled from 1600x1200 px; multiply coordinates by 2.00 to locate features in the original file)\n</content>)";
+  const std::string root_line =
+      std::string(R"J({"seq":1,"type":"tool/call","time":1700000001000,"data":{"turn":1,"step":1,"callId":"call_img","name":"read_image","arguments":"{\"file_path\":\"shots/panel.png\"}"}})J")
+      + "\n" + R"J({"seq":2,"type":"tool/result","time":1700000001100,"data":{"turn":1,"step":1,"meta":{"path":"E:/ws/shots/panel.png"},"message":{"role":"tool","toolCallId":"call_img","toolName":"read_image","content":[{"type":"text","text":")J" + envelope + R"J("},{"type":"image","attachment":{"attachmentId":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mediaType":"image/png","bytes":4096,"width":800,"height":600,"originalDimensions":{"width":1600,"height":1200}}},{"type":"text","text":"hook note"}]}}})J";
   std::vector<dsh::compat::SessionEvent> events;
-  for (const auto& line : {std::string(R"({"seq":0,"type":"session","version":4,"id":"img-ui","cwd":"E:/ws"})"), root_line}) {
-    std::istringstream in(line);
+  {
+    std::istringstream in(root_line);
     std::string one;
     while (std::getline(in, one)) {
       if (!one.empty()) events.push_back(parseLine(one));
@@ -398,23 +401,90 @@ void testReadImageProjectionFacts() {
   CHECK(item != nullptr);
   if (item) {
     CHECK(item->tool_variant == dsh::ui::ToolVariant::Image);
-    CHECK(item->tool_image.isValid());
-    CHECK(item->tool_image.attachment_id == "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-    CHECK(item->tool_image.path == "E:/ws/shots/panel.png");
-    CHECK(item->tool_image.width == 800 && item->tool_image.height == 600);
-    CHECK(item->tool_image.bytes == 4096);
-    CHECK(item->tool_image.original_width == 1600 && item->tool_image.original_height == 1200);
-    CHECK(item->tool_image.extra_text.find(L"hook note") != std::wstring::npos);
+    CHECK(item->tool_images.front().isValid());
+    CHECK(item->tool_images.front().attachment_id == "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    CHECK(item->tool_images.front().path == "E:/ws/shots/panel.png");
+    CHECK(item->tool_images.front().width == 800 && item->tool_images.front().height == 600);
+    CHECK(item->tool_images.front().bytes == 4096);
+    CHECK(item->tool_images.front().original_width == 1600 && item->tool_images.front().original_height == 1200);
+    CHECK(item->tool_images.front().extra_text.find(L"hook note") != std::wstring::npos);
+    CHECK(item->hasImageCard() && item->tool_images.size() == 1);
+  }
+
+  // 多图结果必须是完整、严格校验的图片信封；两者齐全才进入多图画廊，缺一即回退
+  {
+    dsh::compat::SessionEvent call_event;
+    {
+      std::istringstream in(root_line.substr(0, root_line.find('\n')));
+      std::string one;
+      if (std::getline(in, one)) call_event = parseLine(one);
+    }
+    const std::string second = R"J({"type":"image","attachment":{"attachmentId":"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","mediaType":"image/webp","bytes":2048,"width":400,"height":300}})J";
+    std::string multi_line = root_line;
+    const std::string old_tail = R"J("hook note"}]}}})J";
+    const size_t tail_pos = multi_line.rfind(old_tail);
+    CHECK(tail_pos != std::string::npos);
+    if (tail_pos != std::string::npos) {
+      multi_line.replace(tail_pos, old_tail.size(), R"J("hook note"},)J" + second + R"J(]}}})J");
+      std::istringstream in(multi_line);
+      std::string one;
+      dsh::compat::SessionEvent multi_event;
+      while (std::getline(in, one)) if (!one.empty()) multi_event = parseLine(one);
+      auto multi_view = dsh::ui::SessionViewProjector::projectEvents({call_event, multi_event}, opts);
+      const dsh::ui::ChatDisplayItem* multi = nullptr;
+      for (const auto& it : multi_view.items) {
+        if (it.kind == dsh::ui::ChatDisplayItem::Kind::ToolCall && it.tool_name == L"read_image") multi = &it;
+      }
+      CHECK(multi != nullptr && multi->tool_images.size() == 2 && multi->hasImageCard());
+      if (multi && multi->tool_images.size() == 2) {
+        CHECK(multi->tool_images[1].media_type == "image/webp" && multi->tool_images[1].width == 400);
+      }
+    }
+    std::string no_path = root_line;
+    const std::string meta_text = R"("meta":{"path":"E:/ws/shots/panel.png"},)";
+    const size_t meta_pos = no_path.find(meta_text);
+    CHECK(meta_pos != std::string::npos);
+    if (meta_pos != std::string::npos) {
+      no_path.erase(meta_pos, meta_text.size());
+      std::istringstream in(no_path);
+      std::string one;
+      dsh::compat::SessionEvent no_path_event;
+      while (std::getline(in, one)) if (!one.empty()) no_path_event = parseLine(one);
+      auto no_path_view = dsh::ui::SessionViewProjector::projectEvents({call_event, no_path_event}, opts);
+      const dsh::ui::ChatDisplayItem* fallback = nullptr;
+      for (const auto& it : no_path_view.items) {
+        if (it.kind == dsh::ui::ChatDisplayItem::Kind::ToolCall && it.tool_name == L"read_image") fallback = &it;
+      }
+      CHECK(fallback != nullptr && !fallback->hasImageCard());
+    }
+    std::string malformed_text = root_line;
+    const std::string valid_text_block = R"J({"type":"text","text":"hook note"})J";
+    const size_t text_pos = malformed_text.rfind(valid_text_block);
+    CHECK(text_pos != std::string::npos);
+    if (text_pos != std::string::npos) {
+      malformed_text.replace(text_pos, valid_text_block.size(), R"J({"type":"text"})J");
+      std::istringstream in(malformed_text);
+      std::string one;
+      dsh::compat::SessionEvent bad_event;
+      while (std::getline(in, one)) if (!one.empty()) bad_event = parseLine(one);
+      auto bad_view = dsh::ui::SessionViewProjector::projectEvents({call_event, bad_event}, opts);
+      const dsh::ui::ChatDisplayItem* bad = nullptr;
+      for (const auto& it : bad_view.items) {
+        if (it.kind == dsh::ui::ChatDisplayItem::Kind::ToolCall && it.tool_name == L"read_image") bad = &it;
+      }
+      CHECK(bad != nullptr && !bad->hasImageCard());
+    }
   }
 
   // PTC 子调用同样从 tool/ptc-dispatch 的 image block 提取完整事实
   std::vector<dsh::compat::SessionEvent> ptc_events;
   const std::string run_code_call = R"({"seq":1,"type":"tool/call","time":1700000002000,"data":{"turn":1,"step":1,"callId":"call_code","name":"run_code","arguments":"{\"code\":\"inspect(await tools.read_image({file_path: \\\"panel.png\\\"}))\"}"}})";
   const std::string dispatch_start = R"({"seq":2,"type":"tool/ptc-dispatch-start","time":1700000002100,"data":{"rootCallId":"call_code","parentCallId":"call_code","subCallId":"call_code:ptc:1","name":"read_image","arguments":{"file_path":"E:/ws/panel.png"}}})";
-  const std::string dispatch = std::string(R"({"seq":3,"type":"tool/ptc-dispatch","time":1700000002200,"data":{"rootCallId":"call_code","parentCallId":"call_code","subCallId":"call_code:ptc:1","name":"read_image","arguments":{"file_path":"E:/ws/panel.png"},"meta":{"path":"E:/ws/panel.png"},"isError":false,"content":[{"type":"text","text":")") + envelope + R"("},{"type":"image","attachment":{"attachmentId":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","mediaType":"image/png","bytes":4096,"width":800,"height":600,"originalDimensions":{"width":1600,"height":1200}}}]}})";
-  const std::string run_result = R"({"seq":4,"type":"tool/result","time":1700000002300,"data":{"turn":1,"step":1,"message":{"role":"tool","toolCallId":"call_code","toolName":"run_code","content":[{"type":"text","text":"(inspected 1 image)"}]}}})";
+  const std::string dispatch =
+      R"J({"seq":3,"type":"tool/ptc-dispatch","time":1700000002200,"data":{"rootCallId":"call_code","parentCallId":"call_code","subCallId":"call_code:ptc:1","name":"read_image","arguments":{"file_path":"E:/ws/panel.png"},"meta":{"path":"E:/ws/panel.png"},"isError":false,"content":[{"type":"text","text":")J" + envelope + R"J("},{"type":"image","attachment":{"attachmentId":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","mediaType":"image/png","bytes":4096,"width":800,"height":600,"originalDimensions":{"width":1600,"height":1200}}}]}})J";
+  const std::string run_result = R"J({"seq":4,"type":"tool/result","time":1700000002300,"data":{"turn":1,"step":1,"message":{"role":"tool","toolCallId":"call_code","toolName":"run_code","content":[{"type":"text","text":"(inspected 1 image)"}]}}})J";
   {
-    std::istringstream in(std::string(R"({"seq":0,"type":"session","version":4,"id":"img-ptc","cwd":"E:/ws"})") + "\n" + run_code_call + "\n" + dispatch_start + "\n" + dispatch + "\n" + run_result);
+    std::istringstream in(run_code_call + "\n" + dispatch_start + "\n" + dispatch + "\n" + run_result);
     std::string one;
     while (std::getline(in, one)) if (!one.empty()) ptc_events.push_back(parseLine(one));
   }
@@ -426,10 +496,10 @@ void testReadImageProjectionFacts() {
   CHECK(run_item != nullptr && !run_item->sub_calls.empty());
   if (run_item && !run_item->sub_calls.empty()) {
     const auto& sc = run_item->sub_calls[0];
-    CHECK(sc.tool_image.isValid());
-    CHECK(sc.tool_image.width == 800 && sc.tool_image.height == 600 && sc.tool_image.bytes == 4096);
-    CHECK(sc.tool_image.original_width == 1600 && sc.tool_image.original_height == 1200);
-    CHECK(sc.tool_image.path == "E:/ws/panel.png");
+    CHECK(sc.tool_images.front().isValid());
+    CHECK(sc.tool_images.front().width == 800 && sc.tool_images.front().height == 600 && sc.tool_images.front().bytes == 4096);
+    CHECK(sc.tool_images.front().original_width == 1600 && sc.tool_images.front().original_height == 1200);
+    CHECK(sc.tool_images.front().path == "E:/ws/panel.png");
   }
 }
 

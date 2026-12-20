@@ -1,4 +1,5 @@
 #include "llm/deepseek/image_normalizer.h"
+#include "llm/deepseek/image_geometry.h"
 
 #include "base/crypto.h"
 #include "compat/attachments.h"
@@ -11,20 +12,9 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
+#include <memory>
 #include <span>
-
-#ifdef _WIN32
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  include <limits>
-#  include <windows.h>
-#  include <objbase.h>
-#  include <wincodec.h>
-#endif
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -50,6 +40,9 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
 
+#include <webp/decode.h>
+#include <webp/encode.h>
+
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #elif defined(__clang__) || defined(__GNUC__)
@@ -61,7 +54,11 @@ namespace dsh::llm {
 namespace {
 
 constexpr int64_t kMaxRawImageBytes = 32LL * 1024 * 1024;
-constexpr int64_t kMaxNormalizedBytes = 20LL * 1024 * 1024;
+constexpr int64_t kMaxNormalizedBytes = 32LL * 1024 * 1024;
+// 原版 DeepSeek 请求图软字节目标：质量梯度内优先不超过 2 MiB，否则保留最小候选
+constexpr int64_t kMaxRequestTargetBytes = 2LL * 1024 * 1024;
+// 请求图转换身份版本：编码器、质量梯度、几何或预算语义变化时递增，避免复用旧缓存
+constexpr std::string_view kRequestTransformVersion = "request-image-v1-libwebp-jpeg85/75/60";
 constexpr int64_t kMaxDecodePixels = 36'000'000;
 constexpr int kMaxGridTokens = 1024;
 constexpr int kMaxDeepSeekDimension = 4096;
@@ -79,148 +76,138 @@ void appendStbiBytes(void* context, void* data, int size) {
   out->insert(out->end(), ptr, ptr + size);
 }
 
-// 预乘 Alpha 的可分离面积积分下采样器，避免透明边缘产生黑边伪影
-std::vector<uint8_t> downsampleRgba8(const uint8_t* src, int sw, int sh, int dw, int dh) {
-  if (sw == dw && sh == dh) {
-    return std::vector<uint8_t>(src, src + static_cast<size_t>(sw) * static_cast<size_t>(sh) * 4u);
-  }
+// 预计算水平面积积分覆盖率，避免在每条源行上重复做边界浮点运算
+struct AreaSpanPlan {
+  std::vector<int> offsets;
+  std::vector<int> indices;
+  std::vector<double> weights;
+};
 
-  // 水平方向重采样至中间浮点缓冲 (sh * dw * 4)
-  std::vector<float> tmp(static_cast<size_t>(sh) * static_cast<size_t>(dw) * 4u, 0.0f);
+AreaSpanPlan buildHorizontalSpanPlan(int sw, int dw) {
+  AreaSpanPlan plan;
+  plan.offsets.reserve(static_cast<size_t>(dw) + 1u);
+  plan.indices.reserve(static_cast<size_t>(sw) + static_cast<size_t>(dw));
+  plan.weights.reserve(static_cast<size_t>(sw) + static_cast<size_t>(dw));
+  plan.offsets.push_back(0);
   const double scale_x = static_cast<double>(sw) / static_cast<double>(dw);
   for (int x = 0; x < dw; ++x) {
     const double sx0 = x * scale_x;
     const double sx1 = (x + 1) * scale_x;
     const int ix0 = std::clamp(static_cast<int>(std::floor(sx0)), 0, sw - 1);
     const int ix1 = std::clamp(static_cast<int>(std::ceil(sx1)) - 1, 0, sw - 1);
-
-    for (int y = 0; y < sh; ++y) {
-      double r = 0.0, g = 0.0, b = 0.0, a = 0.0, wsum = 0.0;
-      const size_t row_off = static_cast<size_t>(y) * static_cast<size_t>(sw) * 4u;
-      for (int ix = ix0; ix <= ix1; ++ix) {
-        const double left = std::max(sx0, static_cast<double>(ix));
-        const double right = std::min(sx1, static_cast<double>(ix + 1));
-        const double w = std::max(0.0, right - left);
-        if (w <= 0.0) continue;
-        const uint8_t* px = src + row_off + static_cast<size_t>(ix) * 4u;
-        const double pa = static_cast<double>(px[3]) / 255.0;
-        r += static_cast<double>(px[0]) * pa * w;
-        g += static_cast<double>(px[1]) * pa * w;
-        b += static_cast<double>(px[2]) * pa * w;
-        a += pa * w;
-        wsum += w;
-      }
-      float* dst_px = tmp.data() + (static_cast<size_t>(y) * static_cast<size_t>(dw) + static_cast<size_t>(x)) * 4u;
-      if (wsum > 0.0) {
-        const float inv = static_cast<float>(1.0 / wsum);
-        dst_px[0] = static_cast<float>(r) * inv;
-        dst_px[1] = static_cast<float>(g) * inv;
-        dst_px[2] = static_cast<float>(b) * inv;
-        dst_px[3] = static_cast<float>(a) * inv;
-      }
+    for (int ix = ix0; ix <= ix1; ++ix) {
+      const double left = std::max(sx0, static_cast<double>(ix));
+      const double right = std::min(sx1, static_cast<double>(ix + 1));
+      const double weight = std::max(0.0, right - left);
+      if (weight <= 0.0) continue;
+      plan.indices.push_back(ix);
+      plan.weights.push_back(weight);
     }
+    plan.offsets.push_back(static_cast<int>(plan.indices.size()));
+  }
+  return plan;
+}
+
+// 预乘 Alpha 的可分离面积积分下采样器，避免透明边缘产生黑边伪影
+std::vector<uint8_t> downsampleRgba8(const uint8_t* src, int sw, int sh, int dw, int dh) {
+  if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return {};
+  if (sw == dw && sh == dh) {
+    return std::vector<uint8_t>(src, src + static_cast<size_t>(sw) * static_cast<size_t>(sh) * 4u);
   }
 
-  // 垂直方向重采样并解除预乘输出 RGBA8
-  std::vector<uint8_t> out(static_cast<size_t>(dh) * static_cast<size_t>(dw) * 4u, 0);
+  const AreaSpanPlan plan = buildHorizontalSpanPlan(sw, dw);
   const double scale_y = static_cast<double>(sh) / static_cast<double>(dh);
+  // 仅保留当前/缓存两条水平行与一个输出行累积器；缓存行可供相邻输出行边界复用
+  std::vector<float> row_buffer(static_cast<size_t>(dw) * 4u);
+  std::vector<float> cached_row(static_cast<size_t>(dw) * 4u);
+  std::vector<float> accum(static_cast<size_t>(dw) * 4u);
+  int cached_iy = -1;
+  std::vector<uint8_t> out(static_cast<size_t>(dh) * static_cast<size_t>(dw) * 4u, 0);
   for (int y = 0; y < dh; ++y) {
     const double sy0 = y * scale_y;
     const double sy1 = (y + 1) * scale_y;
     const int iy0 = std::clamp(static_cast<int>(std::floor(sy0)), 0, sh - 1);
     const int iy1 = std::clamp(static_cast<int>(std::ceil(sy1)) - 1, 0, sh - 1);
+    std::fill(accum.begin(), accum.end(), 0.0f);
+    double vertical_sum = 0.0;
+    for (int iy = iy0; iy <= iy1; ++iy) {
+      const double top = std::max(sy0, static_cast<double>(iy));
+      const double bottom = std::min(sy1, static_cast<double>(iy + 1));
+      const double weight_y = std::max(0.0, bottom - top);
+      if (weight_y <= 0.0) continue;
 
-    for (int x = 0; x < dw; ++x) {
-      double r = 0.0, g = 0.0, b = 0.0, a = 0.0, wsum = 0.0;
-      for (int iy = iy0; iy <= iy1; ++iy) {
-        const double top = std::max(sy0, static_cast<double>(iy));
-        const double bot = std::min(sy1, static_cast<double>(iy + 1));
-        const double w = std::max(0.0, bot - top);
-        if (w <= 0.0) continue;
-        const float* px = tmp.data() + (static_cast<size_t>(iy) * static_cast<size_t>(dw) + static_cast<size_t>(x)) * 4u;
-        r += static_cast<double>(px[0]) * w;
-        g += static_cast<double>(px[1]) * w;
-        b += static_cast<double>(px[2]) * w;
-        a += static_cast<double>(px[3]) * w;
-        wsum += w;
-      }
-      uint8_t* dst = out.data() + (static_cast<size_t>(y) * static_cast<size_t>(dw) + static_cast<size_t>(x)) * 4u;
-      if (wsum > 0.0) {
-        const double pa = a / wsum;
-        if (pa > 1e-6) {
-          const double inv_pa = 1.0 / (wsum * pa);
-          dst[0] = static_cast<uint8_t>(std::clamp(std::llround(r * inv_pa), 0LL, 255LL));
-          dst[1] = static_cast<uint8_t>(std::clamp(std::llround(g * inv_pa), 0LL, 255LL));
-          dst[2] = static_cast<uint8_t>(std::clamp(std::llround(b * inv_pa), 0LL, 255LL));
-          dst[3] = static_cast<uint8_t>(std::clamp(std::llround(pa * 255.0), 0LL, 255LL));
+      if (iy != cached_iy) {
+        const size_t row_off = static_cast<size_t>(iy) * static_cast<size_t>(sw) * 4u;
+        for (int x = 0; x < dw; ++x) {
+          double r = 0.0, g = 0.0, b = 0.0, a = 0.0, weight_sum = 0.0;
+          const int begin = plan.offsets[x];
+          const int end = plan.offsets[x + 1];
+          for (int k = begin; k < end; ++k) {
+            const uint8_t* px = src + row_off + static_cast<size_t>(plan.indices[k]) * 4u;
+            const double weight = plan.weights[k];
+            const double pa = static_cast<double>(px[3]) / 255.0;
+            r += static_cast<double>(px[0]) * pa * weight;
+            g += static_cast<double>(px[1]) * pa * weight;
+            b += static_cast<double>(px[2]) * pa * weight;
+            a += pa * weight;
+            weight_sum += weight;
+          }
+          float* dst = row_buffer.data() + static_cast<size_t>(x) * 4u;
+          if (weight_sum > 0.0) {
+            const double inv = 1.0 / weight_sum;
+            dst[0] = static_cast<float>(r * inv);
+            dst[1] = static_cast<float>(g * inv);
+            dst[2] = static_cast<float>(b * inv);
+            dst[3] = static_cast<float>(a * inv);
+          } else {
+            dst[0] = dst[1] = dst[2] = dst[3] = 0.0f;
+          }
         }
+        cached_row.swap(row_buffer);
+        cached_iy = iy;
+      }
+      const float* src_row = cached_row.data();
+      for (int x = 0; x < dw; ++x) {
+        const float* px = src_row + static_cast<size_t>(x) * 4u;
+        float* acc = accum.data() + static_cast<size_t>(x) * 4u;
+        acc[0] += px[0] * static_cast<float>(weight_y);
+        acc[1] += px[1] * static_cast<float>(weight_y);
+        acc[2] += px[2] * static_cast<float>(weight_y);
+        acc[3] += px[3] * static_cast<float>(weight_y);
+      }
+      vertical_sum += weight_y;
+    }
+
+    uint8_t* dst_row = out.data() + static_cast<size_t>(y) * static_cast<size_t>(dw) * 4u;
+    for (int x = 0; x < dw; ++x) {
+      const float* acc = accum.data() + static_cast<size_t>(x) * 4u;
+      uint8_t* dst = dst_row + static_cast<size_t>(x) * 4u;
+      if (vertical_sum <= 0.0) continue;
+      const double pa = acc[3] / vertical_sum;
+      if (pa > 1e-6) {
+        const double inv_pa = 1.0 / (vertical_sum * pa);
+        dst[0] = static_cast<uint8_t>(std::clamp(std::llround(acc[0] * inv_pa), 0LL, 255LL));
+        dst[1] = static_cast<uint8_t>(std::clamp(std::llround(acc[1] * inv_pa), 0LL, 255LL));
+        dst[2] = static_cast<uint8_t>(std::clamp(std::llround(acc[2] * inv_pa), 0LL, 255LL));
+        dst[3] = static_cast<uint8_t>(std::clamp(std::llround(pa * 255.0), 0LL, 255LL));
       }
     }
   }
   return out;
 }
 
-bool satisfiesDimensionPolicy(int width, int height, const ImageNormalizePolicy& policy) noexcept {
-  if (width <= 0 || height <= 0) return false;
-  if (policy.max_width > 0 && width > policy.max_width) return false;
-  if (policy.max_height > 0 && height > policy.max_height) return false;
-  if (policy.max_pixels > 0 &&
-      static_cast<int64_t>(width) * static_cast<int64_t>(height) > policy.max_pixels) {
-    return false;
-  }
-  if (policy.max_grid_tokens > 0 &&
-      computeV41ImageGridTokens(width, height) > policy.max_grid_tokens) {
-    return false;
-  }
-  return true;
-}
-
-// 按单边上限、总像素预算与 v41 网格块预算计算等比下采样后的目标尺寸
-std::pair<int, int> computeTargetDimensions(int width, int height,
-                                            const ImageNormalizePolicy& policy) noexcept {
-  if (satisfiesDimensionPolicy(width, height, policy)) {
-    return {width, height};
-  }
-  double scale = 1.0;
-  if (policy.max_width > 0 && width > policy.max_width) {
-    scale = std::min(scale, static_cast<double>(policy.max_width) / static_cast<double>(width));
-  }
-  if (policy.max_height > 0 && height > policy.max_height) {
-    scale = std::min(scale, static_cast<double>(policy.max_height) / static_cast<double>(height));
-  }
-  if (policy.max_pixels > 0) {
-    const double cur_pixels = static_cast<double>(width) * static_cast<double>(height);
-    if (cur_pixels > static_cast<double>(policy.max_pixels)) {
-      scale = std::min(scale, std::sqrt(static_cast<double>(policy.max_pixels) / cur_pixels));
-    }
-  }
-  if (policy.max_grid_tokens > 0) {
-    const int cur_tokens = computeV41ImageGridTokens(width, height);
-    if (cur_tokens > policy.max_grid_tokens) {
-      scale = std::min(scale, std::sqrt(static_cast<double>(policy.max_grid_tokens) /
-                                        static_cast<double>(cur_tokens)));
-    }
-  }
-  int tw = std::max(1, static_cast<int>(std::floor(width * scale)));
-  int th = std::max(1, static_cast<int>(std::floor(height * scale)));
-  while (!satisfiesDimensionPolicy(tw, th, policy) && (tw > 1 || th > 1)) {
-    scale *= 0.97;
-    tw = std::max(1, static_cast<int>(std::floor(width * scale)));
-    th = std::max(1, static_cast<int>(std::floor(height * scale)));
-  }
-  return {tw, th};
-}
-
+using namespace image_geometry;
 // 将 RGBA8 图像按指定质量梯度编码为 JPEG 并收敛至字节上限；composite_white 为 true 时按白底合成 Alpha
-bool encodeRgbaAsJpeg(const std::vector<uint8_t>& rgba,
+bool encodeRgbaAsJpeg(const uint8_t* rgba,
                       int width,
                       int height,
                       bool composite_white,
                       int64_t max_bytes,
                       std::vector<uint8_t>& out_bytes,
                       std::span<const int> qualities) {
-  std::vector<uint8_t> rgb(static_cast<size_t>(width) * static_cast<size_t>(height) * 3u);
-  for (size_t px = 0, dst = 0; px + 3 < rgba.size(); px += 4, dst += 3) {
+  const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+  std::vector<uint8_t> rgb(pixels * 3u);
+  for (size_t px = 0, dst = 0; dst < rgb.size(); px += 4, dst += 3) {
     if (composite_white && rgba[px + 3] < 255) {
       const uint32_t a = rgba[px + 3];
       const uint32_t inv_a = 255u - a;
@@ -233,14 +220,84 @@ bool encodeRgbaAsJpeg(const std::vector<uint8_t>& rgba,
       rgb[dst + 2] = rgba[px + 2];
     }
   }
+  std::vector<uint8_t> smallest;
   for (int quality : qualities) {
-    out_bytes.clear();
-    if (stbi_write_jpg_to_func(&appendStbiBytes, &out_bytes, width, height, 3, rgb.data(), quality) != 0 &&
-        !out_bytes.empty() && static_cast<int64_t>(out_bytes.size()) <= max_bytes) {
+    std::vector<uint8_t> candidate;
+    if (stbi_write_jpg_to_func(&appendStbiBytes, &candidate, width, height, 3, rgb.data(), quality) == 0 ||
+        candidate.empty()) {
+      continue;
+    }
+    if (static_cast<int64_t>(candidate.size()) <= max_bytes) {
+      out_bytes = std::move(candidate);
       return true;
     }
+    if (smallest.empty() || candidate.size() < smallest.size()) smallest = std::move(candidate);
   }
+  out_bytes = std::move(smallest);
   return !out_bytes.empty();
+}
+
+// 按原版 85/75/60 梯度编码透明 WebP；首个满足字节目标的候选胜出，否则保留最小候选
+bool encodeRgbaAsWebp(const uint8_t* rgba,
+                      int width,
+                      int height,
+                      int64_t max_bytes,
+                      std::vector<uint8_t>& out_bytes) {
+  static constexpr float kQualities[] = {85.f, 75.f, 60.f};
+  WebPConfig config;
+  WebPPicture picture;
+  if (!WebPConfigInit(&config) || !WebPPictureInit(&picture)) return false;
+  struct PictureGuard {
+    WebPPicture* picture;
+    ~PictureGuard() { WebPPictureFree(picture); }
+  } guard{&picture};
+  config.lossless = 0;
+  config.method = 0;  // 对齐原版 effort=0
+  config.alpha_quality = 100;
+  picture.width = width;
+  picture.height = height;
+  picture.use_argb = 1;
+  // 三档质量共用同一次 RGBA→ARGB 导入，避免重复转换与临时分配
+  if (!WebPPictureImportRGBA(&picture, rgba, width * 4)) return false;
+  std::vector<uint8_t> smallest;
+  for (float quality : kQualities) {
+    config.quality = quality;
+    WebPMemoryWriter writer;
+    WebPMemoryWriterInit(&writer);
+    picture.writer = WebPMemoryWrite;
+    picture.custom_ptr = &writer;
+    const int ok = WebPEncode(&config, &picture);
+    if (!ok || writer.size == 0) {
+      WebPMemoryWriterClear(&writer);
+      return false;
+    }
+    std::vector<uint8_t> candidate(writer.mem, writer.mem + writer.size);
+    WebPMemoryWriterClear(&writer);
+    if (static_cast<int64_t>(candidate.size()) <= max_bytes) {
+      out_bytes = std::move(candidate);
+      return true;
+    }
+    if (smallest.empty() || candidate.size() < smallest.size()) smallest = std::move(candidate);
+  }
+  out_bytes = std::move(smallest);
+  return !out_bytes.empty();
+}
+
+// 透明图走 WebP、不透明图走 JPEG 的统一规范化编码出口（对齐原版 encodingLadder）
+bool encodeNormalizedRgba(const uint8_t* rgba,
+                          int width,
+                          int height,
+                          int64_t max_bytes,
+                          bool has_alpha,
+                          std::vector<uint8_t>& out_bytes,
+                          std::string& out_mime) {
+  if (has_alpha) {
+    out_mime = "image/webp";
+    return encodeRgbaAsWebp(rgba, width, height, max_bytes, out_bytes);
+  }
+  out_mime = "image/jpeg";
+  static constexpr int kQualities[] = {85, 75, 60};
+  return encodeRgbaAsJpeg(rgba, width, height, /*composite_white=*/false, max_bytes, out_bytes, kQualities);
 }
 
 uint16_t readBe16(const uint8_t* p) noexcept {
@@ -292,6 +349,37 @@ bool isCleanPng(std::span<const uint8_t> bytes) {
   return saw_ihdr;
 }
 
+// 解析 TIFF/EXIF IFD0 的方向标签（1-8），失败按未旋转处理
+int readTiffExifOrientation(const uint8_t* tiff, size_t tiff_len) {
+  if (tiff == nullptr || tiff_len < 8) return 1;
+  const bool little = tiff[0] == 'I' && tiff[1] == 'I';
+  const bool big = tiff[0] == 'M' && tiff[1] == 'M';
+  auto r16 = [&](size_t off) noexcept -> uint16_t {
+    const uint8_t* p = tiff + off;
+    return little ? static_cast<uint16_t>(p[0] | (p[1] << 8))
+                  : static_cast<uint16_t>((p[0] << 8) | p[1]);
+  };
+  auto r32 = [&](size_t off) noexcept -> uint32_t {
+    const uint8_t* p = tiff + off;
+    return little ? (static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+                     (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24))
+                  : readBe32(p);
+  };
+  if ((!little && !big) || r16(2) != 42) return 1;
+  const size_t ifd0 = r32(4);
+  if (ifd0 + 2 > tiff_len) return 1;
+  const size_t count = r16(ifd0);
+  for (size_t i = 0; i < count; ++i) {
+    const size_t entry = ifd0 + 2 + i * 12;
+    if (entry + 12 > tiff_len) break;
+    if (r16(entry) == 0x0112 && r16(entry + 2) == 3 && r32(entry + 4) >= 1) {
+      const int value = static_cast<int>(r16(entry + 8));
+      if (value >= 1 && value <= 8) return value;
+    }
+  }
+  return 1;
+}
+
 // 扫描 JPEG APP1 EXIF 的方向标记；无 EXIF 或解析失败时按未旋转处理
 int readJpegExifOrientation(std::span<const uint8_t> bytes) {
   size_t pos = 2;
@@ -306,39 +394,41 @@ int readJpegExifOrientation(std::span<const uint8_t> bytes) {
     const size_t seg_len = readBe16(bytes.data() + pos);
     if (seg_len < 2 || pos + seg_len > bytes.size()) break;
     if (marker == 0xE1 && seg_len >= 16 && std::memcmp(bytes.data() + pos + 2, "Exif\0\0", 6) == 0) {
-      const uint8_t* tiff = bytes.data() + pos + 8;
-      const size_t tiff_len = seg_len - 8;
-      if (tiff_len >= 8) {
-        const bool little = tiff[0] == 'I' && tiff[1] == 'I';
-        const bool big = tiff[0] == 'M' && tiff[1] == 'M';
-        auto r16 = [&](size_t off) noexcept -> uint16_t {
-          const uint8_t* p = tiff + off;
-          return little ? static_cast<uint16_t>(p[0] | (p[1] << 8))
-                        : static_cast<uint16_t>((p[0] << 8) | p[1]);
-        };
-        auto r32 = [&](size_t off) noexcept -> uint32_t {
-          const uint8_t* p = tiff + off;
-          return little ? (static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
-                           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24))
-                        : readBe32(p);
-        };
-        if ((little || big) && r16(2) == 42) {
-          const size_t ifd0 = r32(4);
-          if (ifd0 + 2 <= tiff_len) {
-            const size_t count = r16(ifd0);
-            for (size_t i = 0; i < count; ++i) {
-              const size_t entry = ifd0 + 2 + i * 12;
-              if (entry + 12 > tiff_len) break;
-              if (r16(entry) == 0x0112 && r16(entry + 2) == 3 && r32(entry + 4) >= 1) {
-                const int value = static_cast<int>(r16(entry + 8));
-                if (value >= 1 && value <= 8) return value;
-              }
-            }
-          }
-        }
-      }
+      const int value = readTiffExifOrientation(bytes.data() + pos + 8, seg_len - 8);
+      if (value != 1) return value;
     }
     pos += seg_len;
+  }
+  return 1;
+}
+
+// PNG eXIf 块方向（TIFF 头直接置于块数据）
+int readPngExifOrientation(std::span<const uint8_t> bytes) {
+  size_t pos = 8;
+  while (pos + 12 <= bytes.size()) {
+    const uint32_t len = readBe32(bytes.data() + pos);
+    if (len > bytes.size() - pos - 12) break;
+    const uint8_t* type = bytes.data() + pos + 4;
+    if (std::memcmp(type, "eXIf", 4) == 0) return readTiffExifOrientation(bytes.data() + pos + 8, len);
+    if (std::memcmp(type, "IEND", 4) == 0) break;
+    pos += 12 + len;
+  }
+  return 1;
+}
+
+// WebP EXIF 块方向（部分编码器在 TIFF 头前附带 Exif\0\0）
+int readWebpExifOrientation(std::span<const uint8_t> bytes) {
+  size_t pos = 12;
+  while (pos + 8 <= bytes.size()) {
+    const size_t len = readLe32(bytes.data() + pos + 4);
+    if (len > bytes.size() - pos - 8) break;
+    if (fourccIs(bytes, pos, "EXIF")) {
+      const uint8_t* data = bytes.data() + pos + 8;
+      size_t tlen = len;
+      if (tlen >= 6 && std::memcmp(data, "Exif\0\0", 6) == 0) { data += 6; tlen -= 6; }
+      return readTiffExifOrientation(data, tlen);
+    }
+    pos += 8 + len + (len & 1u);
   }
   return 1;
 }
@@ -385,7 +475,7 @@ bool isCleanWebp(std::span<const uint8_t> bytes) {
     if (fourccIs(bytes, pos, "VP8X")) {
       if (len < 10) return false;
       const uint8_t flags = bytes[pos + 8];
-      if ((flags & 0x3E) != 0) return false;  // 动画/ICC/EXIF/XMP 均触发转换
+      if ((flags & 0x2E) != 0) return false;  // 动画/ICC/EXIF/XMP 触发转换，alpha 位允许直通
     } else if (fourccIs(bytes, pos, "EXIF") || fourccIs(bytes, pos, "XMP ") ||
                fourccIs(bytes, pos, "ICCP") || fourccIs(bytes, pos, "ANIM") ||
                fourccIs(bytes, pos, "ANMF")) {
@@ -398,91 +488,32 @@ bool isCleanWebp(std::span<const uint8_t> bytes) {
   return has_bitstream;
 }
 
-#ifdef _WIN32
-// 通过 Windows 原生 WIC 解码系统支持的图像格式（如 WebP）为 RGBA8，本地定义标准 GUID 避免额外链接 windowscodecs
-bool decodeImageWithWicRgba8(std::span<const uint8_t> raw_bytes,
-                             int& out_w,
-                             int& out_h,
-                             std::vector<uint8_t>& out_rgba,
-                             uint64_t max_pixels = static_cast<uint64_t>(kMaxDecodePixels)) {
-  if (raw_bytes.empty() || raw_bytes.size() > static_cast<size_t>((std::numeric_limits<DWORD>::max)())) {
+// 用内置 libwebp 完整解码 WebP 为 RGBA8，跨平台且不依赖系统 WIC 编解码器
+bool decodeWebpRgba8(std::span<const uint8_t> raw_bytes,
+                     uint64_t max_pixels,
+                     int& width,
+                     int& height,
+                     std::vector<uint8_t>& out_rgba) {
+  if (raw_bytes.empty() || raw_bytes.size() > static_cast<size_t>(INT32_MAX)) return false;
+  WebPBitstreamFeatures features;
+  if (WebPGetFeatures(raw_bytes.data(), raw_bytes.size(), &features) != VP8_STATUS_OK ||
+      features.width <= 0 || features.height <= 0) return false;
+  const uint64_t pixels = static_cast<uint64_t>(features.width) * static_cast<uint64_t>(features.height);
+  if (pixels > max_pixels || pixels * 4ull > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) return false;
+  std::vector<uint8_t> rgba(static_cast<size_t>(pixels) * 4u);
+  if (WebPDecodeRGBAInto(raw_bytes.data(), raw_bytes.size(), rgba.data(), rgba.size(), features.width * 4) == nullptr) {
     return false;
   }
-  constexpr CLSID kClsidWicImagingFactory = {
-      0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
-  constexpr GUID kWicPixelFormat32bppRgba = {
-      0xf5c7ad2d, 0x6a8d, 0x43dd, {0xa7, 0xa8, 0xa2, 0x99, 0x35, 0x26, 0x1a, 0xe9}};
-
-  const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-  if (FAILED(com_hr) && com_hr != RPC_E_CHANGED_MODE) {
-    return false;
-  }
-
-  // 局部 RAII 守卫确保任意早退或缓冲分配抛异常时均逆序释放 COM 接口并反初始化 COM
-  struct ComInitGuard {
-    bool owned = false;
-    ~ComInitGuard() {
-      if (owned) CoUninitialize();
-    }
-  } com_guard{SUCCEEDED(com_hr)};
-
-  struct WicResources {
-    IWICImagingFactory* factory = nullptr;
-    IWICStream* stream = nullptr;
-    IWICBitmapDecoder* decoder = nullptr;
-    IWICBitmapFrameDecode* frame = nullptr;
-    IWICFormatConverter* converter = nullptr;
-    ~WicResources() {
-      if (converter) converter->Release();
-      if (frame) frame->Release();
-      if (decoder) decoder->Release();
-      if (stream) stream->Release();
-      if (factory) factory->Release();
-    }
-  } wic;
-
-  if (SUCCEEDED(CoCreateInstance(kClsidWicImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                 IID_PPV_ARGS(&wic.factory))) &&
-      wic.factory &&
-      SUCCEEDED(wic.factory->CreateStream(&wic.stream)) && wic.stream &&
-      SUCCEEDED(wic.stream->InitializeFromMemory(
-          const_cast<BYTE*>(reinterpret_cast<const BYTE*>(raw_bytes.data())),
-          static_cast<DWORD>(raw_bytes.size()))) &&
-      SUCCEEDED(wic.factory->CreateDecoderFromStream(
-          wic.stream, nullptr, WICDecodeMetadataCacheOnLoad, &wic.decoder)) &&
-      wic.decoder &&
-      SUCCEEDED(wic.decoder->GetFrame(0, &wic.frame)) && wic.frame) {
-    UINT w = 0, h = 0;
-    // 无符号先判单边与总像素及步长上限，避免乘法溢出与 UINT 步长截断
-    if (SUCCEEDED(wic.frame->GetSize(&w, &h)) && w > 0 && h > 0 &&
-        w <= static_cast<UINT>(max_pixels) &&
-        h <= static_cast<UINT>(max_pixels) &&
-        static_cast<uint64_t>(w) * static_cast<uint64_t>(h) <= max_pixels &&
-        static_cast<uint64_t>(w) * 4ull <= static_cast<uint64_t>((std::numeric_limits<UINT>::max)()) &&
-        SUCCEEDED(wic.factory->CreateFormatConverter(&wic.converter)) && wic.converter &&
-        SUCCEEDED(wic.converter->Initialize(wic.frame, kWicPixelFormat32bppRgba, WICBitmapDitherTypeNone,
-                                            nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
-      const uint64_t stride = static_cast<uint64_t>(w) * 4ull;
-      const uint64_t total_bytes = stride * static_cast<uint64_t>(h);
-      if (total_bytes <= static_cast<uint64_t>((std::numeric_limits<UINT>::max)())) {
-        out_rgba.resize(static_cast<size_t>(total_bytes));
-        if (SUCCEEDED(wic.converter->CopyPixels(nullptr, static_cast<UINT>(stride),
-                                                static_cast<UINT>(total_bytes), out_rgba.data()))) {
-          out_w = static_cast<int>(w);
-          out_h = static_cast<int>(h);
-          return true;
-        }
-        out_rgba.clear();
-      }
-    }
-  }
-  return false;
+  width = features.width;
+  height = features.height;
+  out_rgba = std::move(rgba);
+  return true;
 }
-#endif
 
 // 按 EXIF 方向重排 RGBA 像素（方向 5-8 会交换宽高）
-void applyExifOrientation(std::vector<uint8_t>& rgba, int& width, int& height, int orientation) {
-  if (orientation <= 1 || orientation > 8 || rgba.empty()) return;
+void applyExifOrientation(uint8_t* rgba, size_t rgba_size, int& width, int& height, int orientation) {
+  if (orientation <= 1 || orientation > 8 || rgba == nullptr ||
+      rgba_size < static_cast<size_t>(width) * static_cast<size_t>(height) * 4u) return;
   const int sw = width;
   const int sh = height;
   const bool swap = orientation >= 5;
@@ -505,38 +536,129 @@ void applyExifOrientation(std::vector<uint8_t>& rgba, int& width, int& height, i
       }
       const size_t src_off = (static_cast<size_t>(y) * sw + x) * 4u;
       const size_t dst_off = (static_cast<size_t>(dy) * dw + dx) * 4u;
-      std::memcpy(dst.data() + dst_off, rgba.data() + src_off, 4u);
+      std::memcpy(dst.data() + dst_off, rgba + src_off, 4u);
     }
   }
-  rgba = std::move(dst);
+  std::memcpy(rgba, dst.data(), dst.size());
   width = dw;
   height = dh;
 }
 
-// 完整解码任意支持格式为 RGBA8；PNG/JPEG/GIF 走 stb，WebP 在 Windows 走 WIC
-bool decodeAnyImageRgba8(std::span<const uint8_t> raw_bytes,
-                         std::string_view media_type,
-                         int& width,
-                         int& height,
-                         std::vector<uint8_t>& out_rgba) {
-  if (raw_bytes.empty() || raw_bytes.size() > static_cast<size_t>(INT32_MAX)) return false;
+// 读取源文件声明的 alpha 通道事实（而非降采样后是否出现透明像素），对齐原版 metadata.hasAlpha
+bool sourceImageHasAlpha(std::span<const uint8_t> bytes, std::string_view media_type) {
   if (media_type == "image/webp") {
-#ifdef _WIN32
-    return decodeImageWithWicRgba8(raw_bytes, width, height, out_rgba,
-                                   static_cast<uint64_t>(kReadMaxSourcePixels));
-#else
-    return false;
-#endif
+    WebPBitstreamFeatures features;
+    return WebPGetFeatures(bytes.data(), bytes.size(), &features) == VP8_STATUS_OK && features.has_alpha != 0;
   }
-  int comp = 0;
-  stbi_uc* decoded = stbi_load_from_memory(raw_bytes.data(), static_cast<int>(raw_bytes.size()),
-                                           &width, &height, &comp, 4);
-  if (decoded == nullptr) return false;
-  out_rgba.assign(decoded, decoded + static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
-  stbi_image_free(decoded);
-  return true;
+  if (media_type == "image/png") {
+    if (bytes.size() < 26) return false;
+    const uint8_t color_type = bytes[25];
+    if (color_type == 4 || color_type == 6) return true;
+    size_t pos = 8;
+    while (pos + 12 <= bytes.size()) {
+      const uint32_t len = readBe32(bytes.data() + pos);
+      if (len > bytes.size() - pos - 12) break;
+      if (std::memcmp(bytes.data() + pos + 4, "tRNS", 4) == 0) return true;
+      if (std::memcmp(bytes.data() + pos + 4, "IEND", 4) == 0) break;
+      pos += 12 + len;
+    }
+    return false;
+  }
+  if (media_type == "image/gif") {
+    if (bytes.size() < 13) return false;
+    size_t pos = 13;
+    if ((bytes[10] & 0x80u) != 0) pos += 3u * (1u << ((bytes[10] & 0x07u) + 1u));
+    auto skip_sub_blocks = [&]() noexcept {
+      while (pos < bytes.size()) {
+        const uint8_t len = bytes[pos++];
+        if (len == 0) return true;
+        if (len > bytes.size() - pos) { pos = bytes.size(); return false; }
+        pos += len;
+      }
+      return false;
+    };
+    while (pos < bytes.size()) {
+      const uint8_t introducer = bytes[pos++];
+      if (introducer == 0x3B) break;
+      if (introducer == 0x21 && pos < bytes.size()) {
+        const uint8_t label = bytes[pos++];
+        if (label == 0xF9 && pos + 2 < bytes.size() && bytes[pos] >= 1 && (bytes[pos + 1] & 0x01u) != 0) return true;
+        if (!skip_sub_blocks()) break;
+      } else if (introducer == 0x2C && pos + 9 <= bytes.size()) {
+        const uint8_t packed = bytes[pos + 8];
+        pos += 9;
+        if ((packed & 0x80u) != 0) pos += 3u * (1u << ((packed & 0x07u) + 1u));
+        if (pos >= bytes.size()) break;
+        ++pos;  // LZW minimum code size
+        if (!skip_sub_blocks()) break;
+      } else {
+        break;
+      }
+    }
+  }
+  return false;
 }
 
+// stb 对部分尾部缺失文件会补色解码；准入前要求格式结束标记完整，贴近 sharp failOn=error
+bool hasCompleteImageTrailer(std::span<const uint8_t> bytes, std::string_view media_type) {
+  if (media_type == "image/jpeg") {
+    for (size_t i = bytes.size(); i >= 2; --i) {
+      if (bytes[i - 2] == 0xFF && bytes[i - 1] == 0xD9) return true;
+    }
+    return false;
+  }
+  if (media_type == "image/png") {
+    size_t pos = 8;
+    while (pos + 12 <= bytes.size()) {
+      const uint32_t len = readBe32(bytes.data() + pos);
+      if (len > bytes.size() - pos - 12) break;
+      if (std::memcmp(bytes.data() + pos + 4, "IEND", 4) == 0) return true;
+      pos += 12 + len;
+    }
+    return false;
+  }
+  if (media_type == "image/gif") {
+    return std::find(bytes.begin(), bytes.end(), static_cast<uint8_t>(0x3B)) != bytes.end();
+  }
+  return true;
+}
+// 解码结果：stb 保留其已分配缓冲所有权，WebP 使用 libwebp 写入自有 vector，避免整幅 RGBA 复制
+struct DecodedRgba8 {
+  struct StbiDeleter {
+    void operator()(stbi_uc* p) const noexcept {
+      if (p) stbi_image_free(p);
+    }
+  };
+  int width = 0;
+  int height = 0;
+  std::unique_ptr<stbi_uc, StbiDeleter> stbi;
+  std::vector<uint8_t> owned;
+  const uint8_t* data() const noexcept { return stbi ? stbi.get() : owned.data(); }
+  uint8_t* mutable_data() noexcept { return stbi ? stbi.get() : owned.data(); }
+};
+
+// 完整解码任意支持格式为 RGBA8；PNG/JPEG/GIF 走 stb，WebP 走内置 libwebp
+bool decodeAnyImageRgba8(std::span<const uint8_t> raw_bytes,
+                         std::string_view media_type,
+                         DecodedRgba8& out,
+                         uint64_t max_pixels) {
+  out = DecodedRgba8{};
+  if (raw_bytes.empty() || raw_bytes.size() > static_cast<size_t>(INT32_MAX)) return false;
+  if (media_type == "image/webp") {
+    return decodeWebpRgba8(raw_bytes, max_pixels, out.width, out.height, out.owned);
+  }
+  if (!hasCompleteImageTrailer(raw_bytes, media_type)) return false;
+  int comp = 0;
+  stbi_uc* decoded = stbi_load_from_memory(raw_bytes.data(), static_cast<int>(raw_bytes.size()),
+                                           &out.width, &out.height, &comp, 4);
+  if (decoded == nullptr || out.width <= 0 || out.height <= 0 ||
+      static_cast<uint64_t>(out.width) * static_cast<uint64_t>(out.height) > max_pixels) {
+    if (decoded) stbi_image_free(decoded);
+    return false;
+  }
+  out.stbi.reset(decoded);
+  return true;
+}
 }  // namespace
 
 std::string bareSha256Hex(std::string_view hash_or_id) {
@@ -591,17 +713,16 @@ Result<NormalizedImageVariant> normalizeRequestImage(
   const std::string_view ns =
       policy.cache_namespace.empty() ? std::string_view("std") : std::string_view(policy.cache_namespace);
   const int64_t max_bytes = (policy.max_bytes > 0) ? policy.max_bytes : kMaxNormalizedBytes;
+  const int64_t target_bytes =
+      (policy.target_bytes > 0 && policy.target_bytes <= max_bytes) ? policy.target_bytes : max_bytes;
 
   const bool passthrough_format =
       (meta->media_type == "image/png" || meta->media_type == "image/jpeg" || meta->media_type == "image/webp");
+  // 原版仅在原尺寸满足目标且原字节不超过软目标时直通，不入请求缓存
   if (passthrough_format &&
       satisfiesDimensionPolicy(meta->width, meta->height, policy) &&
-      static_cast<int64_t>(raw_bytes.size()) <= max_bytes) {
-    int info_w = 0, info_h = 0, info_comp = 0;
-    bool has_alpha = false;
-    if (stbi_info_from_memory(raw_bytes.data(), static_cast<int>(raw_bytes.size()), &info_w, &info_h, &info_comp) != 0) {
-      has_alpha = (info_comp == 2 || info_comp == 4);
-    }
+      static_cast<int64_t>(raw_bytes.size()) <= target_bytes) {
+    const bool has_alpha = sourceImageHasAlpha(raw_bytes, meta->media_type);
     NormalizedImageVariant out;
     out.attachment_id = att_id;
     out.variant_id = "sha256:" + crypto::sha256Hex(std::string(ns) + ":passthrough:" + bare_hex);
@@ -614,17 +735,10 @@ Result<NormalizedImageVariant> normalizeRequestImage(
   }
 
   const auto [target_w, target_h] = computeTargetDimensions(meta->width, meta->height, policy);
-  // DeepSeek 默认 v41 策略沿用既有缓存键以稳定复用历史磁盘缓存；其余策略附带命名空间与字节上限避免串缓存
-  const bool use_legacy_v41_key =
-      (ns == "v41" && policy.max_grid_tokens == kMaxGridTokens &&
-       (policy.max_width == 0 || policy.max_width == kMaxDeepSeekDimension) &&
-       (policy.max_height == 0 || policy.max_height == kMaxDeepSeekDimension) &&
-       policy.max_pixels <= 0 && policy.max_bytes == kMaxNormalizedBytes);
-  const std::string cache_key =
-      use_legacy_v41_key
-          ? ("v41:norm:" + bare_hex + ":" + std::to_string(target_w) + "x" + std::to_string(target_h))
-          : (std::string(ns) + ":norm:" + bare_hex + ":" + std::to_string(target_w) + "x" +
-             std::to_string(target_h) + ":" + std::to_string(max_bytes));
+  // 缓存键包含命名空间、目标尺寸、软硬字节预算，避免不同路由或历史策略串用
+  const std::string cache_key = std::string(kRequestTransformVersion) + ":" + std::string(ns) + ":" +
+                                bare_hex + ":" + std::to_string(target_w) + "x" + std::to_string(target_h) + ":" +
+                                std::to_string(target_bytes) + ":" + std::to_string(max_bytes);
   const std::string variant_hex = crypto::sha256Hex(cache_key);
   const std::string variant_id = "sha256:" + variant_hex;
 
@@ -643,130 +757,66 @@ Result<NormalizedImageVariant> normalizeRequestImage(
         auto mj = nlohmann::json::parse(mtxt);
         std::vector<uint8_t> cbytes((std::istreambuf_iterator<char>(in_bin)), std::istreambuf_iterator<char>());
         if (!cbytes.empty() && static_cast<int64_t>(cbytes.size()) <= max_bytes && mj.is_object()) {
-          NormalizedImageVariant cached;
-          cached.attachment_id = att_id;
-          cached.variant_id = variant_id;
-          cached.media_type = mj.value("mediaType", std::string{"image/jpeg"});
-          cached.width = mj.value("width", target_w);
-          cached.height = mj.value("height", target_h);
-          cached.has_alpha = mj.value("hasAlpha", false);
-          cached.bytes = std::move(cbytes);
-          return cached;
+          const std::string media = mj.value("mediaType", std::string{});
+          const int cw = mj.value("width", 0);
+          const int ch = mj.value("height", 0);
+          const auto detected = compat::inspectImageBytes(cbytes);
+          // 缓存命中必须由当前字节重新核实格式与尺寸，避免损坏或不同步的元数据进入模型请求
+          if ((media == "image/jpeg" || media == "image/webp") && cw > 0 && ch > 0 &&
+              cw <= target_w && ch <= target_h && detected.has_value() &&
+              detected->media_type == media && detected->width == cw && detected->height == ch) {
+            NormalizedImageVariant cached;
+            cached.attachment_id = att_id;
+            cached.variant_id = variant_id;
+            cached.media_type = media;
+            cached.width = cw;
+            cached.height = ch;
+            cached.has_alpha = mj.value("hasAlpha", false);
+            cached.bytes = std::move(cbytes);
+            return cached;
+          }
         }
       } catch (...) {
       }
     }
   }
 
-  int dec_w = 0, dec_h = 0, dec_comp = 0;
-  stbi_uc* decoded = stbi_load_from_memory(
-      raw_bytes.data(), static_cast<int>(raw_bytes.size()), &dec_w, &dec_h, &dec_comp, 4);
-  struct StbiFreeGuard {
-    stbi_uc* p;
-    ~StbiFreeGuard() {
-      if (p) stbi_image_free(p);
-    }
-  } guard{decoded};
-
-  const uint8_t* decoded_rgba = decoded;
-#ifdef _WIN32
-  std::vector<uint8_t> wic_rgba;
-  if (decoded_rgba == nullptr && meta->media_type == "image/webp") {
-    if (decodeImageWithWicRgba8(raw_bytes, dec_w, dec_h, wic_rgba)) {
-      decoded_rgba = wic_rgba.data();
-    }
+  DecodedRgba8 decoded;
+  if (!decodeAnyImageRgba8(raw_bytes, meta->media_type, decoded,
+                           static_cast<uint64_t>(kMaxDecodePixels))) {
+    return Error::make(ErrorDomain::Llm, "UNSUPPORTED_CONTENT",
+                       "Failed to decode image bytes for normalization");
   }
-#endif
-  if (decoded_rgba == nullptr) {
-    // 走到此处意味着图像已超出目标尺寸或字节预算，无法解码时拒绝静默违规透传
-    if (meta->media_type == "image/webp") {
-      return Error::make(ErrorDomain::Llm, "UNSUPPORTED_CONTENT",
-                         "WebP image exceeds target size/dimension limits and cannot be transcoded");
-    }
-    return Error::make(ErrorDomain::Llm, "UNSUPPORTED_CONTENT", "Failed to decode image bytes for normalization");
-  }
-
-  if (dec_w <= 0 || dec_h <= 0 ||
-      static_cast<int64_t>(dec_w) * static_cast<int64_t>(dec_h) > kMaxDecodePixels) {
-    return Error::make(ErrorDomain::Llm, "IMAGE_DECODE_BOMB",
-                       "Decoded image dimensions exceed 36M pixel safety threshold");
-  }
+  const int dec_w = decoded.width;
+  const int dec_h = decoded.height;
+  const uint8_t* decoded_rgba = decoded.data();
 
   auto [final_w, final_h] = computeTargetDimensions(dec_w, dec_h, policy);
-  const std::vector<uint8_t> resized = downsampleRgba8(decoded_rgba, dec_w, dec_h, final_w, final_h);
-
-  bool has_alpha = false;
-  for (size_t i = 3; i < resized.size(); i += 4) {
-    if (resized[i] < 255) {
-      has_alpha = true;
-      break;
-    }
-  }
-
-  static constexpr int kInitialJpegQualities[] = {85, 75, 60};
-  static constexpr int kIterJpegQualities[] = {80, 65};
-
+  const bool has_alpha = sourceImageHasAlpha(raw_bytes, meta->media_type);
   std::vector<uint8_t> encoded;
   std::string out_mime;
-  if (has_alpha) {
-    out_mime = "image/png";
-    if (stbi_write_png_to_func(&appendStbiBytes, &encoded, final_w, final_h, 4,
-                               resized.data(), final_w * 4) == 0 ||
-        encoded.empty()) {
-      return Error::make(ErrorDomain::Internal, "IMAGE_ENCODE_FAILED", "PNG normalization encode failed");
+  // 原版请求期在质量梯度仍超硬上限时按长边循环缩小；只有 1x1 仍超限才失败
+  for (;;) {
+    std::vector<uint8_t> resized;
+    const uint8_t* pixels = decoded_rgba;
+    if (final_w != dec_w || final_h != dec_h) {
+      resized = downsampleRgba8(decoded_rgba, dec_w, dec_h, final_w, final_h);
+      pixels = resized.data();
     }
-    // 透明 PNG 超出字节上限时，回退为白底合成 JPEG（85/75/60）
-    if (static_cast<int64_t>(encoded.size()) > max_bytes) {
-      std::vector<uint8_t> jpeg_bytes;
-      if (encodeRgbaAsJpeg(resized, final_w, final_h, /*composite_white=*/true,
-                           max_bytes, jpeg_bytes, kInitialJpegQualities) &&
-          !jpeg_bytes.empty()) {
-        encoded = std::move(jpeg_bytes);
-        out_mime = "image/jpeg";
-        has_alpha = false;
-      }
+    if (!encodeNormalizedRgba(pixels, final_w, final_h, target_bytes, has_alpha, encoded, out_mime)) {
+      return Error::make(ErrorDomain::Internal, "IMAGE_ENCODE_FAILED",
+                         has_alpha ? "WebP normalization encode failed" : "JPEG normalization encode failed");
     }
-  } else {
-    out_mime = "image/jpeg";
-    if (!encodeRgbaAsJpeg(resized, final_w, final_h, /*composite_white=*/false,
-                          max_bytes, encoded, kInitialJpegQualities)) {
-      return Error::make(ErrorDomain::Internal, "IMAGE_ENCODE_FAILED", "JPEG normalization encode failed");
+    if (static_cast<int64_t>(encoded.size()) <= max_bytes) break;
+    const int long_edge = std::max(final_w, final_h);
+    if (long_edge == 1) {
+      return Error::make(ErrorDomain::Llm, "IMAGE_REQUEST_TOO_LARGE",
+                         "Image still exceeds the " + std::to_string(max_bytes) + "-byte request limit at 1x1 pixels");
     }
-  }
-
-  // 若仍超字节上限，按最多 10 轮迭代从原始解码缓冲重新下采样并转 JPEG（80/65）收敛
-  constexpr int kMaxByteConvergenceRounds = 10;
-  for (int round = 0;
-       round < kMaxByteConvergenceRounds &&
-       static_cast<int64_t>(encoded.size()) > max_bytes &&
-       (final_w > 1 || final_h > 1);
-       ++round) {
-    const double shrink = std::clamp(
-        std::sqrt(static_cast<double>(max_bytes) * 0.88 / static_cast<double>(encoded.size())),
-        0.35, 0.88);
-    int next_w = std::max(1, static_cast<int>(std::floor(final_w * shrink)));
-    int next_h = std::max(1, static_cast<int>(std::floor(final_h * shrink)));
-    // 每轮至少缩减 1 像素（直至 1x1），防止小尺寸取整停滞
-    if (next_w == final_w && final_w > 1) --next_w;
-    if (next_h == final_h && final_h > 1) --next_h;
-    final_w = next_w;
-    final_h = next_h;
-
-    const std::vector<uint8_t> shrunk = downsampleRgba8(decoded_rgba, dec_w, dec_h, final_w, final_h);
-    std::vector<uint8_t> shrunk_jpeg;
-    if (!encodeRgbaAsJpeg(shrunk, final_w, final_h, /*composite_white=*/true,
-                          max_bytes, shrunk_jpeg, kIterJpegQualities) ||
-        shrunk_jpeg.empty()) {
-      return Error::make(ErrorDomain::Internal, "IMAGE_ENCODE_FAILED", "JPEG normalization encode failed");
-    }
-    encoded = std::move(shrunk_jpeg);
-    out_mime = "image/jpeg";
-    has_alpha = false;
-  }
-
-  if (static_cast<int64_t>(encoded.size()) > max_bytes) {
-    return Error::make(ErrorDomain::Llm, "INVALID_REQUEST",
-                       "Normalized image still exceeds " + std::to_string(max_bytes) + " byte budget");
+    const double divisor = std::max(1.1, std::sqrt(static_cast<double>(encoded.size()) /
+                                                  (0.95 * static_cast<double>(max_bytes))));
+    const int next_edge = std::max(1, std::min(long_edge - 1, static_cast<int>(std::floor(long_edge / divisor))));
+    std::tie(final_w, final_h) = longEdgeDimensionsOriginal(dec_w, dec_h, next_edge);
   }
 
   if (!cache_bin.empty()) {
@@ -804,6 +854,7 @@ Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
   policy.max_width = kMaxDeepSeekDimension;
   policy.max_height = kMaxDeepSeekDimension;
   policy.max_bytes = kMaxNormalizedBytes;
+  policy.target_bytes = kMaxRequestTargetBytes;
   return normalizeRequestImage(attachment_hash, raw_bytes, policy, dsh_home);
 }
 
@@ -814,36 +865,52 @@ Result<NormalizedImageVariant> normalizeReadImage(std::span<const uint8_t> raw_b
   if (static_cast<int64_t>(raw_bytes.size()) > kReadMaxSourceBytes) {
     return Error::make(ErrorDomain::Format, "IMAGE_TOO_LARGE", "Image exceeds the 50 MiB per-image limit");
   }
+  // PNG 头部自带未旋转尺寸；先按原版顺序检查总像素，再检查单边，inspector 对超大单边可能直接拒绝
+  if (raw_bytes.size() >= 24 && raw_bytes[0] == 0x89 && raw_bytes[1] == 0x50 &&
+      raw_bytes[2] == 0x4E && raw_bytes[3] == 0x47) {
+    const uint32_t png_w = readBe32(raw_bytes.data() + 16);
+    const uint32_t png_h = readBe32(raw_bytes.data() + 20);
+    if (static_cast<uint64_t>(png_w) * static_cast<uint64_t>(png_h) > static_cast<uint64_t>(kReadMaxSourcePixels)) {
+      return Error::make(ErrorDomain::Format, "IMAGE_TOO_MANY_PIXELS",
+                         "Image exceeds the 64000000-pixel decoded-size limit; downscale the image and read the smaller copy");
+    }
+    if (png_w > static_cast<uint32_t>(kReadMaxSourceDimension) ||
+        png_h > static_cast<uint32_t>(kReadMaxSourceDimension)) {
+      return Error::make(ErrorDomain::Format, "IMAGE_DIMENSION_TOO_LARGE",
+                         "Image side exceeds the 65535px limit; downscale the image and read the smaller copy");
+    }
+  }
   const auto meta = compat::inspectImageBytes(raw_bytes);
   if (!meta.has_value() || meta->width <= 0 || meta->height <= 0) {
-    return Error::make(ErrorDomain::Format, "UNSUPPORTED_IMAGE_FORMAT",
+    return Error::make(ErrorDomain::Format, "INVALID_IMAGE",
                        "The file content is not a supported PNG/JPEG/WebP/GIF image");
   }
-  const int orientation = meta->media_type == "image/jpeg" ? readJpegExifOrientation(raw_bytes) : 1;
+  int orientation = 1;
+  if (meta->media_type == "image/jpeg") orientation = readJpegExifOrientation(raw_bytes);
+  else if (meta->media_type == "image/png") orientation = readPngExifOrientation(raw_bytes);
+  else if (meta->media_type == "image/webp") orientation = readWebpExifOrientation(raw_bytes);
   int source_w = meta->width;
   int source_h = meta->height;
   if (orientation >= 5 && orientation <= 8) std::swap(source_w, source_h);
-  if (source_w > kReadMaxSourceDimension || source_h > kReadMaxSourceDimension) {
-    return Error::make(ErrorDomain::Format, "IMAGE_DIMENSION_TOO_LARGE",
-                       "Image side exceeds the 65535px limit; downscale the image and read the smaller copy");
-  }
   if (static_cast<int64_t>(source_w) * static_cast<int64_t>(source_h) > kReadMaxSourcePixels) {
     return Error::make(ErrorDomain::Format, "IMAGE_TOO_MANY_PIXELS",
                        "Image exceeds the 64000000-pixel decoded-size limit; downscale the image and read the smaller copy");
   }
+  if (source_w > kReadMaxSourceDimension || source_h > kReadMaxSourceDimension) {
+    return Error::make(ErrorDomain::Format, "IMAGE_DIMENSION_TOO_LARGE",
+                       "Image side exceeds the 65535px limit; downscale the image and read the smaller copy");
+  }
 
-  int decoded_w = 0;
-  int decoded_h = 0;
-  std::vector<uint8_t> decoded_rgba;
-  if (!decodeAnyImageRgba8(raw_bytes, meta->media_type, decoded_w, decoded_h, decoded_rgba)) {
+  DecodedRgba8 decoded;
+  if (!decodeAnyImageRgba8(raw_bytes, meta->media_type, decoded,
+                           static_cast<uint64_t>(kReadMaxSourcePixels))) {
     return Error::make(ErrorDomain::Format, "INVALID_IMAGE",
                        "The bytes do not decode as a supported PNG/JPEG/WebP/GIF image; the file may be truncated or corrupt");
   }
-  if (decoded_w <= 0 || decoded_h <= 0 ||
-      static_cast<int64_t>(decoded_w) * static_cast<int64_t>(decoded_h) > kReadMaxSourcePixels) {
-    return Error::make(ErrorDomain::Format, "INVALID_IMAGE", "Decoded image dimensions are invalid or exceed the limit");
-  }
-  applyExifOrientation(decoded_rgba, decoded_w, decoded_h, orientation);
+  int decoded_w = decoded.width;
+  int decoded_h = decoded.height;
+  const size_t decoded_size = static_cast<size_t>(decoded_w) * static_cast<size_t>(decoded_h) * 4u;
+  applyExifOrientation(decoded.mutable_data(), decoded_size, decoded_w, decoded_h, orientation);
 
   ImageNormalizePolicy policy;
   policy.cache_namespace = "read";
@@ -853,8 +920,6 @@ Result<NormalizedImageVariant> normalizeReadImage(std::span<const uint8_t> raw_b
   policy.max_pixels = kReadMaxOutputPixels;
   policy.max_bytes = kReadMaxOutputBytes;
 
-  const std::string normalized_id = "sha256:" + crypto::sha256Hex(
-      std::string_view(reinterpret_cast<const char*>(raw_bytes.data()), raw_bytes.size()));
   bool clean = false;
   if (meta->media_type == "image/png") clean = isCleanPng(raw_bytes);
   else if (meta->media_type == "image/jpeg") clean = isCleanJpeg(raw_bytes);
@@ -869,71 +934,33 @@ Result<NormalizedImageVariant> normalizeReadImage(std::span<const uint8_t> raw_b
     out.media_type = meta->media_type;
     out.width = decoded_w;
     out.height = decoded_h;
-    out.has_alpha = false;
+    out.has_alpha = sourceImageHasAlpha(raw_bytes, meta->media_type);
     out.bytes.assign(raw_bytes.begin(), raw_bytes.end());
     return out;
   }
 
-  auto [final_w, final_h] = computeTargetDimensions(decoded_w, decoded_h, policy);
-  const std::vector<uint8_t> resized = downsampleRgba8(decoded_rgba.data(), decoded_w, decoded_h, final_w, final_h);
-  bool has_alpha = false;
-  for (size_t i = 3; i < resized.size(); i += 4) {
-    if (resized[i] < 255) { has_alpha = true; break; }
+  // 原版 initialDimensions：先按总像素预算等比缩小，再按长边上限独立向下取整
+  auto [final_w, final_h] = requestImageDimensionsOriginal(decoded_w, decoded_h,
+                                                           kReadMaxOutputPixels, 0, 0);
+  const int budget_long = std::max(final_w, final_h);
+  if (budget_long > kReadMaxOutputDimension) {
+    const double scale = static_cast<double>(kReadMaxOutputDimension) / budget_long;
+    final_w = std::max(1, static_cast<int>(std::floor(final_w * scale)));
+    final_h = std::max(1, static_cast<int>(std::floor(final_h * scale)));
   }
+  std::vector<uint8_t> resized;
+  const uint8_t* pixels = decoded.data();
+  if (final_w != decoded_w || final_h != decoded_h) {
+    resized = downsampleRgba8(pixels, decoded_w, decoded_h, final_w, final_h);
+    pixels = resized.data();
+  }
+  const bool has_alpha = sourceImageHasAlpha(raw_bytes, meta->media_type);
 
-  static constexpr int kInitialJpegQualities[] = {85, 75, 60};
-  static constexpr int kIterJpegQualities[] = {80, 65};
   std::vector<uint8_t> encoded;
   std::string out_mime;
-  if (has_alpha) {
-    out_mime = "image/png";
-    if (stbi_write_png_to_func(&appendStbiBytes, &encoded, final_w, final_h, 4,
-                               resized.data(), final_w * 4) == 0 || encoded.empty()) {
-      return Error::make(ErrorDomain::Internal, "IMAGE_ENCODE_FAILED", "PNG normalization encode failed");
-    }
-    if (static_cast<int64_t>(encoded.size()) > kReadMaxOutputBytes) {
-      std::vector<uint8_t> jpeg_bytes;
-      if (encodeRgbaAsJpeg(resized, final_w, final_h, /*composite_white=*/true,
-                           kReadMaxOutputBytes, jpeg_bytes, kInitialJpegQualities) && !jpeg_bytes.empty()) {
-        encoded = std::move(jpeg_bytes);
-        out_mime = "image/jpeg";
-        has_alpha = false;
-      }
-    }
-  } else {
-    out_mime = "image/jpeg";
-    if (!encodeRgbaAsJpeg(resized, final_w, final_h, /*composite_white=*/false,
-                          kReadMaxOutputBytes, encoded, kInitialJpegQualities)) {
-      return Error::make(ErrorDomain::Internal, "IMAGE_ENCODE_FAILED", "JPEG normalization encode failed");
-    }
-  }
-
-  constexpr int kMaxByteConvergenceRounds = 10;
-  for (int round = 0;
-       round < kMaxByteConvergenceRounds &&
-       static_cast<int64_t>(encoded.size()) > kReadMaxOutputBytes && (final_w > 1 || final_h > 1);
-       ++round) {
-    const double shrink = std::clamp(
-        std::sqrt(static_cast<double>(kReadMaxOutputBytes) * 0.88 / static_cast<double>(encoded.size())),
-        0.35, 0.88);
-    int next_w = std::max(1, static_cast<int>(std::floor(final_w * shrink)));
-    int next_h = std::max(1, static_cast<int>(std::floor(final_h * shrink)));
-    if (next_w == final_w && final_w > 1) --next_w;
-    if (next_h == final_h && final_h > 1) --next_h;
-    final_w = next_w;
-    final_h = next_h;
-    const std::vector<uint8_t> shrunk = downsampleRgba8(decoded_rgba.data(), decoded_w, decoded_h, final_w, final_h);
-    std::vector<uint8_t> shrunk_jpeg;
-    if (!encodeRgbaAsJpeg(shrunk, final_w, final_h, /*composite_white=*/true,
-                          kReadMaxOutputBytes, shrunk_jpeg, kIterJpegQualities) || shrunk_jpeg.empty()) {
-      return Error::make(ErrorDomain::Internal, "IMAGE_ENCODE_FAILED", "JPEG normalization encode failed");
-    }
-    encoded = std::move(shrunk_jpeg);
-    out_mime = "image/jpeg";
-    has_alpha = false;
-  }
-  if (static_cast<int64_t>(encoded.size()) > kReadMaxOutputBytes) {
-    return Error::make(ErrorDomain::Format, "IMAGE_TOO_LARGE", "Normalized image still exceeds the 4 MiB byte budget");
+  if (!encodeNormalizedRgba(pixels, final_w, final_h, kReadMaxOutputBytes, has_alpha, encoded, out_mime)) {
+    return Error::make(ErrorDomain::Internal, "IMAGE_ENCODE_FAILED",
+                       has_alpha ? "WebP normalization encode failed" : "JPEG normalization encode failed");
   }
 
   NormalizedImageVariant result;
@@ -949,7 +976,6 @@ Result<NormalizedImageVariant> normalizeReadImage(std::span<const uint8_t> raw_b
     result.original_height = decoded_h;
   }
   result.bytes = std::move(encoded);
-  (void)normalized_id;
   return result;
 }
 

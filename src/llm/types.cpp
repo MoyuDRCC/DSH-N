@@ -504,7 +504,8 @@ Message messageFromJson(const nlohmann::json& j) {
       ContentBlock b;
       if (t == "text") {
         b.type = ContentBlock::Type::Text;
-        if (item.contains("text") && item["text"].is_string()) b.text = item["text"].get<std::string>();
+        b.text_valid = item.contains("text") && item["text"].is_string();
+        if (b.text_valid) b.text = item["text"].get<std::string>();
         m.content.push_back(std::move(b));
       } else if (t == "tool-result" || t == "tool_result") {
         // 兼容 V2/V3 历史格式（role: "user", content: [{ type: "tool-result", toolCallId, content, isError }]）
@@ -580,12 +581,18 @@ Message messageFromJson(const nlohmann::json& j) {
           if (att.contains("height") && att["height"].is_number_integer()) {
             b.image_height = att["height"].get<int>();
           }
-          if (att.contains("originalDimensions") && att["originalDimensions"].is_object()) {
+          if (att.contains("originalDimensions")) {
             const auto& original = att["originalDimensions"];
-            if (original.contains("width") && original["width"].is_number_integer() &&
-                original.contains("height") && original["height"].is_number_integer()) {
+            if (original.is_object() &&
+                original.contains("width") && original["width"].is_number_integer() &&
+                original.contains("height") && original["height"].is_number_integer() &&
+                original["width"].get<int>() > 0 && original["height"].get<int>() > 0) {
               b.image_original_width = original["width"].get<int>();
               b.image_original_height = original["height"].get<int>();
+            } else {
+              // 存在但畸形或非正数：用负值保留“不可渲染”事实，让图片卡回退通用文本
+              b.image_original_width = -1;
+              b.image_original_height = -1;
             }
           }
         }

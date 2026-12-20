@@ -74,6 +74,7 @@ struct ContentBlock {
   int image_width = 0;            // Intrinsic image width in pixels
   int image_height = 0;           // Intrinsic image height in pixels
   bool image_offloaded = false;   // Marked offloaded by image/offload projection
+  bool text_valid = true;         // Text 块在线上是否具有字符串正文（用于严格卡片校验）
   int image_original_width = 0;   // 规范化前原图宽（仅图片被缩小后记录）
   int image_original_height = 0;  // 规范化前原图高（仅图片被缩小后记录）
 };

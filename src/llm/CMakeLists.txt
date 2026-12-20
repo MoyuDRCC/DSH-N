@@ -6,6 +6,7 @@ add_library(dsh_llm STATIC
   gemini_protocol.cpp
   provider_route_utils.cpp
   provider_registry.cpp
+  deepseek/image_geometry.cpp
   deepseek/image_normalizer.cpp
   deepseek/ds_files_service.cpp
   deepseek/ds_models_catalog.cpp
@@ -25,6 +26,7 @@ target_link_libraries(dsh_llm
     dsh::json
   PRIVATE
     dsh::stb
+    dsh::webp
     dsh_compile_flags
 )
 

@@ -100,7 +100,7 @@ dsh_add_test(
 dsh_add_test(
   TARGET dsh_tool_system_tests
   SOURCES agent/tool_system_tests.cpp
-  LIBS dsh::ui_model dsh::plugin dsh::proto dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base dsh::stb
+  LIBS dsh::ui_model dsh::plugin dsh::proto dsh::exec dsh::agent dsh::llm dsh::compat dsh::net dsh::base dsh::stb dsh::webp
   LABELS agent tools
 )
 

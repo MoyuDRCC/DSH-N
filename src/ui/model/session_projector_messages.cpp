@@ -812,30 +812,41 @@ void SessionViewProjector::handleToolResultEvent(const compat::SessionEvent& ev)
 
   std::string joined_out;
   std::string img_hash;
-  ToolImageRef image_ref;
+  std::vector<ToolImageRef> image_refs;
+  bool image_all_rendered = true;
+  bool image_has_envelope = false;
   std::string image_extra;
   auto is_image_envelope = [](std::string_view text) {
     return text.starts_with("<path>") && text.find("</path>\n<type>image</type>\n<content>\n") != std::string_view::npos &&
            text.ends_with("\n</content>");
   };
   for (const auto& blk : tool_msg.content) {
-    if (blk.type == llm::ContentBlock::Type::Text && !blk.text.empty()) {
-      if (!joined_out.empty()) joined_out.push_back('\n');
-      joined_out.append(blk.text);
-      if (!is_image_envelope(blk.text)) {
-        if (!image_extra.empty()) image_extra.push_back('\n');
-        image_extra.append(blk.text);
+    if (blk.type == llm::ContentBlock::Type::Text) {
+      if (!blk.text_valid) image_all_rendered = false;
+      if (!blk.text.empty()) {
+        if (!joined_out.empty()) joined_out.push_back('\n');
+        joined_out.append(blk.text);
+        if (is_image_envelope(blk.text)) image_has_envelope = true;
+        else {
+          if (!image_extra.empty()) image_extra.push_back('\n');
+          image_extra.append(blk.text);
+        }
       }
-    } else if (blk.type == llm::ContentBlock::Type::Image && !blk.image_hash.empty()) {
-      img_hash = blk.image_hash;
-      if (image_ref.attachment_id.empty()) {
-        image_ref.attachment_id = compat::canonicalAttachmentId(blk.image_hash);
-        image_ref.bytes = blk.file_bytes;
-        image_ref.width = blk.image_width;
-        image_ref.height = blk.image_height;
-        image_ref.original_width = blk.image_original_width;
-        image_ref.original_height = blk.image_original_height;
+    } else if (blk.type == llm::ContentBlock::Type::Image) {
+      ToolImageRef ref;
+      if (!blk.image_hash.empty()) {
+        img_hash = blk.image_hash;
+        ref.attachment_id = compat::canonicalAttachmentId(blk.image_hash);
       }
+      ref.media_type = blk.image_media_type;
+      ref.bytes = blk.file_bytes;
+      ref.width = blk.image_width;
+      ref.height = blk.image_height;
+      ref.original_width = blk.image_original_width;
+      ref.original_height = blk.image_original_height;
+      image_refs.push_back(std::move(ref));
+    } else {
+      image_all_rendered = false;
     }
   }
 
@@ -851,15 +862,17 @@ void SessionViewProjector::handleToolResultEvent(const compat::SessionEvent& ev)
         target.duration_ms = 0;
       }
       if (!img_hash.empty()) target.image_attachment_id = img_hash;
-      if (!image_ref.attachment_id.empty()) {
-        if (meta_ptr && meta_ptr->contains("path") && (*meta_ptr)["path"].is_string()) {
-          image_ref.path = (*meta_ptr)["path"].get<std::string>();
+      if (!image_refs.empty()) {
+        const std::string meta_path = (meta_ptr && meta_ptr->contains("path") && (*meta_ptr)["path"].is_string())
+                                          ? (*meta_ptr)["path"].get<std::string>()
+                                          : std::string{};
+        const std::wstring extra_w = image_extra.empty() ? std::wstring{} : utf::utf8ToWide(image_extra);
+        for (auto& ref : image_refs) {
+          ref.path = meta_path;
+          ref.extra_text = extra_w;
         }
-        if (image_ref.path.empty() && !target.tool_file_path.empty()) {
-          image_ref.path = utf::wideToUtf8(target.tool_file_path);
-        }
-        if (!image_extra.empty()) image_ref.extra_text = utf::utf8ToWide(image_extra);
-        target.tool_image = std::move(image_ref);
+        target.tool_images = image_refs;
+        target.image_card_valid = image_all_rendered && image_has_envelope && !meta_path.empty();
       }
       ToolCardProjector::attachToolResult(joined_out, tool_msg.is_error || ev.data.contains("error"),
                                           meta_ptr, opts_.workspace_utf8, target);

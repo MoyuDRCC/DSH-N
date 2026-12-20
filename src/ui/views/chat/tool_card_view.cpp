@@ -1,6 +1,7 @@
 #include "ui/views/chat/browser_action_row.h"
 #include "ui/views/chat/chat_views.h"
 #include "ui/views/chat/cua_action_row.h"
+#include "ui/views/chat/image_gallery.h"
 #include "ui/views/chat/ptc_subcall_view.h"
 
 #include "base/utf.h"
@@ -186,67 +187,18 @@ bool renderExpandedToolBody(const std::shared_ptr<AppController>& ctrl,
       return;
     }
 
-    // 图片读取卡：严格使用结果图片块的持久附件与事实，仅在非错误且引用完整时渲染
-    if (item.tool_variant == ToolVariant::Image && !item.is_error) {
-      ToolImageRef ref = item.tool_image;
-      if (ref.attachment_id.empty()) ref.attachment_id = item.image_attachment_id;
-      if (ref.path.empty() && !item.tool_file_path.empty()) ref.path = utf::wideToUtf8(item.tool_file_path);
-      if (item.hasToolMeta() && (!ref.hasDimensions() || ref.bytes <= 0)) {
-        const nlohmann::json mj = item.parseToolMeta();
-        if (ref.bytes <= 0 && mj.contains("bytes") && mj["bytes"].is_number_integer()) ref.bytes = mj["bytes"].get<int64_t>();
-        if (!ref.hasDimensions()) {
-          ref.width = (mj.contains("width") && mj["width"].is_number_integer()) ? mj["width"].get<int>() : 0;
-          ref.height = (mj.contains("height") && mj["height"].is_number_integer()) ? mj["height"].get<int>() : 0;
-        }
-        if (ref.original_width <= 0 && mj.contains("originalWidth") && mj["originalWidth"].is_number_integer())
-          ref.original_width = mj["originalWidth"].get<int>();
-        if (ref.original_height <= 0 && mj.contains("originalHeight") && mj["originalHeight"].is_number_integer())
-          ref.original_height = mj["originalHeight"].get<int>();
+    // 图片读取卡：严格使用结果图片块的持久附件与事实，支持多图画廊且不回退工作区原文件
+    if (item.hasImageCard()) {
+      std::vector<std::wstring> urls;
+      for (const auto& ref : item.tool_images) {
+        const std::wstring img_path = ctrl->resolveAttachmentImagePath(ref.attachment_id);
+        if (img_path.empty()) break;
+        urls.push_back(img_path);
       }
-      if (ref.isValid()) {
-        std::wstring img_path = ctrl->resolveAttachmentImagePath(ref.attachment_id);
-        if (img_path.empty() && !ctrl->isActiveWorkspaceRemote()) {
-          std::filesystem::path wp(ctrl->activeWorkspacePath());
-          std::filesystem::path cand = wp / std::filesystem::path(utf::utf8ToWide(ref.path));
-          std::error_code ec;
-          if (std::filesystem::exists(cand, ec)) img_path = cand.wstring();
-        }
-        if (!img_path.empty()) {
-          std::vector<std::wstring> urls = {img_path};
-          if (img_preview_urls.peek() != urls) img_preview_urls.mutate() = urls;
-          el::ui::Column(el::Mod().fillMaxWidth().gapSize(4.f), [&]() {
-            el::ui::ImageProps ip;
-            ip.src = img_path;
-            ip.fit = el::ui::ImageFit::Contain;
-            ip.previewList = &img_preview_urls.peek();
-            ip.initialIndex = 0;
-            ip.hideOnClickModal = true;
-            el::ui::Image(ip, el::Mod().maxSize(480.f, 280.f).radius(12.f).border(pal.border_l1, 1.f)
-                                  .cursorShape(el::CursorShape::Hand));
-            el::FontSpec mf = el::Tok::font(el::Tk::kFontMono);
-            mf.size = 11.f;
-            el::ui::TextProps path_props{utf::utf8ToWide(ref.path), el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
-            path_props.fontSpec = &mf;
-            path_props.wrap = true;
-            el::ui::Text(path_props);
-            std::wstring size_line = std::to_wstring(ref.width) + L"x" + std::to_wstring(ref.height) + L"px，" +
-                                      std::to_wstring(ref.bytes) + L" 字节";
-            if (ref.original_width > 0 && ref.original_height > 0) {
-              size_line = std::to_wstring(ref.width) + L"x" + std::to_wstring(ref.height) + L"px（由 " +
-                          std::to_wstring(ref.original_width) + L"x" + std::to_wstring(ref.original_height) +
-                          L"px 缩小），" + std::to_wstring(ref.bytes) + L" 字节";
-            }
-            el::ui::TextProps size_props{size_line, el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
-            size_props.fontSpec = &mf;
-            el::ui::Text(size_props);
-            if (!ref.extra_text.empty()) {
-              el::ui::TextProps extra_props{ref.extra_text, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-              extra_props.wrap = true;
-              el::ui::Text(extra_props);
-            }
-          });
-          return;
-        }
+      if (urls.size() == item.tool_images.size()) {
+        if (img_preview_urls.peek() != urls) img_preview_urls.mutate() = urls;
+        renderReadImageGallery(ctrl, pal, item.tool_images, urls, img_preview_urls.peek());
+        return;
       }
     }
 

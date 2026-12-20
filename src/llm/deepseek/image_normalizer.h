@@ -30,7 +30,8 @@ struct ImageNormalizePolicy {
   int max_width = 0;                          // > 0 时限制最大宽度（px）
   int max_height = 0;                         // > 0 时限制最大高度（px）
   int64_t max_pixels = 0;                     // > 0 时限制总像素数（width * height）
-  int64_t max_bytes = 20LL * 1024 * 1024;     // 编码后硬字节上限
+  int64_t max_bytes = 32LL * 1024 * 1024;     // 编码后硬字节上限
+  int64_t target_bytes = 0;                   // > 0 时为软字节目标（DeepSeek 2 MiB）；0 表示与 max_bytes 相同
 };
 
 // 规范化哈希串为 "sha256:<64hex>" 与裸 "<64hex>"
@@ -47,15 +48,16 @@ Result<NormalizedImageVariant> normalizeRequestImage(
     const ImageNormalizePolicy& policy,
     const std::filesystem::path& dsh_home = {});
 
-// 按 v41 图像预算（单边 <= 4096px、<= 1024 网格 Token 且 <= 20 MiB）校验或下采样重编码，结果缓存至 $DSH_HOME/cache/attachments/request-images
+// 按 v41 图像预算（单边 <= 4096px、<= 1024 网格 Token；2 MiB 软目标、32 MiB 硬上限）校验或下采样重编码；
+// 质量梯度仍超硬上限时继续缩小长边，结果缓存至 $DSH_HOME/cache/attachments/request-images
 Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
     std::string_view attachment_hash,
     std::span<const uint8_t> raw_bytes,
     const std::filesystem::path& dsh_home = {});
 
 // 读取期准入：完整解码校验，对齐原版 50 MiB / 6400 万像素 / 65535 单边限制，
-// 清理元数据并将结果限制在 2048x2048 总像素、8192 长边与 4 MiB 内；干净的
-// 单帧 8-bit sRGB/sRGBA PNG/JPEG/WebP 在限制内逐字节直通。
+// 清理元数据并将结果限制在 2048x2048 总像素、8192 长边与 4 MiB 软目标内（梯度均超限时保留最小候选）；
+// 干净的单帧 8-bit sRGB/sRGBA PNG/JPEG/WebP 在限制内逐字节直通。
 Result<NormalizedImageVariant> normalizeReadImage(
     std::span<const uint8_t> raw_bytes);
 

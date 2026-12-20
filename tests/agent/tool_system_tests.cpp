@@ -21,6 +21,8 @@
 #include "exec/runtime/shell_probe.h"
 #include "exec/world/world_registry.h"
 #include "llm/provider.h"
+#include "llm/deepseek/image_normalizer.h"
+#include <webp/decode.h>
 #include "proto/lsp_client.h"
 #include "net/http_transport.h"
 #include "plugin/builtins/builtin_plugins.h"
@@ -458,13 +460,49 @@ void testMultimodalReadImageAndFourWireProtocols() {
   CHECK(ok.extra_blocks.size() == 1 && ok.extra_blocks[0].type == dsh::llm::ContentBlock::Type::Image);
   CHECK(ok.meta.has_value() && (*ok.meta)["width"] == 16 && (*ok.meta)["height"] == 9 && (*ok.meta)["bytes"] == 83);
 
+  // PTC 结构化结果与原版 ImageReadValue 一致
+  ctx.for_program = true;
+  auto program_ok = reg.find("read_image")->execute({{"file_path", "chart.png"}}, ctx);
+  ctx.for_program = false;
+  CHECK(!program_ok.is_error && program_ok.program_value.has_value());
+  if (program_ok.program_value.has_value()) {
+    const auto& pv = *program_ok.program_value;
+    CHECK(pv.value("path", std::string{}) == ok.meta->value("path", std::string{}));
+    CHECK(pv.contains("image") && pv["image"].is_object());
+    CHECK(pv["image"].value("mediaType", std::string{}) == "image/png");
+    CHECK(pv["image"].value("width", 0) == 16 && pv["image"].value("height", 0) == 9);
+    CHECK(pv["image"].value("bytes", 0) == 83);
+  }
+
   // 显式不支持的扩展名在文件 I/O 前拒绝；无扩展名则按文件签名识别
   auto bad_ext = reg.find("read_image")->execute({{"file_path", "chart.txt"}}, ctx);
-  CHECK(bad_ext.is_error && bad_ext.output.find("UNSUPPORTED_IMAGE_FORMAT") != std::string::npos);
+  CHECK(bad_ext.is_error && bad_ext.output.find("IMAGE_UNSUPPORTED_FORMAT") != std::string::npos);
+  std::filesystem::copy_file(tmp.path / "chart.png", tmp.path / "mismatch.jpg",
+                             std::filesystem::copy_options::overwrite_existing);
+  auto mismatch = reg.find("read_image")->execute({{"file_path", "mismatch.jpg"}}, ctx);
+  CHECK(mismatch.is_error && mismatch.output.find("IMAGE_TYPE_MISMATCH") != std::string::npos);
   std::filesystem::copy_file(tmp.path / "chart.png", tmp.path / "extensionless",
                              std::filesystem::copy_options::overwrite_existing);
   auto no_ext = reg.find("read_image")->execute({{"file_path", "extensionless"}}, ctx);
   CHECK(!no_ext.is_error && no_ext.output.find("16x9") != std::string::npos);
+  // Node path.extname 语义：前导点文件无扩展名，必须按签名识别；无扩展名非图内容报 IMAGE_UNSUPPORTED_FORMAT
+  std::filesystem::copy_file(tmp.path / "chart.png", tmp.path / ".hidden",
+                             std::filesystem::copy_options::overwrite_existing);
+  auto dot_file = reg.find("read_image")->execute({{"file_path", ".hidden"}}, ctx);
+  CHECK(!dot_file.is_error && dot_file.output.find("16x9") != std::string::npos);
+  std::filesystem::copy_file(tmp.path / "chart.png", tmp.path / ".jpg",
+                             std::filesystem::copy_options::overwrite_existing);
+  auto dot_png = reg.find("read_image")->execute({{"file_path", ".jpg"}}, ctx);
+  CHECK(!dot_png.is_error && dot_png.output.find("image/png") != std::string::npos);
+  { std::ofstream nf(tmp.path / "plain_no_ext"); nf << "not an image"; }
+  auto unsupported_no_ext = reg.find("read_image")->execute({{"file_path", "plain_no_ext"}}, ctx);
+  CHECK(unsupported_no_ext.is_error && unsupported_no_ext.output.find("IMAGE_UNSUPPORTED_FORMAT") != std::string::npos);
+  // 格式结束标记后带尾随附件的有效图片仍应被接受
+  std::filesystem::copy_file(tmp.path / "chart.png", tmp.path / "trailing.png",
+                             std::filesystem::copy_options::overwrite_existing);
+  { std::ofstream tail(tmp.path / "trailing.png", std::ios::binary | std::ios::app); tail << "TRAILING"; }
+  auto trailing = reg.find("read_image")->execute({{"file_path", "trailing.png"}}, ctx);
+  CHECK(!trailing.is_error && trailing.output.find("16x9") != std::string::npos);
   // 截断/损坏 PNG 必须在读取期完整解码校验中失败，不再先显示成功再让模型请求报错
   {
     std::ofstream bad(tmp.path / "broken.png", std::ios::binary);
@@ -490,6 +528,97 @@ void testMultimodalReadImageAndFourWireProtocols() {
   auto deep16_bytes = att->getBytes((*deep16.meta)["attachmentId"].get<std::string>());
   CHECK(deep16_bytes.ok() && deep16_bytes.value() != png16);
 
+  // 带元数据的透明 PNG 必须走 WebP 质量梯度编码，保留 alpha 而不是转成白底 JPEG
+  const auto alpha_png = dsh::crypto::fromBase64("iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAACnRFWHRub3RlAGFscGhhXfQiSwAAABxJREFUeJxj+M/AwPCfgaHhPwPDfxBmYkADGAIADy4Gf+Qr2QAAAAAASUVORK5CYII=");
+  {
+    std::ofstream ofs(tmp.path / "alpha.png", std::ios::binary);
+    ofs.write(reinterpret_cast<const char*>(alpha_png->data()), static_cast<std::streamsize>(alpha_png->size()));
+  }
+  auto alpha = reg.find("read_image")->execute({{"file_path", "alpha.png"}}, ctx);
+  CHECK(!alpha.is_error && (*alpha.meta)["mediaType"] == "image/webp");
+  CHECK(alpha.extra_blocks.size() == 1 && alpha.extra_blocks[0].image_media_type == "image/webp");
+  auto alpha_stored = att->getBytes((*alpha.meta)["attachmentId"].get<std::string>());
+  CHECK(alpha_stored.ok() && alpha_stored.value().size() > 12 &&
+        alpha_stored.value()[0] == 'R' && alpha_stored.value()[1] == 'I' &&
+        alpha_stored.value()[8] == 'W' && alpha_stored.value()[9] == 'E' &&
+        alpha_stored.value()[10] == 'B' && alpha_stored.value()[11] == 'P');
+
+  // 大面积透明图缩放后必须保留透明区域与颜色分布（验证流式面积下采样与 WebP 编码）
+  {
+    std::vector<uint8_t> pattern(static_cast<size_t>(3000) * 1600 * 4);
+    for (int y = 0; y < 1600; ++y) {
+      for (int x = 0; x < 3000; ++x) {
+        uint8_t* px = pattern.data() + (static_cast<size_t>(y) * 3000 + x) * 4u;
+        if (x < 1500) { px[0] = 255; px[1] = 0; px[2] = 0; px[3] = 255; }
+        else { px[0] = 0; px[1] = 0; px[2] = 255; px[3] = 128; }
+      }
+    }
+    CHECK(stbi_write_png((tmp.path / "alpha_large.png").string().c_str(), 3000, 1600, 4,
+                         pattern.data(), 3000 * 4) != 0);
+    auto alpha_large = reg.find("read_image")->execute({{"file_path", "alpha_large.png"}}, ctx);
+    CHECK(!alpha_large.is_error && (*alpha_large.meta)["mediaType"] == "image/webp");
+    if (!alpha_large.is_error) {
+      auto stored = att->getBytes((*alpha_large.meta)["attachmentId"].get<std::string>());
+      CHECK(stored.ok());
+      if (stored.ok()) {
+        int ww = 0, wh = 0;
+        uint8_t* decoded = WebPDecodeRGBA(stored.value().data(), stored.value().size(), &ww, &wh);
+        CHECK(decoded != nullptr && ww == (*alpha_large.meta)["width"] && wh == (*alpha_large.meta)["height"]);
+        if (decoded) {
+          const uint8_t* left = decoded + (static_cast<size_t>(wh / 2) * ww + ww / 4) * 4u;
+          const uint8_t* right = decoded + (static_cast<size_t>(wh / 2) * ww + ww * 3 / 4) * 4u;
+          CHECK(left[0] > 200 && left[1] < 50 && left[2] < 50 && left[3] > 240);
+          CHECK(right[2] > 200 && right[0] < 50 && right[1] < 50 && right[3] >= 120 && right[3] <= 136);
+          WebPFree(decoded);
+        }
+      }
+    }
+  }
+
+  // 透明请求图需多次质量退让时，复用已导入 WebP 像素后仍应输出可完整解码的图片
+  {
+    const int w = 512, h = 512;
+    uint32_t state = 0x12345678u;
+    std::vector<uint8_t> noise(static_cast<size_t>(w) * h * 4u);
+    for (size_t i = 0; i < noise.size(); i += 4) {
+      state ^= state << 13; state ^= state >> 17; state ^= state << 5;
+      noise[i] = static_cast<uint8_t>(state);
+      noise[i + 1] = static_cast<uint8_t>(state >> 8);
+      noise[i + 2] = static_cast<uint8_t>(state >> 16);
+      noise[i + 3] = static_cast<uint8_t>((i / 4 / w) & 1 ? 255 : 96);
+    }
+    CHECK(stbi_write_png((tmp.path / "webp_ladder.png").string().c_str(), w, h, 4, noise.data(), w * 4) != 0);
+    const auto bytes = [&]() {
+      std::ifstream in(tmp.path / "webp_ladder.png", std::ios::binary);
+      return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }();
+    dsh::llm::ImageNormalizePolicy policy;
+    policy.cache_namespace = "webp_ladder_test";
+    policy.max_width = 1024; policy.max_height = 1024; policy.max_pixels = 1024 * 1024;
+    policy.max_bytes = 200000; policy.target_bytes = 1500;
+    auto variant = dsh::llm::normalizeRequestImage("webp-ladder", bytes, policy, {});
+    CHECK(variant.ok() && variant.value().media_type == "image/webp" &&
+          variant.value().bytes.size() <= 200000);
+    if (variant.ok()) {
+      int ww = 0, wh = 0;
+      uint8_t* decoded = WebPDecodeRGBA(variant.value().bytes.data(), variant.value().bytes.size(), &ww, &wh);
+      CHECK(decoded != nullptr && ww == variant.value().width && wh == variant.value().height);
+      if (decoded) WebPFree(decoded);
+    }
+  }
+
+  // 干净的 8-bit 透明 WebP 必须逐字节直通并保留声明的 alpha 事实
+  {
+    const auto clean_webp = dsh::crypto::fromBase64("UklGRh4AAABXRUJQVlA4TBEAAAAvA4AAEA8Q8x/zH4wyRPQ/AAA=");
+    const std::span<const uint8_t> webp_span(clean_webp->data(), clean_webp->size());
+    auto norm_webp = dsh::llm::normalizeReadImage(webp_span);
+    CHECK(norm_webp.ok());
+    if (norm_webp.ok()) {
+      CHECK(norm_webp.value().media_type == "image/webp" && norm_webp.value().has_alpha);
+      CHECK(norm_webp.value().bytes == *clean_webp);
+    }
+  }
+
   // 大图按 2048x2048 总像素预算缩小，并记录 originalDimensions / 坐标换算提示
   std::vector<uint8_t> large_pixels(static_cast<size_t>(3000) * 1600 * 3, 128);
   CHECK(stbi_write_png((tmp.path / "large.png").string().c_str(), 3000, 1600, 3,
@@ -501,10 +630,38 @@ void testMultimodalReadImageAndFourWireProtocols() {
   CHECK(large.extra_blocks.size() == 1 && large.extra_blocks[0].image_original_width == 3000 &&
         large.extra_blocks[0].image_original_height == 1600);
 
+  // DeepSeek 请求期按原版 v41 Token 求解器投影尺寸，并以 2 MiB 软目标、32 MiB 硬上限编码
+  {
+    std::ifstream large_in(tmp.path / "large.png", std::ios::binary);
+    std::vector<uint8_t> large_bytes((std::istreambuf_iterator<char>(large_in)), std::istreambuf_iterator<char>());
+    auto ds_req = dsh::llm::normalizeDeepSeekRequestImage("", large_bytes, {});
+    CHECK(ds_req.ok());
+    if (ds_req.ok()) {
+      CHECK(ds_req.value().width == 1806 && ds_req.value().height == 963);
+      CHECK(ds_req.value().media_type == "image/jpeg");
+      CHECK(ds_req.value().bytes.size() <= 2u * 1024u * 1024u);
+    }
+    // 请求期质量梯度仍超硬上限时必须继续缩小长边，而不是直接失败
+    {
+      dsh::llm::ImageNormalizePolicy tight;
+      tight.cache_namespace = "tight";
+      tight.max_grid_tokens = 0;
+      tight.max_width = 2048;
+      tight.max_height = 2048;
+      tight.max_bytes = 4096;
+      tight.target_bytes = 4096;
+      auto tight_out = dsh::llm::normalizeRequestImage("", large_bytes, tight, {});
+      CHECK(tight_out.ok());
+      if (tight_out.ok()) {
+        CHECK(tight_out.value().bytes.size() <= 4096);
+        CHECK(tight_out.value().width < 1806 && tight_out.value().height < 963);
+      }
+    }
+  }
+
   // EXIF Orientation=6 的 JPEG 必须应用方向（2x3 存储旋转为 3x2 感知）
-  const std::vector<uint8_t> orient6_jpeg = {
-      255,216,255,224,0,16,74,70,73,70,0,1,1,0,0,1,0,1,0,0,255,225,0,34,69,120,105,102,0,0,77,77,0,42,0,0,0,8,0,1,1,18,0,3,0,0,0,1,0,6,0,0,0,0,0,0,255,219,0,67,0,3,2,2,3,2,2,3,3,3,3,4,3,3,4,5,8,5,5,4,4,5,10,7,7,6,8,12,10,12,12,11,10,11,11,13,14,18,16,13,14,17,14,11,11,16,22,16,17,19,20,21,21,21,12,15,23,24,22,20,24,18,20,21,20,255,219,0,67,1,3,4,4,5,4,5,9,5,5,9,20,13,11,13,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,255,192,0,17,8,0,3,0,2,3,1,34,0,2,17,1,3,17,1,255,196,0,31,0,0,1,5,1,1,1,1,1,1,0,0,0,0,0,0,0,0,1,2,3,4,5,6,7,8,9,10,11,255,196,0,181,16,0,2,1,3,3,2,4,3,5,5,4,4,0,0,1,125,1,2,3,0,4,17,5,18,33,49,65,6,19,81,97,7,34,113,20,50,129,145,161,8,35,66,177,193,21,82,209,240,36,51,98,114,130,9,10,22,23,24,25,26,37,38,39,40,41,42,52,53,54,55,56,57,58,67,68,69,70,71,72,73,74,83,84,85,86,87,88,89,90,99,100,101,102,103,104,105,106,115,116,117,118,119,120,121,122,131,132,133,134,135,136,137,138,146,147,148,149,150,151,152,153,154,162,163,164,165,166,167,168,169,170,178,179,180,181,182,183,184,185,186,194,195,196,197,198,199,200,201,202,210,211,212,213,214,215,216,217,218,225,226,227,228,229,230,231,232,233,234,241,242,243,244,245,246,247,248,249,250,255,196,0,31,1,0,3,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,1,2,3,4,5,6,7,8,9,10,11,255,196,0,181,17,0,2,1,2,4,4,3,4,7,5,4,4,0,1,2,119,0,1,2,3,17,4,5,33,49,6,18,65,81,7,97,113,19,34,50,129,8,20,66,145,161,177,193,9,35,51,82,240,21,98,114,209,10,22,36,52,225,37,241,23,24,25,26,38,39,40,41,42,53,54,55,56,57,58,67,68,69,70,71,72,73,74,83,84,85,86,87,88,89,90,99,100,101,102,103,104,105,106,115,116,117,118,119,120,121,122,130,131,132,133,134,135,136,137,138,146,147,148,149,150,151,152,153,154,162,163,164,165,166,167,168,169,170,178,179,180,181,182,183,184,185,186,194,195,196,197,198,199,200,201,202,210,211,212,213,214,215,216,217,218,226,227,228,229,230,231,232,233,234,242,243,244,245,246,247,248,249,250,255,218,0,12,3,1,0,2,17,3,17,0,63,0,249,210,138,40,175,195,15,245,76,255,217,
-  };
+  const auto orient6_bytes = dsh::crypto::fromBase64("/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAADAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD50ooor8MP9Uz/2Q==");
+  const std::vector<uint8_t> orient6_jpeg(orient6_bytes->begin(), orient6_bytes->end());
   {
     std::ofstream ofs(tmp.path / "rotate.jpg", std::ios::binary);
     ofs.write(reinterpret_cast<const char*>(orient6_jpeg.data()), static_cast<std::streamsize>(orient6_jpeg.size()));
@@ -1198,9 +1355,11 @@ void testScheduleGoalDriverAndAsyncAgentTeam() {
   // 验证 minimal / creator / standard 三档 Preset 真实裁剪效果，以及启用 web-search 插件后 web_fetch 仍严格拦截内网 SSRF
   dsh::agent::ToolActivationContext min_act{"minimal", 0, false, false};
   auto min_schemas = tools->schemasFor(min_act);
-  CHECK(min_schemas.size() == 1 && (min_schemas[0].name == "pwsh" || min_schemas[0].name == "bash"));
+  CHECK(min_schemas.size() == 2 &&
+        ((min_schemas[0].name == "pwsh" || min_schemas[0].name == "bash") || min_schemas[0].name == "read_image") &&
+        ((min_schemas[1].name == "pwsh" || min_schemas[1].name == "bash") || min_schemas[1].name == "read_image"));
   dsh::agent::ToolActivationContext min_vis_act{"minimal", 0, false, true};
-  CHECK(tools->schemasFor(min_vis_act).size() == 2);  // pwsh/bash + read_image
+  CHECK(tools->schemasFor(min_vis_act).size() == 2);  // pwsh/bash + read_image（read_image 不再按视觉能力隐藏，由调用期门禁报错）
   CHECK(tools->find("apply_patch")->schema().input_schema["properties"].contains("input"));
   CHECK(tools->find("web_search")->schema().input_schema["properties"].contains("queries"));
   CHECK(tools->find("subagent")->schema().name == "subagent");

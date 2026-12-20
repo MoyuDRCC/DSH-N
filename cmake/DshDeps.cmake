@@ -13,6 +13,28 @@ function(dsh_setup_third_party)
     target_include_directories(dsh_stb SYSTEM INTERFACE "${CMAKE_SOURCE_DIR}/third_party/stb")
   endif()
 
+  # 内置 libwebp 编解码通用 C 路径，用于跨平台 WebP 读取校验与透明图规范化编码
+  if (NOT TARGET dsh::webp)
+    file(GLOB WEBP_ENCODER_SOURCES CONFIGURE_DEPENDS
+      "${CMAKE_SOURCE_DIR}/third_party/webp/src/enc/*.c"
+      "${CMAKE_SOURCE_DIR}/third_party/webp/src/dec/*.c"
+      "${CMAKE_SOURCE_DIR}/third_party/webp/src/dsp/*.c"
+      "${CMAKE_SOURCE_DIR}/third_party/webp/src/utils/*.c"
+      "${CMAKE_SOURCE_DIR}/third_party/webp/sharpyuv/*.c"
+    )
+    set(WEBP_UNSUPPORTED_SIMD "avx2|msa|mips32|mips_dsp_r2")
+    if (NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64|armv8.*)$")
+      string(APPEND WEBP_UNSUPPORTED_SIMD "|neon")
+    endif()
+    list(FILTER WEBP_ENCODER_SOURCES EXCLUDE REGEX "_(${WEBP_UNSUPPORTED_SIMD})\\.c$")
+    add_library(dsh_webp STATIC ${WEBP_ENCODER_SOURCES})
+    add_library(dsh::webp ALIAS dsh_webp)
+    target_include_directories(dsh_webp SYSTEM PUBLIC
+      "${CMAKE_SOURCE_DIR}/third_party/webp"
+      "${CMAKE_SOURCE_DIR}/third_party/webp/src"
+    )
+  endif()
+
   if (NOT TARGET dsh::zstd)
     add_subdirectory("${CMAKE_SOURCE_DIR}/third_party/zstd" "${CMAKE_BINARY_DIR}/_deps/zstd" EXCLUDE_FROM_ALL)
   endif()

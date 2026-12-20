@@ -187,6 +187,7 @@ enum class ToolVariant : uint8_t {
 // 图片工具结果块里的持久附件引用（对齐原版 imageCardModel 的图片事实来源）
 struct ToolImageRef {
   std::string attachment_id;
+  std::string media_type;
   std::string path;                 // 持久化后的完整路径；嵌套历史缺失时回退调用参数
   std::wstring extra_text;          // 图片信封外的追加文本
   int64_t bytes = 0;
@@ -197,7 +198,10 @@ struct ToolImageRef {
 
   bool hasDimensions() const noexcept { return width > 0 && height > 0; }
   bool isValid() const noexcept {
-    return !attachment_id.empty() && bytes > 0 && hasDimensions() && !path.empty();
+    const bool media_ok = media_type == "image/png" || media_type == "image/jpeg" ||
+                          media_type == "image/webp" || media_type == "image/gif";
+    return !attachment_id.empty() && media_ok && bytes > 0 && hasDimensions() && !path.empty() &&
+           ((original_width == 0 && original_height == 0) || (original_width > 0 && original_height > 0));
   }
 };
 
@@ -215,7 +219,8 @@ struct ToolSubCallView {
   bool interrupted = false;
   std::string tool_meta_json;
   std::string image_attachment_id;
-  ToolImageRef tool_image;
+  std::vector<ToolImageRef> tool_images;
+  bool image_card_valid = false;
   std::string card_type;
   std::wstring summary_suffix;              // 文件改写大小后缀（对齐原版 summarySuffix）
   std::vector<ToolPatchFileLink> patch_files;  // apply_patch 子调用目标文件
@@ -360,7 +365,8 @@ struct ChatDisplayItem {
   std::string call_id;
   std::string subagent_session_id;
   std::string image_attachment_id;
-  ToolImageRef tool_image;
+  std::vector<ToolImageRef> tool_images;
+  bool image_card_valid = false;
   std::wstring tool_name;
   std::wstring tool_summary;
   std::wstring tool_summary_suffix;   // 不截断后缀（如 "+3 / ✓2"、"4KB"）
@@ -394,7 +400,15 @@ struct ChatDisplayItem {
 
   bool isPlanReviewCard() const noexcept { return kind == Kind::ToolCall && tool_has_plan_review; }
   bool isPtcCard() const noexcept { return tool_variant == ToolVariant::Code || tool_card_type == "ptc"; }
-  bool hasImageCard() const noexcept { return tool_variant == ToolVariant::Image && !is_error && tool_image.isValid(); }
+  bool hasImageCard() const noexcept {
+    if (tool_variant != ToolVariant::Image || is_error || tool_name != L"read_image" ||
+        tool_file_path.find_first_not_of(L" \t\r\n") == std::wstring::npos ||
+        !image_card_valid || tool_images.empty()) return false;
+    for (const auto& image : tool_images) {
+      if (!image.isValid()) return false;
+    }
+    return true;
+  }
   bool hasToolMeta() const noexcept { return !tool_meta_json.empty(); }
   nlohmann::json parseToolMeta() const { return parseCompactJsonObject(tool_meta_json); }
   void setToolMeta(const nlohmann::json& meta) {

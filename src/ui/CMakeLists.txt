@@ -201,6 +201,7 @@ add_library(dsh_ui STATIC
   views/chat/hero_controls_view.cpp
   views/chat/hero_headline_view.cpp
   views/chat/hero_whale_view.cpp
+  views/chat/image_gallery.cpp
   views/chat/plugin_recommendation_card.cpp
   views/chat/ptc_subcall_view.cpp
   views/chat/tool_card_blocks.cpp

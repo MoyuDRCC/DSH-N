@@ -360,23 +360,32 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
   std::string out_full;
   std::string res_preview;
   std::string image_extra;
+  bool image_all_rendered = true;
+  bool image_has_envelope = false;
   auto is_image_envelope = [](std::string_view text) {
     return text.starts_with("<path>") && text.find("</path>\n<type>image</type>\n<content>\n") != std::string_view::npos &&
            text.ends_with("\n</content>");
   };
   if (ev.data.contains("content") && ev.data["content"].is_array()) {
     for (const auto& blk : ev.data["content"]) {
-      if (!blk.is_object()) continue;
-      if (blk.contains("text") && blk["text"].is_string()) {
+      if (!blk.is_object() || !blk.contains("type") || !blk["type"].is_string()) {
+        image_all_rendered = false;
+        continue;
+      }
+      const std::string block_type = blk["type"].get<std::string>();
+      if (block_type == "text" && blk.contains("text") && blk["text"].is_string()) {
         const std::string text = blk["text"].get<std::string>();
         if (out_full.empty()) {
           out_full = text;
           res_preview = collapsePreviewUtf8(out_full, 48);
         }
-        if (!is_image_envelope(text)) {
+        if (is_image_envelope(text)) image_has_envelope = true;
+        else {
           if (!image_extra.empty()) image_extra.push_back('\n');
           image_extra.append(text);
         }
+      } else if (block_type != "image") {
+        image_all_rendered = false;
       }
     }
   }
@@ -391,7 +400,8 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
   }
   std::string card_type;
   std::string img_att_id;
-  ToolImageRef image_ref;
+  std::string image_meta_path;
+  std::vector<ToolImageRef> image_refs;
   if (meta_opt.has_value()) {
     if (auto it = meta_opt->find("cardType"); it != meta_opt->end() && it->is_string()) {
       card_type = it->get<std::string>();
@@ -400,7 +410,7 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
       img_att_id = it->get<std::string>();
     }
     if (auto it = meta_opt->find("path"); it != meta_opt->end() && it->is_string()) {
-      image_ref.path = it->get<std::string>();
+      image_meta_path = it->get<std::string>();
     }
   }
   if (ev.data.contains("content") && ev.data["content"].is_array()) {
@@ -409,44 +419,44 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
           blk["type"].get<std::string>() != "image") {
         continue;
       }
-      // 优先读取规范 attachment.attachmentId / attachment.sha256，兼容顶层 attachmentId（绝不误将 inline base64 当附件 ID）
-      const nlohmann::json* att = nullptr;
-      if (blk.contains("attachment") && blk["attachment"].is_object()) att = &blk["attachment"];
+      // 原版要求每个 image 块带完整 attachment 对象；缺少附件或原尺寸对畸形时整卡回退
+      const nlohmann::json* att = (blk.contains("attachment") && blk["attachment"].is_object())
+                                      ? &blk["attachment"]
+                                      : nullptr;
       std::string id;
       if (att) {
         if (att->contains("attachmentId") && (*att)["attachmentId"].is_string()) id = (*att)["attachmentId"].get<std::string>();
         else if (att->contains("sha256") && (*att)["sha256"].is_string()) id = (*att)["sha256"].get<std::string>();
       }
-      if (id.empty() && blk.contains("attachmentId") && blk["attachmentId"].is_string()) {
-        id = blk["attachmentId"].get<std::string>();
-      }
-      if (!id.empty()) {
+      ToolImageRef ref;
+      ref.path = image_meta_path;
+      if (att && !id.empty()) {
         if (img_att_id.empty()) img_att_id = id;
-        if (image_ref.attachment_id.empty()) {
-          image_ref.attachment_id = compat::canonicalAttachmentId(id);
-          if (att) {
-            if (att->contains("bytes") && (*att)["bytes"].is_number_integer()) image_ref.bytes = (*att)["bytes"].get<int64_t>();
-            if (att->contains("width") && (*att)["width"].is_number_integer()) image_ref.width = (*att)["width"].get<int>();
-            if (att->contains("height") && (*att)["height"].is_number_integer()) image_ref.height = (*att)["height"].get<int>();
-            if (att->contains("originalDimensions") && (*att)["originalDimensions"].is_object()) {
-              const auto& original = (*att)["originalDimensions"];
-              if (original.contains("width") && original["width"].is_number_integer() &&
-                  original.contains("height") && original["height"].is_number_integer()) {
-                image_ref.original_width = original["width"].get<int>();
-                image_ref.original_height = original["height"].get<int>();
-              }
-            }
+        ref.attachment_id = compat::canonicalAttachmentId(id);
+        if (att->contains("mediaType") && (*att)["mediaType"].is_string()) ref.media_type = (*att)["mediaType"].get<std::string>();
+        if (att->contains("bytes") && (*att)["bytes"].is_number_integer()) ref.bytes = (*att)["bytes"].get<int64_t>();
+        if (att->contains("width") && (*att)["width"].is_number_integer()) ref.width = (*att)["width"].get<int>();
+        if (att->contains("height") && (*att)["height"].is_number_integer()) ref.height = (*att)["height"].get<int>();
+        if (att->contains("originalDimensions")) {
+          const auto& original = (*att)["originalDimensions"];
+          if (original.is_object() &&
+              original.contains("width") && original["width"].is_number_integer() &&
+              original.contains("height") && original["height"].is_number_integer() &&
+              original["width"].get<int>() > 0 && original["height"].get<int>() > 0) {
+            ref.original_width = original["width"].get<int>();
+            ref.original_height = original["height"].get<int>();
+          } else {
+            ref.original_width = -1;
+            ref.original_height = -1;
           }
         }
       }
+      ref.extra_text = image_extra.empty() ? std::wstring{} : utf::utf8ToWide(image_extra);
+      image_refs.push_back(std::move(ref));
     }
   }
   if (!img_att_id.empty()) {
     img_att_id = compat::canonicalAttachmentId(img_att_id);
-  }
-  if (!image_ref.attachment_id.empty()) {
-    if (!image_extra.empty()) image_ref.extra_text = utf::utf8ToWide(image_extra);
-    image_ref.path = image_ref.path.empty() ? std::string{} : image_ref.path;
   }
   const std::string tl_sum = meta_opt.has_value() ? formatTimelineMetaSummary(*meta_opt) : std::string{};
 
@@ -463,9 +473,13 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
       }
       if (!card_type.empty()) entry.card_type = card_type;
       if (!img_att_id.empty()) entry.image_attachment_id = img_att_id;
-      if (!image_ref.attachment_id.empty()) {
-        if (image_ref.path.empty()) image_ref.path = entry.file_path;
-        entry.tool_image = image_ref;
+      if (!image_refs.empty()) {
+        if (image_meta_path.empty()) {
+          for (auto& ref : image_refs) ref.path = entry.file_path;
+        }
+        entry.tool_images = image_refs;
+        entry.image_card_valid = image_all_rendered && image_has_envelope &&
+                                (!image_meta_path.empty() || !entry.file_path.empty());
       }
       if (!tl_sum.empty()) entry.summary = tl_sum;
       if (traj && entry.traj_idx != SIZE_MAX) {
@@ -489,9 +503,13 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
     }
     e.card_type = card_type;
     e.image_attachment_id = img_att_id;
-    if (!image_ref.attachment_id.empty()) {
-      if (image_ref.path.empty()) image_ref.path = e.file_path;
-      e.tool_image = image_ref;
+    if (!image_refs.empty()) {
+      if (image_meta_path.empty()) {
+        for (auto& ref : image_refs) ref.path = e.file_path;
+      }
+      e.tool_images = image_refs;
+      e.image_card_valid = image_all_rendered && image_has_envelope &&
+                           (!image_meta_path.empty() || !e.file_path.empty());
     }
     std::string raw_args;
     try {
@@ -617,7 +635,8 @@ void PtcSubCallAggregator::attachToRunCodeItem(const std::string& call_id,
           sc.interrupted,
           sc.tool_meta_json,
           sc.image_attachment_id,
-          sc.tool_image,
+          sc.tool_images,
+          sc.image_card_valid,
           sc.card_type,
           sc.summary_suffix,
           sc.patch_files,

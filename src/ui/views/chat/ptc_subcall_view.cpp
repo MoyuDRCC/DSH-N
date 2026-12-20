@@ -8,6 +8,7 @@
 #include "ui/views/chat/browser_action_row.h"
 #include "ui/views/chat/chat_views.h"
 #include "ui/views/chat/cua_action_row.h"
+#include "ui/views/chat/image_gallery.h"
 #include "ui/views/chat/tool_card_blocks.h"
 #include "ui/widgets/view_common.h"
 
@@ -276,8 +277,14 @@ void renderPtcSubCallsList(const std::shared_ptr<AppController>& ctrl,
           can_link_single || (patch_is_links) || !plain_text.empty();
 
       // 原版可展开条件：file mutation/search/web/read 子调用只有 OUT 文本，read_image 提供图片卡，bash 提供终端卡
-      const bool has_image_card =
-          sc.variant == ToolVariant::Image && !sc.is_error && sc.tool_image.isValid();
+      bool all_images_valid = !sc.tool_images.empty();
+      for (const auto& image : sc.tool_images) {
+        all_images_valid = all_images_valid && image.isValid() &&
+                           !ctrl->resolveAttachmentImagePath(image.attachment_id).empty();
+      }
+      const bool has_image_card = sc.name == L"read_image" && sc.variant == ToolVariant::Image &&
+                                  !sc.is_error && sc.file_path.find_first_not_of(L" \t\r\n") != std::wstring::npos &&
+                                  sc.image_card_valid && all_images_valid;
       bool expandable = false;
       if (sc.variant == ToolVariant::Bash) {
         expandable = !sc.args_utf8.empty() || !sc.output_utf8.empty();
@@ -428,7 +435,8 @@ void renderPtcSubCallsList(const std::shared_ptr<AppController>& ctrl,
               synth.tool_output_utf8 = sc.output_utf8;
               synth.tool_meta_json = sc.tool_meta_json;
               synth.image_attachment_id = sc.image_attachment_id;
-              synth.tool_image = sc.tool_image;
+              synth.tool_images = sc.tool_images;
+              synth.image_card_valid = sc.image_card_valid;
               synth.tool_card_type = sc.card_type;
               synth.is_error = sc.is_error;
               synth.interrupted = sc_interrupted;
@@ -439,44 +447,15 @@ void renderPtcSubCallsList(const std::shared_ptr<AppController>& ctrl,
               } else if (has_image_card) {
                 el::ui::Key(0x505343494D4700ULL, [&]() {
                   auto img_preview_urls = el::ui::UseState<std::vector<std::wstring>>({});
-                  const std::wstring img_path = ctrl->resolveAttachmentImagePath(sc.tool_image.attachment_id);
-                  if (img_path.empty()) return;
-                  std::vector<std::wstring> urls = {img_path};
+                  std::vector<std::wstring> urls;
+                  for (const auto& ref : sc.tool_images) {
+                    const std::wstring img_path = ctrl->resolveAttachmentImagePath(ref.attachment_id);
+                    if (img_path.empty()) return;
+                    urls.push_back(img_path);
+                  }
+                  if (urls.empty()) return;
                   if (img_preview_urls.peek() != urls) img_preview_urls.mutate() = urls;
-                  el::ui::Column(el::Mod().fillMaxWidth().gapSize(4.f), [&]() {
-                    el::ui::ImageProps ip;
-                    ip.src = img_path;
-                    ip.fit = el::ui::ImageFit::Contain;
-                    ip.previewList = &img_preview_urls.peek();
-                    ip.initialIndex = 0;
-                    ip.hideOnClickModal = true;
-                    el::ui::Image(ip, el::Mod().maxSize(480.f, 280.f).radius(12.f).border(pal.border_l1, 1.f)
-                                          .cursorShape(el::CursorShape::Hand));
-                    el::FontSpec mf = el::Tok::font(el::Tk::kFontMono);
-                    mf.size = 11.f;
-                    el::ui::TextProps path_props{utf::utf8ToWide(sc.tool_image.path), el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
-                    path_props.fontSpec = &mf;
-                    path_props.wrap = true;
-                    el::ui::Text(path_props);
-                    std::wstring size_line = std::to_wstring(sc.tool_image.width) + L"x" +
-                                              std::to_wstring(sc.tool_image.height) + L"px，" +
-                                              std::to_wstring(sc.tool_image.bytes) + L" 字节";
-                    if (sc.tool_image.original_width > 0 && sc.tool_image.original_height > 0) {
-                      size_line = std::to_wstring(sc.tool_image.width) + L"x" +
-                                  std::to_wstring(sc.tool_image.height) + L"px（由 " +
-                                  std::to_wstring(sc.tool_image.original_width) + L"x" +
-                                  std::to_wstring(sc.tool_image.original_height) + L"px 缩小），" +
-                                  std::to_wstring(sc.tool_image.bytes) + L" 字节";
-                    }
-                    el::ui::TextProps size_props{size_line, el::Tk::kFontMono, el::Tk::kColorTextPlaceholder};
-                    size_props.fontSpec = &mf;
-                    el::ui::Text(size_props);
-                    if (!sc.tool_image.extra_text.empty()) {
-                      el::ui::TextProps extra_props{sc.tool_image.extra_text, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-                      extra_props.wrap = true;
-                      el::ui::Text(extra_props);
-                    }
-                  });
+                  renderReadImageGallery(ctrl, pal, sc.tool_images, urls, img_preview_urls.peek());
                 });
               } else if (isOutputOnlyVariant(sc.variant)) {
                 el::ui::Key(0x5053434F555400ULL, [&]() {

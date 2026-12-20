@@ -54,73 +54,6 @@ std::string formatWithLineNumbers(std::string_view raw, int start_line) {
   return out.str();
 }
 
-struct ImageProbeResult {
-  std::string media_type;
-  int width = 0;
-  int height = 0;
-};
-
-// 解析 PNG / JPEG / GIF / WebP 魔数与像素宽高（纯内存无重型解码库依赖）
-std::optional<ImageProbeResult> probeImageHeader(const std::vector<uint8_t>& b) {
-  if (b.size() >= 24 &&
-      b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47 &&
-      b[4] == 0x0D && b[5] == 0x0A && b[6] == 0x1A && b[7] == 0x0A) {
-    const uint32_t w = (uint32_t(b[16]) << 24) | (uint32_t(b[17]) << 16) | (uint32_t(b[18]) << 8) | uint32_t(b[19]);
-    const uint32_t h = (uint32_t(b[20]) << 24) | (uint32_t(b[21]) << 16) | (uint32_t(b[22]) << 8) | uint32_t(b[23]);
-    return ImageProbeResult{"image/png", static_cast<int>(w), static_cast<int>(h)};
-  }
-  if (b.size() >= 10 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' &&
-      (b[4] == '7' || b[4] == '9') && b[5] == 'a') {
-    const int w = int(b[6]) | (int(b[7]) << 8);
-    const int h = int(b[8]) | (int(b[9]) << 8);
-    return ImageProbeResult{"image/gif", w, h};
-  }
-  if (b.size() >= 30 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' &&
-      b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P') {
-    int w = 0, h = 0;
-    if (b[12] == 'V' && b[13] == 'P' && b[14] == '8' && b[15] == ' ' && b.size() >= 30) {
-      w = (int(b[26]) | (int(b[27]) << 8)) & 0x3FFF;
-      h = (int(b[28]) | (int(b[29]) << 8)) & 0x3FFF;
-    } else if (b[12] == 'V' && b[13] == 'P' && b[14] == '8' && b[15] == 'L' && b.size() >= 25) {
-      const uint32_t bits = uint32_t(b[21]) | (uint32_t(b[22]) << 8) | (uint32_t(b[23]) << 16) | (uint32_t(b[24]) << 24);
-      w = static_cast<int>((bits & 0x3FFFu) + 1);
-      h = static_cast<int>(((bits >> 14) & 0x3FFFu) + 1);
-    } else if (b[12] == 'V' && b[13] == 'P' && b[14] == '8' && b[15] == 'X' && b.size() >= 30) {
-      w = (int(b[24]) | (int(b[25]) << 8) | (int(b[26]) << 16)) + 1;
-      h = (int(b[27]) | (int(b[28]) << 8) | (int(b[29]) << 16)) + 1;
-    }
-    return ImageProbeResult{"image/webp", w, h};
-  }
-  if (b.size() >= 4 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) {
-    int w = 0, h = 0;
-    size_t pos = 2;
-    while (pos + 9 < b.size()) {
-      if (b[pos] != 0xFF) {
-        ++pos;
-        continue;
-      }
-      while (pos < b.size() && b[pos] == 0xFF) ++pos;
-      if (pos >= b.size()) break;
-      const uint8_t marker = b[pos++];
-      if (marker == 0xD9 || marker == 0xDA) break;
-      if (pos + 2 > b.size()) break;
-      const size_t seg_len = (size_t(b[pos]) << 8) | size_t(b[pos + 1]);
-      if (seg_len < 2 || pos + seg_len > b.size()) break;
-      if ((marker >= 0xC0 && marker <= 0xC3) || (marker >= 0xC5 && marker <= 0xC7) ||
-          (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF)) {
-        if (seg_len >= 7) {
-          h = (int(b[pos + 3]) << 8) | int(b[pos + 4]);
-          w = (int(b[pos + 5]) << 8) | int(b[pos + 6]);
-          break;
-        }
-      }
-      pos += seg_len;
-    }
-    return ImageProbeResult{"image/jpeg", w, h};
-  }
-  return std::nullopt;
-}
-
 class ReadFileTool final : public agent::ITool {
 public:
   explicit ReadFileTool(std::shared_ptr<agent::IExecutionWorld> w) : world_(std::move(w)) {}
@@ -241,8 +174,29 @@ public:
          {"required", nlohmann::json::array({"file_path"})}},
     };
   }
-  bool isEnabled(const agent::ToolActivationContext& act) const noexcept override {
-    return act.model_supports_images;
+  nlohmann::json outputSchema() const override {
+    nlohmann::json image = {
+        {"type", "object"},
+        {"additionalProperties", false},
+        {"properties", {
+            {"attachmentId", {{"type", "string"}}},
+            {"mediaType", {{"type", "string"}, {"enum", nlohmann::json::array({"image/png", "image/jpeg", "image/webp", "image/gif"})}}},
+            {"bytes", {{"type", "integer"}}},
+            {"width", {{"type", "integer"}}},
+            {"height", {{"type", "integer"}}},
+            {"name", {{"type", "string"}}},
+            {"originalDimensions", {{"type", "object"}, {"additionalProperties", false},
+                                    {"properties", {{"width", {{"type", "integer"}}}, {"height", {{"type", "integer"}}}}},
+                                    {"required", nlohmann::json::array({"width", "height"})}}},
+        }},
+        {"required", nlohmann::json::array({"attachmentId", "mediaType", "bytes", "width", "height"})},
+    };
+    return {
+        {"type", "object"},
+        {"additionalProperties", false},
+        {"properties", {{"path", {{"type", "string"}}}, {"image", image}}},
+        {"required", nlohmann::json::array({"path", "image"})},
+    };
   }
   agent::ToolPresentation presentCall(const nlohmann::json& args, std::string_view ws) const override {
     auto p = agent::ITool::presentCall(args, ws);
@@ -254,11 +208,6 @@ public:
   }
   agent::ToolResult execute(const nlohmann::json& args, const agent::ToolExecutionContext& ctx) override {
     const std::string raw_path = pickPathArg(args);
-    if (!ctx.model_supports_images) {
-      return {"MODEL_DOES_NOT_SUPPORT_IMAGES: Current model route does not declare image input capability. "
-              "Switch to a vision-capable model before calling `read_image`.",
-              true};
-    }
     if (raw_path.find_first_not_of(" \t\r\n") == std::string::npos) {
       return {"file_path must be a non-empty string", true};
     }
@@ -269,14 +218,22 @@ public:
     // 对齐原版：显式扩展名必须是受支持的图片格式；无扩展名时交由文件签名判断
     const size_t slash = raw_path.find_last_of("/\\");
     const size_t dot = raw_path.find_last_of('.');
-    if (dot != std::string::npos && (slash == std::string::npos || dot > slash + 1)) {
+    // Node path.extname 语义：无目录的点文件（.hidden/.png）没有扩展名
+    const bool has_declared_ext = dot != std::string::npos && dot > 0 &&
+                                  (slash == std::string::npos || dot > slash + 1);
+    if (has_declared_ext) {
       std::string ext = raw_path.substr(dot);
       for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
       if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".webp" && ext != ".gif") {
-        return {"UNSUPPORTED_IMAGE_FORMAT: the " + ext +
+        return {"IMAGE_UNSUPPORTED_FORMAT: cannot read \"" + raw_path + "\": the " + ext +
                     " extension does not declare a supported image format; read_image accepts PNG/JPEG/WebP/GIF files, including extension-less files in those formats",
                 true};
       }
+    }
+    if (!ctx.model_supports_images) {
+      return {"MODEL_DOES_NOT_SUPPORT_IMAGES: Current model route does not declare image input capability. "
+              "Switch to a vision-capable model before calling `read_image`.",
+              true};
     }
     const auto& w = selectWorld(ctx, world_);
     auto res_path = w->resolveWorldPath(raw_path, false);
@@ -292,10 +249,41 @@ public:
     if (raw_bytes.value().empty()) return {"INVALID_IMAGE: Image file is empty: " + raw_path, true};
     std::vector<uint8_t> bytes(raw_bytes.value().begin(), raw_bytes.value().end());
 
+    // 无声明扩展名时由文件签名决定类型；连签名都不受支持才是格式错误，损坏的已知格式仍报 INVALID_IMAGE
+    if (!has_declared_ext) {
+      auto starts = [&](size_t offset, std::string_view magic) {
+        return offset + magic.size() <= bytes.size() &&
+               std::memcmp(bytes.data() + offset, magic.data(), magic.size()) == 0;
+      };
+      const bool known_signature =
+          starts(0, "\x89PNG\r\n\x1a\n") || (starts(0, "\xFF\xD8\xFF")) ||
+          starts(0, "GIF87a") || starts(0, "GIF89a") ||
+          (starts(0, "RIFF") && starts(8, "WEBP"));
+      if (!known_signature) {
+        return {"IMAGE_UNSUPPORTED_FORMAT: cannot read \"" + raw_path +
+                    "\": the file signature does not declare a supported PNG/JPEG/WebP/GIF image",
+                true};
+      }
+    }
+
     // 读取期完整解码、准入与规范化，确保持久附件就是模型实际看到的 8-bit 图像
     auto normalized = llm::normalizeReadImage(bytes);
     if (!normalized) {
       return {normalized.error().code + ": " + normalized.error().message + " (" + raw_path + ")", true};
+    }
+    // 原版在完整解码和限额检查之后才比对扩展名声明与源文件类型
+    if (has_declared_ext) {
+      const auto meta = compat::inspectImageBytes(bytes);
+      std::string ext = raw_path.substr(dot);
+      for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      const std::string declared = (ext == ".jpg" || ext == ".jpeg") ? "image/jpeg"
+                                   : ext == ".png" ? "image/png"
+                                   : ext == ".webp" ? "image/webp" : "image/gif";
+      if (meta.has_value() && meta->width > 0 && meta->height > 0 && meta->media_type != declared) {
+        return {"IMAGE_TYPE_MISMATCH: cannot read \"" + raw_path + "\": the " + ext +
+                    " extension declares " + declared + " but the content is " + meta->media_type,
+                true};
+      }
     }
     auto stored = ctx.attachments->putBytes(normalized.value().bytes);
     if (!stored) return {"Failed to store image attachment: " + stored.error().message, true};
@@ -351,14 +339,19 @@ public:
         {"originalHeight", normalized.value().original_height},
     };
     if (ctx.for_program) {
-      tr.program_value = nlohmann::json{
-          {"path", resolved_u8},
+      nlohmann::json image = {
+          {"attachmentId", canonical_id},
+          {"mediaType", normalized.value().media_type},
+          {"bytes", normalized.value().bytes.size()},
           {"width", normalized.value().width},
           {"height", normalized.value().height},
-          {"bytes", normalized.value().bytes.size()},
-          {"media_type", normalized.value().media_type},
-          {"hash", stored.value()},
+          {"name", img_blk.file_name},
       };
+      if (normalized.value().original_width > 0 && normalized.value().original_height > 0) {
+        image["originalDimensions"] = {{"width", normalized.value().original_width},
+                                       {"height", normalized.value().original_height}};
+      }
+      tr.program_value = nlohmann::json{{"path", resolved_u8}, {"image", std::move(image)}};
     }
     return tr;
   }
