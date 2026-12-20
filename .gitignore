@@ -16,6 +16,10 @@
 # Local agent notes
 AGENTS.md
 
+# Local review reports and evidence screenshots
+/docs/reports/
+/docs/screenshots/
+
 # OS & Crash dumps
 Thumbs.db
 .DS_Store
