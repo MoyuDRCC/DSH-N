@@ -16,9 +16,9 @@
 # Local agent notes
 AGENTS.md
 
-# Local review reports and evidence screenshots
+# Local review reports and report-only evidence screenshots
 /docs/reports/
-/docs/screenshots/
+/docs/screenshots/read-image-*.png
 
 # OS & Crash dumps
 Thumbs.db
