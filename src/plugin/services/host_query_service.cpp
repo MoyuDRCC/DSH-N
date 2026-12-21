@@ -704,6 +704,7 @@ void appendGitignoreRules(const fs::path& dir, const std::string& base, std::vec
     if (parent.empty() || parent == repo_root) { repo_root.clear(); break; }
     repo_root = parent;
   }
+  // 全局 exclude 只在这里（根帧 base 为空）加载一次，始终先于仓库/目录 .gitignore；子帧在函数开头早返回。
   appendGlobalGitignoreRules(repo_root, base, rules);
   if (repo_root.empty() || !fs::exists(repo_root / ".git", ec)) {
     appendIgnoreFileRules(dir / ".gitignore", base, std::string(), rules);

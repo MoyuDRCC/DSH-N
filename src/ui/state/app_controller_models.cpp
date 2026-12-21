@@ -895,7 +895,7 @@ void AppController::syncExternalSharedConfigIfNeeded() {
     });
   }
 
-  if ((lang_changed || config_.dark_theme != prev.dark_theme) && ui_plugin_host_) {
+  if ((lang_changed || theme_pref_changed || config_.dark_theme != prev.dark_theme) && ui_plugin_host_) {
     ui_plugin_host_->notifyUiContextChanged();
   }
   notifyUiChanged();
