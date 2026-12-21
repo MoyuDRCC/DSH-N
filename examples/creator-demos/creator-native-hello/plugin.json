@@ -1,0 +1,17 @@
+{
+  "id": "creator-native-hello",
+  "name": "原生 Hello 演示",
+  "name_en": "Native Hello Demo",
+  "version": "1.0.0",
+  "author": "Creator Mode",
+  "description": "纯 C++20 原生插件演示：提供返回问候与当前时间的工具。",
+  "description_en": "Minimal native C++20 plugin exposing a hello tool with current time.",
+  "runtime": {
+    "type": "native",
+    "activation": "eager",
+    "binaries": {
+      "win-x64": "bin/win-x64/creator-native-hello.exe"
+    },
+    "capabilities": ["mcp_tools", "ui_rpc"]
+  }
+}
