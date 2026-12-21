@@ -80,11 +80,13 @@ AwsSharedProfile loadAwsSharedProfile(const std::string& profile, const std::str
     if (auto it = kv.find("aws_access_key_id"); it != kv.end()) out.access_key = it->second;
     if (auto it = kv.find("aws_secret_access_key"); it != kv.end()) out.secret_key = it->second;
     if (auto it = kv.find("aws_session_token"); it != kv.end()) out.session_token = it->second;
+    // AWS SDK 会合并 credentials/config 两份 profile：config 未写 region 时 credentials 里的 region 也生效。
+    if (auto it = kv.find("region"); it != kv.end()) out.region = it->second;
   }
   if (!config_file.empty()) {
     const std::string section = name == "default" ? "default" : "profile " + name;
     const auto kv = readAwsIniSection(config_file, section);
-    if (auto it = kv.find("region"); it != kv.end()) out.region = it->second;
+    if (auto it = kv.find("region"); it != kv.end() && !it->second.empty()) out.region = it->second;
   }
   return out;
 }
@@ -619,16 +621,29 @@ public:
       const char* value = std::getenv(key.c_str());
       return value != nullptr ? std::string(value) : std::string{};
     };
-    // AWS_PROFILE 的共享凭据/config：仅在进程环境变量未提供对应 AWS_* 值时补充。
+    // 认证环境同时看 CredentialStore（.credentials.yaml/.env 图层）与进程环境；rc.4 authContext 先解析凭据层。
+    auto resolveAuthEnv = [&](std::string_view name) -> std::string {
+      if (name.empty()) return {};
+      const std::string key(name);
+      if (credentials_) {
+        auto cred = credentials_->resolve(key);
+        if (cred && cred.value().has_value() && !cred.value()->secret.empty()) {
+          return std::string(cred.value()->secret.expose());
+        }
+      }
+      const char* value = std::getenv(key.c_str());
+      return value != nullptr ? std::string(value) : std::string{};
+    };
+    // AWS_PROFILE 的共享凭据/config（凭证链在显式 AWS_PROFILE 时跳过 env AK/SK，与 AWS SDK 一致）。
     auto loadAwsProfile = [&]() {
-      std::string home = resolveEnvVar("USERPROFILE");
-      if (home.empty()) home = resolveEnvVar("HOME");
+      std::string home = resolveAuthEnv("USERPROFILE");
+      if (home.empty()) home = resolveAuthEnv("HOME");
       const std::filesystem::path base = home.empty() ? std::filesystem::path{} : std::filesystem::path(home) / ".aws";
-      std::string cred_file = resolveEnvVar("AWS_SHARED_CREDENTIALS_FILE");
-      std::string config_file = resolveEnvVar("AWS_CONFIG_FILE");
+      std::string cred_file = resolveAuthEnv("AWS_SHARED_CREDENTIALS_FILE");
+      std::string config_file = resolveAuthEnv("AWS_CONFIG_FILE");
       if (cred_file.empty() && !base.empty()) cred_file = (base / "credentials").string();
       if (config_file.empty() && !base.empty()) config_file = (base / "config").string();
-      return loadAwsSharedProfile(resolveEnvVar("AWS_PROFILE"), cred_file, config_file);
+      return loadAwsSharedProfile(resolveAuthEnv("AWS_PROFILE"), cred_file, config_file);
     };
     std::string missing_base_url_env;
     auto expandBaseUrlEnv = [&](std::string url) -> std::string {
@@ -746,16 +761,16 @@ public:
       auto hasCredentialValue = [&](std::string_view ref) -> bool {
         if (ref.empty()) return false;
         const std::string name(ref);
-        if (!resolveEnvVar(ref).empty()) return true;
+        if (!resolveAuthEnv(ref).empty()) return true;
         if (!credentials_) return false;
         auto cred = credentials_->resolve(name);
         return cred && cred.value().has_value() && !cred.value()->secret.empty();
       };
       const bool has_api_key = hasCredentialValue(profile_.api_key_env) ||
                                hasCredentialValue("GOOGLE_CLOUD_API_KEY");
-      std::string home = resolveEnvVar("USERPROFILE");
-      if (home.empty()) home = resolveEnvVar("HOME");
-      vertex_adc_path = resolveEnvVar("GOOGLE_APPLICATION_CREDENTIALS");
+      std::string home = resolveAuthEnv("USERPROFILE");
+      if (home.empty()) home = resolveAuthEnv("HOME");
+      vertex_adc_path = resolveAuthEnv("GOOGLE_APPLICATION_CREDENTIALS");
       if (vertex_adc_path.empty()) {
         if (!home.empty()) {
           const std::filesystem::path candidate =
@@ -763,7 +778,7 @@ public:
           if (std::filesystem::exists(candidate)) vertex_adc_path = candidate.string();
         }
         if (vertex_adc_path.empty()) {
-          const std::string appdata = resolveEnvVar("APPDATA");
+          const std::string appdata = resolveAuthEnv("APPDATA");
           if (!appdata.empty()) {
             const std::filesystem::path candidate =
                 std::filesystem::path(appdata) / "gcloud" / "application_default_credentials.json";
@@ -778,15 +793,15 @@ public:
         if (vertex_adc_json.is_discarded()) vertex_adc_json = nlohmann::json::object();
       }
       vertex_use_adc = !has_api_key &&
-                       (!resolveEnvVar("GOOGLE_OAUTH_ACCESS_TOKEN").empty() || vertex_adc_json.is_object());
+                       (!resolveAuthEnv("GOOGLE_OAUTH_ACCESS_TOKEN").empty() || vertex_adc_json.is_object());
       if (vertex_use_adc) {
-        vertex_project = resolveEnvVar("GOOGLE_CLOUD_PROJECT");
-        if (vertex_project.empty()) vertex_project = resolveEnvVar("GCLOUD_PROJECT");
+        vertex_project = resolveAuthEnv("GOOGLE_CLOUD_PROJECT");
+        if (vertex_project.empty()) vertex_project = resolveAuthEnv("GCLOUD_PROJECT");
         if (vertex_project.empty() && vertex_adc_json.is_object()) {
           vertex_project = jsonStrOr(vertex_adc_json, "project_id");
           if (vertex_project.empty()) vertex_project = jsonStrOr(vertex_adc_json, "quota_project_id");
         }
-        vertex_location = resolveEnvVar("GOOGLE_CLOUD_LOCATION");
+        vertex_location = resolveAuthEnv("GOOGLE_CLOUD_LOCATION");
         if (vertex_project.empty() || vertex_location.empty()) {
           return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
                              "Vertex AI ADC requires GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION", false);
@@ -801,7 +816,9 @@ public:
         base = custom.empty()
                    ? (vertex_location == "global"
                           ? std::string{"https://aiplatform.googleapis.com"}
-                          : "https://" + vertex_location + "-aiplatform.googleapis.com")
+                          : (vertex_location == "us" || vertex_location == "eu")
+                                ? "https://aiplatform." + vertex_location + ".rep.googleapis.com"
+                                : "https://" + vertex_location + "-aiplatform.googleapis.com")
                    : trimAsciiCopy(custom);
       } else {
         base = custom.empty() ? std::string{"https://aiplatform.googleapis.com"} : trimAsciiCopy(custom);
@@ -832,8 +849,8 @@ public:
       }
     } else if (is_bedrock_proto) {
       const std::string env_region = [&] {
-        std::string r = resolveEnvVar("AWS_REGION");
-        if (r.empty()) r = resolveEnvVar("AWS_DEFAULT_REGION");
+        std::string r = resolveAuthEnv("AWS_REGION");
+        if (r.empty()) r = resolveAuthEnv("AWS_DEFAULT_REGION");
         if (r.empty()) r = loadAwsProfile().region;
         return r;
       }();
@@ -945,7 +962,7 @@ public:
     };
     if (vertex_use_adc) {
       used_google_adc = true;
-      google_adc_token = resolveEnvVar("GOOGLE_OAUTH_ACCESS_TOKEN");
+      google_adc_token = resolveAuthEnv("GOOGLE_OAUTH_ACCESS_TOKEN");
       if (google_adc_token.empty() && vertex_adc_json.is_object()) {
         auto base64UrlString = [](std::string_view value) {
           return crypto::toBase64Url(std::span<const uint8_t>(
@@ -1081,6 +1098,31 @@ public:
                                "Google token endpoint did not return JSON", false);
           }
           google_adc_token = jsonStrOr(doc, "access_token");
+          // external_account 若声明 service_account_impersonation_url，再用联邦令牌换取目标服务账号的 access token。
+          const std::string impersonation_url = jsonStrOr(vertex_adc_json, "service_account_impersonation_url");
+          if (type == "external_account" && !google_adc_token.empty() && !impersonation_url.empty()) {
+            net::HttpRequest imp_req;
+            imp_req.method = "POST";
+            imp_req.url = impersonation_url;
+            imp_req.headers.emplace_back("Accept", "application/json");
+            imp_req.headers.emplace_back("Content-Type", "application/json");
+            imp_req.headers.emplace_back("Authorization", "Bearer " + google_adc_token);
+            imp_req.body = nlohmann::json{{"scope", nlohmann::json::array({"https://www.googleapis.com/auth/cloud-platform"})},
+                                         {"lifetime", "3600s"}}.dump();
+            imp_req.connect_timeout_ms = 8'000;
+            imp_req.idle_timeout_ms = 12'000;
+            imp_req.allow_redirects = false;
+            auto imp_res = transport_->sendBuffered(imp_req, stop, 512u * 1024u);
+            if (!imp_res) return imp_res.error();
+            if (imp_res.value().first.status_code < 200 || imp_res.value().first.status_code >= 300) {
+              return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_TOKEN_FAILED",
+                                 "Google service account impersonation answered " +
+                                     std::to_string(imp_res.value().first.status_code), false);
+            }
+            const auto imp_doc = nlohmann::json::parse(imp_res.value().second.begin(),
+                                                       imp_res.value().second.end(), nullptr, false);
+            google_adc_token = imp_doc.is_object() ? jsonStrOr(imp_doc, "accessToken") : std::string{};
+          }
         }
       }
       if (google_adc_token.empty()) {
@@ -1089,7 +1131,7 @@ public:
                            false);
       }
     } else if (catalog_provider != nullptr && catalog_provider->auth == CatalogAuth::AwsBedrock) {
-      skip_aws_auth = resolveEnvVar("AWS_BEDROCK_SKIP_AUTH") == "1";
+      skip_aws_auth = resolveAuthEnv("AWS_BEDROCK_SKIP_AUTH") == "1";
       // Bearer token 优先；它不是 AWS 的 access key 引用名。
       if (!profile_.api_key_env.empty() && profile_.api_key_env != "AWS_ACCESS_KEY_ID" &&
           profile_.api_key_env != "AWS_SECRET_ACCESS_KEY" && profile_.api_key_env != "AWS_SESSION_TOKEN") {
@@ -1101,19 +1143,8 @@ public:
         if (!ok) return ok.error();
       }
       if (resolved_secret.empty() && !skip_aws_auth) {
-        const std::string access_ref = profile_.api_key_env == "AWS_ACCESS_KEY_ID" ? profile_.api_key_env : "AWS_ACCESS_KEY_ID";
-        auto a = tryResolveRefValue(access_ref, aws_access_key);
-        if (!a) return a.error();
-        auto s = tryResolveRefValue("AWS_SECRET_ACCESS_KEY", aws_secret_key);
-        if (!s) return s.error();
-        auto t = tryResolveRefValue("AWS_SESSION_TOKEN", aws_session_token);
-        if (!t) return t.error();
-        used_aws_sigv4 = a.value() && s.value();
-        if (!used_aws_sigv4) {
-          aws_access_key.clear();
-          aws_secret_key.clear();
-          aws_session_token.clear();
-          // 环境变量没有 AK/SK 时回退到 AWS_PROFILE（共享 credentials 文件）。
+        // 显式 AWS_PROFILE 时 AWS SDK 的 fromEnv 会跳过 env AK/SK：profile 凭据优先。
+        if (!resolveAuthEnv("AWS_PROFILE").empty()) {
           const AwsSharedProfile shared = loadAwsProfile();
           if (!shared.access_key.empty() && !shared.secret_key.empty()) {
             aws_access_key = shared.access_key;
@@ -1122,11 +1153,33 @@ public:
             used_aws_sigv4 = true;
           }
         }
+        if (!used_aws_sigv4) {
+          const std::string access_ref = profile_.api_key_env == "AWS_ACCESS_KEY_ID" ? profile_.api_key_env : "AWS_ACCESS_KEY_ID";
+          auto a = tryResolveRefValue(access_ref, aws_access_key);
+          if (!a) return a.error();
+          auto s = tryResolveRefValue("AWS_SECRET_ACCESS_KEY", aws_secret_key);
+          if (!s) return s.error();
+          auto t = tryResolveRefValue("AWS_SESSION_TOKEN", aws_session_token);
+          if (!t) return t.error();
+          used_aws_sigv4 = a.value() && s.value();
+          if (!used_aws_sigv4) {
+            aws_access_key.clear();
+            aws_secret_key.clear();
+            aws_session_token.clear();
+            const AwsSharedProfile shared = loadAwsProfile();
+            if (!shared.access_key.empty() && !shared.secret_key.empty()) {
+              aws_access_key = shared.access_key;
+              aws_secret_key = shared.secret_key;
+              aws_session_token = shared.session_token;
+              used_aws_sigv4 = true;
+            }
+          }
+        }
       }
       // ECS 任务角色：从容器凭据端点取临时 AK/SK/SessionToken。
       if (!used_aws_sigv4 && resolved_secret.empty() && transport_) {
-        const std::string relative_uri = resolveEnvVar("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI");
-        std::string full_uri = resolveEnvVar("AWS_CONTAINER_CREDENTIALS_FULL_URI");
+        const std::string relative_uri = resolveAuthEnv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI");
+        std::string full_uri = resolveAuthEnv("AWS_CONTAINER_CREDENTIALS_FULL_URI");
         if (!relative_uri.empty()) {
           full_uri = relative_uri.starts_with("http://") || relative_uri.starts_with("https://")
                          ? relative_uri
@@ -1137,8 +1190,8 @@ public:
           req.method = "GET";
           req.url = full_uri;
           req.headers.emplace_back("Accept", "application/json");
-          std::string auth_token = resolveEnvVar("AWS_CONTAINER_AUTHORIZATION_TOKEN");
-          const std::string auth_file = resolveEnvVar("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE");
+          std::string auth_token = resolveAuthEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN");
+          const std::string auth_file = resolveAuthEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE");
           if (!auth_file.empty()) {
             auth_token = trimAsciiCopy(readTextFile(auth_file));
           }
@@ -1166,16 +1219,16 @@ public:
       }
       // WebIdentity：用 token 文件向 STS 换取临时 AK/SK/SessionToken。
       if (!used_aws_sigv4 && resolved_secret.empty() && transport_) {
-        const std::string token_file = resolveEnvVar("AWS_WEB_IDENTITY_TOKEN_FILE");
-        const std::string role_arn = resolveEnvVar("AWS_ROLE_ARN");
+        const std::string token_file = resolveAuthEnv("AWS_WEB_IDENTITY_TOKEN_FILE");
+        const std::string role_arn = resolveAuthEnv("AWS_ROLE_ARN");
         if (!token_file.empty() && !role_arn.empty()) {
           const std::string token = trimAsciiCopy(readTextFile(token_file));
           if (!token.empty()) {
-            std::string region = resolveEnvVar("AWS_REGION");
-            if (region.empty()) region = resolveEnvVar("AWS_DEFAULT_REGION");
+            std::string region = resolveAuthEnv("AWS_REGION");
+            if (region.empty()) region = resolveAuthEnv("AWS_DEFAULT_REGION");
             if (region.empty()) region = loadAwsProfile().region;
             if (region.empty()) region = "us-east-1";
-            std::string session_name = resolveEnvVar("AWS_ROLE_SESSION_NAME");
+            std::string session_name = resolveAuthEnv("AWS_ROLE_SESSION_NAME");
             if (session_name.empty()) session_name = "dsh-session";
             std::string form = "Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleArn=" +
                                formUrlEncode(role_arn) + "&RoleSessionName=" + formUrlEncode(session_name) +
@@ -1287,7 +1340,7 @@ public:
           }
         }
       }
-      if (codex_account_id.empty()) codex_account_id = resolveEnvVar("OPENAI_CODEX_ACCOUNT_ID");
+      if (codex_account_id.empty()) codex_account_id = resolveAuthEnv("OPENAI_CODEX_ACCOUNT_ID");
       if (codex_account_id.empty()) {
         return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
                            "Provider 'openai-codex' could not read chatgpt_account_id from OPENAI_CODEX_ACCESS_TOKEN; "

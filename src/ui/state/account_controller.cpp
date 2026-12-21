@@ -332,7 +332,7 @@ void AccountController::discoverProviderModelsAsync(
     if (protocol == "anthropic-messages") {
       req.headers.emplace_back("anthropic-version", "2023-06-01");
       if (!secret.empty()) req.headers.emplace_back("x-api-key", secret);
-    } else if (protocol == "google-generative-ai" || protocol == "google-interactions") {
+    } else if (protocol == "google-generative-ai") {
       if (!secret.empty()) req.headers.emplace_back("x-goog-api-key", secret);
     } else if (!secret.empty()) {
       req.headers.emplace_back("Authorization", "Bearer " + secret);
@@ -372,7 +372,7 @@ void AccountController::discoverProviderModelsAsync(
     };
 
     std::vector<compat::ModelDefinition> discovered;
-    if (protocol == "google-generative-ai") {
+    if (protocol == "google-generative-ai" || protocol == "google-interactions") {
       if (!root.is_object() || !root.contains("models") || !root["models"].is_array()) {
         finish(Error::make(ErrorDomain::Llm, "DISCOVERY_FAILED",
                            "Gemini listing has no \"models\" array"));
