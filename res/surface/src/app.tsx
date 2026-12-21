@@ -35,6 +35,10 @@ type Descriptor = {
   gap?: 'sm' | 'md';
   children?: Descriptor[];
   actions?: { label: string; intent: string; payload?: any; style?: 'primary' | 'ghost' }[];
+  name?: string;         // factory 名
+  props?: any;           // factory 调用方 props
+  store?: string;        // Store seat 名
+  storeAction?: string;  // button 调用 Store action
 };
 
 type Entry = {
@@ -45,20 +49,53 @@ type Entry = {
   priority?: number;
   order?: number;
   component?: Descriptor;
+  select?: any;
+  locale?: string;
+  store?: string;
 };
 type Slot = {
   key: string;
-  kind: 'single' | 'list' | 'keyed';
+  kind: 'single' | 'list' | 'keyed' | 'chain' | 'hoc';
   owner?: string;
   declarationEpoch?: number;
   shadowed?: number;
   entries: Entry[];
+  props?: any;
+  content?: Descriptor | null;
+  fallback?: Descriptor | null;
+  entryKey?: string;
 };
-type Snapshot = { protocol?: number; revision?: number; epoch?: number; slots: Slot[] };
+type FactoryDef = { name: string; pluginId?: string; component: Descriptor; locale?: string; store?: string };
+type StoreDef = { name: string; state: any; actions: string[] };
+type Snapshot = { protocol?: number; revision?: number; epoch?: number; locale?: string; slots: Slot[]; factories?: FactoryDef[]; stores?: StoreDef[] };
 type SurfaceState = { snapshot: Snapshot; theme: 'dark' | 'light'; updatedAt: number };
 
 const emptySnapshot: Snapshot = { protocol: PROTOCOL, revision: 0, epoch: 0, slots: [] };
 const initialState: SurfaceState = { snapshot: emptySnapshot, theme: 'dark', updatedAt: 0 };
+
+// 内置词表：词条取自 rc.4 的 ui-slots / client-ui-slot-inspector locale（zh/en）。
+const MESSAGES: Record<string, any> = {
+  zh: {
+    slots: { title: '界面插槽', description: '提供浏览器插件组合界面所用的插槽注册表。' },
+    slotInspector: { title: '插槽', description: '检查实时 Slot 与 Factory 树、声明属性及其在页面中的 DOM 实例。' },
+  },
+  en: {
+    slots: { title: 'ui-slots', description: 'Slot registry for composing the browser plugin interface.' },
+    slotInspector: { title: 'Slots', description: 'Inspect the live Slot and Factory tree, declaration properties, and their DOM occurrences in the page.' },
+  },
+};
+
+const SurfaceContext = React.createContext<any>({ stores: {}, factories: {}, locale: 'zh', t: MESSAGES.zh });
+
+// Store seat hooks：state 来自快照投影，actions 通过受控消息回传原生执行。
+function useStore(name: string) {
+  const runtime = React.useContext(SurfaceContext);
+  const def = runtime.stores[name];
+  const actions: Record<string, (payload?: any) => void> = {};
+  for (const action of def?.actions || []) actions[action] = (payload?: any) => runtime.dispatchStoreAction(name, action, payload);
+  return { state: def?.state, actions };
+}
+function useTranslate() { return React.useContext(SurfaceContext).t; }
 
 // 最小外部 store：原生 push 和测试页 applySnapshot 都走同一条更新路径。
 let state: SurfaceState = initialState;
@@ -100,7 +137,21 @@ function handleHostMessage(raw: any) {
     setState({ theme: message.theme === 'light' ? 'light' : 'dark' });
   } else if (message.type === 'dsh.surface.ready-request') {
     postToHost({ type: 'dsh.surface.ready', protocol: PROTOCOL });
+  } else if (message.type === 'dsh.surface.storeAction' && !wv) {
+    // 无宿主预览：仅演示计数 Store 的 actions 语义；原生宿主由 intent handler 更新。
+    const stores = (state.snapshot.stores || []).map((store) => {
+      if (store.name !== message.store) return store;
+      const next = { ...(store.state || {}) };
+      if (message.action === 'increment') next.count = Number(next.count || 0) + 1;
+      if (message.action === 'decrement') next.count = Number(next.count || 0) - 1;
+      return { ...store, state: next };
+    });
+    setState({ snapshot: { ...state.snapshot, revision: Number(state.snapshot.revision || 0) + 1, stores } });
   }
+}
+
+function dispatchStoreAction(store: string, action: string, payload?: any) {
+  postToHost({ type: 'dsh.surface.storeAction', protocol: PROTOCOL, store, action, payload: payload ?? null });
 }
 
 function emitIntent(slotKey: string, entry: Entry, intent: string, payload?: any) {
@@ -117,35 +168,83 @@ function emitIntent(slotKey: string, entry: Entry, intent: string, payload?: any
 
 function toneClass(tone?: string) { return tone ? ' tone-' + tone : ''; }
 
+function readPath(source: any, path: string): any {
+  let value = source;
+  for (const part of path.split('.')) {
+    if (value === null || value === undefined) return undefined;
+    value = value[part];
+  }
+  return value;
+}
+
+// chain 的声明式选择器：对应 rc.4 的纯函数 select(owner)，首个命中者当选。
+function evalSelect(select: any, props: any): { hit: boolean; matched: any } {
+  if (select === true) return { hit: true, matched: true };
+  if (!select || typeof select !== 'object') return { hit: false, matched: null };
+  if (Array.isArray(select)) return { hit: false, matched: null };
+  const value = typeof select.prop === 'string' ? readPath(props, select.prop) : undefined;
+  let hit = false;
+  if ('all' in select) hit = Array.isArray(select.all) && select.all.every((s: any) => evalSelect(s, props).hit);
+  else if ('any' in select) hit = Array.isArray(select.any) && select.any.some((s: any) => evalSelect(s, props).hit);
+  else if ('not' in select) hit = !evalSelect(select.not, props).hit;
+  else if ('equals' in select) hit = JSON.stringify(value) === JSON.stringify(select.equals);
+  else if ('in' in select) hit = Array.isArray(select.in) && select.in.some((v: any) => JSON.stringify(v) === JSON.stringify(value));
+  else if ('exists' in select) hit = (value !== undefined) === !!select.exists;
+  else if ('truthy' in select) hit = !!value === !!select.truthy;
+  return hit ? { hit: true, matched: value === undefined ? true : value } : { hit: false, matched: null };
+}
+
+// 描述符文本里的 ${path} 绑定：来自 owner props / matched / hoc children 的投影。
+function interpolate(text: string | undefined, ctx: any): string {
+  if (!text) return '';
+  return text.replace(/\$\{([^}]+)\}/g, (_m, path) => {
+    const value = readPath(ctx, path.trim());
+    if (value === undefined || value === null) return '';
+    return typeof value === 'string' ? value : JSON.stringify(value);
+  });
+}
+
 // 声明式组件描述符是首切片里原生与 React 之间的可序列化边界；未识别的类型显式降级。
-function DescriptorView({ slotKey, entry, descriptor }: { slotKey: string; entry: Entry; descriptor: Descriptor }) {
+function DescriptorView({ slotKey, entry, descriptor, ctx, inner }: { slotKey: string; entry: Entry; descriptor: Descriptor; ctx?: any; inner?: React.ReactNode }) {
   const d = descriptor || { type: 'text', text: '' };
+  const runtime = React.useContext(SurfaceContext);
+  const storeName = String(d.store || ctx?.storeName || entry?.store || '');
+  const seat = useStore(storeName);
+  const binding = { ...(ctx || {}), t: runtime.t, locale: runtime.locale, store: seat.state, storeName };
+  const t = (value?: string) => interpolate(value, binding);
   switch (d.type) {
     case 'text':
       return (
         <p className={'text' + toneClass(d.tone) + (d.strong ? ' strong' : '') + (d.mono ? ' mono' : '') + (d.size ? ' text-' + d.size : '')}>
-          {d.text || ''}
+          {t(d.text)}
         </p>
       );
     case 'badge':
-      return <span className={'badge' + toneClass(d.tone)}>{d.text || d.label || ''}</span>;
+      return <span className={'badge' + toneClass(d.tone)}>{t(d.text || d.label)}</span>;
     case 'button':
       return (
         <button
           type="button"
           className={'btn ' + (d.style === 'ghost' ? 'ghost' : 'primary')}
           disabled={!!d.disabled}
-          onClick={() => d.intent && emitIntent(slotKey, entry, d.intent, d.payload)}
+          onClick={() => {
+            if (d.storeAction) {
+              if (storeName && seat.actions[d.storeAction]) seat.actions[d.storeAction](d.payload);
+              else dispatchStoreAction(storeName, d.storeAction, d.payload);
+            } else if (d.intent) {
+              emitIntent(slotKey, entry, d.intent, d.payload);
+            }
+          }}
         >
-          {d.label || d.text || d.intent || 'Action'}
+          {t(d.label || d.text) || d.intent || 'Action'}
         </button>
       );
     case 'stat':
       return (
         <div className="stat">
-          <span className="stat-label">{d.label || d.text || ''}</span>
-          <strong className="stat-value">{d.value || ''}</strong>
-          {d.hint ? <span className="stat-hint">{d.hint}</span> : null}
+          <span className="stat-label">{t(d.label || d.text)}</span>
+          <strong className="stat-value">{t(d.value)}</strong>
+          {d.hint ? <span className="stat-hint">{t(d.hint)}</span> : null}
         </div>
       );
     case 'divider':
@@ -155,7 +254,7 @@ function DescriptorView({ slotKey, entry, descriptor }: { slotKey: string; entry
       return (
         <div className={d.type === 'row' ? 'desc-row' + (d.gap === 'sm' ? ' tight' : '') : 'desc-stack' + (d.gap === 'sm' ? ' tight' : '')}>
           {(d.children || []).map((child, i) => (
-            <DescriptorView key={i} slotKey={slotKey} entry={entry} descriptor={child} />
+            <DescriptorView key={i} slotKey={slotKey} entry={entry} descriptor={child} ctx={ctx} inner={inner} />
           ))}
         </div>
       );
@@ -164,14 +263,14 @@ function DescriptorView({ slotKey, entry, descriptor }: { slotKey: string; entry
         <article className={'card' + toneClass(d.tone)}>
           {(d.title || d.badge) ? (
             <header className="card-head">
-              {d.title ? <h3>{d.title}</h3> : <span />}
-              {d.badge ? <span className={'badge' + toneClass(d.tone)}>{d.badge}</span> : null}
+              {d.title ? <h3>{t(d.title)}</h3> : <span />}
+              {d.badge ? <span className={'badge' + toneClass(d.tone)}>{t(d.badge)}</span> : null}
             </header>
           ) : null}
-          {d.subtitle ? <p className="card-subtitle">{d.subtitle}</p> : null}
-          {d.body ? <p className="card-body">{d.body}</p> : null}
+          {d.subtitle ? <p className="card-subtitle">{t(d.subtitle)}</p> : null}
+          {d.body ? <p className="card-body">{t(d.body)}</p> : null}
           {(d.children || []).map((child, i) => (
-            <DescriptorView key={i} slotKey={slotKey} entry={entry} descriptor={child} />
+            <DescriptorView key={i} slotKey={slotKey} entry={entry} descriptor={child} ctx={ctx} inner={inner} />
           ))}
           {(d.actions && d.actions.length) ? (
             <footer className="card-actions">
@@ -182,13 +281,25 @@ function DescriptorView({ slotKey, entry, descriptor }: { slotKey: string; entry
                   className={'btn ' + (action.style === 'ghost' ? 'ghost' : 'primary')}
                   onClick={() => emitIntent(slotKey, entry, action.intent, action.payload)}
                 >
-                  {action.label}
+                  {t(action.label)}
                 </button>
               ))}
             </footer>
           ) : null}
         </article>
       );
+    case 'factory': {
+      const def = runtime.factories[d.name || ''];
+      if (!def) return <pre className="unknown">{JSON.stringify(d, null, 2)}</pre>;
+      const factoryStore = String(def.store || d.store || entry?.store || '');
+      const fctx = {
+        ...(d.props || {}), props: { ...(d.props || {}) }, storeName: factoryStore,
+        t: runtime.t, locale: runtime.locale,
+      };
+      return <DescriptorView slotKey={slotKey} entry={entry} descriptor={def.component} ctx={fctx} inner={inner} />;
+    }
+    case 'children':
+      return <>{inner ?? null}</>;
     default:
       return <pre className="unknown">{JSON.stringify(d, null, 2)}</pre>;
   }
@@ -242,6 +353,58 @@ function KeyedSlot({ slot }: { slot: Slot }) {
   );
 }
 
+// chain：按快照中的 priority 顺序尝试选择器，首个命中者当选并注入 matched；全部未命中回退 fallback。
+function ChainSlot({ slot }: { slot: Slot }) {
+  let elected: Entry | null = null;
+  let matched: any = null;
+  for (const entry of slot.entries) {
+    const result = evalSelect(entry.select, slot.props || {});
+    if (result.hit) { elected = entry; matched = result.matched; break; }
+  }
+  if (!elected) {
+    return slot.fallback
+      ? <DescriptorView slotKey={slot.key} entry={slot.entries[0] || { registration: 0 }} descriptor={slot.fallback} ctx={{ props: slot.props || {} }} />
+      : <EmptySlot />;
+  }
+  const ctx = { ...(slot.props || {}), matched, props: slot.props || {} };
+  return (
+    <EntryFrame slotKey={slot.key} entry={elected}>
+      <DescriptorView slotKey={slot.key} entry={elected} descriptor={elected.component || { type: 'text', text: '' }} ctx={ctx} />
+      <div className="matched" data-matched={JSON.stringify(matched)}>matched={JSON.stringify(matched)}</div>
+    </EntryFrame>
+  );
+}
+
+// hoc：同 (key, id) 只留优先级最高者；命中的精确键层替换同 id 通配层；order 越小越靠外。
+function hocLayers(slot: Slot): Entry[] {
+  const entryKey = slot.entryKey || '';
+  const exactIds = new Set<string>();
+  if (entryKey) {
+    for (const e of slot.entries) if ((e.key || '') === entryKey) exactIds.add(e.id || '');
+  }
+  return slot.entries
+    .filter((e) => ((e.key || '') === '' ? !exactIds.has(e.id || '') : (e.key || '') === entryKey))
+    .slice()
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.priority ?? 0) - (b.priority ?? 0) || a.registration - b.registration);
+}
+
+function HocSlot({ slot }: { slot: Slot }) {
+  const layers = hocLayers(slot);
+  let node: React.ReactNode = slot.content
+    ? <DescriptorView slotKey={slot.key} entry={slot.entries[0] || { registration: 0 }} descriptor={slot.content} ctx={{ props: slot.props || {} }} />
+    : null;
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const entry = layers[i];
+    const inner = node;
+    node = (
+      <EntryFrame slotKey={slot.key} entry={entry}>
+        <DescriptorView slotKey={slot.key} entry={entry} descriptor={entry.component || { type: 'text', text: '' }} ctx={{ props: slot.props || {}, children: inner }} inner={inner} />
+      </EntryFrame>
+    );
+  }
+  return <>{node ?? <EmptySlot />}</>;
+}
+
 function SlotSection({ slot }: { slot: Slot }) {
   const shadowed = slot.shadowed || 0;
   return (
@@ -270,8 +433,12 @@ function SlotSection({ slot }: { slot: Slot }) {
               <DescriptorView slotKey={slot.key} entry={entry} descriptor={entry.component || { type: 'text', text: '' }} />
             </EntryFrame>
           )) : <EmptySlot />
-        ) : (
+        ) : slot.kind === 'keyed' ? (
           <KeyedSlot slot={slot} />
+        ) : slot.kind === 'chain' ? (
+          <ChainSlot slot={slot} />
+        ) : (
+          <HocSlot slot={slot} />
         )}
       </div>
     </section>
@@ -284,7 +451,14 @@ function App() {
   const slots = snapshot.slots || [];
   const entries = slots.reduce((n, s) => n + s.entries.length, 0);
   const isPreview = transport === 'preview';
+  const locale = snapshot.locale === 'en' ? 'en' : 'zh';
+  const stores: Record<string, StoreDef> = {};
+  for (const store of snapshot.stores || []) stores[store.name] = store;
+  const factories: Record<string, FactoryDef> = {};
+  for (const factory of snapshot.factories || []) factories[factory.name] = factory;
+  const runtime = { stores, factories, locale, t: MESSAGES[locale] || MESSAGES.zh, dispatchStoreAction };
   return (
+    <SurfaceContext.Provider value={runtime}>
     <div className={'surface ' + (isPreview ? 'preview' : 'webview')}>
       <header className="topbar">
         <div className="brand">
@@ -298,6 +472,7 @@ function App() {
           <span className="pill">revision {snapshot.revision ?? 0}</span>
           <span className="pill">epoch {snapshot.epoch ?? 0}</span>
           <span className="pill">{slots.length} slots · {entries} entries</span>
+          <span className="pill">{locale}</span>
           <span className={'pill transport' + (isPreview ? ' preview' : '')}>{isPreview ? 'preview' : 'WebView2'}</span>
         </div>
       </header>
@@ -313,12 +488,28 @@ function App() {
         </main>
       )}
     </div>
+    </SurfaceContext.Provider>
   );
 }
 
 // 独立测试页预览数据：与 slot_surface_demo.cpp 的声明保持同形，便于无宿主时验证渲染。
 const previewSnapshot: Snapshot = {
-  protocol: PROTOCOL, revision: 7, epoch: 3,
+  protocol: PROTOCOL, revision: 7, epoch: 3, locale: 'zh',
+  factories: [
+    { name: 'surface.demo.panel', pluginId: 'dsh.surface', store: 'surface.demo.counter', component: {
+      type: 'card', tone: 'accent', title: '${t.slotInspector.title}', subtitle: '${t.slotInspector.description}',
+      children: [
+        { type: 'stat', label: '${t.slots.title}', value: '${store.count}', hint: 'store seat' },
+        { type: 'row', gap: 'sm', children: [
+          { type: 'button', label: '+1', storeAction: 'increment', style: 'primary' },
+          { type: 'button', label: '−1', storeAction: 'decrement', style: 'ghost' }
+        ] }
+      ]
+    } }
+  ],
+  stores: [
+    { name: 'surface.demo.counter', state: { count: 2 }, actions: ['increment', 'decrement'] }
+  ],
   slots: [
     {
       key: 'surface.demo.header', kind: 'single', owner: '(built-in:surface-demo)', declarationEpoch: 1, shadowed: 1,
@@ -348,7 +539,7 @@ const previewSnapshot: Snapshot = {
         { registration: 3, id: 'react', pluginId: 'dsh.surface', priority: 0, order: 10,
           component: { type: 'stat', label: '预打包 React', value: '19.3.1', hint: 'MIT · 离线资产' } },
         { registration: 4, id: 'slots', pluginId: 'dsh.surface', priority: 0, order: 20,
-          component: { type: 'stat', label: '本切片槽位类型', value: '3', hint: 'single / list / keyed' } },
+          component: { type: 'stat', label: '本切片槽位类型', value: '5', hint: 'single / list / keyed / chain / hoc' } },
         { registration: 5, id: 'runtime', pluginId: 'dsh.surface', priority: 0, order: 30,
           component: { type: 'stat', label: '第三方运行时', value: '0', hint: '零 Node 运行时' } }
       ]
@@ -372,6 +563,41 @@ const previewSnapshot: Snapshot = {
           component: { type: 'card', title: '设置工具条', subtitle: 'keyed · entryKey = settings',
             children: [{ type: 'text', text: '当前切片中由 Surface 测试页演示 entryKey 切换；owner 驱动将在后续接入。', tone: 'neutral' }] } }
       ]
+    },
+    {
+      key: 'surface.demo.chain', kind: 'chain', owner: '(built-in:surface-demo)', declarationEpoch: 1, shadowed: 0,
+      props: { mode: 'settings', plan: false },
+      fallback: { type: 'card', title: '检查槽位树', body: '该槽位当前没有已声明的贡献' },
+      entries: [
+        { registration: 10, id: 'plan', pluginId: 'dsh.plan', priority: 0, select: { prop: 'mode', equals: 'plan' },
+          component: { type: 'card', tone: 'accent', title: '离线 React Surface 已接通', subtitle: 'chain · priority 0 · ${matched}', children: [{ type: 'text', text: '该槽位当前没有已声明的贡献' }] } },
+        { registration: 11, id: 'settings', pluginId: 'dsh.settings', priority: 10, select: { prop: 'mode', equals: 'settings' },
+          component: { type: 'card', tone: 'accent', title: '会话工具条', subtitle: 'chain · priority 10 · ${matched}', children: [{ type: 'text', text: '原生 SlotBroker → WebView2 → React' }] } },
+        { registration: 12, id: 'default', pluginId: 'dsh.base', priority: 20, select: true,
+          component: { type: 'card', title: '设置工具条', subtitle: 'chain · priority 20 · ${matched}' } }
+      ]
+    },
+    {
+      key: 'surface.demo.hoc', kind: 'hoc', owner: '(built-in:surface-demo)', declarationEpoch: 1, shadowed: 1,
+      entryKey: 'settings', props: { surface: 'demo' },
+      content: { type: 'text', text: '本页不依赖 Node、不访问网络：React、ReactDOM 与 jsx-runtime 已预打包进同一份离线 HTML。' },
+      entries: [
+        { registration: 13, id: 'outer', pluginId: 'dsh.base', priority: 0, order: 10,
+          component: { type: 'card', title: '检查槽位树', subtitle: 'hoc · wildcard · order 10', children: [{ type: 'children' }] } },
+        { registration: 14, id: 'inner', pluginId: 'dsh.settings', priority: 0, order: 20,
+          component: { type: 'card', title: '打开设置', subtitle: 'hoc · wildcard · order 20', children: [{ type: 'children' }] } },
+        { registration: 15, id: 'inner', key: 'settings', pluginId: 'dsh.expressive', priority: 0, order: 20,
+          component: { type: 'card', tone: 'accent', title: '会话工具条', subtitle: 'hoc · entryKey=settings 替换同 id 通配层', children: [{ type: 'children' }] } },
+        { registration: 16, id: 'inner', pluginId: 'dsh.base', priority: 20, order: 20,
+          component: { type: 'card', title: '设置工具条', subtitle: '被同 id 高优先级层遮蔽', children: [{ type: 'children' }] } }
+      ]
+    },
+    {
+      key: 'surface.demo.factory', kind: 'list', owner: '(built-in:surface-demo)', declarationEpoch: 1, shadowed: 0,
+      entries: [
+        { registration: 17, id: 'panel', pluginId: 'dsh.surface', priority: 0, order: 10, store: 'surface.demo.counter',
+          component: { type: 'factory', name: 'surface.demo.panel', props: { surface: 'demo' } } }
+      ]
     }
   ]
 };
@@ -384,6 +610,7 @@ const previewSnapshot: Snapshot = {
   applyMessage(message: any) { handleHostMessage(message); },
   requestSnapshot() { postToHost({ type: 'dsh.surface.ready', protocol: PROTOCOL }); },
   getModules() { return modules; },
+  hooks: { useStore, useTranslate },
   info() { return { protocol: PROTOCOL, react: React.version, transport }; },
 };
 

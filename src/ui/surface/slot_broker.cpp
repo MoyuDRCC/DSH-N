@@ -10,6 +10,8 @@ const char* slotKindName(SlotKind kind) noexcept {
     case SlotKind::Single: return "single";
     case SlotKind::List: return "list";
     case SlotKind::Keyed: return "keyed";
+    case SlotKind::Chain: return "chain";
+    case SlotKind::Hoc: return "hoc";
   }
   return "single";
 }
@@ -21,9 +23,19 @@ bool betterPriority(double pa, uint64_t sa, double pb, uint64_t sb) noexcept {
   return sa < sb;
 }
 
+// 把 owner_data 中的渲染期输入写入槽位状态；未出现的字段保持不变。
+template <class State>
+void applyOwnerData(State& state, const nlohmann::json& owner_data) {
+  if (!owner_data.is_object()) return;
+  if (auto it = owner_data.find("props"); it != owner_data.end()) state.owner_props = *it;
+  if (auto it = owner_data.find("content"); it != owner_data.end()) state.content = *it;
+  if (auto it = owner_data.find("fallback"); it != owner_data.end()) state.fallback = *it;
+  if (auto it = owner_data.find("entryKey"); it != owner_data.end() && it->is_string()) state.entry_key = it->get<std::string>();
+}
+
 }  // namespace
 
-bool SlotBroker::declareSlot(std::string key, SlotKind kind, std::string owner) {
+bool SlotBroker::declareSlot(std::string key, SlotKind kind, std::string owner, nlohmann::json owner_data) {
   if (key.empty() || owner.empty()) return false;
   bool declared = false;
   {
@@ -37,6 +49,7 @@ bool SlotBroker::declareSlot(std::string key, SlotKind kind, std::string owner) 
     state.kind = kind;
     state.owner = std::move(owner);
     state.declaration_epoch = next_decl_epoch_++;
+    applyOwnerData(state, owner_data);
     order_.push_back(key);
     slots_.emplace(std::move(key), std::move(state));
     ++revision_;
@@ -44,6 +57,20 @@ bool SlotBroker::declareSlot(std::string key, SlotKind kind, std::string owner) 
   }
   if (declared) emitChange();
   return declared;
+}
+
+bool SlotBroker::setSlotOwner(std::string_view key, nlohmann::json owner_data) {
+  bool changed = false;
+  {
+    std::scoped_lock lk(mu_);
+    const auto it = slots_.find(std::string(key));
+    if (it == slots_.end() || !owner_data.is_object()) return false;
+    applyOwnerData(it->second, owner_data);
+    ++revision_;
+    changed = true;
+  }
+  if (changed) emitChange();
+  return changed;
 }
 
 uint64_t SlotBroker::registerEntry(std::string_view slot_key, SlotEntry entry) {
@@ -54,6 +81,8 @@ uint64_t SlotBroker::registerEntry(std::string_view slot_key, SlotEntry entry) {
     if (it == slots_.end()) return 0;
     if (it->second.kind == SlotKind::List && entry.id.empty()) return 0;
     if (it->second.kind == SlotKind::Keyed && entry.key.empty()) return 0;
+    // chain 候选必须携带选择器；否则永远无法当选，按 rc.4 的注册校验直接拒绝。
+    if (it->second.kind == SlotKind::Chain && entry.select.is_null()) return 0;
     if (entry.plugin_id.empty()) entry.plugin_id = "(anonymous)";
     registration = next_registration_++;
     it->second.entries.push_back(StoredEntry{registration, next_seq_++, std::move(entry)});
@@ -94,6 +123,73 @@ size_t SlotBroker::unregisterPlugin(std::string_view plugin_id) {
   }
   if (removed > 0) emitChange();
   return removed;
+}
+
+bool SlotBroker::registerFactory(FactoryDef def) {
+  if (def.name.empty()) return false;
+  {
+    std::scoped_lock lk(mu_);
+    if (factories_.contains(def.name)) return false;
+    if (def.plugin_id.empty()) def.plugin_id = "(anonymous)";
+    if (!def.component.is_object()) return false;
+    factory_order_.push_back(def.name);
+    factories_.emplace(def.name, std::move(def));
+    ++revision_;
+  }
+  emitChange();
+  return true;
+}
+
+bool SlotBroker::unregisterFactory(std::string_view name) {
+  bool removed = false;
+  {
+    std::scoped_lock lk(mu_);
+    const std::string key(name);
+    if (factories_.erase(key) == 0) return false;
+    std::erase(factory_order_, key);
+    ++revision_;
+    removed = true;
+  }
+  if (removed) emitChange();
+  return removed;
+}
+
+bool SlotBroker::declareStore(std::string name, nlohmann::json initial_state, std::vector<std::string> actions) {
+  if (name.empty()) return false;
+  {
+    std::scoped_lock lk(mu_);
+    if (stores_.contains(name)) return false;
+    store_order_.push_back(name);
+    stores_.emplace(std::move(name), StoreState{std::move(initial_state), std::move(actions)});
+    ++revision_;
+  }
+  emitChange();
+  return true;
+}
+
+bool SlotBroker::setStoreState(std::string_view name, nlohmann::json state) {
+  bool changed = false;
+  {
+    std::scoped_lock lk(mu_);
+    const auto it = stores_.find(std::string(name));
+    if (it == stores_.end()) return false;
+    it->second.state = std::move(state);
+    ++revision_;
+    changed = true;
+  }
+  if (changed) emitChange();
+  return changed;
+}
+
+void SlotBroker::setLocale(std::string locale) {
+  if (locale.empty()) locale = "zh";
+  {
+    std::scoped_lock lk(mu_);
+    if (locale_ == locale) return;
+    locale_ = std::move(locale);
+    ++revision_;
+  }
+  emitChange();
 }
 
 void SlotBroker::bumpEpoch() {
@@ -185,6 +281,36 @@ nlohmann::json SlotBroker::buildSnapshotLocked() const {
         if (!best || betterPriority(e.entry.priority, e.seq, best->entry.priority, best->seq)) best = &e;
       }
       if (best) winners.push_back(best);
+    } else if (state.kind == SlotKind::Chain) {
+      // chain 不做遮蔽：全部候选按 priority 升序（同优先级保持注册顺序）依次尝试。
+      for (const auto& e : state.entries) winners.push_back(&e);
+      std::stable_sort(winners.begin(), winners.end(), [](const StoredEntry* a, const StoredEntry* b) {
+        if (a->entry.priority != b->entry.priority) return a->entry.priority < b->entry.priority;
+        return a->seq < b->seq;
+      });
+    } else if (state.kind == SlotKind::Hoc) {
+      // hoc：cell = (key 或通配, id)。同 cell 只留优先级最高者；winner 随后按 order
+      // 升序（最外层在前），同 order 保持 priority/注册顺序，与 rc.4 的包裹语义一致。
+      std::unordered_map<std::string, size_t> cell_index;
+      for (const auto& e : state.entries) {
+        std::string cell = e.entry.key;
+        cell.push_back('\x1f');
+        cell += e.entry.id;
+        const auto [cit, inserted] = cell_index.emplace(std::move(cell), winners.size());
+        if (inserted) {
+          winners.push_back(&e);
+          continue;
+        }
+        const size_t idx = cit->second;
+        if (betterPriority(e.entry.priority, e.seq, winners[idx]->entry.priority, winners[idx]->seq)) {
+          winners[idx] = &e;
+        }
+      }
+      std::stable_sort(winners.begin(), winners.end(), [](const StoredEntry* a, const StoredEntry* b) {
+        if (a->entry.order != b->entry.order) return a->entry.order < b->entry.order;
+        if (a->entry.priority != b->entry.priority) return a->entry.priority < b->entry.priority;
+        return a->seq < b->seq;
+      });
     } else {
       // 按单元格（list=id，keyed=key）聚合并选出优先级最高的候选。
       std::unordered_map<std::string, size_t> cell_index;
@@ -223,6 +349,9 @@ nlohmann::json SlotBroker::buildSnapshotLocked() const {
           {"priority", e->entry.priority},
           {"order", e->entry.order},
           {"component", e->entry.component},
+          {"select", e->entry.select},
+          {"locale", e->entry.locale},
+          {"store", e->entry.store},
       });
     }
 
@@ -232,7 +361,35 @@ nlohmann::json SlotBroker::buildSnapshotLocked() const {
         {"owner", state.owner},
         {"declarationEpoch", state.declaration_epoch},
         {"shadowed", state.entries.size() - winners.size()},
+        {"props", state.owner_props},
+        {"content", state.content},
+        {"fallback", state.fallback},
+        {"entryKey", state.entry_key},
         {"entries", std::move(entries)},
+    });
+  }
+
+  nlohmann::json factories = nlohmann::json::array();
+  for (const auto& name : factory_order_) {
+    const auto it = factories_.find(name);
+    if (it == factories_.end()) continue;
+    const auto& f = it->second;
+    factories.push_back({
+        {"name", f.name},
+        {"pluginId", f.plugin_id},
+        {"component", f.component},
+        {"locale", f.locale},
+        {"store", f.store},
+    });
+  }
+  nlohmann::json stores = nlohmann::json::array();
+  for (const auto& name : store_order_) {
+    const auto it = stores_.find(name);
+    if (it == stores_.end()) continue;
+    stores.push_back({
+        {"name", name},
+        {"state", it->second.state},
+        {"actions", it->second.actions},
     });
   }
 
@@ -240,7 +397,10 @@ nlohmann::json SlotBroker::buildSnapshotLocked() const {
       {"protocol", kProtocol},
       {"revision", revision_},
       {"epoch", epoch_},
+      {"locale", locale_},
       {"slots", std::move(slots)},
+      {"factories", std::move(factories)},
+      {"stores", std::move(stores)},
   };
 }
 

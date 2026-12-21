@@ -91,6 +91,8 @@ html[data-theme='light'] .topbar { background: linear-gradient(135deg, #ffffff, 
 .kind-single { color: #85c9ff; background: rgba(72, 158, 235, 0.16); }
 .kind-list { color: #7ee2b8; background: rgba(79, 209, 161, 0.13); }
 .kind-keyed { color: #f3c377; background: rgba(240, 179, 90, 0.14); }
+.kind-chain { color: #c7a6ff; background: rgba(160, 120, 255, 0.16); }
+.kind-hoc { color: #ff9fb8; background: rgba(255, 110, 150, 0.14); }
 .slot-meta { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; font-size: 10.5px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
 .slot-meta .shadowed { color: var(--warning); }
 .slot-body { display: flex; flex-direction: column; gap: 10px; padding: 13px; }
@@ -182,3 +184,4 @@ html[data-theme='light'] .entry { background: linear-gradient(140deg, #ffffff, #
   .meta { justify-content: flex-start; }
   .brand p { white-space: normal; }
 }
+.matched { margin-top: 6px; font-size: 11px; color: var(--text-secondary); word-break: break-all; }

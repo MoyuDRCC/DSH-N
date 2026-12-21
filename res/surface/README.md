@@ -1,6 +1,7 @@
-# DSH-N Slot Surface（首切片）
+# DSH-N Slot Surface（第二切片）
 
 独立 WebView2 页面内用离线预打包 React 19.3.1 渲染原生 SlotBroker 推送的条目，零 Node 运行时。
+在首切片 single / list / keyed 的基础上，按 rc.4 SlotCore 语义补齐 chain、hoc、Component Factory、Store seat 与 hooks / locale 注入。
 
 ## 文件
 
@@ -19,6 +20,7 @@
 | scheduler | 0.28.0 | node_modules/.pnpm/scheduler@0.28.0（react-dom 依赖） | MIT |
 
 React/ReactDOM/scheduler 均以 MIT 许可随产品预编译发布，许可全文见 LICENSE.react.txt。
+locale 演示词条取自 rc.4 的 ui-slots 与 client-ui-slot-inspector（zh / en），未新增用户可见文案。
 
 ## 重新构建
 
@@ -26,32 +28,46 @@ React/ReactDOM/scheduler 均以 MIT 许可随产品预编译发布，许可全�
 
 默认从 E:/MyWork/Github/dsh 取 React 19.3.1 与 esbuild；可用环境变量 DSH_RC4_DIR 覆盖。
 surface.html 打开时带 ?demo=1 可使用内置预览快照（与 slot_surface_demo.cpp 同形）。
-原生无宿主时页面显示“等待原生 SlotBroker 推送”。
+
+## 槽位语义（协议 protocol = 1，字段为向后兼容的增量）
+
+- declareSlot(key, kind, owner, owner_data)：owner_data 可带 props（chain 选择器输入）、content（hoc owner 内容）、fallback（chain 全未命中回退）与 entryKey（hoc 派发键）。setSlotOwner 可更新这些输入。
+- single / list / keyed 保持原语义：priority 升序（同优先级按注册顺序）遮蔽；list 按 order 排序；keyed 每 key 一个胜者。
+- chain：全部候选按 priority 升序（同优先级按注册顺序）进入快照，shadowed 恒为 0；Surface 逐条对 owner props 求值声明式选择器，首个命中者当选并把命中值作为 matched 注入上下文，全部未命中回退 fallback。选择器支持 true / false、prop + equals / in / exists / truthy，以及 all / any / not；注册时 select 为 null 的条目会被拒绝。
+- hoc：cell = (key 或通配, id)，同 cell 只留优先级最高者；Surface 用 entryKey 选层，命中该键的层替换同 id 的通配层；各层按 order 升序嵌套（order 小者最外，同 order 按 priority 再按注册顺序），最内层是 owner 的 content。无层时直接渲染 content。描述符中的 {type:"children"} 是包裹占位符。
+- 描述符文本支持 ${path} 绑定，读取 owner props、matched、store state 与 t 词表。
+
+## Component Factory / Store seat / hooks / locale
+
+- 原生 SlotBroker 通过 registerFactory / unregisterFactory 维护命名 Component Factory（component 描述符模板、可选 locale / store）；通过 declareStore / setStoreState 维护 Store 状态与 action 名。
+- 快照新增 factories、stores 与 locale 字段；工厂用描述符 {type:"factory", name, props} 调用，Surface 解析模板并把调用方 props、store state 与 t 注入 useContext。
+- Store seat：条目或工厂声明 store 名后，Surface 提供 useStore(name)（返回 {state, actions}）；描述符文本可用 ${store.<key>} 投影 state，按钮用 storeAction 字段调用 action。点击回传 {type:"dsh.surface.storeAction", protocol, store, action, payload}，原生 handler 更新 Store 后推送新快照。
+- hooks / locale：SurfaceContext 提供 t（取自 rc.4 词条）、locale 与 store / factory 解析；window.__DSH_SURFACE__.hooks 暴露 useStore 与 useTranslate。locale 随快照下发，切换语言即产生新 revision 与新 t 引用。
+- 原生 allowlist：storeAction 与 intent 共用 SlotSurface 的受控消息通道和 intent handler。
 
 ## 消息协定（protocol = 1）
 
-- 原生 → Surface：{type:"dsh.surface.snapshot", protocol, theme, snapshot}；snapshot = {protocol, revision, epoch, slots[]}。
+- 原生 → Surface：{type:"dsh.surface.snapshot", protocol, theme, snapshot}；snapshot = {protocol, revision, epoch, locale, slots[], factories[], stores[]}。
 - 原生 → Surface：{type:"dsh.surface.theme", protocol, theme:"dark"|"light"}。
 - Surface → 原生：{type:"dsh.surface.ready", protocol}、{type:"dsh.surface.requestSnapshot", protocol}。
 - Surface → 原生：{type:"dsh.surface.intent", protocol, slot, pluginId, registration, intent, payload}。
+- Surface → 原生：{type:"dsh.surface.storeAction", protocol, store, action, payload}。
 
-页面通过 window.__DSH_SURFACE_MODULES__ 暴露 react、react-dom/client、react/jsx-runtime
-已发布实例；window.__DSH_SURFACE__ 提供 applySnapshot/applyMessage/requestSnapshot/info 测试入口。
+页面通过 window.__DSH_SURFACE_MODULES__ 暴露 react、react-dom/client、react/jsx-runtime 已发布实例；
+window.__DSH_SURFACE__ 提供 applySnapshot / applyMessage / requestSnapshot / getModules / hooks / info 测试入口。
 
 ## 本切片验证
 
-- 临时 C++ 校验（已清理）通过：single/list/keyed 胜者选择、priority 遮蔽、同优先级按注册顺序、
-  list 按 order 排序、移除后次优先级恢复、按插件卸载、declarationEpoch / epoch / revision 递增、监听通知；
-  以及并发/重入通知串行化为严格递增 revision、SlotSurface 在途回调期间析构的存活令牌验证。
-- 临时原生 WebView2 demo 实际运行结果：页面报告 react=19.3.1、transport=webview2、slotCount=4、itemCount=7；
-  点击 React 按钮后原生收到 dsh.surface.intent（intent=surface.inspect，pluginId=dsh.expressive）；
-  工作线程修改 SlotBroker 后，经 WindowPostToken 投递到 UI 线程再进 WebView2，页面 itemCount 从 7 变为 8 且新条目可见。
-- 浏览器测试页验证 revision 守卫：revision 6 的迟到快照不会覆盖 revision 8 的状态，更新的快照正常应用。
+- 临时 C++ 校验（已清理）通过：chain 按 priority 排序且不做遮蔽、缺失 select 拒绝、all-decline fallback；hoc 同 (key,id) 优先级遮蔽、order 包裹排序、精确键替换通配层、content / entryKey 快照；setSlotOwner；Factory / Store / locale 快照与卸载；single / list / keyed 回归；以及首切片已验证的线程 / 重入通知与 SlotSurface 存活令牌契约。
+- 临时编译通过：slot_broker.cpp、slot_surface_demo.cpp、slot_surface.cpp。
+- Chromium 预览验证：?demo=1 渲染 7 个槽位 / 16 个条目；chain 在 priority 0 未命中时选 priority 10（matched="settings"），命中 priority 0 与全未命中 fallback 均正确；hoc 仅渲染外层 order 10 与精确键替换后的 order 20 两层，同 id 低优先级层被遮蔽；Factory 解析模板并显示 Store count=2，点击 +1 后预览 state 变为 3；locale 切到 en 后 rc.4 词条正确翻译。
+- 首切片已通过的原生 WebView2 真实运行与线程投递验证未被本次改动破坏（见 slot_surface 线程契约注释）；本切片未重新跑共享构建。
 - surface.html?demo=1 在 Chromium 预览渲染见 surface-preview.png。
 
 ## 明确未包含（剩余差距）
 
-- 未接入真实 233 槽位目录、区域布局迁移与主 UI 菜单入口；当前仅 4 个 demo 槽位。
-- 仅实现 single / list / keyed；chain、hoc、Component Factories、store seat、hooks/locale 注入未实现。
-- 第三方 React 插件 bundle 投放、共享模块表导入与重打包流程未实现（模块表已暴露）。
-- owner 驱动的 keyed entryKey 下发、list only/fallback、错误边界/诊断 UI 尚未接入。
+- 未接入真实 233 槽位目录、区域布局迁移与主 UI 菜单入口；当前仅 7 个 demo 槽位。
+- chain 选择器是可序列化的声明式匹配语言，而非 rc.4 的任意 JS 纯函数；matched 注入到描述符上下文 / ${path} 文本与 data 属性，不是真实 React 组件 prop。
+- 第三方 React 插件 bundle 投放与重打包流程未实现；Factory 目前是 JSON 描述符模板，不支持任意 React 组件、useFactorySlot 局部槽或按 occurrence 的独立 Store 生命周期。
+- Store 为单一共享实例与字符串 action 名单，未实现 rc.4 的 defineStore / selector 订阅 / 草稿变换与 per-scope 隔离。
+- 错误边界 / abdicate 失败回退、owner 驱动的 keyed entryKey、list only、chain overlay、hoc span anchor 等尚未接入；locale 仅内置 zh / en 两个 rc.4 词表。

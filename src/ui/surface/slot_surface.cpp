@@ -224,7 +224,8 @@ void SlotSurface::Core::handleMessage(const std::wstring& message) {
   if (type == "dsh.surface.ready" || type == "dsh.surface.requestSnapshot") {
     // 页面刷新/重载后必须强制重发同一 revision 的快照。
     requestSnapshot(true);
-  } else if (type == "dsh.surface.intent") {
+  } else if (type == "dsh.surface.intent" || type == "dsh.surface.storeAction") {
+    // Store action 与 intent 走同一受控回传通道；原生 handler 负责实际修改 Store 状态。
     std::function<void(const nlohmann::json&)> handler;
     {
       std::scoped_lock lk(mu);
