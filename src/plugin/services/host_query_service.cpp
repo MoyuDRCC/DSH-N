@@ -432,10 +432,19 @@ void appendIgnoreFileRules(const fs::path& file, const std::string& base, const 
     if (b >= e) continue;
     std::string pat = line.substr(b, e - b);
     if (pat[0] == '#') continue;
-    if (pat[0] == '\\' && pat.size() > 1 && (pat[1] == '#' || pat[1] == '!')) pat.erase(0, 1);
+    bool escaped_bang = false;
+    if (pat[0] == '\\' && pat.size() > 1 && (pat[1] == '#' || pat[1] == '!')) {
+      escaped_bang = pat[1] == '!';
+      pat.erase(0, 1);
+    }
+    // 转义尾空格（foo\ ）归一为字面空格。
+    for (size_t k = 0; k + 1 < pat.size();) {
+      if (pat[k] == '\\' && pat[k + 1] == ' ') { pat.erase(k, 1); }
+      ++k;
+    }
     IgnoreRule rule;
     rule.base = base;
-    if (pat[0] == '!') {
+    if (!escaped_bang && pat[0] == '!') {
       rule.negated = true;
       pat.erase(0, 1);
     }
@@ -448,8 +457,12 @@ void appendIgnoreFileRules(const fs::path& file, const std::string& base, const 
     const bool anchored = pat[0] == '/' || pat.find('/') != std::string::npos;
     if (pat[0] == '/') pat.erase(0, 1);
     if (pat.empty()) continue;
-    // 祖先目录的规则需要把“相对该祖先的锚定 pattern”改写成相对工作区根。
-    if (anchored && !path_prefix.empty()) pat = path_prefix + "/" + pat;
+    // 祖先目录的锚定 pattern 相对该祖先；仅当它指向工作区根内部时剥掉 scope 前缀。
+    if (anchored && !path_prefix.empty()) {
+      const std::string lead = path_prefix + "/";
+      if (pat.rfind(lead, 0) != 0) continue;
+      pat.erase(0, lead.size());
+    }
     rule.anchored = anchored;
     rule.pattern = std::move(pat);
     rules.push_back(std::move(rule));
@@ -459,9 +472,11 @@ void appendIgnoreFileRules(const fs::path& file, const std::string& base, const 
 // 读取当前目录与父仓库的 ignore 文件：.gitignore/.ignore、祖先 .gitignore、.git/info/exclude。
 // 不支持 core.excludesFile/全局 exclude 与复杂转义（记录在 API 自省说明中的简化子集）。
 void appendGitignoreRules(const fs::path& dir, const std::string& base, std::vector<IgnoreRule>& rules) {
-  appendIgnoreFileRules(dir / ".gitignore", base, std::string(), rules);
-  appendIgnoreFileRules(dir / ".ignore", base, std::string(), rules);
-  if (!base.empty()) return;
+  if (!base.empty()) {
+    appendIgnoreFileRules(dir / ".gitignore", base, std::string(), rules);
+    appendIgnoreFileRules(dir / ".ignore", base, std::string(), rules);
+    return;
+  }
   fs::path repo_root = dir;
   std::error_code ec;
   for (int depth = 0; depth < 16 && !fs::exists(repo_root / ".git", ec); ++depth) {
@@ -469,7 +484,11 @@ void appendGitignoreRules(const fs::path& dir, const std::string& base, std::vec
     if (parent.empty() || parent == repo_root) { repo_root.clear(); break; }
     repo_root = parent;
   }
-  if (repo_root.empty() || !fs::exists(repo_root / ".git", ec)) return;
+  if (repo_root.empty() || !fs::exists(repo_root / ".git", ec)) {
+    appendIgnoreFileRules(dir / ".gitignore", base, std::string(), rules);
+    appendIgnoreFileRules(dir / ".ignore", base, std::string(), rules);
+    return;
+  }
   auto prefixFor = [&](const fs::path& ancestor) {
     std::error_code rel_ec;
     std::string prefix = pathToUtf8(fs::relative(dir, ancestor, rel_ec));
@@ -478,20 +497,25 @@ void appendGitignoreRules(const fs::path& dir, const std::string& base, std::vec
     if (prefix == ".") prefix.clear();
     return prefix;
   };
-  std::vector<fs::path> ancestors;
-  for (fs::path p = dir.parent_path(); !p.empty(); p = p.parent_path()) {
-    ancestors.push_back(p);
-    if (p == repo_root) break;
-    const fs::path parent = p.parent_path();
-    if (parent.empty() || parent == p) break;
-  }
-  std::reverse(ancestors.begin(), ancestors.end());
-  for (const auto& p : ancestors) {
-    const std::string prefix = prefixFor(p);
-    appendIgnoreFileRules(p / ".gitignore", base, prefix, rules);
-    appendIgnoreFileRules(p / ".ignore", base, prefix, rules);
-  }
+  // exclude 优先级低于 .gitignore，所以先装 exclude，再按从外到内装祖先与当前目录。
   appendIgnoreFileRules(repo_root / ".git" / "info" / "exclude", base, prefixFor(repo_root), rules);
+  if (repo_root != dir) {
+    std::vector<fs::path> ancestors;
+    for (fs::path p = dir.parent_path(); !p.empty(); p = p.parent_path()) {
+      ancestors.push_back(p);
+      if (p == repo_root) break;
+      const fs::path parent = p.parent_path();
+      if (parent.empty() || parent == p) break;
+    }
+    std::reverse(ancestors.begin(), ancestors.end());
+    for (const auto& p : ancestors) {
+      const std::string prefix = prefixFor(p);
+      appendIgnoreFileRules(p / ".gitignore", base, prefix, rules);
+      appendIgnoreFileRules(p / ".ignore", base, prefix, rules);
+    }
+  }
+  appendIgnoreFileRules(dir / ".gitignore", base, std::string(), rules);
+  appendIgnoreFileRules(dir / ".ignore", base, std::string(), rules);
 }
 
 bool globMatchRec(std::string_view p, std::string_view t, size_t pi, size_t ti,
@@ -614,9 +638,8 @@ bool excluded(const std::vector<std::string>& rules, const std::string& rel, con
   return false;
 }
 
-bool hardSkipDir(const std::string& name, bool respect_gitignore) {
-  if (!respect_gitignore) return false;
-  // 仅跳过 VCS 元数据目录（rg 默认 --no-ignore-vcs 之外的等价行为）；其余目录由 .gitignore 规则决定。
+bool hardSkipDir(const std::string& name) {
+  // rc.4 始终按 VCS 名排除元数据目录（即使 --no-ignore）；其余目录由 ignore 规则决定。
   return name == ".git" || name == ".svn" || name == ".hg" || name == ".bzr" || name == ".jj" || name == ".sl";
 }
 
@@ -707,7 +730,7 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
       const fs::file_status est = de.status(sec);
       if (sec) { incomplete = true; continue; }
       const bool is_dir = fs::is_directory(est);
-      if (is_dir && hardSkipDir(name, respect_gitignore)) continue;
+      if (is_dir && hardSkipDir(name)) continue;
       if (!include_hidden && !name.empty() && name.front() == '.') continue;
       if (excluded(excluded_paths, rel, name)) continue;
       const bool ignored = respect_gitignore && isIgnoredPath(rel, is_dir, frame.rules);
