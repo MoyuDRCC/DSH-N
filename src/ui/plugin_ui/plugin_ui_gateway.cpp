@@ -85,6 +85,28 @@ std::string trimAscii(std::string_view sv) {
   return std::string(sv);
 }
 
+// pageUrl 使用：保留 RFC 3986 unreserved 字符，其余字节百分号编码，避免空格、?、#、% 破坏路由。
+bool isUrlUnreserved(unsigned char c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+         c == '-' || c == '.' || c == '_' || c == '~';
+}
+
+std::string urlEncodePath(std::string_view in, bool keep_slash) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  std::string out;
+  out.reserve(in.size());
+  for (const unsigned char c : in) {
+    if (isUrlUnreserved(c) || (keep_slash && c == '/')) {
+      out.push_back(static_cast<char>(c));
+      continue;
+    }
+    out.push_back('%');
+    out.push_back(kHex[c >> 4]);
+    out.push_back(kHex[c & 15]);
+  }
+  return out;
+}
+
 std::string urlDecode(std::string_view in) {
   auto hex = [](char c) -> int {
     if (c >= '0' && c <= '9') return c - '0';
@@ -377,7 +399,10 @@ std::string PluginUiGateway::pageUrl(std::string_view plugin_id, std::string_vie
   if (p == 0) return {};
   std::string entry(entry_rel.empty() ? "index.html" : entry_rel);
   while (!entry.empty() && entry.front() == '/') entry.erase(entry.begin());
-  return "http://127.0.0.1:" + std::to_string(p) + "/plugins/" + std::string(plugin_id) + "/" + entry;
+  if (entry.empty()) entry = "index.html";
+  // 插件 id 作为单个路径段编码；entry 保留 '/' 分隔符，逐段编码文件名中的空格 / ? / # / %。
+  return "http://127.0.0.1:" + std::to_string(p) + "/plugins/" +
+         urlEncodePath(plugin_id, false) + "/" + urlEncodePath(entry, true);
 }
 
 std::string PluginUiGateway::buildThemeCssLocked() const {

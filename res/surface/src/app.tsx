@@ -4,14 +4,18 @@ import * as ReactDOMClient from 'react-dom/client';
 import * as JsxRuntime from 'react/jsx-runtime';
 import * as JsxDevRuntime from 'react/jsx-dev-runtime';
 
+declare const __DSH_VENDOR_ESM__: Record<string, string>;
+
 // Surface 内共享模块表：后续 React 插件按这些标识符直接使用已随产品发布的实例。
-const modules = Object.freeze({
+// TanStack Virtual 两个包在启动后由预编译 ESM 载入并补进同一张表（与插件 import 得到同一模块命名空间）。
+const modules: Record<string, any> = {
   react: React,
   'react-dom': ReactDOM,
   'react-dom/client': ReactDOMClient,
   'react/jsx-runtime': JsxRuntime,
   'react/jsx-dev-runtime': JsxDevRuntime,
-});
+};
+const vendorModuleUrls: Record<string, string> = {};
 
 const PROTOCOL = 1;
 const wv = typeof window !== 'undefined' ? (window as any).chrome?.webview : undefined;
@@ -237,6 +241,10 @@ function installSharedModuleImportMap() {
   ] as [string, string][]) {
     const url = shim(key);
     if (url) imports[specifier] = url;
+  }
+  // 预编译的 TanStack ESM 直接作为 import map 目标；其内部 react / react-dom / virtual-core 仍按裸标识符解析。
+  for (const specifier of ['@tanstack/virtual-core', '@tanstack/react-virtual']) {
+    if (vendorModuleUrls[specifier]) imports[specifier] = vendorModuleUrls[specifier];
   }
   const map = document.createElement('script');
   map.type = 'importmap';
@@ -733,6 +741,18 @@ const previewSnapshot: Snapshot = {
 };
 
 (window as any).__DSH_SURFACE_MODULES__ = modules;
+// 在首次动态 import 之前创建 vendor Blob URL 并安装 import map，保证插件按裸标识符解析到同一实例。
+for (const [name, source] of Object.entries(__DSH_VENDOR_ESM__ || {})) {
+  vendorModuleUrls[name] = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+}
+installSharedModuleImportMap();
+const vendorModulesReady = Promise.all(
+  Object.entries(vendorModuleUrls).map(async ([name, url]) => [name, await import(/* @vite-ignore */ url)] as const)
+).then((loaded) => {
+  for (const [name, mod] of loaded) modules[name] = mod;
+  return modules;
+});
+vendorModulesReady.catch((err) => console.error('shared vendor modules failed', err));
 (window as any).__DSH_SURFACE__ = {
   protocol: PROTOCOL,
   transport,
@@ -740,8 +760,9 @@ const previewSnapshot: Snapshot = {
   applyMessage(message: any) { handleHostMessage(message); },
   requestSnapshot() { postToHost({ type: 'dsh.surface.ready', protocol: PROTOCOL }); },
   getModules() { return modules; },
+  modulesReady: vendorModulesReady,
   hooks: { useStore, useTranslate },
-  info() { return { protocol: PROTOCOL, react: React.version, transport }; },
+  info() { return { protocol: PROTOCOL, react: React.version, transport, vendor: Object.keys(vendorModuleUrls) }; },
 };
 
 // 先挂载监听再宣告就绪，避免原生在页面脚本完成前推送的首帧丢失。

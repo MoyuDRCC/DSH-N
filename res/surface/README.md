@@ -8,7 +8,9 @@
 - surface.html：随仓库提供的预编译单文件页面（CSS + React/ReactDOM/jsx-runtime + 应用代码内联），由 CMake 嵌入为 dsh::ui::kSlotSurfaceHtml。
 - src/app.tsx、src/surface.css、src/index.template.html：页面源。
 - build.mjs：开发期离线构建脚本，使用现有 esbuild 从 rc.4 的 node_modules 打包；产物运行时不访问网络。
+- vendor/react-virtual.esm.js、vendor/virtual-core.esm.js：从 rc.4 对应包预编译的浏览器 ESM（react-virtual 外置 react / react-dom / virtual-core）。
 - LICENSE.react.txt：React / ReactDOM / scheduler 的 MIT 许可文本。
+- LICENSE.tanstack-virtual.txt：TanStack Virtual 的 MIT 许可文本。
 - surface-preview.png：浏览器无宿主预览（surface.html?demo=1）的渲染截图。
 
 ## 来源与许可
@@ -18,15 +20,18 @@
 | react | 19.3.1 | node_modules/.pnpm/react@19.3.1/node_modules/react（含 jsx-runtime） | MIT |
 | react-dom | 19.3.1 | node_modules/.pnpm/react-dom@19.3.1_react@19.3.1/node_modules/react-dom | MIT |
 | scheduler | 0.28.0 | node_modules/.pnpm/scheduler@0.28.0（react-dom 依赖） | MIT |
+| @tanstack/react-virtual | 3.14.10 | node_modules/.pnpm/@tanstack+react-virtual@3.1_04f016fc2f4db5b96c554fa85fcbd7b7 | MIT |
+| @tanstack/virtual-core | 3.17.8 | node_modules/.pnpm/@tanstack+virtual-core@3.17.8 | MIT |
 
-React/ReactDOM/scheduler 均以 MIT 许可随产品预编译发布，许可全文见 LICENSE.react.txt。
+React/ReactDOM/scheduler 与 TanStack Virtual 均以 MIT 许可随产品预编译发布，许可全文见 LICENSE.react.txt 与 LICENSE.tanstack-virtual.txt。
 locale 演示词条取自 rc.4 的 ui-slots 与 client-ui-slot-inspector（zh / en），未新增用户可见文案。
 
 ## 重新构建
 
     node res/surface/build.mjs
 
-默认从 E:/MyWork/Github/dsh 取 React 19.3.1 与 esbuild；可用环境变量 DSH_RC4_DIR 覆盖。
+默认从 E:/MyWork/Github/dsh 取 React 19.3.1、TanStack Virtual 3.14.10/3.17.8 与 esbuild；可用环境变量 DSH_RC4_DIR 覆盖。
+构建脚本会同时刷新 `vendor/*.esm.js` 并把同一份 ESM 源内联进 `surface.html`，运行时不访问网络。
 surface.html 打开时带 ?demo=1 可使用内置预览快照（与 slot_surface_demo.cpp 同形）。
 
 ## 槽位语义（协议 protocol = 1，字段为向后兼容的增量）
@@ -54,7 +59,9 @@ surface.html 打开时带 ?demo=1 可使用内置预览快照（与 slot_surface
 - Surface → 原生：{type:"dsh.surface.intent", protocol, slot, pluginId, registration, intent, payload}。
 - Surface → 原生：{type:"dsh.surface.storeAction", protocol, store, action, payload}。
 
-页面通过 window.__DSH_SURFACE_MODULES__ 暴露 react、react-dom/client、react/jsx-runtime 已发布实例；
+页面通过 window.__DSH_SURFACE_MODULES__ 暴露 react、react-dom、react-dom/client、react/jsx-runtime、react/jsx-dev-runtime 以及 @tanstack/react-virtual、@tanstack/virtual-core 的已发布模块命名空间；
+import map 把 `react` 系列指向基于该模块表生成的 ESM shim，把 `@tanstack/*` 指向预编译 ESM 的 Blob URL（内部裸导入仍走同一 import map），因此插件与 Surface 共用同一 React 实例。
+TanStack 模块在启动时异步载入，`window.__DSH_SURFACE__.modulesReady` 在全部就绪后 resolve（`getModules()` 返回同一张表）。
 window.__DSH_SURFACE__ 提供 applySnapshot / applyMessage / requestSnapshot / getModules / hooks / info 测试入口。
 
 ## 本切片验证
@@ -64,6 +71,7 @@ window.__DSH_SURFACE__ 提供 applySnapshot / applyMessage / requestSnapshot / g
 - Chromium 预览验证：?demo=1 渲染 7 个槽位 / 16 个条目；chain 在 priority 0 未命中时选 priority 10（matched="settings"），命中 priority 0 与全未命中 fallback 均正确；hoc 仅渲染外层 order 10 与精确键替换后的 order 20 两层，同 id 低优先级层被遮蔽；Factory 解析模板并显示 Store count=2，点击 +1 后预览 state 变为 3；locale 切到 en 后 rc.4 词条正确翻译。
 - 首切片已通过的原生 WebView2 真实运行与线程投递验证未被本次改动破坏（见 slot_surface 线程契约注释）；本切片未重新跑共享构建。
 - surface.html?demo=1 在 Chromium 预览渲染见 surface-preview.png。
+- TanStack Virtual 验证（Chromium，临时静态服务器）：`modulesReady` 后模块表包含 `@tanstack/react-virtual` / `@tanstack/virtual-core`，`import('@tanstack/react-virtual')` 得到同一命名空间；examples/react-surface-demo 的 panel.js 经带空格/`?`/`#`/`%` 的 percent-encode URL 动态导入后，1000 行列表初始只渲染 13 行（总高度 28000px），滚动到 scrollTop=14000 后渲染 494..512 共 19 行且首行文本切换为 `virtual row #494`。
 
 ## 外部 .dshn 插件 React 组件投放（端到端）
 
@@ -77,6 +85,6 @@ window.__DSH_SURFACE__ 提供 applySnapshot / applyMessage / requestSnapshot / g
 
 - 未接入真实 233 槽位目录与区域布局迁移；主 UI 现有「插件 → 插槽」入口，但只有一个宿主 `surface.plugin.page` list 槽位。
 - chain 选择器是可序列化的声明式匹配语言，而非 rc.4 的任意 JS 纯函数；matched 注入到描述符上下文 / ${path} 文本与 data 属性，不是真实 React 组件 prop。
-- 第三方 React 插件可通过 `surface.plugin.page` 投放单文件 ESM 组件模块；尚未实现原版共享模块表之外的依赖重打包、Factory React 组件、useFactorySlot 局部槽或按 occurrence 的独立 Store 生命周期。
+- 第三方 React 插件可通过 `surface.plugin.page` 投放单文件 ESM 组件模块；共享模块表已含 React 19.3.1 与 TanStack Virtual 3.14.10/3.17.8；尚未实现原版共享模块表之外的依赖重打包、Factory React 组件、useFactorySlot 局部槽或按 occurrence 的独立 Store 生命周期。
 - Store 为单一共享实例与字符串 action 名单，未实现 rc.4 的 defineStore / selector 订阅 / 草稿变换与 per-scope 隔离。
 - React 模块有独立错误边界展示；abdicate 失败回退、owner 驱动的 keyed entryKey、list only、chain overlay、hoc span anchor 等尚未接入；locale 仅内置 zh / en 两个 rc.4 词表。

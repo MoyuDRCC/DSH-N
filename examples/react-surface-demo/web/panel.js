@@ -1,10 +1,19 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { jsx, jsxs } from 'react/jsx-runtime';
+import { useVirtualizer } from '@tanstack/react-virtual';
 
 // 真实 React 组件：Hooks、state、Store seat 与事件都走 Surface 页面内已加载的共享 React 实例。
 export default function ReactSurfaceDemoPanel({ props, entry, intent, locale, storeName, useStore }) {
   const [count, setCount] = useState(0);
   const [sent, setSent] = useState(0);
+  const listRef = useRef(null);
+  const virList = useVirtualizer({
+    count: 1000,
+    getScrollElement: () => listRef.current,
+    estimateSize: () => 28,
+    overscan: 6
+  });
+  const virtualRows = virList.getVirtualItems();
   const seat = useStore(storeName);
   const storeCount = seat.state && typeof seat.state.count === 'number' ? seat.state.count : 0;
   const click = () => {
@@ -62,9 +71,51 @@ export default function ReactSurfaceDemoPanel({ props, entry, intent, locale, st
           jsx('span', { 'data-demo-store-count': String(storeCount), children: `defineStore count: ${storeCount}` }),
         ]
       }),
+      jsxs('div', {
+        'data-virtual-list': '1',
+        style: { display: 'flex', flexDirection: 'column', gap: 6 },
+        children: [
+          jsxs('div', {
+            style: { display: 'flex', justifyContent: 'space-between', color: 'var(--fg-2)', fontSize: 12 },
+            children: [
+              jsx('span', { children: 'TanStack Virtual · 1000 行' }),
+              jsx('span', {
+                'data-virtual-rendered': String(virtualRows.length),
+                children: `渲染 ${virtualRows.length} / 1000`
+              })
+            ]
+          }),
+          jsx('div', {
+            ref: listRef,
+            'data-virtual-scroll': '1',
+            style: {
+              height: 196, overflow: 'auto', position: 'relative',
+              border: '1px solid var(--border)', borderRadius: 10, background: 'var(--bg)'
+            },
+            children: jsx('div', {
+              style: { height: virList.getTotalSize(), position: 'relative' },
+              children: virtualRows.map((row) => jsxs('div', {
+                key: row.key,
+                'data-virtual-row': String(row.index),
+                style: {
+                  position: 'absolute', top: 0, left: 0, width: '100%',
+                  height: row.size, transform: `translateY(${row.start}px)`,
+                  display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px',
+                  fontFamily: "'Cascadia Code', 'Consolas', monospace", fontSize: 11.5,
+                  color: 'var(--fg-2)', borderBottom: '1px solid var(--border)'
+                },
+                children: [
+                  jsx('span', { style: { color: 'var(--accent)' }, children: String(row.index + 1).padStart(4, '0') }),
+                  jsx('span', { children: `virtual row #${row.index} · start=${row.start}px · size=${row.size}px` })
+                ]
+              }))
+            })
+          })
+        ]
+      }),
       jsx('small', {
         style: { color: 'var(--fg-3)' },
-        children: 'React 19.3.1 · shared react / react-dom / jsx-runtime · WebView2 Slot Surface'
+        children: 'React 19.3.1 · shared react / react-dom / jsx-runtime / @tanstack/react-virtual · WebView2 Slot Surface'
       })
     ]
   });
