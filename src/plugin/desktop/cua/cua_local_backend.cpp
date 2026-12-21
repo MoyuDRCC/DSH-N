@@ -543,12 +543,9 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     const DWORD exe_len = GetModuleFileNameW(nullptr, exe_buf.data(), static_cast<DWORD>(exe_buf.size()));
     if (exe_len > 0 && exe_len < exe_buf.size()) {
       exe_buf.resize(exe_len);
-      const std::string exe_utf8 = utf::wideToUtf8(exe_buf);
-      const size_t slash = exe_utf8.find_last_of("\\/");
-      const std::string filename = slash == std::string::npos ? exe_utf8 : exe_utf8.substr(slash + 1);
-      const size_t dot = filename.find_last_of('.');
-      helper["path"] = exe_utf8;
-      helper["name"] = dot == std::string::npos ? filename : filename.substr(0, dot);
+      // rc.4 Windows DesktopSession：helper 固定报告 dsh-cua-windows 名称（宿主 exe 路径仅作诊断）。
+      helper["path"] = utf::wideToUtf8(exe_buf);
+      helper["name"] = "dsh-cua-windows";
     }
 #endif
     nlohmann::json out = nlohmann::json::object();

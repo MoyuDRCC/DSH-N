@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -64,6 +65,26 @@ int intParam(const nlohmann::json& params, const char* k, int fallback = 0) {
   return fallback;
 }
 
+// 严格整数参数：数值必须落在 int 范围且不能是浮点/字符串，越界由调用方报 invalidParams
+bool strictIntParam(const nlohmann::json& params, const char* k, int& out) {
+  if (!params.is_object()) return true;
+  auto it = params.find(k);
+  if (it == params.end()) return true;
+  if (it->is_number_unsigned()) {
+    const uint64_t v = it->get<uint64_t>();
+    if (v > static_cast<uint64_t>(std::numeric_limits<int>::max())) return false;
+    out = static_cast<int>(v);
+    return true;
+  }
+  if (it->is_number_integer()) {
+    const int64_t v = it->get<int64_t>();
+    if (v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) return false;
+    out = static_cast<int>(v);
+    return true;
+  }
+  return false;
+}
+
 uint64_t uintParam(const nlohmann::json& params, const char* k, uint64_t fallback = 0) {
   if (!params.is_object()) return fallback;
   auto it = params.find(k);
@@ -84,7 +105,16 @@ uint64_t uintParam(const nlohmann::json& params, const char* k, uint64_t fallbac
 // DSH-N 原生槽位没有 React 组件，注册项即 UiContributionStore 已能渲染的可序列化条目；Store seat 的状态投影到条目字段上，
 // 动作仍由插件脚本在自身运行时内执行，再经 dsh/host/slots/store_sync 把新状态回投宿主。
 
-enum class SlotGroup { DynamicActions, ActivityActions, WorkspaceHeaderActions, CornerOverlays };
+enum class SlotGroup {
+  DynamicActions,
+  ActivityActions,
+  WorkspaceHeaderActions,
+  CornerOverlays,
+  HeaderBarItems,
+  SessionBadges,
+  WorkspaceMarks,
+  SidebarGroupModes,
+};
 
 struct NativeSlotDef {
   std::string_view name;       // DSH-N 原生槽位键（UiContributionStore 的贡献家族）
@@ -101,6 +131,11 @@ constexpr NativeSlotDef kNativeSlots[] = {
      "conversation.session.panel.activity.item.actions", SlotGroup::ActivityActions, true, true},
     {"sidebar.workspaces.header.action", "", SlotGroup::WorkspaceHeaderActions, false, false},
     {"chat.corner_overlay", "", SlotGroup::CornerOverlays, false, true},
+    // 以下座位均由现有 UI 的贡献存储 getter 直接读取，动态注册投影回同一份 getter 字段
+    {"chat.header_bar", "", SlotGroup::HeaderBarItems, false, false},
+    {"sidebar.session.badges", "", SlotGroup::SessionBadges, false, true},
+    {"workspace.mark", "", SlotGroup::WorkspaceMarks, false, false},
+    {"sidebar.workspace_groups", "", SlotGroup::SidebarGroupModes, false, false},
 };
 
 const NativeSlotDef* findNativeSlot(std::string_view raw_name) {
@@ -208,6 +243,10 @@ nlohmann::json slotGroupPayload(SlotGroup group, const std::vector<nlohmann::jso
     case SlotGroup::ActivityActions: return {{"registeredActivityActions", std::move(arr)}};
     case SlotGroup::WorkspaceHeaderActions: return {{"registeredWorkspaceHeaderActions", std::move(arr)}};
     case SlotGroup::CornerOverlays: return {{"registeredCornerOverlays", std::move(arr)}};
+    case SlotGroup::HeaderBarItems: return {{"registeredHeaderBarItems", std::move(arr)}};
+    case SlotGroup::SessionBadges: return {{"registeredSessionBadges", std::move(arr)}};
+    case SlotGroup::WorkspaceMarks: return {{"registeredWorkspaceMarks", std::move(arr)}};
+    case SlotGroup::SidebarGroupModes: return {{"registeredSidebarGroups", std::move(arr)}};
   }
   return nlohmann::json::object();
 }
@@ -262,6 +301,12 @@ std::vector<PendingSlotApply> recomputeSlotGroupLocked(SlotRegistry& reg, SlotGr
       case SlotGroup::CornerOverlays:
         item["id"] = entry.cell_id;
         break;
+      case SlotGroup::HeaderBarItems:
+      case SlotGroup::SessionBadges:
+      case SlotGroup::WorkspaceMarks:
+      case SlotGroup::SidebarGroupModes:
+        item["id"] = entry.cell_id;
+        break;
     }
     // 全局排序键随条目投影给 store：getter 跨插件按 (priority, order, seq) 全局排序，不再按 plugin_order 分组
     item["priority"] = entry.priority;
@@ -300,6 +345,12 @@ void ensureSlotCleanupHooks(const HostApiDispatcher::Context& ctx) {
   if (!ctx.bus) return;
   auto& reg = slotRegistry();
   std::scoped_lock lk(reg.mu);
+  // 旧管理器销毁后其弱引用失效；回收过期钩子，避免反复重建宿主的长期进程无限累积
+  reg.hooks.erase(std::remove_if(reg.hooks.begin(), reg.hooks.end(),
+                                 [](const std::unique_ptr<SlotCleanupHook>& h) {
+                                   return !h || h->bus.expired();
+                                 }),
+                  reg.hooks.end());
   for (const auto& hook : reg.hooks) {
     if (hook && hook->plugin_id == ctx.plugin_id && hook->bus.lock().get() == ctx.bus.get()) return;
   }
@@ -320,6 +371,21 @@ void ensureSlotCleanupHooks(const HostApiDispatcher::Context& ctx) {
 
 }  // namespace
 
+bool HostApiDispatcher::isSlotDeclared(std::string_view raw_name) noexcept {
+  return findNativeSlot(raw_name) != nullptr;
+}
+
+nlohmann::json HostApiDispatcher::listDeclaredSlots() {
+  nlohmann::json out = nlohmann::json::array();
+  for (const auto& def : kNativeSlots) {
+    out.push_back({{"name", def.name},
+                   {"rc4Alias", def.rc4_alias},
+                   {"keyed", def.keyed},
+                   {"scope", def.session_scope ? "session" : "root"}});
+  }
+  return {{"slots", std::move(out)}};
+}
+
 nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohmann::json& options) {
   requireAnyCap(ctx.capabilities, {"ui_contributions"}, "ui_contributions");
   if (!options.is_object()) throw JsonRpcErrorException::invalidParams("slot registration options must be an object");
@@ -327,8 +393,14 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
   const NativeSlotDef* def = findNativeSlot(raw_name);
   if (!def) throw JsonRpcErrorException::invalidParams("slot \"" + raw_name + "\" is not declared");
 
-  const int priority = intParam(options, "priority", 0);
-  const int order = intParam(options, "order", 0);
+  int priority = 0;
+  int order = 0;
+  if (!strictIntParam(options, "priority", priority)) {
+    throw JsonRpcErrorException::invalidParams("priority must be an integer in 32-bit range");
+  }
+  if (!strictIntParam(options, "order", order)) {
+    throw JsonRpcErrorException::invalidParams("order must be an integer in 32-bit range");
+  }
   std::string cell_id;
   std::string cell_key;
   if (def->keyed) {
@@ -341,6 +413,23 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
     cell_id = strParam(options, "id");
     if (cell_id.empty()) {
       throw JsonRpcErrorException::invalidParams("list slot \"" + std::string(def->name) + "\" requires options.id");
+    }
+  }
+  // 新座位的归属键优先读专用字段；缺省时回退到条目 id（store 解析同样回退，避免条目被静默丢弃）
+  if (def->group == SlotGroup::SessionBadges) {
+    std::string sid = strParam(options, "sessionId");
+    if (sid.empty()) sid = strParam(options, "session_id");
+    if (sid.empty()) sid = cell_id;
+    if (sid.empty()) {
+      throw JsonRpcErrorException::invalidParams("sidebar.session.badges requires id or options.sessionId");
+    }
+  } else if (def->group == SlotGroup::WorkspaceMarks) {
+    std::string target = strParam(options, "workspaceId");
+    if (target.empty()) target = strParam(options, "pathKey");
+    if (target.empty()) target = strParam(options, "key");
+    if (target.empty()) target = cell_id;
+    if (target.empty()) {
+      throw JsonRpcErrorException::invalidParams("workspace.mark requires id or options.workspaceId/pathKey");
     }
   }
 
@@ -514,6 +603,12 @@ void HostApiDispatcher::clearSlotsForPlugin(std::string_view plugin_id) {
   std::vector<PendingSlotApply> pending;
   {
     std::scoped_lock lk(reg.mu);
+    // 插件停用/卸载后其清理钩子不再需要；重新激活时会重新挂接，保持钩子表有界
+    reg.hooks.erase(std::remove_if(reg.hooks.begin(), reg.hooks.end(),
+                                   [&](const std::unique_ptr<SlotCleanupHook>& h) {
+                                     return !h || h->bus.expired() || h->plugin_id == plugin_id;
+                                   }),
+                    reg.hooks.end());
     auto pit = reg.plugins.find(std::string(plugin_id));
     if (pit == reg.plugins.end()) return;
     std::vector<SlotGroup> groups;
@@ -548,6 +643,10 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
     return syncSlotStore(ctx, uintParam(params, "seat", 0), params.is_object() && params.contains("state") ? params["state"] : nlohmann::json::object());
   }
   if (method == "dsh/host/slots/list") return listSlots(ctx);
+  if (method == "dsh/host/slots/declarations") {
+    requireAnyCap(ctx.capabilities, {"ui_contributions"}, "ui_contributions");
+    return listDeclaredSlots();
+  }
 
   // 1) storage_kv：不依赖桌面 UI，无头 CLI 与桌面端通用（严格限定在插件专属 data_dir/kv.json）
   if (method == "dsh/host/kv_get" || method == "dsh/host/kv_set" ||
@@ -619,6 +718,32 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
     return {{"ok", true}};
   }
 
+  // 2b) 只读会话事件读取（headless 可用）：不依赖桌面 host actions
+  if (method == "dsh/host/get_session_events") {
+    requireAnyCap(ctx.capabilities, {"session_events", "host_sessions"}, "session_events");
+    const std::string sid = strParam(params, "sessionId");
+    if (sid.empty()) throw JsonRpcErrorException::invalidParams("sessionId is required");
+    uint64_t after_seq = uintParam(params, "afterSeq", 0);
+    int limit = 100;
+    if (!strictIntParam(params, "limit", limit) || limit <= 0 || limit > 500) {
+      throw JsonRpcErrorException::invalidParams("limit must be an integer in 1..500");
+    }
+    if (!ctx.session_mgr) throw JsonRpcErrorException(-32001, "SessionManager unavailable");
+    auto events = ctx.session_mgr->readKnownSessionEventsChecked(sid);
+    if (!events) throw JsonRpcErrorException(-32002, events.error().message);
+    nlohmann::json arr = nlohmann::json::array();
+    size_t matched = 0;
+    for (const auto& ev : events.value()) {
+      if (ev.seq <= after_seq) continue;
+      ++matched;
+      if (static_cast<int>(arr.size()) >= limit) continue;
+      arr.push_back(compat::SessionStore::serializeEvent(ev));
+    }
+    return {{"sessionId", sid},
+            {"events", std::move(arr)},
+            {"hasMore", matched > static_cast<size_t>(limit)}};
+  }
+
   auto host_actions = ctx.services ? ctx.services->get<ExternalPluginHostActions>() : nullptr;
   if (!host_actions) {
     throw JsonRpcErrorException(-32001, "Desktop host actions unavailable");
@@ -678,6 +803,14 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
     auto r = host_actions->renameSession(sid, title);
     if (!r) throw JsonRpcErrorException::internalError(r.error().message);
     return {{"ok", true}};
+  }
+  if (method == "dsh/host/get_host_event_snapshot") {
+    requireAnyCap(ctx.capabilities, {"host_sessions", "host_workspaces"}, "host_sessions");
+    const std::string topic = strParam(params, "topic");
+    if (topic.empty()) throw JsonRpcErrorException::invalidParams("topic is required");
+    auto snap = host_actions->getHostEventSnapshot(topic);
+    if (!snap) return {{"found", false}, {"topic", topic}};
+    return {{"found", true}, {"topic", topic}, {"snapshot", *snap}};
   }
 
   // 4) host_ui（兼容既有 host_navigation 与 host_save_file）

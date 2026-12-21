@@ -72,6 +72,9 @@ std::vector<SidebarGroupModeSnapshot> parseSidebarModes(std::string_view plugin_
     snap.supports_assign = boolOr(m, "supportsAssign", true);
     snap.rev = uint64Or(m, "rev", 0);
     snap.acked_action_seq = uint64Or(m, "ackedActionSeq", 0);
+    snap.priority = intOr(m, "priority", 0);
+    snap.order = intOr(m, "order", 0);
+    snap.seq = uint64Or(m, "seq", 0);
 
     if (m.contains("groups") && m["groups"].is_array()) {
       std::unordered_set<std::string> seen;
@@ -174,7 +177,7 @@ void UiContributionStore::configureCacheDir(const std::filesystem::path& native_
 void UiContributionStore::recomputeHasWorkspaceMarksLocked() noexcept {
   bool any_marks = false;
   for (const auto& [_, c] : live_) {
-    if (!c.workspace_marks.empty()) {
+    if (!c.workspace_marks.empty() || !c.registered_workspace_marks.empty()) {
       any_marks = true;
       break;
     }
@@ -375,6 +378,7 @@ void UiContributionStore::applyContributionPayload(std::string_view plugin_id, c
           if (!b.is_object() || vec.size() >= 2) break;
           SessionBadgeItem bi;
           bi.plugin_id = pid;
+          bi.session_id = it.key();
           bi.icon = sanitizeIconField(strOr(b, "icon"));
           bi.color = sanitizeColorHex(strOr(b, "color"));
           bi.tooltip = strOr(b, "tooltip");
@@ -564,6 +568,102 @@ void UiContributionStore::applyContributionPayload(std::string_view plugin_id, c
       }
     }
 
+    // 8c) 顶栏标签条（chat.header_bar）动态注册：每个插件聚合成一条 HeaderBarSnapshot，条目按全局键排序
+    if (payload.contains("registeredHeaderBarItems") && payload["registeredHeaderBarItems"].is_array()) {
+      dst.registered_header_bar.reset();
+      HeaderBarSnapshot snap;
+      snap.plugin_id = pid;
+      for (const auto& it : payload["registeredHeaderBarItems"]) {
+        if (!it.is_object()) continue;
+        if (snap.items.size() >= kMaxHeaderItemsPerPlugin) break;
+        HeaderBarItem hi;
+        hi.id = strOr(it, "id");
+        if (hi.id.empty()) continue;
+        hi.title = strOr(it, "title", strOr(it, "label", hi.id));
+        hi.icon = sanitizeIconField(strOr(it, "icon"));
+        hi.status = strOr(it, "status");
+        hi.dot_color = sanitizeColorHex(strOr(it, "dotColor"));
+        hi.badge = strOr(it, "badge");
+        hi.tooltip = strOr(it, "tooltip");
+        hi.running = boolOr(it, "running", false) || hi.status == "running";
+        hi.active = boolOr(it, "active", false);
+        hi.closable = boolOr(it, "closable", true);
+        hi.priority = intOr(it, "priority", 0);
+        hi.order = intOr(it, "order", 0);
+        hi.seq = uint64Or(it, "seq", 0);
+        snap.items.push_back(std::move(hi));
+      }
+      if (!snap.items.empty()) {
+        std::stable_sort(snap.items.begin(), snap.items.end(),
+                         [](const HeaderBarItem& a, const HeaderBarItem& b) {
+                           if (a.priority != b.priority) return a.priority < b.priority;
+                           if (a.order != b.order) return a.order < b.order;
+                           return a.seq < b.seq;
+                         });
+        snap.priority = snap.items.front().priority;
+        snap.order = snap.items.front().order;
+        snap.seq = snap.items.front().seq;
+        dst.registered_header_bar = std::move(snap);
+      }
+    }
+
+    // 8d) 会话行微标（sidebar.session.badges）动态注册：每条条目自带 sessionId，跨插件按全局键合并
+    if (payload.contains("registeredSessionBadges") && payload["registeredSessionBadges"].is_array()) {
+      dst.registered_session_badges.clear();
+      for (const auto& act : payload["registeredSessionBadges"]) {
+        if (!act.is_object() || dst.registered_session_badges.size() >= 64) break;
+        SessionBadgeItem bi;
+        bi.plugin_id = pid;
+        // sessionId/session_id 优先；缺失或为空时兼容用槽位 cell id 作为会话 ID（registerSlot 会回填 id）
+        bi.session_id = strOr(act, "sessionId");
+        if (bi.session_id.empty()) bi.session_id = strOr(act, "session_id");
+        if (bi.session_id.empty()) bi.session_id = strOr(act, "id");
+        if (bi.session_id.empty()) continue;
+        bi.icon = sanitizeIconField(strOr(act, "icon"));
+        bi.color = sanitizeColorHex(strOr(act, "color"));
+        bi.tooltip = strOr(act, "tooltip");
+        if (bi.icon.empty() && bi.color.empty()) continue;
+        bi.priority = intOr(act, "priority", 0);
+        bi.order = intOr(act, "order", 0);
+        bi.seq = uint64Or(act, "seq", 0);
+        dst.registered_session_badges.push_back(std::move(bi));
+      }
+    }
+
+    // 8e) 工作区标记（workspace.mark）动态注册：按 workspaceId/pathKey 归组
+    if (payload.contains("registeredWorkspaceMarks") && payload["registeredWorkspaceMarks"].is_array()) {
+      dst.registered_workspace_marks.clear();
+      for (const auto& m : payload["registeredWorkspaceMarks"]) {
+        if (!m.is_object()) continue;
+        // workspaceId/pathKey/key 优先；缺失或为空时兼容用槽位 cell id 作为工作区键（registerSlot 会回填 id）
+        std::string key = strOr(m, "workspaceId");
+        if (key.empty()) key = strOr(m, "pathKey");
+        if (key.empty()) key = strOr(m, "key");
+        if (key.empty()) key = strOr(m, "id");
+        if (key.empty()) continue;
+        auto& marks = dst.registered_workspace_marks[key];
+        if (marks.size() >= 3) continue;
+        WorkspaceMarkItem item;
+        item.plugin_id = pid;
+        item.icon = sanitizeIconField(strOr(m, "icon"));
+        item.badge = strOr(m, "badge", strOr(m, "label"));
+        if (item.icon.empty() && item.badge.empty()) continue;
+        item.color = sanitizeColorHex(strOr(m, "color"));
+        item.tooltip_zh = strOr(m, "tooltipZh", strOr(m, "tooltip_zh", strOr(m, "tooltip")));
+        item.tooltip_en = strOr(m, "tooltipEn", strOr(m, "tooltip_en", strOr(m, "tooltip", item.tooltip_zh)));
+        item.priority = intOr(m, "priority", 0);
+        item.order = intOr(m, "order", 0);
+        item.seq = uint64Or(m, "seq", 0);
+        marks.push_back(std::move(item));
+      }
+      recomputeHasWorkspaceMarksLocked();
+    }
+
+    // 8f) 侧栏工作区分组模式（sidebar.workspace_groups）动态注册
+    if (payload.contains("registeredSidebarGroups") && payload["registeredSidebarGroups"].is_array()) {
+      dst.registered_sidebar_modes = parseSidebarModes(pid, payload["registeredSidebarGroups"]);
+    }
+
     // 9) 工作区标记（workspace.mark，按 workspaceId 或 pathKey 索引；传 null 清空）
     if (payload.contains("workspaceMarks")) {
       dst.workspace_marks.clear();
@@ -720,6 +820,21 @@ std::vector<SidebarGroupModeSnapshot> UiContributionStore::listSidebarGroupModes
     if (it == live_.end()) continue;
     for (const auto& m : it->second.sidebar_modes) appendMode(m);
   }
+  // 动态注册投影的侧栏模式：跨插件按 (priority, order, seq) 排序后追加；同 full_mode_id 仍以先前快照为准。
+  // 限制：旧 sidebarGroups 快照始终排在动态注册模式之前，两者之间不做 priority 交错排序。
+  std::vector<SidebarGroupModeSnapshot> registered;
+  for (const auto& pid : plugin_order_) {
+    auto it = live_.find(pid);
+    if (it == live_.end()) continue;
+    for (const auto& m : it->second.registered_sidebar_modes) registered.push_back(m);
+  }
+  std::stable_sort(registered.begin(), registered.end(),
+                   [](const SidebarGroupModeSnapshot& a, const SidebarGroupModeSnapshot& b) {
+                     if (a.priority != b.priority) return a.priority < b.priority;
+                     if (a.order != b.order) return a.order < b.order;
+                     return a.seq < b.seq;
+                   });
+  for (auto& m : registered) appendMode(std::move(m));
   for (const auto& [pid, modes] : cold_cache_) {
     if (live_.contains(pid) && !live_.at(pid).sidebar_modes.empty()) continue;
     for (const auto& m : modes) appendMode(m);
@@ -765,9 +880,18 @@ std::vector<HeaderBarSnapshot> UiContributionStore::listHeaderBars() const {
     if (it != live_.end() && it->second.header_bar.has_value() && !it->second.header_bar->items.empty()) {
       out.push_back(*it->second.header_bar);
     }
+    if (it != live_.end() && it->second.registered_header_bar.has_value() &&
+        !it->second.registered_header_bar->items.empty()) {
+      out.push_back(*it->second.registered_header_bar);
+    }
   }
-  std::stable_sort(out.begin(), out.end(),
-                   [](const HeaderBarSnapshot& a, const HeaderBarSnapshot& b) { return a.priority < b.priority; });
+  // 动态注册项带全局排序键；旧快照项默认 order=seq=0、priority 不变，因此保持原有相对顺序。
+  // 限制：同一插件的注册项聚合为一条 HeaderBarSnapshot；跨插件不会把条目交错进同一条顶栏，只按快照键排序。
+  std::stable_sort(out.begin(), out.end(), [](const HeaderBarSnapshot& a, const HeaderBarSnapshot& b) {
+    if (a.priority != b.priority) return a.priority < b.priority;
+    if (a.order != b.order) return a.order < b.order;
+    return a.seq < b.seq;
+  });
   return out;
 }
 
@@ -805,7 +929,9 @@ bool UiContributionStore::hasAnySessionBadges() const {
   std::scoped_lock lk(mu_);
   for (const auto& pid : plugin_order_) {
     auto it = live_.find(pid);
-    if (it != live_.end() && !it->second.session_badges.empty()) return true;
+    if (it != live_.end() && (!it->second.session_badges.empty() || !it->second.registered_session_badges.empty())) {
+      return true;
+    }
   }
   return false;
 }
@@ -820,11 +946,20 @@ std::vector<SessionBadgeItem> UiContributionStore::sessionBadgesFor(std::string_
     if (it == live_.end()) continue;
     if (auto bit = it->second.session_badges.find(sid); bit != it->second.session_badges.end()) {
       for (const auto& b : bit->second) {
-        if (out.size() >= 2) return out;
         out.push_back(b);
       }
     }
+    for (const auto& b : it->second.registered_session_badges) {
+      if (b.session_id == sid) out.push_back(b);
+    }
   }
+  // 注册项带全局 (priority, order, seq)；旧快照项默认 0 且稳定排序在前，保持原有优先次序
+  std::stable_sort(out.begin(), out.end(), [](const SessionBadgeItem& a, const SessionBadgeItem& b) {
+    if (a.priority != b.priority) return a.priority < b.priority;
+    if (a.order != b.order) return a.order < b.order;
+    return a.seq < b.seq;
+  });
+  if (out.size() > 2) out.resize(2);
   return out;
 }
 
@@ -942,21 +1077,28 @@ std::vector<WorkspaceMarkItem> UiContributionStore::workspaceMarksFor(std::strin
   std::scoped_lock lk(mu_);
   for (const auto& pid : plugin_order_) {
     auto it = live_.find(pid);
-    if (it == live_.end() || it->second.workspace_marks.empty()) continue;
-    const auto& mp = it->second.workspace_marks;
-    const std::vector<WorkspaceMarkItem>* matched = nullptr;
-    if (!workspace_id.empty()) {
-      if (auto mit = mp.find(std::string(workspace_id)); mit != mp.end()) matched = &mit->second;
-    }
-    if (!matched && !path_key.empty()) {
-      if (auto mit = mp.find(std::string(path_key)); mit != mp.end()) matched = &mit->second;
-    }
-    if (!matched) continue;
-    for (const auto& m : *matched) {
-      out.push_back(m);
-      if (out.size() >= 4) return out;
-    }
+    if (it == live_.end()) continue;
+    auto appendMatching = [&](const std::unordered_map<std::string, std::vector<WorkspaceMarkItem>>& mp) {
+      const std::vector<WorkspaceMarkItem>* matched = nullptr;
+      if (!workspace_id.empty()) {
+        if (auto mit = mp.find(std::string(workspace_id)); mit != mp.end()) matched = &mit->second;
+      }
+      if (!matched && !path_key.empty()) {
+        if (auto mit = mp.find(std::string(path_key)); mit != mp.end()) matched = &mit->second;
+      }
+      if (!matched) return;
+      for (const auto& m : *matched) out.push_back(m);
+    };
+    appendMatching(it->second.workspace_marks);
+    appendMatching(it->second.registered_workspace_marks);
   }
+  // 动态注册项按全局 (priority, order, seq)；旧快照项默认 0，稳定排序保持原次序
+  std::stable_sort(out.begin(), out.end(), [](const WorkspaceMarkItem& a, const WorkspaceMarkItem& b) {
+    if (a.priority != b.priority) return a.priority < b.priority;
+    if (a.order != b.order) return a.order < b.order;
+    return a.seq < b.seq;
+  });
+  if (out.size() > 4) out.resize(4);
   return out;
 }
 

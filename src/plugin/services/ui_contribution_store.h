@@ -44,6 +44,9 @@ struct SidebarGroupModeSnapshot {
   bool from_cold_cache = false;
   uint64_t rev = 0;
   uint64_t acked_action_seq = 0;
+  int priority = 0;
+  int order = 0;
+  uint64_t seq = 0;
   std::vector<SidebarGroupItem> groups;
   // 归属映射：优先按 workspace_id 查，次按归一化路径键 path_key 查
   std::unordered_map<std::string, std::string> assignments;
@@ -79,6 +82,9 @@ struct HeaderBarItem {
   bool running = false;
   bool active = false;
   bool closable = true;
+  int priority = 0;
+  int order = 0;
+  uint64_t seq = 0;
 };
 
 struct HeaderBarAction {
@@ -91,6 +97,8 @@ struct HeaderBarAction {
 struct HeaderBarSnapshot {
   std::string plugin_id;
   int priority = 100;
+  int order = 0;
+  uint64_t seq = 0;
   std::vector<HeaderBarItem> items;
   std::vector<HeaderBarAction> trailing_actions;
 };
@@ -122,9 +130,13 @@ struct CornerOverlaySnapshot {
 // ---- 5) 会话行微标模型（sidebar.session.badges） ----
 struct SessionBadgeItem {
   std::string plugin_id;
+  std::string session_id;
   std::string icon;
   std::string color;
   std::string tooltip;
+  int priority = 0;
+  int order = 0;
+  uint64_t seq = 0;
 };
 
 // ---- 6) 动态输入框/消息动作按钮模型（composer.actions / message.actions） ----
@@ -187,6 +199,9 @@ struct WorkspaceMarkItem {
   std::string color;
   std::string tooltip_zh;
   std::string tooltip_en;
+  int priority = 0;
+  int order = 0;
+  uint64_t seq = 0;
 };
 
 // 线程安全的外部插件原生 UI 贡献存储：
@@ -286,6 +301,12 @@ private:
     std::vector<WorkspaceHeaderActionItem> registered_header_actions;
     std::vector<CornerOverlaySnapshot> registered_corner_overlays;
     std::unordered_map<std::string, std::vector<WorkspaceMarkItem>> workspace_marks;
+    // 上述座位之外的现有 UI 座位（chat.header_bar / sidebar.session.badges / workspace.mark /
+    // sidebar.workspace_groups）的动态注册投影；同样与旧快照字段分开存放
+    std::optional<HeaderBarSnapshot> registered_header_bar;
+    std::vector<SessionBadgeItem> registered_session_badges;
+    std::unordered_map<std::string, std::vector<WorkspaceMarkItem>> registered_workspace_marks;
+    std::vector<SidebarGroupModeSnapshot> registered_sidebar_modes;
   };
 
   static SidebarGroupModeSnapshot applyOptimisticOverlay(SidebarGroupModeSnapshot base,

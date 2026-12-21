@@ -72,6 +72,9 @@ constexpr const char* kScriptBootstrapJs = R"JS(
   h.pinSession = (sessionId, pinned) => c('dsh/host/pin_session', { sessionId, pinned: pinned !== false });
   h.renameSession = (sessionId, title) => c('dsh/host/rename_session', { sessionId, title });
   h.emitPluginEvent = (sessionId, eventName, data) => c('dsh/host/emit_plugin_event', { sessionId, eventName, data: data || {} });
+  h.getSessionEvents = (sessionId, opts) => c('dsh/host/get_session_events', Object.assign({ sessionId }, opts || {}));
+  h.getHostEventSnapshot = (topic) => c('dsh/host/get_host_event_snapshot', { topic });
+  h.listDeclaredSlots = () => c('dsh/host/slots/declarations');
 
   // rc.4 Store seat 的 DSH-N 等价：state 为纯 JSON；actions 是草稿式变更函数 (draft, payload)。
   // 动作在插件自己的 QuickJS 运行时内执行，随后经 dsh/host/slots/store_sync 回投宿主槽位注册表并投影到条目字段。
@@ -98,8 +101,47 @@ constexpr const char* kScriptBootstrapJs = R"JS(
     seats.set(id, { state: JSON.parse(JSON.stringify(seed === undefined ? {} : seed)), actions: d.actions || {} });
     return new StoreSeat(id);
   };
-  // DSH-N 原生槽位始终已声明：inject 立即执行注册工厂；未声明的槽位键仍由 register 抛出
-  g.dsh.slots.inject = function(name, factory) { return factory(); };
+  // rc.4 inject 语义：工厂可返回 disposer 或 disposer 迭代器（逆序撤销），返回的 disposer 幂等。
+  // DSH-N 的原生槽位启动即全部声明，因此未知 name 立即抛普通 Error（不再静默挂起等待）。
+  const releaseInject = function(rec) {
+    const ds = rec.disposers;
+    rec.disposers = [];
+    for (let i = ds.length - 1; i >= 0; --i) {
+      try { ds[i](); } catch (e) { g.dsh.log('ERROR', 'slots.inject disposer failed: ' + e); }
+    }
+  };
+  const runInject = function(rec) {
+    if (rec.stopped) return;
+    let res = rec.factory();
+    const ds = [];
+    if (typeof res === 'function') {
+      ds.push(res);
+    } else if (res && typeof res !== 'string' && typeof res[Symbol.iterator] === 'function') {
+      try {
+        for (const d of res) { if (typeof d === 'function') ds.push(d); }
+      } catch (e) {
+        rec.disposers = ds;
+        releaseInject(rec);
+        rec.stopped = true;
+        throw e;
+      }
+    }
+    rec.disposers = ds;
+  };
+  g.dsh.slots.inject = function(name, factory) {
+    if (typeof name !== 'string' || !name) throw new TypeError('dsh.slots.inject(name, factory) requires a slot name');
+    if (typeof factory !== 'function') throw new TypeError('dsh.slots.inject(name, factory) requires a factory function');
+    if (!g.dsh.slots.isDeclared(name)) throw new Error('dsh.slots.inject: slot "' + name + '" is not declared');
+    const rec = { name, factory, stopped: false, disposers: [] };
+    runInject(rec);
+    let disposed = false;
+    return function() {
+      if (disposed) return;
+      disposed = true;
+      rec.stopped = true;
+      releaseInject(rec);
+    };
+  };
 
   g.console = { log: (...a) => g.dsh.log('INFO', ...a), info: (...a) => g.dsh.log('INFO', ...a), warn: (...a) => g.dsh.log('WARN', ...a), error: (...a) => g.dsh.log('ERROR', ...a) };
 })();
@@ -556,7 +598,16 @@ struct ScriptPluginRuntime::ActorImpl {
       JSValue state_val = JS_GetPropertyStr(ctx, store_val, "state");
       nlohmann::json state = nlohmann::json::object();
       std::string state_err;
-      if (!JS_IsException(state_val) && !exec::jsToJson(ctx, state_val, state, state_err, false)) {
+      if (JS_IsException(state_val)) {
+        // 取走并报告挂起异常，避免它污染后续 QuickJS 调用
+        JSValue exc = JS_GetException(ctx);
+        const std::string detail = exec::formatJsException(ctx, exc);
+        JS_FreeValue(ctx, exc);
+        JS_FreeValue(ctx, state_val);
+        JS_FreeValue(ctx, store_val);
+        return JS_ThrowPlainError(ctx, "dsh.slots.register failed: store.state getter threw: %s", detail.c_str());
+      }
+      if (!exec::jsToJson(ctx, state_val, state, state_err, false)) {
         state = nlohmann::json::object();
       }
       JS_FreeValue(ctx, state_val);
@@ -602,6 +653,12 @@ struct ScriptPluginRuntime::ActorImpl {
     }
     self->event_listeners["slot_action"].push_back(JS_DupValue(ctx, argv[0]));
     return JS_UNDEFINED;
+  }
+
+  static JSValue jsSlotsIsDeclared(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 1 || !JS_IsString(argv[0])) return JS_FALSE;
+    const std::string name = exec::jsToStdString(ctx, argv[0]);
+    return JS_NewBool(ctx, HostApiDispatcher::isSlotDeclared(name));
   }
 
   static JSValue registerNamedHandler(JSContext* ctx,
@@ -755,6 +812,7 @@ struct ScriptPluginRuntime::ActorImpl {
     JS_SetPropertyStr(ctx, slots_obj, "contribute", JS_NewCFunction(ctx, &jsSlotsContribute, "contribute", 1));
     JS_SetPropertyStr(ctx, slots_obj, "register", JS_NewCFunction(ctx, &jsSlotsRegister, "register", 1));
     JS_SetPropertyStr(ctx, slots_obj, "onAction", JS_NewCFunction(ctx, &jsSlotsOnAction, "onAction", 1));
+    JS_SetPropertyStr(ctx, slots_obj, "isDeclared", JS_NewCFunction(ctx, &jsSlotsIsDeclared, "isDeclared", 1));
     JS_SetPropertyStr(ctx, dsh_obj, "slots", slots_obj);
 
     JSValue ui_obj = JS_NewObject(ctx);
