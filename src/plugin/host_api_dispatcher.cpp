@@ -723,7 +723,23 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
     requireAnyCap(ctx.capabilities, {"session_events", "host_sessions"}, "session_events");
     const std::string sid = strParam(params, "sessionId");
     if (sid.empty()) throw JsonRpcErrorException::invalidParams("sessionId is required");
-    uint64_t after_seq = uintParam(params, "afterSeq", 0);
+    // afterSeq 可选游标，默认 -1（从头包含 seq=0 的事件；DSH-N 的 seq 从 0 起，0 是合法事件号）。
+    int64_t after_seq = -1;
+    if (params.is_object() && params.contains("afterSeq")) {
+      const auto& a = params["afterSeq"];
+      if (a.is_number_unsigned()) {
+        const uint64_t v = a.get<uint64_t>();
+        if (v > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+          throw JsonRpcErrorException::invalidParams("afterSeq is out of range");
+        }
+        after_seq = static_cast<int64_t>(v);
+      } else if (a.is_number_integer()) {
+        after_seq = a.get<int64_t>();
+      } else {
+        throw JsonRpcErrorException::invalidParams("afterSeq must be an integer");
+      }
+      if (after_seq < -1) throw JsonRpcErrorException::invalidParams("afterSeq must be >= -1");
+    }
     int limit = 100;
     if (!strictIntParam(params, "limit", limit) || limit <= 0 || limit > 500) {
       throw JsonRpcErrorException::invalidParams("limit must be an integer in 1..500");
@@ -734,7 +750,7 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
     nlohmann::json arr = nlohmann::json::array();
     size_t matched = 0;
     for (const auto& ev : events.value()) {
-      if (ev.seq <= after_seq) continue;
+      if (after_seq >= 0 && ev.seq <= static_cast<uint64_t>(after_seq)) continue;
       ++matched;
       if (static_cast<int>(arr.size()) >= limit) continue;
       arr.push_back(compat::SessionStore::serializeEvent(ev));
