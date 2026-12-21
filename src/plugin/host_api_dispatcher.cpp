@@ -2,6 +2,7 @@
 
 #include "compat/locks.h"
 #include "compat/paths.h"
+#include "plugin/services/host_query_service.h"
 #include "plugin/services/ui_contribution_store.h"
 #include "proto/rpc/jsonrpc_peer.h"
 
@@ -760,6 +761,17 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
             {"hasMore", matched > static_cast<size_t>(limit)}};
   }
 
+  // 2c) rc.4 workspaceFiles 只读文件接口与 session.search（headless 也可用，不依赖桌面 host actions）
+  if (method.starts_with("dsh/host/workspace_files/") || method.starts_with("dsh/host/workspaceFiles/")) {
+    requireAnyCap(ctx.capabilities, {"host_workspaces"}, "host_workspaces");
+    const std::string action(method.substr(method.rfind('/') + 1));
+    return host_query::workspaceFiles(ctx.session_mgr, action, params);
+  }
+  if (method == "dsh/host/session/search") {
+    requireAnyCap(ctx.capabilities, {"host_sessions"}, "host_sessions");
+    return host_query::searchSessions(ctx.session_mgr, params);
+  }
+
   auto host_actions = ctx.services ? ctx.services->get<ExternalPluginHostActions>() : nullptr;
   if (!host_actions) {
     throw JsonRpcErrorException(-32001, "Desktop host actions unavailable");
@@ -905,6 +917,42 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
     if (url.empty()) throw JsonRpcErrorException::invalidParams("url is required");
     auto r = host_actions->openExternal(url);
     if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    return {{"ok", true}};
+  }
+  if (method == "dsh/host/ui/get_theme") {
+    requireAnyCap(ctx.capabilities, {"host_ui"}, "host_ui");
+    auto r = host_actions->getUiContext();
+    if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    const bool dark = r.value().value("darkTheme", false);
+    const std::string id = dark ? "dark" : "light";
+    return {{"preference", id}, {"active", {{"id", id}, {"colorScheme", id}}}, {"revision", 0}};
+  }
+  if (method == "dsh/host/ui/get_locale") {
+    requireAnyCap(ctx.capabilities, {"host_ui"}, "host_ui");
+    auto r = host_actions->getUiContext();
+    if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    const std::string active = r.value().value("english", false) ? "en" : "zh";
+    return {{"active", active}, {"locales", nlohmann::json::array({{{"id", "en"}}, {{"id", "zh"}}})}, {"revision", 0}};
+  }
+  if (method == "dsh/host/ui/open_settings") {
+    requireAnyCap(ctx.capabilities, {"host_ui"}, "host_ui");
+    auto r = host_actions->openSettings();
+    if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    return {{"ok", true}};
+  }
+  if (method == "dsh/host/clipboard/read_text") {
+    requireAnyCap(ctx.capabilities, {"host_ui"}, "host_ui");
+    auto r = host_actions->readClipboardText();
+    if (!r) throw JsonRpcErrorException(-32002, r.error().message);
+    return {{"text", r.value()}};
+  }
+  if (method == "dsh/host/clipboard/write_text") {
+    requireAnyCap(ctx.capabilities, {"host_ui"}, "host_ui");
+    if (!params.is_object() || !params.contains("text") || !params["text"].is_string()) {
+      throw JsonRpcErrorException::invalidParams("text is required");
+    }
+    auto r = host_actions->writeClipboardText(params["text"].get<std::string>());
+    if (!r) throw JsonRpcErrorException(-32002, r.error().message);
     return {{"ok", true}};
   }
 

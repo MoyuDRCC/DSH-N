@@ -29,6 +29,7 @@ add_library(dsh_plugin STATIC
   host_api_dispatcher.cpp
   agent_hook_bridge.cpp
   services/ui_contribution_store.cpp
+  services/host_query_service.cpp
   native_plugin_host.cpp
   script_plugin_runtime.cpp
   bundle_plugin.cpp

@@ -157,6 +157,21 @@ public:
     (void)topic;
     return std::nullopt;
   }
+
+  // ---- 只读 UI 上下文、设置入口与剪贴板（rc.4 客户端/Electron 同名能力） ----
+  virtual Result<nlohmann::json> getUiContext() {
+    return Error::make(ErrorDomain::Internal, "UNSUPPORTED", "getUiContext unavailable");
+  }
+  virtual Result<void> openSettings() {
+    return Error::make(ErrorDomain::Internal, "UNSUPPORTED", "openSettings unavailable");
+  }
+  virtual Result<std::string> readClipboardText() {
+    return Error::make(ErrorDomain::Internal, "UNSUPPORTED", "readClipboardText unavailable");
+  }
+  virtual Result<void> writeClipboardText(std::string_view text_utf8) {
+    (void)text_utf8;
+    return Error::make(ErrorDomain::Internal, "UNSUPPORTED", "writeClipboardText unavailable");
+  }
 };
 
 // 外部插件统一运行时接口（同时收敛 C++ Native 子进程与内置 QuickJS 沙箱脚本运行时）

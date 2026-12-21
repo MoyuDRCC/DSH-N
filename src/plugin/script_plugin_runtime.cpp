@@ -75,6 +75,21 @@ constexpr const char* kScriptBootstrapJs = R"JS(
   h.getSessionEvents = (sessionId, opts) => c('dsh/host/get_session_events', Object.assign({ sessionId }, opts || {}));
   h.getHostEventSnapshot = (topic) => c('dsh/host/get_host_event_snapshot', { topic });
   h.listDeclaredSlots = () => c('dsh/host/slots/declarations');
+  h.getTheme = () => c('dsh/host/ui/get_theme');
+  h.getLocale = () => c('dsh/host/ui/get_locale');
+  h.openSettings = () => c('dsh/host/ui/open_settings');
+  h.searchSessions = (query) => c('dsh/host/session/search', { query });
+  h.clipboard = {
+    readText: () => c('dsh/host/clipboard/read_text').then((r) => r.text),
+    writeText: (text) => c('dsh/host/clipboard/write_text', { text: String(text) }),
+  };
+  h.workspaceFiles = {
+    scopeOf: (sessionId) => c('dsh/host/workspace_files/scopeOf', { sessionId }),
+    list: (sessionId, path) => c('dsh/host/workspace_files/list', { sessionId, path: path || '' }),
+    stat: (sessionId, path) => c('dsh/host/workspace_files/stat', { sessionId, path }),
+    read: (sessionId, path, opts) => c('dsh/host/workspace_files/read', Object.assign({ sessionId, path }, opts || {})),
+    search: (sessionId, request) => c('dsh/host/workspace_files/search', Object.assign({ sessionId }, request || {})),
+  };
 
   // rc.4 Store seat 的 DSH-N 等价：state 为纯 JSON；actions 是草稿式变更函数 (draft, payload)。
   // 动作在插件自己的 QuickJS 运行时内执行，随后经 dsh/host/slots/store_sync 回投宿主槽位注册表并投影到条目字段。

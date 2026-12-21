@@ -2,6 +2,7 @@
 
 #include "base/utf.h"
 #include "compat/paths.h"
+#include "plugin/desktop/cua/cua_backend.h"
 #include "plugin/services/external_plugin_service.h"
 #include "plugin/services/ui_contribution_store.h"
 #include "ui/plugin_ui/plugin_modal_host.h"
@@ -153,6 +154,12 @@ public:
 
   Result<void> navigatePage(std::string_view page_id) override {
     const std::string pid(page_id);
+    if (pid == "settings") {
+      if (!postCtrl([](AppController& c) { c.openSettings(SettingsSection::General); })) {
+        return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
+      }
+      return Result<void>::success();
+    }
     if (!postToUi([pid](IUiHostBridge& b) {
           if (pid == "chat") b.navigateMainPage(MainPage::Chat, {});
           else if (pid == "plugins") b.navigateMainPage(MainPage::Plugins, {});
@@ -327,7 +334,38 @@ public:
     return ok ? out : std::nullopt;
   }
 
-private:
+  Result<nlohmann::json> getUiContext() override {
+    nlohmann::json out = nlohmann::json::object();
+    const bool ok = runOnUiSync([&](IUiHostBridge& b) {
+      out = {{"darkTheme", b.isDarkTheme()}, {"english", b.isEnglish()}};
+    });
+    if (!ok) return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
+    return out;
+  }
+
+  Result<void> openSettings() override {
+    if (!postCtrl([](AppController& c) { c.openSettings(SettingsSection::General); })) {
+      return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
+    }
+    return Result<void>::success();
+  }
+
+  Result<std::string> readClipboardText() override {
+    std::string text;
+    if (!plugin::cua::readClipboardTextUtf8(text)) {
+      return Error::make(ErrorDomain::Io, "CLIPBOARD_READ_FAILED", "Cannot read text from the system clipboard");
+    }
+    return text;
+  }
+
+  Result<void> writeClipboardText(std::string_view text_utf8) override {
+    if (!plugin::cua::writeClipboardTextUtf8(text_utf8)) {
+      return Error::make(ErrorDomain::Io, "CLIPBOARD_WRITE_FAILED", "Cannot write text to the system clipboard");
+    }
+    return Result<void>::success();
+  }
+
+ private:
   bool postToUi(std::function<void(IUiHostBridge&)> fn) const {
     if (!alive_ || !alive_->load(std::memory_order_acquire)) return false;
     std::scoped_lock lk(*bridge_mu_);
