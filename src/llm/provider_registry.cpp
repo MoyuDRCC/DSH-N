@@ -10,6 +10,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <mutex>
 
 namespace dsh::llm {
@@ -27,6 +30,59 @@ void upsertHeader(std::vector<std::pair<std::string, std::string>>& headers,
   headers.emplace_back(std::string(name), std::move(value));
 }
 
+
+
+// 最小 AWS INI 读取（~/.aws/credentials 与 ~/.aws/config），避免为静态凭据引入 SDK。
+std::map<std::string, std::string> readAwsIniSection(const std::filesystem::path& path, const std::string& section) {
+  std::ifstream in(path);
+  std::map<std::string, std::string> out;
+  if (!in.is_open()) return out;
+  auto trim = [](std::string s) {
+    const size_t b = s.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return std::string{};
+    const size_t e = s.find_last_not_of(" \t\r\n");
+    return s.substr(b, e - b + 1);
+  };
+  std::string line, current;
+  while (std::getline(in, line)) {
+    const std::string t = trim(line);
+    if (t.empty() || t[0] == '#' || t[0] == ';') continue;
+    if (t.front() == '[' && t.back() == ']') {
+      current = trim(t.substr(1, t.size() - 2));
+      continue;
+    }
+    if (current != section) continue;
+    const size_t eq = t.find('=');
+    if (eq == std::string::npos) continue;
+    out[trim(t.substr(0, eq))] = trim(t.substr(eq + 1));
+  }
+  return out;
+}
+
+struct AwsSharedProfile {
+  std::string access_key;
+  std::string secret_key;
+  std::string session_token;
+  std::string region;
+};
+
+AwsSharedProfile loadAwsSharedProfile(const std::string& profile, const std::string& credentials_file,
+                                       const std::string& config_file) {
+  AwsSharedProfile out;
+  const std::string name = profile.empty() ? "default" : profile;
+  if (!credentials_file.empty()) {
+    const auto kv = readAwsIniSection(credentials_file, name);
+    if (auto it = kv.find("aws_access_key_id"); it != kv.end()) out.access_key = it->second;
+    if (auto it = kv.find("aws_secret_access_key"); it != kv.end()) out.secret_key = it->second;
+    if (auto it = kv.find("aws_session_token"); it != kv.end()) out.session_token = it->second;
+  }
+  if (!config_file.empty()) {
+    const std::string section = name == "default" ? "default" : "profile " + name;
+    const auto kv = readAwsIniSection(config_file, section);
+    if (auto it = kv.find("region"); it != kv.end()) out.region = it->second;
+  }
+  return out;
+}
 
 void warnOnce(const std::string& key, const std::string& message) {
   static std::mutex mu;
@@ -279,6 +335,17 @@ public:
       const char* value = std::getenv(key.c_str());
       return value != nullptr ? std::string(value) : std::string{};
     };
+    // AWS_PROFILE 的共享凭据/config：仅在进程环境变量未提供对应 AWS_* 值时补充。
+    auto loadAwsProfile = [&]() {
+      std::string home = resolveEnvVar("USERPROFILE");
+      if (home.empty()) home = resolveEnvVar("HOME");
+      const std::filesystem::path base = home.empty() ? std::filesystem::path{} : std::filesystem::path(home) / ".aws";
+      std::string cred_file = resolveEnvVar("AWS_SHARED_CREDENTIALS_FILE");
+      std::string config_file = resolveEnvVar("AWS_CONFIG_FILE");
+      if (cred_file.empty() && !base.empty()) cred_file = (base / "credentials").string();
+      if (config_file.empty() && !base.empty()) config_file = (base / "config").string();
+      return loadAwsSharedProfile(resolveEnvVar("AWS_PROFILE"), cred_file, config_file);
+    };
     std::string missing_base_url_env;
     auto expandBaseUrlEnv = [&](std::string url) -> std::string {
       const std::pair<const char*, const char*> placeholders[] = {
@@ -414,6 +481,7 @@ public:
       const std::string env_region = [&] {
         std::string r = resolveEnvVar("AWS_REGION");
         if (r.empty()) r = resolveEnvVar("AWS_DEFAULT_REGION");
+        if (r.empty()) r = loadAwsProfile().region;
         return r;
       }();
       std::string base;
@@ -541,7 +609,19 @@ public:
         auto t = tryResolveRefValue("AWS_SESSION_TOKEN", aws_session_token);
         if (!t) return t.error();
         used_aws_sigv4 = a.value() && s.value();
-        if (!used_aws_sigv4) { aws_access_key.clear(); aws_secret_key.clear(); aws_session_token.clear(); }
+        if (!used_aws_sigv4) {
+          aws_access_key.clear();
+          aws_secret_key.clear();
+          aws_session_token.clear();
+          // 环境变量没有 AK/SK 时回退到 AWS_PROFILE（共享 credentials 文件）。
+          const AwsSharedProfile shared = loadAwsProfile();
+          if (!shared.access_key.empty() && !shared.secret_key.empty()) {
+            aws_access_key = shared.access_key;
+            aws_secret_key = shared.secret_key;
+            aws_session_token = shared.session_token;
+            used_aws_sigv4 = true;
+          }
+        }
       }
     } else if (auth_order_ == DeepSeekAuthOrder::PreferAccountThenApiKey) {
       auto acc_ok = tryResolveAccount();

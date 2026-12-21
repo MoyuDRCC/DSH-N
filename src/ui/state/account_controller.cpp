@@ -301,13 +301,16 @@ void AccountController::discoverProviderModelsAsync(
       return;
     }
 
-    // 对齐四协议模型探测端点拼接规则
+    // 模型探测端点拼接规则（对齐各协议官方 API）
     std::string endpoint;
-    if (protocol == "google-generative-ai") {
+    if (protocol == "google-generative-ai" || protocol == "google-interactions") {
       endpoint = base + "/models?pageSize=1000";
     } else if (protocol == "anthropic-messages") {
       const std::string root = base.ends_with("/v1") ? base.substr(0, base.size() - 3) : base;
       endpoint = root + "/v1/models?limit=1000";
+    } else if (protocol == "mistral-conversations") {
+      const std::string root = base.ends_with("/v1") ? base.substr(0, base.size() - 3) : base;
+      endpoint = root + "/v1/models";
     } else {
       endpoint = base + "/models";
     }
@@ -329,7 +332,7 @@ void AccountController::discoverProviderModelsAsync(
     if (protocol == "anthropic-messages") {
       req.headers.emplace_back("anthropic-version", "2023-06-01");
       if (!secret.empty()) req.headers.emplace_back("x-api-key", secret);
-    } else if (protocol == "google-generative-ai") {
+    } else if (protocol == "google-generative-ai" || protocol == "google-interactions") {
       if (!secret.empty()) req.headers.emplace_back("x-goog-api-key", secret);
     } else if (!secret.empty()) {
       req.headers.emplace_back("Authorization", "Bearer " + secret);
