@@ -60,3 +60,12 @@
 2. 当前会话为 headless/无桌面实时界面，WebView 页面 `web/index.html` 的可视化渲染与 `window.dsh.invoke` 前端点击交互未在真实窗口内肉眼验证；后端 RPC 注册与插件安装、初始化日志均已验证。页面代码按 Gateway 契约（`window.dsh.invoke` + `dsh/ui_context`）实现。
 3. `pwsh` 在本会话沙箱内报 `SetNamedSecurityInfoW failed (win32=5)`，未影响 manifest 校验、安装和日志检查。
 4. 未修改 DSH-N 源码，未触碰原版 DSH 的 `storages/workspace.json`、`profiles/desktop/cordis.patch.yml`、`$DSH_HOME/plugin-data/`；新文件仅在 `build/creator-e2e/`。
+
+## 4. 桌面端真实窗口验证（DSH-N Desktop）
+
+用 `build/src/app_desktop/dsh_desktop.exe` 启动 DSH-N 桌面端，启动后两个插件均已被加载（先通过 `dsh_cli --plugins enable` 持久启用）：
+
+- 原生槽位：窗口顶栏出现「快捷操作 demo」标签，输入区出现「快捷操作」按钮；点击顶栏标签后弹出 Toast「快捷操作标签点击（累计 1 次）」，KV 写入成功。截图：`screenshots/desktop-quick-actions-toast.webp`。
+- 网关页面：从「更多 → 网关仪表盘」打开 WebView2 页面；页面通过 `window.dsh.invoke` 成功显示真实 Host 数据：主题 `light`、语言 `zh`、会话数量 `200`、工作区数量 `50`、页面刷新计数 KV 1、最近会话标题与原始 JSON。
+- 点击页面「刷新数据」按钮后，更新时间刷新、KV 计数从 `1` 变为 `2`，证明页面 → 插件后端 → Host API → 页面 的真实 RPC 闭环。截图：`screenshots/desktop-gateway-dashboard.webp`。
+- 桌面端验证完毕后已关闭本次启动的 DSH-N 窗口；两个插件保持启用（`$DSH_HOME/plugins`）。
