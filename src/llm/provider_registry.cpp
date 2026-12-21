@@ -1,5 +1,6 @@
 #include "llm/protocol_wire.h"
 #include "llm/provider_catalog.h"
+#include "llm/extended_protocols.h"
 
 #include "account/client_identity.h"
 #include "base/crypto.h"
@@ -264,6 +265,12 @@ public:
     const bool is_messages_proto = (is_deepseek_messages || wire_protocol == "anthropic-messages");
     const bool is_responses_proto = (wire_protocol == "openai-responses" || is_azure_responses);
     const bool is_gemini_proto = (wire_protocol == "google-generative-ai");
+    const bool is_vertex_proto = (wire_protocol == "google-vertex");
+    const bool is_bedrock_proto = (wire_protocol == "bedrock-converse-stream");
+    const bool is_mistral_proto = (wire_protocol == "mistral-conversations");
+    const bool is_codex_proto = (wire_protocol == "openai-codex-responses");
+    const bool is_pi_messages_proto = (wire_protocol == "pi-messages");
+    const bool is_interactions_proto = (wire_protocol == "google-interactions");
 
     // rc.4 的 baseURLEnv / {ENV} 占位符只读进程环境变量：不能从 .credentials.yaml 取同名的托管凭据（如 AZURE_OPENAI_API_KEY 之类的误用）。
     auto resolveEnvVar = [&](std::string_view name) -> std::string {
@@ -311,7 +318,7 @@ public:
             if (!resource.empty()) route_base_url = "https://" + resource + ".openai.azure.com/openai/v1";
           }
         }
-      } else if (unset_or_default && catalog_model != nullptr && !catalog_model->base_url.empty()) {
+      } else if (unset_or_default && catalog_model != nullptr && !catalog_model->base_url.empty() && !is_vertex_proto) {
         route_base_url = expandBaseUrlEnv(catalog_model->base_url);
         if (!missing_base_url_env.empty()) {
           return Error::make(ErrorDomain::Llm, "MISSING_BASE_URL_ENV",
@@ -378,6 +385,73 @@ public:
     } else {
       endpoint = detail::resolveRouteEndpoint(effective_profile, effective_req.selection.model);
     }
+    std::string bedrock_region;
+    if (is_vertex_proto) {
+      // Vertex 的 API key（Express）模式忽略目录里的 {location} 主机占位符，走全局 aiplatform 端点；
+      // 自定义 baseUrl 按 @google/genai 的 COLLECTION 语义直接拼到 publishers/google/models 之前。
+      std::string custom = profile_.base_url;
+      if (catalog_provider != nullptr && custom == catalog_provider->default_base_url) custom.clear();
+      std::string base = custom.empty() ? std::string{"https://aiplatform.googleapis.com"} : trimAsciiCopy(custom);
+      while (!base.empty() && base.back() == '/') base.pop_back();
+      bool has_version = false;
+      const size_t scheme = base.find("://");
+      const size_t path_start = scheme == std::string::npos ? 0 : base.find('/', scheme + 3);
+      if (path_start != std::string::npos) {
+        const std::string path = base.substr(path_start);
+        for (size_t pos = 0; pos < path.size();) {
+          while (pos < path.size() && path[pos] == '/') ++pos;
+          const size_t end = path.find('/', pos);
+          const std::string seg = path.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+          if (seg.size() >= 2 && seg[0] == 'v' && std::isdigit(static_cast<unsigned char>(seg[1])) &&
+              seg.find_first_not_of("0123456789beta", 1) == std::string::npos) { has_version = true; break; }
+          if (end == std::string::npos) break;
+          pos = end;
+        }
+      }
+      if (!has_version) base += "/v1";
+      endpoint = base + "/publishers/google/models/" + effective_req.selection.model + ":streamGenerateContent?alt=sse";
+    } else if (is_bedrock_proto) {
+      const std::string env_region = [&] {
+        std::string r = resolveEnvVar("AWS_REGION");
+        if (r.empty()) r = resolveEnvVar("AWS_DEFAULT_REGION");
+        return r;
+      }();
+      std::string base;
+      const bool custom_base = !profile_.base_url.empty() &&
+                               (catalog_provider == nullptr || profile_.base_url != catalog_provider->default_base_url);
+      if (custom_base) {
+        base = trimAsciiCopy(profile_.base_url);
+      } else if (!env_region.empty()) {
+        base = "https://bedrock-runtime." + env_region + ".amazonaws.com";
+      } else if (catalog_model != nullptr && !catalog_model->base_url.empty()) {
+        base = catalog_model->base_url;
+      } else {
+        base = "https://bedrock-runtime.us-east-1.amazonaws.com";
+      }
+      while (!base.empty() && base.back() == '/') base.pop_back();
+      bedrock_region = detail::bedrockArnRegion(effective_req.selection.model);
+      if (bedrock_region.empty()) bedrock_region = env_region;
+      if (bedrock_region.empty()) bedrock_region = detail::bedrockEndpointRegion(base);
+      if (bedrock_region.empty()) bedrock_region = "us-east-1";
+      endpoint = base + "/model/" + detail::awsEndpointEncode(effective_req.selection.model) + "/converse-stream";
+    } else if (is_mistral_proto) {
+      while (!route_base_url.empty() && route_base_url.back() == '/') route_base_url.pop_back();
+      endpoint = route_base_url + "/v1/chat/completions";
+    } else if (is_codex_proto) {
+      std::string base = trimAsciiCopy(route_base_url);
+      while (!base.empty() && base.back() == '/') base.pop_back();
+      if (base.ends_with("/codex/responses")) endpoint = base;
+      else if (base.ends_with("/codex")) endpoint = base + "/responses";
+      else endpoint = base + "/codex/responses";
+    } else if (is_pi_messages_proto) {
+      std::string base = trimAsciiCopy(route_base_url);
+      while (!base.empty() && base.back() == '/') base.pop_back();
+      endpoint = base + "/messages";
+    } else if (is_interactions_proto) {
+      std::string base = trimAsciiCopy(route_base_url);
+      while (!base.empty() && base.back() == '/') base.pop_back();
+      endpoint = base + "/interactions:createPerUserQuota";
+    }
     const std::string effective_thinking_format =
         detail::resolveEffectiveThinkingFormat(effective_profile, endpoint, model_disables_reasoning);
     const detail::ReasoningWireSpec reasoning_spec = detail::resolveReasoningWireSpec(
@@ -431,7 +505,45 @@ public:
       return false;
     };
 
-    if (auth_order_ == DeepSeekAuthOrder::PreferAccountThenApiKey) {
+    bool used_aws_sigv4 = false;
+    bool skip_aws_auth = false;
+    std::string aws_access_key;
+    std::string aws_secret_key;
+    std::string aws_session_token;
+    auto tryResolveRefValue = [&](std::string_view ref, std::string& out) -> Result<bool> {
+      if (!credentials_ || ref.empty()) return false;
+      auto cred = credentials_->resolve(ref);
+      if (!cred) return cred.error();
+      if (cred.value().has_value() && !cred.value()->secret.empty()) {
+      out = std::string(cred.value()->secret.expose());
+        return true;
+      }
+      return false;
+    };
+    if (catalog_provider != nullptr && catalog_provider->auth == CatalogAuth::AwsBedrock) {
+      skip_aws_auth = resolveEnvVar("AWS_BEDROCK_SKIP_AUTH") == "1";
+      // Bearer token 优先；它不是 AWS 的 access key 引用名。
+      if (!profile_.api_key_env.empty() && profile_.api_key_env != "AWS_ACCESS_KEY_ID" &&
+          profile_.api_key_env != "AWS_SECRET_ACCESS_KEY" && profile_.api_key_env != "AWS_SESSION_TOKEN") {
+        auto ok = tryResolveOneRef(profile_.api_key_env);
+        if (!ok) return ok.error();
+      }
+      if (resolved_secret.empty()) {
+        auto ok = tryResolveOneRef("AWS_BEARER_TOKEN_BEDROCK");
+        if (!ok) return ok.error();
+      }
+      if (resolved_secret.empty() && !skip_aws_auth) {
+        const std::string access_ref = profile_.api_key_env == "AWS_ACCESS_KEY_ID" ? profile_.api_key_env : "AWS_ACCESS_KEY_ID";
+        auto a = tryResolveRefValue(access_ref, aws_access_key);
+        if (!a) return a.error();
+        auto s = tryResolveRefValue("AWS_SECRET_ACCESS_KEY", aws_secret_key);
+        if (!s) return s.error();
+        auto t = tryResolveRefValue("AWS_SESSION_TOKEN", aws_session_token);
+        if (!t) return t.error();
+        used_aws_sigv4 = a.value() && s.value();
+        if (!used_aws_sigv4) { aws_access_key.clear(); aws_secret_key.clear(); aws_session_token.clear(); }
+      }
+    } else if (auth_order_ == DeepSeekAuthOrder::PreferAccountThenApiKey) {
       auto acc_ok = tryResolveAccount();
       if (!acc_ok) return acc_ok.error();
       if (!acc_ok.value()) {
@@ -456,7 +568,7 @@ public:
         profile_.api_key_env.empty() &&
         !profile_.base_url.empty();
 
-    if (resolved_secret.empty() && !allow_keyless_custom) {
+    if (resolved_secret.empty() && !used_aws_sigv4 && !skip_aws_auth && !allow_keyless_custom) {
       if (catalog_provider != nullptr && catalog_provider->credential_envs.empty()) {
         return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
                            "Provider '" + profile_.provider_id +
@@ -485,6 +597,34 @@ public:
                          "Provider '" + profile_.provider_id +
                              "' is not a built-in catalog route and does not declare an explicit api protocol",
                          false);
+    }
+    std::string codex_account_id;
+    if (is_codex_proto && !resolved_secret.empty()) {
+      // Codex OAuth 访问令牌是 JWT，chatgpt_account_id 取自固定 claim；也允许用环境变量覆盖非 JWT 令牌。
+      const std::string token(resolved_secret.expose());
+      const size_t d1 = token.find('.');
+      const size_t d2 = d1 == std::string::npos ? std::string::npos : token.find('.', d1 + 1);
+      if (d1 != std::string::npos && d2 != std::string::npos) {
+        std::string payload = token.substr(d1 + 1, d2 - d1 - 1);
+        for (char& c : payload) {
+          if (c == '-') c = '+';
+          else if (c == '_') c = '/';
+        }
+        while (payload.size() % 4 != 0) payload.push_back('=');
+        if (auto decoded = crypto::fromBase64(payload); decoded.has_value()) {
+          const auto claims = nlohmann::json::parse(decoded->begin(), decoded->end(), nullptr, false);
+          if (claims.is_object() && claims.contains("https://api.openai.com/auth") &&
+              claims["https://api.openai.com/auth"].is_object()) {
+            codex_account_id = jsonStrOr(claims["https://api.openai.com/auth"], "chatgpt_account_id");
+          }
+        }
+      }
+      if (codex_account_id.empty()) codex_account_id = resolveEnvVar("OPENAI_CODEX_ACCOUNT_ID");
+      if (codex_account_id.empty()) {
+        return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
+                           "Provider 'openai-codex' could not read chatgpt_account_id from OPENAI_CODEX_ACCESS_TOKEN; "
+                           "set OPENAI_CODEX_ACCOUNT_ID when using a non-JWT access token", false);
+      }
     }
     std::vector<std::pair<std::string, std::string>> auth_headers;
     if (!resolved_secret.empty()) {
@@ -646,7 +786,7 @@ public:
       } else if (wire_protocol == "anthropic-messages") {
         body_json = detail::serializeAnthropicMessagesBodyEx(
             effective_req, reasoning_spec, profile_.cache_retention != "none");
-      } else if (is_gemini_proto) {
+      } else if (is_gemini_proto || is_vertex_proto) {
         body_json = detail::serializeGeminiBodyEx(effective_req, reasoning_spec);
       } else if (is_responses_proto) {
         ProviderRegistry::OpenAiWireOptions resp_opts;
@@ -654,6 +794,18 @@ public:
                                               ? profile_.compat.prompt_cache_key_mode
                                               : (catalog_model != nullptr ? catalog_model->prompt_cache_key_mode : std::string{});
         body_json = detail::serializeOpenAiResponsesBodyEx(effective_req, reasoning_spec, resp_opts);
+      } else if (is_codex_proto) {
+        body_json = detail::serializeCodexBodyEx(effective_req, reasoning_spec);
+      } else if (is_mistral_proto) {
+        body_json = detail::serializeMistralBodyEx(effective_req, reasoning_spec);
+      } else if (is_pi_messages_proto) {
+        body_json = detail::serializePiMessagesBodyEx(effective_req, reasoning_spec, profile_.cache_retention);
+      } else if (is_interactions_proto) {
+        body_json = detail::serializeGoogleInteractionsBodyEx(effective_req, reasoning_spec);
+      } else if (is_bedrock_proto) {
+        body_json = detail::serializeBedrockBodyEx(
+            effective_req, reasoning_spec, profile_.thinking_budgets, effective_req.selection.model,
+            catalog_model != nullptr ? catalog_model->name : std::string{}, profile_.cache_retention);
       } else {
         const bool is_openai_direct = (endpoint.find("api.openai.com") != std::string::npos);
         const bool is_openrouter = (endpoint.find("openrouter.ai") != std::string::npos);
@@ -729,7 +881,7 @@ public:
                  "Provider=" + profile_.provider_id + " model=" + effective_req.selection.model +
                      ": cacheRetention=long is not supported by this model (supportsLongCacheRetention=false); using short retention");
       }
-      if (!profile_.cache_retention.empty() && wire_protocol == "google-generative-ai") {
+      if (!profile_.cache_retention.empty() && (wire_protocol == "google-generative-ai" || is_vertex_proto)) {
         warnOnce("cache-google-" + profile_.provider_id,
                  "Provider=" + profile_.provider_id +
                      ": cacheRetention is not applicable to google-generative-ai (pi-ai 1.9.0) and has no effect");
@@ -796,7 +948,7 @@ public:
             const int64_t room = std::max<int64_t>(1024, static_cast<int64_t>(effective_req.selection.max_tokens) - 1024);
             body_json["thinking"]["budget_tokens"] = std::min(*budget, room);
           }
-        } else if (wire_protocol == "google-generative-ai") {
+        } else if (wire_protocol == "google-generative-ai" || is_vertex_proto) {
           if (body_json.contains("generationConfig") && body_json["generationConfig"].is_object() &&
               body_json["generationConfig"].contains("thinkingConfig") &&
               body_json["generationConfig"]["thinkingConfig"].is_object()) {
@@ -811,6 +963,8 @@ public:
               tc["thinkingBudget"] = *budget;
             }
           }
+        } else if (is_bedrock_proto) {
+          // Bedrock 的 budget 已在 serializeBedrockBodyEx 内消费。
         } else {
           warnOnce("budget-proto-" + profile_.provider_id + "-" + wire_protocol,
                    "Provider=" + profile_.provider_id + ": thinkingBudgets is not wired for protocol '" + wire_protocol +
@@ -832,6 +986,8 @@ public:
       http_req.headers.emplace_back("User-Agent", net::defaultUserAgent());
       http_req.headers.emplace_back("Content-Type", "application/json");
       http_req.headers.emplace_back("Accept", "text/event-stream");
+      if (is_bedrock_proto) upsertHeader(http_req.headers, "Accept", "application/vnd.amazon.eventstream");
+      if (is_codex_proto) http_req.headers.emplace_back("originator", "pi");
       // pi-ai 目录模型自带的请求头（Copilot 客户端标识、NVIDIA NVCF 等）；协议/认证保留头稍后由认证与协议层覆盖。
       if (catalog_model != nullptr) {
         for (const auto& [hk, hv] : catalog_model->headers) {
@@ -867,6 +1023,22 @@ public:
           upsertHeader(http_req.headers, "x-client-request-id", effective_req.deepseek_ext.session_id);
         }
       }
+      if (is_codex_proto) {
+        upsertHeader(http_req.headers, "OpenAI-Beta", "responses=experimental");
+        upsertHeader(http_req.headers, "chatgpt-account-id", codex_account_id);
+        if (!effective_req.deepseek_ext.session_id.empty()) {
+          upsertHeader(http_req.headers, "session-id", effective_req.deepseek_ext.session_id);
+          upsertHeader(http_req.headers, "x-client-request-id", effective_req.deepseek_ext.session_id);
+        }
+      }
+      if (is_mistral_proto && !effective_req.deepseek_ext.session_id.empty() &&
+          profile_.cache_retention != "none") {
+        bool has_affinity = false;
+        for (const auto& [hk, hv] : http_req.headers) {
+          if (detail::eqAsciiIgnoreCase(hk, "x-affinity")) { has_affinity = true; break; }
+        }
+        if (!has_affinity) upsertHeader(http_req.headers, "x-affinity", effective_req.deepseek_ext.session_id);
+      }
       if (is_messages_proto) {
         upsertHeader(http_req.headers, "anthropic-version", "2023-06-01");
       }
@@ -895,6 +1067,9 @@ public:
         if (effective_req.deepseek_ext.is_compact) {
           upsertHeader(http_req.headers, "x-deepseek-harness-compact", "1");
         }
+      }
+      if (used_aws_sigv4) {
+        detail::signAwsBedrockRequest(http_req, aws_access_key, aws_secret_key, aws_session_token, bedrock_region);
       }
       return Result<void>::success();
     };
@@ -929,6 +1104,10 @@ public:
       TokenUsage messages_usage;
       OpenAiResponsesSseState responses_state;
       GeminiSseState gemini_state;
+      detail::MistralSseState mistral_state;
+      detail::PiMessagesSseState pi_messages_state;
+      detail::GoogleInteractionsSseState interactions_state;
+      detail::BedrockSseState bedrock_state;
       std::optional<Error> sse_error;
 
       // 仅在收到可见内容或工具调用增量时置位 emitted_any，避免 ping / message_start / error 误判
@@ -951,7 +1130,7 @@ public:
         on_chunk(c);
       };
 
-      net::SseParser sse([&](const net::SseEvent& ev) {
+      auto onSseEvent = [&](const net::SseEvent& ev) {
         if (ev.data == "[DONE]") {
           saw_done_marker = true;
         }
@@ -965,16 +1144,37 @@ public:
             }
           }
           detail::handleMessagesSseEvent(ev, tracked_on_chunk, messages_usage, sse_error);
-        } else if (is_gemini_proto) {
+        } else if (is_gemini_proto || is_vertex_proto) {
           ProviderRegistry::parseGeminiSseEvent(ev, tracked_on_chunk, gemini_state);
           if (gemini_state.stream_error.has_value()) sse_error = gemini_state.stream_error;
-        } else if (is_responses_proto) {
+        } else if (is_responses_proto || is_codex_proto) {
           ProviderRegistry::parseOpenAiResponsesSseEvent(ev, tracked_on_chunk, responses_state);
           if (responses_state.stream_error.has_value()) sse_error = responses_state.stream_error;
+        } else if (is_mistral_proto) {
+          detail::handleMistralSseEvent(ev, tracked_on_chunk, mistral_state);
+          if (mistral_state.stream_error.has_value()) sse_error = mistral_state.stream_error;
+        } else if (is_pi_messages_proto) {
+          detail::handlePiMessagesSseEvent(ev, tracked_on_chunk, pi_messages_state);
+          if (pi_messages_state.stream_error.has_value()) sse_error = pi_messages_state.stream_error;
+        } else if (is_interactions_proto) {
+          detail::handleGoogleInteractionsSseEvent(ev, tracked_on_chunk, interactions_state);
+          if (interactions_state.stream_error.has_value()) sse_error = interactions_state.stream_error;
+        } else if (is_bedrock_proto) {
+          detail::handleBedrockSseEvent(ev, tracked_on_chunk, bedrock_state);
+          if (bedrock_state.stream_error.has_value()) sse_error = bedrock_state.stream_error;
         } else {
           detail::handleOpenAiCompletionsSseEvent(
               ev, tracked_on_chunk, text_idx, reason_idx, tool_map, next_idx, sse_error);
         }
+      };
+      net::SseParser sse(onSseEvent);
+      detail::AwsEventStreamDecoder bedrock_decoder([&](std::string_view event_type, std::string_view message_type,
+                                                             std::string_view payload) {
+        (void)message_type;
+        net::SseEvent ev;
+        ev.event = std::string(event_type);
+        ev.data = std::string(payload);
+        onSseEvent(ev);
       });
 
       auto meta = transport_->sendStream(
@@ -983,7 +1183,8 @@ public:
             if (error_body.size() < 4096) {
               error_body.append(chunk.substr(0, std::min<size_t>(chunk.size(), 4096 - error_body.size())));
             }
-            sse.feed(chunk);
+            if (is_bedrock_proto) bedrock_decoder.feed(chunk);
+            else sse.feed(chunk);
             return !stop.stop_requested() && !sse_error.has_value();
           },
           stop);
@@ -1007,7 +1208,8 @@ public:
       } else if (!meta) {
         attempt_err = detail::normalizeTransportError(meta.error());
       } else if (meta.value().status_code >= 200 && meta.value().status_code < 300) {
-        sse.finish();
+        if (is_bedrock_proto) bedrock_decoder.finish();
+        else sse.finish();
         const bool stream_completed = is_messages_proto
                                           ? (saw_message_stop || saw_finish)
                                           : (saw_finish || saw_done_marker);

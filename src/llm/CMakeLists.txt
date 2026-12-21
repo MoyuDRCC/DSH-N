@@ -4,6 +4,7 @@ add_library(dsh_llm STATIC
   messages_protocol.cpp
   openai_protocol.cpp
   gemini_protocol.cpp
+  extended_protocols.cpp
   provider_route_utils.cpp
   provider_catalog.cpp
   provider_registry.cpp

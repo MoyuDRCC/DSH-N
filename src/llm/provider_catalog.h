@@ -16,9 +16,9 @@ enum class CatalogAuth : uint8_t {
   AnthropicTokenAware,  // ANTHROPIC_AUTH_TOKEN（环境层）→ Authorization: Bearer，其余 → x-api-key
   Azure,                // azure-openai-responses → api-key；openai-completions → Bearer
   CloudflareGateway,    // cf-aig-authorization: Bearer <key>，不发送 Authorization / x-api-key
-  AwsBedrock,           // 仅 AWS_BEARER_TOKEN_BEDROCK 可直接用；其余 AWS 凭据链本构建不支持
+  AwsBedrock,           // AWS_BEARER_TOKEN_BEDROCK 或 AWS_ACCESS_KEY_ID+AWS_SECRET_ACCESS_KEY（SigV4）
   GoogleCloud,          // GOOGLE_CLOUD_API_KEY 作 API key；ADC/服务账号本构建不支持
-  OAuthOnly,            // 仅 OAuth 登录（openai-codex / google-ai-ultra），本构建无对应登录流程
+  OAuthOnly,            // OAuth 订阅路由；以目录 credential_envs 中的环境访问令牌代替登录流程
 };
 
 // 单个模型的能力/协议条目：直接来自 pi-ai 1.9.0 的 models JSON 快照。
@@ -60,7 +60,7 @@ struct CatalogProviderSpec {
 const std::vector<CatalogProviderSpec>& builtinProviderCatalog();
 const CatalogProviderSpec* findBuiltinProviderSpec(std::string_view id);
 const CatalogModelSpec* findBuiltinModelSpec(const CatalogProviderSpec& provider, std::string_view model_id);
-// 该构建真正实现了线协议的目录模型；未实现方言（bedrock / vertex / mistral / interactions 等）不得作为可选模型。
+// 该构建真正实现了线协议的目录模型。
 bool isSupportedCatalogProtocol(std::string_view protocol) noexcept;
 // 将目录模型投影为运行时/设置界面使用的 ModelDefinition（能力、上下文、推理档位与显式禁用语义）。
 compat::ModelDefinition builtinModelToDefinition(const CatalogModelSpec& model);

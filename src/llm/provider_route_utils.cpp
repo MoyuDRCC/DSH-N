@@ -180,7 +180,9 @@ ReasoningWireSpec resolveReasoningWireSpec(std::string_view protocol,
   // 4. 非 off 且无显式表：支持档位字符串直传的协议/格式（含泛型 openai-completions、openrouter、responses、gemini）填充 wire_effort
   spec.mode = ReasoningWireSpec::Mode::Enable;
   spec.canonical_effort = std::string(eff);
-  if (protocol == "openai-responses" || protocol == "google-generative-ai" ||
+  if (protocol == "openai-responses" || protocol == "google-generative-ai" || protocol == "google-vertex" ||
+      protocol == "google-interactions" || protocol == "openai-codex-responses" ||
+      protocol == "bedrock-converse-stream" || protocol == "mistral-conversations" || protocol == "pi-messages" ||
       (protocol == "openai-completions" && !isBooleanThinkingFormat(effective_thinking_format))) {
     spec.wire_effort = std::string(eff);
   }

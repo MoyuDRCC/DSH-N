@@ -64,8 +64,7 @@ const std::vector<CatalogProviderSpec>& builtinThirdPartyCatalogSpecs() {
       spec.profile.api_key_env = chooseCatalogKeyRef(bp);
       spec.profile.is_catalog = true;
       spec.profile.models.reserve(bp.models.size());
-      // pi-ai 目录中本构建未实现线协议的模型（bedrock/vertex/mistral/interactions/codex/radius）不进入可选/可保存目录；
-      // 整个 provider 没有可用模型时（typesafe 等）也不出现在“添加提供商”列表中。
+      // 仅收录本构建已实现线协议的目录模型；整个 provider 没有可用模型时（typesafe 等）也不出现在“添加提供商”列表中。
       for (const auto& bm : bp.models) {
         if (!llm::isSupportedCatalogProtocol(bm.protocol)) continue;
         spec.profile.models.push_back(llm::builtinModelToDefinition(bm));

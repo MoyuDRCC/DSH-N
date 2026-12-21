@@ -16,7 +16,7 @@ namespace {
 //   prompt_cache_key_mode  req_non_null  req_tools_history  headers  supports_long_cache_retention(0|1)
 // effort_pairs 为 level=wire 逗号串；wire 为空表示 off 由协议自行决定；模型行按此顺序连续排列。
 constexpr const char* kCatalogTable = R"DSHCAT(
-amazon-bedrock	Amazon Bedrock	bedrock-converse-stream		AWS_BEARER_TOKEN_BEDROCK,AWS_PROFILE,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,AWS_CONTAINER_CREDENTIALS_RELATIVE_URI,AWS_CONTAINER_CREDENTIALS_FULL_URI,AWS_WEB_IDENTITY_TOKEN_FILE	AWS_REGION,AWS_DEFAULT_REGION	aws-bedrock	AWS_BEARER_TOKEN_BEDROCK	211
+amazon-bedrock	Amazon Bedrock	bedrock-converse-stream		AWS_BEARER_TOKEN_BEDROCK,AWS_PROFILE,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,AWS_CONTAINER_CREDENTIALS_RELATIVE_URI,AWS_CONTAINER_CREDENTIALS_FULL_URI,AWS_WEB_IDENTITY_TOKEN_FILE	AWS_REGION,AWS_DEFAULT_REGION	aws-bedrock	AWS_BEARER_TOKEN_BEDROCK,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,AWS_SESSION_TOKEN	211
 bedrock-converse-stream	amazon.nova-2-lite-v1:0	Nova 2 Lite	1000000	65535	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1
 bedrock-converse-stream	amazon.nova-lite-v1:0	Nova Lite	300000	10000	text,image		https://bedrock-runtime.us-east-1.amazonaws.com						1
 bedrock-converse-stream	amazon.nova-micro-v1:0	Nova Micro	128000	10000	text		https://bedrock-runtime.us-east-1.amazonaws.com						1
@@ -727,7 +727,7 @@ openai-responses	gpt-daybreak-blue-latest	Daybreak Blue	1050000	128000	text,imag
 openai-responses	gpt-daybreak-red-latest	Daybreak Red	400000	128000	text,image	off=none,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://api.openai.com/v1						1
 openai-responses	o3	o3	200000	100000	text,image	low=low,medium=medium,high=high	https://api.openai.com/v1						1
 openai-responses	o3-pro	o3-pro	200000	100000	text,image	low=low,medium=medium,high=high	https://api.openai.com/v1						1
-openai-codex	OpenAI Codex	openai-codex-responses	https://chatgpt.com/backend-api			oauth-only		10
+openai-codex	OpenAI Codex	openai-codex-responses	https://chatgpt.com/backend-api			oauth-only	OPENAI_CODEX_ACCESS_TOKEN	10
 openai-codex-responses	gpt-5.6-luna	GPT-5.6 Luna	272000	128000	text,image	off=,minimal=low,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://chatgpt.com/backend-api						1
 openai-codex-responses	gpt-5.6-sol	GPT-5.6 Sol	272000	128000	text,image	off=,minimal=low,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://chatgpt.com/backend-api						1
 openai-codex-responses	gpt-5.6-terra	GPT-5.6 Terra	272000	128000	text,image	off=,minimal=low,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://chatgpt.com/backend-api						1
@@ -1758,7 +1758,7 @@ zai-coding-cn	Z.AI Coding CN	openai-completions	https://open.bigmodel.cn/api/cod
 openai-completions	glm-5.3	GLM-5.3	1000000	131072	text	low=low,high=high,max=max	https://open.bigmodel.cn/api/coding/paas/v4	zai					1
 openai-completions	glm-5.3-flash	GLM-5.3-Flash	1000000	131072	text,image	low=low,high=high,max=max	https://open.bigmodel.cn/api/coding/paas/v4	zai					1
 openai-completions	glm-5.4	GLM-5.4	1000000	131072	text,image	low=low,high=high,max=max	https://open.bigmodel.cn/api/coding/paas/v4	zai					1
-google-ai-ultra	Google AI Ultra plan	google-interactions	https://generativelanguage.googleapis.com/v1beta			oauth-only		4
+google-ai-ultra	Google AI Ultra plan	google-interactions	https://generativelanguage.googleapis.com/v1beta			oauth-only	GOOGLE_AI_ULTRA_ACCESS_TOKEN	4
 google-interactions	gemini-3.5-flash-lite	Gemini 3.5 Flash-Lite	1048576	65536	text,image	minimal=minimal,low=low,medium=medium,high=high	https://generativelanguage.googleapis.com/v1beta						1
 google-interactions	gemini-4-carbon	Gemini 4 Carbon	1048576	65536	text,image	low=low,medium=medium,high=high	https://generativelanguage.googleapis.com/v1beta						1
 google-interactions	gemini-4-hydrogen	Gemini 4 Hydrogen	1048576	65536	text,image	low=low,medium=medium,high=high,xhigh=xhigh	https://generativelanguage.googleapis.com/v1beta						1
@@ -1918,7 +1918,10 @@ const CatalogProviderSpec* findBuiltinProviderSpec(std::string_view id) {
 bool isSupportedCatalogProtocol(std::string_view protocol) noexcept {
   return protocol == "anthropic-messages" || protocol == "openai-completions" ||
          protocol == "openai-responses" || protocol == "azure-openai-responses" ||
-         protocol == "google-generative-ai" || protocol == "deepseek-messages";
+         protocol == "google-generative-ai" || protocol == "google-vertex" ||
+         protocol == "deepseek-messages" || protocol == "bedrock-converse-stream" ||
+         protocol == "mistral-conversations" || protocol == "openai-codex-responses" ||
+         protocol == "pi-messages" || protocol == "google-interactions";
 }
 
 const CatalogModelSpec* findBuiltinModelSpec(const CatalogProviderSpec& provider, std::string_view model_id) {
