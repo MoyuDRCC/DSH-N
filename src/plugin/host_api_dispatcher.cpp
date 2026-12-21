@@ -925,14 +925,26 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
     if (!r) throw JsonRpcErrorException::internalError(r.error().message);
     const bool dark = r.value().value("darkTheme", false);
     const std::string id = dark ? "dark" : "light";
-    return {{"preference", id}, {"active", {{"id", id}, {"colorScheme", id}}}, {"revision", 0}};
+    const std::string preference = r.value().value("themePreference", id);
+    const uint64_t revision = r.value().value("revision", uint64_t{0});
+    return {{"preference", preference.empty() ? id : preference},
+            {"active", {{"id", id}, {"colorScheme", id}}},
+            {"revision", revision}};
   }
   if (method == "dsh/host/ui/get_locale") {
     requireAnyCap(ctx.capabilities, {"host_ui"}, "host_ui");
     auto r = host_actions->getUiContext();
     if (!r) throw JsonRpcErrorException::internalError(r.error().message);
-    const std::string active = r.value().value("english", false) ? "en" : "zh";
-    return {{"active", active}, {"locales", nlohmann::json::array({{{"id", "en"}}, {{"id", "zh"}}})}, {"revision", 0}};
+    const std::string language = r.value().value("language", std::string());
+    std::string active = language.empty() ? (r.value().value("english", false) ? "en" : "zh") : language;
+    if (const auto sep = active.find_first_of("-_"); sep != std::string::npos) active.resize(sep);
+    nlohmann::json locales = nlohmann::json::array();
+    for (const char* id : {"zh", "en", "ja", "es", "fr", "de", "ru", "pt"}) locales.push_back({{"id", id}});
+    const uint64_t revision = r.value().value("revision", uint64_t{0});
+    return {{"active", active},
+            {"preference", language.empty() ? active : language},
+            {"locales", std::move(locales)},
+            {"revision", revision}};
   }
   if (method == "dsh/host/ui/open_settings") {
     requireAnyCap(ctx.capabilities, {"host_ui"}, "host_ui");

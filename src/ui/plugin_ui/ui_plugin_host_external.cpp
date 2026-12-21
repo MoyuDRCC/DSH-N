@@ -336,10 +336,21 @@ public:
 
   Result<nlohmann::json> getUiContext() override {
     nlohmann::json out = nlohmann::json::object();
-    const bool ok = runOnUiSync([&](IUiHostBridge& b) {
-      out = {{"darkTheme", b.isDarkTheme()}, {"english", b.isEnglish()}};
+    const bool ok = runCtrlSync([&](AppController& c) {
+      const auto& cfg = c.config();
+      out = {{"darkTheme", c.isDarkTheme()},
+             {"english", c.isEnglish()},
+             {"themePreference", cfg.theme_preference},
+             {"language", cfg.language}};
     });
     if (!ok) return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
+    // revision 只在主题偏好/解析出的明暗或语言变化时递增，与 rc.4 的 ThemeSnapshot/LocaleSnapshot revision 语义一致。
+    std::scoped_lock lk(ui_context_mu_);
+    if (last_ui_context_ != out) {
+      last_ui_context_ = out;
+      ++ui_context_revision_;
+    }
+    out["revision"] = ui_context_revision_;
     return out;
   }
 
@@ -448,6 +459,9 @@ public:
   PluginModalHost* modal_host_ = nullptr;
   UiPluginHost* ui_host_ = nullptr;
   std::thread::id ui_thread_id_;
+  mutable std::mutex ui_context_mu_;
+  nlohmann::json last_ui_context_ = nlohmann::json::object();
+  uint64_t ui_context_revision_ = 0;
 };
 
 void renderExternalPluginErrorView(const std::string& plugin_id,
