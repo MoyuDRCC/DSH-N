@@ -601,6 +601,13 @@ void UiPluginHost::initExternalPluginSupport() {
 
 void UiPluginHost::shutdownExternalPluginSupport() {
   if (modal_host_) modal_host_->cancelAll();
+  {
+    std::scoped_lock lk(surface_mu_);
+    surface_.reset();
+    surface_broker_.reset();
+    surface_registrations_.clear();
+    surface_ready_ = false;
+  }
   if (ui_gateway_) ui_gateway_->stop();
   std::scoped_lock lk(external_wv_mu_);
   external_webviews_.clear();
@@ -659,6 +666,11 @@ void UiPluginHost::releaseExternalWebViewsForPlugin(std::string_view plugin_id) 
 void UiPluginHost::notifyUiContextChanged() {
   const bool dark = bridge_.isDarkTheme();
   const bool en = bridge_.isEnglish();
+  {
+    std::scoped_lock lk(surface_mu_);
+    if (surface_broker_) surface_broker_->setLocale(en ? "en" : "zh");
+    if (surface_) surface_->setTheme(dark ? "dark" : "light");
+  }
   if (external_host_actions_) external_host_actions_->notifyUiContextChanged();
   if (ui_gateway_) {
     ui_gateway_->updateUiContext(dshPalette(dark), dark, en);
@@ -698,6 +710,10 @@ void UiPluginHost::renderPluginMainPage(std::string_view page_id,
                                         el::State<double> last_drag_click) {
   if (!mgr_) {
     bridge_.navigateMainPage(MainPage::Plugins);
+    return;
+  }
+  if (page_id == "__surface__") {
+    renderSurfacePage(pal);
     return;
   }
   auto reg = mgr_->services().get<plugin::ExternalPluginUiRegistry>();

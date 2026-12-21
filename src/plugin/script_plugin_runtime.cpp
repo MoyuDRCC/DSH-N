@@ -619,14 +619,18 @@ struct ScriptPluginRuntime::ActorImpl {
     if (argc < 1 || !JS_IsObject(argv[0]) || JS_IsNull(argv[0])) {
       return JS_ThrowTypeError(ctx, "dsh.slots.register(options) requires an options object");
     }
-    if (argc >= 2 && !JS_IsUndefined(argv[1])) {
-      return JS_ThrowTypeError(
-          ctx, "dsh.slots.register(options) only accepts declarative options in DSH-N; component functions are not supported");
-    }
     nlohmann::json params = nlohmann::json::object();
     std::string err;
     if (!exec::jsToJson(ctx, argv[0], params, err, false) || !params.is_object()) {
       return JS_ThrowTypeError(ctx, "Invalid slot registration: %s", err.c_str());
+    }
+    // rc.4 的第二个参数是组件；.dshn 脚本插件用相对 web_root 的 ESM 模块路径投放 React 组件
+    if (argc >= 2 && !JS_IsUndefined(argv[1])) {
+      if (!JS_IsString(argv[1])) {
+        return JS_ThrowTypeError(
+            ctx, "dsh.slots.register(options, component) requires a component module path string for script plugins");
+      }
+      params["component"] = exec::jsToStdString(ctx, argv[1]);
     }
     JSValue store_val = JS_GetPropertyStr(ctx, argv[0], "store");
     if (JS_IsException(store_val)) {

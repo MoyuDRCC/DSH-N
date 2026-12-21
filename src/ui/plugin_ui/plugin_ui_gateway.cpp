@@ -164,6 +164,7 @@ void writeHttpResponse(uintptr_t sock, int status, std::string_view status_text,
       << "Content-Type: " << content_type << "\r\n"
       << "Content-Length: " << body.size() << "\r\n"
       << "Cache-Control: no-store\r\n"
+      << "Access-Control-Allow-Origin: *\r\n"
       << "X-Content-Type-Options: nosniff\r\n"
       << "Connection: close\r\n\r\n";
   const std::string h = hdr.str();

@@ -1,10 +1,12 @@
 import * as React from 'react';
+import * as ReactDOM from 'react-dom';
 import * as ReactDOMClient from 'react-dom/client';
 import * as JsxRuntime from 'react/jsx-runtime';
 
 // Surface 内共享模块表：后续 React 插件按这些标识符直接使用已随产品发布的实例。
 const modules = Object.freeze({
   react: React,
+  'react-dom': ReactDOM,
   'react-dom/client': ReactDOMClient,
   'react/jsx-runtime': JsxRuntime,
 });
@@ -68,10 +70,10 @@ type Slot = {
 type FactoryDef = { name: string; pluginId?: string; component: Descriptor; locale?: string; store?: string };
 type StoreDef = { name: string; state: any; actions: string[] };
 type Snapshot = { protocol?: number; revision?: number; epoch?: number; locale?: string; slots: Slot[]; factories?: FactoryDef[]; stores?: StoreDef[] };
-type SurfaceState = { snapshot: Snapshot; theme: 'dark' | 'light'; updatedAt: number };
+type SurfaceState = { snapshot: Snapshot; theme: 'dark' | 'light'; moduleBase?: string; updatedAt: number };
 
 const emptySnapshot: Snapshot = { protocol: PROTOCOL, revision: 0, epoch: 0, slots: [] };
-const initialState: SurfaceState = { snapshot: emptySnapshot, theme: 'dark', updatedAt: 0 };
+const initialState: SurfaceState = { snapshot: emptySnapshot, theme: 'dark', moduleBase: '', updatedAt: 0 };
 
 // 内置词表：词条取自 rc.4 的 ui-slots / client-ui-slot-inspector locale（zh/en）。
 const MESSAGES: Record<string, any> = {
@@ -117,14 +119,17 @@ function postToHost(message: any) {
 }
 
 // 只接受严格更新 revision 的快照；乱序/迟到的旧快照不得覆盖已渲染状态。
-function acceptSnapshot(incoming: Snapshot, theme?: 'dark' | 'light') {
+function acceptSnapshot(incoming: Snapshot, theme?: 'dark' | 'light', moduleBase?: string) {
   const nextRevision = Number(incoming?.revision ?? 0);
   const currentRevision = Number(state.snapshot?.revision ?? 0);
+  const patch: Partial<SurfaceState> = {};
+  if (theme) patch.theme = theme;
+  if (moduleBase !== undefined && moduleBase !== state.moduleBase) patch.moduleBase = moduleBase;
   if (nextRevision <= currentRevision) {
-    if (theme && theme !== state.theme) setState({ theme });
+    if (Object.keys(patch).length) setState(patch);
     return false;
   }
-  setState({ snapshot: incoming, ...(theme ? { theme } : {}) });
+  setState({ snapshot: incoming, ...patch });
   return true;
 }
 
@@ -132,7 +137,8 @@ function handleHostMessage(raw: any) {
   if (!raw || typeof raw !== 'object') return;
   const message = raw as any;
   if (message.type === 'dsh.surface.snapshot' && message.snapshot) {
-    acceptSnapshot(message.snapshot, message.theme === 'light' ? 'light' : 'dark');
+    acceptSnapshot(message.snapshot, message.theme === 'light' ? 'light' : 'dark',
+      typeof message.moduleBase === 'string' ? message.moduleBase : undefined);
   } else if (message.type === 'dsh.surface.theme') {
     setState({ theme: message.theme === 'light' ? 'light' : 'dark' });
   } else if (message.type === 'dsh.surface.ready-request') {
@@ -202,6 +208,112 @@ function interpolate(text: string | undefined, ctx: any): string {
     if (value === undefined || value === null) return '';
     return typeof value === 'string' ? value : JSON.stringify(value);
   });
+}
+
+// 外部插件 ESM 模块通过 import map 复用 Surface 已加载的 React 实例：
+// 共享模块对象 -> 小型 ESM shim（blob URL）；不复制 React，也不允许插件访问主 UI DOM。
+let importMapInstalled = false;
+function installSharedModuleImportMap() {
+  if (importMapInstalled || typeof document === 'undefined') return;
+  const shared = (window as any).__DSH_SURFACE_MODULES__;
+  if (!shared || !shared.react) return;
+  const shim = (key: string) => {
+    const source = shared[key];
+    if (!source) return '';
+    const names = Object.keys(source).filter((k) => k !== 'default' && /^[A-Za-z_$][\w$]*$/.test(k));
+    const lines = ['const m = window.__DSH_SURFACE_MODULES__[' + JSON.stringify(key) + '];', 'export default m;'];
+    for (const name of names) lines.push('export const ' + name + ' = m[' + JSON.stringify(name) + '];');
+    return URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/javascript' }));
+  };
+  const imports: Record<string, string> = {};
+  for (const [specifier, key] of [
+    ['react', 'react'],
+    ['react-dom', 'react-dom'],
+    ['react-dom/client', 'react-dom/client'],
+    ['react/jsx-runtime', 'react/jsx-runtime'],
+    ['react/jsx-dev-runtime', 'react/jsx-runtime'],
+  ] as [string, string][]) {
+    const url = shim(key);
+    if (url) imports[specifier] = url;
+  }
+  const map = document.createElement('script');
+  map.type = 'importmap';
+  map.textContent = JSON.stringify({ imports });
+  document.head.appendChild(map);
+  importMapInstalled = true;
+}
+
+const reactModuleCache = new Map<string, Promise<any>>();
+function importReactModule(url: string): Promise<any> {
+  let pending = reactModuleCache.get(url);
+  if (!pending) {
+    installSharedModuleImportMap();
+    pending = import(/* @vite-ignore */ url).catch((err) => {
+      reactModuleCache.delete(url);
+      throw err;
+    });
+    reactModuleCache.set(url, pending);
+  }
+  return pending;
+}
+
+class ReactModuleBoundary extends React.Component<{ children?: React.ReactNode }, { error: string }> {
+  state = { error: '' };
+  static getDerivedStateFromError(error: any) {
+    return { error: String(error?.message || error) };
+  }
+  render() {
+    if (this.state.error) return <pre className="unknown">{this.state.error}</pre>;
+    return this.props.children as any;
+  }
+}
+
+// 描述符 {type:"react", module, export?, props?}：动态 import 插件模块并把 intent/t/locale 注入组件 props。
+function ReactModuleView({ slotKey, entry, descriptor, ctx, inner }: { slotKey: string; entry: Entry; descriptor: Descriptor; ctx?: any; inner?: React.ReactNode }) {
+  const runtime = React.useContext(SurfaceContext);
+  const [loaded, setLoaded] = React.useState<any>(null);
+  const [error, setError] = React.useState('');
+  const moduleUrl = typeof (descriptor as any).module === 'string' ? String((descriptor as any).module) : '';
+  const exportName = typeof (descriptor as any).export === 'string' ? String((descriptor as any).export) : 'default';
+  React.useEffect(() => {
+    let alive = true;
+    setLoaded(null);
+    setError('');
+    if (!moduleUrl) {
+      setError('react slot entry has no component module');
+      return;
+    }
+    const url = /^[a-z][a-z0-9+.-]*:/i.test(moduleUrl) ? moduleUrl : String(runtime.moduleBase || '') + moduleUrl;
+    importReactModule(url).then((mod) => {
+      if (!alive) return;
+      const component = exportName === 'default' ? (mod.default ?? mod) : mod[exportName];
+      if (typeof component !== 'function' && !(component && typeof component === 'object')) {
+        throw new Error('component module has no export: ' + exportName);
+      }
+      setLoaded({ component });
+    }).catch((err) => {
+      if (alive) setError(String(err?.message || err));
+    });
+    return () => { alive = false; };
+  }, [moduleUrl, exportName, runtime.moduleBase]);
+  if (error) return <pre className="unknown">{error}</pre>;
+  if (!loaded) return <div className="text">…</div>;
+  const Component = loaded.component;
+  const props = {
+    ...((descriptor as any).props && typeof (descriptor as any).props === 'object' ? (descriptor as any).props : {}),
+    props: (descriptor as any).props && typeof (descriptor as any).props === 'object' ? (descriptor as any).props : {},
+    slot: { key: slotKey, props: ctx?.props || {} },
+    entry: {
+      id: entry.id || '', key: entry.key || '', pluginId: entry.pluginId || '',
+      registration: entry.registration, order: entry.order ?? 0, priority: entry.priority ?? 0,
+    },
+    intent: (name: string, payload?: any) => emitIntent(slotKey, entry, String(name), payload),
+    emitIntent: (name: string, payload?: any) => emitIntent(slotKey, entry, String(name), payload),
+    t: runtime.t,
+    locale: runtime.locale,
+    children: inner,
+  };
+  return <ReactModuleBoundary><Component {...props} /></ReactModuleBoundary>;
 }
 
 // 声明式组件描述符是首切片里原生与 React 之间的可序列化边界；未识别的类型显式降级。
@@ -300,6 +412,8 @@ function DescriptorView({ slotKey, entry, descriptor, ctx, inner }: { slotKey: s
     }
     case 'children':
       return <>{inner ?? null}</>;
+    case 'react':
+      return <ReactModuleView slotKey={slotKey} entry={entry} descriptor={descriptor} ctx={ctx} inner={inner} />;
     default:
       return <pre className="unknown">{JSON.stringify(d, null, 2)}</pre>;
   }
@@ -456,7 +570,10 @@ function App() {
   for (const store of snapshot.stores || []) stores[store.name] = store;
   const factories: Record<string, FactoryDef> = {};
   for (const factory of snapshot.factories || []) factories[factory.name] = factory;
-  const runtime = { stores, factories, locale, t: MESSAGES[locale] || MESSAGES.zh, dispatchStoreAction };
+  const runtime = {
+    stores, factories, locale, moduleBase: current.moduleBase || '',
+    t: MESSAGES[locale] || MESSAGES.zh, dispatchStoreAction,
+  };
   return (
     <SurfaceContext.Provider value={runtime}>
     <div className={'surface ' + (isPreview ? 'preview' : 'webview')}>

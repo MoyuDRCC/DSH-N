@@ -47,6 +47,8 @@ class SlotSurface {
   void setIntentHandler(std::function<void(const nlohmann::json&)> handler);
   // 主题与快照发送同样经 UI 投递；未绑定通道时须在 UI 线程调用。
   void setTheme(std::string_view theme);
+  // 插件组件模块所在的 Gateway 基地址（如 http://127.0.0.1:54321）；快照会带上它供 Surface 安装共享模块 import map。
+  void setModuleBase(std::string_view base_url);
   void pushSnapshot();
 
   const std::string& theme() const noexcept;

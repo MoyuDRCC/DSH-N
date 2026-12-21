@@ -197,6 +197,12 @@ void renderInstalledToolbar(const std::shared_ptr<AppController>& ctrl,
                             const DshPalette& pal,
                             bool compact_icons_only) {
   el::ui::Row(el::Mod().gapSize(12.f).alignItems(el::Align::Center), [&]() {
+    if (props.on_open_surface) {
+      renderToolbarCapsuleBtn(
+          pal, ctrl->tr(L"插槽", L"Slots"), false, compact_icons_only, false, 12.f,
+          [&]() { renderDshIcon(DshIcon::LayersStack, 13.f, pal.text_secondary); },
+          props.on_open_surface);
+    }
     renderToolbarCapsuleBtn(
         pal, ctrl->tr(L"刷新", L"Refresh"), false, compact_icons_only, props.refreshing, 12.f,
         [&]() {

@@ -6,6 +6,8 @@
 #include "plugin/services/observability_services.h"
 #include "ui/model/chat_models.h"
 #include "ui/model/view_types.h"
+#include "ui/surface/slot_broker.h"
+#include "ui/surface/slot_surface.h"
 #include "ui/theme/dsh_theme.h"
 
 #include <atomic>
@@ -154,6 +156,8 @@ public:
   // 1) 左侧导航与全屏主页面槽位
   std::vector<PluginNavDescriptor> activeNavPages() const;
   void renderPluginMainPage(std::string_view page_id, const DshPalette& pal, el::State<double> last_drag_click);
+  // React Slot Surface 主页面（MainPage::PluginPage 的 __surface__ 页）
+  void renderSurfacePage(const DshPalette& pal);
 
   // 2) 右侧 Dock 标签页槽位
   std::vector<PluginDockTabDescriptor> activeDockTabs() const;
@@ -212,6 +216,8 @@ private:
   void ensureTimelineMinuteClock();
   void initExternalPluginSupport();
   void shutdownExternalPluginSupport();
+  bool ensureSurfaceHost();
+  void refreshSurfaceSlots();
   void releaseExternalWebViewsForPlugin(std::string_view plugin_id);
   void appendExternalDockTabs(std::vector<PluginDockTabDescriptor>& out) const;
   bool renderExternalDockTab(std::wstring_view tab_kind, const DshPalette& pal);
@@ -226,6 +232,12 @@ private:
   Subscription pre_exec_sub_;
 
   std::unique_ptr<PluginUiGateway> ui_gateway_;
+  std::mutex surface_mu_;
+  std::mutex surface_refresh_mu_;
+  std::shared_ptr<SlotBroker> surface_broker_;
+  std::shared_ptr<SlotSurface> surface_;
+  std::vector<uint64_t> surface_registrations_;
+  bool surface_ready_ = false;
   std::unique_ptr<PluginModalHost> modal_host_;
   std::shared_ptr<plugin::ExternalPluginHostActions> external_host_actions_;
   mutable std::mutex external_wv_mu_;

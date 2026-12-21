@@ -415,9 +415,10 @@ UiPluginHost::UiPluginHost(std::shared_ptr<plugin::PluginManager> plugin_mgr, IU
         guard->bridge->requestRecompose();
       });
       contrib_changed_sub_ = bus.subscribe<plugin::PluginContributionChangedEvent>(
-          [guard](const plugin::PluginContributionChangedEvent&) {
+          [this, guard](const plugin::PluginContributionChangedEvent&) {
             std::scoped_lock lk(guard->mu);
             if (!guard->alive.load(std::memory_order_acquire) || !guard->bridge) return;
+            refreshSurfaceSlots();
             guard->bridge->requestRecompose();
           });
       // 在所有前置中间件收敛后采集审批拦截原因，供审批席位展示

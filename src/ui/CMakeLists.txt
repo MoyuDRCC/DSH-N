@@ -124,6 +124,7 @@ add_library(dsh_ui STATIC
   plugin_ui/ui_browser_bridge.cpp
   plugin_ui/ui_plugin_host.cpp
   plugin_ui/ui_plugin_host_external.cpp
+  plugin_ui/ui_plugin_host_surface.cpp
   plugin_ui/ui_plugin_slots.cpp
   surface/slot_broker.cpp
   surface/slot_surface.cpp

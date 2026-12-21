@@ -882,6 +882,7 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
           else install_modal_open.set(true);
         };
         hp.on_create_plugin = [ctrl]() { ctrl->startCreatePluginDraft(); };
+        hp.on_open_surface = [ctrl]() { ctrl->navigateMainPage(MainPage::PluginPage, "__surface__"); };
         renderPluginsHeaderBar(ctrl, hp, pal);
       });
     }

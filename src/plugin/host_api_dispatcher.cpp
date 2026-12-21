@@ -115,6 +115,7 @@ enum class SlotGroup {
   SessionBadges,
   WorkspaceMarks,
   SidebarGroupModes,
+  SurfaceReact,
 };
 
 struct NativeSlotDef {
@@ -137,6 +138,8 @@ constexpr NativeSlotDef kNativeSlots[] = {
     {"sidebar.session.badges", "", SlotGroup::SessionBadges, false, true},
     {"workspace.mark", "", SlotGroup::WorkspaceMarks, false, false},
     {"sidebar.workspace_groups", "", SlotGroup::SidebarGroupModes, false, false},
+    // React Slot Surface 的插件投放座位：条目 component 指向插件 web_root 下的 ESM 组件模块
+    {"surface.plugin.page", "", SlotGroup::SurfaceReact, false, false},
 };
 
 const NativeSlotDef* findNativeSlot(std::string_view raw_name) {
@@ -248,6 +251,7 @@ nlohmann::json slotGroupPayload(SlotGroup group, const std::vector<nlohmann::jso
     case SlotGroup::SessionBadges: return {{"registeredSessionBadges", std::move(arr)}};
     case SlotGroup::WorkspaceMarks: return {{"registeredWorkspaceMarks", std::move(arr)}};
     case SlotGroup::SidebarGroupModes: return {{"registeredSidebarGroups", std::move(arr)}};
+    case SlotGroup::SurfaceReact: return {{"registeredSurfaceEntries", std::move(arr)}};
   }
   return nlohmann::json::object();
 }
@@ -306,6 +310,7 @@ std::vector<PendingSlotApply> recomputeSlotGroupLocked(SlotRegistry& reg, SlotGr
       case SlotGroup::SessionBadges:
       case SlotGroup::WorkspaceMarks:
       case SlotGroup::SidebarGroupModes:
+      case SlotGroup::SurfaceReact:
         item["id"] = entry.cell_id;
         break;
     }
@@ -440,6 +445,14 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
     if (k == "name" || k == "id" || k == "key" || k == "order" || k == "priority" || k == "store") continue;
     item[k] = it.value();
   }
+  if (def->group == SlotGroup::SurfaceReact) {
+    // 动态 React 组件模块必须位于该插件 web 根下；文件存在性与 import 失败由 Surface 侧诊断
+    const auto cit = item.find("component");
+    if (cit == item.end() || !cit->is_string() || cit->get_ref<const std::string&>().empty()) {
+      throw JsonRpcErrorException::invalidParams(
+          "surface slot \"" + std::string(def->name) + "\" requires component module path (register(options, 'panel.js'))");
+    }
+  }
   // rc.4 list 槽位的 label 选项是显示文本；DSH-N 原生条目双语，未显式给 labelZh/labelEn 时两边都用它
   if (item.contains("label") && item["label"].is_string()) {
     if (!item.contains("labelZh")) item["labelZh"] = item["label"];
@@ -518,6 +531,40 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
   }
   publishPendingSlotChanges(pending);
   return {{"ok", true}, {"id", registration_id}};
+}
+
+nlohmann::json HostApiDispatcher::surfaceSlotEntries() {
+  struct Candidate {
+    const SlotEntry* entry;
+  };
+  std::vector<Candidate> all;
+  auto& reg = slotRegistry();
+  std::scoped_lock lk(reg.mu);
+  for (const auto& [plugin_id, table] : reg.plugins) {
+    (void)plugin_id;
+    for (const auto& entry : table.entries) {
+      if (entry.def && entry.def->group == SlotGroup::SurfaceReact) all.push_back({&entry});
+    }
+  }
+  // 全局候选表交给原生 SlotBroker 完成 priority/order 排序与同 cell 遮蔽
+  std::stable_sort(all.begin(), all.end(), [](const Candidate& a, const Candidate& b) {
+    if (a.entry->priority != b.entry->priority) return a.entry->priority < b.entry->priority;
+    if (a.entry->order != b.entry->order) return a.entry->order < b.entry->order;
+    return a.entry->seq < b.entry->seq;
+  });
+  nlohmann::json out = nlohmann::json::array();
+  for (const auto& cand : all) {
+    const SlotEntry& e = *cand.entry;
+    out.push_back({{"slot", e.def->name},
+                   {"id", e.cell_id},
+                   {"key", e.cell_key},
+                   {"pluginId", e.plugin_id},
+                   {"order", e.order},
+                   {"priority", e.priority},
+                   {"seq", e.seq},
+                   {"fields", e.item}});
+  }
+  return out;
 }
 
 nlohmann::json HostApiDispatcher::unregisterSlot(const Context& ctx, uint64_t registration_id) {

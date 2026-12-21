@@ -42,6 +42,7 @@ struct SlotSurface::Core : std::enable_shared_from_this<Core> {
   std::shared_ptr<el::ui::WebViewController> controller;
   std::function<void(const nlohmann::json&)> intent_handler;
   std::string theme = "dark";
+  std::string module_base;
   nlohmann::json last_intent = nlohmann::json::object();
   el::WindowPostToken ui_token;
 
@@ -60,6 +61,7 @@ struct SlotSurface::Core : std::enable_shared_from_this<Core> {
   bool dispatchToUi(std::function<void()> fn);
   void bindUiThread(el::WindowPostToken token);
   void setTheme(std::string_view value);
+  void setModuleBase(std::string_view value);
   void postTheme();
   void handleMessage(const std::wstring& message);
 };
@@ -142,6 +144,7 @@ void SlotSurface::Core::flushPending() {
     nlohmann::json snapshot;
     std::shared_ptr<el::ui::WebViewController> ctrl;
     std::string current_theme;
+    std::string current_module_base;
     uint64_t rev = 0;
     bool force = false;
     bool should_post = false;
@@ -159,6 +162,7 @@ void SlotSurface::Core::flushPending() {
       pending_force = false;
       ctrl = controller;
       current_theme = theme;
+      current_module_base = module_base;
       should_post = ctrl && (force || rev > last_posted_revision);
     }
     if (should_post) {
@@ -167,6 +171,7 @@ void SlotSurface::Core::flushPending() {
           {"protocol", SlotBroker::kProtocol},
           {"theme", current_theme},
           {"snapshot", snapshot},
+          {"moduleBase", current_module_base},
       };
       // 仅在 UI 线程（flushPending 的调用方）访问 WebView2。
       ctrl->postMessage(utf::utf8ToWide(message.dump()));
@@ -192,6 +197,16 @@ void SlotSurface::Core::setTheme(std::string_view value) {
   }
   auto self = shared_from_this();
   dispatchToUi([self]() { self->postTheme(); });
+}
+
+void SlotSurface::Core::setModuleBase(std::string_view value) {
+  {
+    std::scoped_lock lk(mu);
+    if (!alive) return;
+    if (module_base == value) return;
+    module_base = std::string(value);
+  }
+  requestSnapshot(true);
 }
 
 void SlotSurface::Core::postTheme() {
@@ -306,6 +321,10 @@ void SlotSurface::setIntentHandler(std::function<void(const nlohmann::json&)> ha
 
 void SlotSurface::setTheme(std::string_view theme) {
   core_->setTheme(theme);
+}
+
+void SlotSurface::setModuleBase(std::string_view base_url) {
+  core_->setModuleBase(base_url);
 }
 
 void SlotSurface::pushSnapshot() {

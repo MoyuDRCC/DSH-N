@@ -48,6 +48,7 @@ surface.html 打开时带 ?demo=1 可使用内置预览快照（与 slot_surface
 ## 消息协定（protocol = 1）
 
 - 原生 → Surface：{type:"dsh.surface.snapshot", protocol, theme, snapshot}；snapshot = {protocol, revision, epoch, locale, slots[], factories[], stores[]}。
+- 原生 → Surface：snapshot 消息另带 moduleBase（PluginUiGateway 基地址），用于解析相对组件模块地址。
 - 原生 → Surface：{type:"dsh.surface.theme", protocol, theme:"dark"|"light"}。
 - Surface → 原生：{type:"dsh.surface.ready", protocol}、{type:"dsh.surface.requestSnapshot", protocol}。
 - Surface → 原生：{type:"dsh.surface.intent", protocol, slot, pluginId, registration, intent, payload}。
@@ -64,10 +65,18 @@ window.__DSH_SURFACE__ 提供 applySnapshot / applyMessage / requestSnapshot / g
 - 首切片已通过的原生 WebView2 真实运行与线程投递验证未被本次改动破坏（见 slot_surface 线程契约注释）；本切片未重新跑共享构建。
 - surface.html?demo=1 在 Chromium 预览渲染见 surface-preview.png。
 
+## 外部 .dshn 插件 React 组件投放（端到端）
+
+- 脚本插件用 `dsh.slots.register({ name: 'surface.plugin.page', id, order, priority, locale, props }, 'panel.js')` 注册条目；第二个参数是相对插件 `ui.web_root` 的 ESM 组件模块路径（由 PluginUiGateway 的 `/plugins/<id>/<path>` 静态路由提供）。
+- `UiPluginHost` 持有唯一的 `SlotBroker` + `SlotSurface`；每次贡献变更从 `HostApiDispatcher::surfaceSlotEntries()` 全量同步到 `surface.plugin.page` list 槽位，主 UI 插件页顶栏「插槽 / Slots」按钮进入 `MainPage::PluginPage` 的 `__surface__` 页渲染。
+- Surface 页面用 import map 把 `react` / `react-dom` / `react-dom/client` / `react/jsx-runtime` 指向基于 `window.__DSH_SURFACE_MODULES__` 的 ESM shim（blob URL），再 `import()` 插件模块；组件 props 提供 `props` / `slot` / `entry` / `intent` / `t` / `locale`。
+- 组件 `intent(name, payload)` 回传 `dsh.surface.intent`，原生转入 `UiPluginHost::dispatchSlotAction`，脚本侧 `dsh.slots.onAction` 收到后可用 `dsh.host.toast` 等 Host API。
+- 真实示例：`examples/react-surface-demo`（`index.js` + `web/panel.js`）。
+
 ## 明确未包含（剩余差距）
 
-- 未接入真实 233 槽位目录、区域布局迁移与主 UI 菜单入口；当前仅 7 个 demo 槽位。
+- 未接入真实 233 槽位目录与区域布局迁移；主 UI 现有「插件 → 插槽」入口，但只有一个宿主 `surface.plugin.page` list 槽位。
 - chain 选择器是可序列化的声明式匹配语言，而非 rc.4 的任意 JS 纯函数；matched 注入到描述符上下文 / ${path} 文本与 data 属性，不是真实 React 组件 prop。
-- 第三方 React 插件 bundle 投放与重打包流程未实现；Factory 目前是 JSON 描述符模板，不支持任意 React 组件、useFactorySlot 局部槽或按 occurrence 的独立 Store 生命周期。
+- 第三方 React 插件可通过 `surface.plugin.page` 投放单文件 ESM 组件模块；尚未实现原版共享模块表之外的依赖重打包、Factory React 组件、useFactorySlot 局部槽或按 occurrence 的独立 Store 生命周期。
 - Store 为单一共享实例与字符串 action 名单，未实现 rc.4 的 defineStore / selector 订阅 / 草稿变换与 per-scope 隔离。
-- 错误边界 / abdicate 失败回退、owner 驱动的 keyed entryKey、list only、chain overlay、hoc span anchor 等尚未接入；locale 仅内置 zh / en 两个 rc.4 词表。
+- React 模块有独立错误边界展示；abdicate 失败回退、owner 驱动的 keyed entryKey、list only、chain overlay、hoc span anchor 等尚未接入；locale 仅内置 zh / en 两个 rc.4 词表。

@@ -27,6 +27,7 @@ struct PluginsHeaderBarProps {
   std::function<void()> on_refresh;
   std::function<void()> on_open_add_modal;
   std::function<void()> on_create_plugin;
+  std::function<void()> on_open_surface;
 };
 
 // 按是否存在标签页返回吸顶顶栏的完整折叠滚动距离（像素）
