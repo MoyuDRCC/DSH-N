@@ -9,7 +9,7 @@
 
 namespace dsh::plugin::host_query {
 
-// rc.4 workspaceFiles: scopeOf/list/stat/read/search 的只读实现（路径限定在会话工作区根内）。
+// rc.4 workspaceFiles: scopeOf/list/stat/read/readBytes/search 的只读实现（路径限定在会话工作区根内）。
 // 方法名后缀取自 rc.4 packages/api/workspace-files/src/index.ts，错误 message 以 workspace-file/* 开头。
 nlohmann::json workspaceFiles(const std::shared_ptr<agent::SessionManager>& sessions,
                               std::string_view action,

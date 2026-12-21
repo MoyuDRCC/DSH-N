@@ -83,11 +83,35 @@ constexpr const char* kScriptBootstrapJs = R"JS(
     readText: () => c('dsh/host/clipboard/read_text').then((r) => r.text),
     writeText: (text) => c('dsh/host/clipboard/write_text', { text: String(text) }),
   };
+  // JSON 线上的二进制为 base64；QuickJS 无 atob，这里手写解码以返回 rc.4 的 Uint8Array。
+  const decodeBase64 = (input) => {
+    const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const s = String(input == null ? '' : input).replace(/[^A-Za-z0-9+/]/g, '');
+    const out = new Uint8Array(Math.floor(s.length * 3 / 4));
+    let o = 0;
+    for (let i = 0; i < s.length; i += 4) {
+      const n = (abc.indexOf(s[i]) << 18) |
+        ((i + 1 < s.length ? abc.indexOf(s[i + 1]) : 0) << 12) |
+        ((i + 2 < s.length ? abc.indexOf(s[i + 2]) : 0) << 6) |
+        (i + 3 < s.length ? abc.indexOf(s[i + 3]) : 0);
+      if (o < out.length) out[o++] = (n >> 16) & 255;
+      if (o < out.length) out[o++] = (n >> 8) & 255;
+      if (o < out.length) out[o++] = n & 255;
+    }
+    return out;
+  };
   h.workspaceFiles = {
     scopeOf: (sessionId) => c('dsh/host/workspace_files/scopeOf', { sessionId }),
     list: (sessionId, path) => c('dsh/host/workspace_files/list', { sessionId, path: path || '' }),
     stat: (sessionId, path) => c('dsh/host/workspace_files/stat', { sessionId, path }),
     read: (sessionId, path, opts) => c('dsh/host/workspace_files/read', Object.assign({ sessionId, path }, opts || {})),
+    readBytes: (sessionId, path, opts) => c('dsh/host/workspace_files/readBytes', Object.assign({ sessionId, path }, opts || {}))
+      .then((r) => {
+        const out = Object.assign({}, r);
+        out.data = decodeBase64(r.data);
+        delete out.dataEncoding;
+        return out;
+      }),
     search: (sessionId, request) => c('dsh/host/workspace_files/search', Object.assign({ sessionId }, request || {})),
   };
 

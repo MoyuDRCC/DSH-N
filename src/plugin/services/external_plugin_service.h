@@ -162,6 +162,8 @@ public:
   virtual Result<nlohmann::json> getUiContext() {
     return Error::make(ErrorDomain::Internal, "UNSUPPORTED", "getUiContext unavailable");
   }
+  // 宿主真实主题/语言变更事件：仅此时递增 UI 上下文 revision，不在读取时比较快照。
+  virtual void notifyUiContextChanged() {}
   virtual Result<void> openSettings() {
     return Error::make(ErrorDomain::Internal, "UNSUPPORTED", "openSettings unavailable");
   }

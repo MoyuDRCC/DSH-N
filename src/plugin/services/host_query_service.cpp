@@ -1,6 +1,7 @@
 #include "plugin/services/host_query_service.h"
 
 #include "agent/surface.h"
+#include "base/crypto.h"
 #include "base/utf.h"
 #include "compat/paths.h"
 #include "proto/rpc/jsonrpc_peer.h"
@@ -9,6 +10,8 @@
 #include <chrono>
 #include <cctype>
 #include <climits>
+#include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <cwctype>
 #include <filesystem>
@@ -34,6 +37,10 @@ using proto::rpc::JsonRpcErrorException;
 
 constexpr int kMaxReadLines = 5000;
 constexpr size_t kMaxReadPageBytes = 2u * 1024u * 1024u;
+// readBytes 的窗口与整文件上限对齐 rc.4 默认配置（maxBytes / maxFileBytes）。
+constexpr size_t kMaxReadBytes = 2u * 1024u * 1024u;
+constexpr size_t kMaxReadFileBytes = 32u * 1024u * 1024u;
+constexpr uint64_t kMaxSafeInteger = 9007199254740991ull;
 constexpr size_t kMaxSearchResults = 512;
 constexpr size_t kMaxSearchEntries = 100000;
 constexpr int64_t kSearchTimeBudgetMs = 3000;
@@ -408,6 +415,133 @@ nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params
   return out;
 }
 
+// 读取 rc.4 Number.isSafeInteger 语义的 0 起始无符号整数；NULL 由调用方先按缺省处理。
+bool readSafeInteger(const nlohmann::json& v, uint64_t& out) {
+  if (v.is_number_unsigned()) {
+    const uint64_t u = v.get<uint64_t>();
+    if (u > kMaxSafeInteger) return false;
+    out = u;
+    return true;
+  }
+  if (v.is_number_integer()) {
+    const int64_t i = v.get<int64_t>();
+    if (i < 0 || static_cast<uint64_t>(i) > kMaxSafeInteger) return false;
+    out = static_cast<uint64_t>(i);
+    return true;
+  }
+  if (v.is_number_float()) {
+    const double d = v.get<double>();
+    if (!std::isfinite(d) || d < 0.0 || std::floor(d) != d || d > static_cast<double>(kMaxSafeInteger)) return false;
+    out = static_cast<uint64_t>(d);
+    return true;
+  }
+  return false;
+}
+
+// baseFile 存在时 path 必须是相对路径：拒绝绝对路径、URL/盘符 scheme 与 NUL。
+bool isRelativeTargetPath(const std::string& raw) {
+  if (raw.empty() || raw.find('\0') != std::string::npos) return false;
+  std::string s = raw;
+  std::replace(s.begin(), s.end(), '\\', '/');
+  if (s.front() == '/') return false;
+  if (std::isalpha(static_cast<unsigned char>(s.front()))) {
+    size_t i = 1;
+    while (i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) || s[i] == '+' || s[i] == '.' || s[i] == '-')) ++i;
+    if (i < s.size() && s[i] == ':') return false;
+  }
+  return true;
+}
+
+// 按块读取指定窗口，短读按实际字节数返回；打开失败沿用 not-found。
+std::string readByteWindow(const fs::path& target, uint64_t offset, uint64_t count, const std::string& raw) {
+  std::ifstream in(compat::toNativeLongPath(target), std::ios::binary);
+  if (!in.is_open()) fail("workspace-file/not-found", "cannot open file: " + raw, {{"path", raw}});
+  if (count == 0) return {};
+  in.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+  std::string data(static_cast<size_t>(count), '\0');
+  in.read(data.data(), static_cast<std::streamsize>(count));
+  data.resize(static_cast<size_t>(in.gcount()));
+  return data;
+}
+
+// rc.4 workspaceFiles.readBytes：二进制不拒绝，data 在 JSON 线上为 base64，由 JS 封装解码为 Uint8Array。
+nlohmann::json actionReadBytes(const SessionRoot& scope, const nlohmann::json& params) {
+  if (!params.contains("path") || !params["path"].is_string() || params["path"].get_ref<const std::string&>().empty()) {
+    fail("gateway/bad-request", "path is required", {});
+  }
+  const std::string raw = params["path"].get<std::string>();
+  std::string resolved = raw;
+  if (params.contains("baseFile") && !params["baseFile"].is_null()) {
+    if (!params["baseFile"].is_string()) fail("gateway/bad-request", "baseFile must be a string", {});
+    if (!isRelativeTargetPath(raw)) fail("gateway/bad-request", "path must be relative when baseFile is provided", {});
+    std::string base_rel;
+    fs::path base_target;
+    resolveInRoot(scope.root, params["baseFile"].get<std::string>(), base_rel, base_target);
+    std::error_code bec;
+    const fs::file_status bst = fs::status(base_target, bec);
+    if (bec || !fs::exists(bst)) {
+      fail("workspace-file/not-found", "no entry exists at path: " + params["baseFile"].get<std::string>(),
+           {{"path", params["baseFile"].get<std::string>()}});
+    }
+    if (!fs::is_regular_file(bst)) {
+      fail("workspace-file/not-regular-file", "baseFile is not a regular file",
+           {{"path", params["baseFile"].get<std::string>()}, {"kind", statusKind(bst)}});
+    }
+    std::string normalized = raw;
+    std::replace(normalized.begin(), normalized.end(), '\\', '/');
+    resolved = pathToUtf8(base_target.parent_path() / pathFromUtf8(normalized));
+  }
+  std::string rel;
+  fs::path target;
+  resolveInRoot(scope.root, resolved, rel, target);
+  std::error_code ec;
+  const fs::file_status st = fs::status(target, ec);
+  if (ec || !fs::exists(st)) fail("workspace-file/not-found", "no entry exists at path: " + raw, {{"path", raw}});
+  if (!fs::is_regular_file(st)) {
+    fail("workspace-file/not-regular-file", "path is not a regular file: " + raw,
+         {{"path", raw}, {"kind", statusKind(st)}});
+  }
+  nlohmann::json out = statJson(target);
+  const uint64_t size = fs::file_size(target, ec);
+  if (ec) fail("workspace-file/not-found", "cannot stat file: " + raw, {{"path", raw}});
+
+  const bool ranged = params.contains("range") && !params["range"].is_null();
+  uint64_t offset = 0;
+  uint64_t length = ranged ? kMaxReadBytes : size;
+  if (ranged) {
+    if (!params["range"].is_object()) fail("gateway/bad-request", "range must be an object", {});
+    const nlohmann::json& range = params["range"];
+    if (range.contains("offset") && !range["offset"].is_null() &&
+        (!readSafeInteger(range["offset"], offset))) {
+      fail("gateway/bad-request", "offset must be a safe integer of at least 0", {});
+    }
+    if (range.contains("length") && !range["length"].is_null()) {
+      if (!readSafeInteger(range["length"], length) || length < 1) {
+        fail("gateway/bad-request", "length must be a safe integer of at least 1", {});
+      }
+    }
+    if (length > kMaxReadBytes) {
+      fail("workspace-file/too-large", "requested byte window exceeds the 2 MiB byte cap: " + raw,
+           {{"path", raw}, {"limit", kMaxReadBytes}});
+    }
+    if (offset > kMaxSafeInteger - length) {
+      fail("gateway/bad-request", "offset plus length must stay a safe integer", {});
+    }
+  } else if (size > kMaxReadFileBytes) {
+    fail("workspace-file/too-large", "whole file exceeds the 32 MiB full-file cap: " + raw,
+         {{"path", raw}, {"limit", kMaxReadFileBytes}});
+  }
+
+  uint64_t count = 0;
+  if (offset < size) count = std::min(length, size - offset);
+  std::string data = readByteWindow(target, offset, count, raw);
+  out["offset"] = offset;
+  out["data"] = crypto::toBase64(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(data.data()), data.size()));
+  out["dataEncoding"] = "base64";
+  out["eof"] = ranged ? (offset + static_cast<uint64_t>(data.size()) >= size) : true;
+  return out;
+}
+
 // ---- 工作区路径搜索与 .gitignore 常用规则 ----
 
 struct IgnoreRule {
@@ -469,8 +603,94 @@ void appendIgnoreFileRules(const fs::path& file, const std::string& base, const 
   }
 }
 
-// 读取当前目录与父仓库的 ignore 文件：.gitignore/.ignore、祖先 .gitignore、.git/info/exclude。
-// 不支持 core.excludesFile/全局 exclude 与复杂转义（记录在 API 自省说明中的简化子集）。
+std::string trimAsciiSpace(std::string_view s) {
+  size_t b = 0, e = s.size();
+  while (b < e && (s[b] == ' ' || s[b] == '\t')) ++b;
+  while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t')) --e;
+  return std::string(s.substr(b, e - b));
+}
+
+// 读取单个 git config 的 core.excludesFile（支持常见 [core] + key = value 写法）。
+bool readExcludesFileFromConfig(const fs::path& file, std::string& value) {
+  std::ifstream in(compat::toNativeLongPath(file), std::ios::binary);
+  if (!in.is_open()) return false;
+  std::string line, section;
+  bool found = false;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const std::string t = trimAsciiSpace(line);
+    if (t.empty() || t[0] == '#' || t[0] == ';') continue;
+    if (t.front() == '[') {
+      const size_t close = t.find(']');
+      std::string name = close == std::string::npos ? t.substr(1) : t.substr(1, close - 1);
+      const size_t quote = name.find('"');
+      if (quote != std::string::npos) name = name.substr(0, quote);
+      std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      section = trimAsciiSpace(name);
+      continue;
+    }
+    if (section != "core") continue;
+    const size_t eq = t.find('=');
+    const std::string key = eq == std::string::npos ? trimAsciiSpace(t)
+                                                     : trimAsciiSpace(std::string_view(t).substr(0, eq));
+    std::string k = key;
+    std::transform(k.begin(), k.end(), k.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (k != "excludesfile") continue;
+    value = eq == std::string::npos ? std::string() : trimAsciiSpace(std::string_view(t).substr(eq + 1));
+    if (value.size() >= 2 && value.front() == '"' && value.back() == '"') value = value.substr(1, value.size() - 2);
+    found = true;
+  }
+  return found;
+}
+
+std::string expandHomePath(std::string p) {
+  if (p == "~" || p.rfind("~/", 0) == 0 || p.rfind("~\\", 0) == 0) {
+    const char* home = std::getenv("HOME");
+    if (!home || !*home) home = std::getenv("USERPROFILE");
+    if (home && *home) return std::string(home) + p.substr(1);
+  }
+  return p;
+}
+
+// rc.4 用 ripgrep 的原生 ignore 规则；此处补齐 Git 全局 exclude：core.excludesFile 或 ~/.config/git/ignore。
+void appendGlobalGitignoreRules(const fs::path& repo_root, const std::string& base, std::vector<IgnoreRule>& rules) {
+  std::string configured;
+  bool got = false;
+  if (!repo_root.empty()) {
+    std::error_code ec;
+    const fs::path dot_git = repo_root / ".git";
+    if (fs::is_directory(dot_git, ec)) {
+      got = readExcludesFileFromConfig(dot_git / "config", configured);
+    } else if (fs::is_regular_file(dot_git, ec)) {
+      std::ifstream in(compat::toNativeLongPath(dot_git), std::ios::binary);
+      std::string line;
+      if (std::getline(in, line) && line.rfind("gitdir:", 0) == 0) {
+        const fs::path gitdir = fs::path(pathFromUtf8(trimAsciiSpace(std::string_view(line).substr(7))));
+        got = readExcludesFileFromConfig((gitdir.is_absolute() ? gitdir : repo_root / gitdir) / "config", configured);
+      }
+    }
+  }
+  if (!got) {
+    const char* xdg = std::getenv("XDG_CONFIG_HOME");
+    const char* home = std::getenv("HOME");
+    if (!home || !*home) home = std::getenv("USERPROFILE");
+    if (xdg && *xdg) got = readExcludesFileFromConfig(fs::path(pathFromUtf8(xdg)) / "git" / "config", configured);
+    if (!got && home && *home) got = readExcludesFileFromConfig(fs::path(pathFromUtf8(home)) / ".gitconfig", configured);
+  }
+  std::string path = configured;
+  if (!got || path.empty()) {
+    const char* xdg = std::getenv("XDG_CONFIG_HOME");
+    const char* home = std::getenv("HOME");
+    if (!home || !*home) home = std::getenv("USERPROFILE");
+    if (xdg && *xdg) path = std::string(xdg) + "/git/ignore";
+    else if (home && *home) path = std::string(home) + "/.config/git/ignore";
+  }
+  path = expandHomePath(path);
+  if (!path.empty()) appendIgnoreFileRules(pathFromUtf8(path), base, std::string(), rules);
+}
+
+// 读取当前目录与父仓库的 ignore 文件：全局 exclude、.gitignore/.ignore、祖先 .gitignore、.git/info/exclude。
+// 复杂转义仍按简化子集处理。
 void appendGitignoreRules(const fs::path& dir, const std::string& base, std::vector<IgnoreRule>& rules) {
   if (!base.empty()) {
     appendIgnoreFileRules(dir / ".gitignore", base, std::string(), rules);
@@ -484,6 +704,7 @@ void appendGitignoreRules(const fs::path& dir, const std::string& base, std::vec
     if (parent.empty() || parent == repo_root) { repo_root.clear(); break; }
     repo_root = parent;
   }
+  appendGlobalGitignoreRules(repo_root, base, rules);
   if (repo_root.empty() || !fs::exists(repo_root / ".git", ec)) {
     appendIgnoreFileRules(dir / ".gitignore", base, std::string(), rules);
     appendIgnoreFileRules(dir / ".ignore", base, std::string(), rules);
@@ -844,6 +1065,7 @@ nlohmann::json workspaceFiles(const std::shared_ptr<agent::SessionManager>& sess
   if (action == "list") return actionList(scope, params);
   if (action == "stat") return actionStat(scope, params);
   if (action == "read") return actionRead(scope, params);
+  if (action == "readBytes" || action == "read_bytes") return actionReadBytes(scope, params);
   if (action == "search") return actionSearch(scope, params);
   throw JsonRpcErrorException::methodNotFound("Unsupported workspaceFiles method: " + std::string(action));
 }
