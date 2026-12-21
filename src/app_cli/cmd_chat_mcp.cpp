@@ -345,14 +345,26 @@ int cmdChat(int argc, char** argv) {
   }
 
   const auto t0 = std::chrono::steady_clock::now();
+  // 创造模式会话内 dshn_plugin_dev 的安装/启停只改 PluginManager；退出前合并写回共享配置，
+  // 否则 headless 进程结束后插件会回到旧 enabled 状态。
+  auto persistPluginStates = [&]() {
+    if (!with_tools) return;
+    auto& current = cfg_res.value();
+    for (auto& [id, state] : plugin_mgr.exportSavedStates()) current.plugins[id] = std::move(state);
+    if (auto saved = cfg_store->save(current); !saved) {
+      std::cerr << "[WARN] Failed to persist plugin states: " << saved.error().message << '\n';
+    }
+  };
   if (!prompt.empty() && prompt.front() == '/') {
     if (auto dispatched = slash_cmds->tryDispatch(prompt, loop->makeSessionRef()); dispatched.has_value()) {
       if (!*dispatched) {
         std::cerr << "[SlashError] " << dispatched->error().message << '\n';
+        persistPluginStates();
         return 1;
       }
       if (dispatched->value().kind == dsh::agent::SlashCommandOutcome::Kind::HandledLocally) {
         std::cout << dispatched->value().message_or_prompt << '\n';
+        persistPluginStates();
         return 0;
       }
       prompt = dispatched->value().message_or_prompt;
@@ -369,12 +381,14 @@ int cmdChat(int argc, char** argv) {
   if (!res) {
     std::cerr << "[ERROR] [" << res.error().code << "] " << res.error().message
               << " (elapsed=" << elapsed_ms << "ms)\n";
+    persistPluginStates();
     return 1;
   }
 
   std::cout << "[Stats] status=ok elapsed_ms=" << elapsed_ms
             << " tool_calls=" << tool_calls
             << " events=" << loop->eventCount() << '\n';
+  persistPluginStates();
   return 0;
 }
 
