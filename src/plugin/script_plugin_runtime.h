@@ -96,6 +96,11 @@ public:
   Result<nlohmann::json> invokeCommand(std::string_view command_name,
                                        const nlohmann::json& args_payload,
                                        std::stop_token stop) override;
+  // React Slot Surface 的 storeAction 回传：在插件 Actor 内执行 defineStore 的 action 并 store_sync
+  Result<nlohmann::json> dispatchStoreAction(std::string_view seat_id,
+                                             std::string_view action,
+                                             const nlohmann::json& payload,
+                                             std::stop_token stop) override;
 
   // 供 ScriptMcpToolAdapter 转发工具执行
   Result<std::string> callTool(std::string_view tool_name,

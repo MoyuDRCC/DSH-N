@@ -7,6 +7,8 @@
 #include "ui/theme/dsh_icons.h"
 #include "ui/widgets/view_common.h"
 
+#include <cctype>
+#include <unordered_set>
 #include <utility>
 
 namespace dsh::ui {
@@ -14,9 +16,64 @@ namespace {
 
 constexpr const char* kSurfacePluginPageSlot = "surface.plugin.page";
 
+// 插件可控 JSON 字段的类型校验：nlohmann::json::value() 在类型不匹配时会抛异常，
+// 贡献事件/UI 线程不得被恶意或损坏的插件字段打崩，因此统一走 is_* 检查。
+std::string jsonString(const nlohmann::json& obj, const char* key, std::string def = {}) {
+  if (!obj.is_object()) return def;
+  const auto it = obj.find(key);
+  return (it != obj.end() && it->is_string()) ? it->get<std::string>() : std::move(def);
+}
+
+bool jsonNumber(const nlohmann::json& obj, const char* key, double& out) {
+  if (!obj.is_object()) return false;
+  const auto it = obj.find(key);
+  if (it == obj.end() || !it->is_number()) return false;
+  out = it->get<double>();
+  return true;
+}
+
+nlohmann::json jsonField(const nlohmann::json& obj, const char* key) {
+  if (!obj.is_object()) return nullptr;
+  const auto it = obj.find(key);
+  return it == obj.end() ? nlohmann::json(nullptr) : *it;
+}
+
+std::string urlEncodeComponent(std::string_view in) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  std::string out;
+  for (const unsigned char c : in) {
+    if (std::isalnum(c) || c == '.' || c == '-' || c == '_' || c == '~') {
+      out.push_back(static_cast<char>(c));
+    } else {
+      out.push_back('%');
+      out.push_back(kHex[c >> 4]);
+      out.push_back(kHex[c & 15]);
+    }
+  }
+  return out;
+}
+
+// 模块 URL 带插件版本与注册代次：浏览器 module cache 按 URL 缓存，插件更新/重启后必须换 URL。
+std::string appendModuleQuery(std::string url, std::string_view version, uint64_t generation) {
+  if (url.empty()) return url;
+  url.push_back(url.find('?') == std::string::npos ? '?' : '&');
+  url += "dshv=" + urlEncodeComponent(version);
+  url += "&dshr=" + std::to_string(generation);
+  return url;
+}
+
+std::string surfaceEntryKey(std::string_view slot, std::string_view plugin_id, std::string_view id) {
+  std::string key(slot);
+  key.push_back('\x1f');
+  key.append(plugin_id);
+  key.push_back('\x1f');
+  key.append(id);
+  return key;
+}
+
 }  // namespace
 
-// React Slot Surface 宿主页：只创建一次 SlotBroker/SlotSurface；插件贡献每次从 HostApiDispatcher 全量同步。
+// React Slot Surface 宿主页：只创建一次 SlotBroker/SlotSurface；插件贡献每次从 HostApiDispatcher 增量对账同步。
 bool UiPluginHost::ensureSurfaceHost() {
   std::unique_lock lk(surface_mu_);
   if (surface_ready_) return true;
@@ -33,19 +90,42 @@ bool UiPluginHost::ensureSurfaceHost() {
 
   auto guard = alive_guard_;
   surface->setIntentHandler([this, guard](const nlohmann::json& intent) {
-    if (!guard) return;
-    {
-      std::scoped_lock glk(guard->mu);
-      if (!guard->alive.load(std::memory_order_acquire)) return;
+    try {
+      if (!guard) return;
+      {
+        std::scoped_lock glk(guard->mu);
+        if (!guard->alive.load(std::memory_order_acquire)) return;
+      }
+      const std::string type = jsonString(intent, "type");
+      if (type == "dsh.surface.storeAction") {
+        const std::string store = jsonString(intent, "store");
+        const std::string action = jsonString(intent, "action");
+        if (store.empty() || action.empty()) return;
+        const size_t sep = store.rfind(':');
+        if (sep == std::string::npos || sep + 1 >= store.size()) return;
+        const std::string plugin_id = store.substr(0, sep);
+        const std::string seat = store.substr(sep + 1);
+        auto reg = mgr_ ? mgr_->services().get<plugin::ExternalPluginUiRegistry>() : nullptr;
+        if (!reg) return;
+        auto entry = reg->find(plugin_id);
+        if (!entry || !entry->endpoint) return;
+        const nlohmann::json payload = jsonField(intent, "payload");
+        (void)entry->endpoint->dispatchStoreAction(
+            seat, action, payload.is_null() ? nlohmann::json::object() : payload,
+            entry->endpoint->runtimeStopToken());
+        return;
+      }
+      const std::string plugin_id = jsonString(intent, "pluginId");
+      const std::string slot = jsonString(intent, "slot");
+      const std::string action = jsonString(intent, "intent");
+      if (plugin_id.empty() || action.empty()) return;
+      // rc.4 组件回传的意图等价于原生槽位的 slot_action，直接投递给脚本插件的 dsh.slots.onAction。
+      nlohmann::json payload = jsonField(intent, "payload");
+      dispatchSlotAction(plugin_id, slot, action,
+                         payload.is_null() ? nlohmann::json::object() : payload);
+    } catch (...) {
+      // 插件可控 intent 字段异常不得穿过 SlotSurface 消息回调打崩 UI 线程
     }
-    const std::string plugin_id = intent.value("pluginId", "");
-    const std::string slot = intent.value("slot", "");
-    const std::string action = intent.value("intent", "");
-    if (plugin_id.empty() || action.empty()) return;
-    // rc.4 组件回传的意图等价于原生槽位的 slot_action，直接投递给脚本插件的 dsh.slots.onAction。
-    nlohmann::json payload = nlohmann::json::object();
-    if (intent.contains("payload") && !intent["payload"].is_null()) payload = intent["payload"];
-    dispatchSlotAction(plugin_id, slot, action, payload);
   });
 
   surface_broker_ = broker;
@@ -59,57 +139,113 @@ bool UiPluginHost::ensureSurfaceHost() {
 void UiPluginHost::refreshSurfaceSlots() {
   std::scoped_lock refresh_lk(surface_refresh_mu_);
   std::shared_ptr<SlotBroker> broker;
+  std::unordered_map<std::string, uint64_t> old_regs;
+  std::unordered_map<std::string, std::string> old_sigs;
   {
     std::scoped_lock lk(surface_mu_);
     if (!surface_ready_) return;
     broker = surface_broker_;
+    old_regs = surface_registrations_;
+    old_sigs = surface_signatures_;
   }
   if (!broker || !ui_gateway_) return;
   auto started = ui_gateway_->ensureStarted();
   if (!started) return;
 
-  std::vector<uint64_t> old;
-  {
-    std::scoped_lock lk(surface_mu_);
-    old.swap(surface_registrations_);
-  }
-  for (uint64_t id : old) broker->unregisterEntry(id);
-
   const nlohmann::json entries = plugin::HostApiDispatcher::surfaceSlotEntries();
-  std::vector<uint64_t> next;
+  std::unordered_map<std::string, uint64_t> next_regs;
+  std::unordered_map<std::string, std::string> next_sigs;
+  std::unordered_set<std::string> used;
   if (entries.is_array()) {
     for (const auto& e : entries) {
       if (!e.is_object()) continue;
-      const std::string slot = e.value("slot", "");
-      const std::string plugin_id = e.value("pluginId", "");
+      const std::string slot = jsonString(e, "slot");
+      const std::string plugin_id = jsonString(e, "pluginId");
+      const std::string id = jsonString(e, "id");
+      const std::string key = jsonString(e, "key");
       const auto fields_it = e.find("fields");
       if (slot.empty() || plugin_id.empty() || fields_it == e.end() || !fields_it->is_object()) continue;
       const auto& fields = *fields_it;
-      const auto component_it = fields.find("component");
-      if (component_it == fields.end() || !component_it->is_string()) continue;
-      const std::string module_rel = component_it->get<std::string>();
+      const std::string module_rel = jsonString(fields, "component");
       if (module_rel.empty()) continue;
-      const std::string module_url = ui_gateway_->pageUrl(plugin_id, module_rel);
+      std::string module_url = ui_gateway_->pageUrl(plugin_id, module_rel);
       if (module_url.empty()) continue;
 
+      std::string version;
+      if (mgr_) {
+        if (auto info = mgr_->getPluginInfo(plugin_id)) version = info->manifest.version;
+      }
+      double seq_num = 0;
+      (void)jsonNumber(e, "seq", seq_num);
+      module_url = appendModuleQuery(std::move(module_url), version, static_cast<uint64_t>(seq_num));
+
       SlotEntry entry;
-      entry.id = e.value("id", "");
-      entry.key = e.value("key", "");
-      entry.priority = e.value("priority", 0.0);
-      entry.order = e.value("order", 0.0);
+      entry.id = id;
+      entry.key = key;
+      entry.priority = 0;
+      entry.order = 0;
+      (void)jsonNumber(e, "priority", entry.priority);
+      (void)jsonNumber(e, "order", entry.order);
       entry.plugin_id = plugin_id;
-      entry.locale = fields.value("locale", "");
+      entry.locale = jsonString(fields, "locale");
+
       nlohmann::json props = nlohmann::json::object();
       if (const auto pit = fields.find("props"); pit != fields.end() && pit->is_object()) props = *pit;
+      std::string export_name = jsonString(fields, "export", "default");
+      if (export_name.empty()) export_name = "default";
+
+      // Store seat：同一声明座位映射为 SlotBroker 的具名 store（状态/动作来自 HostApiDispatcher SeatPin）
+      std::string store_name;
+      if (const auto sit = e.find("store"); sit != e.end() && sit->is_object()) {
+        store_name = jsonString(*sit, "name");
+        if (!store_name.empty()) {
+          nlohmann::json state = nlohmann::json::object();
+          if (const auto stit = sit->find("state"); stit != sit->end() && stit->is_object()) state = *stit;
+          std::vector<std::string> actions;
+          if (const auto ait = sit->find("actions"); ait != sit->end() && ait->is_array()) {
+            for (const auto& action : *ait) {
+              if (action.is_string()) actions.push_back(action.get<std::string>());
+            }
+          }
+          if (!broker->declareStore(store_name, state, actions)) broker->setStoreState(store_name, state);
+        }
+      }
+      entry.store = store_name;
       entry.component = {{"type", "react"},
                          {"module", module_url},
-                         {"export", fields.value("export", "default")},
+                         {"export", export_name},
                          {"props", std::move(props)}};
-      next.push_back(broker->registerEntry(slot, std::move(entry)));
+
+      // 增量对账稳定键：同 (slot, plugin, id) 且内容未变则沿用 SlotBroker registration，
+      // 只有新增/内容变化/被移除的条目才注册或注销，避免每次贡献变更把全部 React 组件重挂。
+      const std::string map_key = surfaceEntryKey(slot, plugin_id, id.empty() ? key : id);
+      const nlohmann::json sig = {{"id", entry.id},
+                                  {"key", entry.key},
+                                  {"priority", entry.priority},
+                                  {"order", entry.order},
+                                  {"pluginId", entry.plugin_id},
+                                  {"locale", entry.locale},
+                                  {"store", entry.store},
+                                  {"component", entry.component}};
+      const std::string signature = sig.dump();
+      used.insert(map_key);
+      const auto oit = old_regs.find(map_key);
+      if (oit != old_regs.end() && old_sigs[map_key] == signature) {
+        next_regs[map_key] = oit->second;
+        next_sigs[map_key] = signature;
+      } else {
+        if (oit != old_regs.end()) broker->unregisterEntry(oit->second);
+        next_regs[map_key] = broker->registerEntry(slot, std::move(entry));
+        next_sigs[map_key] = signature;
+      }
     }
   }
+  for (const auto& [map_key, registration] : old_regs) {
+    if (!used.contains(map_key)) broker->unregisterEntry(registration);
+  }
   std::scoped_lock lk(surface_mu_);
-  surface_registrations_ = std::move(next);
+  surface_registrations_ = std::move(next_regs);
+  surface_signatures_ = std::move(next_sigs);
 }
 
 void UiPluginHost::renderSurfacePage(const DshPalette& pal) {

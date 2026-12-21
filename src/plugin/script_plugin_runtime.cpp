@@ -119,19 +119,24 @@ constexpr const char* kScriptBootstrapJs = R"JS(
   // 动作在插件自己的 QuickJS 运行时内执行，随后经 dsh/host/slots/store_sync 回投宿主槽位注册表并投影到条目字段。
   const seats = new Map();
   let nextSeat = 1;
+  const dispatchSeat = function(seatId, name, payload) {
+    const rec = seats.get(Number(seatId));
+    if (!rec) throw new Error('Unknown store seat: ' + seatId);
+    const fn = rec.actions && rec.actions[name];
+    if (typeof fn !== 'function') throw new Error('Unknown store action: ' + name);
+    const draft = JSON.parse(JSON.stringify(rec.state || {}));
+    fn(draft, payload === undefined ? null : payload);
+    rec.state = draft;
+    return c('dsh/host/slots/store_sync', { seat: Number(seatId), state: draft });
+  };
   class StoreSeat {
-    constructor(id) { this.seatId = id; }
-    get state() { const r = seats.get(this.seatId); return r ? JSON.parse(JSON.stringify(r.state)) : {}; }
-    dispatch(name, payload) {
-      const rec = seats.get(this.seatId);
-      if (!rec) throw new Error('Unknown store seat: ' + this.seatId);
-      const fn = rec.actions && rec.actions[name];
-      if (typeof fn !== 'function') throw new Error('Unknown store action: ' + name);
-      const draft = JSON.parse(JSON.stringify(rec.state || {}));
-      fn(draft, payload);
-      rec.state = draft;
-      return c('dsh/host/slots/store_sync', { seat: this.seatId, state: draft });
+    constructor(id) {
+      this.seatId = id;
+      // 供原生注册表保存 store seat 的 action 名，Surface 才能声明/使用对应 Store seat
+      this.actions = Object.keys((seats.get(id) || {}).actions || {});
     }
+    get state() { const r = seats.get(this.seatId); return r ? JSON.parse(JSON.stringify(r.state)) : {}; }
+    dispatch(name, payload) { return dispatchSeat(this.seatId, name, payload); }
   }
   g.dsh.slots.defineStore = function(def) {
     const d = def || {};
@@ -139,6 +144,11 @@ constexpr const char* kScriptBootstrapJs = R"JS(
     const id = nextSeat++;
     seats.set(id, { state: JSON.parse(JSON.stringify(seed === undefined ? {} : seed)), actions: d.actions || {} });
     return new StoreSeat(id);
+  };
+  // Surface 的 storeAction 回传入口：bootstrapped StoreSeat 动作仍在插件自己的 QuickJS 运行时执行
+  g.dsh.__dispatchStore = function(args) {
+    const a = args || {};
+    return dispatchSeat(a.seat, a.action, a.payload === undefined ? null : a.payload);
   };
   // rc.4 inject 语义：工厂可返回 disposer 或 disposer 迭代器（逆序撤销），返回的 disposer 幂等。
   // DSH-N 的原生槽位启动即全部声明，因此未知 name 立即抛普通 Error（不再静默挂起等待）。
@@ -1253,6 +1263,28 @@ Result<nlohmann::json> ScriptPluginRuntime::invokeCommand(std::string_view comma
       return;
     }
     a.callAsyncCapableHandler(it->second, args_payload, req, kDefaultTickLimitMs);
+  });
+  return awaitActorRequest(req, stop, kDefaultRequestTimeoutMs);
+}
+
+Result<nlohmann::json> ScriptPluginRuntime::dispatchStoreAction(std::string_view seat_id,
+                                                                std::string_view action,
+                                                                const nlohmann::json& payload,
+                                                                std::stop_token stop) {
+  if (stopping_.load(std::memory_order_acquire)) {
+    return Error::make(ErrorDomain::Cancelled, "PLUGIN_STOPPED", "Script plugin stopped");
+  }
+  auto req = std::make_shared<PendingRequest>();
+  postActorTask([req, seat = std::string(seat_id), action = std::string(action), payload](ActorImpl& a) {
+    JSValue fn = JS_GetPropertyStr(a.ctx, a.dsh_obj, "__dispatchStore");
+    if (!JS_IsFunction(a.ctx, fn)) {
+      JS_FreeValue(a.ctx, fn);
+      req->complete(Error::make(ErrorDomain::Internal, "STORE_DISPATCH_UNAVAILABLE", "Store dispatch hook missing"));
+      return;
+    }
+    a.callAsyncCapableHandler(fn, {{"seat", seat}, {"action", action}, {"payload", payload}}, req,
+                              kDefaultTickLimitMs);
+    JS_FreeValue(a.ctx, fn);
   });
   return awaitActorRequest(req, stop, kDefaultRequestTimeoutMs);
 }

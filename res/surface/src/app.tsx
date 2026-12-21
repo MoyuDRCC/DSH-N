@@ -2,6 +2,7 @@ import * as React from 'react';
 import * as ReactDOM from 'react-dom';
 import * as ReactDOMClient from 'react-dom/client';
 import * as JsxRuntime from 'react/jsx-runtime';
+import * as JsxDevRuntime from 'react/jsx-dev-runtime';
 
 // Surface 内共享模块表：后续 React 插件按这些标识符直接使用已随产品发布的实例。
 const modules = Object.freeze({
@@ -9,6 +10,7 @@ const modules = Object.freeze({
   'react-dom': ReactDOM,
   'react-dom/client': ReactDOMClient,
   'react/jsx-runtime': JsxRuntime,
+  'react/jsx-dev-runtime': JsxDevRuntime,
 });
 
 const PROTOCOL = 1;
@@ -231,7 +233,7 @@ function installSharedModuleImportMap() {
     ['react-dom', 'react-dom'],
     ['react-dom/client', 'react-dom/client'],
     ['react/jsx-runtime', 'react/jsx-runtime'],
-    ['react/jsx-dev-runtime', 'react/jsx-runtime'],
+    ['react/jsx-dev-runtime', 'react/jsx-dev-runtime'],
   ] as [string, string][]) {
     const url = shim(key);
     if (url) imports[specifier] = url;
@@ -273,6 +275,8 @@ function ReactModuleView({ slotKey, entry, descriptor, ctx, inner }: { slotKey: 
   const runtime = React.useContext(SurfaceContext);
   const [loaded, setLoaded] = React.useState<any>(null);
   const [error, setError] = React.useState('');
+  const storeName = String((descriptor as any).store || entry.store || '');
+  const seat = useStore(storeName);
   const moduleUrl = typeof (descriptor as any).module === 'string' ? String((descriptor as any).module) : '';
   const exportName = typeof (descriptor as any).export === 'string' ? String((descriptor as any).export) : 'default';
   React.useEffect(() => {
@@ -311,6 +315,10 @@ function ReactModuleView({ slotKey, entry, descriptor, ctx, inner }: { slotKey: 
     emitIntent: (name: string, payload?: any) => emitIntent(slotKey, entry, String(name), payload),
     t: runtime.t,
     locale: runtime.locale,
+    storeName,
+    store: seat.state,
+    storeActions: seat.actions,
+    useStore,
     children: inner,
   };
   return <ReactModuleBoundary><Component {...props} /></ReactModuleBoundary>;
@@ -436,6 +444,11 @@ function EntryFrame({ slotKey, entry, children }: { slotKey: string; entry: Entr
 
 function EmptySlot() { return <div className="empty">该槽位当前没有已声明的贡献</div>; }
 
+// React list key 使用稳定声明身份（pluginId + slot entry id），不用会随内容更新变化的 registration。
+function stableEntryKey(entry: Entry) {
+  return (entry.pluginId || '') + '\u001f' + (entry.id || entry.key || '');
+}
+
 function KeyedSlot({ slot }: { slot: Slot }) {
   const [selected, setSelected] = React.useState<string>('');
   const keys = slot.entries.map((e) => e.key || '');
@@ -543,7 +556,7 @@ function SlotSection({ slot }: { slot: Slot }) {
           ) : <EmptySlot />
         ) : slot.kind === 'list' ? (
           slot.entries.length ? slot.entries.map((entry) => (
-            <EntryFrame key={entry.registration} slotKey={slot.key} entry={entry}>
+            <EntryFrame key={stableEntryKey(entry)} slotKey={slot.key} entry={entry}>
               <DescriptorView slotKey={slot.key} entry={entry} descriptor={entry.component || { type: 'text', text: '' }} />
             </EntryFrame>
           )) : <EmptySlot />

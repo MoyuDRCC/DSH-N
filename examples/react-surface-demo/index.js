@@ -1,9 +1,15 @@
 // React Slot Surface 演示插件：用第二个参数（web_root 相对路径）投放真实 React 组件模块。
+const counter = dsh.slots.defineStore({
+  init: () => ({ count: 0 }),
+  actions: { increment(draft, payload) { draft.count = (draft.count || 0) + Number(payload?.by || 1); } }
+});
+
 dsh.slots.register({
   name: 'surface.plugin.page',
   id: 'react-surface-demo',
   order: 10,
   locale: 'reactSurfaceDemo',
+  store: counter,
   props: { heading: 'React Surface', plugin: dsh.pluginId }
 }, 'panel.js');
 

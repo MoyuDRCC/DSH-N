@@ -236,7 +236,9 @@ private:
   std::mutex surface_refresh_mu_;
   std::shared_ptr<SlotBroker> surface_broker_;
   std::shared_ptr<SlotSurface> surface_;
-  std::vector<uint64_t> surface_registrations_;
+  // Surface 条目增量对账：稳定键 (slot, pluginId, id) → SlotBroker registration / 内容签名
+  std::unordered_map<std::string, uint64_t> surface_registrations_;
+  std::unordered_map<std::string, std::string> surface_signatures_;
   bool surface_ready_ = false;
   std::unique_ptr<PluginModalHost> modal_host_;
   std::shared_ptr<plugin::ExternalPluginHostActions> external_host_actions_;

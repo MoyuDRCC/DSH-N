@@ -606,6 +606,7 @@ void UiPluginHost::shutdownExternalPluginSupport() {
     surface_.reset();
     surface_broker_.reset();
     surface_registrations_.clear();
+    surface_signatures_.clear();
     surface_ready_ = false;
   }
   if (ui_gateway_) ui_gateway_->stop();

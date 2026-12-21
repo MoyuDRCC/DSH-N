@@ -168,6 +168,7 @@ struct SeatPin {
   bool session_scope = true;
   int refs = 0;
   nlohmann::json state = nlohmann::json::object();
+  std::vector<std::string> actions;
 };
 
 struct PluginSlotTable {
@@ -462,6 +463,7 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
   bool has_seat = false;
   uint64_t seat = 0;
   nlohmann::json seat_state = nlohmann::json::object();
+  std::vector<std::string> seat_actions;
   auto sit = options.find("store");
   if (sit != options.end() && !sit->is_null()) {
     if (!sit->is_object()) {
@@ -474,6 +476,11 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
     if (st != sit->end() && !st->is_null()) {
       if (!st->is_object()) throw JsonRpcErrorException::invalidParams("store seat state must be an object");
       seat_state = *st;
+    }
+    if (const auto ait = sit->find("actions"); ait != sit->end() && ait->is_array()) {
+      for (const auto& action : *ait) {
+        if (action.is_string()) seat_actions.push_back(action.get<std::string>());
+      }
     }
   }
 
@@ -502,7 +509,7 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
     if (has_seat) {
       auto pin = table.seats.find(seat);
       if (pin == table.seats.end()) {
-        table.seats.emplace(seat, SeatPin{def->session_scope, 1, std::move(seat_state)});
+        table.seats.emplace(seat, SeatPin{def->session_scope, 1, std::move(seat_state), std::move(seat_actions)});
       } else if (pin->second.session_scope != def->session_scope) {
         throw JsonRpcErrorException::invalidParams(
             "store handle mounted under \"" + std::string(def->name) + "\" (scope \"" +
@@ -536,6 +543,7 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
 nlohmann::json HostApiDispatcher::surfaceSlotEntries() {
   struct Candidate {
     const SlotEntry* entry;
+    const PluginSlotTable* table;
   };
   std::vector<Candidate> all;
   auto& reg = slotRegistry();
@@ -543,7 +551,7 @@ nlohmann::json HostApiDispatcher::surfaceSlotEntries() {
   for (const auto& [plugin_id, table] : reg.plugins) {
     (void)plugin_id;
     for (const auto& entry : table.entries) {
-      if (entry.def && entry.def->group == SlotGroup::SurfaceReact) all.push_back({&entry});
+      if (entry.def && entry.def->group == SlotGroup::SurfaceReact) all.push_back({&entry, &table});
     }
   }
   // 全局候选表交给原生 SlotBroker 完成 priority/order 排序与同 cell 遮蔽
@@ -555,14 +563,27 @@ nlohmann::json HostApiDispatcher::surfaceSlotEntries() {
   nlohmann::json out = nlohmann::json::array();
   for (const auto& cand : all) {
     const SlotEntry& e = *cand.entry;
-    out.push_back({{"slot", e.def->name},
-                   {"id", e.cell_id},
-                   {"key", e.cell_key},
-                   {"pluginId", e.plugin_id},
-                   {"order", e.order},
-                   {"priority", e.priority},
-                   {"seq", e.seq},
-                   {"fields", e.item}});
+    nlohmann::json item = {
+        {"slot", e.def->name},
+        {"id", e.cell_id},
+        {"key", e.cell_key},
+        {"pluginId", e.plugin_id},
+        {"order", e.order},
+        {"priority", e.priority},
+        {"seq", e.seq},
+        // Store seat 的当前 state 覆盖在静态条目之上（与原生槽位投影同一份 effectiveEntryItem）
+        {"fields", effectiveEntryItem(e, *cand.table)},
+    };
+    if (e.has_seat) {
+      if (const auto pit = cand.table->seats.find(e.seat); pit != cand.table->seats.end()) {
+        // 名称由 plugin_id + seat id 组成，全局唯一；Surface 侧据此 declareStore / dispatchStoreAction
+        item["store"] = {{"name", e.plugin_id + ":" + std::to_string(e.seat)},
+                         {"seat", e.seat},
+                         {"state", pit->second.state},
+                         {"actions", pit->second.actions}};
+      }
+    }
+    out.push_back(std::move(item));
   }
   return out;
 }

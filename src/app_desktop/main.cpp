@@ -606,6 +606,8 @@ int runDesktopMain(int argc, char** argv) {
       }
       if (initial_page == "schedules") {
         ctrl->setActivePage(dsh::ui::MainPage::Schedules);
+      } else if (initial_page == "surface") {
+        ctrl->navigateMainPage(dsh::ui::MainPage::PluginPage, "__surface__");
       }
       if (initial_schedule_create) {
         ctrl->openScheduleCreateInline();

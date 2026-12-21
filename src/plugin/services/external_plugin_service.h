@@ -241,6 +241,18 @@ public:
     return Error::make(ErrorDomain::Internal, "UNSUPPORTED", "Dynamic command not supported");
   }
 
+  // Surface Store seat 动作回传（在插件运行时内执行 defineStore 的 action；默认不支持）
+  virtual Result<nlohmann::json> dispatchStoreAction(std::string_view seat_id,
+                                                     std::string_view action,
+                                                     const nlohmann::json& payload,
+                                                     std::stop_token stop) {
+    (void)seat_id;
+    (void)action;
+    (void)payload;
+    (void)stop;
+    return Error::make(ErrorDomain::Internal, "UNSUPPORTED", "Store action dispatch not supported");
+  }
+
   // 获取最近运行诊断日志（stderr 或脚本异常栈，供创造模式排错）
   virtual std::string recentLogs() const { return {}; }
 
