@@ -24,6 +24,21 @@ add_custom_command(
   COMMENT "Embedding DSH-N native metallic brand icon"
 )
 
+# 离线 React 19.3.1 Slot Surface 单文件页面（由 res/surface/build.mjs 预打包并提交）
+set(SLOT_SURFACE_HTML "${CMAKE_SOURCE_DIR}/res/surface/surface.html")
+set(SLOT_SURFACE_CPP "${CMAKE_CURRENT_BINARY_DIR}/embedded/slot_surface_html.cpp")
+add_custom_command(
+  OUTPUT "${SLOT_SURFACE_CPP}"
+  COMMAND "${CMAKE_COMMAND}"
+    -DINPUT_FILE="${SLOT_SURFACE_HTML}"
+    -DOUTPUT_FILE="${SLOT_SURFACE_CPP}"
+    -DSYMBOL_NAME=kSlotSurfaceHtml
+    -DNAMESPACE=dsh::ui
+    -P "${CMAKE_SOURCE_DIR}/cmake/EmbedBinary.cmake"
+  DEPENDS "${SLOT_SURFACE_HTML}" "${CMAKE_SOURCE_DIR}/cmake/EmbedBinary.cmake"
+  COMMENT "Embedding offline React Slot Surface page"
+)
+
 # 批量嵌入应用连接器静态资源（8 图标 + 16 张 2× 预览 PNG）到 dsh::ui 命名空间
 function(embed_binary_asset OUT_LIST_VAR INPUT_PATH OUT_BASENAME SYMBOL_NAME)
   set(_out_cpp "${CMAKE_CURRENT_BINARY_DIR}/embedded/${OUT_BASENAME}.cpp")
@@ -102,6 +117,7 @@ embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/plugins/pr
 add_library(dsh_ui STATIC
   "${WHALE_ATLAS_CPP}"
   "${BRAND_ICON_CPP}"
+  "${SLOT_SURFACE_CPP}"
   ${CONNECTOR_EMBEDDED_ASSETS}
   plugin_ui/plugin_modal_host.cpp
   plugin_ui/plugin_ui_gateway.cpp
@@ -109,6 +125,9 @@ add_library(dsh_ui STATIC
   plugin_ui/ui_plugin_host.cpp
   plugin_ui/ui_plugin_host_external.cpp
   plugin_ui/ui_plugin_slots.cpp
+  surface/slot_broker.cpp
+  surface/slot_surface.cpp
+  surface/slot_surface_demo.cpp
   state/account_controller.cpp
   state/app_controller.cpp
   state/app_controller_clipboard.cpp
@@ -299,6 +318,7 @@ endif()
 set_source_files_properties(
   "${WHALE_ATLAS_CPP}"
   "${BRAND_ICON_CPP}"
+  "${SLOT_SURFACE_CPP}"
   ${CONNECTOR_EMBEDDED_ASSETS}
   PROPERTIES SKIP_PRECOMPILE_HEADERS ON
 )
