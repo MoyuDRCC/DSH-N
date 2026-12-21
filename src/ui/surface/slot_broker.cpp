@@ -130,18 +130,40 @@ void SlotBroker::removeChangeListener(uint64_t listener_id) {
 }
 
 void SlotBroker::emitChange() {
-  nlohmann::json snap;
-  std::vector<ChangeListener> callbacks;
-  {
-    std::scoped_lock lk(mu_);
-    snap = buildSnapshotLocked();
-    callbacks.reserve(listeners_.size());
-    for (const auto& [id, fn] : listeners_) callbacks.push_back(fn);
+  // 投递通道串行化：并发 emit 在 emit_mu_ 上排队；同线程重入只登记变更，由最外层循环补发最新快照。
+  std::lock_guard<std::recursive_mutex> emit_lock(emit_mu_);
+  if (emit_active_) return;
+  emit_active_ = true;
+  try {
+    // 循环直到已投递的 revision 追上最新 revision：回调期间发生的修改会在本轮补发，
+    // 不会出现旧快照在较新快照之后到达监听者。
+    for (;;) {
+      nlohmann::json snap;
+      std::vector<ChangeListener> callbacks;
+      uint64_t snapshot_revision = 0;
+      {
+        std::scoped_lock lk(mu_);
+        if (revision_ <= last_notified_revision_) break;
+        snap = buildSnapshotLocked();
+        snapshot_revision = revision_;
+        callbacks.reserve(listeners_.size());
+        for (const auto& [id, fn] : listeners_) callbacks.push_back(fn);
+      }
+      if (callbacks.empty()) {
+        last_notified_revision_ = snapshot_revision;
+        break;
+      }
+      // 回调在状态锁外执行，避免监听者读取 broker/snapshot 时重入死锁。
+      for (const auto& fn : callbacks) {
+        if (fn) fn(snap);
+      }
+      if (snapshot_revision > last_notified_revision_) last_notified_revision_ = snapshot_revision;
+    }
+  } catch (...) {
+    emit_active_ = false;
+    throw;
   }
-  // 回调在锁外执行，避免监听者读取 broker/snapshot 时重入死锁。
-  for (const auto& fn : callbacks) {
-    if (fn) fn(snap);
-  }
+  emit_active_ = false;
 }
 
 nlohmann::json SlotBroker::snapshot() const {

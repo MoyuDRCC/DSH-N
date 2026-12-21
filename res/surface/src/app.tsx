@@ -79,11 +79,23 @@ function postToHost(message: any) {
   else window.parent?.postMessage(message, '*');
 }
 
+// 只接受严格更新 revision 的快照；乱序/迟到的旧快照不得覆盖已渲染状态。
+function acceptSnapshot(incoming: Snapshot, theme?: 'dark' | 'light') {
+  const nextRevision = Number(incoming?.revision ?? 0);
+  const currentRevision = Number(state.snapshot?.revision ?? 0);
+  if (nextRevision <= currentRevision) {
+    if (theme && theme !== state.theme) setState({ theme });
+    return false;
+  }
+  setState({ snapshot: incoming, ...(theme ? { theme } : {}) });
+  return true;
+}
+
 function handleHostMessage(raw: any) {
   if (!raw || typeof raw !== 'object') return;
   const message = raw as any;
   if (message.type === 'dsh.surface.snapshot' && message.snapshot) {
-    setState({ snapshot: message.snapshot, theme: message.theme === 'light' ? 'light' : 'dark' });
+    acceptSnapshot(message.snapshot, message.theme === 'light' ? 'light' : 'dark');
   } else if (message.type === 'dsh.surface.theme') {
     setState({ theme: message.theme === 'light' ? 'light' : 'dark' });
   } else if (message.type === 'dsh.surface.ready-request') {
@@ -368,7 +380,7 @@ const previewSnapshot: Snapshot = {
 (window as any).__DSH_SURFACE__ = {
   protocol: PROTOCOL,
   transport,
-  applySnapshot(snapshot: Snapshot) { setState({ snapshot }); },
+  applySnapshot(snapshot: Snapshot) { return acceptSnapshot(snapshot); },
   applyMessage(message: any) { handleHostMessage(message); },
   requestSnapshot() { postToHost({ type: 'dsh.surface.ready', protocol: PROTOCOL }); },
   getModules() { return modules; },
@@ -384,7 +396,7 @@ window.addEventListener('message', (event) => {
   }
 });
 if (new URLSearchParams(window.location.search).has('demo')) {
-  setState({ snapshot: previewSnapshot, theme: 'dark' });
+  acceptSnapshot(previewSnapshot, 'dark');
 }
 document.documentElement.dataset.theme = state.theme;
 postToHost({ type: 'dsh.surface.ready', protocol: PROTOCOL });

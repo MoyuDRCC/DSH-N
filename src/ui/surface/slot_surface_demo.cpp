@@ -127,6 +127,8 @@ std::shared_ptr<SlotSurface> createSlotSurfaceDemo(
 
 void renderSlotSurfaceDemo(const std::shared_ptr<SlotSurface>& surface, el::Modifier mod) {
   if (!surface) return;
+  // 视图 compose 阶段自动拿到当前窗口的 UI 投递令牌，保证后台线程 broker 变更也能安全进入 WebView2。
+  surface->bindToCurrentWindow();
 
   el::ui::Column(
       mod.fillMaxSize().background(el::Tok::color(el::Tk::kColorBgPage)).padding(16.f).gapSize(10.f),

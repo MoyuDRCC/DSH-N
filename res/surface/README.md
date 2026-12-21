@@ -41,9 +41,12 @@ surface.html 打开时带 ?demo=1 可使用内置预览快照（与 slot_surface
 ## 本切片验证
 
 - 临时 C++ 校验（已清理）通过：single/list/keyed 胜者选择、priority 遮蔽、同优先级按注册顺序、
-  list 按 order 排序、移除后次优先级恢复、按插件卸载、declarationEpoch / epoch / revision 递增、监听通知。
+  list 按 order 排序、移除后次优先级恢复、按插件卸载、declarationEpoch / epoch / revision 递增、监听通知；
+  以及并发/重入通知串行化为严格递增 revision、SlotSurface 在途回调期间析构的存活令牌验证。
 - 临时原生 WebView2 demo 实际运行结果：页面报告 react=19.3.1、transport=webview2、slotCount=4、itemCount=7；
-  点击 React 按钮后原生收到 dsh.surface.intent（intent=surface.inspect，pluginId=dsh.expressive）。
+  点击 React 按钮后原生收到 dsh.surface.intent（intent=surface.inspect，pluginId=dsh.expressive）；
+  工作线程修改 SlotBroker 后，经 WindowPostToken 投递到 UI 线程再进 WebView2，页面 itemCount 从 7 变为 8 且新条目可见。
+- 浏览器测试页验证 revision 守卫：revision 6 的迟到快照不会覆盖 revision 8 的状态，更新的快照正常应用。
 - surface.html?demo=1 在 Chromium 预览渲染见 surface-preview.png。
 
 ## 明确未包含（剩余差距）

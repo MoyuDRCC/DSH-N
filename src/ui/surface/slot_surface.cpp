@@ -2,6 +2,9 @@
 
 #include "base/utf.h"
 
+#include <algorithm>
+#include <mutex>
+#include <thread>
 #include <utility>
 
 namespace dsh::ui {
@@ -18,59 +21,196 @@ const std::wstring& surfaceHtmlWide() {
   return html;
 }
 
+uint64_t snapshotRevision(const nlohmann::json& snapshot) {
+  if (!snapshot.is_object()) return 0;
+  const auto it = snapshot.find("revision");
+  if (it == snapshot.end() || !it->is_number_unsigned()) return 0;
+  return it->get<uint64_t>();
+}
+
 }  // namespace
 
-SlotSurface::SlotSurface(std::shared_ptr<SlotBroker> broker)
-    : broker_(std::move(broker)), controller_(el::ui::WebViewController::create()) {
-  el::WebViewCallbacks callbacks;
-  callbacks.onMessage = [this](const std::wstring& message) { handleMessage(message); };
-  callbacks.onReady = [this](bool ready, const std::wstring&) {
-    if (!ready) return;
-    pushSnapshot();
-  };
-  controller_->setPersistentCallbacks(std::move(callbacks));
-  controller_->setHtml(surfaceHtmlWide());
-  if (broker_) {
-    listener_id_ = broker_->addChangeListener([this](const nlohmann::json& snapshot) { publish(snapshot); });
+// 所有异步回调共享的存活核心：不包含 SlotSurface this 指针，析构后已复制回调仍可安全检查 alive。
+struct SlotSurface::Core : std::enable_shared_from_this<Core> {
+  Core(std::shared_ptr<SlotBroker> b, std::thread::id ui_id)
+      : broker(std::move(b)), controller(el::ui::WebViewController::create()), ui_thread(ui_id) {}
+
+  mutable std::mutex mu;
+  bool alive = true;
+  std::thread::id ui_thread;
+  std::shared_ptr<SlotBroker> broker;
+  std::shared_ptr<el::ui::WebViewController> controller;
+  std::function<void(const nlohmann::json&)> intent_handler;
+  std::string theme = "dark";
+  nlohmann::json last_intent = nlohmann::json::object();
+  el::WindowPostToken ui_token;
+
+  // 待发最新快照：合并多次 broker 通知，保证 UI 线程只看到最新 revision。
+  nlohmann::json pending_snapshot = nlohmann::json::object();
+  uint64_t pending_revision = 0;
+  bool has_pending = false;
+  bool pending_force = false;
+  bool flush_scheduled = false;
+  uint64_t last_posted_revision = 0;
+
+  void onBrokerSnapshot(const nlohmann::json& snapshot, bool force);
+  void requestSnapshot(bool force);
+  void scheduleFlush();
+  void flushPending();
+  bool dispatchToUi(std::function<void()> fn);
+  void bindUiThread(el::WindowPostToken token);
+  void setTheme(std::string_view value);
+  void postTheme();
+  void handleMessage(const std::wstring& message);
+};
+
+bool SlotSurface::Core::dispatchToUi(std::function<void()> fn) {
+  el::WindowPostToken token;
+  {
+    std::scoped_lock lk(mu);
+    if (!alive) return false;
+    token = ui_token;
+  }
+  if (token.valid() && el::postToWindow(token, fn, el::PostScope::CallbackOnly)) return true;
+  // 没有可用窗口通道时，只有 UI 线程本身允许直接访问 WebView2。
+  if (std::this_thread::get_id() == ui_thread) {
+    fn();
+    return true;
+  }
+  return false;
+}
+
+void SlotSurface::Core::bindUiThread(el::WindowPostToken token) {
+  bool has_pending_now = false;
+  {
+    std::scoped_lock lk(mu);
+    if (!alive) return;
+    ui_token = token;
+    has_pending_now = has_pending && !flush_scheduled;
+  }
+  if (has_pending_now) scheduleFlush();
+}
+
+void SlotSurface::Core::scheduleFlush() {
+  {
+    std::scoped_lock lk(mu);
+    if (!alive || flush_scheduled) return;
+    flush_scheduled = true;
+  }
+  auto self = shared_from_this();
+  if (!dispatchToUi([self]() { self->flushPending(); })) {
+    std::scoped_lock lk(mu);
+    flush_scheduled = false;
   }
 }
 
-SlotSurface::~SlotSurface() {
-  if (broker_ && listener_id_ != 0) broker_->removeChangeListener(listener_id_);
-  if (controller_) controller_->setPersistentCallbacks({});
+void SlotSurface::Core::onBrokerSnapshot(const nlohmann::json& snapshot, bool force) {
+  const uint64_t rev = snapshotRevision(snapshot);
+  {
+    std::scoped_lock lk(mu);
+    if (!alive) return;
+    if (has_pending) {
+      if (rev < pending_revision) return;
+      if (rev == pending_revision) {
+        if (force) pending_force = true;
+        return;
+      }
+      pending_force = pending_force || force;
+    } else {
+      if (!force && rev <= last_posted_revision) return;
+      pending_force = force;
+    }
+    pending_snapshot = snapshot;
+    pending_revision = rev;
+    has_pending = true;
+  }
+  scheduleFlush();
 }
 
-void SlotSurface::setIntentHandler(std::function<void(const nlohmann::json&)> handler) {
-  intent_handler_ = std::move(handler);
+void SlotSurface::Core::requestSnapshot(bool force) {
+  std::shared_ptr<SlotBroker> b;
+  {
+    std::scoped_lock lk(mu);
+    if (!alive) return;
+    b = broker;
+  }
+  if (b) onBrokerSnapshot(b->snapshot(), force);
 }
 
-void SlotSurface::setTheme(std::string_view theme) {
-  theme_ = theme == "light" ? "light" : "dark";
-  nlohmann::json message = {{"type", "dsh.surface.theme"}, {"protocol", SlotBroker::kProtocol}, {"theme", theme_}};
-  post(std::move(message));
+void SlotSurface::Core::flushPending() {
+  for (;;) {
+    nlohmann::json snapshot;
+    std::shared_ptr<el::ui::WebViewController> ctrl;
+    std::string current_theme;
+    uint64_t rev = 0;
+    bool force = false;
+    bool should_post = false;
+    {
+      std::scoped_lock lk(mu);
+      if (!alive || !has_pending) {
+        flush_scheduled = false;
+        return;
+      }
+      snapshot = std::move(pending_snapshot);
+      pending_snapshot = nlohmann::json::object();
+      rev = pending_revision;
+      force = pending_force;
+      has_pending = false;
+      pending_force = false;
+      ctrl = controller;
+      current_theme = theme;
+      should_post = ctrl && (force || rev > last_posted_revision);
+    }
+    if (should_post) {
+      nlohmann::json message = {
+          {"type", "dsh.surface.snapshot"},
+          {"protocol", SlotBroker::kProtocol},
+          {"theme", current_theme},
+          {"snapshot", snapshot},
+      };
+      // 仅在 UI 线程（flushPending 的调用方）访问 WebView2。
+      ctrl->postMessage(utf::utf8ToWide(message.dump()));
+      std::scoped_lock lk(mu);
+      if (rev > last_posted_revision) last_posted_revision = rev;
+    }
+    {
+      std::scoped_lock lk(mu);
+      if (!alive || !has_pending) {
+        flush_scheduled = false;
+        return;
+      }
+    }
+  }
 }
 
-void SlotSurface::pushSnapshot() {
-  if (!broker_) return;
-  publish(broker_->snapshot());
+void SlotSurface::Core::setTheme(std::string_view value) {
+  const std::string next = value == "light" ? "light" : "dark";
+  {
+    std::scoped_lock lk(mu);
+    if (!alive) return;
+    theme = next;
+  }
+  auto self = shared_from_this();
+  dispatchToUi([self]() { self->postTheme(); });
 }
 
-void SlotSurface::publish(const nlohmann::json& snapshot) {
-  nlohmann::json message = {
-      {"type", "dsh.surface.snapshot"},
-      {"protocol", SlotBroker::kProtocol},
-      {"theme", theme_},
-      {"snapshot", snapshot},
-  };
-  post(std::move(message));
+void SlotSurface::Core::postTheme() {
+  nlohmann::json message;
+  std::shared_ptr<el::ui::WebViewController> ctrl;
+  {
+    std::scoped_lock lk(mu);
+    if (!alive) return;
+    message = {{"type", "dsh.surface.theme"}, {"protocol", SlotBroker::kProtocol}, {"theme", theme}};
+    ctrl = controller;
+  }
+  if (ctrl) ctrl->postMessage(utf::utf8ToWide(message.dump()));
 }
 
-void SlotSurface::post(nlohmann::json message) {
-  if (!controller_) return;
-  controller_->postMessage(utf::utf8ToWide(message.dump()));
-}
-
-void SlotSurface::handleMessage(const std::wstring& message) {
+void SlotSurface::Core::handleMessage(const std::wstring& message) {
+  {
+    std::scoped_lock lk(mu);
+    if (!alive) return;
+  }
   nlohmann::json parsed;
   try {
     parsed = nlohmann::json::parse(utf::wideToUtf8(message));
@@ -82,11 +222,101 @@ void SlotSurface::handleMessage(const std::wstring& message) {
   if (type_it == parsed.end() || !type_it->is_string()) return;
   const std::string& type = type_it->get_ref<const std::string&>();
   if (type == "dsh.surface.ready" || type == "dsh.surface.requestSnapshot") {
-    pushSnapshot();
+    // 页面刷新/重载后必须强制重发同一 revision 的快照。
+    requestSnapshot(true);
   } else if (type == "dsh.surface.intent") {
-    last_intent_ = parsed;
-    if (intent_handler_) intent_handler_(parsed);
+    std::function<void(const nlohmann::json&)> handler;
+    {
+      std::scoped_lock lk(mu);
+      if (!alive) return;
+      last_intent = parsed;
+      handler = intent_handler;
+    }
+    if (handler) handler(parsed);
   }
+}
+
+SlotSurface::SlotSurface(std::shared_ptr<SlotBroker> broker)
+    : core_(std::make_shared<Core>(std::move(broker), std::this_thread::get_id())) {
+  std::weak_ptr<Core> weak = core_;
+  el::WebViewCallbacks callbacks;
+  callbacks.onMessage = [weak](const std::wstring& message) {
+    if (auto c = weak.lock()) {
+      c->dispatchToUi([c, message]() { c->handleMessage(message); });
+    }
+  };
+  callbacks.onReady = [weak](bool ready, const std::wstring&) {
+    if (!ready) return;
+    if (auto c = weak.lock()) {
+      c->dispatchToUi([c]() { c->requestSnapshot(true); });
+    }
+  };
+  core_->controller->setPersistentCallbacks(std::move(callbacks));
+  core_->controller->setHtml(surfaceHtmlWide());
+  if (auto token = el::currentWindowPostToken(); token.valid()) core_->bindUiThread(token);
+  if (core_->broker) {
+    listener_id_ = core_->broker->addChangeListener([weak](const nlohmann::json& snapshot) {
+      if (auto c = weak.lock()) c->onBrokerSnapshot(snapshot, false);
+    });
+  }
+}
+
+SlotSurface::~SlotSurface() {
+  auto core = core_;
+  std::shared_ptr<SlotBroker> broker;
+  std::shared_ptr<el::ui::WebViewController> controller;
+  {
+    std::scoped_lock lk(core->mu);
+    // 先让所有在途异步回调看到 alive=false，再摘监听/清 WebView 回调。
+    core->alive = false;
+    core->intent_handler = {};
+    core->ui_token = {};
+    core->has_pending = false;
+    core->pending_force = false;
+    core->pending_snapshot = nlohmann::json::object();
+    broker = core->broker;
+    controller = core->controller;
+  }
+  if (broker && listener_id_ != 0) broker->removeChangeListener(listener_id_);
+  listener_id_ = 0;
+  if (controller) controller->setPersistentCallbacks({});
+}
+
+const std::shared_ptr<el::ui::WebViewController>& SlotSurface::controller() const noexcept {
+  return core_->controller;
+}
+
+std::shared_ptr<SlotBroker> SlotSurface::broker() const noexcept {
+  return core_->broker;
+}
+
+void SlotSurface::bindUiThread(el::WindowPostToken token) {
+  core_->bindUiThread(token);
+}
+
+void SlotSurface::bindToCurrentWindow() {
+  if (auto token = el::currentWindowPostToken(); token.valid()) core_->bindUiThread(token);
+}
+
+void SlotSurface::setIntentHandler(std::function<void(const nlohmann::json&)> handler) {
+  std::scoped_lock lk(core_->mu);
+  if (core_->alive) core_->intent_handler = std::move(handler);
+}
+
+void SlotSurface::setTheme(std::string_view theme) {
+  core_->setTheme(theme);
+}
+
+void SlotSurface::pushSnapshot() {
+  core_->requestSnapshot(true);
+}
+
+const std::string& SlotSurface::theme() const noexcept {
+  return core_->theme;
+}
+
+const nlohmann::json& SlotSurface::lastIntent() const noexcept {
+  return core_->last_intent;
 }
 
 }  // namespace dsh::ui

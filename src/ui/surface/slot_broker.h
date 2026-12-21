@@ -51,6 +51,8 @@ struct SlotView {
 // - declareSlot 记录槽位声明与所有者（声明生命周期 epoch 单调递增）；
 // - registerEntry / unregisterEntry 维护贡献，任意变更递增 revision；
 // - snapshot 解析 single/list/keyed 的胜者并输出可序列化 JSON，变更后推送监听者。
+// - 变更通知串行化并按 revision 合并为最新：同一时刻只有一个最外层投递在跑，监听回调内/并发修改不会产生乱序；
+// - 监听回调在触发变更的线程执行（不保证 UI 线程），需要接触 WebView2 的监听者必须自行投递到 UI 线程。
 class SlotBroker {
  public:
   static constexpr int kProtocol = 1;
@@ -88,6 +90,10 @@ class SlotBroker {
   void emitChange();
 
   mutable std::mutex mu_;
+  // 投递通道独立于状态锁：避免回调读取 snapshot() 重入死锁，同时把并发 emit 串行化。
+  mutable std::recursive_mutex emit_mu_;
+  bool emit_active_ = false; // guarded by emit_mu_；重入的 emit 只登记变更，由最外层循环发最新快照
+  uint64_t last_notified_revision_ = 0; // guarded by emit_mu_
   std::vector<std::string> order_;
   std::unordered_map<std::string, SlotState> slots_;
   std::unordered_map<uint64_t, ChangeListener> listeners_;
