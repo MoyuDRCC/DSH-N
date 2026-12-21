@@ -571,6 +571,8 @@ nlohmann::json HostApiDispatcher::surfaceSlotEntries() {
         {"order", e.order},
         {"priority", e.priority},
         {"seq", e.seq},
+        // 原始声明（不夹带 Store state 覆盖），Surface 读取 component/locale/export/props 等元数据。
+        {"item", e.item},
         // Store seat 的当前 state 覆盖在静态条目之上（与原生槽位投影同一份 effectiveEntryItem）
         {"fields", effectiveEntryItem(e, *cand.table)},
     };

@@ -166,7 +166,10 @@ void UiPluginHost::refreshSurfaceSlots() {
       const auto fields_it = e.find("fields");
       if (slot.empty() || plugin_id.empty() || fields_it == e.end() || !fields_it->is_object()) continue;
       const auto& fields = *fields_it;
-      const std::string module_rel = jsonString(fields, "component");
+      // Store state 是任意插件数据，不能覆盖 component/locale/export/props 等描述符元数据。
+      const auto item_it = e.find("item");
+      const auto& item = (item_it != e.end() && item_it->is_object()) ? *item_it : fields;
+      const std::string module_rel = jsonString(item, "component");
       if (module_rel.empty()) continue;
       std::string module_url = ui_gateway_->pageUrl(plugin_id, module_rel);
       if (module_url.empty()) continue;
@@ -187,11 +190,11 @@ void UiPluginHost::refreshSurfaceSlots() {
       (void)jsonNumber(e, "priority", entry.priority);
       (void)jsonNumber(e, "order", entry.order);
       entry.plugin_id = plugin_id;
-      entry.locale = jsonString(fields, "locale");
+      entry.locale = jsonString(item, "locale");
 
       nlohmann::json props = nlohmann::json::object();
-      if (const auto pit = fields.find("props"); pit != fields.end() && pit->is_object()) props = *pit;
-      std::string export_name = jsonString(fields, "export", "default");
+      if (const auto pit = item.find("props"); pit != item.end() && pit->is_object()) props = *pit;
+      std::string export_name = jsonString(item, "export", "default");
       if (export_name.empty()) export_name = "default";
 
       // Store seat：同一声明座位映射为 SlotBroker 的具名 store（状态/动作来自 HostApiDispatcher SeatPin）
@@ -218,7 +221,9 @@ void UiPluginHost::refreshSurfaceSlots() {
 
       // 增量对账稳定键：同 (slot, plugin, id) 且内容未变则沿用 SlotBroker registration，
       // 只有新增/内容变化/被移除的条目才注册或注销，避免每次贡献变更把全部 React 组件重挂。
-      const std::string map_key = surfaceEntryKey(slot, plugin_id, id.empty() ? key : id);
+      // 同一 (slot, plugin, id) 可以存在多个 priority 的候选（自遮蔽）；priority 进入对账键避免互相覆盖。
+      const std::string map_key = surfaceEntryKey(slot, plugin_id,
+                                                  (id.empty() ? key : id) + "@" + std::to_string(entry.priority));
       const nlohmann::json sig = {{"id", entry.id},
                                   {"key", entry.key},
                                   {"priority", entry.priority},

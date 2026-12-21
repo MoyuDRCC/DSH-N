@@ -156,15 +156,28 @@ bool SlotBroker::unregisterFactory(std::string_view name) {
 
 bool SlotBroker::declareStore(std::string name, nlohmann::json initial_state, std::vector<std::string> actions) {
   if (name.empty()) return false;
+  bool existed = false;
+  bool changed = false;
   {
     std::scoped_lock lk(mu_);
-    if (stores_.contains(name)) return false;
-    store_order_.push_back(name);
-    stores_.emplace(std::move(name), StoreState{std::move(initial_state), std::move(actions)});
-    ++revision_;
+    auto it = stores_.find(name);
+    if (it != stores_.end()) {
+      existed = true;
+      // 插件重启/更新后同一 store 名（pluginId:seat）的 actions 名单可能变化，必须同步替换。
+      if (it->second.actions != actions) {
+        it->second.actions = std::move(actions);
+        ++revision_;
+        changed = true;
+      }
+    } else {
+      store_order_.push_back(name);
+      stores_.emplace(std::move(name), StoreState{std::move(initial_state), std::move(actions)});
+      ++revision_;
+      changed = true;
+    }
   }
-  emitChange();
-  return true;
+  if (changed) emitChange();
+  return !existed;
 }
 
 bool SlotBroker::setStoreState(std::string_view name, nlohmann::json state) {
