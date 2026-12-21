@@ -1,0 +1,29 @@
+# Creator React Counter 验证报告
+
+- 插件路径：`build/creator-react/creator-react-counter/`
+- 插件类型：`runtime.type = "script"`（QuickJS，零编译）
+- 能力：`ui_contributions`、`storage_kv`、`host_ui`
+- Slot 注册：`surface.plugin.page` / id `creator-react-counter` / order `20` / props `{ heading: 'Creator React Counter' }` / 组件模块 `panel.js`
+- Intent 处理：`counter.bump` → `dsh.host.kvSet('counter', count)` + `dsh.host.toast(...)`
+- 组件实现：`web/panel.js`（ESM，import 共享 `react` 与 `react/jsx-runtime`，`useState` 计数，按钮触发 `props.intent('counter.bump', { count: next })`）
+
+## 验证结果
+
+| 步骤 | 结果 |
+| --- | --- |
+| `dshn_plugin_dev validate` | `valid: true`，`errors: []`，`warnings: []`，`runtimeType: script`，`version: 1.0.0` |
+| `dshn_plugin_dev install_or_reload (enable=true)` | `ok: true`，`state: active`，`lastError: ""`，`warnings: []` |
+| `dshn_plugin_dev logs` | `state: active`，日志输出 `[INFO] [creator-react-counter] React counter slot registered` |
+
+## 说明
+
+- 仅验证 manifest / 脚本运行时加载 / Slot 注册与日志，未验证桌面端 WebView2 实际渲染与点击交互，留待后续桌面端测试。
+- 未修改 DSH-N 源码，插件文件仅位于 `build/creator-react/` 下。
+
+## 桌面端真实窗口验证
+
+`build/src/app_desktop/dsh_desktop.exe`（新 Surface 插件 API）启动后，进入「插件 → 插槽」：
+- 页面标题显示 DSH-N Slot Surface，状态栏 revision 2 / epoch 1 / 1 slots · 1 entries / zh / WebView2。
+- `surface.plugin.page` LIST 槽位用离线 React 19.3.1 渲染出本插件：Creator React Counter、计数 0、按钮 +1。截图 `screenshots/desktop-react-surface.webp`。
+- 点击 +1 后组件内部 useState 计数 0→1，`intent('counter.bump',{count:1})` 回传原生 → 脚本 onAction 写 KV 并调用 `dsh.host.toast`：桌面真实弹出「计数器已更新：1」。截图 `screenshots/desktop-react-surface-click.webp`。
+- 验证完毕后关闭本次启动的 DSH-N 窗口；插件保持启用。

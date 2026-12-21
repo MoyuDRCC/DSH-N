@@ -1,0 +1,20 @@
+{
+  "id": "creator-react-counter",
+  "name": "Creator React 计数器",
+  "name_en": "Creator React Counter",
+  "version": "1.0.0",
+  "desc_zh": "使用真实 React Slot Surface 的计数器演示插件：按钮点击回传 intent，脚本侧写入 KV 并弹出 Toast。",
+  "desc_en": "Counter demo using the real React Slot Surface: button clicks emit intents, and the script writes KV and shows a toast.",
+  "runtime": {
+    "type": "script",
+    "entry": "index.js",
+    "capabilities": [
+      "ui_contributions",
+      "storage_kv",
+      "host_ui"
+    ]
+  },
+  "ui": {
+    "web_root": "web"
+  }
+}
