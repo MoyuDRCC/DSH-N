@@ -77,6 +77,7 @@ struct ContentBlock {
   bool text_valid = true;         // Text 块在线上是否具有字符串正文（用于严格卡片校验）
   int image_original_width = 0;   // 规范化前原图宽（仅图片被缩小后记录）
   int image_original_height = 0;  // 规范化前原图高（仅图片被缩小后记录）
+  bool reasoning_redacted = false; // Reasoning 块为不透明 redactedContent（Bedrock）；signature 保存 base64 原始字节
 };
 
 struct Message {
@@ -220,6 +221,7 @@ struct StreamChunk {
   std::optional<TokenUsage> usage;
   std::string finish_reason;
   bool replace_signature = false;
+  bool reasoning_redacted = false;  // ReasoningSignature 为 redactedContent 的不透明负载
 };
 
 // 精确对齐 dsh AssistantStreamAccumulator：把流式增量折叠成紧凑无损的 AssistantStreamRecord JSON 数组

@@ -75,8 +75,10 @@ void AssistantStreamAccumulator::push(const StreamChunk& c) {
       // Anthropic 按多段 signature_delta 追加，Gemini 携带完整 thoughtSignature 覆盖
       if (c.replace_signature) {
         blk->signature = c.text;
+        blk->reasoning_redacted = c.reasoning_redacted;
       } else {
         blk->signature.append(c.text);
+        if (c.reasoning_redacted) blk->reasoning_redacted = true;
       }
       break;
     }
@@ -201,6 +203,7 @@ nlohmann::json AssistantStreamAccumulator::compactRecordsJson() const {
         if (b.text.empty() && b.signature.empty()) continue;
         blk_json = {{"type", "reasoning"}, {"text", b.text}};
         if (!b.signature.empty()) blk_json["signature"] = b.signature;
+        if (b.reasoning_redacted) blk_json["redacted"] = true;
       } else if (b.type == ContentBlock::Type::ToolCall) {
         if (b.tool_name.empty()) continue;
         blk_json = {
@@ -364,6 +367,7 @@ nlohmann::json messageToJson(const Message& msg) {
       case ContentBlock::Type::Reasoning: {
         nlohmann::json obj = {{"type", "reasoning"}, {"text", b.text}};
         if (!b.signature.empty()) obj["signature"] = b.signature;
+        if (b.reasoning_redacted) obj["redacted"] = true;
         content.push_back(std::move(obj));
         break;
       }
@@ -535,6 +539,7 @@ Message messageFromJson(const nlohmann::json& j) {
         else if (item.contains("thinking") && item["thinking"].is_string()) b.text = item["thinking"].get<std::string>();
         else if (item.contains("reasoning") && item["reasoning"].is_string()) b.text = item["reasoning"].get<std::string>();
         if (item.contains("signature") && item["signature"].is_string()) b.signature = item["signature"].get<std::string>();
+        if (item.contains("redacted") && item["redacted"].is_boolean()) b.reasoning_redacted = item["redacted"].get<bool>();
         m.content.push_back(std::move(b));
       } else if (t == "tool-call" || t == "tool_use" || t == "toolCall") {
         b.type = ContentBlock::Type::ToolCall;

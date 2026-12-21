@@ -810,6 +810,12 @@ nlohmann::json serializeBedrockBodyEx(const GenerateRequest& req, const Reasonin
                                            {"input", parseArgsObject(b.tool_arguments)}}}});
         } else if (b.type == ContentBlock::Type::Reasoning) {
           const std::string thinking = b.text;
+          if (b.reasoning_redacted) {
+            // 不透明加密推理必须原样以 redactedContent 回放，不能降级成 reasoningText/signature。
+            if (!b.signature.empty())
+              blocks.push_back({{"reasoningContent", {{"redactedContent", b.signature}}}});
+            continue;
+          }
           if (trimCopy(thinking).empty() && b.signature.empty()) continue;
           if (claude) {
             if (b.signature.empty()) {
@@ -880,7 +886,7 @@ nlohmann::json serializeBedrockBodyEx(const GenerateRequest& req, const Reasonin
         extra["output_config"] = {{"effort", effort}};
       } else {
         int64_t budget = 16384;
-        if (effort == "minimal" && budgets.minimal.has_value()) budget = *budgets.minimal;
+        if (effort == "minimal") budget = budgets.minimal.has_value() ? *budgets.minimal : 1024;
         else if (effort == "low") budget = budgets.low.has_value() ? *budgets.low : 2048;
         else if (effort == "medium") budget = budgets.medium.has_value() ? *budgets.medium : 8192;
         else if (effort == "high" || effort == "xhigh" || effort == "max") budget = budgets.high.has_value() ? *budgets.high : 16384;
@@ -921,9 +927,20 @@ void handleBedrockSseEvent(const net::SseEvent& ev, const ChunkCallback& on_chun
     state.block_index[wire_idx] = blk;
     return blk;
   };
-  if (!ev.event.empty() && j.size() == 1 && j.contains("message") &&
-      j["message"].is_string()) {
-    state.stream_error = classifySseStreamError(ev.event, j["message"].get<std::string>());
+  // Bedrock 流内异常事件可能还带 originalMessage/originalStatusCode，不能限制 payload 只有 message 一个字段。
+  auto bedrockErrorCode = [](std::string_view type) -> std::string {
+    if (type == "throttlingException") return "rate_limit_error";
+    if (type == "serviceUnavailableException" || type == "internalServerException" ||
+        type == "modelStreamErrorException") return "server_error";
+    if (type == "validationException") return "invalid_request_error";
+    return std::string(type);
+  };
+  if (!ev.event.empty() && j.contains("message") && j["message"].is_string()) {
+    state.stream_error = classifySseStreamError(bedrockErrorCode(ev.event), j["message"].get<std::string>());
+    return;
+  }
+  if (!ev.event.empty() && ev.event.size() > 9 && ev.event.compare(ev.event.size() - 9, 9, "Exception") == 0) {
+    state.stream_error = classifySseStreamError(bedrockErrorCode(ev.event), "Bedrock " + ev.event);
     return;
   }
   // AWS EventStream 的二进制事件 payload 直接是成员内容（如 {"contentBlockIndex":0,"delta":{...}}），
@@ -1032,6 +1049,7 @@ void handleBedrockSseEvent(const net::SseEvent& ev, const ChunkCallback& on_chun
           sc.index = blk;
           sc.text = crypto::toBase64(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(state.redacted_bytes[wire_idx].data()), state.redacted_bytes[wire_idx].size()));
           sc.replace_signature = true;
+          sc.reasoning_redacted = true;
           on_chunk(sc);
         }
       }
