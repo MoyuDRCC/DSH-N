@@ -8,12 +8,17 @@
 #include "llm/deepseek/image_normalizer.h"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
+#include <vector>
 
 namespace dsh::llm {
 
@@ -83,6 +88,285 @@ AwsSharedProfile loadAwsSharedProfile(const std::string& profile, const std::str
   }
   return out;
 }
+std::string readTextFile(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in.is_open()) return {};
+  return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+std::string formUrlEncode(std::string_view value) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  std::string out;
+  out.reserve(value.size() * 3);
+  for (unsigned char c : value) {
+    if (std::isalnum(c) != 0 || c == '-' || c == '_' || c == '.' || c == '~') {
+      out.push_back(static_cast<char>(c));
+    } else {
+      out.push_back('%');
+      out.push_back(kHex[c >> 4]);
+      out.push_back(kHex[c & 0x0f]);
+    }
+  }
+  return out;
+}
+
+std::string xmlTagText(std::string_view xml, std::string_view tag) {
+  const std::string open = "<" + std::string(tag) + ">";
+  const std::string close = "</" + std::string(tag) + ">";
+  const size_t begin = xml.find(open);
+  if (begin == std::string_view::npos) return {};
+  const size_t start = begin + open.size();
+  const size_t end = xml.find(close, start);
+  if (end == std::string_view::npos) return {};
+  return std::string(xml.substr(start, end - start));
+}
+
+struct AwsTemporaryCredential {
+  std::string access_key;
+  std::string secret_key;
+  std::string session_token;
+};
+
+// 把 ECS 容器凭据接口返回的 JSON 转成可签名的临时 AK/SK。
+bool parseAwsTemporaryCredential(std::string_view body, AwsTemporaryCredential& out) {
+  const auto doc = nlohmann::json::parse(body.begin(), body.end(), nullptr, false);
+  if (!doc.is_object()) return false;
+  out.access_key = jsonStrOr(doc, "AccessKeyId");
+  out.secret_key = jsonStrOr(doc, "SecretAccessKey");
+  out.session_token = jsonStrOr(doc, "Token");
+  return !out.access_key.empty() && !out.secret_key.empty();
+}
+
+// ---- Google ADC 的最小实现：服务账号 RS256 JWT、authorized_user 刷新令牌、external_account。 ----
+
+struct DerValue {
+  const uint8_t* data = nullptr;
+  size_t size = 0;
+};
+
+bool derRead(const uint8_t*& ptr, const uint8_t* end, uint8_t expected, DerValue& out) {
+  if (ptr >= end || *ptr++ != expected || ptr >= end) return false;
+  size_t length = *ptr++;
+  if (length & 0x80u) {
+    const size_t n = length & 0x7fu;
+    if (n == 0 || n > 4 || static_cast<size_t>(end - ptr) < n) return false;
+    length = 0;
+    for (size_t i = 0; i < n; ++i) length = (length << 8) | *ptr++;
+  }
+  if (static_cast<size_t>(end - ptr) < length) return false;
+  out = {ptr, length};
+  ptr += length;
+  return true;
+}
+
+using BigLimbs = std::vector<uint32_t>;
+
+void bigTrim(BigLimbs& value) {
+  while (!value.empty() && value.back() == 0) value.pop_back();
+}
+
+int bigCmp(const BigLimbs& a, const BigLimbs& b) {
+  if (a.size() != b.size()) return a.size() < b.size() ? -1 : 1;
+  for (size_t i = a.size(); i-- > 0;) {
+    if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+BigLimbs bigFromBytes(std::string_view bytes) {
+  BigLimbs out((bytes.size() + 3) / 4, 0);
+  for (size_t i = 0; i < bytes.size(); ++i) {
+    const size_t pos = bytes.size() - 1 - i;
+    out[i / 4] |= static_cast<uint32_t>(static_cast<uint8_t>(bytes[pos])) << ((i % 4) * 8);
+  }
+  bigTrim(out);
+  return out;
+}
+
+std::string bigToBytes(const BigLimbs& value, size_t length) {
+  std::string out(length, '\0');
+  for (size_t i = 0; i < length; ++i) {
+    const size_t limb = i / 4;
+    const uint32_t word = limb < value.size() ? value[limb] : 0u;
+    out[length - 1 - i] = static_cast<char>((word >> ((i % 4) * 8)) & 0xffu);
+  }
+  return out;
+}
+
+size_t bigBitLength(const BigLimbs& value) {
+  if (value.empty()) return 0;
+  size_t bits = (value.size() - 1) * 32;
+  uint32_t top = value.back();
+  while (top != 0) {
+    ++bits;
+    top >>= 1;
+  }
+  return bits;
+}
+
+void bigSubInPlace(BigLimbs& a, const BigLimbs& b) {
+  uint64_t borrow = 0;
+  for (size_t i = 0; i < a.size(); ++i) {
+    const uint64_t bi = i < b.size() ? b[i] : 0u;
+    const uint64_t ai = a[i];
+    const uint64_t sub = bi + borrow;
+    if (ai >= sub) {
+      a[i] = static_cast<uint32_t>(ai - sub);
+      borrow = 0;
+    } else {
+      a[i] = static_cast<uint32_t>((1ull << 32) + ai - sub);
+      borrow = 1;
+    }
+  }
+  bigTrim(a);
+}
+
+BigLimbs bigDoubleMod(const BigLimbs& value, const BigLimbs& mod) {
+  BigLimbs out(value.size() + 1, 0);
+  uint64_t carry = 0;
+  for (size_t i = 0; i < value.size(); ++i) {
+    const uint64_t cur = (static_cast<uint64_t>(value[i]) << 1) | carry;
+    out[i] = static_cast<uint32_t>(cur);
+    carry = cur >> 32;
+  }
+  out[value.size()] = static_cast<uint32_t>(carry);
+  bigTrim(out);
+  if (bigCmp(out, mod) >= 0) bigSubInPlace(out, mod);
+  return out;
+}
+
+// Montgomery 乘法：用于服务账号的 RSA-SHA256 签名，避免引入外部大数依赖。
+BigLimbs montMul(const BigLimbs& a, const BigLimbs& b, const BigLimbs& mod, uint32_t n0inv) {
+  const size_t k = mod.size();
+  std::vector<uint32_t> t(k + 2, 0);
+  for (size_t i = 0; i < k; ++i) {
+    const uint32_t bi = i < b.size() ? b[i] : 0u;
+    uint64_t carry = 0;
+    for (size_t j = 0; j < k; ++j) {
+      const uint32_t aj = j < a.size() ? a[j] : 0u;
+      const uint64_t cur = static_cast<uint64_t>(t[j]) + static_cast<uint64_t>(aj) * bi + carry;
+      t[j] = static_cast<uint32_t>(cur);
+      carry = cur >> 32;
+    }
+    uint64_t cur = static_cast<uint64_t>(t[k]) + carry;
+    t[k] = static_cast<uint32_t>(cur);
+    t[k + 1] = static_cast<uint32_t>(cur >> 32);
+    const uint32_t m = t[0] * n0inv;
+    carry = 0;
+    for (size_t j = 0; j < k; ++j) {
+      cur = static_cast<uint64_t>(t[j]) + static_cast<uint64_t>(m) * mod[j] + carry;
+      t[j] = static_cast<uint32_t>(cur);
+      carry = cur >> 32;
+    }
+    cur = static_cast<uint64_t>(t[k]) + carry;
+    t[k] = static_cast<uint32_t>(cur);
+    t[k + 1] += static_cast<uint32_t>(cur >> 32);
+    for (size_t j = 0; j < k; ++j) t[j] = t[j + 1];
+    t[k] = t[k + 1];
+    t[k + 1] = 0;
+  }
+  BigLimbs out(t.begin(), t.end());
+  bigTrim(out);
+  while (bigCmp(out, mod) >= 0) bigSubInPlace(out, mod);
+  out.resize(k, 0);
+  return out;
+}
+
+bool parseRsaPrivateKey(const uint8_t* data, size_t size, BigLimbs& modulus, BigLimbs& exponent) {
+  const uint8_t* ptr = data;
+  const uint8_t* end = data + size;
+  DerValue sequence;
+  if (!derRead(ptr, end, 0x30, sequence)) return false;
+  const uint8_t* q = sequence.data;
+  const uint8_t* qend = sequence.data + sequence.size;
+  DerValue version, n, e, d;
+  if (!derRead(q, qend, 0x02, version) || !derRead(q, qend, 0x02, n) ||
+      !derRead(q, qend, 0x02, e) || !derRead(q, qend, 0x02, d)) {
+    return false;
+  }
+  modulus = bigFromBytes(std::string_view(reinterpret_cast<const char*>(n.data), n.size));
+  exponent = bigFromBytes(std::string_view(reinterpret_cast<const char*>(d.data), d.size));
+  return !modulus.empty() && !exponent.empty() && (modulus[0] & 1u) != 0;
+}
+
+bool loadRsaPrivateKeyFromPem(std::string_view pem, BigLimbs& modulus, BigLimbs& exponent) {
+  const bool pkcs1 = pem.find("BEGIN RSA PRIVATE KEY") != std::string_view::npos;
+  std::string base64;
+  size_t pos = 0;
+  while (pos <= pem.size()) {
+    const size_t nl = pem.find('\n', pos);
+    std::string line(pem.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos));
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.find("-----") == std::string::npos) base64 += line;
+    if (nl == std::string_view::npos) break;
+    pos = nl + 1;
+  }
+  const auto der = crypto::fromBase64(base64);
+  if (!der.has_value() || der->empty()) return false;
+  if (pkcs1) return parseRsaPrivateKey(der->data(), der->size(), modulus, exponent);
+  const uint8_t* ptr = der->data();
+  const uint8_t* end = ptr + der->size();
+  DerValue top, version, algorithm, key;
+  if (!derRead(ptr, end, 0x30, top)) return false;
+  const uint8_t* q = top.data;
+  const uint8_t* qend = top.data + top.size;
+  if (!derRead(q, qend, 0x02, version) || !derRead(q, qend, 0x30, algorithm) ||
+      !derRead(q, qend, 0x04, key)) {
+    return false;
+  }
+  return parseRsaPrivateKey(key.data, key.size, modulus, exponent);
+}
+
+// RS256 签名：EMSA-PKCS1-v1_5 + SHA-256。
+std::optional<std::vector<uint8_t>> rsaSha256Sign(std::string_view pem, std::string_view message) {
+  BigLimbs modulus;
+  BigLimbs exponent;
+  if (!loadRsaPrivateKeyFromPem(pem, modulus, exponent)) return std::nullopt;
+  const size_t k = (bigBitLength(modulus) + 7) / 8;
+  static constexpr uint8_t kDigestInfo[] = {
+      0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+      0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20};
+  if (k < sizeof(kDigestInfo) + 32 + 11) return std::nullopt;
+  const auto digest = crypto::sha256(message);
+  std::string em;
+  em.reserve(k);
+  em.push_back('\0');
+  em.push_back('\x01');
+  em.append(k - 3 - sizeof(kDigestInfo) - 32, '\xff');
+  em.push_back('\0');
+  em.append(reinterpret_cast<const char*>(kDigestInfo), sizeof(kDigestInfo));
+  em.append(reinterpret_cast<const char*>(digest.data()), digest.size());
+
+  uint32_t inv = 1;
+  for (int i = 0; i < 5; ++i) inv *= 2u - modulus[0] * inv;
+  const uint32_t n0inv = 0u - inv;
+
+  BigLimbs rmod(1, 1);
+  for (size_t i = 0; i < 8 * k; ++i) rmod = bigDoubleMod(rmod, modulus);
+  BigLimbs r2 = rmod;
+  for (size_t i = 0; i < 8 * k; ++i) r2 = bigDoubleMod(r2, modulus);
+
+  const BigLimbs base = bigFromBytes(em);
+  const BigLimbs base_mont = montMul(base, r2, modulus, n0inv);
+  BigLimbs acc = rmod;
+  const size_t bits = bigBitLength(exponent);
+  for (size_t bit = bits; bit-- > 0;) {
+    acc = montMul(acc, acc, modulus, n0inv);
+    if (((exponent[bit / 32] >> (bit % 32)) & 1u) != 0) {
+      acc = montMul(acc, base_mont, modulus, n0inv);
+    }
+  }
+  const BigLimbs one(1, 1);
+  const BigLimbs signature = montMul(acc, one, modulus, n0inv);
+  const std::string bytes = bigToBytes(signature, k);
+  return std::vector<uint8_t>(bytes.begin(), bytes.end());
+}
+
+std::string base64UrlNoPad(std::span<const uint8_t> bytes) {
+  return crypto::toBase64Url(bytes);
+}
+
+
 
 void warnOnce(const std::string& key, const std::string& message) {
   static std::mutex mu;
@@ -453,12 +737,75 @@ public:
       endpoint = detail::resolveRouteEndpoint(effective_profile, effective_req.selection.model);
     }
     std::string bedrock_region;
+    bool vertex_use_adc = false;
+    std::string vertex_adc_path;
+    std::string vertex_project;
+    std::string vertex_location;
+    nlohmann::json vertex_adc_json;
     if (is_vertex_proto) {
+      auto hasCredentialValue = [&](std::string_view ref) -> bool {
+        if (ref.empty()) return false;
+        const std::string name(ref);
+        if (!resolveEnvVar(ref).empty()) return true;
+        if (!credentials_) return false;
+        auto cred = credentials_->resolve(name);
+        return cred && cred.value().has_value() && !cred.value()->secret.empty();
+      };
+      const bool has_api_key = hasCredentialValue(profile_.api_key_env) ||
+                               hasCredentialValue("GOOGLE_CLOUD_API_KEY");
+      std::string home = resolveEnvVar("USERPROFILE");
+      if (home.empty()) home = resolveEnvVar("HOME");
+      vertex_adc_path = resolveEnvVar("GOOGLE_APPLICATION_CREDENTIALS");
+      if (vertex_adc_path.empty()) {
+        if (!home.empty()) {
+          const std::filesystem::path candidate =
+              std::filesystem::path(home) / ".config" / "gcloud" / "application_default_credentials.json";
+          if (std::filesystem::exists(candidate)) vertex_adc_path = candidate.string();
+        }
+        if (vertex_adc_path.empty()) {
+          const std::string appdata = resolveEnvVar("APPDATA");
+          if (!appdata.empty()) {
+            const std::filesystem::path candidate =
+                std::filesystem::path(appdata) / "gcloud" / "application_default_credentials.json";
+            if (std::filesystem::exists(candidate)) vertex_adc_path = candidate.string();
+          }
+        }
+      }
+      std::string adc_text;
+      if (!vertex_adc_path.empty()) adc_text = readTextFile(vertex_adc_path);
+      if (!adc_text.empty()) {
+        vertex_adc_json = nlohmann::json::parse(adc_text.begin(), adc_text.end(), nullptr, false);
+        if (vertex_adc_json.is_discarded()) vertex_adc_json = nlohmann::json::object();
+      }
+      vertex_use_adc = !has_api_key &&
+                       (!resolveEnvVar("GOOGLE_OAUTH_ACCESS_TOKEN").empty() || vertex_adc_json.is_object());
+      if (vertex_use_adc) {
+        vertex_project = resolveEnvVar("GOOGLE_CLOUD_PROJECT");
+        if (vertex_project.empty()) vertex_project = resolveEnvVar("GCLOUD_PROJECT");
+        if (vertex_project.empty() && vertex_adc_json.is_object()) {
+          vertex_project = jsonStrOr(vertex_adc_json, "project_id");
+          if (vertex_project.empty()) vertex_project = jsonStrOr(vertex_adc_json, "quota_project_id");
+        }
+        vertex_location = resolveEnvVar("GOOGLE_CLOUD_LOCATION");
+        if (vertex_project.empty() || vertex_location.empty()) {
+          return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
+                             "Vertex AI ADC requires GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION", false);
+        }
+      }
       // Vertex 的 API key（Express）模式忽略目录里的 {location} 主机占位符，走全局 aiplatform 端点；
       // 自定义 baseUrl 按 @google/genai 的 COLLECTION 语义直接拼到 publishers/google/models 之前。
       std::string custom = profile_.base_url;
       if (catalog_provider != nullptr && custom == catalog_provider->default_base_url) custom.clear();
-      std::string base = custom.empty() ? std::string{"https://aiplatform.googleapis.com"} : trimAsciiCopy(custom);
+      std::string base;
+      if (vertex_use_adc) {
+        base = custom.empty()
+                   ? (vertex_location == "global"
+                          ? std::string{"https://aiplatform.googleapis.com"}
+                          : "https://" + vertex_location + "-aiplatform.googleapis.com")
+                   : trimAsciiCopy(custom);
+      } else {
+        base = custom.empty() ? std::string{"https://aiplatform.googleapis.com"} : trimAsciiCopy(custom);
+      }
       while (!base.empty() && base.back() == '/') base.pop_back();
       bool has_version = false;
       const size_t scheme = base.find("://");
@@ -467,7 +814,7 @@ public:
         const std::string path = base.substr(path_start);
         for (size_t pos = 0; pos < path.size();) {
           while (pos < path.size() && path[pos] == '/') ++pos;
-          const size_t end = path.find('/', pos);
+          const size_t end = pos < path.size() ? path.find('/', pos) : std::string::npos;
           const std::string seg = path.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
           if (seg.size() >= 2 && seg[0] == 'v' && std::isdigit(static_cast<unsigned char>(seg[1])) &&
               seg.find_first_not_of("0123456789beta", 1) == std::string::npos) { has_version = true; break; }
@@ -476,7 +823,13 @@ public:
         }
       }
       if (!has_version) base += "/v1";
-      endpoint = base + "/publishers/google/models/" + effective_req.selection.model + ":streamGenerateContent?alt=sse";
+      if (vertex_use_adc) {
+        endpoint = base + "/projects/" + formUrlEncode(vertex_project) + "/locations/" +
+                   formUrlEncode(vertex_location) + "/publishers/google/models/" +
+                   effective_req.selection.model + ":streamGenerateContent?alt=sse";
+      } else {
+        endpoint = base + "/publishers/google/models/" + effective_req.selection.model + ":streamGenerateContent?alt=sse";
+      }
     } else if (is_bedrock_proto) {
       const std::string env_region = [&] {
         std::string r = resolveEnvVar("AWS_REGION");
@@ -575,6 +928,8 @@ public:
 
     bool used_aws_sigv4 = false;
     bool skip_aws_auth = false;
+    bool used_google_adc = false;
+    std::string google_adc_token;
     std::string aws_access_key;
     std::string aws_secret_key;
     std::string aws_session_token;
@@ -588,7 +943,152 @@ public:
       }
       return false;
     };
-    if (catalog_provider != nullptr && catalog_provider->auth == CatalogAuth::AwsBedrock) {
+    if (vertex_use_adc) {
+      used_google_adc = true;
+      google_adc_token = resolveEnvVar("GOOGLE_OAUTH_ACCESS_TOKEN");
+      if (google_adc_token.empty() && vertex_adc_json.is_object()) {
+        auto base64UrlString = [](std::string_view value) {
+          return crypto::toBase64Url(std::span<const uint8_t>(
+              reinterpret_cast<const uint8_t*>(value.data()), value.size()));
+        };
+        const std::string type = jsonStrOr(vertex_adc_json, "type");
+        std::string token_uri = jsonStrOr(vertex_adc_json, "token_uri");
+        if (token_uri.empty()) token_uri = "https://oauth2.googleapis.com/token";
+        net::HttpRequest token_req;
+        token_req.method = "POST";
+        token_req.url = token_uri;
+        token_req.headers.emplace_back("Accept", "application/json");
+        token_req.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
+        token_req.connect_timeout_ms = 8'000;
+        token_req.idle_timeout_ms = 12'000;
+        token_req.allow_redirects = false;
+        bool recognized = true;
+        if (type == "service_account") {
+          const std::string client_email = jsonStrOr(vertex_adc_json, "client_email");
+          const std::string private_key = jsonStrOr(vertex_adc_json, "private_key");
+          if (client_email.empty() || private_key.empty()) {
+            return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
+                               "Google service account credentials are missing client_email or private_key", false);
+          }
+          nlohmann::json header = {{"alg", "RS256"}, {"typ", "JWT"}};
+          const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+                                  std::chrono::system_clock::now().time_since_epoch()).count();
+          nlohmann::json claims = {
+              {"iss", client_email},
+              {"scope", "https://www.googleapis.com/auth/cloud-platform"},
+              {"aud", token_uri},
+              {"iat", now},
+              {"exp", now + 3600}};
+          const std::string signing_input =
+              base64UrlString(header.dump()) + "." + base64UrlString(claims.dump());
+          const auto signature = rsaSha256Sign(private_key, signing_input);
+          if (!signature.has_value()) {
+            return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
+                               "Google service account private_key could not be parsed for RSA signing", false);
+          }
+          const std::string assertion =
+              signing_input + "." + base64UrlString(std::string_view(
+                  reinterpret_cast<const char*>(signature->data()), signature->size()));
+          token_req.body = "grant_type=" + formUrlEncode("urn:ietf:params:oauth:grant-type:jwt-bearer") +
+                           "&assertion=" + formUrlEncode(assertion);
+        } else if (type == "authorized_user") {
+          const std::string client_id = jsonStrOr(vertex_adc_json, "client_id");
+          const std::string client_secret = jsonStrOr(vertex_adc_json, "client_secret");
+          const std::string refresh_token = jsonStrOr(vertex_adc_json, "refresh_token");
+          if (client_id.empty() || client_secret.empty() || refresh_token.empty()) {
+            return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
+                               "Google authorized_user credentials are missing client_id, client_secret or refresh_token", false);
+          }
+          token_req.body = "grant_type=refresh_token&client_id=" + formUrlEncode(client_id) +
+                           "&client_secret=" + formUrlEncode(client_secret) +
+                           "&refresh_token=" + formUrlEncode(refresh_token);
+        } else if (type == "external_account") {
+          const std::string token_url = jsonStrOr(vertex_adc_json, "token_url");
+          const std::string audience = jsonStrOr(vertex_adc_json, "audience");
+          const std::string subject_type = jsonStrOr(vertex_adc_json, "subject_token_type");
+          if (token_url.empty() || audience.empty() || subject_type.empty() ||
+              !vertex_adc_json.contains("credential_source") ||
+              !vertex_adc_json["credential_source"].is_object()) {
+            return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
+                               "Google external_account credentials are incomplete", false);
+          }
+          const auto& source = vertex_adc_json["credential_source"];
+          auto extractSubject = [&](const std::string& raw) -> std::string {
+            if (vertex_adc_json.contains("format") && vertex_adc_json["format"].is_object() &&
+                jsonStrOr(vertex_adc_json["format"], "type") == "json") {
+              const auto doc = nlohmann::json::parse(raw.begin(), raw.end(), nullptr, false);
+              const std::string field = jsonStrOr(vertex_adc_json["format"], "subject_token_field_name");
+              return doc.is_object() && !field.empty() ? jsonStrOr(doc, field.c_str()) : std::string{};
+            }
+            return trimAsciiCopy(raw);
+          };
+          std::string subject;
+          if (vertex_adc_json["credential_source"].contains("file") &&
+              vertex_adc_json["credential_source"]["file"].is_string()) {
+            subject = extractSubject(readTextFile(jsonStrOr(source, "file")));
+          } else if (source.contains("url") && source["url"].is_string() && transport_) {
+            net::HttpRequest source_req;
+            source_req.method = "GET";
+            source_req.url = jsonStrOr(source, "url");
+            if (source.contains("headers") && source["headers"].is_object()) {
+              for (auto it = source["headers"].begin(); it != source["headers"].end(); ++it) {
+                if (it.value().is_string()) source_req.headers.emplace_back(it.key(), it.value().get<std::string>());
+              }
+            }
+            source_req.connect_timeout_ms = 8'000;
+            source_req.idle_timeout_ms = 12'000;
+            source_req.allow_redirects = false;
+            auto source_res = transport_->sendBuffered(source_req, stop, 512u * 1024u);
+            if (!source_res) return source_res.error();
+            if (source_res.value().first.status_code < 200 || source_res.value().first.status_code >= 300) {
+              return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
+                                 "Google external_account subject token endpoint answered " +
+                                     std::to_string(source_res.value().first.status_code), false);
+            }
+            subject = extractSubject(source_res.value().second);
+          }
+          if (subject.empty()) {
+            return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
+                               "Google external_account subject token is unavailable", false);
+          }
+          token_req.url = token_url;
+          token_req.body = "grant_type=" + formUrlEncode("urn:ietf:params:oauth:grant-type:token-exchange") +
+                           "&audience=" + formUrlEncode(audience) +
+                           "&scope=" + formUrlEncode("https://www.googleapis.com/auth/cloud-platform") +
+                           "&requested_token_type=" +
+                           formUrlEncode("urn:ietf:params:oauth:token-type:access_token") +
+                           "&subject_token_type=" + formUrlEncode(subject_type) +
+                           "&subject_token=" + formUrlEncode(subject);
+        } else {
+          recognized = false;
+        }
+        if (recognized) {
+          if (!transport_) {
+            return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
+                               "Google ADC requires an HTTP transport to exchange credentials", false);
+          }
+          auto token_res = transport_->sendBuffered(token_req, stop, 512u * 1024u);
+          if (!token_res) return token_res.error();
+          if (token_res.value().first.status_code < 200 || token_res.value().first.status_code >= 300) {
+            return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_TOKEN_FAILED",
+                               "Google token endpoint answered " +
+                                   std::to_string(token_res.value().first.status_code), false);
+          }
+          const auto doc = nlohmann::json::parse(token_res.value().second.begin(),
+                                                 token_res.value().second.end(), nullptr, false);
+          if (!doc.is_object()) {
+            return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_TOKEN_FAILED",
+                               "Google token endpoint did not return JSON", false);
+          }
+          google_adc_token = jsonStrOr(doc, "access_token");
+        }
+      }
+      if (google_adc_token.empty()) {
+        return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
+                           "Google Vertex ADC did not yield an access token; configure GOOGLE_APPLICATION_CREDENTIALS or GOOGLE_OAUTH_ACCESS_TOKEN",
+                           false);
+      }
+    } else if (catalog_provider != nullptr && catalog_provider->auth == CatalogAuth::AwsBedrock) {
       skip_aws_auth = resolveEnvVar("AWS_BEDROCK_SKIP_AUTH") == "1";
       // Bearer token 优先；它不是 AWS 的 access key 引用名。
       if (!profile_.api_key_env.empty() && profile_.api_key_env != "AWS_ACCESS_KEY_ID" &&
@@ -623,6 +1123,94 @@ public:
           }
         }
       }
+      // ECS 任务角色：从容器凭据端点取临时 AK/SK/SessionToken。
+      if (!used_aws_sigv4 && resolved_secret.empty() && transport_) {
+        const std::string relative_uri = resolveEnvVar("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI");
+        std::string full_uri = resolveEnvVar("AWS_CONTAINER_CREDENTIALS_FULL_URI");
+        if (!relative_uri.empty()) {
+          full_uri = relative_uri.starts_with("http://") || relative_uri.starts_with("https://")
+                         ? relative_uri
+                         : "http://169.254.170.2" + relative_uri;
+        }
+        if (!full_uri.empty()) {
+          net::HttpRequest req;
+          req.method = "GET";
+          req.url = full_uri;
+          req.headers.emplace_back("Accept", "application/json");
+          std::string auth_token = resolveEnvVar("AWS_CONTAINER_AUTHORIZATION_TOKEN");
+          const std::string auth_file = resolveEnvVar("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE");
+          if (!auth_file.empty()) {
+            auth_token = trimAsciiCopy(readTextFile(auth_file));
+          }
+          if (!auth_token.empty()) req.headers.emplace_back("Authorization", auth_token);
+          req.connect_timeout_ms = 5'000;
+          req.idle_timeout_ms = 8'000;
+          req.allow_redirects = false;
+          auto res = transport_->sendBuffered(req, stop, 512u * 1024u);
+          if (!res) return res.error();
+          const int status = res.value().first.status_code;
+          if (status < 200 || status >= 300) {
+            return Error::make(ErrorDomain::Credential, "ECS_CREDENTIALS_FAILED",
+                               "ECS credential endpoint answered " + std::to_string(status), false);
+          }
+          AwsTemporaryCredential temp;
+          if (!parseAwsTemporaryCredential(res.value().second, temp)) {
+            return Error::make(ErrorDomain::Credential, "ECS_CREDENTIALS_FAILED",
+                               "ECS credential endpoint returned no usable credentials", false);
+          }
+          aws_access_key = temp.access_key;
+          aws_secret_key = temp.secret_key;
+          aws_session_token = temp.session_token;
+          used_aws_sigv4 = true;
+        }
+      }
+      // WebIdentity：用 token 文件向 STS 换取临时 AK/SK/SessionToken。
+      if (!used_aws_sigv4 && resolved_secret.empty() && transport_) {
+        const std::string token_file = resolveEnvVar("AWS_WEB_IDENTITY_TOKEN_FILE");
+        const std::string role_arn = resolveEnvVar("AWS_ROLE_ARN");
+        if (!token_file.empty() && !role_arn.empty()) {
+          const std::string token = trimAsciiCopy(readTextFile(token_file));
+          if (!token.empty()) {
+            std::string region = resolveEnvVar("AWS_REGION");
+            if (region.empty()) region = resolveEnvVar("AWS_DEFAULT_REGION");
+            if (region.empty()) region = loadAwsProfile().region;
+            if (region.empty()) region = "us-east-1";
+            std::string session_name = resolveEnvVar("AWS_ROLE_SESSION_NAME");
+            if (session_name.empty()) session_name = "dsh-session";
+            std::string form = "Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleArn=" +
+                               formUrlEncode(role_arn) + "&RoleSessionName=" + formUrlEncode(session_name) +
+                               "&WebIdentityToken=" + formUrlEncode(token);
+            net::HttpRequest req;
+            req.method = "POST";
+            req.url = "https://sts." + region + ".amazonaws.com/";
+            req.headers.emplace_back("Accept", "application/xml");
+            req.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
+            req.body = std::move(form);
+            req.connect_timeout_ms = 8'000;
+            req.idle_timeout_ms = 12'000;
+            req.allow_redirects = false;
+            auto res = transport_->sendBuffered(req, stop, 512u * 1024u);
+            if (!res) return res.error();
+            const int status = res.value().first.status_code;
+            if (status < 200 || status >= 300) {
+              return Error::make(ErrorDomain::Credential, "WEB_IDENTITY_FAILED",
+                                 "STS AssumeRoleWithWebIdentity answered " + std::to_string(status), false);
+            }
+            const std::string body = res.value().second;
+            const std::string ak = xmlTagText(body, "AccessKeyId");
+            const std::string sk = xmlTagText(body, "SecretAccessKey");
+            const std::string st = xmlTagText(body, "SessionToken");
+            if (ak.empty() || sk.empty()) {
+              return Error::make(ErrorDomain::Credential, "WEB_IDENTITY_FAILED",
+                                 "STS AssumeRoleWithWebIdentity returned no usable credentials", false);
+            }
+            aws_access_key = ak;
+            aws_secret_key = sk;
+            aws_session_token = st;
+            used_aws_sigv4 = true;
+          }
+        }
+      }
     } else if (auth_order_ == DeepSeekAuthOrder::PreferAccountThenApiKey) {
       auto acc_ok = tryResolveAccount();
       if (!acc_ok) return acc_ok.error();
@@ -648,7 +1236,7 @@ public:
         profile_.api_key_env.empty() &&
         !profile_.base_url.empty();
 
-    if (resolved_secret.empty() && !used_aws_sigv4 && !skip_aws_auth && !allow_keyless_custom) {
+    if (resolved_secret.empty() && !used_aws_sigv4 && !used_google_adc && !skip_aws_auth && !allow_keyless_custom) {
       if (catalog_provider != nullptr && catalog_provider->credential_envs.empty()) {
         return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
                            "Provider '" + profile_.provider_id +
@@ -740,6 +1328,8 @@ public:
           auth_headers.emplace_back("Authorization", "Bearer " + secret);
         }
       }
+    } else if (used_google_adc && !google_adc_token.empty()) {
+      auth_headers.emplace_back("Authorization", "Bearer " + google_adc_token);
     }
 
     if (is_deepseek_messages && is_official_ds && cur_cat != nullptr &&

@@ -17,7 +17,7 @@ enum class CatalogAuth : uint8_t {
   Azure,                // azure-openai-responses → api-key；openai-completions → Bearer
   CloudflareGateway,    // cf-aig-authorization: Bearer <key>，不发送 Authorization / x-api-key
   AwsBedrock,           // AWS_BEARER_TOKEN_BEDROCK 或 AWS_ACCESS_KEY_ID+AWS_SECRET_ACCESS_KEY（SigV4）
-  GoogleCloud,          // GOOGLE_CLOUD_API_KEY 作 API key；ADC/服务账号本构建不支持
+  GoogleCloud,          // GOOGLE_CLOUD_API_KEY 作 API key；Vertex 无 API key 时走 ADC/服务账号
   OAuthOnly,            // OAuth 订阅路由；以目录 credential_envs 中的环境访问令牌代替登录流程
 };
 
