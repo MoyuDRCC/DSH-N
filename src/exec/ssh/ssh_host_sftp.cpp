@@ -221,10 +221,9 @@ Result<uint64_t> SshHostConnection::sftpUploadStream(
       (parent_dir == "/" ? "/.dsh-tmp-" : (parent_dir + "/.dsh-tmp-")) +
       crypto::randomUuidV4();
   // 覆盖已有文件时保留原权限位：临时文件固定 0644，rename 后恢复目标的 mode（0755 可执行脚本等）。
-  uint32_t preserved_mode = 0;
-  if (auto old_stat = sftpStat(remote_path, true); old_stat && old_stat->exists && !old_stat->is_dir) {
-    preserved_mode = old_stat->permissions;
-  }
+  auto old_stat = sftpStat(remote_path, true);
+  if (!old_stat) return old_stat.error();
+  const uint32_t preserved_mode = (old_stat->exists && !old_stat->is_dir) ? old_stat->permissions : 0;
 
   if (create_dirs && parent_dir != "/") {
     auto mkdir_res = impl_->runSyncOnPump([&]() -> Result<void> {
@@ -319,6 +318,24 @@ Result<uint64_t> SshHostConnection::sftpUploadStream(
 
   auto commit_res = impl_->runSyncOnPump([&]() -> Result<void> {
     (void)impl_->driveEagain([&]() { return libssh2_sftp_close_handle(fh); });
+    if (preserved_mode != 0) {
+      // 在 publish 之前给临时文件设回原 mode：setstat 失败时目标保持不动，不出现“内容已换但报失败”。
+      LIBSSH2_SFTP_ATTRIBUTES attrs{};
+      attrs.flags = LIBSSH2_SFTP_ATTR_PERMISSIONS;
+      attrs.permissions = preserved_mode;
+      const int mode_rc = impl_->driveEagain([&]() {
+        return libssh2_sftp_stat_ex(impl_->sftp, tmp_path.c_str(), static_cast<unsigned int>(tmp_path.size()),
+                                    LIBSSH2_SFTP_SETSTAT, &attrs);
+      });
+      if (mode_rc < 0) {
+        (void)impl_->driveEagain([&]() {
+          return libssh2_sftp_unlink_ex(
+              impl_->sftp, tmp_path.c_str(), static_cast<unsigned int>(tmp_path.size()));
+        });
+        return Error::make(ErrorDomain::Io, "SSH_SFTP_SETSTAT_FAILED",
+                           lastLibssh2ErrorText(impl_->session, "Failed to preserve permissions on " + target_str));
+      }
+    }
     int ren_rc = impl_->driveEagain([&]() {
       return libssh2_sftp_rename_ex(
           impl_->sftp, tmp_path.c_str(), static_cast<unsigned int>(tmp_path.size()),
@@ -347,9 +364,6 @@ Result<uint64_t> SshHostConnection::sftpUploadStream(
     return {};
   });
   if (!commit_res) return commit_res.error();
-  if (preserved_mode != 0) {
-    if (auto mode_res = sftpSetPermissions(remote_path, preserved_mode); !mode_res) return mode_res.error();
-  }
   return total_written;
 }
 
