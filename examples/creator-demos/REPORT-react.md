@@ -35,3 +35,10 @@
 - 点击「点击测试」：React state 0→1、sent 0→1，并弹出原生 Toast「React Surface 点击已回传（第 1 次）」。截图 `screenshots/desktop-react-surface-demo-click.webp`。
 - 点击 Surface 顶栏刷新按钮：revision 6→7，React state 仍为 1、Store count 仍为 1（增量对账未重挂组件，模块没丢）。截图 `screenshots/desktop-react-surface-refresh.webp`。
 - 以上证明：Store seat、intent 回传、Toast、增量 registration 对账均通过真实桌面端验证；验证完毕关闭本次 DSH-N 进程。
+
+## TanStack Virtual 共享模块验证
+
+- 更新 `examples/react-surface-demo`（内联 TanStack Virtual 3.14.10 / virtual-core 3.17.8）并重新安装后启动 DSH-N 桌面端；进入「插件 → 插槽」。
+- 真实 WebView2 中渲染出 `TanStack Virtual · 1000 行`，状态显示 `渲染 13 / 1000`，列表显示 virtual row #0..#6（start/size），页面无错误边界。截图 `screenshots/desktop-react-surface-tanstack.webp`。
+- 子智能体 Chromium 实测滚动：scrollTop 14000 后实际渲染行 494..512（19 行），首行 495，总高 28000px，证明虚拟化生效；import('@tanstack/react-virtual') 与共享模块表同一对象，React hooks 正常。
+- 桌面窗口因前台聚焦被系统拒绝，未在桌面端滚动；滚动虚拟化由 Chromium + 子智能体验证。验证后已关闭 DSH-N 进程。
