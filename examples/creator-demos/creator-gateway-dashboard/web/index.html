@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Creator 网关仪表盘</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+      background: var(--dsh-bg-canvas);
+      color: var(--dsh-text-primary);
+    }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    .sub { color: var(--dsh-text-muted); font-size: 13px; margin-bottom: 20px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .card {
+      background: var(--dsh-bg-surface);
+      border: 1px solid var(--dsh-border-card);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .label { font-size: 12px; color: var(--dsh-text-muted); margin-bottom: 6px; }
+    .value { font-size: 18px; font-weight: 600; word-break: break-all; }
+    .card.small .value { font-size: 14px; font-weight: 500; }
+    .toolbar { display: flex; gap: 10px; align-items: center; margin: 18px 0; }
+    button {
+      background: var(--dsh-accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 14px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    button:disabled { opacity: 0.5; cursor: default; }
+    #status { font-size: 12px; color: var(--dsh-text-secondary); }
+    .error { color: var(--dsh-danger); }
+    pre {
+      background: var(--dsh-bg-subtle);
+      border: 1px solid var(--dsh-border-hairline);
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 12px;
+      overflow: auto;
+      max-height: 320px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Creator 网关仪表盘</h1>
+  <div class="sub">通过 <code>window.dsh.invoke()</code> 调用插件后端的真实 Host API</div>
+
+  <div class="toolbar">
+    <button id="refresh">刷新数据</button>
+    <span id="status">加载中…</span>
+  </div>
+
+  <div class="grid">
+    <div class="card"><div class="label">Host 主题</div><div class="value" id="theme">-</div></div>
+    <div class="card"><div class="label">Host 语言</div><div class="value" id="locale">-</div></div>
+    <div class="card"><div class="label">会话数量</div><div class="value" id="sessions">-</div></div>
+    <div class="card"><div class="label">当前会话</div><div class="value small" id="active">-</div></div>
+    <div class="card"><div class="label">工作区数量</div><div class="value" id="workspaces">-</div></div>
+    <div class="card"><div class="label">页面刷新计数（KV）</div><div class="value" id="count">-</div></div>
+  </div>
+
+  <h3 style="margin: 22px 0 8px; font-size: 14px;">最近会话标题</h3>
+  <div class="card small" id="titles">-</div>
+
+  <h3 style="margin: 22px 0 8px; font-size: 14px;">原始 Host API 返回</h3>
+  <pre id="raw">-</pre>
+
+  <script>
+    // 页面主体逻辑：调用后端 RPC 并把结果映射到各卡片
+    const $ = (id) => document.getElementById(id);
+
+    function render(snapshot) {
+      $('theme').textContent = (snapshot.hostTheme.active && snapshot.hostTheme.active.id) || '-';
+      $('locale').textContent = snapshot.hostLocale.active || '-';
+      $('sessions').textContent = snapshot.sessionCount;
+      $('active').textContent = snapshot.activeSession || '无';
+      $('workspaces').textContent = snapshot.workspaceCount;
+      $('count').textContent = snapshot.refreshCount;
+      $('titles').textContent = snapshot.sessionTitles.length ? snapshot.sessionTitles.join(' / ') : '暂无会话';
+      $('raw').textContent = JSON.stringify(snapshot, null, 2);
+    }
+
+    async function load(bump) {
+      $('status').textContent = '请求中…';
+      $('status').className = '';
+      $('refresh').disabled = true;
+      try {
+        if (bump) await window.dsh.invoke('bump_refresh', {});
+        const snapshot = await window.dsh.invoke('dashboard_snapshot', {});
+        render(snapshot);
+        $('status').textContent = '已更新 ' + new Date().toLocaleTimeString();
+      } catch (err) {
+        $('status').textContent = '调用失败：' + (err && err.message ? err.message : String(err));
+        $('status').className = 'error';
+      } finally {
+        $('refresh').disabled = false;
+      }
+    }
+
+    $('refresh').addEventListener('click', () => load(true));
+
+    // 主题/语言变化时，桥接层会推送 dsh/ui_context；若不可用则静默
+    if (window.dsh && typeof window.dsh.onEvent === 'function') {
+      window.dsh.onEvent('dsh/ui_context', () => load(false));
+    }
+
+    load(true);
+  </script>
+</body>
+</html>

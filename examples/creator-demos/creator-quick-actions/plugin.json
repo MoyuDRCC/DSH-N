@@ -1,0 +1,26 @@
+{
+  "id": "creator-quick-actions",
+  "name": "Creator 快捷操作",
+  "name_en": "Creator Quick Actions",
+  "version": "1.0.0",
+  "description": "Creator 模式端到端演示：原生声明式槽位 + 动态斜杠命令 + MCP 工具 + KV 计数。",
+  "runtime": {
+    "type": "script",
+    "entry": "index.js",
+    "capabilities": [
+      "ui_contributions",
+      "commands_dynamic",
+      "mcp_tools",
+      "storage_kv",
+      "host_ui"
+    ]
+  },
+  "commands": [
+    {
+      "name": "quick-actions",
+      "summary_zh": "Creator 快捷操作示例命令",
+      "summary_en": "Creator quick actions demo command",
+      "dynamic": true
+    }
+  ]
+}
