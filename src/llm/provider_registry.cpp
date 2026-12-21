@@ -11,7 +11,9 @@
 #include <array>
 #include <chrono>
 #include <cctype>
+#include <cstdio>
 #include <cstdint>
+#include <ctime>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -59,7 +61,10 @@ std::map<std::string, std::string> readAwsIniSection(const std::filesystem::path
     if (current != section) continue;
     const size_t eq = t.find('=');
     if (eq == std::string::npos) continue;
-    out[trim(t.substr(0, eq))] = trim(t.substr(eq + 1));
+    // AWS INI 的键名大小写不敏感，统一小写便于后续查询。
+    std::string key = trim(t.substr(0, eq));
+    for (char& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    out[key] = trim(t.substr(eq + 1));
   }
   return out;
 }
@@ -69,10 +74,15 @@ struct AwsSharedProfile {
   std::string secret_key;
   std::string session_token;
   std::string region;
+  std::string role_arn;
+  std::string source_profile;
+  std::string role_session_name;
+  std::string external_id;
+  std::string credential_process;
 };
 
-AwsSharedProfile loadAwsSharedProfile(const std::string& profile, const std::string& credentials_file,
-                                       const std::string& config_file) {
+AwsSharedProfile loadAwsNamedProfile(const std::string& profile, const std::string& credentials_file,
+                                     const std::string& config_file) {
   AwsSharedProfile out;
   const std::string name = profile.empty() ? "default" : profile;
   if (!credentials_file.empty()) {
@@ -82,11 +92,21 @@ AwsSharedProfile loadAwsSharedProfile(const std::string& profile, const std::str
     if (auto it = kv.find("aws_session_token"); it != kv.end()) out.session_token = it->second;
     // AWS SDK 会合并 credentials/config 两份 profile：config 未写 region 时 credentials 里的 region 也生效。
     if (auto it = kv.find("region"); it != kv.end()) out.region = it->second;
+    if (auto it = kv.find("role_arn"); it != kv.end()) out.role_arn = it->second;
+    if (auto it = kv.find("source_profile"); it != kv.end()) out.source_profile = it->second;
+    if (auto it = kv.find("role_session_name"); it != kv.end()) out.role_session_name = it->second;
+    if (auto it = kv.find("external_id"); it != kv.end()) out.external_id = it->second;
+    if (auto it = kv.find("credential_process"); it != kv.end()) out.credential_process = it->second;
   }
   if (!config_file.empty()) {
     const std::string section = name == "default" ? "default" : "profile " + name;
     const auto kv = readAwsIniSection(config_file, section);
     if (auto it = kv.find("region"); it != kv.end() && !it->second.empty()) out.region = it->second;
+    if (auto it = kv.find("role_arn"); it != kv.end() && !it->second.empty()) out.role_arn = it->second;
+    if (auto it = kv.find("source_profile"); it != kv.end() && !it->second.empty()) out.source_profile = it->second;
+    if (auto it = kv.find("role_session_name"); it != kv.end() && !it->second.empty()) out.role_session_name = it->second;
+    if (auto it = kv.find("external_id"); it != kv.end() && !it->second.empty()) out.external_id = it->second;
+    if (auto it = kv.find("credential_process"); it != kv.end() && !it->second.empty()) out.credential_process = it->second;
   }
   return out;
 }
@@ -127,7 +147,43 @@ struct AwsTemporaryCredential {
   std::string access_key;
   std::string secret_key;
   std::string session_token;
+  int64_t expires_at = 0;  // UTC 秒；AWS/Google 临时凭据到期时间
 };
+
+int64_t unixNowSeconds() {
+  return std::chrono::duration_cast<std::chrono::seconds>(
+             std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+// 解析 ISO8601 基本格式（2026-01-02T03:04:05Z / 带小数秒），统一转 UTC 秒。
+bool parseUtcDateTime(std::string_view text, int64_t& out) {
+  int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+  const std::string value(text);
+  if (std::sscanf(value.c_str(), "%d-%d-%dT%d:%d:%d", &year, &month, &day, &hour, &minute, &second) != 6) {
+    return false;
+  }
+  std::tm tm{};
+  tm.tm_year = year - 1900;
+  tm.tm_mon = month - 1;
+  tm.tm_mday = day;
+  tm.tm_hour = hour;
+  tm.tm_min = minute;
+  tm.tm_sec = second;
+#ifdef _WIN32
+  const std::time_t seconds = _mkgmtime(&tm);
+#else
+  const std::time_t seconds = timegm(&tm);
+#endif
+  if (seconds == static_cast<std::time_t>(-1)) return false;
+  out = static_cast<int64_t>(seconds);
+  return true;
+}
+
+// STS 分区：中国区使用 amazonaws.com.cn，其余使用 amazonaws.com。
+std::string awsStsEndpoint(std::string_view region) {
+  const std::string domain = region.starts_with("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
+  return "https://sts." + std::string(region) + "." + domain + "/";
+}
 
 // 把 ECS 容器凭据接口返回的 JSON 转成可签名的临时 AK/SK。
 bool parseAwsTemporaryCredential(std::string_view body, AwsTemporaryCredential& out) {
@@ -136,6 +192,216 @@ bool parseAwsTemporaryCredential(std::string_view body, AwsTemporaryCredential& 
   out.access_key = jsonStrOr(doc, "AccessKeyId");
   out.secret_key = jsonStrOr(doc, "SecretAccessKey");
   out.session_token = jsonStrOr(doc, "Token");
+  const std::string expiration = jsonStrOr(doc, "Expiration");
+  if (!expiration.empty()) parseUtcDateTime(expiration, out.expires_at);
+  return !out.access_key.empty() && !out.secret_key.empty();
+}
+
+// 临时凭据默认提前 60 秒刷新，避免请求签名时恰好过期。
+constexpr int64_t kTokenRefreshSkewSeconds = 60;
+
+std::mutex gAwsCredentialCacheMutex;
+std::map<std::string, AwsTemporaryCredential> gAwsCredentialCache;
+
+std::optional<AwsTemporaryCredential> lookupAwsCredentialCache(const std::string& source) {
+  const int64_t now = unixNowSeconds();
+  std::scoped_lock lock(gAwsCredentialCacheMutex);
+  const auto it = gAwsCredentialCache.find(source);
+  if (it == gAwsCredentialCache.end()) return std::nullopt;
+  if (it->second.expires_at > now + kTokenRefreshSkewSeconds) return it->second;
+  gAwsCredentialCache.erase(it);
+  return std::nullopt;
+}
+
+void rememberAwsCredential(const std::string& source, const AwsTemporaryCredential& credential) {
+  if (credential.expires_at <= unixNowSeconds() + kTokenRefreshSkewSeconds) return;
+  std::scoped_lock lock(gAwsCredentialCacheMutex);
+  gAwsCredentialCache[source] = credential;
+}
+
+struct GoogleAccessTokenCacheEntry {
+  std::string access_token;
+  int64_t expires_at = 0;
+};
+
+std::mutex gGoogleAccessTokenCacheMutex;
+std::map<std::string, GoogleAccessTokenCacheEntry> gGoogleAccessTokenCache;
+
+std::optional<std::string> lookupGoogleAccessTokenCache(const std::string& source) {
+  const int64_t now = unixNowSeconds();
+  std::scoped_lock lock(gGoogleAccessTokenCacheMutex);
+  const auto it = gGoogleAccessTokenCache.find(source);
+  if (it == gGoogleAccessTokenCache.end()) return std::nullopt;
+  if (it->second.expires_at > now + kTokenRefreshSkewSeconds) return it->second.access_token;
+  gGoogleAccessTokenCache.erase(it);
+  return std::nullopt;
+}
+
+void rememberGoogleAccessToken(const std::string& source, std::string token, int64_t expires_at) {
+  if (token.empty() || expires_at <= unixNowSeconds() + kTokenRefreshSkewSeconds) return;
+  std::scoped_lock lock(gGoogleAccessTokenCacheMutex);
+  gGoogleAccessTokenCache[source] = {std::move(token), expires_at};
+}
+
+// 对查询串按 SigV4 规范做编码值排序（STS GetCallerIdentity 的 URL 自带查询串）。
+std::string canonicalAwsQuery(std::string_view query) {
+  std::vector<std::string> parts;
+  size_t pos = 0;
+  while (pos <= query.size()) {
+    const size_t amp = query.find('&', pos);
+    const std::string_view part = query.substr(pos, amp == std::string_view::npos ? std::string_view::npos : amp - pos);
+    if (!part.empty()) parts.emplace_back(part);
+    if (amp == std::string_view::npos) break;
+    pos = amp + 1;
+  }
+  std::sort(parts.begin(), parts.end());
+  std::string out;
+  for (const auto& part : parts) {
+    if (!out.empty()) out.push_back('&');
+    out += part;
+  }
+  return out;
+}
+
+// 通用 AWS SigV4 请求签名（action 为 sts 等表单 API 的 POST 请求）。
+void signAwsRequest(net::HttpRequest& req, std::string_view access_key, std::string_view secret_key,
+                    std::string_view session_token, std::string_view region, std::string_view service,
+                    bool include_payload_hash = true) {
+  const size_t scheme = req.url.find("://");
+  if (scheme == std::string::npos) return;
+  const size_t host_begin = scheme + 3;
+  const size_t path_begin = req.url.find_first_of("/?#", host_begin);
+  const std::string host = req.url.substr(host_begin, (path_begin == std::string::npos ? req.url.size() : path_begin) - host_begin);
+  std::string path = path_begin == std::string::npos ? "/" : req.url.substr(path_begin);
+  const size_t fragment = path.find('#');
+  if (fragment != std::string::npos) path.resize(fragment);
+  std::string query;
+  const size_t question = path.find('?');
+  if (question != std::string::npos) {
+    query = path.substr(question + 1);
+    path.resize(question);
+  }
+  if (path.empty()) path = "/";
+  const auto now = std::chrono::system_clock::now();
+  const std::time_t seconds = std::chrono::system_clock::to_time_t(now);
+  std::tm tm{};
+#ifdef _WIN32
+  gmtime_s(&tm, &seconds);
+#else
+  gmtime_r(&seconds, &tm);
+#endif
+  char date[9]{};
+  char amz_date[17]{};
+  std::strftime(date, sizeof(date), "%Y%m%d", &tm);
+  std::strftime(amz_date, sizeof(amz_date), "%Y%m%dT%H%M%SZ", &tm);
+  const std::string payload_hash = crypto::sha256Hex(req.body);
+  upsertHeader(req.headers, "Host", host);
+  upsertHeader(req.headers, "x-amz-date", amz_date);
+  if (include_payload_hash) upsertHeader(req.headers, "x-amz-content-sha256", payload_hash);
+  if (!session_token.empty()) upsertHeader(req.headers, "x-amz-security-token", std::string(session_token));
+  // 当前请求上的所有头都进入签名（认证头最后写入）。
+  std::vector<std::pair<std::string, std::string>> canonical_entries;
+  for (const auto& [name, value] : req.headers) {
+    if (detail::eqAsciiIgnoreCase(name, "Authorization")) continue;
+    std::string lower = name;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    canonical_entries.emplace_back(std::move(lower), value);
+  }
+  std::sort(canonical_entries.begin(), canonical_entries.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::string canonical_headers;
+  std::string signed_headers;
+  for (const auto& [name, value] : canonical_entries) {
+    canonical_headers += name + ":" + value + "\n";
+    if (!signed_headers.empty()) signed_headers.push_back(';');
+    signed_headers += name;
+  }
+  const std::string canonical_request = req.method + "\n" + path + "\n" + canonicalAwsQuery(query) + "\n" +
+                                       canonical_headers + "\n" + signed_headers + "\n" + payload_hash;
+  const std::string scope = std::string(date) + "/" + std::string(region) + "/" + std::string(service) + "/aws4_request";
+  const std::string string_to_sign = "AWS4-HMAC-SHA256\n" + std::string(amz_date) + "\n" + scope + "\n" +
+                                    crypto::sha256Hex(canonical_request);
+  auto sign = [](const std::string& key, const std::string& message) {
+    const auto digest = crypto::hmacSha256(key, message);
+    return std::string(reinterpret_cast<const char*>(digest.data()), digest.size());
+  };
+  const std::string k_date = sign("AWS4" + std::string(secret_key), date);
+  const std::string k_region = sign(k_date, std::string(region));
+  const std::string k_service = sign(k_region, std::string(service));
+  const std::string k_signing = sign(k_service, "aws4_request");
+  const std::string signature = crypto::toHexLower(crypto::hmacSha256(k_signing, string_to_sign));
+  upsertHeader(req.headers, "Authorization",
+               "AWS4-HMAC-SHA256 Credential=" + std::string(access_key) + "/" + scope +
+                   ", SignedHeaders=" + signed_headers + ", Signature=" + signature);
+}
+
+// role_arn + source_profile：用源 profile 的 AK/SK 调 STS AssumeRole 换临时凭据。
+Result<AwsTemporaryCredential> awsStsAssumeRole(net::IHttpTransport& transport, std::string_view region,
+                                                const std::string& role_arn, const std::string& session_name,
+                                                const std::string& external_id,
+                                                const AwsTemporaryCredential& source, std::stop_token stop) {
+  std::string form = "Action=AssumeRole&Version=2011-06-15&RoleArn=" + formUrlEncode(role_arn) +
+                     "&RoleSessionName=" + formUrlEncode(session_name);
+  if (!external_id.empty()) form += "&ExternalId=" + formUrlEncode(external_id);
+  net::HttpRequest req;
+  req.method = "POST";
+  req.url = awsStsEndpoint(region);
+  req.headers.emplace_back("Accept", "application/xml");
+  req.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
+  req.body = std::move(form);
+  req.connect_timeout_ms = 8'000;
+  req.idle_timeout_ms = 12'000;
+  req.allow_redirects = false;
+  signAwsRequest(req, source.access_key, source.secret_key, source.session_token, region, "sts");
+  auto res = transport.sendBuffered(req, stop, 512u * 1024u);
+  if (!res) return res.error();
+  if (res.value().first.status_code < 200 || res.value().first.status_code >= 300) {
+    return Error::make(ErrorDomain::Credential, "ASSUME_ROLE_FAILED",
+                       "STS AssumeRole answered " + std::to_string(res.value().first.status_code), false);
+  }
+  const std::string body = res.value().second;
+  AwsTemporaryCredential out;
+  out.access_key = xmlTagText(body, "AccessKeyId");
+  out.secret_key = xmlTagText(body, "SecretAccessKey");
+  out.session_token = xmlTagText(body, "SessionToken");
+  parseUtcDateTime(xmlTagText(body, "Expiration"), out.expires_at);
+  if (out.access_key.empty() || out.secret_key.empty()) {
+    return Error::make(ErrorDomain::Credential, "ASSUME_ROLE_FAILED",
+                       "STS AssumeRole returned no usable credentials", false);
+  }
+  return out;
+}
+
+// 运行 profile 的 credential_process，解析 Version/AccessKeyId/SecretAccessKey/SessionToken。
+bool readAwsCredentialProcess(const std::string& command, AwsTemporaryCredential& out) {
+#ifdef _WIN32
+  FILE* pipe = _popen(command.c_str(), "rb");
+#else
+  FILE* pipe = popen(command.c_str(), "r");
+#endif
+  if (pipe == nullptr) return false;
+  std::string output;
+  char buffer[4096];
+  while (const size_t n = std::fread(buffer, 1, sizeof(buffer), pipe)) output.append(buffer, n);
+#ifdef _WIN32
+  const int status = _pclose(pipe);
+#else
+  const int status = pclose(pipe);
+#endif
+  if (status != 0) return false;
+  const auto doc = nlohmann::json::parse(output.begin(), output.end(), nullptr, false);
+  if (!doc.is_object()) return false;
+  std::string version;
+  if (auto it = doc.find("Version"); it != doc.end()) {
+    if (it->is_number_integer()) version = std::to_string(it->get<int>());
+    else if (it->is_string()) version = it->get<std::string>();
+  }
+  if (!version.empty() && version != "1") return false;
+  out.access_key = jsonStrOr(doc, "AccessKeyId");
+  out.secret_key = jsonStrOr(doc, "SecretAccessKey");
+  out.session_token = jsonStrOr(doc, "SessionToken");
+  const std::string expiration = jsonStrOr(doc, "Expiration");
+  if (!expiration.empty()) parseUtcDateTime(expiration, out.expires_at);
   return !out.access_key.empty() && !out.secret_key.empty();
 }
 
@@ -635,7 +901,7 @@ public:
       return value != nullptr ? std::string(value) : std::string{};
     };
     // AWS_PROFILE 的共享凭据/config（凭证链在显式 AWS_PROFILE 时跳过 env AK/SK，与 AWS SDK 一致）。
-    auto loadAwsProfile = [&]() {
+    auto loadAwsProfileByName = [&](const std::string& profile_name) {
       std::string home = resolveAuthEnv("USERPROFILE");
       if (home.empty()) home = resolveAuthEnv("HOME");
       const std::filesystem::path base = home.empty() ? std::filesystem::path{} : std::filesystem::path(home) / ".aws";
@@ -643,8 +909,9 @@ public:
       std::string config_file = resolveAuthEnv("AWS_CONFIG_FILE");
       if (cred_file.empty() && !base.empty()) cred_file = (base / "credentials").string();
       if (config_file.empty() && !base.empty()) config_file = (base / "config").string();
-      return loadAwsSharedProfile(resolveAuthEnv("AWS_PROFILE"), cred_file, config_file);
+      return loadAwsNamedProfile(profile_name, cred_file, config_file);
     };
+    auto loadAwsProfile = [&]() { return loadAwsProfileByName(resolveAuthEnv("AWS_PROFILE")); };
     std::string missing_base_url_env;
     auto expandBaseUrlEnv = [&](std::string url) -> std::string {
       const std::pair<const char*, const char*> placeholders[] = {
@@ -964,11 +1231,17 @@ public:
       used_google_adc = true;
       google_adc_token = resolveAuthEnv("GOOGLE_OAUTH_ACCESS_TOKEN");
       if (google_adc_token.empty() && vertex_adc_json.is_object()) {
+        const std::string adc_cache_source =
+            "google-adc|" + vertex_adc_path + "|" + jsonStrOr(vertex_adc_json, "type");
+        if (auto cached = lookupGoogleAccessTokenCache(adc_cache_source)) google_adc_token = *cached;
+        if (google_adc_token.empty()) {
         auto base64UrlString = [](std::string_view value) {
           return crypto::toBase64Url(std::span<const uint8_t>(
               reinterpret_cast<const uint8_t*>(value.data()), value.size()));
         };
         const std::string type = jsonStrOr(vertex_adc_json, "type");
+        const int64_t adc_now = unixNowSeconds();
+        int64_t adc_expires_at = 0;
         std::string token_uri = jsonStrOr(vertex_adc_json, "token_uri");
         if (token_uri.empty()) token_uri = "https://oauth2.googleapis.com/token";
         net::HttpRequest token_req;
@@ -1043,6 +1316,45 @@ public:
           if (vertex_adc_json["credential_source"].contains("file") &&
               vertex_adc_json["credential_source"]["file"].is_string()) {
             subject = extractSubject(readTextFile(jsonStrOr(source, "file")));
+          } else if (source.contains("environment_id") && source["environment_id"].is_string()) {
+            // external_account + environment_id(aws)：用环境内 AWS 凭据签名 GetCallerIdentity，
+            // 再按 google-auth-library 的 AWS subject token 结构组装 JSON。
+            const std::string access_key = resolveAuthEnv("AWS_ACCESS_KEY_ID");
+            const std::string secret_key = resolveAuthEnv("AWS_SECRET_ACCESS_KEY");
+            const std::string session_token = resolveAuthEnv("AWS_SESSION_TOKEN");
+            if (access_key.empty() || secret_key.empty()) {
+              return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
+                                 "Google external_account AWS environment credentials are missing", false);
+            }
+            std::string region = resolveAuthEnv("AWS_REGION");
+            if (region.empty()) region = resolveAuthEnv("AWS_DEFAULT_REGION");
+            std::string verification_url = jsonStrOr(source, "regional_cred_verification_url");
+            if (region.empty()) {
+              const size_t sts_pos = verification_url.find("sts.");
+              if (sts_pos != std::string::npos) {
+                const size_t begin = sts_pos + 4;
+                const size_t end = verification_url.find('.', begin);
+                if (end != std::string::npos) region = verification_url.substr(begin, end - begin);
+              }
+            }
+            if (region.empty()) region = "us-east-1";
+            if (verification_url.empty()) {
+              verification_url = awsStsEndpoint(region) + "?Action=GetCallerIdentity&Version=2011-06-15";
+            }
+            net::HttpRequest verify_req;
+            verify_req.method = "POST";
+            verify_req.url = verification_url;
+            verify_req.headers.emplace_back("x-goog-cloud-target-resource", audience);
+            signAwsRequest(verify_req, access_key, secret_key, session_token, region, "sts", false);
+            nlohmann::json headers = nlohmann::json::array();
+            for (const auto& [name, value] : verify_req.headers) {
+              std::string key = name;
+              for (char& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+              headers.push_back(nlohmann::json{{"key", key}, {"value", value}});
+            }
+            const nlohmann::json token_doc = {
+                {"url", verification_url}, {"method", "POST"}, {"headers", headers}};
+            subject = formUrlEncode(token_doc.dump());
           } else if (source.contains("url") && source["url"].is_string() && transport_) {
             net::HttpRequest source_req;
             source_req.method = "GET";
@@ -1098,6 +1410,11 @@ public:
                                "Google token endpoint did not return JSON", false);
           }
           google_adc_token = jsonStrOr(doc, "access_token");
+          int64_t expires_in = 3600;
+          if (auto it = doc.find("expires_in"); it != doc.end() && it->is_number()) {
+            expires_in = static_cast<int64_t>(it->get<double>());
+          }
+          adc_expires_at = adc_now + expires_in;
           // external_account 若声明 service_account_impersonation_url，再用联邦令牌换取目标服务账号的 access token。
           const std::string impersonation_url = jsonStrOr(vertex_adc_json, "service_account_impersonation_url");
           if (type == "external_account" && !google_adc_token.empty() && !impersonation_url.empty()) {
@@ -1122,8 +1439,14 @@ public:
             const auto imp_doc = nlohmann::json::parse(imp_res.value().second.begin(),
                                                        imp_res.value().second.end(), nullptr, false);
             google_adc_token = imp_doc.is_object() ? jsonStrOr(imp_doc, "accessToken") : std::string{};
+            if (imp_doc.is_object()) {
+              const std::string expire_time = jsonStrOr(imp_doc, "expireTime");
+              if (!expire_time.empty()) parseUtcDateTime(expire_time, adc_expires_at);
+            }
           }
+          rememberGoogleAccessToken(adc_cache_source, google_adc_token, adc_expires_at);
         }
+      }
       }
       if (google_adc_token.empty()) {
         return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
@@ -1143,15 +1466,79 @@ public:
         if (!ok) return ok.error();
       }
       if (resolved_secret.empty() && !skip_aws_auth) {
-        // 显式 AWS_PROFILE 时 AWS SDK 的 fromEnv 会跳过 env AK/SK：profile 凭据优先。
-        if (!resolveAuthEnv("AWS_PROFILE").empty()) {
-          const AwsSharedProfile shared = loadAwsProfile();
+        // 解析 AWS profile：静态 AK/SK、credential_process、role_arn + source_profile（STS AssumeRole）。
+        std::function<Result<bool>(const AwsSharedProfile&, int)> applyAwsProfile =
+            [&](const AwsSharedProfile& shared, int depth) -> Result<bool> {
           if (!shared.access_key.empty() && !shared.secret_key.empty()) {
             aws_access_key = shared.access_key;
             aws_secret_key = shared.secret_key;
             aws_session_token = shared.session_token;
             used_aws_sigv4 = true;
+            return true;
           }
+          if (!shared.credential_process.empty()) {
+            AwsTemporaryCredential temp;
+            if (!readAwsCredentialProcess(shared.credential_process, temp)) {
+              return Error::make(ErrorDomain::Credential, "CREDENTIAL_PROCESS_FAILED",
+                                 "AWS credential_process returned no usable credentials", false);
+            }
+            aws_access_key = temp.access_key;
+            aws_secret_key = temp.secret_key;
+            aws_session_token = temp.session_token;
+            used_aws_sigv4 = true;
+            return true;
+          }
+          if (!shared.role_arn.empty() && !shared.source_profile.empty() && depth < 8 && transport_) {
+            const AwsSharedProfile source_profile = loadAwsProfileByName(shared.source_profile);
+            const std::string saved_access = aws_access_key;
+            const std::string saved_secret = aws_secret_key;
+            const std::string saved_token = aws_session_token;
+            const bool saved_used = used_aws_sigv4;
+            aws_access_key.clear();
+            aws_secret_key.clear();
+            aws_session_token.clear();
+            used_aws_sigv4 = false;
+            auto source_ok = applyAwsProfile(source_profile, depth + 1);
+            if (!source_ok) return source_ok.error();
+            AwsTemporaryCredential source_credential;
+            source_credential.access_key = aws_access_key;
+            source_credential.secret_key = aws_secret_key;
+            source_credential.session_token = aws_session_token;
+            aws_access_key = saved_access;
+            aws_secret_key = saved_secret;
+            aws_session_token = saved_token;
+            used_aws_sigv4 = saved_used;
+            if (!source_ok.value()) return false;
+            std::string region = resolveAuthEnv("AWS_REGION");
+            if (region.empty()) region = resolveAuthEnv("AWS_DEFAULT_REGION");
+            if (region.empty()) region = shared.region;
+            if (region.empty()) region = "us-east-1";
+            const std::string session_name = shared.role_session_name.empty() ? "dsh-session" : shared.role_session_name;
+            const std::string cache_key = "assume-role|" + region + "|" + shared.role_arn + "|" +
+                                        session_name + "|" + shared.external_id + "|" + source_credential.access_key;
+            if (auto hit = lookupAwsCredentialCache(cache_key)) {
+              aws_access_key = hit->access_key;
+              aws_secret_key = hit->secret_key;
+              aws_session_token = hit->session_token;
+            } else {
+              auto assumed = awsStsAssumeRole(*transport_, region, shared.role_arn, session_name,
+                                              shared.external_id, source_credential, stop);
+              if (!assumed) return assumed.error();
+              rememberAwsCredential(cache_key, assumed.value());
+              aws_access_key = assumed.value().access_key;
+              aws_secret_key = assumed.value().secret_key;
+              aws_session_token = assumed.value().session_token;
+            }
+            used_aws_sigv4 = true;
+            return true;
+          }
+          return false;
+        };
+        // 显式 AWS_PROFILE 时 AWS SDK 的 fromEnv 会跳过 env AK/SK：profile 凭据优先。
+        if (!resolveAuthEnv("AWS_PROFILE").empty()) {
+          const AwsSharedProfile shared = loadAwsProfile();
+          auto ok = applyAwsProfile(shared, 0);
+          if (!ok) return ok.error();
         }
         if (!used_aws_sigv4) {
           const std::string access_ref = profile_.api_key_env == "AWS_ACCESS_KEY_ID" ? profile_.api_key_env : "AWS_ACCESS_KEY_ID";
@@ -1167,12 +1554,8 @@ public:
             aws_secret_key.clear();
             aws_session_token.clear();
             const AwsSharedProfile shared = loadAwsProfile();
-            if (!shared.access_key.empty() && !shared.secret_key.empty()) {
-              aws_access_key = shared.access_key;
-              aws_secret_key = shared.secret_key;
-              aws_session_token = shared.session_token;
-              used_aws_sigv4 = true;
-            }
+            auto ok = applyAwsProfile(shared, 0);
+            if (!ok) return ok.error();
           }
         }
       }
@@ -1186,35 +1569,44 @@ public:
                          : "http://169.254.170.2" + relative_uri;
         }
         if (!full_uri.empty()) {
-          net::HttpRequest req;
-          req.method = "GET";
-          req.url = full_uri;
-          req.headers.emplace_back("Accept", "application/json");
-          std::string auth_token = resolveAuthEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN");
-          const std::string auth_file = resolveAuthEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE");
-          if (!auth_file.empty()) {
-            auth_token = trimAsciiCopy(readTextFile(auth_file));
+          const std::string cache_key = "ecs|" + full_uri;
+          if (auto hit = lookupAwsCredentialCache(cache_key)) {
+            aws_access_key = hit->access_key;
+            aws_secret_key = hit->secret_key;
+            aws_session_token = hit->session_token;
+            used_aws_sigv4 = true;
+          } else {
+            net::HttpRequest req;
+            req.method = "GET";
+            req.url = full_uri;
+            req.headers.emplace_back("Accept", "application/json");
+            std::string auth_token = resolveAuthEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN");
+            const std::string auth_file = resolveAuthEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE");
+            if (!auth_file.empty()) {
+              auth_token = trimAsciiCopy(readTextFile(auth_file));
+            }
+            if (!auth_token.empty()) req.headers.emplace_back("Authorization", auth_token);
+            req.connect_timeout_ms = 5'000;
+            req.idle_timeout_ms = 8'000;
+            req.allow_redirects = false;
+            auto res = transport_->sendBuffered(req, stop, 512u * 1024u);
+            if (!res) return res.error();
+            const int status = res.value().first.status_code;
+            if (status < 200 || status >= 300) {
+              return Error::make(ErrorDomain::Credential, "ECS_CREDENTIALS_FAILED",
+                                 "ECS credential endpoint answered " + std::to_string(status), false);
+            }
+            AwsTemporaryCredential temp;
+            if (!parseAwsTemporaryCredential(res.value().second, temp)) {
+              return Error::make(ErrorDomain::Credential, "ECS_CREDENTIALS_FAILED",
+                                 "ECS credential endpoint returned no usable credentials", false);
+            }
+            rememberAwsCredential(cache_key, temp);
+            aws_access_key = temp.access_key;
+            aws_secret_key = temp.secret_key;
+            aws_session_token = temp.session_token;
+            used_aws_sigv4 = true;
           }
-          if (!auth_token.empty()) req.headers.emplace_back("Authorization", auth_token);
-          req.connect_timeout_ms = 5'000;
-          req.idle_timeout_ms = 8'000;
-          req.allow_redirects = false;
-          auto res = transport_->sendBuffered(req, stop, 512u * 1024u);
-          if (!res) return res.error();
-          const int status = res.value().first.status_code;
-          if (status < 200 || status >= 300) {
-            return Error::make(ErrorDomain::Credential, "ECS_CREDENTIALS_FAILED",
-                               "ECS credential endpoint answered " + std::to_string(status), false);
-          }
-          AwsTemporaryCredential temp;
-          if (!parseAwsTemporaryCredential(res.value().second, temp)) {
-            return Error::make(ErrorDomain::Credential, "ECS_CREDENTIALS_FAILED",
-                               "ECS credential endpoint returned no usable credentials", false);
-          }
-          aws_access_key = temp.access_key;
-          aws_secret_key = temp.secret_key;
-          aws_session_token = temp.session_token;
-          used_aws_sigv4 = true;
         }
       }
       // WebIdentity：用 token 文件向 STS 换取临时 AK/SK/SessionToken。
@@ -1222,20 +1614,28 @@ public:
         const std::string token_file = resolveAuthEnv("AWS_WEB_IDENTITY_TOKEN_FILE");
         const std::string role_arn = resolveAuthEnv("AWS_ROLE_ARN");
         if (!token_file.empty() && !role_arn.empty()) {
-          const std::string token = trimAsciiCopy(readTextFile(token_file));
-          if (!token.empty()) {
-            std::string region = resolveAuthEnv("AWS_REGION");
-            if (region.empty()) region = resolveAuthEnv("AWS_DEFAULT_REGION");
-            if (region.empty()) region = loadAwsProfile().region;
-            if (region.empty()) region = "us-east-1";
-            std::string session_name = resolveAuthEnv("AWS_ROLE_SESSION_NAME");
-            if (session_name.empty()) session_name = "dsh-session";
+          std::string region = resolveAuthEnv("AWS_REGION");
+          if (region.empty()) region = resolveAuthEnv("AWS_DEFAULT_REGION");
+          if (region.empty()) region = loadAwsProfile().region;
+          if (region.empty()) region = "us-east-1";
+          std::string session_name = resolveAuthEnv("AWS_ROLE_SESSION_NAME");
+          if (session_name.empty()) session_name = "dsh-session";
+          const std::string cache_key = "web-identity|" + region + "|" + role_arn + "|" +
+                                      session_name + "|" + token_file;
+          if (auto hit = lookupAwsCredentialCache(cache_key)) {
+            aws_access_key = hit->access_key;
+            aws_secret_key = hit->secret_key;
+            aws_session_token = hit->session_token;
+            used_aws_sigv4 = true;
+          } else {
+            const std::string token = trimAsciiCopy(readTextFile(token_file));
+            if (!token.empty()) {
             std::string form = "Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleArn=" +
                                formUrlEncode(role_arn) + "&RoleSessionName=" + formUrlEncode(session_name) +
                                "&WebIdentityToken=" + formUrlEncode(token);
             net::HttpRequest req;
             req.method = "POST";
-            req.url = "https://sts." + region + ".amazonaws.com/";
+            req.url = awsStsEndpoint(region);
             req.headers.emplace_back("Accept", "application/xml");
             req.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
             req.body = std::move(form);
@@ -1250,17 +1650,21 @@ public:
                                  "STS AssumeRoleWithWebIdentity answered " + std::to_string(status), false);
             }
             const std::string body = res.value().second;
-            const std::string ak = xmlTagText(body, "AccessKeyId");
-            const std::string sk = xmlTagText(body, "SecretAccessKey");
-            const std::string st = xmlTagText(body, "SessionToken");
-            if (ak.empty() || sk.empty()) {
+            AwsTemporaryCredential temp;
+            temp.access_key = xmlTagText(body, "AccessKeyId");
+            temp.secret_key = xmlTagText(body, "SecretAccessKey");
+            temp.session_token = xmlTagText(body, "SessionToken");
+            parseUtcDateTime(xmlTagText(body, "Expiration"), temp.expires_at);
+            if (temp.access_key.empty() || temp.secret_key.empty()) {
               return Error::make(ErrorDomain::Credential, "WEB_IDENTITY_FAILED",
                                  "STS AssumeRoleWithWebIdentity returned no usable credentials", false);
             }
-            aws_access_key = ak;
-            aws_secret_key = sk;
-            aws_session_token = st;
+            rememberAwsCredential(cache_key, temp);
+            aws_access_key = temp.access_key;
+            aws_secret_key = temp.secret_key;
+            aws_session_token = temp.session_token;
             used_aws_sigv4 = true;
+          }
           }
         }
       }
