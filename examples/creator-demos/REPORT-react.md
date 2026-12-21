@@ -27,3 +27,11 @@
 - `surface.plugin.page` LIST 槽位用离线 React 19.3.1 渲染出本插件：Creator React Counter、计数 0、按钮 +1。截图 `screenshots/desktop-react-surface.webp`。
 - 点击 +1 后组件内部 useState 计数 0→1，`intent('counter.bump',{count:1})` 回传原生 → 脚本 onAction 写 KV 并调用 `dsh.host.toast`：桌面真实弹出「计数器已更新：1」。截图 `screenshots/desktop-react-surface-click.webp`。
 - 验证完毕后关闭本次启动的 DSH-N 窗口；插件保持启用。
+
+## Store seat / 增量刷新桌面验证（R10 修复后）
+
+- 进入「插件 → 插槽」：revision 4 / epoch 1 / 1 slots · 2 entries；同时渲染 react-surface-demo 与 creator-react-counter。
+- 点击 react-surface-demo 的「Store +1」：`defineStore count` 从 0→1，revision 4→6，React 本地状态保持 0 不重挂。截图 `screenshots/desktop-react-surface-store.webp`。
+- 点击「点击测试」：React state 0→1、sent 0→1，并弹出原生 Toast「React Surface 点击已回传（第 1 次）」。截图 `screenshots/desktop-react-surface-demo-click.webp`。
+- 点击 Surface 顶栏刷新按钮：revision 6→7，React state 仍为 1、Store count 仍为 1（增量对账未重挂组件，模块没丢）。截图 `screenshots/desktop-react-surface-refresh.webp`。
+- 以上证明：Store seat、intent 回传、Toast、增量 registration 对账均通过真实桌面端验证；验证完毕关闭本次 DSH-N 进程。
