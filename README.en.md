@@ -53,7 +53,7 @@ Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private 
 <a id="benchmarks"></a>
 ## 📊 Measured Performance & Footprint
 
-> Environment: Windows 11 x64 (MSVC Release `/O2`), measured on `dist/DSH-N-win64-0.3.0-rc.3`, a real `~/.dsh/sessions` corpus of 813 sessions, `dsh_desktop --budget`, and `dsh_perf_bench`.
+> Environment: Windows 11 x64 (MSVC Release `/O2`), measured on the rc.3 baseline build `dist/DSH-N-win64-0.3.0-rc.3` (same methodology carried into rc.4), a real `~/.dsh/sessions` corpus of 813 sessions, `dsh_desktop --budget`, and `dsh_perf_bench`.
 
 ### 1. Distribution Size (Apples-to-Apples)
 

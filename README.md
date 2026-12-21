@@ -53,7 +53,7 @@
 <a id="benchmarks"></a>
 ## 📊 性能与体积实测
 
-> 测试环境：Windows 11 x64（Release `/O2` 构建），基于本机 `dist/DSH-N-win64-0.3.0-rc.3`、原版 DeepSeek Harness 安装目录、真实 `~/.dsh/sessions` 813 会话数据集、`dsh_desktop --budget` 与 `dsh_perf_bench` 实测。
+> 测试环境：Windows 11 x64（Release `/O2` 构建），基于本机 `dist/DSH-N-win64-0.3.0-rc.3`（rc.3 基准实测，rc.4 沿用同口径）、原版 DeepSeek Harness 安装目录、真实 `~/.dsh/sessions` 813 会话数据集、`dsh_desktop --budget` 与 `dsh_perf_bench` 实测。
 
 ### 1. 同口径分发体积实测对比
 
