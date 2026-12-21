@@ -40,7 +40,7 @@
 
 - **⚡ 极致轻量与零空闲耗电**：完整 Windows x64 发行目录（含桌面端 + CLI + 图标）仅 **`46.74 MB`**、NSIS 图形安装程序仅 **`11.73 MB`**（对比原版安装目录 `1,120.1 MB` 缩减 **95.8%**）；冷启动首屏 **`160.6 ms`**，启动稳态私有内存 **`57.2 MB`**，纯空闲 CPU 消耗 **`0.00 ms`（0.0%）**。
 - **🔄 与原版 DSH `$DSH_HOME` 无缝互通**：直接共用 `~/.dsh` 下的 Zstd 增量事件日志（`session.v4.jsonl.zstd`）、双层 `cordis.patch.yml`、加密凭据库 `.credentials.yaml`（30s 跨进程文件锁），支持聚焦轻量外部变更检测，与官方版可随时切换。
-- **🎨 自研声明式 GPU UI 引擎（[elcpp](https://github.com/MoyuDRCC/elcpp)）**：Windows 采用 Direct2D / DirectComposition，Linux 支持 Vulkan / Cairo；单 UI 节点仅 **`416 bytes`**，通过 `Scope` 局部重组隔离、多脏区局部重绘与 120Hz 物理动效，在 800+ 历史会话下保持毫秒级帧率。内置 `zh-CN` / `en` 零哈希查表译文，并通过 `$DSH_HOME/locales/<lang>.json` 与高频回退词库扩展至 8 语种（`zh/en/ja/de/es/fr/pt/ru`）。
+- **🎨 自研声明式 GPU UI 引擎（[elcpp](https://github.com/MoyuDRCC/elcpp)）**：Windows 采用 Direct2D / DirectComposition，Linux 支持 Vulkan / Cairo；单 UI 节点仅 **`416 bytes`**，通过 `Scope` 局部重组隔离、多脏区局部重绘与 120Hz 物理动效，在 800+ 历史会话下保持毫秒级帧率。内置 `zh-CN` / `en` 零哈希查表译文，并通过 `$DSH_HOME/locales/<lang>.json` 与高频回退词库扩展至 8 语种（`zh/en/ja/de/es/fr/pt/ru`）。rc.4 词条覆盖的界面显示对应语种；少量 DSH-N 自有、在 rc.4 中无对应原文的提示文字回退英文。
 - **🧩 原生隔离插件系统（`.dshn`）**：以拓扑 C++ 插件管理器替代 Node/Cordis，支持 **QuickJS 沙盒脚本（`script`）/ C++ Native 二进制 SDK（`native`）** 两种插件运行时（无 `runtime` 字段为声明式原生界面包）、声明式原生 UI 槽位与内置 `PluginUiGateway`（WebView2 DirectComposition 合成 + SSE 复用），插件崩溃不拖垮宿主。
 - **🔌 官方 7 大连接器与完整 MCP 生态**：内置飞书、企业微信、钉钉、腾讯会议、Notion、腾讯文档、Linear 7 大官方连接器（镜像竞速 + 21 组 SHA-256 校验 + 5 态账号管理），完整支持自定义 MCP（`stdio` / `Streamable HTTP` / `SSE`）、OAuth 2.1（RFC 9728 / 8414 / 9207 / 7591）、`on-demand` 按需工具加载与 **Codex / Claude Code / Kimi Code / ZCode** 4 来源一键导入（防 TOCTOU HMAC 验签）。
 - **🖥️ 原生 Computer Use 与内置浏览器人机协同**：

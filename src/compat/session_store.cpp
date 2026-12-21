@@ -1491,7 +1491,9 @@ Result<SessionWriteHandle> SessionStore::openForWrite(
     const std::string text(reinterpret_cast<const char*>(bytes.value().data()), bytes.value().size());
     const auto backup = v4_log.parent_path() /
                         (v4_log.filename().string() + ".pre-recovery-" + crypto::sha256Hex(text).substr(0, 16) + ".bak");
-    return writeFileAtomic(backup, text, false);
+    auto res = writeFileAtomic(backup, text, false);
+    if (res) DSH_LOG_WARN("compat", "Legacy v4 backed up to " + backup.filename().string() + " before re-migration");
+    return res;
   };
 
   // v4 打开/校验路径（给定一份 v4 日志文件）。marked=true 表示该文件有一次性迁移标记兜底，跳过伪 v4 语义探测。

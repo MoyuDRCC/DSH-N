@@ -277,15 +277,15 @@ std::vector<std::string> thirdPartyPluginIds(const std::filesystem::path& dsh_ho
   std::vector<std::string> ids;
   const std::filesystem::path root = dsh_home / "plugins";
   std::error_code ec;
-  if (!std::filesystem::is_directory(root, ec) || ec) return ids;
-  for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+  if (!std::filesystem::is_directory(dsh::compat::toNativeLongPath(root), ec) || ec) return ids;
+  for (const auto& entry : std::filesystem::directory_iterator(dsh::compat::toNativeLongPath(root), ec)) {
     if (ec) break;
     std::error_code dir_ec;
     if (!entry.is_directory(dir_ec) || dir_ec) continue;
     std::string id = dsh::utf::wideToUtf8(entry.path().filename().wstring());
     const std::filesystem::path manifest = entry.path() / "plugin.json";
     std::error_code file_ec;
-    if (std::filesystem::is_regular_file(manifest, file_ec) && !file_ec) {
+    if (std::filesystem::is_regular_file(dsh::compat::toNativeLongPath(manifest), file_ec) && !file_ec) {
       try {
         const nlohmann::json parsed = nlohmann::json::parse(readFileText(manifest));
         if (parsed.is_object() && parsed.contains("id") && parsed["id"].is_string() &&

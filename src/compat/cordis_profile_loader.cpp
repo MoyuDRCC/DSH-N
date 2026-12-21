@@ -255,6 +255,8 @@ struct RowComposition {
   std::vector<ConfigFragment> fragments;
   // ensureInsertIds / ensureIds 共享的已用 id 与确定性计数器（跨全部层唯一）
   std::unordered_set<std::string> used_ids;
+  // 被 group config 整体替换卸载的旧子行 id；后续非 insert override 不可把它们当根行复活（rc.4 目标不存在即跳过）。
+  std::unordered_set<std::string> removed_child_ids;
   uint64_t next_auto_id = 1;
 };
 
@@ -1884,6 +1886,7 @@ void removeGroupChildren(RowComposition& comp, const std::string& group_id) {
     }
   }
   if (removed.empty()) return;
+  comp.removed_child_ids.insert(removed.begin(), removed.end());
   std::erase_if(comp.rows, [&](const auto& kv) { return removed.contains(kv.first); });
   std::erase_if(comp.row_order, [&](const std::string& id) { return removed.contains(id); });
   std::erase_if(comp.fragments, [&](const ConfigFragment& f) { return removed.contains(f.row_id); });
@@ -1910,6 +1913,8 @@ void applyRowPatch(RowComposition& comp,
   }
   const std::string id = id_it->get<std::string>();
   auto existing = comp.rows.find(id);
+  if (!is_insert && existing == comp.rows.end() && comp.removed_child_ids.contains(id)) return;
+  if (is_insert) comp.removed_child_ids.erase(id);
   if (!is_insert && existing != comp.rows.end()) {
     const auto name_it = patch.find("name");
     if (name_it != patch.end() && name_it->is_string()) {
