@@ -13,6 +13,7 @@
 #include "ui/widgets/view_common.h"
 
 #include <chrono>
+#include <atomic>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
@@ -344,14 +345,12 @@ public:
              {"language", cfg.language}};
     });
     if (!ok) return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
-    // revision 只在主题偏好/解析出的明暗或语言变化时递增，与 rc.4 的 ThemeSnapshot/LocaleSnapshot revision 语义一致。
-    std::scoped_lock lk(ui_context_mu_);
-    if (last_ui_context_ != out) {
-      last_ui_context_ = out;
-      ++ui_context_revision_;
-    }
-    out["revision"] = ui_context_revision_;
+    out["revision"] = ui_context_revision_.load(std::memory_order_acquire);
     return out;
+  }
+
+  void notifyUiContextChanged() override {
+    ui_context_revision_.fetch_add(1, std::memory_order_acq_rel);
   }
 
   Result<void> openSettings() override {
@@ -459,9 +458,7 @@ public:
   PluginModalHost* modal_host_ = nullptr;
   UiPluginHost* ui_host_ = nullptr;
   std::thread::id ui_thread_id_;
-  mutable std::mutex ui_context_mu_;
-  nlohmann::json last_ui_context_ = nlohmann::json::object();
-  uint64_t ui_context_revision_ = 0;
+  std::atomic<uint64_t> ui_context_revision_{0};
 };
 
 void renderExternalPluginErrorView(const std::string& plugin_id,
@@ -662,6 +659,7 @@ void UiPluginHost::releaseExternalWebViewsForPlugin(std::string_view plugin_id) 
 void UiPluginHost::notifyUiContextChanged() {
   const bool dark = bridge_.isDarkTheme();
   const bool en = bridge_.isEnglish();
+  if (external_host_actions_) external_host_actions_->notifyUiContextChanged();
   if (ui_gateway_) {
     ui_gateway_->updateUiContext(dshPalette(dark), dark, en);
   }
