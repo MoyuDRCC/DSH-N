@@ -1,6 +1,7 @@
 #include "ui/views/shell/shell_views.h"
 
 #include "base/time_utils.h"
+#include "ui/surface/slot_surface.h"
 #include "ui/theme/dsh_theme.h"
 #include "ui/theme/motion_primitives.h"
 #include "ui/theme/shortcut_catalog.h"
@@ -942,6 +943,22 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
                   el::Mod().fillMaxSize().justifyContent(el::Justify::End).alignItems(el::Align::Center),
                   [&]() { renderAccountNotificationsStack(ctrl, pal); });
             });
+
+        // 4b) React 座位 sidebar.footer.action：插件贡献的侧栏底部动作（无条目时不占位）
+        if (ctrl->uiPluginHost().seatHasEntries("sidebar.footer.action")) {
+          if (auto seat = ctrl->uiPluginHost().seatSurface("sidebar.footer.action")) {
+            seat->bindToCurrentWindow();
+            el::ui::Key(0x53454641u, [&]() {
+              el::ui::NativeWebViewProps wp;
+              wp.controller = seat->controller();
+              wp.visible = true;
+              wp.showToolbar = false;
+              wp.devTools = true;
+              wp.airspaceAutoHide = true;
+              el::ui::NativeWebView(wp, el::Mod().fillMaxWidth().fixedHeight(36.f));
+            });
+          }
+        }
 
         // 5) 底部账号入口 + 更新状态胶囊（264px 窄侧栏下账号项弹性省略、胶囊不换行挤压）
         el::ui::Row(

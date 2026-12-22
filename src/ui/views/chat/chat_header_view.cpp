@@ -5,6 +5,7 @@
 #include "base/time_utils.h"
 #include "base/utf.h"
 #include "ui/views/schedules/schedule_format.h"
+#include "ui/surface/slot_surface.h"
 #include "ui/theme/dsh_theme.h"
 #include "ui/theme/motion_primitives.h"
 #include "ui/theme/shortcut_catalog.h"
@@ -722,6 +723,23 @@ void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
             });
 
         el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+          // React 座位 conversation.session.header.utilities / .actions：会话头部右侧插件组件（无条目时不占位）
+          for (const char* seat_name : {"conversation.session.header.utilities", "conversation.session.header.actions"}) {
+            if (!ctrl->uiPluginHost().seatHasEntries(seat_name)) continue;
+            if (auto seat = ctrl->uiPluginHost().seatSurface(seat_name)) {
+              seat->bindToCurrentWindow();
+              const bool utilities = std::string(seat_name) == "conversation.session.header.utilities";
+              el::ui::Key(utilities ? 0x53454855u : 0x53454841u, [seat]() {
+                el::ui::NativeWebViewProps wp;
+                wp.controller = seat->controller();
+                wp.visible = true;
+                wp.showToolbar = false;
+                wp.devTools = true;
+                wp.airspaceAutoHide = true;
+                el::ui::NativeWebView(wp, el::Mod().fixedWidth(120.f).fixedHeight(28.f));
+              });
+            }
+          }
           el::ui::Key(0xD509u, [&]() { renderSessionIslandToggle(ctrl, pal); });
           renderSessionSchedulesHeaderBtn(ctrl, pal);
 
