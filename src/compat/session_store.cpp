@@ -477,7 +477,8 @@ Result<std::vector<SessionSummary>> SessionStore::listSessions() const {
     out.insert(out.end(), std::make_move_iterator(batch.begin()), std::make_move_iterator(batch.end()));
   }
   std::sort(out.begin(), out.end(), [](const SessionSummary& a, const SessionSummary& b) {
-    return a.modified_ms > b.modified_ms;
+    if (a.modified_ms != b.modified_ms) return a.modified_ms > b.modified_ms;
+    return a.header.id < b.header.id;
   });
   return out;
 }
@@ -616,11 +617,11 @@ Result<ScanSessionMeta> SessionStore::scanSession(
         ev.value().data.value("inherited", false)) {
       meta.inherited_event_count = expected_seq;
     }
-    ++meta.event_count;
     if (on_event && !on_event(std::move(ev.value()))) {
       caller_stopped = true;
-      return false;
+      return false;  // 未消费的事件不计入 event_count
     }
+    ++meta.event_count;
     return true;
   };
 
@@ -1137,6 +1138,9 @@ Result<LoadedSession> SessionStore::readSession(const std::filesystem::path& log
 
 Result<LoadedSession> SessionStore::readSessionById(const std::optional<std::string>& cwd,
                                                     std::string_view session_id) const {
+  if (session_id.empty()) {
+    return Error::make(ErrorDomain::Format, "INVALID_SESSION_ID", "Session id cannot be empty");
+  }
   const auto dir = sessionDir(root_, cwd, session_id);
   auto latest = findLatestGenerationInDir(dir);
   if (!latest.has_value()) {
@@ -1580,7 +1584,7 @@ Result<SessionWriteHandle> SessionStore::openForWrite(
 
     SessionWriteHandle handle;
     handle.header_ = std::move(loaded.value().header);
-    handle.log_path_ = v4_log;
+    handle.log_path_ = stripNativeLongPathPrefix(v4_log);
     handle.compression_ = comp;
     handle.lease_ = std::move(lease.value());
 
