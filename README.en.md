@@ -13,7 +13,7 @@ Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white)](CMakeLists.txt)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20x64-2ea44f?style=flat-square)](CMakePresets.json)
-[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.3.0--rc.2-4D6BFE?style=flat-square)](src/compat)
+[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.3.0--rc.4-4D6BFE?style=flat-square)](src/compat)
 [![GPU UI](https://img.shields.io/badge/UI%20Engine-elcpp%20(D2D%20%7C%20Vulkan%20%7C%20Cairo)-6E56CF?style=flat-square)](https://github.com/MoyuDRCC/elcpp)
 [![CTest](https://img.shields.io/badge/CTest-25%2F25%20Passing-brightgreen?style=flat-square)](tests/CMakeLists.txt)
 
@@ -183,6 +183,10 @@ int main() {
 ```
 
 </details>
+
+### React Slot Surface (rc.4 slots)
+
+`.dshn` script plugins can also register real React components with `dsh.slots.register(options, 'component.js')`: the built-in `SlotBroker` hosts the rc.4 `surface.plugin.page` (Plugins → Slots) and `settings.section` (Settings → Plugin settings) list slots, rendered by a shared WebView2 Surface with React 19.3.1 (sharing `react` / `react-dom` / `react/jsx-runtime` and `@tanstack/react-virtual`). Component props match rc.4: `props` / `slot` / `entry` / `intent` / `t` / `locale` / `storeName` / `useStore`; Store seats, intents and `dsh.slots.onAction` share the same controlled message channel. Examples: [examples/react-surface-demo](examples/react-surface-demo), [examples/settings-surface-demo](examples/settings-surface-demo).
 
 ### Host Version Compatibility & Exact-Version Exemptions
 

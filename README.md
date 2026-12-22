@@ -13,7 +13,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white)](CMakeLists.txt)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20x64-2ea44f?style=flat-square)](CMakePresets.json)
-[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.3.0--rc.2-4D6BFE?style=flat-square)](src/compat)
+[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.3.0--rc.4-4D6BFE?style=flat-square)](src/compat)
 [![GPU UI](https://img.shields.io/badge/UI%20Engine-elcpp%20(D2D%20%7C%20Vulkan%20%7C%20Cairo)-6E56CF?style=flat-square)](https://github.com/MoyuDRCC/elcpp)
 [![CTest](https://img.shields.io/badge/CTest-25%2F25%20Passing-brightgreen?style=flat-square)](tests/CMakeLists.txt)
 
@@ -187,6 +187,10 @@ int main() {
 ```
 
 </details>
+
+### React Slot Surface（rc.4 槽位）
+
+`.dshn` 脚本插件还可以用 `dsh.slots.register(options, 'component.js')` 注册真正的 React 组件：Shell 内置的 `SlotBroker` 承接 rc.4 的 `surface.plugin.page`（插件页 →「插槽」）与 `settings.section`（设置 →「插件设置」）两个 list 槽位，由一个共享 WebView2 Surface 以 React 19.3.1 渲染（共享 `react` / `react-dom` / `react/jsx-runtime` 与 `@tanstack/react-virtual`）。组件 props 与 rc.4 一致：`props` / `slot` / `entry` / `intent` / `t` / `locale` / `storeName` / `useStore`；Store seat、intent 回传与 `dsh.slots.onAction` 走同一条受控消息通道。示例：[examples/react-surface-demo](examples/react-surface-demo)、[examples/settings-surface-demo](examples/settings-surface-demo)。
 
 ### 宿主版本兼容与精确版本豁免
 
