@@ -50,6 +50,9 @@ public:
   // 标记回调会话已过期或中止（后续到达的回调请求将回复 HTTP 410 Gone）
   void markExpired() noexcept { expired_ = true; }
 
+  // 额外接受 <alias>:<port> 形式的 Host 头（浏览器访问 http://localhost:<port> 时使用）
+  void setHostAlias(std::string_view alias) { host_alias_ = std::string(alias); }
+
   // 阻塞等待浏览器回调返回有效 code（超时或 stop 触发立即中止，兼容既有 DeepSeek 登录）
   Result<std::string> waitForCode(std::string_view expected_state,
                                   int64_t timeout_ms,
@@ -114,6 +117,7 @@ private:
   uint16_t port_ = 0;
   std::string callback_path_ = "/oauth/callback";
   std::string last_expected_state_;
+  std::string host_alias_;  // 额外允许的 Host 主机名（如 localhost，与 127.0.0.1 等价）
   bool consumed_ = false;
   bool expired_ = false;
 #if defined(_WIN32)

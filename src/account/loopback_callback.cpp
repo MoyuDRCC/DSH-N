@@ -535,7 +535,9 @@ Result<OAuthCallbackPayload> LoopbackCallbackServer::waitForCallbackImpl(std::st
     }
 
     // 非目标回调路径（例如浏览器预取 /favicon.ico）返回 404 并继续等待真实回调
-    if (parsed->host != expected_host || parsed->pathname != callback_path_) {
+    const bool host_ok = parsed->host == expected_host ||
+                         (!host_alias_.empty() && parsed->host == host_alias_ + ":" + std::to_string(port_));
+    if (!host_ok || parsed->pathname != callback_path_) {
       sendSimpleStatus(client, 404, "Not Found");
       closeSock(client);
       continue;
@@ -612,7 +614,9 @@ bool LoopbackCallbackServer::rejectLateCallbackWithGone(int64_t max_wait_ms) noe
     const auto parsed = parseHttpCallbackRequest(req_buf);
     if (!parsed.has_value()) {
       sendHtmlResponse(client, 400, buildOAuthCallbackHtml(false));
-    } else if (parsed->host != expected_host || parsed->pathname != callback_path_) {
+    } else if ((parsed->host != expected_host &&
+                (host_alias_.empty() || parsed->host != host_alias_ + ":" + std::to_string(port_))) ||
+               parsed->pathname != callback_path_) {
       sendSimpleStatus(client, 404, "Not Found");
     } else if (!isValidOAuthRequestParams(*parsed, last_expected_state_, /*allow_oauth_error=*/true)) {
       sendHtmlResponse(client, 400, buildOAuthCallbackHtml(false));

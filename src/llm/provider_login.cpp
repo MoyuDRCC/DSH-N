@@ -1,10 +1,13 @@
 #include "llm/provider_login.h"
 
+#include "account/loopback_callback.h"
 #include "base/crypto.h"
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -528,6 +531,232 @@ Result<void> runCodexDeviceLogin(compat::AuthorizationSession& session, net::IHt
   return commitCodexTokens(session, tokens.value());
 }
 
+// 解析用户粘贴的授权输入：完整重定向 URL / code#state / code=...&state=... / 裸 code
+struct ParsedAuthInput {
+  std::string code;
+  std::string state;
+};
+
+std::string percentDecodeText(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '%' && i + 2 < s.size()) {
+      auto nib = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+      };
+      const int hi = nib(s[i + 1]);
+      const int lo = nib(s[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        out.push_back(static_cast<char>((hi << 4) | lo));
+        i += 2;
+        continue;
+      }
+    }
+    out.push_back(s[i] == '+' ? ' ' : s[i]);
+  }
+  return out;
+}
+
+void parseQueryPairs(std::string_view q, ParsedAuthInput& out) {
+  size_t pos = 0;
+  while (pos <= q.size()) {
+    const size_t amp = q.find('&', pos);
+    const std::string_view pair = q.substr(pos, amp == std::string_view::npos ? std::string_view::npos : amp - pos);
+    const size_t eq = pair.find('=');
+    if (eq != std::string_view::npos) {
+      const std::string key(pair.substr(0, eq));
+      const std::string val = percentDecodeText(pair.substr(eq + 1));
+      if (key == "code") out.code = val;
+      else if (key == "state") out.state = val;
+    }
+    if (amp == std::string_view::npos) break;
+    pos = amp + 1;
+  }
+}
+
+ParsedAuthInput parseAuthorizationInput(std::string_view raw) {
+  ParsedAuthInput out;
+  std::string value(raw);
+  while (!value.empty() && (value.front() == ' ' || value.front() == '\t' || value.front() == '\r' ||
+                            value.front() == '\n')) {
+    value.erase(value.begin());
+  }
+  while (!value.empty() && (value.back() == ' ' || value.back() == '\t' || value.back() == '\r' ||
+                            value.back() == '\n')) {
+    value.pop_back();
+  }
+  if (value.empty()) return out;
+  const size_t scheme = value.find("://");
+  if (scheme != std::string::npos) {
+    const size_t q = value.find('?', scheme);
+    if (q != std::string::npos) parseQueryPairs(std::string_view(value).substr(q + 1), out);
+    return out;
+  }
+  const size_t hash = value.find('#');
+  if (hash != std::string::npos) {
+    out.code = value.substr(0, hash);
+    out.state = value.substr(hash + 1);
+    return out;
+  }
+  if (value.find("code=") != std::string::npos) {
+    parseQueryPairs(value, out);
+    return out;
+  }
+  out.code = value;
+  return out;
+}
+
+std::string hexEncodeLower(std::span<const uint8_t> bytes) {
+  static const char* kHex = "0123456789abcdef";
+  std::string out;
+  out.reserve(bytes.size() * 2);
+  for (uint8_t b : bytes) {
+    out.push_back(kHex[b >> 4]);
+    out.push_back(kHex[b & 0x0F]);
+  }
+  return out;
+}
+
+// 浏览器 PKCE 登录：本地 1455 回调与「粘贴授权码/重定向 URL」同时进行，先到者胜
+Result<void> runCodexBrowserLogin(compat::AuthorizationSession& session, net::IHttpTransport& transport) {
+  std::stop_token stop = session.signal();
+  uint8_t verifier_bytes[32]{};
+  uint8_t state_bytes[16]{};
+  crypto::randomBytes(verifier_bytes);
+  crypto::randomBytes(state_bytes);
+  const std::string verifier = crypto::toBase64Url(verifier_bytes);
+  const std::string state = hexEncodeLower(state_bytes);
+  const std::string challenge = crypto::sha256Base64Url(verifier);
+  const std::string redirect_uri = "http://localhost:1455/auth/callback";
+
+  std::string auth_url = std::string(kCodexAuthBase) + "/oauth/authorize?response_type=code&client_id=" +
+                         formUrlEncode(kCodexClientId) + "&redirect_uri=" + formUrlEncode(redirect_uri) +
+                         "&scope=" + formUrlEncode("openid profile email offline_access") +
+                         "&code_challenge=" + formUrlEncode(challenge) +
+                         "&code_challenge_method=S256&state=" + formUrlEncode(state) +
+                         "&id_token_add_organizations=true&codex_cli_simplified_flow=true&originator=pi";
+
+  // 端口 1455 与 Codex CLI 共用：被占用时没有回调，只能粘贴授权码
+  dsh::account::LoopbackCallbackServer callback;
+  bool has_cb = false;
+  if (auto started = callback.start("/auth/callback", 1455); started.ok() && callback.port() == 1455) {
+    callback.setHostAlias("localhost");
+    has_cb = true;
+  } else {
+    callback.close();
+  }
+
+  session.notify(compat::AuthorizationNotice{
+      "A browser window should open. Complete login to finish.", auth_url, std::nullopt});
+
+  std::mutex mu;
+  std::condition_variable cv;
+  bool prompt_done = false;
+  bool cb_done = false;
+  std::optional<Result<std::optional<std::string>>> prompt_result;
+  std::optional<Result<dsh::account::OAuthCallbackPayload>> cb_result;
+  std::stop_source prompt_cancel;
+  std::stop_source cb_cancel;
+
+  std::thread prompt_thread([&]() {
+    compat::AuthorizationPrompt prompt;
+    prompt.kind = "text";
+    prompt.message = "Complete login in your browser, or paste the authorization code / redirect URL here:";
+    prompt.placeholder = redirect_uri;
+    prompt.signal = prompt_cancel.get_token();
+    auto res = session.prompt(prompt);
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      prompt_result = std::move(res);
+      prompt_done = true;
+    }
+    cv.notify_all();
+  });
+
+  std::thread cb_thread;
+  if (has_cb) {
+    cb_thread = std::thread([&]() {
+      auto res = callback.waitForCallback(state, 10 * 60 * 1000, cb_cancel.get_token());
+      {
+        std::lock_guard<std::mutex> lock(mu);
+        cb_result = std::move(res);
+        cb_done = true;
+      }
+      cv.notify_all();
+    });
+  }
+
+  std::string code;
+  Error failure = Error::make(ErrorDomain::Credential, "CANCELLED", "login cancelled");
+  bool got_code = false;
+  bool callback_won = false;
+  {
+    std::unique_lock<std::mutex> lock(mu);
+    while (!prompt_done && !cb_done && !stop.stop_requested()) {
+      cv.wait_for(lock, std::chrono::milliseconds(100));
+    }
+    callback_won = cb_done && !prompt_done;
+    if (callback_won) {
+      prompt_cancel.request_stop();  // 撤下落败的输入框，不取消整个尝试
+    } else {
+      cb_cancel.request_stop();
+    }
+    lock.unlock();
+
+    if (callback_won) {
+      auto payload = std::move(cb_result);
+      if (payload && payload->ok()) {
+        if (!payload->value().error.empty()) {
+          failure = loginError("CODEX_AUTHORIZATION_FAILED",
+                               "OpenAI authorization failed: " +
+                                   (payload->value().error_description.empty() ? payload->value().error
+                                                                               : payload->value().error_description));
+        } else if (payload->value().code.empty()) {
+          failure = loginError("MISSING_AUTHORIZATION_CODE", "Missing authorization code");
+        } else {
+          code = payload->value().code;
+          got_code = true;
+        }
+      } else if (payload) {
+        failure = payload->error();
+      }
+    } else {
+      auto pr = std::move(prompt_result);
+      if (pr && pr->ok()) {
+        const ParsedAuthInput parsed = parseAuthorizationInput(pr->value().value_or(""));
+        if (!parsed.state.empty() && parsed.state != state) {
+          failure = loginError("STATE_MISMATCH", "State mismatch");
+        } else if (parsed.code.empty()) {
+          failure = loginError("MISSING_AUTHORIZATION_CODE", "Missing authorization code");
+        } else {
+          code = parsed.code;
+          got_code = true;
+        }
+      } else if (pr) {
+        failure = pr->error();
+      }
+    }
+  }
+
+  if (prompt_thread.joinable()) prompt_thread.join();
+  if (cb_thread.joinable()) cb_thread.join();
+  // 浏览器页面回复结果（成功 / 失败），再关闭监听
+  if (callback_won) {
+    callback.respondHtml(got_code ? 200 : 400,
+                         dsh::account::buildOAuthCallbackHtml(got_code));
+  }
+  callback.close();
+  if (!got_code) return failure;
+
+  auto tokens = exchangeCodexCode(code, verifier, redirect_uri, transport, stop);
+  if (!tokens) return tokens.error();
+  return commitCodexTokens(session, tokens.value());
+}
+
 Result<void> runOpenAICodexLogin(compat::AuthorizationSession& session, net::IHttpTransport& transport) {
   auto choice = session.prompt(compat::AuthorizationPrompt{
       "select",
@@ -539,7 +768,7 @@ Result<void> runOpenAICodexLogin(compat::AuthorizationSession& session, net::IHt
   const std::string method = choice.value().value_or("");
   if (method == "device_code") return runCodexDeviceLogin(session, transport);
   if (method != "browser") return loginError("UNKNOWN_LOGIN_METHOD", "Unknown OpenAI Codex login method: " + method);
-  return loginError("LOGIN_METHOD_UNAVAILABLE", "OpenAI Codex browser login is not available yet");
+  return runCodexBrowserLogin(session, transport);
 }
 
 }  // namespace

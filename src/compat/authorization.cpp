@@ -193,6 +193,9 @@ Result<AuthorizationOutcome> AuthorizationService::begin(std::string_view key, s
       settlement = "cancelled";
       outcome.status = AuthorizationStatus::Cancelled;
       flow_result = Result<void>::success();
+    } else if (!flow_result) {
+      // flow 自己失败：原样上抛（撤销/拒绝已在上面的分支处理）
+      settlement = "failed";
     } else if (!session.committed_) {
       settlement = "failed";
       flow_result = authError("NOT_COMMITTED",

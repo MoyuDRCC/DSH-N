@@ -42,6 +42,8 @@ struct AuthorizationPrompt {
   std::string message;
   std::optional<std::string> placeholder;
   std::vector<AuthorizationPromptOption> options;
+  // 可选：只撤下这一条问题（不取消整个尝试）。flow 在浏览器回调先到时用它关闭落败的输入框。
+  std::stop_token signal;
 };
 
 // 一个已注册 flow 对界面的公开视图
