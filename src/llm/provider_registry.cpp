@@ -1603,7 +1603,16 @@ Result<std::string> googleExternalAccountExecutableSubject(const nlohmann::json&
 }
 
 // GCE metadata server（google-auth ADC 的最后一档）：默认服务账号访问令牌与项目 ID。
-// 主机默认 metadata.google.internal，可用 GCE_METADATA_HOST 覆盖（与 google-auth-library 同语义）。
+// getBaseUrl 语义同 gcp-metadata：GCE_METADATA_IP → GCE_METADATA_HOST → 169.254.169.254；无 scheme 时补 http://。
+std::string googleGceMetadataBaseUrl(const std::function<std::string(std::string_view)>& resolve_auth_env) {
+  std::string host = resolve_auth_env("GCE_METADATA_IP");
+  if (host.empty()) host = resolve_auth_env("GCE_METADATA_HOST");
+  if (host.empty()) host = "169.254.169.254";
+  if (host.find("://") == std::string::npos) host = "http://" + host;
+  while (!host.empty() && host.back() == '/') host.pop_back();
+  return host;
+}
+
 Result<std::string> googleGceMetadataToken(net::IHttpTransport* transport, std::stop_token stop,
                                            const std::function<std::string(std::string_view)>& resolve_auth_env,
                                            int64_t& expires_in) {
@@ -1611,11 +1620,9 @@ Result<std::string> googleGceMetadataToken(net::IHttpTransport* transport, std::
     return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
                        "Google GCE metadata requires an HTTP transport", false);
   }
-  const std::string host_override = resolve_auth_env("GCE_METADATA_HOST");
-  const std::string host = host_override.empty() ? std::string{"metadata.google.internal"} : host_override;
   net::HttpRequest req;
   req.method = "GET";
-  req.url = "http://" + host + "/computeMetadata/v1/instance/service-accounts/default/token";
+  req.url = googleGceMetadataBaseUrl(resolve_auth_env) + "/computeMetadata/v1/instance/service-accounts/default/token";
   req.headers.emplace_back("Metadata-Flavor", "Google");
   req.headers.emplace_back("Accept", "application/json");
   req.connect_timeout_ms = 8'000;
@@ -1651,11 +1658,9 @@ Result<std::string> googleGceMetadataProjectId(net::IHttpTransport* transport, s
     return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
                        "Google GCE metadata requires an HTTP transport", false);
   }
-  const std::string host_override = resolve_auth_env("GCE_METADATA_HOST");
-  const std::string host = host_override.empty() ? std::string{"metadata.google.internal"} : host_override;
   net::HttpRequest req;
   req.method = "GET";
-  req.url = "http://" + host + "/computeMetadata/v1/project/project-id";
+  req.url = googleGceMetadataBaseUrl(resolve_auth_env) + "/computeMetadata/v1/project/project-id";
   req.headers.emplace_back("Metadata-Flavor", "Google");
   req.connect_timeout_ms = 8'000;
   req.idle_timeout_ms = 12'000;
@@ -2526,10 +2531,9 @@ public:
       }
       }
       // 无 ADC 文件：GCE metadata server 默认服务账号令牌（主机级令牌缓存，语义同 google-auth）。
+      std::string gce_metadata_error;
       if (google_adc_token.empty() && !vertex_adc_json.is_object()) {
-        const std::string host_override = resolveAuthEnv("GCE_METADATA_HOST");
-        const std::string gce_cache_source =
-            "google-gce|" + (host_override.empty() ? std::string{"metadata.google.internal"} : host_override);
+        const std::string gce_cache_source = "google-gce|" + googleGceMetadataBaseUrl(resolveAuthEnv);
         if (auto cached = lookupGoogleAccessTokenCache(gce_cache_source)) google_adc_token = *cached;
         if (google_adc_token.empty()) {
           int64_t expires_in = 3600;
@@ -2537,12 +2541,16 @@ public:
           if (token_or) {
             google_adc_token = std::move(token_or.value());
             rememberGoogleAccessToken(gce_cache_source, google_adc_token, unixNowSeconds() + expires_in);
+          } else {
+            // 保留 metadata 失败原因，避免非 GCE 机器上只看到笼统的缺少凭据。
+            gce_metadata_error = token_or.error().message;
           }
         }
       }
       if (google_adc_token.empty()) {
         return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
-                           "Google Vertex ADC did not yield an access token; configure GOOGLE_APPLICATION_CREDENTIALS or GOOGLE_OAUTH_ACCESS_TOKEN",
+                           "Google Vertex ADC did not yield an access token; configure GOOGLE_APPLICATION_CREDENTIALS or GOOGLE_OAUTH_ACCESS_TOKEN" +
+                               (gce_metadata_error.empty() ? std::string{} : " (GCE metadata: " + gce_metadata_error + ")"),
                            false);
       }
     } else if (catalog_provider != nullptr && catalog_provider->auth == CatalogAuth::AwsBedrock) {
