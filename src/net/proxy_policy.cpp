@@ -323,7 +323,8 @@ std::optional<ProxyEndpoint> ProxyPolicy::selectFor(const ParsedUrl& target) con
   if (scheme_var.has_value()) return parseProxyUrl(*scheme_var);
 
   if (auto fallback = pickNonEmpty("all_proxy", "ALL_PROXY"); fallback.has_value()) {
-    return parseProxyUrl(*fallback);
+    // 上游把非法 ALL_PROXY 视作未配置：仍可继续走 HTTPS→HTTP_PROXY 回退
+    if (auto px = parseProxyUrl(*fallback); px.has_value()) return px;
   }
   if (target.is_https) {
     if (auto http_fb = pickNonEmpty("http_proxy", "HTTP_PROXY"); http_fb.has_value()) {

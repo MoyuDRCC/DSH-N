@@ -243,6 +243,22 @@ bool utf8ToCodePoints(std::string_view s, std::vector<uint32_t>& out) {
   return true;
 }
 
+// 简化的 Unicode 小写映射（覆盖 IDN 常见字母区段），保证 BÜCHER.de 与 bücher.de 得到同一 punycode
+uint32_t unicodeSimpleLower(uint32_t c) {
+  if (c < 0x80) return (c >= 'A' && c <= 'Z') ? c + 32 : c;
+  if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return c + 0x20;
+  if (c >= 0x100 && c <= 0x17F) {
+    if (c == 0x130) return 0x69;
+    if (c == 0x131) return c;
+    if (c == 0x178) return 0xFF;
+    return (c & 1) ? c : c + 1;
+  }
+  if (c >= 0x391 && c <= 0x3A9 && c != 0x3A2) return c + 0x20;
+  if (c >= 0x410 && c <= 0x42F) return c + 0x20;
+  if (c >= 0x400 && c <= 0x40F) return c + 0x50;
+  return c;
+}
+
 // 逐标签把主机名转 ASCII：非 ASCII 标签按 IDNA 前置 'xn--' 的 punycode 形式
 bool idnHostToAscii(std::string_view host, std::string& out) {
   out.clear();
@@ -260,9 +276,7 @@ bool idnHostToAscii(std::string_view host, std::string& out) {
     } else if (!label.empty()) {
       std::vector<uint32_t> cps;
       if (!utf8ToCodePoints(label, cps)) return false;
-      for (uint32_t& c : cps) {
-        if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
-      }
+      for (uint32_t& c : cps) c = unicodeSimpleLower(c);
       std::string enc = punycodeEncode(cps);
       if (enc.size() + 4 > 63) return false;
       out.append("xn--").append(enc);
@@ -333,19 +347,14 @@ Result<ParsedUrl> parseHttpUrl(std::string_view raw_url) {
     if (close_bracket == std::string_view::npos) {
       return Error::make(ErrorDomain::Network, "INVALID_URL", "Malformed IPv6 host literal");
     }
-    // 方括号里必须是 IPv6 字面量：只能含十六进制/冒号/点，且至少一个冒号，防止 [evil.com] 混过
+    // 方括号里必须是合法 IPv6 字面量（用 inet_pton 完整校验，[1:2]/[::::] 之类的半成品会被拒）
     const std::string_view ipv6_lit = authority.substr(1, close_bracket - 1);
-    bool ipv6_ok = ipv6_lit.find(':') != std::string_view::npos;
-    for (char c : ipv6_lit) {
-      if (!(std::isxdigit(static_cast<unsigned char>(c)) || c == ':' || c == '.')) {
-        ipv6_ok = false;
-        break;
-      }
-    }
-    if (!ipv6_ok) {
+    in6_addr v6_check{};
+    const std::string ipv6_str(ipv6_lit);
+    if (::inet_pton(AF_INET6, ipv6_str.c_str(), &v6_check) != 1) {
       return Error::make(ErrorDomain::Network, "INVALID_URL", "Malformed IPv6 host literal");
     }
-    out.host = std::string(ipv6_lit);
+    out.host = ipv6_str;
     if (close_bracket + 1 < authority.size()) {
       if (authority[close_bracket + 1] != ':') {
         return Error::make(ErrorDomain::Network, "INVALID_URL", "Unexpected trailing characters after IPv6 host");

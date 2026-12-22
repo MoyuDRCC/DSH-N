@@ -557,7 +557,10 @@ public:
       strm_.avail_out = sizeof(out);
       const int rc = inflate(&strm_, Z_NO_FLUSH);
       const size_t produced = sizeof(out) - strm_.avail_out;
-      if (produced > 0 && sink_ && !sink_(std::string_view(out, produced))) return false;
+      if (produced > 0 && sink_ && !sink_(std::string_view(out, produced))) {
+        aborted_ = true;  // 下游主动中止（如缓冲上限），不是 gzip 流错误
+        return false;
+      }
       if (rc == Z_STREAM_END) {
         stream_end_ = true;
         break;
@@ -574,7 +577,8 @@ public:
   Result<void> finish() const {
     if (failed_) return err_;
     if (!ok_) return Error::make(ErrorDomain::Network, "GZIP_INIT_FAILED", "gzip decoder init failed");
-    if (strm_.total_in > 0 && !stream_end_) {
+    if (aborted_) return Result<void>::success();
+    if (!stream_end_) {
       return Error::make(ErrorDomain::Network, "GZIP_TRUNCATED",
                          "gzip response body ended before stream trailer", true);
     }
@@ -590,6 +594,7 @@ private:
   z_stream strm_{};
   bool ok_ = false;
   bool stream_end_ = false;
+  bool aborted_ = false;
   bool failed_ = false;
   Error err_;
 };

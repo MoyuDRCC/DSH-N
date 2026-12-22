@@ -4,7 +4,10 @@
 
 #define SECURITY_WIN32
 #define CERT_CHAIN_PARA_HAS_EXTRA_FIELDS
+// schannel.h 把 TLS_PARAMETERS / SCH_CREDENTIALS（TLS1.3 必需）放在这个开关内
+#define SCHANNEL_USE_BLACKLISTS
 #include <windows.h>
+#include <winternl.h>
 #include <wincrypt.h>
 #include <security.h>
 #include <schannel.h>
@@ -84,17 +87,30 @@ public:
   ~SchannelTlsStream() override { close(); }
 
   Result<void> handshake(int64_t timeout_ms, std::stop_token stop) {
-    SCHANNEL_CRED sc{};
-    sc.dwVersion = SCHANNEL_CRED_VERSION;
-    sc.grbitEnabledProtocols = SP_PROT_TLS1_2_CLIENT | SP_PROT_TLS1_3_CLIENT;
-    sc.dwFlags = SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO;
+    // TLS 1.3 只有通过 SCH_CREDENTIALS 才生效（旧 SCHANNEL_CRED 只能协商到 TLS 1.2）
+    TLS_PARAMETERS tls_params{};
+    tls_params.grbitDisabledProtocols = 0;
+    SCH_CREDENTIALS creds{};
+    creds.dwVersion = SCH_CREDENTIALS_VERSION;
+    creds.dwFlags = SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO;
+    creds.cTlsParameters = 1;
+    creds.pTlsParameters = &tls_params;
 
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(std::max<int64_t>(timeout_ms, 1));
     TimeStamp expiry{};
     SECURITY_STATUS st = ::AcquireCredentialsHandleW(
         nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_OUTBOUND, nullptr,
-        &sc, nullptr, nullptr, &cred_, &expiry);
+        &creds, nullptr, nullptr, &cred_, &expiry);
+    if (st != SEC_E_OK) {
+      // 旧系统不支持 SCH_CREDENTIALS：回退到 SCHANNEL_CRED（TLS 1.2）
+      SCHANNEL_CRED legacy{};
+      legacy.dwVersion = SCHANNEL_CRED_VERSION;
+      legacy.grbitEnabledProtocols = SP_PROT_TLS1_2_CLIENT;
+      legacy.dwFlags = SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO;
+      st = ::AcquireCredentialsHandleW(nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_OUTBOUND,
+                                       nullptr, &legacy, nullptr, nullptr, &cred_, &expiry);
+    }
     if (st != SEC_E_OK) {
       return Error::make(ErrorDomain::Network, "TLS_CRED_FAILED",
                          "AcquireCredentialsHandleW failed (st=" + std::to_string(st) + ")");
