@@ -581,6 +581,15 @@ void testRealDesktopWin32UiaWgcAndInput(const std::filesystem::path& save_shot_p
     CHECK(!html_limit && html_limit.error().code == "CLIPBOARD_LIMIT");
   }
 
+  // 本段判定受真实桌面输入影响：最近活动窗口会因外部输入产生 deferred 通知，inputGap 等待期内出新输入会判 USER_ACTIVE。
+  // 为免桌面活动造成时序抖动，本段关闭最近活动观察并把系统输入的 inputGap 阈值收窄，段末恢复默认。
+  {
+    nlohmann::json quiesce = nlohmann::json::object();
+    quiesce["recentActivityWindowMs"] = "off";
+    quiesce["inputGap"] = {{"useSystemInput", {{"quietForMs", 50}, {"maxWaitMs", 150}}}};
+    CHECK(h.plugin_mgr->updatePluginConfig("computer-use", quiesce).ok());
+  }
+
   // 默认 block_system_input=true 时：
   // 1) Level 4 后台窗口消息（mouse_move / send_key_event / release_held_inputs）放行且不弹窗、不移动物理指针
   auto bg_move = h.callCua(
@@ -667,6 +676,13 @@ void testRealDesktopWin32UiaWgcAndInput(const std::filesystem::path& save_shot_p
   } else {
     CHECK(hold_res.output.find("FOREGROUND_REQUIRED") != std::string::npos);
     std::cout << "  foreground guard verified on non-active desktop: " << hold_res.output << "\n";
+  }
+
+  {
+    nlohmann::json restore = nlohmann::json::object();
+    restore["recentActivityWindowMs"] = nullptr;
+    restore["inputGap"] = nullptr;
+    CHECK(h.plugin_mgr->updatePluginConfig("computer-use", restore).ok());
   }
 }
 
