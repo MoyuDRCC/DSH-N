@@ -508,24 +508,53 @@ bool runShellCommandWithTimeout(const std::string& command, std::string& output,
   si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
   PROCESS_INFORMATION pi{};
   std::wstring cmdline = L"cmd.exe /d /s /c \"" + utf::utf8ToWide(command) + L"\"";
-  const BOOL started = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-                                      nullptr, nullptr, &si, &pi);
+  // 用 Job 对象把 cmd.exe 和它派生的 helper 一起管住：只 TerminateProcess 会留下孤儿进程。
+  HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  if (job != nullptr) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
+    limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof(limit))) {
+      CloseHandle(job);
+      job = nullptr;
+    }
+  }
+  const BOOL started = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
+                                      CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi);
   CloseHandle(write_pipe);
   if (!started) {
+    if (job != nullptr) CloseHandle(job);
     CloseHandle(read_pipe);
     return false;
   }
+  if (job != nullptr) AssignProcessToJobObject(job, pi.hProcess);
+  ResumeThread(pi.hThread);
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  constexpr size_t kMaxOutputBytes = 1024u * 1024u;
+  bool overflow = false;
+  auto stop_child = [&] {
+    if (job != nullptr) TerminateJobObject(job, 1);
+    else TerminateProcess(pi.hProcess, 1);
+    WaitForSingleObject(pi.hProcess, 2000);
+  };
   char chunk[4096];
   for (;;) {
+    // 截止时间每轮先查：管道持续可读时也不能绕过超时。
+    if (std::chrono::steady_clock::now() >= deadline) {
+      timed_out = true;
+      stop_child();
+      break;
+    }
     DWORD available = 0;
-    if (PeekNamedPipe(read_pipe, nullptr, 0, nullptr, &available, nullptr)) {
-      if (available > 0) {
-        DWORD read = 0;
-        if (ReadFile(read_pipe, chunk, sizeof(chunk), &read, nullptr) && read > 0) {
-          output.append(chunk, read);
-          continue;
+    if (PeekNamedPipe(read_pipe, nullptr, 0, nullptr, &available, nullptr) && available > 0) {
+      DWORD read = 0;
+      if (ReadFile(read_pipe, chunk, sizeof(chunk), &read, nullptr) && read > 0) {
+        output.append(chunk, read);
+        if (output.size() > kMaxOutputBytes) {
+          overflow = true;
+          stop_child();
+          break;
         }
+        continue;
       }
     }
     if (WaitForSingleObject(pi.hProcess, 20) == WAIT_OBJECT_0) {
@@ -537,25 +566,19 @@ bool runShellCommandWithTimeout(const std::string& command, std::string& output,
       }
       break;
     }
-    if (std::chrono::steady_clock::now() >= deadline) {
-      timed_out = true;
-      TerminateProcess(pi.hProcess, 1);
-      WaitForSingleObject(pi.hProcess, 2000);
-      break;
-    }
   }
   DWORD exit_code = 1;
   GetExitCodeProcess(pi.hProcess, &exit_code);
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
+  if (job != nullptr) CloseHandle(job);
   CloseHandle(read_pipe);
-  return !timed_out && exit_code == 0;
+  return !timed_out && !overflow && exit_code == 0;
 #else
   (void)timeout_ms;
   return runShellCommand(command, output);
 #endif
 }
-
 // 临时注入环境变量执行命令（命令子进程继承），结束后恢复原值，避免污染其他线程的进程环境。
 std::mutex gCommandEnvMutex;
 bool runShellCommandWithEnv(const std::string& command,
@@ -1560,19 +1583,7 @@ Result<std::string> googleExternalAccountExecutableSubject(const nlohmann::json&
                        "Google external_account executable returned no subject token", false);
   };
 
-  // output_file：库先读该文件，里面有未过期的有效响应就直接使用，不再执行命令（google-auth-library 语义）。
-  if (!output_file.empty()) {
-    const std::string cached = readTextFile(output_file);
-    if (!cached.empty()) {
-      const auto cached_doc = nlohmann::json::parse(cached.begin(), cached.end(), nullptr, false);
-      if (cached_doc.is_object()) {
-        auto cached_subject = subjectFromDoc(cached_doc);
-        if (cached_subject) return cached_subject;
-      }
-    }
-  }
-
-  // timeout_millis：google-auth-library 默认 30 秒，允许 5 秒~2 分钟，越界报错。
+  // timeout_millis：google-auth-library 默认 30 秒，允许 5 秒~2 分钟；先校验，避免合法缓存掩盖非法配置。
   int64_t timeout_ms = 30'000;
   if (auto it = executable.find("timeout_millis"); it != executable.end() && it->is_number()) {
     timeout_ms = static_cast<int64_t>(it->get<double>());
@@ -1581,6 +1592,24 @@ Result<std::string> googleExternalAccountExecutableSubject(const nlohmann::json&
     return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
                        "Google external_account executable timeout must be between 5000 and 120000 milliseconds",
                        false);
+  }
+
+  // output_file：库先读该文件；只有带未过期 expiration_time 的有效响应才复用（不再执行命令）。
+  if (!output_file.empty()) {
+    const std::string cached = readTextFile(output_file);
+    if (!cached.empty()) {
+      const auto cached_doc = nlohmann::json::parse(cached.begin(), cached.end(), nullptr, false);
+      if (cached_doc.is_object()) {
+        bool fresh = false;
+        if (auto exp = cached_doc.find("expiration_time"); exp != cached_doc.end() && exp->is_number()) {
+          fresh = static_cast<int64_t>(exp->get<double>()) > unixNowSeconds();
+        }
+        if (fresh) {
+          auto cached_subject = subjectFromDoc(cached_doc);
+          if (cached_subject) return cached_subject;
+        }
+      }
+    }
   }
   std::string output;
   bool timed_out = false;
@@ -2134,6 +2163,7 @@ public:
     bool vertex_use_adc = false;
     std::string vertex_adc_path;
     std::string vertex_project;
+    std::string vertex_project_error;
     std::string vertex_location;
     nlohmann::json vertex_adc_json;
     if (is_vertex_proto) {
@@ -2174,7 +2204,9 @@ public:
       vertex_use_adc = !has_api_key &&
                        (!resolveAuthEnv("GOOGLE_OAUTH_ACCESS_TOKEN").empty() || vertex_adc_json.is_object());
       // 无显式令牌/ADC 文件时按 google-auth ADC 语义回退 GCE metadata server（令牌在下方获取阶段实读）。
-      const bool vertex_gce_metadata = !vertex_use_adc && !has_api_key && transport_ != nullptr;
+      // 显式 GOOGLE_APPLICATION_CREDENTIALS 缺失/不可读时不回退 GCE metadata（google-auth 显式 ADC 失败即失败）。
+      const bool vertex_gce_metadata = !vertex_use_adc && !has_api_key && transport_ != nullptr &&
+                                       resolveAuthEnv("GOOGLE_APPLICATION_CREDENTIALS").empty();
       vertex_use_adc = vertex_use_adc || vertex_gce_metadata;
       if (vertex_use_adc) {
         vertex_project = resolveAuthEnv("GOOGLE_CLOUD_PROJECT");
@@ -2186,11 +2218,15 @@ public:
         if (vertex_project.empty() && vertex_gce_metadata) {
           auto project_or = googleGceMetadataProjectId(transport_.get(), stop, resolveAuthEnv);
           if (project_or) vertex_project = project_or.value();
+          else vertex_project_error = project_or.error().message;
         }
         vertex_location = resolveAuthEnv("GOOGLE_CLOUD_LOCATION");
         if (vertex_project.empty() || vertex_location.empty()) {
           return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
-                             "Vertex AI ADC requires GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION", false);
+                             "Vertex AI ADC requires GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION" +
+                                 (vertex_project_error.empty() ? std::string{}
+                                                               : " (GCE metadata project: " + vertex_project_error + ")"),
+                             false);
         }
       }
       // Vertex 的 API key（Express）模式忽略目录里的 {location} 主机占位符，走全局 aiplatform 端点；
