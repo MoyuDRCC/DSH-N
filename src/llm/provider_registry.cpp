@@ -30,6 +30,12 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#else
+#  include <cerrno>
+#  include <csignal>
+#  include <poll.h>
+#  include <sys/wait.h>
+#  include <unistd.h>
 #endif
 
 namespace dsh::llm {
@@ -641,8 +647,76 @@ bool runShellCommandWithTimeout(const std::string& command, std::string& output,
   CloseHandle(read_pipe);
   return !timed_out && !overflow && exit_code == 0;
 #else
-  (void)timeout_ms;
-  return runShellCommand(command, output);
+  // POSIX：fork + pipe 捕获 stdout/stderr，poll 轮询 deadline，超时杀进程组，输出上限 1MB。
+  // env 非空时在 fork 前拼好 NAME=VALUE 列表，子进程只替换 environ 指针后 exec（不改进程全局环境）。
+  int pipefd[2]{-1, -1};
+  if (::pipe(pipefd) != 0) return false;
+  std::vector<std::string> env_storage;
+  if (!env.empty()) {
+    for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+      const std::string_view entry(*e);
+      const size_t eq = entry.find('=');
+      const std::string_view name = entry.substr(0, eq);
+      bool overridden = false;
+      for (const auto& [k, v] : env) {
+        if (k == name) { overridden = true; break; }
+      }
+      if (!overridden) env_storage.emplace_back(entry);
+    }
+    for (const auto& [k, v] : env) env_storage.push_back(k + "=" + v);
+  }
+  std::vector<char*> envp;
+  envp.reserve(env_storage.size() + 1);
+  for (auto& e : env_storage) envp.push_back(e.data());
+  envp.push_back(nullptr);
+  const pid_t pid = ::fork();
+  if (pid < 0) {
+    ::close(pipefd[0]);
+    ::close(pipefd[1]);
+    return false;
+  }
+  if (pid == 0) {
+    ::setpgid(0, 0);
+    ::dup2(pipefd[1], STDOUT_FILENO);
+    ::dup2(pipefd[1], STDERR_FILENO);
+    ::close(pipefd[0]);
+    ::close(pipefd[1]);
+    if (!env.empty()) ::environ = envp.data();
+    const char* argv[] = {"sh", "-c", command.c_str(), nullptr};
+    ::execvp("sh", const_cast<char* const*>(argv));
+    ::_exit(127);
+  }
+  ::close(pipefd[1]);
+  const auto deadline = timeout_ms > 0 ? std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms)
+                                        : std::chrono::steady_clock::time_point::max();
+  constexpr size_t kMaxOutputBytes = 1024u * 1024u;
+  bool overflow = false;
+  bool exited = false;
+  int status = 0;
+  char chunk[4096];
+  while (true) {
+    struct pollfd pfd{pipefd[0], POLLIN, 0};
+    const int pr = ::poll(&pfd, 1, 20);
+    if (pr > 0 && (pfd.revents & (POLLIN | POLLHUP))) {
+      const ssize_t n = ::read(pipefd[0], chunk, sizeof(chunk));
+      if (n > 0) {
+        output.append(chunk, static_cast<size_t>(n));
+        if (output.size() > kMaxOutputBytes) { overflow = true; break; }
+        continue;
+      }
+    }
+    const pid_t w = ::waitpid(pid, &status, WNOHANG);
+    if (w == pid) { exited = true; break; }
+    if (std::chrono::steady_clock::now() >= deadline) { timed_out = true; break; }
+  }
+  if (timed_out || overflow) {
+    ::kill(-pid, SIGKILL);
+    ::kill(pid, SIGKILL);
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    exited = true;
+  }
+  ::close(pipefd[0]);
+  return exited && !timed_out && !overflow && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 #endif
 }
 // 临时注入环境变量执行命令（命令子进程继承），结束后恢复原值，避免污染其他线程的进程环境。
@@ -656,29 +730,12 @@ bool runShellCommandWithEnv(const std::string& command,
   return ok;
 }
 #else
-// POSIX 无 CreateProcess 等价物：在互斥锁内临时 setenv 后恢复（仅非 Windows 构建走这里）。
-std::mutex gCommandEnvMutex;
 bool runShellCommandWithEnv(const std::string& command,
                             const std::vector<std::pair<std::string, std::string>>& env,
                             std::string& output, int64_t timeout_ms = 0, bool* timed_out = nullptr) {
-  std::scoped_lock lock(gCommandEnvMutex);
-  std::vector<std::pair<std::string, std::optional<std::string>>> saved;
-  auto readEnv = [](const std::string& name) -> std::optional<std::string> {
-    const char* value = std::getenv(name.c_str());
-    if (value == nullptr) return std::nullopt;
-    return std::string(value);
-  };
-  for (const auto& [name, value] : env) {
-    saved.emplace_back(name, readEnv(name));
-    setenv(name.c_str(), value.c_str(), 1);
-  }
   bool command_timed_out = false;
-  const bool ok = runShellCommandWithTimeout(command, output, timeout_ms, command_timed_out);
+  const bool ok = runShellCommandWithTimeout(command, output, timeout_ms, command_timed_out, env);
   if (timed_out != nullptr) *timed_out = command_timed_out;
-  for (const auto& [name, old] : saved) {
-    if (old.has_value()) setenv(name.c_str(), old->c_str(), 1);
-    else unsetenv(name.c_str());
-  }
   return ok;
 }
 #endif
