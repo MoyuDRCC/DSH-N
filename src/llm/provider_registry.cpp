@@ -2358,6 +2358,7 @@ public:
       return false;
     };
 
+    bool used_oauth_grant = false;
     auto tryResolveOneRef = [&](std::string_view ref) -> Result<bool> {
       if (!credentials_ || ref.empty()) return false;
       auto cred_res = credentials_->resolve(ref);
@@ -2387,13 +2388,15 @@ public:
       // OAuth 登录 flow 写入的 grant 记录（records.llm-pi-ai/<provider>）：access 令牌作 Bearer
       if (credentials_ && (profile_.provider_id == "github-copilot" || profile_.provider_id == "openai-codex" ||
                            profile_.provider_id == "xai" || profile_.provider_id == "kimi-coding" ||
-                           profile_.provider_id == "openrouter" || profile_.provider_id == "meta")) {
+                           profile_.provider_id == "openrouter" || profile_.provider_id == "meta" ||
+                           profile_.provider_id == "anthropic")) {
         auto access = oauthGrantAccessToken(*credentials_, profile_.provider_id, transport_.get(), stop);
         if (!access) return access.error();
         if (access.value().has_value()) {
           resolved_secret = SecretString(*access.value());
           resolved_env_ref.clear();
           used_account_token = false;
+          used_oauth_grant = true;
           return true;
         }
       }
@@ -2843,6 +2846,7 @@ public:
       }
     }
     std::vector<std::pair<std::string, std::string>> auth_headers;
+    bool anthropic_oauth_beta = false;
     if (!resolved_secret.empty()) {
       if (used_account_token) {
         auth_headers.emplace_back(std::string(account::kAccountTokenHeader),
@@ -2862,8 +2866,15 @@ public:
           else auth_headers.emplace_back("Authorization", "Bearer " + secret);
         } else if (auth_kind == CatalogAuth::AnthropicTokenAware) {
           // pi-ai anthropic resolver：ANTHROPIC_AUTH_TOKEN 与 ANTHROPIC_OAUTH_TOKEN 是 Bearer 令牌；ANTHROPIC_API_KEY 才走 x-api-key。
-          if (resolved_env_ref == "ANTHROPIC_AUTH_TOKEN" || resolved_env_ref == "ANTHROPIC_OAUTH_TOKEN") {
+          // OAuth 登录得到的令牌（sk-ant-oat…）同样是 Bearer，并带 Claude Code 身份头与 oauth beta。
+          const bool anthropic_oauth = used_oauth_grant || secret.find("sk-ant-oat") != std::string::npos;
+          if (resolved_env_ref == "ANTHROPIC_AUTH_TOKEN" || resolved_env_ref == "ANTHROPIC_OAUTH_TOKEN" ||
+              anthropic_oauth) {
             auth_headers.emplace_back("Authorization", "Bearer " + secret);
+            if (anthropic_oauth) {
+              auth_headers.emplace_back("x-app", "cli");
+              anthropic_oauth_beta = true;
+            }
           } else {
             auth_headers.emplace_back("x-api-key", secret);
           }
@@ -3004,6 +3015,11 @@ public:
       } else if (wire_protocol == "anthropic-messages") {
         body_json = detail::serializeAnthropicMessagesBodyEx(
             effective_req, reasoning_spec, profile_.cache_retention != "none");
+        if (anthropic_oauth_beta) {
+          // OAuth 令牌必须携带 Claude Code 的 oauth beta（对齐 pi-ai getBetaFeatures）
+          beta_flags.emplace_back("claude-code-20250219");
+          beta_flags.emplace_back("oauth-2025-04-20");
+        }
       } else if (is_gemini_proto || is_vertex_proto) {
         body_json = detail::serializeGeminiBodyEx(effective_req, reasoning_spec);
       } else if (is_responses_proto) {

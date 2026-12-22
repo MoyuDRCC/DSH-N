@@ -1179,6 +1179,223 @@ Result<void> runMetaLogin(compat::AuthorizationSession& session, net::IHttpTrans
                                        {"expires", nowMs() + kMetaApiKeyLifetimeMs}});
 }
 
+// ---- Anthropic（Claude Pro/Max：浏览器 PKCE / copy_code）----
+
+constexpr const char* kAnthropicClientId = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+constexpr const char* kAnthropicAuthorizeUrl = "https://claude.ai/oauth/authorize";
+constexpr const char* kAnthropicTokenUrl = "https://platform.claude.com/v1/oauth/token";
+constexpr const char* kAnthropicScopes =
+    "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload";
+constexpr const char* kAnthropicCopyCodeRedirectUri = "https://platform.claude.com/oauth/code/callback";
+constexpr uint16_t kAnthropicPreferredPort = 53692;
+
+std::string buildAnthropicAuthorizeUrl(const std::string& challenge, const std::string& state,
+                                       const std::string& redirect_uri) {
+  return std::string(kAnthropicAuthorizeUrl) + "?code=true&client_id=" + formUrlEncode(kAnthropicClientId) +
+         "&response_type=code&redirect_uri=" + formUrlEncode(redirect_uri) + "&scope=" +
+         formUrlEncode(kAnthropicScopes) + "&code_challenge=" + formUrlEncode(challenge) +
+         "&code_challenge_method=S256&state=" + formUrlEncode(state);
+}
+
+// 交换授权码：POST JSON {grant_type, client_id, code, state, redirect_uri, code_verifier}
+Result<nlohmann::json> exchangeAnthropicCode(const std::string& code, const std::string& state,
+                                            const std::string& verifier, const std::string& redirect_uri,
+                                            net::IHttpTransport& transport, std::stop_token stop) {
+  auto res = httpRequest(transport, "POST", kAnthropicTokenUrl,
+                         {{"Content-Type", "application/json"}, {"Accept", "application/json"}},
+                         nlohmann::json{{"grant_type", "authorization_code"},
+                                        {"client_id", kAnthropicClientId},
+                                        {"code", code},
+                                        {"state", state},
+                                        {"redirect_uri", redirect_uri},
+                                        {"code_verifier", verifier}}
+                             .dump(),
+                         stop);
+  if (!res) return res.error();
+  if (res.value().status < 200 || res.value().status >= 300) {
+    return loginError("ANTHROPIC_TOKEN_EXCHANGE_FAILED",
+                      "Anthropic token exchange failed. status=" + std::to_string(res.value().status));
+  }
+  auto j = parseJson(res.value().body);
+  if (!j) return loginError("INVALID_TOKEN_RESPONSE", "Anthropic token exchange returned invalid JSON");
+  const std::string access = jsonString(*j, "access_token");
+  const std::string refresh = jsonString(*j, "refresh_token");
+  const auto expires_in = jsonNumber(*j, "expires_in");
+  if (access.empty() || refresh.empty() || !expires_in) {
+    return loginError("INVALID_TOKEN_RESPONSE", "Anthropic token exchange response missing fields");
+  }
+  return nlohmann::json{{"type", "oauth"},
+                        {"refresh", refresh},
+                        {"access", access},
+                        {"expires", nowMs() + *expires_in * 1000 - 5 * 60 * 1000}};
+}
+
+Result<void> runAnthropicCopyCodeLogin(compat::AuthorizationSession& session, net::IHttpTransport& transport) {
+  std::stop_token stop = session.signal();
+  uint8_t verifier_bytes[32]{};
+  crypto::randomBytes(verifier_bytes);
+  const std::string verifier = crypto::toBase64Url(verifier_bytes);
+  const std::string challenge = crypto::sha256Base64Url(verifier);
+  session.notify(compat::AuthorizationNotice{
+      "Complete login in your browser, then copy the code Anthropic shows and paste it here.",
+      buildAnthropicAuthorizeUrl(challenge, verifier, kAnthropicCopyCodeRedirectUri), std::nullopt});
+  compat::AuthorizationPrompt prompt;
+  prompt.kind = "text";
+  prompt.message = "Paste the code Anthropic shows after you sign in:";
+  prompt.placeholder = "code#state";
+  auto input = session.prompt(prompt);
+  if (!input) return input.error();
+  const ParsedAuthInput parsed = parseAuthorizationInput(input.value().value_or(""));
+  if (!parsed.state.empty() && parsed.state != verifier) {
+    return loginError("STATE_MISMATCH", "OAuth state mismatch");
+  }
+  if (parsed.code.empty()) return loginError("MISSING_AUTHORIZATION_CODE", "Missing authorization code");
+  session.notify(compat::AuthorizationNotice{"Exchanging authorization code for tokens...", std::nullopt,
+                                             std::nullopt});
+  auto tokens = exchangeAnthropicCode(parsed.code, parsed.state.empty() ? verifier : parsed.state, verifier,
+                                      kAnthropicCopyCodeRedirectUri, transport, stop);
+  if (!tokens) return tokens.error();
+  return session.commit(tokens.value());
+}
+
+Result<void> runAnthropicBrowserLogin(compat::AuthorizationSession& session, net::IHttpTransport& transport) {
+  std::stop_token stop = session.signal();
+  uint8_t verifier_bytes[32]{};
+  crypto::randomBytes(verifier_bytes);
+  const std::string verifier = crypto::toBase64Url(verifier_bytes);
+  const std::string challenge = crypto::sha256Base64Url(verifier);
+
+  // 首选 53692（可被转发进容器/SSH），占用时退回临时端口；都没有回调则只可粘贴
+  dsh::account::LoopbackCallbackServer callback;
+  bool has_cb = false;
+  {
+    auto started = callback.start("/callback", kAnthropicPreferredPort);
+    if (started.ok()) {
+      has_cb = true;
+    } else {
+      callback.close();
+      auto retry = callback.start("/callback", 0);
+      has_cb = static_cast<bool>(retry);
+    }
+  }
+  if (has_cb) callback.setHostAlias("localhost");
+  // 上游 redirectHost=localhost：redirect_uri 用 localhost 主机名（回调服务器仍只监听 127.0.0.1）
+  const std::string redirect_uri =
+      has_cb ? ("http://localhost:" + std::to_string(callback.port()) + "/callback")
+             : std::string("http://localhost:53692/callback");
+  session.notify(compat::AuthorizationNotice{
+      "Complete login in your browser. If the browser is on another machine, paste the final redirect URL here.",
+      buildAnthropicAuthorizeUrl(challenge, verifier, redirect_uri), std::nullopt});
+
+  std::mutex mu;
+  std::condition_variable cv;
+  bool prompt_done = false;
+  bool cb_done = false;
+  std::optional<Result<std::optional<std::string>>> prompt_result;
+  std::optional<Result<dsh::account::OAuthCallbackPayload>> cb_result;
+  std::stop_source prompt_cancel;
+  std::stop_source cb_cancel;
+
+  std::thread prompt_thread([&]() {
+    compat::AuthorizationPrompt prompt;
+    prompt.kind = "text";
+    prompt.message = "Complete login in your browser, or paste the authorization code / redirect URL here:";
+    prompt.placeholder = redirect_uri;
+    prompt.signal = prompt_cancel.get_token();
+    auto res = session.prompt(prompt);
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      prompt_result = std::move(res);
+      prompt_done = true;
+    }
+    cv.notify_all();
+  });
+  std::thread cb_thread;
+  if (has_cb) {
+    cb_thread = std::thread([&]() {
+      auto res = callback.waitForCallback(verifier, 10 * 60 * 1000, cb_cancel.get_token());
+      {
+        std::lock_guard<std::mutex> lock(mu);
+        cb_result = std::move(res);
+        cb_done = true;
+      }
+      cv.notify_all();
+    });
+  }
+
+  std::string code;
+  std::string state = verifier;
+  Error failure = Error::make(ErrorDomain::Credential, "CANCELLED", "login cancelled");
+  bool got_code = false;
+  bool callback_won = false;
+  {
+    std::unique_lock<std::mutex> lock(mu);
+    while (!prompt_done && !cb_done && !stop.stop_requested()) {
+      cv.wait_for(lock, std::chrono::milliseconds(100));
+    }
+    callback_won = cb_done && !prompt_done;
+    if (callback_won) prompt_cancel.request_stop();
+    else cb_cancel.request_stop();
+    lock.unlock();
+
+    if (callback_won) {
+      auto payload = std::move(cb_result);
+      if (payload && payload->ok()) {
+        if (!payload->value().error.empty()) {
+          failure = loginError("ANTHROPIC_AUTHORIZATION_FAILED",
+                               "Anthropic authorization failed: " + payload->value().error);
+        } else if (payload->value().code.empty()) {
+          failure = loginError("MISSING_AUTHORIZATION_CODE", "Missing authorization code");
+        } else {
+          code = payload->value().code;
+          got_code = true;
+        }
+      } else if (payload) {
+        failure = payload->error();
+      }
+    } else {
+      auto pr = std::move(prompt_result);
+      if (pr && pr->ok()) {
+        const ParsedAuthInput parsed = parseAuthorizationInput(pr->value().value_or(""));
+        if (!parsed.state.empty() && parsed.state != verifier) {
+          failure = loginError("STATE_MISMATCH", "OAuth state mismatch");
+        } else if (parsed.code.empty()) {
+          failure = loginError("MISSING_AUTHORIZATION_CODE", "Missing authorization code");
+        } else {
+          code = parsed.code;
+          state = parsed.state.empty() ? verifier : parsed.state;
+          got_code = true;
+        }
+      } else if (pr) {
+        failure = pr->error();
+      }
+    }
+  }
+  if (prompt_thread.joinable()) prompt_thread.join();
+  if (cb_thread.joinable()) cb_thread.join();
+  if (callback_won) callback.respondHtml(got_code ? 200 : 400, dsh::account::buildOAuthCallbackHtml(got_code));
+  callback.close();
+  if (!got_code) return failure;
+
+  session.notify(compat::AuthorizationNotice{"Exchanging authorization code for tokens...", std::nullopt,
+                                             std::nullopt});
+  auto tokens = exchangeAnthropicCode(code, state, verifier, redirect_uri, transport, stop);
+  if (!tokens) return tokens.error();
+  return session.commit(tokens.value());
+}
+
+Result<void> runAnthropicLogin(compat::AuthorizationSession& session, net::IHttpTransport& transport) {
+  auto choice = session.prompt(compat::AuthorizationPrompt{
+      "select", "Select Anthropic login method:", std::nullopt,
+      {{"browser", "Browser login (default)", std::nullopt},
+       {"copy_code", "Copy code login (headless)", std::nullopt}}});
+  if (!choice) return choice.error();
+  const std::string method = choice.value().value_or("");
+  if (method == "copy_code") return runAnthropicCopyCodeLogin(session, transport);
+  if (method != "browser") return loginError("UNKNOWN_LOGIN_METHOD", "Unknown Anthropic login method: " + method);
+  return runAnthropicBrowserLogin(session, transport);
+}
+
 }  // namespace
 
 // 令牌提前量（对齐 pi-ai DEFAULT_OAUTH_MINIMUM_VALIDITY_MS）
@@ -1305,6 +1522,35 @@ Result<nlohmann::json> refreshMetaGrant(const nlohmann::json& current, net::IHtt
   return next;
 }
 
+Result<nlohmann::json> refreshAnthropicGrant(const nlohmann::json& current, net::IHttpTransport& transport,
+                                                  std::stop_token stop) {
+  auto res = httpRequest(transport, "POST", kAnthropicTokenUrl,
+                         {{"Content-Type", "application/json"}, {"Accept", "application/json"}},
+                         nlohmann::json{{"grant_type", "refresh_token"},
+                                        {"client_id", kAnthropicClientId},
+                                        {"refresh_token", jsonString(current, "refresh")}}
+                             .dump(),
+                         stop);
+  if (!res) return res.error();
+  if (res.value().status < 200 || res.value().status >= 300) {
+    return loginError("OAUTH_REFRESH_FAILED",
+                      "Anthropic token refresh failed. status=" + std::to_string(res.value().status));
+  }
+  auto j = parseJson(res.value().body);
+  if (!j) return loginError("OAUTH_REFRESH_FAILED", "Anthropic token refresh returned invalid JSON");
+  const std::string access = jsonString(*j, "access_token");
+  const std::string refresh = jsonString(*j, "refresh_token");
+  const auto exp = jsonNumber(*j, "expires_in");
+  if (access.empty() || refresh.empty() || !exp) {
+    return loginError("OAUTH_REFRESH_FAILED", "Anthropic token refresh response missing fields");
+  }
+  nlohmann::json next = current;
+  next["refresh"] = refresh;
+  next["access"] = access;
+  next["expires"] = nowMs() + *exp * 1000 - 5 * 60 * 1000;
+  return next;
+}
+
 Result<std::optional<std::string>> oauthGrantAccessToken(compat::CredentialStore& store,
                                                          std::string_view provider_id,
                                                          net::IHttpTransport* transport, std::stop_token stop) {
@@ -1327,7 +1573,8 @@ Result<std::optional<std::string>> oauthGrantAccessToken(compat::CredentialStore
   const bool is_xai = provider_id == "xai";
   const bool is_kimi = provider_id == "kimi-coding";
   const bool is_meta = provider_id == "meta";
-  if (!is_copilot && !is_codex && !is_xai && !is_kimi && !is_meta) {
+  const bool is_anthropic = provider_id == "anthropic";
+  if (!is_copilot && !is_codex && !is_xai && !is_kimi && !is_meta && !is_anthropic) {
     return std::optional<std::string>(jsonString(*rec.value(), "access"));
   }
   // 过期：在记录锁内复核并刷新（对齐 pi-ai refreshStoredOAuthCredential：并发/多进程只刷新一次）
@@ -1343,7 +1590,8 @@ Result<std::optional<std::string>> oauthGrantAccessToken(compat::CredentialStore
                     : is_codex ? refreshCodexGrant(*current, *transport, stop)
                     : is_xai   ? refreshXaiGrant(*current, *transport, stop)
                     : is_kimi  ? refreshKimiGrant(*current, *transport, stop)
-                               : refreshMetaGrant(*current, *transport, stop);
+                    : is_meta  ? refreshMetaGrant(*current, *transport, stop)
+                               : refreshAnthropicGrant(*current, *transport, stop);
         if (!next) return next.error();
         return std::optional<nlohmann::json>(std::move(next.value()));
       });
@@ -1410,6 +1658,16 @@ void registerPiAiLoginFlows(compat::AuthorizationService& auth, net::IHttpTransp
   meta.methods = {{"oauth", "Sign in with Meta"}};
   meta.run = [&transport](compat::AuthorizationSession& s) -> Result<void> { return runMetaLogin(s, transport); };
   (void)auth.registerFlow(std::move(meta));
+
+  // Anthropic：oauth 登录（浏览器 PKCE / copy_code）
+  compat::AuthorizationService::Flow anthropic;
+  anthropic.key = "llm-pi-ai/anthropic";
+  anthropic.label = "Anthropic API key";
+  anthropic.methods = {{"oauth", "Anthropic (Claude Pro/Max)"}};
+  anthropic.run = [&transport](compat::AuthorizationSession& s) -> Result<void> {
+    return runAnthropicLogin(s, transport);
+  };
+  (void)auth.registerFlow(std::move(anthropic));
 }
 
 }  // namespace dsh::llm
