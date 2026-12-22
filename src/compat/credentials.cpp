@@ -73,7 +73,29 @@ void expandFlowRefsSection(std::vector<std::string>& lines) {
     const std::string rest_owned = cred_yaml::trim(std::string_view(lines[i]).substr(5));
     const std::string_view rest = rest_owned;
     if (rest.empty() || rest.front() != '{') continue;
-    const size_t close = rest.rfind('}');
+    // 找到与开头 { 匹配的右括号（引号感知），尾注释里出现 } 也不会误判
+    size_t close = std::string_view::npos;
+    int brace_depth = 0;
+    bool in_dq = false, in_sq = false;
+    for (size_t k = 0; k < rest.size(); ++k) {
+      const char c = rest[k];
+      if (in_dq) {
+        if (c == '\\') ++k;
+        else if (c == '"') in_dq = false;
+        continue;
+      }
+      if (in_sq) {
+        if (c == '\'') in_sq = false;
+        continue;
+      }
+      if (c == '"') in_dq = true;
+      else if (c == '\'') in_sq = true;
+      else if (c == '{') ++brace_depth;
+      else if (c == '}') {
+        --brace_depth;
+        if (brace_depth == 0) { close = k; break; }
+      }
+    }
     if (close == std::string_view::npos) continue;
     const std::string_view body = rest.substr(1, close - 1);
 
@@ -482,7 +504,8 @@ Result<void> CredentialStore::unsetRef(std::string_view ref) {
   auto existing = std::move(existing_res.value());
   if (!existing.has_value()) return Result<void>::success();
 
-  const auto lines = cred_yaml::splitDocumentLines(*existing);
+  auto lines = cred_yaml::splitDocumentLines(*existing);
+  expandFlowRefsSection(lines);
   std::vector<std::string> out_lines;
   bool in_refs = false;
   size_t refs_indent = 0;

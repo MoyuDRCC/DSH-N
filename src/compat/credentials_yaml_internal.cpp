@@ -22,10 +22,11 @@ void renderYamlJsonValue(std::vector<std::string>& out,
     out.push_back(prefix + "null");
   } else if (val.is_boolean()) {
     out.push_back(prefix + (val.get<bool>() ? "true" : "false"));
+  } else if (val.is_number_unsigned()) {
+    // 必须先判 unsigned：nlohmann 的 is_number_integer() 对无符号也为真，uint64>INT64_MAX 会被转成 -1
+    out.push_back(prefix + std::to_string(val.get<uint64_t>()));
   } else if (val.is_number_integer()) {
     out.push_back(prefix + std::to_string(val.get<int64_t>()));
-  } else if (val.is_number_unsigned()) {
-    out.push_back(prefix + std::to_string(val.get<uint64_t>()));
   } else if (val.is_number_float()) {
     out.push_back(prefix + val.dump());
   } else if (val.is_string()) {
@@ -74,6 +75,14 @@ nlohmann::json parseYamlScalarValue(std::string_view raw_val, bool was_quoted) {
       const int64_t iv = std::stoll(std::string(raw_val), &idx);
       if (idx == raw_val.size()) return iv;
     } catch (...) {
+    }
+    if (raw_val.front() != '-') {
+      try {
+        size_t idx = 0;
+        const unsigned long long uv = std::stoull(std::string(raw_val), &idx);
+        if (idx == raw_val.size()) return uv;
+      } catch (...) {
+      }
     }
     try {
       size_t idx = 0;
