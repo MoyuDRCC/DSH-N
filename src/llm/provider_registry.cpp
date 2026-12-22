@@ -2387,7 +2387,7 @@ public:
       // OAuth 登录 flow 写入的 grant 记录（records.llm-pi-ai/<provider>）：access 令牌作 Bearer
       if (credentials_ && (profile_.provider_id == "github-copilot" || profile_.provider_id == "openai-codex" ||
                            profile_.provider_id == "xai" || profile_.provider_id == "kimi-coding" ||
-                           profile_.provider_id == "openrouter")) {
+                           profile_.provider_id == "openrouter" || profile_.provider_id == "meta")) {
         auto access = oauthGrantAccessToken(*credentials_, profile_.provider_id, transport_.get(), stop);
         if (!access) return access.error();
         if (access.value().has_value()) {

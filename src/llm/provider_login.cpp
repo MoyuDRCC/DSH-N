@@ -1083,6 +1083,102 @@ Result<void> runOpenRouterLogin(compat::AuthorizationSession& session, net::IHtt
                                        {"expires", 9007199254740991LL}});
 }
 
+// ---- Meta（设备码 + Model API key mint）----
+
+constexpr const char* kMetaClientId = "1031625952748946";
+constexpr const char* kMetaDeviceAuthUrl = "https://auth.meta.com/oidc/device/authorization/";
+constexpr const char* kMetaDeviceTokenUrl = "https://auth.meta.com/oidc/device/token/";
+constexpr const char* kMetaKeyMintUrl = "https://api.meta.ai/muse-code/key";
+constexpr int64_t kMetaApiKeyLifetimeMs = 24 * 60 * 60 * 1000;
+
+Result<std::string> mintMetaApiKey(const std::string& identity_token, net::IHttpTransport& transport,
+                                   std::stop_token stop) {
+  auto res = httpRequest(transport, "POST", kMetaKeyMintUrl,
+                         {{"Accept", "application/json"},
+                          {"Authorization", "Bearer " + identity_token},
+                          {"Content-Type", "application/json"},
+                          {"x-api-version", "1.0.0"}},
+                         "{}", stop);
+  if (!res) return res.error();
+  auto j = parseJson(res.value().body);
+  if (res.value().status == 401 || res.value().status == 403) {
+    return loginError("META_SESSION_EXPIRED",
+                      "Meta session expired (status " + std::to_string(res.value().status) +
+                          "). Run \`/login meta\` to sign in again.");
+  }
+  if (res.value().status < 200 || res.value().status >= 300) {
+    return loginError("META_KEY_MINT_FAILED",
+                      "Meta API key mint failed with status " + std::to_string(res.value().status));
+  }
+  const std::string api_key = j ? jsonString(*j, "api_key") : std::string{};
+  if (api_key.empty()) return loginError("META_KEY_MINT_FAILED", "Meta did not issue an API key.");
+  return api_key;
+}
+
+Result<void> runMetaLogin(compat::AuthorizationSession& session, net::IHttpTransport& transport) {
+  std::stop_token stop = session.signal();
+  auto dc = httpRequest(transport, "POST", kMetaDeviceAuthUrl,
+                        {{"Accept", "application/json"}, {"Content-Type", "application/x-www-form-urlencoded"}},
+                        joinForm({{"client_id", kMetaClientId}}), stop);
+  if (!dc) return dc.error();
+  if (dc.value().status < 200 || dc.value().status >= 300) {
+    return loginError("DEVICE_CODE_REQUEST_FAILED",
+                      "Meta device authorization failed with status " + std::to_string(dc.value().status));
+  }
+  auto dj = parseJson(dc.value().body);
+  if (!dj) return loginError("INVALID_DEVICE_CODE_RESPONSE", "Invalid Meta device authorization response");
+  const std::string device_code = jsonString(*dj, "device_code");
+  const std::string user_code = jsonString(*dj, "user_code");
+  const std::string verification_uri = jsonString(*dj, "verification_uri");
+  const std::string verification_uri_complete = jsonString(*dj, "verification_uri_complete");
+  const std::string chosen_uri = isHttpsUrl(verification_uri_complete) ? verification_uri_complete
+                               : (isHttpsUrl(verification_uri) ? verification_uri : std::string{});
+  if (device_code.empty() || user_code.empty() || chosen_uri.empty()) {
+    return loginError("INVALID_DEVICE_CODE_RESPONSE", "Invalid Meta device authorization response");
+  }
+  const auto interval = jsonNumber(*dj, "interval");
+  const auto expires_in = jsonNumber(*dj, "expires_in");
+  session.notify(compat::AuthorizationNotice{
+      "Enter this code on the verification page to finish signing in.", chosen_uri, user_code});
+  const int64_t expires_at_ms = nowMs() + (expires_in.value_or(0) > 0 ? *expires_in : 15 * 60) * 1000;
+  auto poll = [&]() -> DevicePollResult {
+    auto tr = httpRequest(transport, "POST", kMetaDeviceTokenUrl,
+                          {{"Accept", "application/json"}, {"Content-Type", "application/x-www-form-urlencoded"}},
+                          joinForm({{"grant_type", "urn:ietf:params:oauth:grant-type:device_code"},
+                                    {"device_code", device_code},
+                                    {"client_id", kMetaClientId}}),
+                          stop);
+    if (!tr) return DevicePollResult{DevicePollResult::Kind::Failed, {}, tr.error().message};
+    auto j = parseJson(tr.value().body);
+    if (tr.value().status >= 200 && tr.value().status < 300 && j) {
+      const std::string access = jsonString(*j, "access_token");
+      if (!access.empty()) return DevicePollResult{DevicePollResult::Kind::Complete, nlohmann::json{{"identity", access}}, {}};
+    }
+    const std::string err = j ? jsonString(*j, "error") : std::string{};
+    if (err == "authorization_pending") return DevicePollResult{DevicePollResult::Kind::Pending, {}, {}};
+    if (err == "slow_down") return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}};
+    if (err == "access_denied") return DevicePollResult{DevicePollResult::Kind::Failed, {}, "Meta login was denied."};
+    if (err == "expired_token") {
+      return DevicePollResult{DevicePollResult::Kind::Failed, {},
+                              "Meta device authorization expired. Please restart login."};
+    }
+    return DevicePollResult{DevicePollResult::Kind::Failed, {},
+                            "Meta device token request failed with status " +
+                                std::to_string(tr.value().status)};
+  };
+  auto tok = pollDeviceCode(poll, (interval.value_or(0) > 0 ? *interval : 5) * 1000, expires_at_ms, stop,
+                            /*wait_before_first_poll=*/true);
+  if (!tok) return tok.error();
+  const std::string identity_token = tok.value()["identity"].get<std::string>();
+  session.notify(compat::AuthorizationNotice{"Enabling Meta Model API access...", std::nullopt, std::nullopt});
+  auto key = mintMetaApiKey(identity_token, transport, stop);
+  if (!key) return key.error();
+  return session.commit(nlohmann::json{{"type", "oauth"},
+                                       {"refresh", identity_token},
+                                       {"access", key.value()},
+                                       {"expires", nowMs() + kMetaApiKeyLifetimeMs}});
+}
+
 }  // namespace
 
 // 令牌提前量（对齐 pi-ai DEFAULT_OAUTH_MINIMUM_VALIDITY_MS）
@@ -1199,6 +1295,16 @@ Result<nlohmann::json> refreshKimiGrant(const nlohmann::json& current, net::IHtt
   return next;
 }
 
+Result<nlohmann::json> refreshMetaGrant(const nlohmann::json& current, net::IHttpTransport& transport,
+                                        std::stop_token stop) {
+  auto key = mintMetaApiKey(jsonString(current, "refresh"), transport, stop);
+  if (!key) return key.error();
+  nlohmann::json next = current;
+  next["access"] = key.value();
+  next["expires"] = nowMs() + kMetaApiKeyLifetimeMs;
+  return next;
+}
+
 Result<std::optional<std::string>> oauthGrantAccessToken(compat::CredentialStore& store,
                                                          std::string_view provider_id,
                                                          net::IHttpTransport* transport, std::stop_token stop) {
@@ -1220,7 +1326,8 @@ Result<std::optional<std::string>> oauthGrantAccessToken(compat::CredentialStore
   const bool is_codex = provider_id == "openai-codex";
   const bool is_xai = provider_id == "xai";
   const bool is_kimi = provider_id == "kimi-coding";
-  if (!is_copilot && !is_codex && !is_xai && !is_kimi) {
+  const bool is_meta = provider_id == "meta";
+  if (!is_copilot && !is_codex && !is_xai && !is_kimi && !is_meta) {
     return std::optional<std::string>(jsonString(*rec.value(), "access"));
   }
   // 过期：在记录锁内复核并刷新（对齐 pi-ai refreshStoredOAuthCredential：并发/多进程只刷新一次）
@@ -1235,7 +1342,8 @@ Result<std::optional<std::string>> oauthGrantAccessToken(compat::CredentialStore
         auto next = is_copilot ? refreshGitHubCopilotGrant(*current, *transport, stop)
                     : is_codex ? refreshCodexGrant(*current, *transport, stop)
                     : is_xai   ? refreshXaiGrant(*current, *transport, stop)
-                               : refreshKimiGrant(*current, *transport, stop);
+                    : is_kimi  ? refreshKimiGrant(*current, *transport, stop)
+                               : refreshMetaGrant(*current, *transport, stop);
         if (!next) return next.error();
         return std::optional<nlohmann::json>(std::move(next.value()));
       });
@@ -1294,6 +1402,14 @@ void registerPiAiLoginFlows(compat::AuthorizationService& auth, net::IHttpTransp
     return runOpenRouterLogin(s, transport);
   };
   (void)auth.registerFlow(std::move(openrouter));
+
+  // Meta：oauth 登录（设备码 + Model API key mint）
+  compat::AuthorizationService::Flow meta;
+  meta.key = "llm-pi-ai/meta";
+  meta.label = "Meta";
+  meta.methods = {{"oauth", "Sign in with Meta"}};
+  meta.run = [&transport](compat::AuthorizationSession& s) -> Result<void> { return runMetaLogin(s, transport); };
+  (void)auth.registerFlow(std::move(meta));
 }
 
 }  // namespace dsh::llm
