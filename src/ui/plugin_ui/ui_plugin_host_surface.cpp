@@ -95,6 +95,13 @@ bool UiPluginHost::ensureSurfaceHost() {
   auto broker = std::make_shared<SlotBroker>();
   broker->declareSlot(kSurfacePluginPageSlot, SlotKind::List, "(built-in:surface)");
   broker->declareSlot(kSettingsSectionSlot, SlotKind::List, "(built-in:settings)");
+  // HostApiDispatcher 声明的其余槽位（rc.4 list/keyed + 原生槽位别名）也要在 SlotBroker 里声明，
+  // 否则 registerEntry 找不到槽位直接返回 0，React 组件不会渲染。
+  for (const auto& s : plugin::HostApiDispatcher::listDeclaredSlots().value("slots", nlohmann::json::array())) {
+    const std::string name = s.value("name", std::string{});
+    if (name.empty() || name == kSurfacePluginPageSlot || name == kSettingsSectionSlot) continue;
+    broker->declareSlot(name, s.value("keyed", false) ? SlotKind::Keyed : SlotKind::List, "(rc4:slot)");
+  }
   broker->setLocale(bridge_.isEnglish() ? "en" : "zh");
   auto surface = std::make_shared<SlotSurface>(broker);
   surface->setTheme(bridge_.isDarkTheme() ? "dark" : "light");
