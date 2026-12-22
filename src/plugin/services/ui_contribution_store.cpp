@@ -215,9 +215,11 @@ void UiContributionStore::persistColdCacheLocked() const {
     plugins_obj[pid] = std::move(arr);
   }
   for (const auto& [pid, pc] : live_) {
-    if (pc.sidebar_modes.empty()) continue;
+    // 旧 sidebarGroups 与动态 slots.register 注册的模式都要进冷缓存（都经 parseSidebarModes 回读）
+    if (pc.sidebar_modes.empty() && pc.registered_sidebar_modes.empty()) continue;
     nlohmann::json arr = nlohmann::json::array();
     for (const auto& m : pc.sidebar_modes) arr.push_back(serializeSidebarMode(m));
+    for (const auto& m : pc.registered_sidebar_modes) arr.push_back(serializeSidebarMode(m));
     plugins_obj[pid] = std::move(arr);
   }
   nlohmann::json doc = {{"version", 1}, {"plugins", std::move(plugins_obj)}};
@@ -836,7 +838,11 @@ std::vector<SidebarGroupModeSnapshot> UiContributionStore::listSidebarGroupModes
                    });
   for (auto& m : registered) appendMode(std::move(m));
   for (const auto& [pid, modes] : cold_cache_) {
-    if (live_.contains(pid) && !live_.at(pid).sidebar_modes.empty()) continue;
+    const auto lit = live_.find(pid);
+    if (lit != live_.end() &&
+        (!lit->second.sidebar_modes.empty() || !lit->second.registered_sidebar_modes.empty())) {
+      continue;
+    }
     for (const auto& m : modes) appendMode(m);
   }
   return out;

@@ -219,7 +219,10 @@ fs::path canonicalOrNormalized(const fs::path& p) {
   return ec ? p.lexically_normal() : c.lexically_normal();
 }
 
-bool resolveInRoot(const fs::path& root, const std::string& raw, std::string& rel_out, fs::path& target_out) {
+// confine=true 用于 list（rc.4 的 confine：必须落在工作区内）；
+// stat / read / readBytes 用 rc.4 locateFile 语义，允许工作区外的绝对路径（confine=false）。
+bool resolveInRoot(const fs::path& root, const std::string& raw, std::string& rel_out, fs::path& target_out,
+                   bool confine = true) {
   fs::path input = raw.empty() ? fs::path() : pathFromUtf8(raw);
   fs::path target;
   if (input.empty()) {
@@ -236,12 +239,16 @@ bool resolveInRoot(const fs::path& root, const std::string& raw, std::string& re
   }
   const fs::path root_c = canonicalOrNormalized(root);
   const fs::path target_c = canonicalOrNormalized(target);
+  target_out = target_c;
   std::string rel;
-  if (!relativeWithinRoot(root_c, target_c, rel)) {
+  if (relativeWithinRoot(root_c, target_c, rel)) {
+    rel_out = rel;
+    return true;
+  }
+  if (confine) {
     fail("workspace-file/outside-workspace", "path is outside the session workspace: " + raw, {{"path", raw}});
   }
-  rel_out = rel;
-  target_out = target_c;
+  rel_out.clear();
   return true;
 }
 
@@ -282,7 +289,7 @@ nlohmann::json actionStat(const SessionRoot& scope, const nlohmann::json& params
   const std::string raw = params["path"].get<std::string>();
   std::string rel;
   fs::path target;
-  resolveInRoot(scope.root, raw, rel, target);
+  resolveInRoot(scope.root, raw, rel, target, /*confine=*/false);
   std::error_code ec;
   if (!fs::exists(target, ec)) fail("workspace-file/not-found", "no entry exists at path: " + raw, {{"path", raw}});
   return statJson(target);
@@ -339,7 +346,7 @@ nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params
   const std::string raw = params["path"].get<std::string>();
   std::string rel;
   fs::path target;
-  resolveInRoot(scope.root, raw, rel, target);
+  resolveInRoot(scope.root, raw, rel, target, /*confine=*/false);
   std::error_code ec;
   const fs::file_status st = fs::status(target, ec);
   if (ec || !fs::exists(st)) fail("workspace-file/not-found", "no entry exists at path: " + raw, {{"path", raw}});
@@ -503,7 +510,7 @@ nlohmann::json actionReadBytes(const SessionRoot& scope, const nlohmann::json& p
     if (!isRelativeTargetPath(raw)) fail("gateway/bad-request", "path must be relative when baseFile is provided", {});
     std::string base_rel;
     fs::path base_target;
-    resolveInRoot(scope.root, params["baseFile"].get<std::string>(), base_rel, base_target);
+    resolveInRoot(scope.root, params["baseFile"].get<std::string>(), base_rel, base_target, /*confine=*/false);
     std::error_code bec;
     const fs::file_status bst = fs::status(base_target, bec);
     if (bec || !fs::exists(bst)) {
@@ -520,7 +527,7 @@ nlohmann::json actionReadBytes(const SessionRoot& scope, const nlohmann::json& p
   }
   std::string rel;
   fs::path target;
-  resolveInRoot(scope.root, resolved, rel, target);
+  resolveInRoot(scope.root, resolved, rel, target, /*confine=*/false);
   std::error_code ec;
   const fs::file_status st = fs::status(target, ec);
   if (ec || !fs::exists(st)) fail("workspace-file/not-found", "no entry exists at path: " + raw, {{"path", raw}});
@@ -942,8 +949,8 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
 
   while (!stack.empty() && !stop_scan) {
     if (std::chrono::steady_clock::now() > deadline) {
-      incomplete = true;
-      break;
+      // rc.4：search 超时报 workspace-file/search-failed，而不是带 incomplete 的成功结果
+      fail("workspace-file/search-failed", "Workspace file search timed out; narrow the workspace", {});
     }
     Frame frame = std::move(stack.back());
     stack.pop_back();
@@ -960,9 +967,7 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
       }
       ++scanned;
       if ((scanned & 255u) == 0 && std::chrono::steady_clock::now() > deadline) {
-        incomplete = true;
-        stop_scan = true;
-        break;
+        fail("workspace-file/search-failed", "Workspace file search timed out; narrow the workspace", {});
       }
       const fs::directory_entry& de = *it;
       const std::string name = pathToUtf8(de.path().filename());
@@ -1000,9 +1005,7 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
         // rc.4：祖先目录同上参与匹配，只有自身也命中 query 才作为 directory 收录
         for (std::string_view anc = rel; ;) {
           if (std::chrono::steady_clock::now() > deadline) {
-            incomplete = true;
-            stop_scan = true;
-            break;
+            fail("workspace-file/search-failed", "Workspace file search timed out; narrow the workspace", {});
           }
           const size_t slash = anc.rfind('/');
           if (slash == std::string_view::npos) break;
