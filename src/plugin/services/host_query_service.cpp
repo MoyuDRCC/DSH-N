@@ -933,7 +933,8 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
   if (respect_gitignore) appendGitignoreRules(scope.root, std::string(), root_frame.rules);
   stack.push_back(std::move(root_frame));
 
-  size_t visited = 0;
+  size_t visited = 0;   // 已计入的「文件」数（rc.4 maxEntries 只计文件）
+  size_t scanned = 0;   // 扫描到的条目数（含目录），仅用于 deadline 采样
   bool truncated = false;
   bool incomplete = false;
   bool stop_scan = false;
@@ -957,12 +958,8 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
         incomplete = true;
         break;
       }
-      if (++visited > kMaxSearchEntries) {
-        incomplete = true;
-        stop_scan = true;
-        break;
-      }
-      if ((visited & 255u) == 0 && std::chrono::steady_clock::now() > deadline) {
+      ++scanned;
+      if ((scanned & 255u) == 0 && std::chrono::steady_clock::now() > deadline) {
         incomplete = true;
         stop_scan = true;
         break;
@@ -992,10 +989,21 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
         stack.push_back(std::move(child));
       } else {
         if (ignored) continue;
+        if (visited >= kMaxSearchEntries) {
+          incomplete = true;
+          stop_scan = true;
+          break;
+        }
+        ++visited;
         const bool match = by_path ? containsFolded(rel, qfolded) : containsFolded(name, qfolded);
         if (match && hit_paths.insert(rel).second) matches.push_back({rel, statusKind(est)});
         // rc.4：祖先目录同上参与匹配，只有自身也命中 query 才作为 directory 收录
         for (std::string_view anc = rel; ;) {
+          if (std::chrono::steady_clock::now() > deadline) {
+            incomplete = true;
+            stop_scan = true;
+            break;
+          }
           const size_t slash = anc.rfind('/');
           if (slash == std::string_view::npos) break;
           anc = anc.substr(0, slash);
@@ -1006,6 +1014,7 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
           const std::string anc_str(anc);
           if (hit_paths.insert(anc_str).second) matches.push_back({anc_str, "directory"});
         }
+        if (stop_scan) break;
       }
     }
   }
