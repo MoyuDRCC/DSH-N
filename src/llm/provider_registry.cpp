@@ -1435,6 +1435,64 @@ Result<std::string> googleExternalAccountExecutableSubject(const nlohmann::json&
   if (!impersonated_email.empty()) {
     env.emplace_back("GOOGLE_EXTERNAL_ACCOUNT_IMPERSONATED_EMAIL", impersonated_email);
   }
+  // google-auth-library 的 executable v1 响应校验（stdout 与 output_file 缓存共用）。
+  auto subjectFromDoc = [&](const nlohmann::json& doc) -> Result<std::string> {
+    // 兼容 ADC 的 format.subject_token_field_name（若显式配置）。
+    if (config.contains("format") && config["format"].is_object() &&
+        jsonStrOr(config["format"], "type") == "json") {
+      const std::string field = jsonStrOr(config["format"], "subject_token_field_name");
+      if (!field.empty()) {
+        const std::string subject = jsonStrOr(doc, field.c_str());
+        if (!subject.empty()) return subject;
+      }
+    }
+    if (doc.contains("success") && doc["success"].is_boolean()) {
+      if (auto version = doc.find("version"); version != doc.end() && version->is_number()) {
+        if (version->get<int>() != 1) {
+          return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
+                             "Google external_account executable version is not supported", false);
+        }
+      }
+      if (!doc["success"].get<bool>()) {
+        const std::string code = jsonStrOr(doc, "code");
+        const std::string message = jsonStrOr(doc, "message");
+        return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
+                           "Google external_account executable reported failure" +
+                               (code.empty() ? std::string{} : " (" + code + ")") +
+                               (message.empty() ? std::string{} : ": " + message),
+                           false);
+      }
+      if (auto exp = doc.find("expiration_time"); exp != doc.end() && exp->is_number()) {
+        const int64_t expires_at = static_cast<int64_t>(exp->get<double>());
+        if (expires_at > 0 && expires_at <= unixNowSeconds()) {
+          return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
+                             "Google external_account executable response is expired", false);
+        }
+      }
+      const std::string token_type = jsonStrOr(doc, "token_type");
+      const std::string subject = token_type.find("saml2") != std::string::npos
+                                      ? jsonStrOr(doc, "saml_response")
+                                      : jsonStrOr(doc, "id_token");
+      if (!subject.empty()) return subject;
+    }
+    const std::string subject = jsonStrOr(doc, "subject_token");
+    if (!subject.empty()) return subject;
+    return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
+                       "Google external_account executable returned no subject token", false);
+  };
+
+  // output_file：库先读该文件，里面有未过期的有效响应就直接使用，不再执行命令（google-auth-library 语义）。
+  if (!output_file.empty()) {
+    const std::string cached = readTextFile(output_file);
+    if (!cached.empty()) {
+      const auto cached_doc = nlohmann::json::parse(cached.begin(), cached.end(), nullptr, false);
+      if (cached_doc.is_object()) {
+        auto cached_subject = subjectFromDoc(cached_doc);
+        if (cached_subject) return cached_subject;
+      }
+    }
+  }
+
   std::string output;
   if (!runShellCommandWithEnv(command, env, output)) {
     return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
@@ -1445,48 +1503,7 @@ Result<std::string> googleExternalAccountExecutableSubject(const nlohmann::json&
     return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
                        "Google external_account executable did not return JSON", false);
   }
-  // 兼容 ADC 的 format.subject_token_field_name（若显式配置）。
-  if (config.contains("format") && config["format"].is_object() &&
-      jsonStrOr(config["format"], "type") == "json") {
-    const std::string field = jsonStrOr(config["format"], "subject_token_field_name");
-    if (!field.empty()) {
-      const std::string subject = jsonStrOr(doc, field.c_str());
-      if (!subject.empty()) return subject;
-    }
-  }
-  if (doc.contains("success") && doc["success"].is_boolean()) {
-    if (auto version = doc.find("version"); version != doc.end() && version->is_number()) {
-      if (version->get<int>() != 1) {
-        return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
-                           "Google external_account executable version is not supported", false);
-      }
-    }
-    if (!doc["success"].get<bool>()) {
-      const std::string code = jsonStrOr(doc, "code");
-      const std::string message = jsonStrOr(doc, "message");
-      return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
-                         "Google external_account executable reported failure" +
-                             (code.empty() ? std::string{} : " (" + code + ")") +
-                             (message.empty() ? std::string{} : ": " + message),
-                         false);
-    }
-    if (auto exp = doc.find("expiration_time"); exp != doc.end() && exp->is_number()) {
-      const int64_t expires_at = static_cast<int64_t>(exp->get<double>());
-      if (expires_at > 0 && expires_at <= unixNowSeconds()) {
-        return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
-                           "Google external_account executable response is expired", false);
-      }
-    }
-    const std::string token_type = jsonStrOr(doc, "token_type");
-    const std::string subject = token_type.find("saml2") != std::string::npos
-                                    ? jsonStrOr(doc, "saml_response")
-                                    : jsonStrOr(doc, "id_token");
-    if (!subject.empty()) return subject;
-  }
-  const std::string subject = jsonStrOr(doc, "subject_token");
-  if (!subject.empty()) return subject;
-  return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
-                     "Google external_account executable returned no subject token", false);
+  return subjectFromDoc(doc);
 }
 
 // GCE metadata server（google-auth ADC 的最后一档）：默认服务账号访问令牌与项目 ID。
