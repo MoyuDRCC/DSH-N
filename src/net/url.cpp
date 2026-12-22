@@ -237,6 +237,9 @@ bool utf8ToCodePoints(std::string_view s, std::vector<uint32_t>& out) {
       if ((cc & 0xC0) != 0x80) return false;
       cp = (cp << 6) | (cc & 0x3F);
     }
+    // 严格 UTF-8：拒绝 overlong、代理区与超范围码点（否则可伪造 NUL/控制字符混进主机名）
+    if ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) || (len == 4 && cp < 0x10000)) return false;
+    if ((cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) return false;
     out.push_back(cp);
     i += len;
   }
@@ -276,6 +279,12 @@ bool idnHostToAscii(std::string_view host, std::string& out) {
     } else if (!label.empty()) {
       std::vector<uint32_t> cps;
       if (!utf8ToCodePoints(label, cps)) return false;
+      // punycode 会把 <0x80 的码点原样写进结果；主机名标签只允许字母/数字/连字符
+      for (uint32_t c : cps) {
+        if (c < 0x80 && !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-')) {
+          return false;
+        }
+      }
       for (uint32_t& c : cps) c = unicodeSimpleLower(c);
       std::string enc = punycodeEncode(cps);
       if (enc.size() + 4 > 63) return false;

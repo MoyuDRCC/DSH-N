@@ -669,7 +669,7 @@ public:
       // 连接池：只复用 Content-Length 精确读尽、服务端同意 keep-alive 的连接；chunked/EOF 帧不池化
       // key 要覆盖影响连接形态/安全校验的全部维度：目标 origin、代理类型与身份、公网 IP 与 IMDS 校验开关
       const std::string pool_key =
-          target.scheme + "://" + target.host + ":" + std::to_string(target.port) + "|" +
+          target.scheme + "://" + toLowerAscii(target.host) + ":" + std::to_string(target.port) + "|" +
           (proxy_opt ? std::to_string(static_cast<int>(proxy_opt->kind)) + ":" + proxy_opt->host + ":" +
                            std::to_string(proxy_opt->port) + ":" + (proxy_opt->is_https ? "tls" : "plain") +
                            ":" + proxy_opt->proxy_auth_header
@@ -681,14 +681,13 @@ public:
         auto it = idle_.find(pool_key);
         if (it != idle_.end()) {
           const auto now = std::chrono::steady_clock::now();
-          while (!it->second.empty()) {
-            IdleStream entry = std::move(it->second.back());
+          // 空闲过久的连接已被服务端回收：整桶清掉过期项，不留占位的死 socket
+          std::erase_if(it->second, [&](const IdleStream& e) { return now - e.since > kIdleTtl; });
+          if (!it->second.empty()) {
+            stream = std::move(it->second.back().stream);
             it->second.pop_back();
-            if (now - entry.since <= kIdleTtl) {  // 空闲过久的连接已被服务端回收，直接丢弃
-              stream = std::move(entry.stream);
-              break;
-            }
           }
+          if (it->second.empty()) idle_.erase(it);
         }
       }
       bool reused_idle = stream != nullptr;
@@ -909,7 +908,10 @@ public:
           // 交给上层（LLM 重试层）决定是否重试，避免非幂等请求重复执行。
           const bool idempotent = cur_method == "GET" || cur_method == "HEAD" || cur_method == "OPTIONS" ||
                                   cur_method == "PUT" || cur_method == "DELETE";
-          if (!(reused_idle && idempotent && !saw_any_bytes && !stop.stop_requested())) return hdr.error();
+          // 只有“连接级”错误（对端关闭/复位）才像是复用了陈旧连接；超时、头过大等重试没有意义
+          const bool stale_conn = hdr.error().domain == ErrorDomain::Network &&
+                                  (hdr.error().code == "TRUNCATED_RESPONSE" || hdr.error().code == "READ_FAILED");
+          if (!(reused_idle && idempotent && stale_conn && !saw_any_bytes && !stop.stop_requested())) return hdr.error();
         } else {
           const bool safe_method = cur_method == "GET" || cur_method == "HEAD";
           if (!(reused_idle && safe_method && !stop.stop_requested())) return wr.error();
@@ -1142,9 +1144,14 @@ public:
           std::scoped_lock lk(pool_mu_);
           const auto now = std::chrono::steady_clock::now();
           size_t total_idle = 0;
-          for (auto& [k, bucket] : idle_) {
-            std::erase_if(bucket, [&](const IdleStream& e) { return now - e.since > kIdleTtl; });
-            total_idle += bucket.size();
+          for (auto it = idle_.begin(); it != idle_.end();) {
+            std::erase_if(it->second, [&](const IdleStream& e) { return now - e.since > kIdleTtl; });
+            if (it->second.empty()) {
+              it = idle_.erase(it);
+            } else {
+              total_idle += it->second.size();
+              ++it;
+            }
           }
           auto& bucket = idle_[pool_key];
           if (bucket.size() < 2 && total_idle < 8) bucket.push_back(IdleStream{std::move(stream), now});
