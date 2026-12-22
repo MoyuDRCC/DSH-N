@@ -42,6 +42,30 @@ std::optional<std::string> readTextFile(const std::filesystem::path& path) {
   return ss.str();
 }
 
+// 读凭据文件：不存在 → nullopt；其它打开/读取失败 → 错误（不能当成空文档而覆盖写）
+Result<std::optional<std::string>> readTextFileChecked(const std::filesystem::path& path) {
+  const auto native = toNativeLongPath(path);
+  std::error_code ec;
+  const bool exists = std::filesystem::exists(native, ec);
+  if (ec) {
+    return Error::make(ErrorDomain::Credential, "CREDENTIALS_READ_FAILED",
+                       "Failed to inspect credentials file: " + ec.message());
+  }
+  if (!exists) return std::optional<std::string>{std::nullopt};
+  std::ifstream in(native, std::ios::binary);
+  if (!in.is_open()) {
+    return Error::make(ErrorDomain::Credential, "CREDENTIALS_READ_FAILED",
+                       "Failed to open credentials file");
+  }
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  if (in.bad()) {
+    return Error::make(ErrorDomain::Credential, "CREDENTIALS_READ_FAILED",
+                       "Failed to read credentials file");
+  }
+  return std::optional<std::string>{ss.str()};
+}
+
 bool isUnsignedIntegerLiteral(std::string_view s) {
   if (s.empty()) return false;
   for (char c : s) {
@@ -113,12 +137,12 @@ Result<std::unordered_map<std::string, std::string>> CredentialStore::readManage
   if (!perm) return perm.error();
 
   std::unordered_map<std::string, std::string> refs;
-  auto text = readTextFile(file_path_);
-  if (!text.has_value()) {
-    return refs;
-  }
+  auto text_res = readTextFileChecked(file_path_);
+  if (!text_res) return text_res.error();
+  if (!text_res.value().has_value()) return refs;
+  const std::string& text = *text_res.value();
 
-  const auto lines = cred_yaml::splitDocumentLines(*text);
+  const auto lines = cred_yaml::splitDocumentLines(text);
 
   // 对齐原版 credentials-local：refs 与 records 严格隔离，仅读取顶层 refs: 节
   bool in_refs = false;
@@ -319,7 +343,9 @@ Result<void> CredentialStore::setRef(std::string_view ref, std::string_view secr
   if (!lock) return lock.error();
 
   const std::string encoded_key = cred_yaml::formatYamlRefKey(ref);
-  auto existing = readTextFile(file_path_);
+  auto existing_res = readTextFileChecked(file_path_);
+  if (!existing_res) return existing_res.error();
+  auto existing = std::move(existing_res.value());
   if (!existing.has_value()) {
     std::string doc = "version: 1\nrefs:\n  " + encoded_key + ": " +
                       cred_yaml::quoteYamlDouble(secret_value) + "\n";
@@ -401,7 +427,9 @@ Result<void> CredentialStore::unsetRef(std::string_view ref) {
   auto lock = FileLock::acquire(file_path_, 30'000);
   if (!lock) return lock.error();
 
-  auto existing = readTextFile(file_path_);
+  auto existing_res = readTextFileChecked(file_path_);
+  if (!existing_res) return existing_res.error();
+  auto existing = std::move(existing_res.value());
   if (!existing.has_value()) return Result<void>::success();
 
   const auto lines = cred_yaml::splitDocumentLines(*existing);
@@ -472,9 +500,10 @@ Result<std::optional<nlohmann::json>> CredentialStore::readGrantJsonRecord(std::
   auto perm = assertOwnerOnly();
   if (!perm) return perm.error();
 
-  auto text = readTextFile(file_path_);
-  if (!text.has_value()) return std::optional<nlohmann::json>{std::nullopt};
-  return cred_yaml::parseGrantJsonRecordFromText(*text, key);
+  auto text_res = readTextFileChecked(file_path_);
+  if (!text_res) return text_res.error();
+  if (!text_res.value().has_value()) return std::optional<nlohmann::json>{std::nullopt};
+  return cred_yaml::parseGrantJsonRecordFromText(*text_res.value(), key);
 }
 
 Result<void> CredentialStore::writeGrantRecord(std::string_view key, const GrantPayload& payload) {
@@ -509,7 +538,10 @@ Result<void> CredentialStore::writeGrantJsonRecord(std::string_view key, const n
   auto lock = FileLock::acquire(file_path_, 30'000);
   if (!lock) return lock.error();
 
-  const std::string next_doc = cred_yaml::patchRecordsSection(readTextFile(file_path_), key, &payload);
+  auto existing_res = readTextFileChecked(file_path_);
+  if (!existing_res) return existing_res.error();
+  const std::string next_doc =
+      cred_yaml::patchRecordsSection(std::move(existing_res.value()), key, &payload);
   return writeFileAtomic(file_path_, next_doc, true);
 }
 
@@ -532,7 +564,9 @@ Result<void> CredentialStore::modifyGrantJsonRecord(
   auto lock = FileLock::acquire(file_path_, 30'000);
   if (!lock) return lock.error();
 
-  auto existing = readTextFile(file_path_);
+  auto existing_res = readTextFileChecked(file_path_);
+  if (!existing_res) return existing_res.error();
+  auto existing = std::move(existing_res.value());
   std::optional<nlohmann::json> current;
   if (existing.has_value()) {
     current = cred_yaml::parseGrantJsonRecordFromText(*existing, key);
@@ -570,7 +604,9 @@ Result<void> CredentialStore::deleteRecord(std::string_view key) {
   auto lock = FileLock::acquire(file_path_, 30'000);
   if (!lock) return lock.error();
 
-  auto existing = readTextFile(file_path_);
+  auto existing_res = readTextFileChecked(file_path_);
+  if (!existing_res) return existing_res.error();
+  auto existing = std::move(existing_res.value());
   if (!existing.has_value()) return Result<void>::success();
 
   bool modified = false;
