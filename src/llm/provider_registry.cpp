@@ -526,8 +526,20 @@ bool runShellCommandWithTimeout(const std::string& command, std::string& output,
     CloseHandle(read_pipe);
     return false;
   }
-  if (job != nullptr) AssignProcessToJobObject(job, pi.hProcess);
-  ResumeThread(pi.hThread);
+  // 入不了 Job 就放弃 Job，保证 stop_child 退回 TerminateProcess（否则 TerminateJobObject 打空）。
+  if (job != nullptr && !AssignProcessToJobObject(job, pi.hProcess)) {
+    CloseHandle(job);
+    job = nullptr;
+  }
+  if (ResumeThread(pi.hThread) == static_cast<DWORD>(-1)) {
+    TerminateProcess(pi.hProcess, 1);
+    WaitForSingleObject(pi.hProcess, 2000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (job != nullptr) CloseHandle(job);
+    CloseHandle(read_pipe);
+    return false;
+  }
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   constexpr size_t kMaxOutputBytes = 1024u * 1024u;
   bool overflow = false;
@@ -1604,7 +1616,10 @@ Result<std::string> googleExternalAccountExecutableSubject(const nlohmann::json&
         if (auto exp = cached_doc.find("expiration_time"); exp != cached_doc.end() && exp->is_number()) {
           fresh = static_cast<int64_t>(exp->get<double>()) > unixNowSeconds();
         }
-        if (fresh) {
+        // 只有标准 v1 成功响应才可复用（success=true）；缺 success 的 subject_token 文档不当作缓存。
+        const bool succeeded = cached_doc.contains("success") && cached_doc["success"].is_boolean() &&
+                               cached_doc["success"].get<bool>();
+        if (fresh && succeeded) {
           auto cached_subject = subjectFromDoc(cached_doc);
           if (cached_subject) return cached_subject;
         }
@@ -1627,6 +1642,12 @@ Result<std::string> googleExternalAccountExecutableSubject(const nlohmann::json&
   if (!doc.is_object()) {
     return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
                        "Google external_account executable did not return JSON", false);
+  }
+  // output_file 模式下响应必须带 expiration_time（上游同语义），否则缓存无法判断过期。
+  if (!output_file.empty() && (!doc.contains("expiration_time") || !doc["expiration_time"].is_number())) {
+    return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
+                       "Google external_account executable response must include expiration_time when output_file is set",
+                       false);
   }
   return subjectFromDoc(doc);
 }
