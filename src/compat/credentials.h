@@ -89,6 +89,14 @@ public:
   Result<ApiKeyEnvMap> readApiKeyRecordEnv(std::string_view key) const;
   Result<void> writeApiKeyRecord(std::string_view key, std::string_view secret,
                                  const ApiKeyEnvMap& env = {});
+  // 完整形状：key 可缺省（上游 Bedrock 凭据链 / Vertex ADC 的 api-key 记录只有 env 或什么都没有）
+  struct ApiKeyRecordView {
+    std::optional<std::string> key;
+    ApiKeyEnvMap env;
+  };
+  Result<std::optional<ApiKeyRecordView>> readApiKeyRecordFields(std::string_view key) const;
+  Result<void> writeApiKeyRecordFields(std::string_view key, std::optional<std::string> secret,
+                                       const ApiKeyEnvMap& env);
 
   // 解析 dotenv 文件（公开供单测验证）
   static std::unordered_map<std::string, std::string> parseDotEnv(std::string_view text);

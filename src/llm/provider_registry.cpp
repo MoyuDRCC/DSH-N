@@ -2070,6 +2070,16 @@ public:
           return std::string(cred.value()->secret.expose());
         }
       }
+      // Bedrock / Vertex 的 api-key 记录可携带 env 映射（AWS_PROFILE、GOOGLE_CLOUD_PROJECT 等）；
+      // pi-ai 的对应 provider 把 credential.env 放在 ambient 环境之前（如 credential?.env?.AWS_PROFILE ?? env）。
+      if (credentials_ && (profile_.provider_id == "amazon-bedrock" || profile_.provider_id == "google-vertex")) {
+        auto rec_env = credentials_->readApiKeyRecordEnv("llm-pi-ai/" + profile_.provider_id);
+        if (rec_env) {
+          for (const auto& kv : rec_env.value()) {
+            if (kv.first == key) return kv.second;
+          }
+        }
+      }
       const char* value = std::getenv(key.c_str());
       return value != nullptr ? std::string(value) : std::string{};
     };

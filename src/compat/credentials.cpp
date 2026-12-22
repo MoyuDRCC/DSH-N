@@ -717,14 +717,31 @@ Result<CredentialStore::ApiKeyEnvMap> CredentialStore::readApiKeyRecordEnv(std::
   return fields->env;
 }
 
-Result<void> CredentialStore::writeApiKeyRecord(std::string_view key, std::string_view secret,
-                                                const ApiKeyEnvMap& env) {
+Result<std::optional<CredentialStore::ApiKeyRecordView>> CredentialStore::readApiKeyRecordFields(
+    std::string_view key) const {
+  if (key.empty()) return std::optional<ApiKeyRecordView>{std::nullopt};
+  auto perm = assertOwnerOnly();
+  if (!perm) return perm.error();
+
+  auto text_res = readTextFileChecked(file_path_);
+  if (!text_res) return text_res.error();
+  if (!text_res.value().has_value()) return std::optional<ApiKeyRecordView>{std::nullopt};
+  auto fields = cred_yaml::parseApiKeyRecordFields(*text_res.value(), key);
+  if (!fields.has_value()) return std::optional<ApiKeyRecordView>{std::nullopt};
+  ApiKeyRecordView out;
+  out.key = fields->key;
+  out.env = fields->env;
+  return std::optional<ApiKeyRecordView>(std::move(out));
+}
+
+Result<void> CredentialStore::writeApiKeyRecordFields(std::string_view key, std::optional<std::string> secret,
+                                                      const ApiKeyEnvMap& env) {
   if (!isValidRecordKey(key)) {
     return Error::make(ErrorDomain::Credential, "INVALID_RECORD_KEY",
                        "Record key must match '<scope>/<id>' with ^[a-z][a-z0-9-]*$ segments: " +
                            std::string(key));
   }
-  if (secret.empty()) {
+  if (secret.has_value() && secret->empty()) {
     return Error::make(ErrorDomain::Credential, "INVALID_API_KEY", "API key must not be empty");
   }
   auto perm = assertOwnerOnly();
@@ -735,9 +752,16 @@ Result<void> CredentialStore::writeApiKeyRecord(std::string_view key, std::strin
 
   auto existing_res = readTextFileChecked(file_path_);
   if (!existing_res) return existing_res.error();
-  const std::string next_doc =
-      cred_yaml::patchApiKeyRecordEx(std::move(existing_res.value()), key, secret, env);
+  std::optional<std::string_view> secret_view;
+  if (secret.has_value()) secret_view = std::string_view(*secret);
+  const std::string next_doc = cred_yaml::patchApiKeyRecordFull(std::move(existing_res.value()), key, true,
+                                                                 secret_view, env);
   return writeFileAtomic(file_path_, next_doc, true);
+}
+
+Result<void> CredentialStore::writeApiKeyRecord(std::string_view key, std::string_view secret,
+                                                const ApiKeyEnvMap& env) {
+  return writeApiKeyRecordFields(key, std::string(secret), env);
 }
 
 }  // namespace dsh::compat

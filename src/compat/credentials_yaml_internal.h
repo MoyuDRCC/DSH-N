@@ -45,6 +45,17 @@ std::vector<std::string> renderApiKeyRecordBlock(std::string_view key, std::stri
 std::vector<std::string> renderApiKeyRecordBlockEx(std::string_view key, std::string_view secret,
                                                    const std::vector<std::pair<std::string, std::string>>& env,
                                                    size_t rec_indent = 2);
+// secret 可缺省（上游 api-key 记录可以只有 env 或什么都不带，如 Bedrock 凭据链 / Vertex ADC）
+std::vector<std::string> renderApiKeyRecordBlockFull(std::string_view key,
+                                                     const std::optional<std::string>& secret,
+                                                     const std::vector<std::pair<std::string, std::string>>& env,
+                                                     size_t rec_indent = 2);
+std::string patchApiKeyRecordFull(std::optional<std::string> existing,
+                                  std::string_view key,
+                                  bool present,
+                                  std::optional<std::string_view> secret,
+                                  const std::vector<std::pair<std::string, std::string>>& env,
+                                  bool* out_modified = nullptr);
 std::optional<std::string> parseApiKeyRecordFromText(std::string_view text, std::string_view key);
 std::optional<ApiKeyRecordFields> parseApiKeyRecordFields(std::string_view text, std::string_view key);
 std::string patchApiKeyRecord(std::optional<std::string> existing,

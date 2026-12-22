@@ -33,15 +33,19 @@ Result<void> AuthorizationSession::commit(const nlohmann::json& payload) {
   // 载荷里带 kind:"api-key" + key 的走 api-key 记录（交互式密钥登录），其余一律作为 grant 载荷落盘。
   Result<void> wr = Result<void>::success();
   if (payload.is_object() && payload.value("kind", std::string{}) == "api-key") {
-    const std::string secret = payload.value("key", std::string{});
-    if (secret.empty()) return authError("INVALID_API_KEY", "api-key payload has no key");
+    std::optional<std::string> secret;
+    if (payload.contains("key")) {
+      if (!payload["key"].is_string()) return authError("INVALID_API_KEY", "api-key payload key must be a string");
+      secret = payload["key"].get<std::string>();
+      if (secret->empty()) return authError("INVALID_API_KEY", "api-key payload has an empty key");
+    }
     CredentialStore::ApiKeyEnvMap env;
     if (payload.contains("env") && payload["env"].is_object()) {
       for (auto it = payload["env"].begin(); it != payload["env"].end(); ++it) {
         if (it.value().is_string()) env.emplace_back(it.key(), it.value().get<std::string>());
       }
     }
-    wr = service_.store_.writeApiKeyRecord(key_, secret, env);
+    wr = service_.store_.writeApiKeyRecordFields(key_, std::move(secret), env);
   } else {
     wr = service_.store_.writeGrantJsonRecord(key_, payload);
   }
@@ -219,7 +223,7 @@ Result<AuthorizationOutcome> AuthorizationService::begin(std::string_view key, s
       auto current = store_.readGrantJsonRecord(key);
       bool present = current && current.value().has_value();
       if (!present) {
-        auto current_key = store_.readApiKeyRecord(key);
+        auto current_key = store_.readApiKeyRecordFields(key);
         present = current_key && current_key.value().has_value();
       }
       if (!present) {

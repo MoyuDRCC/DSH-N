@@ -1475,6 +1475,84 @@ Result<void> runCloudflareApiKeyLogin(compat::AuthorizationSession& session, boo
   return session.commit(nlohmann::json{{"kind", "api-key"}, {"key", api_key}, {"env", std::move(env)}});
 }
 
+// ---- Amazon Bedrock：api-key 变体（select 三种方式；pi-ai providers/amazon-bedrock.js）----
+Result<void> runBedrockLogin(compat::AuthorizationSession& session) {
+  auto choice = session.prompt(compat::AuthorizationPrompt{
+      "select", "Select Amazon Bedrock authentication method:", std::nullopt,
+      {{"bearer-token", "Bearer token", std::nullopt},
+       {"aws-profile", "AWS profile", std::nullopt},
+       {"credential-chain", "Existing AWS credential chain", std::nullopt}}});
+  if (!choice) return choice.error();
+  const std::string method = choice.value().value_or("");
+  if (method == "bearer-token") {
+    auto token = session.prompt(
+        compat::AuthorizationPrompt{"secret", "Enter Amazon Bedrock bearer token", std::nullopt, {}});
+    if (!token) return token.error();
+    const std::string value = token.value().value_or("");
+    if (value.empty()) return loginError("INVALID_API_KEY", "Bearer token must not be empty");
+    return session.commit(nlohmann::json{{"kind", "api-key"}, {"key", value}});
+  }
+  if (method != "aws-profile" && method != "credential-chain") {
+    return loginError("UNKNOWN_LOGIN_METHOD", "Unknown Amazon Bedrock auth method: " + method);
+  }
+  session.notify(compat::AuthorizationNotice{
+      "Amazon Bedrock supports AWS profiles, IAM credentials, and role-based credentials.",
+      "https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html", std::nullopt});
+  if (method == "aws-profile") {
+    auto profile = session.prompt(compat::AuthorizationPrompt{"text", "Enter AWS profile name", std::nullopt, {}});
+    if (!profile) return profile.error();
+    return session.commit(nlohmann::json{{"kind", "api-key"},
+                                          {"env", {{"AWS_PROFILE", profile.value().value_or("")}}}});
+  }
+  auto cont = session.prompt(
+      compat::AuthorizationPrompt{"text", "Configure AWS credentials, then press Enter to continue", std::nullopt, {}});
+  if (!cont) return cont.error();
+  return session.commit(nlohmann::json{{"kind", "api-key"}});
+}
+
+// ---- Google Vertex AI：api-key 变体（select 三种方式；pi-ai providers/google-vertex.js）----
+Result<void> runVertexLogin(compat::AuthorizationSession& session) {
+  auto choice = session.prompt(compat::AuthorizationPrompt{
+      "select", "Select Google Vertex AI authentication method:", std::nullopt,
+      {{"api-key", "Google Cloud API key", std::nullopt},
+       {"adc", "Application Default Credentials", std::nullopt},
+       {"service-account", "Service account credentials file", std::nullopt}}});
+  if (!choice) return choice.error();
+  const std::string method = choice.value().value_or("");
+  if (method == "api-key") {
+    auto key = session.prompt(
+        compat::AuthorizationPrompt{"secret", "Enter Google Cloud API key", std::nullopt, {}});
+    if (!key) return key.error();
+    const std::string value = key.value().value_or("");
+    if (value.empty()) return loginError("INVALID_API_KEY", "API key must not be empty");
+    return session.commit(nlohmann::json{{"kind", "api-key"}, {"key", value}});
+  }
+  if (method != "adc" && method != "service-account") {
+    return loginError("UNKNOWN_LOGIN_METHOD", "Unknown Google Vertex AI auth method: " + method);
+  }
+  session.notify(compat::AuthorizationNotice{
+      method == "adc"
+          ? "Run \`gcloud auth application-default login\`, then provide the project and location."
+          : "Provide a service account credentials file, project, and location.",
+      "https://cloud.google.com/docs/authentication/provide-credentials-adc", std::nullopt});
+  auto project = session.prompt(
+      compat::AuthorizationPrompt{"text", "Enter Google Cloud project ID", std::nullopt, {}});
+  if (!project) return project.error();
+  auto location = session.prompt(
+      compat::AuthorizationPrompt{"text", "Enter Google Cloud location", std::nullopt, {}});
+  if (!location) return location.error();
+  nlohmann::json env = nlohmann::json::object();
+  env["GOOGLE_CLOUD_PROJECT"] = project.value().value_or("");
+  env["GOOGLE_CLOUD_LOCATION"] = location.value().value_or("");
+  if (method == "service-account") {
+    auto path = session.prompt(compat::AuthorizationPrompt{
+        "text", "Enter service account credentials file path", std::nullopt, {}});
+    if (!path) return path.error();
+    env["GOOGLE_APPLICATION_CREDENTIALS"] = path.value().value_or("");
+  }
+  return session.commit(nlohmann::json{{"kind", "api-key"}, {"env", std::move(env)}});
+}
+
 // 令牌提前量（对齐 pi-ai DEFAULT_OAUTH_MINIMUM_VALIDITY_MS）
 constexpr int64_t kOAuthMinValidityMs = 5 * 60 * 1000;
 // 刷新超时（对齐 pi-ai DEFAULT_OAUTH_REFRESH_TIMEOUT_MS）：刷新一旦开始就忽略外层的 stop
@@ -1774,6 +1852,21 @@ void registerPiAiLoginFlows(compat::AuthorizationService& auth, net::IHttpTransp
     gateway.methods = {{"api-key", "Cloudflare API key"}};
     gateway.run = [](compat::AuthorizationSession& s) -> Result<void> { return runCloudflareApiKeyLogin(s, true); };
     (void)auth.registerFlow(std::move(gateway));
+  }
+
+  {
+    compat::AuthorizationService::Flow bedrock;
+    bedrock.key = "llm-pi-ai/amazon-bedrock";
+    bedrock.label = "Amazon Bedrock";
+    bedrock.methods = {{"api-key", "AWS credentials or bearer token"}};
+    bedrock.run = [](compat::AuthorizationSession& s) -> Result<void> { return runBedrockLogin(s); };
+    (void)auth.registerFlow(std::move(bedrock));
+    compat::AuthorizationService::Flow vertex;
+    vertex.key = "llm-pi-ai/google-vertex";
+    vertex.label = "Google Vertex AI";
+    vertex.methods = {{"api-key", "Google Cloud credentials"}};
+    vertex.run = [](compat::AuthorizationSession& s) -> Result<void> { return runVertexLogin(s); };
+    (void)auth.registerFlow(std::move(vertex));
   }
 
   // 其余 provider：只有 api-key 交互式登录（pi-ai envApiKeyAuth 的 login）。
