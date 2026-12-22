@@ -447,13 +447,53 @@ nlohmann::json serializeDeepSeekMessagesBodyEx(
   return body;
 }
 
+namespace {
+// pi-ai anthropic-messages.js claudeCodeTools：Claude Code 2.x 的规范工具名
+constexpr std::string_view kClaudeCodeToolNames[] = {
+    "Read",      "Write",          "Edit",        "Bash",      "Grep",   "Glob",
+    "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "KillShell", "NotebookEdit", "Skill",
+    "Task",      "TaskOutput",     "TodoWrite",   "WebFetch",  "WebSearch"};
+std::string toClaudeCodeToolName(std::string_view name) {
+  std::string lower(name);
+  for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (auto cc : kClaudeCodeToolNames) {
+    std::string cc_lower(cc);
+    for (char& c : cc_lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (cc_lower == lower) return std::string(cc);
+  }
+  return std::string(name);
+}
+void applyClaudeCodeToolNames(nlohmann::json& body) {
+  if (body.contains("tools") && body["tools"].is_array()) {
+    for (auto& tool : body["tools"]) {
+      if (tool.is_object() && tool.contains("name") && tool["name"].is_string()) {
+        tool["name"] = toClaudeCodeToolName(tool["name"].get<std::string>());
+      }
+    }
+  }
+  if (body.contains("messages") && body["messages"].is_array()) {
+    for (auto& msg : body["messages"]) {
+      if (!msg.is_object() || !msg.contains("content") || !msg["content"].is_array()) continue;
+      for (auto& blk : msg["content"]) {
+        if (blk.is_object() && blk.contains("type") && blk["type"] == "tool_use" && blk.contains("name") &&
+            blk["name"].is_string()) {
+          blk["name"] = toClaudeCodeToolName(blk["name"].get<std::string>());
+        }
+      }
+    }
+  }
+}
+}  // namespace
+
 nlohmann::json serializeAnthropicMessagesBodyEx(const GenerateRequest& req,
                                                 const ReasoningWireSpec& reasoning,
-                                                bool attach_default_cache_control) {
+                                                bool attach_default_cache_control,
+                                                bool claude_code_tool_names) {
   MessagesWireOptions opts;
   opts.is_deepseek_protocol = false;
   opts.reasoning = reasoning;
   auto body = serializeDeepSeekMessagesBodyEx(req, nullptr, opts, nullptr);
+  if (claude_code_tool_names) applyClaudeCodeToolNames(body);
   if (body.contains("output_config")) body.erase("output_config");
   if (body.contains("thinking") && body["thinking"].is_object() &&
       jsonStrOr(body["thinking"], "type") == "enabled") {

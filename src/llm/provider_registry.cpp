@@ -3067,7 +3067,7 @@ public:
         }
       } else if (wire_protocol == "anthropic-messages") {
         body_json = detail::serializeAnthropicMessagesBodyEx(
-            effective_req, reasoning_spec, profile_.cache_retention != "none");
+            effective_req, reasoning_spec, profile_.cache_retention != "none", anthropic_oauth_beta);
         if (anthropic_oauth_beta) {
           // OAuth 令牌必须携带 Claude Code 的 oauth beta（对齐 pi-ai getBetaFeatures）
           beta_flags.emplace_back("claude-code-20250219");
@@ -3413,22 +3413,45 @@ public:
 
       // 仅在收到可见内容或工具调用增量时置位 emitted_any，避免 ping / message_start / error 误判
       ChunkCallback tracked_on_chunk = [&](const StreamChunk& c) {
-        if (c.kind == StreamChunk::Kind::TextDelta ||
-            c.kind == StreamChunk::Kind::ReasoningDelta) {
-          emitted_any = true;
-        } else if (c.kind == StreamChunk::Kind::ToolCallStart) {
-          emitted_any = true;
-          auto& tc = tracked_tool_calls[c.index];
-          if (!c.tool_name.empty()) tc.name = c.tool_name;
-          if (!c.text.empty()) tc.arguments.append(c.text);
-        } else if (c.kind == StreamChunk::Kind::ToolCallDelta) {
-          emitted_any = true;
-          tracked_tool_calls[c.index].arguments.append(c.text);
-        } else if (c.kind == StreamChunk::Kind::FinishReason) {
-          saw_finish = true;
-          last_finish_reason = c.finish_reason;
+        StreamChunk mapped;
+        const StreamChunk* out = &c;
+        if (anthropic_oauth_beta && c.kind == StreamChunk::Kind::ToolCallStart && !c.tool_name.empty()) {
+          // pi-ai fromClaudeCodeName：Claude Code 规范大小写（Bash/Read/…）反映射回本次请求声明的工具名（大小写无关匹配）
+          mapped = c;
+          for (const auto& tool : effective_req.tools) {
+            if (tool.name.size() != mapped.tool_name.size()) continue;
+            bool same = true;
+            for (size_t i = 0; i < tool.name.size(); ++i) {
+              if (std::tolower(static_cast<unsigned char>(tool.name[i])) !=
+                  std::tolower(static_cast<unsigned char>(mapped.tool_name[i]))) {
+                same = false;
+                break;
+              }
+            }
+            if (same) {
+              mapped.tool_name = tool.name;
+              break;
+            }
+          }
+          out = &mapped;
         }
-        on_chunk(c);
+        const StreamChunk& cc = *out;
+        if (cc.kind == StreamChunk::Kind::TextDelta ||
+            cc.kind == StreamChunk::Kind::ReasoningDelta) {
+          emitted_any = true;
+        } else if (cc.kind == StreamChunk::Kind::ToolCallStart) {
+          emitted_any = true;
+          auto& tc = tracked_tool_calls[cc.index];
+          if (!cc.tool_name.empty()) tc.name = cc.tool_name;
+          if (!cc.text.empty()) tc.arguments.append(cc.text);
+        } else if (cc.kind == StreamChunk::Kind::ToolCallDelta) {
+          emitted_any = true;
+          tracked_tool_calls[cc.index].arguments.append(cc.text);
+        } else if (cc.kind == StreamChunk::Kind::FinishReason) {
+          saw_finish = true;
+          last_finish_reason = cc.finish_reason;
+        }
+        on_chunk(cc);
       };
 
       auto onSseEvent = [&](const net::SseEvent& ev) {

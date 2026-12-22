@@ -26,10 +26,12 @@ nlohmann::json serializeDeepSeekMessagesBodyEx(
     bool* out_has_tool_changes = nullptr);
 
 // attach_default_cache_control=false（cacheRetention:none）时不注入任何默认 cache_control 断点。
+// claude_code_tool_names=true（Anthropic OAuth）时把 Claude Code 已知工具名按大小写无关映射成规范大小写（pi-ai stealth 模式）。
 nlohmann::json serializeAnthropicMessagesBodyEx(
     const GenerateRequest& req,
     const ReasoningWireSpec& reasoning,
-    bool attach_default_cache_control = true);
+    bool attach_default_cache_control = true,
+    bool claude_code_tool_names = false);
 
 nlohmann::json serializeOpenAiCompletionsBodyEx(
     const GenerateRequest& req,
