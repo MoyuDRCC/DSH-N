@@ -423,6 +423,8 @@ public:
     }
 
     // 2) 编译 TypeScript 为 Scoped REPL JS 包装函数（不污染会话环境）
+    // 会话 JS 环境会被复用：host_modules 必须按本次请求重建白名单，不能让旧请求/已卸载工具的模块残留。
+    env->host_modules.clear();
     for (const auto& m : req.host_modules) {
       if (!m.specifier.empty() && !m.source.empty()) env->host_modules[m.specifier] = m.source;
     }

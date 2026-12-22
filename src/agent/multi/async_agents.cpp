@@ -55,13 +55,19 @@ std::string classifyStopReason(const Result<void>& res) {
 // 对齐上游 lifecycle.ts epochStopReason：终止原因以本轮自己账本的最后一条 turn/end.reason 为准；
 // reason.error.code 只在该 kind 为 error 时用于识别拒绝/配额等细分。
 std::string resolveStopReason(const std::shared_ptr<AgentLoop>& loop, const Result<void>& res,
-                              size_t events_before_run) {
+                              compat::SessionSeq after_seq, size_t fallback_index) {
   std::string kind;
   std::string error_code;
   if (loop) {
     loop->withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
-      for (size_t i = events_before_run; i < evs.size(); ++i) {
+      // 事件列表可能被 SurfaceReplace 剪枝删掉前缀，下标会失效；改用本轮开始前的 seq 水位过滤。
+      bool any_seq = false;
+      for (const auto& e : evs) {
+        if (e.seq != 0) { any_seq = true; break; }
+      }
+      for (size_t i = 0; i < evs.size(); ++i) {
         const auto& ev = evs[i];
+        if (any_seq ? (ev.seq != 0 && ev.seq <= after_seq) : i < fallback_index) continue;
         if (ev.type != "turn/end" || !ev.data.is_object() || !ev.data.contains("reason") ||
             !ev.data["reason"].is_object()) {
           continue;
@@ -720,8 +726,10 @@ std::string AsyncAgentRegistry::launchWorkerLocked(const std::shared_ptr<AgentSl
     drainLifecycleEvents();
     // 记录本轮开始前的事件数：stopReason 只看本轮自己新增的最后一条 turn/end
     size_t events_before_run = 0;
+    compat::SessionSeq events_before_seq = 0;
     child_loop->withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
       events_before_run = evs.size();
+      for (const auto& ev : evs) events_before_seq = std::max(events_before_seq, ev.seq);
     });
     Result<void> res = pre_cancelled
                            ? Result<void>(Error::make(ErrorDomain::Cancelled, "CANCELLED",
@@ -731,7 +739,7 @@ std::string AsyncAgentRegistry::launchWorkerLocked(const std::shared_ptr<AgentSl
     if (res && run_tok.stop_requested()) {
       res = Result<void>(Error::make(ErrorDomain::Cancelled, "CANCELLED", "interrupted by parent agent"));
     }
-    const std::string stop_reason = resolveStopReason(child_loop, res, events_before_run);
+    const std::string stop_reason = resolveStopReason(child_loop, res, events_before_seq, events_before_run);
     const bool is_err = stop_reason != "completed";
     std::string err_msg;
     if (!res) err_msg = res.error().message;
@@ -1165,6 +1173,17 @@ Result<ManagedAgentView> AsyncAgentRegistry::startExternal(
           }
         }
         drainLifecycleEvents();
+        // 线程即将结束：把 slot->worker 移出并 detach，避免可 join 的 std::thread 一直留到 shutdown
+        {
+          std::thread self;
+          {
+            std::scoped_lock lk(mu_);
+            if (slot->worker.joinable() && slot->worker.get_id() == std::this_thread::get_id()) {
+              self = std::move(slot->worker);
+            }
+          }
+          if (self.joinable()) self.detach();
+        }
             });
           });
     } catch (...) {

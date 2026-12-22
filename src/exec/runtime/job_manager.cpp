@@ -492,14 +492,23 @@ Result<JobView> BackgroundJobManager::killJob(std::string_view job_id,
 void BackgroundJobManager::killSessionJobs(std::string_view session_id) {
   std::vector<std::shared_ptr<ManagedProcess>> procs;
   std::vector<std::shared_ptr<VirtualJobHandle>> vjobs;
+  bool touched = false;
   {
     std::scoped_lock lk(mu_);
     for (auto& [_, rec] : jobs_) {
-      if (rec->meta.session_id == session_id && rec->meta.lifecycle == JobLifecycle::Running) {
-        rec->meta.lifecycle = JobLifecycle::Stopping;
-        if (rec->proc) procs.push_back(rec->proc);
-        if (rec->vjob) vjobs.push_back(rec->vjob);
+      if (rec->meta.session_id != session_id || rec->meta.lifecycle != JobLifecycle::Running) continue;
+      touched = true;
+      // 与 requestStopJob 同一口径：进程已退出但退出回调尚未落盘时，按实际退出码补终态，
+      // 不能把自然结束的作业标成 Stopping（随后回调会把它结算成 Canceled）。
+      const bool proc_alive = rec->proc ? rec->proc->isRunning() : (rec->vjob ? rec->vjob->isRunning() : false);
+      if (!proc_alive) {
+        const int code = rec->proc ? rec->proc->exitCode() : (rec->vjob ? rec->vjob->exitCode() : -1);
+        settleJobView(rec->meta, code);
+        continue;
       }
+      rec->meta.lifecycle = JobLifecycle::Stopping;
+      if (rec->proc) procs.push_back(rec->proc);
+      if (rec->vjob) vjobs.push_back(rec->vjob);
     }
   }
   for (auto& p : procs) p->terminateTree();
@@ -507,7 +516,7 @@ void BackgroundJobManager::killSessionJobs(std::string_view session_id) {
     v->requestCancel();
     v->complete(-1, "Cancelled");
   }
-  if (!procs.empty() || !vjobs.empty()) notifyStateChanged(session_id);
+  if (touched) notifyStateChanged(session_id);
 }
 
 void BackgroundJobManager::shutdownAll() {
