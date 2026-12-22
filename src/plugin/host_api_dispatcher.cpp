@@ -577,8 +577,12 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
   } else if (def->card != 0) {
     // rc.4 single / chain：id 可选；hoc 的 id（层键）必填（slot-catalog:552）
     cell_id = strParam(options, "id");
-    if (def->card == 2 && cell_id.empty()) {
-      throw JsonRpcErrorException::invalidParams("hoc slot \"" + std::string(def->name) + "\" requires options.id");
+    if (def->card == 2) {
+      if (cell_id.empty()) {
+        throw JsonRpcErrorException::invalidParams("hoc slot \"" + std::string(def->name) + "\" requires options.id");
+      }
+      // hoc 的 key（派发键）可选：缺省为通配层，与 id 一起决定同层遮蔽
+      cell_key = strParam(options, "key");
     }
     if (def->card == 3) {
       const auto sel = options.find("select");
@@ -673,8 +677,14 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
     for (const auto& kv : reg.plugins) {
       for (const auto& existing : kv.second.entries) {
         if (existing.def != def || existing.priority != priority) continue;
-        if (def->keyed ? (existing.cell_key == cell_key) : (existing.cell_id == cell_id)) {
+        // rc.4 冲突口径：keyed 按 key；list 按 id；hoc 按 (id,key) 层；single/chain 无 cell 身份（可同优先级多候选）
+        const bool conflict = def->keyed ? (existing.cell_key == cell_key)
+                              : def->card == 2 ? (existing.cell_id == cell_id && existing.cell_key == cell_key)
+                              : (def->card == 1 || def->card == 3) ? false
+                              : (existing.cell_id == cell_id);
+        if (conflict) {
           const std::string cell = def->keyed ? ("entry for key \"" + cell_key + "\"")
+                                  : def->card == 2 ? ("hoc layer for id \"" + cell_id + "\" key \"" + cell_key + "\"")
                                               : ("entry with id \"" + cell_id + "\"");
           throw JsonRpcErrorException::invalidParams(
               "slot \"" + std::string(def->name) + "\" already has an " + cell + " at priority " +

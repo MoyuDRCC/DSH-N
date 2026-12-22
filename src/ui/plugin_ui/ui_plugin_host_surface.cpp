@@ -254,8 +254,10 @@ void UiPluginHost::refreshSurfaceSlots() {
       // 增量对账稳定键：同 (slot, plugin, id) 且内容未变则沿用 SlotBroker registration，
       // 只有新增/内容变化/被移除的条目才注册或注销，避免每次贡献变更把全部 React 组件重挂。
       // 同一 (slot, plugin, id) 可以存在多个 priority 的候选（自遮蔽）；priority 进入对账键避免互相覆盖。
+      // seq 也进入对账键：single/chain 允许 (id, priority) 相同的多候选，只靠 id@priority 会互相覆盖。
       const std::string map_key = surfaceEntryKey(slot, plugin_id,
-                                                  (id.empty() ? key : id) + "@" + std::to_string(entry.priority));
+                                                  (id.empty() ? key : id) + "@" + std::to_string(entry.priority) +
+                                                      "@" + std::to_string(static_cast<uint64_t>(seq_num)));
       const nlohmann::json sig = {{"id", entry.id},
                                   {"key", entry.key},
                                   {"title", entry.title},
@@ -264,6 +266,7 @@ void UiPluginHost::refreshSurfaceSlots() {
                                   {"pluginId", entry.plugin_id},
                                   {"locale", entry.locale},
                                   {"store", entry.store},
+                                  {"select", entry.select},
                                   {"component", entry.component}};
       const std::string signature = sig.dump();
       used.insert(map_key);
