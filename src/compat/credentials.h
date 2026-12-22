@@ -82,6 +82,10 @@ public:
       std::function<Result<std::optional<nlohmann::json>>(const std::optional<nlohmann::json>& current)> fn);
   Result<void> deleteRecord(std::string_view key);
 
+  // api-key 记录（kind: api-key + key）：交互式密钥登录产出的凭据，写入/读回单个密钥
+  Result<std::optional<std::string>> readApiKeyRecord(std::string_view key) const;
+  Result<void> writeApiKeyRecord(std::string_view key, std::string_view secret);
+
   // 解析 dotenv 文件（公开供单测验证）
   static std::unordered_map<std::string, std::string> parseDotEnv(std::string_view text);
 

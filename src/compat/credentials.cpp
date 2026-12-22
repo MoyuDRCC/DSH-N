@@ -693,4 +693,36 @@ Result<void> CredentialStore::deleteRecord(std::string_view key) {
   return writeFileAtomic(file_path_, next_doc, true);
 }
 
+Result<std::optional<std::string>> CredentialStore::readApiKeyRecord(std::string_view key) const {
+  if (key.empty()) return std::optional<std::string>{std::nullopt};
+  auto perm = assertOwnerOnly();
+  if (!perm) return perm.error();
+
+  auto text_res = readTextFileChecked(file_path_);
+  if (!text_res) return text_res.error();
+  if (!text_res.value().has_value()) return std::optional<std::string>{std::nullopt};
+  return cred_yaml::parseApiKeyRecordFromText(*text_res.value(), key);
+}
+
+Result<void> CredentialStore::writeApiKeyRecord(std::string_view key, std::string_view secret) {
+  if (!isValidRecordKey(key)) {
+    return Error::make(ErrorDomain::Credential, "INVALID_RECORD_KEY",
+                       "Record key must match '<scope>/<id>' with ^[a-z][a-z0-9-]*$ segments: " +
+                           std::string(key));
+  }
+  if (secret.empty()) {
+    return Error::make(ErrorDomain::Credential, "INVALID_API_KEY", "API key must not be empty");
+  }
+  auto perm = assertOwnerOnly();
+  if (!perm) return perm.error();
+
+  auto lock = FileLock::acquire(file_path_, 30'000);
+  if (!lock) return lock.error();
+
+  auto existing_res = readTextFileChecked(file_path_);
+  if (!existing_res) return existing_res.error();
+  const std::string next_doc = cred_yaml::patchApiKeyRecord(std::move(existing_res.value()), key, secret);
+  return writeFileAtomic(file_path_, next_doc, true);
+}
+
 }  // namespace dsh::compat

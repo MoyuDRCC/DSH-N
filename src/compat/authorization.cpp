@@ -30,7 +30,15 @@ Result<void> AuthorizationSession::commit(const nlohmann::json& payload) {
     it->second.committing = true;
   }
   // 一旦被接纳，撤销等待提交完成（对齐上游 attempt.committing 语义）
-  auto wr = service_.store_.writeGrantJsonRecord(key_, payload);
+  // 载荷里带 kind:"api-key" + key 的走 api-key 记录（交互式密钥登录），其余一律作为 grant 载荷落盘。
+  Result<void> wr = Result<void>::success();
+  if (payload.is_object() && payload.value("kind", std::string{}) == "api-key") {
+    const std::string secret = payload.value("key", std::string{});
+    if (secret.empty()) return authError("INVALID_API_KEY", "api-key payload has no key");
+    wr = service_.store_.writeApiKeyRecord(key_, secret);
+  } else {
+    wr = service_.store_.writeGrantJsonRecord(key_, payload);
+  }
   if (!wr) return wr.error();
   committed_ = true;
   return Result<void>::success();
@@ -200,9 +208,15 @@ Result<AuthorizationOutcome> AuthorizationService::begin(std::string_view key, s
       flow_result = authError("NOT_COMMITTED",
                                "authorization flow returned without committing a credential record");
     } else {
-      // 提交必须发生在此次尝试中且记录现在仍在：重新授权时旧记录早已存在，只看存在性不够
+      // 提交必须发生在此次尝试中且记录现在仍在：重新授权时旧记录早已存在，只看存在性不够。
+      // api-key 登录写的是 kind: api-key 记录，所以两种记录都要能证明它存在。
       auto current = store_.readGrantJsonRecord(key);
-      if (!current || !current.value().has_value()) {
+      bool present = current && current.value().has_value();
+      if (!present) {
+        auto current_key = store_.readApiKeyRecord(key);
+        present = current_key && current_key.value().has_value();
+      }
+      if (!present) {
         settlement = "failed";
         flow_result = authError("NOT_COMMITTED", "the committed credential record is not present");
       } else {

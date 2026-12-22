@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <optional>
 
 namespace dsh::compat::cred_yaml {
@@ -206,6 +207,19 @@ std::vector<std::string> renderGrantJsonBlock(std::string_view key,
 }
 
 }  // namespace
+
+// api-key 记录：kind: api-key + key: "<secret>"（对齐 credentials-local 的 ApiKeyRecord 形状）
+std::vector<std::string> renderApiKeyRecordBlock(std::string_view key, std::string_view secret,
+                                                 size_t rec_indent) {
+  const size_t base_ind = rec_indent > 0 ? rec_indent : 2;
+  const std::string pad(base_ind, ' ');
+  const std::string child_pad(base_ind + 2, ' ');
+  std::vector<std::string> block;
+  block.push_back(pad + formatYamlRefKey(key) + ":");
+  block.push_back(child_pad + "kind: api-key");
+  block.push_back(child_pad + "key: " + quoteYamlDouble(secret));
+  return block;
+}
 
 namespace {
 
@@ -735,16 +749,57 @@ std::optional<nlohmann::json> parseGrantJsonRecordFromText(std::string_view text
   return payload;
 }
 
-std::string patchRecordsSection(std::optional<std::string> existing,
+// 从 .credentials.yaml 文本中解析 records.<key>（kind: api-key）的 key 字段
+std::optional<std::string> parseApiKeyRecordFromText(std::string_view text, std::string_view key) {
+  if (key.empty() || text.empty()) return std::nullopt;
+  const auto lines = splitDocumentLines(text);
+  bool in_records = false;
+  size_t rec_indent = 0;
+  bool in_target = false;
+  bool is_api_key = false;
+  std::optional<std::string> secret;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    const std::string& line = lines[i];
+    size_t indent = 0;
+    while (indent < line.size() && line[indent] == ' ') ++indent;
+    std::string_view t = std::string_view(line).substr(indent);
+    if (t.empty() || t.front() == '#') continue;
+    if (indent == 0) {
+      if (in_target) break;
+      in_records = isTopLevelSectionHeader(t, "records");
+      rec_indent = 0;
+      continue;
+    }
+    if (!in_records) continue;
+    if (rec_indent == 0) rec_indent = indent;
+    if (indent == rec_indent) {
+      if (in_target) break;
+      if (auto kv = splitYamlKeyValue(t); kv.has_value() && kv->first == key) in_target = true;
+      continue;
+    }
+    if (!in_target) continue;
+    auto kv = splitYamlKeyValue(t);
+    if (!kv.has_value()) continue;
+    if (kv->first == "kind") is_api_key = (kv->second == "api-key");
+    else if (kv->first == "key") secret = unquoteYamlScalar(kv->second);
+  }
+  if (!in_target || !is_api_key) return std::nullopt;
+  return secret;
+}
+
+namespace {
+// records.<key> 原位替换的通用实现：has_new=false 即删除该记录；make_block(indent) 生成新块
+std::string patchRecordsGeneric(std::optional<std::string> existing,
                                 std::string_view key,
-                                const nlohmann::json* next_payload,
+                                bool has_new,
+                                const std::function<std::vector<std::string>(size_t)>& make_block,
                                 bool* out_modified) {
   if (out_modified != nullptr) *out_modified = false;
   if (!existing.has_value()) {
-    if (next_payload == nullptr) return {};
+    if (!has_new) return {};
     if (out_modified != nullptr) *out_modified = true;
     std::string out = "version: 1\nrecords:\n";
-    for (const auto& l : renderGrantJsonBlock(key, *next_payload, 2)) {
+    for (const auto& l : make_block(2)) {
       out.append(l).push_back('\n');
     }
     return out;
@@ -758,7 +813,7 @@ std::string patchRecordsSection(std::optional<std::string> existing,
       break;
     }
   }
-  if (!has_version && next_payload != nullptr) {
+  if (!has_version && has_new) {
     lines.insert(lines.begin(), "version: 1");
   }
 
@@ -773,8 +828,8 @@ std::string patchRecordsSection(std::optional<std::string> existing,
   bool skipping_target = false;
 
   auto appendNewBlock = [&]() {
-    if (next_payload != nullptr && !handled_key) {
-      for (const auto& bl : renderGrantJsonBlock(key, *next_payload, rec_indent > 0 ? rec_indent : 2)) {
+    if (has_new && !handled_key) {
+      for (const auto& bl : make_block(rec_indent > 0 ? rec_indent : 2)) {
         out_lines.push_back(bl);
       }
       handled_key = true;
@@ -855,13 +910,13 @@ std::string patchRecordsSection(std::optional<std::string> existing,
 
   if (in_records) {
     appendNewBlock();
-  } else if (!found_records && next_payload != nullptr) {
+  } else if (!found_records && has_new) {
     out_lines.push_back("records:");
     appendNewBlock();
   }
 
   if (out_modified != nullptr) {
-    *out_modified = (next_payload != nullptr) || handled_key;
+    *out_modified = has_new || handled_key;
   }
   if (found_records && !records_has_entries && records_header_out_idx < out_lines.size()) {
     out_lines.erase(out_lines.begin() + static_cast<std::ptrdiff_t>(records_header_out_idx));
@@ -872,6 +927,26 @@ std::string patchRecordsSection(std::optional<std::string> existing,
     out.append(l).push_back('\n');
   }
   return out;
+}
+}  // namespace
+
+std::string patchRecordsSection(std::optional<std::string> existing,
+                                std::string_view key,
+                                const nlohmann::json* next_payload,
+                                bool* out_modified) {
+  return patchRecordsGeneric(std::move(existing), key, next_payload != nullptr,
+                             [&](size_t ind) { return renderGrantJsonBlock(key, *next_payload, ind); },
+                             out_modified);
+}
+
+std::string patchApiKeyRecord(std::optional<std::string> existing,
+                              std::string_view key,
+                              std::optional<std::string_view> secret,
+                              bool* out_modified) {
+  const bool has_new = secret.has_value();
+  return patchRecordsGeneric(std::move(existing), key, has_new,
+                             [&](size_t ind) { return renderApiKeyRecordBlock(key, *secret, ind); },
+                             out_modified);
 }
 
 }  // namespace dsh::compat::cred_yaml

@@ -2389,6 +2389,18 @@ public:
           return true;
         }
       }
+      // 交互式 api-key 登录写入的 kind: api-key 记录（records.llm-pi-ai/<provider>）也属于已存凭据，
+      // 同样排在 env 引用之前（pi-ai resolve：credential 的 key 优先于环境变量）。
+      {
+        auto key_rec = credentials_->readApiKeyRecord("llm-pi-ai/" + profile_.provider_id);
+        if (!key_rec) return key_rec.error();
+        if (key_rec.value().has_value() && !key_rec.value()->empty()) {
+          resolved_secret = SecretString(*key_rec.value());
+          resolved_env_ref.clear();
+          used_account_token = false;
+          return true;
+        }
+      }
       // 显式凭据引用优先，其次按 provider-data 顺序尝试目录回退变量，使 env_fallbacks 真正参与运行期解析。
       if (!profile_.api_key_env.empty()) {
         auto ok = tryResolveOneRef(profile_.api_key_env);

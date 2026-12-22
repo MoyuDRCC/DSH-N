@@ -1440,6 +1440,16 @@ Result<void> runAnthropicLogin(compat::AuthorizationSession& session, net::IHttp
 
 }  // namespace
 
+// ---- 交互式 api-key 登录（pi-ai envApiKeyAuth.login：secret 提问 → {type:'api_key', key}）----
+Result<void> runApiKeyLogin(compat::AuthorizationSession& session, const std::string& api_key_name) {
+  auto res = session.prompt(compat::AuthorizationPrompt{"secret", "Enter " + api_key_name, std::nullopt, {}});
+  if (!res) return res.error();
+  const std::string key = res.value().value_or("");
+  if (key.empty()) return loginError("INVALID_API_KEY", "API key must not be empty");
+  // seam 的 commit 看到 kind: api-key 会写 kind: api-key + key 的记录（不是 grant 载荷）
+  return session.commit(nlohmann::json{{"kind", "api-key"}, {"key", key}});
+}
+
 // 令牌提前量（对齐 pi-ai DEFAULT_OAUTH_MINIMUM_VALIDITY_MS）
 constexpr int64_t kOAuthMinValidityMs = 5 * 60 * 1000;
 // 刷新超时（对齐 pi-ai DEFAULT_OAUTH_REFRESH_TIMEOUT_MS）：刷新一旦开始就忽略外层的 stop
@@ -1654,8 +1664,9 @@ void registerPiAiLoginFlows(compat::AuthorizationService& auth, net::IHttpTransp
   compat::AuthorizationService::Flow copilot;
   copilot.key = "llm-pi-ai/github-copilot";
   copilot.label = "GitHub Copilot";
-  copilot.methods = {{"oauth", "GitHub Copilot"}};
+  copilot.methods = {{"oauth", "GitHub Copilot"}, {"api-key", "GitHub Copilot token"}};
   copilot.run = [&transport](compat::AuthorizationSession& s) -> Result<void> {
+    if (s.method() == "api-key") return runApiKeyLogin(s, "GitHub Copilot token");
     return runGitHubCopilotLogin(s, transport);
   };
   (void)auth.registerFlow(std::move(copilot));
@@ -1674,24 +1685,31 @@ void registerPiAiLoginFlows(compat::AuthorizationService& auth, net::IHttpTransp
   compat::AuthorizationService::Flow xai;
   xai.key = "llm-pi-ai/xai";
   xai.label = "xAI";
-  xai.methods = {{"oauth", "Sign in with SuperGrok or X Premium"}};
-  xai.run = [&transport](compat::AuthorizationSession& s) -> Result<void> { return runXaiLogin(s, transport); };
+  xai.methods = {{"oauth", "Sign in with SuperGrok or X Premium"}, {"api-key", "xAI API key"}};
+  xai.run = [&transport](compat::AuthorizationSession& s) -> Result<void> {
+    if (s.method() == "api-key") return runApiKeyLogin(s, "xAI API key");
+    return runXaiLogin(s, transport);
+  };
   (void)auth.registerFlow(std::move(xai));
 
   // Kimi For Coding：oauth 登录（设备码）
   compat::AuthorizationService::Flow kimi;
   kimi.key = "llm-pi-ai/kimi-coding";
   kimi.label = "Kimi For Coding";
-  kimi.methods = {{"oauth", "Sign in with Kimi Code"}};
-  kimi.run = [&transport](compat::AuthorizationSession& s) -> Result<void> { return runKimiCodingLogin(s, transport); };
+  kimi.methods = {{"oauth", "Sign in with Kimi Code"}, {"api-key", "Kimi API key"}};
+  kimi.run = [&transport](compat::AuthorizationSession& s) -> Result<void> {
+    if (s.method() == "api-key") return runApiKeyLogin(s, "Kimi API key");
+    return runKimiCodingLogin(s, transport);
+  };
   (void)auth.registerFlow(std::move(kimi));
 
   // OpenRouter：oauth 登录（PKCE 环回 + 粘贴授权码）
   compat::AuthorizationService::Flow openrouter;
   openrouter.key = "llm-pi-ai/openrouter";
   openrouter.label = "OpenRouter";
-  openrouter.methods = {{"oauth", "Sign in with OpenRouter"}};
+  openrouter.methods = {{"oauth", "Sign in with OpenRouter"}, {"api-key", "OpenRouter API key"}};
   openrouter.run = [&transport](compat::AuthorizationSession& s) -> Result<void> {
+    if (s.method() == "api-key") return runApiKeyLogin(s, "OpenRouter API key");
     return runOpenRouterLogin(s, transport);
   };
   (void)auth.registerFlow(std::move(openrouter));
@@ -1700,19 +1718,59 @@ void registerPiAiLoginFlows(compat::AuthorizationService& auth, net::IHttpTransp
   compat::AuthorizationService::Flow meta;
   meta.key = "llm-pi-ai/meta";
   meta.label = "Meta";
-  meta.methods = {{"oauth", "Sign in with Meta"}};
-  meta.run = [&transport](compat::AuthorizationSession& s) -> Result<void> { return runMetaLogin(s, transport); };
+  meta.methods = {{"oauth", "Sign in with Meta"}, {"api-key", "Meta Model API key"}};
+  meta.run = [&transport](compat::AuthorizationSession& s) -> Result<void> {
+    if (s.method() == "api-key") return runApiKeyLogin(s, "Meta Model API key");
+    return runMetaLogin(s, transport);
+  };
   (void)auth.registerFlow(std::move(meta));
 
   // Anthropic：oauth 登录（浏览器 PKCE / copy_code）
   compat::AuthorizationService::Flow anthropic;
   anthropic.key = "llm-pi-ai/anthropic";
   anthropic.label = "Anthropic API key";
-  anthropic.methods = {{"oauth", "Anthropic (Claude Pro/Max)"}};
+  anthropic.methods = {{"oauth", "Anthropic (Claude Pro/Max)"}, {"api-key", "Anthropic API key"}};
   anthropic.run = [&transport](compat::AuthorizationSession& s) -> Result<void> {
+    if (s.method() == "api-key") return runApiKeyLogin(s, "Anthropic API key");
     return runAnthropicLogin(s, transport);
   };
   (void)auth.registerFlow(std::move(anthropic));
+
+  // 其余 provider：只有 api-key 交互式登录（pi-ai envApiKeyAuth 的 login）。
+  // 名称取自 pi-ai provider 定义的 apiKey.name（提问文案是 "Enter <name>"）。
+  struct ApiKeyProvider { const char* id; const char* name; const char* api_key_name; };
+  static constexpr ApiKeyProvider kApiKeyProviders[] = {
+    {"ant-ling", "Ant Ling", "Ant Ling API key"}, {"azure", "Azure", "Azure OpenAI API key"},
+    {"baseten", "Baseten", "Baseten API key"}, {"cerebras", "Cerebras", "Cerebras API key"},
+    {"deepseek", "DeepSeek", "DeepSeek API key"}, {"fireworks", "Fireworks", "Fireworks API key"},
+    {"google", "Google", "Gemini API key"}, {"groq", "Groq", "Groq API key"},
+    {"huggingface", "Hugging Face", "Hugging Face token"}, {"minimax", "MiniMax", "MiniMax API key"},
+    {"minimax-cn", "MiniMax CN", "MiniMax CN API key"}, {"mistral", "Mistral", "Mistral API key"},
+    {"moonshotai", "Moonshot AI", "Moonshot AI API key"}, {"moonshotai-cn", "Moonshot AI CN", "Moonshot AI API key"},
+    {"nvidia", "NVIDIA", "NVIDIA API key"}, {"openai", "OpenAI", "OpenAI API key"},
+    {"opencode", "OpenCode Zen", "OpenCode API key"}, {"opencode-go", "OpenCode Go", "OpenCode API key"},
+    {"qwen-token-plan", "Qwen Token Plan Team", "Qwen Token Plan Team API key"},
+    {"qwen-token-plan-cn", "Qwen Token Plan Team CN", "Qwen Token Plan Team CN API key"},
+    {"qwen-token-plan-individual", "Qwen Token Plan Individual", "Qwen Token Plan Individual API key"},
+    {"qwen-token-plan-individual-cn", "Qwen Token Plan Individual CN", "Qwen Token Plan Individual CN API key"},
+    {"radius", "Radius", "Radius API key"}, {"together", "Together", "Together API key"},
+    {"typesafe", "TypeSafe", "TypeSafe API key"},
+    {"vercel-ai-gateway", "Vercel AI Gateway", "Vercel AI Gateway API key"},
+    {"xiaomi", "Xiaomi", "Xiaomi API key"},
+    {"xiaomi-token-plan-ams", "Xiaomi Token Plan AMS", "Xiaomi Token Plan AMS API key"},
+    {"xiaomi-token-plan-cn", "Xiaomi Token Plan CN", "Xiaomi Token Plan CN API key"},
+    {"xiaomi-token-plan-sgp", "Xiaomi Token Plan SGP", "Xiaomi Token Plan SGP API key"},
+    {"zai", "Z.AI", "Z.AI API key"}, {"zai-coding-cn", "Z.AI Coding CN", "Z.AI Coding CN API key"},
+  };
+  for (const auto& p : kApiKeyProviders) {
+    compat::AuthorizationService::Flow f;
+    f.key = std::string("llm-pi-ai/") + p.id;
+    f.label = p.name;
+    f.methods = {{"api-key", p.api_key_name}};
+    const std::string api_key_name = p.api_key_name;
+    f.run = [api_key_name](compat::AuthorizationSession& s) -> Result<void> { return runApiKeyLogin(s, api_key_name); };
+    (void)auth.registerFlow(std::move(f));
+  }
 }
 
 }  // namespace dsh::llm
