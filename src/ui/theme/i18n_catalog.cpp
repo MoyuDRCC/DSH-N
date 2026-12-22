@@ -105,6 +105,15 @@ struct DshnI18nAlias {
 // DSH-N 既有/改写 tr(zh,en) 源文对到 rc.4 键的有限静态对照（值仍取 rc.4 原文，不新增用户可见文案）。
 #include "i18n_dshn_aliases.inc"
 
+// rc.4 无源文的 DSH-N 自有文案六语种译文（自造译文，保留 en 的首尾空白与末尾标点形状）。
+struct DshnTranslation {
+  const char* lang;
+  const char* zh;
+  const char* en;
+  const char* text;
+};
+#include "i18n_dshn_translations.inc"
+
 }  // namespace
 
 I18nCatalog& I18nCatalog::shared() {
@@ -163,6 +172,14 @@ void I18nCatalog::rebuildBuiltinPhrases() {
     key += utf::utf8ToWide(alias.zh);
     builtin_dshn_aliases_.emplace(std::move(key), utf::utf8ToWide(*translated));
   }
+  // rc.4 词典没有的 DSH-N 自有文案：取内置的当前语种译文（查表优先级最低，不改写 rc.4 已有译文）。
+  for (const DshnTranslation& tr : kDshnTranslations) {
+    if (builtin_lang_ != tr.lang) continue;
+    std::wstring key = utf::utf8ToWide(tr.en);
+    key.push_back(L'\x1f');
+    key += utf::utf8ToWide(tr.zh);
+    builtin_dshn_translations_.emplace(std::move(key), utf::utf8ToWide(tr.text));
+  }
 }
 
 void I18nCatalog::configure(const std::filesystem::path& dsh_home, std::string_view lang_code) {
@@ -178,6 +195,7 @@ void I18nCatalog::configure(const std::filesystem::path& dsh_home, std::string_v
   builtin_ambiguous_pair_.clear();
   builtin_by_zh_.clear();
   builtin_dshn_aliases_.clear();
+  builtin_dshn_translations_.clear();
   if (is_zh_ || is_en_) return;
 
   // 先装载 rc.4 内置译文，再以 $DSH_HOME/locales/<lang>.json 的英文源文词条覆盖/扩展。
@@ -227,6 +245,13 @@ std::wstring_view I18nCatalog::translate(const wchar_t* zh, const wchar_t* en) c
     alias_key.push_back(L'\x1f');
     alias_key += zh_sv;
     if (auto alias = builtin_dshn_aliases_.find(alias_key); alias != builtin_dshn_aliases_.end()) return alias->second;
+  }
+  // 最后查 DSH-N 自有文案的六语种内置译文；仍未命中才回退英文原文。
+  if (!builtin_dshn_translations_.empty()) {
+    std::wstring tr_key(en_sv);
+    tr_key.push_back(L'\x1f');
+    tr_key += zh_sv;
+    if (auto tr = builtin_dshn_translations_.find(tr_key); tr != builtin_dshn_translations_.end()) return tr->second;
   }
   return en_sv;
 }

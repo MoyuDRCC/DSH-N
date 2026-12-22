@@ -50,6 +50,7 @@ private:
   WideTable builtin_ambiguous_pair_;   // 同英文多译文时，按 (英文源文, 中文源文) 定位同一 key 的译文
   WideTable builtin_by_zh_;            // 英文未命中时，按中文源文回退的内置译文（只收唯一译文）
   WideTable builtin_dshn_aliases_;     // DSH-N 既有/改写 (英文, 中文) 源文对到 rc.4 键的静态对照译文
+  WideTable builtin_dshn_translations_;  // rc.4 无源文的 DSH-N 自有 (英文, 中文) 源文对的六语种内置译文
 };
 
 }  // namespace dsh::ui
