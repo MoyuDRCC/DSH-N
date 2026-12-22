@@ -960,16 +960,24 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
       incomplete = true;
       continue;
     }
+    // 与 rc.4 --sort=path 对齐：目录项先按名字排序再遍历，10 万文件上限截断的是排序后的前缀
+    std::vector<fs::directory_entry> entries;
     for (fs::directory_iterator end; it != end; it.increment(dec)) {
       if (dec) {
         incomplete = true;
         break;
       }
+      entries.push_back(*it);
+    }
+    std::stable_sort(entries.begin(), entries.end(), [](const fs::directory_entry& a, const fs::directory_entry& b) {
+      return a.path().filename().native() < b.path().filename().native();
+    });
+    std::vector<Frame> child_frames;
+    for (const fs::directory_entry& de : entries) {
       ++scanned;
       if ((scanned & 255u) == 0 && std::chrono::steady_clock::now() > deadline) {
         fail("workspace-file/search-failed", "Workspace file search timed out; narrow the workspace", {});
       }
-      const fs::directory_entry& de = *it;
       const std::string name = pathToUtf8(de.path().filename());
       std::string rel = frame.rel;
       if (!rel.empty()) rel.push_back('/');
@@ -991,7 +999,7 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
         Frame child{de.path(), rel, frame.rules};
         if (respect_gitignore) appendGitignoreRules(de.path(), rel, child.rules);
         // 目录不直接成为命中项：只从命中的文件推导祖先目录（空目录/符号链接不出现）。
-        stack.push_back(std::move(child));
+        child_frames.push_back(std::move(child));
       } else {
         if (ignored) continue;
         if (visited >= kMaxSearchEntries) {
@@ -1020,6 +1028,8 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
         if (stop_scan) break;
       }
     }
+    // 逆序压栈：出栈时子目录按名字升序 DFS
+    for (auto rit = child_frames.rbegin(); rit != child_frames.rend(); ++rit) stack.push_back(std::move(*rit));
   }
   // rc.4：先对全部结果按深度+路径排序，再取前 maxResults 条并置 truncated
   std::stable_sort(matches.begin(), matches.end(), [](const Match& a, const Match& b) {

@@ -621,10 +621,14 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
     item[k] = it.value();
   }
   if (def->group == SlotGroup::SurfaceReact && def->card == 3) {
-    // rc.4 的 chain select 是 JS 函数；经 QuickJS 桥接后变成字符串（"<function>"）。
-    // DSH-N 的 SlotSurface 只求值声明式选择器（true/对象），函数选择器按“恒命中”近似参与路由。
+    // rc.4 的 chain select 是 JS 函数；经 QuickJS 桥接后只能得到字符串（如 "<function>"），无法执行。
+    // DSH-N 的 SlotSurface 只求值声明式选择器（true 或对象）：函数型/非法 select 直接拒绝，不再静默恒命中。
     const auto sit = item.find("select");
-    if (sit != item.end() && !sit->is_boolean() && !sit->is_object()) item["select"] = true;
+    if (sit != item.end() && !sit->is_boolean() && !sit->is_object()) {
+      throw JsonRpcErrorException::invalidParams(
+          "chain slot \"" + std::string(def->name) +
+          "\" requires a declarative select (true or a selector object {prop,equals,in,truthy,all,any,not}); function selectors are not supported");
+    }
   }
   if (def->group == SlotGroup::SurfaceReact) {
     // 动态 React 组件模块必须位于该插件 web 根下；文件存在性与 import 失败由 Surface 侧诊断
