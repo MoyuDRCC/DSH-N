@@ -149,6 +149,7 @@ bool UiPluginHost::ensureSurfaceHost() {
       // 插件可控 intent 字段异常不得穿过 SlotSurface 消息回调打崩 UI 线程
     }
   };
+  surface_intent_handler_ = intent_handler;
   surface->setIntentHandler(intent_handler);
   // 设置页分区视图共用同一 SlotBroker，只渲染 settings.section 的 React 条目。
   auto settings_surface = std::make_shared<SlotSurface>(broker);
@@ -164,6 +165,46 @@ bool UiPluginHost::ensureSurfaceHost() {
   lk.unlock();
   refreshSurfaceSlots();
   return true;
+}
+
+bool UiPluginHost::seatHasEntries(std::string_view slot_key) const {
+  std::shared_ptr<SlotBroker> broker;
+  {
+    std::scoped_lock lk(surface_mu_);
+    broker = surface_broker_;
+  }
+  if (!broker) return false;
+  const uint64_t rev = broker->revision();
+  std::scoped_lock clk(seat_cache_mu_);
+  if (seat_cache_rev_ != rev) {
+    seat_nonempty_.clear();
+    const nlohmann::json snap = broker->snapshot();
+    for (const auto& sl : snap.value("slots", nlohmann::json::array())) {
+      const auto& es = sl.value("entries", nlohmann::json::array());
+      if (es.is_array() && !es.empty()) seat_nonempty_.insert(sl.value("key", std::string{}));
+    }
+    seat_cache_rev_ = rev;
+  }
+  return seat_nonempty_.contains(std::string(slot_key));
+}
+
+// React 座位视图：按槽位名懒建独立 SlotSurface（共享同一 SlotBroker 与意图处理），供主 UI 具体座位嵌入。
+std::shared_ptr<SlotSurface> UiPluginHost::seatSurface(std::string_view slot_key) {
+  if (slot_key.empty()) return nullptr;
+  if (!ensureSurfaceHost()) return nullptr;
+  std::scoped_lock lk(surface_mu_);
+  auto it = seat_surfaces_.find(std::string(slot_key));
+  if (it != seat_surfaces_.end()) return it->second;
+  if (!surface_broker_ || !surface_intent_handler_) return nullptr;
+  auto seat = std::make_shared<SlotSurface>(surface_broker_);
+  seat->setTheme(bridge_.isDarkTheme() ? "dark" : "light");
+  if (ui_gateway_) {
+    if (auto started = ui_gateway_->ensureStarted()) seat->setModuleBase(started.value());
+  }
+  seat->setIntentHandler(surface_intent_handler_);
+  seat->setView(slot_key);
+  seat_surfaces_.emplace(std::string(slot_key), seat);
+  return seat;
 }
 
 void UiPluginHost::refreshSurfaceSlots() {

@@ -18,6 +18,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -160,6 +161,10 @@ public:
   void renderSurfacePage(const DshPalette& pal);
   // 原生设置页「插件设置」分区：独立 SlotSurface 视图，渲染 settings.section 的 React 条目
   void renderSettingsSurfaceSection(const DshPalette& pal, std::function<void()> onBack);
+  // React 座位视图：按槽位名懒建独立 SlotSurface（共享 SlotBroker），供主 UI 具体座位嵌入并渲染该槽位的 React 条目
+  std::shared_ptr<SlotSurface> seatSurface(std::string_view slot_key);
+  // 该槽位当前是否有可渲染的 React 条目（按 broker revision 缓存）
+  bool seatHasEntries(std::string_view slot_key) const;
 
   // 2) 右侧 Dock 标签页槽位
   std::vector<PluginDockTabDescriptor> activeDockTabs() const;
@@ -234,11 +239,16 @@ private:
   Subscription pre_exec_sub_;
 
   std::unique_ptr<PluginUiGateway> ui_gateway_;
-  std::mutex surface_mu_;
+  mutable std::mutex surface_mu_;
   std::mutex surface_refresh_mu_;
   std::shared_ptr<SlotBroker> surface_broker_;
   std::shared_ptr<SlotSurface> surface_;
   std::shared_ptr<SlotSurface> settings_surface_;
+  std::unordered_map<std::string, std::shared_ptr<SlotSurface>> seat_surfaces_;
+  std::function<void(const nlohmann::json&)> surface_intent_handler_;
+  mutable std::mutex seat_cache_mu_;
+  mutable uint64_t seat_cache_rev_ = UINT64_MAX;
+  mutable std::unordered_set<std::string> seat_nonempty_;
   // Surface 条目增量对账：稳定键 (slot, pluginId, id) → SlotBroker registration / 内容签名
   std::unordered_map<std::string, uint64_t> surface_registrations_;
   std::unordered_map<std::string, std::string> surface_signatures_;

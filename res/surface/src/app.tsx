@@ -547,8 +547,12 @@ function HocSlot({ slot }: { slot: Slot }) {
 function SlotSection({ slot, view }: { slot: Slot; view?: string }) {
   const shadowed = slot.shadowed || 0;
   const settingsView = view === 'settings.section';
+  // 座位视图：除 settings.section 外的具名槽位只渲染组件本身，不显示检查器头部与空态。
+  const seatView = !!view && !settingsView;
+  if (seatView && slot.entries.length === 0) return null;
   return (
     <section className={'slot slot-' + slot.kind} data-slot={slot.key} data-slot-kind={slot.kind}>
+      {!seatView && (
       <header className="slot-head">
         <div className="slot-id">
           <span className={'kind kind-' + slot.kind}>{slot.kind}</span>
@@ -560,13 +564,14 @@ function SlotSection({ slot, view }: { slot: Slot; view?: string }) {
           {shadowed > 0 ? <span className="shadowed">遮蔽 {shadowed}</span> : null}
         </div>
       </header>
+      )}
       <div className="slot-body">
         {slot.kind === 'single' ? (
           slot.entries.length ? (
             <EntryFrame slotKey={slot.key} entry={slot.entries[0]}>
               <DescriptorView slotKey={slot.key} entry={slot.entries[0]} descriptor={slot.entries[0].component || { type: 'text', text: '' }} />
             </EntryFrame>
-          ) : <EmptySlot />
+          ) : (seatView ? null : <EmptySlot />)
         ) : slot.kind === 'list' ? (
           slot.entries.length ? slot.entries.map((entry) => (
             settingsView ? (
@@ -581,7 +586,7 @@ function SlotSection({ slot, view }: { slot: Slot; view?: string }) {
                 <DescriptorView slotKey={slot.key} entry={entry} descriptor={entry.component || { type: 'text', text: '' }} />
               </EntryFrame>
             )
-          )) : <EmptySlot />
+          )) : (seatView ? null : <EmptySlot />)
         ) : slot.kind === 'keyed' ? (
           <KeyedSlot slot={slot} />
         ) : slot.kind === 'chain' ? (
@@ -599,7 +604,8 @@ function App() {
   const { snapshot } = current;
   const slots = snapshot.slots || [];
   const view = current.view || '';
-  const embed = view === 'settings.section';
+  const seat = view !== '' && view !== 'settings.section';
+  const embed = view !== '';
   const visibleSlots = view ? slots.filter((slot) => slot.key === view) : slots;
   const entries = slots.reduce((n, s) => n + s.entries.length, 0);
   const isPreview = transport === 'preview';
@@ -614,7 +620,7 @@ function App() {
   };
   return (
     <SurfaceContext.Provider value={runtime}>
-    <div className={'surface ' + (isPreview ? 'preview' : 'webview') + (embed ? ' embed' : '')} data-surface-view={view}>
+    <div className={'surface ' + (isPreview ? 'preview' : 'webview') + (embed ? ' embed' : '') + (seat ? ' seat' : '')} data-surface-view={view}>
       {!embed && (
       <header className="topbar">
         <div className="brand">

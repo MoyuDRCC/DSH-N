@@ -195,3 +195,7 @@ html:has(.surface.embed), html:has(.surface.embed) body, html:has(.surface.embed
 .surface.embed .entry { padding: 0; border: 0; background: transparent; }
 .settings-entry { display: flex; flex-direction: column; gap: 10px; }
 .settings-entry-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--fg); }
+
+/* 座位视图：嵌进主 UI 的小组件只保留自身内容，无页面内边距 */
+.surface.seat { padding: 0; }
+.surface.seat .slot-body { gap: 8px; }
