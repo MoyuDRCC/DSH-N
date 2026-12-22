@@ -249,7 +249,7 @@ uint32_t unicodeSimpleLower(uint32_t c) {
   if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return c + 0x20;
   if (c >= 0x100 && c <= 0x17F) {
     if (c == 0x130) return 0x69;
-    if (c == 0x131) return c;
+    if (c == 0x131 || c == 0x138) return c;
     if (c == 0x178) return 0xFF;
     return (c & 1) ? c : c + 1;
   }

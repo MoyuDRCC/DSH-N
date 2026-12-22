@@ -905,11 +905,17 @@ public:
       }
 
       // 内容编码：仅 identity 与 gzip/x-gzip；gzip 边收边解压（压缩流未到 Z_STREAM_END 视为截断）
-      const std::string ce_raw = toLowerAscii(trimHttpWs(meta.headerValue("content-encoding")));
-      const bool is_gzip = (ce_raw == "gzip" || ce_raw == "x-gzip");
-      if (!ce_raw.empty() && ce_raw != "identity" && !is_gzip) {
+      // 取全部 Content-Encoding 头（重复头也合并），去掉 identity 后只允许唯一 gzip/x-gzip
+      std::vector<std::string> ce_tokens;
+      for (const auto& v : headerValues(meta, "content-encoding")) {
+        for (auto& t : splitHeaderList(v)) {
+          if (t != "identity") ce_tokens.push_back(std::move(t));
+        }
+      }
+      const bool is_gzip = (ce_tokens.size() == 1 && (ce_tokens[0] == "gzip" || ce_tokens[0] == "x-gzip"));
+      if (!ce_tokens.empty() && !is_gzip) {
         return Error::make(ErrorDomain::Network, "UNSUPPORTED_CONTENT_ENCODING",
-                           "Unsupported Content-Encoding: " + ce_raw, true);
+                           "Unsupported Content-Encoding", true);
       }
       std::optional<GzipStreamDecoder> gzip;
       if (is_gzip && on_chunk) gzip.emplace(on_chunk);

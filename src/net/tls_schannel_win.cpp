@@ -89,7 +89,10 @@ public:
   Result<void> handshake(int64_t timeout_ms, std::stop_token stop) {
     // TLS 1.3 只有通过 SCH_CREDENTIALS 才生效（旧 SCHANNEL_CRED 只能协商到 TLS 1.2）
     TLS_PARAMETERS tls_params{};
-    tls_params.grbitDisabledProtocols = 0;
+    // 显式禁用 TLS1.2 以下的旧协议：grbitDisabledProtocols=0 表示不禁止任何协议，
+    // 在系统默认启用旧版的机器上会协商回落（SCH_USE_STRONG_CRYPTO 只限制密码套件不限版本）
+    tls_params.grbitDisabledProtocols = SP_PROT_PCT1_CLIENT | SP_PROT_SSL2_CLIENT | SP_PROT_SSL3_CLIENT |
+                                        SP_PROT_TLS1_0_CLIENT | SP_PROT_TLS1_1_CLIENT;
     SCH_CREDENTIALS creds{};
     creds.dwVersion = SCH_CREDENTIALS_VERSION;
     creds.dwFlags = SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO;
