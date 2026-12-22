@@ -734,6 +734,11 @@ Result<McpOAuthMetadata> McpOAuthClient::discoverMetadata(std::string_view www_a
         }
       }
       if (const std::string r = jsonStringOr(*prm, "resource"); !r.empty() && isAllowedOAuthUrl(r)) {
+        // RFC 9728：PRM 的 resource 必须就是本服务 URL，不能借合法授权服务器取他方令牌
+        if (normalizeServerUrl(r) != normalizeServerUrl(cfg_.url)) {
+          return Error::make(ErrorDomain::Mcp, "MCP_OAUTH_INCOMPLETE_META",
+                             "OAuth protected resource metadata resource does not match the server URL");
+        }
         discovered_resource = normalizeServerUrl(r);
       }
       break;
@@ -759,8 +764,14 @@ Result<McpOAuthMetadata> McpOAuthClient::discoverMetadata(std::string_view www_a
                        "Failed to discover OAuth authorization server metadata");
   }
 
+  // RFC 8414 §3.3：issuer 必填且必须与发现该元数据的授权服务器 URL 一致
+  const std::string issuer_value = jsonStringOr(*as_meta, "issuer");
+  if (issuer_value.empty() || normalizeServerUrl(issuer_value) != normalizeServerUrl(auth_server_base)) {
+    return Error::make(ErrorDomain::Mcp, "MCP_OAUTH_INCOMPLETE_META",
+                       "OAuth metadata issuer is missing or does not match the authorization server URL");
+  }
   McpOAuthMetadata meta;
-  meta.issuer = jsonStringOr(*as_meta, "issuer", auth_server_base);
+  meta.issuer = issuer_value;
   meta.authorization_endpoint = jsonStringOr(*as_meta, "authorization_endpoint");
   meta.token_endpoint = jsonStringOr(*as_meta, "token_endpoint");
   meta.registration_endpoint = jsonStringOr(*as_meta, "registration_endpoint");
