@@ -219,6 +219,28 @@ Result<void> writeFileAtomic(const std::filesystem::path& raw_target_path,
     }
   }
 
+  // 清理上次崩溃遗留的临时文件：同名 .tmp-<8hex> 且超过 5 分钟未修改（避免误删并发写入中的临时文件）
+  if (target_path.has_parent_path()) {
+    std::error_code clean_ec;
+    const auto now = std::filesystem::file_time_type::clock::now();
+    std::filesystem::path prefix = target_path.filename();
+    prefix += ".tmp-";
+    for (std::filesystem::directory_iterator it(target_path.parent_path(), clean_ec), end;
+         !clean_ec && it != end; it.increment(clean_ec)) {
+      std::error_code file_ec;
+      if (!it->is_regular_file(file_ec)) continue;
+      const auto name = it->path().filename().native();
+      if (name.size() != prefix.native().size() + 8 ||
+          name.compare(0, prefix.native().size(), prefix.native()) != 0) {
+        continue;
+      }
+      const auto mtime = it->last_write_time(file_ec);
+      if (!file_ec && now - mtime > std::chrono::minutes(5)) {
+        std::filesystem::remove(it->path(), clean_ec);
+      }
+    }
+  }
+
   auto tmp_path = target_path;
   tmp_path += ".tmp-" + crypto::randomUuidV4().substr(0, 8);
 
@@ -264,6 +286,10 @@ Result<void> writeFileAtomic(const std::filesystem::path& raw_target_path,
   }
   return Result<void>::success();
 #else
+  if (owner_only_0600 && target_path.has_parent_path()) {
+    // 敏感文件的父目录仅属主可访问（对齐 rc.4 credentials 目录 0700 口径）
+    (void)::chmod(target_path.parent_path().c_str(), 0700);
+  }
   const mode_t mode = owner_only_0600 ? 0600 : 0644;
   const int fd = ::open(tmp_path.c_str(), O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, mode);
   if (fd < 0) {
