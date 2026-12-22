@@ -1623,7 +1623,8 @@ Result<void> runRadiusDeviceLogin(compat::AuthorizationSession& session, net::IH
   const std::string user_code = jsonString(*dj, "user_code");
   const std::string verification_uri = jsonString(*dj, "verification_uri");
   const auto expires_in = jsonNumber(*dj, "expires_in");
-  if (device_code.empty() || user_code.empty() || !isHttpsUrl(verification_uri) || !expires_in) {
+  if (device_code.empty() || user_code.empty() ||
+      !(verification_uri.starts_with("https://") || verification_uri.starts_with("http://")) || !expires_in) {
     return loginError("INVALID_DEVICE_CODE_RESPONSE", "Radius OAuth device response is missing required fields");
   }
   session.notify(compat::AuthorizationNotice{
@@ -1673,7 +1674,9 @@ Result<void> runRadiusBrowserLogin(compat::AuthorizationSession& session, net::I
   const std::string verifier = crypto::toBase64Url(verifier_bytes);
   const std::string challenge = crypto::sha256Base64Url(verifier);
   const std::string state = crypto::randomUuidV4();
-  const std::string authorize_url = endpoint + "?response_type=code&client_id=" + formUrlEncode(kRadiusClientId) +
+  // 上游用 new URL(endpoint) 后整体替换 search：endpoint 自带查询串也要去掉再拼
+  std::string endpoint_base = endpoint.substr(0, endpoint.find_first_of("?#"));
+  const std::string authorize_url = endpoint_base + "?response_type=code&client_id=" + formUrlEncode(kRadiusClientId) +
                                     "&redirect_uri=" + formUrlEncode(kRadiusRedirectUri) + "&scope=" +
                                     formUrlEncode(kRadiusScope) + "&code_challenge=" + formUrlEncode(challenge) +
                                     "&code_challenge_method=S256&handoff=url&state=" + formUrlEncode(state);
@@ -1681,6 +1684,11 @@ Result<void> runRadiusBrowserLogin(compat::AuthorizationSession& session, net::I
   dsh::account::LoopbackCallbackServer callback;
   auto started = callback.start("/oauth/callback", 1456);
   if (!started) return started.error();
+  // redirect_uri 固定 1456：LoopbackCallbackServer 在端口占用时会静默退回临时端口，这里必须严格校验
+  if (callback.port() != 1456) {
+    callback.close();
+    return loginError("RADIUS_CALLBACK_BIND_FAILED", "Could not bind Radius OAuth callback port 1456");
+  }
   session.notify(compat::AuthorizationNotice{
       std::string("Listening for OAuth callback on ") + kRadiusRedirectUri, std::nullopt, std::nullopt});
   session.notify(compat::AuthorizationNotice{"Continue in your browser.", authorize_url, std::nullopt});
@@ -1690,14 +1698,19 @@ Result<void> runRadiusBrowserLogin(compat::AuthorizationSession& session, net::I
     callback.close();
     return cb.error();
   }
-  const bool ok_code = cb.value().error.empty() && !cb.value().code.empty();
-  callback.respondHtml(ok_code ? 200 : 400, dsh::account::buildOAuthCallbackHtml(ok_code));
-  callback.close();
   if (!cb.value().error.empty()) {
-    return loginError("RADIUS_AUTHORIZATION_FAILED", "Radius authorization failed: " + cb.value().error);
+    const std::string detail = cb.value().error_description.empty() ? cb.value().error : cb.value().error_description;
+    callback.respondHtml(400, dsh::account::buildOAuthCallbackHtml(false));
+    callback.close();
+    return loginError("RADIUS_AUTHORIZATION_FAILED", "Radius authorization failed: " + detail);
   }
-  if (cb.value().code.empty()) return loginError("MISSING_AUTHORIZATION_CODE", "Missing authorization code");
+  if (cb.value().code.empty()) {
+    callback.respondHtml(400, dsh::account::buildOAuthCallbackHtml(false));
+    callback.close();
+    return loginError("MISSING_AUTHORIZATION_CODE", "Missing authorization code");
+  }
 
+  // 上游 complete(code) 在回调处理器内完成换票：交换成功才回成功页，失败 502（radius.js/callback-server.js）
   auto tok = requestRadiusToken(transport,
                                 joinForm({{"grant_type", "authorization_code"},
                                           {"client_id", kRadiusClientId},
@@ -1705,6 +1718,8 @@ Result<void> runRadiusBrowserLogin(compat::AuthorizationSession& session, net::I
                                           {"code", cb.value().code},
                                           {"code_verifier", verifier}}),
                                 stop);
+  callback.respondHtml(tok.ok ? 200 : 502, dsh::account::buildOAuthCallbackHtml(tok.ok));
+  callback.close();
   if (!tok.ok) return loginError("RADIUS_TOKEN_EXCHANGE_FAILED", tok.message);
   return session.commit(tok.grant);
 }
