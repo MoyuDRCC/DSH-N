@@ -298,7 +298,7 @@ LoopbackCallbackServer::~LoopbackCallbackServer() {
 #endif
 }
 
-Result<void> LoopbackCallbackServer::start(std::string_view callback_path) {
+Result<void> LoopbackCallbackServer::start(std::string_view callback_path, uint16_t preferred_port) {
   close();
   if (callback_path.empty()) {
     callback_path_ = "/oauth/callback";
@@ -315,56 +315,60 @@ Result<void> LoopbackCallbackServer::start(std::string_view callback_path) {
     }
     wsa_initialized_ = true;
   }
-  SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  if (s == INVALID_SOCKET) {
-    return Error::make(ErrorDomain::Network, "SOCKET_CREATE_FAILED", "Failed to create loopback socket");
-  }
-  listen_sock_ = static_cast<uintptr_t>(s);
-#else
-  const int s = ::socket(AF_INET, SOCK_STREAM, 0);
-  if (s < 0) {
-    return Error::make(ErrorDomain::Network, "SOCKET_CREATE_FAILED", "Failed to create loopback socket");
-  }
-  listen_sock_ = static_cast<uintptr_t>(s);
 #endif
 
-  sockaddr_in addr{};
-  addr.sin_family = AF_INET;
-  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);  // 严格仅监听 127.0.0.1
-  addr.sin_port = htons(0);
-
+  // 尝试绑定指定端口（0=随机临时端口）。指定端口让 MCP OAuth 的 redirect_uri 跨会话稳定，
+  // 从而 client_key 稳定、复用已动态注册的客户端；占用时再退回临时端口。
+  auto tryBind = [&](uint16_t wanted) -> bool {
 #if defined(_WIN32)
-  // Windows 启用 SO_EXCLUSIVEADDRUSE 防止本地端口劫持
-  const BOOL excl = TRUE;
-  ::setsockopt(static_cast<SOCKET>(listen_sock_), SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
-               reinterpret_cast<const char*>(&excl), sizeof(excl));
-  if (::bind(static_cast<SOCKET>(listen_sock_), reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0 ||
-      ::listen(static_cast<SOCKET>(listen_sock_), 4) != 0) {
-    close();
-    return Error::make(ErrorDomain::Network, "LOOPBACK_BIND_FAILED", "Failed to bind 127.0.0.1 ephemeral port");
-  }
-  sockaddr_in bound{};
-  int bound_len = sizeof(bound);
-  if (::getsockname(static_cast<SOCKET>(listen_sock_), reinterpret_cast<sockaddr*>(&bound), &bound_len) != 0) {
-    close();
-    return Error::make(ErrorDomain::Network, "GETSOCKNAME_FAILED", "Failed to query bound loopback port");
-  }
+    SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return false;
+    listen_sock_ = static_cast<uintptr_t>(s);
 #else
-  if (::bind(static_cast<int>(listen_sock_), reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0 ||
-      ::listen(static_cast<int>(listen_sock_), 4) != 0) {
-    close();
-    return Error::make(ErrorDomain::Network, "LOOPBACK_BIND_FAILED", "Failed to bind 127.0.0.1 ephemeral port");
-  }
-  sockaddr_in bound{};
-  socklen_t bound_len = sizeof(bound);
-  if (::getsockname(static_cast<int>(listen_sock_), reinterpret_cast<sockaddr*>(&bound), &bound_len) != 0) {
-    close();
-    return Error::make(ErrorDomain::Network, "GETSOCKNAME_FAILED", "Failed to query bound loopback port");
-  }
+    const int s = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0) return false;
+    listen_sock_ = static_cast<uintptr_t>(s);
 #endif
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);  // 严格仅监听 127.0.0.1
+    addr.sin_port = htons(wanted);
+#if defined(_WIN32)
+    // Windows 启用 SO_EXCLUSIVEADDRUSE 防止本地端口劫持
+    const BOOL excl = TRUE;
+    ::setsockopt(static_cast<SOCKET>(listen_sock_), SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                 reinterpret_cast<const char*>(&excl), sizeof(excl));
+    if (::bind(static_cast<SOCKET>(listen_sock_), reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0 ||
+        ::listen(static_cast<SOCKET>(listen_sock_), 4) != 0) {
+      close();
+      return false;
+    }
+    sockaddr_in bound{};
+    int bound_len = sizeof(bound);
+    if (::getsockname(static_cast<SOCKET>(listen_sock_), reinterpret_cast<sockaddr*>(&bound), &bound_len) != 0) {
+      close();
+      return false;
+    }
+#else
+    if (::bind(static_cast<int>(listen_sock_), reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0 ||
+        ::listen(static_cast<int>(listen_sock_), 4) != 0) {
+      close();
+      return false;
+    }
+    sockaddr_in bound{};
+    socklen_t bound_len = sizeof(bound);
+    if (::getsockname(static_cast<int>(listen_sock_), reinterpret_cast<sockaddr*>(&bound), &bound_len) != 0) {
+      close();
+      return false;
+    }
+#endif
+    port_ = ntohs(bound.sin_port);
+    return true;
+  };
 
-  port_ = ntohs(bound.sin_port);
-  return Result<void>::success();
+  if (preferred_port != 0 && tryBind(preferred_port)) return Result<void>::success();
+  if (tryBind(0)) return Result<void>::success();
+  return Error::make(ErrorDomain::Network, "LOOPBACK_BIND_FAILED", "Failed to bind 127.0.0.1 loopback port");
 }
 
 std::string LoopbackCallbackServer::origin() const {

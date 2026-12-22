@@ -38,8 +38,8 @@ public:
   LoopbackCallbackServer(const LoopbackCallbackServer&) = delete;
   LoopbackCallbackServer& operator=(const LoopbackCallbackServer&) = delete;
 
-  // 绑定 127.0.0.1:0 并开始监听（默认回调路径 /oauth/callback）
-  Result<void> start(std::string_view callback_path = "/oauth/callback");
+  // 绑定 127.0.0.1:preferred_port（0=随机临时端口，占用时回退临时端口）并开始监听（默认回调路径 /oauth/callback）
+  Result<void> start(std::string_view callback_path = "/oauth/callback", uint16_t preferred_port = 0);
 
   uint16_t port() const noexcept { return port_; }
   std::string origin() const;

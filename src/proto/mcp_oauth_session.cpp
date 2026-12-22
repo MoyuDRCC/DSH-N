@@ -173,8 +173,12 @@ McpOAuthSessionResult McpOAuthSession::run(std::stop_token stop,
   if (!meta_res) return finishFail(meta_res.error().message);
   const auto& meta = meta_res.value();
 
-  const std::string callback_path =
-      "/mcp/oauth/callback/" + crypto::sha256Hex(oauth.grantKey()).substr(0, 32);
+  const std::string grant_hash = crypto::sha256Hex(oauth.grantKey());
+  const std::string callback_path = "/mcp/oauth/callback/" + grant_hash.substr(0, 32);
+  // 由 grantKey 派生固定回环端口：redirect_uri 跨会话稳定 → client_key 稳定 → 复用已注册的动态客户端
+  // （rc.4 用固定 Web origin 作 redirectUri，DSH-N 用固定回环端口达到同样效果；端口占用时 start 会退回临时端口）
+  const uint16_t preferred_port =
+      static_cast<uint16_t>(43000 + (std::stoul(grant_hash.substr(32, 4), nullptr, 16) % 20000));
 
   // 支持复用缓存动态客户端遇到 invalid_client 时自动注销并重新动态注册一次
   for (int reg_attempt = 0; reg_attempt < 2; ++reg_attempt) {
@@ -184,7 +188,7 @@ McpOAuthSessionResult McpOAuthSession::run(std::stop_token stop,
     }
 
     account::LoopbackCallbackServer cb;
-    if (auto st = cb.start(callback_path); !st) {
+    if (auto st = cb.start(callback_path, preferred_port); !st) {
       return finishFail(st.error().message);
     }
     const std::string redirect_uri = cb.redirectUri();
