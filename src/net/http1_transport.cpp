@@ -416,11 +416,15 @@ Result<std::unique_ptr<ISocketStream>> establishSocks5Tunnel(
   // 3) CONNECT 请求：IPv4/IPv6 字面量按 RFC 1928 使用 ATYP=0x01/0x04，socks5h 域名使用 ATYP=0x03
   std::string connect_host = target.host;
   if (proxy.kind == ProxyKind::Socks5) {
+    // socks5 必须由本地解析并发送 IP 字面量；解析失败不得退化为把域名交给代理（防 DNS 泄漏/绕过）
     auto step_ms = budget.clampTimeout(timeout_ms);
     if (!step_ms) return step_ms.error();
-    if (auto eps = resolveHost(target.host, target.port, false, step_ms.value(), stop); eps && !eps.value().empty()) {
-      connect_host = eps.value().front().ip;
+    auto eps = resolveHost(target.host, target.port, false, step_ms.value(), stop);
+    if (!eps || eps.value().empty()) {
+      return Error::make(ErrorDomain::Network, "SOCKS5_DNS_FAILED",
+                         "Failed to resolve SOCKS5 target host locally", true);
     }
+    connect_host = eps.value().front().ip;
   }
   if (connect_host.empty() || connect_host.size() > 255) {
     return Error::make(ErrorDomain::Network, "SOCKS5_BAD_HOST", "Invalid or overly long SOCKS5 target host");

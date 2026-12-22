@@ -5,6 +5,12 @@
 
 namespace dsh::net {
 
+namespace {
+// 单行与单事件 data 缓冲上限，防恶意流无限增长
+constexpr size_t kMaxLineBytes = 16u * 1024u * 1024u;
+constexpr size_t kMaxEventDataBytes = 16u * 1024u * 1024u;
+}  // namespace
+
 void SseParser::feed(std::string_view chunk) {
   if (chunk.empty()) return;
 
@@ -47,13 +53,16 @@ void SseParser::consumeBytes(std::string_view data) {
         continue;  // 吞掉跨 chunk 的 \r\n 中的 \n
       }
     }
-    if (ch == '\r') {
-      processLine(line_buf_);
+    if (ch == '\r' || ch == '\n') {
+      if (line_overflow_) {
+        line_overflow_ = false;  // 丢弃超长行（不派发），内存保持有界
+      } else {
+        processLine(line_buf_);
+      }
       line_buf_.clear();
-      pending_cr_ = true;
-    } else if (ch == '\n') {
-      processLine(line_buf_);
-      line_buf_.clear();
+      pending_cr_ = (ch == '\r');
+    } else if (line_buf_.size() >= kMaxLineBytes) {
+      line_overflow_ = true;
     } else {
       line_buf_.push_back(ch);
     }
@@ -66,8 +75,9 @@ void SseParser::finish() {
   line_buf_.clear();
   cur_event_.clear();
   cur_data_.clear();
-  cur_retry_.reset();
   has_data_ = false;
+  line_overflow_ = false;
+  event_overflow_ = false;
   pending_cr_ = false;
 }
 
@@ -77,8 +87,10 @@ void SseParser::reset() {
   cur_event_.clear();
   cur_data_.clear();
   last_event_id_.clear();
-  cur_retry_.reset();
+  retry_ms_.reset();
   has_data_ = false;
+  line_overflow_ = false;
+  event_overflow_ = false;
   bom_checked_ = false;
   pending_cr_ = false;
 }
@@ -108,11 +120,14 @@ void SseParser::processLine(std::string_view line) {
   }
 
   if (field == "data") {
-    if (has_data_) {
-      cur_data_.push_back('\n');
+    const size_t extra = (has_data_ ? 1 : 0) + value.size();
+    if (cur_data_.size() + extra > kMaxEventDataBytes) {
+      event_overflow_ = true;
+    } else {
+      if (has_data_) cur_data_.push_back('\n');
+      cur_data_.append(value);
+      has_data_ = true;
     }
-    cur_data_.append(value);
-    has_data_ = true;
   } else if (field == "event") {
     cur_event_.assign(value);
   } else if (field == "id") {
@@ -137,27 +152,28 @@ void SseParser::processLine(std::string_view line) {
         ms = ms * 10 + digit;
       }
       if (valid) {
-        cur_retry_ = ms;
+        retry_ms_ = ms;
       }
     }
   }
 }
 
 void SseParser::dispatchEvent() {
-  if (!has_data_) {
+  if (!has_data_ || event_overflow_) {
     cur_event_.clear();
-    cur_retry_.reset();
+    cur_data_.clear();
+    has_data_ = false;
+    event_overflow_ = false;
     return;
   }
   SseEvent ev;
   ev.event = cur_event_.empty() ? "message" : std::move(cur_event_);
   ev.data = std::move(cur_data_);
   ev.id = last_event_id_;
-  ev.retry_ms = cur_retry_;
+  ev.retry_ms = retry_ms_;
 
   cur_event_.clear();
   cur_data_.clear();
-  cur_retry_.reset();
   has_data_ = false;
 
   if (cb_) {

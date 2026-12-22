@@ -32,7 +32,7 @@ struct ProxyEndpoint {
 // 环境变量代理决策引擎（严格对齐 @deepseek-ai/util-http-proxy/policy.ts）：
 // 1. Loopback 目标（localhost / *.localhost / 127.0.0.0/8 / ::1）恒定直连，忽略任何代理配置；
 // 2. no_proxy > NO_PROXY：支持 '*'、IP 字面量、CIDR 网段、域名后缀（.example.com 匹配根域与子域）及可选 :port；
-// 3. 变量优先级：https 目标取 https_proxy > HTTPS_PROXY；http 目标取 http_proxy > HTTP_PROXY；未配置时回退 all_proxy > ALL_PROXY；
+// 3. 变量优先级：协议专属变量 > all_proxy > ALL_PROXY；仅 HTTPS 在均未配置时再回退 http_proxy > HTTP_PROXY；
 // 4. 仅支持 http:// 与 https:// 代理；高优先级变量非空但协议非法时直接忽略，绝不回退至 all_proxy。
 class ProxyPolicy {
 public:

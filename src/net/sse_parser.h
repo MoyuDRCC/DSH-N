@@ -41,8 +41,11 @@ private:
   std::string cur_event_;
   std::string cur_data_;
   std::string last_event_id_;
-  std::optional<int64_t> cur_retry_;
+  // 重连间隔是流级持久状态（不随空块或事件派发清空），直到 reset 才重置
+  std::optional<int64_t> retry_ms_;
   bool has_data_ = false;
+  bool line_overflow_ = false;   // 超长单行已丢弃，等换行后复位
+  bool event_overflow_ = false;  // 单事件 data 超上限，派发时静默丢弃
   bool bom_checked_ = false;
   bool pending_cr_ = false;
 };

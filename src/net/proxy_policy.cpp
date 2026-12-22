@@ -94,6 +94,8 @@ bool matchesNoProxyRule(std::string_view raw_rule, std::string_view lower_host, 
   std::string_view rule = trimAscii(raw_rule);
   if (rule.empty()) return false;
   if (rule == "*") return true;
+  // "*.example.com" 与 ".example.com" 同义
+  if (rule.starts_with("*.")) rule.remove_prefix(1);
 
   // 解析可选端口后缀（注意区分 IPv6 方括号 [::1]:8080 与 CIDR /24）
   std::optional<uint16_t> rule_port;
@@ -246,14 +248,24 @@ bool ProxyPolicy::isLoopbackHost(std::string_view host) {
 
   std::array<uint8_t, 4> ip4{};
   if (parseIpv4Bytes(h, ip4)) {
-    return ip4[0] == 127;
+    // 127.0.0.0/8 与 0.0.0.0（本机未指定地址）都视为本机，绕过代理
+    return ip4[0] == 127 || (ip4[0] == 0 && ip4[1] == 0 && ip4[2] == 0 && ip4[3] == 0);
   }
   std::array<uint8_t, 16> ip6{};
   if (parseIpv6Bytes(h, ip6)) {
+    bool high_zero = true;
     for (int i = 0; i < 15; ++i) {
-      if (ip6[i] != 0) return false;
+      if (ip6[i] != 0) { high_zero = false; break; }
     }
-    return ip6[15] == 1;
+    if (high_zero) return ip6[15] == 0 || ip6[15] == 1;  // :: 与 ::1
+    // v4-mapped ::ffff:a.b.c.d：按内嵌 IPv4 判断
+    bool mapped = true;
+    for (int i = 0; i < 10; ++i) {
+      if (ip6[i] != 0) { mapped = false; break; }
+    }
+    if (mapped && ip6[10] == 0xFF && ip6[11] == 0xFF) {
+      return ip6[12] == 127 || (ip6[12] == 0 && ip6[13] == 0 && ip6[14] == 0 && ip6[15] == 0);
+    }
   }
   return false;
 }
@@ -289,27 +301,34 @@ std::optional<ProxyEndpoint> ProxyPolicy::selectFor(const ParsedUrl& target) con
 
   const std::string lower_host = toLowerAscii(target.host);
   if (auto no_proxy = pickNonEmpty("no_proxy", "NO_PROXY"); no_proxy.has_value()) {
+    // 条目可按逗号或空白（空格/制表符）分隔
     std::string_view s = *no_proxy;
     size_t pos = 0;
-    while (pos <= s.size()) {
-      const size_t comma = s.find(',', pos);
-      const std::string_view item = (comma == std::string_view::npos) ? s.substr(pos) : s.substr(pos, comma - pos);
-      if (matchesNoProxyRule(item, lower_host, target.port)) return std::nullopt;
-      if (comma == std::string_view::npos) break;
-      pos = comma + 1;
+    while (pos < s.size()) {
+      while (pos < s.size() && (s[pos] == ',' || s[pos] == ' ' || s[pos] == '\t')) ++pos;
+      size_t end = pos;
+      while (end < s.size() && s[end] != ',' && s[end] != ' ' && s[end] != '\t') ++end;
+      if (end > pos && matchesNoProxyRule(s.substr(pos, end - pos), lower_host, target.port)) {
+        return std::nullopt;
+      }
+      pos = end;
     }
   }
 
-  std::optional<std::string> candidate =
+  // 优先级（对齐上游 policy.ts / undici）：协议专属变量 → ALL_PROXY → 仅 HTTPS 再回退 HTTP_PROXY
+  // 专属变量已配置但协议非法时直接忽略且绝不回退（视为用户明确指定）
+  std::optional<std::string> scheme_var =
       target.is_https ? pickNonEmpty("https_proxy", "HTTPS_PROXY")
                       : pickNonEmpty("http_proxy", "HTTP_PROXY");
-  if (candidate.has_value()) {
-    // 若协议专属代理变量已配置但协议不受支持，直接忽略且绝不回退至 all_proxy
-    return parseProxyUrl(*candidate);
-  }
+  if (scheme_var.has_value()) return parseProxyUrl(*scheme_var);
 
   if (auto fallback = pickNonEmpty("all_proxy", "ALL_PROXY"); fallback.has_value()) {
     return parseProxyUrl(*fallback);
+  }
+  if (target.is_https) {
+    if (auto http_fb = pickNonEmpty("http_proxy", "HTTP_PROXY"); http_fb.has_value()) {
+      return parseProxyUrl(*http_fb);
+    }
   }
   return std::nullopt;
 }
