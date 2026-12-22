@@ -10,6 +10,7 @@
 #include <schannel.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <vector>
 
@@ -88,6 +89,8 @@ public:
     sc.grbitEnabledProtocols = SP_PROT_TLS1_2_CLIENT | SP_PROT_TLS1_3_CLIENT;
     sc.dwFlags = SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO;
 
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(std::max<int64_t>(timeout_ms, 1));
     TimeStamp expiry{};
     SECURITY_STATUS st = ::AcquireCredentialsHandleW(
         nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_OUTBOUND, nullptr,
@@ -98,7 +101,7 @@ public:
     }
     has_cred_ = true;
 
-    auto step = runHandshakeLoop(/*initial=*/true, timeout_ms, stop);
+    auto step = runHandshakeLoop(/*initial=*/true, remainMs(deadline), stop);
     if (!step) return step.error();
 
     auto cert_ok = verifyServerCertificate(ctx_, sni_host_);
@@ -114,6 +117,8 @@ public:
 
   Result<size_t> readSome(std::span<char> out, int64_t timeout_ms, std::stop_token stop) override {
     if (out.empty()) return size_t{0};
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(std::max<int64_t>(timeout_ms, 1));
 
     // 1. 优先排空上一帧已解密但上层尚未读完的明文余量
     if (plain_off_ < plain_buf_.size()) {
@@ -164,7 +169,9 @@ public:
 
           // TLS 1.3 服务端握手后发送 NewSessionTicket 或 TLS 1.2 重协商会返回 SEC_I_RENEGOTIATE
           if (st == SEC_I_RENEGOTIATE) {
-            auto reneg = runHandshakeLoop(/*initial=*/false, timeout_ms, stop);
+            const int64_t rem = remainMs(deadline);
+            if (rem <= 0) return tlsTimeoutError();
+            auto reneg = runHandshakeLoop(/*initial=*/false, rem, stop);
             if (!reneg) return reneg.error();
             auto cert_ok = verifyServerCertificate(ctx_, sni_host_);
             if (!cert_ok) return cert_ok.error();
@@ -195,8 +202,10 @@ public:
       }
 
       // 3. 密文不足一整条 TLS 记录，从底层 Socket 追加读取
+      const int64_t rem = remainMs(deadline);
+      if (rem <= 0) return tlsTimeoutError();
       char tmp[16384];
-      auto n = inner_->readSome(tmp, timeout_ms, stop);
+      auto n = inner_->readSome(tmp, rem, stop);
       if (!n) return n.error();
       if (n.value() == 0) {
         if (cipher_buf_.empty()) {
@@ -211,6 +220,8 @@ public:
   }
 
   Result<void> writeAll(std::string_view data, int64_t timeout_ms, std::stop_token stop) override {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(std::max<int64_t>(timeout_ms, 1));
     const size_t max_chunk = std::max<size_t>(sizes_.cbMaximumMessage, 1024);
     std::vector<char> packet(sizes_.cbHeader + max_chunk + sizes_.cbTrailer);
 
@@ -245,7 +256,9 @@ public:
       }
 
       const size_t total_wire = bufs[0].cbBuffer + bufs[1].cbBuffer + bufs[2].cbBuffer;
-      auto wr = inner_->writeAll(std::string_view(packet.data(), total_wire), timeout_ms, stop);
+      const int64_t rem = remainMs(deadline);
+      if (rem <= 0) return tlsTimeoutError();
+      auto wr = inner_->writeAll(std::string_view(packet.data(), total_wire), rem, stop);
       if (!wr) return wr.error();
       offset += chunk;
     }
@@ -269,6 +282,16 @@ public:
   }
 
 private:
+  // 总超时预算：内层读写每次都按剩余时间传参，避免慢速对端逐次重置超时
+  static int64_t remainMs(std::chrono::steady_clock::time_point deadline) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) return 0;
+    return std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+  }
+  static Error tlsTimeoutError() {
+    return Error::make(ErrorDomain::Network, "TIMEOUT", "TLS operation timed out", true);
+  }
+
   size_t drainPlain(std::span<char> out) noexcept {
     const size_t avail = plain_buf_.size() - plain_off_;
     const size_t take = std::min(avail, out.size());
@@ -282,6 +305,8 @@ private:
   }
 
   Result<void> runHandshakeLoop(bool initial, int64_t timeout_ms, std::stop_token stop) {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(std::max<int64_t>(timeout_ms, 1));
     const ULONG req_flags = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT |
                             ISC_REQ_CONFIDENTIALITY | ISC_REQ_EXTENDED_ERROR |
                             ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM |
@@ -328,16 +353,23 @@ private:
       if (out_buf.pvBuffer != nullptr) {
         Result<void> wr = Result<void>::success();
         if (out_buf.cbBuffer > 0) {
+          const int64_t rem = remainMs(deadline);
+          if (rem <= 0) {
+            ::FreeContextBuffer(out_buf.pvBuffer);
+            return tlsTimeoutError();
+          }
           std::string_view tok(static_cast<const char*>(out_buf.pvBuffer), out_buf.cbBuffer);
-          wr = inner_->writeAll(tok, timeout_ms, stop);
+          wr = inner_->writeAll(tok, rem, stop);
         }
         ::FreeContextBuffer(out_buf.pvBuffer);
         if (!wr) return wr.error();
       }
 
       if (st == SEC_E_INCOMPLETE_MESSAGE) {
+        const int64_t rem = remainMs(deadline);
+        if (rem <= 0) return tlsTimeoutError();
         char tmp[16384];
-        auto n = inner_->readSome(tmp, timeout_ms, stop);
+        auto n = inner_->readSome(tmp, rem, stop);
         if (!n) return n.error();
         if (n.value() == 0) {
           return Error::make(ErrorDomain::Network, "TLS_HANDSHAKE_EOF",
@@ -362,8 +394,10 @@ private:
       }
       if (st == SEC_I_CONTINUE_NEEDED) {
         if (cipher_buf_.empty()) {
+          const int64_t rem = remainMs(deadline);
+          if (rem <= 0) return tlsTimeoutError();
           char tmp[16384];
-          auto n = inner_->readSome(tmp, timeout_ms, stop);
+          auto n = inner_->readSome(tmp, rem, stop);
           if (!n) return n.error();
           if (n.value() == 0) {
             return Error::make(ErrorDomain::Network, "TLS_HANDSHAKE_EOF",

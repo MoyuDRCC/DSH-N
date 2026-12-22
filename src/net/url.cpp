@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdint>
+#include <vector>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -156,6 +158,122 @@ void ensureWinsock() {
 }
 #endif
 
+// RFC 3492 Punycode 编码（仅编码方向，用于把 IDN 主机名转成 xn-- ASCII 形式）
+constexpr uint32_t kPunyBase = 36, kPunyTmin = 1, kPunyTmax = 26, kPunySkew = 38,
+                   kPunyDamp = 700, kPunyInitialBias = 72, kPunyInitialN = 128;
+
+char punyEncodeDigit(uint32_t d) {
+  return d < 26 ? static_cast<char>('a' + d) : static_cast<char>('0' + (d - 26));
+}
+
+uint32_t punyAdapt(uint32_t delta, uint32_t num_points, bool first_time) {
+  delta = first_time ? delta / kPunyDamp : delta >> 1;
+  delta += delta / num_points;
+  uint32_t k = 0;
+  while (delta > ((kPunyBase - kPunyTmin) * kPunyTmax) / 2) {
+    delta /= kPunyBase - kPunyTmin;
+    k += kPunyBase;
+  }
+  return k + (kPunyBase - kPunyTmin + 1) * delta / (delta + kPunySkew);
+}
+
+std::string punycodeEncode(const std::vector<uint32_t>& cps) {
+  std::string out;
+  uint32_t n = kPunyInitialN;
+  uint32_t delta = 0;
+  uint32_t bias = kPunyInitialBias;
+  size_t basic = 0;
+  for (uint32_t c : cps) {
+    if (c < 0x80) {
+      out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+      ++basic;
+    }
+  }
+  size_t handled = basic;
+  if (basic > 0) out.push_back('-');
+  while (handled < cps.size()) {
+    uint32_t m = UINT32_MAX;
+    for (uint32_t c : cps) {
+      if (c >= n && c < m) m = c;
+    }
+    delta += (m - n) * static_cast<uint32_t>(handled + 1);
+    n = m;
+    for (uint32_t c : cps) {
+      if (c < n) {
+        ++delta;
+      } else if (c == n) {
+        uint32_t q = delta;
+        for (uint32_t k = kPunyBase;; k += kPunyBase) {
+          const uint32_t t = k <= bias ? kPunyTmin : (k >= bias + kPunyTmax ? kPunyTmax : k - bias);
+          if (q < t) break;
+          out.push_back(punyEncodeDigit(t + (q - t) % (kPunyBase - t)));
+          q = (q - t) / (kPunyBase - t);
+        }
+        out.push_back(punyEncodeDigit(q));
+        bias = punyAdapt(delta, static_cast<uint32_t>(handled + 1), handled == basic);
+        delta = 0;
+        ++handled;
+      }
+    }
+    ++delta;
+    ++n;
+  }
+  return out;
+}
+
+bool utf8ToCodePoints(std::string_view s, std::vector<uint32_t>& out) {
+  for (size_t i = 0; i < s.size();) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    uint32_t cp = 0;
+    size_t len = 0;
+    if (c < 0x80) { cp = c; len = 1; }
+    else if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; len = 2; }
+    else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; len = 3; }
+    else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; len = 4; }
+    else return false;
+    if (i + len > s.size()) return false;
+    for (size_t k = 1; k < len; ++k) {
+      const unsigned char cc = static_cast<unsigned char>(s[i + k]);
+      if ((cc & 0xC0) != 0x80) return false;
+      cp = (cp << 6) | (cc & 0x3F);
+    }
+    out.push_back(cp);
+    i += len;
+  }
+  return true;
+}
+
+// 逐标签把主机名转 ASCII：非 ASCII 标签按 IDNA 前置 'xn--' 的 punycode 形式
+bool idnHostToAscii(std::string_view host, std::string& out) {
+  out.clear();
+  size_t pos = 0;
+  while (true) {
+    const size_t dot = host.find('.', pos);
+    const std::string_view label =
+        (dot == std::string_view::npos) ? host.substr(pos) : host.substr(pos, dot - pos);
+    bool non_ascii = false;
+    for (unsigned char c : label) {
+      if (c >= 0x80) { non_ascii = true; break; }
+    }
+    if (!non_ascii) {
+      out.append(label);
+    } else if (!label.empty()) {
+      std::vector<uint32_t> cps;
+      if (!utf8ToCodePoints(label, cps)) return false;
+      for (uint32_t& c : cps) {
+        if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
+      }
+      std::string enc = punycodeEncode(cps);
+      if (enc.size() + 4 > 63) return false;
+      out.append("xn--").append(enc);
+    }
+    if (dot == std::string_view::npos) break;
+    out.push_back('.');
+    pos = dot + 1;
+  }
+  return true;
+}
+
 }  // namespace
 
 Result<ParsedUrl> parseHttpUrl(std::string_view raw_url) {
@@ -251,6 +369,14 @@ Result<ParsedUrl> parseHttpUrl(std::string_view raw_url) {
     if (std::isspace(static_cast<unsigned char>(c)) || c == '\0') {
       return Error::make(ErrorDomain::Network, "INVALID_URL", "URL host contains invalid whitespace");
     }
+  }
+  // IDN：非 ASCII 标签转 punycode 的 xn-- ASCII 形式
+  {
+    std::string ascii_host;
+    if (!idnHostToAscii(out.host, ascii_host)) {
+      return Error::make(ErrorDomain::Network, "INVALID_URL", "URL host is not valid IDN");
+    }
+    out.host = std::move(ascii_host);
   }
 
   if (!port_str.empty()) {
