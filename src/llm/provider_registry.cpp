@@ -2931,6 +2931,12 @@ public:
           } else {
             auth_headers.emplace_back("x-api-key", secret);
           }
+        } else if (wire_protocol == "anthropic-messages" &&
+                   (used_oauth_grant || secret.find("sk-ant-oat") != std::string::npos)) {
+          // 任意 anthropic-messages 路由（含自定义路由）的 OAuth 令牌：对齐 pi-ai createClient → Bearer + Claude Code 身份头
+          auth_headers.emplace_back("Authorization", "Bearer " + secret);
+          auth_headers.emplace_back("x-app", "cli");
+          anthropic_oauth_beta = true;
         } else if (wire_protocol == "anthropic-messages" || wire_protocol == "deepseek-messages") {
           // 对齐原版 llm-deepseek-api-key：DeepSeek Messages API Key 模式与 Anthropic 统一走 x-api-key，保证 files-v3.json scope 跨端共享
           auth_headers.emplace_back("x-api-key", secret);
@@ -3415,7 +3421,8 @@ public:
       ChunkCallback tracked_on_chunk = [&](const StreamChunk& c) {
         StreamChunk mapped;
         const StreamChunk* out = &c;
-        if (anthropic_oauth_beta && c.kind == StreamChunk::Kind::ToolCallStart && !c.tool_name.empty()) {
+        if (anthropic_oauth_beta && wire_protocol == "anthropic-messages" &&
+            c.kind == StreamChunk::Kind::ToolCallStart && !c.tool_name.empty()) {
           // pi-ai fromClaudeCodeName：Claude Code 规范大小写（Bash/Read/…）反映射回本次请求声明的工具名（大小写无关匹配）
           mapped = c;
           for (const auto& tool : effective_req.tools) {
