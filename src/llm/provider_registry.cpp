@@ -2047,6 +2047,16 @@ public:
     auto resolveEnvVar = [&](std::string_view name) -> std::string {
       if (name.empty()) return {};
       const std::string key(name);
+      // Cloudflare 的 api-key 记录可携带 env 映射（账号 / 网关 ID）；pi-ai 把记录里的 env 并入该 provider 的解析环境
+      if (credentials_ && (profile_.provider_id == "cloudflare-workers-ai" ||
+                           profile_.provider_id == "cloudflare-ai-gateway")) {
+        auto rec_env = credentials_->readApiKeyRecordEnv("llm-pi-ai/" + profile_.provider_id);
+        if (rec_env) {
+          for (const auto& kv : rec_env.value()) {
+            if (kv.first == key) return kv.second;
+          }
+        }
+      }
       const char* value = std::getenv(key.c_str());
       return value != nullptr ? std::string(value) : std::string{};
     };

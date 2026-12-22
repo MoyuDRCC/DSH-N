@@ -35,7 +35,13 @@ Result<void> AuthorizationSession::commit(const nlohmann::json& payload) {
   if (payload.is_object() && payload.value("kind", std::string{}) == "api-key") {
     const std::string secret = payload.value("key", std::string{});
     if (secret.empty()) return authError("INVALID_API_KEY", "api-key payload has no key");
-    wr = service_.store_.writeApiKeyRecord(key_, secret);
+    CredentialStore::ApiKeyEnvMap env;
+    if (payload.contains("env") && payload["env"].is_object()) {
+      for (auto it = payload["env"].begin(); it != payload["env"].end(); ++it) {
+        if (it.value().is_string()) env.emplace_back(it.key(), it.value().get<std::string>());
+      }
+    }
+    wr = service_.store_.writeApiKeyRecord(key_, secret, env);
   } else {
     wr = service_.store_.writeGrantJsonRecord(key_, payload);
   }

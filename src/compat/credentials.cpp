@@ -704,7 +704,21 @@ Result<std::optional<std::string>> CredentialStore::readApiKeyRecord(std::string
   return cred_yaml::parseApiKeyRecordFromText(*text_res.value(), key);
 }
 
-Result<void> CredentialStore::writeApiKeyRecord(std::string_view key, std::string_view secret) {
+Result<CredentialStore::ApiKeyEnvMap> CredentialStore::readApiKeyRecordEnv(std::string_view key) const {
+  if (key.empty()) return ApiKeyEnvMap{};
+  auto perm = assertOwnerOnly();
+  if (!perm) return perm.error();
+
+  auto text_res = readTextFileChecked(file_path_);
+  if (!text_res) return text_res.error();
+  if (!text_res.value().has_value()) return ApiKeyEnvMap{};
+  auto fields = cred_yaml::parseApiKeyRecordFields(*text_res.value(), key);
+  if (!fields.has_value()) return ApiKeyEnvMap{};
+  return fields->env;
+}
+
+Result<void> CredentialStore::writeApiKeyRecord(std::string_view key, std::string_view secret,
+                                                const ApiKeyEnvMap& env) {
   if (!isValidRecordKey(key)) {
     return Error::make(ErrorDomain::Credential, "INVALID_RECORD_KEY",
                        "Record key must match '<scope>/<id>' with ^[a-z][a-z0-9-]*$ segments: " +
@@ -721,7 +735,8 @@ Result<void> CredentialStore::writeApiKeyRecord(std::string_view key, std::strin
 
   auto existing_res = readTextFileChecked(file_path_);
   if (!existing_res) return existing_res.error();
-  const std::string next_doc = cred_yaml::patchApiKeyRecord(std::move(existing_res.value()), key, secret);
+  const std::string next_doc =
+      cred_yaml::patchApiKeyRecordEx(std::move(existing_res.value()), key, secret, env);
   return writeFileAtomic(file_path_, next_doc, true);
 }
 

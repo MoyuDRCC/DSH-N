@@ -84,7 +84,11 @@ public:
 
   // api-key 记录（kind: api-key + key）：交互式密钥登录产出的凭据，写入/读回单个密钥
   Result<std::optional<std::string>> readApiKeyRecord(std::string_view key) const;
-  Result<void> writeApiKeyRecord(std::string_view key, std::string_view secret);
+  using ApiKeyEnvMap = std::vector<std::pair<std::string, std::string>>;
+  // api-key 记录里的 env 映射（如 CLOUDFLARE_ACCOUNT_ID）；无 env 字段返回空表
+  Result<ApiKeyEnvMap> readApiKeyRecordEnv(std::string_view key) const;
+  Result<void> writeApiKeyRecord(std::string_view key, std::string_view secret,
+                                 const ApiKeyEnvMap& env = {});
 
   // 解析 dotenv 文件（公开供单测验证）
   static std::unordered_map<std::string, std::string> parseDotEnv(std::string_view text);

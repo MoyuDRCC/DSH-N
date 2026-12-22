@@ -208,9 +208,10 @@ std::vector<std::string> renderGrantJsonBlock(std::string_view key,
 
 }  // namespace
 
-// api-key 记录：kind: api-key + key: "<secret>"（对齐 credentials-local 的 ApiKeyRecord 形状）
-std::vector<std::string> renderApiKeyRecordBlock(std::string_view key, std::string_view secret,
-                                                 size_t rec_indent) {
+// api-key 记录：kind: api-key + key: "<secret>" + 可选 env 映射（对齐 credentials-local 的 ApiKeyRecord 形状）
+std::vector<std::string> renderApiKeyRecordBlockEx(std::string_view key, std::string_view secret,
+                                                   const std::vector<std::pair<std::string, std::string>>& env,
+                                                   size_t rec_indent) {
   const size_t base_ind = rec_indent > 0 ? rec_indent : 2;
   const std::string pad(base_ind, ' ');
   const std::string child_pad(base_ind + 2, ' ');
@@ -218,7 +219,17 @@ std::vector<std::string> renderApiKeyRecordBlock(std::string_view key, std::stri
   block.push_back(pad + formatYamlRefKey(key) + ":");
   block.push_back(child_pad + "kind: api-key");
   block.push_back(child_pad + "key: " + quoteYamlDouble(secret));
+  if (!env.empty()) {
+    nlohmann::json env_json = nlohmann::json::object();
+    for (const auto& kv : env) env_json[kv.first] = kv.second;
+    renderYamlJsonValue(block, base_ind + 2, "env", env_json);
+  }
   return block;
+}
+
+std::vector<std::string> renderApiKeyRecordBlock(std::string_view key, std::string_view secret,
+                                                 size_t rec_indent) {
+  return renderApiKeyRecordBlockEx(key, secret, {}, rec_indent);
 }
 
 namespace {
@@ -749,8 +760,8 @@ std::optional<nlohmann::json> parseGrantJsonRecordFromText(std::string_view text
   return payload;
 }
 
-// 从 .credentials.yaml 文本中解析 records.<key>（kind: api-key）的 key 字段
-std::optional<std::string> parseApiKeyRecordFromText(std::string_view text, std::string_view key) {
+// 从 .credentials.yaml 文本中解析 records.<key>（kind: api-key）的字段
+std::optional<ApiKeyRecordFields> parseApiKeyRecordFields(std::string_view text, std::string_view key) {
   if (key.empty() || text.empty()) return std::nullopt;
   const auto lines = splitDocumentLines(text);
   bool in_records = false;
@@ -759,6 +770,7 @@ std::optional<std::string> parseApiKeyRecordFromText(std::string_view text, std:
   bool is_api_key = false;
   size_t field_indent = 0;
   std::optional<std::string> secret;
+  std::vector<std::pair<std::string, std::string>> env;
   for (size_t i = 0; i < lines.size(); ++i) {
     const std::string& line = lines[i];
     size_t indent = 0;
@@ -788,9 +800,34 @@ std::optional<std::string> parseApiKeyRecordFromText(std::string_view text, std:
     if (!kv.has_value()) continue;
     if (kv->first == "kind") is_api_key = (kv->second == "api-key");
     else if (kv->first == "key") secret = kv->second;  // splitYamlKeyValue 已解引号
+    else if (kv->first == "env") {
+      const size_t colon = t.find(':');
+      const std::string_view tail = (colon != std::string_view::npos) ? t.substr(colon + 1) : std::string_view{};
+      size_t sub_idx = i + 1;
+      bool quoted = false;
+      const std::string scalar_val = consumeYamlScalarWithContinuations(lines, sub_idx, field_indent, tail, quoted);
+      if (scalar_val.empty() && !quoted) {
+        const nlohmann::json ev = parseYamlBlockToJson(lines, sub_idx, field_indent + 1);
+        if (ev.is_object()) {
+          for (auto it = ev.begin(); it != ev.end(); ++it) {
+            if (it.value().is_string()) env.emplace_back(it.key(), it.value().get<std::string>());
+          }
+        }
+      }
+      i = (sub_idx > 0) ? (sub_idx - 1) : i;
+    }
   }
   if (!in_target || !is_api_key) return std::nullopt;
-  return secret;
+  ApiKeyRecordFields out;
+  out.key = secret;
+  out.env = std::move(env);
+  return out;
+}
+
+std::optional<std::string> parseApiKeyRecordFromText(std::string_view text, std::string_view key) {
+  auto fields = parseApiKeyRecordFields(text, key);
+  if (!fields.has_value()) return std::nullopt;
+  return fields->key;
 }
 
 namespace {
@@ -945,14 +982,22 @@ std::string patchRecordsSection(std::optional<std::string> existing,
                              out_modified);
 }
 
+std::string patchApiKeyRecordEx(std::optional<std::string> existing,
+                                std::string_view key,
+                                std::optional<std::string_view> secret,
+                                const std::vector<std::pair<std::string, std::string>>& env,
+                                bool* out_modified) {
+  const bool has_new = secret.has_value();
+  return patchRecordsGeneric(std::move(existing), key, has_new,
+                             [&](size_t ind) { return renderApiKeyRecordBlockEx(key, *secret, env, ind); },
+                             out_modified);
+}
+
 std::string patchApiKeyRecord(std::optional<std::string> existing,
                               std::string_view key,
                               std::optional<std::string_view> secret,
                               bool* out_modified) {
-  const bool has_new = secret.has_value();
-  return patchRecordsGeneric(std::move(existing), key, has_new,
-                             [&](size_t ind) { return renderApiKeyRecordBlock(key, *secret, ind); },
-                             out_modified);
+  return patchApiKeyRecordEx(std::move(existing), key, secret, {}, out_modified);
 }
 
 }  // namespace dsh::compat::cred_yaml

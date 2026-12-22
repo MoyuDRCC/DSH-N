@@ -1450,6 +1450,31 @@ Result<void> runApiKeyLogin(compat::AuthorizationSession& session, const std::st
   return session.commit(nlohmann::json{{"kind", "api-key"}, {"key", key}});
 }
 
+// ---- Cloudflare：api-key + account ID（AI Gateway 还要 gateway ID），记录带 env 映射（pi-ai cloudflare-auth.js）----
+Result<void> runCloudflareApiKeyLogin(compat::AuthorizationSession& session, bool with_gateway) {
+  auto key = session.prompt(compat::AuthorizationPrompt{"secret", "Enter Cloudflare API key", std::nullopt, {}});
+  if (!key) return key.error();
+  const std::string api_key = key.value().value_or("");
+  if (api_key.empty()) return loginError("INVALID_API_KEY", "API key must not be empty");
+  auto account = session.prompt(compat::AuthorizationPrompt{"text", "Enter Cloudflare account ID", std::nullopt, {}});
+  if (!account) return account.error();
+  if (account.value().value_or("").empty()) {
+    return loginError("INVALID_API_KEY", "Cloudflare account ID must not be empty");
+  }
+  nlohmann::json env = nlohmann::json::object();
+  env["CLOUDFLARE_ACCOUNT_ID"] = account.value().value_or("");
+  if (with_gateway) {
+    auto gateway =
+        session.prompt(compat::AuthorizationPrompt{"text", "Enter Cloudflare AI Gateway ID", std::nullopt, {}});
+    if (!gateway) return gateway.error();
+    if (gateway.value().value_or("").empty()) {
+      return loginError("INVALID_API_KEY", "Cloudflare AI Gateway ID must not be empty");
+    }
+    env["CLOUDFLARE_GATEWAY_ID"] = gateway.value().value_or("");
+  }
+  return session.commit(nlohmann::json{{"kind", "api-key"}, {"key", api_key}, {"env", std::move(env)}});
+}
+
 // 令牌提前量（对齐 pi-ai DEFAULT_OAUTH_MINIMUM_VALIDITY_MS）
 constexpr int64_t kOAuthMinValidityMs = 5 * 60 * 1000;
 // 刷新超时（对齐 pi-ai DEFAULT_OAUTH_REFRESH_TIMEOUT_MS）：刷新一旦开始就忽略外层的 stop
@@ -1735,6 +1760,21 @@ void registerPiAiLoginFlows(compat::AuthorizationService& auth, net::IHttpTransp
     return runAnthropicLogin(s, transport);
   };
   (void)auth.registerFlow(std::move(anthropic));
+
+  {
+    compat::AuthorizationService::Flow workers;
+    workers.key = "llm-pi-ai/cloudflare-workers-ai";
+    workers.label = "Cloudflare Workers AI";
+    workers.methods = {{"api-key", "Cloudflare API key"}};
+    workers.run = [](compat::AuthorizationSession& s) -> Result<void> { return runCloudflareApiKeyLogin(s, false); };
+    (void)auth.registerFlow(std::move(workers));
+    compat::AuthorizationService::Flow gateway;
+    gateway.key = "llm-pi-ai/cloudflare-ai-gateway";
+    gateway.label = "Cloudflare AI Gateway";
+    gateway.methods = {{"api-key", "Cloudflare API key"}};
+    gateway.run = [](compat::AuthorizationSession& s) -> Result<void> { return runCloudflareApiKeyLogin(s, true); };
+    (void)auth.registerFlow(std::move(gateway));
+  }
 
   // 其余 provider：只有 api-key 交互式登录（pi-ai envApiKeyAuth 的 login）。
   // 名称取自 pi-ai provider 定义的 apiKey.name（提问文案是 "Enter <name>"）。

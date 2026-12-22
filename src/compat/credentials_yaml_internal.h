@@ -35,14 +35,27 @@ std::string consumeYamlScalarWithContinuations(const std::vector<std::string>& l
 std::optional<nlohmann::json> parseGrantJsonRecordFromText(std::string_view text,
                                                            std::string_view key);
 
-// api-key 记录（kind: api-key + key）的渲染 / 解析 / 原位更新
+// api-key 记录（kind: api-key + key + 可选 env 映射）的渲染 / 解析 / 原位更新
+struct ApiKeyRecordFields {
+  std::optional<std::string> key;
+  std::vector<std::pair<std::string, std::string>> env;
+};
 std::vector<std::string> renderApiKeyRecordBlock(std::string_view key, std::string_view secret,
                                                  size_t rec_indent = 2);
+std::vector<std::string> renderApiKeyRecordBlockEx(std::string_view key, std::string_view secret,
+                                                   const std::vector<std::pair<std::string, std::string>>& env,
+                                                   size_t rec_indent = 2);
 std::optional<std::string> parseApiKeyRecordFromText(std::string_view text, std::string_view key);
+std::optional<ApiKeyRecordFields> parseApiKeyRecordFields(std::string_view text, std::string_view key);
 std::string patchApiKeyRecord(std::optional<std::string> existing,
                               std::string_view key,
                               std::optional<std::string_view> secret,
                               bool* out_modified = nullptr);
+std::string patchApiKeyRecordEx(std::optional<std::string> existing,
+                                std::string_view key,
+                                std::optional<std::string_view> secret,
+                                const std::vector<std::pair<std::string, std::string>>& env,
+                                bool* out_modified = nullptr);
 
 // 保留原文件注释、refs 与其他记录，原位更新或删除 records.<key> 子树
 std::string patchRecordsSection(std::optional<std::string> existing,
