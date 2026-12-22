@@ -757,6 +757,7 @@ std::optional<std::string> parseApiKeyRecordFromText(std::string_view text, std:
   size_t rec_indent = 0;
   bool in_target = false;
   bool is_api_key = false;
+  size_t field_indent = 0;
   std::optional<std::string> secret;
   for (size_t i = 0; i < lines.size(); ++i) {
     const std::string& line = lines[i];
@@ -774,14 +775,19 @@ std::optional<std::string> parseApiKeyRecordFromText(std::string_view text, std:
     if (rec_indent == 0) rec_indent = indent;
     if (indent == rec_indent) {
       if (in_target) break;
-      if (auto kv = splitYamlKeyValue(t); kv.has_value() && kv->first == key) in_target = true;
+      if (auto kv = splitYamlKeyValue(t); kv.has_value() && kv->first == key) {
+        in_target = true;
+        field_indent = 0;
+      }
       continue;
     }
     if (!in_target) continue;
+    if (field_indent == 0) field_indent = indent;
+    if (indent != field_indent) continue;  // 只认记录自身的字段，别被嵌套块（如 grant payload）里的同名键骗到
     auto kv = splitYamlKeyValue(t);
     if (!kv.has_value()) continue;
     if (kv->first == "kind") is_api_key = (kv->second == "api-key");
-    else if (kv->first == "key") secret = unquoteYamlScalar(kv->second);
+    else if (kv->first == "key") secret = kv->second;  // splitYamlKeyValue 已解引号
   }
   if (!in_target || !is_api_key) return std::nullopt;
   return secret;

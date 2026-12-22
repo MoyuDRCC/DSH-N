@@ -2871,7 +2871,10 @@ public:
       } else {
         const std::string secret(resolved_secret.expose());
         const CatalogAuth auth_kind = catalog_provider != nullptr ? catalog_provider->auth : CatalogAuth::ByProtocol;
-        if (auth_kind == CatalogAuth::CloudflareGateway) {
+        if (profile_.provider_id == "github-copilot") {
+          // pi-ai anthropic-messages.js：github-copilot 固定 Bearer（Copilot token），无论协议都不发 x-api-key
+          auth_headers.emplace_back("Authorization", "Bearer " + secret);
+        } else if (auth_kind == CatalogAuth::CloudflareGateway) {
           // Cloudflare AI Gateway：凭据走 cf-aig-authorization，上游/下游认证头被显式清空
           auth_headers.emplace_back("cf-aig-authorization", "Bearer " + secret);
         } else if (auth_kind == CatalogAuth::Azure) {
