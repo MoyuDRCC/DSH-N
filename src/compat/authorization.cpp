@@ -16,17 +16,20 @@ AuthorizationSession::AuthorizationSession(AuthorizationService& service, std::s
       interaction_(interaction) {}
 
 Result<void> AuthorizationSession::commit(const nlohmann::json& payload) {
-  if (signal_.stop_requested()) {
-    return authError("CANCELLED", "authorization attempt was cancelled");
-  }
   {
+    // 停止判定与 committing 置位必须在同一把锁内完成：
+    // cancel() 也在锁内置 stop 并看 committing，避免「先判定未取消 → cancel 生效 → 仍然落盘」的交错。
     std::lock_guard<std::mutex> lock(service_.mutex_);
+    if (signal_.stop_requested()) {
+      return authError("CANCELLED", "authorization attempt was cancelled");
+    }
     auto it = service_.running_.find(key_);
     if (it == service_.running_.end() || it->second.source.get_token() != signal_) {
       return authError("CANCELLED", "authorization attempt is no longer active");
     }
     it->second.committing = true;
   }
+  // 一旦被接纳，撤销等待提交完成（对齐上游 attempt.committing 语义）
   auto wr = service_.store_.writeGrantJsonRecord(key_, payload);
   if (!wr) return wr.error();
   committed_ = true;
@@ -42,7 +45,14 @@ void AuthorizationSession::notify(const AuthorizationNotice& notice) {
 }
 
 Result<std::optional<std::string>> AuthorizationSession::prompt(const AuthorizationPrompt& prompt) {
-  auto res = interaction_.prompt(prompt);
+  // 尝试撤销时也要撤下正在等待的问题：把尝试的 stop_token 与本问题自己的 signal 合成一个
+  std::stop_source combined;
+  std::stop_callback on_attempt_stop(signal_, [&combined]() { combined.request_stop(); });
+  std::stop_callback on_prompt_stop(prompt.signal, [&combined]() { combined.request_stop(); });
+  if (signal_.stop_requested() || prompt.signal.stop_requested()) combined.request_stop();
+  AuthorizationPrompt forwarded = prompt;
+  forwarded.signal = combined.get_token();
+  auto res = interaction_.prompt(forwarded);
   if (!res) {
     if (res.error().code == "DECLINED") declined_ = true;
     return res.error();
@@ -103,17 +113,12 @@ std::optional<AuthorizationEntry> AuthorizationService::describe(std::string_vie
 }
 
 void AuthorizationService::cancel(std::string_view key) {
-  std::stop_source source;
-  bool abort_it = false;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto it = running_.find(std::string(key));
-    if (it != running_.end() && !it->second.committing) {
-      source = it->second.source;
-      abort_it = true;
-    }
+  // 置 stop 与检查 committing 都在锁内：与 commit() 的锁内判定互斥
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = running_.find(std::string(key));
+  if (it != running_.end() && !it->second.committing) {
+    it->second.source.request_stop();
   }
-  if (abort_it) source.request_stop();
 }
 
 void AuthorizationService::onSettled(SettledListener listener) {
@@ -140,6 +145,7 @@ Result<AuthorizationOutcome> AuthorizationService::begin(std::string_view key, s
                                                          std::stop_token caller_signal) {
   Flow flow_copy;
   std::string method_id;
+  std::stop_token token;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     const Flow* found = nullptr;
@@ -158,25 +164,17 @@ Result<AuthorizationOutcome> AuthorizationService::begin(std::string_view key, s
       return authError("UNKNOWN_METHOD", "authorization flow for \"" + std::string(key) +
                        "\" offers no method \"" + method_id + "\"");
     }
-    if (running_.count(std::string(key)) > 0) {
+    flow_copy = *found;
+    // 已提前撤销：不占用键、不运行 flow（校验仍然先行，未知键/方法照常报错）
+    if (caller_signal.stop_requested()) return AuthorizationOutcome{AuthorizationStatus::Cancelled};
+    // 判空与占位在同一把锁内完成（try_emplace），并发 begin 不会共用同一个尝试
+    auto [slot, inserted] = running_.try_emplace(std::string(key));
+    if (!inserted) {
       return authError("ALREADY_IN_FLIGHT", "an authorization attempt for \"" + std::string(key) +
                        "\" is already running");
     }
-    flow_copy = *found;
+    token = slot->second.source.get_token();
   }
-  // 已提前撤销：不占用键、不运行 flow
-  if (caller_signal.stop_requested()) return AuthorizationOutcome{AuthorizationStatus::Cancelled};
-
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    InFlight inflight;
-    inflight.source = std::stop_source{};
-    running_.emplace(std::string(key), std::move(inflight));
-  }
-  auto token = [&]() -> std::stop_token {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return running_.at(std::string(key)).source.get_token();
-  }();
 
   // 调用方的 signal 触发时撤销本次尝试
   std::stop_callback on_caller_abort(caller_signal, [&]() { cancel(key); });
@@ -184,7 +182,8 @@ Result<AuthorizationOutcome> AuthorizationService::begin(std::string_view key, s
   std::string settlement = "failed";
   AuthorizationOutcome outcome;
   Result<void> flow_result = Result<void>::success();
-  {
+  // 无论 flow 正常返回还是抛异常，下面的清理与 settled 广播都会执行
+  try {
     AuthorizationSession session(*this, std::string(key), method_id, token, interaction);
     flow_result = flow_copy.run(session);
     const bool cancelled = token.stop_requested();
@@ -211,6 +210,12 @@ Result<AuthorizationOutcome> AuthorizationService::begin(std::string_view key, s
         outcome.status = AuthorizationStatus::Authorized;
       }
     }
+  } catch (const std::exception& e) {
+    settlement = "failed";
+    flow_result = authError("FLOW_FAILED", std::string("authorization flow failed: ") + e.what());
+  } catch (...) {
+    settlement = "failed";
+    flow_result = authError("FLOW_FAILED", "authorization flow threw an exception");
   }
   {
     std::lock_guard<std::mutex> lock(mutex_);

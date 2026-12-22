@@ -84,15 +84,16 @@ struct HttpResponse {
 Result<HttpResponse> httpRequest(net::IHttpTransport& transport, const std::string& method,
                                  const std::string& url,
                                  std::vector<std::pair<std::string, std::string>> headers,
-                                 const std::string& body, std::stop_token stop) {
+                                 const std::string& body, std::stop_token stop,
+                                 int64_t timeout_ms = kRequestTimeoutMs) {
   net::HttpRequest req;
   req.method = method;
   req.url = url;
   req.headers = std::move(headers);
   req.body = body;
-  req.connect_timeout_ms = kRequestTimeoutMs;
-  req.idle_timeout_ms = kRequestTimeoutMs;
-  req.total_timeout_ms = kRequestTimeoutMs;
+  req.connect_timeout_ms = timeout_ms;
+  req.idle_timeout_ms = timeout_ms;
+  req.total_timeout_ms = timeout_ms;
   req.allow_redirects = false;
   auto res = transport.sendBuffered(req, stop, 1024u * 1024u);
   if (!res) return res.error();
@@ -237,7 +238,7 @@ Result<void> runGitHubCopilotLogin(compat::AuthorizationSession& session, net::I
   const std::string verification_uri = jsonString(*dc_json, "verification_uri");
   const auto expires_in = jsonNumber(*dc_json, "expires_in");
   const auto interval = jsonNumber(*dc_json, "interval");
-  if (device_code.empty() || user_code.empty() || verification_uri.empty() || !expires_in) {
+  if (device_code.empty() || user_code.empty() || verification_uri.rfind("https://", 0) != 0 || !expires_in) {
     return loginError("INVALID_DEVICE_CODE_RESPONSE", "Invalid device code response fields");
   }
   session.notify(compat::AuthorizationNotice{
@@ -706,12 +707,16 @@ Result<void> runCodexBrowserLogin(compat::AuthorizationSession& session, net::IH
       cv.wait_for(lock, std::chrono::milliseconds(100));
     }
     callback_won = cb_done && !prompt_done;
-    if (callback_won) {
+    if (stop.stop_requested()) {
+      // 整体撤销：回调与输入框两个等待都要撤下，否则后面的 join 会挂死
+      prompt_cancel.request_stop();
+      cb_cancel.request_stop();
+    } else if (callback_won) {
       prompt_cancel.request_stop();  // 撤下落败的输入框，不取消整个尝试
     } else {
       cb_cancel.request_stop();
     }
-    lock.unlock();
+    // 结果只在持有 mu 时读取（线程写结果同样持锁），避免 stop 分支与线程写竞态
 
     if (callback_won) {
       auto payload = std::move(cb_result);
@@ -1018,9 +1023,14 @@ Result<void> runOpenRouterLogin(compat::AuthorizationSession& session, net::IHtt
       cv.wait_for(lock, std::chrono::milliseconds(100));
     }
     callback_won = cb_done && !prompt_done;
-    if (callback_won) prompt_cancel.request_stop();
-    else cb_cancel.request_stop();
-    lock.unlock();
+    if (stop.stop_requested()) {
+      prompt_cancel.request_stop();
+      cb_cancel.request_stop();
+    } else if (callback_won) {
+      prompt_cancel.request_stop();
+    } else {
+      cb_cancel.request_stop();
+    }
 
     if (callback_won) {
       auto payload = std::move(cb_result);
@@ -1092,13 +1102,13 @@ constexpr const char* kMetaKeyMintUrl = "https://api.meta.ai/muse-code/key";
 constexpr int64_t kMetaApiKeyLifetimeMs = 24 * 60 * 60 * 1000;
 
 Result<std::string> mintMetaApiKey(const std::string& identity_token, net::IHttpTransport& transport,
-                                   std::stop_token stop) {
+                                   std::stop_token stop, int64_t timeout_ms = kRequestTimeoutMs) {
   auto res = httpRequest(transport, "POST", kMetaKeyMintUrl,
                          {{"Accept", "application/json"},
                           {"Authorization", "Bearer " + identity_token},
                           {"Content-Type", "application/json"},
                           {"x-api-version", "1.0.0"}},
-                         "{}", stop);
+                         "{}", stop, timeout_ms);
   if (!res) return res.error();
   auto j = parseJson(res.value().body);
   if (res.value().status == 401 || res.value().status == 403) {
@@ -1334,9 +1344,14 @@ Result<void> runAnthropicBrowserLogin(compat::AuthorizationSession& session, net
       cv.wait_for(lock, std::chrono::milliseconds(100));
     }
     callback_won = cb_done && !prompt_done;
-    if (callback_won) prompt_cancel.request_stop();
-    else cb_cancel.request_stop();
-    lock.unlock();
+    if (stop.stop_requested()) {
+      prompt_cancel.request_stop();
+      cb_cancel.request_stop();
+    } else if (callback_won) {
+      prompt_cancel.request_stop();
+    } else {
+      cb_cancel.request_stop();
+    }
 
     if (callback_won) {
       auto payload = std::move(cb_result);
@@ -1400,6 +1415,8 @@ Result<void> runAnthropicLogin(compat::AuthorizationSession& session, net::IHttp
 
 // 令牌提前量（对齐 pi-ai DEFAULT_OAUTH_MINIMUM_VALIDITY_MS）
 constexpr int64_t kOAuthMinValidityMs = 5 * 60 * 1000;
+// 刷新超时（对齐 pi-ai DEFAULT_OAUTH_REFRESH_TIMEOUT_MS）：刷新一旦开始就忽略外层的 stop
+constexpr int64_t kOAuthRefreshTimeoutMs = 15'000;
 
 Result<nlohmann::json> refreshGitHubCopilotGrant(const nlohmann::json& current,
                                                  net::IHttpTransport& transport, std::stop_token stop) {
@@ -1407,8 +1424,9 @@ Result<nlohmann::json> refreshGitHubCopilotGrant(const nlohmann::json& current,
   if (domain.empty()) domain = "github.com";
   auto headers = copilotHeaders();
   headers.push_back({"Authorization", "Bearer " + jsonString(current, "refresh")});
+  // 刷新一旦开始就忽略调用方取消（对齐 pi-ai resolve.js：可能已轮换 refresh_token，取消会丢唯一有效令牌）
   auto res = httpRequest(transport, "GET", "https://api." + domain + "/copilot_internal/v2/token",
-                         std::move(headers), "", stop);
+                         std::move(headers), "", std::stop_token{}, kOAuthRefreshTimeoutMs);
   if (!res) return res.error();
   if (res.value().status < 200 || res.value().status >= 300) {
     return loginError("OAUTH_REFRESH_FAILED",
@@ -1432,7 +1450,7 @@ Result<nlohmann::json> refreshCodexGrant(const nlohmann::json& current, net::IHt
                          joinForm({{"grant_type", "refresh_token"},
                                    {"refresh_token", jsonString(current, "refresh")},
                                    {"client_id", kCodexClientId}}),
-                         stop);
+                         std::stop_token{}, kOAuthRefreshTimeoutMs);
   if (!res) return res.error();
   if (res.value().status < 200 || res.value().status >= 300) {
     return loginError("OAUTH_REFRESH_FAILED",
@@ -1462,7 +1480,7 @@ Result<nlohmann::json> refreshXaiGrant(const nlohmann::json& current, net::IHttp
                          joinForm({{"grant_type", "refresh_token"},
                                    {"client_id", kXaiClientId},
                                    {"refresh_token", jsonString(current, "refresh")}}),
-                         stop);
+                         std::stop_token{}, kOAuthRefreshTimeoutMs);
   if (!res) return res.error();
   if (res.value().status < 200 || res.value().status >= 300) {
     return loginError("OAUTH_REFRESH_FAILED",
@@ -1491,7 +1509,7 @@ Result<nlohmann::json> refreshKimiGrant(const nlohmann::json& current, net::IHtt
                          joinForm({{"client_id", kKimiClientId},
                                    {"grant_type", "refresh_token"},
                                    {"refresh_token", jsonString(current, "refresh")}}),
-                         stop);
+                         std::stop_token{}, kOAuthRefreshTimeoutMs);
   if (!res) return res.error();
   if (res.value().status < 200 || res.value().status >= 300) {
     return loginError("OAUTH_REFRESH_FAILED",
@@ -1514,7 +1532,7 @@ Result<nlohmann::json> refreshKimiGrant(const nlohmann::json& current, net::IHtt
 
 Result<nlohmann::json> refreshMetaGrant(const nlohmann::json& current, net::IHttpTransport& transport,
                                         std::stop_token stop) {
-  auto key = mintMetaApiKey(jsonString(current, "refresh"), transport, stop);
+  auto key = mintMetaApiKey(jsonString(current, "refresh"), transport, std::stop_token{}, kOAuthRefreshTimeoutMs);
   if (!key) return key.error();
   nlohmann::json next = current;
   next["access"] = key.value();
@@ -1530,7 +1548,7 @@ Result<nlohmann::json> refreshAnthropicGrant(const nlohmann::json& current, net:
                                         {"client_id", kAnthropicClientId},
                                         {"refresh_token", jsonString(current, "refresh")}}
                              .dump(),
-                         stop);
+                         std::stop_token{}, kOAuthRefreshTimeoutMs);
   if (!res) return res.error();
   if (res.value().status < 200 || res.value().status >= 300) {
     return loginError("OAUTH_REFRESH_FAILED",

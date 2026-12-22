@@ -664,6 +664,7 @@ void LoopbackCallbackServer::close() noexcept {
   port_ = 0;
   consumed_ = false;
   expired_ = false;
+  host_alias_.clear();  // 别名只属于这次监听，close 后不得沿用到下一个回调服务器
   if (!last_expected_state_.empty()) {
     crypto::secureWipeMemory(last_expected_state_.data(), last_expected_state_.size());
     last_expected_state_.clear();

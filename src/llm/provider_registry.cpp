@@ -2373,6 +2373,22 @@ public:
     };
     auto tryResolveApiKey = [&]() -> Result<bool> {
       if (!credentials_) return false;
+      // 解析顺序对齐 pi-ai auth/resolve.js：已存凭据（records 里的 OAuth grant）优先，
+      // 只有没有存储时才查 env / api-key 引用；否则环境里的 key 会静默遮蔽刚登录的 OAuth。
+      if (profile_.provider_id == "github-copilot" || profile_.provider_id == "openai-codex" ||
+          profile_.provider_id == "xai" || profile_.provider_id == "kimi-coding" ||
+          profile_.provider_id == "openrouter" || profile_.provider_id == "meta" ||
+          profile_.provider_id == "anthropic") {
+        auto access = oauthGrantAccessToken(*credentials_, profile_.provider_id, transport_.get(), stop);
+        if (!access) return access.error();
+        if (access.value().has_value()) {
+          resolved_secret = SecretString(*access.value());
+          resolved_env_ref.clear();
+          used_account_token = false;
+          used_oauth_grant = true;
+          return true;
+        }
+      }
       // 显式凭据引用优先，其次按 provider-data 顺序尝试目录回退变量，使 env_fallbacks 真正参与运行期解析。
       if (!profile_.api_key_env.empty()) {
         auto ok = tryResolveOneRef(profile_.api_key_env);
@@ -2383,21 +2399,6 @@ public:
           if (ref == profile_.api_key_env) continue;
           auto ok = tryResolveOneRef(ref);
           if (!ok || ok.value()) return ok;
-        }
-      }
-      // OAuth 登录 flow 写入的 grant 记录（records.llm-pi-ai/<provider>）：access 令牌作 Bearer
-      if (credentials_ && (profile_.provider_id == "github-copilot" || profile_.provider_id == "openai-codex" ||
-                           profile_.provider_id == "xai" || profile_.provider_id == "kimi-coding" ||
-                           profile_.provider_id == "openrouter" || profile_.provider_id == "meta" ||
-                           profile_.provider_id == "anthropic")) {
-        auto access = oauthGrantAccessToken(*credentials_, profile_.provider_id, transport_.get(), stop);
-        if (!access) return access.error();
-        if (access.value().has_value()) {
-          resolved_secret = SecretString(*access.value());
-          resolved_env_ref.clear();
-          used_account_token = false;
-          used_oauth_grant = true;
-          return true;
         }
       }
       return false;
