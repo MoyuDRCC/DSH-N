@@ -1142,6 +1142,63 @@ Result<nlohmann::json> refreshCodexGrant(const nlohmann::json& current, net::IHt
                         {"accountId", account_id}};
 }
 
+Result<nlohmann::json> refreshXaiGrant(const nlohmann::json& current, net::IHttpTransport& transport,
+                                              std::stop_token stop) {
+  auto res = httpRequest(transport, "POST", kXaiTokenUrl,
+                         {{"Accept", "application/json"}, {"Content-Type", "application/x-www-form-urlencoded"}},
+                         joinForm({{"grant_type", "refresh_token"},
+                                   {"client_id", kXaiClientId},
+                                   {"refresh_token", jsonString(current, "refresh")}}),
+                         stop);
+  if (!res) return res.error();
+  if (res.value().status < 200 || res.value().status >= 300) {
+    return loginError("OAUTH_REFRESH_FAILED",
+                      "xAI OAuth token refresh failed (HTTP " + std::to_string(res.value().status) + ")");
+  }
+  auto j = parseJson(res.value().body);
+  if (!j) return loginError("OAUTH_REFRESH_FAILED", "xAI OAuth returned invalid JSON");
+  const std::string access = jsonString(*j, "access_token");
+  if (access.empty()) return loginError("OAUTH_REFRESH_FAILED", "xAI OAuth token refresh response missing fields");
+  // xAI 在未轮换刷新令牌时可能不回 refresh_token：沿用旧值
+  std::string refresh = jsonString(*j, "refresh_token");
+  if (refresh.empty()) refresh = jsonString(current, "refresh");
+  const auto exp = jsonNumber(*j, "expires_in");
+  const int64_t expires_in = (exp && *exp > 0) ? *exp : 3600;
+  nlohmann::json next = current;
+  next["access"] = access;
+  next["refresh"] = refresh;
+  next["expires"] = nowMs() + expires_in * 1000 - kXaiRefreshSkewMs;
+  return next;
+}
+
+Result<nlohmann::json> refreshKimiGrant(const nlohmann::json& current, net::IHttpTransport& transport,
+                                        std::stop_token stop) {
+  auto res = httpRequest(transport, "POST", kimiOauthHost() + "/api/oauth/token",
+                         {{"Accept", "application/json"}, {"Content-Type", "application/x-www-form-urlencoded"}},
+                         joinForm({{"client_id", kKimiClientId},
+                                   {"grant_type", "refresh_token"},
+                                   {"refresh_token", jsonString(current, "refresh")}}),
+                         stop);
+  if (!res) return res.error();
+  if (res.value().status < 200 || res.value().status >= 300) {
+    return loginError("OAUTH_REFRESH_FAILED",
+                      "Kimi Code token refresh failed with status " + std::to_string(res.value().status));
+  }
+  auto j = parseJson(res.value().body);
+  if (!j) return loginError("OAUTH_REFRESH_FAILED", "Kimi Code token refresh returned invalid JSON");
+  const std::string access = jsonString(*j, "access_token");
+  const std::string refresh = jsonString(*j, "refresh_token");
+  const auto exp = jsonNumber(*j, "expires_in");
+  if (access.empty() || refresh.empty() || !exp || *exp <= 0) {
+    return loginError("OAUTH_REFRESH_FAILED", "Kimi Code token refresh response missing fields");
+  }
+  nlohmann::json next = current;
+  next["access"] = access;
+  next["refresh"] = refresh;
+  next["expires"] = nowMs() + *exp * 1000;
+  return next;
+}
+
 Result<std::optional<std::string>> oauthGrantAccessToken(compat::CredentialStore& store,
                                                          std::string_view provider_id,
                                                          net::IHttpTransport* transport, std::stop_token stop) {
@@ -1161,7 +1218,9 @@ Result<std::optional<std::string>> oauthGrantAccessToken(compat::CredentialStore
   }
   const bool is_copilot = provider_id == "github-copilot";
   const bool is_codex = provider_id == "openai-codex";
-  if (!is_copilot && !is_codex) {
+  const bool is_xai = provider_id == "xai";
+  const bool is_kimi = provider_id == "kimi-coding";
+  if (!is_copilot && !is_codex && !is_xai && !is_kimi) {
     return std::optional<std::string>(jsonString(*rec.value(), "access"));
   }
   // 过期：在记录锁内复核并刷新（对齐 pi-ai refreshStoredOAuthCredential：并发/多进程只刷新一次）
@@ -1174,7 +1233,9 @@ Result<std::optional<std::string>> oauthGrantAccessToken(compat::CredentialStore
           return std::optional<nlohmann::json>(*current);  // 已被其他请求刷新
         }
         auto next = is_copilot ? refreshGitHubCopilotGrant(*current, *transport, stop)
-                               : refreshCodexGrant(*current, *transport, stop);
+                    : is_codex ? refreshCodexGrant(*current, *transport, stop)
+                    : is_xai   ? refreshXaiGrant(*current, *transport, stop)
+                               : refreshKimiGrant(*current, *transport, stop);
         if (!next) return next.error();
         return std::optional<nlohmann::json>(std::move(next.value()));
       });
