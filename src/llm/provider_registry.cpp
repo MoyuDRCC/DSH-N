@@ -2217,7 +2217,14 @@ public:
         auto cred = credentials_->resolve(name);
         return cred && cred.value().has_value() && !cred.value()->secret.empty();
       };
-      const bool has_api_key = hasCredentialValue(profile_.api_key_env) ||
+      // 交互式 api-key 登录写入的记录（records.llm-pi-ai/google-vertex）也算 api key，不能回退到 ADC
+      bool has_record_api_key = false;
+      if (credentials_) {
+        auto rec_key = credentials_->readApiKeyRecord("llm-pi-ai/google-vertex");
+        if (!rec_key) return rec_key.error();
+        has_record_api_key = rec_key.value().has_value() && !rec_key.value()->empty();
+      }
+      const bool has_api_key = has_record_api_key || hasCredentialValue(profile_.api_key_env) ||
                                hasCredentialValue("GOOGLE_CLOUD_API_KEY");
       std::string home = resolveAuthEnv("USERPROFILE");
       if (home.empty()) home = resolveAuthEnv("HOME");
@@ -2670,6 +2677,16 @@ public:
       }
     } else if (catalog_provider != nullptr && catalog_provider->auth == CatalogAuth::AwsBedrock) {
       skip_aws_auth = resolveAuthEnv("AWS_BEDROCK_SKIP_AUTH") == "1";
+      // 交互式 api-key 登录写入的 bearer token（records.llm-pi-ai/amazon-bedrock）；pi-ai：credential.key 优先。
+      if (resolved_secret.empty() && credentials_) {
+        auto rec_key = credentials_->readApiKeyRecord("llm-pi-ai/amazon-bedrock");
+        if (!rec_key) return rec_key.error();
+        if (rec_key.value().has_value() && !rec_key.value()->empty()) {
+          resolved_secret = SecretString(*rec_key.value());
+          resolved_env_ref.clear();
+          used_oauth_grant = false;
+        }
+      }
       // Bearer token 优先；它不是 AWS 的 access key 引用名。
       if (!profile_.api_key_env.empty() && profile_.api_key_env != "AWS_ACCESS_KEY_ID" &&
           profile_.api_key_env != "AWS_SECRET_ACCESS_KEY" && profile_.api_key_env != "AWS_SESSION_TOKEN") {
