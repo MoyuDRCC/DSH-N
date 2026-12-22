@@ -748,7 +748,11 @@ bool globMatchRec(std::string_view p, std::string_view t, size_t pi, size_t ti,
   if (pi == p.size()) {
     result = (ti == t.size());
   } else if (p[pi] == '*') {
-    if (pi + 1 < p.size() && p[pi + 1] == '*') {
+    // 只有完整路径段的 ** 才跨目录；其它连续 * 等同单个 *（不匹配 '/'）
+    const bool whole_segment = pi + 1 < p.size() && p[pi + 1] == '*' &&
+                               (pi == 0 || p[pi - 1] == '/') &&
+                               (pi + 2 == p.size() || p[pi + 2] == '/');
+    if (whole_segment) {
       // ** 可匹配任意字符（含 '/'）；"**/" 也可匹配零层目录。
       if (pi + 2 < p.size() && p[pi + 2] == '/' && globMatchRec(p, t, pi + 3, ti, failed)) result = true;
       if (!result && globMatchRec(p, t, pi + 2, ti, failed)) result = true;
