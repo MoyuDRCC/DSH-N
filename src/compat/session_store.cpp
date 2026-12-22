@@ -62,6 +62,17 @@ Result<std::vector<uint8_t>> readPrefixBytes(const std::filesystem::path& raw_pa
 
 Result<void> appendBytesDurable(const std::filesystem::path& raw_path, std::string_view bytes) {
   const auto path = toNativeLongPath(raw_path);
+  std::error_code size_ec;
+  const auto original_size = std::filesystem::file_size(path, size_ec);
+  // 写入中途失败时把文件截回原长度，避免残缺帧留在日志里（否则后续追加会拼出坏行）
+  auto rollback = [&]() {
+    std::error_code rec;
+    if (!size_ec) {
+      std::filesystem::resize_file(path, original_size, rec);
+    } else {
+      std::filesystem::remove(path, rec);
+    }
+  };
 #if defined(_WIN32)
   HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
                          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -74,6 +85,7 @@ Result<void> appendBytesDurable(const std::filesystem::path& raw_path, std::stri
     DWORD written = 0;
     if (!WriteFile(h, bytes.data() + done, chunk, &written, nullptr)) {
       CloseHandle(h);
+      rollback();
       return Error::make(ErrorDomain::Io, "APPEND_WRITE_FAILED", "Failed appending to session log");
     }
     done += written;
@@ -91,6 +103,7 @@ Result<void> appendBytesDurable(const std::filesystem::path& raw_path, std::stri
     const ssize_t n = ::write(fd, bytes.data() + done, bytes.size() - done);
     if (n <= 0) {
       ::close(fd);
+      rollback();
       return Error::make(ErrorDomain::Io, "APPEND_WRITE_FAILED", "Failed appending to session log");
     }
     done += static_cast<size_t>(n);
@@ -231,7 +244,7 @@ Result<void> SessionWriteHandle::appendEvents(const std::vector<SessionEvent>& e
       return Error::make(ErrorDomain::Format, "MISSING_SURFACE_OP",
                          "Surface event missing surfaceOp: " + ev.type);
     }
-    batch.append(SessionStore::serializeEvent(ev).dump());
+    batch.append(SessionStore::serializeEvent(ev).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
     batch.push_back('\n');
     ++expected;
   }
@@ -240,10 +253,16 @@ Result<void> SessionWriteHandle::appendEvents(const std::vector<SessionEvent>& e
     auto frame = compressZstdFrame(batch);
     if (!frame) return frame.error();
     auto res = appendBytesDurable(log_path_, frame.value());
-    if (!res) return res.error();
+    if (!res) {
+      close();  // 半写已回滚，但 handle 仍失效，避免在可能残缺的日志上继续追加
+      return res.error();
+    }
   } else {
     auto res = appendBytesDurable(log_path_, batch);
-    if (!res) return res.error();
+    if (!res) {
+      close();
+      return res.error();
+    }
   }
 
   next_seq_ = expected;
@@ -292,7 +311,7 @@ Result<void> SessionWriteHandle::appendEventsChunked(std::span<const SessionEven
       return Error::make(ErrorDomain::Format, "MISSING_SURFACE_OP",
                          "Surface event missing surfaceOp: " + ev.type);
     }
-    frame_plain.append(SessionStore::serializeEvent(ev).dump());
+    frame_plain.append(SessionStore::serializeEvent(ev).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
     frame_plain.push_back('\n');
     ++expected;
     ++frame_events;
@@ -309,6 +328,7 @@ Result<void> SessionWriteHandle::appendEventsChunked(std::span<const SessionEven
   }
 
   if (auto wr = appendBytesDurable(log_path_, out_blob); !wr) {
+    close();
     return wr.error();
   }
   next_seq_ = expected;
@@ -1145,7 +1165,7 @@ Result<SessionWriteHandle> SessionStore::createSession(const SessionHeader& head
 
   SessionHeader normalized = header;
   normalized.version = kSessionFormatVersion;
-  const std::string header_line = serializeHeader(normalized).dump() + "\n";
+  const std::string header_line = serializeHeader(normalized).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
 
   std::string initial_bytes;
   if (compression_ == LogCompression::Zstd) {
@@ -1642,7 +1662,7 @@ Result<SessionWriteHandle> SessionStore::openForWrite(
   if (!migrated) return migrated.error();
 
   const auto v4_path = dir / canonical_v4_name;
-  const std::string hline = serializeHeader(migrated.value().header).dump() + "\n";
+  const std::string hline = serializeHeader(migrated.value().header).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
   std::string payload;
   if (compression_ == LogCompression::Zstd) {
     auto f0 = compressZstdFrame(hline);
@@ -1652,7 +1672,7 @@ Result<SessionWriteHandle> SessionStore::openForWrite(
       std::string ev_lines;
       ev_lines.reserve(migrated.value().events.size() * 128u);
       for (const auto& ev : migrated.value().events) {
-        ev_lines.append(serializeEvent(ev).dump());
+        ev_lines.append(serializeEvent(ev).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
         ev_lines.push_back('\n');
       }
       auto f1 = compressZstdFrame(ev_lines);
@@ -1662,7 +1682,7 @@ Result<SessionWriteHandle> SessionStore::openForWrite(
   } else {
     payload = hline;
     for (const auto& ev : migrated.value().events) {
-      payload.append(serializeEvent(ev).dump());
+      payload.append(serializeEvent(ev).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
       payload.push_back('\n');
     }
   }
