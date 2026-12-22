@@ -126,13 +126,22 @@ struct DevicePollResult {
   enum class Kind { Complete, Pending, SlowDown, Failed } kind = Kind::Pending;
   nlohmann::json value;
   std::string message;
+  // slow_down 时服务端给的新最小间隔（毫秒，0 = 未给，按 RFC 8628 加 5 秒）
+  int64_t interval_ms = 0;
 };
+
+// 从 slow_down 响应里取服务端 interval（秒 → 毫秒）
+int64_t slowDownIntervalMs(const nlohmann::json& j) {
+  const auto secs = jsonNumber(j, "interval");
+  return (secs && *secs > 0) ? *secs * 1000 : 0;
+}
 
 // 通用设备码轮询（RFC 8628）：interval 最小 1s，slow_down 时加 5s
 template <typename PollFn>
 Result<nlohmann::json> pollDeviceCode(PollFn&& pollOnce, int64_t interval_ms, int64_t expires_at_ms,
                                       std::stop_token stop, bool wait_before_first_poll = false) {
   int64_t wait_ms = std::max<int64_t>(1000, interval_ms);
+  bool saw_slow_down = false;
   if (wait_before_first_poll) {
     const int64_t remaining = expires_at_ms - nowMs();
     if (remaining > 0 && !sleepInterruptible(std::min(wait_ms, remaining), stop)) {
@@ -147,15 +156,25 @@ Result<nlohmann::json> pollDeviceCode(PollFn&& pollOnce, int64_t interval_ms, in
       return loginError("LOGIN_FAILED", result.message);
     }
     if (result.kind == DevicePollResult::Kind::SlowDown) {
-      wait_ms = std::max<int64_t>(1000, wait_ms + 5000);
+      saw_slow_down = true;
+      // 服务端给了新间隔就用它（GitHub）；否则按 RFC 8628 3.5 加 5 秒
+      wait_ms = result.interval_ms > 0 ? std::max<int64_t>(1000, result.interval_ms)
+                                       : std::max<int64_t>(1000, wait_ms + 5000);
     }
     const int64_t remaining = expires_at_ms - nowMs();
-    if (remaining <= 0) return loginError("DEVICE_FLOW_TIMEOUT", "device flow timed out");
+    if (remaining <= 0) break;
     if (!sleepInterruptible(std::min(wait_ms, remaining), stop)) {
       return loginError("CANCELLED", "login cancelled");
     }
-    if (nowMs() >= expires_at_ms) return loginError("DEVICE_FLOW_TIMEOUT", "device flow timed out");
+    if (nowMs() >= expires_at_ms) break;
   }
+  // 至少收到过一次 slow_down 时换用更具体的提示（对齐 pi-ai device-code.js）
+  if (saw_slow_down) {
+    return loginError("DEVICE_FLOW_TIMEOUT",
+                       "Device flow timed out after one or more slow_down responses. This is often caused by "
+                       "clock drift in WSL or VM environments.");
+  }
+  return loginError("DEVICE_FLOW_TIMEOUT", "Device flow timed out");
 }
 
 // ---- GitHub Copilot（设备码 + copilot token 交换）----
@@ -262,7 +281,9 @@ Result<void> runGitHubCopilotLogin(compat::AuthorizationSession& session, net::I
     if (!access.empty()) return DevicePollResult{DevicePollResult::Kind::Complete, *body, {}};
     const std::string err = jsonString(*body, "error");
     if (err == "authorization_pending") return DevicePollResult{DevicePollResult::Kind::Pending, {}, {}};
-    if (err == "slow_down") return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}};
+    if (err == "slow_down") {
+      return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}, slowDownIntervalMs(*body)};
+    }
     const std::string desc = jsonString(*body, "error_description");
     return DevicePollResult{DevicePollResult::Kind::Failed, {},
                             "Device flow failed: " + (err.empty() ? std::string("unknown error") : err) +
@@ -522,7 +543,7 @@ Result<void> runCodexDeviceLogin(compat::AuthorizationSession& session, net::IHt
     if (error_code == "deviceauth_authorization_pending") {
       return DevicePollResult{DevicePollResult::Kind::Pending, {}, {}};
     }
-    if (error_code == "slow_down") return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}};
+    if (error_code == "slow_down") return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}};  // Codex 不带 interval
     return DevicePollResult{DevicePollResult::Kind::Failed, {},
                             "OpenAI Codex device auth failed with status " +
                                 std::to_string(tr.value().status)};
@@ -844,7 +865,9 @@ Result<void> runXaiLogin(compat::AuthorizationSession& session, net::IHttpTransp
     }
     const std::string err = j ? jsonString(*j, "error") : std::string{};
     if (err == "authorization_pending") return DevicePollResult{DevicePollResult::Kind::Pending, {}, {}};
-    if (err == "slow_down") return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}};
+    if (err == "slow_down") {
+      return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}, slowDownIntervalMs(*j)};
+    }
     if (err == "access_denied" || err == "authorization_denied") {
       return DevicePollResult{DevicePollResult::Kind::Failed, {}, "xAI device authorization was denied"};
     }
@@ -931,7 +954,9 @@ Result<void> runKimiCodingLogin(compat::AuthorizationSession& session, net::IHtt
     }
     const std::string err = j ? jsonString(*j, "error") : std::string{};
     if (err == "authorization_pending") return DevicePollResult{DevicePollResult::Kind::Pending, {}, {}};
-    if (err == "slow_down") return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}};
+    if (err == "slow_down") {
+      return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}, slowDownIntervalMs(*j)};
+    }
     if (err == "expired_token") {
       return DevicePollResult{DevicePollResult::Kind::Failed, {},
                               "Kimi Code device authorization expired. Please restart login."};
@@ -1166,7 +1191,9 @@ Result<void> runMetaLogin(compat::AuthorizationSession& session, net::IHttpTrans
     }
     const std::string err = j ? jsonString(*j, "error") : std::string{};
     if (err == "authorization_pending") return DevicePollResult{DevicePollResult::Kind::Pending, {}, {}};
-    if (err == "slow_down") return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}};
+    if (err == "slow_down") {
+      return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}, slowDownIntervalMs(*j)};
+    }
     if (err == "access_denied") return DevicePollResult{DevicePollResult::Kind::Failed, {}, "Meta login was denied."};
     if (err == "expired_token") {
       return DevicePollResult{DevicePollResult::Kind::Failed, {},
