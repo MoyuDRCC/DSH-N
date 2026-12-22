@@ -1412,7 +1412,14 @@ std::string googleImpersonatedServiceAccountEmail(const nlohmann::json& config) 
 Result<std::string> googleExternalAccountExecutableSubject(const nlohmann::json& config,
                                                            const nlohmann::json& executable,
                                                            const std::string& audience,
-                                                           const std::string& subject_type) {
+                                                           const std::string& subject_type,
+                                                           bool allow_executables) {
+  // google-auth-library 默认禁止 executable 凭据源：必须显式 GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1。
+  if (!allow_executables) {
+    return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
+                       "Google external_account executable credential source requires GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1",
+                       false);
+  }
   const std::string command = jsonStrOr(executable, "command");
   if (command.empty()) {
     return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
@@ -2307,8 +2314,9 @@ public:
             if (!subject_or) return subject_or.error();
             subject = std::move(subject_or.value());
           } else if (source.contains("executable") && source["executable"].is_object()) {
-            auto subject_or = googleExternalAccountExecutableSubject(vertex_adc_json, source["executable"],
-                                                                    audience, subject_type);
+            auto subject_or = googleExternalAccountExecutableSubject(
+                vertex_adc_json, source["executable"], audience, subject_type,
+                resolveAuthEnv("GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES") == "1");
             if (!subject_or) return subject_or.error();
             subject = std::move(subject_or.value());
           } else if (source.contains("url") && source["url"].is_string() && transport_) {
