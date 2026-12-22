@@ -100,7 +100,10 @@ bool UiPluginHost::ensureSurfaceHost() {
   for (const auto& s : plugin::HostApiDispatcher::listDeclaredSlots().value("slots", nlohmann::json::array())) {
     const std::string name = s.value("name", std::string{});
     if (name.empty() || name == kSurfacePluginPageSlot || name == kSettingsSectionSlot) continue;
-    broker->declareSlot(name, s.value("keyed", false) ? SlotKind::Keyed : SlotKind::List, "(rc4:slot)");
+    const std::string kind = s.value("kind", std::string("list"));
+    const SlotKind sk = kind == "keyed" ? SlotKind::Keyed : kind == "single" ? SlotKind::Single :
+                        kind == "hoc" ? SlotKind::Hoc : kind == "chain" ? SlotKind::Chain : SlotKind::List;
+    broker->declareSlot(name, sk, "(rc4:slot)");
   }
   broker->setLocale(bridge_.isEnglish() ? "en" : "zh");
   auto surface = std::make_shared<SlotSurface>(broker);
@@ -219,6 +222,7 @@ void UiPluginHost::refreshSurfaceSlots() {
       entry.plugin_id = plugin_id;
       entry.locale = jsonString(item, "locale");
       entry.title = surfaceEntryTitle(item, bridge_.isEnglish());
+      if (const auto selit = item.find("select"); selit != item.end()) entry.select = *selit;
 
       nlohmann::json props = nlohmann::json::object();
       if (const auto pit = item.find("props"); pit != item.end() && pit->is_object()) props = *pit;

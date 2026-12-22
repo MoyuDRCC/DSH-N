@@ -122,8 +122,9 @@ struct NativeSlotDef {
   std::string_view name;       // DSH-N 原生槽位键（UiContributionStore 的贡献家族）
   std::string_view rc4_alias;  // 可接受的 rc.4 SlotMap 键（空 = 无对应项，只接受 DSH-N 键）
   SlotGroup group;
-  bool keyed;                  // true = rc.4 keyed（cell = key）；false = rc.4 list（cell = id）
+  bool keyed;                  // true = rc.4 keyed（cell = key）；false = list/single/hoc/chain（cell = id）
   bool session_scope;          // rc.4 scope：session/session-maybe = true，root = false
+  int card = 0;                // keyed==false 时的 rc.4 cardinality：0=list、1=single、2=hoc、3=chain
 };
 
 constexpr NativeSlotDef kNativeSlots[] = {
@@ -232,6 +233,70 @@ constexpr NativeSlotDef kNativeSlots[] = {
     {"tool.call.toolview", "", SlotGroup::SurfaceReact, true, true},
     {"tool.view.cordis", "", SlotGroup::SurfaceReact, true, true},
     {"workspace.toast", "", SlotGroup::SurfaceReact, true, false},
+    // rc.4 SlotMap 中的 single / hoc / chain 槽位（cordis-client-runner slot-catalog 其余 63 项）
+    {"connectors.custom", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"conversation.approval.detail", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.chat.aside", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.chat.flow", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.chat.markdown.fence", "", SlotGroup::SurfaceReact, false, true, 2},
+    {"conversation.chat.message.images", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.chat.reasoning.body", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.chat.user.before", "", SlotGroup::SurfaceReact, false, true, 3},
+    {"conversation.chat.user.images", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.composer", "", SlotGroup::SurfaceReact, false, true, 3},
+    {"conversation.composer.bar", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.header", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.header.leading", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"conversation.hero.agentPreset", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.hero.brand.mark", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"conversation.hero.frame", "", SlotGroup::SurfaceReact, false, false, 2},
+    {"conversation.hero.headline", "", SlotGroup::SurfaceReact, false, false, 2},
+    {"conversation.hero.workspace", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"conversation.hero.workspace.directoryFlow", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"conversation.input.activity", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.input.attachments", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.input.model", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.input.model.label", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.input.model.teamIcon", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.input.permission", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.input.placeholder", "", SlotGroup::SurfaceReact, false, true, 3},
+    {"conversation.input.plan", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.session", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.session.header", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.session.header.corner", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.session.header.lineage", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"conversation.trajectory.images", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"forge.review.conversation", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"main.conversation", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"rightbar", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"rightbar.session", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"root", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"settings.close", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"settings.header", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"settings.launcher", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"settings.launcher.notifications", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"settings.models.sign-in", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"settings.notice", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"settings.remoteConnection.content", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"settings.trigger", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"shell.bottom", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"shell.leading", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"shell.quota-notice", "", SlotGroup::SurfaceReact, false, false, 3},
+    {"sidebar", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"sidebar.brand.mark", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"sidebar.brand.name", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"sidebar.chat.conversation", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"sidebar.right.tab.document.office.native", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"sidebar.right.tab.document.office.native.action", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"sidebar.right.tab.guide", "", SlotGroup::SurfaceReact, false, true, 3},
+    {"sidebar.session.action", "", SlotGroup::SurfaceReact, false, false, 2},
+    {"sidebar.settings", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"sidebar.toggle.badge", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"sidebar.workspaces", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"sidebar.workspaces.directoryFlow", "", SlotGroup::SurfaceReact, false, false, 1},
+    {"sidechat.conversation", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"tool.call.images", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"workspace.picker.directoryFlow", "", SlotGroup::SurfaceReact, false, false, 1},
 };
 
 const NativeSlotDef* findNativeSlot(std::string_view raw_name) {
@@ -480,6 +545,7 @@ nlohmann::json HostApiDispatcher::listDeclaredSlots() {
     out.push_back({{"name", def.name},
                    {"rc4Alias", def.rc4_alias},
                    {"keyed", def.keyed},
+                   {"kind", def.keyed ? "keyed" : (def.card == 1 ? "single" : (def.card == 2 ? "hoc" : (def.card == 3 ? "chain" : "list")))},
                    {"scope", def.session_scope ? "session" : "root"}});
   }
   return {{"slots", std::move(out)}};
@@ -508,6 +574,15 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
       throw JsonRpcErrorException::invalidParams("keyed slot \"" + std::string(def->name) + "\" requires options.key");
     }
     cell_id = strParam(options, "id");
+  } else if (def->card != 0) {
+    // rc.4 single / hoc / chain：id 可选（hoc 的派发键、chain 的 priority 排序都不强制 cell 身份）
+    cell_id = strParam(options, "id");
+    if (def->card == 3) {
+      const auto sel = options.find("select");
+      if (sel == options.end() || sel->is_null()) {
+        throw JsonRpcErrorException::invalidParams("chain slot \"" + std::string(def->name) + "\" requires options.select");
+      }
+    }
   } else {
     cell_id = strParam(options, "id");
     if (cell_id.empty()) {
