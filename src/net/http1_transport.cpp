@@ -905,7 +905,11 @@ public:
         if (wr.ok()) {
           auto hdr = readHeaders();
           if (hdr.ok()) break;
-          if (!(reused_idle && !saw_any_bytes && !stop.stop_requested())) return hdr.error();
+          // 仅幂等方法在池连接上重试；POST/PATCH 已把请求发出，可能已被服务端受理，
+          // 交给上层（LLM 重试层）决定是否重试，避免非幂等请求重复执行。
+          const bool idempotent = cur_method == "GET" || cur_method == "HEAD" || cur_method == "OPTIONS" ||
+                                  cur_method == "PUT" || cur_method == "DELETE";
+          if (!(reused_idle && idempotent && !saw_any_bytes && !stop.stop_requested())) return hdr.error();
         } else {
           const bool safe_method = cur_method == "GET" || cur_method == "HEAD";
           if (!(reused_idle && safe_method && !stop.stop_requested())) return wr.error();
