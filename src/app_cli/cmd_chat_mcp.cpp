@@ -349,7 +349,14 @@ int cmdChat(int argc, char** argv) {
   // 否则 headless 进程结束后插件会回到旧 enabled 状态。
   auto persistPluginStates = [&]() {
     if (!with_tools) return;
-    auto& current = cfg_res.value();
+    // 聊天期间桌面端可能改了窗口宽度 / 更新渠道 / 其他配置：不能拿启动时的整份快照写回覆盖它们。
+    // 重新读盘，只把本进程的插件状态合并进去。
+    auto fresh = cfg_store->load();
+    if (!fresh) {
+      std::cerr << "[WARN] Failed to reload config before persisting plugin states: " << fresh.error().message << '\n';
+      return;
+    }
+    auto& current = fresh.value();
     for (auto& [id, state] : plugin_mgr.exportSavedStates()) current.plugins[id] = std::move(state);
     if (auto saved = cfg_store->save(current); !saved) {
       std::cerr << "[WARN] Failed to persist plugin states: " << saved.error().message << '\n';

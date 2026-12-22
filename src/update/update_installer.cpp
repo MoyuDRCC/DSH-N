@@ -83,6 +83,33 @@ void clearReadOnlyAttr(const std::filesystem::path& p) noexcept {
   }
 }
 
+// 重启后的宿主应用需要继承自己的 DSH_* 变量（如 DSH_HOME 自定义数据目录、DSH_UPDATE_ENABLE_DEV）。
+// 只显式放行 DSH_*；其余敏感变量（*KEY* / *TOKEN* / *SECRET* / *PASSWORD*）仍由 ChildEnvironment 剥离。
+exec::ChildEnvEntries hostDshChildEnv() {
+  exec::ChildEnvEntries out;
+#if defined(_WIN32)
+  if (LPWCH block = GetEnvironmentStringsW()) {
+    for (const wchar_t* p = block; *p != L'\0'; p += wcslen(p) + 1) {
+      if (wcsncmp(p, L"DSH_", 4) != 0) continue;
+      const std::string entry = utf::wideToUtf8(p);
+      const size_t eq = entry.find('=');
+      if (eq == std::string::npos || eq == 0) continue;
+      out.emplace_back(entry.substr(0, eq), entry.substr(eq + 1));
+    }
+    FreeEnvironmentStringsW(block);
+  }
+#else
+  for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+    const std::string_view entry(*e);
+    if (!entry.starts_with("DSH_")) continue;
+    const size_t eq = entry.find('=');
+    if (eq == std::string_view::npos || eq == 0) continue;
+    out.emplace_back(std::string(entry.substr(0, eq)), std::string(entry.substr(eq + 1)));
+  }
+#endif
+  return out;
+}
+
 bool spawnDetachedWinProcess(const std::filesystem::path& exe, const std::wstring& cmd_line) {
   STARTUPINFOW si{};
   si.cb = sizeof(si);
@@ -90,7 +117,7 @@ bool spawnDetachedWinProcess(const std::filesystem::path& exe, const std::wstrin
   std::wstring mutable_cmd = cmd_line;
   const std::wstring exe_w = exe.wstring();
   // 统一 ChildEnvironment：更新器/重启器同样不继承宿主敏感变量。
-  std::vector<wchar_t> env_block = exec::buildChildEnvironmentBlock({});
+  std::vector<wchar_t> env_block = exec::buildChildEnvironmentBlock(hostDshChildEnv());
   const BOOL ok = CreateProcessW(
       exe_w.c_str(),
       mutable_cmd.data(),
@@ -153,7 +180,7 @@ bool spawnDetachedPosixProcess(const std::filesystem::path& exe, const std::vect
   argv.push_back(nullptr);
   const std::string cwd_dir = exe.parent_path().string();
   // 统一 ChildEnvironment：fork 前算好净化后的环境与需要移除的宿主变量名。
-  const exec::ChildEnvEntries sanitized_env = exec::buildChildEnvironment({});
+  const exec::ChildEnvEntries sanitized_env = exec::buildChildEnvironment(hostDshChildEnv());
   std::vector<std::string> ambient_env_names;
   for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
     const std::string_view entry(*e);
