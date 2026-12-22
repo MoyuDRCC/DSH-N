@@ -1256,11 +1256,15 @@ class EntryBlockParser {
         text += collected[i];
       }
     } else {
+      // YAML 折叠规则：more-indented 行（比块缩进多出的前导空格）前后保留换行，不折成空格。
+      auto more_indented = [&](size_t i) {
+        return !collected[i].empty() && (collected[i][0] == ' ' || collected[i][0] == '\t');
+      };
       for (size_t i = 0; i < content_lines; ++i) {
         const std::string& cur = collected[i];
         if (i == 0) {
           text += cur;
-        } else if (cur.empty() || collected[i - 1].empty()) {
+        } else if (cur.empty() || collected[i - 1].empty() || more_indented(i) || more_indented(i - 1)) {
           text.push_back('\n');
           if (!cur.empty()) text += cur;
         } else {

@@ -493,7 +493,12 @@ Result<ConfigResolution> ConfigStore::resolve() const {
           if (it.key() == "computer-use") {
             if (!dst.config.is_object()) dst.config = nlohmann::json::object();
             for (auto cit = it.value()["config"].begin(); cit != it.value()["config"].end(); ++cit) {
-              if (isSharedCuaConfigKey(cit.key())) continue;
+              if (isSharedCuaConfigKey(cit.key())) {
+                // 旧版 DSH-N 把跨端共享键以 snake_case（max_elements…）写在本地 config.json：
+                // cordis.patch.yml 未给出的键沿用旧值（迁移），已给出的以共享层为准；camel 共享键仍只听 cordis patch。
+                if (cit.key().find('_') == std::string::npos) continue;
+                if (dst.config.is_object() && dst.config.contains(cit.key())) continue;
+              }
               dst.config[cit.key()] = cit.value();
             }
           } else {
