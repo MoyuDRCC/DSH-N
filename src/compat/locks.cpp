@@ -206,6 +206,44 @@ void FileLock::release() noexcept {
 
 // ---- Atomic File Write ----
 
+namespace {
+
+// 原子写的临时文件名是 `<目标名>.tmp-<uuid>`；上次崩溃可能遗留，写前清理超过 5 分钟未修改的。
+constexpr std::chrono::minutes kStaleTempAge{5};
+
+bool isUuidName(std::wstring_view s) noexcept {
+  if (s.size() != 36) return false;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (s[i] != L'-') return false;
+    } else if (!((s[i] >= L'0' && s[i] <= L'9') || (s[i] >= L'a' && s[i] <= L'f'))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void removeStaleAtomicTemps(const std::filesystem::path& target_path) {
+  if (!target_path.has_parent_path()) return;
+  const auto prefix = target_path.filename().wstring() + L".tmp-";
+  const auto now = std::filesystem::file_time_type::clock::now();
+  std::error_code ec;
+  for (std::filesystem::directory_iterator it(target_path.parent_path(), ec), end; !ec && it != end;
+       it.increment(ec)) {
+    std::error_code file_ec;
+    if (!it->is_regular_file(file_ec)) continue;
+    const auto name = it->path().filename().wstring();
+    if (name.size() != prefix.size() + 36 || name.compare(0, prefix.size(), prefix) != 0 ||
+        !isUuidName(std::wstring_view(name).substr(prefix.size()))) {
+      continue;
+    }
+    const auto mtime = it->last_write_time(file_ec);
+    if (!file_ec && now - mtime > kStaleTempAge) std::filesystem::remove(it->path(), file_ec);
+  }
+}
+
+}  // namespace
+
 Result<void> writeFileAtomic(const std::filesystem::path& raw_target_path,
                              std::string_view bytes,
                              bool owner_only_0600) {
@@ -219,35 +257,21 @@ Result<void> writeFileAtomic(const std::filesystem::path& raw_target_path,
     }
   }
 
-  // 清理上次崩溃遗留的临时文件：同名 .tmp-<8hex> 且超过 5 分钟未修改（避免误删并发写入中的临时文件）
-  if (target_path.has_parent_path()) {
-    std::error_code clean_ec;
-    const auto now = std::filesystem::file_time_type::clock::now();
-    std::filesystem::path prefix = target_path.filename();
-    prefix += ".tmp-";
-    for (std::filesystem::directory_iterator it(target_path.parent_path(), clean_ec), end;
-         !clean_ec && it != end; it.increment(clean_ec)) {
-      std::error_code file_ec;
-      if (!it->is_regular_file(file_ec)) continue;
-      const auto name = it->path().filename().native();
-      if (name.size() != prefix.native().size() + 8 ||
-          name.compare(0, prefix.native().size(), prefix.native()) != 0) {
-        continue;
-      }
-      const auto mtime = it->last_write_time(file_ec);
-      if (!file_ec && now - mtime > std::chrono::minutes(5)) {
-        std::filesystem::remove(it->path(), clean_ec);
-      }
-    }
-  }
+  removeStaleAtomicTemps(target_path);
 
   auto tmp_path = target_path;
-  tmp_path += ".tmp-" + crypto::randomUuidV4().substr(0, 8);
+  tmp_path += ".tmp-" + crypto::randomUuidV4();
 
 #if defined(_WIN32)
   (void)owner_only_0600;
-  HANDLE h = CreateFileW(tmp_path.c_str(), GENERIC_WRITE, 0, nullptr,
-                         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  // 独占创建（CREATE_NEW）：撞名时换新 UUID 重试，绝不截断已有文件
+  HANDLE h = INVALID_HANDLE_VALUE;
+  for (int attempt = 0; attempt < 4; ++attempt) {
+    h = CreateFileW(tmp_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) break;
+    tmp_path = target_path;
+    tmp_path += ".tmp-" + crypto::randomUuidV4();
+  }
   if (h == INVALID_HANDLE_VALUE) {
     return Error::make(ErrorDomain::Io, "TMP_OPEN_FAILED", "Failed to create temp file for atomic write");
   }
@@ -286,12 +310,15 @@ Result<void> writeFileAtomic(const std::filesystem::path& raw_target_path,
   }
   return Result<void>::success();
 #else
-  if (owner_only_0600 && target_path.has_parent_path()) {
-    // 敏感文件的父目录仅属主可访问（对齐 rc.4 credentials 目录 0700 口径）
-    (void)::chmod(target_path.parent_path().c_str(), 0700);
-  }
   const mode_t mode = owner_only_0600 ? 0600 : 0644;
-  const int fd = ::open(tmp_path.c_str(), O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, mode);
+  // 独占创建（O_EXCL）：撞名时换新 UUID 重试，绝不截断已有文件
+  int fd = -1;
+  for (int attempt = 0; attempt < 4; ++attempt) {
+    fd = ::open(tmp_path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, mode);
+    if (fd >= 0 || errno != EEXIST) break;
+    tmp_path = target_path;
+    tmp_path += ".tmp-" + crypto::randomUuidV4();
+  }
   if (fd < 0) {
     return Error::make(ErrorDomain::Io, "TMP_OPEN_FAILED", "Failed to open temp file for atomic write");
   }

@@ -142,13 +142,14 @@ public:
   SecretString(const SecretString&) = delete;
   SecretString& operator=(const SecretString&) = delete;
 
-  // 用拷贝+clear 而不是 move 内部 string：std::string 的 SSO（内联小缓冲）在 move 后已为空，
-  // other.clear() 会因 size==0 跳过擦除，残留的密钥字节留在 moved-from 的内联缓冲里。
-  SecretString(SecretString&& other) noexcept : data_(other.data_) { other.clear(); }
+  // 用 swap 而不是 move 内部 string：std::string move 后源已为空，clear() 会因 size==0 跳过擦除，
+  // 密钥字节会残留在 moved-from 的内联小缓冲（SSO）里。swap 零分配地转移缓冲，
+  // 随后 other.clear() 擦掉换过去的内容（ctor 时为空）。
+  SecretString(SecretString&& other) noexcept { data_.swap(other.data_); other.clear(); }
   SecretString& operator=(SecretString&& other) noexcept {
     if (this != &other) {
       clear();
-      data_ = other.data_;
+      data_.swap(other.data_);
       other.clear();
     }
     return *this;
