@@ -1613,6 +1613,28 @@ std::string googleGceMetadataBaseUrl(const std::function<std::string(std::string
   return host;
 }
 
+// 一次 metadata GET；未用 env 覆盖主机且主地址连接失败时，再试 metadata.google.internal（gcp-metadata fastFail 双路的近似）。
+Result<std::pair<int, std::string>> googleGceMetadataGet(
+    net::IHttpTransport* transport, std::stop_token stop,
+    const std::function<std::string(std::string_view)>& resolve_auth_env, const std::string& path,
+    size_t max_bytes) {
+  net::HttpRequest req;
+  req.method = "GET";
+  req.url = googleGceMetadataBaseUrl(resolve_auth_env) + path;
+  req.headers.emplace_back("Metadata-Flavor", "Google");
+  req.headers.emplace_back("Accept", "application/json");
+  req.connect_timeout_ms = 8'000;
+  req.idle_timeout_ms = 12'000;
+  req.allow_redirects = false;
+  auto res = transport->sendBuffered(req, stop, max_bytes);
+  if (!res && resolve_auth_env("GCE_METADATA_IP").empty() && resolve_auth_env("GCE_METADATA_HOST").empty()) {
+    req.url = "http://metadata.google.internal" + path;
+    res = transport->sendBuffered(req, stop, max_bytes);
+  }
+  if (!res) return res.error();
+  return std::make_pair(res.value().first.status_code, res.value().second);
+}
+
 Result<std::string> googleGceMetadataToken(net::IHttpTransport* transport, std::stop_token stop,
                                            const std::function<std::string(std::string_view)>& resolve_auth_env,
                                            int64_t& expires_in) {
@@ -1620,22 +1642,15 @@ Result<std::string> googleGceMetadataToken(net::IHttpTransport* transport, std::
     return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
                        "Google GCE metadata requires an HTTP transport", false);
   }
-  net::HttpRequest req;
-  req.method = "GET";
-  req.url = googleGceMetadataBaseUrl(resolve_auth_env) + "/computeMetadata/v1/instance/service-accounts/default/token";
-  req.headers.emplace_back("Metadata-Flavor", "Google");
-  req.headers.emplace_back("Accept", "application/json");
-  req.connect_timeout_ms = 8'000;
-  req.idle_timeout_ms = 12'000;
-  req.allow_redirects = false;
-  auto res = transport->sendBuffered(req, stop, 64u * 1024u);
-  if (!res) return res.error();
-  if (res.value().first.status_code < 200 || res.value().first.status_code >= 300) {
+  auto meta = googleGceMetadataGet(transport, stop, resolve_auth_env,
+                                   "/computeMetadata/v1/instance/service-accounts/default/token",
+                                   64u * 1024u);
+  if (!meta) return meta.error();
+  if (meta.value().first < 200 || meta.value().first >= 300) {
     return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_TOKEN_FAILED",
-                       "Google GCE metadata server answered " +
-                           std::to_string(res.value().first.status_code), false);
+                       "Google GCE metadata server answered " + std::to_string(meta.value().first), false);
   }
-  const auto doc = nlohmann::json::parse(res.value().second.begin(), res.value().second.end(), nullptr, false);
+  const auto doc = nlohmann::json::parse(meta.value().second.begin(), meta.value().second.end(), nullptr, false);
   if (!doc.is_object()) {
     return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_TOKEN_FAILED",
                        "Google GCE metadata server did not return JSON", false);
@@ -1658,21 +1673,14 @@ Result<std::string> googleGceMetadataProjectId(net::IHttpTransport* transport, s
     return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
                        "Google GCE metadata requires an HTTP transport", false);
   }
-  net::HttpRequest req;
-  req.method = "GET";
-  req.url = googleGceMetadataBaseUrl(resolve_auth_env) + "/computeMetadata/v1/project/project-id";
-  req.headers.emplace_back("Metadata-Flavor", "Google");
-  req.connect_timeout_ms = 8'000;
-  req.idle_timeout_ms = 12'000;
-  req.allow_redirects = false;
-  auto res = transport->sendBuffered(req, stop, 16u * 1024u);
-  if (!res) return res.error();
-  if (res.value().first.status_code < 200 || res.value().first.status_code >= 300) {
+  auto meta = googleGceMetadataGet(transport, stop, resolve_auth_env,
+                                   "/computeMetadata/v1/project/project-id", 16u * 1024u);
+  if (!meta) return meta.error();
+  if (meta.value().first < 200 || meta.value().first >= 300) {
     return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_TOKEN_FAILED",
-                       "Google GCE metadata server answered " +
-                           std::to_string(res.value().first.status_code), false);
+                       "Google GCE metadata server answered " + std::to_string(meta.value().first), false);
   }
-  const std::string project = trimAsciiCopy(res.value().second);
+  const std::string project = trimAsciiCopy(meta.value().second);
   if (project.empty()) {
     return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_TOKEN_FAILED",
                        "Google GCE metadata server returned no project id", false);
