@@ -252,6 +252,13 @@ std::string McpOAuthClient::joinConfiguredScopes(const std::vector<std::string>&
   return out;
 }
 
+// expires_in 秒转绝对毫秒时间戳：按剩余 int64 上限钳制，避免加上 now 后溢出
+int64_t expiresAtFromNowMs(int64_t expires_in_seconds) {
+  const int64_t now = nowEpochMs();
+  const int64_t max_seconds = (std::numeric_limits<int64_t>::max() - now) / 1000;
+  return now + std::min(expires_in_seconds, max_seconds) * 1000;
+}
+
 int64_t McpOAuthClient::safeExpiresInSeconds(const nlohmann::json& j) {
   if (j.is_object() && j.contains("expires_in") && j["expires_in"].is_number_integer()) {
     const int64_t v = j["expires_in"].get<int64_t>();
@@ -653,7 +660,7 @@ McpOAuthPassiveResult McpOAuthClient::refreshLocked(std::string_view expected_gr
         }
         updated["tokens"] = std::move(merged_tokens);
         if (expires_in > 0) {
-          updated["expiresAt"] = nowEpochMs() + expires_in * 1000LL;
+          updated["expiresAt"] = expiresAtFromNowMs(expires_in);
         } else {
           updated.erase("expiresAt");
         }
@@ -735,14 +742,13 @@ Result<McpOAuthMetadata> McpOAuthClient::discoverMetadata(std::string_view www_a
           auth_server_base.pop_back();
         }
       }
-      if (const std::string r = jsonStringOr(*prm, "resource"); !r.empty() && isAllowedOAuthUrl(r)) {
-        // RFC 9728：PRM 的 resource 必须就是本服务 URL，不能借合法授权服务器取他方令牌
-        if (normalizeServerUrl(r) != normalizeServerUrl(cfg_.url)) {
-          return Error::make(ErrorDomain::Mcp, "MCP_OAUTH_INCOMPLETE_META",
-                             "OAuth protected resource metadata resource does not match the server URL");
-        }
-        discovered_resource = normalizeServerUrl(r);
+      // RFC 9728：PRM 的 resource 必填且须为合法 URL 并等于本服务 URL，不能借合法授权服务器取他方令牌
+      const std::string r = jsonStringOr(*prm, "resource");
+      if (r.empty() || !isAllowedOAuthUrl(r) || normalizeServerUrl(r) != normalizeServerUrl(cfg_.url)) {
+        return Error::make(ErrorDomain::Mcp, "MCP_OAUTH_INCOMPLETE_META",
+                           "OAuth protected resource metadata missing resource or does not match the server URL");
       }
+      discovered_resource = normalizeServerUrl(r);
       break;
     }
   }
@@ -1020,7 +1026,7 @@ Result<void> McpOAuthClient::commitGrant(const McpOAuthMetadata& meta,
       {"tokens", std::move(tokens)},
   };
   if (const int64_t expires_in = safeExpiresInSeconds(token_response); expires_in > 0) {
-    payload["expiresAt"] = nowEpochMs() + expires_in * 1000LL;
+    payload["expiresAt"] = expiresAtFromNowMs(expires_in);
   }
   if (!cfg_.oauth_client_id.empty()) payload["configuredClientId"] = cfg_.oauth_client_id;
   if (!cfg_scope.empty()) payload["configuredScope"] = cfg_scope;
