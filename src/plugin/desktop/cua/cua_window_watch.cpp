@@ -141,10 +141,11 @@ struct CuaWindowActivityWatcher::Impl {
     const int64_t now_ms = steadyNowMs();
     const uint32_t agent_tick = lastCuaAgentSystemInputTick();
     const int64_t agent_ms = lastCuaAgentSystemInputMs();
+    // 50ms 轮询延迟下，100ms 窗口才能稳定滤掉本进程 CUA 自己的 SendInput 节拍
     const bool matches_agent =
         have_lii && agent_ms > 0 &&
         (lii.dwTime == agent_tick ||
-         ((now_ms - agent_ms) <= 45 && static_cast<uint32_t>(lii.dwTime - agent_tick) <= 45u));
+         ((now_ms - agent_ms) <= 100 && static_cast<uint32_t>(lii.dwTime - agent_tick) <= 100u));
     std::scoped_lock lk(mu);
     pruneExpiredLocked(now_ms);
     if (watches.empty()) return false;

@@ -439,10 +439,11 @@ int64_t CuaUserYieldGuard::lastAnyInputMs() const noexcept {
     const int64_t now = steadyNowMs();
     const uint32_t agent_tick = g_last_agent_lii_tick.load(std::memory_order_acquire);
     const int64_t agent_ms = g_last_agent_input_ms.load(std::memory_order_acquire);
+    // 轮询/取 tick 有 50ms 级延迟，窗口给到 100ms 才能稳定滤掉自身 SendInput 节拍
     const bool matches_agent =
         (agent_ms > 0) &&
         (lii.dwTime == agent_tick ||
-         ((now - agent_ms) <= 45 && static_cast<uint32_t>(lii.dwTime - agent_tick) <= 45u));
+         ((now - agent_ms) <= 100 && static_cast<uint32_t>(lii.dwTime - agent_tick) <= 100u));
 
     std::scoped_lock lk(impl_->lii_mu);
     if (!impl_->lii_initialized || lii.dwTime != impl_->lii_last_tick) {
