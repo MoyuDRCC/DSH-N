@@ -558,7 +558,8 @@ Result<McpPatchSnapshot> ConfigStore::mutateMcpPatch(
   last_desktop_patch_stamp_ = readFileStamp(cordis_patch_path_);
   if (refreshed) {
     std::scoped_lock rlk(resolution_mu_);
-    last_resolution_.config = shared_baseline_;
+    // 本次只改动了 MCP 段：只更新 mcp_servers，保留 resolution 里来自本地 config.json 的 plugins/layout 等字段
+    last_resolution_.config.mcp_servers = shared_baseline_.mcp_servers;
     last_resolution_.layers = std::move(layers);
     last_resolution_.sources = std::move(srcs);
     last_resolution_.diagnostics = std::move(diags);
