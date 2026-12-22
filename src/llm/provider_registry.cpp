@@ -517,6 +517,10 @@ std::vector<wchar_t> buildChildEnvBlock(const std::vector<std::pair<std::string,
   for (size_t i = 0; i < env.size(); ++i) {
     if (!overridden[i]) entries.push_back(utf::utf8ToWide(env[i].first) + L"=" + utf::utf8ToWide(env[i].second));
   }
+  // CreateProcessW 要求环境块按名称（不区分大小写）排序
+  std::sort(entries.begin(), entries.end(), [](const std::wstring& a, const std::wstring& b) {
+    return _wcsicmp(a.c_str(), b.c_str()) < 0;
+  });
   std::vector<wchar_t> out;
   for (const auto& e : entries) {
     out.insert(out.end(), e.begin(), e.end());
@@ -565,8 +569,10 @@ bool runShellCommandWithTimeout(const std::string& command, std::string& output,
     env_block = buildChildEnvBlock(env);
     env_ptr = env_block.data();
   }
-  const BOOL started = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
-                                      CREATE_NO_WINDOW | CREATE_SUSPENDED, env_ptr, nullptr, &si, &pi);
+  // 传了 UTF-16 环境块就必须带 CREATE_UNICODE_ENVIRONMENT，否则系统按 ANSI 解释
+  DWORD spawn_flags = CREATE_NO_WINDOW | CREATE_SUSPENDED;
+  if (env_ptr != nullptr) spawn_flags |= CREATE_UNICODE_ENVIRONMENT;
+  const BOOL started = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, spawn_flags, env_ptr, nullptr, &si, &pi);
   CloseHandle(write_pipe);
   if (!started) {
     if (job != nullptr) CloseHandle(job);

@@ -71,10 +71,12 @@ void SubagentCatalogStore::mergeRecord(SubagentCatalogEntry& e, const SubagentSp
     e.mode = rec.mode;
   }
   if (rec.started_at_ms > 0) e.created_at_ms = rec.started_at_ms;
-  // 来源缺 timing（字段为 0）时不要覆盖已有的累计值
-  if (rec.duration_ms > 0) e.duration_ms = rec.duration_ms;
-  if (rec.total_tokens > 0) e.total_tokens = rec.total_tokens;
-  if (rec.active_since_ms > 0) e.active_since_ms = rec.active_since_ms;
+  // 来源带任何 timing 就整体采用（含合法的 0，例如回合结束后 active_since_ms 归零）；全 0 视为缺 timing，不覆盖累计值
+  if (rec.duration_ms > 0 || rec.total_tokens > 0 || rec.active_since_ms > 0) {
+    e.duration_ms = rec.duration_ms;
+    e.total_tokens = rec.total_tokens;
+    e.active_since_ms = rec.active_since_ms;
+  }
   if (rec.ended_at_ms > 0) e.ended_at_ms = rec.ended_at_ms;
   // 生命周期已决定运行态时，投影即使稍旧也不得把结束的子项重新点亮或把新启动项熄灭。
   if (!e.runtime_known) {
