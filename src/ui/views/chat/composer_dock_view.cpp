@@ -2,6 +2,7 @@
 
 #include "base/utf.h"
 #include "ui/theme/dsh_icons.h"
+#include "ui/surface/slot_surface.h"
 #include "ui/theme/motion_primitives.h"
 #include "ui/widgets/view_common.h"
 
@@ -639,6 +640,21 @@ void renderComposerQueueDock(const std::shared_ptr<AppController>& ctrl,
 void renderComposerTodoBar(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
   renderComposerGoalBar(ctrl, pal);
   ctrl->uiPluginHost().renderComposerTopDockSlot(pal);
+  // React 座位 conversation.composer.dock：composer 上方 dock 的插件组件（无条目时不占位）
+  if (ctrl->uiPluginHost().seatHasEntries("conversation.composer.dock")) {
+    if (auto seat = ctrl->uiPluginHost().seatSurface("conversation.composer.dock")) {
+      seat->bindToCurrentWindow();
+      el::ui::Key(0x53454344u, [seat]() {
+        el::ui::NativeWebViewProps wp;
+        wp.controller = seat->controller();
+        wp.visible = true;
+        wp.showToolbar = false;
+        wp.devTools = true;
+        wp.airspaceAutoHide = true;
+        el::ui::NativeWebView(wp, el::Mod().fillMaxWidth().fixedHeight(48.f));
+      });
+    }
+  }
   const auto& todos = ctrl->activeTodos();
   if (todos.empty()) return;
 
