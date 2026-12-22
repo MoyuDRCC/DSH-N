@@ -357,7 +357,15 @@ int cmdChat(int argc, char** argv) {
       return;
     }
     auto& current = fresh.value();
-    for (auto& [id, state] : plugin_mgr.exportSavedStates()) current.plugins[id] = std::move(state);
+    // 只把本进程真正改过的插件状态合并进去（对比启动时快照），桌面端同期改的其它插件保留磁盘上的新值。
+    const auto& startup_plugins = cfg_res.value().plugins;
+    for (auto& [id, state] : plugin_mgr.exportSavedStates()) {
+      const auto it = startup_plugins.find(id);
+      const bool changed = it == startup_plugins.end() ||
+                           it->second.installed != state.installed ||
+                           it->second.enabled != state.enabled || it->second.config != state.config;
+      if (changed) current.plugins[id] = std::move(state);
+    }
     if (auto saved = cfg_store->save(current); !saved) {
       std::cerr << "[WARN] Failed to persist plugin states: " << saved.error().message << '\n';
     }
