@@ -135,14 +135,16 @@ QuickGitResult runQuickGit(const std::string& cwd_utf8,
 #else
   int pipefd[2]{-1, -1};
   if (::pipe(pipefd) != 0) return res;
-  // 统一 ChildEnvironment：fork 前算好净化后的环境与需要移除的宿主变量名。
+  // 统一 ChildEnvironment：fork 前算好净化后的环境集合。
   const exec::ChildEnvEntries sanitized_env = exec::buildChildEnvironment({});
-  std::vector<std::string> ambient_env_names;
-  for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
-    const std::string_view entry(*e);
-    const size_t eq = entry.find('=');
-    if (eq != std::string_view::npos && eq > 0) ambient_env_names.emplace_back(entry.substr(0, eq));
-  }
+  // fork 后子进程只做 async-signal-safe 的事：环境在 fork 前拼成 NAME=VALUE 与 envp。
+  std::vector<std::string> env_storage;
+  env_storage.reserve(sanitized_env.size());
+  for (const auto& [k, v] : sanitized_env) env_storage.push_back(k + "=" + v);
+  std::vector<char*> envp;
+  envp.reserve(env_storage.size() + 1);
+  for (auto& s : env_storage) envp.push_back(s.data());
+  envp.push_back(nullptr);
   const pid_t pid = ::fork();
   if (pid < 0) {
     ::close(pipefd[0]);
@@ -150,8 +152,8 @@ QuickGitResult runQuickGit(const std::string& cwd_utf8,
     return res;
   }
   if (pid == 0) {
-    for (const auto& name : ambient_env_names) ::unsetenv(name.c_str());
-    for (const auto& [k, v] : sanitized_env) ::setenv(k.c_str(), v.c_str(), 1);
+    // 不再 unsetenv/setenv（多线程 fork 后可能死锁）：直接换 environ 指针后 exec
+    ::environ = envp.data();
     ::close(pipefd[0]);
     ::dup2(pipefd[1], STDOUT_FILENO);
     ::dup2(pipefd[1], STDERR_FILENO);

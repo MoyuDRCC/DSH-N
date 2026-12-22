@@ -515,18 +515,22 @@ Result<std::string> PersistentShellManager::openSession(std::string_view owner_s
     }
   });
 #else
-  // 子进程不继承宿主敏感变量：fork 前先拍下宿主变量名与净化后的环境集合，避免多线程 fork 后子进程内再分配。
-  std::vector<std::string> ambient_names;
-  for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
-    const std::string_view entry(*e);
-    const size_t eq = entry.find('=');
-    if (eq != std::string_view::npos && eq > 0) ambient_names.emplace_back(entry.substr(0, eq));
-  }
+  // 子进程不继承宿主敏感变量：fork 前先算好净化后的环境集合，避免多线程 fork 后子进程内再分配。
   const ChildEnvEntries sanitized_env = buildChildEnvironment({{"DSH_SHELL", "1"},
                                                                 {"DSH_SESSION_ID", std::string(owner_session_id)},
                                                                 {"NO_COLOR", "1"},
                                                                 {"PAGER", "cat"},
                                                                 {"GIT_PAGER", "cat"}});
+  // fork 后子进程只做 async-signal-safe 的事：环境在 fork 前拼成 NAME=VALUE 与 envp，子进程直接替换 environ 指针。
+  std::vector<std::string> env_storage;
+  env_storage.reserve(sanitized_env.size() + 2);
+  for (const auto& [name, value] : sanitized_env) env_storage.push_back(name + "=" + value);
+  env_storage.push_back("PS1=");
+  env_storage.push_back("TERM=xterm-256color");
+  std::vector<char*> envp;
+  envp.reserve(env_storage.size() + 1);
+  for (auto& s : env_storage) envp.push_back(s.data());
+  envp.push_back(nullptr);
   int master = -1;
   pid_t pid = ::forkpty(&master, nullptr, nullptr, nullptr);
   if (pid < 0) {
@@ -534,10 +538,8 @@ Result<std::string> PersistentShellManager::openSession(std::string_view owner_s
   }
   if (pid == 0) {
     (void)::chdir(sess->cwd.c_str());
-    for (const auto& name : ambient_names) ::unsetenv(name.c_str());
-    for (const auto& [name, value] : sanitized_env) ::setenv(name.c_str(), value.c_str(), 1);
-    ::setenv("PS1", "", 1);
-    ::setenv("TERM", "xterm-256color", 1);
+    // 不再 unsetenv/setenv（多线程 fork 后可能死锁）：直接换 environ 指针后 exec
+    ::environ = envp.data();
     ::execlp("bash", "bash", "--noprofile", "--norc", "+o", "history", nullptr);
     ::_exit(127);
   }

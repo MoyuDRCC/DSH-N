@@ -309,15 +309,17 @@ Result<std::shared_ptr<ManagedProcess>> spawnSandboxedManagedProcess(
 
   const auto& shell_info = detectHostShellRuntime();
   const std::string shell_bin = shell_info.executable_path.empty() ? "/bin/sh" : shell_info.executable_path;
-  // 统一子进程环境：宿主敏感变量默认不继承。fork 前拍好宿主变量名，子进程只做 unsetenv/setenv。
+  // 统一子进程环境：宿主敏感变量默认不继承。fork 前算好净化后的环境集合。
   const ChildEnvEntries child_env = buildChildEnvironment({});
-  std::vector<std::string> ambient_names;
-  for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
-    const std::string_view entry(*e);
-    const size_t eq = entry.find('=');
-    if (eq != std::string_view::npos && eq > 0) ambient_names.emplace_back(entry.substr(0, eq));
-  }
 
+  // fork 后子进程只做 async-signal-safe 的事：环境在 fork 前拼成 NAME=VALUE 与 envp。
+  std::vector<std::string> env_storage;
+  env_storage.reserve(child_env.size());
+  for (const auto& [name, value] : child_env) env_storage.push_back(name + "=" + value);
+  std::vector<char*> envp;
+  envp.reserve(env_storage.size() + 1);
+  for (auto& s : env_storage) envp.push_back(s.data());
+  envp.push_back(nullptr);
   const pid_t pid = ::fork();
   if (pid < 0) {
     ::close(out_pipe[0]); ::close(out_pipe[1]);
@@ -341,8 +343,8 @@ Result<std::shared_ptr<ManagedProcess>> spawnSandboxedManagedProcess(
     if (::chdir(cwd.c_str()) != 0) {
       _exit(126);
     }
-    for (const auto& name : ambient_names) ::unsetenv(name.c_str());
-    for (const auto& [name, value] : child_env) ::setenv(name.c_str(), value.c_str(), 1);
+    // 不再 unsetenv/setenv（多线程 fork 后可能死锁）：直接换 environ 指针后 execve
+    ::environ = envp.data();
     const char* argv_c[] = {shell_bin.c_str(), "-c", req.command.c_str(), nullptr};
     ::execv(shell_bin.c_str(), const_cast<char* const*>(argv_c));
     _exit(127);
