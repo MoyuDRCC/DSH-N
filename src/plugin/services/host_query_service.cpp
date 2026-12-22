@@ -848,10 +848,6 @@ bool isIgnoredPath(const std::string& rel, bool is_dir, const std::vector<Ignore
   return ignored;
 }
 
-bool hasNegation(const std::vector<IgnoreRule>& rules) {
-  return std::any_of(rules.begin(), rules.end(), [](const IgnoreRule& r) { return r.negated; });
-}
-
 bool excluded(const std::vector<std::string>& rules, const std::string& rel, const std::string& name) {
   for (const auto& r : rules) {
     if (r.empty()) continue;
@@ -961,7 +957,8 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
       if (excluded(excluded_paths, rel, name)) continue;
       const bool ignored = respect_gitignore && isIgnoredPath(rel, is_dir, frame.rules);
       if (is_dir) {
-        if (ignored && !hasNegation(frame.rules)) continue;
+        // git/rg 语义：父目录已被忽略，其内文件不能靠 ! 规则复活，直接不进入
+        if (ignored) continue;
         Frame child{de.path(), rel, frame.rules};
         if (respect_gitignore) appendGitignoreRules(de.path(), rel, child.rules);
         // 目录不直接成为命中项：只从命中的文件推导祖先目录（空目录/符号链接不出现）。
@@ -969,36 +966,33 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
       } else {
         if (ignored) continue;
         const bool match = by_path ? containsFolded(rel, qfolded) : containsFolded(name, qfolded);
-        if (match && hit_paths.insert(rel).second) {
-          matches.push_back({rel, statusKind(est)});
-          if (matches.size() > kMaxSearchResults) {
-            truncated = true;
-            stop_scan = true;
-            break;
-          }
+        if (match && hit_paths.insert(rel).second) matches.push_back({rel, statusKind(est)});
+        // rc.4：祖先目录同上参与匹配，只有自身也命中 query 才作为 directory 收录
+        for (std::string_view anc = rel; ;) {
+          const size_t slash = anc.rfind('/');
+          if (slash == std::string_view::npos) break;
+          anc = anc.substr(0, slash);
+          const size_t head = anc.rfind('/');
+          const std::string_view anc_name = anc.substr(head == std::string_view::npos ? 0 : head + 1);
+          const bool anc_match = by_path ? containsFolded(anc, qfolded) : containsFolded(anc_name, qfolded);
+          if (!anc_match) continue;
+          const std::string anc_str(anc);
+          if (hit_paths.insert(anc_str).second) matches.push_back({anc_str, "directory"});
         }
       }
     }
   }
-  // 为命中的文件补充推断祖先目录（rc.4 的 matches 同时含文件与祖先目录）。
-  for (size_t i = 0; i < matches.size(); ++i) {
-    if (matches[i].type != "file") continue;
-    std::string ps = matches[i].path;
-    for (;;) {
-      const size_t slash = ps.rfind('/');
-      if (slash == std::string::npos) break;
-      ps.resize(slash);
-      if (hit_paths.insert(ps).second) matches.push_back({ps, "directory"});
-    }
-  }
-  if (matches.size() > kMaxSearchResults) truncated = true;
-  if (matches.size() > kMaxSearchResults) matches.resize(kMaxSearchResults);
+  // rc.4：先对全部结果按深度+路径排序，再取前 maxResults 条并置 truncated
   std::stable_sort(matches.begin(), matches.end(), [](const Match& a, const Match& b) {
     const auto da = std::count(a.path.begin(), a.path.end(), '/');
     const auto db = std::count(b.path.begin(), b.path.end(), '/');
     if (da != db) return da < db;
     return a.path < b.path;
   });
+  if (matches.size() > kMaxSearchResults) {
+    truncated = true;
+    matches.resize(kMaxSearchResults);
+  }
   nlohmann::json arr = nlohmann::json::array();
   for (const auto& m : matches) arr.push_back({{"path", m.path}, {"type", m.type}});
   return {{"matches", std::move(arr)}, {"truncated", truncated}, {"incomplete", incomplete}};
