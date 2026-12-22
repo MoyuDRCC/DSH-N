@@ -65,12 +65,17 @@ void handleBedrockSseEvent(const net::SseEvent& ev, const ChunkCallback& on_chun
 class AwsEventStreamDecoder {
  public:
   using Callback = std::function<void(std::string_view event_type, std::string_view message_type, std::string_view payload)>;
+  // 单帧上限：事件通常只有几十 KB，超过按协议错误中止，避免伪造帧把内存撑爆
+  static constexpr size_t kMaxFrameBytes = 16u * 1024u * 1024u;
   explicit AwsEventStreamDecoder(Callback cb);
   void feed(std::string_view bytes);
   void finish();
+  // 帧格式错误 / 超长 / finish 时仍有残帧；调用方在 finish() 后检查
+  const std::optional<Error>& error() const noexcept { return error_; }
  private:
   Callback cb_;
   std::string buffer_;
+  std::optional<Error> error_;
 };
 
 // AWS SigV4：为最终的 Bedrock ConverseStream HTTP 请求补齐签名头。

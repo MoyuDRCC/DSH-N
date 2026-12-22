@@ -1098,6 +1098,7 @@ void handleBedrockSseEvent(const net::SseEvent& ev, const ChunkCallback& on_chun
 AwsEventStreamDecoder::AwsEventStreamDecoder(Callback cb) : cb_(std::move(cb)) {}
 
 void AwsEventStreamDecoder::feed(std::string_view bytes) {
+  if (error_) return;
   buffer_.append(bytes);
   auto read32 = [](const char* p) -> uint32_t {
     return (static_cast<uint32_t>(static_cast<unsigned char>(p[0])) << 24) |
@@ -1108,7 +1109,16 @@ void AwsEventStreamDecoder::feed(std::string_view bytes) {
   while (buffer_.size() >= 12) {
     const uint32_t total = read32(buffer_.data());
     const uint32_t headers_len = read32(buffer_.data() + 4);
-    if (total < 16 || static_cast<uint64_t>(headers_len) + 16 > total) { buffer_.clear(); return; }
+    if (total < 16 || static_cast<uint64_t>(headers_len) + 16 > total) {
+      error_ = Error::make(ErrorDomain::Llm, "AWS_EVENT_STREAM", "Malformed AWS EventStream frame header", true);
+      buffer_.clear();
+      return;
+    }
+    if (total > kMaxFrameBytes) {
+      error_ = Error::make(ErrorDomain::Llm, "AWS_EVENT_STREAM", "AWS EventStream frame exceeds the size limit", false);
+      buffer_.clear();
+      return;
+    }
     const uint32_t payload_len = total - 16 - headers_len;
     if (buffer_.size() < total) return;
     std::string event_type;
@@ -1170,6 +1180,9 @@ void AwsEventStreamDecoder::feed(std::string_view bytes) {
 }
 
 void AwsEventStreamDecoder::finish() {
+  if (!error_ && !buffer_.empty()) {
+    error_ = Error::make(ErrorDomain::Llm, "AWS_EVENT_STREAM", "AWS EventStream ended inside a frame", true);
+  }
   buffer_.clear();
 }
 

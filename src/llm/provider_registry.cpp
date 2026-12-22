@@ -489,12 +489,52 @@ bool runShellCommand(const std::string& command, std::string& output) {
   return true;
 }
 
+#ifdef _WIN32
+// 在父进程环境基础上覆盖给定变量，返回 CreateProcessW 需要的双 NUL 结尾环境块（不改进程全局环境）。
+std::vector<wchar_t> buildChildEnvBlock(const std::vector<std::pair<std::string, std::string>>& env) {
+  auto ieq = [](std::wstring_view a, std::wstring_view b) {
+    return a.size() == b.size() && _wcsnicmp(a.data(), b.data(), a.size()) == 0;
+  };
+  std::vector<std::wstring> entries;
+  std::vector<bool> overridden(env.size(), false);
+  if (LPWCH block = GetEnvironmentStringsW()) {
+    for (const wchar_t* p = block; *p != L'\0'; p += wcslen(p) + 1) {
+      std::wstring entry(p);
+      const size_t eq = entry.find(L'=');
+      const std::wstring name = eq == std::wstring::npos ? entry : entry.substr(0, eq);
+      bool replaced = false;
+      for (size_t i = 0; i < env.size(); ++i) {
+        if (!ieq(name, utf::utf8ToWide(env[i].first))) continue;
+        entries.push_back(utf::utf8ToWide(env[i].first) + L"=" + utf::utf8ToWide(env[i].second));
+        overridden[i] = true;
+        replaced = true;
+        break;
+      }
+      if (!replaced) entries.push_back(std::move(entry));
+    }
+    FreeEnvironmentStringsW(block);
+  }
+  for (size_t i = 0; i < env.size(); ++i) {
+    if (!overridden[i]) entries.push_back(utf::utf8ToWide(env[i].first) + L"=" + utf::utf8ToWide(env[i].second));
+  }
+  std::vector<wchar_t> out;
+  for (const auto& e : entries) {
+    out.insert(out.end(), e.begin(), e.end());
+    out.push_back(L'\0');
+  }
+  out.push_back(L'\0');
+  return out;
+}
+#endif
+
 // 带超时的命令执行（Windows：CreateProcessW + 匿名管道读 stdout，超时 TerminateProcess）。
+// env 非空时只为该子进程构造环境块（不改进程全局环境）。
 bool runShellCommandWithTimeout(const std::string& command, std::string& output, int64_t timeout_ms,
-                                bool& timed_out) {
+                                bool& timed_out,
+                                const std::vector<std::pair<std::string, std::string>>& env = {}) {
   timed_out = false;
 #ifdef _WIN32
-  if (timeout_ms <= 0) return runShellCommand(command, output);
+  if (timeout_ms <= 0 && env.empty()) return runShellCommand(command, output);
   SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
   HANDLE read_pipe = nullptr;
   HANDLE write_pipe = nullptr;
@@ -519,8 +559,14 @@ bool runShellCommandWithTimeout(const std::string& command, std::string& output,
       job = nullptr;
     }
   }
+  std::vector<wchar_t> env_block;
+  LPVOID env_ptr = nullptr;
+  if (!env.empty()) {
+    env_block = buildChildEnvBlock(env);
+    env_ptr = env_block.data();
+  }
   const BOOL started = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
-                                      CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi);
+                                      CREATE_NO_WINDOW | CREATE_SUSPENDED, env_ptr, nullptr, &si, &pi);
   CloseHandle(write_pipe);
   if (!started) {
     if (job != nullptr) CloseHandle(job);
@@ -541,7 +587,8 @@ bool runShellCommandWithTimeout(const std::string& command, std::string& output,
     CloseHandle(read_pipe);
     return false;
   }
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  const auto deadline = timeout_ms > 0 ? std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms)
+                                        : std::chrono::steady_clock::time_point::max();
   constexpr size_t kMaxOutputBytes = 1024u * 1024u;
   bool overflow = false;
   auto stop_child = [&] {
@@ -593,6 +640,17 @@ bool runShellCommandWithTimeout(const std::string& command, std::string& output,
 #endif
 }
 // 临时注入环境变量执行命令（命令子进程继承），结束后恢复原值，避免污染其他线程的进程环境。
+#ifdef _WIN32
+bool runShellCommandWithEnv(const std::string& command,
+                            const std::vector<std::pair<std::string, std::string>>& env,
+                            std::string& output, int64_t timeout_ms = 0, bool* timed_out = nullptr) {
+  bool command_timed_out = false;
+  const bool ok = runShellCommandWithTimeout(command, output, timeout_ms, command_timed_out, env);
+  if (timed_out != nullptr) *timed_out = command_timed_out;
+  return ok;
+}
+#else
+// POSIX 无 CreateProcess 等价物：在互斥锁内临时 setenv 后恢复（仅非 Windows 构建走这里）。
 std::mutex gCommandEnvMutex;
 bool runShellCommandWithEnv(const std::string& command,
                             const std::vector<std::pair<std::string, std::string>>& env,
@@ -606,30 +664,25 @@ bool runShellCommandWithEnv(const std::string& command,
   };
   for (const auto& [name, value] : env) {
     saved.emplace_back(name, readEnv(name));
-#ifdef _WIN32
-    _putenv_s(name.c_str(), value.c_str());
-#else
     setenv(name.c_str(), value.c_str(), 1);
-#endif
   }
   bool command_timed_out = false;
   const bool ok = runShellCommandWithTimeout(command, output, timeout_ms, command_timed_out);
   if (timed_out != nullptr) *timed_out = command_timed_out;
   for (const auto& [name, old] : saved) {
-#ifdef _WIN32
-    _putenv_s(name.c_str(), old.has_value() ? old->c_str() : "");
-#else
     if (old.has_value()) setenv(name.c_str(), old->c_str(), 1);
     else unsetenv(name.c_str());
-#endif
   }
   return ok;
 }
+#endif
 
 // 运行 profile 的 credential_process，解析 Version/AccessKeyId/SecretAccessKey/SessionToken。
 bool readAwsCredentialProcess(const std::string& command, AwsTemporaryCredential& out) {
   std::string output;
-  if (!runShellCommand(command, output)) return false;
+  bool timed_out = false;
+  // 30s 上限：卡死的 credential_process 不能永久挂住鉴权线程（输出上限 1MB 在 runShellCommandWithTimeout 内）
+  if (!runShellCommandWithTimeout(command, output, 30'000, timed_out)) return false;
   const auto doc = nlohmann::json::parse(output.begin(), output.end(), nullptr, false);
   if (!doc.is_object()) return false;
   std::string version;
@@ -3552,6 +3605,8 @@ public:
                                           : (saw_finish || saw_done_marker);
         if (sse_error.has_value()) {
           attempt_err = *sse_error;
+        } else if (is_bedrock_proto && bedrock_decoder.error().has_value()) {
+          attempt_err = *bedrock_decoder.error();
         } else if (!emitted_any) {
           attempt_err = Error::make(ErrorDomain::Llm, "EMPTY_RESPONSE", "Provider returned an empty stream", true);
         } else if (!stream_completed) {
