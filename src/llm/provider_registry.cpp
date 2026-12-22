@@ -2055,6 +2055,9 @@ public:
           for (const auto& kv : rec_env.value()) {
             if (kv.first == key) return kv.second;
           }
+        } else {
+          DSH_LOG_WARN("llm", "Provider=" + profile_.provider_id + " api-key record env read failed: " +
+                                  rec_env.error().message);
         }
       }
       const char* value = std::getenv(key.c_str());
@@ -2078,6 +2081,9 @@ public:
           for (const auto& kv : rec_env.value()) {
             if (kv.first == key) return kv.second;
           }
+        } else {
+          DSH_LOG_WARN("llm", "Provider=" + profile_.provider_id + " api-key record env read failed: " +
+                                  rec_env.error().message);
         }
       }
       const char* value = std::getenv(key.c_str());

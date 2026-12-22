@@ -619,9 +619,14 @@ private:
 
 class Http1Transport final : public IHttpTransport {
 public:
-  // 空闲 keep-alive 连接池：key = scheme://host:port|proxy host:port|public/any；每 key 最多 2 条、全池最多 8 条
+  // 空闲 keep-alive 连接池：key = scheme://host:port|proxy host:port|public/any；每 key 最多 2 条、全池最多 8 条；空闲超过 60s 丢弃
+  struct IdleStream {
+    std::unique_ptr<ISocketStream> stream;
+    std::chrono::steady_clock::time_point since;
+  };
+  static constexpr std::chrono::seconds kIdleTtl{60};
   std::mutex pool_mu_;
-  std::unordered_map<std::string, std::vector<std::unique_ptr<ISocketStream>>> idle_;
+  std::unordered_map<std::string, std::vector<IdleStream>> idle_;
 
   Result<HttpResponseMeta> sendStream(
       const HttpRequest& initial_req, ByteSink on_chunk, std::stop_token stop) override {
@@ -674,9 +679,16 @@ public:
       {
         std::scoped_lock lk(pool_mu_);
         auto it = idle_.find(pool_key);
-        if (it != idle_.end() && !it->second.empty()) {
-          stream = std::move(it->second.back());
-          it->second.pop_back();
+        if (it != idle_.end()) {
+          const auto now = std::chrono::steady_clock::now();
+          while (!it->second.empty()) {
+            IdleStream entry = std::move(it->second.back());
+            it->second.pop_back();
+            if (now - entry.since <= kIdleTtl) {  // 空闲过久的连接已被服务端回收，直接丢弃
+              stream = std::move(entry.stream);
+              break;
+            }
+          }
         }
       }
       bool reused_idle = stream != nullptr;
@@ -1124,10 +1136,14 @@ public:
         if (saw_close) keep_alive = false;
         if (keep_alive && initial_body.size() <= *content_length) {
           std::scoped_lock lk(pool_mu_);
+          const auto now = std::chrono::steady_clock::now();
           size_t total_idle = 0;
-          for (const auto& [k, v] : idle_) total_idle += v.size();
+          for (auto& [k, bucket] : idle_) {
+            std::erase_if(bucket, [&](const IdleStream& e) { return now - e.since > kIdleTtl; });
+            total_idle += bucket.size();
+          }
           auto& bucket = idle_[pool_key];
-          if (bucket.size() < 2 && total_idle < 8) bucket.push_back(std::move(stream));
+          if (bucket.size() < 2 && total_idle < 8) bucket.push_back(IdleStream{std::move(stream), now});
         }
         return fin;
       }
