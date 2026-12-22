@@ -1553,6 +1553,174 @@ Result<void> runVertexLogin(compat::AuthorizationSession& session) {
   return session.commit(nlohmann::json{{"kind", "api-key"}, {"env", std::move(env)}});
 }
 
+// ---- Radius gateway OAuth（浏览器 PKCE / 设备码；pi-ai auth/oauth/radius.js）----
+
+constexpr const char* kRadiusGateway = "https://radius.pi.dev";
+constexpr const char* kRadiusClientId = "pi-gateway";
+constexpr const char* kRadiusScope = "gateway offline_access";
+constexpr const char* kRadiusRedirectUri = "http://127.0.0.1:1456/oauth/callback";
+constexpr int64_t kRadiusExpirySkewMs = 60'000;
+
+// 把 gateway 的 /v1/oauth/token 响应转成 grant；非 2xx 时带 oauth error 字段返回
+struct RadiusTokenResult {
+  bool ok = false;
+  nlohmann::json grant;
+  std::string oauth_error;
+  std::string message;
+};
+
+RadiusTokenResult requestRadiusToken(net::IHttpTransport& transport, const std::string& form, std::stop_token stop) {
+  RadiusTokenResult out;
+  auto res = httpRequest(transport, "POST", std::string(kRadiusGateway) + "/v1/oauth/token",
+                         {{"accept", "application/json"}, {"content-type", "application/x-www-form-urlencoded"}},
+                         form, stop);
+  if (!res) {
+    out.message = res.error().message;
+    return out;
+  }
+  auto j = parseJson(res.value().body);
+  if (res.value().status < 200 || res.value().status >= 300) {
+    if (j) out.oauth_error = jsonString(*j, "error");
+    const std::string desc = j ? jsonString(*j, "error_description") : std::string{};
+    out.message = "Radius OAuth token request failed: " +
+                  (!out.oauth_error.empty() ? out.oauth_error + (desc.empty() ? "" : ": " + desc)
+                                            : (desc.empty() ? std::to_string(res.value().status) : desc));
+    return out;
+  }
+  if (!j) {
+    out.message = "Radius OAuth token response is not JSON";
+    return out;
+  }
+  const std::string access = jsonString(*j, "access_token");
+  const std::string refresh = jsonString(*j, "refresh_token");
+  const auto expires_in = jsonNumber(*j, "expires_in");
+  if (access.empty() || refresh.empty() || !expires_in) {
+    out.message = "Radius OAuth token response is missing fields";
+    return out;
+  }
+  out.ok = true;
+  out.grant = nlohmann::json{{"type", "oauth"},
+                             {"access", access},
+                             {"refresh", refresh},
+                             {"expires", nowMs() + *expires_in * 1000 - kRadiusExpirySkewMs}};
+  if (j->contains("scope") && (*j)["scope"].is_string()) out.grant["scope"] = (*j)["scope"];
+  return out;
+}
+
+Result<void> runRadiusDeviceLogin(compat::AuthorizationSession& session, net::IHttpTransport& transport,
+                                  std::stop_token stop) {
+  auto dc = httpRequest(transport, "POST", std::string(kRadiusGateway) + "/v1/oauth/device",
+                        {{"accept", "application/json"}, {"content-type", "application/x-www-form-urlencoded"}},
+                        joinForm({{"client_id", kRadiusClientId}, {"scope", kRadiusScope}}), stop);
+  if (!dc) return dc.error();
+  if (dc.value().status < 200 || dc.value().status >= 300) {
+    return loginError("DEVICE_CODE_REQUEST_FAILED",
+                      "Radius OAuth device authorization failed (HTTP " + std::to_string(dc.value().status) + ")");
+  }
+  auto dj = parseJson(dc.value().body);
+  if (!dj) return loginError("INVALID_DEVICE_CODE_RESPONSE", "Radius OAuth device response is not JSON");
+  const std::string device_code = jsonString(*dj, "device_code");
+  const std::string user_code = jsonString(*dj, "user_code");
+  const std::string verification_uri = jsonString(*dj, "verification_uri");
+  const auto expires_in = jsonNumber(*dj, "expires_in");
+  if (device_code.empty() || user_code.empty() || !isHttpsUrl(verification_uri) || !expires_in) {
+    return loginError("INVALID_DEVICE_CODE_RESPONSE", "Radius OAuth device response is missing required fields");
+  }
+  session.notify(compat::AuthorizationNotice{
+      "Enter this code on the verification page to finish signing in.", verification_uri, user_code});
+  const int64_t expires_at_ms = nowMs() + *expires_in * 1000;
+  auto poll = [&]() -> DevicePollResult {
+    auto tr = requestRadiusToken(transport,
+                                 joinForm({{"grant_type", "urn:ietf:params:oauth:grant-type:device_code"},
+                                           {"client_id", kRadiusClientId},
+                                           {"device_code", device_code}}),
+                                 stop);
+    if (tr.ok) return DevicePollResult{DevicePollResult::Kind::Complete, tr.grant, {}};
+    if (tr.oauth_error == "authorization_pending") return DevicePollResult{DevicePollResult::Kind::Pending, {}, {}};
+    if (tr.oauth_error == "slow_down") return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}};
+    if (tr.oauth_error == "expired_token") {
+      return DevicePollResult{DevicePollResult::Kind::Failed, {}, "Device authorization expired."};
+    }
+    if (tr.oauth_error == "access_denied") {
+      return DevicePollResult{DevicePollResult::Kind::Failed, {}, "Device authorization was denied."};
+    }
+    return DevicePollResult{DevicePollResult::Kind::Failed, {}, tr.message};
+  };
+  auto interval = jsonNumber(*dj, "interval");
+  auto tok = pollDeviceCode(poll, (interval.value_or(0) > 0 ? *interval : 5) * 1000, expires_at_ms, stop);
+  if (!tok) return tok.error();
+  return session.commit(tok.value());
+}
+
+Result<void> runRadiusBrowserLogin(compat::AuthorizationSession& session, net::IHttpTransport& transport) {
+  std::stop_token stop = session.signal();
+  auto disc = httpRequest(transport, "GET", std::string(kRadiusGateway) + "/v1/oauth",
+                          {{"accept", "application/json"}}, "", stop);
+  if (!disc) return disc.error();
+  if (disc.value().status < 200 || disc.value().status >= 300) {
+    return loginError("RADIUS_DISCOVERY_FAILED",
+                      "Could not load Radius OAuth config from the gateway: " +
+                          std::to_string(disc.value().status));
+  }
+  auto dj = parseJson(disc.value().body);
+  if (!dj) return loginError("RADIUS_DISCOVERY_FAILED", "Invalid Radius OAuth config from the gateway");
+  const std::string endpoint = jsonString(*dj, "authorizationEndpoint");
+  if (!(endpoint.starts_with("https://") || endpoint.starts_with("http://"))) {
+    return loginError("RADIUS_DISCOVERY_FAILED", "Invalid Radius OAuth config from the gateway");
+  }
+  uint8_t verifier_bytes[32]{};
+  crypto::randomBytes(verifier_bytes);
+  const std::string verifier = crypto::toBase64Url(verifier_bytes);
+  const std::string challenge = crypto::sha256Base64Url(verifier);
+  const std::string state = crypto::randomUuidV4();
+  const std::string authorize_url = endpoint + "?response_type=code&client_id=" + formUrlEncode(kRadiusClientId) +
+                                    "&redirect_uri=" + formUrlEncode(kRadiusRedirectUri) + "&scope=" +
+                                    formUrlEncode(kRadiusScope) + "&code_challenge=" + formUrlEncode(challenge) +
+                                    "&code_challenge_method=S256&handoff=url&state=" + formUrlEncode(state);
+
+  dsh::account::LoopbackCallbackServer callback;
+  auto started = callback.start("/oauth/callback", 1456);
+  if (!started) return started.error();
+  session.notify(compat::AuthorizationNotice{
+      std::string("Listening for OAuth callback on ") + kRadiusRedirectUri, std::nullopt, std::nullopt});
+  session.notify(compat::AuthorizationNotice{"Continue in your browser.", authorize_url, std::nullopt});
+
+  auto cb = callback.waitForCallback(state, 10 * 60 * 1000, stop);
+  if (!cb) {
+    callback.close();
+    return cb.error();
+  }
+  const bool ok_code = cb.value().error.empty() && !cb.value().code.empty();
+  callback.respondHtml(ok_code ? 200 : 400, dsh::account::buildOAuthCallbackHtml(ok_code));
+  callback.close();
+  if (!cb.value().error.empty()) {
+    return loginError("RADIUS_AUTHORIZATION_FAILED", "Radius authorization failed: " + cb.value().error);
+  }
+  if (cb.value().code.empty()) return loginError("MISSING_AUTHORIZATION_CODE", "Missing authorization code");
+
+  auto tok = requestRadiusToken(transport,
+                                joinForm({{"grant_type", "authorization_code"},
+                                          {"client_id", kRadiusClientId},
+                                          {"redirect_uri", kRadiusRedirectUri},
+                                          {"code", cb.value().code},
+                                          {"code_verifier", verifier}}),
+                                stop);
+  if (!tok.ok) return loginError("RADIUS_TOKEN_EXCHANGE_FAILED", tok.message);
+  return session.commit(tok.grant);
+}
+
+Result<void> runRadiusLogin(compat::AuthorizationSession& session, net::IHttpTransport& transport) {
+  auto choice = session.prompt(compat::AuthorizationPrompt{
+      "select", "Sign in to Radius:", std::nullopt,
+      {{"browser", "Sign in with browser (recommended)", std::nullopt},
+       {"device-code", "Sign in with device code (when signing in from another device)", std::nullopt}}});
+  if (!choice) return choice.error();
+  const std::string method = choice.value().value_or("");
+  if (method == "device-code") return runRadiusDeviceLogin(session, transport, session.signal());
+  if (method == "browser") return runRadiusBrowserLogin(session, transport);
+  return loginError("UNKNOWN_LOGIN_METHOD", "Unknown Radius sign-in method: " + method);
+}
+
 // 令牌提前量（对齐 pi-ai DEFAULT_OAUTH_MINIMUM_VALIDITY_MS）
 constexpr int64_t kOAuthMinValidityMs = 5 * 60 * 1000;
 // 刷新超时（对齐 pi-ai DEFAULT_OAUTH_REFRESH_TIMEOUT_MS）：刷新一旦开始就忽略外层的 stop
@@ -1709,6 +1877,17 @@ Result<nlohmann::json> refreshAnthropicGrant(const nlohmann::json& current, net:
   return next;
 }
 
+Result<nlohmann::json> refreshRadiusGrant(const nlohmann::json& current, net::IHttpTransport& transport,
+                                              std::stop_token stop) {
+  auto tok = requestRadiusToken(transport,
+                                joinForm({{"grant_type", "refresh_token"},
+                                          {"client_id", kRadiusClientId},
+                                          {"refresh_token", jsonString(current, "refresh")}}),
+                                std::stop_token{});
+  if (!tok.ok) return loginError("OAUTH_REFRESH_FAILED", tok.message);
+  return tok.grant;
+}
+
 Result<std::optional<std::string>> oauthGrantAccessToken(compat::CredentialStore& store,
                                                          std::string_view provider_id,
                                                          net::IHttpTransport* transport, std::stop_token stop) {
@@ -1732,7 +1911,8 @@ Result<std::optional<std::string>> oauthGrantAccessToken(compat::CredentialStore
   const bool is_kimi = provider_id == "kimi-coding";
   const bool is_meta = provider_id == "meta";
   const bool is_anthropic = provider_id == "anthropic";
-  if (!is_copilot && !is_codex && !is_xai && !is_kimi && !is_meta && !is_anthropic) {
+  const bool is_radius = provider_id == "radius";
+  if (!is_copilot && !is_codex && !is_xai && !is_kimi && !is_meta && !is_anthropic && !is_radius) {
     return std::optional<std::string>(jsonString(*rec.value(), "access"));
   }
   // 过期：在记录锁内复核并刷新（对齐 pi-ai refreshStoredOAuthCredential：并发/多进程只刷新一次）
@@ -1749,6 +1929,7 @@ Result<std::optional<std::string>> oauthGrantAccessToken(compat::CredentialStore
                     : is_xai   ? refreshXaiGrant(*current, *transport, stop)
                     : is_kimi  ? refreshKimiGrant(*current, *transport, stop)
                     : is_meta  ? refreshMetaGrant(*current, *transport, stop)
+                    : is_radius ? refreshRadiusGrant(*current, *transport, stop)
                                : refreshAnthropicGrant(*current, *transport, stop);
         if (!next) return next.error();
         return std::optional<nlohmann::json>(std::move(next.value()));
@@ -1869,6 +2050,18 @@ void registerPiAiLoginFlows(compat::AuthorizationService& auth, net::IHttpTransp
     (void)auth.registerFlow(std::move(vertex));
   }
 
+  {
+    compat::AuthorizationService::Flow radius;
+    radius.key = "llm-pi-ai/radius";
+    radius.label = "Radius";
+    radius.methods = {{"oauth", "Radius"}, {"api-key", "Radius API key"}};
+    radius.run = [&transport](compat::AuthorizationSession& s) -> Result<void> {
+      if (s.method() == "api-key") return runApiKeyLogin(s, "Radius API key");
+      return runRadiusLogin(s, transport);
+    };
+    (void)auth.registerFlow(std::move(radius));
+  }
+
   // 其余 provider：只有 api-key 交互式登录（pi-ai envApiKeyAuth 的 login）。
   // 名称取自 pi-ai provider 定义的 apiKey.name（提问文案是 "Enter <name>"）。
   struct ApiKeyProvider { const char* id; const char* name; const char* api_key_name; };
@@ -1886,7 +2079,7 @@ void registerPiAiLoginFlows(compat::AuthorizationService& auth, net::IHttpTransp
     {"qwen-token-plan-cn", "Qwen Token Plan Team CN", "Qwen Token Plan Team CN API key"},
     {"qwen-token-plan-individual", "Qwen Token Plan Individual", "Qwen Token Plan Individual API key"},
     {"qwen-token-plan-individual-cn", "Qwen Token Plan Individual CN", "Qwen Token Plan Individual CN API key"},
-    {"radius", "Radius", "Radius API key"}, {"together", "Together", "Together API key"},
+    {"together", "Together", "Together API key"},
     {"typesafe", "TypeSafe", "TypeSafe API key"},
     {"vercel-ai-gateway", "Vercel AI Gateway", "Vercel AI Gateway API key"},
     {"xiaomi", "Xiaomi", "Xiaomi API key"},
