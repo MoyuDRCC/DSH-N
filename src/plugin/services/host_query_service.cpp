@@ -278,9 +278,7 @@ nlohmann::json actionScope(const SessionRoot& scope) {
 }
 
 nlohmann::json actionStat(const SessionRoot& scope, const nlohmann::json& params) {
-  if (!params.contains("path") || !params["path"].is_string()) {
-    throw JsonRpcErrorException::invalidParams("path is required");
-  }
+  if (!params.contains("path") || !params["path"].is_string()) fail("gateway/bad-request", "path is required");
   const std::string raw = params["path"].get<std::string>();
   std::string rel;
   fs::path target;
@@ -336,9 +334,7 @@ nlohmann::json actionList(const SessionRoot& scope, const nlohmann::json& params
 
 // 按行范围流式读取，只有当前页参与 2 MiB 上限与 UTF-8/NUL 校验；不再对整个文件设 32 MiB 上限。
 nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params) {
-  if (!params.contains("path") || !params["path"].is_string()) {
-    throw JsonRpcErrorException::invalidParams("path is required");
-  }
+  if (!params.contains("path") || !params["path"].is_string()) fail("gateway/bad-request", "path is required");
   const std::string raw = params["path"].get<std::string>();
   std::string rel;
   fs::path target;
@@ -353,15 +349,17 @@ nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params
   int offset = 1;
   if (params.contains("offset") && !params["offset"].is_null()) {
     if (!params["offset"].is_number_integer() || params["offset"].get<int64_t>() < 1) {
-      throw JsonRpcErrorException::invalidParams("offset must be a positive integer");
+      fail("gateway/bad-request", "offset must be a safe integer of at least 1");
     }
     offset = static_cast<int>(std::min<int64_t>(params["offset"].get<int64_t>(), 1'000'000'000LL));
   }
   int limit = kMaxReadLines;
   if (params.contains("limit") && !params["limit"].is_null()) {
-    if (!params["limit"].is_number_integer() || params["limit"].get<int64_t>() < 1 ||
-        params["limit"].get<int64_t>() > kMaxReadLines) {
-      throw JsonRpcErrorException::invalidParams("limit must be an integer in 1..5000");
+    if (!params["limit"].is_number_integer() || params["limit"].get<int64_t>() < 1) {
+      fail("gateway/bad-request", "limit must be a safe integer of at least 1");
+    }
+    if (params["limit"].get<int64_t>() > kMaxReadLines) {
+      fail("gateway/bad-request", "limit must be at most 5000");
     }
     limit = static_cast<int>(params["limit"].get<int64_t>());
   }
@@ -370,9 +368,33 @@ nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params
   std::ifstream in(compat::toNativeLongPath(target), std::ios::binary);
   if (!in.is_open()) fail("workspace-file/not-found", "cannot open file: " + raw, {{"path", raw}});
 
+  std::vector<std::string> lines;
+  size_t page_bytes = 0;
+  bool eof = false;
+  // 逐字符读一行（1=读到一行，0=EOF 且无内容）；页内字节一超 2 MiB 立即拒绝，
+  // 超长单行不会先整行读进内存（同 rc.4 cutPage 的逐段 admit）。
+  auto readLine = [&](std::string& out_line, bool bounded) -> int {
+    out_line.clear();
+    bool any = false;
+    for (;;) {
+      const int c = in.get();
+      if (c == std::char_traits<char>::eof()) return any ? 1 : 0;
+      any = true;
+      if (c == '\n') return 1;
+      if (bounded) {
+        ++page_bytes;
+        if (page_bytes > kMaxReadPageBytes) {
+          fail("workspace-file/too-large", "requested page exceeds the 2 MiB byte cap: " + raw,
+               {{"path", raw}, {"limit", kMaxReadPageBytes}});
+        }
+      }
+      out_line.push_back(static_cast<char>(c));
+    }
+  };
+
   std::string line;
   for (int skipped = 0; skipped < offset - 1; ++skipped) {
-    if (!std::getline(in, line)) {
+    if (readLine(line, false) != 1) {
       out["text"] = "";
       out["lines"] = 0;
       out["eof"] = true;
@@ -380,19 +402,17 @@ nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params
     }
   }
 
-  std::vector<std::string> lines;
-  size_t page_bytes = 0;
-  bool eof = false;
   while (static_cast<int>(lines.size()) < limit) {
-    if (!std::getline(in, line)) {
+    if (readLine(line, true) == 0) {
       eof = true;
       break;
     }
-    const size_t add = line.size() + (lines.empty() ? 0u : 1u);
-    page_bytes += add;
-    if (page_bytes > kMaxReadPageBytes) {
-      fail("workspace-file/too-large", "requested page exceeds the 2 MiB byte cap: " + raw,
-           {{"path", raw}, {"limit", kMaxReadPageBytes}});
+    if (!lines.empty()) {
+      ++page_bytes;
+      if (page_bytes > kMaxReadPageBytes) {
+        fail("workspace-file/too-large", "requested page exceeds the 2 MiB byte cap: " + raw,
+             {{"path", raw}, {"limit", kMaxReadPageBytes}});
+      }
     }
     lines.push_back(line);
   }
@@ -869,7 +889,7 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
   const std::string query = trimJsWhitespace(params.contains("query") && params["query"].is_string()
                                                   ? params["query"].get<std::string>()
                                                   : std::string());
-  if (query.empty()) throw JsonRpcErrorException::invalidParams("workspace search query must not be empty");
+  if (query.empty()) fail("gateway/bad-request", "query must not be blank");
   const std::string qfolded = caseFoldUtf8(query);
   const bool by_path = query.find('/') != std::string::npos;
   const bool include_hidden = params.value("includeHidden", false);
