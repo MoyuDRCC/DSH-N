@@ -215,7 +215,19 @@ Result<ParsedUrl> parseHttpUrl(std::string_view raw_url) {
     if (close_bracket == std::string_view::npos) {
       return Error::make(ErrorDomain::Network, "INVALID_URL", "Malformed IPv6 host literal");
     }
-    out.host = std::string(authority.substr(1, close_bracket - 1));
+    // 方括号里必须是 IPv6 字面量：只能含十六进制/冒号/点，且至少一个冒号，防止 [evil.com] 混过
+    const std::string_view ipv6_lit = authority.substr(1, close_bracket - 1);
+    bool ipv6_ok = ipv6_lit.find(':') != std::string_view::npos;
+    for (char c : ipv6_lit) {
+      if (!(std::isxdigit(static_cast<unsigned char>(c)) || c == ':' || c == '.')) {
+        ipv6_ok = false;
+        break;
+      }
+    }
+    if (!ipv6_ok) {
+      return Error::make(ErrorDomain::Network, "INVALID_URL", "Malformed IPv6 host literal");
+    }
+    out.host = std::string(ipv6_lit);
     if (close_bracket + 1 < authority.size()) {
       if (authority[close_bracket + 1] != ':') {
         return Error::make(ErrorDomain::Network, "INVALID_URL", "Unexpected trailing characters after IPv6 host");

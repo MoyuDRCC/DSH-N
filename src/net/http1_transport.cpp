@@ -37,6 +37,59 @@ std::string_view trimHttpWs(std::string_view s) {
   return s;
 }
 
+// 同名的全部响应头值（重复头按出现顺序，不只看第一条）
+std::vector<std::string> headerValues(const HttpResponseMeta& meta, std::string_view lower_name) {
+  std::vector<std::string> out;
+  for (const auto& [k, v] : meta.headers) {
+    if (k == lower_name) out.push_back(v);
+  }
+  return out;
+}
+
+// 逗号分隔的头部列表（Transfer-Encoding / Content-Length 可合写）→ 小写去空项
+std::vector<std::string> splitHeaderList(std::string_view v) {
+  std::vector<std::string> out;
+  size_t pos = 0;
+  while (pos <= v.size()) {
+    const size_t comma = v.find(',', pos);
+    const size_t end = (comma == std::string_view::npos) ? v.size() : comma;
+    std::string item = toLowerAscii(trimHttpWs(v.substr(pos, end - pos)));
+    if (!item.empty()) out.push_back(std::move(item));
+    if (comma == std::string_view::npos) break;
+    pos = comma + 1;
+  }
+  return out;
+}
+
+// RFC 3986 §5.2.4 点段规范化（输入以 '/' 开头的路径）
+std::string normalizeDotSegments(std::string_view path) {
+  std::vector<std::string_view> segs;
+  bool trailing_slash = false;
+  size_t i = (!path.empty() && path.front() == '/') ? 1 : 0;
+  while (i <= path.size()) {
+    size_t j = path.find('/', i);
+    if (j == std::string_view::npos) j = path.size();
+    const std::string_view seg = path.substr(i, j - i);
+    if (seg == "." || seg == "..") {
+      if (seg == ".." && !segs.empty()) segs.pop_back();
+      trailing_slash = true;
+    } else if (!seg.empty()) {
+      segs.push_back(seg);
+      trailing_slash = false;
+    }
+    if (j == path.size()) break;
+    i = j + 1;
+    if (i == path.size()) trailing_slash = true;
+  }
+  std::string out = "/";
+  for (size_t k = 0; k < segs.size(); ++k) {
+    if (k) out.push_back('/');
+    out.append(segs[k]);
+  }
+  if (trailing_slash && out.size() > 1) out.push_back('/');
+  return out;
+}
+
 std::string formatHostHeader(const ParsedUrl& u) {
   const bool need_brackets = (u.host.find(':') != std::string::npos);
   std::string h = need_brackets ? ("[" + u.host + "]") : u.host;
@@ -58,7 +111,20 @@ std::string resolveRedirectTargetUrl(const ParsedUrl& base, std::string_view raw
   }
   const std::string origin = base.scheme + "://" + formatHostHeader(base);
   if (loc.starts_with("//")) return base.scheme + ":" + std::string(loc);
-  if (loc.front() == '/') return origin + std::string(loc);
+  if (loc.front() == '?') {
+    // 仅查询串：沿用基路径（不带原 query）
+    std::string path = base.path_and_query;
+    const size_t qpos = path.find('?');
+    if (qpos != std::string::npos) path.resize(qpos);
+    return origin + path + std::string(loc);
+  }
+  if (loc.front() == '#') return origin + base.path_and_query + std::string(loc);
+  const size_t qf = loc.find_first_of("?#");
+  const std::string_view loc_path = loc.substr(0, qf);
+  const std::string suffix = (qf == std::string_view::npos) ? std::string() : std::string(loc.substr(qf));
+  if (!loc.empty() && loc.front() == '/') {
+    return origin + normalizeDotSegments(loc_path) + suffix;
+  }
 
   std::string dir = base.path_and_query;
   const size_t q = dir.find('?');
@@ -66,7 +132,7 @@ std::string resolveRedirectTargetUrl(const ParsedUrl& base, std::string_view raw
   const size_t slash = dir.rfind('/');
   if (slash != std::string::npos) dir.resize(slash + 1);
   else dir = "/";
-  return origin + dir + std::string(loc);
+  return origin + normalizeDotSegments(dir + std::string(loc_path)) + suffix;
 }
 
 // 校验 SSRF 内网域名特征（拒绝单标签内网名、.localhost 与 .local）
@@ -671,6 +737,9 @@ public:
           body_start = sep + 4;
           if (parsed_meta.value().status_code >= 100 && parsed_meta.value().status_code < 200 &&
               parsed_meta.value().status_code != 101) {
+            // 已消费的 1xx 头块移出缓冲，避免服务端无限发 1xx 撑爆 raw_buf
+            raw_buf.erase(0, body_start);
+            body_start = 0;
             continue;
           }
           meta = std::move(parsed_meta.value());
@@ -756,31 +825,51 @@ public:
         initial_req.on_headers(meta);
       }
 
-      // HEAD / 204 / 304 无响应体
-      if (cur_method == "HEAD" || st == 204 || st == 304) {
+      // HEAD / 101 / 204 / 205 / 304 无响应体
+      if (cur_method == "HEAD" || st == 101 || st == 204 || st == 205 || st == 304) {
         return meta;
       }
 
-      const std::string te = toLowerAscii(meta.headerValue("transfer-encoding"));
-      const bool is_chunked = (te.find("chunked") != std::string::npos);
+      // RFC 9112 §6.3：TE 与 CL 同时出现、重复 CL 不一致、TE 的 coding 不只 chunked 一律拒绝
+      bool is_chunked = false;
       std::optional<uint64_t> content_length;
-      if (!is_chunked) {
-        const std::string cl = meta.headerValue("content-length");
-        if (!cl.empty()) {
-          uint64_t val = 0;
-          for (char c : cl) {
-            if (!std::isdigit(static_cast<unsigned char>(c))) {
-              return Error::make(ErrorDomain::Network, "MALFORMED_CONTENT_LENGTH",
-                                 "Invalid Content-Length header", true);
+      {
+        std::vector<std::string> te_tokens;
+        for (const auto& v : headerValues(meta, "transfer-encoding")) {
+          for (auto& t : splitHeaderList(v)) te_tokens.push_back(std::move(t));
+        }
+        for (const auto& v : headerValues(meta, "content-length")) {
+          for (const auto& t : splitHeaderList(v)) {
+            uint64_t val = 0;
+            for (char c : t) {
+              if (!std::isdigit(static_cast<unsigned char>(c))) {
+                return Error::make(ErrorDomain::Network, "MALFORMED_CONTENT_LENGTH",
+                                   "Invalid Content-Length header", true);
+              }
+              const uint64_t digit = static_cast<uint64_t>(c - '0');
+              if (val > (UINT64_MAX - digit) / 10u) {
+                return Error::make(ErrorDomain::Network, "MALFORMED_CONTENT_LENGTH",
+                                   "Content-Length header overflow", true);
+              }
+              val = val * 10u + digit;
             }
-            const uint64_t digit = static_cast<uint64_t>(c - '0');
-            if (val > (UINT64_MAX - digit) / 10u) {
+            if (content_length.has_value() && *content_length != val) {
               return Error::make(ErrorDomain::Network, "MALFORMED_CONTENT_LENGTH",
-                                 "Content-Length header overflow", true);
+                                 "Conflicting Content-Length headers", true);
             }
-            val = val * 10u + digit;
+            content_length = val;
           }
-          content_length = val;
+        }
+        if (!te_tokens.empty()) {
+          if (content_length.has_value()) {
+            return Error::make(ErrorDomain::Network, "MALFORMED_TRANSFER_ENCODING",
+                               "Transfer-Encoding and Content-Length must not both be present", true);
+          }
+          if (te_tokens.size() != 1 || te_tokens.back() != "chunked") {
+            return Error::make(ErrorDomain::Network, "UNSUPPORTED_TRANSFER_ENCODING",
+                               "Unsupported Transfer-Encoding (only chunked is handled)", true);
+          }
+          is_chunked = true;
         }
       }
 
