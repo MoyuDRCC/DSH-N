@@ -13,6 +13,7 @@ add_library(dsh_compat STATIC
   storage_json.cpp
   credentials_yaml_internal.cpp
   credentials.cpp
+  authorization.cpp
   credential_template.cpp
   cordis_yaml_utils.cpp
   cordis_profile_loader.cpp
