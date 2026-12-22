@@ -22,6 +22,15 @@
 #include <mutex>
 #include <vector>
 
+#include "base/utf.h"
+
+#ifdef _WIN32
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
+
 namespace dsh::llm {
 
 namespace {
@@ -479,11 +488,79 @@ bool runShellCommand(const std::string& command, std::string& output) {
   return true;
 }
 
+// 带超时的命令执行（Windows：CreateProcessW + 匿名管道读 stdout，超时 TerminateProcess）。
+bool runShellCommandWithTimeout(const std::string& command, std::string& output, int64_t timeout_ms,
+                                bool& timed_out) {
+  timed_out = false;
+#ifdef _WIN32
+  if (timeout_ms <= 0) return runShellCommand(command, output);
+  SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+  HANDLE read_pipe = nullptr;
+  HANDLE write_pipe = nullptr;
+  if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) return false;
+  SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+  si.wShowWindow = SW_HIDE;
+  si.hStdOutput = write_pipe;
+  si.hStdError = write_pipe;
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  PROCESS_INFORMATION pi{};
+  std::wstring cmdline = L"cmd.exe /d /s /c \"" + utf::utf8ToWide(command) + L"\"";
+  const BOOL started = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                                      nullptr, nullptr, &si, &pi);
+  CloseHandle(write_pipe);
+  if (!started) {
+    CloseHandle(read_pipe);
+    return false;
+  }
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  char chunk[4096];
+  for (;;) {
+    DWORD available = 0;
+    if (PeekNamedPipe(read_pipe, nullptr, 0, nullptr, &available, nullptr)) {
+      if (available > 0) {
+        DWORD read = 0;
+        if (ReadFile(read_pipe, chunk, sizeof(chunk), &read, nullptr) && read > 0) {
+          output.append(chunk, read);
+          continue;
+        }
+      }
+    }
+    if (WaitForSingleObject(pi.hProcess, 20) == WAIT_OBJECT_0) {
+      // 进程已退出：把管道里的剩余内容读空再收尾。
+      while (PeekNamedPipe(read_pipe, nullptr, 0, nullptr, &available, nullptr) && available > 0) {
+        DWORD read = 0;
+        if (!ReadFile(read_pipe, chunk, sizeof(chunk), &read, nullptr) || read == 0) break;
+        output.append(chunk, read);
+      }
+      break;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      timed_out = true;
+      TerminateProcess(pi.hProcess, 1);
+      WaitForSingleObject(pi.hProcess, 2000);
+      break;
+    }
+  }
+  DWORD exit_code = 1;
+  GetExitCodeProcess(pi.hProcess, &exit_code);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  CloseHandle(read_pipe);
+  return !timed_out && exit_code == 0;
+#else
+  (void)timeout_ms;
+  return runShellCommand(command, output);
+#endif
+}
+
 // 临时注入环境变量执行命令（命令子进程继承），结束后恢复原值，避免污染其他线程的进程环境。
 std::mutex gCommandEnvMutex;
 bool runShellCommandWithEnv(const std::string& command,
                             const std::vector<std::pair<std::string, std::string>>& env,
-                            std::string& output) {
+                            std::string& output, int64_t timeout_ms = 0, bool* timed_out = nullptr) {
   std::scoped_lock lock(gCommandEnvMutex);
   std::vector<std::pair<std::string, std::optional<std::string>>> saved;
   auto readEnv = [](const std::string& name) -> std::optional<std::string> {
@@ -499,7 +576,9 @@ bool runShellCommandWithEnv(const std::string& command,
     setenv(name.c_str(), value.c_str(), 1);
 #endif
   }
-  const bool ok = runShellCommand(command, output);
+  bool command_timed_out = false;
+  const bool ok = runShellCommandWithTimeout(command, output, timeout_ms, command_timed_out);
+  if (timed_out != nullptr) *timed_out = command_timed_out;
   for (const auto& [name, old] : saved) {
 #ifdef _WIN32
     _putenv_s(name.c_str(), old.has_value() ? old->c_str() : "");
@@ -1493,8 +1572,25 @@ Result<std::string> googleExternalAccountExecutableSubject(const nlohmann::json&
     }
   }
 
+  // timeout_millis：google-auth-library 默认 30 秒，允许 5 秒~2 分钟，越界报错。
+  int64_t timeout_ms = 30'000;
+  if (auto it = executable.find("timeout_millis"); it != executable.end() && it->is_number()) {
+    timeout_ms = static_cast<int64_t>(it->get<double>());
+  }
+  if (timeout_ms < 5'000 || timeout_ms > 120'000) {
+    return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
+                       "Google external_account executable timeout must be between 5000 and 120000 milliseconds",
+                       false);
+  }
   std::string output;
-  if (!runShellCommandWithEnv(command, env, output)) {
+  bool timed_out = false;
+  if (!runShellCommandWithEnv(command, env, output, timeout_ms, &timed_out)) {
+    if (timed_out) {
+      return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
+                         "Google external_account executable timed out after " +
+                             std::to_string(timeout_ms) + " milliseconds",
+                         false);
+    }
     return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
                        "Google external_account executable failed or was not executable", false);
   }
