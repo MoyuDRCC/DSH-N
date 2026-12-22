@@ -140,6 +140,8 @@ constexpr NativeSlotDef kNativeSlots[] = {
     {"sidebar.workspace_groups", "", SlotGroup::SidebarGroupModes, false, false},
     // React Slot Surface 的插件投放座位：条目 component 指向插件 web_root 下的 ESM 组件模块
     {"surface.plugin.page", "", SlotGroup::SurfaceReact, false, false},
+    // 设置页插件分区（rc.4 settings.section，list / root scope）
+    {"settings.section", "", SlotGroup::SurfaceReact, false, false},
 };
 
 const NativeSlotDef* findNativeSlot(std::string_view raw_name) {

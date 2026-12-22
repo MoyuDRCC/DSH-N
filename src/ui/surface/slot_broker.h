@@ -25,6 +25,7 @@ struct SlotEntry {
   double priority = 0;   // 遮蔽优先级：数值越小越优先，同优先级按注册顺序
   double order = 0;      // list 排序：数值越小越靠前
   std::string plugin_id; // 贡献者身份，用于声明诊断与按插件卸载
+  std::string title;     // 可选显示标题（settings.section 的导航身份）
   nlohmann::json component = nlohmann::json::object();
   // chain 路由：声明式选择器（Surface 针对槽位 owner props 求值，首个命中者当选）。
   // null 表示不参与；true 恒命中；对象支持 prop/equals/in/truthy/all/any/not。
@@ -38,6 +39,7 @@ struct ResolvedEntry {
   std::string id;
   std::string key;
   std::string plugin_id;
+  std::string title;
   double priority = 0;
   double order = 0;
   nlohmann::json component;

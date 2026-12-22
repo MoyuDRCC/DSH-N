@@ -158,6 +158,8 @@ public:
   void renderPluginMainPage(std::string_view page_id, const DshPalette& pal, el::State<double> last_drag_click);
   // React Slot Surface 主页面（MainPage::PluginPage 的 __surface__ 页）
   void renderSurfacePage(const DshPalette& pal);
+  // 原生设置页「插件设置」分区：独立 SlotSurface 视图，渲染 settings.section 的 React 条目
+  void renderSettingsSurfaceSection(const DshPalette& pal, std::function<void()> onBack);
 
   // 2) 右侧 Dock 标签页槽位
   std::vector<PluginDockTabDescriptor> activeDockTabs() const;
@@ -236,6 +238,7 @@ private:
   std::mutex surface_refresh_mu_;
   std::shared_ptr<SlotBroker> surface_broker_;
   std::shared_ptr<SlotSurface> surface_;
+  std::shared_ptr<SlotSurface> settings_surface_;
   // Surface 条目增量对账：稳定键 (slot, pluginId, id) → SlotBroker registration / 内容签名
   std::unordered_map<std::string, uint64_t> surface_registrations_;
   std::unordered_map<std::string, std::string> surface_signatures_;

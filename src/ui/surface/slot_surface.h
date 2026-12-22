@@ -49,6 +49,8 @@ class SlotSurface {
   void setTheme(std::string_view theme);
   // 插件组件模块所在的 Gateway 基地址（如 http://127.0.0.1:54321）；快照会带上它供 Surface 安装共享模块 import map。
   void setModuleBase(std::string_view base_url);
+  // 独立槽位视图：只渲染指定槽位（空串 = 渲染全部槽位），如设置页的 settings.section。
+  void setView(std::string_view slot_key);
   void pushSnapshot();
 
   const std::string& theme() const noexcept;

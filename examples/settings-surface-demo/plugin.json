@@ -1,0 +1,16 @@
+{
+  "id": "settings-surface-demo",
+  "name": "设置分区 Surface 演示",
+  "name_en": "Settings Section Surface Demo",
+  "version": "1.0.0",
+  "desc_zh": "在原生设置页「插件设置」分区用共享 React Slot Surface 渲染 settings.section 组件并回传交互意图。",
+  "desc_en": "Renders a settings.section React component inside the native Settings > Plugin settings section through the shared React Slot Surface.",
+  "runtime": {
+    "type": "script",
+    "entry": "index.js",
+    "capabilities": [
+      "ui_contributions",
+      "host_ui"
+    ]
+  }
+}

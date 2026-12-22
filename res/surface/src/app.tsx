@@ -54,6 +54,7 @@ type Entry = {
   id?: string;
   key?: string;
   pluginId?: string;
+  title?: string;
   priority?: number;
   order?: number;
   component?: Descriptor;
@@ -76,10 +77,10 @@ type Slot = {
 type FactoryDef = { name: string; pluginId?: string; component: Descriptor; locale?: string; store?: string };
 type StoreDef = { name: string; state: any; actions: string[] };
 type Snapshot = { protocol?: number; revision?: number; epoch?: number; locale?: string; slots: Slot[]; factories?: FactoryDef[]; stores?: StoreDef[] };
-type SurfaceState = { snapshot: Snapshot; theme: 'dark' | 'light'; moduleBase?: string; updatedAt: number };
+type SurfaceState = { snapshot: Snapshot; theme: 'dark' | 'light'; moduleBase?: string; view?: string; updatedAt: number };
 
 const emptySnapshot: Snapshot = { protocol: PROTOCOL, revision: 0, epoch: 0, slots: [] };
-const initialState: SurfaceState = { snapshot: emptySnapshot, theme: 'dark', moduleBase: '', updatedAt: 0 };
+const initialState: SurfaceState = { snapshot: emptySnapshot, theme: 'dark', moduleBase: '', view: '', updatedAt: 0 };
 
 // 内置词表：词条取自 rc.4 的 ui-slots / client-ui-slot-inspector locale（zh/en）。
 const MESSAGES: Record<string, any> = {
@@ -125,12 +126,14 @@ function postToHost(message: any) {
 }
 
 // 只接受严格更新 revision 的快照；乱序/迟到的旧快照不得覆盖已渲染状态。
-function acceptSnapshot(incoming: Snapshot, theme?: 'dark' | 'light', moduleBase?: string) {
+function acceptSnapshot(incoming: Snapshot, theme?: 'dark' | 'light', moduleBase?: string, view?: string) {
   const nextRevision = Number(incoming?.revision ?? 0);
   const currentRevision = Number(state.snapshot?.revision ?? 0);
   const patch: Partial<SurfaceState> = {};
   if (theme) patch.theme = theme;
   if (moduleBase !== undefined && moduleBase !== state.moduleBase) patch.moduleBase = moduleBase;
+  // 视图过滤与 revision 无关：同一快照可以切换到独立槽位视图（如 settings.section）。
+  if (view !== undefined && view !== (state.view || '')) patch.view = view;
   if (nextRevision <= currentRevision) {
     if (Object.keys(patch).length) setState(patch);
     return false;
@@ -144,7 +147,8 @@ function handleHostMessage(raw: any) {
   const message = raw as any;
   if (message.type === 'dsh.surface.snapshot' && message.snapshot) {
     acceptSnapshot(message.snapshot, message.theme === 'light' ? 'light' : 'dark',
-      typeof message.moduleBase === 'string' ? message.moduleBase : undefined);
+      typeof message.moduleBase === 'string' ? message.moduleBase : undefined,
+      typeof message.view === 'string' ? message.view : '');
   } else if (message.type === 'dsh.surface.theme') {
     setState({ theme: message.theme === 'light' ? 'light' : 'dark' });
   } else if (message.type === 'dsh.surface.ready-request') {
@@ -540,8 +544,9 @@ function HocSlot({ slot }: { slot: Slot }) {
   return <>{node ?? <EmptySlot />}</>;
 }
 
-function SlotSection({ slot }: { slot: Slot }) {
+function SlotSection({ slot, view }: { slot: Slot; view?: string }) {
   const shadowed = slot.shadowed || 0;
+  const settingsView = view === 'settings.section';
   return (
     <section className={'slot slot-' + slot.kind} data-slot={slot.key} data-slot-kind={slot.kind}>
       <header className="slot-head">
@@ -564,9 +569,18 @@ function SlotSection({ slot }: { slot: Slot }) {
           ) : <EmptySlot />
         ) : slot.kind === 'list' ? (
           slot.entries.length ? slot.entries.map((entry) => (
-            <EntryFrame key={stableEntryKey(entry)} slotKey={slot.key} entry={entry}>
-              <DescriptorView slotKey={slot.key} entry={entry} descriptor={entry.component || { type: 'text', text: '' }} />
-            </EntryFrame>
+            settingsView ? (
+              <section className="settings-entry" key={stableEntryKey(entry)} data-settings-section={entry.id || ''}>
+                <h2 className="settings-entry-title">{entry.title || entry.id || entry.pluginId || ''}</h2>
+                <EntryFrame slotKey={slot.key} entry={entry}>
+                  <DescriptorView slotKey={slot.key} entry={entry} descriptor={entry.component || { type: 'text', text: '' }} />
+                </EntryFrame>
+              </section>
+            ) : (
+              <EntryFrame key={stableEntryKey(entry)} slotKey={slot.key} entry={entry}>
+                <DescriptorView slotKey={slot.key} entry={entry} descriptor={entry.component || { type: 'text', text: '' }} />
+              </EntryFrame>
+            )
           )) : <EmptySlot />
         ) : slot.kind === 'keyed' ? (
           <KeyedSlot slot={slot} />
@@ -584,6 +598,9 @@ function App() {
   const current = React.useSyncExternalStore(subscribe, getState, getState);
   const { snapshot } = current;
   const slots = snapshot.slots || [];
+  const view = current.view || '';
+  const embed = view === 'settings.section';
+  const visibleSlots = view ? slots.filter((slot) => slot.key === view) : slots;
   const entries = slots.reduce((n, s) => n + s.entries.length, 0);
   const isPreview = transport === 'preview';
   const locale = snapshot.locale === 'en' ? 'en' : 'zh';
@@ -597,7 +614,8 @@ function App() {
   };
   return (
     <SurfaceContext.Provider value={runtime}>
-    <div className={'surface ' + (isPreview ? 'preview' : 'webview')}>
+    <div className={'surface ' + (isPreview ? 'preview' : 'webview') + (embed ? ' embed' : '')} data-surface-view={view}>
+      {!embed && (
       <header className="topbar">
         <div className="brand">
           <span className="logo" aria-hidden="true">◇</span>
@@ -614,9 +632,10 @@ function App() {
           <span className={'pill transport' + (isPreview ? ' preview' : '')}>{isPreview ? 'preview' : 'WebView2'}</span>
         </div>
       </header>
-      {slots.length ? (
+      )}
+      {visibleSlots.length ? (
         <main className="slot-list">
-          {slots.map((slot) => <SlotSection key={slot.key} slot={slot} />)}
+          {visibleSlots.map((slot) => <SlotSection key={slot.key} slot={slot} view={view} />)}
         </main>
       ) : (
         <main className="waiting">

@@ -186,6 +186,8 @@ bool SlotBroker::setStoreState(std::string_view name, nlohmann::json state) {
     std::scoped_lock lk(mu_);
     const auto it = stores_.find(std::string(name));
     if (it == stores_.end()) return false;
+    // 对账时每次都会投影一次 Store 快照；状态未变不能推高 revision，否则每次都向所有 Surface 广播整份快照。
+    if (it->second.state == state) return false;
     it->second.state = std::move(state);
     ++revision_;
     changed = true;
@@ -359,6 +361,7 @@ nlohmann::json SlotBroker::buildSnapshotLocked() const {
           {"id", e->entry.id},
           {"key", e->entry.key},
           {"pluginId", e->entry.plugin_id},
+          {"title", e->entry.title},
           {"priority", e->entry.priority},
           {"order", e->entry.order},
           {"component", e->entry.component},

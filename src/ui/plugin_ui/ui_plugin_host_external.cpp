@@ -604,6 +604,7 @@ void UiPluginHost::shutdownExternalPluginSupport() {
   {
     std::scoped_lock lk(surface_mu_);
     surface_.reset();
+    settings_surface_.reset();
     surface_broker_.reset();
     surface_registrations_.clear();
     surface_signatures_.clear();
@@ -671,7 +672,10 @@ void UiPluginHost::notifyUiContextChanged() {
     std::scoped_lock lk(surface_mu_);
     if (surface_broker_) surface_broker_->setLocale(en ? "en" : "zh");
     if (surface_) surface_->setTheme(dark ? "dark" : "light");
+    if (settings_surface_) settings_surface_->setTheme(dark ? "dark" : "light");
   }
+  // 设置分区的条目标题随语言重建；slot broker 自身已推送新 locale 快照。
+  refreshSurfaceSlots();
   if (external_host_actions_) external_host_actions_->notifyUiContextChanged();
   if (ui_gateway_) {
     ui_gateway_->updateUiContext(dshPalette(dark), dark, en);

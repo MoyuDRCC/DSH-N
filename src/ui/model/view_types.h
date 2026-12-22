@@ -21,6 +21,7 @@ enum class SettingsSection : uint8_t {
   Models = 2,
   Presets = 3,
   Ssh = 4,
+  PluginSettings = 5,
 };
 
 enum class SessionFilterMode : uint8_t { Active = 0, All = 1, Archived = 2 };

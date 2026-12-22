@@ -43,6 +43,7 @@ struct SlotSurface::Core : std::enable_shared_from_this<Core> {
   std::function<void(const nlohmann::json&)> intent_handler;
   std::string theme = "dark";
   std::string module_base;
+  std::string view;
   nlohmann::json last_intent = nlohmann::json::object();
   el::WindowPostToken ui_token;
 
@@ -145,6 +146,7 @@ void SlotSurface::Core::flushPending() {
     std::shared_ptr<el::ui::WebViewController> ctrl;
     std::string current_theme;
     std::string current_module_base;
+    std::string current_view;
     uint64_t rev = 0;
     bool force = false;
     bool should_post = false;
@@ -161,9 +163,20 @@ void SlotSurface::Core::flushPending() {
       has_pending = false;
       pending_force = false;
       ctrl = controller;
+      // 尚无 WebView 宿主时，投递只会进 WebViewController 的无界待发队列，必须只保留最新快照等宿主就绪。
+      if (!ctrl || !ctrl->host()) {
+        // 待发快照留在 pending 状态，由 bindUiThread 或页面 ready 重新触发投递。
+        has_pending = true;
+        pending_snapshot = std::move(snapshot);
+        pending_revision = rev;
+        pending_force = force;
+        flush_scheduled = false;
+        return;
+      }
       current_theme = theme;
       current_module_base = module_base;
-      should_post = ctrl && (force || rev > last_posted_revision);
+      current_view = view;
+      should_post = force || rev > last_posted_revision;
     }
     if (should_post) {
       nlohmann::json message = {
@@ -172,6 +185,7 @@ void SlotSurface::Core::flushPending() {
           {"theme", current_theme},
           {"snapshot", snapshot},
           {"moduleBase", current_module_base},
+          {"view", current_view},
       };
       // 仅在 UI 线程（flushPending 的调用方）访问 WebView2。
       ctrl->postMessage(utf::utf8ToWide(message.dump()));
@@ -325,6 +339,15 @@ void SlotSurface::setTheme(std::string_view theme) {
 
 void SlotSurface::setModuleBase(std::string_view base_url) {
   core_->setModuleBase(base_url);
+}
+
+void SlotSurface::setView(std::string_view slot_key) {
+  {
+    std::scoped_lock lk(core_->mu);
+    if (!core_->alive || core_->view == slot_key) return;
+    core_->view = std::string(slot_key);
+  }
+  core_->requestSnapshot(true);
 }
 
 void SlotSurface::pushSnapshot() {

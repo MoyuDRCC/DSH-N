@@ -185,3 +185,13 @@ html[data-theme='light'] .entry { background: linear-gradient(140deg, #ffffff, #
   .brand p { white-space: normal; }
 }
 .matched { margin-top: 6px; font-size: 11px; color: var(--text-secondary); word-break: break-all; }
+
+/* 独立槽位视图（settings.section）：去掉外层展示框架，只渲染槽位条目本体。 */
+html:has(.surface.embed), html:has(.surface.embed) body, html:has(.surface.embed) #root { height: 100%; }
+.surface.embed { max-width: none; min-height: 100%; margin: 0; padding: 14px 8px 18px 0; }
+.surface.embed .slot { background: transparent; border: 0; box-shadow: none; border-radius: 0; overflow: visible; }
+.surface.embed .slot-head, .surface.embed .entry-foot { display: none; }
+.surface.embed .slot-body { padding: 0; gap: 14px; }
+.surface.embed .entry { padding: 0; border: 0; background: transparent; }
+.settings-entry { display: flex; flex-direction: column; gap: 10px; }
+.settings-entry-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--fg); }

@@ -15,6 +15,7 @@ namespace dsh::ui {
 namespace {
 
 constexpr const char* kSurfacePluginPageSlot = "surface.plugin.page";
+constexpr const char* kSettingsSectionSlot = "settings.section";
 
 // 插件可控 JSON 字段的类型校验：nlohmann::json::value() 在类型不匹配时会抛异常，
 // 贡献事件/UI 线程不得被恶意或损坏的插件字段打崩，因此统一走 is_* 检查。
@@ -71,6 +72,16 @@ std::string surfaceEntryKey(std::string_view slot, std::string_view plugin_id, s
   return key;
 }
 
+// settings.section 的导航身份标题：优先双语字段，其次 rc.4 风格的 label。
+std::string surfaceEntryTitle(const nlohmann::json& item, bool en) {
+  const char* localized[2] = {en ? "titleEn" : "titleZh", en ? "labelEn" : "labelZh"};
+  for (const char* key : localized) {
+    if (std::string v = jsonString(item, key); !v.empty()) return v;
+  }
+  if (std::string v = jsonString(item, "title"); !v.empty()) return v;
+  return jsonString(item, "label");
+}
+
 }  // namespace
 
 // React Slot Surface 宿主页：只创建一次 SlotBroker/SlotSurface；插件贡献每次从 HostApiDispatcher 增量对账同步。
@@ -83,13 +94,14 @@ bool UiPluginHost::ensureSurfaceHost() {
 
   auto broker = std::make_shared<SlotBroker>();
   broker->declareSlot(kSurfacePluginPageSlot, SlotKind::List, "(built-in:surface)");
+  broker->declareSlot(kSettingsSectionSlot, SlotKind::List, "(built-in:settings)");
   broker->setLocale(bridge_.isEnglish() ? "en" : "zh");
   auto surface = std::make_shared<SlotSurface>(broker);
   surface->setTheme(bridge_.isDarkTheme() ? "dark" : "light");
   surface->setModuleBase(started.value());
 
   auto guard = alive_guard_;
-  surface->setIntentHandler([this, guard](const nlohmann::json& intent) {
+  auto intent_handler = [this, guard](const nlohmann::json& intent) {
     try {
       if (!guard) return;
       {
@@ -126,10 +138,18 @@ bool UiPluginHost::ensureSurfaceHost() {
     } catch (...) {
       // 插件可控 intent 字段异常不得穿过 SlotSurface 消息回调打崩 UI 线程
     }
-  });
+  };
+  surface->setIntentHandler(intent_handler);
+  // 设置页分区视图共用同一 SlotBroker，只渲染 settings.section 的 React 条目。
+  auto settings_surface = std::make_shared<SlotSurface>(broker);
+  settings_surface->setTheme(bridge_.isDarkTheme() ? "dark" : "light");
+  settings_surface->setModuleBase(started.value());
+  settings_surface->setView(kSettingsSectionSlot);
+  settings_surface->setIntentHandler(std::move(intent_handler));
 
   surface_broker_ = broker;
   surface_ = std::move(surface);
+  settings_surface_ = std::move(settings_surface);
   surface_ready_ = true;
   lk.unlock();
   refreshSurfaceSlots();
@@ -191,6 +211,7 @@ void UiPluginHost::refreshSurfaceSlots() {
       (void)jsonNumber(e, "order", entry.order);
       entry.plugin_id = plugin_id;
       entry.locale = jsonString(item, "locale");
+      entry.title = surfaceEntryTitle(item, bridge_.isEnglish());
 
       nlohmann::json props = nlohmann::json::object();
       if (const auto pit = item.find("props"); pit != item.end() && pit->is_object()) props = *pit;
@@ -226,6 +247,7 @@ void UiPluginHost::refreshSurfaceSlots() {
                                                   (id.empty() ? key : id) + "@" + std::to_string(entry.priority));
       const nlohmann::json sig = {{"id", entry.id},
                                   {"key", entry.key},
+                                  {"title", entry.title},
                                   {"priority", entry.priority},
                                   {"order", entry.order},
                                   {"pluginId", entry.plugin_id},
@@ -235,7 +257,8 @@ void UiPluginHost::refreshSurfaceSlots() {
       const std::string signature = sig.dump();
       used.insert(map_key);
       const auto oit = old_regs.find(map_key);
-      if (oit != old_regs.end() && old_sigs[map_key] == signature) {
+      const auto sit = old_sigs.find(map_key);
+      if (oit != old_regs.end() && sit != old_sigs.end() && sit->second == signature) {
         next_regs[map_key] = oit->second;
         next_sigs[map_key] = signature;
       } else {
@@ -282,7 +305,13 @@ void UiPluginHost::renderSurfacePage(const DshPalette& pal) {
                                            std::scoped_lock lk(surface_mu_);
                                            s = surface_;
                                          }
-                                         if (s) s->pushSnapshot();
+                                          if (s) s->pushSnapshot();
+                                         std::shared_ptr<SlotSurface> settings;
+                                         {
+                                           std::scoped_lock lk(surface_mu_);
+                                           settings = settings_surface_;
+                                         }
+                                         if (settings) settings->pushSnapshot();
                                        },
                                        false, 6.f);
                   }
@@ -313,6 +342,60 @@ void UiPluginHost::renderSurfacePage(const DshPalette& pal) {
           el::ui::NativeWebViewProps wp;
           wp.controller = surface->controller();
           wp.visible = !bridge_.isModalObscuringWebView();
+          wp.showToolbar = false;
+          wp.devTools = true;
+          wp.airspaceAutoHide = true;
+          el::ui::NativeWebView(wp, el::Mod().fillMaxWidth().growWeight(1.f));
+        });
+  });
+}
+
+// 设置页「插件设置」分区：独立 SlotSurface 视图，只渲染 settings.section 的 React 条目。
+void UiPluginHost::renderSettingsSurfaceSection(const DshPalette& pal, std::function<void()> onBack) {
+  const bool en = bridge_.isEnglish();
+  el::ui::Column(
+      el::Mod().fillMaxWidth().fillMaxHeight(),
+      [&]() {
+        el::ui::Row(el::Mod().fillMaxWidth().fixedHeight(40.f).gapSize(8.f).alignItems(el::Align::Center),
+                    [&]() {
+                      renderSmallIconBtn(28.f,
+                                         [&]() { renderDshIcon(DshIcon::ChevronLeft, 18.f, pal.text_secondary); },
+                                         [onBack = std::move(onBack)]() { onBack(); }, false, 8.f);
+                      el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
+                      tf.size = 14.f;
+                      tf.weight = 500;
+                      el::ui::TextProps tp{en ? L"Plugin settings" : L"插件设置", el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                      tp.fontSpec = &tf;
+                      tp.maxLines = 1;
+                      tp.ellipsis = true;
+                      el::ui::Text(tp, el::Mod().growWeight(1.f));
+                      renderSmallIconBtn(26.f,
+                                         [&]() { renderDshIcon(DshIcon::Refresh, 14.f, pal.text_secondary); },
+                                         [this]() {
+                                           refreshSurfaceSlots();
+                                           std::shared_ptr<SlotSurface> s;
+                                           {
+                                             std::scoped_lock lk(surface_mu_);
+                                             s = settings_surface_;
+                                           }
+                                           if (s) s->pushSnapshot();
+                                         }, false, 6.f);
+                    });
+        el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_hairline));
+        if (!ensureSurfaceHost()) return;
+        std::shared_ptr<SlotSurface> surface;
+        {
+          std::scoped_lock lk(surface_mu_);
+          surface = settings_surface_;
+        }
+        if (!surface) return;
+        // 视图 compose 时绑定当前窗口 UI 投递令牌，后台 broker 变更可安全进入 WebView2。
+        surface->bindToCurrentWindow();
+        el::ui::Key(0x53555247u, [&]() {
+          el::ui::NativeWebViewProps wp;
+          wp.controller = surface->controller();
+          // 设置弹窗本身就是模态层，分区内的 Surface 必须保持可见。
+          wp.visible = true;
           wp.showToolbar = false;
           wp.devTools = true;
           wp.airspaceAutoHide = true;

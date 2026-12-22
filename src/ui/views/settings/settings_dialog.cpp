@@ -1,6 +1,7 @@
 #include "ui/views/settings/settings_views.h"
 
 #include "el/widgets/interaction.h"
+#include "ui/plugin_ui/ui_plugin_host.h"
 #include "ui/theme/dsh_theme.h"
 #include "ui/widgets/view_common.h"
 
@@ -157,6 +158,7 @@ void renderSettingsDialog(const std::shared_ptr<AppController>& ctrl) {
                         {SettingsSection::Models, DshIcon::DatabaseModels, L"模型", L"Models"},
                         {SettingsSection::Ssh, DshIcon::TerminalPrompt, L"SSH 远程", L"SSH Remotes"},
                         {SettingsSection::Presets, DshIcon::BotPreset, L"Agent 预设", L"Agent presets"},
+                        {SettingsSection::PluginSettings, DshIcon::Sparkle, L"插件设置", L"Plugin settings"},
                     };
                     const SettingsSection cur = ctrl->activeSettingsSection();
                     for (const auto& item : kNav) {
@@ -244,22 +246,32 @@ void renderSettingsDialog(const std::shared_ptr<AppController>& ctrl) {
                       [&]() { renderVecIcon(L"close", 14.f, pal.text_primary); });
                 });
 
-            el::ui::ScrollProps body_sp;
-            body_sp.gutter = el::ScrollbarGutter::Stable;
-            el::ui::Scroll(body_sp, el::Mod().fixedWidth(content_w).fixedHeight(body_h).clipContent(), [&]() {
-              el::ui::Column(el::Mod().fillMaxWidth().padding(24.f, 0.f, 15.f, 24.f), [&]() {
-                const auto sec = ctrl->activeSettingsSection();
-                el::ui::Key(0x5E770000ULL + static_cast<uint64_t>(sec), [&]() {
-                  switch (sec) {
-                    case SettingsSection::Account:  renderAccountSection(ctrl, pal); break;
-                    case SettingsSection::General:  renderGeneralSection(ctrl, pal); break;
-                    case SettingsSection::Models:   renderModelsSection(ctrl, pal); break;
-                    case SettingsSection::Presets:  renderSettingsPresetsSection(ctrl, pal); break;
-                    case SettingsSection::Ssh:      renderSettingsSshSection(ctrl, pal); break;
-                  }
+            const auto sec = ctrl->activeSettingsSection();
+            if (sec == SettingsSection::PluginSettings) {
+              // React Surface 独立 WebView2 视图：不放进外层 Scroll，按整个内容区高度布局。
+              el::ui::Column(el::Mod().fixedWidth(content_w).fixedHeight(body_h)
+                                     .padding(24.f, 0.f, 15.f, 24.f), [&]() {
+                ctrl->uiPluginHost().renderSettingsSurfaceSection(
+                    pal, [ctrl]() { ctrl->setSettingsSection(SettingsSection::General); });
+              });
+            } else {
+              el::ui::ScrollProps body_sp;
+              body_sp.gutter = el::ScrollbarGutter::Stable;
+              el::ui::Scroll(body_sp, el::Mod().fixedWidth(content_w).fixedHeight(body_h).clipContent(), [&]() {
+                el::ui::Column(el::Mod().fillMaxWidth().padding(24.f, 0.f, 15.f, 24.f), [&]() {
+                  el::ui::Key(0x5E770000ULL + static_cast<uint64_t>(sec), [&]() {
+                    switch (sec) {
+                      case SettingsSection::Account:  renderAccountSection(ctrl, pal); break;
+                      case SettingsSection::General:  renderGeneralSection(ctrl, pal); break;
+                      case SettingsSection::Models:   renderModelsSection(ctrl, pal); break;
+                      case SettingsSection::Presets:  renderSettingsPresetsSection(ctrl, pal); break;
+                      case SettingsSection::Ssh:      renderSettingsSshSection(ctrl, pal); break;
+                      case SettingsSection::PluginSettings: break;
+                    }
+                  });
                 });
               });
-            });
+            }
           });
         });
       });

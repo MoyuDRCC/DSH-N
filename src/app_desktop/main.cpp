@@ -601,6 +601,7 @@ int runDesktopMain(int argc, char** argv) {
           if (initial_settings == "account") sec = SettingsSection::Account;
           else if (initial_settings == "models") sec = SettingsSection::Models;
           else if (initial_settings == "presets") sec = SettingsSection::Presets;
+          else if (initial_settings == "pluginsettings") sec = SettingsSection::PluginSettings;
           ctrl->openSettings(sec);
         }
       }
