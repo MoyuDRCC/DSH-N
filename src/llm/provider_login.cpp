@@ -1,0 +1,569 @@
+#include "llm/provider_login.h"
+
+#include "base/crypto.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace dsh::llm {
+
+namespace {
+
+constexpr int64_t kRequestTimeoutMs = 30'000;
+
+std::string formUrlEncode(std::string_view s) {
+  static const char* kHex = "0123456789ABCDEF";
+  std::string out;
+  out.reserve(s.size() * 3);
+  for (unsigned char c : s) {
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' ||
+        c == '_' || c == '.' || c == '~') {
+      out.push_back(static_cast<char>(c));
+    } else {
+      out.push_back('%');
+      out.push_back(kHex[c >> 4]);
+      out.push_back(kHex[c & 0x0F]);
+    }
+  }
+  return out;
+}
+
+std::string joinForm(const std::vector<std::pair<std::string, std::string>>& fields) {
+  std::string out;
+  for (const auto& [k, v] : fields) {
+    if (!out.empty()) out.push_back('&');
+    out += formUrlEncode(k);
+    out.push_back('=');
+    out += formUrlEncode(v);
+  }
+  return out;
+}
+
+std::optional<nlohmann::json> parseJson(std::string_view body) {
+  auto j = nlohmann::json::parse(body.begin(), body.end(), nullptr, false);
+  if (j.is_discarded() || !j.is_object()) return std::nullopt;
+  return j;
+}
+
+std::string jsonString(const nlohmann::json& j, const char* key) {
+  auto it = j.find(key);
+  if (it == j.end() || !it->is_string()) return {};
+  return it->get<std::string>();
+}
+
+std::optional<int64_t> jsonNumber(const nlohmann::json& j, const char* key) {
+  auto it = j.find(key);
+  if (it == j.end()) return std::nullopt;
+  if (it->is_number()) return it->get<int64_t>();
+  if (it->is_string()) {
+    try {
+      size_t idx = 0;
+      const std::string s = it->get<std::string>();
+      const int64_t v = std::stoll(s, &idx);
+      if (idx == s.size()) return v;
+    } catch (...) {
+    }
+  }
+  return std::nullopt;
+}
+
+struct HttpResponse {
+  int status = 0;
+  std::string body;
+};
+
+Result<HttpResponse> httpRequest(net::IHttpTransport& transport, const std::string& method,
+                                 const std::string& url,
+                                 std::vector<std::pair<std::string, std::string>> headers,
+                                 const std::string& body, std::stop_token stop) {
+  net::HttpRequest req;
+  req.method = method;
+  req.url = url;
+  req.headers = std::move(headers);
+  req.body = body;
+  req.connect_timeout_ms = kRequestTimeoutMs;
+  req.idle_timeout_ms = kRequestTimeoutMs;
+  req.total_timeout_ms = kRequestTimeoutMs;
+  req.allow_redirects = false;
+  auto res = transport.sendBuffered(req, stop, 1024u * 1024u);
+  if (!res) return res.error();
+  return HttpResponse{res.value().first.status_code, std::move(res.value().second)};
+}
+
+// 可中断的等待：每 50ms 检查 stop_token
+bool sleepInterruptible(int64_t ms, std::stop_token stop) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max<int64_t>(ms, 0));
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (stop.stop_requested()) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  return !stop.stop_requested();
+}
+
+int64_t nowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+Error loginError(const char* code, std::string message) {
+  return Error::make(ErrorDomain::Credential, code, std::move(message));
+}
+
+// 轮询设备码直到成功 / 超时 / 失败。pollOnce 返回：
+//   complete + value ；pending ；slow_down ；error(code, message)
+struct DevicePollResult {
+  enum class Kind { Complete, Pending, SlowDown, Failed } kind = Kind::Pending;
+  nlohmann::json value;
+  std::string message;
+};
+
+// 通用设备码轮询（RFC 8628）：interval 最小 1s，slow_down 时加 5s
+template <typename PollFn>
+Result<nlohmann::json> pollDeviceCode(PollFn&& pollOnce, int64_t interval_ms, int64_t expires_at_ms,
+                                      std::stop_token stop) {
+  int64_t wait_ms = std::max<int64_t>(1000, interval_ms);
+  while (true) {
+    if (stop.stop_requested()) return loginError("CANCELLED", "login cancelled");
+    auto result = pollOnce();
+    if (result.kind == DevicePollResult::Kind::Complete) return result.value;
+    if (result.kind == DevicePollResult::Kind::Failed) {
+      return loginError("LOGIN_FAILED", result.message);
+    }
+    if (result.kind == DevicePollResult::Kind::SlowDown) {
+      wait_ms = std::max<int64_t>(1000, wait_ms + 5000);
+    }
+    const int64_t remaining = expires_at_ms - nowMs();
+    if (remaining <= 0) return loginError("DEVICE_FLOW_TIMEOUT", "device flow timed out");
+    if (!sleepInterruptible(std::min(wait_ms, remaining), stop)) {
+      return loginError("CANCELLED", "login cancelled");
+    }
+    if (nowMs() >= expires_at_ms) return loginError("DEVICE_FLOW_TIMEOUT", "device flow timed out");
+  }
+}
+
+// ---- GitHub Copilot（设备码 + copilot token 交换）----
+
+constexpr const char* kCopilotClientId = "Iv1.b507a08c87ecfe98";
+constexpr const char* kCopilotUserAgent = "GitHubCopilotChat/0.35.0";
+constexpr const char* kCopilotApiVersion = "2026-06-01";
+
+std::vector<std::pair<std::string, std::string>> copilotHeaders() {
+  return {{"Accept", "application/json"},
+          {"User-Agent", kCopilotUserAgent},
+          {"Editor-Version", "vscode/1.107.0"},
+          {"Editor-Plugin-Version", "copilot-chat/0.35.0"},
+          {"Copilot-Integration-Id", "vscode-chat"}};
+}
+
+// 企业域名归一化：空 → github.com；接受 URL 或裸域名
+std::optional<std::string> normalizeGitHubDomain(std::string_view raw) {
+  std::string input(raw);
+  while (!input.empty() && (input.front() == ' ' || input.front() == '\t')) input.erase(input.begin());
+  while (!input.empty() && (input.back() == ' ' || input.back() == '\t' || input.back() == '\r' ||
+                            input.back() == '\n')) {
+    input.pop_back();
+  }
+  if (input.empty()) return std::string("github.com");
+  std::string rest = input;
+  const size_t scheme = rest.find("://");
+  if (scheme != std::string::npos) rest = rest.substr(scheme + 3);
+  const size_t slash = rest.find('/');
+  if (slash != std::string::npos) rest.resize(slash);
+  if (rest.empty()) return std::nullopt;
+  for (char& c : rest) {
+    if (c == ' ' || c == '\t' || c == '?' || c == '#') return std::nullopt;
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  }
+  if (rest.find('.') == std::string::npos) return std::nullopt;
+  return rest;
+}
+
+// 从 copilot token 的 proxy-ep 取 API 主机；失败回退到企业/默认主机
+std::string copilotBaseUrl(std::string_view token, std::string_view enterprise) {
+  const size_t at = token.find("proxy-ep=");
+  if (at != std::string_view::npos) {
+    const size_t semi = token.find(';', at);
+    const std::string host(token.substr(at + 9, semi == std::string_view::npos ? std::string_view::npos : semi - at - 9));
+    std::string apiHost = host;
+    if (apiHost.starts_with("proxy.")) apiHost = "api." + apiHost.substr(6);
+    if (!apiHost.empty()) return "https://" + apiHost;
+  }
+  if (!enterprise.empty()) return "https://copilot-api." + std::string(enterprise);
+  return "https://api.individual.githubcopilot.com";
+}
+
+Result<void> runGitHubCopilotLogin(compat::AuthorizationSession& session, net::IHttpTransport& transport) {
+  auto domain_ans = session.prompt(compat::AuthorizationPrompt{
+      "text", "GitHub Enterprise URL/domain (blank for github.com)", "company.ghe.com", {}});
+  if (!domain_ans) return domain_ans.error();
+  const std::string raw_domain = domain_ans.value().value_or("");
+  auto domain_opt = normalizeGitHubDomain(raw_domain);
+  if (!domain_opt) return loginError("INVALID_DOMAIN", "Invalid GitHub Enterprise URL/domain");
+  const std::string domain = *domain_opt;
+  const bool is_github_com = domain == "github.com";
+  std::stop_token stop = session.signal();
+
+  // 1) 申请设备码
+  auto dc = httpRequest(transport, "POST", "https://" + domain + "/login/device/code",
+                        {{"Accept", "application/json"},
+                         {"Content-Type", "application/x-www-form-urlencoded"},
+                         {"User-Agent", kCopilotUserAgent}},
+                        joinForm({{"client_id", kCopilotClientId}, {"scope", "read:user"}}), stop);
+  if (!dc) return dc.error();
+  if (dc.value().status < 200 || dc.value().status >= 300) {
+    return loginError("DEVICE_CODE_REQUEST_FAILED",
+                      "GitHub device code request failed with status " + std::to_string(dc.value().status));
+  }
+  auto dc_json = parseJson(dc.value().body);
+  if (!dc_json) return loginError("INVALID_DEVICE_CODE_RESPONSE", "Invalid device code response");
+  const std::string device_code = jsonString(*dc_json, "device_code");
+  const std::string user_code = jsonString(*dc_json, "user_code");
+  const std::string verification_uri = jsonString(*dc_json, "verification_uri");
+  const auto expires_in = jsonNumber(*dc_json, "expires_in");
+  const auto interval = jsonNumber(*dc_json, "interval");
+  if (device_code.empty() || user_code.empty() || verification_uri.empty() || !expires_in) {
+    return loginError("INVALID_DEVICE_CODE_RESPONSE", "Invalid device code response fields");
+  }
+  session.notify(compat::AuthorizationNotice{
+      "Enter this code on the verification page to finish signing in.", verification_uri, user_code});
+
+  // 2) 轮询 GitHub access token
+  const int64_t expires_at_ms = nowMs() + *expires_in * 1000;
+  auto poll = [&]() -> DevicePollResult {
+    auto tok = httpRequest(transport, "POST", "https://" + domain + "/login/oauth/access_token",
+                           {{"Accept", "application/json"},
+                            {"Content-Type", "application/x-www-form-urlencoded"},
+                            {"User-Agent", kCopilotUserAgent}},
+                           joinForm({{"client_id", kCopilotClientId},
+                                     {"device_code", device_code},
+                                     {"grant_type", "urn:ietf:params:oauth:grant-type:device_code"}}),
+                           stop);
+    if (!tok) return DevicePollResult{DevicePollResult::Kind::Failed, {}, tok.error().message};
+    auto body = parseJson(tok.value().body);
+    if (!body) return DevicePollResult{DevicePollResult::Kind::Failed, {}, "Invalid device token response"};
+    const std::string access = jsonString(*body, "access_token");
+    if (!access.empty()) return DevicePollResult{DevicePollResult::Kind::Complete, *body, {}};
+    const std::string err = jsonString(*body, "error");
+    if (err == "authorization_pending") return DevicePollResult{DevicePollResult::Kind::Pending, {}, {}};
+    if (err == "slow_down") return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}};
+    const std::string desc = jsonString(*body, "error_description");
+    return DevicePollResult{DevicePollResult::Kind::Failed, {},
+                            "Device flow failed: " + (err.empty() ? std::string("unknown error") : err) +
+                                (desc.empty() ? "" : " (" + desc + ")")};
+  };
+  auto token_json = pollDeviceCode(poll, (interval.value_or(5) > 0 ? *interval : 5) * 1000, expires_at_ms, stop);
+  if (!token_json) return token_json.error();
+  const std::string github_token = jsonString(token_json.value(), "access_token");
+  if (github_token.empty()) return loginError("INVALID_TOKEN_RESPONSE", "Missing GitHub access token");
+
+  // 3) 用 GitHub access token 换 copilot token
+  auto ch = copilotHeaders();
+  auto ct = httpRequest(transport, "GET", "https://api." + domain + "/copilot_internal/v2/token", ch, "", stop);
+  if (!ct) return ct.error();
+  if (ct.value().status < 200 || ct.value().status >= 300) {
+    return loginError("COPILOT_TOKEN_FAILED",
+                      "Copilot token exchange failed with status " + std::to_string(ct.value().status));
+  }
+  auto ct_json = parseJson(ct.value().body);
+  if (!ct_json) return loginError("INVALID_COPILOT_TOKEN", "Invalid Copilot token response");
+  const std::string copilot_token = jsonString(*ct_json, "token");
+  const auto copilot_expires = jsonNumber(*ct_json, "expires_at");
+  if (copilot_token.empty() || !copilot_expires) {
+    return loginError("INVALID_COPILOT_TOKEN", "Invalid Copilot token response fields");
+  }
+
+  nlohmann::json payload = {
+      {"type", "oauth"},
+      {"refresh", github_token},
+      {"access", copilot_token},
+      {"expires", *copilot_expires * 1000 - 5 * 60 * 1000},
+  };
+  if (!is_github_com) payload["enterpriseUrl"] = domain;
+
+  // 4) 拉取账号模型清单（对齐 pi-ai fetchGitHubCopilotModels）
+  const std::string base_url = copilotBaseUrl(copilot_token, is_github_com ? std::string{} : domain);
+  auto mh = copilotHeaders();
+  mh.push_back({"Authorization", "Bearer " + copilot_token});
+  mh.push_back({"X-GitHub-Api-Version", kCopilotApiVersion});
+  auto mr = httpRequest(transport, "GET", base_url + "/models", mh, "", stop);
+  if (!mr) return mr.error();
+  if (mr.value().status < 200 || mr.value().status >= 300) {
+    return loginError("COPILOT_MODELS_FAILED",
+                      "Copilot models request failed with status " + std::to_string(mr.value().status));
+  }
+  auto mj = parseJson(mr.value().body);
+  if (!mj || !mj->contains("data") || !(*mj)["data"].is_array()) {
+    return loginError("COPILOT_MODELS_FAILED", "Invalid Copilot models response");
+  }
+  const bool allow_policy_fallback = base_url == "https://api.individual.githubcopilot.com";
+  std::vector<std::string> picker_ids, classifier_ids, policy_ids, enabled_ids;
+  for (const auto& item : (*mj)["data"]) {
+    if (!item.is_object()) continue;
+    const std::string id = jsonString(item, "id");
+    if (id.empty()) continue;
+    const auto caps = item.value("capabilities", nlohmann::json::object());
+    const auto supports = caps.is_object() ? caps.value("supports", nlohmann::json::object()) : nlohmann::json::object();
+    if (supports.is_object() && supports.contains("tool_calls") && supports["tool_calls"].is_boolean() &&
+        !supports["tool_calls"].get<bool>()) {
+      continue;
+    }
+    const std::string type = caps.is_object() ? jsonString(caps, "type") : std::string{};
+    const bool picker_enabled = item.contains("model_picker_enabled") && item["model_picker_enabled"].is_boolean() &&
+                                item["model_picker_enabled"].get<bool>();
+    const std::string policy_state = item.contains("policy") && item["policy"].is_object()
+                                         ? jsonString(item["policy"], "state")
+                                         : std::string{};
+    if (type == "decisions" && policy_state != "disabled") classifier_ids.push_back(id);
+    if (picker_enabled && policy_state != "disabled") picker_ids.push_back(id);
+  }
+  const bool use_policy_fallback = allow_policy_fallback && picker_ids.empty();
+  for (const auto& item : (*mj)["data"]) {
+    if (!item.is_object()) continue;
+    const std::string id = jsonString(item, "id");
+    if (id.empty()) continue;
+    const auto caps = item.value("capabilities", nlohmann::json::object());
+    const auto supports = caps.is_object() ? caps.value("supports", nlohmann::json::object()) : nlohmann::json::object();
+    if (supports.is_object() && supports.contains("tool_calls") && supports["tool_calls"].is_boolean() &&
+        !supports["tool_calls"].get<bool>()) {
+      continue;
+    }
+    const bool picker_enabled = item.contains("model_picker_enabled") && item["model_picker_enabled"].is_boolean() &&
+                                item["model_picker_enabled"].get<bool>();
+    const std::string policy_state = item.contains("policy") && item["policy"].is_object()
+                                         ? jsonString(item["policy"], "state")
+                                         : std::string{};
+    if (policy_state == "unconfigured" && (picker_enabled || use_policy_fallback)) policy_ids.push_back(id);
+  }
+  std::vector<std::string> available_ids;
+  if (!picker_ids.empty() || !allow_policy_fallback) {
+    available_ids = picker_ids;
+  } else {
+    for (const auto& item : (*mj)["data"]) {
+      if (!item.is_object()) continue;
+      const std::string policy_state = item.contains("policy") && item["policy"].is_object()
+                                           ? jsonString(item["policy"], "state")
+                                           : std::string{};
+      if (policy_state == "enabled") available_ids.push_back(jsonString(item, "id"));
+    }
+  }
+  if (!policy_ids.empty()) {
+    session.notify(compat::AuthorizationNotice{"Enabling models...", std::nullopt, std::nullopt});
+    for (const auto& id : policy_ids) {
+      auto ph = copilotHeaders();
+      ph.push_back({"Content-Type", "application/json"});
+      ph.push_back({"Authorization", "Bearer " + copilot_token});
+      ph.push_back({"openai-intent", "chat-policy"});
+      ph.push_back({"x-interaction-type", "chat-policy"});
+      auto pr = httpRequest(transport, "POST", base_url + "/models/" + id + "/policy", ph,
+                            R"({"state":"enabled"})", stop);
+      if (!pr) break;
+      if (pr.value().status == 429) break;
+      if (pr.value().status >= 200 && pr.value().status < 300) enabled_ids.push_back(id);
+    }
+  }
+  for (const auto& id : enabled_ids) {
+    if (std::find(available_ids.begin(), available_ids.end(), id) == available_ids.end()) {
+      available_ids.push_back(id);
+    }
+  }
+  payload["availableModelIds"] = available_ids;
+  payload["availableClassifierModelIds"] = classifier_ids;
+  return session.commit(payload);
+}
+
+// ---- OpenAI Codex（设备码 + 授权码交换）----
+
+constexpr const char* kCodexClientId = "app_EMoamEEZ73f0CkXaXp7hrann";
+constexpr const char* kCodexAuthBase = "https://auth.openai.com";
+constexpr const char* kCodexDeviceRedirectUri = "https://auth.openai.com/deviceauth/callback";
+constexpr int64_t kCodexDeviceTimeoutSeconds = 15 * 60;
+
+std::string base64UrlDecodeToString(std::string_view encoded) {
+  std::string s(encoded);
+  for (char& c : s) {
+    if (c == '-') c = '+';
+    else if (c == '_') c = '/';
+  }
+  while (s.size() % 4 != 0) s.push_back('=');
+  auto decoded = crypto::fromBase64(s);
+  if (!decoded) return {};
+  return std::string(decoded->begin(), decoded->end());
+}
+
+// 从 Codex access token（JWT）的固定 claim 取 chatgpt_account_id
+std::string codexAccountIdFromToken(std::string_view access) {
+  const size_t d1 = access.find('.');
+  if (d1 == std::string_view::npos) return {};
+  const size_t d2 = access.find('.', d1 + 1);
+  if (d2 == std::string_view::npos) return {};
+  const std::string payload = base64UrlDecodeToString(access.substr(d1 + 1, d2 - d1 - 1));
+  auto claims = parseJson(payload);
+  if (!claims) return {};
+  auto it = claims->find("https://api.openai.com/auth");
+  if (it == claims->end() || !it->is_object()) return {};
+  return jsonString(*it, "chatgpt_account_id");
+}
+
+struct CodexTokens {
+  std::string access;
+  std::string refresh;
+  int64_t expires_at_ms = 0;
+};
+
+// 用授权码换 token（设备码流程的 redirect_uri 固定为设备回调地址）
+Result<CodexTokens> exchangeCodexCode(const std::string& code, const std::string& verifier,
+                                      const std::string& redirect_uri, net::IHttpTransport& transport,
+                                      std::stop_token stop) {
+  auto res = httpRequest(transport, "POST", std::string(kCodexAuthBase) + "/oauth/token",
+                         {{"Content-Type", "application/x-www-form-urlencoded"}},
+                         joinForm({{"grant_type", "authorization_code"},
+                                   {"client_id", kCodexClientId},
+                                   {"code", code},
+                                   {"code_verifier", verifier},
+                                   {"redirect_uri", redirect_uri}}),
+                         stop);
+  if (!res) return res.error();
+  if (res.value().status < 200 || res.value().status >= 300) {
+    return loginError("CODEX_TOKEN_EXCHANGE_FAILED",
+                      "OpenAI Codex token exchange failed (" + std::to_string(res.value().status) + ")");
+  }
+  auto j = parseJson(res.value().body);
+  if (!j) return loginError("INVALID_TOKEN_RESPONSE", "OpenAI Codex token response is not JSON");
+  const std::string access = jsonString(*j, "access_token");
+  const std::string refresh = jsonString(*j, "refresh_token");
+  const auto expires_in = jsonNumber(*j, "expires_in");
+  if (access.empty() || refresh.empty() || !expires_in) {
+    return loginError("INVALID_TOKEN_RESPONSE", "OpenAI Codex token response missing fields");
+  }
+  return CodexTokens{access, refresh, nowMs() + *expires_in * 1000};
+}
+
+Result<void> commitCodexTokens(compat::AuthorizationSession& session, const CodexTokens& tokens) {
+  const std::string account_id = codexAccountIdFromToken(tokens.access);
+  if (account_id.empty()) {
+    return loginError("CODEX_ACCOUNT_ID_MISSING", "Failed to extract accountId from token");
+  }
+  return session.commit(nlohmann::json{{"type", "oauth"},
+                                       {"access", tokens.access},
+                                       {"refresh", tokens.refresh},
+                                       {"expires", tokens.expires_at_ms},
+                                       {"accountId", account_id}});
+}
+
+Result<void> runCodexDeviceLogin(compat::AuthorizationSession& session, net::IHttpTransport& transport) {
+  std::stop_token stop = session.signal();
+  // 1) 申请设备码
+  auto ur = httpRequest(transport, "POST", std::string(kCodexAuthBase) + "/api/accounts/deviceauth/usercode",
+                        {{"Content-Type", "application/json"}},
+                        nlohmann::json{{"client_id", kCodexClientId}}.dump(), stop);
+  if (!ur) return ur.error();
+  if (ur.value().status == 404) {
+    return loginError("CODEX_DEVICE_CODE_DISABLED",
+                      "OpenAI Codex device code login is not enabled for this server");
+  }
+  if (ur.value().status < 200 || ur.value().status >= 300) {
+    return loginError("DEVICE_CODE_REQUEST_FAILED",
+                      "OpenAI Codex device code request failed with status " + std::to_string(ur.value().status));
+  }
+  auto uj = parseJson(ur.value().body);
+  if (!uj) return loginError("INVALID_DEVICE_CODE_RESPONSE", "Invalid OpenAI Codex device code response");
+  const std::string device_auth_id = jsonString(*uj, "device_auth_id");
+  const std::string user_code = jsonString(*uj, "user_code");
+  const auto interval = jsonNumber(*uj, "interval");
+  if (device_auth_id.empty() || user_code.empty() || !interval || *interval < 0) {
+    return loginError("INVALID_DEVICE_CODE_RESPONSE", "Invalid OpenAI Codex device code response");
+  }
+  session.notify(compat::AuthorizationNotice{
+      "Enter this code on the verification page to finish signing in.",
+      std::string(kCodexAuthBase) + "/codex/device", user_code});
+
+  // 2) 轮询授权码（成功后同时返回 code_verifier）
+  const int64_t expires_at_ms = nowMs() + kCodexDeviceTimeoutSeconds * 1000;
+  auto poll = [&]() -> DevicePollResult {
+    auto tr = httpRequest(transport, "POST", std::string(kCodexAuthBase) + "/api/accounts/deviceauth/token",
+                          {{"Content-Type", "application/json"}},
+                          nlohmann::json{{"device_auth_id", device_auth_id}, {"user_code", user_code}}.dump(),
+                          stop);
+    if (!tr) return DevicePollResult{DevicePollResult::Kind::Failed, {}, tr.error().message};
+    if (tr.value().status == 200) {
+      auto j = parseJson(tr.value().body);
+      if (!j || jsonString(*j, "authorization_code").empty() || jsonString(*j, "code_verifier").empty()) {
+        return DevicePollResult{DevicePollResult::Kind::Failed, {}, "Invalid device auth token response"};
+      }
+      return DevicePollResult{DevicePollResult::Kind::Complete, *j, {}};
+    }
+    if (tr.value().status == 403 || tr.value().status == 404) {
+      return DevicePollResult{DevicePollResult::Kind::Pending, {}, {}};
+    }
+    std::string error_code;
+    if (auto j = parseJson(tr.value().body)) {
+      if (j->contains("error")) {
+        if ((*j)["error"].is_string()) error_code = (*j)["error"].get<std::string>();
+        else if ((*j)["error"].is_object()) error_code = jsonString((*j)["error"], "code");
+      }
+    }
+    if (error_code == "deviceauth_authorization_pending") {
+      return DevicePollResult{DevicePollResult::Kind::Pending, {}, {}};
+    }
+    if (error_code == "slow_down") return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}};
+    return DevicePollResult{DevicePollResult::Kind::Failed, {},
+                            "OpenAI Codex device auth failed with status " +
+                                std::to_string(tr.value().status)};
+  };
+  auto code_json = pollDeviceCode(poll, *interval * 1000, expires_at_ms, stop);
+  if (!code_json) return code_json.error();
+  const std::string code = jsonString(code_json.value(), "authorization_code");
+  const std::string verifier = jsonString(code_json.value(), "code_verifier");
+
+  // 3) 换 token 并提交 grant
+  auto tokens = exchangeCodexCode(code, verifier, kCodexDeviceRedirectUri, transport, stop);
+  if (!tokens) return tokens.error();
+  return commitCodexTokens(session, tokens.value());
+}
+
+Result<void> runOpenAICodexLogin(compat::AuthorizationSession& session, net::IHttpTransport& transport) {
+  auto choice = session.prompt(compat::AuthorizationPrompt{
+      "select",
+      "Select OpenAI Codex login method:",
+      std::nullopt,
+      {{"browser", "Browser login (default)", std::nullopt},
+       {"device_code", "Device code login (headless)", std::nullopt}}});
+  if (!choice) return choice.error();
+  const std::string method = choice.value().value_or("");
+  if (method == "device_code") return runCodexDeviceLogin(session, transport);
+  if (method != "browser") return loginError("UNKNOWN_LOGIN_METHOD", "Unknown OpenAI Codex login method: " + method);
+  return loginError("LOGIN_METHOD_UNAVAILABLE", "OpenAI Codex browser login is not available yet");
+}
+
+}  // namespace
+
+void registerPiAiLoginFlows(compat::AuthorizationService& auth, net::IHttpTransport& transport) {
+  // GitHub Copilot：oauth 登录（设备码）
+  compat::AuthorizationService::Flow copilot;
+  copilot.key = "llm-pi-ai/github-copilot";
+  copilot.label = "GitHub Copilot";
+  copilot.methods = {{"oauth", "Sign in with GitHub Copilot"}};
+  copilot.run = [&transport](compat::AuthorizationSession& s) -> Result<void> {
+    return runGitHubCopilotLogin(s, transport);
+  };
+  (void)auth.registerFlow(std::move(copilot));
+
+  // OpenAI Codex：oauth 登录（浏览器 PKCE / 设备码）
+  compat::AuthorizationService::Flow codex;
+  codex.key = "llm-pi-ai/openai-codex";
+  codex.label = "OpenAI Codex";
+  codex.methods = {{"oauth", "OpenAI (ChatGPT Plus/Pro)"}};
+  codex.run = [&transport](compat::AuthorizationSession& s) -> Result<void> {
+    return runOpenAICodexLogin(s, transport);
+  };
+  (void)auth.registerFlow(std::move(codex));
+}
+
+}  // namespace dsh::llm
