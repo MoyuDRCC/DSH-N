@@ -130,8 +130,14 @@ struct DevicePollResult {
 // 通用设备码轮询（RFC 8628）：interval 最小 1s，slow_down 时加 5s
 template <typename PollFn>
 Result<nlohmann::json> pollDeviceCode(PollFn&& pollOnce, int64_t interval_ms, int64_t expires_at_ms,
-                                      std::stop_token stop) {
+                                      std::stop_token stop, bool wait_before_first_poll = false) {
   int64_t wait_ms = std::max<int64_t>(1000, interval_ms);
+  if (wait_before_first_poll) {
+    const int64_t remaining = expires_at_ms - nowMs();
+    if (remaining > 0 && !sleepInterruptible(std::min(wait_ms, remaining), stop)) {
+      return loginError("CANCELLED", "login cancelled");
+    }
+  }
   while (true) {
     if (stop.stop_requested()) return loginError("CANCELLED", "login cancelled");
     auto result = pollOnce();
@@ -771,6 +777,312 @@ Result<void> runOpenAICodexLogin(compat::AuthorizationSession& session, net::IHt
   return runCodexBrowserLogin(session, transport);
 }
 
+// ---- xAI（设备码）----
+
+constexpr const char* kXaiClientId = "b1a00492-073a-47ea-816f-4c329264a828";
+constexpr const char* kXaiScope = "openid profile email offline_access grok-cli:access api:access";
+constexpr const char* kXaiDeviceCodeUrl = "https://auth.x.ai/oauth2/device/code";
+constexpr const char* kXaiTokenUrl = "https://auth.x.ai/oauth2/token";
+constexpr int64_t kXaiRefreshSkewMs = 5 * 60 * 1000;
+
+// 校验响应里的验证地址必须是 https（避免被恶意响应引去打开非 http 协议）
+bool isHttpsUrl(std::string_view u) { return u.starts_with("https://") && u.size() > 8; }
+
+Result<void> runXaiLogin(compat::AuthorizationSession& session, net::IHttpTransport& transport) {
+  std::stop_token stop = session.signal();
+  auto dc = httpRequest(transport, "POST", kXaiDeviceCodeUrl,
+                        {{"Accept", "application/json"}, {"Content-Type", "application/x-www-form-urlencoded"}},
+                        joinForm({{"client_id", kXaiClientId}, {"scope", kXaiScope}, {"referrer", "pi"}}), stop);
+  if (!dc) return dc.error();
+  if (dc.value().status < 200 || dc.value().status >= 300) {
+    return loginError("DEVICE_CODE_REQUEST_FAILED",
+                      "xAI OAuth device authorization failed (HTTP " + std::to_string(dc.value().status) + ")");
+  }
+  auto dj = parseJson(dc.value().body);
+  if (!dj) return loginError("INVALID_DEVICE_CODE_RESPONSE", "xAI OAuth returned invalid JSON");
+  const std::string device_code = jsonString(*dj, "device_code");
+  const std::string user_code = jsonString(*dj, "user_code");
+  const std::string verification_uri = jsonString(*dj, "verification_uri");
+  const std::string verification_uri_complete = jsonString(*dj, "verification_uri_complete");
+  const auto expires_in = jsonNumber(*dj, "expires_in");
+  const auto interval = jsonNumber(*dj, "interval");
+  if (device_code.empty() || user_code.empty() || !isHttpsUrl(verification_uri) || !expires_in || *expires_in <= 0) {
+    return loginError("INVALID_DEVICE_CODE_RESPONSE", "Invalid xAI OAuth device code response");
+  }
+  if (!verification_uri_complete.empty() && !isHttpsUrl(verification_uri_complete)) {
+    return loginError("INVALID_DEVICE_CODE_RESPONSE", "Untrusted verification URI in xAI OAuth response");
+  }
+  session.notify(compat::AuthorizationNotice{
+      "Enter this code on the verification page to finish signing in.",
+      verification_uri_complete.empty() ? verification_uri : verification_uri_complete, user_code});
+  const int64_t expires_at_ms = nowMs() + *expires_in * 1000;
+  auto poll = [&]() -> DevicePollResult {
+    auto tr = httpRequest(transport, "POST", kXaiTokenUrl,
+                          {{"Accept", "application/json"}, {"Content-Type", "application/x-www-form-urlencoded"}},
+                          joinForm({{"grant_type", "urn:ietf:params:oauth:grant-type:device_code"},
+                                    {"client_id", kXaiClientId},
+                                    {"device_code", device_code}}),
+                          stop);
+    if (!tr) return DevicePollResult{DevicePollResult::Kind::Failed, {}, tr.error().message};
+    auto j = parseJson(tr.value().body);
+    if (tr.value().status >= 200 && tr.value().status < 300 && j) {
+      const std::string access = jsonString(*j, "access_token");
+      const std::string refresh = jsonString(*j, "refresh_token");
+      const auto exp = jsonNumber(*j, "expires_in");
+      if (!access.empty() && !refresh.empty() && exp && *exp > 0) {
+        return DevicePollResult{DevicePollResult::Kind::Complete,
+                                nlohmann::json{{"access", access},
+                                               {"refresh", refresh},
+                                               {"expires", nowMs() + *exp * 1000 - kXaiRefreshSkewMs}},
+                                {}};
+      }
+    }
+    const std::string err = j ? jsonString(*j, "error") : std::string{};
+    if (err == "authorization_pending") return DevicePollResult{DevicePollResult::Kind::Pending, {}, {}};
+    if (err == "slow_down") return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}};
+    if (err == "access_denied" || err == "authorization_denied") {
+      return DevicePollResult{DevicePollResult::Kind::Failed, {}, "xAI device authorization was denied"};
+    }
+    if (err == "expired_token") return DevicePollResult{DevicePollResult::Kind::Failed, {}, "xAI device code expired"};
+    return DevicePollResult{DevicePollResult::Kind::Failed, {},
+                            "xAI OAuth device token polling failed (HTTP " +
+                                std::to_string(tr.value().status) + ")"};
+  };
+  auto tok = pollDeviceCode(poll, (interval.value_or(0) > 0 ? *interval : 5) * 1000, expires_at_ms, stop,
+                            /*wait_before_first_poll=*/true);
+  if (!tok) return tok.error();
+  return session.commit(nlohmann::json{{"type", "oauth"},
+                                       {"access", tok.value()["access"]},
+                                       {"refresh", tok.value()["refresh"]},
+                                       {"expires", tok.value()["expires"]}});
+}
+
+// ---- Kimi Code（设备码）----
+
+constexpr const char* kKimiClientId = "17e5f671-d194-4dfb-9706-5516cb48c098";
+
+std::string kimiOauthHost() {
+  for (const char* name : {"KIMI_CODE_OAUTH_HOST", "KIMI_OAUTH_HOST"}) {
+    if (const char* v = std::getenv(name); v != nullptr && *v != '\0') {
+      std::string host(v);
+      while (!host.empty() && host.back() == '/') host.pop_back();
+      return host;
+    }
+  }
+  return "https://auth.kimi.com";
+}
+
+Result<void> runKimiCodingLogin(compat::AuthorizationSession& session, net::IHttpTransport& transport) {
+  std::stop_token stop = session.signal();
+  const std::string host = kimiOauthHost();
+  auto dc = httpRequest(transport, "POST", host + "/api/oauth/device_authorization",
+                        {{"Accept", "application/json"}, {"Content-Type", "application/x-www-form-urlencoded"}},
+                        joinForm({{"client_id", kKimiClientId}}), stop);
+  if (!dc) return dc.error();
+  if (dc.value().status < 200 || dc.value().status >= 300) {
+    return loginError("DEVICE_CODE_REQUEST_FAILED",
+                      "Kimi Code device authorization failed with status " + std::to_string(dc.value().status));
+  }
+  auto dj = parseJson(dc.value().body);
+  if (!dj) return loginError("INVALID_DEVICE_CODE_RESPONSE", "Invalid Kimi Code device authorization response");
+  const std::string device_code = jsonString(*dj, "device_code");
+  const std::string user_code = jsonString(*dj, "user_code");
+  const std::string verification_uri = jsonString(*dj, "verification_uri");
+  const std::string verification_uri_complete = jsonString(*dj, "verification_uri_complete");
+  if (device_code.empty() || user_code.empty() || !isHttpsUrl(verification_uri) ||
+      !isHttpsUrl(verification_uri_complete)) {
+    return loginError("INVALID_DEVICE_CODE_RESPONSE", "Invalid Kimi Code device authorization response");
+  }
+  const auto interval = jsonNumber(*dj, "interval");
+  const auto expires_in = jsonNumber(*dj, "expires_in");
+  session.notify(compat::AuthorizationNotice{
+      "Enter this code on the verification page to finish signing in.", verification_uri_complete, user_code});
+  const int64_t expires_at_ms = nowMs() + (expires_in.value_or(15 * 60) > 0 ? *expires_in : 15 * 60) * 1000;
+  auto poll = [&]() -> DevicePollResult {
+    auto tr = httpRequest(transport, "POST", host + "/api/oauth/token",
+                          {{"Accept", "application/json"}, {"Content-Type", "application/x-www-form-urlencoded"}},
+                          joinForm({{"client_id", kKimiClientId},
+                                    {"device_code", device_code},
+                                    {"grant_type", "urn:ietf:params:oauth:grant-type:device_code"}}),
+                          stop);
+    if (!tr) return DevicePollResult{DevicePollResult::Kind::Failed, {}, tr.error().message};
+    if (tr.value().status >= 500) {
+      return DevicePollResult{DevicePollResult::Kind::Failed, {},
+                              "Kimi Code device token request failed with status " +
+                                  std::to_string(tr.value().status)};
+    }
+    auto j = parseJson(tr.value().body);
+    if (tr.value().status >= 200 && tr.value().status < 300 && j) {
+      const std::string access = jsonString(*j, "access_token");
+      const std::string refresh = jsonString(*j, "refresh_token");
+      const auto exp = jsonNumber(*j, "expires_in");
+      if (!access.empty() && !refresh.empty() && exp && *exp > 0) {
+        return DevicePollResult{DevicePollResult::Kind::Complete,
+                                nlohmann::json{{"access", access},
+                                               {"refresh", refresh},
+                                               {"expires", nowMs() + *exp * 1000}},
+                                {}};
+      }
+    }
+    const std::string err = j ? jsonString(*j, "error") : std::string{};
+    if (err == "authorization_pending") return DevicePollResult{DevicePollResult::Kind::Pending, {}, {}};
+    if (err == "slow_down") return DevicePollResult{DevicePollResult::Kind::SlowDown, {}, {}};
+    if (err == "expired_token") {
+      return DevicePollResult{DevicePollResult::Kind::Failed, {},
+                              "Kimi Code device authorization expired. Please restart login."};
+    }
+    if (err == "access_denied") {
+      return DevicePollResult{DevicePollResult::Kind::Failed, {}, "Kimi Code login was denied."};
+    }
+    return DevicePollResult{DevicePollResult::Kind::Failed, {},
+                            "Kimi Code device token request failed (status " +
+                                std::to_string(tr.value().status) + ")"};
+  };
+  auto tok = pollDeviceCode(poll, (interval.value_or(0) > 0 ? *interval : 5) * 1000, expires_at_ms, stop,
+                            /*wait_before_first_poll=*/true);
+  if (!tok) return tok.error();
+  return session.commit(nlohmann::json{{"type", "oauth"},
+                                       {"access", tok.value()["access"]},
+                                       {"refresh", tok.value()["refresh"]},
+                                       {"expires", tok.value()["expires"]}});
+}
+
+// ---- OpenRouter（PKCE，临时端口 + 随机回调路径）----
+
+constexpr const char* kOpenRouterAuthorizeUrl = "https://openrouter.ai/auth";
+constexpr const char* kOpenRouterTokenUrl = "https://openrouter.ai/api/v1/auth/keys";
+
+Result<void> runOpenRouterLogin(compat::AuthorizationSession& session, net::IHttpTransport& transport) {
+  std::stop_token stop = session.signal();
+  uint8_t verifier_bytes[32]{};
+  crypto::randomBytes(verifier_bytes);
+  const std::string verifier = crypto::toBase64Url(verifier_bytes);
+  const std::string challenge = crypto::sha256Base64Url(verifier);
+  // OpenRouter 不带 state：随机回调路径本身防止杂散请求完成登录
+  uint8_t path_bytes[16]{};
+  crypto::randomBytes(path_bytes);
+  const std::string callback_path = "/oauth/callback/" + hexEncodeLower(path_bytes);
+
+  dsh::account::LoopbackCallbackServer callback;
+  if (auto started = callback.start(callback_path, 0); !started) return started.error();
+  const std::string redirect_uri = callback.redirectUri();
+  const std::string authorize_url = std::string(kOpenRouterAuthorizeUrl) + "?callback_url=" +
+                                    formUrlEncode(redirect_uri) + "&code_challenge=" + formUrlEncode(challenge) +
+                                    "&code_challenge_method=S256";
+  session.notify(compat::AuthorizationNotice{
+      "Listening for OpenRouter OAuth callback on " + redirect_uri, std::nullopt, std::nullopt});
+  session.notify(compat::AuthorizationNotice{
+      "Complete sign-in in your browser. If the browser is on another machine, paste the final redirect URL here.",
+      authorize_url, std::nullopt});
+
+  std::mutex mu;
+  std::condition_variable cv;
+  bool prompt_done = false;
+  bool cb_done = false;
+  std::optional<Result<std::optional<std::string>>> prompt_result;
+  std::optional<Result<dsh::account::OAuthCallbackPayload>> cb_result;
+  std::stop_source prompt_cancel;
+  std::stop_source cb_cancel;
+
+  std::thread prompt_thread([&]() {
+    compat::AuthorizationPrompt prompt;
+    prompt.kind = "text";
+    prompt.message = "Complete sign-in in your browser, or paste the authorization code / redirect URL here:";
+    prompt.placeholder = redirect_uri;
+    prompt.signal = prompt_cancel.get_token();
+    auto res = session.prompt(prompt);
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      prompt_result = std::move(res);
+      prompt_done = true;
+    }
+    cv.notify_all();
+  });
+  std::thread cb_thread([&]() {
+    auto res = callback.waitForCallback("", 5 * 60 * 1000, cb_cancel.get_token());
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      cb_result = std::move(res);
+      cb_done = true;
+    }
+    cv.notify_all();
+  });
+
+  std::string code;
+  Error failure = Error::make(ErrorDomain::Credential, "CANCELLED", "login cancelled");
+  bool got_code = false;
+  bool callback_won = false;
+  {
+    std::unique_lock<std::mutex> lock(mu);
+    while (!prompt_done && !cb_done && !stop.stop_requested()) {
+      cv.wait_for(lock, std::chrono::milliseconds(100));
+    }
+    callback_won = cb_done && !prompt_done;
+    if (callback_won) prompt_cancel.request_stop();
+    else cb_cancel.request_stop();
+    lock.unlock();
+
+    if (callback_won) {
+      auto payload = std::move(cb_result);
+      if (payload && payload->ok()) {
+        if (!payload->value().error.empty()) {
+          failure = loginError("OPENROUTER_AUTHORIZATION_FAILED",
+                               "OpenRouter authorization failed: " +
+                                   (payload->value().error_description.empty() ? payload->value().error
+                                                                               : payload->value().error_description));
+        } else if (payload->value().code.empty()) {
+          failure = loginError("MISSING_AUTHORIZATION_CODE", "Missing authorization code");
+        } else {
+          code = payload->value().code;
+          got_code = true;
+        }
+      } else if (payload) {
+        failure = payload->error();
+      }
+    } else {
+      auto pr = std::move(prompt_result);
+      if (pr && pr->ok()) {
+        const std::string input = pr->value().value_or("");
+        const ParsedAuthInput parsed = parseAuthorizationInput(input);
+        std::string raw_code = parsed.code;
+        if (raw_code.empty()) raw_code = input;
+        if (raw_code.empty()) failure = loginError("MISSING_AUTHORIZATION_CODE", "Missing authorization code");
+        else { code = raw_code; got_code = true; }
+      } else if (pr) {
+        failure = pr->error();
+      }
+    }
+  }
+  if (prompt_thread.joinable()) prompt_thread.join();
+  if (cb_thread.joinable()) cb_thread.join();
+  if (callback_won) callback.respondHtml(got_code ? 200 : 400, dsh::account::buildOAuthCallbackHtml(got_code));
+  callback.close();
+  if (!got_code) return failure;
+
+  session.notify(compat::AuthorizationNotice{
+      "Exchanging authorization code for an API key...", std::nullopt, std::nullopt});
+  auto ex = httpRequest(transport, "POST", kOpenRouterTokenUrl,
+                        {{"accept", "application/json"}, {"content-type", "application/json"}},
+                        nlohmann::json{{"code", code},
+                                       {"code_verifier", verifier},
+                                       {"code_challenge_method", "S256"}}
+                            .dump(),
+                        stop);
+  if (!ex) return ex.error();
+  if (ex.value().status < 200 || ex.value().status >= 300) {
+    return loginError("OPENROUTER_KEY_EXCHANGE_FAILED",
+                      "OpenRouter OAuth key exchange failed (HTTP " + std::to_string(ex.value().status) + ")");
+  }
+  auto ej = parseJson(ex.value().body);
+  if (!ej) return loginError("INVALID_TOKEN_RESPONSE", "OpenRouter OAuth returned invalid JSON");
+  const std::string key = jsonString(*ej, "key");
+  if (key.empty()) return loginError("INVALID_TOKEN_RESPONSE", "OpenRouter OAuth response carries no key");
+  return session.commit(nlohmann::json{{"type", "oauth"},
+                                       {"access", key},
+                                       {"refresh", ""},
+                                       {"expires", 9007199254740991LL}});
+}
+
 }  // namespace
 
 // 令牌提前量（对齐 pi-ai DEFAULT_OAUTH_MINIMUM_VALIDITY_MS）
@@ -880,7 +1192,7 @@ void registerPiAiLoginFlows(compat::AuthorizationService& auth, net::IHttpTransp
   compat::AuthorizationService::Flow copilot;
   copilot.key = "llm-pi-ai/github-copilot";
   copilot.label = "GitHub Copilot";
-  copilot.methods = {{"oauth", "Sign in with GitHub Copilot"}};
+  copilot.methods = {{"oauth", "GitHub Copilot"}};
   copilot.run = [&transport](compat::AuthorizationSession& s) -> Result<void> {
     return runGitHubCopilotLogin(s, transport);
   };
@@ -895,6 +1207,32 @@ void registerPiAiLoginFlows(compat::AuthorizationService& auth, net::IHttpTransp
     return runOpenAICodexLogin(s, transport);
   };
   (void)auth.registerFlow(std::move(codex));
+
+  // xAI：oauth 登录（设备码）
+  compat::AuthorizationService::Flow xai;
+  xai.key = "llm-pi-ai/xai";
+  xai.label = "xAI";
+  xai.methods = {{"oauth", "Sign in with SuperGrok or X Premium"}};
+  xai.run = [&transport](compat::AuthorizationSession& s) -> Result<void> { return runXaiLogin(s, transport); };
+  (void)auth.registerFlow(std::move(xai));
+
+  // Kimi For Coding：oauth 登录（设备码）
+  compat::AuthorizationService::Flow kimi;
+  kimi.key = "llm-pi-ai/kimi-coding";
+  kimi.label = "Kimi For Coding";
+  kimi.methods = {{"oauth", "Sign in with Kimi Code"}};
+  kimi.run = [&transport](compat::AuthorizationSession& s) -> Result<void> { return runKimiCodingLogin(s, transport); };
+  (void)auth.registerFlow(std::move(kimi));
+
+  // OpenRouter：oauth 登录（PKCE 环回 + 粘贴授权码）
+  compat::AuthorizationService::Flow openrouter;
+  openrouter.key = "llm-pi-ai/openrouter";
+  openrouter.label = "OpenRouter";
+  openrouter.methods = {{"oauth", "Sign in with OpenRouter"}};
+  openrouter.run = [&transport](compat::AuthorizationSession& s) -> Result<void> {
+    return runOpenRouterLogin(s, transport);
+  };
+  (void)auth.registerFlow(std::move(openrouter));
 }
 
 }  // namespace dsh::llm
