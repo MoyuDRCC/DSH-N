@@ -109,25 +109,32 @@ void SlotSurface::Core::scheduleFlush() {
 
 void SlotSurface::Core::onBrokerSnapshot(const nlohmann::json& snapshot, bool force) {
   const uint64_t rev = snapshotRevision(snapshot);
+  bool schedule = true;
   {
     std::scoped_lock lk(mu);
     if (!alive) return;
     if (has_pending) {
       if (rev < pending_revision) return;
       if (rev == pending_revision) {
-        if (force) pending_force = true;
-        return;
+        if (!force) return;
+        pending_force = true;
+        // 同一 revision 的 force（页面 ready / 手动刷新）也必须补排一次 flush：
+        // 无宿主或未就绪时 flush_scheduled 已复位，不补排就再也发不出去。
+        schedule = !flush_scheduled;
+      } else {
+        pending_force = pending_force || force;
+        pending_snapshot = snapshot;
+        pending_revision = rev;
       }
-      pending_force = pending_force || force;
     } else {
       if (!force && rev <= last_posted_revision) return;
       pending_force = force;
+      pending_snapshot = snapshot;
+      pending_revision = rev;
+      has_pending = true;
     }
-    pending_snapshot = snapshot;
-    pending_revision = rev;
-    has_pending = true;
   }
-  scheduleFlush();
+  if (schedule) scheduleFlush();
 }
 
 void SlotSurface::Core::requestSnapshot(bool force) {
@@ -163,8 +170,9 @@ void SlotSurface::Core::flushPending() {
       has_pending = false;
       pending_force = false;
       ctrl = controller;
-      // 尚无 WebView 宿主时，投递只会进 WebViewController 的无界待发队列，必须只保留最新快照等宿主就绪。
-      if (!ctrl || !ctrl->host()) {
+      // 宿主不存在或 WebView2 尚未就绪时，postMessage 会进无界待发队列（WebViewController 与 WinWebViewHost 各自一份），
+      // 必须只保留最新快照，等宿主就绪（页面 ready）再投递。
+      if (!ctrl || !ctrl->isAvailable()) {
         // 待发快照留在 pending 状态，由 bindUiThread 或页面 ready 重新触发投递。
         has_pending = true;
         pending_snapshot = std::move(snapshot);
@@ -207,6 +215,7 @@ void SlotSurface::Core::setTheme(std::string_view value) {
   {
     std::scoped_lock lk(mu);
     if (!alive) return;
+    if (theme == next) return;
     theme = next;
   }
   auto self = shared_from_this();
@@ -232,7 +241,8 @@ void SlotSurface::Core::postTheme() {
     message = {{"type", "dsh.surface.theme"}, {"protocol", SlotBroker::kProtocol}, {"theme", theme}};
     ctrl = controller;
   }
-  if (ctrl) ctrl->postMessage(utf::utf8ToWide(message.dump()));
+  // 未就绪时不投（快照本身带 theme，就绪后的首份快照会带上最新主题）。
+  if (ctrl && ctrl->isAvailable()) ctrl->postMessage(utf::utf8ToWide(message.dump()));
 }
 
 void SlotSurface::Core::handleMessage(const std::wstring& message) {

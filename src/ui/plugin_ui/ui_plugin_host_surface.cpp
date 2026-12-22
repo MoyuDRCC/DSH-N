@@ -272,6 +272,8 @@ void UiPluginHost::refreshSurfaceSlots() {
     if (!used.contains(map_key)) broker->unregisterEntry(registration);
   }
   std::scoped_lock lk(surface_mu_);
+  // 对账可能来自插件总线线程：期间若 shutdown/重建换了 broker，旧的 registration 不能写回。
+  if (!surface_ready_ || surface_broker_ != broker) return;
   surface_registrations_ = std::move(next_regs);
   surface_signatures_ = std::move(next_sigs);
 }
