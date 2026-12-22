@@ -23,6 +23,7 @@ target_link_libraries(dsh_net
     dsh::base
   PRIVATE
     dsh_compile_flags
+    dsh::zlib
 )
 if (WIN32)
   target_link_libraries(dsh_net PRIVATE secur32 crypt32 ws2_32)

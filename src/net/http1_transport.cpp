@@ -8,9 +8,11 @@
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <vector>
+#include <zlib.h>
 
 #if defined(_WIN32)
 #  include <winsock2.h>
@@ -529,6 +531,69 @@ Result<std::unique_ptr<ISocketStream>> establishConnectTunnel(
   }
 }
 
+// gzip 响应体流式解码（zlib inflate，16+MAX_WBITS 即 gzip 容器）；feed 返回 false 表示下游中止或出错
+class GzipStreamDecoder {
+public:
+  explicit GzipStreamDecoder(ByteSink sink) : sink_(std::move(sink)) {
+    ok_ = (inflateInit2(&strm_, 16 + MAX_WBITS) == Z_OK);
+  }
+  ~GzipStreamDecoder() {
+    if (ok_) inflateEnd(&strm_);
+  }
+  GzipStreamDecoder(const GzipStreamDecoder&) = delete;
+  GzipStreamDecoder& operator=(const GzipStreamDecoder&) = delete;
+
+  bool feed(std::string_view in) {
+    if (!ok_) {
+      fail("GZIP_INIT_FAILED", "gzip decoder init failed");
+      return false;
+    }
+    if (in.empty()) return true;
+    strm_.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data()));
+    strm_.avail_in = static_cast<uInt>(in.size());
+    char out[16384];
+    while (strm_.avail_in > 0) {
+      strm_.next_out = reinterpret_cast<Bytef*>(out);
+      strm_.avail_out = sizeof(out);
+      const int rc = inflate(&strm_, Z_NO_FLUSH);
+      const size_t produced = sizeof(out) - strm_.avail_out;
+      if (produced > 0 && sink_ && !sink_(std::string_view(out, produced))) return false;
+      if (rc == Z_STREAM_END) {
+        stream_end_ = true;
+        break;
+      }
+      if (rc != Z_OK && rc != Z_BUF_ERROR) {
+        fail("GZIP_INFLATE_FAILED", "gzip response body is corrupt");
+        return false;
+      }
+      if (rc == Z_BUF_ERROR && produced == 0) break;
+    }
+    return true;
+  }
+
+  Result<void> finish() const {
+    if (failed_) return err_;
+    if (!ok_) return Error::make(ErrorDomain::Network, "GZIP_INIT_FAILED", "gzip decoder init failed");
+    if (strm_.total_in > 0 && !stream_end_) {
+      return Error::make(ErrorDomain::Network, "GZIP_TRUNCATED",
+                         "gzip response body ended before stream trailer", true);
+    }
+    return Result<void>::success();
+  }
+
+private:
+  void fail(const char* code, std::string msg) {
+    failed_ = true;
+    err_ = Error::make(ErrorDomain::Network, code, std::move(msg), true);
+  }
+  ByteSink sink_;
+  z_stream strm_{};
+  bool ok_ = false;
+  bool stream_end_ = false;
+  bool failed_ = false;
+  Error err_;
+};
+
 class Http1Transport final : public IHttpTransport {
 public:
   Result<HttpResponseMeta> sendStream(
@@ -696,7 +761,7 @@ public:
       }
       if (!has_host) wire.append("Host: ").append(formatHostHeader(target)).append("\r\n");
       if (!has_conn) wire.append("Connection: close\r\n");
-      if (!has_accept_enc) wire.append("Accept-Encoding: identity\r\n");
+      if (!has_accept_enc) wire.append("Accept-Encoding: gzip, identity\r\n");
       if (!has_user_agent) wire.append("User-Agent: ").append(defaultUserAgent()).append("\r\n");
       // 剔除请求头键值中的 CR/LF 控制字符，防止 HTTP 请求头注入
       auto stripCrLf = [](std::string_view s) {
@@ -834,6 +899,27 @@ public:
         return meta;
       }
 
+      // 内容编码：仅 identity 与 gzip/x-gzip；gzip 边收边解压（压缩流未到 Z_STREAM_END 视为截断）
+      const std::string ce_raw = toLowerAscii(trimHttpWs(meta.headerValue("content-encoding")));
+      const bool is_gzip = (ce_raw == "gzip" || ce_raw == "x-gzip");
+      if (!ce_raw.empty() && ce_raw != "identity" && !is_gzip) {
+        return Error::make(ErrorDomain::Network, "UNSUPPORTED_CONTENT_ENCODING",
+                           "Unsupported Content-Encoding: " + ce_raw, true);
+      }
+      std::optional<GzipStreamDecoder> gzip;
+      if (is_gzip && on_chunk) gzip.emplace(on_chunk);
+      auto emit = [&](std::string_view chunk) -> bool {
+        if (gzip) return gzip->feed(chunk);
+        return on_chunk ? on_chunk(chunk) : true;
+      };
+      auto finishBody = [&]() -> Result<HttpResponseMeta> {
+        if (gzip) {
+          auto fin = gzip->finish();
+          if (!fin) return fin.error();
+        }
+        return meta;
+      };
+
       // RFC 9112 §6.3：TE 与 CL 同时出现、重复 CL 不一致、TE 的 coding 不只 chunked 一律拒绝
       bool is_chunked = false;
       std::optional<uint64_t> content_length;
@@ -882,9 +968,9 @@ public:
       if (is_chunked) {
         ChunkedBodyDecoder decoder;
         if (!initial_body.empty()) {
-          const auto ds = decoder.feed(initial_body, on_chunk);
+          const auto ds = decoder.feed(initial_body, emit);
           if (ds == ChunkedBodyDecoder::Status::Done || ds == ChunkedBodyDecoder::Status::AbortedBySink) {
-            return meta;
+            return finishBody();
           }
           if (ds == ChunkedBodyDecoder::Status::Malformed) {
             return Error::make(ErrorDomain::Network, "MALFORMED_CHUNKED_BODY",
@@ -900,9 +986,9 @@ public:
             return Error::make(ErrorDomain::Network, "TRUNCATED_CHUNKED_BODY",
                                "Connection closed before terminal 0-length chunk", true);
           }
-          const auto ds = decoder.feed(std::string_view(io_buf.data(), n.value()), on_chunk);
+          const auto ds = decoder.feed(std::string_view(io_buf.data(), n.value()), emit);
           if (ds == ChunkedBodyDecoder::Status::Done || ds == ChunkedBodyDecoder::Status::AbortedBySink) {
-            return meta;
+            return finishBody();
           }
           if (ds == ChunkedBodyDecoder::Status::Malformed) {
             return Error::make(ErrorDomain::Network, "MALFORMED_CHUNKED_BODY",
@@ -915,7 +1001,7 @@ public:
         uint64_t rem = *content_length;
         if (!initial_body.empty() && rem > 0) {
           const size_t take = static_cast<size_t>(std::min<uint64_t>(rem, initial_body.size()));
-          if (on_chunk && !on_chunk(initial_body.substr(0, take))) return meta;
+          if (!emit(initial_body.substr(0, take))) return finishBody();
           rem -= take;
         }
         while (rem > 0) {
@@ -928,15 +1014,15 @@ public:
             return Error::make(ErrorDomain::Network, "TRUNCATED_BODY",
                                "Connection closed before Content-Length satisfied", true);
           }
-          if (on_chunk && !on_chunk(std::string_view(io_buf.data(), n.value()))) return meta;
+          if (!emit(std::string_view(io_buf.data(), n.value()))) return finishBody();
           rem -= n.value();
         }
-        return meta;
+        return finishBody();
       }
 
       // 无 Content-Length 且非 chunked：读至连接关闭（EOF）
       if (!initial_body.empty()) {
-        if (on_chunk && !on_chunk(initial_body)) return meta;
+        if (!emit(initial_body)) return finishBody();
       }
       while (true) {
         auto read_ms = budget.clampTimeout(idle_ms);
@@ -944,9 +1030,9 @@ public:
         auto n = stream->readSome(io_buf, read_ms.value(), stop);
         if (!n) return n.error();
         if (n.value() == 0) break;
-        if (on_chunk && !on_chunk(std::string_view(io_buf.data(), n.value()))) break;
+        if (!emit(std::string_view(io_buf.data(), n.value()))) break;
       }
-      return meta;
+      return finishBody();
     }
 
     return Error::make(ErrorDomain::Network, "TOO_MANY_REDIRECTS", "Exceeded maximum HTTP redirects");
