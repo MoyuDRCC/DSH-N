@@ -1482,6 +1482,79 @@ Result<std::string> googleExternalAccountExecutableSubject(const nlohmann::json&
                      "Google external_account executable returned no subject token", false);
 }
 
+// GCE metadata server（google-auth ADC 的最后一档）：默认服务账号访问令牌与项目 ID。
+// 主机默认 metadata.google.internal，可用 GCE_METADATA_HOST 覆盖（与 google-auth-library 同语义）。
+Result<std::string> googleGceMetadataToken(net::IHttpTransport* transport, std::stop_token stop,
+                                           const std::function<std::string(std::string_view)>& resolve_auth_env,
+                                           int64_t& expires_in) {
+  if (transport == nullptr) {
+    return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
+                       "Google GCE metadata requires an HTTP transport", false);
+  }
+  const std::string host_override = resolve_auth_env("GCE_METADATA_HOST");
+  const std::string host = host_override.empty() ? std::string{"metadata.google.internal"} : host_override;
+  net::HttpRequest req;
+  req.method = "GET";
+  req.url = "http://" + host + "/computeMetadata/v1/instance/service-accounts/default/token";
+  req.headers.emplace_back("Metadata-Flavor", "Google");
+  req.headers.emplace_back("Accept", "application/json");
+  req.connect_timeout_ms = 8'000;
+  req.idle_timeout_ms = 12'000;
+  req.allow_redirects = false;
+  auto res = transport->sendBuffered(req, stop, 64u * 1024u);
+  if (!res) return res.error();
+  if (res.value().first.status_code < 200 || res.value().first.status_code >= 300) {
+    return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_TOKEN_FAILED",
+                       "Google GCE metadata server answered " +
+                           std::to_string(res.value().first.status_code), false);
+  }
+  const auto doc = nlohmann::json::parse(res.value().second.begin(), res.value().second.end(), nullptr, false);
+  if (!doc.is_object()) {
+    return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_TOKEN_FAILED",
+                       "Google GCE metadata server did not return JSON", false);
+  }
+  const std::string token = jsonStrOr(doc, "access_token");
+  if (token.empty()) {
+    return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_TOKEN_FAILED",
+                       "Google GCE metadata server returned no access_token", false);
+  }
+  expires_in = 3600;
+  if (auto it = doc.find("expires_in"); it != doc.end() && it->is_number()) {
+    expires_in = static_cast<int64_t>(it->get<double>());
+  }
+  return token;
+}
+
+Result<std::string> googleGceMetadataProjectId(net::IHttpTransport* transport, std::stop_token stop,
+                                               const std::function<std::string(std::string_view)>& resolve_auth_env) {
+  if (transport == nullptr) {
+    return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
+                       "Google GCE metadata requires an HTTP transport", false);
+  }
+  const std::string host_override = resolve_auth_env("GCE_METADATA_HOST");
+  const std::string host = host_override.empty() ? std::string{"metadata.google.internal"} : host_override;
+  net::HttpRequest req;
+  req.method = "GET";
+  req.url = "http://" + host + "/computeMetadata/v1/project/project-id";
+  req.headers.emplace_back("Metadata-Flavor", "Google");
+  req.connect_timeout_ms = 8'000;
+  req.idle_timeout_ms = 12'000;
+  req.allow_redirects = false;
+  auto res = transport->sendBuffered(req, stop, 16u * 1024u);
+  if (!res) return res.error();
+  if (res.value().first.status_code < 200 || res.value().first.status_code >= 300) {
+    return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_TOKEN_FAILED",
+                       "Google GCE metadata server answered " +
+                           std::to_string(res.value().first.status_code), false);
+  }
+  const std::string project = trimAsciiCopy(res.value().second);
+  if (project.empty()) {
+    return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_TOKEN_FAILED",
+                       "Google GCE metadata server returned no project id", false);
+  }
+  return project;
+}
+
 // profile 凭据解析（AWS SDK 优先级）：role_arn+source_profile → 静态 AK/SK → web_identity → credential_process。
 Result<std::optional<AwsTemporaryCredential>> resolveAwsProfileCredential(
     const std::string& profile_name,
@@ -1967,12 +2040,19 @@ public:
       }
       vertex_use_adc = !has_api_key &&
                        (!resolveAuthEnv("GOOGLE_OAUTH_ACCESS_TOKEN").empty() || vertex_adc_json.is_object());
+      // 无显式令牌/ADC 文件时按 google-auth ADC 语义回退 GCE metadata server（令牌在下方获取阶段实读）。
+      const bool vertex_gce_metadata = !vertex_use_adc && !has_api_key && transport_ != nullptr;
+      vertex_use_adc = vertex_use_adc || vertex_gce_metadata;
       if (vertex_use_adc) {
         vertex_project = resolveAuthEnv("GOOGLE_CLOUD_PROJECT");
         if (vertex_project.empty()) vertex_project = resolveAuthEnv("GCLOUD_PROJECT");
         if (vertex_project.empty() && vertex_adc_json.is_object()) {
           vertex_project = jsonStrOr(vertex_adc_json, "project_id");
           if (vertex_project.empty()) vertex_project = jsonStrOr(vertex_adc_json, "quota_project_id");
+        }
+        if (vertex_project.empty() && vertex_gce_metadata) {
+          auto project_or = googleGceMetadataProjectId(transport_.get(), stop, resolveAuthEnv);
+          if (project_or) vertex_project = project_or.value();
         }
         vertex_location = resolveAuthEnv("GOOGLE_CLOUD_LOCATION");
         if (vertex_project.empty() || vertex_location.empty()) {
@@ -2323,6 +2403,21 @@ public:
           rememberGoogleAccessToken(adc_cache_source, google_adc_token, adc_expires_at);
         }
       }
+      }
+      // 无 ADC 文件：GCE metadata server 默认服务账号令牌（主机级令牌缓存，语义同 google-auth）。
+      if (google_adc_token.empty() && !vertex_adc_json.is_object()) {
+        const std::string host_override = resolveAuthEnv("GCE_METADATA_HOST");
+        const std::string gce_cache_source =
+            "google-gce|" + (host_override.empty() ? std::string{"metadata.google.internal"} : host_override);
+        if (auto cached = lookupGoogleAccessTokenCache(gce_cache_source)) google_adc_token = *cached;
+        if (google_adc_token.empty()) {
+          int64_t expires_in = 3600;
+          auto token_or = googleGceMetadataToken(transport_.get(), stop, resolveAuthEnv, expires_in);
+          if (token_or) {
+            google_adc_token = std::move(token_or.value());
+            rememberGoogleAccessToken(gce_cache_source, google_adc_token, unixNowSeconds() + expires_in);
+          }
+        }
       }
       if (google_adc_token.empty()) {
         return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL",
