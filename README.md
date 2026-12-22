@@ -294,7 +294,7 @@ DSH-N/
 │   └── app_desktop/    # 原生桌面端入口（dsh_desktop）
 ├── sdk/dsh_plugin_sdk/ # C++20 外部原生插件极简头文件 SDK（Stdio NDJSON JSON-RPC 2.0）
 ├── res/                # 品牌图标、7 大连接器矢量 SVG、2× 中英文预览图与内嵌 SKILL.md
-├── tests/              # 24 组模块化 CTest 自动化测试（base/compat/llm/agent/plugin/ui/perf）与性能基准
+├── tests/              # 25 组模块化 CTest 自动化测试（base/compat/llm/agent/plugin/ui/perf）与性能基准
 ├── docs/screenshots/   # 项目展示截图
 ├── cmake/              # CMake 构建选项与三方依赖装配
 └── tools/              # 资源同步脚本与 Windows NSIS/ZIP 打包脚本
@@ -323,7 +323,7 @@ cd DSH-N
 cmake --preset win-x64-release
 cmake --build --preset win-x64-release
 
-# 2) 运行全部 24 组 CTest 回归测试（含 CUA 授权/PTC 桥接、cordis.patch.yml 与 MCP OAuth 2.1 状态机单测）
+# 2) 运行全部 25 组 CTest 回归测试（含 CUA 授权/PTC 桥接、cordis.patch.yml 与 MCP OAuth 2.1 状态机单测）
 ctest --preset win-x64-release
 
 # 3) 运行核心与 UI 热路径性能基准

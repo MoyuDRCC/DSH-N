@@ -294,7 +294,7 @@ cd DSH-N
 cmake --preset win-x64-release
 cmake --build --preset win-x64-release
 
-# 2) Run all 24 modular CTest regression suites (base/compat/llm/agent/plugin/ui/perf, including CUA, cordis.patch.yml & MCP OAuth 2.1)
+# 2) Run all 25 modular CTest regression suites (base/compat/llm/agent/plugin/ui/perf, including CUA, cordis.patch.yml & MCP OAuth 2.1)
 ctest --preset win-x64-release
 
 # 3) Run core & UI hot-path benchmarks
