@@ -575,8 +575,11 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
     }
     cell_id = strParam(options, "id");
   } else if (def->card != 0) {
-    // rc.4 single / hoc / chain：id 可选（hoc 的派发键、chain 的 priority 排序都不强制 cell 身份）
+    // rc.4 single / chain：id 可选；hoc 的 id（层键）必填（slot-catalog:552）
     cell_id = strParam(options, "id");
+    if (def->card == 2 && cell_id.empty()) {
+      throw JsonRpcErrorException::invalidParams("hoc slot \"" + std::string(def->name) + "\" requires options.id");
+    }
     if (def->card == 3) {
       const auto sel = options.find("select");
       if (sel == options.end() || sel->is_null()) {
@@ -612,6 +615,12 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
     const std::string& k = it.key();
     if (k == "name" || k == "id" || k == "key" || k == "order" || k == "priority" || k == "store") continue;
     item[k] = it.value();
+  }
+  if (def->group == SlotGroup::SurfaceReact && def->card == 3) {
+    // rc.4 的 chain select 是 JS 函数；经 QuickJS 桥接后变成字符串（"<function>"）。
+    // DSH-N 的 SlotSurface 只求值声明式选择器（true/对象），函数选择器按“恒命中”近似参与路由。
+    const auto sit = item.find("select");
+    if (sit != item.end() && !sit->is_boolean() && !sit->is_object()) item["select"] = true;
   }
   if (def->group == SlotGroup::SurfaceReact) {
     // 动态 React 组件模块必须位于该插件 web 根下；文件存在性与 import 失败由 Surface 侧诊断
