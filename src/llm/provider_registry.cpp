@@ -2386,7 +2386,7 @@ public:
       }
       // OAuth 登录 flow 写入的 grant 记录（records.llm-pi-ai/<provider>）：access 令牌作 Bearer
       if (credentials_ && (profile_.provider_id == "github-copilot" || profile_.provider_id == "openai-codex")) {
-        auto access = oauthGrantAccessToken(*credentials_, profile_.provider_id);
+        auto access = oauthGrantAccessToken(*credentials_, profile_.provider_id, transport_.get(), stop);
         if (!access) return access.error();
         if (access.value().has_value()) {
           resolved_secret = SecretString(*access.value());

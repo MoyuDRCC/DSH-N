@@ -773,14 +773,104 @@ Result<void> runOpenAICodexLogin(compat::AuthorizationSession& session, net::IHt
 
 }  // namespace
 
-Result<std::optional<std::string>> oauthGrantAccessToken(const compat::CredentialStore& store,
-                                                         std::string_view provider_id) {
-  auto rec = store.readGrantJsonRecord("llm-pi-ai/" + std::string(provider_id));
+// 令牌提前量（对齐 pi-ai DEFAULT_OAUTH_MINIMUM_VALIDITY_MS）
+constexpr int64_t kOAuthMinValidityMs = 5 * 60 * 1000;
+
+Result<nlohmann::json> refreshGitHubCopilotGrant(const nlohmann::json& current,
+                                                 net::IHttpTransport& transport, std::stop_token stop) {
+  std::string domain = jsonString(current, "enterpriseUrl");
+  if (domain.empty()) domain = "github.com";
+  auto headers = copilotHeaders();
+  headers.push_back({"Authorization", "Bearer " + jsonString(current, "refresh")});
+  auto res = httpRequest(transport, "GET", "https://api." + domain + "/copilot_internal/v2/token",
+                         std::move(headers), "", stop);
+  if (!res) return res.error();
+  if (res.value().status < 200 || res.value().status >= 300) {
+    return loginError("OAUTH_REFRESH_FAILED",
+                      "Copilot token refresh failed with status " + std::to_string(res.value().status));
+  }
+  auto j = parseJson(res.value().body);
+  if (!j) return loginError("OAUTH_REFRESH_FAILED", "Invalid Copilot token response");
+  const std::string token = jsonString(*j, "token");
+  const auto expires_at = jsonNumber(*j, "expires_at");
+  if (token.empty() || !expires_at) return loginError("OAUTH_REFRESH_FAILED", "Invalid Copilot token response fields");
+  nlohmann::json next = current;
+  next["access"] = token;
+  next["expires"] = *expires_at * 1000 - kOAuthMinValidityMs;
+  return next;
+}
+
+Result<nlohmann::json> refreshCodexGrant(const nlohmann::json& current, net::IHttpTransport& transport,
+                                         std::stop_token stop) {
+  auto res = httpRequest(transport, "POST", std::string(kCodexAuthBase) + "/oauth/token",
+                         {{"Content-Type", "application/x-www-form-urlencoded"}},
+                         joinForm({{"grant_type", "refresh_token"},
+                                   {"refresh_token", jsonString(current, "refresh")},
+                                   {"client_id", kCodexClientId}}),
+                         stop);
+  if (!res) return res.error();
+  if (res.value().status < 200 || res.value().status >= 300) {
+    return loginError("OAUTH_REFRESH_FAILED",
+                      "OpenAI Codex token refresh failed (" + std::to_string(res.value().status) + ")");
+  }
+  auto j = parseJson(res.value().body);
+  if (!j) return loginError("OAUTH_REFRESH_FAILED", "OpenAI Codex token refresh response is not JSON");
+  const std::string access = jsonString(*j, "access_token");
+  const std::string refresh = jsonString(*j, "refresh_token");
+  const auto expires_in = jsonNumber(*j, "expires_in");
+  if (access.empty() || refresh.empty() || !expires_in) {
+    return loginError("OAUTH_REFRESH_FAILED", "OpenAI Codex token refresh response missing fields");
+  }
+  const std::string account_id = codexAccountIdFromToken(access);
+  if (account_id.empty()) return loginError("CODEX_ACCOUNT_ID_MISSING", "Failed to extract accountId from token");
+  return nlohmann::json{{"type", "oauth"},
+                        {"access", access},
+                        {"refresh", refresh},
+                        {"expires", nowMs() + *expires_in * 1000},
+                        {"accountId", account_id}};
+}
+
+Result<std::optional<std::string>> oauthGrantAccessToken(compat::CredentialStore& store,
+                                                         std::string_view provider_id,
+                                                         net::IHttpTransport* transport, std::stop_token stop) {
+  const std::string key = "llm-pi-ai/" + std::string(provider_id);
+  auto rec = store.readGrantJsonRecord(key);
   if (!rec) return rec.error();
   if (!rec.value().has_value() || !rec.value()->is_object()) return std::optional<std::string>{};
-  const auto& grant = *rec.value();
-  if (jsonString(grant, "type") != "oauth") return std::optional<std::string>{};
-  const std::string access = jsonString(grant, "access");
+  {
+    const auto& grant = *rec.value();
+    if (jsonString(grant, "type") != "oauth") return std::optional<std::string>{};
+    const std::string access = jsonString(grant, "access");
+    if (access.empty()) return std::optional<std::string>{};
+    const auto expires = jsonNumber(grant, "expires");
+    if (transport == nullptr || !expires || *expires - nowMs() >= kOAuthMinValidityMs) {
+      return std::optional<std::string>(access);
+    }
+  }
+  const bool is_copilot = provider_id == "github-copilot";
+  const bool is_codex = provider_id == "openai-codex";
+  if (!is_copilot && !is_codex) {
+    return std::optional<std::string>(jsonString(*rec.value(), "access"));
+  }
+  // 过期：在记录锁内复核并刷新（对齐 pi-ai refreshStoredOAuthCredential：并发/多进程只刷新一次）
+  auto modified = store.modifyGrantJsonRecord(
+      key, [&](const std::optional<nlohmann::json>& current) -> Result<std::optional<nlohmann::json>> {
+        if (!current.has_value() || !current->is_object()) return std::optional<nlohmann::json>{};
+        if (jsonString(*current, "type") != "oauth") return std::optional<nlohmann::json>(*current);
+        const auto cur_expires = jsonNumber(*current, "expires");
+        if (cur_expires && *cur_expires - nowMs() >= kOAuthMinValidityMs) {
+          return std::optional<nlohmann::json>(*current);  // 已被其他请求刷新
+        }
+        auto next = is_copilot ? refreshGitHubCopilotGrant(*current, *transport, stop)
+                               : refreshCodexGrant(*current, *transport, stop);
+        if (!next) return next.error();
+        return std::optional<nlohmann::json>(std::move(next.value()));
+      });
+  if (!modified) return modified.error();
+  auto after = store.readGrantJsonRecord(key);
+  if (!after) return after.error();
+  if (!after.value().has_value()) return std::optional<std::string>{};
+  const std::string access = jsonString(*after.value(), "access");
   if (access.empty()) return std::optional<std::string>{};
   return std::optional<std::string>(access);
 }
