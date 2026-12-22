@@ -9,8 +9,10 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 #include <zlib.h>
 
@@ -617,6 +619,10 @@ private:
 
 class Http1Transport final : public IHttpTransport {
 public:
+  // 空闲 keep-alive 连接池：key = scheme://host:port|proxy host:port|public/any；每 key 最多 2 条、全池最多 8 条
+  std::mutex pool_mu_;
+  std::unordered_map<std::string, std::vector<std::unique_ptr<ISocketStream>>> idle_;
+
   Result<HttpResponseMeta> sendStream(
       const HttpRequest& initial_req, ByteSink on_chunk, std::stop_token stop) override {
     if (stop.stop_requested()) {
@@ -655,9 +661,30 @@ public:
 
       const auto proxy_opt = proxy_policy.selectFor(target);
       std::unique_ptr<ISocketStream> stream;
-      bool send_absolute_form = false;
-
-      if (!proxy_opt.has_value()) {
+      // 连接池：只复用 Content-Length 精确读尽、服务端同意 keep-alive 的连接；chunked/EOF 帧不池化
+      // key 要覆盖影响连接形态/安全校验的全部维度：目标 origin、代理类型与身份、公网 IP 与 IMDS 校验开关
+      const std::string pool_key =
+          target.scheme + "://" + target.host + ":" + std::to_string(target.port) + "|" +
+          (proxy_opt ? std::to_string(static_cast<int>(proxy_opt->kind)) + ":" + proxy_opt->host + ":" +
+                           std::to_string(proxy_opt->port) + ":" + (proxy_opt->is_https ? "tls" : "plain") +
+                           ":" + proxy_opt->proxy_auth_header
+                     : std::string("direct")) +
+          "|" + (initial_req.enforce_public_ip ? "public" : "any") + "|" +
+          (initial_req.block_cloud_metadata ? "imds" : "-");
+      {
+        std::scoped_lock lk(pool_mu_);
+        auto it = idle_.find(pool_key);
+        if (it != idle_.end() && !it->second.empty()) {
+          stream = std::move(it->second.back());
+          it->second.pop_back();
+        }
+      }
+      bool reused_idle = stream != nullptr;
+      bool send_absolute_form = proxy_opt && !proxy_opt->isSocks5() && !target.is_https &&
+                                !initial_req.enforce_public_ip;
+      auto openFresh = [&]() -> Result<void> {
+        bool absolute_form = false;
+        if (!proxy_opt.has_value()) {
         // 直连路径：DNS 仅解析一次并校验全部端点 IP 后直接钉扎连接（消除 DNS Rebinding）
         auto dns_ms = budget.clampTimeout(conn_ms);
         if (!dns_ms) return dns_ms.error();
@@ -754,9 +781,16 @@ public:
             if (!tunnel) return tunnel.error();
             stream = std::move(tunnel.value());
           } else {
-            send_absolute_form = true;
+            absolute_form = true;
           }
         }
+        }
+        send_absolute_form = absolute_form;
+        return Result<void>::success();
+      };
+      if (!stream) {
+        auto opened = openFresh();
+        if (!opened) return opened.error();
       }
 
       // 组装 HTTP/1.1 请求报文
@@ -781,7 +815,7 @@ public:
         else if (lk == "user-agent") has_user_agent = true;
       }
       if (!has_host) wire.append("Host: ").append(formatHostHeader(target)).append("\r\n");
-      if (!has_conn) wire.append("Connection: close\r\n");
+      if (!has_conn) wire.append("Connection: keep-alive\r\n");
       if (!has_accept_enc) wire.append("Accept-Encoding: gzip, identity\r\n");
       if (!has_user_agent) wire.append("User-Agent: ").append(defaultUserAgent()).append("\r\n");
       // 剔除请求头键值中的 CR/LF 控制字符，防止 HTTP 请求头注入
@@ -807,46 +841,69 @@ public:
       wire.append("\r\n");
       wire.append(cur_body);
 
-      auto write_ms = budget.clampTimeout(idle_ms);
-      if (!write_ms) return write_ms.error();
-      auto wr = stream->writeAll(wire, write_ms.value(), stop);
-      if (!wr) return wr.error();
-
-      // 读取状态行与响应头（处理 1xx 信息响应）
       std::string raw_buf;
       HttpResponseMeta meta;
       size_t body_start = 0;
       std::vector<char> io_buf(16384);
-
-      while (true) {
-        const size_t sep = raw_buf.find("\r\n\r\n", body_start);
-        if (sep != std::string::npos) {
-          auto parsed_meta = parseResponseHeaderBlock(
-              std::string_view(raw_buf.data() + body_start, sep - body_start));
-          if (!parsed_meta) return parsed_meta.error();
-          body_start = sep + 4;
-          if (parsed_meta.value().status_code >= 100 && parsed_meta.value().status_code < 200 &&
-              parsed_meta.value().status_code != 101) {
-            // 已消费的 1xx 头块移出缓冲，避免服务端无限发 1xx 撑爆 raw_buf
-            raw_buf.erase(0, body_start);
-            body_start = 0;
-            continue;
+      std::string http_version;
+      bool saw_any_bytes = false;  // 是否收到过任何响应字节（含 1xx）；收到过就不算陈旧连接，不重试
+      // 读取状态行与响应头（处理 1xx 信息响应）
+      auto readHeaders = [&]() -> Result<void> {
+        while (true) {
+          const size_t sep = raw_buf.find("\r\n\r\n", body_start);
+          if (sep != std::string::npos) {
+            const std::string_view block(raw_buf.data() + body_start, sep - body_start);
+            auto parsed_meta = parseResponseHeaderBlock(block);
+            if (!parsed_meta) return parsed_meta.error();
+            body_start = sep + 4;
+            if (parsed_meta.value().status_code >= 100 && parsed_meta.value().status_code < 200 &&
+                parsed_meta.value().status_code != 101) {
+              // 已消费的 1xx 头块移出缓冲，避免服务端无限发 1xx 撑爆 raw_buf
+              raw_buf.erase(0, body_start);
+              body_start = 0;
+              continue;
+            }
+            http_version = block.starts_with("HTTP/1.1") ? "1.1"
+                                                     : (block.starts_with("HTTP/1.0") ? "1.0" : "");
+            meta = std::move(parsed_meta.value());
+            return Result<void>::success();
           }
-          meta = std::move(parsed_meta.value());
-          break;
+          if (raw_buf.size() - body_start > 65536) {
+            return Error::make(ErrorDomain::Network, "HEADERS_TOO_LARGE", "HTTP response headers exceeded 64KB");
+          }
+          auto hdr_read_ms = budget.clampTimeout(idle_ms);
+          if (!hdr_read_ms) return hdr_read_ms.error();
+          auto n = stream->readSome(io_buf, hdr_read_ms.value(), stop);
+          if (!n) return n.error();
+          if (n.value() == 0) {
+            return Error::make(ErrorDomain::Network, "TRUNCATED_RESPONSE",
+                               "Connection closed before HTTP headers completed", true);
+          }
+          saw_any_bytes = true;
+          raw_buf.append(io_buf.data(), n.value());
         }
-        if (raw_buf.size() - body_start > 65536) {
-          return Error::make(ErrorDomain::Network, "HEADERS_TOO_LARGE", "HTTP response headers exceeded 64KB");
+      };
+      // 池中空闲连接可能已被对端关闭：未收到任何响应字节且未被取消时换一条新连接重试一次
+      //（写失败仅在幂等的 GET/HEAD 上重试，避免 POST 等有副作用的请求重复执行）
+      while (true) {
+        saw_any_bytes = false;
+        auto write_ms = budget.clampTimeout(idle_ms);
+        if (!write_ms) return write_ms.error();
+        auto wr = stream->writeAll(wire, write_ms.value(), stop);
+        if (wr.ok()) {
+          auto hdr = readHeaders();
+          if (hdr.ok()) break;
+          if (!(reused_idle && !saw_any_bytes && !stop.stop_requested())) return hdr.error();
+        } else {
+          const bool safe_method = cur_method == "GET" || cur_method == "HEAD";
+          if (!(reused_idle && safe_method && !stop.stop_requested())) return wr.error();
         }
-        auto hdr_read_ms = budget.clampTimeout(idle_ms);
-        if (!hdr_read_ms) return hdr_read_ms.error();
-        auto n = stream->readSome(io_buf, hdr_read_ms.value(), stop);
-        if (!n) return n.error();
-        if (n.value() == 0) {
-          return Error::make(ErrorDomain::Network, "TRUNCATED_RESPONSE",
-                             "Connection closed before HTTP headers completed", true);
-        }
-        raw_buf.append(io_buf.data(), n.value());
+        reused_idle = false;
+        raw_buf.clear();
+        meta = HttpResponseMeta{};
+        body_start = 0;
+        auto opened = openFresh();
+        if (!opened) return opened.error();
       }
 
       // 处理重定向
@@ -1047,7 +1104,32 @@ public:
           if (!emit(std::string_view(io_buf.data(), n.value()))) return finishBody();
           rem -= n.value();
         }
-        return finishBody();
+        auto fin = finishBody();
+        if (!fin) return fin.error();
+        // 正文与 Content-Length 精确对齐（头部读缓冲里没有多余字节）且双方同意 keep-alive 时才放回池
+        bool keep_alive = http_version == "1.1";
+        bool saw_close = false;  // close 是终态，不能被后面的 keep-alive 覆盖
+        for (const auto& v : headerValues(meta, "connection")) {
+          for (const auto& t : splitHeaderList(v)) {
+            if (t == "close") saw_close = true;
+            else if (t == "keep-alive") keep_alive = true;
+          }
+        }
+        for (const auto& [k, v] : cur_headers) {
+          if (toLowerAscii(k) != "connection") continue;
+          for (const auto& t : splitHeaderList(v)) {
+            if (t == "close") saw_close = true;
+          }
+        }
+        if (saw_close) keep_alive = false;
+        if (keep_alive && initial_body.size() <= *content_length) {
+          std::scoped_lock lk(pool_mu_);
+          size_t total_idle = 0;
+          for (const auto& [k, v] : idle_) total_idle += v.size();
+          auto& bucket = idle_[pool_key];
+          if (bucket.size() < 2 && total_idle < 8) bucket.push_back(std::move(stream));
+        }
+        return fin;
       }
 
       // 无 Content-Length 且非 chunked：读至连接关闭（EOF）
