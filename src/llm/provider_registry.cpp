@@ -694,20 +694,31 @@ bool runShellCommandWithTimeout(const std::string& command, std::string& output,
   bool exited = false;
   int status = 0;
   char chunk[4096];
+  auto readSome = [&]() -> bool {
+    const ssize_t n = ::read(pipefd[0], chunk, sizeof(chunk));
+    if (n <= 0) return false;
+    output.append(chunk, static_cast<size_t>(n));
+    if (output.size() > kMaxOutputBytes) { overflow = true; return false; }
+    return true;
+  };
   while (true) {
+    // deadline 在循环顶检查：高频输出（读后 continue）也不能绕过超时
+    if (std::chrono::steady_clock::now() >= deadline) { timed_out = true; break; }
     struct pollfd pfd{pipefd[0], POLLIN, 0};
     const int pr = ::poll(&pfd, 1, 20);
     if (pr > 0 && (pfd.revents & (POLLIN | POLLHUP))) {
-      const ssize_t n = ::read(pipefd[0], chunk, sizeof(chunk));
-      if (n > 0) {
-        output.append(chunk, static_cast<size_t>(n));
-        if (output.size() > kMaxOutputBytes) { overflow = true; break; }
-        continue;
-      }
+      if (readSome()) continue;
+      if (overflow) break;
     }
     const pid_t w = ::waitpid(pid, &status, WNOHANG);
     if (w == pid) { exited = true; break; }
-    if (std::chrono::steady_clock::now() >= deadline) { timed_out = true; break; }
+  }
+  // 进程退出后把管道里剩余的输出读空（退出与 waitpid 之间写入的可能还在缓冲里）
+  if (exited && !overflow) {
+    struct pollfd pfd{pipefd[0], POLLIN, 0};
+    while (!overflow && ::poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLIN | POLLHUP))) {
+      if (!readSome()) break;
+    }
   }
   if (timed_out || overflow) {
     ::kill(-pid, SIGKILL);
