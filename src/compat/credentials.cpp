@@ -309,10 +309,15 @@ std::string CredentialStore::maskSecretPreview(std::string_view secret) {
     for (size_t i = 0; i < dots; ++i) out.append("•");
     return out;
   }
-  out.append(secret.substr(0, prov_end + 5));
+  // 前后截取点对齐到 UTF-8 字符边界，避免掩码截断多字节字符
+  auto alignDown = [&](size_t pos) {
+    while (pos > 0 && pos < secret.size() && (static_cast<unsigned char>(secret[pos]) & 0xC0u) == 0x80u) --pos;
+    return pos;
+  };
+  out.append(secret.substr(0, alignDown(prov_end + 5)));
   const size_t dots = std::min<size_t>(static_cast<size_t>(hidden), 16);
   for (size_t i = 0; i < dots; ++i) out.append("•");
-  out.append(secret.substr(secret.size() - 4));
+  out.append(secret.substr(alignDown(secret.size() - 4)));
   return out;
 }
 
