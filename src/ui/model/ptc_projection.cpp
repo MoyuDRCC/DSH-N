@@ -150,9 +150,11 @@ std::string firstLineUtf8(std::string_view s) {
 }
 
 bool isAbsoluteUtf8Path(std::string_view raw) {
+  // 记录的工作区路径可能来自 Windows 本地或 Linux/macOS 远端，不能依赖宿主平台的 path::is_absolute
   if (raw.empty()) return false;
-  std::error_code ec;
-  return std::filesystem::path(utf::utf8ToWide(raw)).is_absolute();
+  if (raw.front() == '/' || raw.front() == '\\') return true;
+  return raw.size() >= 3 && std::isalpha(static_cast<unsigned char>(raw[0])) != 0 && raw[1] == ':' &&
+         (raw[2] == '/' || raw[2] == '\\');
 }
 
 bool patchHasAbsolutePath(std::string_view patch) {

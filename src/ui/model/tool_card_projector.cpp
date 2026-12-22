@@ -824,13 +824,20 @@ void ToolCardProjector::attachToolResult(const std::string& output_utf8,
     // 省略 description 的 Bash 仅在结果记录绝对 cwd（且非持久 Shell）时保留终端卡片
     if (item.tool_variant == ToolVariant::Bash) {
       nlohmann::json args = nlohmann::json::object();
-      try {
-        if (!item.tool_args_utf8.empty()) args = nlohmann::json::parse(item.tool_args_utf8);
-      } catch (...) {
+      bool args_complete = true;
+      if (!item.tool_args_utf8.empty()) {
+        args = nlohmann::json::parse(item.tool_args_utf8, nullptr, false);
+        if (args.is_discarded()) {
+          // 参数在 32KB 处被截断，无法重新解析：保留投影阶段用完整参数定下的 Bash 变体
+          args = nlohmann::json::object();
+          args_complete = false;
+        }
       }
-      const bool omitted = args.is_object() && !args.contains("description");
-      if (!bashArgsAllowTerminal(args) || (omitted && !isSettledOneShotBash(item, m))) {
-        item.tool_variant = ToolVariant::Generic;
+      if (args_complete) {
+        const bool omitted = args.is_object() && !args.contains("description");
+        if (!bashArgsAllowTerminal(args) || (omitted && !isSettledOneShotBash(item, m))) {
+          item.tool_variant = ToolVariant::Generic;
+        }
       }
     }
     if (m.contains("exitCode")) {

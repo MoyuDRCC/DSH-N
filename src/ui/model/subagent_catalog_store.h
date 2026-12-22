@@ -112,6 +112,8 @@ class SubagentCatalogStore {
                           std::vector<SubagentSpawnRecord>& out) const;
 
   std::unordered_map<std::string, ParentCatalog> catalogs_;
+  // 上次 applyDescendantSnapshot(root) 出现过的父分组：下次快照缺席的要按空快照裁剪
+  std::unordered_map<std::string, std::vector<std::string>> descendant_parents_;
 };
 
 }  // namespace dsh::ui

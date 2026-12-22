@@ -71,9 +71,10 @@ void SubagentCatalogStore::mergeRecord(SubagentCatalogEntry& e, const SubagentSp
     e.mode = rec.mode;
   }
   if (rec.started_at_ms > 0) e.created_at_ms = rec.started_at_ms;
-  e.duration_ms = rec.duration_ms;
-  e.total_tokens = rec.total_tokens;
-  e.active_since_ms = rec.active_since_ms;
+  // 来源缺 timing（字段为 0）时不要覆盖已有的累计值
+  if (rec.duration_ms > 0) e.duration_ms = rec.duration_ms;
+  if (rec.total_tokens > 0) e.total_tokens = rec.total_tokens;
+  if (rec.active_since_ms > 0) e.active_since_ms = rec.active_since_ms;
   if (rec.ended_at_ms > 0) e.ended_at_ms = rec.ended_at_ms;
   // 生命周期已决定运行态时，投影即使稍旧也不得把结束的子项重新点亮或把新启动项熄灭。
   if (!e.runtime_known) {
@@ -254,7 +255,15 @@ bool SubagentCatalogStore::applyDescendantSnapshot(std::string_view root_session
     it->second.push_back(rec);
   }
   bool changed = false;
-  for (const auto& parent : order) changed = mergeProjection(parent, grouped.at(parent)) || changed;
+  // 完整后代快照：每个父分组按快照替换（与 replaceProjection 同一口径，保留并发运行项），
+  // 已删除/被过滤的子项不会像 merge 那样永久残留。
+  for (const auto& parent : order) changed = replaceProjection(parent, grouped.at(parent)) || changed;
+  // 上次快照里有、这次没有的父分组：其子项已消失，按空快照裁剪。
+  auto& previous = descendant_parents_[root];
+  for (const auto& parent : previous) {
+    if (std::find(order.begin(), order.end(), parent) == order.end()) changed = replaceProjection(parent, {}) || changed;
+  }
+  previous = order;
   return changed;
 }
 
@@ -302,7 +311,10 @@ void SubagentCatalogStore::noteDiagnostic(std::string_view parent_session_id,
   advanceGeneration(cat);
 }
 
-void SubagentCatalogStore::clear() { catalogs_.clear(); }
+void SubagentCatalogStore::clear() {
+  catalogs_.clear();
+  descendant_parents_.clear();
+}
 
 SubagentCatalogLoadState SubagentCatalogStore::state(std::string_view parent_session_id) const noexcept {
   auto it = catalogs_.find(std::string(parent_session_id));
