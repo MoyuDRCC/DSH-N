@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace dsh::compat::cred_yaml {
 
@@ -11,10 +12,12 @@ namespace {
 
 void renderYamlJsonValue(std::vector<std::string>& out,
                          size_t indent,
-                         std::string_view key,
+                         std::optional<std::string_view> key,
                          const nlohmann::json& val) {
   const std::string pad(indent, ' ');
-  const std::string prefix = key.empty() ? (pad + "- ") : (pad + formatYamlRefKey(key) + ": ");
+  // 用 optional 区分「数组项无键」与「键就是空字符串」，空键不能被渲染成数组项
+  const bool has_key = key.has_value();
+  const std::string prefix = has_key ? (pad + formatYamlRefKey(*key) + ": ") : (pad + "- ");
   if (val.is_null()) {
     out.push_back(prefix + "null");
   } else if (val.is_boolean()) {
@@ -32,17 +35,17 @@ void renderYamlJsonValue(std::vector<std::string>& out,
       out.push_back(prefix + "[]");
       return;
     }
-    if (!key.empty()) out.push_back(pad + formatYamlRefKey(key) + ":");
+    if (has_key) out.push_back(pad + formatYamlRefKey(*key) + ":");
     else out.push_back(pad + "-");
     for (const auto& item : val) {
-      renderYamlJsonValue(out, indent + 2, {}, item);
+      renderYamlJsonValue(out, indent + 2, std::nullopt, item);
     }
   } else if (val.is_object()) {
     if (val.empty()) {
       out.push_back(prefix + "{}");
       return;
     }
-    if (!key.empty()) out.push_back(pad + formatYamlRefKey(key) + ":");
+    if (has_key) out.push_back(pad + formatYamlRefKey(*key) + ":");
     else out.push_back(pad + "-");
     std::vector<std::string> keys;
     keys.reserve(val.size());
@@ -195,6 +198,36 @@ std::vector<std::string> renderGrantJsonBlock(std::string_view key,
 
 }  // namespace
 
+namespace {
+
+// YAML 转义辅助：十六进制位与码点转 UTF-8
+int yamlHexDigit(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+void yamlAppendUtf8(std::string& out, uint32_t cp) {
+  if (cp <= 0x7Fu) {
+    out.push_back(static_cast<char>(cp));
+  } else if (cp <= 0x7FFu) {
+    out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+    out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+  } else if (cp <= 0xFFFFu) {
+    out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+    out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+    out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+  } else if (cp <= 0x10FFFFu) {
+    out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+    out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+    out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+    out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+  }
+}
+
+}  // namespace
+
 std::string trim(std::string_view s) {
   size_t b = 0;
   while (b < s.size() && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) ++b;
@@ -212,10 +245,54 @@ std::string unquoteYamlScalar(std::string_view raw) {
     for (size_t i = 1; i < s.size(); ++i) {
       if (s[i] == '\\' && i + 1 < s.size()) {
         const char next = s[++i];
-        if (next == 'n') out.push_back('\n');
-        else if (next == 'r') out.push_back('\r');
-        else if (next == 't') out.push_back('\t');
-        else out.push_back(next);
+        switch (next) {
+          case '0': out.push_back('\0'); break;
+          case 'a': out.push_back('\a'); break;
+          case 'b': out.push_back('\b'); break;
+          case 't': out.push_back('\t'); break;
+          case 'n': out.push_back('\n'); break;
+          case 'v': out.push_back('\v'); break;
+          case 'f': out.push_back('\f'); break;
+          case 'r': out.push_back('\r'); break;
+          case 'e': out.push_back('\x1B'); break;
+          case ' ': out.push_back(' '); break;
+          case '"': out.push_back('"'); break;
+          case '/': out.push_back('/'); break;
+          case '\\': out.push_back('\\'); break;
+          case 'N': out.append("\xC2\x85"); break;
+          case '_': out.append("\xC2\xA0"); break;
+          case 'L': out.append("\xE2\x80\xA8"); break;
+          case 'P': out.append("\xE2\x80\xA9"); break;
+          case 'x': case 'u': case 'U': {
+            const size_t digits = (next == 'x') ? 2u : (next == 'u' ? 4u : 8u);
+            bool ok = i + digits < s.size();
+            uint32_t cp = 0;
+            for (size_t k = 1; ok && k <= digits; ++k) {
+              const int hv = yamlHexDigit(s[i + k]);
+              if (hv < 0) ok = false;
+              else cp = (cp << 4) | static_cast<uint32_t>(hv);
+            }
+            if (!ok) { out.push_back(next); break; }
+            i += digits;
+            // 代理对：高代理后紧跟 \u 低代理时合并为一个码点
+            if (cp >= 0xD800u && cp <= 0xDBFFu && i + 6 < s.size() && s[i + 1] == '\\' && s[i + 2] == 'u') {
+              uint32_t low = 0;
+              bool ok2 = true;
+              for (size_t k = 3; k <= 6; ++k) {
+                const int hv = yamlHexDigit(s[i + k]);
+                if (hv < 0) { ok2 = false; break; }
+                low = (low << 4) | static_cast<uint32_t>(hv);
+              }
+              if (ok2 && low >= 0xDC00u && low <= 0xDFFFu) {
+                cp = 0x10000u + ((cp - 0xD800u) << 10) + (low - 0xDC00u);
+                i += 6;
+              }
+            }
+            yamlAppendUtf8(out, cp);
+            break;
+          }
+          default: out.push_back(next);
+        }
       } else if (s[i] == '"') {
         return out;
       } else {
@@ -251,18 +328,28 @@ std::string quoteYamlDouble(std::string_view val) {
   std::string out;
   out.reserve(val.size() + 2);
   out.push_back('"');
-  for (char c : val) {
-    if (c == '\\' || c == '"') {
-      out.push_back('\\');
-      out.push_back(c);
-    } else if (c == '\n') {
-      out.append("\\n");
-    } else if (c == '\r') {
-      out.append("\\r");
-    } else if (c == '\t') {
-      out.append("\\t");
-    } else {
-      out.push_back(c);
+  for (char ch : val) {
+    const unsigned char c = static_cast<unsigned char>(ch);
+    switch (c) {
+      case '\\': out.append("\\\\"); break;
+      case '"': out.append("\\\""); break;
+      case '\n': out.append("\\n"); break;
+      case '\r': out.append("\\r"); break;
+      case '\t': out.append("\\t"); break;
+      case '\0': out.append("\\0"); break;
+      case '\a': out.append("\\a"); break;
+      case '\b': out.append("\\b"); break;
+      case '\v': out.append("\\v"); break;
+      case '\f': out.append("\\f"); break;
+      case 0x1B: out.append("\\e"); break;
+      default:
+        if (c < 0x20 || c == 0x7F) {
+          out.append("\\x");
+          out.push_back("0123456789ABCDEF"[c >> 4]);
+          out.push_back("0123456789ABCDEF"[c & 0x0F]);
+        } else {
+          out.push_back(ch);
+        }
     }
   }
   out.push_back('"');

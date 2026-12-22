@@ -66,6 +66,54 @@ Result<std::optional<std::string>> readTextFileChecked(const std::filesystem::pa
   return std::optional<std::string>{ss.str()};
 }
 
+// 把顶层 flow 写法 `refs: {A: "1", B: "2"}` 展开成块写法，避免 setRef 再追加一个重复的顶层 refs 键
+void expandFlowRefsSection(std::vector<std::string>& lines) {
+  for (size_t i = 0; i < lines.size(); ++i) {
+    if (!lines[i].starts_with("refs:")) continue;
+    const std::string rest_owned = cred_yaml::trim(std::string_view(lines[i]).substr(5));
+    const std::string_view rest = rest_owned;
+    if (rest.empty() || rest.front() != '{') continue;
+    const size_t close = rest.rfind('}');
+    if (close == std::string_view::npos) continue;
+    const std::string_view body = rest.substr(1, close - 1);
+
+    std::vector<std::string> block;
+    block.push_back("refs:");
+    size_t pos = 0;
+    while (pos < body.size()) {
+      size_t end = body.size();
+      int depth = 0;
+      bool in_dq = false, in_sq = false;
+      for (size_t k = pos; k < body.size(); ++k) {
+        const char c = body[k];
+        if (in_dq) {
+          if (c == '\\') ++k;
+          else if (c == '"') in_dq = false;
+        } else if (in_sq) {
+          if (c == '\'') in_sq = false;
+        } else if (c == '"') {
+          in_dq = true;
+        } else if (c == '\'') {
+          in_sq = true;
+        } else if (c == '{' || c == '[') {
+          ++depth;
+        } else if (c == '}' || c == ']') {
+          --depth;
+        } else if (c == ',' && depth == 0) {
+          end = k;
+          break;
+        }
+      }
+      const std::string item = cred_yaml::trim(body.substr(pos, end - pos));
+      if (!item.empty()) block.push_back("  " + item);
+      pos = end + 1;
+    }
+    lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(i));
+    lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(i), block.begin(), block.end());
+    i += block.size();
+  }
+}
+
 bool isUnsignedIntegerLiteral(std::string_view s) {
   if (s.empty()) return false;
   for (char c : s) {
@@ -142,7 +190,8 @@ Result<std::unordered_map<std::string, std::string>> CredentialStore::readManage
   if (!text_res.value().has_value()) return refs;
   const std::string& text = *text_res.value();
 
-  const auto lines = cred_yaml::splitDocumentLines(text);
+  auto lines = cred_yaml::splitDocumentLines(text);
+  expandFlowRefsSection(lines);
 
   // 对齐原版 credentials-local：refs 与 records 严格隔离，仅读取顶层 refs: 节
   bool in_refs = false;
@@ -353,6 +402,7 @@ Result<void> CredentialStore::setRef(std::string_view ref, std::string_view secr
   }
 
   auto lines = cred_yaml::splitDocumentLines(*existing);
+  expandFlowRefsSection(lines);
   bool has_version = false;
   for (const auto& l : lines) {
     if (l.starts_with("version:")) {
