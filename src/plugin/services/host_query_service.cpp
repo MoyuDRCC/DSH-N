@@ -309,10 +309,6 @@ nlohmann::json actionList(const SessionRoot& scope, const nlohmann::json& params
   fs::directory_iterator it(target, fs::directory_options::skip_permission_denied, ec);
   if (ec) fail("workspace-file/not-found", "cannot list directory: " + raw, {{"path", raw}});
   for (const auto& de : it) {
-    if (entries.size() >= kMaxListEntries) {
-      truncated = true;
-      break;
-    }
     std::error_code sec;
     const fs::file_status est = fs::status(de.path(), sec);
     Entry item{pathToUtf8(de.path().filename()), statusKind(est), std::nullopt};
@@ -322,7 +318,12 @@ nlohmann::json actionList(const SessionRoot& scope, const nlohmann::json& params
     }
     entries.push_back(std::move(item));
   }
+  // rc.4：先按名字排序再截前 maxEntries 条（截断集是字典序前缀）
   std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.name < b.name; });
+  if (entries.size() > kMaxListEntries) {
+    truncated = true;
+    entries.resize(kMaxListEntries);
+  }
   nlohmann::json arr = nlohmann::json::array();
   for (const auto& e : entries) {
     nlohmann::json j = {{"name", e.name}, {"type", e.type}};
@@ -373,7 +374,7 @@ nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params
   bool eof = false;
   // 逐字符读一行（1=读到一行，0=EOF 且无内容）；页内字节一超 2 MiB 立即拒绝，
   // 超长单行不会先整行读进内存（同 rc.4 cutPage 的逐段 admit）。
-  auto readLine = [&](std::string& out_line, bool bounded) -> int {
+  auto readLine = [&](std::string& out_line) -> int {
     out_line.clear();
     bool any = false;
     for (;;) {
@@ -381,20 +382,26 @@ nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params
       if (c == std::char_traits<char>::eof()) return any ? 1 : 0;
       any = true;
       if (c == '\n') return 1;
-      if (bounded) {
-        ++page_bytes;
-        if (page_bytes > kMaxReadPageBytes) {
-          fail("workspace-file/too-large", "requested page exceeds the 2 MiB byte cap: " + raw,
-               {{"path", raw}, {"limit", kMaxReadPageBytes}});
-        }
+      ++page_bytes;
+      if (page_bytes > kMaxReadPageBytes) {
+        fail("workspace-file/too-large", "requested page exceeds the 2 MiB byte cap: " + raw,
+             {{"path", raw}, {"limit", kMaxReadPageBytes}});
       }
       out_line.push_back(static_cast<char>(c));
+    }
+  };
+  // 页前的行只消费字符、不保留内容（rc.4 cutPage：页前只计数）
+  auto skipLine = [&]() -> bool {
+    for (;;) {
+      const int c = in.get();
+      if (c == std::char_traits<char>::eof()) return false;
+      if (c == '\n') return true;
     }
   };
 
   std::string line;
   for (int skipped = 0; skipped < offset - 1; ++skipped) {
-    if (readLine(line, false) != 1) {
+    if (!skipLine()) {
       out["text"] = "";
       out["lines"] = 0;
       out["eof"] = true;
@@ -403,7 +410,7 @@ nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params
   }
 
   while (static_cast<int>(lines.size()) < limit) {
-    if (readLine(line, true) == 0) {
+    if (readLine(line) == 0) {
       eof = true;
       break;
     }
