@@ -88,6 +88,7 @@ int main(int argc, char** argv) {
     if (cmd == "--write-compat-fixture") return dsh::cli::cmdWriteCompatFixture(argc, argv);
     if (cmd == "--audit-history") return dsh::cli::cmdAuditHistory(argc, argv);
     if (cmd == "--inspect-account") return dsh::cli::cmdInspectAccount(argc, argv);
+    if (cmd == "--login" || cmd == "login") return dsh::cli::cmdLogin(argc, argv);
   }
 
   std::cout << "DSH-N Native CLI\n"

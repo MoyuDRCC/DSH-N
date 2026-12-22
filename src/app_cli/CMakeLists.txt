@@ -5,6 +5,7 @@ add_executable(dsh_cli
   cmd_headless.cpp
   cmd_rpc_servers.cpp
   cmd_inspect_audit.cpp
+  cmd_login.cpp
 )
 target_include_directories(dsh_cli
   PRIVATE

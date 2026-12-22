@@ -10,6 +10,7 @@ int cmdTestMcp(int argc, char** argv);
 int cmdWriteCompatFixture(int argc, char** argv);
 int cmdAuditHistory(int argc, char** argv);
 int cmdInspectAccount(int argc, char** argv);
+int cmdLogin(int argc, char** argv);
 int cmdSdkServer(int argc, char** argv);
 int cmdAcpServer(int argc, char** argv);
 int cmdHeadlessRun(int start_idx, int argc, char** argv);

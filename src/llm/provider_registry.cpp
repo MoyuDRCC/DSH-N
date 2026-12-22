@@ -3020,6 +3020,20 @@ public:
           // OAuth 令牌必须携带 Claude Code 的 oauth beta（对齐 pi-ai getBetaFeatures）
           beta_flags.emplace_back("claude-code-20250219");
           beta_flags.emplace_back("oauth-2025-04-20");
+          // 且系统提示首位固定为 Claude Code 身份块（pi-ai：For OAuth tokens, we MUST include Claude Code identity）
+          nlohmann::json identity_block = {
+              {"type", "text"},
+              {"text", "You are Claude Code, Anthropic's official CLI tool for Claude."}};
+          if (body_json.contains("system") && body_json["system"].is_array()) {
+            body_json["system"].insert(body_json["system"].begin(), std::move(identity_block));
+          } else if (body_json.contains("system") && body_json["system"].is_string()) {
+            nlohmann::json blocks = nlohmann::json::array();
+            blocks.push_back(std::move(identity_block));
+            blocks.push_back({{"type", "text"}, {"text", body_json["system"].get<std::string>()}});
+            body_json["system"] = std::move(blocks);
+          } else {
+            body_json["system"] = nlohmann::json::array({std::move(identity_block)});
+          }
         }
       } else if (is_gemini_proto || is_vertex_proto) {
         body_json = detail::serializeGeminiBodyEx(effective_req, reasoning_spec);
