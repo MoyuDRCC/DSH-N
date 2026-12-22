@@ -371,7 +371,15 @@ dsh_cli --plugins install feishu
 dsh_cli --plugins pack ./my-plugin -o my-plugin.dshn
 dsh_cli --plugins inspect my-plugin.dshn
 dsh_cli --test-mcp
+
+# 登录 LLM 提供商（OAuth 设备码/浏览器 PKCE，或交互式输入 API Key）
+# 不带 provider 时列出全部 flow 与其方法；provider 可写全 key 或末段短名（anthropic / xai / radius …）
+dsh_cli --login
+dsh_cli --login anthropic --method copy_code
+dsh_cli --login xai --method api-key
 ```
+
+`--login` 写入 `.credentials.yaml`：OAuth 令牌保存为 `records.llm-pi-ai/<provider>` 的 grant（`type: oauth`，到期前 5 分钟自动刷新）；交互式 API Key 保存为同 key 的 `kind: api-key` 记录（Cloudflare / Bedrock / Vertex 的登录还会写入账号 ID、AWS profile 等 env 映射）。运行时已存凭据优先于环境变量。Ctrl+C 可撤销正在进行的登录。
 
 ---
 
@@ -383,7 +391,7 @@ DSH-N 默认读写 `$DSH_HOME`（通常为 `~/.dsh`，亦可通过 `--dsh-home <
 | --- | --- | --- |
 | `sessions/` | **完全共享** | `session.v4.jsonl.zstd` 增量事件流与目录索引 |
 | `cordis.patch.yml` & `profiles/desktop/cordis.patch.yml` | **完全共享** | 模型路由、通用设置、官方连接器与自定义 MCP 分层配置（30s 文件锁 + 乐观锁 revision） |
-| `.credentials.yaml` | **完全共享** | API Key、DeepSeek 账号与 MCP OAuth Grant / 动态客户端记录（POSIX `0600`） |
+| `.credentials.yaml` | **完全共享** | API Key、DeepSeek 账号、LLM 提供商 OAuth Grant / api-key 记录与 MCP OAuth Grant / 动态客户端记录（POSIX `0600`） |
 | `profiles/desktop/compatibility.json` | **与 rc.4 兼容共享** | 精确版本豁免（DSH-N `id@version` 与 rc.4 npm `package@version` 两套键共存） |
 | `plugins/<id>/` | DSH-N 专属 | 外部 `.dshn` 插件解包目录（QuickJS 脚本 / 原生二进制 / Web 资源） |
 | `dsh-native/config.json` | DSH-N 专属 | 原生桌面窗口布局、自定义快捷键、LSP 与桌面端特有偏好 |

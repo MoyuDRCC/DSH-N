@@ -934,7 +934,10 @@ public:
                            "Unsupported Content-Encoding", true);
       }
       std::optional<GzipStreamDecoder> gzip;
-      if (is_gzip && on_chunk) gzip.emplace(on_chunk);
+      if (is_gzip) {
+        // 调用方不消费正文时也要解码校验：截断/损坏的 gzip 响应不能因为 on_chunk 为空而静默成功
+        gzip.emplace(on_chunk ? on_chunk : ByteSink([](std::string_view) { return true; }));
+      }
       auto emit = [&](std::string_view chunk) -> bool {
         if (gzip) return gzip->feed(chunk);
         return on_chunk ? on_chunk(chunk) : true;
