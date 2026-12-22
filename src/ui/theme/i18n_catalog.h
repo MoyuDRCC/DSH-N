@@ -21,7 +21,8 @@ public:
   bool isChinese() const noexcept { return is_zh_; }
 
   // 现有双语文法入口：根据中英文字面量返回当前语种译文，未命中时回退英文。
-  std::wstring_view translate(const wchar_t* zh, const wchar_t* en) const noexcept;
+  // 返回的 view 指向内部表（或传入字面量），再次 configure() 后失效，调用方不得长期保存。
+  std::wstring_view translate(const wchar_t* zh, const wchar_t* en) const;
   // 按 rc.4 词典的命名空间与 key 取译文：当前语种 → en → common → key 依次回退。
   std::wstring translateKey(std::string_view ns, std::string_view key) const;
 

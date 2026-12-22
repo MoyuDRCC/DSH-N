@@ -196,10 +196,8 @@ void I18nCatalog::configure(const std::filesystem::path& dsh_home, std::string_v
   builtin_by_zh_.clear();
   builtin_dshn_aliases_.clear();
   builtin_dshn_translations_.clear();
-  if (is_zh_ || is_en_) return;
-
-  // 先装载 rc.4 内置译文，再以 $DSH_HOME/locales/<lang>.json 的英文源文词条覆盖/扩展。
-  if (!builtin_lang_.empty()) rebuildBuiltinPhrases();
+  // 先装载 rc.4 内置译文（仅非中英语种），再以 $DSH_HOME/locales/<lang>.json 的英文源文词条覆盖/扩展（含 zh/en）。
+  if (!is_zh_ && !is_en_ && !builtin_lang_.empty()) rebuildBuiltinPhrases();
   if (dsh_home_.empty()) return;
   std::error_code ec;
   for (const std::string& tok : {active_lang_, pfx}) {
@@ -219,16 +217,17 @@ void I18nCatalog::configure(const std::filesystem::path& dsh_home, std::string_v
   }
 }
 
-std::wstring_view I18nCatalog::translate(const wchar_t* zh, const wchar_t* en) const noexcept {
-  if (is_zh_) return std::wstring_view(zh);
+std::wstring_view I18nCatalog::translate(const wchar_t* zh, const wchar_t* en) const {
   const std::wstring_view en_sv(en);
+  // 外部 JSON 始终具有最高优先级（zh / en 也生效）。
+  if (auto it = external_overrides_.find(en_sv); it != external_overrides_.end()) return it->second;
+  const std::wstring_view zh_sv(zh);
+  if (is_zh_) return zh_sv;
   if (is_en_) return en_sv;
 
-  // 外部 JSON 始终具有最高优先级；随后是唯一的内置英文匹配。
-  if (auto it = external_overrides_.find(en_sv); it != external_overrides_.end()) return it->second;
+  // 唯一的内置英文匹配。
   if (auto it = builtin_by_en_.find(en_sv); it != builtin_by_en_.end()) return it->second;
 
-  const std::wstring_view zh_sv(zh);
   if (auto amb = builtin_ambiguous_en_.find(en_sv); amb != builtin_ambiguous_en_.end()) {
     // 同英文源文对应多处译文时，仅在 (英文, 中文) 同时相同的候选里取 rc.4 原文，避免跨 key 误配；否则取确定性首选。
     std::wstring pair_key(en_sv);
@@ -237,22 +236,17 @@ std::wstring_view I18nCatalog::translate(const wchar_t* zh, const wchar_t* en) c
     if (auto pair = builtin_ambiguous_pair_.find(pair_key); pair != builtin_ambiguous_pair_.end()) return pair->second;
     return amb->second;
   }
-  // 英文源文完全未命中时，再用唯一中文源文兜底（歧义中文不猜测）；仍只返回 rc.4 已有译文。
+
+  // DSH-N 显式 (英文, 中文) 对照：rc.4 键别名，其次是自有文案的六语种译文。
+  // 它们精确到源文对，必须排在中文源文兜底之前（如 内容/Instruction 不能被 rc.4 的“内容”抢走）。
+  std::wstring pair_key(en_sv);
+  pair_key.push_back(L'\x1f');
+  pair_key += zh_sv;
+  if (auto alias = builtin_dshn_aliases_.find(pair_key); alias != builtin_dshn_aliases_.end()) return alias->second;
+  if (auto tr = builtin_dshn_translations_.find(pair_key); tr != builtin_dshn_translations_.end()) return tr->second;
+
+  // 英文与显式对照都未命中时，再用唯一中文源文兜底（歧义中文不猜测）；仍未命中回退英文原文。
   if (auto z = builtin_by_zh_.find(zh_sv); z != builtin_by_zh_.end()) return z->second;
-  // 最后查 DSH-N 既有/改写文案的有限静态对照，再回退英文原文。
-  if (!builtin_dshn_aliases_.empty()) {
-    std::wstring alias_key(en_sv);
-    alias_key.push_back(L'\x1f');
-    alias_key += zh_sv;
-    if (auto alias = builtin_dshn_aliases_.find(alias_key); alias != builtin_dshn_aliases_.end()) return alias->second;
-  }
-  // 最后查 DSH-N 自有文案的六语种内置译文；仍未命中才回退英文原文。
-  if (!builtin_dshn_translations_.empty()) {
-    std::wstring tr_key(en_sv);
-    tr_key.push_back(L'\x1f');
-    tr_key += zh_sv;
-    if (auto tr = builtin_dshn_translations_.find(tr_key); tr != builtin_dshn_translations_.end()) return tr->second;
-  }
   return en_sv;
 }
 
