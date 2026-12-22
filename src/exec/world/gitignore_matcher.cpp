@@ -101,35 +101,31 @@ bool matchGlobCore(std::string_view pat, size_t p, std::string_view txt, size_t 
   if (depth > kMaxGlobDepth || ++steps > kMaxGlobSteps) return false;
   while (p < pat.size()) {
     if (pat[p] == '*') {
-      const bool double_star = (p + 1 < pat.size() && pat[p + 1] == '*');
-      if (double_star) {
-        p += 2;
-        if (p < pat.size() && pat[p] == '/') {
+      // git 只为“完整路径段”的 ** 赋予跨目录含义；其余连续 * 等同单个 *
+      const bool segment_start = (p == 0 || pat[p - 1] == '/');
+      if (segment_start && p + 1 < pat.size() && pat[p + 1] == '*') {
+        if (p + 2 == pat.size()) return true;
+        if (pat[p + 2] == '/') {
           // "**/": 匹配 0 个或多个完整目录层级
-          if (matchGlobCore(pat, p + 1, txt, t, steps, depth + 1)) return true;
+          const size_t after = p + 3;
+          if (matchGlobCore(pat, after, txt, t, steps, depth + 1)) return true;
           for (size_t k = t; k < txt.size(); ++k) {
             if (steps > kMaxGlobSteps) return false;
-            if (txt[k] == '/' && matchGlobCore(pat, p + 1, txt, k + 1, steps, depth + 1)) return true;
+            if (txt[k] == '/' && matchGlobCore(pat, after, txt, k + 1, steps, depth + 1)) return true;
           }
           return false;
         }
-        // 末尾或内嵌 "**": 可跨 '/' 匹配任意后缀
-        if (p == pat.size()) return true;
-        for (size_t k = t; k <= txt.size(); ++k) {
-          if (steps > kMaxGlobSteps) return false;
-          if (matchGlobCore(pat, p, txt, k, steps, depth + 1)) return true;
-        }
-        return false;
-      } else {
-        // 单 '*': 仅匹配非 '/' 字符
-        ++p;
-        for (size_t k = t; k <= txt.size(); ++k) {
-          if (steps > kMaxGlobSteps) return false;
-          if (matchGlobCore(pat, p, txt, k, steps, depth + 1)) return true;
-          if (k == txt.size() || txt[k] == '/') break;
-        }
-        return false;
+        // 段首但不是 "**/"（如 **foo）：退回普通单 * 语义
       }
+      // 单 '*': 仅匹配非 '/' 字符（连续 * 合并）
+      ++p;
+      while (p < pat.size() && pat[p] == '*') ++p;
+      for (size_t k = t; k <= txt.size(); ++k) {
+        if (steps > kMaxGlobSteps) return false;
+        if (matchGlobCore(pat, p, txt, k, steps, depth + 1)) return true;
+        if (k == txt.size() || txt[k] == '/') break;
+      }
+      return false;
     }
 
     if (t >= txt.size()) return false;
@@ -289,6 +285,13 @@ bool GitIgnoreFilter::isIgnored(std::string_view rel_path_slash, bool is_dir) co
     }
     if (hit) {
       ignored = !r.negated;
+    }
+  }
+  if (!ignored && !is_dir) {
+    // 祖先目录被忽略时，其内文件同样被忽略（git：被忽略目录内的文件不能靠 ! 规则复活）
+    for (size_t pos = rel_path_slash.find('/'); pos != std::string_view::npos;
+         pos = rel_path_slash.find('/', pos + 1)) {
+      if (isIgnored(rel_path_slash.substr(0, pos), true)) return true;
     }
   }
   return ignored;
