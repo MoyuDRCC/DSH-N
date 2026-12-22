@@ -6,6 +6,7 @@
 
 #include <cctype>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 
 namespace dsh::proto {
@@ -254,7 +255,8 @@ std::string McpOAuthClient::joinConfiguredScopes(const std::vector<std::string>&
 int64_t McpOAuthClient::safeExpiresInSeconds(const nlohmann::json& j) {
   if (j.is_object() && j.contains("expires_in") && j["expires_in"].is_number_integer()) {
     const int64_t v = j["expires_in"].get<int64_t>();
-    if (v > 0) return v;
+    // 秒转毫秒时会乘 1000，先钳住上限避免 int64 溢出
+    if (v > 0) return std::min<int64_t>(v, std::numeric_limits<int64_t>::max() / 1000);
   }
   return 0;
 }
@@ -903,6 +905,11 @@ Result<McpOAuthClientInfo> McpOAuthClient::ensureClientInfo(const McpOAuthMetada
         }
       }
       if (!parsed_uris.empty()) info.redirect_uris = std::move(parsed_uris);
+      // 注册响应里的 redirect_uris 必须仍含本次请求的回调地址，否则回跳会被授权服务器拒绝
+      if (!redirectUrisContain(j, redirect_uri)) {
+        return Error::make(ErrorDomain::Mcp, "MCP_OAUTH_REGISTER_FAILED",
+                           "Registration response redirect_uris does not include the requested redirect_uri");
+      }
     }
     if (j.contains("client_secret_expires_at") && j["client_secret_expires_at"].is_number_integer()) {
       info.client_secret_expires_at = j["client_secret_expires_at"].get<int64_t>();

@@ -24,6 +24,26 @@ struct ScopedSecretWipe {
   }
 };
 
+// 擦除 token 响应 JSON 内所有字符串（access_token / refresh_token / id_token），避免令牌留在堆上
+void wipeJsonSecrets(nlohmann::json& j) {
+  if (j.is_string()) {
+    auto& s = j.get_ref<std::string&>();
+    if (!s.empty()) crypto::secureWipeMemory(s.data(), s.size());
+    s.clear();
+  } else if (j.is_object()) {
+    for (auto& item : j.items()) wipeJsonSecrets(item.value());
+  } else if (j.is_array()) {
+    for (auto& v : j) wipeJsonSecrets(v);
+  }
+}
+
+struct JsonSecretWipe {
+  nlohmann::json* target = nullptr;
+  ~JsonSecretWipe() {
+    if (target) wipeJsonSecrets(*target);
+  }
+};
+
 // RAII HTTP 请求敏感凭据擦除守卫，确保换码结束后立即清除 tok_req.body 与 Basic Authorization 头
 struct ScopedRequestWipe {
   net::HttpRequest* req = nullptr;
@@ -334,6 +354,7 @@ McpOAuthSessionResult McpOAuthSession::run(std::stop_token stop,
     }
 
     nlohmann::json token_json;
+    JsonSecretWipe wipe_token_json{&token_json};
     try {
       token_json = nlohmann::json::parse(tok_body);
     } catch (...) {
