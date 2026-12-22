@@ -548,11 +548,27 @@ public:
       fail("GZIP_INIT_FAILED", "gzip decoder init failed");
       return false;
     }
+    if (failed_) return false;
+    if (aborted_) return false;
     if (in.empty()) return true;
     strm_.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data()));
     strm_.avail_in = static_cast<uInt>(in.size());
     char out[16384];
-    while (strm_.avail_in > 0) {
+    while (true) {
+      if (stream_end_) {
+        // RFC 1952 允许 gzip 成员拼接：上一成员结束后还有数据就按下一个成员继续解。
+        // 成员之间/末尾的全零是常见填充，先跳过；非零且不是合法 gzip 头会在 inflate 里报损坏。
+        while (strm_.avail_in > 0 && *strm_.next_in == 0) {
+          ++strm_.next_in;
+          --strm_.avail_in;
+        }
+        if (strm_.avail_in == 0) return true;
+        if (inflateReset2(&strm_, 16 + MAX_WBITS) != Z_OK) {
+          fail("GZIP_INFLATE_FAILED", "gzip decoder reset failed");
+          return false;
+        }
+        stream_end_ = false;
+      }
       strm_.next_out = reinterpret_cast<Bytef*>(out);
       strm_.avail_out = sizeof(out);
       const int rc = inflate(&strm_, Z_NO_FLUSH);
@@ -563,15 +579,15 @@ public:
       }
       if (rc == Z_STREAM_END) {
         stream_end_ = true;
-        break;
+        continue;  // 同一段输入里可能还有后续成员
       }
       if (rc != Z_OK && rc != Z_BUF_ERROR) {
         fail("GZIP_INFLATE_FAILED", "gzip response body is corrupt");
         return false;
       }
-      if (rc == Z_BUF_ERROR && produced == 0) break;
+      if (rc == Z_BUF_ERROR && produced == 0) return true;  // 需要更多输入
+      if (strm_.avail_in == 0 && strm_.avail_out > 0) return true;
     }
-    return true;
   }
 
   Result<void> finish() const {
