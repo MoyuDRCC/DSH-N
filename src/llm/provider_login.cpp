@@ -544,6 +544,18 @@ Result<void> runOpenAICodexLogin(compat::AuthorizationSession& session, net::IHt
 
 }  // namespace
 
+Result<std::optional<std::string>> oauthGrantAccessToken(const compat::CredentialStore& store,
+                                                         std::string_view provider_id) {
+  auto rec = store.readGrantJsonRecord("llm-pi-ai/" + std::string(provider_id));
+  if (!rec) return rec.error();
+  if (!rec.value().has_value() || !rec.value()->is_object()) return std::optional<std::string>{};
+  const auto& grant = *rec.value();
+  if (jsonString(grant, "type") != "oauth") return std::optional<std::string>{};
+  const std::string access = jsonString(grant, "access");
+  if (access.empty()) return std::optional<std::string>{};
+  return std::optional<std::string>(access);
+}
+
 void registerPiAiLoginFlows(compat::AuthorizationService& auth, net::IHttpTransport& transport) {
   // GitHub Copilot：oauth 登录（设备码）
   compat::AuthorizationService::Flow copilot;

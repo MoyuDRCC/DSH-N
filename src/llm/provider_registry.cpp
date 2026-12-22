@@ -1,5 +1,6 @@
 #include "llm/protocol_wire.h"
 #include "llm/provider_catalog.h"
+#include "llm/provider_login.h"
 #include "llm/extended_protocols.h"
 
 #include "account/client_identity.h"
@@ -2381,6 +2382,17 @@ public:
           if (ref == profile_.api_key_env) continue;
           auto ok = tryResolveOneRef(ref);
           if (!ok || ok.value()) return ok;
+        }
+      }
+      // OAuth 登录 flow 写入的 grant 记录（records.llm-pi-ai/<provider>）：access 令牌作 Bearer
+      if (credentials_ && (profile_.provider_id == "github-copilot" || profile_.provider_id == "openai-codex")) {
+        auto access = oauthGrantAccessToken(*credentials_, profile_.provider_id);
+        if (!access) return access.error();
+        if (access.value().has_value()) {
+          resolved_secret = SecretString(*access.value());
+          resolved_env_ref.clear();
+          used_account_token = false;
+          return true;
         }
       }
       return false;
