@@ -248,7 +248,8 @@ Result<AgentLoop::StepLlmOutcome> AgentLoop::executeStepLlmWithRetry(
       return ar.error();
     }
 
-    if (isContextOverflowError(err) && overflow_recoveries < 2) {
+    if (isContextOverflowError(err) && overflow_recoveries < 2 &&
+        ctx.opts.context_gov.compaction_config_valid && ctx.opts.context_gov.compaction_auto) {
       ++overflow_recoveries;
       const auto& prev_tools = ctx.header_tracker.previousHeaderTools();
       const auto& comp_tools = prev_tools.empty() ? ctx.step_ctx.tool_schemas : prev_tools;

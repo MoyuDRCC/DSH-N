@@ -149,6 +149,9 @@ int cmdSdkServer(int /*argc*/, char** /*argv*/) {
   deps.default_model = rt.cfg.default_model;
   deps.default_reasoning_effort = rt.cfg.default_reasoning_effort;
   deps.auto_compact_tokens = rt.cfg.auto_compact_tokens;
+  deps.compaction_basic = rt.cfg.compaction_basic;
+  deps.compaction_basic_valid = rt.cfg.compaction_basic_valid;
+  deps.compaction_basic_error = rt.cfg.compaction_basic_error;
   deps.disable_progress_updates = rt.cfg.progress_updates_disabled;
   {
     auto def_opts = rt.session_mgr->defaultAgentOptions();
@@ -220,6 +223,8 @@ int cmdAcpServer(int argc, char** argv) {
     if (rt.cfg.auto_compact_tokens > 0) {
       def_opts.context_gov.auto_compact_trigger_tokens = rt.cfg.auto_compact_tokens;
     }
+    agent::applyCompactionBasicConfig(def_opts.context_gov, rt.cfg.compaction_basic, rt.cfg.compaction_basic_valid,
+                                      rt.cfg.compaction_basic_error);
     def_opts.ui_locale = rt.cfg.language;
     def_opts.disable_progress_updates = rt.cfg.progress_updates_disabled;
     rt.session_mgr->setDefaultAgentOptions(std::move(def_opts));
@@ -242,6 +247,9 @@ int cmdAcpServer(int argc, char** argv) {
   deps.default_model = acp_model;
   deps.default_reasoning_effort = rt.cfg.default_reasoning_effort;
   deps.auto_compact_tokens = rt.cfg.auto_compact_tokens;
+  deps.compaction_basic = rt.cfg.compaction_basic;
+  deps.compaction_basic_valid = rt.cfg.compaction_basic_valid;
+  deps.compaction_basic_error = rt.cfg.compaction_basic_error;
   deps.disable_progress_updates = rt.cfg.progress_updates_disabled;
 
   struct McpSettleOnce {

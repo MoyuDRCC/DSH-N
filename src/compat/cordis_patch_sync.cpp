@@ -106,6 +106,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
   const bool dirty_timeline = !samePluginConfigOnly(cfg, baseline, "timeline");
   const bool dirty_auxiliary =
       (cfg.auxiliary_model != baseline.auxiliary_model) || (cfg.auxiliary_tasks != baseline.auxiliary_tasks);
+  const bool dirty_compaction = (cfg.compaction_basic != baseline.compaction_basic);
   // Windows 默认启用 ui-cua，其余平台默认关闭；恢复平台默认值时清理对应键，反向设置时必须持久写入
   auto cuaEnabled = [](const NativeUiConfig& c) {
     const auto* st = findPluginState(c, "computer-use");
@@ -185,7 +186,8 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
       dirty_action_cards || dirty_session_log || dirty_default_model || dirty_preset ||
       dirty_permission || dirty_deepseek || dirty_providers ||
       dirty_subagent || dirty_web || dirty_cot || dirty_market ||
-      dirty_agent_loop || dirty_shell || dirty_timeline || dirty_auxiliary || dirty_ui_cua || dirty_cua_windows;
+      dirty_agent_loop || dirty_shell || dirty_timeline || dirty_auxiliary || dirty_compaction || dirty_ui_cua ||
+      dirty_cua_windows;
   if (!any_dirty) {
     return false;
   }
@@ -622,6 +624,82 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
       any_changed |= yaml::patchConfigSubBlock(lines, row_id, "@deepseek-ai/dsh-auxiliary-model/slot",
                                                "reasoningEffort", effort_blk);
     }
+  }
+
+  if (dirty_compaction) {
+    const auto& cb = cfg.compaction_basic;
+    auto kv = [](const char* key, bool has, std::string value, bool literal = true) -> yaml::SyncKv {
+      return {key, has ? std::move(value) : std::string{}, !has, literal, true};
+    };
+    std::vector<std::string> limits_blk;
+    if (cb.summary_tool_result_limits &&
+        (cb.summary_tool_result_limits->threshold_chars || cb.summary_tool_result_limits->head_chars ||
+         cb.summary_tool_result_limits->tail_chars)) {
+      const auto& l = *cb.summary_tool_result_limits;
+      limits_blk.push_back("    summaryToolResultLimits:");
+      if (l.threshold_chars) limits_blk.push_back("      thresholdChars: " + std::to_string(*l.threshold_chars));
+      if (l.head_chars) limits_blk.push_back("      headChars: " + std::to_string(*l.head_chars));
+      if (l.tail_chars) limits_blk.push_back("      tailChars: " + std::to_string(*l.tail_chars));
+    }
+    any_changed |= yaml::patchConfigSubBlock(lines, "compaction-basic", "@deepseek-ai/dsh-compaction-basic",
+                                             "summaryToolResultLimits", limits_blk);
+    auto appendPolicyLines = [&](std::vector<std::string>& out, const CompactionPolicyConfig& p) {
+      if (p.threshold_ratio) out.push_back("        thresholdRatio: " + yaml::formatDoubleClean(*p.threshold_ratio));
+      if (p.headroom_tokens) out.push_back("        headroomTokens: " + std::to_string(*p.headroom_tokens));
+      if (p.retain_tail) out.push_back(std::string("        retainTail: ") + (*p.retain_tail ? "true" : "false"));
+      if (p.retain_ratio) out.push_back("        retainRatio: " + yaml::formatDoubleClean(*p.retain_ratio));
+      if (p.retain_tokens) out.push_back("        retainTokens: " + std::to_string(*p.retain_tokens));
+      if (p.quote_ratio) out.push_back("        quoteRatio: " + yaml::formatDoubleClean(*p.quote_ratio));
+      if (p.quote_tokens) out.push_back("        quoteTokens: " + std::to_string(*p.quote_tokens));
+      if (p.quote_before_summary) out.push_back(std::string("        quoteBeforeSummary: ") + (*p.quote_before_summary ? "true" : "false"));
+      if (p.include_failed_tool_calls) out.push_back(std::string("        includeFailedToolCalls: ") + (*p.include_failed_tool_calls ? "true" : "false"));
+      if (p.summarization_provider) out.push_back("        summarizationProvider: " + yaml::formatScalar(*p.summarization_provider));
+      if (p.summarization_model) out.push_back("        summarizationModel: " + yaml::formatScalar(*p.summarization_model));
+      if (p.max_tokens) out.push_back("        maxTokens: " + std::to_string(*p.max_tokens));
+      if (p.min_summary_tokens) out.push_back("        minSummaryTokens: " + std::to_string(*p.min_summary_tokens));
+      if (p.max_summary_omissions) out.push_back("        maxSummaryOmissions: " + std::to_string(*p.max_summary_omissions));
+      if (p.max_pressure_failures) out.push_back("        maxPressureFailures: " + std::to_string(*p.max_pressure_failures));
+      if (p.max_overflow_retries) out.push_back("        maxOverflowRetries: " + std::to_string(*p.max_overflow_retries));
+      if (p.summary_tool_result_limits &&
+          (p.summary_tool_result_limits->threshold_chars || p.summary_tool_result_limits->head_chars ||
+           p.summary_tool_result_limits->tail_chars)) {
+        const auto& l = *p.summary_tool_result_limits;
+        out.push_back("        summaryToolResultLimits:");
+        if (l.threshold_chars) out.push_back("          thresholdChars: " + std::to_string(*l.threshold_chars));
+        if (l.head_chars) out.push_back("          headChars: " + std::to_string(*l.head_chars));
+        if (l.tail_chars) out.push_back("          tailChars: " + std::to_string(*l.tail_chars));
+      }
+    };
+    std::vector<std::string> policies_blk;
+    if (!cb.model_policies.empty()) {
+      policies_blk.push_back("    modelPolicies:");
+      for (const auto& p : cb.model_policies) {
+        policies_blk.push_back("      - provider: " + yaml::formatScalar(p.provider));
+        policies_blk.push_back("        model: " + yaml::formatScalar(p.model));
+        appendPolicyLines(policies_blk, p);
+      }
+    }
+    any_changed |= yaml::patchConfigSubBlock(lines, "compaction-basic", "@deepseek-ai/dsh-compaction-basic",
+                                             "modelPolicies", policies_blk);
+    std::vector<yaml::SyncKv> entries;
+  entries.push_back(kv("thresholdRatio", cb.threshold_ratio.has_value(), cb.threshold_ratio ? yaml::formatDoubleClean(*cb.threshold_ratio) : ""));
+  entries.push_back(kv("headroomTokens", cb.headroom_tokens.has_value(), cb.headroom_tokens ? std::to_string(*cb.headroom_tokens) : ""));
+  entries.push_back(kv("retainTail", cb.retain_tail.has_value(), cb.retain_tail ? (*cb.retain_tail ? "true" : "false") : ""));
+  entries.push_back(kv("retainRatio", cb.retain_ratio.has_value(), cb.retain_ratio ? yaml::formatDoubleClean(*cb.retain_ratio) : ""));
+  entries.push_back(kv("retainTokens", cb.retain_tokens.has_value(), cb.retain_tokens ? std::to_string(*cb.retain_tokens) : ""));
+  entries.push_back(kv("quoteRatio", cb.quote_ratio.has_value(), cb.quote_ratio ? yaml::formatDoubleClean(*cb.quote_ratio) : ""));
+  entries.push_back(kv("quoteTokens", cb.quote_tokens.has_value(), cb.quote_tokens ? std::to_string(*cb.quote_tokens) : ""));
+  entries.push_back(kv("quoteBeforeSummary", cb.quote_before_summary.has_value(), cb.quote_before_summary ? (*cb.quote_before_summary ? "true" : "false") : ""));
+  entries.push_back(kv("includeFailedToolCalls", cb.include_failed_tool_calls.has_value(), cb.include_failed_tool_calls ? (*cb.include_failed_tool_calls ? "true" : "false") : ""));
+  entries.push_back(kv("summarizationProvider", cb.summarization_provider.has_value(), cb.summarization_provider ? *cb.summarization_provider : "", false));
+  entries.push_back(kv("summarizationModel", cb.summarization_model.has_value(), cb.summarization_model ? *cb.summarization_model : "", false));
+  entries.push_back(kv("maxTokens", cb.max_tokens.has_value(), cb.max_tokens ? std::to_string(*cb.max_tokens) : ""));
+  entries.push_back(kv("minSummaryTokens", cb.min_summary_tokens.has_value(), cb.min_summary_tokens ? std::to_string(*cb.min_summary_tokens) : ""));
+  entries.push_back(kv("maxSummaryOmissions", cb.max_summary_omissions.has_value(), cb.max_summary_omissions ? std::to_string(*cb.max_summary_omissions) : ""));
+  entries.push_back(kv("maxPressureFailures", cb.max_pressure_failures.has_value(), cb.max_pressure_failures ? std::to_string(*cb.max_pressure_failures) : ""));
+  entries.push_back(kv("maxOverflowRetries", cb.max_overflow_retries.has_value(), cb.max_overflow_retries ? std::to_string(*cb.max_overflow_retries) : ""));
+    entries.push_back(kv("auto", cb.auto_enabled.has_value(), cb.auto_enabled ? (*cb.auto_enabled ? "true" : "false") : ""));
+    any_changed |= yaml::patchSectionInPlace(lines, {"compaction-basic", "@deepseek-ai/dsh-compaction-basic", std::move(entries)});
   }
 
   if (dirty_cot) {

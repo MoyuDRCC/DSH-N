@@ -344,6 +344,8 @@ void AppController::dispatchPromptTurn(std::string prompt,
     opts.selection = cur_sel;
     opts.max_steps_per_turn = cfg.max_agent_steps;
     opts.context_gov.auto_compact_trigger_tokens = cfg.auto_compact_tokens;
+    agent::applyCompactionBasicConfig(opts.context_gov, cfg.compaction_basic, cfg.compaction_basic_valid,
+                                      cfg.compaction_basic_error);
     if (opts.selection.max_tokens <= 0) {
       if (auto mdef = self->providers_->findModelDefinition(cur_sel.provider, cur_sel.model)) {
         opts.selection.max_tokens = mdef->max_tokens;

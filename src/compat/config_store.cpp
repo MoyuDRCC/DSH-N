@@ -79,6 +79,9 @@ void resetSharedFieldsToDefaults(NativeUiConfig& cfg) {
   cfg.default_reasoning_effort = def.default_reasoning_effort;
   cfg.auxiliary_model = def.auxiliary_model;
   cfg.auxiliary_tasks.clear();
+  cfg.compaction_basic = def.compaction_basic;
+  cfg.compaction_basic_valid = def.compaction_basic_valid;
+  cfg.compaction_basic_error = def.compaction_basic_error;
   cfg.default_permission_mode = def.default_permission_mode;
   cfg.default_agent_preset = def.default_agent_preset;
   cfg.deepseek_base_url.clear();
@@ -450,6 +453,9 @@ Result<AuxiliaryWriteResult> ConfigStore::mutateAuxiliaryRow(std::string_view ns
     std::scoped_lock rlk(resolution_mu_);
     last_resolution_.config.auxiliary_model = shared_baseline_.auxiliary_model;
     last_resolution_.config.auxiliary_tasks = shared_baseline_.auxiliary_tasks;
+    last_resolution_.config.compaction_basic = shared_baseline_.compaction_basic;
+    last_resolution_.config.compaction_basic_valid = shared_baseline_.compaction_basic_valid;
+    last_resolution_.config.compaction_basic_error = shared_baseline_.compaction_basic_error;
     last_resolution_.layers = std::move(layers);
     last_resolution_.sources = std::move(sources);
     last_resolution_.diagnostics = std::move(diagnostics);
@@ -774,6 +780,9 @@ Result<McpPatchSnapshot> ConfigStore::mutateMcpPatch(
     std::scoped_lock rlk(resolution_mu_);
     // 本次只改动了 MCP 段：只更新 mcp_servers，保留 resolution 里来自本地 config.json 的 plugins/layout 等字段
     last_resolution_.config.mcp_servers = shared_baseline_.mcp_servers;
+    last_resolution_.config.compaction_basic = shared_baseline_.compaction_basic;
+    last_resolution_.config.compaction_basic_valid = shared_baseline_.compaction_basic_valid;
+    last_resolution_.config.compaction_basic_error = shared_baseline_.compaction_basic_error;
     last_resolution_.layers = std::move(layers);
     last_resolution_.sources = std::move(srcs);
     last_resolution_.diagnostics = std::move(diags);
@@ -823,6 +832,29 @@ Result<void> ConfigStore::save(const NativeUiConfig& cfg) const {
     return sync_res.error();
   }
   const bool written = sync_res.value();
+  // 写后按磁盘实际共享层重新解析 compaction-basic：不能沿用调用方可能陈旧的 valid/error 瞬态字段，
+  // 也不能只校验内存 raw（disabled:true、未知键等非 raw 标记仍可能让该行保持失效）。
+  bool compaction_valid = baseline.compaction_basic_valid;
+  std::string compaction_error = baseline.compaction_basic_error;
+  CompactionBasicConfig compaction_raw = baseline.compaction_basic;
+  if (written || !had_baseline) {
+    NativeUiConfig post_shared;
+    auto post_read = loadSharedCordisLayers(home_cordis_patch_path_, cordis_patch_path_, overlay_paths_,
+                                             post_shared, nullptr);
+    if (post_read.ok()) {
+      compaction_valid = post_shared.compaction_basic_valid;
+      compaction_error = post_shared.compaction_basic_error;
+      compaction_raw = post_shared.compaction_basic;
+    } else {
+      // 共享层整体不可读时仍按调用方 raw 校验，不把未知状态伪报为 valid。
+      const auto compaction_issues = validateCompactionBasicConfig(cfg.compaction_basic);
+      compaction_valid = compaction_issues.empty();
+      compaction_error = compaction_valid
+          ? std::string()
+          : std::string("compaction-basic configuration is invalid; automatic compaction is disabled");
+      compaction_raw = cfg.compaction_basic;
+    }
+  }
   if (!had_baseline) {
     shared_baseline_ = cfg;
     has_shared_baseline_ = true;
@@ -837,12 +869,18 @@ Result<void> ConfigStore::save(const NativeUiConfig& cfg) const {
       last_desktop_patch_stamp_ = readFileStamp(cordis_patch_path_);
     }
   }
+  shared_baseline_.compaction_basic = compaction_raw;
+  shared_baseline_.compaction_basic_valid = compaction_valid;
+  shared_baseline_.compaction_basic_error = compaction_error;
 
   // 共享 patch 的成功保存立即反映到运行期快照（无需重新读盘）：辅助模型任务在下次请求读取新值
   {
     std::scoped_lock rlk(resolution_mu_);
     last_resolution_.config.auxiliary_model = cfg.auxiliary_model;
     last_resolution_.config.auxiliary_tasks = cfg.auxiliary_tasks;
+    last_resolution_.config.compaction_basic = compaction_raw;
+    last_resolution_.config.compaction_basic_valid = compaction_valid;
+    last_resolution_.config.compaction_basic_error = compaction_error;
   }
 
   // 2. 仅持久化 DSH-N 特有配置至 dsh-native/config.json（绝不重复落盘任何共享字段）

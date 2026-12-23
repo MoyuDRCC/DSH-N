@@ -185,6 +185,8 @@ Result<std::shared_ptr<agent::AgentLoop>> AppController::attachExistingAgentOnSt
   }
   opts.max_steps_per_turn = cfg.max_agent_steps;
   opts.context_gov.auto_compact_trigger_tokens = cfg.auto_compact_tokens;
+  agent::applyCompactionBasicConfig(opts.context_gov, cfg.compaction_basic, cfg.compaction_basic_valid,
+                                    cfg.compaction_basic_error);
   opts.workspace_root = cwd_utf8;
   opts.preset = preset.empty() ? "standard" : preset;
   opts.ui_locale = cfg.language;

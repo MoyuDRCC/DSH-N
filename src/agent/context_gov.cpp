@@ -15,6 +15,44 @@
 
 namespace dsh::agent {
 
+void applyCompactionBasicConfig(ContextGovConfig& cfg, const compat::CompactionBasicConfig& raw,
+                                bool valid, std::string_view error) {
+  auto fail = [&](std::string message) {
+    cfg.compaction = compat::ResolvedCompactionPolicy{};
+    cfg.compaction_model_policies.clear();
+    cfg.headroom_tokens = cfg.compaction.headroom_tokens;
+    cfg.summary_max_tokens = cfg.compaction.max_tokens;
+    cfg.compaction_auto = false;
+    cfg.compaction_config_valid = false;
+    cfg.compaction_config_error = std::move(message);
+  };
+  if (!valid) {
+    fail(error.empty() ? std::string("compaction-basic configuration is invalid") : std::string(error));
+    return;
+  }
+  auto resolved = compat::resolveCompactionBasicConfig(raw);
+  if (!resolved) {
+    fail(resolved.error().message);
+    return;
+  }
+  cfg.compaction = resolved.value().defaults;
+  cfg.compaction_model_policies = std::move(resolved.value().model_policies);
+  cfg.compaction_auto = resolved.value().auto_enabled;
+  cfg.compaction_config_valid = true;
+  cfg.compaction_config_error.clear();
+  cfg.headroom_tokens = cfg.compaction.headroom_tokens;
+  cfg.summary_max_tokens = cfg.compaction.max_tokens;
+}
+
+const compat::ResolvedCompactionPolicy& resolveCompactionPolicy(const ContextGovConfig& cfg,
+                                                                std::string_view provider,
+                                                                std::string_view model) {
+  for (const auto& p : cfg.compaction_model_policies) {
+    if (p.provider == provider && p.model == model) return p.policy;
+  }
+  return cfg.compaction;
+}
+
 namespace {
 
 // 简洁语言无关的检查点压缩指令，复用前缀 KV Cache
@@ -451,7 +489,7 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     int64_t now_ms,
     std::optional<int> open_turn,
     std::optional<std::string> source_command_id,
-    int summary_max_tokens,
+    int64_t summary_max_tokens,
     std::stop_token stop,
     std::string_view session_id,
     std::string_view preset_compaction_id,
@@ -493,7 +531,7 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
 
   llm::GenerateRequest req;
   req.selection = target_sel;
-  int eff_max_tokens = std::max(512, summary_max_tokens);
+  int64_t eff_max_tokens = std::max<int64_t>(512, summary_max_tokens);
   if (auto mdef = providers->findModelDefinition(target_sel.provider, target_sel.model);
       mdef && mdef->max_tokens > 0 && eff_max_tokens > mdef->max_tokens) {
     eff_max_tokens = mdef->max_tokens;

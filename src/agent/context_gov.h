@@ -2,6 +2,7 @@
 
 #include "base/result.h"
 #include "compat/attachments.h"
+#include "compat/compaction_config.h"
 #include "compat/session_types.h"
 #include "llm/provider.h"
 #include "llm/types.h"
@@ -24,9 +25,22 @@ struct ContextGovConfig {
   int64_t auto_compact_trigger_tokens = 0;   // 0 表示由 computeAutoCompactTrigger 按模型上下文窗口动态计算
   int64_t headroom_tokens = 65'536;          // headroomTokens：为压缩留出输出余量
   int64_t retain_recent_tokens = 20'000;     // 常规压力压缩尾部保留预算
-  int summary_max_tokens = 65'536;           // 默认 maxTokens = headroomTokens（受目标模型 max_tokens 上限约束）
-  int compaction_retries = 1;                // 单次压力检查最多追加重试 1 次
+  int64_t summary_max_tokens = 65'536;       // 默认 maxTokens = headroomTokens（受目标模型 max_tokens 上限约束）
+  compat::ResolvedCompactionPolicy compaction;  // compaction-basic 全局默认（完整政策）
+  std::vector<compat::ResolvedCompactionModelPolicy> compaction_model_policies;
+  bool compaction_auto = true;
+  bool compaction_config_valid = true;
+  std::string compaction_config_error;
 };
+
+// 将严格校验后的 compaction-basic 原始配置复制/解析到运行期政策；无效时整行默认且停用自动压缩。
+void applyCompactionBasicConfig(ContextGovConfig& cfg, const compat::CompactionBasicConfig& raw,
+                                bool valid = true, std::string_view error = {});
+
+// 精确 provider/model 政策选择；无匹配返回全局 compaction。
+const compat::ResolvedCompactionPolicy& resolveCompactionPolicy(const ContextGovConfig& cfg,
+                                                                std::string_view provider,
+                                                                std::string_view model);
 
 enum class CompactionTrigger : uint8_t {
   Pressure,
@@ -88,7 +102,7 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     int64_t now_ms,
     std::optional<int> open_turn,
     std::optional<std::string> source_command_id,
-    int summary_max_tokens,
+    int64_t summary_max_tokens,
     std::stop_token stop,
     std::string_view session_id = {},
     std::string_view preset_compaction_id = {},

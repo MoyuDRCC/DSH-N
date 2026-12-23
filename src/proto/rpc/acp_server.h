@@ -35,6 +35,9 @@ struct AcpServerDeps {
   std::string default_model;
   std::string default_reasoning_effort;
   int64_t auto_compact_tokens = 0;
+  compat::CompactionBasicConfig compaction_basic;
+  bool compaction_basic_valid = true;
+  std::string compaction_basic_error;
   bool disable_progress_updates = false;
   size_t session_list_page_size = 100;
 };

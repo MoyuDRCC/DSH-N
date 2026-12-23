@@ -108,7 +108,8 @@ inline bool isMappedRowId(std::string_view id) {
       "ui-settings", "ui-conversation", "locale", "ui-locale", "ui-chat", "ui-theme", "action-cards",
       "session-log-deepseek", "subagent", "subagent-model-selection-settings", "web", "web-deepseek-api",
       "web-search-deepseek", "agent-loop", "pwsh-sandbox", "bash-sandbox", "timeline-experimental",
-      "cot-translation", "cua-windows", "ui-cua", "plugin-market", "llm-deepseek", "llm-pi-ai"};
+      "cot-translation", "cua-windows", "ui-cua", "plugin-market", "llm-deepseek", "llm-pi-ai",
+      "compaction-basic"};
   for (const auto k : kIds) if (k == id) return true;
   return id == "translator" || id == "auxiliary-model" || id.starts_with("auxiliary-model-");
 }
@@ -127,6 +128,7 @@ inline bool isHandledElsewhereRowId(std::string_view id) {
 
 // 会被 DSH-N 消费的行配置顶层键：用于在应用前检测被消费字段子树中的 !!js。
 inline bool isConsumedConfigKey(const std::string& rid, std::string_view k) {
+  if (rid == "compaction-basic") return true;
   if (rid == "agent-default-model") return k == "provider" || k == "model" || k == "reasoningEffort";
   if (rid == "permission" || rid == "sandbox-policy") return k == "defaultPreset" || k == "mode";
   if (rid == "agent-preset-registry") return k == "selectedDefault" || k == "default" || k == "defaultPreset";
@@ -305,6 +307,11 @@ class ConfigMapper {
   std::optional<bool> cua_win_block_input_;
   ConfigSource cua_win_block_src_;
 };
+
+// compaction-basic 行的严格解析：任一未知/非法键整行拒绝并停用自动压缩。
+bool applyCompactionBasicConfigFragment(NativeUiConfig& cfg, std::vector<ConfigSource>& sources,
+                                        std::vector<ConfigDiagnostic>& diags, const ConfigSource& src,
+                                        const OJson& obj);
 
 nlohmann::json& ensureJsonObject(nlohmann::json& parent, const std::string& key);
 

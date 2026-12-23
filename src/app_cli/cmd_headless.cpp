@@ -461,6 +461,47 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
         {"candidatesConfigured", c.auxiliary_model.candidates_configured},
         {"candidates", std::move(auxiliary_candidates)},
     };
+    auto compactionPolicyJson = [](const compat::ResolvedCompactionPolicy& p) {
+      nlohmann::json limits = {{"thresholdChars", p.summary_limit_threshold_chars},
+                               {"headChars", p.summary_limit_head_chars},
+                               {"tailChars", p.summary_limit_tail_chars}};
+      return nlohmann::json{
+          {"thresholdRatio", p.threshold_ratio},
+          {"headroomTokens", p.headroom_tokens},
+          {"retainTail", p.retain_tail},
+          {"retainRatio", p.retain_ratio ? nlohmann::json(*p.retain_ratio) : nlohmann::json(nullptr)},
+          {"retainTokens", p.retain_tokens ? nlohmann::json(*p.retain_tokens) : nlohmann::json(nullptr)},
+          {"quoteRatio", p.quote_ratio},
+          {"quoteTokens", p.quote_tokens},
+          {"quoteBeforeSummary", p.quote_before_summary},
+          {"includeFailedToolCalls", p.include_failed_tool_calls},
+          {"summarizationProvider", p.summarization_provider},
+          {"summarizationModel", p.summarization_model},
+          {"maxTokens", p.max_tokens},
+          {"minSummaryTokens", p.min_summary_tokens},
+          {"maxSummaryOmissions", p.max_summary_omissions},
+          {"summaryToolResultLimits", std::move(limits)},
+          {"maxPressureFailures", p.max_pressure_failures},
+          {"maxOverflowRetries", p.max_overflow_retries},
+      };
+    };
+    nlohmann::json compaction_basic = {{"valid", c.compaction_basic_valid}, {"error", c.compaction_basic_error}};
+    auto compact_resolved = c.compaction_basic_valid ? compat::resolveCompactionBasicConfig(c.compaction_basic)
+                                                     : Result<compat::ResolvedCompactionConfig>{
+                                                           Error::make(ErrorDomain::Format, "COMPACTION_CONFIG_INVALID",
+                                                                       c.compaction_basic_error)};
+    if (compact_resolved.ok()) {
+      nlohmann::json policies = nlohmann::json::array();
+      for (const auto& p : compact_resolved.value().model_policies) {
+        policies.push_back({{"provider", p.provider}, {"model", p.model}, {"policy", compactionPolicyJson(p.policy)}});
+      }
+      compaction_basic["auto"] = compact_resolved.value().auto_enabled;
+      compaction_basic["policy"] = compactionPolicyJson(compact_resolved.value().defaults);
+      compaction_basic["modelPolicies"] = std::move(policies);
+    } else {
+      compaction_basic["auto"] = false;
+    }
+
     return {
         {"defaultProvider", c.default_provider},
         {"defaultModel", c.default_model},
@@ -476,6 +517,7 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
         {"lspServers", std::move(lsps)},
         {"auxiliaryModel", std::move(auxiliary_model)},
         {"auxiliaryTasks", std::move(auxiliary_tasks)},
+        {"compactionBasic", std::move(compaction_basic)},
     };
   };
   if (dump_config_schema) {
@@ -496,6 +538,7 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
             {"lspServers", {{"type", "array"}}},
             {"auxiliaryModel", {{"type", "object"}}},
             {"auxiliaryTasks", {{"type", "object"}}},
+            {"compactionBasic", {{"type", "object"}}},
         }},
     };
     std::cout << schema.dump(2) << '\n';
@@ -655,6 +698,8 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
   if (rt.cfg.auto_compact_tokens > 0) {
     opts.context_gov.auto_compact_trigger_tokens = rt.cfg.auto_compact_tokens;
   }
+  agent::applyCompactionBasicConfig(opts.context_gov, rt.cfg.compaction_basic, rt.cfg.compaction_basic_valid,
+                                    rt.cfg.compaction_basic_error);
   opts.workspace_root = cwd_utf8;
   opts.ui_locale = rt.cfg.language;
   opts.disable_progress_updates = rt.cfg.progress_updates_disabled;

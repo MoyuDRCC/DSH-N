@@ -305,7 +305,7 @@ private:
                                                const llm::ModelSelection& comp_sel,
                                                const std::vector<llm::ToolSchema>& comp_tools,
                                                std::optional<int> open_turn,
-                                               int summary_max_tokens,
+                                               int64_t summary_max_tokens,
                                                std::stop_token stop);
   Result<bool> runCompactionPass(const StepRuntimeBundle& ctx,
                                  int64_t retain_tok,

@@ -280,6 +280,8 @@ int cmdChat(int argc, char** argv) {
   if (cfg.auto_compact_tokens > 0) {
     opts.context_gov.auto_compact_trigger_tokens = cfg.auto_compact_tokens;
   }
+  dsh::agent::applyCompactionBasicConfig(opts.context_gov, cfg.compaction_basic, cfg.compaction_basic_valid,
+                                          cfg.compaction_basic_error);
   opts.workspace_root = *hdr.cwd;
   opts.preset = preset;
   opts.plan_mode = plan_mode;

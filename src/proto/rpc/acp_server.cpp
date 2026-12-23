@@ -430,6 +430,8 @@ nlohmann::json AcpServer::handleSessionNew(const nlohmann::json& params) {
   if (deps_.auto_compact_tokens > 0) {
     opts.context_gov.auto_compact_trigger_tokens = deps_.auto_compact_tokens;
   }
+  agent::applyCompactionBasicConfig(opts.context_gov, deps_.compaction_basic, deps_.compaction_basic_valid,
+                                    deps_.compaction_basic_error);
   opts.workspace_root = resolved_cwd;
   opts.disable_progress_updates = deps_.disable_progress_updates;
 
@@ -525,6 +527,8 @@ nlohmann::json AcpServer::handleSessionResume(const nlohmann::json& params) {
   if (deps_.auto_compact_tokens > 0) {
     opts.context_gov.auto_compact_trigger_tokens = deps_.auto_compact_tokens;
   }
+  agent::applyCompactionBasicConfig(opts.context_gov, deps_.compaction_basic, deps_.compaction_basic_valid,
+                                    deps_.compaction_basic_error);
   opts.workspace_root = *hdr->cwd;
   opts.disable_progress_updates = deps_.disable_progress_updates;
 

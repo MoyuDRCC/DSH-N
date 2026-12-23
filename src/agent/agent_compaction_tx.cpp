@@ -65,7 +65,7 @@ Result<bool> runLlmCompactionTransactionCore(const AgentLoop::CompactionTxHooks&
                                              const llm::ModelSelection& comp_sel,
                                              const std::vector<llm::ToolSchema>& comp_tools,
                                              std::optional<int> open_turn,
-                                             int summary_max_tokens,
+                                             int64_t summary_max_tokens,
                                              std::string_view focus_instructions,
                                              const std::optional<std::string>& source_command_id,
                                              std::stop_token stop) {
@@ -186,6 +186,10 @@ Result<bool> AgentLoop::compactHistoryWithOptions(const CompactOptions& opts, st
   if (!turn_lk.owns_lock() || status() == AgentStatus::Running) {
     return Error::make(ErrorDomain::Internal, "AGENT_BUSY", "Cannot compact while agent turn is running");
   }
+  if (!options().context_gov.compaction_config_valid) {
+    return Error::make(ErrorDomain::Format, "COMPACTION_CONFIG_INVALID",
+                       "Cannot compact: compaction-basic configuration is invalid; automatic compaction is disabled");
+  }
   // 压缩入口在 cancel_mu_ 下重置上次取消标记，避免历史轮曾被中断导致压缩期间排队的新提问被跳过滞留
   {
     std::scoped_lock lk(cancel_mu_);
@@ -248,7 +252,7 @@ Result<bool> AgentLoop::executeLlmCompactionTransaction(int64_t retain_tok,
                                                         const llm::ModelSelection& comp_sel,
                                                         const std::vector<llm::ToolSchema>& comp_tools,
                                                         std::optional<int> open_turn,
-                                                        int summary_max_tokens,
+                                                        int64_t summary_max_tokens,
                                                         std::stop_token stop) {
   const auto hooks = makeCompactionTxHooks();
   return runLlmCompactionTransactionCore(
@@ -261,6 +265,7 @@ Result<bool> AgentLoop::runCompactionPass(const StepRuntimeBundle& ctx,
                                           const std::vector<llm::ToolSchema>& comp_tools,
                                           bool reconcile_after,
                                           std::stop_token turn_stop) {
+  if (!ctx.opts.context_gov.compaction_config_valid) return false;
   if (ctx.preset.id != "minimal") {
     ContextGovConfig prune_cfg = ctx.opts.context_gov;
     prune_cfg.retain_recent_tokens = retain_tok;
@@ -280,26 +285,17 @@ Result<bool> AgentLoop::runCompactionPass(const StepRuntimeBundle& ctx,
   if (retain_tok > 0 && measureCurrentTokens() <= ctx.compact_trigger) {
     return true;
   }
-  // 常规压力压缩按 compaction_retries 最多尝试 1 + retries 次
-  const int max_attempts = (retain_tok > 0) ? (1 + std::max(0, ctx.opts.context_gov.compaction_retries)) : 1;
-  bool compacted_any = false;
-  for (int attempt = 0; attempt < max_attempts; ++attempt) {
-    auto tx = executeLlmCompactionTransaction(
-        retain_tok, comp_sel, comp_tools, ctx.turn, ctx.opts.context_gov.summary_max_tokens, turn_stop);
-    if (!tx) {
-      if (tx.error().domain == ErrorDomain::Io || tx.error().domain == ErrorDomain::LockContention) {
-        return tx.error();
-      }
-      DSH_LOG_WARN("agent", "Compaction skipped due to summarizer failure: " + tx.error().message);
-      break;
+  // 单次压力检查最多自动摘要一次（compactionRetries 已退役）。
+  auto tx = executeLlmCompactionTransaction(
+      retain_tok, comp_sel, comp_tools, ctx.turn, ctx.opts.context_gov.summary_max_tokens, turn_stop);
+  if (!tx) {
+    if (tx.error().domain == ErrorDomain::Io || tx.error().domain == ErrorDomain::LockContention) {
+      return tx.error();
     }
-    if (!tx.value()) break;
-    compacted_any = true;
-    if (retain_tok <= 0 || measureCurrentTokens() <= ctx.compact_trigger) {
-      break;
-    }
+    DSH_LOG_WARN("agent", "Compaction skipped due to summarizer failure: " + tx.error().message);
+    return false;
   }
-  if (!compacted_any) return false;
+  if (!tx.value()) return false;
   if (reconcile_after) {
     auto restore_evs = withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
       return buildStepReconcileBatch(evs, ctx.sp_in, ctx.boot, ctx.preset,

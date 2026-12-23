@@ -66,6 +66,10 @@ void ConfigMapper::applyConfig(const ConfigFragment& frag) {
     for (auto it = obj.begin(); it != obj.end(); ++it) unknownField(src, rid + "." + it.key());
     return;
   }
+  if (rid == "compaction-basic") {
+    applyCompactionBasicConfigFragment(cfg_, sources_, diags_, src, obj);
+    return;
+  }
 
   // 辅助模型：共享行与各任务独立行（auxiliary-model / auxiliary-model-<task>）。
   // 形状在加载期校验；调用期的模型能力（reasoning 等级）由 LLM 选择器再验证。

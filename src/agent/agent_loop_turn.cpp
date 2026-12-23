@@ -474,7 +474,8 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
         return measureConversationTokens(evs, comp_tools, supports_images).total_tokens;
       });
       const int64_t pre_total = existing_toks + pending_toks;
-      if (compact_trigger > 0 && pre_total > compact_trigger) {
+      if (opts_snap.context_gov.compaction_config_valid && opts_snap.context_gov.compaction_auto &&
+          compact_trigger > 0 && pre_total > compact_trigger) {
         int64_t scaled_retain = computeScaledRetainTokens(
             ctx_win, sel.max_tokens, compact_trigger, opts_snap.context_gov.retain_recent_tokens);
         // 若正从更大窗口模型切换到更小窗口模型，使用上一个应答模型完成预压缩以命中其热缓存并避免新模型爆窗

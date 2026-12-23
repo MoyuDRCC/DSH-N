@@ -51,6 +51,12 @@ void ConfigMapper::taintPlugin(const std::string& rid) {
   else if (rid == "pwsh-sandbox" || rid == "bash-sandbox") cfg_.plugins["shell"].enabled = false;
   else if (rid == "cot-translation") cfg_.plugins["cot-translation"].enabled = false;
   else if (rid == "plugin-market") cfg_.plugins["plugin-market"].enabled = false;
+  else if (rid == "compaction-basic") {
+    cfg_.compaction_basic = CompactionBasicConfig{};
+    cfg_.compaction_basic_valid = false;
+    cfg_.compaction_basic_error = "compaction-basic configuration cannot be applied; automatic compaction is disabled";
+    std::erase_if(sources_, [](const ConfigSource& s) { return s.key.starts_with("compaction-basic."); });
+  }
 }
 
 void ConfigMapper::parseRetryPolicy(const OJson& v, RetryPolicyConfig& out, const ConfigSource& src, const std::string& base) {
@@ -303,6 +309,15 @@ void ConfigMapper::applyFinalDisabled(const RowInfo& row) {
       addDiagnostic(diags_, src, std::string(kConfigDiagUnsupportedOption), rid + ".disabled",
                     "DSH-N cannot disable the built-in '" + rid + "' adapter row; its configured routes are ignored");
     }
+    return;
+  }
+  if (rid == "compaction-basic") {
+    if (!row.disabled.value) return;
+    cfg_.compaction_basic = CompactionBasicConfig{};
+    cfg_.compaction_basic_valid = false;
+    cfg_.compaction_basic_error = "compaction-basic row is disabled; automatic compaction is disabled";
+    std::erase_if(sources_, [](const ConfigSource& s) { return s.key.starts_with("compaction-basic."); });
+    disabled_rows_.insert(rid);
     return;
   }
   if (!isMappedRowId(rid)) return;

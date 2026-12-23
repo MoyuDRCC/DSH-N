@@ -388,6 +388,8 @@ nlohmann::json HarnessSdkServer::handleInitialize(const nlohmann::json& params) 
     if (deps_.auto_compact_tokens > 0) {
       def_opts.context_gov.auto_compact_trigger_tokens = deps_.auto_compact_tokens;
     }
+    agent::applyCompactionBasicConfig(def_opts.context_gov, deps_.compaction_basic, deps_.compaction_basic_valid,
+                                      deps_.compaction_basic_error);
     deps_.session_mgr->setDefaultAgentOptions(std::move(def_opts));
   }
 
@@ -807,6 +809,8 @@ std::shared_ptr<HarnessSdkServer::OwnedSessionRecord> HarnessSdkServer::openOrRe
     if (deps_.auto_compact_tokens > 0) {
       opts.context_gov.auto_compact_trigger_tokens = deps_.auto_compact_tokens;
     }
+    agent::applyCompactionBasicConfig(opts.context_gov, deps_.compaction_basic, deps_.compaction_basic_valid,
+                                      deps_.compaction_basic_error);
     opts.workspace_root = base_cwd;
     opts.disable_progress_updates = deps_.disable_progress_updates;
     opts.interaction_gate = question_gate_.get();

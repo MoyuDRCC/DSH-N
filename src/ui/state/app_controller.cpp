@@ -160,6 +160,8 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
     def_opts.selection.reasoning_effort = config_.default_reasoning_effort;
     def_opts.max_steps_per_turn = config_.max_agent_steps;
     def_opts.context_gov.auto_compact_trigger_tokens = config_.auto_compact_tokens;
+    agent::applyCompactionBasicConfig(def_opts.context_gov, config_.compaction_basic, config_.compaction_basic_valid,
+                                      config_.compaction_basic_error);
     def_opts.preset = config_.default_agent_preset;
     def_opts.permission_preset = agent::normalizePermissionPreset(config_.default_permission_mode);
     def_opts.sandbox_mode = init_sandbox;

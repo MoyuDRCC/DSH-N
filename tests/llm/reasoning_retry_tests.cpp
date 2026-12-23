@@ -754,6 +754,407 @@ void testAuxiliaryModelSelectionAndConfig() {
     DSH_CHECK(!lim_cfg3.plugins.at("cot-translation").config.contains("llm_max_output_tokens"));
   }
 
+  // WP2.3A compaction-basic：默认、严格校验、模型政策继承/精确路由、JSON→store→sync→读回幂等。
+  {
+    using compat::CompactionBasicConfig;
+    using compat::CompactionModelPolicyConfig;
+    using compat::CompactionToolResultLimitsConfig;
+    const CompactionBasicConfig raw;
+    DSH_CHECK(compat::validateCompactionBasicConfig(raw).empty());
+    const auto defaults_res = compat::resolveCompactionBasicConfig(raw);
+    DSH_CHECK(defaults_res.ok());
+    const auto& d = defaults_res.value().defaults;
+    DSH_CHECK(d.threshold_ratio == 0.8 && d.headroom_tokens == 65536 && !d.retain_tail);
+    DSH_CHECK(d.retain_ratio && *d.retain_ratio == 0.16 && !d.retain_tokens.has_value());
+    DSH_CHECK(d.quote_ratio == 0.16 && d.quote_tokens == 32768 && !d.quote_before_summary && !d.include_failed_tool_calls);
+    DSH_CHECK(d.summarization_provider.empty() && d.summarization_model.empty());
+    DSH_CHECK(d.max_tokens == 65536 && d.min_summary_tokens == 16384 && d.max_summary_omissions == 3);
+    DSH_CHECK(d.summary_limit_threshold_chars == 2048 && d.summary_limit_head_chars == 1536 && d.summary_limit_tail_chars == 448);
+    DSH_CHECK(d.max_pressure_failures == 3 && d.max_overflow_retries == 1);
+    DSH_CHECK(defaults_res.value().auto_enabled && defaults_res.value().model_policies.empty());
+    DSH_CHECK(std::string(kConfigDiagUnsupportedField) == "UNSUPPORTED_CONFIG_FIELD");
+    auto hasIssue = [](const CompactionBasicConfig& c, const std::string& key) {
+      for (const auto& issue : compat::validateCompactionBasicConfig(c)) if (issue.key == key) return true;
+      return false;
+    };
+    auto bad = [&](auto mutate, const char* key) {
+      auto c = raw;
+      mutate(c);
+      DSH_CHECK(hasIssue(c, key));
+      DSH_CHECK(!compat::resolveCompactionBasicConfig(c).ok());
+    };
+    bad([](CompactionBasicConfig& c) { c.threshold_ratio = 0.0; }, "thresholdRatio");
+    bad([](CompactionBasicConfig& c) { c.threshold_ratio = 1.01; }, "thresholdRatio");
+    bad([](CompactionBasicConfig& c) { c.headroom_tokens = -1; }, "headroomTokens");
+    bad([](CompactionBasicConfig& c) { c.retain_ratio = 0.0; }, "retainRatio");
+    bad([](CompactionBasicConfig& c) { c.retain_tokens = -1; }, "retainTokens");
+    bad([](CompactionBasicConfig& c) { c.retain_ratio = 0.2; c.retain_tokens = 5; }, "retainRatio");
+    bad([](CompactionBasicConfig& c) { c.quote_ratio = 0.0; }, "quoteRatio");
+    bad([](CompactionBasicConfig& c) { c.quote_tokens = -1; }, "quoteTokens");
+    bad([](CompactionBasicConfig& c) { c.max_tokens = 0; }, "maxTokens");
+    bad([](CompactionBasicConfig& c) { c.min_summary_tokens = 0; }, "minSummaryTokens");
+    bad([](CompactionBasicConfig& c) { c.max_summary_omissions = -1; }, "maxSummaryOmissions");
+    bad([](CompactionBasicConfig& c) { c.max_pressure_failures = 0; }, "maxPressureFailures");
+    bad([](CompactionBasicConfig& c) { c.max_overflow_retries = -1; }, "maxOverflowRetries");
+    bad([](CompactionBasicConfig& c) { CompactionToolResultLimitsConfig l; l.threshold_chars = 0; c.summary_tool_result_limits = l; }, "summaryToolResultLimits.thresholdChars");
+    bad([](CompactionBasicConfig& c) { CompactionToolResultLimitsConfig l; l.head_chars = -1; c.summary_tool_result_limits = l; }, "summaryToolResultLimits.headChars");
+    bad([](CompactionBasicConfig& c) { CompactionToolResultLimitsConfig l; l.tail_chars = -1; c.summary_tool_result_limits = l; }, "summaryToolResultLimits.tailChars");
+    bad([](CompactionBasicConfig& c) { CompactionToolResultLimitsConfig l; l.head_chars = 2000; c.summary_tool_result_limits = l; }, "summaryToolResultLimits");
+    bad([](CompactionBasicConfig& c) { c.summarization_provider = "p"; }, "summarizationModel");
+    bad([](CompactionBasicConfig& c) { c.summarization_model = "m"; }, "summarizationProvider");
+    bad([](CompactionBasicConfig& c) { c.summarization_provider = "p"; c.summarization_model = ""; }, "summarizationModel");
+    bad([](CompactionBasicConfig& c) { c.summarization_provider = ""; c.summarization_model = "m"; }, "summarizationProvider");
+    bad([](CompactionBasicConfig& c) { c.retain_tail = true; c.retain_ratio = 0.8; }, "retainRatio");
+    bad([](CompactionBasicConfig& c) { c.threshold_ratio = 0.1; c.retain_tail = true; c.retain_ratio = 0.16; }, "retainRatio");
+    bad([](CompactionBasicConfig& c) { c.min_summary_tokens = 70000; }, "minSummaryTokens");
+    bad([](CompactionBasicConfig& c) { c.headroom_tokens = 0; }, "maxTokens");
+    bad([](CompactionBasicConfig& c) { c.headroom_tokens = 4000; c.min_summary_tokens = 5000; }, "minSummaryTokens");
+
+    CompactionBasicConfig explicit_cfg = raw;
+    explicit_cfg.threshold_ratio = 0.6;
+    explicit_cfg.headroom_tokens = 10000;
+    explicit_cfg.retain_ratio = 0.2;
+    explicit_cfg.quote_ratio = 0.1;
+    explicit_cfg.quote_tokens = 1000;
+    explicit_cfg.quote_before_summary = true;
+    explicit_cfg.include_failed_tool_calls = true;
+    explicit_cfg.summarization_provider = "deepseek-official";
+    explicit_cfg.summarization_model = "deepseek-flash";
+    explicit_cfg.max_tokens = 12000;
+    explicit_cfg.min_summary_tokens = 5000;
+    explicit_cfg.max_summary_omissions = 5;
+    CompactionToolResultLimitsConfig explicit_limits;
+    explicit_limits.threshold_chars = 1000;
+    explicit_limits.head_chars = 500;
+    explicit_limits.tail_chars = 100;
+    explicit_cfg.summary_tool_result_limits = explicit_limits;
+    explicit_cfg.max_pressure_failures = 4;
+    explicit_cfg.max_overflow_retries = 2;
+    explicit_cfg.auto_enabled = false;
+    CompactionModelPolicyConfig flash_policy;
+    flash_policy.provider = "deepseek-official";
+    flash_policy.model = "deepseek-flash";
+    flash_policy.threshold_ratio = 0.7;
+    flash_policy.headroom_tokens = 2000;
+    flash_policy.retain_tail = true;
+    flash_policy.retain_tokens = 1000;
+    flash_policy.quote_ratio = 0.2;
+    flash_policy.quote_tokens = 500;
+    flash_policy.quote_before_summary = false;
+    flash_policy.summarization_provider = "p2";
+    flash_policy.summarization_model = "m2";
+    flash_policy.max_summary_omissions = 1;
+    CompactionToolResultLimitsConfig flash_limits;
+    flash_limits.threshold_chars = 800;
+    flash_limits.tail_chars = 200;
+    flash_policy.summary_tool_result_limits = flash_limits;
+    flash_policy.max_pressure_failures = 1;
+    flash_policy.max_overflow_retries = 0;
+    explicit_cfg.model_policies.push_back(flash_policy);
+    const auto explicit_res = compat::resolveCompactionBasicConfig(explicit_cfg);
+    DSH_CHECK(explicit_res.ok());
+    const auto& er = explicit_res.value();
+    DSH_CHECK(er.defaults.threshold_ratio == 0.6 && er.defaults.headroom_tokens == 10000 &&
+              er.defaults.max_tokens == 12000 && er.defaults.min_summary_tokens == 5000 &&
+              er.defaults.quote_before_summary && er.defaults.include_failed_tool_calls);
+    DSH_CHECK(!er.auto_enabled && er.model_policies.size() == 1);
+    const auto& mp = er.model_policies[0];
+    DSH_CHECK(mp.provider == "deepseek-official" && mp.model == "deepseek-flash");
+    DSH_CHECK(mp.policy.threshold_ratio == 0.7 && mp.policy.headroom_tokens == 2000 && mp.policy.retain_tail);
+    DSH_CHECK(mp.policy.max_tokens == 12000 && mp.policy.min_summary_tokens == 5000);  // 全局显式 maxTokens 优先于模型 headroom
+    DSH_CHECK(!mp.policy.retain_ratio.has_value() && mp.policy.retain_tokens == 1000);
+    DSH_CHECK(mp.policy.quote_ratio == 0.2 && mp.policy.quote_tokens == 500 && !mp.policy.quote_before_summary);
+    DSH_CHECK(mp.policy.include_failed_tool_calls && mp.policy.summarization_provider == "p2" && mp.policy.summarization_model == "m2");
+    DSH_CHECK(mp.policy.max_summary_omissions == 1 && mp.policy.max_pressure_failures == 1 && mp.policy.max_overflow_retries == 0);
+    DSH_CHECK(mp.policy.summary_limit_threshold_chars == 800 && mp.policy.summary_limit_head_chars == 500 &&
+              mp.policy.summary_limit_tail_chars == 200);
+    DSH_CHECK(compat::resolveCompactionTargetPolicy(er, "deepseek-official", "deepseek-flash") == mp.policy);
+    DSH_CHECK(compat::resolveCompactionTargetPolicy(er, "deepseek-official", "deepseek-v4-pro") == er.defaults);
+    DSH_CHECK(compat::resolveCompactionTargetPolicy(er, "other", "deepseek-flash") == er.defaults);
+
+    CompactionBasicConfig headroom_follow = raw;
+    headroom_follow.headroom_tokens = 10000;
+    CompactionModelPolicyConfig follow_policy;
+    follow_policy.provider = "p";
+    follow_policy.model = "m";
+    follow_policy.headroom_tokens = 4000;
+    headroom_follow.model_policies.push_back(follow_policy);
+    const auto follow_res = compat::resolveCompactionBasicConfig(headroom_follow);
+    DSH_CHECK(follow_res.ok());
+    DSH_CHECK(follow_res.value().defaults.max_tokens == 10000 && follow_res.value().defaults.min_summary_tokens == 10000);
+    DSH_CHECK(follow_res.value().model_policies[0].policy.max_tokens == 4000 &&
+              follow_res.value().model_policies[0].policy.min_summary_tokens == 4000);
+
+    auto bad_model_min = raw;
+    bad_model_min.max_tokens = 12000;
+    CompactionModelPolicyConfig bad_model_policy;
+    bad_model_policy.provider = "p";
+    bad_model_policy.model = "m";
+    bad_model_policy.max_tokens = 5000;
+    bad_model_policy.min_summary_tokens = 6000;
+    bad_model_min.model_policies.push_back(bad_model_policy);
+    DSH_CHECK(hasIssue(bad_model_min, "modelPolicies[0].minSummaryTokens"));
+    auto bad_dup = raw;
+    bad_dup.model_policies.push_back(follow_policy);
+    bad_dup.model_policies.push_back(follow_policy);
+    DSH_CHECK(hasIssue(bad_dup, "modelPolicies[1].provider"));
+    auto bad_model_tail = raw;
+    auto ratio_policy = follow_policy;
+    ratio_policy.retain_tail = true;
+    ratio_policy.retain_ratio = 0.8;
+    bad_model_tail.model_policies.push_back(ratio_policy);
+    DSH_CHECK(hasIssue(bad_model_tail, "modelPolicies[0].retainRatio"));
+    auto bad_model_limit = raw;
+    CompactionModelPolicyConfig bad_limit_policy;
+    bad_limit_policy.provider = "p";
+    bad_limit_policy.model = "m";
+    CompactionToolResultLimitsConfig bad_limit;
+    bad_limit.threshold_chars = 500;
+    bad_limit.head_chars = 500;
+    bad_limit_policy.summary_tool_result_limits = bad_limit;
+    bad_model_limit.model_policies.push_back(bad_limit_policy);
+    DSH_CHECK(hasIssue(bad_model_limit, "modelPolicies[0].summaryToolResultLimits"));
+
+    ScopedTempDir comp_home("dsh_comp_cfg_");
+    comp_home.writeText("profiles/desktop/cordis.patch.yml",
+        "- id: compaction-basic\n"
+        "  config:\n"
+        "    thresholdRatio: 0.7\n"
+        "    headroomTokens: 9000\n"
+        "    retainTail: true\n"
+        "    retainTokens: 1200\n"
+        "    quoteTokens: 4096\n"
+        "    quoteBeforeSummary: true\n"
+        "    includeFailedToolCalls: true\n"
+        "    summarizationProvider: deepseek-official\n"
+        "    summarizationModel: deepseek-flash\n"
+        "    maxTokens: 10000\n"
+        "    minSummaryTokens: 2000\n"
+        "    maxSummaryOmissions: 2\n"
+        "    summaryToolResultLimits:\n"
+        "      thresholdChars: 1000\n"
+        "      headChars: 600\n"
+        "      tailChars: 300\n"
+        "    maxPressureFailures: 2\n"
+        "    maxOverflowRetries: 0\n"
+        "    auto: false\n"
+        "    modelPolicies:\n"
+        "      - provider: deepseek-official\n"
+        "        model: deepseek-flash\n"
+        "        quoteTokens: 2048\n"
+        "        summaryToolResultLimits:\n"
+        "          tailChars: 200\n"
+        "- id: unknown-section\n"
+        "  config:\n"
+        "    foo: bar\n");
+    ConfigStore comp_store(comp_home.path);
+    auto comp_loaded = comp_store.load();
+    DSH_CHECK(comp_loaded.ok());
+    auto comp_cfg = comp_loaded.value();
+    const auto& cr = comp_cfg.compaction_basic;
+    DSH_CHECK(comp_cfg.compaction_basic_valid && comp_cfg.compaction_basic_error.empty());
+    DSH_CHECK(cr.threshold_ratio == 0.7 && cr.headroom_tokens == 9000 && cr.retain_tail == true && cr.retain_tokens == 1200);
+    DSH_CHECK(!cr.retain_ratio.has_value() && cr.quote_tokens == 4096 && cr.quote_before_summary == true && cr.include_failed_tool_calls == true);
+    DSH_CHECK(cr.summarization_provider == std::optional<std::string>("deepseek-official") &&
+              cr.summarization_model == std::optional<std::string>("deepseek-flash"));
+    DSH_CHECK(cr.max_tokens == 10000 && cr.min_summary_tokens == 2000 && cr.max_summary_omissions == 2);
+    DSH_CHECK(cr.summary_tool_result_limits && cr.summary_tool_result_limits->threshold_chars == 1000 &&
+              cr.summary_tool_result_limits->head_chars == 600 && cr.summary_tool_result_limits->tail_chars == 300);
+    DSH_CHECK(cr.max_pressure_failures == 2 && cr.max_overflow_retries == 0 && cr.auto_enabled == false);
+    DSH_CHECK(cr.model_policies.size() == 1 && cr.model_policies[0].provider == "deepseek-official" &&
+              cr.model_policies[0].model == "deepseek-flash" && cr.model_policies[0].quote_tokens == 2048);
+    DSH_CHECK(cr.model_policies[0].summary_tool_result_limits && cr.model_policies[0].summary_tool_result_limits->tail_chars == 200 &&
+              !cr.model_policies[0].summary_tool_result_limits->head_chars.has_value());
+    DSH_CHECK(compat::validateCompactionBasicConfig(cr).empty());
+    bool comp_diag = false;
+    for (const auto& diag : comp_store.lastResolution().diagnostics) if (diag.path.starts_with("compaction-basic")) comp_diag = true;
+    DSH_CHECK(!comp_diag);
+    DSH_CHECK(comp_store.lastResolution().sourceOf("compaction-basic.thresholdRatio") != nullptr);
+
+    comp_cfg.compaction_basic.threshold_ratio = 0.65;
+    comp_cfg.compaction_basic.retain_tail = false;
+    comp_cfg.compaction_basic.retain_ratio = 0.25;
+    comp_cfg.compaction_basic.retain_tokens.reset();
+    comp_cfg.compaction_basic.model_policies[0].quote_tokens = 3072;
+    comp_cfg.compaction_basic.model_policies[0].summary_tool_result_limits->threshold_chars = 800;
+    comp_cfg.compaction_basic.model_policies[0].summary_tool_result_limits->tail_chars = 150;
+    comp_cfg.compaction_basic.max_summary_omissions.reset();
+    DSH_CHECK(comp_store.save(comp_cfg).ok());
+    {
+      std::ifstream in(comp_store.cordisPatchPath(), std::ios::binary);
+      const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      DSH_CHECK(text.find("unknown-section") != std::string::npos);
+      DSH_CHECK(text.find("thresholdRatio: 0.65") != std::string::npos);
+      DSH_CHECK(text.find("retainRatio: 0.25") != std::string::npos);
+      DSH_CHECK(text.find("retainTokens") == std::string::npos);
+      DSH_CHECK(text.find("quoteTokens: 3072") != std::string::npos);
+      DSH_CHECK(text.find("autoCompactTokens") == std::string::npos);
+      DSH_CHECK(text.find("compactionRetries") == std::string::npos);
+    }
+    ConfigStore comp_store2(comp_home.path);
+    auto comp_loaded2 = comp_store2.load();
+    DSH_CHECK(comp_loaded2.ok());
+    const auto cr2 = comp_loaded2.value().compaction_basic;
+    DSH_CHECK(cr2.threshold_ratio == 0.65 && cr2.retain_tail == false && cr2.retain_ratio == 0.25 && !cr2.retain_tokens.has_value());
+    DSH_CHECK(!cr2.max_summary_omissions.has_value());
+    DSH_CHECK(cr2.model_policies[0].quote_tokens == 3072 && cr2.model_policies[0].summary_tool_result_limits &&
+              cr2.model_policies[0].summary_tool_result_limits->threshold_chars == 800 &&
+              cr2.model_policies[0].summary_tool_result_limits->tail_chars == 150);
+    comp_cfg = comp_loaded2.value();
+    comp_cfg.compaction_basic = CompactionBasicConfig{};
+    DSH_CHECK(comp_store2.save(comp_cfg).ok());
+    ConfigStore comp_store3(comp_home.path);
+    auto comp_loaded3 = comp_store3.load();
+    DSH_CHECK(comp_loaded3.ok());
+    DSH_CHECK(comp_loaded3.value().compaction_basic_valid && comp_loaded3.value().compaction_basic == CompactionBasicConfig{});
+    {
+      std::ifstream in(comp_store3.cordisPatchPath(), std::ios::binary);
+      const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      DSH_CHECK(text.find("unknown-section") != std::string::npos);
+      DSH_CHECK(text.find("thresholdRatio") == std::string::npos);
+      DSH_CHECK(text.find("modelPolicies") == std::string::npos);
+    }
+
+    // 未知/退役键、类型/互斥/模型 min 错误：error 诊断带 compaction-basic.<key>，整行不生效。
+    ScopedTempDir comp_bad_home("dsh_comp_bad_");
+    comp_bad_home.writeText("profiles/desktop/cordis.patch.yml",
+        "- id: compaction-basic\n"
+        "  config:\n"
+        "    thresholdRatio: 0.7\n"
+        "    headroomTokens: 1234\n"
+        "    compactionRetries: 2\n");
+    ConfigStore comp_bad_store(comp_bad_home.path);
+    auto bad_loaded = comp_bad_store.load();
+    DSH_CHECK(bad_loaded.ok());
+    DSH_CHECK(!bad_loaded.value().compaction_basic_valid && bad_loaded.value().compaction_basic == CompactionBasicConfig{});
+    DSH_CHECK(bad_loaded.value().compaction_basic_error.find("invalid") != std::string::npos);
+    DSH_CHECK(comp_bad_store.lastResolution().hasDiagnostic(kConfigDiagUnsupportedField, "compaction-basic.compactionRetries"));
+    DSH_CHECK(comp_bad_store.lastResolution().sourceOf("compaction-basic.thresholdRatio") == nullptr);
+    auto bad_cfg = bad_loaded.value();
+    bad_cfg.language = "en";
+    DSH_CHECK(comp_bad_store.save(bad_cfg).ok());
+    {
+      std::ifstream in(comp_bad_store.cordisPatchPath(), std::ios::binary);
+      const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      DSH_CHECK(text.find("compactionRetries: 2") != std::string::npos);
+      DSH_CHECK(text.find("thresholdRatio: 0.7") != std::string::npos);
+    }
+    // 保存无关字段并未修复磁盘上的未知键行：刷新后仍保持 invalid，不把默认 raw 误判为 valid。
+    DSH_CHECK(!comp_bad_store.lastResolution().config.compaction_basic_valid);
+    DSH_CHECK(!comp_bad_store.lastResolution().config.compaction_basic_error.empty());
+    DSH_CHECK(comp_bad_store.lastResolution().sourceOf("compaction-basic.thresholdRatio") == nullptr);
+    ConfigStore comp_bad_reload(comp_bad_home.path);
+    auto bad_reloaded = comp_bad_reload.load();
+    DSH_CHECK(bad_reloaded.ok());
+    DSH_CHECK(!bad_reloaded.value().compaction_basic_valid &&
+              bad_reloaded.value().compaction_basic == CompactionBasicConfig{});
+    DSH_CHECK(comp_bad_reload.lastResolution().hasDiagnostic(kConfigDiagUnsupportedField, "compaction-basic.compactionRetries"));
+
+    auto loadInvalid = [&](const std::string& patch, const std::string& code, const std::string& path) {
+      ScopedTempDir home("dsh_comp_inv_");
+      home.writeText("profiles/desktop/cordis.patch.yml", patch);
+      ConfigStore store(home.path);
+      auto loaded_inv = store.load();
+      DSH_CHECK(loaded_inv.ok());
+      DSH_CHECK(!loaded_inv.value().compaction_basic_valid);
+      DSH_CHECK(loaded_inv.value().compaction_basic == CompactionBasicConfig{});
+      DSH_CHECK(store.lastResolution().hasDiagnostic(code, path));
+      DSH_CHECK(store.lastResolution().sourceOf("compaction-basic.headroomTokens") == nullptr);
+    };
+    loadInvalid("- id: compaction-basic\n  config:\n    headroomTokens: 1234\n    summaryToolResultLimits:\n      foo: 1\n",
+                std::string(kConfigDiagUnsupportedField), "compaction-basic.summaryToolResultLimits.foo");
+    loadInvalid("- id: compaction-basic\n  config:\n    headroomTokens: 1234\n    thresholdRatio: wide\n",
+                std::string(kConfigDiagInvalidValue), "compaction-basic.thresholdRatio");
+    loadInvalid("- id: compaction-basic\n  config:\n    headroomTokens: 1234\n    thresholdRatio: 1.5\n",
+                std::string(kConfigDiagInvalidValue), "compaction-basic.thresholdRatio");
+    loadInvalid("- id: compaction-basic\n  config:\n    headroomTokens: 1234\n    retainRatio: 0.2\n    retainTokens: 100\n",
+                std::string(kConfigDiagInvalidValue), "compaction-basic.retainRatio");
+    loadInvalid("- id: compaction-basic\n  config:\n    headroomTokens: 1234\n    retainTail: true\n    thresholdRatio: 0.5\n    retainRatio: 0.5\n",
+                std::string(kConfigDiagInvalidValue), "compaction-basic.retainRatio");
+    loadInvalid("- id: compaction-basic\n  config:\n    headroomTokens: 1234\n    maxTokens: 10000\n    modelPolicies:\n      - provider: p\n        model: m\n        maxTokens: 5000\n        minSummaryTokens: 6000\n",
+                std::string(kConfigDiagInvalidValue), "compaction-basic.modelPolicies[0].minSummaryTokens");
+    loadInvalid("- id: compaction-basic\n  config:\n    headroomTokens: 1234\n    modelPolicies:\n      - provider: p\n        model: m\n        unknownPolicyKey: 1\n",
+                std::string(kConfigDiagUnsupportedField), "compaction-basic.modelPolicies[0].unknownPolicyKey");
+    // disabled:true 等价插件停用：整行配置不生效，valid=false/auto=false；随后保存合法配置必须刷新 stale valid/error。
+    {
+      ScopedTempDir disabled_home("dsh_comp_disabled_");
+      disabled_home.writeText("profiles/desktop/cordis.patch.yml",
+          "- id: compaction-basic\n"
+          "  disabled: true\n"
+          "  config:\n"
+          "    thresholdRatio: 0.7\n"
+          "    headroomTokens: 9000\n");
+      ConfigStore disabled_store(disabled_home.path);
+      auto disabled_loaded = disabled_store.load();
+      DSH_CHECK(disabled_loaded.ok());
+      DSH_CHECK(!disabled_loaded.value().compaction_basic_valid);
+      DSH_CHECK(disabled_loaded.value().compaction_basic == CompactionBasicConfig{});
+      DSH_CHECK(disabled_loaded.value().compaction_basic_error.find("disabled") != std::string::npos);
+      DSH_CHECK(disabled_store.lastResolution().sourceOf("compaction-basic.thresholdRatio") == nullptr);
+    }
+
+    // 从非法取值行修成合法 raw 后保存：valid/error 瞬态字段保持加载时的陈旧值，save 必须按写后配置刷新
+    // last_resolution_ / shared_baseline_，重新载入也应恢复 valid=true 且无旧 error。
+    {
+      ScopedTempDir fixed_home("dsh_comp_save_refresh_");
+      fixed_home.writeText("profiles/desktop/cordis.patch.yml",
+          "- id: compaction-basic\n"
+          "  config:\n"
+          "    thresholdRatio: wide\n"
+          "    headroomTokens: 1234\n");
+      ConfigStore fixed_store(fixed_home.path);
+      auto refresh_bad_loaded = fixed_store.load();
+      DSH_CHECK(refresh_bad_loaded.ok());
+      DSH_CHECK(!refresh_bad_loaded.value().compaction_basic_valid);
+      DSH_CHECK(!refresh_bad_loaded.value().compaction_basic_error.empty());
+      auto fixed_cfg = refresh_bad_loaded.value();
+      fixed_cfg.compaction_basic.threshold_ratio = 0.72;
+      fixed_cfg.compaction_basic.headroom_tokens = 9100;
+      // 调用方保留 stale valid=false/error；save 必须重新校验写后的 raw 配置。
+      DSH_CHECK(!fixed_cfg.compaction_basic_valid && !fixed_cfg.compaction_basic_error.empty());
+      DSH_CHECK(fixed_store.save(fixed_cfg).ok());
+      const auto fixed_res = fixed_store.lastResolution();
+      DSH_CHECK(fixed_res.config.compaction_basic_valid && fixed_res.config.compaction_basic_error.empty());
+      DSH_CHECK(fixed_res.config.compaction_basic.threshold_ratio == 0.72 &&
+                fixed_res.config.compaction_basic.headroom_tokens == 9100);
+      ConfigStore fixed_reload(fixed_home.path);
+      auto fixed_loaded = fixed_reload.load();
+      DSH_CHECK(fixed_loaded.ok());
+      DSH_CHECK(fixed_loaded.value().compaction_basic_valid && fixed_loaded.value().compaction_basic_error.empty());
+      DSH_CHECK(fixed_loaded.value().compaction_basic.threshold_ratio == 0.72 &&
+                fixed_loaded.value().compaction_basic.headroom_tokens == 9100);
+      DSH_CHECK(fixed_reload.lastResolution().sourceOf("compaction-basic.thresholdRatio") != nullptr);
+    }
+
+    // base 合法 + overlay/home 非法、未知键或 !!js：粘性 taint 清零整行，不部分生效、无残留 sources。
+    auto stickyInvalid = [&](const std::string& overlay, const std::string& code, const std::string& path) {
+      ScopedTempDir home("dsh_comp_sticky_");
+      home.writeText("profiles/desktop/cordis.patch.yml",
+          "- id: compaction-basic\n"
+          "  config:\n"
+          "    thresholdRatio: 0.7\n"
+          "    headroomTokens: 9000\n");
+      home.writeText("cordis.patch.yml", overlay);
+      ConfigStore store(home.path);
+      auto loaded_sticky = store.load();
+      DSH_CHECK(loaded_sticky.ok());
+      DSH_CHECK(!loaded_sticky.value().compaction_basic_valid);
+      DSH_CHECK(loaded_sticky.value().compaction_basic == CompactionBasicConfig{});
+      DSH_CHECK(loaded_sticky.value().compaction_basic_error.find("invalid") != std::string::npos ||
+                loaded_sticky.value().compaction_basic_error.find("disabled") != std::string::npos);
+      DSH_CHECK(store.lastResolution().hasDiagnostic(code, path));
+      DSH_CHECK(store.lastResolution().sourceOf("compaction-basic.thresholdRatio") == nullptr);
+      DSH_CHECK(store.lastResolution().sourceOf("compaction-basic.headroomTokens") == nullptr);
+    };
+    stickyInvalid("- id: compaction-basic\n  config:\n    compactionRetries: 2\n",
+                  std::string(kConfigDiagUnsupportedField), "compaction-basic.compactionRetries");
+    stickyInvalid("- id: compaction-basic\n  config:\n    thresholdRatio: 1.5\n",
+                  std::string(kConfigDiagInvalidValue), "compaction-basic.thresholdRatio");
+    stickyInvalid("- id: compaction-basic\n  config:\n    thresholdRatio: !!js 0.7\n",
+                  std::string(kConfigDiagUnsupportedJs), "compaction-basic.thresholdRatio");
+  }
+
+
   // 请求级总时限：GenerateRequest.total_timeout_ms 原样落到 HTTP 传输层（与提供方 timeoutMs 取更紧者），idle 不舍入。
   {
     ScopedEnvVar key_env("DEEPSEEK_API_KEY", "test-key-for-timeout-capture");

@@ -27,6 +27,8 @@ add_library(dsh_compat STATIC
   cordis_mcp_patch_render.cpp
   mcp_server_validation.cpp
   config_store.cpp
+  compaction_config.cpp
+  cordis_profile_loader_compaction.cpp
   attachments.cpp
   ds_session_log_slice.cpp
   otlp_session_log.cpp

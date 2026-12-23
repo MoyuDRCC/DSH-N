@@ -54,7 +54,13 @@ public:
     dsh::compat::ModelDefinition m;
     m.id = "mock-1";
     m.name = "Mock 1";
-    return {"mock", "Mock Provider", "mock", {m}, 128000};
+    m.context_window = 128000;
+    dsh::compat::ModelDefinition small;
+    small.id = "mock-small";
+    small.name = "Mock Small";
+    small.context_window = 32000;
+    small.max_tokens = 2048;
+    return {"mock", "Mock Provider", "mock", {m, small}, 128000};
   }
 
   dsh::Result<void> generateStream(const dsh::llm::GenerateRequest& req,
@@ -439,6 +445,69 @@ void testSurfacePositionalReplaceAndV4Repair() {
 
 void testPhase2LoopMeterPromptAndCompaction() {
   using namespace dsh;
+  // WP2.3A：ContextGovConfig 完整政策默认/传播入口/精确路由/无效整行禁用。
+  {
+    agent::ContextGovConfig defaults;
+    CHECK(defaults.compaction_config_valid && defaults.compaction_auto &&
+              compat::validateCompactionBasicConfig(compat::CompactionBasicConfig{}).empty());
+    CHECK(defaults.compaction.threshold_ratio == 0.8 && defaults.headroom_tokens == 65536 &&
+              defaults.summary_max_tokens == 65536 && defaults.compaction.quote_tokens == 32768 &&
+              defaults.compaction.max_overflow_retries == 1 && defaults.retain_recent_tokens == 20000);
+
+    compat::CompactionBasicConfig raw;
+    raw.threshold_ratio = 0.65;
+    raw.headroom_tokens = 9000;
+    raw.max_tokens = 8000;
+    raw.retain_tail = true;
+    raw.retain_tokens = 1111;
+    raw.quote_tokens = 2048;
+    raw.quote_before_summary = true;
+    raw.include_failed_tool_calls = true;
+    raw.summarization_provider = "deepseek-official";
+    raw.summarization_model = "deepseek-flash";
+    raw.max_summary_omissions = 2;
+    raw.max_pressure_failures = 2;
+    raw.max_overflow_retries = 0;
+    raw.auto_enabled = false;
+    compat::CompactionModelPolicyConfig mp;
+    mp.provider = "p";
+    mp.model = "m";
+    mp.threshold_ratio = 0.7;
+    mp.retain_tail = false;
+    mp.quote_tokens = 1024;
+    raw.model_policies.push_back(mp);
+    agent::ContextGovConfig cfg;
+    agent::applyCompactionBasicConfig(cfg, raw);
+    CHECK(cfg.compaction_config_valid && cfg.compaction_config_error.empty() && !cfg.compaction_auto);
+    CHECK(cfg.headroom_tokens == 9000 && cfg.summary_max_tokens == 8000);
+    CHECK(cfg.compaction.threshold_ratio == 0.65 && cfg.compaction.retain_tail && cfg.compaction.retain_tokens == 1111 &&
+              !cfg.compaction.retain_ratio.has_value());
+    CHECK(cfg.compaction.quote_before_summary && cfg.compaction.include_failed_tool_calls &&
+              cfg.compaction.summarization_provider == "deepseek-official" && cfg.compaction.summarization_model == "deepseek-flash");
+    CHECK(cfg.compaction_model_policies.size() == 1);
+    const auto& picked = agent::resolveCompactionPolicy(cfg, "p", "m");
+    CHECK(picked.threshold_ratio == 0.7 && !picked.retain_tail && picked.quote_tokens == 1024);
+    CHECK(picked.summary_limit_threshold_chars == 2048);  // 模型未覆盖的限额继承全局默认
+    const auto& global = agent::resolveCompactionPolicy(cfg, "p", "other");
+    CHECK(global.threshold_ratio == 0.65 && global.quote_tokens == 2048);
+
+    // DSH-N 原生 autoCompactTokens 独立保留：A 不写入 compaction-basic，也不被政策解析覆盖。
+    cfg.auto_compact_trigger_tokens = 4321;
+    agent::applyCompactionBasicConfig(cfg, raw);
+    CHECK(cfg.auto_compact_trigger_tokens == 4321);
+
+    // 无效行：不得部分生效；重置为默认并标记自动压缩不可用。
+    agent::ContextGovConfig invalid_cfg = cfg;
+    agent::applyCompactionBasicConfig(invalid_cfg, raw, false, "compaction-basic configuration is invalid");
+    CHECK(!invalid_cfg.compaction_config_valid && !invalid_cfg.compaction_auto);
+    CHECK(invalid_cfg.compaction_config_error.find("invalid") != std::string::npos);
+    CHECK(invalid_cfg.headroom_tokens == 65536 && invalid_cfg.summary_max_tokens == 65536);
+    CHECK(invalid_cfg.compaction_model_policies.empty() && invalid_cfg.compaction.threshold_ratio == 0.8 &&
+              !invalid_cfg.compaction.retain_tokens.has_value() && invalid_cfg.compaction.quote_tokens == 32768);
+    // 原生 autoCompactTokens 覆盖保持在旧字段；不应出现在 CompactionBasicConfig/子块。
+    CHECK(invalid_cfg.auto_compact_trigger_tokens == 4321);
+  }
+
   // 1) TokenMeter：验证动态阈值公式（headroomTokens=65536）与服务端 usage 锚点增量计量
   CHECK(agent::computeAutoCompactTrigger(128000, 8000, 0) == 54464);
   CHECK(agent::computeAutoCompactTrigger(512000, 128000, 0) == 318464);
@@ -539,6 +608,24 @@ void testPhase2LoopMeterPromptAndCompaction() {
   auto run_ok = loop.runPendingTurns();
   CHECK(run_ok.ok());
   CHECK(saw_checkpoint_after_overflow);
+
+  // 无效 compaction-basic 整行：自动压缩停用；手动 /compact 返回明确错误而不是拿半套政策运行。
+  {
+    auto bad_hdr = hdr;
+    bad_hdr.id = "phase2-invalid-compaction";
+    auto bad_wh = store->createSession(bad_hdr);
+    CHECK(bad_wh.ok());
+    agent::AgentOptions bad_opts;
+    bad_opts.selection = {"mock", "mock-1", "off", 2048, std::nullopt};
+    bad_opts.workspace_root = *hdr.cwd;
+    agent::applyCompactionBasicConfig(bad_opts.context_gov, compat::CompactionBasicConfig{}, false,
+                                      "compaction-basic configuration is invalid");
+    CHECK(!bad_opts.context_gov.compaction_auto && !bad_opts.context_gov.compaction_config_valid);
+    agent::AgentLoop invalid_loop(std::move(bad_wh.value()), {}, registry, tools, att, bus, bad_opts);
+    auto invalid_compact = invalid_loop.compactHistory("static summary should not be applied");
+    CHECK(!invalid_compact.ok());
+    CHECK(invalid_compact.error().code == "COMPACTION_CONFIG_INVALID");
+  }
 
   const auto evs = loop.eventsSnapshot();
   const auto measured = agent::measureConversationTokens(evs);
@@ -1088,6 +1175,171 @@ void testInboxAtomicSteerAndMultimodalSnapshot() {
   CHECK(agent::validateV4Lifecycle(evs).ok());
 }
 
+void testCompactionConfigGates() {
+  // 实际 AgentLoop 门控：auto=false 或配置 invalid 时，压力/溢出/模型窗口收缩均不自动压缩；手动 /compact 仍可用。
+  auto isSummaryReq = [](const dsh::llm::GenerateRequest& req) {
+    for (const auto& m : req.messages) {
+      for (const auto& b : m.content) {
+        if (b.text.find("CONTEXT CHECKPOINT COMPACTION") != std::string::npos) return true;
+      }
+    }
+    return false;
+  };
+  int requests = 0;
+  int summary_requests = 0;
+  auto countRequest = [&](const dsh::llm::GenerateRequest& req) {
+    ++requests;
+    if (isSummaryReq(req)) ++summary_requests;
+  };
+  struct Fixture {
+    TempDir tmp;
+    std::shared_ptr<dsh::compat::SessionStore> store;
+    std::shared_ptr<dsh::compat::AttachmentStore> att;
+    std::shared_ptr<dsh::EventBus> bus;
+    std::shared_ptr<dsh::compat::CredentialStore> creds;
+    std::shared_ptr<MockProvider> mock;
+    std::shared_ptr<dsh::llm::ProviderRegistry> registry;
+    std::shared_ptr<dsh::agent::ToolRegistry> tools;
+    Fixture() {
+      store = std::make_shared<dsh::compat::SessionStore>(tmp.path / "sessions");
+      att = std::make_shared<dsh::compat::AttachmentStore>(tmp.path);
+      bus = std::make_shared<dsh::EventBus>();
+      creds = std::make_shared<dsh::compat::CredentialStore>(tmp.path);
+      mock = std::make_shared<MockProvider>();
+      registry = std::make_shared<dsh::llm::ProviderRegistry>(dsh::net::createDefaultHttpTransport(), creds);
+      registry->registerProvider(mock);
+      tools = std::make_shared<dsh::agent::ToolRegistry>();
+    }
+    std::unique_ptr<dsh::agent::AgentLoop> makeLoop(const std::string& id, bool auto_on, bool valid, int64_t trigger) {
+      dsh::compat::SessionHeader hdr;
+      hdr.id = id;
+      hdr.created_at_ms = 1000;
+      hdr.cwd = dsh::utf::wideToUtf8(tmp.path.wstring());
+      auto wh = store->createSession(hdr);
+      CHECK(wh.ok());
+      dsh::agent::AgentOptions opts;
+      opts.selection = {"mock", "mock-1", "off", 2048, std::nullopt};
+      opts.workspace_root = *hdr.cwd;
+      opts.context_gov.auto_compact_trigger_tokens = trigger;
+      dsh::compat::CompactionBasicConfig raw;
+      raw.auto_enabled = auto_on;
+      dsh::agent::applyCompactionBasicConfig(opts.context_gov, raw, valid,
+                                             valid ? "" : "invalid compaction config for test");
+      return std::make_unique<dsh::agent::AgentLoop>(
+          std::move(wh.value()), std::vector<dsh::compat::SessionEvent>{}, registry, tools, att, bus, opts);
+    }
+  };
+  auto normalStep = [&](const std::string& text) -> MockProvider::StepFn {
+    return [&, text](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback& cb,
+                     std::stop_token) -> dsh::Result<void> {
+      countRequest(req);
+      cb({dsh::llm::StreamChunk::Kind::TextDelta, 1, 0, text, "", "", std::nullopt, ""});
+      cb({dsh::llm::StreamChunk::Kind::FinishReason, 2, 0, "", "", "", std::nullopt, "stop"});
+      return dsh::Result<void>::success();
+    };
+  };
+  auto failureStep = [&]() -> MockProvider::StepFn {
+    return [&](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback&,
+               std::stop_token) -> dsh::Result<void> {
+      countRequest(req);
+      return dsh::Error::make(dsh::ErrorDomain::Llm, "SUMMARY_FAILED",
+                              "simulated single summarizer failure", false);
+    };
+  };
+  auto overflowStep = [&]() -> MockProvider::StepFn {
+    return [&](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback&,
+               std::stop_token) -> dsh::Result<void> {
+      countRequest(req);
+      return dsh::Error::make(dsh::ErrorDomain::Llm, "CONTEXT_LENGTH_EXCEEDED",
+                              "maximum context length exceeded", false);
+    };
+  };
+
+  // auto=false：既有历史已超过 native trigger，自动压力不触发；手动 LLM /compact 仍执行一次摘要。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back(normalStep("first answer without auto compaction"));
+    fx.mock->steps.push_back(normalStep("second answer without auto compaction"));
+    auto loop = fx.makeLoop("gate-auto-off-pressure", false, true, 10);
+    loop->enqueueMessage("First prompt for the pressure gate");
+    CHECK(loop->runPendingTurns().ok());
+    loop->enqueueMessage("Second prompt above the threshold");
+    CHECK(loop->runPendingTurns().ok());
+    CHECK(requests == 2 && summary_requests == 0);
+    fx.mock->steps.push_back(normalStep("manual checkpoint summary"));
+    auto manual = loop->compactHistory();
+    CHECK(manual.ok());
+    CHECK(summary_requests == 1 && requests == 3);
+    bool saw_manual_summary = false;
+    for (const auto& ev : loop->eventsSnapshot()) {
+      if (ev.type == "compaction/summary") { saw_manual_summary = true; break; }
+    }
+    CHECK(saw_manual_summary);
+  }
+
+  // 配置 invalid（即使 raw auto=true）：实际压力自动压缩不触发。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back(normalStep("invalid config first answer"));
+    fx.mock->steps.push_back(normalStep("invalid config second answer"));
+    auto loop = fx.makeLoop("gate-invalid-pressure", true, false, 10);
+    loop->enqueueMessage("First prompt with invalid compaction config");
+    CHECK(loop->runPendingTurns().ok());
+    loop->enqueueMessage("Second prompt with invalid compaction config");
+    CHECK(loop->runPendingTurns().ok());
+    CHECK(requests == 2 && summary_requests == 0);
+  }
+
+  // auto=false / invalid：实际 CONTEXT_LENGTH_EXCEEDED 不走自动摘要重试，只发出 1 次普通请求。
+  auto checkOverflowGate = [&](const std::string& id, bool auto_on, bool valid) {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back(overflowStep());
+    auto loop = fx.makeLoop(id, auto_on, valid, 0);
+    loop->enqueueMessage("Trigger a context overflow error");
+    (void)loop->runPendingTurns();
+    CHECK(requests == 1 && summary_requests == 0);
+  };
+  checkOverflowGate("gate-auto-off-overflow", false, true);
+  checkOverflowGate("gate-invalid-overflow", true, false);
+
+  // auto=false：切到更小上下文窗口模型时不做模型切换前自动压缩，切换后的普通请求正常完成。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    auto prev_md = fx.registry->findModelDefinition("mock", "mock-1");
+    auto next_md = fx.registry->findModelDefinition("mock", "mock-small");
+    CHECK(prev_md.has_value() && next_md.has_value() && prev_md->context_window > next_md->context_window);
+    fx.mock->steps.push_back(normalStep("first model answer before switch"));
+    auto loop = fx.makeLoop("gate-auto-off-model-switch", false, true, 10);
+    loop->enqueueMessage("Seed history before changing model");
+    CHECK(loop->runPendingTurns().ok());
+    loop->setModelSelection({"mock", "mock-small", "off", 2048, std::nullopt});
+    fx.mock->steps.push_back(normalStep("small model answer after switch"));
+    loop->enqueueMessage("Switch to the smaller context window");
+    CHECK(loop->runPendingTurns().ok());
+    CHECK(requests == 2 && summary_requests == 0);
+    CHECK(loop->status() == dsh::agent::AgentStatus::Idle);
+  }
+
+  // 退役 compaction_retries：一次自动摘要失败后不重试，直接由后续普通请求完成本轮。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back(normalStep("first answer before failed summary"));
+    auto loop = fx.makeLoop("gate-single-summary-failure", true, true, 10);
+    loop->enqueueMessage("Seed history for one-shot summary failure");
+    CHECK(loop->runPendingTurns().ok());
+    fx.mock->steps.push_back(failureStep());
+    fx.mock->steps.push_back(normalStep("normal answer after failed summary"));
+    loop->enqueueMessage("Second prompt triggers one failed summary");
+    CHECK(loop->runPendingTurns().ok());
+    CHECK(requests == 3 && summary_requests == 1);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1096,6 +1348,7 @@ int main() {
   testProviderSerialization();
   testSurfacePositionalReplaceAndV4Repair();
   testPhase2LoopMeterPromptAndCompaction();
+  testCompactionConfigGates();
   testFeedbackPersistenceAndAutoApprovalPolicy();
   testPruneIdempotencyAndStrictSnapshotIntegrity();
   testInboxAtomicSteerAndMultimodalSnapshot();

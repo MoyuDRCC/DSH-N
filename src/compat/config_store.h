@@ -1,6 +1,7 @@
 #pragma once
 
 #include "base/result.h"
+#include "compat/compaction_config.h"
 
 #include <nlohmann/json.hpp>
 
@@ -289,6 +290,10 @@ struct NativeUiConfig {
   // 辅助模型自 cordis.patch.yml 的 auxiliary-model* 行读入，唯一事实源仍是共享 patch
   AuxiliaryModelSharedConfig auxiliary_model;
   std::unordered_map<std::string, AuxiliaryModelTaskConfig> auxiliary_tasks;
+  // 压缩基础配置自 cordis.patch.yml 的 compaction-basic 行读入；任一非法键时整行不生效。
+  CompactionBasicConfig compaction_basic;
+  bool compaction_basic_valid = true;
+  std::string compaction_basic_error;
   std::string default_permission_mode = "workspace-write";
   std::string default_agent_preset = "standard";
   std::string deepseek_base_url;
