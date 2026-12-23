@@ -1,0 +1,19 @@
+{
+  "id": "focus-seat",
+  "name": "专注座位",
+  "name_en": "Focus Seat",
+  "version": "1.0.0",
+  "desc_zh": "React 座位插件：在输入区右侧与对话回合尾部渲染专注计时组件，点击通过 intent 回传并写入 KV。",
+  "desc_en": "React seat plugin rendering a focus timer in the composer-right and turn-tail seats; clicks emit intents and are stored in KV.",
+  "runtime": {
+    "type": "script",
+    "entry": "index.js",
+    "capabilities": [
+      "ui_contributions",
+      "storage_kv"
+    ]
+  },
+  "ui": {
+    "web_root": "web"
+  }
+}
