@@ -617,7 +617,24 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
               }
               return false;
             },
-            [&]() { renderBrandWordmark(20.f, pal.text_primary, pal.bg_sidebar); });
+            [&]() {
+              renderBrandWordmark(20.f, pal.text_primary, pal.bg_sidebar);
+              // React 座位 sidebar.brand.mark（无条目时不占位）
+              if (ctrl->uiPluginHost().seatHasEntries("sidebar.brand.mark")) {
+                if (auto seat = ctrl->uiPluginHost().seatSurface("sidebar.brand.mark")) {
+                  seat->bindToCurrentWindow();
+                  el::ui::Key(0x5342424Du, [seat]() {
+                    el::ui::NativeWebViewProps wp;
+                    wp.controller = seat->controller();
+                    wp.visible = true;
+                    wp.showToolbar = false;
+                    wp.devTools = true;
+                    wp.airspaceAutoHide = true;
+                    el::ui::NativeWebView(wp, el::Mod().fixedWidth(64.f).fixedHeight(28.f));
+                  });
+                }
+              }
+            });
 
         // 2) 38px 抬起圆角胶囊「新会话」按钮行（局部 Scope + 60fps 局部 tick 驱动快捷键淡入，不触发全局 requestCompose）
         el::ui::Scope([&]() {

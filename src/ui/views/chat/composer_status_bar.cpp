@@ -476,6 +476,21 @@ void renderWelcomeHero(const std::shared_ptr<AppController>& ctrl, const DshPale
                     });
 
                 renderSendErrorBanner(ctrl, pal);
+                // React 座位 conversation.input.overlay（无条目时不占位）
+                if (ctrl->uiPluginHost().seatHasEntries("conversation.input.overlay")) {
+                  if (auto seat = ctrl->uiPluginHost().seatSurface("conversation.input.overlay")) {
+                    seat->bindToCurrentWindow();
+                    el::ui::Key(0x53494F56u, [seat]() {
+                      el::ui::NativeWebViewProps wp;
+                      wp.controller = seat->controller();
+                      wp.visible = true;
+                      wp.showToolbar = false;
+                      wp.devTools = true;
+                      wp.airspaceAutoHide = true;
+                      el::ui::NativeWebView(wp, el::Mod().fillMaxWidth().fixedHeight(36.f));
+                    });
+                  }
+                }
                 renderComposerCard(ctrl, pal, card_max_w, true);
                 renderComposerStatusDockImpl(ctrl, pal, true);
                 // React 座位 conversation.hero.options：新会话 hero 的选项区插件组件（无条目时不占位）

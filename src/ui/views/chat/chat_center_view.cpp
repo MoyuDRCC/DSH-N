@@ -2,6 +2,7 @@
 
 #include "base/time_utils.h"
 #include "ui/model/process_grouper.h"
+#include "ui/surface/slot_surface.h"
 #include "ui/theme/dsh_theme.h"
 #include "ui/theme/motion_primitives.h"
 #include "ui/theme/shortcut_catalog.h"
@@ -1425,6 +1426,21 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
                     std::min(composer_w, std::max(280.f, resolveCenterPaneWidth(ctrl) - 32.f - panel_end_inset));
                 renderCenteredColumn(ctrl, composer_w, 32.f, 4.f, [&]() {
                   renderSendErrorBanner(ctrl, pal);
+                  // React 座位 conversation.input.overlay（无条目时不占位）
+                  if (ctrl->uiPluginHost().seatHasEntries("conversation.input.overlay")) {
+                    if (auto seat = ctrl->uiPluginHost().seatSurface("conversation.input.overlay")) {
+                      seat->bindToCurrentWindow();
+                      el::ui::Key(0x53494F56u, [seat]() {
+                        el::ui::NativeWebViewProps wp;
+                        wp.controller = seat->controller();
+                        wp.visible = true;
+                        wp.showToolbar = false;
+                        wp.devTools = true;
+                        wp.airspaceAutoHide = true;
+                        el::ui::NativeWebView(wp, el::Mod().fillMaxWidth().fixedHeight(36.f));
+                      });
+                    }
+                  }
                   renderComposerCard(ctrl, pal, effective_composer_w, false);
                   renderComposerStatusDock(ctrl, pal);
                 });

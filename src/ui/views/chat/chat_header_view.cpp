@@ -724,12 +724,15 @@ void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
 
         el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
           // React 座位 conversation.session.header.utilities / .actions：会话头部右侧插件组件（无条目时不占位）
-          for (const char* seat_name : {"conversation.session.header.utilities", "conversation.session.header.actions"}) {
+          for (const char* seat_name : {"conversation.session.header.utilities", "conversation.session.header.actions", "conversation.session.header.corner"}) {
             if (!ctrl->uiPluginHost().seatHasEntries(seat_name)) continue;
             if (auto seat = ctrl->uiPluginHost().seatSurface(seat_name)) {
               seat->bindToCurrentWindow();
-              const bool utilities = std::string(seat_name) == "conversation.session.header.utilities";
-              el::ui::Key(utilities ? 0x53454855u : 0x53454841u, [seat]() {
+              const std::string seat_key_name(seat_name);
+              const uint64_t seat_ui_key = seat_key_name == "conversation.session.header.utilities" ? 0x53454855u
+                                          : seat_key_name == "conversation.session.header.actions" ? 0x53454841u
+                                                                                                : 0x53454843u;
+              el::ui::Key(seat_ui_key, [seat]() {
                 el::ui::NativeWebViewProps wp;
                 wp.controller = seat->controller();
                 wp.visible = true;
