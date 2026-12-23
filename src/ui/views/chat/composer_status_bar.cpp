@@ -4,6 +4,7 @@
 #include "ui/views/chat/composer_prompts_view.h"
 #include "ui/views/chat/hero_controls_view.h"
 #include "ui/views/chat/hero_whale_view.h"
+#include "ui/surface/slot_surface.h"
 #include "ui/views/chat/session_panel_view.h"
 #include "ui/views/settings/settings_views.h"
 #include "ui/widgets/view_common.h"
@@ -477,6 +478,21 @@ void renderWelcomeHero(const std::shared_ptr<AppController>& ctrl, const DshPale
                 renderSendErrorBanner(ctrl, pal);
                 renderComposerCard(ctrl, pal, card_max_w, true);
                 renderComposerStatusDockImpl(ctrl, pal, true);
+                // React 座位 conversation.hero.options：新会话 hero 的选项区插件组件（无条目时不占位）
+                if (ctrl->uiPluginHost().seatHasEntries("conversation.hero.options")) {
+                  if (auto seat = ctrl->uiPluginHost().seatSurface("conversation.hero.options")) {
+                    seat->bindToCurrentWindow();
+                    el::ui::Key(0x5345484Fu, [seat]() {
+                      el::ui::NativeWebViewProps wp;
+                      wp.controller = seat->controller();
+                      wp.visible = true;
+                      wp.showToolbar = false;
+                      wp.devTools = true;
+                      wp.airspaceAutoHide = true;
+                      el::ui::NativeWebView(wp, el::Mod().fillMaxWidth().fixedHeight(40.f));
+                    });
+                  }
+                }
 
                 if (ctrl->needsOnboardingSetup()) {
                   el::ui::Row(
