@@ -106,8 +106,6 @@ bool renderExpandedToolBody(const std::shared_ptr<AppController>& ctrl,
 
   bool inline_inspect = false;
   el::ui::Column(el::Mod().fillMaxWidth().padding(4.f, 4.f, 0.f, 4.f).gapSize(8.f), [&]() {
-    // React 座位：工具调用视图、工具图片与 Cordis 工具视图
-    ctrl->uiPluginHost().renderSeat(pal, "tool.call.toolview,tool.call.images,tool.view.cordis", 36.f);
     if (item.tool_card_type == "plan_review" && item.hasToolMeta()) {
       const nlohmann::json meta = item.parseToolMeta();
       renderPlanApprovalCard(ctrl, meta, pal, body_fs);

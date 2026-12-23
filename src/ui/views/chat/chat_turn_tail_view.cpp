@@ -442,27 +442,6 @@ void renderTurnTailItem(const std::shared_ptr<AppController>& ctrl,
               if (!item.timestamp_label.empty()) {
                 emitTailText(item.timestamp_label, 12.f, el::Tk::kColorTextPlaceholder);
               }
-              // React 座位 conversation.chat.turnTail / conversation.chat.assistant-actions：轮尾操作栏右侧。
-              // 轮尾栏是悬停显隐的（非热态 opacity→0），只在最终轮或悬停时挂载，避免逐轮常驻 WebView。
-              if (item.is_final_turn || hot) {
-                // 注：conversation.chat.assistant-actions 是 message.actions 的 rc.4 别名（DynamicActions 原生胶囊），不是 SurfaceReact 槽位，由 renderMessageActionsSlot 原生渲染。
-          for (const char* seat_name : {"conversation.chat.turnTail"}) {
-                  if (!ctrl->uiPluginHost().seatHasEntries(seat_name)) continue;
-                  if (auto seat = ctrl->uiPluginHost().seatSurface(seat_name)) {
-                    seat->bindToCurrentWindow();
-                    const uint64_t seat_key = std::string(seat_name) == "conversation.chat.turnTail" ? 0x53435454u : 0x53434141u;
-                    el::ui::Key(seat_key, [seat]() {
-                      el::ui::NativeWebViewProps wp;
-                      wp.controller = seat->controller();
-                      wp.visible = true;
-                      wp.showToolbar = false;
-                      wp.devTools = true;
-                      wp.airspaceAutoHide = true;
-                      el::ui::NativeWebView(wp, el::Mod().fillMaxWidth().fixedHeight(28.f));
-                    });
-                  }
-                }
-              }
 
             });
       });
