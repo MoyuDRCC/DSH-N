@@ -21,6 +21,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include "base/utf.h"
@@ -701,14 +702,20 @@ bool runShellCommandWithTimeout(const std::string& command, std::string& output,
     if (output.size() > kMaxOutputBytes) { overflow = true; return false; }
     return true;
   };
+  bool pipe_eof = false;
   while (true) {
     // deadline 在循环顶检查：高频输出（读后 continue）也不能绕过超时
     if (std::chrono::steady_clock::now() >= deadline) { timed_out = true; break; }
-    struct pollfd pfd{pipefd[0], POLLIN, 0};
-    const int pr = ::poll(&pfd, 1, 20);
-    if (pr > 0 && (pfd.revents & (POLLIN | POLLHUP))) {
-      if (readSome()) continue;
-      if (overflow) break;
+    if (!pipe_eof) {
+      struct pollfd pfd{pipefd[0], POLLIN, 0};
+      const int pr = ::poll(&pfd, 1, 20);
+      if (pr > 0 && (pfd.revents & (POLLIN | POLLHUP))) {
+        if (readSome()) continue;
+        if (overflow) break;
+        pipe_eof = true;  // 读端 EOF：不再 poll（POLLHUP 会让 poll 立即返回导致空转），改为短暂等待子进程
+      }
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     const pid_t w = ::waitpid(pid, &status, WNOHANG);
     if (w == pid) { exited = true; break; }
