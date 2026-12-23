@@ -8,6 +8,13 @@ add_library(dsh_llm STATIC
   provider_route_utils.cpp
   provider_catalog.cpp
   provider_registry.cpp
+  provider_support.cpp
+  provider_crypto.cpp
+  provider_exec.cpp
+  provider_aws.cpp
+  provider_aws_sso.cpp
+  provider_google.cpp
+  provider_http.cpp
   provider_login.cpp
   deepseek/image_geometry.cpp
   deepseek/image_normalizer.cpp
