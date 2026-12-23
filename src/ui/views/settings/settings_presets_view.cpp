@@ -868,8 +868,6 @@ void renderHeroPresetSeat(const std::shared_ptr<AppController>& ctrl,
         },
       [&]() {
         el::ui::Column(el::Mod().fillMaxWidth().gapSize(0.f), [&]() {
-          // React 座位：conversation.hero.agentPreset（Hero Agent 预设选项）
-          ctrl->uiPluginHost().renderSeat(pal, "conversation.hero.agentPreset", 36.f);
           for (const auto& opt : selectable) {
             const bool is_sel = (opt.id == cur_id);
             const std::wstring oname = utf::utf8ToWide(en ? opt.name_en : opt.name_zh);
