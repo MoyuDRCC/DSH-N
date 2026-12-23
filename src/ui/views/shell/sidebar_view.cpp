@@ -944,6 +944,21 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
                   [&]() { renderAccountNotificationsStack(ctrl, pal); });
             });
 
+        // 4a) React 座位 sidebar.settings：侧栏底部的设置类插件条目（无条目时不占位）
+        if (ctrl->uiPluginHost().seatHasEntries("sidebar.settings")) {
+          if (auto seat = ctrl->uiPluginHost().seatSurface("sidebar.settings")) {
+            seat->bindToCurrentWindow();
+            el::ui::Key(0x53455354u, [seat]() {
+              el::ui::NativeWebViewProps wp;
+              wp.controller = seat->controller();
+              wp.visible = true;
+              wp.showToolbar = false;
+              wp.devTools = true;
+              wp.airspaceAutoHide = true;
+              el::ui::NativeWebView(wp, el::Mod().fillMaxWidth().fixedHeight(32.f));
+            });
+          }
+        }
         // 4b) React 座位 sidebar.footer.action：插件贡献的侧栏底部动作（无条目时不占位）
         if (ctrl->uiPluginHost().seatHasEntries("sidebar.footer.action")) {
           if (auto seat = ctrl->uiPluginHost().seatSurface("sidebar.footer.action")) {
