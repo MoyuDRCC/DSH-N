@@ -6,14 +6,14 @@
 
 **A high-performance native C++20 desktop application & headless CLI for DeepSeek Harness**
 
-Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private RAM · `11.7 MB` Installer · Shared `$DSH_HOME` Ecosystem with DSH `0.3.0-rc.4`
+Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private RAM · `11.7 MB` Installer · Shared `$DSH_HOME` Ecosystem with DSH `0.3.0-rc.5`
 
 [中文](README.md) | **English**
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white)](CMakeLists.txt)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20x64-2ea44f?style=flat-square)](CMakePresets.json)
-[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.3.0--rc.4-4D6BFE?style=flat-square)](src/compat)
+[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.3.0--rc.5-4D6BFE?style=flat-square)](src/compat)
 [![GPU UI](https://img.shields.io/badge/UI%20Engine-elcpp%20(D2D%20%7C%20Vulkan%20%7C%20Cairo)-6E56CF?style=flat-square)](https://github.com/MoyuDRCC/elcpp)
 [![CTest](https://img.shields.io/badge/CTest-25%2F25%20Passing-brightgreen?style=flat-square)](tests/CMakeLists.txt)
 
@@ -34,7 +34,7 @@ Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private 
 <a id="features"></a>
 ## ✨ Why DSH-N?
 
-**DSH-N** is an independent, community-built native C++20 implementation of [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), shipping both a GPU-accelerated desktop application and a zero-UI headless CLI. It aligns with official DSH `0.3.0-rc.4` capabilities, UI interactions, 7 official Connectors, and the MCP ecosystem while eliminating the Electron, Chromium, and Node.js memory and disk overhead.
+**DSH-N** is an independent, community-built native C++20 implementation of [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), shipping both a GPU-accelerated desktop application and a zero-UI headless CLI. It aligns with official DSH `0.3.0-rc.5` capabilities, UI interactions, 7 official Connectors, and the MCP ecosystem while eliminating the Electron, Chromium, and Node.js memory and disk overhead.
 
 ### Key Highlights
 
@@ -356,5 +356,5 @@ DSH-N reads and writes `$DSH_HOME` (`~/.dsh` by default, or isolated via `--dsh-
 ## 📄 License & Acknowledgements
 
 - Licensed under the [Apache License 2.0](LICENSE).
-- Independent community native C++20 implementation — not an official DeepSeek release. Data formats, config schemas, and official connectors align with [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.4`.
+- Independent community native C++20 implementation — not an official DeepSeek release. Data formats, config schemas, and official connectors align with [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.5`.
 - Powered by the native C++20 declarative GPU UI framework [elcpp](https://github.com/MoyuDRCC/elcpp).

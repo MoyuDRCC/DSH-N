@@ -4,6 +4,7 @@
 #include "compat/attachments.h"
 #include "ui/model/session_projector.h"
 #include "ui/model/tool_card_projector.h"
+#include "ui/model/tool_card_projector_internal.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -624,12 +625,36 @@ void PtcSubCallAggregator::attachToRunCodeItem(const std::string& call_id,
     for (const auto& sc : pit->second) {
       if (sc.running) ++running_sub;
       if (sc.is_error) ++err_sub;
+      ToolVariant variant = ProcessActivityCounts::classifyToolVariant(sc.name);
+      if (variant == ToolVariant::Bash) {
+        const nlohmann::json sub_meta = parseCompactJsonObject(sc.tool_meta_json);
+        nlohmann::json args = nlohmann::json::object();
+        bool args_valid = true;
+        if (!sc.args_utf8.empty()) {
+          args = nlohmann::json::parse(sc.args_utf8, nullptr, false);
+          if (args.is_discarded()) args_valid = false;
+        }
+        bool terminal = !isPromotedShellMeta(sub_meta) && !hasPromotedShellMarker(sc.output_utf8) &&
+                        args_valid && bashArgsAllowTerminal(args);
+        if (terminal) {
+          // 省略 description 的 bash/pwsh 仅按结果记录的绝对 cwd 判定为一次性终端调用
+          const bool omitted = args.is_object() && !args.contains("description");
+          const bool one_shot_name = sc.name == "bash" || sc.name == "pwsh";
+          if (omitted) {
+            terminal = one_shot_name && isSettledOneShotShellMeta(sub_meta);
+          } else {
+            terminal = one_shot_name || sc.name == "powershell" || sc.name == "run_shell" ||
+                       sc.name == "run_command";
+          }
+        }
+        if (!terminal) variant = ToolVariant::Generic;
+      }
       item.sub_calls.push_back({
           sc.sub_call_id,
           utf::utf8ToWide(sc.name),
           utf::utf8ToWide(sc.summary),
           utf::utf8ToWide(sc.file_path),
-          ProcessActivityCounts::classifyToolVariant(sc.name),
+          variant,
           sc.args_utf8,
           sc.output_utf8,
           sc.running,

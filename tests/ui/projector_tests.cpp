@@ -2,6 +2,8 @@
 #include "compat/session_store.h"
 #include "ui/model/session_projector.h"
 
+#include <nlohmann/json.hpp>
+
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -26,6 +28,114 @@ dsh::compat::SessionEvent parseLine(std::string_view line) {
   }
   CHECK(res.ok());
   return res.ok() ? std::move(res.value()) : dsh::compat::SessionEvent{};
+}
+
+// 通过 tool/call 与 tool/result 事件投影一条 Shell 工具卡，返回接收结果元数据后的展示项
+dsh::ui::ChatDisplayItem projectShellCard(const char* tool_name,
+                                          const std::string& args_json,
+                                          const std::string& meta_json,
+                                          const std::string& output_text = "output") {
+  using nlohmann::json;
+  const json call_event = {
+      {"seq", 1},
+      {"type", "tool/call"},
+      {"time", 1700000001000},
+      {"data",
+       {{"turn", 1},
+        {"step", 1},
+        {"callId", "call_shell"},
+        {"name", tool_name},
+        {"arguments", args_json}}}};
+  json content = json::array();
+  content.push_back({{"type", "text"}, {"text", output_text}});
+  json result_data = {{"turn", 1},
+                      {"step", 1},
+                      {"message",
+                       {{"role", "tool"},
+                        {"toolCallId", "call_shell"},
+                        {"toolName", tool_name},
+                        {"content", std::move(content)}}}};
+  if (!meta_json.empty()) result_data["meta"] = json::parse(meta_json);
+  const json result_event = {{"seq", 2},
+                             {"type", "tool/result"},
+                             {"time", 1700000001100},
+                             {"data", result_data}};
+  std::vector<dsh::compat::SessionEvent> events;
+  events.push_back(parseLine(call_event.dump()));
+  events.push_back(parseLine(result_event.dump()));
+  dsh::ui::SessionViewProjector::Options opts;
+  opts.workspace_utf8 = "E:/ws";
+  opts.english = false;
+  const auto view = dsh::ui::SessionViewProjector::projectEvents(events, opts);
+  for (const auto& item : view.items) {
+    if (item.kind == dsh::ui::ChatDisplayItem::Kind::ToolCall) return item;
+  }
+  CHECK(false);
+  return {};
+}
+
+// 通过 run_code 与 PTC 派发事件投影一个嵌套 Shell 子调用，返回聚合后的子调用视图
+dsh::ui::ToolSubCallView projectPtcShellSubCall(const char* tool_name,
+                                                const std::string& args_json,
+                                                const std::string& meta_json,
+                                                const std::string& output_text) {
+  using nlohmann::json;
+  const std::string call_id = "call_code";
+  const std::string sub_id = "call_code:ptc:1";
+  const json args = json::parse(args_json);
+  const json call_event = {{ "seq", 1 },
+                           { "type", "tool/call" },
+                           { "time", 1700000002000 },
+                           { "data",
+                             { { "turn", 1 },
+                               { "step", 1 },
+                               { "callId", call_id },
+                               { "name", "run_code" },
+                               { "arguments", R"J({"code":"await tools.bash({})"})J" } } } };
+  json dispatch_start_data = {{ "rootCallId", call_id },
+                              { "parentCallId", call_id },
+                              { "subCallId", sub_id },
+                              { "name", tool_name },
+                              { "arguments", args }};
+  const json dispatch_start = {{ "seq", 2 },
+                               { "type", "tool/ptc-dispatch-start" },
+                               { "time", 1700000002100 },
+                               { "data", dispatch_start_data }};
+  json dispatch_data = dispatch_start_data;
+  dispatch_data["isError"] = false;
+  json content = json::array();
+  content.push_back({{"type", "text"}, {"text", output_text}});
+  dispatch_data["content"] = std::move(content);
+  if (!meta_json.empty()) dispatch_data["meta"] = json::parse(meta_json);
+  const json dispatch = {{ "seq", 3 },
+                         { "type", "tool/ptc-dispatch" },
+                         { "time", 1700000002200 },
+                         { "data", dispatch_data }};
+  json message = {{ "role", "tool" },
+                  { "toolCallId", call_id },
+                  { "toolName", "run_code" }};
+  message["content"] = json::array({{{"type", "text"}, {"text", "(inspected)"}}});
+  const json run_result = {{ "seq", 4 },
+                           { "type", "tool/result" },
+                           { "time", 1700000002300 },
+                           { "data", {{ "turn", 1 }, { "step", 1 }, { "message", std::move(message) }}}};
+  std::vector<dsh::compat::SessionEvent> events;
+  events.push_back(parseLine(call_event.dump()));
+  events.push_back(parseLine(dispatch_start.dump()));
+  events.push_back(parseLine(dispatch.dump()));
+  events.push_back(parseLine(run_result.dump()));
+  dsh::ui::SessionViewProjector::Options opts;
+  opts.workspace_utf8 = "E:/ws";
+  opts.english = false;
+  const auto view = dsh::ui::SessionViewProjector::projectEvents(events, opts);
+  for (const auto& item : view.items) {
+    if (item.kind == dsh::ui::ChatDisplayItem::Kind::ToolCall && item.tool_name == L"run_code" &&
+        !item.sub_calls.empty()) {
+      return item.sub_calls[0];
+    }
+  }
+  CHECK(false);
+  return {};
 }
 
 void testCompactionDeduplicationAndSurfaceProjection() {
@@ -503,6 +613,137 @@ void testReadImageProjectionFacts() {
   }
 }
 
+void testShellTerminalCardVariants() {
+  const std::string omitted_args = R"({"command":"echo hi"})";
+  const std::string described_args = R"({"description":"check output","command":"echo hi"})";
+  const std::string foreground_meta = R"({"kind":"foreground","cwd":"E:/ws","exitCode":0})";
+  const std::string foreground_no_cwd_meta = R"({"kind":"foreground","exitCode":0})";
+  const std::string promoted_meta = R"({"kind":"promoted","jobId":"job_1","cwd":"E:/ws"})";
+  const std::string persistent_meta = R"({"kind":"persistent","cwd":"E:/ws"})";
+
+  // 省略 description 的 pwsh：结果记录了绝对 cwd 的一次性调用保留终端卡片，并读取退出码
+  const auto pwsh_omitted_fg = projectShellCard("pwsh", omitted_args, foreground_meta);
+  CHECK(pwsh_omitted_fg.tool_variant == dsh::ui::ToolVariant::Bash);
+  CHECK(pwsh_omitted_fg.has_exit_code);
+  CHECK(pwsh_omitted_fg.exit_code == 0);
+
+  // 省略 description 的 pwsh：结果未记录 cwd，不能确认是一次性调用，走通用卡片
+  const auto pwsh_omitted_no_cwd = projectShellCard("pwsh", omitted_args, foreground_no_cwd_meta);
+  CHECK(pwsh_omitted_no_cwd.tool_variant == dsh::ui::ToolVariant::Generic);
+
+  // 省略 description 的 pwsh：持久 Shell 即使记录 cwd 也走通用卡片
+  const auto pwsh_omitted_persistent = projectShellCard("pwsh", omitted_args, persistent_meta);
+  CHECK(pwsh_omitted_persistent.tool_variant == dsh::ui::ToolVariant::Generic);
+
+  // 省略 description 的 bash：结果记录了绝对 cwd 仍保留终端卡片
+  const auto bash_omitted_fg = projectShellCard("bash", omitted_args, foreground_meta);
+  CHECK(bash_omitted_fg.tool_variant == dsh::ui::ToolVariant::Bash);
+  CHECK(bash_omitted_fg.has_exit_code);
+  CHECK(bash_omitted_fg.exit_code == 0);
+
+  // 带 description 的 bash/pwsh 前台调用仍为终端卡片
+  const auto bash_described_fg = projectShellCard("bash", described_args, foreground_meta);
+  CHECK(bash_described_fg.tool_variant == dsh::ui::ToolVariant::Bash);
+  const auto pwsh_described_fg = projectShellCard("pwsh", described_args, foreground_meta);
+  CHECK(pwsh_described_fg.tool_variant == dsh::ui::ToolVariant::Bash);
+
+  // 非 promoted 的后台与取消结果保持终端卡片
+  const auto bash_described_cancelled =
+      projectShellCard("bash", described_args, R"({"kind":"cancelled","cwd":"E:/ws"})");
+  CHECK(bash_described_cancelled.tool_variant == dsh::ui::ToolVariant::Bash);
+  const auto pwsh_described_background =
+      projectShellCard("pwsh", described_args, R"({"kind":"background","jobId":"job_1","cwd":"E:/ws"})");
+  CHECK(pwsh_described_background.tool_variant == dsh::ui::ToolVariant::Bash);
+
+  // 超时转后台的 promoted 结果无退出状态，bash/pwsh、有无 description 都走通用卡片
+  auto check_promoted_generic = [&](const dsh::ui::ChatDisplayItem& item) {
+    CHECK(item.tool_variant == dsh::ui::ToolVariant::Generic);
+    CHECK(!item.has_exit_code);
+    CHECK(!item.null_exit_code);
+  };
+  check_promoted_generic(projectShellCard("bash", described_args, promoted_meta));
+  check_promoted_generic(projectShellCard("pwsh", described_args, promoted_meta));
+  check_promoted_generic(projectShellCard("bash", omitted_args, promoted_meta));
+  check_promoted_generic(projectShellCard("pwsh", omitted_args, promoted_meta));
+
+  // 历史会话的转后台结果 meta 只有 cwd，输出末行标记同样转为通用卡片且不推断退出码
+  const auto bash_cwd_marker = projectShellCard(
+      "bash", described_args, R"({"cwd":"E:/ws"})",
+      "partial output\n[still running after 1000ms; moved to background job bash-7]");
+  check_promoted_generic(bash_cwd_marker);
+  // 标记后还有换行时不算末行标记；有 cwd 的省略 description pwsh 仍按终端卡
+  const auto pwsh_cwd_marker_with_newline = projectShellCard(
+      "pwsh", omitted_args, R"({"cwd":"E:/ws"})",
+      "partial output\n[still running after 1000ms; moved to background job pwsh-3]\n");
+  CHECK(pwsh_cwd_marker_with_newline.tool_variant == dsh::ui::ToolVariant::Bash);
+  // 结果没有 meta 时末行标记仍生效
+  const auto no_meta_marker = projectShellCard(
+      "pwsh", described_args, "",
+      "partial output\n[still running after 1000ms; moved to background job pwsh-4]");
+  check_promoted_generic(no_meta_marker);
+  // 标记必须位于输出末行
+  const auto marker_not_last = projectShellCard(
+      "bash", described_args, R"({"cwd":"E:/ws"})",
+      "partial output\n[still running after 1000ms; moved to background job bash-7]\nmore output");
+  CHECK(marker_not_last.tool_variant == dsh::ui::ToolVariant::Bash);
+  // 省略 description 且结果没有 meta 时也按通用卡片处理
+  const auto pwsh_omitted_no_meta = projectShellCard("pwsh", omitted_args, "");
+  CHECK(pwsh_omitted_no_meta.tool_variant == dsh::ui::ToolVariant::Generic);
+
+  // 其他 Shell 别名省略 description 时仍不按一次性终端卡片处理
+  const auto run_shell_omitted = projectShellCard("run_shell", omitted_args, foreground_meta);
+  CHECK(run_shell_omitted.tool_variant == dsh::ui::ToolVariant::Generic);
+}
+
+void testPtcShellSubCallVariants() {
+  const std::string omitted_args = R"({"command":"echo hi"})";
+  const std::string described_args = R"({"description":"check output","command":"echo hi"})";
+  const std::string foreground_meta = R"({"kind":"foreground","cwd":"E:/ws","exitCode":0})";
+  const std::string promoted_meta = R"({"kind":"promoted","jobId":"job_1","cwd":"E:/ws"})";
+
+  // 正常嵌套 bash/pwsh 有 description + 前台结果仍绘制终端卡
+  const auto bash_fg = projectPtcShellSubCall("bash", described_args, foreground_meta, "hi\n[exit code: 0]");
+  CHECK(bash_fg.variant == dsh::ui::ToolVariant::Bash);
+  const auto pwsh_fg = projectPtcShellSubCall("pwsh", described_args, foreground_meta, "hi");
+  CHECK(pwsh_fg.variant == dsh::ui::ToolVariant::Bash);
+
+  // promoted meta 与仅有 cwd 的末行标记结果均转为通用卡片
+  const auto bash_promoted = projectPtcShellSubCall("bash", described_args, promoted_meta, "partial output");
+  CHECK(bash_promoted.variant == dsh::ui::ToolVariant::Generic);
+  const auto pwsh_promoted = projectPtcShellSubCall("pwsh", omitted_args, promoted_meta, "partial output");
+  CHECK(pwsh_promoted.variant == dsh::ui::ToolVariant::Generic);
+  const auto bash_marker = projectPtcShellSubCall(
+      "bash", described_args, R"({"cwd":"E:/ws"})",
+      "partial output\n[still running after 1000ms; moved to background job bash-7]");
+  CHECK(bash_marker.variant == dsh::ui::ToolVariant::Generic);
+  const auto pwsh_marker_newline = projectPtcShellSubCall(
+      "pwsh", described_args, R"({"cwd":"E:/ws"})",
+      "partial output\n[still running after 1000ms; moved to background job pwsh-3]\n");
+  CHECK(pwsh_marker_newline.variant == dsh::ui::ToolVariant::Bash);
+  const auto no_meta_marker = projectPtcShellSubCall(
+      "pwsh", omitted_args, "",
+      "partial output\n[still running after 1000ms; moved to background job pwsh-4]");
+  CHECK(no_meta_marker.variant == dsh::ui::ToolVariant::Generic);
+
+  // 省略 description：结果记录绝对 cwd 且非 persistent 的 bash/pwsh 保持终端卡片
+  const auto bash_omitted = projectPtcShellSubCall("bash", omitted_args, foreground_meta, "hi");
+  CHECK(bash_omitted.variant == dsh::ui::ToolVariant::Bash);
+  const auto pwsh_omitted = projectPtcShellSubCall("pwsh", omitted_args, foreground_meta, "hi");
+  CHECK(pwsh_omitted.variant == dsh::ui::ToolVariant::Bash);
+  const auto bash_omitted_no_cwd = projectPtcShellSubCall(
+      "bash", omitted_args, R"({"kind":"foreground","exitCode":0})", "hi");
+  CHECK(bash_omitted_no_cwd.variant == dsh::ui::ToolVariant::Generic);
+  const auto pwsh_omitted_persistent = projectPtcShellSubCall(
+      "pwsh", omitted_args, R"({"kind":"persistent","cwd":"E:/ws"})", "hi");
+  CHECK(pwsh_omitted_persistent.variant == dsh::ui::ToolVariant::Generic);
+  // description 必须是非空白字符串，参数解析失败同样走通用卡片
+  const auto bash_blank_desc = projectPtcShellSubCall(
+      "bash", R"({"description":"  ","command":"echo hi"})", foreground_meta, "hi");
+  CHECK(bash_blank_desc.variant == dsh::ui::ToolVariant::Generic);
+  const auto bash_bad_args = projectPtcShellSubCall("bash", R"("not-json")", foreground_meta, "hi");
+  CHECK(bash_bad_args.variant == dsh::ui::ToolVariant::Generic);
+}
+
 }  // namespace
 
 int main() {
@@ -512,6 +753,8 @@ int main() {
   testV4HeaderCompactionArrayPositionalShadowAndToolCards();
   testSubagentForkSeedAndSettledTrigger();
   testReadImageProjectionFacts();
+  testShellTerminalCardVariants();
+  testPtcShellSubCallVariants();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All SessionViewProjector headless tests passed!\n";

@@ -6,14 +6,14 @@
 
 **基于现代 C++20 与自研 GPU 桌面引擎打造的高性能 DeepSeek Harness 原生桌面端 & 无头 CLI**
 
-零 Electron · 零 Node.js 运行时 · `160 ms` 冷启动 · `57 MB` 私有内存 · `11.7 MB` 安装包 · 与原版 DSH `0.3.0-rc.4` 共享 `$DSH_HOME` 数据生态
+零 Electron · 零 Node.js 运行时 · `160 ms` 冷启动 · `57 MB` 私有内存 · `11.7 MB` 安装包 · 与原版 DSH `0.3.0-rc.5` 共享 `$DSH_HOME` 数据生态
 
 **中文** | [English](README.en.md)
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white)](CMakeLists.txt)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20x64-2ea44f?style=flat-square)](CMakePresets.json)
-[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.3.0--rc.4-4D6BFE?style=flat-square)](src/compat)
+[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.3.0--rc.5-4D6BFE?style=flat-square)](src/compat)
 [![GPU UI](https://img.shields.io/badge/UI%20Engine-elcpp%20(D2D%20%7C%20Vulkan%20%7C%20Cairo)-6E56CF?style=flat-square)](https://github.com/MoyuDRCC/elcpp)
 [![CTest](https://img.shields.io/badge/CTest-25%2F25%20Passing-brightgreen?style=flat-square)](tests/CMakeLists.txt)
 
@@ -34,7 +34,7 @@
 <a id="features"></a>
 ## ✨ 为什么选择 DSH-N？
 
-**DSH-N** 是 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的社区独立原生 C++20 实现（含桌面端与无头 CLI）。它在完整对齐原版 `0.3.0-rc.4` 核心功能、交互细节、7 大官方连接器与 MCP 生态的同时，以原生系统级工程彻底移除了 Electron / Chromium / Node.js 带来的体积与内存负担。
+**DSH-N** 是 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的社区独立原生 C++20 实现（含桌面端与无头 CLI）。它在完整对齐原版 `0.3.0-rc.5` 核心功能、交互细节、7 大官方连接器与 MCP 生态的同时，以原生系统级工程彻底移除了 Electron / Chromium / Node.js 带来的体积与内存负担。
 
 ### 核心特点
 
@@ -401,5 +401,5 @@ DSH-N 默认读写 `$DSH_HOME`（通常为 `~/.dsh`，亦可通过 `--dsh-home <
 ## 📄 开源协议与致谢
 
 - 本项目基于 [Apache License 2.0](LICENSE) 开源。
-- 本项目为社区独立发起的原生 C++20 重构实现，并非 DeepSeek 官方发行版；数据格式、配置规范与官方连接器生态对齐 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.4`。
+- 本项目为社区独立发起的原生 C++20 重构实现，并非 DeepSeek 官方发行版；数据格式、配置规范与官方连接器生态对齐 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.5`。
 - 桌面端图形渲染、布局与硬件加速由原生 C++20 声明式 UI 引擎 [elcpp](https://github.com/MoyuDRCC/elcpp) 提供支持。

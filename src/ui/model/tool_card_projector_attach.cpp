@@ -29,27 +29,38 @@ void ToolCardProjector::attachToolResult(const std::string& output_utf8,
     }
   }
 
-  if (result_meta && result_meta->is_object()) {
-    const auto& m = *result_meta;
-    // 省略 description 的 Bash 仅在结果记录绝对 cwd（且非持久 Shell）时保留终端卡片
-    if (item.tool_variant == ToolVariant::Bash) {
-      nlohmann::json args = nlohmann::json::object();
-      bool args_complete = true;
-      if (!item.tool_args_utf8.empty()) {
-        args = nlohmann::json::parse(item.tool_args_utf8, nullptr, false);
-        if (args.is_discarded()) {
-          // 参数在 32KB 处被截断，无法重新解析：保留投影阶段用完整参数定下的 Bash 变体
-          args = nlohmann::json::object();
-          args_complete = false;
-        }
-      }
-      if (args_complete) {
-        const bool omitted = args.is_object() && !args.contains("description");
-        if (!bashArgsAllowTerminal(args) || (omitted && !isSettledOneShotBash(item, m))) {
-          item.tool_variant = ToolVariant::Generic;
-        }
+  // 超时转后台的 shell 结果不含退出状态，按通用输入/输出卡片展示；
+  // 历史会话的该结果可能没有 meta.kind，只在输出末行保留转后台标记
+  if (item.tool_variant == ToolVariant::Bash &&
+      (hasPromotedShellMarker(output_utf8) || (result_meta && isPromotedShellMeta(*result_meta)))) {
+    item.tool_variant = ToolVariant::Generic;
+  }
+
+  const nlohmann::json* obj_meta = (result_meta && result_meta->is_object()) ? result_meta : nullptr;
+  // 省略 description 的 bash/pwsh 仅在结果记录绝对 cwd（且非持久 Shell）时保留终端卡片
+  if (item.tool_variant == ToolVariant::Bash) {
+    nlohmann::json args = nlohmann::json::object();
+    bool args_complete = true;
+    if (!item.tool_args_utf8.empty()) {
+      args = nlohmann::json::parse(item.tool_args_utf8, nullptr, false);
+      if (args.is_discarded()) {
+        // 参数在 32KB 处被截断，无法重新解析：保留投影阶段用完整参数定下的 Bash 变体
+        args = nlohmann::json::object();
+        args_complete = false;
       }
     }
+    if (args_complete) {
+      const bool omitted = args.is_object() && !args.contains("description");
+      const nlohmann::json empty_meta = nlohmann::json::object();
+      const nlohmann::json& meta = obj_meta ? *obj_meta : empty_meta;
+      if (!bashArgsAllowTerminal(args) || (omitted && !isSettledOneShotShell(item, meta))) {
+        item.tool_variant = ToolVariant::Generic;
+      }
+    }
+  }
+
+  if (obj_meta) {
+    const auto& m = *obj_meta;
     if (m.contains("exitCode")) {
       if (m["exitCode"].is_number_integer()) {
         item.exit_code = m["exitCode"].get<int>();

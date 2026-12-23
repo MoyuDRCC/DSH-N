@@ -803,6 +803,62 @@ void testBackgroundJobsAndTimeoutPromotion() {
   dsh::exec::BackgroundJobManager::shared().shutdownAll();
 }
 
+// 验证 Shell 工具模型 Schema 仍要求 description，执行入口允许省略，且显式传入时必须为非空白字符串
+void testShellToolDescriptionContract() {
+  TempDir tmp;
+  auto world = std::make_shared<dsh::exec::LocalWorld>(tmp.path, dsh::agent::SandboxMode::DangerFullAccess);
+  dsh::agent::ToolRegistry reg;
+  dsh::exec::registerBuiltinTools(reg, world, dsh::net::createDefaultHttpTransport());
+
+  auto shell_tool = reg.find("bash");
+  CHECK(shell_tool != nullptr && reg.find("pwsh") == shell_tool);
+  const auto schema = shell_tool->schema();
+  CHECK(schema.name == "pwsh" || schema.name == "bash");
+  const auto& required = schema.input_schema.at("required");
+  auto has_required = [&](const std::string& key) {
+    for (const auto& item : required) {
+      if (item.is_string() && item.get<std::string>() == key) return true;
+    }
+    return false;
+  };
+  CHECK(required.size() == 2 && has_required("description") && has_required("command"));
+
+  // 极简预设使用只暴露 command 的持久 Shell Schema，不包含 description 字段
+  dsh::agent::ToolActivationContext minimal_ctx;
+  minimal_ctx.preset = "minimal";
+  const auto minimal_schema = shell_tool->schemaFor(minimal_ctx);
+  CHECK(minimal_schema.name == schema.name);
+  CHECK(minimal_schema.input_schema.at("required") == nlohmann::json::array({"command"}));
+  CHECK(!minimal_schema.input_schema.at("properties").contains("description"));
+
+  // 省略 description 时卡片副标题回退到 command，显式提供时使用 description
+  auto omitted = reg.presentToolCall("bash", {{"command", "echo ok"}}, world->workspaceRoot());
+  CHECK(omitted.has_value() && omitted->kind == "terminal" && omitted->subtitle == "echo ok");
+  auto described = reg.presentToolCall("pwsh", {{"command", "echo ok"}, {"description", "Run echo"}},
+                                       world->workspaceRoot());
+  CHECK(described.has_value() && described->subtitle == "Run echo");
+
+  dsh::agent::ToolExecutionContext ctx;
+  ctx.session_id = "sess-shell-description";
+  ctx.workspace_root = world->workspaceRoot();
+  ctx.world = world;
+
+  // 省略 description 的前台调用成功，结果元数据记录前台类型与绝对 cwd
+  auto ok = shell_tool->execute({{"command", "echo ok"}}, ctx);
+  CHECK(!ok.is_error && ok.output.find("ok") != std::string::npos);
+  CHECK(ok.meta.has_value() && (*ok.meta).value("kind", "") == "foreground");
+  const std::string cwd = (*ok.meta).value("cwd", "");
+  CHECK(!cwd.empty() && std::filesystem::path(dsh::utf::utf8ToWide(cwd)).is_absolute());
+
+  // 显式传入的 description 必须为非空白字符串
+  auto blank = shell_tool->execute({{"command", "echo ok"}, {"description", ""}}, ctx);
+  CHECK(blank.is_error && blank.output.find("Invalid 'description' argument") != std::string::npos);
+  auto spaces = shell_tool->execute({{"command", "echo ok"}, {"description", "  \t "}}, ctx);
+  CHECK(spaces.is_error && spaces.output.find("Invalid 'description' argument") != std::string::npos);
+  auto non_string = shell_tool->execute({{"command", "echo ok"}, {"description", 7}}, ctx);
+  CHECK(non_string.is_error && non_string.output.find("Invalid 'description' argument") != std::string::npos);
+}
+
 // 6) 验证 skill 延迟加载、ask_user_question 交互门禁、exit_plan_mode 回合收敛与 KV Cache 零抖动投影
 void testSkillAskUserAndPlanModeKvCache() {
   TempDir tmp;
@@ -1399,25 +1455,27 @@ void testScheduleGoalDriverAndAsyncAgentTeam() {
 }  // namespace
 
 int main() {
-  std::cout << "[1/8] testShellProbeAndThreeTiers..." << std::endl;
+  std::cout << "[1/9] testShellProbeAndThreeTiers..." << std::endl;
   testShellProbeAndThreeTiers();
-  std::cout << "[2/8] testToolBatchParallelismAndInvariants..." << std::endl;
+  std::cout << "[2/9] testToolBatchParallelismAndInvariants..." << std::endl;
   testToolBatchParallelismAndInvariants();
-  std::cout << "[3/8] testFsObservationCrlfPatchAndSearch..." << std::endl;
+  std::cout << "[3/9] testFsObservationCrlfPatchAndSearch..." << std::endl;
   testFsObservationCrlfPatchAndSearch();
-  std::cout << "[4/8] testMultimodalReadImageAndFourWireProtocols..." << std::endl;
+  std::cout << "[4/9] testMultimodalReadImageAndFourWireProtocols..." << std::endl;
   testMultimodalReadImageAndFourWireProtocols();
-  std::cout << "[5/8] testBackgroundJobsAndTimeoutPromotion..." << std::endl;
+  std::cout << "[5/9] testBackgroundJobsAndTimeoutPromotion..." << std::endl;
   testBackgroundJobsAndTimeoutPromotion();
-  std::cout << "[6/8] testSkillAskUserAndPlanModeKvCache..." << std::endl;
+  std::cout << "[6/9] testShellToolDescriptionContract..." << std::endl;
+  testShellToolDescriptionContract();
+  std::cout << "[7/9] testSkillAskUserAndPlanModeKvCache..." << std::endl;
   testSkillAskUserAndPlanModeKvCache();
-  std::cout << "[7/8] testLspSessionManagerAndTool..." << std::endl;
+  std::cout << "[8/9] testLspSessionManagerAndTool..." << std::endl;
   testLspSessionManagerAndTool();
-  std::cout << "[8/8] testScheduleGoalDriverAndAsyncAgentTeam..." << std::endl;
+  std::cout << "[9/9] testScheduleGoalDriverAndAsyncAgentTeam..." << std::endl;
   testScheduleGoalDriverAndAsyncAgentTeam();
 
   if (g_failures == 0) {
-    std::cout << "[PASS] All 8 comprehensive tool_system_tests suites passed!\n";
+    std::cout << "[PASS] All 9 comprehensive tool_system_tests suites passed!\n";
     return 0;
   }
   std::cerr << "[FAIL] " << g_failures << " assertion(s) failed.\n";
