@@ -13,6 +13,7 @@ inline constexpr int64_t kCharsPerToken = 4;
 inline constexpr int64_t kBlockOverhead = 4;
 inline constexpr int64_t kRoleOverhead = 4;
 inline constexpr int64_t kMarginTokens = 32768;
+inline constexpr int64_t kMinRequestTokens = 1024;
 
 int64_t ceilDiv4(int64_t chars) { return chars <= 0 ? 0 : (chars + kCharsPerToken - 1) / kCharsPerToken; }
 int64_t utf16Len(std::string_view s) { return static_cast<int64_t>(utf::utf8ToUtf16(s).size()); }
@@ -84,6 +85,9 @@ int64_t estimateMessageInputTokens(const Message& msg) {
 
 int64_t estimateRequestInputTokens(const GenerateRequest& req) {
   int64_t total = estimateToolList(req.tools);
+  if (!req.system_prompt.empty()) {
+    total += ceilDiv4(utf16Len(req.system_prompt)) + kRoleOverhead;
+  }
   for (const auto& m : req.messages) total += estimateMessageInputTokens(m);
   return total;
 }
@@ -94,6 +98,11 @@ int64_t fittedOutputCap(int64_t max_tokens, int64_t context_window, int64_t inpu
                                          static_cast<double>(room) / 4.0);
   const int64_t capped = static_cast<int64_t>(std::floor(static_cast<double>(room) - margin));
   return std::min<int64_t>(max_tokens, capped);
+}
+
+int64_t fittedRequestCap(int64_t max_tokens, int64_t context_window, int64_t input_tokens) {
+  const int64_t fitted = fittedOutputCap(max_tokens, context_window, input_tokens);
+  return std::max<int64_t>(std::min<int64_t>(kMinRequestTokens, max_tokens), fitted);
 }
 
 int64_t inputBudget(int64_t min_summary_tokens, int64_t context_window) {

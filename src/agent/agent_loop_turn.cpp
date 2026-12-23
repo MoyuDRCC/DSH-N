@@ -758,7 +758,9 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     auto& llm_out = llm_out_res.value();
 
     if (llm_out.aborted) {
-      (void)appendEvent(buildAbortedAssistantEvent(llm_out.acc, sel, turn, step, nowMs()));
+      if (!llm_out.attempt_already_appended) {
+        (void)appendEvent(buildAbortedAssistantEvent(llm_out.acc, sel, turn, step, nowMs()));
+      }
       (void)emitStepEnd(step);
       end_kind = "aborted";
       break;
@@ -799,6 +801,8 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
       am.surface_op = true;
       if (acc.usage().has_value()) am.data["usage"] = llm::usageToJson(*acc.usage());
       if (auto r = appendEvent(std::move(am)); !r) return r.error();
+      // 成功写入 assistant/message 即开始新的 overflow/cut 恢复序列（与 idle 重置并行）。
+      overflow_recoveries_.store(0, std::memory_order_release);
     } else if (hit_max_tok) {
       if (auto r = appendEvent({"assistant/attempt", 0, nowMs(),
                                 {{"turn", turn}, {"step", step}, {"stream", acc.compactRecordsJson()}}});

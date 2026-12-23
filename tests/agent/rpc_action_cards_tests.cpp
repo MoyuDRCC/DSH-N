@@ -235,9 +235,10 @@ public:
     return {"deepseek", "DeepSeek", "anthropic", {}, 128000};
   }
   dsh::Result<void> generateStream(
-      const dsh::llm::GenerateRequest&,
+      const dsh::llm::GenerateRequest& req,
       const dsh::llm::ChunkCallback&,
       std::stop_token) override {
+    if (req.on_attempt_started) req.on_attempt_started();
     return dsh::Error::make(dsh::ErrorDomain::Llm, "STUB", "stub");
   }
 };

@@ -200,6 +200,7 @@ struct GenerateRequest {
   DeepSeekHarnessExt deepseek_ext;
   std::function<void(std::string)> on_prefix_digest;  // Anthropic Messages 请求前缀摘要回调（用于签名绑定）
   FileWorldPathResolver resolve_file_world_path;      // 可选：将 File 附件块解析为当前执行世界只读路径
+  std::function<void()> on_attempt_started;           // 真正向推理传输层发请求前回调；预检失败不回调
 };
 
 struct StreamChunk {
@@ -223,6 +224,7 @@ struct StreamChunk {
   std::string finish_reason;
   bool replace_signature = false;
   bool reasoning_redacted = false;  // ReasoningSignature 为 redactedContent 的不透明负载
+  std::optional<int64_t> finish_max_tokens;  // 仅 finish 且 provider 本次调低 max_tokens 时填写
 };
 
 // 把流式增量折叠成紧凑无损的 AssistantStreamRecord JSON 数组
@@ -234,6 +236,7 @@ public:
   std::vector<ContentBlock> assembledBlocks() const;
   std::optional<TokenUsage> usage() const noexcept { return usage_; }
   const std::string& finishReason() const noexcept { return finish_reason_; }
+  std::optional<int64_t> finishMaxTokens() const noexcept { return finish_max_tokens_; }
   bool hasVisibleContent() const noexcept;
 
 private:
@@ -253,6 +256,7 @@ private:
   std::vector<ContentBlock> blocks_;
   std::optional<TokenUsage> usage_;
   std::string finish_reason_;
+  std::optional<int64_t> finish_max_tokens_;
 };
 
 // 快速 token 估算（兼顾 ASCII ~4 char/token、CJK ~1.5 char/token 与多模态图片像素分块估算）

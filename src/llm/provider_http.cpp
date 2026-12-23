@@ -1,4 +1,5 @@
 #include "llm/provider_internal.h"
+#include "llm/output_cap.h"
 #include "llm/protocol_wire.h"
 #include "llm/provider_catalog.h"
 #include "llm/provider_login.h"
@@ -74,6 +75,17 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
         (mdef != nullptr && mdef->reasoning_efforts_specified && !mdef->has_reasoning_efforts);
     if (mdef != nullptr && mdef->max_tokens > 0 && effective_req.selection.max_tokens > mdef->max_tokens) {
       effective_req.selection.max_tokens = mdef->max_tokens;
+    }
+    // 共同层 fitted output cap：只改请求副本；保留原 header/selection。配置低于 1024 时不抬升。
+    std::optional<int64_t> fitted_finish_max_tokens;
+    if (mdef != nullptr && mdef->context_window > 0 && effective_req.selection.max_tokens > 0) {
+      const int64_t configured = effective_req.selection.max_tokens;
+      const int64_t input_tokens = estimateRequestInputTokens(effective_req);
+      const int64_t lowered = fittedRequestCap(configured, mdef->context_window, input_tokens);
+      if (lowered < configured) {
+        effective_req.selection.max_tokens = static_cast<int>(lowered);
+        fitted_finish_max_tokens = lowered;
+      }
     }
 
     // 内置目录的逐模型方言/模型级 baseUrl/请求头来自锁定快照；自定义路由仍只使用 profile 字段。
@@ -872,7 +884,22 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
       return prep.error();
     }
 
-    return runStreamAttempts(effective_req, on_chunk, http_req, buildAttemptHttpRequest, wire_protocol, auth,
+    ChunkCallback effective_on_chunk = on_chunk;
+    if (fitted_finish_max_tokens.has_value()) {
+      const int64_t cap = *fitted_finish_max_tokens;
+      effective_on_chunk = [on_chunk, cap](const StreamChunk& chunk) {
+        if (chunk.kind == StreamChunk::Kind::FinishReason &&
+            (chunk.finish_reason == "length" || chunk.finish_reason == "max_tokens" ||
+             chunk.finish_reason == "max-tokens")) {
+          StreamChunk adjusted = chunk;
+          adjusted.finish_max_tokens = cap;
+          on_chunk(adjusted);
+          return;
+        }
+        on_chunk(chunk);
+      };
+    }
+    return runStreamAttempts(effective_req, effective_on_chunk, http_req, buildAttemptHttpRequest, wire_protocol, auth,
                              is_deepseek_messages, is_official_ds, is_messages_proto, is_gemini_proto,
                              is_vertex_proto, is_responses_proto, is_codex_proto, is_mistral_proto,
                              is_pi_messages_proto, is_interactions_proto, is_bedrock_proto, cur_files,

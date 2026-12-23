@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -52,6 +53,7 @@ public:
   std::vector<StepFn> steps;
   size_t call_count = 0;
   dsh::llm::RetryPolicy retry_policy;
+  bool report_attempt_started = true;
 
   dsh::llm::RetryPolicy retryPolicy() const override { return retry_policy; }
 
@@ -71,6 +73,7 @@ public:
   dsh::Result<void> generateStream(const dsh::llm::GenerateRequest& req,
                                    const dsh::llm::ChunkCallback& on_chunk,
                                    std::stop_token stop) override {
+    if (report_attempt_started && req.on_attempt_started) req.on_attempt_started();
     const size_t idx = call_count++;
     if (idx < steps.size()) {
       return steps[idx](req, on_chunk, stop);
@@ -1275,6 +1278,20 @@ void testCompactionConfigGates() {
                               "simulated summarizer cancellation", false);
     };
   };
+  auto cutStep = [&](int64_t lowered_cap) -> MockProvider::StepFn {
+    return [&, lowered_cap](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback& cb,
+                            std::stop_token) -> dsh::Result<void> {
+      countRequest(req);
+      cb({dsh::llm::StreamChunk::Kind::TextDelta, 1, 0, "cut reply text", "", "", std::nullopt, ""});
+      dsh::llm::StreamChunk finish;
+      finish.kind = dsh::llm::StreamChunk::Kind::FinishReason;
+      finish.time_ms = 2;
+      finish.finish_reason = "length";
+      finish.finish_max_tokens = lowered_cap;
+      cb(finish);
+      return dsh::Result<void>::success();
+    };
+  };
 
   auto makeCustomLoop = [&](Fixture& fx, const std::string& id, const dsh::compat::CompactionBasicConfig& raw,
                             int64_t trigger, bool valid = true,
@@ -1655,6 +1672,378 @@ void testCompactionConfigGates() {
     CHECK(res.ok());
     CHECK(requests == 1 && summary_requests == 0);
     CHECK(loop->options().selection.provider == "mock" && loop->options().selection.model == "mock-small");
+  }
+
+  // D1：成功 attempt 的 request-finish 水瀑重试；监听器期间成功尚未写 assistant/message，beforeResend 前已写 assistant/attempt。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back(normalStep("first successful attempt discarded by hook"));
+    fx.mock->steps.push_back(normalStep("final answer after hook retry"));
+    auto loop = fx.makeLoop("d1-hook-success-retry", false, true, 1000000);
+    int calls = 0;
+    bool before_resend_saw_attempt = false;
+    bool success_invisible = false;
+    auto sub = fx.bus->intercept<dsh::agent::RequestFinishContext>(
+        [&](dsh::agent::RequestFinishContext& ctx, const std::function<void()>& next) {
+          ++calls;
+          if (calls == 1) {
+            CHECK(ctx.reason == "stop");
+            CHECK(ctx.config.provider == "mock" && ctx.config.model == "mock-1");
+            CHECK(ctx.attempt_id.rfind("att-", 0) == 0);
+            CHECK(ctx.retry_policy != nullptr);
+            CHECK(ctx.start_time_ms > 0 && ctx.end_time_ms >= ctx.start_time_ms);
+            CHECK(!ctx.failure.has_value());
+            int assistant_messages = 0;
+            for (const auto& ev : loop->eventsSnapshot()) if (ev.type == "assistant/message") ++assistant_messages;
+            success_invisible = assistant_messages == 0;
+            CHECK(success_invisible);
+            ctx.retry = true;
+            ctx.before_resend.push_back([&]() -> dsh::Result<void> {
+              for (const auto& ev : loop->eventsSnapshot()) {
+                if (ev.type != "assistant/attempt") continue;
+                if (ev.data.contains("stream") && ev.data["stream"].dump().find("first successful attempt") != std::string::npos) {
+                  before_resend_saw_attempt = true;
+                }
+              }
+              return dsh::Result<void>::success();
+            });
+            return;
+          }
+          next();
+        });
+    loop->enqueueMessage("hook retries a successful attempt");
+    auto res = loop->runPendingTurns();
+    CHECK(res.ok());
+    CHECK(calls == 2 && requests == 2 && summary_requests == 0);
+    CHECK(success_invisible && before_resend_saw_attempt);
+    int attempts = 0, assistant_messages = 0;
+    for (const auto& ev : loop->eventsSnapshot()) {
+      if (ev.type == "assistant/attempt") ++attempts;
+      if (ev.type == "assistant/message") {
+        ++assistant_messages;
+        CHECK(ev.data.dump().find("final answer after hook retry") != std::string::npos);
+      }
+    }
+    CHECK(attempts == 1 && assistant_messages == 1);
+  }
+
+  // D1：beforeResend 返回错误 → 本轮失败且不重发（成功 attempt 已补落 assistant/attempt）。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back(normalStep("attempt before beforeResend error"));
+    auto loop = fx.makeLoop("d1-before-resend-error", false, true, 1000000);
+    bool before_called = false;
+    auto sub = fx.bus->intercept<dsh::agent::RequestFinishContext>(
+        [&](dsh::agent::RequestFinishContext& ctx, const std::function<void()>&) {
+          ctx.retry = true;
+          ctx.before_resend.push_back([&]() -> dsh::Result<void> {
+            before_called = true;
+            return dsh::Error::make(dsh::ErrorDomain::Internal, "BEFORE_RESEND_FAIL",
+                                    "simulated beforeResend failure");
+          });
+        });
+    loop->enqueueMessage("hook beforeResend returns error");
+    auto res = loop->runPendingTurns();
+    CHECK(!res.ok());
+    if (!res.ok()) CHECK(res.error().code == "BEFORE_RESEND_FAIL");
+    CHECK(before_called && requests == 1 && summary_requests == 0);
+    int attempts = 0, assistant_messages = 0;
+    for (const auto& ev : loop->eventsSnapshot()) {
+      if (ev.type == "assistant/attempt") ++attempts;
+      if (ev.type == "assistant/message") ++assistant_messages;
+    }
+    CHECK(attempts == 1 && assistant_messages == 0);
+  }
+
+
+  // D1：监听器抛异常 → 成功 attempt 补落 assistant/attempt 后 turn 以监听器错误失败，不重发。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back(normalStep("success before throwing listener"));
+    auto loop = fx.makeLoop("d1-listener-throws", false, true, 1000000);
+    auto sub = fx.bus->intercept<dsh::agent::RequestFinishContext>(
+        [](dsh::agent::RequestFinishContext&, const std::function<void()>&) {
+          throw std::runtime_error("listener exploded");
+        });
+    loop->enqueueMessage("hook listener throws");
+    auto res = loop->runPendingTurns();
+    CHECK(!res.ok());
+    if (!res.ok()) CHECK(res.error().message.find("listener exploded") != std::string::npos);
+    CHECK(requests == 1 && summary_requests == 0);
+    int attempts = 0, assistant_messages = 0;
+    for (const auto& ev : loop->eventsSnapshot()) {
+      if (ev.type == "assistant/attempt") ++attempts;
+      if (ev.type == "assistant/message") ++assistant_messages;
+    }
+    CHECK(attempts == 1 && assistant_messages == 0);
+  }
+
+
+  // D1：provider 预检失败（未真正开始推理传输）不落 assistant/attempt、不派发 request-finish、不进 llm-retry。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->report_attempt_started = false;
+    fx.mock->retry_policy.mode = "always";
+    fx.mock->steps.push_back([&](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback&,
+                                 std::stop_token) -> dsh::Result<void> {
+      countRequest(req);
+      return dsh::Error::make(dsh::ErrorDomain::Llm, "UNSUPPORTED_PROTOCOL", "preflight rejected before transport");
+    });
+    fx.mock->steps.push_back(normalStep("must not be sent after preflight failure"));
+    auto loop = fx.makeLoop("d1-preflight-failure", false, true, 1000000);
+    int hook_calls = 0;
+    auto sub = fx.bus->intercept<dsh::agent::RequestFinishContext>(
+        [&](dsh::agent::RequestFinishContext&, const std::function<void()>& next) {
+          ++hook_calls;
+          next();
+        });
+    loop->enqueueMessage("preflight failure before attempt start");
+    auto res = loop->runPendingTurns();
+    CHECK(!res.ok());
+    if (!res.ok()) CHECK(res.error().code == "UNSUPPORTED_PROTOCOL");
+    CHECK(requests == 1 && summary_requests == 0 && hook_calls == 0);
+    int attempts = 0, assistant_messages = 0, retry_events = 0;
+    for (const auto& ev : loop->eventsSnapshot()) {
+      if (ev.type == "assistant/attempt") ++attempts;
+      if (ev.type == "assistant/message") ++assistant_messages;
+      if (ev.type == "llm/retry" || ev.type == "llm/retry-started") ++retry_events;
+    }
+    CHECK(attempts == 0 && assistant_messages == 0 && retry_events == 0);
+  }
+
+  // D1：失败 attempt 先写 assistant/attempt 再派发 request-finish；reason=error/failure 可被监听器读到。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back([&](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback&,
+                                std::stop_token) -> dsh::Result<void> {
+      countRequest(req);
+      return dsh::Error::make(dsh::ErrorDomain::Llm, "D1_ATTEMPT_FAILED", "simulated attempt failure");
+    });
+    auto loop = fx.makeLoop("d1-failure-dispatch", false, true, 1000000);
+    bool observed = false;
+    auto sub = fx.bus->intercept<dsh::agent::RequestFinishContext>(
+        [&](dsh::agent::RequestFinishContext& ctx, const std::function<void()>& next) {
+          if (ctx.failure.has_value() && ctx.failure->code == "D1_ATTEMPT_FAILED") {
+            observed = true;
+            CHECK(ctx.reason == "error");
+            CHECK(!ctx.usage.has_value());
+            bool saw_attempt = false;
+            bool saw_message = false;
+            for (const auto& ev : loop->eventsSnapshot()) {
+              if (ev.type == "assistant/attempt") saw_attempt = true;
+              if (ev.type == "assistant/message") saw_message = true;
+            }
+            CHECK(saw_attempt && !saw_message);
+          }
+          next();
+        });
+    loop->enqueueMessage("failed attempt dispatch");
+    auto res = loop->runPendingTurns();
+    CHECK(!res.ok());
+    CHECK(observed && requests == 1);
+    int attempts = 0, assistant_messages = 0;
+    for (const auto& ev : loop->eventsSnapshot()) {
+      if (ev.type == "assistant/attempt") ++attempts;
+      if (ev.type == "assistant/message") ++assistant_messages;
+    }
+    CHECK(attempts == 1 && assistant_messages == 0);
+  }
+
+  // D1：provider 返回 Cancelled 但 stop 未请求时，按 aborted failure 派发，不跳过 hook。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back([&](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback&,
+                                std::stop_token) -> dsh::Result<void> {
+      countRequest(req);
+      return dsh::Error::make(dsh::ErrorDomain::Cancelled, "CANCELLED", "provider returned cancelled without stop");
+    });
+    auto loop = fx.makeLoop("d1-provider-cancelled-dispatch", false, true, 1000000);
+    bool observed = false;
+    auto sub = fx.bus->intercept<dsh::agent::RequestFinishContext>(
+        [&](dsh::agent::RequestFinishContext& ctx, const std::function<void()>& next) {
+          if (ctx.failure.has_value() && ctx.failure->code == "CANCELLED") {
+            observed = true;
+            CHECK(ctx.reason == "aborted");
+          }
+          next();
+        });
+    loop->enqueueMessage("provider cancelled without stop");
+    auto res = loop->runPendingTurns();
+    CHECK(!res.ok() && observed && requests == 1);
+  }
+
+  // D：lowered-cap 截断且存在可压范围 → retry + beforeResend 压缩后重发同一 step；日志保留被丢 attempt。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back(normalStep("seed cut retry history"));
+    auto loop = fx.makeLoop("d-cut-retry", true, true, 1000000);
+    loop->enqueueMessage("Seed cut retry history");
+    CHECK(loop->runPendingTurns().ok());
+    CHECK(requests == 1 && summary_requests == 0);
+    fx.mock->steps.push_back(cutStep(1024));
+    fx.mock->steps.push_back(normalStep("CUT COMPACT SUMMARY"));
+    fx.mock->steps.push_back(normalStep("final answer after lowered-cap cut retry"));
+    loop->enqueueMessage("Cut at lowered output cap");
+    auto res = loop->runPendingTurns();
+    CHECK(res.ok());
+    CHECK(requests == 4 && summary_requests == 1);
+    bool saw_cut_attempt = false, saw_summary = false, saw_final_message = false, final_has_cut = false;
+    for (const auto& ev : loop->eventsSnapshot()) {
+      const std::string dump = ev.data.dump();
+      if (ev.type == "assistant/attempt" && dump.find("1024") != std::string::npos &&
+          dump.find("cut reply text") != std::string::npos) saw_cut_attempt = true;
+      if (ev.type == "compaction/summary") saw_summary = true;
+      if (ev.type == "assistant/message" && dump.find("final answer after lowered-cap cut retry") != std::string::npos) {
+        saw_final_message = true;
+        final_has_cut = dump.find("maxTokens") != std::string::npos;
+      }
+    }
+    CHECK(saw_cut_attempt && saw_summary && saw_final_message && !final_has_cut);
+  }
+
+  // D：lowered-cap 截断但无可压范围 → 不消耗次数、不摘要、不重试；finish maxTokens 原样留在 assistant/message。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back(cutStep(1024));
+    auto loop = fx.makeLoop("d-cut-no-range", true, true, 1000000);
+    loop->enqueueMessage("first request has no compactable answered range");
+    auto res = loop->runPendingTurns();
+    CHECK(res.ok());
+    CHECK(requests == 1 && summary_requests == 0);
+    bool saw_message = false, saw_summary = false, saw_max_tokens = false;
+    auto raw = fx.store->readSession(loop->logPath());
+    CHECK(raw.ok());
+    if (raw) {
+      for (const auto& ev : raw.value().events) {
+        const std::string dump = ev.data.dump();
+        if (ev.type == "compaction/summary") saw_summary = true;
+        if (ev.type == "assistant/message") {
+          saw_message = true;
+          saw_max_tokens = dump.find("maxTokens") != std::string::npos && dump.find("1024") != std::string::npos;
+        }
+      }
+    }
+    CHECK(saw_message && saw_max_tokens && !saw_summary);
+  }
+
+  // D：cut 的 beforeResend 压缩失败仍按约定重发已消耗的一次；最终 assistant/message 为新的正常回答。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back(normalStep("seed cut failure history"));
+    auto loop = fx.makeLoop("d-cut-compaction-failure", true, true, 1000000);
+    loop->enqueueMessage("Seed cut failure history");
+    CHECK(loop->runPendingTurns().ok());
+    fx.mock->steps.push_back(cutStep(1024));
+    fx.mock->steps.push_back(failureStep());
+    fx.mock->steps.push_back(normalStep("answer after failed cut compaction"));
+    loop->enqueueMessage("Cut retry with failing compaction");
+    auto res = loop->runPendingTurns();
+    CHECK(res.ok());
+    CHECK(requests == 4 && summary_requests == 1);
+    bool final_ok = false;
+    for (const auto& ev : loop->eventsSnapshot()) {
+      if (ev.type == "assistant/message" &&
+          ev.data.dump().find("answer after failed cut compaction") != std::string::npos) final_ok = true;
+    }
+    CHECK(final_ok);
+  }
+
+  // D：cut 与 overflow 共享按路由 maxOverflowRetries；=0 时不重试截断。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    dsh::compat::CompactionBasicConfig raw;
+    raw.auto_enabled = true;
+    raw.max_overflow_retries = 0;
+    fx.mock->steps.push_back(normalStep("seed cut zero retry history"));
+    auto loop = makeCustomLoop(fx, "d-cut-zero-retry", raw, 1000000);
+    loop->enqueueMessage("Seed cut zero retry history");
+    CHECK(loop->runPendingTurns().ok());
+    fx.mock->steps.push_back(cutStep(1024));
+    loop->enqueueMessage("Cut with maxOverflowRetries zero");
+    auto res = loop->runPendingTurns();
+    CHECK(res.ok());
+    CHECK(requests == 2 && summary_requests == 0);
+  }
+
+  // D：overflow compaction 中 summary 失败但已有 durable prune（replaceGeneration 增长）→ 消耗一次并重发。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    std::vector<dsh::compat::SessionEvent> seed;
+    auto push_event = [&](const std::string& type, nlohmann::json data) {
+      dsh::compat::SessionEvent ev;
+      ev.type = type;
+      ev.seq = seed.size() + 1;
+      ev.time_ms = 1000 + static_cast<int64_t>(ev.seq);
+      ev.data = std::move(data);
+      seed.push_back(std::move(ev));
+    };
+    auto push_message = [&](const std::string& type, const dsh::llm::Message& msg) {
+      push_event(type, {{"message", dsh::llm::messageToJson(msg)}});
+    };
+    auto text_block = [](std::string value) {
+      dsh::llm::ContentBlock b;
+      b.type = dsh::llm::ContentBlock::Type::Text;
+      b.text = std::move(value);
+      return b;
+    };
+    dsh::llm::Message user;
+    user.role = dsh::llm::Message::Role::User;
+    user.content.push_back(text_block("overflow durable prune prompt"));
+    push_message("user/message", user);
+    dsh::llm::Message call_msg;
+    call_msg.role = dsh::llm::Message::Role::Assistant;
+    dsh::llm::ContentBlock call_block;
+    call_block.type = dsh::llm::ContentBlock::Type::ToolCall;
+    call_block.tool_call_id = "call-durable-prune";
+    call_block.tool_name = "read";
+    call_block.tool_arguments = "{}";
+    call_msg.content.push_back(call_block);
+    push_message("assistant/message", call_msg);
+    dsh::llm::Message result_msg;
+    result_msg.role = dsh::llm::Message::Role::Tool;
+    result_msg.tool_call_id = "call-durable-prune";
+    result_msg.content.push_back(text_block(std::string(20000, 'q')));
+    push_message("tool/result", result_msg);
+    dsh::llm::Message answer;
+    answer.role = dsh::llm::Message::Role::Assistant;
+    answer.content.push_back(text_block("durable prune seed answer"));
+    push_message("assistant/message", answer);
+    dsh::compat::SessionHeader hdr;
+    hdr.id = "d-overflow-durable-progress";
+    hdr.created_at_ms = 1000;
+    hdr.cwd = dsh::utf::wideToUtf8(fx.tmp.path.wstring());
+    auto wh = fx.store->createSession(hdr);
+    CHECK(wh.ok());
+    dsh::agent::AgentOptions opts;
+    opts.selection = {"mock", "mock-1", "off", 2048, std::nullopt};
+    opts.workspace_root = *hdr.cwd;
+    opts.context_gov.auto_compact_trigger_tokens = 1000000;
+    dsh::compat::CompactionBasicConfig raw;
+    raw.auto_enabled = true;
+    dsh::agent::applyCompactionBasicConfig(opts.context_gov, raw, true, "");
+    auto loop = std::make_unique<dsh::agent::AgentLoop>(
+        std::move(wh.value()), std::move(seed), fx.registry, fx.tools, fx.att, fx.bus, opts);
+    fx.mock->steps.push_back(overflowStep());
+    fx.mock->steps.push_back(failureStep());
+    fx.mock->steps.push_back(normalStep("answer after durable prune overflow retry"));
+    loop->enqueueMessage("overflow with durable prune then summary failure");
+    auto res = loop->runPendingTurns();
+    CHECK(res.ok());
+    CHECK(requests == 3 && summary_requests == 1);
+    bool saw_prune = false;
+    for (const auto& ev : loop->eventsSnapshot()) if (ev.type == "compaction/prune") saw_prune = true;
+    CHECK(saw_prune);
   }
 }
 
@@ -2108,6 +2497,53 @@ void testCompactionCSpecAndSummarizer() {
   CHECK(llm::inputBudget(16384, 100000) == 78154);
   CHECK(llm::inputBudget(1, 100000) == 99998);
   CHECK(llm::fittedOutputCap(16384, 100000, 78154) >= 16384);
+  // D：HTTP 请求拟合上限的下限/不抬升规则，以及请求估算包含 system_prompt（JS UTF-16 码元）。
+  CHECK(llm::fittedRequestCap(65536, 100000, 40000) == 45000);
+  CHECK(llm::fittedRequestCap(2048, 100000, 99900) == 1024);
+  CHECK(llm::fittedRequestCap(100, 10, 0) == 100);
+  CHECK(llm::fittedRequestCap(512, 100000, 40000) == 512);
+  {
+    llm::GenerateRequest cap_req;
+    CHECK(llm::estimateRequestInputTokens(cap_req) == 0);
+    cap_req.system_prompt = "four emoji \xF0\x9F\x98\x80\xF0\x9F\x98\x80\xF0\x9F\x98\x80\xF0\x9F\x98\x80";
+    // 固定前缀 11 ASCII + 4 个 emoji（UTF-16 8 码元，UTF-8 16 字节）：ceil(19/4)+4=9；若按 UTF-8 会多算。
+    CHECK(llm::estimateRequestInputTokens(cap_req) == 9);
+  }
+  // D：finish_max_tokens 仅进入 accumulator 状态；compactRecords 只在 max-tokens finish 写 reason.maxTokens。
+  {
+    llm::StreamChunk finish;
+    finish.kind = llm::StreamChunk::Kind::FinishReason;
+    finish.finish_reason = "length";
+    finish.finish_max_tokens = 1024;
+    llm::AssistantStreamAccumulator capped;
+    capped.push(finish);
+    CHECK(capped.finishReason() == "length");
+    CHECK(capped.finishMaxTokens().has_value() && *capped.finishMaxTokens() == 1024);
+    auto records = capped.compactRecordsJson();
+    CHECK(records.size() == 1 && records[0]["chunk"]["type"] == "finish");
+    CHECK(records[0]["chunk"]["reason"]["kind"] == "max-tokens");
+    CHECK(records[0]["chunk"]["reason"]["maxTokens"] == 1024);
+
+    llm::StreamChunk tool_finish;
+    tool_finish.kind = llm::StreamChunk::Kind::FinishReason;
+    tool_finish.finish_reason = "tool_calls";
+    tool_finish.finish_max_tokens = 1024;
+    llm::AssistantStreamAccumulator not_cut;
+    not_cut.push(tool_finish);
+    CHECK(not_cut.finishMaxTokens().has_value() && *not_cut.finishMaxTokens() == 1024);
+    auto tool_records = not_cut.compactRecordsJson();
+    CHECK(tool_records.size() == 1 && tool_records[0]["chunk"]["reason"]["kind"] == "tool-calls");
+    CHECK(!tool_records[0]["chunk"]["reason"].contains("maxTokens"));
+
+    llm::StreamChunk plain_finish;
+    plain_finish.kind = llm::StreamChunk::Kind::FinishReason;
+    plain_finish.finish_reason = "stop";
+    llm::AssistantStreamAccumulator plain;
+    plain.push(plain_finish);
+    CHECK(!plain.finishMaxTokens().has_value());
+    auto plain_records = plain.compactRecordsJson();
+    CHECK(plain_records.size() == 1 && !plain_records[0]["chunk"]["reason"].contains("maxTokens"));
+  }
 
   auto textBlock = [](std::string value) {
     llm::ContentBlock b;

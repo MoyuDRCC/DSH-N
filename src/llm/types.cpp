@@ -169,6 +169,7 @@ void AssistantStreamAccumulator::push(const StreamChunk& c) {
     }
     case StreamChunk::Kind::FinishReason: {
       finish_reason_ = c.finish_reason;
+      finish_max_tokens_ = c.finish_max_tokens;
       std::string kind_str = "stop";
       if (c.finish_reason == "tool_calls" || c.finish_reason == "tool-calls" || c.finish_reason == "tool_use") {
         kind_str = "tool-calls";
@@ -179,6 +180,9 @@ void AssistantStreamAccumulator::push(const StreamChunk& c) {
       r.type = "chunk";
       r.time0 = c.time_ms;
       r.raw_chunk = {{"type", "finish"}, {"reason", {{"kind", kind_str}}}};
+      if (kind_str == "max-tokens" && c.finish_max_tokens.has_value()) {
+        r.raw_chunk["reason"]["maxTokens"] = *c.finish_max_tokens;
+      }
       runs_.push_back(std::move(r));
       break;
     }

@@ -96,6 +96,7 @@ public:
   dsh::Result<void> generateStream(const dsh::llm::GenerateRequest& req,
                                    const dsh::llm::ChunkCallback& cb,
                                    std::stop_token stop) override {
+    if (req.on_attempt_started) req.on_attempt_started();
     Handler fn;
     {
       std::scoped_lock lk(mu);

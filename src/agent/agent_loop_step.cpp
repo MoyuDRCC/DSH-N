@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <exception>
 #include <filesystem>
 #include <unordered_set>
 
@@ -102,9 +103,23 @@ Result<AgentLoop::StepLlmOutcome> AgentLoop::executeStepLlmWithRetry(
   const ToolUpdateMode tool_update_mode =
       resolveToolUpdateMode(provider.get(), mdef ? &(*mdef) : nullptr, ctx.step_ctx.selection);
 
+  auto cancelled_error = []() {
+    return Error::make(ErrorDomain::Cancelled, "CANCELLED", "Compaction cancelled");
+  };
+  auto surfaceReplaceGeneration = [&]() -> uint64_t {
+    uint64_t generation = 0;
+    withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+      SurfaceAccumulator acc;
+      for (const auto& ev : evs) acc.feed(ev);
+      generation = acc.replaceGeneration();
+    });
+    return generation;
+  };
+
   while (true) {
     out.acc = llm::AssistantStreamAccumulator{};
     out.recorded_prefix_digest.clear();
+    out.attempt_already_appended = false;
 
     llm::GenerateRequest req;
     req.selection = ctx.step_ctx.selection;
@@ -165,7 +180,7 @@ Result<AgentLoop::StepLlmOutcome> AgentLoop::executeStepLlmWithRetry(
               }
               ++expected_seq;
             }
-            // 若尾段遥测事件在关闭上传期间被跳过，开启上传后需通过 nextSeq 校验触发磁盘补扫
+            // 若尾段遥测事件在关闭上传期间被跳过，开启上传后需由 nextSeq 校验触发磁盘补扫
             if (!disk_after && expected_seq < latest_next_seq) {
               disk_after = after_seq;
             }
@@ -216,6 +231,9 @@ Result<AgentLoop::StepLlmOutcome> AgentLoop::executeStepLlmWithRetry(
       };
     }
 
+    bool attempt_started = false;
+    req.on_attempt_started = [&attempt_started]() { attempt_started = true; };
+    const int64_t attempt_start_ms = nowEpochMs();
     auto llm_res = provider->generateStream(
         req,
         [&](const llm::StreamChunk& chunk) {
@@ -233,87 +251,288 @@ Result<AgentLoop::StepLlmOutcome> AgentLoop::executeStepLlmWithRetry(
           }
         },
         turn_stop);
+    const int64_t attempt_end_ms = std::max(attempt_start_ms, nowEpochMs());
 
-    if (turn_stop.stop_requested() || (!llm_res && llm_res.error().domain == ErrorDomain::Cancelled)) {
+    // 用户取消：不派发 request-finish；保留现有 interrupted assistant/message 语义。
+    if (turn_stop.stop_requested()) {
       out.aborted = true;
       return out;
     }
-    if (llm_res) {
-      overflow_recoveries_.store(0, std::memory_order_release);
+
+    std::optional<Error> failure;
+    std::string finish_reason;
+    if (!llm_res) {
+      // provider 尚未真正开始推理传输（协议/鉴权/参数/附件/图片归一化等预检失败）：
+      // 直接返回错误，不落 assistant/attempt、不派发 request-finish、不进 llm-retry。
+      if (!attempt_started) return llm_res.error();
+      failure = llm_res.error();
+      finish_reason = failure->domain == ErrorDomain::Cancelled ? "aborted" : "error";
+      // 失败 attempt 必须在派发 request-finish 前落盘；后续重试/取消不重复写。
+      if (auto ar = appendEvent({"assistant/attempt", 0, nowMs(),
+                                 {{"turn", ctx.turn}, {"step", ctx.step}, {"stream", out.acc.compactRecordsJson()}}});
+          !ar) {
+        return ar.error();
+      }
+      out.attempt_already_appended = true;
+    } else {
+      const auto& raw_reason = out.acc.finishReason();
+      if (raw_reason == "tool_calls" || raw_reason == "tool-calls" || raw_reason == "tool_use") {
+        finish_reason = "tool-calls";
+      } else if (raw_reason == "length" || raw_reason == "max_tokens" || raw_reason == "max-tokens") {
+        finish_reason = "max-tokens";
+      } else {
+        finish_reason = "stop";
+      }
+    }
+
+    RequestFinishContext finish_ctx;
+    finish_ctx.session = makeSessionRef();
+    finish_ctx.turn = ctx.turn;
+    finish_ctx.step = ctx.step;
+    finish_ctx.attempt_id = "att-" + crypto::randomUuidV4();
+    finish_ctx.config = ctx.step_ctx.selection;
+    finish_ctx.reason = finish_reason;
+    finish_ctx.failure = failure;
+    finish_ctx.usage = out.acc.usage();
+    // 成功 finish 携带 provider 本次调低的 cap；失败 attempt 不带（reason 也不是 max-tokens）。
+    finish_ctx.code_max_tokens = failure.has_value() ? std::nullopt : out.acc.finishMaxTokens();
+    finish_ctx.start_time_ms = attempt_start_ms;
+    finish_ctx.end_time_ms = attempt_end_ms;
+    finish_ctx.retry_policy = &retry_policy;
+    finish_ctx.signal = turn_stop;
+
+    // 内置 terminal：先 compaction 恢复（overflow / lowered-cap cut），再 image offload 与 llm-retry。
+    auto terminal = [&](RequestFinishContext& rc) {
+      if (rc.retry) return;
+      const auto& overflow_policy = resolveCompactionPolicy(
+          ctx.opts.context_gov, ctx.step_ctx.selection.provider, ctx.step_ctx.selection.model);
+      auto comp_tool_ref = [&]() -> const std::vector<llm::ToolSchema>& {
+        const auto& prev_tools = ctx.header_tracker.previousHeaderTools();
+        return prev_tools.empty() ? ctx.step_ctx.tool_schemas : prev_tools;
+      };
+
+      if (rc.failure.has_value() && isContextOverflowError(*rc.failure) &&
+          ctx.opts.context_gov.compaction_config_valid && ctx.opts.context_gov.compaction_auto &&
+          overflow_recoveries_.load(std::memory_order_acquire) < overflow_policy.max_overflow_retries) {
+        const uint64_t before_generation = surfaceReplaceGeneration();
+        auto run_options = makeCompactionRunOptions(
+            overflow_policy, CompactionTrigger::ContextOverflow, ctx.ctx_win,
+            ctx.step_ctx.selection.max_tokens);
+        CompactionPassReport report;
+        auto cr = runCompactionPass(ctx, run_options, ctx.step_ctx.selection, comp_tool_ref(), true, turn_stop, &report);
+        if (turn_stop.stop_requested()) {
+          if (!cr) rc.listener_error = cr.error();
+          return;
+        }
+        const uint64_t after_generation = surfaceReplaceGeneration();
+        const bool durable_progress = after_generation > before_generation || report.committed;
+        if (!cr) {
+          if (cr.error().domain == ErrorDomain::Cancelled) {
+            rc.listener_error = cr.error();
+            return;
+          }
+          if (durable_progress) {
+            DSH_LOG_WARN("agent", "context-overflow compaction failed after durable surface progress: " +
+                                       cr.error().message + "; retrying from the replacement surface");
+            overflow_recoveries_.fetch_add(1, std::memory_order_acq_rel);
+            rc.retry = true;
+            return;
+          }
+          DSH_LOG_WARN("agent", "context-overflow compaction failed: " + cr.error().message +
+                                   "; preserving original request error");
+        } else if (durable_progress) {
+          overflow_recoveries_.fetch_add(1, std::memory_order_acq_rel);
+          rc.retry = true;
+          return;
+        } else if (report.failed) {
+          DSH_LOG_WARN("agent", "context-overflow compaction failed: " + report.error_message +
+                                   "; preserving original request error");
+        }
+      }
+
+      // 既有图片卸载恢复保留在 compaction 之后、llm-retry 之前。
+      if (rc.failure.has_value() && isImageOffloadError(*rc.failure) && !turn_stop.stop_requested()) {
+        auto off_ev = withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+          return buildBatchImageOffloadEvent(evs, *rc.failure, nowMs());
+        });
+        if (off_ev) {
+          if (auto or_res = appendEvent(std::move(*off_ev)); !or_res) {
+            rc.listener_error = or_res.error();
+            return;
+          }
+          rc.retry = true;
+          return;
+        }
+      }
+
+      // 调低上限后 max-tokens 截断：有可压范围才重试并在 before_resend 中尝试压缩；
+      // 无论压缩成功与否都保留这次重试（cancellation 仍优先）。
+      if (rc.reason == "max-tokens" && rc.code_max_tokens.has_value() && !turn_stop.stop_requested() &&
+          ctx.opts.context_gov.compaction_config_valid && ctx.opts.context_gov.compaction_auto &&
+          overflow_recoveries_.load(std::memory_order_acquire) < overflow_policy.max_overflow_retries) {
+        bool has_range = false;
+        withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+          const auto measurement = measureConversationTokens(
+              evs, comp_tool_ref(), modelSupportsImages(providers_, ctx.step_ctx.selection));
+          has_range = selectCompactionRange(evs, measurement, 0, false).has_value();
+        });
+        if (turn_stop.stop_requested()) return;
+        if (has_range) {
+          overflow_recoveries_.fetch_add(1, std::memory_order_acq_rel);
+          rc.retry = true;
+          rc.before_resend.push_back([this, &ctx, turn_stop, cancelled_error]() -> Result<void> {
+            if (turn_stop.stop_requested()) return cancelled_error();
+            const auto& policy = resolveCompactionPolicy(
+                ctx.opts.context_gov, ctx.step_ctx.selection.provider, ctx.step_ctx.selection.model);
+            const auto& prev_tools = ctx.header_tracker.previousHeaderTools();
+            const auto& comp_tools = prev_tools.empty() ? ctx.step_ctx.tool_schemas : prev_tools;
+            auto run_options = makeCompactionRunOptions(
+                policy, CompactionTrigger::ContextOverflow, ctx.ctx_win, ctx.step_ctx.selection.max_tokens);
+            CompactionPassReport report;
+            auto cr = runCompactionPass(ctx, run_options, ctx.step_ctx.selection, comp_tools, true, turn_stop, &report);
+            if (turn_stop.stop_requested()) return cancelled_error();
+            if (!cr) {
+              if (cr.error().domain == ErrorDomain::Cancelled) return cr.error();
+              DSH_LOG_WARN("agent", "context-overflow compaction failed after lowered output cap: " +
+                                         cr.error().message + "; sending the request again");
+              return Result<void>::success();
+            }
+            if (report.failed) {
+              DSH_LOG_WARN("agent", "context-overflow compaction failed after lowered output cap: " +
+                                         report.error_message + "; sending the request again");
+            }
+            return Result<void>::success();
+          });
+          return;
+        }
+      }
+
+      // 未 retry 且失败时执行 llm-retry policy（此时 attempt 已落盘）。
+      if (!rc.retry && rc.failure.has_value() && !turn_stop.stop_requested()) {
+        const Error& err = *rc.failure;
+        const bool unbounded_retry = (retry_policy.mode == "always");
+        const int64_t server_retry_after = err.retry_after_ms.value_or(0);
+        const bool retry_after_too_long =
+            (!unbounded_retry && server_retry_after > 0 && server_retry_after > retry_policy.max_delay_ms);
+        if (!retry_after_too_long && retry_policy.shouldRetry(err) &&
+            (unbounded_retry || retry_attempt < retry_policy.max_retries)) {
+          const int64_t raw_delay =
+              server_retry_after > 0 ? server_retry_after : retry_policy.computeDelayMs(retry_attempt);
+          const int64_t delay_ms = applyRetryJitter(raw_delay, retry_policy.jitter_ratio);
+          ++retry_attempt;
+          if (auto r1 = appendEvent(buildLlmRetryEvent(
+                  ctx.turn, ctx.step, step_retry_id, ctx.step_ctx.selection.provider,
+                  unbounded_retry ? "always" : "normal", "default", retry_attempt,
+                  unbounded_retry ? std::nullopt : std::optional<int>(retry_policy.max_retries),
+                  delay_ms, err, nowMs()));
+              !r1) {
+            rc.listener_error = r1.error();
+            return;
+          }
+          sleepInterruptibly(delay_ms, turn_stop);
+          if (turn_stop.stop_requested()) return;
+          if (auto r2 = appendEvent(buildLlmRetryStartedEvent(
+                  ctx.turn, ctx.step, step_retry_id, retry_attempt, nowMs()));
+              !r2) {
+            rc.listener_error = r2.error();
+            return;
+          }
+          rc.retry = true;
+        }
+      }
+    };
+
+    try {
+      if (bus_) {
+        bus_->runWaterfall(finish_ctx, terminal);
+      } else {
+        terminal(finish_ctx);
+      }
+    } catch (const std::exception& e) {
+      finish_ctx.listener_error = Error::make(ErrorDomain::Internal, "REQUEST_FINISH_LISTENER_ERROR",
+                                              std::string("request-finish listener failed: ") + e.what());
+    } catch (...) {
+      finish_ctx.listener_error = Error::make(ErrorDomain::Internal, "REQUEST_FINISH_LISTENER_ERROR",
+                                              "request-finish listener failed with an unknown exception");
+    }
+
+    if (turn_stop.stop_requested()) {
+      out.aborted = true;
       return out;
     }
-
-    const Error err = llm_res.error();
-    if (auto ar = appendEvent({"assistant/attempt", 0, nowMs(),
-                               {{"turn", ctx.turn}, {"step", ctx.step}, {"stream", out.acc.compactRecordsJson()}}});
-        !ar) {
-      return ar.error();
+    if (finish_ctx.listener_error.has_value()) {
+      if (!out.attempt_already_appended) {
+        if (auto ar = appendEvent({"assistant/attempt", 0, nowMs(),
+                                   {{"turn", ctx.turn}, {"step", ctx.step}, {"stream", out.acc.compactRecordsJson()}}});
+            !ar) {
+          return ar.error();
+        }
+        out.attempt_already_appended = true;
+      }
+      out.error = *finish_ctx.listener_error;
+      return out;
     }
-
-    const auto& overflow_policy = resolveCompactionPolicy(
-        ctx.opts.context_gov, ctx.step_ctx.selection.provider, ctx.step_ctx.selection.model);
-    if (isContextOverflowError(err) &&
-        overflow_recoveries_.load(std::memory_order_acquire) < overflow_policy.max_overflow_retries &&
-        ctx.opts.context_gov.compaction_config_valid && ctx.opts.context_gov.compaction_auto) {
-      const auto& prev_tools = ctx.header_tracker.previousHeaderTools();
-      const auto& comp_tools = prev_tools.empty() ? ctx.step_ctx.tool_schemas : prev_tools;
-      auto run_options = makeCompactionRunOptions(
-          overflow_policy, CompactionTrigger::ContextOverflow, ctx.ctx_win, ctx.step_ctx.selection.max_tokens);
-      CompactionPassReport report;
-      auto cr = runCompactionPass(ctx, run_options, ctx.step_ctx.selection, comp_tools, true, turn_stop, &report);
-      if (!cr) return cr.error();
-      if (turn_stop.stop_requested()) {
-        return Error::make(ErrorDomain::Cancelled, "CANCELLED", "Compaction cancelled");
+    if (finish_ctx.retry) {
+      if (!out.attempt_already_appended) {
+        if (auto ar = appendEvent({"assistant/attempt", 0, nowMs(),
+                                   {{"turn", ctx.turn}, {"step", ctx.step}, {"stream", out.acc.compactRecordsJson()}}});
+            !ar) {
+          return ar.error();
+        }
+        out.attempt_already_appended = true;
       }
-      // 只有确实落盘了 replacement 且继续重试时才消耗一次溢出恢复预算。
-      if (cr.value() && report.committed) {
-        overflow_recoveries_.fetch_add(1, std::memory_order_acq_rel);
-        continue;
-      }
-    }
-
-    if (isImageOffloadError(err)) {
-      auto off_ev = withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
-        return buildBatchImageOffloadEvent(evs, err, nowMs());
-      });
-      if (off_ev) {
-        if (auto or_res = appendEvent(std::move(*off_ev)); !or_res) return or_res.error();
-        continue;
-      }
-    }
-
-    const bool unbounded_retry = (retry_policy.mode == "always");
-    const int64_t server_retry_after = err.retry_after_ms.value_or(0);
-    const bool retry_after_too_long =
-        (!unbounded_retry && server_retry_after > 0 && server_retry_after > retry_policy.max_delay_ms);
-    if (!retry_after_too_long && retry_policy.shouldRetry(err) &&
-        (unbounded_retry || retry_attempt < retry_policy.max_retries)) {
-      const int64_t raw_delay =
-          server_retry_after > 0 ? server_retry_after : retry_policy.computeDelayMs(retry_attempt);
-      const int64_t delay_ms = applyRetryJitter(raw_delay, retry_policy.jitter_ratio);
-      ++retry_attempt;
-      if (auto r1 = appendEvent(buildLlmRetryEvent(
-              ctx.turn, ctx.step, step_retry_id, ctx.step_ctx.selection.provider,
-              unbounded_retry ? "always" : "normal", "default", retry_attempt,
-              unbounded_retry ? std::nullopt : std::optional<int>(retry_policy.max_retries),
-              delay_ms, err, nowMs()));
-          !r1) {
-        return r1.error();
-      }
-      sleepInterruptibly(delay_ms, turn_stop);
       if (turn_stop.stop_requested()) {
         out.aborted = true;
         return out;
       }
-      if (auto r2 = appendEvent(buildLlmRetryStartedEvent(
-              ctx.turn, ctx.step, step_retry_id, retry_attempt, nowMs()));
-          !r2) {
-        return r2.error();
+      for (auto& before : finish_ctx.before_resend) {
+        if (turn_stop.stop_requested()) {
+          out.aborted = true;
+          return out;
+        }
+        Result<void> br = Error::make(ErrorDomain::Internal, "BEFORE_RESEND_FAILED", "unknown");
+        try {
+          br = before();
+        } catch (const std::exception& e) {
+          if (turn_stop.stop_requested()) {
+            out.aborted = true;
+            return out;
+          }
+          out.error = Error::make(ErrorDomain::Internal, "BEFORE_RESEND_FAILED",
+                                  std::string("beforeResend callback failed: ") + e.what());
+          return out;
+        } catch (...) {
+          if (turn_stop.stop_requested()) {
+            out.aborted = true;
+            return out;
+          }
+          out.error = Error::make(ErrorDomain::Internal, "BEFORE_RESEND_FAILED",
+                                  "beforeResend callback failed with an unknown exception");
+          return out;
+        }
+        if (!br) {
+          if (turn_stop.stop_requested()) {
+            out.aborted = true;
+            return out;
+          }
+          out.error = br.error();
+          return out;
+        }
+        if (turn_stop.stop_requested()) {
+          out.aborted = true;
+          return out;
+        }
+      }
+      if (turn_stop.stop_requested()) {
+        out.aborted = true;
+        return out;
       }
       continue;
     }
-
-    out.error = err;
+    if (finish_ctx.failure.has_value()) {
+      out.error = *finish_ctx.failure;
+      return out;
+    }
     return out;
   }
 }

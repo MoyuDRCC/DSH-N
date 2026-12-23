@@ -69,6 +69,7 @@ public:
   dsh::Result<void> generateStream(const dsh::llm::GenerateRequest& req,
                                    const dsh::llm::ChunkCallback& cb,
                                    std::stop_token stop) override {
+    if (req.on_attempt_started) req.on_attempt_started();
     if (req.system_prompt.starts_with("REVIEW_POLICY")) {
       last_review_selection = req.selection;
       cb({dsh::llm::StreamChunk::Kind::TextDelta, 10, 0, R"({"risk":"low","decision":"allow"})", "", "", std::nullopt, ""});

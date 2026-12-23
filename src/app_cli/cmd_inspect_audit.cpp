@@ -182,9 +182,10 @@ int cmdWriteCompatFixture(int argc, char** argv) {
       dsh::compat::ModelDefinition m{"deepseek-v4-flash", "DeepSeek-V4-Flash", 128000, 8192, {}};
       return {"deepseek-official", "DeepSeek", "openai-completions", {m}, 128000};
     }
-    dsh::Result<void> generateStream(const dsh::llm::GenerateRequest&,
+    dsh::Result<void> generateStream(const dsh::llm::GenerateRequest& req,
                                      const dsh::llm::ChunkCallback& cb,
                                      std::stop_token) override {
+      if (req.on_attempt_started) req.on_attempt_started();
       ++step;
       if (step == 1) {
         cb({dsh::llm::StreamChunk::Kind::ReasoningDelta, 1790000000100LL, 0, "Inspecting CMakeLists.txt", "", "", std::nullopt, ""});

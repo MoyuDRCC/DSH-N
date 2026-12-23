@@ -22,6 +22,7 @@ struct AgentLoop::StepLlmOutcome {
   llm::AssistantStreamAccumulator acc;
   std::string recorded_prefix_digest;
   bool aborted = false;
+  bool attempt_already_appended = false;  // 已写 assistant/attempt（失败或重试结算），取消时勿再写 interrupted
   std::optional<Error> error;
 };
 

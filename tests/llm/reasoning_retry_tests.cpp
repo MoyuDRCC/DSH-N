@@ -3,8 +3,10 @@
 #include "llm/protocol_wire.h"
 #include "llm/auxiliary_model.h"
 #include "llm/provider.h"
+#include "llm/provider_internal.h"
 #include "llm/provider_catalog.h"
 #include "llm/provider_route_utils.h"
+#include "llm/output_cap.h"
 #include "compat/config_store.h"
 #include "account/deepseek_account.h"
 #include "net/http_transport.h"
@@ -408,6 +410,24 @@ public:
     seen_total_timeout_ms = req.total_timeout_ms;
     seen_idle_timeout_ms = req.idle_timeout_ms;
     return dsh::Error::make(dsh::ErrorDomain::Network, "MOCK_STOP", "captured by timeout test");
+  }
+};
+
+// 捕获真实 HTTP 请求体，并返回测试提供的 SSE 响应。
+class CapCaptureTransport final : public dsh::net::IHttpTransport {
+public:
+  std::vector<nlohmann::json> bodies;
+  std::string response_body;
+  int calls = 0;
+
+  dsh::Result<dsh::net::HttpResponseMeta> sendStream(const dsh::net::HttpRequest& req, dsh::net::ByteSink on_chunk,
+                                                     std::stop_token) override {
+    ++calls;
+    bodies.push_back(nlohmann::json::parse(req.body));
+    if (!response_body.empty() && on_chunk) on_chunk(response_body);
+    dsh::net::HttpResponseMeta meta;
+    meta.status_code = 200;
+    return meta;
   }
 };
 
@@ -1338,6 +1358,154 @@ void testAuxiliaryModelSelectionAndConfig() {
     DSH_CHECK(reloaded_rows.settings.tasks.at("translation").model.kind == AuxiliaryModelChoiceKind::Auxiliary);
   }
 }
+// 7) HTTP 共同层 fitted output cap：真实请求副本调低、原 selection 不变、finish_max_tokens 仅在调低后回传。
+void testHttpFittedOutputCapAcrossProtocols() {
+  using namespace dsh::test;
+  using namespace dsh::compat;
+  ScopedEnvVar cap_key("DSH_HTTP_CAP_KEY", "test-key-for-http-cap");
+  ScopedTempDir cap_home("dsh_http_cap_");
+  auto creds = std::make_shared<CredentialStore>(cap_home.path);
+  auto transport = std::make_shared<CapCaptureTransport>();
+
+  auto make_provider = [&](std::string protocol, std::string base_url, std::string thinking_format) {
+    ModelRouteProfile profile;
+    profile.provider_id = "http-cap";
+    profile.display_name = "HTTP cap test";
+    profile.protocol = std::move(protocol);
+    profile.api_explicit = true;
+    profile.base_url = std::move(base_url);
+    profile.api_key_env = "DSH_HTTP_CAP_KEY";
+    profile.thinking_format = std::move(thinking_format);
+    ModelDefinition model;
+    model.id = "cap-model";
+    model.name = "Cap Model";
+    model.context_window = 20000;
+    model.max_tokens = 4096;
+    profile.models.push_back(model);
+    return detail::createHttpLlmProvider(std::move(profile), transport, creds);
+  };
+  auto body_cap = [](const nlohmann::json& body) -> int {
+    if (body.contains("max_tokens") && body["max_tokens"].is_number_integer()) {
+      return body["max_tokens"].get<int>();
+    }
+    if (body.contains("max_completion_tokens") && body["max_completion_tokens"].is_number_integer()) {
+      return body["max_completion_tokens"].get<int>();
+    }
+    return -1;
+  };
+  struct FinishCapture {
+    std::string reason;
+    std::optional<int64_t> max_tokens;
+    int count = 0;
+  };
+  auto make_finish_callback = [](FinishCapture& out) {
+    return [&out](const StreamChunk& chunk) {
+      if (chunk.kind == StreamChunk::Kind::FinishReason) {
+        out.reason = chunk.finish_reason;
+        out.max_tokens = chunk.finish_max_tokens;
+        ++out.count;
+      }
+    };
+  };
+
+  const std::string deepseek_sse =
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n"
+      "event: message_delta\n"
+      "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\n";
+  const std::string openai_sse =
+      "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n"
+      "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n"
+      "data: [DONE]\n\n";
+
+  auto deepseek = make_provider("deepseek-messages", "https://api.deepseek.com/anthropic", "deepseek");
+  auto openai = make_provider("openai-completions", "https://cap.example.test/v1", "");
+
+  GenerateRequest large = makeSimpleReq("cap-model", "off");
+  large.selection.provider = "http-cap";
+  large.selection.max_tokens = 4096;
+  int attempt_started_calls = 0;
+  large.on_attempt_started = [&]() { ++attempt_started_calls; };
+  large.messages.push_back({Message::Role::User, {}, nullptr, {{ContentBlock::Type::Text, std::string(60000, 'a')}}});
+  const int64_t input_tokens = estimateRequestInputTokens(large);
+  const int64_t expected_cap = fittedRequestCap(4096, 20000, input_tokens);
+  DSH_CHECK(expected_cap < 4096 && expected_cap >= 1024);
+
+  // DeepSeek Messages 普通请求：发 wire 的副本调低；原 selection 不变；length 类 finish 回传调低后的 cap。
+  transport->response_body = deepseek_sse;
+  FinishCapture ds_finish;
+  auto ds_res = deepseek->generateStream(large, make_finish_callback(ds_finish), std::stop_token{});
+  DSH_CHECK(ds_res.ok());
+  DSH_CHECK(transport->bodies.size() == 1);
+  DSH_CHECK(body_cap(transport->bodies.back()) == expected_cap);
+  DSH_CHECK(large.selection.max_tokens == 4096);
+  DSH_CHECK(ds_finish.count == 1);
+  DSH_CHECK(ds_finish.reason == "max_tokens");
+  DSH_CHECK(ds_finish.max_tokens.has_value() && *ds_finish.max_tokens == expected_cap);
+  DSH_CHECK(attempt_started_calls == 1);
+
+  // compaction 摘要请求同样经过共同层，不能被摘要 cap 绕过。
+  GenerateRequest compact_req = large;
+  compact_req.deepseek_ext.is_compact = true;
+  transport->bodies.clear();
+  FinishCapture summary_finish;
+  auto summary_res = deepseek->generateStream(compact_req, make_finish_callback(summary_finish), std::stop_token{});
+  DSH_CHECK(summary_res.ok());
+  DSH_CHECK(transport->bodies.size() == 1 && body_cap(transport->bodies.back()) == expected_cap);
+  DSH_CHECK(summary_finish.count == 1 && summary_finish.max_tokens.has_value() &&
+            *summary_finish.max_tokens == expected_cap);
+  DSH_CHECK(compact_req.selection.max_tokens == 4096);
+  DSH_CHECK(attempt_started_calls == 2);
+
+  // 未调低（拟合值仍为配置值）：finish max_tokens 不携带 provider 调低标记。
+  GenerateRequest small = makeSimpleReq("cap-model", "off");
+  small.selection.provider = "http-cap";
+  small.selection.max_tokens = 4096;
+  DSH_CHECK(fittedRequestCap(4096, 20000, estimateRequestInputTokens(small)) == 4096);
+  transport->bodies.clear();
+  FinishCapture small_finish;
+  auto small_res = deepseek->generateStream(small, make_finish_callback(small_finish), std::stop_token{});
+  DSH_CHECK(small_res.ok());
+  DSH_CHECK(transport->bodies.size() == 1 && body_cap(transport->bodies.back()) == 4096);
+  DSH_CHECK(small_finish.count == 1 && small_finish.reason == "max_tokens" && !small_finish.max_tokens.has_value());
+
+  // 配置的 max_tokens 低于 1024 不抬升；拟合值不低于配置值时不下调、不标记。
+  small.selection.max_tokens = 512;
+  DSH_CHECK(fittedRequestCap(512, 20000, estimateRequestInputTokens(small)) == 512);
+  transport->bodies.clear();
+  FinishCapture low_finish;
+  auto low_res = deepseek->generateStream(small, make_finish_callback(low_finish), std::stop_token{});
+  DSH_CHECK(low_res.ok());
+  DSH_CHECK(transport->bodies.size() == 1 && body_cap(transport->bodies.back()) == 512);
+  DSH_CHECK(low_finish.count == 1 && !low_finish.max_tokens.has_value());
+
+  // 另一个协议（OpenAI Chat Completions）走同一共同层：副本 max_tokens 被调低，finish 标记同一 cap。
+  transport->bodies.clear();
+  transport->response_body = openai_sse;
+  FinishCapture oa_finish;
+  auto oa_res = openai->generateStream(large, make_finish_callback(oa_finish), std::stop_token{});
+  DSH_CHECK(oa_res.ok());
+  DSH_CHECK(transport->bodies.size() == 1 && body_cap(transport->bodies.back()) == expected_cap);
+  DSH_CHECK(large.selection.max_tokens == 4096);
+  DSH_CHECK(oa_finish.count == 1 && oa_finish.reason == "length");
+  DSH_CHECK(oa_finish.max_tokens.has_value() && *oa_finish.max_tokens == expected_cap);
+  DSH_CHECK(attempt_started_calls == 3);
+
+  // 协议预检失败尚未进入推理传输：不回调 on_attempt_started，不产生请求体，直接返回 UNSUPPORTED_PROTOCOL。
+  auto unsupported = make_provider("unsupported-test-protocol", "https://cap.example.test/v1", "");
+  GenerateRequest preflight = makeSimpleReq("cap-model", "off");
+  preflight.selection.provider = "http-cap";
+  int preflight_started = 0;
+  preflight.on_attempt_started = [&]() { ++preflight_started; };
+  transport->bodies.clear();
+  const int calls_before = transport->calls;
+  transport->response_body = deepseek_sse;
+  FinishCapture preflight_finish;
+  auto preflight_res = unsupported->generateStream(preflight, make_finish_callback(preflight_finish), std::stop_token{});
+  DSH_CHECK(!preflight_res.ok() && preflight_res.error().code == "UNSUPPORTED_PROTOCOL");
+  DSH_CHECK(preflight_started == 0 && transport->calls == calls_before && transport->bodies.empty() &&
+            preflight_finish.count == 0);
+}
 }  // namespace
 
 int main() {
@@ -1348,5 +1516,6 @@ int main() {
   DSH_RUN_CASE("Official DeepSeek URL & OpenRouter cache control", testRouteHelpers);
   DSH_RUN_CASE("pi-ai 1.11 catalog, Gemini compat, schema retry", testPiAi111CatalogAndCompat);
   DSH_RUN_CASE("Auxiliary model selector, preview, effort and config", testAuxiliaryModelSelectionAndConfig);
+  DSH_RUN_CASE("HTTP fitted output cap & finish maxTokens across protocols", testHttpFittedOutputCapAcrossProtocols);
   return dsh::test::finishAndReturn("dsh_llm_reasoning_retry_tests");
 }

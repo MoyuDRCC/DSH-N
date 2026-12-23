@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agent/tool.h"
+#include "base/result.h"
 #include "compat/attachments.h"
 #include "compat/session_types.h"
 #include "llm/types.h"
@@ -8,14 +9,18 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <shared_mutex>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+namespace dsh::llm { struct RetryPolicy; }
 
 namespace dsh::agent {
 
@@ -87,6 +92,27 @@ struct TurnStoppingContext {
   int step = 0;
   std::string finish_reason;
   std::vector<llm::Message> continuation_messages;
+};
+
+// 钩子：每次模型请求 attempt 结束后的 request-finish waterfall。
+// 内置 terminal 依序执行 compaction 恢复与 llm-retry；C++ 插件可通过 EventBus::intercept 获取。
+struct RequestFinishContext {
+  SessionRef session;
+  int turn = 0;
+  int step = 0;
+  std::string attempt_id;
+  llm::ModelSelection config;  // 发出请求时的选择（与 request/header.config 同值）
+  std::string reason;          // stop | tool-calls | max-tokens | error | aborted
+  std::optional<Error> failure;
+  std::optional<llm::TokenUsage> usage;
+  std::optional<int64_t> code_max_tokens;  // 仅 max-tokens 且 provider 本次调低上限时
+  int64_t start_time_ms = 0;
+  int64_t end_time_ms = 0;
+  const llm::RetryPolicy* retry_policy = nullptr;
+  std::stop_token signal;
+  bool retry = false;
+  std::vector<std::function<Result<void>()>> before_resend;
+  std::optional<Error> listener_error;  // 监听器抛错/外部钩子失败
 };
 
 // 钩子 5a：会话事件落盘广播通知（Broadcast）

@@ -192,6 +192,8 @@ Result<void> HttpLlmProvider::runStreamAttempts(
         onSseEvent(ev);
       });
 
+      // 进入真正推理传输即视为本次 attempt 已开始；此前的协议/鉴权/附件/序列化失败不回调。
+      if (effective_req.on_attempt_started) effective_req.on_attempt_started();
       auto meta = transport_->sendStream(
           http_req,
           [&](std::string_view chunk) {

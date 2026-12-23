@@ -58,6 +58,7 @@ public:
   Result<void> generateStream(const llm::GenerateRequest& req,
                               const llm::ChunkCallback& cb,
                               std::stop_token) override {
+    if (req.on_attempt_started) req.on_attempt_started();
     for (const auto& m : req.messages) {
       if (m.role == llm::Message::Role::User) {
         for (const auto& b : m.content) {
