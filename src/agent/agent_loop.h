@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace dsh::agent {
@@ -279,6 +280,12 @@ private:
     RequestHeaderTracker& header_tracker;
     bool& boot_extra_emitted;
   };
+  struct CompactionPassReport {
+    bool committed = false;
+    bool failed = false;
+    std::string error_code;
+    std::string error_message;
+  };
 
   void appendApprovalPolicyChangeNotice(std::vector<compat::SessionEvent>& batch,
                                         std::string_view prev_policy,
@@ -312,7 +319,8 @@ private:
                                  const llm::ModelSelection& comp_sel,
                                  const std::vector<llm::ToolSchema>& comp_tools,
                                  bool reconcile_after,
-                                 std::stop_token turn_stop);
+                                 std::stop_token turn_stop,
+                                 CompactionPassReport* report = nullptr);
   Result<void> reconcileStepRequestHeader(const StepRuntimeBundle& ctx);
   Result<StepLlmOutcome> executeStepLlmWithRetry(const StepRuntimeBundle& ctx,
                                                  const std::shared_ptr<llm::ILlmProvider>& provider,
@@ -338,6 +346,10 @@ private:
   bool events_compacted_ = false;
   std::atomic<bool> events_pruned_{false};
   std::atomic<compat::SessionSeq> pruned_below_seq_{0};
+  std::atomic<int> overflow_recoveries_{0};
+  std::string pressure_failure_target_;
+  int64_t pressure_failure_count_ = 0;
+  std::unordered_set<std::string> warned_pressure_config_targets_;
   bool resumed_header_pending_ = false;
   // 请求头 series 归属状态：requestHeaderLogged / requestSurfaceGeneration
   bool request_header_logged_ = false;

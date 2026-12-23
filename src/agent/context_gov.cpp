@@ -2,14 +2,17 @@
 
 #include "agent/surface.h"
 #include "agent/token_meter.h"
+#include "agent/turn_maintenance.h"
 #include "base/crypto.h"
 #include "base/log.h"
 #include "base/time_utils.h"
 #include "base/utf.h"
 #include "compat/ds_session_log_slice.h"
 #include "compat/paths.h"
+#include "llm/output_cap.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -74,9 +77,64 @@ CompactionRunOptions makeCompactionRunOptions(const compat::ResolvedCompactionPo
     out.quote_tokens = std::min(out.quote_tokens, std::max<int64_t>(0, scaled));
   }
   out.quote_before_summary = policy.quote_before_summary;
+  out.max_summary_omissions = std::max<int64_t>(0, policy.max_summary_omissions);
   out.include_failed_tool_calls = policy.include_failed_tool_calls;
   out.summary_tool_result_limits = CompactionToolResultLimits{
       policy.summary_limit_threshold_chars, policy.summary_limit_head_chars, policy.summary_limit_tail_chars};
+  return out;
+}
+
+std::optional<CompactionSpec> resolveCompactionSpec(const compat::ResolvedCompactionPolicy& policy,
+                                                    int64_t context_window,
+                                                    int64_t reserved_output_tokens,
+                                                    int64_t native_override_tokens,
+                                                    CompactionSpecError* error) {
+  constexpr std::string_view target_key = "route";
+  auto fail = [&](std::string message) -> std::optional<CompactionSpec> {
+    if (error) *error = {std::string(target_key), std::move(message)};
+    return std::nullopt;
+  };
+  if (context_window <= 0) {
+    return fail("compaction-basic: contextWindow must be a positive integer");
+  }
+  if (reserved_output_tokens < 0) {
+    return fail("compaction-basic: reservedCompletionTokens must be a non-negative integer");
+  }
+  const int64_t message_budget = context_window - reserved_output_tokens;
+  if (message_budget <= 0) {
+    return fail("compaction-basic: reserved completion tokens leave no message budget");
+  }
+  const int64_t pressure_budget = message_budget - policy.headroom_tokens;
+  if (pressure_budget <= 0) {
+    return fail("compaction-basic: headroom and reserved completion tokens leave no pressure budget");
+  }
+  const int64_t formula = static_cast<int64_t>(std::floor(
+      std::min(static_cast<double>(context_window) * policy.threshold_ratio,
+               static_cast<double>(pressure_budget))));
+  const int64_t threshold = (native_override_tokens > 0 && native_override_tokens < formula)
+                                ? native_override_tokens
+                                : formula;
+  int64_t retain = 0;
+  if (policy.retain_tail) {
+    if (policy.retain_tokens.has_value()) {
+      retain = std::max<int64_t>(0, *policy.retain_tokens);
+    } else if (policy.retain_ratio.has_value()) {
+      retain = static_cast<int64_t>(std::floor(static_cast<double>(message_budget) * *policy.retain_ratio));
+    }
+    if (retain >= threshold) {
+      return fail("compaction-basic: retainTokens must be less than threshold tokens");
+    }
+  }
+  CompactionSpec out;
+  out.context_window = context_window;
+  out.message_budget_tokens = message_budget;
+  out.threshold_tokens = threshold;
+  out.retain_tokens = retain;
+  out.quote_tokens = policy.retain_tail
+                         ? 0
+                         : std::min<int64_t>(std::max<int64_t>(0, policy.quote_tokens),
+                                             std::max<int64_t>(0, static_cast<int64_t>(std::floor(
+                                                                     static_cast<double>(context_window) * policy.quote_ratio))));
   return out;
 }
 
@@ -500,21 +558,37 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     std::string_view preset_compaction_id,
     bool emit_start_event,
     std::string_view focus_instructions,
-    std::function<std::optional<std::vector<compat::SessionEvent>>()> on_image_offload) {
+    std::function<std::optional<std::vector<compat::SessionEvent>>()> on_image_offload,
+    const ContextGovConfig* context_gov,
+    const llm::ModelSelection* current_selection) {
   if (!providers) {
     return Error::make(ErrorDomain::Llm, "NO_PROVIDER_REGISTRY", "ProviderRegistry required for LLM compaction");
   }
-  llm::ModelSelection target_sel = resolveSummarizerRoute(existing_events, fallback_selection);
-  auto provider = providers->find(target_sel.provider);
-  if (!provider) {
-    target_sel = fallback_selection;
-    target_sel.reasoning_effort.clear();
-    provider = providers->find(target_sel.provider);
+  auto policyFor = [&](const llm::ModelSelection& sel) -> const compat::ResolvedCompactionPolicy* {
+    if (!context_gov) return nullptr;
+    return &resolveCompactionPolicy(*context_gov, sel.provider, sel.model);
+  };
+  auto contextWindowFor = [&](const llm::ModelSelection& sel) -> int64_t {
+    int64_t window = 0;
+    if (auto p = providers->find(sel.provider)) window = p->info().default_context_window;
+    if (auto mdef = providers->findModelDefinition(sel.provider, sel.model);
+        mdef && mdef->context_window > 0) {
+      window = mdef->context_window;
+    }
+    return window;
+  };
+  llm::ModelSelection conversation_sel = resolveSummarizerRoute(existing_events, fallback_selection);
+  conversation_sel.reasoning_effort.clear();
+  const auto* conversation_policy = policyFor(conversation_sel);
+  const bool explicit_summary_route = conversation_policy != nullptr &&
+                                      !conversation_policy->summarization_provider.empty();
+  llm::ModelSelection target_sel = conversation_sel;
+  if (explicit_summary_route) {
+    target_sel.provider = conversation_policy->summarization_provider;
+    target_sel.model = conversation_policy->summarization_model;
   }
-  if (!provider) {
-    return Error::make(ErrorDomain::Llm, "SUMMARIZER_PROVIDER_NOT_FOUND",
-                       "Summarizer provider route not found: " + target_sel.provider);
-  }
+  llm::ModelSelection selected_selection = current_selection ? *current_selection : fallback_selection;
+  selected_selection.reasoning_effort.clear();
 
   // 组装压缩指令正文：用户显式提供聚焦指令时清晰附加于标准检查点提示之后
   std::string instruction(kCompactionInstruction);
@@ -536,12 +610,6 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
 
   llm::GenerateRequest req;
   req.selection = target_sel;
-  int64_t eff_max_tokens = std::max<int64_t>(512, summary_max_tokens);
-  if (auto mdef = providers->findModelDefinition(target_sel.provider, target_sel.model);
-      mdef && mdef->max_tokens > 0 && eff_max_tokens > mdef->max_tokens) {
-    eff_max_tokens = mdef->max_tokens;
-  }
-  req.selection.max_tokens = eff_max_tokens;
   req.selection.temperature.reset();
   req.tools = active_tools;
   req.deepseek_ext.is_compact = true;
@@ -556,6 +624,9 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
 
   std::unordered_set<compat::SessionSeq> omitted_set(compaction_options.omitted_seqs.begin(),
                                                       compaction_options.omitted_seqs.end());
+  std::optional<CompactionToolResultLimits> applied_tool_limits = compaction_options.tool_result_limits;
+  bool tool_limit_retry_used = applied_tool_limits.has_value();
+  int64_t omissions_left = std::max<int64_t>(0, compaction_options.max_summary_omissions);
   bool actual_tool_result_cut = false;
   auto rebuildMessages = [&]() -> Result<void> {
     actual_tool_result_cut = false;
@@ -588,8 +659,8 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
         continue;
       }
       llm::Message message = nodes[i].message;
-      if (nodes[i].event_type == "tool/result" && compaction_options.tool_result_limits.has_value()) {
-        if (auto cut = pruneToolResultContent(message.content, *compaction_options.tool_result_limits); cut.has_value()) {
+      if (nodes[i].event_type == "tool/result" && applied_tool_limits.has_value()) {
+        if (auto cut = pruneToolResultContent(message.content, *applied_tool_limits); cut.has_value()) {
           message.content = std::move(*cut);
           actual_tool_result_cut = true;
         }
@@ -623,30 +694,193 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     return Result<void>::success();
   };
 
+  // 尺寸失败缩容：从最旧可选节点开始省略，保持工具对平衡并最多省略 maxSummaryOmissions 次。
+  auto tryOmitOldest = [&](int64_t limit_tokens) -> bool {
+    const auto nodes = buildSurfaceNodes(currentEvents());
+    size_t start_idx = span.start_idx;
+    size_t end_idx = span.end_idx;
+    if (start_idx >= nodes.size() || end_idx >= nodes.size() || start_idx > end_idx ||
+        nodes[start_idx].seq != span.start_seq || nodes[end_idx].seq != span.end_seq) {
+      start_idx = nodes.size();
+      end_idx = nodes.size();
+      for (size_t i = 0; i < nodes.size(); ++i) {
+        if (nodes[i].seq == span.start_seq) start_idx = i;
+        if (nodes[i].seq == span.end_seq) end_idx = i;
+      }
+    }
+    if (start_idx >= nodes.size() || end_idx >= nodes.size() || start_idx >= end_idx) return false;
+    auto is_checkpoint = [](const SurfaceNode& n) {
+      return n.event_type == "user/message" && n.message.source.is_object() &&
+             n.message.source.value("kind", std::string{}) == "compact-checkpoint";
+    };
+    const size_t count = end_idx - start_idx + 1;
+    const size_t lead = is_checkpoint(nodes[start_idx]) ? 1 : 0;
+    if (lead >= count) return false;
+    const auto balanced = computeBalancedSplitMask(nodes, start_idx);
+    auto count_omitted = [&](const std::unordered_set<compat::SessionSeq>& set) {
+      size_t total = 0;
+      for (size_t k = start_idx; k <= end_idx; ++k) {
+        if (set.contains(nodes[k].seq)) ++total;
+      }
+      return total;
+    };
+    const size_t before_count = count_omitted(omitted_set);
+    const auto saved = omitted_set;
+    for (size_t keep_rel = lead + 1; keep_rel < count; ++keep_rel) {
+      const size_t cut = start_idx + keep_rel;
+      if (cut >= balanced.size() || balanced[cut] == 0) continue;
+      auto candidate = saved;
+      for (size_t k = start_idx + lead; k < start_idx + keep_rel; ++k) candidate.insert(nodes[k].seq);
+      if (count_omitted(candidate) <= before_count) continue;
+      omitted_set = std::move(candidate);
+      if (auto rb = rebuildMessages(); !rb) {
+        omitted_set = saved;
+        (void)rebuildMessages();
+        return false;
+      }
+      if (llm::estimateRequestInputTokens(req) <= limit_tokens) return true;
+    }
+    omitted_set = saved;
+    (void)rebuildMessages();
+    return false;
+  };
+
   const int64_t start_ts = now_ms > 0 ? now_ms : nowEpochMs();
   llm::AssistantStreamAccumulator acc;
   constexpr int kMaxImageOffloadRetries = 2;
-  for (int offload_retry = 0;; ++offload_retry) {
-    if (auto rb = rebuildMessages(); !rb) {
-      return rb.error();
-    }
-    acc = llm::AssistantStreamAccumulator{};
-    auto gen_res = provider->generateStream(
-        req,
-        [&](const llm::StreamChunk& chunk) { acc.push(chunk); },
-        stop);
-    if (gen_res) {
-      break;
-    }
-    if (gen_res.error().code == "IMAGE_OFFLOAD_REQUIRED" &&
-        on_image_offload && offload_retry < kMaxImageOffloadRetries) {
-      if (auto refreshed = on_image_offload(); refreshed.has_value()) {
-        working_events = std::move(*refreshed);
+  int image_offload_retries = 0;
+  bool trying_selected_model = false;
+  Error route_failure;
+  for (;;) {
+    auto provider = providers->find(target_sel.provider);
+    if (!provider) {
+      if (!explicit_summary_route && !trying_selected_model &&
+          (target_sel.provider != selected_selection.provider || target_sel.model != selected_selection.model)) {
+        target_sel = selected_selection;
+        trying_selected_model = true;
+        req.selection = target_sel;
         continue;
       }
+      return Error::make(ErrorDomain::Llm, "SUMMARIZER_PROVIDER_NOT_FOUND",
+                         "Summarizer provider route not found: " + target_sel.provider);
     }
-    return gen_res.error();
+    const auto* attempt_policy = (explicit_summary_route && !trying_selected_model)
+                                     ? conversation_policy
+                                     : policyFor(target_sel);
+    const int64_t cap_base = attempt_policy ? attempt_policy->max_tokens
+                                            : std::max<int64_t>(512, summary_max_tokens);
+    const int64_t min_summary = attempt_policy ? attempt_policy->min_summary_tokens : 0;
+    const int64_t target_window = contextWindowFor(target_sel);
+    req.selection = target_sel;
+    req.selection.temperature.reset();
+    bool route_done = false;
+    bool need_model_fallback = false;
+
+    for (;;) {
+      if (stop.stop_requested()) {
+        return Error::make(ErrorDomain::Cancelled, "CANCELLED", "Summary cancelled");
+      }
+      if (auto rb = rebuildMessages(); !rb) return rb.error();
+      const int64_t instruction_tokens = req.messages.empty() ? 0 : llm::estimateMessageInputTokens(req.messages.back());
+      const int64_t total_input = llm::estimateRequestInputTokens(req);
+      const int64_t input_without_instruction = std::max<int64_t>(0, total_input - instruction_tokens);
+      int64_t fitted_cap = cap_base;
+      Error size_failure;
+      int64_t size_limit_tokens = -1;
+      bool is_size_failure = false;
+      if (target_window > 0) {
+        fitted_cap = llm::fittedOutputCap(cap_base, target_window, total_input);
+        if (fitted_cap < min_summary || fitted_cap <= 0) {
+          is_size_failure = true;
+          size_limit_tokens = llm::inputBudget(min_summary, target_window);
+          size_failure = Error::make(
+              ErrorDomain::Llm, "COMPACTION_SUMMARY_TOO_LARGE",
+              "summarization input of about " + std::to_string(input_without_instruction) +
+                  " tokens leaves fewer than " + std::to_string(min_summary) +
+                  " output tokens in the " + std::to_string(target_window) +
+                  "-token context window of " + target_sel.provider + "/" + target_sel.model);
+        }
+      }
+      if (!is_size_failure) {
+        req.selection.max_tokens = static_cast<int>(std::max<int64_t>(0, std::min<int64_t>(
+            fitted_cap, static_cast<int64_t>(std::numeric_limits<int>::max()))));
+        acc = llm::AssistantStreamAccumulator{};
+        auto gen_res = provider->generateStream(
+            req,
+            [&](const llm::StreamChunk& chunk) { acc.push(chunk); },
+            stop);
+        if (gen_res) {
+          if (stop.stop_requested()) {
+            return Error::make(ErrorDomain::Cancelled, "CANCELLED", "Summary cancelled");
+          }
+          if (acc.finishReason() == "max_tokens" || acc.finishReason() == "length") {
+            route_failure = Error::make(ErrorDomain::Llm, "COMPACTION_TRUNCATED",
+                                        "Compaction summary hit max_tokens and was truncated");
+            need_model_fallback = true;
+            break;
+          }
+          route_done = true;
+          break;
+        }
+        const Error err = gen_res.error();
+        if (stop.stop_requested() || err.domain == ErrorDomain::Cancelled) {
+          route_failure = err.domain == ErrorDomain::Cancelled
+                              ? err
+                              : Error::make(ErrorDomain::Cancelled, "CANCELLED", "Summary cancelled");
+          need_model_fallback = false;
+          break;
+        }
+        if (err.code == "IMAGE_OFFLOAD_REQUIRED" && on_image_offload &&
+            image_offload_retries < kMaxImageOffloadRetries) {
+          if (auto refreshed = on_image_offload(); refreshed.has_value()) {
+            working_events = std::move(*refreshed);
+            ++image_offload_retries;
+            continue;
+          }
+        }
+        if (err.code == "CONTEXT_WINDOW_EXCEEDED" || isContextOverflowError(err)) {
+          is_size_failure = true;
+          size_limit_tokens = input_without_instruction / 2 + instruction_tokens;
+          size_failure = err;
+        } else if (err.code == "IMAGE_OFFLOAD_REQUIRED") {
+          route_failure = err;
+          need_model_fallback = false;
+          break;
+        } else {
+          route_failure = err;
+          need_model_fallback = true;
+          break;
+        }
+      }
+      // 先以 summaryToolResultLimits 对请求内长工具结果裁中段重试一次，再逐次省略最旧节点。
+      if (!tool_limit_retry_used) {
+        tool_limit_retry_used = true;
+        const auto saved_limits = applied_tool_limits;
+        applied_tool_limits = compaction_options.summary_tool_result_limits;
+        if (auto rb = rebuildMessages(); !rb) return rb.error();
+        if (llm::estimateRequestInputTokens(req) < total_input) continue;
+        applied_tool_limits = saved_limits;
+        if (auto rb = rebuildMessages(); !rb) return rb.error();
+      }
+      if (omissions_left > 0) {
+        --omissions_left;
+        if (tryOmitOldest(size_limit_tokens)) continue;
+      }
+      route_failure = size_failure;
+      need_model_fallback = false;
+      break;
+    }
+    if (route_done) break;
+    if (need_model_fallback && !stop.stop_requested() && !explicit_summary_route && !trying_selected_model &&
+        (target_sel.provider != selected_selection.provider || target_sel.model != selected_selection.model)) {
+      target_sel = selected_selection;
+      trying_selected_model = true;
+      req.selection = target_sel;
+      continue;
+    }
+    return route_failure;
   }
+
   const int64_t done_ts = now_ms > 0 ? now_ms : nowEpochMs();
   // 若摘要因 max_tokens/length 截断则视为不完整检查点，拒收以防损毁上下文
   if (acc.finishReason() == "max_tokens" || acc.finishReason() == "length") {
@@ -776,12 +1010,16 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
   }
   if (source_command_id.has_value()) c_sum.data["sourceCommandId"] = *source_command_id;
   // 仅在省略/截断实际发生时写入；omittedSeqs 为 shadowedSeqs 子集，toolResultLimits 为实际截断所用限额。
-  if (!compaction_options.omitted_seqs.empty()) c_sum.data["omittedSeqs"] = compaction_options.omitted_seqs;
-  if (compaction_options.tool_result_limits.has_value() && actual_tool_result_cut) {
+  std::vector<compat::SessionSeq> actual_omitted_seqs;
+  for (const auto seq : span.shadowed_seqs) {
+    if (omitted_set.contains(seq)) actual_omitted_seqs.push_back(seq);
+  }
+  if (!actual_omitted_seqs.empty()) c_sum.data["omittedSeqs"] = actual_omitted_seqs;
+  if (applied_tool_limits.has_value() && actual_tool_result_cut) {
     c_sum.data["toolResultLimits"] = {
-        {"thresholdChars", compaction_options.tool_result_limits->threshold_chars},
-        {"headChars", compaction_options.tool_result_limits->head_chars},
-        {"tailChars", compaction_options.tool_result_limits->tail_chars},
+        {"thresholdChars", applied_tool_limits->threshold_chars},
+        {"headChars", applied_tool_limits->head_chars},
+        {"tailChars", applied_tool_limits->tail_chars},
     };
   }
   out.push_back(std::move(c_sum));

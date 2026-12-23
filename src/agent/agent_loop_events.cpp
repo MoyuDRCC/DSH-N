@@ -387,6 +387,7 @@ void AgentLoop::emit(StreamUpdate upd) {
 }
 
 void AgentLoop::setStatus(AgentStatus next) {
+  if (next == AgentStatus::Idle) overflow_recoveries_.store(0, std::memory_order_release);
   if (status_.exchange(next, std::memory_order_seq_cst) != next) {
     StreamUpdate u;
     u.kind = StreamUpdate::Kind::StatusChanged;

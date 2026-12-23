@@ -94,7 +94,6 @@ Result<AgentLoop::StepLlmOutcome> AgentLoop::executeStepLlmWithRetry(
     std::stop_token turn_stop) {
   StepLlmOutcome out;
   int retry_attempt = 0;
-  int overflow_recoveries = 0;
   const std::string step_retry_id = crypto::randomUuidV4();
   const llm::RetryPolicy retry_policy = provider->retryPolicy();
   const auto mdef =
@@ -239,7 +238,10 @@ Result<AgentLoop::StepLlmOutcome> AgentLoop::executeStepLlmWithRetry(
       out.aborted = true;
       return out;
     }
-    if (llm_res) return out;
+    if (llm_res) {
+      overflow_recoveries_.store(0, std::memory_order_release);
+      return out;
+    }
 
     const Error err = llm_res.error();
     if (auto ar = appendEvent({"assistant/attempt", 0, nowMs(),
@@ -248,18 +250,24 @@ Result<AgentLoop::StepLlmOutcome> AgentLoop::executeStepLlmWithRetry(
       return ar.error();
     }
 
-    if (isContextOverflowError(err) && overflow_recoveries < 2 &&
+    const auto& overflow_policy = resolveCompactionPolicy(
+        ctx.opts.context_gov, ctx.step_ctx.selection.provider, ctx.step_ctx.selection.model);
+    if (isContextOverflowError(err) &&
+        overflow_recoveries_.load(std::memory_order_acquire) < overflow_policy.max_overflow_retries &&
         ctx.opts.context_gov.compaction_config_valid && ctx.opts.context_gov.compaction_auto) {
-      ++overflow_recoveries;
       const auto& prev_tools = ctx.header_tracker.previousHeaderTools();
       const auto& comp_tools = prev_tools.empty() ? ctx.step_ctx.tool_schemas : prev_tools;
-      const auto& overflow_policy = resolveCompactionPolicy(
-          ctx.opts.context_gov, ctx.step_ctx.selection.provider, ctx.step_ctx.selection.model);
       auto run_options = makeCompactionRunOptions(
           overflow_policy, CompactionTrigger::ContextOverflow, ctx.ctx_win, ctx.step_ctx.selection.max_tokens);
-      auto cr = runCompactionPass(ctx, run_options, ctx.step_ctx.selection, comp_tools, true, turn_stop);
+      CompactionPassReport report;
+      auto cr = runCompactionPass(ctx, run_options, ctx.step_ctx.selection, comp_tools, true, turn_stop, &report);
       if (!cr) return cr.error();
-      if (cr.value()) {
+      if (turn_stop.stop_requested()) {
+        return Error::make(ErrorDomain::Cancelled, "CANCELLED", "Compaction cancelled");
+      }
+      // 只有确实落盘了 replacement 且继续重试时才消耗一次溢出恢复预算。
+      if (cr.value() && report.committed) {
+        overflow_recoveries_.fetch_add(1, std::memory_order_acq_rel);
         continue;
       }
     }

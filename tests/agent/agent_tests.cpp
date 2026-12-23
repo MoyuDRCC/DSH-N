@@ -7,6 +7,7 @@
 #include "agent/token_meter.h"
 #include "base/crypto.h"
 #include "base/utf.h"
+#include "llm/output_cap.h"
 
 #include <algorithm>
 #include <atomic>
@@ -50,6 +51,9 @@ public:
                                                  std::stop_token)>;
   std::vector<StepFn> steps;
   size_t call_count = 0;
+  dsh::llm::RetryPolicy retry_policy;
+
+  dsh::llm::RetryPolicy retryPolicy() const override { return retry_policy; }
 
   dsh::llm::ProviderInfo info() const override {
     dsh::compat::ModelDefinition m;
@@ -1255,7 +1259,43 @@ void testCompactionConfigGates() {
                               "maximum context length exceeded", false);
     };
   };
+  auto tooLargeStep = [&]() -> MockProvider::StepFn {
+    return [&](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback&,
+               std::stop_token) -> dsh::Result<void> {
+      countRequest(req);
+      return dsh::Error::make(dsh::ErrorDomain::Llm, "COMPACTION_SUMMARY_TOO_LARGE",
+                              "simulated summary request does not fit", false);
+    };
+  };
+  auto cancelledStep = [&]() -> MockProvider::StepFn {
+    return [&](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback&,
+               std::stop_token) -> dsh::Result<void> {
+      countRequest(req);
+      return dsh::Error::make(dsh::ErrorDomain::Cancelled, "CANCELLED",
+                              "simulated summarizer cancellation", false);
+    };
+  };
 
+  auto makeCustomLoop = [&](Fixture& fx, const std::string& id, const dsh::compat::CompactionBasicConfig& raw,
+                            int64_t trigger, bool valid = true,
+                            dsh::llm::ModelSelection selection = {"mock", "mock-1", "off", 2048, std::nullopt},
+                            const dsh::llm::RetryPolicy* retry_policy = nullptr) {
+    dsh::compat::SessionHeader hdr;
+    hdr.id = id;
+    hdr.created_at_ms = 1000;
+    hdr.cwd = dsh::utf::wideToUtf8(fx.tmp.path.wstring());
+    auto wh = fx.store->createSession(hdr);
+    CHECK(wh.ok());
+    dsh::agent::AgentOptions opts;
+    opts.selection = std::move(selection);
+    opts.workspace_root = *hdr.cwd;
+    opts.context_gov.auto_compact_trigger_tokens = trigger;
+    if (retry_policy) fx.mock->retry_policy = *retry_policy;
+    dsh::agent::applyCompactionBasicConfig(opts.context_gov, raw, valid,
+                                           valid ? "" : "invalid compaction config for test");
+    return std::make_unique<dsh::agent::AgentLoop>(
+        std::move(wh.value()), std::vector<dsh::compat::SessionEvent>{}, fx.registry, fx.tools, fx.att, fx.bus, opts);
+  };
   // auto=false：既有历史已超过 native trigger，自动压力不触发；手动 LLM /compact 仍执行一次摘要。
   {
     Fixture fx;
@@ -1348,6 +1388,273 @@ void testCompactionConfigGates() {
     loop->enqueueMessage("Second prompt triggers one failed summary");
     CHECK(loop->runPendingTurns().ok());
     CHECK(requests == 3 && summary_requests == 1);
+  }
+  // C：pre-step 不再把本步待入列 pending 计入压力测量。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back(normalStep("seed short answer"));
+    auto loop = fx.makeLoop("c-pressure-no-pending", true, true, 50000);
+    loop->enqueueMessage("Seed short history");
+    CHECK(loop->runPendingTurns().ok());
+    fx.mock->steps.push_back(normalStep("answer after huge pending"));
+    loop->enqueueMessage(std::string(500000, 'x'));
+    CHECK(loop->runPendingTurns().ok());
+    CHECK(requests == 2 && summary_requests == 0);
+  }
+
+  // C：连续压力摘要失败计数到 maxPressureFailures 后只 prune，不再请求摘要；手动成功提交复位。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back(normalStep("seed pressure failure history"));
+    auto loop = fx.makeLoop("c-pressure-pause", true, true, 10);
+    loop->enqueueMessage("Seed pressure history");
+    CHECK(loop->runPendingTurns().ok());
+    for (int i = 0; i < 3; ++i) {
+      fx.mock->steps.push_back(failureStep());
+      fx.mock->steps.push_back(normalStep("answer after failed pressure " + std::to_string(i)));
+      loop->enqueueMessage("pressure attempt " + std::to_string(i));
+      CHECK(loop->runPendingTurns().ok());
+    }
+    CHECK(requests == 7 && summary_requests == 3);
+    fx.mock->steps.push_back(normalStep("paused answer"));
+    loop->enqueueMessage("pressure paused turn");
+    CHECK(loop->runPendingTurns().ok());
+    CHECK(requests == 8 && summary_requests == 3);
+    fx.mock->steps.push_back(normalStep("manual summary after pause"));
+    CHECK(loop->compactHistory().ok());
+    CHECK(requests == 9 && summary_requests == 4);
+    fx.mock->steps.push_back(normalStep("answer between manual and pressure"));
+    loop->enqueueMessage("post manual ordinary turn");
+    CHECK(loop->runPendingTurns().ok());
+    CHECK(requests == 10 && summary_requests == 4);
+    fx.mock->steps.push_back(failureStep());
+    fx.mock->steps.push_back(normalStep("answer after manual reset"));
+    loop->enqueueMessage("pressure resumes after manual commit");
+    auto resume_res = loop->runPendingTurns();
+    CHECK(resume_res.ok());
+    CHECK(requests == 12 && summary_requests == 5);
+  }
+
+  // C：溢出次数使用按路由 policy 的 maxOverflowRetries（0 不重试；1 允许一次摘要后重试）。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    dsh::compat::CompactionBasicConfig raw;
+    raw.auto_enabled = true;
+    raw.max_overflow_retries = 0;
+    fx.mock->steps.push_back(normalStep("seed overflow zero"));
+    auto loop = makeCustomLoop(fx, "c-overflow-zero", raw, 1000000);
+    loop->enqueueMessage("Seed overflow history");
+    CHECK(loop->runPendingTurns().ok());
+    fx.mock->steps.push_back(overflowStep());
+    loop->enqueueMessage("overflow without policy retry");
+    auto zero_res = loop->runPendingTurns();
+    CHECK(!zero_res.ok());
+    CHECK(requests == 2 && summary_requests == 0);
+
+    Fixture fx2;
+    requests = 0; summary_requests = 0;
+    dsh::compat::CompactionBasicConfig raw_one;
+    raw_one.auto_enabled = true;
+    raw_one.max_overflow_retries = 1;
+    fx2.mock->steps.push_back(normalStep("seed overflow one"));
+    auto loop2 = makeCustomLoop(fx2, "c-overflow-one", raw_one, 1000000);
+    loop2->enqueueMessage("Seed overflow history one");
+    CHECK(loop2->runPendingTurns().ok());
+    fx2.mock->steps.push_back(overflowStep());
+    fx2.mock->steps.push_back(normalStep("overflow checkpoint summary"));
+    fx2.mock->steps.push_back(normalStep("answer after overflow retry"));
+    loop2->enqueueMessage("overflow with one policy retry");
+    CHECK(loop2->runPendingTurns().ok());
+    CHECK(requests == 4 && summary_requests == 1);
+  }
+
+  // C：任意路由切换若旧路由压缩失败，回滚模型选择并返回 MODEL_SWITCH_COMPACTION_FAILED。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back(normalStep("seed switch history"));
+    auto loop = fx.makeLoop("c-model-switch-failure", true, true, 10);
+    loop->enqueueMessage("Seed model switch history");
+    CHECK(loop->runPendingTurns().ok());
+    loop->setModelSelection({"mock", "mock-small", "off", 2048, std::nullopt});
+    fx.mock->steps.push_back(failureStep());
+    fx.mock->steps.push_back(failureStep());
+    fx.mock->steps.push_back(normalStep("must not be requested after switch failure"));
+    loop->enqueueMessage("switch route with failing summary");
+    auto res = loop->runPendingTurns();
+    CHECK(!res.ok());
+    if (!res.ok()) CHECK(res.error().code == "MODEL_SWITCH_COMPACTION_FAILED");
+    CHECK(requests == 3 && summary_requests == 2);
+    CHECK(loop->options().selection.provider == "mock" && loop->options().selection.model == "mock-1");
+    CHECK(loop->status() == dsh::agent::AgentStatus::Idle);
+  }
+  // C：一次尺寸失败（COMPACTION_SUMMARY_TOO_LARGE）即计满 maxPressureFailures=3，下一次 pressure 不再请求摘要。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back(normalStep("seed too-large pause history"));
+    auto loop = fx.makeLoop("c-too-large-pause", true, true, 10);
+    loop->enqueueMessage("Seed too-large pause history");
+    CHECK(loop->runPendingTurns().ok());
+    fx.mock->steps.push_back(tooLargeStep());
+    fx.mock->steps.push_back(normalStep("answer after first too-large"));
+    loop->enqueueMessage("first too-large pressure");
+    CHECK(loop->runPendingTurns().ok());
+    CHECK(requests == 3 && summary_requests == 1);
+    fx.mock->steps.push_back(normalStep("answer while paused after too-large"));
+    loop->enqueueMessage("paused immediately after too-large");
+    CHECK(loop->runPendingTurns().ok());
+    CHECK(requests == 4 && summary_requests == 1);
+  }
+
+  // C：溢出恢复失败不消耗 maxOverflowRetries；同回合可重试（retry policy 重发）并在第二次成功压缩后计数。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    dsh::compat::CompactionBasicConfig raw;
+    raw.auto_enabled = true;
+    raw.max_overflow_retries = 1;
+    dsh::llm::RetryPolicy retry_policy;
+    retry_policy.mode = "normal";
+    retry_policy.max_retries = 1;
+    retry_policy.retryable_codes = {"CONTEXT_LENGTH_EXCEEDED"};
+    retry_policy.base_delay_ms = 50;
+    retry_policy.max_delay_ms = 100;
+    fx.mock->steps.push_back(normalStep("seed overflow failure history"));
+    auto loop = makeCustomLoop(fx, "c-overflow-failure-no-count", raw, 1000000, true, {"mock", "mock-1", "off", 2048, std::nullopt}, &retry_policy);
+    loop->enqueueMessage("Seed overflow failure history");
+    CHECK(loop->runPendingTurns().ok());
+    fx.mock->steps.push_back(overflowStep());
+    fx.mock->steps.push_back(failureStep());
+    fx.mock->steps.push_back(overflowStep());
+    fx.mock->steps.push_back(normalStep("overflow summary after failed attempt"));
+    fx.mock->steps.push_back(normalStep("answer after two overflow attempts"));
+    loop->enqueueMessage("overflow attempts with failed first compaction");
+    auto res = loop->runPendingTurns();
+    CHECK(res.ok());
+    CHECK(requests == 6 && summary_requests == 2);
+  }
+
+  // C：压力摘要取消向上传播，不当作普通失败计数（maxPressureFailures=1 后仍会尝试下一次摘要）。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    dsh::compat::CompactionBasicConfig raw;
+    raw.auto_enabled = true;
+    raw.max_pressure_failures = 1;
+    fx.mock->steps.push_back(normalStep("seed pressure cancel history"));
+    auto loop = makeCustomLoop(fx, "c-pressure-cancel", raw, 10);
+    loop->enqueueMessage("Seed pressure cancel history");
+    CHECK(loop->runPendingTurns().ok());
+    fx.mock->steps.push_back(cancelledStep());
+    loop->enqueueMessage("pressure summary cancelled");
+    auto cancelled = loop->runPendingTurns();
+    CHECK(!cancelled.ok());
+    if (!cancelled.ok()) CHECK(cancelled.error().domain == dsh::ErrorDomain::Cancelled);
+    CHECK(requests == 2 && summary_requests == 1);
+    fx.mock->steps.push_back(failureStep());
+    fx.mock->steps.push_back(normalStep("answer after next pressure attempt"));
+    loop->enqueueMessage("pressure after cancelled attempt");
+    auto res = loop->runPendingTurns();
+    CHECK(res.ok());
+    CHECK(requests == 4 && summary_requests == 2);
+  }
+
+  // C：模型切换的旧路由摘要取消必须回滚选择并返回 Cancelled，不能报 MODEL_SWITCH_COMPACTION_FAILED。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    fx.mock->steps.push_back(normalStep("seed switch cancel history"));
+    auto loop = fx.makeLoop("c-model-switch-cancel", true, true, 10);
+    loop->enqueueMessage("Seed model switch cancel history");
+    CHECK(loop->runPendingTurns().ok());
+    loop->setModelSelection({"mock", "mock-small", "off", 2048, std::nullopt});
+    fx.mock->steps.push_back(cancelledStep());
+    fx.mock->steps.push_back(normalStep("must not answer after switch cancellation"));
+    loop->enqueueMessage("switch route with cancelled summary");
+    auto res = loop->runPendingTurns();
+    CHECK(!res.ok());
+    if (!res.ok()) {
+      CHECK(res.error().domain == dsh::ErrorDomain::Cancelled);
+      CHECK(res.error().code != "MODEL_SWITCH_COMPACTION_FAILED");
+    }
+    CHECK(requests == 2 && summary_requests == 1);
+    CHECK(loop->options().selection.provider == "mock" && loop->options().selection.model == "mock-1");
+  }
+
+  // C：prune-only 使旧路由历史低于 threshold 时，模型切换无需摘要提交也允许通过。
+  {
+    Fixture fx;
+    requests = 0; summary_requests = 0;
+    std::vector<dsh::compat::SessionEvent> seed;
+    auto push_event = [&](const std::string& type, nlohmann::json data) {
+      dsh::compat::SessionEvent ev;
+      ev.type = type;
+      ev.seq = seed.size() + 1;
+      ev.time_ms = 1000 + static_cast<int64_t>(ev.seq);
+      ev.data = std::move(data);
+      seed.push_back(std::move(ev));
+    };
+    auto push_message = [&](const std::string& type, const dsh::llm::Message& msg) {
+      push_event(type, {{"message", dsh::llm::messageToJson(msg)}});
+    };
+    auto text_block = [](std::string value) {
+      dsh::llm::ContentBlock b;
+      b.type = dsh::llm::ContentBlock::Type::Text;
+      b.text = std::move(value);
+      return b;
+    };
+    dsh::llm::Message user;
+    user.role = dsh::llm::Message::Role::User;
+    user.content.push_back(text_block("seed prune-only switch prompt"));
+    push_message("user/message", user);
+    dsh::llm::Message call_assistant;
+    call_assistant.role = dsh::llm::Message::Role::Assistant;
+    dsh::llm::ContentBlock call_block;
+    call_block.type = dsh::llm::ContentBlock::Type::ToolCall;
+    call_block.tool_call_id = "call-seed-prune";
+    call_block.tool_name = "read";
+    call_block.tool_arguments = "{}";
+    call_assistant.content.push_back(call_block);
+    push_message("assistant/message", call_assistant);
+    dsh::llm::Message tool_result;
+    tool_result.role = dsh::llm::Message::Role::Tool;
+    tool_result.tool_call_id = "call-seed-prune";
+    tool_result.content.push_back(text_block(std::string(20000, 'q')));
+    push_message("tool/result", tool_result);
+    dsh::llm::Message answer;
+    answer.role = dsh::llm::Message::Role::Assistant;
+    answer.content.push_back(text_block("old route answered"));
+    push_message("assistant/message", answer);
+    push_event("request/header", {{"header", {{"config", {{"provider", "mock"}, {"model", "mock-1"},
+                                                             {"reasoningEffort", "off"}, {"maxTokens", 2048}}},
+                                             {"tools", nlohmann::json::array()}}}});
+    push_event("request/context", {{"provider", "mock"}, {"model", "mock-1"}, {"contextWindow", 128000}});
+    dsh::compat::SessionHeader hdr;
+    hdr.id = "c-prune-only-switch";
+    hdr.created_at_ms = 1000;
+    hdr.cwd = dsh::utf::wideToUtf8(fx.tmp.path.wstring());
+    auto wh = fx.store->createSession(hdr);
+    CHECK(wh.ok());
+    dsh::agent::AgentOptions opts;
+    opts.selection = {"mock", "mock-1", "off", 2048, std::nullopt};
+    opts.workspace_root = *hdr.cwd;
+    opts.context_gov.auto_compact_trigger_tokens = 4000;
+    dsh::compat::CompactionBasicConfig raw;
+    raw.auto_enabled = true;
+    dsh::agent::applyCompactionBasicConfig(opts.context_gov, raw, true, "");
+    auto loop = std::make_unique<dsh::agent::AgentLoop>(
+        std::move(wh.value()), std::move(seed), fx.registry, fx.tools, fx.att, fx.bus, opts);
+    loop->setModelSelection({"mock", "mock-small", "off", 2048, std::nullopt});
+    fx.mock->steps.push_back(normalStep("answer after prune-only switch"));
+    loop->enqueueMessage("continue after prune-only switch");
+    auto res = loop->runPendingTurns();
+    CHECK(res.ok());
+    CHECK(requests == 1 && summary_requests == 0);
+    CHECK(loop->options().selection.provider == "mock" && loop->options().selection.model == "mock-small");
   }
 }
 
@@ -1768,6 +2075,461 @@ void testCompactionRangeAndRecentMessagesB() {
   }
 }
 
+void testCompactionCSpecAndSummarizer() {
+  using namespace dsh;
+  compat::ResolvedCompactionPolicy policy;
+  policy.headroom_tokens = 65536;
+  policy.threshold_ratio = 0.8;
+  policy.retain_tail = false;
+  auto spec = agent::resolveCompactionSpec(policy, 128000, 2048, 0);
+  CHECK(spec.has_value());
+  if (spec) {
+    CHECK(spec->message_budget_tokens == 125952);
+    CHECK(spec->threshold_tokens == 60416);
+    CHECK(spec->retain_tokens == 0);
+  }
+  auto tightened = agent::resolveCompactionSpec(policy, 128000, 2048, 10);
+  CHECK(tightened && tightened->threshold_tokens == 10);
+  auto not_raised = agent::resolveCompactionSpec(policy, 128000, 2048, 70000);
+  CHECK(not_raised && not_raised->threshold_tokens == 60416);
+  agent::CompactionSpecError spec_error;
+  auto no_pressure_budget = agent::resolveCompactionSpec(policy, 32000, 2048, 0, &spec_error);
+  CHECK(!no_pressure_budget.has_value() && !spec_error.message.empty());
+  policy.retain_tail = true;
+  policy.retain_ratio = 0.16;
+  auto retained = agent::resolveCompactionSpec(policy, 128000, 2048, 0);
+  CHECK(retained && retained->retain_tokens == 20152 && retained->threshold_tokens == 60416);
+  CHECK(llm::fittedOutputCap(65536, 100000, 40000) == 45000);
+  CHECK(llm::fittedOutputCap(100, 10, 0) == 7);
+  CHECK(llm::fittedOutputCap(100, 11, 1) == 7);
+  CHECK(llm::fittedOutputCap(100, 5, 1) == 3);
+  CHECK(llm::fittedOutputCap(100, 0, 10) == -8);
+  CHECK(llm::fittedOutputCap(100, -1, 10) == -9);
+  CHECK(llm::inputBudget(16384, 100000) == 78154);
+  CHECK(llm::inputBudget(1, 100000) == 99998);
+  CHECK(llm::fittedOutputCap(16384, 100000, 78154) >= 16384);
+
+  auto textBlock = [](std::string value) {
+    llm::ContentBlock b;
+    b.type = llm::ContentBlock::Type::Text;
+    b.text = std::move(value);
+    return b;
+  };
+  auto makeUser = [&](std::string value, std::string kind = "user") {
+    llm::Message m;
+    m.role = llm::Message::Role::User;
+    m.source = {{"kind", std::move(kind)}};
+    m.content.push_back(textBlock(std::move(value)));
+    return m;
+  };
+  auto makeAssistant = [&](std::vector<llm::ContentBlock> content, std::string provider = "", std::string model = "") {
+    llm::Message m;
+    m.role = llm::Message::Role::Assistant;
+    m.source = {{"kind", "model"}};
+    if (!provider.empty()) m.source["provider"] = provider;
+    if (!model.empty()) m.source["model"] = model;
+    m.content = std::move(content);
+    return m;
+  };
+  auto makeCall = [&](std::string id, std::string name) {
+    llm::ContentBlock b;
+    b.type = llm::ContentBlock::Type::ToolCall;
+    b.tool_call_id = std::move(id);
+    b.tool_name = std::move(name);
+    b.tool_arguments = "{}";
+    return b;
+  };
+  auto makeResult = [&](std::string id, std::vector<llm::ContentBlock> content) {
+    llm::Message m;
+    m.role = llm::Message::Role::Tool;
+    m.tool_call_id = std::move(id);
+    m.content = std::move(content);
+    return m;
+  };
+  auto push = [](std::vector<compat::SessionEvent>& events, const std::string& type, const llm::Message& message) {
+    compat::SessionEvent ev;
+    ev.type = type;
+    ev.seq = events.size() + 1;
+    ev.time_ms = 1000 + static_cast<int64_t>(ev.seq);
+    ev.data = {{ "message", llm::messageToJson(message) }};
+    events.push_back(std::move(ev));
+  };
+  auto successStep = [](std::string text) -> MockProvider::StepFn {
+    return [text = std::move(text)](const llm::GenerateRequest&, const llm::ChunkCallback& cb,
+                                    std::stop_token) -> Result<void> {
+      cb({llm::StreamChunk::Kind::TextDelta, 1, 0, text, "", "", std::nullopt, ""});
+      cb({llm::StreamChunk::Kind::FinishReason, 2, 0, "", "", "", std::nullopt, "stop"});
+      return Result<void>::success();
+    };
+  };
+  const llm::ModelSelection fallback{"mock", "mock-1", "off", 2048, std::nullopt};
+  const std::string marker = "\n\n[... tool result middle pruned ...]\n\n";
+
+  // 尺寸失败：先 summaryToolResultLimits 裁长工具结果重试一次，写 toolResultLimits。
+  {
+    TempDir tmp;
+    auto creds = std::make_shared<compat::CredentialStore>(tmp.path);
+    auto registry = std::make_shared<llm::ProviderRegistry>(net::createDefaultHttpTransport(), creds);
+    auto mock = std::make_shared<MockProvider>();
+    std::vector<llm::GenerateRequest> captured;
+    mock->steps.push_back([&](const llm::GenerateRequest& req, const llm::ChunkCallback&, std::stop_token) {
+      captured.push_back(req);
+      return Error::make(ErrorDomain::Llm, "CONTEXT_WINDOW_EXCEEDED", "maximum context length exceeded", false);
+    });
+    mock->steps.push_back([&](const llm::GenerateRequest& req, const llm::ChunkCallback& cb, std::stop_token) {
+      captured.push_back(req);
+      cb({llm::StreamChunk::Kind::TextDelta, 1, 0, "SHORT SUMMARY", "", "", std::nullopt, ""});
+      cb({llm::StreamChunk::Kind::FinishReason, 2, 0, "", "", "", std::nullopt, "stop"});
+      return Result<void>::success();
+    });
+    registry->registerProvider(mock);
+    std::vector<compat::SessionEvent> events;
+    llm::Message system;
+    system.role = llm::Message::Role::System;
+    system.content.push_back(textBlock("SYS"));
+    push(events, "system/message", system);
+    push(events, "user/message", makeUser("old question"));
+    push(events, "assistant/message", makeAssistant({textBlock("calling read"), makeCall("call-c", "read")}));
+    push(events, "tool/result", makeResult("call-c", {textBlock(std::string(3000, 'x'))}));
+    push(events, "assistant/message", makeAssistant({textBlock("done")}));
+    auto tm = agent::measureConversationTokens(events);
+    auto range = agent::selectCompactionRange(events, tm, 0, true);
+    CHECK(range && range->start_seq == 2 && range->end_seq == 5);
+    agent::ContextGovConfig cfg;
+    cfg.compaction.max_tokens = 4096;
+    cfg.compaction.min_summary_tokens = 16;
+    cfg.compaction.max_summary_omissions = 0;
+    cfg.compaction.summary_limit_threshold_chars = 200;
+    cfg.compaction.summary_limit_head_chars = 20;
+    cfg.compaction.summary_limit_tail_chars = 10;
+    auto opts = agent::makeCompactionRunOptions(cfg.compaction, agent::CompactionTrigger::Pressure, 128000, 2048);
+    if (range) {
+      auto out = agent::runStreamingLlmCompaction(
+          events, *range, opts, registry, fallback, {}, nullptr, static_cast<compat::SessionSeq>(events.size() + 1),
+          0, std::nullopt, std::nullopt, 4096, std::stop_token{}, "", "", true, {}, {}, &cfg, nullptr);
+      CHECK(out.ok());
+      CHECK(captured.size() == 2);
+      if (captured.size() == 2) {
+        CHECK(captured[0].selection.max_tokens == 4096);
+        bool first_has_full = false;
+        bool second_has_marker = false;
+        for (const auto& m : captured[0].messages) for (const auto& b : m.content) if (b.text.find(std::string(3000, 'x')) != std::string::npos) first_has_full = true;
+        for (const auto& m : captured[1].messages) for (const auto& b : m.content) if (b.text.find("tool result middle pruned") != std::string::npos) second_has_marker = true;
+        CHECK(first_has_full && second_has_marker);
+      }
+      if (out.ok()) {
+        bool saw_summary = false;
+        for (const auto& ev : out.value()) {
+          if (ev.type != "compaction/summary") continue;
+          saw_summary = true;
+          CHECK(ev.data.contains("toolResultLimits"));
+          CHECK(ev.data["toolResultLimits"].value("thresholdChars", 0) == 200);
+          CHECK(ev.data["toolResultLimits"].value("headChars", 0) == 20);
+          CHECK(ev.data["toolResultLimits"].value("tailChars", 0) == 10);
+          CHECK(!ev.data.contains("omittedSeqs"));
+        }
+        CHECK(saw_summary);
+      }
+    }
+  }
+
+  // 本地 too-large（fitted cap < minSummaryTokens）：无 omission 时报 COMPACTION_SUMMARY_TOO_LARGE；一次 omission 后可发送并写 omittedSeqs。
+  {
+    TempDir tmp;
+    auto creds = std::make_shared<compat::CredentialStore>(tmp.path);
+    auto registry = std::make_shared<llm::ProviderRegistry>(net::createDefaultHttpTransport(), creds);
+    auto mock = std::make_shared<MockProvider>();
+    registry->registerProvider(mock);
+    std::vector<compat::SessionEvent> events;
+    for (int i = 0; i < 4; ++i) {
+      push(events, "user/message", makeUser("old prompt " + std::to_string(i)));
+      push(events, "assistant/message", makeAssistant({textBlock(std::string(30000, static_cast<char>('a' + i)))}));
+    }
+    auto tm = agent::measureConversationTokens(events);
+    auto range = agent::selectCompactionRange(events, tm, 0, true);
+    CHECK(range && range->start_seq == 1 && range->end_seq == 8);
+    agent::ContextGovConfig cfg;
+    cfg.compaction.max_tokens = 8192;
+    cfg.compaction.min_summary_tokens = 4096;
+    cfg.compaction.max_summary_omissions = 0;
+    const llm::ModelSelection small_sel{"mock", "mock-small", "off", 2048, std::nullopt};
+    auto opts = agent::makeCompactionRunOptions(cfg.compaction, agent::CompactionTrigger::Pressure, 32000, 2048);
+    if (range) {
+      auto too_large = agent::runStreamingLlmCompaction(
+          events, *range, opts, registry, small_sel, {}, nullptr, static_cast<compat::SessionSeq>(events.size() + 1),
+          0, std::nullopt, std::nullopt, 8192, std::stop_token{}, "", "", true, {}, {}, &cfg, nullptr);
+      CHECK(!too_large.ok());
+      if (!too_large.ok()) CHECK(too_large.error().code == "COMPACTION_SUMMARY_TOO_LARGE");
+      CHECK(mock->call_count == 0);
+
+      cfg.compaction.max_summary_omissions = 2;
+      opts = agent::makeCompactionRunOptions(cfg.compaction, agent::CompactionTrigger::Pressure, 32000, 2048);
+      mock->steps.push_back(successStep("SHORT SUMMARY"));
+      auto shrunk = agent::runStreamingLlmCompaction(
+          events, *range, opts, registry, small_sel, {}, nullptr, static_cast<compat::SessionSeq>(events.size() + 1),
+          0, std::nullopt, std::nullopt, 8192, std::stop_token{}, "", "", true, {}, {}, &cfg, nullptr);
+      CHECK(shrunk.ok());
+      CHECK(mock->call_count == 1);
+      if (shrunk.ok()) {
+        for (const auto& ev : shrunk.value()) {
+          if (ev.type != "compaction/summary") continue;
+          CHECK(ev.data.contains("omittedSeqs") && !ev.data["omittedSeqs"].empty());
+          CHECK(ev.data["omittedSeqs"].size() < 8);
+          CHECK(ev.data.value("maxTokens", 0) < 8192 && ev.data.value("maxTokens", 0) >= 4096);
+        }
+      }
+    }
+  }
+
+  // 摘要路由回退：目标路由非输入错误时用当前选中模型重试一次；显式 summarization 目标不自动回退。
+  {
+    TempDir tmp;
+    auto creds = std::make_shared<compat::CredentialStore>(tmp.path);
+    auto registry = std::make_shared<llm::ProviderRegistry>(net::createDefaultHttpTransport(), creds);
+    auto mock = std::make_shared<MockProvider>();
+    std::vector<llm::GenerateRequest> captured;
+    mock->steps.push_back([&](const llm::GenerateRequest& req, const llm::ChunkCallback&, std::stop_token) {
+      captured.push_back(req);
+      return Error::make(ErrorDomain::Llm, "SUMMARY_FAILED", "target summary failed", false);
+    });
+    mock->steps.push_back([&](const llm::GenerateRequest& req, const llm::ChunkCallback& cb, std::stop_token) {
+      captured.push_back(req);
+      cb({llm::StreamChunk::Kind::TextDelta, 1, 0, "FALLBACK SUMMARY", "", "", std::nullopt, ""});
+      cb({llm::StreamChunk::Kind::FinishReason, 2, 0, "", "", "", std::nullopt, "stop"});
+      return Result<void>::success();
+    });
+    registry->registerProvider(mock);
+    std::vector<compat::SessionEvent> events;
+    push(events, "user/message", makeUser("question for fallback"));
+    push(events, "assistant/message", makeAssistant({textBlock(std::string(8000, 'a'))}, "mock", "mock-small"));
+    auto tm = agent::measureConversationTokens(events);
+    auto range = agent::selectCompactionRange(events, tm, 0, true);
+    CHECK(range.has_value());
+    agent::ContextGovConfig cfg;
+    auto opts = agent::makeCompactionRunOptions(cfg.compaction, agent::CompactionTrigger::Pressure, 128000, 2048);
+    if (range) {
+      auto out = agent::runStreamingLlmCompaction(
+          events, *range, opts, registry, fallback, {}, nullptr, static_cast<compat::SessionSeq>(events.size() + 1),
+          0, std::nullopt, std::nullopt, 4096, std::stop_token{}, "", "", true, {}, {}, &cfg, &fallback);
+      CHECK(out.ok());
+      CHECK(captured.size() == 2);
+      if (captured.size() == 2) {
+        CHECK(captured[0].selection.model == "mock-small");
+        CHECK(captured[1].selection.model == "mock-1");
+      }
+      if (out.ok()) {
+        bool saw = false;
+        for (const auto& ev : out.value()) {
+          if (ev.type != "compaction/summary") continue;
+          saw = true;
+          CHECK(ev.data.value("provider", std::string{}) == "mock");
+          CHECK(ev.data.value("model", std::string{}) == "mock-1");
+        }
+        CHECK(saw);
+      }
+    }
+    // 显式目标 mock-1：仅一次尝试，失败后不自动回退。
+    captured.clear();
+    mock->call_count = 0;
+    mock->steps.clear();
+    mock->steps.push_back([&](const llm::GenerateRequest& req, const llm::ChunkCallback&, std::stop_token) {
+      captured.push_back(req);
+      return Error::make(ErrorDomain::Llm, "SUMMARY_FAILED", "explicit target summary failed", false);
+    });
+    agent::ContextGovConfig explicit_cfg;
+    explicit_cfg.compaction.summarization_provider = "mock";
+    explicit_cfg.compaction.summarization_model = "mock-1";
+    opts = agent::makeCompactionRunOptions(explicit_cfg.compaction, agent::CompactionTrigger::Pressure, 128000, 2048);
+    if (range) {
+      auto out = agent::runStreamingLlmCompaction(
+          events, *range, opts, registry, fallback, {}, nullptr, static_cast<compat::SessionSeq>(events.size() + 1),
+          0, std::nullopt, std::nullopt, 4096, std::stop_token{}, "", "", true, {}, {}, &explicit_cfg, &fallback);
+      CHECK(!out.ok());
+      CHECK(captured.size() == 1);
+      if (!captured.empty()) CHECK(captured[0].selection.model == "mock-1");
+    }
+  }
+
+  // 多次 maxSummaryOmissions：连续尺寸失败逐次按最旧前缀省略，保留较新节点并有序写 omittedSeqs。
+  {
+    TempDir tmp;
+    auto creds = std::make_shared<compat::CredentialStore>(tmp.path);
+    auto registry = std::make_shared<llm::ProviderRegistry>(net::createDefaultHttpTransport(), creds);
+    auto mock = std::make_shared<MockProvider>();
+    std::vector<llm::GenerateRequest> captured;
+    auto push_request = [&](const llm::GenerateRequest& req) { captured.push_back(req); };
+    auto overflow_summary = [&](const llm::GenerateRequest& req, const llm::ChunkCallback&, std::stop_token) {
+      push_request(req);
+      return Error::make(ErrorDomain::Llm, "CONTEXT_WINDOW_EXCEEDED", "maximum context length exceeded", false);
+    };
+    mock->steps.push_back(overflow_summary);
+    mock->steps.push_back(overflow_summary);
+    mock->steps.push_back([&](const llm::GenerateRequest& req, const llm::ChunkCallback& cb, std::stop_token) {
+      push_request(req);
+      cb({llm::StreamChunk::Kind::TextDelta, 1, 0, "MULTI OMIT SUMMARY", "", "", std::nullopt, ""});
+      cb({llm::StreamChunk::Kind::FinishReason, 2, 0, "", "", "", std::nullopt, "stop"});
+      return Result<void>::success();
+    });
+    registry->registerProvider(mock);
+    std::vector<compat::SessionEvent> events;
+    push(events, "user/message", makeUser("u1"));
+    push(events, "assistant/message", makeAssistant({textBlock(std::string(4000, 'a'))}));
+    push(events, "user/message", makeUser("u2"));
+    push(events, "assistant/message", makeAssistant({textBlock(std::string(2000, 'b'))}));
+    push(events, "user/message", makeUser("u3"));
+    push(events, "assistant/message", makeAssistant({textBlock(std::string(1000, 'c'))}));
+    push(events, "user/message", makeUser("u4"));
+    push(events, "assistant/message", makeAssistant({textBlock(std::string(500, 'd'))}));
+    auto tm = agent::measureConversationTokens(events);
+    auto range = agent::selectCompactionRange(events, tm, 0, true);
+    CHECK(range && range->start_seq == 1 && range->end_seq == 8);
+    agent::ContextGovConfig cfg;
+    cfg.compaction.max_summary_omissions = 2;
+    auto opts = agent::makeCompactionRunOptions(cfg.compaction, agent::CompactionTrigger::Pressure, 128000, 2048);
+    if (range) {
+      auto out = agent::runStreamingLlmCompaction(
+          events, *range, opts, registry, fallback, {}, nullptr, static_cast<compat::SessionSeq>(events.size() + 1),
+          0, std::nullopt, std::nullopt, 4096, std::stop_token{}, "", "", true, {}, {}, &cfg, nullptr);
+      CHECK(out.ok());
+      CHECK(captured.size() == 3);
+      if (captured.size() == 3) {
+        CHECK(captured[0].messages.size() > captured[1].messages.size());
+        CHECK(captured[1].messages.size() > captured[2].messages.size());
+        auto has_text = [](const llm::GenerateRequest& req, const std::string& text) {
+          for (const auto& m : req.messages) for (const auto& b : m.content) if (b.text == text) return true;
+          return false;
+        };
+        CHECK(!has_text(captured[1], "u1") && has_text(captured[1], "u2"));
+        CHECK(has_text(captured[2], "u3"));
+      }
+      if (out.ok()) {
+        bool saw = false;
+        for (const auto& ev : out.value()) {
+          if (ev.type != "compaction/summary") continue;
+          saw = true;
+          CHECK(ev.data.contains("omittedSeqs"));
+          if (ev.data.contains("omittedSeqs")) CHECK(ev.data["omittedSeqs"] == nlohmann::json::array({1, 2, 3, 4}));
+        }
+        CHECK(saw);
+      }
+    }
+  }
+
+  // OMISSION_NOTE：省略最旧 user 后最前剩余节点是 assistant，摘要请求前置省略说明。
+  {
+    TempDir tmp;
+    auto creds = std::make_shared<compat::CredentialStore>(tmp.path);
+    auto registry = std::make_shared<llm::ProviderRegistry>(net::createDefaultHttpTransport(), creds);
+    auto mock = std::make_shared<MockProvider>();
+    std::vector<llm::GenerateRequest> captured;
+    mock->steps.push_back([&](const llm::GenerateRequest& req, const llm::ChunkCallback&, std::stop_token) {
+      captured.push_back(req);
+      return Error::make(ErrorDomain::Llm, "CONTEXT_WINDOW_EXCEEDED", "maximum context length exceeded", false);
+    });
+    mock->steps.push_back([&](const llm::GenerateRequest& req, const llm::ChunkCallback& cb, std::stop_token) {
+      captured.push_back(req);
+      cb({llm::StreamChunk::Kind::TextDelta, 1, 0, "NOTE SUMMARY", "", "", std::nullopt, ""});
+      cb({llm::StreamChunk::Kind::FinishReason, 2, 0, "", "", "", std::nullopt, "stop"});
+      return Result<void>::success();
+    });
+    registry->registerProvider(mock);
+    std::vector<compat::SessionEvent> events;
+    push(events, "user/message", makeUser(std::string(6000, 'x')));
+    push(events, "assistant/message", makeAssistant({textBlock("a1")}));
+    push(events, "user/message", makeUser("u2"));
+    push(events, "assistant/message", makeAssistant({textBlock(std::string(800, 'y'))}));
+    auto tm = agent::measureConversationTokens(events);
+    auto range = agent::selectCompactionRange(events, tm, 0, true);
+    CHECK(range && range->start_seq == 1 && range->end_seq == 4);
+    agent::ContextGovConfig cfg;
+    cfg.compaction.max_summary_omissions = 1;
+    auto opts = agent::makeCompactionRunOptions(cfg.compaction, agent::CompactionTrigger::Pressure, 128000, 2048);
+    if (range) {
+      auto out = agent::runStreamingLlmCompaction(
+          events, *range, opts, registry, fallback, {}, nullptr, static_cast<compat::SessionSeq>(events.size() + 1),
+          0, std::nullopt, std::nullopt, 4096, std::stop_token{}, "", "", true, {}, {}, &cfg, nullptr);
+      CHECK(out.ok());
+      CHECK(captured.size() == 2);
+      if (captured.size() == 2) {
+        CHECK(captured[1].messages.size() >= 3);
+        if (!captured[1].messages.empty()) {
+          CHECK(captured[1].messages.front().role == llm::Message::Role::User);
+          CHECK(!captured[1].messages.front().content.empty());
+          CHECK(captured[1].messages.front().content[0].text.find("earlier messages omitted") != std::string::npos);
+        }
+        if (captured[1].messages.size() >= 2) CHECK(captured[1].messages[1].role == llm::Message::Role::Assistant);
+      }
+    }
+  }
+
+  // 保留首个 checkpoint；省略前缀必须工具对平衡（不能只省 tool call 留下 result）。
+  {
+    TempDir tmp;
+    auto creds = std::make_shared<compat::CredentialStore>(tmp.path);
+    auto registry = std::make_shared<llm::ProviderRegistry>(net::createDefaultHttpTransport(), creds);
+    auto mock = std::make_shared<MockProvider>();
+    std::vector<llm::GenerateRequest> captured;
+    mock->steps.push_back([&](const llm::GenerateRequest& req, const llm::ChunkCallback&, std::stop_token) {
+      captured.push_back(req);
+      return Error::make(ErrorDomain::Llm, "CONTEXT_WINDOW_EXCEEDED", "maximum context length exceeded", false);
+    });
+    mock->steps.push_back([&](const llm::GenerateRequest& req, const llm::ChunkCallback& cb, std::stop_token) {
+      captured.push_back(req);
+      cb({llm::StreamChunk::Kind::TextDelta, 1, 0, "BALANCED SUMMARY", "", "", std::nullopt, ""});
+      cb({llm::StreamChunk::Kind::FinishReason, 2, 0, "", "", "", std::nullopt, "stop"});
+      return Result<void>::success();
+    });
+    registry->registerProvider(mock);
+    std::vector<compat::SessionEvent> events;
+    llm::Message checkpoint;
+    checkpoint.role = llm::Message::Role::User;
+    checkpoint.source = {{"kind", "compact-checkpoint"}};
+    checkpoint.content.push_back(textBlock("OLD CHECKPOINT"));
+    push(events, "user/message", checkpoint);
+    push(events, "assistant/message", makeAssistant({textBlock(std::string(400, 'a'))}));
+    push(events, "user/message", makeUser("u"));
+    push(events, "assistant/message", makeAssistant({makeCall("call-p", "read")}));
+    push(events, "tool/result", makeResult("call-p", {textBlock("ok")}));
+    push(events, "assistant/message", makeAssistant({textBlock(std::string(360, 'z'))}));
+    auto tm = agent::measureConversationTokens(events);
+    auto range = agent::selectCompactionRange(events, tm, 0, true);
+    CHECK(range && range->start_seq == 1 && range->end_seq == 6);
+    agent::ContextGovConfig cfg;
+    cfg.compaction.max_summary_omissions = 1;
+    auto opts = agent::makeCompactionRunOptions(cfg.compaction, agent::CompactionTrigger::Pressure, 128000, 2048);
+    if (range) {
+      auto out = agent::runStreamingLlmCompaction(
+          events, *range, opts, registry, fallback, {}, nullptr, static_cast<compat::SessionSeq>(events.size() + 1),
+          0, std::nullopt, std::nullopt, 4096, std::stop_token{}, "", "", true, {}, {}, &cfg, nullptr);
+      CHECK(out.ok());
+      CHECK(captured.size() == 2);
+      if (captured.size() == 2) {
+        bool has_tool_message = false;
+        bool has_checkpoint = false;
+        for (const auto& m : captured[1].messages) {
+          if (m.role == llm::Message::Role::Tool) has_tool_message = true;
+          for (const auto& b : m.content) if (b.text == "OLD CHECKPOINT") has_checkpoint = true;
+        }
+        CHECK(!has_tool_message && has_checkpoint);
+      }
+      if (out.ok()) {
+        bool saw = false;
+        for (const auto& ev : out.value()) {
+          if (ev.type != "compaction/summary") continue;
+          saw = true;
+          CHECK(ev.data.contains("omittedSeqs"));
+          if (ev.data.contains("omittedSeqs")) {
+            const auto& omitted = ev.data["omittedSeqs"];
+            CHECK(omitted == nlohmann::json::array({2, 3, 4, 5}));
+            for (const auto& seq : omitted) CHECK(seq != 1);
+          }
+        }
+        CHECK(saw);
+      }
+    }
+  }
+}
+
 void testBuildToolResultPruneEventsB() {
   using namespace dsh;
   auto textBlock = [](std::string value) {
@@ -1906,6 +2668,7 @@ int main() {
   testPhase2LoopMeterPromptAndCompaction();
   testCompactionConfigGates();
   testCompactionRangeAndRecentMessagesB();
+  testCompactionCSpecAndSummarizer();
   testBuildToolResultPruneEventsB();
   testFeedbackPersistenceAndAutoApprovalPolicy();
   testPruneIdempotencyAndStrictSnapshotIntegrity();

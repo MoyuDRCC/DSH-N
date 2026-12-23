@@ -447,55 +447,61 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
                                           std::move(boot_rt_entries),
                                           opts_snap.disable_progress_updates};
 
-    int64_t ctx_win = provider->info().default_context_window;
-    if (auto mdef = providers_->findModelDefinition(sel.provider, sel.model); mdef && mdef->context_window > 0) {
-      ctx_win = mdef->context_window;
-    }
-    const int64_t compact_trigger = computeAutoCompactTrigger(
-        ctx_win,
-        sel.max_tokens > 0 ? sel.max_tokens : 8192,
-        opts_snap.context_gov.auto_compact_trigger_tokens,
-        opts_snap.context_gov.headroom_tokens);
+    auto contextWindowForSelection = [&](const llm::ModelSelection& selection) {
+      int64_t window = 0;
+      if (auto p = providers_->find(selection.provider)) window = p->info().default_context_window;
+      if (auto mdef = providers_->findModelDefinition(selection.provider, selection.model);
+          mdef && mdef->context_window > 0) {
+        window = mdef->context_window;
+      }
+      return window;
+    };
+    int64_t ctx_win = contextWindowForSelection(sel);
+    const auto& current_policy = resolveCompactionPolicy(opts_snap.context_gov, sel.provider, sel.model);
+    CompactionSpecError current_spec_error;
+    auto current_spec = resolveCompactionSpec(
+        current_policy, ctx_win, sel.max_tokens > 0 ? sel.max_tokens : 8192,
+        opts_snap.context_gov.auto_compact_trigger_tokens, &current_spec_error);
+    current_spec_error.target_key = sel.provider + "/" + sel.model;
+    const int64_t compact_trigger = current_spec.has_value() ? current_spec->threshold_tokens : 0;
 
     const StepRuntimeBundle step_bundle{
         turn, step, ctx_win, compact_trigger, opts_snap, resolved_preset, boot,
         dsh_home, ws_opt, all_skills, sp_in, step_ctx, header_tracker, boot_extra_emitted};
 
-    // 在写入 step/start 与新 user/message 之前执行压力压缩与切小窗模型预压缩
+    // 在写入 step/start 与新 user/message 之前执行压力压缩与模型切换旧路由预压缩。
+    // pre-step 只测已提交 surface；本步待入列输入不再提前计入，由入列后的溢出恢复兜底。
     bool abort_due_to_model_switch_compaction = false;
     {
       const auto& prev_tools = header_tracker.previousHeaderTools();
       const auto& comp_tools = prev_tools.empty() ? step_ctx.tool_schemas : prev_tools;
       const bool supports_images = act_ctx.model_supports_images;
-      int64_t pending_toks = 0;
-      for (const auto& pm : pending_user_msgs) pending_toks += llm::estimateMessageTokens(pm, supports_images);
-      for (const auto& sm : skill_invocation_msgs) pending_toks += llm::estimateMessageTokens(sm, supports_images);
-      const int64_t existing_toks = withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
-        return measureConversationTokens(evs, comp_tools, supports_images).total_tokens;
-      });
-      const int64_t pre_total = existing_toks + pending_toks;
-      if (opts_snap.context_gov.compaction_config_valid && opts_snap.context_gov.compaction_auto &&
-          compact_trigger > 0 && pre_total > compact_trigger) {
-        // 若正从更大窗口模型切换到更小窗口模型，使用上一个应答模型完成预压缩以命中其热缓存并避免新模型爆窗
-        const bool model_switched =
-            header_tracker.previousSelection().has_value() &&
-            (header_tracker.previousSelection()->provider != sel.provider ||
-             header_tracker.previousSelection()->model != sel.model);
-        const bool shrinking_window =
-            model_switched && header_tracker.previousContextWindow() > ctx_win;
-        const llm::ModelSelection& comp_sel = shrinking_window ? *header_tracker.previousSelection() : sel;
-        const auto& pressure_policy = resolveCompactionPolicy(
-            opts_snap.context_gov, comp_sel.provider, comp_sel.model);
-        auto run_options = makeCompactionRunOptions(
-            pressure_policy, CompactionTrigger::Pressure, ctx_win, sel.max_tokens);
-        run_options.pressure_limit_tokens = compact_trigger;
-        if (shrinking_window && existing_toks <= compact_trigger) {
-          // 既有历史本身未超阈值但叠加上本步待入列消息超限时，强行 retain=0 压出余量
-          run_options.retain_tokens = 0;
-        }
-        auto cr = runCompactionPass(step_bundle, run_options, comp_sel, comp_tools, false, turn_stop);
-        if (shrinking_window) {
-          const auto prev_sel = *header_tracker.previousSelection();
+      auto measureExisting = [&](bool model_supports_images) {
+        return withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+          return measureConversationTokens(evs, comp_tools, model_supports_images).total_tokens;
+        });
+      };
+      const int64_t existing_toks = measureExisting(supports_images);
+      const auto prev_sel_opt = header_tracker.previousSelection();
+      const bool model_switched =
+          prev_sel_opt.has_value() &&
+          (prev_sel_opt->provider != sel.provider || prev_sel_opt->model != sel.model);
+      if (model_switched) {
+        pressure_failure_target_.clear();
+        pressure_failure_count_ = 0;
+      }
+      if (opts_snap.context_gov.compaction_config_valid && opts_snap.context_gov.compaction_auto) {
+        if (model_switched) {
+          const llm::ModelSelection& prev_sel = *prev_sel_opt;
+          const auto& prev_policy = resolveCompactionPolicy(
+              opts_snap.context_gov, prev_sel.provider, prev_sel.model);
+          int64_t prev_win = header_tracker.previousContextWindow();
+          if (prev_win <= 0) prev_win = contextWindowForSelection(prev_sel);
+          CompactionSpecError prev_spec_error;
+          auto prev_spec = resolveCompactionSpec(
+              prev_policy, prev_win, prev_sel.max_tokens > 0 ? prev_sel.max_tokens : 8192,
+              opts_snap.context_gov.auto_compact_trigger_tokens, &prev_spec_error);
+          prev_spec_error.target_key = prev_sel.provider + "/" + prev_sel.model;
           auto rollbackWithError = [&](const std::string& reason) -> Error {
             setModelSelection(prev_sel);
             return Error::make(
@@ -505,32 +511,102 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
                     ". The previous model (" + prev_sel.provider + "/" + prev_sel.model +
                     ") is preserved; retry or select a model with a larger context window.");
           };
-          if (!cr) {
-            if (turn_stop.stop_requested() || cr.error().domain == ErrorDomain::Cancelled) {
-              setModelSelection(prev_sel);
-              return cr.error();
-            }
+          if (!prev_spec.has_value()) {
             end_kind = "error";
-            end_error = rollbackWithError(cr.error().message);
+            end_error = rollbackWithError(prev_spec_error.message);
             abort_due_to_model_switch_compaction = true;
           } else {
-            const int64_t post_total =
-                withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
-                  return measureConversationTokens(evs, comp_tools, supports_images).total_tokens;
-                }) +
-                pending_toks;
-            if (!cr.value() || post_total > compact_trigger) {
-              end_kind = "error";
-              end_error = rollbackWithError(
-                  !cr.value()
-                      ? "unable to compact conversation history"
-                      : ("compacted context (" + std::to_string(post_total) +
-                         " tokens) still exceeds target trigger (" + std::to_string(compact_trigger) + " tokens)"));
-              abort_due_to_model_switch_compaction = true;
+            const bool prev_supports_images = modelSupportsImages(providers_, prev_sel);
+            const int64_t prev_existing = measureExisting(prev_supports_images);
+            if (prev_existing >= prev_spec->threshold_tokens) {
+              auto run_options = makeCompactionRunOptions(
+                  prev_policy, CompactionTrigger::Pressure, prev_win,
+                  prev_sel.max_tokens > 0 ? prev_sel.max_tokens : 8192);
+              run_options.pressure_limit_tokens = prev_spec->threshold_tokens;
+              run_options.retain_tokens = prev_spec->retain_tokens;
+              CompactionPassReport report;
+              auto cr = runCompactionPass(step_bundle, run_options, prev_sel, comp_tools, false, turn_stop, &report);
+              if (!cr) {
+                if (turn_stop.stop_requested() || cr.error().domain == ErrorDomain::Cancelled) {
+                  setModelSelection(prev_sel);
+                  return cr.error().domain == ErrorDomain::Cancelled
+                             ? cr.error()
+                             : Error::make(ErrorDomain::Cancelled, "CANCELLED", "Compaction cancelled");
+                }
+                end_kind = "error";
+                end_error = rollbackWithError(cr.error().message);
+                abort_due_to_model_switch_compaction = true;
+              } else {
+                if (turn_stop.stop_requested()) {
+                  setModelSelection(prev_sel);
+                  return Error::make(ErrorDomain::Cancelled, "CANCELLED", "Compaction cancelled");
+                }
+                const int64_t post_total = measureExisting(prev_supports_images);
+                if (report.failed || post_total >= prev_spec->threshold_tokens) {
+                  const std::string reason = report.failed
+                      ? report.error_message
+                      : (!report.committed
+                             ? "unable to compact conversation history"
+                             : ("compaction still above threshold (" + std::to_string(post_total) +
+                                " estimated tokens >= threshold " + std::to_string(prev_spec->threshold_tokens) + ")"));
+                  end_kind = "error";
+                  end_error = rollbackWithError(reason);
+                  abort_due_to_model_switch_compaction = true;
+                }
+              }
             }
           }
-        } else if (!cr) {
-          return cr.error();
+        } else if (current_spec.has_value() && existing_toks >= current_spec->threshold_tokens) {
+          const std::string target = sel.provider + "/" + sel.model;
+          const int64_t failures = pressure_failure_target_ == target ? pressure_failure_count_ : 0;
+          const int64_t max_failures = std::max<int64_t>(1, current_policy.max_pressure_failures);
+          const bool paused = failures >= max_failures;
+          auto run_options = makeCompactionRunOptions(
+              current_policy, CompactionTrigger::Pressure, ctx_win, sel.max_tokens);
+          run_options.pressure_limit_tokens = current_spec->threshold_tokens;
+          run_options.retain_tokens = current_spec->retain_tokens;
+          run_options.summary_paused = paused;
+          CompactionPassReport report;
+          auto cr = runCompactionPass(step_bundle, run_options, sel, comp_tools, false, turn_stop, &report);
+          if (!cr) return cr.error();
+          if (turn_stop.stop_requested()) {
+            return Error::make(ErrorDomain::Cancelled, "CANCELLED", "Compaction cancelled");
+          }
+          bool failed_attempt = report.failed;
+          std::string failure_message = report.error_message;
+          if (!failed_attempt && report.committed) {
+            const int64_t post_total = measureExisting(supports_images);
+            if (post_total >= current_spec->threshold_tokens) {
+              failed_attempt = true;
+              failure_message = "compaction still above threshold (" + std::to_string(post_total) +
+                                " estimated tokens >= threshold " +
+                                std::to_string(current_spec->threshold_tokens) + ")";
+            }
+          }
+          if (failed_attempt) {
+            const bool too_large =
+                report.failed &&
+                (report.error_code == "COMPACTION_SUMMARY_TOO_LARGE" ||
+                 report.error_code == "CONTEXT_WINDOW_EXCEEDED" ||
+                 isContextOverflowError(Error::make(ErrorDomain::Llm, report.error_code, report.error_message)));
+            const int64_t count = too_large ? max_failures : failures + 1;
+            pressure_failure_target_ = target;
+            pressure_failure_count_ = count;
+            DSH_LOG_WARN("agent", "step compaction failed: " + failure_message + "; continuing the turn");
+            if (count >= max_failures) {
+              DSH_LOG_WARN("agent", std::string("step compaction is paused ") +
+                                           (too_large
+                                                ? "because the summary request does not fit the context window"
+                                                : "after " + std::to_string(count) + " consecutive failures") +
+                                           " until a compaction succeeds or the model changes");
+            }
+          }
+        } else if (!model_switched && !current_spec.has_value()) {
+          const std::string target = sel.provider + "/" + sel.model;
+          if (warned_pressure_config_targets_.insert(target).second) {
+            DSH_LOG_WARN("agent", "step compaction skipped for " + target + ": " + current_spec_error.message +
+                                       "; continuing the turn");
+          }
         }
       }
     }

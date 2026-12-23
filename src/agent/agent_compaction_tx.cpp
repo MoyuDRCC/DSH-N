@@ -23,6 +23,8 @@ struct AgentLoop::CompactionTxHooks {
   std::string session_id;
   std::shared_ptr<llm::ProviderRegistry> providers;
   const compat::AttachmentStore* attachments = nullptr;
+  ContextGovConfig context_gov;
+  llm::ModelSelection current_selection;
   std::function<std::vector<compat::SessionEvent>(bool& out_unclosed)> snapshot_events;
   std::function<Result<compat::SessionSeq>(compat::SessionEvent)> append_single;
   std::function<Result<std::vector<compat::SessionSeq>>(
@@ -112,7 +114,7 @@ Result<bool> runLlmCompactionTransactionCore(const AgentLoop::CompactionTxHooks&
       snap, *span, effective, hooks.providers, comp_sel, comp_tools, hooks.attachments,
       start_ev.seq + 1, 0, open_turn, source_command_id, summary_max_tokens,
       stop, hooks.session_id, cid, /*emit_start_event=*/false,
-      focus_instructions, hooks.offload_earliest_images);
+      focus_instructions, hooks.offload_earliest_images, &hooks.context_gov, &hooks.current_selection);
   snap.clear();
   snap.shrink_to_fit();
   if (!comp_res) {
@@ -137,6 +139,8 @@ AgentLoop::CompactionTxHooks AgentLoop::makeCompactionTxHooks() {
       sessionId(),
       providers_,
       attachments_.get(),
+      options().context_gov,
+      options().selection,
       [this](bool& out_unclosed) {
         return withEventsRead([&](const auto& evs) {
           out_unclosed = hasUnclosedCompactionStart(evs);
@@ -249,6 +253,8 @@ Result<bool> AgentLoop::compactHistoryWithOptions(const CompactOptions& opts, st
     if (auto r = appendEventBatch(std::move(evs)); !r) return r.error();
     std::scoped_lock lk(mu_);
     resumed_header_pending_ = true;
+    pressure_failure_target_.clear();
+    pressure_failure_count_ = 0;
     return true;
   }
 
@@ -266,7 +272,10 @@ Result<bool> AgentLoop::compactHistoryWithOptions(const CompactOptions& opts, st
     }
     return tx.error();
   }
-  return tx.value();
+  if (!tx.value()) return false;
+  pressure_failure_target_.clear();
+  pressure_failure_count_ = 0;
+  return true;
 }
 
 Result<bool> AgentLoop::executeLlmCompactionTransaction(const CompactionRunOptions& run_options,
@@ -285,8 +294,14 @@ Result<bool> AgentLoop::runCompactionPass(const StepRuntimeBundle& ctx,
                                           const llm::ModelSelection& comp_sel,
                                           const std::vector<llm::ToolSchema>& comp_tools,
                                           bool reconcile_after,
-                                          std::stop_token turn_stop) {
+                                          std::stop_token turn_stop,
+                                          CompactionPassReport* report) {
+  if (report) *report = {};
   if (!ctx.opts.context_gov.compaction_config_valid) return false;
+  auto cancelled = []() {
+    return Error::make(ErrorDomain::Cancelled, "CANCELLED", "Compaction cancelled");
+  };
+  if (turn_stop.stop_requested()) return cancelled();
   if (ctx.preset.id != "minimal") {
     auto prunes = withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
       return buildToolResultPruneEvents(evs, 0, nowMs(), ctx.opts.context_gov);
@@ -295,26 +310,42 @@ Result<bool> AgentLoop::runCompactionPass(const StepRuntimeBundle& ctx,
       if (auto pr = appendEventBatch(std::move(prunes)); !pr) return pr.error();
     }
   }
+  if (turn_stop.stop_requested()) return cancelled();
   const bool comp_supports_images = modelSupportsImages(providers_, comp_sel);
   auto measureCurrentTokens = [&]() {
     return withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
       return measureConversationTokens(evs, comp_tools, comp_supports_images).total_tokens;
     });
   };
-  if (run_options.retain_tokens > 0 && measureCurrentTokens() <= ctx.compact_trigger) {
+  if (run_options.pressure_limit_tokens.has_value()) {
+    if (measureCurrentTokens() < *run_options.pressure_limit_tokens) return true;
+  } else if (run_options.retain_tokens > 0 && measureCurrentTokens() <= ctx.compact_trigger) {
     return true;
   }
+  if (run_options.summary_paused) return true;
   // 单次压力检查最多自动摘要一次（compactionRetries 已退役）。
   auto tx = executeLlmCompactionTransaction(
       run_options, comp_sel, comp_tools, ctx.turn, ctx.opts.context_gov.summary_max_tokens, turn_stop);
   if (!tx) {
+    if (tx.error().domain == ErrorDomain::Cancelled || turn_stop.stop_requested()) {
+      return tx.error().domain == ErrorDomain::Cancelled ? tx.error() : cancelled();
+    }
     if (tx.error().domain == ErrorDomain::Io || tx.error().domain == ErrorDomain::LockContention) {
       return tx.error();
     }
     DSH_LOG_WARN("agent", "Compaction skipped due to summarizer failure: " + tx.error().message);
+    if (report) {
+      report->failed = true;
+      report->error_code = tx.error().code;
+      report->error_message = tx.error().message;
+    }
     return false;
   }
+  if (turn_stop.stop_requested()) return cancelled();
   if (!tx.value()) return false;
+  if (report) report->committed = true;
+  pressure_failure_target_.clear();
+  pressure_failure_count_ = 0;
   if (reconcile_after) {
     auto restore_evs = withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
       return buildStepReconcileBatch(evs, ctx.sp_in, ctx.boot, ctx.preset,

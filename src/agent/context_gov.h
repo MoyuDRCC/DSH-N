@@ -66,6 +66,7 @@ struct CompactionRunOptions {
   int64_t retain_tokens = 0;
   bool keep_unread = true;
   int64_t quote_tokens = 0;
+  int64_t max_summary_omissions = 0;
   bool quote_before_summary = false;
   bool include_failed_tool_calls = false;
   CompactionToolResultLimits summary_tool_result_limits;
@@ -73,7 +74,28 @@ struct CompactionRunOptions {
   std::optional<int64_t> checkpoint_limit_tokens;  // 事务内按 range 计算后的 checkpoint 上限
   std::vector<compat::SessionSeq> omitted_seqs;  // 摘要请求略去的已选节点（C 缩容前置）
   std::optional<CompactionToolResultLimits> tool_result_limits;  // 摘要请求实际截断限额（C 缩容前置）
+  bool summary_paused = false;  // 连续失败达到 maxPressureFailures 后仅 prune
 };
+
+struct CompactionSpec {
+  int64_t context_window = 0;
+  int64_t message_budget_tokens = 0;
+  int64_t threshold_tokens = 0;
+  int64_t retain_tokens = 0;
+  int64_t quote_tokens = 0;
+};
+
+struct CompactionSpecError {
+  std::string target_key;
+  std::string message;
+};
+
+// 路由 W/O/policy 的 trigger 公式；native autoCompactTokens 仅作上限收紧。
+std::optional<CompactionSpec> resolveCompactionSpec(const compat::ResolvedCompactionPolicy& policy,
+                                                    int64_t context_window,
+                                                    int64_t reserved_output_tokens,
+                                                    int64_t native_override_tokens = 0,
+                                                    CompactionSpecError* error = nullptr);
 
 // 由解析后的政策与窗口/输出预算形成 B 的引用与保留参数；触发阈值/缩容/计数仍由 C 负责。
 CompactionRunOptions makeCompactionRunOptions(const compat::ResolvedCompactionPolicy& policy,
@@ -136,7 +158,9 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     std::string_view preset_compaction_id = {},
     bool emit_start_event = true,
     std::string_view focus_instructions = {},
-    std::function<std::optional<std::vector<compat::SessionEvent>>()> on_image_offload = {});
+    std::function<std::optional<std::vector<compat::SessionEvent>>()> on_image_offload = {},
+    const ContextGovConfig* context_gov = nullptr,
+    const llm::ModelSelection* current_selection = nullptr);
 
 // 估算当前 Surface 总 token 数
 int64_t estimateSurfaceTokens(const std::vector<compat::SessionEvent>& events);
