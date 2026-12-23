@@ -37,6 +37,8 @@ using MiniDumpWriteDumpFn = BOOL(WINAPI*)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
 // 与 crash_report.cpp 一致支持长路径：目录以 \\?\ 前缀保存，容量取 Win32 长路径上限。
 constexpr size_t kDumpDirCapacity = 32768;
 wchar_t g_dump_dir[kDumpDirCapacity]{};
+// 最近一次写出的可读崩溃报告路径（恢复面板文案引用；崩溃态下只由崩溃线程写一次）。
+wchar_t g_report_path[kDumpDirCapacity + 96]{};
 std::atomic<MiniDumpWriteDumpFn> g_write_dump_fn{nullptr};
 std::atomic<bool> g_running{false};
 
@@ -47,8 +49,9 @@ void writeReadableCrashReport(EXCEPTION_POINTERS* ex_info, const char* message =
   SYSTEMTIME utc{};
   GetSystemTime(&utc);
   // 仅在 g_handling 保护下单线程调用：大容量路径缓冲放静态区，避免占用崩溃线程的栈。
-  static wchar_t path[kDumpDirCapacity + 96]{};
-  const int path_len = std::swprintf(path, std::size(path),
+  wchar_t* path = g_report_path;
+  path[0] = L'\0';
+  const int path_len = std::swprintf(path, static_cast<size_t>(kDumpDirCapacity + 96),
                                      L"%ls\\crash-%04u-%02u-%02uT%02u-%02u-%02u-%03uZ-main.log", g_dump_dir,
                                      utc.wYear, utc.wMonth, utc.wDay, utc.wHour, utc.wMinute, utc.wSecond,
                                      utc.wMilliseconds);
@@ -123,7 +126,7 @@ void runRecoveryHookSafe(const char* message) {
   auto fn = g_recovery_hook.load(std::memory_order_acquire);
   if (!fn) return;
   __try {
-    fn(message);
+    fn(message, g_report_path);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
   }
 }

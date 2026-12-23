@@ -163,8 +163,8 @@ public:
   void renderSettingsSurfaceSection(const DshPalette& pal, std::function<void()> onBack);
   // React 座位视图：按槽位名懒建独立 SlotSurface（共享 SlotBroker），供主 UI 具体座位嵌入并渲染该槽位的 React 条目
   std::shared_ptr<SlotSurface> seatSurface(std::string_view slot_key);
-  // 该槽位当前是否有可渲染的 React 条目（按 broker revision 缓存）
-  bool seatHasEntries(std::string_view slot_key) const;
+  // 该槽位当前是否有可渲染的 React 条目（首次调用会确保 SlotBroker 已建立；按 revision 缓存）
+  bool seatHasEntries(std::string_view slot_key);
 
   // 2) 右侧 Dock 标签页槽位
   std::vector<PluginDockTabDescriptor> activeDockTabs() const;

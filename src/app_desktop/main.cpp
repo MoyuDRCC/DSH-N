@@ -381,7 +381,13 @@ dsh::app::CrashReportPhase g_recovery_phase = dsh::app::CrashReportPhase::Startu
 
 // crash_guard 写完可读报告与 minidump 后回调：弹出与原版一致的致命恢复面板
 // （重启 / 禁用第三方插件后重启 / 退出 / 打开诊断报告），返回后由崩溃处理器终止进程。
-void showCrashRecoveryPanel(const char* message) {
+el::SingleInstance* g_single_instance = nullptr;
+
+void releaseSingleInstanceForRecovery() {
+  if (g_single_instance != nullptr) g_single_instance->release();
+}
+
+void showCrashRecoveryPanel(const char* message, const wchar_t* report_path) {
   dsh::app::FatalRecoveryOptions options;
   options.dsh_home = g_recovery_home.empty() ? dsh::compat::resolveDshHome(std::nullopt) : g_recovery_home;
   options.app_version = DSH_APP_VERSION;
@@ -389,7 +395,12 @@ void showCrashRecoveryPanel(const char* message) {
   options.command_line = g_recovery_command_line;
   options.working_directory = g_recovery_working_directory;
   options.phase = g_recovery_phase;
-  (void)dsh::app::runFatalRecovery(options, message != nullptr && message[0] != '\0' ? message : "Unknown exception");
+  // 崩溃线程里不建 elcpp 窗口（原 UI/主循环可能仍在，会死锁重入）：用系统消息框版恢复，
+  // 并先释放单实例锁，否则重启的新实例会因锁被崩溃中的旧进程持有而自退。
+  releaseSingleInstanceForRecovery();
+  (void)dsh::app::runNativeFatalRecovery(options,
+                                          message != nullptr && message[0] != '\0' ? message : "Unknown exception",
+                                          report_path != nullptr ? report_path : L"");
 }
 
 }  // namespace
@@ -481,6 +492,7 @@ int runDesktopMain(int argc, char** argv) {
 
   auto activation_state = std::make_shared<PrimaryActivationState>();
   el::SingleInstance single(L"dsh-native-desktop-v1");
+  g_single_instance = &single;
   if (!smoke_exit && !budget_mode && !override_home.has_value()) {
     const bool is_primary = single.acquire([activation_state](std::wstring_view) {
       // 二次启动（无论携带什么 dsh:// URL）都只前置已有主窗口，对齐 rc.4 second-instance 的 focusOwner；

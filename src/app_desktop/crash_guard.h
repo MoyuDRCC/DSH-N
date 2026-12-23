@@ -14,7 +14,7 @@ void installCrashGuard(const std::filesystem::path& dump_dir, size_t max_retaine
 void setCrashCleanupHook(CrashCleanupFn hook) noexcept;
 
 // 崩溃报告与转储落盘后显示的恢复面板回调（应用层提供：重启 / 禁用插件重启 / 退出 / 打开报告）；传 nullptr 注销。
-using CrashRecoveryFn = void (*)(const char* message);
+using CrashRecoveryFn = void (*)(const char* message, const wchar_t* report_path);
 void setCrashRecoveryHook(CrashRecoveryFn hook) noexcept;
 
 // 标记原生崩溃报告的 phase：false=启动期（默认），true=主窗口与运行时已就绪。

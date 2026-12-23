@@ -365,6 +365,8 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
               right_fixed_w += (vsvc->isRecording() || vsvc->isTranscribing() ? 96.f : 28.f) + group_gap;
             }
           }
+          // React 座位 conversation.input.right（160px + gap）也计入右侧固定宽，避免窄宽溢出
+          if (ctrl->uiPluginHost().seatHasEntries("conversation.input.right")) right_fixed_w += 160.f + group_gap;
           const float right_expanded_w =
               right_fixed_w + group_gap + measureModelEffortPickerWidth(ctrl, false);
           const float right_compact_w =

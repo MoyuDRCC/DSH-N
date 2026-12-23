@@ -167,7 +167,8 @@ bool UiPluginHost::ensureSurfaceHost() {
   return true;
 }
 
-bool UiPluginHost::seatHasEntries(std::string_view slot_key) const {
+bool UiPluginHost::seatHasEntries(std::string_view slot_key) {
+  if (!ensureSurfaceHost()) return false;
   std::shared_ptr<SlotBroker> broker;
   {
     std::scoped_lock lk(surface_mu_);
