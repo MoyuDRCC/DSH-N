@@ -60,7 +60,7 @@ struct CuaScreenshotTargetConfig {
 
 // 插件全局运行配置（支持热更新）
 struct CuaConfig {
-  bool block_system_input = true;  // 默认禁止显式 Level 1 系统输入；scroll 始终走系统指针，不受此开关限制
+  bool block_system_input = false;  // 默认允许按需申请显式 Level 1 系统输入；scroll 始终走系统指针，不受此开关限制
   int max_elements = 2000;
   int max_depth = 25;
   int max_app_matches = 20;

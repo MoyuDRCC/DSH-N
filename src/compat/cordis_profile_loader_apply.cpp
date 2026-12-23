@@ -517,7 +517,7 @@ void ConfigMapper::run(const RowComposition& comp) {
     auto& st = cfg_.plugins["computer-use"];
     if (!st.enabled.has_value()) st.enabled = kDefaultCuaEnabled;
     nlohmann::json& ccfg = ensurePluginConfig(cfg_, "computer-use");
-    if (!ccfg.contains("block_system_input")) ccfg["block_system_input"] = true;
+    if (!ccfg.contains("block_system_input")) ccfg["block_system_input"] = false;
     if (!ccfg.contains("block_preview")) ccfg["block_preview"] = false;
     if (!ccfg.contains("block_animations")) ccfg["block_animations"] = false;
   }

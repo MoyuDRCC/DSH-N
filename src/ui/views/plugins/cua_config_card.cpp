@@ -191,7 +191,7 @@ void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
   const CuaPreferencesViewState prefs{
       pluginCfgBool(p, "block_preview", false),
       pluginCfgBool(p, "block_animations", false),
-      pluginCfgBool(p, "block_system_input", true),
+      pluginCfgBool(p, "block_system_input", false),
   };
   auto cua_svc = ctrl->pluginManager().services().get<plugin::CuaAccessService>();
   const auto env = queryLiveCuaEnvStatus(cua_svc);

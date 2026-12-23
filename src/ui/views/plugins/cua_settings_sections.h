@@ -13,7 +13,7 @@ class AppController;
 struct CuaPreferencesViewState {
   bool block_preview = false;
   bool block_animations = false;
-  bool block_system_input = true;
+  bool block_system_input = false;
 };
 
 // 渲染 PermissionPanel 的说明文案与即时保存「偏好设置」卡片（显示预览、显示动画、允许系统键鼠）

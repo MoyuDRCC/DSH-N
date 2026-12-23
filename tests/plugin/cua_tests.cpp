@@ -226,19 +226,39 @@ void testCapabilitiesAndSelfGuard() {
   CHECK(cap.contains("virtual_screen") && cap["virtual_screen"].value("monitors", 0) >= 1);
   // 全部 26 个动作始终暴露；block_system_input 只隐藏显式 Level 1 的 use_system_input 选项，scroll 始终可用
   CHECK(cap.value("backgroundInput", false));
-  CHECK(!cap.value("systemInput", true));
+  CHECK(cap.value("systemInput", false));
+  CHECK(tool->promptGuidance().find("You can request system input.") != std::string::npos);
+  {
+    const auto sc_default = tool->schema().input_schema;
+    CHECK(sc_default["properties"]["action"]["enum"].size() == 26);
+    CHECK(sc_default["properties"].contains("use_system_input"));
+  }
+  // 缺省不阻止系统输入请求，且 requireSystemInputApproval 仍默认开启
+  const auto cua_info = h.plugin_mgr->getPluginInfo("computer-use");
+  CHECK(cua_info.has_value());
+  if (cua_info) {
+    auto schema_default = [&](const char* key) -> nlohmann::json {
+      for (const auto& field : cua_info->manifest.config_schema) {
+        if (field.key == key) return field.default_value;
+      }
+      return nlohmann::json();
+    };
+    CHECK(schema_default("block_system_input") == false);
+    CHECK(schema_default("requireSystemInputApproval") == true);
+  }
+  // 显式 block_system_input=true 仍隐藏 use_system_input 并拒绝系统输入请求
+  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", true}}).ok());
   {
     const auto sc_blocked = tool->schema().input_schema;
     CHECK(sc_blocked["properties"]["action"]["enum"].size() == 26);
     CHECK(!sc_blocked["properties"].contains("use_system_input"));
+    CHECK(tool->promptGuidance().find("You can request system input.") == std::string::npos);
+    auto blocked = h.callCua(
+        {{"action", "send_key_event"}, {"key", "Shift"}, {"direction", "down"}, {"use_system_input", true}},
+        "s1", &gate);
+    CHECK(blocked.is_error && blocked.output.find("SYSTEM_INPUT_BLOCKED") != std::string::npos);
+    CHECK(gate.ask_count == 0);
   }
-  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", false}}).ok());
-  {
-    const auto sc_allowed = tool->schema().input_schema;
-    CHECK(sc_allowed["properties"]["action"]["enum"].size() == 26);
-    CHECK(sc_allowed["properties"].contains("use_system_input"));
-  }
-  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", true}}).ok());
 
   // 验证 find_apps（精确路径搜索与 AMBIGUOUS_APP 超限保护）与 get_action_schema
   {
@@ -587,10 +607,11 @@ void testRealDesktopWin32UiaWgcAndInput(const std::filesystem::path& save_shot_p
     nlohmann::json quiesce = nlohmann::json::object();
     quiesce["recentActivityWindowMs"] = "off";
     quiesce["inputGap"] = {{"useSystemInput", {{"quietForMs", 50}, {"maxWaitMs", 150}}}};
+    quiesce["block_system_input"] = true;
     CHECK(h.plugin_mgr->updatePluginConfig("computer-use", quiesce).ok());
   }
 
-  // 默认 block_system_input=true 时：
+  // 显式 block_system_input=true 时：
   // 1) Level 4 后台窗口消息（mouse_move / send_key_event / release_held_inputs）放行且不弹窗、不移动物理指针
   auto bg_move = h.callCua(
       {{"action", "mouse_move"}, {"app_handle", handle}, {"window_id", wid}, {"x", 500}, {"y", 500}, {"relative", true}},

@@ -129,7 +129,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
     if (legacy_key && st->config.contains(legacy_key) && !st->config[legacy_key].is_null()) return st->config[legacy_key];
     return fallback;
   };
-  const bool cua_block_input = cuaSharedBool(cfg, "block_system_input", true);
+  const bool cua_block_input = cuaSharedBool(cfg, "block_system_input", false);
   const bool cua_block_preview = cuaSharedBool(cfg, "block_preview", false);
   const bool cua_block_animations = cuaSharedBool(cfg, "block_animations", false);
   const bool cua_offer_skill = cuaSharedBool(cfg, "offer_skill", true);
@@ -155,7 +155,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
   };
   const bool dirty_ui_cua =
       (cua_enabled != cuaEnabled(baseline) ||
-       cua_block_input != cuaSharedBool(baseline, "block_system_input", true) ||
+       cua_block_input != cuaSharedBool(baseline, "block_system_input", false) ||
        cua_block_preview != cuaSharedBool(baseline, "block_preview", false) ||
        cua_block_animations != cuaSharedBool(baseline, "block_animations", false));
   const bool dirty_cua_windows =
@@ -587,7 +587,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
   // 否则 ui-cua 恢复默认值（键被清理）后，旧版 cua-windows 键仍会在加载时兜底生效，导致热更新失效
   auto syncBlockInputAuthority = [&]() -> bool {
     bool changed = yaml::patchSectionInPlace(lines, {"ui-cua", "@deepseek-ai/dsh-cua", {
-        {"blockSystemInput", cua_block_input ? "true" : "false", cua_block_input, true, true},
+        {"blockSystemInput", cua_block_input ? "true" : "false", !cua_block_input, true, true},
     }});
     changed |= yaml::patchSectionInPlace(lines, {"cua-windows", "@deepseek-ai/dsh-cua-windows", {
         {"blockSystemInput", "", true, true, true},
@@ -599,7 +599,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
     // ui-cua（@deepseek-ai/dsh-cua）仅承载 4 项桌面界面偏好键，恢复平台默认值时清理对应键及空段
     any_changed |= yaml::patchSectionInPlace(lines, {"ui-cua", "@deepseek-ai/dsh-cua", {
         {"enabled", cua_enabled ? "true" : "false", cua_enabled == kDefaultCuaEnabled, true, true},
-        {"blockSystemInput", cua_block_input ? "true" : "false", cua_block_input, true, true},
+        {"blockSystemInput", cua_block_input ? "true" : "false", !cua_block_input, true, true},
         {"blockPreview", cua_block_preview ? "true" : "false", !cua_block_preview, true, true},
         {"blockAnimations", cua_block_animations ? "true" : "false", !cua_block_animations, true, true},
     }});

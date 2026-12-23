@@ -63,7 +63,7 @@ bool actionRequiresSystemInput(std::string_view act, const nlohmann::json& args)
 CuaConfig parseCuaConfig(const nlohmann::json& cfg) {
   CuaConfig out;
   if (!cfg.is_object()) return out;
-  out.block_system_input = llm::jsonBoolOr(cfg, "blockSystemInput", llm::jsonBoolOr(cfg, "block_system_input", true));
+  out.block_system_input = llm::jsonBoolOr(cfg, "blockSystemInput", llm::jsonBoolOr(cfg, "block_system_input", false));
   out.max_elements = static_cast<int>(std::clamp<int64_t>(
       llm::jsonInt64Or(cfg, "max_elements", llm::jsonInt64Or(cfg, "maxElements", 2000)), 1, 10'000));
   out.max_depth = static_cast<int>(std::clamp<int64_t>(
@@ -872,9 +872,9 @@ void registerComputerUsePlugin(PluginManager& mgr) {
 #endif
   m.config_schema = {
       {"block_system_input", "禁止请求使用系统鼠标和键盘", "Block system mouse and keyboard input requests",
-       "默认开启（禁止显式 Level 1 系统键鼠，仍可使用 UI Automation、截屏、Level 4 后台窗口消息，以及始终走系统指针的 scroll）；关闭后允许按需申请系统键鼠（对应 ui-cua.blockSystemInput）。",
-       "Blocked by default (UI Automation, screenshots, Level 4 background window messages, and system-pointer scroll remain available). Turn off to allow requesting Level 1 system input (ui-cua.blockSystemInput).",
-       ConfigFieldKind::Bool, true},
+       "默认关闭（允许按需申请显式 Level 1 系统键鼠，仍需会话审批；UI Automation、截屏、Level 4 后台窗口消息，以及始终走系统指针的 scroll 不受影响）；开启后禁止显式 Level 1 系统键鼠（对应 ui-cua.blockSystemInput）。",
+       "Off by default (explicit Level 1 system input can be requested with per-session approval; UI Automation, screenshots, Level 4 background window messages, and system-pointer scroll remain available). Turn on to block Level 1 system input (ui-cua.blockSystemInput).",
+       ConfigFieldKind::Bool, false},
       {"block_preview", "关闭实时预览", "Disable live previews",
        "开启后关闭智能体操作应用时的窗口实时预览浮窗（对应 ui-cua.blockPreview）。",
        "Hide live previews of automated app windows inside DeepSeek Harness (ui-cua.blockPreview).",

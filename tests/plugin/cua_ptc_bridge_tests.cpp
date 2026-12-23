@@ -187,12 +187,17 @@ void testPtcSystemSdkPromptRawCua() {
   std::cout << "[TEST 1] PTC System SDK prompt exposes raw cua protocol schema...\n";
   PtcCuaHarness h;
   CHECK(h.plugin_mgr->setPluginEnabled("computer-use", true).ok());
-  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", true}}).ok());
 
   dsh::agent::ToolActivationContext act_ctx;
   act_ctx.preset = "ptc";
   dsh::agent::ScopedToolFilter filter;
 
+  // 缺省 block_system_input=false：PTC System SDK 直接暴露 useSystemInput
+  const std::string sdk_default = dsh::agent::PtcToolExecutor::buildSystemSdkPrompt(*h.tools, act_ctx, filter);
+  CHECK(sdk_default.find("\n  cua: {") != std::string::npos);
+  CHECK(sdk_default.find("useSystemInput") != std::string::npos);
+
+  CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", true}}).ok());
   const std::string sdk_blocked = dsh::agent::PtcToolExecutor::buildSystemSdkPrompt(*h.tools, act_ctx, filter);
   CHECK(sdk_blocked.find("\n  cua: {") != std::string::npos);
   CHECK(sdk_blocked.find("\n  cua_run_code: {") == std::string::npos);

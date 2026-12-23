@@ -188,6 +188,37 @@ void testCuaCordisSplitAndPrecedence() {
     DSH_CHECK(!rcfg.contains("inputGap") && !rcfg.contains("standaloneRunCode") &&
               !rcfg.contains("screenshotTarget") && !rcfg.contains("maxClipboardBytes"));
   }
+
+  // 情况 C：blockSystemInput 缺省为 false，显式 true 才写入，恢复默认后清理该键
+  {
+    ScopedTempDir home("dsh_cua_ord_c_");
+    home.writeText("profiles/desktop/cordis.patch.yml",
+                   "- id: ui-cua\n"
+                   "  config:\n"
+                   "    enabled: true\n");
+    compat::ConfigStore cs(home.path);
+    auto loaded = cs.load();
+    DSH_CHECK(loaded.ok());
+    auto cfg = loaded.value();
+    DSH_CHECK(cfg.plugins.at("computer-use").config.value("block_system_input", true) == false);
+
+    cfg.plugins["computer-use"].config["block_system_input"] = true;
+    DSH_CHECK(cs.save(cfg).ok());
+    DSH_CHECK(readWholeFile(cs.cordisPatchPath()).find("blockSystemInput: true") != std::string::npos);
+    auto blocked_loaded = cs.load();
+    DSH_CHECK(blocked_loaded.ok());
+    DSH_CHECK(blocked_loaded.value().plugins.at("computer-use").config.value("block_system_input", false) == true);
+
+    auto allowed_cfg = blocked_loaded.value();
+    allowed_cfg.plugins["computer-use"].config["block_system_input"] = false;
+    DSH_CHECK(cs.save(allowed_cfg).ok());
+    DSH_CHECK(readWholeFile(cs.cordisPatchPath()).find("blockSystemInput") == std::string::npos);
+    auto allowed_loaded = cs.load();
+    DSH_CHECK(allowed_loaded.ok());
+    const auto& allowed_loaded_cfg = allowed_loaded.value().plugins.at("computer-use").config;
+    DSH_CHECK(!allowed_loaded_cfg.contains("block_system_input") ||
+              allowed_loaded_cfg.value("block_system_input", true) == false);
+  }
 }
 
 // 3) 重复提供商定义合并（upsertProviderProfile）必须保留 reasoningEfforts: false 与空映射 {}
