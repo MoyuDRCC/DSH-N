@@ -13,6 +13,7 @@
 #include "compat/credentials.h"
 #include "compat/session_store.h"
 #include "exec/tools/builtin_tools.h"
+#include "exec/tools/shell_args.h"
 #include "exec/world/gitignore_matcher.h"
 #include "exec/runtime/job_manager.h"
 #include "exec/world/local_world.h"
@@ -31,6 +32,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <limits>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -857,6 +860,56 @@ void testShellToolDescriptionContract() {
   CHECK(spaces.is_error && spaces.output.find("Invalid 'description' argument") != std::string::npos);
   auto non_string = shell_tool->execute({{"command", "echo ok"}, {"description", 7}}, ctx);
   CHECK(non_string.is_error && non_string.output.find("Invalid 'description' argument") != std::string::npos);
+
+  // timeoutMs 在 rc.5 schema 为 number；执行按 ceil 毫秒换算，非法取值显式报参数错误而非静默钳制
+  CHECK(schema.input_schema.at("properties").at("timeoutMs").at("type") == "number");
+  CHECK(schema.input_schema.at("properties").at("timeout").at("type") == "number");
+  const auto half_ms = dsh::shell::parseShellArgs({{"command", "echo ok"}, {"timeoutMs", 0.5}});
+  CHECK(half_ms.ok && half_ms.timeout_ms.has_value() && *half_ms.timeout_ms == 1);
+  const auto frac_ms = dsh::shell::parseShellArgs({{"command", "echo ok"}, {"timeoutMs", 1.2}});
+  CHECK(frac_ms.ok && frac_ms.timeout_ms.has_value() && *frac_ms.timeout_ms == 2);
+  for (const auto& bad_timeout : {nlohmann::json(0), nlohmann::json(-1), nlohmann::json("5"), nlohmann::json(true),
+                                  nlohmann::json(1e300), nlohmann::json(std::numeric_limits<uint64_t>::max())}) {
+    const nlohmann::json bad = {{"command", "echo ok"}, {"timeoutMs", bad_timeout}};
+    const auto res = shell_tool->execute(bad, ctx);
+    CHECK(res.is_error && res.output.find("timeoutMs") != std::string::npos);
+  }
+
+  // command / 描述按 JS trim 判空（U+3000、NBSP 等 Unicode 空白不是内容）
+  const std::string unicode_spaces = "\xE3\x80\x80" "\xC2\xA0";
+  CHECK(shell_tool->execute({{"command", unicode_spaces}}, ctx).is_error);
+  CHECK(shell_tool->execute({{"command", "echo ok"}, {"description", unicode_spaces}}, ctx).is_error);
+  CHECK(shell_tool->execute({{"command", 7}}, ctx).is_error);
+  CHECK(shell_tool->execute({{"command", "echo ok"}, {"workdir", 7}}, ctx).is_error);
+  CHECK(shell_tool->execute({{"command", "echo ok"}, {"run_in_background", "yes"}}, ctx).is_error);
+  CHECK(shell_tool->execute({{"command", "echo ok"}, {"promote_on_timeout", "yes"}}, ctx).is_error);
+
+  // 提权字段成对校验只在执行侧：缺 justification、孤立 justification、空白 justification、类型错误
+  const auto sp_only = shell_tool->execute({{"command", "echo ok"}, {"sandbox_permissions", "danger-full-access"}}, ctx);
+  CHECK(sp_only.is_error && sp_only.output.find("requires a justification") != std::string::npos);
+  const auto just_only = shell_tool->execute({{"command", "echo ok"}, {"justification", "need it"}}, ctx);
+  CHECK(just_only.is_error && just_only.output.find("only valid together") != std::string::npos);
+  const auto blank_just = shell_tool->execute(
+      {{"command", "echo ok"}, {"sandbox_permissions", "danger-full-access"}, {"justification", unicode_spaces}}, ctx);
+  CHECK(blank_just.is_error && blank_just.output.find("invalid justification") != std::string::npos);
+  const auto bad_sp_type = shell_tool->execute({{"command", "echo ok"}, {"sandbox_permissions", 7}}, ctx);
+  CHECK(bad_sp_type.is_error);
+  const auto bad_just_type = shell_tool->execute(
+      {{"command", "echo ok"}, {"sandbox_permissions", "danger-full-access"}, {"justification", 7}}, ctx);
+  CHECK(bad_just_type.is_error);
+  const auto paired = shell_tool->execute(
+      {{"command", "echo ok"}, {"sandbox_permissions", "danger-full-access"}, {"justification", "need host access"}}, ctx);
+  CHECK(!paired.is_error);
+
+  // presentCall 的防异常读取：畸形参数不抛异常，仅兜底展示
+  bool present_threw = false;
+  try {
+    auto malformed_present = reg.presentToolCall("bash", {{"command", 7}, {"description", false}}, world->workspaceRoot());
+    CHECK(malformed_present.has_value() && malformed_present->kind == "terminal");
+  } catch (...) {
+    present_threw = true;
+  }
+  CHECK(!present_threw);
 }
 
 // 6) 验证 skill 延迟加载、ask_user_question 交互门禁、exit_plan_mode 回合收敛与 KV Cache 零抖动投影

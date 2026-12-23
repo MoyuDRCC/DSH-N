@@ -225,6 +225,7 @@ struct ToolSubCallView {
   std::wstring summary_suffix;              // 文件改写大小后缀
   std::vector<ToolPatchFileLink> patch_files;  // apply_patch 子调用目标文件
   bool file_link = false;                   // 参数路径是否为可点击打开的绝对工作区路径
+  bool background = false;                  // 主动后台启动的 Shell 子调用（args.run_in_background 或 meta.background）
 
   bool hasToolMeta() const noexcept { return !tool_meta_json.empty(); }
   nlohmann::json parseToolMeta() const { return parseCompactJsonObject(tool_meta_json); }
@@ -379,6 +380,9 @@ struct ChatDisplayItem {
   std::wstring exit_signal;           // 如 "SIGTERM"
   bool null_exit_code = false;
   bool run_in_background = false;
+  bool tool_args_complete = true;       // tool_args_utf8 仅为预览；截断后不得再解析它判定 Shell 参数
+  bool shell_description_omitted = false;  // populate 按完整 Shell 参数得出的 description 省略事实（供截断预览结算）
+  bool shell_started_terminal = false;     // populate 用完整参数得到的不可变初始终端事实（跨多次结果 attach 保持）
   std::string tool_args_utf8;
   std::string tool_output_utf8;
   std::string diff_before_utf8;

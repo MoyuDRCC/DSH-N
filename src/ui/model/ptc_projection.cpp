@@ -626,28 +626,28 @@ void PtcSubCallAggregator::attachToRunCodeItem(const std::string& call_id,
       if (sc.running) ++running_sub;
       if (sc.is_error) ++err_sub;
       ToolVariant variant = ProcessActivityCounts::classifyToolVariant(sc.name);
+      bool sub_background = false;
       if (variant == ToolVariant::Bash) {
         const nlohmann::json sub_meta = parseCompactJsonObject(sc.tool_meta_json);
         nlohmann::json args = nlohmann::json::object();
         bool args_valid = true;
         if (!sc.args_utf8.empty()) {
           args = nlohmann::json::parse(sc.args_utf8, nullptr, false);
-          if (args.is_discarded()) args_valid = false;
-        }
-        bool terminal = !isPromotedShellMeta(sub_meta) && !hasPromotedShellMarker(sc.output_utf8) &&
-                        args_valid && bashArgsAllowTerminal(args);
-        if (terminal) {
-          // 省略 description 的 bash/pwsh 仅按结果记录的绝对 cwd 判定为一次性终端调用
-          const bool omitted = args.is_object() && !args.contains("description");
-          const bool one_shot_name = sc.name == "bash" || sc.name == "pwsh";
-          if (omitted) {
-            terminal = one_shot_name && isSettledOneShotShellMeta(sub_meta);
-          } else {
-            terminal = one_shot_name || sc.name == "powershell" || sc.name == "run_shell" ||
-                       sc.name == "run_command";
+          if (args.is_discarded()) {
+            args = nlohmann::json::object();
+            args_valid = false;
           }
         }
-        if (!terminal) variant = ToolVariant::Generic;
+        // 后台事实来自 args.run_in_background 与结果 meta，供子调用界面显示后台状态
+        sub_background = args_valid && args.is_object() && args.contains("run_in_background") &&
+                         args["run_in_background"].is_boolean() && args["run_in_background"].get<bool>();
+        sub_background = sub_background || metaBool(sub_meta.is_object() ? &sub_meta : nullptr, "background") ||
+                         metaBool(sub_meta.is_object() ? &sub_meta : nullptr, "runInBackground");
+        // PTC 事件的 arguments 是完整 JSON（未做 32KB 预览截断），解析失败即参数畸形而非截断
+        const ShellCardInput card_input{sc.name, &args, true, !sc.running, sc.is_error, sub_background,
+                                        sub_meta.is_object() ? &sub_meta : nullptr, sc.output_utf8};
+        const ShellCardDecision decision = classifyShellCard(card_input);
+        variant = decision.terminal ? ToolVariant::Bash : ToolVariant::Generic;
       }
       item.sub_calls.push_back({
           sc.sub_call_id,
@@ -668,6 +668,7 @@ void PtcSubCallAggregator::attachToRunCodeItem(const std::string& call_id,
           sc.summary_suffix,
           sc.patch_files,
           sc.file_link,
+          sub_background,
       });
     }
   }

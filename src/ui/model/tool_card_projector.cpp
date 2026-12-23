@@ -393,6 +393,7 @@ void ToolCardProjector::populateToolItem(const std::string& name,
   item.tool_name = utf::utf8ToWide(name);
   // 仅保留 UTF-8 入参，展开态按需转换，不再预分配冗余 UTF-16 item.body
   item.tool_args_utf8 = utf::capUtf8Prefix(raw_args, 32768);
+  item.tool_args_complete = item.tool_args_utf8.size() == raw_args.size();
   if (recorded_meta && recorded_meta->is_object()) {
     item.setToolMeta(*recorded_meta);
   }
@@ -561,14 +562,19 @@ void ToolCardProjector::populateToolItem(const std::string& name,
     if (q.empty()) q = stripWorkspacePrefixUtf8(getStr("path"), workspace_utf8);
     item.tool_summary = utf::utf8ToWide(firstLine(std::move(q)));
   } else if (name == "bash" || name == "pwsh" || name == "powershell" || name == "run_shell" || name == "run_command") {
-    item.tool_variant = bashArgsAllowTerminal(a) ? ToolVariant::Bash : ToolVariant::Generic;
+    // 运行态同样走共享纯判定：合法 bash/pwsh 与带显式 description 的历史别名保留终端卡
+    item.run_in_background = safeJsonBool(a, "run_in_background", false);
+    // 记住完整参数上的 description 省略事实：tool_args_utf8 预览截断后结算仍要据此要求绝对 cwd
+    item.shell_description_omitted = a.is_object() && !a.contains("description");
+    const ShellCardInput card_input{name, &a, true, false, false, item.run_in_background, nullptr, {}};
+    item.shell_started_terminal = classifyShellCard(card_input).terminal;
+    item.tool_variant = item.shell_started_terminal ? ToolVariant::Bash : ToolVariant::Generic;
     const bool is_pwsh = (name == "pwsh" || name == "powershell");
     item.title = english ? (is_pwsh ? L"Pwsh" : L"Bash") : L"运行命令";
     std::string cmd = getStr("command");
     if (cmd.empty()) cmd = getStr("cmd");
     if (cmd.empty()) cmd = getStr("CommandLine");
     const std::string desc = getStr("description");
-    item.run_in_background = safeJsonBool(a, "run_in_background", false);
     item.tool_summary = utf::utf8ToWide(firstLine(desc.empty() ? std::move(cmd) : std::move(desc)));
   } else if (name == "run_code" || name == "cua_run_code") {
     item.tool_variant = ToolVariant::Code;

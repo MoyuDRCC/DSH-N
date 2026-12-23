@@ -29,54 +29,58 @@ void ToolCardProjector::attachToolResult(const std::string& output_utf8,
     }
   }
 
-  // 超时转后台的 shell 结果不含退出状态，按通用输入/输出卡片展示；
-  // 历史会话的该结果可能没有 meta.kind，只在输出末行保留转后台标记
-  if (item.tool_variant == ToolVariant::Bash &&
-      (hasPromotedShellMarker(output_utf8) || (result_meta && isPromotedShellMeta(*result_meta)))) {
-    item.tool_variant = ToolVariant::Generic;
+  const nlohmann::json* obj_meta = (result_meta && result_meta->is_object()) ? result_meta : nullptr;
+  if (metaBool(obj_meta, "background") || metaBool(obj_meta, "runInBackground")) {
+    item.run_in_background = true;
   }
 
-  const nlohmann::json* obj_meta = (result_meta && result_meta->is_object()) ? result_meta : nullptr;
-  // 省略 description 的 bash/pwsh 仅在结果记录绝对 cwd（且非持久 Shell）时保留终端卡片
-  if (item.tool_variant == ToolVariant::Bash) {
+  // Shell 终端卡统一走共享纯判定：完整 args（预览截断则沿用投影阶段结论）、完整原始 output 与 meta。
+  // isError 先于后台/promoted/spill/退出码；主动后台保留后台终端状态；退出状态只认末尾标记或 meta。
+  const std::string shell_name = utf::wideToUtf8(item.tool_name);
+  const bool is_shell_name = shellToolShape(shell_name) != ShellToolShape::None;
+  if (is_shell_name) {
     nlohmann::json args = nlohmann::json::object();
-    bool args_complete = true;
-    if (!item.tool_args_utf8.empty()) {
+    const bool args_complete = item.tool_args_complete;
+    // 只有 32KB 预览截断才沿用投影阶段结论；完整但畸形/丢弃的 JSON 仍以 args_complete=true 交给共享判定拒绝
+    if (args_complete && !item.tool_args_utf8.empty()) {
       args = nlohmann::json::parse(item.tool_args_utf8, nullptr, false);
-      if (args.is_discarded()) {
-        // 参数在 32KB 处被截断，无法重新解析：保留投影阶段用完整参数定下的 Bash 变体
-        args = nlohmann::json::object();
-        args_complete = false;
-      }
+      if (args.is_discarded() || !args.is_object()) args = nlohmann::json::object();
     }
-    if (args_complete) {
-      const bool omitted = args.is_object() && !args.contains("description");
-      const nlohmann::json empty_meta = nlohmann::json::object();
-      const nlohmann::json& meta = obj_meta ? *obj_meta : empty_meta;
-      if (!bashArgsAllowTerminal(args) || (omitted && !isSettledOneShotShell(item, meta))) {
-        item.tool_variant = ToolVariant::Generic;
+    ShellCardInput input{shell_name, &args, args_complete, true, item.is_error, item.run_in_background,
+                         obj_meta, output_utf8};
+    // 不可变初始事实：多次 tool/result（如剪枝 SurfaceReplace）attach 时不能读取已被前次降级的 variant
+    input.previous_terminal = item.shell_started_terminal;
+    input.description_omitted = item.shell_description_omitted;
+    const ShellCardDecision decision = classifyShellCard(input);
+    item.tool_variant = decision.terminal ? ToolVariant::Bash : ToolVariant::Generic;
+    if (decision.terminal && !decision.background) {
+      if (decision.exit.has_exit_code) {
+        item.exit_code = decision.exit.exit_code;
+        item.has_exit_code = true;
       }
+      item.null_exit_code = decision.exit.null_exit_code;
+      if (!decision.exit.signal.empty()) item.exit_signal = utf::utf8ToWide(decision.exit.signal);
     }
   }
 
   if (obj_meta) {
     const auto& m = *obj_meta;
-    if (m.contains("exitCode")) {
-      if (m["exitCode"].is_number_integer()) {
-        item.exit_code = m["exitCode"].get<int>();
+    // 非 Shell 工具保留原有的 meta 退出状态读取；Shell 已由共享判定统一处理
+    if (!is_shell_name) {
+      if (m.contains("exitCode")) {
+        if (m["exitCode"].is_number_integer()) {
+          item.exit_code = m["exitCode"].get<int>();
+          item.has_exit_code = true;
+        } else if (m["exitCode"].is_null()) {
+          item.null_exit_code = true;
+        }
+      } else if (m.contains("exit_code") && m["exit_code"].is_number_integer()) {
+        item.exit_code = m["exit_code"].get<int>();
         item.has_exit_code = true;
-      } else if (m["exitCode"].is_null()) {
-        item.null_exit_code = true;
       }
-    } else if (m.contains("exit_code") && m["exit_code"].is_number_integer()) {
-      item.exit_code = m["exit_code"].get<int>();
-      item.has_exit_code = true;
-    }
-    if (m.contains("signal") && m["signal"].is_string() && !m["signal"].get_ref<const std::string&>().empty()) {
-      item.exit_signal = utf::utf8ToWide(m["signal"].get<std::string>());
-    }
-    if (safeJsonBool(m, "background", false) || safeJsonBool(m, "runInBackground", false)) {
-      item.run_in_background = true;
+      if (m.contains("signal") && m["signal"].is_string() && !m["signal"].get_ref<const std::string&>().empty()) {
+        item.exit_signal = utf::utf8ToWide(m["signal"].get<std::string>());
+      }
     }
     if (m.contains("childSessionId") && m["childSessionId"].is_string()) {
       item.subagent_session_id = m["childSessionId"].get<std::string>();
@@ -188,37 +192,6 @@ void ToolCardProjector::attachToolResult(const std::string& output_utf8,
         }
       }
     } catch (...) {
-    }
-  }
-
-  // 从终端输出文本提取退出码、信号中止标记（[killed by signal: SIGTERM]）与空退出码（[exit code: null]）
-  if (item.tool_variant == ToolVariant::Bash && !item.tool_output_utf8.empty()) {
-    if (item.exit_signal.empty()) {
-      const size_t sp = item.tool_output_utf8.rfind("[killed by signal: ");
-      if (sp != std::string::npos) {
-        const size_t sb = sp + 19;
-        const size_t se = item.tool_output_utf8.find(']', sb);
-        if (se != std::string::npos && se > sb) {
-          item.exit_signal = utf::utf8ToWide(item.tool_output_utf8.substr(sb, se - sb));
-        }
-      }
-    }
-    if (!item.has_exit_code && item.tool_output_utf8.rfind("[exit code: null]") != std::string::npos) {
-      item.null_exit_code = true;
-    }
-    if (!item.has_exit_code && !item.null_exit_code) {
-      for (const char* marker : {"Exit code: ", "exit code: ", "Exit Code: ", "[exit:"}) {
-        const size_t pos = item.tool_output_utf8.rfind(marker);
-        if (pos != std::string::npos) {
-          char* end_p = nullptr;
-          const long code = std::strtol(item.tool_output_utf8.c_str() + pos + std::strlen(marker), &end_p, 10);
-          if (end_p != item.tool_output_utf8.c_str() + pos + std::strlen(marker)) {
-            item.exit_code = static_cast<int>(code);
-            item.has_exit_code = true;
-            break;
-          }
-        }
-      }
     }
   }
 

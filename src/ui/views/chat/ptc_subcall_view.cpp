@@ -2,6 +2,7 @@
 
 #include "base/utf.h"
 #include "ui/model/process_grouper.h"
+#include "ui/model/shell_card_rules.h"
 #include "ui/model/tool_card_projector.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/motion_primitives.h"
@@ -247,6 +248,11 @@ void renderPtcSubCallsList(const std::shared_ptr<AppController>& ctrl,
       const bool hot = sc_hover.get();
       const bool sc_interrupted = sc.interrupted || (item.interrupted && sc.running);
       const bool sc_running = sc.running && !sc_interrupted && ctrl->isAgentRunning();
+      // 主动后台 Shell 子调用保留后台状态；退出码只从完整 output 最末标记行读取
+      const bool sc_background = sc.background;
+      const ShellExitStatus sc_exit = (sc.variant == ToolVariant::Bash && !sc.is_error && !sc_background)
+                                          ? parseShellExitAtEnd(sc.output_utf8)
+                                          : ShellExitStatus{};
       const bool settled_cue = sc.is_error || sc_interrupted;
       const el::Color fg = hot ? pal.text_secondary : pal.text_tertiary;
       const el::TokenId title_tok = hot ? el::Tk::kColorTextSecondary : el::Tk::kColorTextPlaceholder;
@@ -403,18 +409,11 @@ void renderPtcSubCallsList(const std::shared_ptr<AppController>& ctrl,
                       }
                     }
 
-                    // PTC 子调用非零退出码徽章
-                    if (sc.variant == ToolVariant::Bash && !sc.output_utf8.empty()) {
-                      const size_t ec_pos = sc.output_utf8.rfind("[exit code:");
-                      if (ec_pos != std::string::npos) {
-                        const size_t end_p = sc.output_utf8.find(']', ec_pos);
-                        if (end_p != std::string::npos) {
-                          try {
-                            const int ec = std::stoi(sc.output_utf8.substr(ec_pos + 11, end_p - (ec_pos + 11)));
-                            if (ec != 0) renderExitCodeBadge(ec, pal, ctrl->isEnglish());
-                          } catch (...) {}
-                        }
-                      }
+                    // PTC 子调用：主动后台显示后台状态；其余仅展示完整 output 末尾的非零退出码
+                    if (sc_background) {
+                      renderStatusPillBadge(ctrl->tr(L"后台", L"BG"), pal.accent, pal);
+                    } else if (sc_exit.has_exit_code && sc_exit.exit_code != 0) {
+                      renderExitCodeBadge(sc_exit.exit_code, pal, ctrl->isEnglish());
                     }
                   });
             });
@@ -441,6 +440,11 @@ void renderPtcSubCallsList(const std::shared_ptr<AppController>& ctrl,
               synth.is_error = sc.is_error;
               synth.interrupted = sc_interrupted;
               synth.tool_done = !sc.running || sc_interrupted;
+              synth.run_in_background = sc_background;
+              synth.has_exit_code = sc_exit.has_exit_code;
+              synth.exit_code = sc_exit.exit_code;
+              synth.null_exit_code = sc_exit.null_exit_code;
+              if (!sc_exit.signal.empty()) synth.exit_signal = utf::utf8ToWide(sc_exit.signal);
 
               if (sc.variant == ToolVariant::Bash) {
                 el::ui::Key(0x50534342415348ULL, [&]() { renderBashToolBlock(ctrl, synth, aw, ow, pal); });

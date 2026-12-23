@@ -7,6 +7,7 @@
 #include "exec/runtime/persistent_shell.h"
 #include "exec/runtime/sandbox_runner.h"
 #include "exec/runtime/shell_probe.h"
+#include "exec/tools/shell_args.h"
 #include "exec/world/local_world.h"
 
 #if defined(_WIN32)
@@ -369,9 +370,9 @@ public:
              {"command", {{"type", "string"}, {"description", "Command or script to execute."}}},
              {"workdir", {{"type", "string"}, {"description", "Optional working directory (alias: `cwd`)."}}},
              {"cwd", {{"type", "string"}, {"description", "Optional working directory inside the workspace."}}},
-             {"timeoutMs", {{"type", "integer"},
-                            {"description", "Optional foreground wait timeout in milliseconds (positive integer; uses configured shell default when omitted)."}}},
-             {"timeout", {{"type", "integer"}, {"description", "Alias for `timeoutMs` in milliseconds."}}},
+             {"timeoutMs", {{"type", "number"},
+                            {"description", "Optional foreground wait timeout in milliseconds (positive number; uses configured shell default when omitted)."}}},
+             {"timeout", {{"type", "number"}, {"description", "Alias for `timeoutMs` in milliseconds."}}},
              {"sandbox_permissions",
               {{"type", "string"},
                {"enum", nlohmann::json::array({"workspace-write", "danger-full-access", "use_default", "require_escalated"})},
@@ -446,8 +447,14 @@ public:
     agent::ToolPresentation p;
     p.kind = "terminal";
     p.title = detectHostShellRuntime().display_name;
-    const std::string desc = args.value("description", std::string{});
-    const std::string cmd = args.value("command", std::string{});
+    // 仅作未知工具兜底路径的防异常读取，不承担内置 Shell 卡参数校验
+    const auto str = [&](const char* key) -> std::string {
+      if (!args.is_object()) return {};
+      const auto it = args.find(key);
+      return (it != args.end() && it->is_string()) ? it->get<std::string>() : std::string{};
+    };
+    const std::string desc = str("description");
+    const std::string cmd = str("command");
     p.subtitle = utf::truncateUtf8Safe(desc.empty() ? cmd : desc, 96, "…");
     return p;
   }
@@ -456,35 +463,33 @@ public:
     const auto& w = selectWorld(ctx, world_);
     if (!w) return {"Execution world unavailable", true};
 
-    const std::string raw_command = args.value("command", std::string{});
-    if (raw_command.empty()) return {"Missing required 'command' argument", true};
-
-    // 模型 schema 仍要求 description，但执行入口允许省略；一旦传入必须为非空白字符串
-    if (args.contains("description")) {
-      const auto& desc_arg = args["description"];
-      if (!desc_arg.is_string()) return {"Invalid 'description' argument: expected a non-empty string", true};
-      const auto& desc_text = desc_arg.get_ref<const std::string&>();
-      if (std::all_of(desc_text.begin(), desc_text.end(), [](unsigned char c) { return std::isspace(c) != 0; })) {
-        return {"Invalid 'description' argument: expected a non-empty string", true};
-      }
+    // 与展示侧共用同一纯谓词校验基础字段；仅执行侧追加提权字段配对校验
+    const dsh::shell::ParsedShellArgs parsed = dsh::shell::parseShellArgs(args);
+    if (!parsed.ok) return {parsed.error, true};
+    const std::string escalation_error = dsh::shell::validateEscalationArgs(args);
+    if (!escalation_error.empty()) return {escalation_error, true};
+    bool promote_on_timeout = true;
+    if (const auto it = args.find("promote_on_timeout"); it != args.end()) {
+      if (!it->is_boolean()) return {"Invalid 'promote_on_timeout' argument: expected a boolean", true};
+      promote_on_timeout = it->get<bool>();
     }
+    const std::string raw_command = parsed.command;
 
     const auto limits = shellRuntimeLimits();
     const bool minimal_mode = isMinimalPreset(ctx.preset);
     const int64_t preset_default_timeout = minimal_mode ? 300'000 : limits.default_timeout_ms;
 
-    const std::string sp = args.value("sandbox_permissions", std::string{"use_default"});
+    const std::string sp = args.contains("sandbox_permissions")
+                               ? args["sandbox_permissions"].get<std::string>() : std::string{"use_default"};
     const bool want_full_access = (sp == "danger-full-access" || sp == "require_escalated");
 
     agent::ProcessRequest req;
     req.command = wrapCommandWithSanitizedEnv(raw_command, w->isRemote(), ctx);
-    req.cwd = args.value("workdir", args.value("cwd", std::string{}));
-    req.timeout_ms = std::max<int64_t>(
-        1, args.value("timeoutMs", args.value("timeout", args.value("timeout_ms", preset_default_timeout))));
+    req.cwd = parsed.workdir.value_or(std::string{});
+    req.timeout_ms = parsed.timeout_ms.value_or(preset_default_timeout);
 
-    const std::string desc = args.value("description", std::string{});
-    const bool run_bg = args.value("run_in_background", false);
-    const bool promote_on_timeout = args.value("promote_on_timeout", true);
+    const std::string desc = parsed.description.value_or(std::string{});
+    const bool run_bg = parsed.run_in_background;
     const bool has_explicit_cwd = !req.cwd.empty();
 
     if (has_explicit_cwd) {

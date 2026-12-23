@@ -1,6 +1,7 @@
 #include "base/utf.h"
 #include "compat/session_store.h"
 #include "ui/model/session_projector.h"
+#include "ui/model/shell_card_rules.h"
 
 #include <nlohmann/json.hpp>
 
@@ -34,7 +35,8 @@ dsh::compat::SessionEvent parseLine(std::string_view line) {
 dsh::ui::ChatDisplayItem projectShellCard(const char* tool_name,
                                           const std::string& args_json,
                                           const std::string& meta_json,
-                                          const std::string& output_text = "output") {
+                                          const std::string& output_text = "output",
+                                          bool is_error = false) {
   using nlohmann::json;
   const json call_event = {
       {"seq", 1},
@@ -56,6 +58,7 @@ dsh::ui::ChatDisplayItem projectShellCard(const char* tool_name,
                         {"toolName", tool_name},
                         {"content", std::move(content)}}}};
   if (!meta_json.empty()) result_data["meta"] = json::parse(meta_json);
+  if (is_error) result_data["error"] = {{"name", tool_name}, {"code", "TOOL_ERROR"}, {"reason", output_text}};
   const json result_event = {{"seq", 2},
                              {"type", "tool/result"},
                              {"time", 1700000001100},
@@ -78,7 +81,8 @@ dsh::ui::ChatDisplayItem projectShellCard(const char* tool_name,
 dsh::ui::ToolSubCallView projectPtcShellSubCall(const char* tool_name,
                                                 const std::string& args_json,
                                                 const std::string& meta_json,
-                                                const std::string& output_text) {
+                                                const std::string& output_text,
+                                                bool is_error = false) {
   using nlohmann::json;
   const std::string call_id = "call_code";
   const std::string sub_id = "call_code:ptc:1";
@@ -102,7 +106,10 @@ dsh::ui::ToolSubCallView projectPtcShellSubCall(const char* tool_name,
                                { "time", 1700000002100 },
                                { "data", dispatch_start_data }};
   json dispatch_data = dispatch_start_data;
-  dispatch_data["isError"] = false;
+  dispatch_data["isError"] = is_error;
+  if (is_error) {
+    dispatch_data["error"] = {{"name", tool_name}, {"code", "TOOL_ERROR"}, {"reason", output_text}};
+  }
   json content = json::array();
   content.push_back({{"type", "text"}, {"text", output_text}});
   dispatch_data["content"] = std::move(content);
@@ -127,6 +134,48 @@ dsh::ui::ToolSubCallView projectPtcShellSubCall(const char* tool_name,
   dsh::ui::SessionViewProjector::Options opts;
   opts.workspace_utf8 = "E:/ws";
   opts.english = false;
+  const auto view = dsh::ui::SessionViewProjector::projectEvents(events, opts);
+  for (const auto& item : view.items) {
+    if (item.kind == dsh::ui::ChatDisplayItem::Kind::ToolCall && item.tool_name == L"run_code" &&
+        !item.sub_calls.empty()) {
+      return item.sub_calls[0];
+    }
+  }
+  CHECK(false);
+  return {};
+}
+
+// 仅投影 tool/ptc-dispatch-start（会话视为 live）：用于断言 PTC 运行中的子调用状态
+dsh::ui::ToolSubCallView projectPtcRunningShellSubCall(const char* tool_name, const std::string& args_json) {
+  using nlohmann::json;
+  const std::string call_id = "call_code";
+  const std::string sub_id = "call_code:ptc:1";
+  const json args = json::parse(args_json);
+  const json call_event = {{"seq", 1},
+                           {"type", "tool/call"},
+                           {"time", 1700000002000},
+                           {"data",
+                            {{"turn", 1},
+                             {"step", 1},
+                             {"callId", call_id},
+                             {"name", "run_code"},
+                             {"arguments", R"J({"code":"await tools.bash({})"})J"}}}};
+  const json dispatch_start = {{"seq", 2},
+                               {"type", "tool/ptc-dispatch-start"},
+                               {"time", 1700000002100},
+                               {"data",
+                                {{"rootCallId", call_id},
+                                 {"parentCallId", call_id},
+                                 {"subCallId", sub_id},
+                                 {"name", tool_name},
+                                 {"arguments", args}}}};
+  std::vector<dsh::compat::SessionEvent> events;
+  events.push_back(parseLine(call_event.dump()));
+  events.push_back(parseLine(dispatch_start.dump()));
+  dsh::ui::SessionViewProjector::Options opts;
+  opts.workspace_utf8 = "E:/ws";
+  opts.english = false;
+  opts.session_live = true;
   const auto view = dsh::ui::SessionViewProjector::projectEvents(events, opts);
   for (const auto& item : view.items) {
     if (item.kind == dsh::ui::ChatDisplayItem::Kind::ToolCall && item.tool_name == L"run_code" &&
@@ -744,6 +793,277 @@ void testPtcShellSubCallVariants() {
   CHECK(bash_bad_args.variant == dsh::ui::ToolVariant::Generic);
 }
 
+void testShellStatuslessExitAndBackgroundContracts() {
+  using namespace dsh::ui;
+  const std::string described_args = R"({"description":"check output","command":"echo hi"})";
+  const std::string omitted_args = R"({"command":"echo hi"})";
+  const std::string cwd_meta = R"({"cwd":"E:/ws"})";
+  const std::string bg_args = R"({"description":"check output","command":"echo hi","run_in_background":true})";
+  const std::string bg_omitted_args = R"({"command":"echo hi","run_in_background":true})";
+  const std::string promoted_meta = R"({"kind":"promoted","jobId":"job_1","cwd":"E:/ws"})";
+  const std::string promoted_tail = "partial output\n[still running after 1000ms; moved to background job bash-7]";
+
+  // 主动后台调用（args 或 meta 的 background 事实）带 promoted 文本/meta 时保留后台终端状态
+  const auto bg_promoted_text = projectShellCard("bash", bg_args, cwd_meta, promoted_tail);
+  CHECK(bg_promoted_text.tool_variant == ToolVariant::Bash);
+  CHECK(bg_promoted_text.run_in_background);
+  CHECK(!bg_promoted_text.has_exit_code && !bg_promoted_text.null_exit_code);
+  const auto bg_promoted_meta = projectShellCard("pwsh", bg_omitted_args, promoted_meta, "partial output");
+  CHECK(bg_promoted_meta.tool_variant == ToolVariant::Bash);
+  CHECK(bg_promoted_meta.run_in_background);
+  const auto bg_meta_flag = projectShellCard("bash", described_args, R"({"background":true,"cwd":"E:/ws"})", promoted_tail);
+  CHECK(bg_meta_flag.tool_variant == ToolVariant::Bash);
+  CHECK(bg_meta_flag.run_in_background);
+
+  // isError 先于退出码/后台：即使 meta 带 exitCode、输出带标记也走通用卡且不解析退出状态
+  const auto errored = projectShellCard("bash", bg_args,
+                                        R"({"kind":"foreground","cwd":"E:/ws","exitCode":7})",
+                                        "boom\n[exit code: 7]", true);
+  CHECK(errored.tool_variant == ToolVariant::Generic);
+  CHECK(errored.is_error);
+  CHECK(!errored.has_exit_code && !errored.null_exit_code && errored.exit_signal.empty());
+
+  // 上游 rc.5 spill notice：完整结构在末尾时 statusless，且不从预览正文推断退出码
+  const std::string up_notice =
+      R"((Omitted 50000 bytes. Full formatted result stored at: /spill/output.txt. Read the file.))";
+  const auto up = projectShellCard("bash", described_args, cwd_meta, "output\n[exit code: 9]\n\n" + up_notice);
+  CHECK(up.tool_variant == ToolVariant::Generic);
+  CHECK(!up.has_exit_code && !up.null_exit_code);
+  const auto up_mid = projectShellCard("bash", described_args, cwd_meta, "preview\n\n" + up_notice + "\nmore output");
+  CHECK(up_mid.tool_variant == ToolVariant::Bash);
+  CHECK(hasUpstreamSpillNotice(up_notice));
+  CHECK(hasUpstreamSpillNotice("preview\n\n" + up_notice));
+  CHECK(hasUpstreamSpillNotice(R"((More bytes were omitted. Full formatted result stored at: /spill/out.txt. Read it.))"));
+  CHECK(hasUpstreamSpillNotice(
+      "(Omitted 12 bytes. Omitted 2 images. Full formatted result stored at: /spill/报告 (1).txt. Read it.\n\n(additional guidance))"));
+  CHECK(!hasUpstreamSpillNotice(
+      R"((Omitted 0042 bytes. Full formatted result stored at: /spill/out.txt. Read it.))"));
+  CHECK(!hasUpstreamSpillNotice(
+      R"((Omitted -1 bytes. Full formatted result stored at: /spill/out.txt. Read it.))"));
+  CHECK(!hasUpstreamSpillNotice(
+      R"((Ignored 42 bytes. Full formatted result stored at: /spill/out.txt. Read it.))"));
+  CHECK(!hasUpstreamSpillNotice(R"((Omitted 42 bytes. Full formatted result stored at: /spill/out.txt))"));
+  CHECK(!hasUpstreamSpillNotice("\n\n(ordinary output)"));
+
+  // DSH-N 自身 applySpillPolicy 结构：无 tail、带 Tail preview、spill 写入失败、shell 输出截断提示
+  const std::string native_notice =
+      "\n\n...[Output spilled to disk: /tmp/spill.txt (total 100 bytes, 50 characters omitted). "
+      "Use \x60read\x60 with \x60offset\x60 and \x60limit\x60 to inspect full output.]";
+  const auto native_no_tail = projectShellCard("pwsh", described_args, cwd_meta, "HEAD" + native_notice + "\n");
+  CHECK(native_no_tail.tool_variant == ToolVariant::Generic);
+  const auto native_tail = projectShellCard(
+      "pwsh", described_args, cwd_meta, "HEAD" + native_notice + "\n\n--- Tail preview ---\ntail\n[exit code: 9]");
+  CHECK(native_tail.tool_variant == ToolVariant::Generic);
+  CHECK(!native_tail.has_exit_code && !native_tail.null_exit_code);
+  const auto native_bad_suffix = projectShellCard(
+      "bash", described_args, cwd_meta, "HEAD" + native_notice + "\n\n--- Preview ---\nactual");
+  CHECK(native_bad_suffix.tool_variant == ToolVariant::Bash);
+  CHECK(hasNativeSpillNotice("HEAD" + native_notice + "\n"));
+  CHECK(hasNativeSpillNotice("HEAD" + native_notice + "\n\n--- Tail preview ---\nany tail"));
+  CHECK(hasNativeSpillNotice(native_notice.substr(2)));
+  CHECK(!hasNativeSpillNotice("HEAD" + native_notice.substr(2)));
+  CHECK(!hasNativeSpillNotice("HEAD" + native_notice + "\nmore"));
+  CHECK(!hasNativeSpillNotice("HEAD" + native_notice + "\n\n--- Tail preview ---"));
+  const auto spill_failed =
+      projectShellCard("bash", described_args, cwd_meta, "partial\n...[output truncated; spill write failed]");
+  CHECK(spill_failed.tool_variant == ToolVariant::Generic);
+  CHECK(projectShellCard("bash", described_args, cwd_meta, "ok...[output truncated; spill write failed]").tool_variant ==
+        ToolVariant::Bash);
+  CHECK(projectShellCard("bash", described_args, cwd_meta, "...[output truncated; spill write failed]").tool_variant ==
+        ToolVariant::Bash);
+  CHECK(!hasNativeSpillWriteFailed("ok...[output truncated; spill write failed]"));
+  CHECK(!hasNativeSpillWriteFailed("...[output truncated; spill write failed]"));
+  CHECK(hasNativeSpillWriteFailed("ok\n...[output truncated; spill write failed]"));
+  CHECK(projectShellCard("bash", described_args, cwd_meta, "partial\n[output truncated]").tool_variant ==
+        ToolVariant::Generic);
+  CHECK(projectShellCard("bash", described_args, cwd_meta,
+                         "partial\n[output truncated; full output: C:/tmp/out.log]").tool_variant ==
+        ToolVariant::Generic);
+  CHECK(projectShellCard("bash", described_args, cwd_meta,
+                         "partial\n[output truncated; spilled first 64 MiB (truncated) to: C:/tmp/out.log]").tool_variant ==
+        ToolVariant::Generic);
+  CHECK(projectShellCard("bash", described_args, cwd_meta, "echo '[output truncated]'").tool_variant ==
+        ToolVariant::Bash);
+  CHECK(projectShellCard("bash", described_args, cwd_meta, "[output truncated; full output: C:/tmp/out.log]").tool_variant ==
+        ToolVariant::Generic);
+  CHECK(projectShellCard("bash", described_args, cwd_meta, "literal[output truncated]").tool_variant ==
+        ToolVariant::Bash);
+
+  // 退出码只按完整原始 output 末尾解析：>64KB 预览里的伪标记不得生效，真实尾标记仍须读出
+  const std::string big_with_tail = "x\n[exit code: 5]\n" + std::string(70000, 'a') + "\n[exit code: 7]";
+  const auto big = projectShellCard("bash", described_args, cwd_meta, big_with_tail);
+  CHECK(big.tool_variant == ToolVariant::Bash);
+  CHECK(big.tool_output_utf8.size() <= 65536);
+  CHECK(big.has_exit_code && big.exit_code == 7);
+  const std::string big_only_preview_marker = "x\n[exit code: 5]\n" + std::string(70000, 'a');
+  const auto big2 = projectShellCard("bash", described_args, cwd_meta, big_only_preview_marker);
+  CHECK(big2.tool_variant == ToolVariant::Bash);
+  CHECK(!big2.has_exit_code && !big2.null_exit_code);
+  const auto exit_mid = projectShellCard("bash", described_args, cwd_meta, "[exit code: 4]\nhi");
+  CHECK(!exit_mid.has_exit_code && !exit_mid.null_exit_code);
+  const auto exit_trail_nl = projectShellCard("bash", described_args, cwd_meta, "hi\n[exit code: 5]\n");
+  CHECK(!exit_trail_nl.has_exit_code && !exit_trail_nl.null_exit_code);
+  const auto exit_null = projectShellCard("bash", described_args, cwd_meta, "hi\n[exit code: null]");
+  CHECK(exit_null.null_exit_code && !exit_null.has_exit_code);
+  const auto exit_signal = projectShellCard("bash", described_args, cwd_meta, "hi\n[killed by signal: SIGTERM]");
+  CHECK(exit_signal.exit_signal == L"SIGTERM");
+  CHECK(!exit_signal.has_exit_code);
+
+  // 32KB 参数预览截断后不得重解析 downgrade：投影阶段用完整参数判出的 Bash 保留
+  const std::string huge_args =
+      R"({"description":"check","command":"echo hi","padding":")" + std::string(40000, 'x') + R"("})";
+  const auto truncated = projectShellCard("bash", huge_args, cwd_meta, "ok");
+  CHECK(truncated.tool_variant == ToolVariant::Bash);
+  CHECK(!truncated.tool_args_complete);
+  CHECK(truncated.tool_args_utf8.size() <= 32768);
+  // 完整但畸形/非对象的参数仍是无效参数，执行结果落地后保持通用卡
+  const auto malformed = projectShellCard("bash", "not-json", cwd_meta, "ok");
+  CHECK(malformed.tool_variant == ToolVariant::Generic);
+  CHECK(malformed.tool_args_complete);
+  const auto non_object = projectShellCard("bash", R"([1,2,3])", cwd_meta, "ok");
+  CHECK(non_object.tool_variant == ToolVariant::Generic);
+
+  // 截断 args 的结算：仅当 populate 已判 Bash、且按完整 args 得到的 description/cwd 事实满足才保留
+  const std::string huge_padding = std::string(40000, 'x');
+  const std::string huge_bad_desc =
+      R"({"description":7,"command":"echo hi","padding":")" + huge_padding + R"("})";
+  const auto trunc_bad_desc = projectShellCard("bash", huge_bad_desc, R"({"cwd":"E:/ws","exitCode":0})", "out");
+  CHECK(trunc_bad_desc.tool_variant == ToolVariant::Generic);
+  CHECK(!trunc_bad_desc.tool_args_complete);
+  const std::string huge_omitted = R"({"command":"echo hi","padding":")" + huge_padding + R"("})";
+  const auto trunc_omitted_no_cwd = projectShellCard("bash", huge_omitted, R"({"exitCode":0})", "out");
+  CHECK(trunc_omitted_no_cwd.tool_variant == ToolVariant::Generic);
+  CHECK(!trunc_omitted_no_cwd.tool_args_complete);
+  const auto trunc_omitted_rel_cwd = projectShellCard("bash", huge_omitted, R"({"cwd":"ws","exitCode":0})", "out");
+  CHECK(trunc_omitted_rel_cwd.tool_variant == ToolVariant::Generic);
+  const auto trunc_omitted_cwd = projectShellCard("bash", huge_omitted, cwd_meta, "out");
+  CHECK(trunc_omitted_cwd.tool_variant == ToolVariant::Bash);
+  const auto trunc_legacy_omitted = projectShellCard("powershell", huge_omitted, cwd_meta, "out");
+  CHECK(trunc_legacy_omitted.tool_variant == ToolVariant::Generic);
+  const std::string huge_described =
+      R"({"description":"check","command":"echo hi","padding":")" + huge_padding + R"("})";
+  const auto trunc_legacy_described = projectShellCard("run_shell", huge_described, cwd_meta, "out");
+  CHECK(trunc_legacy_described.tool_variant == ToolVariant::Bash);
+
+  // 同一 callId 的第二次 tool/result（上下文剪枝 SurfaceReplace）：不得因首次 attach 已降级而丢失初始 Bash 事实
+  {
+    using nlohmann::json;
+    const std::string call_id = "call_pruned_shell";
+    const json call_event = {{"seq", 1},
+                             {"type", "tool/call"},
+                             {"time", 1700000001000},
+                             {"data",
+                              {{"turn", 1},
+                               {"step", 1},
+                               {"callId", call_id},
+                               {"name", "bash"},
+                               {"arguments", huge_described}}}};
+    auto make_result = [&](uint64_t seq, const std::string& text) {
+      return json{{"seq", seq},
+                  {"type", "tool/result"},
+                  {"time", 1700000001000 + seq},
+                  {"data",
+                   {{"turn", 1},
+                    {"step", 1},
+                    {"message",
+                     {{"role", "tool"},
+                      {"toolCallId", call_id},
+                      {"toolName", "bash"},
+                      {"content", json::array({{{"type", "text"}, {"text", text}}})}}},
+                    {"meta", {{"kind", "foreground"}, {"cwd", "E:/ws"}, {"exitCode", 0}}}}}};
+    };
+    // 第一次结果带 DSH-N spill 结构 → 截断 args 路径下 previous_terminal=true 但 statusless 降为 Generic
+    const std::string spilled_text = "HEAD" + native_notice + "\n\n--- Tail preview ---\nTAIL";
+    const std::string pruned_text = "HEAD\n\n[... 999 characters omitted during context pruning ...]\n\nTAIL";
+    std::vector<dsh::compat::SessionEvent> events;
+    events.push_back(parseLine(call_event.dump()));
+    events.push_back(parseLine(make_result(2, spilled_text).dump()));
+    auto replaced = parseLine(make_result(3, pruned_text).dump());
+    replaced.surface_op = dsh::compat::SurfaceReplace{2, 2};
+    events.push_back(std::move(replaced));
+    dsh::ui::SessionViewProjector::Options opts;
+    opts.workspace_utf8 = "E:/ws";
+    opts.english = false;
+    const auto view = dsh::ui::SessionViewProjector::projectEvents(events, opts);
+    const ChatDisplayItem* pruned_item = nullptr;
+    for (const auto& it : view.items) {
+      if (it.kind == ChatDisplayItem::Kind::ToolCall && it.tool_name == L"bash") pruned_item = &it;
+    }
+    CHECK(pruned_item != nullptr);
+    if (pruned_item) {
+      CHECK(!pruned_item->tool_args_complete);
+      CHECK(pruned_item->shell_started_terminal);
+      CHECK(pruned_item->tool_output_utf8.find("context pruning") != std::string::npos);
+      CHECK(pruned_item->tool_variant == ToolVariant::Bash);
+      CHECK(pruned_item->has_exit_code && pruned_item->exit_code == 0);
+    }
+  }
+
+  // 描述空白按 JS trim（含 U+3000/NBSP/LS/PS/FEFF），零宽空格 U+200B 不是空白
+  const std::string u_blank =
+      R"({"description":"\u3000\u00a0\u2028\u2029\ufeff\u2000\u200a\u205f\t \n","command":"echo hi"})";
+  CHECK(projectShellCard("bash", u_blank, cwd_meta, "ok").tool_variant == ToolVariant::Generic);
+  CHECK(projectPtcShellSubCall("pwsh", u_blank, cwd_meta, "ok").variant == ToolVariant::Generic);
+  CHECK(projectShellCard("bash", R"({"description":"\u200b","command":"echo hi"})", cwd_meta, "ok").tool_variant ==
+        ToolVariant::Bash);
+  CHECK(projectShellCard("bash", R"({"description":"\u3000Run echo\u3000","command":"echo hi"})", cwd_meta, "ok").tool_variant ==
+        ToolVariant::Bash);
+
+  // 共享参数合法性：command/timeoutMs/workdir/run_in_background 与 DSH-N 别名归一化
+  CHECK(projectShellCard("bash", R"({"description":"x"})", cwd_meta, "ok").tool_variant == ToolVariant::Generic);
+  CHECK(projectShellCard("bash", R"({"command":"\u3000\u00a0"})", cwd_meta, "ok").tool_variant == ToolVariant::Generic);
+  CHECK(projectShellCard("bash", R"({"command":"echo hi","timeoutMs":0})", cwd_meta, "ok").tool_variant ==
+        ToolVariant::Generic);
+  CHECK(projectShellCard("bash", R"({"command":"echo hi","timeoutMs":-1})", cwd_meta, "ok").tool_variant ==
+        ToolVariant::Generic);
+  CHECK(projectShellCard("bash", R"({"command":"echo hi","timeoutMs":"5"})", cwd_meta, "ok").tool_variant ==
+        ToolVariant::Generic);
+  CHECK(projectShellCard("bash", R"({"command":"echo hi","timeoutMs":1.5})", cwd_meta, "ok").tool_variant ==
+        ToolVariant::Bash);
+  CHECK(projectShellCard("bash", R"({"command":"echo hi","run_in_background":"yes"})", cwd_meta, "ok").tool_variant ==
+        ToolVariant::Generic);
+  CHECK(projectShellCard("bash", R"({"command":"echo hi","workdir":7})", cwd_meta, "ok").tool_variant ==
+        ToolVariant::Generic);
+  CHECK(projectShellCard("bash", R"({"command":"echo hi","cwd":"E:/ws","timeout":1.5})", cwd_meta, "ok").tool_variant ==
+        ToolVariant::Bash);
+  CHECK(projectShellCard("bash", R"({"command":"echo hi","timeout":0})", cwd_meta, "ok").tool_variant ==
+        ToolVariant::Generic);
+  CHECK(projectShellCard("bash", R"({"command":"echo hi","cwd":7})", cwd_meta, "ok").tool_variant ==
+        ToolVariant::Generic);
+
+  // PTC 子调用：后台标志、isError 优先、spill 通用化、运行中省略 description 仍保留 Bash
+  const auto ptc_bg = projectPtcShellSubCall(
+      "bash", bg_args, R"({"kind":"background","jobId":"job_1","cwd":"E:/ws"})", "Started background job \x60job_1\x60");
+  CHECK(ptc_bg.variant == ToolVariant::Bash);
+  CHECK(ptc_bg.background && !ptc_bg.running);
+  const auto ptc_bg_meta = projectPtcShellSubCall("pwsh", omitted_args, R"({"background":true})", "ack");
+  CHECK(ptc_bg_meta.variant == ToolVariant::Bash);
+  CHECK(ptc_bg_meta.background);
+  const auto ptc_bg_promoted = projectPtcShellSubCall("bash", bg_args, promoted_meta, promoted_tail);
+  CHECK(ptc_bg_promoted.variant == ToolVariant::Bash);
+  CHECK(ptc_bg_promoted.background);
+  const auto ptc_err = projectPtcShellSubCall("bash", described_args, cwd_meta, "boom\n[exit code: 7]", true);
+  CHECK(ptc_err.variant == ToolVariant::Generic);
+  CHECK(ptc_err.is_error && !ptc_err.background);
+  const auto ptc_err_bg = projectPtcShellSubCall("bash", bg_args, cwd_meta, "boom", true);
+  CHECK(ptc_err_bg.variant == ToolVariant::Generic);
+  CHECK(ptc_err_bg.is_error && ptc_err_bg.background);
+  CHECK(projectPtcShellSubCall("pwsh", described_args, cwd_meta, "out\n\n" + up_notice).variant == ToolVariant::Generic);
+  CHECK(projectPtcShellSubCall("bash", described_args, cwd_meta, "HEAD" + native_notice + "\n").variant ==
+        ToolVariant::Generic);
+  const auto ptc_running = projectPtcRunningShellSubCall("pwsh", omitted_args);
+  CHECK(ptc_running.variant == ToolVariant::Bash);
+  CHECK(ptc_running.running && !ptc_running.background);
+  const auto ptc_running_invalid = projectPtcRunningShellSubCall("bash", R"({"description":"x"})");
+  CHECK(ptc_running_invalid.variant == ToolVariant::Generic);
+  CHECK(ptc_running_invalid.running);
+  const auto ptc_running_bg = projectPtcRunningShellSubCall("bash", bg_args);
+  CHECK(ptc_running_bg.variant == ToolVariant::Bash);
+  CHECK(ptc_running_bg.running && ptc_running_bg.background);
+  const auto ptc_running_omitted = projectPtcRunningShellSubCall("bash", omitted_args);
+  CHECK(ptc_running_omitted.variant == ToolVariant::Bash && ptc_running_omitted.running);
+}
+
 }  // namespace
 
 int main() {
@@ -755,6 +1075,7 @@ int main() {
   testReadImageProjectionFacts();
   testShellTerminalCardVariants();
   testPtcShellSubCallVariants();
+  testShellStatuslessExitAndBackgroundContracts();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All SessionViewProjector headless tests passed!\n";
