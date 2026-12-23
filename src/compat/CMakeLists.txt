@@ -12,6 +12,7 @@ add_library(dsh_compat STATIC
   session_export.cpp
   session_export_archive.cpp
   storage_json.cpp
+  workspace_v3.cpp
   credentials_yaml_internal.cpp
   credentials.cpp
   authorization.cpp

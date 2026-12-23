@@ -47,17 +47,31 @@ Result<void> savePerRecordJson(const std::filesystem::path& storages_root,
                                int version,
                                const nlohmann::json& record);
 
-// ---- Workspace 域（storages/workspace.json, version: 2） ----
+// ---- Workspace 域（storages/workspace.json, 当前 version: 3；兼容只到 v2） ----
+
+struct DirectoryResource {
+  std::string kind = "dir";
+  std::string path;
+};
+
+struct WorkspaceEnvironment {
+  std::string id;
+  std::vector<DirectoryResource> resources;
+  std::string created_at_iso;
+  std::string updated_at_iso;
+};
 
 struct WorkspaceRecord {
   std::string id;
-  std::string path;
+  std::string path;  // v3 兼容视图：default 环境主目录（首资源）；写入不持久化该字段
   std::string title;
+  std::string default_environment_id;
   std::vector<std::string> session_ids;
   int64_t created_at_ms = 0;
   int64_t updated_at_ms = 0;
   std::string created_at_iso;
   std::string updated_at_iso;
+  // v2 迁移原记录（含未知字段）；v3 不写回、不持久化未知字段。
   nlohmann::json raw_extra = nlohmann::json::object();
 };
 
@@ -72,6 +86,16 @@ struct WorkspaceSnapshot {
   std::vector<std::string> pinned_session_ids;
   nlohmann::json pending_mutation = nullptr;
   std::unordered_map<std::string, WorkspaceRecord> workspaces;
+  std::unordered_map<std::string, WorkspaceEnvironment> environments;
+};
+
+struct WorkspaceMigrationReport {
+  bool migrated = false;
+  int from_version = 0;
+  size_t discarded_unknown_fields = 0;
+  std::vector<std::string> discarded_unknown_keys;
+  std::filesystem::path backup_path;
+  std::string backup_sha256;
 };
 
 struct CachedSessionListMeta {
@@ -85,7 +109,8 @@ public:
   explicit WorkspaceStore(std::filesystem::path storages_root)
       : storages_root_(std::move(storages_root)) {}
 
-  Result<WorkspaceSnapshot> load() const;
+  // v3 读取/严格校验；v2 自动备份后迁移；v3 pendingMutation 按上游语义恢复；v1/v4 拒读。
+  Result<WorkspaceSnapshot> load(WorkspaceMigrationReport* report = nullptr) const;
   Result<void> save(const WorkspaceSnapshot& snap) const;
 
   // 读取单会话投影缓存（storages/session_projcache）中的标题、空白态与最后提问时间

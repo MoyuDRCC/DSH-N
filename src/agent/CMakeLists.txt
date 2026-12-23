@@ -20,6 +20,7 @@ add_library(dsh_agent STATIC
   request_header_tracker.cpp
   todo_reminder.cpp
   workspace_changes.cpp
+  workspace/workspace_registry.cpp
   turn_maintenance.cpp
   agent_loop.cpp
   agent_loop_events.cpp

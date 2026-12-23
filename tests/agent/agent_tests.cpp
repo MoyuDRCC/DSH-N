@@ -1,4 +1,9 @@
 #include "agent/agent_loop.h"
+#include "agent/workspace/workspace_registry.h"
+#include "compat/storage_json.h"
+#include "compat/locks.h"
+#include <sstream>
+#include <cstdlib>
 #include "agent/context_gov.h"
 #include "agent/session_manager.h"
 #include "agent/session_repair.h"
@@ -3094,6 +3099,363 @@ void testBuildToolResultPruneEventsB() {
   }
 }
 
+
+void testWorkspaceV3StorageAndRegistry() {
+  using namespace dsh;
+  using Json = nlohmann::json;
+  auto u8 = [](const std::filesystem::path& p) {
+    return dsh::utf::wideToUtf8(p.wstring());
+  };
+  auto writeText = [](const std::filesystem::path& p, const std::string& s) {
+    std::filesystem::create_directories(p.parent_path());
+    std::ofstream out(p, std::ios::binary | std::ios::trunc); out.write(s.data(), (std::streamsize)s.size());
+  };
+  auto readText = [](const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary); std::ostringstream ss; ss << in.rdbuf(); return ss.str();
+  };
+  auto writeJson = [&](const std::filesystem::path& p, const Json& j) { writeText(p, j.dump(2) + "\n"); };
+  auto backupCount = [](const std::filesystem::path& home) {
+    size_t n = 0; const auto root = home / "backups" / "wp25";
+    std::error_code ec; if (std::filesystem::exists(root, ec))
+      for (const auto& entry : std::filesystem::recursive_directory_iterator(root, ec)) { if (entry.is_regular_file()) ++n; }
+    return n;
+  };
+  auto makeWork = [&](const std::string& title,
+                      std::vector<std::string> sids, const std::string& created, const std::string& updated) {
+    Json r = Json::object(); r["title"] = title; r["sessionIds"] = sids; r["createdAt"] = created; r["updatedAt"] = updated;
+    return r;
+  };
+
+  // W-M1/W-M2：v2→v3 自动备份/严格 schema/幂等不改写。
+  {
+    TempDir h; const auto storages = h.path / "storages"; const auto file = storages / "workspace.json";
+    const std::string pathA = u8(h.path / "gone-alpha"), pathB = u8(h.path / "gone-beta");
+    Json v2 = Json::object();
+    v2["unit"] = {{"name", "workspace"}, {"version", 2}};
+    v2["global"] = {{"initialized", true}, {"defaultWorkspaceId", "ws-a"},
+                    {"workspaceIds", {"ws-a", "ws-b"}}, {"archivedSessionIds", {"s-arch"}},
+                    {"pinnedSessionIds", {"s-pin", "s-pin2"}}};
+    Json ra = makeWork("工作 A", {"s1", "s2"}, "2026-01-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z");
+    ra["path"] = pathA; ra["rawFlag"] = true; ra["nestedRaw"] = {{"x", 1}};
+    Json rb = makeWork("B", {}, "2026-02-01T00:00:00.000Z", "2026-02-02T00:00:00.000Z");
+    rb["path"] = pathB; rb["legacySort"] = 5;
+    v2["tables"] = {{"workspaces", {{"ws-a", ra}, {"ws-b", rb}}}};
+    const std::string original = v2.dump(2) + "\n"; writeText(file, original);
+    compat::WorkspaceStore store(storages); compat::WorkspaceMigrationReport rep;
+    auto loaded = store.load(&rep); CHECK(loaded.ok());
+    if (loaded.ok()) {
+      const auto& snap = loaded.value();
+      CHECK(rep.migrated && rep.from_version == 2 && rep.discarded_unknown_fields == 3);
+      CHECK(rep.discarded_unknown_keys.size() == 3 &&
+            std::find(rep.discarded_unknown_keys.begin(), rep.discarded_unknown_keys.end(), "rawFlag") != rep.discarded_unknown_keys.end() &&
+            std::find(rep.discarded_unknown_keys.begin(), rep.discarded_unknown_keys.end(), "nestedRaw") != rep.discarded_unknown_keys.end() &&
+            std::find(rep.discarded_unknown_keys.begin(), rep.discarded_unknown_keys.end(), "legacySort") != rep.discarded_unknown_keys.end());
+      CHECK(snap.initialized && snap.default_workspace_id == "ws-a");
+      CHECK(snap.workspace_ids == std::vector<std::string>({"ws-a", "ws-b"}));
+      CHECK(snap.archived_session_ids == std::vector<std::string>({"s-arch"}));
+      CHECK(snap.pinned_session_ids == std::vector<std::string>({"s-pin", "s-pin2"}));
+      CHECK(snap.workspaces.size() == 2 && snap.environments.size() == 2);
+      const auto& a = snap.workspaces.at("ws-a"); const auto& b = snap.workspaces.at("ws-b");
+      CHECK(a.title == "工作 A" && b.title == "B");
+      CHECK(a.session_ids == std::vector<std::string>({"s1", "s2"}) && b.session_ids.empty());
+      CHECK(a.created_at_iso == "2026-01-01T00:00:00.000Z" && a.updated_at_iso == "2026-01-02T00:00:00.000Z");
+      CHECK(b.created_at_iso == "2026-02-01T00:00:00.000Z" && b.updated_at_iso == "2026-02-02T00:00:00.000Z");
+      CHECK(a.default_environment_id.rfind("env-", 0) == 0 && b.default_environment_id.rfind("env-", 0) == 0);
+      CHECK(a.default_environment_id != b.default_environment_id && a.path == pathA && b.path == pathB);
+      const auto& ea = snap.environments.at(a.default_environment_id); const auto& eb = snap.environments.at(b.default_environment_id);
+      CHECK(ea.resources.size() == 1 && ea.resources[0].kind == "dir" && ea.resources[0].path == pathA);
+      CHECK(eb.resources.size() == 1 && eb.resources[0].path == pathB);
+      CHECK(ea.created_at_iso == a.created_at_iso && ea.updated_at_iso == a.created_at_iso);
+      CHECK(eb.created_at_iso == b.created_at_iso && eb.updated_at_iso == b.created_at_iso);
+      CHECK(ea.updated_at_iso != a.updated_at_iso && eb.updated_at_iso != b.updated_at_iso);
+      const std::string backups = u8(rep.backup_path);
+      CHECK(rep.backup_path.filename() == "workspace.unit-v2.json");
+      CHECK(backups.find("backups\\wp25\\") != std::string::npos || backups.find("backups/wp25/") != std::string::npos);
+      CHECK(readText(rep.backup_path) == original && rep.backup_sha256 == crypto::sha256Hex(original));
+      CHECK(rep.backup_sha256 == crypto::sha256Hex(readText(rep.backup_path)));
+      const std::string migratedText = readText(file); const auto migrated = Json::parse(migratedText);
+      if (const char* sampleOut = std::getenv("DSH_WP25_SAMPLE_OUT")) writeText(std::filesystem::path(sampleOut), migratedText);
+      // 旧 DSH-N 的 load 边界等价断言：旧期望 version=2/compatible={1} 读新 v3 被拒且不写。
+      auto oldReader = compat::loadSingleJsonUnit(storages, "workspace", 2, {1});
+      CHECK(!oldReader.ok() && oldReader.error().code == "VERSION_MISMATCH");
+      CHECK(oldReader.error().message.find("version 3") != std::string::npos);
+      CHECK(readText(file) == migratedText);
+      CHECK(migrated["unit"]["version"] == 3);
+      CHECK(migrated["tables"]["workspaces"]["ws-a"].contains("defaultEnvironmentId"));
+      CHECK(!migrated["tables"]["workspaces"]["ws-a"].contains("path"));
+      CHECK(!migrated["tables"]["workspaces"]["ws-a"].contains("rawFlag"));
+      CHECK(!migrated["tables"]["workspaces"]["ws-a"].contains("nestedRaw"));
+      CHECK(!migrated["tables"]["workspaces"]["ws-b"].contains("legacySort"));
+      CHECK(migrated["tables"]["workspaces"]["ws-a"].size() == 5);
+      CHECK(migrated["tables"]["environments"].size() == 2);
+      CHECK(migrated["global"].size() == 5);
+      const auto mtime = std::filesystem::last_write_time(file);
+      const size_t backupsBefore = backupCount(h.path);
+      for (int i = 0; i < 2; ++i) {
+        compat::WorkspaceMigrationReport again; auto l2 = store.load(&again);
+        CHECK(l2.ok() && !again.migrated && again.discarded_unknown_fields == 0);
+        if (l2.ok()) {
+          CHECK(l2.value().environments.size() == 2 && l2.value().workspace_ids == snap.workspace_ids);
+          CHECK(l2.value().workspaces.at("ws-a").default_environment_id == a.default_environment_id);
+        }
+        CHECK(readText(file) == migratedText);
+        CHECK(std::filesystem::last_write_time(file) == mtime);
+        CHECK(backupCount(h.path) == backupsBefore && backupsBefore == 1);
+      }
+    }
+  }
+
+  // W-M3：上游形状 v3（同目录两 ws、双资源环境、default 指向已删、缺省 session 集合）。
+  {
+    TempDir h; const auto storages = h.path / "storages"; const auto file = storages / "workspace.json";
+    const auto dirA = h.path / "same-dir"; std::filesystem::create_directories(dirA);
+    const std::string main = u8(dirA), missing = u8(h.path / "missing-second");
+    Json v3 = Json::object(); v3["unit"] = {{"name", "workspace"}, {"version", 3}};
+    v3["global"] = {{"initialized", true}, {"defaultWorkspaceId", "deleted-ws"}, {"workspaceIds", {"w1", "w2"}}};
+    v3["tables"] = Json::object();
+    v3["tables"]["workspaces"] = Json::object();
+    v3["tables"]["workspaces"]["w1"] = {{"title", "one"}, {"defaultEnvironmentId", "env-one"},
+      {"sessionIds", {"s1"}}, {"createdAt", "2026-03-01T00:00:00.000Z"}, {"updatedAt", "2026-03-01T00:00:00.000Z"}};
+    v3["tables"]["workspaces"]["w2"] = {{"title", "two"}, {"defaultEnvironmentId", "env-two"},
+      {"sessionIds", Json::array()}, {"createdAt", "2026-03-01T00:00:00.000Z"}, {"updatedAt", "2026-03-01T00:00:00.000Z"}};
+    v3["tables"]["environments"] = Json::object();
+    v3["tables"]["environments"]["env-one"] = {{"resources", {{{"kind", "dir"}, {"path", main}}, {{"kind", "dir"}, {"path", missing}}}},
+      {"createdAt", "2026-03-01T00:00:00.000Z"}, {"updatedAt", "2026-03-01T00:00:00.000Z"}};
+    v3["tables"]["environments"]["env-two"] = {{"resources", {{{"kind", "dir"}, {"path", main}}}},
+      {"createdAt", "2026-03-01T00:00:00.000Z"}, {"updatedAt", "2026-03-01T00:00:00.000Z"}};
+    writeJson(file, v3); const std::string raw = readText(file); const auto mtime = std::filesystem::last_write_time(file);
+    compat::WorkspaceStore store(storages); compat::WorkspaceMigrationReport rep; auto loaded = store.load(&rep);
+    CHECK(loaded.ok() && !rep.migrated && backupCount(h.path) == 0);
+    CHECK(readText(file) == raw && std::filesystem::last_write_time(file) == mtime);
+    if (loaded.ok()) {
+      CHECK(loaded.value().default_workspace_id == "deleted-ws");
+      CHECK(loaded.value().workspaces.size() == 2 && loaded.value().environments.size() == 2);
+      CHECK(loaded.value().workspaces.at("w1").default_environment_id == "env-one");
+      CHECK(loaded.value().environments.at("env-one").resources.size() == 2);
+      CHECK(loaded.value().workspaces.at("w1").path == main && loaded.value().workspaces.at("w2").path == main);
+    }
+    agent::WorkspaceRegistry reg(h.path); CHECK(reg.open().ok());
+    CHECK(readText(file) == raw && std::filesystem::last_write_time(file) == mtime);
+    auto snap = reg.snapshot(); CHECK(snap->workspaces.size() == 2 && snap->environments.size() == 2);
+    auto checked = reg.checkResources({{"dir", main}, {"dir", missing}, {"dir", "ssh://host/abs"}});
+    CHECK(checked.ok()); CHECK(checked.value().unavailable == std::vector<std::string>({missing}));
+    CHECK(checked.value().items.size() == 3 && !checked.value().items[2].local);
+    // updateEnvironment 已存缺失目录原地保留、不重新 stat；新增目录才要求 canonical。
+    auto missingEnvUpdate = reg.updateEnvironment("env-one", {{"dir", main}, {"dir", missing}});
+    CHECK(missingEnvUpdate.ok() && missingEnvUpdate.value().resources.size() == 2 &&
+          missingEnvUpdate.value().resources[0].path == main && missingEnvUpdate.value().resources[1].path == missing);
+    CHECK(reg.snapshot()->environments.at("env-one").resources[1].path == missing);
+  }
+
+  // W-M4：new 对 v1/0/4 一律拒读，不改字节/不备份；v1 文案提示先升级到 v2。
+  {
+    for (int version : {1, 0, 4}) {
+      TempDir h; const auto storages = h.path / "storages"; const auto file = storages / "workspace.json";
+      Json bad = Json::object(); bad["unit"] = {{"name", "workspace"}, {"version", version}};
+      bad["global"] = {{"initialized", true}, {"workspaceIds", Json::array()}}; bad["tables"] = Json::object();
+      writeJson(file, bad); const std::string raw = readText(file);
+      compat::WorkspaceStore store(storages); auto loaded = store.load();
+      CHECK(!loaded.ok() && loaded.error().code == "VERSION_MISMATCH");
+      CHECK(loaded.error().message.find(std::to_string(version)) != std::string::npos);
+      if (version == 1) { CHECK(loaded.error().message.find("v1") != std::string::npos && loaded.error().message.find("v2") != std::string::npos &&
+                                loaded.error().message.find("upgrade") != std::string::npos); }
+      CHECK(readText(file) == raw && backupCount(h.path) == 0);
+      agent::WorkspaceRegistry reg(h.path); CHECK(!reg.open().ok()); CHECK(!reg.isOpen());
+      CHECK(reg.snapshot()->ordered_workspace_ids.empty() && !reg.snapshot()->initialized);
+      CHECK(reg.rename("x", "y").error().code == "WORKSPACE_REGISTRY_NOT_OPENED");
+      CHECK(!reg.open().ok() && readText(file) == raw && backupCount(h.path) == 0);
+    }
+  }
+
+  // W-M5：坏 v3 fail-closed（不发布快照、不自动删、无写）；缺环境/悬空/重复/坏 JSON。
+  auto expectV3Rejected = [&](const Json& badDoc, const std::string& needle) {
+    TempDir h; const auto storages = h.path / "storages"; const auto file = storages / "workspace.json";
+    writeJson(file, badDoc); const std::string raw = readText(file);
+    compat::WorkspaceStore store(storages); auto loaded = store.load();
+    CHECK(!loaded.ok()); CHECK(loaded.error().message.find(needle) != std::string::npos);
+    CHECK(loaded.error().message.find("workspace.json") != std::string::npos);
+    CHECK(readText(file) == raw && backupCount(h.path) == 0);
+    agent::WorkspaceRegistry reg(h.path); CHECK(!reg.open().ok()); CHECK(!reg.snapshot()->initialized);
+    CHECK(readText(file) == raw);
+  };
+  {
+    Json base = Json::object(); base["unit"] = {{"name", "workspace"}, {"version", 3}};
+    base["global"] = {{"initialized", true}, {"workspaceIds", {"w1"}}};
+    base["tables"] = Json::object();
+    base["tables"]["workspaces"] = {{"w1", {{"title", "t"}, {"defaultEnvironmentId", "env-missing"}, {"sessionIds", Json::array()},
+      {"createdAt", "2026-01-01T00:00:00.000Z"}, {"updatedAt", "2026-01-01T00:00:00.000Z"}}}};
+    base["tables"]["environments"] = Json::object();
+    expectV3Rejected(base, "env-missing");
+    Json dup = base; dup["tables"]["environments"]["env-other"] = {{"resources", {{{"kind", "dir"}, {"path", "/x"}}}}, {"createdAt", "x"}, {"updatedAt", "x"}};
+    expectV3Rejected(dup, "env-missing");
+    Json dupOrder = base; dupOrder["tables"]["environments"]["env-missing"] = {{"resources", {{{"kind", "dir"}, {"path", "/x"}}}}, {"createdAt", "x"}, {"updatedAt", "x"}};
+    dupOrder["global"]["workspaceIds"] = {"w1", "w1"}; expectV3Rejected(dupOrder, "repeats workspace");
+    Json dupEnv = dupOrder; dupEnv["global"]["workspaceIds"] = {"w1", "w2"};
+    dupEnv["tables"]["workspaces"]["w2"] = {{"title", "u"}, {"defaultEnvironmentId", "env-missing"}, {"sessionIds", Json::array()}, {"createdAt", "x"}, {"updatedAt", "x"}};
+    expectV3Rejected(dupEnv, "named by both");
+    TempDir h; const auto storages = h.path / "storages"; const auto file = storages / "workspace.json";
+    const std::string broken = "{\"unit\":{\"name\":\"workspace\",\"version\":3}"; writeText(file, broken);
+    compat::WorkspaceStore store(storages); auto loaded = store.load(); CHECK(!loaded.ok()); CHECK(readText(file) == broken);
+    agent::WorkspaceRegistry reg(h.path); CHECK(!reg.open().ok()); CHECK(readText(file) == broken);
+  }
+
+  // W-M5/W-M6：v2 备份后 save 失败（只读原文件）→原 v2 字节不动、完整备份在；解除后重试成功且 env 不重复。
+  {
+    TempDir h; const auto storages = h.path / "storages"; const auto file = storages / "workspace.json";
+    const std::string oldPath = u8(h.path / "gone-retry");
+    Json v2 = Json::object(); v2["unit"] = {{"name", "workspace"}, {"version", 2}};
+    v2["global"] = {{"initialized", true}, {"defaultWorkspaceId", "ws-r"}, {"workspaceIds", {"ws-r"}}, {"archivedSessionIds", Json::array()}, {"pinnedSessionIds", Json::array()}};
+    v2["tables"] = {{"workspaces", {{"ws-r", {{"path", oldPath}, {"title", "Retry"}, {"sessionIds", {"s1"}},
+       {"createdAt", "2026-04-01T00:00:00.000Z"}, {"updatedAt", "2026-04-01T00:00:00.000Z"}}}}}};
+    const std::string original = v2.dump(2) + "\n"; writeText(file, original);
+    std::filesystem::permissions(file, std::filesystem::perms::owner_read, std::filesystem::perm_options::replace);
+    compat::WorkspaceStore store(storages); compat::WorkspaceMigrationReport failed; auto bad = store.load(&failed);
+    std::filesystem::permissions(file, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+    CHECK(!bad.ok()); CHECK(!failed.migrated); CHECK(readText(file) == original);
+    CHECK(Json::parse(readText(file))["unit"]["version"] == 2);
+    CHECK(backupCount(h.path) == 1);
+    std::filesystem::path backupFile;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(h.path / "backups" / "wp25"))
+      if (entry.is_regular_file()) backupFile = entry.path();
+    CHECK(!backupFile.empty() && readText(backupFile) == original);
+    compat::WorkspaceMigrationReport rep; auto good = store.load(&rep); CHECK(good.ok() && rep.migrated);
+    CHECK(readText(file).find("\"version\": 3") != std::string::npos);
+    CHECK(backupCount(h.path) >= 1 && readText(backupFile) == original);
+    if (good.ok()) {
+      CHECK(good.value().environments.size() == 1 && good.value().workspace_ids == std::vector<std::string>({"ws-r"}));
+      CHECK(good.value().workspaces.at("ws-r").default_environment_id == good.value().environments.begin()->first);
+      compat::WorkspaceMigrationReport third; auto again = store.load(&third); CHECK(again.ok() && !third.migrated && again.value().environments.size() == 1);
+    }
+  }
+
+  // pendingMutation：按上游 recover 规则（pending id 不在 order；删 record、未引用 env、清标记）。
+  {
+    TempDir h; const auto storages = h.path / "storages"; const auto file = storages / "workspace.json";
+    auto makePending = [&](const std::string& op, const std::string& wid, bool keepInOrder) {
+      Json d = Json::object(); d["unit"] = {{"name", "workspace"}, {"version", 3}};
+      d["global"] = {{"initialized", true}, {"workspaceIds", keepInOrder ? Json::array({"w-keep", wid}) : Json::array({"w-keep"})},
+                     {"archivedSessionIds", Json::array()}, {"pinnedSessionIds", Json::array()}, {"pendingMutation", {{"operation", op}, {"workspaceId", wid}}}};
+      d["tables"] = Json::object();
+      d["tables"]["workspaces"] = {{"w-keep", {{"title", "keep"}, {"defaultEnvironmentId", "env-keep"}, {"sessionIds", {"s-keep"}},
+          {"createdAt", "2026-05-01T00:00:00.000Z"}, {"updatedAt", "2026-05-01T00:00:00.000Z"}}},
+        {wid, {{"title", "pending"}, {"defaultEnvironmentId", "env-pending"}, {"sessionIds", {"s-pending"}},
+          {"createdAt", "2026-05-01T00:00:00.000Z"}, {"updatedAt", "2026-05-01T00:00:00.000Z"}}}};
+      d["tables"]["environments"] = {{"env-keep", {{"resources", {{{"kind", "dir"}, {"path", "C:\\pending-keep"}}}}, {"createdAt", "x"}, {"updatedAt", "x"}}},
+          {"env-pending", {{"resources", {{{"kind", "dir"}, {"path", "C:\\pending-gone"}}}}, {"createdAt", "x"}, {"updatedAt", "x"}}}};
+      return d;
+    };
+    writeJson(file, makePending("create", "w-pending", false));
+    compat::WorkspaceStore store(storages); auto rec = store.load(); CHECK(rec.ok());
+    auto recovered = Json::parse(readText(file));
+    CHECK(!recovered["global"].contains("pendingMutation"));
+    CHECK(!recovered["tables"]["workspaces"].contains("w-pending"));
+    CHECK(!recovered["tables"]["environments"].contains("env-pending"));
+    CHECK(recovered["tables"]["workspaces"].contains("w-keep") && recovered["tables"]["environments"].contains("env-keep"));
+    if (rec.ok()) { CHECK(rec.value().workspace_ids == std::vector<std::string>({"w-keep"})); CHECK(rec.value().environments.size() == 1); }
+    const std::string after = readText(file); compat::WorkspaceStore store2(storages); CHECK(store2.load().ok()); CHECK(readText(file) == after);
+    writeJson(file, makePending("delete", "w-pending", false)); auto rec2 = store2.load(); CHECK(rec2.ok());
+    CHECK(Json::parse(readText(file))["tables"]["workspaces"].size() == 1);
+    const std::string afterDelete = readText(file);
+    writeJson(file, makePending("delete", "w-pending", true)); auto badPending = store2.load();
+    CHECK(!badPending.ok() && badPending.error().message.find("still present") != std::string::npos);
+    CHECK(readText(file) != afterDelete); // 写入了夹具本身，但加载失败不应再次改写
+    const std::string preserve = readText(file); auto badAgain = store2.load(); CHECK(!badAgain.ok() && readText(file) == preserve);
+  }
+
+
+  // 最小 AppController 兼容：旧 UI 只用 path 的新 WorkspaceRecord 经 WorkspaceStore::save 仍落成合法 v3。
+  {
+    TempDir h; const auto storages = h.path / "storages"; const auto dir = h.path / "old-ui-dir";
+    std::filesystem::create_directories(dir); const std::string dirPath = u8(dir);
+    compat::WorkspaceSnapshot legacy; legacy.initialized = true;
+    compat::WorkspaceRecord rec; rec.id = "ws-oldui"; rec.path = dirPath; rec.title = "Old UI";
+    rec.created_at_ms = 1768000000000; rec.updated_at_ms = rec.created_at_ms;
+    legacy.default_workspace_id = rec.id; legacy.workspace_ids = {rec.id}; legacy.workspaces[rec.id] = rec;
+    compat::WorkspaceStore store(storages); CHECK(store.save(legacy).ok());
+    auto parsed = Json::parse(readText(storages / "workspace.json"));
+    CHECK(parsed["unit"]["version"] == 3);
+    const auto& wr = parsed["tables"]["workspaces"]["ws-oldui"];
+    CHECK(wr.contains("defaultEnvironmentId") && !wr.contains("path") && wr.size() == 5);
+    const std::string envId = wr["defaultEnvironmentId"].get<std::string>();
+    CHECK(parsed["tables"]["environments"].contains(envId));
+    CHECK(parsed["tables"]["environments"][envId]["resources"][0]["path"] == dirPath);
+    auto reloaded = store.load(); CHECK(reloaded.ok() && reloaded.value().workspaces.at("ws-oldui").path == dirPath);
+    if (reloaded.ok()) {
+      auto next = reloaded.value(); next.workspaces.at("ws-oldui").title = "Renamed by old UI";
+      next.archived_session_ids.push_back("s-arch");
+      CHECK(store.save(next).ok());
+      auto after = store.load(); CHECK(after.ok() && after.value().workspaces.size() == 1 && after.value().environments.size() == 1);
+      if (after.ok()) CHECK(after.value().workspaces.at("ws-oldui").title == "Renamed by old UI" && after.value().archived_session_ids == std::vector<std::string>({"s-arch"}));
+    }
+  }
+  // Host Registry 核心：create（同目录可多组）/rename/attach/reorder/updateEnvironment/check/remove/订阅/失败不发布。
+  {
+    TempDir h; const auto dirMain = h.path / "main"; const auto dirExtra = h.path / "extra";
+    std::filesystem::create_directories(dirMain); std::filesystem::create_directories(dirExtra);
+    const std::string main = u8(dirMain), extra = u8(dirExtra);
+    agent::WorkspaceRegistry reg(h.path); CHECK(reg.open().ok());
+    int events = 0; uint64_t lastRev = 0;
+    auto sub = reg.subscribe([&](const agent::DomainChange& c) { ++events; lastRev = c.revision; });
+    auto first = reg.create(main); CHECK(first.ok());
+    CHECK(first.ok() && first.value().title == "main" && first.value().default_environment_id.rfind("env-", 0) == 0);
+    std::string id1; if (first.ok()) id1 = first.value().id;
+    CHECK(reg.snapshot()->revision == 1 && events == 1 && lastRev == 1);
+    CHECK(reg.snapshot()->default_workspace_id == id1);
+    if (!first.ok()) return;
+    auto env1 = reg.environment(first.value().default_environment_id); CHECK(env1.has_value() && env1->resources.size() == 1 && env1->resources[0].path == main);
+    auto second = reg.create(main, "Second"); CHECK(second.ok());
+    CHECK(second.ok() && second.value().title == "Second" && second.value().id != id1);
+    std::string id2; if (second.ok()) id2 = second.value().id;
+    CHECK(reg.snapshot()->workspaces.size() == 2 && reg.snapshot()->ordered_workspace_ids == std::vector<std::string>({id2, id1}));
+    CHECK(reg.snapshot()->default_workspace_id == id1 && events == 2);
+    CHECK(reg.resolveByPath(main).has_value() && reg.resolveByPath(main)->id == id2); // workspaceIds 顺序首个
+    CHECK(reg.rename(id2, "Second").ok() && reg.snapshot()->revision == 3 && events == 3);
+    CHECK(reg.rename(id2, "Second").ok() && reg.snapshot()->revision == 4); // 允许同名
+    CHECK(reg.rename("missing", "x").error().code == "workspace-not-found");
+    CHECK(reg.attachSession(id1, "s1").ok()); CHECK(reg.attachSession(id1, "s2", "s1").ok());
+    auto ws1 = reg.snapshot()->workspaces.at(id1); CHECK(ws1.session_ids == std::vector<std::string>({"s2", "s1"}));
+    const uint64_t revAfterAttach = reg.snapshot()->revision; const int eventsAfterAttach = events;
+    CHECK(reg.attachSession(id1, "s1").ok() && reg.snapshot()->revision == revAfterAttach && events == eventsAfterAttach);
+    auto owned = reg.attachSession(id2, "s1"); CHECK(!owned.ok() && owned.error().code == "session-owned" && reg.snapshot()->revision == revAfterAttach);
+    CHECK(reg.resolveBySession("s1").has_value() && reg.resolveBySession("s1")->id == id1);
+    CHECK(reg.resolveBySession("unknown") == std::nullopt);
+    auto order = reg.reorder(id2, id1); CHECK(order.ok());
+    CHECK(reg.snapshot()->ordered_workspace_ids == std::vector<std::string>({id2, id1})); // 已在锚点前：幂等不改序
+    CHECK(reg.reorder(id1, std::nullopt).ok()); CHECK(reg.snapshot()->ordered_workspace_ids.back() == id1);
+    auto badOrder = reg.reorder(id1, "missing"); CHECK(!badOrder.ok() && badOrder.error().code == "workspace-not-found");
+    auto updated = reg.updateEnvironment(first.value().default_environment_id, {{"dir", main}, {"dir", extra}});
+    CHECK(updated.ok() && updated.value().resources.size() == 2 && updated.value().resources[1].path == extra);
+    CHECK(reg.updateEnvironment(first.value().default_environment_id, {}).error().code == "environment-resources-invalid");
+    CHECK(reg.updateEnvironment("missing-env", {{"dir", main}}).error().code == "environment-not-found");
+    CHECK(reg.updateEnvironment(first.value().default_environment_id, {{"dir", u8(h.path / "nope")}}).error().code == "environment-resources-invalid");
+    CHECK(reg.updateEnvironment(first.value().default_environment_id, {{"dir", "relative-dir"}}).error().code == "environment-resources-invalid");
+    auto sshCheck = reg.checkResources({{"dir", "ssh://host/abs"}}); CHECK(sshCheck.ok() && sshCheck.value().unavailable.empty() && !sshCheck.value().items[0].local);
+    auto missingCheck = reg.checkResources({{"dir", main}, {"dir", u8(h.path / "nope")}}); CHECK(missingCheck.ok() && missingCheck.value().unavailable.size() == 1);
+    // 保存失败不改变内存快照/revision，恢复权限后可重试成功。
+    const auto file = h.path / "storages" / "workspace.json"; const std::string before = readText(file); const uint64_t revBeforeFail = reg.snapshot()->revision;
+    std::filesystem::permissions(file, std::filesystem::perms::owner_read, std::filesystem::perm_options::replace);
+    auto failRename = reg.rename(id2, "should-not-commit");
+    std::filesystem::permissions(file, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+    CHECK(!failRename.ok()); CHECK(readText(file) == before); CHECK(reg.snapshot()->revision == revBeforeFail && reg.snapshot()->workspaces.at(id2).title == "Second");
+    CHECK(reg.rename(id2, "now-commits").ok() && reg.snapshot()->workspaces.at(id2).title == "now-commits");
+    const std::string env2 = reg.snapshot()->workspaces.at(id2).default_environment_id;
+    CHECK(reg.remove(id2).ok()); CHECK(!reg.snapshot()->workspaces.contains(id2) && !reg.snapshot()->environments.contains(env2));
+    CHECK(reg.remove("missing").error().code == "workspace-not-found");
+    const std::string env1Id = reg.snapshot()->workspaces.at(id1).default_environment_id;
+    CHECK(reg.remove(id1).ok()); CHECK(reg.snapshot()->ordered_workspace_ids.empty() && reg.snapshot()->environments.empty());
+    CHECK(reg.snapshot()->default_workspace_id.has_value() && *reg.snapshot()->default_workspace_id == id1); // 上游保留首次身份
+    sub.reset();
+    TempDir h2; auto sshReg = agent::WorkspaceRegistry(h2.path); CHECK(sshReg.open().ok());
+    auto sshWs = sshReg.create("ssh://host/abs"); CHECK(sshWs.ok());
+    if (sshWs.ok()) {
+      auto rejected = sshReg.updateEnvironment(sshWs.value().default_environment_id, {{"dir", main}});
+      CHECK(!rejected.ok() && rejected.error().code == "environment-resources-invalid");
+      CHECK(sshReg.snapshot()->environments.at(sshWs.value().default_environment_id).resources[0].path == "ssh://host/abs");
+    }
+  }
+}
+
+
 }  // namespace
 
 int main() {
@@ -3109,6 +3471,7 @@ int main() {
   testFeedbackPersistenceAndAutoApprovalPolicy();
   testPruneIdempotencyAndStrictSnapshotIntegrity();
   testInboxAtomicSteerAndMultimodalSnapshot();
+  testWorkspaceV3StorageAndRegistry();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All M2 dsh_llm & dsh_agent tests passed!\n";
