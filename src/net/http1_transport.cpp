@@ -1070,13 +1070,57 @@ public:
 
       const std::string_view initial_body(raw_buf.data() + body_start, raw_buf.size() - body_start);
 
+      // 响应正文读尽（Content-Length 精确对齐，或 chunked 终止块 + trailer 读尽）且双方同意 keep-alive 时把连接放回池。
+      // SSE（text/event-stream）是长连接事件流：不归池，连接随请求结束关闭。
+      bool is_event_stream = false;
+      for (const auto& [hk, hv] : cur_headers) {
+        if (toLowerAscii(hk) == "content-type" && toLowerAscii(hv).find("text/event-stream") != std::string::npos) {
+          is_event_stream = true;
+        }
+      }
+      auto returnConnectionToPool = [&]() {
+        if (is_event_stream) return;
+        bool keep_alive = http_version == "1.1";
+        bool saw_close = false;  // close 是终态，不能被后面的 keep-alive 覆盖
+        for (const auto& v : headerValues(meta, "connection")) {
+          for (const auto& t : splitHeaderList(v)) {
+            if (t == "close") saw_close = true;
+            else if (t == "keep-alive") keep_alive = true;
+          }
+        }
+        for (const auto& [hk, hv] : cur_headers) {
+          if (toLowerAscii(hk) != "connection") continue;
+          for (const auto& t : splitHeaderList(hv)) {
+            if (t == "close") saw_close = true;
+          }
+        }
+        if (saw_close) keep_alive = false;
+        if (!keep_alive) return;
+        std::scoped_lock lk(pool_mu_);
+        const auto now = std::chrono::steady_clock::now();
+        size_t total_idle = 0;
+        for (auto it = idle_.begin(); it != idle_.end();) {
+          std::erase_if(it->second, [&](const IdleStream& e) { return now - e.since > kIdleTtl; });
+          if (it->second.empty()) {
+            it = idle_.erase(it);
+          } else {
+            total_idle += it->second.size();
+            ++it;
+          }
+        }
+        auto& bucket = idle_[pool_key];
+        if (bucket.size() < 2 && total_idle < 8) bucket.push_back(IdleStream{std::move(stream), now});
+      };
+
       if (is_chunked) {
         ChunkedBodyDecoder decoder;
         if (!initial_body.empty()) {
           const auto ds = decoder.feed(initial_body, emit);
-          if (ds == ChunkedBodyDecoder::Status::Done || ds == ChunkedBodyDecoder::Status::AbortedBySink) {
+          if (ds == ChunkedBodyDecoder::Status::Done) {
+            returnConnectionToPool();
             return finishBody();
           }
+          if (ds == ChunkedBodyDecoder::Status::AbortedBySink) return finishBody();
           if (ds == ChunkedBodyDecoder::Status::Malformed) {
             return Error::make(ErrorDomain::Network, "MALFORMED_CHUNKED_BODY",
                                "Invalid HTTP chunked encoding", true);
@@ -1092,9 +1136,11 @@ public:
                                "Connection closed before terminal 0-length chunk", true);
           }
           const auto ds = decoder.feed(std::string_view(io_buf.data(), n.value()), emit);
-          if (ds == ChunkedBodyDecoder::Status::Done || ds == ChunkedBodyDecoder::Status::AbortedBySink) {
+          if (ds == ChunkedBodyDecoder::Status::Done) {
+            returnConnectionToPool();
             return finishBody();
           }
+          if (ds == ChunkedBodyDecoder::Status::AbortedBySink) return finishBody();
           if (ds == ChunkedBodyDecoder::Status::Malformed) {
             return Error::make(ErrorDomain::Network, "MALFORMED_CHUNKED_BODY",
                                "Invalid HTTP chunked encoding", true);
@@ -1124,38 +1170,8 @@ public:
         }
         auto fin = finishBody();
         if (!fin) return fin.error();
-        // 正文与 Content-Length 精确对齐（头部读缓冲里没有多余字节）且双方同意 keep-alive 时才放回池
-        bool keep_alive = http_version == "1.1";
-        bool saw_close = false;  // close 是终态，不能被后面的 keep-alive 覆盖
-        for (const auto& v : headerValues(meta, "connection")) {
-          for (const auto& t : splitHeaderList(v)) {
-            if (t == "close") saw_close = true;
-            else if (t == "keep-alive") keep_alive = true;
-          }
-        }
-        for (const auto& [k, v] : cur_headers) {
-          if (toLowerAscii(k) != "connection") continue;
-          for (const auto& t : splitHeaderList(v)) {
-            if (t == "close") saw_close = true;
-          }
-        }
-        if (saw_close) keep_alive = false;
-        if (keep_alive && initial_body.size() <= *content_length) {
-          std::scoped_lock lk(pool_mu_);
-          const auto now = std::chrono::steady_clock::now();
-          size_t total_idle = 0;
-          for (auto it = idle_.begin(); it != idle_.end();) {
-            std::erase_if(it->second, [&](const IdleStream& e) { return now - e.since > kIdleTtl; });
-            if (it->second.empty()) {
-              it = idle_.erase(it);
-            } else {
-              total_idle += it->second.size();
-              ++it;
-            }
-          }
-          auto& bucket = idle_[pool_key];
-          if (bucket.size() < 2 && total_idle < 8) bucket.push_back(IdleStream{std::move(stream), now});
-        }
+        // 正文与 Content-Length 精确对齐（头部读缓冲里没有多余字节）时才放回池
+        if (initial_body.size() <= *content_length) returnConnectionToPool();
         return fin;
       }
 
