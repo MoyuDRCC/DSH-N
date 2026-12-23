@@ -2,6 +2,9 @@
 /build/
 /out/
 /dist/
+
+# Local plugin demos (not tracked)
+/examples/
 /cmake-build-*/
 
 # IDE & Editor

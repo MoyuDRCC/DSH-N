@@ -176,6 +176,9 @@ public:
   MainPage activePage() const noexcept { return active_page_; }
   ConversationTab activeConversationTab() const noexcept { return conversation_tab_; }
   SettingsSection activeSettingsSection() const noexcept { return settings_section_; }
+  // 当前选中的 settings.section 条目 id（设置导航的插件/内置 React 分区）。
+  const std::string& activePluginSettingsSection() const noexcept { return settings_plugin_section_; }
+  void setPluginSettingsSection(std::string section_id) { settings_plugin_section_ = std::move(section_id); }
   SessionFilterMode sessionFilterMode() const noexcept { return session_filter_mode_; }
   SessionGroupMode sessionGroupMode() const noexcept { return session_group_mode_; }
   SessionOrderMode sessionOrderMode() const noexcept { return session_order_mode_; }

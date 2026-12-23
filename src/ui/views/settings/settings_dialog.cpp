@@ -145,7 +145,7 @@ void renderSettingsDialog(const std::shared_ptr<AppController>& ctrl) {
               el::ui::Column(
                   el::Mod().fillMaxWidth().padding(12.f, 10.f, 12.f, 16.f).gapSize(4.f),
                   [&]() {
-                    // 导航项对齐原版 SettingsRoot / settings.section（插件统一由主侧栏一级「插件」页进入）
+                    // 设置固定分区导航项
                     struct NavItem {
                       SettingsSection sec;
                       DshIcon icon;
@@ -158,7 +158,6 @@ void renderSettingsDialog(const std::shared_ptr<AppController>& ctrl) {
                         {SettingsSection::Models, DshIcon::DatabaseModels, L"模型", L"Models"},
                         {SettingsSection::Ssh, DshIcon::TerminalPrompt, L"SSH 远程", L"SSH Remotes"},
                         {SettingsSection::Presets, DshIcon::BotPreset, L"Agent 预设", L"Agent presets"},
-                        {SettingsSection::PluginSettings, DshIcon::Sparkle, L"插件设置", L"Plugin settings"},
                     };
                     const SettingsSection cur = ctrl->activeSettingsSection();
                     for (const auto& item : kNav) {
@@ -190,6 +189,39 @@ void renderSettingsDialog(const std::shared_ptr<AppController>& ctrl) {
                             nf.weight = 400;
                             nf.lineHeight = 22.f;
                             el::ui::TextProps tp{ctrl->tr(item.zh, item.en), el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                            tp.fontSpec = &nf;
+                            tp.maxLines = 1;
+                            tp.ellipsis = true;
+                            el::ui::Text(tp, el::Mod().growWeight(1.f));
+                          });
+                    }
+                    // settings.section 的每个条目各对应一项导航；固定分区之后逐条列出已注册的 React 设置分区。
+                    const auto plugin_sections = ctrl->uiPluginHost().settingsSectionEntries();
+                    const std::string active_plugin_section = ctrl->activePluginSettingsSection();
+                    for (const auto& entry : plugin_sections) {
+                      const bool active = cur == SettingsSection::PluginSettings && active_plugin_section == entry.id;
+                      const el::Color rest_bg = active ? pal.nav_active_bg : el::Color(0u);
+                      renderHoverSurface(
+                          el::LayoutKind::Row,
+                          el::Mod().fillMaxWidth().fixedHeight(40.f).padding(12.f, 0.f, 16.f, 0.f)
+                              .gapSize(8.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+                          rest_bg, pal.bg_hover, 12.f, el::Color(0u), 0.f,
+                          [ctrl, id = entry.id](el::Event& ev) {
+                            if (ev.type == el::EventType::PointerDown && ev.button == 0) {
+                              ctrl->setPluginSettingsSection(id);
+                              ctrl->setSettingsSection(SettingsSection::PluginSettings);
+                              ev.stop();
+                              return true;
+                            }
+                            return false;
+                          },
+                          [&]() {
+                            renderDshIcon(DshIcon::Sparkle, 16.f, pal.text_primary);
+                            el::FontSpec nf = el::Tok::font(el::Tk::kFontBase);
+                            nf.size = 14.f;
+                            nf.weight = 400;
+                            nf.lineHeight = 22.f;
+                            el::ui::TextProps tp{entry.title, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
                             tp.fontSpec = &nf;
                             tp.maxLines = 1;
                             tp.ellipsis = true;
@@ -251,11 +283,16 @@ void renderSettingsDialog(const std::shared_ptr<AppController>& ctrl) {
 
             const auto sec = ctrl->activeSettingsSection();
             if (sec == SettingsSection::PluginSettings) {
-              // React Surface 独立 WebView2 视图：不放进外层 Scroll，按整个内容区高度布局。
+              // React Surface 独立 WebView2 视图：只渲染选中的 settings.section 条目；未选中则用第一条。
+              const auto entries = ctrl->uiPluginHost().settingsSectionEntries();
+              std::string chosen = ctrl->activePluginSettingsSection();
+              bool exists = false;
+              for (const auto& e : entries) { if (e.id == chosen) { exists = true; break; } }
+              if (!exists) chosen = entries.empty() ? std::string{} : entries.front().id;
               el::ui::Column(el::Mod().fixedWidth(content_w).fixedHeight(body_h)
                                      .padding(24.f, 0.f, 15.f, 24.f), [&]() {
                 ctrl->uiPluginHost().renderSettingsSurfaceSection(
-                    pal, [ctrl]() { ctrl->setSettingsSection(SettingsSection::General); });
+                    pal, [ctrl]() { ctrl->setSettingsSection(SettingsSection::General); }, chosen);
               });
             } else {
               el::ui::ScrollProps body_sp;

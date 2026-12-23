@@ -72,7 +72,7 @@ std::string surfaceEntryKey(std::string_view slot, std::string_view plugin_id, s
   return key;
 }
 
-// settings.section 的导航身份标题：优先双语字段，其次 rc.4 风格的 label。
+// 提取设置分区条目的导航标题：优先双语字段，其次通用 label。
 std::string surfaceEntryTitle(const nlohmann::json& item, bool en) {
   const char* localized[2] = {en ? "titleEn" : "titleZh", en ? "labelEn" : "labelZh"};
   for (const char* key : localized) {
@@ -95,7 +95,7 @@ bool UiPluginHost::ensureSurfaceHost() {
   auto broker = std::make_shared<SlotBroker>();
   broker->declareSlot(kSurfacePluginPageSlot, SlotKind::List, "(built-in:surface)");
   broker->declareSlot(kSettingsSectionSlot, SlotKind::List, "(built-in:settings)");
-  // HostApiDispatcher 声明的其余槽位（rc.4 list/keyed + 原生槽位别名）也要在 SlotBroker 里声明，
+  // HostApiDispatcher 声明的其余槽位（含原生槽位别名）也要在 SlotBroker 里声明，
   // 否则 registerEntry 找不到槽位直接返回 0，React 组件不会渲染。
   for (const auto& s : plugin::HostApiDispatcher::listDeclaredSlots().value("slots", nlohmann::json::array())) {
     const std::string name = s.value("name", std::string{});
@@ -141,7 +141,7 @@ bool UiPluginHost::ensureSurfaceHost() {
       const std::string slot = jsonString(intent, "slot");
       const std::string action = jsonString(intent, "intent");
       if (plugin_id.empty() || action.empty()) return;
-      // rc.4 组件回传的意图等价于原生槽位的 slot_action，直接投递给脚本插件的 dsh.slots.onAction。
+      // 组件回传的意图走 slot_action 通道，直接投递给脚本插件的 dsh.slots.onAction。
       nlohmann::json payload = jsonField(intent, "payload");
       dispatchSlotAction(plugin_id, slot, action,
                          payload.is_null() ? nlohmann::json::object() : payload);
@@ -192,6 +192,27 @@ bool UiPluginHost::seatHasEntries(std::string_view slot_key) {
     seat_cache_rev_ = rev;
   }
   return seat_nonempty_.contains(std::string(slot_key));
+}
+
+// 设置导航的数据源：settings.section 槽位的顶层条目（按 id 去重，标题按当前语言取 titleZh/titleEn/label/title）。
+std::vector<UiPluginHost::SettingsNavEntry> UiPluginHost::settingsSectionEntries() {
+  std::vector<SettingsNavEntry> out;
+  if (!ensureSurfaceHost()) return out;
+  const bool en = bridge_.isEnglish();
+  const nlohmann::json entries = plugin::HostApiDispatcher::surfaceSlotEntries();
+  if (!entries.is_array()) return out;
+  std::unordered_set<std::string> seen;
+  for (const auto& e : entries) {
+    if (jsonString(e, "slot") != kSettingsSectionSlot) continue;
+    const std::string id = jsonString(e, "id");
+    if (id.empty() || !seen.insert(id).second) continue;
+    const auto it = e.find("item");
+    const nlohmann::json item = (it != e.end() && it->is_object()) ? *it : nlohmann::json::object();
+    std::string title = surfaceEntryTitle(item, en);
+    if (title.empty()) title = id;
+    out.push_back({id, utf::utf8ToWide(title)});
+  }
+  return out;
 }
 
 // 渲染一组槽位（逗号分隔）的 React 座位：一个 WebView 渲染该组；组内所有槽位都无条目时不占位。
@@ -465,8 +486,14 @@ void UiPluginHost::renderSurfacePage(const DshPalette& pal) {
 }
 
 // 设置页「插件设置」分区：独立 SlotSurface 视图，只渲染 settings.section 的 React 条目。
-void UiPluginHost::renderSettingsSurfaceSection(const DshPalette& pal, std::function<void()> onBack) {
+void UiPluginHost::renderSettingsSurfaceSection(const DshPalette& pal, std::function<void()> onBack, std::string_view section_id) {
   const bool en = bridge_.isEnglish();
+  // 只渲染选中的 settings.section 条目（无选中时回退为全部）。
+  const std::string view = section_id.empty() ? std::string(kSettingsSectionSlot) : (std::string(kSettingsSectionSlot) + "#" + std::string(section_id));
+  std::wstring heading = en ? L"Plugin settings" : L"插件设置";
+  if (!section_id.empty()) {
+    for (const auto& nav : settingsSectionEntries()) { if (nav.id == section_id) { heading = nav.title; break; } }
+  }
   el::ui::Column(
       el::Mod().fillMaxWidth().fillMaxHeight(),
       [&]() {
@@ -478,7 +505,7 @@ void UiPluginHost::renderSettingsSurfaceSection(const DshPalette& pal, std::func
                       el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
                       tf.size = 14.f;
                       tf.weight = 500;
-                      el::ui::TextProps tp{en ? L"Plugin settings" : L"插件设置", el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                      el::ui::TextProps tp{heading, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
                       tp.fontSpec = &tf;
                       tp.maxLines = 1;
                       tp.ellipsis = true;
@@ -503,6 +530,7 @@ void UiPluginHost::renderSettingsSurfaceSection(const DshPalette& pal, std::func
           surface = settings_surface_;
         }
         if (!surface) return;
+        surface->setView(view);
         // 视图 compose 时绑定当前窗口 UI 投递令牌，后台 broker 变更可安全进入 WebView2。
         surface->bindToCurrentWindow();
         el::ui::Key(0x53555247u, [&]() {

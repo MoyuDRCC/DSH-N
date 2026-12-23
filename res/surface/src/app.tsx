@@ -546,7 +546,7 @@ function HocSlot({ slot }: { slot: Slot }) {
 
 function SlotSection({ slot, view }: { slot: Slot; view?: string }) {
   const shadowed = slot.shadowed || 0;
-  const settingsView = view === 'settings.section';
+  const settingsView = view === 'settings.section' || (view ?? '').startsWith('settings.section#');
   // 座位视图：除 settings.section 外的具名槽位只渲染组件本身，不显示检查器头部与空态。
   const seatView = !!view && !settingsView;
   if (seatView && slot.entries.length === 0) return null;
@@ -604,11 +604,21 @@ function App() {
   const { snapshot } = current;
   const slots = snapshot.slots || [];
   const view = current.view || '';
-  const seat = view !== '' && view !== 'settings.section';
+  const settingsView = view === 'settings.section' || view.startsWith('settings.section#');
+  const seat = view !== '' && !settingsView;
   const embed = view !== '';
-  // 视图可为一个槽位名，或用逗号分隔的一组槽位名（一个座位 WebView 渲染一组槽位）
-  const viewKeys = view ? view.split(',').filter((k) => k.length > 0) : [];
-  const visibleSlots = viewKeys.length ? slots.filter((slot) => viewKeys.includes(slot.key)) : slots;
+  // 视图可为一个槽位名，或用逗号分隔的一组槽位名；`slot#entryId` 只渲染该槽位里 id 匹配的条目（如 settings.section#general）。
+  const viewSpecs = view ? view.split(',').filter((k) => k.length > 0).map((spec) => {
+    const hash = spec.indexOf('#');
+    return hash < 0 ? { key: spec, id: '' } : { key: spec.slice(0, hash), id: spec.slice(hash + 1) };
+  }) : [];
+  const visibleSlots = viewSpecs.length ? slots.flatMap((slot) => {
+    const spec = viewSpecs.find((s) => s.key === slot.key);
+    if (!spec) return [];
+    if (!spec.id) return [slot];
+    const entries = (slot.entries || []).filter((entry) => (entry.id || '') === spec.id);
+    return [{ ...slot, entries }];
+  }) : slots;
   const entries = slots.reduce((n, s) => n + s.entries.length, 0);
   const isPreview = transport === 'preview';
   const locale = snapshot.locale === 'en' ? 'en' : 'zh';

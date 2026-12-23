@@ -160,7 +160,11 @@ public:
   // React Slot Surface 主页面（MainPage::PluginPage 的 __surface__ 页）
   void renderSurfacePage(const DshPalette& pal);
   // 原生设置页「插件设置」分区：独立 SlotSurface 视图，渲染 settings.section 的 React 条目
-  void renderSettingsSurfaceSection(const DshPalette& pal, std::function<void()> onBack);
+  // settings.section 的顶层条目（id + 本地化标题）：设置导航逐条对应一个槽位条目。
+  struct SettingsNavEntry { std::string id; std::wstring title; };
+  std::vector<SettingsNavEntry> settingsSectionEntries();
+  // section_id 非空时只渲染该 settings.section 条目（view = settings.section#<id>）。
+  void renderSettingsSurfaceSection(const DshPalette& pal, std::function<void()> onBack, std::string_view section_id = {});
   // React 座位视图：按槽位名懒建独立 SlotSurface（共享 SlotBroker），供主 UI 具体座位嵌入并渲染该槽位的 React 条目
   std::shared_ptr<SlotSurface> seatSurface(std::string_view slot_key);
   // 该槽位当前是否有可渲染的 React 条目（首次调用会确保 SlotBroker 已建立；按 revision 缓存）

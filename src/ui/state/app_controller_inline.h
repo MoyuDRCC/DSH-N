@@ -622,6 +622,7 @@ private:
   std::string pending_focus_plugin_id_;
   ConversationTab conversation_tab_ = ConversationTab::Chat;
   SettingsSection settings_section_ = SettingsSection::General;
+  std::string settings_plugin_section_;
   SessionFilterMode session_filter_mode_ = SessionFilterMode::Active;
   SessionGroupMode session_group_mode_ = SessionGroupMode::ByWorkspace;
   SessionOrderMode session_order_mode_ = SessionOrderMode::Updated;
