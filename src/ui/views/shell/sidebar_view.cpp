@@ -620,21 +620,8 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
             [&]() {
               renderBrandWordmark(20.f, pal.text_primary, pal.bg_sidebar);
               // React 座位 sidebar.brand.mark（无条目时不占位）
-              if (ctrl->uiPluginHost().seatHasEntries("sidebar.brand.mark")) {
-                if (auto seat = ctrl->uiPluginHost().seatSurface("sidebar.brand.mark")) {
-                  seat->bindToCurrentWindow();
-                  el::ui::Key(0x5342424Du, [seat]() {
-                    el::ui::NativeWebViewProps wp;
-                    wp.controller = seat->controller();
-                    wp.visible = true;
-                    wp.showToolbar = false;
-                    wp.devTools = true;
-                    wp.airspaceAutoHide = true;
-                    el::ui::NativeWebView(wp, el::Mod().fixedWidth(64.f).fixedHeight(28.f));
-                  });
-                }
-              }
-            });
+                            // React 座位 sidebar.brand.mark（高度按条目数自适应）
+              ctrl->uiPluginHost().renderSeat(pal, "sidebar.brand.mark", 28.f, 64.f);            });
 
         // 2) 38px 抬起圆角胶囊「新会话」按钮行（局部 Scope + 60fps 局部 tick 驱动快捷键淡入，不触发全局 requestCompose）
         el::ui::Scope([&]() {
@@ -962,37 +949,10 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
             });
 
         // 4a) React 座位 sidebar.settings：侧栏底部的设置类插件条目（无条目时不占位）
-        if (ctrl->uiPluginHost().seatHasEntries("sidebar.settings")) {
-          if (auto seat = ctrl->uiPluginHost().seatSurface("sidebar.settings")) {
-            seat->bindToCurrentWindow();
-            el::ui::Key(0x53455354u, [seat]() {
-              el::ui::NativeWebViewProps wp;
-              wp.controller = seat->controller();
-              wp.visible = true;
-              wp.showToolbar = false;
-              wp.devTools = true;
-              wp.airspaceAutoHide = true;
-              el::ui::NativeWebView(wp, el::Mod().fillMaxWidth().fixedHeight(32.f));
-            });
-          }
-        }
-        // 4b) React 座位 sidebar.footer.action：插件贡献的侧栏底部动作（无条目时不占位）
-        if (ctrl->uiPluginHost().seatHasEntries("sidebar.footer.action")) {
-          if (auto seat = ctrl->uiPluginHost().seatSurface("sidebar.footer.action")) {
-            seat->bindToCurrentWindow();
-            el::ui::Key(0x53454641u, [&]() {
-              el::ui::NativeWebViewProps wp;
-              wp.controller = seat->controller();
-              wp.visible = true;
-              wp.showToolbar = false;
-              wp.devTools = true;
-              wp.airspaceAutoHide = true;
-              el::ui::NativeWebView(wp, el::Mod().fillMaxWidth().fixedHeight(36.f));
-            });
-          }
-        }
-
-        // React 座位：设置入口/通知、侧栏品牌/工作区/面板/会话动作、配额与提示槽位（无条目时不占位）
+                // 4a) React 座位 sidebar.settings：侧栏底部的设置类插件条目（高度按条目数自适应）
+        ctrl->uiPluginHost().renderSeat(pal, "sidebar.settings", 32.f);        // 4b) React 座位 sidebar.footer.action：插件贡献的侧栏底部动作（无条目时不占位）
+                // 4b) React 座位 sidebar.footer.action：插件贡献的侧栏底部动作（高度按条目数自适应）
+        ctrl->uiPluginHost().renderSeat(pal, "sidebar.footer.action", 36.f);        // React 座位：设置入口/通知、侧栏品牌/工作区/面板/会话动作、配额与提示槽位（无条目时不占位）
         ctrl->uiPluginHost().renderSeat(
             pal,
             "settings.launcher,settings.trigger,settings.notice,settings.launcher.notifications,sidebar,sidebar.brand.name,sidebar.toggle.badge,sidebar.workspaces,sidebar.session.action,sidebar.panellist,sidebar.panellist.actions,sidebar.panellist.trailing,shell.quota-notice,workspace.toast,sidebar.session.row.hover,sidebar.session.row.leading,sidebar.session.row.trailing,sidebar.workspaces.session.row.action",

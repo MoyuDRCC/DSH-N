@@ -628,36 +628,10 @@ void renderComposerTodoBar(const std::shared_ptr<AppController>& ctrl, const Dsh
   renderComposerGoalBar(ctrl, pal);
   ctrl->uiPluginHost().renderComposerTopDockSlot(pal);
   // React 座位 conversation.composer.dock：composer 上方 dock 的插件组件（无条目时不占位）
-  if (ctrl->uiPluginHost().seatHasEntries("conversation.composer.dock")) {
-    if (auto seat = ctrl->uiPluginHost().seatSurface("conversation.composer.dock")) {
-      seat->bindToCurrentWindow();
-      el::ui::Key(0x53454344u, [seat]() {
-        el::ui::NativeWebViewProps wp;
-        wp.controller = seat->controller();
-        wp.visible = true;
-        wp.showToolbar = false;
-        wp.devTools = true;
-        wp.airspaceAutoHide = true;
-        el::ui::NativeWebView(wp, el::Mod().fillMaxWidth().fixedHeight(48.f));
-      });
-    }
-  }
-  // React 座位 conversation.input.dock：输入条 dock 的插件组件（rc.4 的 todo/queue/goal 等），无条目时不占位
-  if (ctrl->uiPluginHost().seatHasEntries("conversation.input.dock")) {
-    if (auto seat = ctrl->uiPluginHost().seatSurface("conversation.input.dock")) {
-      seat->bindToCurrentWindow();
-      el::ui::Key(0x53434944u, [seat]() {
-        el::ui::NativeWebViewProps wp;
-        wp.controller = seat->controller();
-        wp.visible = true;
-        wp.showToolbar = false;
-        wp.devTools = true;
-        wp.airspaceAutoHide = true;
-        el::ui::NativeWebView(wp, el::Mod().fillMaxWidth().fixedHeight(44.f));
-      });
-    }
-  }
-  const auto& todos = ctrl->activeTodos();
+    // React 座位 conversation.composer.dock：composer 上方 dock 的插件组件（高度按条目数自适应）
+  ctrl->uiPluginHost().renderSeat(pal, "conversation.composer.dock", 48.f);  // React 座位 conversation.input.dock：输入条 dock 的插件组件（rc.4 的 todo/queue/goal 等），无条目时不占位
+    // React 座位 conversation.input.dock：输入条 dock 的插件组件（高度按条目数自适应）
+  ctrl->uiPluginHost().renderSeat(pal, "conversation.input.dock", 44.f);  const auto& todos = ctrl->activeTodos();
   if (todos.empty()) return;
 
   el::ui::Key(0xD554u, [&]() {

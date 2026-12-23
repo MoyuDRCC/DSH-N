@@ -209,22 +209,27 @@ bool UiPluginHost::renderSeat(const DshPalette& pal, std::string_view slot_keys,
     start = comma + 1;
   }
   for (const auto key : keys) (void)seatHasEntries(key);
-  uint32_t entry_count = 0;
+  // 条目在座位内的布局与 surface.css 一致：同一槽位条目间距 8px，槽位之间 14px（.surface.seat .slot-body / .slot-list gap）。
+  // 总高度 = Σ(条目数×单条高度 + (条目数-1)×8) + (非空槽位数-1)×14，保证多条不裁剪。
+  float total_height = 0.f;
+  uint32_t non_empty_slots = 0;
   {
     std::scoped_lock clk(seat_cache_mu_);
     for (const auto key : keys) {
       const auto it = seat_entry_counts_.find(std::string(key));
-      if (it != seat_entry_counts_.end()) entry_count += it->second;
+      if (it == seat_entry_counts_.end() || it->second == 0) continue;
+      const float n = static_cast<float>(it->second);
+      total_height += n * height + (n - 1.f) * 8.f;
+      ++non_empty_slots;
     }
   }
-  if (entry_count == 0) return false;
+  if (non_empty_slots == 0) return false;
+  if (non_empty_slots > 1) total_height += static_cast<float>(non_empty_slots - 1) * 14.f;
   auto seat = seatSurface(slot_keys);
   if (!seat) return false;
   seat->bindToCurrentWindow();
   uint64_t key_hash = 14695981039346656037ULL;
   for (unsigned char ch : slot_keys) { key_hash ^= ch; key_hash *= 1099511628211ULL; }
-  // 该组槽位可能同时有多条条目：每个条目按调用方给的单行高度排布，整体高度 = 高度 × 条目数，避免后续条目被裁剪。
-  const float total_height = height * static_cast<float>(entry_count);
   el::ui::Key(key_hash, [seat, total_height, width]() {
     el::ui::NativeWebViewProps wp;
     wp.controller = seat->controller();

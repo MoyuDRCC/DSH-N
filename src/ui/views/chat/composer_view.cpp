@@ -411,21 +411,8 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
           auto emitRightControls = [&]() {
             el::ui::Row(el::Mod().gapSize(group_gap).alignItems(el::Align::Center), [&]() {
               // React 座位 conversation.input.right：插件注册的 React 组件嵌在输入条右侧（无条目时不占位）
-              if (ctrl->uiPluginHost().seatHasEntries("conversation.input.right")) {
-                if (auto seat = ctrl->uiPluginHost().seatSurface("conversation.input.right")) {
-                  seat->bindToCurrentWindow();
-                  el::ui::Key(0x53454952u, [&]() {
-                    el::ui::NativeWebViewProps wp;
-                    wp.controller = seat->controller();
-                    wp.visible = true;
-                    wp.showToolbar = false;
-                    wp.devTools = true;
-                    wp.airspaceAutoHide = true;
-                    el::ui::NativeWebView(wp, el::Mod().fixedWidth(160.f).fixedHeight(28.f));
-                  });
-                }
-              }
-              ctrl->uiPluginHost().renderComposerRightSlot(pal);
+                            // React 座位 conversation.input.right：插件注册的 React 组件嵌在输入条右侧（高度按条目数自适应）
+              ctrl->uiPluginHost().renderSeat(pal, "conversation.input.right", 28.f, 160.f);              ctrl->uiPluginHost().renderComposerRightSlot(pal);
               renderModelEffortPicker(ctrl, pal, model_compact);
 
               if (awaiting_input) {

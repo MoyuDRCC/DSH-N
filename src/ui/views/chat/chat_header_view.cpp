@@ -727,25 +727,9 @@ void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
             });
 
         el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
-          // React 座位 conversation.session.header.utilities / .actions：会话头部右侧插件组件（无条目时不占位）
+          // React 座位 conversation.session.header.utilities / .actions / .corner：会话头部右侧插件组件（高度按条目数自适应）
           for (const char* seat_name : {"conversation.session.header.utilities", "conversation.session.header.actions", "conversation.session.header.corner"}) {
-            if (!ctrl->uiPluginHost().seatHasEntries(seat_name)) continue;
-            if (auto seat = ctrl->uiPluginHost().seatSurface(seat_name)) {
-              seat->bindToCurrentWindow();
-              const std::string seat_key_name(seat_name);
-              const uint64_t seat_ui_key = seat_key_name == "conversation.session.header.utilities" ? 0x53454855u
-                                          : seat_key_name == "conversation.session.header.actions" ? 0x53454841u
-                                                                                                : 0x53454843u;
-              el::ui::Key(seat_ui_key, [seat]() {
-                el::ui::NativeWebViewProps wp;
-                wp.controller = seat->controller();
-                wp.visible = true;
-                wp.showToolbar = false;
-                wp.devTools = true;
-                wp.airspaceAutoHide = true;
-                el::ui::NativeWebView(wp, el::Mod().fixedWidth(120.f).fixedHeight(28.f));
-              });
-            }
+            ctrl->uiPluginHost().renderSeat(pal, seat_name, 28.f, 120.f);
           }
           el::ui::Key(0xD509u, [&]() { renderSessionIslandToggle(ctrl, pal); });
           renderSessionSchedulesHeaderBtn(ctrl, pal);
@@ -880,21 +864,8 @@ void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
                 {}, 400, views_open.get());
           });
           // React 座位 conversation.session.header.views.actions：视图页签行右侧的插件动作（无条目时不占位）
-          if (ctrl->uiPluginHost().seatHasEntries("conversation.session.header.views.actions")) {
-            if (auto seat = ctrl->uiPluginHost().seatSurface("conversation.session.header.views.actions")) {
-              seat->bindToCurrentWindow();
-              el::ui::Key(0x53454856u, [seat]() {
-                el::ui::NativeWebViewProps wp;
-                wp.controller = seat->controller();
-                wp.visible = true;
-                wp.showToolbar = false;
-                wp.devTools = true;
-                wp.airspaceAutoHide = true;
-                el::ui::NativeWebView(wp, el::Mod().fixedWidth(120.f).fixedHeight(28.f));
-              });
-            }
-          }
-        });
+                    // React 座位 conversation.session.header.views.actions：视图页签行右侧的插件动作（高度按条目数自适应）
+          ctrl->uiPluginHost().renderSeat(pal, "conversation.session.header.views.actions", 28.f, 120.f);        });
   }
   el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
 }
