@@ -597,6 +597,24 @@ void testOptionalPluginListingRule() {
   connector.manifest.on_demand_official = true;
   connector.manifest.experimental = false;
   CHECK(dsh::plugin::isOptionalPluginListed(connector));
+  auto plain = optional();
+  plain.manifest.experimental = false;
+  CHECK(!dsh::plugin::isOptionalPluginListed(plain));
+  CHECK(dsh::plugin::isVisibleInPluginsPage(plain));
+  auto bundle = optional();
+  bundle.manifest.source = dsh::plugin::PluginSource::Bundle;
+  CHECK(!dsh::plugin::isOptionalPluginListed(bundle));
+  auto connectorInstalled = optional();
+  connectorInstalled.manifest.official_connector = true;
+  CHECK(dsh::plugin::isListedInPersonalizedPagesCatalog(connectorInstalled));
+  connectorInstalled.installed = false;
+  CHECK(!dsh::plugin::isListedInPersonalizedPagesCatalog(connectorInstalled));
+  gated.manifest.hidden_from_manager = false;
+  gated.state = dsh::plugin::PluginState::Disabled;
+  gated.enabled_intent = false;
+  CHECK(!dsh::plugin::isVisibleInPluginsPage(gated));
+  gated.enabled_intent = true;
+  CHECK(dsh::plugin::isVisibleInPluginsPage(gated));
 }
 
 }  // namespace

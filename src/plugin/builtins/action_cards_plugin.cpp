@@ -127,9 +127,9 @@ std::optional<ActionCardProposal> parseCardJson(std::string_view raw_json,
   }
 }
 
-// 动态描述前后缀（7 个连接器全列时精确 498 字符 <= 500）
+// 动态描述前后缀（7 个连接器全列时精确 482 字符 <= 500）
 constexpr std::string_view kOfficialPluginsDescOpening =
-    "Check DSH\xE2\x80\x99s plugins when the user asks how to do something in this app, whether it can, or says a capability is missing or should change: input, thinking or title display, session search, terminals, worktrees, desktop control, automation, access, approvals, badges or signatures, plugin sources";
+    "Check DSH\xE2\x80\x99s plugins when the user asks how to do something in this app, whether it can, or says a capability is missing or should change: input, thinking or title display, terminals, worktrees, desktop control, automation, access, approvals, badges or signatures, plugin sources";
 constexpr std::string_view kOfficialPluginsDescClosing =
     ". Not a request to develop DSH, even in its repo: load before reading files. Not for other tasks or quoted wishes.";
 
@@ -320,8 +320,7 @@ std::string buildPersonalizedPagesMarkdown(const std::shared_ptr<PluginAdminServ
   if (admin) {
     for (const auto& p : admin->listPlugins()) {
       if (p.manifest.source != PluginSource::Builtin) continue;
-      if (!plugin::isVisibleInPluginsPage(p)) continue;
-      if (p.manifest.official_connector && !p.installed) continue;
+      if (!plugin::isListedInPersonalizedPagesCatalog(p)) continue;
       catalog.push_back(projectBundleCatalogEntry(p));
     }
   }

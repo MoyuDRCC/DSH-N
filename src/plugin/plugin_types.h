@@ -210,6 +210,11 @@ inline bool isVisibleInPluginsPage(const PluginRuntimeInfo& p) noexcept {
   return !(p.manifest.hidden_until_enabled && p.state != PluginState::Active && !p.enabled_intent);
 }
 
+// 个性化页面规划目录沿用页面可见性，仅跳过尚未安装的官方连接器。
+inline bool isListedInPersonalizedPagesCatalog(const PluginRuntimeInfo& p) noexcept {
+  return isVisibleInPluginsPage(p) && !(p.manifest.official_connector && !p.installed);
+}
+
 // 可选插件是否在插件管理页有入口（实验性/按需官方；连接器单独列出）。
 inline bool isOptionalPluginListed(const PluginRuntimeInfo& p) noexcept {
   if (p.manifest.official_connector || p.manifest.source != PluginSource::Builtin) return false;
