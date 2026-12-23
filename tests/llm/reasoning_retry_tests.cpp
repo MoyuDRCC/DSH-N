@@ -2,6 +2,7 @@
 
 #include "llm/protocol_wire.h"
 #include "llm/provider.h"
+#include "llm/provider_catalog.h"
 #include "llm/provider_route_utils.h"
 
 #include <string>
@@ -225,6 +226,171 @@ void testRouteHelpers() {
             body["messages"][3]["content"][0].contains("cache_control"));
 }
 
+// 5) pi-ai 1.11 目录：Google compat 声明、删除/新增模型、modelOverrides 诊断与 Gemini/Claude 线缆行为
+void testPiAi111CatalogAndCompat() {
+  const auto& catalog = builtinProviderCatalog();
+  size_t model_total = 0;
+  for (const auto& provider : catalog) model_total += provider.models.size();
+  DSH_CHECK(catalog.size() == 44);
+  DSH_CHECK(model_total == 1752);
+
+  const CatalogProviderSpec* google = findBuiltinProviderSpec("google");
+  DSH_CHECK(google != nullptr);
+  if (google != nullptr) {
+    DSH_CHECK(google->models.size() == 25);
+    const CatalogModelSpec* gemini25 = findBuiltinModelSpec(*google, "gemini-2.5-pro");
+    DSH_CHECK(gemini25 != nullptr && gemini25->thinking_config == "budget" && gemini25->requires_tool_call_id == 0);
+    const CatalogModelSpec* gemini3 = findBuiltinModelSpec(*google, "gemini-3.5-flash");
+    DSH_CHECK(gemini3 != nullptr && gemini3->thinking_config == "level" && gemini3->requires_tool_call_id == 1);
+    const CatalogModelSpec* gemma4 = findBuiltinModelSpec(*google, "gemma-4-31b-it");
+    DSH_CHECK(gemma4 != nullptr && gemma4->thinking_config == "level" && gemma4->requires_tool_call_id == 0);
+    const CatalogModelSpec* research = findBuiltinModelSpec(*google, "deep-research-preview-04-2026");
+    DSH_CHECK(research != nullptr && research->thinking_config == "budget");
+    const CatalogModelSpec* flash_latest = findBuiltinModelSpec(*google, "gemini-flash-latest");
+    DSH_CHECK(flash_latest != nullptr && flash_latest->reasoning_efforts_specified &&
+              !flash_latest->reasoning_efforts.empty() && flash_latest->reasoning_efforts.front().first == "low");
+  }
+  const CatalogProviderSpec* openai = findBuiltinProviderSpec("openai");
+  DSH_CHECK(openai != nullptr);
+  if (openai != nullptr) {
+    DSH_CHECK(findBuiltinModelSpec(*openai, "gpt-5") == nullptr);
+    DSH_CHECK(findBuiltinModelSpec(*openai, "gpt-6.3-astra") != nullptr);
+    DSH_CHECK(modelOverrideCatalogError(*openai, "gpt-6.3-astra").empty());
+    const std::string stale = modelOverrideCatalogError(*openai, "gpt-5");
+    DSH_CHECK(stale.find("modelOverrides names \"gpt-5\"") != std::string::npos);
+  }
+  const CatalogProviderSpec* anthropic = findBuiltinProviderSpec("anthropic");
+  DSH_CHECK(anthropic != nullptr && findBuiltinModelSpec(*anthropic, "claude-opus-5-6") != nullptr);
+  const CatalogProviderSpec* baseten = findBuiltinProviderSpec("baseten");
+  if (baseten != nullptr) {
+    const CatalogModelSpec* gpt_oss = findBuiltinModelSpec(*baseten, "openai/gpt-oss-120b");
+    DSH_CHECK(gpt_oss != nullptr && gpt_oss->context_window == 131072);
+  }
+
+  // 已保存的失效覆盖只产生诊断并保留配置：既不应用、也不会被当成新模型加入。
+  {
+    compat::NativeUiConfig cfg;
+    compat::ModelRouteProfile prof;
+    prof.provider_id = "openai";
+    compat::ModelOverride stale_ov;
+    stale_ov.name = "Should Not Appear";
+    compat::ModelOverride live_ov;
+    live_ov.name = "Overridden Astra";
+    prof.model_overrides.emplace_back("gpt-5", stale_ov);
+    prof.model_overrides.emplace_back("gpt-6.3-astra", live_ov);
+    cfg.custom_providers.push_back(std::move(prof));
+    ProviderRegistry registry(nullptr, nullptr);
+    registry.loadFromConfig(cfg);
+    bool found_openai = false;
+    for (const auto& info : registry.listProviders()) {
+      if (info.id != "openai") continue;
+      found_openai = true;
+      DSH_CHECK(info.diagnostics.size() == 1);
+      DSH_CHECK(!info.diagnostics.empty() && info.diagnostics[0].find("gpt-5") != std::string::npos);
+      bool stale_present = false;
+      bool live_overridden = false;
+      for (const auto& model : info.models) {
+        if (model.id == "gpt-5") stale_present = true;
+        if (model.id == "gpt-6.3-astra" && model.name == "Overridden Astra") live_overridden = true;
+      }
+      DSH_CHECK(!stale_present);
+      DSH_CHECK(live_overridden);
+    }
+    DSH_CHECK(found_openai);
+  }
+
+  // Gemini 线缆：目录 compat.thinkingConfig 决定 thinkingLevel / thinkingBudget，自定义预算与动态预算均生效。
+  {
+    const auto high = detail::makeLegacyReasoningSpec("high", "high", true);
+    detail::GeminiWireOptions budget_opts;
+    budget_opts.uses_thinking_level = false;
+    const auto budget_body = detail::serializeGeminiBodyEx(makeSimpleReq("gemini-2.5-pro", "high"), high, budget_opts);
+    const auto& budget_tc = budget_body["generationConfig"]["thinkingConfig"];
+    DSH_CHECK(budget_tc["thinkingBudget"] == 32768);
+    DSH_CHECK(budget_tc["includeThoughts"] == true && !budget_tc.contains("thinkingLevel"));
+    compat::ThinkingBudgets custom_budget;
+    custom_budget.high = 4096;
+    budget_opts.thinking_budgets = &custom_budget;
+    const auto custom_body = detail::serializeGeminiBodyEx(makeSimpleReq("gemini-2.5-pro", "high"), high, budget_opts);
+    DSH_CHECK(custom_body["generationConfig"]["thinkingConfig"]["thinkingBudget"] == 4096);
+    budget_opts.thinking_budgets = nullptr;
+    const auto dynamic_body =
+        detail::serializeGeminiBodyEx(makeSimpleReq("deep-research-preview-04-2026", "high"), high, budget_opts);
+    DSH_CHECK(dynamic_body["generationConfig"]["thinkingConfig"]["thinkingBudget"] == -1);
+    detail::GeminiWireOptions level_opts;
+    level_opts.uses_thinking_level = true;
+    const auto level_body = detail::serializeGeminiBodyEx(makeSimpleReq("gemini-pro-latest", "high"), high, level_opts);
+    DSH_CHECK(level_body["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "HIGH");
+    // 旧入口按 pi-ai 1.11 的 ID 回退：Gemini 3 仍走 thinkingLevel；2.5-pro 关闭走 budget 0。
+    const auto legacy_level = ProviderRegistry::serializeGeminiBody(makeSimpleReq("gemini-3.1-pro-preview", "high"), "high", true);
+    DSH_CHECK(legacy_level["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "HIGH");
+    const auto off = detail::makeLegacyReasoningSpec("off", "0", true);
+    const auto off_budget = detail::serializeGeminiBodyEx(makeSimpleReq("gemini-2.5-pro", "off"), off, budget_opts);
+    DSH_CHECK(off_budget["generationConfig"]["thinkingConfig"]["thinkingBudget"] == 0);
+    const auto off_level = detail::serializeGeminiBodyEx(makeSimpleReq("gemini-3.5-flash", "off"),
+                                                         detail::makeLegacyReasoningSpec("off", "", true), level_opts);
+    DSH_CHECK(off_level["generationConfig"]["thinkingConfig"]["thinkingBudget"] == 0);
+  }
+
+  // Gemini functionCall / functionResponse id：requiresToolCallId=true 时规范化为 [A-Za-z0-9_-] 且最长 64；false 时省略。
+  {
+    const auto high = detail::makeLegacyReasoningSpec("high", "high", true);
+    GenerateRequest call_req = makeSimpleReq("gemini-3.5-flash", "high");
+    const std::string raw_id = "call/1?bad" + std::string(80, 'x');
+    Message assistant;
+    assistant.role = Message::Role::Assistant;
+    ContentBlock tool_call;
+    tool_call.type = ContentBlock::Type::ToolCall;
+    tool_call.tool_call_id = raw_id;
+    tool_call.tool_name = "lookup";
+    tool_call.tool_arguments = "{}";
+    assistant.content.push_back(tool_call);
+    call_req.messages.push_back(assistant);
+    Message tool_result;
+    tool_result.role = Message::Role::Tool;
+    tool_result.tool_call_id = raw_id;
+    ContentBlock result_text;
+    result_text.type = ContentBlock::Type::Text;
+    result_text.text = "ok";
+    tool_result.content.push_back(result_text);
+    call_req.messages.push_back(tool_result);
+
+    detail::GeminiWireOptions id_opts;
+    id_opts.uses_thinking_level = true;
+    id_opts.requires_tool_call_id = true;
+    const auto with_id = detail::serializeGeminiBodyEx(call_req, high, id_opts);
+    const std::string expected_id = "call_1_bad" + std::string(54, 'x');
+    DSH_CHECK(with_id["contents"][1]["parts"][0]["functionCall"]["id"] == expected_id);
+    DSH_CHECK(with_id["contents"][2]["parts"][0]["functionResponse"]["id"] == expected_id);
+    id_opts.requires_tool_call_id = false;
+    const auto without_id = detail::serializeGeminiBodyEx(call_req, high, id_opts);
+    DSH_CHECK(!without_id["contents"][1]["parts"][0]["functionCall"].contains("id"));
+    DSH_CHECK(!without_id["contents"][2]["parts"][0]["functionResponse"].contains("id"));
+  }
+
+  // Claude schema_enforcement_failed：终止原因和无状态 SSE 文本都应归为可重试的 SERVER。
+  {
+    std::vector<std::string> finish_reasons;
+    auto on_chunk = [&](const StreamChunk& chunk) {
+      if (chunk.kind == StreamChunk::Kind::FinishReason) finish_reasons.push_back(chunk.finish_reason);
+    };
+    net::SseEvent ev;
+    ev.data = R"({"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"}})";
+    TokenUsage usage;
+    std::optional<Error> sse_error;
+    detail::handleMessagesSseEvent(ev, on_chunk, usage, sse_error);
+    DSH_CHECK(finish_reasons.size() == 1 && finish_reasons[0] == "schema_enforcement_failed");
+    DSH_CHECK(sse_error.has_value());
+    if (sse_error.has_value()) {
+      DSH_CHECK(sse_error->code == "SERVER" && sse_error->retryable && RetryPolicy{}.shouldRetry(*sse_error));
+    }
+    const Error text_err = classifySseStreamError(
+        "", "Claude's output did not match a strict schema (schema_enforcement_failed); the request can be sent again");
+    DSH_CHECK(text_err.code == "SERVER" && text_err.retryable);
+    const Error invalid_err = classifySseStreamError("invalid_request_error", "schema_enforcement_failed");
+    DSH_CHECK(invalid_err.code == "INVALID_REQUEST" && !invalid_err.retryable);
+  }
+}
 }  // namespace
 
 int main() {
@@ -233,5 +399,6 @@ int main() {
   DSH_RUN_CASE("Five protocol reasoning serializers", testFiveProtocolSerializers);
   DSH_RUN_CASE("Unified RetryPolicy::shouldRetry", testUnifiedRetryPolicy);
   DSH_RUN_CASE("Official DeepSeek URL & OpenRouter cache control", testRouteHelpers);
+  DSH_RUN_CASE("pi-ai 1.11 catalog, Gemini compat, schema retry", testPiAi111CatalogAndCompat);
   return dsh::test::finishAndReturn("dsh_llm_reasoning_retry_tests");
 }

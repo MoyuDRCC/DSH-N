@@ -1,0 +1,25 @@
+{
+  "package": "@earendil-works/pi-ai",
+  "version": "1.11.0",
+  "registry_integrity": "sha512-6quCF6jSNXafeD/zgE7rZR8dahTE31w+UQ4WRCzCxqi3Yuzv3dZrtDbmuwV/QfgCWxUJktvwAGWCRYfvbClyjQ==",
+  "tarball_filename": "earendil-works-pi-ai-1.11.0.tgz",
+  "tarball_sha256": "b1ccd2f7bdb787ed8d7ee7255e7354a691f9a0a6108addbc6637ef751453ee01",
+  "source_lock": {
+    "repo": "https://github.com/deepseek-ai/deepseek-harness",
+    "commit": "e018ed8b99eca2bef24dcd5299146e4e9ab002c4",
+    "tag": "dsh-v0.4.0-alpha.1",
+    "pnpm_lock_pi_ai_entry": "'@earendil-works/pi-ai@1.11.0'",
+    "patch": "patches/@earendil-works__pi-ai@1.11.0.patch",
+    "patch_scope": "仅 openai-completions Gemini thought_signature；不改变模型目录 JSON"
+  },
+  "provider_data_generated_sha256": "bebc3125d4b9b9c7ae02a6e7f0625701b56775d56fcd486e39692605b78bcc72",
+  "providers_manifest_sha256": "b7f39c0c204ec1e073c99dc82bf404d3ac815339a4108849c91033aa8467e045",
+  "providers_manifest_generated_at": "2026-12-21T22:00:08.926Z",
+  "provider_data_origin": "e018ed8b99eca2bef24dcd5299146e4e9ab002c4:packages/llm/llm-pi-ai/src/provider-data.generated.ts",
+  "baseline": {
+    "path": "inputs/dshn-pi-ai-1.9.0-baseline.json",
+    "source": "DSH-N 7c33a5a 的 provider_catalog_table.cpp + provider_catalog.cpp 尾部（pi-ai 1.9.0 表快照）及 @earendil-works/pi-ai@1.9.0 raw 中仅用于报告的上游字段",
+    "raw_source": "@earendil-works/pi-ai@1.9.0 tarball sha256 dc9c4beb852d9b97cc99a53c9950d6f7d353e30cb2bc55de8690180af66b0b5c",
+    "sha256": "ccb85f91d91a3e6c48c4c382be56ab7606fd233abed56384b3474be53f768ca0"
+  }
+}

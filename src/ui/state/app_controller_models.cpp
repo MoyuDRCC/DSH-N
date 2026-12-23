@@ -11,6 +11,7 @@
 #include "plugin/services/mcp_manager_service.h"
 #include "ui/state/connectors_controller.h"
 #include "ui/views/plugins/cua_pip_window.h"
+#include "llm/provider_catalog.h"
 
 #include <algorithm>
 #include <chrono>
@@ -127,6 +128,16 @@ void AppController::addOrUpdateCustomProvider(compat::ModelRouteProfile profile)
   if (profile.provider_id.empty()) return;
   if (profile.display_name.empty()) profile.display_name = profile.provider_id;
   if (profile.protocol.empty()) profile.protocol = "openai-completions";
+  if (const auto* spec = llm::findBuiltinProviderSpec(profile.provider_id);
+      spec != nullptr && !profile.models_overridden) {
+    for (const auto& [model_id, ignored] : profile.model_overrides) {
+      const std::string error = llm::modelOverrideCatalogError(*spec, model_id);
+      if (!error.empty()) {
+        showSidebarToast(utf::utf8ToWide(error), ToastTone::Warning);
+        return;
+      }
+    }
+  }
 
   bool replaced = false;
   for (auto& p : config_.custom_providers) {

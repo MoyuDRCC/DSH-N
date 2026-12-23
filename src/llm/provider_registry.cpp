@@ -207,6 +207,7 @@ void ProviderRegistry::unregisterProvider(std::string_view provider_id) {
   std::unique_lock lk(mu_);
   const std::string key(provider_id);
   providers_.erase(key);
+  provider_diagnostics_.erase(key);
   provider_order_.erase(std::remove(provider_order_.begin(), provider_order_.end(), key),
                         provider_order_.end());
 }
@@ -240,6 +241,7 @@ void ProviderRegistry::loadFromConfig(const compat::NativeUiConfig& cfg) {
     std::scoped_lock lk(bridge->mu);
     if (bridge->owner) bridge->owner->updateDeepSeekCatalogModels(models);
   };
+  std::unordered_map<std::string, std::vector<std::string>> new_diagnostics;
 
   {
     compat::ModelRouteProfile ds_acc;
@@ -298,8 +300,20 @@ void ProviderRegistry::loadFromConfig(const compat::NativeUiConfig& cfg) {
         });
       }
       // modelOverrides：仅对目录路由且未显式替换 models 列表时生效（拒绝 models 与 modelOverrides 并存）。
-      if (!prof.models_overridden && !prof.model_overrides.empty()) {
+      std::vector<std::string> provider_diags;
+      if (!prof.model_overrides.empty() && prof.models_overridden) {
+        provider_diags.push_back("llm-pi-ai: provider \"" + prof.provider_id +
+                                 "\" sets modelOverrides beside a models list; models already replaces the "
+                                 "served catalog, so declare the fields on its entries");
+      } else if (!prof.model_overrides.empty()) {
         for (const auto& [model_id, ov] : prof.model_overrides) {
+          std::string error = modelOverrideCatalogError(*spec, model_id);
+          if (!error.empty()) {
+            // 已保存的覆盖在目录升级后可保留并给出诊断，但不作用于路由；同名 ID 也不会被自动新增。
+            provider_diags.push_back(error);
+            DSH_LOG_WARN("llm", error);
+            continue;
+          }
           for (auto& def : prof.models) {
             if (def.id != model_id) continue;
             if (!ov.name.empty()) def.name = ov.name;
@@ -319,11 +333,16 @@ void ProviderRegistry::loadFromConfig(const compat::NativeUiConfig& cfg) {
           }
         }
       }
+      if (!provider_diags.empty()) new_diagnostics[prof.provider_id] = std::move(provider_diags);
     }
     registerProvider(detail::createHttpLlmProvider(
                          prof, transport_, credentials_, nullptr, detail::DeepSeekAuthOrder::ApiKeyOnly,
                          RetryPolicy::fromConfig(prof.retry_policy), cur_att, cur_home),
                      /*prioritize=*/true);
+  }
+  {
+    std::unique_lock lk(mu_);
+    provider_diagnostics_ = std::move(new_diagnostics);
   }
 }
 
@@ -340,7 +359,11 @@ std::vector<ProviderInfo> ProviderRegistry::listProviders() const {
   for (const auto& id : provider_order_) {
     auto it = providers_.find(id);
     if (it != providers_.end()) {
-      out.push_back(it->second->info());
+      ProviderInfo info = it->second->info();
+      if (auto diag_it = provider_diagnostics_.find(id); diag_it != provider_diagnostics_.end()) {
+        info.diagnostics = diag_it->second;
+      }
+      out.push_back(std::move(info));
     }
   }
   return out;

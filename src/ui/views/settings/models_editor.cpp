@@ -248,7 +248,7 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
   const auto snap = draft_st.get();
   const bool en = ctrl->isEnglish();
   const std::string proto_u = utf::wideToUtf8(snap.protocol);
-  // 目录路由的推理档位来自 pi-ai 1.9.0 快照（逐模型精确档位）；手写协议的严格档位约束只用于自定义路由，避免编辑目录路由被误阻断。
+  // 目录路由的推理档位来自 pi-ai 1.11.0 快照（逐模型精确档位）；手写协议的严格档位约束只用于自定义路由，避免编辑目录路由被误阻断。
   const auto reasoning_rule = is_custom_declared ? protocolReasoningRule(proto_u) : ProtocolReasoningRule{};
   const bool is_create_custom = is_create_mode && is_custom_declared;
   // 目录提供商在本构建没有任何已实现协议的模型（bedrock/vertex/mistral/interactions/codex/radius 等）→ 禁止探测与保存并明确提示。
@@ -620,7 +620,7 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
               }
             }
             const bool en_now = ctrl->isEnglish();
-            // 与渲染期一致：仅自定义声明路由套用严格协议档位约束；目录路由的档位来自 pi-ai 逐模型快照（Gemini 可有自定义 wire 值）。
+            // 与渲染期一致：仅自定义声明路由套用严格协议档位约束；目录路由的档位来自 pi-ai 1.11.0 逐模型快照（Gemini 可有自定义 wire 值）。
             const auto rule = is_custom_declared ? protocolReasoningRule(utf::wideToUtf8(d.protocol)) : ProtocolReasoningRule{};
             const auto mval = validateModelsList(d.models, d.model_capacity_texts, !is_deepseek, rule, en_now);
             if (!mval.ok) {
@@ -727,6 +727,19 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
               prof.transport = existing.transport;
               prof.timeout_ms = existing.timeout_ms;
               break;
+            }
+            // 严格写入：modelOverrides 只能指向目录仍提供的模型；失效的覆盖需先从 cordis.patch.yml 移除。
+            if (!is_custom_declared && !prof.models_overridden) {
+              if (const auto* llm_spec = llm::findBuiltinProviderSpec(pid); llm_spec != nullptr) {
+                for (const auto& [override_id, ignored] : prof.model_overrides) {
+                  const std::string override_error = llm::modelOverrideCatalogError(*llm_spec, override_id);
+                  if (!override_error.empty()) {
+                    d.error_msg = utf::utf8ToWide(override_error);
+                    draft_st.set(std::move(d));
+                    return;
+                  }
+                }
+              }
             }
             // 目录路由未自定义时保持“省略即继承目录”：不把展开的 models / 默认 baseURL 写回 YAML。
             if (!is_custom_declared) {

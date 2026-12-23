@@ -43,9 +43,17 @@ nlohmann::json serializeOpenAiResponsesBodyEx(
     const ReasoningWireSpec& reasoning,
     const OpenAiWireOptions& wire_opts = {});
 
+// Gemini 线缆兼容：目录 compat.thinkingConfig / requiresToolCallId；无目录模型由调用方按模型 ID 回退。
+struct GeminiWireOptions {
+  bool uses_thinking_level = true;        // true: thinkingLevel；false: thinkingBudget
+  bool requires_tool_call_id = false;     // 是否发送并规范化 functionCall / functionResponse 的 id
+  const compat::ThinkingBudgets* thinking_budgets = nullptr;  // 预算型模型的自定义档位预算（空用模型默认）
+};
+
 nlohmann::json serializeGeminiBodyEx(
     const GenerateRequest& req,
-    const ReasoningWireSpec& reasoning);
+    const ReasoningWireSpec& reasoning,
+    const GeminiWireOptions& wire_opts = {});
 
 void handleMessagesSseEvent(const net::SseEvent& ev,
                             const ChunkCallback& on_chunk,

@@ -52,6 +52,8 @@ struct ProviderInfo {
   std::string protocol;
   std::vector<compat::ModelDefinition> models;
   int64_t default_context_window = 1'000'000;
+  // 目录/配置诊断（如已保存的 modelOverrides 指向目录中已删除的模型 ID）。
+  std::vector<std::string> diagnostics;
 };
 
 struct OpenAiResponsesSseState {
@@ -174,6 +176,7 @@ private:
   std::function<void()> on_catalog_updated_;
   std::unordered_map<std::string, std::shared_ptr<ILlmProvider>> providers_;
   std::vector<std::string> provider_order_;
+  std::unordered_map<std::string, std::vector<std::string>> provider_diagnostics_;
 };
 
 }  // namespace dsh::llm

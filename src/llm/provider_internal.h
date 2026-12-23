@@ -67,6 +67,7 @@ void warnOnce(const std::string& key, const std::string& message);
 void eraseAnthropicCacheControl(nlohmann::json& body);
 std::optional<int64_t> pickThinkingBudget(const compat::ThinkingBudgets& tb, std::string_view canonical_effort);
 bool usesGeminiThinkingLevel(std::string_view model_id);
+bool geminiRequiresToolCallId(std::string_view model_id);
 // Azure 主机上的裸路径/错误路径归一为 /openai/v1。
 std::string normalizeAzureBaseUrl(std::string base);
 

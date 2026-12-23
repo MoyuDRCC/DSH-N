@@ -164,6 +164,11 @@ void handleMessagesSseEvent(const net::SseEvent& ev,
               if (!expl.empty()) msg += ": " + expl;
             }
             sse_error = Error::make(ErrorDomain::Llm, "CONTENT_REFUSED", std::move(msg), false);
+          } else if (stop_reason == "schema_enforcement_failed") {
+            // Claude 5.6+ 严格 schema 的终止原因：请求本身有效，可按 SERVER 重新发送。
+            sse_error = Error::make(ErrorDomain::Llm, "SERVER",
+                                    "Claude's output did not match a strict schema (schema_enforcement_failed); the request can be sent again",
+                                    true);
           }
           StreamChunk c;
           c.kind = StreamChunk::Kind::FinishReason;

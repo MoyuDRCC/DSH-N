@@ -1,6 +1,7 @@
 #include "llm/protocol_wire.h"
 
 #include "base/time_utils.h"
+#include "llm/provider_internal.h"
 #include "llm/replay_transform.h"
 
 #include <algorithm>
@@ -44,11 +45,48 @@ std::string toGeminiThinkingLevel(std::string_view effort) {
   return {};
 }
 
+// Gemini 要求 functionCall/functionResponse 的 id 为 [A-Za-z0-9_-]，最长 64 字符；仅 compat.requiresToolCallId 为真时发送。
+std::string normalizeGeminiToolCallId(std::string_view raw_id) {
+  std::string out;
+  out.reserve(std::min<size_t>(raw_id.size(), 64));
+  for (unsigned char c : raw_id) {
+    if (out.size() >= 64) break;
+    const bool keep = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+    out.push_back(keep ? static_cast<char>(c) : '_');
+  }
+  return out;
+}
+
+// Gemini 2.5 预算型模型的 effort -> thinkingBudget 默认值；其余预算模型返回 -1（动态预算），与 pi-ai getGoogleBudget 一致。
+int64_t defaultGeminiThinkingBudget(std::string_view model_id, std::string_view canonical_effort) {
+  std::string level(canonical_effort);
+  if (level == "xhigh" || level == "max") level = "high";
+  const std::string id(model_id);
+  if (id.find("2.5-pro") != std::string::npos) {
+    if (level == "minimal") return 128;
+    if (level == "low") return 2048;
+    if (level == "medium") return 8192;
+    if (level == "high") return 32768;
+  } else if (id.find("2.5-flash-lite") != std::string::npos) {
+    if (level == "minimal") return 512;
+    if (level == "low") return 2048;
+    if (level == "medium") return 8192;
+    if (level == "high") return 24576;
+  } else if (id.find("2.5-flash") != std::string::npos) {
+    if (level == "minimal") return 128;
+    if (level == "low") return 2048;
+    if (level == "medium") return 8192;
+    if (level == "high") return 24576;
+  }
+  return -1;
+}
+
 }  // namespace
 
 namespace detail {
 
-nlohmann::json serializeGeminiBodyEx(const GenerateRequest& req, const ReasoningWireSpec& reasoning) {
+nlohmann::json serializeGeminiBodyEx(const GenerateRequest& req, const ReasoningWireSpec& reasoning,
+                                     const GeminiWireOptions& wire_opts) {
   const auto transformed = transformMessagesForTarget(req, TargetProtocol::Gemini);
   std::string combined_system = req.system_prompt;
   nlohmann::json contents = nlohmann::json::array();
@@ -110,7 +148,11 @@ nlohmann::json serializeGeminiBodyEx(const GenerateRequest& req, const Reasoning
       }
       nlohmann::json resp_payload = m.is_error ? nlohmann::json{{"error", txt}} : nlohmann::json{{"result", txt}};
       nlohmann::json fn_resp = {{"name", fn_name}, {"response", std::move(resp_payload)}};
-      if (!m.tool_call_id.empty()) fn_resp["id"] = m.tool_call_id;
+      if (wire_opts.requires_tool_call_id) {
+        if (const std::string response_id = normalizeGeminiToolCallId(m.tool_call_id); !response_id.empty()) {
+          fn_resp["id"] = response_id;
+        }
+      }
       parts.push_back({{"functionResponse", std::move(fn_resp)}});
 
       for (const auto& b : m.content) {
@@ -142,7 +184,11 @@ nlohmann::json serializeGeminiBodyEx(const GenerateRequest& req, const Reasoning
               {"name", b.tool_name},
               {"args", detail::parseToolArgsOrEmpty(b.tool_arguments)},
           };
-          if (!b.tool_call_id.empty()) fc["id"] = b.tool_call_id;
+          if (wire_opts.requires_tool_call_id) {
+            if (const std::string call_id = normalizeGeminiToolCallId(b.tool_call_id); !call_id.empty()) {
+              fc["id"] = call_id;
+            }
+          }
           nlohmann::json part = {{"functionCall", std::move(fc)}};
           if (!b.signature.empty()) part["thoughtSignature"] = b.signature;
           parts.push_back(std::move(part));
@@ -186,15 +232,34 @@ nlohmann::json serializeGeminiBodyEx(const GenerateRequest& req, const Reasoning
     gen_cfg["temperature"] = *req.selection.temperature;
   }
   if (reasoning.mode == ReasoningWireSpec::Mode::Enable) {
-    const std::string& eff = !reasoning.wire_effort.empty() ? reasoning.wire_effort : reasoning.canonical_effort;
-    if (const std::string thinking_lvl = toGeminiThinkingLevel(eff); !thinking_lvl.empty()) {
+    if (wire_opts.uses_thinking_level) {
+      const std::string& eff = !reasoning.wire_effort.empty() ? reasoning.wire_effort : reasoning.canonical_effort;
+      if (const std::string thinking_lvl = toGeminiThinkingLevel(eff); !thinking_lvl.empty()) {
+        gen_cfg["thinkingConfig"] = {
+            {"includeThoughts", true},
+            {"thinkingLevel", thinking_lvl},
+        };
+      }
+    } else {
+      int64_t budget = -1;
+      if (wire_opts.thinking_budgets != nullptr) {
+        if (const auto custom = pickThinkingBudget(*wire_opts.thinking_budgets, reasoning.canonical_effort); custom.has_value()) {
+          budget = *custom;
+        }
+      }
+      if (budget == -1) {
+        budget = defaultGeminiThinkingBudget(req.selection.model, reasoning.canonical_effort);
+      }
       gen_cfg["thinkingConfig"] = {
           {"includeThoughts", true},
-          {"thinkingLevel", thinking_lvl},
+          {"thinkingBudget", budget},
       };
     }
   } else if (reasoning.mode == ReasoningWireSpec::Mode::Disable) {
-    if (const std::string thinking_lvl = toGeminiThinkingLevel(reasoning.wire_effort); !thinking_lvl.empty()) {
+    if (!wire_opts.uses_thinking_level) {
+      // 预算型 Gemini（2.5 等）关闭思考固定下发 thinkingBudget=0。
+      gen_cfg["thinkingConfig"] = {{"thinkingBudget", 0}};
+    } else if (const std::string thinking_lvl = toGeminiThinkingLevel(reasoning.wire_effort); !thinking_lvl.empty()) {
       gen_cfg["thinkingConfig"] = {
           {"includeThoughts", false},
           {"thinkingLevel", thinking_lvl},
@@ -230,9 +295,13 @@ nlohmann::json serializeGeminiBodyEx(const GenerateRequest& req, const Reasoning
 
 nlohmann::json ProviderRegistry::serializeGeminiBody(
     const GenerateRequest& req, std::string_view wire_reasoning_effort, bool can_disable_reasoning) {
+  detail::GeminiWireOptions wire_opts;
+  wire_opts.uses_thinking_level = detail::usesGeminiThinkingLevel(req.selection.model);
+  wire_opts.requires_tool_call_id = detail::geminiRequiresToolCallId(req.selection.model);
   return detail::serializeGeminiBodyEx(
       req, detail::makeLegacyReasoningSpec(req.selection.reasoning_effort, wire_reasoning_effort,
-                                           can_disable_reasoning));
+                                           can_disable_reasoning),
+       wire_opts);
 }
 
 void ProviderRegistry::parseGeminiSseEvent(const net::SseEvent& ev,

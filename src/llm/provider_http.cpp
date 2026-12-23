@@ -496,6 +496,7 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
     auto buildAttemptHttpRequest = [&](bool force_inline_images) -> Result<void> {
       used_variant_file_pairs.clear();
       nlohmann::json body_json;
+      detail::GeminiWireOptions gemini_wire;
       std::vector<std::string> beta_flags;
 
       if (is_deepseek_messages) {
@@ -571,7 +572,17 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
           }
         }
       } else if (is_gemini_proto || is_vertex_proto) {
-        body_json = detail::serializeGeminiBodyEx(effective_req, reasoning_spec);
+        // 目录 compat.thinkingConfig / requiresToolCallId 优先；无声明的自定义路由沿用 pi-ai 的模型 ID 回退。
+        if (catalog_model != nullptr && !catalog_model->thinking_config.empty()) {
+          gemini_wire.uses_thinking_level = catalog_model->thinking_config == "level";
+        } else {
+          gemini_wire.uses_thinking_level = detail::usesGeminiThinkingLevel(effective_req.selection.model);
+        }
+        const int tool_id_mode = catalog_model != nullptr ? catalog_model->requires_tool_call_id : -1;
+        gemini_wire.requires_tool_call_id =
+            tool_id_mode >= 0 ? tool_id_mode == 1 : detail::geminiRequiresToolCallId(effective_req.selection.model);
+        gemini_wire.thinking_budgets = profile_.thinking_budgets.empty() ? nullptr : &profile_.thinking_budgets;
+        body_json = detail::serializeGeminiBodyEx(effective_req, reasoning_spec, gemini_wire);
       } else if (is_responses_proto) {
         ProviderRegistry::OpenAiWireOptions resp_opts;
         resp_opts.prompt_cache_key_mode = !profile_.compat.prompt_cache_key_mode.empty()
@@ -668,7 +679,7 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
       if (!profile_.cache_retention.empty() && (wire_protocol == "google-generative-ai" || is_vertex_proto)) {
         warnOnce("cache-google-" + profile_.provider_id,
                  "Provider=" + profile_.provider_id +
-                     ": cacheRetention is not applicable to google-generative-ai (pi-ai 1.9.0) and has no effect");
+                     ": cacheRetention is not applicable to google-generative-ai (pi-ai 1.11.0) and has no effect");
       }
       // cacheRetention 消费：none 抑制缓存字段；long 仅在模型支持时下发 24h 保留；Anthropic 路由按显式 short/long 附加 cache_control 断点。
       if (profile_.cache_retention == "none" && body_json.is_object()) {
@@ -723,7 +734,7 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
           }
         }
       }
-      // thinkingBudgets：Anthropic 覆盖 thinking.budget_tokens；Gemini 预算型模型写入 thinkingBudget；其余协议给出显式诊断。
+      // thinkingBudgets：Anthropic 覆盖 thinking.budget_tokens；Gemini 预算型模型已在序列化时消费；其余协议给出显式诊断。
       if (!profile_.thinking_budgets.empty() && body_json.is_object()) {
         const std::optional<int64_t> budget = pickThinkingBudget(profile_.thinking_budgets, reasoning_spec.canonical_effort);
         if (wire_protocol == "anthropic-messages") {
@@ -736,15 +747,10 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
           if (body_json.contains("generationConfig") && body_json["generationConfig"].is_object() &&
               body_json["generationConfig"].contains("thinkingConfig") &&
               body_json["generationConfig"]["thinkingConfig"].is_object()) {
-            auto& tc = body_json["generationConfig"]["thinkingConfig"];
-            if (usesGeminiThinkingLevel(effective_req.selection.model)) {
+            if (gemini_wire.uses_thinking_level) {
               warnOnce("budget-level-" + profile_.provider_id + "-" + effective_req.selection.model,
                        "Provider=" + profile_.provider_id + " model=" + effective_req.selection.model +
                            ": thinkingBudgets is ignored for Gemini thinking-level models (pi-ai only honors it for thinkingBudget models)");
-            } else if (budget.has_value() && *budget > 0 && tc.contains("thinkingLevel")) {
-              // 预算型 Gemini：用 thinkingBudget 而非 thinkingLevel；用显式档位预算替换 DSH-N 原本下发的 thinkingLevel。
-              tc.erase("thinkingLevel");
-              tc["thinkingBudget"] = *budget;
             }
           }
         } else if (is_bedrock_proto) {

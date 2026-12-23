@@ -6,6 +6,7 @@
 #include "ui/views/settings/models_editor.h"
 #include "ui/views/settings/models_form_sections.h"
 #include "ui/widgets/view_common.h"
+#include "llm/provider_catalog.h"
 
 #include <string>
 #include <vector>
@@ -282,6 +283,14 @@ void renderModelsSection(const std::shared_ptr<AppController>& ctrl, const DshPa
       for (const auto& p : ctrl->config().custom_providers) {
         const bool has_key = providerHasConfiguredKey(ctrl, p.provider_id, p.api_key_env);
         const bool row_open = (cur_open == p.provider_id);
+        std::vector<std::string> stale_model_overrides;
+        if (const auto* llm_spec = llm::findBuiltinProviderSpec(p.provider_id); llm_spec != nullptr) {
+          for (const auto& [model_id, ignored] : p.model_overrides) {
+            if (!llm::modelOverrideCatalogError(*llm_spec, model_id).empty()) {
+              stale_model_overrides.push_back(model_id);
+            }
+          }
+        }
         el::ui::Key(std::hash<std::string>{}("prov_row:" + p.provider_id), [&]() {
           el::ui::Column(
               el::Mod()
@@ -353,6 +362,20 @@ void renderModelsSection(const std::shared_ptr<AppController>& ctrl, const DshPa
                                              false, !is_catalog_route, false, true, false);
                   }
                 });
+                if (!stale_model_overrides.empty()) {
+                  std::wstring warning = std::wstring(ctrl->tr(
+                      L"以下 modelOverrides 引用了目录中不存在的模型，将不会生效：",
+                      L"These modelOverrides name models the installed catalog does not describe and are ignored: "));
+                  for (size_t i = 0; i < stale_model_overrides.size(); ++i) {
+                    if (i != 0) warning += L", ";
+                    warning += utf::utf8ToWide(stale_model_overrides[i]);
+                  }
+                  el::FontSpec wf = el::Tok::font(el::Tk::kFontBase);
+                  wf.size = 12.f;
+                  el::ui::TextProps wp{warning, el::Tk::kFontBase, el::Tk::kColorDanger};
+                  wp.fontSpec = &wf;
+                  el::ui::Text(wp, el::Mod().fillMaxWidth());
+                }
               });
         });
       }

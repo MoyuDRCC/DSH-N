@@ -39,6 +39,8 @@ struct CatalogModelSpec {
   std::string prompt_cache_key_mode;
   bool requires_non_null_assistant_content = false;
   bool requires_tools_with_tool_history = false;
+  std::string thinking_config;       // Google: "level" | "budget"；空表示按模型 ID 回退
+  int8_t requires_tool_call_id = -1; // Google: -1 未声明（按模型 ID 回退），0 不发送，1 发送
   // supportsLongCacheRetention（模型 compat 显式值优先，否则按 openai-completions 的主机探测默认）。
   bool supports_long_cache_retention = true;
 };
@@ -62,6 +64,8 @@ const CatalogProviderSpec* findBuiltinProviderSpec(std::string_view id);
 const CatalogModelSpec* findBuiltinModelSpec(const CatalogProviderSpec& provider, std::string_view model_id);
 // 该构建真正实现了线协议的目录模型。
 bool isSupportedCatalogProtocol(std::string_view protocol) noexcept;
+// modelOverrides 指向目录已删除/不存在的模型 ID 时返回稳定错误文本；有效覆盖返回空。
+std::string modelOverrideCatalogError(const CatalogProviderSpec& provider, std::string_view model_id);
 // 将目录模型投影为运行时/设置界面使用的 ModelDefinition（能力、上下文、推理档位与显式禁用语义）。
 compat::ModelDefinition builtinModelToDefinition(const CatalogModelSpec& model);
 

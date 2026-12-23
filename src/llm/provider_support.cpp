@@ -169,33 +169,64 @@ std::optional<int64_t> pickThinkingBudget(const compat::ThinkingBudgets& tb, std
   return std::nullopt;
 }
 
-// Gemini 3/4、flash-latest、Gemma 4 用离散 thinkingLevel，
-// 其余（含 2.5 系列）走 token 预算 thinkingBudget。
+namespace {
+
+// 取模型 ID 中 gemini(-live)?-<major> 的主版本号；允许厂商前缀。
+int geminiMajorVersion(std::string_view lower_id) {
+  size_t pos = 0;
+  while ((pos = lower_id.find("gemini", pos)) != std::string_view::npos) {
+    size_t p = pos + 6;
+    if (lower_id.compare(p, 5, "-live") == 0) p += 5;
+    if (p < lower_id.size() && lower_id[p] == '-') {
+      ++p;
+      const size_t begin = p;
+      int major = 0;
+      while (p < lower_id.size() && lower_id[p] >= '0' && lower_id[p] <= '9') {
+        major = major * 10 + (lower_id[p] - '0');
+        ++p;
+      }
+      if (p > begin) return major;
+    }
+    pos += 6;
+  }
+  return -1;
+}
+
+}  // namespace
+
+// 无目录 compat.thinkingConfig 时的回退，与 pi-ai 1.11 的 usesThinkingLevelById 一致：
+// Gemini 3 Pro/Flash、Gemini 4+、flash-latest、Gemma 4 用离散 thinkingLevel，其余走 thinkingBudget。
 bool usesGeminiThinkingLevel(std::string_view model_id) {
   std::string id(model_id);
   for (char& c : id) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   if (id == "gemini-flash-latest" || id == "gemini-flash-lite-latest") return true;
   if (id.find("gemma-4") != std::string::npos || id.find("gemma4") != std::string::npos) return true;
-  if (!id.starts_with("gemini-")) return false;
-  size_t pos = 7;
-  size_t digits_begin = pos;
-  while (pos < id.size() && id[pos] >= '0' && id[pos] <= '9') ++pos;
-  if (pos > digits_begin) {
-    long major = 0;
-    for (size_t i = digits_begin; i < pos; ++i) major = major * 10 + (id[i] - '0');
-    if (major >= 4) return true;
-    if (major == 3) {
-      if (pos < id.size() && id[pos] == '.') {
-        ++pos;
-        while (pos < id.size() && id[pos] >= '0' && id[pos] <= '9') ++pos;
+  const int major = geminiMajorVersion(id);
+  if (major >= 4) return true;
+  if (major == 3) {
+    size_t pos = 0;
+    while ((pos = id.find("gemini-3", pos)) != std::string::npos) {
+      size_t p = pos + 8;
+      if (p < id.size() && id[p] == '.') {
+        ++p;
+        while (p < id.size() && id[p] >= '0' && id[p] <= '9') ++p;
       }
-      if (pos < id.size() && id[pos] == '-' &&
-          (id.compare(pos + 1, 3, "pro") == 0 || id.compare(pos + 1, 5, "flash") == 0)) {
+      if (p < id.size() && id[p] == '-' &&
+          (id.compare(p + 1, 3, "pro") == 0 || id.compare(p + 1, 5, "flash") == 0)) {
         return true;
       }
+      pos += 8;
     }
   }
   return false;
+}
+
+// 无目录 compat.requiresToolCallId 时的回退，与 pi-ai 1.11 的 requiresToolCallId 一致。
+bool geminiRequiresToolCallId(std::string_view model_id) {
+  std::string id(model_id);
+  for (char& c : id) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  if (id.starts_with("claude-") || id.starts_with("gpt-oss-")) return true;
+  return geminiMajorVersion(id) >= 3;
 }
 
 // Azure 主机上的裸路径/错误路径归一为 /openai/v1。

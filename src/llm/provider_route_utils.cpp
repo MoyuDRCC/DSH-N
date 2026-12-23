@@ -563,6 +563,10 @@ Error classifySseStreamErrorImpl(std::string_view raw_code, std::string msg) {
       raw_code == "UNAVAILABLE" || raw_code == "INTERNAL") {
     return Error::make(ErrorDomain::Llm, "SERVER", std::move(msg), true);
   }
+  // 无 HTTP 状态的流错误文本里出现严格 schema 终止原因时与上游 classifyPiAiError 一致归为可重试的 SERVER。
+  if (toLowerAscii(detail).find("schema_enforcement_failed") != std::string::npos) {
+    return Error::make(ErrorDomain::Llm, "SERVER", std::move(msg), true);
+  }
   std::string code = raw_code.empty() ? std::string{"SSE_STREAM_ERROR"} : std::string(raw_code);
   return Error::make(ErrorDomain::Llm, std::move(code), std::move(msg), false);
 }

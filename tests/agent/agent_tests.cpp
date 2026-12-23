@@ -249,7 +249,8 @@ void testProviderSerialization() {
   CHECK(gem_body["systemInstruction"]["parts"][0]["text"] == "You are Gemini");
   CHECK(gem_body["generationConfig"]["maxOutputTokens"] == 8192);
   CHECK(gem_body["generationConfig"]["thinkingConfig"]["includeThoughts"] == true);
-  CHECK(gem_body["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "HIGH");
+  CHECK(gem_body["generationConfig"]["thinkingConfig"]["thinkingBudget"] == 32768);
+  CHECK(!gem_body["generationConfig"]["thinkingConfig"].contains("thinkingLevel"));
   CHECK(gem_body["contents"].size() == 3);
   CHECK(gem_body["contents"][0]["parts"][1]["inlineData"]["mimeType"] == "image/png");
   CHECK(gem_body["contents"][1]["role"] == "model");

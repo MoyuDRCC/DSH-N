@@ -1,0 +1,5547 @@
+{
+  "schema": 1,
+  "from": {
+    "label": "DSH-N 7c33a5a provider catalog snapshot (pi-ai 1.9.0)",
+    "providers": 44,
+    "models": 1703
+  },
+  "to": {
+    "package": "@earendil-works/pi-ai",
+    "version": "1.11.0",
+    "providers": 44,
+    "models": 1752
+  },
+  "summary": {
+    "providers_removed": [],
+    "providers_added": [],
+    "models_removed": 96,
+    "models_added": 145,
+    "name_changed": 10,
+    "context_window_changed": 18,
+    "max_tokens_changed": 49,
+    "reasoning_effort_changed": 36,
+    "thinking_format_changed": 0,
+    "supports_long_cache_retention_changed": 0,
+    "headers_changed": 0,
+    "requires_non_null_assistant_content_changed": 0,
+    "requires_tools_with_tool_history_changed": 0,
+    "protocol_changed": 0,
+    "input_changed": 2,
+    "prompt_cache_key_mode_changed": 0,
+    "cost_changed": 127,
+    "input_limits_changed": 2,
+    "supports_strict_mode_changed": 48,
+    "thinking_token_budget_field_changed": 14,
+    "thinking_config_changed": 48,
+    "requires_tool_call_id_changed": 48,
+    "google_thinking_config": {
+      "budget": 5,
+      "level": 45
+    },
+    "google_requires_tool_call_id": {
+      "false": 7,
+      "true": 43
+    }
+  },
+  "providers": [
+    {
+      "id": "amazon-bedrock",
+      "models_before": 211,
+      "models_after": 215,
+      "removed": 0,
+      "added": 4
+    },
+    {
+      "id": "ant-ling",
+      "models_before": 5,
+      "models_after": 5,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "anthropic",
+      "models_before": 16,
+      "models_after": 18,
+      "removed": 0,
+      "added": 2
+    },
+    {
+      "id": "azure",
+      "models_before": 42,
+      "models_after": 40,
+      "removed": 6,
+      "added": 4
+    },
+    {
+      "id": "baseten",
+      "models_before": 14,
+      "models_after": 16,
+      "removed": 0,
+      "added": 2
+    },
+    {
+      "id": "cerebras",
+      "models_before": 2,
+      "models_after": 3,
+      "removed": 0,
+      "added": 1
+    },
+    {
+      "id": "cloudflare-ai-gateway",
+      "models_before": 56,
+      "models_after": 50,
+      "removed": 8,
+      "added": 2
+    },
+    {
+      "id": "cloudflare-workers-ai",
+      "models_before": 13,
+      "models_after": 14,
+      "removed": 0,
+      "added": 1
+    },
+    {
+      "id": "deepseek",
+      "models_before": 2,
+      "models_after": 2,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "fireworks",
+      "models_before": 45,
+      "models_after": 73,
+      "removed": 0,
+      "added": 28
+    },
+    {
+      "id": "github-copilot",
+      "models_before": 33,
+      "models_after": 30,
+      "removed": 6,
+      "added": 3
+    },
+    {
+      "id": "google",
+      "models_before": 24,
+      "models_after": 25,
+      "removed": 0,
+      "added": 1
+    },
+    {
+      "id": "google-vertex",
+      "models_before": 14,
+      "models_after": 14,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "groq",
+      "models_before": 4,
+      "models_after": 4,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "huggingface",
+      "models_before": 95,
+      "models_after": 94,
+      "removed": 10,
+      "added": 9
+    },
+    {
+      "id": "kimi-coding",
+      "models_before": 6,
+      "models_after": 6,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "meta",
+      "models_before": 8,
+      "models_after": 6,
+      "removed": 2,
+      "added": 0
+    },
+    {
+      "id": "minimax",
+      "models_before": 5,
+      "models_after": 7,
+      "removed": 0,
+      "added": 2
+    },
+    {
+      "id": "minimax-cn",
+      "models_before": 5,
+      "models_after": 7,
+      "removed": 0,
+      "added": 2
+    },
+    {
+      "id": "mistral",
+      "models_before": 22,
+      "models_after": 24,
+      "removed": 0,
+      "added": 2
+    },
+    {
+      "id": "moonshotai",
+      "models_before": 6,
+      "models_after": 6,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "moonshotai-cn",
+      "models_before": 6,
+      "models_after": 6,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "nvidia",
+      "models_before": 12,
+      "models_after": 13,
+      "removed": 1,
+      "added": 2
+    },
+    {
+      "id": "openai",
+      "models_before": 41,
+      "models_after": 39,
+      "removed": 6,
+      "added": 4
+    },
+    {
+      "id": "openai-codex",
+      "models_before": 10,
+      "models_after": 11,
+      "removed": 0,
+      "added": 1
+    },
+    {
+      "id": "opencode",
+      "models_before": 86,
+      "models_after": 94,
+      "removed": 4,
+      "added": 12
+    },
+    {
+      "id": "opencode-go",
+      "models_before": 31,
+      "models_after": 32,
+      "removed": 3,
+      "added": 4
+    },
+    {
+      "id": "openrouter",
+      "models_before": 420,
+      "models_after": 432,
+      "removed": 18,
+      "added": 30
+    },
+    {
+      "id": "qwen-token-plan",
+      "models_before": 19,
+      "models_after": 20,
+      "removed": 0,
+      "added": 1
+    },
+    {
+      "id": "qwen-token-plan-cn",
+      "models_before": 19,
+      "models_after": 20,
+      "removed": 0,
+      "added": 1
+    },
+    {
+      "id": "qwen-token-plan-individual",
+      "models_before": 13,
+      "models_after": 13,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "qwen-token-plan-individual-cn",
+      "models_before": 13,
+      "models_after": 13,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "radius",
+      "models_before": 40,
+      "models_after": 41,
+      "removed": 5,
+      "added": 6
+    },
+    {
+      "id": "together",
+      "models_before": 23,
+      "models_after": 22,
+      "removed": 5,
+      "added": 4
+    },
+    {
+      "id": "typesafe",
+      "models_before": 0,
+      "models_after": 0,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "vercel-ai-gateway",
+      "models_before": 311,
+      "models_after": 310,
+      "removed": 17,
+      "added": 16
+    },
+    {
+      "id": "xai",
+      "models_before": 4,
+      "models_after": 4,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "xiaomi",
+      "models_before": 3,
+      "models_after": 3,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "xiaomi-token-plan-ams",
+      "models_before": 3,
+      "models_after": 3,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "xiaomi-token-plan-cn",
+      "models_before": 3,
+      "models_after": 3,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "xiaomi-token-plan-sgp",
+      "models_before": 3,
+      "models_after": 3,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "zai",
+      "models_before": 8,
+      "models_after": 3,
+      "removed": 5,
+      "added": 0
+    },
+    {
+      "id": "zai-coding-cn",
+      "models_before": 3,
+      "models_after": 3,
+      "removed": 0,
+      "added": 0
+    },
+    {
+      "id": "google-ai-ultra",
+      "models_before": 4,
+      "models_after": 5,
+      "removed": 0,
+      "added": 1
+    }
+  ],
+  "removed": {
+    "azure": [
+      "gpt-5",
+      "gpt-5-mini",
+      "gpt-5-nano",
+      "gpt-5-pro",
+      "o3",
+      "o3-pro"
+    ],
+    "cloudflare-ai-gateway": [
+      "claude-sonnet-4-5",
+      "gpt-4.1-nano",
+      "gpt-5",
+      "gpt-5-mini",
+      "gpt-5-nano",
+      "o3",
+      "o3-mini",
+      "o4-mini"
+    ],
+    "github-copilot": [
+      "claude-fable-5",
+      "gemini-3.8-flash",
+      "gemini-4-argon",
+      "kimi-k3",
+      "grok-4.6",
+      "mai-code-1.1-flash"
+    ],
+    "huggingface": [
+      "deepseek-ai/DeepSeek-R1-0528",
+      "deepseek-ai/DeepSeek-V3-0324",
+      "google/gemma-3-4b-it",
+      "inclusionAI/Ling-3.0-flash",
+      "inclusionAI/Ling-3.0-flash-VL",
+      "meta-llama/Llama-3.2-3B-Instruct",
+      "meta-llama/Llama-4-Scout-17B-16E-Instruct",
+      "Qwen/Qwen2.5-Coder-32B-Instruct",
+      "Qwen/Qwen2.5-VL-72B-Instruct",
+      "Qwen/Qwen3.8-Flash-Next"
+    ],
+    "meta": [
+      "muse-spark-1.2-contributor",
+      "muse-spark-1.3-contributor"
+    ],
+    "nvidia": [
+      "mistralai/mistral-large-4-1t-a52b"
+    ],
+    "openai": [
+      "gpt-5",
+      "gpt-5-mini",
+      "gpt-5-nano",
+      "gpt-5-pro",
+      "o3",
+      "o3-pro"
+    ],
+    "opencode": [
+      "flint-40b-free",
+      "seaglass-alpha-free",
+      "tidepool-alpha-free",
+      "tinsel-alpha-free"
+    ],
+    "opencode-go": [
+      "muse-ember-1.1-free",
+      "muse-spark-1.2-contributor",
+      "muse-spark-1.3-contributor"
+    ],
+    "openrouter": [
+      "~google/gemini-hydrogen-latest",
+      "inclusionai/ling-3.0-flash-vl",
+      "meta/muse-ember-1.1:free",
+      "meta/muse-spark-1.2-contributor",
+      "meta/muse-spark-1.3-contributor",
+      "openai/gpt-5-mini:batch",
+      "openai/gpt-5-nano:batch",
+      "openai/gpt-5-pro",
+      "openai/gpt-5-pro:batch",
+      "openai/gpt-5:batch",
+      "openai/o3",
+      "openai/o3-pro",
+      "openai/o3:batch",
+      "particle-ai/particle-1:free",
+      "tencent/hy3",
+      "z-ai/glm-4.5",
+      "z-ai/glm-4.5v",
+      "z-ai/glm-5-turbo"
+    ],
+    "radius": [
+      "balanced",
+      "cheap",
+      "claude-opus-4-5",
+      "gemini-4-argon",
+      "precise"
+    ],
+    "together": [
+      "Qwen/Qwen3.6-Plus",
+      "Qwen/Qwen3.7-Max",
+      "Qwen/Qwen3.7-Plus",
+      "Qwen/Qwen3.8-Flash",
+      "Qwen/Qwen4-Max"
+    ],
+    "vercel-ai-gateway": [
+      "meta/muse-spark-1.2-contributor",
+      "meta/muse-spark-1.3-contributor",
+      "minimax/minimax-m2.7",
+      "moonshotai/kimi-k2",
+      "openai/gpt-5-batch",
+      "openai/gpt-5-fast",
+      "openai/gpt-5-mini-batch",
+      "openai/gpt-5-mini-fast",
+      "openai/gpt-5-nano-batch",
+      "openai/gpt-5-pro",
+      "openai/gpt-5-pro-batch",
+      "openai/o1",
+      "openai/o3",
+      "openai/o3-fast",
+      "openai/o3-pro",
+      "openai/o4-mini",
+      "thinkingmachines/inkling"
+    ],
+    "zai": [
+      "glm-4.7",
+      "glm-5-turbo",
+      "glm-5.2",
+      "glm-5.2-highspeed",
+      "glm-5.3-highspeed"
+    ]
+  },
+  "added": {
+    "amazon-bedrock": [
+      "global.openai.gpt-6.3-astra",
+      "in.anthropic.claude-haiku-5-5",
+      "openai.gpt-6.3-astra",
+      "us.openai.gpt-6.3-astra"
+    ],
+    "anthropic": [
+      "claude-opus-5-6",
+      "claude-sonnet-5-6"
+    ],
+    "azure": [
+      "gpt-6-luna-healthcare",
+      "gpt-6.1-terra-healthcare",
+      "gpt-6.3-astra",
+      "gpt-6.3-astra-healthcare"
+    ],
+    "baseten": [
+      "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "deepseek-ai/DeepSeek-V4.1-Flash-1214-Fast"
+    ],
+    "cerebras": [
+      "inkling-2-small"
+    ],
+    "cloudflare-ai-gateway": [
+      "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+      "gpt-6.3-astra"
+    ],
+    "cloudflare-workers-ai": [
+      "@cf/deepseek-ai/deepseek-v4.1-flash-1214"
+    ],
+    "fireworks": [
+      "accounts/fireworks/models/deepseek-v4p1-flash-1214",
+      "accounts/fireworks/models/minimax-m4",
+      "accounts/fireworks/models/ultramarine-1-flash",
+      "accounts/fireworks/routers/deepseek-v4p1-flash-1017-flex-spot",
+      "accounts/fireworks/routers/deepseek-v4p1-flash-1017-us-spot",
+      "accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex",
+      "accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex-spot",
+      "accounts/fireworks/routers/deepseek-v4p1-flash-1214-spot",
+      "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast",
+      "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us",
+      "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot",
+      "accounts/fireworks/routers/deepseek-v4p1-flash-us-spot",
+      "accounts/fireworks/routers/ember-1-spot",
+      "accounts/fireworks/routers/hy4-flash-spot",
+      "accounts/fireworks/routers/inkling-2-mini-spot",
+      "accounts/fireworks/routers/minimax-m3p1-flash-spot",
+      "accounts/fireworks/routers/muse-spark-open-spot",
+      "accounts/fireworks/routers/nemotron-3-ultra-nvfp4-spot",
+      "accounts/fireworks/routers/nemotron-lightning-3p5-30b-a3b-spot",
+      "accounts/fireworks/routers/qwen4-max-spot",
+      "accounts/fireworks/routers/glm-5p3-flash-flex-spot",
+      "accounts/fireworks/routers/glm-5p3-flash-spot",
+      "accounts/fireworks/routers/glm-5p3-flash-ultrafast",
+      "accounts/fireworks/routers/glm-5p3-flash-us-spot",
+      "accounts/fireworks/routers/glm-5p3-us-spot",
+      "accounts/fireworks/routers/kimi-k3-us-spot",
+      "accounts/fireworks/routers/kimi-k3p1-pro-spot",
+      "accounts/fireworks/routers/kimi-k3p1-pro-us-spot"
+    ],
+    "github-copilot": [
+      "gemini-helium",
+      "kimi-k3.1-pro",
+      "gpt-6.3-astra"
+    ],
+    "google": [
+      "gemini-helium"
+    ],
+    "huggingface": [
+      "CohereLabs/c4ai-command-a-03-2025",
+      "CohereLabs/c4ai-command-r-08-2024",
+      "CohereLabs/c4ai-command-r-plus-08-2024",
+      "CohereLabs/c4ai-command-r7b-12-2024",
+      "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "meta-models/Muse-Glimmer-1.5-30B",
+      "mistralai/NemoChonk-Flash-422B-A24B-Preview",
+      "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      "PrimeIntellect/INTELLECT-4"
+    ],
+    "minimax": [
+      "DeepSeek-Flash",
+      "MiniMax-M4-Highspeed"
+    ],
+    "minimax-cn": [
+      "DeepSeek-Flash",
+      "MiniMax-M4-Highspeed"
+    ],
+    "mistral": [
+      "mistral-5-flash",
+      "mistral-5-nano"
+    ],
+    "nvidia": [
+      "qwen/qwen4-35b-a3b",
+      "thinkingmachines/inkling-2-mini"
+    ],
+    "openai": [
+      "gpt-6-luna-healthcare",
+      "gpt-6.1-terra-healthcare",
+      "gpt-6.3-astra",
+      "gpt-6.3-astra-healthcare"
+    ],
+    "openai-codex": [
+      "gpt-6.3-astra"
+    ],
+    "opencode": [
+      "claude-opus-5-6",
+      "claude-sonnet-5-6",
+      "gemini-helium",
+      "deepseek-v4.1-flash-fast",
+      "flint-v1.1-free",
+      "glm-5.3-fast",
+      "hy4",
+      "kimi-k3.1-pro-fast",
+      "minimax-m3.1-flash",
+      "nemotron-3.5-super-vl",
+      "gpt-6.3-astra",
+      "muse-ember-1.1"
+    ],
+    "opencode-go": [
+      "deepseek-v4.1-flash-fast",
+      "glm-5.3-fast",
+      "kimi-k3.1-pro-fast",
+      "muse-ember-1.1"
+    ],
+    "openrouter": [
+      "anthropic/claude-opus-5.6",
+      "anthropic/claude-sonnet-5.6",
+      "~google/gemini-helium-latest",
+      "~moonshotai/kimi-latest:tee",
+      "~moonshotai/kimi-pro-latest:tee",
+      "~z-ai/glm-latest:free",
+      "~z-ai/glm-latest:tee",
+      "amazon/ergo-1.0:batch",
+      "deepseek/deepseek-v4.1-flash-1214",
+      "deepseek/deepseek-v4.1-flash-1214:batch",
+      "deepseek/deepseek-v4.1-flash-1214:tee",
+      "google/gemini-helium",
+      "google/gemini-helium:batch",
+      "meta/muse-ember-1.1",
+      "meta/muse-glimmer-1.5",
+      "mistralai/mistral-5-flash",
+      "mistralai/mistral-5-nano",
+      "moonshotai/kimi-k3:tee",
+      "moonshotai/kimi-k3.1-pro:tee",
+      "nex-agi/nex-ic",
+      "openai/gpt-6.3-astra",
+      "openai/gpt-6.3-astra:batch",
+      "prime-intellect/intellect-4",
+      "prime-intellect/intellect-4:free",
+      "qwen/qwen4-35b-a3b:batch",
+      "scaledown/toolcall-fast:free",
+      "subquadratic/subq-savant-1.5",
+      "thinkingmachines/inkling-2-small:tee",
+      "z-ai/glm-5.3:free",
+      "z-ai/glm-5.3:tee"
+    ],
+    "qwen-token-plan": [
+      "deepseek-v4.1-flash-1214"
+    ],
+    "qwen-token-plan-cn": [
+      "deepseek-v4.1-flash-1214"
+    ],
+    "radius": [
+      "deepseek-v4.1-flash-1214",
+      "gemini-4-carbon",
+      "gemini-helium",
+      "gpt-6.3-astra",
+      "mistral-5-flash",
+      "mistral-5-nano"
+    ],
+    "together": [
+      "deepseek-ai/DeepSeek-V4.1-Flash-1017-spot",
+      "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "deepseek-ai/DeepSeek-V4.1-Flash-1214-fast",
+      "deepseek-ai/DeepSeek-V4.1-Flash-1214-spot"
+    ],
+    "vercel-ai-gateway": [
+      "anthropic/claude-opus-5.6",
+      "anthropic/claude-opus-5.6-batch",
+      "anthropic/claude-sonnet-5.6",
+      "anthropic/claude-sonnet-5.6-batch",
+      "deepseek/deepseek-v4.1-flash-1214",
+      "deepseek/deepseek-v4.1-flash-1214-fast",
+      "deepseek/deepseek-v4.1-flash-1214-ultrafast",
+      "google/gemini-helium",
+      "meta/muse-glimmer-1.5",
+      "mistral/mistral-5-flash",
+      "mistral/mistral-5-nano",
+      "openai/gpt-6.3-astra",
+      "openai/gpt-6.3-astra-fast",
+      "quiverai/arrow-2.5",
+      "quiverai/arrow-2.5-telos",
+      "subquadratic/subq-savant-1.5"
+    ],
+    "google-ai-ultra": [
+      "gemini-helium"
+    ]
+  },
+  "changed": [
+    {
+      "provider": "baseten",
+      "id": "deepseek-ai/DeepSeek-V4-Pro-0813",
+      "changes": {
+        "maxTokens": {
+          "from": 262144,
+          "to": 384000
+        }
+      }
+    },
+    {
+      "provider": "baseten",
+      "id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "off=none,low=low,high=high,xhigh=xhigh,max=max",
+          "to": "off=none,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "baseten",
+      "id": "deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "off=none,low=low,high=high,xhigh=xhigh,max=max",
+          "to": "off=none,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "baseten",
+      "id": "meta-models/muse-spark-open",
+      "changes": {
+        "maxTokens": {
+          "from": 1048576,
+          "to": 131072
+        }
+      }
+    },
+    {
+      "provider": "baseten",
+      "id": "moonshotai/Kimi-K3",
+      "changes": {
+        "maxTokens": {
+          "from": 262144,
+          "to": 131072
+        }
+      }
+    },
+    {
+      "provider": "baseten",
+      "id": "moonshotai/Kimi-K3.1-Pro",
+      "changes": {
+        "maxTokens": {
+          "from": 1048576,
+          "to": 131072
+        }
+      }
+    },
+    {
+      "provider": "baseten",
+      "id": "openai/gpt-oss-120b",
+      "changes": {
+        "contextWindow": {
+          "from": 128072,
+          "to": 131072
+        },
+        "maxTokens": {
+          "from": 128072,
+          "to": 131072
+        }
+      }
+    },
+    {
+      "provider": "baseten",
+      "id": "zai-org/GLM-5.2",
+      "changes": {
+        "maxTokens": {
+          "from": 262144,
+          "to": 131072
+        }
+      }
+    },
+    {
+      "provider": "baseten",
+      "id": "zai-org/GLM-5.3",
+      "changes": {
+        "maxTokens": {
+          "from": 262144,
+          "to": 131072
+        }
+      }
+    },
+    {
+      "provider": "baseten",
+      "id": "zai-org/GLM-5.3-Fast",
+      "changes": {
+        "maxTokens": {
+          "from": 262144,
+          "to": 131072
+        }
+      }
+    },
+    {
+      "provider": "baseten",
+      "id": "zai-org/GLM-5.3-Flash",
+      "changes": {
+        "maxTokens": {
+          "from": 131072,
+          "to": 524288
+        }
+      }
+    },
+    {
+      "provider": "baseten",
+      "id": "zai-org/GLM-5.4",
+      "changes": {
+        "maxTokens": {
+          "from": 262144,
+          "to": 131072
+        }
+      }
+    },
+    {
+      "provider": "cloudflare-ai-gateway",
+      "id": "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "changes": {
+        "maxTokens": {
+          "from": 1048576,
+          "to": 384000
+        }
+      }
+    },
+    {
+      "provider": "cloudflare-ai-gateway",
+      "id": "gpt-5.5",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 5,
+            "output": 30,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 5,
+            "output": 30,
+            "cacheRead": 0.5,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "cloudflare-workers-ai",
+      "id": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "changes": {
+        "maxTokens": {
+          "from": 1048576,
+          "to": 384000
+        }
+      }
+    },
+    {
+      "provider": "fireworks",
+      "id": "accounts/fireworks/models/minimax-m3",
+      "changes": {
+        "input": {
+          "from": [
+            "text"
+          ],
+          "to": [
+            "text",
+            "image"
+          ]
+        },
+        "inputLimits": {
+          "from": null,
+          "to": {
+            "images": {
+              "resize": {
+                "maxWidth": 2000,
+                "maxHeight": 2000,
+                "maxBytes": 4718592,
+                "jpegQuality": 80
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "provider": "fireworks",
+      "id": "accounts/fireworks/models/ultramarine-1-flash-us",
+      "changes": {
+        "name": {
+          "from": "Ultramarine 1 Flash",
+          "to": "Ultramarine 1 Flash (legacy -us ID)"
+        }
+      }
+    },
+    {
+      "provider": "fireworks",
+      "id": "accounts/fireworks/routers/deepseek-v4p1-flash-1017-spot",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.075,
+            "output": 0.3,
+            "cacheRead": 0.0015,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.15,
+            "output": 0.6,
+            "cacheRead": 0.003,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "fireworks",
+      "id": "accounts/fireworks/routers/minimax-latest",
+      "changes": {
+        "input": {
+          "from": [
+            "text"
+          ],
+          "to": [
+            "text",
+            "image"
+          ]
+        },
+        "inputLimits": {
+          "from": null,
+          "to": {
+            "images": {
+              "resize": {
+                "maxWidth": 2000,
+                "maxHeight": 2000,
+                "maxBytes": 4718592,
+                "jpegQuality": 80
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "provider": "fireworks",
+      "id": "accounts/fireworks/routers/glm-5p3-spot",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.35,
+            "output": 1.1,
+            "cacheRead": 0.065,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.7,
+            "output": 2.2,
+            "cacheRead": 0.13,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "fireworks",
+      "id": "accounts/fireworks/routers/kimi-k3-spot",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 2.1,
+            "output": 10.5,
+            "cacheRead": 0.21,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.15,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "github-copilot",
+      "id": "mai-code-2",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.5,
+            "output": 2.5,
+            "cacheRead": 0.025,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1,
+            "output": 5,
+            "cacheRead": 0.05,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "github-copilot",
+      "id": "mai-code-2-flash",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.05,
+            "output": 0.25,
+            "cacheRead": 0.005,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.1,
+            "output": 0.5,
+            "cacheRead": 0.01,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "deep-research-max-preview-04-2026",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "budget"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "0"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": false
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "deep-research-preview-04-2026",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "budget"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "0"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": false
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-2.5-flash",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "budget"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "0"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": false
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-2.5-flash-lite",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "budget"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "0"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": false
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-2.5-pro",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "budget"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "0"
+        },
+        "cost": {
+          "from": {
+            "input": 0.75,
+            "output": 3.75,
+            "cacheRead": 0.075,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.15,
+            "cacheWrite": 0
+          }
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": false
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3-flash-preview",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.1-flash-lite",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.1-pro-preview",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.1-pro-preview-customtools",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.5-flash",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.5-flash-lite",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.6-flash",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "cost": {
+          "from": {
+            "input": 0.75,
+            "output": 3.75,
+            "cacheRead": 0.075,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.15,
+            "cacheWrite": 0
+          }
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.7-flash",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "cost": {
+          "from": {
+            "input": 0.75,
+            "output": 3.75,
+            "cacheRead": 0.075,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.15,
+            "cacheWrite": 0
+          }
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.8-flash",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "cost": {
+          "from": {
+            "input": 0.75,
+            "output": 3.75,
+            "cacheRead": 0.075,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.15,
+            "cacheWrite": 0
+          }
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-4-argon",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-4-carbon",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-4-hydrogen",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-4-neon",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-flash-latest",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "minimal=minimal,low=low,medium=medium,high=high",
+          "to": "low=low,medium=medium,high=high"
+        },
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "cost": {
+          "from": {
+            "input": 1.5,
+            "output": 9,
+            "cacheRead": 0.15,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.15,
+            "cacheWrite": 0
+          }
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-flash-lite-latest",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "cost": {
+          "from": {
+            "input": 0.25,
+            "output": 1.5,
+            "cacheRead": 0.025,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.3,
+            "output": 2.5,
+            "cacheRead": 0.03,
+            "cacheWrite": 0
+          }
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-pro-latest",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemini-robotics-er-2-preview",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "cost": {
+          "from": {
+            "input": 1,
+            "output": 5,
+            "cacheRead": 0.1,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 2,
+            "output": 10,
+            "cacheRead": 0.2,
+            "cacheWrite": 0
+          }
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemma-4-26b-a4b-it",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "0"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": false
+        }
+      }
+    },
+    {
+      "provider": "google",
+      "id": "gemma-4-31b-it",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "0"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": false
+        }
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3-flash-preview",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.1-flash-lite",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.1-pro-preview",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.1-pro-preview-customtools",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.5-flash",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.5-flash-lite",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.6-flash",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "cost": {
+          "from": {
+            "input": 0.75,
+            "output": 3.75,
+            "cacheRead": 0.075,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.15,
+            "cacheWrite": 0
+          }
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.7-flash",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "cost": {
+          "from": {
+            "input": 0.75,
+            "output": 3.75,
+            "cacheRead": 0.075,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.15,
+            "cacheWrite": 0
+          }
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.8-flash",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "cost": {
+          "from": {
+            "input": 0.75,
+            "output": 3.75,
+            "cacheRead": 0.075,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.15,
+            "cacheWrite": 0
+          }
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-4-argon",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-4-carbon",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-4-hydrogen",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-4-neon",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-robotics-er-2-preview",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "cost": {
+          "from": {
+            "input": 1,
+            "output": 5,
+            "cacheRead": 0.1,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 2,
+            "output": 10,
+            "cacheRead": 0.2,
+            "cacheWrite": 0
+          }
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "Amazon-FMR/Ergo",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.8,
+            "output": 2.5,
+            "cacheRead": 0.03,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.9,
+            "output": 2.7,
+            "cacheRead": 0.0297,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "deepseek-ai/DeepSeek-V4-Flash",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.09,
+            "output": 0.18,
+            "cacheRead": 0.018,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.07,
+            "output": 0.14,
+            "cacheRead": 0.014,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "deepseek-ai/DeepSeek-V4-Pro",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.75726,
+            "output": 1.5781,
+            "cacheRead": 0.21,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.82655,
+            "output": 1.544,
+            "cacheRead": 0.2,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "deepseek-ai/DeepSeek-V4-Pro-0813",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 1.3,
+            "output": 2.6,
+            "cacheRead": 0.1,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.55,
+            "output": 2,
+            "cacheRead": 0.3,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "deepseek-ai/DeepSeek-V4.1-Flash",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.0019,
+            "output": 0.5,
+            "cacheRead": 0.0019,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.15,
+            "output": 0.2,
+            "cacheRead": 0.02,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.02,
+            "output": 0.2,
+            "cacheRead": 0.001,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.051,
+            "output": 0.25,
+            "cacheRead": 0.0021,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "google/gemma-4-26B-A4B-it",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.09,
+            "output": 0.27,
+            "cacheRead": 0.049,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.08,
+            "output": 0.22,
+            "cacheRead": 0.045,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "google/gemma-4-31B-it",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.34,
+            "output": 0.1,
+            "cacheRead": 0.1,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.108,
+            "output": 0.324,
+            "cacheRead": 0.09,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "meta-models/Muse-Glimmer-30B",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.25,
+            "output": 1.1,
+            "cacheRead": 0.03,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.3,
+            "output": 1.2,
+            "cacheRead": 0.04,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "MiniMaxAI/MiniMax-M3.1-Flash",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.13125,
+            "output": 0.525,
+            "cacheRead": 0.013125,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.0975,
+            "output": 0.39,
+            "cacheRead": 0.00975,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "moonshotai/Kimi-K2.5",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.6,
+            "output": 3,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.6,
+            "output": 3,
+            "cacheRead": 0.1,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "moonshotai/Kimi-K3.1-Pro",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.253,
+            "output": 8.1,
+            "cacheRead": 0.18,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1,
+            "output": 5,
+            "cacheRead": 0.1,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.5,
+            "output": 2.2,
+            "cacheRead": 0.1,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.3,
+            "output": 1.2,
+            "cacheRead": 0.06,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+      "changes": {
+        "contextWindow": {
+          "from": 1048576,
+          "to": 262144
+        },
+        "cost": {
+          "from": {
+            "input": 0.05,
+            "output": 0.16,
+            "cacheRead": 0.01,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.025,
+            "output": 0.1,
+            "cacheRead": 0.005,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "Qwen/Qwen3.5-9B",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.083,
+            "output": 0.122,
+            "cacheRead": 0.075,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.073,
+            "output": 0.108,
+            "cacheRead": 0.066,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "Qwen/Qwen4-35B-A3B",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.04,
+            "output": 0.3,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.02,
+            "output": 0.15,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "RadixArk/DaisyRose-27B",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.15,
+            "output": 1.875,
+            "cacheRead": 0.0375,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.2,
+            "output": 2.5,
+            "cacheRead": 0.05,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "reflection/Beam-1.0-501B-A23B",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.25,
+            "output": 1,
+            "cacheRead": 0.05,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.125,
+            "output": 0.4,
+            "cacheRead": 0.015,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "tencent/Hy4-flash",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.05,
+            "output": 0.2,
+            "cacheRead": 0.003,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.035,
+            "output": 0.1405,
+            "cacheRead": 0.0015,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "thinkingmachines/Inkling",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 1,
+            "output": 4.05,
+            "cacheRead": 0.17,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.2,
+            "output": 5,
+            "cacheRead": 0.27,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "XiaomiMiMo/MiMo-V2.6-Flash-RL",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.14,
+            "output": 0.27,
+            "cacheRead": 0.003,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.25,
+            "output": 0.8,
+            "cacheRead": 0.05,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "huggingface",
+      "id": "zai-org/GLM-5.3-Flash",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.0399,
+            "output": 0.0784,
+            "cacheRead": 0.03,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.042,
+            "output": 0.184,
+            "cacheRead": 0.041,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "kimi-coding",
+      "id": "kimi-for-coding",
+      "changes": {
+        "name": {
+          "from": "kimi-for-coding",
+          "to": "Kimi K2.8 Preview"
+        }
+      }
+    },
+    {
+      "provider": "mistral",
+      "id": "zai-glm-5-4",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 1.4,
+            "output": 4.4,
+            "cacheRead": 0.14,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.4,
+            "output": 4.4,
+            "cacheRead": 0.18,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "nvidia",
+      "id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "changes": {
+        "contextWindow": {
+          "from": 262144,
+          "to": 1048576
+        },
+        "maxTokens": {
+          "from": 262144,
+          "to": 1048576
+        }
+      }
+    },
+    {
+      "provider": "nvidia",
+      "id": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "changes": {
+        "maxTokens": {
+          "from": 8192,
+          "to": 131072
+        }
+      }
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-3.5-flash",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-3.5-flash-lite",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-3.6-flash",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-3.7-flash",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-3.8-flash",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-4-argon",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-4-carbon",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-4-hydrogen",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-4-neon",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "opencode",
+      "id": "deepseek-v4.1-flash",
+      "changes": {
+        "name": {
+          "from": "DeepSeek V4.1 Flash 1017",
+          "to": "DeepSeek V4.1 Flash 1214"
+        }
+      }
+    },
+    {
+      "provider": "opencode",
+      "id": "deepseek-v4.1-flash-free",
+      "changes": {
+        "name": {
+          "from": "DeepSeek V4.1 Flash Free",
+          "to": "DeepSeek V4.1 Flash 1214 Free"
+        }
+      }
+    },
+    {
+      "provider": "opencode",
+      "id": "deepseek-v4.1-flash-ultra-fast",
+      "changes": {
+        "name": {
+          "from": "DeepSeek V4.1 Flash Ultra Fast",
+          "to": "DeepSeek V4.1 Flash 1214 Ultra Fast"
+        }
+      }
+    },
+    {
+      "provider": "opencode-go",
+      "id": "gemini-4-argon",
+      "changes": {
+        "thinkingConfig": {
+          "from": "",
+          "to": "level"
+        },
+        "requiresToolCallId": {
+          "from": "",
+          "to": "1"
+        },
+        "supportsStrictMode": {
+          "from": null,
+          "to": true
+        }
+      }
+    },
+    {
+      "provider": "opencode-go",
+      "id": "deepseek-v4.1-flash",
+      "changes": {
+        "name": {
+          "from": "DeepSeek V4.1 Flash 1017",
+          "to": "DeepSeek V4.1 Flash 1214"
+        }
+      }
+    },
+    {
+      "provider": "opencode-go",
+      "id": "iceman-contributor-free",
+      "changes": {
+        "contextWindow": {
+          "from": 262144,
+          "to": 1048576
+        }
+      }
+    },
+    {
+      "provider": "opencode-go",
+      "id": "step-5",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "off=,minimal=minimal,low=low,medium=medium,high=high",
+          "to": "low=low,medium=medium,high=high,xhigh=xhigh,max=max"
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "~deepseek/deepseek-flash-latest",
+      "changes": {
+        "maxTokens": {
+          "from": 384000,
+          "to": 943718
+        },
+        "cost": {
+          "from": {
+            "input": 0.02,
+            "output": 0.2,
+            "cacheRead": 0.001,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.034,
+            "output": 0.6,
+            "cacheRead": 0.0165,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "~deepseek/deepseek-flash-latest:tee",
+      "changes": {
+        "maxTokens": {
+          "from": 943718,
+          "to": 393216
+        },
+        "cost": {
+          "from": {
+            "input": 0.3,
+            "output": 1.2,
+            "cacheRead": 0.006,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.55,
+            "output": 1.4,
+            "cacheRead": 0.077,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "~deepseek/deepseek-pro-latest",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.1294,
+            "output": 4.4,
+            "cacheRead": 0.13,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.66,
+            "output": 1.98,
+            "cacheRead": 0.022,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "~deepseek/deepseek-v4-flash-latest",
+      "changes": {
+        "maxTokens": {
+          "from": 943718,
+          "to": 384000
+        },
+        "cost": {
+          "from": {
+            "input": 0.0458,
+            "output": 0.27,
+            "cacheRead": 0.035,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.06,
+            "output": 0.18,
+            "cacheRead": 0.015,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "~google/gemini-carbon-latest",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 4,
+            "output": 20,
+            "cacheRead": 0.2,
+            "cacheWrite": 0.375
+          },
+          "to": {
+            "input": 4,
+            "output": 20,
+            "cacheRead": 0.2,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "~google/gemini-flash-latest",
+      "changes": {
+        "maxTokens": {
+          "from": 943718,
+          "to": 65536
+        },
+        "reasoningEfforts": {
+          "from": "low=low,medium=medium,high=high,xhigh=xhigh",
+          "to": "minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh"
+        },
+        "cost": {
+          "from": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.075,
+            "cacheWrite": 0.083333
+          },
+          "to": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.075,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "~google/gemini-neon-latest",
+      "changes": {
+        "maxTokens": {
+          "from": 65536,
+          "to": 943718
+        },
+        "cost": {
+          "from": {
+            "input": 3,
+            "output": 15,
+            "cacheRead": 0.15,
+            "cacheWrite": 0.083333
+          },
+          "to": {
+            "input": 3,
+            "output": 15,
+            "cacheRead": 0.15,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "~google/gemini-pro-latest",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 4,
+            "output": 20,
+            "cacheRead": 0.2,
+            "cacheWrite": 0.375
+          },
+          "to": {
+            "input": 4,
+            "output": 20,
+            "cacheRead": 0.2,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "~moonshotai/kimi-latest",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.1453,
+            "output": 12.2894,
+            "cacheRead": 0.14,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.192,
+            "output": 15.9,
+            "cacheRead": 0.182,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "~moonshotai/kimi-pro-latest",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.2403,
+            "output": 8.1523,
+            "cacheRead": 0.2,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.2298,
+            "output": 8.991,
+            "cacheRead": 0.17205,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "~z-ai/glm-flash-latest",
+      "changes": {
+        "maxTokens": {
+          "from": 131072,
+          "to": 943718
+        },
+        "cost": {
+          "from": {
+            "input": 0.0399,
+            "output": 0.0784,
+            "cacheRead": 0.03,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.042,
+            "output": 0.184,
+            "cacheRead": 0.041,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "~z-ai/glm-latest",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 1.2,
+            "output": 4,
+            "cacheRead": 0.22,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.4,
+            "output": 4.4,
+            "cacheRead": 0.26,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "amazon/ergo-1.0:tee",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.765,
+            "output": 2.385,
+            "cacheRead": 0.029452,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.85,
+            "output": 2.65,
+            "cacheRead": 0.028475,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "deepseek/deepseek-chat",
+      "changes": {
+        "contextWindow": {
+          "from": 163840,
+          "to": 128000
+        },
+        "maxTokens": {
+          "from": 16384,
+          "to": 16000
+        },
+        "cost": {
+          "from": {
+            "input": 0.32,
+            "output": 0.89,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.2574,
+            "output": 1.0287,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "deepseek/deepseek-v3.2",
+      "changes": {
+        "contextWindow": {
+          "from": 131072,
+          "to": 163840
+        },
+        "maxTokens": {
+          "from": 65536,
+          "to": 147456
+        },
+        "cost": {
+          "from": {
+            "input": 0.28,
+            "output": 0.42,
+            "cacheRead": 0.028,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.26,
+            "output": 0.38,
+            "cacheRead": 0.13,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "deepseek/deepseek-v4-pro",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.67614,
+            "output": 1.5498,
+            "cacheRead": 0.21,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.74374,
+            "output": 1.5099,
+            "cacheRead": 0.21,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "deepseek/deepseek-v4-pro-0813",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.1294,
+            "output": 4.4,
+            "cacheRead": 0.13,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.66,
+            "output": 1.98,
+            "cacheRead": 0.022,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "deepseek/deepseek-v4.1-flash",
+      "changes": {
+        "maxTokens": {
+          "from": 393216,
+          "to": 943718
+        },
+        "cost": {
+          "from": {
+            "input": 0.12,
+            "output": 0.48,
+            "cacheRead": 0.0024,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.13,
+            "output": 0.59,
+            "cacheRead": 0.002,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "deepseek/deepseek-v4.1-flash-1017",
+      "changes": {
+        "maxTokens": {
+          "from": 384000,
+          "to": 393216
+        },
+        "cost": {
+          "from": {
+            "input": 0.02,
+            "output": 0.2,
+            "cacheRead": 0.001,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.098,
+            "output": 0.294,
+            "cacheRead": 0.00294,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "google/gemini-4-argon",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 4,
+            "output": 20,
+            "cacheRead": 0.2,
+            "cacheWrite": 0.375
+          },
+          "to": {
+            "input": 4,
+            "output": 20,
+            "cacheRead": 0.2,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "google/gemini-4-argon:batch",
+      "changes": {
+        "maxTokens": {
+          "from": 943718,
+          "to": 32768
+        },
+        "cost": {
+          "from": {
+            "input": 2,
+            "output": 10,
+            "cacheRead": 0.1,
+            "cacheWrite": 0.375
+          },
+          "to": {
+            "input": 2,
+            "output": 10,
+            "cacheRead": 0.1,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "google/gemini-4-carbon",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 4,
+            "output": 20,
+            "cacheRead": 0.2,
+            "cacheWrite": 0.375
+          },
+          "to": {
+            "input": 4,
+            "output": 20,
+            "cacheRead": 0.2,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "google/gemini-4-carbon:batch",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 2,
+            "output": 10,
+            "cacheRead": 0.1,
+            "cacheWrite": 0.375
+          },
+          "to": {
+            "input": 2,
+            "output": 10,
+            "cacheRead": 0.1,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "google/gemini-4-hydrogen",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.075,
+            "cacheWrite": 0.083333
+          },
+          "to": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.075,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "google/gemini-4-hydrogen:batch",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.75,
+            "output": 3.75,
+            "cacheRead": 0.0375,
+            "cacheWrite": 0.083333
+          },
+          "to": {
+            "input": 0.75,
+            "output": 3.75,
+            "cacheRead": 0.0375,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "google/gemini-4-neon",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 3,
+            "output": 15,
+            "cacheRead": 0.15,
+            "cacheWrite": 0.083333
+          },
+          "to": {
+            "input": 3,
+            "output": 15,
+            "cacheRead": 0.15,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "google/gemini-4-neon:batch",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.075,
+            "cacheWrite": 0.083333
+          },
+          "to": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.075,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "google/gemma-4-26b-a4b-it",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.04455,
+            "output": 0.16335,
+            "cacheRead": 0.0125,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.06375,
+            "output": 0.19125,
+            "cacheRead": 0.031875,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "google/gemma-4-26b-a4b-it:tee",
+      "changes": {
+        "maxTokens": {
+          "from": 65536,
+          "to": 235929
+        },
+        "cost": {
+          "from": {
+            "input": 0.0498,
+            "output": 0.159,
+            "cacheRead": 0.013446,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.032,
+            "output": 0.117,
+            "cacheRead": 0.00864,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "google/gemma-4-31b-it:tee",
+      "changes": {
+        "contextWindow": {
+          "from": 131072,
+          "to": 262144
+        },
+        "maxTokens": {
+          "from": 65536,
+          "to": 235929
+        },
+        "cost": {
+          "from": {
+            "input": 0.1104,
+            "output": 0.296,
+            "cacheRead": 0.065136,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.096,
+            "output": 0.296,
+            "cacheRead": 0.05664,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "inclusionai/ling-3.1-flash",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.3,
+            "output": 0.9,
+            "cacheRead": 0.06,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.075,
+            "output": 0.225,
+            "cacheRead": 0.015,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "meta/muse-ember",
+      "changes": {
+        "maxTokens": {
+          "from": 943718,
+          "to": 524288
+        },
+        "cost": {
+          "from": {
+            "input": 0.1,
+            "output": 0.5,
+            "cacheRead": 0.004,
+            "cacheWrite": 0.125
+          },
+          "to": {
+            "input": 0.1,
+            "output": 0.5,
+            "cacheRead": 0.004,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "minimax/minimax-m4",
+      "changes": {
+        "contextWindow": {
+          "from": 1000000,
+          "to": 1048576
+        },
+        "maxTokens": {
+          "from": 524288,
+          "to": 943718
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "moonshotai/kimi-k2.6",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.95,
+            "output": 4,
+            "cacheRead": 0.16,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.65,
+            "output": 3.41,
+            "cacheRead": 0.15,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "moonshotai/kimi-k3.1-pro",
+      "changes": {
+        "contextWindow": {
+          "from": 770000,
+          "to": 1048576
+        },
+        "cost": {
+          "from": {
+            "input": 0.253,
+            "output": 8.1,
+            "cacheRead": 0.18,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.2298,
+            "output": 8.991,
+            "cacheRead": 0.17205,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "nvidia/nemotron-3-ultra-550b-a55b",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.6,
+            "output": 2.4,
+            "cacheRead": 0.12,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.3,
+            "output": 1.2,
+            "cacheRead": 0.06,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "nvidia/nemotron-3.5-lightning",
+      "changes": {
+        "maxTokens": {
+          "from": 32768,
+          "to": 235929
+        },
+        "cost": {
+          "from": {
+            "input": 0.06,
+            "output": 0.16,
+            "cacheRead": 0.03,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.025,
+            "output": 0.1,
+            "cacheRead": 0.005,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/gpt-4.1-mini:batch",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.2,
+            "output": 0.8,
+            "cacheRead": 0.05,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.2,
+            "output": 0.8,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/gpt-4.1:batch",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 1,
+            "output": 4,
+            "cacheRead": 0.25,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1,
+            "output": 4,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/gpt-4o-mini:batch",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.075,
+            "output": 0.3,
+            "cacheRead": 0.0375,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.075,
+            "output": 0.3,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/gpt-4o:batch",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 1.25,
+            "output": 5,
+            "cacheRead": 0.625,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.25,
+            "output": 5,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/gpt-5-mini",
+      "changes": {
+        "maxTokens": {
+          "from": 128000,
+          "to": 360000
+        },
+        "cost": {
+          "from": {
+            "input": 0.25,
+            "output": 2,
+            "cacheRead": 0.025,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.25,
+            "output": 2,
+            "cacheRead": 0.03,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/gpt-5-nano",
+      "changes": {
+        "maxTokens": {
+          "from": 128000,
+          "to": 360000
+        },
+        "cost": {
+          "from": {
+            "input": 0.05,
+            "output": 0.4,
+            "cacheRead": 0.005,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.05,
+            "output": 0.4,
+            "cacheRead": 0.01,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/gpt-5.6-luna-pro:batch",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.1,
+            "output": 0.6,
+            "cacheRead": 0.01,
+            "cacheWrite": 0,
+            "tiers": [
+              {
+                "inputTokensAbove": 272000,
+                "input": 0.2,
+                "output": 0.9,
+                "cacheRead": 0.02,
+                "cacheWrite": 0
+              }
+            ]
+          },
+          "to": {
+            "input": 0.1,
+            "output": 0.6,
+            "cacheRead": 0.01,
+            "cacheWrite": 0.125,
+            "tiers": [
+              {
+                "inputTokensAbove": 272000,
+                "input": 0.2,
+                "output": 0.9,
+                "cacheRead": 0.02,
+                "cacheWrite": 0.25
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/gpt-5.6-luna:batch",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.1,
+            "output": 0.6,
+            "cacheRead": 0.01,
+            "cacheWrite": 0,
+            "tiers": [
+              {
+                "inputTokensAbove": 272000,
+                "input": 0.2,
+                "output": 0.9,
+                "cacheRead": 0.02,
+                "cacheWrite": 0
+              }
+            ]
+          },
+          "to": {
+            "input": 0.1,
+            "output": 0.6,
+            "cacheRead": 0.01,
+            "cacheWrite": 0.125,
+            "tiers": [
+              {
+                "inputTokensAbove": 272000,
+                "input": 0.2,
+                "output": 0.9,
+                "cacheRead": 0.02,
+                "cacheWrite": 0.25
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/gpt-5.6-sol",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 5.5,
+            "output": 33,
+            "cacheRead": 0.55,
+            "cacheWrite": 6.875,
+            "tiers": [
+              {
+                "inputTokensAbove": 272000,
+                "input": 11,
+                "output": 49.5,
+                "cacheRead": 1.1,
+                "cacheWrite": 13.75
+              }
+            ]
+          },
+          "to": {
+            "input": 5,
+            "output": 30,
+            "cacheRead": 0.5,
+            "cacheWrite": 6.25,
+            "tiers": [
+              {
+                "inputTokensAbove": 272000,
+                "input": 10,
+                "output": 45,
+                "cacheRead": 1,
+                "cacheWrite": 12.5
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/gpt-5.6-terra-pro:batch",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 1,
+            "output": 6,
+            "cacheRead": 0.1,
+            "cacheWrite": 0,
+            "tiers": [
+              {
+                "inputTokensAbove": 272000,
+                "input": 2,
+                "output": 9,
+                "cacheRead": 0.2,
+                "cacheWrite": 0
+              }
+            ]
+          },
+          "to": {
+            "input": 1,
+            "output": 6,
+            "cacheRead": 0.1,
+            "cacheWrite": 1.25,
+            "tiers": [
+              {
+                "inputTokensAbove": 272000,
+                "input": 2,
+                "output": 9,
+                "cacheRead": 0.2,
+                "cacheWrite": 2.5
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/gpt-5.6-terra:batch",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 1,
+            "output": 6,
+            "cacheRead": 0.1,
+            "cacheWrite": 0,
+            "tiers": [
+              {
+                "inputTokensAbove": 272000,
+                "input": 2,
+                "output": 9,
+                "cacheRead": 0.2,
+                "cacheWrite": 0
+              }
+            ]
+          },
+          "to": {
+            "input": 1,
+            "output": 6,
+            "cacheRead": 0.1,
+            "cacheWrite": 1.25,
+            "tiers": [
+              {
+                "inputTokensAbove": 272000,
+                "input": 2,
+                "output": 9,
+                "cacheRead": 0.2,
+                "cacheWrite": 2.5
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "openai/gpt-oss-120b",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.09,
+            "output": 0.36,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.037,
+            "output": 0.17,
+            "cacheRead": 0.0185,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "openrouter/auto",
+      "changes": {
+        "maxTokens": {
+          "from": 4096,
+          "to": 65536
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "openrouter/auto-beta",
+      "changes": {
+        "maxTokens": {
+          "from": 128000,
+          "to": 65536
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "openrouter/auto-code",
+      "changes": {
+        "maxTokens": {
+          "from": 128000,
+          "to": 65536
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "qwen/qwen3-235b-a22b-2507",
+      "changes": {
+        "maxTokens": {
+          "from": 16384,
+          "to": 235929
+        },
+        "cost": {
+          "from": {
+            "input": 0.09,
+            "output": 0.55,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.14,
+            "output": 0.8,
+            "cacheRead": 0.05,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "qwen/qwen3-vl-235b-a22b-instruct",
+      "changes": {
+        "contextWindow": {
+          "from": 131072,
+          "to": 262144
+        },
+        "maxTokens": {
+          "from": 32768,
+          "to": 235929
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "qwen/qwen3.5-27b:tee",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.18,
+            "output": 1.725,
+            "cacheRead": 0.018,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.225,
+            "output": 1.88,
+            "cacheRead": 0.05625,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "qwen/qwen3.5-35b-a3b",
+      "changes": {
+        "maxTokens": {
+          "from": 81920,
+          "to": 131072
+        },
+        "cost": {
+          "from": {
+            "input": 0.14,
+            "output": 1,
+            "cacheRead": 0.05,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.065,
+            "output": 0.75,
+            "cacheRead": 0.0325,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "qwen/qwen3.5-397b-a17b",
+      "changes": {
+        "maxTokens": {
+          "from": 235929,
+          "to": 81920
+        },
+        "cost": {
+          "from": {
+            "input": 0.5,
+            "output": 3.6,
+            "cacheRead": 0.3,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.45,
+            "output": 3,
+            "cacheRead": 0.22,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "qwen/qwen3.5-9b",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.085,
+            "output": 0.125,
+            "cacheRead": 0.0765,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.081,
+            "output": 0.119,
+            "cacheRead": 0.073,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "qwen/qwen3.6-27b",
+      "changes": {
+        "maxTokens": {
+          "from": 65536,
+          "to": 32768
+        },
+        "cost": {
+          "from": {
+            "input": 0.249,
+            "output": 2.43,
+            "cacheRead": 0.09462,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.45,
+            "output": 3.2,
+            "cacheRead": 0.1,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "qwen/qwen3.6-27b:tee",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.249,
+            "output": 2.43,
+            "cacheRead": 0.09462,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.31,
+            "output": 3.04,
+            "cacheRead": 0.1178,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "qwen/qwen3.6-35b-a3b",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.12,
+            "output": 0.9,
+            "cacheRead": 0.108,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.117,
+            "output": 0.878,
+            "cacheRead": 0.105,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "qwen/qwen3.7-plus",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.2208,
+            "output": 0.8808,
+            "cacheRead": 0.0448,
+            "cacheWrite": 0.2752,
+            "tiers": [
+              {
+                "inputTokensAbove": 256000,
+                "input": 0.6608,
+                "output": 2.6408,
+                "cacheRead": 0.1328,
+                "cacheWrite": 0.8256
+              }
+            ]
+          },
+          "to": {
+            "input": 0.32,
+            "output": 1.28,
+            "cacheRead": 0.064,
+            "cacheWrite": 0.4,
+            "tiers": [
+              {
+                "inputTokensAbove": 256000,
+                "input": 0.96,
+                "output": 3.84,
+                "cacheRead": 0.192,
+                "cacheWrite": 1.2
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "qwen/qwen3.8-27b:tee",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.034,
+            "output": 1.44,
+            "cacheRead": 0.01632,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.04,
+            "output": 1.25,
+            "cacheRead": 0.01632,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "qwen/qwen3.8-flash",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.113,
+            "output": 0.382,
+            "cacheRead": 0.014,
+            "cacheWrite": 0.177
+          },
+          "to": {
+            "input": 0.15,
+            "output": 0.47,
+            "cacheRead": 0.016,
+            "cacheWrite": 0.2
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "qwen/qwen3.8-max-0902",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 2,
+            "output": 6,
+            "cacheRead": 0.25,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 2,
+            "output": 6,
+            "cacheRead": 0.25,
+            "cacheWrite": 2.5
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "qwen/qwen4-35b-a3b",
+      "changes": {
+        "contextWindow": {
+          "from": 1048576,
+          "to": 500000
+        },
+        "cost": {
+          "from": {
+            "input": 0.024,
+            "output": 0.144,
+            "cacheRead": 0.0012,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.02,
+            "output": 0.15,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "qwen/qwen4-35b-a3b:tee",
+      "changes": {
+        "contextWindow": {
+          "from": 1048576,
+          "to": 262144
+        },
+        "maxTokens": {
+          "from": 65536,
+          "to": 235929
+        },
+        "cost": {
+          "from": {
+            "input": 0.039,
+            "output": 0.29,
+            "cacheRead": 0.002925,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.029,
+            "output": 0.175,
+            "cacheRead": 0.00145,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "radixark/daisyrose-27b",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.15,
+            "output": 1.875,
+            "cacheRead": 0.0375,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.2,
+            "output": 2.5,
+            "cacheRead": 0.05,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "reflection/beam-1.0-501b-a23b",
+      "changes": {
+        "maxTokens": {
+          "from": 943718,
+          "to": 131072
+        },
+        "cost": {
+          "from": {
+            "input": 0.3,
+            "output": 1,
+            "cacheRead": 0.04,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.125,
+            "output": 0.4,
+            "cacheRead": 0.015,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "stepfun/step-5",
+      "changes": {
+        "contextWindow": {
+          "from": 1048576,
+          "to": 1000000
+        },
+        "maxTokens": {
+          "from": 943718,
+          "to": 64000
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "tencent/hy4",
+      "changes": {
+        "maxTokens": {
+          "from": 943718,
+          "to": 65536
+        },
+        "cost": {
+          "from": {
+            "input": 0.834,
+            "output": 2.501,
+            "cacheRead": 0.042,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.417,
+            "output": 1.2505,
+            "cacheRead": 0.021,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "thinkingmachines/inkling",
+      "changes": {
+        "contextWindow": {
+          "from": 524288,
+          "to": 1048576
+        },
+        "maxTokens": {
+          "from": 471859,
+          "to": 262144
+        },
+        "cost": {
+          "from": {
+            "input": 1.25,
+            "output": 5.0625,
+            "cacheRead": 0.2125,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.2,
+            "output": 5,
+            "cacheRead": 0.27,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "thinkingmachines/inkling-2-mini",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.06,
+            "output": 0.24,
+            "cacheRead": 0.012,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.02475,
+            "output": 0.099,
+            "cacheRead": 0.01176,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "thinkingmachines/inkling-2-mini:tee",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.0241,
+            "output": 0.0965,
+            "cacheRead": 0.006989,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.06,
+            "output": 0.24,
+            "cacheRead": 0.02838,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "typesafe/jev-router",
+      "changes": {
+        "maxTokens": {
+          "from": 128000,
+          "to": 65536
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "upstage/solar-mini-4-5",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.01,
+            "output": 0.04,
+            "cacheRead": 0.001,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.03,
+            "output": 0.12,
+            "cacheRead": 0.003,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "z-ai/glm-5",
+      "changes": {
+        "contextWindow": {
+          "from": 202752,
+          "to": 198000
+        },
+        "maxTokens": {
+          "from": 131072,
+          "to": 128000
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "z-ai/glm-5.1",
+      "changes": {
+        "contextWindow": {
+          "from": 202752,
+          "to": 200000
+        },
+        "maxTokens": {
+          "from": 131072,
+          "to": 128000
+        },
+        "cost": {
+          "from": {
+            "input": 0.9394,
+            "output": 2.9524,
+            "cacheRead": 0.17446,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.966,
+            "output": 3.036,
+            "cacheRead": 0.1794,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "z-ai/glm-5.1:tee",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.94,
+            "output": 2.95,
+            "cacheRead": 0.141,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.25,
+            "output": 4,
+            "cacheRead": 0.2,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "z-ai/glm-5.2",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.007,
+            "output": 5.8,
+            "cacheRead": 0.006,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.62,
+            "output": 2.42,
+            "cacheRead": 0.14,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "openrouter",
+      "id": "z-ai/glm-5.3",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.0697,
+            "output": 1.4,
+            "cacheRead": 0.0689,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.0774,
+            "output": 1.554,
+            "cacheRead": 0.0765,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan",
+      "id": "deepseek-v4-flash-0731",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan",
+      "id": "deepseek-v4-pro",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "high=high,max=max",
+          "to": "off=,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan",
+      "id": "deepseek-v4-pro-0813",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan",
+      "id": "deepseek-v4.1-flash",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan",
+      "id": "deepseek-v4.1-flash-1017",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan",
+      "id": "kimi-k3.1-pro",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,medium=medium,high=high,max=max",
+          "to": "off=,low=low,medium=medium,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan",
+      "id": "qwen3.6-flash",
+      "changes": {
+        "thinkingTokenBudgetField": {
+          "from": null,
+          "to": "thinking_budget"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan",
+      "id": "qwen3.6-plus",
+      "changes": {
+        "thinkingTokenBudgetField": {
+          "from": null,
+          "to": "thinking_budget"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan",
+      "id": "qwen3.7-max",
+      "changes": {
+        "thinkingTokenBudgetField": {
+          "from": null,
+          "to": "thinking_budget"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan",
+      "id": "qwen3.7-plus",
+      "changes": {
+        "thinkingTokenBudgetField": {
+          "from": null,
+          "to": "thinking_budget"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan",
+      "id": "qwen3.8-flash",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,medium=medium,xhigh=xhigh",
+          "to": "off=,low=low,medium=medium,xhigh=xhigh"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan",
+      "id": "qwen3.8-max",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,medium=medium,xhigh=xhigh",
+          "to": "off=,low=low,medium=medium,xhigh=xhigh"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-cn",
+      "id": "deepseek-v4-flash-0731",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-cn",
+      "id": "deepseek-v4-pro",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "high=high,max=max",
+          "to": "off=,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-cn",
+      "id": "deepseek-v4-pro-0813",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-cn",
+      "id": "deepseek-v4.1-flash",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-cn",
+      "id": "deepseek-v4.1-flash-1017",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-cn",
+      "id": "kimi-k3.1-pro",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,medium=medium,high=high,max=max",
+          "to": "off=,low=low,medium=medium,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-cn",
+      "id": "qwen3.6-flash",
+      "changes": {
+        "thinkingTokenBudgetField": {
+          "from": null,
+          "to": "thinking_budget"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-cn",
+      "id": "qwen3.6-plus",
+      "changes": {
+        "thinkingTokenBudgetField": {
+          "from": null,
+          "to": "thinking_budget"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-cn",
+      "id": "qwen3.7-max",
+      "changes": {
+        "thinkingTokenBudgetField": {
+          "from": null,
+          "to": "thinking_budget"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-cn",
+      "id": "qwen3.7-plus",
+      "changes": {
+        "thinkingTokenBudgetField": {
+          "from": null,
+          "to": "thinking_budget"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-cn",
+      "id": "qwen3.8-flash",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,medium=medium,xhigh=xhigh",
+          "to": "off=,low=low,medium=medium,xhigh=xhigh"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-cn",
+      "id": "qwen3.8-max",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,medium=medium,xhigh=xhigh",
+          "to": "off=,low=low,medium=medium,xhigh=xhigh"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual",
+      "id": "deepseek-v4-flash-0731",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual",
+      "id": "deepseek-v4-pro",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "high=high,max=max",
+          "to": "off=,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual",
+      "id": "deepseek-v4-pro-0813",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual",
+      "id": "deepseek-v4.1-flash",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual",
+      "id": "deepseek-v4.1-flash-1017",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual",
+      "id": "qwen3.6-flash",
+      "changes": {
+        "thinkingTokenBudgetField": {
+          "from": null,
+          "to": "thinking_budget"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual",
+      "id": "qwen3.7-max",
+      "changes": {
+        "thinkingTokenBudgetField": {
+          "from": null,
+          "to": "thinking_budget"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual",
+      "id": "qwen3.7-plus",
+      "changes": {
+        "thinkingTokenBudgetField": {
+          "from": null,
+          "to": "thinking_budget"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual",
+      "id": "qwen3.8-flash",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,medium=medium,xhigh=xhigh",
+          "to": "off=,low=low,medium=medium,xhigh=xhigh"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual",
+      "id": "qwen3.8-max",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,medium=medium,xhigh=xhigh",
+          "to": "off=,low=low,medium=medium,xhigh=xhigh"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual-cn",
+      "id": "deepseek-v4-flash-0731",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual-cn",
+      "id": "deepseek-v4-pro",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "high=high,max=max",
+          "to": "off=,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual-cn",
+      "id": "deepseek-v4-pro-0813",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual-cn",
+      "id": "deepseek-v4.1-flash",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual-cn",
+      "id": "deepseek-v4.1-flash-1017",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,high=high,max=max",
+          "to": "off=,low=low,high=high,max=max"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual-cn",
+      "id": "qwen3.6-flash",
+      "changes": {
+        "thinkingTokenBudgetField": {
+          "from": null,
+          "to": "thinking_budget"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual-cn",
+      "id": "qwen3.7-max",
+      "changes": {
+        "thinkingTokenBudgetField": {
+          "from": null,
+          "to": "thinking_budget"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual-cn",
+      "id": "qwen3.7-plus",
+      "changes": {
+        "thinkingTokenBudgetField": {
+          "from": null,
+          "to": "thinking_budget"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual-cn",
+      "id": "qwen3.8-flash",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,medium=medium,xhigh=xhigh",
+          "to": "off=,low=low,medium=medium,xhigh=xhigh"
+        }
+      }
+    },
+    {
+      "provider": "qwen-token-plan-individual-cn",
+      "id": "qwen3.8-max",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "low=low,medium=medium,xhigh=xhigh",
+          "to": "off=,low=low,medium=medium,xhigh=xhigh"
+        }
+      }
+    },
+    {
+      "provider": "radius",
+      "id": "deepseek-v4.1-flash",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.3,
+            "output": 1.2,
+            "cacheRead": 0.006,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.15,
+            "output": 0.6,
+            "cacheRead": 0.003,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "radius",
+      "id": "gemini-3.8-flash",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.15,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.75,
+            "output": 3.75,
+            "cacheRead": 0.075,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "radius",
+      "id": "mistral-large-4",
+      "changes": {
+        "reasoningEfforts": {
+          "from": "off=none,high=high",
+          "to": "high=high"
+        }
+      }
+    },
+    {
+      "provider": "radius",
+      "id": "recursive/flint",
+      "changes": {
+        "name": {
+          "from": "Flint (free, trains on data)",
+          "to": "(Free) Flint (trains on data)"
+        }
+      }
+    },
+    {
+      "provider": "together",
+      "id": "zai-org/GLM-5.3",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 1.4,
+            "output": 4.4,
+            "cacheRead": 0.26,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.26,
+            "output": 3.96,
+            "cacheRead": 0.234,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "vercel-ai-gateway",
+      "id": "alibaba/qwen4-35b-a3b",
+      "changes": {
+        "contextWindow": {
+          "from": 1000000,
+          "to": 1048576
+        },
+        "cost": {
+          "from": {
+            "input": 0.06,
+            "output": 0.36,
+            "cacheRead": 0.003,
+            "cacheWrite": 0.075
+          },
+          "to": {
+            "input": 0.06,
+            "output": 0.36,
+            "cacheRead": 0.003,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "vercel-ai-gateway",
+      "id": "google/gemini-4-neon-fast",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 5.4,
+            "output": 27,
+            "cacheRead": 0.27,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 6,
+            "output": 30,
+            "cacheRead": 0.3,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "vercel-ai-gateway",
+      "id": "google/gemma-4-31b-it",
+      "changes": {
+        "contextWindow": {
+          "from": 262144,
+          "to": 256000
+        }
+      }
+    },
+    {
+      "provider": "vercel-ai-gateway",
+      "id": "meta/muse-ember-1.1",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.07,
+            "output": 0.35,
+            "cacheRead": 0.002,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "vercel-ai-gateway",
+      "id": "openai/gpt-5",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 1.25,
+            "output": 10,
+            "cacheRead": 0.125,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 1.25,
+            "output": 10,
+            "cacheRead": 0.13,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "vercel-ai-gateway",
+      "id": "openai/gpt-5-mini",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.25,
+            "output": 2,
+            "cacheRead": 0.025,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.25,
+            "output": 2,
+            "cacheRead": 0.03,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "vercel-ai-gateway",
+      "id": "openai/gpt-5-nano",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.05,
+            "output": 0.4,
+            "cacheRead": 0.005,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.05,
+            "output": 0.4,
+            "cacheRead": 0.01,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "vercel-ai-gateway",
+      "id": "openai/gpt-5.6-sol",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 4,
+            "output": 20,
+            "cacheRead": 0.4,
+            "cacheWrite": 5,
+            "tiers": [
+              {
+                "inputTokensAbove": 271999,
+                "input": 8,
+                "output": 30,
+                "cacheRead": 0.8,
+                "cacheWrite": 10
+              }
+            ]
+          },
+          "to": {
+            "input": 5,
+            "output": 30,
+            "cacheRead": 0.5,
+            "cacheWrite": 6.25,
+            "tiers": [
+              {
+                "inputTokensAbove": 271999,
+                "input": 10,
+                "output": 45,
+                "cacheRead": 1,
+                "cacheWrite": 12.5
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "provider": "vercel-ai-gateway",
+      "id": "openai/gpt-5.6-sol-batch",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 2,
+            "output": 10,
+            "cacheRead": 0.2,
+            "cacheWrite": 2.5,
+            "tiers": [
+              {
+                "inputTokensAbove": 271999,
+                "input": 4,
+                "output": 15,
+                "cacheRead": 0.4,
+                "cacheWrite": 5
+              }
+            ]
+          },
+          "to": {
+            "input": 2.5,
+            "output": 15,
+            "cacheRead": 0.25,
+            "cacheWrite": 3.125,
+            "tiers": [
+              {
+                "inputTokensAbove": 271999,
+                "input": 5,
+                "output": 22.5,
+                "cacheRead": 0.5,
+                "cacheWrite": 6.25
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "provider": "vercel-ai-gateway",
+      "id": "openai/gpt-5.6-sol-fast",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 8,
+            "output": 40,
+            "cacheRead": 0.8,
+            "cacheWrite": 10,
+            "tiers": [
+              {
+                "inputTokensAbove": 271999,
+                "input": 16,
+                "output": 60,
+                "cacheRead": 1.6,
+                "cacheWrite": 20
+              }
+            ]
+          },
+          "to": {
+            "input": 10,
+            "output": 60,
+            "cacheRead": 1,
+            "cacheWrite": 12.5,
+            "tiers": [
+              {
+                "inputTokensAbove": 271999,
+                "input": 20,
+                "output": 90,
+                "cacheRead": 2,
+                "cacheWrite": 25
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "provider": "vercel-ai-gateway",
+      "id": "particle/particle-1",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0.125,
+            "output": 0.5,
+            "cacheRead": 0.015,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.07,
+            "output": 0.5,
+            "cacheRead": 0.03,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "vercel-ai-gateway",
+      "id": "subquadratic/subq-savant-1.4",
+      "changes": {
+        "cost": {
+          "from": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "to": {
+            "input": 0.05,
+            "output": 0.25,
+            "cacheRead": 0.005,
+            "cacheWrite": 0
+          }
+        }
+      }
+    },
+    {
+      "provider": "vercel-ai-gateway",
+      "id": "thinkingmachines/inkling-2-small",
+      "changes": {
+        "maxTokens": {
+          "from": 262144,
+          "to": 131072
+        }
+      }
+    },
+    {
+      "provider": "google-ai-ultra",
+      "id": "gemini-4-carbon",
+      "changes": {
+        "name": {
+          "from": "Gemini 4 Carbon",
+          "to": "Gemini Carbon"
+        }
+      }
+    },
+    {
+      "provider": "google-ai-ultra",
+      "id": "gemini-4-hydrogen",
+      "changes": {
+        "name": {
+          "from": "Gemini 4 Hydrogen",
+          "to": "Gemini Hydrogen"
+        }
+      }
+    },
+    {
+      "provider": "google-ai-ultra",
+      "id": "gemini-4-neon",
+      "changes": {
+        "name": {
+          "from": "Gemini 4 Neon",
+          "to": "Gemini Neon"
+        }
+      }
+    }
+  ],
+  "google_compat": [
+    {
+      "provider": "google",
+      "id": "deep-research-max-preview-04-2026",
+      "thinkingConfig": "budget",
+      "requiresToolCallId": false
+    },
+    {
+      "provider": "google",
+      "id": "deep-research-preview-04-2026",
+      "thinkingConfig": "budget",
+      "requiresToolCallId": false
+    },
+    {
+      "provider": "google",
+      "id": "gemini-2.5-flash",
+      "thinkingConfig": "budget",
+      "requiresToolCallId": false
+    },
+    {
+      "provider": "google",
+      "id": "gemini-2.5-flash-lite",
+      "thinkingConfig": "budget",
+      "requiresToolCallId": false
+    },
+    {
+      "provider": "google",
+      "id": "gemini-2.5-pro",
+      "thinkingConfig": "budget",
+      "requiresToolCallId": false
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3-flash-preview",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.1-flash-lite",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.1-pro-preview",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.1-pro-preview-customtools",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.5-flash",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.5-flash-lite",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.6-flash",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.7-flash",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-3.8-flash",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-4-argon",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-4-carbon",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-4-hydrogen",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-4-neon",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-flash-latest",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-flash-lite-latest",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-helium",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-pro-latest",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-robotics-er-2-preview",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google",
+      "id": "gemma-4-26b-a4b-it",
+      "thinkingConfig": "level",
+      "requiresToolCallId": false
+    },
+    {
+      "provider": "google",
+      "id": "gemma-4-31b-it",
+      "thinkingConfig": "level",
+      "requiresToolCallId": false
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3-flash-preview",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.1-flash-lite",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.1-pro-preview",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.1-pro-preview-customtools",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.5-flash",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.5-flash-lite",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.6-flash",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.7-flash",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.8-flash",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-4-argon",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-4-carbon",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-4-hydrogen",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-4-neon",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-robotics-er-2-preview",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-3.5-flash",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-3.5-flash-lite",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-3.6-flash",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-3.7-flash",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-3.8-flash",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-4-argon",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-4-carbon",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-4-hydrogen",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-4-neon",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "opencode",
+      "id": "gemini-helium",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    },
+    {
+      "provider": "opencode-go",
+      "id": "gemini-4-argon",
+      "thinkingConfig": "level",
+      "requiresToolCallId": true
+    }
+  ]
+}
