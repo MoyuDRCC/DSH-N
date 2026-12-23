@@ -476,8 +476,6 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
       const int64_t pre_total = existing_toks + pending_toks;
       if (opts_snap.context_gov.compaction_config_valid && opts_snap.context_gov.compaction_auto &&
           compact_trigger > 0 && pre_total > compact_trigger) {
-        int64_t scaled_retain = computeScaledRetainTokens(
-            ctx_win, sel.max_tokens, compact_trigger, opts_snap.context_gov.retain_recent_tokens);
         // 若正从更大窗口模型切换到更小窗口模型，使用上一个应答模型完成预压缩以命中其热缓存并避免新模型爆窗
         const bool model_switched =
             header_tracker.previousSelection().has_value() &&
@@ -485,12 +483,17 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
              header_tracker.previousSelection()->model != sel.model);
         const bool shrinking_window =
             model_switched && header_tracker.previousContextWindow() > ctx_win;
+        const llm::ModelSelection& comp_sel = shrinking_window ? *header_tracker.previousSelection() : sel;
+        const auto& pressure_policy = resolveCompactionPolicy(
+            opts_snap.context_gov, comp_sel.provider, comp_sel.model);
+        auto run_options = makeCompactionRunOptions(
+            pressure_policy, CompactionTrigger::Pressure, ctx_win, sel.max_tokens);
+        run_options.pressure_limit_tokens = compact_trigger;
         if (shrinking_window && existing_toks <= compact_trigger) {
           // 既有历史本身未超阈值但叠加上本步待入列消息超限时，强行 retain=0 压出余量
-          scaled_retain = 0;
+          run_options.retain_tokens = 0;
         }
-        const llm::ModelSelection& comp_sel = shrinking_window ? *header_tracker.previousSelection() : sel;
-        auto cr = runCompactionPass(step_bundle, scaled_retain, comp_sel, comp_tools, false, turn_stop);
+        auto cr = runCompactionPass(step_bundle, run_options, comp_sel, comp_tools, false, turn_stop);
         if (shrinking_window) {
           const auto prev_sel = *header_tracker.previousSelection();
           auto rollbackWithError = [&](const std::string& reason) -> Error {

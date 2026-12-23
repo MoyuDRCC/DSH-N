@@ -528,17 +528,17 @@ int main() {
     }
     const auto m1 = Clock::now();
 
-    std::optional<dsh::agent::BalancedCompactionSpan> span;
+    std::optional<dsh::agent::CompactionRange> span;
     const auto c0 = Clock::now();
     for (int r = 0; r < kSurfRuns; ++r) {
-      span = dsh::agent::findBalancedCompactionSpan(events, 4000);
+      span = dsh::agent::selectCompactionRange(events, tm, 4000, false);
     }
     const auto c1 = Clock::now();
 
-    std::cout << "9. Lazy Surface + Usage-Anchored Token Meter + O(N) Balanced Compaction Span (" << events.size() << " events)\n"
+    std::cout << "9. Lazy Surface + Usage-Anchored Token Meter + O(N) Compaction Range Selection (" << events.size() << " events)\n"
               << "   buildSurfaceNodes (" << active_nodes_cnt << " active) : " << (elapsedMs(s0, s1) / kSurfRuns) << " ms\n"
               << "   measureConversationTokens (tot=" << tm.total_tokens << ") : " << (elapsedMs(m0, m1) / kSurfRuns) << " ms\n"
-              << "   findBalancedCompactionSpan (O(N))  : " << (elapsedMs(c0, c1) / kSurfRuns) << " ms"
+              << "   selectCompactionRange (O(N))      : " << (elapsedMs(c0, c1) / kSurfRuns) << " ms"
               << (span ? (" (shadowed=" + std::to_string(span->shadowed_seqs.size()) + ")") : "") << "\n\n";
   }
 

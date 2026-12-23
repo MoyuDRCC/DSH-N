@@ -15,6 +15,7 @@ add_library(dsh_agent STATIC
   ptc_executor.cpp
   tool_batch.cpp
   context_gov.cpp
+  compaction_recent_messages.cpp
   system_prompt.cpp
   request_header_tracker.cpp
   todo_reminder.cpp

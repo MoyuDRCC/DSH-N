@@ -253,7 +253,11 @@ Result<AgentLoop::StepLlmOutcome> AgentLoop::executeStepLlmWithRetry(
       ++overflow_recoveries;
       const auto& prev_tools = ctx.header_tracker.previousHeaderTools();
       const auto& comp_tools = prev_tools.empty() ? ctx.step_ctx.tool_schemas : prev_tools;
-      auto cr = runCompactionPass(ctx, 0, ctx.step_ctx.selection, comp_tools, true, turn_stop);
+      const auto& overflow_policy = resolveCompactionPolicy(
+          ctx.opts.context_gov, ctx.step_ctx.selection.provider, ctx.step_ctx.selection.model);
+      auto run_options = makeCompactionRunOptions(
+          overflow_policy, CompactionTrigger::ContextOverflow, ctx.ctx_win, ctx.step_ctx.selection.max_tokens);
+      auto cr = runCompactionPass(ctx, run_options, ctx.step_ctx.selection, comp_tools, true, turn_stop);
       if (!cr) return cr.error();
       if (cr.value()) {
         continue;

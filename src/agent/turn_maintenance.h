@@ -33,12 +33,6 @@ std::optional<compat::SessionEvent> buildBatchImageOffloadEvent(
 ScopedToolFilter mergeToolFilters(const ScopedToolFilter& preset_filter,
                                   const ScopedToolFilter& session_filter);
 
-// 按可用上下文窗口 16% 动态缩放尾部保留预算（不超过触发阈值一半）
-int64_t computeScaledRetainTokens(int64_t ctx_win,
-                                  int max_out_tokens,
-                                  int64_t compact_trigger,
-                                  int64_t base_retain_tokens) noexcept;
-
 // 构造标准 V4 turn/end reason 对象
 nlohmann::json buildTurnEndReasonJson(std::string_view end_kind,
                                       const AgentCancelCause& cancel_cause,

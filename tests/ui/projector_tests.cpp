@@ -1,3 +1,4 @@
+#include "agent/context_gov.h"
 #include "base/utf.h"
 #include "compat/session_store.h"
 #include "ui/model/session_projector.h"
@@ -974,7 +975,7 @@ void testShellStatuslessExitAndBackgroundContracts() {
     };
     // 第一次结果带 DSH-N spill 结构 → 截断 args 路径下 previous_terminal=true 但 statusless 降为 Generic
     const std::string spilled_text = "HEAD" + native_notice + "\n\n--- Tail preview ---\nTAIL";
-    const std::string pruned_text = "HEAD\n\n[... 999 characters omitted during context pruning ...]\n\nTAIL";
+    const std::string pruned_text = "HEAD\n\n[... tool result middle pruned ...]\n\nTAIL";
     std::vector<dsh::compat::SessionEvent> events;
     events.push_back(parseLine(call_event.dump()));
     events.push_back(parseLine(make_result(2, spilled_text).dump()));
@@ -993,7 +994,7 @@ void testShellStatuslessExitAndBackgroundContracts() {
     if (pruned_item) {
       CHECK(!pruned_item->tool_args_complete);
       CHECK(pruned_item->shell_started_terminal);
-      CHECK(pruned_item->tool_output_utf8.find("context pruning") != std::string::npos);
+      CHECK(pruned_item->tool_output_utf8.find("tool result middle pruned") != std::string::npos);
       CHECK(pruned_item->tool_variant == ToolVariant::Bash);
       CHECK(pruned_item->has_exit_code && pruned_item->exit_code == 0);
     }
@@ -1064,6 +1065,79 @@ void testShellStatuslessExitAndBackgroundContracts() {
   CHECK(ptc_running_omitted.variant == ToolVariant::Bash && ptc_running_omitted.running);
 }
 
+void testDurablePrunerProjectionRegression() {
+  using nlohmann::json;
+  const std::string call_id = "call_prune_durable";
+  const json call_event = {{"seq", 1},
+                           {"type", "tool/call"},
+                           {"time", 1700000001000},
+                           {"data",
+                            {{"turn", 1},
+                             {"step", 1},
+                             {"callId", call_id},
+                             {"name", "bash"},
+                             {"arguments", R"({"command":"echo durable"})"}}}};
+  auto make_result = [&](uint64_t seq, const std::string& text) {
+    return json{{"seq", seq},
+                {"type", "tool/result"},
+                {"time", 1700000001000 + seq},
+                {"data",
+                 {{"turn", 1},
+                  {"step", 1},
+                  {"message",
+                   {{"role", "tool"},
+                    {"toolCallId", call_id},
+                    {"toolName", "bash"},
+                    {"content", json::array({{{"type", "text"}, {"text", text}}})}}},
+                  {"meta", {{"kind", "foreground"}, {"cwd", "E:/ws"}, {"exitCode", 0}}}}}};
+  };
+  const std::string long_text = "HEAD" + std::string(200, 'x') + "TAIL";
+  std::vector<dsh::compat::SessionEvent> events;
+  events.push_back(parseLine(call_event.dump()));
+  events.push_back(parseLine(make_result(2, long_text).dump()));
+  dsh::agent::ContextGovConfig cfg;
+  cfg.retain_recent_tokens = 20000;
+  cfg.prune_threshold_chars = 80;
+  cfg.prune_head_chars = 20;
+  cfg.prune_tail_chars = 10;
+  auto prunes = dsh::agent::buildToolResultPruneEvents(events, 3, 1700000003000, cfg);
+  CHECK(prunes.size() == 2);
+  if (prunes.size() == 2) {
+    CHECK(prunes[0].type == "compaction/prune" && prunes[1].type == "tool/result");
+    CHECK(prunes[1].seq == prunes[0].seq + 1);
+    CHECK(std::holds_alternative<dsh::compat::SurfaceReplace>(prunes[1].surface_op));
+    if (std::holds_alternative<dsh::compat::SurfaceReplace>(prunes[1].surface_op)) {
+      const auto& span = std::get<dsh::compat::SurfaceReplace>(prunes[1].surface_op);
+      CHECK(span.start_seq == 2 && span.end_seq == 2);
+    }
+    events.push_back(prunes[0]);
+    events.push_back(std::move(prunes[1]));
+  }
+  dsh::ui::SessionViewProjector::Options opts;
+  opts.workspace_utf8 = "E:/ws";
+  opts.english = false;
+  const auto view = dsh::ui::SessionViewProjector::projectEvents(events, opts);
+  const dsh::ui::ChatDisplayItem* pruned_item = nullptr;
+  int matching_cards = 0;
+  for (const auto& it : view.items) {
+    if (it.kind == dsh::ui::ChatDisplayItem::Kind::ToolCall && it.tool_name == L"bash" &&
+        it.call_id == call_id) {
+      ++matching_cards;
+      pruned_item = &it;
+    }
+  }
+  CHECK(matching_cards == 1);
+  CHECK(pruned_item != nullptr);
+  if (pruned_item) {
+    CHECK(pruned_item->tool_variant == dsh::ui::ToolVariant::Bash);
+    CHECK(pruned_item->call_id == call_id);
+    const std::string marker = "[... tool result middle pruned ...]";
+    CHECK(pruned_item->tool_output_utf8.find(marker) != std::string::npos);
+    CHECK(pruned_item->tool_output_utf8.find(marker) == pruned_item->tool_output_utf8.rfind(marker));
+    CHECK(pruned_item->has_exit_code && pruned_item->exit_code == 0);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1076,6 +1150,7 @@ int main() {
   testShellTerminalCardVariants();
   testPtcShellSubCallVariants();
   testShellStatuslessExitAndBackgroundContracts();
+  testDurablePrunerProjectionRegression();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All SessionViewProjector headless tests passed!\n";

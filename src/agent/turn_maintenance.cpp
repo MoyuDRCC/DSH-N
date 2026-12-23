@@ -256,16 +256,6 @@ ScopedToolFilter mergeToolFilters(const ScopedToolFilter& preset_filter,
   return merged;
 }
 
-int64_t computeScaledRetainTokens(int64_t ctx_win,
-                                  int max_out_tokens,
-                                  int64_t compact_trigger,
-                                  int64_t base_retain_tokens) noexcept {
-  const int64_t eff_out = max_out_tokens > 0 ? max_out_tokens : 8192;
-  const int64_t msg_budget = std::max<int64_t>(4096, ctx_win - eff_out);
-  return std::min<int64_t>(compact_trigger / 2,
-                           std::max<int64_t>(base_retain_tokens, (msg_budget * 16) / 100));
-}
-
 nlohmann::json buildTurnEndReasonJson(std::string_view end_kind,
                                       const AgentCancelCause& cancel_cause,
                                       const std::optional<Error>& end_error) {

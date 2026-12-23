@@ -26,7 +26,7 @@ struct AgentLoop::CompactionTxHooks {
   std::function<std::vector<compat::SessionEvent>(bool& out_unclosed)> snapshot_events;
   std::function<Result<compat::SessionSeq>(compat::SessionEvent)> append_single;
   std::function<Result<std::vector<compat::SessionSeq>>(
-      const BalancedCompactionSpan&, std::vector<compat::SessionEvent>)> commit_if_span_stable;
+      const CompactionRange&, std::vector<compat::SessionEvent>)> commit_if_span_stable;
   std::function<std::optional<std::vector<compat::SessionEvent>>()> offload_earliest_images;
   std::function<void()> mark_resumed_header_pending;
 };
@@ -37,7 +37,7 @@ int64_t nowMs() { return nowEpochMs(); }
 
 // 校验异步摘要期间选定的压缩区间 [start_seq..end_seq] 在当前 Surface 上仍保持完全一致
 bool isSelectedSpanStable(const std::vector<compat::SessionEvent>& events,
-                          const BalancedCompactionSpan& span) {
+                          const CompactionRange& span) {
   const auto nodes = buildSurfaceNodes(events);
   size_t start_idx = nodes.size();
   size_t end_idx = nodes.size();
@@ -61,7 +61,7 @@ bool isSelectedSpanStable(const std::vector<compat::SessionEvent>& events,
 
 // 执行一次完整的流式 LLM 压缩事务：持久化 compaction/start -> 流式生成检查点 -> 稳态校验并原子落盘（失败必闭合 end）
 Result<bool> runLlmCompactionTransactionCore(const AgentLoop::CompactionTxHooks& hooks,
-                                             int64_t retain_tok,
+                                             const CompactionRunOptions& run_options,
                                              const llm::ModelSelection& comp_sel,
                                              const std::vector<llm::ToolSchema>& comp_tools,
                                              std::optional<int> open_turn,
@@ -75,8 +75,19 @@ Result<bool> runLlmCompactionTransactionCore(const AgentLoop::CompactionTxHooks&
     return Error::make(ErrorDomain::LockContention, "COMPACTION_ALREADY_ACTIVE",
                        "Compaction already in progress: unclosed compaction/start exists in session");
   }
-  auto span = findBalancedCompactionSpan(snap, retain_tok);
+  const bool supports_images = modelSupportsImages(hooks.providers, comp_sel);
+  const auto measurement = measureConversationTokens(snap, comp_tools, supports_images);
+  auto span = selectCompactionRange(snap, measurement, run_options.retain_tokens, run_options.keep_unread);
   if (!span.has_value()) return false;
+  CompactionRunOptions effective = run_options;
+  if (run_options.pressure_limit_tokens.has_value()) {
+    effective.checkpoint_limit_tokens =
+        *run_options.pressure_limit_tokens - (measurement.total_tokens - span->route_tokens);
+  }
+  // 只保留属于本次已选范围的省略节点，避免陈旧/越界 seq 写入 summary。
+  std::erase_if(effective.omitted_seqs, [&](compat::SessionSeq seq) {
+    return std::find(span->shadowed_seqs.begin(), span->shadowed_seqs.end(), seq) == span->shadowed_seqs.end();
+  });
 
   const std::string cid = "cmp-" + crypto::randomUuidV4();
   const nlohmann::json turn_val = open_turn.has_value() ? nlohmann::json(*open_turn) : nlohmann::json(nullptr);
@@ -98,7 +109,7 @@ Result<bool> runLlmCompactionTransactionCore(const AgentLoop::CompactionTxHooks&
 
   // now_ms=0 令 runStreamingLlmCompaction 在流式摘要完成后实时打时间戳，准确记录压缩耗时
   auto comp_res = runStreamingLlmCompaction(
-      snap, *span, hooks.providers, comp_sel, comp_tools, hooks.attachments,
+      snap, *span, effective, hooks.providers, comp_sel, comp_tools, hooks.attachments,
       start_ev.seq + 1, 0, open_turn, source_command_id, summary_max_tokens,
       stop, hooks.session_id, cid, /*emit_start_event=*/false,
       focus_instructions, hooks.offload_earliest_images);
@@ -137,7 +148,7 @@ AgentLoop::CompactionTxHooks AgentLoop::makeCompactionTxHooks() {
         if (!r) return r.error();
         return r.value().empty() ? compat::SessionSeq{0} : r.value().front();
       },
-      [this](const BalancedCompactionSpan& span, std::vector<compat::SessionEvent> batch) {
+      [this](const CompactionRange& span, std::vector<compat::SessionEvent> batch) {
         return appendEventBatchIf(
             std::move(batch),
             [&span](const std::vector<compat::SessionEvent>& evs) -> Result<void> {
@@ -211,13 +222,24 @@ Result<bool> AgentLoop::compactHistoryWithOptions(const CompactOptions& opts, st
   } reset{this};
 
   const AgentOptions loop_opts = options();
+  int64_t ctx_win = 0;
+  if (auto prov = providers_->find(loop_opts.selection.provider)) ctx_win = prov->info().default_context_window;
+  if (auto mdef = providers_->findModelDefinition(loop_opts.selection.provider, loop_opts.selection.model);
+      mdef && mdef->context_window > 0) {
+    ctx_win = mdef->context_window;
+  }
+  const auto& manual_policy = resolveCompactionPolicy(loop_opts.context_gov, loop_opts.selection.provider,
+                                                      loop_opts.selection.model);
+  // 手动 /compact 统一走 selectCompactionRange：retain=0、keepUnread=true，未读工具结果留在检查点后。
+  const auto run_options = makeCompactionRunOptions(manual_policy, CompactionTrigger::Manual, ctx_win,
+                                                     loop_opts.selection.max_tokens);
   if (!opts.static_summary_override.empty()) {
     bool already_compacting = false;
     auto evs = withEventsRead([&](const auto& snap) {
       already_compacting = hasUnclosedCompactionStart(snap);
       if (already_compacting) return std::vector<compat::SessionEvent>{};
       return buildCompactionEvents(
-          snap, opts.static_summary_override, 0, nowMs(), 4, std::nullopt, opts.source_command_id);
+          snap, opts.static_summary_override, 0, nowMs(), run_options, std::nullopt, opts.source_command_id);
     });
     if (already_compacting) {
       return Error::make(ErrorDomain::LockContention, "COMPACTION_ALREADY_ACTIVE",
@@ -234,9 +256,8 @@ Result<bool> AgentLoop::compactHistoryWithOptions(const CompactOptions& opts, st
     return RequestHeaderTracker(snap).previousHeaderTools();
   });
   const auto hooks = makeCompactionTxHooks();
-  // 手动 /compact 使用 retain=0 强制执行一次有效压缩
   auto tx = runLlmCompactionTransactionCore(
-      hooks, 0, loop_opts.selection, prev_tools, std::nullopt, loop_opts.context_gov.summary_max_tokens,
+      hooks, run_options, loop_opts.selection, prev_tools, std::nullopt, loop_opts.context_gov.summary_max_tokens,
       opts.focus_instructions, opts.source_command_id, turn_stop_src_.get_token());
   if (!tx) {
     if (turn_stop_src_.stop_requested() || external_stop.stop_requested() ||
@@ -248,7 +269,7 @@ Result<bool> AgentLoop::compactHistoryWithOptions(const CompactOptions& opts, st
   return tx.value();
 }
 
-Result<bool> AgentLoop::executeLlmCompactionTransaction(int64_t retain_tok,
+Result<bool> AgentLoop::executeLlmCompactionTransaction(const CompactionRunOptions& run_options,
                                                         const llm::ModelSelection& comp_sel,
                                                         const std::vector<llm::ToolSchema>& comp_tools,
                                                         std::optional<int> open_turn,
@@ -256,21 +277,19 @@ Result<bool> AgentLoop::executeLlmCompactionTransaction(int64_t retain_tok,
                                                         std::stop_token stop) {
   const auto hooks = makeCompactionTxHooks();
   return runLlmCompactionTransactionCore(
-      hooks, retain_tok, comp_sel, comp_tools, open_turn, summary_max_tokens, {}, std::nullopt, stop);
+      hooks, run_options, comp_sel, comp_tools, open_turn, summary_max_tokens, {}, std::nullopt, stop);
 }
 
 Result<bool> AgentLoop::runCompactionPass(const StepRuntimeBundle& ctx,
-                                          int64_t retain_tok,
+                                          const CompactionRunOptions& run_options,
                                           const llm::ModelSelection& comp_sel,
                                           const std::vector<llm::ToolSchema>& comp_tools,
                                           bool reconcile_after,
                                           std::stop_token turn_stop) {
   if (!ctx.opts.context_gov.compaction_config_valid) return false;
   if (ctx.preset.id != "minimal") {
-    ContextGovConfig prune_cfg = ctx.opts.context_gov;
-    prune_cfg.retain_recent_tokens = retain_tok;
     auto prunes = withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
-      return buildToolResultPruneEvents(evs, 0, nowMs(), prune_cfg);
+      return buildToolResultPruneEvents(evs, 0, nowMs(), ctx.opts.context_gov);
     });
     if (!prunes.empty()) {
       if (auto pr = appendEventBatch(std::move(prunes)); !pr) return pr.error();
@@ -282,12 +301,12 @@ Result<bool> AgentLoop::runCompactionPass(const StepRuntimeBundle& ctx,
       return measureConversationTokens(evs, comp_tools, comp_supports_images).total_tokens;
     });
   };
-  if (retain_tok > 0 && measureCurrentTokens() <= ctx.compact_trigger) {
+  if (run_options.retain_tokens > 0 && measureCurrentTokens() <= ctx.compact_trigger) {
     return true;
   }
   // 单次压力检查最多自动摘要一次（compactionRetries 已退役）。
   auto tx = executeLlmCompactionTransaction(
-      retain_tok, comp_sel, comp_tools, ctx.turn, ctx.opts.context_gov.summary_max_tokens, turn_stop);
+      run_options, comp_sel, comp_tools, ctx.turn, ctx.opts.context_gov.summary_max_tokens, turn_stop);
   if (!tx) {
     if (tx.error().domain == ErrorDomain::Io || tx.error().domain == ErrorDomain::LockContention) {
       return tx.error();

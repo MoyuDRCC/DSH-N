@@ -10,6 +10,7 @@
 #include "compat/paths.h"
 
 #include <algorithm>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -53,6 +54,32 @@ const compat::ResolvedCompactionPolicy& resolveCompactionPolicy(const ContextGov
   return cfg.compaction;
 }
 
+CompactionRunOptions makeCompactionRunOptions(const compat::ResolvedCompactionPolicy& policy,
+                                               CompactionTrigger trigger,
+                                               int64_t context_window,
+                                               int64_t reserved_output_tokens) {
+  CompactionRunOptions out;
+  out.keep_unread = trigger != CompactionTrigger::ContextOverflow;
+  if (trigger == CompactionTrigger::Pressure && policy.retain_tail) {
+    if (policy.retain_tokens.has_value()) {
+      out.retain_tokens = std::max<int64_t>(0, *policy.retain_tokens);
+    } else if (policy.retain_ratio.has_value() && context_window > 0) {
+      const int64_t message_budget = std::max<int64_t>(0, context_window - std::max<int64_t>(0, reserved_output_tokens));
+      out.retain_tokens = static_cast<int64_t>(std::floor(static_cast<double>(message_budget) * *policy.retain_ratio));
+    }
+  }
+  out.quote_tokens = policy.retain_tail ? 0 : std::max<int64_t>(0, policy.quote_tokens);
+  if (!policy.retain_tail && context_window > 0) {
+    const int64_t scaled = static_cast<int64_t>(std::floor(static_cast<double>(context_window) * policy.quote_ratio));
+    out.quote_tokens = std::min(out.quote_tokens, std::max<int64_t>(0, scaled));
+  }
+  out.quote_before_summary = policy.quote_before_summary;
+  out.include_failed_tool_calls = policy.include_failed_tool_calls;
+  out.summary_tool_result_limits = CompactionToolResultLimits{
+      policy.summary_limit_threshold_chars, policy.summary_limit_head_chars, policy.summary_limit_tail_chars};
+  return out;
+}
+
 namespace {
 
 // 简洁语言无关的检查点压缩指令，复用前缀 KV Cache
@@ -66,24 +93,6 @@ inline constexpr const char* kCompactionInstruction =
     "Be concise, structured, and focused on helping the next LLM seamlessly continue the work.\n\n"
     "- Output only the checkpoint text: do not call any tool.\n"
     "- If the conversation contains an earlier <compacted-summary> block, preserve facts that are still true and merge newer information into this summary instead of copying it forward.\n";
-
-inline constexpr const char* kCheckpointPreamble =
-    "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. "
-    "Treat the captured context as established background and build on it without restating it. "
-    "Continue the task directly from the messages that follow, without acknowledging this checkpoint.";
-
-std::vector<llm::ContentBlock> buildFramedCheckpointBlocks(const std::vector<llm::ContentBlock>& summary_blocks) {
-  std::vector<llm::ContentBlock> out;
-  out.reserve(summary_blocks.size() + 2);
-  out.push_back({llm::ContentBlock::Type::Text, std::string(kCheckpointPreamble) + "\n\n<compacted-summary>"});
-  for (const auto& b : summary_blocks) {
-    if (b.type == llm::ContentBlock::Type::Text && !b.text.empty()) {
-      out.push_back({llm::ContentBlock::Type::Text, b.text});
-    }
-  }
-  out.push_back({llm::ContentBlock::Type::Text, "</compacted-summary>"});
-  return out;
-}
 
 // O(N) 差分前缀和预计算切分平衡掩码：
 // mask[cut_idx] == true 当且仅当没有任何一对 (assistant tool_call, tool_result) 跨越 cut_idx 两侧。
@@ -223,54 +232,22 @@ std::vector<compat::SessionEvent> buildToolResultPruneEvents(
     const ContextGovConfig& cfg) {
   std::vector<compat::SessionEvent> out;
   auto nodes = buildSurfaceNodes(existing_events);
-  // 溢出恢复模式（retain_recent_tokens == 0）允许裁剪全部 tool/result，常规压力保留尾部 4 条节点
-  const size_t keep_tail = (cfg.retain_recent_tokens <= 0) ? 0 : 4;
-  if (nodes.size() <= keep_tail) return out;
-
+  if (nodes.empty()) return out;
+  const CompactionToolResultLimits limits{
+      static_cast<int64_t>(cfg.prune_threshold_chars),
+      static_cast<int64_t>(cfg.prune_head_chars),
+      static_cast<int64_t>(cfg.prune_tail_chars),
+  };
   std::unordered_map<compat::SessionSeq, const compat::SessionEvent*> event_by_seq;
   event_by_seq.reserve(existing_events.size());
-  for (const auto& ev : existing_events) {
-    event_by_seq[ev.seq] = &ev;
-  }
-
-  const size_t limit = nodes.size() - keep_tail;
-  for (size_t i = 0; i < limit; ++i) {
-    const auto& n = nodes[i];
+  for (const auto& ev : existing_events) event_by_seq[ev.seq] = &ev;
+  for (const auto& n : nodes) {
     if (n.event_type != "tool/result" || n.message.content.empty()) continue;
-
-    size_t total_cp = 0;
-    for (const auto& blk : n.message.content) {
-      if (blk.type == llm::ContentBlock::Type::Text) {
-        total_cp += utf::countCodePoints(blk.text);
-      }
-    }
-    if (total_cp <= cfg.prune_threshold_chars) continue;
-
-    // 按 Unicode 码点安全切分超预算文本块，保留非文本块原位顺序
-    std::vector<llm::ContentBlock> new_blocks;
-    new_blocks.reserve(n.message.content.size());
-    bool changed = false;
-    for (const auto& blk : n.message.content) {
-      if (blk.type == llm::ContentBlock::Type::Text) {
-        const auto s = utf::sliceHeadTailByCodePoints(blk.text, cfg.prune_head_chars, cfg.prune_tail_chars);
-        if (s.omitted_codepoints > 0) {
-          std::string pruned = s.head;
-          pruned.append("\n\n[... ");
-          pruned.append(std::to_string(s.omitted_codepoints));
-          pruned.append(" characters omitted during context pruning ...]\n\n");
-          pruned.append(s.tail);
-          new_blocks.push_back({llm::ContentBlock::Type::Text, std::move(pruned)});
-          changed = true;
-          continue;
-        }
-      }
-      new_blocks.push_back(blk);
-    }
-    if (!changed) continue;
-
+    // 全 surface 的工具结果都参与（与上游 pruner 一致，不再保留尾部 4 节点）；跨文本块按总码点切并插入固定 marker。
+    auto pruned = pruneToolResultContent(n.message.content, limits);
+    if (!pruned.has_value()) continue;
     const int64_t shadowed_tokens = llm::estimateMessageTokens(n.message);
 
-    // 1) 严格在 SurfaceReplace 前紧邻写入 V4 标准 compaction/prune 计价事件
     compat::SessionEvent marker;
     marker.type = "compaction/prune";
     marker.seq = next_seq++;
@@ -282,18 +259,15 @@ std::vector<compat::SessionEvent> buildToolResultPruneEvents(
     };
     out.push_back(std::move(marker));
 
-    // 2) 完整保留原 tool/result 的 turn/step/meta/error 与消息身份，仅替换 content
     llm::Message updated = n.message;
-    updated.content = std::move(new_blocks);
+    updated.content = std::move(*pruned);
     const nlohmann::json updated_msg_json = llm::messageToJson(updated);
-
     compat::SessionEvent rep;
     rep.type = "tool/result";
     rep.seq = next_seq++;
     rep.time_ms = now_ms;
     rep.surface_op = compat::SurfaceReplace{n.seq, n.seq};
     rep.source_event_seqs = {n.seq};
-
     auto orig_it = event_by_seq.find(n.seq);
     if (orig_it != event_by_seq.end() && orig_it->second->data.is_object()) {
       rep.data = orig_it->second->data;
@@ -314,63 +288,76 @@ std::vector<compat::SessionEvent> buildToolResultPruneEvents(
   return out;
 }
 
-std::optional<BalancedCompactionSpan> findBalancedCompactionSpan(
+std::optional<CompactionRange> selectCompactionRange(
     const std::vector<compat::SessionEvent>& existing_events,
-    int64_t retain_tokens) {
+    const TokenMeasurement& measurement,
+    int64_t retain_tokens,
+    bool keep_unread) {
   const auto nodes = buildSurfaceNodes(existing_events);
-  if (nodes.empty()) return std::nullopt;
-
-  const size_t first_idx = (nodes[0].event_type == "system/message") ? 1 : 0;
-  if (nodes.size() <= first_idx + 1) return std::nullopt;
-
-  std::vector<int64_t> node_tokens(nodes.size(), 0);
+  const auto& priced = measurement.nodes;
+  if (nodes.empty() || nodes.size() != priced.size()) return std::nullopt;
   for (size_t i = 0; i < nodes.size(); ++i) {
-    node_tokens[i] = llm::estimateMessageTokens(nodes[i].message);
+    if (nodes[i].seq != priced[i].seq) return std::nullopt;
   }
+  const size_t first_idx = nodes[0].event_type == "system/message" ? 1 : 0;
+  if (first_idx >= nodes.size()) return std::nullopt;
 
+  auto isAssistantReply = [&](size_t i) {
+    return nodes[i].event_type == "assistant/message" && !nodes[i].message.content.empty();
+  };
+  auto isCheckpoint = [&](size_t i) {
+    const auto& source = nodes[i].message.source;
+    return nodes[i].event_type == "user/message" && source.is_object() && source.value("kind", std::string{}) == "compact-checkpoint";
+  };
+  // computeBalancedSplitMask 的 cut k 位于节点 k 之前；mask[cut]!=0 表示该切分无跨对工具调用。
   const auto balanced = computeBalancedSplitMask(nodes, first_idx);
-  int64_t acc = 0;
-  size_t keep_from_idx = nodes.size();
-  if (retain_tokens > 0) {
-    for (size_t i = nodes.size(); i > first_idx; --i) {
-      const size_t idx = i - 1;
-      acc += node_tokens[idx];
-      keep_from_idx = idx;
-      if (acc >= retain_tokens) break;
-    }
-  }
-  if (keep_from_idx <= first_idx) {
-    // 若单轮超大历史导致 retain_tokens 覆盖全部节点，尝试至少保留最后一条平衡尾部，或在溢出时压缩全段对话
-    keep_from_idx = nodes.size();
-    for (size_t probe = nodes.size() - 1; probe > first_idx; --probe) {
-      if (balanced[probe]) {
-        keep_from_idx = probe;
-        break;
-      }
-    }
-  }
+  auto balancedAfter = [&](size_t idx) {
+    const size_t cut = idx + 1;
+    return cut <= first_idx || (cut < balanced.size() && balanced[cut] != 0);
+  };
 
-  while (keep_from_idx > first_idx && !balanced[keep_from_idx]) {
-    --keep_from_idx;
-  }
-  if (keep_from_idx <= first_idx) {
-    if (retain_tokens <= 0 && balanced[nodes.size()]) {
-      keep_from_idx = nodes.size();
-    } else {
-      return std::nullopt;
+  std::optional<size_t> unread_idx;
+  if (keep_unread) {
+    std::optional<size_t> assistant_idx;
+    std::optional<size_t> result_idx;
+    for (size_t i = nodes.size(); i-- > 0;) {
+      if (!result_idx.has_value() && nodes[i].event_type == "tool/result") result_idx = i;
+      if (nodes[i].event_type == "assistant/message" && isAssistantReply(i)) { assistant_idx = i; break; }
+    }
+    if (assistant_idx.has_value() && result_idx.has_value() && *result_idx > *assistant_idx &&
+        balancedAfter(*result_idx)) {
+      unread_idx = assistant_idx;
     }
   }
-
-  BalancedCompactionSpan span;
-  span.start_idx = first_idx;
-  span.end_idx = keep_from_idx - 1;
-  span.start_seq = nodes[span.start_idx].seq;
-  span.end_seq = nodes[span.end_idx].seq;
-  for (size_t i = span.start_idx; i <= span.end_idx; ++i) {
-    span.shadowed_seqs.push_back(nodes[i].seq);
-    span.shadowed_tokens += node_tokens[i];
+  const size_t unread_boundary = unread_idx.value_or(nodes.size());
+  size_t keep_from = nodes.size();
+  int64_t retained = 0;
+  const int64_t retain_target = std::max<int64_t>(0, retain_tokens);
+  while (keep_from > first_idx && (keep_from > unread_boundary || retained < retain_target)) {
+    --keep_from;
+    retained += priced[keep_from].tokens;
   }
-  return span;
+  while (keep_from > first_idx) {
+    const size_t idx = keep_from - 1;
+    const auto& node = nodes[idx];
+    const bool answered = isAssistantReply(idx) || node.event_type == "tool/result" ||
+                          (unread_idx.has_value() && keep_from == *unread_idx && !isCheckpoint(idx));
+    if (answered && balancedAfter(idx)) break;
+    --keep_from;
+  }
+  if (keep_from <= first_idx) return std::nullopt;
+
+  CompactionRange out;
+  out.start_idx = first_idx;
+  out.end_idx = keep_from - 1;
+  out.start_seq = nodes[out.start_idx].seq;
+  out.end_seq = nodes[out.end_idx].seq;
+  for (size_t i = out.start_idx; i <= out.end_idx; ++i) {
+    out.shadowed_seqs.push_back(nodes[i].seq);
+    out.shadowed_tokens += llm::estimateMessageTokens(nodes[i].message);
+    out.route_tokens += priced[i].tokens;
+  }
+  return out;
 }
 
 std::vector<compat::SessionEvent> buildCompactionEvents(
@@ -378,37 +365,61 @@ std::vector<compat::SessionEvent> buildCompactionEvents(
     std::string_view summary_markdown,
     compat::SessionSeq next_seq,
     int64_t now_ms,
-    size_t keep_recent_surface_nodes,
+    const CompactionRunOptions& run_options,
     std::optional<int> open_turn,
     std::optional<std::string> source_command_id) {
   std::vector<compat::SessionEvent> out;
   const auto nodes = buildSurfaceNodes(existing_events);
-  const size_t first_idx = (!nodes.empty() && nodes[0].event_type == "system/message") ? 1 : 0;
-  if (nodes.size() <= first_idx + keep_recent_surface_nodes) return out;
+  const auto measurement = measureConversationTokens(existing_events);
+  const auto range = selectCompactionRange(existing_events, measurement, run_options.retain_tokens,
+                                           run_options.keep_unread);
+  if (!range.has_value()) return out;
 
-  const auto balanced = computeBalancedSplitMask(nodes, first_idx);
-  size_t keep_from = nodes.size() - keep_recent_surface_nodes;
-  while (keep_from > first_idx && !balanced[keep_from]) {
-    --keep_from;
-  }
-  if (keep_from <= first_idx) return out;
-
-  const size_t end_idx = keep_from - 1;
-  const compat::SessionSeq start_seq = nodes[first_idx].seq;
-  const compat::SessionSeq end_seq = nodes[end_idx].seq;
   const std::string compaction_id = "cmp-" + crypto::randomUuidV4();
-
-  std::vector<compat::SessionSeq> shadowed_seqs;
-  int64_t shadowed_tokens = 0;
-  for (size_t i = first_idx; i <= end_idx; ++i) {
-    shadowed_seqs.push_back(nodes[i].seq);
-    shadowed_tokens += llm::estimateMessageTokens(nodes[i].message);
-  }
-
+  const std::vector<compat::SessionSeq>& shadowed_seqs = range->shadowed_seqs;
+  const int64_t shadowed_tokens = range->shadowed_tokens;
   const nlohmann::json turn_val = open_turn.has_value() ? nlohmann::json(*open_turn) : nlohmann::json(nullptr);
   const std::vector<llm::ContentBlock> summary_blocks = {
       {llm::ContentBlock::Type::Text, std::string(summary_markdown)},
   };
+  std::vector<llm::Message> replaced_messages;
+  for (size_t i = range->start_idx; i <= range->end_idx && i < nodes.size(); ++i) {
+    if ((nodes[i].event_type == "system/message" || nodes[i].event_type == "developer/message" ||
+         nodes[i].event_type == "assistant/message") && nodes[i].message.content.empty()) continue;
+    replaced_messages.push_back(nodes[i].message);
+  }
+  auto quote = [&](int64_t budget) -> std::optional<std::string> {
+    return buildRecentMessages(replaced_messages, budget,
+        [](const llm::Message& message) { return llm::estimateMessageTokens(message); },
+        [](const llm::ContentBlock& block) { return llm::fileHandleText(block, std::nullopt); },
+        run_options.summary_tool_result_limits, run_options.include_failed_tool_calls);
+  };
+  auto recent = quote(std::max<int64_t>(0, run_options.quote_tokens));
+  auto summary_content = buildFramedCheckpointBlocks(summary_blocks, recent, run_options.quote_before_summary,
+                                                     run_options.include_failed_tool_calls);
+  llm::Message checkpoint_msg;
+  checkpoint_msg.role = llm::Message::Role::User;
+  checkpoint_msg.source = {{"kind", "compact-checkpoint"}, {"compactionId", compaction_id}};
+  if (source_command_id.has_value()) checkpoint_msg.source["sourceCommandId"] = *source_command_id;
+  checkpoint_msg.content = std::move(summary_content);
+  int64_t framed_tokens = llm::estimateMessageTokens(checkpoint_msg);
+  if (recent.has_value() && framed_tokens >= range->route_tokens) {
+    checkpoint_msg.content = buildFramedCheckpointBlocks(summary_blocks, std::nullopt, false,
+                                                          run_options.include_failed_tool_calls);
+    framed_tokens = llm::estimateMessageTokens(checkpoint_msg);
+    const int64_t shorter_budget = (range->route_tokens - framed_tokens) / 2;
+    if (shorter_budget > 0) {
+      if (auto shorter = quote(shorter_budget); shorter.has_value()) {
+        auto candidate_content = buildFramedCheckpointBlocks(summary_blocks, shorter,
+                                                             run_options.quote_before_summary,
+                                                             run_options.include_failed_tool_calls);
+        llm::Message candidate = checkpoint_msg;
+        candidate.content = std::move(candidate_content);
+        if (llm::estimateMessageTokens(candidate) < range->route_tokens) checkpoint_msg = std::move(candidate);
+      }
+    }
+  }
+  if (llm::estimateMessageTokens(checkpoint_msg) >= range->route_tokens) return out;
 
   compat::SessionEvent c_start;
   c_start.type = "compaction/start";
@@ -429,24 +440,18 @@ std::vector<compat::SessionEvent> buildCompactionEvents(
       {"provider", "manual"},
       {"model", "manual"},
       {"summary", nlohmann::json::array({{{"type", "text"}, {"text", std::string(summary_markdown)}}})},
-      {"shadowedRange", {{"start", start_seq}, {"end", end_seq}}},
+      {"shadowedRange", {{"start", range->start_seq}, {"end", range->end_seq}}},
       {"shadowedSeqs", shadowed_seqs},
       {"shadowedTokenCount", shadowed_tokens},
   };
   if (source_command_id.has_value()) c_sum.data["sourceCommandId"] = *source_command_id;
   out.push_back(std::move(c_sum));
 
-  llm::Message checkpoint_msg;
-  checkpoint_msg.role = llm::Message::Role::User;
-  checkpoint_msg.source = {{"kind", "compact-checkpoint"}, {"compactionId", compaction_id}};
-  if (source_command_id.has_value()) checkpoint_msg.source["sourceCommandId"] = *source_command_id;
-  checkpoint_msg.content = buildFramedCheckpointBlocks(summary_blocks);
-
   compat::SessionEvent rep;
   rep.type = "user/message";
   rep.seq = next_seq++;
   rep.time_ms = now_ms;
-  rep.surface_op = compat::SurfaceReplace{start_seq, end_seq};
+  rep.surface_op = compat::SurfaceReplace{range->start_seq, range->end_seq};
   rep.source_event_seqs.reserve(shadowed_seqs.size() + 2);
   rep.source_event_seqs.push_back(start_ev_seq);
   rep.source_event_seqs.push_back(summary_ev_seq);
@@ -461,7 +466,6 @@ std::vector<compat::SessionEvent> buildCompactionEvents(
   c_end.data = {{"compactionId", compaction_id}, {"turn", turn_val}};
   if (source_command_id.has_value()) c_end.data["sourceCommandId"] = *source_command_id;
   out.push_back(std::move(c_end));
-
   return out;
 }
 
@@ -480,7 +484,8 @@ bool hasUnclosedCompactionStart(const std::vector<compat::SessionEvent>& events)
 
 Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     const std::vector<compat::SessionEvent>& existing_events,
-    const BalancedCompactionSpan& span,
+    const CompactionRange& span,
+    const CompactionRunOptions& compaction_options,
     const std::shared_ptr<llm::ProviderRegistry>& providers,
     const llm::ModelSelection& fallback_selection,
     const std::vector<llm::ToolSchema>& active_tools,
@@ -549,7 +554,11 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     return working_events.has_value() ? *working_events : existing_events;
   };
 
+  std::unordered_set<compat::SessionSeq> omitted_set(compaction_options.omitted_seqs.begin(),
+                                                      compaction_options.omitted_seqs.end());
+  bool actual_tool_result_cut = false;
   auto rebuildMessages = [&]() -> Result<void> {
+    actual_tool_result_cut = false;
     const auto nodes = buildSurfaceNodes(currentEvents());
     size_t start_idx = span.start_idx;
     size_t end_idx = span.end_idx;
@@ -569,14 +578,30 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     if (!nodes.empty() && nodes[0].event_type == "system/message" && !nodes[0].message.content.empty()) {
       req.messages.push_back(nodes[0].message);
     }
+    const size_t region_start = req.messages.size();
     for (size_t i = start_idx; i <= end_idx; ++i) {
+      if (omitted_set.contains(nodes[i].seq)) continue;
       if ((nodes[i].event_type == "system/message" ||
            nodes[i].event_type == "developer/message" ||
            nodes[i].event_type == "assistant/message") &&
           nodes[i].message.content.empty()) {
         continue;
       }
-      req.messages.push_back(nodes[i].message);
+      llm::Message message = nodes[i].message;
+      if (nodes[i].event_type == "tool/result" && compaction_options.tool_result_limits.has_value()) {
+        if (auto cut = pruneToolResultContent(message.content, *compaction_options.tool_result_limits); cut.has_value()) {
+          message.content = std::move(*cut);
+          actual_tool_result_cut = true;
+        }
+      }
+      req.messages.push_back(std::move(message));
+    }
+    if (!omitted_set.empty() &&
+        (req.messages.size() == region_start || req.messages[region_start].role != llm::Message::Role::User)) {
+      llm::Message note;
+      note.role = llm::Message::Role::User;
+      note.content.push_back({llm::ContentBlock::Type::Text, "[... earlier messages omitted ...]"});
+      req.messages.insert(req.messages.begin() + static_cast<std::ptrdiff_t>(region_start), std::move(note));
     }
     if (attachments != nullptr && !providers->hasAttachmentStore()) {
       for (auto& m : req.messages) {
@@ -666,15 +691,34 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
   checkpoint_msg.role = llm::Message::Role::User;
   checkpoint_msg.source = {{"kind", "compact-checkpoint"}, {"compactionId", compaction_id}};
   if (source_command_id.has_value()) checkpoint_msg.source["sourceCommandId"] = *source_command_id;
-  checkpoint_msg.content = buildFramedCheckpointBlocks(text_blocks);
 
-  // 提交前校验框架化摘要 token 数必须严格小于被遮蔽区间 token 数，防止“越压越大”
-  const int64_t framed_summary_tokens = llm::estimateMessageTokens(checkpoint_msg);
-  if (span.shadowed_tokens > 0 && framed_summary_tokens >= span.shadowed_tokens) {
+  // 引用记录被替换区间尾部的整段步骤；按路由价预算整体取，预算不足时回退无引用再试“剩余空间一半”。
+  std::vector<llm::Message> replaced_messages;
+  {
+    const auto nodes = buildSurfaceNodes(currentEvents());
+    for (size_t i = span.start_idx; i < nodes.size() && i <= span.end_idx; ++i) {
+      if ((nodes[i].event_type == "system/message" ||
+           nodes[i].event_type == "developer/message" ||
+           nodes[i].event_type == "assistant/message") &&
+          nodes[i].message.content.empty()) {
+        continue;
+      }
+      replaced_messages.push_back(nodes[i].message);
+    }
+  }
+  auto framed = buildBudgetedCheckpointFrame(
+      text_blocks, replaced_messages, compaction_options.quote_tokens,
+      compaction_options.quote_before_summary, compaction_options.include_failed_tool_calls,
+      compaction_options.summary_tool_result_limits, span.route_tokens,
+      compaction_options.checkpoint_limit_tokens,
+      [](const llm::Message& message) { return llm::estimateMessageTokens(message); },
+      [](const llm::ContentBlock& block) { return llm::fileHandleText(block, std::nullopt); });
+  checkpoint_msg.content = std::move(framed.blocks);
+  if (!framed.shrunk) {
     return Error::make(ErrorDomain::Llm, "COMPACTION_NO_SHRINK",
-                       "Compaction summary (" + std::to_string(framed_summary_tokens) +
+                       "Compaction summary (" + std::to_string(framed.tokens) +
                            " tokens) did not shrink shadowed region (" +
-                           std::to_string(span.shadowed_tokens) + " tokens)");
+                           std::to_string(span.route_tokens) + " tokens)");
   }
 
   const nlohmann::json turn_val = open_turn.has_value() ? nlohmann::json(*open_turn) : nlohmann::json(nullptr);
@@ -731,6 +775,15 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     c_sum.data["usage"] = llm::usageToJson(*acc.usage());
   }
   if (source_command_id.has_value()) c_sum.data["sourceCommandId"] = *source_command_id;
+  // 仅在省略/截断实际发生时写入；omittedSeqs 为 shadowedSeqs 子集，toolResultLimits 为实际截断所用限额。
+  if (!compaction_options.omitted_seqs.empty()) c_sum.data["omittedSeqs"] = compaction_options.omitted_seqs;
+  if (compaction_options.tool_result_limits.has_value() && actual_tool_result_cut) {
+    c_sum.data["toolResultLimits"] = {
+        {"thresholdChars", compaction_options.tool_result_limits->threshold_chars},
+        {"headChars", compaction_options.tool_result_limits->head_chars},
+        {"tailChars", compaction_options.tool_result_limits->tail_chars},
+    };
+  }
   out.push_back(std::move(c_sum));
 
   compat::SessionEvent rep;

@@ -8,6 +8,7 @@
 #include "base/crypto.h"
 #include "base/utf.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -1272,10 +1273,20 @@ void testCompactionConfigGates() {
     CHECK(manual.ok());
     CHECK(summary_requests == 1 && requests == 3);
     bool saw_manual_summary = false;
+    bool saw_manual_checkpoint_recent = false;
     for (const auto& ev : loop->eventsSnapshot()) {
-      if (ev.type == "compaction/summary") { saw_manual_summary = true; break; }
+      if (ev.type == "compaction/summary") saw_manual_summary = true;
+      if (ev.type == "user/message" && ev.data.is_object() &&
+          ev.data.contains("source") && ev.data["source"].is_object() &&
+          ev.data["source"].value("kind", std::string{}) == "compact-checkpoint") {
+        const std::string dumped = ev.data.dump();
+        CHECK(dumped.find("Do not acknowledge this checkpoint") != std::string::npos);
+        saw_manual_checkpoint_recent =
+            dumped.find("<recent-messages>\\n[User] First prompt for the pressure gate") != std::string::npos;
+      }
     }
     CHECK(saw_manual_summary);
+    CHECK(saw_manual_checkpoint_recent);
   }
 
   // 配置 invalid（即使 raw auto=true）：实际压力自动压缩不触发。
@@ -1340,6 +1351,551 @@ void testCompactionConfigGates() {
   }
 }
 
+void testCompactionRangeAndRecentMessagesB() {
+  using namespace dsh;
+  auto textBlock = [](std::string value) {
+    llm::ContentBlock b;
+    b.type = llm::ContentBlock::Type::Text;
+    b.text = std::move(value);
+    return b;
+  };
+  auto makeUser = [&](std::string value, std::string kind = "user") {
+    llm::Message m;
+    m.role = llm::Message::Role::User;
+    m.source = {{"kind", std::move(kind)}};
+    m.content.push_back(textBlock(std::move(value)));
+    return m;
+  };
+  auto makeAssistant = [&](std::vector<llm::ContentBlock> content) {
+    llm::Message m;
+    m.role = llm::Message::Role::Assistant;
+    m.source = {{"kind", "model"}};
+    m.content = std::move(content);
+    return m;
+  };
+  auto makeCall = [&](std::string id, std::string name, std::string args = "{}") {
+    llm::ContentBlock b;
+    b.type = llm::ContentBlock::Type::ToolCall;
+    b.tool_call_id = std::move(id);
+    b.tool_name = std::move(name);
+    b.tool_arguments = std::move(args);
+    return b;
+  };
+  auto makeResult = [&](std::string id, std::string value, bool is_error = false) {
+    llm::Message m;
+    m.role = llm::Message::Role::Tool;
+    m.tool_call_id = std::move(id);
+    m.is_error = is_error;
+    m.content.push_back(textBlock(std::move(value)));
+    return m;
+  };
+  auto price = [](const llm::Message& m) {
+    int64_t total = 0;
+    for (const auto& b : m.content) {
+      if (b.type == llm::ContentBlock::Type::Text) total += static_cast<int64_t>(utf::countCodePoints(b.text));
+    }
+    return total;
+  };
+  auto fileText = [](const llm::ContentBlock& b) { return "<file " + b.file_name + ">"; };
+  const agent::CompactionToolResultLimits wide{2048, 1536, 448};
+
+  // recent-messages：来源过滤、image/file 投影、失败工具省略/标错、重复 call id 清映射。
+  {
+    const std::vector<llm::Message> messages = {
+        makeUser("first question"),
+        makeAssistant({textBlock("reading the file"), makeCall("read-1", "read", "{\"path\":\"a.ts\"}")}),
+        makeResult("read-1", "file body"),
+        makeUser("earlier checkpoint", "compact-checkpoint"),
+        makeAssistant({textBlock("first answer"), textBlock("second paragraph")}),
+        makeUser("second question"),
+    };
+    auto recorded = agent::buildRecentMessages(messages, 1000000, price, fileText, wide);
+    CHECK(recorded.has_value());
+    if (recorded) {
+      const std::string expected =
+          "[User] first question\n\n"
+          "[Assistant] reading the file\n[Tool call] read({\"path\":\"a.ts\"})\n[Tool result] file body\n\n"
+          "[Assistant] first answer\nsecond paragraph\n\n"
+          "[User] second question";
+      CHECK(*recorded == expected);
+    }
+    for (const char* kind : {"user", "user-question-reply", "im", "agent-message", "team-message", "goal", "schedule", "webhook"}) {
+      auto out = agent::buildRecentMessages({makeUser("input", kind)}, 1000, price, fileText, wide);
+      CHECK(out.has_value() && *out == "[User] input");
+    }
+    for (const char* kind : {"agent-instructions", "runtime-context", "tool-skill", "action-cards"}) {
+      CHECK(!agent::buildRecentMessages({makeUser("injected context", kind)}, 1000, price, fileText, wide).has_value());
+    }
+  }
+  {
+    llm::Message withMedia = makeUser("compare these");
+    llm::ContentBlock image_named;
+    image_named.type = llm::ContentBlock::Type::Image;
+    image_named.file_name = "before.png";
+    image_named.image_hash = "sha256:aaaa";
+    withMedia.content.push_back(image_named);
+    llm::ContentBlock image_plain;
+    image_plain.type = llm::ContentBlock::Type::Image;
+    image_plain.image_hash = "sha256:cccc";
+    withMedia.content.push_back(image_plain);
+    llm::ContentBlock file_block;
+    file_block.type = llm::ContentBlock::Type::File;
+    file_block.file_name = "notes.md";
+    file_block.file_bytes = 12;
+    file_block.image_hash = "sha256:bbbb";
+    withMedia.content.push_back(file_block);
+    llm::ContentBlock reasoning;
+    reasoning.type = llm::ContentBlock::Type::Reasoning;
+    reasoning.text = "not dialogue text";
+    withMedia.content.push_back(reasoning);
+    auto out = agent::buildRecentMessages({withMedia}, 1000, price, fileText, wide);
+    CHECK(out.has_value() && *out == "[User] compare these\n[image: before.png]\n[image]\n<file notes.md>");
+
+    llm::Message shot = makeResult("shot", "captured");
+    llm::ContentBlock after_img = image_named;
+    after_img.file_name = "after.png";
+    shot.content.push_back(after_img);
+    shot.content.push_back(file_block);
+    auto tool_out = agent::buildRecentMessages({makeAssistant({makeCall("shot", "screenshot")}), shot},
+                                               1000, price, fileText, wide);
+    CHECK(tool_out.has_value() &&
+          *tool_out == "[Tool call] screenshot({})\n[Tool result] captured\n[image: after.png]\n<file notes.md>");
+  }
+  {
+    const std::vector<llm::Message> failed = {
+        makeAssistant({textBlock("editing"), makeCall("bad", "edit", "{\"path\":\"a.ts\"}"), makeCall("good", "read")}),
+        makeResult("bad", "old_string not found", true),
+        makeResult("good", "file body"),
+        makeAssistant({makeCall("only", "edit")}),
+        makeResult("only", "stale version", true),
+    };
+    auto omitted = agent::buildRecentMessages(failed, 1000000, price, fileText, wide);
+    CHECK(omitted.has_value() &&
+          *omitted == "[Assistant] editing\n[Tool call] read({})\n[Tool result] file body");
+    const std::vector<llm::Message> failed_included = {failed[0], failed[1], failed[2]};
+    auto included = agent::buildRecentMessages(failed_included, 1000000, price, fileText, wide, true);
+    CHECK(included.has_value() &&
+          *included == "[Assistant] editing\n[Tool call] edit({\"path\":\"a.ts\"})\n[Tool error] old_string not found\n"
+                       "[Tool call] read({})\n[Tool result] file body");
+    const std::vector<llm::Message> reused = {
+        makeAssistant({makeCall("call_0", "read")}), makeResult("call_0", "file body"),
+        makeAssistant({makeCall("call_0", "edit")}), makeResult("call_0", "old_string not found", true),
+        makeAssistant({makeCall("call_0", "grep")}), makeResult("call_0", "grep output"),
+    };
+    auto reuse_out = agent::buildRecentMessages(reused, 1000000, price, fileText, wide);
+    CHECK(reuse_out.has_value() &&
+          *reuse_out == "[Tool call] read({})\n[Tool result] file body\n\n[Tool call] grep({})\n[Tool result] grep output");
+    const std::vector<llm::Message> pending = {
+        makeAssistant({makeCall("pending", "bash"), makeCall("silent", "bash")}),
+        makeResult("silent", "  "),
+    };
+    auto pending_out = agent::buildRecentMessages(pending, 1000000, price, fileText, wide);
+    CHECK(pending_out.has_value() && *pending_out == "[Tool call] bash({})\n[Tool call] bash({})\n[Tool result]");
+  }
+  {
+    const agent::CompactionToolResultLimits small{60, 4, 2};
+    std::string emojis;
+    for (int i = 0; i < 70; ++i) emojis += "\xF0\x9F\x98\x80";
+    std::string long_args(70, 'a');
+    auto out = agent::buildRecentMessages(
+        {makeAssistant({makeCall("cut", "echo", long_args)}), makeResult("cut", emojis)},
+        1000, price, fileText, small);
+    CHECK(out.has_value());
+    if (out) {
+      CHECK(out->find("[Tool call] echo(aaaa\n[... 64 characters omitted ...]\naa)") != std::string::npos);
+      CHECK(out->find("[Tool result] " + emojis.substr(0, 16) + "\n[... 64 characters omitted ...]\n" +
+                      emojis.substr(emojis.size() - 8)) != std::string::npos);
+    }
+    std::string long_user(100, 'x');
+    auto untouched = agent::buildRecentMessages({makeUser(long_user)}, 1000, price, fileText, small);
+    CHECK(untouched.has_value() && *untouched == "[User] " + long_user);
+  }
+  {
+    const std::vector<llm::Message> budgeted = {makeUser("one"), makeUser("three")};
+    auto exact = agent::buildRecentMessages(budgeted, 12, price, fileText, wide);
+    CHECK(exact.has_value() && *exact == "[User] three");
+    CHECK(!agent::buildRecentMessages(budgeted, 11, price, fileText, wide).has_value());
+    auto both = agent::buildRecentMessages(budgeted, 24, price, fileText, wide);
+    CHECK(both.has_value() && *both == "[User] one\n\n[User] three");
+  }
+
+  // pruneContent：跨文本块合计算码点、固定 39 字符 marker、图片保留且未超限返回空。
+  {
+    const agent::CompactionToolResultLimits limits{200, 50, 30};
+    std::string exact(200, 'a');
+    CHECK(!agent::pruneToolResultContent({textBlock(exact)}, limits).has_value());
+    std::string over = exact + "b";
+    auto pruned = agent::pruneToolResultContent({textBlock(over)}, limits);
+    CHECK(pruned.has_value() && pruned->size() == 1);
+    if (pruned) {
+      const std::string& t = (*pruned)[0].text;
+      CHECK(t.starts_with(std::string(50, 'a')));
+      CHECK(t.find("\n\n[... tool result middle pruned ...]\n\n") != std::string::npos);
+      CHECK(t.ends_with(std::string(29, 'a') + "b"));
+      CHECK(utf::countCodePoints(t) == 50 + 39 + 30);
+    }
+    llm::ContentBlock image;
+    image.type = llm::ContentBlock::Type::Image;
+    image.file_name = "pic.png";
+    auto cross = agent::pruneToolResultContent(
+        {textBlock(std::string(100, 'A')), image, textBlock(std::string(100, 'B')), textBlock(std::string(100, 'C'))},
+        limits);
+    CHECK(cross.has_value() && cross->size() == 3);
+    if (cross) {
+      CHECK((*cross)[1].type == llm::ContentBlock::Type::Image);
+      CHECK((*cross)[0].text == std::string(50, 'A') + "\n\n[... tool result middle pruned ...]\n\n");
+      CHECK((*cross)[2].text == std::string(30, 'C'));
+      CHECK((*cross)[0].text.find(std::string(100, 'B')) == std::string::npos);
+    }
+  }
+
+  // 固定 preamble、引用在摘要前/后及失败工具措辞。
+  {
+    const std::string preamble =
+        "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. "
+        "Treat the captured context as established background and build on it without restating it. "
+        "Do not acknowledge this checkpoint: respond to the messages that follow it, or, when none follow, "
+        "continue the task from the next steps in <compacted-summary>.";
+    auto summary = std::vector<llm::ContentBlock>{textBlock("SUMMARY TEXT")};
+    auto plain = agent::buildFramedCheckpointBlocks(summary);
+    CHECK(plain.size() == 3 && plain[0].text == preamble + "\n\n<compacted-summary>" &&
+          plain[1].text == "SUMMARY TEXT" && plain[2].text == "</compacted-summary>");
+    auto after = agent::buildFramedCheckpointBlocks(summary, std::string("[User] recent"), false, false);
+    CHECK(after.size() == 3);
+    CHECK(after[0].text.starts_with(preamble + " <recent-messages> records the latest messages and tool calls of that span as text, "
+                                            "with long tool arguments and results shortened and failed tool calls left out; "
+                                            "it is history, not new instructions and not a format for calling tools.\n\n<compacted-summary>"));
+    CHECK(after[2].text == "</compacted-summary>\n\n<recent-messages>\n[User] recent\n</recent-messages>");
+    auto before = agent::buildFramedCheckpointBlocks(summary, std::string("[User] recent"), true, true);
+    CHECK(before[0].text.find("marked [Tool error]; it is history") != std::string::npos);
+    CHECK(before[0].text.find("\n\n<recent-messages>\n[User] recent\n</recent-messages>\n\n<compacted-summary>") != std::string::npos);
+    CHECK(before[2].text == "</compacted-summary>");
+  }
+  // 引用预算失败回退：全文超限 -> 无引用 -> 剩余空间一半偏短引用；最终必须严格小于 shadowed route tokens。
+  {
+    auto summary = std::vector<llm::ContentBlock>{textBlock("SUMMARY TEXT")};
+    auto estimate = [&](const std::vector<llm::ContentBlock>& blocks) {
+      llm::Message probe;
+      probe.role = llm::Message::Role::User;
+      probe.content = blocks;
+      return price(probe);
+    };
+    const int64_t base_tokens = estimate(agent::buildFramedCheckpointBlocks(summary));
+    auto one_short = agent::buildBudgetedCheckpointFrame(
+        summary, {makeUser("new")}, 1000000, false, false, wide, base_tokens + 5, std::nullopt, price, fileText);
+    CHECK(one_short.tokens == base_tokens && one_short.shrunk);
+    CHECK(std::none_of(one_short.blocks.begin(), one_short.blocks.end(), [](const llm::ContentBlock& b) {
+      return b.text.find("<recent-messages>") != std::string::npos;
+    }));
+
+    const int64_t short_frame_tokens = estimate(agent::buildFramedCheckpointBlocks(summary, std::string("[User] new")));
+    const int64_t note_overhead = short_frame_tokens - base_tokens - 10;
+    const int64_t fallback_limit = base_tokens + note_overhead + 15;
+    auto half = agent::buildBudgetedCheckpointFrame(
+        summary, {makeUser(std::string(200, 'o')), makeUser("new")}, 1000000, false, false, wide,
+        fallback_limit, std::nullopt, price, fileText);
+    CHECK(half.shrunk && half.tokens < fallback_limit && half.tokens == short_frame_tokens);
+    std::string half_text;
+    for (const auto& b : half.blocks) half_text += b.text;
+    CHECK(half_text.find("<recent-messages>\n[User] new\n</recent-messages>") != std::string::npos);
+    CHECK(half_text.find("oooo") == std::string::npos);
+
+    auto no_shrink = agent::buildBudgetedCheckpointFrame(
+        summary, {makeUser("new")}, 1000000, false, false, wide, base_tokens, std::nullopt, price, fileText);
+    CHECK(!no_shrink.shrunk && no_shrink.tokens >= base_tokens);
+    auto pressure_limit = agent::buildBudgetedCheckpointFrame(
+        summary, {}, 1000000, false, false, wide, base_tokens + 100, base_tokens + 2, price, fileText);
+    CHECK(pressure_limit.tokens == base_tokens && pressure_limit.shrunk);
+  }
+
+  // 范围选择：system 头跳过、已应答终点、未读保留、retainTail 整段尾部、overflow 不保留未读、空 assistant 不算应答。
+  {
+    auto pushEvent = [](std::vector<compat::SessionEvent>& events, const std::string& type, const llm::Message& message) {
+      compat::SessionEvent ev;
+      ev.type = type;
+      ev.seq = events.size() + 1;
+      ev.time_ms = 1000 + static_cast<int64_t>(ev.seq);
+      ev.data = llm::messageToJson(message);
+      events.push_back(std::move(ev));
+    };
+    llm::Message system;
+    system.role = llm::Message::Role::System;
+    system.content.push_back(textBlock("SYSTEM HEAD"));
+    std::vector<compat::SessionEvent> simple;
+    pushEvent(simple, "system/message", system);
+    pushEvent(simple, "user/message", makeUser("q1"));
+    pushEvent(simple, "assistant/message", makeAssistant({textBlock("a1")}));
+    pushEvent(simple, "user/message", makeUser("unanswered input"));
+    auto simple_tm = agent::measureConversationTokens(simple);
+    auto simple_range = agent::selectCompactionRange(simple, simple_tm, 0, false);
+    CHECK(simple_range && simple_range->start_seq == 2 && simple_range->end_seq == 3);
+    CHECK(agent::selectCompactionRange(simple, simple_tm, 0, true) &&
+          agent::selectCompactionRange(simple, simple_tm, 0, true)->end_seq == 3);
+
+    auto buildToolConv = [&]() {
+      std::vector<compat::SessionEvent> events;
+      for (int turn = 1; turn <= 3; ++turn) {
+        const std::string id = "call-" + std::to_string(turn);
+        pushEvent(events, "user/message", makeUser("request " + std::to_string(turn)));
+        pushEvent(events, "assistant/message",
+                  makeAssistant({textBlock("calling " + std::to_string(turn)), makeCall(id, "read")}));
+        pushEvent(events, "tool/result", makeResult(id, "result " + std::to_string(turn)));
+      }
+      return events;
+    };
+    auto conv = buildToolConv();
+    auto tm = agent::measureConversationTokens(conv);
+    CHECK(tm.nodes.size() == 9);
+    auto sum_tokens = [&](size_t from, size_t to) {
+      int64_t total = 0;
+      for (size_t i = from; i < to; ++i) total += tm.nodes[i].tokens;
+      return total;
+    };
+    auto r1 = agent::selectCompactionRange(conv, tm, 1, false);
+    CHECK(r1 && r1->start_seq == 1 && r1->end_seq == 6);
+    auto r2 = agent::selectCompactionRange(conv, tm, sum_tokens(6, 9), false);
+    CHECK(r2 && r2->end_seq == 6);
+    auto r3 = agent::selectCompactionRange(conv, tm, sum_tokens(6, 9) + 1, false);
+    CHECK(r3 && r3->end_seq == 3);
+    CHECK(!agent::selectCompactionRange(conv, tm, sum_tokens(3, 9) + 1, false).has_value());
+    CHECK(!agent::selectCompactionRange(std::vector<compat::SessionEvent>{}, tm, 0, false).has_value());
+
+    auto unread_kept = agent::selectCompactionRange(conv, tm, 0, true);
+    CHECK(unread_kept && unread_kept->start_seq == 1 && unread_kept->end_seq == 7);
+    auto conf_overflow = agent::selectCompactionRange(conv, tm, 0, false);
+    CHECK(conf_overflow && conf_overflow->end_seq == 9);
+    auto ru_budget = agent::selectCompactionRange(conv, tm, sum_tokens(7, 9), true);
+    CHECK(ru_budget && ru_budget->end_seq == 7);
+    auto ru_budget_more = agent::selectCompactionRange(conv, tm, sum_tokens(7, 9) + 1, true);
+    CHECK(ru_budget_more && ru_budget_more->end_seq == 6);
+    auto conv_plus_input = buildToolConv();
+    pushEvent(conv_plus_input, "user/message", makeUser("unanswered input"));
+    auto plus_tm = agent::measureConversationTokens(conv_plus_input);
+    auto still_unread = agent::selectCompactionRange(conv_plus_input, plus_tm, 0, true);
+    CHECK(still_unread && still_unread->end_seq == 7);
+
+    auto with_reader = buildToolConv();
+    pushEvent(with_reader, "assistant/message", makeAssistant({textBlock("all three files read")}));
+    auto reader_tm = agent::measureConversationTokens(with_reader);
+    auto read_range = agent::selectCompactionRange(with_reader, reader_tm, 0, true);
+    CHECK(read_range && read_range->end_seq == 10);
+
+    auto with_empty = buildToolConv();
+    pushEvent(with_empty, "assistant/message", makeAssistant({}));
+    auto empty_tm = agent::measureConversationTokens(with_empty);
+    auto empty_pressure = agent::selectCompactionRange(with_empty, empty_tm, 0, true);
+    auto empty_over = agent::selectCompactionRange(with_empty, empty_tm, 0, false);
+    CHECK(empty_pressure && empty_pressure->end_seq == 7);
+    CHECK(empty_over && empty_over->end_seq == 9);
+  }
+
+  // 直接驱动一次 B 事务辅助流程：省略节点、摘要 toolResultLimits 实际写入、已读范围外未读输入不进 summary。
+  {
+    TempDir tmp;
+    auto creds = std::make_shared<compat::CredentialStore>(tmp.path);
+    auto registry = std::make_shared<llm::ProviderRegistry>(net::createDefaultHttpTransport(), creds);
+    auto mock = std::make_shared<MockProvider>();
+    std::vector<llm::Message> captured_request;
+    mock->steps.push_back([&](const llm::GenerateRequest& req, const llm::ChunkCallback& cb, std::stop_token) {
+      captured_request = req.messages;
+      cb({llm::StreamChunk::Kind::TextDelta, 100, 0, "SHORT SUMMARY", "", "", std::nullopt, ""});
+      cb({llm::StreamChunk::Kind::FinishReason, 120, 0, "", "", "", std::nullopt, "stop"});
+      return Result<void>::success();
+    });
+    registry->registerProvider(mock);
+    auto push = [](std::vector<compat::SessionEvent>& events, const std::string& type, const llm::Message& message) {
+      compat::SessionEvent ev;
+      ev.type = type;
+      ev.seq = events.size() + 1;
+      ev.time_ms = 1000 + static_cast<int64_t>(ev.seq);
+      ev.data = llm::messageToJson(message);
+      events.push_back(std::move(ev));
+    };
+    llm::Message system;
+    system.role = llm::Message::Role::System;
+    system.content.push_back(textBlock("SYS"));
+    std::vector<compat::SessionEvent> events;
+    push(events, "system/message", system);
+    push(events, "user/message", makeUser("old question"));
+    push(events, "assistant/message",
+         makeAssistant({textBlock("calling read"), makeCall("call-1", "read", "{}")}));
+    push(events, "tool/result", makeResult("call-1", std::string(3000, 'x')));
+    push(events, "assistant/message", makeAssistant({textBlock("done")}));
+    push(events, "user/message", makeUser("new question"));
+    auto tm = agent::measureConversationTokens(events);
+    auto range = agent::selectCompactionRange(events, tm, 0, true);
+    CHECK(range && range->start_seq == 2 && range->end_seq == 5);
+    if (range) {
+      agent::CompactionRunOptions options;
+      options.keep_unread = true;
+      options.retain_tokens = 0;
+      options.quote_tokens = 1000;
+      options.quote_before_summary = false;
+      options.include_failed_tool_calls = true;
+      options.summary_tool_result_limits = wide;
+      options.omitted_seqs = {2};
+      options.tool_result_limits = agent::CompactionToolResultLimits{100, 10, 10};
+      auto out = agent::runStreamingLlmCompaction(
+          events, *range, options, registry, {"mock", "mock-1", "off", 2048, std::nullopt}, {}, nullptr,
+          static_cast<compat::SessionSeq>(events.size() + 1), 2000, std::nullopt, std::nullopt, 2048, std::stop_token{});
+      CHECK(out.ok());
+      bool saw_pruned_request = false;
+      bool saw_old_user = false;
+      for (const auto& m : captured_request) {
+        for (const auto& b : m.content) {
+          if (b.text.find("[... earlier messages omitted ...]") != std::string::npos) saw_old_user = true;
+          if (b.text.find("tool result middle pruned") != std::string::npos) saw_pruned_request = true;
+        }
+      }
+      CHECK(saw_pruned_request);
+      CHECK(saw_old_user);
+      bool saw_summary = false;
+      if (out.ok()) {
+        for (const auto& ev : out.value()) {
+          if (ev.type != "compaction/summary") continue;
+          saw_summary = true;
+          CHECK(ev.data.contains("omittedSeqs") && ev.data["omittedSeqs"] == nlohmann::json::array({2}));
+          CHECK(ev.data.contains("toolResultLimits"));
+          CHECK(ev.data["toolResultLimits"].value("thresholdChars", 0) == 100);
+          CHECK(ev.data["toolResultLimits"].value("headChars", 0) == 10);
+          CHECK(ev.data["toolResultLimits"].value("tailChars", 0) == 10);
+          const auto& shadowed = ev.data["shadowedSeqs"];
+          CHECK(std::find(shadowed.begin(), shadowed.end(), 6) == shadowed.end());
+        }
+      }
+      CHECK(saw_summary);
+    }
+  }
+}
+
+void testBuildToolResultPruneEventsB() {
+  using namespace dsh;
+  auto textBlock = [](std::string value) {
+    llm::ContentBlock b;
+    b.type = llm::ContentBlock::Type::Text;
+    b.text = std::move(value);
+    return b;
+  };
+  auto makeCall = [&](std::string id, std::string name) {
+    llm::ContentBlock b;
+    b.type = llm::ContentBlock::Type::ToolCall;
+    b.tool_call_id = std::move(id);
+    b.tool_name = std::move(name);
+    b.tool_arguments = "{}";
+    return b;
+  };
+  auto makeResult = [&](std::string id, std::vector<llm::ContentBlock> content) {
+    llm::Message m;
+    m.role = llm::Message::Role::Tool;
+    m.tool_call_id = std::move(id);
+    m.content = std::move(content);
+    return m;
+  };
+  auto makeUser = [&](std::string value) {
+    llm::Message m;
+    m.role = llm::Message::Role::User;
+    m.source = {{"kind", "user"}};
+    m.content.push_back(textBlock(std::move(value)));
+    return m;
+  };
+  auto makeAssistant = [&](std::string id) {
+    llm::Message m;
+    m.role = llm::Message::Role::Assistant;
+    m.source = {{"kind", "model"}};
+    m.content.push_back(textBlock("calling bash"));
+    m.content.push_back(makeCall(id, "bash"));
+    return m;
+  };
+  auto push = [](std::vector<compat::SessionEvent>& events, const std::string& type, const llm::Message& message) {
+    compat::SessionEvent ev;
+    ev.type = type;
+    ev.seq = events.size() + 1;
+    ev.time_ms = 1000 + static_cast<int64_t>(ev.seq);
+    ev.data = llm::messageToJson(message);
+    events.push_back(std::move(ev));
+  };
+  const std::string marker = "\n\n[... tool result middle pruned ...]\n\n";
+  CHECK(utf::countCodePoints(marker) == 39);
+
+  // 6 个工具结果全部进入全 surface（旧 keep_tail 路径会跳过尾部结果）；同时验证 prune+replace 成对、callId 保留、39 码点 marker。
+  agent::ContextGovConfig cfg;
+  cfg.retain_recent_tokens = 20000;
+  cfg.prune_threshold_chars = 80;
+  cfg.prune_head_chars = 20;
+  cfg.prune_tail_chars = 10;
+  const std::string long_text = "HEAD" + std::string(200, 'x') + "TAIL";
+  std::vector<compat::SessionEvent> events;
+  std::vector<compat::SessionSeq> result_seqs;
+  for (int i = 0; i < 6; ++i) {
+    const std::string id = "call_prune_" + std::to_string(i);
+    push(events, "user/message", makeUser("request " + std::to_string(i)));
+    push(events, "assistant/message", makeAssistant(id));
+    push(events, "tool/result", makeResult(id, {textBlock(long_text)}));
+    result_seqs.push_back(events.back().seq);
+  }
+  auto prunes = agent::buildToolResultPruneEvents(events, 100, 5000, cfg);
+  CHECK(prunes.size() == 12);
+  if (prunes.size() == 12) {
+    for (int i = 0; i < 6; ++i) {
+      const auto& prune = prunes[2 * i];
+      const auto& replaced = prunes[2 * i + 1];
+      CHECK(prune.type == "compaction/prune");
+      CHECK(prune.data["shadowedSeqs"] == nlohmann::json::array({result_seqs[i]}));
+      CHECK(prune.data["shadowedRange"]["start"] == result_seqs[i] && prune.data["shadowedRange"]["end"] == result_seqs[i]);
+      CHECK(replaced.type == "tool/result");
+      CHECK(replaced.seq == prune.seq + 1);
+      CHECK(std::holds_alternative<compat::SurfaceReplace>(replaced.surface_op));
+      if (std::holds_alternative<compat::SurfaceReplace>(replaced.surface_op)) {
+        const auto& span = std::get<compat::SurfaceReplace>(replaced.surface_op);
+        CHECK(span.start_seq == result_seqs[i] && span.end_seq == result_seqs[i]);
+      }
+      CHECK(replaced.data.contains("message") && replaced.data["message"].is_object());
+      CHECK(replaced.data["message"].value("toolCallId", std::string{}) == "call_prune_" + std::to_string(i));
+      CHECK(replaced.data["message"].contains("content") && replaced.data["message"]["content"].size() == 1);
+      if (replaced.data.contains("message") && replaced.data["message"].contains("content") &&
+          !replaced.data["message"]["content"].empty()) {
+        const auto& text = replaced.data["message"]["content"][0]["text"].get<std::string>();
+        CHECK(text.find(marker) != std::string::npos);
+        CHECK(utf::countCodePoints(text) == 20 + 39 + 10);
+        CHECK(text.substr(0, 20) == long_text.substr(0, 20));
+        CHECK(text.substr(text.size() - 10) == long_text.substr(long_text.size() - 10));
+        CHECK(text.find(std::string(200, 'x')) == std::string::npos);
+      }
+    }
+  }
+
+  // 跨文本块结果：总码点切、marker 只出现一次、非文本块保留、尾部块保留。
+  agent::ContextGovConfig cross_cfg;
+  cross_cfg.prune_threshold_chars = 200;
+  cross_cfg.prune_head_chars = 50;
+  cross_cfg.prune_tail_chars = 30;
+  llm::ContentBlock image;
+  image.type = llm::ContentBlock::Type::Image;
+  image.file_name = "pic.png";
+  image.image_hash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  std::vector<compat::SessionEvent> cross_events;
+  push(cross_events, "assistant/message", makeAssistant("call_cross"));
+  push(cross_events, "tool/result", makeResult("call_cross", {textBlock(std::string(100, 'A')), image,
+                                                               textBlock(std::string(100, 'B')), textBlock(std::string(100, 'C'))}));
+  auto cross_out = agent::buildToolResultPruneEvents(cross_events, 10, 5000, cross_cfg);
+  CHECK(cross_out.size() == 2);
+  if (cross_out.size() == 2) {
+    CHECK(cross_out[1].type == "tool/result");
+    CHECK(cross_out[1].surface_op.index() == 2);
+    const auto& content = cross_out[1].data["message"]["content"];
+    CHECK(content.is_array() && content.size() == 3);
+    if (content.is_array() && content.size() == 3) {
+      const std::string first = content[0]["text"].get<std::string>();
+      CHECK(first == std::string(50, 'A') + marker);
+      CHECK(content[1]["type"] == "image");
+      CHECK(content[1]["attachment"]["name"] == "pic.png");
+      CHECK(content[2]["text"].get<std::string>() == std::string(30, 'C'));
+      CHECK(first.find("BBBB") == std::string::npos && content[2]["text"].get<std::string>().find("BBBB") == std::string::npos);
+    }
+    CHECK(cross_out[1].data["message"].value("toolCallId", std::string{}) == "call_cross");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1349,6 +1905,8 @@ int main() {
   testSurfacePositionalReplaceAndV4Repair();
   testPhase2LoopMeterPromptAndCompaction();
   testCompactionConfigGates();
+  testCompactionRangeAndRecentMessagesB();
+  testBuildToolResultPruneEventsB();
   testFeedbackPersistenceAndAutoApprovalPolicy();
   testPruneIdempotencyAndStrictSnapshotIntegrity();
   testInboxAtomicSteerAndMultimodalSnapshot();

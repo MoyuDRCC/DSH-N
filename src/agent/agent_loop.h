@@ -301,14 +301,14 @@ private:
   // 将中断轮次遗留的未打开 step claim 恢复到 next-turn 队首（restoreInterrupted）
   Result<void> restoreInterruptedInboxClaims();
   // 统一执行一次流式 LLM 压缩事务：先落盘 compaction/start，流式完成后落盘摘要与 compaction/end（失败则落盘带错 end）
-  Result<bool> executeLlmCompactionTransaction(int64_t retain_tok,
+  Result<bool> executeLlmCompactionTransaction(const CompactionRunOptions& run_options,
                                                const llm::ModelSelection& comp_sel,
                                                const std::vector<llm::ToolSchema>& comp_tools,
                                                std::optional<int> open_turn,
                                                int64_t summary_max_tokens,
                                                std::stop_token stop);
   Result<bool> runCompactionPass(const StepRuntimeBundle& ctx,
-                                 int64_t retain_tok,
+                                 const CompactionRunOptions& run_options,
                                  const llm::ModelSelection& comp_sel,
                                  const std::vector<llm::ToolSchema>& comp_tools,
                                  bool reconcile_after,
