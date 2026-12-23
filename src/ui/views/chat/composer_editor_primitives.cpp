@@ -686,9 +686,6 @@ void renderComposerMentionEditor(const std::shared_ptr<AppController>& ctrl,
         edit_cmd_req.set(next);
       }
     };
-    // React 座位：输入附件、占位提示与 Plan 模式（同属输入区）
-    ctrl->uiPluginHost().renderSeat(
-        pal, "conversation.input.attachments,conversation.input.placeholder,conversation.input.plan", 36.f);
 
     el::ui::ContextMenu(
         cm,

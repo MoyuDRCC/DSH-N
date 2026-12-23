@@ -40,7 +40,7 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
       [&]() {
         // React 座位：conversation.session、conversation.view 与 main.conversation
         ctrl->uiPluginHost().renderSeat(pal,
-            "conversation.session,conversation.view,main.conversation,conversation.chat.user.before,conversation.chat.user.images,conversation.chat.user-actions,conversation.user.text.node,conversation.chat.commandview,conversation.chat.node,conversation.chat.selection-actions,conversation.chat.text-interaction,conversation.chat.flow,conversation.chat.message.images,conversation.chat.markdown.fence,conversation.chat.reasoning.body,deliverables.file.actions,conversation.chat.turnTail,tool.call.toolview,tool.call.images,tool.view.cordis", 36.f);
+            "conversation.session,conversation.view,main.conversation,conversation.chat.user.before,conversation.chat.user.images,conversation.chat.user-actions,conversation.user.text.node,conversation.chat.commandview,conversation.chat.node,conversation.chat.selection-actions,conversation.chat.text-interaction,conversation.chat.flow,conversation.chat.message.images,conversation.chat.markdown.fence,conversation.chat.reasoning.body,deliverables.file.actions,conversation.chat.turnTail,tool.call.toolview,tool.call.images,tool.view.cordis,conversation.input.attachments,conversation.input.placeholder,conversation.input.plan", 36.f);
         renderChatDropAndSelectionOverlays(ctrl, pal);
         el::ui::Key(0xD509Fu, [&]() { renderChatPluginHeaderBar(ctrl, pal); });
         // 欢迎页空态：顶部保留 40px 轻顶栏与常驻右侧栏展开按钮
