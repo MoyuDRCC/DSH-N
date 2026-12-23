@@ -445,7 +445,8 @@ void renderTurnTailItem(const std::shared_ptr<AppController>& ctrl,
               // React 座位 conversation.chat.turnTail / conversation.chat.assistant-actions：轮尾操作栏右侧。
               // 轮尾栏是悬停显隐的（非热态 opacity→0），只在最终轮或悬停时挂载，避免逐轮常驻 WebView。
               if (item.is_final_turn || hot) {
-                for (const char* seat_name : {"conversation.chat.turnTail", "conversation.chat.assistant-actions"}) {
+                // 注：conversation.chat.assistant-actions 是 message.actions 的 rc.4 别名（DynamicActions 原生胶囊），不是 SurfaceReact 槽位，由 renderMessageActionsSlot 原生渲染。
+          for (const char* seat_name : {"conversation.chat.turnTail"}) {
                   if (!ctrl->uiPluginHost().seatHasEntries(seat_name)) continue;
                   if (auto seat = ctrl->uiPluginHost().seatSurface(seat_name)) {
                     seat->bindToCurrentWindow();

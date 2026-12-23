@@ -3,6 +3,7 @@
 #include "base/utf.h"
 #include "plugin/services/ui_contribution_store.h"
 #include "ui/plugin_ui/plugin_ui_icons.h"
+#include "ui/plugin_ui/ui_plugin_host.h"
 #include "ui/theme/shortcut_catalog.h"
 #include "ui/widgets/view_common.h"
 
@@ -454,6 +455,8 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                           } else {
                             renderSessionLeadingSlot(pal, badge);
                           }
+                          // 会话行 hover / leading / trailing 与工作区会话行动作插件槽位
+                          ctrl->uiPluginHost().renderSeat(pal, "sidebar.session.row.hover,sidebar.session.row.leading,sidebar.session.row.trailing,sidebar.workspaces.session.row.action", 24.f);
 
                           // 对齐原版 Rows.module.css：会话标题保持常规字重 400
                           el::FontSpec rf = el::Tok::font(el::Tk::kFontBase);

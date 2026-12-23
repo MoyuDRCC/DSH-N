@@ -195,6 +195,8 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
     const std::wstring trimmed_draft = trimWideComposer(ctrl->composerDraft());
     // 零间隙包裹 QueueDock 与输入卡片：QueueDock 底边向下内嵌 3px 被下方输入卡片不透明顶边自然压住，形成附着一体感
     el::ui::Column(el::Mod().fillMaxWidth().gapSize(0.f), [&]() {
+    // React 座位：conversation.composer（输入区）与 conversation.composer.bar（输入工具条）
+    ctrl->uiPluginHost().renderSeat(pal, "conversation.composer,conversation.composer.bar", 36.f);
     renderComposerQueueDock(ctrl, pal);
     el::ui::Stack(el::Mod().fillMaxWidth(), [&]() {
     card_node_ref = el::Emit(

@@ -38,6 +38,8 @@ void renderChatCenter(const std::shared_ptr<AppController>& ctrl, el::State<doub
         return false;
       },
       [&]() {
+        // React 座位：conversation.session、conversation.view 与 main.conversation
+        ctrl->uiPluginHost().renderSeat(pal, "conversation.session,conversation.view,main.conversation", 36.f);
         renderChatDropAndSelectionOverlays(ctrl, pal);
         el::ui::Key(0xD509Fu, [&]() { renderChatPluginHeaderBar(ctrl, pal); });
         // 欢迎页空态：顶部保留 40px 轻顶栏与常驻右侧栏展开按钮

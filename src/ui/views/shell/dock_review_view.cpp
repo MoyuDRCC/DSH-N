@@ -2,6 +2,7 @@
 
 #include "base/utf.h"
 #include "el/editor/diff.h"
+#include "ui/plugin_ui/ui_plugin_host.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/widgets/view_common.h"
 
@@ -318,6 +319,8 @@ void renderTurnDiffReviewDockTab(const std::shared_ptr<AppController>& ctrl,
   }
 
   el::ui::Column(el::Mod().fillMaxSize().background(pal.bg_canvas), [&]() {
+    // 交付物评审文件动作插件槽位
+    ctrl->uiPluginHost().renderSeat(pal, "deliverables.review.file.actions", 28.f);
     // 顶部 38px 工具栏（对齐原版 ReviewView：文件下拉选择器 + +/- 计数 + 90° 旋转分栏图标 + 自动换行 + 打开）
     el::ui::Row(
         el::Mod()

@@ -468,6 +468,12 @@ void renderModelsSection(const std::shared_ptr<AppController>& ctrl, const DshPa
           });
     }
     });
+
+    // React 座位：模型页脚、提供商卡片、登录、引导与远程连接槽位（无条目时不占位）
+    ctrl->uiPluginHost().renderSeat(
+        pal,
+        "settings.models.footer,settings.models.provider-card,settings.models.sign-in,settings.onboarding,settings.remoteConnection.content,settings.remoteConnection.extensions",
+        36.f);
   });
 
   // 4) 删除提供商二次确认弹窗（独立 Key 隔离 6+ Dialog Hook）

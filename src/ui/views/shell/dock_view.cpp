@@ -246,6 +246,8 @@ void renderFilesTab(const std::shared_ptr<AppController>& ctrl,
                 {}, 500);
           }
         });
+    // 右侧栏页签、页签菜单、工作区会话菜单、文件页动作插件槽位
+    ctrl->uiPluginHost().renderSeat(pal, "sidebar.right.pane.tab,sidebar.right.pane.tab.title,sidebar.right.tab.menu.item,sidebar.workspaces.session.menu.item,sidebar.right.tab.files.actions", 28.f);
     el::ui::PaintBoxProps line;
     line.paint = [col = pal.border_card](el::Canvas& cv, const el::Rect& r) {
       const float y = r.y + r.h * 0.5f;
@@ -934,6 +936,9 @@ void renderDockWorkbench(const std::shared_ptr<AppController>& ctrl,
             el::ui::PaintBox(line, el::Mod().fixedWidth(1.f).fillMaxHeight());
           }
         });
+
+        // 右侧栏会话、底部常驻区与对话侧栏插件槽位
+        ctrl->uiPluginHost().renderSeat(pal, "rightbar.session,shell.bottom,conversation.chat.aside", 36.f);
 
         auto dp = buildSharedDockSpaceProps(ctrl, pal, dm, effective_fullscreen, auto_fullscreen);
         dp.onTabBarEvent = [last_drag_click](el::Event& ev) {

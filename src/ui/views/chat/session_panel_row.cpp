@@ -310,6 +310,8 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
         el::ui::Column(
             el::Mod().fillMaxWidth().padding(8.f, 6.f).gapSize(0.f),
             [&]() {
+              // 会话面板活动项、环境行、分区与分区动作插件槽位
+              ctrl->uiPluginHost().renderSeat(pal, "conversation.session.panel.activity.icon,conversation.session.panel.activity.item.status,conversation.session.panel.activity.item.details,conversation.session.panel.activity.item.content,conversation.session.panel.environment.row,conversation.session.panel.section,conversation.session.panel.section.actions", 36.f);
               if (snap.sections.empty()) {
                 el::FontSpec ef = el::Tok::font(el::Tk::kFontBase);
                 ef.size = 12.f;

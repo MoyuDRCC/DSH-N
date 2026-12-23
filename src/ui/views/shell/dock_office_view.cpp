@@ -5,6 +5,7 @@
 #include "el/widgets/pdf_viewer.h"
 #include "el/widgets/pptx_viewer.h"
 #include "el/widgets/spreadsheet.h"
+#include "ui/plugin_ui/ui_plugin_host.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/widgets/open_in_app.h"
 
@@ -100,6 +101,10 @@ void renderOfficeDocumentPreview(const std::shared_ptr<AppController>& ctrl,
                                  const OpenFileTab& ft,
                                  const std::wstring& content_id,
                                  const DshPalette& pal) {
+  // Office 文档预览（PDF / 电子表格 / 原生文档及其动作）插件槽位
+  auto renderOfficeSeat = [&]() {
+    ctrl->uiPluginHost().renderSeat(pal, "sidebar.right.tab.document.office.pdf,sidebar.right.tab.document.office.spreadsheet,sidebar.right.tab.document.office.native,sidebar.right.tab.document.office.native.action", 36.f);
+  };
   if (ft.preview_kind == FilePreviewKind::Pdf || ft.preview_kind == FilePreviewKind::OfficePdf) {
     if (!ft.pdf_doc) {
       const std::wstring msg =
@@ -109,7 +114,9 @@ void renderOfficeDocumentPreview(const std::shared_ptr<AppController>& ctrl,
       renderOfficeErrorCard(ctrl, pal, msg, ft.path, content_id);
       return;
     }
-    el::ui::Key(ft.reload_rev + 0x70DF0000ULL, [&]() {
+    el::ui::Column(el::Mod().fillMaxSize(), [&]() {
+      renderOfficeSeat();
+      el::ui::Key(ft.reload_rev + 0x70DF0000ULL, [&]() {
       el::ui::PdfViewerProps pp;
       pp.document = ft.pdf_doc;
       pp.fitWidth = true;
@@ -118,6 +125,7 @@ void renderOfficeDocumentPreview(const std::shared_ptr<AppController>& ctrl,
       pp.englishLabels = ctrl->isEnglish();
       pp.maxCachedPages = 6;
       el::ui::PdfViewer(pp, el::Mod().fillMaxSize());
+      });
     });
     return;
   }
@@ -132,7 +140,9 @@ void renderOfficeDocumentPreview(const std::shared_ptr<AppController>& ctrl,
       renderOfficeErrorCard(ctrl, pal, msg, ft.path, content_id);
       return;
     }
-    el::ui::Key(ft.reload_rev + 0xD0C00000ULL, [&]() {
+    el::ui::Column(el::Mod().fillMaxSize(), [&]() {
+      renderOfficeSeat();
+      el::ui::Key(ft.reload_rev + 0xD0C00000ULL, [&]() {
       el::ui::Provide(makeOfficeLocale(ctrl->isEnglish()), [&]() {
         el::ui::DocumentViewProps dp;
         dp.document = ft.word_doc;
@@ -141,6 +151,7 @@ void renderOfficeDocumentPreview(const std::shared_ptr<AppController>& ctrl,
         dp.showOutline = false;
         dp.allowZoom = true;
         el::ui::DocumentView(dp, el::Mod().fillMaxSize().border(el::Color(0), 0.f).radius(0.f));
+      });
       });
     });
     return;
@@ -155,7 +166,9 @@ void renderOfficeDocumentPreview(const std::shared_ptr<AppController>& ctrl,
       renderOfficeErrorCard(ctrl, pal, msg, ft.path, content_id);
       return;
     }
-    el::ui::Key(ft.reload_rev + 0x511D0000ULL, [&]() {
+    el::ui::Column(el::Mod().fillMaxSize(), [&]() {
+      renderOfficeSeat();
+      el::ui::Key(ft.reload_rev + 0x511D0000ULL, [&]() {
       el::ui::Provide(makeOfficeLocale(ctrl->isEnglish()), [&]() {
         el::ui::SlideDeckViewProps pp;
         pp.presentation = ft.ppt_doc;
@@ -164,6 +177,7 @@ void renderOfficeDocumentPreview(const std::shared_ptr<AppController>& ctrl,
         pp.showControls = true;
         pp.allowZoom = true;
         el::ui::SlideDeckView(pp, el::Mod().fillMaxSize().border(el::Color(0), 0.f).radius(0.f));
+      });
       });
     });
     return;
@@ -176,7 +190,9 @@ void renderOfficeDocumentPreview(const std::shared_ptr<AppController>& ctrl,
                             ft.path, content_id);
       return;
     }
-    el::ui::Key(ft.reload_rev + 0x5EE70000ULL, [&]() {
+    el::ui::Column(el::Mod().fillMaxSize(), [&]() {
+      renderOfficeSeat();
+      el::ui::Key(ft.reload_rev + 0x5EE70000ULL, [&]() {
       el::ui::Provide(makeOfficeLocale(ctrl->isEnglish()), [&]() {
         el::ui::SpreadsheetViewProps sp;
         sp.workbook = ft.workbook;
@@ -187,6 +203,7 @@ void renderOfficeDocumentPreview(const std::shared_ptr<AppController>& ctrl,
         sp.allowResizeHeaders = true;
         sp.surfaceMode = el::ui::SpreadsheetSurfaceMode::Auto;
         el::ui::SpreadsheetView(sp, el::Mod().fillMaxSize());
+      });
       });
     });
   }

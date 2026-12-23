@@ -187,6 +187,10 @@ void renderWorkbench(const std::shared_ptr<AppController>& ctrl) {
                 el::ui::Scope([&]() { renderWindowsTitleBar(ctrl, pal, last_drag_click); });
               });
 
+              // React 座位：根/主区/右栏/前导/覆盖层/开发者与投屏底层槽位（无条目时不占位）
+              ctrl->uiPluginHost().renderSeat(
+                  pal, "root,main,rightbar,shell.leading,shell.overlay,devtools.bottom.tab,app-cast.overlay,contextMenu.content,contextMenu.icon", 36.f);
+
               // 下方主体三栏区（外层 Stack 承载顶层跨骑边界拖拽热区，避免被列裁剪或邻栏吞噬）
               el::ui::Stack(
                   el::Mod().fillMaxWidth().growWeight(1.f).clipContent(),

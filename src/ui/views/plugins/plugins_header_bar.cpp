@@ -335,6 +335,9 @@ void renderPluginsHeaderBar(const std::shared_ptr<AppController>& ctrl,
             });
           });
     }
+
+    // React 座位：插件页「添加」操作槽位（无条目时不占位）
+    ctrl->uiPluginHost().renderSeat(pal, "plugins.add.actions", 32.f);
   });
 }
 

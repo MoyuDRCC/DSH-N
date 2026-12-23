@@ -3,6 +3,7 @@
 #include "el/core/animation.h"
 #include "el/gfx/image.h"
 #include "el/gfx/svg_doc.h"
+#include "ui/plugin_ui/ui_plugin_host.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/dsh_theme.h"
 #include "ui/theme/motion_primitives.h"
@@ -717,6 +718,8 @@ void renderDockFileTab(const std::shared_ptr<AppController>& ctrl,
             .alignItems(el::Align::Center),
         [&]() {
           renderDockPathLabel(ctrl, pal, ft->path, ft->dirty, false);
+          // 文档页签主体、文档动作与文件操作插件槽位
+          ctrl->uiPluginHost().renderSeat(pal, "sidebar.right.tab.document,sidebar.right.tab.document.action,sidebar.right.tab.document.actions", 28.f);
 
           // 非不可预览二进制状态展示查看器切换、保存、换行、查找与重新读取文件工具
           if (!is_unsupported_bin) {
@@ -856,6 +859,8 @@ void renderDockFileTab(const std::shared_ptr<AppController>& ctrl,
           renderFileEmptyState(ctrl, *ft, tab.contentId, pal,
                                ctrl->tr(L"该格式文件暂时无法预览", L"Preview is not available for this file type yet."),
                                EmptyRecourse::Open);
+          // 不可预览文件的插件槽位
+          ctrl->uiPluginHost().renderSeat(pal, "sidebar.right.tab.document.unpreviewable", 36.f);
         });
       } else if (is_html_preview) {
         el::ui::Key(0xD602u, [&]() {

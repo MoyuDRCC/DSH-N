@@ -4,6 +4,7 @@
 #include "el/core/animation.h"
 #include "el/gfx/svg_doc.h"
 #include "ui/theme/dsh_icons.h"
+#include "ui/state/app_controller.h"
 #include "ui/theme/motion_primitives.h"
 
 #include <algorithm>
@@ -271,7 +272,10 @@ void renderHeroBreachWhale(const std::shared_ptr<HeroWhaleController>& ctrl,
   });
 }
 
-void renderHeroSwimmingWhaleLogo(float width_px, el::Color color) {
+void renderHeroSwimmingWhaleLogo(const std::shared_ptr<AppController>& ctrl,
+                                 const DshPalette& pal,
+                                 float width_px,
+                                 el::Color color) {
   // 对齐原版 HeroShell.module.css hero-fish-swim：纯绘制期推进，零 compose/layout 开销
   struct SwimState {
     bool hovering = false;
@@ -283,6 +287,7 @@ void renderHeroSwimmingWhaleLogo(float width_px, el::Color color) {
   };
   auto st = el::ui::UseMemo<std::shared_ptr<SwimState>>(1u, []() { return std::make_shared<SwimState>(); });
 
+  el::ui::Column(el::Mod().alignItems(el::Align::Center), [&]() {
   el::ui::Box(
       el::Mod().fixedWidth(width_px).fixedHeight(width_px),
       [st](el::Event& ev) {
@@ -355,6 +360,9 @@ void renderHeroSwimmingWhaleLogo(float width_px, el::Color color) {
         };
         el::ui::PaintBox(pb, el::Mod().fillMaxSize());
       });
+    // React 座位：conversation.hero.brand.mark（Hero 品牌鲸鱼标记）
+    ctrl->uiPluginHost().renderSeat(pal, "conversation.hero.brand.mark", 34.f);
+  });
 }
 
 void renderAnimatedRunningWhale(float size_px, el::Color color) {

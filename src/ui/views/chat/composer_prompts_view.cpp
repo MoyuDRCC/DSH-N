@@ -174,6 +174,9 @@ void renderApprovalSeat(const std::shared_ptr<AppController>& ctrl, const DshPal
                 });
               });
 
+          // React 座位：conversation.approval.detail（审批卡详情）
+          ctrl->uiPluginHost().renderSeat(pal, "conversation.approval.detail", 36.f);
+
           el::ui::Column(el::Mod().fillMaxWidth().padding(16.f, 14.f).gapSize(12.f), [&]() {
             // 参数预览块（对齐原版 336px 滚动上限，提取命令/路径等高频字段友好展示）
             if (!approval->arguments.empty()) {
@@ -831,6 +834,8 @@ void renderComposerSeat(const std::shared_ptr<AppController>& ctrl,
       renderQuestionSeat(ctrl, pal, seat_w);
       return;
     case ComposerSeatKind::PlanReview:
+      // React 座位：conversation.plan-review.actions（方案审阅操作）
+      ctrl->uiPluginHost().renderSeat(pal, "conversation.plan-review.actions", 36.f);
       renderPlanReviewSeat(ctrl, pal, seat_w);
       return;
     case ComposerSeatKind::SubagentReadOnly: {

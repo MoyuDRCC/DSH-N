@@ -1046,6 +1046,9 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
           ctrl, conn, pal,
           [openPackageDetail, active_tab](const std::string& pid) mutable { openPackageDetail(pid, false, active_tab.peek()); });
     });
+
+    // React 座位：插件列表条目、条目控件与标签页槽位（无条目时不占位）
+    ctrl->uiPluginHost().renderSeat(pal, "plugins.item,plugins.item.control,plugins.tab", 36.f);
   });
 }
 

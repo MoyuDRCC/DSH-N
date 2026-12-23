@@ -1,6 +1,7 @@
 #include "ui/views/shell/dock_forge_review.h"
 
 #include "base/utf.h"
+#include "ui/plugin_ui/ui_plugin_host.h"
 #include "ui/state/app_controller.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/widgets/form_controls.h"
@@ -788,6 +789,10 @@ void renderForgeReviewFilesAndSubmitSection(IUiHostBridge& bridge,
         if (f.viewed) ++viewed_cnt;
       }
       el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
+        // 评审讨论、Diff 行内标注与评论动作插件槽位
+        if (auto c = weak_ctrl.lock()) {
+          c->uiPluginHost().renderSeat(pal, "forge.diff.comment.actions,forge.diff.line.annotation,forge.review.conversation", 36.f);
+        }
         el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center).wrapItems(true), [&]() {
           const std::wstring hdr =
               (en ? L"Changed Files (" : L"变更文件（") + std::to_wstring(viewed_cnt) + L"/" +

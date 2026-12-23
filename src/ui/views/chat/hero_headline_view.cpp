@@ -280,6 +280,9 @@ void renderHeroHeadline(const std::shared_ptr<AppController>& ctrl, const DshPal
   const bool fit_inline = (kWhaleW + kWhaleGap + title_w + kBadgeGap + badge_total_w <= avail_w - 4.f);
   const bool fit_title_and_badge = (title_w + kBadgeGap + badge_total_w <= avail_w - 4.f);
 
+  // React 座位：conversation.hero.headline 与 conversation.hero.workspace.mark
+  ctrl->uiPluginHost().renderSeat(pal, "conversation.hero.headline,conversation.hero.workspace.mark", 36.f);
+
   if (fit_inline) {
     el::ui::Key(0xD51501u, [&]() {
       el::ui::Row(
@@ -290,7 +293,7 @@ void renderHeroHeadline(const std::shared_ptr<AppController>& ctrl, const DshPal
               .alignItems(el::Align::Center)
               .justifyContent(el::Justify::Center),
           [&]() {
-            renderHeroSwimmingWhaleLogo(kWhaleW, pal.text_primary);
+            renderHeroSwimmingWhaleLogo(ctrl, pal, kWhaleW, pal.text_primary);
             el::ui::Row(el::Mod().gapSize(kBadgeGap).alignItems(el::Align::Start), [&]() {
               emitHeadlineLine(headline_text);
               emitPreviewBadge();
@@ -308,7 +311,7 @@ void renderHeroHeadline(const std::shared_ptr<AppController>& ctrl, const DshPal
             .gapSize(12.f)
             .alignItems(el::Align::Center),
         [&]() {
-          renderHeroSwimmingWhaleLogo(kWhaleW, pal.text_primary);
+          renderHeroSwimmingWhaleLogo(ctrl, pal, kWhaleW, pal.text_primary);
           if (fit_title_and_badge) {
             el::ui::Row(el::Mod().gapSize(kBadgeGap).alignItems(el::Align::Start), [&]() {
               emitHeadlineLine(headline_text);

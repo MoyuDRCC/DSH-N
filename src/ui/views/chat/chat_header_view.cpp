@@ -661,6 +661,10 @@ void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
     ctrl->setConversationTab(ConversationTab::Chat);
   }
 
+  // React 座位：会话顶栏、标题前导、会话头与子代理血缘
+  ctrl->uiPluginHost().renderSeat(pal,
+      "conversation.header,conversation.header.leading,conversation.session.header,conversation.session.header.lineage", 36.f);
+
   // 活跃会话顶栏第 1 行（总高 76px：10px 顶距 + 30px 标题行 + 10px 间距 + 25px 标签栏 + 0.5px 底线）
   el::ui::Row(
       el::Mod()

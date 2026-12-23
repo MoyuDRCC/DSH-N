@@ -480,6 +480,12 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
         // 4) 配置区：专属配置卡片或暂存式 Schema 表单
         renderConfig();
       }
+
+      // React 座位：插件详情操作/徽标/分区/行配置/包激活与包配置槽位（无条目时不占位）
+      ctrl->uiPluginHost().renderSeat(
+          pal,
+          "plugins.detail.actions,plugins.detail.badge,plugins.detail.section,plugins.row.config,plugins.section.detail,plugins.bundle.activation,plugins.bundle.config",
+          32.f);
       if (is_builtin_config) return;
 
       // 5) 组件列表区（统一汇总统计、合并筛选框、未启用只读预览、子组件配置入口）

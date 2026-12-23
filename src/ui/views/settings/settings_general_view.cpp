@@ -768,6 +768,12 @@ void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshP
             el::ui::Text(vp);
           });
     });
+
+    // React 座位：通用设置条目、分组与各内置分组条目槽位（无条目时不占位）
+    ctrl->uiPluginHost().renderSeat(
+        pal,
+        "settings.general.item,settings.general.group,settings.general.group.display.item,settings.general.group.interaction.item,settings.general.group.notifications.item,settings.general.group.data.item,settings.general.group.updates.item",
+        40.f);
   });
 
   // 高危「完全权限」二次风险确认弹窗（独立 Key 隔离钩子槽）

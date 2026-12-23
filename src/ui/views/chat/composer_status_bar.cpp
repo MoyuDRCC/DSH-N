@@ -243,6 +243,9 @@ void renderComposerStatusDockImpl(const std::shared_ptr<AppController>& ctrl,
   const bool show_activity = (steps > 0) && (detailed || has_tps);
   const bool show_usage = detailed ? has_usage : (has_usage && !cache_pct_str.empty());
 
+  // React 座位：conversation.input.activity（输入区活动统计条目）
+  ctrl->uiPluginHost().renderSeat(pal, "conversation.input.activity", 24.f);
+
   // 对齐原版 InputBar .hero .dock:empty { display: none; }：欢迎页无任何统计胶囊时不占位
   if (is_hero && !show_activity && !show_usage && !has_context) return;
 
@@ -454,6 +457,8 @@ void renderWelcomeHero(const std::shared_ptr<AppController>& ctrl, const DshPale
             el::Mod().fillMaxSize().justifyContent(el::Justify::Center).padding(16.f, 0.f, 16.f, 32.f),
             [&]() {
               renderCenteredColumn(ctrl, card_max_w, 32.f, 8.f, [&]() {
+                // React 座位：conversation.hero.frame（欢迎页 Hero 内容框）
+                ctrl->uiPluginHost().renderSeat(pal, "conversation.hero.frame", 36.f);
                 renderHeroHeadline(ctrl, pal);
 
                 // 外层列已承担 16px 侧边距，此处相对卡片仅左缩进 4px（文件夹图标落于卡片内 12px，对齐原版 .heroWorkspaceRow）

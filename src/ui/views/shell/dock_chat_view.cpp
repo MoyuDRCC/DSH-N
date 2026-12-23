@@ -3,6 +3,7 @@
 #include "base/utf.h"
 #include "ui/model/secret_text_masker.h"
 #include "ui/model/session_projector.h"
+#include "ui/plugin_ui/ui_plugin_host.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/motion_primitives.h"
 #include "ui/views/chat/action_card_view.h"
@@ -206,6 +207,8 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
     };
     el::Emit(dock_scroll_spec, el::Mod().fillMaxWidth().growWeight(1.f).clipContent(), [&]() {
       el::ui::Column(el::Mod().fillMaxWidth().padding(14.f, 12.f).gapSize(10.f), [&]() {
+        // 侧栏对话（Dock 会话 / sidechat）插件槽位
+        ctrl->uiPluginHost().renderSeat(pal, "sidebar.chat.conversation,sidechat.conversation", 240.f);
         if (!cache->error.empty()) {
           el::ui::Text(el::ui::TextProps{cache->error, el::Tk::kFontBase, el::Tk::kColorDanger},
                        el::Mod().fillMaxWidth());

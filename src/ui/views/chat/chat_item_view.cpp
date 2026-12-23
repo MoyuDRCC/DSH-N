@@ -426,6 +426,11 @@ void renderUserOrSteeringItem(const std::shared_ptr<AppController>& ctrl,
           }
         });
 
+        // React 座位：用户消息前后/图片/操作与用户文本节点
+        ctrl->uiPluginHost().renderSeat(pal,
+            "conversation.chat.user.before,conversation.chat.user.images,conversation.chat.user-actions,conversation.user.text.node",
+            36.f);
+
         // 仅最后一条用户消息常显复制钮与时间，其余历史用户消息采用节点级零重组透明度过渡渐显
         const float btn_sz = 28.f + delta;
         const bool show_actions = is_latest_user || hot;
@@ -470,6 +475,12 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
   const bool is_focused = (ctrl->focusedChatNodeId() != 0 && ctrl->focusedChatNodeId() == item.stable_id);
 
   el::ui::Key(item.stable_id, [&]() {
+    // React 座位：会话节点、命令视图、文本交互、选择操作、消息图片、Markdown 代码块与思考正文
+    ctrl->uiPluginHost().renderSeat(pal,
+        "conversation.chat.commandview,conversation.chat.node,conversation.chat.selection-actions,"
+        "conversation.chat.text-interaction,conversation.chat.flow,conversation.chat.message.images,"
+        "conversation.chat.markdown.fence,conversation.chat.reasoning.body",
+        36.f);
     auto emitInner = [&]() {
     switch (item.kind) {
       case ChatDisplayItem::Kind::Divider: {

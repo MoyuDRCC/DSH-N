@@ -310,6 +310,9 @@ void renderWorkspacePicker(const std::shared_ptr<AppController>& ctrl,
           const bool show_search = workspaces.size() > 1;
 
           el::ui::Column(el::Mod().fillMaxWidth().gapSize(3.f), [&]() {
+            // React 座位：Hero 工作区、目录流与工作区选择器目录流
+            ctrl->uiPluginHost().renderSeat(pal,
+                "conversation.hero.workspace,conversation.hero.workspace.directoryFlow,workspace.picker.directoryFlow", 36.f);
             if (show_search) {
               el::ui::Key(0xD51001u, [&]() {
                 el::ui::InputProps si;
@@ -508,6 +511,8 @@ void renderPermissionPicker(const std::shared_ptr<AppController>& ctrl,
           },
           [&]() {
             el::ui::Column(el::Mod().fillMaxWidth().gapSize(0.f), [&]() {
+              // React 座位：conversation.input.permission（权限选择项）
+              ctrl->uiPluginHost().renderSeat(pal, "conversation.input.permission", 36.f);
               for (const auto& opt : kOptions) {
                 if (std::string_view(opt.value) == "auto" && !auto_review_on) continue;
                 const bool is_sel = (pmode == opt.value);
@@ -719,6 +724,9 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
               {}, 500, open_st.get());
         },
         [&]() {
+          // React 座位：模型选择器主体、选项、面板、标签与团队图标
+          ctrl->uiPluginHost().renderSeat(pal,
+              "conversation.input.model,conversation.input.model.model,conversation.input.model.options,conversation.input.model.pane,conversation.input.model.label,conversation.input.model.teamIcon", 36.f);
           const int pane = pane_st.get();
           el::ui::Key(0xD51210u + static_cast<uint32_t>(std::clamp(pane, 0, 8)), [&]() {
             if (pane == 0) {

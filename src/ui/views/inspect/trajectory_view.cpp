@@ -1005,6 +1005,8 @@ void renderTrajectoryTab(const std::shared_ptr<AppController>& ctrl, const DshPa
   el::ui::Column(
       el::Mod().fillMaxWidth().growWeight(1.f).background(pal.bg_surface).clipContent(),
       [&]() {
+        // React 座位：conversation.trajectory.images（轨迹视图图片区）
+        ctrl->uiPluginHost().renderSeat(pal, "conversation.trajectory.images", 36.f);
         renderTrajectoryToolbar(ctrl, pal, flt, st, filt, bump);
         el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
 

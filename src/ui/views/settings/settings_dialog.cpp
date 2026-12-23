@@ -246,6 +246,9 @@ void renderSettingsDialog(const std::shared_ptr<AppController>& ctrl) {
                       [&]() { renderVecIcon(L"close", 14.f, pal.text_primary); });
                 });
 
+            // React 座位：设置弹窗标题、关闭、操作与分组图标槽位（无条目时不占位）
+            ctrl->uiPluginHost().renderSeat(pal, "settings.header,settings.close,settings.action,settings.section.icon", 28.f);
+
             const auto sec = ctrl->activeSettingsSection();
             if (sec == SettingsSection::PluginSettings) {
               // React Surface 独立 WebView2 视图：不放进外层 Scroll，按整个内容区高度布局。

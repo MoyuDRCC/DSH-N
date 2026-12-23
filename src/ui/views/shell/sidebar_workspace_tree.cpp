@@ -464,6 +464,9 @@ void renderSidebarWorkspaceTree(const std::shared_ptr<AppController>& ctrl,
   const SidebarFrameCtx frame_ctx = buildSidebarFrameCtx(ctrl, active_plugin_mode, *plugin_cache);
   renderWorkspaceSectionHeader(ctrl, pal, hc_group, frame_ctx);
 
+  // React 座位：侧栏工作区目录流槽位（无条目时不占位）
+  ctrl->uiPluginHost().renderSeat(pal, "sidebar.workspaces.directoryFlow", 28.f);
+
   // 工作区列表主体与行动画步进收敛在独立局部 Scope，不波及标题栏、聊天区与右侧 Dock
   el::ui::Scope([&]() {
     (void)tree_anim_tick.get();

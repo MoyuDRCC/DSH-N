@@ -854,6 +854,9 @@ void renderCustomMcpServerDetailPage(const std::shared_ptr<AppController>& ctrl,
           });
         });
       });
+
+      // React 座位：连接器自定义 MCP 服务器详情槽位（无条目时不占位）
+      ctrl->uiPluginHost().renderSeat(pal, "connectors.custom", 420.f);
     });
 
     emitStdioRiskModal(
