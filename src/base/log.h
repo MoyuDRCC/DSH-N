@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -27,7 +28,13 @@ struct Config {
 void configure(const Config& cfg);
 void setLevel(Level level);
 Level level();
-bool isEnabled(Level lvl) noexcept;
+extern std::atomic<uint8_t> g_min_level;
+
+// 高频短路判定内联，避免所有日志宏都走一次跨目标调用
+inline bool isEnabled(Level lvl) noexcept {
+  if (lvl == Level::Off) return false;
+  return static_cast<uint8_t>(lvl) >= g_min_level.load(std::memory_order_relaxed);
+}
 
 // 自动脱敏文本中的常见 API Key / Bearer Token / x-api-key 头
 std::string redactSecrets(std::string_view input);

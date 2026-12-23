@@ -10,6 +10,8 @@
 
 namespace dsh::log {
 
+std::atomic<uint8_t> g_min_level{static_cast<uint8_t>(Level::Info)};
+
 namespace {
 
 struct State {
@@ -23,8 +25,6 @@ State& globalState() {
   static State s;
   return s;
 }
-
-std::atomic<uint8_t> g_min_level{static_cast<uint8_t>(Level::Info)};
 
 bool isTokenChar(char c) noexcept {
   const unsigned char u = static_cast<unsigned char>(c);
@@ -175,11 +175,6 @@ void setLevel(Level lvl) {
 
 Level level() {
   return static_cast<Level>(g_min_level.load(std::memory_order_relaxed));
-}
-
-bool isEnabled(Level lvl) noexcept {
-  if (lvl == Level::Off) return false;
-  return static_cast<uint8_t>(lvl) >= g_min_level.load(std::memory_order_relaxed);
 }
 
 void write(Level lvl, std::string_view tag, std::string_view message) {
