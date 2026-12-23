@@ -1126,6 +1126,15 @@ Result<LoadedSession> SessionStore::readSession(const std::filesystem::path& log
   loaded.committed_bytes = meta.value().committed_bytes;
   loaded.log_path = clean_path;
 
+  // 旧格式（v0–v3）冷读：走 openForWrite 的相邻迁移链把日志原子升级到 v4，再读迁移产物（logPath 指向 v4）。
+  // 迁移失败（写租约被占、只读盘、冲突…）时保留上面的只读解码结果，不影响读取。
+  if (loaded.source_version < kSessionFormatVersion) {
+    auto wh = const_cast<SessionStore*>(this)->openForWrite(clean_path);
+    if (wh) {
+      if (auto v4 = readSession(wh.value().logPath()); v4) return std::move(v4.value());
+    }
+  }
+
   if (fsize <= 256u * 1024u && loaded.events.size() <= 800) {
     std::scoped_lock lk(memo_mu_);
     if (cold_memo_.size() >= 2) {
