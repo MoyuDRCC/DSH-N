@@ -158,7 +158,7 @@ public:
     return std::nullopt;
   }
 
-  // ---- 只读 UI 上下文、设置入口与剪贴板（rc.4 客户端/Electron 同名能力） ----
+  // ---- 只读 UI 上下文、设置入口与剪贴板（客户端/Electron 同名能力） ----
   virtual Result<nlohmann::json> getUiContext() {
     return Error::make(ErrorDomain::Internal, "UNSUPPORTED", "getUiContext unavailable");
   }

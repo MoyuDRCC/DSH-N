@@ -8,7 +8,7 @@
 
 namespace dsh::update {
 
-// 与原版 DSH 一致的三档更新渠道
+// 三档更新渠道
 enum class UpdateChannel : uint8_t {
   Stable,
   Develop,
@@ -42,7 +42,7 @@ inline bool operator==(const SemVer& a, const SemVer& b) noexcept { return compa
 inline bool operator<(const SemVer& a, const SemVer& b) noexcept { return compareSemVer(a, b) < 0; }
 inline bool operator>(const SemVer& a, const SemVer& b) noexcept { return compareSemVer(a, b) > 0; }
 
-// 判定目标版本是否属于指定更新渠道（对齐原版 allowPrerelease=true 策略：正式版始终高于同号预发布并覆盖全部渠道）
+// 判定目标版本是否属于指定更新渠道（allowPrerelease=true 策略：正式版始终高于同号预发布并覆盖全部渠道）
 bool versionMatchesChannel(const SemVer& ver, bool github_prerelease_flag, UpdateChannel ch) noexcept;
 
 }  // namespace dsh::update

@@ -48,7 +48,7 @@ struct Rc4I18nBlob {
   size_t chunk_count;
 };
 
-// 静态嵌入的 rc.4 八语种完整命名空间词典（由构建期脚本从上游 locale.register 词典提取）。
+// 静态嵌入的八语种完整命名空间词典。
 #include "i18n_rc4_resources.inc"
 
 struct StringLess {
@@ -102,10 +102,10 @@ struct DshnI18nAlias {
   const char* key;
 };
 
-// DSH-N 既有/改写 tr(zh,en) 源文对到 rc.4 键的有限静态对照（值仍取 rc.4 原文，不新增用户可见文案）。
+// DSH-N 既有/改写 tr(zh,en) 源文对到内置词典键的有限静态对照（译文取自内置词典，不新增用户可见文案）。
 #include "i18n_dshn_aliases.inc"
 
-// rc.4 无源文的 DSH-N 自有文案六语种译文（自造译文，保留 en 的首尾空白与末尾标点形状）。
+// 内置词典无源文的 DSH-N 自有文案六语种译文（自造译文，保留 en 的首尾空白与末尾标点形状）。
 struct DshnTranslation {
   const char* lang;
   const char* zh;
@@ -163,7 +163,7 @@ void I18nCatalog::rebuildBuiltinPhrases() {
     if (ambiguous_zh.count(source)) continue;
     builtin_by_zh_.emplace(utf::utf8ToWide(source), utf::utf8ToWide(target));
   }
-  // 未唯一命中的 DSH-N 源文对：用有限静态对照定位到 rc.4 键，译文只取当前语种的 rc.4 原文。
+  // 未唯一命中的 DSH-N 源文对：用有限静态对照定位到内置词典键，译文只取当前语种的内置原文。
   for (const DshnI18nAlias& alias : kDshnI18nAliases) {
     const std::string* translated = findRc4Entry(*active, alias.ns, alias.key);
     if (translated == nullptr) continue;
@@ -172,7 +172,7 @@ void I18nCatalog::rebuildBuiltinPhrases() {
     key += utf::utf8ToWide(alias.zh);
     builtin_dshn_aliases_.emplace(std::move(key), utf::utf8ToWide(*translated));
   }
-  // rc.4 词典没有的 DSH-N 自有文案：取内置的当前语种译文（查表优先级最低，不改写 rc.4 已有译文）。
+  // 内置词典没有的 DSH-N 自有文案：取内置的当前语种译文（查表优先级最低，不改写词典已有译文）。
   for (const DshnTranslation& tr : kDshnTranslations) {
     if (builtin_lang_ != tr.lang) continue;
     std::wstring key = utf::utf8ToWide(tr.en);
@@ -196,7 +196,7 @@ void I18nCatalog::configure(const std::filesystem::path& dsh_home, std::string_v
   builtin_by_zh_.clear();
   builtin_dshn_aliases_.clear();
   builtin_dshn_translations_.clear();
-  // 先装载 rc.4 内置译文（仅非中英语种），再以 $DSH_HOME/locales/<lang>.json 的英文源文词条覆盖/扩展（含 zh/en）。
+  // 先装载内置译文（仅非中英语种），再以 $DSH_HOME/locales/<lang>.json 的英文源文词条覆盖/扩展（含 zh/en）。
   if (!is_zh_ && !is_en_ && !builtin_lang_.empty()) rebuildBuiltinPhrases();
   if (dsh_home_.empty()) return;
   std::error_code ec;
@@ -229,7 +229,7 @@ std::wstring_view I18nCatalog::translate(const wchar_t* zh, const wchar_t* en) c
   if (auto it = builtin_by_en_.find(en_sv); it != builtin_by_en_.end()) return it->second;
 
   if (auto amb = builtin_ambiguous_en_.find(en_sv); amb != builtin_ambiguous_en_.end()) {
-    // 同英文源文对应多处译文时，仅在 (英文, 中文) 同时相同的候选里取 rc.4 原文，避免跨 key 误配；否则取确定性首选。
+    // 同英文源文对应多处译文时，仅在 (英文, 中文) 同时相同的候选里取内置原文，避免跨 key 误配；否则取确定性首选。
     std::wstring pair_key(en_sv);
     pair_key.push_back(L'\x1f');
     pair_key += zh_sv;
@@ -237,8 +237,8 @@ std::wstring_view I18nCatalog::translate(const wchar_t* zh, const wchar_t* en) c
     return amb->second;
   }
 
-  // DSH-N 显式 (英文, 中文) 对照：rc.4 键别名，其次是自有文案的六语种译文。
-  // 它们精确到源文对，必须排在中文源文兜底之前（如 内容/Instruction 不能被 rc.4 的“内容”抢走）。
+  // DSH-N 显式 (英文, 中文) 对照：内置词典键别名，其次是自有文案的六语种译文。
+  // 它们精确到源文对，必须排在中文源文兜底之前（如 内容/Instruction 不能被内置词典的“内容”抢走）。
   std::wstring pair_key(en_sv);
   pair_key.push_back(L'\x1f');
   pair_key += zh_sv;
@@ -251,7 +251,7 @@ std::wstring_view I18nCatalog::translate(const wchar_t* zh, const wchar_t* en) c
 }
 
 std::wstring I18nCatalog::translateKey(std::string_view ns, std::string_view key) const {
-  // 按 rc.4 的查找顺序：当前语种 → en 回退链查请求命名空间，再重复查 common，最后显示 key 本身。
+  // 查找顺序：当前语种 → en 回退链查请求命名空间，再重复查 common，最后显示 key 本身。
   std::vector<const Rc4Dictionary*> chain;
   if (!builtin_lang_.empty()) {
     if (const Rc4Dictionary* active = rc4Dictionary(builtin_lang_)) chain.push_back(active);

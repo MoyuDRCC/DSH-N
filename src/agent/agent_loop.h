@@ -100,7 +100,7 @@ struct AgentOptions {
   std::string workspace_root;
   std::string subagent_role;        // 子智能体委派角色（注入 runtime-context 而非 system_prompt，保持前缀缓存一致）
   std::string ui_locale = "zh-CN";  // 界面语言（供 chat 预设 latest-reminder 8 语种日期行生成）
-  int max_steps_per_turn = 0;       // 0 表示对齐原版不设硬步数上限；正整数表示显式上限
+  int max_steps_per_turn = 0;       // 0 表示不设硬步数上限；正整数表示显式上限
   bool plan_mode = false;
   bool session_log_upload_enabled = false;
   bool disable_progress_updates = false;
@@ -153,7 +153,7 @@ public:
   void setApprovalPolicy(std::string policy);
   void setPermissionPreset(std::string preset, bool force_persist = false);
   void setPreset(std::string preset);
-  // 切换尚未锁定预设会话的活动预设，并按原版 V4 规范追加 agent-preset/selected（绝不改写首行 SessionHeader）
+  // 切换尚未锁定预设会话的活动预设，并按 V4 规范追加 agent-preset/selected（绝不改写首行 SessionHeader）
   Result<bool> selectPresetForSession(std::string preset);
   void setInteractionGate(IUserInteractionGate* gate);
   void setModelSelection(const llm::ModelSelection& sel);
@@ -164,7 +164,7 @@ public:
   void setApprovalCallback(ApprovalCallback cb);
   ApprovalCallback approvalCallback() const;
 
-  // 向当前会话写入插件命名空间事件（按原版规范强制 "plugin:<plugin_id>/<name>" 与 ignorable: true）
+  // 向当前会话写入插件命名空间事件（强制 "plugin:<plugin_id>/<name>" 与 ignorable: true）
   Result<void> appendPluginEvent(std::string_view plugin_id,
                                  std::string_view event_name,
                                  nlohmann::json data);
@@ -296,9 +296,9 @@ private:
   void setStatus(AgentStatus next);
   void nudgeInboxSignals();
   Result<void> recoverOrphanedTurnIfNeeded();
-  // 归还本进程已认领但尚未随 step/start 提交的收件箱消息（对齐原版 returnClaims）
+  // 归还本进程已认领但尚未随 step/start 提交的收件箱消息（returnClaims）
   Result<void> returnPendingInboxClaims();
-  // 将中断轮次遗留的未打开 step claim 恢复到 next-turn 队首（对齐原版 restoreInterrupted）
+  // 将中断轮次遗留的未打开 step claim 恢复到 next-turn 队首（restoreInterrupted）
   Result<void> restoreInterruptedInboxClaims();
   // 统一执行一次流式 LLM 压缩事务：先落盘 compaction/start，流式完成后落盘摘要与 compaction/end（失败则落盘带错 end）
   Result<bool> executeLlmCompactionTransaction(int64_t retain_tok,
@@ -339,10 +339,10 @@ private:
   std::atomic<bool> events_pruned_{false};
   std::atomic<compat::SessionSeq> pruned_below_seq_{0};
   bool resumed_header_pending_ = false;
-  // 对齐原版 ReactLoopAgent.requestHeaderLogged / requestSurfaceGeneration：请求头 series 归属状态
+  // 请求头 series 归属状态：requestHeaderLogged / requestSurfaceGeneration
   bool request_header_logged_ = false;
   uint64_t request_surface_generation_ = 0;
-  // 表面内容代次：每次提交有效 SurfaceReplace 或命中活跃节点的 image/offload 推进一代（对应原版 contentGeneration）
+  // 表面内容代次：每次提交有效 SurfaceReplace 或命中活跃节点的 image/offload 推进一代
   std::atomic<uint64_t> surface_content_generation_{0};
   AgentInbox inbox_;
   StreamListener listener_;

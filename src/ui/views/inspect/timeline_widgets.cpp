@@ -201,7 +201,7 @@ std::wstring localizeTimelineStatus(std::string_view status, bool english) {
   return english ? L"Pending" : L"待开始";
 }
 
-// 统一状态胶囊标签（对齐原版 Tag.module.css：圆角胶囊、无边框、10-12% 浅语义底色）
+// 统一状态胶囊标签（圆角胶囊、无边框、10-12% 浅语义底色）
 void emitTimelineStatusTag(std::string_view status, bool english) {
   const std::string st = normSt(status);
   const std::wstring label = localizeTimelineStatus(st, english);
@@ -246,7 +246,7 @@ el::Color timelineLevelColor(int level, const DshPalette& pal) noexcept {
   switch (std::clamp(level, 0, 4)) {
     case 0: return pal.accent;
     case 1: return pal.success;
-    case 2: return el::Color(0xFF8B5CF6u);  // 紫色（对齐原版 --dsw-alias-state-done-primary）
+    case 2: return el::Color(0xFF8B5CF6u);  // 紫色（--dsw-alias-state-done-primary）
     case 3: return pal.warning;
     default: return pal.danger;
   }
@@ -277,7 +277,7 @@ void renderTimelineProgressBar(const TimelineNodeMeasure& measure,
   const double target_pending = segmented ? measure.parts.pending.fraction : 0.0;
   const double target_blocked = segmented ? measure.parts.blocked.fraction : 0.0;
 
-  // 组装两阶段悬停分项提示文本（对齐原版 Progress.tsx：立即显摘要，500ms 展开任务标题列表）
+  // 组装两阶段悬停分项提示文本（立即显摘要，500ms 展开任务标题列表）
   auto describePart = [&](int idx) -> std::wstring {
     const plugin::TimelineProgressPart* p = nullptr;
     if (idx == 0) p = &measure.parts.done;
@@ -419,7 +419,7 @@ void renderTimelineProgressBar(const TimelineNodeMeasure& measure,
           cv.fillRoundRect(el::Rect{r.x, r.y, fw, r.h}, rad, tw->fill_col);
         }
       } else {
-        // 严格对齐原版四态绘制顺序与端点圆角：done（绿）→ active（蓝）→ pending（画布底）→ blocked（135° 斜纹靠最右）
+        // 四态绘制顺序与端点圆角：done（绿）→ active（蓝）→ pending（画布底）→ blocked（135° 斜纹靠最右）
         float cx = r.x;
         const float w_done = static_cast<float>(std::clamp(tw->done, 0.0, 1.0)) * r.w;
         const float w_act = static_cast<float>(std::clamp(tw->active, 0.0, 1.0)) * r.w;
@@ -456,7 +456,7 @@ void renderTimelineProgressBar(const TimelineNodeMeasure& measure,
           cx += w_pend;
         }
         if (w_blk > 0.5f) {
-          // 135° 斜纹阻塞段居最右侧（对齐原版 repeating-linear-gradient(135deg, ... 0 3px, bg 3px 6px)）
+          // 135° 斜纹阻塞段居最右侧（repeating-linear-gradient(135deg, ... 0 3px, bg 3px 6px)）
           const el::Rect br{cx, r.y, std::max(0.f, r.right() - cx), r.h};
           const el::Corners bc{0.f, rad, rad, 0.f};
           const float ht = tw->seg_hov_t[3];

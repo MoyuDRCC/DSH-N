@@ -188,7 +188,7 @@ bool jsToJsonImpl(JSContext* ctx,
         err = "failed to read property '" + key + "'";
         return false;
       }
-      // 对齐 JSON.stringify 语义：对象的 undefined 属性自动省略
+      // 遵循 JSON.stringify 语义：对象的 undefined 属性自动省略
       if (JS_IsUndefined(prop)) {
         JS_FreeValue(ctx, prop);
         continue;
@@ -207,7 +207,7 @@ bool jsToJsonImpl(JSContext* ctx,
   return true;
 }
 
-// 调整堆栈中 <run_code>:N 与 <workflow>:N 的行号偏移，对齐用户原始 TS 源码行号
+// 调整堆栈中 <run_code>:N 与 <workflow>:N 的行号偏移，使其对应用户原始 TS 源码行号
 std::string shiftStackLineNumbers(std::string_view text, int line_offset) {
   if (line_offset == 0 || text.empty()) return std::string(text);
   std::string out;

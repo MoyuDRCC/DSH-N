@@ -129,7 +129,7 @@ void renderAccountSection(const std::shared_ptr<AppController>& ctrl, const DshP
        snap.sign_in_phase == account::SignInPhase::Exchanging ||
        snap.sign_in_phase == account::SignInPhase::Committing);
 
-  // 1) 未登录且无进行中登录请求：对齐原版 AccountSection.tsx 居中简洁登录引导视图
+  // 1) 未登录且无进行中登录请求：居中简洁登录引导视图
   if (!snap.signed_in && !active_attempt) {
     el::ui::Column(
         el::Mod()
@@ -179,14 +179,14 @@ void renderAccountSection(const std::shared_ptr<AppController>& ctrl, const DshP
             }
           });
 
-          // 对齐原版 AccountSection.tsx：原位发起浏览器登录并在卡片中展示等待态
+          // 原位发起浏览器登录并在卡片中展示等待态
           renderMonochromePrimaryBtn(pal, ctrl->tr(L"登录", L"Sign in"),
                                      [ctrl]() { ctrl->startAccountSignIn(true); });
         });
     return;
   }
 
-  // 2) 已登录或正在登录态：对齐原版 AccountSection.tsx 双圆角卡片布局（r20, 0.5px 描边）
+  // 2) 已登录或正在登录态：双圆角卡片布局（r20, 0.5px 描边）
   el::ui::Column(el::Mod().fillMaxWidth().padding(0.f, 8.f).gapSize(16.f), [&]() {
     // 卡片一：32x32 头像 + 名称/掩码联系方式 + 右侧「更多账号信息 ↗」（--dsw-radius-xl 20px / 0.5px 描边）
     el::ui::Row(
@@ -334,7 +334,7 @@ void renderAccountSection(const std::shared_ptr<AppController>& ctrl, const DshP
                 }
               });
 
-          // 行 2：赠金余额（对齐原版：加载中或赠金 > 0 时展示）
+          // 行 2：赠金余额（加载中或赠金 > 0 时展示）
           const std::wstring bonus_amt =
               snap.balance.has_value() ? formatWalletList(snap.balance->bonus_wallets, false) : std::wstring{};
           const bool show_bonus = snap.signed_in && (!snap.balance.has_value() || !bonus_amt.empty());

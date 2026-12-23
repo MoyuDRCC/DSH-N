@@ -34,7 +34,7 @@ bool newerTimestampFirst(const SessionPanelRow& a, const SessionPanelRow& b) noe
 }
 
 std::wstring compactNumber(double value) {
-  // 原版规则：100 及以上取整；以下最多保留一位小数。这里直接按该规则输出，避免 locale 依赖。
+  // 100 及以上取整；以下最多保留一位小数。直接计算输出，避免 locale 依赖。
   const double rounded = value >= 100.0 ? std::round(value) : std::round(value * 10.0) / 10.0;
   std::wostringstream os;
   os.setf(std::ios::fixed);

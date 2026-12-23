@@ -26,7 +26,7 @@ namespace {
 
 plugin::CuaEnvStatus queryLiveCuaEnvStatus(const std::shared_ptr<plugin::CuaAccessService>& svc) {
   if (svc) {
-    // 对齐原版 PermissionPanel：状态由 CuaAccess.systemStatus → native permissionStatus 给出。
+    // PermissionPanel：状态由 CuaAccess.systemStatus → native permissionStatus 给出。
     const auto permission = svc->systemStatus();
     if (permission.ok) {
       // permissionStatus 不含 UIA 可用性；其余实时环境字段（含 uia_available）取自 CUA 宿主状态探测。
@@ -69,7 +69,7 @@ plugin::CuaEnvStatus queryLiveCuaEnvStatus(const std::shared_ptr<plugin::CuaAcce
   return st;
 }
 
-// 渲染已保存应用权限：与原版 PermissionPanel 一致按「始终允许」「始终拒绝」分组，逐项可再次询问或解除拒绝
+// 渲染已保存应用权限：按「始终允许」「始终拒绝」分组，逐项可再次询问或解除拒绝
 void renderCuaPermissionsList(const std::shared_ptr<AppController>& ctrl,
                               const DshPalette& pal,
                               const std::shared_ptr<plugin::CuaAccessService>& cua_svc) {
@@ -134,7 +134,7 @@ void renderCuaPermissionsList(const std::shared_ptr<AppController>& ctrl,
                           });
                     };
                     // Tooltip 外壳是自然宽度 Stack；外层 growWeight 盒让应用身份占满剩余宽度，
-                    // 保证名称完整换行且“再次询问”始终贴右，与原版 .application { flex:1 } 一致
+                    // 保证名称完整换行且“再次询问”始终贴右
                     el::ui::Box(el::Mod().growWeight(1.f).minSize(0.f, 0.f), [&]() {
                       if (!r.exe_path.empty()) {
                         renderDshTooltip(utf::utf8ToWide(r.exe_path), el::Placement::BelowCenter, renderAppIdentity);
@@ -185,7 +185,7 @@ void renderCuaPermissionsList(const std::shared_ptr<AppController>& ctrl,
 void renderCuaPermissionConfigCard(const std::shared_ptr<AppController>& ctrl,
                                    const plugin::PluginRuntimeInfo& p,
                                    const DshPalette& pal) {
-  // 对齐原版 ComputerUseSettings：禁用时详情页仅保留预览图，启用后才显示 PermissionPanel
+  // 禁用时详情页仅保留预览图，启用后才显示 PermissionPanel
   if (!p.enabled_intent) return;
 
   const CuaPreferencesViewState prefs{

@@ -43,7 +43,7 @@ void AssistantStreamAccumulator::push(const StreamChunk& c) {
         r.time0 = c.time_ms;
         r.last_time = c.time_ms;
         r.index = c.index;
-        // 对齐原版 assistant-stream.ts validateRun: dt 仅记录相邻增量间隔，长度严格等于 texts.length - 1
+        // dt 仅记录相邻增量间隔，长度严格等于 texts.length - 1
         r.items.push_back(c.text);
         runs_.push_back(std::move(r));
       }
@@ -137,7 +137,7 @@ void AssistantStreamAccumulator::push(const StreamChunk& c) {
           runs_.push_back(std::move(r));
         }
       } else {
-        // 对齐原版 assistant-stream.ts：id 为空的 tool-call-delta 禁止进入 tool-call-chunks，退化为原始 chunk
+        // id 为空的 tool-call-delta 禁止进入 tool-call-chunks，退化为原始 chunk
         CompactRun r;
         r.type = "chunk";
         r.time0 = c.time_ms;
@@ -153,7 +153,7 @@ void AssistantStreamAccumulator::push(const StreamChunk& c) {
       break;
     }
     case StreamChunk::Kind::ToolCallEnd: {
-      // 原版在 finish 前统一输出 block-end，不单独写 tool-call-end
+      // 在 finish 前统一输出 block-end，不单独写 tool-call-end
       break;
     }
     case StreamChunk::Kind::Usage: {
@@ -383,7 +383,7 @@ nlohmann::json messageToJson(const Message& msg) {
         break;
       }
       case ContentBlock::Type::Image: {
-        // 对齐原版 DSH 附件规范：统一复用 compat::canonicalAttachmentId 输出 "sha256:" 前缀
+        // 统一复用 compat::canonicalAttachmentId 输出 "sha256:" 前缀
         nlohmann::json att = {
             {"attachmentId", compat::canonicalAttachmentId(b.image_hash)},
             {"mediaType", b.image_media_type.empty() ? "image/png" : b.image_media_type},
@@ -475,7 +475,7 @@ Message messageFromJson(const nlohmann::json& j) {
   if (j.contains("toolCallId") && j["toolCallId"].is_string()) m.tool_call_id = j["toolCallId"].get<std::string>();
   if (j.contains("toolName") && j["toolName"].is_string()) m.tool_name = j["toolName"].get<std::string>();
   if (j.contains("isError") && j["isError"].is_boolean()) m.is_error = j["isError"].get<bool>();
-  // 原版 dsh 将工具结果调用标识与工具名保存在 source.callId / source.toolName 中
+  // 工具结果的调用标识与工具名保存在 source.callId / source.toolName 中
   if (m.source.is_object()) {
     if (m.tool_call_id.empty()) {
       if (m.source.contains("callId") && m.source["callId"].is_string()) {

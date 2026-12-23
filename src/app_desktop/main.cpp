@@ -495,7 +495,7 @@ int runDesktopMain(int argc, char** argv) {
   g_recovery_home = dsh_home;
 
 #if defined(_WIN32)
-  // rc.4：只有 packaged 构建或 DSH_DESKTOP_DEV_APP=1 的开发构建才 setAsDefaultProtocolClient('dsh')。
+  // 只有 packaged 构建或 DSH_DESKTOP_DEV_APP=1 的开发构建才 setAsDefaultProtocolClient('dsh')。
   // DSH-N 用更新模块的安装形态检测映射 isPackaged：CMake 构建树内是 DevBuild，安装版/便携版不是。
   bool protocol_registration_enabled = false;
   {
@@ -513,8 +513,8 @@ int runDesktopMain(int argc, char** argv) {
   SingleInstancePointerGuard single_pointer_guard;
   if (!smoke_exit && !budget_mode && !override_home.has_value()) {
     const bool is_primary = single.acquire([activation_state](std::wstring_view) {
-      // 二次启动（无论携带什么 dsh:// URL）都只前置已有主窗口，对齐 rc.4 second-instance 的 focusOwner；
-      // rc.4 的 dsh://open 精确过滤属于 open-url（macOS）路径，不能用来吞掉 Windows 二次启动的聚焦。
+      // 二次启动（无论携带什么 dsh:// URL）都只前置已有主窗口；
+      // dsh://open 精确过滤属于 open-url（macOS）路径，不能用来吞掉 Windows 二次启动的聚焦。
       el::WindowPostToken tok;
       {
         std::lock_guard<std::mutex> lk(activation_state->mu);
@@ -539,9 +539,9 @@ int runDesktopMain(int argc, char** argv) {
   dsh::app::installCrashGuard(dsh_home / L"crashes", 5);
   dsh::app::setCrashCleanupHook(&emergencyReleaseInputsOnCrash);
   dsh::app::setCrashRecoveryHook(&showCrashRecoveryPanel);
-  // 原生崩溃报告头的 locale：语言未确定前按系统 locale（与原版 resolveDesktopLocale 的回退一致）。
+  // 原生崩溃报告头的 locale：语言未确定前按系统 locale。
   dsh::app::setCrashGuardLocale(dsh::app::recoveryLocaleId(""));
-  // 原版启动时保留最新十份 crash-*.log 并删除更早的（只动严格匹配命名规则的文件）
+  // 启动时保留最新十份 crash-*.log 并删除更早的（只动严格匹配命名规则的文件）
   dsh::app::pruneCrashReports(dsh_home / L"crashes");
 
   auto ctrl = std::make_shared<dsh::ui::AppController>(override_home);
@@ -607,7 +607,6 @@ int runDesktopMain(int argc, char** argv) {
       g_recovery_phase = dsh::app::CrashReportPhase::Running;
       dsh::app::setCrashGuardRunning(true);
 #if defined(_WIN32)
-      // rc.4：if (app.isPackaged || process.env.DSH_DESKTOP_DEV_APP === '1') app.setAsDefaultProtocolClient('dsh')
       // DSH-N 的 packaged 判定复用更新模块的安装形态检测（构建树内为 DevBuild）。只有安装形态或
       // 显式 DSH_DESKTOP_DEV_APP=1 的开发构建才写 HKCU\Software\Classes\dsh，并照旧跳过 smoke/budget/--dsh-home。
       if (protocol_registration_enabled && !smoke_exit && !budget_mode && !override_home.has_value()) {
@@ -681,7 +680,7 @@ int runDesktopMain(int argc, char** argv) {
 
     dsh::ui::renderWorkbench(ctrl);
   });
-  // 窗口创建失败属于原版“主窗口创建失败”类致命错误：抛给顶层进入恢复面板，而不是继续跑空循环。
+  // 窗口创建失败属于“主窗口创建失败”类致命错误：抛给顶层进入恢复面板，而不是继续跑空循环。
   if (!win) throw std::runtime_error("The main window could not be created.");
 
   // 常规桌面启动时创建常驻系统托盘，采用无角标高对比托盘专用图标
@@ -860,7 +859,7 @@ int runDesktopMain(int argc, char** argv) {
   return rc;
 }
 
-// 最外层：任何从会话主体逃出的 C++ 异常（启动/主窗口/事件循环）都进入原版致命恢复流程；
+// 最外层：任何从会话主体逃出的 C++ 异常（启动/主窗口/事件循环）都进入致命恢复流程；
 // 原生 SEH 崩溃不走这里，由 crash_guard 落 minidump 与同目录的可读 crash-*.log。
 int main(int argc, char** argv) {
   auto recoveryOptions = []() {

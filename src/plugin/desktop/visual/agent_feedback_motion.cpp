@@ -25,7 +25,7 @@ float distPointSegment(float px, float py, float ax, float ay, float bx, float b
   return std::sqrt(dx * dx + dy * dy);
 }
 
-// 余弦平滑往返摆动（模拟原版 KeySpline(0.42, 0, 0.58, 1) AutoReverse Forever 呼吸节奏）
+// 余弦平滑往返摆动（模拟 KeySpline(0.42, 0, 0.58, 1) AutoReverse Forever 呼吸节奏）
 float evalSway(double time_sec, float from, float to, double half_period_sec) noexcept {
   if (half_period_sec <= 1e-4) return from;
   const double cycle = std::fmod(std::max(0.0, time_sec), half_period_sec * 2.0);
@@ -34,7 +34,7 @@ float evalSway(double time_sec, float from, float to, double half_period_sec) no
   return from + (to - from) * static_cast<float>(ease);
 }
 
-// 将 40 单位艺术画板坐标映射到 21px 显示逻辑坐标（严格对齐 FeedbackPointer.cs MatrixTransform(0.525, 0.075)）
+// 将 40 单位艺术画板坐标映射到 21px 显示逻辑坐标（MatrixTransform(0.525, 0.075)）
 constexpr Vec2F mapArtPoint(float ax, float ay) noexcept {
   return {0.525f * ax + 0.075f, 0.525f * ay + 0.075f};
 }
@@ -50,7 +50,7 @@ float borderShadow(float depth, float blur) noexcept {
   return 0.5f * poly * std::exp(-x * x);
 }
 
-// 完整复刻 BorderColor.h border_glow：包含圆角截除面积的二维高斯补偿
+// border_glow：包含圆角截除面积的二维高斯补偿
 float borderGlow(float ex, float ey, float depth, float radius, float blur) noexcept {
   const float farther = std::max(ex, ey);
   if (farther >= 3.f * blur) {
@@ -223,7 +223,7 @@ PointerEase pointerEase(double u) noexcept {
   };
 }
 
-// 240Hz 弹簧阻尼物理轨迹积分（对齐 PointerMotion.cs Trajectory）
+// 240Hz 弹簧阻尼物理轨迹积分
 std::vector<PointerSample> simulatePointerTrajectory(double from_x,
                                                      double from_y,
                                                      double to_x,
@@ -297,7 +297,7 @@ float pointerPressDurationSec(int click_count, float hold_sec) noexcept {
   return (click_count >= 2) ? (0.075f + 0.06f + 0.0585f + 0.17f) : (0.075f + 0.17f);
 }
 
-// 解析求值原版 PointerMotion.Press：支持单击、双击、长按（下压微缩 + 45°内陷 + 冰蓝扫光 + 弹性回弹）
+// 解析求值按压动效：支持单击、双击、长按（下压微缩 + 45°内陷 + 冰蓝扫光 + 弹性回弹）
 PointerPressSample evalPointerPress(float elapsed_sec, int click_count, float hold_sec) noexcept {
   PointerPressSample out;
   const float total = pointerPressDurationSec(click_count, hold_sec);
@@ -406,7 +406,7 @@ PointerAuraPose evalPointerAura(double time_sec) noexcept {
 }
 
 const std::array<PointerQuadSeg, 4>& pointerOutlineQuads() noexcept {
-  // 对齐 FeedbackPointer.cs SVG 轮廓：M1.833,4.652 Q0,0 4.652,1.833 L27.883,10.984 Q33,13 27.945,15.167
+  // SVG 轮廓：M1.833,4.652 Q0,0 4.652,1.833 L27.883,10.984 Q33,13 27.945,15.167
   // L21.941,17.739 Q19,19 17.739,21.941 L15.167,27.945 Q13,33 10.984,27.883 Z
   static const std::array<PointerQuadSeg, 4> kQuads = {{
       {mapArtPoint(1.833f, 4.652f), mapArtPoint(0.f, 0.f), mapArtPoint(4.652f, 1.833f)},

@@ -29,7 +29,7 @@ struct JsonUnitDocument;
 
 namespace dsh::plugin::cua {
 
-// 上游 standaloneRunCode 的默认执行参数（cua_run_code 独立 runtime）
+// standaloneRunCode 的默认执行参数（cua_run_code 独立 runtime）
 struct CuaStandaloneRunCodeConfig {
   int64_t default_timeout_ms = 120'000;
   int64_t max_timeout_ms = 600'000;
@@ -38,7 +38,7 @@ struct CuaStandaloneRunCodeConfig {
   size_t max_parallel_sub_calls = 10;
 };
 
-// 上游 inputGap 的单动作静默策略
+// inputGap 的单动作静默策略
 struct CuaInputGapPolicyConfig {
   bool enabled = true;
   int quiet_for_ms = 500;
@@ -52,7 +52,7 @@ struct CuaInputGapConfig {
   CuaInputGapPolicyConfig use_system_input{true, 500, 1000, false};
 };
 
-// 上游 screenshotTarget：未配置时沿用按模型路由的默认图像归一化
+// screenshotTarget：未配置时沿用按模型路由的默认图像归一化
 struct CuaScreenshotTargetConfig {
   int long_edge = 2048;
   int64_t max_bytes = 2'097'152;
@@ -64,18 +64,18 @@ struct CuaConfig {
   int max_elements = 2000;
   int max_depth = 25;
   int max_app_matches = 20;
-  int recent_activity_window_ms = 30'000;  // 0 表示关闭最近活动监控（上游 recentActivityWindowMs: 'off'）
+  int recent_activity_window_ms = 30'000;  // 0 表示关闭最近活动监控（recentActivityWindowMs: 'off'）
   CuaInputGapConfig input_gap;
   int max_click_hold_ms = 5000;
   int drag_duration_ms = 400;
   int drag_steps = 20;
   int64_t timeout_ms = 60'000;
   int64_t approval_timeout_ms = 30'000;  // CUA 应用/系统输入审批与首次引导阻塞超时（0 表示永不超时）
-  bool require_system_input_approval = true;  // 上游 requireSystemInputApproval
+  bool require_system_input_approval = true;  // requireSystemInputApproval
   bool offer_skill = true;               // 默认向技能目录注册内置 computer-use 技能
-  size_t max_clipboard_bytes = 32u * 1024u * 1024u;  // 上游 maxClipboardBytes：paste 载荷与宿主机剪贴板快照的字节上限
-  std::optional<CuaScreenshotTargetConfig> screenshot_target;  // 上游 screenshotTarget：显式固定截图的目标长边与编码字节上限
-  // 上游 agentPreset：false 表示所有 Agent 都直接暴露 cua；字符串限定哪个 Agent preset 用 raw cua
+  size_t max_clipboard_bytes = 32u * 1024u * 1024u;  // maxClipboardBytes：paste 载荷与宿主机剪贴板快照的字节上限
+  std::optional<CuaScreenshotTargetConfig> screenshot_target;  // screenshotTarget：显式固定截图的目标长边与编码字节上限
+  // agentPreset：false 表示所有 Agent 都直接暴露 cua；字符串限定哪个 Agent preset 用 raw cua
   bool agent_preset_all = false;
   std::string agent_preset = "ptc";
   CuaStandaloneRunCodeConfig standalone_run_code;
@@ -119,8 +119,8 @@ struct CuaHeldInput {
   uint16_t vk = 0;
   bool extended = false;
   std::string mouse_button;  // "left" | "right" | "middle"
-  std::string app_handle;   // 上游 appHandle：按下时所用的应用句柄，供 native getHeldInputs 原样报告
-  std::string window_id;    // 上游 windowId：DSH-N 的窗口 ID（如 0x1A02B4），即按下时解析到的目标窗口
+  std::string app_handle;   // appHandle：按下时所用的应用句柄，供 native getHeldInputs 原样报告
+  std::string window_id;    // windowId：DSH-N 的窗口 ID（如 0x1A02B4），即按下时解析到的目标窗口
 };
 
 struct CuaCapturedImage {
@@ -170,7 +170,7 @@ bool hasSharedCuaAttribute(const std::vector<std::string>& a, const std::vector<
 std::string cachedCuaAppIconPng(std::string_view exe_path, const std::filesystem::path& cache_dir);
 // 提取 Windows 应用可执行文件的 32x32 图标并缓存为 PNG 文件路径（失败返回空串）
 std::string extractCuaAppIconPng(std::string_view exe_path, const std::filesystem::path& cache_dir);
-// 读取原生应用图标并编码为上游 ApplicationIcon（64x64 限定的 data:image/png;base64,...）。
+// 读取原生应用图标并编码为 ApplicationIcon（64x64 限定的 data:image/png;base64,...）。
 // 目标不存在（或 shell:AppsFolder 无法解析）返回空串；目标存在但 artwork 不可读时使用系统通用应用图标。
 std::string readCuaAppIconDataUrl(std::string_view path);
 // 把 native applicationIcons 返回的 PNG data URL 解码并原子写入该可执行文件的应用图标缓存，返回缓存文件路径（失败为空）。
@@ -349,7 +349,7 @@ public:
   void clearWindowState(uintptr_t hwnd_val);
   std::vector<std::string> heldLabels(std::string_view session_id) const;
   int releaseHeldInputs(std::string_view session_id);
-  // 当前按住输入的完整记录（只读快照，供 native getHeldInputs 按原版字段报告）
+  // 当前按住输入的完整记录（只读快照，供 native getHeldInputs 按协议字段报告）
   std::vector<CuaHeldInput> heldInputs(std::string_view session_id) const;
   // 逆序释放并返回本次释放的记录（供 native releaseHeldInputs 的数组结果）
   std::vector<CuaHeldInput> releaseHeldInputsDetailed(std::string_view session_id);

@@ -242,7 +242,7 @@ private:
   std::unordered_map<std::string, int> feedback_by_msg_id_;
   std::unordered_map<std::string, int> msg_id_to_turn_;
 
-  // 对齐原版 session-controller/continuation.ts：常数空间追踪末轮是否具备原地续跑资格
+  // 常数空间追踪末轮是否具备原地续跑资格
   struct ContinuationTracker {
     bool admitted = false;
     bool failed_attempt = false;

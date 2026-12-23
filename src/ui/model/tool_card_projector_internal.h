@@ -29,7 +29,7 @@ bool isAbsoluteRecordedPath(std::string_view raw) {
          (raw[2] == '/' || raw[2] == '\\');
 }
 
-// 原版只把记录绝对 cwd 的一次性 Bash 展示为终端；DSH-N 持久 Shell 也记录 cwd，
+// 只把记录绝对 cwd 的一次性 Bash 展示为终端；持久 Shell 也记录 cwd，
 // 因此再排除 kind=persistent，避免为持久 Shell 推断一次性退出状态。
 bool isSettledOneShotBash(const ChatDisplayItem& item, const nlohmann::json& meta) {
   if (item.tool_name != L"bash" || !meta.is_object()) return false;

@@ -668,7 +668,7 @@ void renderSearchResultItemRow(const std::shared_ptr<AppController>& ctrl,
                     }
                   });
 
-                  // 对齐原版 Rows.module.css .searchResultMeta：工作区名（最多 40% 宽）与内容摘要分列 6px 间距
+                  // .searchResultMeta：工作区名（最多 40% 宽）与内容摘要分列 6px 间距
                   el::ui::Row(
                       el::Mod().fillMaxWidth().padding(22.f, 0.f, 0.f, 0.f).gapSize(6.f).alignItems(el::Align::Center),
                       [&]() {

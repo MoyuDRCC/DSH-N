@@ -15,7 +15,7 @@ namespace dsh::ui {
 
 namespace {
 
-// 对齐原版 TrajectoryTable.tsx DetailTab：拆分概述/预览/参数/结果/Schema/系统提示词/工具/更新/选项/用量/计时/JSON
+// 详情标签页拆分：概述/预览/参数/结果/Schema/系统提示词/工具/更新/选项/用量/计时/JSON
 enum class InspectorTab : int {
   Overview = 0,
   Rendered = 1,
@@ -197,7 +197,7 @@ void renderTrajectoryInspectorPane(const std::shared_ptr<AppController>& ctrl,
        ins.output_tokens + ins.reasoning_tokens + ins.cumulative_context_tokens) > 0;
   const bool has_timing = (ins.timestamp_ms > 0 || ins.duration_ms > 0 || ins.ttft_ms >= 0 || ins.decode_ms >= 0);
 
-  // 动态组装详情标签页（对齐原版 DetailTab 命名）
+  // 动态组装详情标签页
   std::vector<SlidingTabItem> tabs;
   tabs.push_back({static_cast<int>(InspectorTab::Overview), ctrl->tr(L"概述", L"Summary")});
   if (!cache->rendered_w.empty()) {

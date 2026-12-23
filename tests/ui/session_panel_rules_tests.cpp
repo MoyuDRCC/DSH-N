@@ -103,7 +103,7 @@ void testCanonicalSectionsAndStatuses() {
       CHECK(sub->rows[1].id == "grandchild" && sub->rows[1].target_id == "grandchild");
       CHECK(sub->rows[1].status == SessionActivityStatus::Done && sub->rows[1].clickable);
       CHECK(sub->rows[2].status == SessionActivityStatus::Done && sub->rows[2].duration_ms == 83000);
-      CHECK(sub->rows[3].status == SessionActivityStatus::Inactive);  // 原版子智能体无 failed 状态
+      CHECK(sub->rows[3].status == SessionActivityStatus::Inactive);  // 子智能体无 failed 状态
       CHECK(sub->activity && sub->rows[0].detail == L"扫描");
     }
   CHECK(hasIslandPart(snap, "subagents"));

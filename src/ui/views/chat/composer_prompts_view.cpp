@@ -178,7 +178,7 @@ void renderApprovalSeat(const std::shared_ptr<AppController>& ctrl, const DshPal
           ctrl->uiPluginHost().renderSeat(pal, "conversation.approval.detail", 36.f);
 
           el::ui::Column(el::Mod().fillMaxWidth().padding(16.f, 14.f).gapSize(12.f), [&]() {
-            // 参数预览块（对齐原版 336px 滚动上限，提取命令/路径等高频字段友好展示）
+            // 参数预览块（336px 滚动上限，提取命令/路径等高频字段友好展示）
             if (!approval->arguments.empty()) {
               const std::wstring formatted_preview = formatApprovalPreview(approval->arguments);
               el::ui::Scroll(
@@ -191,7 +191,7 @@ void renderApprovalSeat(const std::shared_ptr<AppController>& ctrl, const DshPal
                   });
             }
 
-            // 对齐原版 ApprovalCard 按钮层级：拒绝为轮廓悬停红底；若支持「始终允许」则其升为主按钮、「允许一次」退为轮廓按钮
+            // 按钮层级：拒绝为轮廓悬停红底；若支持「始终允许」则其升为主按钮、「允许一次」退为轮廓按钮
             const bool can_always =
                 InteractionGate::canAlwaysAllowTool(utf::wideToUtf8(approval->tool_name), approval->is_mutating);
             el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
@@ -228,7 +228,7 @@ void renderApprovalSeat(const std::shared_ptr<AppController>& ctrl, const DshPal
   });
 }
 
-// 原位澄清提问向导席位（对齐原版 AskQuestionPanel：仅预选推荐项、限高滚动、多行自定义回答、末题保留单题跳过、非空校验）
+// 原位澄清提问向导席位（仅预选推荐项、限高滚动、多行自定义回答、末题保留单题跳过、非空校验）
 void renderQuestionSeat(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal, float seat_w) {
   const auto& uq = ctrl->pendingUserQuestion();
   if (!uq.has_value() || uq->questions.empty()) return;

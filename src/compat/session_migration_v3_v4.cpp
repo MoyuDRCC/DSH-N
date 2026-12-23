@@ -362,7 +362,7 @@ Json catalogFact(const Json& value) {
 
 }  // namespace
 
-// 原版 facts.ts childCatalogSource：只校验外部子会话证据的形状（不解释 descriptor）
+// childCatalogSource：只校验外部子会话证据的形状（不解释 descriptor）
 void validateChildCatalogSource(const Json& source) {
   if (!source.is_object() || !source.contains("childId") || !source["childId"].is_string() ||
       !source.contains("descriptor")) {
@@ -384,7 +384,7 @@ std::string childCatalogSubject(const Json& source) {
 
 }  // namespace
 
-// 原版 facts.ts childCatalogFact：仅当子会话在继承截点之后恰有一个已知版本的描述符时才产出 catalog fact；
+// childCatalogFact：仅当子会话在继承截点之后恰有一个已知版本的描述符时才产出 catalog fact；
 // 否则返回 nullopt，调用方落为 mode:"unknown" 的版本 1 条目（身份保留、能力未知）。
 std::optional<Json> childCatalogFact(const Json& source) {
   const std::string id = source["childId"].get<std::string>();
@@ -428,7 +428,7 @@ class V3ToV4Stage {
     }
     header_id_ = header_.at("id").get<std::string>();
     time_ = requireCount(header_, "createdAt", "format v3 header");
-    // 外部子会话证据：先校验形状，再按创建时间 + childId 稳定排序（原版构造函数同序）
+    // 外部子会话证据：先校验形状，再按创建时间 + childId 稳定排序
     for (const auto& child : children) {
       validateChildCatalogSource(child);
       candidates_.push_back(child);
@@ -579,7 +579,7 @@ uint64_t V3ToV4Stage::finish(std::vector<Json>& out) {
   if (foreign_delivery_seq_.has_value() && (!header_.contains("parentSession") || *foreign_delivery_seq_ >= *source_cut_)) {
     failMalformed("current-generation delivery marker names the wrong Session");
   }
-  // 原版 v3→v4 finish：为外部子会话证据补齐缺失的 subagent/catalog。
+  // v3→v4 finish：为外部子会话证据补齐缺失的 subagent/catalog。
   // 日志里已有的同 childId 条目为准：createdAt 必须一致，已知描述符的 mode/label 不得冲突。
   for (const auto& source : candidates_) {
     const std::string id = source["childId"].get<std::string>();

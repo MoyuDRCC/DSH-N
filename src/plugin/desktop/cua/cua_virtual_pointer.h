@@ -20,8 +20,8 @@ enum class CuaPointerFlightOutcome : uint8_t {
 
 // Computer Use 原生虚拟指针覆层：
 // - 独立 Win32 分层穿透置顶窗 + WDA_EXCLUDEFROMCAPTURE（绝不进入截屏）
-// - 对齐原版 PointerMotion.cs 缓动曲线（cubic-bezier(0.2, 0, 0.2, 1)）、动态倾角与单次 ≤2.0s 时长封顶
-// - 对齐 30s 稳态保持（操作即续期）、turn/end 按会话归属 1.0s 淡出，以及 block_animations / 系统减动静态落位
+// - 缓动曲线（cubic-bezier(0.2, 0, 0.2, 1)）、动态倾角与单次 ≤2.0s 时长封顶
+// - 30s 稳态保持（操作即续期）、turn/end 按会话归属 1.0s 淡出，以及 block_animations / 系统减动静态落位
 class CuaVirtualPointer {
 public:
   CuaVirtualPointer();

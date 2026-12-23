@@ -132,7 +132,7 @@ void renderTurnTailItem(const std::shared_ptr<AppController>& ctrl,
           }
         });
 
-        // 对齐原版 ScheduleTurnCard：关联实时任务状态，已删除显示禁用态，存活点击在右侧 Dock 打开
+        // 关联实时任务状态，已删除显示禁用态，存活点击在右侧 Dock 打开
         const bool en_tail = ctrl->isEnglish();
         const std::string sys_tz_tail = agent::detectSystemIanaTimeZone();
         for (size_t si = 0; si < item.created_schedules.size(); ++si) {
@@ -205,7 +205,7 @@ void renderTurnTailItem(const std::shared_ptr<AppController>& ctrl,
           });
         }
 
-        // 持久轮尾计划文档卡（点击在右侧 Dock 标签页并排打开审阅，对齐原版 PlanCard）
+        // 持久轮尾计划文档卡（点击在右侧 Dock 标签页并排打开审阅）
         const auto plan_docs = collectTurnPlanDocs(ctrl, item.turn);
         for (const auto& pd : plan_docs) {
           el::ui::Key(0xC7A30000ULL ^ pd.stable_id, [&]() {
@@ -253,7 +253,7 @@ void renderTurnTailItem(const std::shared_ptr<AppController>& ctrl,
           });
         }
 
-        // 收集本轮全部定稿助手消息中含有的推荐卡片（排除中断残片，对齐原版 closing === null 隐藏操作栏）
+        // 收集本轮全部定稿助手消息中含有的推荐卡片（排除中断残片，closing === null 时隐藏操作栏）
         std::vector<const ChatDisplayItem*> action_assts;
         bool has_asst_reply = item.has_asst_reply;
         for (const auto& it : ctrl->activeItems()) {
@@ -275,7 +275,7 @@ void renderTurnTailItem(const std::shared_ptr<AppController>& ctrl,
           });
         }
 
-        // 对齐原版 TurnTailNodeView：本轮无助手正文回复（closing === null）时隐藏轮尾操作栏
+        // 本轮无助手正文回复（closing === null）时隐藏轮尾操作栏
         if (!has_asst_reply) return;
 
         // 整条轮尾操作栏（-6px 视觉左对齐、8px 间距、随 font_delta 缩放、节点级零重组悬停显隐）
@@ -346,7 +346,7 @@ void renderTurnTailItem(const std::shared_ptr<AppController>& ctrl,
                 }
               });
 
-              // 对齐原版 TurnTailNodeView：仅在会话允许分叉时显示入口；仅正式结束且以非空正文收尾的轮次可点击
+              // 仅在会话允许分叉时显示入口；仅正式结束且以非空正文收尾的轮次可点击
               const bool fork_allowed = ctrl->canForkSession(ctrl->activeSessionId());
               const bool can_fork = item.can_fork_turn;
               el::ui::Key(0xD527u, [&]() {

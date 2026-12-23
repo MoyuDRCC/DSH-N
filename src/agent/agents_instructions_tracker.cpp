@@ -189,7 +189,7 @@ std::vector<llm::Message> AgentsInstructionsTracker::observeTouchedPath(std::str
       };
       llm::ContentBlock blk;
       blk.type = llm::ContentBlock::Type::Text;
-      // 对齐原版 agent-instructions/src/render.ts：对含路径头的整个帧体转义 </system-reminder>
+      // 对含路径头的整个帧体转义 </system-reminder>
       blk.text = "<system-reminder>\n" +
                  escapeSystemReminderClose("Instructions from: " + rel + "\n\n" + content) +
                  "\n</system-reminder>";

@@ -82,7 +82,7 @@ inline bool isHiddenChildOrigin(const T& origin) noexcept {
   return origin.has_value() && (*origin == "subagent" || *origin == "side");
 }
 
-// 原版侧边对话持久化插件记录名（落盘必须保持 ignorable: true，供原版 pluginRecordOf() 读取）
+// 侧边对话持久化插件记录名（落盘必须保持 ignorable: true，供 pluginRecordOf() 读取）
 inline constexpr std::string_view kSidechatForkedRecordType = "plugin:client-ui-sidechat/forked";
 
 struct SessionEvent {
@@ -159,7 +159,7 @@ inline bool isSurfaceEventType(std::string_view type) noexcept {
          type == "tool/result";
 }
 
-// 原版 @deepseek-ai/dsh-session 规定的插件事件名正则：plugin:<seg>(/<seg>)*，每段 [a-z0-9][a-z0-9._-]*
+// 插件事件名正则：plugin:<seg>(/<seg>)*，每段 [a-z0-9][a-z0-9._-]*
 inline bool isCanonicalPluginRecordType(std::string_view type) noexcept {
   if (!type.starts_with("plugin:") || type.size() <= 7) return false;
   std::string_view rest = type.substr(7);
@@ -182,13 +182,13 @@ inline bool isCanonicalPluginRecordType(std::string_view type) noexcept {
   return false;
 }
 
-// 兼容读取历史双冒号 plugin:<id>:<name> 与原版斜杠 plugin:<id>/<name> 插件记录
+// 兼容读取历史双冒号 plugin:<id>:<name> 与斜杠 plugin:<id>/<name> 插件记录
 inline bool isPluginRecordType(std::string_view type) noexcept {
   return type.starts_with("plugin:") && type.size() > 7;
 }
 
-// 严格对齐原版 @deepseek-ai/dsh-session KNOWN_SESSION_EVENT_TYPES（65 项）；
-// 凡不在此白名单内的事件，写入 V4 日志时必须带顶层 ignorable: true，否则原版 DSH 会 Fail-Closed 拒绝加载
+// 已知会话事件类型白名单（65 项）；
+// 凡不在此白名单内的事件，写入 V4 日志时必须带顶层 ignorable: true，否则 DSH 会 Fail-Closed 拒绝加载
 inline bool isUpstreamKnownSessionEventType(std::string_view type) noexcept {
   return type == "action-cards/decision" ||
          type == "agent-preset/selected" ||
@@ -257,7 +257,7 @@ inline bool isUpstreamKnownSessionEventType(std::string_view type) noexcept {
          type == "workspace/changes";
 }
 
-// DSH-N 已知事件全集：包含原版 65 项白名单与 DSH-N 扩展/历史兼容读取别名
+// DSH-N 已知事件全集：包含 65 项白名单与 DSH-N 扩展/历史兼容读取别名
 inline bool isKnownSessionEventType(std::string_view type) noexcept {
   return isUpstreamKnownSessionEventType(type) ||
          type == "feedback/submit" ||
@@ -272,7 +272,7 @@ inline bool isKnownSessionEventType(std::string_view type) noexcept {
          type == "user-question/ask";
 }
 
-// 会话级预设提交状态（对齐原版 agent-preset-registry/session.ts 三态状态机）
+// 会话级预设提交状态（三态状态机）
 enum class SessionPresetCommitment : uint8_t {
   Unrecorded = 0,  // 日志尚未记录任何预设（如导入会话或无预设创建），turn/start 不会锁定
   Recorded = 1,    // 头部或 agent-preset/selected 已记录预设，但尚未在该预设下开启轮次

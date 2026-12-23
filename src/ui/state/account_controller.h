@@ -61,7 +61,7 @@ public:
   compat::CredentialStatusInfo describeCredentialRef(std::string_view ref) const;
   void invalidateCredentialCache(std::string_view ref = {});
 
-  // 对齐四协议（OpenAI / Anthropic / Gemini / 通用列表）探测远程可用模型目录
+  // 按四协议（OpenAI / Anthropic / Gemini / 通用列表）探测远程可用模型目录
   void discoverProviderModelsAsync(
       std::string base_url,
       std::string protocol,

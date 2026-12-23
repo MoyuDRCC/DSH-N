@@ -85,7 +85,7 @@ std::string stripTrailingSlashes(std::string s) {
 }
 
 std::string wireLocale(std::string_view ui_locale) {
-  // 对齐原版 client-metadata.ts：仅中文区域映射为 zh_CN，其余语言统一映射为 en_US
+  // 仅中文区域映射为 zh_CN，其余语言统一映射为 en_US
   if (ui_locale.size() >= 2 &&
       (ui_locale[0] == 'z' || ui_locale[0] == 'Z') &&
       (ui_locale[1] == 'h' || ui_locale[1] == 'H')) {

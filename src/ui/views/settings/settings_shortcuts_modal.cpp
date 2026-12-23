@@ -16,7 +16,7 @@ namespace dsh::ui {
 
 namespace {
 
-// 渲染柔和阴影圆角模态表面（对齐原版 24px 弹窗圆角与层次阴影）
+// 渲染柔和阴影圆角模态表面（24px 弹窗圆角与层次阴影）
 struct ModalPanelVisual : el::VisualBase {
   el::Color bg;
   el::Color border;
@@ -35,7 +35,7 @@ void drawModalPanelSurface(const void* vp, el::Canvas& cv) {
   }
 }
 
-// 对齐原版 ShortcutKeys：可编辑快捷键采用单枚 26px r10 胶囊包裹完整组合键，固定快捷键采用无底三级灰文本
+// 可编辑快捷键采用单枚 26px r10 胶囊包裹完整组合键，固定快捷键采用无底三级灰文本
 void renderKeyCaps(const DshPalette& pal, const std::vector<std::wstring>& caps, bool boxed = true) {
   std::wstring joined;
   for (size_t i = 0; i < caps.size(); ++i) {
@@ -104,7 +104,7 @@ std::wstring_view groupHeading(ShortcutGroup g, const std::shared_ptr<AppControl
   return L"";
 }
 
-// 校验快捷键是否与固定交互键或系统文本编辑保留键冲突（对齐原版 Editor.tsx）
+// 校验快捷键是否与固定交互键或系统文本编辑保留键冲突
 std::wstring validateReservedOrFixedChord(const std::shared_ptr<AppController>& ctrl,
                                           const el::KeyChord& chord) {
   const auto& k = chord.first;
@@ -285,7 +285,7 @@ void renderShortcutsModal(const std::shared_ptr<AppController>& ctrl) {
                     [&]() { renderVecIcon(L"close", 14.f, pal.text_primary); });
               });
 
-          // 搜索框（对齐原版 36px 高度、搜索图标与打开即自动聚焦）
+          // 搜索框（36px 高度、搜索图标与打开即自动聚焦）
           el::ui::Row(
               el::Mod().fillMaxWidth().padding(24.f, 4.f, 24.f, 12.f).gapSize(8.f).alignItems(el::Align::Center),
               [&]() {
@@ -525,7 +525,7 @@ void renderShortcutsModal(const std::shared_ptr<AppController>& ctrl) {
             });
           });
 
-          // 底部固定恢复全部默认栏（对齐 Reference.tsx：左侧恢复全部默认按钮，右侧已自定义计数）
+          // 底部固定恢复全部默认栏（左侧恢复全部默认按钮，右侧已自定义计数）
           el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
           el::ui::Row(
               el::Mod()

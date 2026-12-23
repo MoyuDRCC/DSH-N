@@ -791,7 +791,7 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
       }
 
       case ChatDisplayItem::Kind::TurnError: {
-        // 对齐原版 MessageItem TurnError：10px 槽位居中 6px 红点 + 红 600 标题 + 次级灰 400 正文 + 右对齐等宽错误码
+        // 10px 槽位居中 6px 红点 + 红 600 标题 + 次级灰 400 正文 + 右对齐等宽错误码
         const float line_h = 20.f + (secondary_fs - 13.f);
         const bool show_code = !item.error_code.empty() && item.error_code != L"INTERRUPTED";
 

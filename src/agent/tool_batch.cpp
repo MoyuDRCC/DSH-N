@@ -1015,7 +1015,7 @@ std::vector<ToolResult> executeGuardedSubCallWave(
 
       // 仅对已发出 tool/ptc-dispatch-start 的子调用写入 tool/ptc-dispatch，杜绝中止路径孤立事件
       if (sp.started) {
-        // 对齐原版 tools/ptc-dispatch-log：保留正文换行，超长结果按 spill 生成内联头尾预览与落盘地址
+        // 保留正文换行，超长结果按 spill 生成内联头尾预览与落盘地址
         std::string log_output = tr.output;
         if (env.attachments) {
           size_t inline_imgs = 0;

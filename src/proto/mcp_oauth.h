@@ -18,7 +18,7 @@
 
 namespace dsh::proto {
 
-// MCP OAuth 被动连接需要显式授权的结构化原因（对齐原版 McpAuthorizationReason）
+// MCP OAuth 被动连接需要显式授权的结构化原因
 enum class McpAuthorizationReason : uint8_t {
   Missing = 0,   // 未保存授权 Grant
   Expired = 1,   // 令牌已过期且无 refresh_token

@@ -15,7 +15,7 @@ namespace dsh::compat::migration_detail {
 
 using Json = nlohmann::json;
 
-// JS Number.MAX_SAFE_INTEGER：原版 sessionFormatCount/SafeInteger 的上界
+// JS Number.MAX_SAFE_INTEGER：安全整数的上界
 inline constexpr int64_t kMaxSafeInteger = 9007199254740991LL;
 
 // 迁移在阶段内部以异常短路，由 migrateSessionToV4 统一转成 Error；
@@ -28,7 +28,7 @@ struct MigrationFailure {
 
 bool isObject(const Json& v) noexcept;
 std::optional<int64_t> asSafeInteger(const Json& v) noexcept;
-// 非负安全整数（原版 sessionFormatCount 语义）
+// 非负安全整数
 std::optional<int64_t> asCount(const Json& v) noexcept;
 std::optional<std::string> asString(const Json& v);
 
@@ -68,7 +68,7 @@ Json decodeLogicalHeader(int version, const Json& physical, uint64_t& inherited_
 // 物理行解码：v0/v1 展开打包行、解码 sourceEventSeqs 区间；v2/v3 解码区间并校验密集 seq
 std::vector<Item> decodePhysicalRows(int version, const Json& header, const std::vector<Json>& rows);
 
-// ---- 四个相邻迁移阶段（rc.4 语义，失败抛 MigrationFailure） ----
+// ---- 四个相邻迁移阶段（失败抛 MigrationFailure） ----
 std::vector<Item> migrateV0ToV1Stage(const Json& header, uint64_t inherited_count,
                                      std::vector<Item> items, uint64_t& out_inherited);
 std::vector<Json> migrateV1ToV2Stage(const Json& header, std::optional<uint64_t> source_inherited,
@@ -79,7 +79,7 @@ std::vector<Json> migrateV3ToV4Stage(const Json& header, std::optional<uint64_t>
                                      std::vector<Json> events, uint64_t& out_inherited,
                                      const std::vector<Json>& children = {});
 
-// 原版 v3→v4 facts.ts：校验一条外部子会话证据形状；按 descriptor 推出 catalog fact；
+// v3→v4：校验一条外部子会话证据形状；按 descriptor 推出 catalog fact；
 // 不适用的证据返回 nullopt（调用方据此落为 mode:"unknown" 的版本 1 条目）。
 void validateChildCatalogSource(const Json& source);
 std::optional<Json> childCatalogFact(const Json& source);

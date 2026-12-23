@@ -196,7 +196,7 @@ void renderSplitCreateButton(const std::shared_ptr<AppController>& ctrl,
       });
 }
 
-// 渲染单条自动化任务列表行（对齐原版 TaskList.tsx：非激活任务静息衰减，悬停/选中恢复）
+// 渲染单条自动化任务列表行（非激活任务静息衰减，悬停/选中恢复）
 void renderScheduleListRow(const std::shared_ptr<AppController>& ctrl,
                            const DshPalette& pal,
                            const ScheduledItemView& task,
@@ -546,7 +546,7 @@ void renderScheduleManagerView(const std::shared_ptr<AppController>& ctrl,
                                   });
                             }
 
-                            // 8 个官方推荐模板网格（对齐原版：仅在已开启/全部空态且无搜索词时展示）
+                            // 8 个官方推荐模板网格（仅在已开启/全部空态且无搜索词时展示）
                             if (visible.empty() && q.empty() &&
                                 (cur_status == L"active" || cur_status == L"all")) {
                               const auto& recs = officialScheduleRecommendations();

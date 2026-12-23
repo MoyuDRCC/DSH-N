@@ -282,7 +282,7 @@ void parseAcpPromptBlocks(const nlohmann::json& prompt_array,
       }
       const std::string uri = blk["uri"].get<std::string>();
       const std::string name = blk.contains("name") && blk["name"].is_string() ? blk["name"].get<std::string>() : "";
-      // 对齐原版 @deepseek-ai/dsh-acp/src/content.ts resourceLinkText：\n[resource_link name="..." uri="..."]\n
+      // resource link 文本格式：\n[resource_link name="..." uri="..."]\n
       out_text.append("\n[resource_link name=");
       out_text.append(nlohmann::json(name).dump());
       out_text.append(" uri=");

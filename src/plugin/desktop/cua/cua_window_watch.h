@@ -12,7 +12,7 @@ namespace dsh::plugin::cua {
 
 class CuaUserYieldGuard;
 
-// 物理输入静默探针策略（对齐原版 cua-windows InputGap.cs）
+// 物理输入静默探针策略
 struct CuaInputGapPolicy {
   int quiet_for_ms = 250;
   int max_wait_ms = 1200;
@@ -31,7 +31,7 @@ CuaInputGapOutcome waitForUserInputGap(const CuaInputGapPolicy& policy,
                                        const CuaUserYieldGuard* yield_guard,
                                        std::stop_token stop);
 
-// 被操控窗口在 30 秒观察期内发生的外部活动通知（对齐原版 WindowActivity.cs）
+// 被操控窗口在 30 秒观察期内发生的外部活动通知
 struct CuaWindowActivityNotice {
   std::string app_handle;
   std::string window_id;

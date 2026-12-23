@@ -605,7 +605,7 @@ std::vector<compat::SessionEvent> computeForkResetEvents(
   }
 
   if (auto active_goal = reconstructActiveGoal(events); active_goal.has_value()) {
-    // 目标清除墓碑必须递增 revision，满足上游 V4 回放校验（cleared.revision === current.revision + 1）
+    // 目标清除墓碑必须递增 revision，满足 V4 回放校验（cleared.revision === current.revision + 1）
     ++active_goal->revision;
     pushEvent({"goal/change", 0, now_ms, buildGoalClearData(*active_goal, now_ms)});
   }

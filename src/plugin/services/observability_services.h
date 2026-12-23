@@ -17,7 +17,7 @@
 namespace dsh::plugin {
 
 // ---- 1. Timeline 时间线与任务跟踪服务 ----
-// 分段进度条四态加权分项（单一事实源，与原版 tasks.ts ProgressParts 对齐）
+// 分段进度条四态加权分项（单一事实源）
 struct TimelineProgressPart {
   double fraction = 0.0;
   int leaves = 0;

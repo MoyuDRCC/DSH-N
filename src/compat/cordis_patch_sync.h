@@ -12,7 +12,7 @@ namespace dsh::compat {
 // 读取文件修改时间（毫秒时间戳；文件不存在或出错返回 0）
 int64_t readFileMtimeMs(const std::filesystem::path& path);
 
-// 判断插件是否属于原版常驻基础共享插件（subagent / web-search：开关与配置均唯一由 cordis.patch.yml 管理）
+// 判断插件是否属于常驻基础共享插件（subagent / web-search：开关与配置均唯一由 cordis.patch.yml 管理）
 bool isSharedCordisBasePluginId(std::string_view plugin_id) noexcept;
 
 // 判断插件是否属于实验性共享配置插件（cot-translation / plugin-market：启停开关归 dsh-native/config.json，配置项唯一归 cordis.patch.yml）

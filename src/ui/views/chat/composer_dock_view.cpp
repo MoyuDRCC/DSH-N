@@ -20,7 +20,7 @@ namespace dsh::ui {
 namespace {
 
 
-// 活跃目标进度栏（对齐原版 GoalBar：隐藏已完成目标，支持行内编辑目标、暂停/恢复与清除操作，并可展开验收条件列表）
+// 活跃目标进度栏（隐藏已完成目标，支持行内编辑目标、暂停/恢复与清除操作，并可展开验收条件列表）
 void renderComposerGoalBar(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
   const auto& goal_opt = ctrl->activeGoal();
   if (!goal_opt.has_value() || goal_opt->objective.empty() ||
@@ -254,7 +254,7 @@ void drawQueueDockPanel(const void* raw, el::Canvas& c) {
   c.popClip();
 }
 
-// 折叠多行与连续空白为单空格并去除首尾空白（对齐原版 QueueDock QUEUE_TEXT_FACTS）
+// 折叠多行与连续空白为单空格并去除首尾空白
 std::wstring collapseQueuePreviewText(std::wstring_view raw) {
   std::wstring out;
   out.reserve(raw.size());
@@ -287,7 +287,7 @@ std::wstring formatQueueFileSize(int64_t bytes) {
   return buf;
 }
 
-// QueueDock 28×28 圆形图标按钮（支持禁用置灰与悬停提示，对齐原版 .action）
+// QueueDock 28×28 圆形图标按钮（支持禁用置灰与悬停提示）
 void renderQueueActionBtn(const DshPalette& pal,
                           std::wstring_view tooltip,
                           bool disabled,
@@ -318,7 +318,7 @@ void renderQueueActionBtn(const DshPalette& pal,
 
 }  // namespace
 
-// 输入框上方附着式排队托盘（严格对齐原版 QueueDock：上圆下平毛玻璃抽屉、整行折叠头栏、透明分割线行、左附件含大小、28px 圆形 [编辑][删除][插话] 中性灰按钮、空闲禁用插话、多行行内编辑）
+// 输入框上方附着式排队托盘（上圆下平毛玻璃抽屉、整行折叠头栏、透明分割线行、左附件含大小、28px 圆形 [编辑][删除][插话] 中性灰按钮、空闲禁用插话、多行行内编辑）
 void renderComposerQueueDock(const std::shared_ptr<AppController>& ctrl,
                              const DshPalette& pal,
                              std::string_view session_id,
@@ -520,7 +520,7 @@ void renderComposerQueueDock(const std::shared_ptr<AppController>& ctrl,
                                 });
                               } else {
                                 el::ui::Key(0x90E2u, [&]() {
-                                  // 图片缩略图与文件胶囊统一置于文本左侧，限制总宽避免挤压预览与右侧操作按钮（对齐原版 max-width: 55%）
+                                  // 图片缩略图与文件胶囊统一置于文本左侧，限制总宽避免挤压预览与右侧操作按钮（max-width: 55%）
                                   if (!q.attachment_metas.empty()) {
                                     const float max_att_w = (inset_x < 12.f) ? 180.f : 360.f;
                                     el::ui::Row(
@@ -629,7 +629,7 @@ void renderComposerTodoBar(const std::shared_ptr<AppController>& ctrl, const Dsh
   ctrl->uiPluginHost().renderComposerTopDockSlot(pal);
   // React 座位 conversation.composer.dock：composer 上方 dock 的插件组件（无条目时不占位）
     // React 座位 conversation.composer.dock：composer 上方 dock 的插件组件（高度按条目数自适应）
-  ctrl->uiPluginHost().renderSeat(pal, "conversation.composer.dock", 48.f);  // React 座位 conversation.input.dock：输入条 dock 的插件组件（rc.4 的 todo/queue/goal 等），无条目时不占位
+  ctrl->uiPluginHost().renderSeat(pal, "conversation.composer.dock", 48.f);  // React 座位 conversation.input.dock：输入条 dock 的插件组件（todo/queue/goal 等），无条目时不占位
     // React 座位 conversation.input.dock：输入条 dock 的插件组件（高度按条目数自适应）
   ctrl->uiPluginHost().renderSeat(pal, "conversation.input.dock", 44.f);  const auto& todos = ctrl->activeTodos();
   if (todos.empty()) return;
@@ -670,7 +670,7 @@ void renderComposerTodoBar(const std::shared_ptr<AppController>& ctrl, const Dsh
                 [&]() {
                   renderDshIcon(DshIcon::CheckMark, 13.f, prog_cnt > 0 ? pal.accent : pal.success);
                   renderDockLabel(summary, 12.f, el::Tk::kColorTextSecondary, 500, el::Tk::kFontBase, false, el::Mod().growWeight(1.f));
-                  // 对齐原版 TodoPanel：折叠态朝上，展开态朝下
+                  // 折叠态朝上，展开态朝下
                   renderSpringChevron(!expanded_st.get(), 11.f, pal.text_muted, false);
                 });
 
@@ -719,7 +719,7 @@ void renderComposerTriggerRow(const el::ui::MentionItem& item,
                     .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
                 std::move(content));
   };
-  // 1) 左侧 14px 图标（仅内置指令与 @ 引用项显示，技能项按原版无图标）
+  // 1) 左侧 14px 图标（仅内置指令与 @ 引用项显示，技能项无图标）
   if (!item.icon.empty()) {
     DshIcon ic = DshIcon::TerminalPrompt;
     if (item.icon == L"paperclip") ic = DshIcon::Paperclip;
@@ -740,7 +740,7 @@ void renderComposerTriggerRow(const el::ui::MentionItem& item,
     emitIconBox([&]() { renderDshIcon(DshIcon::QueueChat, 14.f, icon_col); });
   }
 
-  // 2) 主标题（13px/20px 主色，高亮态保持主色不变蓝；实测锁定宽度防被右侧描述挤压）
+  // 2) 主标题（13px/20px 主色，高亮态保持主色不变蓝；锁定宽度防被右侧描述挤压）
   el::FontSpec name_f = el::Tok::font(el::Tk::kFontBase);
   name_f.size = 13.f;
   name_f.weight = 400;

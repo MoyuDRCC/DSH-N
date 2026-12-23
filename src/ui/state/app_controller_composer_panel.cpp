@@ -34,7 +34,7 @@ namespace dsh::ui {
 
 namespace {
 
-// 子会话自己的 subagent descriptor 之后的回合时间线：与上游 subagentTiming 投影保持同一事实来源。
+// 子会话自己的 subagent descriptor 之后的回合时间线：与 subagentTiming 投影保持同一事实来源。
 struct SubagentChildTiming {
   bool descriptor_seen = false;
   bool has_active = false;
@@ -548,7 +548,7 @@ void AppController::notifySidechatUsageIfNeeded(const std::string& sid) {
 
   auto self = shared_from_this();
   sessionStrandFor(parent_id)->post([self, parent_id, parent_log, child_id = sid, child_created_ms]() {
-    // 严格对齐原版 client-ui-sidechat/projection.ts recordSchema(.strict()): { sourceId, childId, childCreatedAt }
+    // 记录 schema（严格模式）：{ sourceId, childId, childCreatedAt }
     nlohmann::json payload = {
         {"sourceId", parent_id},
         {"childId", child_id},

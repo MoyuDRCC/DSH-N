@@ -40,7 +40,7 @@ bool isCuaSubCall(const ToolSubCallView& sc) noexcept {
   return sc.name == L"computer_use" || sc.name == L"cua" || sc.card_type == "computer_use_screenshot";
 }
 
-// 对齐原版 ToolRow errorSummary：取结果正文第一行，空行时回退行摘要
+// 取结果正文第一行，空行时回退行摘要
 std::wstring firstErrorLine(const ToolSubCallView& sc) {
   std::string_view text = sc.output_utf8;
   while (!text.empty()) {
@@ -57,7 +57,7 @@ std::wstring firstErrorLine(const ToolSubCallView& sc) {
   return sc.summary.empty() ? sc.file_path : sc.summary;
 }
 
-// 输出型卡片子调用：原版对 parentCallId 隐藏结构化卡片，只保留原始 OUT 文本
+// 输出型卡片子调用：对 parentCallId 隐藏结构化卡片，只保留原始 OUT 文本
 bool isOutputOnlyVariant(ToolVariant v) noexcept {
   return v == ToolVariant::Read || v == ToolVariant::Write || v == ToolVariant::Edit ||
          v == ToolVariant::Patch || v == ToolVariant::Search || v == ToolVariant::Web ||
@@ -276,7 +276,7 @@ void renderPtcSubCallsList(const std::shared_ptr<AppController>& ctrl,
       const bool has_summary_slot =
           can_link_single || (patch_is_links) || !plain_text.empty();
 
-      // 原版可展开条件：file mutation/search/web/read 子调用只有 OUT 文本，read_image 提供图片卡，bash 提供终端卡
+      // 可展开条件：file mutation/search/web/read 子调用只有 OUT 文本，read_image 提供图片卡，bash 提供终端卡
       bool all_images_valid = !sc.tool_images.empty();
       for (const auto& image : sc.tool_images) {
         all_images_valid = all_images_valid && image.isValid() &&

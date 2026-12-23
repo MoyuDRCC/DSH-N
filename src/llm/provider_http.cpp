@@ -76,11 +76,11 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
       effective_req.selection.max_tokens = mdef->max_tokens;
     }
 
-    // 内置目录的逐模型方言/模型级 baseUrl/请求头来自 pi-ai 1.9.0 快照；自定义路由仍只使用 profile 字段。
+    // 内置目录的逐模型方言/模型级 baseUrl/请求头来自锁定快照；自定义路由仍只使用 profile 字段。
     const CatalogProviderSpec* catalog_provider = findBuiltinProviderSpec(profile_.provider_id);
     const CatalogModelSpec* catalog_model =
         catalog_provider ? findBuiltinModelSpec(*catalog_provider, effective_req.selection.model) : nullptr;
-    // rc.4 语义：route 显式声明的 api 覆盖该路由所有模型；未显式声明（api_explicit=false）则每个目录模型走自己的协议。
+    // route 显式声明的 api 覆盖该路由所有模型；未显式声明（api_explicit=false）则每个目录模型走自己的协议。
     // 兼容层会把缺省 protocol 归一为 openai-completions，故必须依据 api_explicit 而不是 protocol 是否为空来判断。
     const bool route_protocol_override = profile_.api_explicit && !profile_.protocol.empty();
     const std::string wire_protocol =
@@ -113,11 +113,11 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
     const bool is_pi_messages_proto = (wire_protocol == "pi-messages");
     const bool is_interactions_proto = (wire_protocol == "google-interactions");
 
-    // rc.4 的 baseURLEnv / {ENV} 占位符只读进程环境变量：不能从 .credentials.yaml 取同名的托管凭据（如 AZURE_OPENAI_API_KEY 之类的误用）。
+    // baseURLEnv / {ENV} 占位符只读进程环境变量：不能从 .credentials.yaml 取同名的托管凭据（如 AZURE_OPENAI_API_KEY 之类的误用）。
     auto resolveEnvVar = [&](std::string_view name) -> std::string {
       if (name.empty()) return {};
       const std::string key(name);
-      // Cloudflare 的 api-key 记录可携带 env 映射（账号 / 网关 ID）；pi-ai 把记录里的 env 并入该 provider 的解析环境
+      // Cloudflare 的 api-key 记录可携带 env 映射（账号 / 网关 ID）；记录里的 env 并入该 provider 的解析环境
       if (credentials_ && (profile_.provider_id == "cloudflare-workers-ai" ||
                            profile_.provider_id == "cloudflare-ai-gateway")) {
         auto rec_env = credentials_->readApiKeyRecordEnv("llm-pi-ai/" + profile_.provider_id);
@@ -133,7 +133,7 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
       const char* value = std::getenv(key.c_str());
       return value != nullptr ? std::string(value) : std::string{};
     };
-    // 认证环境同时看 CredentialStore（.credentials.yaml/.env 图层）与进程环境；rc.4 authContext 先解析凭据层。
+    // 认证环境同时看 CredentialStore（.credentials.yaml/.env 图层）与进程环境；先解析凭据层。
     auto resolveAuthEnv = [this](std::string_view name) { return this->resolveAuthEnv(name); };
     auto loadAwsProfileByName = [this](const std::string& profile_name) {
       return this->loadAwsProfileByName(profile_name);
@@ -166,7 +166,7 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
     std::string route_base_url = profile_.base_url;
     bool use_catalog_model_base = false;
     if (catalog_provider != nullptr) {
-      // rc.4 目录路由未写 baseURL 时沿用已安装目录的端点（逐模型 baseUrl）；DSH-N 设置页会把目录默认值
+      // 目录路由未写 baseURL 时沿用已安装目录的端点（逐模型 baseUrl）；DSH-N 设置页会把目录默认值
       // 预填进 base_url，因此与 defaultBaseURL 相同的值同样按“未自定义”处理。
       const bool unset_or_default = profile_.base_url.empty() ||
                                     (!is_azure_provider && profile_.base_url == catalog_provider->default_base_url);
@@ -227,12 +227,12 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
                      "api-version=" + api_version;
         }
       } else {
-        // 对齐 pi-ai azure openai-completions：generic OpenAI SDK 直接 base + /chat/completions，模型字段即部署名。
+        // Azure openai-completions：generic OpenAI SDK 直接 base + /chat/completions，模型字段即部署名。
         if (!path_part.ends_with("/chat/completions")) path_part += "/chat/completions";
         endpoint = path_part + suffix_part;
       }
     } else if (use_catalog_model_base) {
-      // pi-ai 的 SDK 以模型的 baseUrl 字面值为前缀追加协议路径（OpenAI SDK 不再补 /v1；Copilot 无版本前缀）。
+      // SDK 以模型的 baseUrl 字面值为前缀追加协议路径（OpenAI SDK 不再补 /v1；Copilot 无版本前缀）。
       endpoint = route_base_url;
       while (!endpoint.empty() && endpoint.back() == '/') endpoint.pop_back();
       if (wire_protocol == "openai-responses") {
@@ -552,10 +552,10 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
         body_json = detail::serializeAnthropicMessagesBodyEx(
             effective_req, reasoning_spec, profile_.cache_retention != "none", anthropic_oauth_beta);
         if (anthropic_oauth_beta) {
-          // OAuth 令牌必须携带 Claude Code 的 oauth beta（对齐 pi-ai getBetaFeatures）
+          // OAuth 令牌必须携带 Claude Code 的 oauth beta
           beta_flags.emplace_back("claude-code-20250219");
           beta_flags.emplace_back("oauth-2025-04-20");
-          // 且系统提示首位固定为 Claude Code 身份块（pi-ai：For OAuth tokens, we MUST include Claude Code identity）
+          // 且系统提示首位固定为 Claude Code 身份块
           nlohmann::json identity_block = {
               {"type", "text"},
               {"text", "You are Claude Code, Anthropic's official CLI tool for Claude."}};
@@ -617,7 +617,7 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
           if (cache_key.size() > 64) cache_key.resize(64);
           body_json["prompt_cache_key"] = std::move(cache_key);
         }
-        // 对齐原版 pi-ai：OpenRouter 路由下的 Anthropic 模型自动附加三段 cache_control 断点
+        // OpenRouter 路由下的 Anthropic 模型自动附加三段 cache_control 断点
         if (is_openrouter && effective_req.selection.model.starts_with("anthropic/") &&
             profile_.cache_retention != "none") {
           detail::applyOpenRouterAnthropicCacheControl(body_json);
@@ -644,7 +644,7 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
         body_json["model"] = deployment;
       }
 
-      // rc.4 supportsLongCacheRetention：目录模型用 pi-ai 1.9.0 快照值；自定义路由按 openai-completions 的主机探测规则保守判定。
+      // supportsLongCacheRetention：目录模型用锁定快照值；自定义路由按 openai-completions 的主机探测规则保守判定。
       bool supports_long_cache_retention = true;
       if (catalog_model != nullptr) {
         supports_long_cache_retention = catalog_model->supports_long_cache_retention;
@@ -670,7 +670,7 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
                  "Provider=" + profile_.provider_id +
                      ": cacheRetention is not applicable to google-generative-ai (pi-ai 1.9.0) and has no effect");
       }
-      // rc.4 cacheRetention 消费：none 抑制缓存字段；long 仅在模型支持时下发 24h 保留；Anthropic 路由按显式 short/long 附加 cache_control 断点。
+      // cacheRetention 消费：none 抑制缓存字段；long 仅在模型支持时下发 24h 保留；Anthropic 路由按显式 short/long 附加 cache_control 断点。
       if (profile_.cache_retention == "none" && body_json.is_object()) {
         body_json.erase("prompt_cache_key");
         body_json.erase("prompt_cache_retention");
@@ -705,7 +705,7 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
         if (body_json.contains("messages") && body_json["messages"].is_array() && !body_json["messages"].empty()) {
           auto& last_msg = body_json["messages"].back();
           const std::string role = last_msg.is_object() ? jsonStrOr(last_msg, "role") : std::string{};
-          // 对齐 pi-ai：只给末尾 user/system 消息挂缓存断点；assistant 消息（预填/工具回合）不挂。
+          // 只给末尾 user/system 消息挂缓存断点；assistant 消息（预填/工具回合）不挂。
           if ((role == "user" || role == "system") && last_msg.contains("content")) {
             auto& content = last_msg["content"];
             if (content.is_string()) {
@@ -723,7 +723,7 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
           }
         }
       }
-      // rc.4 thinkingBudgets：Anthropic 覆盖 thinking.budget_tokens；Gemini 预算型模型写入 thinkingBudget；其余协议给出显式诊断。
+      // thinkingBudgets：Anthropic 覆盖 thinking.budget_tokens；Gemini 预算型模型写入 thinkingBudget；其余协议给出显式诊断。
       if (!profile_.thinking_budgets.empty() && body_json.is_object()) {
         const std::optional<int64_t> budget = pickThinkingBudget(profile_.thinking_budgets, reasoning_spec.canonical_effort);
         if (wire_protocol == "anthropic-messages") {
@@ -742,7 +742,7 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
                        "Provider=" + profile_.provider_id + " model=" + effective_req.selection.model +
                            ": thinkingBudgets is ignored for Gemini thinking-level models (pi-ai only honors it for thinkingBudget models)");
             } else if (budget.has_value() && *budget > 0 && tc.contains("thinkingLevel")) {
-              // 预算型 Gemini：pi-ai 用 thinkingBudget 而非 thinkingLevel；用显式档位预算替换 DSH-N 原本下发的 thinkingLevel。
+              // 预算型 Gemini：用 thinkingBudget 而非 thinkingLevel；用显式档位预算替换 DSH-N 原本下发的 thinkingLevel。
               tc.erase("thinkingLevel");
               tc["thinkingBudget"] = *budget;
             }
@@ -761,18 +761,18 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
       http_req.url = endpoint;
       http_req.body = body_json.dump();
       http_req.idle_timeout_ms = effective_req.idle_timeout_ms;
-      // rc.4 timeoutMs 是整次请求超时预算（pi-ai options.timeoutMs），映射到传输层总超时。
+      // timeoutMs 是整次请求超时预算，映射到传输层总超时。
       if (profile_.timeout_ms.has_value() && *profile_.timeout_ms > 0) {
         http_req.total_timeout_ms = *profile_.timeout_ms;
       }
       http_req.allow_redirects = false;
-      // 对齐原版 attributionHeaders()：所有 LLM 请求统一发送产品 User-Agent
+      // 所有 LLM 请求统一发送产品 User-Agent
       http_req.headers.emplace_back("User-Agent", net::defaultUserAgent());
       http_req.headers.emplace_back("Content-Type", "application/json");
       http_req.headers.emplace_back("Accept", "text/event-stream");
       if (is_bedrock_proto) upsertHeader(http_req.headers, "Accept", "application/vnd.amazon.eventstream");
       if (is_codex_proto) http_req.headers.emplace_back("originator", "pi");
-      // pi-ai 目录模型自带的请求头（Copilot 客户端标识、NVIDIA NVCF 等）；协议/认证保留头稍后由认证与协议层覆盖。
+      // 目录模型自带的请求头（Copilot 客户端标识、NVIDIA NVCF 等）；协议/认证保留头稍后由认证与协议层覆盖。
       if (catalog_model != nullptr) {
         for (const auto& [hk, hv] : catalog_model->headers) {
           if (detail::eqAsciiIgnoreCase(hk, "Content-Type") || detail::eqAsciiIgnoreCase(hk, "Accept") ||
@@ -783,7 +783,7 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
           upsertHeader(http_req.headers, hk, hv);
         }
       }
-      // rc.4 路由自定义请求头（llm-pi-ai.providers.<id>.headers）：排在模型自带头之后、认证头之前。
+      // 路由自定义请求头：排在模型自带头之后、认证头之前。
       for (const auto& [hk, hv] : profile_.headers) {
         if (hk.empty() || hv.empty()) continue;
         if (detail::eqAsciiIgnoreCase(hk, "Content-Length") || detail::eqAsciiIgnoreCase(hk, "Host") ||
@@ -797,7 +797,7 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
       }
       // Harness attribution wins：User-Agent 始终为产品标识（覆盖目录模型自带的 Copilot User-Agent）。
       upsertHeader(http_req.headers, "User-Agent", net::defaultUserAgent());
-      // 协议自动头一律 upsert：与 route headers / 模型 headers 同名时替换而不是重复（rc.4 不发送重复头）。
+      // 协议自动头一律 upsert：与 route headers / 模型 headers 同名时替换而不是重复。
       if (!effective_req.deepseek_ext.session_id.empty()) {
         const bool is_openrouter = (endpoint.find("openrouter.ai") != std::string::npos);
         if (is_openrouter) {

@@ -570,7 +570,7 @@ public:
       return {"INVALID_ARGS: 'todos' must be an array", true};
     }
 
-    // 严格对齐原版 tool-todo：仅落盘经校验的 { content, status }，剔除多余字段并拒绝非法项
+    // 仅落盘经校验的 { content, status }，剔除多余字段并拒绝非法项
     nlohmann::json canonical_todos = nlohmann::json::array();
     int pending = 0, in_progress = 0, completed = 0;
     for (const auto& item : *list) {

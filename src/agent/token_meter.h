@@ -30,7 +30,7 @@ TokenMeasurement measureConversationTokens(const std::vector<compat::SessionEven
                                            const std::vector<llm::ToolSchema>& active_tools = {},
                                            bool model_supports_images = true);
 
-// 按模型上下文窗口、输出预算与压缩余量动态计算自动压缩触发阈值（对齐原版 compaction-basic/config.ts）
+// 按模型上下文窗口、输出预算与压缩余量动态计算自动压缩触发阈值
 int64_t computeAutoCompactTrigger(int64_t context_window,
                                   int max_output_tokens,
                                   int64_t configured_override = 0,

@@ -171,7 +171,7 @@ Result<void> saveSingleJsonUnit(const std::filesystem::path& storages_root,
 
 namespace {
 
-// 对齐原版 storage-json/per-record-unit.ts 的 SAFE_KEY_RE：仅允许 [a-zA-Z0-9_-]+
+// per-record 键名规则 SAFE_KEY_RE：仅允许 [a-zA-Z0-9_-]+
 bool isSafePerRecordKey(std::string_view key) noexcept {
   if (key.empty()) return false;
   for (char c : key) {
@@ -317,7 +317,7 @@ Result<void> WorkspaceStore::save(const WorkspaceSnapshot& snap) const {
       {"archivedSessionIds", snap.archived_session_ids},
       {"pinnedSessionIds", snap.pinned_session_ids},
   };
-  // 对齐原版 workspaceDomainState: defaultWorkspaceId 为 z.string().optional()，空值必须省略而非写 null
+  // workspaceDomainState: defaultWorkspaceId 可选，空值必须省略而非写 null
   if (snap.default_workspace_id.has_value() && !snap.default_workspace_id->empty()) {
     g["defaultWorkspaceId"] = *snap.default_workspace_id;
   }

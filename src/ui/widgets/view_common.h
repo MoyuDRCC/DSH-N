@@ -50,7 +50,7 @@ uint64_t markdownImageCacheVersion(const std::shared_ptr<AppController>& ctrl) n
 // 计算当前主内容区可用宽度（扣除侧栏与右侧工作台）
 float resolveCenterPaneWidth(const std::shared_ptr<AppController>& ctrl);
 
-// 平滑数值过渡状态（对齐原版 cubic-bezier(0.4, 0, 0.2, 1)，静默期零定时器与零 CPU）
+// 平滑数值过渡状态（cubic-bezier(0.4, 0, 0.2, 1)，静默期零定时器与零 CPU）
 struct SmoothTransition {
   float value = 0.f;
   float from = 0.f;
@@ -68,13 +68,13 @@ float stepSmoothTransition(const std::shared_ptr<SmoothTransition>& st,
                            double duration_ms = 260.0,
                            bool snap = false);
 
-// 带 120ms 0°↔180° 平滑旋转微动效的下拉箭头（对齐原版 PermissionSelect .chevron，内置 Key 隔离条件调用）
+// 带 120ms 0°↔180° 平滑旋转微动效的下拉箭头（内置 Key 隔离条件调用）
 void renderAnimatedChevron(bool open,
                            float size,
                            el::Color color,
                            el::ui::MemoCallSite site = el::ui::MemoCallSite::current());
 
-// 对齐原版 ConversationRoot 的共享宽度轴：clamp(680, col * 0.64, 880)
+// 共享内容宽度轴：clamp(680, col * 0.64, 880)
 float resolveChatContentWidth(const std::shared_ptr<AppController>& ctrl);
 
 // 响应式水平居中单栏容器
@@ -101,12 +101,12 @@ void renderHoverSurface(el::LayoutKind layout,
 // Windows 11 规格原生矢量窗口控制按钮（46×40，关闭按钮悬停红底白图标）
 void renderWindowCaptionButtons(const DshPalette& pal);
 
-// 原版 Windows 40px 顶部标题栏（承载侧栏切换、折叠态新会话、拖拽区与窗口控制按钮）
+// Windows 40px 顶部标题栏（承载侧栏切换、折叠态新会话、拖拽区与窗口控制按钮）
 void renderWindowsTitleBar(const std::shared_ptr<AppController>& ctrl,
                            const DshPalette& pal,
                            el::State<double> last_drag_click);
 
-// 左上角 16px 圆角嵌合画布框架（对齐原版 [data-windows-titlebar] .centerCol）
+// 左上角 16px 圆角嵌合画布框架
 void renderRoundedCanvasFrame(const DshPalette& pal, bool round_top_left, el::Slot content);
 
 // 极简发丝拖拽分隔条（hit_width 控制实际可命中宽度，offset_x 用于在覆盖层中居中跨骑边界）
@@ -142,7 +142,7 @@ void renderSmallIconBtn(float box_sz,
                         bool active = false,
                         float radius = 8.f);
 
-// 行内透明底悬停图标按钮（对齐原版 Rows.module.css .iconButton：无背景色块，悬停仅前景从灰变深）
+// 行内透明底悬停图标按钮（无背景色块，悬停仅前景从灰变深）
 void renderRowInlineIconBtn(float box_sz,
                             DshIcon icon,
                             float icon_sz,
@@ -150,10 +150,10 @@ void renderRowInlineIconBtn(float box_sz,
                             el::Color hover_col,
                             std::function<void()> onClick);
 
-// 渲染原版风格快捷键键帽（深色 Tooltip 内 16px/18%白底，亮/暗按钮内 18px 柔底）
+// 渲染快捷键键帽（深色 Tooltip 内 16px/18%白底，亮/暗按钮内 18px 柔底）
 void renderShortcutKeycap(std::wstring_view shortcut, bool on_dark_tooltip = false);
 
-// 原版风格紧凑无箭头深色 Tooltip（8px 圆角、3×7 内边距，支持右侧 16px 半透明亮底快捷键键帽）
+// 紧凑无箭头深色 Tooltip（8px 圆角、3×7 内边距，支持右侧 16px 半透明亮底快捷键键帽）
 void renderDshTooltip(std::wstring_view label,
                       el::Placement placement,
                       el::Slot child,

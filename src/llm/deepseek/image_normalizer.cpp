@@ -55,7 +55,7 @@ namespace {
 
 constexpr int64_t kMaxRawImageBytes = 32LL * 1024 * 1024;
 constexpr int64_t kMaxNormalizedBytes = 32LL * 1024 * 1024;
-// 原版 DeepSeek 请求图软字节目标：质量梯度内优先不超过 2 MiB，否则保留最小候选
+// DeepSeek 请求图软字节目标：质量梯度内优先不超过 2 MiB，否则保留最小候选
 constexpr int64_t kMaxRequestTargetBytes = 2LL * 1024 * 1024;
 // 请求图转换身份版本：编码器、质量梯度、几何或预算语义变化时递增，避免复用旧缓存
 constexpr std::string_view kRequestTransformVersion = "request-image-v1-libwebp-jpeg85/75/60";
@@ -237,7 +237,7 @@ bool encodeRgbaAsJpeg(const uint8_t* rgba,
   return !out_bytes.empty();
 }
 
-// 按原版 85/75/60 梯度编码透明 WebP；首个满足字节目标的候选胜出，否则保留最小候选
+// 按 85/75/60 梯度编码透明 WebP；首个满足字节目标的候选胜出，否则保留最小候选
 bool encodeRgbaAsWebp(const uint8_t* rgba,
                       int width,
                       int height,
@@ -252,7 +252,7 @@ bool encodeRgbaAsWebp(const uint8_t* rgba,
     ~PictureGuard() { WebPPictureFree(picture); }
   } guard{&picture};
   config.lossless = 0;
-  config.method = 0;  // 对齐原版 effort=0
+  config.method = 0;  // effort=0
   config.alpha_quality = 100;
   picture.width = width;
   picture.height = height;
@@ -283,7 +283,7 @@ bool encodeRgbaAsWebp(const uint8_t* rgba,
   return !out_bytes.empty();
 }
 
-// 透明图走 WebP、不透明图走 JPEG 的统一规范化编码出口（对齐原版 encodingLadder）
+// 透明图走 WebP、不透明图走 JPEG 的统一规范化编码出口
 bool encodeNormalizedRgba(const uint8_t* rgba,
                           int width,
                           int height,
@@ -544,7 +544,7 @@ void applyExifOrientation(uint8_t* rgba, size_t rgba_size, int& width, int& heig
   height = dh;
 }
 
-// 读取源文件声明的 alpha 通道事实（而非降采样后是否出现透明像素），对齐原版 metadata.hasAlpha
+// 读取源文件声明的 alpha 通道事实（而非降采样后是否出现透明像素）
 bool sourceImageHasAlpha(std::span<const uint8_t> bytes, std::string_view media_type) {
   if (media_type == "image/webp") {
     WebPBitstreamFeatures features;
@@ -676,7 +676,7 @@ int computeV41ImageGridTokens(int width, int height) noexcept {
   if (width <= 0 || height <= 0) return 0;
   const int64_t gx = (static_cast<int64_t>(width) + 41) / 42;
   const int64_t gy = (static_cast<int64_t>(height) + 41) / 42;
-  // 按原版 v41 视觉编码行换行符与起止标记计费公式：gy * (gx + 1) + 2
+  // 按 v41 视觉编码行换行符与起止标记计费公式：gy * (gx + 1) + 2
   const int64_t tokens = gy * (gx + 1) + 2;
   return tokens > INT32_MAX ? INT32_MAX : static_cast<int>(tokens);
 }
@@ -718,7 +718,7 @@ Result<NormalizedImageVariant> normalizeRequestImage(
 
   const bool passthrough_format =
       (meta->media_type == "image/png" || meta->media_type == "image/jpeg" || meta->media_type == "image/webp");
-  // 原版仅在原尺寸满足目标且原字节不超过软目标时直通，不入请求缓存
+  // 仅在原尺寸满足目标且原字节不超过软目标时直通，不入请求缓存
   if (passthrough_format &&
       satisfiesDimensionPolicy(meta->width, meta->height, policy) &&
       static_cast<int64_t>(raw_bytes.size()) <= target_bytes) {
@@ -795,7 +795,7 @@ Result<NormalizedImageVariant> normalizeRequestImage(
   const bool has_alpha = sourceImageHasAlpha(raw_bytes, meta->media_type);
   std::vector<uint8_t> encoded;
   std::string out_mime;
-  // 原版请求期在质量梯度仍超硬上限时按长边循环缩小；只有 1x1 仍超限才失败
+  // 请求期在质量梯度仍超硬上限时按长边循环缩小；只有 1x1 仍超限才失败
   for (;;) {
     std::vector<uint8_t> resized;
     const uint8_t* pixels = decoded_rgba;
@@ -865,7 +865,7 @@ Result<NormalizedImageVariant> normalizeReadImage(std::span<const uint8_t> raw_b
   if (static_cast<int64_t>(raw_bytes.size()) > kReadMaxSourceBytes) {
     return Error::make(ErrorDomain::Format, "IMAGE_TOO_LARGE", "Image exceeds the 50 MiB per-image limit");
   }
-  // PNG 头部自带未旋转尺寸；先按原版顺序检查总像素，再检查单边，inspector 对超大单边可能直接拒绝
+  // PNG 头部自带未旋转尺寸；先检查总像素，再检查单边，inspector 对超大单边可能直接拒绝
   if (raw_bytes.size() >= 24 && raw_bytes[0] == 0x89 && raw_bytes[1] == 0x50 &&
       raw_bytes[2] == 0x4E && raw_bytes[3] == 0x47) {
     const uint32_t png_w = readBe32(raw_bytes.data() + 16);
@@ -939,7 +939,7 @@ Result<NormalizedImageVariant> normalizeReadImage(std::span<const uint8_t> raw_b
     return out;
   }
 
-  // 原版 initialDimensions：先按总像素预算等比缩小，再按长边上限独立向下取整
+  // initialDimensions：先按总像素预算等比缩小，再按长边上限独立向下取整
   auto [final_w, final_h] = requestImageDimensionsOriginal(decoded_w, decoded_h,
                                                            kReadMaxOutputPixels, 0, 0);
   const int budget_long = std::max(final_w, final_h);

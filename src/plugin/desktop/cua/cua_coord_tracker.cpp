@@ -85,7 +85,7 @@ Result<std::pair<int, int>> CuaCoordTracker::mapToDesktopPixel(std::string_view 
                            std::to_string(static_cast<int>(y)) + ") out of screenshot bounds (" +
                            std::to_string(f.img_w) + "x" + std::to_string(f.img_h) + ")");
   }
-  // 将归一化截图坐标按实测窗口像素比例还原，并叠加实时窗口左上角以兼容截屏后纯平移
+  // 将归一化截图坐标按实际窗口像素比例还原，并叠加实时窗口左上角以兼容截屏后纯平移
   const int lx = std::clamp<int>(
       static_cast<int>(std::lround((x * static_cast<double>(live_win.width)) / static_cast<double>(f.img_w))),
       0, live_win.width - 1);

@@ -32,7 +32,7 @@ inline void renderDottedLinkText(std::wstring_view text,
   renderToolDottedLinkText(text, font_size, line_h, color_tok, line_col, std::move(on_click), max_w);
 }
 
-// 原版 read/read_image/web/search 与文件改写行的展开态不展示入参 JSON，只保留 OUT 文本
+// read/read_image/web/search 与文件改写行的展开态不展示入参 JSON，只保留 OUT 文本
 bool isOutputOnlyVariant(ToolVariant v) noexcept {
   return v == ToolVariant::Read || v == ToolVariant::Write || v == ToolVariant::Edit ||
          v == ToolVariant::Patch || v == ToolVariant::Search || v == ToolVariant::Web ||
@@ -60,7 +60,7 @@ uint64_t fnvMixPayload(uint64_t h, std::string_view sv) noexcept {
   return h;
 }
 
-// 返回 true 表示卡片内部已承接右上角 Inspect 胶囊（ToolDetails 键值卡），外层不再重复占位
+// 返回 true 表示卡片内部已承接右上角 Inspect 胶囊（ToolDetails 键值卡），外层不重复占位
 bool renderExpandedToolBody(const std::shared_ptr<AppController>& ctrl,
                             const ChatDisplayItem& item,
                             const DshPalette& pal,
@@ -144,7 +144,7 @@ bool renderExpandedToolBody(const std::shared_ptr<AppController>& ctrl,
       });
     }
 
-    // PTC 程序源代码与统一 OUT 卡片（对齐原版 ToolRow variant=code）
+    // PTC 程序源代码与统一 OUT 卡片（variant=code）
     if (item.isPtcCard()) {
       if (!cache->args_w.empty()) {
         const float code_fs = static_cast<float>(ctrl->codeFontSizePx());
@@ -165,7 +165,7 @@ bool renderExpandedToolBody(const std::shared_ptr<AppController>& ctrl,
       return;
     }
 
-    // 读取/改写/搜索/网页/图片行失败时与原版 ToolRow 一致：不显示 Diff 或入参 JSON，只展示错误 OUT
+    // 读取/改写/搜索/网页/图片行失败时不显示 Diff 或入参 JSON，只展示错误 OUT
     if (item.is_error && isOutputOnlyVariant(item.tool_variant) && !cache->out_w.empty()) {
       renderIoCardBlock(ctrl, {}, cache->out_w, true, true, pal);
       return;
@@ -202,11 +202,11 @@ bool renderExpandedToolBody(const std::shared_ptr<AppController>& ctrl,
       }
     }
 
-    // 代码编辑 / 写入 / 补丁：仅成功态展示 Diff（原版 diffCardModel 对失败调用返回 null）
+    // 代码编辑 / 写入 / 补丁：仅成功态展示 Diff
     if (!item.is_error && (!cache->before_w.empty() || !cache->after_w.empty())) {
       const size_t approx_lines =
           std::max<size_t>(4, static_cast<size_t>(item.diff_added + item.diff_removed) + 6u);
-      // 对齐原版 CHAT_DIFF_MAX_LINES=9：超过 9 行即折叠中段并提供展开
+      // CHAT_DIFF_MAX_LINES=9：超过 9 行即折叠中段并提供展开
       const bool needs_expand = (approx_lines > 9u);
       const float diff_h = full_diff.get()
                                ? std::clamp(static_cast<float>(approx_lines) * 20.f + 56.f, 200.f, 640.f)
@@ -352,7 +352,7 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
     tl_rc = c->rc;
   }
 
-  // 对齐原版 ToolRow：仅无退出码的错误摘要标红，中断态以暖琥珀展示于摘要位，图标与标题保持三阶/二阶灰
+  // 仅无退出码的错误摘要标红，中断态以暖琥珀展示于摘要位，图标与标题保持三阶/二阶灰
   const el::Color fg = (hot && expandable) ? pal.text_secondary : pal.text_tertiary;
   const el::TokenId title_tok = (hot && expandable) ? el::Tk::kColorTextSecondary : el::Tk::kColorTextPlaceholder;
   const el::TokenId summary_tok =
@@ -369,7 +369,7 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
              : std::wstring_view(item.title));
   const ToolVariant row_variant = as_program_source ? ToolVariant::Code : item.tool_variant;
 
-  // 外层 Column 充当原版 [data-inspect-scope]，悬停整块时显现 Inspect 药丸
+  // 外层 Column 充当 [data-inspect-scope]，悬停整块时显现 Inspect 药丸
   el::ui::Column(
       el::Mod().fillMaxWidth(),
       [scope_hover](el::Event& ev) mutable {
@@ -387,7 +387,7 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
                 .cursorShape(expandable ? el::CursorShape::Hand : el::CursorShape::Arrow),
             makeHoverClickHandler(row_hover, expandable, std::move(on_toggle)),
             [&]() {
-              // 对齐原版 DisclosureRow：仅可展开行允许 100ms 业务图标 ↔ 折叠箭头交叉淡换
+              // 仅可展开行允许 100ms 业务图标 ↔ 折叠箭头交叉淡换
               const float ic_sz = 14.f + delta;
               renderCrossFadeSlotChevron(
                   expandable && (hot || is_open), is_open, ic_sz,
@@ -609,7 +609,7 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
               }
             });
 
-        // 展开态工具详情 + 悬停右上角叠层 Inspect 药丸（零底部空白占位，对齐原版 .detailsInspect）
+        // 展开态工具详情 + 悬停右上角叠层 Inspect 药丸（零底部空白占位）
         renderAnimatedDisclosure(expandable && is_open, [&]() {
           el::ui::Stack(el::Mod().fillMaxWidth(), [&]() {
             std::function<void()> inspect_cb;
@@ -635,7 +635,7 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
       });
 }
 
-// 对齐原版 ProgramCallRow + ToolCallTree .nested：聚合展示 PTC 共享活动、×N 计数与描述，外层展开态由 AppController 持久化防滚动丢失
+// 聚合展示 PTC 共享活动、×N 计数与描述，外层展开态由 AppController 持久化防滚动丢失
 void renderProgramCallItem(const std::shared_ptr<AppController>& ctrl,
                            const ChatDisplayItem& item,
                            const DshPalette& pal,

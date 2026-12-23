@@ -804,7 +804,7 @@ Result<McpOAuthClientInfo> McpOAuthClient::ensureClientInfo(const McpOAuthMetada
                                                             bool force_reregister) {
   const std::string server_url = normalizeServerUrl(cfg_.url);
   const std::string issuer = !meta.issuer.empty() ? meta.issuer : originOfUrl(meta.token_endpoint);
-  // 使用完整 redirect_uri（含临时回环端口）计算 client_key，与原版完全互通并避免覆写旧 Grant 绑定的客户端记录
+  // 使用完整 redirect_uri（含临时回环端口）计算 client_key，避免覆写旧 Grant 绑定的客户端记录
   const std::string client_key = computeClientKey(server_url, issuer, redirect_uri);
 
   // 用户显式配置的 clientId：绝不发起动态注册，标记待提交落盘以避免授权取消产生孤儿记录

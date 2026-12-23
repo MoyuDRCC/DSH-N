@@ -16,7 +16,7 @@
 
 namespace dsh::compat {
 
-// 对齐 rc.4 @deepseek-ai/dsh-authorization：按凭据键注册的授权 flow 注册表。
+// 按凭据键注册的授权 flow 注册表。
 // 每个键同时只允许一次尝试；交互（notice/prompt）随请求传入，提问只抵达发起它的界面。
 
 struct AuthorizationMethod {

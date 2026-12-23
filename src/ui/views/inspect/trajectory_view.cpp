@@ -32,7 +32,7 @@ bool containsInsensitiveUtf8(std::string_view hay, std::string_view needle) {
   return it != hay.end();
 }
 
-// 语义泳道色板（对齐原版 TrajectoryTimeline.module.css）
+// 语义泳道色板
 el::Color cellKindColor(TrajectoryCellKind kind, bool is_error) {
   if (is_error) return el::Color(0xFFE05252u);
   switch (kind) {
@@ -176,7 +176,7 @@ std::wstring buildBarTooltipText(const TrajectoryRow& tr, bool en) {
   return tip;
 }
 
-// 紧凑工具栏幽灵按钮（对齐 TrajectoryToolbar.module.css：h=20, r=8, 松开按键生效）
+// 紧凑工具栏幽灵按钮（h=20, r=8, 松开按键生效）
 void renderToolbarGhostBtn(uint64_t key,
                            const DshPalette& pal,
                            std::wstring_view tooltip_txt,
@@ -211,7 +211,7 @@ struct TrajectoryUiState {
   std::string seen_sid;
   uint64_t seen_gen = 0;
   uint64_t seen_focus_rev = 0;
-  bool actual_duration = false;  // 默认等宽块，点击「时长」切入实际时长比例（对齐原版）
+  bool actual_duration = false;  // 默认等宽块，点击「时长」切入实际时长比例
   std::unordered_set<uint64_t> collapsed_keys;
   bool collapse_sub_calls = false;
   int selected_raw_idx = -1;
@@ -510,7 +510,7 @@ void renderTrajectoryToolbar(const std::shared_ptr<AppController>& ctrl,
 
         el::ui::Box(el::Mod().growWeight(1.f));
 
-        // 右侧紧凑搜索框（对齐 TrajectoryToolbar.module.css .search）
+        // 右侧紧凑搜索框
         el::ui::InputProps si;
         si.value = flt;
         si.placeholder = ctrl->tr(L"搜索", L"Search");
@@ -1001,7 +1001,7 @@ void renderTrajectoryTab(const std::shared_ptr<AppController>& ctrl, const DshPa
     else if (st->vl_api.scrollToIndex) st->vl_api.scrollToIndex(filt.selected_v_idx);
   }
 
-  // 全宽无留白三段结构（对齐原版 views.module.css：Toolbar + 50px Timeline + Split Table/Inspector）
+  // 全宽无留白三段结构（Toolbar + 50px Timeline + Split Table/Inspector）
   el::ui::Column(
       el::Mod().fillMaxWidth().growWeight(1.f).background(pal.bg_surface).clipContent(),
       [&]() {

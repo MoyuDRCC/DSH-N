@@ -97,7 +97,7 @@ void drawRoundedCanvasOverlay(const void* vp, el::Canvas& cv) {
     constexpr float kKappa = 0.55228475f;
     const float c = r * (1.f - kKappa);
 
-    // 用标题栏/侧栏同色覆盖左上圆弧外侧三角区，形成无锯齿嵌入式圆角（对齐原版 Windows 画布无硬描边）
+    // 用标题栏/侧栏同色覆盖左上圆弧外侧三角区，形成无锯齿嵌入式圆角
     el::Path mask;
     mask.moveTo(x - 0.5f, y - 0.5f)
         .lineTo(x + r, y - 0.5f)
@@ -378,7 +378,7 @@ void renderCenteredColumn(const std::shared_ptr<AppController>& ctrl,
   el::ui::Column(
       el::Mod().fillMaxWidth().alignItems(el::Align::Center),
       [&]() {
-        // 对齐原版 ChatView.module.css .column（width: 100%; max-width）：交叉轴按 min(父可用宽, col_w) 居中且窄屏平滑收缩不溢出
+        // 内容列（width: 100%; max-width）：交叉轴按 min(父可用宽, col_w) 居中且窄屏平滑收缩不溢出
         el::ui::Column(
             el::Mod().fillMaxWidth().maxSize(col_w, el::kInfinity).gapSize(gap),
             std::move(content));
@@ -476,7 +476,7 @@ void renderWindowsTitleBar(const std::shared_ptr<AppController>& ctrl,
           .alignItems(el::Align::Center),
       [last_drag_click](el::Event& ev) { return handleTitleBarDragOrMaximize(last_drag_click, ev); },
       [&]() {
-        // 左侧固定 28×28 侧栏展开/收起按钮（对齐原版 SidebarRoot.module.css left: 12px + 快捷键键帽 Tooltip）
+        // 左侧固定 28×28 侧栏展开/收起按钮（left: 12px + 快捷键键帽 Tooltip）
         el::ui::Key(0x54425342u, [&]() {
           const bool show_update_badge = !ctrl->isSidebarOpen() && hasDesktopUpdateBadge(ctrl);
           std::wstring toggle_tip(
@@ -517,7 +517,7 @@ void renderWindowsTitleBar(const std::shared_ptr<AppController>& ctrl,
               formatShortcutDisplay(ctrl->config(), "workbench.toggleSidebar"), 450);
         });
 
-        // 侧栏收起时，按原版 Windows 标题栏规范在 left: 48px 位置提供「新会话」快捷按钮
+        // 侧栏收起时，按 Windows 标题栏规范在 left: 48px 位置提供「新会话」快捷按钮
         if (!ctrl->isSidebarOpen()) {
           el::ui::Key(0x54424E57u, [&]() {
             renderDshTooltip(
@@ -533,7 +533,7 @@ void renderWindowsTitleBar(const std::shared_ptr<AppController>& ctrl,
           });
         }
 
-        // 对齐原版 Windows 标题栏菜单条（preload-menu.ts）：应用 / 编辑
+        // Windows 标题栏菜单条：应用 / 编辑
         auto sendEditChord = [](uint16_t vk, bool with_ctrl) {
 #ifdef _WIN32
           el::postDelayed(0.03, [vk, with_ctrl]() {

@@ -36,7 +36,7 @@ std::vector<std::string> jsonStringVec(const nlohmann::json& j, const char* key)
   return out;
 }
 
-// 将按住输入记录整理为原版 getHeldInputs / releaseHeldInputs 的条目形状。
+// 将按住输入记录整理为 getHeldInputs / releaseHeldInputs 的条目形状。
 // appHandle 为按下时使用的句柄；windowId 为当时解析到的 DSH-N 窗口 ID；mode 区分后台窗口消息与系统输入。
 nlohmann::json heldInputToUpstream(const CuaHeldInput& h) {
   nlohmann::json row = nlohmann::json::object();
@@ -391,7 +391,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
       arm_emergency_link ? yield_.get() : nullptr, &exec_stop_src, cancel_on_pause);
 
   if (check_yield) {
-    // 静默探针策略来自上游 inputGap；show 可为 'off'，其余按事件集合选择键盘或全输入。
+    // 静默探针策略来自 inputGap；show 可为 'off'，其余按事件集合选择键盘或全输入。
     const CuaInputGapPolicyConfig* gap_cfg = nullptr;
     if (act == "activate" || act == "launch_app") gap_cfg = &cfg.input_gap.activate;
     else if (act == "show") gap_cfg = &cfg.input_gap.show;
@@ -535,7 +535,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
 
   CuaBackendResponse res;
   if (act == "permission_status") {
-    // 原版 Windows DesktopSession.Status 的形状：会话锁屏状态可为 null，captureAvailable 为系统捕获能力探测。
+    // Windows DesktopSession.Status 的形状：会话锁屏状态可为 null，captureAvailable 为系统捕获能力探测。
     const auto env = queryNativeEnvStatus();
     nlohmann::json helper = nlohmann::json::object();
 #ifdef _WIN32
@@ -543,7 +543,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     const DWORD exe_len = GetModuleFileNameW(nullptr, exe_buf.data(), static_cast<DWORD>(exe_buf.size()));
     if (exe_len > 0 && exe_len < exe_buf.size()) {
       exe_buf.resize(exe_len);
-      // rc.4 Windows DesktopSession：helper 固定报告 dsh-cua-windows 名称（宿主 exe 路径仅作诊断）。
+      // Windows DesktopSession：helper 固定报告 dsh-cua-windows 名称（宿主 exe 路径仅作诊断）。
       helper["path"] = utf::wideToUtf8(exe_buf);
       helper["name"] = "dsh-cua-windows";
     }
@@ -556,15 +556,15 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     out["helper"] = std::move(helper);
     res = makeOkJson(std::move(out));
   } else if (act == "application_icons") {
-    // 原版 applicationIcons：仅返回读到 artwork 的路径键；缺失目标跳过，不视为错误。
+    // applicationIcons：仅返回读到 artwork 的路径键；缺失目标跳过，不视为错误。
     if (!args.contains("paths") || !args["paths"].is_array()) {
       return makeFail("INVALID_ARGUMENT", "paths must be an array");
     }
     nlohmann::json icons = nlohmann::json::object();
-    // 原版 protocol.ts ApplicationIcon = z.string().max(65536)，超限条目不得进入响应。
+    // ApplicationIcon = z.string().max(65536)，超限条目不得进入响应。
     constexpr size_t kApplicationIconMaxLength = 65536;
     for (const auto& item : args["paths"]) {
-      // 与 native 请求的取消信号对齐：长图标列表逐项检查，取消后立即停止读取与编码。
+      // 遵循 native 请求的取消信号：长图标列表逐项检查，取消后立即停止读取与编码。
       if (stop.stop_requested()) return makeFail("CANCELLED", "Operation cancelled");
       if (!item.is_string() || item.get_ref<const std::string&>().empty()) {
         return makeFail("INVALID_ARGUMENT", "paths must contain nonempty strings");
@@ -576,7 +576,7 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     }
     res = makeOkJson(std::move(icons));
   } else if (act == "request_permission" || act == "open_permission_settings") {
-    // 原版 Windows native 与 macOS 不同：没有可请求/可打开的系统权限开关，固定返回 UNSUPPORTED。
+    // Windows native 与 macOS 不同：没有可请求/可打开的系统权限开关，固定返回 UNSUPPORTED。
     return makeFail("UNSUPPORTED", "Windows desktop access has no macOS permission switches; inspect the Windows session status");
   } else if (act == "get_held_inputs") {
     res = makeOkJson(heldInputsToUpstream(input_.heldInputs(sid)));

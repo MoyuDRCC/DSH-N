@@ -150,7 +150,7 @@ GoalRecord GoalRecord::fromJson(const nlohmann::json& j) {
   if (!j.is_object()) return g;
   g.id = j.value("id", std::string{});
   g.objective = j.value("objective", std::string{});
-  // 兼容原版 goal/change 的 phase/roundsStarted/maxGoalRounds 与 DSH-N 扁平字段
+  // 兼容 goal/change 的 phase/roundsStarted/maxGoalRounds 与 DSH-N 扁平字段
   if (j.contains("phase") && j["phase"].is_string()) {
     const std::string ph = j["phase"].get<std::string>();
     g.status = (ph == "complete") ? "completed" : ph;
@@ -224,7 +224,7 @@ std::optional<GoalRecord> reconstructActiveGoal(const std::vector<compat::Sessio
     } else if (ev.type == "user/message" && current.has_value() && ev.data.is_object() &&
                ev.data.contains("source") && ev.data["source"].is_object() &&
                ev.data["source"].value("kind", std::string{}) == "goal") {
-      // 对齐原版 fold.ts：goal 续航轮次由已落盘的 user/message(source.kind=="goal") 推进 roundsStarted
+      // goal 续航轮次由已落盘的 user/message(source.kind=="goal") 推进 roundsStarted
       const auto& src = ev.data["source"];
       if (src.value("goalId", std::string{}) == current->id &&
           src.contains("round") && src["round"].is_number_integer()) {

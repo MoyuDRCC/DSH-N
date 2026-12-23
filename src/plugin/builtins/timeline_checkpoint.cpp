@@ -96,7 +96,7 @@ PreparedCheckpointImport prepareCheckpointImport(std::string_view session_id,
                     : ("tree-" + digest.substr(0, 12));
   out.title = title.empty() ? "Imported Plan" : title;
 
-  // 导入时将原本 active 的叶任务重置为 paused，等待显式续作（对齐原版 checkpoint.ts restore）
+  // 导入时将原本 active 的叶任务重置为 paused，等待显式续作
   std::unordered_set<std::string> parent_ids;
   for (const auto& tj : src_tree["tasks"]) {
     if (tj.is_object() && normalizeStatus(tj.value("status", std::string{"pending"})) != "retired" &&
@@ -133,7 +133,7 @@ PreparedCheckpointImport prepareCheckpointImport(std::string_view session_id,
   else if (cj.contains("annotations") && cj["annotations"].is_array()) raw_anns = &cj["annotations"];
   if (raw_anns) {
     for (const auto& aj : *raw_anns) {
-      // 对齐原版 importRecordSchema：单次导入批注总数上限 512，且 task 目标必须在 imported_tree.tasks 中存在
+      // 单次导入批注总数上限 512，且 task 目标必须在 imported_tree.tasks 中存在
       if (imp_anns.size() >= 512) break;
       if (!aj.is_object() || aj.contains("control")) continue;
       const std::string atxt = utf::capUtf8Prefix(trimAscii(aj.value("text", std::string{})), 4000);
@@ -170,7 +170,7 @@ PreparedCheckpointImport prepareCheckpointImport(std::string_view session_id,
     }
   }
 
-  // 构建完整标准化 TimelineTreeView 并按原版 importRecordSchema 序列化为嵌套 tree + annotations
+  // 构建完整标准化 TimelineTreeView 并序列化为嵌套 tree + annotations
   TimelineTreeView imported_tree;
   imported_tree.id = out.tree_id;
   imported_tree.title = out.title;

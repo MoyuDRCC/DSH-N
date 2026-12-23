@@ -44,7 +44,7 @@ bool mergeAndSavePluginStates(const std::shared_ptr<dsh::compat::ConfigStore>& c
   return true;
 }
 
-// 对齐 rc.4 apps/cli/src/plugin.ts versionCommand：allow-version / revoke-version / version-exemptions
+// allow-version / revoke-version / version-exemptions
 int cmdPluginVersionExemptions(const std::string& sub, int argc, char** argv) {
   const auto home = dsh::compat::resolveDshHome();
   std::string package_version;
@@ -156,7 +156,7 @@ int cmdPlugins(int argc, char** argv) {
   dsh::plugin::registerHeadlessBuiltinPlugins(mgr, cfg);
   mgr.discoverBundles();
   mgr.applySavedStates(cfg.plugins);
-  // 仅对 install/update/rollback 按需拉起 connector-runtime（供上游技能预热与启用）；
+  // 仅对 install/update/rollback 按需拉起 connector-runtime（供技能预热与启用）；
   // list/inspect/pack/uninstall 与启停操作跳过全量 startAll()，避免无谓拉起用户 MCP 与 CLI 探活子进程
   if (sub == "install" || sub == "update" || sub == "rollback") {
     (void)mgr.setPluginEnabled("connector-runtime", true);

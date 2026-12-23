@@ -71,8 +71,8 @@ void renderPackagePreviewCard(const std::shared_ptr<AppController>& ctrl,
           renderPluginDetailText(pdesc, 12.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth());
         }
 
-        // 宿主版本 preflight 未通过：按 rc.4 原文说明并阻止安装
-        // requirements 格式对齐 rc.4 presentation.ts：'<name> <range>' 以 ', ' 连接；无法给出具名要求时用 reasonIncompatibleVersionUnnamed
+        // 宿主版本 preflight 未通过：给出说明并阻止安装
+        // requirements 格式：'<name> <range>' 以 ', ' 连接；无法给出具名要求时用 reasonIncompatibleVersionUnnamed
         if (!info.host_compatibility.compatible) {
           std::string requirements;
           if (info.host_compatibility.unmet.is_object()) {
@@ -96,7 +96,7 @@ void renderPackagePreviewCard(const std::shared_ptr<AppController>& ctrl,
                 msg.replace(pos, from.size(), value);
               }
             };
-            // rc.4：{plugin} 为 '<名>@<版本>'，{requirements} 为 '名字 范围' 列表
+            // {plugin} 为 '<名>@<版本>'，{requirements} 为 '名字 范围' 列表
             replaceToken(L"{plugin}", utf::utf8ToWide((m.package_name.empty() ? m.id : m.package_name) + "@" + m.version));
             replaceToken(L"{runtime}", utf::utf8ToWide(std::string(plugin::hostRuntimeVersion())));
             replaceToken(L"{requirements}", utf::utf8ToWide(requirements));

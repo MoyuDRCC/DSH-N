@@ -28,7 +28,7 @@ void renderContextInjectionItem(const std::shared_ptr<AppController>& ctrl,
                                 float body_fs,
                                 float secondary_fs);
 
-// 对话中段系统提示词增量更新行（对齐原版 SystemPromptRow + SystemSectionsBody）
+// 对话中段系统提示词增量更新行
 void renderSystemPromptItem(const std::shared_ptr<AppController>& ctrl,
                             const ChatDisplayItem& item,
                             const DshPalette& pal,

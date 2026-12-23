@@ -28,7 +28,7 @@ namespace dsh::ui {
 
 class AppController;
 
-// 官方连接器四阶段即时安装向导阶段（对齐原版 InstallState 生命周期）
+// 官方连接器四阶段即时安装向导阶段（InstallState 生命周期）
 enum class ConnectorInstallStage : uint8_t {
   Idle = 0,
   Confirmed = 1,

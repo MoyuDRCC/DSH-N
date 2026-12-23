@@ -30,7 +30,7 @@ constexpr uint64_t fnv1a64(std::string_view s) noexcept {
   return h;
 }
 
-// 渲染 15 类活动主导图标（严格对齐原版 ChatGroupSeat PROCESS_ICONS）
+// 渲染 15 类活动主导图标
 void renderProcessActivityIcon(uint8_t cat_raw, float size, el::Color color) {
   switch (static_cast<ProcessActivityCategory>(cat_raw)) {
     case ProcessActivityCategory::Thinking:  renderDshIcon(DshIcon::ThinkBulb, size, color); return;
@@ -52,7 +52,7 @@ void renderProcessActivityIcon(uint8_t cat_raw, float size, el::Color color) {
   renderDshIcon(DshIcon::Sparkle, size, color);
 }
 
-// 渲染整轮耗时标题：数字段切换等宽字体以获得等宽数字对齐（对齐原版 TurnProcessNodeView .durationNumber）
+// 渲染整轮耗时标题：数字段切换等宽字体以获得等宽数字对齐
 void renderTurnProcessLabel(std::wstring_view title, float font_size, el::TokenId color_tok) {
   const float line_h = 24.f + (font_size - 14.f);
   el::ui::Row(el::Mod().alignItems(el::Align::Center).clipContent(), [&]() {
@@ -78,7 +78,7 @@ void renderTurnProcessLabel(std::wstring_view title, float font_size, el::TokenI
   });
 }
 
-// 零分配剥离模型思维链前置的 <signature>...</signature> 元数据块及前导空白（对齐原版 reasoning-text.ts）
+// 零分配剥离模型思维链前置的 <signature>...</signature> 元数据块及前导空白
 std::wstring_view trimLeadingReasoningSignature(std::wstring_view raw) noexcept {
   size_t b = 0;
   while (b < raw.size()) {
@@ -171,7 +171,7 @@ std::wstring normalizePreviewParagraph(std::wstring_view para, size_t cap = 160u
   return out;
 }
 
-// 提取流式思考最新非空段落预览（对齐原版 process-activity.ts：\r?\n[\t ]*\r?\n 分段，折叠换行并 160 字省略截断）
+// 提取流式思考最新非空段落预览（\r?\n[\t ]*\r?\n 分段，折叠换行并 160 字省略截断）
 std::wstring extractLatestReasoningPreview(std::wstring_view sr_raw) {
   const std::wstring_view sr = trimLeadingReasoningSignature(sr_raw);
   if (sr.empty()) return {};

@@ -101,9 +101,9 @@ ProviderEditorDraft makeDraftFromProvider(const compat::ModelRouteProfile& p) {
   d.models_overridden = p.models_overridden;
   d.models = p.models;
   // 按 llm 目录的协议支持信息过滤草稿（UI 的 builtinThirdPartyCatalogSpecs 已剔除不支持 provider；
-  // 这里兼容 rc.4 配置/旧版展开列表中的 models）；rc.4 最小配置仍以目录模型补齐草稿，避免显示为空列表。
+  // 这里兼容配置中已展开的 models）；最小配置仍以目录模型补齐草稿，避免显示为空列表。
   if (catalog_provider != nullptr) {
-    // rc.4 目录路由 models: [] 等同省略：空数组按继承目录处理，不视为“已自定义为空目录”。
+    // 目录路由 models: [] 等同省略：空数组按继承目录处理，不视为“已自定义为空目录”。
     if (p.models.empty()) d.models_overridden = false;
     const bool route_override = p.api_explicit && !p.protocol.empty();
     const bool route_override_supported = route_override && llm::isSupportedCatalogProtocol(p.protocol);
@@ -134,7 +134,7 @@ ProviderEditorDraft makeDraftForDeepSeek(const compat::NativeUiConfig& cfg) {
   d.protocol = L"deepseek-messages";
   d.base_url = utf::utf8ToWide(cfg.deepseek_base_url);
   d.key_ref = "DEEPSEEK_API_KEY";
-  // rc.4：空 models 列表等同省略，继承默认目录。
+  // 空 models 列表等同省略，继承默认目录。
   d.models_overridden = cfg.deepseek_models_overridden && !cfg.deepseek_models.empty();
   d.models = d.models_overridden ? cfg.deepseek_models : defaultDeepSeekCatalog();
   populateRetryDraft(d, cfg.deepseek_retry_policy);
@@ -264,7 +264,7 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
     }
   }
 
-  // 实时校验状态（决定底部提交按钮禁用态与下一步提示 hint，严格对齐 ProviderEditor / CustomProviderCard）
+  // 实时校验状态（决定底部提交按钮禁用态与下一步提示 hint）
   const std::string route_u = utf::wideToUtf8(snap.route_id);
   const bool route_invalid = is_create_custom && !route_u.empty() && !isValidRouteId(route_u);
   bool route_taken = false;
@@ -339,7 +339,7 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
 
   el::Modifier root_mod = el::Mod().fillMaxWidth().gapSize(14.f);
   if (!nested_in_card) {
-    // 对齐原版 .editor：浅色 #F5F6F7 / 深色 #353638（比弹窗底亮一层），16px 圆角
+    // 编辑器底色：浅色 #F5F6F7 / 深色 #353638（比弹窗底亮一层），16px 圆角
     root_mod.background(pal.bg_module_platform).radius(16.f).padding(16.f, 14.f);
   }
 
@@ -364,7 +364,7 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
       });
     }
 
-    // 分支 A：新建自定义模型 API（严格单列垂直堆叠，对齐 CustomProviderCard.tsx）
+    // 分支 A：新建自定义模型 API（单列垂直堆叠）
     if (is_create_custom) {
       el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
         renderModelsFieldLabel(L"Provider ID", pal);
@@ -455,7 +455,7 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
       renderModelCatalogEditor(ctrl, pal, draft_st, false, true, true, reasoning_rule,
                                probe_blocked, probe_blocked_tip);
     } else {
-      // 分支 B：编辑已有提供商或添加内置目录提供商（对齐 ProviderEditor.tsx：API Key -> 模型目录默认展开 -> 自定义高级折叠）
+      // 分支 B：编辑已有提供商或添加内置目录提供商（API Key -> 模型目录默认展开 -> 自定义高级折叠）
       renderApiKeyField(ctrl, pal, draft_st, is_deepseek, false, needs_key, key_err);
 
       // 模型目录编辑器置于顶层默认展开，无需先展开“自定义设置”
@@ -546,7 +546,7 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
             }
           });
 
-          // 自定义声明路由展示 API 协议选择（紧跟 API 地址下方，宽限 240px，四协议完全对齐原版）
+          // 自定义声明路由展示 API 协议选择（紧跟 API 地址下方，宽限 240px）
           if (is_custom_declared) {
             el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
               renderModelsFieldLabel(ctrl->tr(L"API 协议", L"API protocol"), pal);
@@ -598,7 +598,7 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
       el::ui::Text(hp, el::Mod().fillMaxWidth());
     }
 
-    // 底部操作行（对齐 EditorFooter.tsx：左侧轮廓「取消」，右侧高对比主按钮「保存 / 创建提供商」）
+    // 底部操作行（左侧轮廓「取消」，右侧高对比主按钮「保存 / 创建提供商」）
     el::ui::Row(el::Mod().fillMaxWidth().justifyContent(el::Justify::End).gapSize(8.f), [&]() {
       renderSecondaryOutlineBtn(pal, ctrl->tr(L"取消", L"Cancel"), false, false,
                                 [open_editor_id, on_close_override]() mutable {
@@ -670,7 +670,7 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
             const std::string dname_u = trimUtf8(utf::wideToUtf8(d.display_name));
             prof.display_name = dname_u.empty() ? pid : dname_u;
             prof.protocol = utf::wideToUtf8(d.protocol);
-            // rc.4：自定义声明路由必须显式写 api；目录路由的协议来自目录逐模型数据，仅原配置显式 api 覆盖时保留标记。
+            // 自定义声明路由必须显式写 api；目录路由的协议来自目录逐模型数据，仅原配置显式 api 覆盖时保留标记。
             prof.api_explicit = is_custom_declared;
             prof.base_url = trimUtf8(utf::wideToUtf8(d.base_url));
             const compat::ModelRouteProfile* existing_provider = nullptr;
@@ -696,7 +696,7 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
                 prof.api_key_env = existing_provider->api_key_env;
               }
             } else {
-              // 对齐原版 CustomProviderCard.tsx：无密钥自定义提供商留空 api_key_env，不误显红点
+              // 无密钥自定义提供商留空 api_key_env，不误显红点
               const bool custom_keyless = key_val.empty() &&
                                           (is_create_mode || d.clear_saved_key ||
                                            !ctrl->describeCredentialRef(d.key_ref).configured);
@@ -713,9 +713,9 @@ void renderProviderEditorBody(const std::shared_ptr<AppController>& ctrl,
             prof.is_catalog = !is_custom_declared;
             prof.models_overridden = is_custom_declared ? true : d.models_overridden;
             prof.models = std::move(d.models);
-            // rc.4：目录路由空 models 等同省略继承目录；保存层归一，避免把 models: [] 写回配置。
+            // 目录路由空 models 等同省略继承目录；保存层归一，避免把 models: [] 写回配置。
             if (!is_custom_declared && prof.models.empty()) prof.models_overridden = false;
-            // 设置页 UI 不编辑 rc.4 高级路由字段：保存时从现有配置原样带过，避免被整条覆盖丢失；
+            // 设置页 UI 不编辑高级路由字段：保存时从现有配置原样带过，避免被整条覆盖丢失；
             // 用户手工改写模型目录后不再保留 modelOverrides（运行期只对目录默认模型应用覆盖）。
             for (const auto& existing : ctrl->config().custom_providers) {
               if (existing.provider_id != pid) continue;

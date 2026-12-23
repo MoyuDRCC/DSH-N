@@ -373,12 +373,12 @@ void testCordisPatchParsingAndOpenAiResponses() {
     CHECK(after_shared_save.find("!!js/function") != std::string::npos);
     CHECK(after_shared_save.find("custom-third-party-entry") != std::string::npos);
     CHECK(after_shared_save.find("transport: streamable-http") != std::string::npos);
-    // 验证逐项增量保留：未改动的 k40 与 mcp-dbx 均字节级保留原版高级字段（headers / cwd / reconnect）
+    // 验证逐项增量保留：未改动的 k40 与 mcp-dbx 均字节级保留高级字段（headers / cwd / reconnect）
     CHECK(after_shared_save.find("X-Trace: \"1\"") != std::string::npos);
     CHECK(after_shared_save.find("cwd: /srv/dbx") != std::string::npos);
     CHECK(after_shared_save.find("maxRetries: 5") != std::string::npos);
 
-    // 验证外部变更热重载：未改动时返回 false；原版修改 cordis.patch.yml 后返回 true 且保留 DSH-N 独有字段
+    // 验证外部变更热重载：未改动时返回 false；外部修改 cordis.patch.yml 后返回 true 且保留 DSH-N 独有字段
     auto live_cfg = mutated;
     auto no_change = cfg_store.reloadSharedIfModified(live_cfg);
     CHECK(no_change.ok() && !no_change.value());

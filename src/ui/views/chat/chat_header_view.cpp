@@ -470,7 +470,7 @@ void renderSessionTitleOrLineage(const std::shared_ptr<AppController>& ctrl,
     for (size_t ai = 0; ai < anc_count; ++ai) {
       if (anc_count > 2 && ai > 0 && ai + 1 < anc_count) {
         if (ai == 1) {
-          // 折叠中段不再丢失：点击或聚焦后 Enter/Space 展开菜单，选择后回到该祖先会话。
+          // 折叠中段可展开：点击或聚焦后 Enter/Space 展开菜单，选择后回到该祖先会话。
           std::vector<el::ui::DropdownItem> hidden_items;
           for (size_t hi = 1; hi + 1 < anc_count; ++hi) {
             const auto& hidden = lin.ancestors[hi];

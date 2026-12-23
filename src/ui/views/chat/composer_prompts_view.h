@@ -11,7 +11,7 @@
 
 namespace dsh::ui {
 
-// 底部输入席位互斥优先级（对齐原版 ConversationRoot / InputBar 单一席位分发）
+// 底部输入席位互斥优先级（单一席位分发）
 enum class ComposerSeatKind : uint8_t {
   ToolApproval,
   CuaFirstUse,
@@ -50,7 +50,7 @@ void renderComposerSeatLabel(std::wstring_view text, float size, el::TokenId col
 void renderPlanReviewSeat(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal, float seat_w);
 void renderNoWorkspaceSeat(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);
 
-// 输入框上方附着式排队消息托盘（对齐原版 QueueDock：支持单条行内多行编辑、删除与运行中插话）
+// 输入框上方附着式排队消息托盘（支持单条行内多行编辑、删除与运行中插话）
 void renderComposerQueueDock(const std::shared_ptr<AppController>& ctrl,
                              const DshPalette& pal,
                              std::string_view session_id = {},

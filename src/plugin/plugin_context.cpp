@@ -62,7 +62,7 @@ PluginContext::PluginContext(std::string plugin_id,
       scope_(scope) {}
 
 std::filesystem::path PluginContext::dataDir() const {
-  // 外部插件专属数据目录统一隔离至 $DSH_HOME/dsh-native/plugin-data/<id>，绝不触碰原版 DSH 同名数据
+  // 外部插件专属数据目录统一隔离至 $DSH_HOME/dsh-native/plugin-data/<id>，不触碰 DSH 的同名数据
   std::filesystem::path dir = compat::nativeDataDir(host_.dsh_home) / "plugin-data" / plugin_id_;
   std::error_code ec;
   std::filesystem::create_directories(dir, ec);

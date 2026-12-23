@@ -31,7 +31,7 @@ struct ProviderEditorDraft {
 
   bool customized_open = false;
 
-  // 重试策略草稿（对齐 RetryPolicyEditor.tsx：模式 / 最大重试 / 错误码多选+自定义 / 折叠退避+抖动）
+  // 重试策略草稿（模式 / 最大重试 / 错误码多选+自定义 / 折叠退避+抖动）
   std::wstring retry_mode;  // L"" (默认) | L"normal" | L"always"
   std::wstring retry_max_retries_text;
   std::vector<std::string> retry_selected_codes;

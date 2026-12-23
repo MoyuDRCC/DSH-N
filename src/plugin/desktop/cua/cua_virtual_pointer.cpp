@@ -549,7 +549,7 @@ struct CuaVirtualPointer::Impl {
     SetWindowPos(hwnd, HWND_TOPMOST, last_x - last_tip_px, last_y - last_tip_px, last_canvas_px, last_canvas_px,
                  SWP_NOACTIVATE);
 
-    // 活跃动画 60fps；静止待机时对齐原版 20fps（50ms）轻呼吸，减动态仅按事件截止时间唤醒
+    // 活跃动画 60fps；静止待机时以 20fps（50ms）轻呼吸，减动态仅按事件截止时间唤醒
     if (active_anim) {
       next = std::min(next, now + 16);
     } else if (animated && phase.stage == visual::PresenceStage::Shown) {
@@ -594,7 +594,7 @@ struct CuaVirtualPointer::Impl {
             ripples.clear();
             ripples.push_back({now, 1.f, true});
           } else {
-            // 第一圈涟漪立即扩散，双击第二圈按原版间隔 118.5ms 后放大 1.25x 触发
+            // 第一圈涟漪立即扩散，双击第二圈间隔 118.5ms 后放大 1.25x 触发
             ripples.push_back({now, 1.f, false});
             if (press_clicks >= 2 && press_hold_sec <= 0.f) {
               ripples.push_back({now + 118, 1.25f, false});
@@ -837,7 +837,7 @@ CuaPointerFlightOutcome CuaVirtualPointer::flyTo(std::string_view session_id,
     }
   } finish_guard{impl_.get(), owner, false};
 
-  // 使用与原版 PointerMotion.cs 对齐的 240Hz 弹簧阻尼物理轨迹
+  // 使用 240Hz 弹簧阻尼物理轨迹
   const auto trajectory =
       visual::simulatePointerTrajectory(from_x, from_y, static_cast<double>(to_x), static_cast<double>(to_y),
                                         dur_sec, init_angle, init_spin, init_axial);

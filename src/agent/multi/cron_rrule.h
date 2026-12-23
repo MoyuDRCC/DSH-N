@@ -12,7 +12,7 @@
 
 namespace dsh::agent {
 
-// 对齐上游 @deepseek-ai/dsh-schedule 的七种权威时间规则定义
+// 七种时间规则定义
 enum class ScheduleRuleKind : uint8_t {
   After,
   At,
@@ -55,7 +55,7 @@ struct RecurringStepResolution {
 
 std::string scheduleRuleKindName(ScheduleRuleKind k) noexcept;
 
-// 按原版 schedule/domain.ts 规范执行 Unicode trim 与 120 UTF-16 字符上限校验
+// 执行 Unicode trim 与 120 UTF-16 字符上限校验
 Result<std::string> normalizeScheduleTitle(std::string_view raw_title);
 Result<std::string> normalizeSchedulePrompt(std::string_view raw_prompt);
 

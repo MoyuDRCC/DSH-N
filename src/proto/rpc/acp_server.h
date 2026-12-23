@@ -40,7 +40,7 @@ struct AcpServerDeps {
 };
 
 // Agent Client Protocol (ACP v1) 自动化协议服务端（--profile acp）：
-// 对齐 @deepseek-ai/dsh-acp 全部生命周期方法、session/update 增量流与反向权限审批
+// 完整生命周期方法、session/update 增量流与反向权限审批
 class AcpServer {
 public:
   AcpServer(AcpServerDeps deps, JsonRpcPeer& peer);

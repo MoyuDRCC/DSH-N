@@ -9,10 +9,10 @@
 
 namespace dsh::agent {
 
-// 对齐原版 @deepseek-ai/dsh-latest-reminder：从 BCP 47 语言标签映射到 8 语种表（未知回退 en）
+// 从 BCP 47 语言标签映射到 8 语种表（未知回退 en）
 std::string_view normalizeReminderLanguage(std::string_view locale_or_lang) noexcept;
 
-// 渲染 `<date>,<weekday>,,Web,<language>` 元数据行（对齐 DeepSeek 网页端聊天提醒格式）
+// 渲染 `<date>,<weekday>,,Web,<language>` 元数据行
 std::string renderLatestReminderLine(int64_t now_epoch_ms, std::string_view language_code);
 
 // 构造可持久化的 latest-reminder 用户角色事件（source.kind="latest-reminder", form="snapshot"）

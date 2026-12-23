@@ -11,7 +11,7 @@ namespace dsh::ui {
 
 namespace {
 
-// 设置中心主面板阴影与 28px 大圆角表面（对齐 SettingsRoot.module.css .panel）
+// 设置中心主面板阴影与 28px 大圆角表面
 struct SettingsShellVisual : el::VisualBase {
   el::Color bg;
   el::Color rim;
@@ -22,7 +22,7 @@ struct SettingsShellVisual : el::VisualBase {
 void drawSettingsShellSurface(const void* vp, el::Canvas& cv) {
   const auto& v = *static_cast<const SettingsShellVisual*>(vp);
   const el::Color black(0xFF000000u);
-  // 广域高斯环境影 + 紧贴底边接触影（对齐原版 --dsw-elevation-prominent 与 elcpp kModalShadow）
+  // 广域高斯环境影 + 紧贴底边接触影（--dsw-elevation-prominent 与 kModalShadow）
   cv.drawShadow(v.bounds, v.radius, 26.f, 0.f, 8.f, black.withAlpha(v.dark ? 0.32f : 0.11f));
   cv.drawShadow(v.bounds, v.radius, 5.f, 0.f, 1.5f, black.withAlpha(v.dark ? 0.10f : 0.03f));
   cv.fillRoundRect(v.bounds, v.radius, v.bg);
@@ -45,7 +45,7 @@ void renderSettingsDialog(const std::shared_ptr<AppController>& ctrl) {
   const DshPalette pal = dshPalette(ctrl->isDarkTheme());
   el::Size win = el::currentWindow() ? el::currentWindow()->size() : el::Size{1440.f, 900.f};
   if (win.w < 100.f || win.h < 100.f) win = {1440.f, 900.f};
-  // 严格对齐原版 SettingsRoot.module.css：遮罩避开顶部 40px Windows 标题栏，弹窗 824×min(800, 100vh - 88)，圆角 28px
+  // 遮罩避开顶部 40px Windows 标题栏，弹窗 824×min(800, 100vh - 88)，圆角 28px
   constexpr float kChromeTop = 40.f;
   const float avail_h = std::max(360.f, win.h - kChromeTop);
   const float panel_w = std::min(824.f, std::max(560.f, win.w - 48.f));
@@ -243,7 +243,7 @@ void renderSettingsDialog(const std::shared_ptr<AppController>& ctrl) {
                     .alignItems(el::Align::Center)
                     .justifyContent(el::Justify::End),
                 [&]() {
-                  // 「打开配置文件」按钮（对齐 Button variant="outline" size="sm"：h28, r8, 12px，松开按键生效）
+                  // 「打开配置文件」按钮（h28, r8, 12px，松开按键生效）
                   renderHoverSurface(
                       el::LayoutKind::Row,
                       el::Mod()

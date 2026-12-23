@@ -55,7 +55,7 @@ inline double safeJsonDouble(const nlohmann::json& obj, std::string_view key, do
   return def;
 }
 
-// 原版 FileMutationRow contentKilobytes：任一内容字段存在即对总 UTF-16 长度按 KB 向上取整。
+// FileMutationRow contentKilobytes：任一内容字段存在即对总 UTF-16 长度按 KB 向上取整。
 inline size_t utf16CodeUnits(std::string_view s) noexcept {
   size_t units = 0;
   for (size_t i = 0; i < s.size();) {
@@ -167,7 +167,7 @@ struct ToolPatchFileLink {
   size_t first_line = 1;
 };
 
-// 工具展示变体分类（对齐原版 ui-tool 图标与卡片布局）
+// 工具展示变体分类（决定图标与卡片布局）
 enum class ToolVariant : uint8_t {
   Generic = 0,
   Read,
@@ -184,7 +184,7 @@ enum class ToolVariant : uint8_t {
   Web,
 };
 
-// 图片工具结果块里的持久附件引用（对齐原版 imageCardModel 的图片事实来源）
+// 图片工具结果块里的持久附件引用（图片的事实来源）
 struct ToolImageRef {
   std::string attachment_id;
   std::string media_type;
@@ -222,9 +222,9 @@ struct ToolSubCallView {
   std::vector<ToolImageRef> tool_images;
   bool image_card_valid = false;
   std::string card_type;
-  std::wstring summary_suffix;              // 文件改写大小后缀（对齐原版 summarySuffix）
+  std::wstring summary_suffix;              // 文件改写大小后缀
   std::vector<ToolPatchFileLink> patch_files;  // apply_patch 子调用目标文件
-  bool file_link = false;                   // 参数路径是否为原版允许点击打开的绝对工作区路径
+  bool file_link = false;                   // 参数路径是否为可点击打开的绝对工作区路径
 
   bool hasToolMeta() const noexcept { return !tool_meta_json.empty(); }
   nlohmann::json parseToolMeta() const { return parseCompactJsonObject(tool_meta_json); }
@@ -290,7 +290,7 @@ struct SubagentLineageView {
   std::vector<SubagentSpawnRecord> children;    // 当前子代理自己的直接子目录
 };
 
-// 单条展示节点模型（完整对齐原版 conversation-nodes 全部节点形态与两级过程折叠）
+// 单条展示节点模型（涵盖全部节点形态与两级过程折叠）
 struct ChatDisplayItem {
   uint64_t stable_id = 0;
   uint64_t revision = 1;
@@ -326,7 +326,7 @@ struct ChatDisplayItem {
   std::wstring body;
   std::wstring quoted_text;
   std::wstring timestamp_label;
-  std::string trigger_stop_reason;       // TurnTrigger：上游 subagent-settled stopReason
+  std::string trigger_stop_reason;       // TurnTrigger：子代理结算事件的 stopReason
   std::string trigger_sender_session_id; // TurnTrigger：来源子代理/发送者 Session id
 
   // 用户/引导消息多模态附件与引用胶囊
@@ -340,7 +340,7 @@ struct ChatDisplayItem {
   int64_t shadowed_tokens = 0;
   std::string compaction_summary_utf8;
 
-  // 过程折叠容器元数据（对齐原版 TurnProcess / ProcessGroup 策略状态机）
+  // 过程折叠容器元数据（TurnProcess / ProcessGroup 策略状态机）
   int64_t duration_ms = 0;
   bool bounded_scroll_when_expanded = false;
   bool turn_foldable = true;            // TurnProcess 是否允许手动折叠（verbose / 失败 / 中止 / 插话 / 无过程内容为 false）
@@ -472,7 +472,7 @@ struct ChatDisplayItem {
   bool is_final_turn = false;
 };
 
-// 对齐原版 TurnRailItem / TurnNavigationItem：单轮次导航刻度、悬停预览与精确锚点
+// TurnRailItem / TurnNavigationItem：单轮次导航刻度、悬停预览与精确锚点
 struct TurnNavItem {
   int turn = 0;
   std::wstring prompt;
@@ -482,7 +482,7 @@ struct TurnNavItem {
   bool running = false;
 };
 
-// 对齐原版 sessionStats + tokenUsage 投影聚合数据
+// sessionStats + tokenUsage 投影聚合数据
 struct SessionStatsSummary {
   int turns = 0;
   int steps = 0;
@@ -545,15 +545,15 @@ struct ProjectedSessionView {
   std::vector<std::pair<std::string, nlohmann::json>> plugin_records;
   // 跨轮基线上下文（供区间精准解码与增量前插复用，保证折叠策略、点赞态与旧格式压缩统计与全量投影一致）
   int max_human_turn = 0;
-  uint64_t continuable_error_seq = 0;  // 末轮因可续跑瞬态错误结束时的 turn/end seq（对齐原版 conversationContinuation）
+  uint64_t continuable_error_seq = 0;  // 末轮因可续跑瞬态错误结束时的 turn/end seq
   std::unordered_map<std::string, int> feedback_by_msg_id;
   std::unordered_map<std::string, CompactionShadowSeed> compaction_shadows;
 };
 
-// 判断错误码是否属于原版允许手动原地续跑的 7 个瞬态失败码
+// 判断错误码是否属于允许手动原地续跑的 7 个瞬态失败码
 bool isContinuableFailureCode(std::string_view code) noexcept;
 
-// 对齐原版 displayFailure + failureMessage：统一处理 AUTH 脱敏与常见失败码本地化文案
+// 统一处理 AUTH 脱敏与常见失败码本地化文案
 std::wstring formatFailureMessage(std::string_view code, std::string_view raw_message, bool english);
 
 }  // namespace dsh::ui

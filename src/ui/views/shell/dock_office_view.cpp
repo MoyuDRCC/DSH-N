@@ -35,7 +35,7 @@ std::wstring localizeOfficeError(const AppController& ctrl, std::wstring_view ra
   return std::wstring(raw);
 }
 
-// 对齐原版 OfficeBody.tsx：居中 36px 文件图标 + 错误提示 + 重试胶囊按钮
+// 居中 36px 文件图标 + 错误提示 + 重试胶囊按钮
 void renderOfficeErrorCard(const std::shared_ptr<AppController>& ctrl,
                            const DshPalette& pal,
                            std::wstring_view message,

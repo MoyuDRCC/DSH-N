@@ -107,7 +107,7 @@ Result<void> HttpLlmProvider::runStreamAttempts(
         const StreamChunk* out = &c;
         if (anthropic_oauth_beta && wire_protocol == "anthropic-messages" &&
             c.kind == StreamChunk::Kind::ToolCallStart && !c.tool_name.empty()) {
-          // pi-ai fromClaudeCodeName：Claude Code 规范大小写（Bash/Read/…）反映射回本次请求声明的工具名（大小写无关匹配）
+          // Claude Code 规范大小写（Bash/Read/…）反映射回本次请求声明的工具名（大小写无关匹配）
           mapped = c;
           for (const auto& tool : effective_req.tools) {
             if (tool.name.size() != mapped.tool_name.size()) continue;
@@ -289,7 +289,7 @@ Result<void> HttpLlmProvider::runStreamAttempts(
             meta.value().status_code, error_body, meta.value().headerValue("retry-after"));
       }
 
-      // 官方账号认证路径的额度耗尽归类为 ACCOUNT_QUOTA，对齐原版账号计费提示链路
+      // 官方账号认证路径的额度耗尽归类为 ACCOUNT_QUOTA
       if (attempt_err.has_value() && used_account_token && attempt_err->code == "QUOTA") {
         attempt_err->code = "ACCOUNT_QUOTA";
       }

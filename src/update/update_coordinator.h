@@ -21,7 +21,7 @@
 
 namespace dsh::update {
 
-// 与原版 DesktopUpdatePresentation['phase'] 一致的 8 阶段状态
+// 8 阶段更新状态
 enum class UpdatePhase : uint8_t {
   Idle,
   Checking,
@@ -33,7 +33,7 @@ enum class UpdatePhase : uint8_t {
   Error,
 };
 
-// 与原版 DesktopUpdateFailureKind 对齐的细粒度失败原因
+// 细粒度失败原因
 enum class UpdateFailureKind : uint8_t {
   None,
   Configuration,

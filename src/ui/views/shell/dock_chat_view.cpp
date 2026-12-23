@@ -588,7 +588,7 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
 
               el::ui::Box(el::Mod().growWeight(1.f));
 
-              // 对齐原版 InputBar 单一主按钮语义：运行且空草稿为停止，运行且非空草稿遵循繁忙发送行为，空闲为发送
+              // 单一主按钮语义：运行且空草稿为停止，运行且非空草稿遵循繁忙发送行为，空闲为发送
               const bool dock_busy_send = !is_readonly_subagent && is_running_target && dock_can_send;
               const bool dock_primary_stops = !is_readonly_subagent && is_running_target && !dock_can_send;
               const bool dock_interactive = dock_primary_stops || dock_can_send;

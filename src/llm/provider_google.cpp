@@ -197,7 +197,7 @@ Result<std::string> awsExternalAccountSubjectToken(
   return formUrlEncode(token_doc.dump());
 }
 
-// 对齐 google-auth-library getServiceAccountEmail：从 impersonation URL 的
+// 从 impersonation URL 的
 // .../serviceAccounts/<email>:generateAccessToken 中取目标服务账号邮箱。
 std::string googleImpersonatedServiceAccountEmail(const nlohmann::json& config) {
   const std::string url = jsonStrOr(config, "service_account_impersonation_url");
@@ -334,7 +334,7 @@ Result<std::string> googleExternalAccountExecutableSubject(const nlohmann::json&
     return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
                        "Google external_account executable did not return JSON", false);
   }
-  // output_file 模式下响应必须带 expiration_time（上游同语义），否则缓存无法判断过期。
+  // output_file 模式下响应必须带 expiration_time，否则缓存无法判断过期。
   if (!output_file.empty() && (!doc.contains("expiration_time") || !doc["expiration_time"].is_number())) {
     return Error::make(ErrorDomain::Credential, "GOOGLE_ADC_INVALID",
                        "Google external_account executable response must include expiration_time when output_file is set",

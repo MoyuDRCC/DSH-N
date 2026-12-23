@@ -34,7 +34,7 @@ struct TarGzExtractOptions {
 // 流式 gzip + POSIX ustar / PAX / GNU LongName 安全解压器：
 // - 全程 64 KiB 分块流式解压直写磁盘，无整包驻留内存；
 // - 严格拒绝反斜杠、空段、"."、".."、绝对路径、软链/硬链/设备节点与重复保留路径；
-// - 可选输出与原版 upstream-skills/src/archive.ts 逐字节对齐的内容级 SHA-256 摘要。
+// - 可选输出内容级 SHA-256 摘要。
 class TarGzArchive {
 public:
   static Result<void> extractFiltered(

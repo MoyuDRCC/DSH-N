@@ -8,7 +8,7 @@
 
 namespace dsh::ui {
 
-// 精确对齐原版 DeepSeek Harness (ui-theme/src/styles/design-platform.css) 明暗双套色板
+// DeepSeek Harness 明暗双套色板
 struct DshPalette {
   el::Color bg_canvas;            // 主画布底色 (--dsw-alias-bg-base: #FFFFFF / #151517)
   el::Color bg_sidebar;           // 侧边栏与 Windows 标题栏底色 (--dsw-specific-sidebar-fill: #F9FAFB / #1B1B1C)
@@ -65,16 +65,16 @@ std::string normalizeFontFamilyList(std::string_view raw);
 std::string extractPrimaryFontFamily(std::string_view raw);
 
 const DshPalette& dshPalette(bool dark) noexcept;
-// 深色悬浮详情卡片与悬浮 Toast 专用高对比文本 Token（对齐原版 --dsw-alias-hovercard-label-* / --dsw-alias-toast-action）
+// 深色悬浮详情卡片与悬浮 Toast 专用高对比文本 Token
 el::TokenId hoverCardSecondaryToken();
 el::TokenId hoverCardTertiaryToken();
 el::TokenId hoverCardActionToken();
-// 执行步骤语义文本 Token（对齐原版 --dsw-alias-state-warn-label 与 --dsw-alias-label-caption）
+// 执行步骤语义文本 Token
 el::TokenId warnLabelToken();
 el::TokenId captionLabelToken();
 // 高对比主按钮前景文本 Token（与 DshPalette::btn_primary_fg 保持一致）
 el::TokenId primaryButtonFgToken();
-// 执行步骤柔和流光高亮色（对齐原版 --dsw-alias-label-shimmer：浅色混 30% 黑，深色混 45% 白）
+// 执行步骤柔和流光高亮色（浅色混 30% 黑，深色混 45% 白）
 el::Color subtleShimmerHighlight(el::Color base, bool dark) noexcept;
 void applyDshThemeTokens(bool dark,
                          std::string_view text_font_family = {},

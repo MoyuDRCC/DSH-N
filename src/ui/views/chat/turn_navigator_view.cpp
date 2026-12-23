@@ -17,7 +17,7 @@ struct PreviewPanelVisual : el::VisualBase {
   float radius = 14.f;
 };
 
-// 绘制悬浮预览卡片：Layer-1 表面色 + 0.5px 轻描边 + 柔和投影（对齐原版 TurnNavigator .preview）
+// 绘制悬浮预览卡片：Layer-1 表面色 + 0.5px 轻描边 + 柔和投影
 void drawPreviewPanel(const void* raw, el::Canvas& cv) {
   const auto& v = *static_cast<const PreviewPanelVisual*>(raw);
   cv.drawShadow(v.bounds, v.radius, 20.f, 0.f, 6.f, v.shadow, v.bg.a() == 255);
@@ -27,7 +27,7 @@ void drawPreviewPanel(const void* raw, el::Canvas& cv) {
   }
 }
 
-// 单个轮次刻度的宽度与颜色过渡状态（对齐原版 140ms ease）
+// 单个轮次刻度的宽度与颜色过渡状态（140ms ease）
 struct MarkTween {
   float width = 12.f;
   float from_width = 12.f;
@@ -152,7 +152,7 @@ void renderTurnNavigator(const std::shared_ptr<AppController>& ctrl,
   const bool just_opened = has_preview && !st->was_preview_open;
   st->was_preview_open = has_preview;
 
-  // 预览浮层显隐过渡：对齐原版 120ms ease-out 淡入右滑与退场平滑淡出
+  // 预览浮层显隐过渡：120ms ease-out 淡入右滑与退场平滑淡出
   el::PresenceSpec presence_spec;
   presence_spec.enterMs = 120;
   presence_spec.exitMs = 90;
@@ -172,7 +172,7 @@ void renderTurnNavigator(const std::shared_ptr<AppController>& ctrl,
     st->last_target_top = target_top;
   }
 
-  // 预览卡片纵向位置平滑过渡：对齐原版 top 140ms cubic-bezier(0.2, 0.8, 0.2, 1)
+  // 预览卡片纵向位置平滑过渡：top 140ms cubic-bezier(0.2, 0.8, 0.2, 1)
   el::TweenOptions top_opt;
   top_opt.durationMs = 140;
   top_opt.curve = el::CubicBezier{0.2f, 0.8f, 0.2f, 1.f};

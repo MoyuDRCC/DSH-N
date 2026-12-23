@@ -82,7 +82,7 @@ type SurfaceState = { snapshot: Snapshot; theme: 'dark' | 'light'; moduleBase?: 
 const emptySnapshot: Snapshot = { protocol: PROTOCOL, revision: 0, epoch: 0, slots: [] };
 const initialState: SurfaceState = { snapshot: emptySnapshot, theme: 'dark', moduleBase: '', view: '', updatedAt: 0 };
 
-// 内置词表：词条取自 rc.4 的 ui-slots / client-ui-slot-inspector locale（zh/en）。
+// 内置词表（zh/en）。
 const MESSAGES: Record<string, any> = {
   zh: {
     slots: { title: '界面插槽', description: '提供浏览器插件组合界面所用的插槽注册表。' },
@@ -193,7 +193,7 @@ function readPath(source: any, path: string): any {
   return value;
 }
 
-// chain 的声明式选择器：对应 rc.4 的纯函数 select(owner)，首个命中者当选。
+// chain 的声明式选择器：纯函数 select(owner)，首个命中者当选。
 function evalSelect(select: any, props: any): { hit: boolean; matched: any } {
   if (select === true) return { hit: true, matched: true };
   if (!select || typeof select !== 'object') return { hit: false, matched: null };

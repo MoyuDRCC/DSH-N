@@ -35,16 +35,16 @@ void assertV2MessageSource(const Json& message) {
   }
 }
 
-// 等价原版 payload.ts assertEvent(event, 2)：v2 源事件的信封、引用与 payload 成员准入
+// v2 源事件的信封、引用与 payload 成员准入
 void assertV2Event(const Json& ev) {
   const std::string type = requireString(ev, "type", "format v2 event");
   const int64_t seq = requireCount(ev, "seq", "format v2 event");
   requireSafeInteger(ev, "time", "format v2 " + eventLabel(ev));
   if (ev.contains("ignorable") && ev["ignorable"] != true) failMalformed("ignorable must be true");
   checkHistoricalPayloadKeys(ev, 2);
-  // 与 rc.4 payload.ts SURFACE_TYPES 对齐（其中含 system/message）。注意 v2 权威事件清单本身没有
-  // system/message：它在上一行 checkHistoricalPayloadKeys 就以 unclassified 整体拒绝（rc.4 同样如此，
-  // system/message 只在 v3 目标准入 assertV3Event 里才是合法 surface 类型，见本文件 isV3SurfaceType）。
+  // surface 类型集合包含 system/message。注意 v2 权威事件清单本身没有
+  // system/message：它在上一行 checkHistoricalPayloadKeys 就以 unclassified 整体拒绝，
+  // system/message 只在 v3 目标准入 assertV3Event 里才是合法 surface 类型，见本文件 isV3SurfaceType。
   const bool surface = isV3SurfaceType(type);
   if (!surface) {
     checkExactKeys(ev, {"type", "seq", "time", "data"}, {"ignorable"}, "format v2 " + eventLabel(ev));
@@ -108,7 +108,7 @@ void assertV2Event(const Json& ev) {
   }
 }
 
-// 目标 v3 事件准入（等价原版 assertV3Event 的关键结构规则）
+// 目标 v3 事件准入（关键结构规则）
 void assertV3Event(const Json& ev) {
   const std::string type = requireString(ev, "type", "format v3 event");
   const int64_t seq = requireCount(ev, "seq", "format v3 event");

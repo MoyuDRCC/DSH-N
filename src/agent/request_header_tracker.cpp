@@ -180,7 +180,7 @@ std::vector<compat::SessionEvent> RequestHeaderTracker::reconcile(
   }
 
   const bool header_changed = (!has_any_header_ || hdr_json != last_header_json_);
-  // 对齐原版 buildRequest：表面内容代次变化（压缩/替换/投影）或显式声明时开始新的消息 series
+  // 表面内容代次变化（压缩/替换/投影）或显式声明时开始新的消息 series
   bool starts_series = (current_surface_generation != request_surface_generation);
   if (request_header_logged && resumed_header_pending) starts_series = true;
   std::string reason;
@@ -249,7 +249,7 @@ std::vector<compat::SessionEvent> RequestHeaderTracker::reconcile(
     prev_route_key_ = route_key;
     last_context_window_ = context_window;
     nlohmann::json rc = {{"provider", sel.provider}, {"model", sel.model}};
-    // 对齐原版 usage-projection：contextWindow 为正整数可选字段，未知（<=0）时必须省略
+    // contextWindow 为正整数可选字段，未知（<=0）时必须省略
     if (context_window > 0) rc["contextWindow"] = context_window;
     out.push_back({"request/context", 0, now_ms, std::move(rc)});
   }
@@ -281,7 +281,7 @@ std::vector<llm::ToolSchema> RequestHeaderTracker::projectWireTools(
     }
     const auto& hdr = ev.data["header"];
     if (!hdr.contains("tools") || !hdr["tools"].is_array()) continue;
-    // 对齐原版 tool-history：series 边界（reason=series 或 startsSeries）重置基线，之前的工具不再延续 defer_loading 归属
+    // series 边界（reason=series 或 startsSeries）重置基线，之前的工具不再延续 defer_loading 归属
     const bool reason_series = ev.data.contains("reason") && ev.data["reason"].is_string() &&
                                ev.data["reason"].get_ref<const std::string&>() == "series";
     const bool starts_series = reason_series ||

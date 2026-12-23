@@ -41,7 +41,7 @@ void renderGuideText(std::wstring_view text,
 
 }  // namespace
 
-// 「开始」引导页（严格对齐原版 GuideView：56px 指南针、可滚动安全居中、20px 圆角卡片、键帽快捷键、>4 张收起描述、More 钉选管理）
+// 「开始」引导页（56px 指南针、可滚动安全居中、20px 圆角卡片、键帽快捷键、>4 张收起描述、More 钉选管理）
 void renderDockGuideTab(const std::shared_ptr<AppController>& ctrl,
                         const DshPalette& pal,
                         const el::dock::DockTab& tab,
@@ -61,7 +61,7 @@ void renderDockGuideTab(const std::shared_ptr<AppController>& ctrl,
   for (const auto& pt : plugin_tabs) {
     if (ctrl->isGuideCardPinned(pt.kind)) ++pinned_count;
   }
-  // 卡片总数 >4 时自动隐藏描述副文本，保持视觉简洁（对齐原版 GuideView.tsx）
+  // 卡片总数 >4 时自动隐藏描述副文本，保持视觉简洁
   const bool show_desc = (pinned_count <= 4);
 
   el::ui::Scroll(el::ui::ScrollProps{}, el::Mod().fillMaxSize().background(pal.bg_canvas), [&]() {
@@ -96,7 +96,7 @@ void renderDockGuideTab(const std::shared_ptr<AppController>& ctrl,
                   pal.bg_surface, pal.bg_hover, 20.f, pal.border_card, 0.5f,
                   onGuideLeftDown(std::move(on_click)),
                   [&]() {
-                    // 对齐原版 GuideBody.tsx：有描述时 26px，纯标题行 22px，固定 26px 盒保证文字左缘对齐
+                    // 有描述时 26px，纯标题行 22px，固定 26px 盒保证文字左缘对齐
                     el::ui::Box(
                         el::Mod()
                             .fixedWidth(26.f)
@@ -116,14 +116,14 @@ void renderDockGuideTab(const std::shared_ptr<AppController>& ctrl,
                   });
             };
 
-            // 1. 工作区文件（固定常驻，原版双色琥珀文件夹 GuideArtworkFiles）
+            // 1. 工作区文件（固定常驻，双色琥珀文件夹 GuideArtworkFiles）
             renderGuideCard(
                 DshIcon::GuideFiles, pal.warning,
                 ctrl->tr(L"浏览会话工作区的文件", L"Browse files in this workspace"), files_sc,
                 [ctrl, owner_pane, tid = tab.id]() { ctrl->openFilesInDock(owner_pane, tid); },
                 [&]() { renderGuideText(ctrl->tr(L"工作区文件", L"Workspace files"), 14.f, el::Tk::kColorTextPrimary, 400); });
 
-            // 2. 新建终端 ∨（可取消钉选，原版粗蓝 PluginArtworkTerminal）
+            // 2. 新建终端 ∨（可取消钉选，粗蓝 PluginArtworkTerminal）
             if (pin_terminal) {
               renderGuideCard(
                   DshIcon::GuideTerminal, pal.accent,
@@ -168,7 +168,7 @@ void renderDockGuideTab(const std::shared_ptr<AppController>& ctrl,
                   });
             }
 
-            // 3. 浏览器（可取消钉选，原版亮蓝 GuideArtworkBrowser）
+            // 3. 浏览器（可取消钉选，亮蓝 GuideArtworkBrowser）
             if (pin_browser) {
               renderGuideCard(
                   DshIcon::GuideBrowser, pal.accent,
@@ -186,7 +186,7 @@ void renderDockGuideTab(const std::shared_ptr<AppController>& ctrl,
                   [&]() { renderGuideText(ctrl->tr(L"侧边对话", L"Side chat"), 14.f, el::Tk::kColorTextPrimary, 400); });
             }
 
-            // 4. 已钉选插件标签卡（对齐原版：时间线使用 TimelineIcon + 任务树与定时报告副文）
+            // 4. 已钉选插件标签卡（时间线使用 TimelineIcon + 任务树与定时报告副文）
             for (const auto& pt : plugin_tabs) {
               if (!ctrl->isGuideCardPinned(pt.kind)) continue;
               const std::wstring title = ctrl->isEnglish() ? pt.title_en : pt.title_zh;
@@ -200,7 +200,7 @@ void renderDockGuideTab(const std::shared_ptr<AppController>& ctrl,
                   [&]() { renderGuideText(title, 14.f, el::Tk::kColorTextPrimary, 400); });
             }
 
-            // 5. 更多工具（与上方卡片共用完全一致的 .entry 几何与 0.5px 描边 + 原版 GuideMoreIcon）
+            // 5. 更多工具（与上方卡片共用完全一致的 .entry 几何与 0.5px 描边 + GuideMoreIcon）
             el::ui::PopoverProps mp;
             mp.placement = el::Placement::BelowStart;
             mp.width = 256.f;

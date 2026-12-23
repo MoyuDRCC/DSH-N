@@ -127,7 +127,7 @@ Result<std::string> compressZstdFrame(std::string_view plaintext, int compressio
     return Error::make(ErrorDomain::Internal, "ZSTD_ALLOC", "Failed to create ZSTD_CCtx");
   }
 
-  // 精确对齐 dsh：强制开启 4 字节内容校验和，用于崩溃尾帧与静默坏块检测
+  // 强制开启 4 字节内容校验和，用于崩溃尾帧与静默坏块检测
   ZSTD_CCtx_setParameter(cctx, ZSTD_c_compressionLevel, compression_level);
   ZSTD_CCtx_setParameter(cctx, ZSTD_c_checksumFlag, 1);
 

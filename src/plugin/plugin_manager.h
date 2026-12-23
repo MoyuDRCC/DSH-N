@@ -89,12 +89,12 @@ public:
   Result<void> restartPlugin(std::string_view id);
 
   // 更新（目标版本必须严格高于已安装版本）与回滚（切回保留的 last-good 版本）
-  // 两者都把被替换版本留作新的 last-good；失败时自动恢复原版本，用户配置与启用意图保持不变
+  // 两者都把被替换版本留作新的 last-good；失败时自动恢复旧版本，用户配置与启用意图保持不变
   Result<PluginUpdateInfo> updateBundleFromPackage(const std::filesystem::path& pkg_path);
   Result<PluginUpdateInfo> updateBundleFromDirectory(const std::filesystem::path& src_dir);
   Result<PluginUpdateInfo> rollbackBundle(std::string_view id);
 
-  // rc.4 profiles/desktop/compatibility.json：精确 id@version → 允许的精确宿主版本列表
+  // 精确 id@version → 允许的精确宿主版本列表
   std::map<std::string, std::vector<std::string>> pluginVersionExemptions(std::vector<std::string>* warnings = nullptr) const;
   Result<void> setPluginVersionExemption(std::string_view package_version, std::string_view runtime_version,
                                          bool enabled, bool accept_risk);
@@ -163,7 +163,7 @@ private:
   OfficialConnectorUninstallFn official_uninstall_fn_;
 };
 
-// 统一解析官方插件与官方连接器规格串（支持短名、@deepseek-ai/dsh-*、@deepseek-ai/dsh-*@<ver> 及历史别名）
+// 统一解析官方插件与官方连接器规格串（支持短名、包名、包名@<ver> 及历史别名）
 // 若提供 mgr，则优先匹配已注册的非隐藏内置清单并校验目标存在性；否则直接基于官方静态映射表返回规范插件 ID
 std::string resolveOfficialPluginSpec(std::string_view spec, const PluginManager* mgr = nullptr);
 

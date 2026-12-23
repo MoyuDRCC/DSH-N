@@ -129,7 +129,7 @@ nlohmann::json boundJsonValue(const nlohmann::json& val,
   return val;
 }
 
-// 对齐上游 @deepseek-ai/dsh-headless/json-stream boundJsonLine：
+// NDJSON 行长度限制：
 // 单键/单串 8 KiB，整行（含换行）32 KiB，超限时先降级仅保留标量字段，再降级 {type, truncated: true}
 std::string formatBoundedNdjsonLine(const nlohmann::json& event) {
   constexpr size_t kLineLimit = kMaxProjectedEventBytes - 1;

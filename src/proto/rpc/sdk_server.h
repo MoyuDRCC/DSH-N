@@ -48,7 +48,7 @@ struct SdkServerDeps {
 };
 
 // DeepSeek Harness SDK 协议服务端（--profile sdk）：
-// 对齐 @deepseek-ai/dsh-sdk-jsonrpc-server 完整斜杠请求、点号通知与反向审批/问答桥接
+// 完整斜杠请求、点号通知与反向审批/问答桥接
 class HarnessSdkServer {
 public:
   HarnessSdkServer(SdkServerDeps deps, JsonRpcPeer& peer);

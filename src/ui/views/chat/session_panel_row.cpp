@@ -101,7 +101,7 @@ void drawActivityStatusIcon(SessionActivityStatus st, const DshPalette& pal, boo
   renderDshIcon(icon, 14.f, col);
 }
 
-// 点击活动行主体触发的主导航动作（对齐原版：子智能体主行点击跳转主对话，行尾按钮在侧边栏打开）
+// 点击活动行主体触发的主导航动作（子智能体主行点击跳转主对话，行尾按钮在侧边栏打开）
 void triggerSectionRowAction(const std::shared_ptr<AppController>& ctrl,
                              const SessionPanelSection& sec,
                              const SessionPanelRow& row) {
@@ -117,7 +117,7 @@ void triggerSectionRowAction(const std::shared_ptr<AppController>& ctrl,
   restoreSessionPanelToggleFocus(false);
 }
 
-// 渲染活动行左侧悬浮详情卡内容（对齐原版 PanelDetails：标题、状态行、描述正文）
+// 渲染活动行左侧悬浮详情卡内容（标题、状态行、描述正文）
 void renderActivityHoverCardContent(const std::shared_ptr<AppController>& ctrl,
                                     const DshPalette& pal,
                                     const SessionPanelSection& sec,
@@ -532,7 +532,7 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                             }
                           });
 
-                          // 活动分栏标题旁只展示总项数徽标（对齐原版 items.length，不再显示 active/total 或自造摘要）
+                          // 活动分栏标题旁只展示总项数徽标（items.length），不显示 active/total 或自造摘要
                           if (sec.activity && !sec.rows.empty()) {
                             const std::wstring cnt = std::to_wstring(sec.rows.size());
                             el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
@@ -548,7 +548,7 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                            el::ui::Text(ctp);
                                          });
                           }
-                          // 标题折叠箭头常显，指向下一状态（原版 ChevronRight/ChevronDown）
+                          // 标题折叠箭头常显，指向下一状态
                           el::ui::Box(el::Mod().fixedWidth(16.f).fixedHeight(18.f)
                                           .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
                                       [&]() {
@@ -587,7 +587,7 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                         auto on_stop_btn = el::ui::UseState(false);
                         auto ctx_menu_open = el::ui::UseState(false);
 
-                        // 构造行级右键上下文菜单（替代旧版悬停 ... 按钮，释放行尾列给 actions 槽位）
+                        // 构造行级右键上下文菜单（释放行尾列给 actions 槽位）
                         std::vector<el::ui::ContextMenuItem> ctx_items;
                         if (sec.id == "subagents" && !row.target_id.empty()) {
                           ctx_items.push_back({L"open_main", std::wstring(ctrl->tr(L"打开", L"Open")), L"arrow-right"});
@@ -623,7 +623,7 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                           }
                         };
 
-                        // 左侧详情 HoverCard（对齐原版 ActivitySection.tsx：side="start" gap=16 surface="theme" grouped）
+                        // 左侧详情 HoverCard（side="start" gap=16 surface="theme" grouped）
                         el::ui::PopoverProps pop;
                         pop.trigger = el::ui::PopoverTrigger::Hover;
                         pop.placement = el::Placement::LeftStart;
@@ -682,7 +682,7 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                       el::Color(0u), 0.f,
                                       row_events,
                                       [&]() {
-                                        // 1) 统一行首状态图标：仅活动自定义 PNG 可覆盖，不再拿分栏图标冒充状态
+                                        // 1) 统一行首状态图标：仅活动自定义 PNG 可覆盖，不用分栏图标冒充状态
                                         el::ui::Box(el::Mod().fixedWidth(16.f).fixedHeight(20.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center), [&]() {
                                           if (!row.icon_png_path.empty()) {
                                             const std::wstring icon_path_w = utf::utf8ToWide(row.icon_png_path);

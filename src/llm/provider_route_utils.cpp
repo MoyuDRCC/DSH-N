@@ -63,7 +63,7 @@ namespace detail {
 
 namespace {
 
-// 解析数值秒或 RFC 7231 IMF-fixdate 格式的 Retry-After（对齐原版 transport.ts retryAfterMs）
+// 解析数值秒或 RFC 7231 IMF-fixdate 格式的 Retry-After
 std::optional<int64_t> parseRetryAfterMs(std::string_view val) {
   while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) val.remove_prefix(1);
   while (!val.empty() && (val.back() == ' ' || val.back() == '\t' || val.back() == '\r' || val.back() == '\n')) {
@@ -342,7 +342,7 @@ std::string_view trimAsciiSv(std::string_view sv) noexcept {
   return sv;
 }
 
-// 识别上下文窗口超限表述（对齐原版 llm/error.ts isContextWindowExceededError）
+// 识别上下文窗口超限表述
 bool isContextWindowExceededDetail(std::string_view detail) {
   const std::string low = toLowerAscii(detail);
   return low.find("context_length_exceeded") != std::string::npos ||
@@ -364,7 +364,7 @@ bool isContextWindowExceededDetail(std::string_view detail) {
          low.find("token count exceeds") != std::string::npos;
 }
 
-// 识别额度/余额用尽表述（对齐原版 llm/error.ts isQuotaExceededError）
+// 识别额度/余额用尽表述
 bool isQuotaExceededDetail(std::string_view detail) {
   const std::string low = toLowerAscii(detail);
   return low.find("insufficient_quota") != std::string::npos ||

@@ -13,7 +13,7 @@
 
 namespace dsh::ui {
 
-// 原生扩展 UI Surface 的槽位基数：与 rc.4 SlotCore 的五种基数对齐。
+// 原生扩展 UI Surface 的槽位基数：与 SlotCore 的五种基数对齐。
 enum class SlotKind { Single, List, Keyed, Chain, Hoc };
 
 const char* slotKindName(SlotKind kind) noexcept;

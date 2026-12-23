@@ -20,7 +20,7 @@ struct ReplayTransformResult {
   std::string prefix_digest;  // 仅 AnthropicMessages 非空：用于绑定本次回复思考签名
 };
 
-// 对齐原版 pi-ai transformMessages 与 prefix-binding：
+// 消息回放转换与 prefix-binding：
 // 1. 跨模型切换时剥离非本模型产出的 Reasoning 块与 thinking/thoughtSignature；
 // 2. 跳过仅含思考无可见内容的残缺中断回复，并为孤儿 tool_call 补齐错误 tool_result；
 // 3. 跨协议归一化 tool_call_id（Anthropic 64 字符白名单 / OpenAI Completions 40 字符上限）；

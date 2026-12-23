@@ -6,7 +6,7 @@
 
 namespace dsh::account {
 
-// 返回当前客户端平台标识（对齐原版 deepseek-account/src/client-identity.ts）
+// 返回当前客户端平台标识
 inline const char* clientPlatformHeaderValue(bool is_desktop = true) noexcept {
   if (!is_desktop) return "web";
 #if defined(_WIN32)

@@ -344,7 +344,7 @@ Result<ReleaseCandidate> GitHubReleaseFeed::resolveCandidateFromManifest(
                        "Manifest version " + ver->raw + " does not match release tag version " + expected_ver->raw);
   }
 
-  // 若上游已确定可信 tag（如 API 或 /releases/latest 重定向），校验清单 tag 不得伪造/失配
+  // 若已从 API 或 /releases/latest 重定向确定可信 tag，校验清单 tag 不得伪造/失配
   const std::string manifest_tag = jsonStringOr(j, "tag");
   if (!expected_tag.empty() && !manifest_tag.empty() && manifest_tag != expected_tag) {
     return Error::make(ErrorDomain::Format, "MANIFEST_TAG_MISMATCH",

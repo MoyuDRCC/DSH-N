@@ -98,7 +98,7 @@ struct ScheduleRecord {
 // EventBus 通知：定时调度列表或运行时占位态发生变更（供桌面端 UI 实时同步刷新）
 struct SchedulesChangedNotice {};
 
-// 兼容上游 storages/schedule.json (v2) 的全功能七态日程服务
+// 兼容 storages/schedule.json (v2) 的全功能七态日程服务
 class ScheduleService {
 public:
   ScheduleService(std::filesystem::path storages_dir,

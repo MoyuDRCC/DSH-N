@@ -73,7 +73,7 @@ std::wstring instructionActionLabel(std::string_view action, bool baseline, bool
   return en ? L"updated" : L"已更新";
 }
 
-// 按原版 ContextBody.tsx 对 7 种 form 分派结构化内容渲染
+// 对 7 种 form 分派结构化内容渲染
 void renderStructuredContextBody(const std::shared_ptr<AppController>& ctrl,
                                  const ChatDisplayItem& item,
                                  const DshPalette& pal) {

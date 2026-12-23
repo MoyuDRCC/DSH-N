@@ -722,7 +722,7 @@ Result<void> ScopedClipboardPreserver::writePayload(std::string_view text, bool 
                        "Clear or replace the clipboard, or disable preserve_clipboard to paste without restoring it.");
   }
   const std::wstring wt = utf::utf8ToWide(text);
-  // 与上游 ClipboardPaste 一致：paste 载荷本身也受 maxClipboardBytes 限制（文本按 UTF-16 含 NUL 计）
+  // paste 载荷本身也受 maxClipboardBytes 限制（文本按 UTF-16 含 NUL 计）
   if ((wt.size() + 1) * sizeof(wchar_t) > max_saved_bytes_) {
     return Error::make(ErrorDomain::Tool, "CLIPBOARD_LIMIT", "The paste content exceeds maxClipboardBytes");
   }

@@ -53,7 +53,7 @@ std::string HttpLlmProvider::resolveAuthEnv(std::string_view name) const {
     }
   }
   // Bedrock / Vertex 的 api-key 记录可携带 env 映射（AWS_PROFILE、GOOGLE_CLOUD_PROJECT 等）；
-  // pi-ai 的对应 provider 把 credential.env 放在 ambient 环境之前（如 credential?.env?.AWS_PROFILE ?? env）。
+  // credential.env 放在 ambient 环境之前（如 credential?.env?.AWS_PROFILE ?? env）。
   if (credentials_ && (profile_.provider_id == "amazon-bedrock" || profile_.provider_id == "google-vertex")) {
     auto rec_env = credentials_->readApiKeyRecordEnv("llm-pi-ai/" + profile_.provider_id);
     if (rec_env) {
@@ -119,7 +119,7 @@ Result<void> HttpLlmProvider::resolveAuth(const std::string& wire_protocol,
   };
   auto loadAwsProfile = [this]() { return this->loadAwsProfile(); };
 
-    // 对齐原版 deepseek-auth：先行解析鉴权头（同时服务于 Files API 预上传与 /models 动态目录刷新）
+    // 先行解析鉴权头（同时服务于 Files API 预上传与 /models 动态目录刷新）
     const bool allow_account_here = (auth_order_ != DeepSeekAuthOrder::ApiKeyOnly && is_official_ds);
 
     auto tryResolveAccount = [&]() -> Result<bool> {
@@ -148,7 +148,7 @@ Result<void> HttpLlmProvider::resolveAuth(const std::string& wire_protocol,
     };
     auto tryResolveApiKey = [&]() -> Result<bool> {
       if (!credentials_) return false;
-      // 解析顺序对齐 pi-ai auth/resolve.js：已存凭据（records 里的 OAuth grant）优先，
+      // 解析顺序：已存凭据（records 里的 OAuth grant）优先，
       // 只有没有存储时才查 env / api-key 引用；否则环境里的 key 会静默遮蔽刚登录的 OAuth。
       if (profile_.provider_id == "github-copilot" || profile_.provider_id == "openai-codex" ||
           profile_.provider_id == "xai" || profile_.provider_id == "kimi-coding" ||
@@ -165,7 +165,7 @@ Result<void> HttpLlmProvider::resolveAuth(const std::string& wire_protocol,
         }
       }
       // 交互式 api-key 登录写入的 kind: api-key 记录（records.llm-pi-ai/<provider>）也属于已存凭据，
-      // 同样排在 env 引用之前（pi-ai resolve：credential 的 key 优先于环境变量）。
+      // 同样排在 env 引用之前（credential 的 key 优先于环境变量）。
       {
         auto key_rec = credentials_->readApiKeyRecord("llm-pi-ai/" + profile_.provider_id);
         if (!key_rec) return key_rec.error();
@@ -418,7 +418,7 @@ Result<void> HttpLlmProvider::resolveAuth(const std::string& wire_protocol,
       }
     } else if (catalog_provider != nullptr && catalog_provider->auth == CatalogAuth::AwsBedrock) {
       skip_aws_auth = resolveAuthEnv("AWS_BEDROCK_SKIP_AUTH") == "1";
-      // 交互式 api-key 登录写入的 bearer token（records.llm-pi-ai/amazon-bedrock）；pi-ai：credential.key 优先。
+      // 交互式 api-key 登录写入的 bearer token（records.llm-pi-ai/amazon-bedrock）；credential.key 优先。
       if (resolved_secret.empty() && credentials_) {
         auto rec_key = credentials_->readApiKeyRecord("llm-pi-ai/amazon-bedrock");
         if (!rec_key) return rec_key.error();
@@ -599,7 +599,7 @@ Result<void> HttpLlmProvider::resolveAuth(const std::string& wire_protocol,
       return Error::make(ErrorDomain::Credential, "MISSING_CREDENTIAL", hint);
     }
 
-    // rc.4：不在内置目录里的路由必须显式声明 api；兼容层缺省填充的 openai-completions（api_explicit=false）不是真实的显式声明。
+    // 不在内置目录里的路由必须显式声明 api；兼容层缺省填充的 openai-completions（api_explicit=false）不是真实的显式声明。
     // DeepSeek 官方/账号路由是 DSH-N 代码固定 protocol 的程序化路由，不受此约束；放在凭据解析之后以保留既有鉴权错误优先级。
     if (catalog_provider == nullptr && !profile_.api_explicit && !is_deepseek_messages &&
         profile_.provider_id != "deepseek-official" && profile_.provider_id != "deepseek-account") {
@@ -647,7 +647,7 @@ Result<void> HttpLlmProvider::resolveAuth(const std::string& wire_protocol,
         const std::string secret(resolved_secret.expose());
         const CatalogAuth auth_kind = catalog_provider != nullptr ? catalog_provider->auth : CatalogAuth::ByProtocol;
         if (profile_.provider_id == "github-copilot") {
-          // pi-ai anthropic-messages.js：github-copilot 固定 Bearer（Copilot token），无论协议都不发 x-api-key
+          // github-copilot 固定 Bearer（Copilot token），无论协议都不发 x-api-key
           auth_headers.emplace_back("Authorization", "Bearer " + secret);
         } else if (auth_kind == CatalogAuth::CloudflareGateway) {
           // Cloudflare AI Gateway：凭据走 cf-aig-authorization，上游/下游认证头被显式清空
@@ -656,7 +656,7 @@ Result<void> HttpLlmProvider::resolveAuth(const std::string& wire_protocol,
           if (is_azure_responses) auth_headers.emplace_back("api-key", secret);
           else auth_headers.emplace_back("Authorization", "Bearer " + secret);
         } else if (auth_kind == CatalogAuth::AnthropicTokenAware) {
-          // pi-ai anthropic resolver：ANTHROPIC_AUTH_TOKEN 与 ANTHROPIC_OAUTH_TOKEN 是 Bearer 令牌；ANTHROPIC_API_KEY 才走 x-api-key。
+          // ANTHROPIC_AUTH_TOKEN 与 ANTHROPIC_OAUTH_TOKEN 是 Bearer 令牌；ANTHROPIC_API_KEY 才走 x-api-key。
           // OAuth 登录得到的令牌（sk-ant-oat…）同样是 Bearer，并带 Claude Code 身份头与 oauth beta。
           const bool anthropic_oauth = used_oauth_grant || secret.find("sk-ant-oat") != std::string::npos;
           if (resolved_env_ref == "ANTHROPIC_AUTH_TOKEN" || resolved_env_ref == "ANTHROPIC_OAUTH_TOKEN" ||
@@ -671,12 +671,12 @@ Result<void> HttpLlmProvider::resolveAuth(const std::string& wire_protocol,
           }
         } else if (wire_protocol == "anthropic-messages" &&
                    (used_oauth_grant || secret.find("sk-ant-oat") != std::string::npos)) {
-          // 任意 anthropic-messages 路由（含自定义路由）的 OAuth 令牌：对齐 pi-ai createClient → Bearer + Claude Code 身份头
+          // 任意 anthropic-messages 路由（含自定义路由）的 OAuth 令牌：Bearer + Claude Code 身份头
           auth_headers.emplace_back("Authorization", "Bearer " + secret);
           auth_headers.emplace_back("x-app", "cli");
           anthropic_oauth_beta = true;
         } else if (wire_protocol == "anthropic-messages" || wire_protocol == "deepseek-messages") {
-          // 对齐原版 llm-deepseek-api-key：DeepSeek Messages API Key 模式与 Anthropic 统一走 x-api-key，保证 files-v3.json scope 跨端共享
+          // DeepSeek Messages API Key 模式与 Anthropic 统一走 x-api-key，保证 files-v3.json scope 跨端共享
           auth_headers.emplace_back("x-api-key", secret);
         } else if (is_gemini_proto || auth_kind == CatalogAuth::GoogleCloud) {
           auth_headers.emplace_back("x-goog-api-key", secret);

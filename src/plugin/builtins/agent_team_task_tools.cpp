@@ -19,7 +19,7 @@ namespace dsh::plugin::agent_team_detail {
 
 namespace {
 
-// ---- 按会话动态门控的共享团队任务板工具组（@deepseek-ai/dsh-tool-agent-team） ----
+// ---- 按会话动态门控的共享团队任务板工具组 ----
 
 class TeamTaskCreateTool final : public agent::ITool {
 public:

@@ -109,7 +109,7 @@ int64_t steadyNowMs() noexcept {
       .count();
 }
 
-// 对齐原版 WindowFeedback.cs PlaceAbove：将覆层精确紧贴锚点窗口正上方，避免盲目 TOPMOST 压盖其他前景窗
+// 将覆层精确紧贴锚点窗口正上方，避免盲目 TOPMOST 压盖其他前景窗
 void placeAbove(HWND overlay, HWND anchor, bool top, const RECT& r, std::optional<RECT>& prev_rect) noexcept {
   if (!overlay) return;
   const bool overlay_top = (GetWindowLongPtrW(overlay, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;

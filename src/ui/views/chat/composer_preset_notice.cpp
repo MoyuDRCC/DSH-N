@@ -14,7 +14,7 @@ namespace dsh::ui {
 
 namespace {
 
-// 浮动引导气泡自定义绘制：圆角卡片 + 30% 品牌蓝描边 + 底部 16×7 向下指示箭头（对齐 ComposerPresetNotice.module.css）
+// 浮动引导气泡自定义绘制：圆角卡片 + 30% 品牌蓝描边 + 底部 16×7 向下指示箭头
 struct PresetNoticeBubbleVisual : el::VisualBase {
   el::Color bg;
   el::Color border;
@@ -35,7 +35,7 @@ void drawPresetNoticeBubble(const void* vp, el::Canvas& c) {
 
   const float tip_x = v.align_start ? (card.x + 24.f) : (card.x + card.w * 0.5f);
   const float base_y = card.y + card.h - 0.5f;
-  // 对齐原版 16×7 凹弧过渡圆角向下箭头路径
+  // 16×7 凹弧过渡圆角向下箭头路径
   auto appendArrowOutline = [&](el::Path& p) {
     p.cubicTo(tip_x - kArrowHalfW + 1.8f, base_y, tip_x - 3.6f, base_y + 1.2f, tip_x - 1.6f, base_y + kArrowH - 1.3f);
     p.cubicTo(tip_x - 0.6f, base_y + kArrowH + 0.2f, tip_x + 0.6f, base_y + kArrowH + 0.2f, tip_x + 1.6f, base_y + kArrowH - 1.3f);
@@ -85,7 +85,7 @@ void renderComposerPresetSeat(const std::shared_ptr<AppController>& ctrl,
     }
   }
   if (selectable.empty()) return;
-  // 对齐原版 AgentPresetComposerSeat：引导文案同时介绍「标准模式」与「聊天模式」，仅当二者皆可用时弹出
+  // 引导文案同时介绍「标准模式」与「聊天模式」，仅当二者皆可用时弹出
   const bool names_offered_presets = has_standard && has_chat;
 
   el::ui::Key(0xD515u, [&]() {
@@ -232,7 +232,7 @@ void renderComposerPresetSeat(const std::shared_ptr<AppController>& ctrl,
     np.customBg = el::Color(0u);
     np.paddingX = 0.f;
     np.paddingY = 0.f;
-    // 卡片底边距芯片 12px（箭头高 7px + 5px 呼吸间距，精确对齐 ComposerPresetNotice.module.css）
+    // 卡片底边距芯片 12px（箭头高 7px + 5px 呼吸间距）
     np.anchorMargin = 5.f;
     np.width = 284.f;
     np.animate = !el::isReducedMotion();

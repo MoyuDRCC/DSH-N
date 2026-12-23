@@ -254,7 +254,7 @@ void ProviderRegistry::parseGeminiSseEvent(const net::SseEvent& ev,
 
     if (j.contains("usageMetadata") && j["usageMetadata"].is_object()) {
       const auto& u = j["usageMetadata"];
-      // 对齐原版 pi-ai google-generative-ai.js：promptTokenCount 含缓存读取部分，output 合并 thoughtsTokenCount
+      // promptTokenCount 含缓存读取部分，output 合并 thoughtsTokenCount
       const int64_t raw_prompt = jsonInt64Or(u, "promptTokenCount", 0);
       const int64_t cache_read = jsonInt64Or(u, "cachedContentTokenCount", 0);
       const int64_t reasoning = jsonInt64Or(u, "thoughtsTokenCount", 0);
@@ -263,7 +263,7 @@ void ProviderRegistry::parseGeminiSseEvent(const net::SseEvent& ev,
       tu.output_tokens = jsonInt64Or(u, "candidatesTokenCount", 0) + reasoning;
       tu.cache_read_tokens = cache_read;
       tu.reasoning_tokens = reasoning;
-      // pi-ai google-generative-ai：totalTokens 取 usageMetadata.totalTokenCount
+      // totalTokens 取 usageMetadata.totalTokenCount
       tu.total_tokens = jsonInt64Or(u, "totalTokenCount", 0);
       StreamChunk uc;
       uc.kind = StreamChunk::Kind::Usage;

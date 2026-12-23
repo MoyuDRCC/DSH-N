@@ -28,7 +28,7 @@ extern char** environ;
 
 namespace dsh::exec {
 
-// 子进程统一环境构造器（对齐原版 rc.4 scrubbedParentEnv + 显式 env 覆盖）：
+// 子进程统一环境构造器（净化父环境 + 显式 env 覆盖）：
 // 宿主环境中的 *KEY* / *TOKEN* / *SECRET* / *PASSWORD*（不区分大小写）与 DSH_* 默认不传给子进程；
 // 只有调用方显式给出的条目才可携带这些名称（例如插件身份 DSH_PLUGIN_ID、MCP 显式配置的凭据）。
 // 头文件内联实现：dsh::agent、dsh::update、dsh::proto、dsh::plugin、dsh::exec 均可直接复用，无需新增链接依赖。

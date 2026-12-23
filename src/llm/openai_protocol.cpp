@@ -33,7 +33,7 @@ void handleOpenAiCompletionsSseEvent(const net::SseEvent& ev,
 
     if (j.contains("usage") && j["usage"].is_object()) {
       const auto& uj = j["usage"];
-      // 对齐原版 pi-ai parseChunkUsage：input_tokens 严格记录未命中缓存的输入 Token，避免与 cache_read 重复计费/误触发压缩
+      // input_tokens 严格记录未命中缓存的输入 Token，避免与 cache_read 重复计费/误触发压缩
       const int64_t prompt_tokens = jsonInt64Or(uj, "prompt_tokens", 0);
       int64_t cache_read = 0;
       int64_t cache_write = 0;
@@ -56,7 +56,7 @@ void handleOpenAiCompletionsSseEvent(const net::SseEvent& ev,
       u.output_tokens = jsonInt64Or(uj, "completion_tokens", 0);
       u.cache_read_tokens = cache_read;
       u.cache_write_tokens = cache_write;
-      // pi-ai parseChunkUsage：totalTokens 为四个互斥分量之和（input + output + cacheRead + cacheWrite）
+      // totalTokens 为四个互斥分量之和（input + output + cacheRead + cacheWrite）
       u.total_tokens = u.input_tokens + u.output_tokens + cache_read + cache_write;
       if (uj.contains("completion_tokens_details") && uj["completion_tokens_details"].is_object()) {
         u.reasoning_tokens = jsonInt64Or(uj["completion_tokens_details"], "reasoning_tokens", 0);
@@ -190,7 +190,7 @@ nlohmann::json serializeOpenAiCompletionsBodyEx(
         }
       }
       if (!s.empty()) {
-        // 对齐原版 pi-ai context.ts：仅首段系统消息发 role="system"，对话中段系统更新降级为 <system-reminder> user 消息以保护前缀 KV Cache
+        // 仅首段系统消息发 role="system"，对话中段系统更新降级为 <system-reminder> user 消息以保护前缀 KV Cache
         if (!seen_non_system) {
           msgs.push_back({{"role", "system"}, {"content", std::move(s)}});
         } else {
@@ -237,7 +237,7 @@ nlohmann::json serializeOpenAiCompletionsBodyEx(
           });
         }
       }
-      // 对齐原版 pi-ai requiresNonNullAssistantContent：纯 tool_calls 且无文本时默认发 null，显式开启才发 ""
+      // 纯 tool_calls 且无文本时默认发 null，显式开启才发 ""
       nlohmann::json am = {{"role", "assistant"}};
       if (txt.empty() && !tool_calls.empty() && !wire_opts.requires_non_null_assistant_content) {
         am["content"] = nullptr;
@@ -272,7 +272,7 @@ nlohmann::json serializeOpenAiCompletionsBodyEx(
             txt += fileHandleText(b, std::nullopt);
           }
         }
-        // 跳过空内容 user 消息（如原地续跑的 retry 标记），与 Messages 协议及原版保持一致
+        // 跳过空内容 user 消息（如原地续跑的 retry 标记），与 Messages 协议保持一致
         if (!txt.empty()) {
           msgs.push_back({{"role", "user"}, {"content", txt}});
         }
@@ -309,7 +309,7 @@ nlohmann::json serializeOpenAiCompletionsBodyEx(
       {wire_opts.use_max_completion_tokens ? "max_completion_tokens" : "max_tokens", req.selection.max_tokens},
       {"messages", std::move(msgs)},
   };
-  // 对齐原版 pi-ai openai-completions.js：按统一 ReasoningWireSpec 与路由 thinking_format 映射思考字段
+  // 按统一 ReasoningWireSpec 与路由 thinking_format 映射思考字段
   const bool think_on = (reasoning.mode == ReasoningWireSpec::Mode::Enable);
   const bool think_off = (reasoning.mode == ReasoningWireSpec::Mode::Disable);
   if (wire_opts.thinking_format == "deepseek" || wire_opts.thinking_format == "zai") {
@@ -355,7 +355,7 @@ nlohmann::json serializeOpenAiCompletionsBodyEx(
     }
     body["tools"] = std::move(tools);
   } else if (has_tool_history && wire_opts.requires_tools_with_tool_history) {
-    // 对齐原版 pi-ai requiresToolsWithToolHistory：历史含工具调用而本步无工具时显式发空 tools 数组
+    // 历史含工具调用而本步无工具时显式发空 tools 数组
     body["tools"] = nlohmann::json::array();
   }
   return body;
@@ -495,7 +495,7 @@ nlohmann::json serializeOpenAiResponsesBodyEx(
       {"input", std::move(input)},
   };
   if (wire_opts.prompt_cache_key_mode != "disabled" && !req.deepseek_ext.session_id.empty()) {
-    // 对齐原版 pi-ai openai-responses.js：默认/enabled 下发 prompt_cache_key（上限 64 字符），disabled 时显式关闭
+    // 默认/enabled 下发 prompt_cache_key（上限 64 字符），disabled 时显式关闭
     std::string cache_key = req.deepseek_ext.session_id;
     if (cache_key.size() > 64) cache_key.resize(64);
     body["prompt_cache_key"] = std::move(cache_key);
@@ -515,7 +515,7 @@ nlohmann::json serializeOpenAiResponsesBodyEx(
       }
     }
   } else if (reasoning.mode == ReasoningWireSpec::Mode::Disable) {
-    // off 档位未填自定义 wire 值时，按上游 Responses 规范默认下发 effort="none"
+    // off 档位未填自定义 wire 值时，默认下发 effort="none"
     const std::string& eff = !reasoning.wire_effort.empty() ? reasoning.wire_effort : std::string{"none"};
     body["reasoning"] = {{"effort", eff}};
   }
@@ -663,7 +663,7 @@ void ProviderRegistry::parseOpenAiResponsesSseEvent(const net::SseEvent& ev,
       if (j.contains("response") && j["response"].is_object() &&
           j["response"].contains("usage") && j["response"]["usage"].is_object()) {
         const auto& u = j["response"]["usage"];
-        // 对齐原版 pi-ai openai-responses-shared.js：input_tokens 已包含 cached_tokens 与 cache_write_tokens，需扣除
+        // input_tokens 已包含 cached_tokens 与 cache_write_tokens，需扣除
         const int64_t raw_input = jsonInt64Or(u, "input_tokens", 0);
         int64_t cache_read = 0;
         int64_t cache_write = 0;
@@ -676,7 +676,7 @@ void ProviderRegistry::parseOpenAiResponsesSseEvent(const net::SseEvent& ev,
         tu.output_tokens = jsonInt64Or(u, "output_tokens", 0);
         tu.cache_read_tokens = cache_read;
         tu.cache_write_tokens = cache_write;
-        // pi-ai openai-responses-shared：直接保留提供方聚合的 total_tokens（缺失记 0 视为未知）
+        // 直接保留提供方聚合的 total_tokens（缺失记 0 视为未知）
         tu.total_tokens = jsonInt64Or(u, "total_tokens", 0);
         if (u.contains("output_tokens_details") && u["output_tokens_details"].is_object()) {
           tu.reasoning_tokens = jsonInt64Or(u["output_tokens_details"], "reasoning_tokens", 0);

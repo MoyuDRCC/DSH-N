@@ -377,7 +377,7 @@ CliAccountView CliAccountService::snapshotEntryLocked(const AccountEntry& entry)
 ConnectorAccountDisplay CliAccountService::presentEntryView(const AccountEntry& entry,
                                                             const CliAccountView& view) const {
   ConnectorAccountDisplay display = entry.reg.present ? entry.reg.present(view) : ConnectorAccountDisplay{};
-  // 自动附加脱敏后的 { command_id, exit N } 排障项（对齐原版 cli-account/src/index.ts）
+  // 自动附加脱敏后的 { command_id, exit N } 诊断项
   if (display.failure.has_value() && view.result.has_value() && view.result->failure.has_value()) {
     display.failure->details = view.result->failure->toDetails();
   }
@@ -639,7 +639,7 @@ void CliAccountService::runOperationWorker(const std::shared_ptr<AccountEntry>& 
   ControlImpl control(this, entry, op_id, op_stop_src);
   bool ok = true;
   try {
-    // 若注册了 prepare 且本次为 check 操作，先补齐缺失二进制或上游技能
+    // 若注册了 prepare 且本次为 check 操作，先补齐缺失二进制或技能
     if (op_kind == entry->reg.check_operation && entry->reg.prepare.has_value()) {
       const auto& prep = *entry->reg.prepare;
       if (prep.ready && !prep.ready()) {

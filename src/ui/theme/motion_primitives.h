@@ -34,7 +34,7 @@ void renderSpringChevron(bool expanded,
                          bool right_when_closed = true,
                          el::ui::MemoCallSite site = el::ui::MemoCallSite::current());
 
-// 100ms 静息图标 ↔ 悬停/展开折叠箭头交叉淡入淡出（对齐原版 DisclosureRow / ChatGroupSeat）
+// 100ms 静息图标 ↔ 悬停/展开折叠箭头交叉淡入淡出
 void renderCrossFadeIconChevron(bool show_chevron,
                                 bool expanded,
                                 DshIcon resting_icon,
@@ -53,7 +53,7 @@ void renderCrossFadeSlotChevron(bool show_chevron,
                                 bool right_when_closed = false,
                                 el::ui::MemoCallSite site = el::ui::MemoCallSite::current());
 
-// 实心三角旋转折叠箭头（对齐原版工作区行 150ms EaseInOut 0°↔90° 旋转）
+// 实心三角旋转折叠箭头（150ms EaseInOut 0°↔90° 旋转）
 void renderTriangleChevron(bool expanded,
                            float size,
                            el::Color color,
@@ -96,7 +96,7 @@ void renderStatusPulseDot(float diameter,
                           el::Color color,
                           bool active);
 
-// 原版 StateDot：Ongoing 默认 14px（1.5s 全局同相旋转+呼吸弧长双层环，纯绘制期推进），其余状态默认 10px 槽内 6px 实心圆核
+// StateDot：Ongoing 默认 14px（1.5s 全局同相旋转+呼吸弧长双层环，纯绘制期推进），其余状态默认 10px 槽内 6px 实心圆核
 void renderStateDot(SessionDotState state,
                     el::Color color,
                     float box_size = 0.f,

@@ -391,7 +391,7 @@ std::wstring buildWindowsShellCommandLine(const ShellRuntimeInfo& info,
     return L"\"" + exe_w + L"\" /d /s /c \"" + utf::utf8ToWide(command_utf8) + L"\"";
   }
 
-  // 统一为 PowerShell 7 / 5.1 注入无 BOM UTF-8 输出编码头（对齐原版 DSH，不修改 InputEncoding 避免受限控制台报错）、静默进度条与精确退出码收尾
+  // 统一为 PowerShell 7 / 5.1 注入无 BOM UTF-8 输出编码头（不修改 InputEncoding，避免受限控制台报错）、静默进度条与精确退出码收尾
   std::string wrapped =
       "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
       "$ProgressPreference = 'SilentlyContinue'\n";

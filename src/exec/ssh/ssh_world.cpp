@@ -746,14 +746,14 @@ Result<std::string> SshWorld::wrapRemoteSandboxCommand(const std::shared_ptr<Ssh
                                                        std::stop_token stop) const {
   const agent::SandboxMode mode = sandboxMode();
   if (mode == agent::SandboxMode::DangerFullAccess) return std::string(raw_cmd);
-  // 远端缺少可用 bwrap 时明确拒绝，绝不静默降级为裸命令（与原版 SandboxUnavailableError 同一 fail-closed 语义）。
+  // 远端缺少可用 bwrap 时明确拒绝，绝不静默降级为裸命令（fail-closed）。
   if (!probeRemoteBwrap(conn, stop)) {
     return Error::make(ErrorDomain::Sandbox, "SANDBOX_UNAVAILABLE",
                        "sandbox mode \"" + std::string(agent::sandboxModeName(mode)) +
                            "\" is requested but no sandbox backend is usable on SSH host '" + host_id_ +
                            "'; refusing to run the command unconfined.");
   }
-  // 与原版 rc.4 bwrapProfileArgs 一致：只读根 + 私有 /dev、/proc、PID 命名空间；仅 workspace-write 追加可写 /tmp 与工作区绑定。
+  // 只读根 + 私有 /dev、/proc、PID 命名空间；仅 workspace-write 追加可写 /tmp 与工作区绑定。
   std::string cmd = "bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent";
   if (mode == agent::SandboxMode::WorkspaceWrite) {
     auto root_res = resolveCanonicalRemotePath(conn, remote_root_, false);

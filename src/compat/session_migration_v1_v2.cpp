@@ -9,7 +9,7 @@ namespace dsh::compat::migration_detail {
 
 namespace {
 
-// 原版 dsh-llm AssistantStreamAccumulator 的 C++ 端口：把连续 delta 压成紧凑 run，其余 chunk 原样保留
+// 把连续 delta 压成紧凑 run，其余 chunk 原样保留
 struct StreamRecord {
   Json record;
   int64_t last_time = 0;  // 仅紧凑 run 使用；序列化时丢弃

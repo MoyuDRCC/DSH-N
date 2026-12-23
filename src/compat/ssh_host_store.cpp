@@ -254,7 +254,7 @@ bool SshHostStore::isValidHostId(std::string_view id) noexcept {
 }
 
 std::string SshHostStore::makeSecretCredentialRef(std::string_view id) {
-  // 对齐原版 DSH REF_PATTERN（^[A-Za-z_][A-Za-z0-9_]*$）：
+  // 凭据 ref 命名规则 REF_PATTERN（^[A-Za-z_][A-Za-z0-9_]*$）：
   // 纯字母/数字/下划线标识保持 "ssh_secret_<id>"；含 '.'/'-' 等字符时规范化并附 FNV-1a 哈希防碰撞
   bool all_posix = true;
   for (char c : id) {

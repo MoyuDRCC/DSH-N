@@ -83,7 +83,7 @@ void renderHighlightedText(std::wstring_view text,
   });
 }
 
-// 搜索过滤排除规则设置气泡（对齐原版 SearchSettingsPopover：.gitignore 开关 + 自定义规则增删启停）
+// 搜索过滤排除规则设置气泡（.gitignore 开关 + 自定义规则增删启停）
 void renderSearchRulesPopover(const std::shared_ptr<AppController>& ctrl,
                               const DshPalette& pal) {
   auto rule_draft = el::ui::UseState(std::wstring{});
@@ -263,7 +263,7 @@ void renderFileTreeBody(const std::shared_ptr<AppController>& ctrl,
                         el::dock::TabId replace_tab,
                         std::function<void()> on_file_opened,
                         bool always_show_search) {
-  // 对齐原版 FileNavigator.tsx：独立文件页按需展开搜索栏，预览伴随导航卡常显搜索栏
+  // 独立文件页按需展开搜索栏，预览伴随导航卡常显搜索栏
   const bool show_search_bar = always_show_search || ctrl->isFilesSearchOpen(pane_id);
   const std::wstring query = ctrl->fileTreeFilter(pane_id);
 
@@ -326,7 +326,7 @@ void renderFileTreeBody(const std::shared_ptr<AppController>& ctrl,
   const std::vector<FileTreeRow> rows = ctrl->dockState().buildVisibleFileTreeRows(
       query, &match_count, &hidden_left_out, &excluded_left_out);
 
-  // 搜索态结果计数与被过滤项提示条（对齐原版 FileTree 搜索反馈）
+  // 搜索态结果计数与被过滤项提示条
   if (!query.empty()) {
     el::ui::Row(
         el::Mod().fillMaxWidth().padding(12.f, 2.f, 10.f, 4.f).gapSize(6.f).alignItems(el::Align::Center),
@@ -397,7 +397,7 @@ void renderFileTreeBody(const std::shared_ptr<AppController>& ctrl,
 
       for (const auto& r : rows) {
         el::ui::Key(fnv1a64Nav(r.rel_path), [&]() {
-          // 对齐原版 FileTree：层级缩进 22px，行圆角 12px，隐藏文件用 text_secondary 弱化显示
+          // 层级缩进 22px，行圆角 12px，隐藏文件用 text_secondary 弱化显示
           const float left_pad = 10.f + static_cast<float>(r.depth) * 22.f;
           const bool is_current = (!r.is_dir && !active_rel.empty() && r.rel_path == active_rel);
           const bool is_dotfile = (!r.name.empty() && r.name.front() == L'.');
@@ -454,7 +454,7 @@ void renderFileTreeBody(const std::shared_ptr<AppController>& ctrl,
   });
 }
 
-// 三模式响应式浮动文件导航器（对齐原版 FileNavigator.tsx：push >=560px / overlay 400..560px / fill <400px 或窄窗）
+// 三模式响应式浮动文件导航器（push >=560px / overlay 400..560px / fill <400px 或窄窗）
 void renderFilePreviewWithNavigator(const std::shared_ptr<AppController>& ctrl,
                                     const DshPalette& pal,
                                     el::dock::PaneId pane_id,
@@ -511,7 +511,7 @@ void renderFilePreviewWithNavigator(const std::shared_ptr<AppController>& ctrl,
     el::ui::Stack(std::move(host_mod), [&]() {
       el::Emit(card_spec, el::Mod().fillMaxSize().radius(16.f).clipContent(), [&]() {
         el::ui::Column(el::Mod().growWeight(1.f).fillMaxHeight(), [&]() {
-          // 对齐原版 FileNavigator.tsx：伴随预览打开时不重复渲染「文件」顶栏，由上方预览顶栏作为唯一标题栏，卡片内常显搜索栏与文件树
+          // 伴随预览打开时不重复渲染「文件」顶栏，由上方预览顶栏作为唯一标题栏，卡片内常显搜索栏与文件树
           renderFileTreeBody(
               ctrl, pal, pane_id, current_tab_id,
               dismiss_on_pick

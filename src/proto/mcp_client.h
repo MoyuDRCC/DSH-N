@@ -92,7 +92,7 @@ public:
   McpClient(const McpClient&) = delete;
   McpClient& operator=(const McpClient&) = delete;
 
-  // 构造规范化的 MCP 工具名 mcp__<server>__<tool>（对齐原版 tools.ts：字符替换或超 64 字符时拼接 12 位 SHA-256）
+  // 构造规范化的 MCP 工具名 mcp__<server>__<tool>（字符替换或超 64 字符时拼接 12 位 SHA-256）
   static std::string formatQualifiedToolName(std::string_view server_name, std::string_view tool_name);
 
   const compat::McpServerConfig& config() const noexcept { return cfg_; }

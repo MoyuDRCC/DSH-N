@@ -6,13 +6,13 @@
 namespace dsh::plugin {
 namespace {
 
-// 对齐原版 @deepseek-ai/dsh-client-ui-sidechat/src/policy.ts 的默认只读侧边对话提示词
+// 默认只读侧边对话提示词
 constexpr const char* kSidechatPolicyPrompt =
     "This is a side conversation forked from the main conversation at the point above.\n"
     "Messages and tool calls here do not appear in the main conversation, though workspace edits affect the shared files.\n"
     "Answer the user's side question directly using read-only inspection by default; do not modify files or run mutating commands unless the user explicitly asks.";
 
-// 可选实验性侧边对话插件（默认关闭，对齐原版 packages/experimental/client-ui-sidechat）
+// 可选实验性侧边对话插件（默认关闭）
 class SidechatPlugin final : public IPlugin {
 public:
   Result<void> activate(PluginContext& ctx) override {

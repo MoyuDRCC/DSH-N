@@ -196,7 +196,7 @@ void testSshHostStoreConfigMergeAndWorldBounds() {
     CHECK(r_hit.ok() && r_hit->has_value() && (*r_hit)->secret.expose() == "isolated-secret");
   }
 
-  // 验证 CredentialStore 强制原版 POSIX refs 键名校验、复杂值无损往返以及对历史非法键的读取/清理兼容
+  // 验证 CredentialStore 强制 POSIX refs 键名校验、复杂值无损往返以及对历史非法键的读取/清理兼容
   {
     ScopedTempDir cred_tmp;
     {
@@ -216,7 +216,7 @@ void testSshHostStoreConfigMergeAndWorldBounds() {
     auto p3 = cstore.resolve("EMPTY_COMMENTED");
     CHECK(p3.ok() && !p3->has_value());
 
-    // 写入端必须拒绝不符合 ^[A-Za-z_][A-Za-z0-9_]*$ 的键名，避免破坏原版 DSH 解析
+    // 写入端必须拒绝不符合 ^[A-Za-z_][A-Za-z0-9_]*$ 的键名，避免破坏 DSH 解析
     CHECK(!cstore.setRef("ssh:legacy-prod", "val").ok());
     CHECK(!cstore.setRef("ssh_secret_43.153.75.91", "val").ok());
     CHECK(!cstore.setRef("bad-key", "val").ok());

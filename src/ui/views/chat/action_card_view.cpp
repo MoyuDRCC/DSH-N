@@ -125,7 +125,7 @@ void renderAssistantActionCards(const std::shared_ptr<AppController>& ctrl,
   auto ac_svc = ctrl->pluginManager().services().get<plugin::ActionCardsService>();
   const std::string sid = ctrl->activeSessionId();
 
-  // 对齐原版：每条回答最多展示首个合法的顶层推荐卡片；已忽略卡片保留静默落定态不凭空消失
+  // 每条回答最多展示首个合法的顶层推荐卡片；已忽略卡片保留静默落定态不凭空消失
   const auto& prop = extracted.proposals.front();
   const auto decision = ac_svc ? ac_svc->findDecision(sid, prop.card_id) : std::nullopt;
   if (prop.action == "enable_official_plugin") {
@@ -220,7 +220,7 @@ void renderAssistantActionCards(const std::shared_ptr<AppController>& ctrl,
           });
         }
 
-        // 展示 create_personalized_page 的 initialContent 摘要与可展开详情（对齐原版 Card.tsx）
+        // 展示 create_personalized_page 的 initialContent 摘要与可展开详情
         if (prop.action == "create_personalized_page" && !is_dismissed &&
             prop.details.contains("initialContent") && prop.details["initialContent"].is_string()) {
           const std::wstring init_w = utf::utf8ToWide(prop.details["initialContent"].get<std::string>());
@@ -354,7 +354,7 @@ void renderAssistantActionCards(const std::shared_ptr<AppController>& ctrl,
           });
         }
 
-        // 右对齐底部动作区（已忽略态静默落定，不提供恢复按钮，对齐原版）
+        // 右对齐底部动作区（已忽略态静默落定，不提供恢复按钮）
         if (!is_dismissed) el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
           el::ui::Box(el::Mod().growWeight(1.f));
 
@@ -457,7 +457,7 @@ void renderTurnFeedbackDialog(const std::shared_ptr<AppController>& ctrl, const 
     const wchar_t* zh;
     const wchar_t* en;
   };
-  // 与原版 DSH FeedbackDialog 保持一致的 7 项单选标准分类与文案
+  // 7 项单选标准分类与文案
   static constexpr FbCat kCanonicalCats[] = {
       {"task-result", L"任务结果", L"Task result"},
       {"instruction-following", L"指令理解与遵循", L"Instruction understanding & following"},
@@ -483,7 +483,7 @@ void renderTurnFeedbackDialog(const std::shared_ptr<AppController>& ctrl, const 
             for (int ci = 0; ci < 7; ++ci) {
               const std::string cid = cat_list[ci].id;
               const bool sel = std::find(cur_cats.begin(), cur_cats.end(), cid) != cur_cats.end();
-              // 对齐原版 FeedbackDialog：选中为高对比反色填充，未选中透明底 + 0.5px 边框
+              // 选中为高对比反色填充，未选中透明底 + 0.5px 边框
               const el::Color chip_bg = sel ? pal.text_primary : el::Color(0u);
               const el::Color chip_hov = sel ? pal.text_primary : pal.bg_hover;
               const el::Color chip_bd = sel ? pal.text_primary : pal.border_card;
@@ -588,7 +588,7 @@ void renderAttachmentLightbox(const std::shared_ptr<AppController>& ctrl,
                         });
                   });
 
-              // 底部居中浮动缩放工具栏（对齐原版 ZoomControls；elcpp Stack 中 alignItems 控制水平、justifyContent 控制垂直）
+              // 底部居中浮动缩放工具栏（elcpp Stack 中 alignItems 控制水平、justifyContent 控制垂直）
               el::ui::Box(
                   el::Mod()
                       .fillMaxSize()
@@ -655,7 +655,7 @@ void renderAttachmentLightbox(const std::shared_ptr<AppController>& ctrl,
 }
 
 void renderChatDropAndSelectionOverlays(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
-  // 1) 全视口文件拖入悬停蒙层（对齐原版 DropOverlay：半透明背景 + 虚线卡片 + 数量与限制提示）
+  // 1) 全视口文件拖入悬停蒙层（半透明背景 + 虚线卡片 + 数量与限制提示）
   const bool dragging_files = el::isFileDraggingOver();
   const int drag_count = el::fileDragCount();
   el::ui::Key(0xD5A1u, [&]() {
@@ -761,7 +761,7 @@ void renderChatDropAndSelectionOverlays(const std::shared_ptr<AppController>& ct
           });
     });
 
-  // 2) 划词浮动引用工具栏（对齐原版 QuoteSelection：仅在已落盘可写对话页生效，点击走结构化 quoteTextToComposer）
+  // 2) 划词浮动引用工具栏（仅在已落盘可写对话页生效，点击走结构化 quoteTextToComposer）
   const auto& lin = ctrl->activeSubagentLineage();
   const bool can_quote_selection =
       ctrl->activePage() == MainPage::Chat &&

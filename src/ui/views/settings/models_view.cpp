@@ -84,7 +84,7 @@ void renderModelsSection(const std::shared_ptr<AppController>& ctrl, const DshPa
   auto row_draft_st = el::ui::UseState(ProviderEditorDraft{});
   auto setup_draft_st = el::ui::UseState(ProviderEditorDraft{});
   auto add_mode_custom = el::ui::UseState(false);
-  // 第三方目录与自定义 API 各自保有独立草稿，切换 Tab 不丢失输入（对齐 ModelsSection.tsx）
+  // 第三方目录与自定义 API 各自保有独立草稿，切换 Tab 不丢失输入
   auto add_catalog_draft_st = el::ui::UseState(ProviderEditorDraft{});
   auto add_custom_draft_st = el::ui::UseState(makeInitialCustomDraft());
   auto dismissed_setup = el::ui::UseState(false);
@@ -135,7 +135,7 @@ void renderModelsSection(const std::shared_ptr<AppController>& ctrl, const DshPa
   const bool signed_in = ctrl->accountSnapshot().signed_in;
   const bool ds_has_key = ctrl->describeCredentialRef("DEEPSEEK_API_KEY").configured;
 
-  // 首次运行态判定（对齐原版 needsSetup：无任何可用提供商时直接展开 DeepSeek setupCard）
+  // 首次运行态判定（无任何可用提供商时直接展开 DeepSeek setupCard）
   bool any_usable = signed_in || ds_has_key;
   if (!any_usable) {
     for (const auto& p : ctrl->config().custom_providers) {
@@ -164,7 +164,7 @@ void renderModelsSection(const std::shared_ptr<AppController>& ctrl, const DshPa
     if (!exists) available_catalog.push_back(spec);
   }
 
-  // 对齐原版 ModelsSection.module.css：区块主间距 24px、行卡片间距 12px、最大宽 720px
+  // 区块主间距 24px、行卡片间距 12px、最大宽 720px
   el::ui::Column(el::Mod().fillMaxWidth().maxSize(720.f, el::kInfinity).gapSize(24.f), [&]() {
     // 1) 顶部标题与说明
     el::ui::Column(el::Mod().fillMaxWidth().gapSize(4.f), [&]() {
@@ -403,7 +403,7 @@ void renderModelsSection(const std::shared_ptr<AppController>& ctrl, const DshPa
               .padding(16.f, 14.f)
               .gapSize(14.f),
           [&]() {
-            // SegmentedControl 紧贴文案宽度 + 提示行（对齐 .addModes）
+            // SegmentedControl 紧贴文案宽度 + 提示行
             el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
               std::vector<el::ui::SegmentedOption> mode_opts = {
                   {L"catalog", std::wstring(ctrl->tr(L"第三方模型提供商", L"Third-party model provider")),

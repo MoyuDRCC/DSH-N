@@ -11,7 +11,7 @@
 
 namespace dsh::ui {
 
-// 插件页吸顶折叠顶栏渲染参数（对齐原版 PluginManagerPage pageBar 与 header-scroll.ts）
+// 插件页吸顶折叠顶栏渲染参数
 struct PluginsHeaderBarProps {
   std::wstring_view title;
   std::wstring_view intro;

@@ -78,7 +78,7 @@ void renderJobsSection(const std::shared_ptr<AppController>& ctrl,
   }
 
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), [&]() {
-    // 分区标题与 Settled 切换 / 清理按钮（对齐原版 JobsSection.module.css）
+    // 分区标题与 Settled 切换 / 清理按钮
     el::ui::Row(el::Mod().fillMaxWidth().fixedHeight(24.f).padding(6.f, 0.f).gapSize(6.f).alignItems(el::Align::Center), [&]() {
       renderDshIcon(DshIcon::TerminalPrompt, 13.f, pal.text_secondary);
       el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
@@ -159,7 +159,7 @@ void renderJobsSection(const std::shared_ptr<AppController>& ctrl,
                                 : (j.exit_code == 0 ? pal.success : pal.danger));
 
       el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), [&]() {
-        // 扁平 28px 无框行（对齐 JobsSection.module.css：13px 悬停 Marquee 标题 + 12px 等宽耗时 + 图标终止按钮）
+        // 扁平 28px 无框行（13px 悬停 Marquee 标题 + 12px 等宽耗时 + 图标终止按钮）
         renderHoverSurface(
             el::LayoutKind::Row,
             el::Mod()

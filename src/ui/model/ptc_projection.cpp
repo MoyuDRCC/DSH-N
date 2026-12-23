@@ -143,7 +143,7 @@ struct SubCallSummaryData {
   bool file_link = false;
 };
 
-// 对齐原版 firstLine：仅取第一个换行前的原文，不折叠空白，由渲染层按宽度省略。
+// 仅取第一个换行前的原文，不折叠空白，由渲染层按宽度省略。
 std::string firstLineUtf8(std::string_view s) {
   const size_t nl = s.find('\n');
   return std::string(nl == std::string_view::npos ? s : s.substr(0, nl));
@@ -261,7 +261,7 @@ void summarizeSubCallArgs(const std::string& name,
     }
     return;
   }
-  // 原版 others 变体：按参数值顺序取首个非空字符串的首行
+  // others 变体：按参数值顺序取首个非空字符串的首行
   for (auto it = args.begin(); it != args.end(); ++it) {
     if (it.value().is_string() && !it.value().get_ref<const std::string&>().empty()) {
       out.summary = firstLineUtf8(it.value().get_ref<const std::string&>());
@@ -421,7 +421,7 @@ bool PtcSubCallAggregator::feed(const compat::SessionEvent& ev,
           blk["type"].get<std::string>() != "image") {
         continue;
       }
-      // 原版要求每个 image 块带完整 attachment 对象；缺少附件或原尺寸对畸形时整卡回退
+      // 每个 image 块需带完整 attachment 对象；缺少附件或原尺寸对畸形时整卡回退
       const nlohmann::json* att = (blk.contains("attachment") && blk["attachment"].is_object())
                                       ? &blk["attachment"]
                                       : nullptr;

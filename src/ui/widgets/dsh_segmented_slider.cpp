@@ -366,7 +366,7 @@ void renderDshSegmentedSlider(
                         return true;
                       }
                       int target = -1;
-                      // 同时支持左右与上下方向键在分段项间循环切换（对齐原版 SegmentedControl）
+                      // 同时支持左右与上下方向键在分段项间循环切换
                       const int step = el::ui::focusGroupStep(ev.vk, el::ui::FocusAxis::Both);
                       if (step != 0) {
                         target = findNextEnabled(*nav_meta, idx, step);

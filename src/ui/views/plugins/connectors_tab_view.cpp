@@ -104,7 +104,7 @@ void renderCompactBtn(const DshPalette& pal,
       pal.bg_active, !disabled, disabled);
 }
 
-// 渲染原版 Outline 胶囊标签（高 19px，0.5px solid border_l4，11px weight 500 text_tertiary）
+// 渲染 Outline 胶囊标签（高 19px，0.5px solid border_l4，11px weight 500 text_tertiary）
 void renderOutlineStatusTag(std::wstring_view text, const DshPalette& pal) {
   el::FontSpec f = el::Tok::font(el::Tk::kFontBase);
   f.size = 11.f;
@@ -222,7 +222,7 @@ void renderConnectorsTabView(
             });
           });
 
-      // 开关失败内联提醒（对齐原版 ConnectorsTab.tsx switchFailed notice）
+      // 开关失败内联提醒
       if (conn && !conn->lastConnectorSwitchFailedId().empty()) {
         const std::string& failed_id = conn->lastConnectorSwitchFailedId();
         std::wstring failed_name = utf::utf8ToWide(failed_id);

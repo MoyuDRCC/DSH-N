@@ -64,7 +64,7 @@ std::string escapeSkillCatalogText(std::string_view value) {
   return out;
 }
 
-// 计算与原版 tool-skill/src/index.ts 字节级一致的目录指纹：sha256(entries.map(JSON.stringify([name, desc])).join("\n"))
+// 计算目录指纹：sha256(entries.map(JSON.stringify([name, desc])).join("\n"))
 std::string digestSkillCatalogEntries(const std::vector<NormalizedSkillCatalogEntry>& entries,
                                       bool incomplete = false) {
   crypto::Sha256 hasher;
@@ -209,7 +209,7 @@ std::vector<std::pair<compat::SessionSeq, size_t>> findOffloadableImages(
   std::vector<std::pair<compat::SessionSeq, size_t>> victims;
   if (max_count == 0) return victims;
   for (const auto& n : buildSurfaceNodes(snap)) {
-    // 严格对齐原版 compaction-image-offload：仅允许卸载 user/message 与 tool/result 中的图像块
+    // 仅允许卸载 user/message 与 tool/result 中的图像块
     if (n.event_type != "user/message" && n.event_type != "tool/result") continue;
     size_t img_ord = 0;
     for (const auto& b : n.message.content) {
@@ -403,7 +403,7 @@ compat::SessionEvent buildMessageFeedbackEvent(const std::vector<compat::Session
   if (!categories.empty() && isAllowedCat(categories.front())) {
     item["category"] = categories.front();
   }
-  // 校验非空白后原样保留 note 文本（对齐原版 message-feedback note.trim().length > 0）
+  // 校验非空白后原样保留 note 文本（note.trim().length > 0）
   if (!trimCopy(note).empty()) item["note"] = utf::capUtf8Prefix(note, 8192);
   return {"feedback/message-put", 0, now_ms, {{"sessionId", sid}, {"item", std::move(item)}}};
 }
@@ -683,7 +683,7 @@ std::vector<compat::SessionEvent> buildStepReconcileBatch(
   if (auto sys_ev = reconcileSystemPromptEvent(snap, collectActivePromptSections(sp_in), turn, step, ts_ms)) {
     evs.push_back(std::move(*sys_ev));
   }
-  // 对齐原版首轮 4 条上下文注入精确顺序：agent-instructions → runtime-context → skill-catalog → time-context
+  // 首轮 4 条上下文注入顺序：agent-instructions → runtime-context → skill-catalog → time-context
   auto boot_evs = reconcileBootstrapContextEvents(
       snap, boot, preset, dsh_home, ws_opt, all_skills, boot_extra_emitted, ts_ms);
   bool inserted_rt = false;

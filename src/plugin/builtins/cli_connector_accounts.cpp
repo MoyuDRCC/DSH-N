@@ -22,7 +22,7 @@ std::string_view trimSpacesTabs(std::string_view sv) noexcept {
   return sv;
 }
 
-// 匹配独占一行的 https:// 授权链接（对齐 /^\s*(https:\/\/\S+)\s*$/u）
+// 匹配独占一行的 https:// 授权链接（/^\s*(https:\/\/\S+)\s*$/u）
 std::optional<std::string_view> matchStandaloneHttpsLine(std::string_view line) noexcept {
   while (!line.empty() && isAsciiSpace(line.front())) line.remove_prefix(1);
   while (!line.empty() && isAsciiSpace(line.back())) line.remove_suffix(1);
@@ -33,7 +33,7 @@ std::optional<std::string_view> matchStandaloneHttpsLine(std::string_view line) 
   return line;
 }
 
-// 匹配腾讯会议 stdout 授权链接行（对齐 /^authorize url: (https:\/\/\S+)[ \t]*$/u）
+// 匹配腾讯会议 stdout 授权链接行（/^authorize url: (https:\/\/\S+)[ \t]*$/u）
 std::optional<std::string_view> matchTmeetAuthorizeUrlLine(std::string_view line) noexcept {
   if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
   while (!line.empty() && (line.back() == ' ' || line.back() == '\t')) line.remove_suffix(1);
@@ -99,7 +99,7 @@ Result<CliProcessResult> runExpectZero(CliOperationControl& control,
 }
 
 // ---------------------------------------------------------------------------
-// 公共展示原语（文案 100% 取自 4 个官方连接器原版 locales.ts）
+// 公共展示原语（文案取自 4 个官方连接器）
 // ---------------------------------------------------------------------------
 
 LocalizedText defaultFailedText() { return {"操作未完成，请重试", "The action did not finish. Try again."}; }
@@ -523,7 +523,7 @@ Result<void> dingtalkPerform(const std::shared_ptr<DingtalkSessionState>& sessio
 // 4. 腾讯会议（tmeet）账号操作
 // ---------------------------------------------------------------------------
 
-// 解析 tmeet auth status 文本输出（精确对齐原版 4 条多行正则判定规则）
+// 解析 tmeet auth status 文本输出（按 4 条多行正则判定规则）
 std::optional<nlohmann::json> parseTmeetAuthStatus(std::string_view stdout_text) {
   bool saw_not_logged_in = false, saw_logged_in = false, refresh_expired = false;
   std::optional<std::string> user_name;
@@ -603,7 +603,7 @@ Result<void> tmeetPerform(std::string_view op_kind, CliOperationControl& control
 }  // namespace
 
 // ---------------------------------------------------------------------------
-// 4 个 CLI 连接器双语展示构建器（与原版 presentation.ts / locales.ts 100% 对齐）
+// 4 个 CLI 连接器双语展示构建器
 // ---------------------------------------------------------------------------
 
 ConnectorAccountDisplay presentFeishuAccount(const CliAccountView& view) {

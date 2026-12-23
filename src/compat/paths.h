@@ -15,7 +15,7 @@ enum class LogCompression : uint8_t {
 // 解析 $DSH_HOME：显式覆盖 > 环境变量 DSH_HOME > ~/.dsh
 std::filesystem::path resolveDshHome(const std::optional<std::filesystem::path>& override_home = std::nullopt);
 
-// DSH-N 专属配置与持久化根目录（$DSH_HOME/dsh-native），与原版 DSH 共享文件彻底隔离
+// DSH-N 专属配置与持久化根目录（$DSH_HOME/dsh-native），与 DSH 共享文件彻底隔离
 std::filesystem::path nativeDataDir(const std::filesystem::path& dsh_home);
 
 // Windows 超长路径兼容转换：当绝对路径接近/超过 MAX_PATH (260) 时自动添加 \\?\ 前缀（无需系统注册表开启 LongPathsEnabled），
@@ -23,10 +23,10 @@ std::filesystem::path nativeDataDir(const std::filesystem::path& dsh_home);
 std::filesystem::path toNativeLongPath(const std::filesystem::path& p);
 std::filesystem::path stripNativeLongPathPrefix(const std::filesystem::path& p);
 
-// 精确对齐 dsh format.ts 的 UTF-16 码元安全段编码（防止路径穿越与碰撞）
+// UTF-16 码元安全段编码（防止路径穿越与碰撞）
 std::string encodeSegment(std::string_view raw);
 
-// 精确对齐 dsh format.ts 的项目目录键（连续 /\: 折叠为 -，~XXXX UTF-16 转义，前导 - 剥离，251 截断，包裹 --...--）
+// 项目目录键（连续 /\: 折叠为 -，~XXXX UTF-16 转义，前导 - 剥离，251 截断，包裹 --...--）
 std::string projectKey(std::string_view cwd);
 
 // 会话目录与各代日志路径

@@ -221,7 +221,7 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::attachForWrite(const std::fil
   }
   finishEvictionsUnlocked(std::move(pre_evicted), true);
 
-  // 限时等待同路径此前被淘汰但仍被外部弱引用短暂持有的 AgentLoop 完成析构并归还磁盘写租约，避免无限阻塞
+  // 限时等待同路径已淘汰但仍被外部弱引用短暂持有的 AgentLoop 完成析构并归还磁盘写租约，避免无限阻塞
   {
     std::unique_lock llk(lease_fence_->mu);
     const bool released = lease_fence_->cv.wait_for(llk, std::chrono::seconds(5), [&]() {

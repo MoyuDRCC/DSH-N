@@ -66,7 +66,7 @@ Result<std::string> readLocalTextBounded(const std::filesystem::path& native_p, 
   return buf;
 }
 
-// 采样检测原始字节流是否含 NUL 字节，判定非文本二进制文件（对齐原版 workspace-file/not-text）
+// 采样检测原始字节流是否含 NUL 字节，判定非文本二进制文件
 bool looksLikeBinaryBytes(std::string_view bytes) noexcept {
   const size_t n = std::min<size_t>(bytes.size(), 8192u);
   return bytes.substr(0, n).find('\0') != std::string_view::npos;

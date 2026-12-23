@@ -67,7 +67,7 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
     sec.activity = false;
     const std::string& effective_dir = !in.environment_cwd.empty() ? in.environment_cwd : in.workspace_utf8;
     if (!effective_dir.empty()) {
-      // 原版先按 home 缩写，再从缩写后的路径切名称/父目录；原始绝对路径只留给菜单动作。
+      // 先按 home 缩写，再从缩写后的路径切名称/父目录；原始绝对路径只留给菜单动作。
       const std::wstring shown = abbreviateHomePathWide(effective_dir);
       std::wstring trimmed = shown;
       while (!trimmed.empty() && (trimmed.back() == L'\\' || trimmed.back() == L'/')) trimmed.pop_back();
@@ -87,15 +87,15 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
       row.target_id = effective_dir;
       row.title = leaf;
       row.detail = parent;
-      row.extra_detail = shown;  // 悬停卡使用缩写路径，统一对齐原版 ProjectRow tooltip
+      row.extra_detail = shown;  // 悬停卡使用缩写路径
       row.status = SessionActivityStatus::Inactive;
-      row.clickable = false;  // 原版项目行是目录上下文菜单入口，不是 Goto 行
+      row.clickable = false;  // 项目行是目录上下文菜单入口，不是 Goto 行
       sec.rows.push_back(std::move(row));
     }
     if (!sec.rows.empty()) out.sections.push_back(std::move(sec));
   }
 
-  // 2) 变更请求（原版为静态富分栏；此处保留 PR 摘要行，但使用官方 id 且不混入活动行）
+  // 2) 变更请求（保留 PR 摘要行，使用官方 id 且不混入活动行）
   const bool has_forge_list = in.forge_change_requests && !in.forge_change_requests->empty();
   if (has_forge_list || in.forge_pr_number > 0) {
     SessionPanelSection sec;
@@ -307,7 +307,7 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
         row.status_text = en ? L"Finished" : L"已结束";
         row.time = {ActivityTimeKind::Label, 0, row.status_text};
       }
-      row.clickable = false;  // 原版 CUA 行没有 Goto / Expand / Stop
+      row.clickable = false;  // CUA 行没有 Goto / Expand / Stop
       sec.rows.push_back(std::move(row));
     }
     sortActivityRows(sec.rows);

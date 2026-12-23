@@ -71,7 +71,7 @@ struct ModelDefinition {
   int64_t context_window = 0;  // <=0 表示继承提供商默认值
   int max_tokens = 0;          // <=0 表示继承提供商默认值
   std::vector<std::string> input_modalities;  // e.g. {"text", "image"}
-  // DeepSeek Messages 动态能力（对齐 /models api_capabilities.anthropic_messages）
+  // DeepSeek Messages 动态能力（/models api_capabilities.anthropic_messages）
   std::string system_prompt_update;  // "" (leading-only) | "in-history" | "leading-only"
   std::string tool_update;           // "" (leading-only) | "in-history" | "addition-only" | "leading-only"
   std::optional<ModelBadge> badge;   // 服务端下发模型选择器徽章（client_metadata["deepseek-harness"].badge）
@@ -82,18 +82,18 @@ struct ModelDefinition {
   std::vector<std::pair<std::string, std::string>> reasoning_efforts;
 };
 
-// 模型级覆盖（rc.4 llm-pi-ai providers.<id>.modelOverrides.<modelId>）：仅保存显式声明的字段
+// 模型级覆盖（providers.<id>.modelOverrides.<modelId>）：仅保存显式声明的字段
 struct ModelOverride {
   std::string name;                              // 空表示未覆盖
   int64_t context_window = 0;                    // <=0 表示未覆盖
   int max_tokens = 0;                            // <=0 表示未覆盖
   std::vector<std::string> input_modalities;     // 空表示未覆盖
-  bool disable_reasoning = false;                // rc.4 reasoningEfforts: false
-  bool reasoning_efforts_specified = false;      // rc.4 reasoningEfforts 以映射声明（可为空映射）
+  bool disable_reasoning = false;                // reasoningEfforts 可为 false（关闭思考等级）
+  bool reasoning_efforts_specified = false;      // reasoningEfforts 以映射声明（可为空映射）
   std::vector<std::pair<std::string, std::string>> reasoning_efforts;  // 等级 -> wire 拼写（空串表示 null）
 };
 
-// rc.4 thinkingBudgets：各思考等级的可选 token 预算
+// thinkingBudgets：各思考等级的可选 token 预算
 struct ThinkingBudgets {
   std::optional<int64_t> minimal;
   std::optional<int64_t> low;
@@ -111,10 +111,10 @@ struct ModelRouteProfile {
   bool api_explicit = false;
   std::string base_url;
   std::string api_key_env;      // Credential ref name, e.g. "GEMINI_API_KEY"
-  std::string thinking_format;  // 对齐原版 SUPPORTED_THINKING_FORMATS（如 "deepseek"|"openai"|"qwen"|"zai" 等）
+  std::string thinking_format;  // 支持的思考格式（如 "deepseek"|"openai"|"qwen"|"zai" 等）
   RetryPolicyConfig retry_policy;
-  OpenAiCompatConfig compat;    // OpenAI 协议兼容选项（对齐 llm-pi-ai compat）
-  // rc.4 llm-pi-ai 高级路由字段（空 / nullopt 表示未配置，由 llm 消费方按原版默认语义处理）
+  OpenAiCompatConfig compat;    // OpenAI 协议兼容选项
+  // 高级路由字段（空 / nullopt 表示未配置，由 llm 消费方按默认语义处理）
   std::vector<std::pair<std::string, std::string>> headers;  // 保序请求头
   std::vector<std::pair<std::string, ModelOverride>> model_overrides;  // 保序模型级覆盖（key = 模型 id）
   ThinkingBudgets thinking_budgets;
@@ -132,7 +132,7 @@ struct McpServerConfig {
   std::string transport;        // "stdio" | "http" | "sse" | "streamable-http"
   std::string command;          // stdio executable
   std::vector<std::string> args;
-  std::string cwd;              // stdio 可选工作目录（对齐原版 0.3.0 dsh-mcp-manager/server）
+  std::string cwd;              // stdio 可选工作目录
   std::string url;              // http/sse endpoint
   std::vector<std::pair<std::string, std::string>> env;
   std::vector<std::pair<std::string, std::string>> headers;  // 自定义 HTTP/SSE 请求头
@@ -140,12 +140,12 @@ struct McpServerConfig {
   std::string oauth_credential_key;
   std::string oauth_client_id;
   std::vector<std::string> oauth_scopes;
-  int64_t tool_call_timeout_ms = 60'000;  // 单次 MCP 工具调用超时（毫秒，默认 60s 对齐原版）
+  int64_t tool_call_timeout_ms = 60'000;  // 单次 MCP 工具调用超时（毫秒，默认 60s）
   std::string tool_loading = "eager";     // "eager" | "on-demand"
   bool disabled = false;
   bool inherited = false;                 // 是否来自 $DSH_HOME/cordis.patch.yml 继承层（不可删除，仅可覆写/开关）
   bool uneditable = false;                // 含 !!js / 缺失 serverName / 非受支持传输时标为不可编辑，写回字节级原样保留
-  // 原位保留原版 cordis.patch.yml 行身份（如 mcp-server-<name> + @deepseek-ai/dsh-mcp-manager/server）
+  // 原位保留 cordis.patch.yml 行身份（如 mcp-server-<name> 与其模块名）
   std::string cordis_row_id;
   std::string cordis_module_name;
   std::vector<std::string> preserved_yaml_lines;  // 可编辑行中未管辖的 config/oauth 原始 YAML 子块（相对缩进 0）
@@ -192,12 +192,12 @@ struct NativeUiConfig {
   std::string update_mirror_url;            // 可选 HTTPS 下载镜像前缀（为空时直连 GitHub Releases）
   std::string update_config_error;          // 运行期瞬态字段（不落盘）：非空表示配置文件中的更新字段非法 ("channel" | "format")
   std::unordered_map<std::string, std::string> custom_shortcuts;  // commandId -> 快捷键串（空串表示移除）
-  int max_agent_steps = 0;               // 单轮 Agent 最大步数（0 表示对齐原版不设硬上限）
+  int max_agent_steps = 0;               // 单轮 Agent 最大步数（0 表示不设硬上限）
   int64_t auto_compact_tokens = 0;       // 自动压缩覆盖阈值（0 表示按模型可用窗口 80% 动态计算）
   int max_subagent_depth = 1;            // 子代理最大递归深度
   std::string graphics_backend = "default";
   float sidebar_width = 280.f;
-  float dock_width = 0.f;                // 0 表示首次打开按当前视口宽度 45% 自动计算（对齐原版 RIGHTBAR_DEFAULT_RATIO）
+  float dock_width = 0.f;                // 0 表示首次打开按当前视口宽度 45% 自动计算
   float chat_content_width = 0.f;        // 聊天正文列宽（0 表示随窗口自适应）
   bool dock_visible = false;
   bool show_code_work_view = true;
@@ -212,8 +212,8 @@ struct NativeUiConfig {
   std::vector<std::string> unpinned_sidebar_panels;
   std::vector<std::string> pinned_sidebar_panels;
   std::vector<std::string> unread_session_ids;  // 手动/后台完成的会话未读标记持久化集
-  std::string theme_preference = "system";  // "light" | "dark" | "system"（对齐原版默认 system）
-  std::string step_display_mode = "standard";  // "compact" | "standard" | "detailed" | "verbose"（桌面端对齐原版默认 standard）
+  std::string theme_preference = "system";  // "light" | "dark" | "system"（默认 system）
+  std::string step_display_mode = "standard";  // "compact" | "standard" | "detailed" | "verbose"（桌面端默认 standard）
   std::string step_collapse_timing = "after_turn";  // "after_turn" | "next_input"
   std::string folded_replies = "all";  // "all" | "final_only"
   std::string default_provider = "deepseek-official";
@@ -231,7 +231,7 @@ struct NativeUiConfig {
   std::unordered_map<std::string, PluginSavedState> plugins;
 };
 
-// ---- 配置解析诊断与来源（rc.4 的 profile / home / --patch overlay 层叠） ----
+// ---- 配置解析诊断与来源（profile / home / --patch overlay 层叠） ----
 
 enum class ConfigLayerKind : uint8_t { Profile, Home, Overlay };
 
@@ -284,7 +284,7 @@ struct ConfigResolution {
 };
 
 // 单一事实来源配置存储：
-// 1. 公共配置（模型提供商、DeepSeek 官方设置、通用/主题字体设置与共享插件）按 rc.4 顺序解析：
+// 1. 公共配置（模型提供商、DeepSeek 官方设置、通用/主题字体设置与共享插件）按下列顺序解析：
 //    profiles/desktop/cordis.patch.yml -> $DSH_HOME/cordis.patch.yml -> 启动器 --patch overlay（argv 顺序）；
 //    逐键保留最后写入来源，无法等价应用的 !!js / 未知段 / 嵌套块进入 ConfigResolution::diagnostics。
 //    保存时仅原位回写 profiles/desktop/cordis.patch.yml 的脏段，保留未知段落与 !!js 表达式。

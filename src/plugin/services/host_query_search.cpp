@@ -145,7 +145,7 @@ std::string expandHomePath(std::string p) {
   return p;
 }
 
-// rc.4 用 ripgrep 的原生 ignore 规则；此处补齐 Git 全局 exclude：core.excludesFile 或 ~/.config/git/ignore。
+// 使用 ripgrep 的原生 ignore 规则；此处补齐 Git 全局 exclude：core.excludesFile 或 ~/.config/git/ignore。
 void appendGlobalGitignoreRules(const fs::path& repo_root, const std::string& base, std::vector<IgnoreRule>& rules) {
   std::string configured;
   bool got = false;
@@ -354,7 +354,7 @@ bool excluded(const std::vector<std::string>& rules, const std::string& rel, con
 }
 
 bool hardSkipDir(const std::string& name) {
-  // rc.4 始终按 VCS 名排除元数据目录（即使 --no-ignore）；其余目录由 ignore 规则决定。
+  // 始终按 VCS 名排除元数据目录（即使 --no-ignore）；其余目录由 ignore 规则决定。
   return name == ".git" || name == ".svn" || name == ".hg" || name == ".bzr" || name == ".jj" || name == ".sl";
 }
 
@@ -404,7 +404,7 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
   if (respect_gitignore) appendGitignoreRules(scope.root, std::string(), root_frame.rules);
   stack.push_back(std::move(root_frame));
 
-  size_t visited = 0;   // 已计入的「文件」数（rc.4 maxEntries 只计文件）
+  size_t visited = 0;   // 已计入的「文件」数（maxEntries 只计文件）
   size_t scanned = 0;   // 扫描到的条目数（含目录），仅用于 deadline 采样
   bool truncated = false;
   bool incomplete = false;
@@ -413,7 +413,7 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
 
   while (!stack.empty() && !stop_scan) {
     if (std::chrono::steady_clock::now() > deadline) {
-      // rc.4：search 超时报 workspace-file/search-failed，而不是带 incomplete 的成功结果
+      // search 超时报 workspace-file/search-failed，而不是带 incomplete 的成功结果
       fail("workspace-file/search-failed", "Workspace file search timed out; narrow the workspace", {});
     }
     Frame frame = std::move(stack.back());
@@ -424,7 +424,7 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
       incomplete = true;
       continue;
     }
-    // 与 rc.4 --sort=path 对齐：目录项先按名字排序再遍历，10 万文件上限截断的是排序后的前缀
+    // 按 --sort=path 语义：目录项先按名字排序再遍历，10 万文件上限截断的是排序后的前缀
     std::vector<fs::directory_entry> entries;
     for (fs::directory_iterator end; it != end; it.increment(dec)) {
       if (dec) {
@@ -449,7 +449,7 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
       std::error_code sec;
       const bool is_link = de.is_symlink(sec);
       if (sec) { incomplete = true; continue; }
-      if (is_link) continue;  // rc.4 search 不跟随符号链接，避免环与工作区外读取
+      if (is_link) continue;  // search 不跟随符号链接，避免环与工作区外读取
       const fs::file_status est = de.status(sec);
       if (sec) { incomplete = true; continue; }
       const bool is_dir = fs::is_directory(est);
@@ -474,7 +474,7 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
         ++visited;
         const bool match = by_path ? containsFolded(rel, qfolded) : containsFolded(name, qfolded);
         if (match && hit_paths.insert(rel).second) matches.push_back({rel, statusKind(est)});
-        // rc.4：祖先目录同上参与匹配，只有自身也命中 query 才作为 directory 收录
+        // 祖先目录同上参与匹配，只有自身也命中 query 才作为 directory 收录
         for (std::string_view anc = rel; ;) {
           if (std::chrono::steady_clock::now() > deadline) {
             fail("workspace-file/search-failed", "Workspace file search timed out; narrow the workspace", {});
@@ -495,7 +495,7 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
     // 逆序压栈：出栈时子目录按名字升序 DFS
     for (auto rit = child_frames.rbegin(); rit != child_frames.rend(); ++rit) stack.push_back(std::move(*rit));
   }
-  // rc.4：先对全部结果按深度+路径排序，再取前 maxResults 条并置 truncated
+  // 先对全部结果按深度+路径排序，再取前 maxResults 条并置 truncated
   std::stable_sort(matches.begin(), matches.end(), [](const Match& a, const Match& b) {
     const auto da = std::count(a.path.begin(), a.path.end(), '/');
     const auto db = std::count(b.path.begin(), b.path.end(), '/');

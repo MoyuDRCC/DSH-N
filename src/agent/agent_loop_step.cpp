@@ -116,7 +116,7 @@ Result<AgentLoop::StepLlmOutcome> AgentLoop::executeStepLlmWithRetry(
     req.resolve_file_world_path = makeFileWorldPathResolver(cur_world, attachments_);
     std::optional<compat::DeepSeekSessionLogSlice> log_slice;
     std::optional<int64_t> disk_after;
-    // 对齐原版 session-log-deepseek 域名门控：仅向官方 DeepSeek 推理端点按需上传会话日志切片
+    // session-log-deepseek 域名门控：仅向官方 DeepSeek 推理端点按需上传会话日志切片
     const bool upload_session_log =
         ctx.opts.session_log_upload_enabled && provider && provider->supportsDeepSeekSessionLogUpload();
     compat::WireExecutionFacts exec_facts;

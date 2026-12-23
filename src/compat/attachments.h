@@ -25,12 +25,12 @@ std::optional<ImageMetadata> inspectImageBytes(std::span<const uint8_t> bytes) n
 
 // 提取规范 64 位小写 SHA-256 十六进制串（兼容裸 hex 与 "sha256:<hex>"）
 std::string bareAttachmentHex(std::string_view id_or_hex);
-// 格式化为原版 DSH 规范附件 ID（"sha256:<64-lower-hex>"）
+// 格式化为规范附件 ID（"sha256:<64-lower-hex>"）
 std::string canonicalAttachmentId(std::string_view id_or_hex);
-// 净化文件附件叶文件名（对齐原版 attachment-local/file-store.ts fileLeafName）
+// 净化文件附件叶文件名
 std::string sanitizeFileLeafName(std::string_view raw_name);
 
-// 非图片文件附件的内容寻址落盘结果（对齐原版 attachment-local/file-store.ts）
+// 非图片文件附件的内容寻址落盘结果
 struct StoredFileAttachment {
   std::string id;        // "sha256:<64-lower-hex>"
   std::string name;      // sanitizeFileLeafName 净化后的叶文件名
@@ -60,7 +60,7 @@ public:
 
   // 超长工具输出落盘：$DSH_HOME/spill/<id>.txt
   Result<std::filesystem::path> writeSpill(std::string_view content) const;
-  // 按保留时长与总容量上限清理过期 spill 文件，防止磁盘无限增长（对齐原版 spill-local/cleanup.ts）
+  // 按保留时长与总容量上限清理过期 spill 文件，防止磁盘无限增长
   size_t sweepStaleSpills(int max_age_days = 7,
                           uint64_t max_total_bytes = 128ULL * 1024ULL * 1024ULL) const;
 

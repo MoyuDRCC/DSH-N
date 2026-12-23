@@ -341,7 +341,7 @@ void CuaRuntimeHub::onTurnEnd(std::string_view sid) {
 
 std::vector<CuaHeldInputRow> CuaRuntimeHub::releaseProgram(std::string_view sid) {
   if (sid.empty()) return {};
-  // 先经 native releaseHeldInputs 拿到本次释放的条目（上游在程序失败/取消后给出 released 通知），再清其余运行态。
+  // 先经 native releaseHeldInputs 拿到本次释放的条目（程序失败/取消后给出 released 通知），再清其余运行态。
   auto released = releaseHeldInputs(sid);
   local_backend_.clearSession(sid);
   return released;
@@ -465,7 +465,7 @@ std::vector<CuaHeldInputRow> CuaRuntimeHub::releaseHeldInputs(std::string_view s
 
 std::string renderCuaHeldInputsNotice(const std::vector<CuaHeldInputRow>& inputs, bool released) {
   if (inputs.empty()) return {};
-  // 文本逐字对应上游 held-inputs.ts renderInputs：未释放提示继续按住，清理确认说明已不再按住。
+  // 文本逐字对应 renderInputs：未释放提示继续按住，清理确认说明已不再按住。
   std::string text = "<system-reminder>\n";
   text += released ? "CUA inputs were released during cleanup:" : "CUA inputs are still held:";
   for (const auto& in : inputs) {

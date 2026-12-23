@@ -14,7 +14,7 @@
 
 namespace dsh::proto {
 
-// 单次隔离探活结果（对齐原版 probeServer：阶段化诊断 + 工具名上限截断 + 结构化鉴权/凭据缺失标识）
+// 单次隔离探活结果（阶段化诊断 + 工具名上限截断 + 结构化鉴权/凭据缺失标识）
 struct McpProbeResult {
   bool ok = false;
   std::string stage;  // "connect" | "list"

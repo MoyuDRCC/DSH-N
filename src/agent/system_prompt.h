@@ -26,7 +26,7 @@ class ILlmProvider;
 
 namespace dsh::agent {
 
-// 协议层工具定义中途变更能力模式（对齐 provider_registry 与原版 llm/content.ts）
+// 协议层工具定义中途变更能力模式
 enum class ToolUpdateMode : uint8_t {
   LeadingOnly = 0,   // 不支持对话中途工具变更：每步直接发送当前生效工具集，无 defer_loading
   AdditionOnly = 1,  // 仅支持对话中途追加工具（如 deepseek-flash）：保留基线前缀并以 defer_loading=true 追加新增
@@ -41,7 +41,7 @@ ToolUpdateMode resolveToolUpdateMode(const llm::ILlmProvider* provider,
                                      const compat::ModelDefinition* mdef,
                                      const llm::ModelSelection& sel) noexcept;
 
-// 对齐原版 @deepseek-ai/dsh-system-prompt 34 个标准段落排序槽位
+// 34 个标准段落排序槽位
 namespace SectionOrders {
 inline constexpr int kHarnessIdentity = -1000;
 inline constexpr int kDeploymentPersonaPrefix = 0;
@@ -149,7 +149,7 @@ std::optional<compat::SessionEvent> reconcileTimeContextEvent(
     const std::vector<compat::SessionEvent>& existing_events,
     int64_t now_ms);
 
-// 对齐原版 tool-skill/src/index.ts：基于规范 SHA-256 指纹对账会话技能目录，
+// 基于规范 SHA-256 指纹对账会话技能目录，
 // 支持首次发布、动态技能变更替换更新（source.update = true）与清空技能后的空列表替换
 std::optional<compat::SessionEvent> reconcileSkillCatalogEvent(
     const std::vector<compat::SessionEvent>& existing_events,
@@ -172,8 +172,8 @@ class RequestHeaderTracker {
 public:
   explicit RequestHeaderTracker(const std::vector<compat::SessionEvent>& existing_events);
 
-  // 对齐原版 buildRequest：resumed_header_pending 标记首请求/压缩后的强制头；
-  // request_header_logged 与 request_surface_generation 对应原版 Agent 实例的 requestHeaderLogged/requestSurfaceGeneration，
+  // resumed_header_pending 标记首请求/压缩后的强制头；
+  // request_header_logged 与 request_surface_generation 记录请求头日志与表面内容代次，
   // current_surface_generation 是本次构请求时的表面内容代次（替换或投影各推进一代）。
   std::vector<compat::SessionEvent> reconcile(const llm::ModelSelection& sel,
                                               const std::vector<llm::ToolSchema>& tool_schemas,
@@ -195,7 +195,7 @@ public:
   const std::optional<llm::ModelSelection>& previousSelection() const noexcept { return last_header_selection_; }
   int64_t previousContextWindow() const noexcept { return last_context_window_; }
 
-  // 对齐原版 tool-history.ts：按协议工具变更模式（LeadingOnly / AdditionOnly / InHistory）投影本次请求 wire tools
+  // 按协议工具变更模式（LeadingOnly / AdditionOnly / InHistory）投影本次请求 wire tools
   std::vector<llm::ToolSchema> projectWireTools(const std::vector<compat::SessionEvent>& events,
                                                 const std::vector<llm::ToolSchema>& current_tools,
                                                 ToolUpdateMode mode) const;

@@ -508,7 +508,7 @@ RowInfo& ensureRow(RowComposition& comp, const std::string& id, const ConfigSour
 }
 
 // 受限的 disabled: !!js 求值：只支持平台/架构常量、字符串/布尔字面量、比较与逻辑运算，
-// 足以正确判定 rc.4 官方层（如 cua.patch.yml）的平台门控，不执行任意 JS。
+// 足以正确判定官方层（如 cua.patch.yml）的平台门控，不执行任意 JS。
 namespace disabled_js {
 struct Value {
   bool is_bool = false;
@@ -675,7 +675,7 @@ void assignInsertIdsInList(OJson& list,
                            std::unordered_set<std::string>& used,
                            uint64_t& next_id);
 
-// rc.4 group config 数组覆盖是整体替换：先卸载该 group 的整个旧子树（行、子行与已累积的配置片段），再挂载新数组。
+// group config 数组覆盖是整体替换：先卸载该 group 的整个旧子树（行、子行与已累积的配置片段），再挂载新数组。
 void removeGroupChildren(RowComposition& comp, const std::string& group_id) {
   std::unordered_set<std::string> removed;
   std::vector<std::string> stack{group_id};
@@ -751,12 +751,12 @@ void applyRowPatch(RowComposition& comp,
   // 先记录本行 disabled（group 行也要），后续覆盖 disabled:false 才能真正解除组禁用
   const auto dit = patch.find("disabled");
   if (dit != patch.end()) applyDisabledValue(row, *dit, row_src, diags);
-  // rc.4 的 group 是行自身属性：insert 设置、后续覆盖未声明 group 时沿用既有值
+  // group 是行自身属性：insert 设置、后续覆盖未声明 group 时沿用既有值
   if (patch.contains("group") && patch["group"].is_boolean()) row.is_group = patch["group"].get<bool>();
   if (row.is_group) {
     auto cit = patch.find("config");
     if (cit != patch.end() && cit->is_array()) {
-      // rc.4：group 的 config 数组赋值先卸载旧子树整体替换，再执行 ensureIds 并逐项挂载新子项
+      // group 的 config 数组赋值先卸载旧子树整体替换，再执行 ensureIds 并逐项挂载新子项
       removeGroupChildren(comp, id);
       OJson configured = *cit;
       assignInsertIdsInList(configured, comp.used_ids, comp.next_auto_id);
@@ -815,7 +815,7 @@ void collectDeclaredIds(const OJson& v, std::unordered_set<std::string>& used) {
   }
 }
 
-// rc.4 ensureInsertIds：为 insert 列表及其 group config 子项中省略 id 的条目补稳定唯一 id
+// ensureInsertIds：为 insert 列表及其 group config 子项中省略 id 的条目补稳定唯一 id
 void assignInsertIdsInList(OJson& list,
                            std::unordered_set<std::string>& used,
                            uint64_t& next_id) {
@@ -866,7 +866,7 @@ void handlePatch(RowComposition& comp,
     }
     const auto id_it = patch.find("id");
     if (id_it != patch.end() && isTruthyPatchValue(*id_it)) {
-      // 行内 insert：向已有 group 行的 config 末尾追加子项；其余 rc.4 键（name/config/disabled）不参与
+      // 行内 insert：向已有 group 行的 config 末尾追加子项；其余键（name/config/disabled）不参与
       if (!id_it->is_string()) {
         addDiagnostic(diags, src, std::string(kConfigDiagPatchInvalid), loc + ".id",
                       "inline insert requires a string target row id; insert skipped");
@@ -946,7 +946,7 @@ Result<void> mergeCordisProfileLayers(const std::vector<CordisPatchLayer>& layer
     docs.push_back({&layer, std::move(doc.value())});
   }
 
-  // rc.4 ensureInsertIds / ensureIds：先收齐全部层显式 id，再按层序为省略 id 的 insert 与 group config 条目
+  // ensureInsertIds / ensureIds：先收齐全部层显式 id，再按层序为省略 id 的 insert 与 group config 条目
   // 分配确定性唯一 id（insert 在应用前预分配；group config 在挂载时按目标是否 group 补分配）
   RowComposition comp;
   for (const auto& loaded : docs) collectDeclaredIds(loaded.doc.value, comp.used_ids);

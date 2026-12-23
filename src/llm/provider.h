@@ -78,7 +78,7 @@ public:
   virtual ~ILlmProvider() = default;
   virtual ProviderInfo info() const = 0;
   virtual RetryPolicy retryPolicy() const { return {}; }
-  // 仅 DeepSeek 官方推理端点支持附带 sessionLogSlice 增量上传（对齐原版域名门控）
+  // 仅 DeepSeek 官方推理端点支持附带 sessionLogSlice 增量上传（按域名门控）
   virtual bool supportsDeepSeekSessionLogUpload() const noexcept { return false; }
 
   // 执行流式生成调用：每产生一个增量块即时回调 on_chunk；支持 std::stop_token 与重试
@@ -94,7 +94,7 @@ struct OpenAiWireOptions {
   std::string thinking_format;             // "deepseek" | "qwen" | "zai" | "openrouter" | "openai" | ""
   bool use_max_completion_tokens = false;  // OpenAI 官方端点使用 max_completion_tokens
   bool supports_reasoning_content = true;  // 是否允许在 assistant 消息中回放 reasoning_content
-  // 对齐原版 llm-pi-ai OpenAI compat 字段
+  // OpenAI compat 字段
   std::string prompt_cache_key_mode;                // "" / "auto" | "enabled" | "disabled"
   bool requires_non_null_assistant_content = false; // 纯 tool_calls assistant 消息发 "" 而非 null
   bool requires_tools_with_tool_history = false;    // 历史含工具调用且当前无 tools 时发 "tools": []

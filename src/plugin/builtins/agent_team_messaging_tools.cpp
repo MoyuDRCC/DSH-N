@@ -64,7 +64,7 @@ public:
     auto loop = smgr ? smgr->findLiveSession(ctx.session_id) : nullptr;
     if (!loop) return {"WAIT_UNAVAILABLE: wait_agent requires a live calling agent", true};
 
-    // 上游以 rootCallId 去重：同一外层 PTC 调用内已报告过的挂起输入不再结束后续等待
+    // 以 rootCallId 去重：同一外层 PTC 调用内已报告过的挂起输入不再结束后续等待
     const std::string root_key = (ctx.parent.has_value() && !ctx.parent->token.empty())
                                      ? ctx.parent->token
                                      : (ctx.call_id.empty() ? std::string("call") : ctx.call_id);
@@ -278,7 +278,7 @@ public:
       std::string root_id = smgr->resolveRootSessionId(ctx.session_id);
       if (root_id.empty()) root_id = ctx.session_id;
       if (aid == "lead") {
-        // 根代理不是任何子代理激活；子代理调用这项是已接受的无操作，与上游 manager.interrupt 对无激活目标一致
+        // 根代理不是任何子代理激活；子代理调用这项是已接受的无操作，与 manager.interrupt 对无激活目标一致
         if (root_id == ctx.session_id) return {"CANNOT_INTERRUPT_SELF: Cannot interrupt current session", true};
         agent::ToolResult tr{"interrupt requested for agent lead", false, nlohmann::json{{"accepted", true}}};
         if (ctx.for_program) tr.program_value = nlohmann::json{{"accepted", true}};
@@ -307,7 +307,7 @@ public:
     if (target_slot_id.empty()) target_slot_id = aid;
     auto res = reg_->interruptAgent(target_slot_id);
     if (!res) return {res.error().message, true};
-    // 上游 interrupt 只请求取消并立即返回；不等待子代理退出、不 join worker
+    // interrupt 只请求取消并立即返回；不等待子代理退出、不 join worker
     agent::ToolResult tr{"interrupt requested for agent " + aid, false, nlohmann::json{{"accepted", true}}};
     if (ctx.for_program) {
       tr.program_value = nlohmann::json{{"accepted", true}};

@@ -43,7 +43,7 @@ struct WhaleAtlasData {
   std::array<uint32_t, kAtlasFrames + 1> offsets{};
 };
 
-// 懒加载并解压内嵌的 137 帧原版 breach-atlas 数据（仅在首次播放时解压一次，约 1.25MB）
+// 懒加载并解压内嵌的 137 帧 breach-atlas 数据（仅在首次播放时解压一次，约 1.25MB）
 const WhaleAtlasData& ensureWhaleAtlas() {
   static WhaleAtlasData data = []() {
     WhaleAtlasData out;
@@ -85,7 +85,7 @@ const WhaleAtlasData& ensureWhaleAtlas() {
   return data;
 }
 
-// 代码填充模式缓存：按原版 code-fill.ts 16 条语句与确定性 LCG (0x9e3779b9) 分块预排版
+// 代码填充模式缓存：按 16 条语句与确定性 LCG (0x9e3779b9) 分块预排版
 struct CodeSlice {
   std::wstring text;
   float x = 0.f;
@@ -218,13 +218,13 @@ void renderHeroBreachWhale(const std::shared_ptr<HeroWhaleController>& ctrl,
     const float fade = static_cast<float>(std::clamp(std::min({1.0, progress * 15.0, (1.0 - progress) * 10.0}), 0.0, 1.0));
     if (fade <= 0.002f) return;
 
-    // 严格对齐原版 renderer.ts 舞台尺寸与中心定位
+    // 舞台尺寸与中心定位
     const float scene_w = std::min({std::max(r.w * 0.94f, 720.f), r.h * 1.6f, 1120.f}) * 1.12f;
     const float scene_h = scene_w * static_cast<float>(kAtlasH) / static_cast<float>(kAtlasW);
     const float left = r.x + (r.w - scene_w) * 0.5f;
     const float top = r.y + r.h * 0.43f - scene_h * 0.5f;
     const float cell = scene_w / static_cast<float>(kAtlasW);
-    // 对齐原版 PixelWhale 克制灰度与 0.18 * 0.52 不透明度，避免干扰前景文字阅读
+    // 克制灰度与 0.18 * 0.52 不透明度，避免干扰前景文字阅读
     const float canvas_opacity = 0.18f;
 
     const uint32_t begin = atlas.offsets[static_cast<size_t>(frame)];
@@ -276,7 +276,7 @@ void renderHeroSwimmingWhaleLogo(const std::shared_ptr<AppController>& ctrl,
                                  const DshPalette& pal,
                                  float width_px,
                                  el::Color color) {
-  // 对齐原版 HeroShell.module.css hero-fish-swim：纯绘制期推进，零 compose/layout 开销
+  // hero-fish-swim：纯绘制期推进，零 compose/layout 开销
   struct SwimState {
     bool hovering = false;
     double start_ms = 0.0;
@@ -366,7 +366,7 @@ void renderHeroSwimmingWhaleLogo(const std::shared_ptr<AppController>& ctrl,
 }
 
 void renderAnimatedRunningWhale(float size_px, el::Color color) {
-  // 对齐原版 RunningWhaleTail.tsx：随主题深潜蓝着色的描边镂空鲸尾矢量图标（纯绘制期推进，零 compose/layout）
+  // 随主题深潜蓝着色的描边镂空鲸尾矢量图标（纯绘制期推进，零 compose/layout）
   static constexpr std::string_view kWhaleTailSvg =
       R"(<svg viewBox="0 0 16 16" fill="none">)"
       R"(<path stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" d="M8.844 13.742C8.967 12.328 8.45 10.4 8.45 9.65C8.45 8.94 8.88 8.43 9.6 8.43C11.285 8.43 12.106 8.281 12.685 8.104C13.71 7.791 14.585 6.768 15.055 5.945C15.137 5.803 14.99 5.641 14.829 5.671C13.829 5.86 12.828 5.376 11.827 4.978C10.659 4.514 9.491 4.707 8.935 4.876C8.805 4.915 8.658 4.819 8.636 4.686C8.468 3.643 7.405 2.615 5.498 2.238C4.54 2.048 3.748 1.574 3.347 1.202C3.252 1.113 3.088 1.125 3.03 1.242C2.628 2.059 2.168 3.82 5.248 6.115C5.82 6.494 6.31 6.785 6.574 7.637C6.72 8.104 6.157 9.168 6.061 9.368C5.157 11.27 5.089 12.19 4.926 13.742"/>)"

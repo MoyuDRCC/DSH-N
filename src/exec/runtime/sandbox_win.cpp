@@ -951,7 +951,7 @@ Result<std::shared_ptr<ManagedProcess>> spawnSandboxedManagedProcess(
     }
 
     // 传 STARTUPINFOW（不带 PROC_THREAD_ATTRIBUTE_HANDLE_LIST 与 CREATE_NO_WINDOW），
-    // 与原版 DSH windows-acl 沙箱保持一致；环境块始终显式提供，避免绕过净化继承宿主敏感变量。
+    // 与 windows-acl 沙箱一致；环境块始终显式提供，避免绕过净化继承宿主敏感变量。
     std::vector<wchar_t> restricted_env = buildSandboxEnvironmentBlock(canon_temp_w);
     const DWORD flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
 

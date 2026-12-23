@@ -268,7 +268,7 @@ std::string readCuaAppIconDataUrl(std::string_view path) {
   if (path.empty()) return {};
   const std::wstring wpath = utf::utf8ToWide(path);
   if (path.starts_with("shell:AppsFolder\\")) {
-    // 打包应用与快捷方式由 Shell 图像工厂按 64px 直接渲染（与上游 Windows ApplicationIcons 相同）。
+    // 打包应用与快捷方式由 Shell 图像工厂按 64px 直接渲染（与 Windows ApplicationIcons 相同）。
     IconComScope com;
     IShellItemImageFactory* factory = nullptr;
     if (FAILED(SHCreateItemFromParsingName(wpath.c_str(), nullptr, IID_PPV_ARGS(&factory))) || !factory) return {};

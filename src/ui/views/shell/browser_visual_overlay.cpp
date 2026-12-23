@@ -140,7 +140,7 @@ void drawViewportGlowBorder(el::Canvas& cv,
     drawEdgeGlow({r.right() - band, r.y, band, r.h}, {r.right(), r.y}, {r.right() - band, r.y});
   }
 
-  // 2. 四角微光高光（对齐 BorderColor.h sheen 左上/右下主光源）
+  // 2. 四角微光高光（sheen 左上/右下主光源）
   if (bloom_alpha > 0.02f) {
     const float corner_s = std::min({72.f, r.w * 0.35f, r.h * 0.35f});
     el::LinearGradient tl;
@@ -382,7 +382,7 @@ void drawTopStatusPill(el::Canvas& cv,
               (takeover_amber ? el::Color::rgb(0xFEF3C7u) : el::Color::rgb(0xEAF2FFu)).withAlpha(alpha));
 }
 
-// 硬件矢量绘制原地扩散涟漪 + 物理虚拟鼠标指针（100% 复刻 FeedbackPointer.cs 变换链与高光扫过）
+// 硬件矢量绘制原地扩散涟漪 + 物理虚拟鼠标指针（变换链与高光扫过）
 void drawRipplesAndPointer(el::Canvas& cv,
                            const el::Rect& vp,
                            float display_scale,
@@ -461,7 +461,7 @@ void drawRipplesAndPointer(el::Canvas& cv,
     cv.strokeRoundRect(hrect, hr, el::Color::rgb(0x4E85D3u).withAlpha((82.f / 255.f) * pointer_alpha), 1.25f);
   }
 
-  // 4. 精确复刻 FeedbackPointer.cs 组合变换链：
+  // 4. 组合变换链：
   //    Rotate(-45°) -> Scale(axial, 1) -> Rotate(45°) -> Scale(press) -> Rotate(angle) -> Translate(dip) -> Translate(tip)
   const float eff_axial = std::clamp(animated ? axial : 1.f, 0.6f, 1.55f);
   const float eff_scale = std::clamp(still_pressed ? 0.89f : (animated ? press.scale : 1.f), 0.72f, 1.15f);
@@ -484,7 +484,7 @@ void drawRipplesAndPointer(el::Canvas& cv,
   cv.fillPath(arrow, el::Color::rgb(0x050E23u).withAlpha(0.20f * pointer_alpha));
   cv.popTransform();
 
-  // 柔白描边（对齐 2.8 * 0.525 艺术缩放后外露 ~1px 精细白边）+ 钴蓝主体渐变填充
+  // 柔白描边（2.8 * 0.525 艺术缩放后外露 ~1px 精细白边）+ 钴蓝主体渐变填充
   const el::Color rim_col = still_pressed ? el::Color::rgb(0xFFFFFFu) : el::Color::rgb(0xF0F6FFu);
   cv.strokePath(arrow, rim_col.withAlpha(0.98f * pointer_alpha), 2.0f);
 
@@ -645,7 +645,7 @@ int64_t applyBrowserVisualCue(BrowserVisualState& st,
         st.ripples.clear();
         st.ripples.push_back({tx, ty, arrive_ms, 1.f, true, secondary});
       } else {
-        // 对齐原版 Contacts：到达后 75ms 按压触底瞬间爆发涟漪；双击 193.5ms 触发 1.25x 第二圈
+        // 到达后 75ms 按压触底瞬间爆发涟漪；双击 193.5ms 触发 1.25x 第二圈
         st.ripples.push_back({tx, ty, arrive_ms + 75, 1.f, false, secondary});
         if (clicks >= 2) {
           st.ripples.push_back({tx, ty, arrive_ms + 193, 1.25f, false, secondary});
@@ -915,7 +915,7 @@ void renderBrowserVisualOverlay(const std::shared_ptr<BrowserVisualState>& st,
 
     cv.popClip();
 
-    // 活跃动效 60fps，待机呼吸 20fps（对齐原版 FeedbackPointer 降频节能），静默后完全 0Hz 停帧
+    // 活跃动效 60fps，待机呼吸 20fps（降频节能），静默后完全 0Hz 停帧
     if (need_fast_tick) {
       schedulePaintTick(tick, r, 0.f, 1.0 / 60.0);
     } else if (need_idle_tick) {

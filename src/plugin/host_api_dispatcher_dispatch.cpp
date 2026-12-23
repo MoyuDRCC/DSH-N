@@ -28,7 +28,7 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
                                                   std::string_view method,
                                                   const nlohmann::json& params,
                                                   std::stop_token stop) {
-  // 0) rc.4 SlotCore 等价的动态槽位注册 / 注销 / store 同步 / 自省（不依赖桌面 host actions，无头环境同样可用）
+  // 0) 动态槽位注册 / 注销 / store 同步 / 自省（不依赖桌面 host actions，无头环境同样可用）
   if (method == "dsh/host/slots/register") return registerSlot(ctx, params);
   if (method == "dsh/host/slots/unregister") {
     const uint64_t id = uintParam(params, "id", 0);
@@ -156,7 +156,7 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
             {"hasMore", matched > static_cast<size_t>(limit)}};
   }
 
-  // 2c) rc.4 workspaceFiles 只读文件接口与 session.search（headless 也可用，不依赖桌面 host actions）
+  // 2c) workspaceFiles 只读文件接口与 session.search（headless 也可用，不依赖桌面 host actions）
   if (method.starts_with("dsh/host/workspace_files/") || method.starts_with("dsh/host/workspaceFiles/")) {
     requireAnyCap(ctx.capabilities, {"host_workspaces"}, "host_workspaces");
     const std::string action(method.substr(method.rfind('/') + 1));

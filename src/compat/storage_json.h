@@ -14,7 +14,7 @@
 
 namespace dsh::compat {
 
-// 精确对齐 dsh storage-json 的 single 布局单元：<root>/<name>.json
+// single 布局单元：<root>/<name>.json
 // 外层包络：{ "unit": { "name": ..., "version": ... }, "global": ..., "tables": { ... } }
 struct JsonUnitDocument {
   std::string name;
@@ -31,7 +31,7 @@ Result<JsonUnitDocument> loadSingleJsonUnit(const std::filesystem::path& storage
 Result<void> saveSingleJsonUnit(const std::filesystem::path& storages_root,
                                 const JsonUnitDocument& doc);
 
-// 精确对齐 dsh storage-json 的 per-record 布局：<root>/<unit>/<table>/<key>.json
+// per-record 布局：<root>/<unit>/<table>/<key>.json
 // 外层包络：{ "version": N, "record": ... }；损坏或异版本按缺失返回 nullopt
 std::optional<nlohmann::json> loadPerRecordJson(const std::filesystem::path& storages_root,
                                                 std::string_view unit_name,
@@ -94,7 +94,7 @@ public:
   // 读取单会话投影缓存中的标题
   std::optional<std::string> readCachedSessionTitle(std::string_view session_id) const;
 
-  // 无损合并更新单会话投影缓存中的标题（保留 headSeq / turnOutline / subagent 等原版字段）
+  // 无损合并更新单会话投影缓存中的标题（保留 headSeq / turnOutline / subagent 等字段）
   Result<void> updateCachedSessionTitle(std::string_view session_id, std::string_view title) const;
 
 private:

@@ -33,7 +33,7 @@ bool hasHeaderCaseInsensitive(const std::vector<std::pair<std::string, std::stri
   return false;
 }
 
-// 检测 HTTP 400 响应体是否表明 Streamable HTTP 会话失效（对齐原版 /session|not initialized/i）
+// 检测 HTTP 400 响应体是否表明 Streamable HTTP 会话失效（/session|not initialized/i）
 bool bodyIndicatesSessionExpired(std::string_view body) noexcept {
   std::string lower;
   lower.reserve(std::min<size_t>(body.size(), 4096u));

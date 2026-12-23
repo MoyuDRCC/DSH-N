@@ -521,7 +521,7 @@ void ConfigMapper::run(const RowComposition& comp) {
     if (!ccfg.contains("block_preview")) ccfg["block_preview"] = false;
     if (!ccfg.contains("block_animations")) ccfg["block_animations"] = false;
   }
-  // disabled 以最终声明为准（rc.4 后写覆盖）。group 行自身始终启用（rc.4 Entry.disabled: group always enabled），
+  // disabled 以最终声明为准（后写覆盖）。group 行自身始终启用（Entry.disabled: group always enabled），
   // 但其 disabled 选项沿父链传给全部非 group 子孙行：任一祖先为 true / 不可求值 !!js，子行整体不生效。
   for (const auto& rid : comp.row_order) {
     const RowInfo& row = comp.rows.at(rid);
@@ -637,7 +637,7 @@ void upsertProviderProfile(std::vector<ModelRouteProfile>& list, ModelRouteProfi
         existing.compat.requires_tools_with_tool_history.has_value()) {
       p.compat.requires_tools_with_tool_history = existing.compat.requires_tools_with_tool_history;
     }
-    // rc.4 高级路由字段：片段未声明时继承既有值；声明了则覆盖或按键合并
+    // 高级路由字段：片段未声明时继承既有值；声明了则覆盖或按键合并
     if (p.headers.empty()) {
       p.headers = existing.headers;
     } else if (!existing.headers.empty()) {

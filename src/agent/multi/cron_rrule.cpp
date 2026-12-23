@@ -21,7 +21,7 @@ constexpr int64_t kMinEverySeconds = 60;
 constexpr int64_t kMaxIntervalSeconds = 10LL * 365 * 86400;  // 10 年安全上限，防 int64_t 溢出及 5 位年份
 constexpr size_t kMaxTitleChars = 120;
 
-// 对齐 ECMAScript String.prototype.trim() 空白字符集合
+// ECMAScript String.prototype.trim() 的空白字符集合
 bool isEcmaWhitespace(wchar_t ch) noexcept {
   const uint32_t c = static_cast<uint32_t>(ch);
   return c == 0x0009 || c == 0x000A || c == 0x000B || c == 0x000C || c == 0x000D ||
@@ -96,7 +96,7 @@ Result<ParsedWallTime> parseWallClockTime(std::string_view raw) {
   return ParsedWallTime{hh, mm, ss, ms, std::string(buf)};
 }
 
-// ---- 五段 Vixie Cron 解析、规范化与求值（严格对齐原版 packages/util/time/src/cron.ts） ----
+// ---- 五段 Vixie Cron 解析、规范化与求值 ----
 
 struct CronFieldSpec {
   int min_v = 0;
@@ -115,7 +115,7 @@ struct ParsedCron {
   std::string canonical;
 };
 
-// 将升序匹配集合编码为最短非星号等价表达式（与原版 encodeCronField 完全一致）
+// 将升序匹配集合编码为最短非星号等价表达式
 std::string encodeCronField(const std::vector<int>& values) {
   if (values.empty()) return {};
   if (values.size() == 1) return std::to_string(values[0]);
@@ -226,7 +226,7 @@ bool parseCronField(std::string_view field,
         }
         for (int64_t v = lo; v <= hi; v += step) matched.insert(static_cast<int>(v));
       } else {
-        // 严格对齐原版 cron.ts：不允许裸 N/step（必须带 a-b 范围）
+        // 不允许裸 N/step（必须带 a-b 范围）
         if (has_step) return false;
         int val = 0;
         if (!parseIntStrict(range_part, val) || val < spec.min_v || val > spec.max_v) return false;
@@ -253,7 +253,7 @@ bool parseCronField(std::string_view field,
 }
 
 Result<ParsedCron> parseFiveFieldCron(std::string_view expr) {
-  // 对齐原版 cron.ts:269：拒绝含前导/尾随空白的表达式
+  // 拒绝含前导/尾随空白的表达式
   if (expr.empty() || std::isspace(static_cast<unsigned char>(expr.front())) ||
       std::isspace(static_cast<unsigned char>(expr.back()))) {
     return Error::make(ErrorDomain::Tool, "invalid_rule",

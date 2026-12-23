@@ -26,13 +26,13 @@ struct ShellRuntimeInfo {
 // 启动期一次性探测宿主机最优可用 Shell（Windows 严格按 PowerShell 7 -> PowerShell 5.1 -> cmd.exe 降级）
 const ShellRuntimeInfo& detectHostShellRuntime();
 
-// 返回对齐原版 OTel 协议的 Shell 实现标识（"pwsh-7" | "pwsh-5" | "gnu-bash" | "other"）
+// 返回符合 OTel 协议的 Shell 实现标识（"pwsh-7" | "pwsh-5" | "gnu-bash" | "other"）
 std::string_view wireShellImplName(ShellKind kind) noexcept;
 
 // 非阻塞返回已缓存的宿主机 Shell 版本号；首次调用在后台线程异步探测，不阻塞请求准备
 std::string cachedHostShellVersion();
 
-// 生成与当前实测 Shell 方言严格对齐的工具描述与系统提示词段落
+// 生成与当前检测到的 Shell 方言一致的工具描述与系统提示词段落
 std::string buildShellToolDescription(const ShellRuntimeInfo& info);
 std::string buildShellPromptGuidance(const ShellRuntimeInfo& info);
 

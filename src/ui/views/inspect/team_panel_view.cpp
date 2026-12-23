@@ -53,7 +53,7 @@ void renderMenuItemSurface(const DshPalette& pal,
       std::move(content));
 }
 
-// 对齐原版 TeamBoard.tsx listOrder：进行中(原序) -> 待处理(原序) -> 已完成(倒序)
+// 列表顺序：进行中(原序) -> 待处理(原序) -> 已完成(倒序)
 std::vector<const agent::TeamTaskView*> buildOrderedVisibleTasks(const agent::TeamProjection& proj) {
   std::vector<const agent::TeamTaskView*> in_prog;
   std::vector<const agent::TeamTaskView*> pending;
@@ -332,7 +332,7 @@ void renderModelMenuTeamPane(const std::shared_ptr<AppController>& ctrl,
 
     el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_l1));
 
-    // 左侧标签与右侧 Switch 分离响应点击，避免 Switch 滑块点击冒泡导致二次翻转（对齐 TeamModeToggle.tsx）
+    // 左侧标签与右侧 Switch 分离响应点击，避免 Switch 滑块点击冒泡导致二次翻转
     renderHoverSurface(
         el::LayoutKind::Row,
         el::Mod()
@@ -485,7 +485,7 @@ void renderSessionTeamAndSubagentsChip(const std::shared_ptr<AppController>& ctr
 
   auto open_st = el::ui::UseState(false);
   auto hide_fn = el::ui::UseState(std::make_shared<std::function<void()>>());
-  // 按 Session 保持折叠选择（对齐 TeamBoard.tsx useStore unfolded），切换会话时重置任务展开态
+  // 按 Session 保持折叠选择，切换会话时重置任务展开态
   auto sub_unfolded_by_sess = el::ui::UseState(std::unordered_map<std::string, bool>{});
   auto task_unfolded_by_sess = el::ui::UseState(std::unordered_map<std::string, bool>{});
   auto seen_session_id = el::ui::UseState(std::string{});
@@ -666,7 +666,7 @@ void renderSessionTeamAndSubagentsChip(const std::shared_ptr<AppController>& ctr
                   el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).background(pal.border_l1));
                 }
 
-                // 2) 「共享任务」分栏（order 250：严格对齐 TeamBoard.tsx，仅在存在可见任务或错误时渲染）
+                // 2) 「共享任务」分栏（order 250：仅在存在可见任务或错误时渲染）
                 if (has_team_section) {
                   renderSectionHeader(ctrl->tr(L"共享任务", L"Shared tasks"),
                                       buildTaskProgressSummary(ordered_tasks, en));

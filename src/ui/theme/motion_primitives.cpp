@@ -552,7 +552,7 @@ void renderStateDot(SessionDotState state,
           schedulePaintTick(tick, r, 1.5f, 1.0 / 30.0);
         }
       } else {
-        // 对齐原版 10px 占位槽内居中 6px 实心圆核（按槽尺寸 60% 等比）
+        // 10px 占位槽内居中 6px 实心圆核（按槽尺寸 60% 等比）
         const float core_d = edge * 0.6f;
         const float rad = core_d * 0.5f;
         cv.fillEllipse(el::Rect{cx - rad, cy - rad, core_d, core_d}, color);
@@ -654,7 +654,7 @@ void renderHoverMarqueeText(std::wstring_view text,
         return;
       }
 
-      // 30px/s 匀速单向滚至末尾停留（对齐原版 Marquee.tsx PX_PER_MS = 0.03；减弱动效时直接定位至末尾）
+      // 30px/s 匀速单向滚至末尾停留（减弱动效时直接定位至末尾）
       float progress = 1.f;
       if (!el::isReducedMotion()) {
         const double duration_ms = std::max(300.0, static_cast<double>(overflow) / 0.03);

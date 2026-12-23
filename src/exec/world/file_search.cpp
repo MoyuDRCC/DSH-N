@@ -507,7 +507,7 @@ DirectProcOutput runRipgrepWin32(const std::string& rg_exe_utf8,
   kill_state->proc = pi.hProcess;
   kill_state->job = job;
 
-  // 复用全局单线程看门狗挂接 30s 墙钟超时（零额外线程创建开销，对齐原版 SEARCH_TIMEOUT_MS）
+  // 复用全局单线程看门狗挂接 30s 墙钟超时（零额外线程创建开销）
   const uint64_t wd_ticket = agent::sharedToolDeadlineWatchdog().arm(
       std::chrono::steady_clock::now() + std::chrono::seconds(30),
       [kill_state]() { kill_state->killOnce(); });

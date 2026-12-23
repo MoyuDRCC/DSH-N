@@ -245,7 +245,7 @@ std::vector<el::ui::MentionItem> AppController::queryComposerSuggestionsForSessi
     for (const auto& sc : cmds) {
       cmd_names.insert(sc.name);
       if (sc.leading_only && !leading) continue;
-      // 对齐原版：同时按英文 name 与本地化 label 匹配，避免描述文本误抢 Enter
+      // 同时按英文 name 与本地化 label 匹配，避免描述文本误抢 Enter
       const int s_name = fuzzyScore(sc.name, query);
       const int s_lbl = sc.label.empty() ? -1 : fuzzyScore(sc.label, query);
       const int best = std::max(s_name, s_lbl);
@@ -727,7 +727,7 @@ void AppController::steerQueuedPromptForSession(std::string_view session_id, con
   const std::string sid(session_id);
   const bool is_active = (sid == active_session_id_);
   const bool running = is_active ? isAgentRunning() : isSessionActivelyExecuting(sid);
-  // 严格对齐原版：仅运行中可插话发送，空闲态停泊队列不可直接插话
+  // 仅运行中可插话发送，空闲态停泊队列不可直接插话
   if (!running) return;
 
   const auto outcome = steerOneQueuedItem(sid, is_active, findLiveAgentFor(sid), findRunState(sid), id);
@@ -771,7 +771,7 @@ void AppController::steerAllQueuedPromptsForSession(std::string_view session_id)
     if (outcome == SteerItemOutcome::Steered) {
       any_steered = true;
     } else {
-      // 已被认领离队或停止：对齐原版 steerQueue 静默收敛并终止剩余遍历
+      // 已被认领离队或停止：steerQueue 静默收敛并终止剩余遍历
       break;
     }
   }

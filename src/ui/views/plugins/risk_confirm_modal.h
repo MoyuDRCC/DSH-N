@@ -20,7 +20,7 @@ struct RiskConfirmModalProps {
   std::function<void()> on_confirm;
 };
 
-// 通用高风险操作二次确认弹窗（对齐原版 RiskConfirmation.tsx：警告标题、14×14 必选确认勾选与宽门控主按钮）
+// 通用高风险操作二次确认弹窗（警告标题、14×14 必选确认勾选与宽门控主按钮）
 void renderRiskConfirmModal(const RiskConfirmModalProps& props,
                             const DshPalette& pal,
                             el::ui::MemoCallSite site = el::ui::MemoCallSite::current());

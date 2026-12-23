@@ -89,7 +89,7 @@ std::wstring formatTickShort(int64_t ms, int64_t anchor_ms, double visible_ms) {
   return buf;
 }
 
-// 7 档对数缩放阶梯（对齐原版 Schedule.tsx scaleAt / zoomFor）
+// 7 档对数缩放阶梯
 double scaleAtZoom(double z, float viewport_h) {
   const std::array<double, 7> stops = {2.0, 24.0, 120.0, 360.0, 1200.0, 3600.0, static_cast<double>(viewport_h) * 60.0};
   const double pos = std::clamp(z, 0.0, static_cast<double>(stops.size() - 1));
@@ -135,7 +135,7 @@ void clearScheduleHistorySnapshot(TimelineSessionUiState& ui) {
   ui.history_report_id.clear();
 }
 
-// 3 邻居中位时长 + 亚分钟可读缩放密度计算（严格对齐 Schedule.tsx:85-123 windowFor）
+// 3 邻居中位时长 + 亚分钟可读缩放密度计算
 FitResult computeScheduleWindowFor(const ScheduleNavCtx& ctx,
                                    int lvl,
                                    const std::string& target_id,
@@ -237,7 +237,7 @@ void applyScheduleFocusColumn(IUiHostBridge& bridge, const ScheduleNavCtx& ctx,
   bridge.requestRecompose();
 }
 
-// 复刻 CSS Grid minmax(48px, w_i fr)：迭代锁定不足 min_col_w 的列，余量按权重分配，保证列头与画布 1px 不差
+// CSS Grid minmax(48px, w_i fr)：迭代锁定不足 min_col_w 的列，余量按权重分配，保证列头与画布 1px 不差
 std::array<float, 5> computeScheduleColumnWidths(float avail_w,
                                                  const std::array<float, 5>& weights,
                                                  int num_levels,

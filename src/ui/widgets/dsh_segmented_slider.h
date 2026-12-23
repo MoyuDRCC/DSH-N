@@ -22,7 +22,7 @@ struct SegmentedSliderItem {
   bool disabled = false;
 };
 
-// 原版双预设纯绘制分段滑块（TabsSm 34px / Control 36px）：零重排平移指示器，支持方向键循环导航与减弱动效降级
+// 双预设纯绘制分段滑块（TabsSm 34px / Control 36px）：零重排平移指示器，支持方向键循环导航与减弱动效降级
 void renderDshSegmentedSlider(
     SegmentedSliderPreset preset,
     const std::vector<SegmentedSliderItem>& items,

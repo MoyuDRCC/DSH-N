@@ -24,7 +24,7 @@ namespace {
 constexpr size_t kSearchQueryMaxCodeUnits = 500;
 constexpr double kSearchDebounceSec = 0.25;
 
-// 清理搜索查询：剔除 NUL 并限制最大 UTF-16 长度（对齐原版 WorkspaceBrowser.tsx sanitizeSearchQuery）
+// 清理搜索查询：剔除 NUL 并限制最大 UTF-16 长度
 std::wstring sanitizeSearchQuery(std::wstring raw) {
   raw.erase(std::remove(raw.begin(), raw.end(), L'\0'), raw.end());
   if (raw.size() > kSearchQueryMaxCodeUnits) {
@@ -145,7 +145,7 @@ void AppController::setSessionOrderMode(SessionOrderMode mode) {
 }
 
 bool AppController::isSidebarPanelPinned(std::string_view panel_id, bool default_pinned) const noexcept {
-  // 对齐原版：插件中心入口固定常驻，不可取消固定
+  // 插件中心入口固定常驻，不可取消固定
   if (panel_id == "plugins") return true;
   if (default_pinned) {
     return std::find(config_.unpinned_sidebar_panels.begin(),
@@ -441,7 +441,7 @@ void AppController::revealAndSelectSession(const std::string& session_id) {
   auto it = std::find_if(sessions_.begin(), sessions_.end(),
                          [&](const SessionListRow& r) { return r.id == session_id; });
   if (it == sessions_.end()) return;
-  // 已归档会话不可打开：保留搜索视图并弹出原版提示
+  // 已归档会话不可打开：保留搜索视图并弹出提示
   if (it->archived) {
     selectSession(session_id);
     return;
@@ -584,7 +584,7 @@ void AppController::confirmDeleteWorkspace() {
     }
   }
 
-  // 对齐原版：移除工作区记录但保留目录文件与会话历史，其会话归入「未分组」而非归档，并同步刷新搜索工作区名
+  // 移除工作区记录但保留目录文件与会话历史，其会话归入「未分组」而非归档，并同步刷新搜索工作区名
   workspace_snapshot_.initialized = true;
   config_.workspace_expanded.erase(key);
   config_.manual_session_orders.erase(key);
@@ -670,7 +670,7 @@ void AppController::reorderSession(const std::string& scope_key,
       found_dst = true;
     }
   }
-  // 对齐原版：空白占位行不可拖动且始终稳居首行；仅允许在同置顶分区内拖拽排序
+  // 空白占位行不可拖动且始终稳居首行；仅允许在同置顶分区内拖拽排序
   if (!found_src || !found_dst || src_blank || src_pinned != dst_pinned) return;
   if (dst_blank) insert_after = true;
 
@@ -855,7 +855,7 @@ void AppController::archiveAllSessionsInWorkspace(const std::string& workspace_k
       collectUnarchivedSessionsInWorkspace(workspace_key, strict_known, known_workspaces_, sessions_);
   if (target_ids.empty()) return;
 
-  // 活跃态原子校验：存在运行中或有活跃定时任务的会话时整组拒绝归档（6000ms 提示时长对齐原版）
+  // 活跃态原子校验：存在运行中或有活跃定时任务的会话时整组拒绝归档（提示时长 6000ms）
   size_t active_count = 0;
   for (const auto& sid : target_ids) {
     const bool has_sched = schedule_service_ && !schedule_service_->activeTasksForSession(sid).empty();

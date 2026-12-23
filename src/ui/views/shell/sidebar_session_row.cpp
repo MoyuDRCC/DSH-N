@@ -106,7 +106,7 @@ void renderSessionLeadingSlot(const DshPalette& pal, const SessionRowBadge& badg
           .justifyContent(el::Justify::Center),
       [&]() {
         if (badge.dot != SessionDotState::Idle) {
-          // 对齐原版 StateDot.module.css：Ongoing 使用中性灰 tertiary，Done 使用绿色
+          // Ongoing 使用中性灰 tertiary，Done 使用绿色
           el::Color dot_col = pal.text_tertiary;
           if (badge.dot == SessionDotState::Warning) dot_col = pal.warning;
           else if (badge.dot == SessionDotState::Done) dot_col = pal.done_dot;
@@ -199,7 +199,7 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
     }
   };
 
-  // 对齐原版 context-menus.tsx：3 组菜单（操作 | 复制 Session ID | 归档会话）；空白行跳过菜单规格构建
+  // 3 组菜单（操作 | 复制 Session ID | 归档会话）；空白行跳过菜单规格构建
   auto row_specs = std::make_shared<std::vector<SidebarMenuSpec>>();
   std::vector<el::ui::ContextMenuItem> ctx_items;
   if (!is_blank) {
@@ -455,7 +455,7 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                           } else {
                             renderSessionLeadingSlot(pal, badge);
                           }
-                          // 对齐原版 Rows.module.css：会话标题保持常规字重 400
+                          // 会话标题保持常规字重 400
                           el::FontSpec rf = el::Tok::font(el::Tk::kFontBase);
                           rf.size = 14.f;
                           rf.weight = 400;
@@ -465,7 +465,7 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                                                  el::Mod().growWeight(1.f), fade_bg);
 
                           if (!is_blank && is_hover) {
-                            // 对齐原版紧凑 .rowActions：20px 命中盒 + 8px 间距，释放更多标题可视宽度
+                            // 紧凑 .rowActions：20px 命中盒 + 8px 间距，释放更多标题可视宽度
                             el::ui::Row(
                                 el::Mod().gapSize(8.f).alignItems(el::Align::Center).padding(4.f, 0.f, 0.f, 0.f),
                                 [&]() {
@@ -520,7 +520,7 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                                   }
                                 });
                           } else if (!is_blank) {
-                            // 对齐原版 Rows.module.css：标题与右侧微标/时间/置顶区保持视觉留白；无徽标插件时零锁跳过
+                            // 标题与右侧微标/时间/置顶区保持视觉留白；无徽标插件时零锁跳过
                             const auto session_badges =
                                 (frame_ctx.hasSessionBadges() && ctrl->uiPluginHost().uiContributions())
                                     ? ctrl->uiPluginHost().uiContributions()->sessionBadgesFor(row.id)
@@ -684,7 +684,7 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
     }
   };
 
-  // 对齐原版 workspace context menu 顺序（重命名 / 在文件夹显示 / 归档所有会话 / [插件菜单] / 分隔+删除工作区）
+  // workspace context menu 顺序（重命名 / 在文件夹显示 / 归档所有会话 / [插件菜单] / 分隔+删除工作区）
   const bool has_unarchived = can_manage && group.has_unarchived_sessions;
   auto ws_specs = std::make_shared<std::vector<SidebarMenuSpec>>();
   ws_specs->reserve(6);
@@ -950,7 +950,7 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
   };
 
   el::ui::Column(el::Mod().fillMaxWidth().padding(kSidebarRowInsetX, 0.f), [&]() {
-    // 对齐原版 Rows.tsx：「未分组」无真实工作区元信息，不挂载 HoverCard
+    // 「未分组」无真实工作区元信息，不挂载 HoverCard
     if (!can_manage) {
       renderRowBody();
     } else {

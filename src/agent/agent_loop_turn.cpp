@@ -58,7 +58,7 @@ bool isTokenWhitespaceBoundary(std::string_view text, size_t pos, bool backward)
   return false;
 }
 
-// 对齐原版 tool-skill/src/index.ts SKILL_GESTURE：全文匹配空白边界的 kebab-case `/skill-name` 并按首次出现顺序去重
+// 全文匹配空白边界的 kebab-case `/skill-name` 手势，并按首次出现顺序去重
 void extractInvokedSkillNamesFromText(std::string_view text,
                                       std::vector<std::string>& out,
                                       std::unordered_set<std::string>& seen) {
@@ -210,7 +210,7 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     undoUnpersistedClaim();
     return r.error();
   }
-  // 对齐原版 agent-loop 时序：在 turn/start 之后、step/start 之前持久化本轮认领的 inbox splice
+  // 在 turn/start 之后、step/start 之前持久化本轮认领的 inbox splice
   if (!claim_splices.empty()) {
     if (auto r = appendEventBatch(std::move(claim_splices)); !r) {
       undoUnpersistedClaim();
@@ -228,7 +228,7 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     bool* closed_flag;
     ~OpenTurnStepGuard() {
       if (*closed_flag) return;
-      // 对齐原版 catch 路径：先在 turn/end 之前归还尚未打开 step 的认领消息（已被 cancel 清空时不归还）
+      // catch 路径：先在 turn/end 之前归还尚未打开 step 的认领消息（已被 cancel 清空时不归还）
       (void)self->returnPendingInboxClaims();
       auto closers = self->withEventsRead([](const std::vector<compat::SessionEvent>& evs) {
         return computeInterruptedTurnClosers(evs, 0, nowMs());
@@ -256,11 +256,11 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
   std::string end_kind = "completed";
   std::optional<Error> end_error;
   bool concluded_by_tool = false;
-  bool max_tokens_sticky = false;  // 对齐原版 turnEnds：max-tokens 为粘性结束原因，后续正常完成不降级
+  bool max_tokens_sticky = false;  // max-tokens 为粘性结束原因，后续正常完成不降级
   bool boot_extra_emitted = (initial_next_seq_ > 0);
   auto emitStepEnd = [&](int s) { return appendEvent({"step/end", 0, nowMs(), {{"turn", turn}, {"step", s}}}); };
 
-  // 0 表示对齐原版不设硬步数上限；正整数表示显式步数限制
+  // 0 表示不设硬步数上限；正整数表示显式步数限制
   const int max_steps = options().max_steps_per_turn;
   for (int step = 1;; ++step) {
     if (max_steps > 0 && step > max_steps) {
@@ -461,7 +461,7 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
         turn, step, ctx_win, compact_trigger, opts_snap, resolved_preset, boot,
         dsh_home, ws_opt, all_skills, sp_in, step_ctx, header_tracker, boot_extra_emitted};
 
-    // 对齐原版 agent/pre-step：在写入 step/start 与新 user/message 之前执行压力压缩与切小窗模型预压缩
+    // 在写入 step/start 与新 user/message 之前执行压力压缩与切小窗模型预压缩
     bool abort_due_to_model_switch_compaction = false;
     {
       const auto& prev_tools = header_tracker.previousHeaderTools();
@@ -594,7 +594,7 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
       }
     }
 
-    // 对齐原版 @deepseek-ai/dsh-latest-reminder：聊天模式在包含真实人类输入的步骤末尾追加日期/星期/平台/语种快照
+    // 聊天模式在包含真实人类输入的步骤末尾追加日期/星期/平台/语种快照
     if (resolved_preset.enable_latest_reminder) {
       const bool has_human_input = std::any_of(
           pending_user_msgs.begin(), pending_user_msgs.end(),
@@ -696,7 +696,7 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
 
     const bool hit_max_tok = (acc.finishReason() == "max_tokens" || acc.finishReason() == "length");
     auto blocks = acc.assembledBlocks();
-    // 对齐原版 agent.ts：命中 max_tokens 时丢弃可能截断的未完整工具调用，严禁执行半截参数
+    // 命中 max_tokens 时丢弃可能截断的未完整工具调用，避免执行半截参数
     if (hit_max_tok) {
       std::erase_if(blocks, [](const llm::ContentBlock& b) {
         return b.type == llm::ContentBlock::Type::ToolCall;
@@ -728,7 +728,7 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     }
 
     if (hit_max_tok) {
-      // 对齐原版：max-tokens 记为粘性结束原因，但不直接结束 turn；仍可被 next-step 插话或 turn-stopping 续接
+      // max-tokens 记为粘性结束原因，但不直接结束 turn；仍可被 next-step 插话或 turn-stopping 续接
       max_tokens_sticky = true;
       goal_armed_.store(false, std::memory_order_release);
     }
@@ -855,7 +855,7 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
       pending_plan_intent_ = std::make_pair(target_plan, false);
     }
 
-    // 对齐原版 agent.ts：先认领持久化 next-step 收件箱并落盘 claim splice，再追加工具延迟上下文直接进入下一步
+    // 先认领持久化 next-step 收件箱并落盘 claim splice，再追加工具延迟上下文直接进入下一步
     if (!turn_stop.stop_requested() && !concluded_by_tool && end_kind != "aborted") {
       InboxClaimResult step_claim;
       {
@@ -885,7 +885,7 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     if (end_kind == "aborted" || concluded_by_tool) break;
   }
 
-  // 对齐原版 catch/turn 收尾：turn/end 之前归还尚未进入 step 的认领消息（保持原顺序回到 next-turn 队首）
+  // catch/turn 收尾：turn/end 之前归还尚未进入 step 的认领消息（保持原顺序回到 next-turn 队首）
   if (auto rr = returnPendingInboxClaims(); !rr) return rr.error();
 
   AgentCancelCause end_cancel;

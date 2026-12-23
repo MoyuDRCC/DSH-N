@@ -92,7 +92,7 @@ void renderScheduleDeliveryHistory(const std::shared_ptr<AppController>& ctrl,
       const std::string item_key = !rec.message_id.empty()
                                        ? rec.message_id
                                        : (rec.scheduled_at + ":" + std::to_string(i));
-      // 对齐原版 DeliveryHistory.tsx：优先按计划触发点 scheduled_at 格式化时间轴
+      // 优先按计划触发点 scheduled_at 格式化时间轴
       const std::wstring ts_label = formatDeliveryTimestamp(
           !rec.scheduled_at.empty() ? rec.scheduled_at : rec.delivered_at, rule_tz, en);
       const std::wstring prompt_w = utf::utf8ToWide(rec.prompt);

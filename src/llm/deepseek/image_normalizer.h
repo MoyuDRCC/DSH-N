@@ -55,7 +55,7 @@ Result<NormalizedImageVariant> normalizeDeepSeekRequestImage(
     std::span<const uint8_t> raw_bytes,
     const std::filesystem::path& dsh_home = {});
 
-// 读取期准入：完整解码校验，对齐原版 50 MiB / 6400 万像素 / 65535 单边限制，
+// 读取期准入：完整解码校验，按 50 MiB / 6400 万像素 / 65535 单边限制，
 // 清理元数据并将结果限制在 2048x2048 总像素、8192 长边与 4 MiB 软目标内（梯度均超限时保留最小候选）；
 // 干净的单帧 8-bit sRGB/sRGBA PNG/JPEG/WebP 在限制内逐字节直通。
 Result<NormalizedImageVariant> normalizeReadImage(

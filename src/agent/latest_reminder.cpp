@@ -18,7 +18,7 @@ struct ReminderVocabulary {
   std::array<std::string_view, 7> weekdays;
 };
 
-// 严格对齐原版 @deepseek-ai/dsh-latest-reminder/src/reminder.ts 8 语种词表
+// 8 语种词表
 constexpr std::array<ReminderVocabulary, 8> kVocabularies = {{
     {"zh", "中文", {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}},
     {"en", "English", {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}},

@@ -33,7 +33,7 @@ std::vector<compat::SessionEvent> computeForkResetEvents(
     int64_t now_ms,
     bool is_sidechat);
 
-// 严格校验原生 V4 会话事件序列的跨事件生命周期与 Surface 折叠不变量（对齐原版 assertV4LifecycleRelationships）
+// 严格校验原生 V4 会话事件序列的跨事件生命周期与 Surface 折叠不变量
 Result<void> validateV4Lifecycle(const std::vector<compat::SessionEvent>& events);
 
 }  // namespace dsh::agent

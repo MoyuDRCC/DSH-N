@@ -1,5 +1,5 @@
 // 离线构建 DSH-N Slot Surface 单文件页面（开发期工具；产物运行时不依赖 Node）。
-// 用法：node res/surface/build.mjs  （可用 DSH_RC4_DIR 指向 rc.4 对照检出）
+// 用法：node res/surface/build.mjs  （可用 DSH_RC4_DIR 指定检出目录）
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';

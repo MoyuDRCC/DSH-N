@@ -27,7 +27,7 @@ inline bool isTrailingProsePunct(wchar_t ch) noexcept {
   }
 }
 
-// 对齐原版 ui-conversation/decorations.ts：仅高亮词表内 /指令|/技能、@session:<id> 与合法 @path，
+// 仅高亮词表内 /指令|/技能、@session:<id> 与合法 @path，
 // 排除 // 注释、/api/v1 路径、@Override 注解等普通正文；atomic=false 允许光标自由进入编辑
 inline std::vector<el::ui::InputChipSpan> scanComposerInlineRefs(
     std::wstring_view draft,
@@ -50,7 +50,7 @@ inline std::vector<el::ui::InputChipSpan> scanComposerInlineRefs(
       const size_t tok_len = j - i;
       if (tok_len >= 2 && !slash_lexicon.empty()) {
         const std::wstring_view body = draft.substr(i + 1, tok_len - 1);
-        // 仅允许词表名称（不含路径斜杠与句末标点），与原版 SLASH_TOKEN_END_RE 一致
+        // 仅允许词表名称（不含路径斜杠与句末标点）
         bool valid_name = true;
         for (wchar_t c : body) {
           if (c == L'/' || c == L'\\' || c == L'.' || isTrailingProsePunct(c)) {

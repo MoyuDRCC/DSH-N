@@ -215,7 +215,7 @@ Result<std::unordered_map<std::string, std::string>> CredentialStore::readManage
   auto lines = cred_yaml::splitDocumentLines(text);
   expandFlowRefsSection(lines);
 
-  // 对齐原版 credentials-local：refs 与 records 严格隔离，仅读取顶层 refs: 节
+  // refs 与 records 严格隔离，仅读取顶层 refs: 节
   bool in_refs = false;
   size_t refs_indent = 0;
   size_t idx = 0;

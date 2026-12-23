@@ -58,7 +58,7 @@ public:
   void resetSavedAppDecision(std::string_view app_id) override;
   void setUiNotify(std::function<void()> notify) override;
 
-  // ---- native-only 控制面的 UI 侧对等入口（原版 CuaAccess / held-inputs 的 remote 方法）----
+  // ---- native-only 控制面的 UI 侧对等入口（CuaAccess / held-inputs 的 remote 方法）----
   CuaSystemPermissionState systemStatus() const override;
   std::map<std::string, std::string> applicationIcons(const std::vector<std::string>& paths) const override;
   CuaSystemPermissionState requestPermission(std::string_view permission) const override;
@@ -66,7 +66,7 @@ public:
   std::vector<CuaHeldInputRow> heldInputs(std::string_view session_id) const override;
   std::vector<CuaHeldInputRow> releaseHeldInputs(std::string_view session_id) override;
 
-  // ---- CuaNativeControl（原版 NativeOnlyOperations 的宿主 native 控制面）----
+  // ---- CuaNativeControl（NativeOnlyOperations 的宿主 native 控制面）----
   CuaNativeControlReply executeNativeControl(const nlohmann::json& request,
                                              std::string_view session_id,
                                              std::stop_token stop) override;
@@ -149,7 +149,7 @@ private:
   mutable bool icon_stopping_ = false;
 };
 
-// 将 native getHeldInputs/releaseHeldInputs 的条目渲染为原版 held-inputs.ts 的 system-reminder 正文（released 控制标题/尾注）。
+// 将 native getHeldInputs/releaseHeldInputs 的条目渲染为 held-inputs 的 system-reminder 正文（released 控制标题/尾注）。
 std::string renderCuaHeldInputsNotice(const std::vector<CuaHeldInputRow>& inputs, bool released);
 
 }  // namespace dsh::plugin::cua

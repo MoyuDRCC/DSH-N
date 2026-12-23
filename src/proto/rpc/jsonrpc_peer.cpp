@@ -72,7 +72,7 @@ void JsonRpcPeer::runReadLoop() {
 
     nlohmann::json frame = nlohmann::json::parse(*line, nullptr, false);
     if (frame.is_discarded() || !frame.is_object()) {
-      // 对齐上游 JsonRpcLineTransport：忽略畸形非 JSON 行，不中断传输会话
+      // 忽略畸形非 JSON 行，不中断传输会话
       continue;
     }
 

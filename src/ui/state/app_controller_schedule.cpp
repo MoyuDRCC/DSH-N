@@ -73,7 +73,7 @@ void AppController::syncScheduledItemsFromService() {
       });
     }
 
-    // 对齐原版：仅 active 且目标直接指向具体会话（非 new）的任务点亮会话时钟徽标
+    // 仅 active 且目标直接指向具体会话（非 new）的任务点亮会话时钟徽标
     if (r.raw_status == "active" && r.target.kind != "new" && !v.session_id.empty()) {
       active_sched_sessions.insert(v.session_id);
     }

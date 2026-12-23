@@ -49,7 +49,7 @@ UtcParts utcParts(int64_t time_unix_ms) {
   return {tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, millis};
 }
 
-// 报告正文的 UTC ISO 时间与文件名时间共用同一组字段；文件名把 : 与 . 换成 -（原版 crashReportFileName）。
+// 报告正文的 UTC ISO 时间与文件名时间共用同一组字段；文件名把 : 与 . 换成 -。
 std::string formatUtc(int64_t time_unix_ms, bool for_file_name) {
   const UtcParts p = utcParts(time_unix_ms);
   char buf[48];
@@ -94,7 +94,7 @@ bool isCrashReportName(std::string_view name) {
   return source == "host" || source == "web-boot" || source == "renderer" || source == "main";
 }
 
-// 只保留最近字节上限内的渲染输出：从最新一行向前累计，单行超限也整行保留（原版 RendererConsoleTail）。
+// 只保留最近字节上限内的渲染输出：从最新一行向前累计，单行超限也整行保留。
 std::string boundedConsole(const std::vector<std::string>& lines) {
   if (lines.empty()) return "(no error-level renderer console output was captured)";
   size_t first = lines.size();

@@ -607,7 +607,7 @@ void AppController::openSessionInDock(std::string_view session_id,
     }
     if (subagent_meta.mode.empty()) subagent_meta.mode = "unknown";
   }
-  // 子代理 chats 优先新窗格（上游 subagentchat preferNewPane）；显式指定 pane 的调用方仍尊重目标窗格。
+  // 子代理 chats 优先新窗格；显式指定 pane 的调用方仍尊重目标窗格。
   const float dock_w = dockWidth();
   const bool room_ok = dock_w <= 1.f || dock_w >= 440.f;  // 同 dock_view Room Rule，过窄不自动分屏
   if (pane == el::dock::PaneId{} && room_ok && origin == "subagent") {

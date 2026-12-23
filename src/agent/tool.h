@@ -188,7 +188,7 @@ struct RepeatToolReminderConfig {
   std::vector<std::string> exclude;  // 命中排除通配符的工具不触发重复提醒
 };
 
-// 连续重复调用提醒器（对齐 dsh repeat-tool-reminder：可配置阈值、通配符过滤、首档温和/高档带 500 字符参数预览）
+// 连续重复调用提醒器（可配置阈值、通配符过滤、首档温和/高档带 500 字符参数预览）
 class RepeatToolReminder {
 public:
   void configure(RepeatToolReminderConfig cfg) { cfg_ = std::move(cfg); }

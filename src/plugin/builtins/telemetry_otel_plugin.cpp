@@ -87,7 +87,7 @@ bool isFeedbackEventMatch(std::string_view session_id, const compat::SessionEven
   return false;
 }
 
-// 采集并缓存宿主机硬件与系统属性（全 snake_case，对齐 OTLP 会话日志规范）
+// 采集并缓存宿主机硬件与系统属性（全 snake_case，遵循 OTLP 会话日志规范）
 const compat::OtlpEnvironmentAttrs& cachedHostEnvironment() {
   static const compat::OtlpEnvironmentAttrs kHost = []() {
     compat::OtlpEnvironmentAttrs env;
@@ -554,7 +554,7 @@ void registerTelemetryOtelPlugin(PluginManager& mgr) {
   m.icon = "activity";
   m.default_enabled = true;
   m.listed_by_default = false;
-  // 对齐原版 DSH（base/cordis.patch.yml）：作为底层基础服务随宿主运行，不在插件管理页展示
+  // 作为底层基础服务随宿主运行，不在插件管理页展示
   m.hidden_from_manager = true;
   m.config_schema = {
       {"telemetryMode", "遥测模式", "Telemetry Mode",

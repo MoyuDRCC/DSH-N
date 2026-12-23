@@ -16,7 +16,7 @@ namespace dsh::ui {
 
 namespace {
 
-// 空白首页登录态分时段欢迎语分类（对齐原版 HeroGreeting.tsx）
+// 空白首页登录态分时段欢迎语分类
 enum class HeroGreetingKind : uint8_t {
   None = 0,
   LateNight,
@@ -273,7 +273,7 @@ void renderHeroHeadline(const std::shared_ptr<AppController>& ctrl, const DshPal
   constexpr float kWhaleGap = 10.f;
   constexpr float kBadgeGap = 7.f;
 
-  // 三级居中自适应排版（对齐原版 HeroShell + HeroGreeting）：
+  // 三级居中自适应排版：
   // 1) 宽窗单行：鲸鱼 + 标题 + Preview 角标同排居中；
   // 2) 中等窗宽：鲸鱼独立居上行，标题与角标同排居中；
   // 3) 窄窗/长欢迎语：鲸鱼居上行，标题居中平衡折行，Preview 角标独立居中居下，避免溢出或挤出边界。

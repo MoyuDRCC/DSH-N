@@ -127,7 +127,7 @@ std::optional<ActionCardProposal> parseCardJson(std::string_view raw_json,
   }
 }
 
-// 对齐原版 plugin-recommendations/src/skill.ts 的动态描述前后缀（7 个连接器全列时精确 498 字符 <= 500）
+// 动态描述前后缀（7 个连接器全列时精确 498 字符 <= 500）
 constexpr std::string_view kOfficialPluginsDescOpening =
     "Check DSH\xE2\x80\x99s plugins when the user asks how to do something in this app, whether it can, or says a capability is missing or should change: input, thinking or title display, session search, terminals, worktrees, desktop control, automation, access, approvals, badges or signatures, plugin sources";
 constexpr std::string_view kOfficialPluginsDescClosing =
@@ -243,7 +243,7 @@ nlohmann::json projectBundleCatalogEntry(const PluginRuntimeInfo& p) {
   };
 }
 
-// 仅列出当前未安装或已安装未启用的官方连接器英文名，严格对齐原版 498 字符公式
+// 仅列出当前未安装或已安装未启用的官方连接器英文名，遵循 498 字符公式
 std::string buildOfficialPluginsDescription(const std::shared_ptr<PluginAdminService>& admin) {
   std::unordered_map<std::string, PluginRuntimeInfo> by_id;
   if (admin) {
@@ -281,7 +281,7 @@ std::string buildOfficialPluginsDescription(const std::shared_ptr<PluginAdminSer
   return out;
 }
 
-// 实时拼装官方可选插件 + 7 大官方连接器实时状态 JSON 目录（对齐原版 official-plugins 技能正文）
+// 实时拼装官方可选插件 + 7 大官方连接器实时状态 JSON 目录（official-plugins 技能正文）
 std::string buildOfficialPluginsMarkdown(const std::shared_ptr<PluginAdminService>& admin) {
   std::vector<PluginRuntimeInfo> all = admin ? admin->listPlugins() : std::vector<PluginRuntimeInfo>{};
   std::unordered_map<std::string, const PluginRuntimeInfo*> by_id;
@@ -514,7 +514,7 @@ ExtractedActionCards extractActionCardFences(std::string_view markdown,
       raw_fence_lines.append(full_line);
       if (matchClosingFence(line_no_eol, *open_fence)) {
         if (open_fence->is_action_card && card_idx == 0) {
-          // 对齐原版 action-cards：每条助手消息最多提取一张动作卡片，cardId 严格等于 message.id
+          // 每条助手消息最多提取一张动作卡片，cardId 严格等于 message.id
           if (auto parsed = parseCardJson(card_buf, std::string(base_card_id))) {
             ++card_idx;
             out.proposals.push_back(std::move(*parsed));

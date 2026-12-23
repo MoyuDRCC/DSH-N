@@ -30,7 +30,7 @@ struct ShortcutCatalogEntry {
   const wchar_t* fixed_keys_en = nullptr;
 };
 
-// 返回全局快捷键目录（对齐原版 ui-shortcuts 核心动作顺序与分组）
+// 返回全局快捷键目录（核心动作顺序与分组）
 const std::vector<ShortcutCatalogEntry>& shortcutCatalog();
 
 // 序列化 / 反序列化 KeyChord（用于持久化至 dsh-native/config.json）

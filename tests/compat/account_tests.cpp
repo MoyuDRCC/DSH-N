@@ -72,7 +72,7 @@ void testPkceRfc7636AndGrantYamlRoundTrip() {
   CHECK(!dsh::crypto::constantTimeEquals("state-abc-123", "state-abc-124"));
   CHECK(!dsh::crypto::constantTimeEquals("short", "longer"));
 
-  // 验证与原版 dsh .credentials.yaml 完全一致的多记录共存与无损修改
+  // 验证与 dsh .credentials.yaml 完全一致的多记录共存与无损修改
   TempDir tmp;
   {
     std::ofstream out(tmp.path / ".credentials.yaml");

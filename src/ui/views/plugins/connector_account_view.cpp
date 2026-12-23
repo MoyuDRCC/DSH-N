@@ -220,7 +220,7 @@ std::wstring formatFailureMessage(const plugin::ConnectorAccountFailure& failure
 void renderConnectorAccountBadge(const plugin::ConnectorAccountEntry& entry,
                                  bool en,
                                  const DshPalette& pal) {
-  // Checking 阶段不渲染徽章（对齐 §7.7 状态映射规范）
+  // Checking 阶段不渲染徽章
   if (entry.display.phase == plugin::ConnectorAccountPhase::Checking) return;
   if (!entry.display.badge.has_value() || entry.display.badge->empty()) return;
 
@@ -232,7 +232,7 @@ void renderConnectorAccountBadge(const plugin::ConnectorAccountEntry& entry,
   float border_w = 0.f;
   el::Color fg = pal.text_tertiary;
 
-  // 严格对齐原版 Tag.module.css 四种状态色值与 10% / 12% 柔和填充
+  // 四种状态色值与 10% / 12% 柔和填充
   switch (entry.display.phase) {
     case plugin::ConnectorAccountPhase::Connecting:
       bg = pal.accent.withAlpha(0.10f);

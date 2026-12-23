@@ -67,7 +67,7 @@ bool isOfficialCliBinaryInstalled(
     const std::filesystem::path& dsh_home,
     const CliConnectorOptions& opts = {});
 
-// 检测钉钉上游技能目录是否已就绪（默认缓存检查 guides/ 子目录，自定义 skillsDir 检查目录存在）
+// 检测钉钉技能目录是否已就绪（默认缓存检查 guides/ 子目录，自定义 skillsDir 检查目录存在）
 bool isDingtalkSkillsInstalled(
     const std::filesystem::path& dsh_home,
     const CliConnectorOptions& opts = {});

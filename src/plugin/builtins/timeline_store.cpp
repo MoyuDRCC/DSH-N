@@ -14,7 +14,7 @@ namespace dsh::plugin::timeline_detail {
 
 namespace {
 
-// 将非 done 叶子剩余工作归入对应状态分项（paused 归入 pending，对齐原版 tasks.ts remainderState）
+// 将非 done 叶子剩余工作归入对应状态分项（paused 归入 pending）
 TimelineProgressPart& remainderBucket(TimelineProgressParts& parts, std::string_view status) noexcept {
   if (status == "active") return parts.active;
   if (status == "blocked") return parts.blocked;
@@ -78,7 +78,7 @@ bool isValidAnnotationId(std::string_view id) noexcept {
   auto isHex = [](char c) noexcept {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
   };
-  // 对齐原版 records.ts annotationId: z.union([z.uuid(), z.string().regex(/^note-[0-9a-f]{16}$/)])
+  // annotationId: z.union([z.uuid(), z.string().regex(/^note-[0-9a-f]{16}$/)])
   if (id.size() == 21 && id.starts_with("note-")) {
     for (size_t i = 5; i < 21; ++i) {
       if (!isLowerHex(id[i])) return false;
@@ -93,7 +93,7 @@ bool isValidAnnotationId(std::string_view id) noexcept {
         return false;
       }
     }
-    // 对齐 Zod v4 z.uuid()：校验 RFC 4122/9562 版本位（1..8）与变体位（8/9/a/b）
+    // Zod v4 z.uuid() 语义：校验 RFC 4122/9562 版本位（1..8）与变体位（8/9/a/b）
     const char ver = id[14];
     const char var = id[19];
     if (ver < '1' || ver > '8') return false;
@@ -161,7 +161,7 @@ void recomputeTreeMetrics(TimelineTreeView& tree) {
     }
   }
 
-  // 3) 自底向上递归聚合加权进度、状态与四态分项（对齐原版 tasks.ts measureAll）
+  // 3) 自底向上递归聚合加权进度、状态与四态分项
   std::unordered_set<size_t> visiting;
   auto evalNode = [&](auto&& self_fn, size_t idx) -> double {
     auto& n = tree.tasks[idx];
@@ -377,7 +377,7 @@ nlohmann::json serializeTaskJson(const TimelineTaskNode& n) {
   const std::string clean_parent = utf::capUtf8Prefix(trimAscii(n.parent), 80);
   const std::string base_title = trimAscii(n.title);
   const std::string title = utf::capUtf8Prefix(base_title.empty() ? clean_id : base_title, 120);
-  // 对齐原版 timeline/tools.ts：落盘 plugin:timeline/tree 时剥离 history 为空数组，由折叠回放重建修订历史，避免原版首帧产生重复历史条目
+  // 落盘 plugin:timeline/tree 时剥离 history 为空数组，由折叠回放重建修订历史，避免首帧产生重复历史条目
   return {
       {"id", clean_id},
       {"parent", clean_parent.empty() ? nlohmann::json(nullptr) : nlohmann::json(clean_parent)},
@@ -576,7 +576,7 @@ void applyTimelineRecord(SessionTimelineView& view,
       }
       target->updated_ms = now_ts;
       recomputeTreeMetrics(*target);
-      // 对齐原版 timeline/tasks.ts：按任务粒度补全修订历史，仅对未携带显式 history 的节点执行前后 diff
+      // 按任务粒度补全修订历史，仅对未携带显式 history 的节点执行前后 diff
       if (!target->tasks.empty()) {
         recordRevisionsDiff(before_tasks, target->tasks, now_ts);
         if (!explicit_histories.empty()) {

@@ -40,7 +40,7 @@ std::string AsyncAgentRegistry::startBackground(std::string parent_session_id,
                                                 std::string preferred_name,
                                                 std::string spawn_call_id,
                                                 std::string release_reserved_root_id) {
-  // 上游 createAgentMessage：初始任务以父代理名义投递（root 为 lead，其余为成员完整路径名）
+  // 初始任务以父代理名义投递（root 为 lead，其余为成员完整路径名）
   std::string sender_name = "lead";
   if (auto sm = smgr_.lock(); sm && !parent_session_id.empty()) {
     const std::string root_id = sm->resolveRootSessionId(parent_session_id);
@@ -639,7 +639,7 @@ Result<std::string> AsyncAgentRegistry::sendMessage(std::string_view agent_id,
       slot->omit_closing_text = false;
       return message_id;
     }
-    // 空闲目标：按上游语义投递后立即返回；由后台 worker 唤醒新一轮并接管结算通知
+    // 空闲目标：投递后立即返回；由后台 worker 唤醒新一轮并接管结算通知
     const size_t eff_max = max_active > 0 ? max_active : max_active_.load(std::memory_order_relaxed);
     if (eff_max > 0) {
       const size_t active_now = countRunningInTreeLocked(caller_root) + reserved_active_[caller_root];
@@ -708,7 +708,7 @@ Result<ManagedAgentView> AsyncAgentRegistry::interruptAgent(std::string_view age
   }
 
   if (loop_to_cancel) {
-    // 对齐原版 manager.ts interrupt()：只投递取消并立即返回，不等待子代理退出；保留已排队消息
+    // interrupt()：只投递取消并立即返回，不等待子代理退出；保留已排队消息
     loop_to_cancel->cancel({AgentCancelCause::Kind::Parent, "interrupted by parent agent"}, /*keep_inbox=*/true);
   }
   return view;

@@ -301,7 +301,7 @@ void AccountController::discoverProviderModelsAsync(
       return;
     }
 
-    // 模型探测端点拼接规则（对齐各协议官方 API）
+    // 模型探测端点拼接规则（按各协议官方 API）
     std::string endpoint;
     if (protocol == "google-generative-ai" || protocol == "google-interactions") {
       endpoint = base + "/models?pageSize=1000";

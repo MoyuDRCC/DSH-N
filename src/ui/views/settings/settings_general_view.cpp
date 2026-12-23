@@ -544,7 +544,7 @@ void renderGeneralSection(const std::shared_ptr<AppController>& ctrl, const DshP
           false);
     });
 
-    // 分组三：交互与快捷键（繁忙发送行为 / 网页链接打开方式 / 快捷键，对齐原版 order 0 / 10 / 20）
+    // 分组三：交互与快捷键（繁忙发送行为 / 网页链接打开方式 / 快捷键，order 0 / 10 / 20）
     renderSettingsGroupCard(pal, ctrl->tr(L"交互与快捷键", L"Interaction and shortcuts"), [&]() {
       renderSettingsFlatRow(
           pal,

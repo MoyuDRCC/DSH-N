@@ -7,7 +7,7 @@
 
 namespace dsh::ui {
 
-// 对齐原版 message-chrome.ts formatRunDuration：Math.floor(Math.max(1000, ms) / 1000)，中文无多余空格
+// 运行时长向下取整到秒（最少 1 秒），中文无多余空格
 std::wstring formatRunDuration(int64_t ms, bool english) {
   const int64_t total_sec = std::max<int64_t>(1, std::max<int64_t>(1000, ms) / 1000);
   const int64_t hours = total_sec / 3600;
@@ -30,7 +30,7 @@ bool isPlanReviewToolItem(const ChatDisplayItem& item) {
   return item.isPlanReviewCard();
 }
 
-// 对齐原版 group-tree：ContextInjection / SystemPrompt / Reasoning / 普通 ToolCall / 自动 Compaction / Command 均归入二次过程组
+// ContextInjection / SystemPrompt / Reasoning / 普通 ToolCall / 自动 Compaction / Command 均归入二次过程组
 bool isSecondaryGroupLeaf(const ChatDisplayItem& item) {
   switch (item.kind) {
     case ChatDisplayItem::Kind::ContextInjection:
@@ -120,7 +120,7 @@ std::vector<ChatDisplayItem> ProcessGrouper::buildGroupedChatStream(
   const bool collapse_on_next_input = (opts.step_collapse_timing == "next_input");
   const bool en = opts.english;
 
-  // 预处理：对齐原版 chat-snapshot-builder.ts:498-511，将早于轮首 User/TurnTrigger 到达的预备上下文节点重排至轮首锚点之后
+  // 预处理：将早于轮首 User/TurnTrigger 到达的预备上下文节点重排至轮首锚点之后
   {
     std::map<int, size_t> opener_idx;
     for (size_t i = 0; i < raw_items.size(); ++i) {
@@ -158,7 +158,7 @@ std::vector<ChatDisplayItem> ProcessGrouper::buildGroupedChatStream(
     }
   }
 
-  // 第一遍：按原版 latestAnswer 规则统计每轮步号（最后一步必须有 Assistant 且无 ToolCall 才算最终回答）
+  // 第一遍：统计每轮步号（最后一步必须有 Assistant 且无 ToolCall 才算最终回答）
   struct TurnScan {
     bool has_body = false;
     int process_count = 0;
@@ -257,7 +257,7 @@ std::vector<ChatDisplayItem> ProcessGrouper::buildGroupedChatStream(
     const bool turn_closed = (fit != turn_facts.end()) ? fit->second.closed : true;
     const bool defer_latest = collapse_on_next_input && (open_grp_turn >= max_human_turn);
 
-    // 对齐原版 ChatGroupSeat.tsx：
+    // 分组判定：
     // grouped = (stepGrouping == Collapsed) || (stepGrouping == History && turnClosed && !deferLatest)
     const bool grouped =
         (policy.step_grouping == StepGroupingMode::Collapsed) ||
@@ -277,7 +277,7 @@ std::vector<ChatDisplayItem> ProcessGrouper::buildGroupedChatStream(
       grp.group_icon_cat = static_cast<uint8_t>(active_cat);
       grp.group_closed_icon_cat = closed_icon;
       grp.group_closed_title = std::move(closed_title);
-      // 对齐原版 step-process.ts thinkingNext：组内已有非上下文工作且暂无运行中工具时显示「{摘要}，正在思考下一步」
+      // 组内已有非上下文工作且暂无运行中工具时显示「{摘要}，正在思考下一步」
       if (grp_has_running_tool) {
         grp.title = ProcessActivityCounts::formatLiveVerb(active_cat, en);
       } else {
@@ -412,7 +412,7 @@ std::vector<ChatDisplayItem> ProcessGrouper::buildGroupedChatStream(
       continue;
     }
 
-    // ModelRetry：按原版 groupTree: 'process' 打断当前二级分组，仍归属外层 TurnProcess
+    // ModelRetry：打断当前二级分组，仍归属外层 TurnProcess
     if (item.kind == ChatDisplayItem::Kind::ModelRetry && item.turn > 0) {
       const uint64_t outer_tp = ensureTurnProcessHeader(item.turn);
       finalizeSecondaryGroup(false);

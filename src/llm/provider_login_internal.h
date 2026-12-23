@@ -169,7 +169,7 @@ Result<nlohmann::json> pollDeviceCode(PollFn&& pollOnce, int64_t interval_ms, in
     }
     if (nowMs() >= expires_at_ms) break;
   }
-  // 至少收到过一次 slow_down 时换用更具体的提示（对齐 pi-ai device-code.js）
+  // 至少收到过一次 slow_down 时换用更具体的提示
   if (saw_slow_down) {
     return loginError("DEVICE_FLOW_TIMEOUT",
                        "Device flow timed out after one or more slow_down responses. This is often caused by "

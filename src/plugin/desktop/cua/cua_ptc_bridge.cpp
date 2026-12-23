@@ -2,12 +2,12 @@
 
 namespace dsh::plugin::cua {
 
-// 上游完整对象 API（CuaApi/CuaApp/CuaWindow），由 module 与 cua_run_code 初始化共享
+// 完整对象 API（CuaApi/CuaApp/CuaWindow），由 module 与 cua_run_code 初始化共享
 constexpr const char* kUpstreamCuaApiJs =
 #include "plugin/desktop/cua/cua_object_api_js.inc"
     ;
 
-// 上游 raw PTC 的 connectCua bridge：返回与会话环境共享生命周期的完整对象 API
+// raw PTC 的 connectCua bridge：返回与会话环境共享生命周期的完整对象 API
 std::string buildCuaPtcBridgeModuleJs() {
   return std::string(kUpstreamCuaApiJs) +
          "\nexport function connectCua(getTool) { return createCuaApi((operation) => getTool()(operation)); }\n";

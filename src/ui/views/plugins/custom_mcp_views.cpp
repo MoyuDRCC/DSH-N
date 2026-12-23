@@ -200,7 +200,7 @@ bool draftsEqual(const compat::McpServerDraft& a, const compat::McpServerDraft& 
          draftRowsEqual(a.env, b.env) && draftRowsEqual(a.headers, b.headers);
 }
 
-// 11 条自定义 MCP 草稿校验错误码数据驱动映射（与原版 locales.ts 逐条对齐）
+// 11 条自定义 MCP 草稿校验错误码数据驱动映射
 std::wstring_view localizeProblemCode(const std::shared_ptr<AppController>& ctrl, std::string_view code) noexcept {
   struct Copy { std::string_view code; const wchar_t* zh; const wchar_t* en; };
   static constexpr std::array<Copy, 11> kTable = {{
@@ -608,7 +608,7 @@ void renderCustomMcpServerListSection(const std::shared_ptr<AppController>& ctrl
             const bool row_busy = conn->isCustomServerBusy(row.cordis_row_id);
 
             el::ui::Key(fnv1a64("custom_mcp_row:" + row_key), [&]() {
-              // 对齐 §7.5：非整行可点、无 hover 背景
+              // 非整行可点、无 hover 背景
               el::ui::Row(el::Mod().fillMaxWidth().padding(8.f, 8.f).gapSize(14.f)
                               .alignItems(el::Align::Center),
                           [&]() {
@@ -792,7 +792,7 @@ void renderCustomMcpServerDetailPage(const std::shared_ptr<AppController>& ctrl,
             renderMcpText(fail_w, 12.f, 18.f, 400, el::Tk::kColorDanger, el::Mod().fillMaxWidth());
           }
         }
-        // 运行中自定义 OAuth MCP 服务器展示账号管理区块（对齐原版 ServerDetail.tsx）
+        // 运行中自定义 OAuth MCP 服务器展示账号管理区块
         if (is_running_row && found->auth_mode == "oauth") {
           if (auto acct = conn->findAccountByKey("mcp:" + found->name)) renderConnectorAccountSection(ctrl, conn, *acct, pal);
         }

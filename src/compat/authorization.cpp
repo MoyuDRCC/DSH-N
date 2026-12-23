@@ -29,7 +29,7 @@ Result<void> AuthorizationSession::commit(const nlohmann::json& payload) {
     }
     it->second.committing = true;
   }
-  // 一旦被接纳，撤销等待提交完成（对齐上游 attempt.committing 语义）
+  // 一旦被接纳，撤销等待提交完成
   // 载荷里带 kind:"api-key" + key 的走 api-key 记录（交互式密钥登录），其余一律作为 grant 载荷落盘。
   Result<void> wr = Result<void>::success();
   if (payload.is_object() && payload.value("kind", std::string{}) == "api-key") {

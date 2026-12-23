@@ -202,17 +202,17 @@ void paintDshIcon(DshIcon icon, el::Canvas& cv, const el::Rect& r, el::Color col
       break;
     case DshIcon::SlidersFilter:
       key = "ic_sliders";
-      // 对齐原版 sliders-two-outline（双横杆 + 双空心滑块）
+      // 双横杆 + 双空心滑块
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15"><path d="M1.5 5H8.5M11.5 5H14.5M1.5 11H4.5M7.5 11H14.5"/><circle cx="10" cy="5" r="1.5"/><circle cx="6" cy="11" r="1.5"/></svg>)";
       break;
     case DshIcon::ShieldPerm:
       key = "ic_shield";
-      // 对齐原版 shield-outline 轮廓
+      // 盾牌轮廓
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round"><path d="M6.80132 2.14853C7.70663 1.80917 8.70422 1.80919 9.60952 2.14859L14.1296 3.84317V7.11961C14.1296 11.6089 10.7615 13.5975 8.20543 14.5779C5.64931 13.5975 2.28052 11.6089 2.28052 7.11961V3.84317L6.80132 2.14853Z"/></svg>)";
       break;
     case DshIcon::BotPreset:
       key = "ic_bot";
-      // 对齐原版 agent-preset-outline（三圆弧环连接三个空心圆节点）
+      // 三圆弧环连接三个空心圆节点
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke-width="1.15"><path d="M6.51867 12.3282C7.29816 12.6011 8.16475 12.6514 9.02269 12.4216C9.57879 12.2726 10.0784 12.0185 10.5087 11.6888C10.7819 12.0555 11.1606 12.3304 11.5913 12.4805C10.9688 13.029 10.2149 13.4478 9.35911 13.6771C8.13946 14.0038 6.90632 13.8971 5.82126 13.4533C6.15821 13.1562 6.4021 12.7652 6.51867 12.3282ZM9.17629 2.89409C11.1101 3.34433 12.739 4.81872 13.2889 6.87043C13.4219 7.3665 13.4811 7.8649 13.4774 8.35466C13.0924 8.13213 12.6422 8.01837 12.1741 8.05276L12.1711 8.05257C12.1539 7.77199 12.109 7.48889 12.0334 7.20684C11.6363 5.72533 10.5048 4.6372 9.13549 4.22844C9.25559 3.87667 9.29214 3.49087 9.22309 3.09892C9.2108 3.02922 9.19451 2.96108 9.17629 2.89409ZM4.7311 3.89107L4.78302 4.11879C4.87648 4.4488 5.04146 4.74263 5.25579 4.98896C3.98078 6.01355 3.35848 7.72904 3.8089 9.41059C3.81828 9.44559 3.82866 9.48025 3.83885 9.51479C3.38217 9.61268 2.98548 9.84137 2.68107 10.1556C2.63414 10.022 2.5897 9.88632 2.55244 9.74726C1.93301 7.43489 2.86717 5.07173 4.71504 3.76697L4.7311 3.89107Z" fill="currentColor"/><path d="M7.99136 5.28105C8.87501 5.28105 9.59136 4.56471 9.59136 3.68105C9.59136 2.7974 8.87501 2.08105 7.99136 2.08105C7.1077 2.08105 6.39136 2.7974 6.39136 3.68105C6.39136 4.56471 7.1077 5.28105 7.99136 5.28105Z" stroke="currentColor"/><path d="M3.94009 12.9417C4.82374 12.9417 5.54009 12.2254 5.54009 11.3417C5.54009 10.458 4.82374 9.7417 3.94009 9.7417C3.05643 9.7417 2.34009 10.458 2.34009 11.3417C2.34009 12.2254 3.05643 12.9417 3.94009 12.9417Z" stroke="currentColor"/><path d="M12.0851 12.9417C12.9688 12.9417 13.6851 12.2254 13.6851 11.3417C13.6851 10.458 12.9688 9.7417 12.0851 9.7417C11.2015 9.7417 10.4851 10.458 10.4851 11.3417C10.4851 12.2254 11.2015 12.9417 12.0851 12.9417Z" stroke="currentColor"/></svg>)";
       break;
     case DshIcon::ArrowUp:
@@ -245,7 +245,7 @@ void paintDshIcon(DshIcon icon, el::Canvas& cv, const el::Rect& r, el::Color col
       break;
     case DshIcon::GitFork:
       key = "ic_git_fork";
-      // 对齐原版 branch-outline（无左圆，水平主干向右平滑分叉至右侧两圆）
+      // 无左圆，水平主干向右平滑分叉至右侧两圆
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15"><path d="M1.01503 8.0001L5.6964 8.0001C6.41913 8.0001 6.78049 8.0001 7.12115 7.91951C7.4232 7.84804 7.71233 7.73014 7.97821 7.57C8.27809 7.38939 8.5364 7.13669 9.05303 6.63129L11.3281 4.40564"/><path d="M1.01221 7.9999L5.6964 7.9999C6.41913 7.9999 6.78049 7.9999 7.12115 8.08049C7.4232 8.15196 7.71233 8.26986 7.97821 8.43C8.27809 8.61061 8.5364 8.86331 9.05303 9.36871L11.3281 11.5944"/><circle cx="12.4502" cy="3.3079" r="1.56962"/><circle cx="12.4502" cy="12.6921" r="1.56962"/></svg>)";
       break;
     case DshIcon::Sun:
@@ -262,12 +262,12 @@ void paintDshIcon(DshIcon icon, el::Canvas& cv, const el::Rect& r, el::Color col
       break;
     case DshIcon::Compass:
       key = "ic_compass";
-      // 严格对齐原版 GuideTitle.tsx CompassGlyph（圆环描边 + 实心菱形指南针指针）
+      // 圆环描边 + 实心菱形指南针指针
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke-width="1.0"><path d="M8 14C11.3137 14 14 11.3137 14 8C14 4.68629 11.3137 2 8 2C4.68629 2 2 4.68629 2 8C2 11.3137 4.68629 14 8 14Z" stroke="currentColor"/><path d="M10.6101 5.39014L8.99014 8.99014L5.39014 10.6101L7.01014 7.01014L10.6101 5.39014Z" fill="currentColor"/></svg>)";
       break;
     case DshIcon::Sparkle:
       key = "ic_sparkle";
-      // 对齐原版 sparkle（一大两小三颗四角星）
+      // 一大两小三颗四角星
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15"><path d="M5.875 3C5.875 6.33333 7.54167 8 10.875 8C7.54167 8 5.875 9.66667 5.875 13C5.875 9.66667 4.20833 8 0.875 8C4.20833 8 5.875 6.33333 5.875 3Z"/><path d="M12.375 1.55823C12.375 3.39156 13.2917 4.30823 15.125 4.30823C13.2917 4.30823 12.375 5.22489 12.375 7.05823C12.375 5.22489 11.4583 4.30823 9.625 4.30823C11.4583 4.30823 12.375 3.39156 12.375 1.55823Z"/><path d="M12.375 10.4418C12.375 11.7751 13.0417 12.4418 14.375 12.4418C13.0417 12.4418 12.375 13.1084 12.375 14.4418C12.375 13.1084 11.7083 12.4418 10.375 12.4418C11.7083 12.4418 12.375 11.7751 12.375 10.4418Z"/></svg>)";
       break;
     case DshIcon::ExternalLink:
@@ -276,7 +276,7 @@ void paintDshIcon(DshIcon icon, el::Canvas& cv, const el::Rect& r, el::Color col
       break;
     case DshIcon::Maximize:
       key = "ic_maximize";
-      // 严格对齐原版 SidebarRight.tsx FullscreenGlyph（四角方框全屏图标）
+      // 四角方框全屏图标
       xml = R"(<svg viewBox="0 0 16 16" fill="none"><path d="M2.33203 10.4054V13.1681C2.33229 13.444 2.55605 13.6681 2.83203 13.6681H5.49512V14.6681H2.83203C2.00376 14.6681 1.33229 13.9963 1.33203 13.1681V10.4054H2.33203ZM14.6689 13.1681C14.6687 13.996 13.9968 14.6676 13.1689 14.6681H10.4951V13.6681H13.1689C13.4445 13.6676 13.6687 13.4437 13.6689 13.1681V10.4054H14.6689V13.1681ZM13.1689 1.33118C13.9969 1.33163 14.6688 2.00315 14.6689 2.83118V5.4054H13.6689V2.83118C13.6688 2.55544 13.4446 2.33162 13.1689 2.33118H10.4951V1.33118H13.1689ZM5.49512 2.33118H2.83203C2.55598 2.33118 2.33218 2.55516 2.33203 2.83118V5.4054H1.33203V2.83118C1.33218 2.00288 2.00369 1.33118 2.83203 1.33118H5.49512V2.33118Z" fill="currentColor"/></svg>)";
       break;
     case DshIcon::UserOutline:
@@ -321,7 +321,7 @@ void paintDshIcon(DshIcon icon, el::Canvas& cv, const el::Rect& r, el::Color col
       break;
     case DshIcon::PlanOutline:
       key = "ic_plan_out";
-      // 对齐原版 plan-outline（文档 + 右下角斜笔）
+      // 文档 + 右下角斜笔
       xml = R"(<svg viewBox=".5 0 16 16" fill="none" stroke-width="1.15"><path d="M4.9375 5.90295H11.0625" stroke="currentColor"/><path d="M4.9375 9.02991H8.27841" stroke="currentColor"/><path d="M12.5 1.32617C13.3039 1.32617 14 1.95171 14 2.77637V7.61328L13 8.68164V2.77637C13 2.55186 12.8007 2.32617 12.5 2.32617H3.5C3.1993 2.32617 3 2.55186 3 2.77637V13.2246C3.00044 13.4489 3.19963 13.6738 3.5 13.6738H8.32812L7.39258 14.6738H3.5C2.69637 14.6738 2.00042 14.0489 2 13.2246V2.77637C2 1.95171 2.69613 1.32617 3.5 1.32617H12.5Z" fill="currentColor"/><path d="M8.97212 14.3693C9.17511 14.5723 9.37811 14.7753 9.5811 14.9783C9.67012 14.8953 9.75914 14.8123 9.84815 14.7293C11.4505 13.2352 13.0528 11.7411 14.6551 10.247C14.7441 10.164 14.8331 10.081 14.9221 9.99803C14.5989 9.6748 14.2756 9.35157 13.9524 9.02834C13.8694 9.11736 13.7864 9.20637 13.7034 9.29539C12.2093 10.8977 10.7152 12.5 9.22113 14.1023C9.13813 14.1913 9.05513 14.2803 8.97212 14.3693Z" fill="currentColor"/><path d="M11.6323 13.7841C11.6323 14.0395 11.6323 14.295 11.6323 14.5504C11.6812 14.5523 11.7301 14.5543 11.779 14.5562C12.659 14.5913 13.539 14.6263 14.419 14.6614C14.4679 14.6633 14.5168 14.6653 14.5657 14.6672C14.5657 14.3339 14.5657 14.0006 14.5657 13.6672C14.5168 13.6692 14.4679 13.6711 14.419 13.6731C13.539 13.7081 12.659 13.7432 11.779 13.7783C11.7301 13.7802 11.6812 13.7821 11.6323 13.7841Z" fill="currentColor"/></svg>)";
       break;
     case DshIcon::CloseCircle:
@@ -330,22 +330,22 @@ void paintDshIcon(DshIcon icon, el::Canvas& cv, const el::Rect& r, el::Color col
       break;
     case DshIcon::PermReadOnly:
       key = "ic_perm_ro";
-      // 对齐原版 PermissionIcon ReadOnlyArtwork（盾牌 + 对勾）
+      // 盾牌 + 对勾
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round"><path d="M5.08545 8.13775L7.18455 10.2368C7.26636 10.3187 7.4003 10.3142 7.47649 10.2271L11.5148 5.61194"/><path d="M6.59624 2.14853C7.50155 1.80917 8.49914 1.80919 9.40444 2.14859L14 4V7.11961C14 11.6089 10.5565 13.5975 8.00035 14.5779C5.44423 13.5975 2 11.6089 2 7.11961V4L6.59624 2.14853Z"/></svg>)";
       break;
     case DshIcon::PermWorkspaceWrite:
       key = "ic_perm_ws_write";
-      // 对齐原版 PermissionIcon WorkspaceWriteArtwork（盾牌 + 两横线 + 右下角斜笔）
+      // 盾牌 + 两横线 + 右下角斜笔
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round"><path d="M14 6.68994V4L9.40444 2.14859C8.49914 1.80919 7.50155 1.80917 6.59624 2.14853L2 4V7.11961C2 11.6089 5.44423 13.5975 8.00035 14.5779C8.404 14.4231 8.8303 14.2432 9.264 14.035"/><path d="M5.5 6.5H10.5M5.5 10H8.5"/><path d="M10.37865 13.47795L14.23015 8.23882M12.5 13H15.5"/></svg>)";
       break;
     case DshIcon::PermAutoReview:
       key = "ic_perm_auto_review";
-      // 对齐原版 PermissionIcon AutoReviewArtwork（盾牌 + 居中字母 A）
+      // 盾牌 + 居中字母 A
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"><path d="M6.59624 2.14853C7.50155 1.80917 8.49914 1.80919 9.40444 2.14859L14 4V7.11961C14 11.6089 10.5565 13.5975 8.00035 14.5779C5.44423 13.5975 2 11.6089 2 7.11961V4L6.59624 2.14853Z"/><path d="M5.75 10.15L8 4.95L10.25 10.15M6.5 8.5H9.5"/></svg>)";
       break;
     case DshIcon::PermFullAccess:
       key = "ic_perm_full";
-      // 对齐原版 PermissionIcon FullAccessArtwork（盾牌 + 感叹号）
+      // 盾牌 + 感叹号
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round"><path d="M6.59624 2.14853C7.50155 1.80917 8.49914 1.80919 9.40444 2.14859L14 4V7.11961C14 11.6089 10.5565 13.5975 8.00035 14.5779C5.44423 13.5975 2 11.6089 2 7.11961V4L6.59624 2.14853Z"/><path d="M8 4.5V10M8 11V12"/></svg>)";
       break;
     case DshIcon::WinMinimize:
@@ -390,12 +390,12 @@ void paintDshIcon(DshIcon icon, el::Canvas& cv, const el::Rect& r, el::Color col
       break;
     case DshIcon::AppsAdd:
       key = "ic_apps_add";
-      // 对齐原版 apps-add-outline（三方块 + 右上角加号）
+      // 三方块 + 右上角加号
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15"><rect x="2.25" y="2.25" width="4" height="4" rx="1"/><rect x="2.25" y="9.75" width="4" height="4" rx="1"/><rect x="9.75" y="9.75" width="4" height="4" rx="1"/><path d="M11.75 1.75v5M9.25 4.25h5"/></svg>)";
       break;
     case DshIcon::ThinkBulb:
       key = "ic_think_atom";
-      // 严格对齐原版 think-outline（贝塞尔双椭圆原子轨道 + 实心中心点）
+      // 贝塞尔双椭圆原子轨道 + 实心中心点
       xml = R"(<svg viewBox=".75 .75 14.5 14.5" fill="none" stroke-width="1.15"><path d="M10.2854 5.71481C12.9673 8.39663 14.1182 11.5938 12.8562 12.8559C11.5942 14.1179 8.39706 12.9669 5.71518 10.2851C3.03333 7.60323 1.88236 4.40608 3.14441 3.14403C4.40644 1.882 7.6036 3.03297 10.2854 5.71481Z" stroke="currentColor"/><path d="M10.2854 10.2851C7.6036 12.9669 4.40644 14.1179 3.14441 12.8559C1.88236 11.5938 3.03333 8.39663 5.71518 5.71481C8.39706 3.03297 11.5942 1.882 12.8562 3.14403C14.1182 4.40608 12.9673 7.60323 10.2854 10.2851Z" stroke="currentColor"/><path d="M8.86291 8.0002C8.86291 8.47549 8.47762 8.86087 8.00224 8.86087C7.52694 8.86087 7.1416 8.47549 7.1416 8.0002C7.1416 7.52485 7.52694 7.13953 8.00224 7.13953C8.47762 7.13953 8.86291 7.52485 8.86291 8.0002Z" fill="currentColor"/></svg>)";
       break;
     case DshIcon::WrenchTool:
@@ -552,7 +552,7 @@ void paintDshIcon(DshIcon icon, el::Canvas& cv, const el::Rect& r, el::Color col
       break;
     case DshIcon::LayersStack:
       key = "ic_layers_dsh";
-      // 严格对齐原版 layers-outline（圆角等距三层菱形）
+      // 圆角等距三层菱形
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"><path d="M8.481371 2.304371 a1.159971 1.159971 0 0 0-.962742 0 L2.547971 4.566371 a.580029 .580029 0 0 0 0 1.0614 l4.9764 2.267829 a1.159971 1.159971 0 0 0 .962829 0 l4.9764-2.262 a.580029 .580029 0 0 0 0-1.0614Z"/><path d="M2.199971 8 a.580029 .580029 0 0 0 .336429 .527829 l4.987971 2.267742 a1.159971 1.159971 0 0 0 .957 0 l4.9764-2.262 A.580029 .580029 0 0 0 13.800029 8"/><path d="M2.199971 10.899971 a.580029 .580029 0 0 0 .336429 .527829 l4.987971 2.267829 a1.159971 1.159971 0 0 0 .957 0 l4.9764-2.262 A.580029 .580029 0 0 0 13.800029 10.899971"/></svg>)";
       break;
     case DshIcon::CodeBrackets:
@@ -593,102 +593,102 @@ void paintDshIcon(DshIcon icon, el::Canvas& cv, const el::Rect& r, el::Color col
       break;
     case DshIcon::HubOutline:
       key = "ic_hub_outline";
-      // 严格对齐原版 hub-outline（中心节点连向三个卫星节点，用于 PTC 工具调用总行）
+      // 中心节点连向三个卫星节点，用于 PTC 工具调用总行
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"><circle cx="8" cy="9.35" r="2"/><path d="M8 7.35V5"/><path d="M9.73 10.35L11.7 11.5"/><path d="M6.27 10.35L4.3 11.5"/><circle cx="8" cy="3.5" r="1.5"/><circle cx="13" cy="12.25" r="1.5"/><circle cx="3" cy="12.25" r="1.5"/></svg>)";
       break;
     case DshIcon::ContextInjection:
       key = "ic_ctx_injection";
-      // 严格对齐原版 context-injection-outline（顶部开口圆角框 + 向下注入箭头 + 底横线）
+      // 顶部开口圆角框 + 向下注入箭头 + 底横线
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15"><path d="M5 2.5H3.5C3.23478 2.5 2.98043 2.60536 2.79289 2.79289C2.60536 2.98043 2.5 3.23478 2.5 3.5V13.5C2.5 13.7652 2.60536 14.0196 2.79289 14.2071C2.98043 14.3946 3.23478 14.5 3.5 14.5H12.5C12.7652 14.5 13.0196 14.3946 13.2071 14.2071C13.3946 14.0196 13.5 13.7652 13.5 13.5V3.5C13.5 3.23478 13.3946 2.98043 13.2071 2.79289C13.0196 2.60536 12.7652 2.5 12.5 2.5H11"/><path d="M8 0.5V7.5"/><path d="M5.5 5L8 7.5L10.5 5"/><path d="M5.5 11H10.5"/></svg>)";
       break;
     case DshIcon::BrowseDoc:
       key = "ic_browse_doc";
-      // 严格对齐原版 browse-outline（圆角文档框 + 两条横线，用于 Read/WebFetch/SystemPrompt/tool-update）
+      // 圆角文档框 + 两条横线，用于 Read/WebFetch/SystemPrompt/tool-update
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15"><rect x="2.5" y="1.83" width="11" height="12.34" rx="1.4"/><path d="M4.9375 5.90295H11.0625"/><path d="M4.9375 9.02991H8.27841"/></svg>)";
       break;
     case DshIcon::CodeHash:
       key = "ic_code_hash";
-      // 严格对齐原版 code-outline（斜体 # 井号网格，用于源代码/执行代码行）
+      // 斜体 # 井号网格，用于源代码/执行代码行
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15"><path d="M6.27612 1.5L4.52612 14.5"/><path d="M11.4739 1.5L9.72388 14.5"/><path d="M2.39868 5.5H14.0681"/><path d="M1.93188 10.5H13.6013"/></svg>)";
       break;
     case DshIcon::Checklist:
       key = "ic_checklist";
-      // 严格对齐原版 checklist-outline（双圆圈 + 双横线，用于待办/规划子调用）
+      // 双圆圈 + 双横线，用于待办/规划子调用
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15"><path d="M3.75 6.25C4.7165 6.25 5.5 5.4665 5.5 4.5C5.5 3.5335 4.7165 2.75 3.75 2.75C2.7835 2.75 2 3.5335 2 4.5C2 5.4665 2.7835 6.25 3.75 6.25Z"/><path d="M7.5 4.5H13.5"/><path d="M3.75 13.25C4.7165 13.25 5.5 12.4665 5.5 11.5C5.5 10.5335 4.7165 9.75 3.75 9.75C2.7835 9.75 2 10.5335 2 11.5C2 12.4665 2.7835 13.25 3.75 13.25Z"/><path d="M7.5 11.5H13.5"/></svg>)";
       break;
     case DshIcon::UsersOutline:
       key = "ic_users_outline";
-      // 严格对齐原版 users-outline（双人轮廓，用于子代理活动）
+      // 双人轮廓，用于子代理活动
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15"><path d="M6.18 8.2275C7.5620898 8.2275 8.6825 7.1070898 8.6825 5.725C8.6825 4.3429102 7.5620898 3.2225 6.18 3.2225C4.7979102 3.2225 3.6775 4.3429102 3.6775 5.725C3.6775 7.1070898 4.7979102 8.2275 6.18 8.2275Z"/><path d="M1.63 13.915C1.63 11.185 3.905 10.0475 6.18 10.0475C8.455 10.0475 10.73 11.185 10.73 13.915"/><path d="M10.275 3.359C11.3215 3.7685 12.0495 4.6785 12.0495 5.725C12.0495 6.7715 11.3215 7.6815 10.275 8.091"/><path d="M12.004 10.366C13.369 11.003 14.37 12.186 14.37 13.915"/></svg>)";
       break;
     case DshIcon::CursorPointer:
       key = "ic_cursor_pointer";
-      // 严格对齐原版 cursor-outline（用于桌面/浏览器操作）
+      // 指针图标，用于桌面/浏览器操作
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15"><path d="M3.385 3.66A0.6 0.6 0 0 1 4.16 2.885L13.344 6.417A0.5 0.5 0 0 1 13.333 7.354L9.7 8.657A0.9 0.9 0 0 0 9.157 9.2L7.854 12.833A0.5 0.5 0 0 1 6.917 12.844Z"/></svg>)";
       break;
     case DshIcon::KeyboardOutline:
       key = "ic_keyboard_outline";
-      // 严格对齐原版 keyboard-outline（用于 CUA 键盘输入类动作）
+      // 键盘图标，用于 CUA 键盘输入类动作
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15"><path d="M3 3.5H13C13.8284 3.5 14.5 4.17157 14.5 5V11C14.5 11.8284 13.8284 12.5 13 12.5H3C2.17157 12.5 1.5 11.8284 1.5 11V5C1.5 4.17157 2.17157 3.5 3 3.5Z"/><path d="M4.25 6.5H4.26M6.75 6.5H6.76M9.25 6.5H9.26M11.75 6.5H11.76" stroke-linecap="round"/><path d="M5.5 9.5H10.5" stroke-linecap="round"/></svg>)";
       break;
     case DshIcon::ScreenshotOutline:
       key = "ic_screenshot_outline";
-      // 严格对齐原版 screenshot-outline（用于 CUA 截屏动作）
+      // 截屏图标，用于 CUA 截屏动作
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15"><path d="M1.5 5V3.5C1.5 2.39543 2.39543 1.5 3.5 1.5H5"/><path d="M11 1.5H12.5C13.6046 1.5 14.5 2.39543 14.5 3.5V5"/><path d="M14.5 11V12.5C14.5 13.6046 13.6046 14.5 12.5 14.5H11"/><path d="M5 14.5H3.5C2.39543 14.5 1.5 13.6046 1.5 12.5V11"/><circle cx="8" cy="8" r="3"/></svg>)";
       break;
     case DshIcon::WindowOutline:
       key = "ic_window_outline";
-      // 严格对齐原版 window-outline（用于 CUA 应用与窗口读取动作）
+      // 窗口图标，用于 CUA 应用与窗口读取动作
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.15"><path d="M3 2.5H13C13.8284 2.5 14.5 3.17157 14.5 4V12C14.5 12.8284 13.8284 13.5 13 13.5H3C2.17157 13.5 1.5 12.8284 1.5 12V4C1.5 3.17157 2.17157 2.5 3 2.5Z"/><path d="M1.5 6.5H14.5"/><path d="M3.5 4.5H6.5"/></svg>)";
       break;
     case DshIcon::SkillDoc:
       key = "ic_skill_doc";
-      // 严格对齐原版 skill-outline（文档 + 右下角闪星）
+      // 文档 + 右下角闪星
       xml = R"(<svg viewBox="-.25 -.25 17 17" fill="none" stroke-width="1.15"><path d="M4.57788 5.77124H10.7029" stroke="currentColor"/><path d="M4.57788 8.89819H7.91879" stroke="currentColor"/><path d="M12.1404 1.19446C12.9442 1.19446 13.6404 1.81999 13.6404 2.64465V8.89856H12.6404V2.64465C12.6404 2.42015 12.4411 2.19446 12.1404 2.19446H3.14038C2.83968 2.19446 2.64038 2.42015 2.64038 2.64465V13.0929C2.64082 13.3172 2.84001 13.5421 3.14038 13.5421H8.88159V14.5421H3.14038C2.33675 14.5421 1.6408 13.9172 1.64038 13.0929V2.64465C1.64038 1.81999 2.33651 1.19446 3.14038 1.19446H12.1404Z" fill="currentColor"/><path d="M12.0051 15.1056C12.0051 13.6395 10.8166 12.451 9.35059 12.451C10.8166 12.451 12.0051 11.2626 12.0051 9.79651C12.0051 11.2626 13.1936 12.451 14.6597 12.451C13.1936 12.451 12.0051 13.6395 12.0051 15.1056Z" stroke="currentColor"/></svg>)";
       break;
     case DshIcon::DeliverDoc:
       key = "ic_deliver_doc";
-      // 严格对齐原版 deliver-doc（交付文档信封）
+      // 交付文档信封
       xml = R"(<svg viewBox=".5 .5 15 15" fill="none" stroke="currentColor" stroke-width="1.15"><path d="M6.15479 4.91687H9.84543"/><path d="M11.8798 9.55347V2.71525C11.8798 2.37416 11.564 2.09766 11.1744 2.09766H4.82577C4.43618 2.09766 4.12036 2.37416 4.12036 2.71525V9.55347"/><path d="M2.28735 13.8022V8.84792C2.28735 8.77514 2.36262 8.72673 2.42884 8.75693L13.2936 13.7112C13.3914 13.7558 13.3596 13.9022 13.2521 13.9022H2.38735C2.33213 13.9022 2.28735 13.8575 2.28735 13.8022Z"/><path d="M7.46929 10.979L13.5783 8.7416C13.6435 8.7177 13.7126 8.76601 13.7126 8.83551L13.7125 13.8022C13.7125 13.8574 13.6678 13.9022 13.6125 13.9022H7.99999"/><path d="M6.15479 7.2395H9.05644"/></svg>)";
       break;
     case DshIcon::CordisPlugin:
       key = "ic_cordis_plugin";
-      // 严格对齐原版 cordis-plugin-outline（四向星角 + 中心圆）
+      // 四向星角 + 中心圆
       xml = R"(<svg viewBox="-.5 -.5 17 17" fill="none" stroke-width="1.15"><path d="M3.16143 6.59068L1.75205 8.00006L3.10619 9.35419L2.39908 10.0613L0.832948 8.49517C0.559581 8.2218 0.559582 7.77831 0.832948 7.50494L2.45432 5.88357L3.16143 6.59068ZM8.49511 15.1671C8.22176 15.4405 7.77826 15.4404 7.50489 15.1671L5.93461 13.5968L6.64172 12.8897L8 14.248L9.40938 12.8386L10.1165 13.5457L8.49511 15.1671ZM15.1671 7.50494C15.4403 7.7782 15.4401 8.22179 15.1671 8.49517L13.652 10.0102L12.9449 9.30309L14.248 8.00006L12.8897 6.64178L13.5968 5.93467L15.1671 7.50494ZM9.35414 3.10624L8 1.7521L6.69696 3.05514L5.98986 2.34803L7.50489 0.833003C7.77828 0.559981 8.22186 0.559752 8.49511 0.833003L10.0612 2.39913L9.35414 3.10624Z" fill="currentColor"/><circle cx="8" cy="8" r="1.76221" stroke="currentColor"/></svg>)";
       break;
     case DshIcon::GuideFiles:
       key = "ic_guide_files";
-      // 严格对齐原版 guide-artwork.tsx GuideArtworkFiles（双色琥珀文件夹 + 右下角偏移描边 + 内部镂空条）
+      // 双色琥珀文件夹 + 右下角偏移描边 + 内部镂空条
       xml = R"(<svg viewBox="0 0 36 36" fill="none"><path d="M10.7603 27.922H24.6817C26.3441 27.922 27.1753 27.922 27.8102 27.5984C28.3687 27.3139 28.8228 26.8598 29.1074 26.3012C29.4309 25.6663 29.4309 24.8351 29.4309 23.1727V15.4936" stroke="#FFCD78" stroke-width="1.97886"/><path d="M13.1597 8.07812C13.4182 8.07818 13.6727 8.14336 13.8989 8.26855L16.7554 9.84961C16.9817 9.97485 17.2369 10.041 17.4956 10.041H26.106C26.9492 10.0412 27.6323 10.7251 27.6323 11.5684V24.5371C27.6323 25.3805 26.9483 26.0645 26.105 26.0645H8.09619C7.25281 26.0645 6.56884 25.3805 6.56885 24.5371V9.60449C6.56909 8.76133 7.25297 8.07812 8.09619 8.07812H13.1597ZM9.81592 14.5508V16.5293H24.3999V14.5508H9.81592Z" fill="#FFBC4D"/></svg>)";
       break;
     case DshIcon::GuideTerminal:
       key = "ic_guide_terminal";
-      // 严格对齐原版 plugin-artwork.tsx PluginArtworkTerminal（粗线浅蓝 >_ 终端标识）
+      // 粗线浅蓝 >_ 终端标识
       xml = R"(<svg viewBox="0 0 36 36" fill="none"><path d="M10 11L16.606 17.606C16.6841 17.6841 16.6841 17.8107 16.606 17.8888L10 24.4948" stroke="#679EFE" stroke-width="3.5"/><path d="M20.1211 24.4946H26.8685" stroke="#679EFE" stroke-width="3.5"/></svg>)";
       break;
     case DshIcon::GuideBrowser:
       key = "ic_guide_browser";
-      // 严格对齐原版 guide-artwork.tsx GuideArtworkBrowser（亮蓝 2px 地球网格）
+      // 亮蓝 2px 地球网格
       xml = R"(<svg viewBox="0 0 36 36" fill="none"><path d="M17.9995 28.1465C23.6034 28.1465 28.1461 23.6038 28.1461 18C28.1461 12.3963 23.6034 7.85352 17.9995 7.85352C12.3958 7.85352 7.85303 12.3963 7.85303 18C7.85303 23.6038 12.3958 28.1465 17.9995 28.1465Z" stroke="#539CFA" stroke-width="2"/><path d="M8.57764 18H27.4211" stroke="#539CFA" stroke-width="2" stroke-linecap="square"/><path d="M17.999 28.1467C20.0576 28.1467 21.6228 23.6039 21.6228 18C21.6228 12.3963 20.0576 7.85352 17.999 7.85352" stroke="#539CFA" stroke-width="2"/><path d="M17.9992 28.1467C15.9407 28.1467 14.3755 23.6039 14.3755 18C14.3755 12.3963 15.9407 7.85352 17.9992 7.85352" stroke="#539CFA" stroke-width="2"/></svg>)";
       break;
     case DshIcon::GuideSidechat:
       key = "ic_guide_sidechat";
-      // 严格对齐原版 client-ui-sidechat/src/client/guide.tsx SidechatGuideArtwork（蓝线气泡）
+      // 蓝线气泡
       xml = R"(<svg viewBox="0 0 36 36" fill="none"><path d="M12.1154 15.1442H22.5" stroke="#708FF8" stroke-width="2"/><path d="M12.1154 19.0385H17.3077" stroke="#708FF8" stroke-width="2"/><path d="M7.5646 22.9322C6.2086 20.5832 5.7469 17.8234 6.2644 15.161C6.782 12.4986 8.2439 10.1128 10.3812 8.4428C12.5184 6.7729 15.187 5.9313 17.8955 6.0731C20.6041 6.2148 23.1703 7.3303 25.1216 9.2141C27.073 11.0982 28.278 13.6241 28.5146 16.3264C28.7512 19.0287 28.0033 21.7255 26.4089 23.9201C24.8144 26.1147 22.4808 27.6593 19.8376 28.2693C17.6308 28.7787 15.3324 28.6079 13.2398 27.7963C12.4113 27.4751 11.7162 26.8146 10.8434 26.6474C9.8202 26.4517 8.5713 26.9299 6.9883 28.2693" stroke="#708FF8" stroke-width="2"/></svg>)";
       break;
     case DshIcon::GuideMore:
       key = "ic_guide_more";
-      // 严格对齐原版 GuideMoreIcon.tsx（22×22 浅灰蓝三圆角方块 + 右上角十字加号）
+      // 22×22 浅灰蓝三圆角方块 + 右上角十字加号
       xml = R"(<svg viewBox="0 0 22 22" fill="none" stroke="#A6B2C7" stroke-width="1.38181"><path d="M5.45873 5.04102H7.90157C8.57615 5.04102 9.123 5.58787 9.123 6.26244V8.70528C9.123 9.37986 8.57615 9.92671 7.90157 9.92671H5.45873C4.78415 9.92671 4.2373 9.37986 4.2373 8.70528V6.26244C4.2373 5.58787 4.78415 5.04102 5.45873 5.04102Z"/><path d="M5.45873 12.9805H7.90157C8.57615 12.9805 9.123 13.5273 9.123 14.2019V16.6447C9.123 17.3193 8.57615 17.8662 7.90157 17.8662H5.45873C4.78415 17.8662 4.2373 17.3193 4.2373 16.6447V14.2019C4.2373 13.5273 4.78415 12.9805 5.45873 12.9805Z"/><path d="M13.3992 12.9805H15.842C16.5166 12.9805 17.0634 13.5273 17.0634 14.2019V16.6447C17.0634 17.3193 16.5166 17.8662 15.842 17.8662H13.3992C12.7246 17.8662 12.1777 17.3193 12.1777 16.6447V14.2019C12.1777 13.5273 12.7246 12.9805 13.3992 12.9805Z"/><path d="M15.0692 3.86523V6.91879M15.0692 6.91879V9.97235M15.0692 6.91879H12.0156M15.0692 6.91879H18.1227"/></svg>)";
       break;
     case DshIcon::Timeline:
       key = "ic_timeline";
-      // 严格对齐原版 TimelineIcon.tsx（三纵连圆点 + 三横线时间轴）
+      // 三纵连圆点 + 三横线时间轴
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.0" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 4.75v2M3.5 9.25v2"/><circle cx="3.5" cy="3.5" r="1.25"/><circle cx="3.5" cy="8" r="1.25"/><circle cx="3.5" cy="12.5" r="1.25"/><path d="M7 3.5h6M7 8h4M7 12.5h6"/></svg>)";
       break;
     case DshIcon::CubePlaceholder:
       key = "ic_cube_placeholder";
-      // 严格对齐原版 GuideTitle.tsx CubeGlyph（无图标扩展卡片的等距立方体回退）
+      // 无图标扩展卡片的等距立方体回退
       xml = R"(<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.0" stroke-linecap="round" stroke-linejoin="round"><path d="M7.99998 2.5L12.9 5.2V10.8L7.99998 13.5L3.09998 10.8V5.2L7.99998 2.5Z"/><path d="M3.09998 5.19995L7.99998 7.89995M7.99998 7.89995L12.9 5.19995M7.99998 7.89995V13.5"/></svg>)";
       break;
     case DshIcon::LocateCrosshair:
@@ -733,7 +733,7 @@ void renderAccountAvatarBadge(std::wstring_view local_avatar_path, float size, b
     return;
   }
 
-  // 对齐原版 AccountAvatar.tsx：无图片时展示圆底骨架色 + 用户轮廓图标（非首字母圆框）
+  // 无图片时展示圆底骨架色 + 用户轮廓图标（非首字母圆框）
   el::ui::Box(
       el::Mod()
           .fixedWidth(size)
@@ -834,7 +834,7 @@ const el::SvgDocument& cachedFileTypeSvg(FileTypeCat cat) {
   const size_t idx = static_cast<size_t>(cat);
   if (sReady[idx]) return sDocs[idx];
 
-  // 严格对齐原版 FileTypeIcon.tsx 28×28 折角文档矢量与类别徽标路径
+  // 28×28 折角文档矢量与类别徽标路径
   static constexpr std::string_view kBody =
       "M8.48924 28H19.5108C21.6479 28 22.7165 28 23.5594 27.6509C24.6833 27.1853 25.5762 26.2924 26.0417 25.1685"
       "C26.3909 24.3256 26.3909 23.257 26.3909 21.1199V8.79443C26.3909 8.32877 26.3909 8.09593 26.3471 7.87507"
@@ -992,7 +992,7 @@ void renderFileTreeIcon(std::wstring_view path, float size) {
   const el::Color col = guessFileIconColor(path);
   const el::Color final_col = col.a() > 0 ? col : el::Tok::color(el::Tk::kColorTextSecondary);
   if (icon == L"globe") {
-    // 复刻原版 .html 蓝色网页文档图标（圆角蓝色底 + 白色地球线框）
+    // .html 蓝色网页文档图标（圆角蓝色底 + 白色地球线框）
     el::ui::Box(
         el::Mod()
             .fixedWidth(size)

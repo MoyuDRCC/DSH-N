@@ -19,7 +19,7 @@ namespace dsh::ui {
 
 using namespace timeline_schedule_detail;
 
-// ---- 倒序可缩放多层级时间轴标尺（对齐原版 Schedule.tsx + TimeScale.ts）----
+// ---- 倒序可缩放多层级时间轴标尺 ----
 void renderTimelineScheduleTab(IUiHostBridge& bridge,
                                const plugin::SessionTimelineView& view,
                                const plugin::TimelineSnapshot& snap,
@@ -84,7 +84,7 @@ void renderTimelineScheduleTab(IUiHostBridge& bridge,
       }
     }
 
-    // 2) 分钟取整锚点 + 7 天窗口 + 历史新报告快照（严格对齐 Schedule.tsx:51-73）
+    // 2) 分钟取整锚点 + 7 天窗口 + 历史新报告快照
     const int64_t clock_now = (nowEpochMs() / kMinuteMs) * kMinuteMs;
     int64_t live_anchor = clock_now;
     for (const auto& r : view.reports) {
@@ -125,7 +125,7 @@ void renderTimelineScheduleTab(IUiHostBridge& bridge,
                                  ? -1
                                  : ((ui.focused_level >= 0 && ui.focused_level < num_levels) ? ui.focused_level : first_level);
 
-    // 动态视口高度 clamp(55vh, 280px, 560px)（对齐 timeline.css:200）
+    // 动态视口高度 clamp(55vh, 280px, 560px)
     const float win_h = el::currentWindow() ? el::currentWindow()->size().h : 760.f;
     const float viewport_h = std::clamp(std::floor(win_h * 0.55f), 280.f, 560.f);
     const double min_px_per_hour = static_cast<double>(viewport_h) / (static_cast<double>(kHistoryMs) / static_cast<double>(kHourMs));
@@ -188,7 +188,7 @@ void renderTimelineScheduleTab(IUiHostBridge& bridge,
       anim_col_w[static_cast<size_t>(i)] = el::ui::UseTweenFloat(goal, col_opt);
     }
 
-    // 顶部提示文案（严格对齐原版 .timeline-scroll-hint：通栏次文字色 0.85em + 14px 底距）
+    // 顶部提示文案（通栏次文字色 0.85em + 14px 底距）
     el::ui::Box(el::Mod().fillMaxWidth().padding(0.f, 0.f, 0.f, 2.f), [&]() {
       el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
       hf.size = content_fs * 0.85f;
@@ -269,7 +269,7 @@ void renderTimelineScheduleTab(IUiHostBridge& bridge,
                         const auto& v = *static_cast<const HeaderDividerVis*>(vp);
                         const float x = std::floor(v.bounds.x) + 0.5f;
                         cv.drawLine({x, v.bounds.y}, {x, v.bounds.bottom()}, v.col, 0.5f);
-                        // 对齐原版 box-shadow: inset 0 -2px var(--timeline-level)，不占布局高度保持文字绝对垂直居中
+                        // box-shadow: inset 0 -2px var(--timeline-level)，不占布局高度保持文字绝对垂直居中
                         if (v.focus_bar.a() > 0) {
                           cv.fillRect({v.bounds.x, v.bounds.bottom() - 2.f, v.bounds.w, 2.f}, v.focus_bar);
                         }
@@ -295,7 +295,7 @@ void renderTimelineScheduleTab(IUiHostBridge& bridge,
                                 }
                               }),
                               [&]() {
-                                // 历史列使用空心圆点（对齐 button[data-history=true] .timeline-level-dot）
+                                // 历史列使用空心圆点
                                 el::Modifier dot_mod = el::Mod().fixedWidth(6.f).fixedHeight(6.f).radius(3.f);
                                 if (is_hist) dot_mod.border(lc, 1.f);
                                 else dot_mod.background(lc);
@@ -344,7 +344,7 @@ void renderTimelineScheduleTab(IUiHostBridge& bridge,
                 const int64_t bot_ts = yToTime(r.h);
                 const double vis_ms = (static_cast<double>(viewport_h) / std::max(0.1, px_per_hour)) * static_cast<double>(kHourMs);
 
-                // 1) 最底层：先铺聚焦列 2% 柔和底色（对齐 DOM 层级：列背景 < 刻度线 < 不透明卡片 < 现在线）
+                // 1) 最底层：先铺聚焦列 2% 柔和底色（DOM 层级：列背景 < 刻度线 < 不透明卡片 < 现在线）
                 const float avail_w = std::max(0.f, content_w - kRulerW);
                 const std::array<float, 5> canvas_widths = computeScheduleColumnWidths(avail_w, anim_col_w, num_levels, kMinColW);
                 const el::Color major_line_col = colorMixSrgb(pal.text_secondary, 0.35f, pal.border_l1);
@@ -415,7 +415,7 @@ void renderTimelineScheduleTab(IUiHostBridge& bridge,
                   }
                 }
 
-                // 主刻度全宽线与醒目时间标签（对齐 .timeline-tick-major）
+                // 主刻度全宽线与醒目时间标签
                 for (const auto& [t, y] : major_ticks) {
                   cv.drawLine({r.x, y}, {r.x + content_w, y}, major_line_col, 0.5f);
                   const std::wstring lbl = formatTickShort(t, anchor, vis_ms);
@@ -466,7 +466,7 @@ void renderTimelineScheduleTab(IUiHostBridge& bridge,
                       need_frame = true;
                     }
 
-                    // 对齐 Schedule.tsx:360-368 整行预算密度与 needsFocus 判定
+                    // 整行预算密度与 needsFocus 判定
                     const float time_h = content_fs * 0.8f * 1.4f;
                     const int lines = static_cast<int>(std::floor((vis_h - 14.f - time_h - 4.f) / (content_fs * 1.5f)));
                     const bool is_full = (lines > 0);
@@ -479,7 +479,7 @@ void renderTimelineScheduleTab(IUiHostBridge& bridge,
                     const bool needs_focus = (rep->level != active_level) ||
                                              (is_bar && eff_zoom < readable_z - 0.001 && eff_zoom < 5.999);
 
-                    // 100% 不透明混色卡片实底（对齐 timeline.css:212,227,347：8% 静息 → 13% 悬停，完整遮蔽背后网格线）
+                    // 100% 不透明混色卡片实底（8% 静息 → 13% 悬停，完整遮蔽背后网格线）
                     const float mix_t = (dark ? 0.10f : 0.08f) + (dark ? 0.06f : 0.05f) * ht;
                     const el::Color no_act_base = dark ? pal.bg_surface : pal.bg_subtle;
                     const el::Color bg = no_act
@@ -682,7 +682,7 @@ void renderTimelineScheduleTab(IUiHostBridge& bridge,
                     ev.stop();
                     return true;
                   }
-                  // 对齐 .timeline-scroll overscroll-behavior: contain：可滚动时在上下边界也消费滚轮事件，避免带动外层面板滚动
+                  // overscroll-behavior: contain：可滚动时在上下边界也消费滚轮事件，避免带动外层面板滚动
                   if (max_off > 0.5) {
                     const double next_off = std::clamp(nav_ctx->cur_off - static_cast<double>(ev.wheel) * 48.0, 0.0, max_off);
                     if (std::abs(next_off - nav_ctx->cur_off) > 0.25) {
@@ -822,7 +822,7 @@ void renderTimelineScheduleTab(IUiHostBridge& bridge,
       }
     });
 
-    // 7 天窗口内无报告空态（1.5px 虚线框，对齐原版 .timeline-empty，提供跳转最近一份历史报告按钮）
+    // 7 天窗口内无报告空态（1.5px 虚线框，提供跳转最近一份历史报告按钮）
     if (available.empty()) {
       renderTimelineDashedEmptyBox(
           pal,

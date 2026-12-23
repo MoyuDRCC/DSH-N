@@ -38,7 +38,7 @@ namespace dsh::app {
 
 namespace {
 
-// 原版 apps/desktop/src/locale.ts 中恢复对话框使用的全部文案（8 语种，顺序与 RecoveryText 一致）。
+// 恢复对话框使用的全部文案（8 语种，顺序与 RecoveryText 一致）。
 enum class RecoveryText : int {
   StartupFailed, FatalSummary, StartupAddressInUse, DiagnosticTruncated, ReportWrittenTo,
   GetDiagnosticReport, ReportPending, ReportUnavailable, ReportShareHint, ReportRevealFailed,
@@ -89,7 +89,7 @@ int localeIndexForPrimary(std::string_view primary) {
   return -1;
 }
 
-// 原版 resolveDesktopLocale：界面语言无效时回退系统语言，最后回退英文。
+// 界面语言无效时回退系统语言，最后回退英文。
 int resolveLocaleIndex(std::string_view preference) {
   if (const int idx = localeIndexForPrimary(localePrimary(preference)); idx >= 0) return idx;
 #if defined(_WIN32)
@@ -155,7 +155,7 @@ std::vector<std::wstring_view> splitDetailLines(std::wstring_view detail) {
   return lines;
 }
 
-// 原版 dialogDetail：只显示错误末尾 8 行，连同报告状态、建议与截断提示共占 1200 个 UTF-16 单元。
+// dialogDetail：只显示错误末尾 8 行，连同报告状态、建议与截断提示共占 1200 个 UTF-16 单元。
 std::wstring dialogDetail(std::wstring_view error, int locale_index, const ReportState& state) {
   const std::wstring advice = L"\n\n" + textOf(locale_index, RecoveryText::StartupReinstallAdvice);
   const std::wstring report = reportLine(locale_index, state);
@@ -170,7 +170,7 @@ std::wstring dialogDetail(std::wstring_view error, int locale_index, const Repor
   const long long raw_budget = 1200 - static_cast<long long>(advice.size()) -
                               static_cast<long long>(report.size()) -
                               static_cast<long long>(truncated.size()) - 1;
-  // 复刻 JS `tail.slice(-budget)`：budget<0 时从开头裁掉 |budget| 个单元（不是 clamp 成空串），
+  // 按 JS `tail.slice(-budget)` 语义：budget<0 时从开头裁掉 |budget| 个单元（不是 clamp 成空串），
   // budget==0 时 slice(0) 返回整段 tail。
   const long long slice_start = -raw_budget;
   std::wstring shortened;
@@ -193,7 +193,7 @@ bool isWordChar(wchar_t ch) {
   return (ch >= L'0' && ch <= L'9') || (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z') || ch == L'_';
 }
 
-// 原版 /\blisten EADDRINUSE\b/u：仅监听端口冲突走“退出其他 DSH 实例”的专用文案。
+// 仅监听端口冲突走“退出其他 DSH 实例”的专用文案。
 bool detailAddressInUse(std::wstring_view detail) {
   constexpr std::wstring_view kNeedle = L"listen EADDRINUSE";
   size_t pos = detail.find(kNeedle);
@@ -302,7 +302,7 @@ std::vector<std::string> thirdPartyPluginIds(const std::filesystem::path& dsh_ho
 }
 
 /*
- * 对应 rc.4 DesktopProjectManager::disableAllPlugins → app-boot sanitizeProfile：
+ * 禁用全部第三方插件并净化 profile：
  * 1) profiles/desktop/cordis.patch.yml 改名为 .bak-<Unix 毫秒>（重名追加序号），patch 不解析；
  * 2) 若 profiles/desktop/package.json 存在，仅把 dsh.profile.bundles 恢复为桌面核心 bundle 列表，
  *    已安装包与其它字段保留；dsh/dsh.profile 不是对象就视为无效 manifest；
@@ -357,7 +357,7 @@ std::wstring disableThirdPartyPlugins(const std::filesystem::path& dsh_home) {
     native_config_updated = config.dump(2) + "\n";
   }
 
-  // 二、备份 patch：原文件不存在时 backup 为空（与原版 rename ENOENT 的处理一致）
+  // 二、备份 patch：原文件不存在时 backup 为空
   const std::wstring backup_stamp = std::to_wstring(nowUnixMs());
   std::wstring backup = patch_path.wstring() + L".bak-" + backup_stamp;
   for (int ordinal = 1; std::filesystem::exists(dsh::compat::toNativeLongPath(backup), ec) && !ec; ++ordinal) {
@@ -444,7 +444,7 @@ void revealCrashReport(const std::wstring& report_path) {
 
 // ---- 恢复面板宿主：独立 elcpp 窗口（启动失败时尚无主窗口，运行期致命失败时主循环已经退出） ----
 
-// 恢复面板的交互状态机。原版 Electron 的 MessageBox 每次返回 response 后循环重新弹窗；
+// 恢复面板的交互状态机。每次返回 response 后循环重新弹窗；
 // elcpp 只有一个窗口：用 el::State 持有视图模型，按钮回调里原地更新模型（仅“获取诊断报告”的提示会变）。
 struct RecoverySession {
   const FatalRecoveryOptions* options = nullptr;
@@ -453,14 +453,14 @@ struct RecoverySession {
   std::wstring message;
   std::wstring detail;
   bool finished = false;
-  dsh::ui::CrashRecoveryAction chosen = dsh::ui::CrashRecoveryAction::Exit;  // 直接关窗等同原版 cancelId=0
+  dsh::ui::CrashRecoveryAction chosen = dsh::ui::CrashRecoveryAction::Exit;  // 直接关窗等同取消
 
   dsh::ui::CrashRecoveryPanelModel buildModel() const {
     const bool address_in_use = detailAddressInUse(detail);
     dsh::ui::CrashRecoveryPanelModel model;
     model.title = textOf(locale_index, RecoveryText::StartupFailed);
     model.message = message;
-    // 地址被占用：原版用专用提示替换尾行错误与重装建议，且不提供“禁用第三方插件”。
+    // 地址被占用：用专用提示替换尾行错误与重装建议，且不提供“禁用第三方插件”。
     model.detail = address_in_use
         ? textOf(locale_index, RecoveryText::StartupAddressInUse) + reportLine(locale_index, report_state)
         : dialogDetail(detail, locale_index, report_state);
@@ -568,7 +568,7 @@ int runFatalRecovery(const FatalRecoveryOptions& options, const std::string& err
   const int locale_index = resolveLocaleIndex(options.language);
   const std::string redacted_error = dsh::log::redactSecrets(error);
 
-  // 先落可读诊断报告，面板才能给出准确路径或“无法保存”状态（原版同样先写报告再弹窗）。
+  // 先落可读诊断报告，面板才能给出准确路径或“无法保存”状态。
   CrashReportInput report_input;
   report_input.source = CrashReportSource::Main;
   report_input.phase = options.phase;

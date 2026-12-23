@@ -96,7 +96,7 @@ void openTimelineTreeOrTask(IUiHostBridge& bridge,
                             const std::string& task_id = {},
                             bool toggle_if_same_tree = false);
 
-// 共享格式化与任务树统计工具（对齐原版 Progress.tsx / tasks.ts / periods.ts）
+// 共享格式化与任务树统计工具
 std::wstring formatTimelineProgressPct(double value_0_to_1, int decimals = 2);
 std::wstring formatTimelineWeight(double weight);
 std::wstring formatTimelineDuration(int64_t ms, bool english);
@@ -104,7 +104,7 @@ std::wstring formatTimelinePeriod(int64_t ms, bool english);
 std::wstring localizeTimelineStatus(std::string_view status, bool english);
 void emitTimelineStatusTag(std::string_view status, bool english);
 void renderTimelineDashedEmptyBox(const DshPalette& pal, el::Modifier mod, el::Slot content);
-// 悬停+点击双触发的紧凑 `?` 帮助气泡（对齐原版 Tooltip openOnClick）
+// 悬停+点击双触发的紧凑 `?` 帮助气泡
 void renderTimelineHelpIcon(std::wstring_view tip,
                             const DshPalette& pal,
                             float box_size = 24.f,
@@ -126,12 +126,12 @@ void renderTimelineProgressBar(const TimelineNodeMeasure& measure,
                                el::Modifier mod = {},
                                bool block_row_click = false);
 
-// 1) 聊天区 Composer 上方 36px 单行时间线胶囊条（对齐原版 TaskDock.tsx）
+// 1) 聊天区 Composer 上方 36px 单行时间线胶囊条
 void renderTimelineTaskDock(IUiHostBridge& bridge,
                             const std::shared_ptr<plugin::TimelineService>& svc,
                             const DshPalette& pal);
 
-// 2) 聊天区 timeline_tasks 富更新回执卡（对齐原版 TaskCard.tsx，支持复用调用方已解析的 tool_meta）
+// 2) 聊天区 timeline_tasks 富更新回执卡（支持复用调用方已解析的 tool_meta）
 struct TimelineTaskReceiptSummary {
   bool valid = false;
   std::string tree_id;
@@ -160,7 +160,7 @@ void renderTimelineDockPanel(IUiHostBridge& bridge,
                              const std::shared_ptr<plugin::TimelineService>& svc,
                              const DshPalette& pal);
 
-// 导入 / 删除检查点模态框状态（对齐原版 TreeTransfer.tsx）
+// 导入 / 删除检查点模态框状态
 enum class TimelineTransferMode : uint8_t { None = 0, Import, Remove };
 
 struct TimelineTransferDialogState {
@@ -181,7 +181,7 @@ void exportTimelineTreeToFile(IUiHostBridge& bridge,
                               const plugin::TimelineTreeView& tree,
                               std::wstring* error_out = nullptr);
 
-// 组装与原版 actions.ts messageContext 对齐的结构化目标上下文消息头
+// 组装结构化目标上下文消息头
 std::string buildTimelineContextMessage(const plugin::SessionTimelineView& view,
                                         std::string_view target_kind,
                                         std::string_view tree_id,
@@ -209,7 +209,7 @@ void renderTimelineTaskActionBar(IUiHostBridge& bridge,
                                  std::function<void()> on_toggle_note,
                                  const DshPalette& pal);
 
-// 导入 / 删除任务树模态框（对齐原版 TreeTransfer.tsx）
+// 导入 / 删除任务树模态框
 void renderTimelineTransferDialog(IUiHostBridge& bridge,
                                   const std::shared_ptr<plugin::TimelineService>& svc,
                                   const plugin::SessionTimelineView& view,

@@ -8,7 +8,7 @@
 
 namespace dsh::ui {
 
-// 8 色调工具胶囊分类（对齐原版 Stats 视图工具标签色谱）
+// 8 色调工具胶囊分类（Stats 视图工具标签色谱）
 enum class ToolPillTone : uint8_t {
   Read = 0,
   Edit = 1,

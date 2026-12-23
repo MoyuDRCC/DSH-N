@@ -9,7 +9,7 @@ namespace dsh::ui {
 
 namespace {
 
-// 输入框会话投递区绘制：quiet 态柔和虚线框，hover 态抬升实线品牌框（对齐 DropZone.module.css）
+// 输入框会话投递区绘制：quiet 态柔和虚线框，hover 态抬升实线品牌框
 struct ComposerSessionDropVisual : el::VisualBase {
   el::Color bg;
   el::Color border;
@@ -75,7 +75,7 @@ void renderComposerSessionDropOverlay(const std::shared_ptr<AppController>& ctrl
     spec.draw = drawComposerSessionDrop;
     spec.hitTestable = true;
     spec.onEvent = [ctrl, drag_sid, hovered](el::Event& ev) mutable -> bool {
-      // 对齐 elcpp 拖放管线：isDragging() 期间仅派发 DragEnter / DragOver / DragLeave / Drop
+      // isDragging() 期间仅派发 DragEnter / DragOver / DragLeave / Drop
       if (ev.type == el::EventType::DragEnter || ev.type == el::EventType::DragOver) {
         if (!hovered.peek()) hovered.set(true);
         if (!ctrl->isComposerDropHovered()) ctrl->setComposerDropHovered(true);

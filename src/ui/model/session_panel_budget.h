@@ -20,7 +20,7 @@ struct SessionPanelBudgetSection {
   std::vector<SessionPanelBudgetItem> items;
 };
 
-// 对齐原版 ui-session-panel/ActivitySection.tsx selectAutoCollapsedSections：
+// 自动折叠分栏选择：
 // 当所有参与预算分栏的总条目数超过 max_visible（默认 10）时，
 // 仅当某分栏保留至多 4 条活跃项后至少可隐藏 2 条时才具备自动折叠资格；
 // 按可隐藏项总权重升序（同权时面板靠下者优先）依次自动折叠，直至可见总数 <= max_visible。

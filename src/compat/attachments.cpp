@@ -62,7 +62,7 @@ std::optional<std::filesystem::path> readEnvPathUtf8(const char* name) {
 }
 
 bool isSkillName(std::string_view name) noexcept {
-  // 对齐原版 @deepseek-ai/dsh-skill：/^[a-z0-9]+(?:-[a-z0-9]+)*$/
+  // 名称须匹配 /^[a-z0-9]+(?:-[a-z0-9]+)*$/
   if (name.empty() || name.front() == '-' || name.back() == '-') return false;
   bool prev_dash = false;
   for (unsigned char c : name) {
@@ -95,7 +95,7 @@ std::optional<SkillDescriptor> parseSkillMarkdownFile(const std::filesystem::pat
       first_line = false;
       // 剥离 Windows 编辑器可能写入的 UTF-8 BOM
       utf::stripUtf8BomInPlace(line);
-      // 对齐原版 skill-filesystem：首行与闭合分隔符必须精确等于 "---"，禁止吞掉缩进
+      // 首行与闭合分隔符必须精确等于 "---"，禁止吞掉缩进
       if (line != "---") return std::nullopt;
       saw_open = true;
       continue;
@@ -157,7 +157,7 @@ std::optional<SkillDescriptor> parseSkillMarkdownFile(const std::filesystem::pat
       val = unquoteScalar(std::move(val));
     }
 
-    // 对齐原版 skill-filesystem：拒绝已废弃的旧调用键名
+    // 拒绝已废弃的旧调用键名
     if (key == "disableModelInvocation" || key == "modelInvocable" || key == "userInvocable") {
       return std::nullopt;
     }
@@ -176,7 +176,7 @@ std::optional<SkillDescriptor> parseSkillMarkdownFile(const std::filesystem::pat
     }
   }
 
-  // 对齐原版 skill-filesystem：frontmatter 必须包含合法 kebab-case name 与非空 description
+  // frontmatter 必须包含合法 kebab-case name 与非空 description
   if (d.name.empty() || !isSkillName(d.name) || d.description.empty()) return std::nullopt;
   return d;
 }
@@ -731,7 +731,7 @@ void scanSkillDirectory(const std::filesystem::path& skills_dir,
 
 std::vector<SkillDescriptor> discoverSkills(const std::filesystem::path& dsh_home,
                                             const std::optional<std::filesystem::path>& workspace_root) {
-  // 按原版优先级去重扫描：<ws>/.dsh/skills > <ws>/.agents/skills > ~/.dsh/skills(跳过.system) > $DSH_AGENTS_HOME/skills > $DSH_BUNDLED_SKILL_DIR
+  // 按优先级去重扫描：<ws>/.dsh/skills > <ws>/.agents/skills > ~/.dsh/skills(跳过.system) > $DSH_AGENTS_HOME/skills > $DSH_BUNDLED_SKILL_DIR
   std::vector<SkillDescriptor> out;
   std::unordered_set<std::string> seen_names;
   if (workspace_root.has_value() && !workspace_root->empty()) {
@@ -769,7 +769,7 @@ std::vector<InstructionFile> discoverAgentsInstructions(
   std::unordered_set<std::string> seen_paths;
   size_t total_bytes = 0;
 
-  // 1) 全局指令链（对齐原版 agents-md：用户级根 ~/.dsh 与 $DSH_AGENTS_HOME 仅加载 AGENTS.md，不加载 CLAUDE.md）
+  // 1) 全局指令链（用户级根 ~/.dsh 与 $DSH_AGENTS_HOME 仅加载 AGENTS.md，不加载 CLAUDE.md）
   if (dsh_home.has_value() && !dsh_home->empty()) {
     appendInstructionFileIfPresent(*dsh_home / "AGENTS.md", seen_paths, max_total_bytes, total_bytes, files);
   }

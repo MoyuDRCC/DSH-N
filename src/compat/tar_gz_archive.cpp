@@ -387,7 +387,7 @@ struct ExtractedFileRecord {
   uint64_t size = 0;
 };
 
-// 对齐原版 upstream-skills/src/archive.ts：按路径字典序流式喂入 `path + "\0" + size + "\0"` + 文件字节计算 SHA-256
+// 按路径字典序流式喂入 `path + "\0" + size + "\0"` + 文件字节计算 SHA-256
 Result<std::string> computeContentSha256(std::vector<ExtractedFileRecord>& files) {
   std::sort(files.begin(), files.end(), [](const ExtractedFileRecord& a, const ExtractedFileRecord& b) {
     return a.rel_path < b.rel_path;

@@ -30,7 +30,7 @@ struct SessionRef {
 
 // 首轮会话启动时由插件注入的结构化上下文条目
 struct SessionBootstrapItem {
-  // 对齐原版 DSH 三类上下文通道：
+  // 三类上下文通道：
   // - SystemPrompt: 合并进 system/message 系统提示词段落（MCP 服务指令、Timeline 指引、目录插件提示词）
   // - RuntimeContext: 合并进单条 runtime-context 环境快照（subagent:identity、tool:subagent:depth 等）
   // - ContextMessage: 作为独立 user/message 上下文注入条目

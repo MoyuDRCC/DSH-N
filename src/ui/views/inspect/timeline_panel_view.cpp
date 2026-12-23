@@ -45,7 +45,7 @@ void emitTlTxt(std::wstring_view txt,
   el::ui::Text(tp, std::move(mod));
 }
 
-// 分钟级耗时格式（对齐原版 TaskTree.tsx formatMinutes：<1m / Xm / Xh Ym）
+// 分钟级耗时格式（<1m / Xm / Xh Ym）
 std::wstring formatWholeMinutes(int64_t minutes, bool en) {
   if (minutes < 1) return en ? L"<1m" : L"<1分钟";
   if (minutes < 60) return std::to_wstring(minutes) + (en ? L"m" : L"分钟");
@@ -55,7 +55,7 @@ std::wstring formatWholeMinutes(int64_t minutes, bool en) {
   return std::to_wstring(hrs) + (en ? L"h " : L"小时 ") + std::to_wstring(rem) + (en ? L"m" : L"分");
 }
 
-// 160ms 平滑旋转的树节点折叠箭头（0° 折叠 → 90° 展开，对齐原版 .timeline-caret）
+// 160ms 平滑旋转的树节点折叠箭头（0° 折叠 → 90° 展开）
 struct CaretVisual : el::VisualBase {
   el::Color color;
 };
@@ -83,7 +83,7 @@ void drawTreeBranch(const void* vp, el::Canvas& cv) {
   cv.drawLine({x, y_mid}, {x + 12.f, y_mid}, v.line_col, 1.5f);
 }
 
-// 虚线空态框（对齐原版 .timeline-empty 1.5px dashed）
+// 虚线空态框（1.5px dashed）
 struct DashedEmptyVisual : el::VisualBase {
   el::Color stroke;
 };
@@ -175,7 +175,7 @@ void renderTaskTreeTab(IUiHostBridge& bridge,
   };
 
   renderTimelineEnterFade(tpHash("tl_tasks_fade:" + sid), 150, [&]() {
-    // 1) 多任务树导航栏 + 浮层切换器 + ⋯ 浮层操作菜单（对齐原版 .timeline-tree-navigation 30px 槽位、8px 间距与 16px 底距）
+    // 1) 多任务树导航栏 + 浮层切换器 + ⋯ 浮层操作菜单（30px 槽位、8px 间距与 16px 底距）
     el::ui::Row(
         el::Mod().fillMaxWidth().minSize(0.f, 44.f).gapSize(8.f).margin(el::Edges{0.f, 0.f, 0.f, 4.f})
             .alignItems(el::Align::Center),
@@ -419,7 +419,7 @@ void renderTaskTreeTab(IUiHostBridge& bridge,
           [&]() { emitTlTxt(ui.notice_msg, el::Tk::kFontBase, el::Tk::kColorDanger, fs * 0.9f); });
     }
 
-    // 2) 缺树态（missing）或空状态（虚线框，对齐原版 .timeline-empty）
+    // 2) 缺树态（missing）或空状态（虚线框）
     if (!tree) {
       renderTimelineDashedEmptyBox(
           pal,
@@ -535,7 +535,7 @@ void renderTaskTreeTab(IUiHostBridge& bridge,
             }
           }
 
-          // 统计脚标支持两端对齐与语义短语折行（对齐原版 .timeline-task-stats 0.78em justify-content: space-between）
+          // 统计脚标支持两端对齐与语义短语折行（0.78em，justify-content: space-between）
           el::ui::Row(
               el::Mod().fillMaxWidth().wrapItems(true).gapSize(12.f)
                   .justifyContent(el::Justify::SpaceBetween).alignItems(el::Align::Center),
@@ -750,14 +750,14 @@ void renderTimelineDockPanel(IUiHostBridge& bridge,
 
   // 面板统一底色为 pal.bg_canvas（消除与详情粘性底栏的色差）
   el::ui::Column(el::Mod().fillMaxSize().background(pal.bg_canvas), [&]() {
-    // 顶部标题与副标题（对齐原版 .timeline-panel-header: 1em 标题 + 0.85em 副文 + 16px 底距）
+    // 顶部标题与副标题（1em 标题 + 0.85em 副文 + 16px 底距）
     el::ui::Column(el::Mod().fillMaxWidth().padding(16.f, 16.f, 16.f, 16.f).gapSize(2.f), [&]() {
       emitTlTxt(en ? L"Timeline" : L"时间线", el::Tk::kFontBase, el::Tk::kColorTextPrimary, fs, 600);
       emitTlTxt(en ? L"Task trees and timed reports" : L"任务树与定时报告",
                 el::Tk::kFontBase, el::Tk::kColorTextSecondary, fs * 0.85f);
     });
 
-    // 弹簧滑动下划线标签栏 + 原版 5px 圆角灰底计数徽章（含 0 态）
+    // 弹簧滑动下划线标签栏 + 5px 圆角灰底计数徽章（含 0 态）
     const std::wstring rep_badge = std::to_wstring(active_report_cnt);
     const std::vector<SlidingTabItem> tabs = {
         {0, en ? L"Task Tree" : L"任务树", {}, false},

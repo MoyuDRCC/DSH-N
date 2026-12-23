@@ -122,7 +122,7 @@ struct PluginComponentInfo {
 
 struct PluginManifest {
   std::string id;                       // 唯一插件标识，如 "auto-review" / "forge"
-  std::string package_name;             // 完整包名，如 "@deepseek-ai/dsh-experimental-auto-review"
+  std::string package_name;             // 完整包名
   std::string version = DSH_APP_VERSION;  // 插件版本号（内置插件与主程序同步）
   std::string author;                   // 插件作者（外部扩展包可选）
   std::string name_zh;
@@ -141,7 +141,7 @@ struct PluginManifest {
   bool official_connector = false;      // true = 官方应用连接器（内置托管但需显式安装，受三态护栏保护）
   bool default_enabled = false;
   bool user_toggleable = false;         // true = 即使 default_enabled=true 仍允许用户在插件管理页手动启停
-  std::vector<std::string> depends_on;  // 依赖的上游插件 id
+  std::vector<std::string> depends_on;  // 依赖的插件 id
   std::vector<ConfigFieldSpec> config_schema;
   std::vector<PluginComponentInfo> declared_components;  // 静态声明组件（未启用时亦可在详情页预览与开关）
   PluginRuntimeDecl runtime;                             // 外部包运行入口（原生 C++ 二进制或通用外部命令）
@@ -154,15 +154,15 @@ struct PluginManifest {
   std::vector<PluginActionSlotDecl> message_actions;     // 声明式消息操作按钮
 };
 
-// 插件清单声明的宿主版本要求（从原始 plugin.json 读取；engines.dsh 优先于 @deepseek-ai/dsh* peerDependencies）
+// 插件清单声明的宿主版本要求（从原始 plugin.json 读取；engines.dsh 优先于 dsh peerDependencies）
 struct PluginHostRequirement {
   bool has_engines_dsh = false;                               // 存在 engines.dsh（单独决定，忽略 peerDependencies）
   std::string engines_dsh;                                    // engines.dsh 原文（语义化范围）
-  std::vector<std::pair<std::string, std::string>> dsh_peers;  // 仅 @deepseek-ai/dsh 与 @deepseek-ai/dsh-* 的 peerDependencies
+  std::vector<std::pair<std::string, std::string>> dsh_peers;  // 仅 DSH 包（@deepseek-ai/dsh 与 @deepseek-ai/dsh-*）的 peerDependencies
   std::string invalid_reason;                                 // 非空 = 声明字段无法校验（按不兼容拒绝）
 };
 
-// 宿主版本兼容性预检结果（对齐 rc.4 evaluatePluginCompatibility 语义）
+// 宿主版本兼容性预检结果（evaluatePluginCompatibility 语义）
 struct PluginHostCompatibility {
   bool declared = false;                     // 清单声明了宿主版本要求
   bool compatible = true;                    // 当前宿主可加载（满足要求，或命中精确版本豁免）

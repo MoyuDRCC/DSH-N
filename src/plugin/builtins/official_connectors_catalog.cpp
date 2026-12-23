@@ -52,7 +52,7 @@ constexpr std::array<OfficialCliBinaryAsset, 5> kWecomAssets = {{
      "sha512-FomGDkkDVZpKB9GZjAdMvR7491z9DMiaEzYQyDkA+3Yx6I100gJFnIJ31VZr6oMIRrZCT19GzNP+7c4DzuoPbg=="},
 }};
 
-// 钉钉 dws 1.0.71 全 5 平台发行归档（精确字节数与 SHA-256 取自 dingtalk/src/release.ts）
+// 钉钉 dws 1.0.71 全 5 平台发行归档（含精确字节数与 SHA-256）
 constexpr std::array<OfficialCliBinaryAsset, 5> kDingtalkAssets = {{
     {"darwin-arm64", "dws-darwin-arm64.tar.gz", "dws", 18'407'054ULL,
      "9f6a33341bdcdeace1110c5067c0f54ab059037e26fd8b15258ce307c4ac7897", ""},

@@ -233,7 +233,7 @@ ReplayTransformResult transformMessagesForTarget(const GenerateRequest& req,
       m.tool_call_id = normalizeToolCallId(m.tool_call_id, proto, tool_id_map, used_tool_ids);
       if (!m.tool_call_id.empty()) answered_call_ids.insert(m.tool_call_id);
 
-      // 对齐原版 pi-ai：Anthropic 拒绝在 is_error=true 的 tool_result 中直接携带图片，需拆出到紧随其后的 user 消息
+      // Anthropic 拒绝在 is_error=true 的 tool_result 中直接携带图片，需拆出到紧随其后的 user 消息
       if (proto == TargetProtocol::AnthropicMessages && m.is_error) {
         std::vector<ContentBlock> kept;
         kept.reserve(m.content.size());

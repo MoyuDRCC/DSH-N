@@ -224,7 +224,7 @@ void testCapabilitiesAndSelfGuard() {
   CHECK(cap.contains("virtual_screen") && cap["virtual_screen"].value("width", 0) > 0);
   CHECK(cap.contains("virtual_screen") && cap["virtual_screen"].value("height", 0) > 0);
   CHECK(cap.contains("virtual_screen") && cap["virtual_screen"].value("monitors", 0) >= 1);
-  // 全部 26 个动作始终暴露；block_system_input 只隐藏显式 Level 1 的 use_system_input 选项，scroll 按上游语义始终可用
+  // 全部 26 个动作始终暴露；block_system_input 只隐藏显式 Level 1 的 use_system_input 选项，scroll 始终可用
   CHECK(cap.value("backgroundInput", false));
   CHECK(!cap.value("systemInput", true));
   {

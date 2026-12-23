@@ -13,7 +13,7 @@ namespace dsh::ui {
 
 namespace {
 
-// 渲染 14×14px 风险确认勾选行（对齐 RiskConfirmation.module.css .acknowledgement）
+// 渲染 14×14px 风险确认勾选行
 el::NodeRef renderAcknowledgeRow(const DshPalette& pal,
                                  std::wstring_view label,
                                  bool checked,
@@ -229,7 +229,7 @@ void renderRiskConfirmModal(const RiskConfirmModalProps& props,
               });
         });
 
-    // 弹窗打开后自动将初始焦点落至风险确认勾选框（对齐原版 modalAutofocus）
+    // 弹窗打开后自动将初始焦点落至风险确认勾选框
     if (just_opened) {
       el::postDelayed(0.0, [ack_ref]() {
         if (ack_ref.valid() && ack_ref.peek().valid()) {

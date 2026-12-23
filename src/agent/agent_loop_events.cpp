@@ -47,7 +47,7 @@ Result<compat::SessionSeq> AgentLoop::appendPluginEventWithSeq(std::string_view 
                        "Non-canonical plugin event type: " + full_type);
   }
   compat::SessionEvent ev;
-  // 严格对齐原版 PLUGIN_RECORD_TYPE 斜杠语法与 ignorable: true 契约
+  // PLUGIN_RECORD_TYPE 斜杠语法与 ignorable: true 契约
   ev.type = full_type;
   ev.time_ms = nowMs();
   ev.data = std::move(data);
@@ -157,7 +157,7 @@ std::string AgentLoop::enqueueMessageWithSource(std::string text,
   msg.source = source.is_object() ? std::move(source) : nlohmann::json{{"kind", "user"}};
   const std::string src_kind =
       msg.source.is_object() ? msg.source.value("kind", std::string{}) : std::string{};
-  // 对齐原版原地续跑语义：source.kind == "retry" 且无文本/附件时保持 content 为空数组 []
+  // 原地续跑语义：source.kind == "retry" 且无文本/附件时保持 content 为空数组 []
   const bool empty_retry_marker = (src_kind == "retry" && text.empty() && extra_blocks.empty());
   if (!empty_retry_marker && (!text.empty() || extra_blocks.empty())) {
     msg.content.push_back({llm::ContentBlock::Type::Text, std::move(text)});
@@ -473,7 +473,7 @@ Result<std::vector<compat::SessionSeq>> AgentLoop::appendEventBatchIf(
         ++generation_bumps;
       } else if (ev.type == "image/offload" && ev.data.is_object() && ev.data.contains("targets") &&
                  ev.data["targets"].is_array() && !ev.data["targets"].empty()) {
-        // image/offload 属于投影型内容变更：与原版一致推进内容代次，使下一请求头开启新 series
+        // image/offload 属于投影型内容变更：推进内容代次，使下一请求头开启新 series
         ++generation_bumps;
       }
       assigned.push_back(ev.seq);

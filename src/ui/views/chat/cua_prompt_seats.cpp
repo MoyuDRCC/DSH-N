@@ -210,7 +210,7 @@ void renderCuaFirstUseSeat(const std::shared_ptr<AppController>& ctrl,
     renderCuaSeatShell(
         ctrl, pal, dark, /*warm_warning=*/false, countdown_active, seat_w,
         [acknowledge](el::Event& ev) {
-          // 对齐原版 FirstUseNotice：仅 Enter 确认，不响应 Esc 以防误中断正在进行的 CUA 任务
+          // 仅 Enter 确认，不响应 Esc 以防误中断正在进行的 CUA 任务
           if (ev.type == el::EventType::KeyDown && !ev.repeat &&
               ev.vk == el::Key::kEnter && !ev.shift && !ev.ctrl && !ev.alt) {
             acknowledge();

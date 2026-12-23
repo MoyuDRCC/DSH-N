@@ -412,7 +412,7 @@ void DockWorkbenchState::hydrateRestoredTabs(const std::string& session_id, el::
             open_files_.emplace(tab->contentId, std::move(ft));
           }
         } else {
-          // 对齐原版：文件已被移动或删除时保留标签页，在右侧展示居中缺失提示而非静默关闭
+          // 文件已被移动或删除时保留标签页，在右侧展示居中缺失提示而非静默关闭
           OpenFileTab ft = makeFailedFileTab(tab->contentId, FileLoadFailureKind::NotFound, {}, outside_ws);
           ft.controller = el::ui::CodeEditorController::create();
           open_files_.emplace(tab->contentId, std::move(ft));
@@ -516,7 +516,7 @@ bool DockWorkbenchState::pollLocalOpenFilesExternalChanges(agent::IExecutionWorl
     const uint64_t cur_sz = std::filesystem::file_size(native_p, ec);
     if (ec) continue;
     if (cur_mtime != tab.disk_mtime_ns || cur_sz != tab.disk_size) {
-      // 对齐原版 autoRefresh：未有本地未保存修改且启用自动刷新时直接原地重载，重型文档则展示更新横幅避免卡顿轮询帧
+      // autoRefresh：未有本地未保存修改且启用自动刷新时直接原地重载，重型文档则展示更新横幅避免卡顿轮询帧
       if (tab.auto_refresh && !tab.dirty && world != nullptr && !world->isRemote() &&
           !isHeavyDocumentPreviewKind(tab.preview_kind)) {
         if (reloadOpenFileTab(*world, cache_root_, tab)) {
@@ -550,7 +550,7 @@ void DockWorkbenchState::openWorkspaceFileAsync(
   const std::wstring req_w(rel_or_abs_path);
   const std::string p_utf8 = utf::wideToUtf8(req_w);
 
-  // 本地工作区打开逻辑：无论文件是否存在，都在右侧打开文件页签并呈现对齐原版的状态
+  // 本地工作区打开逻辑：无论文件是否存在，都在右侧打开文件页签并呈现对应状态
   if (!world->isRemote()) {
     std::wstring key;
     bool local_outside_ro = false;

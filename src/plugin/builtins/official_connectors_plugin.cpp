@@ -334,7 +334,7 @@ public:
       if (auto m = weak_mcp.lock()) m->unregisterManagedServer(owner_id, server_name);
     });
 
-    // 对齐原版 dsh-notion / dsh-tencent-docs / dsh-linear：插件活跃期始终在 MCP_SERVERS 槽位注入称呼与连接指引
+    // 插件活跃期始终在 MCP_SERVERS 槽位注入称呼与连接指引
     if (!spec_.system_prompt_guidance.empty()) {
       ctx.intercept<agent::SessionBootstrapContext>(
           [section_name = spec_.id, guidance = spec_.system_prompt_guidance](
@@ -506,7 +506,7 @@ public:
         return guides->install(stop);
       };
       prep = std::move(p);
-      // 若通过原版 package.json 继承启用但 DSH-N 原生二进制尚未落盘，自动后台补齐
+      // 若通过 package.json 继承启用但 DSH-N 原生二进制尚未落盘，自动后台补齐
       auto_refresh_on_activate = !isOfficialCliBinaryInstalled(spec_.id, dsh_home, opts);
     }
 
@@ -529,7 +529,7 @@ private:
   OfficialConnectorSpec spec_;
 };
 
-// 企微 / 腾讯会议安装阶段顺带预热上游技能目录（失败仅记日志，不阻断已落盘的 CLI 安装）
+// 企微 / 腾讯会议安装阶段顺带预热技能目录（失败仅记日志，不阻断已落盘的 CLI 安装）
 void prewarmUpstreamSkillsDuringInstall(
     std::string_view connector_id,
     const std::filesystem::path& dsh_home,

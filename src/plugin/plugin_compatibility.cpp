@@ -235,7 +235,7 @@ void addComparator(std::vector<Comparator>& out, CmpOp op, uint64_t major, uint6
   out.push_back({op, std::move(v)});
 }
 
-// includePrerelease 语义（对齐 node-semver replaceXRange/replaceCaret/replaceTilde）：
+// includePrerelease 语义（node-semver replaceXRange/replaceCaret/replaceTilde）：
 // 部分版本/通配展开的下界取 -0（最低预发布），使 0.3.0-rc.x 落入 >=0.3 / 0.3.x / ^0.3 / ~0.3 / 0.3 - ... 的范围
 void addGeLower(std::vector<Comparator>& out, const LooseVersion& lv, bool full) {
   if (full) out.push_back({CmpOp::Ge, filledVersion(lv)});
@@ -356,7 +356,7 @@ bool isPureOperator(std::string_view tok) {
   return tok == ">=" || tok == "<=" || tok == ">" || tok == "<" || tok == "=" || tok == "^" || tok == "~" || tok == "~>";
 }
 
-// 解析由空白分隔的比较器集合（单个 || 子句）；allow_prerelease 恒为 true，对齐 rc.4 includePrerelease
+// 解析由空白分隔的比较器集合（单个 || 子句）；allow_prerelease 恒为 true（includePrerelease）
 bool addClauseComparators(const std::vector<std::string>& toks, std::vector<Comparator>& out) {
   size_t i = 0;
   while (i < toks.size()) {
@@ -394,7 +394,7 @@ bool addClauseComparators(const std::vector<std::string>& toks, std::vector<Comp
   return true;
 }
 
-// 语义化范围匹配（rc.4 semver.satisfies(..., {includePrerelease: true}) 子集）
+// 语义化范围匹配（semver.satisfies(..., {includePrerelease: true}) 子集）
 bool satisfiesHostRange(std::string_view runtime_version, std::string_view range_text) {
   const std::string_view range = trimView(range_text);
   if (range.empty()) return false;
@@ -439,7 +439,7 @@ bool isValidPluginIdToken(std::string_view id) {
   return true;
 }
 
-// rc.4 PACKAGE_NAME（profile-compatibility.ts）：可带一个 @scope/ 的 npm 包名，小写字母/数字开头，后续允许 . _ -
+// PACKAGE_NAME：可带一个 @scope/ 的 npm 包名，小写字母/数字开头，后续允许 . _ -
 bool isLowerNpmPackageSegment(std::string_view s) {
   if (s.empty()) return false;
   const auto alnum_lower = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
@@ -458,7 +458,7 @@ bool isRc4NpmPackageName(std::string_view name) {
   return isLowerNpmPackageSegment(name.substr(1, slash - 1)) && isLowerNpmPackageSegment(name.substr(slash + 1));
 }
 
-// 豁免键 owner 同时接受 DSH-N 插件 id 与 rc.4 npm 包名（含 @scope/name），两套键共享同一文件与精确版本语义
+// 豁免键 owner 同时接受 DSH-N 插件 id 与 npm 包名（含 @scope/name），两套键共享同一文件与精确版本语义
 bool isValidExemptionOwner(std::string_view name) {
   return isValidPluginIdToken(name) || isRc4NpmPackageName(name);
 }
@@ -513,7 +513,7 @@ PluginHostRequirement parsePluginHostRequirement(const nlohmann::json& manifest_
       req.engines_dsh = engines["dsh"].get<std::string>();
     }
   }
-  if (req.has_engines_dsh) return req;  // rc.4：engines.dsh 单独决定，忽略 peerDependencies
+  if (req.has_engines_dsh) return req;  // engines.dsh 单独决定，忽略 peerDependencies
   if (!manifest_json.contains("peerDependencies")) return req;
   const auto& peers = manifest_json["peerDependencies"];
   if (!peers.is_object()) {

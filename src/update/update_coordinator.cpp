@@ -308,7 +308,7 @@ void UpdateCoordinator::checkAsync(bool manual, std::function<void(const UpdateS
       immediate_done = true;
     } else if (!state_.updates_enabled) {
       if (manual) {
-        // 对齐原版 update-coordinator.ts:294：本地开发构建手动检查显式报错而非误报「已是最新版本」
+        // 本地开发构建手动检查显式报错而非误报「已是最新版本」
         state_.phase = UpdatePhase::Error;
         state_.failed_op = UpdateFailedOperation::Check;
         state_.failure_kind = UpdateFailureKind::Check;

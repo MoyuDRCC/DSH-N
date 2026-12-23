@@ -12,7 +12,7 @@
 
 namespace dsh::ui {
 
-// 对齐原版 sub-call-activity.ts：17 类程序调用共享活动分类
+// 17 类程序调用共享活动分类
 enum class SubCallActivity : uint8_t {
   Read, Search, Edit, Commands, Web, Agents, Plan, Questions,
   Tasks, Sessions, Computer, Browser, Messages, Skills, Deliverables, Plugins, Workflows,
@@ -23,7 +23,7 @@ std::wstring_view localizeSubCallActivity(SubCallActivity act, bool english);
 void renderSubCallActivityIcon(SubCallActivity act, float size, el::Color color);
 std::wstring_view localizeSubCallTitle(std::wstring_view wire_name, bool english);
 
-// 对齐原版 ExitCodeBadge：带 4px 红色状态点的中性圆角胶囊（18px 高，显式锁定宽度避免被挤压）
+// 带 4px 红色状态点的中性圆角胶囊（18px 高，显式锁定宽度避免被挤压）
 void renderExitCodeBadge(int exit_code, const DshPalette& pal, bool english = false);
 
 // 通用轻量状态胶囊（用于 signal / 无退出码 / 后台运行徽章）
@@ -35,7 +35,7 @@ void renderReadToolBlock(const std::shared_ptr<AppController>& ctrl,
                          const std::wstring& out_w,
                          const DshPalette& pal);
 
-// 对齐原版 InspectButton：20px 高、0.5px border-l3 药丸，用于工具展开区跳转轨迹检视
+// 20px 高、0.5px border-l3 药丸，用于工具展开区跳转轨迹检视
 void renderInspectPill(const std::shared_ptr<AppController>& ctrl,
                        const DshPalette& pal,
                        std::function<void()> on_click);

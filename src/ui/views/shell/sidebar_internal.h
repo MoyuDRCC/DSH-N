@@ -18,7 +18,7 @@
 
 namespace dsh::ui {
 
-// 侧边栏统一水平布局常量（精确对齐原版 --dsh-sidebar-paint-inset: 3px 与 12px 视觉文字基线）
+// 侧边栏统一水平布局常量（--dsh-sidebar-paint-inset: 3px 与 12px 视觉文字基线）
 constexpr float kSidebarRowInsetX = 3.f;      // 行级外留白（悬停底色胶囊左右各缩 3px）
 constexpr float kSidebarRowPadL = 9.f;        // 胶囊内左距 = 12px - 3px
 constexpr float kSidebarDepthStep = 12.f;     // 工作区树每层缩进增量
@@ -29,7 +29,7 @@ constexpr uint64_t sidebarKeyHash(std::string_view prefix, std::string_view id) 
   return fnv1a64Str(id, fnv1a64Str(prefix));
 }
 
-// 侧边栏 HoverCard 共享分组状态（精确对齐原版 HoverCardGroup：基于指针归属状态机而非时间窗，菜单打开时全局抑制）
+// 侧边栏 HoverCard 共享分组状态（HoverCardGroup：基于指针归属状态机而非时间窗，菜单打开时全局抑制）
 struct HoverCardGroupState {
   enum class PointerZone : uint8_t { Outside, List, Card };
   static constexpr el::Color kHoverCardBg = el::Color(0xFF2C2C2Eu);  // 明暗双主题统一 neutral-bluish-850
@@ -145,7 +145,7 @@ struct HoverCardGroupState {
   }
 };
 
-// 侧边栏导航区与工作区列表的同步滚动交接（对齐原版 scroll-handoff.ts：向下先滚走顶部导航并无缝续滚列表，向上先回顶再还原导航）
+// 侧边栏导航区与工作区列表的同步滚动交接（向下先滚走顶部导航并无缝续滚列表，向上先回顶再还原导航）
 struct SidebarScrollHandoff {
   float nav_height = 0.f;          // 顶部导航区（插件/自动化/更多）自然高度
   float nav_offset = 0.f;          // 当前已滚出的导航像素 [0, max_nav_offset]
@@ -200,7 +200,7 @@ struct SidebarScrollHandoff {
   }
 };
 
-// 列表行动画追踪器（对齐原版 AnimatedRows：首次交互后激活，保留行 200ms ease-out 滑移、新增行 100ms 淡入、移除行 100ms 淡出）
+// 列表行动画追踪器（首次交互后激活，保留行 200ms ease-out 滑移、新增行 100ms 淡入、移除行 100ms 淡出）
 struct SidebarFlipTracker {
   struct RowMotion {
     float dy = 0.f;
@@ -244,7 +244,7 @@ struct SidebarFlipTracker {
   bool has_reset_key = false;
   bool suppress = false;
   bool initialized = false;
-  bool armed = false;  // 对齐原版 AnimatedRows.armed：首次用户交互后再启用行动画，避免冷启动跳动
+  bool armed = false;  // armed：首次用户交互后再启用行动画，避免冷启动跳动
   bool frame_needs_tick = false;
   std::function<void()> on_tick;  // 仅驱动工作区树局部 Scope 步进，避免全局 requestCompose
   std::unordered_map<std::string, RowGhost> prev_rows;
@@ -548,7 +548,7 @@ struct SidebarDragState {
       next_after = true;
     }
 
-    // 在同分组且同父级兄弟序列内抑制紧邻自身上下边界的无操作（no-op）插入线（对齐原版 WorkspaceBrowser.tsx）
+    // 在同分组且同父级兄弟序列内抑制紧邻自身上下边界的无操作（no-op）插入线
     if (!next_target.empty()) {
       const bool same_group = !cross_group_mode || (next_group == drag_group_id);
       if (same_group) {
@@ -767,7 +767,7 @@ struct SessionRowBadge {
   bool show_schedule_mark = false;
 };
 
-// 推导单个会话的 16px 前置状态点与 HoverCard 多行状态栈（精确对齐原版 Rows.tsx sessionStatuses）
+// 推导单个会话的 16px 前置状态点与 HoverCard 多行状态栈
 struct ResolvedSessionStatus {
   struct StatusLine {
     SessionDotState dot = SessionDotState::Idle;

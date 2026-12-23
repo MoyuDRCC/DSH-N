@@ -26,7 +26,7 @@ namespace {
 
 constexpr size_t kMaxCastWindows = 3;
 constexpr int kCastFpsIntervalMs = 66;     // ~15fps 实时画面采集间隔
-constexpr int kInitialLongEdgeDip = 360;   // 对齐原版初始长边 360 DIP
+constexpr int kInitialLongEdgeDip = 360;   // 初始长边 360 DIP
 constexpr int kMinLongEdgeDip = 240;       // 缩放下限长边 240 DIP
 constexpr int kMaxLongEdgeDip = 720;       // 缩放上限长边 720 DIP（同时 <= 屏幕短边 60%）
 constexpr int kCaptureMaxEdgePx = 720;

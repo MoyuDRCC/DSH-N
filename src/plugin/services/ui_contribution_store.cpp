@@ -822,7 +822,7 @@ std::vector<SidebarGroupModeSnapshot> UiContributionStore::listSidebarGroupModes
     if (it == live_.end()) continue;
     for (const auto& m : it->second.sidebar_modes) appendMode(m);
   }
-  // 动态注册投影的侧栏模式：跨插件按 (priority, order, seq) 排序后追加；同 full_mode_id 仍以先前快照为准。
+  // 动态注册投影的侧栏模式：跨插件按 (priority, order, seq) 排序后追加；同 full_mode_id 仍以上一次快照为准。
   // 限制：旧 sidebarGroups 快照始终排在动态注册模式之前，两者之间不做 priority 交错排序。
   std::vector<SidebarGroupModeSnapshot> registered;
   for (const auto& pid : plugin_order_) {

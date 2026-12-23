@@ -26,7 +26,7 @@ struct NoticeDeckVisual : el::VisualBase {
   bool dark = false;
 };
 
-// 绘制原版牌堆层叠背卡与前景卡片阴影（translateY(-4px*d) + scaleX((252/260)^d)）
+// 绘制牌堆层叠背卡与前景卡片阴影（translateY(-4px*d) + scaleX((252/260)^d)）
 void drawNoticeDeckSurface(const void* vp, el::Canvas& cv) {
   const auto& v = *static_cast<const NoticeDeckVisual*>(vp);
   constexpr float kRadius = 16.f;
@@ -265,7 +265,7 @@ void renderAccountNotificationsStack(const std::shared_ptr<AppController>& ctrl,
                                               : utf::utf8ToWide(act.label);
                         auto on_click = [ctrl, id = front.id, ttype = act.target_type, tname = act.target_name]() {
                           if (ttype == "app_route" && tname == "account") {
-                            // 对齐原版 AccountNotifications.tsx：点击非 dismiss 动作上报 cta_clicked 且保留卡片不自动移除
+                            // 点击非 dismiss 动作上报 cta_clicked 且保留卡片不自动移除
                             ctrl->openSettings(SettingsSection::Account);
                             ctrl->reportAccountNotificationCtaClickedUi(id);
                           } else {
@@ -301,7 +301,7 @@ void renderAccountNotificationsStack(const std::shared_ptr<AppController>& ctrl,
               }
             });
 
-            // 右上角 18×18 关闭按钮（top: 6px, right: 6px，对齐 AccountNotifications.module.css）
+            // 右上角 18×18 关闭按钮（top: 6px, right: 6px）
             {
               el::EmitSpec close_wrap;
               close_wrap.kind = el::ComponentKind::Box;

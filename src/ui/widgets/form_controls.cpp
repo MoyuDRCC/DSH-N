@@ -43,7 +43,7 @@ void renderModelsFieldLabel(std::wstring_view text,
   });
 }
 
-// 原版黑白高对比开关（36×20px，浅色黑底白点 / 深色白底黑点，120ms 平滑过渡，支持键盘聚焦与松手触发）
+// 黑白高对比开关（36×20px，浅色黑底白点 / 深色白底黑点，120ms 平滑过渡，支持键盘聚焦与松手触发）
 void renderMonochromeSwitch(const DshPalette& pal,
                             bool checked,
                             bool disabled,
@@ -89,7 +89,7 @@ void renderMonochromeSwitch(const DshPalette& pal,
       [&]() { el::ui::PaintBox(pb, el::Mod().fixedWidth(36.f).fixedHeight(20.f)); });
 }
 
-// 原版方角黑白复选框（16×16px，圆角 4px，浅色黑底白勾 / 深色白底黑勾，支持半选与键盘聚焦）
+// 方角黑白复选框（16×16px，圆角 4px，浅色黑底白勾 / 深色白底黑勾，支持半选与键盘聚焦）
 void renderMonochromeCheckbox(const DshPalette& pal,
                               std::wstring_view label,
                               bool checked,

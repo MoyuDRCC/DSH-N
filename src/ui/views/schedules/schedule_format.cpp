@@ -239,7 +239,7 @@ int detectFullRangeStep(const std::vector<int>& vals, int min_v, int max_v) {
   return (vals.back() + step > max_v) ? step : 0;
 }
 
-// 精简版 Vixie 5 段 Cron 自然语言预览（对齐 task-cron.ts）
+// 精简版 Vixie 5 段 Cron 自然语言预览
 std::optional<std::wstring> describeCronExpression(std::string_view expr, bool en) {
   std::istringstream iss{std::string(expr)};
   std::string f[5];

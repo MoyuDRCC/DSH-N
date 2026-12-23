@@ -360,7 +360,7 @@ void ConnectorsController::startOfficialConnectorInstall(std::string connector_i
   const std::string resolved = resolveConnectorId(ctrl, std::move(connector_id));
   if (resolved.empty()) return;
 
-  // 若已有在途安装任务，对齐原版单任务语义直接重新展示当前进度弹窗
+  // 若已有在途安装任务，按单任务语义直接重新展示当前进度弹窗
   if (isPendingStage(install_stage_)) { install_wizard_open_ = true; notifyUi(); return; }
 
   const bool keep_details = install_details_open_;

@@ -208,7 +208,7 @@ std::vector<std::string> renderGrantJsonBlock(std::string_view key,
 
 }  // namespace
 
-// api-key 记录：kind: api-key + key: "<secret>" + 可选 env 映射（对齐 credentials-local 的 ApiKeyRecord 形状）
+// api-key 记录：kind: api-key + key: "<secret>" + 可选 env 映射
 std::vector<std::string> renderApiKeyRecordBlockFull(std::string_view key,
                                                      const std::optional<std::string>& secret,
                                                      const std::vector<std::pair<std::string, std::string>>& env,

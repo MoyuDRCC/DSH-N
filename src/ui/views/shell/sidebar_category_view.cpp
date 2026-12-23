@@ -925,7 +925,7 @@ void renderSidebarPluginGroupedTree(
     });
   }
 
-  // 保留无真实工作区归属的散落会话并复用统一 +5 水位线渲染（对齐原版尾部「未分组」规则）
+  // 保留无真实工作区归属的散落会话并复用统一 +5 水位线渲染（尾部「未分组」规则）
   if (ungrouped_sessions_ws_idx.has_value()) {
     const auto& ug = groups[*ungrouped_sessions_ws_idx];
     if (!ug.session_indices.empty()) {

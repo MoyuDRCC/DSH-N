@@ -22,7 +22,7 @@ namespace dsh::plugin::host_query::detail {
 namespace fs = std::filesystem;
 using proto::rpc::JsonRpcErrorException;
 
-// rc.4 search 预算（结果数、扫描条目与 3 秒时间窗）
+// search 预算（结果数、扫描条目与 3 秒时间窗）
 inline constexpr size_t kMaxSearchResults = 512;
 inline constexpr size_t kMaxSearchEntries = 100000;
 inline constexpr int64_t kSearchTimeBudgetMs = 3000;

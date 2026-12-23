@@ -832,7 +832,7 @@ nlohmann::json SessionStore::serializeEvent(const SessionEvent& ev) {
       {"time", ev.time_ms},
       {"data", ev.data},
   };
-  // 凡不在原版 65 项白名单内的扩展/插件事件一律强制标注 ignorable: true，保证原版 DSH 可安全跳过而不 Fail-Closed 拒读
+  // 凡不在 65 项白名单内的扩展/插件事件一律强制标注 ignorable: true，保证 DSH 可安全跳过而不 Fail-Closed 拒读
   if (ev.ignorable || !isUpstreamKnownSessionEventType(ev.type)) {
     j["ignorable"] = true;
   }

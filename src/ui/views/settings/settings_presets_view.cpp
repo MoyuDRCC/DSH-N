@@ -479,7 +479,7 @@ void renderSettingsPresetsSection(const std::shared_ptr<AppController>& ctrl, co
   auto creator_btn_hover = el::ui::UseState(false);
 
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(22.f), [&]() {
-    // 1) 分区头部（标题 + 导语，严格对齐 AgentPresetSection.tsx）
+    // 1) 分区头部（标题 + 导语）
     el::ui::Column(el::Mod().fillMaxWidth().gapSize(4.f), [&]() {
       el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
       tf.size = 16.f;
@@ -514,7 +514,7 @@ void renderSettingsPresetsSection(const std::shared_ptr<AppController>& ctrl, co
       });
     }
 
-    // 3) 「自定义」分组（对齐 AgentPresetSection.tsx：有自定义预设或存在可用创造模式时显示）
+    // 3) 「自定义」分组（有自定义预设或存在可用创造模式时显示）
     const bool has_creator = agent::AgentPresetRegistry::shared().isHealthySelectable("cordis", coding_tools);
     if (!custom_rows.empty() || has_creator) {
       el::ui::Column(el::Mod().fillMaxWidth().padding(0.f, 4.f, 0.f, 0.f).gapSize(10.f), [&]() {
@@ -615,7 +615,7 @@ void renderSettingsPresetsSection(const std::shared_ptr<AppController>& ctrl, co
           sp.onChange = [guide_tab](std::wstring v) mutable { guide_tab.set(std::move(v)); };
           el::ui::Segmented(sp, el::Mod().fillMaxWidth());
 
-          // 双标签独立 Key 隔离滚动位置，避免切换标签串扰滚动条（对齐 PresetGuideDialog.tsx）
+          // 双标签独立 Key 隔离滚动位置，避免切换标签串扰滚动条
           const bool is_usage = (guide_tab.get() == L"usage");
           el::ui::Key(is_usage ? 0x50475553u : 0x50474558u, [&]() {
           el::ui::Scroll(el::ui::ScrollProps{}, el::Mod().fillMaxWidth().fixedHeight(420.f), [&]() {

@@ -93,7 +93,7 @@ void moveModelRow(ProviderEditorDraft& d, size_t from, size_t dest) {
   d.models_overridden = true;
 }
 
-// 模型行容器视觉：绘制细边框 + 拖拽排序落点蓝线与左侧指示箭头（对齐原版 data-drop-target）
+// 模型行容器视觉：绘制细边框 + 拖拽排序落点蓝线与左侧指示箭头
 struct ModelEntryVisual : el::VisualBase {
   el::Color border_col{0u};
   el::Color accent_col{0u};
@@ -117,7 +117,7 @@ void drawModelEntryDropIndicator(const void* vp, el::Canvas& cv) {
   cv.drawLine({v.bounds.x, y + 4.f}, {v.bounds.x + 4.5f, y}, v.accent_col, 1.8f);
 }
 
-// 根据鼠标窗口纵坐标与各行实时布局矩形，计算最近的拖拽落点（对齐 ModelRow.tsx rowHalf）
+// 根据鼠标窗口纵坐标与各行实时布局矩形，计算最近的拖拽落点
 bool resolveDragDropTarget(const std::vector<el::NodeRef>& refs,
                            float pointer_win_y,
                            int source_idx,
@@ -330,7 +330,7 @@ void renderModelCatalogEditor(const std::shared_ptr<AppController>& ctrl,
       }
     });
 
-    // 空列表虚线占位框（对齐原版 .modelEmpty）
+    // 空列表虚线占位框
     if (snap.models.empty()) {
       renderDashedSlotBox(pal, 16.f, 0.f, {}, [&]() {
         el::ui::Box(
@@ -348,7 +348,7 @@ void renderModelCatalogEditor(const std::shared_ptr<AppController>& ctrl,
       });
     }
 
-    // 逐行渲染 ModelRow（对齐原版 .modelEntry：轻细边框 + 14px 圆角 + 5 列网格 + 拖拽落点蓝线）
+    // 逐行渲染模型行（轻细边框 + 14px 圆角 + 5 列网格 + 拖拽落点蓝线）
     for (size_t idx = 0; idx < snap.models.size(); ++idx) {
       const auto& m = snap.models[idx];
       const bool row_open = (snap.expanded_model_idx == static_cast<int>(idx));
@@ -488,7 +488,7 @@ void renderModelCatalogEditor(const std::shared_ptr<AppController>& ctrl,
                       [&]() { renderDshIcon(DshIcon::DragHandle, 14.f, pal.text_tertiary); });
                 });
 
-                // 2-3) 折叠态展示原版简洁摘要文本（点击即展开编辑），展开或新建空行时展示双输入框（独立 Key 隔离 Hook 槽位）
+                // 2-3) 折叠态展示简洁摘要文本（点击即展开编辑），展开或新建空行时展示双输入框（独立 Key 隔离 Hook 槽位）
                 const bool show_inputs = row_open || m.id.empty();
                 el::ui::Key(0x6D6F647200ULL ^ (show_inputs ? 1ULL : 0ULL), [&]() {
                 if (!show_inputs) {
@@ -576,7 +576,7 @@ void renderModelCatalogEditor(const std::shared_ptr<AppController>& ctrl,
                 }
                 });
 
-                // 4) 28px 展开模型选项（透明底，仅悬停显底色，对齐原版 .iconButton）
+                // 4) 28px 展开模型选项（透明底，仅悬停显底色）
                 renderDshTooltip(
                     row_open ? ctrl->tr(L"收起模型选项", L"Hide model options")
                              : ctrl->tr(L"展开模型选项", L"Model options"),
@@ -604,7 +604,7 @@ void renderModelCatalogEditor(const std::shared_ptr<AppController>& ctrl,
                     },
                     {}, 350);
 
-                // 5) 28px 删除该模型行（透明底，悬停泛红，对齐原版 .iconButtonDanger）
+                // 5) 28px 删除该模型行（透明底，悬停泛红）
                 renderDshTooltip(
                     ctrl->tr(L"移除模型", L"Remove model"),
                     el::Placement::AboveCenter,
@@ -728,7 +728,7 @@ void renderModelCatalogEditor(const std::shared_ptr<AppController>& ctrl,
                     });
                   });
 
-                  // 推理等级（对齐原版 ModelReasoningEfforts.tsx：黑白开关 + 动态键值对表 + Gemini 四档约束）
+                  // 推理等级（黑白开关 + 动态键值对表 + Gemini 四档约束）
                   if (!is_deepseek) {
                     renderModelReasoningEfforts(ctrl, pal, draft_st, idx, reasoning_rule);
                   }
@@ -740,7 +740,7 @@ void renderModelCatalogEditor(const std::shared_ptr<AppController>& ctrl,
       });
     }
 
-    // 底部「+ 添加模型」按钮（对齐原版 .addModelButton：高 32px、10px 圆角、轻描边、自适应内容宽度）
+    // 底部「+ 添加模型」按钮（高 32px、10px 圆角、轻描边、自适应内容宽度）
     el::ui::Row(el::Mod().fillMaxWidth(), [&]() {
       renderHoverSurface(
           el::LayoutKind::Row,
@@ -894,7 +894,7 @@ void renderModelCatalogEditor(const std::shared_ptr<AppController>& ctrl,
       },
       snap.fetch_modal_open,
       [&]() {
-        // 检查是否会清空已有非空模型列表（对齐原版 fetchKeepOne 守卫）
+        // 检查是否会清空已有非空模型列表
         std::unordered_set<std::string> cand_set;
         for (const auto& c : snap.candidates) cand_set.insert(c.id);
         size_t kept_count = 0;

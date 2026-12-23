@@ -10,7 +10,7 @@
 
 namespace dsh::ui {
 
-// 对齐原版 ui-skill skillReferenceRule：仅将原文中独立成词、且已由本步 skill-invocation 确认的 /name
+// 仅将原文中独立成词、且已由本步 skill-invocation 确认的 /name
 // 装饰为蓝色可点击内联引用；字面不符（/123、路径、紧贴文字的 /word 等）保持普通文本。
 // 至少命中一个技能 token 时返回完整片段序列，否则返回空向量交由普通文本路径渲染。
 inline std::vector<el::ui::RichSpan> splitUserSkillTokens(const std::wstring& text,

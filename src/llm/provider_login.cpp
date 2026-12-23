@@ -158,7 +158,7 @@ Result<void> runGitHubCopilotLogin(compat::AuthorizationSession& session, net::I
   };
   if (!is_github_com) payload["enterpriseUrl"] = domain;
 
-  // 4) 拉取账号模型清单（对齐 pi-ai fetchGitHubCopilotModels）
+  // 4) 拉取账号模型清单
   const std::string base_url = copilotBaseUrl(copilot_token, is_github_com ? std::string{} : domain);
   auto mh = copilotHeaders();
   mh.push_back({"Authorization", "Bearer " + copilot_token});

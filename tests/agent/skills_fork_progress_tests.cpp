@@ -326,7 +326,7 @@ void testForkResetEventsAndSubagentForkChild() {
   }
 }
 
-// 4) disable_progress_updates 系统提示词段落开关（对齐原版 progress-updates.spec.ts）
+// 4) disable_progress_updates 系统提示词段落开关
 void testDisableProgressUpdatesPromptGating() {
   SystemPromptAssemblyInput in;
   in.preset = AgentPresetRegistry::shared().resolveForSession("standard", "deepseek-v4.1-flash");

@@ -76,7 +76,7 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
     }
     cell_id = strParam(options, "id");
   } else if (def->card != 0) {
-    // rc.4 single / chain：id 可选；hoc 的 id（层键）必填（slot-catalog:552）
+    // single / chain：id 可选；hoc 的 id（层键）必填（slot-catalog:552）
     cell_id = strParam(options, "id");
     if (def->card == 2) {
       if (cell_id.empty()) {
@@ -122,7 +122,7 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
     item[k] = it.value();
   }
   if (def->group == SlotGroup::SurfaceReact && def->card == 3) {
-    // rc.4 的 chain select 是 JS 函数；经 QuickJS 桥接后只能得到字符串（如 "<function>"），无法执行。
+    // chain select 是 JS 函数；经 QuickJS 桥接后只能得到字符串（如 "<function>"），无法执行。
     // DSH-N 的 SlotSurface 只求值声明式选择器（true 或对象）：函数型/非法 select 直接拒绝，不再静默恒命中。
     const auto sit = item.find("select");
     if (sit != item.end() && !sit->is_boolean() && !sit->is_object()) {
@@ -139,7 +139,7 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
           "surface slot \"" + std::string(def->name) + "\" requires component module path (register(options, 'panel.js'))");
     }
   }
-  // rc.4 list 槽位的 label 选项是显示文本；DSH-N 原生条目双语，未显式给 labelZh/labelEn 时两边都用它
+  // list 槽位的 label 选项是显示文本；DSH-N 原生条目双语，未显式给 labelZh/labelEn 时两边都用它
   if (item.contains("label") && item["label"].is_string()) {
     if (!item.contains("labelZh")) item["labelZh"] = item["label"];
     if (!item.contains("labelEn")) item["labelEn"] = item["label"];
@@ -178,11 +178,11 @@ nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohman
     auto& table = reg.plugins[ctx.plugin_id];
     table.services = ctx.services;
     table.bus = ctx.bus;
-    // 冲突判定是全局的（rc.4 只有一个 SlotCore 注册表）：任一已注册插件的同槽位同 cell 同 priority 都算占用
+    // 冲突判定是全局的（只有一个 SlotCore 注册表）：任一已注册插件的同槽位同 cell 同 priority 都算占用
     for (const auto& kv : reg.plugins) {
       for (const auto& existing : kv.second.entries) {
         if (existing.def != def || existing.priority != priority) continue;
-        // rc.4 冲突口径：keyed 按 key；list 按 id；hoc 按 (id,key) 层；single/chain 无 cell 身份（可同优先级多候选）
+        // 冲突口径：keyed 按 key；list 按 id；hoc 按 (id,key) 层；single/chain 无 cell 身份（可同优先级多候选）
         const bool conflict = def->keyed ? (existing.cell_key == cell_key)
                               : def->card == 2 ? (existing.cell_id == cell_id && existing.cell_key == cell_key)
                               : (def->card == 1 || def->card == 3) ? false

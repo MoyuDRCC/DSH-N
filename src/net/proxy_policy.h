@@ -29,7 +29,7 @@ struct ProxyEndpoint {
   bool isSocks5() const noexcept { return kind == ProxyKind::Socks5 || kind == ProxyKind::Socks5h; }
 };
 
-// 环境变量代理决策引擎（严格对齐 @deepseek-ai/util-http-proxy/policy.ts）：
+// 环境变量代理决策引擎：
 // 1. Loopback 目标（localhost / *.localhost / 127.0.0.0/8 / ::1）恒定直连，忽略任何代理配置；
 // 2. no_proxy > NO_PROXY：支持 '*'、IP 字面量、CIDR 网段、域名后缀（.example.com 匹配根域与子域）及可选 :port；
 // 3. 变量优先级：协议专属变量 > all_proxy > ALL_PROXY；仅 HTTPS 在均未配置时再回退 http_proxy > HTTP_PROXY；

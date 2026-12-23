@@ -113,7 +113,7 @@ struct AnnotationBadgeSpec {
   int tag_type = 0;
 };
 
-// 对齐原版 Annotations.tsx 7+2 种控制请求与普通讨论语义标签
+// 7+2 种控制请求与普通讨论语义标签
 AnnotationBadgeSpec resolveAnnotationBadge(const plugin::TimelineAnnotationEntry& a, bool en) {
   if (!a.control_action.empty()) {
     if (a.control_outcome == "applied") return {en ? L"Plan updated" : L"计划已更新", 1};
@@ -128,7 +128,7 @@ AnnotationBadgeSpec resolveAnnotationBadge(const plugin::TimelineAnnotationEntry
   return {en ? L"Replied" : L"已回复", 1};
 }
 
-// 统一简洁可点击链接的 Markdown 渲染（对齐原版 Markdown.tsx，保持 1em=content_fs 字号与 1.5 行距）
+// 统一简洁可点击链接的 Markdown 渲染（保持 1em=content_fs 字号与 1.5 行距）
 void emitTimelineMarkdown(IUiHostBridge& bridge, std::string_view utf8_md) {
   if (utf8_md.empty()) return;
   const std::wstring md_w = utf::utf8ToWide(utf8_md);
@@ -178,7 +178,7 @@ std::wstring formatDiscussionTargetTitle(const plugin::SessionTimelineView& view
   return (tree ? utf::utf8ToWide(tree->title) : std::wstring{}) + L" · " + task_title;
 }
 
-// 渲染讨论批注列表（对齐原版 Annotations.tsx：7+2 状态标签 + 简洁 Markdown + 绿边智能体回复）
+// 渲染讨论批注列表（7+2 状态标签 + 简洁 Markdown + 绿边智能体回复）
 void renderAnnotationsList(IUiHostBridge& bridge,
                            const std::vector<plugin::TimelineAnnotationEntry>& list,
                            bool english,
@@ -260,7 +260,7 @@ void renderAnnotationsList(IUiHostBridge& bridge,
   });
 }
 
-// 批注编辑器（对齐原版 AnnotationEditor：按目标持久草稿/打开态/反馈 + autoFocus + 160ms 淡入 + UUID 幂等重试）
+// 批注编辑器（按目标持久草稿/打开态/反馈 + autoFocus + 160ms 淡入 + UUID 幂等重试）
 void renderAnnotationComposer(IUiHostBridge& bridge,
                               const std::shared_ptr<plugin::TimelineService>& svc,
                               const plugin::SessionTimelineView& view,
@@ -340,7 +340,7 @@ void renderAnnotationComposer(IUiHostBridge& bridge,
                 d.text.clear();
                 d.pending_id.clear();
 
-                // 若同 ID 讨论已有回复（幂等重试命中），不再重复向对话发送通知（对齐 actions.ts:189）
+                // 若同 ID 讨论已有回复（幂等重试命中），不再重复向对话发送通知
                 bool already_replied = false;
                 for (const auto& ex : view.annotations) {
                   if (ex.id == aid && !ex.reply.empty()) {
@@ -349,7 +349,7 @@ void renderAnnotationComposer(IUiHostBridge& bridge,
                   }
                 }
 
-                // 组装与原版 actions.ts:191-199 严格对齐的结构化讨论消息（指令在前、用户留言独立换行置后）
+                // 组装结构化讨论消息（指令在前、用户留言独立换行置后）
                 bool notified = true;
                 if (!already_replied) {
                   const std::string header = en ? "Timeline · Discussion" : "时间线 · 讨论";
@@ -437,7 +437,7 @@ void emitTaskMetricsGrid(const std::wstring& prog_val,
 
 }  // namespace
 
-// ---- 二级详情页（任务详情 + 报告详情，对齐原版 Details.tsx / ReportDetails.tsx / TaskHistory.tsx）----
+// ---- 二级详情页（任务详情 + 报告详情）----
 void renderTimelineDetailPage(IUiHostBridge& bridge,
                               const std::shared_ptr<plugin::TimelineService>& svc,
                               const plugin::SessionTimelineView& view,
@@ -581,7 +581,7 @@ void renderTimelineDetailPage(IUiHostBridge& bridge,
                         const el::Color cc = timelineLevelColor(ch.level, pal);
                         const std::wstring ch_copy = utf::utf8ToWide(
                             !ch.highlights.empty() ? ch.highlights.front() : ch.summary);
-                        // 圆角裁切左侧 3px 层级色竖条 + 层级圆点 + 摘要 + 时长 + 箭头（对齐 .timeline-report-link）
+                        // 圆角裁切左侧 3px 层级色竖条 + 层级圆点 + 摘要 + 时长 + 箭头
                         auto lv = std::make_shared<LeftAccentCardVisual>();
                         lv->bg = cc.withAlpha(0.06f);
                         lv->hover_bg = cc.withAlpha(0.12f);
@@ -656,7 +656,7 @@ void renderTimelineDetailPage(IUiHostBridge& bridge,
         return;
       }
 
-      // ---- 任务二级详情页（对齐原版 Details.tsx + TaskActions.tsx + TaskHistory.tsx）----
+      // ---- 任务二级详情页 ----
       const plugin::TimelineTreeView* tree = nullptr;
       const plugin::TimelineTaskNode* task = nullptr;
       for (const auto& tr : view.trees) {
@@ -712,7 +712,7 @@ void renderTimelineDetailPage(IUiHostBridge& bridge,
             el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).margin(el::Edges{0.f, 8.f, 0.f, 4.f}).background(pal.border_l1));
             renderAnnotationsList(bridge, tk_anns, en, pal);
 
-            // 更改记录折叠区（对齐 TaskHistory.tsx：倒序修订卡 + 状态 Tag + 标题变更 + 2卡指标 + Markdown 明细）
+            // 更改记录折叠区（倒序修订卡 + 状态 Tag + 标题变更 + 2卡指标 + Markdown 明细）
             el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(1.f).margin(el::Edges{0.f, 8.f, 0.f, 0.f}).background(pal.border_card));
             renderHoverSurface(
                 el::LayoutKind::Row,
@@ -795,7 +795,7 @@ void renderTimelineDetailPage(IUiHostBridge& bridge,
   });
 }
 
-// ---- 底部可折叠讨论历史（对齐原版 DiscussionHistory：2px 顶分割线 + 完整目标描述 + 倒序展示）----
+// ---- 底部可折叠讨论历史（2px 顶分割线 + 完整目标描述 + 倒序展示）----
 void renderTimelineDiscussionHistory(IUiHostBridge& bridge,
                                      const plugin::SessionTimelineView& view,
                                      TimelineSessionUiState& ui,

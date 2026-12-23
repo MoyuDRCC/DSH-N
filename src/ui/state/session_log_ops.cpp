@@ -391,7 +391,7 @@ std::string expandReferencedSessionsInPrompt(
 
 namespace {
 
-// 无溢出十进制数字串加 1（先剥离前导零对齐原版 BigInt(digits) + 1n 语义）
+// 无溢出十进制数字串加 1（先剥离前导零）
 std::wstring incrementDecimalString(std::wstring_view digits) {
   size_t first_nz = 0;
   while (first_nz + 1 < digits.size() && digits[first_nz] == L'0') ++first_nz;
@@ -583,7 +583,7 @@ Result<ForkSessionResult> createForkedSessionOnDisk(
     }
   }
 
-  // 对齐原版：倒序扫描完整源日志继承当前最新非兜底 durable session/title，无则回退兜底标题、传入标题或首条提问
+  // 倒序扫描完整源日志继承当前最新非兜底 durable session/title，无则回退兜底标题、传入标题或首条提问
   std::wstring source_title;
   std::wstring fallback_source_title;
   for (size_t i = events.size(); i > 0; --i) {

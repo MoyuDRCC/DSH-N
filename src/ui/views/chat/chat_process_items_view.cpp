@@ -250,7 +250,7 @@ void renderStreamingTailRow(const std::shared_ptr<AppController>& ctrl,
       });
     }
 
-    // 3. 底部 RunningStatus（对齐原版 ChatView .running：TurnTail 下方自动抑制，holding 态隐形占位防闪塌）
+    // 3. 底部 RunningStatus（TurnTail 下方自动抑制，holding 态隐形占位防闪塌）
     const bool tail_follows_turn_tail =
         !show_stream_reasoning && !has_stream_text && !visible_indices.empty() &&
         visible_indices.back() < all_items.size() &&
@@ -326,7 +326,7 @@ void renderStreamingTailRow(const std::shared_ptr<AppController>& ctrl,
       el::ui::Key(0x57B4u, drawRunningRow);
     }
 
-    // 4. 运行中 Steering 气泡即时回显（严格对齐原版 PendingSteeringBubble：紧贴 RunningStatus 下方 0px、无半透明闪变、支持纯附件与操作行）
+    // 4. 运行中 Steering 气泡即时回显（紧贴 RunningStatus 下方 0px、无半透明闪变、支持纯附件与操作行）
     if (running_now) {
       el::ui::Key(0x57B5u, [&]() {
         const auto& qps = ctrl->queuedPrompts();

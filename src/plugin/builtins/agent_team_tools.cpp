@@ -47,7 +47,7 @@ public:
         fork_mode_(fork_mode) {}
 
   llm::ToolSchema schema() const override {
-    // 对齐上游 tool-subagent：模型可见参数按 provider 能力与 host 模型选择设置门控；fork 不继承任何模型/预设覆盖
+    // 模型可见参数按 provider 能力与 host 模型选择设置门控；fork 不继承任何模型/预设覆盖
     const SubagentMountConfig cfg = state_ ? state_->snapshot() : SubagentMountConfig{};
     const auto external_providers = agent::ExternalSubagentProviderRegistry::instance().list();
     std::string external_ids;
@@ -287,7 +287,7 @@ public:
     agent::SubagentCoordinator coord(smgr, cfg.max_depth);
     agent::AgentOptions child_opts = parent_loop->options();
     child_opts.workspace_root = ctx.workspace_root;
-    // 委派子代理沿用父会话的权限/沙箱边界（上游 captureDelegatedPolicyOverrides），不再支持模型私有 read_only 开关
+    // 委派子代理沿用父会话的权限/沙箱边界（captureDelegatedPolicyOverrides），不再支持模型私有 read_only 开关
     child_opts.plan_mode = ctx.plan_mode;
     // 委派子智能体审批策略固定为 never 并禁用不可见交互门控，避免后台弹出阻塞审批
     child_opts.approval_policy = "never";
@@ -366,7 +366,7 @@ public:
 
       std::string req_preset = args.value("agent_preset", args.value("agent_type", std::string{}));
       // 显式选择优先；缺省用本地 spawn 的配置默认；都没有则沿用父预设（不修改 child_opts.preset）。
-      // 配置默认不在 allowed 列表内属于配置错误（对齐上游加载期拒绝），无论本次是否显式传入都先报错。
+      // 配置默认不在 allowed 列表内属于配置错误（加载期拒绝），无论本次是否显式传入都先报错。
       if (!cfg.default_agent_preset.empty() && !cfg.allowed_agent_presets.empty() &&
           std::find(cfg.allowed_agent_presets.begin(), cfg.allowed_agent_presets.end(),
                     cfg.default_agent_preset) == cfg.allowed_agent_presets.end()) {
@@ -440,7 +440,7 @@ public:
         {"provider", fork_mode_ ? "fork" : "spawn"},
         {"label", sub_label},
     });
-    // 对齐上游 manager.ts：创建即落盘模型选择，冷恢复/后续轮次按子日志重建同一路由
+    // 创建即落盘模型选择，冷恢复/后续轮次按子日志重建同一路由
     (void)child->appendDomainEvent("model/selection", {
         {"provider", child_opts.selection.provider},
         {"model", child_opts.selection.model},
@@ -660,7 +660,7 @@ public:
         }
         continue;
       }
-      // 上游只列 continuable；external/one-shot 不可 send_message，不进入模型可选列表（仍可被 interrupt_agent 寻址）
+      // 只列 continuable；external/one-shot 不可 send_message，不进入模型可选列表（仍可被 interrupt_agent 寻址）
       if (!a.mode.empty() && a.mode != "continuable") continue;
       ++listed_count;
       ss << name << " [" << (a.running ? "running" : "inactive") << "]";

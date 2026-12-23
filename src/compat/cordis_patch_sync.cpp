@@ -135,7 +135,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
   const bool cua_offer_skill = cuaSharedBool(cfg, "offer_skill", true);
   const int64_t cua_approval_timeout_ms =
       std::clamp<int64_t>(cuaSharedInt64(cfg, "approval_timeout_ms", 30'000), 0, 2'147'483'647);
-  // 新 cua-windows 共享字段：UI 内部旧 snake 键与上游 camelCase 键归一后参与 dirty 判定
+  // cua-windows 共享字段：UI 内部旧 snake 键与 camelCase 键归一后参与 dirty 判定
   const nlohmann::json cua_require_sys = cuaCfgJson(cfg, "requireSystemInputApproval", nullptr, true);
   const nlohmann::json cua_agent_preset = cuaCfgJson(cfg, "agentPreset", nullptr, "ptc");
   const nlohmann::json cua_recent_activity = cuaCfgJson(cfg, "recentActivityWindowMs", nullptr, 30'000);
@@ -648,7 +648,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
     // blockSystemInput 已归口 ui-cua：移除 cua-windows 遗留键，并在 ui-cua 承载当前有效值
     any_changed |= syncBlockInputAuthority();
 
-    // 嵌套块与 screenshotTarget 由详情页直接编辑，缺失即删除覆盖块以回到上游默认
+    // 嵌套块与 screenshotTarget 由详情页直接编辑，缺失即删除覆盖块以回到默认
     std::vector<std::string> gap_blk;
     appendJsonYamlBlock("inputGap", cua_input_gap, gap_blk);
     any_changed |= yaml::patchConfigSubBlock(lines, "cua-windows", "@deepseek-ai/dsh-cua-windows", "inputGap", gap_blk);

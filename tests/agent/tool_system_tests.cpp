@@ -460,7 +460,7 @@ void testMultimodalReadImageAndFourWireProtocols() {
   CHECK(ok.extra_blocks.size() == 1 && ok.extra_blocks[0].type == dsh::llm::ContentBlock::Type::Image);
   CHECK(ok.meta.has_value() && (*ok.meta)["width"] == 16 && (*ok.meta)["height"] == 9 && (*ok.meta)["bytes"] == 83);
 
-  // PTC 结构化结果与原版 ImageReadValue 一致
+  // PTC 结构化结果与 ImageReadValue 一致
   ctx.for_program = true;
   auto program_ok = reg.find("read_image")->execute({{"file_path", "chart.png"}}, ctx);
   ctx.for_program = false;
@@ -630,7 +630,7 @@ void testMultimodalReadImageAndFourWireProtocols() {
   CHECK(large.extra_blocks.size() == 1 && large.extra_blocks[0].image_original_width == 3000 &&
         large.extra_blocks[0].image_original_height == 1600);
 
-  // DeepSeek 请求期按原版 v41 Token 求解器投影尺寸，并以 2 MiB 软目标、32 MiB 硬上限编码
+  // DeepSeek 请求期按 v41 Token 求解器投影尺寸，并以 2 MiB 软目标、32 MiB 硬上限编码
   {
     std::ifstream large_in(tmp.path / "large.png", std::ios::binary);
     std::vector<uint8_t> large_bytes((std::istreambuf_iterator<char>(large_in)), std::istreambuf_iterator<char>());

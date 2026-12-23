@@ -290,7 +290,7 @@ void AppController::openUpdatePrompt(bool manual) {
   if (!updater_) return;
   update_snapshot_ = updater_->snapshot();
 
-  // 配置文件异常或旧暂存清理异常时，优先打开配置恢复弹窗（对齐原版 main.ts:1095）
+  // 配置文件异常或旧暂存清理异常时，优先打开配置恢复弹窗
   if (!update_snapshot_.config_error.empty()) {
     update_dialog_ = {};
     update_dialog_.kind = UpdateDialogState::Kind::ConfigError;
@@ -320,7 +320,7 @@ void AppController::openUpdatePrompt(bool manual) {
     return;
   }
 
-  // 已就绪或上次安装失败且磁盘仍保留已校验产物：无论侧栏还是菜单点击均直接进入安装确认（对齐原版 main.ts:1151）
+  // 已就绪或上次安装失败且磁盘仍保留已校验产物：无论侧栏还是菜单点击均直接进入安装确认
   if (update_snapshot_.phase == update::UpdatePhase::Ready && !update_snapshot_.version.empty()) {
     openUpdateReadyOrActiveDialog(update_snapshot_.version, update_snapshot_.generation);
     return;
@@ -332,7 +332,7 @@ void AppController::openUpdatePrompt(bool manual) {
     return;
   }
 
-  // 发现新版本或上次下载失败（从侧栏胶囊点击）：直接启动后台下载（对齐原版 main.ts:1158-1170）
+  // 发现新版本或上次下载失败（从侧栏胶囊点击）：直接启动后台下载
   if (!manual &&
       (update_snapshot_.phase == update::UpdatePhase::Available ||
        (update_snapshot_.phase == update::UpdatePhase::Error &&

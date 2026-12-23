@@ -50,7 +50,7 @@ constexpr OfficialPackageMapping kDesktopPackageInheritedPlugins[] = {
     {"linear", "@deepseek-ai/dsh-linear"},
 };
 
-// 重置归属原版 cordis.patch.yml 的公共字段为默认值，同时完整保留所有 DSH-N 独有配置与本地安装/开关状态
+// 重置归属 cordis.patch.yml 的公共字段为默认值，同时完整保留所有 DSH-N 独有配置与本地安装/开关状态
 void resetSharedFieldsToDefaults(NativeUiConfig& cfg) {
   const NativeUiConfig def;
   cfg.dark_theme = def.dark_theme;
@@ -104,7 +104,7 @@ void resetSharedFieldsToDefaults(NativeUiConfig& cfg) {
   }
 }
 
-// rc.4 层序：profile -> home -> 启动器 --patch overlay（argv 顺序）。MCP 与官方连接器仍由各自解析器读取。
+// 层序：profile -> home -> 启动器 --patch overlay（argv 顺序）。MCP 与官方连接器仍由各自解析器读取。
 std::vector<CordisPatchLayer> buildSharedLayers(const std::filesystem::path& home_patch_path,
                                                 const std::filesystem::path& desktop_patch_path,
                                                 const std::vector<std::filesystem::path>& overlay_paths) {
@@ -150,7 +150,7 @@ Result<void> loadSharedCordisLayers(const std::filesystem::path& home_patch_path
   return Result<void>::success();
 }
 
-// 只读解析原版 $DSH_HOME/profiles/desktop/package.json（若存在）：
+// 只读解析 $DSH_HOME/profiles/desktop/package.json（若存在）：
 // 仅对 dsh-native/config.json 尚未记录本地决策（!has_value()）的 connectors 与 7 个官方连接器继承 installed/enabled
 void inheritDesktopPackageJsonStateReadOnly(const std::filesystem::path& package_json_path,
                                             const std::unordered_set<std::string>& disabled_in_patch,
@@ -290,7 +290,7 @@ Result<ConfigResolution> ConfigStore::resolve() const {
     last_desktop_patch_stamp_ = desktop_stamp;
   }
 
-  // 2. DSH-N 特有配置唯一来源：dsh-native/config.json（绝不读取或覆盖原版共享字段）
+  // 2. DSH-N 特有配置唯一来源：dsh-native/config.json（绝不读取或覆盖共享字段）
   std::error_code cfg_ec;
   const bool native_exists = std::filesystem::exists(toNativeLongPath(native_config_path_), cfg_ec);
   if (cfg_ec) {
@@ -509,7 +509,7 @@ Result<ConfigResolution> ConfigStore::resolve() const {
     }
   }
 
-  // 3. 只读感知原版 profiles/desktop/package.json（仅填充尚未落盘本地决策的 connectors 与 7 个官方连接器）
+  // 3. 只读感知 profiles/desktop/package.json（仅填充尚未落盘本地决策的 connectors 与 7 个官方连接器）
   inheritDesktopPackageJsonStateReadOnly(desktop_package_json_path_, disabled_connectors, cfg);
   {
     std::scoped_lock rlk(resolution_mu_);
@@ -605,7 +605,7 @@ Result<bool> ConfigStore::reloadSharedIfModified(NativeUiConfig& cfg) const {
 Result<void> ConfigStore::save(const NativeUiConfig& cfg) const {
   std::scoped_lock lk(state_mu_);
 
-  // 1. 按脏段原位回写非 MCP 共享配置至原版 profiles/desktop/cordis.patch.yml（无共享变更时零写入）
+  // 1. 按脏段原位回写非 MCP 共享配置至 profiles/desktop/cordis.patch.yml（无共享变更时零写入）
   const bool had_baseline = has_shared_baseline_;
   const FileStamp pre_stamp = readFileStamp(cordis_patch_path_);
   const NativeUiConfig baseline = had_baseline ? shared_baseline_ : NativeUiConfig{};
@@ -629,7 +629,7 @@ Result<void> ConfigStore::save(const NativeUiConfig& cfg) const {
     }
   }
 
-  // 2. 仅持久化 DSH-N 特有配置至 dsh-native/config.json（绝不重复落盘任何原版共享字段）
+  // 2. 仅持久化 DSH-N 特有配置至 dsh-native/config.json（绝不重复落盘任何共享字段）
   auto lock = FileLock::acquire(native_config_path_, 5'000);
   if (!lock) return lock.error();
 

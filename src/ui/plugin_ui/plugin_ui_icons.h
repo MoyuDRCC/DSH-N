@@ -22,7 +22,7 @@
 
 namespace dsh::ui {
 
-// 原版对齐的 12 色分类高对比度色板（相邻色相差大，同屏自动去重）
+// 12 色分类高对比度色板（相邻色相差大，同屏自动去重）
 inline constexpr std::array<uint32_t, 12> kPluginCategoryPaletteRgb = {
     0xEB5757u, 0x2D9CDBu, 0xF2994Au, 0x27AE60u,
     0x9B51E0u, 0xD4A72Cu, 0x16A085u, 0xE2688Cu,

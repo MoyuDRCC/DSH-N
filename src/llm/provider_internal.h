@@ -67,7 +67,7 @@ void warnOnce(const std::string& key, const std::string& message);
 void eraseAnthropicCacheControl(nlohmann::json& body);
 std::optional<int64_t> pickThinkingBudget(const compat::ThinkingBudgets& tb, std::string_view canonical_effort);
 bool usesGeminiThinkingLevel(std::string_view model_id);
-// 对齐 pi-ai 1.9.0 azure-openai-config.js：Azure 主机上的裸路径/错误路径归一为 /openai/v1。
+// Azure 主机上的裸路径/错误路径归一为 /openai/v1。
 std::string normalizeAzureBaseUrl(std::string base);
 
 // RS256 服务账号签名（provider_crypto.cpp）。

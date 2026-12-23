@@ -292,7 +292,7 @@ void renderSidebarEmptyState(const std::shared_ptr<AppController>& ctrl,
       });
 }
 
-// 渲染「展开其余 N 个会话 / 收起」无底色文本按钮（局部 Scope 隔离悬停态，对齐原版 .sessionOverflowButton）
+// 渲染「展开其余 N 个会话 / 收起」无底色文本按钮（局部 Scope 隔离悬停态）
 void renderSessionOverflowButton(std::wstring_view label,
                                  float pad_left,
                                  std::function<void()> onClick) {
@@ -354,7 +354,7 @@ void renderWorkspaceSessionItemsWithWatermark(
   const int eff_depth = (depth_override >= 0) ? depth_override : group.depth;
   const auto& sessions = ctrl->sessions();
   const std::string selected_id = sidebarSelectedRowId(sessions, active_id);
-  // 空白占位行位于组首且不占用基础 5 条配额（对齐原版 WorkspaceBrowser.tsx）
+  // 空白占位行位于组首且不占用基础 5 条配额
   size_t leading_blank = 0;
   for (size_t idx : group.session_indices) {
     if (sessions[idx].blank) ++leading_blank;
@@ -650,7 +650,7 @@ void renderSidebarWorkspaceTree(const std::shared_ptr<AppController>& ctrl,
                     return;
                   }
 
-                  // B) 常规列表：检查「仅显示已归档」与无会话空态（对齐原版 EmptySessions margin-top: 80px）
+                  // B) 常规列表：检查「仅显示已归档」与无会话空态（EmptySessions margin-top: 80px）
                   size_t total_visible_sessions = 0;
                   for (const auto& g : groups) total_visible_sessions += g.session_indices.size();
 
@@ -682,7 +682,7 @@ void renderSidebarWorkspaceTree(const std::shared_ptr<AppController>& ctrl,
                     return;
                   }
 
-                  // 构建工作区树父子索引：对齐原版 renderGroup（工作区行 → 展开的子工作区 → 本工作区会话 → 展开其余按钮）
+                  // 构建工作区树父子索引（工作区行 → 展开的子工作区 → 本工作区会话 → 展开其余按钮）
                   auto group_parent_map = std::make_shared<std::unordered_map<std::string, std::string>>();
                   std::unordered_map<std::string, std::vector<size_t>> children_by_parent;
                   std::vector<size_t> root_indices;
@@ -731,7 +731,7 @@ void renderSidebarWorkspaceTree(const std::shared_ptr<AppController>& ctrl,
                                                 hc_group, flip, ws_slot_y, drop_group_watermarks, frame_ctx);
 
                         if (group.expanded) {
-                          // 1) 子工作区（排在父工作区自身会话之前，与原版 WorkspaceBrowser.tsx 一致）
+                          // 1) 子工作区（排在父工作区自身会话之前）
                           if (auto cit = children_by_parent.find(group.key); cit != children_by_parent.end()) {
                             for (size_t ci = 0; ci < cit->second.size(); ++ci) {
                               self_fn(self_fn, cit->second[ci], ci > 0);

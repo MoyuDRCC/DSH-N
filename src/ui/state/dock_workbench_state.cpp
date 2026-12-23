@@ -167,7 +167,7 @@ void DockWorkbenchState::setFullscreen(bool fullscreen) {
 
 void DockWorkbenchState::handleLayoutChanged() {
   if (!dock_model_) return;
-  // 最后一个停靠页签被拖拽浮出或移空时，自动收起右侧栏并退出全屏（对齐原版 stores.ts）
+  // 最后一个停靠页签被拖拽浮出或移空时，自动收起右侧栏并退出全屏
   if (current_surface_ && current_surface_->expanded && countDockedTabs(*dock_model_) == 0) {
     current_surface_->expanded = false;
     current_surface_->fullscreen = false;
@@ -640,7 +640,7 @@ el::dock::TabId DockWorkbenchState::openFilesTab(el::dock::PaneId preferred_pane
   if (auto existing = dock_model_->findContentTab(L"files", L"workspace-files"); existing.valid()) {
     flashIfAlreadyVisible(*dock_model_, existing);
     dock_model_->activateTab(existing);
-    // 若在引导页中点击了已存在的文件页，揭示已有标签并关闭该引导页（对齐原版 GuideView）
+    // 若在引导页中点击了已存在的文件页，揭示已有标签并关闭该引导页
     if (replace_tab.valid() && replace_tab != existing) {
       if (const auto* rt = dock_model_->findTab(replace_tab); rt && rt->kind == L"guide") {
         const auto snap = *rt;
@@ -769,7 +769,7 @@ void DockWorkbenchState::handleTabClosed(const el::dock::DockTab& tab) {
     }
   }
 
-  // 停靠区最后一个标签被关闭时自动收起右侧栏并退出全屏（对齐原版空停靠区自动收起语义）
+  // 停靠区最后一个标签被关闭时自动收起右侧栏并退出全屏
   if (dock_model_ && current_surface_ && countDockedTabs(*dock_model_) == 0) {
     current_surface_->expanded = false;
     current_surface_->fullscreen = false;
@@ -801,7 +801,7 @@ bool DockWorkbenchState::closeActiveTab() {
   if (!pane || !pane->activeTab.valid()) return false;
   const el::dock::DockTab* tab = dock_model_->findTab(pane->activeTab);
   if (!tab) return false;
-  // 唯一停靠引导页无法关闭，按 Ctrl+W 直接收起整个右侧面板（对齐原版快捷键语义）
+  // 唯一停靠引导页无法关闭，按 Ctrl+W 直接收起整个右侧面板
   if (!tab->closable) {
     if (!pane->isFloat && tab->kind == L"guide" && isExpanded()) {
       setExpanded(false);

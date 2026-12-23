@@ -10,7 +10,7 @@
 
 namespace dsh::agent {
 
-// 默认单条 git 快照/diff 命令硬超时（对齐原版 workspace-changes.timeoutMs = 3000）
+// 默认单条 git 快照/diff 命令硬超时（3000ms）
 inline constexpr int64_t kDefaultWorkspaceChangesTimeoutMs = 3000;
 
 // 回合级本地 Git 工作区变更追踪器：

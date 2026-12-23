@@ -83,7 +83,7 @@ inline constexpr const char* kScriptBootstrapJs = R"JS(
     readText: () => c('dsh/host/clipboard/read_text').then((r) => r.text),
     writeText: (text) => c('dsh/host/clipboard/write_text', { text: String(text) }),
   };
-  // JSON 线上的二进制为 base64；QuickJS 无 atob，这里手写解码以返回 rc.4 的 Uint8Array。
+  // JSON 线上的二进制为 base64；QuickJS 无 atob，这里手写解码以返回 Uint8Array。
   const decodeBase64 = (input) => {
     const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
     const s = String(input == null ? '' : input).replace(/[^A-Za-z0-9+/]/g, '');
@@ -115,7 +115,7 @@ inline constexpr const char* kScriptBootstrapJs = R"JS(
     search: (sessionId, request) => c('dsh/host/workspace_files/search', Object.assign({ sessionId }, request || {})),
   };
 
-  // rc.4 Store seat 的 DSH-N 等价：state 为纯 JSON；actions 是草稿式变更函数 (draft, payload)。
+  // Store seat 的 DSH-N 对应实现：state 为纯 JSON；actions 是草稿式变更函数 (draft, payload)。
   // 动作在插件自己的 QuickJS 运行时内执行，随后经 dsh/host/slots/store_sync 回投宿主槽位注册表并投影到条目字段。
   const seats = new Map();
   let nextSeat = 1;
@@ -150,7 +150,7 @@ inline constexpr const char* kScriptBootstrapJs = R"JS(
     const a = args || {};
     return dispatchSeat(a.seat, a.action, a.payload === undefined ? null : a.payload);
   };
-  // rc.4 inject 语义：工厂可返回 disposer 或 disposer 迭代器（逆序撤销），返回的 disposer 幂等。
+  // inject 语义：工厂可返回 disposer 或 disposer 迭代器（逆序撤销），返回的 disposer 幂等。
   // DSH-N 的原生槽位启动即全部声明，因此未知 name 立即抛普通 Error（不再静默挂起等待）。
   const releaseInject = function(rec) {
     const ds = rec.disposers;
@@ -623,7 +623,7 @@ struct ScriptPluginRuntime::ActorImpl {
     return JS_UNDEFINED;
   }
 
-  // dsh.slots.register(options)：rc.4 SlotCore.register 语义的同步原生绑定，返回幂等 disposer。
+  // dsh.slots.register(options)：SlotCore.register 语义的同步原生绑定，返回幂等 disposer。
   // options.store 若是 defineStore 返回的 StoreSeat（自有属性只有 seatId），这里补上当前 state。
   static JSValue jsSlotsRegister(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     auto* self = static_cast<ActorImpl*>(JS_GetContextOpaque(ctx));
@@ -636,7 +636,7 @@ struct ScriptPluginRuntime::ActorImpl {
     if (!exec::jsToJson(ctx, argv[0], params, err, false) || !params.is_object()) {
       return JS_ThrowTypeError(ctx, "Invalid slot registration: %s", err.c_str());
     }
-    // rc.4 的第二个参数是组件；.dshn 脚本插件用相对 web_root 的 ESM 模块路径投放 React 组件
+    // 第二个参数是组件；.dshn 脚本插件用相对 web_root 的 ESM 模块路径投放 React 组件
     if (argc >= 2 && !JS_IsUndefined(argv[1])) {
       if (!JS_IsString(argv[1])) {
         return JS_ThrowTypeError(
@@ -678,7 +678,7 @@ struct ScriptPluginRuntime::ActorImpl {
       JS_FreeValue(ctx, rid_val);
       return disposer;
     } catch (const std::exception& ex) {
-      // quickjs-ng 将 InternalError 标记为不可捕获；注册冲突/校验失败必须是脚本可 try/catch 的普通 Error（同 rc.4 register 抛 Error）
+      // quickjs-ng 将 InternalError 标记为不可捕获；注册冲突/校验失败必须是脚本可 try/catch 的普通 Error（register 抛 Error）
       return JS_ThrowPlainError(ctx, "dsh.slots.register failed: %s", ex.what());
     }
   }

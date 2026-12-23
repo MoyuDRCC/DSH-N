@@ -8,7 +8,7 @@
 
 namespace dsh::ui {
 
-// Computer Use 专用动作行视图（严格对齐原版 cua/src/client/actions/ActionRow.tsx + action-model.ts + key-notation.ts）
+// Computer Use 专用动作行视图
 void renderCuaActionItem(const std::shared_ptr<AppController>& ctrl,
                          const ChatDisplayItem& item,
                          const DshPalette& pal,

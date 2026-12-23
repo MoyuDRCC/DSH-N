@@ -34,9 +34,9 @@ struct SshHostProfile {
   int64_t updated_at_ms = 0;
 };
 
-// SSH 主机配置存储（与原版 DSH 完全隔离）：
+// SSH 主机配置存储（与 DSH 完全隔离）：
 // - 主机元信息持久化于 $DSH_HOME/dsh-native/ssh_hosts.json；
-// - 密码/私钥口令持久化于独立 0600 凭据文件 $DSH_HOME/dsh-native/.ssh-credentials.yaml，绝不写入原版 .credentials.yaml；
+// - 密码/私钥口令持久化于独立 0600 凭据文件 $DSH_HOME/dsh-native/.ssh-credentials.yaml，绝不写入 .credentials.yaml；
 // - 用户显式新建配置默认 agent_tool_enabled = true；
 // - ~/.ssh/config 自动发现的系统别名默认 agent_tool_enabled = false（防零点击横向渗透）；
 // - 维护无锁原子标志 has_agent_enabled_host_ 供 ITool::isEnabled() O(1) 判定。

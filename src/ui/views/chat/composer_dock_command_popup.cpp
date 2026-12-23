@@ -169,7 +169,7 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
     }
   }
 
-  // 计算每行 Y 坐标以支持分组头、首帧定位当前生效项及精准键盘滚动跟踪（对齐 MenuView 34px 行高）
+  // 计算每行 Y 坐标以支持分组头、首帧定位当前生效项及精准键盘滚动跟踪（34px 行高）
   constexpr float kRowH = 34.f;
   constexpr float kGroupH = 23.f;
   std::vector<float> row_tops(rows.size(), 0.f);
@@ -198,7 +198,7 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
   const float list_max_h = std::max(kRowH, max_card_h - search_h - 12.f);
   const float list_view_h = rows.empty() ? 32.f : std::min(list_max_h, std::max(kRowH, list_total_h));
 
-  // 首次打开时将高亮停在当前生效项并自动滚入视口（对齐原版 PopupSelectController）
+  // 首次打开时将高亮停在当前生效项并自动滚入视口
   if (just_opened) {
     int cur_idx = 0;
     for (size_t i = 0; i < rows.size(); ++i) {
@@ -321,7 +321,7 @@ void renderComposerCommandPopup(const std::shared_ptr<AppController>& ctrl,
   os.onDismiss = [ctrl]() { ctrl->closeComposerCommandPopup(false); };
 
   el::EmitOverlay(os, panel_spec, el::Mod().fixedWidth(card_w).padding(4.f).gapSize(2.f), [&]() {
-    // 顶部自动聚焦搜索输入行（对齐原版 PopupSelectView .search）
+    // 顶部自动聚焦搜索输入行
     el::ui::Key(0xD59001u, [&]() {
       el::ui::InputProps si;
       si.value = q;

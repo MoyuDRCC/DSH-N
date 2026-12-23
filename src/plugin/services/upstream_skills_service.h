@@ -20,7 +20,7 @@
 
 namespace dsh::plugin {
 
-// 固定 commit 的上游技能归档选择与完整性约束
+// 固定 commit 的技能归档选择与完整性约束
 struct UpstreamSkillSet {
   std::string repository;                // GitHub "<owner>/<repo>"
   std::string commit;                    // 固定完整 commit hash
@@ -31,7 +31,7 @@ struct UpstreamSkillSet {
   std::string sha256;                    // 64 位小写 hex 内容级 SHA-256 摘要
 };
 
-// 上游技能注册描述（支持内嵌入口 SKILL.md 文本或磁盘路径，以及 skillsDir 离线目录覆盖）
+// 技能注册描述（支持内嵌入口 SKILL.md 文本或磁盘路径，以及 skillsDir 离线目录覆盖）
 struct UpstreamSkillsRegistration {
   std::string name;                      // 提供方唯一名，同时作为 $DSH_HOME/cache/<name>/desktop/ 目录名
   std::string entry_markdown;            // 优先使用：内嵌入口 SKILL.md 原文（含 YAML frontmatter）
@@ -42,7 +42,7 @@ struct UpstreamSkillsRegistration {
   int64_t timeout_ms = 0;                           // 单源总超时（<=0 使用服务默认 120s）
 };
 
-// 上游技能托管服务：
+// 技能托管服务：
 // - 从固定 commit GitHub tarball 流式下载并按多源顺序回退（单源总超时 120s，禁止 HTTPS 降级）；
 // - 经 compat::TarGzArchive::extractFiltered 强校单顶层目录、路径安全、无链接、必含 LICENSE、字节上限与内容级 SHA-256；
 // - 通过同目录临时 staging + rename 原子发布至 $DSH_HOME/cache/<name>/desktop/skills-<sha256[:16]>；
@@ -89,7 +89,7 @@ public:
   UpstreamSkillsService(const UpstreamSkillsService&) = delete;
   UpstreamSkillsService& operator=(const UpstreamSkillsService&) = delete;
 
-  // 注册上游技能：若本地已就绪则立即对 DynamicSkillRegistry 可见并异步清理旧 pin；否则立即启动后台下载
+  // 注册技能：若本地已就绪则立即对 DynamicSkillRegistry 可见并异步清理旧 pin；否则立即启动后台下载
   Result<Handle> registerSkills(UpstreamSkillsRegistration reg);
   void unregisterSkills(std::string_view name);
 

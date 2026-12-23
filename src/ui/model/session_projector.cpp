@@ -224,7 +224,7 @@ void SessionViewProjector::flushPendingAttemptAsInterrupted(int turn_num, uint64
     r.step = pending_attempt_.step;
     r.kind = ChatDisplayItem::Kind::Reasoning;
     r.title = en ? L"Think" : L"思考";
-    // 对齐原版 ReasoningRow：中断思考同样提取首个非空行并剥离粗体标记
+    // 中断思考同样提取首个非空行并剥离粗体标记
     std::string r_preview;
     {
       size_t pos = 0;

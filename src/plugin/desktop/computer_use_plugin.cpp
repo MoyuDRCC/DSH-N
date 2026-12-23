@@ -373,7 +373,7 @@ public:
       }
     }
 
-    // 仅显式请求 Level 1 系统键鼠（use_system_input=true）时执行每会话二次审批；scroll 按上游语义不单独申请
+    // 仅显式请求 Level 1 系统键鼠（use_system_input=true）时执行每会话二次审批；scroll 不单独申请
     if (!cfg.block_system_input && requires_sys && cfg.require_system_input_approval) {
       auto sys_auth = hub_->consent().ensureSystemInputAuthorized(
           ctx.session_id, ctx.call_id, ctx.delegation_depth, ctx.interaction, ctx.stop);
@@ -473,7 +473,7 @@ public:
 
       std::string body;
       if (!external_ids.empty()) {
-        // 外部输入沿用上游提示句式
+        // 外部输入沿用提示句式
         body += "A user or an automated program interacted with " +
                 std::string(external_ids.size() == 1 ? "window " : "windows ") + formatIds(external_ids) + ".";
         if (external_ids.size() == 1) body += " Check its current state before acting on an earlier observation.";
@@ -510,7 +510,7 @@ public:
       }
     }
 
-    // 仍有按住输入时附带跨轮提醒：经 native getHeldInputs 读取结构化条目，并由原版 held-inputs.ts 的句式渲染。
+    // 仍有按住输入时附带跨轮提醒：经 native getHeldInputs 读取结构化条目，并按 held-inputs 的句式渲染。
     if (!tr.is_error) {
       const std::string notice = renderCuaHeldInputsNotice(hub_->heldInputs(ctx.session_id), false);
       if (!notice.empty()) {
@@ -530,7 +530,7 @@ private:
   std::shared_ptr<CuaRuntimeHub> hub_;
 };
 
-// 上游 raw cua 工具：严格协议输入、旧引擎调度与结果收窄，PTC 主 SDK 中暴露为 tools.cua
+// raw cua 工具：严格协议输入、旧引擎调度与结果收窄，PTC 主 SDK 中暴露为 tools.cua
 class CuaProtocolTool final : public agent::ITool {
 public:
   CuaProtocolTool(std::shared_ptr<CuaRuntimeHub> hub, std::shared_ptr<ComputerUseTool> legacy)
@@ -580,7 +580,7 @@ public:
     if (!request) return {"INVALID_ARGUMENT: " + err, true};
     auto legacy_args = cuaRequestToLegacyArgs(*request, err);
     if (!legacy_args) return {"INVALID_ARGUMENT: " + err, true};
-    // 上游 maxAppMatches 属于 Host 注入的 provider 配置，不是模型请求字段
+    // maxAppMatches 属于 Host 注入的 provider 配置，不是模型请求字段
     if (request->method == "findApps" && !legacy_args->contains("max_matches")) {
       (*legacy_args)["max_matches"] = hub_->config().max_app_matches;
     }
@@ -762,7 +762,7 @@ public:
     auto hub = hub_;
     auto phost = program_host_;
     ctx.provideService<CuaAccessService>(hub);
-    // 宿主 native 控制通道（原版 CuaAccess / held-inputs 直连 NativeClient 的进程内对等面）：
+    // 宿主 native 控制通道（CuaAccess / held-inputs 直连 NativeClient 的进程内对等面）：
     // 仅暴露 NativeOnlyOperations 六方法，不注册为工具，模型 cua 请求不会路由到该服务。
     ctx.provideService<CuaNativeControl>(hub);
     ctx.defer([this, hub]() {

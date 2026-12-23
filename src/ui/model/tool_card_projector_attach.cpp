@@ -72,7 +72,7 @@ void ToolCardProjector::attachToolResult(const std::string& output_utf8,
     } else if (m.contains("sessionId") && m["sessionId"].is_string()) {
       item.subagent_session_id = m["sessionId"].get<std::string>();
     }
-    // 完整保留原版与原生工具结果 meta（含 sources/files/paths/lines/totalLines/qa/cardType/planReview/timeline），
+    // 完整保留工具结果 meta（含 sources/files/paths/lines/totalLines/qa/cardType/planReview/timeline），
     // 若运行中工作流已投影出含成员对象的 phases，避免被扁平字符串数组覆盖
     {
       nlohmann::json merged = m;
@@ -149,7 +149,7 @@ void ToolCardProjector::attachToolResult(const std::string& output_utf8,
     }
   }
 
-  // 解析原版 DSH ask_user_question tool/result JSON（{"answers":[{"id","selected","custom"}]} 或 object map）
+  // 解析 ask_user_question tool/result JSON（{"answers":[{"id","selected","custom"}]} 或 object map）
   if (item.tool_variant == ToolVariant::Question && !item.questions.empty() && !output_utf8.empty()) {
     try {
       const auto pj = nlohmann::json::parse(output_utf8);
@@ -211,7 +211,7 @@ void ToolCardProjector::attachToolResult(const std::string& output_utf8,
     }
   }
 
-  // 失败工具首行错误摘要（对齐原版 ToolRow errorSummary：折叠态直接展示失败首行原因）
+  // 失败工具首行错误摘要（折叠态直接展示失败首行原因）
   if (item.is_error && !item.tool_output_utf8.empty()) {
     size_t pos = 0;
     while (pos < item.tool_output_utf8.size()) {

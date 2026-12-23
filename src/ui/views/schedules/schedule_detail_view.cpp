@@ -235,7 +235,7 @@ void renderScheduleDetailView(const std::shared_ptr<AppController>& ctrl,
               });
               el::ui::Box(el::Mod().growWeight(1.f));
 
-              // 暂停 / 恢复 28×28 图标按钮（未保存修改或运行中禁用，对齐原版 TaskDetail）
+              // 暂停 / 恢复 28×28 图标按钮（未保存修改或运行中禁用）
               if (task && !task->finished) {
                 el::ui::Key(0x44455053u, [&]() {
                   const bool paused = task->paused;

@@ -19,7 +19,7 @@
 
 namespace dsh::llm {
 
-// 对齐上游 @deepseek-ai/dsh-llm-deepseek files-v3.json 记录结构（时间戳均为毫秒）
+// files-v3.json 记录结构（时间戳均为毫秒）
 struct DeepSeekUploadRecord {
   std::string scope;          // 64-hex SHA256(messagesApiRoot + '\0' + sortedAuthHeadersJson)
   std::string attachment_id;  // "sha256:<64hex>"

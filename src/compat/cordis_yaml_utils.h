@@ -10,9 +10,9 @@
 
 namespace dsh::compat::yaml {
 
-// 按 rc.4 Include 方言解析一份 loader patch 列表（顶层 YAML 数组或等价 JSON）：
+// 按 Include 方言解析一份 loader patch 列表（顶层 YAML 数组或等价 JSON）：
 // - 块/流式映射与序列、引号标量、块标量、注释与 UTF-8 BOM；
-// - `!!js` 标量保留为 {"__jsExpr": "<源码>"}（与 rc.4 运行时同一标记对象，本机不执行）；
+// - `!!js` 标量保留为 {"__jsExpr": "<源码>"}（与运行时同一标记对象，本机不执行）；
 // - entry_lines 给出顶层每个 patch 条目的起始行号（1 起），用于诊断定位。
 struct EntryYamlDocument {
   nlohmann::ordered_json value = nlohmann::ordered_json::array();
@@ -42,7 +42,7 @@ std::string indentStr(int n);
 std::string unquote(std::string_view raw);
 bool splitKeyValue(std::string_view trimmed, std::string& out_key, std::string& out_val);
 
-// 编码为原版 js-yaml 严格可解析的 YAML 标量 / 键名
+// 编码为 js-yaml 严格可解析的 YAML 标量 / 键名
 std::string formatScalar(std::string_view val, bool raw_literal = false);
 std::string formatKey(std::string_view key);
 std::string formatDoubleClean(double v);

@@ -737,7 +737,7 @@ ParseAdapterResult parseKimiCodeJsonRaw(std::string_view raw_text) {
     return out;
   }
 
-  // 对齐原版 kimi-code.ts：仅读取 transport（不读 type），缺省按 command/url 推断，校验 local 执行器与环境
+  // 仅读取 transport（不读 type），缺省按 command/url 推断，校验 local 执行器与环境
   for (const auto& [name, entry] : doc["mcpServers"].items()) {
     FoundRawServer item;
     item.name = name;
@@ -822,7 +822,7 @@ ParseAdapterResult parseZCodeJsonRaw(std::string_view raw_text) {
     return out;
   }
 
-  // 对齐原版 zcode.ts：兼容 http / remote / streamableHttp 远端类型与 enabled / enable 开关
+  // 兼容 http / remote / streamableHttp 远端类型与 enabled / enable 开关
   for (const auto& [name, entry] : mcp_obj["servers"].items()) {
     FoundRawServer item;
     item.name = name;

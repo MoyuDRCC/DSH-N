@@ -160,7 +160,7 @@ void eraseAnthropicCacheControl(nlohmann::json& body) {
   }
 }
 
-// 将 rc.4 thinkingBudgets 映射到当前 canonical effort（xhigh/max 归入 high，与 pi-ai clampReasoning 一致）。
+// 将 thinkingBudgets 映射到当前 canonical effort（xhigh/max 归入 high）。
 std::optional<int64_t> pickThinkingBudget(const compat::ThinkingBudgets& tb, std::string_view canonical_effort) {
   if (canonical_effort == "minimal") return tb.minimal;
   if (canonical_effort == "low") return tb.low;
@@ -169,7 +169,7 @@ std::optional<int64_t> pickThinkingBudget(const compat::ThinkingBudgets& tb, std
   return std::nullopt;
 }
 
-// 对应 pi-ai google-shared.ts usesGoogleThinkingLevel：Gemini 3/4、flash-latest、Gemma 4 用离散 thinkingLevel，
+// Gemini 3/4、flash-latest、Gemma 4 用离散 thinkingLevel，
 // 其余（含 2.5 系列）走 token 预算 thinkingBudget。
 bool usesGeminiThinkingLevel(std::string_view model_id) {
   std::string id(model_id);
@@ -198,8 +198,8 @@ bool usesGeminiThinkingLevel(std::string_view model_id) {
   return false;
 }
 
-// 对齐 pi-ai 1.9.0 azure-openai-config.js：Azure 主机上的裸路径/错误路径归一为 /openai/v1。
-// 保留端口与查询串（上游仅在把 Azure 主机归一为 /openai/v1 时清空 search）；host:port 的主机名判定忽略端口。
+// Azure 主机上的裸路径/错误路径归一为 /openai/v1。
+// 保留端口与查询串（仅在把 Azure 主机归一为 /openai/v1 时清空 search）；host:port 的主机名判定忽略端口。
 std::string normalizeAzureBaseUrl(std::string base) {
   base = trimAsciiCopy(base);
   const size_t scheme = base.find("://");

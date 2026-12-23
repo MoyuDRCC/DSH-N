@@ -215,7 +215,7 @@ public:
       return {"AttachmentStore is unavailable in current execution context", true};
     }
 
-    // 对齐原版：显式扩展名必须是受支持的图片格式；无扩展名时交由文件签名判断
+    // 显式扩展名必须是受支持的图片格式；无扩展名时交由文件签名判断
     const size_t slash = raw_path.find_last_of("/\\");
     const size_t dot = raw_path.find_last_of('.');
     // Node path.extname 语义：无目录的点文件（.hidden/.png）没有扩展名
@@ -271,7 +271,7 @@ public:
     if (!normalized) {
       return {normalized.error().code + ": " + normalized.error().message + " (" + raw_path + ")", true};
     }
-    // 原版在完整解码和限额检查之后才比对扩展名声明与源文件类型
+    // 在完整解码和限额检查之后才比对扩展名声明与源文件类型
     if (has_declared_ext) {
       const auto meta = compat::inspectImageBytes(bytes);
       std::string ext = raw_path.substr(dot);

@@ -328,7 +328,7 @@ std::string_view severityText(int n) noexcept {
   return (n >= kOtlpSeverityError) ? "ERROR" : (n >= kOtlpSeverityWarn ? "WARN" : "INFO");
 }
 
-// 规范事件信封序列化（与 ds_session_log_slice.cpp 及原版 session-log-batch 对齐）
+// 规范事件信封序列化
 nlohmann::json serializeWireEvent(const SessionEvent& ev, nlohmann::json redacted_data) {
   nlohmann::json out = {{"type", ev.type}, {"seq", ev.seq}, {"time", ev.time_ms}, {"data", std::move(redacted_data)}};
   const bool ignorable = ev.ignorable || !isUpstreamKnownSessionEventType(ev.type);

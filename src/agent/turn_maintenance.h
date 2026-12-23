@@ -33,7 +33,7 @@ std::optional<compat::SessionEvent> buildBatchImageOffloadEvent(
 ScopedToolFilter mergeToolFilters(const ScopedToolFilter& preset_filter,
                                   const ScopedToolFilter& session_filter);
 
-// 对齐原版 compaction-basic：按可用上下文窗口 16% 动态缩放尾部保留预算（不超过触发阈值一半）
+// 按可用上下文窗口 16% 动态缩放尾部保留预算（不超过触发阈值一半）
 int64_t computeScaledRetainTokens(int64_t ctx_win,
                                   int max_out_tokens,
                                   int64_t compact_trigger,
@@ -51,7 +51,7 @@ compat::SessionEvent buildAbortedAssistantEvent(const llm::AssistantStreamAccumu
                                                 int step,
                                                 int64_t now_ms);
 
-// 构造 llm/retry 与 llm/retry-started 审计事件（严格对齐原版 @deepseek-ai/dsh-llm-retry 结构）
+// 构造 llm/retry 与 llm/retry-started 审计事件
 compat::SessionEvent buildLlmRetryEvent(int turn,
                                         int step,
                                         std::string_view retry_id,

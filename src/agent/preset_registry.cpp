@@ -209,7 +209,7 @@ std::string AgentPresetRegistry::normalizePresetId(std::string_view raw_id) {
 std::vector<AgentPresetDescriptor> AgentPresetRegistry::buildBuiltInPresets() {
   std::vector<AgentPresetDescriptor> list;
 
-  // 1) 标准模式 (standard) —— 对齐原版 standard.patch.yml
+  // 1) 标准模式 (standard)
   {
     AgentPresetDescriptor p;
     p.id = "standard";
@@ -229,7 +229,7 @@ std::vector<AgentPresetDescriptor> AgentPresetRegistry::buildBuiltInPresets() {
     list.push_back(std::move(p));
   }
 
-  // 2) 聊天模式 (chat) —— 对齐原版 0.3.0 chat.patch.yml（独占 DeepSeek 人设 + latest-reminder + 仅联网搜索/读链接）
+  // 2) 聊天模式 (chat)（独占 DeepSeek 人设 + latest-reminder + 仅联网搜索/读链接）
   {
     AgentPresetDescriptor p;
     p.id = "chat";
@@ -252,7 +252,7 @@ std::vector<AgentPresetDescriptor> AgentPresetRegistry::buildBuiltInPresets() {
     list.push_back(std::move(p));
   }
 
-  // 3) PTC 模式 (ptc) —— 对齐原版 ptc.patch.yml（通过 run_code 编写 TypeScript 程序批量编排工具并在进上下文前本地聚合过滤）
+  // 3) PTC 模式 (ptc)（通过 run_code 编写 TypeScript 程序批量编排工具并在进上下文前本地聚合过滤）
   {
     AgentPresetDescriptor p;
     p.id = "ptc";
@@ -273,7 +273,7 @@ std::vector<AgentPresetDescriptor> AgentPresetRegistry::buildBuiltInPresets() {
     list.push_back(std::move(p));
   }
 
-  // 4) 极简模式 (minimal) —— 对齐原版 minimal.patch.yml（仅终端 pwsh/bash + read_image，不注入 AGENTS.md / Skills / Plan）
+  // 4) 极简模式 (minimal)（仅终端 pwsh/bash + read_image，不注入 AGENTS.md / Skills / Plan）
   {
     AgentPresetDescriptor p;
     p.id = "minimal";
@@ -294,7 +294,7 @@ std::vector<AgentPresetDescriptor> AgentPresetRegistry::buildBuiltInPresets() {
     list.push_back(std::move(p));
   }
 
-  // 5) 创造模式 (cordis) —— 对齐原版 cordis.patch.yml，通过对话为 DSH 创建插件包、技能与自定义预设模式
+  // 5) 创造模式 (cordis)：通过对话为 DSH 创建插件包、技能与自定义预设模式
   {
     AgentPresetDescriptor p;
     p.id = "cordis";
@@ -320,7 +320,7 @@ std::vector<AgentPresetDescriptor> AgentPresetRegistry::buildBuiltInPresets() {
     p.load_skills = true;
     p.allow_plan_mode = true;
     p.requires_coding_tools = false;
-    // 对齐原版 cordis.patch.yml：创造模式排除行动卡推荐技能，避免引导切出创造流程
+    // 创造模式排除行动卡推荐技能，避免引导切出创造流程
     p.excluded_skills = {"official-plugins", "personalized-pages"};
     p.raw_declaration = formatPresetDeclarationJson(p);
     list.push_back(std::move(p));
@@ -516,7 +516,7 @@ void AgentPresetRegistry::unregisterBundlePresets(std::string_view plugin_id) {
 
 std::vector<AgentPresetDescriptor> AgentPresetRegistry::listAll(bool include_coding_only) const {
   std::scoped_lock lk(mu_);
-  // 仅健康的自定义预设允许按原版覆盖语义替换同名内置预设；损坏文件独立展示在「自定义」分组而不破坏内置预设可用性
+  // 仅健康的自定义预设允许按覆盖语义替换同名内置预设；损坏文件独立展示在「自定义」分组而不破坏内置预设可用性
   std::unordered_set<std::string> overridden_ids;
   for (const auto& u : user_presets_) {
     if (!u.isBroken()) overridden_ids.insert(u.id);

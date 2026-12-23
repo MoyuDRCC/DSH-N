@@ -230,7 +230,7 @@ Result<bool> AgentLoop::compactHistoryWithOptions(const CompactOptions& opts, st
     return RequestHeaderTracker(snap).previousHeaderTools();
   });
   const auto hooks = makeCompactionTxHooks();
-  // 对齐原版 compactNow：手动 /compact 使用 retain=0 强制执行一次有效压缩
+  // 手动 /compact 使用 retain=0 强制执行一次有效压缩
   auto tx = runLlmCompactionTransactionCore(
       hooks, 0, loop_opts.selection, prev_tools, std::nullopt, loop_opts.context_gov.summary_max_tokens,
       opts.focus_instructions, opts.source_command_id, turn_stop_src_.get_token());

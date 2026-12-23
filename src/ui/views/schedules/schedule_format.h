@@ -85,7 +85,7 @@ std::wstring formatScheduleFrequencyFromJson(const nlohmann::json& j,
                                              bool en,
                                              std::string_view system_tz);
 
-// 格式化「绝对时间 + (相对倒计时)」对（与原版 nextRunParts 保持一致）
+// 格式化「绝对时间 + (相对倒计时)」对
 NextRunDisplay formatNextRunParts(int64_t target_ms, int64_t now_ms, bool en);
 
 // 格式化投递历史时间戳（在任务时区内显示，跨年时附带年份）
@@ -128,7 +128,7 @@ void splitInstantInZone(int64_t utc_ms,
                         std::string& out_date,
                         std::string& out_time);
 
-// 跨页签/切页持久化的单任务草稿与运行记录分页状态（对齐原版 detail-draft-store.ts）
+// 跨页签/切页持久化的单任务草稿与运行记录分页状态
 struct ScheduleDraftEntry {
   bool initialized = false;
   ScheduleEditorDraft draft;

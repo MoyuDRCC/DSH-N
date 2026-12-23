@@ -157,7 +157,7 @@ SessionListPreview SessionStore::readListPreview(const std::filesystem::path& lo
   std::string fallback_title;
   std::string first_user;
 
-  // 精确对齐原版 sessionListMetadata：turn/start 判定非空白，user/message(source.kind=="user") 更新 lastPromptAt
+  // 会话列表元数据：turn/start 判定非空白，user/message(source.kind=="user") 更新 lastPromptAt
   auto inspectLine = [&](std::string_view line) -> bool {
     if (line.find("\"session/title\"") == std::string_view::npos &&
         line.find("\"user/message\"") == std::string_view::npos &&
@@ -343,7 +343,7 @@ Result<MigrationPhysicalLog> readPhysicalLogForMigration(const std::filesystem::
                        "Session migration refused: source has a torn tail");
   };
   if (comp == LogCompression::Zstd) {
-    // 原版允许一条 JSONL 记录跨 Zstd 帧：按帧顺序把明文视为连续字节流，只有遇到换行才切成一条记录；
+    // 允许一条 JSONL 记录跨 Zstd 帧：按帧顺序把明文视为连续字节流，只有遇到换行才切成一条记录；
     // 帧尾残留的半行留在 carry 等下一帧续上。EOF 仍无换行才是 torn tail。
     std::string carry;
     auto consume = [&](std::string_view chunk) {
@@ -446,7 +446,7 @@ bool looksLikeUnmigratedV4(const SessionEvent& ev) {
 }
 
 // 收集某个会话的外部历史子会话证据：同一 sessions 根下所有 origin=subagent 且 parentSession==父会话 id 的会话。
-// 形状对齐 rc.4 historicalChildCatalogSource / prepareCatalogFacts：
+// 形状同 historicalChildCatalogSource / prepareCatalogFacts：
 // {childId, childCreatedAt, descriptorCount, descriptor, sourcePath}。
 // 子会话损坏/解码失败时仍保留其身份（descriptorCount:0, descriptor:null），迁移会落成 mode:"unknown" 的目录条目。
 std::vector<nlohmann::json> collectHistoricalChildFacts(const SessionStore& store, const std::string& parent_id) {

@@ -146,7 +146,7 @@ public:
   // 4) 注册会话执行世界 scheme 提供者
   void registerWorldProvider(std::string scheme, exec::WorldProvider provider);
 
-  // 5) 向指定活跃会话写入插件命名空间事件（按原版规范落盘为 "plugin:<pluginId>/<event_name>" 且 ignorable: true）
+  // 5) 向指定活跃会话写入插件命名空间事件（落盘为 "plugin:<pluginId>/<event_name>" 且 ignorable: true）
   Result<void> emitSessionPluginEvent(std::string_view session_id,
                                       std::string_view event_name,
                                       nlohmann::json data);

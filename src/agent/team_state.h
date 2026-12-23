@@ -13,7 +13,7 @@
 
 namespace dsh::agent {
 
-// 持久化共享任务快照（对齐 TeamTaskSnapshot v2）
+// 持久化共享任务快照（TeamTaskSnapshot v2）
 struct TeamTaskSnapshot {
   std::string id;
   uint64_t revision = 1;

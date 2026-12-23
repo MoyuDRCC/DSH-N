@@ -113,7 +113,7 @@ public:
         return {"FS_NOT_REGULAR_FILE: Cannot present " + raw_path + ": not a regular file", true};
       }
 
-      // 严格对齐原版 PresentedFile：仅持久化 { path, description? }
+      // 仅持久化 { path, description? }
       nlohmann::json entry = {{"path", *resolved}};
       if (item.contains("description") && item["description"].is_string() &&
           !item["description"].get<std::string>().empty()) {

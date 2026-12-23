@@ -187,7 +187,7 @@ el::Color subtleShimmerHighlight(el::Color base, bool dark) noexcept {
 
 namespace {
 
-// 注册对齐原版 shiki.css 10 色明暗词法与紧凑三级灰模式的代码高亮主题
+// 注册 10 色明暗词法与紧凑三级灰模式的代码高亮主题
 void registerDshCodeThemesOnce() {
   static const bool registered = []() {
     el::ui::CodeTheme light = el::ui::FindCodeTheme(L"vs");
@@ -245,7 +245,7 @@ void registerDshCodeThemesOnce() {
 void registerDshDynamicSurfaceTokensOnce() {
   static const bool registered = []() {
     auto& th = el::Theme::current();
-    // 对齐原版 Modal 28px 圆角无分割线/无硬边框、5px 通透中性墨色滚动条与毛玻璃菜单表面
+    // Modal 28px 圆角无分割线/无硬边框、5px 通透中性墨色滚动条与毛玻璃菜单表面
     th.registerNumberToken("dialog.radius", "28", "28");
     th.registerNumberToken("dialog.border", "0", "0");
     th.registerNumberToken("dialog.dividers", "0", "0");
@@ -271,7 +271,7 @@ void applyDshThemeTokens(bool dark,
   std::string err;
   auto setTok = [&](const char* k, const char* v) { th.setOverride(k, v, &chg, &err); };
 
-  // 对齐原版圆角、尺寸、动效节奏与发丝描边体系（Button sm 28/r8、md 36/r12，Input 32/r12，Card r20，Modal pad 24）
+  // 圆角、尺寸、动效节奏与发丝描边体系（Button sm 28/r8、md 36/r12，Input 32/r12，Card r20，Modal pad 24）
   setTok("button.radius", "12");
   setTok("button.height.sm", "28");
   setTok("button.height.md", "36");

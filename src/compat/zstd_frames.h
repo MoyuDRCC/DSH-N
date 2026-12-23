@@ -34,7 +34,7 @@ struct ZstdStreamSummary {
   bool stopped_early = false;
 };
 
-// 将一段明文压缩为带 4 字节 Content Checksum 的单个 Zstd 帧（精确对齐 dsh zstd.ts）
+// 将一段明文压缩为带 4 字节 Content Checksum 的单个 Zstd 帧
 Result<std::string> compressZstdFrame(std::string_view plaintext, int compression_level = 3);
 
 // 仅解压第一个 Zstd 帧（用于侧边栏快速扫描 SessionHeader，避免全文件解压）

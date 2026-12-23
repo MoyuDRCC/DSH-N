@@ -30,7 +30,7 @@ struct CliCommandFailure {
   std::string command_id;
   std::optional<int> exit_code;
 
-  // 对齐原版 failureDetails：无退出码返回 {command_id}，否则返回 {command_id, "exit <N>"}
+  // failureDetails：无退出码返回 {command_id}，否则返回 {command_id, "exit <N>"}
   std::vector<std::string> toDetails() const;
 };
 
@@ -73,7 +73,7 @@ public:
   // 提议浏览器授权链接：强校验 HTTPS + 无内嵌凭据 + 命中 authorization_hosts（精确或子域匹配）
   virtual bool offer(std::string_view url) = 0;
 
-  // 运行一条受控 CLI 子命令，并自动登记 { command_id, exit_code } 作为失败时的脱敏排障信息
+  // 运行一条受控 CLI 子命令，并自动登记 { command_id, exit_code } 作为失败时的脱敏诊断信息
   virtual Result<CliProcessResult> run(std::string_view command_id,
                                        const std::vector<std::string>& args,
                                        std::stop_token stop,
@@ -83,7 +83,7 @@ public:
   virtual void publish(nlohmann::json account) = 0;
 };
 
-// 检查前前置准备（如按需下载 CLI 二进制或上游技能）
+// 检查前前置准备（如按需下载 CLI 二进制或技能）
 struct CliAccountPreparation {
   std::string phase = "downloading";
   nlohmann::json unprepared_account = nlohmann::json::object();
@@ -95,7 +95,7 @@ struct CliAccountPreparation {
 struct CliAccountRegistration {
   std::string name;                  // 短名，如 "feishu"（上下文名 "<name>:cli" 全局唯一）
   std::string plugin_id;             // 对应 DSH-N 插件 ID，如 "feishu"
-  std::string package_name;          // 原版包名，如 "@deepseek-ai/dsh-feishu"（账号主键，为空则回退 plugin_id）
+  std::string package_name;          // 包名（账号主键，为空则回退 plugin_id）
   std::string product;               // 展示产品名，如 "Feishu" / "WeCom" / "DingTalk" / "Tencent Meeting"
   std::string program;               // CLI 程序名，如 "lark-cli" / "wecom-cli" / "dws" / "tmeet"
   std::function<std::filesystem::path()> executable_fn;  // 解析绝对可执行路径
@@ -117,7 +117,7 @@ struct CliAccountRegistration {
 // CLI 账号统一托管服务：
 // - 单账号操作严格串行互斥，全部阻塞执行卸载至 PluginManager 的 connector_io_pool_；
 // - O(1) 非阻塞注销：同步置 retired、广播取消、摘除账号与路径上下文，子进程收尾异步完成；
-// - 提供 PLUGIN_CLIS(220) 运行时路径上下文生成（Windows PowerShell / POSIX 双格式精确对齐原版）。
+// - 提供 PLUGIN_CLIS(220) 运行时路径上下文生成（Windows PowerShell / POSIX 双格式）。
 class CliAccountService : public std::enable_shared_from_this<CliAccountService> {
 public:
   // RAII 句柄：供插件查询/发布/刷新自身账号，析构时自动执行 O(1) 非阻塞注销
@@ -166,7 +166,7 @@ public:
   static bool isTrustedAuthorizationUrl(std::string_view url,
                                         const std::vector<std::string>& allowed_hosts) noexcept;
 
-  // 生成单条 CLI 路径上下文正文（Exact Copy 对齐原版 cli-account/src/context.ts）
+  // 生成单条 CLI 路径上下文正文
   static std::string formatCliPathContextText(std::string_view product,
                                               std::string_view program,
                                               const std::filesystem::path& executable,

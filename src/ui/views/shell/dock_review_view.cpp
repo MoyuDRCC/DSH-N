@@ -86,7 +86,7 @@ void renderWrappedDiffBody(const std::shared_ptr<AppController>& ctrl,
           const bool right_add = (row.kind == el::editor::DiffRowKind::Added ||
                                   row.kind == el::editor::DiffRowKind::Modified);
           el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Stretch), [&]() {
-            // 左栏（修改前，增删行左侧带 3px 原版 marker 条）
+            // 左栏（修改前，增删行左侧带 3px marker 条）
             el::ui::Row(
                 el::Mod()
                     .growWeight(1.f)
@@ -114,7 +114,7 @@ void renderWrappedDiffBody(const std::shared_ptr<AppController>& ctrl,
 
             el::ui::Box(el::Mod().fixedWidth(1.f).background(pal.border_l1));
 
-            // 右栏（修改后，新增行左侧带 3px 原版 marker 条）
+            // 右栏（修改后，新增行左侧带 3px marker 条）
             el::ui::Row(
                 el::Mod()
                     .growWeight(1.f)
@@ -292,7 +292,7 @@ void renderTurnDiffReviewDockTab(const std::shared_ptr<AppController>& ctrl,
   auto file_menu_open = el::ui::UseState(false);
   auto split_rot_anim = el::ui::UseMemo<std::shared_ptr<SmoothTransition>>(
       1u, []() { return std::make_shared<SmoothTransition>(); });
-  // 对齐原版 ReviewView：并排(0°) 与 单栏(90°) 之间 180ms 平滑旋转
+  // 并排(0°) 与 单栏(90°) 之间 180ms 平滑旋转
   const float split_rot_deg =
       stepSmoothTransition(split_rot_anim, state->side_by_side ? 0.f : 90.f, 180.0);
 
@@ -319,7 +319,7 @@ void renderTurnDiffReviewDockTab(const std::shared_ptr<AppController>& ctrl,
   }
 
   el::ui::Column(el::Mod().fillMaxSize().background(pal.bg_canvas), [&]() {
-    // 顶部 38px 工具栏（对齐原版 ReviewView：文件下拉选择器 + +/- 计数 + 90° 旋转分栏图标 + 自动换行 + 打开）
+    // 顶部 38px 工具栏（文件下拉选择器 + +/- 计数 + 90° 旋转分栏图标 + 自动换行 + 打开）
     el::ui::Row(
         el::Mod()
             .fillMaxWidth()

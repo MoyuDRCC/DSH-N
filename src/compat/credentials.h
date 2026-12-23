@@ -29,7 +29,7 @@ struct ResolvedCredential {
 struct CredentialStatusInfo {
   bool configured = false;
   CredentialSource source = CredentialSource::ManagedFile;
-  std::string masked;           // 对齐原版 maskCredential（仅 ManagedFile 提供掩码预览，绝不暴露明文）
+  std::string masked;           // 仅 ManagedFile 提供掩码预览，绝不暴露明文
   bool has_env_fallback = false; // 进程环境或 .env 中是否存在该凭据回退（清除托管密钥后仍可用）
 };
 
@@ -56,10 +56,10 @@ public:
   // 列举 .credentials.yaml 中已保存的 ref 名称（绝不返回明文值）
   Result<std::vector<std::string>> listManagedRefs() const;
 
-  // 校验 refs 键名是否符合原版 DSH 的 POSIX 标识符规范（^[A-Za-z_][A-Za-z0-9_]*$）
+  // 校验 refs 键名是否符合 POSIX 标识符规范（^[A-Za-z_][A-Za-z0-9_]*$）
   static bool isValidRefName(std::string_view ref) noexcept;
 
-  // 校验 records 键名是否符合原版 DSH 规范（<scope>/<id>，每段 ^[a-z][a-z0-9-]*$）
+  // 校验 records 键名是否符合规范（<scope>/<id>，每段 ^[a-z][a-z0-9-]*$）
   static bool isValidRecordKey(std::string_view key) noexcept;
   static std::string normalizeCredentialKeySegment(std::string_view raw);
 
@@ -69,7 +69,7 @@ public:
   // 删除 .credentials.yaml 中的某个 ref
   Result<void> unsetRef(std::string_view ref);
 
-  // 原版 records.<scope>/<id> (kind: grant) 兼容读写接口
+  // records.<scope>/<id> (kind: grant) 兼容读写接口
   // 用于持久化 deepseek-account-platform/default、device 及 mcp-client/<id> OAuth 授权
   using GrantPayload = std::unordered_map<std::string, std::string>;
   Result<std::optional<GrantPayload>> readGrantRecord(std::string_view key) const;
@@ -89,7 +89,7 @@ public:
   Result<ApiKeyEnvMap> readApiKeyRecordEnv(std::string_view key) const;
   Result<void> writeApiKeyRecord(std::string_view key, std::string_view secret,
                                  const ApiKeyEnvMap& env = {});
-  // 完整形状：key 可缺省（上游 Bedrock 凭据链 / Vertex ADC 的 api-key 记录只有 env 或什么都没有）
+  // 完整形状：key 可缺省（Bedrock 凭据链 / Vertex ADC 的 api-key 记录只有 env 或什么都没有）
   struct ApiKeyRecordView {
     std::optional<std::string> key;
     ApiKeyEnvMap env;

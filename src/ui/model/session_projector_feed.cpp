@@ -129,7 +129,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     applySurfaceLedger(ev.type, ev.seq, ev_bytes, ev.surface_op, cid, cmd_id);
   }
 
-  // 对齐原版 SystemPromptRow：首条初始完整 system/message 隐藏，对话中段带 sections 归属的增量更新在对话流中可见
+  // 首条初始完整 system/message 隐藏，对话中段带 sections 归属的增量更新在对话流中可见
   if (ev.type == "system/message" && ev.data.is_object()) {
     const nlohmann::json& mj = (ev.data.contains("message") && ev.data["message"].is_object())
                                    ? ev.data["message"]
@@ -302,7 +302,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     return;
   }
 
-  // 活跃目标状态投影（兼容原版 goal/change 墓碑/phase 与 DSH-N goal/update 载荷）
+  // 活跃目标状态投影（兼容 goal/change 墓碑/phase 与 goal/update 载荷）
   if ((ev.type == "goal/update" || ev.type == "goal/change") && ev.data.is_object()) {
     if (safeJsonStr(ev.data, "operation") == "clear") {
       active_goal_.reset();
@@ -459,7 +459,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       pending_team_cmds_[cmd_id] = PendingTeamCmd{ev.seq, cmd_turn, args};
       return;
     }
-    // 对齐原版 ManualCompactionNodeView：/compact 命令与压缩节点合并呈现，不额外渲染独立 Command 行
+    // /compact 命令与压缩节点合并呈现，不额外渲染独立 Command 行
     if (name == "compact") {
       return;
     }
@@ -587,7 +587,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     return;
   }
 
-  // 子代理派生与状态回写（对齐原版 subagent/catalog、subagent/descriptor，同时兼容历史 subagent/spawn、subagent/end）
+  // 子代理派生与状态回写（subagent/catalog、subagent/descriptor，同时兼容旧格式 subagent/spawn、subagent/end）
   if ((ev.type == "subagent/catalog" || ev.type == "subagent/spawn" ||
        ev.type == "subagent/descriptor" || ev.type == "subagent/end") &&
       ev.data.is_object()) {
@@ -666,7 +666,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     return;
   }
 
-  // 点赞/点踩反馈记录恢复（按 sessionId 归属隔离分叉会话，兼容原版嵌套 item 与历史平铺格式）
+  // 点赞/点踩反馈记录恢复（按 sessionId 归属隔离分叉会话，兼容嵌套 item 与平铺格式）
   if (ev.type == "feedback/message-put" && ev.data.is_object()) {
     if (!opts_.session_id.empty() && ev.data.contains("sessionId") && ev.data["sessionId"].is_string() &&
         ev.data["sessionId"].get_ref<const std::string&>() != opts_.session_id) {
@@ -714,7 +714,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     return;
   }
 
-  // 原版 v4 developer/message 事件映射为 ContextInjection（完整支持 ToolAddition/ToolRemoval 块与文本块）
+  // developer/message 事件映射为 ContextInjection（完整支持 ToolAddition/ToolRemoval 块与文本块）
   if (ev.type == "developer/message" && ev.data.is_object()) {
     last_event_was_steering_ = false;
     const nlohmann::json& mj = (ev.data.contains("message") && ev.data["message"].is_object())
@@ -793,7 +793,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     if (ev.data.contains("source") && ev.data["source"].is_object()) {
       const auto& src = ev.data["source"];
       const std::string sk = safeJsonStr(src, "kind");
-      // 同步推进 Goal 轮次计数（对齐原版 fold.ts）
+      // 同步推进 Goal 轮次计数
       if (sk == "goal" && active_goal_.has_value() &&
           safeJsonStr(src, "goalId") == active_goal_->id &&
           src.contains("round") && src["round"].is_number_integer()) {
@@ -888,7 +888,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
       ev.data.contains("mode") && ev.data["mode"].is_string()) {
     const std::string m = ev.data["mode"].get<std::string>();
     if (m == "read-only" || m == "workspace-write" || m == "danger-full-access") {
-      // 对齐原版：permission/preset="auto" 搭配 sandbox/mode="danger-full-access" 时保留 auto 身份
+      // permission/preset="auto" 搭配 sandbox/mode="danger-full-access" 时保留 auto 身份
       if (!(permission_preset_ == "auto" && m == "danger-full-access")) {
         permission_preset_ = m;
       }
@@ -934,7 +934,7 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
 
   if (compat::isPluginRecordType(ev.type) || ev.type == "action-cards/decision" ||
       ev.type == "session/end-seed") {
-    // 严格按原版 pluginRecordOf() 仅采纳 ignorable=true 且 sourceId 匹配当前会话的侧边对话记录
+    // 仅采纳 ignorable=true 且 sourceId 匹配当前会话的侧边对话记录
     if (ev.type == compat::kSidechatForkedRecordType && ev.ignorable && ev.data.is_object()) {
       const std::string src_id = safeJsonStr(ev.data, "sourceId");
       const std::string child_id = safeJsonStr(ev.data, "childId");

@@ -22,7 +22,7 @@ constexpr size_t kWfMemoryLimitBytes = 64u * 1024u * 1024u;
 constexpr size_t kWfStackLimitBytes = 2u * 1024u * 1024u;
 constexpr size_t kWfMaxStdoutBytes = 256u * 1024u;
 
-// 绑定上游 stop_token 与绝对截止时间点，供阻塞的子代理/工具调用及时取消
+// 绑定调用方的 stop_token 与绝对截止时间点，供阻塞的子代理/工具调用及时取消
 class LinkedDeadlineStop {
 public:
   LinkedDeadlineStop(std::stop_token upstream, std::chrono::steady_clock::time_point deadline)

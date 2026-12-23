@@ -103,7 +103,7 @@ std::wstring formatRawPct(double fraction, int decimals) {
   return utf::utf8ToWide(buf);
 }
 
-// 绘制 180° 平滑旋转的右上箭头（对齐原版 .timeline-dock-action svg 180ms ease）
+// 绘制 180° 平滑旋转的右上箭头（180ms ease）
 struct RotatingArrowVisual : el::VisualBase {
   float angle_deg = 0.f;
   el::Color color;
@@ -138,7 +138,7 @@ void drawDockBarSurface(const void* vp, el::Canvas& cv) {
   const auto& v = *static_cast<const DockBarSurfaceVisual*>(vp);
   cv.drawShadow(v.bounds, 10.f, 16.f, 0.f, 4.f, v.shadow);
   cv.fillRoundRect(v.bounds, 10.f, v.bg);
-  // 使用引擎 60fps hoverT/activeT 平滑插值，并在悬停右侧草稿移除按钮时抑制整条高亮（对齐 .timeline-dock-remove:hover~.timeline-dock-highlight）
+  // 使用引擎 60fps hoverT/activeT 平滑插值，并在悬停右侧草稿移除按钮时抑制整条高亮
   if (!v.suppress_highlight) {
     if (v.activeT > 0.01f) {
       cv.fillRoundRect(v.bounds, 10.f, v.active_bg.scaleAlpha(v.activeT));

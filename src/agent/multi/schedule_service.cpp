@@ -31,7 +31,7 @@ void appendUniqueString(std::vector<std::string>& vec, const std::string& val) {
   }
 }
 
-// 对齐原版 compareEntries：活跃任务按 scheduledAt 升序，非活跃按最近活动时间降序，等值按 id 升序
+// 活跃任务按 scheduledAt 升序，非活跃按最近活动时间降序，等值按 id 升序
 bool compareScheduleRecords(const ScheduleRecord& a, const ScheduleRecord& b) {
   const bool a_act = (a.raw_status == "active");
   const bool b_act = (b.raw_status == "active");
@@ -187,7 +187,7 @@ void ScheduleService::appendReceiptAndPrune(ScheduleRecord& r,
 bool ScheduleService::timingRulesEquivalent(const ScheduleTimingRecord& a, const ScheduleTimingRecord& b) {
   if (a.kind != b.kind) return false;
   switch (a.kind) {
-    // after 规则始终相对编辑生效时刻重新起算，不视为等价规则（对齐原版 update.ts timingOf）
+    // after 规则始终相对编辑生效时刻重新起算，不视为等价规则
     case ScheduleRuleKind::After: return false;
     case ScheduleRuleKind::At: return a.scheduled_at_ms == b.scheduled_at_ms;
     case ScheduleRuleKind::Every: return a.every_seconds == b.every_seconds;
@@ -389,7 +389,7 @@ void ScheduleService::notifyInvolvedSessions(const ScheduleRecord& task,
 
 std::string ScheduleService::formatNewSessionTitle(const ScheduleRecord& task, int64_t now_ms) const {
   if (task.target.kind != "new") return task.title;
-  // 对齐原版 runtime.ts：after/at/every 无规则时区统一使用 UTC，其余按任务时区格式化
+  // after/at/every 无规则时区统一使用 UTC，其余按任务时区格式化
   const std::string tz =
       (task.timing.kind == ScheduleRuleKind::After || task.timing.kind == ScheduleRuleKind::At ||
        task.timing.kind == ScheduleRuleKind::Every)

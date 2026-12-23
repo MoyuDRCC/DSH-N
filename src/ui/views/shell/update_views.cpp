@@ -206,7 +206,7 @@ void renderDesktopUpdateIndicator(const std::shared_ptr<AppController>& ctrl, co
 
   const bool is_error = !snap.config_error.empty() || snap.phase == update::UpdatePhase::Error;
   const bool busy = snap.config_error.empty() && isBusyPhase(snap.phase);
-  // 对齐原版 DesktopUpdateIndicator.tsx:76：下载中允许点击打开说明弹窗，检查/校验/准备重启态不可点击
+  // 下载中允许点击打开说明弹窗，检查/校验/准备重启态不可点击
   const bool disabled = busy && snap.phase != update::UpdatePhase::Downloading;
 
   const el::Color pill_bg = pal.accent.withAlpha(0.08f);

@@ -18,7 +18,7 @@ void renderWorkspacePicker(const std::shared_ptr<AppController>& ctrl,
                            const DshPalette& pal,
                            float max_label_w = 360.f);
 
-// 输入框底部权限选择器（对齐原版 仅可查看 / 工作区内修改 / 完全权限 + 高危确认弹窗）
+// 输入框底部权限选择器（仅可查看 / 工作区内修改 / 完全权限 + 高危确认弹窗）
 float measurePermissionPickerWidth(const std::shared_ptr<AppController>& ctrl, bool compact);
 void renderPermissionPicker(const std::shared_ptr<AppController>& ctrl,
                             const DshPalette& pal,
@@ -30,13 +30,13 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
                              const DshPalette& pal,
                              bool compact);
 
-// 输入框底部 "+" 指令触发按钮（切换输入框上方全宽斜杠指令菜单，对齐原版 InputBar .add）
+// 输入框底部 "+" 指令触发按钮（切换输入框上方全宽斜杠指令菜单）
 void renderComposerAddMenu(const std::shared_ptr<AppController>& ctrl,
                            const DshPalette& pal,
                            bool is_open,
                            std::function<void()> on_toggle);
 
-// 输入框上方全宽 "+" 指令菜单浮层（对齐原版 ui-input-trigger MenuView：整宽锚定卡片正上方 4px、添加/指令分组、键盘/悬停共享高亮）
+// 输入框上方全宽 "+" 指令菜单浮层（整宽锚定卡片正上方 4px、添加/指令分组、键盘/悬停共享高亮）
 void renderComposerAddMenuOverlay(const std::shared_ptr<AppController>& ctrl,
                                   const DshPalette& pal,
                                   el::NodeRef card_anchor,

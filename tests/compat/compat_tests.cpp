@@ -45,7 +45,7 @@ void testPathEncoding() {
   CHECK(encodeSegment("abc-123_4.5") == "abc-123_4.5");
   CHECK(encodeSegment("a/b~c#d") == "a~002Fb~007Ec~0023d");
 
-  // 校验 Windows 盘符、符号转义（# -> ~0023）与中文 Unicode 编码（对齐原版 projectKey）
+  // 校验 Windows 盘符、符号转义（# -> ~0023）与中文 Unicode 编码
   CHECK(projectKey("C:\\workspace\\windows\\elcpp") == "--C-workspace-windows-elcpp--");
   CHECK(projectKey("C:\\workspace\\code\\c#\\demoApp") == "--C-workspace-code-c~0023-demoApp--");
   // "任务" = U+4EFB U+52A1
@@ -233,7 +233,7 @@ void testWorkspaceStorageAndCredentials() {
   CHECK(loaded_ws.value().workspaces.at("ws-1").updated_at_ms == 2000);
   CHECK(loaded_ws.value().pinned_session_ids.size() == 1);
 
-  // 验证磁盘 workspace.json 中 createdAt/updatedAt 为上游兼容的 ISO-8601 字符串且空 defaultWorkspaceId 被省略
+  // 验证磁盘 workspace.json 中 createdAt/updatedAt 为 ISO-8601 字符串且空 defaultWorkspaceId 被省略
   {
     std::ifstream ws_in(tmp.path / "storages" / "workspace.json");
     auto raw_ws = nlohmann::json::parse(ws_in);
@@ -250,7 +250,7 @@ void testWorkspaceStorageAndCredentials() {
     CHECK(!raw_ws2["global"].contains("defaultWorkspaceId"));
   }
 
-  // 验证 updateCachedSessionTitle 无损合并保留上游 headSeq / turnOutline 字段
+  // 验证 updateCachedSessionTitle 无损合并保留 headSeq / turnOutline 字段
   {
     const auto pc_file = tmp.path / "storages" / "session_projcache" / "sessions" / "s-merge.json";
     std::filesystem::create_directories(pc_file.parent_path());
@@ -371,7 +371,7 @@ void testWorkspaceStorageAndCredentials() {
     std::ostringstream pss;
     pss << pin.rdbuf();
     const std::string patch_txt = pss.str();
-    // 验证新建 llm-deepseek 与 permission 段严格对齐原版包名及 3 档官方 presets
+    // 验证新建 llm-deepseek 与 permission 段包名及 3 档 presets 一致
     CHECK(patch_txt.find("@deepseek-ai/dsh-llm-deepseek-api-key") != std::string::npos);
     CHECK(patch_txt.find("defaultPreset: read-only") != std::string::npos);
     CHECK(patch_txt.find("presets:") != std::string::npos);
@@ -411,7 +411,7 @@ void testLoneSurrogateAndStreamingScan() {
   TempDir tmp;
   SessionStore ss(tmp.path / "sessions");
 
-  // 复现原版 V8 .slice(0, 300) 截断半个 Emoji 代理对产生孤立 \udab9 的真实历史日志场景
+  // 复现 V8 .slice(0, 300) 截断半个 Emoji 代理对产生孤立 \udab9 的真实历史日志场景
   const auto ws_dir = tmp.path / "sessions" / projectKey("C:\\workspace\\LongPathTest") / "session-lone-surrogate";
   std::filesystem::create_directories(ws_dir);
   const auto log_path = ws_dir / "session.jsonl.zstd";

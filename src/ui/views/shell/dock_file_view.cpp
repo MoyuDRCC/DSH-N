@@ -39,7 +39,7 @@ std::wstring formatByteSize(uint64_t bytes) {
   return std::to_wstring((bytes + 512ull) / 1024ull) + L" KB";
 }
 
-// 对齐原版 document-zoom.ts steppedZoom：从当前实际缩放倍率吸附到下一个 25% 刻度
+// steppedZoom：从当前实际缩放倍率吸附到下一个 25% 刻度
 float steppedZoom(float current, int direction) noexcept {
   constexpr float kEps = 1e-4f;
   const float scaled = current / kZoomStep;
@@ -82,7 +82,7 @@ void renderFileText(std::wstring_view text,
   el::ui::Text(tp, std::move(mod));
 }
 
-// 绘制 0.5px 发丝水平分隔线（对齐原版 border-bottom: 0.5px solid var(--dsw-alias-border-l3)）
+// 绘制 0.5px 发丝水平分隔线（border-bottom: 0.5px solid var(--dsw-alias-border-l3)）
 void renderHairlineH(el::Color col) {
   el::ui::PaintBoxProps pb;
   pb.paint = [col](el::Canvas& cv, const el::Rect& r) {
@@ -92,7 +92,7 @@ void renderHairlineH(el::Color col) {
   el::ui::PaintBox(pb, el::Mod().fillMaxWidth().fixedHeight(1.f));
 }
 
-// 严格对齐原版 failure-line.ts 与 locales.ts 的失败文案映射（动态格式化上限字节并处理空详情）
+// 失败文案映射（动态格式化上限字节并处理空详情）
 std::wstring fileFailureMessage(const AppController& ctrl,
                                 FileLoadFailureKind kind,
                                 std::wstring_view detail,
@@ -129,7 +129,7 @@ enum class EmptyRecourse : uint8_t {
   Retry = 2,
 };
 
-// 对齐原版 emptyFailureRecourse：not-found / not-regular-file 无按钮，not-text / too-large 提供系统打开，其余提供重试
+// emptyFailureRecourse：not-found / not-regular-file 无按钮，not-text / too-large 提供系统打开，其余提供重试
 EmptyRecourse emptyFailureRecourseFor(FileLoadFailureKind kind) noexcept {
   switch (kind) {
     case FileLoadFailureKind::NotText:
@@ -144,7 +144,7 @@ EmptyRecourse emptyFailureRecourseFor(FileLoadFailureKind kind) noexcept {
   }
 }
 
-// 对齐原版 LoadingIndicator.tsx：延迟 100ms 再显现 28px 旋转呼吸环 + 「文档渲染中...」，消除小文件瞬间闪烁
+// 延迟 100ms 再显现 28px 旋转呼吸环 + 「文档渲染中...」，消除小文件瞬间闪烁
 void renderFileLoadingState(const AppController& ctrl, const OpenFileTab& ft, const DshPalette& pal) {
   constexpr double kSpinnerDelayMs = 100.0;
   auto armed_ts = el::ui::UseMemo<std::shared_ptr<double>>(0x10ADu, [] {
@@ -175,7 +175,7 @@ void renderFileLoadingState(const AppController& ctrl, const OpenFileTab& ft, co
       });
 }
 
-// 对齐原版 TextPreview.module.css .empty：居中无外框画布、36px 灰化 0.6 不透明度图标 + 13px 文案 + 按类型区分的突出操作控件
+// .empty：居中无外框画布、36px 灰化 0.6 不透明度图标 + 13px 文案 + 按类型区分的突出操作控件
 void renderFileEmptyState(const std::shared_ptr<AppController>& ctrl,
                           const OpenFileTab& ft,
                           const std::wstring& content_id,
@@ -194,7 +194,7 @@ void renderFileEmptyState(const std::shared_ptr<AppController>& ctrl,
         renderFileText(message, 13.f, el::Tk::kColorTextSecondary, 400,
                        el::Mod().maxSize(420.f, 120.f), false, el::Tk::kFontBase, el::Align::Center);
         if (recourse == EmptyRecourse::Open && !ft.is_remote) {
-          // 对齐原版 OpenPathEmptyAction：空态下采用 36px 突出态带文字标签的分体按钮
+          // 空态下采用 36px 突出态带文字标签的分体按钮
           renderOpenFileTargetButton(ctrl, pal, ft.path, /*prominent=*/true);
         } else if (recourse == EmptyRecourse::Retry) {
           renderDockRetryCapsuleBtn(pal, ctrl->tr(L"重试", L"Retry"),
@@ -203,7 +203,7 @@ void renderFileEmptyState(const std::shared_ptr<AppController>& ctrl,
       });
 }
 
-// 对齐原版 TextPreview.module.css .changed + .action：位于路径栏上方，按钮紧随提示文案右侧 10px（r=8px）
+// .changed + .action：位于路径栏上方，按钮紧随提示文案右侧 10px（r=8px）
 void renderTopNoticeBanner(const DshPalette& pal,
                            bool is_dark,
                            std::wstring_view text,
@@ -233,7 +233,7 @@ void renderTopNoticeBanner(const DshPalette& pal,
   renderHairlineH(pal.border_l1);
 }
 
-// 图片预览视图（对齐原版 ImageBody + ZoomViewport + ZoomControls）：
+// 图片预览视图：
 // - 无灰底黑边：通过绘制期尺寸观察器实时跟踪视口尺寸，按图像真实宽高与适应宽度/缩放倍率精确计算绘制尺寸，12px 圆角直接裁在图像本身
 // - 双轴滚动视口：小于视口时居中显示，放大或长图时支持自然滚动，仅 Ctrl+滚轮缩放
 // - 底部 72px 悬停揭示 + 420ms 单调票据延迟退场 + 独立 140ms(透明)/180ms(位移缩放)入场与 160ms 退场动效
@@ -285,7 +285,7 @@ void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
   const float vp_w = (observed_vp.w > 16.f) ? observed_vp.w : 560.f;
   const float vp_h = (observed_vp.h > 16.f) ? observed_vp.h : 520.f;
 
-  // 查询图像固有尺寸（光栅图经 ImageStore，SVG 经 SvgDocument 缓存解析）并按原版公式计算 fitWidthZoom
+  // 查询图像固有尺寸（光栅图经 ImageStore，SVG 经 SvgDocument 缓存解析）并计算 fitWidthZoom
   float img_w = 0.f;
   float img_h = 0.f;
   const bool is_svg = (img_src.size() >= 4 &&
@@ -364,7 +364,7 @@ void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
     el::requestCompose();
   };
 
-  // 推进 ZoomControls 双曲线入退场进度（对齐 ZoomControls.module.css：入场 140ms ease-out / 180ms spring-out，退场 160ms ease-in）
+  // 推进 ZoomControls 双曲线入退场进度（入场 140ms ease-out / 180ms spring-out，退场 160ms ease-in）
   if (st->anim_active) {
     const double now = el::animationNowMs();
     const bool entering = (st->anim_target > 0.5f);
@@ -438,7 +438,7 @@ void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
       }
       return false;
     }
-    // 对齐原版 ZoomViewport：仅 Ctrl+滚轮缩放，普通滚轮交由双轴 Scroll 自然滚动大图
+    // 仅 Ctrl+滚轮缩放，普通滚轮交由双轴 Scroll 自然滚动大图
     if (ev.type == el::EventType::Wheel && ev.ctrl && ev.wheel != 0.f) {
       apply_fixed_zoom(steppedZoom(effective_zoom, ev.wheel > 0.f ? 1 : -1));
       ev.stop();
@@ -535,7 +535,7 @@ void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
                 panel_spec.hitTestable = true;
                 panel_spec.draw = [](const void* vp, el::Canvas& cv) {
                   const auto& v = *static_cast<const ZoomPanelVisual*>(vp);
-                  // 对齐 ZoomControls.module.css 双层阴影（0 8px 24px + 0 2px 5px）
+                  // 双层阴影（0 8px 24px + 0 2px 5px）
                   cv.drawShadow(v.bounds, 16.f, 24.f, 0.f, 8.f, v.shadow_far);
                   cv.drawShadow(v.bounds, 16.f, 5.f, 0.f, 2.f, v.shadow_near);
                   cv.fillRoundRect(v.bounds, 16.f, v.bg);
@@ -637,7 +637,7 @@ void renderImagePreviewBody(const std::shared_ptr<AppController>& ctrl,
 void renderDockRetryCapsuleBtn(const DshPalette& pal,
                                std::wstring_view label,
                                std::function<void()> on_click) {
-  // 对齐原版 TextPreview.module.css .retry：高 32px、圆角 12px、padding 0 14px 0 12px、0.5px 边框、14px 刷新图标 + 文字
+  // .retry：高 32px、圆角 12px、padding 0 14px 0 12px、0.5px 边框、14px 刷新图标 + 文字
   renderHoverSurface(
       el::LayoutKind::Row,
       el::Mod()
@@ -655,7 +655,7 @@ void renderDockRetryCapsuleBtn(const DshPalette& pal,
       });
 }
 
-// 右侧文件预览/编辑页（严格对齐原版 PreviewFrame + TextPreview：顶层横幅 -> 38px 路径栏 -> 内容区 + 三模式 FileNavigator）
+// 右侧文件预览/编辑页（顶层横幅 -> 38px 路径栏 -> 内容区 + 三模式 FileNavigator）
 void renderDockFileTab(const std::shared_ptr<AppController>& ctrl,
                        const DshPalette& pal,
                        const el::dock::DockTab& tab,
@@ -693,7 +693,7 @@ void renderDockFileTab(const std::shared_ptr<AppController>& ctrl,
   const std::wstring reload_sc = formatShortcutDisplay(ctrl->config(), "dock.refreshActiveTab");
 
   el::ui::Column(el::Mod().fillMaxSize().background(pal.bg_canvas), [&]() {
-    // 1. 顶部横幅（对齐原版 PreviewFrame：位于 38px 路径栏上方；元数据失败优先级高于内容变更）
+    // 1. 顶部横幅（位于 38px 路径栏上方；元数据失败优先级高于内容变更）
     if (ft->meta_failure != FileLoadFailureKind::None && ft->has_content) {
       renderTopNoticeBanner(
           pal, ctrl->isDarkTheme(),
@@ -771,7 +771,7 @@ void renderDockFileTab(const std::shared_ptr<AppController>& ctrl,
             }
 
             if (is_source_editor) {
-              // 对齐原版 TextPreview：切换自动换行/取消换行时直接切换图标（不常驻按压底色）
+              // 切换自动换行/取消换行时直接切换图标（不常驻按压底色）
               renderDockToolbarIconBtn(
                   ft->word_wrap ? ctrl->tr(L"取消换行", L"Turn off line wrap")
                                 : ctrl->tr(L"自动换行", L"Turn on line wrap"),
@@ -803,7 +803,7 @@ void renderDockFileTab(const std::shared_ptr<AppController>& ctrl,
                 [ctrl, cid = tab.contentId]() { ctrl->reloadOpenFileInDock(cid); }, reload_sc);
           }
 
-          // 外部系统应用打开分体按钮：仅本地文件且存在常规文件时显示（对齐原版 fileOwner 约束）
+          // 外部系统应用打开分体按钮：仅本地文件且存在常规文件时显示
           if (!ft->is_remote && !file_missing_or_irregular) {
             el::ui::Box(el::Mod().margin(el::Edges{6.f, 0.f, 6.f, 0.f}),
                         [&]() { renderOpenFileTargetButton(ctrl, pal, ft->path); });

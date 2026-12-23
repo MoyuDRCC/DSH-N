@@ -106,7 +106,7 @@ void renderModalText(std::wstring_view text,
   el::ui::Text(tp, std::move(mod));
 }
 
-// 绘制 28px 实心绿色对勾徽章（对齐原版 IconCheckCircleFillRegular size=28）
+// 绘制 28px 实心绿色对勾徽章
 void renderSuccessCheckBadge(const DshPalette& pal, float size = 28.f) {
   el::ui::PaintBoxProps pb;
   pb.paint = [pal](el::Canvas& cv, const el::Rect& r) {
@@ -393,7 +393,7 @@ void renderOfficialConnectorInstallModal(const std::shared_ptr<AppController>& c
     dp.autoFocus = true;
     dp.headerDivider = false;
     dp.onClose = [conn]() { conn->closeInstallWizard(); };
-    // 对齐原版 headless wizard 顶部栏：仅保留右上角关闭按钮（安装中点击收起并保持后台任务运行）
+    // headless wizard 顶部栏：仅保留右上角关闭按钮（安装中点击收起并保持后台任务运行）
     dp.header = [&]() {
       el::ui::Row(
           el::Mod().fillMaxWidth().padding(20.f, 16.f, 16.f, 0.f).alignItems(el::Align::Center),

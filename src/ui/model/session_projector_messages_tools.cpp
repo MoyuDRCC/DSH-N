@@ -169,7 +169,7 @@ void SessionViewProjector::handleToolResultEvent(const compat::SessionEvent& ev)
       if (target.tool_has_plan_review) {
         target.collapsed = false;
       }
-      // 对齐原版 ScheduleTurnCard：记录本轮成功创建的定时任务供 TurnTail 独立展示
+      // 记录本轮成功创建的定时任务，供 TurnTail 独立展示
       if (!target.is_error && target.tool_name == L"schedule_create") {
         nlohmann::json sched = nlohmann::json::object();
         try {

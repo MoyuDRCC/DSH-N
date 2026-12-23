@@ -137,7 +137,7 @@ std::string_view builtinDeepSeekDisplayName(std::string_view id) noexcept {
   return id;
 }
 
-// 校验客户端语言标签（对齐 listing.ts: /^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/）
+// 校验客户端语言标签（/^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/）
 bool isValidLanguageId(std::string_view s) noexcept {
   size_t pos = 0;
   bool first = true;
@@ -162,7 +162,7 @@ bool isValidLanguageId(std::string_view s) noexcept {
   return !first;
 }
 
-// 校验单行可见徽章文本（对齐 listing.ts badgeText：拒绝控制/换行/Bidi 字符，长度 ≤ 12）
+// 校验单行可见徽章文本（拒绝控制/换行/Bidi 字符，长度 ≤ 12）
 std::optional<std::string> parseBadgeText(const nlohmann::json& val) {
   if (!val.is_string()) return std::nullopt;
   const std::string raw = val.get<std::string>();
@@ -293,7 +293,7 @@ Result<std::vector<compat::ModelDefinition>> parseDeepSeekModelListingJson(
     const std::string id = row.value("id", std::string{});
     if (id.empty() || !seen.insert(id).second) continue;
 
-    // 对齐原版 listed-catalog.ts gateOf：
+    // 目录可见性门禁：
     // 1. 声明合法 client_requirements["deepseek-harness"].min_version 时按 SemVer 2.0 门禁判定；
     // 2. 未声明需求时仅放行内置已知模型，隐藏未知模型；
     // 3. 声明格式非法时拒绝该条目。

@@ -20,7 +20,7 @@ bool satisfiesDimensionPolicy(int width, int height, const ImageNormalizePolicy&
   return true;
 }
 
-// 原版 requestImageDimensions：长边向内取整、短边四舍五入，缩到像素预算内且不放大小图
+// 长边向内取整、短边四舍五入，缩到像素预算内且不放大小图
 std::pair<int, int> requestImageDimensionsOriginal(int width, int height, int64_t max_pixels,
                                                    int max_width, int max_height) noexcept {
   const double source_px = static_cast<double>(width) * static_cast<double>(height);
@@ -47,7 +47,7 @@ std::pair<int, int> requestImageDimensionsOriginal(int width, int height, int64_
   return {pw, ph};
 }
 
-// 按原版长边尺寸计算短边
+// 按长边尺寸计算短边
 std::pair<int, int> longEdgeDimensionsOriginal(int width, int height, int longEdge) noexcept {
   if (longEdge >= std::max(width, height)) return {width, height};
   return width >= height
@@ -55,7 +55,7 @@ std::pair<int, int> longEdgeDimensionsOriginal(int width, int height, int longEd
              : std::make_pair(std::max(1, static_cast<int>(std::lround(static_cast<double>(longEdge) * width / height))), longEdge);
 }
 
-// 原版 DeepSeek v41：42px 网格块拼接后的 1024 Token 求解器，未超限时原尺寸返回
+// DeepSeek v41：42px 网格块拼接后的 1024 Token 求解器，未超限时原尺寸返回
 std::pair<int, int> deepSeekRequestImageDimensionsOriginal(int width, int height) noexcept {
   auto grid_cells = [](int padded) noexcept { return (padded + 41) / 42; };
   const int64_t padded_w = ((static_cast<int64_t>(width) + 13) / 14) * 14;
@@ -84,12 +84,12 @@ std::pair<int, int> deepSeekRequestImageDimensionsOriginal(int width, int height
     best_h = static_cast<int>(std::trunc(static_cast<double>(height) * scale / 14.0)) * 14;
   }
   int long_edge = (width >= height) ? best_w : best_h;
-  // 原版对极端长宽比至少保持 1 像素目标
+  // 对极端长宽比至少保持 1 像素目标
   if (long_edge <= 0) long_edge = 1;
   return longEdgeDimensionsOriginal(width, height, long_edge);
 }
 
-// 按原版几何预算计算请求尺寸：v41 走 Token 求解器并限制 4096 单边，其余路由走总像素/单边规则
+// 按几何预算计算请求尺寸：v41 走 Token 求解器并限制 4096 单边，其余路由走总像素/单边规则
 std::pair<int, int> computeTargetDimensions(int width, int height,
                                             const ImageNormalizePolicy& policy) noexcept {
   if (policy.max_grid_tokens > 0) {

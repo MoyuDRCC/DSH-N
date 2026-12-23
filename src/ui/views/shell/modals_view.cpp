@@ -739,7 +739,7 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
   renderSshTofuModal(ctrl);
 }
 
-// 原版 Desktop 致命故障恢复面板：错误摘要 + 详情 + 退出/重启/禁用第三方插件并重启/获取诊断报告。
+// 致命故障恢复面板：错误摘要 + 详情 + 退出/重启/禁用第三方插件并重启/获取诊断报告。
 void renderCrashRecoveryPanel(const CrashRecoveryPanelModel& initial_model,
                               CrashRecoveryActionHandler on_action) {
   // 视图模型放在本视图的状态槽位：同一窗口内 state.set 只触发重组，不重建 el::App/窗口。
@@ -760,7 +760,7 @@ void renderCrashRecoveryPanel(const CrashRecoveryPanelModel& initial_model,
   dp.showClose = false;
   dp.closeOnClickModal = false;
   dp.closeOnEsc = true;
-  dp.onClose = [choose]() { choose(CrashRecoveryAction::Exit); };  // 原版 cancelId=0：Esc/关窗等同退出
+  dp.onClose = [choose]() { choose(CrashRecoveryAction::Exit); };  // cancelId=0：Esc/关窗等同退出
 
   el::ui::Stack(el::Mod().fillMaxSize().background(pal.bg_canvas), [&]() {
     el::ui::Dialog(
@@ -777,7 +777,7 @@ void renderCrashRecoveryPanel(const CrashRecoveryPanelModel& initial_model,
               mp.selectable = true;
               el::ui::Text(mp, el::Mod().growWeight(1.f));
             });
-            // 原版 detail 已限制为 1200 个 UTF-16 单元、尾部最多 8 行；超长时 Dialog 正文区内部滚动。
+            // detail 已限制为 1200 个 UTF-16 单元、尾部最多 8 行；超长时 Dialog 正文区内部滚动。
             el::ui::Column(el::Mod()
                                .fillMaxWidth()
                                .background(pal.bg_subtle)
@@ -804,7 +804,7 @@ void renderCrashRecoveryPanel(const CrashRecoveryPanelModel& initial_model,
 
           el::ui::ButtonProps restart_btn;
           restart_btn.label = model.restart_label;
-          restart_btn.type = el::ui::ButtonType::Primary;  // 原版 defaultId=1：默认按钮为“重启”
+          restart_btn.type = el::ui::ButtonType::Primary;  // defaultId=1：默认按钮为“重启”
           restart_btn.onClick = [choose]() { choose(CrashRecoveryAction::Restart); };
           el::ui::Button(restart_btn);
 

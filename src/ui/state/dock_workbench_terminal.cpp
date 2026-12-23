@@ -528,7 +528,7 @@ bool DockWorkbenchState::closeSessionBrowser(std::string_view session_id, std::w
     if (const auto tid = model->findContentTab(L"browser", content_id); tid.valid()) {
       model->closeTab(tid);
       closed = true;
-      // 停靠区最后一个标签关闭后自动收起右侧栏并退出全屏，对齐原版行为
+      // 停靠区最后一个标签关闭后自动收起右侧栏并退出全屏
       if (countDockedTabs(*model) == 0 && surf) {
         surf->expanded = false;
         surf->fullscreen = false;

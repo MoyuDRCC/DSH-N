@@ -429,7 +429,7 @@ el::NodeRef renderModalButton(const DshPalette& pal, ModalBtnVariant variant, st
       });
 }
 
-// 渲染 16×16 复选框 + 换行服务器名（对齐 Checkbox.module.css 与 ImportServers.module.css .pick）
+// 渲染 16×16 复选框 + 换行服务器名
 void renderServerCheckbox(const DshPalette& pal, std::wstring_view name_w, bool checked, bool disabled,
                           std::function<void(bool)> on_change) {
   el::EmitSpec spec;

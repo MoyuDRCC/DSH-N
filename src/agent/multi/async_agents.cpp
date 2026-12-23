@@ -589,7 +589,7 @@ std::string AsyncAgentRegistry::launchWorkerLocked(const std::shared_ptr<AgentSl
       slot->runner_tid = {};
       omit_closing = slot->omit_closing_text;
       if (omit_closing && child_loop) {
-        // 上游：只有“刚给直接父代理发消息”才是最后动作；之后任何顶层 tool/call，
+        // 只有“刚给直接父代理发消息”才是最后动作；之后任何顶层 tool/call，
         // 或 PTC 内发出的下一条 tool/ptc-dispatch-start，都让 closing text 重新附带。
         // 嵌套 send_message 自己的 tool/ptc-dispatch 完成事件不算“之后还有工具调用”。
         child_loop->withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
@@ -639,7 +639,7 @@ std::string AsyncAgentRegistry::launchWorkerLocked(const std::shared_ptr<AgentSl
         if (cand && cand->sessionId() == slot->parent_session_id) p = std::move(cand);
       }
       (void)emit_spawn_end;
-      // 对齐原版 @deepseek-ai/dsh-subagent/continuation-messages：结算统一通过 subagent-settled 通知父会话
+      // 结算统一通过 subagent-settled 通知父会话
       std::string src_stop_reason = stop_reason;
       std::string src_summary = settlementSummaryLine(display_id, stop_reason);
       nlohmann::json src_meta = {

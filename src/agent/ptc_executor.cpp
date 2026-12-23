@@ -69,7 +69,7 @@ std::string formatJsDocLine(std::string_view desc, int indent) {
   return tsIndent(indent) + "/** " + safe + " */\n";
 }
 
-// 将 JSON Schema 确定性地投影为 TypeScript 类型字面量（对齐原版 dsh ts-types.ts）
+// 将 JSON Schema 确定性地投影为 TypeScript 类型字面量
 std::string jsonSchemaToTs(const nlohmann::json& node, int indent = 0, int depth = 0) {
   if (depth > 16 || !node.is_object() || node.empty()) return "JsonValue";
 
@@ -414,7 +414,7 @@ public:
       b.type = llm::ContentBlock::Type::Image;
       b.image_hash = canonical_id;
       b.image_media_type = media_type.empty() ? "image/png" : std::string(media_type);
-      // 从附件库回探真实尺寸与字节数，保证落盘图像元数据与原版 DSH readImageFile 校验严格一致
+      // 从附件库回探真实尺寸与字节数，保证落盘图像元数据与真实文件一致
       if (env_.attachments) {
         if (auto raw = env_.attachments->getBytes(canonical_id); raw && !raw.value().empty()) {
           b.file_bytes = static_cast<int64_t>(raw.value().size());

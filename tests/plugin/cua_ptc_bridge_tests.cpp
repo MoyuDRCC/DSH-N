@@ -468,7 +468,7 @@ void testUiaDiffTrackerAddModifyRemove() {
 }
 
 
-// 4) 协议适配：25 个上游方法均可通过 schema 校验并映射到旧引擎 action；setValue 非字符串必须显式拒绝
+// 4) 协议适配：25 个方法均可通过 schema 校验并映射到旧引擎 action；setValue 非字符串必须显式拒绝
 void testCuaProtocolAdapter() {
   using namespace dsh::plugin::cua;
   std::cout << "[TEST 4] CUA protocol adapter: 25 methods & setValue type guard...\n";
@@ -598,7 +598,7 @@ void testCuaProtocolAdapter() {
     }
   }
 
-  // setValue：上游 schema 的 value 是任意 JsonValue，本地只支持字符串；非字符串必须显式报错，不得静默置空
+  // setValue：schema 的 value 是任意 JsonValue，本地只支持字符串；非字符串必须显式报错，不得静默置空
   const std::vector<nlohmann::json> non_string_values = {
       nlohmann::json(42), nlohmann::json(true), nlohmann::json(nullptr),
       nlohmann::json::array({"x"}), nlohmann::json::object({{"checked", true}}),

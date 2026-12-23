@@ -11,7 +11,7 @@
 
 namespace dsh::ui {
 
-// 内置第三方提供商目录条目（对齐原版 llm-pi-ai/src/provider-data.generated.ts）
+// 内置第三方提供商目录条目
 struct CatalogProviderSpec {
   compat::ModelRouteProfile profile;
   std::vector<std::string> env_fallbacks;  // 可直接作为凭据的 env 候选（目录 credential_envs；运行期按此顺序回退，界面用于 ? 提示与密钥探测）
@@ -42,7 +42,7 @@ const CatalogProviderSpec* findCatalogProviderSpec(std::string_view provider_id)
 std::string catalogApiKeyEnvRef(std::string_view provider_id);
 std::vector<compat::ModelDefinition> defaultDeepSeekCatalog();
 
-// 4 种原版 API 协议选项与约束规则（protocol-label.ts / protocol-rules.ts）
+// 4 种 API 协议选项与约束规则
 const std::vector<el::ui::SelectOption>& supportedModelProtocolOptions();
 std::wstring protocolDisplayLabel(std::string_view protocol);
 bool protocolNeedsKey(std::string_view protocol) noexcept;
@@ -59,14 +59,14 @@ std::wstring validateApiKeyDraft(std::wstring_view raw, bool is_new, bool is_eng
 std::wstring formatCapacityShort(int64_t val);
 std::optional<int64_t> parseCapacityStrict(std::wstring_view text, bool& out_invalid);
 
-// 模型列表与推理等级校验（对齐 DeepSeekModelsEditor / ModelReasoningEfforts）
+// 模型列表与推理等级校验
 ModelsListValidation validateModelsList(const std::vector<compat::ModelDefinition>& models,
                                         const std::vector<std::pair<std::wstring, std::wstring>>& raw_capacities,
                                         bool check_reasoning,
                                         const ProtocolReasoningRule& rule,
                                         bool is_english);
 
-// 内置重试错误码与重试策略校验（对齐 RetryPolicyEditor.tsx）
+// 内置重试错误码与重试策略校验
 struct RetryCodeDescriptor {
   const char* code;
   const wchar_t* zh;

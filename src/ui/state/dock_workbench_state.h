@@ -44,7 +44,7 @@ enum class FilePreviewKind : uint8_t {
   Presentation = 9,
 };
 
-// 对齐原版 failure-line.ts 的文件读取/元数据失败分类
+// 文件读取/元数据失败分类
 enum class FileLoadFailureKind : uint8_t {
   None = 0,
   NotFound = 1,
@@ -339,7 +339,7 @@ public:
                                  std::wstring title,
                                  el::dock::PaneId preferred_pane = {},
                                  SubagentTabMeta subagent_meta = {});
-  // 子代理会话优先在新窗格打开（上游 subagentchat preferNewPane）；已有页签则聚焦，无法再分屏时复用当前窗格。
+  // 子代理会话优先在新窗格打开；已有页签则聚焦，无法再分屏时复用当前窗格。
   el::dock::TabId openSubagentChatTab(std::string_view session_id,
                                        std::wstring title,
                                        SubagentTabMeta subagent_meta = {});

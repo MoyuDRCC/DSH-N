@@ -42,8 +42,8 @@ public:
     return caps.contains(std::string(cap));
   }
 
-  // ---- rc.4 SlotCore 等价的动态槽位注册（均要求 ui_contributions 能力，只允许操作本插件自己的注册项） ----
-  // 语义对齐 packages/client/ui-slots/src/client/index.ts 的 SlotCore.register / entriesOfSlot：
+  // ---- 动态槽位注册（均要求 ui_contributions 能力，只允许操作本插件自己的注册项） ----
+  // 语义对应 SlotCore.register / entriesOfSlot：
   // list/keyed 必填 id/key；冲突与遮蔽按全局表判定（任一插件占用同 cell 同 priority 即抛错），
   // 不同 priority 可遮蔽（升序低者渲染，跨插件同样生效）；
   // list 条目按 (priority, order, 注册顺序) 排序，keyed 按 (priority, 注册顺序) 排序，cell 键含槽位名；
@@ -54,7 +54,7 @@ public:
   static nlohmann::json syncSlotStore(const Context& ctx, uint64_t seat_id, const nlohmann::json& state);
   // 自省当前插件的动态注册项
   static nlohmann::json listSlots(const Context& ctx);
-  // 原生槽位声明目录（DSH-N 声明的可注入座位及其 rc.4 别名/键类型/作用域）；不要求声明条目存在
+  // 原生槽位声明目录（DSH-N 声明的可注入座位及其别名/键类型/作用域）；不要求声明条目存在
   static nlohmann::json listDeclaredSlots();
   // 全部 React Slot Surface 槽位声明（SurfaceReact 组），供创造模式 / dshn_plugin_inspect 列出可注册的 React 槽位。
   static nlohmann::json listSurfaceReactSlots();

@@ -483,7 +483,7 @@ public:
 
       const std::string_view initial_body(raw_buf.data() + body_start, raw_buf.size() - body_start);
 
-      // 响应正文读尽（Content-Length 精确对齐，或 chunked 终止块 + trailer 读尽）且双方同意 keep-alive 时把连接放回池。
+      // 响应正文读尽（Content-Length 精确匹配，或 chunked 终止块 + trailer 读尽）且双方同意 keep-alive 时把连接放回池。
       // SSE（text/event-stream）是长连接事件流：不归池，连接随请求结束关闭。
       bool is_event_stream = false;
       for (const auto& hv : headerValues(meta, "content-type")) {
@@ -582,7 +582,7 @@ public:
         }
         auto fin = finishBody();
         if (!fin) return fin.error();
-        // 正文与 Content-Length 精确对齐（头部读缓冲里没有多余字节）时才放回池
+        // 正文与 Content-Length 精确匹配（头部读缓冲里没有多余字节）时才放回池
         if (initial_body.size() <= *content_length) returnConnectionToPool();
         return fin;
       }

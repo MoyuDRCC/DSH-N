@@ -71,7 +71,7 @@ std::string joinLines(const std::vector<std::string>& lines) {
   return out;
 }
 
-// 统一计算工作控制按钮的状态、文案、Tooltip 与可用性（对齐原版 TaskActions.tsx）
+// 统一计算工作控制按钮的状态、文案、Tooltip 与可用性
 struct ControlUiSnapshot {
   bool available = false;
   bool waiting = false;
@@ -344,7 +344,7 @@ void renderTimelinePlanControlButton(IUiHostBridge& bridge,
           },
           el::Color(0u), false, disabled);
 
-      // 超时未确认或 answered 状态：右上角叠加 5px 警告色重试圆点（对齐 .timeline-playback-retry top:3px end:3px）
+      // 超时未确认或 answered 状态：右上角叠加 5px 警告色重试圆点（top:3px end:3px）
       if (st.retry && !st.waiting) {
         el::EmitSpec dot_wrap;
         dot_wrap.kind = el::ComponentKind::Box;
@@ -428,7 +428,7 @@ void renderTimelineTaskActionBar(IUiHostBridge& bridge,
       };
       auto applyPriority = [svc, &bridge, sid, tid = tree.id, tkid = task.id, cur_own = task.priority,
                             en, inline_err, closePrioMenu](const std::string& p_str) mutable {
-        // 未变更自身显式优先级时直接关闭菜单，避免重复写事件或重复触发 P0 通知（对齐 TaskActions.tsx:109）
+        // 未变更自身显式优先级时直接关闭菜单，避免重复写事件或重复触发 P0 通知
         if (p_str == cur_own) {
           closePrioMenu();
           return;
@@ -539,7 +539,7 @@ void renderTimelineTaskActionBar(IUiHostBridge& bridge,
             });
       });
 
-      // 2) 任务暂停 / 继续 / 等待确认 / 重试控制按钮（对齐 TaskActions.tsx:121-134：waiting 态仍保留图标，无 5px 重试圆点）
+      // 2) 任务暂停 / 继续 / 等待确认 / 重试控制按钮（waiting 态仍保留图标，无 5px 重试圆点）
       el::ui::Box(el::Mod().growWeight(1.f), [&]() {
         renderDshTooltip(ctrl.tooltip, el::Placement::AboveCenter, [&]() {
           renderHoverSurface(

@@ -6,7 +6,7 @@
 
 namespace dsh::ui {
 
-// 原版 Desktop 致命故障恢复对话框的选择（对应 rc.4 fatal-recovery 的按钮索引）。
+// 致命故障恢复对话框的选择（按钮索引）。
 enum class CrashRecoveryAction : int {
   Exit = 0,
   Restart = 1,
@@ -14,7 +14,7 @@ enum class CrashRecoveryAction : int {
   GetReport = 3,
 };
 
-// 恢复面板视图模型：全部文案由调用方按 rc.4 apps/desktop/src/locale.ts 的 8 语种原文提供。
+// 恢复面板视图模型：全部文案由调用方按 8 语种原文提供。
 struct CrashRecoveryPanelModel {
   std::wstring title;
   std::wstring message;
@@ -23,8 +23,8 @@ struct CrashRecoveryPanelModel {
   std::wstring restart_label;
   std::wstring disable_plugins_label;
   std::wstring get_report_label;
-  bool show_disable_plugins = true;   // 监听地址被占用时原版只提供退出/重启
-  bool show_get_report = true;        // 报告无法保存时原版隐藏“获取诊断报告”
+  bool show_disable_plugins = true;   // 监听地址被占用时只提供退出/重启
+  bool show_get_report = true;        // 报告无法保存时隐藏“获取诊断报告”
 };
 
 // 按钮/关窗回调：返回有值时，在同一窗口内把视图模型替换为该值（“获取诊断报告”的提示变化）；

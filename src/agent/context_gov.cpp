@@ -17,7 +17,7 @@ namespace dsh::agent {
 
 namespace {
 
-// 对齐原版 compaction-basic/summarizer.ts：简洁语言无关的检查点压缩指令，复用前缀 KV Cache
+// 简洁语言无关的检查点压缩指令，复用前缀 KV Cache
 inline constexpr const char* kCompactionInstruction =
     "You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.\n\n"
     "Include:\n"
@@ -90,7 +90,7 @@ std::vector<uint8_t> computeBalancedSplitMask(const std::vector<SurfaceNode>& no
   return mask;
 }
 
-// 对齐原版 compaction-basic：按「最近成功应答路由 -> 最近 request/header 路由 -> fallback」解析摘要目标，默认清空 reasoning_effort 以降低摘要延迟与成本
+// 按「最近成功应答路由 -> 最近 request/header 路由 -> fallback」解析摘要目标，默认清空 reasoning_effort 以降低摘要延迟与成本
 llm::ModelSelection resolveSummarizerRoute(const std::vector<compat::SessionEvent>& events,
                                            const llm::ModelSelection& fallback) {
   std::string header_provider;
@@ -140,7 +140,7 @@ std::string applySpillPolicy(std::string_view raw_output,
                              const ContextGovConfig& cfg,
                              std::string_view tool_name,
                              size_t inline_image_count) {
-  // 对齐原版：read / read_file 工具已在执行层按行号与字节上限精确读取，免于二次 Spill 截断
+  // read / read_file 工具已在执行层按行号与字节上限精确读取，免于二次 Spill 截断
   if (tool_name == "read" || tool_name == "read_file") {
     return std::string(raw_output);
   }
@@ -585,7 +585,7 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     return gen_res.error();
   }
   const int64_t done_ts = now_ms > 0 ? now_ms : nowEpochMs();
-  // 对齐原版 summarizer.ts：若摘要因 max_tokens/length 截断则视为不完整检查点，拒收以防损毁上下文
+  // 若摘要因 max_tokens/length 截断则视为不完整检查点，拒收以防损毁上下文
   if (acc.finishReason() == "max_tokens" || acc.finishReason() == "length") {
     return Error::make(ErrorDomain::Llm, "COMPACTION_TRUNCATED",
                        "Compaction summary hit max_tokens and was truncated");
@@ -630,7 +630,7 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
   if (source_command_id.has_value()) checkpoint_msg.source["sourceCommandId"] = *source_command_id;
   checkpoint_msg.content = buildFramedCheckpointBlocks(text_blocks);
 
-  // 对齐原版 region.ts：提交前校验框架化摘要 token 数必须严格小于被遮蔽区间 token 数，防止“越压越大”
+  // 提交前校验框架化摘要 token 数必须严格小于被遮蔽区间 token 数，防止“越压越大”
   const int64_t framed_summary_tokens = llm::estimateMessageTokens(checkpoint_msg);
   if (span.shadowed_tokens > 0 && framed_summary_tokens >= span.shadowed_tokens) {
     return Error::make(ErrorDomain::Llm, "COMPACTION_NO_SHRINK",
@@ -700,7 +700,7 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
   rep.seq = next_seq++;
   rep.time_ms = done_ts;
   rep.surface_op = compat::SurfaceReplace{span.start_seq, span.end_seq};
-  // 对齐原版 region.ts：sourceEventSeqs 按 [start_seq, summary_seq, ...shadowed_seqs] 顺序记录完整来源
+  // sourceEventSeqs 按 [start_seq, summary_seq, ...shadowed_seqs] 顺序记录完整来源
   rep.source_event_seqs.reserve(span.shadowed_seqs.size() + 2);
   if (start_ev_seq.has_value()) {
     rep.source_event_seqs.push_back(*start_ev_seq);

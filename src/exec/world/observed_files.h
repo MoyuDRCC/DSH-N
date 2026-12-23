@@ -12,7 +12,7 @@
 
 namespace dsh::exec {
 
-// 会话级文件系统先读后改与并发版本 CAS 门禁（对齐原版 fs-observation-policy）：
+// 会话级文件系统先读后改与并发版本 CAS 门禁：
 // - 本机与远端 SSH 文件统一映射至纯内存叶锁表（远程键格式 "ssh://<host_id>\0<canonical_sftp_path>"）；
 // - 锁内绝不执行任何本机磁盘或网络 SFTP I/O，采样均在锁外完成后以纯值 WorldFileStamp 传入。
 class ObservedFileTracker {

@@ -11,10 +11,10 @@
 
 namespace dsh::plugin::timeline_detail {
 
-// 工作控制请求确认等待窗口（2 分钟，超时后允许用户显式重试，对齐原版 controls.ts CONTROL_WAIT_MS）
+// 工作控制请求确认等待窗口（2 分钟，超时后允许用户显式重试）
 inline constexpr int64_t kControlWaitMs = 2LL * 60LL * 1000LL;
 
-// 公共文本裁剪与原版 annotationId 格式校验（UUID 或 ^note-[0-9a-f]{16}$）
+// 公共文本裁剪与 annotationId 格式校验（UUID 或 ^note-[0-9a-f]{16}$）
 std::string trimAscii(std::string_view s);
 bool isValidAnnotationId(std::string_view id) noexcept;
 std::string normalizeStatus(std::string_view raw);
@@ -22,7 +22,7 @@ std::string normalizeStatus(std::string_view raw);
 // 单一事实源：一次性计算多级任务树的加权进度、非 done 组节点 0.9999 钳位、四态分项与子树继承优先级
 void recomputeTreeMetrics(TimelineTreeView& tree);
 
-// 工作控制状态机辅助（对齐原版 controls.ts）
+// 工作控制状态机辅助
 bool sameControlTarget(const TimelineAnnotationEntry& a,
                        std::string_view kind,
                        std::string_view tree_id,
@@ -92,7 +92,7 @@ std::string formatCheckpointExport(const SessionTimelineView& view,
                                    const TimelineTreeView& tree,
                                    int64_t now_ts);
 
-// 构建轮首运行时状态快照文本（对齐原版 guidance.ts timeline:state）
+// 构建轮首运行时状态快照文本
 std::string buildTurnStateContextPayload(const SessionTimelineView& view);
 
 }  // namespace dsh::plugin::timeline_detail

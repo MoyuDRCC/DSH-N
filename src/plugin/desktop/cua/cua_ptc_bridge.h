@@ -5,7 +5,7 @@
 
 namespace dsh::plugin::cua {
 
-// 上游 raw PTC 通过动态 import 获得的 CUA bridge 模块名称（宿主只读白名单模块）
+// raw PTC 通过动态 import 获得的 CUA bridge 模块名称（宿主只读白名单模块）
 inline constexpr std::string_view kCuaBridgeModuleSpecifier = "dsh:cua-bridge";
 
 // 生成 connectCua(getTool) 的 ES 模块源码；getTool 返回当前执行的 tools.cua 绑定

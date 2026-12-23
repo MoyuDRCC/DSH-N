@@ -90,7 +90,7 @@ std::string computeDeepSeekFileScope(
     std::string_view base_url,
     const std::vector<std::pair<std::string, std::string>>& auth_headers) {
   const std::string api_root = resolveMessagesApiRoot(base_url);
-  // 对齐原版 llm-deepseek：files-v3.json scope 仅对凭据头求哈希，排除 x-client-* 客户端元数据头以保证跨版本与原版共享复用
+  // files-v3.json scope 仅对凭据头求哈希，排除 x-client-* 客户端元数据头以保证跨版本共享复用
   std::vector<std::pair<std::string, std::string>> sorted;
   sorted.reserve(auth_headers.size());
   for (const auto& kv : auth_headers) {

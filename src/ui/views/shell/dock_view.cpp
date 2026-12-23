@@ -106,7 +106,7 @@ void renderPathContextMenu(const std::shared_ptr<AppController>& ctrl,
   el::ui::ContextMenu(cmp, std::move(child), std::move(mod));
 }
 
-// 带深色风格 500ms Tooltip 的 28×28 工具栏图标按钮（对齐原版 ui-kit Tooltip 500ms 延迟）
+// 带深色风格 500ms Tooltip 的 28×28 工具栏图标按钮
 void renderToolbarIconBtn(std::wstring_view tooltip_text,
                           bool disabled,
                           bool active,
@@ -148,7 +148,7 @@ void renderPathLabel(const std::shared_ptr<AppController>& ctrl,
   }
   if (dirty) leaf = L"● " + leaf;
 
-  // 对齐原版 PathLabel.module.css：未溢出时左对齐，溢出时右对齐锁住完整文件名并在左侧 28px 平滑渐隐，悬停显示完整路径
+  // 未溢出时左对齐，溢出时右对齐锁住完整文件名并在左侧 28px 平滑渐隐，悬停显示完整路径
   renderPathContextMenu(
       ctrl, norm, is_dir,
       [&]() {
@@ -565,7 +565,7 @@ void renderBrowserTab(const std::shared_ptr<AppController>& ctrl,
               },
               bst->loading ? std::wstring_view{} : std::wstring_view(reload_sc));
 
-          // 地址栏 + 聚焦显隐 Go 跳转按钮（对齐原版 BrowserView；保底宽度防止双栏窄窗格挤压归零）
+          // 地址栏 + 聚焦显隐 Go 跳转按钮（保底宽度防止双栏窄窗格挤压归零）
           el::ui::Row(el::Mod().growWeight(1.f).minSize(72.f, 0.f).gapSize(4.f).alignItems(el::Align::Center), [&]() {
             el::ui::InputProps ai;
             ai.value = bst->draft_url;
@@ -738,7 +738,7 @@ el::ui::DockSpaceProps buildSharedDockSpaceProps(const std::shared_ptr<AppContro
   dp.allowFloat = true;
   dp.renderFloats = false;
   dp.allowPinTab = false;
-  // 对齐原版 FloatLayer.tsx：Windows 标题栏 40px + 20px 顶部安全留白 = 60px
+  // Windows 标题栏 40px + 20px 顶部安全留白 = 60px
   dp.floatTopInset = 60.f;
   dp.englishLabels = ctrl->isEnglish();
   dp.closeShortcutHint = formatShortcutDisplay(ctrl->config(), "dock.closeActiveTab");
@@ -767,7 +767,7 @@ el::ui::DockSpaceProps buildSharedDockSpaceProps(const std::shared_ptr<AppContro
   dp.renderPaneActionsWithWidth = [ctrl, pal, dm, effective_fullscreen, auto_fullscreen](
                                       el::dock::PaneId pid, bool is_top_right, float pane_width) {
     const bool count_ok = dm && dm->canSplitMore();
-    // 原版 Room Rule：当前窗格须足够宽（>=440px）才允许水平分栏，防止两格过于狭窄
+    // Room Rule：当前窗格须足够宽（>=440px）才允许水平分栏，防止两格过于狭窄
     const bool room_ok = (pane_width <= 1.f || pane_width >= 440.f);
     const bool can_split = count_ok && room_ok;
     const auto& cfg = ctrl->config();
@@ -833,7 +833,7 @@ el::ui::DockSpaceProps buildSharedDockSpaceProps(const std::shared_ptr<AppContro
           break;
         }
       }
-      // 等待用户交互优先级高于运行中（对齐原版 sidechatDotState：waiting -> 琥珀点，running -> 主题色点）
+      // 等待用户交互优先级高于运行中（waiting -> 琥珀点，running -> 主题色点）
       if (waiting || running) {
         const el::Color dot_col = waiting ? pal.warning : pal.accent;
         const float cx = ir.x + ir.w * 0.5f;

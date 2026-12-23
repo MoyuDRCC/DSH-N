@@ -103,7 +103,7 @@ ProviderRegistry::ProviderRegistry(std::shared_ptr<net::IHttpTransport> transpor
     if (bridge->owner) bridge->owner->updateDeepSeekCatalogModels(models);
   };
 
-  // 对齐原版 llm-deepseek-account：账号优先计费路由（未登录时自动回退 DEEPSEEK_API_KEY）
+  // 账号优先计费路由（未登录时自动回退 DEEPSEEK_API_KEY）
   compat::ModelRouteProfile ds_acc;
   ds_acc.provider_id = "deepseek-account";
   ds_acc.display_name = "DeepSeek Account";
@@ -116,7 +116,7 @@ ProviderRegistry::ProviderRegistry(std::shared_ptr<net::IHttpTransport> transpor
       ds_acc, transport_, credentials_, account_, detail::DeepSeekAuthOrder::PreferAccountThenApiKey, RetryPolicy{},
       attachments_, dsh_home_, files_service_, models_catalog_, on_catalog));
 
-  // 对齐原版 llm-deepseek：官方默认走 Anthropic Messages 兼容协议（https://api.deepseek.com/anthropic）
+  // 官方默认走 Anthropic Messages 兼容协议（https://api.deepseek.com/anthropic）
   compat::ModelRouteProfile ds;
   ds.provider_id = "deepseek-official";
   ds.display_name = "DeepSeek";
@@ -214,7 +214,7 @@ void ProviderRegistry::unregisterProvider(std::string_view provider_id) {
 void ProviderRegistry::loadFromConfig(const compat::NativeUiConfig& cfg) {
   const std::string ds_url =
       cfg.deepseek_base_url.empty() ? "https://api.deepseek.com/anthropic" : cfg.deepseek_base_url;
-  // rc.4：目录模型列表为空数组等同省略继承；兼容层会把显式 [] 标成 overridden，这里归一为 effective 语义。
+  // 目录模型列表为空数组等同省略继承；兼容层会把显式 [] 标成 overridden，这里归一为 effective 语义。
   const bool deepseek_models_explicit = cfg.deepseek_models_overridden && !cfg.deepseek_models.empty();
   deepseek_models_overridden_.store(deepseek_models_explicit, std::memory_order_release);
   std::shared_ptr<compat::AttachmentStore> cur_att;
@@ -276,10 +276,10 @@ void ProviderRegistry::loadFromConfig(const compat::NativeUiConfig& cfg) {
     const CatalogProviderSpec* spec = findBuiltinProviderSpec(prof.provider_id);
     if (spec != nullptr) {
       prof.is_catalog = true;
-      // rc.4 目录路由：凭据引用未写时用该提供商的首选环境变量；未写 models 时展开已安装目录的模型与能力。
+      // 目录路由：凭据引用未写时用该提供商的首选环境变量；未写 models 时展开已安装目录的模型与能力。
       if (prof.api_key_env.empty() && !spec->credential_envs.empty()) prof.api_key_env = spec->credential_envs.front();
       if (prof.display_name.empty()) prof.display_name = spec->display_name;
-      // rc.4：目录路由 models: [] 等同省略并继承目录；兼容层会把显式空数组标成 models_overridden，这里归一。
+      // 目录路由 models: [] 等同省略并继承目录；兼容层会把显式空数组标成 models_overridden，这里归一。
       if (prof.models.empty()) prof.models_overridden = false;
       if (prof.models.empty() && !prof.models_overridden) {
         prof.models.reserve(spec->models.size());
@@ -297,7 +297,7 @@ void ProviderRegistry::loadFromConfig(const compat::NativeUiConfig& cfg) {
           return !isSupportedCatalogProtocol(protocol);
         });
       }
-      // rc.4 modelOverrides：仅对目录路由且未显式替换 models 列表时生效（原版拒绝 models 与 modelOverrides 并存）。
+      // modelOverrides：仅对目录路由且未显式替换 models 列表时生效（拒绝 models 与 modelOverrides 并存）。
       if (!prof.models_overridden && !prof.model_overrides.empty()) {
         for (const auto& [model_id, ov] : prof.model_overrides) {
           for (auto& def : prof.models) {

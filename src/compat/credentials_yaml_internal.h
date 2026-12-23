@@ -23,7 +23,7 @@ size_t findYamlEntryContinuationEnd(const std::vector<std::string>& lines,
                                     size_t entry_indent);
 std::vector<std::string> splitDocumentLines(std::string_view text);
 
-// 消费原版 yaml@2.9.0 写出的多行折行标量与块标量
+// 消费多行折行标量与块标量
 std::string consumeYamlScalarWithContinuations(const std::vector<std::string>& lines,
                                                size_t& idx,
                                                size_t parent_indent,
@@ -45,7 +45,7 @@ std::vector<std::string> renderApiKeyRecordBlock(std::string_view key, std::stri
 std::vector<std::string> renderApiKeyRecordBlockEx(std::string_view key, std::string_view secret,
                                                    const std::vector<std::pair<std::string, std::string>>& env,
                                                    size_t rec_indent = 2);
-// secret 可缺省（上游 api-key 记录可以只有 env 或什么都不带，如 Bedrock 凭据链 / Vertex ADC）
+// secret 可缺省（api-key 记录可以只有 env 或什么都不带，如 Bedrock 凭据链 / Vertex ADC）
 std::vector<std::string> renderApiKeyRecordBlockFull(std::string_view key,
                                                      const std::optional<std::string>& secret,
                                                      const std::vector<std::pair<std::string, std::string>>& env,

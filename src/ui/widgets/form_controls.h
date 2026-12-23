@@ -8,7 +8,7 @@
 
 namespace dsh::ui {
 
-// 原版风格基础控件（字段标签与问号提示、黑白开关/复选框、主/次/危险/链接按钮、虚线槽容器）
+// 基础控件（字段标签与问号提示、黑白开关/复选框、主/次/危险/链接按钮、虚线槽容器）
 void renderModelsFieldLabel(std::wstring_view text,
                             const DshPalette& pal,
                             std::wstring_view help_tooltip = {},

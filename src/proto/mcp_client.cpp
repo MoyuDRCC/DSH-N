@@ -38,7 +38,7 @@ public:
     };
   }
 
-  // 对齐原版 @deepseek-ai/dsh-mcp-client：统一暴露 { content, structuredContent? } 结构化输出契约
+  // 统一暴露 { content, structuredContent? } 结构化输出契约
   nlohmann::json outputSchema() const override {
     const bool has_structured = def_.output_schema.is_object() && !def_.output_schema.empty();
     nlohmann::json required = has_structured
@@ -153,7 +153,7 @@ private:
 }  // namespace
 
 std::string McpClient::formatQualifiedToolName(std::string_view server_name, std::string_view tool_name) {
-  // 严格对齐原版 @deepseek-ai/dsh-mcp-client/src/tools.ts publicToolName：
+  // 规范化的 MCP 工具名规则：
   // 仅允许 [A-Za-z0-9_-] 且最长 64 字符；凡发生字符替换或超长，均基于 serverName\0toolName 追加 12 位 SHA-256
   std::string joined;
   joined.reserve(7 + server_name.size() + tool_name.size());

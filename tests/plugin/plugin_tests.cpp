@@ -471,7 +471,7 @@ void testAllRemainingPluginsAndBundleLoader() {
   CHECK(tl_svc->snapshot()->by_session.contains("sess-cold-restored"));
   CHECK(tl_svc->snapshot()->by_session.at("sess-cold-restored").overall_percent == 100);
 
-  // 对齐原版 child-agent.ts：子智能体审批策略固定为 never，越权 require_escalated 确定性拒绝且绝不触发父级交互审批弹窗
+  // 子智能体审批策略固定为 never，越权 require_escalated 确定性拒绝且绝不触发父级交互审批弹窗
   int inherited_approvals = 0;
   loop->setApprovalCallback([&](const dsh::agent::ToolPreExecuteContext&, std::string&) {
     ++inherited_approvals;

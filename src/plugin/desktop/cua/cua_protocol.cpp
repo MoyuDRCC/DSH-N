@@ -51,7 +51,7 @@ std::string typeNameOf(const json& value) {
   return "value";
 }
 
-// 解析 #/$defs/<name> 形式的本地引用；当前上游 schema 仅使用这一种子集
+// 解析 #/$defs/<name> 形式的本地引用；当前 schema 仅使用这一种子集
 const json* resolveRef(const json& root, const std::string& ref) {
   if (ref.size() < 3 || ref[0] != '#' || ref[1] != '/') return nullptr;
   const json* cur = &root;
@@ -367,7 +367,7 @@ std::optional<nlohmann::json> cuaRequestToLegacyArgs(const CuaRequest& request, 
       copyIfPresent(p, "action", a, "uia_action");
       copyIfPresent(p, "argument", a, "argument");
     } else if (m == "setValue") {
-      // 上游 schema 的 value 是任意 JsonValue，但本地 UIA ValuePattern 只接受字符串；
+      // schema 的 value 是任意 JsonValue，但本地 UIA ValuePattern 只接受字符串；
       // 非字符串必须显式拒绝，不能交给旧引擎的 jsonStrOr 静默回退为空串。
       const auto value_it = p.find("value");
       if (value_it == p.end() || !value_it->is_string()) {
@@ -547,7 +547,7 @@ std::optional<nlohmann::json> cuaResultFromLegacy(const CuaRequest& request, con
     out["appLevelAccessibility"] = false;
     out["systemInput"] = legacy.value("systemInput", true);
     out["keyboard"] = nlohmann::json::array({"window"});
-    // 探测失败且非明确拒绝访问时，会话锁屏状态未知（上游协议允许 null）
+    // 探测失败且非明确拒绝访问时，会话锁屏状态未知（协议允许 null）
     out["sessionLocked"] = legacy.value("desktop_status_known", true)
                                  ? nlohmann::json(!legacy.value("desktop_interactive", true))
                                  : nlohmann::json(nullptr);
@@ -637,7 +637,7 @@ std::optional<nlohmann::json> cuaResultFromLegacy(const CuaRequest& request, con
   if (m == "getActionSchema") {
     const nlohmann::json arg_schema = legacy.contains("argument_schema") ? legacy["argument_schema"] : nlohmann::json::object();
     nlohmann::json out = nlohmann::json::object();
-    // 无参数操作在旧引擎中以 {"type":"null"} 表示，上游 ActionSchemaResult 的 required 必须为空
+    // 无参数操作在旧引擎中以 {"type":"null"} 表示，ActionSchemaResult 的 required 必须为空
     const bool has_argument = !arg_schema.is_null() &&
                               !(arg_schema.is_object() && arg_schema.value("type", std::string{}) == "null");
     out["type"] = "object";
@@ -679,7 +679,7 @@ std::optional<nlohmann::json> cuaResultFromLegacy(const CuaRequest& request, con
 
 std::optional<nlohmann::json> cuaNativeOnlyResultFromLegacy(const CuaRequest& request, const nlohmann::json& legacy,
                                                             std::string& error) {
-  // 后端已在各动作中产出原版字段；这里只做结构校验与 release 数组的取值收窄。
+  // 后端已在各动作中产出协议字段；这里只做结构校验与 release 数组的取值收窄。
   const std::string& m = request.method;
   if (m == "permissionStatus" || m == "applicationIcons") {
     if (!legacy.is_object()) {
@@ -703,7 +703,7 @@ std::optional<nlohmann::json> cuaNativeOnlyResultFromLegacy(const CuaRequest& re
     return legacy["inputs"];
   }
   if (m == "requestPermission" || m == "openPermissionSettings") {
-    // Windows native 对两者固定返回 UNSUPPORTED；若未来平台返回成功，结果已是原版结构。
+    // Windows native 对两者固定返回 UNSUPPORTED；若未来平台返回成功，结果已是协议结构。
     return legacy;
   }
   error = "UNSUPPORTED_METHOD: " + m;

@@ -427,7 +427,7 @@ void renderOpenFileTargetButton(const std::shared_ptr<AppController>& ctrl,
 
   const auto& apps = cachedAppsForPath(full_path);
   const std::shared_ptr<AssociatedApp> preferred = apps.empty() ? nullptr : apps.front();
-  // 对齐原版 OpenTargetButton：无可用关联应用时将「显示文件位置」提升为主按钮并隐藏下拉箭头
+  // 无可用关联应用时将「显示文件位置」提升为主按钮并隐藏下拉箭头
   const bool reveal_primary = !preferred;
   const bool has_menu = !reveal_primary;
 

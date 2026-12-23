@@ -7,7 +7,7 @@
 
 namespace dsh::ui {
 
-// 轨迹时间轴度量模式（对齐原版 TrajectoryView 四模式切换）
+// 轨迹时间轴度量模式（TrajectoryView 四模式切换）
 enum class TrajectoryTimelineMode : uint8_t {
   Duration = 0,  // 按单步/工具调用相对持续时长
   Actual = 1,    // 按真实挂钟起止区间（含空闲间隔）

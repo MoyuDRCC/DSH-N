@@ -120,7 +120,7 @@ void checkExactKeys(const Json& obj, std::initializer_list<std::string_view> req
 }
 
 // ---------------------------------------------------------------------------
-// v0/v1/v2 发布版事件 payload 成员表（原版 dispositions.ts 的冻结清单）
+// v0/v1/v2 发布版事件 payload 成员表（冻结清单）
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -564,7 +564,7 @@ std::vector<Item> decodePhysicalRows(int version, const Json& header, const std:
 
 
 // ---------------------------------------------------------------------------
-// v0 → v1：发布版 v0 历史归一化（原版 session-format-v0-to-v1/src/migration.ts）
+// v0 → v1：发布版 v0 历史归一化
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -983,7 +983,7 @@ Result<MigratedSession> migrateSessionToV4(const nlohmann::json& physical_header
     }
     if (version == 2) {
       uint64_t v3_inherited = 0;
-      // 原版 v2→v3 的 migrateHeader：历史 agentPreset "code" 更名为 "ptc"
+      // v2→v3 的 migrateHeader：历史 agentPreset "code" 更名为 "ptc"
       if (header.contains("agentPreset") && header["agentPreset"] == "code") header["agentPreset"] = "ptc";
       events = migrateV2ToV3Stage(header, known_cut, std::move(events), v3_inherited);
       header["version"] = 3;

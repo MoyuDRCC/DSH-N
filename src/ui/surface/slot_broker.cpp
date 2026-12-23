@@ -81,7 +81,7 @@ uint64_t SlotBroker::registerEntry(std::string_view slot_key, SlotEntry entry) {
     if (it == slots_.end()) return 0;
     if (it->second.kind == SlotKind::List && entry.id.empty()) return 0;
     if (it->second.kind == SlotKind::Keyed && entry.key.empty()) return 0;
-    // chain 候选必须携带选择器；否则永远无法当选，按 rc.4 的注册校验直接拒绝。
+    // chain 候选必须携带选择器；否则永远无法当选，按注册校验直接拒绝。
     if (it->second.kind == SlotKind::Chain && entry.select.is_null()) return 0;
     if (entry.plugin_id.empty()) entry.plugin_id = "(anonymous)";
     registration = next_registration_++;
@@ -305,7 +305,7 @@ nlohmann::json SlotBroker::buildSnapshotLocked() const {
       });
     } else if (state.kind == SlotKind::Hoc) {
       // hoc：cell = (key 或通配, id)。同 cell 只留优先级最高者；winner 随后按 order
-      // 升序（最外层在前），同 order 保持 priority/注册顺序，与 rc.4 的包裹语义一致。
+      // 升序（最外层在前），同 order 保持 priority/注册顺序，与包裹语义一致。
       std::unordered_map<std::string, size_t> cell_index;
       for (const auto& e : state.entries) {
         std::string cell = e.entry.key;

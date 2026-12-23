@@ -46,7 +46,7 @@ inline constexpr int sandboxModeRank(SandboxMode m) noexcept {
   return 1;
 }
 
-// 判断调用请求的 sandbox_permissions 是否严格宽于当前生效沙箱模式（对齐原版 approveEscalation：等于或弱于当前模式免审批）
+// 判断调用请求的 sandbox_permissions 是否严格宽于当前生效沙箱模式（等于或弱于当前模式免审批）
 inline bool isStrictlyWiderSandboxRequest(std::string_view requested_sp,
                                           SandboxMode effective) noexcept {
   if (requested_sp.empty() || requested_sp == "use_default") return false;
@@ -67,14 +67,14 @@ inline std::string normalizePermissionPreset(std::string_view preset) {
   return "workspace-write";
 }
 
-// 对齐原版 permission-presets：auto 预设解除 OS 沙箱限制（danger-full-access），改由 AutoReview 逐条裁决
+// auto 预设解除 OS 沙箱限制（danger-full-access），改由 AutoReview 逐条裁决
 inline SandboxMode sandboxModeForPermissionPreset(std::string_view preset) noexcept {
   if (preset == "read-only") return SandboxMode::ReadOnly;
   if (preset == "danger-full-access" || preset == "auto") return SandboxMode::DangerFullAccess;
   return SandboxMode::WorkspaceWrite;
 }
 
-// 对齐原版 permission-presets：danger-full-access 无需审批（"never"），auto 走自动审核（"auto"），其余按需审批（"on-request"）
+// danger-full-access 无需审批（"never"），auto 走自动审核（"auto"），其余按需审批（"on-request"）
 inline std::string approvalPolicyForPermissionPreset(std::string_view preset) {
   if (preset == "danger-full-access") return "never";
   if (preset == "auto") return "auto";

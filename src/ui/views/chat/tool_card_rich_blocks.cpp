@@ -104,7 +104,7 @@ bool renderWebToolBlock(const std::shared_ptr<AppController>& ctrl,
           });
         }
 
-        // WebSearch 结构化结果列表（同时兼容 results 与原版 sources 字段） + 可选答案摘要 Markdown
+        // WebSearch 结构化结果列表（同时兼容 results 与 sources 字段） + 可选答案摘要 Markdown
         const nlohmann::json* search_arr = nullptr;
         if (has_json && parsed.is_object()) {
           if (parsed.contains("results") && parsed["results"].is_array()) search_arr = &parsed["results"];
@@ -126,7 +126,7 @@ bool renderWebToolBlock(const std::shared_ptr<AppController>& ctrl,
                 });
               }
 
-              // 对齐原版 WebBlock：可滚动有序列表（max-height 320px），链接前导图标 + 14/20 w500 + 13/19 摘要 + 日期
+              // 可滚动有序列表（max-height 320px），链接前导图标 + 14/20 w500 + 13/19 摘要 + 日期
               const auto& arr = *search_arr;
               renderBoundedScrollContainer(
                   320.f, true, pal.bg_subtle, 18.f, 4.f, 10.f,
@@ -365,7 +365,7 @@ bool renderSearchToolBlock(const std::shared_ptr<AppController>& ctrl,
 
   auto show_all = el::ui::UseState(false);
   const bool expanded_all = show_all.get();
-  // 对齐原版 CHAT_SEARCH_MAX_LINES=8：折叠时头 4 + 尾 4
+  // CHAT_SEARCH_MAX_LINES=8：折叠时头 4 + 尾 4
   constexpr size_t kHeadCap = 4;
   constexpr size_t kTailCap = 4;
   const size_t line_cap = kHeadCap + kTailCap;
@@ -379,7 +379,7 @@ bool renderSearchToolBlock(const std::shared_ptr<AppController>& ctrl,
           .radius(16.f)
           .clipContent(),
       [&]() {
-        // 汇总顶栏（对齐原版 SearchBlock：区分 glob 路径计数与 grep 匹配计数，13px/20px 二级灰）
+        // 汇总顶栏（区分 glob 路径计数与 grep 匹配计数，13px/20px 二级灰）
         auto collapsed_files = el::ui::UseState(std::unordered_set<size_t>{});
         const bool is_glob = (item.tool_name == L"glob" || item.tool_name == L"find_by_name" ||
                               item.tool_name == L"list_dir");
@@ -665,7 +665,7 @@ void renderTodoDiffBlock(const std::shared_ptr<AppController>& ctrl,
         mp.fontSpec = &mf;
         el::ui::Text(mp, el::Mod().fixedWidth(14.f));
       } else {
-        // 对齐原版 TodoDiff：完成用对勾、进行中用三角、待办用空心方框
+        // 完成用对勾、进行中用三角、待办用空心方框
         el::ui::Box(
             el::Mod().fixedWidth(14.f).fixedHeight(14.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center),
             [&]() {

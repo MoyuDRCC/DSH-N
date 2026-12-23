@@ -50,7 +50,7 @@ void renderTimelineTaskDock(IUiHostBridge& bridge,
       openTimelineTreeOrTask(bridge, sid, tid, {}, true);
     });
 
-    // 对齐原版 TaskDock.tsx：左右微缩进 12px 的 36px 单行胶囊条（标题 + 8px 分段进度条 + 百分比 + 180° 旋转切换按钮）
+    // 左右微缩进 12px 的 36px 单行胶囊条（标题 + 8px 分段进度条 + 百分比 + 180° 旋转切换按钮）
     el::ui::Box(el::Mod().fillMaxWidth().padding(12.f, 0.f), [&]() {
       el::Emit(
           spec,
@@ -224,7 +224,7 @@ bool renderTimelineTaskCard(IUiHostBridge& bridge,
   const bool pct_changed = (before_s != after_s);
   const bool increased = (after > before + 1e-6);
 
-  // 对齐原版 TaskCard.tsx .timeline-task-card：bg-sidebar 底、0.5px 边框、26px 前后大号进度对比、可点击直达单任务详情
+  // 任务卡：bg-sidebar 底、0.5px 边框、26px 前后大号进度对比、可点击直达单任务详情
   el::ui::Column(
       el::Mod()
           .fillMaxWidth()
@@ -286,7 +286,7 @@ bool renderTimelineTaskCard(IUiHostBridge& bridge,
               }, {}, 400);
             });
 
-        // 元信息行：分支名 + 精确分钟级间隔文案（对齐原版 TaskCard.tsx:64-73）
+        // 元信息行：分支名 + 精确分钟级间隔文案
         std::wstring time_meta = formatClockHHMM(at_ms);
         if (prev_ms > 0 && at_ms >= prev_ms) {
           const int64_t mins = (at_ms - prev_ms) / 60000;

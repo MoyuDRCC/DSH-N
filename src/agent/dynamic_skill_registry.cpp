@@ -308,7 +308,7 @@ std::optional<ResolvedSkillBody> resolveSkillContentForSession(
   if (skill_name.empty()) return std::nullopt;
   const std::string name(skill_name);
 
-  // 双向对齐远端隔离语义：任一侧声明远端宿主时均禁止扫描本地磁盘技能与暴露宿主机路径
+  // 远端隔离语义：任一侧声明远端宿主时均禁止扫描本地磁盘技能与暴露宿主机路径
   const bool allow_disk = allow_local_disk_skills && !query_ctx.is_remote_host;
   SkillQueryContext eff_qctx = query_ctx;
   eff_qctx.is_remote_host = !allow_disk;

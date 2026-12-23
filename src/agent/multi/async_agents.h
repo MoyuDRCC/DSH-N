@@ -219,7 +219,7 @@ public:
                                                    std::stop_token stop);
 
   // 立即把消息投递给同一会话树内的子代理（运行中按下一步插话，空闲时唤醒新轮次），返回持久化入队后的 messageId；
-  // 消息正文与来源统一为上游 agent-message 形式，冷态子代理先按持久化会话恢复再投递。
+  // 消息正文与来源统一为 agent-message 形式，冷态子代理先按持久化会话恢复再投递。
   Result<std::string> sendMessage(std::string_view agent_id,
                                   std::string message,
                                   std::weak_ptr<AgentLoop> sender_loop,

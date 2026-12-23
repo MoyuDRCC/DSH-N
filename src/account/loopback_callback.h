@@ -26,7 +26,7 @@ struct OAuthCallbackPayload {
 };
 
 // 单次 OAuth PKCE 本地环回 HTTP 回调监听器（严格绑定 127.0.0.1 随机临时端口）
-// 对齐原版 packages/account/deepseek-account 与 packages/mcp/mcp-client：
+// 回调监听契约：
 // - 仅接受 Host == 127.0.0.1:<port> 且匹配回调路径的 GET 单次有效请求
 // - 严格校验重复查询参数、code/error 互斥与恒定时间 state，对已消费或超时回调返回 HTTP 410
 // - 保持客户端连接直至上层完成响应（302 Location / 友好中英文 HTML / 204 No Content）

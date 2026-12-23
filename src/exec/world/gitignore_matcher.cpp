@@ -196,7 +196,7 @@ bool matchExtendedGlob(std::string_view pattern, std::string_view rel_path) {
 
   for (const auto& sub_pat : expanded) {
     if (matchGlobBounded(sub_pat, norm_path)) return true;
-    // 若模式不含 '/'（如 "*.cpp"），对齐常见直觉允许在任意子目录文件名上命中
+    // 若模式不含 '/'（如 "*.cpp"），允许在任意子目录文件名上命中
     if (sub_pat.find('/') == std::string::npos && matchGlobBounded(sub_pat, base)) {
       return true;
     }

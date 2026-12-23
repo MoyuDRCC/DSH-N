@@ -78,7 +78,7 @@ enum class ForkCutMode : uint8_t {
   HeadWithClosers,      // 复制当前日志末尾并在开放轮次处补收口事件（供侧边对话使用）
 };
 
-// 按原版递增规则生成不冲突的分支标题：原标题 -> 原标题 (1) -> 原标题 (2)（兼容全角括号）
+// 生成不冲突的分支标题：原标题 -> 原标题 (1) -> 原标题 (2)（兼容全角括号）
 std::wstring formatNextForkTitle(std::wstring_view base_title,
                                  const std::unordered_set<std::wstring>& taken_titles);
 

@@ -212,7 +212,7 @@ Result<void> runAnthropicBrowserLogin(compat::AuthorizationSession& session, net
     }
   }
   if (has_cb) callback.setHostAlias("localhost");
-  // 上游 redirectHost=localhost：redirect_uri 用 localhost 主机名（回调服务器仍只监听 127.0.0.1）
+  // redirect_uri 用 localhost 主机名（回调服务器仍只监听 127.0.0.1）
   const std::string redirect_uri =
       has_cb ? ("http://localhost:" + std::to_string(callback.port()) + "/callback")
              : std::string("http://localhost:53692/callback");
@@ -334,7 +334,7 @@ Result<void> runAnthropicLogin(compat::AuthorizationSession& session, net::IHttp
   return runAnthropicBrowserLogin(session, transport);
 }
 
-// ---- 交互式 api-key 登录（pi-ai envApiKeyAuth.login：secret 提问 → {type:'api_key', key}）----
+// ---- 交互式 api-key 登录（secret 提问 → {type:'api_key', key}）----
 Result<void> runApiKeyLogin(compat::AuthorizationSession& session, const std::string& api_key_name) {
   auto res = session.prompt(compat::AuthorizationPrompt{"secret", "Enter " + api_key_name, std::nullopt, {}});
   if (!res) return res.error();
@@ -344,7 +344,7 @@ Result<void> runApiKeyLogin(compat::AuthorizationSession& session, const std::st
   return session.commit(nlohmann::json{{"kind", "api-key"}, {"key", key}});
 }
 
-// ---- Cloudflare：api-key + account ID（AI Gateway 还要 gateway ID），记录带 env 映射（pi-ai cloudflare-auth.js）----
+// ---- Cloudflare：api-key + account ID（AI Gateway 还要 gateway ID），记录带 env 映射 ----
 Result<void> runCloudflareApiKeyLogin(compat::AuthorizationSession& session, bool with_gateway) {
   auto key = session.prompt(compat::AuthorizationPrompt{"secret", "Enter Cloudflare API key", std::nullopt, {}});
   if (!key) return key.error();
@@ -369,7 +369,7 @@ Result<void> runCloudflareApiKeyLogin(compat::AuthorizationSession& session, boo
   return session.commit(nlohmann::json{{"kind", "api-key"}, {"key", api_key}, {"env", std::move(env)}});
 }
 
-// ---- Amazon Bedrock：api-key 变体（select 三种方式；pi-ai providers/amazon-bedrock.js）----
+// ---- Amazon Bedrock：api-key 变体（select 三种方式）----
 Result<void> runBedrockLogin(compat::AuthorizationSession& session) {
   auto choice = session.prompt(compat::AuthorizationPrompt{
       "select", "Select Amazon Bedrock authentication method:", std::nullopt,
@@ -404,7 +404,7 @@ Result<void> runBedrockLogin(compat::AuthorizationSession& session) {
   return session.commit(nlohmann::json{{"kind", "api-key"}});
 }
 
-// ---- Google Vertex AI：api-key 变体（select 三种方式；pi-ai providers/google-vertex.js）----
+// ---- Google Vertex AI：api-key 变体（select 三种方式）----
 Result<void> runVertexLogin(compat::AuthorizationSession& session) {
   auto choice = session.prompt(compat::AuthorizationPrompt{
       "select", "Select Google Vertex AI authentication method:", std::nullopt,
@@ -447,7 +447,7 @@ Result<void> runVertexLogin(compat::AuthorizationSession& session) {
   return session.commit(nlohmann::json{{"kind", "api-key"}, {"env", std::move(env)}});
 }
 
-// ---- Radius gateway OAuth（浏览器 PKCE / 设备码；pi-ai auth/oauth/radius.js）----
+// ---- Radius gateway OAuth（浏览器 PKCE / 设备码）----
 
 constexpr const char* kRadiusGateway = "https://radius.pi.dev";
 constexpr const char* kRadiusClientId = "pi-gateway";
@@ -568,7 +568,7 @@ Result<void> runRadiusBrowserLogin(compat::AuthorizationSession& session, net::I
   const std::string verifier = crypto::toBase64Url(verifier_bytes);
   const std::string challenge = crypto::sha256Base64Url(verifier);
   const std::string state = crypto::randomUuidV4();
-  // 上游用 new URL(endpoint) 后整体替换 search：endpoint 自带查询串也要去掉再拼
+  // 拼接授权 URL 时整体替换 search：endpoint 自带查询串也要去掉再拼
   std::string endpoint_base = endpoint.substr(0, endpoint.find_first_of("?#"));
   const std::string authorize_url = endpoint_base + "?response_type=code&client_id=" + formUrlEncode(kRadiusClientId) +
                                     "&redirect_uri=" + formUrlEncode(kRadiusRedirectUri) + "&scope=" +
@@ -604,7 +604,7 @@ Result<void> runRadiusBrowserLogin(compat::AuthorizationSession& session, net::I
     return loginError("MISSING_AUTHORIZATION_CODE", "Missing authorization code");
   }
 
-  // 上游 complete(code) 在回调处理器内完成换票：交换成功才回成功页，失败 502（radius.js/callback-server.js）
+  // 回调处理器内完成换票：交换成功才回成功页，失败 502
   auto tok = requestRadiusToken(transport,
                                 joinForm({{"grant_type", "authorization_code"},
                                           {"client_id", kRadiusClientId},
@@ -630,9 +630,9 @@ Result<void> runRadiusLogin(compat::AuthorizationSession& session, net::IHttpTra
   return loginError("UNKNOWN_LOGIN_METHOD", "Unknown Radius sign-in method: " + method);
 }
 
-// 令牌提前量（对齐 pi-ai DEFAULT_OAUTH_MINIMUM_VALIDITY_MS）
+// 令牌提前量
 constexpr int64_t kOAuthMinValidityMs = 5 * 60 * 1000;
-// 刷新超时（对齐 pi-ai DEFAULT_OAUTH_REFRESH_TIMEOUT_MS）：刷新一旦开始就忽略外层的 stop
+// 刷新超时：刷新一旦开始就忽略外层的 stop
 constexpr int64_t kOAuthRefreshTimeoutMs = 15'000;
 
 Result<nlohmann::json> refreshGitHubCopilotGrant(const nlohmann::json& current,
@@ -641,7 +641,7 @@ Result<nlohmann::json> refreshGitHubCopilotGrant(const nlohmann::json& current,
   if (domain.empty()) domain = "github.com";
   auto headers = copilotHeaders();
   headers.push_back({"Authorization", "Bearer " + jsonString(current, "refresh")});
-  // 刷新一旦开始就忽略调用方取消（对齐 pi-ai resolve.js：可能已轮换 refresh_token，取消会丢唯一有效令牌）
+  // 刷新一旦开始就忽略调用方取消：可能已轮换 refresh_token，取消会丢唯一有效令牌
   auto res = httpRequest(transport, "GET", "https://api." + domain + "/copilot_internal/v2/token",
                          std::move(headers), "", std::stop_token{}, kOAuthRefreshTimeoutMs);
   if (!res) return res.error();
@@ -824,7 +824,7 @@ Result<std::optional<std::string>> oauthGrantAccessToken(compat::CredentialStore
   if (!is_copilot && !is_codex && !is_xai && !is_kimi && !is_meta && !is_anthropic && !is_radius) {
     return std::optional<std::string>(jsonString(*rec.value(), "access"));
   }
-  // 过期：在记录锁内复核并刷新（对齐 pi-ai refreshStoredOAuthCredential：并发/多进程只刷新一次）
+  // 过期：在记录锁内复核并刷新，并发/多进程只刷新一次
   auto modified = store.modifyGrantJsonRecord(
       key, [&](const std::optional<nlohmann::json>& current) -> Result<std::optional<nlohmann::json>> {
         if (!current.has_value() || !current->is_object()) return std::optional<nlohmann::json>{};
@@ -971,8 +971,8 @@ void registerPiAiLoginFlows(compat::AuthorizationService& auth, net::IHttpTransp
     (void)auth.registerFlow(std::move(radius));
   }
 
-  // 其余 provider：只有 api-key 交互式登录（pi-ai envApiKeyAuth 的 login）。
-  // 名称取自 pi-ai provider 定义的 apiKey.name（提问文案是 "Enter <name>"）。
+  // 其余 provider：只有 api-key 交互式登录。
+  // 名称取自 provider 定义的 apiKey.name（提问文案是 "Enter <name>"）。
   struct ApiKeyProvider { const char* id; const char* name; const char* api_key_name; };
   static constexpr ApiKeyProvider kApiKeyProviders[] = {
     {"ant-ling", "Ant Ling", "Ant Ling API key"}, {"azure", "Azure", "Azure OpenAI API key"},

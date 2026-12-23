@@ -36,7 +36,7 @@ bool parsePluginModeId(std::string_view full_mode_id, std::string& plugin_id, st
 
 }  // namespace
 
-// ---- 外部插件侧栏分组偏好（纯 DSH-N 原生配置持久化，绝不触碰原版 cordis.patch.yml） ----
+// ---- 外部插件侧栏分组偏好（纯 DSH-N 原生配置持久化，不触碰 cordis.patch.yml） ----
 
 std::string AppController::activePluginGroupModeId() const {
   if (!config_.sidebar_group_by.starts_with("plugin:") || !ui_plugin_host_) return {};

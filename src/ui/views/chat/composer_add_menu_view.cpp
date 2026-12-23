@@ -81,7 +81,7 @@ void renderComposerAddMenuOverlay(const std::shared_ptr<AppController>& ctrl,
     const el::PresenceState ps = el::ui::UsePresence(open_st.get() && !items.empty(), pspec);
     if (!ps.mounted || items.empty()) return;
 
-    // 精确对齐原版 MenuView.module.css：整宽锚定输入框卡片正上方 4px、最高 400px 且止步于顶栏下方 84px
+    // 整宽锚定输入框卡片正上方 4px、最高 400px 且止步于顶栏下方 84px
     constexpr float kRowH = 34.f;
     constexpr float kSectionH = 23.f;
     constexpr float kSectionGap = 3.f;
@@ -123,7 +123,7 @@ void renderComposerAddMenuOverlay(const std::shared_ptr<AppController>& ctrl,
     os.placement = el::Placement::AboveStart;
     os.margin = 4.f;
     os.dismissOnOutsideClick = !ps.exiting;
-    // 锚点为整张输入框卡片，点击 "+" 按钮交由按钮自身切换开合，点击输入框不误关闭（对齐 MenuView.tsx）
+    // 锚点为整张输入框卡片，点击 "+" 按钮交由按钮自身切换开合，点击输入框不误关闭
     os.dismissIgnoreAnchor = true;
     os.hideWhenAnchorOffscreen = true;
     if (!ps.exiting) {

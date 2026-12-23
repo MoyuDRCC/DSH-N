@@ -91,7 +91,7 @@ uint64_t readLockPid(const std::filesystem::path& lock_path) {
 }
 
 #if defined(_WIN32)
-// 对齐原版 Node.js path.resolve(p).toLowerCase() 的全 Unicode 大小写折叠
+// 对宽字符串做全 Unicode 大小写折叠
 std::string toLowerUnicodeUtf8(const std::wstring& ws) {
   if (ws.empty()) return {};
   const int need = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, ws.c_str(),
@@ -144,7 +144,7 @@ Result<FileLock> FileLock::acquire(const std::filesystem::path& target_path, int
       }
     }
     if (stale_dead || stale_empty) {
-      // 对齐上游 atomic-write：按陈旧锁记录计算确定性 takeover 哈希，使所有竞争者串行互斥接管
+      // 按陈旧锁记录计算确定性 takeover 哈希，使所有竞争者串行互斥接管
       const std::string dead_record = stale_dead ? (std::to_string(holder_pid) + "\n") : std::string{"empty\n"};
       const std::string tag = crypto::sha256Hex(dead_record).substr(0, 16);
       auto takeover = lock_path;
@@ -407,7 +407,7 @@ Result<SessionWriteLease> SessionWriteLease::tryAcquire(const std::filesystem::p
   lease.impl_ = std::make_unique<Impl>();
 
 #if defined(_WIN32)
-  // 精确对齐 dsh lease.ts：Windows 使用命名内核信号量，绝不创建 session.lock 文件
+  // Windows 使用命名内核信号量，绝不创建 session.lock 文件
   const std::string resolved_utf8 = toLowerUnicodeUtf8(lock_file.wstring());
   const std::string digest = crypto::sha256Hex(resolved_utf8);
   const std::wstring sem_name = utf::utf8ToWide("Local\\dsh-session-lock-" + digest);
@@ -427,7 +427,7 @@ Result<SessionWriteLease> SessionWriteLease::tryAcquire(const std::filesystem::p
   lease.impl_->held = true;
   return lease;
 #else
-  // 精确对齐 dsh lease.ts：Linux flock(LOCK_EX|LOCK_NB) + (st_dev, st_ino) 防 unlink 竞态
+  // Linux flock(LOCK_EX|LOCK_NB) + (st_dev, st_ino) 防 unlink 竞态
   for (int attempt = 0; attempt < 4; ++attempt) {
     const int fd = ::open(lock_file.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
     if (fd < 0) {

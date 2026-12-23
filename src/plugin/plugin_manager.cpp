@@ -73,7 +73,7 @@ PluginManager::PluginManager(PluginHostServices host)
   host_.connector_io_pool = connector_io_pool_.get();
   host_.connector_io_stop = connector_io_stop_.get_token();
   if (host_.bus) {
-    // 上游 subagent/start|end 是宿主事件；插件通过 dsh.on('host_event', topic, payload) 订阅，不写会话日志。
+    // subagent/start|end 是宿主事件；插件通过 dsh.on('host_event', topic, payload) 订阅，不写会话日志。
     // 弱引用捕获事件总线：订阅槽位由 EventBus 自身持有，强捕获 bus 会形成引用环导致总线与处理器永不释放
     subagent_lifecycle_sub_ = host_.bus->subscribe<agent::SubagentLifecycleNotice>(
         [weak_bus = std::weak_ptr<EventBus>(host_.bus)](const agent::SubagentLifecycleNotice& ev) {
@@ -939,7 +939,7 @@ Result<void> PluginManager::setPluginVersionExemption(std::string_view package_v
                                                        bool accept_risk) {
   auto written = writeVersionExemption(host_.dsh_home, package_version, runtime_version, enabled, accept_risk);
   if (!written) return written;
-  // 豁免变化后刷新当前宿主判定；不重载已运行插件（rc.4：重试安装或重启后生效）
+  // 豁免变化后刷新当前宿主判定；不重载已运行插件（重试安装或重启后生效）
   const auto exemptions = readVersionExemptions(host_.dsh_home).exemptions;
   std::scoped_lock lk(mu_);
   for (auto& [id, entry] : entries_) {

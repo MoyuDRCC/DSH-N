@@ -360,7 +360,7 @@ bool patchSectionInPlace(std::vector<std::string>& lines, const SyncSection& sec
       if (!splitKeyValue(t, k, v) || k != kv.key) continue;
       found = true;
       if (want_remove) {
-        // 移除恢复默认/置空的已有键，避免原版继续读取过时覆写值
+        // 移除恢复默认/置空的已有键，避免继续读取过时覆写值
         lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(i));
         --cfg_end;
         --s_end;

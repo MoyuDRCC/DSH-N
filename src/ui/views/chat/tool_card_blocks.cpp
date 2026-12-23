@@ -493,7 +493,7 @@ void renderReadToolBlock(const std::shared_ptr<AppController>& ctrl,
     full_clean += clean_lines[i];
   }
 
-  // 对齐原版 ReadBlock：CHAT_READ_MAX_LINES=8，折叠取头 4 + 尾 4
+  // CHAT_READ_MAX_LINES=8，折叠取头 4 + 尾 4
   constexpr size_t kFoldHead = 4;
   constexpr size_t kFoldTail = 4;
   const size_t total = clean_lines.size();
@@ -514,7 +514,7 @@ void renderReadToolBlock(const std::shared_ptr<AppController>& ctrl,
   el::ui::Column(
       el::Mod().fillMaxWidth().background(pal.bg_subtle).border(pal.border_l1, 0.5f).radius(16.f).clipContent(),
       [&]() {
-        // 顶栏对齐原版 CodeToolbar：路径 + 语言 + 仅窗口读取时的状态 + 折行 / 复制
+        // 顶栏：路径 + 语言 + 仅窗口读取时的状态 + 折行 / 复制
         el::ui::Row(
             el::Mod().fillMaxWidth().padding(14.f, 7.f).gapSize(8.f).alignItems(el::Align::Center),
             [&]() {
@@ -720,7 +720,7 @@ void renderBashToolBlock(const std::shared_ptr<AppController>& ctrl,
           .radius(16.f)
           .clipContent(),
       [&]() {
-        // 命令头（对齐原版 TerminalBlock：30px 左侧 StateDot 槽、150px 限高滚动多行命令、18px 行高）
+        // 命令头（30px 左侧 StateDot 槽、150px 限高滚动多行命令、18px 行高）
         const bool cmd_running = !item.tool_done && !item.interrupted && ctrl->isAgentRunning();
         const SessionDotState cmd_dot =
             cmd_running ? SessionDotState::Ongoing
@@ -779,7 +779,7 @@ void renderBashToolBlock(const std::shared_ptr<AppController>& ctrl,
                     });
                   });
 
-              // 对齐原版 TerminalBlock：exit 0 静默隐藏，展示非零退出码 / signal / 无退出码 / 后台运行胶囊
+              // exit 0 静默隐藏，展示非零退出码 / signal / 无退出码 / 后台运行胶囊
               if (item.run_in_background) {
                 renderStatusPillBadge(ctrl->tr(L"后台运行", L"Background"), pal.accent, pal);
               }
@@ -821,7 +821,7 @@ void renderBashToolBlock(const std::shared_ptr<AppController>& ctrl,
           return;
         }
 
-        // 对齐原版 TerminalBlock：直接以 224px 上限滚动展示完整输出，不再做冗余 16 行折叠
+        // 直接以 224px 上限滚动展示完整输出，不做 16 行折叠
         if (replay.has_value()) {
           const auto& ansi_lines = replay->lines;
           auto emitAnsiLine = [&](const AnsiLine& ln) {

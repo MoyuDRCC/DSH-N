@@ -96,7 +96,7 @@ CommittedPromptState inspectCommittedSystemState(const std::vector<compat::Sessi
     }
   }
 
-  // 对齐原版 system-prompt/projection.ts：每次 Compaction 完成后，若首节点可原位替换，
+  // 每次 Compaction 完成后，若首节点可原位替换，
   // 在下一步统一重建整洁的 nodes[0]（收敛已退休/增量系统段，避免压缩后在摘要末尾追加碎片系统段）
   if (saw_compaction && last_compaction_seq > last_reset_seq &&
       system_node_count == 1 && st.head_seq.has_value()) {
@@ -139,7 +139,7 @@ int orderForToolGuidance(std::string_view tool_name) noexcept {
   return SectionOrders::kToolReport;
 }
 
-// 将工具名映射为与原版 DSH 一致的标准 tool:* 段落名（多工具家族归并到统一段落）
+// 将工具名映射为标准 tool:* 段落名（多工具家族归并到统一段落）
 std::string sectionNameForToolGuidance(std::string_view tool_name) {
   if (tool_name == "read" || tool_name == "read_image") return "tool:read";
   if (tool_name == "job_output" || tool_name == "job_list" || tool_name == "job_kill") return "tool:jobs";
@@ -154,7 +154,7 @@ std::string sectionNameForToolGuidance(std::string_view tool_name) {
       tool_name == "send_message" || tool_name == "wait_agent" || tool_name == "interrupt_agent") {
     return "tool:subagent";
   }
-  // 对齐原版 McpToolLoader：mcp__<srv>__load_tools 的按需目录指引映射到独立段落 mcp:<srv>:tools
+  // mcp__<srv>__load_tools 的按需目录指引映射到独立段落 mcp:<srv>:tools
   constexpr std::string_view kMcpPrefix = "mcp__";
   constexpr std::string_view kLoadToolsSuffix = "__load_tools";
   if (tool_name.starts_with(kMcpPrefix) && tool_name.ends_with(kLoadToolsSuffix) &&
@@ -315,7 +315,7 @@ std::vector<PromptSectionSpec> collectActivePromptSections(const SystemPromptAss
     sections.push_back(std::move(s));
   }
 
-  // 5) @ 文件引用语法规范（对齐原版 context:file-reference）
+  // 5) @ 文件引用语法规范
   {
     PromptSectionSpec s;
     s.name = "context:file-reference";
@@ -388,7 +388,7 @@ std::vector<PromptSectionSpec> collectActivePromptSections(const SystemPromptAss
       sections.push_back(std::move(ts));
     }
 
-    // 6.5) 交付物与文件链接规范（对齐原版 ui:deliverable-file-references）
+    // 6.5) 交付物与文件链接规范
     if (has_present || input.activation.delegation_depth == 0) {
       PromptSectionSpec deliv;
       deliv.name = "ui:deliverable-file-references";
@@ -755,7 +755,7 @@ std::optional<compat::SessionEvent> reconcileTimeContextEvent(
     int64_t now_ms) {
   static constexpr int64_t kThrottleMs = 10LL * 60LL * 1000LL;
 
-  // 对齐原版 time-context：扫描全量日志而非仅存活 surface，避免压缩后未满 10 分钟重复注入
+  // 扫描全量日志而非仅存活 surface，避免压缩后未满 10 分钟重复注入
   int64_t last_time_ms = 0;
   for (const auto& ev : existing_events) {
     if (ev.type != "user/message" || !ev.data.is_object()) continue;
@@ -866,7 +866,7 @@ std::vector<compat::SessionEvent> reconcileBootstrapContextEvents(
               ? canonicalKey(dsh_home.parent_path() / ".agents")
               : std::string{};
 
-      // 生成与原版 DSH 对齐的 displayPath 与 scope（<dir>\0<filename>）
+      // 生成 displayPath 与 scope（<dir>\0<filename>）
       auto makeInstructionChange = [&](const std::filesystem::path& file_path) -> std::pair<std::string, std::string> {
         const std::string fname = utf::wideToUtf8(file_path.filename().wstring());
         const std::string parent_key = canonicalKey(file_path.parent_path());

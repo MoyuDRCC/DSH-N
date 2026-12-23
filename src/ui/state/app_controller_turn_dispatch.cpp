@@ -209,7 +209,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
   viewport_stream_epoch_ = 0;
   viewport_synced_text_bytes_ = 0;
   viewport_synced_reasoning_bytes_ = 0;
-  // 原地续跑属于当前轮次上下文的延续（原版 groupTree: 'input'），不折叠上一轮过程
+  // 原地续跑属于当前轮次上下文的延续（groupTree: 'input'），不折叠上一轮过程
   if (!is_continuation) {
     foldPreviousTurnsForNextInput();
   }

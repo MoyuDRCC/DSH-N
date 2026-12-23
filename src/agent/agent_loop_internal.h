@@ -40,7 +40,7 @@ inline std::string approvalPolicyNoticeLabel(std::string_view policy) {
   return "ask the user for approval";
 }
 
-// 构造规范审批策略变更通知消息（对齐原版 user-approval source.kind）
+// 构造审批策略变更通知消息（source.kind 为 user-approval）
 inline llm::Message buildApprovalPolicyNoticeMessage(std::string_view prev_policy, std::string_view next_policy) {
   const std::string prev_label = approvalPolicyNoticeLabel(prev_policy);
   const std::string next_label = approvalPolicyNoticeLabel(next_policy);
@@ -55,7 +55,7 @@ inline llm::Message buildApprovalPolicyNoticeMessage(std::string_view prev_polic
   return msg;
 }
 
-// 构造规范 Plan 模式切换叙述消息（对齐原版 plan-mode source.kind/form/summary）
+// 构造 Plan 模式切换叙述消息（source.kind 为 plan-mode，含 form/summary）
 inline llm::Message buildPlanModeNoticeMessage(bool active) {
   const std::string text = active
       ? "The user switched this session to plan mode."

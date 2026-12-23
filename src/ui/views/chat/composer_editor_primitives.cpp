@@ -414,7 +414,7 @@ void renderComposerMentionEditor(const std::shared_ptr<AppController>& ctrl,
     mp.whole = false;
     mp.placeholderColor = dark ? el::Color(0xFF81858Cu) : el::Color(0xFFADB2B8u);
     const float body_fs = static_cast<float>(ctrl->textFontSizePx());
-    // 配合卡片 8px 水平内边距得到 14px 文本左边距（对齐原版 InputBar .input padding-left: 14px）
+    // 配合卡片 8px 水平内边距得到 14px 文本左边距
     mp.padX = 6.f;
     mp.minHeight = min_height;
     mp.fontSize = body_fs;
@@ -641,7 +641,7 @@ void renderComposerMentionEditor(const std::shared_ptr<AppController>& ctrl,
       }
       if (extra_keydown && extra_keydown(e)) return true;
       if (e.vk == el::Key::kEnter) {
-        // 对齐原版 keymap.ts：Alt+Enter 与 Ctrl+Shift+Enter 不换行也不提交，纯 Shift+Enter 保留原生换行
+        // Alt+Enter 与 Ctrl+Shift+Enter 不换行也不提交，纯 Shift+Enter 保留原生换行
         if (e.alt || (e.shift && e.ctrl)) {
           e.stop();
           return true;

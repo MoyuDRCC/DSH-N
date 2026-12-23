@@ -16,13 +16,13 @@ struct PillOption {
   std::wstring label;
 };
 
-// 原版高对比黑白 Switch（36×20px，120ms 滑块平移）
+// 高对比黑白 Switch（36×20px，120ms 滑块平移）
 void renderHighContrastSwitch(const DshPalette& pal,
                               bool checked,
                               bool disabled,
                               std::function<void(bool)> on_change);
 
-// 原版无边框浅灰底胶囊下拉选择器（h36, r12；支持忙态旋转图标与禁用）
+// 无边框浅灰底胶囊下拉选择器（h36, r12；支持忙态旋转图标与禁用）
 void renderPillSelector(const DshPalette& pal,
                         const std::vector<PillOption>& options,
                         std::wstring_view current_value,
@@ -31,7 +31,7 @@ void renderPillSelector(const DshPalette& pal,
                         bool busy = false,
                         std::wstring_view fallback_label = {});
 
-// 原版字号步进器行（72×36 灰底胶囊 + 悬停右侧上下微按钮 + px 单位 + 可选展开披露箭头）
+// 字号步进器行（72×36 灰底胶囊 + 悬停右侧上下微按钮 + px 单位 + 可选展开披露箭头）
 void renderFontSizeStepperRow(const DshPalette& pal,
                               std::wstring_view title,
                               std::wstring_view desc,

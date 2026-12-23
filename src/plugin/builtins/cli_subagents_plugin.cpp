@@ -430,7 +430,7 @@ void emitJobRegisteredEvent(const agent::ToolExecutionContext& ctx,
   ctx.emit_session_event("job/registered", std::move(ev));
 }
 
-// 统一 external provider 的同步 runner：复用既有产品协议，把结果映射到上游 stopReason 词汇
+// 统一 external provider 的同步 runner：复用既有产品协议，把结果映射到 stopReason 词汇
 agent::ExternalSubagentRunResult runCliExternalSync(CliProductKind kind,
                                                     const CliSubagentConfig& base_cfg,
                                                     const std::shared_ptr<exec::WorldRegistry>& worlds,

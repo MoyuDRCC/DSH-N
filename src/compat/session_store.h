@@ -215,7 +215,7 @@ private:
   std::filesystem::path root_;
   LogCompression compression_;
   mutable std::mutex memo_mu_;
-  mutable std::deque<MemoEntry> cold_memo_;  // 最多保留 2 槽位，对齐 COLD_LOG_MEMO_MAX_ENTRIES
+  mutable std::deque<MemoEntry> cold_memo_;  // 最多保留 2 槽位（COLD_LOG_MEMO_MAX_ENTRIES）
 };
 
 }  // namespace dsh::compat

@@ -14,7 +14,7 @@
 
 namespace dsh::ui {
 
-// 对齐原版 process-activity.ts 15 类工作步骤语义分类（Thinking + 13 类工具 + Context）
+// 15 类工作步骤语义分类（Thinking + 13 类工具 + Context）
 enum class ProcessActivityCategory : uint8_t {
   Thinking = 0,
   Read,
@@ -33,7 +33,7 @@ enum class ProcessActivityCategory : uint8_t {
   Context,
 };
 
-// 对齐原版 process-activity.ts：按 call_id O(1) 去重（含递归 PTC sub_calls），按频次降序并保留首次出现顺序
+// 按 call_id O(1) 去重（含递归 PTC sub_calls），按频次降序并保留首次出现顺序
 struct ProcessActivityCounts {
   static constexpr size_t kCategoryCount = 15;
   std::array<int, kCategoryCount> counts{};

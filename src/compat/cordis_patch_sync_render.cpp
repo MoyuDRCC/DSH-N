@@ -234,7 +234,7 @@ void appendModelsYaml(std::vector<std::string>& out,
 }
 
 // 任意字符串值始终加双引号：headers / override 名称等是字符串类型，纯数字、版本号、1e3 等
-// 不加引号会被 YAML 解析成数字或布尔而丢失原拼写（rc.4 schema 也要求 string）
+// 不加引号会被 YAML 解析成数字或布尔而丢失原拼写（schema 要求 string）
 std::string formatQuotedYamlString(std::string_view val) {
   std::string out;
   out.reserve(val.size() + 2);
@@ -257,7 +257,7 @@ std::string formatQuotedYamlString(std::string_view val) {
   return out;
 }
 
-// rc.4 headers: Record<string,string>，按键的原始顺序逐行输出
+// headers: Record<string,string>，按键的原始顺序逐行输出
 void appendHeadersYaml(std::vector<std::string>& out,
                        int base_indent,
                        const std::vector<std::pair<std::string, std::string>>& headers) {
@@ -268,7 +268,7 @@ void appendHeadersYaml(std::vector<std::string>& out,
   }
 }
 
-// rc.4 modelOverrides: Record<modelId, Omit<ModelProfile, "id">>，保留顺序与显式声明的字段
+// modelOverrides: Record<modelId, Omit<ModelProfile, "id">>，保留顺序与显式声明的字段
 void appendModelOverridesYaml(std::vector<std::string>& out,
                               int base_indent,
                               const std::vector<std::pair<std::string, ModelOverride>>& overrides) {

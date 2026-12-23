@@ -46,7 +46,7 @@ void renderApiKeyField(const std::shared_ptr<AppController>& ctrl,
       !snap.clear_saved_key;
   const bool showing_saved_mask = has_saved_file_key && snap.key_input.empty();
 
-  // 组合 ? 认证帮助提示文案（对齐原版 locales.ts keyHelp）
+  // 组合 ? 认证帮助提示文案
   std::wstring key_help;
   if (!is_create_custom) {
     std::vector<std::string> env_list;
@@ -271,7 +271,7 @@ void renderRetryPolicyEditor(const std::shared_ptr<AppController>& ctrl,
                                        d.retry_selected_codes.size() > 1) {
                               d.retry_selected_codes.erase(it);
                             }
-                            // 选回默认 5 个错误码时恢复为继承态（对齐 RetryPolicyEditor.tsx）
+                            // 选回默认 5 个错误码时恢复为继承态
                             const auto& def_codes = defaultRetryableCodes();
                             if (d.retry_selected_codes.size() == def_codes.size()) {
                               bool matches_default = true;

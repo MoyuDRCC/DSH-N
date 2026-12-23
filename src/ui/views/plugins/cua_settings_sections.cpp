@@ -50,7 +50,7 @@ void renderCuaGuidanceAndPreferencesSection(
         });
   };
 
-  // 对齐原版 PermissionPanel.tsx WindowsGuidance：桌面异常提示 + 功能说明 + 风险强调 + 桌面/权限提示 + PTC 推荐
+  // WindowsGuidance：桌面异常提示 + 功能说明 + 风险强调 + 桌面/权限提示 + PTC 推荐
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
     if (!env.desktop_status_known) {
       renderEnvNotice(
@@ -94,7 +94,7 @@ void renderCuaGuidanceAndPreferencesSection(
                     13.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth(), false, false);
   });
 
-  // 对齐原版 PreferencesSection：独立「偏好设置」卡片，各项即改即存
+  // PreferencesSection：独立「偏好设置」卡片，各项即改即存
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(12.f), [&]() {
     emitSectionText(ctrl->tr(L"偏好设置", L"Preferences"), 14.f, 500, el::Tk::kColorTextPrimary);
     el::ui::Column(

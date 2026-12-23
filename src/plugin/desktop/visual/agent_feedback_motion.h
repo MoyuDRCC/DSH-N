@@ -38,7 +38,7 @@ inline float smoothStep(float e0, float e1, float x) noexcept {
   return t * t * (3.f - 2.f * t);
 }
 
-// 对齐原版 DSH BorderColor.h / FeedbackPointer.cs 统一钴蓝视觉常量
+// 统一钴蓝视觉常量
 inline constexpr RgbaF kBorderBase{42.f / 255.f, 102.f / 255.f, 217.f / 255.f, 1.f};
 inline constexpr RgbaF kBorderMid{64.f / 255.f, 130.f / 255.f, 237.f / 255.f, 1.f};
 inline constexpr RgbaF kBorderAccent{107.f / 255.f, 169.f / 255.f, 250.f / 255.f, 1.f};
@@ -51,7 +51,7 @@ inline constexpr float kPointerRippleSec = 0.68f;
 inline constexpr int64_t kPointerStillClickMs = 200;
 inline constexpr float kPointerGripSec = 0.2f;
 
-// 多会话归属持有与 1.0s 线性淡出状态机（对齐原版 Presence.cs，供边框与虚拟指针共用）
+// 多会话归属持有与 1.0s 线性淡出状态机（供边框与虚拟指针共用）
 enum class PresenceStage : uint8_t { Shown, Fading, Gone };
 
 struct PresencePhase {
@@ -128,7 +128,7 @@ struct FeedbackPresence {
   }
 };
 
-// ---- 边框光晕着色核（严格对齐原版 BorderColor.h） ----
+// ---- 边框光晕着色核 ----
 
 float borderShadow(float depth, float blur) noexcept;
 float borderGlow(float ex, float ey, float depth, float radius, float blur) noexcept;
@@ -159,7 +159,7 @@ struct BorderFrameMetrics {
 BorderFrameMetrics makeBorderMetrics(float logical_w, float logical_h, float radius, float scale, float seconds) noexcept;
 RgbaF evalBorderPixel(float x, float y, const BorderFrameMetrics& m) noexcept;
 
-// ---- 虚拟指针运动学与点击动效核（严格对齐原版 PointerMotion.cs & FeedbackPointer.cs） ----
+// ---- 虚拟指针运动学与点击动效核 ----
 
 struct PointerEase {
   double position = 0.0;
@@ -207,7 +207,7 @@ struct Vec2F {
   float y = 0.f;
 };
 
-// 二次贝塞尔轮廓段（4 段平滑闭环精确表达原版 FeedbackPointer 箭头形状）
+// 二次贝塞尔轮廓段（4 段平滑闭环精确表达箭头形状）
 struct PointerQuadSeg {
   Vec2F start;
   Vec2F ctrl;

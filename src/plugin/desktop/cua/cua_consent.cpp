@@ -551,7 +551,7 @@ Result<std::string> CuaConsentManager::ensureAppAuthorized(std::string_view sess
         }
       }
     }
-    // 普通 Deny 不写入任何状态：下次访问重新询问（对齐上游）
+    // 普通 Deny 不写入任何状态：下次访问重新询问
     if (allow_one || allow_always) {
       const auto& grant_attrs = allow_always ? closure_attrs : app_attrs;
       bool merged_session = false;

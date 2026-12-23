@@ -14,7 +14,7 @@
 
 namespace dsh::agent {
 
-// Subagent 派生与 Fork 协调器（精确对齐 dsh delegationDepth / origin: "subagent" / session/end-seed { inherited: true }）
+// Subagent 派生与 Fork 协调器（delegationDepth / origin: "subagent" / session/end-seed { inherited: true }）
 class SubagentCoordinator {
 public:
   explicit SubagentCoordinator(std::shared_ptr<SessionManager> session_mgr, int max_depth = 4);

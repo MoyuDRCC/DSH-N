@@ -54,7 +54,7 @@ bool isValidMcpServerName(std::string_view name) noexcept;
 // 校验 OAuth 凭据键段是否满足 `^[a-z][a-z0-9-]*$`
 bool isValidMcpOAuthServerName(std::string_view name) noexcept;
 
-// 完整执行 11 条自定义 MCP 草稿校验规则（与原版 server-form.ts 100% 对齐）：
+// 完整执行 11 条自定义 MCP 草稿校验规则：
 // name-invalid / name-taken / row-key-missing / row-key-reserved / row-key-duplicate /
 // row-secret-missing / command-missing / url-invalid / token-missing / name-oauth / authorization-header
 std::vector<McpDraftProblem> validateMcpServerDraft(

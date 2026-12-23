@@ -8,7 +8,7 @@
 
 namespace dsh::ui {
 
-// 侧栏底部 28px 品牌蓝更新状态胶囊（对齐原版 DesktopUpdateIndicator，Idle 时完全隐藏不占位）
+// 侧栏底部 28px 品牌蓝更新状态胶囊（Idle 时完全隐藏不占位）
 void renderDesktopUpdateIndicator(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal);
 
 // 折叠侧栏展开按钮上的 6px 品牌蓝角标数据（判断是否有待展示更新状态及对应 Tooltip 详情）

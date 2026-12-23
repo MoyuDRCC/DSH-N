@@ -97,11 +97,11 @@ inline uint64_t uintParam(const nlohmann::json& params, const char* k, uint64_t 
   return fallback;
 }
 
-// ---- rc.4 SlotCore 等价的动态槽位注册表（作用于 DSH-N 声明式原生槽位） ----
-// 证据：
-//   packages/client/ui-slots/src/client/index.ts —— SlotCore.register / entriesOfSlot 的必填项、priority 冲突、排序与遮蔽规则；
-//   packages/extensions/cordis-client-runner/src/client/slot-catalog.ts —— SlotMap 键与 cardinality（下表的 rc4_alias 列）；
-//   packages/client/store/src/client/index.ts —— defineStore({ init, actions }) 的 Store seat 契约。
+// ---- 动态槽位注册表（作用于 DSH-N 声明式原生槽位） ----
+// 语义约定：
+//   SlotCore.register / entriesOfSlot 的必填项、priority 冲突、排序与遮蔽规则；
+//   SlotMap 键与 cardinality（下表的别名列）；
+//   defineStore({ init, actions }) 的 Store seat 契约。
 // DSH-N 原生槽位没有 React 组件，注册项即 UiContributionStore 已能渲染的可序列化条目；Store seat 的状态投影到条目字段上，
 // 动作仍由插件脚本在自身运行时内执行，再经 dsh/host/slots/store_sync 把新状态回投宿主。
 
@@ -119,11 +119,11 @@ enum class SlotGroup {
 
 struct NativeSlotDef {
   std::string_view name;       // DSH-N 原生槽位键（UiContributionStore 的贡献家族）
-  std::string_view rc4_alias;  // 可接受的 rc.4 SlotMap 键（空 = 无对应项，只接受 DSH-N 键）
+  std::string_view rc4_alias;  // 可接受的 SlotMap 键（空 = 无对应项，只接受 DSH-N 键）
   SlotGroup group;
-  bool keyed;                  // true = rc.4 keyed（cell = key）；false = list/single/hoc/chain（cell = id）
-  bool session_scope;          // rc.4 scope：session/session-maybe = true，root = false
-  int card = 0;                // keyed==false 时的 rc.4 cardinality：0=list、1=single、2=hoc、3=chain
+  bool keyed;                  // true = keyed（cell = key）；false = list/single/hoc/chain（cell = id）
+  bool session_scope;          // scope：session/session-maybe = true，root = false
+  int card = 0;                // keyed==false 时的 cardinality：0=list、1=single、2=hoc、3=chain
 };
 
 constexpr NativeSlotDef kNativeSlots[] = {
@@ -140,9 +140,9 @@ constexpr NativeSlotDef kNativeSlots[] = {
     {"sidebar.workspace_groups", "", SlotGroup::SidebarGroupModes, false, false},
     // React Slot Surface 的插件投放座位：条目 component 指向插件 web_root 下的 ESM 组件模块
     {"surface.plugin.page", "", SlotGroup::SurfaceReact, false, false},
-    // 设置页插件分区（rc.4 settings.section，list / root scope）
+    // 设置页插件分区（settings.section，list / root scope）
     {"settings.section", "", SlotGroup::SurfaceReact, false, false},
-    // rc.4 SlotMap 中其余 list / keyed 槽位（cordis-client-runner slot-catalog，基于 rc.4）：
+    // SlotMap 中其余 list / keyed 槽位（cordis-client-runner slot-catalog）：
     // React Slot Surface 可注册，在「插件 → 插槽」页渲染；主 UI 对应座位尚未一一接入。
     {"app-cast.overlay", "", SlotGroup::SurfaceReact, true, false},
     {"contextMenu.content", "", SlotGroup::SurfaceReact, true, false},
@@ -232,7 +232,7 @@ constexpr NativeSlotDef kNativeSlots[] = {
     {"tool.call.toolview", "", SlotGroup::SurfaceReact, true, true},
     {"tool.view.cordis", "", SlotGroup::SurfaceReact, true, true},
     {"workspace.toast", "", SlotGroup::SurfaceReact, true, false},
-    // rc.4 SlotMap 中的 single / hoc / chain 槽位（cordis-client-runner slot-catalog 其余 63 项）
+    // SlotMap 中的 single / hoc / chain 槽位（cordis-client-runner slot-catalog 其余 63 项）
     {"connectors.custom", "", SlotGroup::SurfaceReact, false, false, 1},
     {"conversation.approval.detail", "", SlotGroup::SurfaceReact, false, true, 1},
     {"conversation.chat.aside", "", SlotGroup::SurfaceReact, false, true, 1},
@@ -413,11 +413,11 @@ inline nlohmann::json slotGroupPayload(SlotGroup group, const std::vector<nlohma
   return nlohmann::json::object();
 }
 
-// 按 rc.4 SlotCore 的全局注册表语义重算一个组：条目来自所有插件（同 cell 同 priority 的冲突在注册时已全局拒绝），
+// 按全局注册表语义重算一个组：条目来自所有插件（同 cell 同 priority 的冲突在注册时已全局拒绝），
 // 先按 priority 升序（list 再按 order 升序）并以全局注册顺序 seq 兜底排序，每个 (槽位, cell) 取首个胜出者；
 // cell 去重键含槽位名：composer.actions 与 message.actions 的同名 id 是两个独立 cell，不会互相吞掉。
 // 胜出者只保留在其所属插件的载荷里；被跨插件遮蔽的条目不再投影，胜出者注销/停用后自动恢复。
-// 受影响插件 = 本组有存活条目的插件 + 此前投影过本组但本次已无胜出者的插件（给它们投空载荷清旧家族）。
+// 受影响插件 = 本组有存活条目的插件 + 曾投影过本组但本次已无胜出者的插件（给它们投空载荷清旧家族）。
 inline std::vector<PendingSlotApply> recomputeSlotGroupLocked(SlotRegistry& reg, SlotGroup group) {
   struct Candidate {
     PluginSlotTable* table;

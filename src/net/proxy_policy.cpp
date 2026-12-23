@@ -315,7 +315,7 @@ std::optional<ProxyEndpoint> ProxyPolicy::selectFor(const ParsedUrl& target) con
     }
   }
 
-  // 优先级（对齐上游 policy.ts / undici）：协议专属变量 → ALL_PROXY → 仅 HTTPS 再回退 HTTP_PROXY
+  // 优先级：协议专属变量 → ALL_PROXY → 仅 HTTPS 再回退 HTTP_PROXY
   // 专属变量已配置但协议非法时直接忽略且绝不回退（视为用户明确指定）
   std::optional<std::string> scheme_var =
       target.is_https ? pickNonEmpty("https_proxy", "HTTPS_PROXY")
@@ -323,7 +323,7 @@ std::optional<ProxyEndpoint> ProxyPolicy::selectFor(const ParsedUrl& target) con
   if (scheme_var.has_value()) return parseProxyUrl(*scheme_var);
 
   if (auto fallback = pickNonEmpty("all_proxy", "ALL_PROXY"); fallback.has_value()) {
-    // 上游把非法 ALL_PROXY 视作未配置：仍可继续走 HTTPS→HTTP_PROXY 回退
+    // 非法 ALL_PROXY 视作未配置：仍可继续走 HTTPS→HTTP_PROXY 回退
     if (auto px = parseProxyUrl(*fallback); px.has_value()) return px;
   }
   if (target.is_https) {

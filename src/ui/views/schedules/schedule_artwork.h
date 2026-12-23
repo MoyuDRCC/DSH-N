@@ -6,10 +6,10 @@
 
 namespace dsh::ui {
 
-// 原版推荐图标砖背景色 (--dsw-alias-illustration-background)
+// 推荐图标砖背景色 (--dsw-alias-illustration-background)
 el::Color scheduleIllustrationBg(bool dark) noexcept;
 
-// 渲染原版 110×110 空态文档+时钟插画（明暗双主题精确配色）
+// 渲染 110×110 空态文档+时钟插画（明暗双主题精确配色）
 void renderScheduleEmptyIllustration(bool dark, float size = 110.f);
 
 // 渲染 8 个官方推荐模板的 20×20 专属双层矢量图标（主形 16% 品牌蓝填充 + 1.25px 品牌蓝描边）

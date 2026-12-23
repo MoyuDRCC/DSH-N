@@ -80,7 +80,7 @@ std::string trimAscii(std::string_view s) {
   return std::string(s.substr(b, e - b));
 }
 
-// 截取首行且不超过 200 字符，超长或跨行补省略号（对齐 action-model.ts excerpt）
+// 截取首行且不超过 200 字符，超长或跨行补省略号
 std::string excerptFirstLine(std::string_view text) {
   size_t nl = text.find('\n');
   if (nl != std::string_view::npos && nl > 0 && text[nl - 1] == '\r') --nl;
@@ -121,7 +121,7 @@ double readNumField(const nlohmann::json& j, const char* k1, const char* k2 = nu
   return fallback;
 }
 
-// 统一归并 DSH-N snake_case 与原版 camelCase 动作名
+// 统一归并 DSH-N snake_case 与 camelCase 动作名
 std::string canonicalMethod(std::string_view raw) {
   if (raw == "get_capabilities") return "getCapabilities";
   if (raw == "list_apps") return "listApps";
@@ -144,7 +144,7 @@ std::string canonicalMethod(std::string_view raw) {
   return std::string(raw);
 }
 
-// 键盘记法规范化（严格对齐 key-notation.ts）
+// 键盘记法规范化
 std::string_view canonicalModifier(std::string_view raw) {
   const std::string l = toLowerAscii(raw);
   if (l == "fn") return "fn";
@@ -333,7 +333,7 @@ CuaActionModel deriveCuaActionModel(std::string_view args_utf8) {
   }
   if (!root.is_object()) return model;
 
-  // 兼容 DSH-N 扁平参数 { "action": "...", ... } 与原版嵌套 { "method": "...", "params": { ... } }
+  // 兼容 DSH-N 扁平参数 { "action": "...", ... } 与嵌套 { "method": "...", "params": { ... } }
   std::string raw_method = readStrField(root, "action", "method");
   if (raw_method.empty()) return model;
   const nlohmann::json& params =
@@ -470,7 +470,7 @@ CuaActionModel deriveCuaActionModel(std::string_view args_utf8) {
   return model;
 }
 
-// 4 类动作图标 + 未知兜底 Sparkle（严格对齐 ActionRow.tsx ACTION_ICONS）
+// 4 类动作图标 + 未知兜底 Sparkle
 DshIcon actionIconOf(CuaActionKind kind) noexcept {
   switch (kind) {
     case CuaActionKind::Unknown:
@@ -506,7 +506,7 @@ DshIcon actionIconOf(CuaActionKind kind) noexcept {
   }
 }
 
-// 动作标签中英双语字典（严格对齐 cua/src/client/actions/locales.ts）
+// 动作标签中英双语字典
 std::wstring_view localizeCuaAction(CuaActionKind kind, bool en) noexcept {
   switch (kind) {
     case CuaActionKind::Unknown: return en ? L"Computer use" : L"电脑操作";
@@ -685,7 +685,7 @@ void renderCuaActionItem(const std::shared_ptr<AppController>& ctrl,
   const bool expandable = !preparing && (has_body || has_inspect);
   const bool open = is_open && expandable;
 
-  // 对齐原版 ActionRow.tsx：失败/中断态仅替换摘要文本与色阶，图标与标题保持不变
+  // 失败/中断态仅替换摘要文本与色阶，图标与标题保持不变
   std::wstring summary = formatDetailText(model.detail, plat, en);
   el::TokenId summary_tok = (hot && expandable) ? el::Tk::kColorTextSecondary : el::Tk::kColorTextPlaceholder;
   if (item.interrupted) {
@@ -766,7 +766,7 @@ void renderCuaActionItem(const std::shared_ptr<AppController>& ctrl,
             });
 
         if (open) {
-          // 对齐原版 ActionRow.tsx：成功的 screenshot 展开直接展示捕获图像，仅图像不可用或其它动作展示 IoCard
+          // 成功的 screenshot 展开直接展示捕获图像，仅图像不可用或其它动作展示 IoCard
           std::wstring screenshot_path;
           const bool is_screenshot_card =
               (model.kind == CuaActionKind::Screenshot || item.tool_card_type == "computer_use_screenshot");

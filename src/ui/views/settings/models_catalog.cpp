@@ -51,7 +51,7 @@ std::vector<compat::ModelDefinition> defaultDeepSeekCatalog() {
 const std::vector<CatalogProviderSpec>& builtinThirdPartyCatalogSpecs() {
   static const std::vector<CatalogProviderSpec> kCatalog = []() {
     std::vector<CatalogProviderSpec> list;
-    // 目录事实源为 dsh::llm::builtinProviderCatalog()（rc.4 provider-data.generated.ts + pi-ai 1.9.0 模型快照）；
+    // 目录事实源为 dsh::llm::builtinProviderCatalog()（内置模型快照）；
     // 界面层只做投影，不再手写 provider 名单。
     for (const auto& bp : llm::builtinProviderCatalog()) {
       CatalogProviderSpec spec;

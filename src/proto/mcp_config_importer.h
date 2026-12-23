@@ -22,7 +22,7 @@ enum class McpImportSource : uint8_t {
 
 std::string_view mcpImportSourceName(McpImportSource source) noexcept;
 
-// 配置文件读取状态（对齐原版 ImportReading，语法错误严格脱敏不附带原文）
+// 配置文件读取状态（语法错误严格脱敏不附带原文）
 enum class McpImportFileState : uint8_t {
   Missing = 0,
   UnreadableAccess = 1,
@@ -30,7 +30,7 @@ enum class McpImportFileState : uint8_t {
   Read = 3,
 };
 
-// 安全阻断详情（对齐原版 ImportBlock）
+// 安全阻断详情
 struct McpImportBlock {
   std::string kind;    // "app-entry" | "environment" | "transport" | "entry" | "template" | "directory" | "name-taken" | "draft"
   std::string detail;  // 对应 transport 类型 / environment_id / 异常字段名 / 撞名持有者名

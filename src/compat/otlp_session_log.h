@@ -16,7 +16,7 @@
 
 namespace dsh::compat {
 
-// 对齐原版 @deepseek-ai/dsh-session-telemetry-otel 与 @deepseek-ai/dsh-otel 协议常量
+// OTLP 会话遥测协议常量
 inline constexpr size_t kOtlpDefaultMaxBatchEvents = 128;
 inline constexpr size_t kOtlpDefaultMaxBatchBodyBytes = 1'048'576;  // 1 MiB 未转义 body 上限
 inline constexpr size_t kOtlpMaxRequestBytes = 4'000'000;           // 4,000,000 B 未压缩整包上限
@@ -37,7 +37,7 @@ struct OtlpResourceInfo {
   std::string scope_version;  // 为空时回退使用 service_version
 };
 
-// OTLP Session-log 宿主与执行环境属性（全 snake_case，对齐原版 host-environment 与 environment.ts）
+// OTLP Session-log 宿主与执行环境属性（全 snake_case）
 struct OtlpEnvironmentAttrs {
   std::string os_name;
   std::string os_version;
@@ -95,7 +95,7 @@ Result<std::string> gzipCompress(std::string_view input, int level = 6);
 // 纯 UTF-8 结构化脱敏器：原地脱敏 event.data 副本（不触碰协议标识键），异常或钩子拒绝返回 false
 bool redactTelemetryEventData(nlohmann::json& data, const TelemetryRedactionHook& extra_hook = {});
 
-// 按原版 per-batch OTLP 协议与双限额连续切批编码（128 事件 / 1 MiB body / 4,000,000 B 整包）
+// 按 per-batch OTLP 协议与双限额连续切批编码（128 事件 / 1 MiB body / 4,000,000 B 整包）
 OtlpBatchBuildResult buildOtlpSessionLogBatches(const OtlpSessionBatchRequest& request);
 
 }  // namespace dsh::compat

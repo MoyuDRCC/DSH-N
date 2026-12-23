@@ -17,7 +17,7 @@ namespace dsh::agent::async_agent_detail {
 inline constexpr std::string_view kEmptyFinalReply = "(subagent completed with empty text output)";
 inline std::atomic<int> g_live_async_registries{0};
 
-// 上游 continuation-messages.ts：按结算原因生成父会话可读的一句话状态
+// 按结算原因生成父会话可读的一句话状态
 inline std::string settlementSummaryLine(std::string_view child_name, std::string_view stop_reason) {
   const std::string subject = "Background subagent " + std::string(child_name);
   if (stop_reason == "completed") return subject + " finished and will do no further work unless you send it more.";
@@ -28,7 +28,7 @@ inline std::string settlementSummaryLine(std::string_view child_name, std::strin
   return subject + " ended abnormally (" + std::string(stop_reason) + ") before it finished.";
 }
 
-// 将 AgentLoop 的错误结果归类为上游 stopReason 枚举（无法精确判定时归入 error）
+// 将 AgentLoop 的错误结果归类为 stopReason 枚举（无法精确判定时归入 error）
 inline std::string classifyStopReason(const Result<void>& res) {
   if (res) return "completed";
   const Error& err = res.error();
@@ -50,7 +50,7 @@ inline std::string classifyStopReason(const Result<void>& res) {
   return "error";
 }
 
-// 对齐上游 lifecycle.ts epochStopReason：终止原因以本轮自己账本的最后一条 turn/end.reason 为准；
+// 终止原因以本轮自己账本的最后一条 turn/end.reason 为准；
 // reason.error.code 只在该 kind 为 error 时用于识别拒绝/配额等细分。
 inline std::string resolveStopReason(const std::shared_ptr<AgentLoop>& loop, const Result<void>& res,
                               compat::SessionSeq after_seq, size_t fallback_index) {

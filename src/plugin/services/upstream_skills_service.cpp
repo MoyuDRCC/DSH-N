@@ -207,7 +207,7 @@ public:
   }
 
   std::vector<agent::DynamicSkillEntry> listSkills(const agent::SkillQueryContext& ctx) const override {
-    // 上游技能缓存位于本机 $DSH_HOME/cache 且配套本机 CLI，远端宿主自动隐藏
+    // 技能缓存位于本机 $DSH_HOME/cache 且配套本机 CLI，远端宿主自动隐藏
     if (ctx.is_remote_host) return {};
     auto e = entry_.lock();
     if (!e || !e->isDirectoryPresent()) return {};
@@ -435,7 +435,7 @@ Result<UpstreamSkillsService::Handle> UpstreamSkillsService::registerSkills(
     // 离线缓存已就绪：无需联网，仅异步清理同 profile 下的陈旧 skills-* pin 目录
     schedulePruneIfReady(entry);
   } else if (!entry->offline_override && io_pool_ != nullptr && !io_stop_.stop_requested()) {
-    // 加载即异步拉取上游技能，确保无头/无页面打开的会话也可自动获得技能目录
+    // 加载即异步拉取技能，确保无头/无页面打开的会话也可自动获得技能目录
     std::scoped_lock slk(entry->state_mu);
     if (!entry->retired && !entry->active_download) {
       (void)beginDownloadLocked(entry);

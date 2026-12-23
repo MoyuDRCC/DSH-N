@@ -127,7 +127,7 @@ AgentLoop::AgentLoop(compat::SessionWriteHandle write_handle,
       !write_handle_.header().cwd->empty()) {
     options_.workspace_root = *write_handle_.header().cwd;
   }
-  // 对齐原版 agent-preset-registry/session.ts：按 SessionHeader + agent-preset/selected 折叠还原真实生效预设，绝不单读不可变首行头
+  // 按 SessionHeader + agent-preset/selected 折叠还原真实生效预设，绝不单读不可变首行头
   const auto init_preset_state = compat::resolveSessionPresetState(write_handle_.header(), events_);
   if (!init_preset_state.recorded_preset.empty()) {
     options_.preset = AgentPresetRegistry::normalizePresetId(init_preset_state.recorded_preset);
@@ -228,7 +228,7 @@ AgentLoop::AgentLoop(compat::SessionWriteHandle write_handle,
   }
   // 从持久化日志水合尚未认领的收件箱排队消息；冷重载时 goal_armed_ 保持 false，避免旧目标意外自启
   inbox_.hydrateFromEvents(events_);
-  // 表面内容代次基线（对应原版 attach 时的 contentGeneration）；请求头 series 判定以此为起点
+  // 表面内容代次基线；请求头 series 判定以此为起点
   surface_content_generation_.store(RequestHeaderTracker::computeSurfaceGeneration(events_), std::memory_order_release);
   request_surface_generation_ = surface_content_generation_.load(std::memory_order_acquire);
   request_header_logged_ = false;
@@ -465,7 +465,7 @@ void AgentLoop::setApprovalPolicy(std::string policy) {
     (void)appendEvent({"approval/policy", 0, nowMs(), {{"policy", "never"}}});
     return;
   }
-  // 严格对齐原版 approval/policy 枚举（仅允许 "ask" | "never"），避免原版 approvalState 投影校验失败
+  // approval/policy 枚举仅允许 "ask" | "never"，避免 approvalState 投影校验失败
   const std::string wire_policy =
       (policy == "never" || policy == "danger-full-access") ? "never" : "ask";
   const int64_t ts = nowMs();
@@ -521,7 +521,7 @@ void AgentLoop::setPermissionPreset(std::string preset, bool force_persist) {
   }
   if (w) w->setSandboxMode(target_sandbox);
 
-  // 对齐原版 permission-presets：按顺序落盘 permission/preset + 实际变更的 sandbox/mode 与 approval/policy
+  // 按顺序落盘 permission/preset + 实际变更的 sandbox/mode 与 approval/policy
   std::vector<compat::SessionEvent> batch;
   const int64_t ts = nowMs();
   if (force_persist || preset_changed) {
@@ -797,7 +797,7 @@ Result<void> AgentLoop::runPendingTurns(std::stop_token external_stop) {
           if (goal.has_value() && goal->status == "active" && goal->hasUnmetCriteria()) {
             const int64_t ts_ms = nowMs();
             if (goal->rounds_used >= goal->max_rounds) {
-              // 对齐原版 goal-round-driver：达到最大轮次上限时写标准 goal/change(block, round-limit) 并解除自动推进
+              // 达到最大轮次上限时写标准 goal/change(block, round-limit) 并解除自动推进
               goal->status = "blocked";
               goal->blocked_code = "round-limit";
               goal->blocked_message =
@@ -811,7 +811,7 @@ Result<void> AgentLoop::runPendingTurns(std::stop_token external_stop) {
                 break;
               }
             } else {
-              // 对齐原版 fold.ts：续航轮次直接由 user/message(source.kind=="goal") 推进，无需额外写 goal/change
+              // 续航轮次直接由 user/message(source.kind=="goal") 推进，无需额外写 goal/change
               ++goal->rounds_used;
               nlohmann::json goal_src = {
                   {"kind", "goal"},

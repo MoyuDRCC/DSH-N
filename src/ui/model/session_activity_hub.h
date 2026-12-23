@@ -11,7 +11,7 @@
 
 namespace dsh::ui {
 
-// 对齐原版 SessionPanelActivityItem 七态；Stopping 只是 Running 的展示文案，不是状态
+// 会话活动项七态；Stopping 只是 Running 的展示文案，不是状态
 enum class SessionActivityStatus : uint8_t {
   Attention = 0,
   Running = 1,
@@ -62,7 +62,7 @@ struct SessionPanelRow {
   bool has_output = false;      // jobs 有可展开输出
   int64_t duration_ms = 0;      // 有已计算耗时但无绝对起点的来源（如子智能体）
   int64_t total_tokens = 0;
-  double fold_weight = 1.0;     // 原版权重缺省 1；已结束 jobs 为 0
+  double fold_weight = 1.0;     // 权重缺省 1；已结束 jobs 为 0
 };
 
 struct SessionPanelSection {

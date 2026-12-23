@@ -91,7 +91,7 @@ struct Message {
   bool is_error = false;     // Tool role only
 };
 
-// 将 File 附件块投影为确定性只读路径句柄文本（与原版 llm/content.ts fileHandleText 对齐）
+// 将 File 附件块投影为确定性只读路径句柄文本
 inline std::string fileHandleText(const ContentBlock& block,
                                   std::optional<std::string_view> readonly_world_path) {
   const std::string name = block.file_name.empty() ? std::string{"file"} : block.file_name;
@@ -166,7 +166,7 @@ struct TokenUsage {
   int64_t cache_read_tokens = 0;
   int64_t cache_write_tokens = 0;
   int64_t reasoning_tokens = 0;
-  // 一次调用的完整总量（聚合 prompt + output）；0 表示提供方未给出且无法据权威分量推出（对齐 rc.4 TokenUsage.totalTokens 可选语义）
+  // 一次调用的完整总量（聚合 prompt + output）；0 表示提供方未给出且无法据权威分量推出
   // 追加在末尾以保持既有聚合初始化的字段顺序不变。
   int64_t total_tokens = 0;
 };
@@ -224,7 +224,7 @@ struct StreamChunk {
   bool reasoning_redacted = false;  // ReasoningSignature 为 redactedContent 的不透明负载
 };
 
-// 精确对齐 dsh AssistantStreamAccumulator：把流式增量折叠成紧凑无损的 AssistantStreamRecord JSON 数组
+// 把流式增量折叠成紧凑无损的 AssistantStreamRecord JSON 数组
 class AssistantStreamAccumulator {
 public:
   void push(const StreamChunk& chunk);
@@ -259,7 +259,7 @@ int64_t estimateTokens(std::string_view text) noexcept;
 int64_t estimateImageBlockTokens(const ContentBlock& b, bool model_supports_images = true) noexcept;
 int64_t estimateMessageTokens(const Message& msg, bool model_supports_images = true) noexcept;
 
-// 从紧凑或散装 AssistantStreamRecord 数组提取首 Token 到达时刻（对齐原版 assistantStreamFirstTokenTime）
+// 从紧凑或散装 AssistantStreamRecord 数组提取首 Token 到达时刻
 int64_t extractStreamFirstTokenMs(const nlohmann::json& stream) noexcept;
 
 nlohmann::json messageToJson(const Message& msg);

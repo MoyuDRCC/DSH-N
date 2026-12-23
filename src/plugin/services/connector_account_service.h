@@ -28,7 +28,7 @@ struct LocalizedText {
   }
 };
 
-// 账号统一 5 阶段（对齐原版 connector-account 展示状态机）
+// 账号统一 5 阶段展示状态机
 enum class ConnectorAccountPhase : uint8_t {
   Checking = 0,
   Connecting = 1,
@@ -71,7 +71,7 @@ struct ConnectorAccountNote {
 
 struct ConnectorAccountFailure {
   LocalizedText message;
-  std::vector<std::string> details;  // 非翻译排障项（如 command_id 与 "exit 3"）
+  std::vector<std::string> details;  // 非翻译诊断项（如 command_id 与 "exit 3"）
 };
 
 struct ConnectorAccountDisplay {
@@ -117,7 +117,7 @@ struct ConnectorAccountOperationSpec {
 
 struct ConnectorAccountEntry {
   std::string key;           // 全局唯一账号键（官方连接器为 package_name，自定义 MCP 为 "mcp:<name>"）
-  std::string package_name;  // 原版包名（非空时全局唯一；自定义 MCP 留空）
+  std::string package_name;  // 包名（非空时全局唯一；自定义 MCP 留空）
   std::string plugin_id;     // 对应的 DSH-N 插件 ID（可选，供 findByPackage 兼容按插件 ID 查询）
   ConnectorAccountCopy copy;
   ConnectorAccountDisplay display;

@@ -753,7 +753,7 @@ Result<void> uninstallOfficialCliConnector(std::string_view connector_id,
     return Error::make(ErrorDomain::Format, "UNKNOWN_CLI_CONNECTOR",
                        "Unknown official CLI connector: " + std::string(connector_id));
   }
-  // 仅清理托管二进制与上游技能缓存，严格保留用户本机各厂商 CLI 登录态
+  // 仅清理托管二进制与技能缓存，严格保留用户本机各厂商 CLI 登录态
   safeRemoveDirectoryWithDelayedDelete(connectorCacheDir(dsh_home, connector_id));
   if (connector_id == "wecom" || connector_id == "tencent-meeting") {
     safeRemoveDirectoryWithDelayedDelete(dsh_home / "cache" / utf::utf8ToWide(connector_id) / "desktop");

@@ -1,4 +1,4 @@
-// 由 rc.4 的 provider-data.generated.ts 与锁定的 pi-ai 1.9.0 模型快照离线生成的只读目录表（前半）。
+// 由锁定的模型快照离线生成的只读目录表（前半）。
 #include "llm/provider_catalog_internal.h"
 
 namespace dsh::llm::detail {

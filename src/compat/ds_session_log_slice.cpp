@@ -36,7 +36,7 @@ bool isCanonicalUuid(std::string_view s) noexcept {
   return true;
 }
 
-// 构造对齐原版 session-log-deepseek/src/environment.ts 的客户端环境对象（含 OS 细分版本、Shell 与沙箱事实）
+// 构造客户端环境对象（含 OS 细分版本、Shell 与沙箱事实）
 nlohmann::json buildWireEnvironment(const WireExecutionFacts& facts) {
   std::string os_ver;
   std::string os_ver_full;
@@ -199,7 +199,7 @@ std::string resolveOrCreateHarnessUserId(const std::filesystem::path& dsh_home) 
     }
   }
 
-  // 对齐原版 anonymous-user-id：读取/持久化 $DSH_HOME/.anonymous-user-id（纯文本单行 UUID）
+  // 读取/持久化 $DSH_HOME/.anonymous-user-id（纯文本单行 UUID）
   const auto file_path = dsh_home / ".anonymous-user-id";
   std::string user_id;
 
@@ -259,7 +259,7 @@ static std::optional<DeepSeekSessionLogSlice> makeLogSlice(
     size_t max_bytes, const WireExecutionFacts& exec_facts) {
   if (header.id.empty() || max_bytes == 0) return std::nullopt;
   if (path && header.is_seeded && inherited_event_count == 0) {
-    // 种子会话若调用方未传入 inherited_event_count，则单遍轻量扫描 session/end-seed 对齐原版 seedLength
+    // 种子会话若调用方未传入 inherited_event_count，则单遍轻量扫描 session/end-seed 以确定 seedLength
     SessionStore store(path->parent_path().parent_path());
     std::optional<uint64_t> last_inherited;
     std::optional<uint64_t> last_any;
@@ -377,7 +377,7 @@ std::optional<DeepSeekSessionLogSlice> buildDeepSeekSessionLogSlice(
 
   const int64_t after_seq = computeDeepSeekAcceptedThroughSeq(header, events);
   if (header.is_seeded && inherited_event_count == 0) {
-    // 对齐原版 validation.ts：取最后一个带 inherited: true 的 session/end-seed 作为 seedLength
+    // 取最后一个带 inherited: true 的 session/end-seed 作为 seedLength
     std::optional<uint64_t> last_inherited;
     std::optional<uint64_t> last_any;
     for (const auto& ev : events) {

@@ -18,7 +18,7 @@ using Aes256Key = std::array<uint8_t, 32>;
 using AesGcmNonce = std::array<uint8_t, 12>;
 using AesGcmTag = std::array<uint8_t, 16>;
 
-// RFC 3174 标准 SHA-1（仅用于与原版 DSH 内容摘要协议对齐，不用于密码学安全场景）
+// RFC 3174 标准 SHA-1（仅用于内容摘要，不用于密码学安全场景）
 Sha1Digest sha1(std::span<const uint8_t> bytes) noexcept;
 Sha1Digest sha1(std::string_view text) noexcept;
 std::string sha1Hex(std::string_view text);

@@ -79,7 +79,7 @@ TokenMeasurement measureConversationTokens(const std::vector<compat::SessionEven
     raw_surface_sum += t;
   }
 
-  // 对齐原版 @deepseek-ai/dsh-token-meter：先定位仍在活跃 Surface 上且带有真实 usage 的最后一条 assistant/message，
+  // 先定位仍在活跃 Surface 上且带有真实 usage 的最后一条 assistant/message，
   // 再用单次 O(N) 重放求取锚点时刻的 Surface 估算总和，从而精确捕获锚点前剪枝/替换带来的负向差值
   std::optional<compat::SessionSeq> anchor_seq;
   int64_t anchor_usage_tot = 0;
@@ -151,7 +151,7 @@ int64_t computeAutoCompactTrigger(int64_t context_window,
   const int64_t effective_out = std::max<int64_t>(0, max_output_tokens);
   const int64_t msg_budget = std::max<int64_t>(4096, context_window - effective_out);
   const int64_t ratio_cap = (context_window * 80) / 100;
-  // 对齐原版 compaction-basic/config.ts：优先扣减 headroomTokens（默认 65536），小窗口不足时退化为可用预算 80%
+  // 优先扣减 headroomTokens（默认 65536），小窗口不足时退化为可用预算 80%
   const int64_t dynamic_trigger =
       (headroom_tokens > 0 && msg_budget > headroom_tokens)
           ? std::min<int64_t>(ratio_cap, msg_budget - headroom_tokens)

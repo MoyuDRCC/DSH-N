@@ -180,7 +180,7 @@ std::wstring formatFailureMessage(std::string_view code, std::string_view raw_me
   if (code == "QUOTA" || code == "ACCOUNT_QUOTA") {
     return english ? L"Quota exceeded for this request" : L"当前请求的额度已用尽";
   }
-  // 脱敏 AUTH 原始错误，防止服务端回显 API 密钥或令牌片段（对齐原版 displayFailure）
+  // 脱敏 AUTH 原始错误，防止服务端回显 API 密钥或令牌片段
   if (code == "AUTH") {
     return english ? L"Invalid API key" : L"API 密钥无效";
   }
@@ -260,7 +260,7 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
     return;
   }
 
-  // 2) 引用与技能上下文修饰：回填至紧邻的上一条人类输入气泡，同时按原版保留对应的上下文注入/跨会话召回行
+  // 2) 引用与技能上下文修饰：回填至紧邻的上一条人类输入气泡，同时保留对应的上下文注入/跨会话召回行
   if (src_kind == "session-reference") {
     std::wstring joined_labels;
     if (msg.source.is_object() && msg.source.contains("labels") && msg.source["labels"].is_array()) {
@@ -300,7 +300,7 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
     std::string sname = safeJsonStr(msg.source, "skillName");
     if (sname.empty()) sname = safeJsonStr(msg.source, "name");
     if (!sname.empty()) {
-      // 对齐原版无边界 run：skill-invocation 回填到同一批次内每条直接用户/引导消息；
+      // 无边界 run：skill-invocation 回填到同一批次内每条直接用户/引导消息；
       // 任一非消息、非上下文节点都会截断批次。
       trimSkillBatchToBoundary(raw_items_, skill_batch_human_indices_);
       const std::wstring wide_name = utf::utf8ToWide(sname);
@@ -402,7 +402,7 @@ void SessionViewProjector::handleUserMessageEvent(const compat::SessionEvent& ev
       }
     }
     ci.title = en ? L"Context injection" : L"上下文注入";
-    // 对齐原版 event-projection.ts：agent-instructions 展示逗号拼接的文件路径，其余保留来源标识
+    // agent-instructions 展示逗号拼接的文件路径，其余保留来源标识
     std::wstring producer_lbl = utf::utf8ToWide(src_kind);
     if (src_kind == "agent-instructions" && msg.source.is_object()) {
       std::wstring paths_joined;
@@ -623,7 +623,7 @@ void SessionViewProjector::handleAssistantEvent(const compat::SessionEvent& ev) 
   for (const auto& blk : msg.content) {
     if (blk.type == llm::ContentBlock::Type::Reasoning) {
       msg_has_non_text_block = true;
-      // 剥离前置 <signature>...</signature> 签名块（对齐原版 reasoning-text.ts）
+      // 剥离前置 <signature>...</signature> 签名块
       std::string cleaned_reasoning = blk.text;
       while (true) {
         size_t sb = 0;
@@ -658,7 +658,7 @@ void SessionViewProjector::handleAssistantEvent(const compat::SessionEvent& ev) 
       item.step = step_num;
       item.kind = ChatDisplayItem::Kind::Reasoning;
       item.title = en ? L"Think" : L"思考";
-      // 对齐原版 ReasoningRow：取首个非空行并剥离 Markdown 粗体标记 **
+      // 取首个非空行并剥离 Markdown 粗体标记 **
       std::string first_ln;
       {
         size_t pos = 0;
@@ -784,7 +784,7 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
         raw_items_.push_back(std::move(err));
       }
     } else if (rkind == "interrupted") {
-      // 对齐原版 TurnProcessNodeView.tsx / MessageItem.tsx：interrupted 与 aborted 同归为「任务已停止 / Task stopped」
+      // interrupted 与 aborted 同归为「任务已停止 / Task stopped」
       tf.aborted = true;
       turns_[t].has_post_prose_block = true;
       flushPendingAttemptAsInterrupted(t, ev.seq);
@@ -800,7 +800,7 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
       err.body = formatFailureMessage("INTERRUPTED", {}, en);
       raw_items_.push_back(std::move(err));
     } else if (rkind == "max-tokens") {
-      // max-tokens 仅在视觉上抑制操作栏常显，允许用户从该轮正文分支（对齐原版 TurnTailNodeView skipWarning）
+      // max-tokens 仅在视觉上抑制操作栏常显，允许用户从该轮正文分支
       turns_[t].hit_max_tokens = true;
     }
   }

@@ -34,7 +34,7 @@
 
 namespace dsh::plugin {
 
-// 单台 MCP 服务器的生命周期状态机（对齐原版 dsh-mcp-manager）
+// 单台 MCP 服务器的生命周期状态机
 enum class McpServerState : uint8_t {
   Disabled = 0,
   Connecting = 1,
@@ -77,7 +77,7 @@ struct McpServerRuntimeSnapshot {
 
 // MCP 账号双语文案描述（官方 MCP 连接器传专属文案，自定义 MCP 使用默认生成文案）
 struct McpAccountCopy {
-  std::string package_name;  // 官方连接器填原版包名（如 "@deepseek-ai/dsh-notion"），自定义 MCP 留空
+  std::string package_name;  // 官方连接器填包名，自定义 MCP 留空
   std::string plugin_id;     // 官方连接器填插件 ID（如 "notion"），自定义 MCP 留空
   LocalizedText title;
   LocalizedText connect;
@@ -96,7 +96,7 @@ struct McpAccountCopy {
   LocalizedText notice_signed_out;
 };
 
-// 生成自定义 MCP OAuth 服务器的默认双语文案（对齐原版 server-copy.ts）
+// 生成自定义 MCP OAuth 服务器的默认双语文案
 inline McpAccountCopy makeDefaultCustomMcpAccountCopy(std::string_view server_name) {
   auto fill = [server_name](std::string_view zh, std::string_view en) -> LocalizedText {
     auto rep = [server_name](std::string_view tpl) {

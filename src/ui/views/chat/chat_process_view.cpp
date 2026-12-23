@@ -35,7 +35,7 @@ StreamingTailState inspectStreamingTailState(const AppController& ctrl) {
 }
 
 float resolveSecondaryFontSize(float body_fs) noexcept {
-  // 对齐原版 --dsh-content-font-size-secondary：min(body - 1, max(13, body - 2))（10→9, 14→13, 15→13, 22→20）
+  // 次级内容字号：min(body - 1, max(13, body - 2))（10→9, 14→13, 15→13, 22→20）
   return std::min(body_fs - 1.f, std::max(13.f, body_fs - 2.f));
 }
 
@@ -43,7 +43,7 @@ void renderTurnProcessItem(const std::shared_ptr<AppController>& ctrl,
                            const ChatDisplayItem& item,
                            const DshPalette& pal,
                            float body_fs) {
-  // 对齐原版 TurnProcessNodeView：border-box 总高 33px+delta（32.5px 行 + 0.5px 底线），无状态色点，400 字重
+  // border-box 总高 33px+delta（32.5px 行 + 0.5px 底线），无状态色点，400 字重
   const float delta = body_fs - 14.f;
   auto hover_st = el::ui::UseState(false);
   const bool foldable = item.turn_foldable;
@@ -88,7 +88,7 @@ void renderProcessGroupItem(const std::shared_ptr<AppController>& ctrl,
   const bool open = !item.collapsed;
   const el::Color fg = hot ? pal.text_secondary : pal.text_tertiary;
 
-  // 对齐原版 process-groups.ts：一旦停止运行或流式正文出现，尾部 ProcessGroup 立即闭合（停扫光、切回汇总标题与主导图标）
+  // 一旦停止运行或流式正文出现，尾部 ProcessGroup 立即闭合（停扫光、切回汇总标题与主导图标）
   const bool effective_live =
       item.group_live && ctrl->isAgentRunning() && !hasVisibleStreamText(ctrl->streamingText());
   const uint8_t desired_icon_cat =
@@ -107,7 +107,7 @@ void renderProcessGroupItem(const std::shared_ptr<AppController>& ctrl,
   const std::wstring header_label =
       (effective_live && !live_detail.empty()) ? (desired_base_title + L" · " + live_detail) : desired_base_title;
 
-  // 对齐原版 ChatGroupSeat useStableLiveProcessTitle：运行中图标与标题原子防抖 150ms，避免高低频切换时图文错配闪烁
+  // 运行中图标与标题原子防抖 150ms，避免高低频切换时图文错配闪烁
   std::wstring display_header = header_label;
   uint8_t display_icon_cat = desired_icon_cat;
   if (effective_live) {
@@ -397,7 +397,7 @@ void renderModelRetryItem(const std::shared_ptr<AppController>& ctrl,
                           const DshPalette& pal,
                           float body_fs,
                           float secondary_fs) {
-  // 对齐原版 MessageItem ModelRetry：前导图标（Warning/Wifi/WifiOff）悬停切箭头、完整状态机、锚定落盘时间戳与 Inspect 入口
+  // 前导图标（Warning/Wifi/WifiOff）悬停切箭头、完整状态机、锚定落盘时间戳与 Inspect 入口
   const float delta = body_fs - 14.f;
   const bool en = ctrl->isEnglish();
   const auto policy = ChatPresentationPolicy::forMode(ctrl->config().step_display_mode);
@@ -435,7 +435,7 @@ void renderModelRetryItem(const std::shared_ptr<AppController>& ctrl,
     }
   }
 
-  // 对齐原版 MessageItem ModelRetry：失败态仅切换 WifiOff 图标，文字维持常规弱化色不整行标红
+  // 失败态仅切换 WifiOff 图标，文字维持常规弱化色不整行标红
   const el::Color fg = hot ? pal.text_secondary : pal.text_tertiary;
   const el::TokenId txt_tok = hot ? el::Tk::kColorTextSecondary : el::Tk::kColorTextPlaceholder;
   const std::wstring max_s = (item.retry_infinite || item.retry_max <= 0) ? L"∞" : std::to_wstring(item.retry_max);

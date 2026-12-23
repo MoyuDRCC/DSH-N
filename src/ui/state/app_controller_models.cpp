@@ -64,7 +64,7 @@ void AppController::rebuildModelAndEffortOptions() {
     }
   } else if (cur_sel.provider == "deepseek" || cur_sel.provider == "deepseek-official" ||
              cur_sel.provider == "deepseek-account" || cur_sel.provider.starts_with("deepseek")) {
-    // DeepSeek 思考强度档位对齐 off / low / high / max
+    // DeepSeek 思考强度档位：off / low / high / max
     effort_select_options_ = {
         {std::wstring(tr(L"思考: 关", L"Reasoning: Off")), L"off"},
         {std::wstring(tr(L"思考: 低", L"Reasoning: Low")), L"low"},
@@ -744,7 +744,7 @@ void AppController::syncExternalSharedConfigIfNeeded() {
     reloadActiveSessionProjectionAsync();
   }
 
-  // 2. 模型提供商与默认模型/权限热更新（先注销已被原版删除的自定义提供商）
+  // 2. 模型提供商与默认模型/权限热更新（先注销已删除的自定义提供商）
   if (providers_) {
     for (const auto& old_p : prev.custom_providers) {
       const bool still_present = std::any_of(
@@ -882,7 +882,7 @@ void AppController::syncExternalSharedConfigIfNeeded() {
     }
   }
 
-  // 5. 同步刷新共享凭据缓存（用户可能在原版同步新增了 API Key）
+  // 5. 同步刷新共享凭据缓存（用户可能已新增 API Key）
   if (account_ctrl_) account_ctrl_->invalidateCredentialCache();
   if (cred_store_) {
     auto self = shared_from_this();

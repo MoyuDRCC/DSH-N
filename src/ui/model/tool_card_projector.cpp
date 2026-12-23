@@ -57,7 +57,7 @@ std::wstring lowercaseFirstAscii(std::wstring s) {
 
 ProcessActivityCategory ProcessActivityCounts::classifyTool(std::wstring_view tool_name) {
   const std::wstring n = toLowerWideAscii(tool_name);
-  // 对齐原版 process-activity.ts：只按内置精确工具名归类，其余一律归入 tools
+  // 只按内置精确工具名归类，其余一律归入 tools
   if (n == L"read") return ProcessActivityCategory::Read;
   if (n == L"read_image") return ProcessActivityCategory::ReadImage;
   if (n == L"grep" || n == L"glob" || n.ends_with(L"_inspect")) return ProcessActivityCategory::Search;
@@ -211,7 +211,7 @@ ProcessActivityCategory ProcessActivityCounts::primaryCategory() const {
 }
 
 std::wstring ProcessActivityCounts::formatSummary(bool english) const {
-  // 对齐原版 step-process.ts：绝不展示数字计数，按频次降序取前 3 类自然语言合并
+  // 不展示数字计数，按频次降序取前 3 类自然语言合并
   std::vector<ProcessActivityCategory> ranked;
   for (size_t i = 1; i < static_cast<size_t>(ProcessActivityCategory::Context); ++i) {
     if (counts[i] > 0) ranked.push_back(static_cast<ProcessActivityCategory>(i));
@@ -697,7 +697,7 @@ void ToolCardProjector::populateToolItem(const std::string& name,
         item.tool_todos.push_back(tv);
         session_todos.push_back(std::move(tv));
       }
-      // 对齐原版 todo-row.tsx：展示完成进度 + 当前进行中项，并在后缀标出新增与新完成数
+      // 展示完成进度 + 当前进行中项，并在后缀标出新增与新完成数
       const size_t tot = item.tool_todos.size();
       std::wstring prog = std::to_wstring(done_cnt) + L"/" + std::to_wstring(tot) +
                           (english ? L" completed" : L" 已完成");

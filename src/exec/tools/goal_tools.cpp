@@ -134,7 +134,7 @@ bool applyMetCriteriaIds(agent::GoalRecord& goal, const std::vector<std::string>
   return changed;
 }
 
-// 规范 update_goal 参数集合（严格遵循单一原版 Schema）
+// 规范 update_goal 参数集合（遵循统一 Schema）
 struct UpdateGoalInput {
   std::string goal_id;
   int revision = 0;

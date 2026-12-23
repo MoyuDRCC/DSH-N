@@ -97,7 +97,7 @@ struct CuaSessionAppRow {
   int64_t last_used_at_ms = 0;
 };
 
-// 原版 CuaAccess.systemStatus（native permissionStatus）的 Windows 观测；ok=false 时 error_code/error_message 为 native 错误。
+// CuaAccess.systemStatus（native permissionStatus）的 Windows 观测；ok=false 时 error_code/error_message 为 native 错误。
 struct CuaSystemPermissionState {
   bool ok = false;
   std::string error_code;
@@ -110,7 +110,7 @@ struct CuaSystemPermissionState {
   std::string helper_name;
 };
 
-// 原版 getHeldInputs / releaseHeldInputs 的单条按住输入：kind=key|mouse；mode=window（后台窗口消息）|system（系统输入）。
+// getHeldInputs / releaseHeldInputs 的单条按住输入：kind=key|mouse；mode=window（后台窗口消息）|system（系统输入）。
 struct CuaHeldInputRow {
   std::string kind;
   std::string key;
@@ -157,14 +157,14 @@ public:
   // 点击点命中一个或多个自动投屏窗时通知 UI 挪动这些窗口
   virtual void setCastPreviewNudgeCallback(std::function<void(const std::vector<uintptr_t>&, int, int)> /*on_nudge*/) {}
 
-  // ---- native-only 控制面（原版 CuaAccess / held-inputs 调 NativeClient 的 UI 侧对等入口）----
+  // ---- native-only 控制面（CuaAccess / held-inputs 调 NativeClient 的 UI 侧对等入口）----
   // 以下能力在 Windows 经 CuaNativeControl 的 permissionStatus/applicationIcons/requestPermission/
   // openPermissionSettings/getHeldInputs/releaseHeldInputs 实现；模型可见的 25 方法不经过这些入口。
   // 默认实现表示服务未提供 native 控制（保持原 UI 的降级行为）。
   virtual CuaSystemPermissionState systemStatus() const { return {}; }
   virtual std::map<std::string, std::string> applicationIcons(const std::vector<std::string>& /* paths */) const { return {}; }
-  // Windows 原版没有可请求/可打开的系统权限开关：两者固定 ok=false + error_code=UNSUPPORTED；
-  // rc.4 Windows PermissionPanel 也不显示请求/设置按钮，typed 入口保留给原 CuaAccess 同名调用面。
+  // Windows 没有可请求/可打开的系统权限开关：两者固定 ok=false + error_code=UNSUPPORTED；
+  // Windows PermissionPanel 也不显示请求/设置按钮，typed 入口保留给原 CuaAccess 同名调用面。
   virtual CuaSystemPermissionState requestPermission(std::string_view /* permission */) const { return {}; }
   virtual CuaSystemPermissionState openPermissionSettings(std::string_view /* permission */) const { return {}; }
   virtual std::vector<CuaHeldInputRow> heldInputs(std::string_view /* session_id */) const { return {}; }

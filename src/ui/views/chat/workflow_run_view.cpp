@@ -211,7 +211,7 @@ void renderWorkflowRunCard(const std::shared_ptr<AppController>& ctrl,
   for (const auto& p : phases) total_members += static_cast<int>(p.members.size());
   if (total_members == 0) total_members = agent_calls;
 
-  // 阶段从运行中/异常转入全部完成时自动折叠（对齐原版 WorkflowRunView）
+  // 阶段从运行中/异常转入全部完成时自动折叠
   {
     auto& prev_map = prev_phase_status.mutate();
     bool need_collapse_update = false;

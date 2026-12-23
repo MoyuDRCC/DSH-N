@@ -156,7 +156,7 @@ bool ScopedToolFilter::accepts(std::string_view name, std::string_view preset) c
     return false;
   }
 
-  // 对齐原版 minimal.patch.yml：极简基线模式仅保留终端 Shell 与多模态图像读取
+  // 极简基线模式仅保留终端 Shell 与多模态图像读取
   if (preset == "minimal") {
     return is_shell || name == "read_image";
   }
@@ -185,7 +185,7 @@ std::shared_ptr<ITool> ToolRegistry::find(std::string_view name) const {
       return it->second;
     }
   }
-  // 双向兼容原版 dsh 标准工具名与跨平台别名
+  // 双向兼容标准工具名与跨平台别名
   static const std::pair<std::string_view, std::string_view> kAliases[] = {
       {"read", "read_file"},          {"read_file", "read"},
       {"view_file", "read"},          {"write", "write_file"},

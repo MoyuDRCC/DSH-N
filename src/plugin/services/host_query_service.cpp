@@ -41,14 +41,14 @@ using proto::rpc::JsonRpcErrorException;
 
 constexpr int kMaxReadLines = 5000;
 constexpr size_t kMaxReadPageBytes = 2u * 1024u * 1024u;
-// readBytes 的窗口与整文件上限对齐 rc.4 默认配置（maxBytes / maxFileBytes）。
+// readBytes 的窗口与整文件上限按默认配置（maxBytes / maxFileBytes）。
 constexpr size_t kMaxReadBytes = 2u * 1024u * 1024u;
 constexpr size_t kMaxReadFileBytes = 32u * 1024u * 1024u;
 constexpr uint64_t kMaxSafeInteger = 9007199254740991ull;
 constexpr size_t kMaxListEntries = 2000;
 
 
-// ---- Unicode 空白与大小写（对齐 JS String.prototype.trim / toLowerCase 的常用语义） ----
+// ---- Unicode 空白与大小写（JS String.prototype.trim / toLowerCase 的常用语义） ----
 
 
 // ---- 路径与工作区边界（逐分量前缀比较，跨盘符/UNC 不会因 fs::relative 返回空而误判） ----
@@ -118,8 +118,8 @@ fs::path canonicalOrNormalized(const fs::path& p) {
   return ec ? p.lexically_normal() : c.lexically_normal();
 }
 
-// confine=true 用于 list（rc.4 的 confine：必须落在工作区内）；
-// stat / read / readBytes 用 rc.4 locateFile 语义，允许工作区外的绝对路径（confine=false）。
+// confine=true 用于 list（confine：必须落在工作区内）；
+// stat / read / readBytes 用 locateFile 语义，允许工作区外的绝对路径（confine=false）。
 bool resolveInRoot(const fs::path& root, const std::string& raw, std::string& rel_out, fs::path& target_out,
                    bool confine = true) {
   fs::path input = raw.empty() ? fs::path() : pathFromUtf8(raw);
@@ -219,7 +219,7 @@ nlohmann::json actionList(const SessionRoot& scope, const nlohmann::json& params
     }
     entries.push_back(std::move(item));
   }
-  // rc.4：先按名字排序再截前 maxEntries 条（截断集是字典序前缀）
+  // 先按名字排序再截前 maxEntries 条（截断集是字典序前缀）
   std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.name < b.name; });
   if (entries.size() > kMaxListEntries) {
     truncated = true;
@@ -274,7 +274,7 @@ nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params
   size_t page_bytes = 0;
   bool eof = false;
   // 逐字符读一行（1=读到一行，0=EOF 且无内容）；页内字节一超 2 MiB 立即拒绝，
-  // 超长单行不会先整行读进内存（同 rc.4 cutPage 的逐段 admit）。
+  // 超长单行不会先整行读进内存（同 cutPage 的逐段 admit）。
   auto readLine = [&](std::string& out_line) -> int {
     out_line.clear();
     bool any = false;
@@ -291,7 +291,7 @@ nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params
       out_line.push_back(static_cast<char>(c));
     }
   };
-  // 页前的行只消费字符、不保留内容（rc.4 cutPage：页前只计数）
+  // 页前的行只消费字符、不保留内容（cutPage：页前只计数）
   auto skipLine = [&]() -> bool {
     for (;;) {
       const int c = in.get();
@@ -343,7 +343,7 @@ nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params
   return out;
 }
 
-// 读取 rc.4 Number.isSafeInteger 语义的 0 起始无符号整数；NULL 由调用方先按缺省处理。
+// 读取 Number.isSafeInteger 语义的 0 起始无符号整数；NULL 由调用方先按缺省处理。
 bool readSafeInteger(const nlohmann::json& v, uint64_t& out) {
   if (v.is_number_unsigned()) {
     const uint64_t u = v.get<uint64_t>();
@@ -392,7 +392,7 @@ std::string readByteWindow(const fs::path& target, uint64_t offset, uint64_t cou
   return data;
 }
 
-// rc.4 workspaceFiles.readBytes：二进制不拒绝，data 在 JSON 线上为 base64，由 JS 封装解码为 Uint8Array。
+// workspaceFiles.readBytes：二进制不拒绝，data 在 JSON 线上为 base64，由 JS 封装解码为 Uint8Array。
 nlohmann::json actionReadBytes(const SessionRoot& scope, const nlohmann::json& params) {
   if (!params.contains("path") || !params["path"].is_string() || params["path"].get_ref<const std::string&>().empty()) {
     fail("gateway/bad-request", "path is required", {});
@@ -523,7 +523,7 @@ nlohmann::json workspaceFiles(const std::shared_ptr<agent::SessionManager>& sess
                               const nlohmann::json& params) {
   if (!params.is_object()) throw JsonRpcErrorException::invalidParams("params must be an object");
   if (action == "scopeOf" || action == "scope_of") {
-    // rc.4 scopeOf 对未知/无 cwd 的 session 返回 undefined；JSON 线上以 null 表示。
+    // scopeOf 对未知/无 cwd 的 session 返回 undefined；JSON 线上以 null 表示。
     const std::string sid = params.contains("sessionId") && params["sessionId"].is_string()
                                 ? params["sessionId"].get<std::string>()
                                 : std::string();
@@ -564,7 +564,7 @@ nlohmann::json searchSessions(const std::shared_ptr<agent::SessionManager>& sess
   nlohmann::json items = nlohmann::json::array();
   bool has_more = false;
   for (const auto& s : summaries.value()) {
-    // rc.4 list.ts: 仅侧栏可见会话（cwd 存在，排除 subagent/side；rewind 保留）。
+    // list: 仅侧栏可见会话（cwd 存在，排除 subagent/side；rewind 保留）。
     if (!s.header.cwd || s.header.cwd->empty()) continue;
     if (s.header.origin && (*s.header.origin == "subagent" || *s.header.origin == "side")) continue;
     auto events = sessions->readKnownSessionEvents(s.header.id);

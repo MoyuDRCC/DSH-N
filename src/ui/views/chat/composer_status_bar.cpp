@@ -19,7 +19,7 @@ namespace dsh::ui {
 
 namespace {
 
-// 紧凑 Token 数量格式化（对齐原版 token-format.ts：517 / 12.2K / 517K / 1.2M）
+// 紧凑 Token 数量格式化（517 / 12.2K / 517K / 1.2M）
 std::wstring formatCompactTokens(int64_t value) {
   if (value < 0) value = 0;
   auto fmtScaled = [](double v, wchar_t suffix) -> std::wstring {
@@ -42,7 +42,7 @@ std::wstring formatCompactTokens(int64_t value) {
   return fmtScaled(static_cast<double>(value) / 1'000'000.0, L'M');
 }
 
-// 精确千分位整数格式化（对齐原版 formatExactTokens）
+// 精确千分位整数格式化
 std::wstring formatExactTokens(int64_t value) {
   if (value < 0) value = 0;
   const std::wstring raw = std::to_wstring(value);
@@ -56,7 +56,7 @@ std::wstring formatExactTokens(int64_t value) {
   return out;
 }
 
-// 耗时格式化（对齐原版 StatsPills.tsx formatDuration）
+// 耗时格式化
 std::wstring formatCompactDuration(int64_t ms, bool en) {
   const double sec = std::max(0.0, static_cast<double>(ms) / 1000.0);
   wchar_t buf[64]{};
@@ -76,7 +76,7 @@ std::wstring formatCompactDuration(int64_t ms, bool en) {
   return buf;
 }
 
-// 解码速度格式化（对齐原版 formatTokensPerSecond）
+// 解码速度格式化
 std::wstring formatTpsValue(double tps) {
   wchar_t buf[32]{};
   if (tps >= 100.0) {
@@ -226,7 +226,7 @@ void renderComposerStatusDockImpl(const std::shared_ptr<AppController>& ctrl,
   const el::Color col_tertiary = dark ? el::Color(0xFFADB2B8u) : el::Color(0xFF81858Cu);
   const el::Color col_secondary = pal.text_secondary;
 
-  // 完全依赖全会话 sessionStats 投影，不再从当前页活跃消息计数回退估算
+  // 完全依赖全会话 sessionStats 投影，不从当前页活跃消息计数回退估算
   const int turns = st.turns;
   const int steps = st.steps;
   const bool has_tps = (st.decode_ms > 0 && st.decode_tokens > 0);
@@ -237,7 +237,7 @@ void renderComposerStatusDockImpl(const std::shared_ptr<AppController>& ctrl,
   const int64_t total_tok = billed_input + st.output_tokens;
   const bool has_usage = (total_tok > 0);
   const std::wstring cache_pct_str = formatCacheHitText(st.cache_read_tokens, billed_input);
-  // 对齐原版 ContextMeter：仅在已产生上下文占用且窗口容量已知时显示，空白新会话不展示 0%
+  // 仅在已产生上下文占用且窗口容量已知时显示，空白新会话不展示 0%
   const bool has_context = (cm.context_window > 0 && cm.estimated_tokens > 0);
   // 紧凑模式与详细模式统一以首个 step/end（steps > 0）作为活动统计显示门槛
   const bool show_activity = (steps > 0) && (detailed || has_tps);
@@ -246,7 +246,7 @@ void renderComposerStatusDockImpl(const std::shared_ptr<AppController>& ctrl,
   // React 座位：conversation.input.activity（输入区活动统计条目）
   ctrl->uiPluginHost().renderSeat(pal, "conversation.input.activity", 24.f);
 
-  // 对齐原版 InputBar .hero .dock:empty { display: none; }：欢迎页无任何统计胶囊时不占位
+  // 欢迎页无任何统计胶囊时不占位
   if (is_hero && !show_activity && !show_usage && !has_context) return;
 
   // 按底部栏实际可用宽度（扣除右侧停靠会话面板与左右内边距）分两档适配，避免开右侧面板时被裁断
@@ -461,7 +461,7 @@ void renderWelcomeHero(const std::shared_ptr<AppController>& ctrl, const DshPale
                 ctrl->uiPluginHost().renderSeat(pal, "conversation.hero.frame", 36.f);
                 renderHeroHeadline(ctrl, pal);
 
-                // 外层列已承担 16px 侧边距，此处相对卡片仅左缩进 4px（文件夹图标落于卡片内 12px，对齐原版 .heroWorkspaceRow）
+                // 外层列已承担 16px 侧边距，此处相对卡片仅左缩进 4px（文件夹图标落于卡片内 12px）
                 const float hero_card_w =
                     std::min(card_max_w, std::max(280.f, resolveCenterPaneWidth(ctrl) - 32.f));
                 const float hero_row_w = std::max(220.f, hero_card_w - 4.f);

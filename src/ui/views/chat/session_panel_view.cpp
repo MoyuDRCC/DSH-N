@@ -14,7 +14,7 @@ namespace dsh::ui {
 
 namespace {
 
-// 会话面板浮层/停靠表面绘制（对齐原版 SessionPanel.module.css：r16 + 无硬边框 + 柔和阴影 + 极细 0.5px l1 轮廓）
+// 会话面板浮层/停靠表面绘制（r16 + 无硬边框 + 柔和阴影 + 极细 0.5px l1 轮廓）
 struct SessionPanelSurfaceVisual : el::VisualBase {
   el::Color bg;
   float radius = 16.f;
@@ -39,7 +39,7 @@ void drawSessionPanelSurface(const void* vp, el::Canvas& cv) {
   cv.strokeRoundRect(v.bounds, v.radius, rim, 0.5f);
 }
 
-// 对齐原版 SessionPanel.module.css：40px 正文间距 + 8px 右边距 + 300px 面板最小宽 = 348px；
+// 40px 正文间距 + 8px 右边距 + 300px 面板最小宽 = 348px；
 // 需同时保留 32px 两侧安全边距（composer-side-clearance 16 + 16），确保不压缩正文宽度
 constexpr float kPanelClear = 40.f;
 constexpr float kPanelEdge = 8.f;
@@ -64,7 +64,7 @@ void restoreIslandToggleFocus(bool keyboard) {
   });
 }
 
-// 采样圆角矩形顺时针周长坐标（起点为左上圆角终点，对齐原版 glow.ts buildGlowTrack）
+// 采样圆角矩形顺时针周长坐标（起点为左上圆角终点）
 el::Point sampleRoundRectPerimeter(const el::Rect& r, float rad, float s) noexcept {
   const float top = std::max(0.f, r.w - 2.f * rad);
   const float side = std::max(0.f, r.h - 2.f * rad);
@@ -126,7 +126,7 @@ void drawSessionIslandBg(const void* vp, el::Canvas& cv) {
   if (bg.a() > 0) cv.fillRoundRect(v.bounds, v.radius, bg);
 }
 
-// 绘制顺时针沿圆角矩形 1px 描边环绕的流动光晕（对齐原版 0.3.0 glow: 48px/s, [3600ms, 6750ms]/圈, max(30px, 30% 周长)）
+// 绘制顺时针沿圆角矩形 1px 描边环绕的流动光晕（48px/s, [3600ms, 6750ms]/圈, max(30px, 30% 周长)）
 void drawSessionIslandGlowOver(const void* vp, el::Canvas& cv) {
   const auto& v = *static_cast<const SessionIslandTriggerVisual*>(vp);
   if (v.glow_opacity <= 0.01f || v.bounds.w < 4.f || v.bounds.h < 4.f) return;
@@ -297,7 +297,7 @@ void renderSessionIslandToggle(const std::shared_ptr<AppController>& ctrl, const
   const bool panel_visible = in_chat && (docked_visible || overlay_visible);
 
   const auto snap = ctrl->buildActiveSessionPanelSnapshot();
-  // 会话岛顺序跟随用户保存的分栏顺序（原版 islandSource 按 section roster 排序）
+  // 会话岛顺序跟随用户保存的分栏顺序
   std::vector<SessionIslandPart> island_parts = snap.island_parts;
   const auto& saved_order = ctrl->sessionPanelSectionOrder();
   auto order_rank = [&](const std::string& id) -> size_t {

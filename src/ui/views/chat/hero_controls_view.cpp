@@ -55,7 +55,7 @@ int fuzzyMatchScore(std::wstring_view hay, std::wstring_view ndl) {
   return (qi == ndl.size()) ? score : -1;
 }
 
-// 统一悬停行包装（对齐原版 Menu.module.css：r12、padding 0 8、gap 6、选中无灰底仅靠键盘高亮态着色）
+// 统一悬停行包装（r12、padding 0 8、gap 6、选中无灰底仅靠键盘高亮态着色）
 void renderMenuRow(bool highlighted,
                    bool danger,
                    const DshPalette& pal,
@@ -98,7 +98,7 @@ void renderTriggerChip(bool active,
       std::move(content));
 }
 
-// 为同名工作区生成最短唯一路径后缀（逐级向上增长父目录段，对齐原版 path-suffix.ts）
+// 为同名工作区生成最短唯一路径后缀（逐级向上增长父目录段）
 std::unordered_map<std::string, std::wstring> buildDistinguishingSuffixes(
     const std::vector<compat::WorkspaceRecord>& list) {
   std::unordered_map<std::string, std::vector<std::string>> by_title;
@@ -191,7 +191,7 @@ void emitMenuText(std::wstring_view text, float size, el::TokenId col, int weigh
   el::ui::Text(tp, std::move(mod));
 }
 
-// 模型选择器徽章胶囊（严格对齐原版 listing.ts 四态 tone：neutral / info / success / warning）
+// 模型选择器徽章胶囊（四态 tone：neutral / info / success / warning）
 void renderModelBadgeTag(std::wstring_view text, std::string_view tone, const DshPalette& pal) {
   if (text.empty()) return;
   el::Color bg = pal.bg_subtle;
@@ -439,7 +439,7 @@ void renderPermissionPicker(const std::shared_ptr<AppController>& ctrl,
     perm_lbl = ctrl->tr(L"自定义权限", L"Custom");
   }
 
-  // 对齐原版 PermissionSelect.tsx：含 read-only / workspace-write / auto (EXP) / danger-full-access 四档
+  // 含 read-only / workspace-write / auto (EXP) / danger-full-access 四档
   struct PermOption {
     const char* value;
     DshIcon icon;
@@ -500,7 +500,7 @@ void renderPermissionPicker(const std::shared_ptr<AppController>& ctrl,
                       tp.fontSpec = &pf;
                       el::ui::Text(tp);
                     }
-                    // 对齐原版 PermissionSelect.module.css：窄宽收拢文字时始终保留下拉指示箭头
+                    // 窄宽收拢文字时始终保留下拉指示箭头
                     renderAnimatedChevron(open_st.get(), 11.f, pal.text_muted);
                   });
                 },
@@ -703,7 +703,7 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
                   if (compact) {
                     renderDshIcon(DshIcon::DatabaseModels, 15.f, pal.text_secondary);
                   } else {
-                    // 对齐原版 ModelSelect.tsx：触发按钮中徽章位于模型名称之前
+                    // 触发按钮中徽章位于模型名称之前
                     if (has_cur_badge) {
                       renderModelBadgeTag(cur_badge_text, cur_badge_tone, pal);
                     }
@@ -712,7 +712,7 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
                       emitMenuText(cur_effort_lbl, 13.f, el::Tk::kColorTextPlaceholder);
                     }
                   }
-                  // 对齐原版 ModelSelect.tsx：紧凑图标态同样保留下拉指示箭头
+                  // 紧凑图标态同样保留下拉指示箭头
                   renderAnimatedChevron(open_st.get(), 11.f, pal.text_muted);
                 });
               },
@@ -722,7 +722,7 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
           const int pane = pane_st.get();
           el::ui::Key(0xD51210u + static_cast<uint32_t>(std::clamp(pane, 0, 8)), [&]() {
             if (pane == 0) {
-              // 一级面板：模型 + 推理等级 + 智能体团队协作（对齐 ModelSelect.module.css .cell）
+              // 一级面板：模型 + 推理等级 + 智能体团队协作
               el::ui::Column(el::Mod().fillMaxWidth().gapSize(0.f), [&]() {
                 renderMenuRow(
                     false, false, pal, 34.f,
@@ -825,7 +825,7 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
                   return true;
                 }
                 if (ev.vk == el::Key::kEscape || (ev.vk == el::Key::kTab && ev.shift)) {
-                  // Shift+Tab 与 Esc 均返回上一级并清空检索词（对齐原版 ModelSelect.tsx）
+                  // Shift+Tab 与 Esc 均返回上一级并清空检索词
                   pane_st.set(0);
                   query_st.set({});
                   kb_moved.set(false);
@@ -908,7 +908,7 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
                                       ctrl->setModelSelection(pid, mid, {}, /*preserve_effort_if_compatible=*/true);
                                     },
                                     [&]() {
-                                      // 对齐原版 ModelSelect.tsx：下拉菜单项中徽章位于模型名称之后
+                                      // 下拉菜单项中徽章位于模型名称之后
                                       el::ui::Row(
                                           el::Mod().growWeight(1.f).gapSize(6.f).alignItems(el::Align::Center),
                                           [&]() {
@@ -964,7 +964,7 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
               el::ui::Box(el::Mod().fillMaxWidth().padding(8.f, 3.f), [&]() {
                 el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
               });
-              // 首项提供「提供商默认」（空串，交由模型提供方决定），对齐原版 Provider default
+              // 首项提供「提供商默认」（空串，交由模型提供方决定）
               {
                 const bool def_sel = cur_effort.empty();
                 renderMenuRow(

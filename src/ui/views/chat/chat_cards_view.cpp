@@ -24,7 +24,7 @@ std::wstring formatIntWithCommasCard(int64_t v) {
   return v < 0 ? (L"-" + s) : s;
 }
 
-// 对齐原版 token-format.ts：>=100 取整、省略尾部 .0
+// >=100 取整、省略尾部 .0
 std::wstring formatTokensCompactCard(int64_t tok) {
   if (tok < 1000) return std::to_wstring(tok);
   auto fmtScaled = [](int64_t val, int64_t unit, const wchar_t* suf) -> std::wstring {
@@ -325,7 +325,7 @@ TurnUsageDisplayModel buildTurnUsageDisplayModel(const std::shared_ptr<AppContro
 
 }  // namespace
 
-// 按原版 stat-dialog 宽度约束（min 300px / max 440px，视口留 12px 边距）根据实际内容计算气泡卡片宽度
+// 按 stat-dialog 宽度约束（min 300px / max 440px，视口留 12px 边距）根据实际内容计算气泡卡片宽度
 float measureTurnUsagePopoverWidth(const std::shared_ptr<AppController>& ctrl,
                                    const TurnUsageBreakdown& ub) {
   const TurnUsageDisplayModel dm = buildTurnUsageDisplayModel(ctrl, ub);
@@ -356,7 +356,7 @@ float measureTurnUsagePopoverWidth(const std::shared_ptr<AppController>& ctrl,
   return std::clamp(std::ceil(max_inner_w) + 32.f + 2.f, min_w, max_w);
 }
 
-// TurnTail 用量明细浮层内容（对齐原版 TurnUsagePanel.tsx 与 stat-dialog.module.css）
+// TurnTail 用量明细浮层内容
 void renderTurnUsagePopoverContent(const std::shared_ptr<AppController>& ctrl,
                                    const TurnUsageBreakdown& ub,
                                    const DshPalette& pal) {

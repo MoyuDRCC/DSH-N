@@ -26,7 +26,7 @@ void handleMistralSseEvent(const net::SseEvent& ev, const ChunkCallback& on_chun
 // OpenAI Codex Responses：请求体沿用 Responses，仅按 Codex 后端的固定字段补齐；SSE 复用 Responses 解析器。
 nlohmann::json serializeCodexBodyEx(const GenerateRequest& req, const ReasoningWireSpec& reasoning);
 
-// Radius 的 pi-messages：请求为 {model, context, options}，响应是 pi-ai 助手消息事件流。
+// Radius 的 pi-messages：请求为 {model, context, options}，响应是助手消息事件流。
 nlohmann::json serializePiMessagesBodyEx(const GenerateRequest& req, const ReasoningWireSpec& reasoning,
                                          std::string_view cache_retention);
 struct PiMessagesSseState {

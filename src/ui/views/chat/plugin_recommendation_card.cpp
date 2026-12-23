@@ -59,7 +59,7 @@ void renderCardNoticeBlock(std::wstring_view text, float top_pad, const DshPalet
   });
 }
 
-// 渲染卡片底栏 sm 按钮（高 28px，圆角 8px，字号 12px，对齐原版 ui-primitives Button size="sm"）
+// 渲染卡片底栏 sm 按钮（高 28px，圆角 8px，字号 12px）
 void renderCardActionBtn(const DshPalette& pal,
                          std::wstring_view label,
                          bool is_primary,
@@ -96,7 +96,7 @@ std::vector<std::string> extractPendingBuilds(const nlohmann::json& data) {
   return out;
 }
 
-// 按原版 ui-plugin-recommendations statusKey(phase, data, installable) 映射状态文案
+// 按 statusKey(phase, data, installable) 映射状态文案
 std::wstring_view resolveStatusCopy(const std::shared_ptr<AppController>& ctrl,
                                     std::string_view phase,
                                     const nlohmann::json& data,
@@ -135,7 +135,7 @@ std::wstring_view resolveStatusCopy(const std::shared_ptr<AppController>& ctrl,
   return {};
 }
 
-// 按原版 failureKey(data, installable) 映射补充错误提示（连接器安装失败时避免重复提示）
+// 按 failureKey(data, installable) 映射补充错误提示（连接器安装失败时避免重复提示）
 std::wstring_view resolveFailureAlertCopy(const std::shared_ptr<AppController>& ctrl,
                                           std::string_view phase,
                                           const nlohmann::json& data,

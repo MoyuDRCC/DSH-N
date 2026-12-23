@@ -376,7 +376,7 @@ std::filesystem::path locateExternalMcpConfig(McpImportSource source) {
       return resolveAbsolutePath(userHomeDir() / L".kimi-code" / L"mcp.json");
     }
     case McpImportSource::ZCode: {
-      // 对齐原版 zcode.ts：优先按 HOME，其次 USERPROFILE，最后回退系统用户主目录定位 .zcode/cli/config.json
+      // 优先按 HOME，其次 USERPROFILE，最后回退系统用户主目录定位 .zcode/cli/config.json
       const std::string env_home = trimAsciiWhitespace(inheritedEnvUtf8("HOME"));
       const std::string env_up = trimAsciiWhitespace(inheritedEnvUtf8("USERPROFILE"));
       const std::filesystem::path base =

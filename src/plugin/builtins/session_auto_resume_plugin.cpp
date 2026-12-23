@@ -578,7 +578,7 @@ private:
         continue;
       }
 
-      // 此前尚未决定的条目在自动续跑策略下仍需继续询问；仅策略为 off 时放弃
+      // 尚未决定的条目在自动续跑策略下仍需继续询问；仅策略为 off 时放弃
       const AutoResumePolicy eff =
           (mk.awaiting_decision && selected == AutoResumePolicy::Resume) ? AutoResumePolicy::Ask : selected;
       if (eff == AutoResumePolicy::Off) {

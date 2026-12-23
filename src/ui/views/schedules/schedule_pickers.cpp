@@ -309,7 +309,7 @@ void renderRuleStepper(uint64_t key,
             renderScheduleText(suffix, 12.5f, 400, el::Tk::kColorTextSecondary);
           }
 
-          // 右侧微调上下箭头（悬停时显现，对齐原版 RuleStepper）
+          // 右侧微调上下箭头（悬停时显现）
           el::ui::Column(
               el::Mod()
                   .fixedWidth(16.f)

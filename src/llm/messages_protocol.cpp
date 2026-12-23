@@ -45,7 +45,7 @@ void handleMessagesSseEvent(const net::SseEvent& ev,
       if (uj.contains("cache_creation_input_tokens") && uj["cache_creation_input_tokens"].is_number_integer()) {
         acc_usage.cache_write_tokens = jsonInt64Or(uj, "cache_creation_input_tokens", acc_usage.cache_write_tokens);
       }
-      // Anthropic 不提供 total_tokens：与 pi-ai anthropic-messages 一致，由四个互斥分量持续重算
+      // Anthropic 不提供 total_tokens：由四个互斥分量持续重算
       acc_usage.total_tokens = acc_usage.input_tokens + acc_usage.output_tokens + acc_usage.cache_read_tokens +
                                acc_usage.cache_write_tokens;
     };
@@ -389,7 +389,7 @@ nlohmann::json serializeDeepSeekMessagesBodyEx(
   }
   flushSystemUpdates();
 
-  // 对齐原版 llm-deepseek/serialize.ts：合并后的 user 消息内部须保证 tool_result 块位于普通文本块之前
+  // 合并后的 user 消息内部须保证 tool_result 块位于普通文本块之前
   for (auto& wm : wire_messages) {
     if (wm.is_object() && wm.value("role", std::string{}) == "user" &&
         wm.contains("content") && wm["content"].is_array() && wm["content"].size() > 1) {
@@ -410,7 +410,7 @@ nlohmann::json serializeDeepSeekMessagesBodyEx(
     body["thinking"] = {{"type", think_on ? "enabled" : "disabled"}};
   }
   if (think_on) {
-    // 对齐原版 llm-deepseek/serialize.ts：DeepSeek Messages 优先取映射后 wire_effort，仅透传 low | high | max
+    // DeepSeek Messages 优先取映射后 wire_effort，仅透传 low | high | max
     const auto& eff = !wire_opts.reasoning.wire_effort.empty()
                           ? wire_opts.reasoning.wire_effort
                           : wire_opts.reasoning.canonical_effort;
@@ -448,7 +448,7 @@ nlohmann::json serializeDeepSeekMessagesBodyEx(
 }
 
 namespace {
-// pi-ai anthropic-messages.js claudeCodeTools：Claude Code 2.x 的规范工具名
+// Claude Code 2.x 的规范工具名
 constexpr std::string_view kClaudeCodeToolNames[] = {
     "Read",      "Write",          "Edit",        "Bash",      "Grep",   "Glob",
     "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "KillShell", "NotebookEdit", "Skill",
@@ -550,7 +550,7 @@ nlohmann::json serializeAnthropicMessagesBodyEx(const GenerateRequest& req,
           {"cache_control", ephemeral_cc},
       }});
     }
-    // 对齐原版 pi-ai anthropic-messages.js：在末尾工具定义与末尾 user/system 消息上打上 cache_control 断点，
+    // 在末尾工具定义与末尾 user/system 消息上打上 cache_control 断点，
     // 使工具列表与整个对话历史前缀都能命中服务端 KV Cache；cacheRetention:none 时整段跳过。
     if (body.contains("tools") && body["tools"].is_array() && !body["tools"].empty()) {
       auto& last_tool = body["tools"].back();

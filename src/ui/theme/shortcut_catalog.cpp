@@ -239,7 +239,7 @@ const std::vector<ShortcutCatalogEntry>& shortcutCatalog() {
       {"menu.select", ShortcutGroup::Menus, L"选择菜单项", L"Select menu item", {}, false, L"Enter", L"Enter"},
       {"menu.dismiss", ShortcutGroup::Menus, L"关闭菜单或顶层弹窗", L"Close menu or top dialog", {}, false, L"Esc", L"Esc"},
 
-      // ---- 审批区域（固定只读参考项，对齐原版 ui-approval）----
+      // ---- 审批区域（固定只读参考项）----
       {"approval.allow", ShortcutGroup::Approval, L"允许当前工具调用", L"Allow pending approval", {}, false, L"Enter", L"Enter"},
       {"approval.reject", ShortcutGroup::Approval, L"拒绝当前工具调用", L"Reject pending approval", {}, false, L"Esc", L"Esc"},
   };
@@ -412,7 +412,7 @@ void applyAppShortcutBindings(const std::shared_ptr<AppController>& ctrl) {
       [ctrl]() { return ctrl->activePage() == MainPage::Chat; },
       [ctrl]() { ctrl->openBrowserInDock(); });
 
-  // 右侧面板内快捷键限定在 Chat 页面、面板展开且处于焦点（或全屏）作用域内触发，对齐原版 ScopedShortcuts
+  // 右侧面板内快捷键限定在 Chat 页面、面板展开且处于焦点（或全屏）作用域内触发
   add("dock.splitPane", el::ShortcutPriority::CaptureGlobal, false,
       [ctrl]() {
         return ctrl->isDockVisibleOnCurrentPage() &&
@@ -492,7 +492,7 @@ void applyAppShortcutBindings(const std::shared_ptr<AppController>& ctrl) {
       [ctrl]() { return noBlockingModal(ctrl) && !ctrl->isShortcutsModalOpen(); },
       [ctrl]() { ctrl->setSettingsOpen(!ctrl->isSettingsOpen()); });
 
-  // 对齐原版限定作用域双按 Esc 停止对话：仅在聊天主区运行中、无浮层/审批/提问接管时生效
+  // 限定作用域双按 Esc 停止对话：仅在聊天主区运行中、无浮层/审批/提问接管时生效
   add("agent.stopTurn", el::ShortcutPriority::BubbleFallback, false,
       [ctrl]() {
         return ctrl->activePage() == MainPage::Chat &&
@@ -503,7 +503,7 @@ void applyAppShortcutBindings(const std::shared_ptr<AppController>& ctrl) {
       },
       [ctrl]() { ctrl->handleEscStopAttempt(); });
 
-  // 对齐原版 createComposerFileIntake：聊天主区无编辑焦点冒泡兜底接收 Ctrl+V 图片或文件（绝不劫持其他输入控件与纯文本）
+  // 聊天主区无编辑焦点冒泡兜底接收 Ctrl+V 图片或文件（绝不劫持其他输入控件与纯文本）
   {
     el::KeyChord paste_chord{};
     paste_chord.first = {el::Key::kV, true, false, false};

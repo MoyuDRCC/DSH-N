@@ -90,7 +90,7 @@ public:
                                       IPtcHostBridge& bridge,
                                       std::stop_token stop) = 0;
   virtual void disposeSession(std::string_view /*session_id*/) {}
-  // 持久 PTC 状态失效通知：当先前已保存变量的环境被销毁/回收时回调一次，并在消费后清零
+  // 持久 PTC 状态失效通知：当已保存变量的环境被销毁/回收时回调一次，并在消费后清零
   virtual void setStateLostCallback(std::function<void(std::string_view session_id)> /*cb*/) {}
   virtual bool consumeStateLost(std::string_view /*session_id*/) { return false; }
 };

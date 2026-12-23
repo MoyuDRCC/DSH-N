@@ -101,7 +101,7 @@ inline void sortReasoningEfforts(std::vector<std::pair<std::string, std::string>
   });
 }
 
-// rc.4 固定行集合：仅这些 id 会被映射到 DSH-N 配置；其余按未知段诊断。
+// 固定行集合：仅这些 id 会被映射到 DSH-N 配置；其余按未知段诊断。
 inline bool isMappedRowId(std::string_view id) {
   static constexpr std::string_view kIds[] = {
       "progress-updates", "agent-default-model", "permission", "sandbox-policy", "agent-preset-registry",
@@ -241,7 +241,7 @@ struct RowInfo {
   std::string id;
   bool has_name = false;
   std::string name;
-  bool is_group = false;      // rc.4 group entry：后续行内 insert 可向其 config 追加子项
+  bool is_group = false;      // group entry：后续行内 insert 可向其 config 追加子项
   std::string parent_id;      // 所属 group 行；根行与 group 自身为空（用于 disabled 向下传播）
   ConfigSource origin;
   DisabledFinal disabled;
@@ -253,7 +253,7 @@ struct RowComposition {
   std::vector<ConfigFragment> fragments;
   // ensureInsertIds / ensureIds 共享的已用 id 与确定性计数器（跨全部层唯一）
   std::unordered_set<std::string> used_ids;
-  // 被 group config 整体替换卸载的旧子行 id；后续非 insert override 不可把它们当根行复活（rc.4 目标不存在即跳过）。
+  // 被 group config 整体替换卸载的旧子行 id；后续非 insert override 不可把它们当根行复活（目标不存在即跳过）。
   std::unordered_set<std::string> removed_child_ids;
   uint64_t next_auto_id = 1;
 };

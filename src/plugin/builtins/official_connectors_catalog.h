@@ -22,7 +22,7 @@ enum class OfficialConnectorKind : uint8_t {
   McpOAuth = 1,
 };
 
-// 官方 MCP 连接器双语账号文案（与原版 @deepseek-ai/dsh-mcp-account 的 McpAccountCopy 逐字段对齐）
+// 官方 MCP 连接器双语账号文案
 struct OfficialMcpAccountCopy {
   LocalizedText title;
   LocalizedText connect;
@@ -43,7 +43,7 @@ struct OfficialMcpAccountCopy {
 
 // 单个官方 CLI 二进制发行资产元数据（支持 SHA-256 或 npm SRI SHA-512 完整性校验）
 struct OfficialCliBinaryAsset {
-  std::string_view platform_arch;     // 与 Node.js `${platform}-${arch}` 对齐，如 "win32-x64"
+  std::string_view platform_arch;     // 与 Node.js `${platform}-${arch}` 一致，如 "win32-x64"
   std::string_view archive_name;      // 发行归档名或 npm tarball 路径
   std::string_view entry_in_archive;  // 归档内目标可执行文件归一化路径
   uint64_t exact_bytes = 0;           // >0 时强制校验 Content-Length 与实收字节数（钉钉使用）
@@ -51,7 +51,7 @@ struct OfficialCliBinaryAsset {
   std::string_view sha512_sri;        // "sha512-<base64>" 完整 SRI（企微/腾讯会议使用）
 };
 
-// 钉钉上游技能归档资产（dws-skills.zip）
+// 钉钉技能归档资产（dws-skills.zip）
 struct OfficialDingtalkSkillsAsset {
   std::string_view version;
   std::string_view archive_name;
@@ -59,7 +59,7 @@ struct OfficialDingtalkSkillsAsset {
   std::string_view sha256_hex;
 };
 
-// 官方应用连接器静态规格（按原版 CONNECTOR_BUNDLES 固定顺序排列）
+// 官方应用连接器静态规格（按固定顺序排列）
 struct OfficialConnectorSpec {
   std::string id;
   std::string package_name;
@@ -85,7 +85,7 @@ struct OfficialConnectorSpec {
   std::vector<std::string> authorization_hosts;
   std::vector<std::string> supported_platforms;  // 为空表示全平台支持（MCP OAuth）
 
-  // 按上游原生二进制资产支持矩阵精确判断当前宿主平台是否可用
+  // 按原生二进制资产支持矩阵精确判断当前宿主平台是否可用
   bool supported_on_current_platform() const noexcept;
 };
 
@@ -95,7 +95,7 @@ std::string_view currentOfficialHostPlatformArch() noexcept;
 // 7 大官方应用连接器静态目录（严格按 CONNECTOR_BUNDLES 顺序：feishu, wecom, dingtalk, tencent-meeting, notion, tencent-docs, linear）
 const std::vector<OfficialConnectorSpec>& officialConnectorsCatalog();
 
-// 按连接器短 ID 或原版 npm 包名查找静态规格
+// 按连接器短 ID 或 npm 包名查找静态规格
 const OfficialConnectorSpec* findOfficialConnectorById(std::string_view id);
 const OfficialConnectorSpec* findOfficialConnectorByPackage(std::string_view pkg);
 
@@ -110,7 +110,7 @@ const OfficialCliBinaryAsset* findOfficialCliBinaryAsset(
 // 钉钉 dws-skills.zip 固定版本资产与哈希
 const OfficialDingtalkSkillsAsset& officialDingtalkSkillsAsset() noexcept;
 
-// 企业微信与腾讯会议的固定 commit 上游技能集描述（供 UpstreamSkillsService 直接注册）
+// 企业微信与腾讯会议的固定 commit 技能集描述（供 UpstreamSkillsService 直接注册）
 UpstreamSkillSet officialWecomUpstreamSkillSet();
 UpstreamSkillSet officialTencentMeetingUpstreamSkillSet();
 

@@ -72,7 +72,7 @@ struct DockBrowserNavResult {
   BrowserViewportSpec viewport;
 };
 
-// 内置浏览器人机协同控制门控结果与动作级别（对齐 CUA 暂停/接管/急停语义）
+// 内置浏览器人机协同控制门控结果与动作级别（CUA 暂停/接管/急停语义）
 enum class BrowserControlGateOutcome : uint8_t {
   Clear = 0,
   ResumedReobserve = 1,

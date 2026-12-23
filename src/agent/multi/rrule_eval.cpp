@@ -103,7 +103,7 @@ Result<int64_t> parseIcalBasicDateTime(std::string_view dt_str,
                                        std::string_view tz_name,
                                        bool require_z,
                                        CivilLocalTime* out_local = nullptr) {
-  // 严格对齐原版 rrule.ts：仅接受大写 Z 与大写 T，年份范围 0100..9999
+  // 仅接受大写 Z 与大写 T，年份范围 0100..9999
   const bool has_z = !dt_str.empty() && dt_str.back() == 'Z';
   if (require_z && !has_z) {
     return Error::make(ErrorDomain::Tool, "invalid_rule", "UNTIL must be an absolute UTC date-time ending in uppercase Z");
@@ -207,7 +207,7 @@ Result<ParsedRRule> parseRfc5545RRule(std::string_view raw_text) {
     if (eq == std::string_view::npos || eq == 0 || eq + 1 >= kv.size()) {
       return Error::make(ErrorDomain::Tool, "invalid_rule", "RRULE fields must be non-empty key=value pairs");
     }
-    // 严格对齐原版 rrule.ts：属性名与值均区分大小写，且禁止重复键
+    // 属性名与值均区分大小写，且禁止重复键
     const std::string key(kv.substr(0, eq));
     const std::string_view val = kv.substr(eq + 1);
     if (!seen_keys.insert(key).second) {
@@ -356,7 +356,7 @@ Result<ParsedRRule> parseRfc5545RRule(std::string_view raw_text) {
     return Error::make(ErrorDomain::Tool, "invalid_rule", "BYSETPOS requires another BY rule part");
   }
 
-  // 对齐原版 rrule.ts periodDays() + checkCost()：静态上限检验单周期候选数与 BYSETPOS 合法性
+  // 静态上限检验单周期候选数与 BYSETPOS 合法性
   auto computePeriodDaysUpperBound = [&]() -> int64_t {
     constexpr int64_t kInf = 1'000'000LL;
     const bool has_day_explicit =
@@ -713,7 +713,7 @@ Result<RRuleEvalSummary> parseAndEvaluateRRule(std::string_view raw_text, int64_
       if (y64 > 9999LL) break;
       const int y = static_cast<int>(y64);
       if (!rr.by_weekno.empty()) {
-        // 严格对齐原版 rrule 库 wnomask：按日历年 y 生成周号掩码（含跨年周 1 与去年末周归属），再做完整日期过滤
+        // 按日历年 y 生成周号掩码（含跨年周 1 与去年末周归属），再做完整日期过滤
         const int yearlen = isLeapYear(y) ? 366 : 365;
         const int wkst0 = rr.wkst - 1;
         const int yearweekday = isoWeekdayOfDate(y, 1, 1) - 1;
@@ -798,12 +798,12 @@ Result<RRuleEvalSummary> parseAndEvaluateRRule(std::string_view raw_text, int64_
       }
     }
 
-    // 对齐原版 rrule.ts MAX_PERIOD_CANDIDATES = 10080，防止极端密集规则膨胀内存
+    // MAX_PERIOD_CANDIDATES = 10080，防止极端密集规则膨胀内存
     if (period_dates.size() * hours.size() * mins.size() > 10'080u) {
       return Error::make(ErrorDomain::Tool, "frequency_too_high",
                          "RRULE exceeds 10080 candidate occurrences per period");
     }
-    // 对齐原版 rrule.ts：先按本地墙钟时间排序去重并应用 BYSETPOS，再解析至 UTC（跳过夏令时缺口）
+    // 先按本地墙钟时间排序去重并应用 BYSETPOS，再解析至 UTC（跳过夏令时缺口）
     struct WallTime {
       int y = 0, m = 0, d = 0, hh = 0, mm = 0, ss = 0;
       auto operator<=>(const WallTime&) const = default;

@@ -83,7 +83,7 @@ private:
   std::unordered_map<std::string, std::shared_ptr<ServerInstance>> instances_;
 };
 
-// 向 ToolRegistry 注册对齐原版 dsh-tool-lsp 的 `lsp` 工具
+// 向 ToolRegistry 注册 `lsp` 工具
 void registerLspTool(agent::ToolRegistry& registry,
                      std::shared_ptr<StdioLspSessionManager> manager = nullptr);
 

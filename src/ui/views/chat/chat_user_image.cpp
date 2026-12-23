@@ -32,11 +32,11 @@ struct UserImageLayout {
   CropMode crop = CropMode::Center;
 };
 
-// 原版 singleFit：比例先夹到 [0.25, 4]，按长边 240 得到框；再按原图尺寸限制为不放大。
+// 比例先夹到 [0.25, 4]，按长边 240 得到框；再按原图尺寸限制为不放大。
 // 极宽图 object-position: left center，极高图 center top，普通比例则居中填满。
 UserImageLayout resolveUserImageLayout(int width, int height, bool compact) noexcept {
   if (compact) return {kTileEdge, kTileEdge, kTileEdge, kTileEdge, CropMode::Center};
-  // 原版未知预览尺寸按 240 方框裁切；DSH-N 的历史记录缺少尺寸时也沿用该回退。
+  // 未知预览尺寸按 240 方框裁切；历史记录缺少尺寸时也沿用该回退。
   if (width <= 1 || height <= 1) {
     return {kSingleLongEdge, kSingleLongEdge, kSingleLongEdge, kSingleLongEdge, CropMode::Center};
   }

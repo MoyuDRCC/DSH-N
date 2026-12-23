@@ -196,7 +196,7 @@ McpOAuthSessionResult McpOAuthSession::run(std::stop_token stop,
   const std::string grant_hash = crypto::sha256Hex(oauth.grantKey());
   const std::string callback_path = "/mcp/oauth/callback/" + grant_hash.substr(0, 32);
   // 由 grantKey 派生固定回环端口：redirect_uri 跨会话稳定 → client_key 稳定 → 复用已注册的动态客户端
-  // （rc.4 用固定 Web origin 作 redirectUri，DSH-N 用固定回环端口达到同样效果；端口占用时 start 会退回临时端口）
+  // （端口占用时 start 会退回临时端口）
   const uint16_t preferred_port =
       static_cast<uint16_t>(43000 + (std::stoul(grant_hash.substr(32, 4), nullptr, 16) % 20000));
 

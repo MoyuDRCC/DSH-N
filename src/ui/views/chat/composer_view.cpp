@@ -319,9 +319,9 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
                 ctrl->yieldComposerPresetNotice();
               });
 
-          // 底部工具栏（对齐原版 InputBar.module.css + control-row-layout.ts）：
+          // 底部工具栏：
           // 1) <=560px 收紧组内间距 12→8px；<=620px 预设芯片仅留图标+箭头；<=460px 权限仅留图标+箭头；
-          // 2) 按当前行实际可用宽与控件展开宽实测决定模型选择器是否收拢为图标+箭头；
+          // 2) 按当前行实际可用宽与控件展开宽决定模型选择器是否收拢为图标+箭头；
           // 3) 常规及窄宽均保持单行弹性左右对齐，仅当极窄视口连图标态仍放不下时回退两行且下行仍右对齐。
           const float actual_card_w =
               std::min(max_w, std::max(280.f, resolveCenterPaneWidth(ctrl) - 32.f));
@@ -338,7 +338,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
           const bool busy_send = running && can_send;
           const bool can_retry = !running && !can_send && ctrl->canRetryLastTurn();
 
-          // 实测左侧控件总宽：+ 按钮 + 权限芯片 + 可选预设芯片 + Plan 胶囊
+          // 左侧控件总宽：+ 按钮 + 权限芯片 + 可选预设芯片 + Plan 胶囊
           float left_w = 32.f + group_gap + measurePermissionPickerWidth(ctrl, perm_compact);
           if (!ctrl->activeSessionId().empty() && ctrl->activeTurnCount() > 0 &&
               ctrl->isActiveSessionPresetSelectable()) {
@@ -359,7 +359,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
             left_w += group_gap + 66.f;
           }
 
-          // 实测右侧控件展开宽与紧凑宽：可选语音插件 + 模型选择器 + 可选等待脉冲点 + 发送圆钮
+          // 右侧控件展开宽与紧凑宽：可选语音插件 + 模型选择器 + 可选等待脉冲点 + 发送圆钮
           float right_fixed_w = 32.f;
           if (awaiting_input) right_fixed_w += 16.f + group_gap;
           if (ctrl->pluginManager().isActive("voice-input")) {

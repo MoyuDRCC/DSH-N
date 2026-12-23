@@ -8,7 +8,7 @@ namespace dsh::agent {
 
 namespace {
 
-// 构造严格对齐原版 @deepseek-ai/dsh-agent SessionEventMap['agent/inbox/spliced'] 的持久化事件
+// 构造 agent/inbox/spliced 的持久化事件
 compat::SessionEvent makeSpliceEvent(const char* target,
                                      size_t start,
                                      size_t removed_count,
@@ -43,7 +43,7 @@ bool eraseMessageById(std::deque<llm::Message>& q, std::string_view id) {
   return false;
 }
 
-// 对齐 rc.4 canceled splice 的 discarded 语义：removed 中未被重新插入的 id 同时移出 pending/interrupted claim
+// canceled splice 的 discarded 语义：removed 中未被重新插入的 id 同时移出 pending/interrupted claim
 void discardFromClaims(std::deque<llm::Message>& pending,
                        std::deque<llm::Message>& interrupted,
                        std::string_view id) {
@@ -52,7 +52,7 @@ void discardFromClaims(std::deque<llm::Message>& pending,
 }
 
 // 将 claims 中尚未在任一待执行队列（next-turn 与 next-step 并集）出现的消息按原顺序整体插到 next-turn 队首，
-// 返回 splice 事件的 inserted 载荷（对齐原版 inbox.ts returnClaim 的 queued 并集去重）
+// 返回 splice 事件的 inserted 载荷（按 queued 并集去重）
 nlohmann::json prependClaims(std::deque<llm::Message>& next_turn,
                              const std::deque<llm::Message>& next_step,
                              const std::deque<llm::Message>& claims) {
@@ -126,7 +126,7 @@ std::vector<compat::SessionEvent> AgentInbox::clear(int64_t now_ms) {
     q.clear();
     out.push_back(makeSpliceEvent(target, 0, n, nlohmann::json::array(), /*canceled=*/true, now_ms));
   };
-  // 对齐原版 ReactLoopInbox::clear()：先清空 next-step 再清空 next-turn
+  // 先清空 next-step 再清空 next-turn
   drainQueue(next_step_, "next-step");
   drainQueue(next_turn_, "next-turn");
   return out;
@@ -139,7 +139,7 @@ void AgentInbox::hydrateFromEvents(const std::vector<compat::SessionEvent>& even
   claim_interrupted_.clear();
   claim_discarded_ = false;
 
-  // 规范 splice：按 rc.4 foldInboxSplice 同步队列与 claim 投影
+  // 规范 splice：按 foldInboxSplice 同步队列与 claim 投影
   auto applyCanonicalSplice = [&](std::deque<llm::Message>& q, const nlohmann::json& data) {
     const size_t start = std::min(data.value("start", size_t{0}), q.size());
     const size_t removed = std::min(data.value("removedCount", size_t{0}), q.size() - start);
@@ -225,7 +225,7 @@ void AgentInbox::hydrateFromEvents(const std::vector<compat::SessionEvent>& even
       if (canonical) applyCanonicalSplice(q, ev.data);
       else applyLegacySplice(q, ev.data);
     } else if (ev.type == "step/start") {
-      // step 已打开：此前认领的批次已随 user/message 提交，pending claim 结算
+      // step 已打开：已认领的批次已随 user/message 提交，pending claim 结算
       claim_pending_.clear();
     } else if (ev.type == "turn/end") {
       std::string kind;
@@ -287,7 +287,7 @@ std::vector<llm::Message> AgentInbox::claimNextStep() {
 }
 
 std::vector<compat::SessionEvent> AgentInbox::returnPendingClaims(int64_t now_ms) {
-  // 对应原版 returnClaims：clear() 丢弃过本批次时不再归还；否则按原顺序回到 next-turn 队首
+  // returnClaims：clear() 丢弃过本批次时不再归还；否则按原顺序回到 next-turn 队首
   if (claim_discarded_) return {};
   nlohmann::json inserted = prependClaims(next_turn_, next_step_, claim_pending_);
   if (inserted.empty()) return {};
@@ -301,7 +301,7 @@ std::vector<compat::SessionEvent> AgentInbox::restoreInterruptedClaims(int64_t n
 }
 
 void AgentInbox::markTurnEnded(std::string_view reason_kind) {
-  // 对应原版 inbox 投影 turn/end：interrupted 把 pending 转为待恢复 claim，其余原因直接丢弃
+  // inbox 投影 turn/end：interrupted 把 pending 转为待恢复 claim，其余原因直接丢弃
   claim_interrupted_ = (reason_kind == "interrupted") ? claim_pending_ : std::deque<llm::Message>{};
   claim_pending_.clear();
 }
