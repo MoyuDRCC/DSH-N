@@ -23,6 +23,7 @@ namespace dsh::app {
 namespace {
 
 std::atomic<CrashCleanupFn> g_cleanup_hook{nullptr};
+std::atomic<CrashRecoveryFn> g_recovery_hook{nullptr};
 std::atomic<bool> g_handling{false};
 // 可读报告头的 locale 标识（指向静态字面量；主进程在语言确定前后各更新一次）。
 std::atomic<const char*> g_locale{"en"};
@@ -117,6 +118,16 @@ void runCleanupHookSafe(CrashCleanupFn fn) {
   }
 }
 
+// 恢复面板可能分配/建窗：用 SEH 兜住面板自身的异常，失败就照旧终止进程。
+void runRecoveryHookSafe(const char* message) {
+  auto fn = g_recovery_hook.load(std::memory_order_acquire);
+  if (!fn) return;
+  __try {
+    fn(message);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+}
+
 // 崩溃态严禁加锁、堆分配或 LoadLibrary：使用预加载函数指针与静态缓冲直接落盘 .dmp。
 void writeNativeMinidump(EXCEPTION_POINTERS* ex_info) {
   auto write_fn = g_write_dump_fn.load(std::memory_order_acquire);
@@ -160,6 +171,7 @@ void terminateCrashHandler() {
     writeReadableCrashReport(nullptr, message);
     writeNativeMinidump(nullptr);
     runCleanupHookSafe(g_cleanup_hook.load(std::memory_order_acquire));
+    runRecoveryHookSafe(message);
   }
   std::abort();
 }
@@ -177,6 +189,11 @@ LONG WINAPI unhandledCrashFilter(EXCEPTION_POINTERS* ex_info) {
 
   // 转储落盘后再以 SEH 保护执行无锁紧急清理（避免清理异常破坏转储）
   runCleanupHookSafe(g_cleanup_hook.load(std::memory_order_acquire));
+  char recovery_message[128]{};
+  const unsigned long ex_code = (ex_info && ex_info->ExceptionRecord) ? ex_info->ExceptionRecord->ExceptionCode : 0u;
+  const void* ex_address = (ex_info && ex_info->ExceptionRecord) ? ex_info->ExceptionRecord->ExceptionAddress : nullptr;
+  std::snprintf(recovery_message, sizeof(recovery_message), "Unhandled exception 0x%08lX at address %p", ex_code, ex_address);
+  runRecoveryHookSafe(recovery_message);
   return EXCEPTION_EXECUTE_HANDLER;
 }
 #endif
@@ -212,6 +229,10 @@ void installCrashGuard(const std::filesystem::path& dump_dir, size_t max_retaine
 
 void setCrashCleanupHook(CrashCleanupFn hook) noexcept {
   g_cleanup_hook.store(hook, std::memory_order_release);
+}
+
+void setCrashRecoveryHook(CrashRecoveryFn hook) noexcept {
+  g_recovery_hook.store(hook, std::memory_order_release);
 }
 
 void setCrashGuardRunning(bool running) noexcept {

@@ -13,6 +13,10 @@ void installCrashGuard(const std::filesystem::path& dump_dir, size_t max_retaine
 // 注册/清除崩溃后无锁紧急清理函数指针（如释放按住键鼠，传 nullptr 注销）
 void setCrashCleanupHook(CrashCleanupFn hook) noexcept;
 
+// 崩溃报告与转储落盘后显示的恢复面板回调（应用层提供：重启 / 禁用插件重启 / 退出 / 打开报告）；传 nullptr 注销。
+using CrashRecoveryFn = void (*)(const char* message);
+void setCrashRecoveryHook(CrashRecoveryFn hook) noexcept;
+
 // 标记原生崩溃报告的 phase：false=启动期（默认），true=主窗口与运行时已就绪。
 void setCrashGuardRunning(bool running) noexcept;
 

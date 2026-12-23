@@ -379,6 +379,19 @@ std::wstring g_recovery_command_line;
 std::wstring g_recovery_working_directory;
 dsh::app::CrashReportPhase g_recovery_phase = dsh::app::CrashReportPhase::Startup;
 
+// crash_guard 写完可读报告与 minidump 后回调：弹出与原版一致的致命恢复面板
+// （重启 / 禁用第三方插件后重启 / 退出 / 打开诊断报告），返回后由崩溃处理器终止进程。
+void showCrashRecoveryPanel(const char* message) {
+  dsh::app::FatalRecoveryOptions options;
+  options.dsh_home = g_recovery_home.empty() ? dsh::compat::resolveDshHome(std::nullopt) : g_recovery_home;
+  options.app_version = DSH_APP_VERSION;
+  options.language = g_recovery_language;
+  options.command_line = g_recovery_command_line;
+  options.working_directory = g_recovery_working_directory;
+  options.phase = g_recovery_phase;
+  (void)dsh::app::runFatalRecovery(options, message != nullptr && message[0] != '\0' ? message : "Unknown exception");
+}
+
 }  // namespace
 
 // 会话主体：正常启动、ui 事件循环与清理都在这里；致命异常交给文件末尾的 main 包装进入恢复面板。
@@ -495,6 +508,7 @@ int runDesktopMain(int argc, char** argv) {
   // 在构造 AppController 之前即安装崩溃守卫，覆盖启动期与插件加载期崩溃
   dsh::app::installCrashGuard(dsh_home / L"crashes", 5);
   dsh::app::setCrashCleanupHook(&emergencyReleaseInputsOnCrash);
+  dsh::app::setCrashRecoveryHook(&showCrashRecoveryPanel);
   // 原生崩溃报告头的 locale：语言未确定前按系统 locale（与原版 resolveDesktopLocale 的回退一致）。
   dsh::app::setCrashGuardLocale(dsh::app::recoveryLocaleId(""));
   // 原版启动时保留最新十份 crash-*.log 并删除更早的（只动严格匹配命名规则的文件）
