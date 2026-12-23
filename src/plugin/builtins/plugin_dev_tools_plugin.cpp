@@ -4,6 +4,7 @@
 #include "base/utf.h"
 #include "compat/paths.h"
 #include "plugin/bundle_plugin.h"
+#include "plugin/host_api_dispatcher.h"
 #include "plugin/services/external_plugin_service.h"
 
 #include <filesystem>
@@ -288,6 +289,7 @@ public:
           "--dsh-bg-elevated", "--dsh-text-primary", "--dsh-text-secondary", "--dsh-text-muted",
           "--dsh-border-hairline", "--dsh-border-card", "--dsh-accent", "--dsh-accent-soft",
           "--dsh-success", "--dsh-warning", "--dsh-danger"}},
+        {"reactSlots", HostApiDispatcher::listSurfaceReactSlots()},
         {"installedPlugins", std::move(installed)},
     };
     return {out.dump(2), false, std::nullopt};

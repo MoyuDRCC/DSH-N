@@ -40,6 +40,18 @@ nlohmann::json HostApiDispatcher::listDeclaredSlots() {
   return {{"slots", std::move(out)}};
 }
 
+nlohmann::json HostApiDispatcher::listSurfaceReactSlots() {
+  nlohmann::json out = nlohmann::json::array();
+  for (const auto& def : kNativeSlots) {
+    if (def.group != SlotGroup::SurfaceReact) continue;
+    out.push_back({{"name", def.name},
+                   {"keyed", def.keyed},
+                   {"kind", def.keyed ? "keyed" : (def.card == 1 ? "single" : (def.card == 2 ? "hoc" : (def.card == 3 ? "chain" : "list")))},
+                   {"scope", def.session_scope ? "session" : "root"}});
+  }
+  return out;
+}
+
 nlohmann::json HostApiDispatcher::registerSlot(const Context& ctx, const nlohmann::json& options) {
   requireAnyCap(ctx.capabilities, {"ui_contributions"}, "ui_contributions");
   if (!options.is_object()) throw JsonRpcErrorException::invalidParams("slot registration options must be an object");

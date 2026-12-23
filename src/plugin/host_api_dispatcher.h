@@ -56,6 +56,8 @@ public:
   static nlohmann::json listSlots(const Context& ctx);
   // 原生槽位声明目录（DSH-N 声明的可注入座位及其 rc.4 别名/键类型/作用域）；不要求声明条目存在
   static nlohmann::json listDeclaredSlots();
+  // 全部 React Slot Surface 槽位声明（SurfaceReact 组），供创造模式 / dshn_plugin_inspect 列出可注册的 React 槽位。
+  static nlohmann::json listSurfaceReactSlots();
   // React Slot Surface 的全局条目表（surface.plugin.page 等声明座位的全部候选，按 priority/order/seq 排序）
   static nlohmann::json surfaceSlotEntries();
   // dsh.slots.inject 的声明探测：原生槽位启动即声明，未知键保持等待
