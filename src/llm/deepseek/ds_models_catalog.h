@@ -27,6 +27,9 @@ Result<std::vector<compat::ModelDefinition>> parseDeepSeekModelListingJson(
     std::string_view json_body,
     std::string_view client_version = DSH_APP_VERSION);
 
+// 为已知 DeepSeek 内建模型补齐与上游目录一致的推理等级能力（off/low/high/max），供辅助模型选择器发前校验。
+void applyBuiltinDeepSeekReasoningEfforts(compat::ModelDefinition& model);
+
 // DeepSeek 动态模型目录（10 分钟 TTL + Stale-While-Revalidate 本地缓存）
 class DsModelsCatalog {
 public:

@@ -76,6 +76,8 @@ void resetSharedFieldsToDefaults(NativeUiConfig& cfg) {
   cfg.default_provider = def.default_provider;
   cfg.default_model = def.default_model;
   cfg.default_reasoning_effort = def.default_reasoning_effort;
+  cfg.auxiliary_model = def.auxiliary_model;
+  cfg.auxiliary_tasks.clear();
   cfg.default_permission_mode = def.default_permission_mode;
   cfg.default_agent_preset = def.default_agent_preset;
   cfg.deepseek_base_url.clear();
@@ -263,6 +265,14 @@ void ConfigStore::mergeCordisProfileDefaults(NativeUiConfig& cfg) const {
 ConfigResolution ConfigStore::lastResolution() const {
   std::scoped_lock lk(resolution_mu_);
   return last_resolution_;
+}
+
+AuxiliaryModelSettings ConfigStore::auxiliarySettings() const {
+  AuxiliaryModelSettings out;
+  std::scoped_lock lk(resolution_mu_);
+  out.shared = last_resolution_.config.auxiliary_model;
+  out.tasks = last_resolution_.config.auxiliary_tasks;
+  return out;
 }
 
 Result<NativeUiConfig> ConfigStore::load() const {
@@ -627,6 +637,13 @@ Result<void> ConfigStore::save(const NativeUiConfig& cfg) const {
     if (pre_stamp == last_desktop_patch_stamp_) {
       last_desktop_patch_stamp_ = readFileStamp(cordis_patch_path_);
     }
+  }
+
+  // 共享 patch 的成功保存立即反映到运行期快照（无需重新读盘）：辅助模型任务在下次请求读取新值
+  {
+    std::scoped_lock rlk(resolution_mu_);
+    last_resolution_.config.auxiliary_model = cfg.auxiliary_model;
+    last_resolution_.config.auxiliary_tasks = cfg.auxiliary_tasks;
   }
 
   // 2. 仅持久化 DSH-N 特有配置至 dsh-native/config.json（绝不重复落盘任何共享字段）

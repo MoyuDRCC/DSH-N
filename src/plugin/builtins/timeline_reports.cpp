@@ -144,6 +144,7 @@ std::string encodeReportPolicyJson(const std::vector<int64_t>& periods_ms) {
 }  // namespace
 
 TimelineReportScheduler::TimelineReportScheduler(std::shared_ptr<llm::ProviderRegistry> providers,
+                                                 std::shared_ptr<llm::AuxiliaryModelService> auxiliary_model,
                                                  std::weak_ptr<agent::SessionManager> session_mgr,
                                                  std::shared_ptr<compat::ConfigStore> config_store,
                                                  ThreadPool* pool,
@@ -152,6 +153,7 @@ TimelineReportScheduler::TimelineReportScheduler(std::shared_ptr<llm::ProviderRe
                                                  EmitReportFn emit_fn,
                                                  EmitFailureFn fail_fn)
     : providers_(std::move(providers)),
+      auxiliary_model_(std::move(auxiliary_model)),
       session_mgr_(std::move(session_mgr)),
       config_store_(std::move(config_store)),
       pool_(pool),
@@ -519,7 +521,12 @@ void TimelineReportScheduler::pumpLocked(std::vector<PendingJob>& out_jobs) {
 }
 
 Result<nlohmann::json> TimelineReportScheduler::runLlmSummary(const PendingJob& job) {
-  auto prov = providers_ ? providers_->find(job.selection.provider) : nullptr;
+  // 定时报告默认走共享 auxiliary；首候选不可用时回退会话主模型，grade 策略由统一选择器给出。
+  auto selection = auxiliary_model_->resolve(
+      "timeline-report", compat::AuxiliaryModelRoute{job.selection.provider, job.selection.model});
+  if (!selection) return selection.error();
+  const auto& chosen = selection.value();
+  auto prov = providers_ ? providers_->find(chosen.provider) : nullptr;
   if (!prov) {
     return Error::make(ErrorDomain::Credential, "REPORT_NO_PROVIDER", "Provider unavailable for Timeline report");
   }
@@ -543,7 +550,7 @@ Result<nlohmann::json> TimelineReportScheduler::runLlmSummary(const PendingJob& 
       "Reporting focus: " + focus + "\n\nEvidence JSON:\n" + job.evidence_json;
 
   llm::GenerateRequest req;
-  req.selection = {job.selection.provider, job.selection.model, "off", 1024, std::nullopt};
+  req.selection = {chosen.provider, chosen.model, chosen.reasoning_effort.value_or("off"), 1024, std::nullopt};
   req.system_prompt = std::move(sys);
   llm::Message u;
   u.role = llm::Message::Role::User;
@@ -569,7 +576,10 @@ bool TimelineReportScheduler::executeJob(PendingJob job) {
   auto sum_res = runLlmSummary(job);
   if (stop_src_.stop_requested()) return false;
   if (!sum_res) {
-    if (fail_fn_) fail_fn_(job.session_id, rep_id, sum_res.error().message);
+    if (fail_fn_) {
+      const auto& err = sum_res.error();
+      fail_fn_(job.session_id, rep_id, err.code.empty() ? err.message : err.code + ": " + err.message);
+    }
     return false;
   }
 

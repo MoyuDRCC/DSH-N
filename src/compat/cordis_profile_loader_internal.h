@@ -110,7 +110,11 @@ inline bool isMappedRowId(std::string_view id) {
       "web-search-deepseek", "agent-loop", "pwsh-sandbox", "bash-sandbox", "timeline-experimental",
       "cot-translation", "cua-windows", "ui-cua", "plugin-market", "llm-deepseek", "llm-pi-ai"};
   for (const auto k : kIds) if (k == id) return true;
-  return false;
+  return id == "translator" || id == "auxiliary-model" || id.starts_with("auxiliary-model-");
+}
+
+inline bool isAuxiliaryTaskRowId(std::string_view id) {
+  return id.starts_with("auxiliary-model-") && id.size() > std::string_view{"auxiliary-model-"}.size();
 }
 
 // 由其它子系统读取的行：官方连接器与 MCP 服务器（不进入普通设置映射，也不报未知段）。
@@ -147,8 +151,14 @@ inline bool isConsumedConfigKey(const std::string& rid, std::string_view k) {
   if (rid == "pwsh-sandbox" || rid == "bash-sandbox") return k == "timeoutMs" || k == "maxOutputBytes";
   if (rid == "timeline-experimental")
     return k == "language" || k == "progressDecimals" || k == "segmentedProgress" || k == "allowTodo" ||
-           k == "autoOpenSidebar" || k == "reminderIterations" || k == "reportsEnabled";
-  if (rid == "cot-translation") return k == "provider" || k == "targetLanguage";
+           k == "autoOpenSidebar" || k == "reminderIterations" || k == "reportsEnabled" ||
+           k == "reportReasoningEffort";
+  if (rid == "cot-translation" || rid == "translator")
+    return k == "provider" || k == "targetLanguage" || k == "llmTimeoutMs" || k == "llmMaxOutputTokens" ||
+           k == "deepseekTimeoutMs" || k == "deepseekMaxOutputTokens";
+  if (rid == "auxiliary-model")
+    return k == "model" || k == "reasoningEffort" || k == "candidates";
+  if (rid.starts_with("auxiliary-model-")) return k == "model" || k == "reasoningEffort";
   if (rid == "cua-windows")
     return k == "offerSkill" || k == "approvalTimeoutMs" || k == "blockSystemInput" ||
            k == "requireSystemInputApproval" || k == "agentPreset" || k == "recentActivityWindowMs" ||

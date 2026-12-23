@@ -61,6 +61,8 @@ std::vector<compat::ModelDefinition> defaultDeepSeekModels() {
   flash.system_prompt_update = "in-history";
   flash.tool_update = "addition-only";
   auto pro = makeModel("deepseek-v4-pro", "DeepSeek-V4-Pro", 1'048'576, 256'000, {"text"});
+  applyBuiltinDeepSeekReasoningEfforts(flash);
+  applyBuiltinDeepSeekReasoningEfforts(pro);
   return {std::move(flash), std::move(pro)};
 }
 
@@ -378,6 +380,21 @@ std::optional<compat::ModelDefinition> ProviderRegistry::findModelDefinition(
     if (m.id == model_id) return m;
   }
   return std::nullopt;
+}
+
+bool ProviderRegistry::providerHasCredentials(std::string_view provider_id) const {
+  // 账号路由只用账号授权令牌；官方 API 路由只用 DEEPSEEK_API_KEY，两者不可互相兜底判定自动候选可用。
+  if (provider_id == "deepseek-account") {
+    if (!account_) return false;
+    auto tok = account_->resolveAccountToken();
+    return tok && tok.value().has_value() && !tok.value()->empty();
+  }
+  if (provider_id == "deepseek-official") {
+    if (!credentials_) return false;
+    auto key = credentials_->resolve("DEEPSEEK_API_KEY");
+    return key && key.value().has_value() && !key.value()->secret.empty();
+  }
+  return true;
 }
 
 bool ProviderRegistry::routeUsesAccountBilling(std::string_view provider_id) const {

@@ -616,7 +616,9 @@ void renderCotTranslationConfigCard(const std::shared_ptr<AppController>& ctrl,
     const std::string cur_sig = p.current_config.dump() + "|" + p.user_config.dump();
 
     std::string eff_prov = pluginCfgStr(p, "provider", "bing");
-    if (eff_prov != "bing" && eff_prov != "google" && eff_prov != "deepseek-account" && eff_prov != "deepseek-official") {
+    // 旧付费翻译 provider 已退役：展示为共享辅助模型选项，保存后改写为 llm（旧值激活时仍由插件阻断诊断）。
+    if (eff_prov == "deepseek-account" || eff_prov == "deepseek-official") eff_prov = "llm";
+    if (eff_prov != "bing" && eff_prov != "google" && eff_prov != "llm") {
       eff_prov = "bing";
     }
     const bool lang_over = isPluginFieldOverridden(p, "target_language");
@@ -640,33 +642,11 @@ void renderCotTranslationConfigCard(const std::shared_ptr<AppController>& ctrl,
       draft_st.set(std::move(d));
     }};
 
-    const bool has_account = ctrl->accountSnapshot().signed_in;
-    bool has_official_key = ctrl->hasCredentialRef("DEEPSEEK_API_KEY");
-    if (!has_official_key) {
-      for (const auto& g : ctrl->modelProviderGroups()) {
-        if (g.provider_id == "deepseek-official" && !g.models.empty()) {
-          has_official_key = true;
-          break;
-        }
-      }
-    }
-
     std::vector<el::ui::SelectOption> trans_opts = {
         {en ? L"Bing (free)" : L"Bing (免费)", L"bing"},
         {en ? L"Google (free)" : L"Google (免费)", L"google"},
+        {en ? L"Selected model (shared auxiliary)" : L"所选模型（共享辅助模型）", L"llm"},
     };
-    if (has_account || eff_prov == "deepseek-account" || snap.provider == "deepseek-account") {
-      trans_opts.push_back({has_account
-                                ? (en ? L"DeepSeek Flash — account (paid)" : L"DeepSeek Flash — 账号 (计费)")
-                                : (en ? L"DeepSeek Flash — account (unavailable)" : L"DeepSeek Flash — 账号 (不可用)"),
-                            L"deepseek-account"});
-    }
-    if (has_official_key || eff_prov == "deepseek-official" || snap.provider == "deepseek-official") {
-      trans_opts.push_back({has_official_key
-                                ? (en ? L"DeepSeek Flash — API Key (paid)" : L"DeepSeek Flash — API Key (计费)")
-                                : (en ? L"DeepSeek Flash — API Key (unavailable)" : L"DeepSeek Flash — API Key (不可用)"),
-                            L"deepseek-official"});
-    }
 
     const std::string lang_u8 = trimAsciiCopy(utf::wideToUtf8(snap.target_language));
     const bool lang_invalid = !isValidTargetLangCode(lang_u8);
@@ -689,29 +669,18 @@ void renderCotTranslationConfigCard(const std::shared_ptr<AppController>& ctrl,
       patch["target_language"] = lang_u8;
     }
 
-    const bool prov_unavail_acct = (snap.provider == "deepseek-account" && !has_account);
-    const bool prov_unavail_key = (snap.provider == "deepseek-official" && !has_official_key);
-    const bool prov_unavail = prov_unavail_acct || prov_unavail_key;
-    const bool is_paid = (snap.provider == "deepseek-account" || snap.provider == "deepseek-official");
-
     const std::wstring_view prov_hint =
-        prov_unavail_acct
-            ? ctrl->tr(L"当前未登录 DeepSeek 账号，请先登录后再使用该翻译服务，或切换其他服务。",
-                       L"Sign in to your DeepSeek account first, or choose another translation service.")
-            : (prov_unavail_key
-                   ? ctrl->tr(L"当前未配置 DeepSeek API Key，请先在「模型」页配置，或切换其他服务。",
-                              L"Configure a DeepSeek API key on the Models page first, or choose another translation service.")
-                   : (is_paid
-                          ? ctrl->tr(L"每个未缓存片段都会通过所选账号或官方 API 凭据单独发送一次计费的 DeepSeek Flash 请求；重新展开会复用已保存的译文。",
-                                     L"Each uncached fragment sends a separate paid DeepSeek Flash request through the selected account or official API credentials. Reopening reasoning reuses saved results.")
-                          : ctrl->tr(L"Bing 和 Google 翻译无需额外登录或 API key，但匿名接口可能拒绝或限制请求。",
-                                     L"Bing and Google need no translation login or API key. Their anonymous endpoints may reject or limit requests.")));
+        snap.provider == "llm"
+            ? ctrl->tr(L"使用共享辅助模型路由（由 auxiliary-model 与 auxiliary-model-translation 配置决定），每个未缓存片段单独请求。",
+                       L"Uses the shared auxiliary model route (configured by auxiliary-model and auxiliary-model-translation) for each uncached fragment.")
+            : ctrl->tr(L"Bing 和 Google 翻译无需额外登录或 API key，但匿名接口可能拒绝或限制请求。",
+                       L"Bing and Google need no translation login or API key. Their anonymous endpoints may reject or limit requests.");
 
-    fx.frame(dirty, !lang_invalid && !prov_unavail, [ctrl, patch]() mutable { ctrl->savePluginConfig("cot-translation", std::move(patch)); }, [&]() {
+    fx.frame(dirty, !lang_invalid, [ctrl, patch]() mutable { ctrl->savePluginConfig("cot-translation", std::move(patch)); }, [&]() {
       renderNoticeBanner(pal, ctrl->tr(L"展开的思考内容会发送给所选翻译服务，可能包含私有代码或对话细节。",
                                        L"Expanded reasoning is sent to the selected service. It may contain private code or conversation details."), true);
       fx.select("provider", ctrl->tr(L"翻译服务", L"Translation service"), trans_opts, snap.provider,
-                prov_hint, bindStagedField(draft_st, &CotTranslationDraft::provider, "provider"), prov_unavail);
+                prov_hint, bindStagedField(draft_st, &CotTranslationDraft::provider, "provider"), false);
       fx.input("target_language", ctrl->tr(L"目标语言", L"Target language"), snap.target_language, L"auto", lang_invalid,
                lang_invalid ? ctrl->tr(L"请填写 auto 或语言代码，例如 zh、en、ja。", L"Enter auto or a language code, such as zh, en, or ja.")
                             : ctrl->tr(L"auto 使用界面语言；也可填写语言代码，例如 zh、en、ja。", L"auto follows the UI language; language codes such as zh, en, and ja also work."),

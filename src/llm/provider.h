@@ -134,6 +134,9 @@ public:
   std::optional<compat::ModelDefinition> findModelDefinition(
       std::string_view provider_id, std::string_view model_id) const;
 
+  // 自动辅助路由候选可用性：DeepSeek 内置提供方需至少具备账号令牌或 API Key 凭据；其他提供方按目录存在即可。
+  bool providerHasCredentials(std::string_view provider_id) const;
+
   // 协议请求体序列化辅助（公开用于单元测试与离线诊断）
   using OpenAiWireOptions = dsh::llm::OpenAiWireOptions;
 

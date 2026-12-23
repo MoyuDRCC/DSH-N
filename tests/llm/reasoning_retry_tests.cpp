@@ -1,9 +1,13 @@
 #include "common/test_harness.h"
 
 #include "llm/protocol_wire.h"
+#include "llm/auxiliary_model.h"
 #include "llm/provider.h"
 #include "llm/provider_catalog.h"
 #include "llm/provider_route_utils.h"
+#include "compat/config_store.h"
+#include "account/deepseek_account.h"
+#include "net/http_transport.h"
 
 #include <string>
 
@@ -391,6 +395,387 @@ void testPiAi111CatalogAndCompat() {
     DSH_CHECK(invalid_err.code == "INVALID_REQUEST" && !invalid_err.retryable);
   }
 }
+
+class TimeoutCaptureTransport final : public dsh::net::IHttpTransport {
+public:
+  int64_t seen_total_timeout_ms = -1;
+  int64_t seen_idle_timeout_ms = -1;
+  int calls = 0;
+
+  dsh::Result<dsh::net::HttpResponseMeta> sendStream(const dsh::net::HttpRequest& req, dsh::net::ByteSink,
+                                                     std::stop_token) override {
+    ++calls;
+    seen_total_timeout_ms = req.total_timeout_ms;
+    seen_idle_timeout_ms = req.idle_timeout_ms;
+    return dsh::Error::make(dsh::ErrorDomain::Network, "MOCK_STOP", "captured by timeout test");
+  }
+};
+
+// 6) 辅助模型共享选择器：默认策略、automatic 回退、previewAutomatic、effort 发前阻断与配置读写。
+void testAuxiliaryModelSelectionAndConfig() {
+  using namespace dsh::compat;
+  using namespace dsh::test;
+  DSH_CHECK(auxiliaryTaskDescriptors().size() == 4);
+  const auto* title = findAuxiliaryTaskDescriptor("session-title");
+  const auto* timeline_desc = findAuxiliaryTaskDescriptor("timeline-report");
+  const auto* translation_desc = findAuxiliaryTaskDescriptor("translation");
+  const auto* review = findAuxiliaryTaskDescriptor("auto-review");
+  DSH_CHECK(title && title->default_auxiliary && title->default_lowest);
+  DSH_CHECK(translation_desc && translation_desc->default_auxiliary && translation_desc->default_lowest);
+  DSH_CHECK(timeline_desc && timeline_desc->default_auxiliary && !timeline_desc->default_lowest);
+  DSH_CHECK(review && !review->default_auxiliary && !review->default_lowest);
+  DSH_CHECK(defaultAuxiliaryCandidates().size() == 2 &&
+            defaultAuxiliaryCandidates()[0].provider == "deepseek-account" &&
+            defaultAuxiliaryCandidates()[0].model == "deepseek-flash" &&
+            defaultAuxiliaryCandidates()[1].provider == "deepseek-official" &&
+            defaultAuxiliaryCandidates()[1].model == "deepseek-flash");
+
+  // previewAutomatic 仅依据传入目录快照：缺失提供方继续下一候选，查询失败(nullopt)报 blocked，耗尽回退 primary。
+  AuxiliaryModelSharedConfig shared;
+  DSH_CHECK(shared.model.kind == AuxiliaryModelChoiceKind::Automatic);
+  AuxiliaryCatalog catalog;
+  DSH_CHECK(previewAutomaticRoute(shared, catalog).kind == AutomaticPreview::Kind::Primary);
+  catalog["deepseek-account"] = std::vector<std::string>{"deepseek-chat"};
+  DSH_CHECK(previewAutomaticRoute(shared, catalog).kind == AutomaticPreview::Kind::Primary);
+  catalog["deepseek-account"] = std::vector<std::string>{"deepseek-flash"};
+  auto preview = previewAutomaticRoute(shared, catalog);
+  DSH_CHECK(preview.kind == AutomaticPreview::Kind::Route && preview.provider == "deepseek-account" &&
+            preview.model == "deepseek-flash");
+  catalog["deepseek-official"] = std::vector<std::string>{"deepseek-flash"};
+  preview = previewAutomaticRoute(shared, catalog);
+  DSH_CHECK(preview.kind == AutomaticPreview::Kind::Route && preview.provider == "deepseek-account");
+  catalog["deepseek-account"] = std::nullopt;
+  DSH_CHECK(previewAutomaticRoute(shared, catalog).kind == AutomaticPreview::Kind::Blocked);
+  // 显式候选顺序优先；目录仍可访问的官方账号候选先命中。
+  shared.candidates_configured = true;
+  shared.candidates = {{"deepseek-official", "deepseek-flash"}, {"deepseek-account", "deepseek-flash"}};
+  catalog["deepseek-account"] = std::vector<std::string>{"deepseek-flash"};
+  catalog.erase("deepseek-official");
+  preview = previewAutomaticRoute(shared, catalog);
+  DSH_CHECK(preview.kind == AutomaticPreview::Kind::Route && preview.provider == "deepseek-account");
+  catalog["deepseek-official"] = std::vector<std::string>{"deepseek-flash"};
+  preview = previewAutomaticRoute(shared, catalog);
+  DSH_CHECK(preview.kind == AutomaticPreview::Kind::Route && preview.provider == "deepseek-official");
+  shared.candidates_configured = false;
+  shared.candidates.clear();
+
+  // 仅 API Key：官方 API 候选可用，账号候选因无账号令牌被跳过；automatic 选 official。
+  const AuxiliaryModelRoute primary{"deepseek-official", "deepseek-flash"};
+  {
+  ScopedEnvVar key_env("DEEPSEEK_API_KEY", "test-key-for-auxiliary-selection");
+  ScopedTempDir home("dsh_aux_");
+  auto credentials = std::make_shared<CredentialStore>(home.path);
+  ProviderRegistry registry(nullptr, credentials, nullptr, nullptr, {});
+  DSH_CHECK(registry.findModelDefinition("deepseek-account", "deepseek-flash").has_value());
+  DSH_CHECK(registry.providerHasCredentials("deepseek-official"));
+  DSH_CHECK(!registry.providerHasCredentials("deepseek-account"));
+  const AuxiliaryModelRoute alternate_primary{"custom", "local-model"};
+  auto api_only_sel = resolveAuxiliaryTask(shared, nullptr, *title, alternate_primary, &registry);
+  DSH_CHECK(api_only_sel.ok() && api_only_sel.value().provider == "deepseek-official" &&
+            api_only_sel.value().model == "deepseek-flash" &&
+            api_only_sel.value().reasoning_effort == std::optional<std::string>("off"));
+
+  // Title 默认 auxiliary + lowest：首个可用候选 official 在目录/凭据可用时直接选中，等级取模型最低档 off。
+  auto title_sel = resolveAuxiliaryTask(shared, nullptr, *title, primary, &registry);
+  DSH_CHECK(title_sel.ok() && title_sel.value().provider == "deepseek-official" &&
+            title_sel.value().model == "deepseek-flash");
+  DSH_CHECK(title_sel.ok() && title_sel.value().reasoning_effort.has_value() &&
+            *title_sel.value().reasoning_effort == "off");
+
+  // Timeline 默认 auxiliary + inherit：共享等级未配置时不由任务强制指定；inherit 读取共享等级并在不支持时告警回退。
+  auto timeline_sel = resolveAuxiliaryTask(shared, nullptr, *timeline_desc, primary, &registry);
+  DSH_CHECK(timeline_sel.ok() && timeline_sel.value().provider == "deepseek-official" &&
+            !timeline_sel.value().reasoning_effort.has_value());
+  auto shared_hi = shared;
+  shared_hi.reasoning_effort = "high";
+  timeline_sel = resolveAuxiliaryTask(shared_hi, nullptr, *timeline_desc, primary, &registry);
+  DSH_CHECK(timeline_sel.ok() && timeline_sel.value().reasoning_effort == std::optional<std::string>("high"));
+  auto shared_bad = shared;
+  shared_bad.reasoning_effort = "xhigh";
+  std::string inherited_warning;
+  timeline_sel = resolveAuxiliaryTask(shared_bad, nullptr, *timeline_desc, primary, &registry,
+                                      [&](const std::string& message) { inherited_warning = message; });
+  DSH_CHECK(timeline_sel.ok() && !timeline_sel.value().reasoning_effort.has_value());
+  DSH_CHECK(inherited_warning.find("does not support reasoning effort") != std::string::npos &&
+            inherited_warning.find("xhigh") != std::string::npos);
+
+  // 显式任务等级不支持 -> 发前 UNSUPPORTED_REASONING_EFFORT；支持则覆盖默认选择。
+  AuxiliaryModelTaskConfig unsupported_task;
+  unsupported_task.model = {AuxiliaryModelChoiceKind::Exact, "deepseek-official", "deepseek-flash"};
+  unsupported_task.reasoning_effort = "medium";
+  auto bad_effort = resolveAuxiliaryTask(shared, &unsupported_task, *title, primary, &registry);
+  DSH_CHECK(!bad_effort.ok() && bad_effort.error().code == "UNSUPPORTED_REASONING_EFFORT" &&
+            bad_effort.error().message.find("medium") != std::string::npos);
+  unsupported_task.reasoning_effort = "high";
+  auto good_effort = resolveAuxiliaryTask(shared, &unsupported_task, *title, primary, &registry);
+  DSH_CHECK(good_effort.ok() && good_effort.value().provider == "deepseek-official" &&
+            good_effort.value().reasoning_effort == std::optional<std::string>("high"));
+  // v4-pro 的 enabled-thinking 档位包含 low（off/low/high/max），显式 low 必须通过发前校验。
+  AuxiliaryModelTaskConfig pro_low_task;
+  pro_low_task.model = {AuxiliaryModelChoiceKind::Exact, "deepseek-official", "deepseek-v4-pro"};
+  pro_low_task.reasoning_effort = "low";
+  auto pro_low = resolveAuxiliaryTask(shared, &pro_low_task, *title, primary, &registry);
+  DSH_CHECK(pro_low.ok() && pro_low.value().model == "deepseek-v4-pro" &&
+            pro_low.value().reasoning_effort == std::optional<std::string>("low"));
+
+  // Auto-review 默认 primary + inherit：无显式等级时不继承共享辅助等级。
+  shared_hi.reasoning_effort = "high";
+  auto review_sel = resolveAuxiliaryTask(shared_hi, nullptr, *review, primary, &registry);
+  DSH_CHECK(review_sel.ok() && review_sel.value().provider == "deepseek-official" &&
+            review_sel.value().model == "deepseek-flash" && !review_sel.value().reasoning_effort.has_value());
+
+  // Automatic 候选全部不可用（显式空候选）时回退 primary；完全无 primary 则 AUXILIARY_MODEL_UNAVAILABLE。
+  shared.candidates_configured = true;
+  shared.candidates.clear();
+  auto fallback = resolveAuxiliaryTask(shared, nullptr, *title, primary, &registry);
+  DSH_CHECK(fallback.ok() && fallback.value().provider == "deepseek-official" &&
+            fallback.value().model == "deepseek-flash" &&
+            fallback.value().reasoning_effort == std::optional<std::string>("off"));
+  auto no_primary = resolveAuxiliaryTask(shared, nullptr, *title, std::nullopt, &registry);
+  DSH_CHECK(!no_primary.ok() && no_primary.error().code == "AUXILIARY_MODEL_UNAVAILABLE");
+  shared.candidates_configured = false;
+  }
+
+  // 仅账号令牌：account 候选可用，official 不因账号令牌被判可用；automatic 选 account。
+  {
+    ScopedEnvVar no_key("DEEPSEEK_API_KEY", "");
+    ScopedTempDir acct_home("dsh_aux_acct_");
+    auto acct_creds = std::make_shared<CredentialStore>(acct_home.path);
+    auto grant = acct_creds->writeGrantRecord(
+        std::string(account::kAccountGrantKey),
+        {{"version", "1"}, {"issuer", std::string(account::kDefaultPlatformOrigin)}, {"token", "test-account-token"}});
+    DSH_CHECK(grant.ok());
+    auto acct_service = std::make_shared<account::DeepSeekAccountService>(nullptr, acct_creds);
+    auto token = acct_service->resolveAccountToken();
+    DSH_CHECK(token.ok() && token.value().has_value());
+    ProviderRegistry acct_registry(nullptr, acct_creds, acct_service, nullptr, {});
+    DSH_CHECK(acct_registry.providerHasCredentials("deepseek-account"));
+    DSH_CHECK(!acct_registry.providerHasCredentials("deepseek-official"));
+    AuxiliaryModelSharedConfig auto_shared;
+    auto acct_sel = resolveAuxiliaryTask(auto_shared, nullptr, *title, primary, &acct_registry);
+    DSH_CHECK(acct_sel.ok() && acct_sel.value().provider == "deepseek-account" &&
+              acct_sel.value().model == "deepseek-flash" &&
+              acct_sel.value().reasoning_effort == std::optional<std::string>("off"));
+  }
+
+  // 无凭据：两个默认候选均不可用，automatic 回退到调用方 primary。
+  {
+    ScopedEnvVar no_key("DEEPSEEK_API_KEY", "");
+    ScopedTempDir none_home("dsh_aux_none_");
+    auto none_creds = std::make_shared<CredentialStore>(none_home.path);
+    ProviderRegistry none_registry(nullptr, none_creds, nullptr, nullptr, {});
+    DSH_CHECK(!none_registry.providerHasCredentials("deepseek-account"));
+    DSH_CHECK(!none_registry.providerHasCredentials("deepseek-official"));
+    AuxiliaryModelSharedConfig auto_shared;
+    const AuxiliaryModelRoute custom_primary{"custom", "local-model"};
+    auto none_sel = resolveAuxiliaryTask(auto_shared, nullptr, *title, custom_primary, &none_registry);
+    DSH_CHECK(none_sel.ok() && none_sel.value().provider == "custom" && none_sel.value().model == "local-model" &&
+              !none_sel.value().reasoning_effort.has_value());
+  }
+
+  // 配置加载：auxiliary-model / auxiliary-model-* / translator 行被识别；退役字段仅保留进对应插件配置，不在加载期报错。
+  ScopedTempDir cfg_home("dsh_aux_cfg_");
+  cfg_home.writeText(
+      "profiles/desktop/cordis.patch.yml",
+      "- id: auxiliary-model\n"
+      "  config:\n"
+      "    model: automatic\n"
+      "    reasoningEffort: high\n"
+      "    candidates:\n"
+      "      - provider: deepseek-official\n"
+      "        model: deepseek-flash\n"
+      "      - provider: deepseek-account\n"
+      "        model: deepseek-flash\n"
+      "- id: auxiliary-model-session-title\n"
+      "  config:\n"
+      "    model: primary\n"
+      "    reasoningEffort: low\n"
+      "- id: auxiliary-model-timeline-report\n"
+      "  config:\n"
+      "    model: auxiliary\n"
+      "- id: auxiliary-model-translation\n"
+      "  config:\n"
+      "    model:\n"
+      "      provider: deepseek-official\n"
+      "      model: deepseek-flash\n"
+      "    reasoningEffort: 'off'\n"
+      "- id: auxiliary-model-auto-review\n"
+      "  config:\n"
+      "    model: primary\n"
+      "- id: timeline-experimental\n"
+      "  config:\n"
+      "    reportsEnabled: false\n"
+      "    reportReasoningEffort: high\n"
+      "- id: translator\n"
+      "  config:\n"
+      "    provider: deepseek-account\n"
+      "    deepseekTimeoutMs: 120000\n"
+      "    llmTimeoutMs: 90000\n"
+      "    llmMaxOutputTokens: 4096\n"
+      "- id: cot-translation\n"
+      "  config:\n"
+      "    provider: deepseek-account\n"
+      "    targetLanguage: ja\n"
+      "- id: unknown-section\n"
+      "  config:\n"
+      "    foo: bar\n");
+  ConfigStore cs(cfg_home.path);
+  auto loaded = cs.load();
+  DSH_CHECK(loaded.ok());
+  auto cfg = loaded.value();
+  DSH_CHECK(cfg.auxiliary_model.model.kind == AuxiliaryModelChoiceKind::Automatic);
+  DSH_CHECK(cfg.auxiliary_model.reasoning_effort == std::optional<std::string>("high"));
+  DSH_CHECK(cfg.auxiliary_model.candidates_configured && cfg.auxiliary_model.candidates.size() == 2 &&
+            cfg.auxiliary_model.candidates[0].provider == "deepseek-official" &&
+            cfg.auxiliary_model.candidates[1].provider == "deepseek-account");
+  const auto title_it = cfg.auxiliary_tasks.find("session-title");
+  DSH_CHECK(title_it != cfg.auxiliary_tasks.end() && title_it->second.model.kind == AuxiliaryModelChoiceKind::Primary &&
+            title_it->second.reasoning_effort == std::optional<std::string>("low"));
+  const auto translation_it = cfg.auxiliary_tasks.find("translation");
+  DSH_CHECK(translation_it != cfg.auxiliary_tasks.end() &&
+            translation_it->second.model.kind == AuxiliaryModelChoiceKind::Exact &&
+            translation_it->second.model.provider == "deepseek-official" &&
+            translation_it->second.model.model == "deepseek-flash" &&
+            translation_it->second.reasoning_effort == std::optional<std::string>("off"));
+  const auto review_it = cfg.auxiliary_tasks.find("auto-review");
+  DSH_CHECK(review_it != cfg.auxiliary_tasks.end() && review_it->second.model.kind == AuxiliaryModelChoiceKind::Primary);
+  DSH_CHECK(cfg.plugins.at("timeline").config.value("report_reasoning_effort", std::string{}) == "high");
+  const auto& trans_cfg = cfg.plugins.at("cot-translation").config;
+  DSH_CHECK(trans_cfg.value("provider", std::string{}) == "deepseek-account");
+  DSH_CHECK(trans_cfg.value("target_language", std::string{}) == "ja");
+  DSH_CHECK(trans_cfg.value("deepseek_timeout_ms", 0) == 120000);
+  DSH_CHECK(trans_cfg.value("llm_timeout_ms", 0) == 90000);
+  DSH_CHECK(trans_cfg.value("llm_max_output_tokens", 0) == 4096);
+  const auto res = cs.lastResolution();
+  DSH_CHECK(res.hasDiagnostic(kConfigDiagUnsupportedSection, "unknown-section"));
+  DSH_CHECK(!res.hasDiagnostic(kConfigDiagUnsupportedSection, "auxiliary-model"));
+  bool retired_diag = false;
+  for (const auto& d : res.diagnostics) {
+    if (d.path.find("reportReasoningEffort") != std::string::npos ||
+        d.path.find("deepseekTimeoutMs") != std::string::npos ||
+        d.path.find("deepseekMaxOutputTokens") != std::string::npos) {
+      retired_diag = true;
+    }
+  }
+  DSH_CHECK(!retired_diag);
+
+  // 配置写回：脏辅助行原位更新 cordis.patch.yml，未知段保留；保存后运行期快照立即生效。
+  cfg.auxiliary_model.model = {AuxiliaryModelChoiceKind::Exact, "deepseek-official", "deepseek-flash"};
+  cfg.auxiliary_model.reasoning_effort = "max";
+  cfg.auxiliary_model.candidates = {{"deepseek-account", "deepseek-flash"}};
+  cfg.auxiliary_model.candidates_configured = true;
+  cfg.auxiliary_tasks["auto-review"].model = {AuxiliaryModelChoiceKind::Auxiliary, {}, {}};
+  cfg.auxiliary_tasks["auto-review"].reasoning_effort = "low";
+  DSH_CHECK(cs.save(cfg).ok());
+  const auto saved_settings = cs.auxiliarySettings();
+  DSH_CHECK(saved_settings.shared.model.kind == AuxiliaryModelChoiceKind::Exact &&
+            saved_settings.shared.reasoning_effort == std::optional<std::string>("max") &&
+            saved_settings.shared.candidates.size() == 1);
+  DSH_CHECK(saved_settings.tasks.at("auto-review").model.kind == AuxiliaryModelChoiceKind::Auxiliary &&
+            saved_settings.tasks.at("auto-review").reasoning_effort == std::optional<std::string>("low"));
+  {
+    std::ifstream in(cs.cordisPatchPath(), std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    DSH_CHECK(text.find("unknown-section") != std::string::npos);
+    DSH_CHECK(text.find("auxiliary-model-auto-review") != std::string::npos);
+    DSH_CHECK(text.find("max") != std::string::npos);
+  }
+  ConfigStore cs2(cfg_home.path);
+  auto loaded2 = cs2.load();
+  DSH_CHECK(loaded2.ok());
+  auto cfg2 = loaded2.value();
+  DSH_CHECK(cfg2.auxiliary_model.model.kind == AuxiliaryModelChoiceKind::Exact &&
+            cfg2.auxiliary_model.model.provider == "deepseek-official" &&
+            cfg2.auxiliary_model.model.model == "deepseek-flash" &&
+            cfg2.auxiliary_model.reasoning_effort == std::optional<std::string>("max") &&
+            cfg2.auxiliary_model.candidates_configured && cfg2.auxiliary_model.candidates.size() == 1);
+  const auto review_it2 = cfg2.auxiliary_tasks.find("auto-review");
+  DSH_CHECK(review_it2 != cfg2.auxiliary_tasks.end() &&
+            review_it2->second.model.kind == AuxiliaryModelChoiceKind::Auxiliary &&
+            review_it2->second.reasoning_effort == std::optional<std::string>("low"));
+  DSH_CHECK(cfg2.plugins.at("timeline").config.value("report_reasoning_effort", std::string{}) == "high");
+  DSH_CHECK(cfg2.plugins.at("cot-translation").config.value("provider", std::string{}) == "deepseek-account");
+
+  // 恢复默认：任务覆盖键删除、空段清理，不再出现在重新加载的任务表中。
+  cfg2.auxiliary_model = AuxiliaryModelSharedConfig{};
+  cfg2.auxiliary_tasks.erase("auto-review");
+  DSH_CHECK(cs2.save(cfg2).ok());
+  ConfigStore cs3(cfg_home.path);
+  auto loaded3 = cs3.load();
+  DSH_CHECK(loaded3.ok());
+  const auto& cfg3 = loaded3.value();
+  DSH_CHECK(cfg3.auxiliary_model.model.kind == AuxiliaryModelChoiceKind::Automatic &&
+            !cfg3.auxiliary_model.reasoning_effort.has_value() && !cfg3.auxiliary_model.candidates_configured);
+  DSH_CHECK(!cfg3.auxiliary_tasks.contains("auto-review"));
+  DSH_CHECK(cfg3.plugins.at("timeline").config.value("report_reasoning_effort", std::string{}) == "high");
+  DSH_CHECK(cfg3.plugins.at("cot-translation").config.value("provider", std::string{}) == "deepseek-account");
+
+  // 仅修改翻译限额也必须触发脏写回；恢复默认后移除新增键并重载成功。
+  {
+    ScopedTempDir lim_home("dsh_aux_limits_");
+    lim_home.writeText("profiles/desktop/cordis.patch.yml",
+                       "- id: cot-translation\n"
+                       "  config:\n"
+                       "    provider: llm\n");
+    ConfigStore lim_cs(lim_home.path);
+    auto lim_loaded = lim_cs.load();
+    DSH_CHECK(lim_loaded.ok());
+    auto lim_cfg = lim_loaded.value();
+    lim_cfg.plugins["cot-translation"].config["llm_timeout_ms"] = 90000;
+    lim_cfg.plugins["cot-translation"].config["llm_max_output_tokens"] = 4096;
+    DSH_CHECK(lim_cs.save(lim_cfg).ok());
+    {
+      std::ifstream in(lim_cs.cordisPatchPath(), std::ios::binary);
+      const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      DSH_CHECK(text.find("llmTimeoutMs: 90000") != std::string::npos);
+      DSH_CHECK(text.find("llmMaxOutputTokens: 4096") != std::string::npos);
+    }
+    ConfigStore lim_cs2(lim_home.path);
+    auto lim_loaded2 = lim_cs2.load();
+    DSH_CHECK(lim_loaded2.ok());
+    auto lim_cfg2 = lim_loaded2.value();
+    DSH_CHECK(lim_cfg2.plugins.at("cot-translation").config.value("provider", std::string{}) == "llm");
+    DSH_CHECK(lim_cfg2.plugins.at("cot-translation").config.value("llm_timeout_ms", 0) == 90000);
+    DSH_CHECK(lim_cfg2.plugins.at("cot-translation").config.value("llm_max_output_tokens", 0) == 4096);
+    lim_cfg2.plugins.at("cot-translation").config["llm_timeout_ms"] = 60000;
+    lim_cfg2.plugins.at("cot-translation").config["llm_max_output_tokens"] = 8192;
+    DSH_CHECK(lim_cs2.save(lim_cfg2).ok());
+    {
+      std::ifstream in(lim_cs2.cordisPatchPath(), std::ios::binary);
+      const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      DSH_CHECK(text.find("llmTimeoutMs") == std::string::npos);
+      DSH_CHECK(text.find("llmMaxOutputTokens") == std::string::npos);
+    }
+    ConfigStore lim_cs3(lim_home.path);
+    auto lim_loaded3 = lim_cs3.load();
+    DSH_CHECK(lim_loaded3.ok());
+    const auto& lim_cfg3 = lim_loaded3.value();
+    DSH_CHECK(!lim_cfg3.plugins.at("cot-translation").config.contains("llm_timeout_ms"));
+    DSH_CHECK(!lim_cfg3.plugins.at("cot-translation").config.contains("llm_max_output_tokens"));
+  }
+
+  // 请求级总时限：GenerateRequest.total_timeout_ms 原样落到 HTTP 传输层（与提供方 timeoutMs 取更紧者），idle 不舍入。
+  {
+    ScopedEnvVar key_env("DEEPSEEK_API_KEY", "test-key-for-timeout-capture");
+    ScopedTempDir timeout_home("dsh_aux_timeout_");
+    auto timeout_creds = std::make_shared<CredentialStore>(timeout_home.path);
+    auto http = std::make_shared<TimeoutCaptureTransport>();
+    ProviderRegistry timeout_registry(http, timeout_creds);
+    auto provider = timeout_registry.find("deepseek-official");
+    DSH_CHECK(provider != nullptr);
+    if (provider) {
+      auto req = makeSimpleReq("deepseek-flash", "off");
+      req.idle_timeout_ms = 7000;
+      req.total_timeout_ms = 9000;
+      req.disable_internal_retry = true;
+      auto res = provider->generateStream(req, [](const StreamChunk&) {}, std::stop_token{});
+      DSH_CHECK(!res.ok());
+      DSH_CHECK(http->calls == 1);
+      DSH_CHECK(http->seen_total_timeout_ms == 9000);
+      DSH_CHECK(http->seen_idle_timeout_ms == 7000);
+    }
+  }
+}
 }  // namespace
 
 int main() {
@@ -400,5 +785,6 @@ int main() {
   DSH_RUN_CASE("Unified RetryPolicy::shouldRetry", testUnifiedRetryPolicy);
   DSH_RUN_CASE("Official DeepSeek URL & OpenRouter cache control", testRouteHelpers);
   DSH_RUN_CASE("pi-ai 1.11 catalog, Gemini compat, schema retry", testPiAi111CatalogAndCompat);
+  DSH_RUN_CASE("Auxiliary model selector, preview, effort and config", testAuxiliaryModelSelectionAndConfig);
   return dsh::test::finishAndReturn("dsh_llm_reasoning_retry_tests");
 }

@@ -767,10 +767,14 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
       http_req.url = endpoint;
       http_req.body = body_json.dump();
       http_req.idle_timeout_ms = effective_req.idle_timeout_ms;
-      // timeoutMs 是整次请求超时预算，映射到传输层总超时。
-      if (profile_.timeout_ms.has_value() && *profile_.timeout_ms > 0) {
-        http_req.total_timeout_ms = *profile_.timeout_ms;
+      // 传输层总时限取提供方 timeoutMs 与调用方显式总时限中的更紧者；timeoutMs 是整次请求超时预算。
+      int64_t total_timeout_ms = 0;
+      if (profile_.timeout_ms.has_value() && *profile_.timeout_ms > 0) total_timeout_ms = *profile_.timeout_ms;
+      if (effective_req.total_timeout_ms > 0 &&
+          (total_timeout_ms == 0 || effective_req.total_timeout_ms < total_timeout_ms)) {
+        total_timeout_ms = effective_req.total_timeout_ms;
       }
+      http_req.total_timeout_ms = total_timeout_ms;
       http_req.allow_redirects = false;
       // 所有 LLM 请求统一发送产品 User-Agent
       http_req.headers.emplace_back("User-Agent", net::defaultUserAgent());

@@ -267,6 +267,18 @@ std::string resolveDeepSeekModelListingUrl(std::string_view base_url) {
   return std::string(origin) + "/models";
 }
 
+void applyBuiltinDeepSeekReasoningEfforts(compat::ModelDefinition& model) {
+  if (model.id == "deepseek-flash") {
+    model.reasoning_efforts_specified = true;
+    model.has_reasoning_efforts = true;
+    model.reasoning_efforts = {{"off", ""}, {"low", "low"}, {"high", "high"}, {"max", "max"}};
+  } else if (model.id == "deepseek-v4-pro") {
+    model.reasoning_efforts_specified = true;
+    model.has_reasoning_efforts = true;
+    model.reasoning_efforts = {{"off", ""}, {"low", "low"}, {"high", "high"}, {"max", "max"}};
+  }
+}
+
 Result<std::vector<compat::ModelDefinition>> parseDeepSeekModelListingJson(
     std::string_view json_body,
     std::string_view client_version) {
@@ -398,6 +410,7 @@ Result<std::vector<compat::ModelDefinition>> parseDeepSeekModelListingJson(
     // 解析可选模型选择器徽章（非法徽章仅忽略，绝不隐藏模型）
     m.badge = parseBadgeOf(row);
 
+    applyBuiltinDeepSeekReasoningEfforts(m);
     models.push_back(std::move(m));
   }
 
@@ -473,6 +486,7 @@ std::optional<std::vector<compat::ModelDefinition>> DsModelsCatalog::loadCached(
         }
         if (!b.empty()) m.badge = std::move(b);
       }
+      applyBuiltinDeepSeekReasoningEfforts(m);
       out.push_back(std::move(m));
     }
     if (out.empty()) return std::nullopt;

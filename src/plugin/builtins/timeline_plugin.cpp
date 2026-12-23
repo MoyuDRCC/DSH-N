@@ -5,6 +5,7 @@
 #include "plugin/services/observability_services.h"
 
 #include "base/crypto.h"
+#include "base/log.h"
 #include "base/time_utils.h"
 #include "base/utf.h"
 
@@ -49,6 +50,15 @@ bool validReportPeriods(const std::vector<int64_t>& periods) {
     prev = p;
   }
   return true;
+}
+
+// 退役字段 reportReasoningEffort 只在 Timeline 插件激活时阻断；未激活时配置可原样保留。
+Result<void> validateTimelineConfig(const nlohmann::json& cfg) {
+  if (cfg.is_object() && cfg.contains("report_reasoning_effort")) {
+    return Error::make(ErrorDomain::Format, "TIMELINE_INVALID_CONFIG",
+                       "Move reportReasoningEffort to config.reasoningEffort in the auxiliary-model-timeline-report entry.");
+  }
+  return Result<void>::success();
 }
 
 using namespace timeline_detail;
@@ -619,6 +629,10 @@ private:
 class TimelinePlugin final : public IPlugin {
 public:
   Result<void> activate(PluginContext& ctx) override {
+    if (auto check = validateTimelineConfig(ctx.config()); !check) {
+      DSH_LOG_ERROR("timeline", check.error().code + ": " + check.error().message);
+      return check.error();
+    }
     svc_ = std::make_shared<TimelineServiceImpl>();
     svc_->bindHost(ctx.sessionManagerPtr(), ctx.configStore());
     svc_->updateConfig(ctx.config());
@@ -627,7 +641,8 @@ public:
 
     auto svc = svc_;
     reports_ = std::make_shared<TimelineReportScheduler>(
-        ctx.providersPtr(), ctx.sessionManagerPtr(), ctx.configStore(), ctx.threadPool(), ctx.stopToken(),
+        ctx.providersPtr(), ctx.service<llm::AuxiliaryModelService>(), ctx.sessionManagerPtr(), ctx.configStore(),
+        ctx.threadPool(), ctx.stopToken(),
         [svc]() { return svc->snapshot(); },
         [svc](std::string_view sid, const nlohmann::json& payload) {
           const int64_t fallback = nowEpochMs();
@@ -728,6 +743,10 @@ public:
   }
 
   bool onConfigChanged(const nlohmann::json& new_config) override {
+    if (auto check = validateTimelineConfig(new_config); !check) {
+      DSH_LOG_ERROR("timeline", check.error().code + ": " + check.error().message);
+      return false;
+    }
     if (svc_) svc_->updateConfig(new_config);
     applyReportsConfig();
     return true;

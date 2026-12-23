@@ -5,6 +5,7 @@
 #include "compat/config_store.h"
 #include "compat/session_types.h"
 #include "llm/provider.h"
+#include "llm/auxiliary_model.h"
 #include "plugin/services/observability_services.h"
 
 #include <nlohmann/json.hpp>
@@ -34,6 +35,7 @@ public:
   using SnapshotFn = std::function<std::shared_ptr<const TimelineSnapshot>()>;
 
   TimelineReportScheduler(std::shared_ptr<llm::ProviderRegistry> providers,
+                          std::shared_ptr<llm::AuxiliaryModelService> auxiliary_model,
                           std::weak_ptr<agent::SessionManager> session_mgr,
                           std::shared_ptr<compat::ConfigStore> config_store,
                           ThreadPool* pool,
@@ -102,6 +104,7 @@ private:
   Result<nlohmann::json> runLlmSummary(const PendingJob& job);
 
   std::shared_ptr<llm::ProviderRegistry> providers_;
+  std::shared_ptr<llm::AuxiliaryModelService> auxiliary_model_;
   std::weak_ptr<agent::SessionManager> session_mgr_;
   std::shared_ptr<compat::ConfigStore> config_store_;
   ThreadPool* pool_ = nullptr;

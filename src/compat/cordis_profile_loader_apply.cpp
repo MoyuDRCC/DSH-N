@@ -67,6 +67,117 @@ void ConfigMapper::applyConfig(const ConfigFragment& frag) {
     return;
   }
 
+  // 辅助模型：共享行与各任务独立行（auxiliary-model / auxiliary-model-<task>）。
+  // 形状在加载期校验；调用期的模型能力（reasoning 等级）由 LLM 选择器再验证。
+  if (rid == "auxiliary-model" || isAuxiliaryTaskRowId(rid)) {
+    auto parseExact = [](const OJson& v, std::string& provider_out, std::string& model_out) -> bool {
+      if (!v.is_object()) return false;
+      const auto pit = v.find("provider");
+      const auto mit = v.find("model");
+      if (pit == v.end() || mit == v.end() || !pit->is_string() || !mit->is_string()) return false;
+      const std::string p = pit->get<std::string>();
+      const std::string m = mit->get<std::string>();
+      if (p.empty() || m.empty()) return false;
+      provider_out = p;
+      model_out = m;
+      return true;
+    };
+    auto invalid = [&](const std::string& path, std::string msg) {
+      diag(kConfigDiagInvalidValue, path, std::move(msg));
+    };
+    if (rid == "auxiliary-model") {
+      AuxiliaryModelSharedConfig& shared = cfg_.auxiliary_model;
+      for (auto it = obj.begin(); it != obj.end(); ++it) {
+        const std::string& k = it.key();
+        const OJson& v = it.value();
+        if (k == "model") {
+          std::string p, m;
+          if (v.is_string() && v.get<std::string>() == "automatic") {
+            shared.model = AuxiliaryModelChoice{AuxiliaryModelChoiceKind::Automatic, {}, {}};
+            put(rid + "." + k);
+          } else if (parseExact(v, p, m)) {
+            shared.model = AuxiliaryModelChoice{AuxiliaryModelChoiceKind::Exact, p, m};
+            put(rid + "." + k);
+          } else {
+            invalid(rid + "." + k, "auxiliary-model.model must be 'automatic' or an object with non-empty provider and model");
+          }
+        } else if (k == "reasoningEffort") {
+          if (v.is_null()) {
+            shared.reasoning_effort.reset();
+            put(rid + "." + k);
+          } else if (v.is_string() && !v.get_ref<const std::string&>().empty()) {
+            shared.reasoning_effort = v.get<std::string>();
+            put(rid + "." + k);
+          } else {
+            invalid(rid + "." + k, "auxiliary-model.reasoningEffort must be a non-empty string");
+          }
+        } else if (k == "candidates") {
+          if (!v.is_array()) {
+            invalid(rid + "." + k, "auxiliary-model.candidates must be a sequence of {provider, model}");
+          } else {
+            std::vector<AuxiliaryModelRoute> parsed;
+            for (size_t i = 0; i < v.size(); ++i) {
+              std::string p, m;
+              if (parseExact(v[i], p, m)) {
+                parsed.push_back({std::move(p), std::move(m)});
+              } else {
+                invalid(rid + ".candidates[" + std::to_string(i) + "]",
+                        "auxiliary-model candidate must be an object with non-empty provider and model");
+              }
+            }
+            shared.candidates = std::move(parsed);
+            shared.candidates_configured = true;
+            put(rid + "." + k);
+          }
+        } else {
+          unknownField(src, rid + "." + k);
+        }
+      }
+      return;
+    }
+    const std::string suffix = rid.substr(std::string("auxiliary-model-").size());
+    AuxiliaryModelTaskConfig& task = cfg_.auxiliary_tasks[suffix];
+    for (auto it = obj.begin(); it != obj.end(); ++it) {
+      const std::string& k = it.key();
+      const OJson& v = it.value();
+      if (k == "model") {
+        if (v.is_string()) {
+          const std::string s = v.get<std::string>();
+          if (s == "primary") {
+            task.model = AuxiliaryModelChoice{AuxiliaryModelChoiceKind::Primary, {}, {}};
+            put(rid + "." + k);
+          } else if (s == "auxiliary") {
+            task.model = AuxiliaryModelChoice{AuxiliaryModelChoiceKind::Auxiliary, {}, {}};
+            put(rid + "." + k);
+          } else {
+            invalid(rid + "." + k, rid + ".model must be 'primary', 'auxiliary' or an object with non-empty provider and model");
+          }
+        } else {
+          std::string p, m;
+          if (parseExact(v, p, m)) {
+            task.model = AuxiliaryModelChoice{AuxiliaryModelChoiceKind::Exact, p, m};
+            put(rid + "." + k);
+          } else {
+            invalid(rid + "." + k, rid + ".model must be 'primary', 'auxiliary' or an object with non-empty provider and model");
+          }
+        }
+      } else if (k == "reasoningEffort") {
+        if (v.is_null()) {
+          task.reasoning_effort.reset();
+          put(rid + "." + k);
+        } else if (v.is_string() && !v.get_ref<const std::string&>().empty()) {
+          task.reasoning_effort = v.get<std::string>();
+          put(rid + "." + k);
+        } else {
+          invalid(rid + "." + k, rid + ".reasoningEffort must be a non-empty string");
+        }
+      } else {
+        unknownField(src, rid + "." + k);
+      }
+    }
+    return;
+  }
+
   if (rid == "agent-default-model") {
     for (auto it = obj.begin(); it != obj.end(); ++it) {
       const std::string& k = it.key();
@@ -424,6 +535,10 @@ void ConfigMapper::applyConfig(const ConfigFragment& frag) {
             tcfg["reports_enabled"] = *b;
             put(rid + "." + k);
           }
+        } else if (k == "reportReasoningEffort") {
+          // 退役字段：加载期保留进 timeline 插件配置，仅在该插件激活时由插件校验阻断并给出迁移诊断。
+          tcfg["report_reasoning_effort"] = nlohmann::json::parse(v.dump(), nullptr, false);
+          put(rid + "." + k);
         } else {
           unknownField(src, rid + "." + k);
         }
@@ -432,22 +547,37 @@ void ConfigMapper::applyConfig(const ConfigFragment& frag) {
     return;
   }
 
-  if (rid == "cot-translation") {
+  if (rid == "cot-translation" || rid == "translator") {
+    auto& pcfg = ensurePluginConfig(cfg_, "cot-translation");
     for (auto it = obj.begin(); it != obj.end(); ++it) {
       const std::string& k = it.key();
       const OJson& v = it.value();
       const std::string s = scalarText(v);
       if (k == "provider") {
         if (!v.is_null() && !s.empty()) {
-          ensurePluginConfig(cfg_, "cot-translation")["provider"] = s;
+          pcfg["provider"] = s;
           put(rid + "." + k);
         }
       } else if (k == "targetLanguage") {
         if (!v.is_null() && !s.empty()) {
-          ensurePluginConfig(cfg_, "cot-translation")["target_language"] =
+          pcfg["target_language"] =
               s == "zh" ? "zh-CN" : (s == "en-US" ? "en" : s);
           put(rid + "." + k);
         }
+      } else if (k == "llmTimeoutMs" || k == "llmMaxOutputTokens" || k == "deepseekTimeoutMs" ||
+                 k == "deepseekMaxOutputTokens") {
+        // 旧 deepseek* 字段同样保留为独立键，由翻译插件激活时区分默认/非默认并阻断。
+        const auto n = asInt(v);
+        if (!n || *n <= 0) {
+          invalidValue(src, rid + "." + k, k + " must be a positive integer");
+          continue;
+        }
+        const char* dst = k == "llmTimeoutMs" ? "llm_timeout_ms"
+                          : k == "llmMaxOutputTokens" ? "llm_max_output_tokens"
+                          : k == "deepseekTimeoutMs" ? "deepseek_timeout_ms"
+                                                       : "deepseek_max_output_tokens";
+        pcfg[dst] = *n;
+        put(rid + "." + k);
       } else {
         unknownField(src, rid + "." + k);
       }

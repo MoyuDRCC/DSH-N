@@ -103,6 +103,8 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
   const bool dirty_agent_loop = !samePluginConfigOnly(cfg, baseline, "agent-loop");
   const bool dirty_shell = !samePluginConfigOnly(cfg, baseline, "shell");
   const bool dirty_timeline = !samePluginConfigOnly(cfg, baseline, "timeline");
+  const bool dirty_auxiliary =
+      (cfg.auxiliary_model != baseline.auxiliary_model) || (cfg.auxiliary_tasks != baseline.auxiliary_tasks);
   // Windows 默认启用 ui-cua，其余平台默认关闭；恢复平台默认值时清理对应键，反向设置时必须持久写入
   auto cuaEnabled = [](const NativeUiConfig& c) {
     const auto* st = findPluginState(c, "computer-use");
@@ -182,7 +184,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
       dirty_action_cards || dirty_session_log || dirty_default_model || dirty_preset ||
       dirty_permission || dirty_deepseek || dirty_providers ||
       dirty_subagent || dirty_web || dirty_cot || dirty_market ||
-      dirty_agent_loop || dirty_shell || dirty_timeline || dirty_ui_cua || dirty_cua_windows;
+      dirty_agent_loop || dirty_shell || dirty_timeline || dirty_auxiliary || dirty_ui_cua || dirty_cua_windows;
   if (!any_dirty) {
     return false;
   }
@@ -548,18 +550,95 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
     }});
   }
 
+  if (dirty_auxiliary) {
+    // 辅助模型共享行与任务行：仅回写变更行；恢复默认时删除对应键，空段由 YAML 助手清理。
+    auto appendChoiceBlock = [](std::vector<std::string>& out, const AuxiliaryModelChoice& choice) {
+      if (choice.kind == AuxiliaryModelChoiceKind::Exact) {
+        out.push_back("    model:");
+        out.push_back("      provider: " + yaml::formatScalar(choice.provider));
+        out.push_back("      model: " + yaml::formatScalar(choice.model));
+      }
+    };
+    auto appendReasoningEffort = [](std::vector<std::string>& out, const std::optional<std::string>& effort) {
+      if (effort.has_value()) out.push_back("    reasoningEffort: " + yaml::formatScalar(*effort));
+    };
+    if (cfg.auxiliary_model != baseline.auxiliary_model) {
+      const auto& shared = cfg.auxiliary_model;
+      std::vector<std::string> model_blk;
+      if (shared.model.kind == AuxiliaryModelChoiceKind::Exact) appendChoiceBlock(model_blk, shared.model);
+      any_changed |= yaml::patchConfigSubBlock(lines, "auxiliary-model", "@deepseek-ai/dsh-auxiliary-model",
+                                               "model", model_blk);
+      std::vector<std::string> effort_blk;
+      appendReasoningEffort(effort_blk, shared.reasoning_effort);
+      any_changed |= yaml::patchConfigSubBlock(lines, "auxiliary-model", "@deepseek-ai/dsh-auxiliary-model",
+                                               "reasoningEffort", effort_blk);
+      std::vector<std::string> candidates_blk;
+      if (shared.candidates_configured) {
+        if (shared.candidates.empty()) {
+          candidates_blk.push_back("    candidates: []");
+        } else {
+          candidates_blk.push_back("    candidates:");
+          for (const auto& c : shared.candidates) {
+            candidates_blk.push_back("      - provider: " + yaml::formatScalar(c.provider));
+            candidates_blk.push_back("        model: " + yaml::formatScalar(c.model));
+          }
+        }
+      }
+      any_changed |= yaml::patchConfigSubBlock(lines, "auxiliary-model", "@deepseek-ai/dsh-auxiliary-model",
+                                               "candidates", candidates_blk);
+    }
+    std::vector<std::string> task_ids;
+    for (const auto& [id, _] : cfg.auxiliary_tasks) task_ids.push_back(id);
+    for (const auto& [id, _] : baseline.auxiliary_tasks) {
+      if (std::find(task_ids.begin(), task_ids.end(), id) == task_ids.end()) task_ids.push_back(id);
+    }
+    for (const auto& id : task_ids) {
+      const auto cit = cfg.auxiliary_tasks.find(id);
+      const auto bit = baseline.auxiliary_tasks.find(id);
+      const AuxiliaryModelTaskConfig* next = cit == cfg.auxiliary_tasks.end() ? nullptr : &cit->second;
+      const AuxiliaryModelTaskConfig* prev = bit == baseline.auxiliary_tasks.end() ? nullptr : &bit->second;
+      const AuxiliaryModelTaskConfig empty_task;
+      const AuxiliaryModelTaskConfig& a = next ? *next : empty_task;
+      const AuxiliaryModelTaskConfig& b = prev ? *prev : empty_task;
+      if (a == b) continue;
+      const std::string row_id = "auxiliary-model-" + id;
+      std::vector<std::string> model_blk;
+      if (a.model.kind == AuxiliaryModelChoiceKind::Primary) {
+        model_blk.push_back("    model: primary");
+      } else if (a.model.kind == AuxiliaryModelChoiceKind::Auxiliary) {
+        model_blk.push_back("    model: auxiliary");
+      } else if (a.model.kind == AuxiliaryModelChoiceKind::Exact) {
+        appendChoiceBlock(model_blk, a.model);
+      }
+      any_changed |= yaml::patchConfigSubBlock(lines, row_id, "@deepseek-ai/dsh-auxiliary-model/slot",
+                                               "model", model_blk);
+      std::vector<std::string> effort_blk;
+      appendReasoningEffort(effort_blk, a.reasoning_effort);
+      any_changed |= yaml::patchConfigSubBlock(lines, row_id, "@deepseek-ai/dsh-auxiliary-model/slot",
+                                               "reasoningEffort", effort_blk);
+    }
+  }
+
   if (dirty_cot) {
     const auto* st = findPluginState(cfg, "cot-translation");
     const nlohmann::json pc = (st && st->config.is_object()) ? st->config : nlohmann::json::object();
     const std::string prov = jsonStrOr(pc, "provider");
     std::string lang = jsonStrOr(pc, "target_language");
     if (lang == "zh-CN") lang = "zh";
+    const auto readInt = [&pc](const char* key, int64_t fallback) {
+      const auto it = pc.find(key);
+      return it != pc.end() && it->is_number_integer() ? it->get<int64_t>() : fallback;
+    };
+    const int64_t llmTimeoutMs = std::clamp<int64_t>(readInt("llm_timeout_ms", 60'000), 1, 2'147'483'647);
+    const int64_t llmMaxOutputTokens = std::clamp<int64_t>(readInt("llm_max_output_tokens", 8192), 1, 1'048'576);
     any_changed |= yaml::patchSectionInPlace(lines, {
         "cot-translation",
         "@deepseek-ai/dsh-experimental-client-ui-cot-translation",
         {
             {"provider", prov, prov.empty() || prov == "bing", false, true},
             {"targetLanguage", lang, lang.empty() || lang == "auto", false, true},
+            {"llmTimeoutMs", std::to_string(llmTimeoutMs), llmTimeoutMs == 60'000, false, true},
+            {"llmMaxOutputTokens", std::to_string(llmMaxOutputTokens), llmMaxOutputTokens == 8192, false, true},
         },
     });
   }

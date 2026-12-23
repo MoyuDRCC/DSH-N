@@ -57,6 +57,7 @@ public:
                                                  std::stop_token)>;
   std::vector<StepFn> steps;
   size_t call_idx = 0;
+  std::optional<dsh::llm::ModelSelection> last_review_selection;
 
   dsh::llm::ProviderInfo info() const override {
     dsh::compat::ModelDefinition m;
@@ -69,6 +70,7 @@ public:
                                    const dsh::llm::ChunkCallback& cb,
                                    std::stop_token stop) override {
     if (req.system_prompt.starts_with("REVIEW_POLICY")) {
+      last_review_selection = req.selection;
       cb({dsh::llm::StreamChunk::Kind::TextDelta, 10, 0, R"({"risk":"low","decision":"allow"})", "", "", std::nullopt, ""});
       cb({dsh::llm::StreamChunk::Kind::FinishReason, 12, 0, "", "", "", std::nullopt, "stop"});
       return dsh::Result<void>::success();
@@ -220,7 +222,8 @@ void testAutoReviewAndMonotonicApproval() {
   hdr.created_at_ms = 1000;
   hdr.cwd = ws;
   dsh::agent::AgentOptions opts;
-  opts.selection = {"mock", "mock-model", "off", 1024};
+  // 主会话带高推理等级/较小输出上限，用于验证审查请求不继承主会话的采样控制。
+  opts.selection = {"mock", "mock-model", "high", 1024};
   opts.workspace_root = ws;
   opts.approval_policy = "auto";
   auto loop = h.session_mgr->createAndAttach(hdr, opts).value();
@@ -263,6 +266,14 @@ void testAutoReviewAndMonotonicApproval() {
     if (m.tool_call_id == "c4" && m.is_error && m.content[0].text.find("User denied") != std::string::npos) c4_asked = true;
   }
   CHECK(c1_ok && c2_blocked && c3_asked && c4_asked);
+  CHECK(h.mock_llm->last_review_selection.has_value());
+  if (h.mock_llm->last_review_selection.has_value()) {
+    const auto& review_sel = *h.mock_llm->last_review_selection;
+    CHECK(review_sel.provider == "mock" && review_sel.model == "mock-model");
+    CHECK(review_sel.reasoning_effort == "off");
+    CHECK(review_sel.max_tokens == 8192);
+    CHECK(review_sel.temperature.has_value() && *review_sel.temperature == 0.0);
+  }
 }
 
 // 3) 测试真实 Git Worktree 创建/切换/退出与会话级 World 隔离
@@ -617,6 +628,36 @@ void testOptionalPluginListingRule() {
   CHECK(dsh::plugin::isVisibleInPluginsPage(gated));
 }
 
+
+// 5) 已退役翻译/时间线字段只在对应插件激活时阻断，且阻断文案给出迁移落点。
+void testRetiredFieldsOnlyBlockActivePlugins() {
+  {
+    TestHarness h;
+    dsh::plugin::registerHeadlessBuiltinPlugins(*h.plugin_mgr, {});
+    h.plugin_mgr->startAll();
+    CHECK(h.plugin_mgr->updatePluginConfig("timeline", {{"report_reasoning_effort", "high"}}).ok());
+    auto enabled = h.plugin_mgr->setPluginEnabled("timeline", true);
+    CHECK(!enabled.ok());
+    CHECK(enabled.error().message.find("auxiliary-model-timeline-report") != std::string::npos);
+  }
+  {
+    TestHarness h;
+    dsh::plugin::registerHeadlessBuiltinPlugins(*h.plugin_mgr, {});
+    h.plugin_mgr->startAll();
+    CHECK(h.plugin_mgr->updatePluginConfig("cot-translation", {{"provider", "llm"}, {"deepseek_timeout_ms", 120000}}).ok());
+    auto enabled = h.plugin_mgr->setPluginEnabled("cot-translation", true);
+    CHECK(!enabled.ok());
+    CHECK(enabled.error().message.find("llmTimeoutMs") != std::string::npos);
+    CHECK(h.plugin_mgr->updatePluginConfig("cot-translation", {{"deepseek_timeout_ms", 60000}, {"provider", "deepseek-account"}}).ok());
+    enabled = h.plugin_mgr->setPluginEnabled("cot-translation", true);
+    CHECK(!enabled.ok());
+    CHECK(enabled.error().message.find("auxiliary-model-translation") != std::string::npos);
+    CHECK(h.plugin_mgr->updatePluginConfig("cot-translation", {{"provider", "llm"}}).ok());
+    enabled = h.plugin_mgr->setPluginEnabled("cot-translation", true);
+    CHECK(enabled.ok());
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -631,6 +672,8 @@ int main() {
     testWorktreeSessionIsolation();
     std::cout << "[4/4] testAllRemainingPluginsAndBundleLoader..." << std::endl;
     testAllRemainingPluginsAndBundleLoader();
+    std::cout << "[5/5] testRetiredFieldsOnlyBlockActivePlugins..." << std::endl;
+    testRetiredFieldsOnlyBlockActivePlugins();
   } catch (const std::exception& ex) {
     std::cerr << "[FATAL] Uncaught exception: " << ex.what() << std::endl;
     return 1;

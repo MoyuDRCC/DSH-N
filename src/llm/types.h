@@ -195,6 +195,7 @@ struct GenerateRequest {
   std::vector<Message> messages;
   std::vector<ToolSchema> tools;
   int64_t idle_timeout_ms = 60'000;
+  int64_t total_timeout_ms = 0;  // 单次请求总时限（覆盖建连、等待与完整响应体；0 不额外限制）
   bool disable_internal_retry = false;  // 由 AgentLoop 顶层接管并落盘单次尝试与重试事件时置 true
   DeepSeekHarnessExt deepseek_ext;
   std::function<void(std::string)> on_prefix_digest;  // Anthropic Messages 请求前缀摘要回调（用于签名绑定）

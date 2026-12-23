@@ -2,6 +2,7 @@
 
 #include "agent/subagent_events.h"
 #include "compat/paths.h"
+#include "llm/auxiliary_model.h"
 #include "plugin/services/external_plugin_service.h"
 #include "plugin/services/ui_contribution_store.h"
 
@@ -103,6 +104,11 @@ PluginManager::PluginManager(PluginHostServices host)
       contrib->configureCacheDir(compat::nativeDataDir(host_.dsh_home));
     }
     host_.service_registry->put<UiContributionStore>(std::move(contrib));
+  }
+  // 共享辅助模型选择器：四个内建消费者通过 ServiceRegistry 取用同一实例，按 ConfigStore 最新快照解析。
+  if (!host_.service_registry->get<llm::AuxiliaryModelService>()) {
+    host_.service_registry->put<llm::AuxiliaryModelService>(
+        std::make_shared<llm::AuxiliaryModelService>(host_.config_store, host_.providers));
   }
   host_.service_registry->put<PluginAdminService>(std::make_shared<PluginAdminServiceImpl>(this, alive_));
   auto alive = alive_;

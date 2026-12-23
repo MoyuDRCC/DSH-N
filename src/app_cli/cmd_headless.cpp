@@ -6,6 +6,7 @@
 #include "base/log.h"
 #include "base/time_utils.h"
 #include "base/utf.h"
+#include "llm/auxiliary_model.h"
 #include "plugin/services/mcp_manager_service.h"
 #include "proto/rpc/stdio_frame_channel.h"
 
@@ -424,6 +425,42 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
     for (const auto& l : c.lsp_servers) {
       lsps.push_back({{"languageId", l.language_id}, {"command", l.command}, {"args", l.args}});
     }
+    auto choiceJson = [](const compat::AuxiliaryModelChoice& choice) -> nlohmann::json {
+      switch (choice.kind) {
+        case compat::AuxiliaryModelChoiceKind::Automatic: return "automatic";
+        case compat::AuxiliaryModelChoiceKind::Primary: return "primary";
+        case compat::AuxiliaryModelChoiceKind::Auxiliary: return "auxiliary";
+        case compat::AuxiliaryModelChoiceKind::Exact:
+          return {{"provider", choice.provider}, {"model", choice.model}};
+        case compat::AuxiliaryModelChoiceKind::Default: break;
+      }
+      return "default";
+    };
+    auto taskJson = [&choiceJson](const compat::AuxiliaryModelTaskConfig& task) {
+      return nlohmann::json{{"model", choiceJson(task.model)},
+                            {"reasoningEffort", task.reasoning_effort ? nlohmann::json(*task.reasoning_effort) : nlohmann::json(nullptr)}};
+    };
+    nlohmann::json auxiliary_tasks = nlohmann::json::object();
+    for (const auto& desc : llm::auxiliaryTaskDescriptors()) {
+      const auto it = c.auxiliary_tasks.find(desc.id);
+      auxiliary_tasks[desc.id] = taskJson(it == c.auxiliary_tasks.end() ? compat::AuxiliaryModelTaskConfig{} : it->second);
+    }
+    for (const auto& [id, task] : c.auxiliary_tasks) {
+      if (!auxiliary_tasks.contains(id)) auxiliary_tasks[id] = taskJson(task);
+    }
+    nlohmann::json auxiliary_candidates = nlohmann::json::array();
+    const auto& candidates = c.auxiliary_model.candidates_configured ? c.auxiliary_model.candidates
+                                                                     : llm::defaultAuxiliaryCandidates();
+    for (const auto& candidate : candidates) {
+      auxiliary_candidates.push_back({{"provider", candidate.provider}, {"model", candidate.model}});
+    }
+    nlohmann::json auxiliary_model = {
+        {"model", choiceJson(c.auxiliary_model.model)},
+        {"reasoningEffort", c.auxiliary_model.reasoning_effort ? nlohmann::json(*c.auxiliary_model.reasoning_effort)
+                                                                : nlohmann::json(nullptr)},
+        {"candidatesConfigured", c.auxiliary_model.candidates_configured},
+        {"candidates", std::move(auxiliary_candidates)},
+    };
     return {
         {"defaultProvider", c.default_provider},
         {"defaultModel", c.default_model},
@@ -437,6 +474,8 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
         {"themePreference", c.theme_preference},
         {"mcpServers", std::move(mcps)},
         {"lspServers", std::move(lsps)},
+        {"auxiliaryModel", std::move(auxiliary_model)},
+        {"auxiliaryTasks", std::move(auxiliary_tasks)},
     };
   };
   if (dump_config_schema) {
@@ -455,6 +494,8 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
             {"maxSubagentDepth", {{"type", "integer"}, {"minimum", 0}}},
             {"mcpServers", {{"type", "array"}}},
             {"lspServers", {{"type", "array"}}},
+            {"auxiliaryModel", {{"type", "object"}}},
+            {"auxiliaryTasks", {{"type", "object"}}},
         }},
     };
     std::cout << schema.dump(2) << '\n';

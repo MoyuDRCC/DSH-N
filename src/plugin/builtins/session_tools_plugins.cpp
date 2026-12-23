@@ -2,6 +2,8 @@
 
 #include "agent/multi/subagent.h"
 #include "base/utf.h"
+#include "base/log.h"
+#include "llm/auxiliary_model.h"
 
 #include <algorithm>
 #include <atomic>
@@ -306,12 +308,13 @@ public:
     ctx.defer([state]() { state->shutdownAndDrain(); });
     std::weak_ptr<agent::SessionManager> weak_smgr = ctx.sessionManagerPtr();
     auto providers = ctx.providersPtr();
+    auto aux_model = ctx.service<llm::AuxiliaryModelService>();
     ThreadPool* pool = ctx.threadPool();
 
     ctx.on<agent::SessionDisposedNotice>([state](const agent::SessionDisposedNotice& ev) {
       state->disposeSession(ev.session_id);
     });
-    ctx.on<agent::SessionEventNotice>([weak_smgr, providers, pool, state](const agent::SessionEventNotice& notice) {
+    ctx.on<agent::SessionEventNotice>([weak_smgr, providers, aux_model, pool, state](const agent::SessionEventNotice& notice) {
       if (notice.event.type != "user/message" || notice.session.delegation_depth > 0 || !notice.event.data.is_object()) return;
       if (notice.event.data.contains("source") && notice.event.data["source"].is_object() &&
           notice.event.data["source"].value("kind", std::string{}) != "user") return;
@@ -374,7 +377,7 @@ public:
         state->finishRequest(sid, my_gen);
       });
 
-      pool->post([weak_smgr, providers, state, g = std::move(guard), sid, my_gen,
+      pool->post([weak_smgr, providers, aux_model, state, g = std::move(guard), sid, my_gen,
                   req_stop_src = std::move(req_stop_src),
                   current_title = std::move(current_title), human_msgs = std::move(human_msgs)]() {
         std::stop_callback global_cb(state->stop_src.get_token(),
@@ -385,26 +388,19 @@ public:
         if (!smgr_bg) return;
         auto live = smgr_bg->findLiveSession(sid);
         if (!live) return;
-        const auto sel = live->options().selection;
-        auto prov = providers->find(sel.provider);
+        const auto primary = live->options().selection;
+        auto selection = aux_model->resolve("session-title", compat::AuxiliaryModelRoute{primary.provider, primary.model});
+        if (!selection) {
+          DSH_LOG_WARN("session-title", "title skipped: " + selection.error().code + ": " + selection.error().message);
+          return;
+        }
+        const auto& chosen = selection.value();
+        auto prov = providers->find(chosen.provider);
         if (!prov) return;
 
-        // 选取目标模型支持的最低推理强度（优先 off -> minimal -> low）
-        std::string effort = "off";
-        auto mdef = providers->findModelDefinition(sel.provider, sel.model);
-        if (!mdef) for (const auto& m : prov->info().models) if (m.id == sel.model) { mdef = m; break; }
-        if (mdef && mdef->has_reasoning_efforts) {
-          auto hasLv = [&](std::string_view lv) {
-            for (const auto& [k, _] : mdef->reasoning_efforts) if (k == lv) return true;
-            return false;
-          };
-          if (hasLv("off")) effort = "off";
-          else if (hasLv("minimal")) effort = "minimal";
-          else if (hasLv("low")) effort = "low";
-        }
-
         llm::GenerateRequest req;
-        req.selection = sel; req.selection.reasoning_effort = std::move(effort); req.selection.max_tokens = 96;
+        // 辅助路由不继承主对话采样控制；标题默认使用所选模型最低推理等级（未声明等级时保持 off 兼容）。
+        req.selection = {chosen.provider, chosen.model, chosen.reasoning_effort.value_or("off"), 96, std::nullopt};
         req.system_prompt = buildAllPromptsTitleSystemPrompt(!current_title.empty());
         const std::string framed = !current_title.empty()
                                        ? ("Update the session title from this JSON object:\n" +

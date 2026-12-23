@@ -1,5 +1,6 @@
 add_library(dsh_llm STATIC
   types.cpp
+  auxiliary_model.cpp
   replay_transform.cpp
   messages_protocol.cpp
   openai_protocol.cpp

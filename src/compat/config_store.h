@@ -169,6 +169,43 @@ struct PluginSavedState {
   nlohmann::json config = nlohmann::json::object();
 };
 
+// ---- 辅助模型共享选择器配置（来源：cordis.patch.yml 的 auxiliary-model* / translator 行） ----
+
+// 任务/共享行选择模型的四种含义：Default 表示沿用任务声明策略（仅任务行），Automatic 仅共享行使用。
+enum class AuxiliaryModelChoiceKind : uint8_t { Default, Automatic, Primary, Auxiliary, Exact };
+
+struct AuxiliaryModelRoute {
+  std::string provider;
+  std::string model;
+  bool operator==(const AuxiliaryModelRoute&) const = default;
+};
+
+struct AuxiliaryModelChoice {
+  AuxiliaryModelChoiceKind kind = AuxiliaryModelChoiceKind::Default;
+  std::string provider;  // 仅 Exact 有效
+  std::string model;     // 仅 Exact 有效
+  bool operator==(const AuxiliaryModelChoice&) const = default;
+};
+
+struct AuxiliaryModelSharedConfig {
+  AuxiliaryModelChoice model{AuxiliaryModelChoiceKind::Automatic, {}, {}};
+  std::optional<std::string> reasoning_effort;
+  std::vector<AuxiliaryModelRoute> candidates;
+  bool candidates_configured = false;  // 区分“未配置用默认候选”与“显式空候选”
+  bool operator==(const AuxiliaryModelSharedConfig&) const = default;
+};
+
+struct AuxiliaryModelTaskConfig {
+  AuxiliaryModelChoice model;  // Default = 沿用任务声明策略
+  std::optional<std::string> reasoning_effort;
+  bool operator==(const AuxiliaryModelTaskConfig&) const = default;
+};
+
+struct AuxiliaryModelSettings {
+  AuxiliaryModelSharedConfig shared;
+  std::unordered_map<std::string, AuxiliaryModelTaskConfig> tasks;
+};
+
 struct NativeUiConfig {
   bool dark_theme = true;
   std::string language = "zh-CN";
@@ -219,6 +256,9 @@ struct NativeUiConfig {
   std::string default_provider = "deepseek-official";
   std::string default_model = "deepseek-flash";
   std::string default_reasoning_effort = "off";
+  // 辅助模型自 cordis.patch.yml 的 auxiliary-model* 行读入，唯一事实源仍是共享 patch
+  AuxiliaryModelSharedConfig auxiliary_model;
+  std::unordered_map<std::string, AuxiliaryModelTaskConfig> auxiliary_tasks;
   std::string default_permission_mode = "workspace-write";
   std::string default_agent_preset = "standard";
   std::string deepseek_base_url;
@@ -306,6 +346,8 @@ public:
   Result<NativeUiConfig> load() const;
   // 最近一次 load()/resolve()/reloadSharedIfModified() 的来源与诊断快照（供设置界面/诊断命令展示）
   ConfigResolution lastResolution() const;
+  // 辅助模型共享配置与各任务行的当前快照（小对象拷贝，供 LLM 调用发起时读取）
+  AuxiliaryModelSettings auxiliarySettings() const;
   Result<void> save(const NativeUiConfig& cfg) const;
   // 仅原位更新 dsh-native/config.json 中的更新渠道与解锁标志（线程安全、不触碰其他字段或 cordis.patch.yml）
   Result<void> saveNativeUpdateFields(std::string_view channel, bool unlocked) const;

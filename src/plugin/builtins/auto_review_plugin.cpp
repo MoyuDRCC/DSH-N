@@ -1,5 +1,6 @@
 #include "plugin/builtins/builtin_registrars.h"
 
+#include "llm/auxiliary_model.h"
 #include "llm/types.h"
 
 #include <algorithm>
@@ -430,6 +431,7 @@ class AutoReviewPlugin final : public IPlugin {
 public:
   Result<void> activate(PluginContext& ctx) override {
     auto providers = ctx.providersPtr();
+    auto aux_model = ctx.service<llm::AuxiliaryModelService>();
     auto tools_reg = ctx.toolsPtr();
     auto cfg_store = ctx.configStore();
     std::weak_ptr<agent::SessionManager> weak_smgr = ctx.sessionManagerPtr();
@@ -467,8 +469,8 @@ public:
     }
 
     ctx.intercept<agent::ToolPreExecuteContext>(
-        [providers, tools_reg, cfg_store, weak_smgr, tracked, stop](agent::ToolPreExecuteContext& pre,
-                                                                    const std::function<void()>& next) {
+        [providers, aux_model, tools_reg, cfg_store, weak_smgr, tracked, stop](agent::ToolPreExecuteContext& pre,
+                                                                               const std::function<void()>& next) {
           if (!pre.session_id.empty()) {
             std::scoped_lock lk(tracked->mu);
             tracked->ids.insert(pre.session_id);
@@ -509,11 +511,17 @@ public:
             return;
           }
 
-          // 审查器提供方缺失、网络错误或输出协议违规均严格 Fail-Closed 硬拒绝（绝不降级弹窗）
+          // 审查器提供方缺失、路由/推理等级选择失败、网络错误或输出协议违规均严格 Fail-Closed 硬拒绝。
           const auto sel = live_opts.selection;
-          auto prov = (providers && !sel.provider.empty() && !sel.model.empty())
-                          ? providers->find(sel.provider)
-                          : nullptr;
+          auto selection = aux_model->resolve("auto-review", compat::AuxiliaryModelRoute{sel.provider, sel.model});
+          if (!selection) {
+            pre.propose(agent::ApprovalDecision::Deny,
+                        "AUTO_REVIEW_FAILED: " + selection.error().code + ": " + selection.error().message);
+            next();
+            return;
+          }
+          const auto& chosen = selection.value();
+          auto prov = providers ? providers->find(chosen.provider) : nullptr;
           if (!prov) {
             pre.propose(agent::ApprovalDecision::Deny,
                         "AUTO_REVIEW_FAILED: Reviewer model provider is unavailable");
@@ -530,10 +538,14 @@ public:
           }
           auto review_ctx = std::move(review_ctx_res.value());
 
-          // 保留会话模型的默认推理强度与输出上限，允许模型先输出推理块再产出严格裸 JSON 结论
+          // 审查请求仅采用选择器落定的 provider/model/effort，不继承主会话的采样控制；temperature 固定为 0。
           llm::GenerateRequest rreq;
-          rreq.selection = sel;
-          rreq.selection.temperature = 0.0;
+          llm::ModelSelection review_selection;
+          review_selection.provider = chosen.provider;
+          review_selection.model = chosen.model;
+          if (chosen.reasoning_effort.has_value()) review_selection.reasoning_effort = *chosen.reasoning_effort;
+          review_selection.temperature = 0.0;
+          rreq.selection = std::move(review_selection);
           rreq.disable_internal_retry = true;
           rreq.idle_timeout_ms = 30'000;
           rreq.system_prompt = kAutoReviewSystemPolicy;
