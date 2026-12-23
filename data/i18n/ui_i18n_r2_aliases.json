@@ -1,0 +1,546 @@
+[
+ {
+  "idx": 3,
+  "zh": "当前没有活跃目标",
+  "en": "No active goal",
+  "ns": "conversation",
+  "key": "detail.goal.empty",
+  "count": 3
+ },
+ {
+  "idx": 10,
+  "zh": "在资源管理器中显示",
+  "en": "Reveal in Explorer",
+  "ns": "open-in-app",
+  "key": "menu.reveal",
+  "count": 3
+ },
+ {
+  "idx": 12,
+  "zh": "已登录账号",
+  "en": "Account signed in",
+  "ns": "settings.models",
+  "key": "accountSignedIn",
+  "count": 2
+ },
+ {
+  "idx": 18,
+  "zh": "自动审核已拦截",
+  "en": "Denied by auto-review",
+  "ns": "conversation",
+  "key": "tool.autoReviewRejected",
+  "count": 2
+ },
+ {
+  "idx": 21,
+  "zh": "反馈保存失败，请稍后重试",
+  "en": "Failed to save feedback",
+  "ns": "feedback",
+  "key": "error.generic",
+  "count": 2
+ },
+ {
+  "idx": 33,
+  "zh": "使用系统默认应用打开",
+  "en": "Open in default app",
+  "ns": "open-in-app",
+  "key": "menu.defaultApp",
+  "count": 2
+ },
+ {
+  "idx": 34,
+  "zh": "在默认应用中打开",
+  "en": "Open in default app",
+  "ns": "open-in-app",
+  "key": "menu.defaultApp",
+  "count": 2
+ },
+ {
+  "idx": 35,
+  "zh": "在浮窗打开",
+  "en": "Open in floating pane",
+  "ns": "open-in-app",
+  "key": "menu.openInFloat",
+  "count": 2
+ },
+ {
+  "idx": 36,
+  "zh": "使用系统默认应用打开",
+  "en": "Open with default app",
+  "ns": "open-in-app",
+  "key": "menu.defaultApp",
+  "count": 2
+ },
+ {
+  "idx": 38,
+  "zh": "推理等级",
+  "en": "Reasoning effort",
+  "ns": "settings.models",
+  "key": "modelReasoning",
+  "count": 2
+ },
+ {
+  "idx": 42,
+  "zh": "在文件管理器中显示",
+  "en": "Reveal in File Explorer",
+  "ns": "open-in-app",
+  "key": "menu.reveal",
+  "count": 2
+ },
+ {
+  "idx": 44,
+  "zh": "感谢您的反馈",
+  "en": "Thank you for your feedback",
+  "ns": "feedback",
+  "key": "toast.recorded",
+  "count": 2
+ },
+ {
+  "idx": 71,
+  "zh": "添加 JSON 索引地址或 Git 仓库后，即可在此浏览和安装扩展插件。",
+  "en": "Add a JSON index URL or Git repository to browse and install plugins.",
+  "ns": "pluginMarket",
+  "key": "sourcesDescription",
+  "count": 1
+ },
+ {
+  "idx": 122,
+  "zh": "缓存命中率",
+  "en": "Cache Hit",
+  "ns": "stats",
+  "key": "column.cache",
+  "count": 1
+ },
+ {
+  "idx": 124,
+  "zh": "缓存写入",
+  "en": "Cache Write",
+  "ns": "chat",
+  "key": "message.turnUsage.cacheWrite",
+  "count": 1
+ },
+ {
+  "idx": 136,
+  "zh": "清除密钥",
+  "en": "Clear key",
+  "ns": "settings.models",
+  "key": "keyClear",
+  "count": 1
+ },
+ {
+  "idx": 167,
+  "zh": "已复制登录链接到剪贴板",
+  "en": "Copied sign-in link to clipboard",
+  "ns": "settings.account",
+  "key": "copiedLink",
+  "count": 1
+ },
+ {
+  "idx": 168,
+  "zh": "已复制到剪贴板",
+  "en": "Copied to clipboard",
+  "ns": "workspace",
+  "key": "hover.copied",
+  "count": 1
+ },
+ {
+  "idx": 169,
+  "zh": "复制为 Markdown",
+  "en": "Copy as Markdown",
+  "ns": "session-log-download",
+  "key": "menu.copyMarkdown",
+  "count": 1
+ },
+ {
+  "idx": 172,
+  "zh": "复制完整路径",
+  "en": "Copy full path",
+  "ns": "forgePanel",
+  "key": "diff.copyPath",
+  "count": 1
+ },
+ {
+  "idx": 185,
+  "zh": "新建并复用",
+  "en": "Create and reuse",
+  "ns": "schedule.manager",
+  "key": "host.targetNewOnce",
+  "count": 1
+ },
+ {
+  "idx": 192,
+  "zh": "当前模型不支持图片输入，发送前请切换多模态模型",
+  "en": "Current model does not support images; switch models before sending",
+  "ns": "conversation",
+  "key": "image.modelUnsupported",
+  "count": 1
+ },
+ {
+  "idx": 195,
+  "zh": "当前正在运行",
+  "en": "Currently running",
+  "ns": "subagent",
+  "key": "activity.running",
+  "count": 1
+ },
+ {
+  "idx": 215,
+  "zh": "此目录为空",
+  "en": "Directory is empty",
+  "ns": "sidebarFiles",
+  "key": "empty",
+  "count": 1
+ },
+ {
+  "idx": 220,
+  "zh": "显示名称（可选）",
+  "en": "Display Name",
+  "ns": "settings.models",
+  "key": "modelName",
+  "count": 1
+ },
+ {
+  "idx": 234,
+  "zh": "开启自动合并",
+  "en": "Enable Auto-Merge",
+  "ns": "forgePanel",
+  "key": "change.autoMergeConfirm",
+  "count": 1
+ },
+ {
+  "idx": 249,
+  "zh": "请输入以 http:// 或 https:// 开头的完整接口地址。",
+  "en": "Enter a valid endpoint URL starting with http:// or https://.",
+  "ns": "liveshare",
+  "key": "dialog.relayInvalid",
+  "count": 1
+ },
+ {
+  "idx": 299,
+  "zh": "文件已保存",
+  "en": "File saved",
+  "ns": "timeline",
+  "key": "saved",
+  "count": 1
+ },
+ {
+  "idx": 319,
+  "zh": "已暂停目标",
+  "en": "Goal paused",
+  "ns": "goal",
+  "key": "phase.paused",
+  "count": 1
+ },
+ {
+  "idx": 340,
+  "zh": "包含隐藏文件",
+  "en": "Include hidden",
+  "ns": "directory-browser",
+  "key": "browser.showHidden",
+  "count": 1
+ },
+ {
+  "idx": 344,
+  "zh": "一键安装并启用",
+  "en": "Install & Enable",
+  "ns": "pluginRecommendations",
+  "key": "install",
+  "count": 1
+ },
+ {
+  "idx": 356,
+  "zh": "正在安装插件…",
+  "en": "Installing plugin…",
+  "ns": "pluginManager",
+  "key": "installingTitle",
+  "count": 1
+ },
+ {
+  "idx": 400,
+  "zh": "隐藏敏感凭证",
+  "en": "Mask secret",
+  "ns": "secretMask",
+  "key": "secret.hide",
+  "count": 1
+ },
+ {
+  "idx": 402,
+  "zh": "每次 Messages 请求允许的服务端搜索次数上限，正整数，默认 5。",
+  "en": "Maximum server-side searches per Messages request: integer >= 1, default 5.",
+  "ns": "settings.webSearch",
+  "key": "maxUsesHint",
+  "count": 1
+ },
+ {
+  "idx": 411,
+  "zh": "当前模型额度不足或配额已达上限",
+  "en": "Model quota exceeded",
+  "ns": "settings.models",
+  "key": "retryCodeQuota",
+  "count": 1
+ },
+ {
+  "idx": 412,
+  "zh": "更多视图",
+  "en": "More views",
+  "ns": "conversation",
+  "key": "session.moreViews",
+  "count": 1
+ },
+ {
+  "idx": 419,
+  "zh": "每次新建",
+  "en": "New for every run",
+  "ns": "schedule.manager",
+  "key": "host.targetNew",
+  "count": 1
+ },
+ {
+  "idx": 428,
+  "zh": "还没有自动化任务",
+  "en": "No automations yet",
+  "ns": "conversation",
+  "key": "detail.schedule.empty",
+  "count": 1
+ },
+ {
+  "idx": 446,
+  "zh": "本次安装没有收到终端输出",
+  "en": "No output from this install reached the details",
+  "ns": "pluginManager",
+  "key": "installDetailsNoOutput",
+  "count": 1
+ },
+ {
+  "idx": 447,
+  "zh": "暂无输出",
+  "en": "No output yet",
+  "ns": "trajectory",
+  "key": "record.noOutput",
+  "count": 1
+ },
+ {
+  "idx": 468,
+  "zh": "在浏览器打开",
+  "en": "Open in Browser",
+  "ns": "forgePanel",
+  "key": "change.view",
+  "count": 1
+ },
+ {
+  "idx": 471,
+  "zh": "在主区打开",
+  "en": "Open in main",
+  "ns": "forgePanel",
+  "key": "reviewPage.chat.openMain",
+  "count": 1
+ },
+ {
+  "idx": 512,
+  "zh": "模型路由",
+  "en": "Provider / Model",
+  "ns": "chat",
+  "key": "message.turnUsage.model",
+  "count": 1
+ },
+ {
+  "idx": 521,
+  "zh": "转为正式评审",
+  "en": "Ready for Review",
+  "ns": "forgePanel",
+  "key": "change.markReady",
+  "count": 1
+ },
+ {
+  "idx": 545,
+  "zh": "仅调整了待办顺序",
+  "en": "Reordered items",
+  "ns": "trajectory",
+  "key": "record.systemSection.reordered",
+  "count": 1
+ },
+ {
+  "idx": 549,
+  "zh": "需要登录 DeepSeek 账号或配置 API Key",
+  "en": "Requires a DeepSeek account sign-in or API key",
+  "ns": "read-aloud",
+  "key": "notice.sign-in-required",
+  "count": 1
+ },
+ {
+  "idx": 555,
+  "zh": "确认恢复",
+  "en": "Restore all",
+  "ns": "shortcuts",
+  "key": "reset-all",
+  "count": 1
+ },
+ {
+  "idx": 558,
+  "zh": "在文件资源管理器中显示",
+  "en": "Reveal in File Explorer",
+  "ns": "open-in-app",
+  "key": "menu.reveal",
+  "count": 1
+ },
+ {
+  "idx": 559,
+  "zh": "显示敏感凭证",
+  "en": "Reveal secret",
+  "ns": "secretMask",
+  "key": "secret.reveal",
+  "count": 1
+ },
+ {
+  "idx": 560,
+  "zh": "已反馈修改",
+  "en": "Revision requested",
+  "ns": "forgePanel",
+  "key": "reviewers.changesRequested",
+  "count": 1
+ },
+ {
+  "idx": 565,
+  "zh": "运行位置",
+  "en": "Run location",
+  "ns": "schedule.manager",
+  "key": "host.target",
+  "count": 1
+ },
+ {
+  "idx": 579,
+  "zh": "已加密保存，留空保持不变",
+  "en": "Saved; leave empty to keep",
+  "ns": "connectors",
+  "key": "form.storedSecret",
+  "count": 1
+ },
+ {
+  "idx": 599,
+  "zh": "请选择会话",
+  "en": "Select session",
+  "ns": "sidebarTerminal",
+  "key": "shortcut.noSession",
+  "count": 1
+ },
+ {
+  "idx": 600,
+  "zh": "发送意见",
+  "en": "Send feedback",
+  "ns": "feedback",
+  "key": "dialog.title",
+  "count": 1
+ },
+ {
+  "idx": 603,
+  "zh": "对话",
+  "en": "Session",
+  "ns": "chat",
+  "key": "view.chat",
+  "count": 1
+ },
+ {
+  "idx": 615,
+  "zh": "登录 DeepSeek 账号，或在「模型」设置中配置 API Key 后即可直接使用云端语音识别。",
+  "en": "Sign in to DeepSeek or configure an API key in Models settings to start using cloud recognition.",
+  "ns": "voice-input",
+  "key": "signInPrompt.body",
+  "count": 1
+ },
+ {
+  "idx": 618,
+  "zh": "登录 DeepSeek 账号",
+  "en": "Sign in with DeepSeek",
+  "ns": "voice-input",
+  "key": "signIn",
+  "count": 1
+ },
+ {
+  "idx": 623,
+  "zh": "登录链接已过期，请重试。",
+  "en": "Sign-in session expired. Please try again.",
+  "ns": "settings.account",
+  "key": "expired",
+  "count": 1
+ },
+ {
+  "idx": 652,
+  "zh": "切换为单栏对比",
+  "en": "Switch to unified diff",
+  "ns": "deliverables",
+  "key": "review.unified",
+  "count": 1
+ },
+ {
+  "idx": 673,
+  "zh": "以下包声明了安装脚本，默认未运行。允许后脚本将以你的权限在本机运行，仅对信任的包允许。",
+  "en": "These packages have install scripts that did not run. Once allowed, they run with your permissions. Allow only packages you trust.",
+  "ns": "pluginRecommendations",
+  "key": "builds-blocked",
+  "count": 1
+ },
+ {
+  "idx": 683,
+  "zh": "自动换行",
+  "en": "Toggle word wrap",
+  "ns": "forgePanel",
+  "key": "diff.wrapAria",
+  "count": 1
+ },
+ {
+  "idx": 703,
+  "zh": "取消固定",
+  "en": "Unpin from sidebar",
+  "ns": "sidebar",
+  "key": "panels.unpinTooltip",
+  "count": 1
+ },
+ {
+  "idx": 715,
+  "zh": "请确认插件来源可信。插件在本机以你的权限运行，来源不明的插件可能损坏 DeepSeek Harness 或泄露你的数据。",
+  "en": "Verify the plugin source. Plugins run locally with your permissions and untrusted plugins can access your data.",
+  "ns": "pluginManager",
+  "key": "installGuideSafety",
+  "count": 1
+ },
+ {
+  "idx": 716,
+  "zh": "请确认插件来源可信。插件将在本机以你的权限运行。",
+  "en": "Verify the plugin source. Plugins run locally with your permissions.",
+  "ns": "pluginMarket",
+  "key": "installTrust",
+  "count": 1
+ },
+ {
+  "idx": 729,
+  "zh": "待首次运行时创建",
+  "en": "Will be created on first run",
+  "ns": "schedule.manager",
+  "key": "host.targetNewOnceHelp",
+  "count": 1
+ },
+ {
+  "idx": 736,
+  "zh": "进行中",
+  "en": "active",
+  "ns": "conversation",
+  "key": "detail.todo.in_progress",
+  "count": 1
+ },
+ {
+  "idx": 743,
+  "zh": "小时",
+  "en": "hr",
+  "ns": "schedule.manager",
+  "key": "unit.hour.one",
+  "count": 1
+ },
+ {
+  "idx": 1180,
+  "zh": "已拒绝",
+  "en": "Rejected",
+  "ns": "stats",
+  "key": "event.approval.rejected",
+  "count": 1
+ }
+]

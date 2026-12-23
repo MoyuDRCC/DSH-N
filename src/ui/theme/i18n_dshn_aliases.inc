@@ -1,7 +1,7 @@
 // DSH-N 既有/改写 tr(zh,en) 源文对 → rc.4 词典键的有限对照表（仅映射到 rc.4 已有原文，不新增可见文案）。
-// 由 build/ui_i18n_r2_generate_aliases.py 从 build/ui_i18n_r2_aliases.json 生成，请勿手改。
+// 由 tools/i18n/i18n_generate_aliases.py 从 data/i18n/ui_i18n_r2_aliases.json 生成，请勿手改。
 // 生成时硬校验：六语种译文的前后缀符号/空白与占位符集合须与 DSH-N 源文对一致，否则拒绝写出。
-// 基线 dsh-v0.3.0-rc.4 (22a53e17f6b4c38096bfa655da76c46f2f9887b3)；共 67 条。
+// 基线 dsh-v0.3.0-rc.4 (22a53e17f6b4c38096bfa655da76c46f2f9887b3)；共 68 条。
 constexpr DshnI18nAlias kDshnI18nAliases[] = {
     {"当前没有活跃目标", "No active goal", "conversation", "detail.goal.empty"},
     {"在资源管理器中显示", "Reveal in Explorer", "open-in-app", "menu.reveal"},

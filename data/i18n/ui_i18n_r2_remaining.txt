@@ -1,0 +1,685 @@
+5	当前预设模式未启用 Plan 模式	Plan mode is disabled in this preset	src/ui/state/app_controller.cpp:2284
+4	间隔	Every	src/ui/views/schedules/schedule_editor_fields.cpp:351
+3	无法在文件夹中显示	Couldn't reveal in folder	src/ui/state/app_controller_clipboard.cpp:360
+3	暂无可压缩的对话历史	No conversation history to compact	src/ui/state/app_controller_turn.cpp:1603
+3	正在准备重启安装更新…	Preparing to restart for update…	src/ui/state/app_controller_commands.cpp:961
+3	预设不存在	Preset not found	src/ui/state/app_controller_models.cpp:545
+3	思考: 高	Reasoning: High	src/ui/state/app_controller_models.cpp:59
+3	思考: 低	Reasoning: Low	src/ui/state/app_controller_models.cpp:57
+3	思考: 关	Reasoning: Off	src/ui/state/app_controller_models.cpp:55
+3	用法：/goal <目标描述> | /goal pause | resume | clear	Usage: /goal <objective> | /goal pause | resume | clear	src/ui/state/app_controller_commands.cpp:303
+2	选择工具执行权限	Choose tool permission preset	src/ui/views/chat/hero_controls_view.cpp:487
+2	压缩失败: 	Compact failed: 	src/ui/state/app_controller_turn.cpp:1702
+2	已取消压缩	Compaction cancelled	src/ui/state/app_controller_turn.cpp:1763
+2	复制链接 / 路径	Copy link / path	src/ui/views/chat/chat_item_view.cpp:951
+2	Ctrl+Enter 插话发送全部排队消息	Ctrl+Enter steers all queued messages	src/ui/views/chat/composer_view.cpp:250
+2	已进入 Plan 模式	Entered Plan mode	src/ui/state/app_controller_commands.cpp:274
+2	已退出 Plan 模式	Exited Plan mode	src/ui/state/app_controller_commands.cpp:275
+2	目标保存失败，请稍后重试	Failed to save goal	src/ui/state/app_controller_commands.cpp:856
+2	目标状态更新失败，请稍后重试	Failed to update goal state	src/ui/state/app_controller_commands.cpp:669
+2	实施方案	Implementation Plan	src/ui/state/app_controller_session.cpp:1657
+2	已安装并启用插件包: 	Installed and enabled package: 	src/ui/state/app_controller_plugin.cpp:845
+2	已安装并启用扩展插件: 	Installed and enabled plugin: 	src/ui/state/app_controller_plugin.cpp:848
+2	已安装插件包: 	Installed package: 	src/ui/state/app_controller_plugin.cpp:846
+2	已安装扩展插件: 	Installed plugin: 	src/ui/state/app_controller_plugin.cpp:849
+2	终止	Kill	src/ui/views/shell/dock_terminal_view.cpp:173
+2	新建分类…	New category…	src/ui/views/shell/sidebar_category_view.cpp:349
+2	当前会话尚无已完成轮次可分支	No completed turn available to branch from	src/ui/state/app_controller_session.cpp:1501
+2	前往模型设置	Open Models settings	src/ui/views/plugins/read_aloud_config_card.cpp:197
+2	密码	Password	src/ui/views/settings/settings_ssh_modals.cpp:271
+2	思考: 极高	Reasoning: Max	src/ui/state/app_controller_models.cpp:61
+2	思考: 中	Reasoning: Medium	src/ui/state/app_controller_models.cpp:58
+2	重新打开	Reopen	src/ui/views/shell/dock_forge_view.cpp:557
+2	请先打开或发送一个会话后再提交反馈	Start or open a session before submitting feedback	src/ui/state/app_controller_commands.cpp:472
+2	视口尺寸仿真	Viewport emulation	src/ui/views/shell/dock_view.cpp:340
+1	（当前不可用）	 (Currently unavailable)	src/ui/views/plugins/plugins_config_cards.cpp:155
+1	（当前不可用）	 (Unavailable)	src/ui/views/plugins/voice_config_card.cpp:203
+1	 条事件	 events	src/ui/views/shell/dock_review_view.cpp:224
+1	 份近期崩溃转储	 recent crash dump(s)	src/ui/views/chat/chat_center_view.cpp:193
+1	（无用户输入预览）	(No prompt preview)	src/ui/views/chat/chat_stats_view.cpp:647
+1	（暂无输出）	(no output yet)	src/ui/views/inspect/jobs_panel_view.cpp:295
+1	+ 添加	+ Add	src/ui/views/plugins/market_sources_modal.cpp:369
+1	+ 添加索引源	+ Add index source	src/ui/views/plugins/plugins_view.cpp:465
+1	.dshn 安装包路径、本地目录路径或官方插件 ID	.dshn package path, local folder path, or official plugin ID	src/ui/views/plugins/plugin_install_modals.cpp:306
+1	/goal <目标描述> 设定长期目标 · /goal pause 暂停 · /goal resume 恢复 · /goal clear 清除	/goal <objective> to set · /goal pause · /goal resume · /goal clear	src/ui/views/chat/composer_view.cpp:232
+1	1/4 正在向 DeepSeek 请求对话导出…	1/4 Requesting chat history export from DeepSeek…	src/ui/views/settings/chat_import_modal.cpp:448
+1	单次 120 秒时长上限	120-second recording limit	src/ui/views/shell/modals_view.cpp:722
+1	2/4 服务端正在打包导出归档，请稍候…	2/4 Waiting for DeepSeek to prepare the export archive…	src/ui/views/settings/chat_import_modal.cpp:453
+1	3/4 正在下载导出归档…	3/4 Downloading export archive…	src/ui/views/settings/chat_import_modal.cpp:469
+1	已配置密钥	A key is configured	src/ui/views/plugins/plugins_config_cards.cpp:485
+1	当前有正在运行的对话正在使用该账号计费，退出登录将立即中断当前任务。您手动添加的 API Key 仍会保留。	A running task is currently billing this account and will be interrupted if you sign out. Manually configured API keys will be kept.	src/ui/views/shell/modals_view.cpp:404
+1	子智能体会话不能发起侧边对话	A subagent session cannot start a side chat	src/ui/state/app_controller_composer.cpp:1215
+1	API 密钥已安全保存	API key saved securely	src/ui/state/app_controller_models.cpp:418
+1	语音转写 API 地址	ASR Endpoint URL	src/ui/views/plugins/voice_config_card.cpp:396
+1	转写模型名称	ASR Model Name	src/ui/views/plugins/voice_config_card.cpp:405
+1	关于创造模式生成	About Creator Mode	src/ui/views/chat/action_card_view.cpp:339
+1	执行失败，可点击重试	Action failed. You can retry.	src/ui/views/chat/action_card_view.cpp:265
+1	当前有正在运行中的对话任务和已启用的自动化定时任务，退出将会中断运行并停止调度。确定要退出吗？	Active tasks and scheduled automations are running. Quitting will interrupt them and stop scheduling. Are you sure?	src/ui/views/shell/modals_view.cpp:644
+1	当前有正在运行中的任务，退出将会中断它们。确定要退出吗？	Active tasks are running. Quitting will interrupt them. Are you sure?	src/ui/views/shell/modals_view.cpp:640
+1	添加 SSH 主机	Add SSH host	src/ui/views/settings/settings_ssh_view.cpp:554
+1	请先在「主机」页签添加至少一台 SSH 主机，再创建本地端口转发。	Add at least one SSH host in the Hosts tab before creating a local port forward.	src/ui/views/settings/settings_ssh_view.cpp:696
+1	添加本地工作区…	Add local folder…	src/ui/views/chat/composer_plan_seat.cpp:293
+1	添加本地工作区…	Add local workspace…	src/ui/views/shell/sidebar_category_view.cpp:256
+1	添加工作区文件夹…	Add workspace folder…	src/ui/views/chat/hero_controls_view.cpp:384
+1	向此分类添加工作区	Add workspace to category	src/ui/views/shell/sidebar_category_view.cpp:549
+1	高级选项	Advanced options	src/ui/views/settings/settings_ssh_modals.cpp:400
+1	Agent 终端 · 由 Agent 控制	Agent terminal · Controlled by Agent	src/ui/views/shell/dock_terminal_view.cpp:128
+1	Agent 终端 · 用户已接管	Agent terminal · User took over	src/ui/views/shell/dock_terminal_view.cpp:127
+1	密钥算法	Algorithm	src/ui/views/shell/modals_view.cpp:140
+1	别名（唯一标识）	Alias (Host ID)	src/ui/views/settings/settings_ssh_modals.cpp:196
+1	别名（编辑态不可修改）	Alias (read-only)	src/ui/views/settings/settings_ssh_modals.cpp:197
+1	别名不能为空，且仅允许字母、数字、点、下划线或连字符	Alias is required and must match [A-Za-z0-9._-]+	src/ui/views/settings/settings_ssh_modals.cpp:119
+1	全部分类	All categories	src/ui/views/plugins/plugins_view.cpp:566
+1	全部标签	All labels	src/ui/views/plugins/plugins_view.cpp:580
+1	当前均为默认快捷键	All shortcuts are default	src/ui/views/settings/settings_shortcuts_modal.cpp:577
+1	已恢复全部默认快捷键	All shortcuts restored to defaults	src/ui/views/settings/settings_shortcuts_modal.cpp:550
+1	全部来源	All sources	src/ui/views/plugins/plugins_view.cpp:515
+1	允许 AI 工具连接	Allow AI tools	src/ui/views/settings/settings_ssh_modals.cpp:499
+1	允许（本次会话）	Allow for this session	src/ui/views/chat/cua_prompt_seats.cpp:438
+1	开启后，普通本地会话中的 Agent 可调用 ssh_* 跨机工具访问此主机	Allows local session Agents to invoke ssh_* tools against this host	src/ui/views/settings/settings_ssh_modals.cpp:485
+1	已被「	Already used by “	src/ui/views/settings/settings_shortcuts_modal.cpp:471
+1	同时删除插件本地数据（$DSH_HOME/plugin-data）	Also delete plugin local data ($DSH_HOME/plugin-data)	src/ui/views/plugins/plugin_install_modals.cpp:499
+1	填写另一台已配置主机别名或 ~/.ssh/config Host	Another configured host alias or ~/.ssh/config Host	src/ui/views/settings/settings_ssh_modals.cpp:458
+1	保存以替换已保存的 API 密钥。	Apply to replace the saved API key.	src/ui/views/settings/models_form_sections.cpp:133
+1	批准并执行	Approve & Execute	src/ui/views/chat/composer_plan_seat.cpp:206
+1	升序（点击切换降序）	Ascending (click for descending)	src/ui/views/plugins/plugins_view.cpp:544
+1	让 AI 排查失败检查	Ask AI to Fix Failing Checks	src/ui/views/shell/dock_forge_view.cpp:578
+1	使用浏览器一键授权获取官方模型访问权限	Authorize in browser to access official DeepSeek models	src/ui/views/shell/modals_view.cpp:302
+1	自动审查模式会结合内置规则自动评估并放行低风险变更，仅在检测到高风险命令时中断确认。该模式仍在实验阶段，请谨慎启用。	Auto review evaluates tool calls automatically and only prompts on high-risk actions. This mode is experimental.	src/ui/views/chat/hero_controls_view.cpp:579
+1	自动审查为实验功能，将在多数操作中跳过手动确认并由审查器自动判定放行。	Auto review is experimental and automatically approves most actions without manual confirmation.	src/ui/views/chat/composer_dock_view.cpp:1027
+1	自动发现	Auto-discovered	src/ui/views/plugins/forge_host_config_view.cpp:135
+1	已通过 glab 登录自动发现，在终端退出登录后会自动移除	Auto-discovered from glab sign-in; sign out in terminal to remove	src/ui/views/plugins/forge_host_config_view.cpp:176
+1	自动化操作你选定的应用程序，且大多数情况下无需将应用切到前台。	Automate actions in apps you choose, often in the background without bringing them to the foreground.	src/ui/views/plugins/cua_settings_sections.cpp:77
+1	选择自动语种检测或指定目标说话语种提示。	Automatic detection or explicit spoken language hint.	src/ui/views/plugins/voice_config_card.cpp:429
+1	将通过已登录的 DeepSeek 账号自动请求官网对话导出并流式导入本地。支持超大归档（最高 5 GiB），导入后的会话保留选择模式的灵活性。	Automatically requests a chat history export from your signed-in DeepSeek account and imports it locally (up to 5 GiB). Imported conversations remain mode-selectable until your next message.	src/ui/views/settings/chat_import_modal.cpp:349
+1	将自动复用本机 OpenSSH Agent / Pageant（SSH_AUTH_SOCK）中的已加载密钥。	Automatically uses identities loaded in OpenSSH Agent / Pageant.	src/ui/views/settings/settings_ssh_modals.cpp:366
+1	自动化任务已创建	Automation created	src/ui/state/app_controller_schedule.cpp:214
+1	自动化任务已删除	Automation deleted	src/ui/state/app_controller_schedule.cpp:314
+1	已保存自动化任务修改	Automation saved	src/ui/views/schedules/schedule_detail_view.cpp:185
+1	已触发自动化任务立即执行	Automation triggered	src/ui/state/app_controller_schedule.cpp:266
+1	可安装	Available	src/ui/views/plugins/plugins_view.cpp:503
+1	后台	BG	src/ui/views/chat/tool_card_view.cpp:577
+1	返回主会话	Back to Parent	src/ui/views/chat/composer_prompts_view.cpp:858
+1	后台运行	Background	src/ui/views/chat/tool_card_blocks.cpp:784
+1	禁止 SFTP 写入与文件上传，并强制对每次远程命令执行弹出人工审批	Blocks SFTP writes/uploads and requires manual approval for every remote command	src/ui/views/settings/settings_ssh_modals.cpp:507
+1	已在新对话中创建分支	Branched into a new conversation	src/ui/state/app_controller_session.cpp:1615
+1	没有自动打开新页面？可重新拉起浏览器或复制链接手动打开：	Browser didn't open automatically? Open again or copy the link:	src/ui/views/shell/modals_view.cpp:335
+1	浏览…	Browse…	src/ui/views/settings/settings_ssh_modals.cpp:306
+1	CLI 未安装	CLI not installed	src/ui/views/plugins/forge_host_config_view.cpp:162
+1	缓存	Cache	src/ui/views/chat/chat_stats_view.cpp:406
+1	缓存读取	Cache Read	src/ui/views/inspect/trajectory_inspector_view.cpp:491
+1	取消全部提问 (Esc)	Cancel all (Esc)	src/ui/views/chat/composer_prompts_view.cpp:492
+1	取消导入	Cancel import	src/ui/views/settings/chat_import_modal.cpp:543
+1	当前视图不可拖入附件	Cannot drop files here	src/ui/views/chat/action_card_view.cpp:739
+1	只读子代理会话不允许切换模型	Cannot switch model in a read-only subagent	src/ui/state/app_controller.cpp:1908
+1	录音时使用当前选定的系统麦克风，可在「语音输入」插件设置中切换设备并实时试麦。	Captures audio from your selected microphone. Switch devices and test live levels in Voice input settings.	src/ui/views/shell/modals_view.cpp:715
+1	分类展示	Category display	src/ui/views/shell/sidebar_search_view.cpp:245
+1	检出到本地	Checkout	src/ui/views/shell/dock_forge_view.cpp:498
+1	状态检查 (	Checks (	src/ui/views/shell/dock_forge_view.cpp:641
+1	选择继续对话时使用的模式	Choose the mode for continuing this conversation	src/ui/views/chat/composer_preset_notice.cpp:122
+1	待确认澄清问题	Clarification needed	src/ui/views/chat/composer_prompts_view.cpp:398
+1	清除记录	Clear Keys	src/ui/views/settings/settings_ssh_modals.cpp:648
+1	仅在目标主机重装系统或更换 SSH 密钥后才需要清除记录，清除后下次连接将重新校验指纹。	Clear only after a server reinstall or key rotation; next connection will re-verify TOFU.	src/ui/views/settings/settings_ssh_modals.cpp:636
+1	清除时间轴框选范围	Clear timeline range	src/ui/views/inspect/trajectory_view.cpp:493
+1	已清除已保存的 API 密钥	Cleared saved API key	src/ui/state/app_controller_models.cpp:445
+1	已更改输入设备，点击下方「保存」后试麦与录音将使用新设备。	Click Save below to apply the selected microphone to testing and recording.	src/ui/views/plugins/voice_config_card.cpp:320
+1	点击后按下新快捷键…	Click and press new shortcut…	src/ui/views/settings/settings_shortcuts_modal.cpp:452
+1	点击输入框右侧麦克风按钮开始录音，点击停止将转写文本插在光标处；按 Esc 或切出窗口自动取消。	Click the composer microphone button to start, click stop to transcribe at the cursor, or press Esc / switch windows to cancel.	src/ui/views/shell/modals_view.cpp:719
+1	点击退出 Plan 模式	Click to exit Plan mode	src/ui/views/chat/composer_editor_primitives.cpp:221
+1	关闭 MR	Close MR	src/ui/views/shell/dock_forge_view.cpp:546
+1	关闭 PR	Close PR	src/ui/views/shell/dock_forge_view.cpp:546
+1	云端语音识别已就绪	Cloud speech recognition is ready	src/ui/views/plugins/voice_config_card.cpp:348
+1	云端语音合成已就绪	Cloud speech synthesis is ready	src/ui/views/plugins/read_aloud_config_card.cpp:181
+1	命令行工具 (dsh)	Command-line tool (dsh)	src/ui/views/settings/settings_general_controls.cpp:237
+1	兼容	Compatible	src/ui/views/plugins/market_detail_view.cpp:148
+1	请在打开的浏览器页面中完成 DeepSeek 账号授权	Complete authorization in your browser	src/ui/views/shell/modals_view.cpp:285
+1	自动电脑操作 · 应用访问	Computer use · App access	src/ui/views/chat/cua_prompt_seats.cpp:372
+1	配置	Configuration	src/ui/views/plugins/plugins_detail_view.cpp:459
+1	配置	Configure	src/ui/views/plugins/plugins_detail_view.cpp:134
+1	当前未配置 DeepSeek API Key，请先在「模型」页配置，或切换其他服务。	Configure a DeepSeek API key on the Models page first, or choose another translation service.	src/ui/views/plugins/plugins_config_cards.cpp:702
+1	在右侧面板直接填写指令与调度规则	Configure instruction and timing directly	src/ui/views/schedules/schedule_manager_view.cpp:190
+1	前往配置模型	Configure models	src/ui/views/chat/hero_controls_view.cpp:938
+1	确认安装	Confirm install	src/ui/views/plugins/plugin_install_modals.cpp:442
+1	连接远程 SSH 工作区…	Connect Remote SSH Workspace…	src/ui/views/shell/sidebar_search_view.cpp:456
+1	连接 SSH 远程工作区…	Connect SSH workspace…	src/ui/views/chat/composer_plan_seat.cpp:303
+1	连接远程 SSH 工作区…	Connect SSH workspace…	src/ui/views/shell/sidebar_category_view.cpp:258
+1	连接远程 SSH 工作区…	Connect remote SSH workspace…	src/ui/views/chat/hero_controls_view.cpp:394
+1	已取消连接，可重新尝试或切换其他主机。	Connection cancelled. Retry or select another host.	src/ui/state/app_controller_ssh.cpp:456
+1	未找到该连接器。	Connector not found.	src/ui/views/plugins/connectors_tab_view.cpp:335
+1	Office 文档转 PDF 超时，请使用系统应用打开。	Converting Office document to PDF timed out. Please open it in an external app.	src/ui/views/shell/dock_office_view.cpp:20
+1	已复制为 Markdown	Copied as Markdown	src/ui/state/app_controller_projection.cpp:1838
+1	已复制选中文本	Copied selection	src/ui/views/chat/action_card_view.cpp:873
+1	复制命令	Copy command	src/ui/views/chat/tool_card_blocks.cpp:806
+1	复制当前内容	Copy current content	src/ui/views/inspect/trajectory_inspector_view.cpp:287
+1	复制消息	Copy message	src/ui/views/chat/chat_item_view.cpp:449
+1	复制示例提示词	Copy prompt	src/ui/views/settings/settings_presets_view.cpp:648
+1	复制回答	Copy reply	src/ui/views/chat/chat_turn_tail_view.cpp:301
+1	复制搜索结果	Copy results	src/ui/views/chat/tool_card_rich_blocks.cpp:415
+1	复制摘要	Copy summary	src/ui/views/shell/dock_review_view.cpp:241
+1	请先将 .dshn 插件包复制到本机磁盘后再安装。	Copy the .dshn package to a local disk before installing.	src/ui/views/plugins/plugin_install_modals.cpp:166
+1	未能应用更新配置	Could not apply update settings	src/ui/state/app_controller_update.cpp:239
+1	无法打开配置文件: 	Could not open configuration file: 	src/ui/state/app_controller_dock.cpp:391
+1	崩溃诊断包已导出	Crash diagnostic bundle exported	src/ui/state/app_controller_models.cpp:326
+1	未找到崩溃转储目录	Crash dump folder not found	src/ui/state/app_controller_models.cpp:297
+1	使用创造模式生成	Create Extension	src/ui/views/chat/action_card_view.cpp:407
+1	在 ~/.local/bin/dsh 创建软链，便捷使用 dsh 命令行工具	Create a symlink at ~/.local/bin/dsh for the 'dsh' CLI	src/ui/views/settings/settings_general_controls.cpp:717
+1	新建第一个分类…	Create your first category…	src/ui/views/shell/sidebar_category_view.cpp:348
+1	已完成创建	Created	src/ui/views/chat/action_card_view.cpp:364
+1	首次触发时创建独立会话，后续持续复用	Creates one session on first run and reuses it	src/ui/views/schedules/schedule_editor_fields.cpp:139
+1	可选凭据引用名	Credential Reference	src/ui/views/plugins/voice_config_card.cpp:411
+1	累计上下文	Cumulative Context	src/ui/views/inspect/trajectory_inspector_view.cpp:502
+1	当前目标：	Current goal: 	src/ui/state/app_controller_projection.cpp:2438
+1	当前模型不支持图片输入，请切换支持视觉的模型或移除图片后再发送	Current model does not support images; switch to a vision model or remove images	src/ui/state/app_controller_commands.cpp:150
+1	当前版本：	Current version: 	src/ui/views/settings/settings_general_view.cpp:744
+1	自定义排除模式	Custom exclusion patterns	src/ui/views/shell/dock_file_navigator.cpp:172
+1	已自定义模型目录	Customized model catalog	src/ui/views/settings/models_list.cpp:199
+1	DeepSeek 官方	DeepSeek Official	src/ui/state/app_controller_models.cpp:95
+1	默认远端目录	Default Remote Dir	src/ui/views/settings/settings_ssh_modals.cpp:441
+1	默认与别名相同	Defaults to alias	src/ui/views/settings/settings_ssh_modals.cpp:430
+1	删除分类	Delete category	src/ui/views/shell/sidebar_category_view.cpp:261
+1	删除主机	Delete host	src/ui/views/settings/settings_ssh_view.cpp:433
+1	将指令投递至已有的未归档会话	Delivers into a chosen active session	src/ui/views/schedules/schedule_editor_fields.cpp:147
+1	降序（点击切换升序）	Descending (click for ascending)	src/ui/views/plugins/plugins_view.cpp:545
+1	输入方案修改意见并按 Enter 发送…	Describe changes and press Enter…	src/ui/views/chat/composer_plan_seat.cpp:157
+1	描述希望挂载的位置…	Describe custom placement…	src/ui/views/chat/action_card_view.cpp:319
+1	用自然语言描述需求，由智能体配置规则	Describe in chat and let the agent configure	src/ui/views/schedules/schedule_manager_view.cpp:173
+1	描述到期后需要智能体执行的任务…	Describe what the agent should do…	src/ui/views/schedules/schedule_editor_fields.cpp:113
+1	选择自动识别或指定语种提示；云端识别可自动判断说话语种。	Detect automatically or provide a spoken language hint; cloud ASR detects languages automatically.	src/ui/views/plugins/voice_config_card.cpp:427
+1	检测到 	Detected 	src/ui/views/chat/chat_center_view.cpp:191
+1	设备 #	Device #	src/ui/views/plugins/voice_config_card.cpp:202
+1	连接诊断日志	Diagnostic log	src/ui/views/shell/ssh_workspace_modal.cpp:110
+1	已复制连接诊断日志	Diagnostic log copied	src/ui/state/app_controller_ssh.cpp:476
+1	目录: 	Dir: 	src/ui/views/settings/settings_ssh_modals.cpp:46
+1	目录不存在，无法打开	Directory not found	src/ui/state/app_controller_clipboard.cpp:471
+1	断开当前连接	Disconnect session	src/ui/views/settings/settings_ssh_view.cpp:421
+1	全部忽略	Dismiss all	src/ui/views/shell/recovery_banner_view.cpp:389
+1	忽略此会话	Dismiss session	src/ui/views/shell/recovery_banner_view.cpp:371
+1	工作栏	Dock	src/ui/views/plugins/plugin_install_modals.cpp:126
+1	正在下载并安装扩展包…	Downloading and installing plugin…	src/ui/state/app_controller_plugin.cpp:930
+1	拖动排序，或聚焦后按上下方向键调整顺序	Drag to reorder, or press Up/Down arrows while focused.	src/ui/views/settings/models_list.cpp:395
+1	进入式视图	Drill-in view	src/ui/views/shell/sidebar_search_view.cpp:248
+1	松手添加为消息附件	Drop file to attach	src/ui/views/chat/action_card_view.cpp:744
+1	松手在侧栏打开	Drop to open in sidebar	src/ui/views/shell/workbench_view.cpp:293
+1	单次连续录音最长 120 秒，达到上限后将自动结束并提交转写。	Each recording is capped at 120 seconds and automatically submits for transcription when reached.	src/ui/views/shell/modals_view.cpp:723
+1	每个未缓存片段都会通过所选账号或官方 API 凭据单独发送一次计费的 DeepSeek Flash 请求；重新展开会复用已保存的译文。	Each uncached fragment sends a separate paid DeepSeek Flash request through the selected account or official API credentials. Reopening reasoning reuses saved results.	src/ui/views/plugins/plugins_config_cards.cpp:705
+1	更早的运行记录不可用	Earlier records are unavailable	src/ui/views/schedules/schedule_delivery_history.cpp:242
+1	编辑 SSH 主机	Edit SSH Host	src/ui/views/settings/settings_ssh_modals.cpp:179
+1	编辑分类…	Edit category…	src/ui/views/shell/sidebar_category_view.cpp:250
+1	输入新的目标描述…	Edit goal objective…	src/ui/views/chat/composer_dock_view.cpp:79
+1	已编辑 	Edited 	src/ui/views/chat/chat_cards_view.cpp:478
+1	请先开启朗读插件以试听音色并在助手回复下方显示朗读按钮。	Enable Read aloud to audition voices and show the Read aloud button under replies.	src/ui/views/plugins/read_aloud_config_card.cpp:260
+1	请先开启语音输入插件，以枚举本机麦克风并进行实时试麦。	Enable Voice input to enumerate system microphones and test input levels.	src/ui/views/plugins/voice_config_card.cpp:317
+1	启用实验性「自动审查」模式	Enable experimental Auto review mode	src/ui/views/chat/hero_controls_view.cpp:567
+1	安装完成后立即启用	Enable immediately after install	src/ui/views/plugins/plugin_install_modals.cpp:359
+1	请先在插件中心启用「自动审查」插件	Enable the Auto Review plugin before selecting 'auto'	src/ui/state/app_controller_commands.cpp:403
+1	请先在插件中心启用「变更请求与工作树」插件。	Enable the Change requests & worktrees plugin first.	src/ui/views/shell/dock_forge_view.cpp:717
+1	正在启用…	Enabling…	src/ui/views/plugins/plugin_install_modal.cpp:425
+1	仅加密保存在系统凭据库，不会明文写入配置文件	Encrypted in CredentialStore; never stored in plaintext	src/ui/views/settings/settings_ssh_modals.cpp:345
+1	已加密保存，留空保持不变	Encrypted; leave empty to keep	src/ui/views/settings/settings_ssh_modals.cpp:353
+1	已结束（只读）	Ended (read-only)	src/ui/views/schedules/schedule_detail_view.cpp:418
+1	远程地址	Endpoint	src/ui/views/shell/modals_view.cpp:137
+1	输入 SSH 登录密码…	Enter SSH password…	src/ui/views/settings/settings_ssh_modals.cpp:354
+1	输入网址，按回车访问…	Enter URL and press Enter…	src/ui/views/shell/dock_view.cpp:572
+1	在上方地址栏输入网址以开始浏览	Enter a URL above to start browsing	src/ui/views/shell/dock_view.cpp:717
+1	请输入不小于 0 的整数，或留空恢复默认。	Enter a whole number >= 0, or leave blank for default.	src/ui/views/plugins/plugins_config_cards.cpp:128
+1	请输入不小于 1 的整数，或留空恢复默认。	Enter a whole number >= 1, or leave blank for default.	src/ui/views/plugins/plugins_config_cards.cpp:133
+1	请输入不小于 1 的整数；留空表示使用默认值。	Enter an integer >= 1, or leave blank to use the default.	src/ui/views/plugins/plugins_config_cards.cpp:534
+1	输入自定义时间规则…	Enter custom schedule rule…	src/ui/views/schedules/schedule_editor_fields.cpp:509
+1	输入新的会话标题…	Enter new session title…	src/ui/views/shell/modals_view.cpp:204
+1	输入工作区显示名称…	Enter workspace name…	src/ui/views/shell/modals_view.cpp:466
+1	事件	Event	src/ui/views/inspect/trajectory_view.cpp:768
+1	事件类型	Event Type	src/ui/views/inspect/trajectory_inspector_view.cpp:345
+1	已收到浏览器回调，正在安全保存账号令牌	Exchanging authorization code and saving grant	src/ui/views/shell/modals_view.cpp:290
+1	指定现有会话	Existing session	src/ui/views/schedules/schedule_editor_fields.cpp:146
+1	展开更多 Diff 行	Expand full diff	src/ui/views/chat/tool_card_view.cpp:240
+1	在侧栏独立探讨，不打断主对话	Explore a tangent without interrupting the main chat	src/ui/views/shell/dock_guide_view.cpp:182
+1	导出崩溃诊断包	Export Crash Diagnostic Bundle	src/ui/state/app_controller_models.cpp:304
+1	导出诊断包	Export ZIP	src/ui/views/chat/chat_center_view.cpp:211
+1	可导出诊断 ZIP 或打开崩溃目录排查异常退出原因	Export a diagnostic ZIP or open the crash folder to inspect	src/ui/views/chat/chat_center_view.cpp:201
+1	导出会话日志	Export session log	src/ui/state/app_controller_session.cpp:1847
+1	正在解析并解压导出归档…	Extracting and parsing archive…	src/ui/views/settings/chat_import_modal.cpp:481
+1	清除密钥失败: 	Failed to clear API key: 	src/ui/state/app_controller_models.cpp:449
+1	清除目标失败，请稍后重试	Failed to clear goal	src/ui/state/app_controller_projection.cpp:2362
+1	Office 文档转 PDF 预览失败，请使用系统应用打开。	Failed to convert this Office document to PDF preview.	src/ui/views/shell/dock_office_view.cpp:31
+1	复制图片失败	Failed to copy image	src/ui/state/app_controller_clipboard.cpp:192
+1	创建 ~/.local/bin/dsh 软链失败	Failed to create symlink at ~/.local/bin/dsh	src/ui/views/settings/settings_general_controls.cpp:755
+1	无法向目标会话投递消息: 	Failed to deliver message to session: 	src/ui/state/app_controller_commands.cpp:916
+1	粘贴图片编码失败	Failed to encode pasted image	src/ui/state/app_controller_clipboard.cpp:285
+1	导出崩溃诊断包失败: 	Failed to export crash diagnostics: 	src/ui/state/app_controller_models.cpp:321
+1	导出会话归档失败: 	Failed to export session archive: 	src/ui/state/app_controller_session.cpp:1900
+1	导出会话日志失败: 	Failed to export session log: 	src/ui/state/app_controller_session.cpp:1872
+1	安装扩展包失败: 	Failed to install plugin: 	src/ui/state/app_controller_plugin.cpp:941
+1	安装插件失败: 	Failed to install plugin: 	src/ui/state/app_controller_plugin.cpp:855
+1	启动 Office 转换进程失败。	Failed to launch the Office conversion process.	src/ui/views/shell/dock_office_view.cpp:28
+1	远程说明文档加载失败：	Failed to load README: 	src/ui/views/plugins/market_detail_view.cpp:130
+1	打开外部应用失败	Failed to open external app	src/ui/state/app_controller_clipboard.cpp:496
+1	打开文件失败: 	Failed to open file: 	src/ui/state/app_controller_dock.cpp:347
+1	无法读取剪贴板中的图片	Failed to read clipboard image	src/ui/state/app_controller_clipboard.cpp:230
+1	移除软链失败	Failed to remove symlink	src/ui/views/settings/settings_general_controls.cpp:734
+1	重启插件失败: 	Failed to restart plugin: 	src/ui/state/app_controller_plugin.cpp:366
+1	保存凭据失败: 	Failed to save credential: 	src/ui/state/app_controller_models.cpp:422
+1	保存失败: 	Failed to save file: 	src/ui/state/app_controller_dock.cpp:418
+1	保存图片失败	Failed to save image	src/ui/state/app_controller_clipboard.cpp:218
+1	切换插件失败: 	Failed to toggle plugin: 	src/ui/state/app_controller_plugin.cpp:577
+1	更新插件配置失败: 	Failed to update plugin config: 	src/ui/state/app_controller_plugin.cpp:518
+1	更新用户 PATH 失败	Failed to update user PATH	src/ui/views/settings/settings_general_controls.cpp:671
+1	写入导出文件失败	Failed to write exported session log	src/ui/state/app_controller_session.cpp:1948
+1	写入用户 PATH 失败	Failed to write user PATH	src/ui/views/settings/settings_general_controls.cpp:678
+1	审阅意见：	Feedback: 	src/ui/views/chat/tool_card_io_plan_blocks.cpp:133
+1	通过 DeepSeek Fetch API 抓取网页并提取干净的 Markdown 正文；无法访问内网和本机，会产生费用。	Fetch web pages via DeepSeek Fetch API and extract clean Markdown. Cannot reach localhost or private networks; billed per request.	src/ui/views/plugins/plugins_config_cards.cpp:549
+1	正在查询当前分支 PR / MR 状态与 CI 检查…	Fetching current branch PR / MR status & checks…	src/ui/views/shell/dock_forge_view.cpp:361
+1	文件过滤规则	File filter rules	src/ui/views/shell/dock_file_navigator.cpp:127
+1	文件导航	File navigator	src/ui/views/shell/dock_file_view.cpp:812
+1	筛选组件…	Filter components…	src/ui/views/plugins/plugins_detail_view.cpp:226
+1	已应用过滤规则	Filtered	src/ui/views/shell/dock_file_navigator.cpp:352
+1	公钥指纹	Fingerprint	src/ui/views/shell/modals_view.cpp:143
+1	结束原因	Finish Reason	src/ui/views/inspect/trajectory_inspector_view.cpp:363
+1	首次连接该远程服务器，请核对下方公钥指纹后确认是否信任并写入 ~/.ssh/known_hosts。	First connection to this SSH host. Verify its public key fingerprint before saving to ~/.ssh/known_hosts.	src/ui/views/shell/modals_view.cpp:116
+1	选择目录…	Folder…	src/ui/views/plugins/plugin_install_modals.cpp:330
+1	例如 sensevoice-small 或 whisper-1。	For example sensevoice-small or whisper-1.	src/ui/views/plugins/voice_config_card.cpp:407
+1	变更请求与工作树	Forge & Worktree	src/ui/views/shell/dock_forge_view.cpp:277
+1	端口转发	Forwards	src/ui/views/settings/settings_ssh_view.cpp:229
+1	免费，由本机直接抓取目标网页，可访问内网和本机；不支持 JS 渲染、登录页与 PDF。	Free direct fetch from this machine; can reach localhost and private networks. Does not support JS-rendered pages, login walls, or PDFs.	src/ui/views/plugins/plugins_config_cards.cpp:551
+1	DeepSeek 账号一键导入	From DeepSeek Account	src/ui/views/settings/chat_import_modal.cpp:331
+1	来源会话：	From session: 	src/ui/views/chat/chat_item_view.cpp:556
+1	完全权限会关闭沙箱隔离与命令审批，Agent 可直接读写工作区外文件并执行任意系统命令。	Full access disables sandboxing and command approvals; the agent can access files and run commands across your system.	src/ui/views/chat/composer_dock_view.cpp:1025
+1	开始使用 DeepSeek Harness	Get started with DeepSeek Harness	src/ui/views/shell/modals_view.cpp:252
+1	Git 仓库索引	Git Repository Index	src/ui/views/plugins/market_sources_modal.cpp:296
+1	Git 引用（可选）	Git ref (optional)	src/ui/views/plugins/market_sources_modal.cpp:341
+1	目标（受阻）	Goal (blocked)	src/ui/views/chat/composer_dock_view.cpp:148
+1	目标（已暂停）	Goal (paused)	src/ui/views/chat/composer_dock_view.cpp:149
+1	已清除目标	Goal cleared	src/ui/state/app_controller_commands.cpp:674
+1	早上好，带着好奇心出发吧	Good morning, let curiosity lead the way	src/ui/views/chat/hero_headline_view.cpp:56
+1	HTTP(S) JSON 索引	HTTP(S) JSON Index	src/ui/views/plugins/market_sources_modal.cpp:295
+1	关联自动化定时任务	Has scheduled automation	src/ui/views/shell/sidebar_hover_cards.cpp:180
+1	隐藏点文件	Hide dotfiles	src/ui/views/shell/dock_file_navigator.cpp:304
+1	收起模型选项	Hide model options	src/ui/views/settings/models_list.cpp:581
+1	隐藏已完成	Hide settled	src/ui/views/inspect/jobs_panel_view.cpp:126
+1	钩子与服务	Hooks & Services	src/ui/views/plugins/plugins_detail_view.cpp:242
+1	配置别名	Host alias	src/ui/views/shell/modals_view.cpp:134
+1	主机密钥指纹	Host key fingerprint	src/ui/views/settings/settings_ssh_view.cpp:427
+1	主机地址	Hostname / IP	src/ui/views/settings/settings_ssh_modals.cpp:219
+1	主机地址不能为空	Hostname or IP is required	src/ui/views/settings/settings_ssh_modals.cpp:124
+1	我已知晓实验性自动审查可能自动执行常规命令的风险	I acknowledge the risks of experimental auto-approved commands	src/ui/views/chat/hero_controls_view.cpp:585
+1	我已了解上述风险，并确认信任该原生插件来源	I understand the risks and trust this native plugin's source	src/ui/views/plugins/plugin_install_modals.cpp:438
+1	我了解上述风险并确认切换	I understand the risks and want to proceed	src/ui/views/chat/composer_dock_view.cpp:1032
+1	图片已复制到剪贴板	Image copied to clipboard	src/ui/state/app_controller_clipboard.cpp:191
+1	当前平台暂不支持复制图片	Image copy not supported on this platform	src/ui/state/app_controller_clipboard.cpp:195
+1	单张图片不能超过 50 MB	Image exceeds 50 MB limit	src/ui/state/app_controller_composer.cpp:478
+1	图片已保存	Image saved	src/ui/state/app_controller_clipboard.cpp:217
+1	实施方案	Implementation plan	src/ui/views/chat/chat_turn_tail_view.cpp:89
+1	正在写入本地会话… (	Importing conversations… (	src/ui/views/settings/chat_import_modal.cpp:477
+1	填写含 API 前缀的地址；留空时使用官方地址；程序追加 /messages。	Include the API prefix. Leave blank to use the official address. The provider appends /messages.	src/ui/views/plugins/plugins_config_cards.cpp:529
+1	当前 DSH 版本与该插件不兼容	Incompatible with current DSH version	src/ui/views/plugins/market_detail_view.cpp:101
+1	正在准备登录…	Initializing sign in…	src/ui/views/shell/modals_view.cpp:280
+1	安装原生二进制插件？	Install native binary plugin?	src/ui/views/plugins/plugin_install_modals.cpp:434
+1	将 dsh 命令行工具安装到用户 PATH（支持 headless / sdk / acp 与插件打包）	Install the 'dsh' CLI to your user PATH for headless, SDK, ACP, and plugin packaging	src/ui/views/settings/settings_general_controls.cpp:651
+1	安装到 PATH	Install to PATH	src/ui/views/settings/settings_general_controls.cpp:658
+1	已取消安装	Installation cancelled	src/ui/views/plugins/plugin_install_modal.cpp:337
+1	已取消安装，插件未启用，下载的文件可能保留。	Installation cancelled; the plugin is not enabled, and downloaded files may remain.	src/ui/views/plugins/plugin_install_modal.cpp:496
+1	安装未完成，请展开安装详情查看原因后重试。	Installation failed. Check install details and try again.	src/ui/views/plugins/plugin_install_modal.cpp:490
+1	已安装并启用扩展包: 	Installed and enabled plugin: 	src/ui/state/app_controller_plugin.cpp:948
+1	已安装至 ~/.local/bin/dsh	Installed at ~/.local/bin/dsh	src/ui/views/settings/settings_general_controls.cpp:752
+1	已安装至 ~/.local/bin/dsh（请将 ~/.local/bin 加入 PATH）	Installed at ~/.local/bin/dsh (add ~/.local/bin to PATH)	src/ui/views/settings/settings_general_controls.cpp:753
+1	已安装到用户 PATH，可在新开终端直接运行 dsh 命令	Installed in user PATH; run 'dsh' in any new terminal	src/ui/views/settings/settings_general_controls.cpp:648
+1	已安装到用户 PATH，重开终端即可运行 dsh	Installed to user PATH (open a new terminal to use 'dsh')	src/ui/views/settings/settings_general_controls.cpp:677
+1	内容	Instruction	src/ui/views/schedules/schedule_editor_fields.cpp:110
+1	配置存在无效项。	Invalid configuration.	src/ui/views/plugins/custom_mcp_views.cpp:222
+1	主机名格式无效，请输入纯域名或含端口主机名（如 github.example.com），不要包含 http(s):// 或路径。	Invalid host name. Enter a plain hostname with optional port (e.g. github.example.com), without scheme or path.	src/ui/views/plugins/forge_host_config_view.cpp:330
+1	主机名格式无效，请输入纯域名或含端口主机名（如 gitlab.example.com），不要包含 http(s):// 或路径。	Invalid host name. Enter a plain hostname with optional port (e.g. gitlab.example.com), without scheme or path.	src/ui/views/plugins/forge_host_config_view.cpp:332
+1	无效权限预设，可选：read-only | workspace-write | auto | danger-full-access	Invalid permission preset. Use: read-only | workspace-write | auto | danger-full-access	src/ui/state/app_controller_commands.cpp:396
+1	跳板: 	Jump: 	src/ui/views/settings/settings_ssh_modals.cpp:49
+1	已配置密钥	Key configured	src/ui/views/plugins/plugins_schema_form.cpp:216
+1	已知主机密钥	Known Host Keys	src/ui/views/settings/settings_ssh_modals.cpp:568
+1	最近连通	Last ok	src/ui/views/settings/settings_ssh_view.cpp:481
+1	留空表示无需鉴权	Leave blank if no auth needed	src/ui/views/plugins/voice_config_card.cpp:412
+1	无口令可留空	Leave blank if unencrypted	src/ui/views/settings/settings_ssh_modals.cpp:330
+1	留空或填 0 将自动分配可用本地端口	Leave blank or 0 to auto-assign a free port	src/ui/views/settings/settings_ssh_modals.cpp:847
+1	左侧边栏	Left sidebar	src/ui/views/chat/action_card_view.cpp:312
+1	一起探索智能的边界	Let's explore the edges of intelligence	src/ui/views/chat/hero_headline_view.cpp:64
+1	仅限字母、数字、点、下划线或连字符，如 prod-api	Letters, digits, '.', '_' or '-', e.g. prod-api	src/ui/views/settings/settings_ssh_modals.cpp:199
+1	未检测到 LibreOffice (soffice)，无法转换预览该 Office 文档。	LibreOffice (soffice) was not found to convert this Office document.	src/ui/views/shell/dock_office_view.cpp:24
+1	限制 Agent 创建子智能体的递归层级。\\n0：禁用子智能体\\n1：仅允许主 Agent 创建子智能体\\n如果某个工具单独设置了最大递归深度，以该工具的设置为准。	Limits how many levels of Subagents an Agent can create.\\n0: Disable Subagents\\n1: Only the main Agent can create Subagents\\nIf a tool defines its own maximum recursion depth, that setting takes precedence.	src/ui/views/plugins/plugins_config_cards.cpp:113
+1	已链接至 ~/.local/bin/dsh（请将 ~/.local/bin 加入 PATH 后运行 dsh）	Linked at ~/.local/bin/dsh (add ~/.local/bin to PATH to run 'dsh')	src/ui/views/settings/settings_general_controls.cpp:711
+1	已链接至 ~/.local/bin/dsh，可在终端直接运行 dsh	Linked at ~/.local/bin/dsh; run 'dsh' in your terminal	src/ui/views/settings/settings_general_controls.cpp:709
+1	正在获取 MCP 提示词…	Loading MCP prompt…	src/ui/state/app_controller_commands.cpp:556
+1	正在加载远程说明文档…	Loading remote documentation…	src/ui/views/plugins/market_detail_view.cpp:126
+1	正在加载会话记录…	Loading session messages…	src/ui/views/shell/dock_chat_view.cpp:216
+1	正在加载会话统计…	Loading session statistics…	src/ui/views/chat/chat_stats_view.cpp:736
+1	本地时间	Local	src/ui/views/inspect/trajectory_inspector_view.cpp:538
+1	本地监听地址	Local Bind Host	src/ui/views/settings/settings_ssh_modals.cpp:833
+1	本地导出文件 (ZIP / JSON)	Local Export File (ZIP / JSON)	src/ui/views/settings/chat_import_modal.cpp:333
+1	本地端口	Local Port	src/ui/views/settings/settings_ssh_modals.cpp:846
+1	兼容 OpenAI /v1/audio/transcriptions 的本机 SenseVoice 或远端转写地址。	Local SenseVoice or OpenAI-compatible /v1/audio/transcriptions URL.	src/ui/views/plugins/voice_config_card.cpp:401
+1	远程 SSH 会话不支持直接引用本机路径	Local file paths cannot be referenced in remote SSH sessions	src/ui/state/app_controller_composer.cpp:619
+1	本地端口必须是 0-65535（留空或 0 自动分配）	Local port must be 0-65535 (blank or 0 for auto)	src/ui/views/settings/settings_ssh_modals.cpp:741
+1	定位当前会话	Locate current session	src/ui/views/shell/sidebar_search_view.cpp:205
+1	MCP 提示词	MCP Prompts	src/ui/state/app_controller_composer.cpp:103
+1	这些主机上的 MR 链接与 Git 远端会被识别。添加企业自建域名后，请在终端用 glab 登录。	MR links and Git remotes on these hosts are recognized. After adding a host, sign in with glab in a terminal.	src/ui/views/plugins/forge_host_config_view.cpp:450
+1	前往管理 SSH 主机…	Manage SSH Hosts…	src/ui/views/shell/ssh_workspace_modal.cpp:242
+1	管理 SSH 主机…	Manage SSH Hosts…	src/ui/views/shell/dock_guide_view.cpp:147
+1	管理 SSH 远程主机…	Manage SSH Hosts…	src/ui/views/shell/sidebar_search_view.cpp:457
+1	管理 SSH 远程主机	Manage SSH remote hosts	src/ui/views/shell/sidebar_view.cpp:812
+1	管理全部	Manage all	src/ui/views/chat/chat_header_view.cpp:324
+1	管理分类…	Manage categories…	src/ui/views/shell/sidebar_search_view.cpp:261
+1	管理插件…	Manage plugins…	src/ui/views/shell/dock_guide_view.cpp:299
+1	管理远程服务器连接，用于 SSH 工作区、AI 跨机工具与本地端口转发。	Manage remote hosts for SSH workspaces, AI tools, and local port forwards.	src/ui/views/settings/settings_ssh_view.cpp:216
+1	管理主机…	Manage…	src/ui/views/shell/ssh_workspace_modal.cpp:276
+1	将远端数据库、Redis 或内网 Web 服务映射到本地回环端口，随主机断开自动释放。	Map remote services to local loopback ports; auto-closed on disconnect.	src/ui/views/settings/settings_ssh_view.cpp:605
+1	匹配的分类	Matching categories	src/ui/views/shell/sidebar_category_view.cpp:637
+1	合并中…	Merging…	src/ui/views/shell/dock_forge_view.cpp:521
+1	向此会话发送消息, / 指令, @ 文件或对话…	Message this session, / commands, @ files or sessions…	src/ui/views/shell/dock_chat_view.cpp:556
+1	麦克风 	Microphone 	src/ui/views/plugins/voice_config_card.cpp:196
+1	麦克风使用与设备选择	Microphone access & device	src/ui/views/shell/modals_view.cpp:714
+1	试麦仅检测实时音量电平，不会录制或上传音频。	Microphone testing measures live input levels only and does not record or upload audio.	src/ui/views/plugins/voice_config_card.cpp:323
+1	最小化提问面板	Minimize prompt	src/ui/views/chat/composer_prompts_view.cpp:484
+1	缺少必需凭据或连接异常	Missing credentials or connection failed	src/ui/views/plugins/custom_mcp_views.cpp:182
+1	启用移动端触摸与 UA	Mobile touch & User-Agent	src/ui/views/shell/dock_view.cpp:457
+1	名称: 	Name: 	src/ui/views/settings/settings_ssh_modals.cpp:43
+1	原生 C++ 插件	Native binary	src/ui/views/plugins/plugin_install_modals.cpp:128
+1	需要确认	Needs input	src/ui/views/chat/composer_prompts_view.cpp:480
+1	分组内保留目录树	Nested tree in groups	src/ui/views/shell/sidebar_search_view.cpp:251
+1	新建本地端口转发	New Local Port Forward	src/ui/views/settings/settings_ssh_modals.cpp:766
+1	新建 SSH 主机	New SSH Host	src/ui/views/settings/settings_ssh_modals.cpp:178
+1	新建本地端口转发	New local port forward	src/ui/views/settings/settings_ssh_view.cpp:686
+1	下次运行：	Next run: 	src/ui/views/schedules/schedule_detail_view.cpp:410
+1	未设置独立 API 密钥；当前已登录 DeepSeek 账号，将自动通过账号令牌鉴权。	No API key stored; requests will authenticate via your signed-in DeepSeek account.	src/ui/views/settings/models_form_sections.cpp:143
+1	尚未发现任何已配置的 SSH 远程主机。请先添加服务器连接参数，或从 ~/.ssh/config 一键导入。	No SSH remote hosts configured yet. Add a server profile or sync from ~/.ssh/config first.	src/ui/views/shell/ssh_workspace_modal.cpp:236
+1	当前没有可操作的目标	No active goal to update	src/ui/state/app_controller_commands.cpp:666
+1	当前会话暂无活动项	No active items in this session	src/ui/views/chat/session_panel_row.cpp:317
+1	当前没有活跃的端口转发	No active port forwards	src/ui/views/settings/settings_ssh_view.cpp:597
+1	暂无可选活跃会话	No active sessions	src/ui/views/schedules/schedule_editor_fields.cpp:189
+1	当前会话无后台任务	No background jobs in this session	src/ui/views/inspect/jobs_panel_view.cpp:140
+1	当前会话暂无可复制的正文内容	No conversation content to copy	src/ui/state/app_controller_projection.cpp:1833
+1	暂无自定义规则	No custom rules	src/ui/views/shell/dock_file_navigator.cpp:177
+1	当前没有已开启的自动化任务	No enabled automations	src/ui/views/schedules/schedule_manager_view.cpp:527
+1	尚未选择导出文件 (.zip / .json)	No export file selected (.zip / .json)	src/ui/views/settings/chat_import_modal.cpp:385
+1	当前工作区暂无文件	No files in workspace	src/ui/views/shell/dock_file_navigator.cpp:372
+1	~/.ssh/known_hosts 中尚未记录该主机公钥，首次连接时将弹出指纹确认。	No host key recorded in ~/.ssh/known_hosts yet; you will be prompted on first connect.	src/ui/views/settings/settings_ssh_modals.cpp:608
+1	未配置密钥	No key configured	src/ui/views/plugins/plugins_schema_form.cpp:217
+1	未配置密钥	No key is configured	src/ui/views/plugins/plugins_config_cards.cpp:486
+1	没有匹配的 SSH 主机	No matching SSH hosts	src/ui/views/settings/settings_ssh_view.cpp:285
+1	未匹配到模型	No matching models	src/ui/views/chat/hero_controls_view.cpp:931
+1	没有匹配的选项	No matching options	src/ui/views/chat/composer_dock_view.cpp:1163
+1	没有匹配的插件。	No matching plugins.	src/ui/views/plugins/plugins_view.cpp:659
+1	没有匹配的轨迹记录	No matching trajectory records	src/ui/views/inspect/trajectory_view.cpp:795
+1	该会话暂无消息记录	No messages in this session yet	src/ui/views/shell/dock_chat_view.cpp:223
+1	尚未配置可用模型	No models configured	src/ui/views/chat/hero_controls_view.cpp:930
+1	暂无已打开的会话	No open session	src/ui/views/shell/sidebar_search_view.cpp:206
+1	当前没有可恢复的暂停目标	No paused goal to resume	src/ui/state/app_controller_commands.cpp:788
+1	当前索引源暂无可用插件，可点击「刷新索引」或「管理索引源」配置。	No plugins available in current registry. Refresh or configure sources.	src/ui/views/plugins/plugins_view.cpp:657
+1	当前暂无已保存的应用授权记录。	No saved application permissions recorded yet.	src/ui/views/plugins/cua_config_card.cpp:169
+1	当前会话尚未产生可导出的日志	No session log available to export	src/ui/state/app_controller_session.cpp:1840
+1	当前会话暂无统计数据	No statistics recorded yet	src/ui/views/chat/chat_stats_view.cpp:737
+1	暂无 CI 状态检查记录	No status checks reported	src/ui/views/shell/dock_forge_view.cpp:650
+1	该压缩节点未附带详细摘要文本。	No summary markdown recorded on this checkpoint.	src/ui/views/shell/dock_review_view.cpp:262
+1	当前会话暂无轨迹事件	No trajectory events yet	src/ui/views/inspect/trajectory_view.cpp:794
+1	暂无工作区，可拖入工作区或点 + 添加	No workspaces — drag one here or click +	src/ui/views/shell/sidebar_category_view.cpp:153
+1	空间不足，无法分栏	Not enough room to split	src/ui/views/shell/dock_view.cpp:780
+1	授予访问权限后，智能体可读取该应用的界面内容并执行点击/输入操作。请勿对网银、密码管理器等敏感应用授权。	Once approved, the agent can read this app's UI and interact with it. Avoid granting access to banking, password managers, or sensitive apps.	src/ui/views/chat/cua_prompt_seats.cpp:381
+1	打开目录	Open Folder	src/ui/views/chat/chat_center_view.cpp:217
+1	打开本地文件夹…	Open Local Folder…	src/ui/views/shell/sidebar_search_view.cpp:455
+1	输入 GitHub PR / GitLab MR 链接，在新页签打开评审…	Open PR / MR URL in a standalone review tab…	src/ui/views/shell/dock_forge_view.cpp:338
+1	连接远程 SSH 工作区	Open Remote SSH Workspace	src/ui/views/shell/ssh_workspace_modal.cpp:210
+1	打开远程工作区	Open Remote Workspace	src/ui/views/shell/ssh_workspace_modal.cpp:502
+1	独立页签打开	Open Review Tab	src/ui/views/shell/dock_forge_view.cpp:489
+1	新页签评审	Open Tab	src/ui/views/shell/dock_forge_view.cpp:344
+1	使用系统应用打开	Open externally	src/ui/views/chat/action_card_view.cpp:642
+1	查看导入的会话	Open imported session	src/ui/views/settings/chat_import_modal.cpp:559
+1	在资源管理器中打开	Open in Explorer	src/ui/views/shell/dock_view.cpp:232
+1	在编辑器中打开	Open in editor	src/ui/views/shell/dock_review_view.cpp:498
+1	查看会话定时任务	Open session schedule	src/ui/views/chat/chat_header_view.cpp:217
+1	打开子会话	Open subagent	src/ui/views/chat/tool_card_view.cpp:605
+1	查看上下文压缩摘要	Open summary	src/ui/views/chat/chat_item_view.cpp:620
+1	可选	Optional	src/ui/views/settings/models_form_sections.cpp:591
+1	使用需鉴权端点时填入凭据管理器中的密钥引用名。	Optional credential store reference name for authenticated endpoints.	src/ui/views/plugins/voice_config_card.cpp:413
+1	其他补充说明（Enter 提交，Shift+Enter 换行）…	Other / custom answer (Enter to submit, Shift+Enter for newline)…	src/ui/views/chat/composer_prompts_view.cpp:616
+1	已达到输出 token 上限 · 回答被截断，发送“继续”可接着输出。	Output token limit reached · Response truncated. Send "continue" to keep generating.	src/ui/views/chat/chat_item_view.cpp:858
+1	负责人：	Owner: 	src/ui/views/chat/session_panel_row.cpp:939
+1	这些主机上的 PR 链接与 Git 远端会被识别。添加企业自建域名后，请在终端用 gh 登录。	PR links and Git remotes on these hosts are recognized. After adding a host, sign in with gh in a terminal.	src/ui/views/plugins/forge_host_config_view.cpp:448
+1	正在打包崩溃诊断包…	Packaging crash diagnostics…	src/ui/state/app_controller_models.cpp:311
+1	主页面	Pages	src/ui/views/plugins/plugin_install_modals.cpp:123
+1	主会话	Parent Session	src/ui/state/app_controller_session.cpp:766
+1	私钥口令（留空保留原值）	Passphrase (blank to keep)	src/ui/views/settings/settings_ssh_modals.cpp:320
+1	私钥口令（可选）	Passphrase (optional)	src/ui/views/settings/settings_ssh_modals.cpp:321
+1	登录密码	Password	src/ui/views/settings/settings_ssh_modals.cpp:343
+1	密码（留空保留原值）	Password (blank to keep)	src/ui/views/settings/settings_ssh_modals.cpp:342
+1	权限预设已切换为：	Permission switched to: 	src/ui/state/app_controller_commands.cpp:411
+1	置顶分类	Pin category	src/ui/views/shell/sidebar_category_view.cpp:254
+1	固定到开始页	Pin to Start	src/ui/views/shell/dock_guide_view.cpp:251
+1	顺序步骤	Pipeline steps	src/ui/views/chat/workflow_run_view.cpp:168
+1	展示位置	Placement	src/ui/views/chat/action_card_view.cpp:281
+1	计划文档	Plan document	src/ui/views/chat/chat_turn_tail_view.cpp:237
+1	方案已生成，批准后将自动退出 Plan 模式并开始实施。	Plan ready. Approving exits Plan mode and starts execution.	src/ui/views/chat/composer_plan_seat.cpp:130
+1	请填写名称、内容与有效时间	Please complete name, instruction, and timing	src/ui/views/schedules/schedule_detail_view.cpp:125
+1	请完善必填字段	Please fill in required fields	src/ui/views/schedules/schedule_detail_view.cpp:159
+1	请选择目标 SSH 主机	Please select an SSH host	src/ui/views/settings/settings_ssh_modals.cpp:727
+1	插件配置已更新并生效	Plugin config updated	src/ui/state/app_controller_plugin.cpp:524
+1	插件已重启: 	Plugin restarted: 	src/ui/state/app_controller_plugin.cpp:372
+1	端口	Port	src/ui/views/settings/settings_ssh_modals.cpp:234
+1	端口必须是 1-65535 的整数	Port must be an integer in 1-65535	src/ui/views/settings/settings_ssh_modals.cpp:129
+1	再按一次 Esc 停止生成	Press Esc again to stop	src/ui/state/app_controller.cpp:1010
+1	请按下快捷键（Esc 取消）…	Press shortcut (Esc to cancel)…	src/ui/views/settings/settings_shortcuts_modal.cpp:453
+1	上次重启后的恢复	Previous restart recovery	src/ui/views/shell/recovery_banner_view.cpp:488
+1	原终端进程已结束	Previous terminal session is no longer running	src/ui/views/shell/dock_terminal_view.cpp:64
+1	密钥（私钥文件）	Private Key	src/ui/views/settings/settings_ssh_modals.cpp:270
+1	私钥路径	Private Key Path	src/ui/views/settings/settings_ssh_modals.cpp:292
+1	密钥认证需要指定私钥文件路径	Private key path is required for key auth	src/ui/views/settings/settings_ssh_modals.cpp:133
+1	提问 / 模型	Prompt / Model	src/ui/views/chat/chat_stats_view.cpp:403
+1	已复制示例提示词	Prompt copied	src/ui/views/settings/settings_presets_view.cpp:656
+1	当前由进程环境变量提供，无法在此覆盖。	Provided by process environment variable (read-only).	src/ui/views/plugins/plugins_config_cards.cpp:520
+1	跳板机 ProxyJump（可选）	ProxyJump Bastion	src/ui/views/settings/settings_ssh_modals.cpp:457
+1	引用	Quote	src/ui/views/chat/action_card_view.cpp:825
+1	只读	RO	src/ui/views/settings/settings_ssh_view.cpp:375
+1	宽高范围：320–2560 px	Range: 320–2560 px	src/ui/views/shell/dock_view.cpp:503
+1	读取失败	Read failed	src/ui/views/shell/dock_file_view.cpp:118
+1	读取失败：	Read failed: 	src/ui/views/shell/dock_file_view.cpp:120
+1	只读保护锁	Read-only lock	src/ui/views/settings/settings_ssh_modals.cpp:521
+1	正在通过 SFTP 读取远端目录…	Reading remote directory via SFTP…	src/ui/views/shell/ssh_workspace_modal.cpp:367
+1	连接器已准备就绪，立即启用后即可在对话中使用。	Ready to use. Enable it now to start using it in conversations.	src/ui/views/plugins/plugin_install_modal.cpp:482
+1	原因：	Reason: 	src/ui/views/plugins/plugins_detail_view.cpp:429
+1	思考: 	Reasoning: 	src/ui/state/app_controller_models.cpp:62
+1	思考: 极简	Reasoning: Minimal	src/ui/state/app_controller_models.cpp:56
+1	思考: 超高	Reasoning: XHigh	src/ui/state/app_controller_models.cpp:60
+1	Rebase 合并	Rebase	src/ui/views/shell/dock_forge_view.cpp:528
+1	重新检测	Recheck	src/ui/views/plugins/forge_host_config_view.cpp:393
+1	推荐任务	Recommendations	src/ui/views/schedules/schedule_manager_view.cpp:556
+1	按钮录音与快捷取消	Recording & cancellation	src/ui/views/shell/modals_view.cpp:718
+1	录音将发送至 DeepSeek 云端语音识别服务，免下载本地模型。	Recordings are transcribed by DeepSeek cloud ASR with no local model download.	src/ui/views/plugins/voice_config_card.cpp:335
+1	引用会话 · 	Referenced · 	src/ui/views/chat/chat_item_view.cpp:423
+1	刷新中…	Refreshing…	src/ui/views/plugins/plugins_view.cpp:482
+1	已拒绝	Rejected	src/ui/views/chat/tool_card_io_plan_blocks.cpp:102
+1	远端端口	Remote Port	src/ui/views/settings/settings_ssh_modals.cpp:815
+1	远端目标地址	Remote Target Host	src/ui/views/settings/settings_ssh_modals.cpp:802
+1	远端端口必须是 1-65535 的整数	Remote port must be 1-65535	src/ui/views/settings/settings_ssh_modals.cpp:734
+1	带附件时无法执行该斜杠指令，请先移除附件	Remove attachments before running this slash command	src/ui/state/app_controller_commands.cpp:352
+1	移除档位	Remove level	src/ui/views/settings/models_form_sections.cpp:629
+1	移除模型	Remove model	src/ui/views/settings/models_list.cpp:609
+1	已移除 SSH 主机配置: 	Removed SSH host: 	src/ui/state/app_controller_ssh.cpp:144
+1	已从用户 PATH 移除，重开终端后生效	Removed from user PATH (restart terminal)	src/ui/views/settings/settings_general_controls.cpp:670
+1	已移除模型提供商: 	Removed model provider: 	src/ui/state/app_controller_models.cpp:223
+1	已移除 ~/.local/bin/dsh 软链	Removed ~/.local/bin/dsh symlink	src/ui/views/settings/settings_general_controls.cpp:733
+1	仓库地址	Repository address	src/ui/views/plugins/market_sources_modal.cpp:328
+1	请求序号	Request #	src/ui/views/inspect/trajectory_inspector_view.cpp:350
+1	正在向 DeepSeek 平台申请安全授权会话	Requesting PKCE authorization session	src/ui/views/shell/modals_view.cpp:281
+1	重跑失败检查	Rerun Checks	src/ui/views/shell/dock_forge_view.cpp:570
+1	已被固定快捷键「互补发送」占用	Reserved for fixed shortcut “Complementary send”	src/ui/views/settings/settings_shortcuts_modal.cpp:119
+1	该组合为系统文本编辑保留快捷键，不可覆盖	Reserved for standard text editing	src/ui/views/settings/settings_shortcuts_modal.cpp:124
+1	清除区间 ×	Reset range ×	src/ui/views/inspect/trajectory_view.cpp:498
+1	忽略常见构建/版本目录 (.gitignore)	Respect .gitignore defaults	src/ui/views/shell/dock_file_navigator.cpp:162
+1	通过 DeepSeek Search API 获取结构化网页搜索摘要与引用链接。	Retrieve ranked web search snippets and citations via DeepSeek Search API.	src/ui/views/plugins/plugins_config_cards.cpp:423
+1	已复用最近一次账号导出归档（避免重复排队等待）。	Reused the most recent account export archive.	src/ui/views/settings/chat_import_modal.cpp:526
+1	风险说明	Risk note	src/ui/views/chat/composer_prompts_view.cpp:162
+1	切换横竖屏	Rotate orientation	src/ui/views/shell/dock_view.cpp:385
+1	执行失败: 	Run failed: 	src/ui/state/app_controller_turn.cpp:1834
+1	触发失败：	Run failed: 	src/ui/state/app_controller_schedule.cpp:278
+1	通过 DeepSeek 服务端 Messages 接口执行内置联网搜索。	Run server-side web searches through the DeepSeek Messages endpoint.	src/ui/views/plugins/plugins_config_cards.cpp:424
+1	SSH Agent	SSH Agent	src/ui/views/settings/settings_ssh_modals.cpp:269
+1	SSH 主机	SSH Host	src/ui/views/settings/settings_ssh_modals.cpp:779
+1	SSH 远程	SSH Remotes	src/ui/views/settings/settings_ssh_view.cpp:208
+1	SSH 服务不可用	SSH service is unavailable	src/ui/state/app_controller_ssh.cpp:327
+1	保存并测试	Save & Test	src/ui/views/settings/settings_ssh_modals.cpp:543
+1	图片另存为	Save image as	src/ui/state/app_controller_clipboard.cpp:206
+1	图片另存为…	Save image as…	src/ui/views/chat/chat_user_image.cpp:116
+1	请先保存或放弃当前修改	Save or discard edits first	src/ui/views/schedules/schedule_detail_view.cpp:308
+1	已保存 DeepSeek 模型设置	Saved DeepSeek settings	src/ui/state/app_controller_models.cpp:469
+1	已保存 SSH 主机配置: 	Saved SSH host: 	src/ui/state/app_controller_ssh.cpp:129
+1	已保存模型提供商: 	Saved model provider: 	src/ui/state/app_controller_models.cpp:152
+1	已保存的网页	Saved page	src/ui/views/shell/dock_view.cpp:698
+1	正在保存账号配置…	Saving account configuration…	src/ui/views/settings/settings_account_view.cpp:228
+1	设置按计划自动运行的任务，或从下方推荐模板快速开始	Schedule recurring tasks or start from a recommendation below	src/ui/views/schedules/schedule_manager_view.cpp:536
+1	当前有已启用的自动化定时任务，应用退出后将无法按计划运行。确定要退出吗？	Scheduled automations are enabled and will not run after quitting. Are you sure?	src/ui/views/shell/modals_view.cpp:648
+1	定时任务已创建	Scheduled task created	src/ui/views/chat/chat_turn_tail_view.cpp:155
+1	搜索与过滤设置	Search & filter settings	src/ui/views/shell/dock_file_navigator.cpp:105
+1	搜索别名、主机地址或用户名…	Search alias, host, or user…	src/ui/views/settings/settings_ssh_view.cpp:251
+1	搜索自动化任务…	Search automations…	src/ui/views/schedules/schedule_manager_view.cpp:445
+1	搜索文件…	Search files…	src/ui/views/shell/dock_file_navigator.cpp:281
+1	搜索模型 (↑↓ 切换，Enter 确认)…	Search models (↑↓, Enter)…	src/ui/views/chat/hero_controls_view.cpp:867
+1	搜索插件名称、作者或功能…	Search plugins by name, author, or description…	src/ui/views/plugins/plugins_view.cpp:475
+1	搜索时区，如 Asia/Shanghai 或 UTC+8	Search time zone…	src/ui/views/schedules/schedule_pickers.cpp:740
+1	搜索工作区…	Search workspaces…	src/ui/views/chat/hero_controls_view.cpp:317
+1	选择 .dshn…	Select .dshn…	src/ui/views/plugins/plugin_install_modals.cpp:319
+1	选择 DeepSeek 导出文件	Select DeepSeek export archive	src/ui/views/settings/chat_import_modal.cpp:398
+1	选择 SSH 私钥文件	Select SSH private key	src/ui/state/app_controller_ssh.cpp:109
+1	选择 .dshn 插件安装包或本地扩展包目录，也可填写官方插件标识 / @deepseek-ai/... 包名直接启用。	Select a .dshn plugin package or local bundle folder, or enter an official plugin ID / @deepseek-ai/... package name.	src/ui/views/plugins/plugin_install_modals.cpp:299
+1	选择从 DeepSeek 官网导出的 ZIP 归档（支持 ZIP64，最高 5 GiB）或 conversations.json 文件。	Select a DeepSeek chat export ZIP archive (ZIP64 supported, up to 5 GiB) or conversations.json.	src/ui/views/settings/chat_import_modal.cpp:371
+1	请先选择工作区或返回可写主会话后再拖入文件	Select a workspace or return to a writable session first	src/ui/views/chat/action_card_view.cpp:753
+1	选择附件文件	Select attachment files	src/ui/state/app_controller_composer.cpp:524
+1	将录音提交到本机 SenseVoice 或兼容 OpenAI /v1/audio/transcriptions 的自定义端点。	Sends recordings to a local SenseVoice server or OpenAI-compatible /v1/audio/transcriptions endpoint.	src/ui/views/plugins/voice_config_card.cpp:337
+1	序列号 (seq)	Sequence	src/ui/views/inspect/trajectory_inspector_view.cpp:346
+1	当前会话正在执行中，请等待本轮结束后再压缩	Session is running; wait for the turn to finish before compacting	src/ui/state/app_controller_turn.cpp:1608
+1	已导出会话日志	Session log exported	src/ui/state/app_controller_session.cpp:1947
+1	会话标题已更新	Session renamed	src/ui/state/app_controller_session.cpp:1793
+1	会话定时任务	Session schedules	src/ui/views/chat/chat_header_view.cpp:307
+1	已取消归档	Session unarchived	src/ui/state/app_controller_sidebar.cpp:1061
+1	欢迎补充具体问题或建议（提交内容会包括当前对话的日志）…	Share details or suggestions (Your submission will include the current conversation log.)…	src/ui/views/chat/action_card_view.cpp:524
+1	快捷键需要包含 Ctrl 或 Alt 修饰键（或使用功能键）	Shortcut must include Ctrl or Alt (or use a function key)	src/ui/views/settings/settings_shortcuts_modal.cpp:114
+1	快捷键已更新	Shortcut updated	src/ui/views/settings/settings_shortcuts_modal.cpp:480
+1	显示隐藏文件（以 . 开头）	Show hidden files (dotfiles)	src/ui/views/shell/dock_file_navigator.cpp:167
+1	仅显示前 50 条结果，请输入更精确的关键词	Showing top 50 results. Refine your search for more.	src/ui/views/shell/sidebar_search_view.cpp:766
+1	侧边对话不支持再次嵌套分支	Side chats cannot be nested	src/ui/state/app_controller_composer.cpp:1221
+1	请先登录 DeepSeek 官方账号，然后即可直接一键拉取并导入官网历史对话。	Sign in to your DeepSeek account first to export and import your chat history directly.	src/ui/views/settings/chat_import_modal.cpp:354
+1	当前未登录 DeepSeek 账号，请先登录后再使用该翻译服务，或切换其他服务。	Sign in to your DeepSeek account first, or choose another translation service.	src/ui/views/plugins/plugins_config_cards.cpp:699
+1	尚未登录 DeepSeek 账号或配置模型 API Key	Sign in with DeepSeek or add a model API key to start	src/ui/views/chat/composer_status_bar.cpp:504
+1	确定要退出当前 DeepSeek Harness 账号吗？退出后您手动配置的 API Key 仍会保留。	Sign out of your DeepSeek Harness account? Manually configured API keys will be kept.	src/ui/views/shell/modals_view.cpp:407
+1	登录未完成	Sign-in failed	src/ui/views/shell/modals_view.cpp:297
+1	登录失败，请重试。	Sign-in failed. Please try again.	src/ui/views/settings/settings_account_view.cpp:169
+1	未找到技能定义文件：	Skill definition not found: 	src/ui/state/app_controller_session.cpp:1683
+1	管理索引源	Sources	src/ui/views/plugins/plugins_view.cpp:480
+1	电子表格为空或无法解析	Spreadsheet is empty or invalid	src/ui/views/shell/dock_office_view.cpp:175
+1	Squash 合并	Squash	src/ui/views/shell/dock_forge_view.cpp:525
+1	已进入创造模式新任务（不改变全局默认预设）	Staged Creator mode for this new task	src/ui/state/app_controller_models.cpp:697
+1	独立 PR / MR 评审	Standalone PR / MR Review	src/ui/views/shell/dock_forge_view.cpp:276
+1	独立页面	Standalone page	src/ui/views/chat/action_card_view.cpp:311
+1	开启转发	Start Forward	src/ui/views/settings/settings_ssh_modals.cpp:879
+1	请先开始对话后再使用 /side 侧边对话	Start a conversation before opening a side chat	src/ui/state/app_controller_composer.cpp:1207
+1	已进入创造模式	Started in Creator Mode	src/ui/views/chat/action_card_view.cpp:379
+1	每次触发均在全新会话中运行，互不干扰	Starts a fresh session on every trigger	src/ui/views/schedules/schedule_editor_fields.cpp:143
+1	停止并归档会话	Stop and archive session	src/ui/views/shell/modals_view.cpp:541
+1	停止任务	Stop job	src/ui/views/inspect/jobs_panel_view.cpp:219
+1	停止加载	Stop loading	src/ui/views/shell/dock_view.cpp:551
+1	停止测试	Stop test	src/ui/views/plugins/voice_config_card.cpp:290
+1	已停止并归档，可	Stopped and archived. 	src/ui/state/app_controller_sidebar.cpp:998
+1	正在停止…	Stopping…	src/ui/state/app_controller.cpp:898
+1	子代理会话仅支持附加图片	Subagent sessions only support image attachments	src/ui/state/app_controller_composer.cpp:576
+1	子代理委派历史为只读会话	Subagent transcript is read-only	src/ui/views/shell/dock_chat_view.cpp:551
+1	子代理委派历史为只读会话，请在主会话中继续指令交互	Subagent transcripts are read-only. Continue in the parent session.	src/ui/state/app_controller_commands.cpp:974
+1	已复制摘要	Summary copied	src/ui/views/shell/dock_review_view.cpp:250
+1	支持扩展包目录、安装包与官方隐藏插件	Supports local bundles, packages, and official plugins	src/ui/views/plugins/plugins_header_bar.cpp:164
+1	切换模型	Switch model	src/ui/views/chat/chat_center_view.cpp:152
+1	切换到「对话」视图以查看会话面板	Switch to Chat view for session panel	src/ui/views/chat/session_panel_view.cpp:337
+1	切换到深色主题	Switch to Dark Theme	src/ui/widgets/view_common.cpp:643
+1	切换到完全权限	Switch to Full access	src/ui/views/chat/composer_dock_view.cpp:1013
+1	切换到浅色主题	Switch to Light Theme	src/ui/widgets/view_common.cpp:642
+1	切换为并排对比	Switch to side-by-side diff	src/ui/views/shell/dock_review_view.cpp:461
+1	同步 ~/.ssh/config	Sync ~/.ssh/config	src/ui/views/settings/settings_ssh_view.cpp:241
+1	同步中	Syncing	src/ui/views/plugins/market_sources_modal.cpp:251
+1	系统默认麦克风 (-1)	System default microphone (-1)	src/ui/views/plugins/voice_config_card.cpp:190
+1	系统鼠标与键盘控制	System mouse & keyboard	src/ui/views/chat/cua_prompt_seats.cpp:371
+1	表格视图	Table	src/ui/views/shell/dock_file_view.cpp:733
+1	目标会话	Target session	src/ui/views/schedules/schedule_editor_fields.cpp:193
+1	目标会话已归档，请取消归档或更换目标会话后再启用。	Target session is archived. Unarchive or change target to continue.	src/ui/views/schedules/schedule_detail_view.cpp:431
+1	目标会话已归档，请先取消归档或更换目标会话	Target session is archived. Unarchive or change target.	src/ui/state/app_controller_schedule.cpp:273
+1	目标会话已不存在，请重新选择目标会话，或切换为新建并复用 / 每次新建会话。	Target session is unavailable. Select another target session or switch session mode.	src/ui/views/schedules/schedule_detail_view.cpp:426
+1	目标会话不可用	Target session unavailable	src/ui/views/schedules/schedule_detail_view.cpp:310
+1	目标工作区	Target workspace	src/ui/views/settings/chat_import_modal.cpp:423
+1	任务正在运行或处于冷却间隔内，暂不可立即执行	Task is running or within cooldown interval	src/ui/state/app_controller_schedule.cpp:269
+1	终端已终止	Terminal terminated	src/ui/views/shell/dock_terminal_view.cpp:202
+1	测试麦克风	Test mic	src/ui/views/plugins/voice_config_card.cpp:290
+1	连接中	Testing	src/ui/views/settings/settings_ssh_view.cpp:462
+1	正在测试连接…	Testing connection…	src/ui/views/settings/settings_ssh_view.cpp:414
+1	正在建立 SSH 握手与 SFTP 通道…	Testing handshake & SFTP…	src/ui/views/settings/settings_ssh_view.cpp:464
+1	试听失败，请检查 DeepSeek 账号登录、API Key 或账户余额。	The sample could not be played. Check your DeepSeek sign-in, API key, or balance.	src/ui/views/plugins/read_aloud_config_card.cpp:82
+1	试听失败，语音合成服务暂时不可用。	The sample could not be played. Speech synthesis is unavailable right now.	src/ui/views/plugins/read_aloud_config_card.cpp:86
+1	浏览器授权等待超时，请点击下方重试	The sign-in session timed out. Please try again.	src/ui/views/shell/modals_view.cpp:294
+1	当前正在执行中，本次运行完成后将按规则继续调度。	This automation is currently running.	src/ui/views/schedules/schedule_detail_view.cpp:437
+1	该自动化任务不存在或已被删除	This automation no longer exists	src/ui/views/schedules/schedule_detail_view.cpp:70
+1	该组件暂无可配置项。	This component has no configurable settings.	src/ui/views/plugins/plugins_detail_view.cpp:564
+1	此连接器暂不支持当前操作系统	This connector is not supported on this platform	src/ui/views/plugins/connectors_tab_view.cpp:183
+1	将在新会话中使用创造模式生成本地扩展，生成耗时较长且会消耗较多 Token，完成后可随时在插件中心停用或卸载。	This opens a new Creator Mode session to build a local extension. Generation may take several minutes and consume significant tokens; you can disable or remove it anytime in Plugins.	src/ui/views/chat/action_card_view.cpp:348
+1	该插件包含本地可执行原生二进制程序，将以当前用户权限运行，可能访问或修改本机文件与敏感数据。请仅在确认来源完全可信时继续安装。	This plugin contains a local executable native binary that will run with your current user permissions and can access or modify local files and data. Continue only if you fully trust its source.	src/ui/views/plugins/plugin_install_modals.cpp:435
+1	该插件通过后台服务或事件钩子运行，未声明独立工具组件。	This plugin runs via background services or hooks without standalone tool components.	src/ui/views/plugins/plugins_detail_view.cpp:191
+1	该任务已在其他位置更新，请合并最新规则后再次保存。	This task was updated elsewhere. Review latest changes before saving.	src/ui/views/schedules/schedule_detail_view.cpp:443
+1	开始深度求索吧	Time for a deep dive	src/ui/views/chat/hero_headline_view.cpp:60
+1	本次请求输入	Total Input	src/ui/views/inspect/trajectory_inspector_view.cpp:485
+1	单条消息图片总大小不能超过 200 MB	Total image size exceeds 200 MB limit	src/ui/state/app_controller_composer.cpp:485
+1	汇总	Totals	src/ui/views/chat/chat_stats_view.cpp:435
+1	汇总行	Totals	src/ui/views/chat/chat_stats_view.cpp:343
+1	树形展开	Tree view	src/ui/views/shell/sidebar_search_view.cpp:247
+1	信任并连接	Trust & Connect	src/ui/views/shell/modals_view.cpp:163
+1	为避免网络共享阻塞，请先将扩展包复制到本机磁盘后再安装。	UNC network paths are not supported directly. Copy the package to a local disk first.	src/ui/views/plugins/plugin_install_modals.cpp:217
+1	无法连接平台服务或授权校验失败，请重试或配置 API Key	Unable to complete platform sign-in. Retry or add an API key.	src/ui/views/shell/modals_view.cpp:298
+1	无法加载 PDF 文档	Unable to load PDF document	src/ui/views/shell/dock_office_view.cpp:108
+1	无法解析该 PowerPoint (.pptx) 演示文稿，请使用系统应用打开。	Unable to preview this PowerPoint (.pptx) presentation. Please open it in an external app.	src/ui/views/shell/dock_office_view.cpp:152
+1	无法解析该 Word (.docx) 文档，请使用系统应用打开。	Unable to preview this Word (.docx) document. Please open it in an external app.	src/ui/views/shell/dock_office_view.cpp:129
+1	已撤销	Undone	src/ui/views/chat/action_card_view.cpp:373
+1	卸载失败: 	Uninstall failed: 	src/ui/state/app_controller_plugin.cpp:970
+1	已卸载插件: 	Uninstalled plugin: 	src/ui/state/app_controller_plugin.cpp:976
+1	卸载仅移除 DSH 本地缓存的可执行文件与技能，你在飞书、企业微信、钉钉、腾讯会议或第三方服务的登录状态与授权将被保留。	Uninstalling only removes binaries and skills cached locally by DSH. Your sign-in state and authorizations for Feishu, WeCom, DingTalk, Tencent Meeting, or third-party services are preserved.	src/ui/views/plugins/plugin_install_modal.cpp:632
+1	正在卸载插件…	Uninstalling plugin…	src/ui/state/app_controller_plugin.cpp:960
+1	正在卸载…	Uninstalling…	src/ui/views/plugins/plugin_install_modal.cpp:650
+1	取消置顶	Unpin category	src/ui/views/shell/sidebar_category_view.cpp:253
+1	从开始页取消固定	Unpin from Start	src/ui/views/shell/dock_guide_view.cpp:250
+1	上级	Up	src/ui/views/shell/ssh_workspace_modal.cpp:287
+1	图片支持最多 10 张（单张 ≤ 20 MB，总计 ≤ 40 MB），文件将自动转为 @路径引用	Up to 10 images (20 MB each, 40 MB total); files become @path references	src/ui/views/chat/action_card_view.cpp:755
+1	单条消息最多附加 20 张图片	Up to 20 images per message	src/ui/state/app_controller_composer.cpp:470
+1	覆盖升级已安装版本 	Upgrades installed 	src/ui/views/plugins/plugin_install_modals.cpp:130
+1	用量 	Usage 	src/ui/views/chat/chat_turn_tail_view.cpp:429
+1	用法：/goal edit <新的目标描述>	Usage: /goal edit <objective>	src/ui/state/app_controller_commands.cpp:498
+1	使用已保存的 API 密钥。	Use the existing saved API key.	src/ui/views/settings/models_form_sections.cpp:135
+1	用户名	Username	src/ui/views/settings/settings_ssh_modals.cpp:252
+1	正在使用适配器默认模型	Using the adapter defaults	src/ui/views/settings/models_list.cpp:200
+1	验证 SSH 主机密钥	Verify SSH Host Key	src/ui/views/shell/modals_view.cpp:70
+1	请在弹窗中核对并信任 SSH 主机公钥指纹…	Verify and trust the SSH host key fingerprint in the dialog…	src/ui/views/settings/settings_ssh_view.cpp:458
+1	正在验证授权…	Verifying authorization…	src/ui/views/settings/settings_account_view.cpp:226
+1	正在验证登录凭证…	Verifying credentials…	src/ui/views/shell/modals_view.cpp:289
+1	查看已安装插件	View Installed	src/ui/views/plugins/market_detail_view.cpp:53
+1	查看配置 · 	View configuration · 	src/ui/views/settings/settings_presets_view.cpp:712
+1	已启用语音输入	Voice input enabled	src/ui/views/shell/modals_view.cpp:674
+1	等待浏览器完成登录…	Waiting for browser sign-in…	src/ui/views/settings/settings_account_view.cpp:224
+1	正在等待安装输出…	Waiting for installation output…	src/ui/views/plugins/plugin_install_modal.cpp:295
+1	等待你的确认或回复	Waiting for your approval or answer	src/ui/views/chat/composer_view.cpp:414
+1	欢迎回来，有新想法了吗？	Welcome back, got a new idea?	src/ui/views/chat/hero_headline_view.cpp:62
+1	智能体运行时 Enter 键和发送按钮的行为；Ctrl+Enter 使用另一行为	What Enter and the Send button do while the agent is running; Ctrl+Enter uses the other behavior	src/ui/views/settings/settings_general_view.cpp:552
+1	今天想创造什么？	What do you want to create today?	src/ui/views/chat/hero_headline_view.cpp:58
+1	夜深了，在想什么？	What's on your mind tonight?	src/ui/views/chat/hero_headline_view.cpp:66
+1	查看工作流输出	Workflow output	src/ui/views/chat/workflow_run_view.cpp:479
+1	编排工作流	Workflow run	src/ui/views/chat/workflow_run_view.cpp:258
+1	已删除工作区	Workspace removed	src/ui/state/app_controller_sidebar.cpp:600
+1	工作区名称已更新	Workspace renamed	src/ui/state/app_controller_sidebar.cpp:548
+1	现在可以通过麦克风将语音直接转写并插入对话输入框：	You can now dictate directly into the composer using your microphone:	src/ui/views/shell/modals_view.cpp:684
+1	[已压缩]	[compacted]	src/ui/views/inspect/trajectory_view.cpp:925
+1	未在应用目录检测到 dsh_cli	dsh_cli was not found alongside this application	src/ui/views/settings/settings_general_controls.cpp:704
+1	未在应用目录检测到 dsh_cli.exe	dsh_cli.exe was not found alongside this application	src/ui/views/settings/settings_general_controls.cpp:643
+1	如 *.log 或 target	e.g. *.log or target	src/ui/views/shell/dock_file_navigator.cpp:230
+1	例如：每日构建健康检查	e.g. Daily build health check	src/ui/views/schedules/schedule_editor_fields.cpp:99
+1	未找到 gh 命令，请先安装 GitHub CLI 并登录。	gh CLI not found. Install GitHub CLI and sign in.	src/ui/views/plugins/forge_host_config_view.cpp:224
+1	未找到 glab 命令，请先安装 GitLab CLI 并登录。	glab CLI not found. Install GitLab CLI and sign in.	src/ui/views/plugins/forge_host_config_view.cpp:226
+1	月	mo	src/ui/views/schedules/schedule_editor_fields.cpp:458
+1	信号 	signal 	src/ui/views/chat/tool_card_blocks.cpp:789
+1	待办	todo	src/ui/views/chat/tool_card_rich_blocks.cpp:645
+1	周	wk	src/ui/views/schedules/schedule_editor_fields.cpp:410
+1	~/.local/bin/dsh 已被其他文件占用，未执行覆盖	~/.local/bin/dsh is occupied by another file; not overwritten	src/ui/views/settings/settings_general_controls.cpp:739
+1	~/.local/bin/dsh 已被其他文件占用，请手动移除后再安装	~/.local/bin/dsh is occupied by another file; remove it first	src/ui/views/settings/settings_general_controls.cpp:714
+1	」占用	”	src/ui/views/settings/settings_shortcuts_modal.cpp:472
+1	• .dshn 安装包（推荐）：由 dsh_cli --plugins pack 打包的零依赖 ZIP 安装包，支持原生可执行程序（runtime.type="native"）、WebView 主页面/侧栏、MCP 工具、技能与命令，安装或升级时自动保留配置与数据。\\n• 本地扩展包目录：包含 plugin.json 的目录，安装后复制至 $DSH_HOME/plugins/<id>。\\n• 官方按需或隐藏插件：可直接输入插件 ID 或包名，例如 subagent-claude-code、subagent-codex、@deepseek-ai/dsh-experimental-ralph-bundle。	• .dshn package (recommended): self-contained ZIP archive built with dsh_cli --plugins pack, supporting native binaries (runtime.type="native"), WebView pages/dock tabs, MCP tools, skills, and commands.\\n• Local bundle folder: directory containing plugin.json, copied to $DSH_HOME/plugins/<id>.\\n• Official plugins: enter an ID or package name such as subagent-claude-code, subagent-codex, or @deepseek-ai/dsh-experimental-ralph-bundle.	src/ui/views/plugins/plugin_install_modals.cpp:387
