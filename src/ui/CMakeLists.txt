@@ -122,6 +122,7 @@ add_library(dsh_ui STATIC
   plugin_ui/plugin_modal_host.cpp
   plugin_ui/plugin_ui_gateway.cpp
   plugin_ui/ui_browser_bridge.cpp
+  plugin_ui/ui_browser_bridge_lifecycle.cpp
   plugin_ui/ui_plugin_host.cpp
   plugin_ui/ui_plugin_host_external.cpp
   plugin_ui/ui_plugin_host_surface.cpp
@@ -131,20 +132,29 @@ add_library(dsh_ui STATIC
   surface/slot_surface_demo.cpp
   state/account_controller.cpp
   state/app_controller.cpp
+  state/app_controller_ui_state.cpp
+  state/app_controller_run_state.cpp
+  state/app_controller_preferences.cpp
   state/app_controller_clipboard.cpp
   state/app_controller_commands.cpp
   state/app_controller_composer.cpp
+  state/app_controller_composer_panel.cpp
   state/app_controller_dock.cpp
   state/app_controller_models.cpp
   state/app_controller_plugin.cpp
   state/app_controller_plugin_ext.cpp
   state/app_controller_projection.cpp
+  state/app_controller_projection_history.cpp
+  state/app_controller_projection_actions.cpp
   state/app_controller_history.cpp
   state/app_controller_schedule.cpp
   state/app_controller_session.cpp
+  state/app_controller_session_actions.cpp
   state/app_controller_sidebar.cpp
   state/app_controller_ssh.cpp
   state/app_controller_turn.cpp
+  state/app_controller_turn_dispatch.cpp
+  state/app_controller_turn_compact.cpp
   state/app_controller_update.cpp
   state/connectors_controller.cpp
   state/dock_file_link.cpp
@@ -196,6 +206,7 @@ add_library(dsh_ui STATIC
   views/chat/action_card_view.cpp
   views/chat/chat_cards_view.cpp
   views/chat/chat_center_view.cpp
+  views/chat/chat_center_view_helpers.cpp
   views/chat/chat_plugin_slots_view.cpp
   views/chat/chat_stats_view.cpp
   views/chat/chat_header_view.cpp
@@ -206,6 +217,7 @@ add_library(dsh_ui STATIC
   views/chat/chat_turn_tail_view.cpp
   views/chat/chat_context_view.cpp
   views/chat/chat_process_view.cpp
+  views/chat/chat_process_items_view.cpp
   views/chat/composer_add_menu_view.cpp
   views/chat/composer_dock_view.cpp
   views/chat/composer_editor_primitives.cpp
@@ -254,6 +266,7 @@ add_library(dsh_ui STATIC
   views/plugins/connector_account_view.cpp
   views/plugins/connectors_tab_view.cpp
   views/plugins/cua_cast_window.cpp
+  views/plugins/cua_cast_window_sync.cpp
   views/plugins/cua_config_card.cpp
   views/plugins/cua_pip_window.cpp
   views/plugins/cua_settings_sections.cpp
@@ -283,6 +296,7 @@ add_library(dsh_ui STATIC
   views/inspect/timeline_actions_view.cpp
   views/inspect/timeline_panel_view.cpp
   views/inspect/timeline_schedule_view.cpp
+  views/inspect/timeline_schedule_view_helpers.cpp
   views/inspect/timeline_details_view.cpp
   views/inspect/team_panel_view.cpp
   views/inspect/jobs_panel_view.cpp

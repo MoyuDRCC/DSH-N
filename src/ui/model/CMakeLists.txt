@@ -4,6 +4,8 @@ add_library(dsh_ui_model STATIC
   ptc_projection.cpp
   secret_text_masker.cpp
   session_projector.cpp
+  session_projector_feed.cpp
+  session_projector_output.cpp
   session_projector_indexed.cpp
   session_projector_messages.cpp
   session_activity_hub.cpp

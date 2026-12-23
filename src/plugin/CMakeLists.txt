@@ -27,11 +27,13 @@ add_library(dsh_plugin STATIC
   ${CONNECTOR_SKILL_EMBEDDED_ASSETS}
   plugin_context.cpp
   host_api_dispatcher.cpp
+  host_api_dispatcher_dispatch.cpp
   agent_hook_bridge.cpp
   services/ui_contribution_store.cpp
   services/host_query_service.cpp
   native_plugin_host.cpp
   script_plugin_runtime.cpp
+  script_plugin_runtime_events.cpp
   bundle_plugin.cpp
   plugin_compatibility.cpp
   plugin_manager.cpp
@@ -56,6 +58,8 @@ add_library(dsh_plugin STATIC
   builtins/web_search_plugin.cpp
   builtins/core_runtime_plugins.cpp
   builtins/agent_team_tools.cpp
+  builtins/agent_team_messaging_tools.cpp
+  builtins/agent_team_task_tools.cpp
   builtins/auto_review_plugin.cpp
   builtins/worktree_plugin.cpp
   builtins/session_search_plugin.cpp
@@ -76,6 +80,7 @@ add_library(dsh_plugin STATIC
   builtins/forge_plugin.cpp
   services/forge_service.cpp
   builtins/browser_use_plugin.cpp
+  builtins/browser_use_plugin_runtime.cpp
   builtins/cli_subagents_protocol.cpp
   builtins/cli_subagents_plugin.cpp
   builtins/session_messaging_tools.cpp

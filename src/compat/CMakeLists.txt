@@ -4,6 +4,7 @@ add_library(dsh_compat STATIC
   zstd_frames.cpp
   session_codec.cpp
   session_store.cpp
+  session_store_scan.cpp
   session_migration.cpp
   session_migration_v1_v2.cpp
   session_migration_v2_v3.cpp
@@ -16,7 +17,10 @@ add_library(dsh_compat STATIC
   authorization.cpp
   credential_template.cpp
   cordis_yaml_utils.cpp
+  cordis_yaml_utils_entry.cpp
   cordis_profile_loader.cpp
+  cordis_profile_loader_cua.cpp
+  cordis_profile_loader_apply.cpp
   cordis_patch_sync.cpp
   cordis_mcp_patch.cpp
   mcp_server_validation.cpp

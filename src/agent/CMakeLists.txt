@@ -28,6 +28,7 @@ add_library(dsh_agent STATIC
   session_manager.cpp
   multi/subagent.cpp
   multi/async_agents.cpp
+  multi/async_agents_operations.cpp
   multi/team_service.cpp
   multi/session_turn_pump.cpp
   multi/tz_zoneinfo.cpp

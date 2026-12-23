@@ -5,8 +5,10 @@ add_library(dsh_llm STATIC
   openai_protocol.cpp
   gemini_protocol.cpp
   extended_protocols.cpp
+  extended_protocols_bedrock.cpp
   provider_route_utils.cpp
   provider_catalog.cpp
+  provider_catalog_table.cpp
   provider_registry.cpp
   provider_support.cpp
   provider_crypto.cpp
@@ -16,6 +18,7 @@ add_library(dsh_llm STATIC
   provider_google.cpp
   provider_http.cpp
   provider_login.cpp
+  provider_login_grant.cpp
   deepseek/image_geometry.cpp
   deepseek/image_normalizer.cpp
   deepseek/ds_files_service.cpp
