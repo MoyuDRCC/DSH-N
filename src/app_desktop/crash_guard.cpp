@@ -57,7 +57,10 @@ void writeReadableCrashReport(EXCEPTION_POINTERS* ex_info, const char* message =
                                      utc.wMilliseconds);
   if (path_len <= 0) return;
   HANDLE hf = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (hf == INVALID_HANDLE_VALUE) return;
+  if (hf == INVALID_HANDLE_VALUE) {
+    path[0] = L'\0';  // 报告没写成：不要把候选路径当成已写出的报告给恢复界面
+    return;
+  }
   const unsigned long code = (ex_info && ex_info->ExceptionRecord) ? ex_info->ExceptionRecord->ExceptionCode : 0u;
   const void* address = (ex_info && ex_info->ExceptionRecord) ? ex_info->ExceptionRecord->ExceptionAddress : nullptr;
 #if defined(_M_ARM64)

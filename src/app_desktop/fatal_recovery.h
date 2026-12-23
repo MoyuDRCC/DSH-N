@@ -26,8 +26,4 @@ const char* recoveryLocaleId(std::string_view language);
 // 同一进程只处理首次致命失败；返回进程退出码（退出/重启/禁用插件后重启均为 0）。
 int runFatalRecovery(const FatalRecoveryOptions& options, const std::string& error);
 
-// 原生崩溃（SEH / std::terminate，不展开栈）后的恢复：崩溃线程里不建 elcpp 窗口、不跑消息循环，
-// 改用系统消息框（是=重启、否=禁用第三方插件后重启、取消=退出），报告路径来自 crash_guard。
-int runNativeFatalRecovery(const FatalRecoveryOptions& options, const std::string& error, const std::wstring& report_path);
-
 }  // namespace dsh::app

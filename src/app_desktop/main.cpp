@@ -379,28 +379,45 @@ std::wstring g_recovery_command_line;
 std::wstring g_recovery_working_directory;
 dsh::app::CrashReportPhase g_recovery_phase = dsh::app::CrashReportPhase::Startup;
 
-// crash_guard 写完可读报告与 minidump 后回调：弹出与原版一致的致命恢复面板
-// （重启 / 禁用第三方插件后重启 / 退出 / 打开诊断报告），返回后由崩溃处理器终止进程。
+// crash_guard 写完可读报告与 minidump 后回调（运行在崩溃线程：栈可能未展开、堆与锁可能不可用）：
+// 只用 Win32 与静态缓冲弹系统消息框（是=重启、否=退出）；不建 elcpp 窗口、不分配堆、不写日志。
 el::SingleInstance* g_single_instance = nullptr;
+
+// runDesktopMain 返回（single 析构）前把指针清空，避免后续崩溃路径解引用已析构对象。
+struct SingleInstancePointerGuard {
+  ~SingleInstancePointerGuard() { g_single_instance = nullptr; }
+};
 
 void releaseSingleInstanceForRecovery() {
   if (g_single_instance != nullptr) g_single_instance->release();
 }
 
 void showCrashRecoveryPanel(const char* message, const wchar_t* report_path) {
-  dsh::app::FatalRecoveryOptions options;
-  options.dsh_home = g_recovery_home.empty() ? dsh::compat::resolveDshHome(std::nullopt) : g_recovery_home;
-  options.app_version = DSH_APP_VERSION;
-  options.language = g_recovery_language;
-  options.command_line = g_recovery_command_line;
-  options.working_directory = g_recovery_working_directory;
-  options.phase = g_recovery_phase;
-  // 崩溃线程里不建 elcpp 窗口（原 UI/主循环可能仍在，会死锁重入）：用系统消息框版恢复，
-  // 并先释放单实例锁，否则重启的新实例会因锁被崩溃中的旧进程持有而自退。
+#if defined(_WIN32)
+  static wchar_t detail[1024];
+  const int wchars = MultiByteToWideChar(CP_UTF8, 0, message != nullptr ? message : "", -1, detail, 1024);
+  if (wchars <= 0) detail[0] = L'\0';
+  static wchar_t text[4096];
+  std::swprintf(text, std::size(text),
+                L"DeepSeek Harness 意外停止 / stopped unexpectedly.\n\n%ls\n\n"
+                L"诊断报告 / Diagnostic report:\n%ls\n\n"
+                L"[是 / Yes] 重启 Restart    [否 / No] 退出 Exit",
+                detail, report_path != nullptr && report_path[0] != L'\0' ? report_path : L"(none)");
+  if (MessageBoxW(nullptr, text, L"DeepSeek Harness", MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND) != IDYES) return;
+  if (g_recovery_command_line.empty()) return;
   releaseSingleInstanceForRecovery();
-  (void)dsh::app::runNativeFatalRecovery(options,
-                                          message != nullptr && message[0] != '\0' ? message : "Unknown exception",
-                                          report_path != nullptr ? report_path : L"");
+  static wchar_t command[32768];
+  if (g_recovery_command_line.size() + 1 >= std::size(command)) return;
+  wcscpy_s(command, g_recovery_command_line.c_str());
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  const wchar_t* cwd = g_recovery_working_directory.empty() ? nullptr : g_recovery_working_directory.c_str();
+  if (CreateProcessW(nullptr, command, nullptr, nullptr, FALSE, 0, nullptr, cwd, &si, &pi)) {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+#endif
 }
 
 }  // namespace
@@ -493,6 +510,7 @@ int runDesktopMain(int argc, char** argv) {
   auto activation_state = std::make_shared<PrimaryActivationState>();
   el::SingleInstance single(L"dsh-native-desktop-v1");
   g_single_instance = &single;
+  SingleInstancePointerGuard single_pointer_guard;
   if (!smoke_exit && !budget_mode && !override_home.has_value()) {
     const bool is_primary = single.acquire([activation_state](std::wstring_view) {
       // 二次启动（无论携带什么 dsh:// URL）都只前置已有主窗口，对齐 rc.4 second-instance 的 focusOwner；
