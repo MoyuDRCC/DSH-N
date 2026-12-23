@@ -33,8 +33,12 @@ class ChunkedBodyDecoder {
 public:
   enum class Status : uint8_t { NeedMore, Done, AbortedBySink, Malformed };
 
+  // 本次 feed 恰好消费的字节数（仅在返回 Done 时有效）：调用方据此判断同一缓冲里是否还有多余字节。
+  size_t consumed() const noexcept { return consumed_; }
+
   Status feed(std::string_view data, const ByteSink& sink) {
     size_t i = 0;
+    consumed_ = 0;
     while (i < data.size()) {
       switch (state_) {
         case State::ReadSizeLine: {
@@ -107,6 +111,7 @@ public:
           i = nl + 1;
           if (line_buf_ == "\r\n") {
             state_ = State::Finished;
+            consumed_ = i;
             return Status::Done;
           }
           line_buf_.clear();
@@ -124,6 +129,7 @@ private:
   State state_ = State::ReadSizeLine;
   uint64_t remaining_ = 0;
   size_t trailer_bytes_ = 0;
+  size_t consumed_ = 0;
   std::string line_buf_;
 };
 

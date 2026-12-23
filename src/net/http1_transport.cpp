@@ -486,10 +486,8 @@ public:
       // 响应正文读尽（Content-Length 精确对齐，或 chunked 终止块 + trailer 读尽）且双方同意 keep-alive 时把连接放回池。
       // SSE（text/event-stream）是长连接事件流：不归池，连接随请求结束关闭。
       bool is_event_stream = false;
-      for (const auto& [hk, hv] : cur_headers) {
-        if (toLowerAscii(hk) == "content-type" && toLowerAscii(hv).find("text/event-stream") != std::string::npos) {
-          is_event_stream = true;
-        }
+      for (const auto& hv : headerValues(meta, "content-type")) {
+        if (toLowerAscii(hv).find("text/event-stream") != std::string::npos) is_event_stream = true;
       }
       auto returnConnectionToPool = [&]() {
         if (is_event_stream) return;
@@ -530,7 +528,8 @@ public:
         if (!initial_body.empty()) {
           const auto ds = decoder.feed(initial_body, emit);
           if (ds == ChunkedBodyDecoder::Status::Done) {
-            returnConnectionToPool();
+            // 只有本次喂入的字节被恰好读完（无余量）才可归池，否则余量会被丢弃导致复用失帧
+            if (decoder.consumed() == initial_body.size()) returnConnectionToPool();
             return finishBody();
           }
           if (ds == ChunkedBodyDecoder::Status::AbortedBySink) return finishBody();
@@ -550,7 +549,7 @@ public:
           }
           const auto ds = decoder.feed(std::string_view(io_buf.data(), n.value()), emit);
           if (ds == ChunkedBodyDecoder::Status::Done) {
-            returnConnectionToPool();
+            if (decoder.consumed() == n.value()) returnConnectionToPool();
             return finishBody();
           }
           if (ds == ChunkedBodyDecoder::Status::AbortedBySink) return finishBody();
