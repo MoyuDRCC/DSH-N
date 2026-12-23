@@ -522,6 +522,7 @@ void AppController::setLanguage(std::string lang) {
   rebuildWorkspaceGroups(known_workspaces_);
   reloadActiveSessionProjectionAsync();
   if (ui_plugin_host_) ui_plugin_host_->notifyUiContextChanged();
+  bumpAuxiliaryUiVersion();
   notifyUiChanged();
   persistConfigAsync();
 }

@@ -2,6 +2,7 @@
 
 #include "base/utf.h"
 #include "ui/state/connectors_controller.h"
+#include "ui/views/settings/models_auxiliary.h"
 #include "ui/views/plugins/connector_account_view.h"
 #include "ui/views/plugins/connector_preview_image.h"
 #include "ui/views/plugins/plugin_form_primitives.h"
@@ -480,6 +481,9 @@ void renderPluginDetailPage(const std::shared_ptr<AppController>& ctrl, const pl
         // 4) 配置区：专属配置卡片或暂存式 Schema 表单
         renderConfig();
       }
+
+      // 辅助模型任务覆盖行：与插件配置草稿完全独立，内置配置页也展示（在 builtin 提前 return 之前）。
+      renderPluginAuxiliarySection(ctrl, p, pal);
 
       // React 座位：插件详情操作/徽标/分区/行配置/包激活与包配置槽位（无条目时不占位）
       ctrl->uiPluginHost().renderSeat(

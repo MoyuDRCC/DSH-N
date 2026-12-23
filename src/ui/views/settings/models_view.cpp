@@ -3,6 +3,7 @@
 #include "base/utf.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/views/settings/models_catalog.h"
+#include "ui/views/settings/models_auxiliary.h"
 #include "ui/views/settings/models_editor.h"
 #include "ui/views/settings/models_form_sections.h"
 #include "ui/widgets/view_common.h"
@@ -185,6 +186,9 @@ void renderModelsSection(const std::shared_ptr<AppController>& ctrl, const DshPa
       sp.fontSpec = &sf;
       el::ui::Text(sp);
     });
+
+    // 共享辅助模型默认行（自动/固定模型 + 推理等级）；任务覆盖行只出现在各自插件页。
+    renderModelsAuxiliarySection(ctrl, pal);
 
     const std::wstring banner_text = saved_banner.get();
     if (!banner_text.empty()) {

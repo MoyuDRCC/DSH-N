@@ -1,5 +1,6 @@
 #include "compat/config_store.h"
 
+#include "base/crypto.h"
 #include "base/utf.h"
 #include "compat/cordis_mcp_patch.h"
 #include "compat/cordis_patch_sync.h"
@@ -209,6 +210,49 @@ void inheritDesktopPackageJsonStateReadOnly(const std::filesystem::path& package
   }
 }
 
+// 行级 revision：对默认值省略后的规范内容做 SHA-256，等价配置得到同一 revision。
+nlohmann::json auxiliaryChoiceFacts(const AuxiliaryModelChoice& choice) {
+  if (choice.kind == AuxiliaryModelChoiceKind::Exact) {
+    return nlohmann::json{{"provider", choice.provider}, {"model", choice.model}};
+  }
+  switch (choice.kind) {
+    case AuxiliaryModelChoiceKind::Automatic: return "automatic";
+    case AuxiliaryModelChoiceKind::Primary: return "primary";
+    case AuxiliaryModelChoiceKind::Auxiliary: return "auxiliary";
+    default: return nullptr;
+  }
+}
+
+nlohmann::json auxiliaryTaskFacts(const AuxiliaryModelTaskConfig* task) {
+  nlohmann::json facts = nlohmann::json::object();
+  if (!task) return facts;
+  if (task->model.kind != AuxiliaryModelChoiceKind::Default) {
+    facts["model"] = auxiliaryChoiceFacts(task->model);
+  }
+  if (task->reasoning_effort.has_value()) facts["reasoningEffort"] = *task->reasoning_effort;
+  return facts;
+}
+
+std::string auxiliarySharedRevision(const AuxiliaryModelSharedConfig& shared) {
+  nlohmann::json facts = nlohmann::json::object();
+  if (shared.model.kind != AuxiliaryModelChoiceKind::Automatic) {
+    facts["model"] = auxiliaryChoiceFacts(shared.model);
+  }
+  if (shared.reasoning_effort.has_value()) facts["reasoningEffort"] = *shared.reasoning_effort;
+  if (shared.candidates_configured) {
+    nlohmann::json candidates = nlohmann::json::array();
+    for (const auto& candidate : shared.candidates) {
+      candidates.push_back({{"provider", candidate.provider}, {"model", candidate.model}});
+    }
+    facts["candidates"] = std::move(candidates);
+  }
+  return crypto::sha256Hex(facts.dump());
+}
+
+std::string auxiliaryTaskRevision(const AuxiliaryModelTaskConfig* task) {
+  return crypto::sha256Hex(auxiliaryTaskFacts(task).dump());
+}
+
 }  // namespace
 
 ConfigStore::FileStamp ConfigStore::readFileStamp(const std::filesystem::path& path) {
@@ -273,6 +317,161 @@ AuxiliaryModelSettings ConfigStore::auxiliarySettings() const {
   out.shared = last_resolution_.config.auxiliary_model;
   out.tasks = last_resolution_.config.auxiliary_tasks;
   return out;
+}
+
+std::string auxiliaryRowRevision(std::string_view ns,
+                                 const AuxiliaryModelSharedConfig& shared,
+                                 const AuxiliaryModelTaskConfig* task) {
+  if (ns == "auxiliary-model") return auxiliarySharedRevision(shared);
+  return auxiliaryTaskRevision(task);
+}
+
+AuxiliaryRowsSnapshot ConfigStore::auxiliaryRowsSnapshot() const {
+  std::scoped_lock lk(resolution_mu_);
+  AuxiliaryRowsSnapshot out;
+  out.settings.shared = last_resolution_.config.auxiliary_model;
+  out.settings.tasks = last_resolution_.config.auxiliary_tasks;
+  out.shared_revision = auxiliarySharedRevision(out.settings.shared);
+  for (const auto& [id, task] : out.settings.tasks) {
+    out.task_revisions[id] = auxiliaryTaskRevision(&task);
+  }
+  return out;
+}
+
+Result<AuxiliaryWriteResult> ConfigStore::mutateAuxiliaryRow(std::string_view ns,
+                                                             const AuxiliaryRowEdit& edit,
+                                                             std::string_view expected_revision) const {
+  const bool is_shared = ns == "auxiliary-model";
+  const std::string task_prefix = "auxiliary-model-";
+  const bool is_task = !is_shared && ns.starts_with(task_prefix) && ns.size() > task_prefix.size();
+  if (!is_shared && !is_task) {
+    return Error::make(ErrorDomain::Internal, "INVALID_AUXILIARY_NAMESPACE",
+                       "Unknown auxiliary model row: " + std::string(ns));
+  }
+  if (edit.model && edit.reasoning_effort.has_value()) {
+    return Error::make(ErrorDomain::Internal, "INVALID_AUXILIARY_EDIT",
+                       "A model change clears reasoning effort and cannot set it in the same edit");
+  }
+  if (edit.clear_reasoning_effort && edit.reasoning_effort.has_value()) {
+    return Error::make(ErrorDomain::Internal, "INVALID_AUXILIARY_EDIT",
+                       "Reasoning effort cannot be set and cleared in the same edit");
+  }
+  if (edit.reasoning_effort.has_value() && edit.reasoning_effort->empty()) {
+    return Error::make(ErrorDomain::Internal, "INVALID_AUXILIARY_EDIT",
+                       "Reasoning effort must be a non-empty level");
+  }
+  if (!edit.model && !edit.reasoning_effort.has_value() && !edit.clear_reasoning_effort) {
+    return Error::make(ErrorDomain::Internal, "INVALID_AUXILIARY_EDIT", "Auxiliary row edit is empty");
+  }
+  if (edit.model) {
+    const auto kind = edit.model->kind;
+    if (is_shared && kind != AuxiliaryModelChoiceKind::Automatic && kind != AuxiliaryModelChoiceKind::Exact) {
+      return Error::make(ErrorDomain::Internal, "INVALID_AUXILIARY_EDIT",
+                         "The shared auxiliary row accepts only Automatic or an exact model route");
+    }
+    if (is_task && kind == AuxiliaryModelChoiceKind::Automatic) {
+      return Error::make(ErrorDomain::Internal, "INVALID_AUXILIARY_EDIT",
+                         "Auxiliary task rows do not accept Automatic; choose auxiliary, primary, or an exact route");
+    }
+    if (kind == AuxiliaryModelChoiceKind::Exact &&
+        (edit.model->provider.empty() || edit.model->model.empty())) {
+      return Error::make(ErrorDomain::Internal, "INVALID_AUXILIARY_EDIT",
+                         "An exact auxiliary model route needs a provider and model");
+    }
+  }
+
+  std::scoped_lock lk(state_mu_);
+  auto lock = FileLock::acquire(cordis_patch_path_, 30'000);
+  if (!lock) return lock.error();
+
+  // 锁内读最新磁盘行，校验 revision 后再写入，避免用陈旧快照覆盖其他任务或外部修改。
+  NativeUiConfig before;
+  auto loaded = loadSharedCordisLayers(home_cordis_patch_path_, cordis_patch_path_, overlay_paths_, before, nullptr);
+  if (!loaded) return loaded.error();
+  const auto* current_task = is_task ? [&]() -> const AuxiliaryModelTaskConfig* {
+    const auto it = before.auxiliary_tasks.find(std::string(ns.substr(task_prefix.size())));
+    return it == before.auxiliary_tasks.end() ? nullptr : &it->second;
+  }() : nullptr;
+  const std::string actual_revision =
+      auxiliaryRowRevision(ns, before.auxiliary_model, current_task);
+  if (actual_revision != expected_revision) {
+    return Error::make(ErrorDomain::LockContention, "CONFLICT",
+                       "Auxiliary model settings changed on disk; reload and retry");
+  }
+
+  NativeUiConfig next = before;
+  if (is_shared) {
+    if (edit.model) {
+      next.auxiliary_model.model = *edit.model;
+      // 换模型同时清掉该行等级，旧等级的兼容性不再约束新模型。
+      next.auxiliary_model.reasoning_effort.reset();
+    } else if (edit.clear_reasoning_effort) {
+      next.auxiliary_model.reasoning_effort.reset();
+    } else if (edit.reasoning_effort.has_value()) {
+      next.auxiliary_model.reasoning_effort = *edit.reasoning_effort;
+    }
+  } else {
+    const std::string task_id(ns.substr(task_prefix.size()));
+    auto it = next.auxiliary_tasks.find(task_id);
+    if (it == next.auxiliary_tasks.end()) it = next.auxiliary_tasks.emplace(task_id, AuxiliaryModelTaskConfig{}).first;
+    AuxiliaryModelTaskConfig& task = it->second;
+    if (edit.model) {
+      task.model = *edit.model;
+      task.reasoning_effort.reset();
+    } else if (edit.clear_reasoning_effort) {
+      task.reasoning_effort.reset();
+    } else if (edit.reasoning_effort.has_value()) {
+      task.reasoning_effort = *edit.reasoning_effort;
+    }
+    // 与任务声明默认完全相同的空行不落盘，重载后等价于未覆盖。
+    if (task.model.kind == AuxiliaryModelChoiceKind::Default && !task.reasoning_effort.has_value()) {
+      next.auxiliary_tasks.erase(task_id);
+    }
+  }
+
+  auto synced = syncSharedSettingsToCordisPatch(cordis_patch_path_, next, before, /*patch_lock_held=*/true);
+  if (!synced) return synced.error();
+
+  // 写入后重读全量共享层，返回权威视图并刷新缓存与签名。
+  resetSharedFieldsToDefaults(shared_baseline_);
+  std::vector<ConfigSource> sources;
+  std::vector<ConfigDiagnostic> diagnostics;
+  std::vector<ConfigLayerInfo> layers;
+  auto refreshed = loadSharedCordisLayers(home_cordis_patch_path_, cordis_patch_path_, overlay_paths_, shared_baseline_,
+                                          nullptr, &sources, &diagnostics, &layers);
+  if (!refreshed) {
+    return Error::make(ErrorDomain::Io, "AUXILIARY_READBACK_FAILED",
+                       "Auxiliary model settings were not confirmed after writing: " + refreshed.error().message);
+  }
+  has_shared_baseline_ = true;
+  last_home_patch_stamp_ = readFileStamp(home_cordis_patch_path_);
+  last_desktop_patch_stamp_ = readFileStamp(cordis_patch_path_);
+  {
+    std::scoped_lock rlk(resolution_mu_);
+    last_resolution_.config.auxiliary_model = shared_baseline_.auxiliary_model;
+    last_resolution_.config.auxiliary_tasks = shared_baseline_.auxiliary_tasks;
+    last_resolution_.layers = std::move(layers);
+    last_resolution_.sources = std::move(sources);
+    last_resolution_.diagnostics = std::move(diagnostics);
+  }
+
+  AuxiliaryWriteResult result;
+  result.settings.shared = shared_baseline_.auxiliary_model;
+  result.settings.tasks = shared_baseline_.auxiliary_tasks;
+  result.row.ns = std::string(ns);
+  if (is_shared) {
+    result.row.model = result.settings.shared.model;
+    result.row.reasoning_effort = result.settings.shared.reasoning_effort;
+    result.row.revision = auxiliaryRowRevision(ns, result.settings.shared, nullptr);
+  } else {
+    const std::string task_id(ns.substr(task_prefix.size()));
+    const auto it = result.settings.tasks.find(task_id);
+    const AuxiliaryModelTaskConfig* task = it == result.settings.tasks.end() ? nullptr : &it->second;
+    result.row.model = task ? task->model : AuxiliaryModelChoice{};
+    result.row.reasoning_effort = task ? task->reasoning_effort : std::nullopt;
+    result.row.revision = auxiliaryRowRevision(ns, result.settings.shared, task);
+  }
+  return result;
 }
 
 Result<NativeUiConfig> ConfigStore::load() const {

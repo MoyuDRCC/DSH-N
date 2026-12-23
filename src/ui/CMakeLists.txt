@@ -142,6 +142,7 @@ add_library(dsh_ui STATIC
   state/app_controller_composer_panel.cpp
   state/app_controller_dock.cpp
   state/app_controller_models.cpp
+  state/app_controller_auxiliary.cpp
   state/app_controller_plugin.cpp
   state/app_controller_plugin_ext.cpp
   state/app_controller_projection.cpp
@@ -265,6 +266,7 @@ add_library(dsh_ui STATIC
   views/settings/settings_ssh_modals.cpp
   views/settings/settings_shortcuts_modal.cpp
   views/settings/models_view.cpp
+  views/settings/models_auxiliary.cpp
   views/settings/models_list.cpp
   views/settings/models_catalog.cpp
   views/settings/models_editor.cpp

@@ -728,7 +728,12 @@ void AppController::syncExternalSharedConfigIfNeeded() {
 
   const compat::NativeUiConfig prev = config_;
   auto reloaded = config_store_->reloadSharedIfModified(config_);
-  if (!reloaded || !reloaded.value()) return;
+  if (!reloaded) {
+    shared_reload_error_ = reloaded.error().message;
+    return;
+  }
+  shared_reload_error_.clear();
+  if (!reloaded.value()) return;
 
   // 1. 主题与语言热更新
   const bool theme_pref_changed = (config_.theme_preference != prev.theme_preference);
@@ -739,6 +744,7 @@ void AppController::syncExternalSharedConfigIfNeeded() {
   }
 
   const bool lang_changed = (config_.language != prev.language);
+  if (lang_changed) bumpAuxiliaryUiVersion();
   if (lang_changed) {
     I18nCatalog::shared().configure(dsh_home_, config_.language);
     dock_state_.setEnglish(isEnglish());

@@ -22,6 +22,7 @@
 #include "ui/model/view_types.h"
 #include "ui/plugin_ui/ui_plugin_host.h"
 #include "ui/state/account_controller.h"
+#include "ui/state/auxiliary_ui_types.h"
 #include "ui/state/dock_workbench_state.h"
 #include "ui/state/interaction_gate.h"
 #include "ui/theme/i18n_catalog.h"
@@ -474,6 +475,19 @@ public:
   bool expAutoReview() const noexcept { return plugin_mgr_ && plugin_mgr_->isActive("auto-review"); }
   bool expWorktree() const noexcept { return plugin_mgr_ && plugin_mgr_->isActive("worktree"); }
   bool isSidechatEnabled() const noexcept { return plugin_mgr_ && plugin_mgr_->isActive("sidechat"); }
+
+  // 辅助模型设置：Host 快照（共享行 + 各任务行 + 目录 + 自动预览）、单行 revision 写入与重载。
+  // 页面只渲染本插件声明的任务；Models 页只使用共享行。
+  AuxiliaryUiSnapshot auxiliaryUiSnapshot() const;
+  AuxiliaryWriteOutcome saveAuxiliaryRow(std::string_view ns,
+                                         const compat::AuxiliaryRowEdit& edit,
+                                         std::string_view expected_revision);
+  void saveAuxiliaryRowAsync(std::string ns,
+                             compat::AuxiliaryRowEdit edit,
+                             std::string expected_revision,
+                             std::function<void(AuxiliaryWriteOutcome)> on_done);
+  std::string reloadAuxiliary();
+  void bumpAuxiliaryUiVersion() noexcept { auxiliary_ui_version_.fetch_add(1, std::memory_order_acq_rel); }
 
   // 线程安全实时投影配置快照（供后台流式回调在设置变更后即时生效）
   struct LiveProjectionPrefs {

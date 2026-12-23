@@ -206,6 +206,36 @@ struct AuxiliaryModelSettings {
   std::unordered_map<std::string, AuxiliaryModelTaskConfig> tasks;
 };
 
+// 单行辅助模型编辑：model 有值表示更换模型（同时清除该行等级覆盖）；等级编辑只改等级。
+struct AuxiliaryRowEdit {
+  std::optional<AuxiliaryModelChoice> model;
+  std::optional<std::string> reasoning_effort;  // 非空字符串；nullopt 表示不改
+  bool clear_reasoning_effort = false;
+};
+
+struct AuxiliaryRowView {
+  std::string ns;  // "auxiliary-model" | "auxiliary-model-<task>"
+  std::string revision;
+  AuxiliaryModelChoice model;
+  std::optional<std::string> reasoning_effort;
+};
+
+struct AuxiliaryRowsSnapshot {
+  AuxiliaryModelSettings settings;
+  std::string shared_revision;
+  std::unordered_map<std::string, std::string> task_revisions;
+};
+
+struct AuxiliaryWriteResult {
+  AuxiliaryModelSettings settings;
+  AuxiliaryRowView row;
+};
+
+// 计算一行辅助模型配置的规范 revision；task 为空表示任务行沿用声明默认（未覆盖）。
+std::string auxiliaryRowRevision(std::string_view ns,
+                                 const AuxiliaryModelSharedConfig& shared,
+                                 const AuxiliaryModelTaskConfig* task);
+
 struct NativeUiConfig {
   bool dark_theme = true;
   std::string language = "zh-CN";
@@ -348,6 +378,13 @@ public:
   ConfigResolution lastResolution() const;
   // 辅助模型共享配置与各任务行的当前快照（小对象拷贝，供 LLM 调用发起时读取）
   AuxiliaryModelSettings auxiliarySettings() const;
+  // 设置页快照：当前生效值 + 每行规范内容哈希 revision（默认值省略后等价的状态哈希相同）
+  AuxiliaryRowsSnapshot auxiliaryRowsSnapshot() const;
+  // 单行写入：锁内读盘 -> 校验 expected_revision -> 仅回写该行 -> 重读并返回新视图；
+  // revision 失配返回 CONFLICT，其余读写失败不抛异常。
+  Result<AuxiliaryWriteResult> mutateAuxiliaryRow(std::string_view ns,
+                                                  const AuxiliaryRowEdit& edit,
+                                                  std::string_view expected_revision) const;
   Result<void> save(const NativeUiConfig& cfg) const;
   // 仅原位更新 dsh-native/config.json 中的更新渠道与解锁标志（线程安全、不触碰其他字段或 cordis.patch.yml）
   Result<void> saveNativeUpdateFields(std::string_view channel, bool unlocked) const;

@@ -604,6 +604,11 @@ void AppController::togglePlanMode() {
 }
 
 void AppController::persistConfigAsync() {
+  // 辅助模型行正在异步提交时，普通配置保存先记账稍后再写，避免陈旧 config_ 覆盖刚确认的行。
+  if (auxiliary_write_pending_.load(std::memory_order_acquire) > 0) {
+    auxiliary_config_resave_needed_ = true;
+    return;
+  }
   auto cfg_copy = config_;
   auto store = config_store_;
   auto strand_upd = strand_update_fields_;

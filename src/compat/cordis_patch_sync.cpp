@@ -57,7 +57,8 @@ bool isSharedCordisConfigPluginId(std::string_view plugin_id) noexcept {
 
 Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& desktop_patch_path,
                                              const NativeUiConfig& cfg,
-                                             const NativeUiConfig& baseline) {
+                                             const NativeUiConfig& baseline,
+                                             bool patch_lock_held) {
   // 1. 逐段判定共享配置脏标志：若全部未变则跳过磁盘写入，避免无意义覆写配置文件
   const bool dirty_ui_settings = (cfg.show_code_work_view != baseline.show_code_work_view);
   const bool dirty_ui_chat =
@@ -189,8 +190,12 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
     return false;
   }
 
-  auto lock = FileLock::acquire(desktop_patch_path, 5'000);
-  if (!lock) return lock.error();
+  std::optional<FileLock> lock;
+  if (!patch_lock_held) {
+    auto acquired = FileLock::acquire(desktop_patch_path, 5'000);
+    if (!acquired) return acquired.error();
+    lock.emplace(std::move(acquired.value()));
+  }
 
   std::string raw;
   bool file_existed = false;

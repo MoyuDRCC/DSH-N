@@ -24,6 +24,7 @@ bool isSharedCordisConfigPluginId(std::string_view plugin_id) noexcept;
 // - 严格保留原文件中所有未知插件段落、注释、- insert: 条目与 !!js 表达式。
 Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& desktop_patch_path,
                                              const NativeUiConfig& cfg,
-                                             const NativeUiConfig& baseline);
+                                             const NativeUiConfig& baseline,
+                                             bool patch_lock_held = false);
 
 }  // namespace dsh::compat

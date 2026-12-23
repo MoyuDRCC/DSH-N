@@ -24,6 +24,7 @@ struct AuxiliaryTaskDescriptor {
   bool default_auxiliary;     // true=auxiliary，false=primary
   bool default_lowest;        // true=lowest，false=inherit
   std::string notice;         // "" | "history" | "fullAccess" | "sessionLog"（供设置页提示）
+  std::string owner_plugin;   // 声明该任务的插件 id（设置页据此在当前活跃插件的页面展示覆盖行）
 };
 
 // 四个内建任务按固定顺序声明；未知任务 id 由 resolve 返回错误。

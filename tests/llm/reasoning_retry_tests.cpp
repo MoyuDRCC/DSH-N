@@ -775,6 +775,167 @@ void testAuxiliaryModelSelectionAndConfig() {
       DSH_CHECK(http->seen_idle_timeout_ms == 7000);
     }
   }
+
+  // 设置页行级 revision：锁内读-比-写-重读；单行编辑不影响其他行，冲突不落盘，恢复默认值省略。
+  {
+    DSH_CHECK(findAuxiliaryTaskDescriptor("session-title")->owner_plugin == "session-titles");
+    DSH_CHECK(findAuxiliaryTaskDescriptor("timeline-report")->owner_plugin == "timeline");
+    DSH_CHECK(findAuxiliaryTaskDescriptor("translation")->owner_plugin == "cot-translation");
+    DSH_CHECK(findAuxiliaryTaskDescriptor("auto-review")->owner_plugin == "auto-review");
+
+    ScopedTempDir ui_home("dsh_aux_ui_");
+    ui_home.writeText(
+        "profiles/desktop/cordis.patch.yml",
+        "- id: auxiliary-model\n"
+        "  config:\n"
+        "    unknownKey: keep-me\n"
+        "    candidates:\n"
+        "      - provider: deepseek-account\n"
+        "        model: deepseek-flash\n"
+        "- id: auxiliary-model-auto-review\n"
+        "  config:\n"
+        "    model: primary\n"
+        "    reasoningEffort: low\n"
+        "- id: auxiliary-model-translation\n"
+        "  config:\n"
+        "    model: auxiliary\n"
+        "- id: unknown-section\n"
+        "  config:\n"
+        "    foo: bar\n");
+    ConfigStore ui_cs(ui_home.path);
+    DSH_CHECK(ui_cs.load().ok());
+    const auto initial = ui_cs.auxiliaryRowsSnapshot();
+    DSH_CHECK(initial.shared_revision.size() == 64);
+    DSH_CHECK(initial.task_revisions.contains("auto-review"));
+    DSH_CHECK(initial.task_revisions.contains("translation"));
+    const std::string initial_review_rev = initial.task_revisions.at("auto-review");
+    const std::string initial_translation_rev = initial.task_revisions.at("translation");
+
+    AuxiliaryRowEdit shared_edit;
+    shared_edit.model = AuxiliaryModelChoice{AuxiliaryModelChoiceKind::Exact, "deepseek-official", "deepseek-flash"};
+    shared_edit.clear_reasoning_effort = true;
+    auto shared_write = ui_cs.mutateAuxiliaryRow("auxiliary-model", shared_edit, initial.shared_revision);
+    DSH_CHECK(shared_write.ok());
+    if (shared_write.ok()) {
+      DSH_CHECK(shared_write.value().row.model.kind == AuxiliaryModelChoiceKind::Exact &&
+                shared_write.value().row.model.provider == "deepseek-official" &&
+                shared_write.value().row.model.model == "deepseek-flash" &&
+                !shared_write.value().row.reasoning_effort.has_value());
+      DSH_CHECK(shared_write.value().row.revision != initial.shared_revision);
+    }
+    const auto after_shared = ui_cs.auxiliaryRowsSnapshot();
+    DSH_CHECK(after_shared.shared_revision != initial.shared_revision);
+    DSH_CHECK(after_shared.task_revisions.at("auto-review") == initial_review_rev);
+    DSH_CHECK(after_shared.task_revisions.at("translation") == initial_translation_rev);
+
+    std::string file_before_conflict;
+    {
+      std::ifstream in(ui_cs.cordisPatchPath(), std::ios::binary);
+      file_before_conflict.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
+    AuxiliaryRowEdit conflict_edit;
+    conflict_edit.reasoning_effort = "low";
+    auto conflict = ui_cs.mutateAuxiliaryRow("auxiliary-model", conflict_edit, initial.shared_revision);
+    DSH_CHECK(!conflict.ok() && conflict.error().code == "CONFLICT");
+    {
+      std::ifstream in(ui_cs.cordisPatchPath(), std::ios::binary);
+      const std::string file_after_conflict((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      DSH_CHECK(file_after_conflict == file_before_conflict);
+    }
+    DSH_CHECK(ui_cs.auxiliaryRowsSnapshot().shared_revision == after_shared.shared_revision);
+
+    // 换模型必须同时清掉该行等级；只改等级保留模型。
+    AuxiliaryRowEdit review_model;
+    review_model.model = AuxiliaryModelChoice{AuxiliaryModelChoiceKind::Auxiliary, {}, {}};
+    review_model.clear_reasoning_effort = true;
+    auto review_write = ui_cs.mutateAuxiliaryRow("auxiliary-model-auto-review", review_model, initial_review_rev);
+    DSH_CHECK(review_write.ok());
+    if (review_write.ok()) {
+      DSH_CHECK(review_write.value().row.model.kind == AuxiliaryModelChoiceKind::Auxiliary);
+      DSH_CHECK(!review_write.value().row.reasoning_effort.has_value());
+      DSH_CHECK(review_write.value().row.revision != initial_review_rev);
+      DSH_CHECK(review_write.value().settings.shared.model.kind == AuxiliaryModelChoiceKind::Exact);
+    }
+    const std::string review_model_rev = review_write.value().row.revision;
+    DSH_CHECK(ui_cs.auxiliaryRowsSnapshot().shared_revision == after_shared.shared_revision);
+    DSH_CHECK(ui_cs.auxiliaryRowsSnapshot().task_revisions.at("translation") == initial_translation_rev);
+
+    AuxiliaryRowEdit review_effort;
+    review_effort.reasoning_effort = "high";
+    auto effort_write = ui_cs.mutateAuxiliaryRow("auxiliary-model-auto-review", review_effort, review_model_rev);
+    DSH_CHECK(effort_write.ok());
+    if (effort_write.ok()) {
+      DSH_CHECK(effort_write.value().row.model.kind == AuxiliaryModelChoiceKind::Auxiliary);
+      DSH_CHECK(effort_write.value().row.reasoning_effort == std::optional<std::string>("high"));
+    }
+    const std::string review_effort_rev = effort_write.value().row.revision;
+
+    // 只改模型（未显式写 clear）也应自动清等级，防止旧等级约束新模型。
+    AuxiliaryRowEdit review_to_primary;
+    review_to_primary.model = AuxiliaryModelChoice{AuxiliaryModelChoiceKind::Primary, {}, {}};
+    auto primary_write = ui_cs.mutateAuxiliaryRow("auxiliary-model-auto-review", review_to_primary, review_effort_rev);
+    DSH_CHECK(primary_write.ok());
+    if (primary_write.ok()) {
+      DSH_CHECK(primary_write.value().row.model.kind == AuxiliaryModelChoiceKind::Primary);
+      DSH_CHECK(!primary_write.value().row.reasoning_effort.has_value());
+    }
+    const std::string review_primary_rev = primary_write.value().row.revision;
+
+    AuxiliaryRowEdit reset_task;
+    reset_task.model = AuxiliaryModelChoice{AuxiliaryModelChoiceKind::Default, {}, {}};
+    reset_task.clear_reasoning_effort = true;
+    auto reset_write = ui_cs.mutateAuxiliaryRow("auxiliary-model-auto-review", reset_task, review_primary_rev);
+    DSH_CHECK(reset_write.ok());
+    if (reset_write.ok()) {
+      DSH_CHECK(reset_write.value().row.model.kind == AuxiliaryModelChoiceKind::Default);
+      DSH_CHECK(!reset_write.value().row.reasoning_effort.has_value());
+      DSH_CHECK(!reset_write.value().settings.tasks.contains("auto-review"));
+      DSH_CHECK(reset_write.value().row.revision ==
+                auxiliaryRowRevision("auxiliary-model-auto-review", reset_write.value().settings.shared, nullptr));
+    }
+
+    // 共享行恢复 Automatic：model/reasoningEffort 默认值省略，candidates 与未知键保留。
+    const auto before_auto = ui_cs.auxiliaryRowsSnapshot();
+    AuxiliaryRowEdit shared_automatic;
+    shared_automatic.model = AuxiliaryModelChoice{AuxiliaryModelChoiceKind::Automatic, {}, {}};
+    shared_automatic.clear_reasoning_effort = true;
+    auto automatic_write = ui_cs.mutateAuxiliaryRow("auxiliary-model", shared_automatic, before_auto.shared_revision);
+    DSH_CHECK(automatic_write.ok());
+    if (automatic_write.ok()) {
+      DSH_CHECK(automatic_write.value().row.model.kind == AuxiliaryModelChoiceKind::Automatic);
+      DSH_CHECK(!automatic_write.value().row.reasoning_effort.has_value());
+      DSH_CHECK(automatic_write.value().row.revision == initial.shared_revision);
+      DSH_CHECK(automatic_write.value().settings.shared.candidates_configured &&
+                automatic_write.value().settings.shared.candidates.size() == 1 &&
+                automatic_write.value().settings.shared.candidates[0].provider == "deepseek-account");
+    }
+    {
+      std::ifstream in(ui_cs.cordisPatchPath(), std::ios::binary);
+      const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      DSH_CHECK(text.find("model: automatic") == std::string::npos);
+      DSH_CHECK(text.find("unknownKey: keep-me") != std::string::npos);
+      DSH_CHECK(text.find("unknown-section") != std::string::npos);
+      DSH_CHECK(text.find("deepseek-account") != std::string::npos);
+      DSH_CHECK(text.find("reasoningEffort") == std::string::npos);
+    }
+
+    // 校验失败返回拒绝文案，不接触文件；重新加载后的视图与 revision 保持一致。
+    AuxiliaryRowEdit invalid_review;
+    invalid_review.model = AuxiliaryModelChoice{AuxiliaryModelChoiceKind::Automatic, {}, {}};
+    auto invalid = ui_cs.mutateAuxiliaryRow("auxiliary-model-auto-review", invalid_review,
+                                            ui_cs.auxiliaryRowsSnapshot().task_revisions.contains("auto-review")
+                                                ? ui_cs.auxiliaryRowsSnapshot().task_revisions.at("auto-review")
+                                                : std::string());
+    DSH_CHECK(!invalid.ok() && invalid.error().code == "INVALID_AUXILIARY_EDIT");
+    ConfigStore ui_cs_reloaded(ui_home.path);
+    DSH_CHECK(ui_cs_reloaded.load().ok());
+    const auto final_rows = ui_cs.auxiliaryRowsSnapshot();
+    const auto reloaded_rows = ui_cs_reloaded.auxiliaryRowsSnapshot();
+    DSH_CHECK(reloaded_rows.shared_revision == final_rows.shared_revision);
+    DSH_CHECK(reloaded_rows.settings.shared.model.kind == AuxiliaryModelChoiceKind::Automatic);
+    DSH_CHECK(!reloaded_rows.settings.tasks.contains("auto-review"));
+    DSH_CHECK(reloaded_rows.settings.tasks.at("translation").model.kind == AuxiliaryModelChoiceKind::Auxiliary);
+  }
 }
 }  // namespace
 

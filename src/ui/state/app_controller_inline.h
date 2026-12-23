@@ -612,6 +612,7 @@ private:
   Subscription session_created_sub_;
   Subscription bg_turn_state_sub_;
   Subscription subagent_lifecycle_sub_;
+  Subscription plugin_state_changed_sub_;
 
   bool sidebar_open_ = true;
   bool sidebar_search_open_ = false;
@@ -864,6 +865,10 @@ private:
   std::function<bool()> update_window_visible_handler_;
 
   std::atomic<int> pending_config_saves_{0};
+  std::atomic<uint64_t> auxiliary_ui_version_{1};
+  std::atomic<int> auxiliary_write_pending_{0};
+  bool auxiliary_config_resave_needed_ = false;
+  std::string shared_reload_error_;
 
   int crash_dump_count_ = 0;
   bool crash_banner_dismissed_ = false;
@@ -911,4 +916,3 @@ private:
   std::vector<std::pair<int, std::wstring>> earlier_prompts_;
   std::chrono::steady_clock::time_point last_forge_focus_refresh_{};
   std::optional<plugin::CuaEnvStatus> last_cua_env_status_;
-

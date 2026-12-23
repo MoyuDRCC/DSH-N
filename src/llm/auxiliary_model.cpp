@@ -20,10 +20,10 @@ const std::vector<compat::AuxiliaryModelRoute>& builtinCandidates() {
 
 const std::vector<AuxiliaryTaskDescriptor>& builtinDescriptors() {
   static const std::vector<AuxiliaryTaskDescriptor> kDescriptors = {
-      {"session-title", "auxiliary-model-session-title", "Session titles", "会话标题", true, true, "sessionLog"},
-      {"timeline-report", "auxiliary-model-timeline-report", "Timeline reports", "时间线报告", true, false, "history"},
-      {"translation", "auxiliary-model-translation", "Translation", "翻译", true, true, ""},
-      {"auto-review", "auxiliary-model-auto-review", "Auto review", "自动审查", false, false, "fullAccess"},
+      {"session-title", "auxiliary-model-session-title", "Session titles", "会话标题", true, true, "sessionLog", "session-titles"},
+      {"timeline-report", "auxiliary-model-timeline-report", "Timeline reports", "时间线报告", true, false, "history", "timeline"},
+      {"translation", "auxiliary-model-translation", "Translation", "翻译", true, true, "", "cot-translation"},
+      {"auto-review", "auxiliary-model-auto-review", "Auto review", "自动审查", false, false, "fullAccess", "auto-review"},
   };
   return kDescriptors;
 }

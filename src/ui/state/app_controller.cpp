@@ -233,6 +233,7 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
     postUi([this, ui_alive]() {
       if (!ui_alive->load(std::memory_order_acquire)) return;
       rebuildModelAndEffortOptions();
+      bumpAuxiliaryUiVersion();
       notifyUiChanged();
     }, el::PostScope::Recompose);
   });
@@ -377,6 +378,16 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
           }
         }, el::PostScope::Recompose);
       });
+  // 插件启停会改变哪些任务覆盖行存在：版本前进并触发设置页/插件页重新读取快照。
+  plugin_state_changed_sub_ = bus_->subscribe<plugin::PluginStateChangedEvent>(
+      [this, ui_alive](const plugin::PluginStateChangedEvent&) {
+        if (!ui_alive->load(std::memory_order_acquire)) return;
+        postUi([this, ui_alive]() {
+          if (!ui_alive->load(std::memory_order_acquire)) return;
+          bumpAuxiliaryUiVersion();
+          notifyUiChanged();
+        }, el::PostScope::Recompose);
+      });
 }
 
 AppController::~AppController() {
@@ -474,6 +485,7 @@ void AppController::shutdown() {
   session_created_sub_.reset();
   schedules_changed_sub_.reset();
   session_disposed_sub_.reset();
+  plugin_state_changed_sub_.reset();
   if (auto* plat = el::platformOrNull()) {
     plat->setSystemPreferencesChangedHandler(nullptr);
   }
