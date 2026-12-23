@@ -207,14 +207,17 @@ bool UiPluginHost::renderSeat(const DshPalette& pal, std::string_view slot_keys,
   seat->bindToCurrentWindow();
   uint64_t key_hash = 14695981039346656037ULL;
   for (unsigned char ch : slot_keys) { key_hash ^= ch; key_hash *= 1099511628211ULL; }
-  el::ui::Key(key_hash, [seat, height]() {
+  el::ui::Key(key_hash, [seat, height, width]() {
     el::ui::NativeWebViewProps wp;
     wp.controller = seat->controller();
     wp.visible = true;
     wp.showToolbar = false;
     wp.devTools = true;
     wp.airspaceAutoHide = true;
-    el::ui::NativeWebView(wp, el::Mod().fillMaxWidth().fixedHeight(height));
+    el::Modifier mod = el::Mod().fixedHeight(height);
+    if (width > 0.f) mod.fixedWidth(width);
+    else mod.fillMaxWidth();
+    el::ui::NativeWebView(wp, std::move(mod));
   });
   return true;
 }

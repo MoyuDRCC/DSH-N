@@ -995,7 +995,7 @@ void renderSidebar(const std::shared_ptr<AppController>& ctrl, el::State<double>
         // React 座位：设置入口/通知、侧栏品牌/工作区/面板/会话动作、配额与提示槽位（无条目时不占位）
         ctrl->uiPluginHost().renderSeat(
             pal,
-            "settings.launcher,settings.trigger,settings.notice,settings.launcher.notifications,sidebar,sidebar.brand.name,sidebar.toggle.badge,sidebar.workspaces,sidebar.session.action,sidebar.panellist,sidebar.panellist.actions,sidebar.panellist.trailing,shell.quota-notice,workspace.toast",
+            "settings.launcher,settings.trigger,settings.notice,settings.launcher.notifications,sidebar,sidebar.brand.name,sidebar.toggle.badge,sidebar.workspaces,sidebar.session.action,sidebar.panellist,sidebar.panellist.actions,sidebar.panellist.trailing,shell.quota-notice,workspace.toast,sidebar.session.row.hover,sidebar.session.row.leading,sidebar.session.row.trailing,sidebar.workspaces.session.row.action",
             32.f);
 
         // 5) 底部账号入口 + 更新状态胶囊（264px 窄侧栏下账号项弹性省略、胶囊不换行挤压）

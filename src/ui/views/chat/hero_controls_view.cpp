@@ -726,7 +726,7 @@ void renderModelEffortPicker(const std::shared_ptr<AppController>& ctrl,
         [&]() {
           // React 座位：模型选择器主体、选项、面板、标签与团队图标
           ctrl->uiPluginHost().renderSeat(pal,
-              "conversation.input.model,conversation.input.model.model,conversation.input.model.options,conversation.input.model.pane,conversation.input.model.label,conversation.input.model.teamIcon", 36.f);
+              "conversation.input.model,conversation.input.model.options,conversation.input.model.pane,conversation.input.model.label,conversation.input.model.teamIcon", 36.f);
           const int pane = pane_st.get();
           el::ui::Key(0xD51210u + static_cast<uint32_t>(std::clamp(pane, 0, 8)), [&]() {
             if (pane == 0) {

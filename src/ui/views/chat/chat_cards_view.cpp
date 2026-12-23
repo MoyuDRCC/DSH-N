@@ -233,8 +233,6 @@ void renderSingleDeliverableTile(const std::shared_ptr<AppController>& ctrl,
                   [&]() { renderDshIcon(DshIcon::MoreHorizontal, 14.f, pal.text_tertiary); });
             });
           }
-          // React 座位：deliverables.file.actions（交付文件操作）
-          ctrl->uiPluginHost().renderSeat(pal, "deliverables.file.actions", 26.f);
         });
   }, el::Mod().growWeight(1.f));
 }
