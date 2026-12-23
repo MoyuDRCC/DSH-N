@@ -872,6 +872,21 @@ void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
                 },
                 {}, 400, views_open.get());
           });
+          // React 座位 conversation.session.header.views.actions：视图页签行右侧的插件动作（无条目时不占位）
+          if (ctrl->uiPluginHost().seatHasEntries("conversation.session.header.views.actions")) {
+            if (auto seat = ctrl->uiPluginHost().seatSurface("conversation.session.header.views.actions")) {
+              seat->bindToCurrentWindow();
+              el::ui::Key(0x53454856u, [seat]() {
+                el::ui::NativeWebViewProps wp;
+                wp.controller = seat->controller();
+                wp.visible = true;
+                wp.showToolbar = false;
+                wp.devTools = true;
+                wp.airspaceAutoHide = true;
+                el::ui::NativeWebView(wp, el::Mod().fixedWidth(120.f).fixedHeight(28.f));
+              });
+            }
+          }
         });
   }
   el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline));
