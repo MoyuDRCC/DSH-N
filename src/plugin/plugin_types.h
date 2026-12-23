@@ -204,6 +204,19 @@ struct PluginRuntimeInfo {
   std::string runtime_diagnostic;               // 非空 = runtime.type 不受支持（command 仅为 MCP server 声明）
 };
 
+// 插件管理页与两个推荐目录共用：hidden_until_enabled 只有在启用意图或实际激活后才可见。
+inline bool isVisibleInPluginsPage(const PluginRuntimeInfo& p) noexcept {
+  if (p.manifest.hidden_from_manager) return false;
+  return !(p.manifest.hidden_until_enabled && p.state != PluginState::Active && !p.enabled_intent);
+}
+
+// 可选插件是否在插件管理页有入口（实验性/按需官方；连接器单独列出）。
+inline bool isOptionalPluginListed(const PluginRuntimeInfo& p) noexcept {
+  if (p.manifest.official_connector || p.manifest.source != PluginSource::Builtin) return false;
+  if (!(p.manifest.experimental || p.manifest.on_demand_official)) return false;
+  return isVisibleInPluginsPage(p);
+}
+
 // 更新（必须为新版本）与回滚（切回 last-good）的结果
 struct PluginUpdateInfo {
   std::string id;

@@ -572,10 +572,39 @@ void testAllRemainingPluginsAndBundleLoader() {
   CHECK(!h.plugin_mgr->getPluginInfo("ext.code-reviewer").has_value());
 }
 
+void testOptionalPluginListingRule() {
+  auto optional = [] {
+    dsh::plugin::PluginRuntimeInfo p;
+    p.manifest.source = dsh::plugin::PluginSource::Builtin;
+    p.manifest.experimental = true;
+    return p;
+  };
+  CHECK(dsh::plugin::isOptionalPluginListed(optional()));
+  auto gated = optional();
+  gated.manifest.hidden_until_enabled = true;
+  CHECK(!dsh::plugin::isOptionalPluginListed(gated));
+  gated.enabled_intent = true;
+  CHECK(dsh::plugin::isOptionalPluginListed(gated));
+  gated.enabled_intent = false;
+  gated.state = dsh::plugin::PluginState::Active;
+  CHECK(dsh::plugin::isOptionalPluginListed(gated));
+  gated.manifest.hidden_from_manager = true;
+  CHECK(!dsh::plugin::isOptionalPluginListed(gated));
+  auto connector = optional();
+  connector.manifest.official_connector = true;
+  CHECK(!dsh::plugin::isOptionalPluginListed(connector));
+  connector.manifest.official_connector = false;
+  connector.manifest.on_demand_official = true;
+  connector.manifest.experimental = false;
+  CHECK(dsh::plugin::isOptionalPluginListed(connector));
+}
+
 }  // namespace
 
 int main() {
   try {
+    std::cout << "[0/4] testOptionalPluginListingRule..." << std::endl;
+    testOptionalPluginListingRule();
     std::cout << "[1/4] testLifecycleTopologyAndKvCacheOrder..." << std::endl;
     testLifecycleTopologyAndKvCacheOrder();
     std::cout << "[2/4] testAutoReviewAndMonotonicApproval..." << std::endl;

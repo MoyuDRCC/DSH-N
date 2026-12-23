@@ -107,14 +107,6 @@ int optionalPluginRank(std::string_view id) noexcept {
   return 1000;
 }
 
-bool isEligibleOptionalPlugin(const plugin::PluginRuntimeInfo& p) noexcept {
-  if (p.manifest.hidden_from_manager || p.manifest.official_connector ||
-      p.manifest.source != plugin::PluginSource::Builtin) {
-    return false;
-  }
-  if (!(p.manifest.experimental || p.manifest.on_demand_official)) return false;
-  return !(p.manifest.hidden_until_enabled && p.state != plugin::PluginState::Active && !p.enabled_intent);
-}
 
 // 无边框轻盈悬停插件行（官方连接器无实验性角标、16px 图标框，行内开启时触发激活引导弹窗）
 void renderPluginListCard(const std::shared_ptr<AppController>& ctrl,
@@ -248,7 +240,7 @@ void renderInstalledTabList(const std::shared_ptr<AppController>& ctrl,
     } else if (!p.manifest.experimental && !p.manifest.on_demand_official &&
                p.manifest.listed_by_default && p.manifest.source == plugin::PluginSource::Builtin) {
       basics.push_back(&p);
-    } else if (isEligibleOptionalPlugin(p)) {
+    } else if (plugin::isOptionalPluginListed(p)) {
       ++eligible_exps_count;
       if (p.manifest.listed_by_default || p.state == plugin::PluginState::Active || p.enabled_intent) {
         pinned_exps.push_back(&p);
@@ -969,7 +961,7 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
             if (on_installed && cur_route.kind == PluginViewRoute::Kind::More) {
               el::ui::Key(fnv1a64("plugins_route:more"), [&]() {
                 std::vector<const plugin::PluginRuntimeInfo*> all_exps;
-                for (const auto& p : all_plugins) if (isEligibleOptionalPlugin(p)) all_exps.push_back(&p);
+                for (const auto& p : all_plugins) if (plugin::isOptionalPluginListed(p)) all_exps.push_back(&p);
                 std::stable_sort(all_exps.begin(), all_exps.end(), [](const auto* a, const auto* b) {
                   return optionalPluginRank(a->manifest.id) < optionalPluginRank(b->manifest.id);
                 });

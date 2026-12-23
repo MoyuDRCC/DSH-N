@@ -291,8 +291,7 @@ std::string buildOfficialPluginsMarkdown(const std::shared_ptr<PluginAdminServic
   nlohmann::json catalog = nlohmann::json::array();
   for (const auto& p : all) {
     if (p.manifest.source != PluginSource::Builtin) continue;
-    if (p.manifest.hidden_from_manager || p.manifest.hidden_until_enabled) continue;
-    if (p.manifest.official_connector) continue;
+    if (!plugin::isOptionalPluginListed(p) || p.manifest.official_connector) continue;
     if (!p.manifest.experimental && !p.manifest.on_demand_official) continue;
     catalog.push_back(projectBundleCatalogEntry(p));
   }
@@ -321,7 +320,7 @@ std::string buildPersonalizedPagesMarkdown(const std::shared_ptr<PluginAdminServ
   if (admin) {
     for (const auto& p : admin->listPlugins()) {
       if (p.manifest.source != PluginSource::Builtin) continue;
-      if (p.manifest.hidden_from_manager || p.manifest.hidden_until_enabled) continue;
+      if (!plugin::isVisibleInPluginsPage(p)) continue;
       if (p.manifest.official_connector && !p.installed) continue;
       catalog.push_back(projectBundleCatalogEntry(p));
     }
