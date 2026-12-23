@@ -179,10 +179,15 @@ bool UiPluginHost::seatHasEntries(std::string_view slot_key) {
   std::scoped_lock clk(seat_cache_mu_);
   if (seat_cache_rev_ != rev) {
     seat_nonempty_.clear();
+    seat_entry_counts_.clear();
     const nlohmann::json snap = broker->snapshot();
     for (const auto& sl : snap.value("slots", nlohmann::json::array())) {
       const auto& es = sl.value("entries", nlohmann::json::array());
-      if (es.is_array() && !es.empty()) seat_nonempty_.insert(sl.value("key", std::string{}));
+      if (es.is_array() && !es.empty()) {
+        const std::string key = sl.value("key", std::string{});
+        seat_nonempty_.insert(key);
+        seat_entry_counts_[key] = static_cast<uint32_t>(es.size());
+      }
     }
     seat_cache_rev_ = rev;
   }
@@ -191,30 +196,43 @@ bool UiPluginHost::seatHasEntries(std::string_view slot_key) {
 
 // 渲染一组槽位（逗号分隔）的 React 座位：一个 WebView 渲染该组；组内所有槽位都无条目时不占位。
 bool UiPluginHost::renderSeat(const DshPalette& pal, std::string_view slot_keys, float height, float width) {
+  (void)pal;
   if (slot_keys.empty()) return false;
-  bool any = false;
+  // 拆出槽位列表；每个槽位先经 seatHasEntries 刷新按 revision 缓存，再累加可见条目数。
+  std::vector<std::string_view> keys;
   size_t start = 0;
   while (start <= slot_keys.size()) {
     const size_t comma = slot_keys.find(',', start);
     const std::string_view key = slot_keys.substr(start, comma == std::string_view::npos ? std::string_view::npos : comma - start);
-    if (!key.empty() && seatHasEntries(key)) { any = true; break; }
+    if (!key.empty()) keys.push_back(key);
     if (comma == std::string_view::npos) break;
     start = comma + 1;
   }
-  if (!any) return false;
+  for (const auto key : keys) (void)seatHasEntries(key);
+  uint32_t entry_count = 0;
+  {
+    std::scoped_lock clk(seat_cache_mu_);
+    for (const auto key : keys) {
+      const auto it = seat_entry_counts_.find(std::string(key));
+      if (it != seat_entry_counts_.end()) entry_count += it->second;
+    }
+  }
+  if (entry_count == 0) return false;
   auto seat = seatSurface(slot_keys);
   if (!seat) return false;
   seat->bindToCurrentWindow();
   uint64_t key_hash = 14695981039346656037ULL;
   for (unsigned char ch : slot_keys) { key_hash ^= ch; key_hash *= 1099511628211ULL; }
-  el::ui::Key(key_hash, [seat, height, width]() {
+  // 该组槽位可能同时有多条条目：每个条目按调用方给的单行高度排布，整体高度 = 高度 × 条目数，避免后续条目被裁剪。
+  const float total_height = height * static_cast<float>(entry_count);
+  el::ui::Key(key_hash, [seat, total_height, width]() {
     el::ui::NativeWebViewProps wp;
     wp.controller = seat->controller();
     wp.visible = true;
     wp.showToolbar = false;
     wp.devTools = true;
     wp.airspaceAutoHide = true;
-    el::Modifier mod = el::Mod().fixedHeight(height);
+    el::Modifier mod = el::Mod().fixedHeight(total_height);
     if (width > 0.f) mod.fixedWidth(width);
     else mod.fillMaxWidth();
     el::ui::NativeWebView(wp, std::move(mod));

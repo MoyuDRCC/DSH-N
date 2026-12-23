@@ -251,6 +251,8 @@ private:
   mutable std::mutex seat_cache_mu_;
   mutable uint64_t seat_cache_rev_ = UINT64_MAX;
   mutable std::unordered_set<std::string> seat_nonempty_;
+  // 每个槽位当前可见条目数（与 seat_nonempty_ 同一次 revision 刷新）：renderSeat 按条目总数放大座位 WebView 高度。
+  mutable std::unordered_map<std::string, uint32_t> seat_entry_counts_;
   // Surface 条目增量对账：稳定键 (slot, pluginId, id) → SlotBroker registration / 内容签名
   std::unordered_map<std::string, uint64_t> surface_registrations_;
   std::unordered_map<std::string, std::string> surface_signatures_;
