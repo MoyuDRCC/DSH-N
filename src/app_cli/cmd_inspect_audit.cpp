@@ -3,6 +3,7 @@
 #include "agent/agent_loop.h"
 #include "agent/session_manager.h"
 #include "agent/surface.h"
+#include "agent/workspace/workspace_registry.h"
 #include "base/event_bus.h"
 #include "base/utf.h"
 #include "compat/attachments.h"
@@ -94,11 +95,12 @@ int cmdInspectHome(int argc, char** argv) {
     std::cout << "Config error: [" << cfg_res.error().code << "] " << cfg_res.error().message << '\n';
   }
 
-  dsh::compat::WorkspaceStore ws(home / "storages");
-  auto snap = ws.load();
+  dsh::agent::WorkspaceRegistry ws_registry(home);
+  auto snap = ws_registry.open();
   if (snap) {
-    std::cout << "Workspaces: " << snap.value().workspaces.size()
-              << " (initialized=" << (snap.value().initialized ? "true" : "false") << ")\n";
+    auto snapshot = ws_registry.snapshot();
+    std::cout << "Workspaces: " << snapshot->workspaces.size()
+              << " (initialized=" << (snapshot->initialized ? "true" : "false") << ")\n";
   } else {
     std::cout << "Workspaces error: [" << snap.error().code << "] " << snap.error().message << '\n';
   }
@@ -110,7 +112,8 @@ int cmdInspectHome(int argc, char** argv) {
     size_t shown = 0;
     for (const auto& s : list.value()) {
       if (shown++ >= 5) break;
-      auto cached_title = ws.readCachedSessionTitle(s.header.id);
+      dsh::compat::WorkspaceStore session_cache(home / "storages");
+      auto cached_title = session_cache.readCachedSessionTitle(s.header.id);
       std::cout << "  - id=" << s.header.id
                 << " v" << s.physical_version
                 << " bytes=" << s.file_bytes
@@ -207,21 +210,18 @@ int cmdWriteCompatFixture(int argc, char** argv) {
   const std::string cwd_str = dsh::utf::wideToUtf8(work_dir.wstring());
   const std::string ws_title =
       work_dir.filename().empty() ? std::string("DSH-N") : dsh::utf::wideToUtf8(work_dir.filename().wstring());
-  dsh::compat::WorkspaceStore ws(home / "storages");
-  dsh::compat::WorkspaceSnapshot snap;
-  snap.initialized = true;
-  snap.default_workspace_id = "ws-bidir-1";
-  snap.workspace_ids = {"ws-bidir-1"};
-  dsh::compat::WorkspaceRecord wrec;
-  wrec.id = "ws-bidir-1";
-  wrec.path = cwd_str;
-  wrec.title = ws_title;
-  wrec.session_ids = {"sess-from-dsh-n"};
-  wrec.created_at_ms = 1790000000000LL;
-  wrec.updated_at_ms = 1790000001000LL;
-  snap.workspaces["ws-bidir-1"] = wrec;
-  if (auto wr = ws.save(snap); !wr) {
-    std::cerr << "Workspace save failed: " << wr.error().message << '\n';
+  dsh::agent::WorkspaceRegistry ws_registry(home);
+  if (auto opened = ws_registry.open(); !opened) {
+    std::cerr << "Workspace open failed: " << opened.error().message << '\n';
+    return 1;
+  }
+  auto created_ws = ws_registry.create(cwd_str, ws_title);
+  if (!created_ws) {
+    std::cerr << "Workspace create failed: " << created_ws.error().message << '\n';
+    return 1;
+  }
+  if (auto attached = ws_registry.attachSession(created_ws.value().id, "sess-from-dsh-n"); !attached) {
+    std::cerr << "Workspace attach failed: " << attached.error().message << '\n';
     return 1;
   }
 
@@ -258,7 +258,8 @@ int cmdWriteCompatFixture(int argc, char** argv) {
     std::cerr << "AgentLoop failed: " << r.error().message << '\n';
     return 1;
   }
-  (void)ws.updateCachedSessionTitle("sess-from-dsh-n", "读取 CMakeLists.txt 前五行并验证双向兼容");
+  dsh::compat::WorkspaceStore session_cache(home / "storages");
+  (void)session_cache.updateCachedSessionTitle("sess-from-dsh-n", "读取 CMakeLists.txt 前五行并验证双向兼容");
   std::cout << "Wrote DSH-N compat fixture to: " << dsh::utf::wideToUtf8(home.wstring())
             << " (" << loop.eventCount() << " events)\n";
   return 0;

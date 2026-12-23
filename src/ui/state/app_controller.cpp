@@ -84,6 +84,7 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
       http_(net::createDefaultHttpTransport()),
       session_store_(std::make_shared<compat::SessionStore>(dsh_home_ / "sessions")),
       workspace_store_(std::make_shared<compat::WorkspaceStore>(dsh_home_ / "storages")),
+      workspace_registry_(std::make_shared<agent::WorkspaceRegistry>(dsh_home_)),
       cred_store_(std::make_shared<compat::CredentialStore>(dsh_home_)),
       config_store_(std::make_shared<compat::ConfigStore>(dsh_home_)),
       att_store_(std::make_shared<compat::AttachmentStore>(dsh_home_)),
@@ -94,6 +95,13 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
       providers_(std::make_shared<llm::ProviderRegistry>(
           http_, cred_store_, account_ctrl_->service(), att_store_, dsh_home_)),
       schedule_service_(std::make_shared<agent::ScheduleService>(dsh_home_ / "storages", bus_)) {
+  // Registry 是 workspace 唯一真源：构造即打开 v3（含 v2 迁移/恢复）。打开/加载失败必须显式拒绝 UI 启动，
+  // 不能带着空快照继续扫描会话或回退 cwd 分组；这里记录错误后提前结束构造，由桌面入口呈现错误并退出。
+  if (auto ws_open = workspace_registry_->open(); !ws_open) {
+    workspace_registry_startup_error_ = ws_open.error().message;
+    DSH_LOG_ERROR("workspace", "Workspace registry open failed; UI startup rejected: " + ws_open.error().message);
+    return;
+  }
   if (auto loaded_cfg = config_store_->load(); loaded_cfg) {
     config_ = std::move(loaded_cfg.value());
   } else {
@@ -300,7 +308,8 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
       [this, ui_alive](const agent::SessionCreatedNotice& ev) {
         if (ev.is_subagent || !ui_alive->load(std::memory_order_acquire)) return;
         const std::string sid = ev.session_id;
-        postUi([this, ui_alive, sid]() {
+        const std::string creator_workspace_id = ev.creator_workspace_id;
+        postUi([this, ui_alive, sid, creator_workspace_id]() {
           if (!ui_alive->load(std::memory_order_acquire)) return;
           const bool exists = std::any_of(sessions_.begin(), sessions_.end(),
                                           [&](const SessionListRow& r) { return r.id == sid; });
@@ -318,10 +327,9 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
             row.modified_ms = hdr->created_at_ms;
             row.workspace_label = formatWorkspaceDisplayLabel(row.cwd);
             if (row.workspace_label.empty()) row.workspace_label = utf::utf8ToWide(row.cwd);
-            const std::string created_id = row.id;
-            const std::string created_cwd = row.cwd;
             upsertSessionRow(std::move(row), true);
-            attachSessionToWorkspace(created_id, created_cwd);
+            // 仅显式 creator（UI 首轮）可归属；ScheduleService/插件/后台事件 creator 为空，保持未分组，绝不按 active workspace 猜测。
+            if (!creator_workspace_id.empty()) attachSessionToWorkspaceById(sid, creator_workspace_id);
             rebuildWorkspaceGroups(known_workspaces_);
           }
         }, el::PostScope::Recompose);

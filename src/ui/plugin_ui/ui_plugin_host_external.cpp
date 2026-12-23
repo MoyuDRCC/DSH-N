@@ -230,17 +230,21 @@ public:
   Result<void> renameWorkspace(std::string_view key_or_id, std::string_view new_name) override {
     const std::string target(key_or_id);
     const std::wstring wname = utf::utf8ToWide(new_name);
-    if (!postCtrl([target, wname](AppController& c) { c.renameWorkspaceDirect(target, wname); })) {
+    Result<void> out = Result<void>::success();
+    if (!runCtrlSync([&](AppController& c) { out = c.renameWorkspaceDirect(target, wname); })) {
       return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
     }
+    if (!out) return out.error();
     return Result<void>::success();
   }
 
   Result<void> removeWorkspace(std::string_view key_or_id) override {
     const std::string target(key_or_id);
-    if (!postCtrl([target](AppController& c) { c.removeWorkspaceDirect(target); })) {
+    Result<void> out = Result<void>::success();
+    if (!runCtrlSync([&](AppController& c) { out = c.removeWorkspaceDirect(target); })) {
       return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
     }
+    if (!out) return out.error();
     return Result<void>::success();
   }
 
@@ -248,12 +252,28 @@ public:
                                 std::string_view dst_key,
                                 bool insert_after) override {
     const std::string s(src_key), d(dst_key);
-    if (!postCtrl([s, d, insert_after](AppController& c) { c.reorderWorkspace(s, d, insert_after); })) {
+    Result<void> out = Result<void>::success();
+    if (!runCtrlSync([&](AppController& c) { out = c.reorderWorkspace(s, d, insert_after); })) {
       return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
     }
+    if (!out) return out.error();
     return Result<void>::success();
   }
 
+  Result<nlohmann::json> updateWorkspaceEnvironment(const nlohmann::json& params) override {
+    Result<nlohmann::json> out = nlohmann::json::object();
+    if (!runCtrlSync([&](AppController& c) { out = c.updateWorkspaceEnvironment(params); }))
+      return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
+    if (!out) return out.error();
+    return out.value();
+  }
+  Result<nlohmann::json> checkWorkspaceResources(const nlohmann::json& params) override {
+    Result<nlohmann::json> out = nlohmann::json::object();
+    if (!runCtrlSync([&](AppController& c) { out = c.checkWorkspaceResources(params); }))
+      return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
+    if (!out) return out.error();
+    return out.value();
+  }
   Result<void> revealWorkspace(std::string_view path_utf8) override {
     const std::string p(path_utf8);
     if (!postCtrl([p](AppController& c) { c.revealWorkspaceInExplorer(p); })) {
@@ -271,10 +291,11 @@ public:
   }
 
   Result<nlohmann::json> listSessions(const nlohmann::json& filter) override {
-    nlohmann::json out = nlohmann::json::object();
+    Result<nlohmann::json> out = nlohmann::json::object();
     const bool ok = runCtrlSync([&](AppController& c) { out = c.buildSessionsJsonSnapshot(filter); });
     if (!ok) return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
-    return out;
+    if (!out) return out.error();
+    return out.value();
   }
 
   Result<nlohmann::json> getActiveSession() override {
@@ -286,13 +307,15 @@ public:
 
   Result<void> createSessionInWorkspace(std::string_view workspace_path) override {
     const std::string ws(workspace_path);
-    if (!postCtrl([ws](AppController& c) {
+    Result<void> out = Result<void>::success();
+    if (!runCtrlSync([&](AppController& c) {
           c.navigateMainPage(MainPage::Chat, {});
           if (ws.empty()) c.createNewSession();
-          else c.createNewSessionInWorkspace(ws);
+          else out = c.createSessionInWorkspaceChecked(ws);
         })) {
       return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
     }
+    if (!out) return out.error();
     return Result<void>::success();
   }
 
@@ -306,9 +329,11 @@ public:
 
   Result<void> pinSession(std::string_view session_id, bool pinned) override {
     const std::string sid(session_id);
-    if (!postCtrl([sid, pinned](AppController& c) { c.setSessionPinnedDirect(sid, pinned); })) {
+    Result<void> out = Result<void>::success();
+    if (!runCtrlSync([&](AppController& c) { out = c.setSessionPinnedDirect(sid, pinned); })) {
       return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
     }
+    if (!out) return out.error();
     return Result<void>::success();
   }
 
@@ -329,7 +354,8 @@ public:
       else if (t == "active_session_changed") out = c.buildActiveSessionJson();
       else if (t == "active_page_changed") out = c.buildActivePageJson();
       else if (t == "session_lifecycle") {
-        out = c.buildSessionsJsonSnapshot({{"includeArchived", false}, {"limit", 200}});
+        auto snap = c.buildSessionsJsonSnapshot({{"includeArchived", false}, {"limit", 200}});
+        if (snap) out = snap.value();
       }
     });
     return ok ? out : std::nullopt;

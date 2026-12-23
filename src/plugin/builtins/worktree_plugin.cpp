@@ -1,6 +1,7 @@
 #include "plugin/builtins/builtin_registrars.h"
 #include "plugin/services/worktree_service.h"
 
+#include "agent/workspace/workspace_registry.h"
 #include "base/crypto.h"
 #include "base/utf.h"
 #include "compat/storage_json.h"
@@ -601,12 +602,12 @@ private:
         self->last_workspace_mtime_ = mtime;
       }
 
-      compat::WorkspaceStore ws_store(self->dsh_home_ / "storages");
-      auto ws_snap = ws_store.load();
-      if (!ws_snap) return;
+      agent::WorkspaceRegistry ws_registry(self->dsh_home_);
+      if (auto opened = ws_registry.open(); !opened) return;
+      compat::WorkspaceSnapshot ws_snap = ws_registry.compatSnapshot();
 
-      std::unordered_set<std::string> archived_now(ws_snap->archived_session_ids.begin(),
-                                                   ws_snap->archived_session_ids.end());
+      std::unordered_set<std::string> archived_now(ws_snap.archived_session_ids.begin(),
+                                                   ws_snap.archived_session_ids.end());
       std::vector<std::string> newly_archived;
       {
         std::scoped_lock lk(self->mu_);
@@ -619,7 +620,7 @@ private:
           self->reclaimed_sessions_.insert(hinted);
           newly_archived.push_back(hinted);
         }
-        for (const auto& sid : ws_snap->archived_session_ids) {
+        for (const auto& sid : ws_snap.archived_session_ids) {
           if (!self->reclaimed_sessions_.contains(sid)) {
             self->reclaimed_sessions_.insert(sid);
             newly_archived.push_back(sid);

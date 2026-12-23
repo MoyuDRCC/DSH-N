@@ -11,6 +11,7 @@
 #include "agent/surface.h"
 #include "agent/turn_maintenance.h"
 #include "base/crypto.h"
+#include "base/log.h"
 #include "base/time_utils.h"
 #include "base/utf.h"
 #include "compat/attachments.h"
@@ -159,8 +160,8 @@ void AppController::dispatchPromptTurn(std::string prompt,
     row.modified_ms = prompt_ms;
     row.running_bg = true;
     upsertSessionRow(std::move(row), true);
-    attachSessionToWorkspace(pre_sid, cwd_utf8);
-    rebuildWorkspaceGroups(known_workspaces_);
+    if (!active_workspace_id_.empty()) attachSessionToWorkspaceById(pre_sid, active_workspace_id_);
+    else rebuildWorkspaceGroups(known_workspaces_);  // 活跃工作区未定：保留未分组，不按 cwd 猜。
   } else {
     // 发起新轮次时锁定当前会话模式（后续不再允许切换预设）
     active_session_preset_selectable_ = false;
@@ -352,6 +353,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
       }
     }
     opts.workspace_root = cwd_utf8;
+    opts.creator_workspace_id = is_new_draft ? self->active_workspace_id_ : std::string{};
     opts.preset = preset;
     opts.plan_mode = plan;
     opts.ui_locale = cfg.language;
@@ -416,18 +418,11 @@ void AppController::dispatchPromptTurn(std::string prompt,
                              [&](const SessionListRow& r) { return r.id == target_sid; }),
               self->sessions_.end());
           self->bumpSidebarSearchRev();
-          bool ws_dirty = false;
-          for (auto& [_, ws] : self->workspace_snapshot_.workspaces) {
-            auto old_sz = ws.session_ids.size();
-            ws.session_ids.erase(std::remove(ws.session_ids.begin(), ws.session_ids.end(), target_sid),
-                                 ws.session_ids.end());
-            if (ws.session_ids.size() != old_sz) ws_dirty = true;
+          if (self->workspace_registry_ && self->workspace_registry_->isOpen()) {
+            auto detached = self->workspace_registry_->detachSession("", target_sid);
+            if (!detached) DSH_LOG_WARN("workspace", "detach failed draft session failed: " + detached.error().message);
+            self->refreshWorkspaceStateFromRegistry();
           }
-          for (auto& ws : self->known_workspaces_) {
-            ws.session_ids.erase(std::remove(ws.session_ids.begin(), ws.session_ids.end(), target_sid),
-                                 ws.session_ids.end());
-          }
-          if (ws_dirty) self->persistWorkspaceSnapshotAsync();
           self->rebuildWorkspaceGroups(self->known_workspaces_);
         } else {
           for (auto& r : self->sessions_) {

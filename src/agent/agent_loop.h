@@ -99,6 +99,7 @@ struct AgentOptions {
   std::string system_prompt;        // 为空时自动采用 AgentPresetRegistry 中对应预设的人设模板（含 {{model}} 替换）
   std::string preset = "standard";  // "standard" | "chat" | "cordis" | "ptc" | "minimal" | 自定义预设 ID
   std::string workspace_root;
+  std::string creator_workspace_id;  // 创建该会话的 UI 工作区归属（不参与执行 cwd；后台创建留空）
   std::string subagent_role;        // 子智能体委派角色（注入 runtime-context 而非 system_prompt，保持前缀缓存一致）
   std::string ui_locale = "zh-CN";  // 界面语言（供 chat 预设 latest-reminder 8 语种日期行生成）
   int max_steps_per_turn = 0;       // 0 表示不设硬步数上限；正整数表示显式上限

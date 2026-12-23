@@ -545,6 +545,13 @@ int runDesktopMain(int argc, char** argv) {
   dsh::app::pruneCrashReports(dsh_home / L"crashes");
 
   auto ctrl = std::make_shared<dsh::ui::AppController>(override_home);
+  if (!ctrl->workspaceRegistryError().empty()) {
+    const std::wstring message = L"工作区数据加载失败，DeepSeek Harness 无法启动。\n\n"
+        L"Workspace data could not be loaded; startup has been aborted.\n\n"
+        + dsh::utf::utf8ToWide(ctrl->workspaceRegistryError());
+    MessageBoxW(nullptr, message.c_str(), L"DeepSeek Harness", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    return 1;
+  }
   g_recovery_language = ctrl->config().language;
   dsh::app::setCrashGuardLocale(dsh::app::recoveryLocaleId(g_recovery_language));
   if (preview_turn > 0) {

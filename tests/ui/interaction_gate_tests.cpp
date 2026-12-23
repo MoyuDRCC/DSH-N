@@ -1,6 +1,7 @@
 #include "common/test_harness.h"
 
 #include "agent/interaction.h"
+#include "ui/state/app_controller.h"
 #include "ui/state/interaction_gate.h"
 #include "ui/views/settings/models_editor.h"
 
@@ -395,8 +396,24 @@ void testModelEditorRetryPolicyDraftValidation() {
 
 }  // namespace
 
+void testAppControllerRejectsUnopenableWorkspaceRegistry() {
+  // 损坏的 workspace.json 使 Registry::open 失败；UI 入口必须拿到显式错误并拒绝启动，不能空快照+回退 cwd 分组。
+  dsh::test::ScopedTempDir tmp("dsh_ws_startup_reject_");
+  tmp.writeText("storages/workspace.json", "{not-valid-json");
+  auto ctrl = std::make_shared<dsh::ui::AppController>(tmp.path);
+  DSH_CHECK(!ctrl->workspaceRegistryError().empty());
+  DSH_CHECK(ctrl->knownWorkspaces().empty() && ctrl->sessions().empty());
+  ctrl->startInitialLoad();
+  DSH_CHECK(ctrl->isLoadingSessions());  // 启动被拒绝，不会 finalize 成“有效空工作区”界面
+  DSH_CHECK(ctrl->sessions().empty() && ctrl->knownWorkspaces().empty());
+  auto added = ctrl->addWorkspaceFolderChecked(dsh::utf::wideToUtf8(tmp.path.wstring()));
+  DSH_CHECK(!added.ok() && added.error().code == "WORKSPACE_REGISTRY_NOT_OPENED");  // 写入服务同被拒绝
+  ctrl->shutdown();
+}
+
 int main() {
   dsh::test::initConsoleUtf8();
+  DSH_RUN_CASE("AppController rejects startup on unopenable WorkspaceRegistry", testAppControllerRejectsUnopenableWorkspaceRegistry);
   DSH_RUN_CASE("InteractionGate DeadlineHoldResult & single withdraw",
                testInteractionGateDeadlineHoldAndSingleWithdraw);
   DSH_RUN_CASE("InteractionGate requestApproval & always-allow guards",

@@ -397,6 +397,10 @@ private:
   void syncScheduledItemsFromService();
   void persistConfigAsync();
   void persistWorkspaceSnapshotAsync();
+  void refreshWorkspaceStateFromRegistry();
+  Result<std::string> resolveWorkspaceRef(const std::string& ref) const;
+  void attachSessionToWorkspaceById(const std::string& session_id, const std::string& workspace_id,
+                                    std::string_view insert_before_session_id = {});
   bool defaultTeamModeEnabled() const noexcept;
   void commitSetTeamMode(std::string target_session_id, bool enabled);
   // 按 session_id 隔离的活跃运行态与单一流式观测器状态（执行层与 UI 视口彻底解耦）
@@ -557,6 +561,10 @@ private:
   std::shared_ptr<net::IHttpTransport> http_;
   std::shared_ptr<compat::SessionStore> session_store_;
   std::shared_ptr<compat::WorkspaceStore> workspace_store_;
+  std::shared_ptr<agent::WorkspaceRegistry> workspace_registry_;
+  std::string workspace_registry_startup_error_;
+  dsh::Subscription workspace_registry_sub_;
+  std::string active_workspace_id_;
   std::shared_ptr<compat::CredentialStore> cred_store_;
   std::shared_ptr<compat::ConfigStore> config_store_;
   std::shared_ptr<compat::AttachmentStore> att_store_;

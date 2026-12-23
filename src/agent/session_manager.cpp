@@ -393,7 +393,7 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::createAndAttach(
   }
   if (bus_) {
     const bool is_sub = header.origin.has_value() && *header.origin == "subagent";
-    bus_->publish(SessionCreatedNotice{header.id, is_sub});
+    bus_->publish(SessionCreatedNotice{header.id, is_sub, opts.creator_workspace_id});
   }
   finishEvictionsUnlocked(std::move(evicted), true);
   return loop;

@@ -224,6 +224,7 @@ public:
           {"host_workspaces",
            {"dsh/host/list_workspaces", "dsh/host/add_workspace", "dsh/host/rename_workspace",
             "dsh/host/remove_workspace", "dsh/host/reorder_workspace", "dsh/host/reveal_workspace",
+            "dsh/host/update_workspace_environment", "dsh/host/check_workspace_resources",
             "dsh/host/open_workspace_in_app", "dsh/host/workspace_files/scopeOf",
             "dsh/host/workspace_files/list", "dsh/host/workspace_files/stat",
             "dsh/host/workspace_files/read", "dsh/host/workspace_files/readBytes",

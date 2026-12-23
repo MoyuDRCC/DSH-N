@@ -57,7 +57,7 @@ std::vector<std::string> collectUnarchivedSessionsInWorkspace(
     return target_ids;
   }
   for (const auto& ws : known_workspaces) {
-    if (normalizeWorkspacePathKey(ws.path) != workspace_key) continue;
+    if (ws.id != workspace_key && normalizeWorkspacePathKey(ws.path) != workspace_key) continue;
     std::unordered_set<std::string> owned(ws.session_ids.begin(), ws.session_ids.end());
     for (const auto& r : sessions) {
       if (!compat::isHiddenChildOrigin(r.origin) && !r.blank && !r.archived && owned.contains(r.id)) {
@@ -487,25 +487,8 @@ void AppController::openWorkspaceModal(const std::string& workspace_key, Sidebar
   }
 }
 
-void AppController::ensureKnownWorkspace(const std::string& workspace_key) {
-  for (const auto& rec : known_workspaces_) {
-    if (normalizeWorkspacePathKey(rec.path) == workspace_key) return;
-  }
-  for (const auto& g : workspace_groups_) {
-    if (g.key == workspace_key && !g.path.empty()) {
-      compat::WorkspaceRecord rec;
-      rec.id = "ws-" + crypto::randomUuidV4().substr(0, 12);
-      rec.path = g.path;
-      rec.title = utf::wideToUtf8(g.name);
-      rec.created_at_ms = g.created_ms > 0 ? g.created_ms : nowEpochMs();
-      rec.updated_at_ms = nowEpochMs();
-      known_workspaces_.push_back(rec);
-      workspace_snapshot_.initialized = true;
-      workspace_snapshot_.workspace_ids.push_back(rec.id);
-      workspace_snapshot_.workspaces[rec.id] = rec;
-      return;
-    }
-  }
+void AppController::ensureKnownWorkspace(const std::string&) {
+  // 兼容旧调用点：工作区只能由 Registry::create 创建，不再按 cwd 自行建 id 或补写快照。
 }
 
 void AppController::openRenameWorkspaceModal(const std::string& workspace_key) {
@@ -518,37 +501,14 @@ void AppController::confirmRenameWorkspace(std::wstring new_name) {
   sidebar_action_modal_ = {};
   while (!new_name.empty() && std::iswspace(new_name.front())) new_name.erase(new_name.begin());
   while (!new_name.empty() && std::iswspace(new_name.back())) new_name.pop_back();
-  if (key.empty() || new_name.empty()) {
-    notifyUiChanged();
-    return;
-  }
-
-  ensureKnownWorkspace(key);
-  const std::string title_utf8 = utf::wideToUtf8(new_name);
-  bool found = false;
-  for (auto& rec : known_workspaces_) {
-    if ((!ws_id.empty() && rec.id == ws_id) || normalizeWorkspacePathKey(rec.path) == key) {
-      rec.title = title_utf8;
-      rec.updated_at_ms = nowEpochMs();
-      workspace_snapshot_.workspaces[rec.id] = rec;
-      found = true;
-      break;
-    }
-  }
-  if (found) {
-    // 同步刷新归属会话的工作区显示名，使侧栏搜索立即支持按新工作区名命中
-    for (auto& r : sessions_) {
-      if (!r.cwd.empty() && normalizeWorkspacePathKey(r.cwd) == key) {
-        r.workspace_label = new_name;
-      }
-    }
-    bumpSidebarSearchRev();
-    rebuildWorkspaceGroups(known_workspaces_);
-    persistWorkspaceSnapshotAsync();
-    showSidebarToast(std::wstring(tr(L"工作区名称已更新", L"Workspace renamed")), ToastTone::Success);
-  } else {
-    notifyUiChanged();
-  }
+  if ((key.empty() && ws_id.empty()) || new_name.empty()) { notifyUiChanged(); return; }
+  auto target = ws_id.empty() ? resolveWorkspaceRef(key) : Result<std::string>(ws_id);
+  if (!target) { showSidebarToast(utf::utf8ToWide(target.error().message), ToastTone::Warning); notifyUiChanged(); return; }
+  auto renamed = workspace_registry_->rename(target.value(), utf::wideToUtf8(new_name));
+  if (!renamed) { showSidebarToast(utf::utf8ToWide(renamed.error().message), ToastTone::Warning); notifyUiChanged(); return; }
+  refreshWorkspaceStateFromRegistry();
+  bumpSidebarSearchRev();
+  showSidebarToast(std::wstring(tr(L"工作区名称已更新", L"Workspace renamed")), ToastTone::Success);
 }
 
 void AppController::openDeleteWorkspaceModal(const std::string& workspace_key) {
@@ -559,79 +519,41 @@ void AppController::confirmDeleteWorkspace() {
   const std::string key = sidebar_action_modal_.target_key;
   const std::string ws_id = sidebar_action_modal_.target_id;
   sidebar_action_modal_ = {};
-  if (key.empty()) {
-    notifyUiChanged();
-    return;
-  }
-
-  std::string removed_id = ws_id;
-  known_workspaces_.erase(
-      std::remove_if(known_workspaces_.begin(), known_workspaces_.end(),
-                     [&](const compat::WorkspaceRecord& rec) {
-                       const bool match = (!ws_id.empty() && rec.id == ws_id) ||
-                                          normalizeWorkspacePathKey(rec.path) == key;
-                       if (match && removed_id.empty()) removed_id = rec.id;
-                       return match;
-                     }),
-      known_workspaces_.end());
-  if (!removed_id.empty()) {
-    auto& ids = workspace_snapshot_.workspace_ids;
-    ids.erase(std::remove(ids.begin(), ids.end(), removed_id), ids.end());
-    workspace_snapshot_.workspaces.erase(removed_id);
-    if (workspace_snapshot_.default_workspace_id == removed_id) {
-      workspace_snapshot_.default_workspace_id =
-          ids.empty() ? std::nullopt : std::optional<std::string>(ids.front());
-    }
-  }
-
-  // 移除工作区记录但保留目录文件与会话历史，其会话归入「未分组」而非归档，并同步刷新搜索工作区名
-  workspace_snapshot_.initialized = true;
-  config_.workspace_expanded.erase(key);
-  config_.manual_session_orders.erase(key);
-  for (auto& r : sessions_) {
-    if (!r.cwd.empty() && normalizeWorkspacePathKey(r.cwd) == key) {
-      r.workspace_label = formatWorkspaceDisplayLabel(r.cwd);
-    }
-  }
+  if (key.empty() && ws_id.empty()) { notifyUiChanged(); return; }
+  auto target = ws_id.empty() ? resolveWorkspaceRef(key) : Result<std::string>(ws_id);
+  if (!target) { showSidebarToast(utf::utf8ToWide(target.error().message), ToastTone::Warning); notifyUiChanged(); return; }
+  auto removed = workspace_registry_->remove(target.value());
+  if (!removed) { showSidebarToast(utf::utf8ToWide(removed.error().message), ToastTone::Warning); notifyUiChanged(); return; }
+  config_.workspace_expanded.erase(target.value());
+  config_.manual_session_orders.erase(target.value());
+  refreshWorkspaceStateFromRegistry();
   bumpSidebarSearchRev();
-  rebuildWorkspaceGroups(known_workspaces_);
-  persistWorkspaceSnapshotAsync();
   persistConfigAsync();
   showSidebarToast(std::wstring(tr(L"已删除工作区", L"Workspace removed")), ToastTone::Neutral);
 }
 
-void AppController::reorderWorkspace(const std::string& src_key,
-                                     const std::string& target_key,
-                                     bool insert_after) {
-  if (src_key.empty() || target_key.empty() || src_key == target_key) return;
-  ensureKnownWorkspace(src_key);
-  ensureKnownWorkspace(target_key);
-
-  auto findIdx = [&](const std::string& k) -> size_t {
-    for (size_t i = 0; i < known_workspaces_.size(); ++i) {
-      if (normalizeWorkspacePathKey(known_workspaces_[i].path) == k) return i;
-    }
-    return std::string::npos;
-  };
-  const size_t src_i = findIdx(src_key);
-  const size_t dst_i = findIdx(target_key);
-  if (src_i == std::string::npos || dst_i == std::string::npos || src_i == dst_i) return;
-
-  auto moved = std::move(known_workspaces_[src_i]);
-  known_workspaces_.erase(known_workspaces_.begin() + static_cast<std::ptrdiff_t>(src_i));
-  size_t insert_pos = findIdx(target_key);
-  if (insert_pos == std::string::npos) return;
-  if (insert_after) ++insert_pos;
-  known_workspaces_.insert(known_workspaces_.begin() + static_cast<std::ptrdiff_t>(insert_pos),
-                           std::move(moved));
-
-  workspace_snapshot_.workspace_ids.clear();
-  for (const auto& rec : known_workspaces_) {
-    if (!rec.id.empty()) workspace_snapshot_.workspace_ids.push_back(rec.id);
+Result<void> AppController::reorderWorkspace(const std::string& src_key,
+                                             const std::string& target_key,
+                                             bool insert_after) {
+  if (src_key.empty() || target_key.empty()) return Result<void>::success();
+  auto src = resolveWorkspaceRef(src_key); if (!src) return src.error();
+  auto dst = resolveWorkspaceRef(target_key); if (!dst) return dst.error();
+  if (src.value() == dst.value()) return Result<void>::success();
+  auto snap = workspace_registry_->snapshot();
+  std::string before; bool append = false;
+  if (!insert_after) {
+    before = dst.value();
+  } else {
+    auto it = std::find(snap->ordered_workspace_ids.begin(), snap->ordered_workspace_ids.end(), dst.value());
+    if (it == snap->ordered_workspace_ids.end()) return Result<void>::success();
+    for (++it; it != snap->ordered_workspace_ids.end(); ++it) { if (*it != src.value()) { before = *it; break; } }
+    if (before.empty()) append = true;
   }
-  rebuildWorkspaceGroups(known_workspaces_);
-  persistWorkspaceSnapshotAsync();
+  auto reordered = workspace_registry_->reorder(src.value(), append ? std::nullopt : std::optional<std::string>(before));
+  if (!reordered) return reordered.error();
+  refreshWorkspaceStateFromRegistry();
   notifyUiChanged();
+  return Result<void>::success();
 }
 
 void AppController::reorderSession(const std::string& scope_key,
@@ -718,83 +640,57 @@ void AppController::pickAndAddWorkspaceFolder() {
 
 void AppController::switchActiveWorkspace(const std::string& path) {
   if (path.empty()) return;
+  auto resolved = resolveWorkspaceRef(path);
+  active_workspace_id_ = resolved ? resolved.value() : std::string{};
   active_workspace_w_ = utf::utf8ToWide(path);
   resolveActiveWorld();
   refreshWorkspaceFiles();
   notifyUiChanged();
 }
 
-void AppController::attachSessionToWorkspace(const std::string& session_id,
-                                             const std::string& cwd,
-                                             std::string_view insert_before_session_id) {
-  if (session_id.empty() || cwd.empty()) return;
-  const std::string key = normalizeWorkspacePathKey(cwd);
-  bool updated = false;
-  const int64_t now_ms = nowEpochMs();
-  for (auto& rec : known_workspaces_) {
-    if (normalizeWorkspacePathKey(rec.path) != key) continue;
-    auto& sids = rec.session_ids;
-    if (std::find(sids.begin(), sids.end(), session_id) == sids.end()) {
-      auto insert_pos = sids.begin();
-      if (!insert_before_session_id.empty()) {
-        if (auto src_it = std::find(sids.begin(), sids.end(), insert_before_session_id); src_it != sids.end()) {
-          insert_pos = src_it;
-        }
-      }
-      sids.insert(insert_pos, session_id);
-      rec.updated_at_ms = now_ms;
-      rec.updated_at_iso = compat::formatIso8601Utc(now_ms);
-      if (auto it = workspace_snapshot_.workspaces.find(rec.id); it != workspace_snapshot_.workspaces.end()) {
-        it->second.session_ids = sids;
-        it->second.updated_at_ms = rec.updated_at_ms;
-        it->second.updated_at_iso = rec.updated_at_iso;
-      }
-      updated = true;
-    }
-    break;
+void AppController::attachSessionToWorkspaceById(const std::string& session_id, const std::string& workspace_id,
+                                              std::string_view insert_before_session_id) {
+  if (session_id.empty() || workspace_id.empty()) return;
+  auto attached = workspace_registry_->attachSession(workspace_id, session_id,
+      insert_before_session_id.empty() ? std::nullopt : std::optional<std::string>(std::string(insert_before_session_id)));
+  if (!attached) {
+    if (attached.error().code == "session-owned")
+      showSidebarToast(std::wstring(tr(L"该会话已属于另一个工作区，未更改归属", L"This session already belongs to another workspace; ownership unchanged")), ToastTone::Warning);
+    else
+      showSidebarToast(utf::utf8ToWide(attached.error().message), ToastTone::Warning);
+    return;
   }
-  if (updated) persistWorkspaceSnapshotAsync();
+  refreshWorkspaceStateFromRegistry();
+}
+
+void AppController::attachSessionToWorkspace(const std::string& session_id,
+                                             const std::string& cwd_or_workspace_id,
+                                             std::string_view insert_before_session_id) {
+  auto id = resolveWorkspaceRef(cwd_or_workspace_id);
+  if (!id) return;  // 仅唯一匹配的旧 path/key 可兼容；同目录多 ws 歧义不猜、不归属。
+  attachSessionToWorkspaceById(session_id, id.value(), insert_before_session_id);
+}
+
+Result<std::string> AppController::addWorkspaceFolderChecked(std::string path) {
+  if (path.empty()) return Error::make(ErrorDomain::Format, "workspace/invalid-path", "workspace path is empty");
+  auto created = workspace_registry_->create(path);
+  if (!created) return created.error();
+  const std::string ws_id = created.value().id;
+  const std::string main_path = mainDirectoryOf(*workspace_registry_->environment(created.value().default_environment_id));
+  const std::string key = normalizeWorkspacePathKey(main_path);
+  refreshWorkspaceStateFromRegistry();
+  config_.workspace_expanded[ws_id] = true;
+  config_.workspace_expanded[key] = true;
+  persistConfigAsync();
+  notifyWorkspaceAddedInGroupIfPending(ws_id, main_path, key);
+  notifyUiChanged();
+  return ws_id;
 }
 
 void AppController::addWorkspaceFolder(std::string path) {
-  if (path.empty()) return;
-  const std::string key = normalizeWorkspacePathKey(path);
-  std::string ws_id;
-  bool exists = false;
-  for (const auto& rec : known_workspaces_) {
-    if (normalizeWorkspacePathKey(rec.path) == key) {
-      exists = true;
-      ws_id = rec.id;
-      break;
-    }
-  }
-  if (!exists) {
-    compat::WorkspaceRecord rec;
-    rec.id = "ws-" + crypto::randomUuidV4().substr(0, 12);
-    ws_id = rec.id;
-    rec.path = path;
-    rec.title = utf::wideToUtf8(formatWorkspaceDisplayLabel(path));
-    if (rec.title.empty()) rec.title = path;
-    rec.created_at_ms = nowEpochMs();
-    rec.updated_at_ms = rec.created_at_ms;
-    known_workspaces_.insert(known_workspaces_.begin(), rec);
-    workspace_snapshot_.initialized = true;
-    workspace_snapshot_.default_workspace_id = rec.id;
-    workspace_snapshot_.workspace_ids.insert(workspace_snapshot_.workspace_ids.begin(), rec.id);
-    workspace_snapshot_.workspaces[rec.id] = rec;
-    persistWorkspaceSnapshotAsync();
-  }
-  rebuildWorkspaceGroups(known_workspaces_);
-  for (auto& g : workspace_groups_) {
-    if (g.key == key) {
-      g.expanded = true;
-      config_.workspace_expanded[key] = true;
-    }
-  }
-  persistConfigAsync();
-  notifyWorkspaceAddedInGroupIfPending(ws_id, path, key);
-  createNewSessionInWorkspace(path);
-  notifyUiChanged();
+  auto added = addWorkspaceFolderChecked(path);
+  if (!added) { showSidebarToast(utf::utf8ToWide(added.error().message), ToastTone::Warning); return; }
+  createNewSessionInWorkspaceById(added.value());
 }
 
 bool AppController::isActiveSessionBlank() const noexcept {
@@ -807,6 +703,8 @@ bool AppController::isActiveSessionBlank() const noexcept {
 
 void AppController::applyArchiveSessions(const std::vector<std::string>& target_ids) {
   if (target_ids.empty()) return;
+  auto archived = workspace_registry_->setSessionsArchived(target_ids, true);
+  if (!archived) { showSidebarToast(utf::utf8ToWide(archived.error().message), ToastTone::Warning); return; }
   std::unordered_set<std::string> target_set(target_ids.begin(), target_ids.end());
   for (auto& r : sessions_) {
     if (target_set.contains(r.id)) {
@@ -822,16 +720,6 @@ void AppController::applyArchiveSessions(const std::vector<std::string>& target_
       unread_ids.end());
   const bool unread_pruned = (unread_ids.size() != prev_unread_n);
 
-  auto& arch = workspace_snapshot_.archived_session_ids;
-  std::unordered_set<std::string> existing_arch(arch.begin(), arch.end());
-  for (const auto& sid : target_ids) {
-    if (existing_arch.insert(sid).second) arch.push_back(sid);
-  }
-  {
-    std::lock_guard<std::mutex> lk(archived_sessions_sync_->mu);
-    for (const auto& sid : target_ids) archived_sessions_sync_->ids.insert(sid);
-  }
-
   bool active_archived = false;
   for (const auto& sid : target_ids) {
     if (dock_state_.closeSessionTab(sid) && !dock_state_.isExpanded()) {
@@ -844,15 +732,17 @@ void AppController::applyArchiveSessions(const std::vector<std::string>& target_
   }
 
   bumpSidebarSearchRev();
-  rebuildWorkspaceGroups(known_workspaces_);
-  persistWorkspaceSnapshotAsync();
+  refreshWorkspaceStateFromRegistry();
   if (unread_pruned) persistConfigAsync();
 }
 
 void AppController::archiveAllSessionsInWorkspace(const std::string& workspace_key) {
   const bool strict_known = workspace_snapshot_.initialized || !known_workspaces_.empty();
+  std::string archive_scope = (workspace_key == "__ungrouped__") ? workspace_key : std::string{};
+  if (workspace_key != "__ungrouped__") { auto ref = resolveWorkspaceRef(workspace_key); if (ref) archive_scope = ref.value(); }
+  if (archive_scope.empty()) { showSidebarToast(std::wstring(tr(L"工作区引用不唯一或不存在", L"Workspace reference is missing or ambiguous")), ToastTone::Warning); return; }
   const auto target_ids =
-      collectUnarchivedSessionsInWorkspace(workspace_key, strict_known, known_workspaces_, sessions_);
+      collectUnarchivedSessionsInWorkspace(archive_scope, strict_known, known_workspaces_, sessions_);
   if (target_ids.empty()) return;
 
   // 活跃态原子校验：存在运行中或有活跃定时任务的会话时整组拒绝归档（提示时长 6000ms）
@@ -1011,47 +901,38 @@ void AppController::togglePinSession(const std::string& session_id) {
   for (auto& r : sessions_) {
     if (r.id == session_id) {
       if (r.blank) return;
-      r.pinned = !r.pinned;
-      now_pinned = r.pinned;
+      now_pinned = !r.pinned;
       found = true;
       break;
     }
   }
   if (!found) return;
-  auto& pins = workspace_snapshot_.pinned_session_ids;
-  pins.erase(std::remove(pins.begin(), pins.end(), session_id), pins.end());
-  if (now_pinned) pins.push_back(session_id);
-
+  auto pinned = workspace_registry_->setSessionPinned(session_id, now_pinned);
+  if (!pinned) { showSidebarToast(utf::utf8ToWide(pinned.error().message), ToastTone::Warning); notifyUiChanged(); return; }
+  for (auto& r : sessions_) { if (r.id == session_id) { r.pinned = now_pinned; break; } }
   std::stable_sort(sessions_.begin(), sessions_.end(), [](const SessionListRow& a, const SessionListRow& b) {
     if (a.blank != b.blank) return a.blank > b.blank;
     if (a.pinned != b.pinned) return a.pinned > b.pinned;
     return a.modified_ms > b.modified_ms;
   });
   bumpSidebarSearchRev();
-  rebuildWorkspaceGroups(known_workspaces_);
-  persistWorkspaceSnapshotAsync();
-  notifyUiChanged();
+  refreshWorkspaceStateFromRegistry();
 }
 
 void AppController::setSessionArchived(const std::string& session_id, bool archived, bool silent) {
   if (archived) {
     applyArchiveSessions({session_id});
   } else {
+    auto unarchived = workspace_registry_->setSessionsArchived({session_id}, false);
+    if (!unarchived) { showSidebarToast(utf::utf8ToWide(unarchived.error().message), ToastTone::Warning); notifyUiChanged(); return; }
     for (auto& r : sessions_) {
       if (r.id == session_id) {
         r.archived = false;
         break;
       }
     }
-    auto& arch = workspace_snapshot_.archived_session_ids;
-    arch.erase(std::remove(arch.begin(), arch.end(), session_id), arch.end());
-    {
-      std::lock_guard<std::mutex> lk(archived_sessions_sync_->mu);
-      archived_sessions_sync_->ids.erase(session_id);
-    }
     bumpSidebarSearchRev();
-    rebuildWorkspaceGroups(known_workspaces_);
-    persistWorkspaceSnapshotAsync();
+    refreshWorkspaceStateFromRegistry();
   }
   if (!silent) {
     if (archived) {

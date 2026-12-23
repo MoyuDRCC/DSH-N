@@ -125,6 +125,8 @@ struct SessionEventNotice {
 struct SessionCreatedNotice {
   std::string session_id;
   bool is_subagent = false;
+  // 仅创建发起方显式声明的工作区归属（UI 首轮/显式 creator）；后台、插件、日程创建为空，宿主不得猜测。
+  std::string creator_workspace_id;
 };
 
 // 钩子 5c：常驻会话淘汰或关闭广播通知（供维护会话态缓存的插件回收内存）

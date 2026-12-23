@@ -202,6 +202,8 @@ void AppController::selectSession(const std::string& session_id) {
   staged_team_mode_.reset();
   pending_team_disable_session_id_.reset();
   active_team_projection_ = {};
+  auto owned_session_ws = workspace_registry_ ? workspace_registry_->resolveBySession(active_session_id_) : std::nullopt;
+  active_workspace_id_ = owned_session_ws ? owned_session_ws->id : std::string{};
   if (!it->cwd.empty()) {
     const std::string prev_ws_key = normalizeWorkspacePathKey(utf::wideToUtf8(active_workspace_w_));
     const std::string next_ws_key = normalizeWorkspacePathKey(it->cwd);
@@ -449,6 +451,16 @@ void AppController::selectSession(const std::string& session_id) {
 }
 
 void AppController::createNewSession() {
+  // 新会话目录取活跃工作区默认环境主目录，不继承当前会话的 worktree/历史 cwd；修改环境只影响之后新建的草稿。
+  if (!active_workspace_id_.empty() && workspace_registry_ && workspace_registry_->isOpen()) {
+    auto snap = workspace_registry_->snapshot();
+    if (auto wit = snap->workspaces.find(active_workspace_id_); wit != snap->workspaces.end()) {
+      if (auto env = workspace_registry_->environment(wit->second.default_environment_id); env) {
+        const std::string main = mainDirectoryOf(*env);
+        if (!main.empty()) active_workspace_w_ = utf::utf8ToWide(main);
+      }
+    }
+  }
   scheduleIdleSessionRelease(active_session_id_);
   ++navigation_intent_seq_;
   cacheCurrentSessionTailSnapshot();
@@ -544,9 +556,31 @@ void AppController::createNewSession() {
 }
 
 void AppController::createNewSessionInWorkspace(const std::string& workspace_path) {
-  if (!workspace_path.empty()) {
-    setWorkspaceGroupExpanded(normalizeWorkspacePathKey(workspace_path), true);
-    switchActiveWorkspace(workspace_path);
+  auto resolved = resolveWorkspaceRef(workspace_path);
+  if (resolved) { createNewSessionInWorkspaceById(resolved.value()); return; }
+  showSidebarToast(std::wstring(tr(L"工作区引用不存在或不唯一，保留未分组", L"Workspace reference is missing or ambiguous; left ungrouped")), ToastTone::Warning);
+  createNewSession();
+}
+
+Result<void> AppController::createSessionInWorkspaceChecked(const std::string& workspace_ref) {
+  auto resolved = resolveWorkspaceRef(workspace_ref);
+  if (!resolved) return resolved.error();
+  createNewSessionInWorkspaceById(resolved.value());
+  return Result<void>::success();
+}
+
+void AppController::createNewSessionInWorkspaceById(const std::string& workspace_id) {
+  auto snap = workspace_registry_ ? workspace_registry_->snapshot() : nullptr;
+  if (!snap || !snap->workspaces.contains(workspace_id)) { createNewSession(); return; }
+  auto env = workspace_registry_->environment(snap->workspaces.at(workspace_id).default_environment_id);
+  const std::string main = env ? mainDirectoryOf(*env) : std::string{};
+  active_workspace_id_ = workspace_id;
+  if (!main.empty()) {
+    active_workspace_w_ = utf::utf8ToWide(main);
+    setWorkspaceGroupExpanded(workspace_id, true);
+    setWorkspaceGroupExpanded(normalizeWorkspacePathKey(main), true);
+    resolveActiveWorld();
+    refreshWorkspaceFiles();
   }
   createNewSession();
 }
@@ -727,30 +761,18 @@ void AppController::forkSessionFromLog(ForkSourceInfo src, ForkCutMode cut_mode,
       const std::wstring forked_title = forked.row.title;
       // 若源会话为隐藏子会话（subagent / side），沿父链追溯到可见根会话，确保分支归属同一工作区并紧邻插入
       std::string anchor_parent_id = parent_id;
-      std::string attach_cwd = forked_cwd;
       for (int depth = 0; depth < 16 && !anchor_parent_id.empty(); ++depth) {
         auto pit = std::find_if(self->sessions_.begin(), self->sessions_.end(),
                                 [&](const SessionListRow& r) { return r.id == anchor_parent_id; });
         if (pit == self->sessions_.end()) break;
-        if (!compat::isHiddenChildOrigin(pit->origin)) {
-          // 若子代理在 worktree 等派生目录导致自身 cwd 未命中已登记工作区，则附着到根会话所属工作区
-          if (!pit->cwd.empty()) {
-            const std::string fkey = normalizeWorkspacePathKey(attach_cwd);
-            const bool direct_hit =
-                !fkey.empty() &&
-                std::any_of(self->known_workspaces_.begin(), self->known_workspaces_.end(),
-                            [&](const compat::WorkspaceRecord& rec) {
-                              return normalizeWorkspacePathKey(rec.path) == fkey;
-                            });
-            if (!direct_hit) attach_cwd = pit->cwd;
-          }
-          break;
-        }
+        if (!compat::isHiddenChildOrigin(pit->origin)) break;
         if (pit->parent_session_id.empty()) break;
         anchor_parent_id = pit->parent_session_id;
       }
+      const auto owner = self->workspace_registry_ ? self->workspace_registry_->resolveBySession(anchor_parent_id) : std::nullopt;
+      const std::string attach_ws_id = owner ? owner->id : std::string{};
       self->upsertSessionRow(std::move(forked.row), true);
-      self->attachSessionToWorkspace(forked_id, attach_cwd, anchor_parent_id);
+      if (!attach_ws_id.empty()) self->attachSessionToWorkspaceById(forked_id, attach_ws_id, anchor_parent_id);
       self->placeForkedSessionInManualOrders(forked_id, anchor_parent_id);
       self->workspace_initial_scan_done_ = true;
       self->rebuildWorkspaceGroups(self->known_workspaces_);

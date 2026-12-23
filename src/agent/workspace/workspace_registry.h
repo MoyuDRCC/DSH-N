@@ -71,6 +71,7 @@ class WorkspaceRegistry {
   compat::WorkspaceMigrationReport migrationReport() const;
 
   std::shared_ptr<const WorkspaceRegistrySnapshot> snapshot() const;
+  compat::WorkspaceSnapshot compatSnapshot() const;
   dsh::Subscription subscribe(std::function<void(const DomainChange&)> handler);
 
   Result<Workspace> create(std::string path, std::optional<std::string> title = std::nullopt);
@@ -82,6 +83,9 @@ class WorkspaceRegistry {
   }
   Result<void> attachSession(std::string workspace_id, std::string session_id,
                              std::optional<std::string> before_id = std::nullopt);
+  Result<void> detachSession(std::string workspace_id, std::string session_id);
+  Result<void> setSessionsArchived(const std::vector<std::string>& session_ids, bool archived);
+  Result<void> setSessionPinned(std::string session_id, bool pinned);
   Result<Environment> updateEnvironment(std::string env_id, std::vector<DirectoryResource> resources);
   Result<ResourceCheck> checkResources(const std::vector<DirectoryResource>& resources);
 

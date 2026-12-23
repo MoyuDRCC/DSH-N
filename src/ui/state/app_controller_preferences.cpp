@@ -626,9 +626,7 @@ void AppController::persistConfigAsync() {
 }
 
 void AppController::persistWorkspaceSnapshotAsync() {
-  auto snap_copy = workspace_snapshot_;
-  auto ws = workspace_store_;
-  persist_strand_->post([ws, snap_copy = std::move(snap_copy)]() { (void)ws->save(snap_copy); });
+  // WorkspaceRegistry 是唯一写入者；该遗留入口不再落盘，修改必须经 Registry 成功后刷新缓存。
 }
 
 void AppController::copyToClipboard(std::wstring_view text) {

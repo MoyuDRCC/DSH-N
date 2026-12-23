@@ -317,7 +317,22 @@ void AppController::rebuildWorkspaceGroups(const std::vector<compat::WorkspaceRe
 void AppController::startInitialLoad(std::string initial_session_id,
                                      std::string initial_dock_schedule_id) {
   if (initial_load_started_.exchange(true, std::memory_order_acq_rel)) return;
+  // Registry 未就绪时绝不进入会话扫描/空快照 finalize，否则会把 workspace 空/未初始化误当有效状态并回退 cwd 分组。
+  if (!workspace_registry_startup_error_.empty() || !workspace_registry_ || !workspace_registry_->isOpen()) {
+    if (workspace_registry_startup_error_.empty()) workspace_registry_startup_error_ = "workspace registry is not opened";
+    return;
+  }
   auto self = shared_from_this();
+  {
+    std::weak_ptr<AppController> weak = self;
+    workspace_registry_sub_ = workspace_registry_->subscribe([weak](const agent::DomainChange&) {
+      if (auto s = weak.lock()) {
+        s->postUi([weak]() {
+          if (auto live = weak.lock()) live->refreshWorkspaceStateFromRegistry();
+        }, el::PostScope::Recompose);
+      }
+    });
+  }
 
   // 凭据列表仅设置/模型页使用，独立异步加载不阻塞左侧会话首屏
   pool_.post([self]() {
@@ -335,7 +350,10 @@ void AppController::startInitialLoad(std::string initial_session_id,
   pool_.post([self, initial_session_id = std::move(initial_session_id),
               initial_dock_schedule_id = std::move(initial_dock_schedule_id)]() {
     if (self->app_stop_.stop_requested()) return;
-    auto ws_snap = self->workspace_store_->load();
+    auto ws_snap = self->workspace_registry_->isOpen()
+        ? Result<compat::WorkspaceSnapshot>(self->workspace_registry_->compatSnapshot())
+        : Result<compat::WorkspaceSnapshot>(Error::make(ErrorDomain::Format, "WORKSPACE_REGISTRY_NOT_OPENED",
+            "workspace registry failed to open; workspace state is unavailable"));
     auto project_dirs = self->session_store_->listProjectDirs();
 
     struct InitialScanShared {
@@ -505,6 +523,10 @@ void AppController::startInitialLoad(std::string initial_session_id,
         self->syncScheduledItemsFromService();
         if (!default_ws_path.empty()) {
           self->active_workspace_w_ = utf::utf8ToWide(default_ws_path);
+          self->active_workspace_id_ = (self->workspace_snapshot_.default_workspace_id.has_value() &&
+              self->workspace_snapshot_.workspaces.contains(*self->workspace_snapshot_.default_workspace_id))
+              ? *self->workspace_snapshot_.default_workspace_id
+              : (self->known_workspaces_.empty() ? std::string{} : self->known_workspaces_.front().id);
           self->resolveActiveWorld();
         }
         self->workspace_initial_scan_done_ = true;

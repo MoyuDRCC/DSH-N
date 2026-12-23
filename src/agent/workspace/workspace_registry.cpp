@@ -328,6 +328,83 @@ Result<ResourceCheck> WorkspaceRegistry::checkResources(const std::vector<Direct
   return out;
 }
 
+compat::WorkspaceSnapshot WorkspaceRegistry::compatSnapshot() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return fromSnapshot(*snap_);
+}
+
+Result<void> WorkspaceRegistry::detachSession(std::string workspace_id, std::string session_id) {
+  std::unique_lock<std::mutex> lk(mu_);
+  if (!opened_) return regError("WORKSPACE_REGISTRY_NOT_OPENED", "workspace registry is not opened");
+  if (session_id.empty()) return Result<void>::success();
+  auto next = fromSnapshot(*snap_);
+  bool changed = false;
+  for (auto& [id, w] : next.workspaces) {
+    if (!workspace_id.empty() && id != workspace_id) continue;
+    auto before = w.session_ids.size();
+    w.session_ids.erase(std::remove(w.session_ids.begin(), w.session_ids.end(), session_id), w.session_ids.end());
+    if (w.session_ids.size() != before) {
+      changed = true; w.updated_at_iso = nowIso(); w.updated_at_ms = compat::parseIso8601UtcMs(w.updated_at_iso);
+    }
+  }
+  if (!changed) return Result<void>::success();
+  if (auto wr = store_.save(next); !wr) return wr.error();
+  DomainChange change{"sessions", "detach", workspace_id, "", session_id, 0};
+  std::vector<Handler> handlers; publishLocked(next, change, handlers);
+  lk.unlock(); emitHandlers(handlers, change); return Result<void>::success();
+}
+
+Result<void> WorkspaceRegistry::setSessionsArchived(const std::vector<std::string>& session_ids, bool archived) {
+  std::unique_lock<std::mutex> lk(mu_);
+  if (!opened_) return regError("WORKSPACE_REGISTRY_NOT_OPENED", "workspace registry is not opened");
+  if (session_ids.empty()) return Result<void>::success();
+  auto next = fromSnapshot(*snap_);
+  bool changed = false;
+  if (archived) {
+    std::unordered_set<std::string> present(next.archived_session_ids.begin(), next.archived_session_ids.end());
+    for (const auto& sid : session_ids) if (present.insert(sid).second) { next.archived_session_ids.push_back(sid); changed = true; }
+    auto pinBefore = next.pinned_session_ids.size();
+    std::unordered_set<std::string> targets(session_ids.begin(), session_ids.end());
+    next.pinned_session_ids.erase(std::remove_if(next.pinned_session_ids.begin(), next.pinned_session_ids.end(),
+        [&](const std::string& s) { return targets.contains(s); }), next.pinned_session_ids.end());
+    if (next.pinned_session_ids.size() != pinBefore) changed = true;
+  } else {
+    auto before = next.archived_session_ids.size();
+    std::unordered_set<std::string> targets(session_ids.begin(), session_ids.end());
+    next.archived_session_ids.erase(std::remove_if(next.archived_session_ids.begin(), next.archived_session_ids.end(),
+        [&](const std::string& s) { return targets.contains(s); }), next.archived_session_ids.end());
+    if (next.archived_session_ids.size() != before) changed = true;
+  }
+  if (!changed) return Result<void>::success();
+  if (auto wr = store_.save(next); !wr) return wr.error();
+  DomainChange change{"sessions", archived ? "archive" : "unarchive", "", "", session_ids.front(), 0};
+  std::vector<Handler> handlers; publishLocked(next, change, handlers);
+  lk.unlock(); emitHandlers(handlers, change); return Result<void>::success();
+}
+
+Result<void> WorkspaceRegistry::setSessionPinned(std::string session_id, bool pinned) {
+  std::unique_lock<std::mutex> lk(mu_);
+  if (!opened_) return regError("WORKSPACE_REGISTRY_NOT_OPENED", "workspace registry is not opened");
+  if (session_id.empty()) return Result<void>::success();
+  auto next = fromSnapshot(*snap_);
+  const bool already_pinned = std::find(next.pinned_session_ids.begin(), next.pinned_session_ids.end(), session_id) != next.pinned_session_ids.end();
+  if (pinned) {
+    if (already_pinned) return Result<void>::success();  // 幂等：不写盘、不重排、不递增 revision
+    if (std::find(next.archived_session_ids.begin(), next.archived_session_ids.end(), session_id) != next.archived_session_ids.end())
+      return Error::make(ErrorDomain::Format, "WorkspaceArchivedSessionPinError",
+                         "cannot pin session '" + session_id + "': the session is archived");
+    next.pinned_session_ids.insert(next.pinned_session_ids.begin(), session_id);  // 最新置顶者在前
+  } else {
+    if (!already_pinned) return Result<void>::success();  // 已不在 pin 集：no-op
+    next.pinned_session_ids.erase(std::remove(next.pinned_session_ids.begin(), next.pinned_session_ids.end(), session_id),
+                                  next.pinned_session_ids.end());
+  }
+  if (auto wr = store_.save(next); !wr) return wr.error();
+  DomainChange change{"sessions", pinned ? "pin" : "unpin", "", "", session_id, 0};
+  std::vector<Handler> handlers; publishLocked(next, change, handlers);
+  lk.unlock(); emitHandlers(handlers, change); return Result<void>::success();
+}
+
 std::optional<Workspace> WorkspaceRegistry::resolveBySession(std::string_view session_id) const {
   std::lock_guard<std::mutex> lk(mu_);
   for (const auto& id : snap_->ordered_workspace_ids) {

@@ -1,3 +1,4 @@
+#include "agent/agent_hooks.h"
 #include "agent/agent_loop.h"
 #include "agent/workspace/workspace_registry.h"
 #include "compat/storage_json.h"
@@ -224,6 +225,33 @@ void testLruSessionManager() {
   }
   // 严格遵守 LRU 上限 = 2，不让非活跃大日志撑爆内存
   CHECK(mgr.residentCount() == 2);
+}
+
+void testSessionCreatedNoticeCreatorWorkspace() {
+  TempDir tmp;
+  auto store = std::make_shared<dsh::compat::SessionStore>(tmp.path / "sessions");
+  auto att = std::make_shared<dsh::compat::AttachmentStore>(tmp.path);
+  auto bus = std::make_shared<dsh::EventBus>();
+  auto creds = std::make_shared<dsh::compat::CredentialStore>(tmp.path);
+  auto providers = std::make_shared<dsh::llm::ProviderRegistry>(dsh::net::createDefaultHttpTransport(), creds);
+  auto tools = std::make_shared<dsh::agent::ToolRegistry>();
+  dsh::agent::SessionManager mgr(store, providers, tools, att, bus, 4);
+  std::vector<dsh::agent::SessionCreatedNotice> notices;
+  auto sub = bus->subscribe<dsh::agent::SessionCreatedNotice>([&](const dsh::agent::SessionCreatedNotice& ev) { notices.push_back(ev); });
+  dsh::compat::SessionHeader ui_h; ui_h.id = "notice-ui-root"; ui_h.created_at_ms = 1001;
+  ui_h.cwd = dsh::utf::wideToUtf8((tmp.path / "ui-a").wstring());
+  dsh::agent::AgentOptions ui_opts; ui_opts.creator_workspace_id = "ws-ui-A";
+  auto ui_created = mgr.createAndAttach(ui_h, ui_opts); CHECK(ui_created.ok());
+  CHECK(notices.size() == 1 && notices.back().session_id == "notice-ui-root");
+  CHECK(!notices.back().is_subagent && notices.back().creator_workspace_id == "ws-ui-A");
+  // ScheduleService/插件/后台创建的根会话不显式声明 creator：通知 workspaceId 必须为空，宿主不得拿 active workspace 误归属。
+  dsh::compat::SessionHeader bg_h; bg_h.id = "notice-bg-root"; bg_h.created_at_ms = 1002;
+  bg_h.cwd = dsh::utf::wideToUtf8((tmp.path / "backend-b").wstring());
+  dsh::agent::AgentOptions bg_opts;
+  auto bg_created = mgr.createAndAttach(bg_h, bg_opts); CHECK(bg_created.ok());
+  CHECK(notices.size() == 2 && notices.back().session_id == "notice-bg-root");
+  CHECK(!notices.back().is_subagent && notices.back().creator_workspace_id.empty());
+  sub.reset();
 }
 
 void testProviderSerialization() {
@@ -3456,6 +3484,67 @@ void testWorkspaceV3StorageAndRegistry() {
 }
 
 
+void testWorkspaceRegistryOwnershipAndSessionFlags() {
+  using namespace dsh;
+  TempDir h; const auto dir = h.path / "same-dir"; std::filesystem::create_directories(dir);
+  auto u8 = [](const std::filesystem::path& p) { return dsh::utf::wideToUtf8(p.wstring()); };
+  const std::string path = u8(dir);
+  agent::WorkspaceRegistry reg(h.path); CHECK(reg.open().ok());
+  int events = 0; auto sub = reg.subscribe([&](const agent::DomainChange&) { ++events; });
+  auto a = reg.create(path, "A"); auto b = reg.create(path, "B");
+  CHECK(a.ok() && b.ok() && a.value().id != b.value().id);
+  if (!a.ok() || !b.ok()) return;
+  const std::string aId = a.value().id, bId = b.value().id, aEnv = a.value().default_environment_id, bEnv = b.value().default_environment_id;
+  CHECK(aEnv != bEnv && reg.snapshot()->environments.size() == 2);
+  auto snap = reg.compatSnapshot(); CHECK(snap.workspaces.size() == 2 && snap.environments.size() == 2 && snap.workspaces.at(aId).path == path && snap.workspaces.at(bId).path == path);
+  CHECK(reg.attachSession(aId, "s-shared", "anchor").ok());
+  CHECK(reg.snapshot()->workspaces.at(aId).session_ids == std::vector<std::string>({"s-shared"}));
+  const uint64_t rev = reg.snapshot()->revision; const int ev = events;
+  auto denied = reg.attachSession(bId, "s-shared"); CHECK(!denied.ok() && denied.error().code == "session-owned" && reg.snapshot()->revision == rev && events == ev && reg.snapshot()->workspaces.at(bId).session_ids.empty());
+  CHECK(reg.attachSession(aId, "s-shared").ok() && reg.snapshot()->revision == rev && events == ev); // 同 ws 幂等
+  CHECK(reg.resolveBySession("s-shared")->id == aId && reg.resolveBySession("s-unknown") == std::nullopt);
+  CHECK(reg.detachSession("", "s-shared").ok() && reg.snapshot()->revision == rev + 1 && reg.snapshot()->workspaces.at(aId).session_ids.empty());
+  CHECK(reg.attachSession(bId, "s-shared").ok() && reg.resolveBySession("s-shared")->id == bId);
+  CHECK(reg.setSessionsArchived({"s-shared"}, true).ok());
+  CHECK(reg.snapshot()->archived_session_ids == std::vector<std::string>({"s-shared"}));
+  const uint64_t archivedRev = reg.snapshot()->revision; const int archivedEv = events;
+  auto archivedPin = reg.setSessionPinned("s-shared", true);
+  CHECK(!archivedPin.ok() && archivedPin.error().code == "WorkspaceArchivedSessionPinError");
+  CHECK(archivedPin.error().message.find("archived") != std::string::npos);
+  CHECK(reg.snapshot()->revision == archivedRev && events == archivedEv);
+  CHECK(reg.snapshot()->archived_session_ids == std::vector<std::string>({"s-shared"}) && reg.snapshot()->pinned_session_ids.empty()); // archived 不自动解档
+  CHECK(reg.setSessionsArchived({"s-shared"}, false).ok() && reg.snapshot()->archived_session_ids.empty());
+  CHECK(reg.setSessionPinned("s-shared", true).ok());
+  CHECK(reg.snapshot()->pinned_session_ids == std::vector<std::string>({"s-shared"}));
+  const uint64_t pinnedRev = reg.snapshot()->revision; const int pinnedEv = events;
+  CHECK(reg.setSessionPinned("s-shared", true).ok() && reg.snapshot()->revision == pinnedRev && events == pinnedEv); // 已 pinned 再 pin no-op
+  CHECK(reg.setSessionPinned("s-newer", true).ok());
+  CHECK(reg.snapshot()->pinned_session_ids == std::vector<std::string>({"s-newer", "s-shared"})); // 最新 pin 前插
+  const uint64_t orderRev = reg.snapshot()->revision; const int orderEv = events;
+  CHECK(reg.setSessionPinned("s-newer", true).ok() && reg.snapshot()->pinned_session_ids == std::vector<std::string>({"s-newer", "s-shared"}) && reg.snapshot()->revision == orderRev && events == orderEv);
+  CHECK(reg.setSessionPinned("s-shared", false).ok() && reg.snapshot()->pinned_session_ids == std::vector<std::string>({"s-newer"}));
+  const uint64_t unpinRev = reg.snapshot()->revision; const int unpinEv = events;
+  CHECK(reg.setSessionPinned("s-shared", false).ok() && reg.snapshot()->revision == unpinRev && events == unpinEv);
+  CHECK(reg.setSessionsArchived({"s-newer"}, true).ok());
+  CHECK(reg.snapshot()->archived_session_ids == std::vector<std::string>({"s-newer"}) && reg.snapshot()->pinned_session_ids.empty()); // archive 清除 pin 互斥
+  CHECK(reg.setSessionsArchived({"s-newer"}, false).ok() && reg.snapshot()->archived_session_ids.empty());
+  const uint64_t stableRev = reg.snapshot()->revision; const int stableEv = events;
+  CHECK(reg.setSessionsArchived({"never-seen"}, false).ok() && reg.snapshot()->revision == stableRev && events == stableEv);
+  CHECK(reg.setSessionPinned("never-seen", false).ok() && reg.snapshot()->revision == stableRev && events == stableEv);
+  CHECK(reg.rename(bId, "B renamed").ok());
+  CHECK(reg.remove(bId).ok());
+  CHECK(reg.snapshot()->workspaces.contains(aId) && reg.snapshot()->environments.contains(aEnv));
+  CHECK(!reg.snapshot()->workspaces.contains(bId) && !reg.snapshot()->environments.contains(bEnv));
+  CHECK(reg.snapshot()->default_workspace_id == aId);
+  // 删除同目录另一组不误删第一组及其环境；重新打开仍是同一持久化状态。
+  agent::WorkspaceRegistry reopened(h.path); CHECK(reopened.open().ok());
+  CHECK(reopened.snapshot()->workspaces.size() == 1 && reopened.snapshot()->workspaces.at(aId).title == "A");
+  CHECK(reopened.snapshot()->environments.size() == 1 && reopened.snapshot()->environments.contains(aEnv));
+  CHECK(!reopened.resolveBySession("s-shared").has_value()); // 删除工作区后归属解除，不残留悬空归属
+  // 同一目录两个工作区可以通过稳定 id 分别 rename，互不影响。
+  CHECK(reg.rename(aId, "A renamed").ok() && reg.snapshot()->workspaces.at(aId).title == "A renamed");
+  sub.reset();
+}
 }  // namespace
 
 int main() {
@@ -3472,6 +3561,8 @@ int main() {
   testPruneIdempotencyAndStrictSnapshotIntegrity();
   testInboxAtomicSteerAndMultimodalSnapshot();
   testWorkspaceV3StorageAndRegistry();
+  testWorkspaceRegistryOwnershipAndSessionFlags();
+  testSessionCreatedNoticeCreatorWorkspace();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All M2 dsh_llm & dsh_agent tests passed!\n";

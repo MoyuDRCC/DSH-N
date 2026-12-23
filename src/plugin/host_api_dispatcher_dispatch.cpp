@@ -195,7 +195,8 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
   }
   if (method == "dsh/host/create_session" || method == "dsh/host/create_session_in_workspace") {
     requireAnyCap(ctx.capabilities, {"host_sessions", "host_workspaces"}, "host_sessions");
-    const std::string ws = strParam(params, "workspacePath", strParam(params, "path"));
+    const std::string ws = strParam(params, "workspaceId",
+        strParam(params, "workspaceKey", strParam(params, "workspacePath", strParam(params, "path"))));
     auto r = host_actions->createSessionInWorkspace(ws);
     if (!r) throw JsonRpcErrorException::internalError(r.error().message);
     return {{"ok", true}};
@@ -381,7 +382,7 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
   }
   if (method == "dsh/host/rename_workspace") {
     requireAnyCap(ctx.capabilities, {"host_workspaces"}, "host_workspaces");
-    const std::string target = strParam(params, "workspaceKey", strParam(params, "workspaceId"));
+    const std::string target = strParam(params, "workspaceId", strParam(params, "workspaceKey"));
     const std::string name = strParam(params, "name");
     if (target.empty() || name.empty()) {
       throw JsonRpcErrorException::invalidParams("workspaceKey/workspaceId and name are required");
@@ -392,18 +393,32 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
   }
   if (method == "dsh/host/remove_workspace") {
     requireAnyCap(ctx.capabilities, {"host_workspaces"}, "host_workspaces");
-    const std::string target = strParam(params, "workspaceKey", strParam(params, "workspaceId"));
+    const std::string target = strParam(params, "workspaceId", strParam(params, "workspaceKey"));
     if (target.empty()) throw JsonRpcErrorException::invalidParams("workspaceKey or workspaceId is required");
     auto r = host_actions->removeWorkspace(target);
     if (!r) throw JsonRpcErrorException::internalError(r.error().message);
     return {{"ok", true}};
   }
+  if (method == "dsh/host/update_workspace_environment") {
+    requireAnyCap(ctx.capabilities, {"host_workspaces"}, "host_workspaces");
+    auto r = host_actions->updateWorkspaceEnvironment(params.is_object() ? params : nlohmann::json::object());
+    if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    return r.value();
+  }
+  if (method == "dsh/host/check_workspace_resources") {
+    requireAnyCap(ctx.capabilities, {"host_workspaces"}, "host_workspaces");
+    auto r = host_actions->checkWorkspaceResources(params.is_object() ? params : nlohmann::json::object());
+    if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    return r.value();
+  }
   if (method == "dsh/host/reorder_workspace") {
     requireAnyCap(ctx.capabilities, {"host_workspaces"}, "host_workspaces");
-    const std::string src = strParam(params, "srcKey");
-    const std::string dst = strParam(params, "dstKey");
+    const std::string src = strParam(params, "srcWorkspaceId",
+        strParam(params, "workspaceId", strParam(params, "srcKey", strParam(params, "workspaceKey"))));
+    const std::string dst = strParam(params, "dstWorkspaceId",
+        strParam(params, "targetWorkspaceId", strParam(params, "dstKey", strParam(params, "targetKey"))));
     const bool after = params.is_object() ? params.value("insertAfter", false) : false;
-    if (src.empty() || dst.empty()) throw JsonRpcErrorException::invalidParams("srcKey and dstKey are required");
+    if (src.empty() || dst.empty()) throw JsonRpcErrorException::invalidParams("srcKey/dstKey or workspace ids are required");
     auto r = host_actions->reorderWorkspace(src, dst, after);
     if (!r) throw JsonRpcErrorException::internalError(r.error().message);
     return {{"ok", true}};

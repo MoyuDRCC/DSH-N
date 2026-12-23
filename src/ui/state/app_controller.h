@@ -2,6 +2,7 @@
 
 #include "account/deepseek_account.h"
 #include "agent/multi/schedule_service.h"
+#include "agent/workspace/workspace_registry.h"
 #include "base/event_bus.h"
 #include "base/thread_pool.h"
 #include "base/utf.h"
@@ -221,6 +222,8 @@ public:
   bool isReadOnlySubagentSession(std::string_view session_id) const;
   std::wstring workspacePathForSession(std::string_view session_id) const;
   bool isLoadingSessions() const noexcept { return loading_sessions_; }
+  // 非空表示 WorkspaceRegistry 打开/加载失败，UI 启动已被拒绝，所有 workspace 读写均不服务。
+  const std::string& workspaceRegistryError() const noexcept { return workspace_registry_startup_error_; }
 
   const std::filesystem::path& dshHome() const noexcept { return dsh_home_; }
   const compat::NativeUiConfig& config() const noexcept { return config_; }
@@ -598,14 +601,17 @@ public:
 
   // 外部插件反向宿主 API 所需的只读快照与直接操作入口（实现于 app_controller_plugin_ext.cpp）
   nlohmann::json buildWorkspacesJsonSnapshot() const;
-  nlohmann::json buildSessionsJsonSnapshot(const nlohmann::json& filter = nlohmann::json::object()) const;
+  Result<nlohmann::json> buildSessionsJsonSnapshot(const nlohmann::json& filter = nlohmann::json::object()) const;
   nlohmann::json buildActiveSessionJson() const;
   nlohmann::json buildActivePageJson() const;
   void openSshWorkspaceModalForGroup(std::string mode_id, std::string group_id);
   nlohmann::json pickAndAddWorkspaceFolderForGroup(std::string mode_id, std::string group_id);
-  void renameWorkspaceDirect(const std::string& key_or_id, std::wstring new_name);
-  void removeWorkspaceDirect(const std::string& key_or_id);
-  void setSessionPinnedDirect(const std::string& session_id, bool pinned);
+  Result<std::string> addWorkspaceFolderChecked(std::string path);
+  Result<void> renameWorkspaceDirect(const std::string& key_or_id, std::wstring new_name);
+  Result<void> removeWorkspaceDirect(const std::string& key_or_id);
+  Result<nlohmann::json> updateWorkspaceEnvironment(const nlohmann::json& params);
+  Result<nlohmann::json> checkWorkspaceResources(const nlohmann::json& params) const;
+  Result<void> setSessionPinnedDirect(const std::string& session_id, bool pinned);
   void schedulePublishWorkspacesEvent();
   void publishHostEvent(std::string topic, nlohmann::json data);
   void closeSidebarActionModal();
@@ -749,7 +755,7 @@ public:
   void openDeleteWorkspaceModal(const std::string& workspace_key);
   void confirmDeleteWorkspace();
   void archiveAllSessionsInWorkspace(const std::string& workspace_key);
-  void reorderWorkspace(const std::string& src_key, const std::string& target_key, bool insert_after);
+  Result<void> reorderWorkspace(const std::string& src_key, const std::string& target_key, bool insert_after);
   void reorderSession(const std::string& scope_key,
                       const std::string& src_id,
                       const std::string& target_id,
@@ -758,6 +764,8 @@ public:
   void selectSession(const std::string& session_id);
   void createNewSession();
   void createNewSessionInWorkspace(const std::string& workspace_path);
+  void createNewSessionInWorkspaceById(const std::string& workspace_id);
+  Result<void> createSessionInWorkspaceChecked(const std::string& workspace_ref);
   void togglePinSession(const std::string& session_id);
   void setSessionUnread(const std::string& session_id, bool unread, bool persist = true);
   void toggleSessionUnread(const std::string& session_id);

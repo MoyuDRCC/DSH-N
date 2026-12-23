@@ -123,6 +123,14 @@ public:
     (void)path_utf8;
     return Error::make(ErrorDomain::Internal, "UNSUPPORTED", "openWorkspaceInApp unavailable");
   }
+  virtual Result<nlohmann::json> updateWorkspaceEnvironment(const nlohmann::json& params) {
+    (void)params;
+    return Error::make(ErrorDomain::Internal, "UNSUPPORTED", "updateWorkspaceEnvironment unavailable");
+  }
+  virtual Result<nlohmann::json> checkWorkspaceResources(const nlohmann::json& params) {
+    (void)params;
+    return Error::make(ErrorDomain::Internal, "UNSUPPORTED", "checkWorkspaceResources unavailable");
+  }
 
   // ---- host_sessions 动作 ----
   virtual Result<nlohmann::json> listSessions(const nlohmann::json& filter) {
