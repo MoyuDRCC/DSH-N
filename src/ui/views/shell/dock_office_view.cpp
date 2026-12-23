@@ -103,7 +103,6 @@ void renderOfficeDocumentPreview(const std::shared_ptr<AppController>& ctrl,
                                  const DshPalette& pal) {
   // Office 文档预览（PDF / 电子表格 / 原生文档及其动作）插件槽位
   auto renderOfficeSeat = [&]() {
-    ctrl->uiPluginHost().renderSeat(pal, "sidebar.right.tab.document.office.pdf,sidebar.right.tab.document.office.spreadsheet,sidebar.right.tab.document.office.native,sidebar.right.tab.document.office.native.action", 36.f);
   };
   if (ft.preview_kind == FilePreviewKind::Pdf || ft.preview_kind == FilePreviewKind::OfficePdf) {
     if (!ft.pdf_doc) {

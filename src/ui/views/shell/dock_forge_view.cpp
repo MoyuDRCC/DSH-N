@@ -318,7 +318,6 @@ void renderForgeSnapshotView(IUiHostBridge& bridge,
 
     // 变更请求卡片动作、变更文件菜单与变更工具栏插件槽位
     if (auto c = weak_app.lock()) {
-      c->uiPluginHost().renderSeat(pal, "forge.change-request.card.actions,forge.changes.file.menu,forge.changes.toolbar", 36.f);
     }
 
     // 主 Forge 面板展示独立 PR / MR URL 直达栏（打开为独立 Dock 标签页）+ 紧凑工作树顶栏

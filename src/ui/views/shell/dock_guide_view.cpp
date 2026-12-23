@@ -78,8 +78,6 @@ void renderDockGuideTab(const std::shared_ptr<AppController>& ctrl,
             renderDshIcon(DshIcon::Compass, 56.f, pal.guide_hero);
           });
 
-          // 引导页主体、入口与更多操作插件槽位
-          ctrl->uiPluginHost().renderSeat(pal, "sidebar.right.tab.guide,sidebar.right.tab.guide.actions,sidebar.right.tab.guide.entry", 36.f);
 
           el::ui::Column(el::Mod().fillMaxWidth().maxSize(380.f, 10000.f).gapSize(14.f), [&]() {
             auto renderGuideCard = [&](DshIcon icon, el::Color icon_col, std::wstring_view desc,

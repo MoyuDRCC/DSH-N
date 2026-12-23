@@ -207,8 +207,6 @@ void renderDockSessionChatTab(const std::shared_ptr<AppController>& ctrl,
     };
     el::Emit(dock_scroll_spec, el::Mod().fillMaxWidth().growWeight(1.f).clipContent(), [&]() {
       el::ui::Column(el::Mod().fillMaxWidth().padding(14.f, 12.f).gapSize(10.f), [&]() {
-        // 侧栏对话（Dock 会话 / sidechat）插件槽位
-        ctrl->uiPluginHost().renderSeat(pal, "sidebar.chat.conversation,sidechat.conversation", 240.f);
         if (!cache->error.empty()) {
           el::ui::Text(el::ui::TextProps{cache->error, el::Tk::kFontBase, el::Tk::kColorDanger},
                        el::Mod().fillMaxWidth());

@@ -791,7 +791,6 @@ void renderForgeReviewFilesAndSubmitSection(IUiHostBridge& bridge,
       el::ui::Column(el::Mod().fillMaxWidth().gapSize(6.f), [&]() {
         // 评审讨论、Diff 行内标注与评论动作插件槽位
         if (auto c = weak_ctrl.lock()) {
-          c->uiPluginHost().renderSeat(pal, "forge.diff.comment.actions,forge.diff.line.annotation,forge.review.conversation", 36.f);
         }
         el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center).wrapItems(true), [&]() {
           const std::wstring hdr =
