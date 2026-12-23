@@ -165,6 +165,8 @@ public:
   std::shared_ptr<SlotSurface> seatSurface(std::string_view slot_key);
   // 该槽位当前是否有可渲染的 React 条目（首次调用会确保 SlotBroker 已建立；按 revision 缓存）
   bool seatHasEntries(std::string_view slot_key);
+  // 渲染一组槽位（逗号分隔）的 React 座位：一个 WebView 渲染该组内所有有/无条目的槽位；全空则不占位。返回是否渲染。
+  bool renderSeat(const DshPalette& pal, std::string_view slot_keys, float height, float width = 0.f);
 
   // 2) 右侧 Dock 标签页槽位
   std::vector<PluginDockTabDescriptor> activeDockTabs() const;

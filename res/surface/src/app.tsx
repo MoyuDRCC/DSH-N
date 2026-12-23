@@ -606,7 +606,9 @@ function App() {
   const view = current.view || '';
   const seat = view !== '' && view !== 'settings.section';
   const embed = view !== '';
-  const visibleSlots = view ? slots.filter((slot) => slot.key === view) : slots;
+  // 视图可为一个槽位名，或用逗号分隔的一组槽位名（一个座位 WebView 渲染一组槽位）
+  const viewKeys = view ? view.split(',').filter((k) => k.length > 0) : [];
+  const visibleSlots = viewKeys.length ? slots.filter((slot) => viewKeys.includes(slot.key)) : slots;
   const entries = slots.reduce((n, s) => n + s.entries.length, 0);
   const isPreview = transport === 'preview';
   const locale = snapshot.locale === 'en' ? 'en' : 'zh';

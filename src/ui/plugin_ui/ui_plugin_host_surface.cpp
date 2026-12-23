@@ -189,6 +189,36 @@ bool UiPluginHost::seatHasEntries(std::string_view slot_key) {
   return seat_nonempty_.contains(std::string(slot_key));
 }
 
+// 渲染一组槽位（逗号分隔）的 React 座位：一个 WebView 渲染该组；组内所有槽位都无条目时不占位。
+bool UiPluginHost::renderSeat(const DshPalette& pal, std::string_view slot_keys, float height, float width) {
+  if (slot_keys.empty()) return false;
+  bool any = false;
+  size_t start = 0;
+  while (start <= slot_keys.size()) {
+    const size_t comma = slot_keys.find(',', start);
+    const std::string_view key = slot_keys.substr(start, comma == std::string_view::npos ? std::string_view::npos : comma - start);
+    if (!key.empty() && seatHasEntries(key)) { any = true; break; }
+    if (comma == std::string_view::npos) break;
+    start = comma + 1;
+  }
+  if (!any) return false;
+  auto seat = seatSurface(slot_keys);
+  if (!seat) return false;
+  seat->bindToCurrentWindow();
+  uint64_t key_hash = 14695981039346656037ULL;
+  for (unsigned char ch : slot_keys) { key_hash ^= ch; key_hash *= 1099511628211ULL; }
+  el::ui::Key(key_hash, [seat, height]() {
+    el::ui::NativeWebViewProps wp;
+    wp.controller = seat->controller();
+    wp.visible = true;
+    wp.showToolbar = false;
+    wp.devTools = true;
+    wp.airspaceAutoHide = true;
+    el::ui::NativeWebView(wp, el::Mod().fillMaxWidth().fixedHeight(height));
+  });
+  return true;
+}
+
 // React 座位视图：按槽位名懒建独立 SlotSurface（共享同一 SlotBroker 与意图处理），供主 UI 具体座位嵌入。
 std::shared_ptr<SlotSurface> UiPluginHost::seatSurface(std::string_view slot_key) {
   if (slot_key.empty()) return nullptr;
