@@ -1,5 +1,5 @@
-// 由 tools/i18n/i18n_generate_rc4_resources.py 从 data/i18n/rc4_resource.json 生成（dsh-v0.3.0-rc.4 的 locale.register 与 Desktop 主壳 locale 词典），请勿手改。
-// 源版本：dsh-v0.3.0-rc.4（22a53e17f6b4c38096bfa655da76c46f2f9887b3），共 95 个命名空间（94 个 locale.register 命名空间 + 1 个 desktop 主壳词典）× 5821 个 key × 8 个内置语种。
+// 由 tools/i18n/i18n_generate_rc4_resources.py 从 data/i18n/rc4_resource.json 生成（locale.register 与 Desktop 主壳 locale 词典），请勿手改。
+// 共 95 个命名空间（94 个 locale.register 命名空间 + 1 个 desktop 主壳词典）× 5821 个 key × 8 个内置语种。
 // 每个语种为一段紧凑 JSON（namespace → key → 译文），按单行 raw 字符串分块存放，避免单个字面量过长。
 
 const char* const kRc4I18nChunksZh[] = {

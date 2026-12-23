@@ -48,7 +48,7 @@ for lang in LANGS:
 # 注释里的换行字面量沿用已提交 inc 的写法：两个反斜杠加 n。
 nl_doc = chr(92) * 2 + "n"
 out = [
-    "// DSH-N 自有 tr(zh,en) 源文（rc.4 词典无源文）的六语种译文；由 tools/i18n/i18n_generate_translations.py 从 data/i18n/translations/<lang>.json 生成，请勿手改。",
+    "// DSH-N 自有 tr(zh,en) 源文的六语种译文；由 tools/i18n/i18n_generate_translations.py 从 data/i18n/translations/<lang>.json 生成，请勿手改。",
     f"// 共 {len(rows)} 源文对 × 6 语种。保留 en 的前后空白与末尾标点形状；源文里的 {nl_doc}（C++ 字面量）还原为真换行。",
     "constexpr DshnTranslation kDshnTranslations[] = {",
 ]

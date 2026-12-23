@@ -1,4 +1,4 @@
-// DSH-N 自有 tr(zh,en) 源文（rc.4 词典无源文）的六语种译文；由 tools/i18n/i18n_generate_translations.py 从 data/i18n/translations/<lang>.json 生成，请勿手改。
+// DSH-N 自有 tr(zh,en) 源文的六语种译文；由 tools/i18n/i18n_generate_translations.py 从 data/i18n/translations/<lang>.json 生成，请勿手改。
 // 共 685 源文对 × 6 语种。保留 en 的前后空白与末尾标点形状；源文里的 \\n（C++ 字面量）还原为真换行。
 constexpr DshnTranslation kDshnTranslations[] = {
     {"ja", "当前预设模式未启用 Plan 模式", "Plan mode is disabled in this preset", "このプリセットではプランモードが無効です"},

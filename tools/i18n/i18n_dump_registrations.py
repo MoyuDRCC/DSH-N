@@ -1,7 +1,7 @@
-"""从 rc.4 源码检出重新抽取 8 语种 locale 词典，写出 data/i18n/rc4_resource.json。
+"""从 DSH 源码检出重新抽取 8 语种 locale 词典，写出 data/i18n/rc4_resource.json。
 
 用法（仓库根目录）：
-    $env:DSH_SOURCE_DIR = "E:/MyWork/Github/dsh"   # 可选；须指向 rc.4 检出
+    $env:DSH_SOURCE_DIR = "E:/MyWork/Github/dsh"   # 可选；须指向 DSH 源码检出
     python tools/i18n/i18n_dump_registrations.py
 
 DSH_SOURCE_DIR 未设置时默认 E:/MyWork/Github/dsh。脚本扫描该检出的 packages/ 与 apps/
@@ -72,7 +72,7 @@ for base in ("packages", "apps"):
                 meta.append({"ns": ns_value, "file": rel, "line": t.line, "langs": {k: len(v) for k, v in langs.items()}})
 
 # Desktop 主壳词典（apps/desktop/src/locale.ts）同样属于 8 语种 UI 资源；
-# 原版未给它 registry 命名空间，这里用 desktop 作为分组名，key 原样保留。
+# 它没有 registry 命名空间，这里用 desktop 作为分组名，key 原样保留。
 assert "desktop" not in resource
 desktop = loader.load(Path("apps/desktop/src/locale.ts"))
 desktop_langs = {}

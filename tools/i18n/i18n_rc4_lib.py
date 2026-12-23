@@ -1,4 +1,4 @@
-"""rc.4 TypeScript locale dictionary extractor (helper for i18n_dump_registrations.py)."""
+"""TypeScript locale dictionary extractor (helper for i18n_dump_registrations.py)."""
 import json, re, sys
 from pathlib import Path
 

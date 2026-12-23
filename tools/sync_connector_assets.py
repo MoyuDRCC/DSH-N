@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""从原版 DSH 仓库同步并光栅化 DSH-N 连接器静态资源。
+"""从 DSH 仓库同步并光栅化 DSH-N 连接器静态资源。
 
 产出清单：
 - res/connectors/icons/{feishu,wecom,dingtalk,tencent-meeting,notion,tencent-docs,linear}.svg
@@ -9,7 +9,7 @@
 - res/connectors/skills/{feishu,wecom,dingtalk,tencent-meeting}.md
 
 用法：python tools/sync_connector_assets.py --dsh-root <path-to-deepseek-harness>
-      （或提前设置环境变量 DSH_SOURCE_DIR 指向原版仓库根目录）
+      （或提前设置环境变量 DSH_SOURCE_DIR 指向 DSH 仓库根目录）
 """
 
 from pathlib import Path
