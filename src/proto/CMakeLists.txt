@@ -11,6 +11,7 @@ add_library(dsh_proto STATIC
   rpc/stdio_frame_channel.cpp
   rpc/jsonrpc_peer.cpp
   rpc/sdk_server.cpp
+  rpc/sdk_server_sessions.cpp
   rpc/acp_codec.cpp
   rpc/acp_server.cpp
 )

@@ -3,6 +3,7 @@ set(DSH_NET_SOURCES
   proxy_policy.cpp
   tcp_socket.cpp
   http1_transport.cpp
+  http1_transport_helpers.cpp
   sse_parser.cpp
 )
 if (WIN32)

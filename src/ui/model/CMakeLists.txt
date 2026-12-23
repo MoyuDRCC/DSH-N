@@ -8,12 +8,14 @@ add_library(dsh_ui_model STATIC
   session_projector_output.cpp
   session_projector_indexed.cpp
   session_projector_messages.cpp
+  session_projector_messages_tools.cpp
   session_activity_hub.cpp
   session_panel_budget.cpp
   sidebar_search_index.cpp
   stats_projector.cpp
   subagent_catalog_store.cpp
   tool_card_projector.cpp
+  tool_card_projector_attach.cpp
   trajectory_projector.cpp
 )
 add_library(dsh::ui_model ALIAS dsh_ui_model)

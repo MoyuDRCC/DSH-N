@@ -30,7 +30,9 @@ add_library(dsh_plugin STATIC
   host_api_dispatcher_dispatch.cpp
   agent_hook_bridge.cpp
   services/ui_contribution_store.cpp
+  services/ui_contribution_store_views.cpp
   services/host_query_service.cpp
+  services/host_query_search.cpp
   native_plugin_host.cpp
   script_plugin_runtime.cpp
   script_plugin_runtime_events.cpp
@@ -62,15 +64,19 @@ add_library(dsh_plugin STATIC
   builtins/agent_team_task_tools.cpp
   builtins/auto_review_plugin.cpp
   builtins/worktree_plugin.cpp
+  builtins/worktree_plugin_git.cpp
   builtins/session_search_plugin.cpp
   builtins/session_tools_plugins.cpp
   builtins/observability_plugins.cpp
   builtins/timeline_store.cpp
+  builtins/timeline_store_control.cpp
+  builtins/timeline_store_context.cpp
   builtins/timeline_checkpoint.cpp
   builtins/timeline_reports.cpp
   builtins/timeline_tools.cpp
   builtins/timeline_plugin.cpp
   builtins/terminal_tools_plugin.cpp
+  builtins/terminal_tools_screen.cpp
   builtins/chat_import_plugin.cpp
   builtins/plugin_market_fetcher.cpp
   builtins/plugin_market_plugin.cpp
@@ -124,6 +130,7 @@ if (DSH_BUILD_DESKTOP)
     desktop/cua/cua_capture.cpp
     desktop/cua/cua_wgc_stream.cpp
     desktop/cua/cua_input.cpp
+    desktop/cua/cua_input_primitives.cpp
     desktop/cua/cua_bg_input.cpp
     desktop/cua/cua_consent.cpp
     desktop/cua/cua_consent_store.cpp
@@ -144,6 +151,7 @@ if (DSH_BUILD_DESKTOP)
     desktop/audio/pcm_audio_player.cpp
     desktop/voice_input_plugin.cpp
     desktop/read_aloud_plugin.cpp
+    desktop/read_aloud_text.cpp
   )
   add_library(dsh::plugin_desktop ALIAS dsh_plugin_desktop)
 

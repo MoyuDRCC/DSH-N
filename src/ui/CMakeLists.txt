@@ -127,6 +127,7 @@ add_library(dsh_ui STATIC
   plugin_ui/ui_plugin_host_external.cpp
   plugin_ui/ui_plugin_host_surface.cpp
   plugin_ui/ui_plugin_slots.cpp
+  plugin_ui/ui_plugin_slots_worktree.cpp
   surface/slot_broker.cpp
   surface/slot_surface.cpp
   surface/slot_surface_demo.cpp
@@ -159,8 +160,10 @@ add_library(dsh_ui STATIC
   state/connectors_controller.cpp
   state/dock_file_link.cpp
   state/dock_file_ops.cpp
+  state/dock_file_ops_scan.cpp
   state/dock_file_tree_state.cpp
   state/dock_workbench_persist.cpp
+  state/dock_workbench_agent_terminal.cpp
   state/dock_workbench_state.cpp
   state/dock_workbench_tabs.cpp
   state/dock_workbench_terminal.cpp
@@ -178,6 +181,7 @@ add_library(dsh_ui STATIC
   widgets/native_file_drag.cpp
   widgets/open_in_app.cpp
   widgets/view_common.cpp
+  widgets/view_common_tooltips.cpp
   views/shell/workbench_view.cpp
   views/shell/account_notifications_view.cpp
   views/shell/recovery_banner_view.cpp
@@ -207,6 +211,7 @@ add_library(dsh_ui STATIC
   views/chat/chat_cards_view.cpp
   views/chat/chat_center_view.cpp
   views/chat/chat_center_view_helpers.cpp
+  views/chat/chat_center_view_width_handles.cpp
   views/chat/chat_plugin_slots_view.cpp
   views/chat/chat_stats_view.cpp
   views/chat/chat_header_view.cpp
@@ -220,6 +225,7 @@ add_library(dsh_ui STATIC
   views/chat/chat_process_items_view.cpp
   views/chat/composer_add_menu_view.cpp
   views/chat/composer_dock_view.cpp
+  views/chat/composer_dock_command_popup.cpp
   views/chat/composer_editor_primitives.cpp
   views/chat/composer_plan_seat.cpp
   views/chat/composer_preset_notice.cpp
@@ -293,6 +299,7 @@ add_library(dsh_ui STATIC
   views/inspect/trajectory_view.cpp
   views/inspect/trajectory_inspector_view.cpp
   views/inspect/timeline_widgets.cpp
+  views/inspect/timeline_widgets_task_views.cpp
   views/inspect/timeline_actions_view.cpp
   views/inspect/timeline_panel_view.cpp
   views/inspect/timeline_schedule_view.cpp

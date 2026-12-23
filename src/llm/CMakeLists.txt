@@ -17,6 +17,8 @@ add_library(dsh_llm STATIC
   provider_aws_sso.cpp
   provider_google.cpp
   provider_http.cpp
+  provider_http_auth.cpp
+  provider_http_stream.cpp
   provider_login.cpp
   provider_login_grant.cpp
   deepseek/image_geometry.cpp

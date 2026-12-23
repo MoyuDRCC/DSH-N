@@ -3,6 +3,7 @@ add_library(dsh_update STATIC
   github_release_feed.cpp
   update_installer.cpp
   update_coordinator.cpp
+  update_coordinator_commands.cpp
 )
 add_library(dsh::update ALIAS dsh_update)
 

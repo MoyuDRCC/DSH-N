@@ -22,7 +22,9 @@ add_library(dsh_compat STATIC
   cordis_profile_loader_cua.cpp
   cordis_profile_loader_apply.cpp
   cordis_patch_sync.cpp
+  cordis_patch_sync_render.cpp
   cordis_mcp_patch.cpp
+  cordis_mcp_patch_render.cpp
   mcp_server_validation.cpp
   config_store.cpp
   attachments.cpp
