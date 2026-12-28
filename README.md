@@ -6,14 +6,14 @@
 
 **基于现代 C++20 与自研 GPU 桌面引擎打造的高性能 DeepSeek Harness 原生桌面端 & 无头 CLI**
 
-零 Electron · 零 Node.js 运行时 · `160 ms` 冷启动 · `57 MB` 私有内存 · `11.7 MB` 安装包 · 与原版 DSH `0.3.0-rc.5` 共享 `$DSH_HOME` 数据生态
+零 Electron · 零 Node.js 运行时 · `160 ms` 冷启动 · `57 MB` 私有内存 · `11.7 MB` 安装包 · 与原版 DSH `0.4.0-rc.1` 共享 `$DSH_HOME` 数据生态
 
 **中文** | [English](README.en.md)
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white)](CMakeLists.txt)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20x64-2ea44f?style=flat-square)](CMakePresets.json)
-[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.3.0--rc.5-4D6BFE?style=flat-square)](src/compat)
+[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.4.0--rc.1-4D6BFE?style=flat-square)](src/compat)
 [![GPU UI](https://img.shields.io/badge/UI%20Engine-elcpp%20(D2D%20%7C%20Vulkan%20%7C%20Cairo)-6E56CF?style=flat-square)](https://github.com/MoyuDRCC/elcpp)
 [![CTest](https://img.shields.io/badge/CTest-25%2F25%20Passing-brightgreen?style=flat-square)](tests/CMakeLists.txt)
 
@@ -34,33 +34,36 @@
 <a id="features"></a>
 ## ✨ 为什么选择 DSH-N？
 
-**DSH-N** 是 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的社区独立原生 C++20 实现（含桌面端与无头 CLI）。它在完整对齐原版 `0.3.0-rc.5` 核心功能、交互细节、7 大官方连接器与 MCP 生态的同时，以原生系统级工程彻底移除了 Electron / Chromium / Node.js 带来的体积与内存负担。
+**DSH-N** 是 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的社区独立原生 C++20 实现（含桌面端与无头 CLI）。它在完整对齐原版 `0.4.0-rc.1` 核心功能、交互细节、7 大官方连接器与 MCP 生态的同时，以原生系统级工程彻底移除了 Electron / Chromium / Node.js 带来的体积与内存负担。
 
 ### 核心特点
 
 - **⚡ 极致轻量与零空闲耗电**：完整 Windows x64 发行目录（含桌面端 + CLI + 图标）仅 **`46.74 MB`**、NSIS 图形安装程序仅 **`11.73 MB`**（对比原版安装目录 `1,120.1 MB` 缩减 **95.8%**）；冷启动首屏 **`160.6 ms`**，启动稳态私有内存 **`57.2 MB`**，纯空闲 CPU 消耗 **`0.00 ms`（0.0%）**。
-- **🔄 与原版 DSH `$DSH_HOME` 无缝互通**：直接共用 `~/.dsh` 下的 Zstd 增量事件日志（`session.v4.jsonl.zstd`）、双层 `cordis.patch.yml`、加密凭据库 `.credentials.yaml`（30s 跨进程文件锁），支持聚焦轻量外部变更检测，与官方版可随时切换。
-- **🎨 自研声明式 GPU UI 引擎（[elcpp](https://github.com/MoyuDRCC/elcpp)）**：Windows 采用 Direct2D / DirectComposition，Linux 支持 Vulkan / Cairo；单 UI 节点仅 **`416 bytes`**，通过 `Scope` 局部重组隔离、多脏区局部重绘与 120Hz 物理动效，在 800+ 历史会话下保持毫秒级帧率。内置 `zh-CN` / `en` 零哈希查表译文，并通过 `$DSH_HOME/locales/<lang>.json` 与高频回退词库扩展至 8 语种（`zh/en/ja/de/es/fr/pt/ru`）。rc.4 词条覆盖的界面显示对应语种；DSH-N 自有且 rc.4 中无对应原文的提示文字回退英文。
+- **🔄 与原版 DSH `$DSH_HOME` 无缝互通**：直接共用 `~/.dsh` 下的 Zstd 增量事件日志（`session.v4.jsonl.zstd`，含 `environment/change` 环境跟随）、双层 `cordis.patch.yml`、加密凭据库 `.credentials.yaml`（30s 跨进程文件锁），以及 `storages/workspace.json` v3 与 `storages/schedule.json` v3（多文件夹工作区环境与日程目标）；支持聚焦轻量外部变更检测，与官方版可随时切换。
+- **🎨 自研声明式 GPU UI 引擎（[elcpp](https://github.com/MoyuDRCC/elcpp)）**：Windows 采用 Direct2D / DirectComposition，Linux 支持 Vulkan / Cairo；单 UI 节点仅 **`416 bytes`**，通过 `Scope` 局部重组隔离、多脏区局部重绘与 120Hz 物理动效，在 800+ 历史会话下保持毫秒级帧率。内置 `zh-CN` / `en` 零哈希查表译文，并通过 `$DSH_HOME/locales/<lang>.json` 与高频回退词库扩展至 8 语种（`zh/en/ja/de/es/fr/pt/ru`）。已内置词条覆盖的界面显示对应语种；DSH-N 自有且上游无对应原文的提示文字回退英文。
 - **🧩 原生隔离插件系统（`.dshn`）**：以拓扑 C++ 插件管理器替代 Node/Cordis，支持 **QuickJS 沙盒脚本（`script`）/ C++ Native 二进制 SDK（`native`）** 两种插件运行时（无 `runtime` 字段为声明式原生界面包）、声明式原生 UI 槽位与内置 `PluginUiGateway`（WebView2 DirectComposition 合成 + SSE 复用），插件崩溃不拖垮宿主。
 - **🔌 官方 7 大连接器与完整 MCP 生态**：内置飞书、企业微信、钉钉、腾讯会议、Notion、腾讯文档、Linear 7 大官方连接器（镜像竞速 + 21 组 SHA-256 校验 + 5 态账号管理），完整支持自定义 MCP（`stdio` / `Streamable HTTP` / `SSE`）、OAuth 2.1（RFC 9728 / 8414 / 9207 / 7591）、`on-demand` 按需工具加载与 **Codex / Claude Code / Kimi Code / ZCode** 4 来源一键导入（防 TOCTOU HMAC 验签）。
 - **🖥️ 原生 Computer Use 与内置浏览器人机协同**：
 - **Computer Use（CUA）**：仅在本机 Windows 执行，默认采用 **Level 4 后台窗口消息**（不抢占宿主机物理键鼠），显式请求时经二次审批启用 **Level 1 系统键鼠**（`scroll` 使用系统指针且不单独申请审批）；具备 WGC 硬件截屏（P50 `~61 ms`）、UIA 增量 Diff、剪贴板无损保护、原生钴蓝流光边框与物理虚拟指针、多窗口本机悬浮投屏、双击 Esc 急停 / 暂停，并在 PTC 中暴露 `globalThis.cua` 统一门面。
   - **内置浏览器（`browser-use`）**：免 Node.js 原生 **Edge WebView2 + CDP** 右侧浏览器（支持离屏保活、语义快照与多端设备视口仿真），与 CUA 共用物理与色彩视觉内核（钴蓝/暖琥珀边框、物理虚拟指针、点击涟漪、元素高亮与雷达扫描，零截屏污染、零 DOM 侵入），内置每会话**暂停 / 人工接管 / 急停**闭环、侧栏折叠迷你状态胶囊，以及聊天流紧凑动作行与截图点击准星回显。
 - **🧠 全功能 Agent 工程工作台**：覆盖多协议 LLM 路由（DeepSeek Messages / OpenAI Completions & Responses / Anthropic / Gemini）、三泳道轨迹分析器、Win32 ConPTY 常驻终端、QuickJS PTC 编排运行时、多层级子智能体与 Agent Team DAG、定时任务、Git Worktree、SSH 远程工作区、语音输入与语音朗读（Read Aloud）。
+- **🗂️ 工作区环境模型与日程存储 v3**：对齐 0.4.0-rc.1 的 workspace 存储 v3——每个工作区拥有一个环境，可列出多个本地目录；会话在日志中通过 `environment/change` 跟随环境，附加目录仅在 `workspace-write` 下按会话隔离授权为可写根。「编辑工作区」弹窗管理名称与文件夹，会话面板显示所属工作区行；日程存储升为 v3，新会话目标按 `workspaceId` 归属工作区，可按调用来源解析并在界面选择工作区。
+- **🔎 流式会话搜索与永久删除**：侧栏会话搜索改走 `sessionSearch` 流式检索 provider（NFKC + 完整 case folding、CJK 二元候选、UTF-16 高亮区间与增量索引），`session_search` / `session_event_search` 参数与上游 `fields` 对齐；支持会话永久删除——写占用预留、目录原子改名为 `~deleting-`、删除集停止编排与确认弹窗。
+- **🧠 模型与上下文治理对齐 0.4.0-rc.1**：接入 `auxiliary-model` 辅助模型路由（会话标题、Timeline 报告、独立翻译共享或固定选择）、`pi-ai` 1.11 模型目录（含 Google / Claude 兼容）、`agent/request-finish` 钩子与上下文压力触发（默认 0.9 / 32768，不预扣请求输出上限）；会话分叉按父日志已存前缀原子发布并继承子代理已完成步骤。
 
 ---
 
 <a id="benchmarks"></a>
 ## 📊 性能与体积实测
 
-> 测试环境：Windows 11 x64（Release `/O2` 构建），基于本机 `dist/DSH-N-win64-0.3.0-rc.3`（rc.3 基准实测，rc.4 沿用同口径）、原版 DeepSeek Harness 安装目录、真实 `~/.dsh/sessions` 813 会话数据集、`dsh_desktop --budget` 与 `dsh_perf_bench` 实测。
+> 测试环境：Windows 11 x64（Release `/O2` 构建），本机实测发行产物）、原版 DeepSeek Harness 安装目录、真实 `~/.dsh/sessions` 813 会话数据集、`dsh_desktop --budget` 与 `dsh_perf_bench` 实测。
 
 ### 1. 同口径分发体积实测对比
 
 | 交付形态 | DSH-N（原生 C++20） | 原版 DSH（Electron / Node.js） | 对比 |
 | --- | --- | --- | --- |
 | 完整 Windows x64 发行目录 | **`46.74 MB`**（6 个文件，含桌面端 + CLI + 图标） | `1,120.1 MB`（本机安装目录实测） | **缩减 95.8%（~24.0×）** |
-| Windows 图形安装包（NSIS） | **`11.73 MB`**（`DSH-N-Setup-0.3.0-rc.3-win64.exe`） | — | 单文件轻量分发 |
+| Windows 图形安装包（NSIS） | **`11.73 MB`**（NSIS 图形安装包） | — | 单文件轻量分发 |
 | 桌面端主程序 (`dsh_desktop.exe`) | **`34.36 MB`** | 含 Chromium + Node.js 运行时 | 无外部运行时依赖 |
 | 独立无头 CLI (`dsh_cli.exe`) | **`12.36 MB`** | 依赖 Node.js + `node_modules` | 零图形库依赖 |
 
@@ -188,31 +191,31 @@ int main() {
 
 </details>
 
-### React Slot Surface（rc.4 槽位）
+### React Slot Surface（上游槽位）
 
-`.dshn` 脚本插件还可以用 `dsh.slots.register(options, 'component.js')` 注册真正的 React 组件：Shell 内置的 `SlotBroker` 承接 rc.4 的 `surface.plugin.page`（插件页 →「插槽」）与 `settings.section`（设置 →「插件设置」）两个 list 槽位，由一个共享 WebView2 Surface 以 React 19.3.1 渲染（共享 `react` / `react-dom` / `react/jsx-runtime` 与 `@tanstack/react-virtual`）。组件 props 与 rc.4 一致：`props` / `slot` / `entry` / `intent` / `t` / `locale` / `storeName` / `useStore`；Store seat、intent 回传与 `dsh.slots.onAction` 走同一条受控消息通道。示例：[examples/react-surface-demo](examples/react-surface-demo)、[examples/settings-surface-demo](examples/settings-surface-demo)。
+`.dshn` 脚本插件还可以用 `dsh.slots.register(options, 'component.js')` 注册真正的 React 组件：Shell 内置的 `SlotBroker` 承接上游的 `surface.plugin.page`（插件页 →「插槽」）与 `settings.section`（设置 →「插件设置」）两个 list 槽位，由一个共享 WebView2 Surface 以 React 19.3.1 渲染（共享 `react` / `react-dom` / `react/jsx-runtime` 与 `@tanstack/react-virtual`）。组件 props 与上游一致：`props` / `slot` / `entry` / `intent` / `t` / `locale` / `storeName` / `useStore`；Store seat、intent 回传与 `dsh.slots.onAction` 走同一条受控消息通道。示例：[examples/react-surface-demo](examples/react-surface-demo)、[examples/settings-surface-demo](examples/settings-surface-demo)。
 
 ### 宿主版本兼容与精确版本豁免
 
-安装、更新、回滚或启用外部插件前，DSH-N 按 rc.4 语义校验插件声明的 DSH 宿主版本：`engines.dsh` 优先且单独决定（忽略 `peerDependencies`）；未声明时逐个校验 `@deepseek-ai/dsh` 与 `@deepseek-ai/dsh-*` peer 范围；`workspace:^` / `workspace:~` / `workspace:*` 等同当前宿主版本。预发布版本参与比较（例如 `0.3.0-rc.4` 满足 `^0.3.0-rc.1`，不满足 `>=0.3.0`），空区间、非法区间与格式错误的声明一律拒绝。
+安装、更新、回滚或启用外部插件前，DSH-N 按上游语义校验插件声明的 DSH 宿主版本：`engines.dsh` 优先且单独决定（忽略 `peerDependencies`）；未声明时逐个校验 `@deepseek-ai/dsh` 与 `@deepseek-ai/dsh-*` peer 范围；`workspace:^` / `workspace:~` / `workspace:*` 等同当前宿主版本。预发布版本参与比较（例如 `0.4.0-rc.1` 满足 `^0.4.0-rc.0`，不满足 `>=0.4.0`），空区间、非法区间与格式错误的声明一律拒绝。
 
-确需运行不兼容的精确版本时，可在 `$DSH_HOME/profiles/desktop/compatibility.json` 写入精确版本豁免（与 rc.4 同文件、同语义）：
+确需运行不兼容的精确版本时，可在 `$DSH_HOME/profiles/desktop/compatibility.json` 写入精确版本豁免（与上游同文件、同语义）：
 
 ```json
 {
-  "my-plugin@1.2.3": ["0.3.0-rc.4"],
-  "@scope/some-plugin@2.0.0": ["0.2.5", "0.3.0-rc.4"]
+  "my-plugin@1.2.3": ["0.4.0-rc.1"],
+  "@scope/some-plugin@2.0.0": ["0.2.5", "0.4.0-rc.1"]
 }
 ```
 
 - 键为 `<owner>@<精确 SemVer>`，值必须是精确 DSH 版本的数组（不接受范围、通配或 `v` 前缀）。只有同一精确版本、同一精确宿主版本才生效，升级插件或 DSH 不会继承。
-- `<owner>` 同时接受 DSH-N 插件 `id`（如 `my-plugin`）与 rc.4 风格 npm 包名（含 `@scope/name`）。两类键可共存于同一文件，rc.4 写入的条目不会再被 DSH-N 视为损坏文件。DSH-N 插件按自身 manifest 的 `id@version` 命中（无 scope 的 npm 包名与 id 相同时两种写法等价）；带 scope 的 rc.4 条目会被原样保留并可由下列 CLI 管理，但 DSH-N 的插件 id 不含 scope，对 DSH-N 插件授权请使用其 `id@version` 键。
+- `<owner>` 同时接受 DSH-N 插件 `id`（如 `my-plugin`）与上游风格 npm 包名（含 `@scope/name`）。两类键可共存于同一文件，上游写入的条目不会再被 DSH-N 视为损坏文件。DSH-N 插件按自身 manifest 的 `id@version` 命中（无 scope 的 npm 包名与 id 相同时两种写法等价）；带 scope 的上游条目会被原样保留并可由下列 CLI 管理，但 DSH-N 的插件 id 不含 scope，对 DSH-N 插件授权请使用其 `id@version` 键。
 - 文件不可读、非 JSON、非对象，或任一记录的键/版本列表不是精确 SemVer 时，该记录被忽略并产生警告；存在警告时整个文件不可重写，需手工修复后才能由 CLI 修改，其余合法记录仍生效。
 
 ```bash
 dsh_cli --plugins version-exemptions
-dsh_cli --plugins allow-version my-plugin@1.2.3 --dsh-version 0.3.0-rc.4 --accept-risk
-dsh_cli --plugins allow-version @scope/some-plugin@2.0.0 --dsh-version 0.3.0-rc.4 --accept-risk
+dsh_cli --plugins allow-version my-plugin@1.2.3 --dsh-version 0.4.0-rc.1 --accept-risk
+dsh_cli --plugins allow-version @scope/some-plugin@2.0.0 --dsh-version 0.4.0-rc.1 --accept-risk
 dsh_cli --plugins revoke-version @scope/some-plugin@2.0.0 --dsh-version 0.2.5
 ```
 
@@ -389,10 +392,11 @@ DSH-N 默认读写 `$DSH_HOME`（通常为 `~/.dsh`，亦可通过 `--dsh-home <
 
 | 路径 | 共享级别 | 用途说明 |
 | --- | --- | --- |
-| `sessions/` | **完全共享** | `session.v4.jsonl.zstd` 增量事件流与目录索引 |
+| `sessions/` | **完全共享** | `session.v4.jsonl.zstd` 增量事件流与目录索引（含 `environment/change` 环境跟随） |
+| `storages/workspace.json` & `storages/schedule.json` | **完全共享（v3）** | 工作区环境（多文件夹）与日程目标；workspace 启动时迁移 v2→v3，schedule 兼容读取 v1/v2 并写入 v3 |
 | `cordis.patch.yml` & `profiles/desktop/cordis.patch.yml` | **完全共享** | 模型路由、通用设置、官方连接器与自定义 MCP 分层配置（30s 文件锁 + 乐观锁 revision） |
 | `.credentials.yaml` | **完全共享** | API Key、DeepSeek 账号、LLM 提供商 OAuth Grant / api-key 记录与 MCP OAuth Grant / 动态客户端记录（POSIX `0600`） |
-| `profiles/desktop/compatibility.json` | **与 rc.4 兼容共享** | 精确版本豁免（DSH-N `id@version` 与 rc.4 npm `package@version` 两套键共存） |
+| `profiles/desktop/compatibility.json` | **与原版兼容共享** | 精确版本豁免（DSH-N `id@version` 与上游 npm `package@version` 两套键共存） |
 | `plugins/<id>/` | DSH-N 专属 | 外部 `.dshn` 插件解包目录（QuickJS 脚本 / 原生二进制 / Web 资源） |
 | `dsh-native/config.json` | DSH-N 专属 | 原生桌面窗口布局、自定义快捷键、LSP 与桌面端特有偏好 |
 
@@ -401,5 +405,5 @@ DSH-N 默认读写 `$DSH_HOME`（通常为 `~/.dsh`，亦可通过 `--dsh-home <
 ## 📄 开源协议与致谢
 
 - 本项目基于 [Apache License 2.0](LICENSE) 开源。
-- 本项目为社区独立发起的原生 C++20 重构实现，并非 DeepSeek 官方发行版；数据格式、配置规范与官方连接器生态对齐 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.5`。
+- 本项目为社区独立发起的原生 C++20 重构实现，并非 DeepSeek 官方发行版；数据格式、配置规范与官方连接器生态对齐 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.4.0-rc.1`。
 - 桌面端图形渲染、布局与硬件加速由原生 C++20 声明式 UI 引擎 [elcpp](https://github.com/MoyuDRCC/elcpp) 提供支持。

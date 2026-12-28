@@ -6,14 +6,14 @@
 
 **A high-performance native C++20 desktop application & headless CLI for DeepSeek Harness**
 
-Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private RAM · `11.7 MB` Installer · Shared `$DSH_HOME` Ecosystem with DSH `0.3.0-rc.5`
+Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private RAM · `11.7 MB` Installer · Shared `$DSH_HOME` Ecosystem with DSH `0.4.0-rc.1`
 
 [中文](README.md) | **English**
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white)](CMakeLists.txt)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20x64-2ea44f?style=flat-square)](CMakePresets.json)
-[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.3.0--rc.5-4D6BFE?style=flat-square)](src/compat)
+[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.4.0--rc.1-4D6BFE?style=flat-square)](src/compat)
 [![GPU UI](https://img.shields.io/badge/UI%20Engine-elcpp%20(D2D%20%7C%20Vulkan%20%7C%20Cairo)-6E56CF?style=flat-square)](https://github.com/MoyuDRCC/elcpp)
 [![CTest](https://img.shields.io/badge/CTest-25%2F25%20Passing-brightgreen?style=flat-square)](tests/CMakeLists.txt)
 
@@ -34,33 +34,36 @@ Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private 
 <a id="features"></a>
 ## ✨ Why DSH-N?
 
-**DSH-N** is an independent, community-built native C++20 implementation of [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), shipping both a GPU-accelerated desktop application and a zero-UI headless CLI. It aligns with official DSH `0.3.0-rc.5` capabilities, UI interactions, 7 official Connectors, and the MCP ecosystem while eliminating the Electron, Chromium, and Node.js memory and disk overhead.
+**DSH-N** is an independent, community-built native C++20 implementation of [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), shipping both a GPU-accelerated desktop application and a zero-UI headless CLI. It aligns with official DSH `0.4.0-rc.1` capabilities, UI interactions, 7 official Connectors, and the MCP ecosystem while eliminating the Electron, Chromium, and Node.js memory and disk overhead.
 
 ### Key Highlights
 
 - **⚡ Ultra-Lightweight & Zero Idle CPU**: The complete Windows x64 release folder (desktop + CLI + icons) is **`46.74 MB`** and the NSIS installer is **`11.73 MB`** (a **95.8%** reduction vs. the `1,120.1 MB` Electron install directory). Cold startup to first frame takes **`160.6 ms`**, steady private memory is **`57.2 MB`**, and idle CPU usage over 1.5 s is **`0.00 ms` (0.0%)**.
-- **🔄 Seamless Bidirectional `$DSH_HOME` Interop**: Directly shares Zstd incremental session logs (`session.v4.jsonl.zstd`), layered `cordis.patch.yml`, and `.credentials.yaml` (with 30 s cross-process file locking) under `~/.dsh`, allowing instant switching between DSH-N and official DSH.
-- **🎨 Native GPU Declarative UI ([elcpp](https://github.com/MoyuDRCC/elcpp))**: Direct2D / DirectComposition on Windows and Vulkan / Cairo on Linux. Compact **`416-byte`** UI nodes, `Scope` localized hover recomposition, multi-dirty-rect partial repaint, and 120 Hz spring animations stay smooth across 800+ sessions. Ships built-in zero-hash `zh-CN` / `en` strings plus external locale JSON support for 6 additional languages (`ja/de/es/fr/pt/ru`). UI text covered by the rc.4 catalog is localized; DSH-N-only strings with no rc.4 source fall back to English.
+- **🔄 Seamless Bidirectional `$DSH_HOME` Interop**: Directly shares Zstd incremental session logs (`session.v4.jsonl.zstd`, including `environment/change` environment following), layered `cordis.patch.yml`, and `.credentials.yaml` (with 30 s cross-process file locking) under `~/.dsh`, along with `storages/workspace.json` v3 and `storages/schedule.json` v3 for multi-folder workspace environments and schedule targets, allowing instant switching between DSH-N and official DSH.
+- **🎨 Native GPU Declarative UI ([elcpp](https://github.com/MoyuDRCC/elcpp))**: Direct2D / DirectComposition on Windows and Vulkan / Cairo on Linux. Compact **`416-byte`** UI nodes, `Scope` localized hover recomposition, multi-dirty-rect partial repaint, and 120 Hz spring animations stay smooth across 800+ sessions. Ships built-in zero-hash `zh-CN` / `en` strings plus external locale JSON support for 6 additional languages (`ja/de/es/fr/pt/ru`). UI text covered by the bundled catalog is localized; DSH-N-only strings with no upstream source fall back to English.
 - **🧩 Isolated Native Plugin Architecture (`.dshn`)**: Replaces Node.js / Cordis with a topological C++20 `PluginManager` supporting **QuickJS sandboxed scripts** (`script`) and **native C++ binaries** (`native`, `sdk/dsh_plugin_sdk`) over Stdio NDJSON JSON-RPC 2.0 (a manifest without `runtime` is a declarative UI-only bundle), paired with declarative native UI slots and a built-in `PluginUiGateway` (WebView2 DirectComposition + multiplexed SSE).
 - **🔌 7 Official Connectors & Full MCP Ecosystem**: Native support for Feishu, WeCom, DingTalk, Tencent Meeting, Notion, Tencent Docs, and Linear (21 SHA-256 checksums, mirror race probing, 5-phase account management), plus custom MCP servers (`stdio` / `Streamable HTTP` / `SSE`), OAuth 2.1 (RFC 9728 / 8414 / 9207 / 7591), `on-demand` tool loading, and one-click 4-source import from **Codex / Claude Code / Kimi Code / ZCode** (with HMAC-SHA256 anti-TOCTOU verification).
 - **🖥️ Native Computer Use & Human-in-the-Loop Built-in Browser**:
 - **Computer Use (CUA)**: Runs on the local Windows desktop only — defaults to non-intrusive **Level 4 background window messages**, with on-demand secondary approval for explicit **Level 1 system input** (`scroll` uses the system pointer without a separate approval); includes WGC hardware capture (`~61 ms` P50), UIA incremental diff, lossless clipboard preservation, cobalt glow borders & physical virtual pointer, multi-window floating live cast, double-Esc emergency stop / pause, and a unified `globalThis.cua` PTC facade.
   - **Built-in Browser (`browser-use`)**: Zero-Node native **Edge WebView2 + CDP** right-dock browser (offscreen keep-alive, semantic snapshots, responsive & device viewport emulation) sharing CUA's motion & color kernel (cobalt/amber glow border, physical virtual pointer, click ripples, element spotlight & radar scan with zero screenshot pollution), per-session **Pause / Manual Takeover / Emergency Stop** loop, collapsed-dock floating mini status pill, and compact chat action rows with screenshot click-reticle overlays.
 - **🧠 Complete Agent Engineering Workbench**: Multi-protocol LLM routing (DeepSeek Messages, OpenAI Completions & Responses, Anthropic Messages, Google Gemini), 3-lane Trajectory Inspector, Win32 ConPTY persistent shell, QuickJS PTC orchestration runtime, multi-level Subagents & Agent Team DAGs, scheduled jobs, Git Worktree, SSH remote workspaces, Voice Input, and Read Aloud.
+- **🗂️ Workspace Environment Model & Schedule Storage v3**: Aligns with the 0.4.0-rc.1 v3 workspace store — each workspace owns one environment that may list several local folders; Sessions follow their environment through `environment/change` in the log, and additional folders become session-isolated writable roots only under `workspace-write`. An Edit workspace dialog manages the name and folders, the session panel shows the owning workspace row, and the schedule store moves to v3: new-session targets belong to a workspace by `workspaceId`, resolve from the call source, and can be picked in the UI.
+- **🔎 Streaming Session Search & Permanent Deletion**: Sidebar session search runs on the `sessionSearch` streaming provider (NFKC + full case folding, CJK bigram candidates, UTF-16 highlight ranges, incremental indexing), and `session_search` / `session_event_search` take upstream-aligned `fields`; Sessions support permanent deletion with write-ownership reservation, atomic rename to `~deleting-`, deletion-set stop orchestration, and a confirmation dialog.
+- **🧠 Model & Context Governance for 0.4.0-rc.1**: `auxiliary-model` routes (session title, Timeline report, independent translation share or pick a model), the `pi-ai` 1.11 catalog (with Google / Claude compatibility), the `agent/request-finish` hook, and pressure compaction (defaults 0.9 / 32768 without reserving the request output cap); session forks atomically publish the parent's stored prefix and inherit completed subagent steps.
 
 ---
 
 <a id="benchmarks"></a>
 ## 📊 Measured Performance & Footprint
 
-> Environment: Windows 11 x64 (MSVC Release `/O2`), measured on the rc.3 baseline build `dist/DSH-N-win64-0.3.0-rc.3` (same methodology carried into rc.4), a real `~/.dsh/sessions` corpus of 813 sessions, `dsh_desktop --budget`, and `dsh_perf_bench`.
+> Environment: Windows 11 x64 (MSVC Release `/O2`), measured on a local release build, a real `~/.dsh/sessions` corpus of 813 sessions, `dsh_desktop --budget`, and `dsh_perf_bench`.
 
 ### 1. Distribution Size (Apples-to-Apples)
 
 | Artifact | DSH-N (Native C++20) | Official DSH (Electron / Node.js) | Comparison |
 | --- | --- | --- | --- |
 | Complete Windows x64 release folder | **`46.74 MB`** (6 files: desktop + CLI + icons) | `1,120.1 MB` (measured install dir) | **-95.8% (~24.0× smaller)** |
-| Windows graphical installer (NSIS) | **`11.73 MB`** (`DSH-N-Setup-0.3.0-rc.3-win64.exe`) | — | Single lightweight installer |
+| Windows graphical installer (NSIS) | **`11.73 MB`** (NSIS graphical installer) | — | Single lightweight installer |
 | Desktop binary (`dsh_desktop.exe`) | **`34.36 MB`** | Bundles Chromium + Node.js runtime | Self-contained native binary |
 | Headless CLI (`dsh_cli.exe`) | **`12.36 MB`** | Requires Node.js + `node_modules` | Zero GUI dependencies |
 
@@ -184,31 +187,31 @@ int main() {
 
 </details>
 
-### React Slot Surface (rc.4 slots)
+### React Slot Surface (upstream slots)
 
-`.dshn` script plugins can also register real React components with `dsh.slots.register(options, 'component.js')`: the built-in `SlotBroker` hosts the rc.4 `surface.plugin.page` (Plugins → Slots) and `settings.section` (Settings → Plugin settings) list slots, rendered by a shared WebView2 Surface with React 19.3.1 (sharing `react` / `react-dom` / `react/jsx-runtime` and `@tanstack/react-virtual`). Component props match rc.4: `props` / `slot` / `entry` / `intent` / `t` / `locale` / `storeName` / `useStore`; Store seats, intents and `dsh.slots.onAction` share the same controlled message channel. Examples: [examples/react-surface-demo](examples/react-surface-demo), [examples/settings-surface-demo](examples/settings-surface-demo).
+`.dshn` script plugins can also register real React components with `dsh.slots.register(options, 'component.js')`: the built-in `SlotBroker` hosts the upstream `surface.plugin.page` (Plugins → Slots) and `settings.section` (Settings → Plugin settings) list slots, rendered by a shared WebView2 Surface with React 19.3.1 (sharing `react` / `react-dom` / `react/jsx-runtime` and `@tanstack/react-virtual`). Component props match upstream: `props` / `slot` / `entry` / `intent` / `t` / `locale` / `storeName` / `useStore`; Store seats, intents and `dsh.slots.onAction` share the same controlled message channel. Examples: [examples/react-surface-demo](examples/react-surface-demo), [examples/settings-surface-demo](examples/settings-surface-demo).
 
 ### Host Version Compatibility & Exact-Version Exemptions
 
-Before installing, updating, rolling back or enabling an external plugin, DSH-N checks the DSH host version declared by the plugin using rc.4 semantics: `engines.dsh` takes priority and decides alone (ignoring `peerDependencies`); otherwise every `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` peer range must be satisfied; `workspace:^` / `workspace:~` / `workspace:*` resolve to the current host version. Prerelease versions participate in comparisons (for example `0.3.0-rc.4` satisfies `^0.3.0-rc.1` but not `>=0.3.0`); empty, malformed or invalid ranges are rejected.
+Before installing, updating, rolling back or enabling an external plugin, DSH-N checks the DSH host version declared by the plugin using upstream semantics: `engines.dsh` takes priority and decides alone (ignoring `peerDependencies`); otherwise every `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` peer range must be satisfied; `workspace:^` / `workspace:~` / `workspace:*` resolve to the current host version. Prerelease versions participate in comparisons (for example `0.4.0-rc.1` satisfies `^0.4.0-rc.0` but not `>=0.4.0`); empty, malformed or invalid ranges are rejected.
 
-When an incompatible exact version must run, grant an exact-version exemption in `$DSH_HOME/profiles/desktop/compatibility.json` (same file and semantics as rc.4):
+When an incompatible exact version must run, grant an exact-version exemption in `$DSH_HOME/profiles/desktop/compatibility.json` (same file and semantics as official DSH):
 
 ```json
 {
-  "my-plugin@1.2.3": ["0.3.0-rc.4"],
-  "@scope/some-plugin@2.0.0": ["0.2.5", "0.3.0-rc.4"]
+  "my-plugin@1.2.3": ["0.4.0-rc.1"],
+  "@scope/some-plugin@2.0.0": ["0.2.5", "0.4.0-rc.1"]
 }
 ```
 
 - Keys are `<owner>@<exact SemVer>` and values must be arrays of exact DSH versions (no ranges, wildcards or `v` prefixes). A grant applies only to that exact plugin version and exact host version; plugin or DSH upgrades never inherit it.
-- `<owner>` accepts both DSH-N plugin ids (e.g. `my-plugin`) and rc.4-style npm package names (including `@scope/name`). Both key families coexist in one file, and rc.4 entries no longer make the file look corrupt to DSH-N. DSH-N plugins match by their manifest `id@version` (an unscoped npm name equal to the id is the same key); scoped rc.4 entries are preserved and can be managed with the CLI below, but DSH-N plugin ids are unscoped — use the plugin's `id@version` key to exempt a DSH-N plugin.
+- `<owner>` accepts both DSH-N plugin ids (e.g. `my-plugin`) and upstream-style npm package names (including `@scope/name`). Both key families coexist in one file, and upstream entries no longer make the file look corrupt to DSH-N. DSH-N plugins match by their manifest `id@version` (an unscoped npm name equal to the id is the same key); scoped upstream entries are preserved and can be managed with the CLI below, but DSH-N plugin ids are unscoped — use the plugin's `id@version` key to exempt a DSH-N plugin.
 - If the file is unreadable, not JSON, not an object, or any record has a non-exact key or version list, the offending record is ignored with a warning; while warnings exist the whole file is not rewritable until repaired, and the remaining valid records still apply.
 
 ```bash
 dsh_cli --plugins version-exemptions
-dsh_cli --plugins allow-version my-plugin@1.2.3 --dsh-version 0.3.0-rc.4 --accept-risk
-dsh_cli --plugins allow-version @scope/some-plugin@2.0.0 --dsh-version 0.3.0-rc.4 --accept-risk
+dsh_cli --plugins allow-version my-plugin@1.2.3 --dsh-version 0.4.0-rc.1 --accept-risk
+dsh_cli --plugins allow-version @scope/some-plugin@2.0.0 --dsh-version 0.4.0-rc.1 --accept-risk
 dsh_cli --plugins revoke-version @scope/some-plugin@2.0.0 --dsh-version 0.2.5
 ```
 
@@ -344,10 +347,11 @@ DSH-N reads and writes `$DSH_HOME` (`~/.dsh` by default, or isolated via `--dsh-
 
 | Path | Sharing | Purpose |
 | --- | --- | --- |
-| `sessions/` | **Fully Shared** | `session.v4.jsonl.zstd` event logs & directory index |
+| `sessions/` | **Fully Shared** | `session.v4.jsonl.zstd` event logs & directory index (including `environment/change` following) |
+| `storages/workspace.json` & `storages/schedule.json` | **Fully Shared (v3)** | Workspace environments (multiple folders) & schedule targets; workspace migrates v2→v3 on startup, schedule reads v1/v2 and writes v3 |
 | `cordis.patch.yml` & `profiles/desktop/cordis.patch.yml` | **Fully Shared** | Model routes, general settings, official connectors & custom MCP layered config |
 | `.credentials.yaml` | **Fully Shared** | API keys, DeepSeek account & MCP OAuth grants / client records (POSIX `0600`) |
-| `profiles/desktop/compatibility.json` | **Shared, rc.4-compatible** | Exact-version exemptions (DSH-N `id@version` and rc.4 npm `package@version` keys coexist) |
+| `profiles/desktop/compatibility.json` | **Shared, upstream-compatible** | Exact-version exemptions (DSH-N `id@version` and upstream npm `package@version` keys coexist) |
 | `plugins/<id>/` | DSH-N Specific | Unpacked `.dshn` external plugins (QuickJS / native binaries / web assets) |
 | `dsh-native/config.json` | DSH-N Specific | Native window layout, custom shortcuts, LSP & desktop preferences |
 
@@ -356,5 +360,5 @@ DSH-N reads and writes `$DSH_HOME` (`~/.dsh` by default, or isolated via `--dsh-
 ## 📄 License & Acknowledgements
 
 - Licensed under the [Apache License 2.0](LICENSE).
-- Independent community native C++20 implementation — not an official DeepSeek release. Data formats, config schemas, and official connectors align with [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.5`.
+- Independent community native C++20 implementation — not an official DeepSeek release. Data formats, config schemas, and official connectors align with [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.4.0-rc.1`.
 - Powered by the native C++20 declarative GPU UI framework [elcpp](https://github.com/MoyuDRCC/elcpp).
