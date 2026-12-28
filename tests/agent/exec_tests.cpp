@@ -2,9 +2,11 @@
 #include "base/utf.h"
 #include "exec/tools/builtin_tools.h"
 #include "exec/world/local_world.h"
+#include "exec/world/world_registry.h"
 #include "exec/runtime/sandbox_runner.h"
 #include "net/http_transport.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -183,12 +185,88 @@ void testWin32WorkspaceWriteIsolationAndIdempotentAcl() {
 #endif
 }
 
+void testEnvironmentExtraRootsAndSessionWorldIsolation() {
+  TempDir root;
+  TempDir root2;
+  TempDir extra_a;
+  TempDir extra_b;
+  TempDir extra_c;
+  const auto u8 = [](const std::filesystem::path& p) { return dsh::utf::wideToUtf8(p.wstring()); };
+
+  auto world = std::make_shared<dsh::exec::LocalWorld>(root.path, dsh::agent::SandboxMode::WorkspaceWrite);
+  const auto file_a = u8(extra_a.path / "allowed.txt");
+  CHECK(!world->resolveWorkspacePath(file_a, true).ok());
+  world->setSessionEnvironmentWritableRoots({u8(extra_a.path)});
+  CHECK(world->resolveWorkspacePath(file_a, true).ok());
+  world->addWritableRoot(extra_c.path);
+  const auto global_file = u8(extra_c.path / "global.txt");
+  CHECK(world->resolveWorkspacePath(global_file, true).ok());
+  const auto extras = world->sandboxExtraWritableDirs();
+  CHECK(std::find(extras.begin(), extras.end(), u8(extra_a.path)) != extras.end());
+  CHECK(std::find(extras.begin(), extras.end(), u8(extra_c.path)) != extras.end());
+  world->setSessionEnvironmentWritableRoots({});
+  auto revoked = world->resolveWorldPath(file_a, true);
+  CHECK(!revoked.ok() && revoked.error().code == "PATH_OUTSIDE_WORKSPACE");
+  // 会话 setter 只替换会话字段，不覆盖 addWritableRoot 的全局根。
+  CHECK(world->resolveWorkspacePath(global_file, true).ok());
+
+  // RO 只保存候选但不授权；一次性 escalate 到 WW 的克隆同时保留环境根与全局根，原 RO 世界不受污染。
+  world->setSessionEnvironmentWritableRoots({u8(extra_a.path)});
+  world->setSandboxMode(dsh::agent::SandboxMode::ReadOnly);
+  auto ro_env = world->resolveWorldPath(file_a, true);
+  CHECK(!ro_env.ok() && ro_env.error().code == "READ_ONLY_SANDBOX");
+  const auto ro_extras = world->sandboxExtraWritableDirs();
+  CHECK(std::find(ro_extras.begin(), ro_extras.end(), u8(extra_a.path)) == ro_extras.end());
+  CHECK(std::find(ro_extras.begin(), ro_extras.end(), u8(extra_c.path)) != ro_extras.end());
+  auto escalated = dsh::exec::LocalWorld::resolveEscalated(world, "workspace-write");
+  CHECK(escalated && escalated->sandboxMode() == dsh::agent::SandboxMode::WorkspaceWrite);
+  CHECK(escalated->resolveWorkspacePath(file_a, true).ok());
+  CHECK(escalated->resolveWorkspacePath(global_file, true).ok());
+  auto escalated_local = std::dynamic_pointer_cast<dsh::exec::LocalWorld>(escalated);
+  CHECK(escalated_local != nullptr);
+  if (escalated_local) {
+    const auto esc_extras = escalated_local->sandboxExtraWritableDirs();
+    CHECK(std::find(esc_extras.begin(), esc_extras.end(), u8(extra_a.path)) != esc_extras.end());
+    CHECK(std::find(esc_extras.begin(), esc_extras.end(), u8(extra_c.path)) != esc_extras.end());
+  }
+  CHECK(world->sandboxMode() == dsh::agent::SandboxMode::ReadOnly);
+
+  // 两个同目录会话必须是各自独立的 LocalWorld；A 的环境根不会授予 B，clone 保留会话自己的 extras。
+  dsh::exec::WorldRegistry worlds(dsh::agent::SandboxMode::WorkspaceWrite);
+  auto a = worlds.resolveForMode("env-session-a", u8(root.path), dsh::agent::SandboxMode::WorkspaceWrite);
+  auto b = worlds.resolveForMode("env-session-b", u8(root.path), dsh::agent::SandboxMode::WorkspaceWrite);
+  CHECK(a && b && a != b);
+  auto local_a = std::dynamic_pointer_cast<dsh::exec::LocalWorld>(a);
+  auto local_b = std::dynamic_pointer_cast<dsh::exec::LocalWorld>(b);
+  CHECK(local_a && local_b);
+  if (local_a && local_b) {
+    local_a->setSessionEnvironmentWritableRoots({u8(extra_a.path)});
+    CHECK(local_a->resolveWorkspacePath(file_a, true).ok());
+    auto b_denied = local_b->resolveWorldPath(file_a, true);
+    CHECK(!b_denied.ok() && b_denied.error().code == "PATH_OUTSIDE_WORKSPACE");
+    auto cloned = local_a->cloneWithSandboxMode(dsh::agent::SandboxMode::WorkspaceWrite);
+    CHECK(cloned->resolveWorkspacePath(file_a, true).ok());
+    local_b->setSessionEnvironmentWritableRoots({u8(extra_b.path)});
+    CHECK(!local_b->resolveWorldPath(file_a, true).ok());
+    // 同一会话换 root 必须重建正确 root 的世界，不能命中旧 session 缓存。
+    local_a->setSandboxMode(dsh::agent::SandboxMode::ReadOnly);
+    CHECK(local_b->sandboxMode() == dsh::agent::SandboxMode::WorkspaceWrite);
+    auto b2 = worlds.resolveForMode("env-session-b", u8(root2.path), dsh::agent::SandboxMode::WorkspaceWrite);
+    CHECK(b2 && b2 != b);
+    std::error_code eq_ec;
+    CHECK(std::filesystem::equivalent(std::filesystem::path(dsh::utf::utf8ToWide(b2->workspaceRoot())), root2.path, eq_ec) && !eq_ec);
+    CHECK(!b2->resolveWorkspacePath(file_a, true).ok());
+    CHECK(b2->resolveWorkspacePath(u8(root2.path / "inside.txt"), true).ok());
+  }
+}
+
 }  // namespace
 
 int main() {
   testWorkspaceBoundaryAndEditDiff();
   testSandboxedShellAndWebFetchSsrf();
   testWin32WorkspaceWriteIsolationAndIdempotentAcl();
+  testEnvironmentExtraRootsAndSessionWorldIsolation();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All M3 dsh_exec & sandbox tests passed!\n";

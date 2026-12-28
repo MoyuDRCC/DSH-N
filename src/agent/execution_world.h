@@ -182,6 +182,8 @@ public:
   virtual SandboxMode sandboxMode() const = 0;
   virtual void setSandboxMode(SandboxMode mode) = 0;
   virtual WorldExecutionFacts executionFacts() const { return {}; }
+  // 会话环境额外可写根（仅 WorkspaceWrite 生效）；远端世界忽略，本地世界替换授权且只作用于本世界。
+  virtual void setSessionEnvironmentWritableRoots(const std::vector<std::string>& /*roots*/) {}
 
   virtual Result<std::filesystem::path> resolveWorkspacePath(std::string_view raw_path, bool for_write) const = 0;
   virtual Result<std::string> resolveWorldPath(std::string_view raw_path, bool for_write) const {

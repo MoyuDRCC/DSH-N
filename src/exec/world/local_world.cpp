@@ -146,8 +146,19 @@ LocalWorld::~LocalWorld() {
 
 std::vector<std::string> LocalWorld::sandboxExtraWritableDirs() const {
   std::vector<std::string> out;
-  out.reserve(worktree_writable_dirs_.size());
+  std::vector<std::filesystem::path> extras;
+  std::vector<std::filesystem::path> env_extras;
+  {
+    std::scoped_lock lk(extra_roots_mu_);
+    extras = additional_writable_roots_;
+    if (sandboxMode() == agent::SandboxMode::WorkspaceWrite) {
+      env_extras = session_environment_writable_roots_;
+    }
+  }
+  out.reserve(worktree_writable_dirs_.size() + extras.size() + env_extras.size());
   for (const auto& wd : worktree_writable_dirs_) out.push_back(utf::wideToUtf8(wd.wstring()));
+  for (const auto& extra : extras) out.push_back(utf::wideToUtf8(extra.wstring()));
+  for (const auto& extra : env_extras) out.push_back(utf::wideToUtf8(extra.wstring()));
   return out;
 }
 
@@ -165,6 +176,17 @@ agent::ProcessRequest LocalWorld::enrichSandboxProcessRequest(const agent::Proce
   }
   for (const auto& wd : worktree_writable_dirs_) {
     effective.extra_writable_dirs.push_back(utf::wideToUtf8(wd.wstring()));
+  }
+  {
+    std::scoped_lock lk(extra_roots_mu_);
+    for (const auto& extra : additional_writable_roots_) {
+      effective.extra_writable_dirs.push_back(utf::wideToUtf8(extra.wstring()));
+    }
+    if (sandboxMode() == agent::SandboxMode::WorkspaceWrite) {
+      for (const auto& extra : session_environment_writable_roots_) {
+        effective.extra_writable_dirs.push_back(utf::wideToUtf8(extra.wstring()));
+      }
+    }
   }
   for (const auto& ro : worktree_readonly_subpaths_) {
     effective.extra_readonly_subpaths.push_back(utf::wideToUtf8(ro.wstring()));
@@ -217,6 +239,14 @@ Result<std::filesystem::path> LocalWorld::resolveWorkspacePath(std::string_view 
           break;
         }
       }
+      if (!allowed_extra && mode == agent::SandboxMode::WorkspaceWrite) {
+        for (const auto& extra : session_environment_writable_roots_) {
+          if (isWithinRoot(canon, extra)) {
+            allowed_extra = true;
+            break;
+          }
+        }
+      }
     }
     if (!allowed_extra && !for_write) {
       // 允许只读访问 $DSH_HOME 下的本机私有产物目录（spill / office-kit/outputs / tmp/shell-output / attachments/v1/files）
@@ -253,19 +283,39 @@ void LocalWorld::addWritableRoot(std::filesystem::path root_dir) {
   auto canon = std::filesystem::weakly_canonical(root_dir, ec);
   if (ec) canon = root_dir.lexically_normal();
   std::scoped_lock lk(extra_roots_mu_);
-  additional_writable_roots_.push_back(std::move(canon));
+  if (std::find(additional_writable_roots_.begin(), additional_writable_roots_.end(), canon) ==
+      additional_writable_roots_.end()) {
+    additional_writable_roots_.push_back(std::move(canon));
+  }
+}
+
+void LocalWorld::setAdditionalWritableRoots(const std::vector<std::string>& roots) {
+  std::vector<std::filesystem::path> next;
+  next.reserve(roots.size());
+  for (const auto& root : roots) {
+    std::error_code ec;
+    auto canon = std::filesystem::weakly_canonical(std::filesystem::path(utf::utf8ToWide(root)), ec);
+    if (ec || !std::filesystem::is_directory(canon, ec)) continue;
+    if (std::find(next.begin(), next.end(), canon) == next.end()) next.push_back(std::move(canon));
+  }
+  std::scoped_lock lk(extra_roots_mu_);
+  session_environment_writable_roots_ = std::move(next);
 }
 
 std::shared_ptr<LocalWorld> LocalWorld::cloneWithSandboxMode(agent::SandboxMode new_mode) const {
   auto cloned = std::make_shared<LocalWorld>(root_, new_mode);
   std::vector<std::filesystem::path> extras;
+  std::vector<std::filesystem::path> env_extras;
   {
     std::scoped_lock lk(extra_roots_mu_);
     extras = additional_writable_roots_;
+    env_extras = session_environment_writable_roots_;
   }
   for (auto& dir : extras) {
     cloned->addWritableRoot(std::move(dir));
   }
+  // 即使克隆目标为只读/全权也保留候选；授权查询按新模式过滤，一次性提权到 WW 时可立即生效。
+  cloned->session_environment_writable_roots_ = std::move(env_extras);
   return cloned;
 }
 

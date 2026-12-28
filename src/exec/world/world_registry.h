@@ -47,6 +47,8 @@ private:
   std::vector<std::filesystem::path> additional_writable_roots_;
   std::unordered_map<std::string, WorldProvider> providers_;
   mutable std::unordered_map<std::string, std::shared_ptr<agent::IExecutionWorld>> session_worlds_;
+  // 隐式按会话隔离的本地世界克隆；与显式 bindSessionWorld 分开，findSessionWorld 只反映显式绑定。
+  mutable std::unordered_map<std::string, std::shared_ptr<agent::IExecutionWorld>> session_local_worlds_;
   mutable std::unordered_map<std::string, std::shared_ptr<agent::IExecutionWorld>> local_cache_;
 };
 

@@ -21,6 +21,11 @@ public:
   void setSandboxMode(agent::SandboxMode mode) override { mode_.store(mode, std::memory_order_release); }
   agent::WorldExecutionFacts executionFacts() const override;
   void addWritableRoot(std::filesystem::path root_dir);
+  // 每步刷新会话环境候选根：只替换会话字段，不动 addWritableRoot 的全局根。
+  void setAdditionalWritableRoots(const std::vector<std::string>& roots);
+  void setSessionEnvironmentWritableRoots(const std::vector<std::string>& roots) override {
+    setAdditionalWritableRoots(roots);
+  }
   // 受限子进程（含持久 PTY）需继承的额外沙箱目录：linked worktree 共享可写目录与必须保持只读的子路径（如 common .git/hooks）。
   std::vector<std::string> sandboxExtraWritableDirs() const;
   std::vector<std::string> sandboxExtraReadonlySubpaths() const;
@@ -56,7 +61,8 @@ private:
   std::vector<std::filesystem::path> worktree_readonly_subpaths_;
   std::atomic<agent::SandboxMode> mode_;
   mutable std::mutex extra_roots_mu_;
-  std::vector<std::filesystem::path> additional_writable_roots_;
+  std::vector<std::filesystem::path> additional_writable_roots_;  // 全局 --add-writable-root / 用户根
+  std::vector<std::filesystem::path> session_environment_writable_roots_;  // 本会话环境跟随的候选根
 };
 
 }  // namespace dsh::exec

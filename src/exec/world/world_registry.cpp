@@ -5,8 +5,24 @@
 
 #include <filesystem>
 #include <mutex>
+#include <string>
 
 namespace dsh::exec {
+
+namespace {
+
+using SessionLocalWorldMap = std::unordered_map<std::string, std::shared_ptr<agent::IExecutionWorld>>;
+
+// session_local_worlds_ 的 key 为 session_id + "|" + workspace_key（含 root 与 mode）。
+void eraseSessionLocalWorlds(SessionLocalWorldMap& map, std::string_view session_id) {
+  const std::string prefix = std::string(session_id) + "|";
+  for (auto it = map.begin(); it != map.end();) {
+    if (it->first.starts_with(prefix)) it = map.erase(it);
+    else ++it;
+  }
+}
+
+}  // namespace
 
 WorldRegistry::WorldRegistry(agent::SandboxMode default_mode) : default_mode_(default_mode) {}
 
@@ -28,6 +44,16 @@ void WorldRegistry::addAdditionalWritableRoot(std::filesystem::path dir) {
       lw->addWritableRoot(dir);
     }
   }
+  for (auto& [_, w] : session_worlds_) {
+    if (auto lw = std::dynamic_pointer_cast<LocalWorld>(w)) {
+      lw->addWritableRoot(dir);
+    }
+  }
+  for (auto& [_, w] : session_local_worlds_) {
+    if (auto lw = std::dynamic_pointer_cast<LocalWorld>(w)) {
+      lw->addWritableRoot(dir);
+    }
+  }
 }
 
 void WorldRegistry::registerProvider(std::string scheme, WorldProvider provider) {
@@ -44,6 +70,7 @@ void WorldRegistry::unregisterProvider(std::string_view scheme) {
 void WorldRegistry::bindSessionWorld(std::string session_id, std::shared_ptr<agent::IExecutionWorld> world) {
   if (session_id.empty() || !world) return;
   std::unique_lock lk(mu_);
+  eraseSessionLocalWorlds(session_local_worlds_, session_id);
   session_worlds_[std::move(session_id)] = std::move(world);
 }
 
@@ -96,17 +123,40 @@ std::shared_ptr<agent::IExecutionWorld> WorldRegistry::resolveForMode(std::strin
   // 按 (规范工作区路径, SandboxMode) 联合缓存，确保同工作区不同权限会话完全隔离互不串台
   const std::string key =
       utf::wideToUtf8(ws_path.lexically_normal().wstring()) + "|" + std::string(agent::sandboxModeName(mode));
+  const std::string local_session_key = std::string(session_id) + "|" + key;
 
   std::unique_lock lk(mu_);
-  if (auto it = local_cache_.find(key); it != local_cache_.end() && it->second) {
-    return it->second;
+  // 等待锁期间可能已有其他线程为同一会话绑定世界，必须重新检查。
+  if (!session_id.empty()) {
+    if (auto it = session_worlds_.find(std::string(session_id)); it != session_worlds_.end() && it->second) {
+      if (it->second->sandboxMode() != mode) it->second->setSandboxMode(mode);
+      return it->second;
+    }
   }
-  auto created = std::make_shared<LocalWorld>(std::move(ws_path), mode);
-  for (const auto& extra : additional_writable_roots_) {
-    created->addWritableRoot(extra);
+  auto it = local_cache_.find(key);
+  if (it == local_cache_.end() || !it->second) {
+    auto created = std::make_shared<LocalWorld>(std::move(ws_path), mode);
+    for (const auto& extra : additional_writable_roots_) {
+      created->addWritableRoot(extra);
+    }
+    it = local_cache_.emplace(key, std::move(created)).first;
   }
-  local_cache_[key] = created;
-  return created;
+  // 本地缓存只作为模板；每个会话缓存自己的 LocalWorld 克隆，环境附加可写根绝不能污染同目录其他会话。
+  if (!session_id.empty()) {
+    if (auto it2 = session_local_worlds_.find(local_session_key); it2 != session_local_worlds_.end() && it2->second) {
+      // 同 key 命中即同一 root+mode；若外部改过该会话世界模式，只校正本会话克隆，绝不动模板/其他会话。
+      if (it2->second->sandboxMode() != mode) it2->second->setSandboxMode(mode);
+      return it2->second;
+    }
+    if (auto local = std::dynamic_pointer_cast<LocalWorld>(it->second)) {
+      auto isolated = local->cloneWithSandboxMode(mode);
+      // 同会话换 root/mode 时旧 key 不再命中；清掉旧克隆，后续按新 key 重建正确 root。
+      eraseSessionLocalWorlds(session_local_worlds_, session_id);
+      session_local_worlds_.emplace(local_session_key, isolated);
+      return isolated;
+    }
+  }
+  return it->second;
 }
 
 }  // namespace dsh::exec
