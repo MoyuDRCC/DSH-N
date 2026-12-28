@@ -5,11 +5,64 @@
 #include "compat/storage_json.h"
 
 #include <algorithm>
+#include <string>
 #include <unordered_map>
+
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
 
 namespace dsh::plugin::cua {
 
 namespace {
+
+#ifdef _WIN32
+struct OwnMainWindowSearch {
+  HWND hwnd = nullptr;
+};
+
+BOOL CALLBACK enumOwnMainWindow(HWND hwnd, LPARAM lparam) {
+  auto* search = reinterpret_cast<OwnMainWindowSearch*>(lparam);
+  if (!IsWindowVisible(hwnd)) return TRUE;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (pid != GetCurrentProcessId()) return TRUE;
+  // 仅匹配 elcpp 应用主窗口类，排除通知/更新等辅助窗口
+  wchar_t cls[64]{};
+  if (GetClassNameW(hwnd, cls, 64) <= 0 || wcscmp(cls, L"ElcppWin32Window") != 0) return TRUE;
+  wchar_t title[256]{};
+  if (GetWindowTextW(hwnd, title, 256) <= 0) return TRUE;
+  // 无活跃会话时标题为 DeepSeek Harness；有活跃会话时标题以 “ — DeepSeek Harness” 结尾
+  const std::wstring t(title);
+  static constexpr wchar_t kTitle[] = L"DeepSeek Harness";
+  const size_t title_len = t.size();
+  const size_t suffix_len = (sizeof(kTitle) / sizeof(wchar_t)) - 1;
+  if (t == kTitle ||
+      (title_len > suffix_len && t.compare(title_len - suffix_len, suffix_len, kTitle) == 0)) {
+    search->hwnd = hwnd;
+    return FALSE;
+  }
+  return TRUE;
+}
+
+// 系统键鼠审批卡显示在 DSH 主窗口内，审批前先恢复并前置主窗口，避免目标应用在前台遮挡审批
+void bringOwnMainWindowFront() {
+  OwnMainWindowSearch search;
+  EnumWindows(enumOwnMainWindow, reinterpret_cast<LPARAM>(&search));
+  if (!search.hwnd || !IsWindow(search.hwnd)) return;
+  if (IsIconic(search.hwnd)) ShowWindowAsync(search.hwnd, SW_RESTORE);
+  BringWindowToTop(search.hwnd);
+  SetForegroundWindow(search.hwnd);
+}
+#else
+void bringOwnMainWindowFront() {}
+#endif
 
 enum class MatchedDecision : uint8_t { None = 0, Allowed = 1, Denied = 2 };
 
@@ -605,7 +658,9 @@ Result<void> CuaConsentManager::ensureSystemInputAuthorized(std::string_view ses
                                                             std::string_view call_id,
                                                             int delegation_depth,
                                                             agent::IUserInteractionGate* interaction,
-                                                            std::stop_token stop) {
+                                                            std::stop_token stop,
+                                                            bool* newly_approved) {
+  if (newly_approved) *newly_approved = false;
   if (delegation_depth > 0) {
     return Error::make(ErrorDomain::Sandbox, "SYSTEM_INPUT_UNAVAILABLE",
                        "Delegated subagents cannot control the system keyboard or mouse. "
@@ -667,6 +722,8 @@ Result<void> CuaConsentManager::ensureSystemInputAuthorized(std::string_view ses
   q.multi_select = false;
   q.blocking_timeout_ms = cfg.approval_timeout_ms;
 
+  // 审批出现前前置 DSH 主窗口（目标应用此时通常在前台，避免审批卡被遮挡）
+  bringOwnMainWindowFront();
   const auto resp = interaction->askQuestions(session_id, call_id, {q}, stop);
   if (stop.stop_requested()) {
     return Error::make(ErrorDomain::Cancelled, "CANCELLED", "System input approval cancelled");
@@ -697,7 +754,10 @@ Result<void> CuaConsentManager::ensureSystemInputAuthorized(std::string_view ses
   }
   fireUiNotify();
 
-  if (granted) return Result<void>::success();
+  if (granted) {
+    if (newly_approved) *newly_approved = true;
+    return Result<void>::success();
+  }
   return Error::make(ErrorDomain::Sandbox, "SYSTEM_INPUT_DENIED",
                      "The user declined system keyboard and mouse input for this session. No input was sent. "
                      "Use UI Automation actions instead.");

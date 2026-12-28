@@ -161,13 +161,34 @@ function createCuaObjects(call) {
       },
       async mouseMove(targetPoint, options) {
         base.systemInputOptions('mouseMove', options && options.useSystemInput);
-        const relative = options && options.relative !== undefined ? { relative: options.relative } : {};
+        if (options && options.moveBy) {
+          if (typeof targetPoint === 'string') {
+            throw new Error('mouseMove moveBy requires [dx, dy] and cannot use an element id');
+          }
+          if (options.relative !== undefined) {
+            throw new Error('Using moveBy and relative together is not supported');
+          }
+          if (!Array.isArray(targetPoint) || targetPoint.length !== 2) {
+            throw new Error('mouseMove moveBy requires [dx, dy]');
+          }
+          const dx = targetPoint[0];
+          const dy = targetPoint[1];
+          if (!Number.isInteger(dx) || !Number.isInteger(dy) ||
+              dx < -2147483648 || dx > 2147483647 || dy < -2147483648 || dy > 2147483647) {
+            throw new Error('mouseMove moveBy requires signed 32-bit integer [dx, dy]');
+          }
+          return await base.call('mouseMove', { x: dx, y: dy, moveBy: true },
+                                 { useSystemInput: options.useSystemInput });
+        }
+        const rest = options ? { ...options } : undefined;
+        if (rest) delete rest.moveBy;
+        const relative = rest && rest.relative !== undefined ? { relative: rest.relative } : {};
         if (typeof targetPoint === 'string') {
-          return await base.call('mouseMove', { ...base.elementParams(), elementId: targetPoint, ...relative }, options);
+          return await base.call('mouseMove', { ...base.elementParams(), elementId: targetPoint, ...relative }, rest);
         }
         const x = targetPoint[0];
         const y = targetPoint[1];
-        return await base.call('mouseMove', { ...coordinateParams(appHandle, windowId), x, y, ...relative }, options);
+        return await base.call('mouseMove', { ...coordinateParams(appHandle, windowId), x, y, ...relative }, rest);
       },
       async toggleMouse(mouseButton, direction, options) {
         return await base.call('toggleMouse', { mouseButton, direction }, base.systemInputOptions('toggleMouse', options && options.useSystemInput));

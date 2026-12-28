@@ -38,7 +38,10 @@ llm::Message stateLostReminder() {
 CuaProgramHost::CuaProgramHost(std::shared_ptr<CuaRuntimeHub> hub)
     : hub_(std::move(hub)), runtime_(dsh::exec::makeQuickJsPtcRuntime()) {}
 
-CuaProgramHost::~CuaProgramHost() { shutdown(); }
+CuaProgramHost::~CuaProgramHost() {
+  alive_->store(false);
+  shutdown();
+}
 
 std::shared_ptr<std::mutex> CuaProgramHost::lockForSession(std::string_view session_id) {
   std::scoped_lock lk(mu_);
@@ -62,11 +65,18 @@ agent::ToolResult CuaProgramHost::run(const agent::ToolExecutionContext& ctx, co
 
   auto run_stop = std::make_shared<std::stop_source>();
   std::shared_ptr<agent::IPtcRuntime> runtime;
+  std::vector<std::string> extension_tools;
+  std::vector<std::string> extension_initializers;
   {
     std::scoped_lock lk(mu_);
     if (shut_down_) return {"CUA_RUNTIME_UNAVAILABLE: CUA program host is shutting down", true};
+    // 扩展变更后在下一次执行前重建运行时（活动程序持有旧 runtime，不受影响）
+    if (runtime_dirty_ && !swapRuntimeLocked()) {
+      return {"CUA_PROGRAM_EXTENSION_FAILED: " + extension_error_, true};
+    }
     runtime = runtime_;
     if (!runtime) return {"CUA_RUNTIME_UNAVAILABLE: CUA program runtime is not mounted", true};
+    collectExtensionsLocked(extension_tools, extension_initializers);
     runs_[ctx.session_id] = RunState{run_stop};
     known_sessions_.insert(ctx.session_id);
     ++active_runs_;
@@ -89,11 +99,14 @@ agent::ToolResult CuaProgramHost::run(const agent::ToolExecutionContext& ctx, co
   env.execution_mode = agent::ToolExecutionMode::Ptc;
   env.ptc_runtime = runtime.get();
   env.tool_filter.allow_only = {"cua"};
+  for (const auto& name : extension_tools) {
+    if (!name.empty()) env.tool_filter.allow_only.insert(name);
+  }
   env.tool_filter.deny.clear();
 
   auto cfg = standaloneExecutorConfig(hub_->config().standalone_run_code);
   // 对象 API 初始化脚本由 PTC 宿主按会话环境首次运行前安装，不拼入用户源码，避免错误行号整体偏移
-  cfg.facade_bootstraps.emplace_back("cua", buildCuaProgramInitializerJs());
+  cfg.facade_bootstraps.emplace_back("cua", buildCuaProgramInitializerJs(extension_initializers));
   agent::ToolResult out;
   try {
     out = agent::PtcToolExecutor::executeRunCode(ctx.call_id, args, env, run_stop->get_token(), cfg, "cua_run_code");
@@ -128,7 +141,13 @@ agent::ToolResult CuaProgramHost::run(const agent::ToolExecutionContext& ctx, co
     std::scoped_lock lk(mu_);
     known_sessions_.erase(ctx.session_id);
   }
-  if (runtime->consumeStateLost(ctx.session_id)) out.deferred_messages.push_back(stateLostReminder());
+  const bool runtime_state_lost = runtime->consumeStateLost(ctx.session_id);
+  bool rebuild_state_lost = false;
+  {
+    std::scoped_lock lk(mu_);
+    rebuild_state_lost = state_lost_sessions_.erase(ctx.session_id) > 0;
+  }
+  if (runtime_state_lost || rebuild_state_lost) out.deferred_messages.push_back(stateLostReminder());
   return out;
 }
 
@@ -195,12 +214,105 @@ void CuaProgramHost::shutdown() {
   {
     std::scoped_lock lk(mu_);
     known_sessions_.clear();
+    state_lost_sessions_.clear();
   }
 }
 
 size_t CuaProgramHost::knownSessionCount() const {
   std::scoped_lock lk(mu_);
   return known_sessions_.size();
+}
+
+bool CuaProgramHost::swapRuntimeLocked() {
+  std::shared_ptr<agent::IPtcRuntime> fresh;
+  try {
+    fresh = dsh::exec::makeQuickJsPtcRuntime();
+  } catch (const std::exception& ex) {
+    extension_error_ = ex.what();
+    return false;
+  } catch (...) {
+    extension_error_ = "CUA program runtime creation failed";
+    return false;
+  }
+  if (!fresh) {
+    extension_error_ = "CUA program runtime is not available";
+    return false;
+  }
+  if (runtime_) {
+    // 运行时替换后所有会话的持久环境都会丢失；活动程序结束前仍持有旧 runtime
+    state_lost_sessions_.insert(known_sessions_.begin(), known_sessions_.end());
+    // 仅为不在运行中的会话丢弃旧环境；活动程序结束时仍使用其持有的旧 runtime
+    std::vector<std::string> dispose_ids;
+    for (const auto& sid : known_sessions_) {
+      if (runs_.find(sid) == runs_.end()) dispose_ids.push_back(sid);
+    }
+    for (const auto& sid : dispose_ids) {
+      runtime_->disposeSession(sid);
+      // 丢弃旧环境的同时释放该程序仍按住的输入，避免重建后遗留粘滞键
+      known_sessions_.erase(sid);
+      if (hub_) hub_->releaseProgram(sid);
+    }
+  }
+  runtime_ = std::move(fresh);
+  runtime_dirty_ = false;
+  extension_error_.clear();
+  return true;
+}
+
+void CuaProgramHost::collectExtensionsLocked(std::vector<std::string>& tool_names,
+                                             std::vector<std::string>& initializers) const {
+  for (const auto& entry : extensions_) {
+    if (!entry.extension.tool_name.empty()) tool_names.push_back(entry.extension.tool_name);
+    initializers.push_back(entry.extension.initializer);
+  }
+}
+
+std::function<void()> CuaProgramHost::registerExtension(CuaProgramExtension extension) {
+  auto alive = alive_;
+  if (extension.initializer.empty()) {
+    std::scoped_lock lk(mu_);
+    extension_error_ = "initializer is required for a CUA program extension";
+    return []() {};
+  }
+  const std::string key = extension.tool_name + "\n" + extension.initializer;
+  auto disposed = std::make_shared<std::atomic<bool>>(false);
+  {
+    std::scoped_lock lk(mu_);
+    if (shut_down_) return []() {};
+    auto it = std::find_if(extensions_.begin(), extensions_.end(),
+                           [&](const ExtensionEntry& e) { return e.key == key; });
+    if (it == extensions_.end()) {
+      extensions_.push_back(ExtensionEntry{key, std::move(extension), 1});
+      ++extension_generation_;
+      runtime_dirty_ = true;
+      if (active_runs_ == 0) (void)swapRuntimeLocked();
+    } else {
+      ++it->count;
+    }
+  }
+  return [this, alive, key, disposed]() {
+    if (!alive->load() || disposed->exchange(true)) return;
+    std::scoped_lock lk(mu_);
+    if (shut_down_) return;
+    auto it = std::find_if(extensions_.begin(), extensions_.end(),
+                           [&](const ExtensionEntry& e) { return e.key == key; });
+    if (it == extensions_.end()) return;
+    if (--it->count > 0) return;
+    extensions_.erase(it);
+    ++extension_generation_;
+    runtime_dirty_ = true;
+    if (active_runs_ == 0) (void)swapRuntimeLocked();
+  };
+}
+
+std::string CuaProgramHost::extensionError() const {
+  std::scoped_lock lk(mu_);
+  return extension_error_;
+}
+
+uint64_t CuaProgramHost::extensionGeneration() const {
+  std::scoped_lock lk(mu_);
+  return extension_generation_;
 }
 
 }  // namespace dsh::plugin::cua

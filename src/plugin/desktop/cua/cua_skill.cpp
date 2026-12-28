@@ -1,5 +1,7 @@
 #include "plugin/desktop/cua/cua_skill.h"
 
+#include "plugin/desktop/cua/cua_guidance.h"
+
 namespace dsh::plugin::cua {
 
 std::string_view builtinComputerUseSkillDescription() noexcept {
@@ -7,6 +9,29 @@ std::string_view builtinComputerUseSkillDescription() noexcept {
          "accessibility reads, screenshots, app/window operations, and input actions. Defines rules for "
          "minimizing disruption, handling failures, obtaining user approval, and protecting privacy. "
          "If this skill cannot be read, stop before using cua.";
+}
+
+std::string_view builtinComputerUseApiOnlySkillDescription() noexcept {
+  return "MUST read and follow this entire skill before any cua tool call, including capability queries, "
+         "accessibility reads, screenshots, app/window operations, and input actions. "
+         "Provides the CUA API reference, initialization, and platform rules. "
+         "If this skill cannot be read, stop before using cua.";
+}
+
+std::string_view builtinComputerUseDisclosureSkillDescription() noexcept {
+  return "MUST read and follow this entire skill before any cua tool call, including capability queries, "
+         "accessibility reads, screenshots, app/window operations, and input actions. "
+         "Provides the CUA API reference, initialization, platform rules, and operating guidelines for "
+         "minimizing disruption, handling failures, obtaining user approval, and protecting privacy. "
+         "If this skill cannot be read, stop before using cua.";
+}
+
+std::string buildCuaDisclosureSkillMarkdown(const CuaConfig& cfg, bool include_rules) {
+  const std::string api = buildCuaWindowsGuidance(cfg);
+  // 关闭 offerSkill 时只披露 API 参考；开启时以规范标题同时携带平台规则与操作规范
+  if (!include_rules) return api;
+  return "# CUA API reference and platform rules\n\n" + api + "\n\n" +
+         std::string(builtinComputerUseSkillMarkdown());
 }
 
 std::string builtinCuaToolGuidance(bool allow_system_input) {
@@ -36,13 +61,13 @@ std::string builtinCuaToolGuidance(bool allow_system_input) {
       "(UWP, WPF, WinUI), whereas Chromium/Win32 apps usually work. Prefer UIA patterns on UWP/WinUI/WPF before falling back.\n";
   if (allow_system_input) {
     out +=
-        "3. Background window-message input (Level 4, default): `mouse_move`, `click`, `toggle_mouse`, `drag`, `type_text`, `paste`, `press_key`, and `send_key_event` default to background window messages (`use_system_input: false`) without taking focus or moving the physical mouse. Target elements via `element_id` (with `snapshot_id`), `screenshot` pixel `(x, y)`, or `relative: true` (`0..999` thousandths). ";
+        "3. Background window-message input (Level 4, default): `mouse_move`, `click`, `toggle_mouse`, `drag`, `type_text`, `paste`, `press_key`, and `send_key_event` default to background window messages (`use_system_input: false`) without taking focus or moving the physical mouse. Target elements via `element_id` (with `snapshot_id`), `screenshot` pixel `(x, y)`, or `relative: true` (`0..999` thousandths). `mouse_move` also accepts `move_by: true` with signed 32-bit `x`/`y` relative motion from the client-area center (clamped to the client area) on the window route, or system relative motion on the system route; for moveBy, match `use_system_input` to a held mouse button or the call fails with INPUT_BUSY.";
     out += bg_limits;
     out +=
         "4. Level 1 system input fallback: pass `use_system_input: true` on `mouse_move`, `toggle_mouse`, `click`, `drag`, `press_key`, or `send_key_event` only when background messages or UIA do not reach the control (e.g. non-client titlebar/chrome, WinUI/UWP/WPF controls without UIA patterns, or apps ignoring posted messages). Level 1 requires the target window in foreground (`activate` first if needed) and user approval. `scroll` has no background-message route, uses the system pointer, and does not accept `use_system_input` or request that approval; prefer UIA scroll patterns when available. Always release any held keys/buttons (`release_held_inputs`). If `USER_RESUMED_REOBSERVE` is returned after user pause, re-run `get_state` or `screenshot` before acting.";
   } else {
     out +=
-        "3. Background window-message input (Level 4): `mouse_move`, `click`, `toggle_mouse`, `drag`, `type_text`, `paste`, `press_key`, `send_key_event`, and `release_held_inputs` work in the background without moving the physical mouse or taking focus. Target elements via `element_id` (with `snapshot_id`), `screenshot` pixel `(x, y)`, or `relative: true` (`0..999` thousandths). ";
+        "3. Background window-message input (Level 4): `mouse_move`, `click`, `toggle_mouse`, `drag`, `type_text`, `paste`, `press_key`, `send_key_event`, and `release_held_inputs` work in the background without moving the physical mouse or taking focus. Target elements via `element_id` (with `snapshot_id`), `screenshot` pixel `(x, y)`, or `relative: true` (`0..999` thousandths). `mouse_move` also accepts `move_by: true` with signed 32-bit `x`/`y` relative motion from the client-area center (clamped to the client area).";
     out += bg_limits;
     out +=
         "4. The `use_system_input: true` option is disabled by user settings; do not try to force system input. `scroll` remains available, uses the system pointer without a separate system-input approval, and accepts only coordinates plus delta values; prefer UIA `Scroll.Scroll` / `Scroll.SetScrollPercent` when available. If a control ignores both UIA and background window messages, ask the user rather than trying to force system input.";

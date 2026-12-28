@@ -862,7 +862,7 @@ void AppController::syncExternalSharedConfigIfNeeded() {
     syncPlugin("cot-translation", false);
     syncPlugin("plugin-market", false);
 
-    // 同步 computer-use：启用意图 + 5 个跨端共享偏好键（缺失键置 null 以清除旧 user_config 并触发热更新）
+    // 同步 computer-use：启用意图 + 跨端共享偏好键（缺失键置 null 以清除旧 user_config 并触发热更新）
     if (const auto cua_pre = plugin_mgr_->getPluginInfo("computer-use")) {
       const auto next_it = config_.plugins.find("computer-use");
       const bool next_en = (next_it != config_.plugins.end() && next_it->second.enabled.has_value())
@@ -884,7 +884,8 @@ void AppController::syncExternalSharedConfigIfNeeded() {
       nlohmann::json cua_patch = nlohmann::json::object();
       bool cua_cfg_changed = false;
       for (const char* k : {"block_system_input", "block_preview", "block_animations",
-                            "approval_timeout_ms", "offer_skill", "requireSystemInputApproval", "agentPreset",
+                            "approval_timeout_ms", "offer_skill", "progressive_disclosure",
+                            "requireSystemInputApproval", "agentPreset",
                             "recentActivityWindowMs", "maxAppMatches", "timeoutMs", "maxElements", "maxDepth",
                             "maxClickHoldMs", "dragDurationMs", "dragSteps", "inputGap", "standaloneRunCode",
                             "max_elements", "max_depth"}) {

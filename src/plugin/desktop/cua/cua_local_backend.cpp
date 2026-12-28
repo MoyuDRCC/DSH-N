@@ -89,6 +89,23 @@ bool readUseSystemInput(const nlohmann::json& args) noexcept {
   return false;
 }
 
+// 读取严格的有符号 32 位整数（moveBy 位移）：拒绝浮点数、布尔与越界整数
+bool readInt32Exact(const nlohmann::json& args, const char* key, int& out) noexcept {
+  if (!args.is_object()) return false;
+  const auto it = args.find(key);
+  if (it == args.end() || !it->is_number_integer()) return false;
+  if (it->is_number_unsigned()) {
+    const auto u = it->get<uint64_t>();
+    if (u > 2147483647u) return false;
+    out = static_cast<int>(u);
+    return true;
+  }
+  const auto v = it->get<int64_t>();
+  if (v < -2147483648LL || v > 2147483647LL) return false;
+  out = static_cast<int>(v);
+  return true;
+}
+
 uintptr_t sampleForegroundHwnd() noexcept {
 #ifdef _WIN32
   return reinterpret_cast<uintptr_t>(GetForegroundWindow());
@@ -818,22 +835,41 @@ CuaBackendResponse LocalCuaBackend::execute(const CuaBackendRequest& req, std::s
     auto win = resolveWin();
     if (!win) return failPhysical(win.error());
     if (auto uipi = requireWindowControllable(win->hwnd_val); !uipi) return failPhysical(uipi.error());
-    auto pt = resolvePt(*win);
-    if (!pt) return failPhysical(pt.error());
-    if (use_system_input) maybeNudgePreview(pt->first, pt->second);
-    const auto fl = pointer_.flyTo(sid, win->hwnd_val, use_system_input, pt->first, pt->second, 0, yield_.get(), exec_stop);
-    if (auto fail = handleFlight(fl, "pointer movement")) return *fail;
-    if (auto ref = refreshWindowAfterFlight(*win, *pt); !ref) return failPhysical(ref.error());
-    if (yield_ && yield_->isEmergencyStopped()) {
-      return failPhysical("USER_INTERRUPTED", "User stopped Computer Use automation");
+    if (llm::jsonBoolOr(args, "move_by", llm::jsonBoolOr(args, "moveBy", false))) {
+      // moveBy：只接受窗口与有符号 32 位位移，与元素定位、relative 千分比坐标互斥
+      if (!trimAscii(llm::jsonStrOr(args, "element_id")).empty()) {
+        return failPhysical("INVALID_ARGUMENT", "mouseMove params: elementId is not supported with moveBy");
+      }
+      if (llm::jsonBoolOr(args, "relative", false)) {
+        return failPhysical("INVALID_ARGUMENT", "Using moveBy and relative together is not supported");
+      }
+      int dx = 0;
+      int dy = 0;
+      if (!readInt32Exact(args, "x", dx) || !readInt32Exact(args, "y", dy)) {
+        return failPhysical("INVALID_ARGUMENT", "moveBy requires signed 32-bit integer x and y displacements");
+      }
+      const uintptr_t fg_before = sampleForegroundHwnd();
+      auto r = input_.mouseMoveRelative(sid, *win, dx, dy, use_system_input);
+      res = r ? makeOkJson(*r) : makeFail(r.error());
+      if (!use_system_input) attachForegroundChanged(res, fg_before);
+    } else {
+      auto pt = resolvePt(*win);
+      if (!pt) return failPhysical(pt.error());
+      if (use_system_input) maybeNudgePreview(pt->first, pt->second);
+      const auto fl = pointer_.flyTo(sid, win->hwnd_val, use_system_input, pt->first, pt->second, 0, yield_.get(), exec_stop);
+      if (auto fail = handleFlight(fl, "pointer movement")) return *fail;
+      if (auto ref = refreshWindowAfterFlight(*win, *pt); !ref) return failPhysical(ref.error());
+      if (yield_ && yield_->isEmergencyStopped()) {
+        return failPhysical("USER_INTERRUPTED", "User stopped Computer Use automation");
+      }
+      if (use_system_input && yield_ && yield_->isPaused()) {
+        return failPhysical("USER_ACTIVE", "User input interrupted pointer movement");
+      }
+      const uintptr_t fg_before = sampleForegroundHwnd();
+      auto r = input_.mouseMove(sid, *win, pt->first, pt->second, use_system_input);
+      res = r ? makeOkJson(*r) : makeFail(r.error());
+      if (!use_system_input) attachForegroundChanged(res, fg_before);
     }
-    if (use_system_input && yield_ && yield_->isPaused()) {
-      return failPhysical("USER_ACTIVE", "User input interrupted pointer movement");
-    }
-    const uintptr_t fg_before = sampleForegroundHwnd();
-    auto r = input_.mouseMove(sid, *win, pt->first, pt->second, use_system_input);
-    res = r ? makeOkJson(*r) : makeFail(r.error());
-    if (!use_system_input) attachForegroundChanged(res, fg_before);
   } else if (act == "click") {
     auto win = resolveWin();
     if (!win) return failPhysical(win.error());

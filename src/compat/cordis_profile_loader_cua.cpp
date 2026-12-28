@@ -37,6 +37,11 @@ void ConfigMapper::applyCuaWindows(const OJson& obj, const ConfigSource& src) {
         saw_cua_win_offer_skill_ = true;
         put(rid + "." + k);
       }
+    } else if (k == "progressiveDisclosure") {
+      if (const auto b = asBool(v); b.has_value()) {
+        ccfg["progressive_disclosure"] = *b;
+        put(rid + "." + k);
+      }
     } else if (k == "approvalTimeoutMs") {
       if (v.is_boolean() && !v.get<bool>()) {
         ccfg["approval_timeout_ms"] = 0;

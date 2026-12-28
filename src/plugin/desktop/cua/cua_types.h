@@ -73,6 +73,7 @@ struct CuaConfig {
   int64_t approval_timeout_ms = 30'000;  // CUA 应用/系统输入审批与首次引导阻塞超时（0 表示永不超时）
   bool require_system_input_approval = true;  // requireSystemInputApproval
   bool offer_skill = true;               // 默认向技能目录注册内置 computer-use 技能
+  bool progressive_disclosure = true;    // 默认把 CUA API 参考与平台规则移入 computer-use 技能，系统提示只留短指引
   size_t max_clipboard_bytes = 32u * 1024u * 1024u;  // maxClipboardBytes：paste 载荷与宿主机剪贴板快照的字节上限
   std::optional<CuaScreenshotTargetConfig> screenshot_target;  // screenshotTarget：显式固定截图的目标长边与编码字节上限
   // agentPreset：false 表示所有 Agent 都直接暴露 cua；字符串限定哪个 Agent preset 用 raw cua
@@ -284,6 +285,12 @@ public:
                                    int sx,
                                    int sy,
                                    bool use_system_input = false);
+  // 相对位移（moveBy）：窗口路线从客户区中心加位移并夹取，系统路线直接投递相对移动
+  Result<nlohmann::json> mouseMoveRelative(std::string_view session_id,
+                                           const CuaWindowInfo& win,
+                                           int dx,
+                                           int dy,
+                                           bool use_system_input = false);
   Result<nlohmann::json> click(std::string_view session_id,
                                const CuaWindowInfo& win,
                                int sx,
@@ -383,7 +390,8 @@ public:
                                            std::string_view call_id,
                                            int delegation_depth,
                                            agent::IUserInteractionGate* interaction,
-                                           std::stop_token stop);
+                                           std::stop_token stop,
+                                           bool* newly_approved = nullptr);
 
   // 根据 app_handle 校验会话内授权是否依然有效（含持久化拒绝与会话决定的实时复核）
   Result<CuaAppInfo> resolveAuthorizedApp(std::string_view session_id, std::string_view app_handle) const;

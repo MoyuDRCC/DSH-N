@@ -20,6 +20,7 @@
 #  include "plugin/desktop/cua/cua_skill.h"
 
 #  include <algorithm>
+#  include <atomic>
 #  include <optional>
 #  include <string>
 #  include <string_view>
@@ -31,6 +32,25 @@ namespace {
 
 #ifdef _WIN32
 using namespace cua;
+
+// 渐进披露开启且技能工具可用时，系统提示只保留加载 computer-use 技能的短指引
+constexpr const char* kCuaRawDisclosureHint =
+    "Use cua to observe and operate native applications. The cua API reference and platform rules are NOT in this "
+    "prompt; before using cua, you MUST call skill({ name: \"computer-use\" }) to load them.";
+constexpr const char* kCuaProgramDisclosureHint =
+    "Use cua_run_code (with preinstalled global cua) to observe and operate native applications. The cua API "
+    "reference and platform rules are NOT in this prompt; before calling cua_run_code, you MUST call "
+    "skill({ name: \"computer-use\" }) to load them.";
+
+// 渐进披露门控：progressiveDisclosure + 技能提供方已挂载 + skill 工具已注册时才可把 API 参考移到技能里
+struct CuaDisclosureState {
+  std::shared_ptr<agent::ToolRegistry> tools;
+  std::atomic<bool> skill_provider_mounted{false};
+  bool active(const CuaConfig& cfg) const noexcept {
+    return cfg.progressive_disclosure && skill_provider_mounted.load(std::memory_order_acquire) && tools &&
+           tools->find("skill") != nullptr;
+  }
+};
 
 bool readUseSystemInput(const nlohmann::json& args) noexcept {
   if (!args.is_object()) return false;
@@ -112,6 +132,8 @@ CuaConfig parseCuaConfig(const nlohmann::json& cfg) {
       llm::jsonInt64Or(cfg, "approvalTimeoutMs", llm::jsonInt64Or(cfg, "approval_timeout_ms", 30'000)), 0, 2'147'483'647);
   out.require_system_input_approval = llm::jsonBoolOr(cfg, "requireSystemInputApproval", true);
   out.offer_skill = llm::jsonBoolOr(cfg, "offerSkill", llm::jsonBoolOr(cfg, "offer_skill", true));
+  out.progressive_disclosure =
+      llm::jsonBoolOr(cfg, "progressiveDisclosure", llm::jsonBoolOr(cfg, "progressive_disclosure", true));
   if (auto it = cfg.find("maxClipboardBytes"); it != cfg.end() && it->is_number_integer()) {
     out.max_clipboard_bytes = static_cast<size_t>(std::clamp<int64_t>(it->get<int64_t>(), 1024, 2'147'483'647));
   }
@@ -201,6 +223,7 @@ public:
             "from_x": { "type": "number" }, "from_y": { "type": "number" },
             "to_x": { "type": "number" }, "to_y": { "type": "number" },
             "relative": { "type": "boolean", "description": "Interpret coordinates as 0..999 thousandths of window bounds" },
+            "move_by": { "type": "boolean", "description": "Treat x and y as signed 32-bit relative motion (window path starts at client center; system path sends relative motion)" },
             "button": { "type": "string", "enum": ["left", "right", "middle"] },
             "clicks": { "type": "integer", "minimum": 1, "maximum": 3 },
             "hold_ms": { "type": "integer", "minimum": 0, "maximum": 5000 },
@@ -374,9 +397,11 @@ public:
     }
 
     // 仅显式请求 Level 1 系统键鼠（use_system_input=true）时执行每会话二次审批；scroll 不单独申请
+    bool newly_approved_system_input = false;
     if (!cfg.block_system_input && requires_sys && cfg.require_system_input_approval) {
       auto sys_auth = hub_->consent().ensureSystemInputAuthorized(
-          ctx.session_id, ctx.call_id, ctx.delegation_depth, ctx.interaction, ctx.stop);
+          ctx.session_id, ctx.call_id, ctx.delegation_depth, ctx.interaction, ctx.stop,
+          &newly_approved_system_input);
       if (!sys_auth) {
         return {sys_auth.error().code + ": " + sys_auth.error().message, true};
       }
@@ -396,6 +421,33 @@ public:
     }
     if (hub_->yieldGuard().isEmergencyStopped()) {
       return {"USER_INTERRUPTED: Automation emergency-stopped by user; wait for next turn or resume", true};
+    }
+    // 审批通过后先隐式激活目标应用（moveBy 指定窗口时激活该窗口），失败则保留会话授权但本次调用不派发输入
+    if (newly_approved_system_input && requires_sys) {
+      nlohmann::json act_args = {{"action", "activate"}, {"app_handle", llm::jsonStrOr(args, "app_handle")}};
+      if (act == "mouse_move" && llm::jsonBoolOr(args, "move_by", llm::jsonBoolOr(args, "moveBy", false))) {
+        const std::string wid = trimAscii(llm::jsonStrOr(args, "window_id"));
+        if (!wid.empty()) act_args["window_id"] = wid;
+      }
+      CuaBackendRequest act_req;
+      act_req.session_id = ctx.session_id;
+      act_req.action = "activate";
+      act_req.args = std::move(act_args);
+      act_req.authorized_app = auth_app;
+      act_req.config = live_cfg;
+      act_req.model_supports_images = ctx.model_supports_images;
+      act_req.dsh_home = ctx.dsh_home;
+      const auto activation = hub_->backend().execute(act_req, ctx.stop);
+      if (ctx.stop.stop_requested()) return {"CANCELLED: Tool call cancelled", true};
+      if (hub_->yieldGuard().isEmergencyStopped()) {
+        return {"USER_INTERRUPTED: User stopped Computer Use automation", true};
+      }
+      if (!activation.ok) {
+        return {"SYSTEM_INPUT_APPROVED: The user approved system input for this session, so you may now use "
+                "use_system_input: true. No input was sent for this call because reactivating the target application "
+                "failed (" + activation.output + "). Check the failure and window state before retrying.",
+                true};
+      }
     }
     hub_->beginActionTrace(ctx.session_id);
     struct TraceEnd { CuaRuntimeHub* h; ~TraceEnd() { h->endActionTrace(); } } te{hub_.get()};
@@ -533,8 +585,10 @@ private:
 // raw cua 工具：严格协议输入、旧引擎调度与结果收窄，PTC 主 SDK 中暴露为 tools.cua
 class CuaProtocolTool final : public agent::ITool {
 public:
-  CuaProtocolTool(std::shared_ptr<CuaRuntimeHub> hub, std::shared_ptr<ComputerUseTool> legacy)
-      : hub_(std::move(hub)), legacy_(std::move(legacy)) {}
+  CuaProtocolTool(std::shared_ptr<CuaRuntimeHub> hub,
+                  std::shared_ptr<ComputerUseTool> legacy,
+                  std::shared_ptr<CuaDisclosureState> disclosure)
+      : hub_(std::move(hub)), legacy_(std::move(legacy)), disclosure_(std::move(disclosure)) {}
 
   llm::ToolSchema schema() const override {
     return {"cua",
@@ -542,7 +596,10 @@ public:
             cuaProtocolInputSchema(!hub_->config().block_system_input)};
   }
 
-  std::string promptGuidance() const override { return buildCuaWindowsGuidance(hub_->config()); }
+  std::string promptGuidance() const override {
+    if (disclosure_ && disclosure_->active(hub_->config())) return kCuaRawDisclosureHint;
+    return buildCuaWindowsGuidance(hub_->config());
+  }
   std::string ptcPromptGuidance() const override { return buildCuaPtcInitializationGuidance(); }
 
   bool isEnabled(const agent::ToolActivationContext& ctx) const noexcept override {
@@ -624,14 +681,17 @@ public:
 private:
   std::shared_ptr<CuaRuntimeHub> hub_;
   std::shared_ptr<ComputerUseTool> legacy_;
+  std::shared_ptr<CuaDisclosureState> disclosure_;
 };
 
 
 // cua_run_code 独立程序入口：非 raw preset 的模型直接调用，只暴露 cua/inspect
 class CuaRunCodeTool final : public agent::ITool {
 public:
-  CuaRunCodeTool(std::shared_ptr<CuaRuntimeHub> hub, std::shared_ptr<CuaProgramHost> host)
-      : hub_(std::move(hub)), host_(std::move(host)) {}
+  CuaRunCodeTool(std::shared_ptr<CuaRuntimeHub> hub,
+                 std::shared_ptr<CuaProgramHost> host,
+                 std::shared_ptr<CuaDisclosureState> disclosure)
+      : hub_(std::move(hub)), host_(std::move(host)), disclosure_(std::move(disclosure)) {}
 
   llm::ToolSchema schema() const override {
     const auto& standalone = hub_->config().standalone_run_code;
@@ -657,7 +717,10 @@ public:
             std::move(input)};
   }
 
-  std::string promptGuidance() const override { return buildCuaWindowsGuidance(hub_->config()); }
+  std::string promptGuidance() const override {
+    if (disclosure_ && disclosure_->active(hub_->config())) return kCuaProgramDisclosureHint;
+    return buildCuaWindowsGuidance(hub_->config());
+  }
 
   bool isEnabled(const agent::ToolActivationContext& ctx) const noexcept override {
     const auto cfg = hub_->config();
@@ -682,34 +745,51 @@ public:
 private:
   std::shared_ptr<CuaRuntimeHub> hub_;
   std::shared_ptr<CuaProgramHost> host_;
+  std::shared_ptr<CuaDisclosureState> disclosure_;
 };
 
 // 动态提供内置 computer-use 技能，使 <available_skills>、skill 工具与 /computer-use 统一解析并实时响应 offer_skill 变更
 class ComputerUseSkillProvider final : public agent::ISkillProvider {
 public:
-  explicit ComputerUseSkillProvider(std::shared_ptr<CuaRuntimeHub> hub)
-      : hub_(std::move(hub)) {}
+  ComputerUseSkillProvider(std::shared_ptr<CuaRuntimeHub> hub, std::shared_ptr<CuaDisclosureState> disclosure)
+      : hub_(std::move(hub)), disclosure_(std::move(disclosure)) {}
 
   std::string providerId() const override { return "computer-use"; }
 
   std::vector<agent::DynamicSkillEntry> listSkills(const agent::SkillQueryContext& ctx) const override {
-    if (!hub_ || !hub_->consent().offerSkill() || ctx.is_remote_host) {
+    if (!hub_ || ctx.is_remote_host) {
       return {};
     }
+    const CuaConfig cfg = hub_->config();
+    const bool disclose = disclosure_ && disclosure_->active(cfg);
+    // 渐进披露开启时即使关闭 offer_skill 也提供 API-only 技能，保证系统提示的短指引有内容可读
+    if (!disclose && !cfg.offer_skill) return {};
     agent::DynamicSkillEntry entry;
     entry.name = "computer-use";
-    entry.description = std::string(builtinComputerUseSkillDescription());
     entry.model_invocable = true;
-    entry.user_invocable = true;
     entry.provider_id = "computer-use";
-    entry.load_markdown = []() -> std::optional<std::string> {
-      return std::string(builtinComputerUseSkillMarkdown());
-    };
+    if (disclose) {
+      entry.description = std::string(cfg.offer_skill ? builtinComputerUseDisclosureSkillDescription()
+                                                      : builtinComputerUseApiOnlySkillDescription());
+      entry.user_invocable = cfg.offer_skill;
+      auto hub = hub_;
+      const bool include_rules = cfg.offer_skill;
+      entry.load_markdown = [hub, include_rules]() -> std::optional<std::string> {
+        return buildCuaDisclosureSkillMarkdown(hub->config(), include_rules);
+      };
+    } else {
+      entry.description = std::string(builtinComputerUseSkillDescription());
+      entry.user_invocable = true;
+      entry.load_markdown = []() -> std::optional<std::string> {
+        return std::string(builtinComputerUseSkillMarkdown());
+      };
+    }
     return {std::move(entry)};
   }
 
 private:
   std::shared_ptr<CuaRuntimeHub> hub_;
+  std::shared_ptr<CuaDisclosureState> disclosure_;
 };
 #endif
 
@@ -742,6 +822,8 @@ public:
     });
 
     // 通过 DynamicSkillRegistry 动态提供 computer-use 技能正文与目录（纯内存托管，无需启动期落盘 SKILL.md）
+    auto disclosure = std::make_shared<CuaDisclosureState>();
+    disclosure->tools = ctx.toolsPtr();
     {
       const bool skill_disabled = ctx.isComponentDisabled("skill", "computer-use");
       ctx.recordComponent({"skill", "computer-use", std::string(builtinComputerUseSkillDescription()),
@@ -749,10 +831,12 @@ public:
                            "Windows 桌面自动化操作指南技能（UIA 优先、坐标映射与输入安全约定）"});
       dyn_skills_ = ctx.dynamicSkills();
       if (!skill_disabled && dyn_skills_) {
-        auto provider = std::make_shared<ComputerUseSkillProvider>(hub_);
+        auto provider = std::make_shared<ComputerUseSkillProvider>(hub_, disclosure);
         auto reg = std::make_shared<agent::DynamicSkillRegistry::Registration>(
             dyn_skills_->registerProviderScoped(std::move(provider)));
-        ctx.defer([this, reg]() mutable {
+        disclosure->skill_provider_mounted.store(true, std::memory_order_release);
+        ctx.defer([this, reg, disclosure]() mutable {
+          disclosure->skill_provider_mounted.store(false, std::memory_order_release);
           reg->reset();
           dyn_skills_.reset();
         });
@@ -797,8 +881,8 @@ public:
 
     auto legacy_tool = std::make_shared<ComputerUseTool>(hub_);
     ctx.registerTool(legacy_tool);
-    ctx.registerTool(std::make_shared<CuaProtocolTool>(hub_, std::move(legacy_tool)));
-    ctx.registerTool(std::make_shared<CuaRunCodeTool>(hub_, program_host_));
+    ctx.registerTool(std::make_shared<CuaProtocolTool>(hub_, std::move(legacy_tool), disclosure));
+    ctx.registerTool(std::make_shared<CuaRunCodeTool>(hub_, program_host_, disclosure));
     return Result<void>::success();
 #endif
   }
@@ -809,7 +893,6 @@ public:
     return true;
 #else
     if (!hub_) return false;
-    const bool prev_offer = hub_->consent().config().offer_skill;
     const CuaConfig prev_cfg = hub_->config();
     const CuaConfig parsed = parseCuaConfig(new_cfg);
     hub_->applyConfig(parsed);
@@ -817,7 +900,8 @@ public:
                           prev_cfg.agent_preset_all != parsed.agent_preset_all)) {
       program_host_->requestReleaseAll();
     }
-    if (dyn_skills_ && parsed.offer_skill != prev_offer) {
+    if (dyn_skills_ && (parsed.offer_skill != prev_cfg.offer_skill ||
+                        parsed.progressive_disclosure != prev_cfg.progressive_disclosure)) {
       dyn_skills_->invalidate();
     }
     return true;
@@ -886,6 +970,10 @@ void registerComputerUsePlugin(PluginManager& mgr) {
       {"offer_skill", "向模型提供内置桌面操作技能", "Provide built-in Computer Use skill",
        "默认开启；关闭后不再向会话技能目录暴露 computer-use 操作规范技能。",
        "Enabled by default; disable to stop exposing the built-in computer-use workflow skill.",
+       ConfigFieldKind::Bool, true},
+      {"progressive_disclosure", "将 CUA API 参考写入内置技能（渐进披露）", "Disclose CUA API guidance through the skill",
+       "默认开启；开启且 skill 工具可用时系统提示只保留加载 computer-use 技能的短指引，API 参考与平台规则写入技能正文；关闭后恢复完整 API 参考内联在系统提示中（对应 cua-windows.progressiveDisclosure）。",
+       "Enabled by default; when the skill tool is available the system prompt keeps only a short hint to load the computer-use skill and the API reference and platform rules move into the skill. Turn off to inline full API guidance in the prompt (cua-windows.progressiveDisclosure).",
        ConfigFieldKind::Bool, true},
       {"approval_timeout_ms", "授权审批等待超时（毫秒）", "Approval prompt timeout (ms)",
        "应用授权与系统键鼠审批卡片等待响应的超时时间（0 表示不超时，默认 30000ms）。",

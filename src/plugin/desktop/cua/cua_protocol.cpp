@@ -394,6 +394,7 @@ std::optional<nlohmann::json> cuaRequestToLegacyArgs(const CuaRequest& request, 
     copyIfPresent(p, "x", a, "x");
     copyIfPresent(p, "y", a, "y");
     copyIfPresent(p, "relative", a, "relative");
+    copyIfPresent(p, "moveBy", a, "move_by");
     copyIfPresent(p, "modifiers", a, "modifiers");
     copyIfPresent(p, "useSystemInput", a, "use_system_input");
   } else if (m == "click") {

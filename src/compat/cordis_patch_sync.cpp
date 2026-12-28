@@ -141,6 +141,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
   const bool cua_block_preview = cuaSharedBool(cfg, "block_preview", false);
   const bool cua_block_animations = cuaSharedBool(cfg, "block_animations", false);
   const bool cua_offer_skill = cuaSharedBool(cfg, "offer_skill", true);
+  const bool cua_progressive_disclosure = cuaSharedBool(cfg, "progressive_disclosure", true);
   const int64_t cua_approval_timeout_ms =
       std::clamp<int64_t>(cuaSharedInt64(cfg, "approval_timeout_ms", 30'000), 0, 2'147'483'647);
   // cua-windows 共享字段：UI 内部旧 snake 键与 camelCase 键归一后参与 dirty 判定
@@ -168,6 +169,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
        cua_block_animations != cuaSharedBool(baseline, "block_animations", false));
   const bool dirty_cua_windows =
       (cua_offer_skill != cuaSharedBool(baseline, "offer_skill", true) ||
+       cua_progressive_disclosure != cuaSharedBool(baseline, "progressive_disclosure", true) ||
        cua_approval_timeout_ms !=
            std::clamp<int64_t>(cuaSharedInt64(baseline, "approval_timeout_ms", 30'000), 0, 2'147'483'647) ||
        cuaValChanged("requireSystemInputApproval", nullptr, true) ||
@@ -793,6 +795,8 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
         (cua_approval_timeout_ms == 0) ? "false" : std::to_string(cua_approval_timeout_ms);
     std::vector<yaml::SyncKv> entries;
     entries.push_back({"offerSkill", cua_offer_skill ? "true" : "false", cua_offer_skill, true, true});
+    entries.push_back({"progressiveDisclosure", cua_progressive_disclosure ? "true" : "false",
+                       cua_progressive_disclosure, true, true});
     entries.push_back({"approvalTimeoutMs", timeout_wire, cua_approval_timeout_ms == 30'000, true, true});
     auto pushJsonScalar = [&](const char* key, const nlohmann::json& value, const nlohmann::json& def) {
       yaml::SyncKv kv;

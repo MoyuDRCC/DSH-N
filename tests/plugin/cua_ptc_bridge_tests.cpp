@@ -1,6 +1,7 @@
 #include "agent/interaction.h"
 #include "agent/ptc_executor.h"
 #include "agent/session_manager.h"
+#include "agent/tool.h"
 #include "agent/tool_batch.h"
 #include "base/crypto.h"
 #include "base/thread_pool.h"
@@ -365,6 +366,28 @@ void testPtcCuaExecutionWatchdogAndInspect() {
     CHECK(!res2.extra_blocks[0].image_hash.empty());
   }
 
+  // 2c-2) 对象 API 的 moveBy 参数互斥校验在派发前拦截，不发送真实输入
+  {
+    const std::string code_moveby_guard = R"JS(
+      const app = await cua.getApp("C:\\Windows\\System32\\charmap.exe");
+      const wins = await app.getWindows();
+      const win = await app.getWindow(wins[0].windowId);
+      const errors = [];
+      try { await win.mouseMove("e1", { moveBy: true }); } catch (e) { errors.push(String(e.message)); }
+      try { await win.mouseMove([1, 2], { moveBy: true, relative: true }); } catch (e) { errors.push(String(e.message)); }
+      try { await win.mouseMove([1.5, 2], { moveBy: true }); } catch (e) { errors.push(String(e.message)); }
+      console.log(JSON.stringify(errors));
+    )JS";
+    auto res_mb = dsh::agent::PtcToolExecutor::executeRunCode(
+        "call-ptc-moveby", {{"description", "Validate object API moveBy guards"}, {"code", code_moveby_guard}},
+        env, ss.get_token(), ptc_cfg);
+    if (res_mb.is_error) std::cerr << "  res_mb error: " << res_mb.output << "\n";
+    CHECK(!res_mb.is_error);
+    CHECK(res_mb.output.find("cannot use an element id") != std::string::npos);
+    CHECK(res_mb.output.find("Using moveBy and relative together is not supported") != std::string::npos);
+    CHECK(res_mb.output.find("signed 32-bit integer") != std::string::npos);
+  }
+
   // 2d) 验证 UI 投影层：canonical attachment.attachmentId 提取、图像块后文本提取、未结算子调用 interrupted 标记
   dsh::ui::PtcSubCallAggregator agg;
   std::vector<dsh::ui::TodoItemView> todos;
@@ -603,6 +626,55 @@ void testCuaProtocolAdapter() {
     }
   }
 
+  // moveBy：x/y 作为有符号 32 位位移，只接受窗口目标；与 elementId、relative 千分比坐标互斥
+  {
+    std::string err;
+    const nlohmann::json args = {{"method", "mouseMove"},
+                                 {"params", {{"appHandle", "app"}, {"windowId", "0x1"},
+                                             {"x", -12}, {"y", 34}, {"moveBy", true}}}};
+    const auto req = parseCuaRequest(args, false, err);
+    CHECK(req.has_value());
+    if (req) {
+      const auto legacy = cuaRequestToLegacyArgs(*req, err);
+      CHECK(legacy.has_value());
+      if (legacy) {
+        CHECK(legacy->value("action", std::string()) == "mouse_move");
+        CHECK(legacy->value("move_by", false) == true);
+        CHECK(legacy->value("x", 0) == -12);
+        CHECK(legacy->value("y", 0) == 34);
+      }
+    }
+  }
+  {
+    std::string err;
+    const nlohmann::json with_sys = {{"method", "mouseMove"},
+                                     {"params", {{"appHandle", "app"}, {"windowId", "0x1"}, {"x", 0},
+                                                 {"y", 0}, {"moveBy", true}, {"useSystemInput", true}}}};
+    CHECK(!parseCuaRequest(with_sys, false, err).has_value());
+    const auto req = parseCuaRequest(with_sys, true, err);
+    CHECK(req.has_value());
+    if (req) {
+      const auto legacy = cuaRequestToLegacyArgs(*req, err);
+      CHECK(legacy.has_value());
+      if (legacy) CHECK(legacy->value("use_system_input", false) == true);
+    } else {
+      std::cerr << "  moveBy system-input parse failed: " << err << "\n";
+    }
+  }
+  const std::vector<nlohmann::json> bad_moveby = {
+      {{"appHandle", "app"}, {"snapshotId", "s"}, {"elementId", "e1"}, {"moveBy", true}},
+      {{"appHandle", "app"}, {"windowId", "0x1"}, {"x", 1}, {"y", 2}, {"relative", true}, {"moveBy", true}},
+      {{"appHandle", "app"}, {"windowId", "0x1"}, {"x", 1.5}, {"y", 2}, {"moveBy", true}},
+      {{"appHandle", "app"}, {"windowId", "0x1"}, {"x", 2147483648LL}, {"y", 2}, {"moveBy", true}},
+      {{"appHandle", "app"}, {"windowId", "0x1"}, {"x", 1}, {"y", 2}, {"moveBy", false}},
+      {{"appHandle", "app"}, {"x", 1}, {"y", 2}, {"moveBy", true}},
+  };
+  for (const auto& bad : bad_moveby) {
+    std::string err;
+    const nlohmann::json args = {{"method", "mouseMove"}, {"params", bad}};
+    CHECK(!parseCuaRequest(args, false, err).has_value());
+  }
+
   // setValue：schema 的 value 是任意 JsonValue，本地只支持字符串；非字符串必须显式报错，不得静默置空
   const std::vector<nlohmann::json> non_string_values = {
       nlohmann::json(42), nlohmann::json(true), nlohmann::json(nullptr),
@@ -651,6 +723,20 @@ void testCuaProtocolAdapter() {
 }
 
 #ifdef _WIN32
+// cua_run_code 程序扩展的宿主工具夹具
+class FakeExtensionTool final : public dsh::agent::ITool {
+public:
+  dsh::llm::ToolSchema schema() const override {
+    return {"ext_tool", "Fixture extension tool", {{"type", "object"}}};
+  }
+  dsh::agent::ToolResult execute(const nlohmann::json&, const dsh::agent::ToolExecutionContext&) override {
+    dsh::agent::ToolResult tr;
+    tr.output = "ext-ok";
+    tr.program_value = nlohmann::json("ext-ok");
+    return tr;
+  }
+};
+
 // 5) CuaProgramHost：成功保留会话；JS 异常/悬空 Promise/超时/取消释放 runtime 与 native 程序状态并清理登记；错误行号不再被初始化脚本偏移
 void testCuaProgramHostReleaseAndKnownSessions() {
   std::cout << "[TEST 5] CuaProgramHost release on failure/timeout/stop & known session cleanup...\n";
@@ -753,6 +839,49 @@ void testCuaProgramHostReleaseAndKnownSessions() {
   CHECK(h.host->knownSessionCount() == 1);
   h.host->requestReleaseAll();
   CHECK(h.host->knownSessionCount() == 0);
+
+  // 程序扩展：初始化语句追加到 globalThis.cua 之后（可绑定 tools.<tool_name>）；注册/注销重建运行时，disposer 幂等
+  {
+    dsh::agent::ToolRegistry ext_registry;
+    ext_registry.registerTool(std::make_shared<FakeExtensionTool>());
+    h.batch.tools = &ext_registry;
+    const dsh::plugin::cua::CuaProgramExtension ext{
+        "ext_tool", "globalThis.cua.callExt = () => tools.ext_tool({});"};
+    auto off1 = h.host->registerExtension(ext);
+    auto off2 = h.host->registerExtension(ext);
+    CHECK((bool)off1 && (bool)off2);
+    CHECK(h.host->extensionGeneration() == 1);
+    auto r_ext = h.run({{"description", "extension tool binding"}, {"code", "inspect(await cua.callExt());"}});
+    CHECK(!r_ext.is_error);
+    CHECK(r_ext.output.find("ext-ok") != std::string::npos);
+
+    // 同一 disposer 二次调用为 no-op；仍有共享注册时不移除绑定也不重建
+    off1();
+    off1();
+    CHECK(h.host->extensionGeneration() == 1);
+    auto r_ext_kept = h.run({{"description", "shared registration kept"},
+                             {"code", "inspect(typeof cua.callExt);"}});
+    CHECK(!r_ext_kept.is_error);
+    CHECK(r_ext_kept.output.find("function") != std::string::npos);
+
+    // 最后一个 disposer 移除扩展：重建运行时，新环境不再安装扩展初始化
+    off2();
+    CHECK(h.host->extensionGeneration() == 2);
+    auto r_ext_gone = h.run({{"description", "extension removed"}, {"code", "inspect(typeof cua.callExt);"}});
+    CHECK(!r_ext_gone.is_error);
+    CHECK(r_ext_gone.output.find("undefined") != std::string::npos);
+
+    // 无效扩展（空初始化语句）返回可用 disposer，并通过 extensionError 上报错误；不阻塞后续执行
+    auto off_bad = h.host->registerExtension({"", ""});
+    CHECK((bool)off_bad);
+    CHECK(!h.host->extensionError().empty());
+    off_bad();
+    auto r_after_bad = h.run({{"description", "runs after bad extension"}, {"code", "inspect('still-runs');"}});
+    CHECK(!r_after_bad.is_error);
+    CHECK(r_after_bad.output.find("still-runs") != std::string::npos);
+    h.batch.tools = nullptr;
+    h.host->requestReleaseAll();
+  }
   std::cout << "  program host release/known-session/line-map checks: OK\n";
 }
 #endif

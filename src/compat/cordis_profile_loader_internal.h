@@ -164,7 +164,7 @@ inline bool isConsumedConfigKey(const std::string& rid, std::string_view k) {
     return k == "model" || k == "reasoningEffort" || k == "candidates";
   if (rid.starts_with("auxiliary-model-")) return k == "model" || k == "reasoningEffort";
   if (rid == "cua-windows")
-    return k == "offerSkill" || k == "approvalTimeoutMs" || k == "blockSystemInput" ||
+    return k == "offerSkill" || k == "progressiveDisclosure" || k == "approvalTimeoutMs" || k == "blockSystemInput" ||
            k == "requireSystemInputApproval" || k == "agentPreset" || k == "recentActivityWindowMs" ||
            k == "maxAppMatches" || k == "timeoutMs" || k == "maxElements" || k == "maxDepth" ||
            k == "maxClickHoldMs" || k == "dragDurationMs" || k == "dragSteps" || k == "maxClipboardBytes" ||

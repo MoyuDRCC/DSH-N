@@ -20,6 +20,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -70,6 +72,15 @@ public:
     }
     resp.answers.push_back({chosen_label});
     return resp;
+  }
+};
+
+// 仅向工具注册表登记名为 skill 的占位工具：用于验证渐进披露对 skill 工具可用性的门控
+class DummySkillTool final : public agent::ITool {
+public:
+  llm::ToolSchema schema() const override { return {"skill", "Skill fixture", {{"type", "object"}}}; }
+  agent::ToolResult execute(const nlohmann::json&, const agent::ToolExecutionContext&) override {
+    return {"ok", false};
   }
 };
 
@@ -244,15 +255,16 @@ void testSystemInputApprovalAnd64BitTimeoutClamp() {
   DSH_CHECK(!mgr.ensureSystemInputAuthorized("child", "k2", 1, &gate, {}).ok());
   DSH_CHECK(gate.approval_prompts == 0);
 
-  auto ok1 = mgr.ensureSystemInputAuthorized("s1", "k3", 0, &gate, {});
-  DSH_CHECK(ok1.ok() && gate.approval_prompts == 1);
-  auto ok2 = mgr.ensureSystemInputAuthorized("s1", "k4", 0, &gate, {});
-  DSH_CHECK(ok2.ok() && gate.approval_prompts == 1);
+  bool newly_approved = true;
+  auto ok1 = mgr.ensureSystemInputAuthorized("s1", "k3", 0, &gate, {}, &newly_approved);
+  DSH_CHECK(ok1.ok() && gate.approval_prompts == 1 && newly_approved);
+  auto ok2 = mgr.ensureSystemInputAuthorized("s1", "k4", 0, &gate, {}, &newly_approved);
+  DSH_CHECK(ok2.ok() && gate.approval_prompts == 1 && !newly_approved);
 
   mgr.clearSession("s1");
   gate.next_choice_id = "deny";
-  auto denied = mgr.ensureSystemInputAuthorized("s1", "k5", 0, &gate, {});
-  DSH_CHECK(!denied.ok() && denied.error().code == "SYSTEM_INPUT_DENIED");
+  auto denied = mgr.ensureSystemInputAuthorized("s1", "k5", 0, &gate, {}, &newly_approved);
+  DSH_CHECK(!denied.ok() && denied.error().code == "SYSTEM_INPUT_DENIED" && !newly_approved);
 
   // 验证 computer-use 插件解析超大 64 位 approval_timeout_ms（> INT_MAX）时夹紧到 600'000 而非回绕为 0
   ScopedTempDir pdir("dsh_cua_plug_");
@@ -316,6 +328,76 @@ void testSystemInputApprovalAnd64BitTimeoutClamp() {
     DSH_CHECK(timeout_gate.first_use_prompts == 1 && timeout_gate.approval_prompts == 2);
     DSH_CHECK(timeout_gate.last_questions.size() == 1 && timeout_gate.last_questions[0].blocking_timeout_ms == 2'147'483'647);
   }
+
+  // 渐进披露：默认开启；skill 工具可用时 cua 提示切为短指引，技能正文合并 API 参考与操作规范；
+  // 关闭后恢复完整提示与规则-only 技能；关闭 offer_skill 时渐进披露只提供 API-only 技能
+  {
+    auto cua_raw_tool = tools->find("cua");
+    auto cua_run_tool = tools->find("cua_run_code");
+    DSH_CHECK(cua_raw_tool != nullptr && cua_run_tool != nullptr);
+    if (cua_raw_tool && cua_run_tool) {
+      agent::SkillQueryContext qctx;
+      auto find_skill = [&]() { return tools->dynamicSkills()->findByName("computer-use", qctx); };
+      const std::string full_guidance = cua_raw_tool->promptGuidance();
+      DSH_CHECK(full_guidance.find("NOT in this prompt") == std::string::npos);
+      // 无 skill 工具时仍提供规则-only 技能，系统提示保留完整 API 参考
+      auto rules_before = find_skill();
+      DSH_CHECK(rules_before.has_value() &&
+                rules_before->description.find("Defines rules") != std::string::npos);
+      tools->registerTool(std::make_shared<DummySkillTool>());
+      const std::string hinted = cua_raw_tool->promptGuidance();
+      DSH_CHECK(hinted.find("NOT in this prompt") != std::string::npos);
+      DSH_CHECK(hinted.find("skill({ name: \"computer-use\" })") != std::string::npos);
+      DSH_CHECK(cua_run_tool->promptGuidance().find("cua_run_code") != std::string::npos);
+      auto disclosed = find_skill();
+      DSH_CHECK(disclosed.has_value() && disclosed->description.find("operating guidelines") != std::string::npos);
+      if (disclosed && disclosed->load_markdown) {
+        auto md = disclosed->load_markdown();
+        DSH_CHECK(md.has_value() && md->find("# CUA API reference and platform rules") != std::string::npos);
+        DSH_CHECK(md->find("cua.getCapabilities") != std::string::npos);
+        DSH_CHECK(md->find("Minimize disturbance to the user") != std::string::npos);
+      }
+      // 关闭渐进披露：短指引消失，技能回到仅操作规范
+      DSH_CHECK(pmgr.updatePluginConfig("computer-use", {{"progressive_disclosure", false}}).ok());
+      DSH_CHECK(cua_raw_tool->promptGuidance().find("NOT in this prompt") == std::string::npos);
+      auto rules_only = find_skill();
+      DSH_CHECK(rules_only.has_value() && rules_only->description.find("Defines rules") != std::string::npos);
+      if (rules_only && rules_only->load_markdown) {
+        auto md = rules_only->load_markdown();
+        DSH_CHECK(md.has_value() && md->find("# CUA API reference and platform rules") == std::string::npos);
+        DSH_CHECK(md->find("Minimize disturbance to the user") != std::string::npos);
+      }
+      // 重新开启渐进披露并关闭 offer_skill：技能只给 API 参考，不提供操作规范
+      DSH_CHECK(pmgr.updatePluginConfig("computer-use",
+                                        {{"progressive_disclosure", true}, {"offer_skill", false}})
+                    .ok());
+      auto api_only = find_skill();
+      DSH_CHECK(api_only.has_value());
+      if (api_only) {
+        DSH_CHECK(api_only->description.find("Provides the CUA API reference, initialization, and platform rules.") !=
+                  std::string::npos);
+        DSH_CHECK(api_only->description.find("operating guidelines") == std::string::npos);
+        DSH_CHECK(!api_only->user_invocable);
+        if (api_only->load_markdown) {
+          auto md = api_only->load_markdown();
+          DSH_CHECK(md.has_value() && md->find("cua.getCapabilities") != std::string::npos);
+          DSH_CHECK(md->find("# CUA API reference and platform rules") == std::string::npos);
+          DSH_CHECK(md->find("Minimize disturbance to the user") == std::string::npos);
+        }
+      }
+      // 关闭渐进披露且关闭 offer_skill：技能目录不再暴露 computer-use
+      DSH_CHECK(pmgr.updatePluginConfig("computer-use", {{"progressive_disclosure", false}}).ok());
+      DSH_CHECK(!find_skill().has_value());
+      // camelCase 别名（cua-windows 线格式）同样生效，且优先于默认 snake 键
+      DSH_CHECK(pmgr.updatePluginConfig("computer-use",
+                                        {{"offer_skill", true}, {"progressive_disclosure", true},
+                                         {"progressiveDisclosure", false}})
+                    .ok());
+      DSH_CHECK(cua_raw_tool->promptGuidance().find("NOT in this prompt") == std::string::npos);
+      auto alias_rules = find_skill();
+      DSH_CHECK(alias_rules.has_value() && alias_rules->description.find("Defines rules") != std::string::npos);
+    }
+  }
 }
 
 // 5) 跨会话 deny_always 同步吊销其他活跃会话的既有句柄并触发 on_revoke
@@ -342,6 +424,37 @@ void testCrossSessionDenyAlwaysRevokesHandles() {
   DSH_CHECK(std::find(revoked_sids.begin(), revoked_sids.end(), "sess-a") != revoked_sids.end());
 }
 
+// 6) cordis.patch 的 cua-windows.progressiveDisclosure 读写往返：加载为 snake 键，恢复默认 true 后移除覆盖键
+void testProgressiveDisclosureCordisRoundTrip() {
+  ScopedTempDir home("dsh_cua_pp_cfg_");
+  home.writeText("profiles/desktop/cordis.patch.yml",
+                 "- id: cua-windows\n"
+                 "  config:\n"
+                 "    progressiveDisclosure: false\n");
+  compat::ConfigStore cs(home.path);
+  auto loaded = cs.load();
+  DSH_CHECK(loaded.ok());
+  auto cfg = loaded.value();
+  DSH_CHECK(cfg.plugins.count("computer-use") == 1);
+  DSH_CHECK(cfg.plugins.at("computer-use").config.value("progressive_disclosure", true) == false);
+
+  cfg.plugins["computer-use"].config["progressive_disclosure"] = true;
+  DSH_CHECK(cs.save(cfg).ok());
+  std::ifstream patch_in(cs.cordisPatchPath(), std::ios::binary);
+  const std::string patch((std::istreambuf_iterator<char>(patch_in)), std::istreambuf_iterator<char>());
+  DSH_CHECK(patch.find("progressiveDisclosure") == std::string::npos);
+  auto reloaded = cs.load();
+  DSH_CHECK(reloaded.ok());
+  // 恢复默认后覆盖键被清理，重载时插件可能不再出现在 patch 中，按默认 true 校验
+  const auto& rplugins = reloaded.value().plugins;
+  const auto r_it = rplugins.find("computer-use");
+  const bool reloaded_progressive =
+      (r_it == rplugins.end() || !r_it->second.config.is_object())
+          ? true
+          : r_it->second.config.value("progressive_disclosure", true);
+  DSH_CHECK(reloaded_progressive == true);
+}
+
 }  // namespace
 
 int main() {
@@ -351,5 +464,6 @@ int main() {
   DSH_RUN_CASE("Delegated child propagation & listSessionDecisions deny-first", testDelegatedChildPropagationAndListDenyFirst);
   DSH_RUN_CASE("System-input approval & 64-bit approval_timeout_ms clamp", testSystemInputApprovalAnd64BitTimeoutClamp);
   DSH_RUN_CASE("Cross-session deny_always revokes existing handles", testCrossSessionDenyAlwaysRevokesHandles);
+  DSH_RUN_CASE("Progressive disclosure cordis round-trip", testProgressiveDisclosureCordisRoundTrip);
   return dsh::test::finishAndReturn("dsh_cua_consent_state_tests");
 }

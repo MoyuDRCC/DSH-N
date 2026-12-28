@@ -198,6 +198,60 @@ Result<nlohmann::json> CuaInputEngine::mouseMove(std::string_view,
                         {"system_pointer_moved", !have_before || before.x != sx || before.y != sy}};
 }
 
+Result<nlohmann::json> CuaInputEngine::mouseMoveRelative(std::string_view session_id,
+                                                         const CuaWindowInfo& win,
+                                                         int dx,
+                                                         int dy,
+                                                         bool use_system_input) {
+  std::scoped_lock lk(impl_->mu);
+  // 按住鼠标键时 moveBy 必须沿用按下时的输入方式；切换 useSystemInput 返回 INPUT_BUSY 且不移动
+  {
+    std::scoped_lock hlk(impl_->held_mu);
+    impl_->pruneDeadBackgroundLocked();
+    auto it = impl_->held_by_session.find(std::string(session_id));
+    if (it != impl_->held_by_session.end()) {
+      for (const auto& h : it->second) {
+        if (h.is_mouse && h.target_hwnd == win.hwnd_val && h.is_background == use_system_input) {
+          return Error::make(ErrorDomain::Tool, "INPUT_BUSY",
+                             "For moveBy, match useSystemInput to the held mouse button. No movement was sent.");
+        }
+      }
+    }
+  }
+  if (use_system_input) {
+    auto fg = requireWindowForeground(win);
+    if (!fg) return fg.error();
+    INPUT mv{};
+    mv.type = INPUT_MOUSE;
+    mv.mi.dx = dx;
+    mv.mi.dy = dy;
+    mv.mi.dwFlags = MOUSEEVENTF_MOVE;
+    std::vector<INPUT> seq{mv};
+    if (auto r = dispatchInputs(seq); !r) return r.error();
+    return nlohmann::json{{"dispatched", true},
+                          {"hover_route", "system-pointer"},
+                          {"system_pointer_moved", dx != 0 || dy != 0}};
+  }
+  HWND hwnd = reinterpret_cast<HWND>(win.hwnd_val);
+  RECT rc{};
+  if (!hwnd || !GetClientRect(hwnd, &rc) || rc.right - rc.left <= 0 || rc.bottom - rc.top <= 0) {
+    return Error::make(ErrorDomain::Tool, "WINDOW_CHANGED",
+                       "The window has no usable client area. Restore it and read fresh state.");
+  }
+  // 每次窗口相对移动都从客户区中心起算，按 64 位夹取到客户区内，避免整数溢出和位置累积
+  const long long cx = static_cast<long long>(rc.left) +
+                       (static_cast<long long>(rc.right) - static_cast<long long>(rc.left)) / 2 + dx;
+  const long long cy = static_cast<long long>(rc.top) +
+                       (static_cast<long long>(rc.bottom) - static_cast<long long>(rc.top)) / 2 + dy;
+  POINT pt{static_cast<LONG>(std::clamp<long long>(cx, rc.left, static_cast<long long>(rc.right) - 1)),
+           static_cast<LONG>(std::clamp<long long>(cy, rc.top, static_cast<long long>(rc.bottom) - 1))};
+  if (!ClientToScreen(hwnd, &pt)) {
+    return Error::make(ErrorDomain::Tool, "WINDOW_CHANGED",
+                       "The window client coordinates are unavailable. Read fresh state.");
+  }
+  return impl_->bg.bgMouseMove(win, pt.x, pt.y);
+}
+
 Result<nlohmann::json> CuaInputEngine::click(std::string_view session_id,
                                              const CuaWindowInfo& win,
                                              int sx,
@@ -805,6 +859,7 @@ CuaInputEngine::CuaInputEngine() : impl_(std::make_unique<Impl>()) {}
 CuaInputEngine::~CuaInputEngine() = default;
 void CuaInputEngine::clearWindowState(uintptr_t) {}
 Result<nlohmann::json> CuaInputEngine::mouseMove(std::string_view, const CuaWindowInfo&, int, int, bool) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
+Result<nlohmann::json> CuaInputEngine::mouseMoveRelative(std::string_view, const CuaWindowInfo&, int, int, bool) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<nlohmann::json> CuaInputEngine::click(std::string_view, const CuaWindowInfo&, int, int, std::string_view, int, const std::vector<std::string>&, int, int, bool, std::stop_token) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<nlohmann::json> CuaInputEngine::toggleMouse(std::string_view, const CuaWindowInfo&, std::string_view, std::string_view, bool, std::string_view) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }
 Result<nlohmann::json> CuaInputEngine::drag(std::string_view, const CuaWindowInfo&, int, int, int, int, std::string_view, const std::vector<std::string>&, int, int, bool, std::stop_token, std::function<void(int, int)>) { return Error::make(ErrorDomain::Tool, "UNSUPPORTED", "Windows host required"); }

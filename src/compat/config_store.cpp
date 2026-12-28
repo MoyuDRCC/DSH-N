@@ -21,7 +21,8 @@ namespace {
 // computer-use 的跨端共享配置键（含别名）；本地 config.json 不持久化，唯一来源为 cordis.patch.yml
 constexpr std::string_view kCuaSharedConfigKeys[] = {
     "block_system_input", "block_preview", "block_animations", "approval_timeout_ms", "offer_skill",
-    "blockSystemInput", "blockPreview", "blockAnimations", "approvalTimeoutMs", "offerSkill",
+    "progressive_disclosure", "blockSystemInput", "blockPreview", "blockAnimations", "approvalTimeoutMs",
+    "offerSkill", "progressiveDisclosure",
     "requireSystemInputApproval", "agentPreset", "recentActivityWindowMs", "maxAppMatches", "timeoutMs",
     "maxElements", "maxDepth", "maxClickHoldMs", "dragDurationMs", "dragSteps", "inputGap", "standaloneRunCode",
     "maxClipboardBytes", "screenshotTarget",
@@ -101,7 +102,7 @@ void resetSharedFieldsToDefaults(NativeUiConfig& cfg) {
       it->second.config = nlohmann::json::object();
       ++it;
     } else if (it->first == "computer-use") {
-      // ui-cua（4 项界面偏好）与 cua-windows（offerSkill / approvalTimeoutMs）均归属 cordis.patch.yml，重载前清除避免残留状态反向覆盖
+      // ui-cua（4 项界面偏好）与 cua-windows（offerSkill / progressiveDisclosure / approvalTimeoutMs 等）均归属 cordis.patch.yml，重载前清除避免残留状态反向覆盖
       it->second.enabled.reset();
       if (it->second.config.is_object()) {
         for (const auto key : kCuaSharedConfigKeys) it->second.config.erase(std::string(key));
