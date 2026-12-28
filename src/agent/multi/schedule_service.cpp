@@ -13,6 +13,7 @@
 #include <fstream>
 #include <limits>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace dsh::agent {
 
@@ -341,10 +342,102 @@ void ScheduleService::onSessionMaybeIdle(std::string_view session_id) {
   }
 }
 
+std::shared_ptr<WorkspaceRegistry> ScheduleService::workspaceRegistry() const {
+  std::shared_ptr<ISessionWakeupDriver> driver;
+  {
+    std::scoped_lock lk(mu_);
+    driver = wakeup_driver_.lock();
+  }
+  return driver ? driver->workspaceRegistry() : nullptr;
+}
+
+std::optional<std::string> ScheduleService::workspaceIdForSession(std::string_view session_id) const {
+  auto registry = workspaceRegistry();
+  if (!registry || !registry->isOpen() || session_id.empty()) return std::nullopt;
+  auto workspace = registry->resolveBySession(session_id);
+  if (!workspace.has_value()) return std::nullopt;
+  return workspace->id;
+}
+
+Result<ScheduleTargetSpec> ScheduleService::resolveRequestTarget(const ScheduleTargetSpec& request) const {
+  ScheduleTargetSpec spec = request;
+  if (spec.kind == "session") {
+    if (spec.session_id.empty()) {
+      return Error::make(ErrorDomain::Tool, "invalid_rule", "Target Session is required.");
+    }
+    spec.destination_kind.clear();
+    spec.workspace_id.reset();
+    spec.create_cwd.reset();
+    spec.create_preset.reset();
+    return spec;
+  }
+  if (spec.kind != "new_once" && spec.kind != "new") {
+    return Error::make(ErrorDomain::Tool, "invalid_rule", "target must be `this_session`, `new_once`, or `new`.");
+  }
+  const bool has_ws = spec.workspace_id.has_value();
+  const bool has_cwd = spec.create_cwd.has_value();
+  if (has_ws && has_cwd) {
+    return Error::make(ErrorDomain::Tool, "invalid_rule", "target create accepts workspaceId or cwd, not both.");
+  }
+  if ((has_ws && spec.workspace_id->empty()) || (has_cwd && spec.create_cwd->empty()) ||
+      (spec.create_preset.has_value() && spec.create_preset->empty())) {
+    return Error::make(ErrorDomain::Tool, "invalid_rule",
+                       "target create workspaceId, cwd, and agentPreset must be non-empty when present.");
+  }
+  if (has_ws) {
+    spec.destination_kind = "workspace";
+    spec.create_cwd.reset();
+  } else if (has_cwd) {
+    spec.destination_kind = "directory";
+    spec.workspace_id.reset();
+  } else {
+    spec.destination_kind = "default";
+    spec.workspace_id.reset();
+    spec.create_cwd.reset();
+  }
+  if (spec.kind == "new_once") {
+    spec.session_id = "session-" + crypto::randomUuidV4();
+  } else {
+    spec.session_id.clear();
+  }
+  return spec;
+}
+
+Result<void> ScheduleService::validateWorkspaceTarget(const ScheduleTargetSpec& target, bool for_delivery) const {
+  if (target.kind == "session" || target.destination_kind != "workspace") {
+    return Result<void>::success();
+  }
+  const std::string ws_id = target.workspace_id.value_or("");
+  auto registry = workspaceRegistry();
+  auto snap = (registry && registry->isOpen()) ? registry->snapshot() : nullptr;
+  if (!snap || ws_id.empty() || !snap->workspaces.contains(ws_id)) {
+    if (for_delivery) {
+      return Error::make(ErrorDomain::Tool, "workspace/not-found", "workspace \"" + ws_id + "\" not found");
+    }
+    return Error::make(ErrorDomain::Tool, "invalid_rule", "target project \"" + ws_id + "\" does not exist.");
+  }
+  const auto& ws = snap->workspaces.at(ws_id);
+  auto eit = snap->environments.find(ws.default_environment_id);
+  if (eit == snap->environments.end() || eit->second.resources.empty() ||
+      eit->second.resources.front().path.empty()) {
+    if (for_delivery) {
+      return Error::make(ErrorDomain::Tool, "environment-not-found",
+                         "workspace \"" + ws_id + "\" has no usable default environment");
+    }
+    return Error::make(ErrorDomain::Tool, "invalid_rule",
+                       "target project \"" + ws_id + "\" has no usable default environment.");
+  }
+  return Result<void>::success();
+}
+
 Result<void> ScheduleService::validateTarget(const ScheduleTargetSpec& target,
                                              const std::shared_ptr<ISessionWakeupDriver>& driver,
                                              bool for_delivery) const {
+  if (auto vr = validateWorkspaceTarget(target, for_delivery); !vr) return vr.error();
   if (target.kind == "new") return Result<void>::success();
+  if (target.kind == "session" && target.session_id.empty()) {
+    return Error::make(ErrorDomain::Tool, "invalid_rule", "Target Session is required.");
+  }
   if (!target.session_id.empty() && isSessionArchived(target.session_id)) {
     return Error::make(ErrorDomain::Tool,
                        for_delivery ? "target_session_archived" : "invalid_rule",
@@ -406,168 +499,6 @@ void ScheduleService::ensureWorkerStartedLocked() {
   worker_ = std::thread([this]() { timerLoop(); });
 }
 
-void ScheduleService::loadFromDisk(std::string_view /*default_session_id*/, bool start_timer) {
-  if (storages_dir_.empty()) return;
-
-  std::vector<ScheduleRecord> loaded_items;
-  std::error_code ec;
-  const auto schedule_path = compat::toNativeLongPath(storages_dir_ / "schedule.json");
-  if (std::filesystem::exists(schedule_path, ec)) {
-    auto doc = compat::loadSingleJsonUnit(storages_dir_, "schedule", 2, {1});
-    if (!doc) {
-      DSH_LOG_ERROR("schedule", "Failed to parse schedule.json: " + doc.error().message);
-      const auto backup_path = compat::toNativeLongPath(
-          storages_dir_ / ("schedule.json.corrupt-" + std::to_string(nowEpochMs())));
-      std::error_code copy_ec;
-      std::filesystem::copy_file(schedule_path, backup_path,
-                                 std::filesystem::copy_options::overwrite_existing, copy_ec);
-      std::scoped_lock lk(mu_);
-      corrupt_storage_on_load_ = true;
-      return;
-    }
-    auto tit = doc.value().tables.find("tasks");
-    if (tit != doc.value().tables.end()) {
-      for (const auto& [task_key, row] : tit->second) {
-        if (!row.is_object() || !row.contains("record")) continue;
-        auto rec_res = ScheduleTimingRecord::fromStorageJson(row["record"]);
-        if (!rec_res) continue;
-
-        ScheduleRecord sr;
-        sr.timing = std::move(rec_res.value());
-        if (row.contains("target") && row["target"].is_object()) {
-          sr.target = ScheduleTargetSpec::fromJson(row["target"], sr.timing.id);
-        } else if (row.contains("sessionId") && row["sessionId"].is_string() &&
-                   !row["sessionId"].get<std::string>().empty()) {
-          sr.target.kind = "session";
-          sr.target.session_id = row["sessionId"].get<std::string>();
-        } else {
-          sr.target.kind = "new_once";
-          sr.target.session_id = defaultReservedSessionId(sr.timing.id);
-        }
-
-        const std::string st = row.value("status", std::string{"active"});
-        sr.raw_status = (st == "inactive" || st == "ended") ? "ended" : (st == "paused" ? "paused" : "active");
-        sr.created_at_iso = row.value("createdAt", std::string{});
-        sr.updated_at_iso = row.value("updatedAt", std::string{});
-
-        if (row.contains("involvedSessionIds") && row["involvedSessionIds"].is_array()) {
-          for (const auto& sid : row["involvedSessionIds"]) {
-            if (sid.is_string()) appendUniqueString(sr.involved_session_ids, sid.get<std::string>());
-          }
-        }
-        if (sr.involved_session_ids.empty() && sr.target.kind != "new" && !sr.target.session_id.empty()) {
-          sr.involved_session_ids.push_back(sr.target.session_id);
-        }
-
-        if (row.contains("deliveryHistory") && row["deliveryHistory"].is_object()) {
-          const auto& dh = row["deliveryHistory"];
-          sr.earlier_records_unavailable = dh.value("earlierRecordsUnavailable", false);
-          sr.earlier_records_pruned = dh.value("earlierRecordsPruned", false);
-          if (dh.contains("records") && dh["records"].is_array()) {
-            for (const auto& dr : dh["records"]) {
-              if (!dr.is_object()) continue;
-              ScheduleDeliveryEntry e;
-              e.scheduled_at = dr.value("scheduledAt", std::string{});
-              e.delivered_at = dr.value("deliveredAt", std::string{});
-              e.message_id = dr.value("messageId", std::string{});
-              e.target_session_id = dr.value("targetSessionId", sr.target.session_id);
-              e.prompt = dr.value("prompt", std::string{});
-              if (!e.scheduled_at.empty() && !e.delivered_at.empty() && !e.message_id.empty()) {
-                sr.delivery_history.push_back(std::move(e));
-              }
-            }
-          }
-        } else if (row.contains("lastDelivery") && row["lastDelivery"].is_object()) {
-          const auto& ld = row["lastDelivery"];
-          ScheduleDeliveryEntry e;
-          e.scheduled_at = ld.value("scheduledAt", std::string{});
-          e.delivered_at = ld.value("deliveredAt", std::string{});
-          e.message_id = ld.value("messageId", std::string{});
-          e.target_session_id = ld.value("targetSessionId", sr.target.session_id);
-          sr.earlier_records_unavailable = true;
-          if (!e.scheduled_at.empty() && !e.delivered_at.empty() && !e.message_id.empty()) {
-            sr.delivery_history.push_back(std::move(e));
-          }
-        }
-
-        if (row.contains("pendingDelivery") && row["pendingDelivery"].is_object()) {
-          sr.pending_delivery = row["pendingDelivery"];
-        }
-        syncProjectionFields(sr);
-        loaded_items.push_back(std::move(sr));
-      }
-    }
-  }
-
-  std::sort(loaded_items.begin(), loaded_items.end(), compareScheduleRecords);
-
-  {
-    std::scoped_lock lk(mu_);
-    items_ = std::move(loaded_items);
-    if (start_timer) {
-      for (const auto& it : items_) {
-        if (it.raw_status == "active") {
-          ensureWorkerStartedLocked();
-          break;
-        }
-      }
-    }
-  }
-  cv_.notify_all();
-}
-
-void ScheduleService::persistLocked() const {
-  if (storages_dir_.empty() || corrupt_storage_on_load_) return;
-
-  compat::JsonUnitDocument doc;
-  doc.name = "schedule";
-  doc.version = 2;
-  auto& tasks_tbl = doc.tables["tasks"];
-
-  for (const auto& s : items_) {
-    nlohmann::json row = {
-        {"record", s.timing.toStorageJson()},
-        {"target", s.target.toJson()},
-        {"involvedSessionIds", s.involved_session_ids},
-        {"status", s.raw_status},
-    };
-    if (!s.created_at_iso.empty()) row["createdAt"] = s.created_at_iso;
-    if (!s.updated_at_iso.empty()) row["updatedAt"] = s.updated_at_iso;
-    if (s.pending_delivery.has_value() && s.pending_delivery->is_object()) {
-      row["pendingDelivery"] = *s.pending_delivery;
-    }
-
-    nlohmann::json hist_records = nlohmann::json::array();
-    for (const auto& dr : s.delivery_history) {
-      nlohmann::json rec_j = {
-          {"scheduledAt", dr.scheduled_at},
-          {"deliveredAt", dr.delivered_at},
-          {"messageId", dr.message_id},
-          {"targetSessionId", dr.target_session_id},
-      };
-      if (!dr.prompt.empty()) rec_j["prompt"] = dr.prompt;
-      hist_records.push_back(std::move(rec_j));
-    }
-    row["deliveryHistory"] = {
-        {"records", std::move(hist_records)},
-        {"earlierRecordsUnavailable", s.earlier_records_unavailable},
-        {"earlierRecordsPruned", s.earlier_records_pruned},
-    };
-    if (!s.delivery_history.empty()) {
-      const auto& last = s.delivery_history.back();
-      row["lastDelivery"] = {
-          {"scheduledAt", last.scheduled_at},
-          {"deliveredAt", last.delivered_at},
-          {"messageId", last.message_id},
-          {"targetSessionId", last.target_session_id},
-      };
-    }
-    tasks_tbl[s.id] = std::move(row);
-  }
-
-  (void)compat::saveSingleJsonUnit(storages_dir_, doc);
-}
-
 void ScheduleService::notifyChanged() const {
   if (bus_) {
     bus_->publish(SchedulesChangedNotice{});
@@ -584,20 +515,20 @@ Result<ScheduleRecord> ScheduleService::createTyped(std::string title,
   auto trec = buildScheduleTimingRecord(id, title, prompt, timing_spec, now_ms);
   if (!trec) return trec.error();
 
-  ScheduleRecord r;
-  r.timing = std::move(trec.value());
-  r.target = target_in;
-  if (r.target.kind == "new_once" && r.target.session_id.empty()) {
-    r.target.session_id = "session-" + crypto::randomUuidV4();
-  } else if (r.target.kind == "session" && r.target.session_id.empty()) {
+  ScheduleTargetSpec request = target_in;
+  if (request.kind == "session" && request.session_id.empty()) {
     if (!creator_session_id.empty()) {
-      r.target.session_id = std::string(creator_session_id);
+      request.session_id = std::string(creator_session_id);
     } else {
-      r.target.kind = "new_once";
-      r.target.session_id = "session-" + crypto::randomUuidV4();
+      request.kind = "new_once";
     }
   }
+  auto resolved = resolveRequestTarget(request);
+  if (!resolved) return resolved.error();
 
+  ScheduleRecord r;
+  r.timing = std::move(trec.value());
+  r.target = std::move(resolved.value());
   appendUniqueString(r.involved_session_ids, std::string(creator_session_id));
   if (r.target.kind != "new") {
     appendUniqueString(r.involved_session_ids, r.target.session_id);
@@ -615,8 +546,11 @@ Result<ScheduleRecord> ScheduleService::createTyped(std::string title,
   if (auto vr = validateTarget(r.target, driver, /*for_delivery=*/false); !vr) return vr.error();
   {
     std::scoped_lock lk(mu_);
-    items_.insert(items_.begin(), r);
-    persistLocked();
+    std::vector<ScheduleRecord> next = items_;
+    next.insert(next.begin(), r);
+    auto saved = persistRecordsLocked(next);
+    if (!saved) return saved.error();
+    items_ = std::move(next);
     ensureWorkerStartedLocked();
     populateRuntimeFieldsLocked(r, now_ms);
   }
@@ -732,6 +666,13 @@ Result<ScheduleDeliveryHistoryPage> ScheduleService::history(
 Result<std::optional<ScheduleRecord>> ScheduleService::edit(std::string_view task_id,
                                                             const EditPatch& patch,
                                                             std::string_view editor_session_id) {
+  std::optional<ScheduleTargetSpec> resolved_target;
+  if (!patch.remove && patch.target.has_value()) {
+    auto rr = resolveRequestTarget(*patch.target);
+    if (!rr) return rr.error();
+    resolved_target = std::move(rr.value());
+  }
+
   std::shared_ptr<ISessionWakeupDriver> driver;
   std::optional<ScheduleTargetSpec> target_to_validate;
   if (!patch.remove) {
@@ -740,7 +681,7 @@ Result<std::optional<ScheduleRecord>> ScheduleService::edit(std::string_view tas
     auto it = std::find_if(items_.begin(), items_.end(),
                            [&](const ScheduleRecord& r) { return r.id == task_id; });
     if (it != items_.end()) {
-      ScheduleTargetSpec eff = patch.target.has_value() ? *patch.target : it->target;
+      ScheduleTargetSpec eff = resolved_target.has_value() ? *resolved_target : it->target;
       if (patch.target.has_value() || patch.timing_spec.has_value() ||
           (patch.paused.has_value() && !*patch.paused)) {
         target_to_validate = std::move(eff);
@@ -756,6 +697,8 @@ Result<std::optional<ScheduleRecord>> ScheduleService::edit(std::string_view tas
   std::optional<ScheduleRecord> updated;
   std::optional<ScheduleRecord> notice_snap;
   std::string change_kind;
+  const int64_t now_ms = nowEpochMs();
+  bool changed = false;
   {
     std::scoped_lock lk(mu_);
     auto it = std::find_if(items_.begin(), items_.end(),
@@ -772,105 +715,120 @@ Result<std::optional<ScheduleRecord>> ScheduleService::edit(std::string_view tas
     if (patch.remove) {
       notice_snap = *it;
       change_kind = "deleted";
-      executing_tasks_.erase(it->id);
-      retry_after_ms_.erase(it->id);
-      failure_counts_.erase(it->id);
-      items_.erase(it);
-      persistLocked();
-      updated = std::nullopt;
-    } else {
-      const int64_t now_ms = nowEpochMs();
-      ScheduleTargetSpec eff_target = patch.target.has_value() ? *patch.target : it->target;
-      if (patch.target.has_value() && eff_target.kind == "new_once" && eff_target.session_id.empty()) {
-        eff_target.session_id = "session-" + crypto::randomUuidV4();
+      std::vector<ScheduleRecord> next;
+      next.reserve(items_.size() - 1);
+      for (const auto& item : items_) {
+        if (item.id != it->id) next.push_back(item);
       }
-
-      std::string next_title = patch.title.value_or(it->title);
-      std::string next_prompt = patch.prompt.value_or(it->prompt);
+      auto saved = persistRecordsLocked(next);
+      if (!saved) return saved.error();
+      const std::string removed_id = it->id;
+      items_ = std::move(next);
+      executing_tasks_.erase(removed_id);
+      retry_after_ms_.erase(removed_id);
+      failure_counts_.erase(removed_id);
+      updated = std::nullopt;
+      changed = true;
+    } else {
+      const size_t idx = static_cast<size_t>(std::distance(items_.begin(), it));
+      ScheduleRecord next = *it;
+      std::string next_title = patch.title.value_or(next.title);
+      std::string next_prompt = patch.prompt.value_or(next.prompt);
       bool rule_changed = false;
 
       if (patch.timing_spec.has_value()) {
-        auto rebuilt = buildScheduleTimingRecord(it->id, next_title, next_prompt, *patch.timing_spec, now_ms);
+        auto rebuilt = buildScheduleTimingRecord(next.id, next_title, next_prompt, *patch.timing_spec, now_ms);
         if (!rebuilt) return rebuilt.error();
-        if (!timingRulesEquivalent(it->timing, rebuilt.value())) {
-          it->timing = std::move(rebuilt.value());
-          if (it->raw_status == "ended") it->raw_status = "active";
+        if (!timingRulesEquivalent(next.timing, rebuilt.value())) {
+          next.timing = std::move(rebuilt.value());
+          if (next.raw_status == "ended") next.raw_status = "active";
           rule_changed = true;
         } else {
-          it->timing.title = std::move(rebuilt.value().title);
-          it->timing.prompt = std::move(rebuilt.value().prompt);
+          next.timing.title = std::move(rebuilt.value().title);
+          next.timing.prompt = std::move(rebuilt.value().prompt);
         }
       } else if (patch.interval_sec.has_value() || patch.recurring.has_value()) {
-        const bool recur = patch.recurring.value_or(it->recurring);
-        const int64_t sec = std::max<int64_t>(recur ? 60 : 1, patch.interval_sec.value_or(it->interval_sec));
+        const bool recur = patch.recurring.value_or(next.recurring);
+        const int64_t sec = std::max<int64_t>(recur ? 60 : 1, patch.interval_sec.value_or(next.interval_sec));
         nlohmann::json tspec = recur
                                    ? nlohmann::json{{"kind", "every"}, {"every_seconds", sec}}
                                    : nlohmann::json{{"kind", "after"}, {"after_seconds", sec}};
-        auto rebuilt = buildScheduleTimingRecord(it->id, next_title, next_prompt, tspec, now_ms);
+        auto rebuilt = buildScheduleTimingRecord(next.id, next_title, next_prompt, tspec, now_ms);
         if (!rebuilt) return rebuilt.error();
-        it->timing = std::move(rebuilt.value());
-        if (it->raw_status == "ended") it->raw_status = "active";
+        next.timing = std::move(rebuilt.value());
+        if (next.raw_status == "ended") next.raw_status = "active";
         rule_changed = true;
       } else {
         if (patch.title.has_value()) {
           auto norm_t = normalizeScheduleTitle(*patch.title);
           if (!norm_t) return norm_t.error();
-          it->timing.title = std::move(norm_t.value());
+          next.timing.title = std::move(norm_t.value());
         }
         if (patch.prompt.has_value()) {
           auto norm_p = normalizeSchedulePrompt(*patch.prompt);
           if (!norm_p) return norm_p.error();
-          it->timing.prompt = std::move(norm_p.value());
+          next.timing.prompt = std::move(norm_p.value());
         }
       }
 
-      const bool retargeted = patch.target.has_value();
-      if (retargeted) {
-        it->target = std::move(eff_target);
-        if (it->target.kind != "new") {
-          appendUniqueString(it->involved_session_ids, it->target.session_id);
+      bool retargeted = false;
+      if (patch.target.has_value() && resolved_target.has_value()) {
+        // 公开目标一致时保留既有存储形状（如 legacy create.cwd）；否则替换为解析后的目标
+        if (resolved_target->toPublicJson() != next.target.toPublicJson()) {
+          next.target = *resolved_target;
+          retargeted = true;
+          if (next.target.kind != "new") {
+            appendUniqueString(next.involved_session_ids, next.target.session_id);
+          }
         }
       }
       if (rule_changed || retargeted) {
-        it->pending_delivery.reset();
+        next.pending_delivery.reset();
       }
-      appendUniqueString(it->involved_session_ids, std::string(editor_session_id));
+      appendUniqueString(next.involved_session_ids, std::string(editor_session_id));
 
       if (patch.paused.has_value()) {
         if (*patch.paused) {
-          it->raw_status = "paused";
+          next.raw_status = "paused";
         } else {
-          auto fut = computeFirstFutureOccurrenceMs(it->timing, now_ms);
+          auto fut = computeFirstFutureOccurrenceMs(next.timing, now_ms);
           if (!fut) return fut.error();
           if (!fut.value().has_value()) {
             return Error::make(ErrorDomain::Tool, "not_future",
                                "This task has no future occurrence. Set a future schedule before resuming it.");
           }
-          it->timing.scheduled_at_ms = *fut.value();
-          it->timing.scheduled_at_iso = formatCanonicalUtcIsoMs(it->timing.scheduled_at_ms);
-          it->raw_status = "active";
+          next.timing.scheduled_at_ms = *fut.value();
+          next.timing.scheduled_at_iso = formatCanonicalUtcIsoMs(next.timing.scheduled_at_ms);
+          next.raw_status = "active";
         }
       }
 
-      it->updated_at_iso = revisedUpdatedAtIso(it->updated_at_iso, now_ms);
-      retry_after_ms_.erase(it->id);
-      failure_counts_.erase(it->id);
-      syncProjectionFields(*it);
-      if (it->raw_status == "active") {
+      next.updated_at_iso = revisedUpdatedAtIso(next.updated_at_iso, now_ms);
+      syncProjectionFields(next);
+      std::vector<ScheduleRecord> next_items = items_;
+      next_items[idx] = next;
+      auto saved = persistRecordsLocked(next_items);
+      if (!saved) return saved.error();
+      items_ = std::move(next_items);
+      retry_after_ms_.erase(next.id);
+      failure_counts_.erase(next.id);
+      if (next.raw_status == "active") {
         ensureWorkerStartedLocked();
       }
-      ScheduleRecord snap = *it;
+      ScheduleRecord snap = items_[idx];
       populateRuntimeFieldsLocked(snap, now_ms);
       updated = snap;
       notice_snap = std::move(snap);
       change_kind = "updated";
-      persistLocked();
+      changed = true;
     }
   }
-  cv_.notify_all();
-  notifyChanged();
-  if (notice_snap.has_value()) {
-    notifyInvolvedSessions(*notice_snap, editor_session_id, change_kind);
+  if (changed) {
+    cv_.notify_all();
+    notifyChanged();
+    if (notice_snap.has_value()) {
+      notifyInvolvedSessions(*notice_snap, editor_session_id, change_kind);
+    }
   }
   return updated;
 }
@@ -879,22 +837,31 @@ int ScheduleService::deleteInactive() {
   int removed = 0;
   {
     std::scoped_lock lk(mu_);
-    const size_t before = items_.size();
-    std::erase_if(items_, [&](const ScheduleRecord& r) {
-      if (r.raw_status != "ended") return false;
-      executing_tasks_.erase(r.id);
-      retry_after_ms_.erase(r.id);
-      failure_counts_.erase(r.id);
-      return true;
-    });
-    removed = static_cast<int>(before - items_.size());
-    if (removed > 0) {
-      persistLocked();
+    std::vector<ScheduleRecord> next;
+    next.reserve(items_.size());
+    std::vector<std::string> removed_ids;
+    for (const auto& item : items_) {
+      if (item.raw_status == "ended") {
+        removed_ids.push_back(item.id);
+        continue;
+      }
+      next.push_back(item);
+    }
+    removed = static_cast<int>(removed_ids.size());
+    if (removed == 0) return 0;
+    auto saved = persistRecordsLocked(next);
+    if (!saved) {
+      DSH_LOG_ERROR("schedule", "Failed to persist deletion of ended tasks: " + saved.error().message);
+      return 0;
+    }
+    items_ = std::move(next);
+    for (const auto& id : removed_ids) {
+      executing_tasks_.erase(id);
+      retry_after_ms_.erase(id);
+      failure_counts_.erase(id);
     }
   }
-  if (removed > 0) {
-    notifyChanged();
-  }
+  notifyChanged();
   return removed;
 }
 
@@ -915,26 +882,33 @@ int ScheduleService::stopSessionTasks(std::string_view session_id) {
   std::vector<ScheduleRecord> removed_snaps;
   {
     std::scoped_lock lk(mu_);
-    std::erase_if(items_, [&](const ScheduleRecord& r) {
-      if (r.raw_status != "active" || r.target.kind == "new" || r.target.session_id != session_id) {
-        return false;
+    std::vector<ScheduleRecord> next;
+    next.reserve(items_.size());
+    for (const auto& item : items_) {
+      if (item.raw_status == "active" && item.target.kind != "new" &&
+          item.target.session_id == session_id) {
+        removed_snaps.push_back(item);
+        continue;
       }
-      removed_snaps.push_back(r);
-      executing_tasks_.erase(r.id);
-      retry_after_ms_.erase(r.id);
-      failure_counts_.erase(r.id);
-      return true;
-    });
-    if (!removed_snaps.empty()) {
-      persistLocked();
+      next.push_back(item);
+    }
+    if (removed_snaps.empty()) return 0;
+    auto saved = persistRecordsLocked(next);
+    if (!saved) {
+      DSH_LOG_ERROR("schedule", "Failed to persist stopped session tasks: " + saved.error().message);
+      return 0;
+    }
+    items_ = std::move(next);
+    for (const auto& task : removed_snaps) {
+      executing_tasks_.erase(task.id);
+      retry_after_ms_.erase(task.id);
+      failure_counts_.erase(task.id);
     }
   }
-  if (!removed_snaps.empty()) {
-    cv_.notify_all();
-    notifyChanged();
-    for (const auto& task : removed_snaps) {
-      notifyInvolvedSessions(task, session_id, "deleted");
-    }
+  cv_.notify_all();
+  notifyChanged();
+  for (const auto& task : removed_snaps) {
+    notifyInvolvedSessions(task, session_id, "deleted");
   }
   return static_cast<int>(removed_snaps.size());
 }

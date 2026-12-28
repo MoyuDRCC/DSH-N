@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agent/agent_loop.h"
+#include "agent/workspace/workspace_registry.h"
 #include "base/result.h"
 
 #include <nlohmann/json.hpp>
@@ -14,6 +15,14 @@ namespace dsh::agent {
 struct WakeupDeliveryOutcome {
   std::string session_id;
   std::string message_id;
+};
+
+// 新建会话的投递目标：workspace_id 非空时归属该工作区并以其默认环境主目录为 cwd；
+// workspace_id 为空时按 cwd 创建且不归入任何工作区，cwd 缺省沿用 Host 默认项目目录。
+struct WakeupDestination {
+  std::string workspace_id;
+  std::optional<std::string> cwd;
+  std::optional<std::string> agent_preset;
 };
 
 enum class TargetSessionCheck : uint8_t {
@@ -37,11 +46,13 @@ public:
   // 创建或复用保留会话（供 Schedule target == new_once / new 使用），投递消息并驱动运行
   virtual Result<WakeupDeliveryOutcome> wakeOrCreateSession(
       std::string_view reserved_session_id,
-      const std::optional<std::string>& cwd,
-      const std::optional<std::string>& agent_preset,
+      const WakeupDestination& destination,
       std::string session_title,
       std::string text,
       nlohmann::json source) = 0;
+
+  // 当前宿主的工作区注册表；无头宿主未装配注册表时返回空
+  virtual std::shared_ptr<WorkspaceRegistry> workspaceRegistry() const { return nullptr; }
 
   // 向已处于内存活跃态的会话静默注入上下文通知（不唤醒冷会话、不主动拉起新轮次）
   virtual void injectSessionNotice(std::string_view /*session_id*/,

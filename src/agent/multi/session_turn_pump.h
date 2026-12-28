@@ -48,11 +48,12 @@ public:
 
   Result<WakeupDeliveryOutcome> wakeOrCreateSession(
       std::string_view reserved_session_id,
-      const std::optional<std::string>& cwd,
-      const std::optional<std::string>& agent_preset,
+      const WakeupDestination& destination,
       std::string session_title,
       std::string text,
       nlohmann::json source) override;
+
+  std::shared_ptr<WorkspaceRegistry> workspaceRegistry() const override;
 
   void injectSessionNotice(std::string_view session_id,
                            std::string text,

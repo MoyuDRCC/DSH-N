@@ -177,8 +177,7 @@ Result<WakeupDeliveryOutcome> SessionTurnPump::wakeSession(
 
 Result<WakeupDeliveryOutcome> SessionTurnPump::wakeOrCreateSession(
     std::string_view reserved_session_id,
-    const std::optional<std::string>& cwd,
-    const std::optional<std::string>& agent_preset,
+    const WakeupDestination& destination,
     std::string session_title,
     std::string text,
     nlohmann::json source) {
@@ -194,6 +193,15 @@ Result<WakeupDeliveryOutcome> SessionTurnPump::wakeOrCreateSession(
                               ? ("session-" + crypto::randomUuidV4())
                               : std::string(reserved_session_id);
 
+  std::shared_ptr<WorkspaceRegistry> registry;
+  if (!destination.workspace_id.empty()) {
+    registry = workspaceRegistry();
+    if (!registry || !registry->isOpen()) {
+      return Error::make(ErrorDomain::Tool, "session/workspace-attach-failed",
+                         "workspace registry is unavailable");
+    }
+  }
+
   std::shared_ptr<AgentLoop> loop;
   if (auto existing = session_mgr_->attachSessionById(sid)) {
     loop = existing.value();
@@ -204,15 +212,15 @@ Result<WakeupDeliveryOutcome> SessionTurnPump::wakeOrCreateSession(
     hdr.id = sid;
     hdr.created_at_ms = nowEpochMs();
     AgentOptions opts = session_mgr_->defaultAgentOptions();
-    if (cwd.has_value() && !cwd->empty()) {
-      hdr.cwd = *cwd;
-      opts.workspace_root = *cwd;
+    if (destination.cwd.has_value() && !destination.cwd->empty()) {
+      hdr.cwd = *destination.cwd;
+      opts.workspace_root = *destination.cwd;
     } else if (!opts.workspace_root.empty()) {
       hdr.cwd = opts.workspace_root;
     }
-    if (agent_preset.has_value() && !agent_preset->empty()) {
-      hdr.agent_preset = *agent_preset;
-      opts.preset = *agent_preset;
+    if (destination.agent_preset.has_value() && !destination.agent_preset->empty()) {
+      hdr.agent_preset = *destination.agent_preset;
+      opts.preset = *destination.agent_preset;
     } else if (!opts.preset.empty()) {
       hdr.agent_preset = opts.preset;
     }
@@ -226,11 +234,23 @@ Result<WakeupDeliveryOutcome> SessionTurnPump::wakeOrCreateSession(
     }
   }
 
+  if (registry) {
+    auto attached = registry->attachSession(destination.workspace_id, sid);
+    if (!attached) {
+      return Error::make(ErrorDomain::Tool, "session/workspace-attach-failed", attached.error().message);
+    }
+  }
+
   const bool allow_wake_cancelled = !isPassiveBackgroundWakeSource(source);
   std::string msg_id = loop->enqueueMessageWithSource(
       std::move(text), std::move(source), InboxTarget::NextTurn);
   ensurePumpWorkerScheduled(loop, allow_wake_cancelled);
   return WakeupDeliveryOutcome{loop->sessionId(), std::move(msg_id)};
+}
+
+std::shared_ptr<WorkspaceRegistry> SessionTurnPump::workspaceRegistry() const {
+  if (!session_mgr_) return nullptr;
+  return session_mgr_->defaultAgentOptions().workspace_registry;
 }
 
 void SessionTurnPump::injectSessionNotice(std::string_view session_id,

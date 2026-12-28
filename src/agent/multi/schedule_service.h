@@ -3,6 +3,7 @@
 #include "agent/multi/cron_rrule.h"
 #include "agent/multi/subagent.h"
 #include "agent/wakeup_driver.h"
+#include "agent/workspace/workspace_registry.h"
 #include "base/event_bus.h"
 #include "base/result.h"
 
@@ -39,11 +40,19 @@ struct ScheduleDeliveryLimits {
 struct ScheduleTargetSpec {
   std::string kind = "session";  // "session" | "new_once" | "new"
   std::string session_id;
+  // 请求态为 cwd；存储态为 legacy create.cwd 或 destination.directory.cwd
   std::optional<std::string> create_cwd;
   std::optional<std::string> create_preset;
+  // 空串表示尚未解析的创建/编辑请求；存储态为 legacy|workspace|directory|default
+  std::string destination_kind;
+  // 请求态 workspaceId；存储态 destination.workspaceId
+  std::optional<std::string> workspace_id;
 
-  nlohmann::json toJson() const;
-  static ScheduleTargetSpec fromJson(const nlohmann::json& j, std::string_view task_id);
+  // 上游 scheduleTaskSchema.strict 形状：仅写入 destination 或 legacy create 字段
+  nlohmann::json toStoredJson() const;
+  // 上游 publicTarget 展开：管理 API/模型工具输出用，不回写存储
+  nlohmann::json toPublicJson() const;
+  static Result<ScheduleTargetSpec> fromStoredJson(const nlohmann::json& j, std::string_view task_id);
 };
 
 struct ScheduleDeliveryEntry {
@@ -98,7 +107,7 @@ struct ScheduleRecord {
 // EventBus 通知：定时调度列表或运行时占位态发生变更（供桌面端 UI 实时同步刷新）
 struct SchedulesChangedNotice {};
 
-// 兼容 storages/schedule.json (v2) 的全功能七态日程服务
+// 兼容读取 v1/v2、严格写入 storages/schedule.json v3 的全功能七态日程服务
 class ScheduleService {
 public:
   ScheduleService(std::filesystem::path storages_dir,
@@ -111,6 +120,9 @@ public:
   void setArchivedSessionChecker(std::function<bool(std::string_view)> checker);
   void loadFromDisk(std::string_view default_session_id = "default", bool start_timer = true);
   void stop();
+
+  // 查询调用者会话所属工作区 id（供日程工具按 workspaceId 映射创建目标）
+  std::optional<std::string> workspaceIdForSession(std::string_view session_id) const;
 
   ScheduleDeliveryLimits deliveryLimits() const noexcept;
 
@@ -193,9 +205,29 @@ private:
   void populateRuntimeFieldsLocked(ScheduleRecord& r, int64_t now_ms) const;
   int64_t nextAdmissionAtMsLocked(const ScheduleRecord& r) const;
   bool isSessionArchived(std::string_view session_id) const;
+  std::shared_ptr<WorkspaceRegistry> workspaceRegistry() const;
+  // 将请求态创建值映射为存储态 destination，并校验字段组合/空串
+  Result<ScheduleTargetSpec> resolveRequestTarget(const ScheduleTargetSpec& request) const;
+  // 校验目标可用性：create/edit 缺失 workspace -> invalid_rule；投递缺失 -> workspace/not-found
+  Result<void> validateWorkspaceTarget(const ScheduleTargetSpec& target, bool for_delivery) const;
   Result<void> validateTarget(const ScheduleTargetSpec& target,
                               const std::shared_ptr<ISessionWakeupDriver>& driver,
                               bool for_delivery) const;
+  // 把已装载/已初始化的存储目标解析为新建会话目标（含 legacy 目录的唯一工作区兜底）
+  Result<WakeupDestination> resolveDeliveryDestination(
+      const ScheduleTargetSpec& target,
+      const std::shared_ptr<const WorkspaceRegistrySnapshot>& snapshot) const;
+  struct WorkspaceDirectoryMatch {
+    bool inspected = false;
+    std::vector<std::string> workspace_ids;
+  };
+  WorkspaceDirectoryMatch workspacesStartingIn(
+      const std::shared_ptr<const WorkspaceRegistrySnapshot>& snapshot,
+      std::string_view directory) const;
+  // 上游 adoptWorkspaceTargets：每进程成功执行一次，仅改写 legacy create.cwd 且唯一匹配的行
+  void tryAdoptWorkspaceTargets();
+  // 新建目标在首次投递前持久化 pendingDelivery.targetSessionId，写失败不改内存
+  Result<std::string> ensurePendingDelivery(std::string_view task_id, std::string_view expected_updated_at);
   void reconcileIdleSlots() const;
   void onSessionMaybeIdle(std::string_view session_id);
   void notifyInvolvedSessions(const ScheduleRecord& task,
@@ -206,7 +238,7 @@ private:
                                     std::optional<std::string_view> observation_text);
   void ensureWorkerStartedLocked();
   void timerLoop();
-  void persistLocked() const;
+  Result<void> persistRecordsLocked(const std::vector<ScheduleRecord>& records) const;
   void notifyChanged() const;
 
   std::filesystem::path storages_dir_;
@@ -231,6 +263,7 @@ private:
   bool started_ = false;
   bool stopping_ = false;
   bool corrupt_storage_on_load_ = false;
+  bool targets_adopted_ = false;
 };
 
 }  // namespace dsh::agent

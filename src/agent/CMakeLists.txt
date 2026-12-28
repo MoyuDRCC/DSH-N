@@ -37,6 +37,7 @@ add_library(dsh_agent STATIC
   multi/rrule_eval.cpp
   multi/cron_rrule.cpp
   multi/schedule_delivery.cpp
+  multi/schedule_storage.cpp
   multi/schedule_service.cpp
 )
 add_library(dsh::agent ALIAS dsh_agent)

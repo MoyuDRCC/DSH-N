@@ -228,8 +228,7 @@ public:
 
   dsh::Result<dsh::agent::WakeupDeliveryOutcome> wakeOrCreateSession(
       std::string_view reserved_session_id,
-      const std::optional<std::string>& /*cwd*/,
-      const std::optional<std::string>& /*agent_preset*/,
+      const dsh::agent::WakeupDestination& /*destination*/,
       std::string /*session_title*/,
       std::string text,
       nlohmann::json source) override {
