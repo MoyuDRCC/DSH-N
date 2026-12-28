@@ -8,11 +8,32 @@ using namespace detail;
 
 std::shared_ptr<HarnessSdkServer::OwnedSessionRecord> HarnessSdkServer::getOrCreateSession(
     const std::string& session_id) {
+  std::shared_ptr<OwnedSessionRecord> rec;
   {
     std::scoped_lock lk(state_mu_);
     if (auto it = sessions_.find(session_id); it != sessions_.end()) {
-      return it->second;
+      rec = it->second;
     }
+  }
+  if (rec) {
+    if (rec->loop && rec->loop->writeHandleValid()) return rec;
+    // 追加失败关闭写句柄后，沿用原选项重开日志并重绑流回调，使下一次 prompt/query 能重试
+    if (!rec->loop) return openOrResumeSession(session_id, true);
+    const auto old_opts = rec->loop->options();
+    const auto old_log = rec->loop->logPath();
+    if (rec->stream_sub_id != 0) {
+      rec->loop->unsubscribeStream(rec->stream_sub_id);
+      rec->stream_sub_id = 0;
+    }
+    rec->loop->setApprovalCallback(nullptr);
+    rec->loop->setInteractionGate(nullptr);
+    // 先释放旧实例引用，挂载路径才能回收其租约槽位并重新打开写句柄。
+    rec->loop.reset();
+    auto fresh = deps_.session_mgr->attachForWrite(old_log, old_opts);
+    if (!fresh) throw JsonRpcErrorException::internalError(fresh.error().message);
+    rec->loop = fresh.value();
+    bindSessionCallbacks(rec);
+    return rec;
   }
   const bool exists_on_disk = deps_.session_mgr && deps_.session_mgr->findKnownLogPath(session_id).has_value();
   return openOrResumeSession(session_id, exists_on_disk);

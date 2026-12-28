@@ -794,6 +794,19 @@ nlohmann::json AcpServer::handleSessionPrompt(const nlohmann::json& params, std:
   parseAcpPromptBlocks(
       params["prompt"], img_enabled, deps_.attachment_store.get(), prompt_text, extra_blocks);
 
+  // 上一轮追加失败会关闭写句柄：这里重开同一个会话并沿用原选项，保证本轮重试能落盘
+  if (!rec->loop || !rec->loop->writeHandleValid()) {
+    if (!rec->loop) throw JsonRpcErrorException::internalError("ACP session has no live runtime");
+    const auto old_opts = rec->loop->options();
+    const auto old_log = rec->loop->logPath();
+    // 先释放旧实例引用，挂载路径才能回收其租约槽位并重新打开写句柄。
+    rec->loop.reset();
+    auto fresh = deps_.session_mgr->attachForWrite(old_log, old_opts);
+    if (!fresh) throw JsonRpcErrorException::internalError(fresh.error().message);
+    rec->loop = fresh.value();
+    bindAcpApprovalCallback(rec);
+  }
+
   (void)rec->loop->enqueueMessage(
       std::move(prompt_text), agent::InboxTarget::NextTurn, std::move(extra_blocks));
 

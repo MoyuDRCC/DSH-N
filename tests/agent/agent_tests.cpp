@@ -613,6 +613,39 @@ void testLruSessionManager() {
   }
   // 严格遵守 LRU 上限 = 2，不让非活跃大日志撑爆内存
   CHECK(mgr.residentCount() == 2);
+
+  // 追加失败关闭写句柄后，下一轮挂载必须摘除失效实例并重开写句柄，而不是复用死句柄。
+  dsh::compat::SessionHeader retry_hdr;
+  retry_hdr.id = "closed-handle-retry";
+  retry_hdr.created_at_ms = 2000;
+  dsh::agent::AgentOptions retry_opts;
+  auto retry_created = mgr.createAndAttach(retry_hdr, retry_opts);
+  CHECK(retry_created.ok());
+  if (retry_created.ok()) {
+    // 移走结果中的唯一持有引用，模拟调用方释放旧实例后下一轮重挂载
+    auto dead_loop = std::move(retry_created.value());
+    CHECK(dead_loop->writeHandleValid() && mgr.findLiveSession(retry_hdr.id) == dead_loop);
+    const auto log_path = dead_loop->logPath();
+    std::filesystem::permissions(log_path, std::filesystem::perms::owner_read,
+                                 std::filesystem::perm_options::replace);
+    auto failed = dead_loop->appendDomainEvent("environment/change", nlohmann::json{{"id", "env-retry"}});
+    std::filesystem::permissions(log_path, std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::replace);
+    CHECK(!failed.ok());
+    CHECK(!dead_loop->writeHandleValid());
+    CHECK(mgr.findLiveSession(retry_hdr.id) == nullptr);
+    dead_loop.reset();
+    auto reattached = mgr.attachForWrite(log_path, retry_opts);
+    CHECK(reattached.ok());
+    if (reattached.ok()) {
+      CHECK(reattached.value()->writeHandleValid());
+      CHECK(reattached.value()->currentEnvironmentId().empty());
+      auto written = reattached.value()->appendDomainEvent("environment/change", nlohmann::json{{"id", "env-retry"}});
+      CHECK(written.ok());
+      CHECK(reattached.value()->currentEnvironmentId() == "env-retry");
+      CHECK(mgr.findLiveSession(retry_hdr.id) == reattached.value());
+    }
+  }
 }
 
 void testSessionCreatedNoticeCreatorWorkspace() {

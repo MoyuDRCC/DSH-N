@@ -169,11 +169,21 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::attachForWrite(const std::fil
   const std::wstring flight_key = (ec ? log_path : norm_path).wstring();
 
   // 按会话日志路径单飞合并并发挂载请求，避免前后台同时调用 openForWrite 抢占租约报 LEASE_HELD
+  std::vector<EvictedResident> revoked;
   {
     std::unique_lock lk(mu_);
     attach_cv_.wait(lk, [&]() { return !in_flight_attaches_.contains(flight_key); });
     for (auto& [sid, entry] : entries_) {
       if (entry.live_agent && (entry.summary.log_path == log_path || entry.summary.log_path == norm_path)) {
+        if (!entry.live_agent->writeHandleValid()) {
+          // 追加失败已关闭写句柄：摘除失效实例，下一次挂载重开写句柄后重试
+          EvictedResident ev;
+          ev.session_id = entry.session_id;
+          ev.live_agent = std::move(entry.live_agent);
+          entry.state = ResidencyState::MetadataOnly;
+          revoked.push_back(std::move(ev));
+          continue;
+        }
         entry.live_agent->setPreset(opts.preset);
         if (opts.interaction_gate) entry.live_agent->setInteractionGate(opts.interaction_gate);
         touchLruLocked(sid);
@@ -182,6 +192,7 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::attachForWrite(const std::fil
     }
     in_flight_attaches_.insert(flight_key);
   }
+  finishEvictionsUnlocked(std::move(revoked), true);
 
   struct FlightReleaseGuard {
     SessionManager* self;
@@ -208,13 +219,23 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::attachForWrite(const std::fil
     std::scoped_lock lk(mu_);
     auto it = entries_.find(id);
     if (it != entries_.end() && it->second.live_agent) {
-      it->second.live_agent->setPreset(opts.preset);
-      if (opts.interaction_gate) it->second.live_agent->setInteractionGate(opts.interaction_gate);
-      touchLruLocked(id);
-      return it->second.live_agent;
+      if (!it->second.live_agent->writeHandleValid()) {
+        EvictedResident ev;
+        ev.session_id = it->second.session_id;
+        ev.live_agent = std::move(it->second.live_agent);
+        it->second.state = ResidencyState::MetadataOnly;
+        pre_evicted.push_back(std::move(ev));
+      } else {
+        it->second.live_agent->setPreset(opts.preset);
+        if (opts.interaction_gate) it->second.live_agent->setInteractionGate(opts.interaction_gate);
+        touchLruLocked(id);
+        return it->second.live_agent;
+      }
     }
     // 为即将挂载的实例预留空间，排除当前正在挂载的会话避免误淘汰自身 cold_log
-    pre_evicted = collectLruEvictionsLocked(1, id);
+    auto evicted = collectLruEvictionsLocked(1, id);
+    pre_evicted.insert(pre_evicted.end(), std::make_move_iterator(evicted.begin()),
+                       std::make_move_iterator(evicted.end()));
     resolver_copy = world_resolver_;
     gate_copy = interaction_gate_;
     approval_cb_copy = default_approval_cb_;
@@ -402,7 +423,8 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::createAndAttach(
 std::shared_ptr<AgentLoop> SessionManager::findLiveSession(std::string_view session_id) const {
   std::scoped_lock lk(mu_);
   auto it = entries_.find(std::string(session_id));
-  if (it != entries_.end()) return it->second.live_agent;
+  if (it != entries_.end() && it->second.live_agent && it->second.live_agent->writeHandleValid())
+    return it->second.live_agent;
   return nullptr;
 }
 

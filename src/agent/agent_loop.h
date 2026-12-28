@@ -146,6 +146,7 @@ public:
   const std::string& sessionId() const noexcept { return write_handle_.header().id; }
   const compat::SessionHeader& sessionHeader() const noexcept { return write_handle_.header(); }
   const std::filesystem::path& logPath() const noexcept { return write_handle_.logPath(); }
+  bool writeHandleValid() const noexcept { return write_handle_.valid(); }
   AgentStatus status() const noexcept { return status_.load(std::memory_order_seq_cst); }
   bool planMode() const noexcept { return plan_mode_.load(std::memory_order_acquire); }
   bool planEntered() const noexcept { return plan_entered_.load(std::memory_order_acquire); }
