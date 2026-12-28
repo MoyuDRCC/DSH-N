@@ -295,6 +295,7 @@ constexpr NativeSlotDef kNativeSlots[] = {
     {"sidebar.workspaces.directoryFlow", "", SlotGroup::SurfaceReact, false, false, 1},
     {"sidechat.conversation", "", SlotGroup::SurfaceReact, false, true, 1},
     {"tool.call.images", "", SlotGroup::SurfaceReact, false, true, 1},
+    {"workspace.dialogs.directoryFlow", "", SlotGroup::SurfaceReact, false, false, 1},
     {"workspace.picker.directoryFlow", "", SlotGroup::SurfaceReact, false, false, 1},
 };
 

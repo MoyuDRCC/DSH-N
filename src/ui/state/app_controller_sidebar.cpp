@@ -475,12 +475,38 @@ float AppController::revealFlashProgress(const std::string& session_id, double n
 
 void AppController::openWorkspaceModal(const std::string& workspace_key, SidebarModalKind kind) {
   for (const auto& g : workspace_groups_) {
-    if (g.key == workspace_key) {
-      sidebar_action_modal_.kind = kind;
-      sidebar_action_modal_.target_id = g.workspace_id;
-      sidebar_action_modal_.target_key = g.key;
-      sidebar_action_modal_.current_name = g.name;
-      sidebar_action_modal_.detail = formatAbbreviatedPath(g.path);
+    if (g.key == workspace_key || (!g.workspace_id.empty() && g.workspace_id == workspace_key)) {
+      SidebarActionModal modal;
+      modal.kind = kind;
+      modal.target_id = g.workspace_id;
+      modal.target_key = g.key;
+      modal.current_name = g.name;
+      modal.detail = formatAbbreviatedPath(g.path);
+      if (kind == SidebarModalKind::EditWorkspace && workspace_registry_ && workspace_registry_->isOpen()) {
+        auto snap = workspace_registry_->snapshot();
+        auto wit = snap->workspaces.find(g.workspace_id);
+        if (wit != snap->workspaces.end()) {
+          modal.environment_id = wit->second.default_environment_id;
+          auto eit = snap->environments.find(modal.environment_id);
+          bool has_ssh_resource = false;
+          if (eit != snap->environments.end()) {
+            std::vector<agent::DirectoryResource> checks;
+            for (const auto& res : eit->second.resources) {
+              if (res.kind != "dir") continue;
+              if (res.path.rfind("ssh://", 0) == 0) has_ssh_resource = true;
+              modal.directories.push_back(SidebarDirectoryEntry{res.path, true});
+              checks.push_back(agent::DirectoryResource{res.kind, res.path});
+            }
+            auto checked = workspace_registry_->checkResources(checks);
+            if (checked) {
+              for (size_t i = 0; i < checked.value().items.size() && i < modal.directories.size(); ++i)
+                modal.directories[i].available = checked.value().items[i].available;
+            }
+          }
+          modal.folders_editable = !has_ssh_resource && g.path.rfind("ssh://", 0) != 0;
+        }
+      }
+      sidebar_action_modal_ = std::move(modal);
       notifyUiChanged();
       return;
     }
@@ -491,24 +517,56 @@ void AppController::ensureKnownWorkspace(const std::string&) {
   // 兼容旧调用点：工作区只能由 Registry::create 创建，不再按 cwd 自行建 id 或补写快照。
 }
 
-void AppController::openRenameWorkspaceModal(const std::string& workspace_key) {
-  openWorkspaceModal(workspace_key, SidebarModalKind::RenameWorkspace);
+void AppController::openEditWorkspaceModal(const std::string& workspace_ref) {
+  openWorkspaceModal(workspace_ref, SidebarModalKind::EditWorkspace);
 }
 
-void AppController::confirmRenameWorkspace(std::wstring new_name) {
-  const std::string key = sidebar_action_modal_.target_key;
-  const std::string ws_id = sidebar_action_modal_.target_id;
-  sidebar_action_modal_ = {};
+Result<void> AppController::saveWorkspaceEdit(const std::string& workspace_id, std::wstring new_name,
+                                              const std::vector<std::string>& folder_paths) {
   while (!new_name.empty() && std::iswspace(new_name.front())) new_name.erase(new_name.begin());
   while (!new_name.empty() && std::iswspace(new_name.back())) new_name.pop_back();
-  if ((key.empty() && ws_id.empty()) || new_name.empty()) { notifyUiChanged(); return; }
-  auto target = ws_id.empty() ? resolveWorkspaceRef(key) : Result<std::string>(ws_id);
-  if (!target) { showSidebarToast(utf::utf8ToWide(target.error().message), ToastTone::Warning); notifyUiChanged(); return; }
-  auto renamed = workspace_registry_->rename(target.value(), utf::wideToUtf8(new_name));
-  if (!renamed) { showSidebarToast(utf::utf8ToWide(renamed.error().message), ToastTone::Warning); notifyUiChanged(); return; }
+  if (!workspace_registry_ || !workspace_registry_->isOpen())
+    return Error::make(ErrorDomain::Format, "WORKSPACE_REGISTRY_NOT_OPENED", "workspace registry is not opened");
+  if (workspace_id.empty() || new_name.empty())
+    return Error::make(ErrorDomain::Format, "workspace/invalid-name", "workspace id and name are required");
+  auto snap = workspace_registry_->snapshot();
+  auto wit = snap->workspaces.find(workspace_id);
+  if (wit == snap->workspaces.end())
+    return Error::make(ErrorDomain::Format, "workspace-not-found", "workspace '" + workspace_id + "' not found");
+  const std::string title_utf8 = utf::wideToUtf8(new_name);
+  if (title_utf8 != wit->second.title) {
+    auto renamed = workspace_registry_->rename(workspace_id, title_utf8);
+    if (!renamed) return renamed.error();
+  }
+  if (!folder_paths.empty()) {
+    bool same = false;
+    auto eit = snap->environments.find(wit->second.default_environment_id);
+    if (eit != snap->environments.end()) {
+      same = eit->second.resources.size() == folder_paths.size();
+      for (size_t i = 0; same && i < folder_paths.size(); ++i)
+        same = eit->second.resources[i].kind == "dir" && eit->second.resources[i].path == folder_paths[i];
+    }
+    if (!same) {
+      std::vector<agent::DirectoryResource> resources;
+      resources.reserve(folder_paths.size());
+      for (const auto& path : folder_paths) resources.push_back(agent::DirectoryResource{"dir", path});
+      auto updated = workspace_registry_->updateEnvironment(wit->second.default_environment_id, std::move(resources));
+      if (!updated) return updated.error();
+    }
+  }
   refreshWorkspaceStateFromRegistry();
   bumpSidebarSearchRev();
-  showSidebarToast(std::wstring(tr(L"工作区名称已更新", L"Workspace renamed")), ToastTone::Success);
+  showSidebarToast(std::wstring(tr(L"工作区已更新", L"Workspace updated")), ToastTone::Success);
+  return Result<void>::success();
+}
+
+std::vector<std::string> AppController::unavailableWorkspaceFolders(const std::vector<std::string>& folder_paths) const {
+  if (!workspace_registry_ || !workspace_registry_->isOpen()) return {};
+  std::vector<agent::DirectoryResource> resources;
+  resources.reserve(folder_paths.size());
+  for (const auto& path : folder_paths) resources.push_back(agent::DirectoryResource{"dir", path});
+  auto checked = workspace_registry_->checkResources(resources);
+  return checked ? checked.value().unavailable : std::vector<std::string>{};
 }
 
 void AppController::openDeleteWorkspaceModal(const std::string& workspace_key) {

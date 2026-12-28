@@ -65,6 +65,16 @@ SessionPanelSnapshot buildSessionPanelSnapshot(const SessionActivityInputs& in) 
     sec.order = 0;
     sec.label = en ? L"Environment" : L"环境";
     sec.activity = false;
+    if (!in.workspace_id.empty() && !in.workspace_name.empty()) {
+      SessionPanelRow row;
+      row.id = "workspace-environment";
+      row.title = in.workspace_name;
+      row.workspace_id = in.workspace_id;
+      row.may_edit_workspace = true;
+      row.status = SessionActivityStatus::Inactive;
+      row.clickable = false;
+      sec.rows.push_back(std::move(row));
+    }
     const std::string& effective_dir = !in.environment_cwd.empty() ? in.environment_cwd : in.workspace_utf8;
     if (!effective_dir.empty()) {
       // 先按 home 缩写，再从缩写后的路径切名称/父目录；原始绝对路径只留给菜单动作。

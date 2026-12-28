@@ -8,10 +8,14 @@
 #include "ui/views/inspect/inspect_views.h"
 #include "ui/views/shell/crash_recovery_view.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace dsh::ui {
 
@@ -432,52 +436,217 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
   // 7) 远程 SSH 工作区目录选择模态窗
   renderSshWorkspaceModal(ctrl);
 
-  // 8) 左侧栏工作区重命名 / 删除确认 / 停止运行并归档确认弹窗
+  // 8) 左侧栏编辑工作区 / 删除确认 / 停止运行并归档确认弹窗
   const auto& sm = ctrl->sidebarActionModal();
-  auto ws_rename_buf = el::ui::UseState(std::wstring{});
-  auto ws_rename_key = el::ui::UseState(std::string{});
-  if (sm.kind == SidebarModalKind::RenameWorkspace && ws_rename_key.peek() != sm.target_key) {
-    ws_rename_key.set(sm.target_key);
-    ws_rename_buf.set(sm.current_name);
-  } else if (sm.kind != SidebarModalKind::RenameWorkspace && !ws_rename_key.peek().empty()) {
-    ws_rename_key.set(std::string{});
+  auto ws_edit_key = el::ui::UseState(std::string{});
+  auto ws_edit_name = el::ui::UseState(std::wstring{});
+  auto ws_edit_dirs = el::ui::UseState(std::vector<std::string>{});
+  auto ws_edit_unavailable = el::ui::UseState(std::vector<std::string>{});
+  auto ws_edit_error = el::ui::UseState(std::wstring{});
+  if (sm.kind == SidebarModalKind::EditWorkspace && ws_edit_key.peek() != sm.target_key) {
+    ws_edit_key.set(sm.target_key);
+    ws_edit_name.set(sm.current_name);
+    std::vector<std::string> dirs;
+    std::vector<std::string> unavailable;
+    for (const auto& d : sm.directories) {
+      dirs.push_back(d.path);
+      if (!d.available) unavailable.push_back(d.path);
+    }
+    ws_edit_dirs.set(std::move(dirs));
+    ws_edit_unavailable.set(std::move(unavailable));
+    ws_edit_error.set(std::wstring{});
+  } else if (sm.kind != SidebarModalKind::EditWorkspace && !ws_edit_key.peek().empty()) {
+    ws_edit_key.set(std::string{});
   }
 
-  el::ui::DialogProps wrp;
-  wrp.title = ctrl->tr(L"重命名工作区", L"Rename workspace");
-  wrp.width = 380.f;
-  wrp.titleWeight = 500;
-  wrp.onClose = [ctrl]() { ctrl->closeSidebarActionModal(); };
+  auto ws_folder_parts = [](const std::string& path) {
+    std::filesystem::path p(utf::utf8ToWide(path));
+    std::wstring parent = p.parent_path().wstring();
+    std::wstring leaf = p.filename().wstring();
+    if (leaf.empty()) leaf = parent;
+    return std::make_pair(std::move(leaf), std::move(parent));
+  };
+  auto ws_save_edit = [ctrl, ws_edit_name, ws_edit_dirs, ws_edit_unavailable, ws_edit_error]() mutable {
+    const auto& cur = ctrl->sidebarActionModal();
+    auto res = ctrl->saveWorkspaceEdit(cur.target_id, ws_edit_name.peek(), ws_edit_dirs.peek());
+    if (res) {
+      ctrl->closeSidebarActionModal();
+      return;
+    }
+    const std::string& code = res.error().code;
+    std::wstring msg;
+    if (code == "environment-resources-invalid") {
+      const auto& dirs = ws_edit_dirs.peek();
+      const auto& unavailable = ws_edit_unavailable.peek();
+      bool any_unavailable = false;
+      for (const auto& path : dirs) {
+        if (std::find(unavailable.begin(), unavailable.end(), path) != unavailable.end()) {
+          any_unavailable = true;
+          break;
+        }
+      }
+      msg = any_unavailable ? std::wstring(ctrl->tr(L"请先移除或更换不可用的文件夹", L"Remove or replace the unavailable folders first"))
+                            : std::wstring(ctrl->tr(L"文件夹列表无效：请确认每个目录都存在且不重复",
+                                                    L"The folder list is not valid: every folder must exist and be listed once"));
+      ws_edit_unavailable.set(ctrl->unavailableWorkspaceFolders(dirs));
+    } else if (code == "workspace-not-found" || code == "environment-not-found") {
+      msg = std::wstring(ctrl->tr(L"工作区或环境已不存在", L"The workspace or its environment no longer exists"));
+    } else {
+      msg = utf::utf8ToWide(res.error().message);
+    }
+    ws_edit_error.set(std::move(msg));
+    ctrl->requestRecompose();
+  };
+
+  el::ui::DialogProps wep;
+  wep.title = ctrl->tr(L"编辑工作区", L"Edit workspace");
+  wep.width = 480.f;
+  wep.titleWeight = 500;
+  wep.onClose = [ctrl]() { ctrl->closeSidebarActionModal(); };
   el::ui::Dialog(
-      wrp,
+      wep,
       [&]() {
         el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
-          if (!sm.detail.empty()) {
-            el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
-            df.size = 12.f;
-            el::ui::TextProps dp{sm.detail, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
-            dp.fontSpec = &df;
-            dp.ellipsis = true;
-            dp.maxLines = 1;
-            el::ui::Text(dp, el::Mod().fillMaxWidth());
-          }
+          const std::wstring name_now = ws_edit_name.get();
           el::ui::InputProps in;
-          in.value = ws_rename_buf.get();
+          in.value = name_now;
           in.placeholder = ctrl->tr(L"输入工作区显示名称…", L"Enter workspace name…");
           in.autoFocus = true;
           in.selectAllOnFocus = true;
-          in.onChange = [ws_rename_buf](std::wstring v) mutable { ws_rename_buf.set(std::move(v)); };
-          in.onKeyDown = [ctrl, ws_rename_buf](el::Event& ev) mutable -> bool {
+          in.onChange = [ws_edit_name, ws_edit_error](std::wstring v) mutable {
+            ws_edit_name.set(std::move(v));
+            ws_edit_error.set(std::wstring{});
+          };
+          in.onKeyDown = [ws_save_edit](el::Event& ev) mutable -> bool {
             if (ev.vk == el::Key::kEnter) {
-              ctrl->confirmRenameWorkspace(ws_rename_buf.peek());
+              ws_save_edit();
               return true;
             }
             return false;
           };
           el::ui::Input(in, el::Mod().fillMaxWidth());
+
+          el::FontSpec lf = el::Tok::font(el::Tk::kFontBase);
+          lf.size = 12.f;
+          el::ui::TextProps lp{ctrl->tr(L"文件夹", L"Folders"), el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+          lp.fontSpec = &lf;
+          el::ui::Text(lp);
+
+          const auto dirs = ws_edit_dirs.get();
+          const auto unavailable = ws_edit_unavailable.get();
+          if (dirs.empty() && !sm.directories.empty()) {
+            el::ui::Text(el::ui::TextProps{utf::utf8ToWide(sm.directories.front().path), el::Tk::kFontBase,
+                                           el::Tk::kColorTextSecondary},
+                         el::Mod().fillMaxWidth());
+          }
+          for (size_t i = 0; i < dirs.size(); ++i) {
+            const std::string& path = dirs[i];
+            const bool missing = std::find(unavailable.begin(), unavailable.end(), path) != unavailable.end();
+            auto [leaf, parent] = ws_folder_parts(path);
+            el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
+              renderDshIcon(missing ? DshIcon::WarningTriangle : DshIcon::FolderClosed, 14.f,
+                            missing ? pal.warning : pal.text_secondary);
+              el::FontSpec nf = el::Tok::font(el::Tk::kFontBase);
+              nf.size = 13.f;
+              el::ui::TextProps np{leaf, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+              np.fontSpec = &nf;
+              np.maxLines = 1;
+              np.ellipsis = true;
+              el::ui::Text(np, el::Mod().growWeight(1.f));
+              if (missing) {
+                el::ui::TextProps mtp{ctrl->tr(L"不可用", L"Unavailable"), el::Tk::kFontBase, el::Tk::kColorDanger};
+                mtp.fontSpec = &nf;
+                el::ui::Text(mtp);
+              } else if (!parent.empty()) {
+                el::FontSpec pf = el::Tok::font(el::Tk::kFontBase);
+                pf.size = 12.f;
+                el::ui::TextProps ptp{parent, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+                ptp.fontSpec = &pf;
+                ptp.maxLines = 1;
+                ptp.ellipsis = true;
+                el::ui::Text(ptp, el::Mod().growWeight(1.f));
+              }
+              if (i == 0 && dirs.size() > 1) {
+                el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
+                tf.size = 11.5f;
+                el::ui::TextProps tag{ctrl->tr(L"主目录", L"Main"), el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+                tag.fontSpec = &tf;
+                el::ui::Text(tag, el::Mod().padding(5.f, 1.f).background(pal.bg_subtle).radius(4.f));
+              }
+              if (sm.folders_editable) {
+                if (i > 0) {
+                  el::ui::ButtonProps main_btn;
+                  main_btn.label = ctrl->tr(L"设为主目录", L"Set as main");
+                  main_btn.disabled = missing;
+                  main_btn.onClick = [ws_edit_dirs, path, ws_edit_error]() mutable {
+                    auto next = ws_edit_dirs.peek();
+                    next.erase(std::remove(next.begin(), next.end(), path), next.end());
+                    next.insert(next.begin(), path);
+                    ws_edit_dirs.set(std::move(next));
+                    ws_edit_error.set(std::wstring{});
+                  };
+                  el::ui::Button(main_btn);
+                }
+                if (dirs.size() > 1) {
+                  el::ui::ButtonProps rm_btn;
+                  rm_btn.label = ctrl->tr(L"移除", L"Remove");
+                  rm_btn.onClick = [ws_edit_dirs, path, ws_edit_error]() mutable {
+                    auto next = ws_edit_dirs.peek();
+                    next.erase(std::remove(next.begin(), next.end(), path), next.end());
+                    ws_edit_dirs.set(std::move(next));
+                    ws_edit_error.set(std::wstring{});
+                  };
+                  el::ui::Button(rm_btn);
+                }
+              }
+            });
+          }
+          if (sm.folders_editable) {
+            el::ui::ButtonProps add_btn;
+            add_btn.label = ctrl->tr(L"添加文件夹", L"Add folder");
+            add_btn.onClick = [ctrl, ws_edit_dirs, ws_edit_error, initial = dirs.empty() ? std::string{} : dirs.front()]() mutable {
+              el::ui::FileDialogOptions opt;
+              opt.mode = el::ui::FileDialogMode::OpenDirectory;
+              opt.multiple = false;
+              opt.title = ctrl->tr(L"添加工作区文件夹", L"Add Workspace Folder");
+              if (!initial.empty()) opt.initialDir = std::filesystem::path(utf::utf8ToWide(initial));
+              auto chosen = el::ui::showFileDialog(opt);
+              if (chosen.empty() || chosen.front().empty()) return;
+              const std::string picked = utf::wideToUtf8(chosen.front());
+              auto next = ws_edit_dirs.peek();
+              if (std::find(next.begin(), next.end(), picked) != next.end()) return;
+              next.push_back(picked);
+              ws_edit_dirs.set(std::move(next));
+              ws_edit_error.set(std::wstring{});
+              ctrl->requestRecompose();
+            };
+            el::ui::Button(add_btn);
+            el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
+            hf.size = 11.5f;
+            el::ui::TextProps hint{ctrl->tr(L"主目录是新建会话的起点；其余文件夹作为会话的附加目录。",
+                                            L"The main folder is where new sessions start; the other folders are added to the session's environment."),
+                                   el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+            hint.fontSpec = &hf;
+            el::ui::Text(hint, el::Mod().fillMaxWidth());
+          } else {
+            el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
+            hf.size = 11.5f;
+            el::ui::TextProps hint{ctrl->tr(L"远程工作区的文件夹只能查看，无法在此修改。",
+                                            L"Folders of a remote workspace are read-only here."),
+                                   el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+            hint.fontSpec = &hf;
+            el::ui::Text(hint, el::Mod().fillMaxWidth());
+          }
+          if (!ws_edit_error.get().empty()) {
+            el::ui::Text(el::ui::TextProps{ws_edit_error.get(), el::Tk::kFontBase, el::Tk::kColorDanger},
+                         el::Mod().fillMaxWidth());
+          }
+          if (sm.folders_editable && ctrl->uiPluginHost().seatHasEntries("workspace.dialogs.directoryFlow")) {
+            ctrl->uiPluginHost().renderSeat(pal, "workspace.dialogs.directoryFlow", 36.f);
+          }
         });
       },
-      sm.kind == SidebarModalKind::RenameWorkspace,
+      sm.kind == SidebarModalKind::EditWorkspace,
       [&]() {
         el::ui::Row(el::Mod().gapSize(8.f), [&]() {
           el::ui::ButtonProps cancel;
@@ -488,9 +657,7 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
           el::ui::ButtonProps ok;
           ok.label = ctrl->tr(L"保存", L"Save");
           ok.type = el::ui::ButtonType::Primary;
-          ok.onClick = [ctrl, ws_rename_buf]() mutable {
-            ctrl->confirmRenameWorkspace(ws_rename_buf.peek());
-          };
+          ok.onClick = [ws_save_edit]() mutable { ws_save_edit(); };
           el::ui::Button(ok);
         });
       });

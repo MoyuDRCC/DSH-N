@@ -135,7 +135,11 @@ void renderActivityHoverCardContent(const std::shared_ptr<AppController>& ctrl,
     el::ui::Text(ttp, el::Mod().fillMaxWidth());
 
     el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
-      drawActivityStatusIcon(row.status, pal, row.blocked);
+      if (sec.id == "environment" && row.may_edit_workspace) {
+        renderDshIcon(DshIcon::CubePlaceholder, 14.f, pal.text_tertiary);
+      } else {
+        drawActivityStatusIcon(row.status, pal, row.blocked);
+      }
       el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
       sf.size = 12.f;
       sf.lineHeight = 16.f;
@@ -690,6 +694,8 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                             ip.src = icon_path_w;
                                             ip.fit = el::ui::ImageFit::Contain;
                                             el::ui::Image(ip, el::Mod().fixedWidth(16.f).fixedHeight(16.f).radius(3.f));
+                                          } else if (sec.id == "environment" && row.may_edit_workspace) {
+                                            renderDshIcon(DshIcon::CubePlaceholder, 14.f, pal.text_tertiary);
                                           } else {
                                             drawActivityStatusIcon(row.status, pal, row.blocked);
                                           }
@@ -716,6 +722,22 @@ void renderSessionPanelContent(const std::shared_ptr<AppController>& ctrl,
                                           el::ui::TextProps ttp{row.title, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
                                           ttp.fontSpec = &tf; ttp.maxLines = 1; ttp.ellipsis = true;
                                           el::ui::Text(ttp, el::Mod().growWeight(1.f));
+                                          if (row.may_edit_workspace && !row.workspace_id.empty()) {
+                                            el::ui::Key(0x5EC70001ULL ^ hashStr64(row.workspace_id), [&]() {
+                                              renderDshTooltip(
+                                                  ctrl->tr(L"编辑工作区", L"Edit workspace"),
+                                                  el::Placement::BelowEnd,
+                                                  [&]() {
+                                                    renderRowInlineIconBtn(
+                                                        22.f, DshIcon::EditPen, 14.f,
+                                                        pal.text_tertiary, pal.text_primary,
+                                                        [ctrl, ws_id = row.workspace_id]() {
+                                                          ctrl->openEditWorkspaceModal(ws_id);
+                                                        });
+                                                  },
+                                                  {}, 500);
+                                            });
+                                          }
                                         }
 
                                         // 3) 尾部时长/固定标签 + 可停止任务的确认入口

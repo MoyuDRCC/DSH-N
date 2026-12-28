@@ -217,6 +217,12 @@ SessionPanelSnapshot AppController::buildActiveSessionPanelSnapshot() {
   in.english = isEnglish();
   in.session_id = active_session_id_;
   in.workspace_utf8 = utf::wideToUtf8(active_workspace_w_);
+  if (workspace_registry_) {
+    if (auto owned = workspace_registry_->resolveBySession(active_session_id_)) {
+      in.workspace_id = owned->id;
+      in.workspace_name = utf::utf8ToWide(owned->title);
+    }
+  }
   in.environment_id = active_environment_id_;
   in.environment_cwd = active_environment_cwd_;
   // 完整子代理目录：按响应式记录指纹在后台重建，UI 只读缓存，不在渲染路径同步扫盘。

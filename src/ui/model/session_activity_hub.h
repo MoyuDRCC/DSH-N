@@ -60,6 +60,8 @@ struct SessionPanelRow {
   bool blocked = false;
   bool may_stop = false;        // 只有实际 Running 且有停止权限的任务才为 true
   bool has_output = false;      // jobs 有可展开输出
+  std::string workspace_id;     // environment 行关联工作区（编辑按钮）
+  bool may_edit_workspace = false;
   int64_t duration_ms = 0;      // 有已计算耗时但无绝对起点的来源（如子智能体）
   int64_t total_tokens = 0;
   double fold_weight = 1.0;     // 权重缺省 1；已结束 jobs 为 0
@@ -108,6 +110,8 @@ struct SessionActivityInputs {
   bool english = false;
   std::string session_id;
   std::string workspace_utf8;
+  std::string workspace_id;
+  std::wstring workspace_name;
   std::string environment_id;
   std::string environment_cwd;
   std::string forge_branch;

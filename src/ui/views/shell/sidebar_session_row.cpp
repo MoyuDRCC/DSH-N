@@ -667,7 +667,7 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
 
   auto runWsCmd = [ctrl, key = group.key, ws_id = group.workspace_id, ws_path = group.path,
                    ws_name = utf::wideToUtf8(group.name), resolved_group_id, ws_plugin_menus](const std::wstring& cmd) {
-    if (cmd == L"rename") ctrl->openRenameWorkspaceModal(key);
+    if (cmd == L"edit") ctrl->openEditWorkspaceModal(ws_id.empty() ? key : ws_id);
     else if (cmd == L"reveal") ctrl->revealWorkspaceInExplorer(ws_path);
     else if (cmd == L"archive_all") ctrl->archiveAllSessionsInWorkspace(key);
     else if (cmd == L"delete") ctrl->openDeleteWorkspaceModal(key);
@@ -684,11 +684,11 @@ void renderWorkspaceGroupRow(const std::shared_ptr<AppController>& ctrl,
     }
   };
 
-  // workspace context menu 顺序（重命名 / 在文件夹显示 / 归档所有会话 / [插件菜单] / 分隔+删除工作区）
+  // workspace context menu 顺序（编辑工作区 / 在文件夹显示 / 归档所有会话 / [插件菜单] / 分隔+删除工作区）
   const bool has_unarchived = can_manage && group.has_unarchived_sessions;
   auto ws_specs = std::make_shared<std::vector<SidebarMenuSpec>>();
   ws_specs->reserve(6);
-  ws_specs->push_back({L"rename", std::wstring(ctrl->tr(L"重命名", L"Rename")), DshIcon::EditPen, false, false, {}, false});
+  ws_specs->push_back({L"edit", std::wstring(ctrl->tr(L"编辑工作区…", L"Edit workspace…")), DshIcon::EditPen, false, false, {}, false});
   ws_specs->push_back({L"reveal", std::wstring(ctrl->tr(L"在文件夹显示", L"Show in Folder")), DshIcon::FolderOpen, false, false, {}, !can_reveal});
   ws_specs->push_back({L"archive_all", std::wstring(ctrl->tr(L"归档所有会话", L"Archive all sessions")), DshIcon::ArchiveBox, false, false, {}, !has_unarchived});
   if (ws_plugin_menus && !ws_plugin_menus->empty()) {

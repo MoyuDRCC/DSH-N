@@ -742,8 +742,10 @@ public:
   // 工作区与会话生命周期
   void pickAndAddWorkspaceFolder();
   void addWorkspaceFolder(std::string path);
-  void openRenameWorkspaceModal(const std::string& workspace_key);
-  void confirmRenameWorkspace(std::wstring new_name);
+  void openEditWorkspaceModal(const std::string& workspace_ref);
+  Result<void> saveWorkspaceEdit(const std::string& workspace_id, std::wstring new_name,
+                                 const std::vector<std::string>& folder_paths);
+  std::vector<std::string> unavailableWorkspaceFolders(const std::vector<std::string>& folder_paths) const;
   void revealWorkspaceInExplorer(const std::string& workspace_path);
   struct DirectoryAppEntry {
     std::string id;

@@ -30,9 +30,14 @@ enum class SessionOrderMode : uint8_t { Updated = 0, Manual = 1 };
 
 enum class SidebarModalKind : uint8_t {
   None = 0,
-  RenameWorkspace = 1,
+  EditWorkspace = 1,
   DeleteWorkspace = 2,
   ConfirmStopArchive = 3,
+};
+
+struct SidebarDirectoryEntry {
+  std::string path;
+  bool available = true;
 };
 
 enum class ToastTone : uint8_t { Neutral = 0, Success = 1, Warning = 2 };
@@ -57,6 +62,9 @@ struct SidebarActionModal {
   std::string target_key;     // workspace 归一化路径键
   std::wstring current_name;  // 当前标题/名称
   std::wstring detail;        // 辅助说明或完整路径
+  std::string environment_id;
+  bool folders_editable = false;
+  std::vector<SidebarDirectoryEntry> directories;
   bool has_running = false;
   std::vector<std::wstring> active_schedule_titles;
 };
