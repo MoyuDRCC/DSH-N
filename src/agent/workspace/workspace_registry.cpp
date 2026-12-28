@@ -502,7 +502,6 @@ Result<Workspace> WorkspaceRegistry::create(std::string path, std::optional<std:
   rec.created_at_ms = compat::parseIso8601UtcMs(now); rec.updated_at_ms = rec.created_at_ms;
   next.environments[envId] = env; next.workspaces[w.id] = rec;
   next.initialized = true; next.workspace_ids.insert(next.workspace_ids.begin(), w.id);
-  if (!next.default_workspace_id.has_value() || next.default_workspace_id->empty()) next.default_workspace_id = w.id;
   if (auto wr = store_.save(next); !wr) return wr.error();
   DomainChange change{"workspace", "add", w.id, envId, "", 0};
   std::vector<Handler> handlers; publishLocked(next, change, handlers);

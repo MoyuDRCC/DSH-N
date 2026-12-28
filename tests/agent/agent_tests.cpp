@@ -3882,7 +3882,8 @@ void testWorkspaceV3StorageAndRegistry() {
     CHECK(first.ok() && first.value().title == "main" && first.value().default_environment_id.rfind("env-", 0) == 0);
     std::string id1; if (first.ok()) id1 = first.value().id;
     CHECK(reg.snapshot()->revision == 1 && events == 1 && lastRev == 1);
-    CHECK(reg.snapshot()->default_workspace_id == id1);
+    // rc.1：普通 create 不写 defaultWorkspaceId，该身份只由 initializeDefault 首次使用建立。
+    CHECK(!reg.snapshot()->default_workspace_id.has_value());
     if (!first.ok()) return;
     auto env1 = reg.environment(first.value().default_environment_id); CHECK(env1.has_value() && env1->resources.size() == 1 && env1->resources[0].path == main);
     // rc.1：同一主目录再次 create 复用既有工作区，标题与 revision 均不变。
@@ -3895,7 +3896,7 @@ void testWorkspaceV3StorageAndRegistry() {
     CHECK(second.ok() && second.value().title == "Second" && second.value().id != id1);
     std::string id2; if (second.ok()) id2 = second.value().id;
     CHECK(reg.snapshot()->workspaces.size() == 2 && reg.snapshot()->ordered_workspace_ids == std::vector<std::string>({id2, id1}));
-    CHECK(reg.snapshot()->default_workspace_id == id1 && events == 2);
+    CHECK(!reg.snapshot()->default_workspace_id.has_value() && events == 2);
     CHECK(reg.resolveByPath(main).has_value() && reg.resolveByPath(main)->id == id1);
     CHECK(reg.resolveByPath(extra).has_value() && reg.resolveByPath(extra)->id == id2);
     CHECK(reg.rename(id2, "Second").ok() && reg.snapshot()->revision == 3 && events == 3);
@@ -3932,7 +3933,7 @@ void testWorkspaceV3StorageAndRegistry() {
     CHECK(reg.remove("missing").error().code == "workspace-not-found");
     const std::string env1Id = reg.snapshot()->workspaces.at(id1).default_environment_id;
     CHECK(reg.remove(id1).ok()); CHECK(reg.snapshot()->ordered_workspace_ids.empty() && reg.snapshot()->environments.empty());
-    CHECK(reg.snapshot()->default_workspace_id.has_value() && *reg.snapshot()->default_workspace_id == id1); // 上游保留首次身份
+    CHECK(!reg.snapshot()->default_workspace_id.has_value());
     sub.reset();
     TempDir h2; auto sshReg = agent::WorkspaceRegistry(h2.path); CHECK(sshReg.open().ok());
     auto sshWs = sshReg.create("ssh://host/abs"); CHECK(sshWs.ok());
@@ -4247,7 +4248,7 @@ void testWorkspaceRegistryOwnershipAndSessionFlags() {
   CHECK(reg.remove(bId).ok());
   CHECK(reg.snapshot()->workspaces.contains(aId) && reg.snapshot()->environments.contains(aEnv));
   CHECK(!reg.snapshot()->workspaces.contains(bId) && !reg.snapshot()->environments.contains(bEnv));
-  CHECK(reg.snapshot()->default_workspace_id == aId);
+  CHECK(!reg.snapshot()->default_workspace_id.has_value());
   // 删除同目录另一组不误删第一组及其环境；重新打开仍是同一持久化状态。
   agent::WorkspaceRegistry reopened(h.path); CHECK(reopened.open().ok());
   CHECK(reopened.snapshot()->workspaces.size() == 1 && reopened.snapshot()->workspaces.at(aId).title == "A");
