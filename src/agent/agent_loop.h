@@ -30,6 +30,7 @@ namespace dsh::agent {
 
 struct ResolvedSessionPreset;
 struct SystemPromptAssemblyInput;
+struct PromptLiveSettings;
 class RequestHeaderTracker;
 class WorkspaceRegistry;
 class SessionManager;
@@ -108,6 +109,9 @@ struct AgentOptions {
   bool plan_mode = false;
   bool session_log_upload_enabled = false;
   bool disable_progress_updates = false;
+  bool include_harness_identity = true;  // 无实时快照时的静态回退值
+  bool include_runtime_context = true;
+  std::shared_ptr<PromptLiveSettings> prompt_live_settings;  // 每步读取的实时提示开关
   bool memory_compacted = false;
   uint64_t inherited_event_count = 0;
   std::optional<compat::SessionSeq> pre_pruned_below_seq;
@@ -144,6 +148,7 @@ public:
             std::shared_ptr<compat::AttachmentStore> attachments,
             std::shared_ptr<EventBus> bus,
             AgentOptions options);
+  ~AgentLoop();
 
   const std::string& sessionId() const noexcept { return write_handle_.header().id; }
   const compat::SessionHeader& sessionHeader() const noexcept { return write_handle_.header(); }
@@ -230,6 +235,11 @@ public:
 
   // 驱动所有待执行的排队轮次（每轮认领至多 1 条 NextTurn 提问与全部待注入 NextStep 项）
   Result<void> runPendingTurns(std::stop_token external_stop = {});
+  // 显式唤醒：不插入新消息，请求驱动当前 Agent 已有的待处理收件箱；在 maintenance/正在 abort 的
+  // turn 之后锁存，等 Agent 收敛到 idle 后消费。空收件箱或已 dispose 时为 no-op。
+  void wake() noexcept;
+  // 本 Agent 常驻 PTC 环境的 owner token（用于进程内 QuickJS 环境归属与释放）
+  const std::string& ptcStateOwner() const noexcept { return ptc_state_owner_; }
 
   // 显式手动 /compact 压缩历史（Maintenance 阶段；支持 stop_token 与 cancel() 实时中断）
   Result<void> compactHistory(std::string_view summary_markdown = "", std::stop_token external_stop = {});
@@ -389,6 +399,8 @@ private:
   std::optional<std::pair<bool, bool>> pending_plan_intent_;  // {active, narrate}，运行中延迟至下一步 pre-step 提交
   std::atomic<bool> goal_armed_{false};
   std::atomic<bool> last_turn_cancelled_{false};
+  std::atomic<bool> wake_latched_{false};  // 显式 wake() 锁存，runPendingTurns 入口消费以越过取消冻结
+  std::string ptc_state_owner_;            // PTC 常驻环境 owner token（构造时生成，随 Agent 生命周期）
   int last_turn_ = 0;
 
   std::mutex cancel_mu_;

@@ -384,11 +384,11 @@ void renderPluginInstallModal(const std::shared_ptr<AppController>& ctrl,
                     el::Mod().fillMaxWidth().background(pal.bg_subtle).border(pal.border_hairline, 1.f).radius(8.f).padding(12.f, 10.f).gapSize(6.f),
                     [&]() {
                       renderPluginDetailText(
-                          ctrl->tr(L"• .dshn 安装包（推荐）：由 dsh_cli --plugins pack 打包的零依赖 ZIP 安装包，支持原生可执行程序（runtime.type=\"native\"）、WebView 主页面/侧栏、MCP 工具、技能与命令，安装或升级时自动保留配置与数据。\n• 本地扩展包目录：包含 plugin.json 的目录，安装后复制至 $DSH_HOME/plugins/<id>。\n• 官方按需或隐藏插件：可直接输入插件 ID 或包名，例如 subagent-claude-code、subagent-codex、@deepseek-ai/dsh-experimental-ralph-bundle。",
-                                   L"• .dshn package (recommended): self-contained ZIP archive built with dsh_cli --plugins pack, supporting native binaries (runtime.type=\"native\"), WebView pages/dock tabs, MCP tools, skills, and commands.\n• Local bundle folder: directory containing plugin.json, copied to $DSH_HOME/plugins/<id>.\n• Official plugins: enter an ID or package name such as subagent-claude-code, subagent-codex, or @deepseek-ai/dsh-experimental-ralph-bundle."),
+                          ctrl->tr(L"• .dshn 安装包（推荐）：由 dsh_cli --plugins pack 打包的零依赖 ZIP 安装包，支持原生可执行程序（runtime.type=\"native\"）、WebView 主页面/侧栏、MCP 工具、技能与命令，安装或升级时自动保留配置与数据。\n• 本地扩展包目录：包含 plugin.json 的目录，安装后复制至 $DSH_HOME/plugins/<id>。\n• 官方按需或隐藏插件：可直接输入插件 ID 或包名，例如 subagent-claude-code、subagent-codex、@deepseek-ai/dsh-experimental-badge-skill-bundle。",
+                                   L"• .dshn package (recommended): self-contained ZIP archive built with dsh_cli --plugins pack, supporting native binaries (runtime.type=\"native\"), WebView pages/dock tabs, MCP tools, skills, and commands.\n• Local bundle folder: directory containing plugin.json, copied to $DSH_HOME/plugins/<id>.\n• Official plugins: enter an ID or package name such as subagent-claude-code, subagent-codex, or @deepseek-ai/dsh-experimental-badge-skill-bundle."),
                           12.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth());
                       el::ui::Row(el::Mod().gapSize(6.f).alignItems(el::Align::Center), [&]() {
-                        for (const wchar_t* sample : {L"subagent-claude-code", L"subagent-codex", L"@deepseek-ai/dsh-experimental-ralph-bundle"}) {
+                        for (const wchar_t* sample : {L"subagent-claude-code", L"subagent-codex", L"@deepseek-ai/dsh-experimental-badge-skill-bundle"}) {
                           const std::wstring sample_w(sample);
                           el::ui::Key(pluginFormKeyHash("inst_sample:" + utf::wideToUtf8(sample_w)), [&]() {
                             emitPluginDetailBtn(sample_w, [path_draft, err_text, sample_w]() mutable {

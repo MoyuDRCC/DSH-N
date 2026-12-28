@@ -10,6 +10,7 @@
 #include "agent/multi/team_service.h"
 #include "agent/preset_registry.h"
 #include "agent/session_manager.h"
+#include "agent/system_prompt.h"
 #include "agent/subagent_events.h"
 #include "base/crypto.h"
 #include "base/log.h"
@@ -94,7 +95,8 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
       account_ctrl_(std::make_shared<AccountController>(http_, cred_store_, pool_)),
       providers_(std::make_shared<llm::ProviderRegistry>(
           http_, cred_store_, account_ctrl_->service(), att_store_, dsh_home_)),
-      schedule_service_(std::make_shared<agent::ScheduleService>(dsh_home_ / "storages", bus_)) {
+      schedule_service_(std::make_shared<agent::ScheduleService>(dsh_home_ / "storages", bus_)),
+      prompt_live_settings_(std::make_shared<agent::PromptLiveSettings>()) {
   // Registry 是 workspace 唯一真源：构造即打开 v3（含 v2 迁移/恢复）。打开/加载失败必须显式拒绝 UI 启动，
   // 不能带着空快照继续扫描会话或回退 cwd 分组；这里记录错误后提前结束构造，由桌面入口呈现错误并退出。
   if (auto ws_open = workspace_registry_->open(); !ws_open) {
@@ -177,6 +179,9 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
     def_opts.approval_policy = agent::approvalPolicyForPermissionPreset(def_opts.permission_preset);
     def_opts.session_log_upload_enabled = config_.session_log_upload_enabled;
     def_opts.disable_progress_updates = config_.progress_updates_disabled;
+    def_opts.include_harness_identity = config_.include_harness_identity;
+    def_opts.include_runtime_context = config_.include_runtime_context;
+    def_opts.prompt_live_settings = prompt_live_settings_;
     def_opts.workspace_root = utf::wideToUtf8(active_workspace_w_);
     def_opts.ui_locale = config_.language;
     def_opts.workspace_registry = workspace_registry_;

@@ -64,6 +64,9 @@ public:
 
 struct PtcProgramRequest {
   std::string session_id;
+  // 常驻环境归属 owner（Agent 身份）；空则回退 session_id。owner 忙/本次提权/嵌套时使用临时环境
+  std::string state_owner;
+  bool ephemeral = false;
   std::string code;
   std::string description;
   int64_t timeout_ms = 120'000;
@@ -78,6 +81,7 @@ struct PtcProgramResult {
   bool ok = true;
   std::string error_code;
   std::string error_detail;
+  bool ephemeral = false;  // 本次运行使用临时环境（外层提权/同 owner 嵌套忙），不保留变量
 };
 
 // 抽象 PTC 脚本执行后端服务定义
@@ -90,6 +94,9 @@ public:
                                       IPtcHostBridge& bridge,
                                       std::stop_token stop) = 0;
   virtual void disposeSession(std::string_view /*session_id*/) {}
+  // 释放某个 Agent owner 的常驻 PTC 环境（Agent 销毁或 workspace-root/change 时）；
+  // 若环境曾保存变量，下一次消费时通过 state-lost 通知提醒会话重建。
+  virtual void releaseOwner(std::string_view /*owner*/) {}
   // 持久 PTC 状态失效通知：当已保存变量的环境被销毁/回收时回调一次，并在消费后清零
   virtual void setStateLostCallback(std::function<void(std::string_view session_id)> /*cb*/) {}
   virtual bool consumeStateLost(std::string_view /*session_id*/) { return false; }

@@ -61,6 +61,10 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
                                              bool patch_lock_held) {
   // 1. 逐段判定共享配置脏标志：若全部未变则跳过磁盘写入，避免无意义覆写配置文件
   const bool dirty_ui_settings = (cfg.show_code_work_view != baseline.show_code_work_view);
+  const bool dirty_prompt_include =
+      (cfg.include_harness_identity != baseline.include_harness_identity ||
+       cfg.include_runtime_context != baseline.include_runtime_context);
+  const bool dirty_agent_team = (cfg.agent_team_default_enabled != baseline.agent_team_default_enabled);
   const bool dirty_ui_chat =
       (cfg.step_display_mode != baseline.step_display_mode ||
        cfg.step_collapse_timing != baseline.step_collapse_timing ||
@@ -182,7 +186,8 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
        cuaValChanged("screenshotTarget", nullptr, nlohmann::json()));
 
   const bool any_dirty =
-      dirty_ui_settings || dirty_ui_chat || dirty_ui_theme || dirty_ui_conv || dirty_locale ||
+      dirty_ui_settings || dirty_prompt_include || dirty_agent_team ||
+      dirty_ui_chat || dirty_ui_theme || dirty_ui_conv || dirty_locale ||
       dirty_action_cards || dirty_session_log || dirty_default_model || dirty_preset ||
       dirty_permission || dirty_deepseek || dirty_providers ||
       dirty_subagent || dirty_web || dirty_cot || dirty_market ||
@@ -239,6 +244,20 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
   if (dirty_ui_settings) {
     any_changed |= yaml::patchSectionInPlace(lines, {"ui-settings", "@deepseek-ai/dsh-client-ui-settings", {
         {"enabled", cfg.show_code_work_view ? "true" : "false", cfg.show_code_work_view, true},
+    }});
+  }
+  if (dirty_prompt_include) {
+    any_changed |= yaml::patchSectionInPlace(lines, {"system-prompt", "@deepseek-ai/dsh-system-prompt", {
+        {"includeHarnessIdentity", cfg.include_harness_identity ? "true" : "false",
+         cfg.include_harness_identity, false, true},
+        {"includeRuntimeContext", cfg.include_runtime_context ? "true" : "false",
+         cfg.include_runtime_context, false, true},
+    }});
+  }
+  if (dirty_agent_team) {
+    any_changed |= yaml::patchSectionInPlace(lines, {"agent-team", "@deepseek-ai/dsh-agent-team", {
+        {"defaultEnabled", cfg.agent_team_default_enabled ? "true" : "false",
+         !cfg.agent_team_default_enabled, false, true},
     }});
   }
   if (dirty_ui_chat) {

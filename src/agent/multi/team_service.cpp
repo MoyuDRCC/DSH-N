@@ -70,7 +70,7 @@ Result<void> TeamService::setEnabled(std::string_view root_session_id, bool enab
 }
 
 Result<void> TeamService::initNewRootIfDefaultEnabled(const std::shared_ptr<AgentLoop>& root_loop) {
-  if (!default_enabled_ || !root_loop) return Result<void>::success();
+  if (!defaultEnabled() || !root_loop) return Result<void>::success();
   const auto& hdr = root_loop->sessionHeader();
   if (hdr.origin.has_value() && *hdr.origin == "subagent") return Result<void>::success();
 

@@ -1,7 +1,6 @@
 #include "exec/tools/interaction_tools.h"
 
 #include "exec/tools/tool_registrars.h"
-#include "exec/tools/workflow_tool.h"
 
 #include "agent/dynamic_skill_registry.h"
 #include "agent/preset_registry.h"
@@ -614,7 +613,6 @@ void registerInteractionAndWorkflowTools(agent::ToolRegistry& registry, const Bu
   registry.registerTool(std::make_shared<AskUserQuestionTool>());
   registry.registerTool(std::make_shared<ExitPlanModeTool>());
   registry.registerTool(std::make_shared<TodoWriteTool>());
-  registry.registerTool(makeWorkflowTool(&registry, deps.default_world));
 }
 
 }  // namespace dsh::exec::detail

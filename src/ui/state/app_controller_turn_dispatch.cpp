@@ -370,6 +370,9 @@ void AppController::dispatchPromptTurn(std::string prompt,
     }
     opts.session_log_upload_enabled = cfg.session_log_upload_enabled;
     opts.disable_progress_updates = cfg.progress_updates_disabled;
+    opts.include_harness_identity = cfg.include_harness_identity;
+    opts.include_runtime_context = cfg.include_runtime_context;
+    opts.prompt_live_settings = self->prompt_live_settings_;
     opts.interaction_gate = self->interaction_gate_.get();
 
     auto restoreDraftOnUi = [self, target_sid, origin_prompt_w, origin_attachments = attached_paths,

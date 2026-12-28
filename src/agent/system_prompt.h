@@ -9,6 +9,7 @@
 #include "llm/types.h"
 
 #include <cstdint>
+#include <atomic>
 #include <map>
 #include <optional>
 #include <string>
@@ -69,8 +70,6 @@ inline constexpr int kToolLsp = 2200;
 inline constexpr int kToolSessionQuery = 2300;
 inline constexpr int kToolGoal = 2400;
 inline constexpr int kToolSchedule = 2500;
-inline constexpr int kToolWorkflow = 2600;
-inline constexpr int kToolRalph = 2700;
 inline constexpr int kToolSubagent = 2800;
 inline constexpr int kToolReport = 2900;
 inline constexpr int kToolComputerUse = 3000;
@@ -101,6 +100,12 @@ struct RuntimeContextEntry {
   bool required = false;
 };
 
+// 系统提示实时开关：Agent 每个步骤通过共享快照读取，配置热更新无需重建会话
+struct PromptLiveSettings {
+  std::atomic<bool> include_harness_identity{true};
+  std::atomic<bool> include_runtime_context{true};
+};
+
 struct SystemPromptAssemblyInput {
   ResolvedSessionPreset preset;
   std::string custom_persona_override;
@@ -116,6 +121,8 @@ struct SystemPromptAssemblyInput {
   std::vector<PromptSectionSpec> extra_sections;
   std::vector<RuntimeContextEntry> extra_runtime_context;
   bool disable_progress_updates = false;
+  bool include_harness_identity = true;
+  bool include_runtime_context = true;
 };
 
 // 严格变量插值（替换 {{provider}} / {{model}} 等已注册变量）

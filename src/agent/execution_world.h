@@ -59,6 +59,18 @@ inline bool isStrictlyWiderSandboxRequest(std::string_view requested_sp,
   return false;
 }
 
+// 按请求的 sandbox_permissions 解析单次放宽后的目标模式（仅放宽、绝不收窄）
+inline SandboxMode sandboxModeForRequest(std::string_view requested_sp,
+                                         SandboxMode current) noexcept {
+  if (requested_sp == "danger-full-access" || requested_sp == "require_escalated") {
+    return SandboxMode::DangerFullAccess;
+  }
+  if (requested_sp == "workspace-write" && current == SandboxMode::ReadOnly) {
+    return SandboxMode::WorkspaceWrite;
+  }
+  return current;
+}
+
 inline std::string normalizePermissionPreset(std::string_view preset) {
   if (preset == "read-only" || preset == "workspace-write" ||
       preset == "danger-full-access" || preset == "auto") {
@@ -185,6 +197,10 @@ public:
   virtual std::string executionHostRoot() const { return workspaceRoot(); }
   virtual SandboxMode sandboxMode() const = 0;
   virtual void setSandboxMode(SandboxMode mode) = 0;
+  // 按目标模式克隆独立执行世界（供单次提权继承）；未实现的世界返回空，保持原会话策略
+  virtual std::shared_ptr<IExecutionWorld> cloneForSandboxMode(SandboxMode /*mode*/) const {
+    return nullptr;
+  }
   virtual WorldExecutionFacts executionFacts() const { return {}; }
   // 会话环境额外可写根（仅 WorkspaceWrite 生效）；远端世界忽略，本地世界替换授权且只作用于本世界。
   virtual void setSessionEnvironmentWritableRoots(const std::vector<std::string>& /*roots*/) {}

@@ -100,7 +100,7 @@ struct ToolExecutionContext {
                            const nlohmann::json& args,
                            std::stop_token sub_stop)>
       invoke_guarded_subcall;
-  // 脱离调用栈帧的后台受控子调用通道（固定 approval_policy="never"，供后台 workflow 安全走完拦截与审批门禁）
+// 脱离调用栈帧的后台受控子调用通道（固定 approval_policy="never"，供后台受控任务安全走完拦截与审批门禁）
   std::function<ToolResult(std::string_view sub_id,
                            std::string_view tool_name,
                            const nlohmann::json& args,

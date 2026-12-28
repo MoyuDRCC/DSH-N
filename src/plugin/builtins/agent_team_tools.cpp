@@ -195,7 +195,7 @@ public:
 
     std::string root_id = smgr->resolveRootSessionId(ctx.session_id);
     if (root_id.empty()) root_id = ctx.session_id;
-    // 模型可见委派一律为激活式；仅内部调用方（workflow 同步取回最终文本）可显式请求等待到结算
+// 模型可见委派一律为激活式；仅内部调用方可显式请求等待到结算
     const bool internal_sync = args.value("__dsh_internal_sync", false);
     const size_t max_active = std::max<size_t>(1, cfg.max_active);
 
@@ -733,7 +733,7 @@ void mountMultiAgentAndGoalTools(PluginContext& ctx,
     ctx.defer([tools]() { tools->setTeamModeResolver(nullptr); });
   }
 
-  if (cfg.team_default_enabled && smgr) {
+  if (smgr) {
     std::weak_ptr<agent::TeamService> weak_team = out_team_svc;
     std::weak_ptr<agent::SessionManager> weak_smgr = smgr;
     ctx.on<agent::SessionCreatedNotice>([weak_team, weak_smgr](const agent::SessionCreatedNotice& ev) {

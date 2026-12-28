@@ -194,27 +194,27 @@ void testPtcSystemSdkPromptRawCua() {
 
   // 缺省 block_system_input=false：PTC System SDK 直接暴露 useSystemInput
   const std::string sdk_default = dsh::agent::PtcToolExecutor::buildSystemSdkPrompt(*h.tools, act_ctx, filter);
-  CHECK(sdk_default.find("\n  cua: {") != std::string::npos);
+  CHECK(sdk_default.find("Available `run_code` tool `cua`:") != std::string::npos);
   CHECK(sdk_default.find("useSystemInput") != std::string::npos);
 
   CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", true}}).ok());
   const std::string sdk_blocked = dsh::agent::PtcToolExecutor::buildSystemSdkPrompt(*h.tools, act_ctx, filter);
-  CHECK(sdk_blocked.find("\n  cua: {") != std::string::npos);
-  CHECK(sdk_blocked.find("\n  cua_run_code: {") == std::string::npos);
+  CHECK(sdk_blocked.find("Available `run_code` tool `cua`:") != std::string::npos);
+  CHECK(sdk_blocked.find("Available `run_code` tool `cua_run_code`:") == std::string::npos);
   dsh::agent::ToolActivationContext standalone_ctx;
   standalone_ctx.preset = "standard";
   const std::string sdk_standalone =
       dsh::agent::PtcToolExecutor::buildSystemSdkPrompt(*h.tools, standalone_ctx, filter);
-  CHECK(sdk_standalone.find("\n  cua_run_code: {") != std::string::npos);
+  CHECK(sdk_standalone.find("Available `run_code` tool `cua_run_code`:") != std::string::npos);
   CHECK(sdk_standalone.find("timeoutMs?: number;") != std::string::npos);
   CHECK(sdk_blocked.find("interface CuaWindowHandle") == std::string::npos);
   CHECK(sdk_blocked.find("CuaAppHandle") == std::string::npos);
-  CHECK(sdk_blocked.find("\n  computer_use: {") == std::string::npos);
+  CHECK(sdk_blocked.find("Available `run_code` tool `computer_use`:") == std::string::npos);
   CHECK(sdk_blocked.find("useSystemInput") == std::string::npos);
 
   CHECK(h.plugin_mgr->updatePluginConfig("computer-use", {{"block_system_input", false}}).ok());
   const std::string sdk_allowed = dsh::agent::PtcToolExecutor::buildSystemSdkPrompt(*h.tools, act_ctx, filter);
-  CHECK(sdk_allowed.find("\n  cua: {") != std::string::npos);
+  CHECK(sdk_allowed.find("Available `run_code` tool `cua`:") != std::string::npos);
   CHECK(sdk_allowed.find("useSystemInput") != std::string::npos);
   std::cout << "  PTC raw cua protocol schema & system-input gating: OK\n";
 }

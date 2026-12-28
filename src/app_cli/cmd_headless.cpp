@@ -704,6 +704,8 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
   opts.workspace_registry = rt.workspace_registry;
   opts.ui_locale = rt.cfg.language;
   opts.disable_progress_updates = rt.cfg.progress_updates_disabled;
+  opts.include_harness_identity = rt.cfg.include_harness_identity;
+  opts.include_runtime_context = rt.cfg.include_runtime_context;
   if (!session_id_opt.has_value()) {
     opts.permission_preset = perm_preset;
     opts.sandbox_mode = sandbox_mode;

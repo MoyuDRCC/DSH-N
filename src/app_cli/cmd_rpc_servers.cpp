@@ -163,6 +163,8 @@ int cmdSdkServer(int /*argc*/, char** /*argv*/) {
   {
     auto def_opts = rt.session_mgr->defaultAgentOptions();
     def_opts.disable_progress_updates = rt.cfg.progress_updates_disabled;
+    def_opts.include_harness_identity = rt.cfg.include_harness_identity;
+    def_opts.include_runtime_context = rt.cfg.include_runtime_context;
     rt.session_mgr->setDefaultAgentOptions(std::move(def_opts));
   }
 
@@ -234,6 +236,8 @@ int cmdAcpServer(int argc, char** argv) {
                                       rt.cfg.compaction_basic_error);
     def_opts.ui_locale = rt.cfg.language;
     def_opts.disable_progress_updates = rt.cfg.progress_updates_disabled;
+    def_opts.include_harness_identity = rt.cfg.include_harness_identity;
+    def_opts.include_runtime_context = rt.cfg.include_runtime_context;
     def_opts.workspace_registry = rt.workspace_registry;
     rt.session_mgr->setDefaultAgentOptions(std::move(def_opts));
   }

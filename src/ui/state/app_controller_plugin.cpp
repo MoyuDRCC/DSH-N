@@ -29,6 +29,19 @@ bool AppController::defaultTeamModeEnabled() const noexcept {
   return false;
 }
 
+void AppController::applyTeamDefaultPreference(bool enabled) {
+  config_.agent_team_default_enabled = enabled;
+  auto& st = config_.plugins["subagent"];
+  if (!st.config.is_object()) st.config = nlohmann::json::object();
+  st.config["team_default_enabled"] = enabled;
+  if (plugin_mgr_) {
+    if (auto svc = plugin_mgr_->services().get<agent::TeamService>()) {
+      svc->setDefaultEnabled(enabled);
+    }
+  }
+  persistConfigAsync();
+}
+
 bool AppController::canConfigureTeamMode() const noexcept {
   if (active_subagent_lineage_.is_subagent) return false;
   const std::string preset = active_session_id_.empty() ? heroSelectedPreset() : active_session_preset_id_;
@@ -74,6 +87,7 @@ void AppController::commitSetTeamMode(std::string target_session_id, bool enable
   if (target_session_id.empty()) {
     staged_team_mode_ = enabled;
     active_team_projection_.enabled = enabled;
+    applyTeamDefaultPreference(enabled);
     notifyUiChanged();
     return;
   }
@@ -113,7 +127,12 @@ void AppController::commitSetTeamMode(std::string target_session_id, bool enable
       if (self->plugin_mgr_) {
         if (auto svc = self->plugin_mgr_->services().get<agent::TeamService>()) {
           auto res = svc->setEnabled(target_session_id, enabled);
-          if (!res) rollbackWithError(res.error().message);
+          if (!res) {
+            rollbackWithError(res.error().message);
+          } else {
+            self->postUi([self, enabled]() { self->applyTeamDefaultPreference(enabled); },
+                         el::PostScope::Recompose);
+          }
           return;
         }
       }
@@ -126,7 +145,11 @@ void AppController::commitSetTeamMode(std::string target_session_id, bool enable
 
     if (auto loaded = self->session_store_->readSession(log_path); loaded) {
       const auto st = agent::replayTeamState(target_session_id, loaded.value().events);
-      if (st.enabled.has_value() && *st.enabled == enabled) return;
+      if (st.enabled.has_value() && *st.enabled == enabled) {
+        self->postUi([self, enabled]() { self->applyTeamDefaultPreference(enabled); },
+                     el::PostScope::Recompose);
+        return;
+      }
     }
 
     auto wh = self->session_store_->openForWrite(log_path);
@@ -143,6 +166,9 @@ void AppController::commitSetTeamMode(std::string target_session_id, bool enable
     wh.value().close();
     if (!ar) {
       rollbackWithError(ar.error().message);
+    } else {
+      self->postUi([self, enabled]() { self->applyTeamDefaultPreference(enabled); },
+                   el::PostScope::Recompose);
     }
   });
 }

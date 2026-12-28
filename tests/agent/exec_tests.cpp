@@ -104,9 +104,9 @@ void testSandboxedShellAndWebFetchSsrf() {
   dsh::agent::ToolRegistry reg;
   std::shared_ptr<dsh::net::IHttpTransport> http = dsh::net::createDefaultHttpTransport();
   dsh::exec::registerBuiltinTools(reg, world, http);
-  CHECK(reg.schemas().size() == 22);  // exit_plan_mode 按 plan_entered 渐进披露
+  CHECK(reg.schemas().size() == 21);  // exit_plan_mode 按 plan_entered 渐进披露
   CHECK(reg.find("list_dir") == nullptr && reg.find("git_diff") == nullptr);
-  CHECK(reg.find("workflow") != nullptr && reg.find("run_workflow") != nullptr);
+  CHECK(reg.find("workflow") == nullptr && reg.find("run_workflow") == nullptr && reg.find("ralph") == nullptr);
   CHECK(reg.find("read") != nullptr && reg.find("read_file") != nullptr && reg.find("read_image") != nullptr);
   CHECK(reg.find("edit") != nullptr && reg.find("edit_file") != nullptr && reg.find("apply_patch") != nullptr);
   CHECK(reg.find("write") != nullptr && reg.find("write_file") != nullptr);

@@ -268,7 +268,6 @@ std::vector<AgentPresetDescriptor> AgentPresetRegistry::buildBuiltInPresets() {
     p.load_skills = true;
     p.allow_plan_mode = true;
     p.requires_coding_tools = true;
-    p.deny_tools = {"workflow", "run_workflow"};
     p.raw_declaration = formatPresetDeclarationJson(p);
     list.push_back(std::move(p));
   }
@@ -725,7 +724,9 @@ std::string AgentPresetRegistry::builtinDshDocSkillMarkdown(const std::filesyste
       << "  5. `sessionBadges`: `{ [sessionId]: [{ icon, color, tooltip }] }` (up to 2 per row).\n"
       << "  6. `actions`: dynamic `composer` / `message` toolbar buttons (`actionId` -> `slot_action`, `active`, `disabled`).\n"
       << "- **React Slot Surface**: all 153 declared React slots accept a component module as the 2nd argument of `dsh.slots.register` (`ui_contributions` required; toast/host UI actions need `host_ui`). `surface.plugin.page` renders in Plugin page → Slots, `settings.section` as its own navigation row in Settings (titled by the entry's title/label), and the other 151 slots render in main-UI seats named after their slot (e.g. `conversation.input.right` in the composer, `conversation.chat.turnTail` in the chat area, `settings.general.item` in Settings → General, `plugins.item` in the plugin manager). The module is plain ESM `.js` — no JSX syntax, use `React.createElement` or `jsx` from `react/jsx-runtime`; list authoritative names via `dshn_plugin_inspect` (`reactSlots`) or `dsh.host.listDeclaredSlots()`. `dsh.host.toast` works in `dsh.slots.onAction`.\n"
-      << "- **Additional Host APIs (use `dshn_plugin_inspect` for exact methods/return shapes)**: `dsh.host.getSessionEvents(sessionId, { afterSeq?, limit? })`, `getHostEventSnapshot(topic)`, `listDeclaredSlots()`, `searchSessions(query)`, `workspaceFiles.scopeOf/list/stat/read/readBytes/search`, `getTheme()`, `getLocale()`, `openSettings()`, `clipboard.readText()/writeText(text)`. `workspaceFiles` requires `host_workspaces`; theme/locale/openSettings/clipboard require `host_ui`.\n"
+      << "- **Additional Host APIs (use `dshn_plugin_inspect` for exact methods/return shapes)**: `dsh.host.getSessionEvents(sessionId, { afterSeq?, limit? })`, `getHostEventSnapshot(topic)`, `listDeclaredSlots()`, `searchSessions(query)`, `getTheme()`, `getLocale()`, `openSettings()`, `clipboard.readText()/writeText(text)`. `workspaceFiles` requires `host_workspaces`; theme/locale/openSettings/clipboard require `host_ui`.\n"
+      << "  - `workspaceFiles.scopeOf(sessionId, signal?)` returns `{ sessionId, roots }` where `roots` are the Session authorized `{ host, rootDir }` bindings (`host` is `{ kind: \"local\" }` or `{ kind: \"exec-host\", id }`).\n"
+      << "  - `workspaceFiles.list(sessionId, location, signal?)`, `stat(sessionId, location, signal?)`, `read(sessionId, location, range, signal?)`, `readBytes(sessionId, location, options, signal?)`, `search(sessionId, location, request, signal?)`: `location` is `{ path, hostId? }` (absolute path on the Session host or named exec host); `range` is `{ offset?, limit? }`; `options` is `{ range?, baseFile? }`; `request` carries `{ query, ... }` search filters.\n"
       << "- **Host Events (`dsh.on('host_event', (topic, payload) => ...)`, auto-replayed on boot/reload for subscribed topics)**:\n"
       << "  - `workspaces_changed`: `{ workspaces: [{ id, path, pathKey, name, isRemote, sessionCount, activeCount, runningCount, ... }], workspaceSnapshotReady, activeWorkspacePath, activeWorkspaceKey }`\n"
       << "  - `active_session_changed`: `{ sessionId, title, cwd, workspaceKey, preset, running }`\n"

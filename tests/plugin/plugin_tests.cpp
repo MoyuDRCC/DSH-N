@@ -343,7 +343,7 @@ void testWorktreeSessionIsolation() {
   CHECK(h.worlds->findSessionWorld("sess-wt-restored") == nullptr);
 }
 
-// 4) 测试子智能体、Ralph 循环、历史会话搜索、动态标题、时间线、官网导入、持久终端与外部目录包
+// 4) 测试子智能体、历史会话搜索、动态标题、时间线、官网导入、持久终端与外部目录包
 void testAllRemainingPluginsAndBundleLoader() {
   TestHarness h;
   dsh::compat::NativeUiConfig cfg;
@@ -354,7 +354,6 @@ void testAllRemainingPluginsAndBundleLoader() {
 
   CHECK(h.plugin_mgr->setPluginEnabled("session-search", true).ok());
   CHECK(h.plugin_mgr->setPluginEnabled("session-titles", true).ok());
-  CHECK(h.plugin_mgr->setPluginEnabled("ralph", true).ok());
   CHECK(h.plugin_mgr->setPluginEnabled("badge-skill", true).ok());
   CHECK(h.plugin_mgr->setPluginEnabled("timeline", true).ok());
   CHECK(h.plugin_mgr->setPluginEnabled("session-inspector", true).ok());
@@ -536,14 +535,6 @@ void testAllRemainingPluginsAndBundleLoader() {
   CHECK(loop->runPendingTurns().ok() && saw_denied_notice);
   CHECK(inherited_approvals == 0);
   CHECK(!std::filesystem::exists(h.tmp.path / "workspace" / "child_wrote.txt"));
-
-  // 验证 /ralph 斜杠指令已挂载并正确展开目标提示词
-  auto ralph_slash = h.slash_cmds->tryDispatch("/ralph Polish all UI slots", {"sess-main", ws, 0, false});
-  CHECK(ralph_slash.has_value() && ralph_slash->ok());
-  if (ralph_slash.has_value() && ralph_slash->ok()) {
-    CHECK(ralph_slash->value().kind == dsh::agent::SlashCommandOutcome::Kind::SubmitPrompt);
-    CHECK(ralph_slash->value().message_or_prompt.find("Polish all UI slots") != std::string::npos);
-  }
 
   // 4c) 测试持久终端跨命令保持工作目录及会话销毁自动回收
   const auto sub_dir = h.tmp.path / "workspace" / "nested_dir";

@@ -113,6 +113,9 @@ inline AgentOptions buildColdChildOptions(SessionManager& sm, std::string_view c
   opts.max_steps_per_turn = fb.max_steps_per_turn;
   opts.session_log_upload_enabled = fb.session_log_upload_enabled;
   opts.disable_progress_updates = fb.disable_progress_updates;
+  opts.include_harness_identity = fb.include_harness_identity;
+  opts.include_runtime_context = fb.include_runtime_context;
+  opts.prompt_live_settings = fb.prompt_live_settings;
   opts.context_gov = fb.context_gov;
   std::string preset;
   bool saw_model = false;

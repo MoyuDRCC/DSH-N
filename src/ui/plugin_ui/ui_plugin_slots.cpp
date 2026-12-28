@@ -336,14 +336,6 @@ bool UiPluginHost::renderToolMetaCard(const ChatDisplayItem& item, const DshPale
   if (ctype == "timeline" || ctype == "timeline_report" || (m.contains("timeline") && m["timeline"].is_object())) {
     return renderTimelineTaskCard(bridge_, mgr_ ? mgr_->services().get<plugin::TimelineService>() : nullptr, item, pal, &m);
   }
-  if (ctype == "ralph") {
-    const std::wstring st = utf::utf8ToWide(safeJsonStr(m, "status", "complete")), sum = utf::utf8ToWide(safeJsonStr(m, "summary"));
-    const int rounds = static_cast<int>(safeJsonInt(m, "roundsStarted", 1));
-    emitMetaCard(en ? (L"Ralph Loop [" + st + L" · " + std::to_wstring(rounds) + L" rounds]")
-                    : (L"Ralph 循环 [" + st + L" · " + std::to_wstring(rounds) + L" 轮]"),
-                 std::wstring_view(sum).substr(0, std::min<size_t>(sum.size(), 1200)));
-    return true;
-  }
   if (ctype == "browser_screenshot") {
     const int w = static_cast<int>(safeJsonInt(m, "width", 0)), h = static_cast<int>(safeJsonInt(m, "height", 0));
     std::wstring hdr(trW(en, L"内置浏览器截屏", L"Browser Screenshot"));

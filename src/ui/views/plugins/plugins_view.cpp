@@ -98,7 +98,7 @@ int optionalPluginRank(std::string_view id) noexcept {
   static constexpr std::string_view kOrder[] = {
       "voice-input", "read-aloud", "plugin-market", "auto-review", "forge", "connectors",
       "session-inspector", "timeline", "terminal-tools", "cot-translation", "session-search",
-      "session-titles", "badge-skill", "ralph", "session-auto-resume", "subagent-claude-code",
+      "session-titles", "badge-skill", "session-auto-resume", "subagent-claude-code",
       "subagent-codex", "sidechat",
   };
   for (size_t i = 0; i < std::size(kOrder); ++i) {

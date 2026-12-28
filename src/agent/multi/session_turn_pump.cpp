@@ -85,6 +85,39 @@ bool SessionTurnPump::isPumpingSession(std::string_view session_id) const {
   return pumping_sessions_.contains(std::string(session_id));
 }
 
+Result<void> SessionTurnPump::resumeQueue(std::string_view session_id) {
+  if (stopped_.load(std::memory_order_acquire) || !session_mgr_) {
+    return Error::make(ErrorDomain::Cancelled, "PUMP_STOPPED", "SessionTurnPump is stopped");
+  }
+  if (admission_locked_.load(std::memory_order_acquire)) {
+    return Error::make(ErrorDomain::Cancelled, "UPDATE_INSTALL_LOCKED",
+                       "New turns are blocked while preparing update installation");
+  }
+  if (session_id.empty()) {
+    return Error::make(ErrorDomain::Internal, "EMPTY_SESSION_ID", "Target session_id is empty");
+  }
+  // 冷会话先挂载（恢复持久化事件与收件箱投影），再由统一泵消费 pending
+  auto attached = session_mgr_->attachSessionById(std::string(session_id));
+  if (!attached) return attached.error();
+  auto loop = attached.value();
+  const auto& header = loop->sessionHeader();
+  // 队列归属 fence：仅普通会话可恢复；子代理（含 continuable 子会话）的队列由父上下文/控制面投递
+  if (header.delegation_depth > 0 || (header.origin.has_value() && *header.origin == "subagent")) {
+    return Error::make(ErrorDomain::Tool, "session/queue-not-owned",
+                       "Subagent sessions cannot resume their queue directly");
+  }
+  if (!loop->hasPendingTurnWork()) {
+    if (loop->status() == AgentStatus::Running) return Result<void>::success();
+    return Error::make(ErrorDomain::Internal, "session/queue-empty", "no queued messages are pending");
+  }
+  // 显式恢复：清掉取消冻结并锁存 wake，running 时由当前轮自然消费，idle 时拉起泵线程
+  loop->wake();
+  if (loop->status() == AgentStatus::Idle) {
+    ensurePumpWorkerScheduled(loop, /*allow_wake_cancelled=*/true);
+  }
+  return Result<void>::success();
+}
+
 bool SessionTurnPump::hasActivePumps() const {
   std::scoped_lock lk(mu_);
   return !pumping_sessions_.empty();

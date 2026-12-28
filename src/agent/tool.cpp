@@ -196,7 +196,6 @@ std::shared_ptr<ITool> ToolRegistry::find(std::string_view name) const {
       {"bash", "pwsh"},               {"pwsh", "bash"},
       {"run_shell", "pwsh"},          {"run_shell", "bash"},
       {"run_command", "pwsh"},        {"run_command", "bash"},
-      {"workflow", "run_workflow"},   {"run_workflow", "workflow"},
       {"subagent", "spawn_subagent"}, {"spawn_subagent", "subagent"},
       {"subagent_fork", "fork_subagent"}, {"fork_subagent", "subagent_fork"},
   };

@@ -67,6 +67,9 @@ void resetSharedFieldsToDefaults(NativeUiConfig& cfg) {
   cfg.show_usage_stats = def.show_usage_stats;
   cfg.action_cards_enabled = def.action_cards_enabled;
   cfg.progress_updates_disabled = def.progress_updates_disabled;
+  cfg.include_harness_identity = def.include_harness_identity;
+  cfg.include_runtime_context = def.include_runtime_context;
+  cfg.agent_team_default_enabled = def.agent_team_default_enabled;
   cfg.session_log_upload_enabled = def.session_log_upload_enabled;
   cfg.max_subagent_depth = def.max_subagent_depth;
   cfg.show_code_work_view = def.show_code_work_view;
@@ -881,6 +884,9 @@ Result<void> ConfigStore::save(const NativeUiConfig& cfg) const {
     last_resolution_.config.compaction_basic = compaction_raw;
     last_resolution_.config.compaction_basic_valid = compaction_valid;
     last_resolution_.config.compaction_basic_error = compaction_error;
+    last_resolution_.config.include_harness_identity = cfg.include_harness_identity;
+    last_resolution_.config.include_runtime_context = cfg.include_runtime_context;
+    last_resolution_.config.agent_team_default_enabled = cfg.agent_team_default_enabled;
   }
 
   // 2. 仅持久化 DSH-N 特有配置至 dsh-native/config.json（绝不重复落盘任何共享字段）

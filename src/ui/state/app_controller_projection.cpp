@@ -7,6 +7,7 @@
 #include "agent/goal_state.h"
 #include "agent/preset_registry.h"
 #include "agent/session_manager.h"
+#include "agent/system_prompt.h"
 #include "agent/surface.h"
 #include "base/crypto.h"
 #include "base/time_utils.h"
@@ -82,6 +83,12 @@ std::optional<std::string> AppController::resolveHeaderPresetForId(std::string_v
 }
 
 void AppController::syncLiveProjectionPrefs() {
+  if (prompt_live_settings_) {
+    prompt_live_settings_->include_harness_identity.store(config_.include_harness_identity,
+                                                          std::memory_order_release);
+    prompt_live_settings_->include_runtime_context.store(config_.include_runtime_context,
+                                                         std::memory_order_release);
+  }
   LiveProjectionPrefs next;
   next.step_display_mode = config_.step_display_mode;
   next.step_collapse_timing = config_.step_collapse_timing;

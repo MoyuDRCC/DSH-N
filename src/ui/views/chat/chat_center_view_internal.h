@@ -90,10 +90,6 @@ bool canMemoizeChatItem(const ChatDisplayItem& item, bool agent_running) noexcep
       return !item.group_live && item.collapsed;
     case ChatDisplayItem::Kind::ToolCall:
       if (!item.tool_done && !item.interrupted && agent_running) return false;
-      if (item.tool_card_type == "workflow" || item.tool_name == L"workflow" ||
-          item.tool_name == L"run_workflow") {
-        return false;
-      }
       return true;
     case ChatDisplayItem::Kind::Command:
     case ChatDisplayItem::Kind::Compaction:

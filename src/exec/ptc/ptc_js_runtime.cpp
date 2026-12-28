@@ -166,8 +166,10 @@ JSValue hostPrintJs(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValue
   return JS_UNDEFINED;
 }
 
-// 单个会话专属的常驻 QuickJS 环境（每会话独立 JSRuntime，彻底消除跨会话锁竞争）
+// 单个 Agent owner 专属的常驻 QuickJS 环境（每个常驻环境独立 JSRuntime，避免跨 owner 锁竞争）
 struct SessionJsEnv {
+  std::string session_id;   // 所属会话（state-lost 通知按会话 id 投递）
+  std::string owner_key;    // 常驻环境键：Agent owner token
   JSRuntime* rt = nullptr;
   JSContext* ctx = nullptr;
   std::vector<std::pair<std::string, std::string>> bindings;  // (name, kind)
@@ -365,23 +367,36 @@ public:
   }
 
   void disposeSession(std::string_view session_id) override {
-    disposeSessionInternal(session_id, true);
+    std::vector<std::string> keys;
+    {
+      std::scoped_lock lk(state_mu_);
+      for (const auto& [key, env] : sessions_) {
+        if (env && env->session_id == session_id) keys.push_back(key);
+      }
+    }
+    for (const auto& key : keys) disposeOwnerInternal(key, true);
+  }
+
+  void releaseOwner(std::string_view owner_key) override {
+    if (owner_key.empty()) return;
+    disposeOwnerInternal(owner_key, true);
   }
 
   agent::PtcProgramResult runProgram(const agent::PtcProgramRequest& req,
                                      agent::IPtcHostBridge& bridge,
                                      std::stop_token stop) override {
-    if (req.reset_session_state && !req.session_id.empty()) {
-      disposeSessionInternal(req.session_id, false);
+    const std::string owner_key = req.state_owner.empty() ? req.session_id : req.state_owner;
+    if (req.reset_session_state && !owner_key.empty()) {
+      disposeOwnerInternal(owner_key, false);
     }
 
     // 1) 获取会话独占环境（VM 构造移至锁外执行）；空 session_id 或同会话嵌套重入时改用一次性临时环境，避免死锁
     std::shared_ptr<SessionJsEnv> env;
-    bool ephemeral = req.session_id.empty();
+    bool ephemeral = req.session_id.empty() || owner_key.empty() || req.ephemeral;
     std::string init_err;
     if (!ephemeral) {
       std::scoped_lock lk(state_mu_);
-      auto it = sessions_.find(req.session_id);
+      auto it = sessions_.find(owner_key);
       if (it != sessions_.end()) {
         if (it->second->busy) {
           ephemeral = true;
@@ -401,7 +416,9 @@ public:
         std::shared_ptr<SessionJsEnv> discarded;
         {
           std::scoped_lock lk(state_mu_);
-          auto [it, inserted] = sessions_.emplace(req.session_id, fresh);
+          fresh->session_id = req.session_id;
+          fresh->owner_key = owner_key;
+          auto [it, inserted] = sessions_.emplace(owner_key, fresh);
           if (inserted) {
             env = fresh;
             env->busy = true;
@@ -431,7 +448,7 @@ public:
     const TsCompileResult compiled =
         QjsTsCompiler::instance().compilePtcScopedRepl(req.code, env->bindings);
     if (!compiled.ok) {
-      releaseEnvAfterRun(req.session_id, env, ephemeral, /*invalidate=*/false);
+      releaseEnvAfterRun(owner_key, env, ephemeral, /*invalidate=*/false);
       return {false, "CODE_RUN_FAILED", "CODE_RUN_FAILED:\n" + compiled.error};
     }
 
@@ -648,12 +665,13 @@ public:
       env->refreshMemoryMetric();
     }
 
-    releaseEnvAfterRun(req.session_id, env, ephemeral, invalidate_env || hard_aborted || run_ctx.oom_tripped);
+    releaseEnvAfterRun(owner_key, env, ephemeral, invalidate_env || hard_aborted || run_ctx.oom_tripped);
+    res.ephemeral = ephemeral;
     return res;
   }
 
 private:
-  void releaseEnvAfterRun(const std::string& session_id,
+  void releaseEnvAfterRun(const std::string& owner_key,
                           const std::shared_ptr<SessionJsEnv>& env,
                           bool ephemeral,
                           bool invalidate) {
@@ -668,18 +686,18 @@ private:
       cb = on_state_lost_;
 
       if (invalidate || env->pending_dispose) {
-        auto it = sessions_.find(session_id);
+        auto it = sessions_.find(owner_key);
         if (it != sessions_.end() && it->second == env) {
           const bool notify_loss = env->has_state && !env->pending_dispose_silent;
           to_destroy.push_back(std::move(it->second));
           sessions_.erase(it);
           if (notify_loss) {
-            state_lost_sessions_.insert(session_id);
-            lost_ids.push_back(session_id);
+            state_lost_sessions_.insert(env->session_id);
+            lost_ids.push_back(env->session_id);
           }
         }
       } else {
-        state_lost_sessions_.erase(session_id);
+        state_lost_sessions_.erase(env->session_id);
         // LRU 淘汰超出上限的空闲会话，防止常驻内存无限增长
         while (sessions_.size() > kMaxSessionEnvs) {
           auto oldest = sessions_.end();
@@ -691,8 +709,8 @@ private:
           }
           if (oldest == sessions_.end()) break;
           if (oldest->second->has_state) {
-            state_lost_sessions_.insert(oldest->first);
-            lost_ids.push_back(oldest->first);
+            state_lost_sessions_.insert(oldest->second->session_id);
+            lost_ids.push_back(oldest->second->session_id);
           }
           to_destroy.push_back(std::move(oldest->second));
           sessions_.erase(oldest);
@@ -707,16 +725,18 @@ private:
     }
   }
 
-  void disposeSessionInternal(std::string_view session_id, bool mark_state_lost) {
-    if (session_id.empty()) return;
+  void disposeOwnerInternal(std::string_view owner_key, bool mark_state_lost) {
+    if (owner_key.empty()) return;
     std::shared_ptr<SessionJsEnv> to_destroy;
     std::function<void(std::string_view)> cb;
     bool notify = false;
+    std::string lost_session;
     {
       std::scoped_lock lk(state_mu_);
-      const std::string sid(session_id);
-      auto it = sessions_.find(sid);
+      const std::string key(owner_key);
+      auto it = sessions_.find(key);
       if (it != sessions_.end()) {
+        lost_session = it->second->session_id;
         if (it->second->busy) {
           it->second->pending_dispose = true;
           it->second->pending_dispose_silent = !mark_state_lost;
@@ -725,18 +745,18 @@ private:
           to_destroy = std::move(it->second);
           sessions_.erase(it);
           if (mark_state_lost && had_state) {
-            state_lost_sessions_.insert(sid);
+            state_lost_sessions_.insert(lost_session);
             cb = on_state_lost_;
             notify = true;
           }
         }
       }
       if (!mark_state_lost) {
-        state_lost_sessions_.erase(sid);
+        state_lost_sessions_.erase(lost_session);
       }
     }
     to_destroy.reset();
-    if (notify && cb) cb(session_id);
+    if (notify && cb) cb(lost_session);
   }
 
   std::mutex state_mu_;

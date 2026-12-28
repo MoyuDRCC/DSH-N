@@ -2,6 +2,7 @@
 
 #include "agent/team_state.h"
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -26,9 +27,9 @@ public:
               bool default_enabled = false);
 
   size_t maxTasks() const noexcept { return max_tasks_; }
-  bool defaultEnabled() const noexcept { return default_enabled_; }
+  bool defaultEnabled() const noexcept { return default_enabled_.load(std::memory_order_acquire); }
   void setMaxTasks(size_t max_tasks) noexcept;
-  void setDefaultEnabled(bool enabled) noexcept { default_enabled_ = enabled; }
+  void setDefaultEnabled(bool enabled) noexcept { default_enabled_.store(enabled, std::memory_order_release); }
 
   std::shared_ptr<AgentLoop> resolveLiveRoot(std::string_view caller_session_id) const;
   bool isEnabled(std::string_view caller_session_id) const;
@@ -58,7 +59,7 @@ private:
   std::weak_ptr<SessionManager> smgr_;
   std::shared_ptr<AsyncAgentRegistry> async_reg_;
   size_t max_tasks_ = 256;
-  bool default_enabled_ = false;
+  std::atomic<bool> default_enabled_{false};
   mutable std::mutex tx_mu_;
 };
 

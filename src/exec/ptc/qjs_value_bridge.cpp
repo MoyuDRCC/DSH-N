@@ -207,7 +207,7 @@ bool jsToJsonImpl(JSContext* ctx,
   return true;
 }
 
-// 调整堆栈中 <run_code>:N 与 <workflow>:N 的行号偏移，使其对应用户原始 TS 源码行号
+// 调整堆栈中 <run_code>:N 的行号偏移，使其对应用户原始 TS 源码行号
 std::string shiftStackLineNumbers(std::string_view text, int line_offset) {
   if (line_offset == 0 || text.empty()) return std::string(text);
   std::string out;
@@ -219,7 +219,6 @@ std::string shiftStackLineNumbers(std::string_view text, int line_offset) {
   while (pos < text.size()) {
     std::string_view matched;
     if (matchTag("<run_code>:")) matched = "<run_code>:";
-    else if (matchTag("<workflow>:")) matched = "<workflow>:";
     if (!matched.empty()) {
       out.append(matched);
       pos += matched.size();

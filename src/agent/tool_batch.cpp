@@ -63,8 +63,7 @@ bool isWorkspaceWriteAutoAllowed(const ToolPreExecuteContext& pre, const BatchEx
   }
 
   // 会话内部编排/计划/目标/定时/作业控制工具仅操作当前会话状态，无需沙箱人工审批弹窗
-  if (pre.tool_name == "ralph" || pre.tool_name == "workflow" || pre.tool_name == "run_workflow" ||
-      pre.tool_name == "todo_write" || pre.tool_name == "create_goal" || pre.tool_name == "update_goal" ||
+  if (pre.tool_name == "todo_write" || pre.tool_name == "create_goal" || pre.tool_name == "update_goal" ||
       pre.tool_name == "job_kill" || pre.tool_name == "interrupt_agent" ||
       pre.tool_name.starts_with("timeline_") || pre.tool_name.starts_with("team_task_") ||
       pre.tool_name.starts_with("schedule_") || pre.tool_name.starts_with("terminal_")) {
@@ -408,6 +407,24 @@ Result<BatchExecutionOutcome> executeToolBatch(
       // run_code 由 PtcToolExecutor 独占解析 timeoutMs 并挂接看门狗，避免与外层看门狗撞车混淆取消与超时
       BatchExecutionEnv run_env = env;
       run_env.loaded_mcp_tools = cs.loaded_mcp_snapshot;
+      // 外层 run_code 一次获批的提权向内层工具继承：本地执行世界按获批模式克隆；远端世界保持会话策略；
+      // 提权执行改用临时 PTC 环境，不保留变量。
+      const std::string outer_sp = jsonStrOr(cs.pre.parsed_args, "sandbox_permissions");
+      if (!outer_sp.empty() && isStrictlyWiderSandboxRequest(outer_sp, env.sandbox_mode)) {
+        auto base_world = run_env.resolve_world ? run_env.resolve_world() : nullptr;
+        std::shared_ptr<IExecutionWorld> widened;
+        if (base_world) {
+          const SandboxMode target_mode = sandboxModeForRequest(outer_sp, base_world->sandboxMode());
+          if (target_mode != base_world->sandboxMode()) {
+            widened = base_world->cloneForSandboxMode(target_mode);
+          }
+        }
+        if (widened && widened != base_world) {
+          run_env.sandbox_mode = widened->sandboxMode();
+          run_env.resolve_world = [widened]() { return widened; };
+          run_env.ptc_escalated = true;
+        }
+      }
       try {
         tr = PtcToolExecutor::executeRunCode(tc.tool_call_id, cs.pre.parsed_args, run_env, env.turn_stop);
       } catch (const std::exception& ex) {
@@ -481,46 +498,6 @@ Result<BatchExecutionOutcome> executeToolBatch(
         return wave_res.empty() ? ToolResult{"Subcall produced no result", true}
                                 : std::move(wave_res.front());
       };
-      // 为可能转入后台脱离栈帧运行的编排工具构造值捕获的独立守卫通道（固定 approval_policy="never"，绝不跳过预检与审批门禁）
-      if (tc.tool_name == "workflow" || tc.tool_name == "run_workflow") {
-        auto bg_env = std::make_shared<BatchExecutionEnv>();
-        bg_env->session = env.session;
-        bg_env->preset = env.preset;
-        bg_env->execution_mode = env.execution_mode;
-        bg_env->tool_filter = env.tool_filter;
-        bg_env->turn = env.turn;
-        bg_env->step = env.step;
-        bg_env->plan_entered = env.plan_entered;
-        bg_env->is_direct_human_turn = false;
-        bg_env->consecutive_goal_rounds = env.consecutive_goal_rounds;
-        bg_env->model_supports_images = env.model_supports_images;
-        bg_env->team_mode = env.team_mode;
-        bg_env->loaded_skills = env.loaded_skills;
-        bg_env->loaded_mcp_tools = cs.loaded_mcp_snapshot;
-        bg_env->sandbox_mode = env.sandbox_mode;
-        bg_env->approval_policy = "never";
-        bg_env->dsh_home = env.dsh_home;
-        bg_env->context_gov = env.context_gov;
-        bg_env->tools = env.tools;
-        bg_env->bus = env.bus;
-        bg_env->attachments = env.attachments;
-        bg_env->resolve_world = [w = exec_ctx.world]() { return w; };
-        const std::string root_cid = tc.tool_call_id;
-        const std::string caller_name = tc.tool_name;
-        exec_ctx.invoke_background_guarded_subcall =
-            [bg_env, root_cid, caller_name](std::string_view sub_id,
-                                            std::string_view sub_tool_name,
-                                            const nlohmann::json& sub_args,
-                                            std::stop_token sub_stop) -> ToolResult {
-              SubCallWaveItem item{root_cid + ":bgwf:" + std::string(sub_id),
-                                   std::string(sub_tool_name),
-                                   sub_args};
-              auto wave_res = executeGuardedSubCallWave(
-                  root_cid, {std::move(item)}, *bg_env, sub_stop, caller_name);
-              return wave_res.empty() ? ToolResult{"Subcall produced no result", true}
-                                      : std::move(wave_res.front());
-            };
-      }
       tr = cs.tool->execute(cs.pre.parsed_args, exec_ctx);
     } catch (const std::exception& ex) {
       tr.is_error = true;
@@ -811,12 +788,13 @@ std::vector<ToolResult> executeGuardedSubCallWave(
   act_ctx.session_id = env.session.session_id;
   act_ctx.loaded_mcp_tools = env.loaded_mcp_tools;
   ScopedToolFilter sub_filter = env.tool_filter;
-  sub_filter.deny.insert("run_workflow");
-  sub_filter.deny.insert("workflow");
 
   std::vector<SubPrepared> prep(total);
   for (size_t i = 0; i < total; ++i) {
     prep[i].args = items[i].args.is_object() ? items[i].args : nlohmann::json::object();
+    // 嵌套 PTC 内层工具不接受提权参数（提权只在外层 run_code 一次完成）；旧程序传入时无条件移除两个字段
+    if (prep[i].args.contains("sandbox_permissions")) prep[i].args.erase("sandbox_permissions");
+    if (prep[i].args.contains("justification")) prep[i].args.erase("justification");
     prep[i].tool = env.tools ? env.tools->find(items[i].tool_name) : nullptr;
     prep[i].canonical_name = prep[i].tool ? prep[i].tool->schema().name : items[i].tool_name;
     if (prep[i].tool && prep[i].tool->isEnabled(act_ctx) &&

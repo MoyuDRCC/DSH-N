@@ -292,6 +292,8 @@ int cmdChat(int argc, char** argv) {
   opts.preset = preset;
   opts.plan_mode = plan_mode;
   opts.disable_progress_updates = cfg.progress_updates_disabled;
+  opts.include_harness_identity = cfg.include_harness_identity;
+  opts.include_runtime_context = cfg.include_runtime_context;
   opts.interaction_gate = &cli_gate;
   opts.max_steps_per_turn = with_tools ? std::max<int>(cfg.max_agent_steps, 24) : 2;
 

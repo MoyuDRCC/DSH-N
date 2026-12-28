@@ -53,6 +53,7 @@ class WorldRegistry;
 namespace dsh::agent {
 class AgentLoop;
 class ScheduleService;
+struct PromptLiveSettings;
 class SessionManager;
 class SessionTurnPump;
 class SlashCommandRegistry;

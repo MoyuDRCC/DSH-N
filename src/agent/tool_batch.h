@@ -84,6 +84,9 @@ struct BatchExecutionEnv {
   ContextGovConfig context_gov;
   std::stop_token turn_stop;
   std::stop_token steer_stop;
+  // PTC 常驻环境 owner（Agent 身份 token）与本次 run_code 外层是否已获批提权（临时环境 + 子调用继承）
+  std::string ptc_state_owner;
+  bool ptc_escalated = false;
 
   ToolRegistry* tools = nullptr;
   IPtcRuntime* ptc_runtime = nullptr;

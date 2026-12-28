@@ -9,7 +9,6 @@
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/motion_primitives.h"
 #include "ui/views/chat/tool_card_blocks.h"
-#include "ui/views/chat/workflow_run_view.h"
 #include "ui/views/inspect/timeline_views.h"
 #include "ui/widgets/view_common.h"
 
@@ -845,10 +844,6 @@ void renderToolCallItem(const std::shared_ptr<AppController>& ctrl,
                         float secondary_fs) {
   const std::string& card_type = item.tool_card_type;
   // 按渲染分支独立挂载 Key，防止 tool/result 动态回传 meta.cardType 时跨分支复用错位 Hook 槽位
-  if (card_type == "workflow" || item.tool_name == L"workflow" || item.tool_name == L"run_workflow") {
-    el::ui::Key(0x54434152445746ULL, [&]() { renderWorkflowRunCard(ctrl, item, pal); });
-    return;
-  }
   if (item.tool_name == L"computer_use" || item.tool_name == L"cua" || card_type == "computer_use_screenshot") {
     el::ui::Key(0x54434152444355ULL, [&]() { renderCuaActionItem(ctrl, item, pal, body_fs, secondary_fs); });
     return;

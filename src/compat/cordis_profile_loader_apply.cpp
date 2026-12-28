@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <sstream>
@@ -40,7 +41,7 @@ void ConfigMapper::applyConfig(const ConfigFragment& frag) {
     taintPlugin(rid);
     return;
   }
-  const OJson& obj = frag.config;
+  OJson obj = frag.config;
   // 被消费字段子树内的 !!js：整段不应用，逐条诊断并停用受影响条目（不能求值就不猜测）
   std::vector<std::pair<std::string, std::string>> js_leaves;
   for (auto it = obj.begin(); it != obj.end(); ++it) {
@@ -61,9 +62,69 @@ void ConfigMapper::applyConfig(const ConfigFragment& frag) {
   const auto diag = [&](std::string_view code, std::string path, std::string message, std::string detail = {}) {
     addDiagnostic(diags_, src, std::string(code), std::move(path), std::move(message), std::move(detail));
   };
+  // 退役的 workflowEngine 配置不阻断启动：递归移除并给出诊断
+  std::function<void(OJson&, const std::string&)> stripRetiredWorkflowEngine =
+      [&](OJson& node, const std::string& base) {
+        if (!node.is_object()) return;
+        for (auto it = node.begin(); it != node.end();) {
+          const std::string path = base.empty() ? it.key() : base + "." + it.key();
+          if (it.key() == "workflowEngine") {
+            diag(kConfigDiagRetiredFeature, path,
+                 "retired configuration '" + path + "' (workflow engine) was removed and ignored");
+            it = node.erase(it);
+            continue;
+          }
+          if (it.value().is_object()) stripRetiredWorkflowEngine(it.value(), path);
+          ++it;
+        }
+      };
+  stripRetiredWorkflowEngine(obj, rid);
 
   if (rid == "progress-updates") {
     for (auto it = obj.begin(); it != obj.end(); ++it) unknownField(src, rid + "." + it.key());
+    return;
+  }
+  if (rid == "system-prompt") {
+    for (auto it = obj.begin(); it != obj.end(); ++it) {
+      const std::string& k = it.key();
+      if (k == "includeHarnessIdentity" || k == "includeRuntimeContext") {
+        if (const auto b = asBool(it.value()); b.has_value()) {
+          if (k == "includeHarnessIdentity") cfg_.include_harness_identity = *b;
+          else cfg_.include_runtime_context = *b;
+          put(rid + "." + k);
+        } else {
+          invalidValue(src, rid + "." + k, "system-prompt." + k + " must be a boolean");
+        }
+      } else if (k == "personaPrefix" || k == "personaSuffix") {
+        // 部署人设由 DSH-N 预设体系提供；这些字段已被预设映射消费，不再作为独立配置项。
+      } else {
+        unknownField(src, rid + "." + k);
+      }
+    }
+    return;
+  }
+  if (rid == "agent-team") {
+    for (auto it = obj.begin(); it != obj.end(); ++it) {
+      const std::string& k = it.key();
+      if (k == "defaultEnabled") {
+        if (const auto b = asBool(it.value()); b.has_value()) {
+          cfg_.agent_team_default_enabled = *b;
+          ensurePluginConfig(cfg_, "subagent")["team_default_enabled"] = *b;
+          put(rid + "." + k);
+        } else {
+          invalidValue(src, rid + "." + k, "agent-team.defaultEnabled must be a boolean");
+        }
+      } else if (k == "maxTasks") {
+        if (const auto n = asInt(it.value()); n && *n >= 1) {
+          ensurePluginConfig(cfg_, "subagent")["team_max_tasks"] = *n;
+          put(rid + "." + k);
+        } else {
+          invalidValue(src, rid + "." + k, "agent-team.maxTasks must be a positive integer");
+        }
+      } else {
+        unknownField(src, rid + "." + k);
+      }
+    }
     return;
   }
   if (rid == "compaction-basic") {
@@ -221,6 +282,28 @@ void ConfigMapper::applyConfig(const ConfigFragment& frag) {
   }
 
   if (rid == "agent-preset-registry") {
+    // 预设配置若仍引用已下线的 workflow/ralph 工具，给出不阻断启动的诊断
+    std::function<void(const OJson&, const std::string&)> scanRetiredToolRefs =
+        [&](const OJson& node, const std::string& base) {
+          if (node.is_string()) {
+            const std::string s = node.get<std::string>();
+            if (s == "ralph" || s == "workflow" || s == "run_workflow") {
+              diag(kConfigDiagRetiredFeature, base,
+                   "retired tool '" + s + "' referenced by preset configuration was ignored");
+            }
+            return;
+          }
+          if (node.is_object()) {
+            for (auto it = node.begin(); it != node.end(); ++it) {
+              scanRetiredToolRefs(it.value(), base.empty() ? it.key() : base + "." + it.key());
+            }
+          } else if (node.is_array()) {
+            for (size_t i = 0; i < node.size(); ++i) {
+              scanRetiredToolRefs(node[i], base + "[" + std::to_string(i) + "]");
+            }
+          }
+        };
+    scanRetiredToolRefs(obj, rid);
     for (auto it = obj.begin(); it != obj.end(); ++it) {
       const std::string& k = it.key();
       if (k != "selectedDefault" && k != "default" && k != "defaultPreset") unknownField(src, rid + "." + k);

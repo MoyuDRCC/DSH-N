@@ -27,7 +27,6 @@ set(DSH_EXEC_SOURCES
   ptc/qjs_value_bridge.cpp
   ptc/qjs_ts_compiler.cpp
   ptc/ptc_js_runtime.cpp
-  ptc/workflow_js_runtime.cpp
   "${PTC_COMPILER_EMBEDDED_CPP}"
   tools/builtin_tools.cpp
   tools/fs_search_tools.cpp
@@ -36,7 +35,6 @@ set(DSH_EXEC_SOURCES
   tools/goal_schedule_tools.cpp
   tools/goal_tools.cpp
   tools/interaction_tools.cpp
-  tools/workflow_tool.cpp
   tools/extra_workspace_tools.cpp
   tools/present_tool.cpp
   tools/office_sheet_helpers.cpp

@@ -110,7 +110,6 @@ private:
   void handleAssistantEvent(const compat::SessionEvent& ev);
   void handleToolCallEvent(const compat::SessionEvent& ev);
   void handleToolResultEvent(const compat::SessionEvent& ev);
-  void handleWorkflowEvent(const compat::SessionEvent& ev);
   void handleTurnEndEvent(const compat::SessionEvent& ev);
   void ensureToolCallItem(uint64_t seq,
                           int turn_num,
@@ -230,7 +229,6 @@ private:
   std::unordered_map<std::string, std::string> call_raw_args_;
   std::unordered_map<std::string, std::vector<ToolDiffRecord>> call_diffs_;
   std::unordered_map<std::string, nlohmann::json> call_metas_;
-  std::unordered_map<std::string, std::string> wf_run_to_call_;
   std::unordered_map<std::string, size_t> cmd_to_item_idx_;
   std::unordered_map<std::string, size_t> retry_to_item_idx_;
   std::unordered_map<uint64_t, size_t> retry_step_to_idx_;  // (turn<<32)|step -> 最近重试项

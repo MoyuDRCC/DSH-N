@@ -97,8 +97,6 @@ embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/plugins/pr
 embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/plugins/previews/forge.zh.png" plugin_preview_forge_zh_png kPluginPreviewForgeZhPng)
 embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/plugins/previews/plugin-market.png" plugin_preview_plugin_market_png kPluginPreviewPluginMarketPng)
 embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/plugins/previews/plugin-market.zh.png" plugin_preview_plugin_market_zh_png kPluginPreviewPluginMarketZhPng)
-embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/plugins/previews/ralph.png" plugin_preview_ralph_png kPluginPreviewRalphPng)
-embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/plugins/previews/ralph.zh.png" plugin_preview_ralph_zh_png kPluginPreviewRalphZhPng)
 embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/plugins/previews/session-auto-resume.png" plugin_preview_session_auto_resume_png kPluginPreviewSessionAutoResumePng)
 embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/plugins/previews/session-auto-resume.zh.png" plugin_preview_session_auto_resume_zh_png kPluginPreviewSessionAutoResumeZhPng)
 embed_binary_asset(CONNECTOR_EMBEDDED_ASSETS "${CMAKE_SOURCE_DIR}/res/plugins/previews/session-inspector.png" plugin_preview_session_inspector_png kPluginPreviewSessionInspectorPng)
@@ -248,7 +246,6 @@ add_library(dsh_ui STATIC
   views/chat/tool_card_rich_blocks.cpp
   views/chat/tool_card_view.cpp
   views/chat/turn_navigator_view.cpp
-  views/chat/workflow_run_view.cpp
   views/schedules/schedule_artwork.cpp
   views/schedules/schedule_delivery_history.cpp
   views/schedules/schedule_detail_view.cpp

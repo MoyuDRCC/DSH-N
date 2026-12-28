@@ -830,10 +830,6 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     handleToolResultEvent(ev);
     return;
   }
-  if (ev.type.starts_with("tool-workflow/") && ev.data.is_object()) {
-    handleWorkflowEvent(ev);
-    return;
-  }
   if (ev.type == "step/end") {
     const int t = (ev.data.is_object() && ev.data.contains("turn") && ev.data["turn"].is_number_integer())
                       ? ev.data["turn"].get<int>()

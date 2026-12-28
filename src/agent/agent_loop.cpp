@@ -124,6 +124,7 @@ AgentLoop::AgentLoop(compat::SessionWriteHandle write_handle,
       events_compacted_(options_.memory_compacted),
       plan_mode_(options_.plan_mode),
       plan_entered_(options_.plan_mode) {
+  ptc_state_owner_ = "ptc-owner-" + crypto::randomUuidV4();
   if (options_.workspace_root.empty() && write_handle_.header().cwd.has_value() &&
       !write_handle_.header().cwd->empty()) {
     options_.workspace_root = *write_handle_.header().cwd;
@@ -494,6 +495,13 @@ void AgentLoop::setApprovalPolicy(std::string policy) {
   }
 }
 
+AgentLoop::~AgentLoop() {
+  // Agent 销毁时释放其常驻 PTC 环境；仍由所属会话消费 state-lost 提示
+  if (tools_ && !ptc_state_owner_.empty()) {
+    if (auto rt = tools_->ptcRuntime(); rt) rt->releaseOwner(ptc_state_owner_);
+  }
+}
+
 void AgentLoop::setPermissionPreset(std::string preset, bool force_persist) {
   const std::string norm = normalizePermissionPreset(preset);
   const SandboxMode target_sandbox = sandboxModeForPermissionPreset(norm);
@@ -687,6 +695,9 @@ Result<void> AgentLoop::setWorkspaceRoot(std::string workspace_root) {
   }
   // 切换工作目录/worktree 时落盘标准 workspace-root/change 事件（远端执行主机携带 host: { id, cwd }）。
   if (changed) {
+    if (tools_) {
+      if (auto rt = tools_->ptcRuntime(); rt) rt->releaseOwner(ptc_state_owner_);
+    }
     nlohmann::json ev_data = {{"cwd", workspace_root}};
     if (!host_id.empty()) {
       ev_data["host"] = {{"id", host_id}, {"cwd", host_root}};
@@ -756,6 +767,11 @@ Result<void> AgentLoop::runPendingTurns(std::stop_token external_stop) {
   bool cancelled_any = false;
   {
     std::scoped_lock turn_lk(run_turn_mu_);
+    // 显式 wake() 允许消费用户停止后保留的收件箱；被动续跑仍受 last_turn_cancelled_ 约束
+    if (wake_latched_.exchange(false, std::memory_order_acq_rel)) {
+      std::scoped_lock lk(cancel_mu_);
+      last_turn_cancelled_.store(false, std::memory_order_release);
+    }
     {
       // 入口前若已收到 cancel(..., keep_inbox=true)，直接遵守取消态不吞掉停止请求
       std::scoped_lock lk(cancel_mu_);
@@ -903,6 +919,17 @@ Result<void> AgentLoop::runPendingTurns(std::stop_token external_stop) {
     bus_->publish(SessionIdlePendingWorkNotice{sessionId()});
   }
   return final_outcome;
+}
+
+void AgentLoop::wake() noexcept {
+  if (!hasPendingTurnWork()) return;
+  {
+    std::scoped_lock lk(cancel_mu_);
+    if (cancel_cause_.kind == AgentCancelCause::Kind::Disposed) return;
+  }
+  wake_latched_.store(true, std::memory_order_release);
+  // 唤醒按会话等待下一步输入的订阅者（如 wait_agent），确保锁存后能及时被调度方观察
+  nudgeInboxSignals();
 }
 
 }  // namespace dsh::agent

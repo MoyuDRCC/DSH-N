@@ -430,7 +430,7 @@ void hydrateMessageAttachments(std::vector<llm::Message>& messages,
 
 bool hasRunningBackgroundSubagent(const std::vector<compat::SessionEvent>& events, compat::SessionSeq from_seq) {
   // 仅追踪 seq >= from_seq 的实际后台启动子代理（tool/result 或 tool/ptc-dispatch 中 meta.background == true，或显式后台 subagent/spawn），
-  // 避免 PTC/workflow 内部同步前台子代理因 subagent/catalog 长期滞留阻塞 Goal 自动续跑
+// 避免 PTC 内部同步前台子代理因 subagent/catalog 长期滞留阻塞 Goal 自动续跑
   std::unordered_set<std::string> running;
   for (const auto& ev : events) {
     if (ev.seq < from_seq) continue;

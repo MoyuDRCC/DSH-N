@@ -518,9 +518,6 @@ void AppController::attachRunStreamObserver(const std::shared_ptr<SessionRunStat
       }
       if (et == "user/message" || et == "assistant/message" || et == "tool/call" || et == "tool/result" ||
           et == "tool/ptc-dispatch-start" || et == "tool/ptc-dispatch" ||
-          et == "tool-workflow/run-start" || et == "tool-workflow/phase" ||
-          et == "tool-workflow/agent-start" || et == "tool-workflow/agent-end" ||
-          et == "tool-workflow/run-end" ||
           et == "developer/message" || et == "system/message" ||
           et == "turn/start" || et == "turn/end" ||
           et == "llm/retry" || et == "llm/retry-started" ||

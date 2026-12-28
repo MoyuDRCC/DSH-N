@@ -252,6 +252,9 @@ struct NativeUiConfig {
   bool action_cards_enabled = true;      // 个性化推荐卡片开关
   bool session_log_upload_enabled = false;  // 仅在用户明确开启时向官方 API 上传会话日志
   bool progress_updates_disabled = false;   // cordis.patch.yml 中 progress-updates 的 disabled 覆盖开关
+  bool include_harness_identity = true;     // system-prompt.includeHarnessIdentity（实时读取）
+  bool include_runtime_context = true;      // system-prompt.includeRuntimeContext（实时读取）
+  bool agent_team_default_enabled = false;  // agent-team.defaultEnabled（新根会话 Team 默认值）
   bool tray_notice_shown = false;           // 首次最小化至托盘的系统通知是否已展示
   bool composer_preset_notice_dismissed = false;  // 未记录预设会话的底部模式切换引导气泡是否已关闭
   bool worktree_use_branch_prefix = false;        // Worktree 自动新建分支是否附加前缀
@@ -346,6 +349,7 @@ inline constexpr std::string_view kConfigDiagPlatformSkipped = "CONFIG_ROW_PLATF
 inline constexpr std::string_view kConfigDiagInvalidValue = "CONFIG_VALUE_INVALID";
 inline constexpr std::string_view kConfigDiagPatchInvalid = "CONFIG_PATCH_INVALID";
 inline constexpr std::string_view kConfigDiagPatchNameMismatch = "CONFIG_PATCH_NAME_MISMATCH";
+inline constexpr std::string_view kConfigDiagRetiredFeature = "RETIRED_FEATURE_CONFIG";
 
 struct ConfigResolution {
   NativeUiConfig config;

@@ -15,7 +15,7 @@ namespace dsh::ui {
 // 17 类程序调用共享活动分类
 enum class SubCallActivity : uint8_t {
   Read, Search, Edit, Commands, Web, Agents, Plan, Questions,
-  Tasks, Sessions, Computer, Browser, Messages, Skills, Deliverables, Plugins, Workflows,
+    Tasks, Sessions, Computer, Browser, Messages, Skills, Deliverables, Plugins,
 };
 
 std::optional<SubCallActivity> sharedSubCallActivity(const std::vector<ToolSubCallView>& sub_calls);

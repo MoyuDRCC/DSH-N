@@ -591,7 +591,7 @@ std::pair<const char*, std::string_view> resolvePluginArtworkSvg(std::string_vie
 <path d="M20.1211 24.4946H26.8685" stroke="#679EFE" stroke-width="3.5"/>
 </svg>)svg"};
   }
-  if (plugin_id == "ralph" || plugin_id == "agent-loop") {
+  if (plugin_id == "agent-loop") {
     return {"art_loop",
             R"svg(<svg viewBox="0 0 36 36" fill="none">
 <path d="M18.0486 28.4901C12.0858 28.4901 7.25195 23.6562 7.25195 17.6934C13.2148 17.6934 18.0486 22.5272 18.0486 28.4901Z" fill="#A797FC"/>

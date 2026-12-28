@@ -109,7 +109,7 @@ inline bool isMappedRowId(std::string_view id) {
       "session-log-deepseek", "subagent", "subagent-model-selection-settings", "web", "web-deepseek-api",
       "web-search-deepseek", "agent-loop", "pwsh-sandbox", "bash-sandbox", "timeline-experimental",
       "cot-translation", "cua-windows", "ui-cua", "plugin-market", "llm-deepseek", "llm-pi-ai",
-      "compaction-basic"};
+      "compaction-basic", "system-prompt", "agent-team"};
   for (const auto k : kIds) if (k == id) return true;
   return id == "translator" || id == "auxiliary-model" || id.starts_with("auxiliary-model-");
 }
@@ -129,6 +129,8 @@ inline bool isHandledElsewhereRowId(std::string_view id) {
 // 会被 DSH-N 消费的行配置顶层键：用于在应用前检测被消费字段子树中的 !!js。
 inline bool isConsumedConfigKey(const std::string& rid, std::string_view k) {
   if (rid == "compaction-basic") return true;
+  if (rid == "system-prompt") return k == "includeHarnessIdentity" || k == "includeRuntimeContext";
+  if (rid == "agent-team") return k == "defaultEnabled" || k == "maxTasks";
   if (rid == "agent-default-model") return k == "provider" || k == "model" || k == "reasoningEffort";
   if (rid == "permission" || rid == "sandbox-policy") return k == "defaultPreset" || k == "mode";
   if (rid == "agent-preset-registry") return k == "selectedDefault" || k == "default" || k == "defaultPreset";

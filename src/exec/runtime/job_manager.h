@@ -60,7 +60,7 @@ struct JobOutputChunk {
   bool truncated = false;  // 只读尾窗读取时，更早的输出已被截断
 };
 
-// 进程内异步任务（如后台 workflow）挂载到 BackgroundJobManager 的控制句柄
+// 进程内异步任务挂载到 BackgroundJobManager 的控制句柄
 class VirtualJobHandle {
 public:
   void appendStdout(std::string_view chunk);
@@ -110,7 +110,7 @@ public:
                            uint64_t initial_out_cursor = 0,
                            uint64_t initial_err_cursor = 0);
 
-  // 注册进程内受管后台作业（如 run_in_background 的 workflow），返回 {job_id, handle}
+// 注册进程内受管后台作业（如 run_in_background），返回 {job_id, handle}
   std::pair<std::string, std::shared_ptr<VirtualJobHandle>> createVirtualJob(
       std::string session_id,
       std::string command,

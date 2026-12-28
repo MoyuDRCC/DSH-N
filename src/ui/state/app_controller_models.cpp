@@ -3,6 +3,7 @@
 #include "agent/agent_loop.h"
 #include "agent/preset_registry.h"
 #include "agent/session_manager.h"
+#include "agent/multi/team_service.h"
 #include "base/crypto.h"
 #include "base/time_utils.h"
 #include "compat/zip_archive.h"
@@ -756,9 +757,19 @@ void AppController::syncExternalSharedConfigIfNeeded() {
       lang_changed || config_.step_display_mode != prev.step_display_mode ||
       config_.step_collapse_timing != prev.step_collapse_timing ||
       config_.folded_replies != prev.folded_replies;
-  if (proj_changed) {
+  const bool prompt_changed =
+      config_.include_harness_identity != prev.include_harness_identity ||
+      config_.include_runtime_context != prev.include_runtime_context;
+  if (proj_changed || prompt_changed) {
     syncLiveProjectionPrefs();
+  }
+  if (proj_changed) {
     reloadActiveSessionProjectionAsync();
+  }
+  if (config_.agent_team_default_enabled != prev.agent_team_default_enabled && plugin_mgr_) {
+    if (auto tsvc = plugin_mgr_->services().get<agent::TeamService>()) {
+      tsvc->setDefaultEnabled(config_.agent_team_default_enabled);
+    }
   }
 
   // 2. 模型提供商与默认模型/权限热更新（先注销已删除的自定义提供商）
@@ -791,6 +802,9 @@ void AppController::syncExternalSharedConfigIfNeeded() {
     def.approval_policy = agent::approvalPolicyForPermissionPreset(config_.default_permission_mode);
     def.ui_locale = config_.language;
     def.disable_progress_updates = config_.progress_updates_disabled;
+    def.include_harness_identity = config_.include_harness_identity;
+    def.include_runtime_context = config_.include_runtime_context;
+    def.prompt_live_settings = prompt_live_settings_;
     session_mgr_->setDefaultAgentOptions(std::move(def));
   }
 

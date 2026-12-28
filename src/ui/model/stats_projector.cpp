@@ -25,7 +25,7 @@ ToolPillTone classifyStatsToolTone(std::string_view n) noexcept {
   if (n == "web_search" || n == "web_fetch" || n.starts_with("browser_")) {
     return ToolPillTone::Web;
   }
-  if (n == "subagent" || n == "workflow" || n.starts_with("subagent_") || n.starts_with("team_")) {
+  if (n == "subagent" || n.starts_with("subagent_") || n.starts_with("team_")) {
     return ToolPillTone::Subagent;
   }
   if (n.starts_with("mcp__") || n.find("mcp") != std::string_view::npos) {

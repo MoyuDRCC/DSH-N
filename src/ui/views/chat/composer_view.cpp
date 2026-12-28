@@ -337,6 +337,8 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
               !trimmed_draft.empty() || !ctrl->pendingAttachments().empty() || ctrl->pendingQuoteChip().has_value();
           const bool busy_send = running && can_send;
           const bool can_retry = !running && !can_send && ctrl->canRetryLastTurn();
+          // 空闲且仍有停止后保留的排队消息：主按钮改为恢复队列（不新增消息），与上游 InputBar 继续队列一致
+          const bool can_resume_queue = !running && !can_send && !can_retry && ctrl->canResumeQueuedTurn();
 
           // 左侧控件总宽：+ 按钮 + 权限芯片 + 可选预设芯片 + Plan 胶囊
           float left_w = 32.f + group_gap + measurePermissionPickerWidth(ctrl, perm_compact);
@@ -430,7 +432,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
                 });
               }
 
-              const bool interactive = running || can_send || can_retry;
+              const bool interactive = running || can_send || can_retry || can_resume_queue;
               const el::Color btn_rest = interactive ? pal.accent : pal.accent.withAlpha(0.4f);
               const el::Color btn_hover = interactive ? pal.accent_hover : btn_rest;
 
@@ -453,6 +455,9 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
               } else if (can_retry) {
                 send_label = ctrl->tr(L"继续生成", L"Continue generating");
                 btn_icon = DshIcon::TriangleRight;
+              } else if (can_resume_queue) {
+                send_label = ctrl->tr(L"继续排队消息", L"Continue queued messages");
+                btn_icon = DshIcon::TriangleRight;
               } else {
                 send_label = ctrl->tr(L"发送消息", L"Send message");
               }
@@ -466,12 +471,13 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
                         el::Mod().fixedWidth(32.f).fixedHeight(32.f).alignItems(el::Align::Center).justifyContent(el::Justify::Center)
                             .cursorShape(interactive ? el::CursorShape::Hand : el::CursorShape::Arrow),
                         btn_rest, btn_hover, 999.f, el::Color(0u), 0.f,
-                        [ctrl, running, can_send, busy_send, can_retry](el::Event& ev) {
+                        [ctrl, running, can_send, busy_send, can_retry, can_resume_queue](el::Event& ev) {
                           if (ev.type == el::EventType::PointerDown && ev.button == 0) {
                             if (busy_send) ctrl->sendPrompt(false);
                             else if (running) ctrl->stopActiveTurn();
                             else if (can_send) ctrl->sendPrompt(false);
                             else if (can_retry) ctrl->retryLastTurn();
+                            else if (can_resume_queue) ctrl->resumeQueuedTurn();
                             ev.stop();
                             return true;
                           }

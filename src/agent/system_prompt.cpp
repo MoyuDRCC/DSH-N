@@ -87,11 +87,8 @@ CommittedPromptState inspectCommittedSystemState(const std::vector<compat::Sessi
         if (cidx >= 0 && static_cast<size_t>(cidx) < n.message.content.size()) {
           txt = n.message.content[static_cast<size_t>(cidx)].text;
         }
-        if (txt.empty() && !st.complete) {
-          st.active_sections.erase(name);
-        } else {
-          st.active_sections[name] = {order, std::move(txt)};
-        }
+        // 保留空正文的 active 段落：后续恢复非空正文时才能产生“以下替换先前说明”的替换通知
+        st.active_sections[name] = {order, std::move(txt)};
       }
     }
   }
@@ -127,8 +124,6 @@ int orderForToolGuidance(std::string_view tool_name) noexcept {
   if (tool_name.starts_with("session_")) return SectionOrders::kToolSessionQuery;
   if (tool_name == "create_goal" || tool_name == "update_goal" || tool_name == "get_goal") return SectionOrders::kToolGoal;
   if (tool_name.starts_with("schedule_")) return SectionOrders::kToolSchedule;
-  if (tool_name == "workflow" || tool_name == "run_workflow") return SectionOrders::kToolWorkflow;
-  if (tool_name == "ralph" || tool_name == "ralph_loop") return SectionOrders::kToolRalph;
   if (tool_name == "subagent" || tool_name == "subagent_fork" || tool_name == "list_agents" ||
       tool_name == "send_message" || tool_name == "wait_agent" || tool_name == "interrupt_agent") {
     return SectionOrders::kToolSubagent;
@@ -148,8 +143,6 @@ std::string sectionNameForToolGuidance(std::string_view tool_name) {
   if (tool_name.starts_with("session_")) return "tool:session-query";
   if (tool_name == "create_goal" || tool_name == "update_goal" || tool_name == "get_goal") return "tool:goal";
   if (tool_name.starts_with("schedule_")) return "tool:schedule";
-  if (tool_name == "workflow" || tool_name == "run_workflow") return "tool:workflow";
-  if (tool_name == "ralph" || tool_name == "ralph_loop") return "tool:ralph";
   if (tool_name == "subagent" || tool_name == "subagent_fork" || tool_name == "list_agents" ||
       tool_name == "send_message" || tool_name == "wait_agent" || tool_name == "interrupt_agent") {
     return "tool:subagent";
@@ -224,7 +217,7 @@ std::vector<PromptSectionSpec> collectActivePromptSections(const SystemPromptAss
     id_sec.name = "harness:identity";
     id_sec.order = SectionOrders::kHarnessIdentity;
     id_sec.interpolate = false;
-    id_sec.text = "You are an AI agent powered by DeepSeek Harness.";
+    id_sec.text = input.include_harness_identity ? "You are an AI agent powered by DeepSeek Harness." : "";
     sections.push_back(std::move(id_sec));
   }
   {
@@ -334,8 +327,6 @@ std::vector<PromptSectionSpec> collectActivePromptSections(const SystemPromptAss
     const bool is_ptc = (input.preset.execution_mode == ToolExecutionMode::Ptc);
     ScopedToolFilter effective_filter = input.tool_filter;
     if (is_ptc) {
-      effective_filter.deny.insert("run_workflow");
-      effective_filter.deny.insert("workflow");
 
       PromptSectionSpec ptc_only;
       ptc_only.name = "tools:ptc-only";
@@ -623,7 +614,8 @@ std::optional<compat::SessionEvent> reconcileRuntimeContextEvent(
   if (!input.preset.include_runtime_context) {
     return std::nullopt;
   }
-  const bool suppress_optional = (input.preset.id == "minimal");
+  // 实时开关关闭时抑制 optional 条目，required 条目（工作目录/会话环境等）保留
+  const bool suppress_optional = (input.preset.id == "minimal") || !input.include_runtime_context;
 
   std::vector<RuntimeContextEntry> entries;
   if (!input.workspace_root.empty()) {

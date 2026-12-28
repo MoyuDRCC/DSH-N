@@ -40,6 +40,10 @@ public:
 
   bool isPumpingSession(std::string_view session_id) const;
 
+  // 唤醒已存在/冷挂载会话的待处理收件箱（不插入新消息）：无 pending 且非 running 返回 session/queue-empty；
+  // 仅 root 会话可经此入口恢复队列（子代理队列由父上下文控制，避免越权消费）。
+  Result<void> resumeQueue(std::string_view session_id);
+
   Result<WakeupDeliveryOutcome> wakeSession(
       std::string_view session_id,
       std::string text,

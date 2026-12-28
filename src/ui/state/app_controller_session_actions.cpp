@@ -1,6 +1,7 @@
 #include "ui/state/app_controller.h"
 
 #include "agent/agent_loop.h"
+#include "agent/multi/session_turn_pump.h"
 #include "agent/preset_registry.h"
 #include "agent/session_manager.h"
 #include "base/crypto.h"
@@ -989,6 +990,39 @@ bool AppController::canRetryLastTurn() const noexcept {
 void AppController::retryLastTurn() {
   if (!canRetryLastTurn()) return;
   dispatchContinuationTurn();
+}
+
+bool AppController::canResumeQueuedTurn() const noexcept {
+  if (update_install_locked_ || isAgentRunning() || loading_active_session_ ||
+      active_session_id_.empty()) {
+    return false;
+  }
+  if (compat::isHiddenChildOrigin(active_session_origin_) || active_session_origin_ == "subagent") {
+    return false;
+  }
+  if (hasNextTurnQueue()) return true;
+  for (const auto& q : queued_prompts_) {
+    if (q.steering) return true;
+  }
+  if (auto ag = findLiveAgentFor(active_session_id_)) {
+    return ag->hasPendingTurnWork();
+  }
+  return false;
+}
+
+void AppController::resumeQueuedTurn() {
+  if (!canResumeQueuedTurn() || !turn_pump_) return;
+  auto resumed = turn_pump_->resumeQueue(active_session_id_);
+  if (!resumed) {
+    if (resumed.error().code != "session/queue-empty") {
+      showSidebarToast(std::wstring(tr(L"无法恢复排队消息：", L"Could not resume queued messages: ")) +
+                           utf::utf8ToWide(resumed.error().message),
+                       ToastTone::Warning);
+    }
+    notifyUiChanged();
+    return;
+  }
+  notifyUiChanged();
 }
 
 

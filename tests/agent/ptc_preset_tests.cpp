@@ -15,7 +15,6 @@
 #include "exec/world/local_world.h"
 #include "exec/world/observed_files.h"
 #include "exec/ptc/ptc_js_runtime.h"
-#include "exec/ptc/workflow_js_runtime.h"
 #include "exec/runtime/shell_probe.h"
 #include "llm/provider.h"
 #include "ui/model/session_projector.h"
@@ -543,9 +542,8 @@ inspect(`TOTAL_ERRORS=${totalErr};FILES=${files.length};IMG=${img.width}x${img.h
 
   CHECK(step1_tool_names.size() == 1 && step1_tool_names[0] == "run_code");
   CHECK(step1_sys_prompt.find("## Writing code for run_code") != std::string::npos);
-  CHECK(step1_sys_prompt.find("interface ToolArgsMap") != std::string::npos);
-  CHECK(step1_sys_prompt.find("interface ToolOutputMap") != std::string::npos);
-  CHECK(step1_sys_prompt.find("declare const tools:") != std::string::npos);
+  CHECK(step1_sys_prompt.find("Available `run_code` tool `read`:") != std::string::npos);
+  CHECK(step1_sys_prompt.find("tools.read: (args:") != std::string::npos);
   CHECK(step1_sys_prompt.find("run_workflow") == std::string::npos);
   CHECK(step2_direct_err.find("UNKNOWN_TOOL_IN_PTC") != std::string::npos);
   CHECK(!step3_summary_seen.empty());
@@ -790,43 +788,6 @@ void testPtcSafetyGuardsAndConcurrencySuite() {
          {"code", "inspect(saved_count);"}},
         s_env, {});
     CHECK(r3.is_error && r3.output.find("ReferenceError") != std::string::npos);
-  }
-
-  // 3g) 验证 QuickJS-NG 异步 Workflow 运行时（Promise.all([agent(...)]), parallel, pipeline, call_tool, return）
-  {
-    dsh::exec::WorkflowHostCallbacks wf_host;
-    std::vector<std::string> phases;
-    wf_host.on_phase = [&](std::string_view t) { phases.emplace_back(t); };
-    wf_host.on_log = [](std::string_view) {};
-    wf_host.call_tool = [](std::string_view name, const nlohmann::json& a, std::stop_token) -> dsh::exec::WorkflowToolOutcome {
-      return {true, std::string(name) + ":" + a.value("k", std::string{}), false};
-    };
-    wf_host.run_agent = [](const dsh::exec::WorkflowAgentTask& task, std::stop_token) -> dsh::exec::WorkflowAgentOutcome {
-      std::this_thread::sleep_for(std::chrono::milliseconds(15));
-      return {true, nlohmann::json{{"echo", task.prompt}, {"role", task.role}}, {}, {}, 15};
-    };
-
-    dsh::exec::WorkflowScriptRequest wreq;
-    wreq.args = {{"items", nlohmann::json::array({"a", "b", "c"})}};
-    wreq.script = R"TS(
-phase("fanout");
-const cyc: Record<string, unknown> = { a: 1 };
-cyc.self = cyc;
-log("safe-log:", cyc, 123n);
-const t = await call_tool("probe", { k: "ok" });
-const [r1, r2] = await Promise.all([agent("p1", { role: "r1" }), agent("p2", { role: "r2" })]);
-const batch = await parallel(args.items.map((x: string) => agent.task("item:" + x)), 3);
-return { tool: t.output, pair: [r1.echo, r2.echo], count: batch.length };
-)TS";
-    auto wres = dsh::exec::runWorkflowJsScript(wreq, wf_host, {});
-    CHECK(wres.ok);
-    CHECK(wres.phases_count == 1 && phases.size() == 1 && phases[0] == "fanout");
-    CHECK(wres.agent_calls == 5);
-    CHECK(wres.stdout_text.find("safe-log:") != std::string::npos);
-    CHECK(wres.stdout_text.find("123") != std::string::npos);
-    CHECK(wres.result_value.is_object() &&
-          wres.result_value.value("tool", std::string{}) == "probe:ok" &&
-          wres.result_value.value("count", 0) == 3);
   }
 
   // 3h) 审查回归：非纯 JSON 对象拒收、console.log(img) 不外泄图像、非 read_image 带图工具保留结构化返回值、anyOf/联合 type 投影

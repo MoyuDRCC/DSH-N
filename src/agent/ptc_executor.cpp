@@ -192,35 +192,93 @@ bool isLoadedOnDemandMcpTool(std::string_view tool_name,
   return act_ctx.loaded_mcp_tools.contains(std::string(tool_name));
 }
 
-// 将工具列表确定性地渲染为 ToolArgsMap 与 ToolOutputMap 成员声明；若工具声明独立 PTC 门面（如 globalThis.cua），跳过平铺枚举避免双份 Token 冗余
-void renderToolSdkMembers(const ToolRegistry& tools,
-                          const std::vector<llm::ToolSchema>& schemas,
-                          std::ostringstream& args_out,
-                          std::ostringstream& output_out,
-                          std::vector<std::string>* facade_dts_out = nullptr) {
-  for (const auto& sc : schemas) {
-    auto tool_ptr = tools.find(sc.name);
-    if (facade_dts_out && tool_ptr) {
-      std::string fdts = tool_ptr->ptcFacadeDts();
-      if (!fdts.empty()) {
-        facade_dts_out->push_back(std::move(fdts));
-        continue;
+// 收敛空白并转义 markdown 标题/代码围栏风险字符，保证每个工具的说明段落稳定可读
+std::string collapseSdkProse(std::string_view desc) {
+  std::string out;
+  out.reserve(desc.size());
+  bool prev_space = true;
+  for (unsigned char c : desc) {
+    if (std::isspace(c)) {
+      if (!prev_space) {
+        out.push_back(' ');
+        prev_space = true;
       }
+    } else {
+      out.push_back(static_cast<char>(c));
+      prev_space = false;
     }
-    args_out << formatJsDocLine(sc.description, 1);
-    args_out << tsIndent(1) << renderTsKey(sc.name) << ": " << jsonSchemaToTs(sc.input_schema, 1) << ";\n";
-
-    std::string out_type = "JsonValue";
-    if (sc.name == "read_image") {
-      out_type = "Image";
-    } else if (tool_ptr) {
-      const nlohmann::json out_sc = tool_ptr->outputSchema();
-      if (out_sc.is_object() && !out_sc.empty()) {
-        out_type = jsonSchemaToTs(out_sc, 1);
-      }
-    }
-    output_out << tsIndent(1) << renderTsKey(sc.name) << ": " << out_type << ";\n";
   }
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  if (!out.empty() && (out.front() == '#' || out.starts_with("```"))) out.insert(out.begin(), '\\');
+  return out;
+}
+
+// 嵌套工具 schema 移除提权字段（canonical sandbox_permissions / justification）；
+// 其它无关字段原样保留。PTC 受限运行时下提权只在外层 run_code 进行一次。
+nlohmann::json omitEscalationParameters(nlohmann::json params) {
+  if (!params.is_object() || !params.contains("properties") || !params["properties"].is_object()) {
+    return params;
+  }
+  auto& props = params["properties"];
+  bool removed = false;
+  if (props.contains("sandbox_permissions")) {
+    props.erase("sandbox_permissions");
+    removed = true;
+  }
+  if (props.contains("justification")) {
+    props.erase("justification");
+    removed = true;
+  }
+  if (!removed) return params;
+  if (params.contains("required") && params["required"].is_array()) {
+    auto& req = params["required"];
+    for (auto it = req.begin(); it != req.end();) {
+      if (it->is_string() &&
+          (it->get<std::string>() == "sandbox_permissions" || it->get<std::string>() == "justification")) {
+        it = req.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    if (req.empty()) params.erase("required");
+  }
+  return params;
+}
+
+// 每个工具渲染为独立的 markdown 小节：固定标题 + 折叠说明 + tools.<name> 签名代码块；
+// 工具说明/签名按名字字典序输出，保证同一工具集字节稳定。
+std::string renderToolSdkSection(const ToolRegistry& tools, const llm::ToolSchema& sc) {
+  auto tool_ptr = tools.find(sc.name);
+  nlohmann::json params = omitEscalationParameters(sc.input_schema.is_object() ? sc.input_schema : nlohmann::json::object());
+  const std::string args_ts = jsonSchemaToTs(params, 0);
+  std::string out_type = "JsonValue";
+  if (sc.name == "read_image") {
+    out_type = "Image";
+  } else if (tool_ptr) {
+    const nlohmann::json out_sc = tool_ptr->outputSchema();
+    if (out_sc.is_object() && !out_sc.empty()) out_type = jsonSchemaToTs(out_sc, 0);
+  }
+  const std::string binding = "tools." + renderTsKey(sc.name);
+  const std::string heading = "Available `run_code` tool `" + sc.name + "`:";
+  const std::string desc = collapseSdkProse(sc.description);
+  std::string out = heading + "\n\n";
+  if (!desc.empty()) out += desc + "\n";
+  out += "```ts\n" + binding + ": (args: " + args_ts + ") => Promise<" + out_type + ">\n```";
+  if (tool_ptr) {
+    std::string fdts = tool_ptr->ptcFacadeDts();
+    if (!fdts.empty()) out += "\n\n" + fdts;
+  }
+  return out;
+}
+
+std::string renderToolSdkSections(const ToolRegistry& tools, const std::vector<llm::ToolSchema>& schemas) {
+  std::string out;
+  for (const auto& sc : schemas) {
+    const std::string section = renderToolSdkSection(tools, sc);
+    if (!out.empty()) out += "\n\n";
+    out += section;
+  }
+  return out;
 }
 
 // 判断子调用是否属于阻塞等待用户响应的人工交互工具（等待期间需暂停 PTC 看门狗计时）
@@ -738,8 +796,6 @@ std::string PtcToolExecutor::buildSystemSdkPrompt(const ToolRegistry& tools,
                                                   const ToolActivationContext& act_ctx,
                                                   const ScopedToolFilter& filter) {
   ScopedToolFilter sdk_filter = filter;
-  sdk_filter.deny.insert("run_workflow");
-  sdk_filter.deny.insert("workflow");
   auto schemas = tools.schemasFor(act_ctx, &sdk_filter);
   // 主 tools:sdk 剔除通过 load_tools 按需加载的 MCP 工具，避免中途加载破坏首轮前缀 KV Cache
   std::erase_if(schemas, [&](const llm::ToolSchema& sc) {
@@ -783,7 +839,9 @@ std::string PtcToolExecutor::buildSystemSdkPrompt(const ToolRegistry& tools,
      << "`inspect({ ...res })` or `inspect(res.lines)` prints structured fields.\n"
      << "- State retention & sandbox: the program runs in strict mode inside an embedded ES2023 sandbox (no `node:fs`, "
      << "`require`, or `import`; perform all workspace and shell I/O through `tools.*`). Top-level variables, functions, and "
-     << "classes persist across `run_code` calls within the same session, and each call may redeclare previous names cleanly.\n\n"
+     << "classes persist across `run_code` calls within the same Agent session, and each call may redeclare previous names "
+     << "cleanly. A run that uses a temporary environment (an escalated outer run or a re-entrant nested run) does not retain "
+     << "variables. The embedded QuickJS runtime is not a separate OS process.\n\n"
      << "Program-only SDK bindings:\n\n"
      << "```ts\n"
      << "type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };\n\n"
@@ -796,28 +854,12 @@ std::string PtcToolExecutor::buildSystemSdkPrompt(const ToolRegistry& tools,
      << "  readonly mediaType: string;\n"
      << "}\n\n"
      << "declare function inspect(...values: unknown[]): void;\n\n"
-     << "interface ToolArgsMap {\n";
-
-  std::ostringstream output_members;
-  std::vector<std::string> facade_dts_blocks;
-  renderToolSdkMembers(tools, schemas, ss, output_members, &facade_dts_blocks);
-
-  ss << "}\n\n"
-     << "interface ToolOutputMap {\n"
-     << output_members.str()
-     << "}\n\n"
-     << "type ToolName = keyof ToolOutputMap;\n\n"
      << "declare class ToolCallError extends Error {\n"
      << "  readonly name: \"ToolCallError\";\n"
-     << "  readonly toolName: ToolName;\n"
-     << "}\n\n"
-     << "declare const tools: {\n"
-     << "  [K in ToolName]: (args: ToolArgsMap[K]) => Promise<ToolOutputMap[K]>;\n"
-     << "};\n";
-  for (const auto& fdts : facade_dts_blocks) {
-    ss << "\n" << fdts << "\n";
-  }
-  ss << "```";
+     << "  readonly toolName: string;\n"
+     << "}\n"
+     << "```\n\n"
+     << renderToolSdkSections(tools, schemas);
 
   return ss.str();
 }
@@ -830,8 +872,6 @@ std::vector<PtcMcpSdkSection> PtcToolExecutor::buildLoadedMcpSdkSections(
   if (act_ctx.loaded_mcp_tools.empty()) return sections;
 
   ScopedToolFilter sdk_filter = filter;
-  sdk_filter.deny.insert("run_workflow");
-  sdk_filter.deny.insert("workflow");
   const auto active = tools.schemasFor(act_ctx, &sdk_filter);
 
   std::map<std::string, std::vector<llm::ToolSchema>> by_server;
@@ -846,22 +886,11 @@ std::vector<PtcMcpSdkSection> PtcToolExecutor::buildLoadedMcpSdkSections(
   for (auto& [server, srv_schemas] : by_server) {
     std::sort(srv_schemas.begin(), srv_schemas.end(),
               [](const llm::ToolSchema& a, const llm::ToolSchema& b) { return a.name < b.name; });
-    std::ostringstream args_members;
-    std::ostringstream output_members;
-    renderToolSdkMembers(tools, srv_schemas, args_members, output_members);
-
     std::ostringstream ss;
     ss << "### Loaded MCP tools SDK (" << server << ")\n\n"
        << "The following on-demand tools from MCP server `" << server
        << "` are now available on `tools.*` inside `run_code`:\n\n"
-       << "```ts\n"
-       << "interface ToolArgsMap {\n"
-       << args_members.str()
-       << "}\n\n"
-       << "interface ToolOutputMap {\n"
-       << output_members.str()
-       << "}\n"
-       << "```";
+       << renderToolSdkSections(tools, srv_schemas);
     sections.push_back(PtcMcpSdkSection{
         server,
         "tools:sdk:mcp:" + server,
@@ -930,6 +959,8 @@ ToolResult PtcToolExecutor::executeRunCode(const std::string& root_call_id,
 
   PtcProgramRequest req;
   req.session_id = env.session.session_id;
+  req.state_owner = env.ptc_state_owner.empty() ? env.session.session_id : env.ptc_state_owner;
+  req.ephemeral = env.ptc_escalated;
   req.code = code;
   req.description = desc;
   // 收集当前激活工具声明的 PTC JS 门面脚本（如 globalThis.cua），由 QuickJS 按会话惰性安装一次
@@ -1001,6 +1032,10 @@ ToolResult PtcToolExecutor::executeRunCode(const std::string& root_call_id,
     out.is_error = true;
     out.output = run_res.error_detail.empty() ? (run_res.error_code + ": Program execution failed")
                                               : run_res.error_detail;
+    if (run_res.ephemeral) {
+      out.output += "\nNote: this program ran in a temporary environment without the retained variables "
+                    "of an enclosing or escalated run.";
+    }
     if (!body.empty()) out.output += "\n\n[Captured output before error]\n" + body;
   } else {
     out.is_error = false;

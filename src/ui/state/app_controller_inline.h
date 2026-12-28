@@ -65,6 +65,9 @@
   void resolveSshTofuQuestion(bool trust);
   bool canRetryLastTurn() const noexcept;
   void retryLastTurn();
+  // 空闲且收件箱有未消费的下一条/下几步排队消息时，可由主按钮直接恢复队列（不插入新消息）
+  bool canResumeQueuedTurn() const noexcept;
+  void resumeQueuedTurn();
   const std::vector<QueuedPromptItem>& queuedPrompts() const noexcept { return queued_prompts_; }
   std::vector<QueuedPromptItem> queuedPromptsForSession(std::string_view session_id) const;
   bool hasNextTurnQueue() const noexcept;
@@ -402,6 +405,7 @@ private:
   void attachSessionToWorkspaceById(const std::string& session_id, const std::string& workspace_id,
                                     std::string_view insert_before_session_id = {});
   bool defaultTeamModeEnabled() const noexcept;
+  void applyTeamDefaultPreference(bool enabled);
   void commitSetTeamMode(std::string target_session_id, bool enabled);
   // 按 session_id 隔离的活跃运行态与单一流式观测器状态（执行层与 UI 视口彻底解耦）
   struct SessionRunState {
@@ -589,6 +593,7 @@ private:
   std::shared_ptr<agent::SessionManager> session_mgr_;
   std::shared_ptr<agent::SessionTurnPump> turn_pump_;
   std::shared_ptr<agent::ScheduleService> schedule_service_;
+  std::shared_ptr<agent::PromptLiveSettings> prompt_live_settings_;
   struct ArchivedSessionSet {
     mutable std::mutex mu;
     std::unordered_set<std::string> ids;

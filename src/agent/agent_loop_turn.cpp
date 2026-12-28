@@ -605,6 +605,14 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
           "Other directories of this session: " + dirs_json.dump() + ".", true});
     }
 
+    const bool include_harness_identity =
+        opts_snap.prompt_live_settings
+            ? opts_snap.prompt_live_settings->include_harness_identity.load(std::memory_order_acquire)
+            : opts_snap.include_harness_identity;
+    const bool include_runtime_context =
+        opts_snap.prompt_live_settings
+            ? opts_snap.prompt_live_settings->include_runtime_context.load(std::memory_order_acquire)
+            : opts_snap.include_runtime_context;
     const SystemPromptAssemblyInput sp_in{resolved_preset,
                                           opts_snap.system_prompt,
                                           sel,
@@ -618,7 +626,9 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
                                           opts_snap.subagent_role,
                                           std::move(boot_sys_sections),
                                           std::move(boot_rt_entries),
-                                          opts_snap.disable_progress_updates};
+                                          opts_snap.disable_progress_updates,
+                                          include_harness_identity,
+                                          include_runtime_context};
 
     int64_t ctx_win = resolveRouteContextWindow(*providers_, sel.provider, sel.model);
     const auto& current_policy = resolveCompactionPolicy(opts_snap.context_gov, sel.provider, sel.model);
@@ -1074,6 +1084,7 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     batch_env.context_gov = opts_snap.context_gov;
     batch_env.turn_stop = turn_stop;
     batch_env.steer_stop = std::move(step_steer_tok);
+    batch_env.ptc_state_owner = ptc_state_owner_;
     batch_env.tools = tools_.get();
     batch_env.ptc_runtime = ptc_rt.get();
     batch_env.bus = bus_.get();

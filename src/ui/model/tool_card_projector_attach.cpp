@@ -87,19 +87,9 @@ void ToolCardProjector::attachToolResult(const std::string& output_utf8,
     } else if (m.contains("sessionId") && m["sessionId"].is_string()) {
       item.subagent_session_id = m["sessionId"].get<std::string>();
     }
-    // 完整保留工具结果 meta（含 sources/files/paths/lines/totalLines/qa/cardType/planReview/timeline），
-    // 若运行中工作流已投影出含成员对象的 phases，避免被扁平字符串数组覆盖
+    // 完整保留工具结果 meta（含 sources/files/paths/lines/totalLines/qa/cardType/planReview/timeline）
     {
       nlohmann::json merged = m;
-      if (item.tool_card_type == "workflow" && item.hasToolMeta()) {
-        const nlohmann::json prev = item.parseToolMeta();
-        if (prev.contains("phases") && prev["phases"].is_array() &&
-            !prev["phases"].empty() && prev["phases"].front().is_object()) {
-          const bool incoming_obj = merged.contains("phases") && merged["phases"].is_array() &&
-                                    !merged["phases"].empty() && merged["phases"].front().is_object();
-          if (!incoming_obj) merged["phases"] = prev["phases"];
-        }
-      }
       // diffs 已拆入 item.diff_before_utf8/diff_after_utf8 与 TurnTail.changed_files，避免在 tool_meta_json 重复存储
       merged.erase("diffs");
       item.setToolMeta(merged);

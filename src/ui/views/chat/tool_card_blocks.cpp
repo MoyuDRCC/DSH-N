@@ -313,7 +313,6 @@ std::optional<SubCallActivity> sharedSubCallActivity(const std::vector<ToolSubCa
       {L"cordis_inspect", SubCallActivity::Plugins}, {L"cordis_inspect_list", SubCallActivity::Plugins},
       {L"cordis_inspect_query", SubCallActivity::Plugins}, {L"cordis_inspect_self", SubCallActivity::Plugins},
       {L"cordis_package_inspect", SubCallActivity::Plugins}, {L"cordis_runtime_inspect", SubCallActivity::Plugins},
-      {L"workflow", SubCallActivity::Workflows}, {L"ralph", SubCallActivity::Workflows},
   };
   std::optional<SubCallActivity> shared;
   for (const auto& sc : sub_calls) {
@@ -344,7 +343,6 @@ std::wstring_view localizeSubCallActivity(SubCallActivity act, bool english) {
     case SubCallActivity::Skills:       return english ? L"Load skill" : L"加载技能";
     case SubCallActivity::Deliverables: return english ? L"Present file" : L"交付文件";
     case SubCallActivity::Plugins:      return english ? L"Manage plugin" : L"管理插件";
-    case SubCallActivity::Workflows:    return english ? L"Workflow" : L"工作流";
   }
   return english ? L"Tool call" : L"工具调用";
 }
@@ -365,7 +363,6 @@ void renderSubCallActivityIcon(SubCallActivity act, float size, el::Color color)
     case SubCallActivity::Browser:      renderDshIcon(DshIcon::CursorPointer, size, color); return;
     case SubCallActivity::Deliverables: renderDshIcon(DshIcon::DeliverDoc, size, color); return;
     case SubCallActivity::Plugins:      renderDshIcon(DshIcon::CordisPlugin, size, color); return;
-    case SubCallActivity::Workflows:    renderDshIcon(DshIcon::GitFork, size, color); return;
     case SubCallActivity::Skills:       renderDshIcon(DshIcon::SkillDoc, size, color); return;
     case SubCallActivity::Messages:     renderDshIcon(DshIcon::Sparkle, size, color); return;
   }

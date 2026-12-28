@@ -31,6 +31,9 @@ public:
   std::vector<std::string> sandboxExtraReadonlySubpaths() const;
   // 按目标沙箱模式构造单次放宽克隆并保留附加可写目录，避免修改共享/缓存的常驻 World
   std::shared_ptr<LocalWorld> cloneWithSandboxMode(agent::SandboxMode new_mode) const;
+  std::shared_ptr<agent::IExecutionWorld> cloneForSandboxMode(agent::SandboxMode new_mode) const override {
+    return cloneWithSandboxMode(new_mode);
+  }
   // 按工具参数 sandbox_permissions 解析单次放宽后的本地执行世界（仅放宽、绝不收窄）
   static std::shared_ptr<agent::IExecutionWorld> resolveEscalated(
       const std::shared_ptr<agent::IExecutionWorld>& base,

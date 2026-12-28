@@ -159,7 +159,6 @@ std::string resolveOfficialPluginSpec(std::string_view spec, const PluginManager
       {"sidechat", "sidechat"},
       {"ui-sidechat", "sidechat"},
       {"client-ui-sidechat", "sidechat"},
-      {"ralph", "ralph"},
       {"badge-skill", "badge-skill"},
       {"plugin-market", "plugin-market"},
       {"voice-input", "voice-input"},

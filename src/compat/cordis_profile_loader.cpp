@@ -985,8 +985,14 @@ Result<void> mergeCordisProfileLayers(const std::vector<CordisPatchLayer>& layer
     if (isMappedRowId(id) || isHandledElsewhereRowId(id)) continue;
     const auto it = comp.rows.find(id);
     if (it == comp.rows.end()) continue;
-    addDiagnostic(diags, it->second.origin, std::string(kConfigDiagUnsupportedSection), id,
-                  "config section '" + id + "' is not mapped by DSH-N and was ignored");
+    const std::string& nm = it->second.name;
+    const bool retired = id == "ralph" || id == "workflow" || id == "workflow-engine" ||
+                         id == "workflowEngine" || id.starts_with("workflow-") ||
+                         nm.find("ralph") != std::string::npos || nm.find("workflow") != std::string::npos;
+    addDiagnostic(diags, it->second.origin,
+                  std::string(retired ? kConfigDiagRetiredFeature : kConfigDiagUnsupportedSection), id,
+                  retired ? ("retired feature section '" + id + "' is no longer available; its configuration was ignored")
+                          : ("config section '" + id + "' is not mapped by DSH-N and was ignored"));
   }
 
   ConfigMapper mapper(cfg, sources, diags);

@@ -37,7 +37,6 @@ DSH_DECL_PLUGIN_PREVIEW(BadgeSkill);
 DSH_DECL_PLUGIN_PREVIEW(CotTranslation);
 DSH_DECL_PLUGIN_PREVIEW(Forge);
 DSH_DECL_PLUGIN_PREVIEW(PluginMarket);
-DSH_DECL_PLUGIN_PREVIEW(Ralph);
 DSH_DECL_PLUGIN_PREVIEW(SessionAutoResume);
 DSH_DECL_PLUGIN_PREVIEW(SessionInspector);
 DSH_DECL_PLUGIN_PREVIEW(SessionSearch);
@@ -61,8 +60,8 @@ struct PreviewAssetSpec {
   size_t preview_zh_size;
 };
 
-const std::array<PreviewAssetSpec, 22>& previewAssetTable() noexcept {
-  static const std::array<PreviewAssetSpec, 22> kTable = {{
+const std::array<PreviewAssetSpec, 21>& previewAssetTable() noexcept {
+  static const std::array<PreviewAssetSpec, 21> kTable = {{
       {"connectors", kConnPreviewConnectorsPng, kConnPreviewConnectorsPngSize,
        kConnPreviewConnectorsZhPng, kConnPreviewConnectorsZhPngSize},
       {"feishu", kConnPreviewFeishuPng, kConnPreviewFeishuPngSize,
@@ -91,8 +90,6 @@ const std::array<PreviewAssetSpec, 22>& previewAssetTable() noexcept {
        kPluginPreviewForgeZhPng, kPluginPreviewForgeZhPngSize},
       {"plugin-market", kPluginPreviewPluginMarketPng, kPluginPreviewPluginMarketPngSize,
        kPluginPreviewPluginMarketZhPng, kPluginPreviewPluginMarketZhPngSize},
-      {"ralph", kPluginPreviewRalphPng, kPluginPreviewRalphPngSize,
-       kPluginPreviewRalphZhPng, kPluginPreviewRalphZhPngSize},
       {"session-auto-resume", kPluginPreviewSessionAutoResumePng, kPluginPreviewSessionAutoResumePngSize,
        kPluginPreviewSessionAutoResumeZhPng, kPluginPreviewSessionAutoResumeZhPngSize},
       {"session-inspector", kPluginPreviewSessionInspectorPng, kPluginPreviewSessionInspectorPngSize,
