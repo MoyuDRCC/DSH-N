@@ -701,6 +701,7 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
   agent::applyCompactionBasicConfig(opts.context_gov, rt.cfg.compaction_basic, rt.cfg.compaction_basic_valid,
                                     rt.cfg.compaction_basic_error);
   opts.workspace_root = cwd_utf8;
+  opts.workspace_registry = rt.workspace_registry;
   opts.ui_locale = rt.cfg.language;
   opts.disable_progress_updates = rt.cfg.progress_updates_disabled;
   if (!session_id_opt.has_value()) {

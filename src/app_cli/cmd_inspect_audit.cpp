@@ -210,17 +210,17 @@ int cmdWriteCompatFixture(int argc, char** argv) {
   const std::string cwd_str = dsh::utf::wideToUtf8(work_dir.wstring());
   const std::string ws_title =
       work_dir.filename().empty() ? std::string("DSH-N") : dsh::utf::wideToUtf8(work_dir.filename().wstring());
-  dsh::agent::WorkspaceRegistry ws_registry(home);
-  if (auto opened = ws_registry.open(); !opened) {
+  auto ws_registry = std::make_shared<dsh::agent::WorkspaceRegistry>(home);
+  if (auto opened = ws_registry->open(); !opened) {
     std::cerr << "Workspace open failed: " << opened.error().message << '\n';
     return 1;
   }
-  auto created_ws = ws_registry.create(cwd_str, ws_title);
+  auto created_ws = ws_registry->create(cwd_str, ws_title);
   if (!created_ws) {
     std::cerr << "Workspace create failed: " << created_ws.error().message << '\n';
     return 1;
   }
-  if (auto attached = ws_registry.attachSession(created_ws.value().id, "sess-from-dsh-n"); !attached) {
+  if (auto attached = ws_registry->attachSession(created_ws.value().id, "sess-from-dsh-n"); !attached) {
     std::cerr << "Workspace attach failed: " << attached.error().message << '\n';
     return 1;
   }
@@ -251,6 +251,7 @@ int cmdWriteCompatFixture(int argc, char** argv) {
   dsh::agent::AgentOptions opts;
   opts.selection = {"deepseek-official", "deepseek-v4-flash", "medium", 8192, std::nullopt};
   opts.workspace_root = cwd_str;
+  opts.workspace_registry = ws_registry;
   dsh::agent::AgentLoop loop(std::move(wh.value()), {}, providers, tools, att, bus, opts);
   loop.enqueueMessage("读取 CMakeLists.txt 前五行并验证双向兼容");
   auto r = loop.runPendingTurns();

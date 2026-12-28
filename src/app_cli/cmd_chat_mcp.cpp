@@ -177,6 +177,11 @@ int cmdChat(int argc, char** argv) {
   const auto sandbox_mode = allow_mutating ? dsh::agent::SandboxMode::WorkspaceWrite
                                            : dsh::agent::SandboxMode::ReadOnly;
   auto worlds = std::make_shared<dsh::exec::WorldRegistry>(sandbox_mode);
+  auto workspace_registry = std::make_shared<dsh::agent::WorkspaceRegistry>(home);
+  if (auto ws_open = workspace_registry->open(); !ws_open) {
+    std::cerr << "Workspace open failed: " << ws_open.error().message << '\n';
+    return 1;
+  }
 
   auto session_mgr = std::make_shared<dsh::agent::SessionManager>(store, providers, tools, att, bus, 2);
   session_mgr->setWorldResolver([worlds](std::string_view sid, std::string_view ws) {
@@ -283,6 +288,7 @@ int cmdChat(int argc, char** argv) {
   dsh::agent::applyCompactionBasicConfig(opts.context_gov, cfg.compaction_basic, cfg.compaction_basic_valid,
                                           cfg.compaction_basic_error);
   opts.workspace_root = *hdr.cwd;
+  opts.workspace_registry = workspace_registry;
   opts.preset = preset;
   opts.plan_mode = plan_mode;
   opts.disable_progress_updates = cfg.progress_updates_disabled;

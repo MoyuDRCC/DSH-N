@@ -796,6 +796,9 @@ std::shared_ptr<HarnessSdkServer::OwnedSessionRecord> HarnessSdkServer::openOrRe
     bool must_exist,
     std::optional<std::string> permission_mode) {
   agent::AgentOptions opts;
+  const agent::AgentOptions defaults =
+      deps_.session_mgr ? deps_.session_mgr->defaultAgentOptions() : agent::AgentOptions{};
+  opts.workspace_registry = defaults.workspace_registry;
   std::string base_cwd;
   {
     std::scoped_lock lk(state_mu_);

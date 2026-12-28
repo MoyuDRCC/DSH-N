@@ -419,6 +419,7 @@ nlohmann::json AcpServer::handleSessionNew(const nlohmann::json& params) {
   hdr.cwd = resolved_cwd;
 
   agent::AgentOptions opts;
+  opts.workspace_registry = deps_.session_mgr->defaultAgentOptions().workspace_registry;
   opts.selection.provider = deps_.default_provider;
   opts.selection.model = deps_.default_model;
   opts.selection.reasoning_effort = deps_.default_reasoning_effort;
@@ -521,6 +522,7 @@ nlohmann::json AcpServer::handleSessionResume(const nlohmann::json& params) {
   }
 
   agent::AgentOptions opts;
+  opts.workspace_registry = deps_.session_mgr->defaultAgentOptions().workspace_registry;
   opts.selection.provider = deps_.default_provider;
   opts.selection.model = deps_.default_model;
   opts.selection.reasoning_effort = deps_.default_reasoning_effort;

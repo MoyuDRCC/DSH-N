@@ -38,9 +38,16 @@ Result<void> HeadlessRuntimeContext::boot(const std::filesystem::path& initial_c
   tools = std::make_shared<agent::ToolRegistry>();
   slash_commands = std::make_shared<agent::SlashCommandRegistry>();
   worlds = std::make_shared<exec::WorldRegistry>(initial_sandbox);
+  workspace_registry = std::make_shared<agent::WorkspaceRegistry>(home);
+  if (auto ws_open = workspace_registry->open(); !ws_open) return ws_open.error();
 
   session_mgr = std::make_shared<agent::SessionManager>(
       session_store, providers, tools, attachment_store, bus, 4);
+  {
+    agent::AgentOptions def_opts;
+    def_opts.workspace_registry = workspace_registry;
+    session_mgr->setDefaultAgentOptions(std::move(def_opts));
+  }
   session_mgr->setWorldResolver(
       [w = worlds, smgr_w = std::weak_ptr<agent::SessionManager>(session_mgr)](
           std::string_view sid, std::string_view ws) {
@@ -227,6 +234,7 @@ int cmdAcpServer(int argc, char** argv) {
                                       rt.cfg.compaction_basic_error);
     def_opts.ui_locale = rt.cfg.language;
     def_opts.disable_progress_updates = rt.cfg.progress_updates_disabled;
+    def_opts.workspace_registry = rt.workspace_registry;
     rt.session_mgr->setDefaultAgentOptions(std::move(def_opts));
   }
   rt.schedule_svc->loadFromDisk();

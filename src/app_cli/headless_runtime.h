@@ -6,6 +6,7 @@
 #include "agent/multi/session_turn_pump.h"
 #include "agent/preset_registry.h"
 #include "agent/session_manager.h"
+#include "agent/workspace/workspace_registry.h"
 #include "base/event_bus.h"
 #include "base/result.h"
 #include "base/thread_pool.h"
@@ -45,6 +46,7 @@ struct HeadlessRuntimeContext {
   std::shared_ptr<agent::ToolRegistry> tools;
   std::shared_ptr<agent::SlashCommandRegistry> slash_commands;
   std::shared_ptr<exec::WorldRegistry> worlds;
+  std::shared_ptr<agent::WorkspaceRegistry> workspace_registry;
   std::shared_ptr<agent::SessionManager> session_mgr;
   ThreadPool pool{6};
   std::shared_ptr<agent::SessionTurnPump> turn_pump;
