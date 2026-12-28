@@ -49,7 +49,10 @@ Result<std::shared_ptr<AgentLoop>> SubagentCoordinator::spawnChild(
   seed.push_back({"permission/preset", 0, h.created_at_ms, {{"preset", init_preset}}});
   seed.push_back({"sandbox/mode", 1, h.created_at_ms, {{"mode", std::string(sandboxModeName(init_sandbox))}}});
   seed.push_back({"approval/policy", 2, h.created_at_ms, {{"policy", "never"}}});
-  return session_mgr_->createAndAttach(h, child_opts, seed);
+  AgentOptions child = child_opts;
+  child.creator_session_manager = session_mgr_;
+  child.creator_session_id = parent_header.id;
+  return session_mgr_->createAndAttach(h, child, seed);
 }
 
 Result<std::shared_ptr<AgentLoop>> SubagentCoordinator::forkChild(
@@ -85,7 +88,10 @@ Result<std::shared_ptr<AgentLoop>> SubagentCoordinator::forkChild(
   const auto parent_ps = compat::resolveSessionPresetState(parent_header, parent_events);
   h.agent_preset = !parent_ps.recorded_preset.empty() ? parent_ps.recorded_preset : parent_opts.preset;
   h.delegation_depth = next_depth;
-  return session_mgr_->createAndAttach(h, parent_opts, seed);
+  AgentOptions child = parent_opts;
+  child.creator_session_manager = session_mgr_;
+  child.creator_session_id = parent_header.id;
+  return session_mgr_->createAndAttach(h, child, seed);
 }
 
 // ---- LocalScheduler ----

@@ -296,6 +296,17 @@ std::string AgentLoop::approvalPolicy() const {
   return options_.approval_policy;
 }
 
+std::string AgentLoop::currentEnvironmentId() const {
+  std::string id;
+  for (const auto& ev : eventsSnapshot()) {
+    if (ev.type == "environment/change" && ev.data.is_object() && ev.data.contains("id") &&
+        ev.data["id"].is_string() && !ev.data["id"].get_ref<const std::string&>().empty()) {
+      id = ev.data["id"].get<std::string>();
+    }
+  }
+  return id;
+}
+
 std::string AgentLoop::permissionPreset() const {
   std::scoped_lock lk(mu_);
   if (!options_.permission_preset.empty()) return options_.permission_preset;

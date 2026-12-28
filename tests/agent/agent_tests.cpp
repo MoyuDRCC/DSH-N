@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include "agent/context_gov.h"
 #include "agent/session_manager.h"
+#include "agent/multi/subagent.h"
 #include "agent/session_repair.h"
 #include "agent/surface.h"
 #include "agent/system_prompt.h"
@@ -25,6 +26,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+namespace agent = dsh::agent;
 
 namespace {
 
@@ -105,6 +108,391 @@ public:
     return {"echoed:" + args.value("msg", std::string{}), false, nlohmann::json{{"tag", "ok"}}};
   }
 };
+
+// 记录 AgentLoop 每步下发的会话环境附加可写根；其余文件/进程能力由真实 LocalWorld 测试覆盖。
+class RecordingEnvironmentWorld final : public dsh::agent::IExecutionWorld {
+public:
+  std::string root;
+  std::vector<std::string> roots;
+  dsh::agent::SandboxMode mode_ = dsh::agent::SandboxMode::WorkspaceWrite;
+
+  explicit RecordingEnvironmentWorld(std::string r, dsh::agent::SandboxMode m) : root(std::move(r)), mode_(m) {}
+  std::string worldId() const override { return "local"; }
+  std::string workspaceRoot() const override { return root; }
+  dsh::agent::SandboxMode sandboxMode() const override { return mode_; }
+  void setSandboxMode(dsh::agent::SandboxMode m) override { mode_ = m; }
+  void setSessionEnvironmentWritableRoots(const std::vector<std::string>& r) override { roots = r; }
+  dsh::Result<std::filesystem::path> resolveWorkspacePath(std::string_view raw, bool) const override {
+    return std::filesystem::path(dsh::utf::utf8ToWide(raw));
+  }
+  dsh::Result<dsh::agent::FsReadResult> readFile(const dsh::agent::FsReadRequest&) override {
+    return dsh::Error::make(dsh::ErrorDomain::Tool, "UNSUPPORTED", "test stub");
+  }
+  dsh::Result<std::string> writeFile(const dsh::agent::FsWriteRequest&) override {
+    return dsh::Error::make(dsh::ErrorDomain::Tool, "UNSUPPORTED", "test stub");
+  }
+  dsh::Result<dsh::agent::FsEditResult> editFile(const dsh::agent::FsEditRequest&) override {
+    return dsh::Error::make(dsh::ErrorDomain::Tool, "UNSUPPORTED", "test stub");
+  }
+  dsh::Result<std::vector<dsh::agent::DirEntry>> listDir(std::string_view) override {
+    return dsh::Error::make(dsh::ErrorDomain::Tool, "UNSUPPORTED", "test stub");
+  }
+  dsh::Result<std::vector<dsh::agent::SearchMatch>> searchFiles(const dsh::agent::SearchRequest&, std::stop_token) override {
+    return dsh::Error::make(dsh::ErrorDomain::Tool, "UNSUPPORTED", "test stub");
+  }
+  dsh::Result<dsh::agent::ProcessResult> runCommand(const dsh::agent::ProcessRequest&, std::stop_token) override {
+    return dsh::Error::make(dsh::ErrorDomain::Tool, "UNSUPPORTED", "test stub");
+  }
+  dsh::Result<std::string> gitDiff(std::string_view, std::stop_token) override {
+    return dsh::Error::make(dsh::ErrorDomain::Tool, "UNSUPPORTED", "test stub");
+  }
+};
+
+std::string promptTextOfRequest(const dsh::llm::GenerateRequest& req) {
+  std::string text;
+  for (const auto& message : req.messages) {
+    for (const auto& block : message.content) text += block.text + "\n";
+  }
+  return text;
+}
+
+void pushEnvironmentReply(const std::shared_ptr<MockProvider>& mock,
+                          std::function<void(const dsh::llm::GenerateRequest&)> inspect = {}) {
+  mock->steps.push_back([inspect](const dsh::llm::GenerateRequest& req, const dsh::llm::ChunkCallback& cb,
+                                  std::stop_token) {
+    if (inspect) inspect(req);
+    cb({dsh::llm::StreamChunk::Kind::TextDelta, 100, 0, "done", "", "", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::FinishReason, 110, 0, "", "", "", std::nullopt, "stop"});
+    return dsh::Result<void>::success();
+  });
+}
+
+void testEnvironmentChangeFollowAndDirectoryAuthorization() {
+  TempDir tmp;
+  const auto u8 = [](const std::filesystem::path& p) { return dsh::utf::wideToUtf8(p.wstring()); };
+  const auto mainDir = tmp.path / "main";
+  const auto extraA = tmp.path / "extra-a";
+  const auto extraB = tmp.path / "extra-b";
+  std::filesystem::create_directories(mainDir / "child");
+  std::filesystem::create_directories(extraA);
+  std::filesystem::create_directories(extraB / "child");
+  auto registry = std::make_shared<dsh::llm::ProviderRegistry>(dsh::net::createDefaultHttpTransport(),
+      std::make_shared<dsh::compat::CredentialStore>(tmp.path));
+  auto tools = std::make_shared<dsh::agent::ToolRegistry>();
+  auto reg = std::make_shared<agent::WorkspaceRegistry>(tmp.path);
+  CHECK(reg->open().ok());
+  auto ws = reg->create(u8(mainDir), "Env Workspace");
+  CHECK(ws.ok());
+  if (!ws.ok()) return;
+  const std::string envId = ws.value().default_environment_id;
+  auto updated = reg->updateEnvironment(envId, {{"dir", u8(mainDir)}, {"dir", u8(extraA)},
+                                                  {"dir", u8(mainDir / "child")}, {"dir", u8(extraB)},
+                                                  {"dir", u8(extraB / "child")}});
+  CHECK(updated.ok());
+  CHECK(reg->attachSession(ws.value().id, "env-owned").ok());
+
+  auto store = std::make_shared<dsh::compat::SessionStore>(tmp.path / "sessions");
+  auto attachments = std::make_shared<dsh::compat::AttachmentStore>(tmp.path);
+  auto bus = std::make_shared<dsh::EventBus>();
+  auto makeLoop = [&](const std::string& id, std::function<void(dsh::compat::SessionHeader&)> edit,
+                      std::shared_ptr<RecordingEnvironmentWorld> world,
+                      const std::string& mode = "workspace-write",
+                      std::function<void(dsh::agent::AgentOptions&, const std::filesystem::path&)> configure = {}) {
+    auto mock = std::make_shared<MockProvider>();
+    registry->registerProvider(mock);
+    dsh::compat::SessionHeader header;
+    header.id = id;
+    header.created_at_ms = 1000;
+    header.cwd = u8(mainDir);
+    if (edit) edit(header);
+    auto created = store->createSession(header);
+    CHECK(created.ok());
+    if (!created.ok()) return std::pair<std::shared_ptr<MockProvider>, std::unique_ptr<agent::AgentLoop>>(mock, nullptr);
+    dsh::agent::AgentOptions opts;
+    opts.selection = {"mock", "mock-1", "off", 4096, std::nullopt};
+    opts.workspace_root = u8(mainDir);
+    opts.workspace_registry = reg;
+    opts.world = world;
+    if (configure) configure(opts, created.value().logPath());
+    opts.permission_preset = mode;
+    opts.sandbox_mode = mode == "read-only" ? dsh::agent::SandboxMode::ReadOnly : dsh::agent::SandboxMode::WorkspaceWrite;
+    auto loop = std::make_unique<agent::AgentLoop>(std::move(created.value()), std::vector<dsh::compat::SessionEvent>{},
+                                                   registry, tools, attachments, bus, opts);
+    return std::make_pair(mock, std::move(loop));
+  };
+  const auto canonical = [&](const std::filesystem::path& p) {
+    std::error_code ec; auto c = std::filesystem::weakly_canonical(p, ec);
+    std::wstring ws = c.generic_wstring();
+#if defined(_WIN32)
+    if (ws.rfind(L"\\\\?\\UNC\\", 0) == 0) ws = L"\\\\" + ws.substr(8);
+    else if (ws.rfind(L"\\\\?\\", 0) == 0) ws = ws.substr(4);
+#endif
+    return dsh::utf::wideToUtf8(ws);
+  };
+  const std::string expectedLine = "Other directories of this session: " + nlohmann::json::array({u8(extraA), u8(extraB)}).dump() + ".";
+
+  auto world1 = std::make_shared<RecordingEnvironmentWorld>(u8(mainDir), dsh::agent::SandboxMode::WorkspaceWrite);
+  auto [mock1, loop1] = makeLoop("env-owned", {}, world1);
+  CHECK(loop1 != nullptr);
+  if (!loop1) return;
+  // 事件载荷约束：只允许非空 id；不得夹带资源数组/path；非 ignorable，普通信封字段保留。
+  CHECK(!loop1->appendDomainEvent("environment/change", {{"id", "x"}, {"path", u8(extraA)}}).ok());
+  CHECK(!loop1->appendDomainEvent("environment/change", {{"id", "x"}, {"resources", nlohmann::json::array({u8(extraA)})}}).ok());
+  CHECK(!loop1->appendDomainEvent("environment/change", {{"id", ""}}).ok());
+  CHECK(loop1->appendDomainEvent("environment/change", {{"id", "x"}}).ok());
+  {
+    auto ev = loop1->eventsSnapshot().back();
+    auto serialized = dsh::compat::SessionStore::serializeEvent(ev);
+    CHECK(!serialized.contains("ignorable") && ev.data.size() == 1 && ev.data["id"] == "x");
+    auto reparsed = dsh::compat::SessionStore::parseEventLine(serialized.dump(), 4);
+    CHECK(reparsed.ok() && reparsed.value().data.value("id", "") == "x");
+    auto badSerialized = serialized;
+    badSerialized["ignorable"] = true;
+    CHECK(!dsh::compat::SessionStore::parseEventLine(badSerialized.dump(), 4).ok());
+    ev.ignorable = true;
+    CHECK(!dsh::agent::validateV4Lifecycle({ev}).ok());
+  }
+  // 使用新日志验证首次写入；上面追加的测试事件不能留在正式会话里。
+  auto [mock2, loop2] = makeLoop("env-owned-fresh", {}, world1);
+  CHECK(loop2 != nullptr);
+  if (!loop2) return;
+  CHECK(reg->attachSession(ws.value().id, "env-owned-fresh").ok());
+  // 上面 makeLoop 已创建会话，需将归属绑定到同一 id；旧会话未绑定不影响本会话 write 点。
+  auto freshLoop = std::move(loop2);
+  world1->roots.clear();
+  std::string captured1;
+  pushEnvironmentReply(mock2, [&](const dsh::llm::GenerateRequest& req) { captured1 = promptTextOfRequest(req); });
+  freshLoop->enqueueMessage("hello environment");
+  CHECK(freshLoop->runPendingTurns().ok());
+  {
+    const auto evs = freshLoop->eventsSnapshot();
+    int envCount = 0, turnIdx = -1, envIdx = -1, stepIdx = -1;
+    for (size_t i = 0; i < evs.size(); ++i) {
+      if (evs[i].type == "environment/change") {
+        ++envCount; envIdx = static_cast<int>(i);
+        CHECK(evs[i].data.is_object() && evs[i].data.size() == 1 && evs[i].data["id"] == envId && !evs[i].ignorable);
+      }
+      if (evs[i].type == "turn/start" && turnIdx < 0) turnIdx = static_cast<int>(i);
+      if (evs[i].type == "step/start" && stepIdx < 0) stepIdx = static_cast<int>(i);
+    }
+    CHECK(envCount == 1 && turnIdx >= 0 && turnIdx < envIdx && envIdx < stepIdx);
+    CHECK(dsh::agent::validateV4Lifecycle(evs).ok());
+    const auto serializedLog = dsh::compat::SessionStore::serializeEvent(evs[envIdx]).dump();
+    CHECK(serializedLog.find("\"ignorable\"") == std::string::npos);
+  }
+  CHECK(world1->roots.size() == 2 && world1->roots[0] == canonical(extraA) && world1->roots[1] == canonical(extraB));
+  CHECK(captured1.find(expectedLine) != std::string::npos);
+  CHECK(captured1.find("hello environment") != std::string::npos);
+
+  // 已有事件永不覆盖：即使会话改归属到另一个默认环境，下一轮仍跟随原 id 和原目录。
+  const auto main2 = tmp.path / "main2"; const auto extra2 = tmp.path / "extra-2";
+  std::filesystem::create_directories(main2); std::filesystem::create_directories(extra2);
+  auto ws2 = reg->create(u8(main2), "Other Workspace"); CHECK(ws2.ok());
+  if (ws2.ok()) {
+    CHECK(reg->updateEnvironment(ws2.value().default_environment_id, {{"dir", u8(main2)}, {"dir", u8(extra2)}}).ok());
+    CHECK(reg->detachSession(ws.value().id, "env-owned-fresh").ok());
+    CHECK(reg->attachSession(ws2.value().id, "env-owned-fresh").ok());
+    pushEnvironmentReply(mock2);
+    freshLoop->enqueueMessage("second turn");
+    CHECK(freshLoop->runPendingTurns().ok());
+    const auto evs = freshLoop->eventsSnapshot();
+    int envCount = 0; for (const auto& ev : evs) if (ev.type == "environment/change") ++envCount;
+    CHECK(envCount == 1);
+    CHECK(world1->roots.size() == 2 && world1->roots[0] == canonical(extraA));
+  }
+
+  // 未归属会话不写事件、不授权、无提示；后来加入 workspace 才在下轮写入当前默认环境。
+  auto world2 = std::make_shared<RecordingEnvironmentWorld>(u8(mainDir), dsh::agent::SandboxMode::WorkspaceWrite);
+  auto [mockUnowned, unowned] = makeLoop("env-unowned", {}, world2);
+  CHECK(unowned != nullptr);
+  if (unowned) {
+    std::string promptUnowned;
+    pushEnvironmentReply(mockUnowned, [&](const dsh::llm::GenerateRequest& req) { promptUnowned = promptTextOfRequest(req); });
+    unowned->enqueueMessage("no owner yet");
+    CHECK(unowned->runPendingTurns().ok());
+    int envCount = 0; for (const auto& ev : unowned->eventsSnapshot()) if (ev.type == "environment/change") ++envCount;
+    CHECK(envCount == 0 && world2->roots.empty());
+    CHECK(promptUnowned.find("Other directories of this session:") == std::string::npos);
+    if (ws2.ok()) {
+      CHECK(reg->attachSession(ws2.value().id, "env-unowned").ok());
+      std::string promptOwned;
+      pushEnvironmentReply(mockUnowned, [&](const dsh::llm::GenerateRequest& req) { promptOwned = promptTextOfRequest(req); });
+      unowned->enqueueMessage("now owned");
+      CHECK(unowned->runPendingTurns().ok());
+      const auto evs = unowned->eventsSnapshot();
+      bool saw = false; for (const auto& ev : evs) if (ev.type == "environment/change" && ev.data.value("id", "") == ws2.value().default_environment_id) saw = true;
+      // 会话原 cwd 不在该环境内：加入 workspace 后获得该环境全部目录（含默认主目录），不退回到自身 cwd 之外猜路径。
+      CHECK(saw && world2->roots.size() == 2 && world2->roots[0] == canonical(main2) && world2->roots[1] == canonical(extra2));
+      CHECK(promptOwned.find("Other directories of this session: " + nlohmann::json::array({u8(main2), u8(extra2)}).dump() + ".") != std::string::npos);
+    }
+  }
+
+  // 无事件/环境已删除都不回退到工作区外扩目录；只读模式只保留候选不授权写，仍告知已注册目录（上游语义）。
+  auto world3 = std::make_shared<RecordingEnvironmentWorld>(u8(mainDir), dsh::agent::SandboxMode::WorkspaceWrite);
+  auto [mockMissing, missing] = makeLoop("env-missing", {}, world3);
+  CHECK(missing != nullptr);
+  if (missing) {
+    if (ws2.ok()) {
+      // 用已创建但未归属的会话注入不存在的环境记录。
+      CHECK(missing->appendDomainEvent("environment/change", {{"id", "deleted-env-id"}}).ok());
+      CHECK(ws2.ok());
+      std::string promptMissing;
+      pushEnvironmentReply(mockMissing, [&](const dsh::llm::GenerateRequest& req) { promptMissing = promptTextOfRequest(req); });
+      missing->enqueueMessage("missing env");
+      CHECK(missing->runPendingTurns().ok());
+      int envCount = 0; for (const auto& ev : missing->eventsSnapshot()) if (ev.type == "environment/change") ++envCount;
+      CHECK(envCount == 1 && world3->roots.empty());
+      CHECK(promptMissing.find("Other directories of this session:") == std::string::npos);
+    }
+  }
+  auto worldRO = std::make_shared<RecordingEnvironmentWorld>(u8(mainDir), dsh::agent::SandboxMode::ReadOnly);
+  auto [mockRO, roLoop] = makeLoop("env-ro", {}, worldRO, "read-only");
+  CHECK(roLoop != nullptr);
+  if (roLoop) {
+    CHECK(reg->attachSession(ws.value().id, "env-ro").ok());
+    std::string promptRO;
+    pushEnvironmentReply(mockRO, [&](const dsh::llm::GenerateRequest& req) { promptRO = promptTextOfRequest(req); });
+    roLoop->enqueueMessage("read only");
+    CHECK(roLoop->runPendingTurns().ok());
+    CHECK(worldRO->roots.size() == 2);
+    CHECK(worldRO->mode_ == dsh::agent::SandboxMode::ReadOnly);
+    CHECK(promptRO.find("Other directories of this session:") != std::string::npos);
+  }
+
+  // 环境记录写入失败必须终止本轮且不授予目录；不得留下未落盘的环境记录。
+  {
+    auto worldFail = std::make_shared<RecordingEnvironmentWorld>(u8(mainDir), dsh::agent::SandboxMode::WorkspaceWrite);
+    std::filesystem::path fail_log_path;
+    std::filesystem::path fail_log_backup;
+    std::function<void()> before_env_write;
+    auto [mockFail, failLoop] = makeLoop(
+        "env-write-fails", {}, worldFail, "workspace-write",
+        [&](dsh::agent::AgentOptions& opts, const std::filesystem::path& log_path) {
+          fail_log_path = log_path;
+          opts.world.reset();
+          opts.world_resolver = [&](std::string_view, std::string_view) -> std::shared_ptr<dsh::agent::IExecutionWorld> {
+            if (before_env_write) {
+              auto fn = std::move(before_env_write);
+              before_env_write = {};
+              fn();
+            }
+            return worldFail;
+          };
+        });
+    CHECK(failLoop != nullptr);
+    if (failLoop) {
+      CHECK(reg->attachSession(ws.value().id, "env-write-fails").ok());
+      fail_log_backup = fail_log_path;
+      fail_log_backup += ".blocked";
+      before_env_write = [&]() {
+        std::error_code ec;
+        // 用同名目录占位模拟日志追加打开失败（Windows 只读属性不阻止追加打开）
+        std::filesystem::rename(fail_log_path, fail_log_backup, ec);
+        CHECK(!ec);
+        std::filesystem::create_directory(fail_log_path, ec);
+        CHECK(!ec);
+      };
+      failLoop->enqueueMessage("environment write fails");
+      auto failed = failLoop->runPendingTurns();
+      CHECK(!failed.ok());
+      if (!failed.ok()) {
+        CHECK(failed.error().code == "APPEND_OPEN_FAILED" || failed.error().code == "APPEND_WRITE_FAILED");
+      }
+      CHECK(worldFail->roots.empty());
+      int envCount = 0;
+      for (const auto& ev : failLoop->eventsSnapshot()) if (ev.type == "environment/change") ++envCount;
+      CHECK(envCount == 0);
+      std::error_code ec;
+      std::filesystem::remove(fail_log_path, ec);
+      CHECK(!ec);
+      std::filesystem::rename(fail_log_backup, fail_log_path, ec);
+      CHECK(!ec);
+    }
+  }
+}
+
+void testSubagentCreatorEnvironmentIsLive() {
+  TempDir tmp;
+  const auto u8 = [](const std::filesystem::path& p) { return dsh::utf::wideToUtf8(p.wstring()); };
+  const auto mainDir = tmp.path / "main";
+  const auto extraDir = tmp.path / "extra";
+  std::filesystem::create_directories(mainDir);
+  std::filesystem::create_directories(extraDir);
+  auto reg = std::make_shared<agent::WorkspaceRegistry>(tmp.path);
+  CHECK(reg->open().ok());
+  auto ws = reg->create(u8(mainDir), "Live Parent Workspace");
+  CHECK(ws.ok());
+  if (!ws.ok()) return;
+  CHECK(reg->updateEnvironment(ws.value().default_environment_id,
+                               {{"dir", u8(mainDir)}, {"dir", u8(extraDir)}}).ok());
+  const std::string envId = ws.value().default_environment_id;
+
+  auto store = std::make_shared<dsh::compat::SessionStore>(tmp.path / "sessions");
+  auto att = std::make_shared<dsh::compat::AttachmentStore>(tmp.path);
+  auto bus = std::make_shared<dsh::EventBus>();
+  auto providers = std::make_shared<dsh::llm::ProviderRegistry>(
+      dsh::net::createDefaultHttpTransport(), std::make_shared<dsh::compat::CredentialStore>(tmp.path));
+  auto mock = std::make_shared<MockProvider>();
+  providers->registerProvider(mock);
+  auto tools = std::make_shared<dsh::agent::ToolRegistry>();
+  auto mgr = std::make_shared<agent::SessionManager>(store, providers, tools, att, bus, 8);
+  auto world = std::make_shared<RecordingEnvironmentWorld>(u8(mainDir), dsh::agent::SandboxMode::WorkspaceWrite);
+
+  dsh::compat::SessionHeader parentHeader;
+  parentHeader.id = "live-parent";
+  parentHeader.created_at_ms = 1000;
+  parentHeader.cwd = u8(mainDir);
+  agent::AgentOptions parentOpts;
+  parentOpts.selection = {"mock", "mock-1", "off", 4096, std::nullopt};
+  parentOpts.workspace_root = u8(mainDir);
+  parentOpts.workspace_registry = reg;
+  parentOpts.world = world;
+  parentOpts.permission_preset = "workspace-write";
+  parentOpts.sandbox_mode = dsh::agent::SandboxMode::WorkspaceWrite;
+  auto parentRes = mgr->createAndAttach(parentHeader, parentOpts);
+  CHECK(parentRes.ok());
+  if (!parentRes.ok()) return;
+  auto parent = parentRes.value();
+  agent::SubagentCoordinator coord(mgr, 2);
+
+  // 父尚未归属/写环境：子首轮不继承任何快照；父稍后 attach 并写 env 后，子下一轮 live 继承。
+  auto child1Res = coord.spawnChild(parent->sessionHeader(), parent->options());
+  CHECK(child1Res.ok());
+  if (!child1Res.ok()) return;
+  auto child1 = child1Res.value();
+  pushEnvironmentReply(mock);
+  child1->enqueueMessage("child before parent env");
+  CHECK(child1->runPendingTurns().ok());
+  CHECK(child1->currentEnvironmentId().empty());
+  CHECK(reg->attachSession(ws.value().id, parent->sessionId()).ok());
+  pushEnvironmentReply(mock);
+  parent->enqueueMessage("parent writes env");
+  CHECK(parent->runPendingTurns().ok());
+  CHECK(parent->currentEnvironmentId() == envId);
+  pushEnvironmentReply(mock);
+  child1->enqueueMessage("child after parent env");
+  CHECK(child1->runPendingTurns().ok());
+  CHECK(child1->currentEnvironmentId() == envId);
+  int child1EnvCount = 0;
+  for (const auto& ev : child1->eventsSnapshot()) if (ev.type == "environment/change") ++child1EnvCount;
+  CHECK(child1EnvCount == 1 && world->roots.size() == 1);
+
+  // 父仍活跃时创建第二个子代理，随后 dispose 父；子第一轮不能按创建时冻结的旧快照继承。
+  auto child2Res = coord.spawnChild(parent->sessionHeader(), parent->options());
+  CHECK(child2Res.ok());
+  if (!child2Res.ok()) return;
+  auto child2 = child2Res.value();
+  auto* parentRaw = parent.get();
+  parent.reset();
+  parentRes.value().reset();
+  mgr->releaseSettledSubagent(parentHeader.id, parentRaw);
+  CHECK(mgr->findLiveSession(parentHeader.id) == nullptr);
+  pushEnvironmentReply(mock);
+  child2->enqueueMessage("child after creator disposed");
+  CHECK(child2->runPendingTurns().ok());
+  CHECK(child2->currentEnvironmentId().empty());
+  CHECK(world->roots.empty());
+}
 
 void testMultiStepToolLoopAndPlanMode() {
   TempDir tmp;
@@ -3563,6 +3951,8 @@ int main() {
   testWorkspaceV3StorageAndRegistry();
   testWorkspaceRegistryOwnershipAndSessionFlags();
   testSessionCreatedNoticeCreatorWorkspace();
+  testEnvironmentChangeFollowAndDirectoryAuthorization();
+  testSubagentCreatorEnvironmentIsLive();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All M2 dsh_llm & dsh_agent tests passed!\n";

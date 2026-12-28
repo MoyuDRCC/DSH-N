@@ -188,6 +188,7 @@ Result<std::shared_ptr<agent::AgentLoop>> AppController::attachExistingAgentOnSt
   agent::applyCompactionBasicConfig(opts.context_gov, cfg.compaction_basic, cfg.compaction_basic_valid,
                                     cfg.compaction_basic_error);
   opts.workspace_root = cwd_utf8;
+  opts.workspace_registry = workspace_registry_;
   opts.preset = preset.empty() ? "standard" : preset;
   opts.ui_locale = cfg.language;
   opts.permission_preset.clear();

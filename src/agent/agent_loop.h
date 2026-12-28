@@ -31,6 +31,8 @@ namespace dsh::agent {
 struct ResolvedSessionPreset;
 struct SystemPromptAssemblyInput;
 class RequestHeaderTracker;
+class WorkspaceRegistry;
+class SessionManager;
 
 enum class AgentStatus : uint8_t { Idle, Running, Maintenance };
 enum class InboxTarget : uint8_t { NextTurn, Steering, Inject };
@@ -118,6 +120,10 @@ struct AgentOptions {
   IUserInteractionGate* interaction_gate = nullptr;
   std::shared_ptr<IExecutionWorld> world;
   SessionWorldResolver world_resolver;
+  std::shared_ptr<WorkspaceRegistry> workspace_registry;  // 会话环境跟随来源；无注册表时旧日志保持无环境
+  // 子代理无环境记录时，首步 live 查活跃创建者的日志/当前环境；不保存创建时冻结快照。
+  std::weak_ptr<SessionManager> creator_session_manager;
+  std::string creator_session_id;
 };
 
 // 手动压缩参数（解耦聚焦指令、命令审计 ID 与静态覆盖摘要）
@@ -148,6 +154,8 @@ public:
   SandboxMode sandboxMode() const noexcept;
   std::string approvalPolicy() const;
   std::string permissionPreset() const;
+  // 日志当前跟随的环境 id（最新 environment/change）；无记录返回空。
+  std::string currentEnvironmentId() const;
 
   void setPlanMode(bool enabled);
   void setSessionLogUploadEnabled(bool enabled);

@@ -178,6 +178,7 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
     def_opts.disable_progress_updates = config_.progress_updates_disabled;
     def_opts.workspace_root = utf::wideToUtf8(active_workspace_w_);
     def_opts.ui_locale = config_.language;
+    def_opts.workspace_registry = workspace_registry_;
     def_opts.interaction_gate = interaction_gate_.get();
     session_mgr_->setDefaultAgentOptions(std::move(def_opts));
   }

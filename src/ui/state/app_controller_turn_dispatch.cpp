@@ -354,6 +354,7 @@ void AppController::dispatchPromptTurn(std::string prompt,
     }
     opts.workspace_root = cwd_utf8;
     opts.creator_workspace_id = is_new_draft ? self->active_workspace_id_ : std::string{};
+    opts.workspace_registry = self->workspace_registry_;
     opts.preset = preset;
     opts.plan_mode = plan;
     opts.ui_locale = cfg.language;

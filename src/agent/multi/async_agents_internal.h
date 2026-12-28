@@ -101,12 +101,14 @@ inline std::string resolveStopReason(const std::shared_ptr<AgentLoop>& loop, con
 }
 
 // 从子会话持久化日志重建冷恢复选项：优先子会话 header + model/selection + descriptor，不沿用父会话当前模型选择
-inline AgentOptions buildColdChildOptions(SessionManager& sm, std::string_view child_id, const AgentLoop& fallback) {
+inline AgentOptions buildColdChildOptions(SessionManager& sm, std::string_view child_id, const AgentLoop& fallback,
+                                          std::weak_ptr<SessionManager> manager = {}) {
   const AgentOptions fb = fallback.options();
   AgentOptions opts;
   // 非策略运行时管线字段沿用调用方；策略状态（模型/权限/沙箱/Plan/预设）只从子会话日志重建
   opts.world = fb.world;
   opts.world_resolver = fb.world_resolver;
+  opts.workspace_registry = fb.workspace_registry;
   opts.ui_locale = fb.ui_locale;
   opts.max_steps_per_turn = fb.max_steps_per_turn;
   opts.session_log_upload_enabled = fb.session_log_upload_enabled;
@@ -119,6 +121,10 @@ inline AgentOptions buildColdChildOptions(SessionManager& sm, std::string_view c
   if (hdr.has_value()) {
     if (hdr->cwd.has_value() && !hdr->cwd->empty()) opts.workspace_root = *hdr->cwd;
     if (hdr->agent_preset.has_value() && !hdr->agent_preset->empty()) preset = *hdr->agent_preset;
+    if (hdr->origin.has_value() && *hdr->origin == "subagent" && hdr->parent_session.has_value()) {
+      opts.creator_session_manager = manager;
+      opts.creator_session_id = *hdr->parent_session;
+    }
   }
   const auto evs = sm.readKnownSessionEvents(child_id);
   for (const auto& ev : evs) {

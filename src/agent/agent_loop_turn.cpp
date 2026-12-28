@@ -14,6 +14,8 @@
 #include "agent/tool_batch.h"
 #include "agent/turn_maintenance.h"
 #include "agent/workspace_changes.h"
+#include "agent/workspace/workspace_registry.h"
+#include "agent/session_manager.h"
 #include "base/crypto.h"
 #include "base/log.h"
 #include "base/time_utils.h"
@@ -36,6 +38,104 @@ namespace dsh::agent {
 using namespace detail;
 
 namespace {
+
+std::filesystem::path environmentCanonicalPath(const std::filesystem::path& path) {
+  std::error_code ec;
+  auto canon = std::filesystem::weakly_canonical(path, ec);
+  if (ec || canon.empty()) canon = path.lexically_normal();
+  auto ws = canon.generic_wstring();
+#if defined(_WIN32)
+  // 与 WorkspaceRegistry 保存的规范路径一致；MSVC canonical 系列的扩展长度前缀不属于目录名。
+  if (ws.rfind(L"\\\\?\\UNC\\", 0) == 0) ws = L"\\\\" + ws.substr(8);
+  else if (ws.rfind(L"\\\\?\\", 0) == 0) ws = ws.substr(4);
+#endif
+  return std::filesystem::path(std::move(ws));
+}
+
+std::string environmentPathKey(const std::filesystem::path& path) {
+  auto canon = environmentCanonicalPath(path);
+  std::string key = utf::wideToUtf8(canon.generic_wstring());
+#if defined(_WIN32)
+  for (char& ch : key) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+#endif
+  return key;
+}
+
+std::string environmentLexicalPathKey(const std::filesystem::path& path) {
+  std::string key = utf::wideToUtf8(path.lexically_normal().generic_wstring());
+#if defined(_WIN32)
+  for (char& ch : key) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+#endif
+  return key;
+}
+
+std::string environmentComponentKey(const std::filesystem::path& component) {
+  std::string key = utf::wideToUtf8(component.generic_wstring());
+#if defined(_WIN32)
+  for (char& ch : key) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+#endif
+  return key;
+}
+
+bool environmentPathWithin(const std::filesystem::path& root, const std::filesystem::path& candidate) {
+  if (root.empty() || candidate.empty()) return false;
+  auto r = root.begin();
+  auto c = candidate.begin();
+  for (; r != root.end(); ++r, ++c) {
+    if (c == candidate.end()) return false;
+    if (environmentComponentKey(*r) != environmentComponentKey(*c)) return false;
+  }
+  return true;
+}
+
+struct EnvironmentUsableDirectory {
+  std::string display;
+  std::filesystem::path physical;
+  std::string canonical_key;
+};
+
+// 与上游 usableDirectories 对齐：环境顺序、存在且不经符号链接/别名、排除主 cwd 及子目录、保留最外层。
+std::vector<EnvironmentUsableDirectory> usableEnvironmentDirectories(
+    const std::vector<std::string>& listed, const std::string& main_cwd) {
+  std::filesystem::path main_path = std::filesystem::path(utf::utf8ToWide(main_cwd)).lexically_normal();
+  std::error_code main_ec;
+  auto main_canon = environmentCanonicalPath(main_path);
+  if (!main_ec && std::filesystem::is_directory(main_canon, main_ec)) main_path = main_canon;
+
+  std::vector<EnvironmentUsableDirectory> present;
+  std::unordered_set<std::string> seen;
+  std::unordered_set<std::string> seen_canonical;
+  for (const auto& raw : listed) {
+    if (raw.empty() || !seen.insert(raw).second) continue;
+    std::filesystem::path recorded(utf::utf8ToWide(raw));
+    if (!recorded.is_absolute()) continue;
+    std::error_code ec;
+    auto physical = environmentCanonicalPath(recorded);
+    if (!std::filesystem::is_directory(physical, ec)) continue;
+    // strongly canonical 路径必须与记录路径的规范拼写相同；符号链接/别名地址不算该目录。
+    if (environmentPathKey(physical) != environmentLexicalPathKey(recorded)) continue;
+    // 同一物理目录的不同拼写（大小写/斜杠/相对段归一）在 canonical 后按 key 去重，提示与环境顺序取首个。
+    const std::string canonical_key = environmentPathKey(physical);
+    if (!seen_canonical.insert(canonical_key).second) continue;
+    if (!main_path.empty() && environmentPathWithin(main_path, physical)) continue;
+    present.push_back({raw, std::move(physical), canonical_key});
+  }
+  std::vector<EnvironmentUsableDirectory> out;
+  for (size_t i = 0; i < present.size(); ++i) {
+    bool contained = false;
+    for (size_t j = 0; j < present.size(); ++j) {
+      if (i == j) continue;
+      if (environmentPathWithin(present[j].physical, present[i].physical) &&
+          present[j].canonical_key != present[i].canonical_key) {
+        contained = true;
+        break;
+      }
+    }
+    // 后续候选项仍需与已保留项比较包含关系，不能移动掏空 present[i]。
+    if (!contained) out.push_back(present[i]);
+  }
+  return out;
+}
 
 bool isTokenWhitespaceBoundary(std::string_view text, size_t pos, bool backward) noexcept {
   if (backward) {
@@ -258,6 +358,8 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
   bool concluded_by_tool = false;
   bool max_tokens_sticky = false;  // max-tokens 为粘性结束原因，后续正常完成不降级
   bool boot_extra_emitted = (initial_next_seq_ > 0);
+  std::string environment_followed_id;  // 本轮锁定的已保存环境 id；记录只写一次，轮中不变
+  std::vector<std::string> environment_listed;  // 本轮首步从环境 resources 取得的附加目录候选（不含主 cwd）
   auto emitStepEnd = [&](int s) { return appendEvent({"step/end", 0, nowMs(), {{"turn", turn}, {"step", s}}}); };
 
   // 0 表示不设硬步数上限；正整数表示显式步数限制
@@ -329,13 +431,10 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
       if (std::filesystem::exists(ws_path, ec)) ws_opt = std::move(ws_path);
     }
 
-    bool is_remote_host = false;
-    {
-      auto cur_world = opts_snap.world_resolver
-                           ? opts_snap.world_resolver(boot.session.session_id, boot.session.workspace_uri)
-                           : opts_snap.world;
-      is_remote_host = (cur_world && cur_world->isRemote());
-    }
+    std::shared_ptr<IExecutionWorld> environment_world =
+        opts_snap.world_resolver ? opts_snap.world_resolver(boot.session.session_id, boot.session.workspace_uri)
+                                 : opts_snap.world;
+    const bool is_remote_host = (environment_world && environment_world->isRemote());
     const SkillQueryContext skill_qctx{boot.session.delegation_depth, is_remote_host, boot.session.session_id};
     const auto dyn_skills = tools_ ? tools_->dynamicSkills() : nullptr;
     auto all_skills = collectStepActiveSkills(boot, resolved_preset, dsh_home, ws_opt, dyn_skills.get(), skill_qctx);
@@ -430,6 +529,80 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
             bi.required,
         });
       }
+    }
+
+    // environment/change 写点：每轮第一次 step 开始前，仅在日志从未记录时补记一次。
+    if (step == 1) {
+      environment_followed_id.clear();
+      withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
+        for (const auto& ev : evs) {
+          if (ev.type == "environment/change" && ev.data.is_object() && ev.data.contains("id") &&
+              ev.data["id"].is_string() && !ev.data["id"].get_ref<const std::string&>().empty()) {
+            environment_followed_id = ev.data["id"].get<std::string>();
+          }
+        }
+      });
+      if (environment_followed_id.empty()) {
+        std::string candidate;
+        if (opts_snap.workspace_registry) {
+          if (auto ws = opts_snap.workspace_registry->resolveBySession(sessionId());
+              ws && !ws->default_environment_id.empty()) {
+            candidate = ws->default_environment_id;
+          }
+        }
+        if (candidate.empty() && sessionHeader().origin.has_value() &&
+            *sessionHeader().origin == "subagent") {
+          // 每次无记录的首步 live 查父创建者；父已 dispose/不再活跃则不继承旧快照。
+          if (auto manager = opts_snap.creator_session_manager.lock()) {
+            std::string creator_id = opts_snap.creator_session_id;
+            if (creator_id.empty() && sessionHeader().parent_session.has_value()) {
+              creator_id = *sessionHeader().parent_session;
+            }
+            if (auto creator = manager->findLiveSession(creator_id)) {
+              candidate = creator->currentEnvironmentId();
+            }
+          }
+        }
+        if (!candidate.empty()) {
+          // 记录必须先落盘再应用本轮；写入失败终止本轮并走现有错误返回，下一轮重试。
+          if (auto er = appendDomainEvent("environment/change", nlohmann::json{{"id", candidate}}); !er) {
+            return er.error();
+          }
+          environment_followed_id = candidate;
+        }
+      }
+      // 本轮只读取一次环境资源列表；后续步不因 Registry 更新而扩缩候选，只重验可用性。
+      environment_listed.clear();
+      if (!environment_followed_id.empty() && opts_snap.workspace_registry) {
+        const auto env = opts_snap.workspace_registry->environment(environment_followed_id);
+        if (env.has_value()) {
+          // 与上游 otherDirectories 一致：只排除会话 header 记录的起始目录（cwd），
+          // 工作区主目录若与 cwd 不同（cwd 位于子目录或 worktree）仍保留为附加目录。
+          const std::string session_cwd = sessionHeader().cwd.value_or(std::string{});
+          for (const auto& res : env->resources) {
+            if (res.kind == "dir" && !res.path.empty() && res.path != session_cwd) {
+              environment_listed.push_back(res.path);
+            }
+          }
+        }
+      }
+    }
+    // 与上游 mainFolder 对齐：主目录以会话 header.cwd 为准，而非可能需要让位的当前工作目录。
+    const std::string environment_main_cwd = sessionHeader().cwd.value_or(std::string{});
+    const auto usable_environment_dirs = usableEnvironmentDirectories(environment_listed, environment_main_cwd);
+    if (environment_world) {
+      std::vector<std::string> roots;
+      roots.reserve(usable_environment_dirs.size());
+      for (const auto& dir : usable_environment_dirs) roots.push_back(utf::wideToUtf8(dir.physical.wstring()));
+      // 候选根随环境保存在本会话世界；LocalWorld 仅在 WorkspaceWrite 下把它们当作授权/沙箱可写根，
+      // 只读/全权不生效，但保留候选以便单次放弃只读提权（clone）仍带会话 extras。
+      environment_world->setSessionEnvironmentWritableRoots(roots);
+    }
+    if (!usable_environment_dirs.empty()) {
+      nlohmann::json dirs_json = nlohmann::json::array();
+      for (const auto& dir : usable_environment_dirs) dirs_json.push_back(dir.display);
+      boot_rt_entries.push_back({"session-environment:other-directories", 105,
+          "Other directories of this session: " + dirs_json.dump() + ".", true});
     }
 
     const SystemPromptAssemblyInput sp_in{resolved_preset,

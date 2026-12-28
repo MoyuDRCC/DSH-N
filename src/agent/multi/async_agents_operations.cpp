@@ -607,7 +607,7 @@ Result<std::string> AsyncAgentRegistry::sendMessage(std::string_view agent_id,
       return Error::make(ErrorDomain::Io, "SUBAGENT_LOG_MISSING",
                          "Persisted log not found for subagent " + cold_cid);
     }
-    AgentOptions child_opts = buildColdChildOptions(*sm, cold_cid, *sender);
+    AgentOptions child_opts = buildColdChildOptions(*sm, cold_cid, *sender, sm);
     auto attached = sm->attachForWrite(*path, child_opts);
     if (!attached) return attached.error();
     if (stop.stop_requested()) {
