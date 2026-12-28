@@ -1,5 +1,7 @@
 #include "exec/tools/tool_registrars.h"
 
+#include "agent/session_manager.h"
+
 #include <algorithm>
 #include <limits>
 #include <optional>
@@ -71,19 +73,28 @@ nlohmann::json scheduleItemOutputSchema() {
 }
 
 agent::ScheduleTargetSpec resolveToolTargetChoice(std::string_view target_str,
-                                                  const agent::ToolExecutionContext& ctx) {
+                                                  const agent::ToolExecutionContext& ctx,
+                                                  const std::shared_ptr<agent::ScheduleService>& svc,
+                                                  const std::weak_ptr<agent::SessionManager>& session_manager) {
   agent::ScheduleTargetSpec spec;
-  if (target_str == "new") {
-    spec.kind = "new";
-    if (ctx.world) spec.create_cwd = ctx.world->workspaceRoot();
-    if (!ctx.preset.empty()) spec.create_preset = ctx.preset;
-  } else if (target_str == "new_once") {
-    spec.kind = "new_once";
-    if (ctx.world) spec.create_cwd = ctx.world->workspaceRoot();
-    if (!ctx.preset.empty()) spec.create_preset = ctx.preset;
-  } else {
+  if (target_str == "this_session") {
     spec.kind = "session";
     spec.session_id = ctx.session_id;
+    return spec;
+  }
+  spec.kind = std::string(target_str);
+  if (!ctx.preset.empty()) spec.create_preset = ctx.preset;
+  if (svc) {
+    if (auto ws_id = svc->workspaceIdForSession(ctx.session_id); ws_id.has_value()) {
+      spec.workspace_id = *ws_id;
+      return spec;
+    }
+  }
+  if (auto sm = session_manager.lock()) {
+    if (auto live = sm->findLiveSession(ctx.session_id)) {
+      const auto cwd = live->sessionHeader().cwd;
+      if (cwd.has_value() && !cwd->empty()) spec.create_cwd = *cwd;
+    }
   }
   return spec;
 }
@@ -179,7 +190,9 @@ agent::ToolResult makeScheduleErrorResult(std::string_view code, std::string_vie
 
 class ScheduleCreateTool final : public agent::ITool {
 public:
-  explicit ScheduleCreateTool(std::shared_ptr<agent::ScheduleService> svc) : svc_(std::move(svc)) {}
+  ScheduleCreateTool(std::shared_ptr<agent::ScheduleService> svc,
+                     std::weak_ptr<agent::SessionManager> session_manager)
+      : svc_(std::move(svc)), session_manager_(std::move(session_manager)) {}
   llm::ToolSchema schema() const override {
     const int new_sec = svc_ ? svc_->deliveryLimits().new_session_interval_sec : 60;
     return {
@@ -236,7 +249,8 @@ public:
     }
 
     auto res = svc_->createTyped(
-        title, prompt, *tspec_res.value(), resolveToolTargetChoice(target_choice, ctx), ctx.session_id);
+        title, prompt, *tspec_res.value(),
+        resolveToolTargetChoice(target_choice, ctx, svc_, session_manager_), ctx.session_id);
     if (!res) {
       return makeScheduleErrorResult(res.error().code, res.error().message);
     }
@@ -248,6 +262,7 @@ public:
 
 private:
   std::shared_ptr<agent::ScheduleService> svc_;
+  std::weak_ptr<agent::SessionManager> session_manager_;
 };
 
 class ScheduleListTool final : public agent::ITool {
@@ -380,7 +395,9 @@ private:
 
 class ScheduleEditTool final : public agent::ITool {
 public:
-  explicit ScheduleEditTool(std::shared_ptr<agent::ScheduleService> svc) : svc_(std::move(svc)) {}
+  ScheduleEditTool(std::shared_ptr<agent::ScheduleService> svc,
+                   std::weak_ptr<agent::SessionManager> session_manager)
+      : svc_(std::move(svc)), session_manager_(std::move(session_manager)) {}
   llm::ToolSchema schema() const override {
     return {
         "schedule_edit",
@@ -477,7 +494,7 @@ public:
         if (tc != "this_session" && tc != "new_once" && tc != "new") {
           return makeScheduleErrorResult("invalid_rule", "target must be `this_session`, `new_once`, or `new`.");
         }
-        patch.target = resolveToolTargetChoice(tc, ctx);
+        patch.target = resolveToolTargetChoice(tc, ctx, svc_, session_manager_);
         has_field = true;
       }
       if (args.contains("active")) {
@@ -522,16 +539,17 @@ public:
 
 private:
   std::shared_ptr<agent::ScheduleService> svc_;
+  std::weak_ptr<agent::SessionManager> session_manager_;
 };
 
 }  // namespace
 
 void registerGoalAndScheduleTools(agent::ToolRegistry& registry, const BuiltinToolDeps& deps) {
   if (deps.schedule_service) {
-    registry.registerTool(std::make_shared<ScheduleCreateTool>(deps.schedule_service));
+    registry.registerTool(std::make_shared<ScheduleCreateTool>(deps.schedule_service, deps.session_manager));
     registry.registerTool(std::make_shared<ScheduleListTool>(deps.schedule_service));
     registry.registerTool(std::make_shared<ScheduleViewTool>(deps.schedule_service));
-    registry.registerTool(std::make_shared<ScheduleEditTool>(deps.schedule_service));
+    registry.registerTool(std::make_shared<ScheduleEditTool>(deps.schedule_service, deps.session_manager));
   }
   registerGoalTools(registry, deps);
 }
