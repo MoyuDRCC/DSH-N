@@ -1,0 +1,328 @@
+#pragma once
+
+// 插件已安装工作区左侧导航与欢迎空态渲染（随 plugins_view.cpp 内联编译，避免新增构建目标）。
+
+#include "base/utf.h"
+#include "el/ui.h"
+#include "plugin/plugin_types.h"
+#include "ui/state/app_controller.h"
+#include "ui/theme/dsh_icons.h"
+#include "ui/views/plugins/connectors_tab_view.h"
+#include "ui/views/plugins/plugins_views.h"
+#include "ui/views/plugins/plugins_workspace_model.h"
+#include "ui/widgets/view_common.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace dsh::ui {
+
+struct PluginWorkspaceNavCallbacks {
+  std::function<void(const PluginWorkspaceEntry&)> on_select;
+  std::function<void()> on_open_more;
+  std::function<void()> on_add_custom_server;
+  std::function<void()> on_import_connectors;
+};
+
+inline uint64_t pluginWorkspaceHash(std::string_view s) noexcept {
+  uint64_t h = 14695981039346656037ULL;
+  for (unsigned char c : s) {
+    h ^= static_cast<uint64_t>(c);
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+inline void renderPluginWorkspaceText(std::wstring_view text, float size, int weight,
+                                      el::TokenId color_tok, el::Modifier mod = {},
+                                      bool one_line = false, el::Align align = el::Align::Start) {
+  el::FontSpec f = el::Tok::font(el::Tk::kFontBase);
+  f.size = size;
+  f.weight = weight;
+  f.lineHeight = 0.f;
+  el::ui::TextProps tp{text, el::Tk::kFontBase, color_tok};
+  tp.fontSpec = &f;
+  tp.align = align;
+  if (one_line) {
+    tp.maxLines = 1;
+    tp.ellipsis = true;
+  }
+  el::ui::Text(tp, std::move(mod));
+}
+
+inline std::wstring pluginWorkspaceLocalizedLabel(const plugin::PluginRuntimeInfo& p, bool en) {
+  std::string s = en ? p.manifest.name_en : p.manifest.name_zh;
+  if (s.empty()) s = en ? p.manifest.name_zh : p.manifest.name_en;
+  if (s.empty()) s = p.manifest.id;
+  return utf::utf8ToWide(s);
+}
+
+inline PluginWorkspaceEntry makePluginWorkspaceEntry(const plugin::PluginRuntimeInfo& p, bool en,
+                                                     PluginWorkspaceEntryKind kind) {
+  PluginWorkspaceEntry entry;
+  entry.kind = kind;
+  entry.key = pluginWorkspacePackageSelectionKey(p.manifest.id);
+  entry.label = pluginWorkspaceLocalizedLabel(p, en);
+  entry.icon = p.manifest.icon;
+  entry.enabled = p.enabled_intent || p.state == plugin::PluginState::Active;
+  auto add_title = [&entry](const std::string& title) {
+    if (title.empty()) return;
+    std::wstring w = utf::utf8ToWide(title);
+    if (std::find(entry.search_titles.begin(), entry.search_titles.end(), w) == entry.search_titles.end()) {
+      entry.search_titles.push_back(std::move(w));
+    }
+  };
+  add_title(p.manifest.name_zh);
+  add_title(p.manifest.name_en);
+  add_title(p.manifest.id);
+  add_title(p.manifest.package_name);
+  return entry;
+}
+
+// 从插件运行时清单构建工作区左侧分组；Connectors 分组由 connectors_tab_view 汇总官方与自定义条目
+inline std::vector<PluginWorkspaceGroup> buildPluginWorkspaceGroups(
+    const std::shared_ptr<AppController>& ctrl,
+    const std::vector<plugin::PluginRuntimeInfo>& all_plugins,
+    bool show_connectors_tab) {
+  std::vector<PluginWorkspaceGroup> groups;
+  if (!ctrl) return groups;
+  const bool en = ctrl->isEnglish();
+  std::vector<const plugin::PluginRuntimeInfo*> basics, pinned_exps, bundles;
+  size_t eligible_exps_count = 0;
+
+  for (const auto& p : all_plugins) {
+    if (p.manifest.hidden_from_manager) continue;
+    if (p.manifest.official_connector) {
+      // Connectors 分区接管官方连接器；未启用连接器分区时才把已安装连接器留在已安装分组。
+      if (p.installed && !show_connectors_tab) bundles.push_back(&p);
+      continue;
+    }
+    if (p.manifest.source == plugin::PluginSource::Bundle) {
+      bundles.push_back(&p);
+    } else if (!p.manifest.experimental && !p.manifest.on_demand_official &&
+               p.manifest.listed_by_default && p.manifest.source == plugin::PluginSource::Builtin) {
+      basics.push_back(&p);
+    } else if (plugin::isOptionalPluginListed(p)) {
+      ++eligible_exps_count;
+      if (p.manifest.listed_by_default || p.state == plugin::PluginState::Active || p.enabled_intent) {
+        pinned_exps.push_back(&p);
+      }
+    }
+  }
+
+  std::stable_sort(basics.begin(), basics.end(), [](const auto* a, const auto* b) {
+    return pluginBuiltinSettingRank(a->manifest.id) < pluginBuiltinSettingRank(b->manifest.id);
+  });
+  std::stable_sort(pinned_exps.begin(), pinned_exps.end(), [](const auto* a, const auto* b) {
+    return pluginOptionalPluginRank(a->manifest.id) < pluginOptionalPluginRank(b->manifest.id);
+  });
+  std::stable_sort(bundles.begin(), bundles.end(), [en](const auto* a, const auto* b) {
+    const std::wstring na = pluginWorkspaceSearchFold(pluginWorkspaceLocalizedLabel(*a, en));
+    const std::wstring nb = pluginWorkspaceSearchFold(pluginWorkspaceLocalizedLabel(*b, en));
+    return (na != nb) ? (na < nb) : (a->manifest.id < b->manifest.id);
+  });
+
+  if (!bundles.empty()) {
+    PluginWorkspaceGroup g;
+    g.id = "installed";
+    g.label = ctrl->tr(L"已安装插件", L"Installed plugins");
+    for (const auto* p : bundles) g.entries.push_back(makePluginWorkspaceEntry(*p, en, PluginWorkspaceEntryKind::InstalledPackage));
+    groups.push_back(std::move(g));
+  }
+  if (!basics.empty()) {
+    PluginWorkspaceGroup g;
+    g.id = "builtin";
+    g.label = ctrl->tr(L"内置插件配置", L"Built-in plugin settings");
+    for (const auto* p : basics) g.entries.push_back(makePluginWorkspaceEntry(*p, en, PluginWorkspaceEntryKind::BuiltinSetting));
+    groups.push_back(std::move(g));
+  }
+  if (show_connectors_tab) {
+    PluginWorkspaceGroup g;
+    g.id = "connectors";
+    g.label = ctrl->tr(L"连接器", L"Connectors");
+    g.has_connector_actions = true;
+    g.entries = collectConnectorsWorkspaceEntries(ctrl, ctrl->connectorsController());
+    groups.push_back(std::move(g));
+  }
+  if (eligible_exps_count > 0) {
+    PluginWorkspaceGroup g;
+    g.id = "experimental";
+    g.label = ctrl->tr(L"实验性插件", L"Experimental plugins");
+    g.has_more = true;
+    for (const auto* p : pinned_exps) g.entries.push_back(makePluginWorkspaceEntry(*p, en, PluginWorkspaceEntryKind::Experimental));
+    groups.push_back(std::move(g));
+  }
+  return sortPluginWorkspaceGroups(std::move(groups));
+}
+
+inline std::string pluginWorkspaceEntryArtworkId(const PluginWorkspaceEntry& entry) {
+  if (entry.kind == PluginWorkspaceEntryKind::CustomServer) return "__custom_mcp__";
+  if (entry.key.starts_with(kPluginWorkspaceSelectionConnectorPrefix)) {
+    return pluginWorkspaceKeyTarget(entry.key, kPluginWorkspaceSelectionConnectorPrefix);
+  }
+  return pluginWorkspaceKeyTarget(entry.key, kPluginWorkspaceSelectionPackagePrefix);
+}
+
+inline void renderPluginWorkspaceEntryRow(const PluginWorkspaceEntry& entry,
+                                          std::string_view selected_key,
+                                          const DshPalette& pal,
+                                          const PluginWorkspaceNavCallbacks& callbacks) {
+  const bool selected = (entry.key == selected_key);
+  const el::TokenId fg = entry.enabled ? el::Tk::kColorTextPrimary : el::Tk::kColorTextPlaceholder;
+  el::ui::Key(pluginWorkspaceHash("workspace_entry:" + entry.key), [&]() {
+    renderHoverSurface(
+        el::LayoutKind::Row,
+        el::Mod().fillMaxWidth().fixedHeight(kPluginWorkspaceRowHeight).padding(6.f, 5.f).gapSize(6.f)
+            .alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand).clipContent(),
+        selected ? pal.bg_hover : el::Color(0u), pal.bg_hover, 8.f, el::Color(0u), 0.f,
+        el::ui::makeActivatableHandler([callbacks, entry]() {
+          if (callbacks.on_select) callbacks.on_select(entry);
+        }),
+        [&]() {
+          const std::string art_id = pluginWorkspaceEntryArtworkId(entry);
+          const std::string icon_name = entry.kind == PluginWorkspaceEntryKind::CustomServer ? std::string{} : entry.icon;
+          renderPluginArtworkTile(art_id, icon_name, pal, kPluginWorkspaceRowIconBox, 18.f, 8.f);
+          renderPluginWorkspaceText(entry.label, 13.f, 400, fg, el::Mod().growWeight(1.f), true);
+        },
+        pal.bg_active, true);
+  });
+}
+
+inline void renderPluginWorkspaceActionIcon(DshIcon icon, std::wstring_view tooltip,
+                                            const DshPalette& pal, std::function<void()> on_click) {
+  renderDshTooltip(tooltip, el::Placement::BelowCenter, [&]() {
+    renderHoverSurface(
+        el::LayoutKind::Row,
+        el::Mod().fixedWidth(22.f).fixedHeight(22.f).alignItems(el::Align::Center)
+            .justifyContent(el::Justify::Center).cursorShape(el::CursorShape::Hand),
+        el::Color(0u), pal.bg_hover, 6.f, el::Color(0u), 0.f,
+        el::ui::makeActivatableHandler(std::move(on_click)),
+        [&]() { renderDshIcon(icon, 14.f, pal.text_secondary); }, pal.bg_active, true);
+  });
+}
+
+inline void renderPluginWorkspaceSidebar(const std::shared_ptr<AppController>& ctrl,
+                                         const std::vector<PluginWorkspaceGroup>& groups,
+                                         const std::wstring& query,
+                                         std::string_view selected_key,
+                                         const DshPalette& pal,
+                                         std::function<void(std::wstring)> on_search_change,
+                                         const PluginWorkspaceNavCallbacks& callbacks) {
+  const std::vector<PluginWorkspaceGroup> filtered = filterPluginWorkspaceGroups(groups, query);
+  el::ui::Column(el::Mod().fixedWidth(kPluginWorkspaceSidebarWidth).fillMaxHeight(), [&]() {
+    // 搜索框固定在左栏顶部，不随导航分组滚动
+    el::ui::Column(el::Mod().fillMaxWidth().padding(14.f, 14.f, 14.f, 10.f), [&]() {
+      el::ui::Row(el::Mod().fillMaxWidth().fixedHeight(kPluginWorkspaceSearchHeight)
+                      .background(pal.bg_module_platform).border(pal.border_hairline, 0.5f).radius(10.f)
+                      .padding(7.f, 0.f, 4.f, 0.f).alignItems(el::Align::Center),
+                  [&]() {
+        el::ui::InputProps ip;
+        ip.value = query;
+        ip.placeholder = ctrl->tr(L"搜索插件名称", L"Search plugin names");
+        ip.clearable = true;
+        ip.borderless = true;
+        ip.transparent = true;
+        ip.focusRing = false;
+        ip.size = el::ControlSize::Sm;
+        ip.prefixIcon = L"search";
+        ip.padX = 4.f;
+        ip.minHeight = 28.f;
+        ip.fontSize = 13.f;
+        ip.onChange = [on_search_change](std::wstring value) {
+          if (on_search_change) on_search_change(std::move(value));
+        };
+        ip.onKeyDown = [on_search_change](el::Event& ev) -> bool {
+          if (ev.vk == el::Key::kEscape) {
+            if (on_search_change) on_search_change(std::wstring{});
+            return true;
+          }
+          return false;
+        };
+        el::ui::Input(ip, el::Mod().growWeight(1.f));
+      });
+    });
+
+    el::ui::Scroll(el::ui::ScrollProps{}, el::Mod().fillMaxWidth().growWeight(1.f), [&]() {
+      el::ui::Column(el::Mod().fillMaxWidth().padding(10.f, 4.f, 10.f, 24.f).gapSize(24.f), [&]() {
+        if (pluginWorkspaceSearchEmpty(filtered, query)) {
+          renderPluginWorkspaceText(ctrl->tr(L"未找到匹配的插件", L"No matching plugins found"), 13.f, 400,
+                                    el::Tk::kColorTextPlaceholder,
+                                    el::Mod().fillMaxWidth().padding(6.f, 4.f), true, el::Align::Start);
+        }
+        for (const auto& group : filtered) {
+          el::ui::Key(pluginWorkspaceHash("workspace_group:" + group.id), [&]() {
+            el::ui::Column(el::Mod().fillMaxWidth().gapSize(2.f), [&]() {
+              el::ui::Row(el::Mod().fillMaxWidth().fixedHeight(24.f).padding(6.f, 0.f).gapSize(4.f)
+                              .alignItems(el::Align::Center),
+                          [&]() {
+                renderPluginWorkspaceText(group.label, 14.f, 500, el::Tk::kColorTextSecondary,
+                                          el::Mod().growWeight(1.f), true);
+                if (group.has_connector_actions) {
+                  el::ui::Row(el::Mod().gapSize(2.f).alignItems(el::Align::Center), [&]() {
+                    renderPluginWorkspaceActionIcon(DshIcon::PlusThin,
+                                                   ctrl->tr(L"添加 MCP 服务器", L"Add MCP server"), pal,
+                                                   callbacks.on_add_custom_server);
+                    renderPluginWorkspaceActionIcon(DshIcon::DownloadTray,
+                                                   ctrl->tr(L"导入 MCP 服务器", L"Import MCP servers"), pal,
+                                                   callbacks.on_import_connectors);
+                  });
+                }
+              });
+              for (const auto& entry : group.entries) {
+                renderPluginWorkspaceEntryRow(entry, selected_key, pal, callbacks);
+              }
+              if (group.has_more && pluginWorkspaceSearchFold(query).empty()) {
+                el::ui::Key(pluginWorkspaceHash("workspace_more:" + group.id), [&]() {
+                  renderHoverSurface(
+                      el::LayoutKind::Row,
+                      el::Mod().fillMaxWidth().fixedHeight(kPluginWorkspaceRowHeight).padding(6.f, 5.f)
+                          .gapSize(4.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+                      el::Color(0u), pal.bg_hover, 8.f, el::Color(0u), 0.f,
+                      el::ui::makeActivatableHandler(callbacks.on_open_more),
+                      [&]() {
+                        renderPluginWorkspaceText(ctrl->tr(L"更多", L"More"), 13.f, 400,
+                                                  el::Tk::kColorTextSecondary, el::Mod().growWeight(1.f), true);
+                        renderDshIcon(DshIcon::ChevronRight, 13.f, pal.text_tertiary);
+                      },
+                      pal.bg_active, true);
+                });
+              }
+            });
+          });
+        }
+      });
+    });
+  });
+}
+
+// 首次进入或未选中条目时的右侧欢迎空态（120px 方形拼图插画 + 居中标题/说明）
+inline void renderPluginWorkspaceWelcome(const std::shared_ptr<AppController>& ctrl, const DshPalette& pal) {
+  el::ui::Column(el::Mod().fillMaxWidth().padding(0.f, 36.f, 0.f, 0.f).alignItems(el::Align::Center), [&]() {
+    el::ui::Box(el::Mod().fixedWidth(kPluginWorkspaceWelcomeArtworkSize).fixedHeight(kPluginWorkspaceWelcomeArtworkSize)
+                    .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+                [&]() {
+      // 后置拼图左缘露出，前景圆角方块承载主拼图插画
+      el::ui::Box(el::Mod().fixedWidth(96.f).fixedHeight(96.f).background(pal.bg_hover).radius(24.f)
+                      .translate(-10.f, 8.f), []() {});
+      el::ui::Box(el::Mod().fixedWidth(kPluginWorkspaceWelcomeArtworkSize).fixedHeight(kPluginWorkspaceWelcomeArtworkSize)
+                      .background(pal.bg_module_platform).border(pal.border_hairline, 0.5f).radius(28.f)
+                      .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
+                  [&]() { renderDshIcon(DshIcon::Puzzle, 68.f, pal.accent.withAlpha(0.88f)); });
+    });
+    renderPluginWorkspaceText(ctrl->tr(L"管理和配置你的插件", L"Manage and configure your plugins"), 16.f, 500,
+                              el::Tk::kColorTextPrimary,
+                              el::Mod().fillMaxWidth().padding(0.f, 12.f, 0.f, 0.f), false, el::Align::Center);
+    renderPluginWorkspaceText(ctrl->tr(L"在这里配置官方插件，安装和管理其他插件",
+                                       L"Configure official plugins; install and manage other plugins here."),
+                              14.f, 400, el::Tk::kColorTextPlaceholder,
+                              el::Mod().fillMaxWidth().maxSize(420.f, el::kInfinity).padding(0.f, 8.f, 0.f, 0.f),
+                              false, el::Align::Center);
+  });
+}
+
+}  // namespace dsh::ui

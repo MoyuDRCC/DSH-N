@@ -3,12 +3,19 @@
 #include "ui/state/app_controller.h"
 #include "ui/state/connectors_controller.h"
 #include "ui/theme/dsh_theme.h"
+#include "ui/views/plugins/plugins_workspace_model.h"
 
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace dsh::ui {
+
+// 汇总官方连接器与自定义 MCP 条目，供已安装工作区左侧 Connectors 区块使用（官方连接器已安装用 pkg: 键，未安装用 connector: 键）。
+std::vector<PluginWorkspaceEntry> collectConnectorsWorkspaceEntries(
+    const std::shared_ptr<AppController>& ctrl,
+    const std::shared_ptr<ConnectorsController>& conn);
 
 // 渲染「插件 -> 连接器」标签页主体：官方连接器列表、导入/添加按钮及下方自定义 MCP 列表区块
 void renderConnectorsTabView(

@@ -182,6 +182,13 @@ public:
   // 当前选中的 settings.section 条目 id（设置导航的插件/内置 React 分区）。
   const std::string& activePluginSettingsSection() const noexcept { return settings_plugin_section_; }
   void setPluginSettingsSection(std::string section_id) { settings_plugin_section_ = std::move(section_id); }
+  // 插件工作区跨页面保留的标签页、选中条目键与搜索词（仅内存态，离开插件页不重置）。
+  const std::string& pluginWorkspaceTab() const noexcept { return plugin_workspace_tab_; }
+  void setPluginWorkspaceTab(std::string tab) { plugin_workspace_tab_ = std::move(tab); }
+  const std::string& pluginWorkspaceSelection() const noexcept { return plugin_workspace_selection_; }
+  void setPluginWorkspaceSelection(std::string key) { plugin_workspace_selection_ = std::move(key); }
+  const std::wstring& pluginWorkspaceSearch() const noexcept { return plugin_workspace_search_; }
+  void setPluginWorkspaceSearch(std::wstring search) { plugin_workspace_search_ = std::move(search); }
   SessionFilterMode sessionFilterMode() const noexcept { return session_filter_mode_; }
   SessionGroupMode sessionGroupMode() const noexcept { return session_group_mode_; }
   SessionOrderMode sessionOrderMode() const noexcept { return session_order_mode_; }

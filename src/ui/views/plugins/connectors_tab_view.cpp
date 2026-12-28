@@ -390,4 +390,55 @@ void renderConnectorPreviewPage(
   });
 }
 
+std::vector<PluginWorkspaceEntry> collectConnectorsWorkspaceEntries(
+    const std::shared_ptr<AppController>& ctrl,
+    const std::shared_ptr<ConnectorsController>& conn) {
+  std::vector<PluginWorkspaceEntry> out;
+  if (!ctrl) return out;
+  const bool en = ctrl->isEnglish();
+  auto add_search_title = [](PluginWorkspaceEntry& e, std::string_view title) {
+    if (title.empty()) return;
+    std::wstring w = utf::utf8ToWide(title);
+    if (std::find(e.search_titles.begin(), e.search_titles.end(), w) == e.search_titles.end()) {
+      e.search_titles.push_back(std::move(w));
+    }
+  };
+
+  // 1) 官方连接器目录固定顺序；已安装条目以 pkg: 键复用插件详情，未安装条目以 connector: 键打开预览。
+  for (const auto& spec : plugin::officialConnectorsCatalog()) {
+    const auto info = ctrl->pluginManager().getPluginInfo(spec.id);
+    const bool installed = info.has_value() && info->installed;
+    PluginWorkspaceEntry entry;
+    entry.kind = PluginWorkspaceEntryKind::OfficialConnector;
+    entry.key = installed ? pluginWorkspacePackageSelectionKey(spec.id)
+                          : pluginWorkspaceConnectorSelectionKey(spec.id);
+    entry.label = utf::utf8ToWide(en ? spec.title_en : spec.title_zh);
+    if (entry.label.empty()) entry.label = utf::utf8ToWide(spec.id);
+    entry.icon = spec.id;
+    entry.enabled = installed && info->enabled_intent;
+    add_search_title(entry, spec.title_zh);
+    add_search_title(entry, spec.title_en);
+    add_search_title(entry, spec.id);
+    add_search_title(entry, spec.package_name);
+    out.push_back(std::move(entry));
+  }
+
+  // 2) 自定义 MCP 行：未识别条目也保留可点击的稳定键；编辑表单跳转按 cordis_row_id 定位。
+  if (conn) {
+    for (const auto& row : conn->cachedSnapshot().rows) {
+      const std::string row_key = !row.cordis_row_id.empty() ? row.cordis_row_id : row.name;
+      PluginWorkspaceEntry entry;
+      entry.kind = PluginWorkspaceEntryKind::CustomServer;
+      entry.key = pluginWorkspaceCustomSelectionKey(row_key);
+      entry.label = utf::utf8ToWide(!row.name.empty() ? row.name : row_key);
+      entry.icon.clear();
+      entry.enabled = !row.disabled;
+      add_search_title(entry, row.name);
+      add_search_title(entry, row_key);
+      out.push_back(std::move(entry));
+    }
+  }
+  return out;
+}
+
 }  // namespace dsh::ui

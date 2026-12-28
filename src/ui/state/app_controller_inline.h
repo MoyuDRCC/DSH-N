@@ -635,6 +635,9 @@ private:
   MainPage active_page_ = MainPage::Chat;
   std::string active_plugin_page_id_;
   std::string pending_focus_plugin_id_;
+  std::string plugin_workspace_tab_ = "installed";
+  std::string plugin_workspace_selection_;
+  std::wstring plugin_workspace_search_;
   ConversationTab conversation_tab_ = ConversationTab::Chat;
   SettingsSection settings_section_ = SettingsSection::General;
   std::string settings_plugin_section_;

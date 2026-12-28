@@ -7,6 +7,7 @@
 #include "ui/model/shell_card_rules.h"
 #include "ui/views/chat/composer_candidate_refresh.h"
 #include "ui/views/chat/composer_reference_icon.h"
+#include "ui/views/plugins/plugins_workspace_model.h"
 
 #include <nlohmann/json.hpp>
 
@@ -1398,6 +1399,92 @@ int main() {
     CHECK(dsh::ui::composerReferenceAppearanceForItem(L"cmd:goal", L"goal") ==
           dsh::ui::ComposerReferenceAppearance::None);
     CHECK(dsh::ui::composerReferenceFallbackGlyph() == L'@');
+  }
+
+  {
+    // 插件工作区纯规则：中英/包名多语言搜索、分组顺序、空组过滤、标签/选择回退与 Connectors 分区键。
+    using namespace dsh::ui;
+    PluginWorkspaceEntry web;
+    web.key = pluginWorkspacePackageSelectionKey("web-search");
+    web.label = L"联网搜索";
+    web.search_titles = {L"Web Search", L"web-search", L"@deepseek-ai/web-search"};
+    web.kind = PluginWorkspaceEntryKind::InstalledPackage;
+    CHECK(pluginWorkspaceEntryMatches(web, L""));
+    CHECK(pluginWorkspaceEntryMatches(web, L"   "));
+    CHECK(pluginWorkspaceEntryMatches(web, L"web"));
+    CHECK(pluginWorkspaceEntryMatches(web, L"WEB search"));
+    CHECK(pluginWorkspaceEntryMatches(web, L"联网"));
+    CHECK(pluginWorkspaceEntryMatches(web, L"deepseek"));
+    CHECK(!pluginWorkspaceEntryMatches(web, L"web missing"));
+    CHECK(!pluginWorkspaceEntryMatches(web, L"不存在"));
+
+    PluginWorkspaceEntry custom;
+    custom.key = pluginWorkspaceCustomSelectionKey("mcp_row_1");
+    custom.label = L"我的 MCP";
+    custom.search_titles = {L"my-mcp"};
+    custom.kind = PluginWorkspaceEntryKind::CustomServer;
+    PluginWorkspaceEntry connector;
+    connector.key = pluginWorkspaceConnectorSelectionKey("notion");
+    connector.label = L"Notion";
+    connector.search_titles = {L"Notion", L"notion"};
+    connector.kind = PluginWorkspaceEntryKind::OfficialConnector;
+
+    std::vector<PluginWorkspaceGroup> unsorted = {
+        {"experimental", L"实验性插件", {web}, true, false},
+        {"connectors", L"连接器", {connector}, false, true},
+        {"builtin", L"内置插件配置", {web}, false, false},
+        {"installed", L"已安装插件", {web}, false, false},
+    };
+    const auto ordered = sortPluginWorkspaceGroups(unsorted);
+    CHECK(ordered.size() == 4);
+    CHECK(ordered[0].id == "installed");
+    CHECK(ordered[1].id == "builtin");
+    CHECK(ordered[2].id == "connectors");
+    CHECK(ordered[3].id == "experimental");
+    CHECK(pluginWorkspaceGroupRank("installed") == 0);
+    CHECK(pluginWorkspaceGroupRank("connectors") == 2);
+
+    const auto webFiltered = filterPluginWorkspaceGroups(ordered, L"WEB");
+    CHECK(webFiltered.size() == 3);
+    CHECK(webFiltered[0].id == "installed" && webFiltered[0].has_more == false);
+    CHECK(webFiltered[2].id == "experimental");
+    const auto connectorFiltered = filterPluginWorkspaceGroups(ordered, L"notion");
+    CHECK(connectorFiltered.size() == 1 && connectorFiltered[0].id == "connectors");
+    const auto noneFiltered = filterPluginWorkspaceGroups(ordered, L"no-such-plugin");
+    CHECK(noneFiltered.empty());
+    CHECK(pluginWorkspaceSearchEmpty(noneFiltered, L"no-such-plugin"));
+    CHECK(!pluginWorkspaceSearchEmpty(ordered, L""));
+    CHECK(filterPluginWorkspaceGroups(ordered, L"").size() == ordered.size());
+
+    CHECK(resolvePluginWorkspaceTab("installed", false) == "installed");
+    CHECK(resolvePluginWorkspaceTab("discover", true) == "discover");
+    CHECK(resolvePluginWorkspaceTab("discover", false) == "installed");
+    CHECK(resolvePluginWorkspaceTab("connectors", true) == "installed");
+    CHECK(resolvePluginWorkspaceTab("unknown", true) == "installed");
+
+    const std::vector<std::string> available = {web.key, custom.key, connector.key};
+    CHECK(pluginWorkspaceSelectionKey("pkg:", "x") == "pkg:x");
+    CHECK(pluginWorkspacePackageSelectionKey("x") == "pkg:x");
+    CHECK(pluginWorkspaceConnectorSelectionKey("x") == "connector:x");
+    CHECK(pluginWorkspaceCustomSelectionKey("x") == "custom:x");
+    CHECK(pluginWorkspaceKeyTarget("pkg:x", kPluginWorkspaceSelectionPackagePrefix) == "x");
+    CHECK(pluginWorkspaceConnectorsSectionKey() == "section:connectors");
+    CHECK(resolvePluginWorkspaceSelection(web.key, available, true) == web.key);
+    CHECK(resolvePluginWorkspaceSelection("pkg:removed", available, true).empty());
+    CHECK(resolvePluginWorkspaceSelection("section:connectors", available, true) == "section:connectors");
+    CHECK(resolvePluginWorkspaceSelection("section:connectors", available, false).empty());
+    CHECK(resolvePluginWorkspaceSelection("", available, true).empty());
+    CHECK(pluginWorkspaceSelectionIsSection("section:connectors"));
+    CHECK(!pluginWorkspaceSelectionIsSection(web.key));
+    CHECK(pluginWorkspaceWelcomeVisible(""));
+    CHECK(!pluginWorkspaceWelcomeVisible(web.key));
+    CHECK(!pluginWorkspaceHeaderDividerVisible(0.f));
+    CHECK(!pluginWorkspaceHeaderDividerVisible(0.5f));
+    CHECK(pluginWorkspaceHeaderDividerVisible(0.6f));
+    CHECK(kPluginWorkspaceHeaderHeight == 52.f);
+    CHECK(kPluginWorkspaceContentMaxWidth == 960.f);
+    CHECK(kPluginWorkspaceDetailPaddingTop == 44.f);
+    CHECK(kPluginWorkspaceRowHeight == 34.f);
   }
 
   if (g_failures == 0) {
