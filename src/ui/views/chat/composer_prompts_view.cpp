@@ -741,6 +741,20 @@ void renderQuestionSeat(const std::shared_ptr<AppController>& ctrl, const DshPal
 
 }  // namespace
 
+void armComposerCandidateRefresh(el::State<ComposerCandidateRefreshState> refresh_state,
+                                 uint64_t generation) {
+  if (!refresh_state.valid()) return;
+  el::postDelayed(kComposerCandidateRefreshSeconds,
+                  [refresh_state, generation]() mutable {
+                    if (!refresh_state.valid()) return;
+                    ComposerCandidateRefreshState cur = refresh_state.peek();
+                    if (!acceptComposerCandidateRefresh(cur, generation)) return;
+                    const uint64_t next_generation = cur.generation;
+                    refresh_state.set(cur);
+                    armComposerCandidateRefresh(refresh_state, next_generation);
+                  });
+}
+
 void renderComposerSeatCardShell(const DshPalette& pal,
                                  bool dark,
                                  uint64_t focus_key,

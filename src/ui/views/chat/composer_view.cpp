@@ -74,6 +74,7 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
   auto saved_draft_before_hist = el::ui::UseState(std::wstring{});
   auto caret_at_end = el::ui::UseState<bool>(true);
   auto caret_end_seq = el::ui::UseState<uint64_t>(0u);
+  auto add_candidate_refresh = el::ui::UseState<ComposerCandidateRefreshState>({});
   if (hist_seen_switch.peek() != ctrl->sessionSwitchSeq()) {
     hist_seen_switch.mutate() = ctrl->sessionSwitchSeq();
     hist_idx.mutate() = -1;
@@ -90,6 +91,21 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
   if (ctrl->composerCommandPopup() != ComposerCommandPopup::None && ctrl->isComposerCommandPopupMain() &&
       add_menu_open.peek()) {
     add_menu_open.mutate() = false;
+  }
+  const ComposerCandidateRefreshState add_refresh_snapshot = add_candidate_refresh.get();
+  const bool add_menu_is_open = add_menu_open.get();
+  const bool add_menu_just_opened = add_menu_is_open && !add_refresh_snapshot.open;
+  if (add_menu_is_open != add_refresh_snapshot.open) {
+    ComposerCandidateRefreshState cur = add_refresh_snapshot;
+    const uint64_t gen = add_menu_is_open ? openComposerCandidateMenu(cur)
+                                          : closeComposerCandidateMenu(cur);
+    add_candidate_refresh.mutate() = cur;
+    if (add_menu_is_open) {
+      el::postDelayed(0.0, [add_candidate_refresh, gen]() mutable {
+        if (!add_candidate_refresh.valid()) return;
+        armComposerCandidateRefresh(add_candidate_refresh, gen);
+      });
+    }
   }
 
   renderComposerSeat(ctrl, pal, max_w, is_hero, [&]() {
@@ -183,9 +199,31 @@ void renderComposerCard(const std::shared_ptr<AppController>& ctrl,
     // 缓存上一帧非空 "+" 菜单候选，确保面板退场动效期间仍有内容可绘制
     auto& cached_add_items = el::ui::UseMemo<std::vector<el::ui::MentionItem>>(
         0xD52Fu, [] { return std::vector<el::ui::MentionItem>{}; });
-    if (add_menu_open.get()) {
+    if (add_menu_is_open) {
       auto fresh = buildComposerAddMenuItems(ctrl, binding);
-      if (!fresh.empty()) cached_add_items = std::move(fresh);
+      if (!fresh.empty()) {
+        if (add_menu_just_opened) {
+          add_menu_active.mutate() = 0;
+          add_menu_scroll.mutate() = 0.f;
+        } else if (!cached_add_items.empty()) {
+          // 刷新后按 value 保留高亮；高亮位置不变时保留滚动 offset，位置变化时才跟随视口。
+          constexpr float kRowH = 34.f;
+          constexpr float kSectionH = 23.f;
+          constexpr float kSectionGap = 3.f;
+          constexpr float kViewH = 392.f;
+          const int old_active =
+              std::clamp(add_menu_active.peek(), 0, static_cast<int>(cached_add_items.size()) - 1);
+          const int new_active = preserveComposerCandidateActive(cached_add_items, old_active, fresh);
+          if (new_active >= 0) {
+            const float total = composerCandidateTotalHeight(fresh, kRowH, kSectionH, kSectionGap);
+            const float top = composerCandidateItemTop(fresh, new_active, kRowH, kSectionH, kSectionGap);
+            add_menu_scroll.mutate() = reconcileComposerCandidateOffset(
+                old_active, new_active, add_menu_scroll.peek(), top, total, kRowH, kViewH);
+            add_menu_active.mutate() = new_active;
+          }
+        }
+        cached_add_items = std::move(fresh);
+      }
     }
     const auto& add_menu_items = cached_add_items;
     auto executeAddMenuCommand = [ctrl, binding, focus_composer_seq](const el::ui::MentionItem& item) mutable {

@@ -3,6 +3,7 @@
 
 #include "base/utf.h"
 #include "ui/theme/dsh_icons.h"
+#include "ui/views/chat/composer_candidate_refresh.h"
 #include "ui/views/chat/composer_inline_refs.h"
 #include "ui/views/chat/composer_prompts_view.h"
 #include "ui/widgets/view_common.h"
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <cwctype>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -395,6 +397,18 @@ void renderComposerMentionEditor(const std::shared_ptr<AppController>& ctrl,
     auto edit_cmd_req = el::ui::UseState<el::ui::InputCommandRequest>({});
     auto edit_state = el::ui::UseState<el::ui::InputEditState>({});
     auto was_leading = el::ui::UseState<bool>(true);
+    auto candidate_refresh = el::ui::UseState<ComposerCandidateRefreshState>({});
+    const ComposerCandidateRefreshState candidate_refresh_snapshot = candidate_refresh.get();
+    el::ui::UseEffectCleanup(0xD52A0u ^ std::hash<std::string>{}(binding.target_session_id),
+                             [candidate_refresh]() {
+                               return [candidate_refresh]() {
+                                 if (!candidate_refresh.valid()) return;
+                                 ComposerCandidateRefreshState cur = candidate_refresh.peek();
+                                 if (!cur.open) return;
+                                 closeComposerCandidateMenu(cur);
+                                 candidate_refresh.mutate() = cur;
+                               };
+                             });
     const bool dark = ctrl->isDarkTheme();
     const std::wstring draft_val = binding.get_draft ? binding.get_draft() : std::wstring{};
     {
@@ -423,6 +437,7 @@ void renderComposerMentionEditor(const std::shared_ptr<AppController>& ctrl,
     mp.setCaretSeq = set_caret_seq;
     mp.setCaretPos = set_caret_pos;
     mp.focusRequestSeq = focus_seq.get();
+    mp.suggestionsRevision = candidate_refresh_snapshot.revision;
     // 光标移动跨过行首空白边界且 "+" 面板处于打开态时实时触发重组刷新 leading_only 项
     mp.onCaretChange = [set_caret = binding.set_caret_pos, get_draft = binding.get_draft,
                         add_menu_open, was_leading, on_caret_extra](int caret, int len) mutable {
@@ -447,6 +462,21 @@ void renderComposerMentionEditor(const std::shared_ptr<AppController>& ctrl,
                            is_main = binding.is_main_composer](
                               std::wstring_view q, wchar_t prefix, bool leading) {
       return ctrl->queryComposerSuggestionsForSession(target_sid, q, prefix, leading, is_main);
+    };
+    mp.onSearch = [candidate_refresh](std::wstring_view, wchar_t) {
+      if (!candidate_refresh.valid()) return;
+      ComposerCandidateRefreshState cur = candidate_refresh.peek();
+      if (!cur.open) return;
+      const uint64_t gen = noteComposerCandidateQuery(cur);
+      candidate_refresh.set(cur);
+      armComposerCandidateRefresh(candidate_refresh, gen);
+    };
+    mp.onMenuOpenChange = [candidate_refresh](bool open) {
+      if (!candidate_refresh.valid()) return;
+      ComposerCandidateRefreshState cur = candidate_refresh.peek();
+      const uint64_t gen = open ? openComposerCandidateMenu(cur) : closeComposerCandidateMenu(cur);
+      candidate_refresh.set(cur);
+      if (open) armComposerCandidateRefresh(candidate_refresh, gen);
     };
     mp.labelSlot = [pal](const el::ui::MentionItem& item, bool active) {
       renderComposerTriggerRow(item, active, pal);

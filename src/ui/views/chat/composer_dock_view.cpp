@@ -2,6 +2,7 @@
 
 #include "base/utf.h"
 #include "ui/theme/dsh_icons.h"
+#include "ui/views/chat/composer_reference_icon.h"
 #include "ui/surface/slot_surface.h"
 #include "ui/theme/motion_primitives.h"
 #include "ui/widgets/view_common.h"
@@ -719,25 +720,51 @@ void renderComposerTriggerRow(const el::ui::MentionItem& item,
                     .alignItems(el::Align::Center).justifyContent(el::Justify::Center),
                 std::move(content));
   };
-  // 1) 左侧 14px 图标（仅内置指令与 @ 引用项显示，技能项无图标）
+  // 1) 左侧 14px 图标：引用项使用默认 appearance 图形，未知引用以 @ 兜底；技能项无图标。
+  const ComposerReferenceAppearance appearance =
+      composerReferenceAppearanceForItem(item.key, item.icon);
+  auto emitAppearanceIcon = [&]() {
+    if (appearance == ComposerReferenceAppearance::Folder) {
+      emitIconBox([&]() { renderDshIcon(DshIcon::FolderClosed, 14.f, icon_col); });
+    } else if (appearance == ComposerReferenceAppearance::File) {
+      emitIconBox([&]() { renderFileTreeIcon(item.label, 14.f); });
+    } else if (appearance == ComposerReferenceAppearance::Session) {
+      emitIconBox([&]() { renderDshIcon(DshIcon::QueueChat, 14.f, icon_col); });
+    } else if (appearance == ComposerReferenceAppearance::BrowserTab) {
+      emitIconBox([&]() { renderDshIcon(DshIcon::GlobeBrowser, 14.f, icon_col); });
+    }
+  };
+  const bool is_slash_candidate = item.key.starts_with(L"cmd:") || item.key.starts_with(L"skill:");
   if (!item.icon.empty()) {
-    DshIcon ic = DshIcon::TerminalPrompt;
-    if (item.icon == L"paperclip") ic = DshIcon::Paperclip;
-    else if (item.icon == L"goal") ic = DshIcon::GoalTarget;
-    else if (item.icon == L"plan") ic = DshIcon::PlanOutline;
-    else if (item.icon == L"feedback") ic = DshIcon::PaperPlane;
-    else if (item.icon == L"compact") ic = DshIcon::CompactCircle;
-    else if (item.icon == L"permission") ic = DshIcon::PermFullAccess;
-    else if (item.icon == L"model") ic = DshIcon::DatabaseModels;
-    else if (item.icon == L"export") ic = DshIcon::DownloadTray;
-    else if (item.icon == L"puzzle") ic = DshIcon::Puzzle;
-    emitIconBox([&]() { renderDshIcon(ic, 14.f, icon_col); });
-  } else if (item.key.starts_with(L"dir:")) {
-    emitIconBox([&]() { renderDshIcon(DshIcon::FolderClosed, 14.f, icon_col); });
-  } else if (item.key.starts_with(L"file:")) {
-    emitIconBox([&]() { renderFileTreeIcon(item.label, 14.f); });
-  } else if (item.key.starts_with(L"sess:")) {
-    emitIconBox([&]() { renderDshIcon(DshIcon::QueueChat, 14.f, icon_col); });
+    if (appearance != ComposerReferenceAppearance::None) {
+      emitAppearanceIcon();
+    } else {
+      DshIcon ic = DshIcon::TerminalPrompt;
+      if (item.icon == L"paperclip") ic = DshIcon::Paperclip;
+      else if (item.icon == L"goal") ic = DshIcon::GoalTarget;
+      else if (item.icon == L"plan") ic = DshIcon::PlanOutline;
+      else if (item.icon == L"feedback") ic = DshIcon::PaperPlane;
+      else if (item.icon == L"compact") ic = DshIcon::CompactCircle;
+      else if (item.icon == L"permission") ic = DshIcon::PermFullAccess;
+      else if (item.icon == L"model") ic = DshIcon::DatabaseModels;
+      else if (item.icon == L"export") ic = DshIcon::DownloadTray;
+      else if (item.icon == L"puzzle") ic = DshIcon::Puzzle;
+      emitIconBox([&]() { renderDshIcon(ic, 14.f, icon_col); });
+    }
+  } else if (appearance != ComposerReferenceAppearance::None) {
+    emitAppearanceIcon();
+  } else if (!is_slash_candidate) {
+    emitIconBox([&]() {
+      el::FontSpec f = el::Tok::font(el::Tk::kFontBase);
+      f.size = 12.f;
+      f.weight = 500;
+      f.lineHeight = 14.f;
+      const wchar_t glyph = composerReferenceFallbackGlyph();
+      el::ui::TextProps tp{std::wstring_view(&glyph, 1), el::Tk::kFontBase,
+                            el::Tk::kColorTextPlaceholder};
+      tp.fontSpec = &f;
+      el::ui::Text(tp);
+    });
   }
 
   // 2) 主标题（13px/20px 主色，高亮态保持主色不变蓝；锁定宽度防被右侧描述挤压）

@@ -5,6 +5,8 @@
 #include "ui/model/session_projector.h"
 #include "ui/model/sidebar_search_index.h"
 #include "ui/model/shell_card_rules.h"
+#include "ui/views/chat/composer_candidate_refresh.h"
+#include "ui/views/chat/composer_reference_icon.h"
 
 #include <nlohmann/json.hpp>
 
@@ -1324,6 +1326,78 @@ int main() {
     longUser.selected_text = longQuote;
     auto longRes = dsh::ui::resolveChatQuoteSelection({longUser});
     CHECK(longRes.valid && longRes.markdown.size() == 700);
+  }
+
+  {
+    // 输入候选刷新：generation 取消旧节拍，关闭/查询变化/重新打开都会失效旧结果。
+    dsh::ui::ComposerCandidateRefreshState refresh;
+    const uint64_t gen0 = dsh::ui::openComposerCandidateMenu(refresh);
+    CHECK(refresh.open && gen0 == 1u);
+    CHECK(dsh::ui::acceptComposerCandidateRefresh(refresh, gen0));
+    CHECK(refresh.revision == 1u);
+    const uint64_t gen1 = dsh::ui::noteComposerCandidateQuery(refresh);
+    CHECK(gen1 != gen0 && refresh.open);
+    CHECK(!dsh::ui::acceptComposerCandidateRefresh(refresh, gen0));
+    const uint64_t gen2 = dsh::ui::openComposerCandidateMenu(refresh);
+    CHECK(gen2 != gen1 && !dsh::ui::acceptComposerCandidateRefresh(refresh, gen1));
+    CHECK(dsh::ui::acceptComposerCandidateRefresh(refresh, gen2));
+    CHECK(refresh.revision == 2u);
+    const uint64_t gen3 = dsh::ui::closeComposerCandidateMenu(refresh);
+    CHECK(!refresh.open && !dsh::ui::acceptComposerCandidateRefresh(refresh, gen3));
+    const uint64_t gen4 = dsh::ui::openComposerCandidateMenu(refresh);
+    CHECK(gen4 != gen3 && !dsh::ui::acceptComposerCandidateRefresh(refresh, gen3));
+    CHECK(dsh::ui::acceptComposerCandidateRefresh(refresh, gen4));
+    CHECK(refresh.revision == 3u);
+
+    struct CandidateRow {
+      std::wstring value;
+      std::wstring section;
+      bool disabled = false;
+    };
+    const std::vector<CandidateRow> old_rows = {
+        {L"goal", L"", false}, {L"plan", L"", false}, {L"compact", L"", false}};
+    CHECK(dsh::ui::preserveComposerCandidateActive(old_rows, 1, old_rows) == 1);
+    std::vector<CandidateRow> reordered = {old_rows[1], old_rows[0], old_rows[2]};
+    CHECK(dsh::ui::preserveComposerCandidateActive(old_rows, 1, reordered) == 0);
+    const std::vector<CandidateRow> removed = {old_rows[0], old_rows[2]};
+    CHECK(dsh::ui::preserveComposerCandidateActive(old_rows, 1, removed) == 0);
+    const std::vector<CandidateRow> disabled_plan = {{L"plan", L"", true}, {L"goal", L"", false}};
+    CHECK(dsh::ui::preserveComposerCandidateActive(old_rows, 1, disabled_plan) == 1);
+    const std::vector<CandidateRow> empty_rows;
+    CHECK(dsh::ui::preserveComposerCandidateActive(old_rows, 1, empty_rows) == -1);
+
+    std::vector<CandidateRow> rows;
+    for (int i = 0; i < 10; ++i) rows.push_back({std::wstring(L"item") + std::to_wstring(i), L"", false});
+    const float total = dsh::ui::composerCandidateTotalHeight(rows, 34.f, 23.f, 3.f);
+    const float top5 = dsh::ui::composerCandidateItemTop(rows, 5, 34.f, 23.f, 3.f);
+    CHECK(total == 340.f);
+    CHECK(top5 == 170.f);
+    // 高亮位置不变时保留滚动 offset（仅钳制到新总高）；位置变化时把新高亮滚入视口。
+    CHECK(dsh::ui::reconcileComposerCandidateOffset(5, 5, 50.f, top5, total, 34.f, 102.f) == 50.f);
+    CHECK(dsh::ui::reconcileComposerCandidateOffset(5, 5, 300.f, top5, total, 34.f, 102.f) == 238.f);
+    CHECK(dsh::ui::reconcileComposerCandidateOffset(0, 5, 0.f, top5, total, 34.f, 102.f) == 102.f);
+    CHECK(dsh::ui::reconcileComposerCandidateOffset(5, 0, 100.f, 0.f, total, 34.f, 102.f) == 0.f);
+    const std::vector<CandidateRow> sections = {{L"a", L"", false},
+                                                 {L"b", L"A", false},
+                                                 {L"c", L"A", false},
+                                                 {L"d", L"B", false}};
+    CHECK(dsh::ui::composerCandidateItemTop(sections, 1, 34.f, 23.f, 3.f) == 60.f);
+    CHECK(dsh::ui::composerCandidateItemTop(sections, 2, 34.f, 23.f, 3.f) == 94.f);
+    CHECK(dsh::ui::composerCandidateItemTop(sections, 3, 34.f, 23.f, 3.f) == 154.f);
+    CHECK(dsh::ui::composerCandidateTotalHeight(sections, 34.f, 23.f, 3.f) == 188.f);
+
+    // 引用默认图形映射：file/folder/session/browser-tab，无 appearance 回退 @。
+    CHECK(dsh::ui::composerReferenceAppearanceForItem(L"dir:src/", L"folder") ==
+          dsh::ui::ComposerReferenceAppearance::Folder);
+    CHECK(dsh::ui::composerReferenceAppearanceForItem(L"file:src/a.cpp", L"") ==
+          dsh::ui::ComposerReferenceAppearance::File);
+    CHECK(dsh::ui::composerReferenceAppearanceForItem(L"sess:abc", L"") ==
+          dsh::ui::ComposerReferenceAppearance::Session);
+    CHECK(dsh::ui::composerReferenceAppearanceForItem(L"tab:42", L"browser-tab") ==
+          dsh::ui::ComposerReferenceAppearance::BrowserTab);
+    CHECK(dsh::ui::composerReferenceAppearanceForItem(L"cmd:goal", L"goal") ==
+          dsh::ui::ComposerReferenceAppearance::None);
+    CHECK(dsh::ui::composerReferenceFallbackGlyph() == L'@');
   }
 
   if (g_failures == 0) {

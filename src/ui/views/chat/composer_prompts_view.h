@@ -2,6 +2,7 @@
 
 #include "ui/state/app_controller.h"
 #include "ui/theme/dsh_theme.h"
+#include "ui/views/chat/composer_candidate_refresh.h"
 
 #include <cstdint>
 #include <functional>
@@ -70,6 +71,10 @@ void renderAttachmentLightbox(const std::shared_ptr<AppController>& ctrl,
 void renderComposerTriggerRow(const el::ui::MentionItem& item,
                               bool active,
                               const DshPalette& pal);
+
+// 输入候选菜单打开期间按固定节拍安排下一次刷新；generation 失配、菜单关闭或组件卸载后自动停止。
+void armComposerCandidateRefresh(el::State<ComposerCandidateRefreshState> refresh_state,
+                                 uint64_t generation);
 
 // 输入框上方毛玻璃浮层表面绘制参数（"+" 指令菜单与 /model、/permission 选择器共用）
 struct MenuPopoverSurfaceVisual : el::VisualBase {
