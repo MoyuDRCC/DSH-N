@@ -386,6 +386,14 @@ public:
     return Result<void>::success();
   }
 
+  Result<void> openSettingsSection(std::string_view section) override {
+    const std::string target(section);
+    if (!postCtrl([target](AppController& c) { c.openSettingsById(target); })) {
+      return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
+    }
+    return Result<void>::success();
+  }
+
   Result<std::string> readClipboardText() override {
     std::string text;
     if (!plugin::cua::readClipboardTextUtf8(text)) {

@@ -307,7 +307,7 @@ bool UiPluginHost::handleOwnerIntent(const nlohmann::json& intent) {
 // 设置导航的数据源：settings.section 槽位的顶层条目（按 id 去重，标题按当前语言取 titleZh/titleEn/label/title）。
 std::vector<UiPluginHost::SettingsNavEntry> UiPluginHost::settingsSectionEntries() {
   std::vector<SettingsNavEntry> out;
-  if (!ensureSurfaceHost()) return out;
+  // 导航是 settings.section 账本的投影，只读注册表，不依赖 WebView 网关启动。
   const bool en = bridge_.isEnglish();
   const nlohmann::json entries = plugin::HostApiDispatcher::surfaceSlotEntries();
   if (!entries.is_array()) return out;

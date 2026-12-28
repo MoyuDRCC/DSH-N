@@ -313,6 +313,25 @@ void AppController::openSettings(SettingsSection section) {
   notifyUiChanged();
 }
 
+void AppController::openSettingsById(const std::string& section_id) {
+  // 内置原生分区沿用其既有 id；插件分区来自 settings.section 账本。
+  if (section_id == "account") return openSettings(SettingsSection::Account);
+  if (section_id == "models") return openSettings(SettingsSection::Models);
+  if (section_id == "presets") return openSettings(SettingsSection::Presets);
+  if (section_id == "ssh") return openSettings(SettingsSection::Ssh);
+  if (section_id == "general") return openSettings(SettingsSection::General);
+  if (ui_plugin_host_) {
+    for (const auto& entry : ui_plugin_host_->settingsSectionEntries()) {
+      if (entry.id != section_id) continue;
+      setPluginSettingsSection(entry.id);
+      openSettings(SettingsSection::PluginSettings);
+      return;
+    }
+  }
+  // 未知 id：上游语义是打开默认分区（通用设置）。
+  openSettings(SettingsSection::General);
+}
+
 void AppController::setSettingsSection(SettingsSection section) {
   settings_section_ = section;
   const auto& snap = account_ctrl_->snapshot();

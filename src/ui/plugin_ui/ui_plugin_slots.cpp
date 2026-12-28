@@ -825,7 +825,7 @@ void UiPluginHost::renderComposerRightSlot(const DshPalette& pal) {
                         onTap([ctrl, feedback, code = fb.code]() mutable {
                           feedback.set(VoiceFeedback{});
                           if (code == "sign-in-required") ctrl->openAccountSignInModal(true);
-                          else if (code == "api-key-invalid") ctrl->openSettings(SettingsSection::Models);
+                          else if (code == "api-key-invalid") ctrl->openSettingsById("models");
                           else ctrl->openPluginsPage("voice-input");
                         }), [&]() { emitTxt(fb.code == "sign-in-required" ? trW(en, L"登录", L"Sign in") : trW(en, L"设置", L"Settings"), el::Tk::kFontBase, el::Tk::kColorPrimary, 11.f, 500); });
           }

@@ -14,10 +14,13 @@
 #include "exec/world/world_registry.h"
 #include "net/http_transport.h"
 #include "plugin/builtins/builtin_plugins.h"
+#include "plugin/host_api_dispatcher.h"
+#include "plugin/services/external_plugin_service.h"
 #include "plugin/services/observability_services.h"
 #include "plugin/services/session_ext_services.h"
 #include "plugin/services/worktree_service.h"
 #include "plugin/plugin_manager.h"
+#include "proto/rpc/jsonrpc_peer.h"
 #include "ui/model/session_projector.h"
 
 #include <algorithm>
@@ -1017,6 +1020,59 @@ void testSessionSearchTextAndServiceContract() {
   }
 }
 
+// 设置导航宿主 API：按 section 转发到宿主设置入口，并沿设置入口的 host_ui 能力门鉴权。
+class StubHostSettingsActions final : public dsh::plugin::ExternalPluginHostActions {
+public:
+  std::string opened_section;
+  int opened_count = 0;
+
+  dsh::Result<void> openSession(std::string_view) override { return dsh::Result<void>::success(); }
+  dsh::Result<void> openFile(std::string_view, size_t) override { return dsh::Result<void>::success(); }
+  dsh::Result<std::string> saveFileWithDialog(std::string_view, std::string_view, std::string_view) override {
+    return std::string{};
+  }
+  void showToast(std::string_view, std::string_view, std::string_view, std::string_view, std::string_view,
+                 const nlohmann::json&) override {}
+  dsh::Result<void> openSettingsSection(std::string_view section) override {
+    opened_section = std::string(section);
+    ++opened_count;
+    return dsh::Result<void>::success();
+  }
+};
+
+void testHostSettingsOpenApiAndGate() {
+  auto services = std::make_shared<dsh::plugin::ServiceRegistry>();
+  auto stub = std::make_shared<StubHostSettingsActions>();
+  services->put<dsh::plugin::ExternalPluginHostActions>(stub);
+
+  dsh::plugin::HostApiDispatcher::Context ctx;
+  ctx.plugin_id = "acme";
+  ctx.services = services;
+
+  // 没有 host_ui 能力：鉴权失败且不触达宿主设置入口。
+  bool denied = false;
+  try {
+    (void)dsh::plugin::HostApiDispatcher::dispatchRequest(ctx, "dsh/host/settings/open",
+                                                           nlohmann::json{{"section", "acme"}}, {});
+  } catch (const dsh::proto::rpc::JsonRpcErrorException& ex) {
+    denied = ex.code() == -32003;
+  }
+  CHECK(denied);
+  CHECK(stub->opened_count == 0 && stub->opened_section.empty());
+
+  // 有 host_ui：原样转发 section；缺省时转发空串由宿主导入默认分区。
+  ctx.capabilities = {"host_ui"};
+  auto res = dsh::plugin::HostApiDispatcher::dispatchRequest(ctx, "dsh/host/settings/open",
+                                                              nlohmann::json{{"section", "acme"}}, {});
+  CHECK(res.value("ok", false) == true);
+  CHECK(stub->opened_count == 1 && stub->opened_section == "acme");
+
+  auto res_default = dsh::plugin::HostApiDispatcher::dispatchRequest(ctx, "dsh/host/settings/open",
+                                                                      nlohmann::json::object(), {});
+  CHECK(res_default.value("ok", false) == true);
+  CHECK(stub->opened_count == 2 && stub->opened_section.empty());
+}
+
 
 int main() {
   try {
@@ -1034,6 +1090,8 @@ int main() {
     testRetiredFieldsOnlyBlockActivePlugins();
     std::cout << "[6/6] testSessionSearchTextAndServiceContract..." << std::endl;
     testSessionSearchTextAndServiceContract();
+    std::cout << "[7/7] testHostSettingsOpenApiAndGate..." << std::endl;
+    testHostSettingsOpenApiAndGate();
   } catch (const std::exception& ex) {
     std::cerr << "[FATAL] Uncaught exception: " << ex.what() << std::endl;
     return 1;

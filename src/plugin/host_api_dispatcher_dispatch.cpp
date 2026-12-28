@@ -357,6 +357,15 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
     if (!r) throw JsonRpcErrorException::internalError(r.error().message);
     return {{"ok", true}};
   }
+  // 设置导航服务：按 settings.section id 打开，省略或未知 id 由宿主打开默认分区。
+  // DSH-N 没有上游的 settings/describe Remote 权限，设置导航沿用设置入口的 host_ui 能力门。
+  if (method == "dsh/host/settings/open") {
+    requireAnyCap(ctx.capabilities, {"host_ui"}, "host_ui");
+    const std::string section = strParam(params, "section");
+    auto r = host_actions->openSettingsSection(section);
+    if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    return {{"ok", true}};
+  }
   if (method == "dsh/host/clipboard/read_text") {
     requireAnyCap(ctx.capabilities, {"host_ui"}, "host_ui");
     auto r = host_actions->readClipboardText();

@@ -5,6 +5,7 @@
 #include "ui/state/interaction_gate.h"
 #include "ui/views/chat/chat_selection_index.h"
 #include "ui/views/settings/models_editor.h"
+#include "plugin/host_api_dispatcher.h"
 
 #include <atomic>
 #include <chrono>
@@ -453,6 +454,53 @@ void testAppControllerRejectsUnopenableWorkspaceRegistry() {
   ctrl->shutdown();
 }
 
+void testOpenSettingsByIdRoutesSections() {
+  dsh::test::ScopedTempDir tmp("dsh_settings_by_id_");
+  auto ctrl = std::make_shared<dsh::ui::AppController>(tmp.path);
+
+  // 未知 id 与缺省行为：打开设置并落在默认分区（通用设置）。
+  ctrl->setSettingsOpen(false);
+  ctrl->openSettingsById("no-such-section");
+  DSH_CHECK(ctrl->isSettingsOpen());
+  DSH_CHECK(ctrl->activeSettingsSection() == dsh::ui::SettingsSection::General);
+
+  // 内置分区 id：语音反馈 api-key-invalid 迁移后的目标 models 可直接按 id 打开。
+  ctrl->openSettingsById("models");
+  DSH_CHECK(ctrl->activeSettingsSection() == dsh::ui::SettingsSection::Models);
+  ctrl->openSettingsById("account");
+  DSH_CHECK(ctrl->activeSettingsSection() == dsh::ui::SettingsSection::Account);
+
+  // 注册 settings.section 插件分区后按 id 打开；卸载后导航移除并回退默认分区。
+  dsh::plugin::HostApiDispatcher::Context ctx;
+  ctx.plugin_id = "acme";
+  ctx.capabilities = {"ui_contributions"};
+  const auto reg = dsh::plugin::HostApiDispatcher::registerSlot(
+      ctx, nlohmann::json{{"name", "settings.section"}, {"id", "acme"}, {"titleZh", "Acme 设置"},
+                          {"titleEn", "Acme settings"}, {"component", "acme.js"}});
+  const uint64_t registration = reg.value("id", uint64_t{0});
+  DSH_CHECK(registration != 0);
+
+  ctrl->openSettingsById("acme");
+  DSH_CHECK(ctrl->activeSettingsSection() == dsh::ui::SettingsSection::PluginSettings);
+  DSH_CHECK(ctrl->activePluginSettingsSection() == "acme");
+
+  bool listed = false;
+  for (const auto& entry : ctrl->uiPluginHost().settingsSectionEntries()) {
+    if (entry.id == "acme") listed = true;
+  }
+  DSH_CHECK(listed);
+
+  dsh::plugin::HostApiDispatcher::unregisterSlot(ctx, registration);
+  listed = false;
+  for (const auto& entry : ctrl->uiPluginHost().settingsSectionEntries()) {
+    if (entry.id == "acme") listed = true;
+  }
+  DSH_CHECK(!listed);
+  ctrl->openSettingsById("acme");
+  DSH_CHECK(ctrl->activeSettingsSection() == dsh::ui::SettingsSection::General);
+  ctrl->shutdown();
+}
+
 int main() {
   dsh::test::initConsoleUtf8();
   DSH_RUN_CASE("AppController rejects startup on unopenable WorkspaceRegistry", testAppControllerRejectsUnopenableWorkspaceRegistry);
@@ -466,5 +514,7 @@ int main() {
                testCuaFirstUseQuestionPredicate);
   DSH_RUN_CASE("Models editor retry policy draft validation",
                testModelEditorRetryPolicyDraftValidation);
+  DSH_RUN_CASE("openSettingsById selects builtin/plugin sections and falls back for unknown ids",
+               testOpenSettingsByIdRoutesSections);
   return dsh::test::finishAndReturn("dsh_interaction_gate_tests");
 }

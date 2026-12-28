@@ -568,6 +568,8 @@ public:
   void setConversationTab(ConversationTab tab);
   void setSettingsOpen(bool open);
   void openSettings(SettingsSection section);
+  // 按 settings.section id 打开设置：内置分区 id 或已注册的插件分区；未知 id 打开默认分区。
+  void openSettingsById(const std::string& section_id);
   void setSettingsSection(SettingsSection section);
   void openPluginsPage(std::string focus_plugin_id = {});
   std::string consumePendingFocusPluginId();

@@ -175,6 +175,11 @@ public:
   virtual Result<void> openSettings() {
     return Error::make(ErrorDomain::Internal, "UNSUPPORTED", "openSettings unavailable");
   }
+  // 按 settings.section id 打开设置；未知或省略的 id 打开默认分区。
+  virtual Result<void> openSettingsSection(std::string_view section) {
+    (void)section;
+    return openSettings();
+  }
   virtual Result<std::string> readClipboardText() {
     return Error::make(ErrorDomain::Internal, "UNSUPPORTED", "readClipboardText unavailable");
   }
