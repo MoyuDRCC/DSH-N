@@ -246,9 +246,11 @@ std::vector<std::filesystem::path> SessionStore::listProjectDirs() const {
   if (!std::filesystem::exists(native_root, ec)) return dirs;
   for (const auto& proj_entry : std::filesystem::directory_iterator(native_root, ec)) {
     std::error_code dec;
-    if (proj_entry.is_directory(dec) && !dec) {
-      dirs.push_back(stripNativeLongPathPrefix(proj_entry.path()));
-    }
+    if (!proj_entry.is_directory(dec) || dec) continue;
+    const std::string name = utf::wideToUtf8(proj_entry.path().filename().wstring());
+    // 跳过原子写入暂存目录与删除中的会话目录；迭代期间并发消失的目录直接忽略
+    if (name.starts_with(".dsh-mkdir-") || name.find("~deleting-") != std::string::npos) continue;
+    dirs.push_back(stripNativeLongPathPrefix(proj_entry.path()));
   }
   return dirs;
 }
@@ -258,15 +260,28 @@ std::vector<SessionSummary> SessionStore::listSessionsInProjectDir(
   std::vector<SessionSummary> out;
   std::error_code ec;
   const auto native_proj = toNativeLongPath(project_dir);
+  std::vector<std::filesystem::path> stale_deleting;
   for (const auto& sess_entry : std::filesystem::directory_iterator(native_proj, ec)) {
     std::error_code dec;
     if (!sess_entry.is_directory(dec) || dec) continue;
+    const std::string name = utf::wideToUtf8(sess_entry.path().filename().wstring());
+    if (name.starts_with(".dsh-mkdir-")) continue;
+    if (name.find("~deleting-") != std::string::npos) {
+      stale_deleting.push_back(stripNativeLongPathPrefix(sess_entry.path()));
+      continue;
+    }
     auto latest = findLatestGenerationInDir(sess_entry.path());
     if (!latest.has_value()) continue;
     auto hdr = readHeaderImpl(latest->path, latest->file_bytes, latest->modified_ms, latest->has_stat);
     if (hdr) {
       out.push_back(std::move(hdr.value()));
     }
+  }
+  // 删除中断残留目录在扫描后尽力清理；失败仅记日志，下次扫描重试
+  for (const auto& stale : stale_deleting) {
+    std::error_code rm_ec;
+    std::filesystem::remove_all(toNativeLongPath(stale), rm_ec);
+    if (rm_ec) DSH_LOG_DEBUG("compat", "Failed cleaning deleting session dir: " + utf::wideToUtf8(stale.wstring()));
   }
   return out;
 }
@@ -295,6 +310,8 @@ std::optional<SessionSummary> SessionStore::findSessionById(std::string_view ses
   for (const auto& proj_entry : std::filesystem::directory_iterator(native_root, ec)) {
     std::error_code pec;
     if (!proj_entry.is_directory(pec) || pec) continue;
+    const std::string pname = utf::wideToUtf8(proj_entry.path().filename().wstring());
+    if (pname.starts_with(".dsh-mkdir-") || pname.find("~deleting-") != std::string::npos) continue;
     const auto cand_dir = toNativeLongPath(proj_entry.path() / seg_w);
     std::error_code dec;
     if (!std::filesystem::is_directory(cand_dir, dec) || dec) continue;
