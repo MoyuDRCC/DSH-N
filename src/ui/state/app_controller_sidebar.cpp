@@ -237,20 +237,20 @@ void AppController::setSidebarFilter(std::wstring text) {
   sidebar_search_remote_has_more_ = false;
   for (auto& r : sessions_) {
     r.search_snippet.clear();
+    r.search_highlights.clear();
+    r.search_rank = -1;
   }
-  // 裁剪首尾空白后判断是否触发全文检索（纯空白不触发磁盘扫描；非 ASCII 支持单字，ASCII 至少 2 字符）
+  // 上游 session-search 接受任意非空查询；裁剪首尾空白仅用于跳过纯空白输入。
   size_t b = 0;
   while (b < sidebar_filter_.size() && std::iswspace(sidebar_filter_[b])) ++b;
   size_t e = sidebar_filter_.size();
   while (e > b && std::iswspace(sidebar_filter_[e - 1])) --e;
   const std::wstring_view trimmed(sidebar_filter_.data() + b, e - b);
-  const bool has_non_ascii = std::any_of(trimmed.begin(), trimmed.end(),
-                                         [](wchar_t ch) { return ch >= 0x80; });
-  sidebar_searching_ = (trimmed.size() >= 2) || (!trimmed.empty() && has_non_ascii);
+  sidebar_searching_ = !trimmed.empty();
   notifyUiChanged();
 
   if (sidebar_searching_) {
-    // 250ms 防抖后再派发全量日志内容检索，避免连续击键堆积无效磁盘 I/O
+    // 250ms 防抖后通过 sessionSearch provider 流式检索。
     auto self = shared_from_this();
     std::wstring query_copy(trimmed);
     el::postDelayed(kSearchDebounceSec, [self, gen, query_copy = std::move(query_copy)]() mutable {
@@ -261,50 +261,82 @@ void AppController::setSidebarFilter(std::wstring text) {
 }
 
 void AppController::runSessionContentSearchAsync(uint64_t search_gen, std::wstring query_w) {
-  std::vector<std::pair<std::string, std::filesystem::path>> candidates;
+  std::vector<std::string> include_ids;
   for (const auto& r : sessions_) {
     if (compat::isHiddenChildOrigin(r.origin) || r.blank || r.log_path.empty()) continue;
     if (session_filter_mode_ == SessionFilterMode::Active && r.archived) continue;
     if (session_filter_mode_ == SessionFilterMode::Archived && !r.archived) continue;
-    candidates.emplace_back(r.id, r.log_path);
+    include_ids.push_back(r.id);
   }
-  if (candidates.empty()) {
+  if (include_ids.empty()) {
     sidebar_searching_ = false;
     sidebar_search_remote_has_more_ = false;
     ++sidebar_search_rev_;
     notifyUiChanged();
     return;
   }
-
+  auto service = compat::sessionSearchServiceForStore(session_store_);
+  if (!service || !service->capabilities().enabled) {
+    sidebar_searching_ = false;
+    sidebar_search_remote_has_more_ = false;
+    ++sidebar_search_rev_;
+    notifyUiChanged();
+    return;
+  }
+  compat::SessionSearchQuery request;
+  request.query = utf::wideToUtf8(query_w);
+  request.include_session_ids = std::move(include_ids);
+  request.limit = kSidebarSearchResultLimit;
   auto self = shared_from_this();
-  searchSessionContentsAsync(
-      pool_, session_store_, std::move(query_w), std::move(candidates), sidebar_search_stop_.get_token(),
-      [self, search_gen](std::vector<std::pair<std::string, std::wstring>> batch) {
-        self->postUi([self, search_gen, batch = std::move(batch)]() mutable {
-          if (self->sidebar_search_gen_ != search_gen || batch.empty()) return;
-          std::unordered_map<std::string, std::wstring> map_snips;
-          map_snips.reserve(batch.size());
-          for (auto& [sid, wsnip] : batch) map_snips.emplace(std::move(sid), std::move(wsnip));
+  streamSessionSearchAsync(
+      pool_, std::move(service), std::move(request), sidebar_search_stop_.get_token(),
+      [self, search_gen](std::vector<compat::SessionSearchSessionHit> items) {
+        self->postUi([self, search_gen, items = std::move(items)]() mutable {
+          if (self->sidebar_search_gen_ != search_gen) return;
+          // 每个 matches 帧是当前索引切片上的最新 ranked 列表，整体替换远程命中与高亮。
           for (auto& r : self->sessions_) {
-            if (auto it = map_snips.find(r.id); it != map_snips.end()) {
-              r.search_snippet = std::move(it->second);
+            r.search_snippet.clear();
+            r.search_highlights.clear();
+            r.search_rank = -1;
+          }
+          for (size_t i = 0; i < items.size(); ++i) {
+            auto it = std::find_if(self->sessions_.begin(), self->sessions_.end(),
+                                   [&](const SessionListRow& r) { return r.id == items[i].session_id; });
+            if (it == self->sessions_.end()) continue;
+            it->search_rank = static_cast<int>(i);
+            it->search_snippet = utf::utf8ToWide(items[i].match.snippet);
+            it->search_highlights.reserve(items[i].match.highlights.size());
+            for (const auto& span : items[i].match.highlights) {
+              it->search_highlights.emplace_back(span.start, span.end);
             }
           }
           ++self->sidebar_search_rev_;
         }, el::PostScope::Recompose);
       },
-      [self, search_gen](bool has_more) {
+      [self, search_gen](bool has_more, bool complete) {
+        (void)complete;
         self->postUi([self, search_gen, has_more]() {
-          if (self->sidebar_search_gen_ == search_gen) {
-            self->sidebar_searching_ = false;
-            self->sidebar_search_remote_has_more_ = has_more;
-            ++self->sidebar_search_rev_;
-          }
+          if (self->sidebar_search_gen_ != search_gen) return;
+          self->sidebar_searching_ = false;
+          self->sidebar_search_remote_has_more_ = has_more;
+          ++self->sidebar_search_rev_;
         }, el::PostScope::Recompose);
       },
-      kSidebarSearchResultLimit);
+      [self, search_gen](std::string message) {
+        (void)message;
+        self->postUi([self, search_gen]() {
+          if (self->sidebar_search_gen_ != search_gen) return;
+          self->sidebar_searching_ = false;
+          self->sidebar_search_remote_has_more_ = false;
+          for (auto& r : self->sessions_) {
+            r.search_snippet.clear();
+            r.search_highlights.clear();
+            r.search_rank = -1;
+          }
+          ++self->sidebar_search_rev_;
+        }, el::PostScope::Recompose);
+      });
 }
-
 void AppController::toggleWorkspaceGroup(const std::string& key) {
   for (auto& g : workspace_groups_) {
     if (g.key == key) {

@@ -3,6 +3,7 @@
 #include "base/result.h"
 #include "base/thread_pool.h"
 #include "compat/session_store.h"
+#include "compat/session_search_service.h"
 #include "compat/storage_json.h"
 #include "ui/model/view_types.h"
 
@@ -42,16 +43,15 @@ void hydrateColdTitlesAsync(
     std::stop_token stop,
     std::function<void(std::vector<ColdSessionMeta>)> on_batch);
 
-// 后台批量全文检索历史会话正文（多词 AND 宽字符大小写无关匹配，按批回传、达到 max_matches 后提前停止并上报 has_more）
-void searchSessionContentsAsync(
+// 在后台消费 sessionSearch provider 的流式 matches/done；complete=false 且仍 indexing 时以 continuation 重试直至 settled/failed。
+void streamSessionSearchAsync(
     ThreadPool& pool,
-    std::shared_ptr<compat::SessionStore> session_store,
-    std::wstring query_w,
-    std::vector<std::pair<std::string, std::filesystem::path>> candidates,
+    std::shared_ptr<compat::SessionSearchService> service,
+    compat::SessionSearchQuery query,
     std::stop_token stop,
-    std::function<void(std::vector<std::pair<std::string, std::wstring>>)> on_batch,
-    std::function<void(bool has_more)> on_done = {},
-    size_t max_matches = 50);
+    std::function<void(std::vector<compat::SessionSearchSessionHit>)> on_matches,
+    std::function<void(bool has_more, bool complete)> on_done,
+    std::function<void(std::string)> on_error = {});
 
 struct ForkSessionResult {
   SessionListRow row;

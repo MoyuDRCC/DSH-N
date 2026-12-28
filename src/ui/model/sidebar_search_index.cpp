@@ -6,6 +6,7 @@
 #include <array>
 #include <cctype>
 #include <cwctype>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -291,6 +292,9 @@ SidebarSearchResultSet rankSidebarSearchMatches(
     auto remote_cmp = [&](size_t ia, size_t ib) {
       const auto& ra = sessions[ia];
       const auto& rb = sessions[ib];
+      const int rank_a = ra.search_rank >= 0 ? ra.search_rank : std::numeric_limits<int>::max();
+      const int rank_b = rb.search_rank >= 0 ? rb.search_rank : std::numeric_limits<int>::max();
+      if (rank_a != rank_b) return rank_a < rank_b;
       if (ra.modified_ms != rb.modified_ms) return ra.modified_ms > rb.modified_ms;
       return ra.id < rb.id;
     };

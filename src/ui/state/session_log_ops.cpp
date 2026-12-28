@@ -19,30 +19,6 @@ namespace dsh::ui {
 
 namespace {
 
-std::wstring collapseSnippetWide(std::wstring_view src, size_t max_chars) {
-  std::wstring out;
-  out.reserve(std::min(src.size(), max_chars + 4));
-  bool prev_space = true;
-  for (wchar_t ch : src) {
-    if (ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n') {
-      if (!prev_space) {
-        out.push_back(L' ');
-        prev_space = true;
-      }
-    } else {
-      out.push_back(ch);
-      prev_space = false;
-    }
-    if (out.size() >= max_chars) {
-      while (!out.empty() && out.back() == L' ') out.pop_back();
-      out += L"…";
-      return out;
-    }
-  }
-  while (!out.empty() && out.back() == L' ') out.pop_back();
-  return out;
-}
-
 std::wstring normalizePathSlashLowerWide(std::wstring w) {
   for (wchar_t& c : w) {
     if (c == L'\\') c = L'/';
@@ -209,123 +185,68 @@ void hydrateColdTitlesAsync(
   });
 }
 
-void searchSessionContentsAsync(
+void streamSessionSearchAsync(
     ThreadPool& pool,
-    std::shared_ptr<compat::SessionStore> session_store,
-    std::wstring query_w,
-    std::vector<std::pair<std::string, std::filesystem::path>> candidates,
+    std::shared_ptr<compat::SessionSearchService> service,
+    compat::SessionSearchQuery query,
     std::stop_token stop,
-    std::function<void(std::vector<std::pair<std::string, std::wstring>>)> on_batch,
-    std::function<void(bool has_more)> on_done,
-    size_t max_matches) {
-  // 复用共享归一化分词器，支持跨事件会话级多词 AND 全文检索
-  std::vector<std::wstring> tokens = tokenizeSearchQueryWide(query_w);
-  if (tokens.empty() || candidates.empty() || max_matches == 0) {
-    if (on_done) on_done(false);
+    std::function<void(std::vector<compat::SessionSearchSessionHit>)> on_matches,
+    std::function<void(bool has_more, bool complete)> on_done,
+    std::function<void(std::string)> on_error) {
+  if (!service || !service->capabilities().enabled) {
+    if (on_done) on_done(false, true);
     return;
   }
-
-  pool.post([session_store = std::move(session_store),
-             tokens = std::move(tokens),
-             candidates = std::move(candidates),
-             stop,
-             on_batch = std::move(on_batch),
-             on_done = std::move(on_done),
-             max_matches]() {
-    size_t matched_count = 0;
-    bool has_more = false;
-    std::vector<std::pair<std::string, std::wstring>> batch;
-    batch.reserve(16);
-    int64_t last_flush_ms = nowEpochMs();
-    auto flushBatch = [&]() {
-      if (batch.empty() || !on_batch) return;
-      auto out = std::move(batch);
-      batch.clear();
-      last_flush_ms = nowEpochMs();
-      on_batch(std::move(out));
-    };
-
-    std::vector<uint8_t> tok_hits(tokens.size(), 0u);
-    for (const auto& [id, log_path] : candidates) {
+  const auto caps = service->capabilities();
+  if (query.limit && *query.limit > caps.max_limit) query.limit = caps.max_limit;
+  if (!query.limit) query.limit = std::min<int64_t>(kSidebarSearchResultLimit, caps.max_limit);
+  pool.post([service = std::move(service), query = std::move(query), stop,
+             on_matches = std::move(on_matches), on_done = std::move(on_done),
+             on_error = std::move(on_error)]() mutable {
+    bool continuation = false;
+    for (;;) {
       if (stop.stop_requested()) return;
-      std::fill(tok_hits.begin(), tok_hits.end(), 0u);
-      size_t remaining = tokens.size();
-      std::wstring matched_snippet;
-
-      // 在单个文本段中累计多词命中状态，并捕获首个命中点附近的上下文摘要
-      auto inspectText = [&](const std::string& raw) -> bool {
-        if (stop.stop_requested()) return false;
-        if (raw.empty()) return true;
-        const std::wstring wraw = utf::utf8ToWide(utf::capUtf8Prefix(raw, 16384));
-        const std::wstring wlow = normalizeSearchTextWide(wraw);
-        size_t first_pos = std::wstring::npos;
-        for (size_t ti = 0; ti < tokens.size(); ++ti) {
-          if (tok_hits[ti]) continue;
-          const size_t p = wlow.find(tokens[ti]);
-          if (p != std::wstring::npos) {
-            tok_hits[ti] = 1u;
-            --remaining;
-            if (first_pos == std::wstring::npos || p < first_pos) first_pos = p;
-          }
+      compat::SessionSearchOptions options;
+      options.stop = stop;
+      options.prefer_content_excerpt = true;
+      options.continuation = continuation;
+      bool saw_done = false;
+      bool retry = false;
+      bool has_more = false;
+      bool complete = true;
+      bool canceled_by_sink = false;
+      auto sink = [&](const compat::SessionSearchStreamFrame& frame) -> bool {
+        if (stop.stop_requested()) { canceled_by_sink = true; return false; }
+        if (frame.type == compat::SessionSearchStreamFrame::Type::Matches) {
+          if (on_matches && !frame.items.empty()) on_matches(frame.items);
+          return true;
         }
-        if (matched_snippet.empty() && first_pos != std::wstring::npos) {
-          // 兼容 LCMAP_HALFWIDTH 对全角浊音假名等字符的变长展开，防止下标越界或摘要错位
-          const std::wstring_view snippet_src =
-              (wraw.size() == wlow.size()) ? std::wstring_view(wraw) : std::wstring_view(wlow);
-          size_t start = first_pos > 14 ? (first_pos - 14) : 0;
-          start = std::min(start, snippet_src.size());
-          if (start < snippet_src.size() && (snippet_src[start] & 0xFC00u) == 0xDC00u && start > 0) --start;
-          matched_snippet = collapseSnippetWide(snippet_src.substr(start), 52);
-        }
-        return remaining > 0;
-      };
-
-      (void)session_store->scanSession(log_path, [&](compat::SessionEvent&& ev) -> bool {
-        if (stop.stop_requested()) return false;
-        if (ev.type != "user/message" && ev.type != "assistant/message") return true;
-        if (!ev.data.is_object()) return true;
-        if (ev.data.contains("text") && ev.data["text"].is_string()) {
-          if (!inspectText(ev.data["text"].get_ref<const std::string&>())) return false;
-        }
-        const nlohmann::json* cptr =
-            (ev.data.contains("message") && ev.data["message"].is_object() && ev.data["message"].contains("content"))
-                ? &ev.data["message"]["content"]
-                : (ev.data.contains("content") ? &ev.data["content"] : nullptr);
-        if (!cptr) return true;
-        if (cptr->is_string()) {
-          return inspectText(cptr->get_ref<const std::string&>());
-        }
-        if (cptr->is_array()) {
-          for (const auto& blk : *cptr) {
-            if (stop.stop_requested()) return false;
-            if (!blk.is_object() || blk.value("type", std::string{}) != "text") continue;
-            if (!blk.contains("text") || !blk["text"].is_string()) continue;
-            if (!inspectText(blk["text"].get_ref<const std::string&>())) return false;
-          }
-        }
+        saw_done = true;
+        has_more = frame.has_more;
+        complete = frame.complete;
+        retry = !frame.complete && frame.progress.has_value() &&
+                frame.progress->state == compat::SessionSearchProgress::State::Indexing;
         return true;
-      });
-
-      if (stop.stop_requested()) return;
-      if (remaining == 0 && !matched_snippet.empty()) {
-        if (matched_count >= max_matches) {
-          has_more = true;
-          break;
-        }
-        ++matched_count;
-        batch.emplace_back(id, std::move(matched_snippet));
-        if (batch.size() >= 12 || (nowEpochMs() - last_flush_ms) >= 40) {
-          flushBatch();
-        }
+      };
+      auto res = service->stream(query, sink, options);
+      if (canceled_by_sink || stop.stop_requested()) return;
+      if (!res) {
+        if (res.error().code == "SESSION_SEARCH_ABORTED") return;
+        if (on_error) on_error(res.error().code + ": " + res.error().message);
+        return;
       }
-    }
-    flushBatch();
-    if (on_done && !stop.stop_requested()) {
-      on_done(has_more);
+      if (!saw_done) {
+        if (on_error) on_error("SESSION_SEARCH_INDEX_FAILED: session search stream ended without a terminal done frame");
+        return;
+      }
+      if (!retry) {
+        if (on_done) on_done(has_more, complete);
+        return;
+      }
+      continuation = true;
     }
   });
 }
-
 std::string expandReferencedSessionsInPrompt(
     compat::SessionStore& session_store,
     const std::string& prompt_utf8,

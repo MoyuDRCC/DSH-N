@@ -87,6 +87,8 @@ struct SessionListRow {
   std::string parent_session_id;  // 父会话 ID（分叉或子代理血缘追溯）
   std::wstring workspace_label;
   std::wstring search_snippet;    // 全文检索命中摘要行
+  int search_rank = -1;           // provider 返回的会话命中序（越小越靠前）
+  std::vector<std::pair<size_t, size_t>> search_highlights;  // search_snippet 内的 UTF-16 half-open 高亮区间
   std::filesystem::path log_path;
   int version = 4;
   int64_t modified_ms = 0;

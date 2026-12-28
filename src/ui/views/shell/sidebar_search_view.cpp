@@ -606,6 +606,95 @@ void renderWorkspaceSectionHeader(const std::shared_ptr<AppController>& ctrl,
   });
 }
 
+namespace {
+
+// 将 provider 的 UTF-16 half-open 高亮偏移映射到当前平台 wchar_t 下标。
+size_t searchWideIndexAtUtf16(const std::wstring& text, size_t utf16_units) {
+  if constexpr (sizeof(wchar_t) == 2) {
+    return std::min(utf16_units, text.size());
+  } else {
+    size_t units = 0;
+    size_t index = 0;
+    while (index < text.size() && units < utf16_units) {
+      units += static_cast<uint32_t>(text[index]) > 0xFFFFu ? 2 : 1;
+      ++index;
+    }
+    return index;
+  }
+}
+
+std::vector<std::pair<size_t, size_t>> searchHighlightWideSpans(
+    const std::wstring& snippet, const std::vector<std::pair<size_t, size_t>>& utf16_spans) {
+  size_t total_units = snippet.size();
+  if constexpr (sizeof(wchar_t) != 2) {
+    total_units = 0;
+    for (const wchar_t ch : snippet) total_units += static_cast<uint32_t>(ch) > 0xFFFFu ? 2 : 1;
+  }
+  std::vector<std::pair<size_t, size_t>> spans;
+  for (const auto& [start, end] : utf16_spans) {
+    const size_t s = std::min(start, total_units);
+    const size_t e = std::min(end, total_units);
+    if (s >= e) continue;
+    const size_t ws = searchWideIndexAtUtf16(snippet, s);
+    const size_t we = searchWideIndexAtUtf16(snippet, e);
+    if (ws < we) spans.emplace_back(ws, we);
+  }
+  std::sort(spans.begin(), spans.end());
+  std::vector<std::pair<size_t, size_t>> merged;
+  for (const auto& span : spans) {
+    if (!merged.empty() && span.first <= merged.back().second) {
+      merged.back().second = std::max(merged.back().second, span.second);
+    } else {
+      merged.push_back(span);
+    }
+  }
+  return merged;
+}
+
+void renderSearchSnippet(const std::wstring& snippet,
+                         const std::vector<std::pair<size_t, size_t>>& highlights,
+                         el::TokenId base_color,
+                         const el::FontSpec& font,
+                         el::Modifier mod) {
+  const auto spans = searchHighlightWideSpans(snippet, highlights);
+  if (spans.empty()) {
+    el::ui::TextProps tp{snippet, el::Tk::kFontBase, base_color};
+    tp.fontSpec = &font;
+    tp.maxLines = 1;
+    tp.ellipsis = true;
+    tp.wrap = false;
+    el::ui::Text(tp, std::move(mod));
+    return;
+  }
+  std::vector<std::pair<std::wstring_view, bool>> segments;
+  size_t cursor = 0;
+  for (const auto& [start, end] : spans) {
+    if (start > cursor) segments.emplace_back(std::wstring_view(snippet).substr(cursor, start - cursor), false);
+    segments.emplace_back(std::wstring_view(snippet).substr(start, end - start), true);
+    cursor = end;
+  }
+  if (cursor < snippet.size()) segments.emplace_back(std::wstring_view(snippet).substr(cursor), false);
+  el::ui::Row(std::move(mod).clipContent().alignItems(el::Align::Center), [&]() {
+    for (size_t i = 0; i < segments.size(); ++i) {
+      const bool last = i + 1 == segments.size();
+      const bool highlighted = segments[i].second;
+      el::FontSpec seg_font = font;
+      if (highlighted) seg_font.weight = 600;
+      el::ui::TextProps tp{std::wstring(segments[i].first), el::Tk::kFontBase,
+                           highlighted ? el::Tk::kColorPrimary : base_color};
+      tp.fontSpec = &seg_font;
+      tp.maxLines = 1;
+      tp.wrap = false;
+      tp.ellipsis = last;
+      el::Modifier seg_mod = last ? el::Mod().growWeight(1.f) : el::Mod();
+      el::ui::Text(tp, std::move(seg_mod));
+    }
+  });
+}
+
+}  // namespace
+
+
 void renderSearchResultItemRow(const std::shared_ptr<AppController>& ctrl,
                                const DshPalette& pal,
                                const SessionListRow& row,
@@ -685,12 +774,10 @@ void renderSearchResultItemRow(const std::shared_ptr<AppController>& ctrl,
                           el::ui::Text(wp, el::Mod().fillMaxWidth());
                         } else {
                           el::ui::Text(wp, el::Mod().maxSize(ws_max_w, 22.f));
-                          el::ui::TextProps sp{row.search_snippet, el::Tk::kFontBase,
-                                               row.archived ? el::Tk::kColorTextPlaceholder : el::Tk::kColorTextSecondary};
-                          sp.fontSpec = &sf;
-                          sp.maxLines = 1;
-                          sp.ellipsis = true;
-                          el::ui::Text(sp, el::Mod().growWeight(1.f));
+                          const el::TokenId snip_color = row.archived ? el::Tk::kColorTextPlaceholder
+                                                                      : el::Tk::kColorTextSecondary;
+                          renderSearchSnippet(row.search_snippet, row.search_highlights, snip_color, sf,
+                                              el::Mod().growWeight(1.f));
                         }
                       });
                 });

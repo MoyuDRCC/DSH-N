@@ -2,6 +2,7 @@
 #include "base/utf.h"
 #include "compat/session_store.h"
 #include "ui/model/session_projector.h"
+#include "ui/model/sidebar_search_index.h"
 #include "ui/model/shell_card_rules.h"
 
 #include <nlohmann/json.hpp>
@@ -1195,6 +1196,33 @@ int main() {
     }
     std::filesystem::remove_all(tmp_dir, rm_ec);
   }
+
+  {
+    // 侧栏合并保留本地元数据命中在前，并让 provider 的 matches 序决定远程命中顺序。
+    std::vector<dsh::ui::SessionListRow> rows(4);
+    rows[0].id = "a"; rows[0].title = L"Local Session"; rows[0].modified_ms = 100;
+    rows[1].id = "b"; rows[1].title = L"Beta"; rows[1].modified_ms = 900;
+    rows[1].search_snippet = L"needle b"; rows[1].search_rank = 1; rows[1].search_highlights = {{0, 6}};
+    rows[2].id = "c"; rows[2].title = L"Gamma"; rows[2].modified_ms = 200;
+    rows[2].search_snippet = L"needle c"; rows[2].search_rank = 0; rows[2].search_highlights = {{0, 6}};
+    rows[3].id = "d"; rows[3].title = L"Delta"; rows[3].modified_ms = 500;
+    rows[3].search_snippet = L"needle d"; rows[3].search_rank = 2; rows[3].search_highlights = {{0, 6}};
+    auto remote = dsh::ui::rankSidebarSearchMatches(rows, L"needle", dsh::ui::SessionFilterMode::All, false, 10);
+    CHECK(remote.items.size() == 3);
+    if (remote.items.size() == 3) {
+      CHECK(rows[remote.items[0].session_index].id == "c");
+      CHECK(rows[remote.items[1].session_index].id == "b");
+      CHECK(rows[remote.items[2].session_index].id == "d");
+      CHECK(remote.items[0].from_local == false && rows[remote.items[0].session_index].search_highlights.size() == 1);
+    }
+    auto capped = dsh::ui::rankSidebarSearchMatches(rows, L"needle", dsh::ui::SessionFilterMode::All, false, 2);
+    CHECK(capped.items.size() == 2 && capped.has_more);
+    if (capped.items.size() == 2) CHECK(rows[capped.items[0].session_index].id == "c");
+    for (auto& row : rows) { row.search_snippet.clear(); row.search_highlights.clear(); row.search_rank = -1; }
+    auto local_first = dsh::ui::rankSidebarSearchMatches(rows, L"Local", dsh::ui::SessionFilterMode::All, false, 10);
+    CHECK(local_first.items.size() == 1 && local_first.items[0].session_index == 0 && local_first.items[0].from_local);
+  }
+
 
   if (g_failures == 0) {
     std::cout << "[PASS] All SessionViewProjector headless tests passed!\n";
