@@ -225,6 +225,11 @@ void renderScheduleListRow(const std::shared_ptr<AppController>& ctrl,
       if (!parts.relative.empty()) sub += L" " + parts.relative;
     }
   }
+  const std::wstring target_label = formatScheduleTargetLabel(ctrl, task);
+  if (!target_label.empty()) {
+    if (!sub.empty()) sub += L" · ";
+    sub += target_label;
+  }
 
   const bool overdue = (!inactive && next_ms > 0 && next_ms <= now_ms);
 

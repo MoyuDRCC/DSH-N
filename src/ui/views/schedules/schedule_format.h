@@ -31,6 +31,7 @@ struct ScheduleEditorDraft {
   std::string target_kind = "new_once";  // "session" | "new_once" | "new"
   std::string session_id;
   std::string cwd;
+  std::string workspace_id;
 
   ScheduleFrequencyPreset frequency = ScheduleFrequencyPreset::Once;
   int interval = 1;
@@ -103,9 +104,21 @@ std::wstring formatTimeZoneOptionLabel(std::string_view tz_name,
                                        bool en,
                                        bool mark_system = true);
 
+class AppController;
+
+// 格式化任务的目标运行位置（仅新建会话目标有显示文案）
+std::wstring formatScheduleTargetLabel(const std::shared_ptr<AppController>& ctrl,
+                                       const ScheduledItemView& task);
+
+// 任务引用的目标工作区已不存在
+bool scheduleTargetWorkspaceMissing(const std::shared_ptr<AppController>& ctrl,
+                                    const ScheduledItemView& task);
+
 // 表单草稿构造、校验、差异补丁与 CAS 冲突合并
-ScheduleEditorDraft makeNewScheduleDraft(std::string_view default_cwd);
+ScheduleEditorDraft makeNewScheduleDraft(std::string_view default_workspace_id);
 ScheduleEditorDraft makeDraftFromTask(const ScheduledItemView& task);
+agent::ScheduleTargetSpec scheduleTargetFromDraft(const ScheduleEditorDraft& draft,
+                                                  const ScheduledItemView* original);
 std::string buildRRuleFromDraft(const ScheduleEditorDraft& draft, bool interval_from_now);
 nlohmann::json buildTimingSpecFromDraft(const ScheduleEditorDraft& draft, bool interval_from_now);
 bool isDraftDirtyVsNew(const ScheduleEditorDraft& draft, const ScheduleEditorDraft& initial);

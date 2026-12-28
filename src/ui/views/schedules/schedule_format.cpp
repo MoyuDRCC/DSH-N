@@ -5,6 +5,7 @@
 #include "agent/multi/tz_zoneinfo.h"
 #include "base/time_utils.h"
 #include "base/utf.h"
+#include "ui/state/app_controller.h"
 
 #include <algorithm>
 #include <array>
@@ -327,6 +328,34 @@ std::wstring formatZoneSuffix(std::string_view tz,
 
 }  // namespace
 
+std::wstring formatScheduleTargetLabel(const std::shared_ptr<AppController>& ctrl,
+                                       const ScheduledItemView& task) {
+  if (!ctrl || task.target_kind == "session") return {};
+  if (!task.target_workspace_id.empty()) {
+    for (const auto& ws : ctrl->knownWorkspaces()) {
+      if (ws.id != task.target_workspace_id) continue;
+      if (!ws.title.empty()) return utf::utf8ToWide(ws.title);
+      if (!ws.path.empty()) return ctrl->formatAbbreviatedPath(ws.path);
+      return utf::utf8ToWide(ws.id);
+    }
+    return std::wstring(ctrl->tr(L"工作区已删除", L"Deleted workspace"));
+  }
+  if ((task.target_destination_kind == "directory" || task.target_destination_kind == "legacy") &&
+      !task.target_cwd.empty()) {
+    return ctrl->formatAbbreviatedPath(task.target_cwd);
+  }
+  return std::wstring(ctrl->tr(L"默认项目目录", L"Default project directory"));
+}
+
+bool scheduleTargetWorkspaceMissing(const std::shared_ptr<AppController>& ctrl,
+                                    const ScheduledItemView& task) {
+  if (!ctrl || task.target_kind == "session" || task.target_workspace_id.empty()) return false;
+  for (const auto& ws : ctrl->knownWorkspaces()) {
+    if (ws.id == task.target_workspace_id) return false;
+  }
+  return true;
+}
+
 int64_t taskEffectiveNextRunMs(const ScheduledItemView& task) noexcept {
   if (task.delivery_floor_ends_at_ms > task.next_run_ms) {
     return task.delivery_floor_ends_at_ms;
@@ -614,10 +643,10 @@ void splitInstantInZone(int64_t utc_ms,
   out_time = tbuf;
 }
 
-ScheduleEditorDraft makeNewScheduleDraft(std::string_view default_cwd) {
+ScheduleEditorDraft makeNewScheduleDraft(std::string_view default_workspace_id) {
   ScheduleEditorDraft d;
   d.target_kind = "new_once";
-  d.cwd = std::string(default_cwd);
+  d.workspace_id = std::string(default_workspace_id);
   d.time_zone = agent::detectSystemIanaTimeZone();
   const int64_t plus_hour = nowEpochMs() + 3600'000LL;
   splitInstantInZone(plus_hour, d.time_zone, d.start_date, d.start_time);
@@ -638,12 +667,17 @@ ScheduleEditorDraft makeNewScheduleDraft(std::string_view default_cwd) {
 }
 
 ScheduleEditorDraft makeDraftFromTask(const ScheduledItemView& task) {
-  ScheduleEditorDraft d = makeNewScheduleDraft(task.target_cwd);
+  ScheduleEditorDraft d = makeNewScheduleDraft({});
   d.title = task.title;
   d.prompt = task.prompt;
   d.target_kind = task.target_kind.empty() ? "new_once" : task.target_kind;
   d.session_id = (d.target_kind == "session") ? task.session_id : std::string{};
-  d.cwd = (d.target_kind == "session") ? std::string{} : task.target_cwd;
+  if (d.target_kind != "session") {
+    d.workspace_id = task.target_workspace_id;
+    if (task.target_destination_kind == "directory" || task.target_destination_kind == "legacy") {
+      d.cwd = task.target_cwd;
+    }
+  }
 
   if (task.rule_kind == "cron") {
     d.frequency = ScheduleFrequencyPreset::Advanced;
@@ -852,6 +886,7 @@ nlohmann::json buildTimingSpecFromDraft(const ScheduleEditorDraft& draft, bool i
 bool isDraftDirtyVsNew(const ScheduleEditorDraft& draft, const ScheduleEditorDraft& initial) {
   return draft.title != initial.title || draft.prompt != initial.prompt ||
          draft.target_kind != initial.target_kind || draft.cwd != initial.cwd ||
+         draft.workspace_id != initial.workspace_id ||
          draft.frequency != initial.frequency || draft.interval != initial.interval ||
          draft.start_date != initial.start_date || draft.start_time != initial.start_time ||
          draft.daily_time != initial.daily_time || draft.time_zone != initial.time_zone ||
@@ -863,10 +898,35 @@ bool isDraftDirtyVsBase(const ScheduleEditorDraft& draft, const ScheduleEditorDr
   if (trimWide(draft.title) != trimWide(base.title) ||
       trimWide(draft.prompt) != trimWide(base.prompt) ||
       draft.target_kind != base.target_kind || draft.session_id != base.session_id ||
-      draft.cwd != base.cwd) {
+      draft.cwd != base.cwd || draft.workspace_id != base.workspace_id) {
     return true;
   }
   return buildTimingSpecFromDraft(draft, false) != buildTimingSpecFromDraft(base, false);
+}
+
+agent::ScheduleTargetSpec scheduleTargetFromDraft(const ScheduleEditorDraft& draft,
+                                                  const ScheduledItemView* original) {
+  agent::ScheduleTargetSpec tgt;
+  tgt.kind = draft.target_kind;
+  if (tgt.kind == "session") {
+    tgt.session_id = draft.session_id;
+    return tgt;
+  }
+  if (!draft.workspace_id.empty()) {
+    tgt.workspace_id = draft.workspace_id;
+  } else if (original && original->target_kind != "session" &&
+             (original->target_destination_kind == "directory" ||
+              original->target_destination_kind == "legacy") &&
+             !original->target_cwd.empty()) {
+    // 编辑既有目录目标时保留原目录；未归属且无原目录则落到默认项目目录
+    tgt.create_cwd = original->target_cwd;
+  }
+  if (original && original->target_kind != "session" &&
+      original->target_workspace_id == draft.workspace_id &&
+      !original->target_preset.empty()) {
+    tgt.create_preset = original->target_preset;
+  }
+  return tgt;
 }
 
 agent::ScheduleService::EditPatch buildEditPatchFromDraft(const ScheduleEditorDraft& draft,
@@ -886,19 +946,8 @@ agent::ScheduleService::EditPatch buildEditPatchFromDraft(const ScheduleEditorDr
     patch.timing_spec = buildTimingSpecFromDraft(draft, interval_from_now);
   }
   if (draft.target_kind != seeded.target_kind || draft.session_id != seeded.session_id ||
-      draft.cwd != seeded.cwd) {
-    agent::ScheduleTargetSpec tgt;
-    tgt.kind = draft.target_kind;
-    if (tgt.kind == "session") {
-      tgt.session_id = draft.session_id;
-    } else {
-      if (!draft.cwd.empty()) tgt.create_cwd = draft.cwd;
-      if (original.target_kind != "session" && original.target_cwd == draft.cwd &&
-          !original.target_preset.empty()) {
-        tgt.create_preset = original.target_preset;
-      }
-    }
-    patch.target = std::move(tgt);
+      draft.workspace_id != seeded.workspace_id || draft.cwd != seeded.cwd) {
+    patch.target = scheduleTargetFromDraft(draft, &original);
   }
   return patch;
 }
@@ -970,6 +1019,7 @@ ScheduleEditorDraft reapplyScheduleDraftOnConflict(const ScheduleEditorDraft& dr
     merged.target_kind = draft.target_kind;
     merged.session_id = draft.session_id;
     merged.cwd = draft.cwd;
+    merged.workspace_id = draft.workspace_id;
   }
   if (local_changes.timing_spec.has_value()) {
     merged.frequency = draft.frequency;

@@ -167,8 +167,9 @@ void renderScheduleEditorFields(const std::shared_ptr<AppController>& ctrl,
                       }
                     }
                   }
-                  if (d.target_kind != "session" && d.cwd.empty()) {
-                    d.cwd = utf::wideToUtf8(ctrl->activeWorkspacePath());
+                  if (d.target_kind != "session" && d.workspace_id.empty() && d.cwd.empty()) {
+                    const auto& workspaces = ctrl->knownWorkspaces();
+                    if (!workspaces.empty()) d.workspace_id = workspaces.front().id;
                   }
                 });
               });
@@ -199,34 +200,38 @@ void renderScheduleEditorFields(const std::shared_ptr<AppController>& ctrl,
           } else {
             el::ui::Key(0x544757u, [&]() {
               renderCardDivider(pal);
-              std::vector<RuleSelectOption> ws_opts;
-              std::wstring cur_ws_label = draft.cwd.empty()
-                                              ? ctrl->activeWorkspaceDisplayName()
-                                              : ctrl->formatAbbreviatedPath(draft.cwd);
-              bool matched = false;
+              std::vector<RuleSelectOption> ws_opts = {
+                  {"", std::wstring(ctrl->tr(L"不归属工作区", L"Ungrouped")),
+                   std::wstring(ctrl->tr(L"不归属工作区，运行时使用默认项目目录",
+                                         L"No workspace; runs in the default project directory"))},
+              };
+              std::wstring cur_ws_label;
               for (const auto& ws : ctrl->knownWorkspaces()) {
                 const std::wstring title = !ws.title.empty() ? utf::utf8ToWide(ws.title)
                                                              : ctrl->formatAbbreviatedPath(ws.path);
                 const std::wstring abbr = ctrl->formatAbbreviatedPath(ws.path);
-                if (ws.path == draft.cwd) {
+                if (ws.id == draft.workspace_id) {
                   cur_ws_label = title;
-                  matched = true;
                 }
-                ws_opts.push_back({ws.path, title, abbr});
+                ws_opts.push_back({ws.id, title, abbr});
               }
-              if (!matched && !draft.cwd.empty()) {
-                ws_opts.insert(ws_opts.begin(), {draft.cwd, cur_ws_label, utf::utf8ToWide(draft.cwd)});
-              }
-              if (ws_opts.empty()) {
-                const std::string cur_p = utf::wideToUtf8(ctrl->activeWorkspacePath());
-                ws_opts.push_back({cur_p, ctrl->activeWorkspaceDisplayName(), ctrl->activeWorkspacePath()});
+              if (!draft.workspace_id.empty()) {
+                if (cur_ws_label.empty()) {
+                  cur_ws_label = std::wstring(ctrl->tr(L"工作区已删除", L"Deleted workspace"));
+                }
+              } else if (!draft.cwd.empty()) {
+                cur_ws_label = ctrl->formatAbbreviatedPath(draft.cwd);
+              } else {
+                cur_ws_label = std::wstring(ctrl->tr(L"默认项目目录", L"Default project directory"));
               }
               renderRuleSelectRow(
                   0x575350u, pal,
                   ctrl->tr(L"工作区", L"Workspace"),
-                  cur_ws_label, draft.cwd, ws_opts, 320.f, read_only,
-                  [mutateDraft](std::string cwd) {
-                    mutateDraft([cwd = std::move(cwd)](ScheduleEditorDraft& d) mutable { d.cwd = std::move(cwd); });
+                  cur_ws_label, draft.workspace_id, ws_opts, 320.f, read_only,
+                  [mutateDraft](std::string workspace_id) {
+                    mutateDraft([workspace_id = std::move(workspace_id)](ScheduleEditorDraft& d) mutable {
+                      d.workspace_id = std::move(workspace_id);
+                    });
                   });
             });
           }

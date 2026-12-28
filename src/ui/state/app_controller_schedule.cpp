@@ -36,6 +36,8 @@ void AppController::syncScheduledItemsFromService() {
     v.target_kind = r.target.kind;
     v.target_cwd = r.target.create_cwd.value_or("");
     v.target_preset = r.target.create_preset.value_or("");
+    v.target_destination_kind = r.target.destination_kind;
+    v.target_workspace_id = r.target.workspace_id.value_or("");
     v.time_zone = utf::utf8ToWide(r.timing.time_zone);
     v.local_time = r.timing.local_time;
     v.weekdays = r.timing.weekdays;
@@ -272,6 +274,10 @@ void AppController::runScheduledTaskNow(
       } else if (code == "target_session_archived") {
         self->showSidebarToast(std::wstring(self->tr(L"目标会话已归档，请先取消归档或更换目标会话",
                                                      L"Target session is archived. Unarchive or change target.")),
+                               ToastTone::Warning);
+      } else if (code == "workspace/not-found") {
+        self->showSidebarToast(std::wstring(self->tr(L"目标工作区已删除，请更换目标工作区后再执行",
+                                                     L"The target workspace was deleted. Choose another workspace.")),
                                ToastTone::Warning);
       } else {
         self->showSidebarToast(

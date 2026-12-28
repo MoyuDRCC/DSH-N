@@ -233,6 +233,8 @@ struct ScheduledItemView {
   std::string target_kind;
   std::string target_cwd;
   std::string target_preset;
+  std::string target_destination_kind;
+  std::string target_workspace_id;
   std::wstring time_zone;
   std::wstring rule_detail;
   std::string local_time;

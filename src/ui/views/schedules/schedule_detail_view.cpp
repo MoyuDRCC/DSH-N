@@ -83,7 +83,8 @@ void renderScheduleDetailView(const std::shared_ptr<AppController>& ctrl,
     entry.error.clear();
     entry.conflict = false;
     if (opts.create_mode) {
-      entry.draft = makeNewScheduleDraft(utf::wideToUtf8(ctrl->activeWorkspacePath()));
+      const auto& workspaces = ctrl->knownWorkspaces();
+      entry.draft = makeNewScheduleDraft(workspaces.empty() ? std::string{} : workspaces.front().id);
       entry.initial_new_draft = entry.draft;
     } else if (task) {
       entry.draft = makeDraftFromTask(*task);
@@ -112,6 +113,7 @@ void renderScheduleDetailView(const std::shared_ptr<AppController>& ctrl,
     if (!srow) target_missing = true;
     else if (srow->archived) target_archived = true;
   }
+  const bool target_workspace_missing = task && scheduleTargetWorkspaceMissing(ctrl, *task);
 
   // 按值捕获 task_id 并在回调内重新解析最新快照，杜绝跨重绘悬空指针
   const std::string task_id_val = opts.task_id;
@@ -128,12 +130,8 @@ void renderScheduleDetailView(const std::shared_ptr<AppController>& ctrl,
         ctrl->requestRecompose();
         return;
       }
-      agent::ScheduleTargetSpec tgt;
-      tgt.kind = e.draft.target_kind;
-      if (tgt.kind == "session") {
-        tgt.session_id = e.draft.session_id;
-      } else {
-        if (!e.draft.cwd.empty()) tgt.create_cwd = e.draft.cwd;
+      agent::ScheduleTargetSpec tgt = scheduleTargetFromDraft(e.draft, nullptr);
+      if (tgt.kind != "session" && !ctrl->activeSessionPreset().empty()) {
         tgt.create_preset = ctrl->activeSessionPreset();
       }
       const nlohmann::json timing = buildTimingSpecFromDraft(e.draft, true);
@@ -269,7 +267,8 @@ void renderScheduleDetailView(const std::shared_ptr<AppController>& ctrl,
               if (task) {
                 el::ui::Key(0x44454D52u, [&]() {
                   const bool run_blocked =
-                      dirty || target_archived || target_missing || task->execution_active ||
+                      dirty || target_archived || target_missing || target_workspace_missing ||
+                      task->execution_active ||
                       task->delivery_floor_ends_at_ms > now_ms;
                   const bool del_blocked = dirty || task->execution_active;
 
@@ -308,6 +307,8 @@ void renderScheduleDetailView(const std::shared_ptr<AppController>& ctrl,
                               reason = std::wstring(ctrl->tr(L"请先保存或放弃当前修改", L"Save or discard edits first"));
                             } else if (target_archived || target_missing) {
                               reason = std::wstring(ctrl->tr(L"目标会话不可用", L"Target session unavailable"));
+                            } else if (target_workspace_missing) {
+                              reason = std::wstring(ctrl->tr(L"目标工作区已删除", L"Target workspace deleted"));
                             } else if (task->execution_active) {
                               reason = std::wstring(ctrl->tr(L"当前正在运行", L"Currently running"));
                             } else if (task->delivery_floor_ends_at_ms > now_ms) {
@@ -418,6 +419,12 @@ void renderScheduleDetailView(const std::shared_ptr<AppController>& ctrl,
                 renderScheduleText(ctrl->tr(L"已结束（只读）", L"Ended (read-only)"), 12.5f, 400,
                                    el::Tk::kColorTextPlaceholder);
               }
+              const std::wstring run_location = formatScheduleTargetLabel(ctrl, *task);
+              if (!run_location.empty()) {
+                const std::wstring line =
+                    std::wstring(ctrl->tr(L"运行位置：", L"Run location: ")) + run_location;
+                renderScheduleText(line, 12.5f, 400, el::Tk::kColorTextSecondary);
+              }
             });
 
             if (target_missing) {
@@ -430,6 +437,12 @@ void renderScheduleDetailView(const std::shared_ptr<AppController>& ctrl,
                   pal, pal.warning,
                   ctrl->tr(L"目标会话已归档，请取消归档或更换目标会话后再启用。",
                            L"Target session is archived. Unarchive or change target to continue."));
+            }
+            if (target_workspace_missing) {
+              renderScheduleNoticeBanner(
+                  pal, pal.warning,
+                  ctrl->tr(L"目标工作区已删除，请重新选择工作区；在目标恢复前投递会失败。",
+                           L"The target workspace was deleted. Select another workspace; runs fail until the target returns."));
             }
             if (task->execution_active) {
               renderScheduleNoticeBanner(
