@@ -6,6 +6,13 @@
 #include <cstdlib>
 #include <stdexcept>
 
+#if defined(_WIN32)
+#  include <windows.h>
+#  include <knownfolders.h>
+#  include <objbase.h>
+#  include <shlobj.h>
+#endif
+
 namespace dsh::compat {
 
 namespace {
@@ -65,6 +72,37 @@ std::filesystem::path resolveDshHome(const std::optional<std::filesystem::path>&
     return std::filesystem::path(home) / ".dsh";
   }
   return std::filesystem::current_path() / ".dsh";
+#endif
+}
+
+std::optional<std::filesystem::path> defaultWorkspaceDirectory() {
+#if defined(_WIN32)
+  PWSTR raw = nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_Documents, KF_FLAG_DONT_VERIFY, nullptr, &raw)) || raw == nullptr) {
+    if (raw != nullptr) CoTaskMemFree(raw);
+    return std::nullopt;
+  }
+  std::filesystem::path documents(raw);
+  CoTaskMemFree(raw);
+  if (documents.empty()) return std::nullopt;
+  return documents / L"deepseek-harness" / L"default-workspace";
+#elif defined(__linux__)
+  FILE* pipe = popen("xdg-user-dir DOCUMENTS 2>/dev/null", "r");
+  if (pipe == nullptr) return std::nullopt;
+  char buf[4096] = {};
+  const bool read_ok = std::fgets(buf, sizeof(buf), pipe) != nullptr;
+  const int rc = pclose(pipe);
+  if (!read_ok || rc != 0) return std::nullopt;
+  std::string docs(buf);
+  while (!docs.empty() && (docs.back() == '\n' || docs.back() == '\r')) docs.pop_back();
+  if (docs.empty()) return std::nullopt;
+  const std::string home = getEnvUtf8("HOME");
+  if (!home.empty() && docs == home) return std::nullopt;
+  std::filesystem::path dir(utf::utf8ToWide(docs));
+  if (!dir.is_absolute()) return std::nullopt;
+  return dir / "deepseek-harness" / "default-workspace";
+#else
+  return std::nullopt;
 #endif
 }
 

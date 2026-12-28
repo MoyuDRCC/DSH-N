@@ -72,6 +72,8 @@ public:
                                                      const std::vector<compat::SessionEvent>& seed = {},
                                                      const compat::SessionCreateOptions& create_options = {});
   std::shared_ptr<AgentLoop> findLiveSession(std::string_view session_id) const;
+  // 当前仍持有有效 AgentLoop 的会话数量，用于判断首启默认工作区是否可自动创建
+  size_t liveSessionCount() const;
   std::optional<compat::SessionHeader> findKnownHeader(std::string_view session_id) const;
   std::optional<std::filesystem::path> findKnownLogPath(std::string_view session_id) const;
   std::vector<compat::SessionEvent> readKnownSessionEvents(std::string_view session_id) const;

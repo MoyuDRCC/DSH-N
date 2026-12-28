@@ -3969,6 +3969,225 @@ void testWorkspaceV3StorageAndRegistry() {
     auto persisted = Json::parse(readText(h.path / "storages" / "workspace.json"));
     CHECK(persisted["tables"]["workspaces"]["w1"]["sessionIds"] == Json::array({"s-live"}));
   }
+
+  // RC.1 首启：initialized=false 或空 home 时按 canonical cwd 补齐历史工作区并原子置 initialized=true。
+  {
+    TempDir h;
+    const auto dir_a = h.path / "proj-a";
+    const auto dir_b = h.path / "proj-b";
+    std::filesystem::create_directories(dir_a);
+    std::filesystem::create_directories(dir_b);
+    compat::SessionStore store(h.path / "sessions");
+    auto add_session = [&](const std::string& id, std::optional<std::filesystem::path> cwd, int64_t created) {
+      compat::SessionHeader hdr;
+      hdr.id = id;
+      hdr.created_at_ms = created;
+      if (cwd.has_value()) hdr.cwd = u8(*cwd);
+      auto wh = store.createSession(hdr);
+      CHECK(wh.ok());
+      if (wh) wh.value().close();
+    };
+    add_session("s-a-old", dir_a, 1000);
+    add_session("s-a-new", dir_a, 3000);
+    add_session("s-b", dir_b, 2000);
+    add_session("s-bad", dir_a / "missing-dir", 4000);
+    add_session("s-nocwd", std::nullopt, 5000);
+    agent::WorkspaceRegistry reg(h.path);
+    CHECK(reg.open().ok());
+    auto snap = reg.snapshot();
+    CHECK(snap->initialized && snap->ordered_workspace_ids.size() == 2 && snap->workspaces.size() == 2 &&
+          snap->environments.size() == 2);
+    if (snap->ordered_workspace_ids.size() == 2) {
+      const auto& first = snap->workspaces.at(snap->ordered_workspace_ids[0]);
+      const auto& second = snap->workspaces.at(snap->ordered_workspace_ids[1]);
+      CHECK(snap->environments.at(first.default_environment_id).resources.front().path ==
+            u8(std::filesystem::canonical(dir_a)));
+      CHECK(snap->environments.at(second.default_environment_id).resources.front().path ==
+            u8(std::filesystem::canonical(dir_b)));
+      CHECK(first.title == "proj-a" && second.title == "proj-b");
+      CHECK(first.session_ids == std::vector<std::string>({"s-a-new", "s-a-old"}));
+      CHECK(second.session_ids == std::vector<std::string>({"s-b"}));
+      CHECK(first.created_at_iso == compat::formatIso8601Utc(3000) &&
+            second.created_at_iso == compat::formatIso8601Utc(2000));
+      CHECK(snap->environments.at(first.default_environment_id).created_at_iso == compat::formatIso8601Utc(3000));
+    }
+    const auto file = h.path / "storages" / "workspace.json";
+    const std::string persisted = readText(file);
+    auto persisted_json = Json::parse(persisted);
+    CHECK(persisted_json["global"]["initialized"] == true && persisted_json["global"]["workspaceIds"].size() == 2);
+    CHECK(persisted_json["tables"]["workspaces"].size() == 2 && persisted_json["tables"]["environments"].size() == 2);
+    const auto mtime = std::filesystem::last_write_time(file);
+    agent::WorkspaceRegistry reopened(h.path);
+    CHECK(reopened.open().ok());
+    CHECK(readText(file) == persisted && std::filesystem::last_write_time(file) == mtime);
+    CHECK(reopened.snapshot()->initialized && reopened.snapshot()->ordered_workspace_ids == snap->ordered_workspace_ids);
+  }
+
+  // 已有 initialized=false 记录时：历史 sessionIds 前插、保留原 createdAt/标题，新目录建 ws，最后重排并置 true。
+  {
+    TempDir h;
+    const auto dir_a = h.path / "existing-a";
+    const auto dir_b = h.path / "new-b";
+    std::filesystem::create_directories(dir_a);
+    std::filesystem::create_directories(dir_b);
+    compat::SessionStore store(h.path / "sessions");
+    auto add_session = [&](const std::string& id, std::optional<std::filesystem::path> cwd, int64_t created) {
+      compat::SessionHeader hdr;
+      hdr.id = id;
+      hdr.created_at_ms = created;
+      if (cwd.has_value()) hdr.cwd = u8(*cwd);
+      auto wh = store.createSession(hdr);
+      CHECK(wh.ok());
+      if (wh) wh.value().close();
+    };
+    add_session("s-new", dir_a, 5000);
+    add_session("s-old", dir_a, 1000);
+    add_session("s-stored", std::nullopt, 500);
+    add_session("s-b", dir_b, 2000);
+    const std::string old_created = "2026-01-01T00:00:00.000Z";
+    const std::string main_a = u8(std::filesystem::canonical(dir_a));
+    Json doc = Json::object();
+    doc["unit"] = {{"name", "workspace"}, {"version", 3}};
+    doc["global"] = {{"initialized", false}, {"workspaceIds", {"w-a"}}};
+    doc["tables"] = Json::object();
+    doc["tables"]["workspaces"] = {{"w-a", {{"title", "keeping"}, {"defaultEnvironmentId", "env-a"},
+      {"sessionIds", {"s-old", "s-stored"}}, {"createdAt", old_created}, {"updatedAt", old_created}}}};
+    doc["tables"]["environments"] = {{"env-a", {{"resources", {{{"kind", "dir"}, {"path", main_a}}}},
+      {"createdAt", old_created}, {"updatedAt", old_created}}}};
+    writeJson(h.path / "storages" / "workspace.json", doc);
+    agent::WorkspaceRegistry reg(h.path);
+    CHECK(reg.open().ok());
+    auto snap = reg.snapshot();
+    CHECK(snap->initialized && snap->workspaces.size() == 2 && snap->ordered_workspace_ids.size() == 2);
+    CHECK(snap->ordered_workspace_ids[0] == "w-a");
+    const auto& ws_a = snap->workspaces.at("w-a");
+    CHECK(ws_a.title == "keeping" && ws_a.created_at_iso == old_created);
+    CHECK(ws_a.updated_at_iso != old_created && ws_a.session_ids == std::vector<std::string>({"s-new", "s-old", "s-stored"}));
+    if (snap->ordered_workspace_ids.size() == 2) {
+      const auto& ws_b = snap->workspaces.at(snap->ordered_workspace_ids[1]);
+      CHECK(ws_b.title == "new-b" && ws_b.session_ids == std::vector<std::string>({"s-b"}));
+      CHECK(ws_b.created_at_iso == compat::formatIso8601Utc(2000));
+    }
+  }
+
+  // bootstrap 落盘失败时 open 必须失败且原文件字节不变；解除只读后重试成功。
+  {
+    TempDir h;
+    const auto file = h.path / "storages" / "workspace.json";
+    Json doc = Json::object();
+    doc["unit"] = {{"name", "workspace"}, {"version", 3}};
+    doc["global"] = {{"initialized", false}, {"workspaceIds", Json::array()}};
+    doc["tables"] = {{"workspaces", Json::object()}, {"environments", Json::object()}};
+    writeJson(file, doc);
+    const std::string raw = readText(file);
+    std::filesystem::permissions(file, std::filesystem::perms::owner_read, std::filesystem::perm_options::replace);
+    agent::WorkspaceRegistry failed(h.path);
+    CHECK(!failed.open().ok() && !failed.isOpen());
+    std::filesystem::permissions(file, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+    CHECK(readText(file) == raw && Json::parse(readText(file))["global"]["initialized"] == false);
+    agent::WorkspaceRegistry retried(h.path);
+    CHECK(retried.open().ok() && retried.snapshot()->initialized);
+    CHECK(readText(file) != raw);
+  }
+
+  // 上游 initializeDefault：首次使用建默认工作区并写 defaultWorkspaceId；普通 create 不覆盖该身份。
+  {
+    TempDir h;
+    const auto target = h.path / "nested" / "Workspace";
+    agent::WorkspaceRegistry reg(h.path);
+    CHECK(reg.open().ok());
+    auto first = reg.initializeDefault(u8(target));
+    CHECK(first.ok() && first.value().has_value());
+    if (first.ok() && first.value().has_value()) {
+      const auto ws = first.value().value();
+      CHECK(ws.title == "Workspace" && std::filesystem::is_directory(target));
+      CHECK(ws.session_ids.empty() && reg.snapshot()->default_workspace_id.has_value() &&
+            *reg.snapshot()->default_workspace_id == ws.id);
+      CHECK(reg.snapshot()->initialized && reg.snapshot()->ordered_workspace_ids == std::vector<std::string>({ws.id}));
+      auto env = reg.environment(ws.default_environment_id);
+      CHECK(env.has_value() && env->resources.size() == 1 &&
+            env->resources[0].path == u8(std::filesystem::canonical(target)));
+      auto persisted = Json::parse(readText(h.path / "storages" / "workspace.json"));
+      CHECK(persisted["global"]["defaultWorkspaceId"] == ws.id && persisted["global"]["initialized"] == true);
+      const auto other = h.path / "other";
+      std::filesystem::create_directories(other);
+      auto extra = reg.create(u8(other));
+      CHECK(extra.ok());
+      CHECK(reg.snapshot()->default_workspace_id.has_value() && *reg.snapshot()->default_workspace_id == ws.id);
+      CHECK(reg.snapshot()->ordered_workspace_ids.size() == 2 && reg.snapshot()->ordered_workspace_ids[1] == ws.id);
+      const auto unused = h.path / "unused";
+      auto again = reg.initializeDefault(u8(unused));
+      CHECK(again.ok() && again.value().has_value() && again.value()->id == ws.id);
+      CHECK(!std::filesystem::exists(unused));
+      CHECK(reg.remove(ws.id).ok());
+      const auto unused2 = h.path / "unused2";
+      auto after_delete = reg.initializeDefault(u8(unused2));
+      CHECK(after_delete.ok() && !after_delete.value().has_value());
+      CHECK(!std::filesystem::exists(unused2));
+      CHECK(reg.snapshot()->default_workspace_id.has_value() && *reg.snapshot()->default_workspace_id == ws.id);
+    }
+  }
+
+  // initializeDefault 的不可用条件：持久化历史、已归档 session、已有工作区、目录占位为文件。
+  {
+    TempDir h;
+    const auto dir = h.path / "proj";
+    std::filesystem::create_directories(dir);
+    compat::SessionStore store(h.path / "sessions");
+    compat::SessionHeader hdr;
+    hdr.id = "s-history";
+    hdr.cwd = u8(dir);
+    hdr.created_at_ms = 1000;
+    auto wh = store.createSession(hdr);
+    CHECK(wh.ok());
+    if (wh) wh.value().close();
+    Json doc = Json::object();
+    doc["unit"] = {{"name", "workspace"}, {"version", 3}};
+    doc["global"] = {{"initialized", true}, {"workspaceIds", Json::array()}};
+    doc["tables"] = {{"workspaces", Json::object()}, {"environments", Json::object()}};
+    writeJson(h.path / "storages" / "workspace.json", doc);
+    agent::WorkspaceRegistry reg(h.path);
+    CHECK(reg.open().ok());
+    const auto target = h.path / "must-not-create";
+    auto blocked = reg.initializeDefault(u8(target));
+    CHECK(blocked.ok() && !blocked.value().has_value());
+    CHECK(!std::filesystem::exists(target) && reg.snapshot()->ordered_workspace_ids.empty());
+  }
+  {
+    TempDir h;
+    agent::WorkspaceRegistry reg(h.path);
+    CHECK(reg.open().ok());
+    CHECK(reg.setSessionsArchived({"s-archived"}, true).ok());
+    const auto target = h.path / "archived-block";
+    auto blocked = reg.initializeDefault(u8(target));
+    CHECK(blocked.ok() && !blocked.value().has_value());
+    CHECK(!std::filesystem::exists(target));
+  }
+  {
+    TempDir h;
+    const auto dir = h.path / "existing";
+    std::filesystem::create_directories(dir);
+    agent::WorkspaceRegistry reg(h.path);
+    CHECK(reg.open().ok());
+    CHECK(reg.create(u8(dir)).ok());
+    const auto target = h.path / "existing-block";
+    auto blocked = reg.initializeDefault(u8(target));
+    CHECK(blocked.ok() && !blocked.value().has_value());
+    CHECK(!std::filesystem::exists(target));
+  }
+  {
+    TempDir h;
+    agent::WorkspaceRegistry reg(h.path);
+    CHECK(reg.open().ok());
+    const auto occupied = h.path / "occupied";
+    writeText(occupied, "occupied");
+    auto failed = reg.initializeDefault(u8(occupied));
+    CHECK(!failed.ok() && !reg.snapshot()->default_workspace_id.has_value());
+    CHECK(reg.snapshot()->ordered_workspace_ids.empty());
+    std::filesystem::remove(occupied);
+    auto retried = reg.initializeDefault(u8(occupied));
+    CHECK(retried.ok() && retried.value().has_value());
+  }
 }
 
 

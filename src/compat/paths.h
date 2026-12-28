@@ -15,6 +15,9 @@ enum class LogCompression : uint8_t {
 // 解析 $DSH_HOME：显式覆盖 > 环境变量 DSH_HOME > ~/.dsh
 std::filesystem::path resolveDshHome(const std::optional<std::filesystem::path>& override_home = std::nullopt);
 
+// 首启默认工作区目录：<Documents>/deepseek-harness/default-workspace；平台 Documents 不可用时返回 nullopt
+std::optional<std::filesystem::path> defaultWorkspaceDirectory();
+
 // DSH-N 专属配置与持久化根目录（$DSH_HOME/dsh-native），与 DSH 共享文件彻底隔离
 std::filesystem::path nativeDataDir(const std::filesystem::path& dsh_home);
 

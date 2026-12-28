@@ -404,6 +404,35 @@ void AppController::startInitialLoad(std::string initial_session_id,
       if (self->app_stop_.stop_requested()) return;
       size_t total_count = 0;
       for (const auto& v : shared->shard_summaries) total_count += v.size();
+      // 上游首启语义：工作区与会话历史都为空时，才在常规登记之外创建默认工作区
+      if (total_count == 0 && shared->snap_copy.workspace_ids.empty() &&
+          shared->snap_copy.workspaces.empty()) {
+        auto prepared = self->workspace_registry_->initializeDefault();
+        if (prepared && prepared.value().has_value()) {
+          shared->snap_copy = self->workspace_registry_->compatSnapshot();
+          shared->known_ws.clear();
+          shared->default_ws_path.clear();
+          for (const auto& wid : shared->snap_copy.workspace_ids) {
+            if (auto it = shared->snap_copy.workspaces.find(wid); it != shared->snap_copy.workspaces.end()) {
+              shared->known_ws.push_back(it->second);
+            }
+          }
+          if (shared->known_ws.empty()) {
+            for (const auto& [_, rec] : shared->snap_copy.workspaces) shared->known_ws.push_back(rec);
+          }
+          if (shared->snap_copy.default_workspace_id.has_value()) {
+            auto dit = shared->snap_copy.workspaces.find(*shared->snap_copy.default_workspace_id);
+            if (dit != shared->snap_copy.workspaces.end()) shared->default_ws_path = dit->second.path;
+          }
+          if (shared->default_ws_path.empty() && !shared->known_ws.empty()) {
+            shared->default_ws_path = shared->known_ws.front().path;
+          }
+        } else if (!prepared) {
+          self->postUi([self, msg = utf::utf8ToWide(prepared.error().message)]() {
+            self->showSidebarToast(msg, ToastTone::Warning);
+          }, el::PostScope::Recompose);
+        }
+      }
 
       std::vector<compat::SessionSummary> all_summaries;
       all_summaries.reserve(total_count);

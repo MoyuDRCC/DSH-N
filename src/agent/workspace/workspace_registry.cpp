@@ -4,10 +4,12 @@
 #include "agent/session_manager.h"
 #include "base/crypto.h"
 #include "base/utf.h"
+#include "compat/paths.h"
 #include "compat/session_store.h"
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <thread>
 #include <unordered_set>
 
@@ -73,6 +75,18 @@ std::string defaultTitle(std::string_view canonical) {
   if (!name.empty()) return utf8Path(name);
   return std::string(canonical);
 }
+// 默认工作区标题取请求目录的末段（保留 symlink 请求名，不取 canonical 目标名）
+std::string requestedLeafTitle(std::string_view raw) {
+  std::string text(raw);
+#if defined(_WIN32)
+  while (text.size() > 1 && (text.back() == '/' || text.back() == '\\')) text.pop_back();
+#else
+  while (text.size() > 1 && text.back() == '/') text.pop_back();
+#endif
+  const auto p = fsPath(text);
+  const auto name = p.filename();
+  return name.empty() ? text : utf8Path(name);
+}
 void emitHandlers(const std::vector<std::function<void(const DomainChange&)>>& handlers,
                   const DomainChange& change) {
   for (const auto& h : handlers) { try { if (h) h(change); } catch (...) {} }
@@ -128,6 +142,10 @@ Result<void> WorkspaceRegistry::open() {
   compat::WorkspaceMigrationReport report;
   auto loaded = store_.load(&report);
   if (!loaded) return loaded.error();
+  // 上游 initialized=false：用持久化会话按 canonical cwd 补齐历史工作区后原子置 initialized=true
+  if (!loaded.value().initialized) {
+    if (auto boot = bootstrapLocked(loaded.value()); !boot) return boot.error();
+  }
   // 只核对 membership 引用的会话 header：指向已删除会话的 sessionId 不进入快照，写回时再裁剪。
   compat::SessionStore sessions(sessions_root_);
   known_session_ids_.clear();
@@ -142,6 +160,150 @@ Result<void> WorkspaceRegistry::open() {
   next->revision = 0; report_ = std::move(report); snap_ = std::move(next);
   projected_snap_.reset(); projected_dirty_ = true;
   opened_ = true;
+  return Result<void>::success();
+}
+
+Result<void> WorkspaceRegistry::bootstrapLocked(compat::WorkspaceSnapshot& snap) {
+  compat::SessionStore sessions(sessions_root_);
+  auto listed = sessions.listSessions();
+  if (!listed) return listed.error();
+
+  struct HeaderRef { std::string id; int64_t created_at_ms = 0; };
+  struct Group { std::string path; std::vector<HeaderRef> headers; int64_t newest_ms = 0; };
+  std::unordered_map<std::string, std::vector<HeaderRef>> groups_by_path;
+  for (const auto& summary : listed.value()) {
+    const auto& h = summary.header;
+    if (h.id.empty() || !h.cwd.has_value() || h.cwd->empty()) continue;
+    bool ok = false;
+    const std::string canonical = canonicalDirOrError(*h.cwd, ok);
+    if (!ok) continue;
+    groups_by_path[canonical].push_back(HeaderRef{h.id, h.created_at_ms});
+  }
+  std::vector<Group> groups;
+  groups.reserve(groups_by_path.size());
+  for (auto& [path, headers] : groups_by_path) {
+    std::sort(headers.begin(), headers.end(), [](const HeaderRef& a, const HeaderRef& b) {
+      if (a.created_at_ms != b.created_at_ms) return a.created_at_ms > b.created_at_ms;
+      return a.id < b.id;
+    });
+    const int64_t newest_ms = headers.front().created_at_ms;
+    groups.push_back(Group{path, std::move(headers), newest_ms});
+  }
+  std::sort(groups.begin(), groups.end(), [](const Group& a, const Group& b) {
+    if (a.newest_ms != b.newest_ms) return a.newest_ms > b.newest_ms;
+    return a.path < b.path;
+  });
+
+  const std::vector<std::string> prior_ids = snap.workspace_ids;
+  std::vector<std::string> table_ids;
+  table_ids.reserve(snap.workspaces.size());
+  for (const auto& id : prior_ids) {
+    if (snap.workspaces.contains(id)) table_ids.push_back(id);
+  }
+  std::vector<std::string> orphan_ids;
+  for (const auto& [id, _] : snap.workspaces) {
+    if (std::find(table_ids.begin(), table_ids.end(), id) == table_ids.end()) orphan_ids.push_back(id);
+  }
+  std::sort(orphan_ids.begin(), orphan_ids.end());
+  table_ids.insert(table_ids.end(), orphan_ids.begin(), orphan_ids.end());
+
+  std::unordered_map<std::string, std::string> path_of;
+  std::unordered_map<std::string, std::string> by_path;
+  std::unordered_map<std::string, std::string> accounted;
+  for (const auto& id : table_ids) {
+    const auto wit = snap.workspaces.find(id);
+    if (wit == snap.workspaces.end()) continue;
+    const auto eit = snap.environments.find(wit->second.default_environment_id);
+    if (eit == snap.environments.end() || eit->second.resources.empty()) continue;
+    const std::string& main = eit->second.resources.front().path;
+    path_of[id] = main;
+    if (!by_path.contains(main)) by_path[main] = id;
+    for (const auto& sid : wit->second.session_ids) accounted.emplace(sid, id);
+  }
+
+  for (const auto& group : groups) {
+    const auto existing = by_path.find(group.path);
+    if (existing != by_path.end()) {
+      auto& rec = snap.workspaces.at(existing->second);
+      std::vector<std::string> historical;
+      std::unordered_set<std::string> historical_set;
+      for (const auto& h : group.headers) {
+        const auto owner = accounted.find(h.id);
+        if (owner != accounted.end() && owner->second != existing->second) continue;
+        if (historical_set.insert(h.id).second) historical.push_back(h.id);
+      }
+      if (historical.empty()) continue;
+      std::vector<std::string> session_ids = historical;
+      session_ids.reserve(historical.size() + rec.session_ids.size());
+      for (const auto& sid : rec.session_ids) {
+        if (!historical_set.contains(sid)) session_ids.push_back(sid);
+      }
+      if (session_ids != rec.session_ids) {
+        rec.session_ids = std::move(session_ids);
+        rec.updated_at_iso = nowIso();
+        rec.updated_at_ms = compat::parseIso8601UtcMs(rec.updated_at_iso);
+      }
+      for (const auto& sid : historical) accounted[sid] = existing->second;
+      continue;
+    }
+
+    std::vector<std::string> session_ids;
+    for (const auto& h : group.headers) {
+      if (!accounted.contains(h.id)) session_ids.push_back(h.id);
+    }
+    if (session_ids.empty()) continue;
+    const std::string created = compat::formatIso8601Utc(group.newest_ms);
+    const std::string ws_id = "ws-" + crypto::randomUuidV4();
+    const std::string env_id = "env-" + crypto::randomUuidV4();
+    compat::WorkspaceEnvironment env;
+    env.id = env_id;
+    env.resources.push_back(compat::DirectoryResource{"dir", group.path});
+    env.created_at_iso = created;
+    env.updated_at_iso = created;
+    compat::WorkspaceRecord rec;
+    rec.id = ws_id;
+    rec.path = group.path;
+    rec.title = defaultTitle(group.path);
+    rec.default_environment_id = env_id;
+    rec.session_ids = std::move(session_ids);
+    rec.created_at_iso = created;
+    rec.updated_at_iso = created;
+    rec.created_at_ms = group.newest_ms;
+    rec.updated_at_ms = group.newest_ms;
+    snap.environments[env_id] = env;
+    snap.workspaces[ws_id] = rec;
+    path_of[ws_id] = group.path;
+    by_path[group.path] = ws_id;
+    for (const auto& sid : rec.session_ids) accounted[sid] = ws_id;
+  }
+
+  std::unordered_map<std::string, int64_t> group_rank;
+  for (const auto& group : groups) group_rank[group.path] = group.newest_ms;
+  std::unordered_map<std::string, size_t> prior_rank;
+  for (size_t i = 0; i < prior_ids.size(); ++i) prior_rank[prior_ids[i]] = i;
+  std::vector<std::string> ordered;
+  ordered.reserve(snap.workspaces.size());
+  for (const auto& [id, _] : snap.workspaces) ordered.push_back(id);
+  auto rank_of = [&](const std::string& id) -> int64_t {
+    const auto pit = path_of.find(id);
+    if (pit != path_of.end()) {
+      const auto git = group_rank.find(pit->second);
+      if (git != group_rank.end()) return git->second;
+    }
+    const auto wit = snap.workspaces.find(id);
+    return wit == snap.workspaces.end() ? 0 : compat::parseIso8601UtcMs(wit->second.created_at_iso);
+  };
+  std::sort(ordered.begin(), ordered.end(), [&](const std::string& a, const std::string& b) {
+    const int64_t ra = rank_of(a), rb = rank_of(b);
+    if (ra != rb) return ra > rb;
+    const size_t pa = prior_rank.contains(a) ? prior_rank.at(a) : std::numeric_limits<size_t>::max();
+    const size_t pb = prior_rank.contains(b) ? prior_rank.at(b) : std::numeric_limits<size_t>::max();
+    if (pa != pb) return pa < pb;
+    return a < b;
+  });
+  snap.workspace_ids = std::move(ordered);
+  snap.initialized = true;
+  if (auto wr = store_.save(snap); !wr) return wr.error();
   return Result<void>::success();
 }
 bool WorkspaceRegistry::isOpen() const { std::lock_guard<std::mutex> lk(mu_); return opened_; }
@@ -208,6 +370,108 @@ void WorkspaceRegistry::publishLocked(compat::WorkspaceSnapshot next, DomainChan
   snap_ = std::move(published);
   projected_dirty_ = true;
   handlers = takeHandlersLocked();
+}
+
+Result<std::optional<Workspace>> WorkspaceRegistry::initializeDefault(std::optional<std::string> directory) {
+  std::unique_lock<std::mutex> lk(mu_);
+  if (!opened_) return regError("WORKSPACE_REGISTRY_NOT_OPENED", "workspace registry is not opened");
+  // defaultWorkspaceId 是首次使用身份：存在时返回现有记录，记录已删除也不自动重建。
+  if (snap_->default_workspace_id.has_value()) {
+    const auto it = snap_->workspaces.find(*snap_->default_workspace_id);
+    if (it == snap_->workspaces.end()) return std::optional<Workspace>{};
+    return std::optional<Workspace>{filteredWorkspaceLocked(it->second)};
+  }
+  if (!snap_->ordered_workspace_ids.empty() || !snap_->workspaces.empty() ||
+      !snap_->archived_session_ids.empty()) {
+    return std::optional<Workspace>{};
+  }
+  if (session_manager_ && session_manager_->liveSessionCount() > 0) return std::optional<Workspace>{};
+
+  auto session_history_empty = [&]() -> Result<bool> {
+    if (session_store_) {
+      auto listed = session_store_->listSessions();
+      if (!listed) return listed.error();
+      return listed.value().empty();
+    }
+    compat::SessionStore sessions(sessions_root_);
+    auto listed = sessions.listSessions();
+    if (!listed) return listed.error();
+    return listed.value().empty();
+  };
+  auto history_before = session_history_empty();
+  if (!history_before) return history_before.error();
+  if (!history_before.value()) return std::optional<Workspace>{};
+
+  std::string requested;
+  if (directory.has_value()) {
+    requested = *directory;
+    if (requested.empty() || startsWith(requested, "ssh://")) {
+      return regError("workspace/invalid-path", "default workspace path must be a local directory: '" + requested + "'");
+    }
+  } else {
+    auto docs = compat::defaultWorkspaceDirectory();
+    if (!docs.has_value()) {
+      return Error::make(ErrorDomain::Io, "workspace/default-directory-unavailable",
+                         "system Documents directory is unavailable for the default workspace");
+    }
+    requested = utf8Path(*docs);
+  }
+  const std::filesystem::path requested_path = fsPath(requested);
+  if (!requested_path.is_absolute()) {
+    return regError("workspace/invalid-path", "default workspace path must be fully qualified: '" + requested + "'");
+  }
+  std::error_code ec;
+  std::filesystem::create_directories(requested_path, ec);
+  if (ec) {
+    return Error::make(ErrorDomain::Io, "workspace/default-directory-create-failed",
+                       "cannot create default workspace directory '" + requested + "': " + ec.message());
+  }
+  // 建目录期间可能出现新会话；与上游一致，复查为空后才注册默认工作区。
+  if (session_manager_ && session_manager_->liveSessionCount() > 0) return std::optional<Workspace>{};
+  auto history_after = session_history_empty();
+  if (!history_after) return history_after.error();
+  if (!history_after.value()) return std::optional<Workspace>{};
+
+  bool ok = false;
+  const std::string canonical = canonicalDirOrError(requested, ok);
+  if (!ok) {
+    return regError("workspace/invalid-path", "default workspace path must be an existing directory: '" + requested + "'");
+  }
+  auto next = fromSnapshot(*snap_);
+  Workspace w;
+  w.id = "ws-" + crypto::randomUuidV4();
+  w.title = requestedLeafTitle(utf8Path(requested_path.lexically_normal()));
+  const std::string now = nowIso();
+  w.created_at_iso = now;
+  w.updated_at_iso = now;
+  const std::string env_id = "env-" + crypto::randomUuidV4();
+  w.default_environment_id = env_id;
+  compat::WorkspaceEnvironment env;
+  env.id = env_id;
+  env.resources.push_back(compat::DirectoryResource{"dir", canonical});
+  env.created_at_iso = now;
+  env.updated_at_iso = now;
+  compat::WorkspaceRecord rec;
+  rec.id = w.id;
+  rec.path = canonical;
+  rec.title = w.title;
+  rec.default_environment_id = env_id;
+  rec.created_at_iso = now;
+  rec.updated_at_iso = now;
+  rec.created_at_ms = compat::parseIso8601UtcMs(now);
+  rec.updated_at_ms = rec.created_at_ms;
+  next.environments[env_id] = env;
+  next.workspaces[w.id] = rec;
+  next.initialized = true;
+  next.workspace_ids.insert(next.workspace_ids.begin(), w.id);
+  next.default_workspace_id = w.id;
+  if (auto wr = store_.save(next); !wr) return wr.error();
+  DomainChange change{"workspace", "add", w.id, env_id, "", 0};
+  std::vector<Handler> handlers;
+  publishLocked(next, change, handlers);
+  lk.unlock();
+  emitHandlers(handlers, change);
+  return std::optional<Workspace>{w};
 }
 
 Result<Workspace> WorkspaceRegistry::create(std::string path, std::optional<std::string> title) {

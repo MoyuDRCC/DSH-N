@@ -61,5 +61,5 @@ target_link_libraries(dsh_compat
     dsh_compile_flags
 )
 if (WIN32)
-  target_link_libraries(dsh_compat PRIVATE advapi32)
+  target_link_libraries(dsh_compat PRIVATE advapi32 shell32 ole32)
 endif()

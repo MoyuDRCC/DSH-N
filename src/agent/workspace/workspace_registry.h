@@ -79,6 +79,8 @@ class WorkspaceRegistry {
   compat::WorkspaceSnapshot compatSnapshot() const;
   dsh::Subscription subscribe(std::function<void(const DomainChange&)> handler);
 
+  // 上游首启语义：工作区、归档与持久化/活跃会话均为空时创建默认工作区（nullopt 用平台默认目录）
+  Result<std::optional<Workspace>> initializeDefault(std::optional<std::string> directory = std::nullopt);
   Result<Workspace> create(std::string path, std::optional<std::string> title = std::nullopt);
   Result<void> rename(std::string workspace_id, std::string title);
   Result<void> remove(std::string workspace_id);
@@ -116,6 +118,7 @@ class WorkspaceRegistry {
   Workspace filteredWorkspaceLocked(const Workspace& workspace) const;
   std::shared_ptr<const WorkspaceRegistrySnapshot> projectedSnapshotLocked() const;
   void pruneUnknownSessionsLocked(compat::WorkspaceRecord& record) const;
+  Result<void> bootstrapLocked(compat::WorkspaceSnapshot& snap);
 
   mutable std::mutex mu_;
   std::filesystem::path sessions_root_;

@@ -440,6 +440,15 @@ std::shared_ptr<AgentLoop> SessionManager::findLiveSession(std::string_view sess
   return nullptr;
 }
 
+size_t SessionManager::liveSessionCount() const {
+  std::scoped_lock lk(mu_);
+  size_t count = 0;
+  for (const auto& [_, e] : entries_) {
+    if (e.live_agent != nullptr) ++count;
+  }
+  return count;
+}
+
 std::optional<compat::SessionSummary> SessionManager::lookupAndCacheSummary(
     std::string_view session_id) const {
   if (session_id.empty() || !store_) return std::nullopt;
