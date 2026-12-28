@@ -2,6 +2,7 @@
 
 #include "agent/agent_loop.h"
 #include "agent/wakeup_driver.h"
+#include "base/event_bus.h"
 #include "compat/session_store.h"
 
 #include <condition_variable>
@@ -113,6 +114,8 @@ private:
   std::vector<EvictedResident> collectLruEvictionsLocked(size_t reserve = 0,
                                                          std::string_view exclude_session_id = {});
   void finishEvictionsUnlocked(std::vector<EvictedResident> evicted, bool publish_disposed);
+  void handleSessionStop(const std::vector<std::string>& session_ids);
+  void handleSessionDeleted(const std::vector<std::string>& session_ids);
   std::function<bool(std::string_view)> has_running_jobs_;
   std::shared_ptr<LeaseFence> lease_fence_;
 
@@ -133,6 +136,8 @@ private:
   std::unordered_set<std::wstring> in_flight_attaches_;
   mutable std::unordered_map<std::string, ResidentSessionEntry> entries_;
   std::list<std::string> lru_order_;  // front = 最近访问，back = 最久未访问
+  dsh::Subscription session_stop_sub_;
+  dsh::Subscription session_deleted_sub_;
 };
 
 }  // namespace dsh::agent

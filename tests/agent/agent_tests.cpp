@@ -4018,6 +4018,104 @@ void testWorkspaceRegistryOwnershipAndSessionFlags() {
   CHECK(reg.rename(aId, "A renamed").ok() && reg.snapshot()->workspaces.at(aId).title == "A renamed");
   sub.reset();
 }
+void testWorkspaceSessionDeletion() {
+  using namespace dsh;
+  TempDir h;
+  const auto dir = h.path / "proj";
+  std::filesystem::create_directories(dir);
+  const std::string cwd = utf::wideToUtf8(dir.wstring());
+  auto store = std::make_shared<compat::SessionStore>(h.path / "sessions");
+  auto bus = std::make_shared<EventBus>();
+  auto mgr = std::make_shared<agent::SessionManager>(store, nullptr, nullptr, nullptr, bus, 4);
+  auto reg = std::make_shared<agent::WorkspaceRegistry>(h.path);
+  CHECK(reg->open().ok());
+  reg->bindSessionRuntime(store, mgr, bus);
+  auto ws = reg->create(cwd, "W");
+  CHECK(ws.ok());
+  if (!ws.ok()) return;
+  const std::string ws_id = ws.value().id;
+  auto make_session = [&](const std::string& id, std::optional<std::string> origin,
+                          std::optional<std::string> parent) {
+    compat::SessionHeader hdr;
+    hdr.id = id;
+    hdr.cwd = cwd;
+    hdr.created_at_ms = 1730000000000LL;
+    hdr.is_seeded = false;
+    hdr.origin = std::move(origin);
+    hdr.parent_session = std::move(parent);
+    auto wh = store->createSession(hdr);
+    CHECK(wh.ok());
+    if (wh) wh.value().close();
+  };
+  make_session("root", std::nullopt, std::nullopt);
+  make_session("child-sub", std::string("subagent"), std::string("root"));
+  make_session("grand-side", std::string("side"), std::string("child-sub"));
+  make_session("side-child", std::string("side"), std::string("root"));
+  make_session("fork-child", std::nullopt, std::string("root"));
+  make_session("rewind-child", std::string("rewind"), std::string("root"));
+  make_session("other", std::nullopt, std::nullopt);
+  make_session("creator", std::nullopt, std::nullopt);
+  make_session("sub-of-creator", std::string("subagent"), std::string("creator"));
+  CHECK(reg->attachSession(ws_id, "root").ok());
+  CHECK(reg->attachSession(ws_id, "fork-child").ok());
+  CHECK(reg->attachSession(ws_id, "other").ok());
+  CHECK(reg->setSessionPinned("root", true).ok());
+  CHECK(reg->setSessionPinned("other", true).ok());
+  CHECK(reg->setSessionsArchived({"child-sub"}, true).ok());
+  // 预热 SessionManager 元数据缓存，验证 deleted 通知会彻底移除。
+  CHECK(mgr->findKnownHeader("child-sub").has_value());
+  std::vector<std::string> stop_ids;
+  std::vector<std::string> deleted_ids;
+  std::vector<agent::DomainChange> changes;
+  auto stop_sub = bus->subscribe<agent::WorkspaceSessionStopNotice>([&](const auto& n) { stop_ids = n.session_ids; });
+  auto del_sub = bus->subscribe<agent::WorkspaceSessionDeletedNotice>([&](const auto& n) { deleted_ids = n.session_ids; });
+  auto reg_sub = reg->subscribe([&](const agent::DomainChange& c) { changes.push_back(c); });
+  auto unknown = reg->deleteSession("nope");
+  CHECK(!unknown.ok() && unknown.error().code == "WORKSPACE_UNKNOWN_SESSION");
+  auto origin_err = reg->deleteSession("sub-of-creator");
+  CHECK(!origin_err.ok() && origin_err.error().code == "WORKSPACE_SESSION_DELETE_ORIGIN");
+  CHECK(store->statSession("sub-of-creator").value().has_value());
+  auto deleted = reg->deleteSession("root");
+  CHECK(deleted.ok());
+  const std::vector<std::string> expected{"root", "child-sub", "grand-side", "side-child"};
+  if (deleted) {
+    CHECK(deleted.value().size() == expected.size());
+    CHECK(!deleted.value().empty() && deleted.value().front() == "root");
+    std::unordered_set<std::string> got(deleted.value().begin(), deleted.value().end());
+    for (const auto& id : expected) CHECK(got.contains(id));
+  }
+  CHECK(stop_ids.size() == expected.size());
+  CHECK(deleted_ids.size() == expected.size());
+  CHECK(!changes.empty() && changes.back().kind == "sessions" && changes.back().action == "delete");
+  for (const auto& id : expected) {
+    auto st = store->statSession(id);
+    CHECK(st.ok() && !st.value().has_value());
+  }
+  CHECK(store->statSession("fork-child").value().has_value());
+  CHECK(store->statSession("rewind-child").value().has_value());
+  CHECK(store->statSession("other").value().has_value());
+  CHECK(store->statSession("creator").value().has_value());
+  CHECK(!mgr->findKnownHeader("child-sub").has_value());
+  auto snap = reg->snapshot();
+  const auto& ws_sessions = snap->workspaces.at(ws_id).session_ids;
+  CHECK(std::find(ws_sessions.begin(), ws_sessions.end(), "root") == ws_sessions.end());
+  CHECK(std::find(ws_sessions.begin(), ws_sessions.end(), "fork-child") != ws_sessions.end());
+  CHECK(std::find(ws_sessions.begin(), ws_sessions.end(), "other") != ws_sessions.end());
+  CHECK(std::find(snap->archived_session_ids.begin(), snap->archived_session_ids.end(), "child-sub") == snap->archived_session_ids.end());
+  CHECK(snap->pinned_session_ids == std::vector<std::string>({"other"}));
+  auto creator_deleted = reg->deleteSession("creator");
+  CHECK(creator_deleted.ok());
+  CHECK(store->statSession("sub-of-creator").value().has_value() == false);
+  stop_sub.reset();
+  del_sub.reset();
+  reg_sub.reset();
+  TempDir h2;
+  agent::WorkspaceRegistry unbound(h2.path);
+  CHECK(unbound.open().ok());
+  auto unsupported = unbound.deleteSession("root");
+  CHECK(!unsupported.ok() && unsupported.error().code == "WORKSPACE_SESSION_DELETE_UNSUPPORTED");
+}
+
 }  // namespace
 
 int main() {
@@ -4035,6 +4133,7 @@ int main() {
   testInboxAtomicSteerAndMultimodalSnapshot();
   testWorkspaceV3StorageAndRegistry();
   testWorkspaceRegistryOwnershipAndSessionFlags();
+  testWorkspaceSessionDeletion();
   testSessionCreatedNoticeCreatorWorkspace();
   testEnvironmentChangeFollowAndDirectoryAuthorization();
   testSubagentCreatorEnvironmentIsLive();

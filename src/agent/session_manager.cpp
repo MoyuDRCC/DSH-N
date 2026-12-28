@@ -33,6 +33,12 @@ SessionManager::SessionManager(std::shared_ptr<compat::SessionStore> store,
       }
     });
   }
+  if (bus_) {
+    session_stop_sub_ = bus_->subscribe<WorkspaceSessionStopNotice>(
+        [this](const WorkspaceSessionStopNotice& ev) { handleSessionStop(ev.session_ids); });
+    session_deleted_sub_ = bus_->subscribe<WorkspaceSessionDeletedNotice>(
+        [this](const WorkspaceSessionDeletedNotice& ev) { handleSessionDeleted(ev.session_ids); });
+  }
 }
 
 void SessionManager::setRunningJobCheck(std::function<bool(std::string_view)> check) {
@@ -931,6 +937,48 @@ void SessionManager::finishEvictionsUnlocked(std::vector<EvictedResident> evicte
     for (const auto& sid : disposed_ids) {
       bus_->publish(SessionDisposedNotice{sid});
     }
+  }
+}
+
+void SessionManager::handleSessionStop(const std::vector<std::string>& session_ids) {
+  // 先释放管理器持有的 loop 引用并取消运行，外部持有者随后释放后写租约才归还给删除预留。
+  for (const auto& sid : session_ids) {
+    std::shared_ptr<AgentLoop> loop;
+    {
+      std::scoped_lock lk(mu_);
+      auto it = entries_.find(sid);
+      if (it != entries_.end()) {
+        loop = std::move(it->second.live_agent);
+        it->second.live_agent.reset();
+        it->second.cold_log.reset();
+        it->second.state = ResidencyState::MetadataOnly;
+        lru_order_.remove(sid);
+      }
+    }
+    if (loop) loop->cancel({AgentCancelCause::Kind::Disposed, "session deleted"}, /*keep_inbox=*/true);
+    loop.reset();
+  }
+  if (bus_) {
+    for (const auto& sid : session_ids) bus_->publish(SessionDisposedNotice{sid});
+  }
+}
+
+void SessionManager::handleSessionDeleted(const std::vector<std::string>& session_ids) {
+  std::vector<std::shared_ptr<AgentLoop>> loops;
+  {
+    std::scoped_lock lk(mu_);
+    for (const auto& sid : session_ids) {
+      auto it = entries_.find(sid);
+      if (it == entries_.end()) continue;
+      if (it->second.live_agent) loops.push_back(std::move(it->second.live_agent));
+      entries_.erase(it);
+      lru_order_.remove(sid);
+    }
+  }
+  // 正常流程 stop 已取消并发布销毁通知；这里仅兜底释放仍存活的 loop。
+  for (auto& loop : loops) {
+    if (loop) loop->cancel({AgentCancelCause::Kind::Disposed, "session deleted"}, /*keep_inbox=*/true);
+    loop.reset();
   }
 }
 

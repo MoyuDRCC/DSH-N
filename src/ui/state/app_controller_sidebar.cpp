@@ -1003,4 +1003,127 @@ void AppController::setSessionArchived(const std::string& session_id, bool archi
   notifyUiChanged();
 }
 
+void AppController::requestDeleteSession(const std::string& session_id) {
+  if (session_id.empty()) return;
+  std::wstring title = utf::utf8ToWide(session_id);
+  bool found = false;
+  for (const auto& r : sessions_) {
+    if (r.id == session_id) {
+      if (r.blank) return;
+      title = r.title;
+      found = true;
+      break;
+    }
+  }
+  if (!found) return;
+  std::vector<std::wstring> active_sched_titles;
+  if (schedule_service_) {
+    for (const auto& t : schedule_service_->activeTasksForSession(session_id)) {
+      active_sched_titles.push_back(utf::utf8ToWide(!t.title.empty() ? t.title : t.prompt));
+    }
+  }
+  SidebarActionModal modal;
+  modal.kind = SidebarModalKind::ConfirmDeleteSession;
+  modal.target_id = session_id;
+  modal.current_name = std::move(title);
+  modal.has_running = isSessionRunningLive(session_id);
+  modal.active_schedule_titles = std::move(active_sched_titles);
+  sidebar_action_modal_ = std::move(modal);
+  notifyUiChanged();
+}
+
+void AppController::confirmDeleteSession() {
+  const std::string sid = sidebar_action_modal_.target_id;
+  sidebar_action_modal_ = {};
+  if (sid.empty()) {
+    notifyUiChanged();
+    return;
+  }
+  if (!workspace_registry_) {
+    showSidebarToast(std::wstring(tr(L"会话存储不可用", L"Session store unavailable")), ToastTone::Warning);
+    notifyUiChanged();
+    return;
+  }
+  std::vector<std::string> schedule_ids;
+  if (schedule_service_) {
+    for (const auto& t : schedule_service_->activeTasksForSession(sid)) schedule_ids.push_back(t.id);
+  }
+  // 先请求停止前台运行，删除编排在后台等待写占用释放后移走历史。
+  stopSessionById(sid, "deleted by user");
+  auto self = shared_from_this();
+  auto registry = workspace_registry_;
+  pool_.post([self, registry, sid, schedule_ids = std::move(schedule_ids)]() mutable {
+    auto res = registry->deleteSession(sid);
+    std::vector<std::string> gone;
+    std::string err;
+    if (res) {
+      gone = std::move(res.value());
+    } else {
+      err = res.error().message;
+    }
+    self->postUi([self, gone = std::move(gone), err = std::move(err),
+                  schedule_ids = std::move(schedule_ids)]() mutable {
+      if (self->shut_down_.load(std::memory_order_acquire)) return;
+      if (!gone.empty()) self->removeDeletedSessionRows(gone);
+      for (const auto& tid : schedule_ids) {
+        (void)self->dock_state_.closeScheduleTaskTab(tid);
+        if (self->selected_schedule_id_ == tid) self->selected_schedule_id_.clear();
+        if (self->schedule_draft_store_) self->schedule_draft_store_->erase(tid);
+      }
+      self->syncScheduledItemsFromService();
+      self->refreshWorkspaceStateFromRegistry();
+      self->bumpSidebarSearchRev();
+      if (!err.empty()) {
+        self->showSidebarToast(utf::utf8ToWide(err), ToastTone::Warning);
+      } else {
+        self->showSidebarToast(std::wstring(self->tr(L"已永久删除会话", L"Session permanently deleted")),
+                               ToastTone::Success);
+      }
+      self->notifyUiChanged();
+    }, el::PostScope::Recompose);
+  });
+}
+
+void AppController::removeDeletedSessionRows(const std::vector<std::string>& session_ids) {
+  if (session_ids.empty()) return;
+  std::unordered_set<std::string> dead(session_ids.begin(), session_ids.end());
+  // 若被删的是当前活跃会话，先移除行并复用新建会话路径重置主区；被删草稿随后丢弃。
+  const bool active_deleted = dead.contains(active_session_id_);
+  for (auto it = sessions_.begin(); it != sessions_.end();) {
+    if (dead.contains(it->id)) it = sessions_.erase(it);
+    else ++it;
+  }
+  {
+    std::lock_guard<std::mutex> lk(archived_sessions_sync_->mu);
+    for (const auto& id : session_ids) archived_sessions_sync_->ids.erase(id);
+  }
+  bool config_changed = false;
+  config_changed |= active_deleted;
+  for (const auto& id : session_ids) {
+    (void)dock_state_.closeSessionTab(id);
+    send_error_notices_.erase(id);
+    session_drafts_.erase(id);
+    if (reveal_session_id_ == id) reveal_session_id_.clear();
+    if (reveal_flash_session_id_ == id) {
+      reveal_flash_session_id_.clear();
+      reveal_flash_start_ms_ = -1.0;
+    }
+    auto& unread = config_.unread_session_ids;
+    const auto before = unread.size();
+    unread.erase(std::remove(unread.begin(), unread.end(), id), unread.end());
+    if (unread.size() != before) config_changed = true;
+  }
+  if (active_deleted) {
+    createNewSession();
+    for (const auto& id : session_ids) session_drafts_.erase(id);
+  }
+  if (config_changed) {
+    persistConfigAsync();
+    persistUiPrefsJsonAsync();
+  }
+  refreshWorkspaceStateFromRegistry();
+  bumpSidebarSearchRev();
+  notifyUiChanged();
+}
+
 }  // namespace dsh::ui

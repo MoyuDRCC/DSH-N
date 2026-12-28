@@ -1,11 +1,14 @@
 #include "agent/workspace/workspace_registry.h"
 
+#include "agent/agent_hooks.h"
+#include "agent/session_manager.h"
 #include "base/crypto.h"
 #include "base/utf.h"
 #include "compat/session_store.h"
 
 #include <algorithm>
 #include <chrono>
+#include <thread>
 #include <unordered_set>
 
 namespace dsh::agent {
@@ -530,6 +533,187 @@ std::optional<Environment> WorkspaceRegistry::environment(std::string_view env_i
   auto it = snap_->environments.find(std::string(env_id));
   if (it == snap_->environments.end()) return std::nullopt;
   return it->second;
+}
+
+void WorkspaceRegistry::bindSessionRuntime(std::shared_ptr<compat::SessionStore> store,
+                                            std::shared_ptr<SessionManager> session_manager,
+                                            std::shared_ptr<EventBus> bus) {
+  std::lock_guard<std::mutex> lk(mu_);
+  session_store_ = std::move(store);
+  session_manager_ = std::move(session_manager);
+  runtime_bus_ = std::move(bus);
+}
+
+Result<std::vector<std::string>> WorkspaceRegistry::deleteSession(const std::string& root_id) {
+  // 删除串行执行，避免两次删除交错持有预留或并发改名同一会话目录。
+  std::unique_lock<std::mutex> delete_lk(delete_mu_);
+  std::shared_ptr<compat::SessionStore> store;
+  std::shared_ptr<SessionManager> mgr;
+  std::shared_ptr<EventBus> bus;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    store = session_store_;
+    mgr = session_manager_;
+    bus = runtime_bus_;
+  }
+  if (!store || !mgr || !bus) {
+    return regError("WORKSPACE_SESSION_DELETE_UNSUPPORTED",
+                    "Session deletion requires a bound session runtime");
+  }
+  if (root_id.empty()) return regError("WORKSPACE_UNKNOWN_SESSION", "Session id is empty");
+  auto root_header = mgr->findKnownHeader(root_id);
+  if (!root_header.has_value()) {
+    return regError("WORKSPACE_UNKNOWN_SESSION", "Session not found: " + root_id);
+  }
+  // 子代理仍属于存活的创建者时不能单独删除，必须先删除父会话或其创建者已不存在。
+  if (root_header->origin.has_value() && *root_header->origin == "subagent" &&
+      root_header->parent_session.has_value() && !root_header->parent_session->empty() &&
+      mgr->findKnownHeader(*root_header->parent_session).has_value()) {
+    return regError("WORKSPACE_SESSION_DELETE_ORIGIN",
+                    "Cannot delete a subagent session whose creator still exists: " + root_id);
+  }
+  auto listed = store->listSessions();
+  if (!listed) return listed.error();
+  std::vector<compat::SessionHeader> headers;
+  headers.reserve(listed.value().size() + 1);
+  bool root_stored = false;
+  for (const auto& s : listed.value()) {
+    headers.push_back(s.header);
+    if (s.header.id == root_id) root_stored = true;
+  }
+  if (!root_stored) headers.push_back(*root_header);
+  // 删除集：root 先，再沿 parentSession 广度优先收集 origin 为 subagent/side 的后代；普通 fork/rewind 不收。
+  std::unordered_map<std::string, std::vector<std::string>> children;
+  for (const auto& h : headers) {
+    if (!h.parent_session.has_value() || h.parent_session->empty()) continue;
+    if (!h.origin.has_value() || (*h.origin != "subagent" && *h.origin != "side")) continue;
+    children[*h.parent_session].push_back(h.id);
+  }
+  std::vector<std::string> ids;
+  std::unordered_set<std::string> seen;
+  ids.push_back(root_id);
+  seen.insert(root_id);
+  for (size_t i = 0; i < ids.size(); ++i) {
+    auto it = children.find(ids[i]);
+    if (it == children.end()) continue;
+    for (const auto& child : it->second) {
+      if (seen.insert(child).second) ids.push_back(child);
+    }
+  }
+
+  // 广播停止通知：会话管理器取消活跃 loop 并释放自身引用，日程服务停止指向它们的任务。
+  bus->publish(WorkspaceSessionStopNotice{ids});
+
+  // 逐个预留写占用；本进程占用可重试至 3000ms 截止，跨进程锁冲突立即失败。
+  std::vector<compat::SessionDeletionReservation> reservations;
+  reservations.reserve(ids.size());
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+  for (const auto& sid : ids) {
+    for (;;) {
+      auto res = store->reserveDeletion(sid);
+      if (res) {
+        reservations.push_back(std::move(res.value()));
+        break;
+      }
+      const auto& err = res.error();
+      if (err.code == "SESSION_ALREADY_OWNED" && err.retryable) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+          return Error::make(ErrorDomain::LockContention, "WORKSPACE_SESSION_RELEASE_TIMEOUT",
+                             "Timed out waiting for session to release: " + sid);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        continue;
+      }
+      return err;
+    }
+  }
+  if (!store->findSessionById(root_id).has_value()) {
+    return regError("WORKSPACE_UNKNOWN_SESSION", "Session not found: " + root_id);
+  }
+
+  // 逆序移除历史（后代优先）；首个失败即停止后续移除，已移走的仍从注册表清理。
+  bool delete_failed = false;
+  std::string delete_failure;
+  for (size_t i = ids.size(); i-- > 0;) {
+    auto res = reservations[i].deleteHistory();
+    if (!res) {
+      delete_failed = true;
+      delete_failure = res.error().message;
+      break;
+    }
+  }
+  std::vector<std::string> gone;
+  std::vector<std::string> remaining;
+  for (const auto& sid : ids) {
+    auto st = store->statSession(sid);
+    if (st && !st.value().has_value()) {
+      gone.push_back(sid);
+    } else {
+      remaining.push_back(sid);
+    }
+  }
+  for (auto& res : reservations) res.release();
+  reservations.clear();
+
+  std::vector<Handler> handlers;
+  DomainChange change;
+  bool save_failed = false;
+  std::string save_failure;
+  if (!gone.empty()) {
+    std::unique_lock<std::mutex> lk(mu_);
+    auto next = fromSnapshot(*snap_);
+    std::unordered_set<std::string> gone_set(gone.begin(), gone.end());
+    bool changed = false;
+    for (auto& [_, rec] : next.workspaces) {
+      const auto before = rec.session_ids.size();
+      rec.session_ids.erase(std::remove_if(rec.session_ids.begin(), rec.session_ids.end(),
+                                           [&](const std::string& sid) { return gone_set.contains(sid); }),
+                            rec.session_ids.end());
+      if (rec.session_ids.size() != before) {
+        changed = true;
+        rec.updated_at_iso = nowIso();
+        rec.updated_at_ms = compat::parseIso8601UtcMs(rec.updated_at_iso);
+      }
+    }
+    auto erase_ids = [&](std::vector<std::string>& v) {
+      const auto before = v.size();
+      v.erase(std::remove_if(v.begin(), v.end(),
+                             [&](const std::string& sid) { return gone_set.contains(sid); }),
+              v.end());
+      if (v.size() != before) changed = true;
+    };
+    erase_ids(next.archived_session_ids);
+    erase_ids(next.pinned_session_ids);
+    for (const auto& sid : gone) known_session_ids_.erase(sid);
+    projected_dirty_ = true;
+    if (changed) {
+      if (auto wr = store_.save(next); !wr) {
+        save_failed = true;
+        save_failure = wr.error().message;
+      }
+    }
+    change = DomainChange{"sessions", "delete", "", "", gone.front(), 0};
+    publishLocked(std::move(next), change, handlers);
+    lk.unlock();
+    emitHandlers(handlers, change);
+  }
+  if (!gone.empty()) bus->publish(WorkspaceSessionDeletedNotice{gone});
+
+  if (delete_failed || !remaining.empty() || save_failed) {
+    std::string msg = "Session deletion incomplete";
+    if (delete_failed && !delete_failure.empty()) msg += ": " + delete_failure;
+    if (!remaining.empty()) {
+      msg += " (remaining: ";
+      for (size_t i = 0; i < remaining.size(); ++i) {
+        if (i) msg += ", ";
+        msg += remaining[i];
+      }
+      msg += ")";
+    }
+    if (save_failed) msg += "; workspace registry save failed: " + save_failure;
+    return Error::make(ErrorDomain::Io, "WORKSPACE_SESSION_DELETE_FAILED", msg);
+  }
+  return ids;
 }
 
 }  // namespace dsh::agent

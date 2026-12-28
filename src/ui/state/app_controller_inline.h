@@ -621,6 +621,7 @@ private:
   Subscription bg_turn_state_sub_;
   Subscription subagent_lifecycle_sub_;
   Subscription plugin_state_changed_sub_;
+  Subscription workspace_session_deleted_sub_;
 
   bool sidebar_open_ = true;
   bool sidebar_search_open_ = false;

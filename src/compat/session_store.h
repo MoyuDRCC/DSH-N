@@ -88,6 +88,27 @@ struct SessionPersistenceSnapshot {
   std::filesystem::path log_path;
 };
 
+// 永久删除预留：持有进程内写占用与跨进程写租约；deleteHistory 原子改名移走历史，析构自动释放。
+class SessionDeletionReservation {
+public:
+  SessionDeletionReservation() = default;
+  ~SessionDeletionReservation();
+  SessionDeletionReservation(const SessionDeletionReservation&) = delete;
+  SessionDeletionReservation& operator=(const SessionDeletionReservation&) = delete;
+  SessionDeletionReservation(SessionDeletionReservation&& other) noexcept;
+  SessionDeletionReservation& operator=(SessionDeletionReservation&& other) noexcept;
+
+  // 移走已预留会话的历史；成功后该会话对 stat/list/open 均不可见，重复调用返回错误。
+  Result<void> deleteHistory();
+  void release() noexcept;
+  bool valid() const noexcept;
+
+private:
+  friend class SessionStore;
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
 // 已持有 Protocol B 写租约的活跃会话写句柄
 class SessionWriteHandle {
 public:
@@ -141,6 +162,9 @@ public:
   // 点查/列举带 opaque revision 的持久化快照，供派生缓存比较，不打开或拥有会话。
   Result<std::optional<SessionPersistenceSnapshot>> statSession(std::string_view session_id) const;
   Result<std::vector<SessionPersistenceSnapshot>> listSessionSnapshots() const;
+
+  // 永久删除：预留会话的进程内占用与写租约，成功后可 deleteHistory 移走历史。
+  Result<SessionDeletionReservation> reserveDeletion(std::string_view session_id);
 
   // 仅读取首帧 Header 快速列举所有会话（零全文件解压）
   Result<std::vector<SessionSummary>> listSessions() const;
@@ -232,6 +256,8 @@ public:
   static nlohmann::json serializeEvent(const SessionEvent& ev);
 
 private:
+  friend class SessionWriteHandle;
+  friend class SessionDeletionReservation;
   struct MemoEntry {
     std::filesystem::path path;
     uint64_t file_size = 0;

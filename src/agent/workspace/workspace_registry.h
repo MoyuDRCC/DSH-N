@@ -16,7 +16,11 @@
 #include <unordered_set>
 #include <vector>
 
+namespace dsh::compat { class SessionStore; }
+
 namespace dsh::agent {
+
+class SessionManager;
 
 struct DirectoryResource { std::string kind = "dir"; std::string path; };
 struct Environment {
@@ -90,6 +94,13 @@ class WorkspaceRegistry {
   Result<Environment> updateEnvironment(std::string env_id, std::vector<DirectoryResource> resources);
   Result<ResourceCheck> checkResources(const std::vector<DirectoryResource>& resources);
 
+  // 绑定会话运行时（会话存储、会话管理器、事件总线），供永久删除编排使用。
+  void bindSessionRuntime(std::shared_ptr<compat::SessionStore> store,
+                          std::shared_ptr<SessionManager> session_manager,
+                          std::shared_ptr<EventBus> bus);
+  // 永久删除一个会话及其 subagent/side 后代：先停止、预留写占用，再移除历史与注册表引用。
+  Result<std::vector<std::string>> deleteSession(const std::string& root_id);
+
   std::optional<Workspace> resolveBySession(std::string_view session_id) const;
   std::optional<Workspace> resolveByPath(std::string_view path) const;
   std::vector<Workspace> findByMainDirectory(std::string_view path) const;
@@ -118,6 +129,10 @@ class WorkspaceRegistry {
   std::unordered_set<std::string> known_session_ids_;
   uint64_t next_subscription_id_ = 1;
   std::unordered_map<uint64_t, Handler> handlers_;
+  std::mutex delete_mu_;
+  std::shared_ptr<compat::SessionStore> session_store_;
+  std::shared_ptr<SessionManager> session_manager_;
+  std::shared_ptr<EventBus> runtime_bus_;
 };
 
 std::string mainDirectoryOf(const Environment& env);

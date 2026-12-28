@@ -285,6 +285,85 @@ void testSessionStoreV4AndRecovery() {
       CHECK(has1 && has2);
     }
   }
+
+  // 永久删除预留：占用互斥、跨进程租约冲突、原子改名与残留清理
+  {
+    SessionHeader dh;
+    dh.id = "del-res-root";
+    dh.cwd = "C:\\workspace\\del";
+    dh.created_at_ms = 1730000002000LL;
+    auto created = store.createSession(dh);
+    CHECK(created.ok());
+    std::filesystem::path ddir;
+    if (created) {
+      ddir = created.value().logPath().parent_path();
+      created.value().close();
+    }
+    auto held = store.reserveDeletion("del-res-root");
+    CHECK(held.ok());
+    if (held) {
+      auto while_held = store.createSession(dh);
+      CHECK(!while_held.ok() && while_held.error().code == "SESSION_ALREADY_OWNED" && while_held.error().retryable);
+      auto again_res = store.reserveDeletion("del-res-root");
+      CHECK(!again_res.ok() && again_res.error().code == "SESSION_ALREADY_OWNED" && again_res.error().retryable);
+      CHECK(held.value().deleteHistory().ok());
+      CHECK(!held.value().valid());
+      auto again_del = held.value().deleteHistory();
+      CHECK(!again_del.ok() && again_del.error().code == "SESSION_DELETION_RESERVATION_ENDED");
+      auto gone = store.statSession("del-res-root");
+      CHECK(gone.ok() && !gone.value().has_value());
+      CHECK(!store.findSessionById("del-res-root").has_value());
+      CHECK(!std::filesystem::exists(ddir));
+      bool residue = false;
+      if (ddir.has_parent_path() && std::filesystem::exists(ddir.parent_path())) {
+        for (const auto& e : std::filesystem::directory_iterator(ddir.parent_path())) {
+          if (e.path().filename().string().find("~deleting-") != std::string::npos) residue = true;
+        }
+      }
+      CHECK(!residue);
+    }
+  }
+  {
+    SessionHeader dh;
+    dh.id = "del-writer";
+    dh.cwd = "C:\\workspace\\del";
+    dh.created_at_ms = 1730000003000LL;
+    auto created = store.createSession(dh);
+    CHECK(created.ok());
+    if (created) {
+      auto busy = store.reserveDeletion("del-writer");
+      CHECK(!busy.ok() && busy.error().code == "SESSION_ALREADY_OWNED" && busy.error().retryable);
+      const auto sdir = created.value().logPath().parent_path();
+      created.value().close();
+      auto lease = SessionWriteLease::tryAcquire(sdir);
+      CHECK(lease.ok());
+      auto locked = store.reserveDeletion("del-writer");
+      CHECK(!locked.ok() && locked.error().code == "SESSION_ALREADY_OWNED" && !locked.error().retryable);
+      if (lease) lease.value().release();
+      auto res = store.reserveDeletion("del-writer");
+      CHECK(res.ok());
+      if (res) CHECK(res.value().deleteHistory().ok());
+    }
+  }
+  {
+    auto ghost = store.reserveDeletion("del-ghost");
+    CHECK(ghost.ok());
+    SessionHeader gh;
+    gh.id = "del-ghost";
+    gh.cwd = "C:\\workspace\\del";
+    auto blocked = store.createSession(gh);
+    CHECK(!blocked.ok() && blocked.error().code == "SESSION_ALREADY_OWNED" && blocked.error().retryable);
+    if (ghost) {
+      ghost.value().release();
+      CHECK(!ghost.value().valid());
+    }
+    auto allowed = store.createSession(gh);
+    CHECK(allowed.ok());
+    if (allowed) allowed.value().close();
+    auto ghost2 = store.reserveDeletion("del-ghost");
+    CHECK(ghost2.ok());
+    if (ghost2) CHECK(ghost2.value().deleteHistory().ok());
+  }
 }
 
 void testWorkspaceStorageAndCredentials() {

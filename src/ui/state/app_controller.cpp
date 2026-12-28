@@ -137,6 +137,7 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
   slash_commands_ = std::make_shared<agent::SlashCommandRegistry>();
   session_mgr_ = std::make_shared<agent::SessionManager>(
       session_store_, providers_, tools_, att_store_, bus_, 1);
+  workspace_registry_->bindSessionRuntime(session_store_, session_mgr_, bus_);
   session_mgr_->setRunningJobCheck([](std::string_view sid) {
     const auto jobs = exec::BackgroundJobManager::shared().listJobs(sid);
     return std::any_of(jobs.begin(), jobs.end(), [](const auto& job) { return job.isRunning(); });
@@ -304,6 +305,15 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
         exec::BackgroundJobManager::shared().killSessionJobs(ev.session_id);
         exec::purgeOfficeOutputsForSession(home, ev.session_id);
         if (gate) gate->clearSessionAlwaysAllow(ev.session_id);
+      });
+  workspace_session_deleted_sub_ = bus_->subscribe<agent::WorkspaceSessionDeletedNotice>(
+      [this, ui_alive](const agent::WorkspaceSessionDeletedNotice& ev) {
+        if (!ui_alive->load(std::memory_order_acquire)) return;
+        const auto ids = ev.session_ids;
+        postUi([this, ui_alive, ids]() {
+          if (!ui_alive->load(std::memory_order_acquire)) return;
+          removeDeletedSessionRows(ids);
+        }, el::PostScope::Recompose);
       });
   session_created_sub_ = bus_->subscribe<agent::SessionCreatedNotice>(
       [this, ui_alive](const agent::SessionCreatedNotice& ev) {
@@ -496,6 +506,7 @@ void AppController::shutdown() {
   session_created_sub_.reset();
   schedules_changed_sub_.reset();
   session_disposed_sub_.reset();
+  workspace_session_deleted_sub_.reset();
   plugin_state_changed_sub_.reset();
   if (auto* plat = el::platformOrNull()) {
     plat->setSystemPreferencesChangedHandler(nullptr);

@@ -251,6 +251,7 @@ private:
   std::shared_ptr<SubGuard> sub_guard_ = std::make_shared<SubGuard>();
   Subscription bg_turn_sub_;
   Subscription sess_event_sub_;
+  Subscription session_stop_sub_;
 
   mutable std::mutex mu_;
   std::condition_variable cv_;

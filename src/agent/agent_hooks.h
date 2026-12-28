@@ -134,6 +134,15 @@ struct SessionDisposedNotice {
   std::string session_id;
 };
 
+// 工作区永久删除广播：先请求停止集合内会话的写入/运行，再在释放写占用后移走历史。
+struct WorkspaceSessionStopNotice {
+  std::vector<std::string> session_ids;
+};
+// 工作区永久删除完成广播：携带历史已真正移除的会话 id 集合。
+struct WorkspaceSessionDeletedNotice {
+  std::vector<std::string> session_ids;
+};
+
 // 会话标题更新事件（供动态标题插件通知 UI 刷新会话列表）
 struct SessionTitleUpdatedNotice {
   std::string session_id;

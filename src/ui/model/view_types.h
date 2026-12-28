@@ -33,6 +33,7 @@ enum class SidebarModalKind : uint8_t {
   EditWorkspace = 1,
   DeleteWorkspace = 2,
   ConfirmStopArchive = 3,
+  ConfirmDeleteSession = 4,
 };
 
 struct SidebarDirectoryEntry {

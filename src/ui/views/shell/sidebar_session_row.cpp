@@ -183,6 +183,7 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
     else if (cmd == L"unread") ctrl->toggleSessionUnread(sid);
     else if (cmd == L"fork") ctrl->forkSessionById(sid);
     else if (cmd == L"copy_id") ctrl->copySessionId(sid);
+    else if (cmd == L"delete") ctrl->requestDeleteSession(sid);
     else if (cmd == L"archive") {
       if (is_arch) ctrl->setSessionArchived(sid, false);
       else ctrl->requestArchiveSession(sid);
@@ -242,6 +243,8 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                                        : std::wstring(ctrl->tr(L"归档会话", L"Archive session")),
                           row.archived ? DshIcon::Unarchive : DshIcon::ArchiveBox, true, false,
                           row.archived ? std::wstring{} : frame_ctx.sc_archive});
+    row_specs->push_back({L"delete", std::wstring(ctrl->tr(L"删除会话", L"Delete session")),
+                          DshIcon::Trash, true, true, {}, false});
     fillDropdownAndContextItems(*row_specs, nullptr, &ctx_items);
   }
 

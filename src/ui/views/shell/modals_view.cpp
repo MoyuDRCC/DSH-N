@@ -790,6 +790,94 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
         });
       });
 
+  el::ui::DialogProps ddp;
+  ddp.title = ctrl->tr(L"永久删除会话", L"Delete session permanently");
+  ddp.width = 420.f;
+  ddp.titleWeight = 500;
+  ddp.onClose = [ctrl]() { ctrl->closeSidebarActionModal(); };
+  el::ui::Dialog(
+      ddp,
+      [&]() {
+        el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
+          const bool has_run = sm.has_running;
+          const bool has_sched = !sm.active_schedule_titles.empty();
+          std::wstring msg;
+          if (ctrl->isEnglish()) {
+            msg = L"Permanently delete \"" + sm.current_name +
+                  L"\" and its subagent or side-chat histories? This cannot be undone.";
+            if (has_run && has_sched) {
+              msg += L" The running turn will be stopped and its active automations removed.";
+            } else if (has_run) {
+              msg += L" The running turn will be stopped first.";
+            } else if (has_sched) {
+              msg += L" Its active automations will be removed.";
+            }
+          } else {
+            msg = L"将永久删除「" + sm.current_name +
+                  L"」及其子代理、侧边对话的历史记录，且无法恢复。";
+            if (has_run && has_sched) {
+              msg += L"运行中的任务会被停止，相关自动化任务也会被移除。";
+            } else if (has_run) {
+              msg += L"运行中的任务会先被停止。";
+            } else if (has_sched) {
+              msg += L"关联的自动化任务也会被移除。";
+            }
+          }
+          el::ui::Text(el::ui::TextProps{msg, el::Tk::kFontBase, el::Tk::kColorTextPrimary},
+                       el::Mod().fillMaxWidth());
+          if (has_sched) {
+            el::ui::Column(
+                el::Mod()
+                    .fillMaxWidth()
+                    .padding(10.f, 8.f)
+                    .gapSize(4.f)
+                    .background(pal.bg_module_platform)
+                    .radius(8.f),
+                [&]() {
+                  const size_t show_n = std::min<size_t>(sm.active_schedule_titles.size(), 4u);
+                  for (size_t i = 0; i < show_n; ++i) {
+                    el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
+                      renderDshIcon(DshIcon::CalendarClock, 12.f, pal.text_secondary);
+                      el::FontSpec tf = el::Tok::font(el::Tk::kFontBase);
+                      tf.size = 12.f;
+                      el::ui::TextProps tp{sm.active_schedule_titles[i], el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                      tp.fontSpec = &tf;
+                      tp.maxLines = 1;
+                      tp.ellipsis = true;
+                      el::ui::Text(tp, el::Mod().growWeight(1.f));
+                    });
+                  }
+                  if (sm.active_schedule_titles.size() > show_n) {
+                    const size_t more = sm.active_schedule_titles.size() - show_n;
+                    el::FontSpec mf = el::Tok::font(el::Tk::kFontBase);
+                    mf.size = 11.5f;
+                    const std::wstring more_s =
+                        ctrl->isEnglish() ? (L"and " + std::to_wstring(more) + L" more")
+                                          : (L"另有 " + std::to_wstring(more) + L" 个自动化任务");
+                    el::ui::TextProps mp{more_s, el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+                    mp.fontSpec = &mf;
+                    el::ui::Text(mp);
+                  }
+                });
+          }
+        });
+      },
+      sm.kind == SidebarModalKind::ConfirmDeleteSession,
+      [&]() {
+        el::ui::Row(el::Mod().gapSize(8.f), [&]() {
+          el::ui::ButtonProps cancel;
+          cancel.label = ctrl->tr(L"取消", L"Cancel");
+          cancel.onClick = [ctrl]() { ctrl->closeSidebarActionModal(); };
+          el::ui::Button(cancel);
+
+          el::ui::ButtonProps del;
+          del.label = ctrl->tr(L"永久删除", L"Delete permanently");
+          del.type = el::ui::ButtonType::Danger;
+          del.onClick = [ctrl]() { ctrl->confirmDeleteSession(); };
+          el::ui::Button(del);
+        });
+      });
+
   // 8) 轮次回答点赞/点踩反馈弹窗（顶层渲染，避免嵌套在 VirtualList 行内）
   renderTurnFeedbackDialog(ctrl, pal);
 

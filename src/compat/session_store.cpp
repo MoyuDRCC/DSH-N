@@ -670,7 +670,8 @@ Result<SessionWriteHandle> SessionStore::openForWrite(
   auto claim = shared_->tryClaim(session_id, shared_);
   if (!claim) {
     return Error::make(ErrorDomain::LockContention, "SESSION_ALREADY_OWNED",
-                       "Session " + session_id + " is already owned by this process");
+                       "Session " + session_id + " is already owned by this process",
+                       /*retryable=*/true);
   }
 
   // 旧 DSH-N 伪 v4 的显式恢复（R3-2）：存在更早 generation 且 v4 残留旧语义时，

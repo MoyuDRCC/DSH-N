@@ -860,6 +860,9 @@ public:
   void loadEarlierTurnsToTurn(int target_turn);
   void requestArchiveSession(const std::string& session_id);
   void confirmStopAndArchiveSession();
+  void requestDeleteSession(const std::string& session_id);
+  void confirmDeleteSession();
+  void removeDeletedSessionRows(const std::vector<std::string>& session_ids);
   void undoArchiveSession(const std::string& session_id);
   void setSessionArchived(const std::string& session_id, bool archived, bool silent = false);
   void setRenameModalOpen(bool open);

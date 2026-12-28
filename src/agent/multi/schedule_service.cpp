@@ -138,6 +138,12 @@ ScheduleService::ScheduleService(std::filesystem::path storages_dir,
             if (guard->owner) guard->owner->onSessionMaybeIdle(n.session.session_id);
           }
         });
+    session_stop_sub_ = bus_->subscribe<WorkspaceSessionStopNotice>(
+        [guard](const WorkspaceSessionStopNotice& n) {
+          std::scoped_lock lk(guard->mu);
+          if (!guard->owner) return;
+          for (const auto& sid : n.session_ids) guard->owner->stopSessionTasks(sid);
+        });
   }
 }
 

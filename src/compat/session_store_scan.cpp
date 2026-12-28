@@ -669,7 +669,8 @@ Result<SessionWriteHandle> SessionStore::createSession(const SessionHeader& head
   auto claim = shared_->tryClaim(header.id, shared_);
   if (!claim) {
     return Error::make(ErrorDomain::LockContention, "SESSION_ALREADY_OWNED",
-                       "Session " + header.id + " is already owned by this process");
+                       "Session " + header.id + " is already owned by this process",
+                       /*retryable=*/true);
   }
 
   const auto dir = sessionDir(root_, header.cwd, header.id);

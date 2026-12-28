@@ -6,6 +6,7 @@ add_library(dsh_compat STATIC
   session_store.cpp
   session_store_scan.cpp
   session_snapshot.cpp
+  session_deletion.cpp
   session_flush_notifier.cpp
   session_migration.cpp
   session_migration_v1_v2.cpp
