@@ -70,6 +70,27 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
         }
       }
     }
+    const CatalogProviderSpec* catalog_provider = findBuiltinProviderSpec(profile_.provider_id);
+    const CatalogModelSpec* catalog_model =
+        catalog_provider ? findBuiltinModelSpec(*catalog_provider, effective_req.selection.model) : nullptr;
+    // 目录条目补齐路由模型未声明的能力（profile 显式字段优先），无 profile_.models 的路由同样按目录上下文窗口拟合
+    if (catalog_model != nullptr) {
+      const compat::ModelDefinition catalog_def = builtinModelToDefinition(*catalog_model);
+      if (!has_matched_model) {
+        matched_model = catalog_def;
+        has_matched_model = true;
+      } else {
+        if (matched_model.context_window <= 0) matched_model.context_window = catalog_def.context_window;
+        if (matched_model.max_tokens <= 0) matched_model.max_tokens = catalog_def.max_tokens;
+        if (matched_model.input_modalities.empty()) matched_model.input_modalities = catalog_def.input_modalities;
+        if (!matched_model.reasoning_efforts_specified && !matched_model.has_reasoning_efforts &&
+            matched_model.reasoning_efforts.empty()) {
+          matched_model.reasoning_efforts_specified = catalog_def.reasoning_efforts_specified;
+          matched_model.has_reasoning_efforts = catalog_def.has_reasoning_efforts;
+          matched_model.reasoning_efforts = catalog_def.reasoning_efforts;
+        }
+      }
+    }
     const compat::ModelDefinition* mdef = has_matched_model ? &matched_model : nullptr;
     const bool model_disables_reasoning =
         (mdef != nullptr && mdef->reasoning_efforts_specified && !mdef->has_reasoning_efforts);
@@ -89,9 +110,6 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
     }
 
     // 内置目录的逐模型方言/模型级 baseUrl/请求头来自锁定快照；自定义路由仍只使用 profile 字段。
-    const CatalogProviderSpec* catalog_provider = findBuiltinProviderSpec(profile_.provider_id);
-    const CatalogModelSpec* catalog_model =
-        catalog_provider ? findBuiltinModelSpec(*catalog_provider, effective_req.selection.model) : nullptr;
     // route 显式声明的 api 覆盖该路由所有模型；未显式声明（api_explicit=false）则每个目录模型走自己的协议。
     // 兼容层会把缺省 protocol 归一为 openai-completions，故必须依据 api_explicit 而不是 protocol 是否为空来判断。
     const bool route_protocol_override = profile_.api_explicit && !profile_.protocol.empty();
