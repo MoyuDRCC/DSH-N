@@ -7,6 +7,8 @@
 #include "compat/config_store.h"
 #include "compat/credentials.h"
 #include "compat/session_store.h"
+#include "compat/session_search_match.h"
+#include "compat/session_search_service.h"
 #include "exec/tools/builtin_tools.h"
 #include "exec/world/local_world.h"
 #include "exec/world/world_registry.h"
@@ -661,6 +663,370 @@ void testRetiredFieldsOnlyBlockActivePlugins() {
 
 }  // namespace
 
+// 6) 上游 rc.1 sessionSearch 文本/匹配契约：NFKC+完整 casefold、CJK gram、UTF-16 高亮、内存 provider 与工具 fields。
+void testSessionSearchTextAndServiceContract() {
+  using namespace dsh::compat;
+  auto fold = [](std::string_view text) {
+    return sessionSearchUtf16ToUtf8(foldSessionSearchText(sessionSearchUtf8ToUtf16(text)));
+  };
+  CHECK(fold("Straße ẞ STRASSE") == "strasse ss strasse");
+  CHECK(fold("ΣΊΣΥΦΟΣ") == "σίσυφοσ");
+  CHECK(fold("ＡＰＩ ① ﬁle") == "api 1 file");
+  CHECK(fold("İ") == std::string("i\xCC\x87"));
+  CHECK(fold("sık SIK") == "sık sik");
+  CHECK(fold("Ꭰꭰ") == "ᎠᎠ");
+  CHECK(fold("𝒜😀b") == "a😀b");
+  CHECK(fold("Hello 你好") == "hello 你好");
+  CHECK(fold("").empty());
+  CHECK(sessionSearchUtf16ToUtf8(sessionSearchCjkGrams(foldSessionSearchText(sessionSearchUtf8ToUtf16("ab 会话搜索 x 好")))) ==
+        "会话 话搜 搜索 索 好");
+  CHECK(sessionSearchIsCjk(sessionSearchUtf8ToUtf16("会话")));
+  CHECK(!sessionSearchIsCjk(sessionSearchUtf8ToUtf16("会a")));
+  {
+    const auto folded = foldSessionSearchTextWithOffsets(sessionSearchUtf8ToUtf16("aß😀"));
+    CHECK(sessionSearchUtf16ToUtf8(folded.folded) == "ass😀");
+    CHECK(folded.starts == (std::vector<size_t>{0, 1, 1, 2, 2, 4}));
+    CHECK(folded.ends == (std::vector<size_t>{1, 2, 2, 4, 4, 4}));
+  }
+  {
+    std::string raw = "  e\xCC\x81t\xC3\xA9\n\n\tdone";
+    raw.push_back('\0');
+    raw += "x  ";
+    CHECK(sessionSearchUtf16ToUtf8(cleanSessionSearchText(raw)) == "été done x");
+    CHECK(sessionSearchCodePointLength(sessionSearchUtf8ToUtf16("a😀")) == 2);
+  }
+  {
+    CHECK(!compileSessionSearchQuery("   ").has_value());
+    CHECK(!compileSessionSearchQuery("\"\"").has_value());
+    auto compiled = compileSessionSearchQuery("Foo foo \"exact  one\" \"open phrase");
+    CHECK(compiled.has_value() && compiled->terms.size() == 3);
+    if (compiled && compiled->terms.size() == 3) {
+      CHECK(sessionSearchUtf8ToUtf16("foo") == compiled->terms[0].folded);
+      CHECK(sessionSearchUtf8ToUtf16("exact one") == compiled->terms[1].folded);
+      CHECK(sessionSearchUtf8ToUtf16("open phrase") == compiled->terms[2].folded);
+    }
+    auto cjk = compileSessionSearchQuery("会话 ab");
+    CHECK(cjk.has_value() && cjk->terms.size() == 2 && cjk->terms[0].length == 2 && cjk->terms[1].length == 2);
+    auto tri = compileSessionSearchQuery("edle-1973");
+    CHECK(tri.has_value() && tri->trigram_candidates.size() == 7);
+  }
+  auto hit = [](std::string text, std::string query) -> std::optional<SessionSearchTextMatch> {
+    auto compiled = compileSessionSearchQuery(query);
+    if (!compiled.has_value()) return std::nullopt;
+    return matchSessionSearchText(cleanSessionSearchText(text), compiled->terms);
+  };
+  {
+    auto m = hit("latest contest test", "test");
+    CHECK(m.has_value() && m->hits == 3 && m->words == std::vector<int>{2} && !m->whole);
+    auto inside = hit("testing", "test");
+    CHECK(inside.has_value() && inside->words == std::vector<int>{1});
+    auto no = hit("latest", "test");
+    CHECK(no.has_value() && no->words == std::vector<int>{0});
+    auto dot = hit("a.b", ".");
+    CHECK(dot.has_value() && dot->words == std::vector<int>{2});
+    auto emoji = hit("x😀y", "😀");
+    CHECK(emoji.has_value() && emoji->words == std::vector<int>{2});
+    auto math = hit("𝒜b", "b");
+    CHECK(math.has_value() && math->words == std::vector<int>{0});
+    auto cjk = hit("你好世界", "好世");
+    CHECK(cjk.has_value() && cjk->words == std::vector<int>{0});
+    auto missing = hit("missingDescription", "missing script");
+    CHECK(missing.has_value() && missing->words == (std::vector<int>{1, 0}));
+    auto phrase = hit("ERR_NO_SCRIPT  Missing script: dev", "missing script: dev");
+    CHECK(phrase.has_value() && phrase->run == 17 && phrase->span == 19 && phrase->query == 17);
+    auto repeated = hit("alpha alpha beta", "alpha beta");
+    CHECK(repeated.has_value() && repeated->hits == 3 && repeated->run == 9 && repeated->span == 10);
+  }
+  {
+    std::string many_text;
+    for (int i = 0; i < 300; ++i) many_text += "x ";
+    auto many = hit(many_text, "x");
+    CHECK(many.has_value() && many->hits == 300 && many->span == 1);
+    auto single = hit("a needle b", "needle");
+    CHECK(single.has_value() && single->run == 6 && single->span == 6 && single->query == 6);
+    auto sharp = hit("strasse Straße", "strasse");
+    CHECK(sharp.has_value() && sharp->hits == 2 && sharp->length == 15);
+  }
+  auto excerpt = [](std::string text, std::string query, size_t max_chars) {
+    auto compiled = compileSessionSearchQuery(query);
+    return buildSessionSearchExcerpt(sessionSearchUtf8ToUtf16(text), compiled->terms, max_chars);
+  };
+  {
+    auto plain = excerpt("Straße und Strasse", "strasse", 40);
+    CHECK(sessionSearchUtf16ToUtf8(plain.snippet) == "Straße und Strasse");
+    CHECK(plain.highlights.size() == 2);
+    if (plain.highlights.size() == 2) {
+      CHECK(plain.highlights[0].start == 0 && plain.highlights[0].end == 6);
+      CHECK(plain.highlights[1].start == 11 && plain.highlights[1].end == 18);
+    }
+    auto dotted = excerpt("İstanbul", "i̇st", 40);
+    CHECK(dotted.highlights.size() == 1 && dotted.highlights[0].start == 0 && dotted.highlights[0].end == 3);
+    auto merged = excerpt("abcd xyz", "ab bc abc cd xy z", 40);
+    CHECK(merged.highlights.size() == 2 && merged.highlights[0].start == 0 && merged.highlights[0].end == 4 &&
+          merged.highlights[1].start == 5 && merged.highlights[1].end == 8);
+    std::string long_text;
+    for (int i = 0; i < 40; ++i) long_text += "x ";
+    long_text += "needle ";
+    for (int i = 0; i < 40; ++i) long_text += "y ";
+    auto middle = excerpt(long_text, "needle", 30);
+    CHECK(sessionSearchCodePointLength(middle.snippet) == 30);
+    CHECK(middle.highlights.size() == 1);
+    if (middle.highlights.size() == 1) {
+      CHECK(sessionSearchUtf16ToUtf8(middle.snippet.substr(middle.highlights[0].start,
+                                                                  middle.highlights[0].end - middle.highlights[0].start)) == "needle");
+    }
+    auto head = excerpt("😀needle " + std::string(30, 'w'), "needle", 10);
+    CHECK(sessionSearchUtf16ToUtf8(head.snippet) == "😀needle w…");
+    CHECK(head.highlights.size() == 1 && head.highlights[0].start == 2 && head.highlights[0].end == 8);
+  }
+
+  TempDir tmp;
+  auto store = std::make_shared<SessionStore>(tmp.path / "sessions");
+  auto make_event = [](const std::string& type, uint64_t seq, int64_t time_ms, nlohmann::json data,
+                       bool surface = true) {
+    SessionEvent ev;
+    ev.type = type; ev.seq = seq; ev.time_ms = time_ms; ev.data = std::move(data);
+    if (surface) ev.surface_op = true;
+    return ev;
+  };
+  const std::string ws = dsh::utf::wideToUtf8((tmp.path / "ws").wstring());
+  const std::string other = dsh::utf::wideToUtf8((tmp.path / "other").wstring());
+  auto seed = [&](const std::shared_ptr<SessionStore>& target, const std::string& workspace, const std::string& outside) {
+    auto add = [&](const std::string& id, const std::string& cwd, int64_t created, std::vector<SessionEvent> events) {
+      SessionHeader hdr;
+      hdr.id = id; hdr.cwd = cwd; hdr.created_at_ms = created;
+      hdr.is_seeded = false; hdr.delegation_depth = 0;
+      auto res = target->createSession(hdr, events);
+      CHECK(res.ok());
+      if (res) res.value().close();
+    };
+    std::vector<SessionEvent> s1;
+    s1.push_back(make_event("session/title", 0, 1000, {{"title", "Sqlite design review"}}, false));
+    s1.push_back(make_event("user/message", 1, 2000, {{"id", "u1"}, {"role", "user"},
+                             {"source", {{"kind", "user"}}},
+                             {"content", nlohmann::json::array({{{"type", "text"}, {"text", "Needle in prompt"}}})}}));
+    s1.push_back(make_event("user/message", 2, 2100, {{"id", "u2"}, {"role", "user"},
+                             {"source", {{"kind", "runtime-context"}}},
+                             {"content", nlohmann::json::array({{{"type", "text"}, {"text", "Needle in harness context"}}})}}));
+    s1.push_back(make_event("assistant/message", 3, 3000, {{"turn", 1}, {"step", 1},
+                             {"message", {{"id", "a1"}, {"role", "assistant"}, {"source", {{"kind", "model"}}},
+                                          {"content", nlohmann::json::array({
+                                              {{"type", "reasoning"}, {"text", "Thinking about needle"}},
+                                              {{"type", "text"}, {"text", "Response mentions Straße and STRASSE"}}})}}}}));
+    s1.push_back(make_event("tool/call", 4, 4000, {{"name", "read_file"}, {"arguments", "{\"path\":\"needle.txt\"}"}}));
+    s1.push_back(make_event("tool/result", 5, 4500, {{"message", {{"role", "tool"}, {"source", {{"kind", "tool"}}},
+                                                            {"content", nlohmann::json::array({{{"type", "text"}, {"text", "result contains needle"}}})}}},
+                                                            {"error", {{"code", "E_NEEDLE"}, {"reason", "needle failure"}}}}));
+    add("s1", workspace, 1000, std::move(s1));
+    std::vector<SessionEvent> s2;
+    s2.push_back(make_event("session/title", 0, 1000, {{"title", "Second session"}}, false));
+    s2.push_back(make_event("user/message", 1, 1500, {{"id", "u3"}, {"role", "user"}, {"source", {{"kind", "user"}}},
+                             {"content", nlohmann::json::array({{{"type", "text"}, {"text", "Other content without term"}}})}}));
+    add("s2", workspace, 2000, std::move(s2));
+    std::vector<SessionEvent> s3;
+    s3.push_back(make_event("session/title", 0, 1000, {{"title", "Outside workspace needle"}}, false));
+    s3.push_back(make_event("user/message", 1, 1500, {{"id", "u4"}, {"role", "user"}, {"source", {{"kind", "user"}}},
+                             {"content", nlohmann::json::array({{{"type", "text"}, {"text", "Other"}}})}}));
+    add("s3", outside, 3000, std::move(s3));
+  };
+  seed(store, ws, other);
+  SessionSearchService service(store);
+  const auto caps = service.capabilities();
+  CHECK(caps.enabled && caps.max_limit == 100 && caps.indexed_fields.size() == 5);
+  SessionSearchQuery query;
+  query.query = "needle";
+  auto first = service.search(query);
+  CHECK(first.ok());
+  if (first) {
+    CHECK(!first.value().complete);
+    CHECK(first.value().progress.has_value() &&
+          first.value().progress->state == SessionSearchProgress::State::Indexing &&
+          first.value().progress->indexed == 2 && first.value().progress->total == 3);
+    CHECK(first.value().items.size() == 1 && first.value().items[0].session_id == "s3");
+  }
+  SessionSearchOptions continuation;
+  continuation.continuation = true;
+  auto second = service.search(query, continuation);
+  CHECK(second.ok());
+  if (second) {
+    CHECK(second.value().complete && !second.value().has_more && second.value().items.size() == 2);
+    bool saw_s1 = false;
+    for (const auto& item : second.value().items) saw_s1 = saw_s1 || item.session_id == "s1";
+    CHECK(saw_s1);
+  }
+  {
+    SessionSearchQuery fq; fq.query = "needle";
+    fq.fields = std::vector<SessionSearchField>{SessionSearchField::Thinking};
+    auto res = service.search(fq);
+    CHECK(res.ok() && res.value().items.size() == 1);
+    if (res && !res.value().items.empty()) {
+      CHECK(res.value().items[0].session_id == "s1" && res.value().items[0].match.field == SessionSearchField::Thinking);
+      CHECK(res.value().items[0].match.snippet == "Thinking about needle");
+    }
+    fq.fields = std::vector<SessionSearchField>{SessionSearchField::ToolResult};
+    auto unindexed = service.search(fq);
+    CHECK(unindexed.ok() && unindexed.value().items.empty() && unindexed.value().complete);
+    SessionSearchQuery tq; tq.query = "sqlite"; tq.fields = std::vector<SessionSearchField>{SessionSearchField::Title};
+    auto title_res = service.search(tq);
+    CHECK(title_res.ok() && title_res.value().items.size() == 1);
+    if (title_res && !title_res.value().items.empty()) {
+      const auto& item = title_res.value().items[0];
+      CHECK(item.session_id == "s1" && item.match.field == SessionSearchField::Title && item.match.seq == 0);
+      CHECK(item.match.snippet == "Sqlite design review" && item.match.highlights.size() == 1 &&
+            item.match.highlights[0].start == 0 && item.match.highlights[0].end == 6);
+      CHECK(item.title.has_value() && *item.title == "Sqlite design review");
+    }
+    SessionSearchQuery rq; rq.query = "strasse"; rq.fields = std::vector<SessionSearchField>{SessionSearchField::Response};
+    auto response_res = service.search(rq);
+    CHECK(response_res.ok() && response_res.value().items.size() == 1);
+    if (response_res && !response_res.value().items.empty()) {
+      CHECK(response_res.value().items[0].match.snippet == "Response mentions Straße and STRASSE");
+      CHECK(response_res.value().items[0].match.highlights.size() == 2);
+    }
+    SessionSearchQuery call_q; call_q.query = "read_file";
+    call_q.fields = std::vector<SessionSearchField>{SessionSearchField::ToolCall};
+    auto call_res = service.search(call_q);
+    CHECK(call_res.ok() && call_res.value().items.size() == 1);
+    if (call_res && !call_res.value().items.empty()) {
+      CHECK(call_res.value().items[0].match.snippet == "read_file {\"path\":\"needle.txt\"}");
+    }
+    SessionSearchQuery scoped = query;
+    scoped.scope.kind = SessionSearchScopeKind::Workspace; scoped.scope.paths = {ws};
+    auto scoped_res = service.search(scoped);
+    CHECK(scoped_res.ok() && scoped_res.value().items.size() == 1 &&
+          scoped_res.value().items[0].session_id == "s1");
+    scoped.scope.paths.clear();
+    auto empty_scope = service.search(scoped);
+    CHECK(empty_scope.ok() && empty_scope.value().items.empty() && empty_scope.value().complete);
+    SessionSearchQuery incl = query; incl.include_session_ids = std::vector<std::string>{"s1"};
+    auto incl_res = service.search(incl);
+    CHECK(incl_res.ok() && incl_res.value().items.size() == 1 && incl_res.value().items[0].session_id == "s1");
+    incl.include_session_ids->clear();
+    auto incl_empty = service.search(incl);
+    CHECK(incl_empty.ok() && incl_empty.value().items.empty() && incl_empty.value().complete);
+    SessionSearchQuery excl = query; excl.exclude_session_ids = std::vector<std::string>{"s1"};
+    auto excl_res = service.search(excl);
+    CHECK(excl_res.ok() && excl_res.value().items.size() == 1 && excl_res.value().items[0].session_id == "s3");
+    SessionSearchQuery orig = query; orig.origins = std::vector<std::optional<std::string>>{std::nullopt};
+    auto orig_res = service.search(orig);
+    CHECK(orig_res.ok() && orig_res.value().items.size() == 2);
+    orig.origins = std::vector<std::optional<std::string>>{std::string("subagent")};
+    auto orig_none = service.search(orig);
+    CHECK(orig_none.ok() && orig_none.value().items.empty());
+    SessionSearchQuery parents = query; parents.parent_sessions = std::vector<std::optional<std::string>>{std::nullopt};
+    auto parents_res = service.search(parents);
+    CHECK(parents_res.ok() && parents_res.value().items.size() == 2);
+    SessionSearchQuery created; created.query = "second";
+    created.created_at = SessionSearchNumberRange{1500, 2500};
+    auto created_res = service.search(created);
+    CHECK(created_res.ok() && created_res.value().items.size() == 1 &&
+          created_res.value().items[0].session_id == "s2");
+    SessionSearchQuery event_time; event_time.query = "needle";
+    event_time.include_session_ids = std::vector<std::string>{"s1"};
+    event_time.event_time = SessionSearchNumberRange{0, 2500};
+    auto event_time_res = service.search(event_time);
+    CHECK(event_time_res.ok() && event_time_res.value().items.size() == 1 &&
+          event_time_res.value().items[0].match.field == SessionSearchField::Prompt);
+    SessionSearchQuery event_seq; event_seq.query = "needle";
+    event_seq.include_session_ids = std::vector<std::string>{"s1"};
+    event_seq.event_seq = SessionSearchNumberRange{0, 1};
+    auto event_seq_res = service.search(event_seq);
+    CHECK(event_seq_res.ok() && event_seq_res.value().items.size() == 1 &&
+          event_seq_res.value().items[0].match.seq == 1);
+  }
+  {
+    SessionSearchQuery bad; bad.query = "";
+    auto invalid_q = service.search(bad);
+    CHECK(!invalid_q.ok() && invalid_q.error().code == "SESSION_SEARCH_INVALID_QUERY");
+    bad.query = std::string("a\0b", 3);
+    CHECK(!service.search(bad).ok());
+    bad.query = "needle"; bad.fields = std::vector<SessionSearchField>{};
+    auto invalid_fields = service.search(bad);
+    CHECK(!invalid_fields.ok() && invalid_fields.error().code == "SESSION_SEARCH_INVALID_FILTER");
+    bad.fields.reset(); bad.limit = 0;
+    auto invalid_limit = service.search(bad);
+    CHECK(!invalid_limit.ok() && invalid_limit.error().code == "SESSION_SEARCH_INVALID_LIMIT");
+    bad.limit = 101;
+    CHECK(!service.search(bad).ok());
+    bad.limit.reset(); bad.created_at = SessionSearchNumberRange{-1, 0};
+    auto invalid_range = service.search(bad);
+    CHECK(!invalid_range.ok() && invalid_range.error().code == "SESSION_SEARCH_INVALID_FILTER");
+    bad.created_at = SessionSearchNumberRange{2500, 1500};
+    auto reversed = service.search(bad);
+    CHECK(reversed.ok() && reversed.value().items.empty() && reversed.value().complete);
+  }
+  {
+    SessionSearchWithinQuery within; within.session_id = "missing"; within.query = "needle";
+    auto missing = service.searchSession(within);
+    CHECK(!missing.ok() && missing.error().code == "SESSION_SEARCH_SESSION_NOT_FOUND");
+    within.session_id = "   ";
+    auto empty_id = service.searchSession(within);
+    CHECK(!empty_id.ok() && empty_id.error().code == "SESSION_SEARCH_INVALID_FILTER");
+    within.session_id = "s1"; within.query = "needle"; within.limit = 1;
+    auto within_res = service.searchSession(within);
+    CHECK(within_res.ok() && within_res.value().session_id == "s1" &&
+          within_res.value().items.size() == 1 && within_res.value().has_more && within_res.value().complete);
+    within.fields = std::vector<SessionSearchField>{SessionSearchField::Title}; within.query = "sqlite"; within.limit.reset();
+    auto within_title = service.searchSession(within);
+    CHECK(within_title.ok() && within_title.value().items.size() == 1 &&
+          within_title.value().items[0].field == SessionSearchField::Title && within_title.value().items[0].seq == 0);
+  }
+  {
+    std::stop_source stop_source;
+    stop_source.request_stop();
+    SessionSearchOptions aborted; aborted.stop = stop_source.get_token();
+    auto aborted_res = service.search(query, aborted);
+    CHECK(!aborted_res.ok() && aborted_res.error().code == "SESSION_SEARCH_ABORTED");
+    service.close();
+    CHECK(!service.capabilities().enabled);
+    auto closed_res = service.search(query);
+    CHECK(!closed_res.ok() && closed_res.error().code == "SESSION_SEARCH_CLOSED");
+  }
+
+  TestHarness h;
+  dsh::plugin::registerHeadlessBuiltinPlugins(*h.plugin_mgr, {});
+  h.plugin_mgr->startAll();
+  CHECK(h.plugin_mgr->setPluginEnabled("session-search", true).ok());
+  const std::string tool_ws = dsh::utf::wideToUtf8((h.tmp.path / "ws").wstring());
+  const std::string tool_other = dsh::utf::wideToUtf8((h.tmp.path / "other").wstring());
+  seed(h.session_store, tool_ws, tool_other);
+  dsh::agent::ToolExecutionContext qctx;
+  qctx.session_id = "caller-sess";
+  qctx.workspace_root = tool_ws;
+  auto search_tool = h.tools->find("session_search");
+  auto event_tool = h.tools->find("session_event_search");
+  CHECK(search_tool != nullptr && event_tool != nullptr);
+  if (search_tool && event_tool) {
+    auto default_res = search_tool->execute({{"query", "needle"}}, qctx);
+    CHECK(!default_res.is_error);
+    CHECK(default_res.output.find("Session search results (1):") != std::string::npos);
+    CHECK(default_res.output.find("Session s1 — Sqlite design review") != std::string::npos);
+    CHECK(default_res.output.find("Match: seq 1 | prompt |") != std::string::npos);
+    CHECK(default_res.output.find("Snippet: Needle in prompt") != std::string::npos);
+    auto thinking_res = search_tool->execute({{"query", "needle"}, {"fields", {"thinking"}}}, qctx);
+    CHECK(!thinking_res.is_error && thinking_res.output.find("| thinking |") != std::string::npos &&
+          thinking_res.output.find("Thinking about needle") != std::string::npos);
+    auto unindexed = search_tool->execute({{"query", "needle"}, {"fields", {"tool-result"}}}, qctx);
+    CHECK(unindexed.is_error && unindexed.output.find("SESSION_SEARCH_INVALID_FILTER") != std::string::npos);
+    auto subset = search_tool->execute({{"query", "needle"}, {"session_ids", {"s1", "s3"}}}, qctx);
+    CHECK(!subset.is_error && subset.output.find("Session search results (1):") != std::string::npos);
+    auto self_ctx = qctx; self_ctx.session_id = "s1";
+    auto self_res = search_tool->execute({{"query", "needle"}}, self_ctx);
+    CHECK(!self_res.is_error && self_res.output.find("No prior session matches found.") != std::string::npos);
+    auto ev_res = event_tool->execute({{"session_id", "s1"}, {"query", "needle"}}, qctx);
+    CHECK(!ev_res.is_error);
+    CHECK(ev_res.output.find("seq 1 | prompt") != std::string::npos &&
+          ev_res.output.find("seq 3 | thinking") != std::string::npos &&
+          ev_res.output.find("seq 4 | tool-call") != std::string::npos);
+    auto context_res = event_tool->execute({{"session_id", "s1"}, {"query", "harness"}}, qctx);
+    CHECK(!context_res.is_error && context_res.output.find("No prior event matches found.") != std::string::npos);
+    auto title_res = event_tool->execute({{"session_id", "s1"}, {"query", "sqlite"}, {"fields", {"title"}}}, qctx);
+    CHECK(!title_res.is_error && title_res.output.find("seq 0 | title") != std::string::npos &&
+          title_res.output.find("Sqlite design review") != std::string::npos);
+  }
+}
+
+
 int main() {
   try {
     std::cout << "[0/4] testOptionalPluginListingRule..." << std::endl;
@@ -675,6 +1041,8 @@ int main() {
     testAllRemainingPluginsAndBundleLoader();
     std::cout << "[5/5] testRetiredFieldsOnlyBlockActivePlugins..." << std::endl;
     testRetiredFieldsOnlyBlockActivePlugins();
+    std::cout << "[6/6] testSessionSearchTextAndServiceContract..." << std::endl;
+    testSessionSearchTextAndServiceContract();
   } catch (const std::exception& ex) {
     std::cerr << "[FATAL] Uncaught exception: " << ex.what() << std::endl;
     return 1;

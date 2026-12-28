@@ -9,6 +9,9 @@ add_library(dsh_compat STATIC
   session_deletion.cpp
   session_flush_notifier.cpp
   session_migration.cpp
+  session_search_text.cpp
+  session_search_match.cpp
+  session_search_service.cpp
   session_migration_v1_v2.cpp
   session_migration_v2_v3.cpp
   session_migration_v3_v4.cpp
@@ -54,6 +57,7 @@ target_link_libraries(dsh_compat
   PRIVATE
     dsh::zstd
     dsh::zlib
+    dsh::quickjs
     dsh_compile_flags
 )
 if (WIN32)

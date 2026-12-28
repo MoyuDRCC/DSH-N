@@ -3,6 +3,7 @@
 #include "agent/surface.h"
 #include "base/utf.h"
 #include "compat/paths.h"
+#include "compat/session_search_service.h"
 #include "compat/storage_json.h"
 
 #include <algorithm>
@@ -282,6 +283,110 @@ bool parseNonEmptySet(const nlohmann::json& args, const char* k, std::unordered_
     out.insert(v);
   }
   return true;
+}
+
+// 解析上游 fields：保留请求顺序并去重；空数组或未知字段按 INVALID_FILTER 拒绝。
+bool parseFieldList(const nlohmann::json& args, std::optional<std::vector<compat::SessionSearchField>>& out,
+                    std::string& err) {
+  if (!args.contains("fields") || args["fields"].is_null()) { out.reset(); return true; }
+  if (!args["fields"].is_array() || args["fields"].empty()) {
+    err = "SESSION_SEARCH_INVALID_FILTER: fields must contain at least one value when supplied";
+    return false;
+  }
+  std::vector<compat::SessionSearchField> fields;
+  std::unordered_set<int> seen;
+  for (const auto& item : args["fields"]) {
+    if (!item.is_string()) { err = "SESSION_SEARCH_INVALID_FILTER: fields items must be strings"; return false; }
+    auto field = compat::parseSessionSearchField(item.get_ref<const std::string&>());
+    if (!field.has_value()) {
+      err = "SESSION_SEARCH_INVALID_FILTER: Invalid value in fields: " + item.get<std::string>();
+      return false;
+    }
+    if (seen.insert(static_cast<int>(*field)).second) fields.push_back(*field);
+  }
+  out = std::move(fields);
+  return true;
+}
+
+// 上游 tool-session-query 的 indexedFields 过滤：请求字段中仅保留本部署索引的字段；全未索引则报错。
+bool filterIndexedFields(const compat::SessionSearchService& service,
+                         const std::optional<std::vector<compat::SessionSearchField>>& requested,
+                         std::optional<std::vector<compat::SessionSearchField>>& out, std::string& err) {
+  if (!requested.has_value()) { out.reset(); return true; }
+  const auto caps = service.capabilities();
+  if (!caps.enabled) { out = requested; return true; }
+  std::vector<compat::SessionSearchField> kept;
+  for (const auto field : *requested) {
+    if (std::find(caps.indexed_fields.begin(), caps.indexed_fields.end(), field) != caps.indexed_fields.end()) {
+      kept.push_back(field);
+    }
+  }
+  if (kept.empty()) {
+    std::string names;
+    for (const auto field : caps.indexed_fields) {
+      if (!names.empty()) names += ", ";
+      names += compat::sessionSearchFieldName(field);
+    }
+    err = "SESSION_SEARCH_INVALID_FILTER: none of the requested fields is indexed in this deployment; indexed fields: " + names;
+    return false;
+  }
+  out = std::move(kept);
+  return true;
+}
+
+constexpr const char* kSearchIncompleteNote =
+    "The search index covers only part of the stored history. Some matches may be missing.";
+constexpr const char* kSearchCapNote =
+    "Result cap reached. Narrow the query or add filters to find additional matches.";
+
+std::string formatSearchTime(int64_t epoch_ms) { return compat::formatIso8601Utc(epoch_ms); }
+
+std::string formatSessionSearchText(const compat::SessionSearchResult& result,
+                                    const std::unordered_set<std::string>& authorized_ids) {
+  if (result.items.empty()) {
+    std::string out = "No prior session matches found.";
+    if (!result.complete) { out += "\n\n"; out += kSearchIncompleteNote; }
+    return out;
+  }
+  std::string out = "Session search results (" + std::to_string(result.items.size()) + "):";
+  for (size_t i = 0; i < result.items.size(); ++i) {
+    const auto& hit = result.items[i];
+    std::string parent = "root";
+    if (hit.parent_session.has_value()) {
+      parent = authorized_ids.contains(*hit.parent_session) ? *hit.parent_session : std::string("[outside workspace]");
+    }
+    const std::string title = hit.title.has_value() && !hit.title->empty() ? *hit.title : std::string("untitled");
+    const std::string location = hit.match.seq.has_value() ? ("seq " + std::to_string(*hit.match.seq)) : std::string("title");
+    out += "\n\n" + std::to_string(i + 1) + ". Session " + hit.session_id + " — " + title;
+    out += "\n   Created: " + formatSearchTime(hit.created_at);
+    out += "\n   Parent: " + parent;
+    out += "\n   Match: " + location + " | " + compat::sessionSearchFieldName(hit.match.field) + " | " + formatSearchTime(hit.match.time);
+    out += "\n   Snippet: " + hit.match.snippet;
+  }
+  if (result.has_more) { out += "\n\n"; out += kSearchCapNote; }
+  if (!result.complete) { out += "\n\n"; out += kSearchIncompleteNote; }
+  return out;
+}
+
+std::string formatEventSearchText(const std::string& session_id, const std::string& title,
+                                  const compat::SessionSearchWithinResult& result) {
+  const std::string shown_title = title.empty() ? std::string("untitled") : title;
+  std::string out = "Session " + session_id + " — " + shown_title;
+  if (result.items.empty()) {
+    out += "\n\nNo prior event matches found.";
+    if (!result.complete) { out += "\n\n"; out += kSearchIncompleteNote; }
+    return out;
+  }
+  out += "\n\nEvent search results (" + std::to_string(result.items.size()) + "):";
+  for (size_t i = 0; i < result.items.size(); ++i) {
+    const auto& hit = result.items[i];
+    const std::string location = hit.seq.has_value() ? ("seq " + std::to_string(*hit.seq)) : std::string("title");
+    out += "\n" + std::to_string(i + 1) + ". " + location + " | " + compat::sessionSearchFieldName(hit.field) + " | " + formatSearchTime(hit.time);
+    out += "\n   Snippet: " + hit.snippet;
+  }
+  if (result.has_more) { out += "\n\n"; out += kSearchCapNote; }
+  if (!result.complete) { out += "\n\n"; out += kSearchIncompleteNote; }
+  return out;
 }
 
 struct EventFilterSpec {
@@ -706,7 +811,9 @@ bool parseEventFilter(const nlohmann::json& args, bool prefixed, EventFilterSpec
 class SessionQueryTool final : public agent::ITool {
 public:
   enum class Op : uint8_t { Search, EventSearch, Trace, EventTrace, EventRead };
-  SessionQueryTool(std::shared_ptr<SessionQueryEngine> eng, Op op) : eng_(std::move(eng)), op_(op) {}
+  SessionQueryTool(std::shared_ptr<SessionQueryEngine> eng, Op op,
+                   std::shared_ptr<compat::SessionSearchService> search_service = nullptr)
+      : eng_(std::move(eng)), search_service_(std::move(search_service)), op_(op) {}
 
   bool isMutating() const noexcept override { return false; }
   bool isConcurrencySafe(const nlohmann::json&) const noexcept override { return true; }
@@ -720,21 +827,30 @@ public:
       return s;
     };
     const nlohmann::json str_arr = {{"type", "array"}, {"items", {{"type", "string"}}}};
-    const nlohmann::json surf_arr = {{"type", "array"}, {"items", {{"type", "string"}, {"enum", {"current", "shadowed", "log-only"}}}}};
+    const nlohmann::json fields_arr = {{"type", "array"}, {"items", {{"type", "string"}, {"enum", {"title", "prompt", "response", "thinking", "tool-call", "tool-result"}}}}};
     switch (op_) {
       case Op::Search:
-        return {"session_search", "Search prior sessions in the caller workspace and return the strongest matching event from each session.",
-                obj({{"query", {{"type", "string"}}}, {"session_ids", str_arr}, {"created_at_from", {{"type", "string"}}},
-                     {"created_at_to", {{"type", "string"}}}, {"parent_session_ids", str_arr}, {"include_root_sessions", {{"type", "boolean"}}},
-                     {"availability", {{"type", "array"}, {"items", {{"type", "string"}, {"enum", {"live", "persisted"}}}}}},
-                     {"event_seq_from", {{"type", "integer"}}}, {"event_seq_to", {{"type", "integer"}}},
-                     {"event_time_from", {{"type", "string"}}}, {"event_time_to", {{"type", "string"}}},
-                     {"event_types", str_arr}, {"event_surfaces", surf_arr}}, {"query"})};
+        return {"session_search", "Search titles, prompts, responses, thinking, and tool activity of prior sessions in the caller workspace and return one representative match per session.",
+                obj({{"query", {{"type", "string"}}},
+                     {"session_ids", str_arr},
+                     {"created_at_from", {{"type", "string"}}},
+                     {"created_at_to", {{"type", "string"}}},
+                     {"parent_session_ids", str_arr},
+                     {"include_root_sessions", {{"type", "boolean"}}},
+                     {"fields", fields_arr},
+                     {"event_seq_from", {{"type", "integer"}}},
+                     {"event_seq_to", {{"type", "integer"}}},
+                     {"event_time_from", {{"type", "string"}}},
+                     {"event_time_to", {{"type", "string"}}}}, {"query"})};
       case Op::EventSearch:
-        return {"session_event_search", "Search prior events in one authorized session; the current session excludes the step performing this call.",
-                obj({{"session_id", {{"type", "string"}}}, {"query", {{"type", "string"}}}, {"seq_from", {{"type", "integer"}}},
-                     {"seq_to", {{"type", "integer"}}}, {"time_from", {{"type", "string"}}}, {"time_to", {{"type", "string"}}},
-                     {"event_types", str_arr}, {"surfaces", surf_arr}}, {"query"})};
+        return {"session_event_search", "Search titles, prompts, responses, thinking, and tool activity in one authorized session; the current session excludes the step performing this call.",
+                obj({{"session_id", {{"type", "string"}}},
+                     {"query", {{"type", "string"}}},
+                     {"fields", fields_arr},
+                     {"seq_from", {{"type", "integer"}}},
+                     {"seq_to", {{"type", "integer"}}},
+                     {"time_from", {{"type", "string"}}},
+                     {"time_to", {{"type", "string"}}}}, {"query"})};
       case Op::Trace:
         return {"session_trace", "Read the authorized session lineage around one session.", obj({{"session_id", {{"type", "string"}}}})};
       case Op::EventTrace:
@@ -766,94 +882,144 @@ public:
 
     switch (op_) {
       case Op::Search: {
-        static const std::unordered_set<std::string> kAvail = {"live", "persisted"};
-        std::string query; EventFilterSpec ef; std::optional<int64_t> c_from, c_to;
-        std::unordered_set<std::string> sids, parents, avail;
-        bool has_sids = false, has_parents = false, has_avail = false;
-        if (!parseSearchQuery(args, query, err) || !parseEventFilter(args, true, ef, err) ||
+        std::string query;
+        std::optional<std::vector<compat::SessionSearchField>> fields;
+        std::optional<int64_t> c_from, c_to, seq_from, seq_to, time_from, time_to;
+        std::unordered_set<std::string> sids, parents;
+        bool has_sids = false, has_parents = false;
+        if (!parseSearchQuery(args, query, err) || !parseFieldList(args, fields, err) ||
             !parseIsoRange(args, "created_at_from", "created_at_to", c_from, c_to, err) ||
+            !parseIsoRange(args, "event_time_from", "event_time_to", time_from, time_to, err) ||
+            !parseNonNegInt(args, "event_seq_from", false, seq_from, err) ||
+            !parseNonNegInt(args, "event_seq_to", false, seq_to, err) ||
             !parseNonEmptySet(args, "session_ids", sids, has_sids, err) ||
-            !parseNonEmptySet(args, "parent_session_ids", parents, has_parents, err) ||
-            !parseNonEmptySet(args, "availability", avail, has_avail, err, &kAvail)) return fail(std::move(err));
-        const bool inc_roots = llm::jsonBoolOr(args, "include_root_sessions", false), has_par_f = has_parents || inc_roots;
-        const bool req_live = avail.contains("live"), req_pers = avail.contains("persisted");
+            !parseNonEmptySet(args, "parent_session_ids", parents, has_parents, err)) return fail(std::move(err));
+        if (seq_from && seq_to && *seq_from > *seq_to) return fail("event_seq_from must be <= event_seq_to");
+        if (!search_service_) return fail("SESSION_SEARCH_DISABLED: session search is unavailable in this deployment");
+        const auto caps = search_service_->capabilities();
+        if (!caps.enabled) return fail("SESSION_SEARCH_DISABLED: session search is unavailable in this deployment");
+        std::optional<std::vector<compat::SessionSearchField>> effective_fields;
+        if (!filterIndexedFields(*search_service_, fields, effective_fields, err)) return fail(std::move(err));
         auto list_res = eng_->listAuthorized(ctx.workspace_root);
         if (!list_res) return fail(list_res.error().message);
         std::unordered_set<std::string> auth_ids;
-        for (const auto& r : list_res.value()) auth_ids.insert(r.header.id);
-
-        const auto q_tokens = tokenizeQueryUnique(query);
-        struct SessionRankHit {
-          const AuthorizedSessionRecord* rec = nullptr;
-          std::shared_ptr<const IndexedSession> idx;
-          ScoredEventHit best;
-        };
-        std::vector<SessionRankHit> ranked;
-        for (const auto& rec : list_res.value()) {
-          if (ctx.stop.stop_requested()) break;
-          if (std::chrono::steady_clock::now() > deadline) return fail("session_search timed out");
-          // 即使显式传入 session_ids 包含当前会话，也始终强制排除自身
-          if (rec.header.id == ctx.session_id || (has_sids && !sids.contains(rec.header.id))) continue;
-          if ((c_from && rec.header.created_at_ms < *c_from) || (c_to && rec.header.created_at_ms > *c_to)) continue;
-          if (has_avail && !((req_live && rec.is_live) || (req_pers && rec.is_persisted))) continue;
-          if (has_par_f) {
-            const std::string par = rec.header.parent_session.value_or(std::string{});
-            if (!(par.empty() ? inc_roots : (auth_ids.contains(par) && parents.contains(par)))) continue;
+        std::vector<std::string> include_ids;
+        for (const auto& r : list_res.value()) {
+          auth_ids.insert(r.header.id);
+          // 即使显式传入 session_ids 包含当前会话，也始终强制排除自身。
+          if (r.header.id == ctx.session_id || (has_sids && !sids.contains(r.header.id))) continue;
+          include_ids.push_back(r.header.id);
+        }
+        compat::SessionSearchQuery request;
+        request.query = query;
+        request.fields = effective_fields;
+        request.include_session_ids = std::move(include_ids);
+        request.exclude_session_ids = std::vector<std::string>{ctx.session_id};
+        request.limit = std::min<int64_t>(eng_->maxResults(), caps.max_limit);
+        if (c_from || c_to) request.created_at = compat::SessionSearchNumberRange{c_from, c_to};
+        if (time_from || time_to) request.event_time = compat::SessionSearchNumberRange{time_from, time_to};
+        if (seq_from || seq_to) request.event_seq = compat::SessionSearchNumberRange{seq_from, seq_to};
+        const bool inc_roots = llm::jsonBoolOr(args, "include_root_sessions", false);
+        if (has_parents || inc_roots) {
+          std::vector<std::optional<std::string>> allowed_parents;
+          if (has_parents) {
+            for (const auto& pid : parents) if (auth_ids.contains(pid)) allowed_parents.push_back(pid);
           }
-          auto idx_res = eng_->getOrBuildIndex(rec);
-          if (!idx_res) continue;
-          auto matched = SessionQueryEngine::searchSessionIndex(*idx_res.value(), query, q_tokens, ef);
-          if (!matched.empty()) ranked.push_back({&rec, idx_res.value(), matched.front()});
+          if (inc_roots) allowed_parents.push_back(std::nullopt);
+          request.parent_sessions = std::move(allowed_parents);
         }
-
-        // 结果列表按相关性降序、同分按时间降序排列
-        std::sort(ranked.begin(), ranked.end(), [](const SessionRankHit& a, const SessionRankHit& b) {
-          if (a.best.match_count != b.best.match_count) return a.best.match_count > b.best.match_count;
-          if (a.best.doc->time_ms != b.best.doc->time_ms) return a.best.doc->time_ms > b.best.doc->time_ms;
-          if (a.best.doc->doc_len != b.best.doc->doc_len) return a.best.doc->doc_len < b.best.doc->doc_len;
-          return a.best.doc->seq > b.best.doc->seq;
-        });
-
-        std::ostringstream ss; nlohmann::json hits = nlohmann::json::array(); int count = 0;
-        const int limit = eng_->maxResults();
-        for (const auto& item : ranked) {
-          if (count >= limit) break;
-          const auto* best = item.best.doc;
-          const std::string& title = item.idx->title;
-          const std::string snip = buildCenteredMatchSnippet(best->text, query, q_tokens, 240);
-          ++count;
-          ss << count << ". [" << item.rec->header.id << "] " << title << " (seq=" << best->seq << ", type=" << best->type
-             << ", surface=" << best->surface << ", time=" << compat::formatIso8601Utc(best->time_ms) << ")\n   " << snip << "\n";
-          hits.push_back({{"sessionId", item.rec->header.id}, {"title", title}, {"seq", best->seq},
-                          {"type", best->type}, {"surface", best->surface}, {"snippet", snip}});
+        if (ctx.stop.stop_requested()) return fail("session_search timed out");
+        if (std::chrono::steady_clock::now() > deadline) return fail("session_search timed out");
+        compat::SessionSearchOptions options;
+        options.stop = ctx.stop;
+        // 内存 provider 无后台构建线程：按 upstream 客户端方式以 continuation 继续切片直到覆盖 settled/failed。
+        compat::SessionSearchResult final_result;
+        bool continuation = false;
+        for (;;) {
+          options.continuation = continuation;
+          auto attempt = search_service_->search(request, options);
+          if (!attempt) return fail(attempt.error().code + ": " + attempt.error().message);
+          final_result = std::move(attempt.value());
+          if (final_result.complete) break;
+          if (!final_result.progress.has_value() ||
+              final_result.progress->state != compat::SessionSearchProgress::State::Indexing) break;
+          if (ctx.stop.stop_requested() || std::chrono::steady_clock::now() > deadline) {
+            return fail("session_search timed out");
+          }
+          continuation = true;
         }
-        if (count == 0) ss << "(no matching sessions found)\n";
-        return {ss.str(), false, nlohmann::json{{"query", query}, {"hits", std::move(hits)}}};
+        nlohmann::json hits = nlohmann::json::array();
+        for (const auto& item : final_result.items) {
+          nlohmann::json hit = {{"sessionId", item.session_id}, {"createdAt", item.created_at},
+                                {"field", compat::sessionSearchFieldName(item.match.field)},
+                                {"time", item.match.time}, {"snippet", item.match.snippet}};
+          if (item.title.has_value()) hit["title"] = *item.title;
+          if (item.cwd.has_value()) hit["cwd"] = *item.cwd;
+          if (item.parent_session.has_value()) hit["parentSession"] = *item.parent_session;
+          if (item.match.seq.has_value()) hit["seq"] = *item.match.seq;
+          nlohmann::json highlights = nlohmann::json::array();
+          for (const auto& span : item.match.highlights) {
+            highlights.push_back({{"start", span.start}, {"end", span.end}});
+          }
+          hit["highlights"] = std::move(highlights);
+          hits.push_back(std::move(hit));
+        }
+        return {formatSessionSearchText(final_result, auth_ids), false,
+                nlohmann::json{{"query", query}, {"hits", std::move(hits)}}};
       }
       case Op::EventSearch: {
-        std::string query; EventFilterSpec ef;
-        if (!parseSearchQuery(args, query, err) || !parseEventFilter(args, false, ef, err)) return fail(std::move(err));
+        std::string query;
+        std::optional<std::vector<compat::SessionSearchField>> fields;
+        std::optional<int64_t> seq_from, seq_to, time_from, time_to;
+        if (!parseSearchQuery(args, query, err) || !parseFieldList(args, fields, err) ||
+            !parseNonNegInt(args, "seq_from", false, seq_from, err) ||
+            !parseNonNegInt(args, "seq_to", false, seq_to, err) ||
+            !parseIsoRange(args, "time_from", "time_to", time_from, time_to, err)) return fail(std::move(err));
+        if (seq_from && seq_to && *seq_from > *seq_to) return fail("seq_from must be <= seq_to");
+        if (!search_service_) return fail("SESSION_SEARCH_DISABLED: session search is unavailable in this deployment");
+        const auto caps = search_service_->capabilities();
+        if (!caps.enabled) return fail("SESSION_SEARCH_DISABLED: session search is unavailable in this deployment");
+        std::optional<std::vector<compat::SessionSearchField>> effective_fields;
+        if (!filterIndexedFields(*search_service_, fields, effective_fields, err)) return fail(std::move(err));
         auto rec_res = eng_->findAuthorizedRecord(target_sid, ctx.workspace_root);
         if (!rec_res) return fail(rec_res.error().message);
-        auto idx_res = eng_->getOrBuildIndex(rec_res.value());
-        if (!idx_res) return fail(idx_res.error().message);
-        if (std::chrono::steady_clock::now() > deadline) return fail("session_event_search timed out");
-        const uint64_t cutoff_seq = (target_sid == ctx.session_id) ? idx_res.value()->open_step_cutoff_seq : UINT64_MAX;
-        const auto q_tokens = tokenizeQueryUnique(query);
-        auto matched = SessionQueryEngine::searchSessionIndex(*idx_res.value(), query, q_tokens, ef, cutoff_seq);
-
-        std::ostringstream ss; int count = 0;
-        const int limit = eng_->maxResults();
-        for (const auto& m : matched) {
-          if (count >= limit || ctx.stop.stop_requested()) break;
-          if (std::chrono::steady_clock::now() > deadline) return fail("session_event_search timed out");
-          const auto* ev = m.doc;
-          const std::string snip = buildCenteredMatchSnippet(ev->text, query, q_tokens, 240);
-          ++count;
-          ss << "- seq=" << ev->seq << " [" << ev->type << " | " << ev->surface << " | " << compat::formatIso8601Utc(ev->time_ms) << "]\n  " << snip << "\n";
+        const std::string title = rec_res.value().title;
+        auto empty_event_result = [&]() {
+          compat::SessionSearchWithinResult empty;
+          empty.session_id = target_sid;
+          empty.has_more = false;
+          empty.complete = true;
+          return formatEventSearchText(target_sid, title, empty);
+        };
+        if (target_sid == ctx.session_id) {
+          auto loaded = eng_->loadEventsForRecord(rec_res.value());
+          if (!loaded) return fail(loaded.error().message);
+          uint64_t cutoff_seq = UINT64_MAX;
+          for (auto it = loaded.value().rbegin(); it != loaded.value().rend(); ++it) {
+            if (it->type == "step/end") break;
+            if (it->type == "step/start") { cutoff_seq = it->seq; break; }
+          }
+          if (cutoff_seq == 0) return {empty_event_result(), false, std::nullopt};
+          if (cutoff_seq != UINT64_MAX) {
+            const int64_t cap = static_cast<int64_t>(cutoff_seq - 1);
+            if (!seq_to.has_value() || *seq_to > cap) seq_to = cap;
+            if (seq_from && seq_from > seq_to) return {empty_event_result(), false, std::nullopt};
+          }
         }
-        if (count == 0) ss << "(no matching events found)\n";
-        return {ss.str(), false, std::nullopt};
+        compat::SessionSearchWithinQuery request;
+        request.session_id = target_sid;
+        request.query = query;
+        request.fields = effective_fields;
+        request.limit = std::min<int64_t>(eng_->maxResults(), caps.max_limit);
+        if (seq_from || seq_to) request.seq = compat::SessionSearchNumberRange{seq_from, seq_to};
+        if (time_from || time_to) request.time = compat::SessionSearchNumberRange{time_from, time_to};
+        if (std::chrono::steady_clock::now() > deadline) return fail("session_event_search timed out");
+        compat::SessionSearchOptions options;
+        options.stop = ctx.stop;
+        auto result = search_service_->searchSession(request, options);
+        if (!result) return fail(result.error().code + ": " + result.error().message);
+        if (std::chrono::steady_clock::now() > deadline) return fail("session_event_search timed out");
+        return {formatEventSearchText(target_sid, title, result.value()), false, std::nullopt};
       }
       case Op::Trace: {
         std::unordered_set<std::string> has_outside_child;
@@ -964,6 +1130,7 @@ public:
 
 private:
   std::shared_ptr<SessionQueryEngine> eng_;
+  std::shared_ptr<compat::SessionSearchService> search_service_;
   Op op_;
 };
 
@@ -976,9 +1143,10 @@ public:
     ctx.on<agent::SessionDisposedNotice>([eng](const agent::SessionDisposedNotice& ev) {
       eng->evictSession(ev.session_id);
     });
+    auto search_service = compat::sessionSearchServiceForStore(ctx.sessionStorePtr());
     for (auto op : {SessionQueryTool::Op::Search, SessionQueryTool::Op::EventSearch,
                     SessionQueryTool::Op::Trace, SessionQueryTool::Op::EventTrace, SessionQueryTool::Op::EventRead}) {
-      ctx.registerTool(std::make_shared<SessionQueryTool>(eng_, op));
+      ctx.registerTool(std::make_shared<SessionQueryTool>(eng_, op, search_service));
     }
     return Result<void>::success();
   }
