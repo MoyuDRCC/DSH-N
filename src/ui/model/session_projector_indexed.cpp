@@ -446,6 +446,17 @@ void SessionViewProjector::feedSummaryEnvelope(const compat::SessionEventEnvelop
     applyTodoArgsJson(env.data_raw);
     return;
   }
+  if (env.type == "environment/change") {
+    try {
+      const auto data = nlohmann::json::parse(env.data_raw);
+      if (data.is_object() && data.contains("id") && data["id"].is_string()) {
+        followed_environment_id_ = data["id"].get<std::string>();
+      }
+    } catch (const std::exception&) {
+      // 解析失败的行由正式读取路径报告；轻量摘要不应中断全会话索引。
+    }
+    return;
+  }
 }
 
 Result<SessionViewProjector::IndexedLoadResult> SessionViewProjector::projectIndexedLogFile(

@@ -813,6 +813,15 @@ Result<SessionEvent> SessionStore::parseEventLine(std::string_view line, int sou
                        "Unrecognized non-ignorable session event type: " + ev.type);
   }
 
+  if (ev.type == "environment/change" && !isValidEnvironmentChangeData(ev.data)) {
+    return Error::make(ErrorDomain::Format, "INVALID_ENVIRONMENT_CHANGE_DATA",
+                       "environment/change data must contain only a non-empty string id");
+  }
+  if (ev.type == "environment/change" && ev.ignorable) {
+    return Error::make(ErrorDomain::Format, "ENVIRONMENT_CHANGE_IGNORABLE",
+                       "environment/change must not be marked ignorable");
+  }
+
   nlohmann::json extras = nlohmann::json::object();
   for (auto it = j.begin(); it != j.end(); ++it) {
     if (!isCoreEventKey(it.key())) {
@@ -832,8 +841,8 @@ nlohmann::json SessionStore::serializeEvent(const SessionEvent& ev) {
       {"time", ev.time_ms},
       {"data", ev.data},
   };
-  // 凡不在 65 项白名单内的扩展/插件事件一律强制标注 ignorable: true，保证 DSH 可安全跳过而不 Fail-Closed 拒读
-  if (ev.ignorable || !isUpstreamKnownSessionEventType(ev.type)) {
+  // 凡不在 66 项白名单内的扩展/插件事件一律强制标注 ignorable: true，保证 DSH 可安全跳过而不 Fail-Closed 拒读
+  if (ev.type != "environment/change" && (ev.ignorable || !isUpstreamKnownSessionEventType(ev.type))) {
     j["ignorable"] = true;
   }
   if (const auto* is_append = std::get_if<bool>(&ev.surface_op); is_append != nullptr && *is_append) {

@@ -307,6 +307,7 @@ private:
   std::string first_user_title_;
   std::string environment_id_;
   std::string environment_cwd_;
+  std::string followed_environment_id_;
   std::string permission_preset_;
   std::string recorded_preset_;
   compat::SessionPresetCommitment preset_commitment_ = compat::SessionPresetCommitment::Unrecorded;

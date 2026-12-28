@@ -534,6 +534,7 @@ struct ProjectedSessionView {
   int64_t active_turn_start_ms = 0;     // 当前未闭合运行中轮次的 turn/start 时间戳（供 RunningStatus 持久锚定计时）
   std::string environment_id;           // workspace-root/change 可选非本地执行环境 ID
   std::string environment_cwd;          // workspace-root/change 可选非本地执行环境目录
+  std::string followed_environment_id;  // environment/change 最新记录的已保存环境 ID（空表示从未记录）
   std::string permission_preset;        // permission/preset 或 sandbox/mode 投影出的会话级生效权限预设
   std::string recorded_preset;          // 会话头或 agent-preset/selected 记录的生效预设 ID
   bool preset_selectable = true;        // 未记录预设且未进入首轮（无 turn/start）时允许选择预设

@@ -68,8 +68,12 @@ Result<void> AgentLoop::appendPluginEvent(std::string_view plugin_id,
 Result<compat::SessionSeq> AgentLoop::appendDomainEventWithSeq(std::string_view event_type, nlohmann::json data) {
   if (compat::isSurfaceEventType(event_type) ||
       (!compat::isKnownSessionEventType(event_type) && !compat::isCanonicalPluginRecordType(event_type))) {
-    return Error::make(ErrorDomain::Internal, "INVALID_DOMAIN_EVENT",
-                       "Unsupported non-surface domain event: " + std::string(event_type));
+      return Error::make(ErrorDomain::Internal, "INVALID_DOMAIN_EVENT",
+                         "Unsupported non-surface domain event: " + std::string(event_type));
+  }
+  if (event_type == "environment/change" && !compat::isExactEnvironmentChangeData(data)) {
+    return Error::make(ErrorDomain::Format, "INVALID_ENVIRONMENT_CHANGE_DATA",
+                       "environment/change data must contain only a non-empty string id");
   }
   compat::SessionEvent ev;
   ev.type = std::string(event_type);
@@ -427,6 +431,11 @@ Result<std::vector<compat::SessionSeq>> AgentLoop::appendEventBatchIf(
     std::optional<std::pair<compat::SessionSeq, compat::SessionSeq>> batch_compaction_summary_remap;
     bool has_replace = false;
     for (auto& ev : batch) {
+      if (ev.type == "environment/change" &&
+          (ev.ignorable || !compat::isExactEnvironmentChangeData(ev.data))) {
+        return Error::make(ErrorDomain::Format, "INVALID_ENVIRONMENT_CHANGE_DATA",
+                           "environment/change must be non-ignorable and contain only a non-empty string id");
+      }
       const compat::SessionSeq placeholder_seq = ev.seq;
       ev.seq = seq++;
       if (ev.type == "request/header") {

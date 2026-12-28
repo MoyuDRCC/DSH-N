@@ -292,6 +292,7 @@ ProjectedSessionView SessionViewProjector::finish() {
   out.plugin_records = std::move(plugin_records_);
   out.environment_id = environment_id_;
   out.environment_cwd = environment_cwd_;
+  out.followed_environment_id = followed_environment_id_;
   out.permission_preset = permission_preset_;
   out.recorded_preset = recorded_preset_;
   out.preset_selectable = (preset_commitment_ != compat::SessionPresetCommitment::Started);

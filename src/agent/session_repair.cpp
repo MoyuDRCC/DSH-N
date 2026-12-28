@@ -343,6 +343,13 @@ Result<void> validateV4Lifecycle(const std::vector<compat::SessionEvent>& events
     }
     const auto& data = ev.data;
 
+    if (ev.type == "environment/change" && !compat::isValidEnvironmentChangeData(data)) {
+      return fail("environment/change data must contain only a non-empty string id");
+    }
+    if (ev.type == "environment/change" && ev.ignorable) {
+      return fail("environment/change must not be marked ignorable");
+    }
+
     if ((ev.type == "system/message" || ev.type == "developer/message" || ev.type == "assistant/attempt") &&
         (!turn.has_value() || !step.has_value() ||
          data.value("turn", -1) != *turn || data.value("step", -1) != *step)) {

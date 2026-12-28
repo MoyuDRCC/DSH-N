@@ -896,6 +896,12 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     return;
   }
 
+  if (ev.type == "environment/change" && ev.data.is_object() && ev.data.contains("id") &&
+      ev.data["id"].is_string()) {
+    followed_environment_id_ = ev.data["id"].get<std::string>();
+    return;
+  }
+
   if (ev.type == "workspace-root/change" && ev.data.is_object()) {
     nlohmann::json rec_data = ev.data;
     if (ev.time_ms > 0 && !rec_data.contains("timestampMs")) rec_data["timestampMs"] = ev.time_ms;

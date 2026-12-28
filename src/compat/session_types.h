@@ -187,7 +187,7 @@ inline bool isPluginRecordType(std::string_view type) noexcept {
   return type.starts_with("plugin:") && type.size() > 7;
 }
 
-// 已知会话事件类型白名单（65 项）；
+// 已知会话事件类型白名单（66 项）；
 // 凡不在此白名单内的事件，写入 V4 日志时必须带顶层 ignorable: true，否则 DSH 会 Fail-Closed 拒绝加载
 inline bool isUpstreamKnownSessionEventType(std::string_view type) noexcept {
   return type == "action-cards/decision" ||
@@ -253,11 +253,23 @@ inline bool isUpstreamKnownSessionEventType(std::string_view type) noexcept {
          type == "user/message" ||
          type == "web/deepseek-search-llm-request" ||
          type == "working-directory/change" ||
+         type == "environment/change" ||
          type == "workspace-root/change" ||
          type == "workspace/changes";
 }
 
-// DSH-N 已知事件全集：包含 65 项白名单与 DSH-N 扩展/历史兼容读取别名
+// environment/change 读取校验：只需对象且 id 为非空字符串，允许上游/扩展写入附加不透明字段。
+inline bool isValidEnvironmentChangeData(const nlohmann::json& data) noexcept {
+  return data.is_object() && data.contains("id") &&
+         data["id"].is_string() && !data["id"].get_ref<const std::string&>().empty();
+}
+
+// environment/change 写入约束：DSH-N 只写环境 id，禁止夹带目录/资源等额外键。
+inline bool isExactEnvironmentChangeData(const nlohmann::json& data) noexcept {
+  return isValidEnvironmentChangeData(data) && data.size() == 1;
+}
+
+// DSH-N 已知事件全集：包含 66 项白名单与 DSH-N 扩展/历史兼容读取别名
 inline bool isKnownSessionEventType(std::string_view type) noexcept {
   return isUpstreamKnownSessionEventType(type) ||
          type == "feedback/submit" ||

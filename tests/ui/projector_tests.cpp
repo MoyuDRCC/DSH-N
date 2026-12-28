@@ -1151,6 +1151,50 @@ int main() {
   testPtcShellSubCallVariants();
   testShellStatuslessExitAndBackgroundContracts();
   testDurablePrunerProjectionRegression();
+  {
+    // environment/change 非 surface：全量投影与轻量摘要/尾窗投影都保留最后一个 id，不进入 transcript 展示。
+    dsh::compat::SessionEvent first{"environment/change", 0, 100, {{"id", "env-first"}}};
+    dsh::compat::SessionEvent second{"environment/change", 1, 200, {{"id", "env-last"}}};
+    dsh::ui::SessionViewProjector::Options opts;
+    auto full = dsh::ui::SessionViewProjector::projectEvents({first, second}, opts);
+    CHECK(full.followed_environment_id == "env-last" && full.items.empty());
+    dsh::ui::SessionViewProjector summary(opts);
+    for (const auto& ev : {first, second}) {
+      dsh::compat::SessionEventEnvelope env;
+      env.type = ev.type;
+      env.seq = ev.seq;
+      env.has_seq = true;
+      const std::string raw = ev.data.dump();
+      env.data_raw = raw;
+      summary.feedSummaryEnvelope(env, raw, 4);
+    }
+    auto summarized = summary.finish();
+    CHECK(summarized.followed_environment_id == "env-last");
+
+    // 磁盘 checkpoint+tail 常规加载（摘要扫全量 + 尾窗投影合并）最终态与全量日志一致。
+    const auto tmp_dir = std::filesystem::temp_directory_path() / "dsh_projector_env_indexed_test";
+    std::error_code rm_ec;
+    std::filesystem::remove_all(tmp_dir, rm_ec);
+    {
+      dsh::compat::SessionStore store(tmp_dir);
+      dsh::compat::SessionHeader header;
+      header.id = "projector-env-indexed";
+      header.cwd = "E:/ws";
+      header.created_at_ms = 1000;
+      auto created = store.createSession(header, {first, second});
+      CHECK(created.ok());
+      if (created.ok()) {
+        auto indexed_opts = opts;
+        indexed_opts.max_materialized_turns = 2;
+        indexed_opts.min_materialized_turns = 1;
+        indexed_opts.include_trajectory = false;
+        auto indexed = dsh::ui::SessionViewProjector::projectIndexedLogFile(store, created.value().logPath(), indexed_opts);
+        CHECK(indexed.ok() && indexed.value().view.followed_environment_id == "env-last");
+        created.value().close();
+      }
+    }
+    std::filesystem::remove_all(tmp_dir, rm_ec);
+  }
 
   if (g_failures == 0) {
     std::cout << "[PASS] All SessionViewProjector headless tests passed!\n";
