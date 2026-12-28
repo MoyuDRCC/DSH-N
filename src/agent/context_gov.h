@@ -7,6 +7,7 @@
 #include "compat/session_types.h"
 #include "agent/token_meter.h"
 #include "llm/provider.h"
+#include "llm/provider_catalog.h"
 #include "llm/types.h"
 
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace dsh::agent {
@@ -43,6 +45,68 @@ void applyCompactionBasicConfig(ContextGovConfig& cfg, const compat::CompactionB
 const compat::ResolvedCompactionPolicy& resolveCompactionPolicy(const ContextGovConfig& cfg,
                                                                 std::string_view provider,
                                                                 std::string_view model);
+
+// 解析路由模型定义：路由显式字段优先，未声明能力继承内置目录模型；无定义返回空。
+inline std::optional<compat::ModelDefinition> resolveRouteModelDefinition(
+    const llm::ProviderRegistry& providers, std::string_view provider, std::string_view model) {
+  auto def = providers.findModelDefinition(provider, model);
+  const llm::CatalogProviderSpec* catalog_provider = llm::findBuiltinProviderSpec(provider);
+  const llm::CatalogModelSpec* catalog_model =
+      catalog_provider ? llm::findBuiltinModelSpec(*catalog_provider, model) : nullptr;
+  if (catalog_model == nullptr) return def;
+  const compat::ModelDefinition catalog_def = llm::builtinModelToDefinition(*catalog_model);
+  if (!def.has_value()) return catalog_def;
+  // 目录条目补齐路由未声明的能力，显式声明的字段保持不变
+  if (def->context_window <= 0) def->context_window = catalog_def.context_window;
+  if (def->max_tokens <= 0) def->max_tokens = catalog_def.max_tokens;
+  if (def->input_modalities.empty()) def->input_modalities = catalog_def.input_modalities;
+  if (!def->reasoning_efforts_specified && !def->has_reasoning_efforts && def->reasoning_efforts.empty()) {
+    def->reasoning_efforts_specified = catalog_def.reasoning_efforts_specified;
+    def->has_reasoning_efforts = catalog_def.has_reasoning_efforts;
+    def->reasoning_efforts = catalog_def.reasoning_efforts;
+  }
+  return def;
+}
+
+// 路由上下文窗口：模型定义优先，未声明时回退提供商默认窗口。
+inline int64_t resolveRouteContextWindow(const llm::ProviderRegistry& providers,
+                                        std::string_view provider,
+                                        std::string_view model) {
+  int64_t window = 0;
+  if (auto p = providers.find(provider)) window = p->info().default_context_window;
+  if (auto def = resolveRouteModelDefinition(providers, provider, model);
+      def.has_value() && def->context_window > 0) {
+    window = def->context_window;
+  }
+  return window;
+}
+
+// 摘要路由解析用：最近 request/header 的路由与推理档位
+struct RequestHeaderRoute {
+  std::string provider;
+  std::string model;
+  std::string reasoning_effort;
+};
+
+// 最近一条携带完整 provider/model 的 request/header 路由及其推理档位
+inline std::optional<RequestHeaderRoute> resolveLatestRequestHeaderRoute(
+    const std::vector<compat::SessionEvent>& events) {
+  for (auto it = events.rbegin(); it != events.rend(); ++it) {
+    if (it->type != "request/header" || !it->data.is_object() ||
+        !it->data.contains("header") || !it->data["header"].is_object()) {
+      continue;
+    }
+    const auto& hdr = it->data["header"];
+    const auto& cfg = (hdr.contains("config") && hdr["config"].is_object()) ? hdr["config"] : hdr;
+    std::string p = cfg.value("provider", std::string{});
+    std::string m = cfg.value("model", std::string{});
+    if (!p.empty() && !m.empty()) {
+      return RequestHeaderRoute{std::move(p), std::move(m),
+                                cfg.value("reasoningEffort", std::string{})};
+    }
+  }
+  return std::nullopt;
+}
 
 enum class CompactionTrigger : uint8_t {
   Pressure,
@@ -90,7 +154,7 @@ struct CompactionSpecError {
   std::string message;
 };
 
-// 路由 W/O/policy 的 trigger 公式；native autoCompactTokens 仅作上限收紧。
+// 路由 W/policy 的 trigger 公式（O 仅用于 retainRatio）；native autoCompactTokens 仅作上限收紧。
 std::optional<CompactionSpec> resolveCompactionSpec(const compat::ResolvedCompactionPolicy& policy,
                                                     int64_t context_window,
                                                     int64_t reserved_output_tokens,

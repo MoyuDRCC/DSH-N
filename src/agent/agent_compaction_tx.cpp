@@ -226,12 +226,8 @@ Result<bool> AgentLoop::compactHistoryWithOptions(const CompactOptions& opts, st
   } reset{this};
 
   const AgentOptions loop_opts = options();
-  int64_t ctx_win = 0;
-  if (auto prov = providers_->find(loop_opts.selection.provider)) ctx_win = prov->info().default_context_window;
-  if (auto mdef = providers_->findModelDefinition(loop_opts.selection.provider, loop_opts.selection.model);
-      mdef && mdef->context_window > 0) {
-    ctx_win = mdef->context_window;
-  }
+  const int64_t ctx_win = resolveRouteContextWindow(*providers_, loop_opts.selection.provider,
+                                                    loop_opts.selection.model);
   const auto& manual_policy = resolveCompactionPolicy(loop_opts.context_gov, loop_opts.selection.provider,
                                                       loop_opts.selection.model);
   // 手动 /compact 统一走 selectCompactionRange：retain=0、keepUnread=true，未读工具结果留在检查点后。
@@ -302,7 +298,8 @@ Result<bool> AgentLoop::runCompactionPass(const StepRuntimeBundle& ctx,
     return Error::make(ErrorDomain::Cancelled, "CANCELLED", "Compaction cancelled");
   };
   if (turn_stop.stop_requested()) return cancelled();
-  if (ctx.preset.id != "minimal") {
+  // 仅 context-overflow 触发（keep_unread=false）先裁剪工具结果中段；压力压缩入口不先 prune
+  if (ctx.preset.id != "minimal" && !run_options.keep_unread) {
     auto prunes = withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
       return buildToolResultPruneEvents(evs, 0, nowMs(), ctx.opts.context_gov);
     });

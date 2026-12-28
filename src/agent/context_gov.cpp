@@ -100,13 +100,9 @@ std::optional<CompactionSpec> resolveCompactionSpec(const compat::ResolvedCompac
   if (reserved_output_tokens < 0) {
     return fail("compaction-basic: reservedCompletionTokens must be a non-negative integer");
   }
-  const int64_t message_budget = context_window - reserved_output_tokens;
-  if (message_budget <= 0) {
-    return fail("compaction-basic: reserved completion tokens leave no message budget");
-  }
-  const int64_t pressure_budget = message_budget - policy.headroom_tokens;
+  const int64_t pressure_budget = context_window - policy.headroom_tokens;
   if (pressure_budget <= 0) {
-    return fail("compaction-basic: headroom and reserved completion tokens leave no pressure budget");
+    return fail("compaction-basic: headroom tokens leave no pressure budget in the context window");
   }
   const int64_t formula = static_cast<int64_t>(std::floor(
       std::min(static_cast<double>(context_window) * policy.threshold_ratio,
@@ -114,11 +110,26 @@ std::optional<CompactionSpec> resolveCompactionSpec(const compat::ResolvedCompac
   const int64_t threshold = (native_override_tokens > 0 && native_override_tokens < formula)
                                 ? native_override_tokens
                                 : formula;
+  // 无显式摘要模型时，压力触发线处必须给同路由摘要留出最小输出空间
+  if (policy.summarization_provider.empty()) {
+    const int64_t summary_tokens = llm::fittedOutputCap(policy.max_tokens, context_window, threshold);
+    if (summary_tokens < policy.min_summary_tokens) {
+      return fail("compaction-basic: compaction at " + std::to_string(threshold) +
+                  " tokens of the " + std::to_string(context_window) +
+                  "-token context window leaves a summary at most " + std::to_string(summary_tokens) +
+                  " output tokens, fewer than minSummaryTokens (" + std::to_string(policy.min_summary_tokens) +
+                  "); raise headroomTokens, lower thresholdRatio, or lower minSummaryTokens");
+    }
+  }
+  const int64_t message_budget = context_window - reserved_output_tokens;
   int64_t retain = 0;
   if (policy.retain_tail) {
     if (policy.retain_tokens.has_value()) {
       retain = std::max<int64_t>(0, *policy.retain_tokens);
     } else if (policy.retain_ratio.has_value()) {
+      if (message_budget <= 0) {
+        return fail("compaction-basic: reserved completion tokens leave no message budget for retainRatio");
+      }
       retain = static_cast<int64_t>(std::floor(static_cast<double>(message_budget) * *policy.retain_ratio));
     }
     if (retain >= threshold) {
@@ -195,25 +206,9 @@ std::vector<uint8_t> computeBalancedSplitMask(const std::vector<SurfaceNode>& no
   return mask;
 }
 
-// 按「最近成功应答路由 -> 最近 request/header 路由 -> fallback」解析摘要目标，默认清空 reasoning_effort 以降低摘要延迟与成本
+// 路由按「最近成功应答 -> 最近 request/header -> fallback」解析；推理档位默认清空，具体继承在摘要请求组装时判定
 llm::ModelSelection resolveSummarizerRoute(const std::vector<compat::SessionEvent>& events,
                                            const llm::ModelSelection& fallback) {
-  std::string header_provider;
-  std::string header_model;
-  for (auto it = events.rbegin(); it != events.rend(); ++it) {
-    if (it->type == "request/header" && it->data.is_object() &&
-        it->data.contains("header") && it->data["header"].is_object()) {
-      const auto& hdr = it->data["header"];
-      const auto& cfg = (hdr.contains("config") && hdr["config"].is_object()) ? hdr["config"] : hdr;
-      const std::string p = cfg.value("provider", std::string{});
-      const std::string m = cfg.value("model", std::string{});
-      if (!p.empty() && !m.empty()) {
-        header_provider = p;
-        header_model = m;
-        break;
-      }
-    }
-  }
   llm::ModelSelection sel = fallback;
   sel.reasoning_effort.clear();
   for (auto it = events.rbegin(); it != events.rend(); ++it) {
@@ -231,9 +226,9 @@ llm::ModelSelection resolveSummarizerRoute(const std::vector<compat::SessionEven
       }
     }
   }
-  if (!header_provider.empty() && !header_model.empty()) {
-    sel.provider = header_provider;
-    sel.model = header_model;
+  if (auto header = resolveLatestRequestHeaderRoute(events); header.has_value()) {
+    sel.provider = header->provider;
+    sel.model = header->model;
   }
   return sel;
 }
@@ -568,15 +563,6 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     if (!context_gov) return nullptr;
     return &resolveCompactionPolicy(*context_gov, sel.provider, sel.model);
   };
-  auto contextWindowFor = [&](const llm::ModelSelection& sel) -> int64_t {
-    int64_t window = 0;
-    if (auto p = providers->find(sel.provider)) window = p->info().default_context_window;
-    if (auto mdef = providers->findModelDefinition(sel.provider, sel.model);
-        mdef && mdef->context_window > 0) {
-      window = mdef->context_window;
-    }
-    return window;
-  };
   llm::ModelSelection conversation_sel = resolveSummarizerRoute(existing_events, fallback_selection);
   conversation_sel.reasoning_effort.clear();
   const auto* conversation_policy = policyFor(conversation_sel);
@@ -589,6 +575,21 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
   }
   llm::ModelSelection selected_selection = current_selection ? *current_selection : fallback_selection;
   selected_selection.reasoning_effort.clear();
+  const auto latest_header = resolveLatestRequestHeaderRoute(existing_events);
+  // 摘要目标与最新 request/header 同路由且模型支持该档位时继承其 reasoningEffort，否则不带
+  auto summaryReasoningEffortFor = [&](const llm::ModelSelection& sel) -> std::string {
+    if (!latest_header.has_value() || latest_header->reasoning_effort.empty() ||
+        latest_header->provider != sel.provider || latest_header->model != sel.model) {
+      return {};
+    }
+    const auto mdef = resolveRouteModelDefinition(*providers, sel.provider, sel.model);
+    if (!mdef.has_value() || !mdef->has_reasoning_efforts) return {};
+    for (const auto& [level, wire] : mdef->reasoning_efforts) {
+      (void)wire;
+      if (level == latest_header->reasoning_effort) return latest_header->reasoning_effort;
+    }
+    return {};
+  };
 
   // 组装压缩指令正文：用户显式提供聚焦指令时清晰附加于标准检查点提示之后
   std::string instruction(kCompactionInstruction);
@@ -611,6 +612,12 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
   llm::GenerateRequest req;
   req.selection = target_sel;
   req.selection.temperature.reset();
+  auto syncRequestSelection = [&]() {
+    req.selection = target_sel;
+    req.selection.temperature.reset();
+    req.selection.reasoning_effort = summaryReasoningEffortFor(target_sel);
+  };
+  syncRequestSelection();
   req.tools = active_tools;
   req.deepseek_ext.is_compact = true;
   req.deepseek_ext.user_id = compat::resolveOrCreateHarnessUserId(compat::resolveDshHome());
@@ -758,7 +765,7 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
           (target_sel.provider != selected_selection.provider || target_sel.model != selected_selection.model)) {
         target_sel = selected_selection;
         trying_selected_model = true;
-        req.selection = target_sel;
+        syncRequestSelection();
         continue;
       }
       return Error::make(ErrorDomain::Llm, "SUMMARIZER_PROVIDER_NOT_FOUND",
@@ -770,9 +777,8 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
     const int64_t cap_base = attempt_policy ? attempt_policy->max_tokens
                                             : std::max<int64_t>(512, summary_max_tokens);
     const int64_t min_summary = attempt_policy ? attempt_policy->min_summary_tokens : 0;
-    const int64_t target_window = contextWindowFor(target_sel);
-    req.selection = target_sel;
-    req.selection.temperature.reset();
+    const int64_t target_window = resolveRouteContextWindow(*providers, target_sel.provider, target_sel.model);
+    syncRequestSelection();
     bool route_done = false;
     bool need_model_fallback = false;
 
@@ -875,7 +881,7 @@ Result<std::vector<compat::SessionEvent>> runStreamingLlmCompaction(
         (target_sel.provider != selected_selection.provider || target_sel.model != selected_selection.model)) {
       target_sel = selected_selection;
       trying_selected_model = true;
-      req.selection = target_sel;
+      syncRequestSelection();
       continue;
     }
     return route_failure;

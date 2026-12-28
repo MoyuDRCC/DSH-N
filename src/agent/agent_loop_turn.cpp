@@ -620,16 +620,7 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
                                           std::move(boot_rt_entries),
                                           opts_snap.disable_progress_updates};
 
-    auto contextWindowForSelection = [&](const llm::ModelSelection& selection) {
-      int64_t window = 0;
-      if (auto p = providers_->find(selection.provider)) window = p->info().default_context_window;
-      if (auto mdef = providers_->findModelDefinition(selection.provider, selection.model);
-          mdef && mdef->context_window > 0) {
-        window = mdef->context_window;
-      }
-      return window;
-    };
-    int64_t ctx_win = contextWindowForSelection(sel);
+    int64_t ctx_win = resolveRouteContextWindow(*providers_, sel.provider, sel.model);
     const auto& current_policy = resolveCompactionPolicy(opts_snap.context_gov, sel.provider, sel.model);
     CompactionSpecError current_spec_error;
     auto current_spec = resolveCompactionSpec(
@@ -669,7 +660,9 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
           const auto& prev_policy = resolveCompactionPolicy(
               opts_snap.context_gov, prev_sel.provider, prev_sel.model);
           int64_t prev_win = header_tracker.previousContextWindow();
-          if (prev_win <= 0) prev_win = contextWindowForSelection(prev_sel);
+          if (prev_win <= 0) {
+            prev_win = resolveRouteContextWindow(*providers_, prev_sel.provider, prev_sel.model);
+          }
           CompactionSpecError prev_spec_error;
           auto prev_spec = resolveCompactionSpec(
               prev_policy, prev_win, prev_sel.max_tokens > 0 ? prev_sel.max_tokens : 8192,
