@@ -695,7 +695,8 @@ void testRealDesktopWin32UiaWgcAndInput(const std::filesystem::path& save_shot_p
     CHECK(nlohmann::json::parse(rel_res.output).value("released", 0) == 1);
     CHECK(rel_res.deferred_messages.empty());
   } else {
-    CHECK(hold_res.output.find("FOREGROUND_REQUIRED") != std::string::npos);
+    CHECK(hold_res.output.find("SYSTEM_INPUT_APPROVED") != std::string::npos &&
+          hold_res.output.find("FOREGROUND_DENIED") != std::string::npos);
     std::cout << "  foreground guard verified on non-active desktop: " << hold_res.output << "\n";
   }
 
