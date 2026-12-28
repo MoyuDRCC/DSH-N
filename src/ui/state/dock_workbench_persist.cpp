@@ -365,9 +365,13 @@ void DockWorkbenchState::hydrateRestoredTabs(const std::string& session_id, el::
       to_close.push_back(tid);
     } else if (tab->kind == L"file") {
       if (!open_files_.contains(tab->contentId)) {
-        // 远端 POSIX 路径不走本地 Windows 文件系统探测，先挂加载态并登记待工作区就绪后异步补拉
-        if (isRemotePosixPath(tab->contentId)) {
-          OpenFileTab ft = makeLoadingFileTab(tab->contentId, false, true);
+        // 远端资源键（或旧版裸 POSIX 路径）不走本地文件系统探测，先挂加载态并登记待工作区就绪后异步补拉
+        std::string restore_host;
+        std::wstring restore_path(tab->contentId);
+        const bool keyed_remote = parseRemoteFileResourceKey(tab->contentId, restore_host, restore_path);
+        if (keyed_remote || isRemotePosixPath(tab->contentId)) {
+          OpenFileTab ft = makeLoadingFileTab(restore_path, false, true);
+          ft.host_id = restore_host;
           ft.controller = el::ui::CodeEditorController::create();
           if (ft.preview_kind == FilePreviewKind::Html) {
             ft.webview_ctrl = el::ui::WebViewController::create();
@@ -733,27 +737,31 @@ void DockWorkbenchState::openWorkspaceFileAsync(
     return;
   }
 
-  // 远程 SFTP 工作区：若已打开且无失败态则直接激活；否则先以居中加载态打开页签，后台完成后回填并校正规范路径键
-  std::wstring prelim_key = req_w;
+  // 远程 SFTP 工作区：资源键按当前 hostId 分区（ssh://<hostId><远端路径>）；若已打开且无失败态则直接激活，
+  // 否则先以居中加载态打开页签，后台完成后回填并校正规范路径键，使本地/远端及跨主机同名路径互不命中。
+  const std::string remote_host = world->executionHostId();
+  std::wstring prelim_path = req_w;
   if (auto rp = world->resolveWorldPath(p_utf8, false); rp) {
-    prelim_key = utf::utf8ToWide(*rp);
-    if (auto it = open_files_.find(prelim_key);
-        it != open_files_.end() &&
-        (it->second.has_content || it->second.loading ||
-         (it->second.preview_kind == FilePreviewKind::UnsupportedBinary &&
-          it->second.load_failure == FileLoadFailureKind::None))) {
-      std::wstring title = extractFileLeafName(prelim_key);
-      if (title.empty()) title = prelim_key;
-      activateLoadedFileTab(prelim_key, title, std::nullopt, flash_line, preferred_pane, replace_tab);
-      if (on_done) on_done(Result<void>::success());
-      return;
-    }
+    prelim_path = utf::utf8ToWide(*rp);
+  }
+  const std::wstring prelim_key = makeFileResourceKey(remote_host, prelim_path);
+  if (auto it = open_files_.find(prelim_key);
+      it != open_files_.end() &&
+      (it->second.has_content || it->second.loading ||
+       (it->second.preview_kind == FilePreviewKind::UnsupportedBinary &&
+        it->second.load_failure == FileLoadFailureKind::None))) {
+    std::wstring title = extractFileLeafName(prelim_path);
+    if (title.empty()) title = prelim_path;
+    activateLoadedFileTab(prelim_key, title, std::nullopt, flash_line, preferred_pane, replace_tab);
+    if (on_done) on_done(Result<void>::success());
+    return;
   }
 
   const std::string owner_session = current_session_key_;
-  std::wstring prelim_title = extractFileLeafName(prelim_key);
-  if (prelim_title.empty()) prelim_title = prelim_key;
-  OpenFileTab remote_loading = makeLoadingFileTab(prelim_key, false, true);
+  std::wstring prelim_title = extractFileLeafName(prelim_path);
+  if (prelim_title.empty()) prelim_title = prelim_path;
+  OpenFileTab remote_loading = makeLoadingFileTab(prelim_path, false, true);
+  remote_loading.host_id = remote_host;
   const uint64_t remote_seq = ++file_load_seq_;
   remote_loading.load_seq = remote_seq;
   activateLoadedFileTab(prelim_key, prelim_title, std::move(remote_loading),
@@ -762,18 +770,19 @@ void DockWorkbenchState::openWorkspaceFileAsync(
 
   const std::filesystem::path cache_dir = cache_root_;
   std::weak_ptr<bool> weak_alive = alive_token_;
-  pool.post([this, weak_alive, owner_session, world = std::move(world), cache_dir, req_w, p_utf8, prelim_key,
-             flash_line, remote_seq, post_ui = std::move(post_ui)]() mutable {
-    auto loaded = loadNewWorkspaceFileTab(*world, cache_dir, req_w, prelim_key);
-    std::wstring key = prelim_key;
+  pool.post([this, weak_alive, owner_session, world = std::move(world), cache_dir, req_w, p_utf8, prelim_path,
+             prelim_key, remote_host, flash_line, remote_seq, post_ui = std::move(post_ui)]() mutable {
+    auto loaded = loadNewWorkspaceFileTab(*world, cache_dir, req_w, prelim_path);
+    std::wstring final_path = prelim_path;
     if (auto rp_post = world->resolveWorldPath(p_utf8, false); rp_post) {
-      key = utf::utf8ToWide(*rp_post);
-      if (loaded) loaded->path = key;
+      final_path = utf::utf8ToWide(*rp_post);
+      if (loaded) loaded->path = final_path;
     }
-    std::wstring title = extractFileLeafName(key);
-    if (title.empty()) title = key;
+    const std::wstring key = makeFileResourceKey(remote_host, final_path);
+    std::wstring title = extractFileLeafName(final_path);
+    if (title.empty()) title = final_path;
     if (!post_ui) return;
-    post_ui([this, weak_alive, owner_session, prelim_key, key, title, flash_line, remote_seq,
+    post_ui([this, weak_alive, owner_session, prelim_key, key, final_path, remote_host, title, flash_line, remote_seq,
              loaded = std::move(loaded)]() mutable {
       if (weak_alive.expired()) return;
       auto pit = open_files_.find(prelim_key);
@@ -782,14 +791,18 @@ void DockWorkbenchState::openWorkspaceFileAsync(
       const uint64_t live_seq = (kit != open_files_.end()) ? kit->second.load_seq : pit->second.load_seq;
       if (live_seq != remote_seq) return;
       if (!loaded) {
-        OpenFileTab failed = makeFailedFileTab(key, classifyFileLoadFailure(loaded.error()),
+        OpenFileTab failed = makeFailedFileTab(final_path, classifyFileLoadFailure(loaded.error()),
                                                utf::utf8ToWide(loaded.error().message), false,
                                                parseFileTooLargeLimitBytes(loaded.error()));
         failed.is_remote = true;
+        failed.host_id = remote_host;
+        failed.file_url.clear();
+        failed.local_preview_path.clear();
         failed.load_seq = remote_seq;
         updateFileTabInSession(owner_session, prelim_key, key, title, std::move(failed), 0);
       } else {
         loaded->is_remote = true;
+        loaded->host_id = remote_host;
         loaded->load_seq = remote_seq;
         updateFileTabInSession(owner_session, prelim_key, key, title, std::move(loaded.value()), flash_line);
       }
@@ -847,6 +860,7 @@ void DockWorkbenchState::reloadOpenFileAsync(
   snap.binary_spreadsheet = cur_tab.binary_spreadsheet;
   snap.read_only = cur_tab.read_only;
   snap.is_remote = cur_tab.is_remote;
+  snap.host_id = cur_tab.host_id;
   const std::filesystem::path cache_dir = cache_root_;
   std::weak_ptr<bool> weak_alive = alive_token_;
 
@@ -876,6 +890,7 @@ void DockWorkbenchState::reloadOpenFileAsync(
         cur->meta_failure = snap.meta_failure;
         cur->meta_failure_msg = std::move(snap.meta_failure_msg);
         cur->is_remote = snap.is_remote;
+        cur->host_id = std::move(snap.host_id);
         cur->disk_mtime_ns = snap.disk_mtime_ns;
         cur->disk_size = snap.disk_size;
         cur->dirty = false;

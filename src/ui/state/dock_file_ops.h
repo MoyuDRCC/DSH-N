@@ -24,6 +24,10 @@ std::wstring encodeFileLinkUrl(std::wstring_view path, size_t line = 0);
 // 右侧工作台本地与远程 SFTP 文件读写、多格式预览判定与目录树异步扫描辅助函数
 FilePreviewKind detectFilePreviewKind(std::wstring_view path);
 std::wstring buildFileUrl(std::wstring_view abs_path);
+// 文件预览资源键：本地文件为规范本地路径；远端文件为 ssh://<hostId><远端规范路径>，含主机分区。
+std::wstring makeFileResourceKey(const std::string& host_id, std::wstring_view path);
+// 从远端资源键解析 hostId 与远端绝对路径；非远端资源键返回 false。
+bool parseRemoteFileResourceKey(std::wstring_view key, std::string& host_id, std::wstring& path);
 bool isBinaryPreviewKind(FilePreviewKind kind) noexcept;
 FileLoadFailureKind classifyFileLoadFailure(const Error& err) noexcept;
 uint64_t parseFileTooLargeLimitBytes(const Error& err) noexcept;

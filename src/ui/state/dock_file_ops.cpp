@@ -543,8 +543,10 @@ OpenFileTab makeFailedFileTab(const std::wstring& path,
 OpenFileTab makeLoadingFileTab(const std::wstring& path, bool read_only, bool is_remote) {
   OpenFileTab tab;
   tab.path = path;
-  tab.local_preview_path = path;
-  tab.file_url = buildFileUrl(path);
+  if (!is_remote) {
+    tab.local_preview_path = path;
+    tab.file_url = buildFileUrl(path);
+  }
   tab.preview_kind = detectFilePreviewKind(path);
   tab.binary_spreadsheet = (tab.preview_kind == FilePreviewKind::Spreadsheet && endsWithCi(path, L".xlsx"));
   tab.preview_mode = (tab.preview_kind != FilePreviewKind::Code);
@@ -576,6 +578,23 @@ std::wstring buildFileUrl(std::wstring_view abs_path) {
     }
   }
   return utf::utf8ToWide(out);
+}
+
+std::wstring makeFileResourceKey(const std::string& host_id, std::wstring_view path) {
+  if (host_id.empty()) return std::wstring(path);
+  std::wstring key = utf::utf8ToWide("ssh://" + host_id);
+  if (path.empty() || path.front() != L'/') key.push_back(L'/');
+  key.append(path.data(), path.size());
+  return key;
+}
+
+bool parseRemoteFileResourceKey(std::wstring_view key, std::string& host_id, std::wstring& path) {
+  if (!key.starts_with(L"ssh://")) return false;
+  const size_t slash = key.find(L'/', 6);
+  if (slash == std::wstring_view::npos || slash == 6) return false;
+  host_id = utf::wideToUtf8(key.substr(6, slash - 6));
+  path = std::wstring(key.substr(slash));
+  return !host_id.empty();
 }
 
 // 远程 HTML 缓存至本地预览副本，返回落盘后的本地路径（失败返回空串）
@@ -665,10 +684,12 @@ Result<OpenFileTab> loadNewWorkspaceFileTab(agent::IExecutionWorld& world,
 
   tab.path = resolved_key;
   tab.local_preview_path = local_path;
-  tab.file_url = buildFileUrl(local_path);
+  // 远端文本没有本地文件地址；仅本地预览副本（二进制/HTML 缓存）生成 file URL。
+  tab.file_url = (world.isRemote() && local_path == resolved_key) ? std::wstring{} : buildFileUrl(local_path);
   tab.preview_kind = kind;
   tab.binary_spreadsheet = is_xlsx;
   tab.is_remote = world.isRemote();
+  tab.host_id = world.isRemote() ? world.executionHostId() : std::string{};
   tab.preview_mode = (kind != FilePreviewKind::Code);
   tab.truncated = truncated;
   tab.total_bytes = total_bytes;
@@ -739,6 +760,7 @@ Result<void> reloadOpenFileTab(agent::IExecutionWorld& world,
                                const std::filesystem::path& cache_root,
                                OpenFileTab& tab) {
   tab.is_remote = world.isRemote();
+  tab.host_id = world.isRemote() ? world.executionHostId() : std::string{};
   auto markReloadFailed = [&](const Error& err) -> Result<void> {
     tab.content.clear();
     tab.pdf_doc.reset();

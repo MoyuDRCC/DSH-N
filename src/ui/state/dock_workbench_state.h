@@ -82,6 +82,8 @@ struct OpenFileTab {
   FileLoadFailureKind meta_failure = FileLoadFailureKind::None;
   std::wstring meta_failure_msg;
   bool is_remote = false;
+  // 远端文件所属执行主机（profile id）；资源键按 ssh://<hostId><path> 分区，本地文件为空。
+  std::string host_id;
   // 磁盘外部变更侦测快照（本地文件打开/重载/保存时刷新）
   int64_t disk_mtime_ns = 0;
   uint64_t disk_size = 0;

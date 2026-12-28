@@ -3,6 +3,7 @@
 #include "el/core/animation.h"
 #include "el/gfx/image.h"
 #include "el/gfx/svg_doc.h"
+#include "ui/state/dock_file_ops.h"
 #include "ui/plugin_ui/ui_plugin_host.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/dsh_theme.h"
@@ -717,7 +718,10 @@ void renderDockFileTab(const std::shared_ptr<AppController>& ctrl,
             .gapSize(4.f)
             .alignItems(el::Align::Center),
         [&]() {
-          renderDockPathLabel(ctrl, pal, ft->path, ft->dirty, false);
+          // 远端文件在路径栏显示主机限定地址 ssh://<hostId><path>，与资源键/缓存分区一致。
+          const std::wstring path_label =
+              (ft->is_remote && !ft->host_id.empty()) ? makeFileResourceKey(ft->host_id, ft->path) : ft->path;
+          renderDockPathLabel(ctrl, pal, path_label, ft->dirty, false);
 
           // 非不可预览二进制状态展示查看器切换、保存、换行、查找与重新读取文件工具
           if (!is_unsupported_bin) {
