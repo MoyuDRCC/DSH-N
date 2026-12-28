@@ -204,6 +204,7 @@ void testSessionStoreV4AndRecovery() {
   auto seed = SessionStore::buildForkSeed(after_repair.value().events, 2, 1730000000999LL);
   CHECK(seed.size() == 3);
   CHECK(seed[2].type == "session/end-seed" && seed[2].data["inherited"] == true);
+  CHECK(seed[2].time_ms == 1730000000200LL);
 
   // 持久化 identity / 通知合并 / revision 快照
   {
@@ -782,6 +783,182 @@ void testBoundedFileStreamScanEdgeCases() {
   CHECK(plain_scan.ok() && plain_seen == 2);
 }
 
+void testSessionForkParentSource() {
+  using namespace dsh::compat;
+  TempDir tmp;
+  SessionStore fk(tmp.path / "fork-sessions");
+  const std::string cwd = "C:\\workspace\\fork";
+  auto make_hdr = [&](const std::string& id, bool seeded) {
+    SessionHeader h;
+    h.id = id;
+    h.cwd = cwd;
+    h.created_at_ms = 1730000010000LL;
+    h.is_seeded = seeded;
+    return h;
+  };
+  auto ev = [](std::string_view type, SessionSeq seq, int64_t time_ms) {
+    SessionEvent e;
+    e.type = std::string(type);
+    e.seq = seq;
+    e.time_ms = time_ms;
+    if (type == "turn/start") e.data = {{"turn", 1}};
+    else if (type == "turn/end") e.data = {{"turn", 1}, {"reason", {{"kind", "completed"}}}};
+    else if (type == "session/end-seed") e.data = {{"inherited", true}};
+    else if (type == "session/title") e.data = {{"title", "Parent"}};
+    return e;
+  };
+  auto parent_hdr = make_hdr("fork-parent", false);
+  std::filesystem::path parent_log;
+  {
+    auto ph = fk.createSession(parent_hdr);
+    CHECK(ph.ok());
+    if (!ph) return;
+    parent_log = ph.value().logPath();
+    CHECK(ph.value().appendEvents({ev("turn/start", 0, 1730000010100LL),
+                                   ev("session/title", 1, 1730000010200LL),
+                                   ev("turn/end", 2, 1730000010300LL)}).ok());
+    ph.value().close();
+  }
+  const auto parent_bytes = std::filesystem::file_size(parent_log);
+  auto check_no_dir = [&](const std::string& id) {
+    const auto dir = sessionDir(fk.root(), std::optional<std::string>(cwd), id);
+    CHECK(!std::filesystem::exists(dir));
+  };
+  {
+    SessionForkParentSource src;
+    src.session_id = "fork-parent";
+    src.end_seq = 2;
+    src.continuation = {ev("session/end-seed", 2, 1730000010200LL),
+                        ev("turn/end", 3, 1730000010400LL)};
+    SessionCreateOptions opts;
+    opts.inherited_event_count = 2;
+    opts.parent_source = src;
+    auto created = fk.createSession(make_hdr("fork-child-ok", true), {}, opts);
+    CHECK(created.ok());
+    if (created) {
+      CHECK(created.value().nextSeq() == 4);
+      CHECK(created.value().header().is_seeded);
+      SessionEvent own = ev("turn/start", 4, 1730000010500LL);
+      CHECK(created.value().appendEvents({own}).ok());
+      const auto child_log = created.value().logPath();
+      created.value().close();
+      auto loaded = fk.readSession(child_log);
+      CHECK(loaded.ok());
+      if (loaded) {
+        CHECK(loaded.value().events.size() == 5);
+        CHECK(loaded.value().inherited_event_count == 2);
+        CHECK(loaded.value().events[0].type == "turn/start");
+        CHECK(loaded.value().events[1].type == "session/title");
+        CHECK(loaded.value().events[2].type == "session/end-seed");
+        CHECK(loaded.value().events[2].data.value("inherited", false));
+        CHECK(loaded.value().events[2].time_ms == 1730000010200LL);
+        CHECK(loaded.value().events[3].type == "turn/end" && loaded.value().events[3].seq == 3);
+        CHECK(loaded.value().events[4].type == "turn/start" && loaded.value().events[4].seq == 4);
+      }
+    }
+    auto parent_after = fk.readSession(parent_log);
+    CHECK(parent_after.ok() && parent_after.value().events.size() == 3);
+    CHECK(std::filesystem::file_size(parent_log) == parent_bytes);
+  }
+  {
+    SessionForkParentSource src;
+    src.session_id = "fork-parent";
+    src.end_seq = 2;
+    src.continuation = {ev("session/end-seed", 2, 1730000010200LL),
+                        ev("turn/end", 3, 1730000010400LL)};
+    SessionCreateOptions opts;
+    opts.inherited_event_count = 1;
+    opts.parent_source = src;
+    auto mismatch = fk.createSession(make_hdr("fork-bad-count", true), {}, opts);
+    CHECK(!mismatch.ok() && mismatch.error().code == "SESSION_FORK_INHERITED_COUNT_MISMATCH");
+    check_no_dir("fork-bad-count");
+  }
+  {
+    SessionForkParentSource src;
+    src.session_id = "fork-parent";
+    src.end_seq = 2;
+    src.continuation = {ev("session/end-seed", 3, 1730000010200LL)};
+    SessionCreateOptions opts;
+    opts.inherited_event_count = 2;
+    opts.parent_source = src;
+    auto gap = fk.createSession(make_hdr("fork-gap", true), {}, opts);
+    CHECK(!gap.ok() && gap.error().code == "NON_CONTIGUOUS_SEQ");
+    check_no_dir("fork-gap");
+  }
+  {
+    SessionForkParentSource src;
+    src.session_id = "fork-parent";
+    src.end_seq = 2;
+    src.continuation = {ev("turn/start", 2, 1730000010200LL)};
+    SessionCreateOptions opts;
+    opts.inherited_event_count = 2;
+    opts.parent_source = src;
+    auto missing_marker = fk.createSession(make_hdr("fork-no-marker", true), {}, opts);
+    CHECK(!missing_marker.ok() && missing_marker.error().code == "SESSION_FORK_MISSING_INHERITED_MARKER");
+    check_no_dir("fork-no-marker");
+  }
+  {
+    SessionForkParentSource src;
+    src.session_id = "fork-parent";
+    src.end_seq = 4;
+    src.continuation = {ev("session/end-seed", 4, 1730000010200LL)};
+    SessionCreateOptions opts;
+    opts.inherited_event_count = 4;
+    opts.parent_source = src;
+    auto prefix_short = fk.createSession(make_hdr("fork-short-prefix", true), {}, opts);
+    CHECK(!prefix_short.ok() && prefix_short.error().code == "SESSION_FORK_PREFIX_NOT_PERSISTED");
+    check_no_dir("fork-short-prefix");
+  }
+  {
+    SessionForkParentSource src;
+    src.session_id = "missing-parent";
+    src.end_seq = 0;
+    src.continuation = {ev("session/end-seed", 0, 1730000010200LL)};
+    SessionCreateOptions opts;
+    opts.inherited_event_count = 0;
+    opts.parent_source = src;
+    auto no_parent = fk.createSession(make_hdr("fork-orphan", true), {}, opts);
+    CHECK(!no_parent.ok() && no_parent.error().code == "SESSION_NOT_FOUND");
+    check_no_dir("fork-orphan");
+  }
+  {
+    auto seed = SessionStore::buildForkSeed({ev("turn/start", 0, 1730000010100LL),
+                                             ev("session/title", 1, 1730000010200LL)},
+                                            2, 1730000019999LL);
+    CHECK(seed.size() == 3 && seed[2].time_ms == 1730000010200LL);
+    auto bad_normal = fk.createSession(make_hdr("fork-normal-bad", true), seed);
+    CHECK(!bad_normal.ok() && bad_normal.error().code == "SESSION_SEED_INHERITED_COUNT_MISMATCH");
+    check_no_dir("fork-normal-bad");
+    SessionCreateOptions opts;
+    opts.inherited_event_count = 2;
+    auto ok_normal = fk.createSession(make_hdr("fork-normal-ok", true), seed, opts);
+    CHECK(ok_normal.ok());
+    if (ok_normal) {
+      CHECK(ok_normal.value().nextSeq() == 3);
+      const auto p = ok_normal.value().logPath();
+      ok_normal.value().close();
+      auto loaded = fk.readSession(p);
+      CHECK(loaded.ok() && loaded.value().inherited_event_count == 2);
+    }
+  }
+  {
+    SessionCreateOptions opts;
+    opts.inherited_event_count = 1;
+    auto unseeded = fk.createSession(make_hdr("unseeded-count", false), {}, opts);
+    CHECK(!unseeded.ok() && unseeded.error().code == "SESSION_SEED_INHERITED_COUNT_MISMATCH");
+    check_no_dir("unseeded-count");
+    SessionCreateOptions opts0;
+    opts0.inherited_event_count = 0;
+    auto ok_unseeded = fk.createSession(make_hdr("unseeded-zero", false), {}, opts0);
+    CHECK(ok_unseeded.ok());
+    if (ok_unseeded) ok_unseeded.value().close();
+    auto marker_unseeded = fk.createSession(make_hdr("unseeded-marker", false),
+                                            {ev("session/end-seed", 0, 1730000010100LL)});
+    CHECK(!marker_unseeded.ok() && marker_unseeded.error().code == "SESSION_SEED_MARKER_INVALID");
+    check_no_dir("unseeded-marker");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -792,6 +969,7 @@ int main() {
   testLoneSurrogateAndStreamingScan();
   testUtf8CodePointSliceAndImageMetadata();
   testBoundedFileStreamScanEdgeCases();
+  testSessionForkParentSource();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All M1 dsh_compat tests passed!\n";

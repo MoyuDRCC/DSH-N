@@ -286,6 +286,7 @@ void testForkResetEventsAndSubagentForkChild() {
   ph.id = "parent-sess";
   ph.created_at_ms = 1000;
   ph.cwd = utf::wideToUtf8(tmp.path.wstring());
+  ph.is_seeded = true;
 
   compat::SessionEvent user_msg_ev{
       "user/message", 2, 1002,
@@ -307,13 +308,20 @@ void testForkResetEventsAndSubagentForkChild() {
   AgentOptions opts;
   opts.selection = {"mock", "mock-m", "off", 1024};
   opts.workspace_root = ph.cwd.value_or("");
+  {
+    compat::SessionCreateOptions parent_opts;
+    parent_opts.inherited_event_count = 0;
+    auto persisted = store->createSession(ph, parent_evs, parent_opts);
+    DSH_CHECK(persisted.ok());
+    if (persisted) persisted.value().close();
+  }
   SubagentCoordinator coord(smgr, 3);
   auto child_res = coord.forkChild(ph, parent_evs, opts);
   DSH_CHECK(child_res.ok());
   if (child_res.ok()) {
     auto child = child_res.value();
-    // 继承段为 parent_evs[0..4] 共 5 条，新追加的 session/end-seed 位于下标 5（其后还有 inbox 清理事件）
-    DSH_CHECK(child->options().inherited_event_count == 5);
+    // 开放 turn 内无活动 step 时取全部父事件（0..5 共 6 条），新 end-seed 位于下标 6（其后还有收口与 inbox 清理事件）
+    DSH_CHECK(child->options().inherited_event_count == 6);
     child->enqueueMessage("DELEGATED_CHILD_TASK_ONLY");
     DSH_CHECK(child->runPendingTurns().ok());
     bool saw_delegated = false;

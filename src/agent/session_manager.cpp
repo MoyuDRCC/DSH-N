@@ -357,8 +357,12 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::attachSessionById(std::string
 Result<std::shared_ptr<AgentLoop>> SessionManager::createAndAttach(
     const compat::SessionHeader& header,
     const AgentOptions& opts,
-    const std::vector<compat::SessionEvent>& seed) {
-  auto handle = store_->createSession(header, seed);
+    const std::vector<compat::SessionEvent>& seed,
+    const compat::SessionCreateOptions& create_options) {
+  // parentSource 路径由存储层从父已存前缀一次性发布完整历史，AgentLoop 仍以完整 seed 作为初始事件。
+  auto handle = create_options.parent_source.has_value()
+                    ? store_->createSession(header, {}, create_options)
+                    : store_->createSession(header, seed, create_options);
   if (!handle) return handle.error();
 
   SessionWorldResolver resolver_copy;
@@ -383,7 +387,9 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::createAndAttach(
   std::error_code norm_ec;
   const auto created_norm = std::filesystem::weakly_canonical(created_path, norm_ec);
   const std::wstring created_flight_key = (norm_ec ? created_path : created_norm).wstring();
-  if (header.is_seeded && !seed.empty()) {
+  if (header.is_seeded && create_options.inherited_event_count.has_value()) {
+    resolved_opts.inherited_event_count = *create_options.inherited_event_count;
+  } else if (header.is_seeded && !seed.empty()) {
     // 精确扫描至最后一条 session/end-seed { inherited: true }，兼容多层嵌套分叉（fork-of-fork）并排除其后追加的重置事件
     std::optional<size_t> last_inherited;
     std::optional<size_t> last_any;

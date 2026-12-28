@@ -24,6 +24,10 @@ std::vector<compat::SessionEvent> computeInterruptedTurnClosers(
 // 剥离父会话当前正在执行分叉的半截开放轮次。
 uint64_t completedTurnPrefixCount(const std::vector<compat::SessionEvent>& events) noexcept;
 
+// 计算子代理 fork 前缀长度：开放 turn 内截断到最后一个 step/start（排除当前活动步骤），
+// 无开放 turn 或开放步骤位于别处时取全部事件；空历史返回 nullopt（调用方回退新建子代理）。
+std::optional<uint64_t> completedStepPrefixCount(const std::vector<compat::SessionEvent>& events) noexcept;
+
 // 生成 Fork 种子边界与收口后的清理事件：
 // 1) 所有分支（含普通分支与 sidechat）均清理继承的排队输入（agent/inbox/spliced）；
 // 2) 仅 sidechat 额外清理活跃 Plan 模式、Todo 清单与递增 revision 后的 Goal 状态。

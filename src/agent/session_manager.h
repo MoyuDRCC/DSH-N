@@ -69,7 +69,8 @@ public:
   Result<std::shared_ptr<AgentLoop>> attachSessionById(std::string_view session_id);
   Result<std::shared_ptr<AgentLoop>> createAndAttach(const compat::SessionHeader& header,
                                                      const AgentOptions& opts,
-                                                     const std::vector<compat::SessionEvent>& seed = {});
+                                                     const std::vector<compat::SessionEvent>& seed = {},
+                                                     const compat::SessionCreateOptions& create_options = {});
   std::shared_ptr<AgentLoop> findLiveSession(std::string_view session_id) const;
   std::optional<compat::SessionHeader> findKnownHeader(std::string_view session_id) const;
   std::optional<std::filesystem::path> findKnownLogPath(std::string_view session_id) const;

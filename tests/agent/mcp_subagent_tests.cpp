@@ -179,6 +179,11 @@ void testSubagentForkAndScheduler() {
   e0.data = {{"role", "user"}, {"content", nlohmann::json::array({{{"type", "text"}, {"text", "base context"}}})}};
 
   dsh::agent::AgentOptions opts;
+  {
+    auto persisted = store->createSession(parent, {e0});
+    CHECK(persisted.ok());
+    if (persisted) persisted.value().close();
+  }
   auto child = coord.forkChild(parent, {e0}, opts);
   CHECK(child.ok());
   if (child) {

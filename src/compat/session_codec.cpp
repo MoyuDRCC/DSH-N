@@ -881,7 +881,8 @@ std::vector<SessionEvent> SessionStore::buildForkSeed(const std::vector<SessionE
   SessionEvent marker;
   marker.type = "session/end-seed";
   marker.seq = static_cast<SessionSeq>(seed.size());
-  marker.time_ms = now_ms;
+  // 与上游对齐：种子边界标记沿用截断边界事件的时间，空前缀才回退当前时间。
+  marker.time_ms = cut > 0 ? source_events[cut - 1].time_ms : now_ms;
   marker.data = {{"inherited", true}};
   seed.push_back(std::move(marker));
   return seed;

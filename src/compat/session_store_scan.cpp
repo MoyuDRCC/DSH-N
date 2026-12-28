@@ -661,11 +661,143 @@ Result<LoadedSession> SessionStore::readSessionById(const std::optional<std::str
   return readSession(latest->path);
 }
 
+namespace {
+
+// 将 header 与完整事件序列编码为单份 v4 日志字节（首帧独占 header 行，事件按预算分帧），供 fork 一次性原子发布。
+Result<std::string> encodeCompleteSessionLog(const SessionHeader& header,
+                                             const std::vector<SessionEvent>& events,
+                                             LogCompression compression) {
+  const std::string header_line =
+      SessionStore::serializeHeader(header).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
+  std::string out;
+  if (compression == LogCompression::Zstd) {
+    auto first = compressZstdFrame(header_line);
+    if (!first) return first.error();
+    out = std::move(first.value());
+  } else {
+    out = header_line;
+  }
+  if (events.empty()) return out;
+
+  constexpr size_t kSoftFrameBytes = 32u * 1024u;
+  constexpr size_t kHardFrameBytes = 128u * 1024u;
+  constexpr size_t kHardFrameEvents = 128u;
+  std::string frame_plain;
+  frame_plain.reserve(kSoftFrameBytes + 4096u);
+  size_t frame_events = 0;
+  auto flushFrame = [&]() -> Result<void> {
+    if (frame_plain.empty()) return Result<void>::success();
+    if (compression == LogCompression::Zstd) {
+      auto zframe = compressZstdFrame(frame_plain);
+      if (!zframe) return zframe.error();
+      out.append(zframe.value());
+    } else {
+      out.append(frame_plain);
+    }
+    frame_plain.clear();
+    frame_events = 0;
+    return Result<void>::success();
+  };
+  SessionSeq expected = 0;
+  for (size_t i = 0; i < events.size(); ++i) {
+    const auto& ev = events[i];
+    if (ev.seq != expected) {
+      return Error::make(ErrorDomain::Format, "NON_CONTIGUOUS_SEQ",
+                         "Expected seq " + std::to_string(expected) + " but got " + std::to_string(ev.seq));
+    }
+    if (isSurfaceEventType(ev.type) && std::holds_alternative<std::monostate>(ev.surface_op)) {
+      return Error::make(ErrorDomain::Format, "MISSING_SURFACE_OP", "Surface event missing surfaceOp: " + ev.type);
+    }
+    frame_plain.append(SessionStore::serializeEvent(ev).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+    frame_plain.push_back('\n');
+    ++expected;
+    ++frame_events;
+    const bool at_boundary = (ev.type == "turn/end" || ev.type == "session/end-seed");
+    const bool should_cut = (at_boundary && frame_plain.size() >= kSoftFrameBytes) ||
+                            frame_plain.size() >= kHardFrameBytes || frame_events >= kHardFrameEvents ||
+                            (i + 1 == events.size());
+    if (should_cut) {
+      if (auto fr = flushFrame(); !fr) return fr.error();
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
 Result<SessionWriteHandle> SessionStore::createSession(const SessionHeader& header,
-                                                       const std::vector<SessionEvent>& initial_events) {
+                                                       const std::vector<SessionEvent>& initial_events,
+                                                       const SessionCreateOptions& options) {
   if (header.id.empty()) {
     return Error::make(ErrorDomain::Format, "INVALID_SESSION_ID", "Session id cannot be empty");
   }
+  const uint64_t inherited_count = options.inherited_event_count.value_or(0);
+  // 请求校验先于任何目录/文件副作用：失败不得留下 child 目录或半成品日志。
+  if (options.parent_source.has_value()) {
+    const auto& source = *options.parent_source;
+    if (!initial_events.empty()) {
+      return Error::make(ErrorDomain::Format, "SESSION_FORK_INVALID_REQUEST",
+                         "Fork creation requires continuation inside parent_source and empty initial_events");
+    }
+    if (!header.is_seeded && inherited_count != 0) {
+      return Error::make(ErrorDomain::Format, "SESSION_SEED_INHERITED_COUNT_MISMATCH",
+                         "Unseeded session inherited event count must be 0");
+    }
+    if (header.is_seeded &&
+        (!options.inherited_event_count.has_value() || *options.inherited_event_count != source.end_seq)) {
+      return Error::make(ErrorDomain::Format, "SESSION_FORK_INHERITED_COUNT_MISMATCH",
+                         "Session " + header.id + ": fork inherits " +
+                             std::to_string(options.inherited_event_count.value_or(0)) +
+                             " events but shares " + std::to_string(source.end_seq) + " with its parent");
+    }
+    SessionSeq expected = static_cast<SessionSeq>(source.end_seq);
+    for (const auto& ev : source.continuation) {
+      if (ev.seq != expected) {
+        return Error::make(ErrorDomain::Format, "NON_CONTIGUOUS_SEQ",
+                           "Expected seq " + std::to_string(expected) + " but got " + std::to_string(ev.seq));
+      }
+      ++expected;
+    }
+    if (header.is_seeded) {
+      const bool marker = !source.continuation.empty() &&
+                          source.continuation[0].type == "session/end-seed" &&
+                          source.continuation[0].data.is_object() &&
+                          source.continuation[0].data.value("inherited", false);
+      if (!marker) {
+        return Error::make(ErrorDomain::Format, "SESSION_FORK_MISSING_INHERITED_MARKER",
+                           "Fork continuation must start with session/end-seed {inherited:true} at seq " +
+                               std::to_string(source.end_seq));
+      }
+    }
+  } else {
+    SessionSeq expected = 0;
+    std::optional<uint64_t> last_inherited;
+    for (const auto& ev : initial_events) {
+      if (ev.seq != expected) {
+        return Error::make(ErrorDomain::Format, "NON_CONTIGUOUS_SEQ",
+                           "Expected seq " + std::to_string(expected) + " but got " + std::to_string(ev.seq));
+      }
+      if (ev.type == "session/end-seed" && ev.data.is_object() && ev.data.value("inherited", false)) {
+        if (!header.is_seeded) {
+          return Error::make(ErrorDomain::Format, "SESSION_SEED_MARKER_INVALID",
+                             "Unseeded session seed must not contain an inherited end-seed marker");
+        }
+        last_inherited = ev.seq;
+      }
+      ++expected;
+    }
+    if (header.is_seeded) {
+      if (!options.inherited_event_count.has_value() || !last_inherited.has_value() ||
+          *options.inherited_event_count != *last_inherited) {
+        return Error::make(ErrorDomain::Format, "SESSION_SEED_INHERITED_COUNT_MISMATCH",
+                           "Seeded session inherited event count must equal the last inherited end-seed marker seq");
+      }
+    } else if (options.inherited_event_count.has_value() && *options.inherited_event_count != 0) {
+      return Error::make(ErrorDomain::Format, "SESSION_SEED_INHERITED_COUNT_MISMATCH",
+                         "Unseeded session inherited event count must be 0");
+    }
+  }
+
   auto claim = shared_->tryClaim(header.id, shared_);
   if (!claim) {
     return Error::make(ErrorDomain::LockContention, "SESSION_ALREADY_OWNED",
@@ -673,21 +805,79 @@ Result<SessionWriteHandle> SessionStore::createSession(const SessionHeader& head
                        /*retryable=*/true);
   }
 
-  const auto dir = sessionDir(root_, header.cwd, header.id);
+  // Fork 父源读取与校验仍先于创建 child 目录；只取父已提交前缀。
+  std::vector<SessionEvent> parent_prefix;
+  std::vector<SessionEvent> continuation;
+  if (options.parent_source.has_value()) {
+    const auto& source = *options.parent_source;
+    auto parent = findSessionById(source.session_id);
+    if (!parent.has_value()) {
+      return Error::make(ErrorDomain::Io, "SESSION_NOT_FOUND",
+                         "Parent session not found: " + source.session_id);
+    }
+    auto loaded = readSession(parent->log_path);
+    if (!loaded) return loaded.error();
+    const auto& lev = loaded.value();
+    const size_t stored_count = std::min(lev.events.size(),
+                                         static_cast<size_t>(lev.committed_event_count));
+    if (source.end_seq > stored_count) {
+      return Error::make(ErrorDomain::Format, "SESSION_FORK_PREFIX_NOT_PERSISTED",
+                         "Parent Session \"" + source.session_id + "\" is not persisted through " +
+                             std::to_string(source.end_seq) + " events");
+    }
+    parent_prefix.assign(lev.events.begin(),
+                         lev.events.begin() + static_cast<std::ptrdiff_t>(source.end_seq));
+    continuation = source.continuation;
+  }
+
+  SessionHeader normalized = header;
+  normalized.version = kSessionFormatVersion;
+  const auto dir = sessionDir(root_, normalized.cwd, normalized.id);
+  std::error_code ec;
+  const bool dir_existed = std::filesystem::exists(toNativeLongPath(dir), ec) && !ec;
   auto lease = SessionWriteLease::tryAcquire(dir);
   if (!lease) return lease.error();
 
   const auto log_path = dir / generationLogFilename(kSessionFormatVersion, compression_);
-  std::error_code ec;
   if (std::filesystem::exists(toNativeLongPath(log_path), ec)) {
     return Error::make(ErrorDomain::Io, "SESSION_ALREADY_EXISTS",
                        "Session log already exists: " + header.id);
   }
 
-  SessionHeader normalized = header;
-  normalized.version = kSessionFormatVersion;
-  const std::string header_line = serializeHeader(normalized).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
+  SessionWriteHandle handle;
+  if (options.parent_source.has_value()) {
+    std::vector<SessionEvent> history;
+    history.reserve(parent_prefix.size() + continuation.size());
+    history.insert(history.end(), parent_prefix.begin(), parent_prefix.end());
+    history.insert(history.end(), continuation.begin(), continuation.end());
+    auto cleanup_new_dir = [&]() {
+      if (dir_existed) return;
+      lease.value().release();
+      std::error_code rec;
+      std::filesystem::remove_all(toNativeLongPath(dir), rec);
+    };
+    auto blob = encodeCompleteSessionLog(normalized, history, compression_);
+    if (!blob) {
+      cleanup_new_dir();
+      return blob.error();
+    }
+    auto wr = writeFileAtomic(log_path, blob.value(), false);
+    if (!wr) {
+      cleanup_new_dir();
+      return wr.error();
+    }
+    handle.header_ = std::move(normalized);
+    handle.log_path_ = log_path;
+    handle.compression_ = compression_;
+    handle.lease_ = std::move(lease.value());
+    handle.next_seq_ = static_cast<SessionSeq>(history.size());
+    handle.shared_ = shared_;
+    handle.claim_ = claim;
+    shared_->notifier.notify(handle.header_.id);
+    return handle;
+  }
 
+  const std::string header_line = serializeHeader(normalized).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
   std::string initial_bytes;
   if (compression_ == LogCompression::Zstd) {
     auto f0 = compressZstdFrame(header_line);
@@ -696,11 +886,9 @@ Result<SessionWriteHandle> SessionStore::createSession(const SessionHeader& head
   } else {
     initial_bytes = header_line;
   }
-
   auto wr = writeFileAtomic(log_path, initial_bytes, false);
   if (!wr) return wr.error();
 
-  SessionWriteHandle handle;
   handle.header_ = std::move(normalized);
   handle.log_path_ = log_path;
   handle.compression_ = compression_;
@@ -715,7 +903,6 @@ Result<SessionWriteHandle> SessionStore::createSession(const SessionHeader& head
   } else {
     shared_->notifier.notify(handle.header_.id);
   }
-
   return handle;
 }
 

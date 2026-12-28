@@ -288,6 +288,34 @@ uint64_t completedTurnPrefixCount(const std::vector<compat::SessionEvent>& event
   return safe_count;
 }
 
+std::optional<uint64_t> completedStepPrefixCount(const std::vector<compat::SessionEvent>& events) noexcept {
+  std::optional<uint64_t> open_turn_start;
+  struct StepBoundary {
+    bool start = false;
+    uint64_t seq = 0;
+  };
+  std::optional<StepBoundary> last_step;
+  for (const auto& ev : events) {
+    if (ev.type == "turn/start") {
+      open_turn_start = ev.seq;
+    } else if (ev.type == "turn/end") {
+      open_turn_start.reset();
+    } else if (ev.type == "step/start") {
+      last_step = StepBoundary{true, ev.seq};
+    } else if (ev.type == "step/end") {
+      last_step = StepBoundary{false, ev.seq};
+    }
+  }
+  // 与上游 forkPoint 对齐：仅当开放 turn 内最近步骤为尚未结束的 step/start 时排除该步骤起的事件。
+  uint64_t end = events.size();
+  if (open_turn_start.has_value() && last_step.has_value() && last_step->start &&
+      last_step->seq > *open_turn_start) {
+    end = last_step->seq;
+  }
+  if (end == 0) return std::nullopt;
+  return end;
+}
+
 Result<void> validateV4Lifecycle(const std::vector<compat::SessionEvent>& events) {
   std::optional<int> turn;
   std::optional<int> step;

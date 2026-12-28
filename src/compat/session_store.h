@@ -88,6 +88,18 @@ struct SessionPersistenceSnapshot {
   std::filesystem::path log_path;
 };
 
+// Fork 子会话的父源：继承父已存日志前 end_seq 条，并追加子自有 continuation（seq 从 end_seq 连续）。
+struct SessionForkParentSource {
+  std::string session_id;
+  uint64_t end_seq = 0;
+  std::vector<SessionEvent> continuation;
+};
+
+struct SessionCreateOptions {
+  std::optional<uint64_t> inherited_event_count;
+  std::optional<SessionForkParentSource> parent_source;
+};
+
 // 永久删除预留：持有进程内写占用与跨进程写租约；deleteHistory 原子改名移走历史，析构自动释放。
 class SessionDeletionReservation {
 public:
@@ -218,7 +230,8 @@ public:
 
   // 创建全新 v4 会话并获取 Protocol B 写租约（首帧强制单行 SessionHeader）
   Result<SessionWriteHandle> createSession(const SessionHeader& header,
-                                           const std::vector<SessionEvent>& initial_events = {});
+                                           const std::vector<SessionEvent>& initial_events = {},
+                                           const SessionCreateOptions& options = {});
 
   // 打开已有会话以续写：获取 Protocol B 写租约，自动修复截断尾帧，若源为 v0-v3 则走完整相邻迁移链并原子发布 v4。
   // 迁移成功后写 <v4 日志名>.migrated.json 一次性标记（{v4File,v4Sha256,sourceVersion}）；之后无论用 v4 还是旧 generation

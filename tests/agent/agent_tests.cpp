@@ -891,6 +891,26 @@ void testSurfacePositionalReplaceAndV4Repair() {
   pushEv({"tool/call", 0, 0, {{"turn", 2}, {"step", 1}, {"callId", "call_started"}, {"name", "read"}, {"arguments", "{}"}}});
 
   CHECK(agent::completedTurnPrefixCount(evs) == completed_len);
+  {
+    const auto step_prefix = agent::completedStepPrefixCount(evs);
+    CHECK(step_prefix.has_value() && *step_prefix == completed_len + 1);
+  }
+  {
+    CHECK(!agent::completedStepPrefixCount({}).has_value());
+    std::vector<compat::SessionEvent> ev0 = {{"turn/start", 0, 0, {}}};
+    auto p0 = agent::completedStepPrefixCount(ev0);
+    CHECK(p0.has_value() && *p0 == 1);
+    std::vector<compat::SessionEvent> ev1 = {
+        {"turn/start", 0, 0, {}}, {"step/start", 1, 0, {}}, {"step/end", 2, 0, {}}};
+    auto p1 = agent::completedStepPrefixCount(ev1);
+    CHECK(p1.has_value() && *p1 == 3);
+    ev1.push_back({"step/start", 3, 0, {}});
+    auto p2 = agent::completedStepPrefixCount(ev1);
+    CHECK(p2.has_value() && *p2 == 3);  // 当前活动 step/start 及其 tool batch 不继承
+    ev1.push_back({"turn/end", 4, 0, {}});
+    auto p3 = agent::completedStepPrefixCount(ev1);
+    CHECK(p3.has_value() && *p3 == 5);
+  }
   const auto fork_seed = compat::SessionStore::buildForkSeed(evs, agent::completedTurnPrefixCount(evs), 5000);
   CHECK(fork_seed.size() == completed_len + 1);
   CHECK(agent::validateV4Lifecycle(fork_seed).ok());

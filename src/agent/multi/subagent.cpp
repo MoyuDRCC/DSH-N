@@ -66,9 +66,18 @@ Result<std::shared_ptr<AgentLoop>> SubagentCoordinator::forkChild(
   }
 
   const int64_t ts = nowMs();
-  const uint64_t safe_prefix = completedTurnPrefixCount(parent_events);
+  const auto prefix_opt = completedStepPrefixCount(parent_events);
+  if (!prefix_opt.has_value() || *prefix_opt == 0) {
+    // 父会话尚无任何可继承的已存前缀：回退为全新子代理，不产生空种子分支。
+    DSH_LOG_INFO("agent", "Subagent fork has no prefix; spawning fresh child from parent=" + parent_header.id);
+    return spawnChild(parent_header, parent_opts);
+  }
+  const uint64_t safe_prefix = *prefix_opt;
   auto seed = compat::SessionStore::buildForkSeed(parent_events, safe_prefix, ts);
-  // 清理父会话分支点前残留的未消费排队消息，避免子智能体在执行委托任务前误执行父会话后续排队输入
+  // 新切点可能停在开放 turn 内，先补齐 V4 闭合事件，再清理分支点前的排队输入等运行态。
+  auto closers = computeInterruptedTurnClosers(
+      seed, static_cast<compat::SessionSeq>(seed.size()), ts, "forked");
+  for (auto& ce : closers) seed.push_back(std::move(ce));
   auto resets = computeForkResetEvents(
       seed, static_cast<compat::SessionSeq>(seed.size()), ts, /*is_sidechat=*/false);
   for (auto& re : resets) {
@@ -91,7 +100,14 @@ Result<std::shared_ptr<AgentLoop>> SubagentCoordinator::forkChild(
   AgentOptions child = parent_opts;
   child.creator_session_manager = session_mgr_;
   child.creator_session_id = parent_header.id;
-  return session_mgr_->createAndAttach(h, child, seed);
+  compat::SessionCreateOptions create_opts;
+  create_opts.inherited_event_count = safe_prefix;
+  compat::SessionForkParentSource source;
+  source.session_id = parent_header.id;
+  source.end_seq = safe_prefix;
+  source.continuation.assign(seed.begin() + static_cast<std::ptrdiff_t>(safe_prefix), seed.end());
+  create_opts.parent_source = std::move(source);
+  return session_mgr_->createAndAttach(h, child, seed, create_opts);
 }
 
 // ---- LocalScheduler ----

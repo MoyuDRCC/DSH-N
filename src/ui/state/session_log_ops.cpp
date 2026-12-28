@@ -521,8 +521,15 @@ Result<ForkSessionResult> createForkedSessionOnDisk(
     return Error::make(ErrorDomain::Internal, "EMPTY_SOURCE_SESSION",
                        req.english ? "No session history available to fork" : "当前会话尚无历史事件可分叉");
   }
-  const compat::SessionHeader src_header = std::move(src_loaded.value().header);
-  auto events = std::move(src_loaded.value().events);
+  auto loaded = std::move(src_loaded.value());
+  const compat::SessionHeader src_header = std::move(loaded.header);
+  auto events = std::move(loaded.events);
+  // 只继承父会话已提交的存储前缀，未落盘的尾部事件不进入分支。
+  events.resize(std::min<size_t>(events.size(), static_cast<size_t>(loaded.committed_event_count)));
+  if (events.empty()) {
+    return Error::make(ErrorDomain::Internal, "EMPTY_SOURCE_SESSION",
+                       req.english ? "No session history available to fork" : "当前会话尚无历史事件可分叉");
+  }
   if (req.max_persisted_count.has_value() && events.size() > static_cast<size_t>(*req.max_persisted_count)) {
     events.resize(static_cast<size_t>(*req.max_persisted_count));
   }
@@ -651,7 +658,7 @@ Result<ForkSessionResult> createForkedSessionOnDisk(
   compat::SessionEvent seed_marker;
   seed_marker.type = "session/end-seed";
   seed_marker.seq = static_cast<compat::SessionSeq>(events.size());
-  seed_marker.time_ms = h.created_at_ms;
+  seed_marker.time_ms = events.empty() ? h.created_at_ms : events.back().time_ms;
   seed_marker.data = {{"inherited", true}};
   events.push_back(std::move(seed_marker));
 
@@ -669,8 +676,15 @@ Result<ForkSessionResult> createForkedSessionOnDisk(
     events.push_back(std::move(re));
   }
 
-  // 先写入 Header 帧，再在内存中按帧预算压缩并单次刷盘，兼顾 O(页) 随机定位与高吞吐；中途失败清理孤儿目录
-  auto created = session_store.createSession(h, {});
+  // 存储层校验父已存前缀后一次性原子发布完整子日志；标题作为子自有事件随后追加。
+  compat::SessionCreateOptions create_opts;
+  create_opts.inherited_event_count = static_cast<uint64_t>(prefix_len);
+  compat::SessionForkParentSource parent_source;
+  parent_source.session_id = req.parent_id;
+  parent_source.end_seq = static_cast<uint64_t>(prefix_len);
+  parent_source.continuation.assign(events.begin() + static_cast<std::ptrdiff_t>(prefix_len), events.end());
+  create_opts.parent_source = std::move(parent_source);
+  auto created = session_store.createSession(h, {}, create_opts);
   if (!created) return created.error();
   const auto created_log_path = created.value().logPath();
   auto cleanupOrphanDir = [&]() {
@@ -680,12 +694,6 @@ Result<ForkSessionResult> createForkedSessionOnDisk(
       std::filesystem::remove_all(compat::toNativeLongPath(created_log_path.parent_path()), ec);
     }
   };
-  if (auto wr = created.value().appendEventsChunked(events); !wr) {
-    auto err = wr.error();
-    cleanupOrphanDir();
-    return err;
-  }
-
   const std::wstring fork_title =
       (req.origin_override == "side")
           ? (source_title + (req.english ? L" (side)" : L" (侧边)"))
