@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace dsh::agent {
@@ -91,6 +92,7 @@ class WorkspaceRegistry {
 
   std::optional<Workspace> resolveBySession(std::string_view session_id) const;
   std::optional<Workspace> resolveByPath(std::string_view path) const;
+  std::vector<Workspace> findByMainDirectory(std::string_view path) const;
   std::optional<Environment> environment(std::string_view env_id) const;
 
  private:
@@ -99,12 +101,21 @@ class WorkspaceRegistry {
   void publishLocked(compat::WorkspaceSnapshot next, DomainChange& change, std::vector<Handler>& handlers);
   static compat::WorkspaceSnapshot fromSnapshot(const WorkspaceRegistrySnapshot& snap);
   static WorkspaceRegistrySnapshot toSnapshot(const compat::WorkspaceSnapshot& snap);
+  std::vector<Workspace> startingInLocked(std::string_view canonical) const;
+  Workspace filteredWorkspaceLocked(const Workspace& workspace) const;
+  std::shared_ptr<const WorkspaceRegistrySnapshot> projectedSnapshotLocked() const;
+  void pruneUnknownSessionsLocked(compat::WorkspaceRecord& record) const;
 
   mutable std::mutex mu_;
+  std::filesystem::path sessions_root_;
   compat::WorkspaceStore store_;
   bool opened_ = false;
   compat::WorkspaceMigrationReport report_;
   std::shared_ptr<const WorkspaceRegistrySnapshot> snap_;
+  mutable std::shared_ptr<const WorkspaceRegistrySnapshot> projected_snap_;
+  mutable bool projected_dirty_ = true;
+  // 会话 header 索引：open 时载入既有会话，attach 时登记新会话；快照按此过滤已删除 sessionId。
+  std::unordered_set<std::string> known_session_ids_;
   uint64_t next_subscription_id_ = 1;
   std::unordered_map<uint64_t, Handler> handlers_;
 };

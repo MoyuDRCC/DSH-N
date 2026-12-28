@@ -2,6 +2,7 @@
 
 #include "base/crypto.h"
 #include "base/utf.h"
+#include "compat/session_store.h"
 
 #include <algorithm>
 #include <chrono>
@@ -76,7 +77,8 @@ void emitHandlers(const std::vector<std::function<void(const DomainChange&)>>& h
 }  // namespace
 
 WorkspaceRegistry::WorkspaceRegistry(std::filesystem::path dsh_home, std::filesystem::path storages_root)
-    : store_(storages_root.empty() ? dsh_home / "storages" : storages_root),
+    : sessions_root_(dsh_home / "sessions"),
+      store_(storages_root.empty() ? dsh_home / "storages" : storages_root),
       snap_(std::make_shared<WorkspaceRegistrySnapshot>()) {}
 
 Workspace to_workspace(const compat::WorkspaceRecord& w) {
@@ -123,8 +125,20 @@ Result<void> WorkspaceRegistry::open() {
   compat::WorkspaceMigrationReport report;
   auto loaded = store_.load(&report);
   if (!loaded) return loaded.error();
+  // 只核对 membership 引用的会话 header：指向已删除会话的 sessionId 不进入快照，写回时再裁剪。
+  compat::SessionStore sessions(sessions_root_);
+  known_session_ids_.clear();
+  std::unordered_set<std::string> checked;
+  for (const auto& [_, workspace] : loaded.value().workspaces) {
+    for (const auto& sid : workspace.session_ids) {
+      if (!checked.insert(sid).second) continue;
+      if (sessions.findSessionById(sid).has_value()) known_session_ids_.insert(sid);
+    }
+  }
   auto next = std::make_shared<WorkspaceRegistrySnapshot>(toSnapshot(loaded.value()));
-  next->revision = 0; report_ = std::move(report); snap_ = std::move(next); opened_ = true;
+  next->revision = 0; report_ = std::move(report); snap_ = std::move(next);
+  projected_snap_.reset(); projected_dirty_ = true;
+  opened_ = true;
   return Result<void>::success();
 }
 bool WorkspaceRegistry::isOpen() const { std::lock_guard<std::mutex> lk(mu_); return opened_; }
@@ -132,7 +146,43 @@ compat::WorkspaceMigrationReport WorkspaceRegistry::migrationReport() const {
   std::lock_guard<std::mutex> lk(mu_); return report_;
 }
 std::shared_ptr<const WorkspaceRegistrySnapshot> WorkspaceRegistry::snapshot() const {
-  std::lock_guard<std::mutex> lk(mu_); return snap_;
+  std::lock_guard<std::mutex> lk(mu_);
+  return projectedSnapshotLocked();
+}
+Workspace WorkspaceRegistry::filteredWorkspaceLocked(const Workspace& workspace) const {
+  Workspace out = workspace;
+  out.session_ids.erase(std::remove_if(out.session_ids.begin(), out.session_ids.end(),
+                                       [&](const std::string& sid) { return !known_session_ids_.contains(sid); }),
+                        out.session_ids.end());
+  return out;
+}
+std::vector<Workspace> WorkspaceRegistry::startingInLocked(std::string_view canonical) const {
+  std::vector<Workspace> out;
+  for (const auto& id : snap_->ordered_workspace_ids) {
+    auto it = snap_->workspaces.find(id);
+    if (it == snap_->workspaces.end()) continue;
+    auto eit = snap_->environments.find(it->second.default_environment_id);
+    if (eit == snap_->environments.end() || eit->second.resources.empty()) continue;
+    if (eit->second.resources.front().path == canonical) out.push_back(filteredWorkspaceLocked(it->second));
+  }
+  return out;
+}
+std::shared_ptr<const WorkspaceRegistrySnapshot> WorkspaceRegistry::projectedSnapshotLocked() const {
+  if (projected_snap_ && !projected_dirty_) return projected_snap_;
+  auto out = std::make_shared<WorkspaceRegistrySnapshot>(*snap_);
+  for (auto& [_, workspace] : out->workspaces) {
+    workspace.session_ids.erase(std::remove_if(workspace.session_ids.begin(), workspace.session_ids.end(),
+                                               [&](const std::string& sid) { return !known_session_ids_.contains(sid); }),
+                                workspace.session_ids.end());
+  }
+  projected_snap_ = out;
+  projected_dirty_ = false;
+  return projected_snap_;
+}
+void WorkspaceRegistry::pruneUnknownSessionsLocked(compat::WorkspaceRecord& record) const {
+  record.session_ids.erase(std::remove_if(record.session_ids.begin(), record.session_ids.end(),
+                                          [&](const std::string& sid) { return !known_session_ids_.contains(sid); }),
+                           record.session_ids.end());
 }
 dsh::Subscription WorkspaceRegistry::subscribe(std::function<void(const DomainChange&)> handler) {
   std::lock_guard<std::mutex> lk(mu_);
@@ -153,6 +203,7 @@ void WorkspaceRegistry::publishLocked(compat::WorkspaceSnapshot next, DomainChan
   published->revision = snap_->revision + 1;
   change.revision = published->revision;
   snap_ = std::move(published);
+  projected_dirty_ = true;
   handlers = takeHandlersLocked();
 }
 
@@ -167,6 +218,9 @@ Result<Workspace> WorkspaceRegistry::create(std::string path, std::optional<std:
     bool ok = false; canonical = canonicalDirOrError(path, ok);
     if (!ok) return regError("workspace/invalid-path", "workspace path must be a fully qualified existing local directory: '" + path + "'");
   }
+  // rc.1：同主目录已有工作区时直接返回注册表顺序中的首个，不写盘也不改标题。
+  auto existing = startingInLocked(canonical);
+  if (!existing.empty()) return existing.front();
   auto next = fromSnapshot(*snap_);
   Workspace w; w.id = "ws-" + crypto::randomUuidV4();
   w.title = title.has_value() ? *title : defaultTitle(canonical);
@@ -194,6 +248,7 @@ Result<void> WorkspaceRegistry::rename(std::string workspace_id, std::string tit
   auto next = fromSnapshot(*snap_);
   auto it = next.workspaces.find(workspace_id);
   if (it == next.workspaces.end()) return regError("workspace-not-found", "workspace '" + workspace_id + "' not found");
+  pruneUnknownSessionsLocked(it->second);
   it->second.title = std::move(title); it->second.updated_at_iso = nowIso();
   it->second.updated_at_ms = compat::parseIso8601UtcMs(it->second.updated_at_iso);
   if (auto wr = store_.save(next); !wr) return wr.error();
@@ -257,8 +312,29 @@ Result<void> WorkspaceRegistry::attachSession(std::string workspace_id, std::str
     if (std::find(w.session_ids.begin(), w.session_ids.end(), session_id) != w.session_ids.end())
       return regError("session-owned", "session '" + session_id + "' already belongs to workspace '" + wid + "'");
   }
+  // 新 attach 的会话进入 header 索引；目标记录顺带裁剪已失效的旧 sessionId。
+  const bool newly_known = known_session_ids_.insert(session_id).second;
+  if (newly_known) projected_dirty_ = true;
+  // 落盘失败时撤回本次索引登记，避免快照提前暴露尚未成功归属的会话
+  auto rollback_known = [&]() {
+    if (newly_known) {
+      known_session_ids_.erase(session_id);
+      projected_dirty_ = true;
+    }
+  };
   auto& sids = target->second.session_ids;
-  if (std::find(sids.begin(), sids.end(), session_id) != sids.end()) return Result<void>::success();
+  const size_t before_prune = sids.size();
+  pruneUnknownSessionsLocked(target->second);
+  const bool pruned = sids.size() != before_prune;
+  if (std::find(sids.begin(), sids.end(), session_id) != sids.end()) {
+    if (!pruned) return Result<void>::success();
+    target->second.updated_at_iso = nowIso();
+    target->second.updated_at_ms = compat::parseIso8601UtcMs(target->second.updated_at_iso);
+    if (auto wr = store_.save(next); !wr) { rollback_known(); return wr.error(); }
+    DomainChange change{"sessions", "update", workspace_id, target->second.default_environment_id, session_id, 0};
+    std::vector<Handler> handlers; publishLocked(next, change, handlers);
+    lk.unlock(); emitHandlers(handlers, change); return Result<void>::success();
+  }
   auto pos = sids.begin();
   if (before_id.has_value()) {
     auto anchor = std::find(sids.begin(), sids.end(), *before_id);
@@ -266,7 +342,7 @@ Result<void> WorkspaceRegistry::attachSession(std::string workspace_id, std::str
   }
   sids.insert(pos, session_id);
   target->second.updated_at_iso = nowIso(); target->second.updated_at_ms = compat::parseIso8601UtcMs(target->second.updated_at_iso);
-  if (auto wr = store_.save(next); !wr) return wr.error();
+  if (auto wr = store_.save(next); !wr) { rollback_known(); return wr.error(); }
   DomainChange change{"sessions", "attach", workspace_id, target->second.default_environment_id, session_id, 0};
   std::vector<Handler> handlers; publishLocked(next, change, handlers);
   lk.unlock(); emitHandlers(handlers, change); return Result<void>::success();
@@ -330,7 +406,7 @@ Result<ResourceCheck> WorkspaceRegistry::checkResources(const std::vector<Direct
 
 compat::WorkspaceSnapshot WorkspaceRegistry::compatSnapshot() const {
   std::lock_guard<std::mutex> lk(mu_);
-  return fromSnapshot(*snap_);
+  return fromSnapshot(*projectedSnapshotLocked());
 }
 
 Result<void> WorkspaceRegistry::detachSession(std::string workspace_id, std::string session_id) {
@@ -341,9 +417,10 @@ Result<void> WorkspaceRegistry::detachSession(std::string workspace_id, std::str
   bool changed = false;
   for (auto& [id, w] : next.workspaces) {
     if (!workspace_id.empty() && id != workspace_id) continue;
-    auto before = w.session_ids.size();
+    const auto before = w.session_ids;
+    pruneUnknownSessionsLocked(w);
     w.session_ids.erase(std::remove(w.session_ids.begin(), w.session_ids.end(), session_id), w.session_ids.end());
-    if (w.session_ids.size() != before) {
+    if (w.session_ids != before) {
       changed = true; w.updated_at_iso = nowIso(); w.updated_at_ms = compat::parseIso8601UtcMs(w.updated_at_iso);
     }
   }
@@ -411,7 +488,7 @@ std::optional<Workspace> WorkspaceRegistry::resolveBySession(std::string_view se
     auto it = snap_->workspaces.find(id);
     if (it == snap_->workspaces.end()) continue;
     if (std::find(it->second.session_ids.begin(), it->second.session_ids.end(), std::string(session_id)) != it->second.session_ids.end())
-      return it->second;
+      return filteredWorkspaceLocked(it->second);
   }
   return std::nullopt;
 }
@@ -429,11 +506,24 @@ std::optional<Workspace> WorkspaceRegistry::resolveByPath(std::string_view path)
     auto eit = snap_->environments.find(it->second.default_environment_id);
     if (eit == snap_->environments.end() || eit->second.resources.empty()) continue;
     const std::string& main = eit->second.resources.front().path;
-    if (candidates.contains(main)) return it->second;
+    if (candidates.contains(main)) return filteredWorkspaceLocked(it->second);
     bool ok = false; std::string canonMain = canonicalDirOrError(main, ok);
-    if (ok && candidates.contains(canonMain)) return it->second;
+    if (ok && candidates.contains(canonMain)) return filteredWorkspaceLocked(it->second);
   }
   return std::nullopt;
+}
+std::vector<Workspace> WorkspaceRegistry::findByMainDirectory(std::string_view path) const {
+  std::lock_guard<std::mutex> lk(mu_);
+  if (!opened_ || path.empty()) return {};
+  std::string canonical;
+  if (startsWith(path, "ssh://")) {
+    canonical = std::string(path);
+  } else {
+    bool ok = false;
+    canonical = canonicalDirOrError(path, ok);
+    if (!ok) return {};
+  }
+  return startingInLocked(canonical);
 }
 std::optional<Environment> WorkspaceRegistry::environment(std::string_view env_id) const {
   std::lock_guard<std::mutex> lk(mu_);

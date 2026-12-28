@@ -3661,6 +3661,11 @@ void testWorkspaceV3StorageAndRegistry() {
     agent::WorkspaceRegistry reg(h.path); CHECK(reg.open().ok());
     CHECK(readText(file) == raw && std::filesystem::last_write_time(file) == mtime);
     auto snap = reg.snapshot(); CHECK(snap->workspaces.size() == 2 && snap->environments.size() == 2);
+    auto both = reg.findByMainDirectory(main);
+    CHECK(both.size() == 2 && both[0].id == "w1" && both[1].id == "w2");
+    auto reused = reg.create(main, "ignored");
+    CHECK(reused.ok() && reused.value().id == "w1" && reused.value().title == "one");
+    CHECK(readText(file) == raw && std::filesystem::last_write_time(file) == mtime);
     auto checked = reg.checkResources({{"dir", main}, {"dir", missing}, {"dir", "ssh://host/abs"}});
     CHECK(checked.ok()); CHECK(checked.value().unavailable == std::vector<std::string>({missing}));
     CHECK(checked.value().items.size() == 3 && !checked.value().items[2].local);
@@ -3827,12 +3832,19 @@ void testWorkspaceV3StorageAndRegistry() {
     CHECK(reg.snapshot()->default_workspace_id == id1);
     if (!first.ok()) return;
     auto env1 = reg.environment(first.value().default_environment_id); CHECK(env1.has_value() && env1->resources.size() == 1 && env1->resources[0].path == main);
-    auto second = reg.create(main, "Second"); CHECK(second.ok());
+    // rc.1：同一主目录再次 create 复用既有工作区，标题与 revision 均不变。
+    auto reused = reg.create(main, "Second"); CHECK(reused.ok() && reused.value().id == id1 && reused.value().title == "main");
+    CHECK(reg.snapshot()->workspaces.size() == 1 && reg.snapshot()->revision == 1 && events == 1);
+    auto sameMain = reg.findByMainDirectory(main);
+    CHECK(sameMain.size() == 1 && sameMain[0].id == id1);
+    CHECK(reg.findByMainDirectory(u8(h.path / "no-such-dir")).empty());
+    auto second = reg.create(extra, "Second"); CHECK(second.ok());
     CHECK(second.ok() && second.value().title == "Second" && second.value().id != id1);
     std::string id2; if (second.ok()) id2 = second.value().id;
     CHECK(reg.snapshot()->workspaces.size() == 2 && reg.snapshot()->ordered_workspace_ids == std::vector<std::string>({id2, id1}));
     CHECK(reg.snapshot()->default_workspace_id == id1 && events == 2);
-    CHECK(reg.resolveByPath(main).has_value() && reg.resolveByPath(main)->id == id2); // workspaceIds 顺序首个
+    CHECK(reg.resolveByPath(main).has_value() && reg.resolveByPath(main)->id == id1);
+    CHECK(reg.resolveByPath(extra).has_value() && reg.resolveByPath(extra)->id == id2);
     CHECK(reg.rename(id2, "Second").ok() && reg.snapshot()->revision == 3 && events == 3);
     CHECK(reg.rename(id2, "Second").ok() && reg.snapshot()->revision == 4); // 允许同名
     CHECK(reg.rename("missing", "x").error().code == "workspace-not-found");
@@ -3877,22 +3889,54 @@ void testWorkspaceV3StorageAndRegistry() {
       CHECK(sshReg.snapshot()->environments.at(sshWs.value().default_environment_id).resources[0].path == "ssh://host/abs");
     }
   }
+  // 已删除会话的 sessionId 不进入快照（membership 仍按 durable 记录解析），下一次写入裁剪落盘。
+  {
+    TempDir h; const auto dir = h.path / "main"; std::filesystem::create_directories(dir);
+    const std::string main = u8(dir);
+    compat::SessionHeader live_hdr;
+    live_hdr.id = "s-live";
+    live_hdr.created_at_ms = 1790000000000LL;
+    live_hdr.cwd = main;
+    compat::SessionStore live_store(h.path / "sessions");
+    auto live_handle = live_store.createSession(live_hdr); CHECK(live_handle.ok());
+    if (live_handle) live_handle.value().close();
+    Json v3 = Json::object(); v3["unit"] = {{"name", "workspace"}, {"version", 3}};
+    v3["global"] = {{"initialized", true}, {"workspaceIds", {"w1"}}};
+    v3["tables"] = Json::object();
+    v3["tables"]["workspaces"] = {{"w1", {{"title", "one"}, {"defaultEnvironmentId", "env-one"},
+      {"sessionIds", {"s-deleted", "s-live"}}, {"createdAt", "2026-03-01T00:00:00.000Z"}, {"updatedAt", "2026-03-01T00:00:00.000Z"}}}};
+    v3["tables"]["environments"] = {{"env-one", {{"resources", {{{"kind", "dir"}, {"path", main}}}},
+      {"createdAt", "2026-03-01T00:00:00.000Z"}, {"updatedAt", "2026-03-01T00:00:00.000Z"}}}};
+    writeJson(h.path / "storages" / "workspace.json", v3);
+    agent::WorkspaceRegistry reg(h.path); CHECK(reg.open().ok());
+    CHECK(reg.snapshot()->workspaces.at("w1").session_ids == std::vector<std::string>({"s-live"}));
+    CHECK(reg.resolveBySession("s-deleted").has_value() && reg.resolveBySession("s-deleted")->id == "w1");
+    CHECK(reg.resolveBySession("s-live").has_value() && reg.resolveBySession("s-live")->id == "w1");
+    CHECK(reg.rename("w1", "renamed").ok());
+    auto persisted = Json::parse(readText(h.path / "storages" / "workspace.json"));
+    CHECK(persisted["tables"]["workspaces"]["w1"]["sessionIds"] == Json::array({"s-live"}));
+  }
 }
 
 
 void testWorkspaceRegistryOwnershipAndSessionFlags() {
   using namespace dsh;
-  TempDir h; const auto dir = h.path / "same-dir"; std::filesystem::create_directories(dir);
+  TempDir h; const auto dir = h.path / "same-dir"; const auto other_dir = h.path / "other-dir";
+  std::filesystem::create_directories(dir); std::filesystem::create_directories(other_dir);
   auto u8 = [](const std::filesystem::path& p) { return dsh::utf::wideToUtf8(p.wstring()); };
   const std::string path = u8(dir);
+  const std::string other_path = u8(other_dir);
   agent::WorkspaceRegistry reg(h.path); CHECK(reg.open().ok());
   int events = 0; auto sub = reg.subscribe([&](const agent::DomainChange&) { ++events; });
-  auto a = reg.create(path, "A"); auto b = reg.create(path, "B");
+  auto a = reg.create(path, "A");
+  auto reused = reg.create(path, "B");
+  CHECK(reused.ok() && a.ok() && reused.value().id == a.value().id && reused.value().title == "A");
+  auto b = reg.create(other_path, "B");
   CHECK(a.ok() && b.ok() && a.value().id != b.value().id);
   if (!a.ok() || !b.ok()) return;
   const std::string aId = a.value().id, bId = b.value().id, aEnv = a.value().default_environment_id, bEnv = b.value().default_environment_id;
   CHECK(aEnv != bEnv && reg.snapshot()->environments.size() == 2);
-  auto snap = reg.compatSnapshot(); CHECK(snap.workspaces.size() == 2 && snap.environments.size() == 2 && snap.workspaces.at(aId).path == path && snap.workspaces.at(bId).path == path);
+  auto snap = reg.compatSnapshot(); CHECK(snap.workspaces.size() == 2 && snap.environments.size() == 2 && snap.workspaces.at(aId).path == path && snap.workspaces.at(bId).path == other_path);
   CHECK(reg.attachSession(aId, "s-shared", "anchor").ok());
   CHECK(reg.snapshot()->workspaces.at(aId).session_ids == std::vector<std::string>({"s-shared"}));
   const uint64_t rev = reg.snapshot()->revision; const int ev = events;
@@ -3937,7 +3981,7 @@ void testWorkspaceRegistryOwnershipAndSessionFlags() {
   CHECK(reopened.snapshot()->workspaces.size() == 1 && reopened.snapshot()->workspaces.at(aId).title == "A");
   CHECK(reopened.snapshot()->environments.size() == 1 && reopened.snapshot()->environments.contains(aEnv));
   CHECK(!reopened.resolveBySession("s-shared").has_value()); // 删除工作区后归属解除，不残留悬空归属
-  // 同一目录两个工作区可以通过稳定 id 分别 rename，互不影响。
+  // 两个工作区可以通过稳定 id 分别 rename，互不影响。
   CHECK(reg.rename(aId, "A renamed").ok() && reg.snapshot()->workspaces.at(aId).title == "A renamed");
   sub.reset();
 }
