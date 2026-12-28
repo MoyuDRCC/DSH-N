@@ -21,6 +21,7 @@ add_library(dsh_compat STATIC
   workspace_v3.cpp
   credentials_yaml_internal.cpp
   credentials.cpp
+  credentials_document.cpp
   authorization.cpp
   credential_template.cpp
   cordis_yaml_utils.cpp

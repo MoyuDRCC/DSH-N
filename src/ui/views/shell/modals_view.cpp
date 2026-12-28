@@ -1089,28 +1089,13 @@ void renderCrashRecoveryPanel(const CrashRecoveryPanelModel& initial_model,
         },
         true,
         [&]() {
-          el::ui::ButtonProps exit_btn;
-          exit_btn.label = model.exit_label;
-          exit_btn.onClick = [choose]() { choose(CrashRecoveryAction::Exit); };
-          el::ui::Button(exit_btn);
-
-          el::ui::ButtonProps restart_btn;
-          restart_btn.label = model.restart_label;
-          restart_btn.type = el::ui::ButtonType::Primary;  // defaultId=1：默认按钮为“重启”
-          restart_btn.onClick = [choose]() { choose(CrashRecoveryAction::Restart); };
-          el::ui::Button(restart_btn);
-
-          if (model.show_disable_plugins) {
-            el::ui::ButtonProps disable_btn;
-            disable_btn.label = model.disable_plugins_label;
-            disable_btn.onClick = [choose]() { choose(CrashRecoveryAction::DisablePlugins); };
-            el::ui::Button(disable_btn);
-          }
-          if (model.show_get_report) {
-            el::ui::ButtonProps report_btn;
-            report_btn.label = model.get_report_label;
-            report_btn.onClick = [choose]() { choose(CrashRecoveryAction::GetReport); };
-            el::ui::Button(report_btn);
+          // 按钮顺序与默认按钮由调用方按失败类型给出（凭据恢复以重置/重试为首选）。
+          for (const auto& spec : model.buttons) {
+            el::ui::ButtonProps button;
+            button.label = spec.label;
+            if (spec.primary) button.type = el::ui::ButtonType::Primary;
+            button.onClick = [choose, action = spec.action]() { choose(action); };
+            el::ui::Button(button);
           }
         });
   });

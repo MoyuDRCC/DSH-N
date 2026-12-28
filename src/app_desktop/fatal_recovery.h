@@ -1,8 +1,10 @@
 #pragma once
 
+#include "compat/credentials.h"
 #include "crash_report.h"
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -16,6 +18,8 @@ struct FatalRecoveryOptions {
   std::wstring command_line;      // 原样重启当前进程的命令行
   std::wstring working_directory; // 进程最初的工作目录（重启时作为 lpCurrentDirectory 显式传入）
   CrashReportPhase phase = CrashReportPhase::Startup;
+  // 启动时因凭据文档被拒绝而失败时携带（路径与不含原文的分类原因）。
+  std::optional<dsh::compat::CredentialsDocumentFailure> credentials_failure;
 };
 
 // 报告使用的 locale 标识（"en"、"zh-CN" 等，静态存储）；

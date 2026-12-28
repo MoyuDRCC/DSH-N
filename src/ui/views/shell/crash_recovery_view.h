@@ -3,6 +3,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace dsh::ui {
 
@@ -12,6 +13,18 @@ enum class CrashRecoveryAction : int {
   Restart = 1,
   DisablePlugins = 2,
   GetReport = 3,
+  RevealCredentials = 4,
+  ResetCredentials = 5,
+  RetryCredentialsReset = 6,
+  ConfirmReset = 7,
+  CancelReset = 8,
+};
+
+// 恢复面板的一个按钮：label 与动作由调用方按失败类型排列。
+struct CrashRecoveryButton {
+  std::wstring label;
+  CrashRecoveryAction action = CrashRecoveryAction::Exit;
+  bool primary = false;  // 默认按钮（回车/主强调）
 };
 
 // 恢复面板视图模型：全部文案由调用方按 8 语种原文提供。
@@ -19,12 +32,7 @@ struct CrashRecoveryPanelModel {
   std::wstring title;
   std::wstring message;
   std::wstring detail;
-  std::wstring exit_label;
-  std::wstring restart_label;
-  std::wstring disable_plugins_label;
-  std::wstring get_report_label;
-  bool show_disable_plugins = true;   // 监听地址被占用时只提供退出/重启
-  bool show_get_report = true;        // 报告无法保存时隐藏“获取诊断报告”
+  std::vector<CrashRecoveryButton> buttons;  // 按界面从左到右排列，含默认按钮标记
 };
 
 // 按钮/关窗回调：返回有值时，在同一窗口内把视图模型替换为该值（“获取诊断报告”的提示变化）；

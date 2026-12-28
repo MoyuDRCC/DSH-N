@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstddef>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -31,6 +32,22 @@ struct CredentialStatusInfo {
   CredentialSource source = CredentialSource::ManagedFile;
   std::string masked;           // 仅 ManagedFile 提供掩码预览，绝不暴露明文
   bool has_env_fallback = false; // 进程环境或 .env 中是否存在该凭据回退（清除托管密钥后仍可用）
+};
+
+// 文档被拒绝的原因分类（对应上游 credentials-local/document-recovery）。
+// 任何字段都不得携带文档中的原始值：entry 的 key 仅在名称通过所在节语法后才填写，
+// 其余情况只保留从 1 开始的行列号。
+enum class CredentialsIssueKind : uint8_t { Syntax, Version, Entry, Content };
+struct CredentialsDocumentIssue {
+  CredentialsIssueKind kind = CredentialsIssueKind::Content;
+  std::optional<std::string> section;  // Entry："refs" 或 "records"
+  std::optional<std::string> key;      // Entry：通过节语法的条目名；不合规名称留空
+  std::optional<size_t> line;          // 从 1 开始
+  std::optional<size_t> column;        // 从 1 开始
+};
+struct CredentialsDocumentFailure {
+  std::filesystem::path path;
+  CredentialsDocumentIssue issue;
 };
 
 // $DSH_HOME/.credentials.yaml 管理与多层回退解析：
@@ -100,6 +117,22 @@ public:
 
   // 解析 dotenv 文件（公开供单测验证）
   static std::unordered_map<std::string, std::string> parseDotEnv(std::string_view text);
+
+  // 检查凭据文档：不存在、空文档或合法文档返回 nullopt；内容被本版本拒绝时返回失败身份。
+  // 内容问题使用 CREDENTIALS_DOCUMENT_INVALID；文件读取或 POSIX 权限问题返回既有读取错误。
+  static Result<std::optional<CredentialsDocumentFailure>> inspectDocument(
+      const std::filesystem::path& file_path);
+
+  // 生成给日志/诊断报告的错误摘要：只含路径与分类原因，绝不包含文档原文。
+  static std::string describeDocumentFailure(const CredentialsDocumentFailure& failure);
+
+  // 把被拒绝的文档原子移开为 <path>.bak-<Unix 毫秒>[-序号]；文档不存在返回 nullopt。
+  // 持写锁期间改名，失败返回 CREDENTIALS_DOCUMENT_RESET_FAILED 且原文件保持原位。
+  static Result<std::optional<std::filesystem::path>> resetDocument(
+      const std::filesystem::path& file_path);
+
+  // 重启命令行取值：始终移除 --credentials-reset；notice 为真时在末尾追加一次，供重置后重启的一次性提示。
+  static std::wstring relaunchCommandLine(std::wstring_view command_line, bool credentials_reset_notice);
 
 private:
   struct ManagedOnlyTag {};

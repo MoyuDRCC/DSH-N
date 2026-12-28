@@ -1,14 +1,19 @@
 #include "compat/credentials.h"
 
 #include "base/utf.h"
+#include "compat/credentials_document_internal.h"
 #include "compat/credentials_yaml_internal.h"
 #include "compat/locks.h"
 #include "compat/paths.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <optional>
 #include <sstream>
+#include <unordered_set>
+#include <vector>
 
 #if !defined(_WIN32)
 #  include <sys/stat.h>
@@ -144,6 +149,43 @@ bool isUnsignedIntegerLiteral(std::string_view s) {
   return true;
 }
 
+
+// ---- 文档校验与恢复（对应上游 credentials-local/document-recovery） ----
+
+std::string pathTextForMessage(const std::filesystem::path& p) {
+#if defined(_WIN32)
+  return utf::wideToUtf8(p.wstring());
+#else
+  return p.string();
+#endif
+}
+
+// 只由分类与通过语法的键名/行列号组成，绝不拼接文档原文。
+std::string credentialsIssueDescription(const CredentialsDocumentIssue& issue) {
+  if (issue.kind == CredentialsIssueKind::Syntax) {
+    if (issue.line.has_value() && issue.column.has_value()) {
+      return "syntax error near line " + std::to_string(*issue.line) + ", column " +
+             std::to_string(*issue.column);
+    }
+    if (issue.line.has_value()) return "syntax error near line " + std::to_string(*issue.line);
+    return "syntax error";
+  }
+  if (issue.kind == CredentialsIssueKind::Version) {
+    return "the document declares a version this build does not read";
+  }
+  if (issue.kind == CredentialsIssueKind::Entry) {
+    if (issue.section.has_value() && issue.key.has_value()) {
+      return "the entry \"" + *issue.key + "\" under " + *issue.section + " is not valid";
+    }
+    if (issue.section.has_value() && issue.line.has_value()) {
+      return "the entry at line " + std::to_string(*issue.line) + " under " + *issue.section +
+             " is not valid";
+    }
+    return "an entry is not valid";
+  }
+  return "the content is not in the credentials file format";
+}
+
 }  // namespace
 
 CredentialStore::CredentialStore(std::filesystem::path dsh_home,
@@ -159,6 +201,89 @@ CredentialStore::CredentialStore(ManagedOnlyTag, std::filesystem::path file_path
 
 CredentialStore CredentialStore::managedFileOnly(std::filesystem::path file_path) {
   return CredentialStore(ManagedOnlyTag{}, std::move(file_path));
+}
+
+std::string CredentialStore::describeDocumentFailure(const CredentialsDocumentFailure& failure) {
+  return "credentials-local: invalid document at " + pathTextForMessage(failure.path) + ": " +
+         credentialsIssueDescription(failure.issue);
+}
+
+Result<std::optional<CredentialsDocumentFailure>> CredentialStore::inspectDocument(
+    const std::filesystem::path& file_path) {
+  CredentialStore store = CredentialStore::managedFileOnly(file_path);
+  auto perm = store.assertOwnerOnly();
+  if (!perm) return perm.error();
+  auto text_res = readTextFileChecked(file_path);
+  if (!text_res) return text_res.error();
+  if (!text_res.value().has_value()) {
+    return std::optional<CredentialsDocumentFailure>{std::nullopt};
+  }
+  std::string document = *text_res.value();
+  utf::stripUtf8BomInPlace(document);
+  if (auto issue = cred_doc::classifyDocument(document)) {
+    CredentialsDocumentFailure failure;
+    failure.path = file_path;
+    failure.issue = std::move(*issue);
+    return std::optional<CredentialsDocumentFailure>{std::move(failure)};
+  }
+  return std::optional<CredentialsDocumentFailure>{std::nullopt};
+}
+
+Result<std::optional<std::filesystem::path>> CredentialStore::resetDocument(
+    const std::filesystem::path& file_path) {
+  auto fail = [&](const std::string& reason) {
+    return Error::make(ErrorDomain::Credential, "CREDENTIALS_DOCUMENT_RESET_FAILED",
+                       "credentials-local: could not move " + pathTextForMessage(file_path) +
+                           " aside: " + reason);
+  };
+  auto lock = FileLock::acquire(file_path, 30'000);
+  if (!lock) return fail(lock.error().message);
+  std::error_code ec;
+  const auto native = toNativeLongPath(file_path);
+  const bool exists = std::filesystem::exists(native, ec);
+  if (ec) return fail(ec.message());
+  if (!exists) return std::optional<std::filesystem::path>{std::nullopt};
+  const int64_t stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
+  const std::string base_suffix = ".bak-" + std::to_string(stamp);
+  auto backupFor = [&](const std::string& suffix) {
+#if defined(_WIN32)
+    return std::filesystem::path(file_path.native() + utf::utf8ToWide(suffix));
+#else
+    return std::filesystem::path(file_path.native() + suffix);
+#endif
+  };
+  // 锁内找出未被占用的备份名，避免覆盖已有备份；任何改名失败都保留原文件。
+  std::filesystem::path backup = backupFor(base_suffix);
+  for (int ordinal = 1;; ++ordinal) {
+    std::error_code exists_ec;
+    const bool taken = std::filesystem::exists(toNativeLongPath(backup), exists_ec);
+    if (exists_ec) return fail(exists_ec.message());
+    if (!taken) break;
+    backup = backupFor(base_suffix + "-" + std::to_string(ordinal));
+  }
+  std::error_code rename_ec;
+  std::filesystem::rename(native, toNativeLongPath(backup), rename_ec);
+  if (rename_ec) return fail(rename_ec.message());
+  return std::optional<std::filesystem::path>{backup};
+}
+
+std::wstring CredentialStore::relaunchCommandLine(std::wstring_view command_line,
+                                                 bool credentials_reset_notice) {
+  const std::vector<std::wstring> tokens = cred_doc::splitCommandLine(command_line);
+  std::wstring out;
+  for (const auto& token : tokens) {
+    // 重启默认丢掉旧提示参数；只有紧随凭据重置的那次重启才追加。
+    if (token == L"--credentials-reset") continue;
+    if (!out.empty()) out.push_back(L' ');
+    out += token;
+  }
+  if (credentials_reset_notice) {
+    if (!out.empty()) out.push_back(L' ');
+    out += L"--credentials-reset";
+  }
+  return out;
 }
 
 Result<void> CredentialStore::assertOwnerOnly() const {

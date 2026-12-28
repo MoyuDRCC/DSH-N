@@ -1,5 +1,6 @@
 #include "base/log.h"
 #include "base/utf.h"
+#include "compat/credentials.h"
 #include "compat/paths.h"
 #include "crash_guard.h"
 #include "crash_report.h"
@@ -376,6 +377,7 @@ void emergencyReleaseInputsOnCrash() noexcept {
 std::filesystem::path g_recovery_home;
 std::string g_recovery_language;
 std::wstring g_recovery_command_line;
+std::optional<dsh::compat::CredentialsDocumentFailure> g_credentials_failure;
 std::wstring g_recovery_working_directory;
 dsh::app::CrashReportPhase g_recovery_phase = dsh::app::CrashReportPhase::Startup;
 
@@ -439,7 +441,8 @@ int runDesktopMain(int argc, char** argv) {
   log_cfg.min_level = dsh::log::Level::Info;
   dsh::log::configure(log_cfg);
 #if defined(_WIN32)
-  g_recovery_command_line = GetCommandLineW();  // 恢复面板的“重启”原样重建当前命令行
+  // 恢复面板的“重启”沿用当前命令行，但不继承上一次重置留下的一次性提示参数。
+  g_recovery_command_line = dsh::compat::CredentialStore::relaunchCommandLine(GetCommandLineW(), false);
   {
     std::error_code cwd_ec;
     const std::filesystem::path startup_cwd = std::filesystem::current_path(cwd_ec);
@@ -458,6 +461,7 @@ int runDesktopMain(int argc, char** argv) {
   std::string initial_schedule_id;
   std::string initial_dock_schedule_id;
   bool initial_schedule_create = false;
+  bool credentials_reset_notice = false;
   std::string force_theme;
   int preview_turn = 0;
   for (int i = 1; i < argc; ++i) {
@@ -484,6 +488,8 @@ int runDesktopMain(int argc, char** argv) {
       initial_dock_schedule_id = argv[++i];
     } else if (arg == "--schedule-create") {
       initial_schedule_create = true;
+    } else if (arg == "--credentials-reset") {
+      credentials_reset_notice = true;
     } else if (arg == "--theme" && i + 1 < argc) {
       force_theme = argv[++i];
     } else if (arg == "--preview-turn" && i + 1 < argc) {
@@ -554,6 +560,14 @@ int runDesktopMain(int argc, char** argv) {
   }
   g_recovery_language = ctrl->config().language;
   dsh::app::setCrashGuardLocale(dsh::app::recoveryLocaleId(g_recovery_language));
+  // 凭据文档被拒绝时进入专用恢复流程：先在这里抛出，让栈展开释放单实例锁后再弹恢复面板。
+  // 读取/权限失败不是文档内容问题，仍走通用启动失败恢复（不提供针对文档的重置）。
+  if (auto inspected = dsh::compat::CredentialStore::inspectDocument(dsh_home / ".credentials.yaml"); !inspected) {
+    throw std::runtime_error("credentials document could not be read: " + inspected.error().message);
+  } else if (inspected.value().has_value()) {
+    g_credentials_failure = *inspected.value();
+    throw std::runtime_error(dsh::compat::CredentialStore::describeDocumentFailure(*inspected.value()));
+  }
   if (preview_turn > 0) {
     ctrl->setPreviewTurnOverride(preview_turn);
   }
@@ -610,6 +624,8 @@ int runDesktopMain(int argc, char** argv) {
       }
       const auto post_token = el::currentWindowPostToken();
       ctrl->bindWindow(post_token);
+      // 重置凭据后的首次启动在主窗口提示一次；后续重启不再携带该参数。
+      if (credentials_reset_notice) ctrl->announceCredentialsReset();
       // 主窗口已呈现：原生崩溃的可读报告改记 phase=running。
       g_recovery_phase = dsh::app::CrashReportPhase::Running;
       dsh::app::setCrashGuardRunning(true);
@@ -875,6 +891,7 @@ int main(int argc, char** argv) {
     options.app_version = DSH_APP_VERSION;
     options.language = g_recovery_language;
     options.command_line = g_recovery_command_line;
+    options.credentials_failure = g_credentials_failure;
     options.working_directory = g_recovery_working_directory;
     options.phase = g_recovery_phase;
     return options;

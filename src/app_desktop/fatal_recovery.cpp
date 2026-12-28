@@ -67,6 +67,30 @@ const std::array<RecoveryLocale, 8>& recoveryLocales() {
   return kLocales;
 }
 
+// 凭据恢复界面文案（8 语种，顺序与 CredentialText 一致）。
+enum class CredentialText : int {
+  InvalidSummary, File, Reason, ReasonSyntax, ReasonVersion, ReasonEntry, ReasonEntryAt, ReasonContent,
+  RecoveryAdvice, ShowFile, RevealFailed, Reset, ResetTitle, ResetQuestion, ResetDetail, ResetConfirm,
+  Retry, Cancel, Count,
+};
+
+const std::array<std::array<const wchar_t*, static_cast<size_t>(CredentialText::Count)>, 8>& credentialLocales() {
+  static const std::array<std::array<const wchar_t*, static_cast<size_t>(CredentialText::Count)>, 8> kLocales = {{
+    {L"The saved credentials file is invalid, so the application cannot start.", L"File: {path}", L"Reason: {reason}", L"syntax error near line {line}, column {column}", L"the file version is not one this application reads; a newer version may have written it", L"the entry {key} under {section} is not valid", L"the name of the entry at line {line} under {section} is not valid", L"the content is not in the credentials file format", L"Reset credentials and set them up again, or exit, fix the file, and open the application again. Your tasks are not affected.", L"Show credentials file", L"The file location could not be opened. Use the path below to find the file.", L"Reset and restart", L"Reset credentials", L"Reset saved credentials and restart?", L"The current file is renamed to a backup whose name starts with {name}.bak- and kept in the same folder. Nothing is deleted.\n\nAfter the restart, sign in again and re-enter the API key for each model provider.\n\nTasks, sessions, and other settings are not affected.", L"Confirm", L"Retry", L"Cancel"},
+    {L"已保存的凭据文件无效，应用无法启动。", L"文件：{path}", L"原因：{reason}", L"第 {line} 行第 {column} 列附近有语法错误", L"文件版本不是当前应用支持的版本，可能由更新的版本写入", L"{section} 中的条目 {key} 不合规", L"{section} 中第 {line} 行的条目名称不合规", L"内容不符合凭据文件的格式", L"可以重置凭据后重新配置；也可以退出应用，修正该文件后再打开。任务数据不受影响。", L"显示凭据文件", L"无法打开文件位置，请通过下方路径查找文件。", L"重置并重启", L"重置凭据", L"重置已保存的凭据并重启？", L"原文件会改名为以 {name}.bak- 开头的备份文件，保留在原文件夹，不会被删除。\n\n重启后需要重新登录账号，并重新填写各模型服务的 API Key。\n\n任务、会话和其他设置不受影响。", L"确认", L"重试", L"取消"},
+    {L"保存済みの認証情報ファイルが無効なため、アプリケーションを起動できません。", L"ファイル: {path}", L"原因: {reason}", L"{line} 行 {column} 列付近に構文エラーがあります", L"ファイルのバージョンがこのアプリケーションで読み取れるものではありません。新しいバージョンが書き込んだ可能性があります", L"{section} の項目 {key} が無効です", L"{section} の {line} 行目の項目名が無効です", L"内容が認証情報ファイルの形式ではありません", L"認証情報をリセットして設定し直すか、アプリケーションを終了してファイルを修正し、もう一度開いてください。タスクには影響しません。", L"認証情報ファイルを表示", L"ファイルの場所を開けませんでした。以下のパスからファイルを探してください。", L"リセットして再起動", L"認証情報をリセット", L"保存済みの認証情報をリセットして再起動しますか？", L"現在のファイルは {name}.bak- で始まる名前のバックアップに変更され、同じフォルダーに残ります。削除されるものはありません。\n\n再起動後、もう一度ログインし、各モデルプロバイダーのAPIキーを入力し直してください。\n\nタスク、セッション、その他の設定には影響しません。", L"確認", L"再試行", L"キャンセル"},
+    {L"El archivo de credenciales guardado no es válido, por lo que la aplicación no puede iniciarse.", L"Archivo: {path}", L"Motivo: {reason}", L"error de sintaxis cerca de la línea {line}, columna {column}", L"la versión del archivo no es una que esta aplicación pueda leer; puede que la haya escrito una versión más reciente", L"la entrada {key} de {section} no es válida", L"el nombre de la entrada en la línea {line} de {section} no es válido", L"el contenido no tiene el formato del archivo de credenciales", L"Restablezca las credenciales y configúrelas de nuevo, o salga, corrija el archivo y vuelva a abrir la aplicación. Sus tareas no se ven afectadas.", L"Mostrar el archivo de credenciales", L"No se pudo abrir la ubicación del archivo. Use la ruta que aparece a continuación para encontrarlo.", L"Restablecer y reiniciar", L"Restablecer credenciales", L"¿Restablecer las credenciales guardadas y reiniciar?", L"El archivo actual se renombra como una copia de seguridad cuyo nombre empieza por {name}.bak- y se conserva en la misma carpeta. No se elimina nada.\n\nDespués de reiniciar, inicie sesión de nuevo y vuelva a introducir la clave API de cada proveedor de modelos.\n\nLas tareas, las sesiones y los demás ajustes no se ven afectados.", L"Confirmar", L"Reintentar", L"Cancelar"},
+    {L"Le fichier d’identifiants enregistré n’est pas valide ; l’application ne peut donc pas démarrer.", L"Fichier : {path}", L"Raison : {reason}", L"erreur de syntaxe près de la ligne {line}, colonne {column}", L"la version du fichier n’est pas lisible par cette application ; une version plus récente l’a peut-être écrit", L"l’entrée {key} sous {section} n’est pas valide", L"le nom de l’entrée à la ligne {line} sous {section} n’est pas valide", L"le contenu n’est pas au format du fichier d’identifiants", L"Réinitialisez les identifiants et configurez-les de nouveau, ou quittez, corrigez le fichier, puis rouvrez l’application. Vos tâches ne sont pas affectées.", L"Afficher le fichier d’identifiants", L"L’emplacement du fichier n’a pas pu être ouvert. Utilisez le chemin ci-dessous pour trouver le fichier.", L"Réinitialiser et redémarrer", L"Réinitialiser les identifiants", L"Réinitialiser les identifiants enregistrés et redémarrer ?", L"Le fichier actuel est renommé en une sauvegarde dont le nom commence par {name}.bak- et reste dans le même dossier. Rien n’est supprimé.\n\nAprès le redémarrage, connectez-vous de nouveau et saisissez à nouveau la clé API de chaque fournisseur de modèles.\n\nLes tâches, les sessions et les autres paramètres ne sont pas affectés.", L"Confirmer", L"Réessayer", L"Annuler"},
+    {L"Die gespeicherte Datei mit den Anmeldedaten ist ungültig, daher kann die Anwendung nicht starten.", L"Datei: {path}", L"Grund: {reason}", L"Syntaxfehler in der Nähe von Zeile {line}, Spalte {column}", L"die Dateiversion kann von dieser Anwendung nicht gelesen werden; möglicherweise hat eine neuere Version sie geschrieben", L"der Eintrag {key} unter {section} ist ungültig", L"der Name des Eintrags in Zeile {line} unter {section} ist ungültig", L"der Inhalt entspricht nicht dem Format der Anmeldedaten-Datei", L"Setzen Sie die Anmeldedaten zurück und richten Sie sie erneut ein, oder beenden Sie die Anwendung, korrigieren Sie die Datei und öffnen Sie die Anwendung erneut. Ihre Aufgaben sind nicht betroffen.", L"Anmeldedaten-Datei anzeigen", L"Der Speicherort der Datei konnte nicht geöffnet werden. Verwenden Sie den folgenden Pfad, um die Datei zu finden.", L"Zurücksetzen und neu starten", L"Anmeldedaten zurücksetzen", L"Gespeicherte Anmeldedaten zurücksetzen und neu starten?", L"Die aktuelle Datei wird in eine Sicherung umbenannt, deren Name mit {name}.bak- beginnt, und bleibt im selben Ordner. Es wird nichts gelöscht.\n\nMelden Sie sich nach dem Neustart erneut an und geben Sie den API-Schlüssel für jeden Modellanbieter erneut ein.\n\nAufgaben, Sitzungen und andere Einstellungen sind nicht betroffen.", L"Bestätigen", L"Erneut versuchen", L"Abbrechen"},
+    {L"Сохраненный файл учетных данных недействителен, поэтому приложение не может запуститься.", L"Файл: {path}", L"Причина: {reason}", L"синтаксическая ошибка рядом со строкой {line}, столбцом {column}", L"версия файла не поддерживается этим приложением; возможно, его записала более новая версия", L"запись {key} в разделе {section} недопустима", L"имя записи в строке {line} раздела {section} недопустимо", L"содержимое не соответствует формату файла учетных данных", L"Сбросьте учетные данные и настройте их заново или выйдите, исправьте файл и снова откройте приложение. Ваши задачи не затрагиваются.", L"Показать файл учетных данных", L"Не удалось открыть папку с файлом. Найдите файл по указанному ниже пути.", L"Сбросить и перезапустить", L"Сброс учетных данных", L"Сбросить сохраненные учетные данные и перезапустить?", L"Текущий файл будет переименован в резервную копию, имя которой начинается с {name}.bak-, и останется в той же папке. Ничего не удаляется.\n\nПосле перезапуска войдите снова и заново введите ключ API для каждого провайдера моделей.\n\nЗадачи, сессии и другие настройки не затрагиваются.", L"Подтвердить", L"Повторить", L"Отмена"},
+    {L"O arquivo de credenciais salvo é inválido, portanto o aplicativo não pode ser iniciado.", L"Arquivo: {path}", L"Motivo: {reason}", L"erro de sintaxe próximo à linha {line}, coluna {column}", L"a versão do arquivo não é uma que este aplicativo lê; uma versão mais recente pode tê-lo gravado", L"a entrada {key} em {section} não é válida", L"o nome da entrada na linha {line} em {section} não é válido", L"o conteúdo não está no formato do arquivo de credenciais", L"Redefina as credenciais e configure-as novamente, ou saia, corrija o arquivo e abra o aplicativo de novo. Suas tarefas não são afetadas.", L"Mostrar arquivo de credenciais", L"Não foi possível abrir o local do arquivo. Use o caminho abaixo para encontrar o arquivo.", L"Redefinir e reiniciar", L"Redefinir credenciais", L"Redefinir as credenciais salvas e reiniciar?", L"O arquivo atual é renomeado para um backup cujo nome começa com {name}.bak- e permanece na mesma pasta. Nada é excluído.\n\nApós reiniciar, faça login novamente e insira de novo a chave API de cada provedor de modelos.\n\nTarefas, sessões e outras configurações não são afetadas.", L"Confirmar", L"Tentar novamente", L"Cancelar"},
+  }};
+  return kLocales;
+}
+
+std::wstring credentialText(int locale_index, CredentialText text) {
+  return credentialLocales()[static_cast<size_t>(locale_index)][static_cast<size_t>(text)];
+}
 std::string lowerAscii(std::string_view raw) {
   std::string out(raw);
   for (char& ch : out) {
@@ -156,8 +180,11 @@ std::vector<std::wstring_view> splitDetailLines(std::wstring_view detail) {
 }
 
 // dialogDetail：只显示错误末尾 8 行，连同报告状态、建议与截断提示共占 1200 个 UTF-16 单元。
-std::wstring dialogDetail(std::wstring_view error, int locale_index, const ReportState& state) {
-  const std::wstring advice = L"\n\n" + textOf(locale_index, RecoveryText::StartupReinstallAdvice);
+std::wstring dialogDetail(std::wstring_view error, int locale_index, const ReportState& state,
+                          bool include_advice = true) {
+  // 凭据重置失败时只显示错误尾部、截断提示与报告状态，不混入通用重装建议。
+  const std::wstring advice = include_advice ? L"\n\n" + textOf(locale_index, RecoveryText::StartupReinstallAdvice)
+                                             : std::wstring{};
   const std::wstring report = reportLine(locale_index, state);
   const std::wstring truncated = textOf(locale_index, RecoveryText::DiagnosticTruncated);
   const std::vector<std::wstring_view> lines = splitDetailLines(error);
@@ -187,6 +214,62 @@ std::wstring dialogDetail(std::wstring_view error, int locale_index, const Repor
   const bool whole = std::wstring_view(shortened) == error;
   std::wstring displayed = whole ? std::wstring(error) : truncated + L"\n" + shortened;
   return displayed + report + advice;
+}
+
+std::wstring credentialsReason(const dsh::compat::CredentialsDocumentIssue& issue, int locale_index) {
+  using Kind = dsh::compat::CredentialsIssueKind;
+  switch (issue.kind) {
+    case Kind::Syntax:
+      if (issue.line.has_value() && issue.column.has_value()) {
+        std::wstring text = credentialText(locale_index, CredentialText::ReasonSyntax);
+        text = replaceAll(std::move(text), L"{line}", std::to_wstring(*issue.line));
+        return replaceAll(std::move(text), L"{column}", std::to_wstring(*issue.column));
+      }
+      return credentialText(locale_index, CredentialText::ReasonContent);
+    case Kind::Version:
+      return credentialText(locale_index, CredentialText::ReasonVersion);
+    case Kind::Entry:
+      if (issue.section.has_value() && issue.key.has_value()) {
+        std::wstring text = credentialText(locale_index, CredentialText::ReasonEntry);
+        text = replaceAll(std::move(text), L"{section}", dsh::utf::utf8ToWide(*issue.section));
+        return replaceAll(std::move(text), L"{key}", L"\"" + dsh::utf::utf8ToWide(*issue.key) + L"\"");
+      }
+      if (issue.section.has_value() && issue.line.has_value()) {
+        std::wstring text = credentialText(locale_index, CredentialText::ReasonEntryAt);
+        text = replaceAll(std::move(text), L"{section}", dsh::utf::utf8ToWide(*issue.section));
+        return replaceAll(std::move(text), L"{line}", std::to_wstring(*issue.line));
+      }
+      return credentialText(locale_index, CredentialText::ReasonContent);
+    case Kind::Content:
+      return credentialText(locale_index, CredentialText::ReasonContent);
+  }
+  return credentialText(locale_index, CredentialText::ReasonContent);
+}
+
+std::wstring pathWideText(const std::filesystem::path& p) {
+#if defined(_WIN32)
+  return p.wstring();
+#else
+  return dsh::utf::utf8ToWide(p.string());
+#endif
+}
+
+std::wstring credentialsDetail(const dsh::compat::CredentialsDocumentFailure& failure, int locale_index,
+                               const ReportState& state) {
+  std::wstring file_line = credentialText(locale_index, CredentialText::File);
+  file_line = replaceAll(std::move(file_line), L"{path}", pathWideText(failure.path));
+  std::wstring reason_line = credentialText(locale_index, CredentialText::Reason);
+  reason_line = replaceAll(std::move(reason_line), L"{reason}", credentialsReason(failure.issue, locale_index));
+  const std::wstring advice = credentialText(locale_index, CredentialText::RecoveryAdvice);
+  return file_line + L"\n" + reason_line + L"\n\n" + advice + reportLine(locale_index, state);
+}
+
+std::wstring pathBasenameWide(const std::filesystem::path& p) {
+#if defined(_WIN32)
+  return p.filename().wstring();
+#else
+  return dsh::utf::utf8ToWide(p.filename().string());
+#endif
 }
 
 bool isWordChar(wchar_t ch) {
@@ -405,10 +488,12 @@ std::wstring disableThirdPartyPlugins(const std::filesystem::path& dsh_home) {
 
 // ---- 恢复动作：重启进程与在文件管理器中定位报告 ----
 
-void relaunchProcess(const FatalRecoveryOptions& options) {
+void relaunchProcess(const FatalRecoveryOptions& options, bool credentials_reset_notice) {
 #if defined(_WIN32)
   if (options.command_line.empty()) throw std::runtime_error("no command line available to restart");
-  std::vector<wchar_t> command(options.command_line.begin(), options.command_line.end());
+  const std::wstring command_line =
+      dsh::compat::CredentialStore::relaunchCommandLine(options.command_line, credentials_reset_notice);
+  std::vector<wchar_t> command(command_line.begin(), command_line.end());
   command.push_back(L'\0');
   STARTUPINFOW startup{};
   startup.cb = sizeof(startup);
@@ -423,6 +508,7 @@ void relaunchProcess(const FatalRecoveryOptions& options) {
   CloseHandle(process.hProcess);
 #else
   (void)options;
+  (void)credentials_reset_notice;
   throw std::runtime_error("restarting the application is not supported on this platform");
 #endif
 }
@@ -442,6 +528,34 @@ void revealCrashReport(const std::wstring& report_path) {
 #endif
 }
 
+// 在文件管理器中定位凭据文档；失败只抛出给调用方转成提示，不影响重置。
+std::string pathTextUtf8(const std::filesystem::path& p) {
+#if defined(_WIN32)
+  return dsh::utf::wideToUtf8(p.wstring());
+#else
+  return p.string();
+#endif
+}
+
+void revealCredentialsDocument(const std::filesystem::path& path) {
+#if defined(_WIN32)
+  std::error_code ec;
+  const auto native = dsh::compat::toNativeLongPath(path);
+  if (!std::filesystem::exists(native, ec) || ec) {
+    throw std::runtime_error("credentials file is no longer available");
+  }
+  const std::wstring parameters = L"/select,\"" + path.wstring() + L"\"";
+  const HINSTANCE result = ShellExecuteW(nullptr, L"open", L"explorer.exe", parameters.c_str(), nullptr,
+                                         SW_SHOWNORMAL);
+  if (reinterpret_cast<INT_PTR>(result) <= 32) {
+    throw std::runtime_error("could not open the credentials file location");
+  }
+#else
+  (void)path;
+  throw std::runtime_error("opening the credentials file location is not supported on this platform");
+#endif
+}
+
 // ---- 恢复面板宿主：独立 elcpp 窗口（启动失败时尚无主窗口，运行期致命失败时主循环已经退出） ----
 
 // 恢复面板的交互状态机。每次返回 response 后循环重新弹窗；
@@ -454,23 +568,93 @@ struct RecoverySession {
   std::wstring detail;
   bool finished = false;
   dsh::ui::CrashRecoveryAction chosen = dsh::ui::CrashRecoveryAction::Exit;  // 直接关窗等同取消
+  // 凭据文档被拒绝时携带；重置失败后改为通用操作失败模式（可重试）。
+  std::optional<dsh::compat::CredentialsDocumentFailure> credentials;
+  bool credentials_reset_failed = false;
+  bool confirming_reset = false;
 
   dsh::ui::CrashRecoveryPanelModel buildModel() const {
-    const bool address_in_use = detailAddressInUse(detail);
+    using Action = dsh::ui::CrashRecoveryAction;
     dsh::ui::CrashRecoveryPanelModel model;
-    model.title = textOf(locale_index, RecoveryText::StartupFailed);
     model.message = message;
+    const auto add_button = [&model](std::wstring label, Action action, bool primary) {
+      model.buttons.push_back(dsh::ui::CrashRecoveryButton{std::move(label), action, primary});
+    };
+    if (credentials.has_value()) {
+      if (confirming_reset) {
+        // 确认重置：默认（与 Esc）都是取消，原文件保持不变。
+        model.title = credentialText(locale_index, CredentialText::ResetTitle);
+        model.message = credentialText(locale_index, CredentialText::ResetQuestion);
+        model.detail = replaceAll(credentialText(locale_index, CredentialText::ResetDetail), L"{name}",
+                                  pathBasenameWide(credentials->path));
+        add_button(credentialText(locale_index, CredentialText::ResetConfirm), Action::ConfirmReset, false);
+        add_button(credentialText(locale_index, CredentialText::Cancel), Action::CancelReset, true);
+        return model;
+      }
+      model.title = textOf(locale_index, RecoveryText::StartupFailed);
+      model.detail = credentials_reset_failed
+          ? dialogDetail(detail, locale_index, report_state, false)
+          : credentialsDetail(*credentials, locale_index, report_state);
+      // 重置优先（问题是文档本身，重启无效）；失败后同一位置改为重试且不再二次确认。
+      if (credentials_reset_failed) {
+        add_button(credentialText(locale_index, CredentialText::Retry), Action::RetryCredentialsReset, true);
+      } else {
+        add_button(credentialText(locale_index, CredentialText::Reset), Action::ResetCredentials, true);
+      }
+      add_button(credentialText(locale_index, CredentialText::ShowFile), Action::RevealCredentials, false);
+      if (report_state.kind != ReportState::Kind::Failed) {
+        add_button(textOf(locale_index, RecoveryText::GetDiagnosticReport), Action::GetReport, false);
+      }
+      add_button(textOf(locale_index, RecoveryText::ExitApplication), Action::Exit, false);
+      return model;
+    }
+    const bool address_in_use = detailAddressInUse(detail);
+    model.title = textOf(locale_index, RecoveryText::StartupFailed);
     // 地址被占用：用专用提示替换尾行错误与重装建议，且不提供“禁用第三方插件”。
     model.detail = address_in_use
         ? textOf(locale_index, RecoveryText::StartupAddressInUse) + reportLine(locale_index, report_state)
         : dialogDetail(detail, locale_index, report_state);
-    model.exit_label = textOf(locale_index, RecoveryText::ExitApplication);
-    model.restart_label = textOf(locale_index, RecoveryText::RestartApplication);
-    model.disable_plugins_label = textOf(locale_index, RecoveryText::DisableThirdPartyPlugins);
-    model.get_report_label = textOf(locale_index, RecoveryText::GetDiagnosticReport);
-    model.show_disable_plugins = !address_in_use;
-    model.show_get_report = report_state.kind != ReportState::Kind::Failed;
+    add_button(textOf(locale_index, RecoveryText::ExitApplication), Action::Exit, false);
+    add_button(textOf(locale_index, RecoveryText::RestartApplication), Action::Restart, true);
+    if (!address_in_use) {
+      add_button(textOf(locale_index, RecoveryText::DisableThirdPartyPlugins), Action::DisablePlugins, false);
+    }
+    if (report_state.kind != ReportState::Kind::Failed) {
+      add_button(textOf(locale_index, RecoveryText::GetDiagnosticReport), Action::GetReport, false);
+    }
     return model;
+  }
+
+  // 重置凭据文档成功后带一次性提示重启；任何失败都停留在面板并允许重试。
+  std::optional<dsh::ui::CrashRecoveryPanelModel> resetCredentialsAndRestart(
+      dsh::ui::CrashRecoveryAction action) {
+    try {
+      auto backup = dsh::compat::CredentialStore::resetDocument(credentials->path);
+      if (!backup) {
+        dsh::log::error("desktop", std::string("credentials reset failed: ") + backup.error().message);
+        detail = dsh::utf::utf8ToWide(dsh::log::redactSecrets(backup.error().message));
+        credentials_reset_failed = true;
+        confirming_reset = false;
+        message = textOf(locale_index, RecoveryText::RecoveryOperationFailed);
+        return buildModel();
+      }
+      // 文档已被人工删除时不追加欢迎提示（并未代表用户改动任何数据）。
+      const bool notice = backup.value().has_value();
+      dsh::log::info("desktop", "Desktop credentials recovery completed: credentialsBackup=" +
+                                  (notice ? pathTextUtf8(*backup.value()) : std::string("null")));
+      relaunchProcess(*options, notice);
+      finished = true;
+      chosen = action;
+      if (auto* platform = el::platformOrNull()) platform->quit();
+      return std::nullopt;
+    } catch (const std::exception& failure) {
+      dsh::log::error("desktop", std::string("credentials reset failed: ") + failure.what());
+      detail = dsh::utf::utf8ToWide(dsh::log::redactSecrets(failure.what()));
+      credentials_reset_failed = true;
+      confirming_reset = false;
+      message = textOf(locale_index, RecoveryText::RecoveryOperationFailed);
+      return buildModel();
+    }
   }
 
   // 面板按钮回调：返回有值时由视图在同一窗口内 state.set 更新显示；返回空表示已结束（退出/重启）。
@@ -481,6 +665,18 @@ struct RecoverySession {
       chosen = selected;
       if (auto* platform = el::platformOrNull()) platform->quit();
     };
+
+    // 确认框：只有 Confirm 才真正重置；取消、Esc 或关窗都退回原因面板。
+    if (credentials.has_value() && confirming_reset) {
+      if (action == dsh::ui::CrashRecoveryAction::ConfirmReset) {
+        confirming_reset = false;
+        return resetCredentialsAndRestart(action);
+      }
+      confirming_reset = false;
+      message = credentials_reset_failed ? textOf(locale_index, RecoveryText::RecoveryOperationFailed)
+                                         : credentialText(locale_index, CredentialText::InvalidSummary);
+      return buildModel();
+    }
 
     if (action == dsh::ui::CrashRecoveryAction::GetReport) {
       // 获取报告不停止、不重启：定位成功后只替换标题提示，错误详情与恢复错误保持不变。
@@ -495,6 +691,26 @@ struct RecoverySession {
       }
       return buildModel();
     }
+
+    if (credentials.has_value()) {
+      if (action == dsh::ui::CrashRecoveryAction::RevealCredentials) {
+        try {
+          revealCredentialsDocument(credentials->path);
+        } catch (const std::exception& failure) {
+          dsh::log::error("desktop", std::string("could not reveal credentials file: ") + failure.what());
+          message = credentialText(locale_index, CredentialText::RevealFailed);
+        }
+        return buildModel();
+      }
+      if (action == dsh::ui::CrashRecoveryAction::ResetCredentials) {
+        confirming_reset = true;
+        return buildModel();
+      }
+      if (action == dsh::ui::CrashRecoveryAction::RetryCredentialsReset) {
+        return resetCredentialsAndRestart(action);
+      }
+    }
+
     if (action == dsh::ui::CrashRecoveryAction::Exit) {
       finish(action);
       return std::nullopt;
@@ -508,7 +724,7 @@ struct RecoverySession {
                                     (backup.empty() ? std::string("null") : dsh::utf::wideToUtf8(backup)) +
                                     ", homePatch=unchanged");
       }
-      relaunchProcess(*options);
+      relaunchProcess(*options, false);
       finish(action);
       return std::nullopt;
     } catch (const std::exception& failure) {
@@ -590,7 +806,10 @@ int runFatalRecovery(const FatalRecoveryOptions& options, const std::string& err
     session.report_state.kind = ReportState::Kind::Ready;
     session.report_state.path = written_path;
   }
-  session.message = textOf(locale_index, RecoveryText::FatalSummary);
+  session.credentials = options.credentials_failure;
+  session.message = options.credentials_failure.has_value()
+      ? credentialText(locale_index, CredentialText::InvalidSummary)
+      : textOf(locale_index, RecoveryText::FatalSummary);
   session.detail = dsh::utf::utf8ToWide(redacted_error);
   showRecoveryPanel(session);
   return 0;

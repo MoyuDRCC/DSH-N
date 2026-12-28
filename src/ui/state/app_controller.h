@@ -581,6 +581,8 @@ public:
     const int scaled = static_cast<int>(text_len * 80u);
     return scaled < 3000 ? 3000 : scaled;
   }
+  // 凭据文档在恢复流程中被重置后，本次启动在主窗口提示一次（不持久化，不随重启保留）。
+  void announceCredentialsReset();
   void showSidebarToast(std::wstring message,
                         ToastTone tone = ToastTone::Neutral,
                         std::string undo_archive_session_id = {},

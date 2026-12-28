@@ -9,6 +9,13 @@
 #include <sstream>
 #include <string>
 
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
+
 namespace {
 
 using namespace dsh;
@@ -332,6 +339,172 @@ void testMcpImporterKimiZcodeAndBom() {
   }
 }
 
+// 7) 凭据文档损坏恢复：分类不泄漏原文、重置改为备份、重启命令行剥离一次性提示
+void testCredentialsDocumentRecovery() {
+  using compat::CredentialsIssueKind;
+  using compat::CredentialStore;
+  ScopedTempDir home("dsh_cred_recovery_");
+  const auto doc = home.path / ".credentials.yaml";
+  const auto writeDoc = [&](const std::string& text) { home.writeText(".credentials.yaml", text); };
+  const auto inspect = [&]() { return CredentialStore::inspectDocument(doc); };
+
+  // 合法文档（含 refs、grant 与带 env 的 api-key）以及 BOM/空/纯注释文档均不拒绝
+  writeDoc("version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-SECRET-DO-NOT-LEAK\nrecords:\n"
+           "  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: tok\n"
+           "  acme/api-key:\n    kind: api-key\n    key: sk-key\n    env:\n      ACME_REGION: us-east\n");
+  { auto r = inspect(); DSH_CHECK(r.ok() && !r.value().has_value()); }
+  writeDoc("\xEF\xBB\xBFversion: 1\nrefs:\n  DSH_TEST_REF_ALPHA: ok\n");
+  { auto r = inspect(); DSH_CHECK(r.ok() && !r.value().has_value()); }
+  writeDoc("# only a comment\n");
+  { auto r = inspect(); DSH_CHECK(r.ok() && !r.value().has_value()); }
+  std::filesystem::remove(doc);
+  { auto r = inspect(); DSH_CHECK(r.ok() && !r.value().has_value()); }
+
+  // 语法错误：报告行列，不回显原文
+  writeDoc("version: 1\nrefs:\n  A: \"x\"\n  broken\n");
+  {
+    auto r = inspect();
+    DSH_CHECK(r.ok() && r.value().has_value());
+    if (r.ok() && r.value().has_value()) {
+      const auto& failure = *r.value();
+      DSH_CHECK(failure.issue.kind == CredentialsIssueKind::Syntax);
+      DSH_CHECK(failure.issue.line.has_value() && *failure.issue.line == 4);
+      DSH_CHECK(failure.path == doc);
+    }
+  }
+
+  // 不支持的版本：只给出分类，描述不含文件中的秘密值
+  writeDoc("version: 2\nrefs:\n  A: sk-SECRET-DO-NOT-LEAK\n");
+  {
+    auto r = inspect();
+    DSH_CHECK(r.ok() && r.value().has_value());
+    if (r.ok() && r.value().has_value()) {
+      DSH_CHECK(r.value()->issue.kind == CredentialsIssueKind::Version);
+      const std::string described = CredentialStore::describeDocumentFailure(*r.value());
+      DSH_CHECK(described.find("sk-SECRET-DO-NOT-LEAK") == std::string::npos);
+    }
+  }
+
+  // refs 键名不合规：只给位置，不把可能本身就是秘密的名称写进 issue 或描述
+  writeDoc("version: 1\nrefs:\n  \"ssh:legacy\": val\n  \"sk-SECRET-DO-NOT-LEAK\": v\n");
+  {
+    auto r = inspect();
+    DSH_CHECK(r.ok() && r.value().has_value());
+    if (r.ok() && r.value().has_value()) {
+      const auto& issue = r.value()->issue;
+      DSH_CHECK(issue.kind == CredentialsIssueKind::Entry);
+      DSH_CHECK(issue.section.has_value() && *issue.section == "refs");
+      DSH_CHECK(!issue.key.has_value());
+      DSH_CHECK(issue.line.has_value() && *issue.line == 3);
+      const std::string described = CredentialStore::describeDocumentFailure(*r.value());
+      DSH_CHECK(described.find("ssh:legacy") == std::string::npos);
+    }
+  }
+
+  // refs 合法键但值为空/引号空串/null/映射：可回显通过语法的键名
+  writeDoc("version: 1\nrefs:\n  A:\n");
+  {
+    auto r = inspect(); DSH_CHECK(r.ok() && r.value().has_value());
+    if (r.ok() && r.value().has_value()) {
+      const auto& issue = r.value()->issue;
+      DSH_CHECK(issue.kind == CredentialsIssueKind::Entry);
+      DSH_CHECK(issue.section.has_value() && *issue.section == "refs");
+      DSH_CHECK(issue.key.has_value() && *issue.key == "A");
+    }
+  }
+  writeDoc("version: 1\nrefs:\n  A: \"\"\n");
+  { auto r = inspect(); DSH_CHECK(r.ok() && r.value().has_value() && r.value()->issue.key == std::optional<std::string>("A")); }
+  writeDoc("version: 1\nrefs: {A: null, B: ok}\n");
+  { auto r = inspect(); DSH_CHECK(r.ok() && r.value().has_value() && r.value()->issue.key == std::optional<std::string>("A")); }
+
+  // records 键名不合规：不回显名称
+  writeDoc("version: 1\nrecords:\n  Bad_Key:\n    kind: grant\n    payload:\n      x: 1\n");
+  {
+    auto r = inspect(); DSH_CHECK(r.ok() && r.value().has_value());
+    if (r.ok() && r.value().has_value()) {
+      const auto& issue = r.value()->issue;
+      DSH_CHECK(issue.kind == CredentialsIssueKind::Entry);
+      DSH_CHECK(issue.section.has_value() && *issue.section == "records");
+      DSH_CHECK(!issue.key.has_value());
+      DSH_CHECK(CredentialStore::describeDocumentFailure(*r.value()).find("Bad_Key") == std::string::npos);
+    }
+  }
+
+  // records 合法键：未知 kind、grant 缺 payload、api-key 带 payload 都归 entry 并带键名
+  writeDoc("version: 1\nrecords:\n  acme/good:\n    kind: mystery\n    payload:\n      x: 1\n");
+  { auto r = inspect(); DSH_CHECK(r.ok() && r.value().has_value());
+    if (r.ok() && r.value().has_value()) {
+      const auto& issue = r.value()->issue;
+      DSH_CHECK(issue.kind == CredentialsIssueKind::Entry && issue.section == std::optional<std::string>("records") &&
+                issue.key == std::optional<std::string>("acme/good"));
+    } }
+  writeDoc("version: 1\nrecords:\n  acme/good:\n    kind: grant\n");
+  { auto r = inspect(); DSH_CHECK(r.ok() && r.value().has_value() && r.value()->issue.key == std::optional<std::string>("acme/good")); }
+  writeDoc("version: 1\nrecords:\n  acme/good:\n    kind: api-key\n    payload:\n      x: 1\n    key: k\n");
+  { auto r = inspect(); DSH_CHECK(r.ok() && r.value().has_value() && r.value()->issue.key == std::optional<std::string>("acme/good")); }
+  writeDoc("version: 1\nrecords:\n  acme/good:\n    kind: grant\n    payload:\n      x: 1\n    extra: 1\n");
+  { auto r = inspect(); DSH_CHECK(r.ok() && r.value().has_value() && r.value()->issue.key == std::optional<std::string>("acme/good")); }
+
+  // 内容布局问题归 content
+  writeDoc("foo: bar\n");
+  { auto r = inspect(); DSH_CHECK(r.ok() && r.value().has_value() && r.value()->issue.kind == CredentialsIssueKind::Content); }
+  writeDoc("hello\n");
+  { auto r = inspect(); DSH_CHECK(r.ok() && r.value().has_value() && r.value()->issue.kind == CredentialsIssueKind::Content); }
+  writeDoc("version: 1\nrefs:\n  - x\n");
+  { auto r = inspect(); DSH_CHECK(r.ok() && r.value().has_value() && r.value()->issue.kind == CredentialsIssueKind::Content); }
+
+  // 重置：原文件改名为 .bak-<ms> 备份，内容原样保留；文档已不存在时返回空
+  const std::string broken = "version: 2\nrefs:\n  A: sk-SECRET-DO-NOT-LEAK\n";
+  writeDoc(broken);
+  {
+    auto reset = CredentialStore::resetDocument(doc);
+    DSH_CHECK(reset.ok() && reset.value().has_value());
+    if (reset.ok() && reset.value().has_value()) {
+      const std::filesystem::path backup = *reset.value();
+      DSH_CHECK(backup.parent_path() == home.path);
+      DSH_CHECK(backup.filename().string().starts_with(".credentials.yaml.bak-"));
+      DSH_CHECK(!std::filesystem::exists(doc));
+      DSH_CHECK(std::filesystem::exists(backup));
+      DSH_CHECK(readWholeFile(backup) == broken);
+    }
+  }
+  {
+    auto reset = CredentialStore::resetDocument(doc);
+    DSH_CHECK(reset.ok() && !reset.value().has_value());
+  }
+  const auto inspect_missing = inspect();
+  DSH_CHECK(inspect_missing.ok() && !inspect_missing.value().has_value());
+#if defined(_WIN32)
+  // 文件被独占打开（不含共享删除）时改名失败：返回 RESET_FAILED，原文件与内容保持不变
+  const std::string locked_text = "version: 1\nrefs:\n  A: keep-me\n";
+  writeDoc(locked_text);
+  HANDLE lock = CreateFileW(doc.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+  DSH_CHECK(lock != INVALID_HANDLE_VALUE);
+  {
+    auto reset = CredentialStore::resetDocument(doc);
+    DSH_CHECK(!reset.ok());
+    if (!reset.ok()) DSH_CHECK(reset.error().code == "CREDENTIALS_DOCUMENT_RESET_FAILED");
+    DSH_CHECK(std::filesystem::exists(doc));
+    DSH_CHECK(readWholeFile(doc) == locked_text);
+  }
+  CloseHandle(lock);
+  {
+    auto reset = CredentialStore::resetDocument(doc);
+    DSH_CHECK(reset.ok() && reset.value().has_value());
+  }
+#endif
+
+  // 重启命令行：默认剥离 --credentials-reset；带引号路径与其他参数原样保留；提示只追加一次
+  const std::wstring base = L"\"C:\\Program Files\\DSH\\dsh.exe\" --dsh-home \"C:\\a b\\x\"";
+  DSH_CHECK(CredentialStore::relaunchCommandLine(base, false) == base);
+  DSH_CHECK(CredentialStore::relaunchCommandLine(base + L" --credentials-reset", false) == base);
+  DSH_CHECK(CredentialStore::relaunchCommandLine(base, true) == base + L" --credentials-reset");
+  DSH_CHECK(CredentialStore::relaunchCommandLine(base + L" --credentials-reset --flag", false) ==
+            base + L" --flag");
+  DSH_CHECK(CredentialStore::relaunchCommandLine(L"x --credentials-reset --credentials-reset", true) ==
+            L"x --credentials-reset");
+}
 }  // namespace
 
 int main() {
@@ -340,5 +513,6 @@ int main() {
   DSH_RUN_CASE("ui-cua vs cua-windows split, precedence & save", testCuaCordisSplitAndPrecedence);
   DSH_RUN_CASE("upsertProviderProfile preserves reasoningEfforts: false", testUpsertProviderPreservesReasoningEffortsFalse);
   DSH_RUN_CASE("MCP importer Kimi Code / ZCode / BOM / type:null", testMcpImporterKimiZcodeAndBom);
+  DSH_RUN_CASE("credentials document recovery", testCredentialsDocumentRecovery);
   return dsh::test::finishAndReturn("dsh_config_cred_bom_tests");
 }
