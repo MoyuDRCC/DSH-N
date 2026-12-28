@@ -784,7 +784,7 @@ void testAuxiliaryModelSelectionAndConfig() {
     const auto defaults_res = compat::resolveCompactionBasicConfig(raw);
     DSH_CHECK(defaults_res.ok());
     const auto& d = defaults_res.value().defaults;
-    DSH_CHECK(d.threshold_ratio == 0.8 && d.headroom_tokens == 65536 && !d.retain_tail);
+    DSH_CHECK(d.threshold_ratio == 0.9 && d.headroom_tokens == 32768 && !d.retain_tail);
     DSH_CHECK(d.retain_ratio && *d.retain_ratio == 0.16 && !d.retain_tokens.has_value());
     DSH_CHECK(d.quote_ratio == 0.16 && d.quote_tokens == 32768 && !d.quote_before_summary && !d.include_failed_tool_calls);
     DSH_CHECK(d.summarization_provider.empty() && d.summarization_model.empty());
@@ -824,7 +824,7 @@ void testAuxiliaryModelSelectionAndConfig() {
     bad([](CompactionBasicConfig& c) { c.summarization_model = "m"; }, "summarizationProvider");
     bad([](CompactionBasicConfig& c) { c.summarization_provider = "p"; c.summarization_model = ""; }, "summarizationModel");
     bad([](CompactionBasicConfig& c) { c.summarization_provider = ""; c.summarization_model = "m"; }, "summarizationProvider");
-    bad([](CompactionBasicConfig& c) { c.retain_tail = true; c.retain_ratio = 0.8; }, "retainRatio");
+    bad([](CompactionBasicConfig& c) { c.retain_tail = true; c.retain_ratio = 0.9; }, "retainRatio");
     bad([](CompactionBasicConfig& c) { c.threshold_ratio = 0.1; c.retain_tail = true; c.retain_ratio = 0.16; }, "retainRatio");
     bad([](CompactionBasicConfig& c) { c.min_summary_tokens = 70000; }, "minSummaryTokens");
     bad([](CompactionBasicConfig& c) { c.headroom_tokens = 0; }, "maxTokens");
@@ -921,7 +921,7 @@ void testAuxiliaryModelSelectionAndConfig() {
     auto bad_model_tail = raw;
     auto ratio_policy = follow_policy;
     ratio_policy.retain_tail = true;
-    ratio_policy.retain_ratio = 0.8;
+    ratio_policy.retain_ratio = 0.9;
     bad_model_tail.model_policies.push_back(ratio_policy);
     DSH_CHECK(hasIssue(bad_model_tail, "modelPolicies[0].retainRatio"));
     auto bad_model_limit = raw;

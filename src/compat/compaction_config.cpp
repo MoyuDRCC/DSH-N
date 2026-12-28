@@ -8,8 +8,9 @@
 namespace dsh::compat {
 namespace {
 
-constexpr int64_t kDefaultHeadroom = 65'536;
-constexpr double kDefaultThresholdRatio = 0.8;
+constexpr int64_t kDefaultHeadroom = 32'768;
+constexpr double kDefaultThresholdRatio = 0.9;
+constexpr int64_t kDefaultSummaryTokens = 65'536;
 constexpr double kDefaultRetainRatio = 0.16;
 constexpr double kDefaultQuoteRatio = 0.16;
 constexpr int64_t kDefaultQuoteTokens = 32'768;
@@ -96,7 +97,9 @@ std::vector<CompactionConfigIssue> validateCompactionBasicConfig(const Compactio
   std::vector<CompactionConfigIssue> issues;
   validatePolicy(raw, "", issues);
   const int64_t globalHeadroom = raw.headroom_tokens.value_or(kDefaultHeadroom);
-  const int64_t globalMax = raw.max_tokens.value_or(globalHeadroom);
+  const int64_t globalMax = raw.max_tokens ? *raw.max_tokens
+                              : raw.headroom_tokens ? *raw.headroom_tokens
+                                                    : kDefaultSummaryTokens;
   if (globalMax <= 0) addIssue(issues, "maxTokens", "maxTokens (explicit or inherited from headroomTokens) must be a positive integer");
   const double globalThreshold = raw.threshold_ratio.value_or(kDefaultThresholdRatio);
   const bool globalRetainTail = raw.retain_tail.value_or(false);
@@ -171,7 +174,9 @@ Result<ResolvedCompactionConfig> resolveCompactionBasicConfig(const CompactionBa
   d.include_failed_tool_calls = raw.include_failed_tool_calls.value_or(false);
   d.summarization_provider = raw.summarization_provider.value_or("");
   d.summarization_model = raw.summarization_model.value_or("");
-  d.max_tokens = raw.max_tokens.value_or(d.headroom_tokens);
+  d.max_tokens = raw.max_tokens ? *raw.max_tokens
+                   : raw.headroom_tokens ? *raw.headroom_tokens
+                                         : kDefaultSummaryTokens;
   d.min_summary_tokens = raw.min_summary_tokens.value_or(std::min(kDefaultMinSummaryTokens, d.max_tokens));
   d.max_summary_omissions = raw.max_summary_omissions.value_or(3);
   LimitsValues globalLimits;

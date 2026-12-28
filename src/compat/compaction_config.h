@@ -53,8 +53,8 @@ struct CompactionBasicConfig : CompactionPolicyConfig {
 
 // 解析后的政策字段（与上游 ResolvedPolicyFields 对齐）。
 struct ResolvedCompactionPolicy {
-  double threshold_ratio = 0.8;
-  int64_t headroom_tokens = 65'536;
+  double threshold_ratio = 0.9;
+  int64_t headroom_tokens = 32'768;
   bool retain_tail = false;
   std::optional<double> retain_ratio;  // retainTokens 与 retainRatio 恰有一个有效
   std::optional<int64_t> retain_tokens;

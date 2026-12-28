@@ -491,7 +491,7 @@ void testPhase2LoopMeterPromptAndCompaction() {
     agent::ContextGovConfig defaults;
     CHECK(defaults.compaction_config_valid && defaults.compaction_auto &&
               compat::validateCompactionBasicConfig(compat::CompactionBasicConfig{}).empty());
-    CHECK(defaults.compaction.threshold_ratio == 0.8 && defaults.headroom_tokens == 65536 &&
+    CHECK(defaults.compaction.threshold_ratio == 0.9 && defaults.headroom_tokens == 32768 &&
               defaults.summary_max_tokens == 65536 && defaults.compaction.quote_tokens == 32768 &&
               defaults.compaction.max_overflow_retries == 1 && defaults.retain_recent_tokens == 20000);
 
@@ -542,8 +542,8 @@ void testPhase2LoopMeterPromptAndCompaction() {
     agent::applyCompactionBasicConfig(invalid_cfg, raw, false, "compaction-basic configuration is invalid");
     CHECK(!invalid_cfg.compaction_config_valid && !invalid_cfg.compaction_auto);
     CHECK(invalid_cfg.compaction_config_error.find("invalid") != std::string::npos);
-    CHECK(invalid_cfg.headroom_tokens == 65536 && invalid_cfg.summary_max_tokens == 65536);
-    CHECK(invalid_cfg.compaction_model_policies.empty() && invalid_cfg.compaction.threshold_ratio == 0.8 &&
+    CHECK(invalid_cfg.headroom_tokens == 32768 && invalid_cfg.summary_max_tokens == 65536);
+    CHECK(invalid_cfg.compaction_model_policies.empty() && invalid_cfg.compaction.threshold_ratio == 0.9 &&
               !invalid_cfg.compaction.retain_tokens.has_value() && invalid_cfg.compaction.quote_tokens == 32768);
     // 原生 autoCompactTokens 覆盖保持在旧字段；不应出现在 CompactionBasicConfig/子块。
     CHECK(invalid_cfg.auto_compact_trigger_tokens == 4321);

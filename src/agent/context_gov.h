@@ -25,9 +25,9 @@ struct ContextGovConfig {
   size_t prune_head_chars = 4096;
   size_t prune_tail_chars = 1024;
   int64_t auto_compact_trigger_tokens = 0;   // 0 表示由 computeAutoCompactTrigger 按模型上下文窗口动态计算
-  int64_t headroom_tokens = 65'536;          // headroomTokens：为压缩留出输出余量
+  int64_t headroom_tokens = 32'768;          // headroomTokens：为压缩留出输出余量
   int64_t retain_recent_tokens = 20'000;     // 常规压力压缩尾部保留预算
-  int64_t summary_max_tokens = 65'536;       // 默认 maxTokens = headroomTokens（受目标模型 max_tokens 上限约束）
+  int64_t summary_max_tokens = 65'536;       // 默认 maxTokens = 已配置 headroomTokens，否则 65536（受目标模型 max_tokens 上限约束）
   compat::ResolvedCompactionPolicy compaction;  // compaction-basic 全局默认（完整政策）
   std::vector<compat::ResolvedCompactionModelPolicy> compaction_model_policies;
   bool compaction_auto = true;
