@@ -215,7 +215,8 @@ el::ui::MarkdownProps buildChatMarkdownProps(
     int active_turn,
     bool streaming,
     std::function<void(std::wstring_view, std::wstring_view)> on_image_click,
-    std::function<void(std::wstring_view, el::Point)> on_link_context_menu) {
+    std::function<void(std::wstring_view, el::Point)> on_link_context_menu,
+    std::function<void(std::wstring_view, el::Rect)> on_selection_change) {
   el::ui::MarkdownProps mp;
   mp.markdown = markdown;
   mp.fontSize = body_fs;
@@ -247,6 +248,9 @@ el::ui::MarkdownProps buildChatMarkdownProps(
   mp.imageVersion = markdownImageCacheVersion(ctrl);
   if (on_image_click) {
     mp.onImageClick = std::move(on_image_click);
+  }
+  if (on_selection_change) {
+    mp.onSelectionChange = std::move(on_selection_change);
   }
   mp.inlineCodeLinkResolver = [ctrl, active_turn](std::wstring_view code) {
     return ctrl->resolveChatInlineCodeLink(active_turn, code);

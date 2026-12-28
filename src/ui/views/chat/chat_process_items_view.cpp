@@ -9,6 +9,7 @@
 #include "ui/theme/motion_primitives.h"
 #include "ui/views/chat/action_card_view.h"
 #include "ui/views/chat/chat_context_view.h"
+#include "ui/views/chat/chat_selection_index.h"
 #include "ui/views/chat/chat_user_image.h"
 #include "ui/views/chat/hero_whale_view.h"
 #include "ui/widgets/view_common.h"
@@ -192,7 +193,16 @@ void renderStreamingTailRow(const std::shared_ptr<AppController>& ctrl,
                 link_ctx_url.set(std::wstring(url));
                 link_ctx_pos.set(p);
                 link_ctx_open.set(true);
-              });
+              },
+              makeChatMarkdownSelectionHandler(ctrl, ChatMarkdownSelectionSite{
+                  .key = L"streaming:assistant",
+                  .kind = QuoteSourceKind::AssistantProse,
+                  .turn_key = std::to_wstring(active_t),
+                  .message_id = L"streaming:assistant",
+                  .streaming = true,
+                  .settled = false,
+                  .raw_markdown = clean_stream,
+              }));
           el::ui::Markdown(mp, el::Mod().fillMaxWidth());
         });
       });

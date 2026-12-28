@@ -1,6 +1,7 @@
 #include "agent/context_gov.h"
 #include "base/utf.h"
 #include "compat/session_store.h"
+#include "ui/model/quote_markdown.h"
 #include "ui/model/session_projector.h"
 #include "ui/model/sidebar_search_index.h"
 #include "ui/model/shell_card_rules.h"
@@ -1223,6 +1224,107 @@ int main() {
     CHECK(local_first.items.size() == 1 && local_first.items[0].session_index == 0 && local_first.items[0].from_local);
   }
 
+
+  {
+    // 选区转 Markdown：保留 GFM/TeX 语义，用户气泡与详情块退化为纯文本。
+    CHECK(dsh::ui::rangeToMarkdown(L"some **bold** text", L"bold").markdown == L"**bold**");
+    CHECK(dsh::ui::rangeToMarkdown(L"大字 **粗体** 小字", L"粗体").markdown == L"**粗体**");
+    CHECK(dsh::ui::rangeToMarkdown(L"Hi 👋 there", L"👋").markdown == L"👋");
+    CHECK(dsh::ui::rangeToMarkdown(L"### Section **One**", L"ion One").markdown == L"ion **One**");
+    CHECK(dsh::ui::rangeToMarkdown(L"### Section **One**", L"Section One").markdown == L"### Section **One**");
+    CHECK(dsh::ui::rangeToMarkdown(L"Run `demo_option` and $x^2+1$.", L"demo_option").markdown == L"`demo_option`");
+    CHECK(dsh::ui::rangeToMarkdown(L"Run `demo_option` and $x^2+1$.", L"x^2+1").markdown == L"$x^2+1$");
+    CHECK(dsh::ui::rangeToMarkdown(L"Inline $$a + b$$ here", L"a + b").markdown == L"$$a + b$$");
+    CHECK(dsh::ui::rangeToMarkdown(L"$$\na + b\n$$", L"a + b").markdown == L"$$a + b$$");
+    CHECK(dsh::ui::rangeToMarkdown(L"See ![chart](./plot.png) here", L"chart").markdown == L"![chart](./plot.png)");
+    const std::wstring refLink = L"Check [Spec][s] next.\n\n[s]: https://example.com/a";
+    CHECK(dsh::ui::rangeToMarkdown(refLink, L"Spec").markdown == L"[Spec](https://example.com/a)");
+    CHECK(dsh::ui::rangeToMarkdown(refLink, L"Check Spec next.").markdown == L"Check [Spec](https://example.com/a) next.");
+    CHECK(dsh::ui::rangeToMarkdown(L"First line  \nSecond line", L"First line\nSecond line").markdown == L"First line\\\nSecond line");
+
+    const std::wstring table = L"| Key | Align | Value |\n| :--- | :---: | ---: |\n| `a` | **center** | 10 \\| 20 |\n| `b` | plain | 30 |";
+    CHECK(dsh::ui::rangeToMarkdown(table, L"center").markdown == L"**center**");
+    const std::wstring tableRows = L"a\ncenter\n10 | 20\nb\nplain\n30";
+    CHECK(dsh::ui::rangeToMarkdown(table, tableRows).markdown ==
+          L"| Key | Align | Value |\n| :- | :-: | -: |\n| `a` | **center** | 10 \\| 20 |\n| `b` | plain | 30 |");
+
+    const std::wstring list = L"3. Third item\n4. Fourth item\n   - Nested bullet\n\n- [x] Done task\n- [ ] Pending task";
+    CHECK(dsh::ui::rangeToMarkdown(list, L"Fourth item\nNested bullet").markdown == L"4. Fourth item\n   - Nested bullet");
+    CHECK(dsh::ui::rangeToMarkdown(list, L"Done task\nPending task").markdown ==
+          L"- [x] Done task\n- [ ] Pending task");
+
+    const std::wstring quotes = L"> Quoted **warning** line\n>\n> Second quote line";
+    CHECK(dsh::ui::rangeToMarkdown(quotes, L"warning").markdown == L"**warning**");
+    CHECK(dsh::ui::rangeToMarkdown(quotes, L"Quoted warning line\nSecond quote line").markdown ==
+          L"> Quoted **warning** line\n>\n> Second quote line");
+
+    const std::wstring fence = L"```ts\nconst alpha = readText()\nconst beta = \"```\"\n```";
+    CHECK(dsh::ui::rangeToMarkdown(fence, L"readText").markdown == L"```ts\nreadText\n```");
+    CHECK(dsh::ui::rangeToMarkdown(fence, L"const beta = \"```\"").markdown ==
+          L"````ts\nconst beta = \"```\"\n````");
+    dsh::ui::QuoteMarkdownResult unsettled = dsh::ui::rangeToMarkdown(L"streaming", L"streaming", false);
+    CHECK(unsettled.markdown == L"streaming" && !unsettled.has_settled_content);
+
+    CHECK(dsh::ui::normalizeUserQuote(L"  > raw **md**\n> [已隐藏]\n") == L"> raw **md**\n> [已隐藏]");
+    CHECK(dsh::ui::normalizeDetailQuote(L" a\n\n  b ") == L"a\n\n  b");
+    CHECK(dsh::ui::formatQuoteBlock(L"a\n\nb") == L"> a\n> \n> b");
+
+    // 引用切片解析：用户气泡单块、同 Turn 正文跳过详情、跨 Turn/流式/未落定与混合选区拒绝。
+    dsh::ui::QuoteSelectionSlice user;
+    user.kind = dsh::ui::QuoteSourceKind::UserBubble;
+    user.turn_key = L"1";
+    user.selected_text = L"> hi\n> [已隐藏]";
+    auto userRes = dsh::ui::resolveChatQuoteSelection({user});
+    CHECK(userRes.valid && userRes.markdown == L"> hi\n> [已隐藏]");
+
+    dsh::ui::QuoteSelectionSlice proseA;
+    proseA.kind = dsh::ui::QuoteSourceKind::AssistantProse;
+    proseA.turn_key = L"2";
+    proseA.raw_markdown = L"some **bold** text";
+    proseA.selected_text = L"bold";
+    dsh::ui::QuoteSelectionSlice detail;
+    detail.kind = dsh::ui::QuoteSourceKind::Detail;
+    detail.turn_key = L"2";
+    detail.selected_text = L"thinking";
+    dsh::ui::QuoteSelectionSlice proseB;
+    proseB.kind = dsh::ui::QuoteSourceKind::AssistantProse;
+    proseB.turn_key = L"2";
+    proseB.raw_markdown = L"Second para";
+    proseB.selected_text = L"Second";
+    auto proseRes = dsh::ui::resolveChatQuoteSelection({proseA, detail, proseB});
+    CHECK(proseRes.valid && proseRes.markdown == L"**bold**\n\nSecond");
+
+    dsh::ui::QuoteSelectionSlice otherTurn = proseB;
+    otherTurn.turn_key = L"3";
+    CHECK(!dsh::ui::resolveChatQuoteSelection({proseA, otherTurn}).valid);
+    CHECK(!dsh::ui::resolveChatQuoteSelection({user, proseA}).valid);
+    dsh::ui::QuoteSelectionSlice streamingProse = proseA;
+    streamingProse.streaming = true;
+    CHECK(!dsh::ui::resolveChatQuoteSelection({streamingProse}).valid);
+    dsh::ui::QuoteSelectionSlice unsettledProse = proseA;
+    unsettledProse.settled = false;
+    CHECK(!dsh::ui::resolveChatQuoteSelection({unsettledProse}).valid);
+    CHECK(!dsh::ui::resolveChatQuoteSelection({}).valid);
+
+    auto detailRes = dsh::ui::resolveChatQuoteSelection({detail});
+    CHECK(detailRes.valid && detailRes.markdown == L"thinking");
+    dsh::ui::QuoteSelectionSlice detail2;
+    detail2.kind = dsh::ui::QuoteSourceKind::Detail;
+    detail2.turn_key = L"2";
+    detail2.selected_text = L"tail";
+    auto detailJoin = dsh::ui::resolveChatQuoteSelection({detail, detail2});
+    CHECK(detailJoin.valid && detailJoin.markdown == L"thinking\ntail");
+    dsh::ui::QuoteSelectionSlice detailOtherTurn = detail2;
+    detailOtherTurn.turn_key = L"4";
+    CHECK(!dsh::ui::resolveChatQuoteSelection({detail, detailOtherTurn}).valid);
+
+    // >600 字的用户引用保留完整内容（胶囊仅截断标签）。
+    std::wstring longQuote(700, L'长');
+    dsh::ui::QuoteSelectionSlice longUser = user;
+    longUser.selected_text = longQuote;
+    auto longRes = dsh::ui::resolveChatQuoteSelection({longUser});
+    CHECK(longRes.valid && longRes.markdown.size() == 700);
+  }
 
   if (g_failures == 0) {
     std::cout << "[PASS] All SessionViewProjector headless tests passed!\n";

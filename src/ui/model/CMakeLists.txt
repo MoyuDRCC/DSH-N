@@ -2,6 +2,8 @@ add_library(dsh_ui_model STATIC
   activity_rules.cpp
   process_grouper.cpp
   ptc_projection.cpp
+  quote_markdown.cpp
+  quote_markdown_parse.cpp
   secret_text_masker.cpp
   session_projector.cpp
   session_projector_feed.cpp

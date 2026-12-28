@@ -9,6 +9,7 @@
 #include "ui/views/chat/action_card_view.h"
 #include "ui/views/chat/chat_user_image.h"
 #include "ui/views/chat/chat_context_view.h"
+#include "ui/views/chat/chat_selection_index.h"
 #include "ui/views/chat/chat_turn_tail_view.h"
 #include "ui/views/chat/user_skill_tokens.h"
 #include "ui/views/plugins/plugins_views.h"
@@ -67,7 +68,7 @@ std::wstring formatTokensShort(int64_t tok) {
 
 void emitChatText(std::wstring_view text, float size, el::TokenId color_tok, int weight = 400,
                   bool mono = false, bool one_line = false, bool selectable = false, el::Modifier mod = {},
-                  float line_height = 0.f) {
+                  float line_height = 0.f, ChatTextQuoteMeta quote_meta = {}) {
   const el::TokenId ftok = mono ? el::Tk::kFontMono : el::Tk::kFontBase;
   el::FontSpec f = el::Tok::font(ftok);
   f.size = size;
@@ -77,6 +78,12 @@ void emitChatText(std::wstring_view text, float size, el::TokenId color_tok, int
   tp.fontSpec = &f;
   tp.selectable = selectable;
   if (one_line) { tp.maxLines = 1; tp.ellipsis = true; }
+  if (quote_meta.enabled && selectable) {
+    // 外层盒持有稳定 NodeRef，供选区索引查询该文本块的真实窗口矩形。
+    el::NodeRef node = el::ui::Box(std::move(mod), [&]() { el::ui::Text(tp); });
+    registerChatTextSelectionSite(std::move(quote_meta), node, text);
+    return;
+  }
   el::ui::Text(tp, std::move(mod));
 }
 
@@ -299,8 +306,14 @@ void renderUserOrSteeringItem(const std::shared_ptr<AppController>& ctrl,
                       rp.onLinkClick = [ctrl](std::wstring_view name) { ctrl->openSkillInDock(name); };
                       el::ui::RichText(rp, el::Mod().maxSize(bubble_inner_max_w, el::kInfinity));
                     } else {
+                      ChatTextQuoteMeta quote_meta;
+                      quote_meta.enabled = true;
+                      quote_meta.site_id = L"user:" + std::to_wstring(item.stable_id);
+                      quote_meta.kind = QuoteSourceKind::UserBubble;
+                      quote_meta.turn_key = std::to_wstring(item.turn);
+                      quote_meta.message_id = quote_meta.site_id;
                       emitChatText(display_body, body_fs, el::Tk::kColorTextPrimary, 400, false, false, true,
-                                   el::Mod().maxSize(bubble_inner_max_w, el::kInfinity), body_lh);
+                                   el::Mod().maxSize(bubble_inner_max_w, el::kInfinity), body_lh, std::move(quote_meta));
                     }
 
                     // 解析显示正文中的内联 @file / @folder 引用（尊重脱敏正文，允许中文/标点紧邻，过滤非路径版本串，并独立 Key 隔离右键菜单）
@@ -560,8 +573,14 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
                     (void)renderBoundedScrollContainer(
                         240.f, false, pal.bg_canvas, 0.f, 0.f, 0.f,
                         [&]() {
+                          ChatTextQuoteMeta quote_meta;
+                          quote_meta.enabled = true;
+                          quote_meta.site_id = L"detail:trigger:" + std::to_wstring(item.stable_id);
+                          quote_meta.kind = QuoteSourceKind::Detail;
+                          quote_meta.turn_key = std::to_wstring(item.turn);
+                          quote_meta.message_id = quote_meta.site_id;
                           emitChatText(item.body, 12.5f, el::Tk::kColorTextRegular, 400, false, false, true,
-                                       el::Mod().fillMaxWidth());
+                                       el::Mod().fillMaxWidth(), 0.f, std::move(quote_meta));
                         });
                   });
                 });
@@ -738,9 +757,15 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
                         el::Mod().fillMaxWidth().background(pal.bg_subtle).border(pal.border_hairline, 0.5f)
                             .radius(8.f).padding(10.f, 8.f),
                         [&]() {
+                          ChatTextQuoteMeta quote_meta;
+                          quote_meta.enabled = true;
+                          quote_meta.site_id = L"detail:command:" + std::to_wstring(item.stable_id);
+                          quote_meta.kind = QuoteSourceKind::Detail;
+                          quote_meta.turn_key = std::to_wstring(item.turn);
+                          quote_meta.message_id = quote_meta.site_id;
                           emitChatText(item.body, 12.5f,
                                        item.is_error ? el::Tk::kColorDanger : el::Tk::kColorTextSecondary,
-                                       400, false, false, true, el::Mod().fillMaxWidth(), 18.f);
+                                       400, false, false, true, el::Mod().fillMaxWidth(), 18.f, std::move(quote_meta));
                         });
                   });
             });
@@ -826,8 +851,14 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
                 el::ui::Row(el::Mod().fillMaxWidth().gapSize(6.f).alignItems(el::Align::Center), [&]() {
                   if (inline_single_line) {
                     emitChatText(item.title, secondary_fs, el::Tk::kColorDanger, 600, false, true, false, {}, line_h);
+                    ChatTextQuoteMeta quote_meta;
+                    quote_meta.enabled = true;
+                    quote_meta.site_id = L"detail:error:" + std::to_wstring(item.stable_id);
+                    quote_meta.kind = QuoteSourceKind::Detail;
+                    quote_meta.turn_key = std::to_wstring(item.turn);
+                    quote_meta.message_id = quote_meta.site_id;
                     emitChatText(item.body, secondary_fs, el::Tk::kColorTextSecondary, 400, false, false, true,
-                                 el::Mod().growWeight(1.f), line_h);
+                                 el::Mod().growWeight(1.f), line_h, std::move(quote_meta));
                   } else {
                     emitChatText(item.title, secondary_fs, el::Tk::kColorDanger, 600, false, false, true,
                                  el::Mod().growWeight(1.f), line_h);
@@ -838,8 +869,14 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
                   }
                 });
                 if (!inline_single_line && !item.body.empty()) {
+                  ChatTextQuoteMeta quote_meta;
+                  quote_meta.enabled = true;
+                  quote_meta.site_id = L"detail:error:" + std::to_wstring(item.stable_id);
+                  quote_meta.kind = QuoteSourceKind::Detail;
+                  quote_meta.turn_key = std::to_wstring(item.turn);
+                  quote_meta.message_id = quote_meta.site_id;
                   emitChatText(item.body, secondary_fs, el::Tk::kColorTextSecondary, 400, false, false, true,
-                               el::Mod().fillMaxWidth(), line_h);
+                               el::Mod().fillMaxWidth(), line_h, std::move(quote_meta));
                 }
               });
             });
@@ -881,7 +918,16 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
                   [link_menu_url, link_menu_pos](std::wstring_view url, el::Point pos) mutable {
                     link_menu_pos.set(pos);
                     link_menu_url.set(std::wstring(url));
-                  });
+                  },
+                  makeChatMarkdownSelectionHandler(ctrl, ChatMarkdownSelectionSite{
+                      .key = L"assistant:" + std::to_wstring(item.stable_id),
+                      .kind = QuoteSourceKind::AssistantProse,
+                      .turn_key = std::to_wstring(item.turn),
+                      .message_id = L"assistant:" + std::to_wstring(item.stable_id),
+                      .streaming = false,
+                      .settled = true,
+                      .raw_markdown = clean_md,
+                  }));
               el::ui::Markdown(mp, el::Mod().fillMaxWidth());
             });
           }

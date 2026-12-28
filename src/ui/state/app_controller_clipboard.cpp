@@ -105,11 +105,7 @@ void AppController::quoteTextToComposer(std::wstring_view text) {
   }
   if (normalized.empty()) return;
 
-  if (normalized.size() > 600) {
-    normalized.resize(600);
-    normalized += L"…";
-  }
-
+  // 引用内容保留完整 Markdown，仅胶囊标签按首行截断显示。
   std::wstring preview_label = normalized;
   if (const size_t nl = preview_label.find(L'\n'); nl != std::wstring::npos) {
     preview_label.resize(nl);

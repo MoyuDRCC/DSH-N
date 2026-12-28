@@ -2,6 +2,7 @@
 
 #include "ui/theme/motion_primitives.h"
 #include "ui/views/chat/composer_prompts_view.h"
+#include "ui/views/chat/chat_selection_index.h"
 #include "ui/views/chat/plugin_recommendation_card.h"
 #include <filesystem>
 
@@ -761,130 +762,129 @@ void renderChatDropAndSelectionOverlays(const std::shared_ptr<AppController>& ct
           });
     });
 
-  // 2) 划词浮动引用工具栏（仅在已落盘可写对话页生效，点击走结构化 quoteTextToComposer）
+  // 2) 划词浮动引用工具栏：仅当选区落在可引用块且含已落定正文时展示
   const auto& lin = ctrl->activeSubagentLineage();
   const bool can_quote_selection =
       ctrl->activePage() == MainPage::Chat &&
       ctrl->activeConversationTab() == ConversationTab::Chat &&
       !ctrl->isSessionBlank() &&
-      !ctrl->isAgentRunning() &&
       (!lin.is_subagent || lin.continuable);
   const el::TextSelectionInfo sel = el::textSelectionInfo();
-  if (can_quote_selection && sel.active && !sel.selecting && !sel.text.empty() && !dragging_files) {
-    el::ui::Key(0xD5A2u, [&]() {
-      const el::Size win_sz = el::currentWindow() ? el::currentWindow()->size() : el::Size{1280.f, 840.f};
-      constexpr float kBarH = 34.f;
-      const bool can_side_from_sel =
-          ctrl->isSidechatEnabled() &&
-          !ctrl->activeSessionId().empty() && !lin.is_subagent &&
-          ctrl->activeSessionOrigin() != "side";
-      const float est_w = can_side_from_sel ? (ctrl->isEnglish() ? 228.f : 212.f)
-                                            : (ctrl->isEnglish() ? 136.f : 126.f);
-      const float cx = sel.bounds.x + sel.bounds.w * 0.5f - est_w * 0.5f;
-      const float x = std::clamp(cx, 12.f, std::max(12.f, win_sz.w - est_w - 12.f));
-      const float y_above = sel.bounds.y - kBarH - 8.f;
-      // 避让顶栏与底部输入区，选区靠上时自动翻至选区下方
-      const float max_y = std::max(120.f, win_sz.h - 160.f - kBarH);
-      const float y = (y_above >= 120.f) ? std::min(max_y, y_above) : std::min(max_y, sel.bounds.y + sel.bounds.h + 8.f);
+  if (can_quote_selection && !dragging_files) {
+    const ChatRuntimeQuoteCandidate quote = resolveChatQuoteCandidate(sel);
+    if (quote.valid && quote.has_settled_content && !quote.markdown.empty()) {
+      const el::Rect anchor = quote.bounds;
+      el::ui::Key(0xD5A2u, [&]() {
+        const el::Size win_sz = el::currentWindow() ? el::currentWindow()->size() : el::Size{1280.f, 840.f};
+        constexpr float kBarH = 34.f;
+        const bool can_side_from_sel =
+            ctrl->isSidechatEnabled() &&
+            !ctrl->activeSessionId().empty() && !lin.is_subagent &&
+            ctrl->activeSessionOrigin() != "side";
+        const float est_w = can_side_from_sel ? (ctrl->isEnglish() ? 228.f : 212.f)
+                                              : (ctrl->isEnglish() ? 136.f : 126.f);
+        const float cx = anchor.x + anchor.w * 0.5f - est_w * 0.5f;
+        const float x = std::clamp(cx, 12.f, std::max(12.f, win_sz.w - est_w - 12.f));
+        const float y_above = anchor.y - kBarH - 8.f;
+        // 避让顶栏与底部输入区，选区靠上时自动翻至选区下方
+        const float max_y = std::max(120.f, win_sz.h - 160.f - kBarH);
+        const float y = (y_above >= 120.f) ? std::min(max_y, y_above) : std::min(max_y, anchor.y + anchor.h + 8.f);
 
-      el::OverlaySpec ov_spec;
-      ov_spec.z = 1150;
-      ov_spec.placement = el::Placement::AtPoint;
-      ov_spec.at = {x, y};
-      ov_spec.dismissOnOutsideClick = false;
-      el::EmitSpec node;
-      node.kind = el::ComponentKind::Box;
-      node.layout = el::LayoutKind::Row;
-      el::EmitOverlay(
-          ov_spec, node,
-          el::Mod()
-              .fixedHeight(kBarH)
-              .padding(6.f, 0.f)
-              .gapSize(4.f)
-              .background(pal.bg_elevated)
-              .border(pal.border_card, 1.f)
-              .radius(999.f)
-              .alignItems(el::Align::Center),
-          [&]() {
-            renderHoverSurface(
-                el::LayoutKind::Row,
-                el::Mod().fixedHeight(24.f).padding(8.f, 0.f).gapSize(5.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
-                el::Color(0u), pal.bg_hover, 999.f, el::Color(0u), 0.f,
-                [ctrl, quoted = sel.text](el::Event& ev) {
-                  if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
-                  ctrl->quoteTextToComposer(quoted);
-                  el::clearTextSelection();
-                  ev.stop();
-                  return true;
-                },
-                [&]() {
-                  renderDshIcon(DshIcon::QueueChat, 12.5f, pal.accent);
-                  el::FontSpec qf = el::Tok::font(el::Tk::kFontBase);
-                  qf.size = 12.f;
-                  qf.weight = 500;
-                  el::ui::TextProps qp{ctrl->tr(L"引用", L"Quote"), el::Tk::kFontBase, el::Tk::kColorTextPrimary};
-                  qp.fontSpec = &qf;
-                  el::ui::Text(qp);
-                });
-
-            if (can_side_from_sel) {
-              el::ui::Box(el::Mod().fixedWidth(1.f).fixedHeight(14.f).background(pal.border_hairline));
+        el::OverlaySpec ov_spec;
+        ov_spec.z = 1150;
+        ov_spec.placement = el::Placement::AtPoint;
+        ov_spec.at = {x, y};
+        ov_spec.dismissOnOutsideClick = false;
+        el::EmitSpec node;
+        node.kind = el::ComponentKind::Box;
+        node.layout = el::LayoutKind::Row;
+        el::EmitOverlay(
+            ov_spec, node,
+            el::Mod()
+                .fixedHeight(kBarH)
+                .padding(6.f, 0.f)
+                .gapSize(4.f)
+                .background(pal.bg_elevated)
+                .border(pal.border_card, 1.f)
+                .radius(999.f)
+                .alignItems(el::Align::Center),
+            [&]() {
               renderHoverSurface(
                   el::LayoutKind::Row,
-                  el::Mod().fixedHeight(24.f).padding(8.f, 0.f).gapSize(5.f).alignItems(el::Align::Center)
-                      .cursorShape(el::CursorShape::Hand),
+                  el::Mod().fixedHeight(24.f).padding(8.f, 0.f).gapSize(5.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
                   el::Color(0u), pal.bg_hover, 999.f, el::Color(0u), 0.f,
-                  [ctrl, quoted = sel.text](el::Event& ev) {
+                  [ctrl, quoted = quote.markdown](el::Event& ev) {
                     if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
-                    std::string q_u8 = utf::wideToUtf8(quoted);
-                    std::string formatted = "> ";
-                    formatted.reserve(q_u8.size() + 16);
-                    for (char ch : q_u8) {
-                      if (ch == '\r') continue;
-                      formatted.push_back(ch);
-                      if (ch == '\n') formatted += "> ";
-                    }
+                    ctrl->quoteTextToComposer(quoted);
                     el::clearTextSelection();
-                    ctrl->forkSideSession(std::move(formatted));
+                    clearChatMarkdownSelection();
                     ev.stop();
                     return true;
                   },
                   [&]() {
-                    renderDshIcon(DshIcon::SplitColumns, 12.5f, pal.text_secondary);
-                    el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
-                    sf.size = 12.f;
-                    sf.weight = 500;
-                    el::ui::TextProps sp{ctrl->tr(L"侧边对话", L"Side chat"), el::Tk::kFontBase, el::Tk::kColorTextPrimary};
-                    sp.fontSpec = &sf;
-                    el::ui::Text(sp);
+                    renderDshIcon(DshIcon::QueueChat, 12.5f, pal.accent);
+                    el::FontSpec qf = el::Tok::font(el::Tk::kFontBase);
+                    qf.size = 12.f;
+                    qf.weight = 500;
+                    el::ui::TextProps qp{ctrl->tr(L"引用", L"Quote"), el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                    qp.fontSpec = &qf;
+                    el::ui::Text(qp);
                   });
-            }
 
-            el::ui::Box(el::Mod().fixedWidth(1.f).fixedHeight(14.f).background(pal.border_hairline));
+              if (can_side_from_sel) {
+                el::ui::Box(el::Mod().fixedWidth(1.f).fixedHeight(14.f).background(pal.border_hairline));
+                renderHoverSurface(
+                    el::LayoutKind::Row,
+                    el::Mod().fixedHeight(24.f).padding(8.f, 0.f).gapSize(5.f).alignItems(el::Align::Center)
+                        .cursorShape(el::CursorShape::Hand),
+                    el::Color(0u), pal.bg_hover, 999.f, el::Color(0u), 0.f,
+                    [ctrl, quoted = quote.markdown](el::Event& ev) {
+                      if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
+                      std::string formatted = utf::wideToUtf8(formatQuoteBlock(quoted));
+                      el::clearTextSelection();
+                      clearChatMarkdownSelection();
+                      ctrl->forkSideSession(std::move(formatted));
+                      ev.stop();
+                      return true;
+                    },
+                    [&]() {
+                      renderDshIcon(DshIcon::SplitColumns, 12.5f, pal.text_secondary);
+                      el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
+                      sf.size = 12.f;
+                      sf.weight = 500;
+                      el::ui::TextProps sp{ctrl->tr(L"侧边对话", L"Side chat"), el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                      sp.fontSpec = &sf;
+                      el::ui::Text(sp);
+                    });
+              }
 
-            renderHoverSurface(
-                el::LayoutKind::Row,
-                el::Mod().fixedHeight(24.f).padding(8.f, 0.f).gapSize(5.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
-                el::Color(0u), pal.bg_hover, 999.f, el::Color(0u), 0.f,
-                [ctrl, txt = sel.text](el::Event& ev) {
-                  if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
-                  ctrl->copyToClipboard(txt);
-                  el::clearTextSelection();
-                  ctrl->showSidebarToast(std::wstring(ctrl->tr(L"已复制选中文本", L"Copied selection")),
-                                         ToastTone::Success);
-                  ev.stop();
-                  return true;
-                },
-                [&]() {
-                  renderDshIcon(DshIcon::Copy, 12.5f, pal.text_secondary);
-                  el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
-                  cf.size = 12.f;
-                  el::ui::TextProps cp{ctrl->tr(L"复制", L"Copy"), el::Tk::kFontBase, el::Tk::kColorTextPrimary};
-                  cp.fontSpec = &cf;
-                  el::ui::Text(cp);
-                });
-          });
-    });
+              el::ui::Box(el::Mod().fixedWidth(1.f).fixedHeight(14.f).background(pal.border_hairline));
+
+              renderHoverSurface(
+                  el::LayoutKind::Row,
+                  el::Mod().fixedHeight(24.f).padding(8.f, 0.f).gapSize(5.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+                  el::Color(0u), pal.bg_hover, 999.f, el::Color(0u), 0.f,
+                  [ctrl, txt = quote.markdown](el::Event& ev) {
+                    if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
+                    ctrl->copyToClipboard(txt);
+                    el::clearTextSelection();
+                    clearChatMarkdownSelection();
+                    ctrl->showSidebarToast(std::wstring(ctrl->tr(L"已复制为 Markdown", L"Copied as Markdown")),
+                                           ToastTone::Success);
+                    ev.stop();
+                    return true;
+                  },
+                  [&]() {
+                    renderDshIcon(DshIcon::Copy, 12.5f, pal.text_secondary);
+                    el::FontSpec cf = el::Tok::font(el::Tk::kFontBase);
+                    cf.size = 12.f;
+                    el::ui::TextProps cp{ctrl->tr(L"复制", L"Copy"), el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                    cp.fontSpec = &cf;
+                    el::ui::Text(cp);
+                  });
+            });
+      });
+    }
   }
 }
 

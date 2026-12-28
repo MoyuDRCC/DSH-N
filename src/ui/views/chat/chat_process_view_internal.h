@@ -8,6 +8,7 @@
 #include "ui/theme/motion_primitives.h"
 #include "ui/views/chat/action_card_view.h"
 #include "ui/views/chat/chat_context_view.h"
+#include "ui/views/chat/chat_selection_index.h"
 #include "ui/views/chat/chat_user_image.h"
 #include "ui/views/chat/hero_whale_view.h"
 #include "ui/widgets/view_common.h"
@@ -241,6 +242,14 @@ void renderLiveReasoningBody(const std::shared_ptr<AppController>& ctrl,
         rmp.enableLatex = true;
         rmp.locale = ctrl->isEnglish() ? &el::ui::markdownLocaleEnUS() : &el::ui::markdownLocaleZhCN();
         rmp.onLinkClick = [ctrl](std::wstring_view url) { ctrl->openChatLink(url); };
+        rmp.onSelectionChange = makeChatMarkdownSelectionHandler(ctrl, ChatMarkdownSelectionSite{
+            .key = L"streaming:reasoning",
+            .kind = QuoteSourceKind::Detail,
+            .turn_key = std::to_wstring(ctrl->activeTurnCount()),
+            .message_id = L"streaming:reasoning",
+            .streaming = true,
+            .settled = false,
+        });
         el::ui::Markdown(rmp, el::Mod().fillMaxWidth());
       });
     }

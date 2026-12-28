@@ -3,6 +3,7 @@
 #include "agent/interaction.h"
 #include "ui/state/app_controller.h"
 #include "ui/state/interaction_gate.h"
+#include "ui/views/chat/chat_selection_index.h"
 #include "ui/views/settings/models_editor.h"
 
 #include <atomic>
@@ -394,6 +395,47 @@ void testModelEditorRetryPolicyDraftValidation() {
   }
 }
 
+void testChatMarkdownSelectionRouting() {
+  using namespace dsh::ui;
+  clearChatMarkdownSelection();
+  ChatMarkdownSelectionSite site;
+  site.key = L"assistant:1";
+  site.kind = QuoteSourceKind::AssistantProse;
+  site.turn_key = L"1";
+  site.message_id = site.key;
+  site.settled = true;
+  site.raw_markdown = L"some **bold** text";
+  setChatMarkdownSelection(site, L"bold", el::Rect{10.f, 20.f, 30.f, 15.f});
+  auto candidate = resolveChatQuoteCandidate(el::TextSelectionInfo{});
+  DSH_CHECK(candidate.valid && candidate.has_settled_content);
+  DSH_CHECK(candidate.markdown == L"**bold**");
+  DSH_CHECK(candidate.bounds.x == 10.f && candidate.bounds.w == 30.f);
+  site.key = L"streaming:assistant";
+  site.streaming = true;
+  site.settled = false;
+  setChatMarkdownSelection(site, L"bold", el::Rect{});
+  candidate = resolveChatQuoteCandidate(el::TextSelectionInfo{});
+  DSH_CHECK(!candidate.valid);
+  clearChatMarkdownSelection();
+}
+
+void testQuoteChipPreservesLongMarkdown() {
+  // 引用胶囊内容保留完整 Markdown，仅标签按首行截断显示。
+  dsh::test::ScopedTempDir tmp("dsh_quote_chip_");
+  auto ctrl = std::make_shared<dsh::ui::AppController>(tmp.path);
+  std::wstring long_text = L"> ";
+  long_text += std::wstring(700, L'长');
+  ctrl->quoteTextToComposer(long_text);
+  const auto& chip = ctrl->pendingQuoteChip();
+  DSH_CHECK(chip.has_value());
+  if (chip) {
+    DSH_CHECK(chip->content == long_text);
+    DSH_CHECK(chip->label.size() == 73);
+    DSH_CHECK(chip->label.back() == L'…');
+  }
+  ctrl->shutdown();
+}
+
 }  // namespace
 
 void testAppControllerRejectsUnopenableWorkspaceRegistry() {
@@ -414,6 +456,8 @@ void testAppControllerRejectsUnopenableWorkspaceRegistry() {
 int main() {
   dsh::test::initConsoleUtf8();
   DSH_RUN_CASE("AppController rejects startup on unopenable WorkspaceRegistry", testAppControllerRejectsUnopenableWorkspaceRegistry);
+  DSH_RUN_CASE("AppController keeps full Markdown in quote chip", testQuoteChipPreservesLongMarkdown);
+  DSH_RUN_CASE("Chat quote routing accepts settled Markdown and rejects streaming", testChatMarkdownSelectionRouting);
   DSH_RUN_CASE("InteractionGate DeadlineHoldResult & single withdraw",
                testInteractionGateDeadlineHoldAndSingleWithdraw);
   DSH_RUN_CASE("InteractionGate requestApproval & always-allow guards",
