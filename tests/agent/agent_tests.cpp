@@ -1841,7 +1841,7 @@ void testCompactionConfigGates() {
     CHECK(requests == 2 && summary_requests == 0);
   }
 
-  // C：连续压力摘要失败计数到 maxPressureFailures 后只 prune，不再请求摘要；手动成功提交复位。
+  // C：连续压力摘要失败计数到 maxPressureFailures 后暂停摘要（压力入口不 prune）；手动成功提交复位。
   {
     Fixture fx;
     requests = 0; summary_requests = 0;
@@ -2023,7 +2023,7 @@ void testCompactionConfigGates() {
     CHECK(loop->options().selection.provider == "mock" && loop->options().selection.model == "mock-1");
   }
 
-  // C：prune-only 使旧路由历史低于 threshold 时，模型切换无需摘要提交也允许通过。
+  // C：压力压缩不先 prune；旧路由历史高于 threshold 时，模型切换经摘要提交后通过。
   {
     Fixture fx;
     requests = 0; summary_requests = 0;
@@ -2087,11 +2087,19 @@ void testCompactionConfigGates() {
     auto loop = std::make_unique<dsh::agent::AgentLoop>(
         std::move(wh.value()), std::move(seed), fx.registry, fx.tools, fx.att, fx.bus, opts);
     loop->setModelSelection({"mock", "mock-small", "off", 2048, std::nullopt});
-    fx.mock->steps.push_back(normalStep("answer after prune-only switch"));
+    fx.mock->steps.push_back(normalStep("pressure summary before switch"));
+    fx.mock->steps.push_back(normalStep("answer after pressure switch"));
     loop->enqueueMessage("continue after prune-only switch");
     auto res = loop->runPendingTurns();
     CHECK(res.ok());
-    CHECK(requests == 1 && summary_requests == 0);
+    CHECK(requests == 2 && summary_requests == 1);
+    bool saw_switch_summary = false;
+    bool saw_switch_prune = false;
+    for (const auto& ev : loop->eventsSnapshot()) {
+      if (ev.type == "compaction/summary") saw_switch_summary = true;
+      if (ev.type == "compaction/prune") saw_switch_prune = true;
+    }
+    CHECK(saw_switch_summary && !saw_switch_prune);
     CHECK(loop->options().selection.provider == "mock" && loop->options().selection.model == "mock-small");
   }
 
@@ -2895,20 +2903,20 @@ void testCompactionCSpecAndSummarizer() {
   CHECK(spec.has_value());
   if (spec) {
     CHECK(spec->message_budget_tokens == 125952);
-    CHECK(spec->threshold_tokens == 60416);
+    CHECK(spec->threshold_tokens == 62464);
     CHECK(spec->retain_tokens == 0);
   }
   auto tightened = agent::resolveCompactionSpec(policy, 128000, 2048, 10);
   CHECK(tightened && tightened->threshold_tokens == 10);
   auto not_raised = agent::resolveCompactionSpec(policy, 128000, 2048, 70000);
-  CHECK(not_raised && not_raised->threshold_tokens == 60416);
+  CHECK(not_raised && not_raised->threshold_tokens == 62464);
   agent::CompactionSpecError spec_error;
   auto no_pressure_budget = agent::resolveCompactionSpec(policy, 32000, 2048, 0, &spec_error);
   CHECK(!no_pressure_budget.has_value() && !spec_error.message.empty());
   policy.retain_tail = true;
   policy.retain_ratio = 0.16;
   auto retained = agent::resolveCompactionSpec(policy, 128000, 2048, 0);
-  CHECK(retained && retained->retain_tokens == 20152 && retained->threshold_tokens == 60416);
+  CHECK(retained && retained->retain_tokens == 20152 && retained->threshold_tokens == 62464);
   CHECK(llm::fittedOutputCap(65536, 100000, 40000) == 45000);
   CHECK(llm::fittedOutputCap(100, 10, 0) == 7);
   CHECK(llm::fittedOutputCap(100, 11, 1) == 7);
