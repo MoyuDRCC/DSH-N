@@ -3,6 +3,7 @@
 #include "compat/locks.h"
 #include "compat/paths.h"
 #include "plugin/services/host_query_service.h"
+#include "plugin/services/ssh_service.h"
 #include "plugin/services/ui_contribution_store.h"
 #include "proto/rpc/jsonrpc_peer.h"
 
@@ -160,7 +161,15 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
   if (method.starts_with("dsh/host/workspace_files/") || method.starts_with("dsh/host/workspaceFiles/")) {
     requireAnyCap(ctx.capabilities, {"host_workspaces"}, "host_workspaces");
     const std::string action(method.substr(method.rfind('/') + 1));
-    return host_query::workspaceFiles(ctx.session_mgr, action, params);
+    host_query::WorkspaceFilesContext files_ctx;
+    files_ctx.sessions = ctx.session_mgr;
+    if (ctx.services) {
+      if (auto ssh = ctx.services->get<SshPluginService>(); ssh) {
+        files_ctx.ssh_hosts = ssh->host_store;
+        files_ctx.ssh_pool = ssh->session_pool;
+      }
+    }
+    return host_query::workspaceFiles(files_ctx, action, params);
   }
   if (method == "dsh/host/session/search") {
     requireAnyCap(ctx.capabilities, {"host_sessions"}, "host_sessions");

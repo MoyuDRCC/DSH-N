@@ -10,12 +10,18 @@
 #include <cstdint>
 #include <cwctype>
 #include <filesystem>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #ifdef _WIN32
 #include <windows.h>
 #endif
+
+namespace dsh::plugin::host_query {
+struct WorkspaceFilesContext;
+}
 
 namespace dsh::plugin::host_query::detail {
 
@@ -28,6 +34,12 @@ inline constexpr size_t kMaxSearchEntries = 100000;
 inline constexpr int64_t kSearchTimeBudgetMs = 3000;
 inline constexpr size_t kSessionSearchLimit = 20;
 inline constexpr size_t kSessionSnippetCodePoints = 240;
+inline constexpr int kMaxReadLines = 5000;
+inline constexpr size_t kMaxReadPageBytes = 2u * 1024u * 1024u;
+inline constexpr size_t kMaxReadBytes = 2u * 1024u * 1024u;
+inline constexpr size_t kMaxReadFileBytes = 32u * 1024u * 1024u;
+inline constexpr uint64_t kMaxSafeInteger = 9007199254740991ull;
+inline constexpr size_t kMaxListEntries = 2000;
 
 [[noreturn]] inline void fail(const char* slug, const std::string& detail, nlohmann::json data = nlohmann::json::object()) {
   if (!data.is_object()) data = nlohmann::json::object();
@@ -125,14 +137,52 @@ inline std::string joinWhitespace(std::string_view raw) {
   return out;
 }
 
-struct SessionRoot {
-  std::string session_id;
-  fs::path root;
+// 会话当前执行主机绑定：单绑定，本地绑定 remote=false；SSH 绑定带 profile id 与远端 POSIX 根。
+struct WorkspaceBinding {
+  bool remote = false;
+  std::string host_id;
+  std::string root;
+};
+
+struct WorkspaceLocation {
+  std::string path;
+  std::optional<std::string> host_id;
+};
+
+struct LocalDirectoryAuth {
+  fs::path target;
+  std::string workspace_path;
+};
+
+struct ByteWindow {
+  bool ranged = false;
+  uint64_t offset = 0;
+  uint64_t length = 0;
 };
 
 inline fs::path pathFromUtf8(std::string_view s) { return fs::path(utf::utf8ToWide(s)); }
 inline std::string pathToUtf8(const fs::path& p) { return utf::wideToUtf8(p.wstring()); }
-nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& params);
+
+// 解析会话当前绑定：未知会话返回 nullopt；已知但无法验证/主机未注册时抛 host-unavailable。
+std::optional<WorkspaceBinding> resolveWorkspaceBinding(const WorkspaceFilesContext& ctx,
+                                                        const std::string& session_id);
+// 解析 location{path, hostId?}；hostId 空串/NUL 或 path 非字符串按 gateway/bad-request 拒绝。
+WorkspaceLocation parseWorkspaceLocation(const nlohmann::json& params);
+// 按 rc.1 语义校验 hostId 与当前绑定主机匹配，不匹配抛 host-not-authorized。
+void authorizeLocationHost(const WorkspaceBinding& binding, const std::optional<std::string>& host_id);
+// 按绑定主机语法校验绝对路径：POSIX 主机仅接受 `/` 开头；本地接受 POSIX 根、UNC 与盘符绝对路径。
+void assertAbsoluteRequestPath(const WorkspaceBinding& binding, std::string_view path, const char* path_field);
+// 目录模式授权：解析规范路径并限制在授权根内（含根下符号链接按显示路径下降的 rc.1 规则）。
+LocalDirectoryAuth authorizeLocalDirectory(const WorkspaceBinding& binding, const std::string& raw_path);
+ByteWindow parseByteWindow(const nlohmann::json& params, const std::string& path_label);
+bool containsNul(std::string_view s) noexcept;
+
+// 本地/远端 search 与远端只读动作（host_query_search.cpp / host_query_remote.cpp）。
+nlohmann::json actionSearchLocal(const fs::path& search_root, const std::string& requested_path,
+                                 const nlohmann::json& params);
+nlohmann::json workspaceFilesRemote(const WorkspaceFilesContext& ctx, const WorkspaceBinding& binding,
+                                    std::string_view action, const WorkspaceLocation& location,
+                                    const nlohmann::json& params);
 
 inline const char* statusKind(const fs::file_status& st) {
   if (fs::is_directory(st)) return "directory";

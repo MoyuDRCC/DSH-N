@@ -102,17 +102,17 @@ inline constexpr const char* kScriptBootstrapJs = R"JS(
   };
   h.workspaceFiles = {
     scopeOf: (sessionId) => c('dsh/host/workspace_files/scopeOf', { sessionId }),
-    list: (sessionId, path) => c('dsh/host/workspace_files/list', { sessionId, path: path || '' }),
-    stat: (sessionId, path) => c('dsh/host/workspace_files/stat', { sessionId, path }),
-    read: (sessionId, path, opts) => c('dsh/host/workspace_files/read', Object.assign({ sessionId, path }, opts || {})),
-    readBytes: (sessionId, path, opts) => c('dsh/host/workspace_files/readBytes', Object.assign({ sessionId, path }, opts || {}))
+    list: (sessionId, location) => c('dsh/host/workspace_files/list', { sessionId, location }),
+    stat: (sessionId, location) => c('dsh/host/workspace_files/stat', { sessionId, location }),
+    read: (sessionId, location, opts) => c('dsh/host/workspace_files/read', Object.assign({ sessionId, location }, opts || {})),
+    readBytes: (sessionId, location, opts) => c('dsh/host/workspace_files/readBytes', Object.assign({ sessionId, location }, opts || {}))
       .then((r) => {
         const out = Object.assign({}, r);
         out.data = decodeBase64(r.data);
         delete out.dataEncoding;
         return out;
       }),
-    search: (sessionId, request) => c('dsh/host/workspace_files/search', Object.assign({ sessionId }, request || {})),
+    search: (sessionId, location, request) => c('dsh/host/workspace_files/search', Object.assign({ sessionId, location }, request || {})),
   };
 
   // Store seat 的 DSH-N 对应实现：state 为纯 JSON；actions 是草稿式变更函数 (draft, payload)。

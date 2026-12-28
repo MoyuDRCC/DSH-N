@@ -363,7 +363,8 @@ bool hardSkipDir(const std::string& name) {
 
 namespace detail {
 
-nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& params) {
+nlohmann::json actionSearchLocal(const fs::path& search_root, const std::string& requested_path,
+                                 const nlohmann::json& params) {
   const std::string query = trimJsWhitespace(params.contains("query") && params["query"].is_string()
                                                   ? params["query"].get<std::string>()
                                                   : std::string());
@@ -379,13 +380,13 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
     }
   }
   std::error_code ec;
-  const fs::file_status root_st = fs::status(scope.root, ec);
+  const fs::file_status root_st = fs::status(search_root, ec);
   if (ec || !fs::exists(root_st)) {
-    fail("workspace-file/not-found", "session workspace root does not exist: " + pathToUtf8(scope.root));
+    fail("workspace-file/not-found", "no entry at \"" + requested_path + "\"", {{"path", requested_path}});
   }
   if (!fs::is_directory(root_st)) {
-    fail("workspace-file/not-directory", "session workspace root is not a directory: " + pathToUtf8(scope.root),
-         {{"path", pathToUtf8(scope.root)}, {"kind", statusKind(root_st)}});
+    fail("workspace-file/not-directory", "\"" + requested_path + "\" is a " + statusKind(root_st),
+         {{"path", requested_path}, {"kind", statusKind(root_st)}});
   }
 
   struct Match {
@@ -400,8 +401,8 @@ nlohmann::json actionSearch(const SessionRoot& scope, const nlohmann::json& para
   std::set<std::string> hit_paths;
   std::vector<Match> matches;
   std::vector<Frame> stack;
-  Frame root_frame{scope.root, std::string(), {}};
-  if (respect_gitignore) appendGitignoreRules(scope.root, std::string(), root_frame.rules);
+  Frame root_frame{search_root, std::string(), {}};
+  if (respect_gitignore) appendGitignoreRules(search_root, std::string(), root_frame.rules);
   stack.push_back(std::move(root_frame));
 
   size_t visited = 0;   // 已计入的「文件」数（maxEntries 只计文件）

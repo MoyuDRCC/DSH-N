@@ -36,6 +36,8 @@ public:
 
   const std::string& hostId() const noexcept { return host_id_; }
   const std::string& remoteRootPath() const noexcept { return remote_root_; }
+  // workspaceFiles 只读适配入口：调用方完成主机与根授权后再连接；连接本身不改变沙箱/世界，也不写远端。
+  Result<std::shared_ptr<SshHostConnection>> connectWorkspaceFiles(std::stop_token stop = {}) const;
 
   Result<std::filesystem::path> resolveWorkspacePath(std::string_view raw_path, bool for_write) const override;
   Result<std::string> resolveWorldPath(std::string_view raw_path, bool for_write) const override;

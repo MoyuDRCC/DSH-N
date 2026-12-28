@@ -220,6 +220,10 @@ Result<std::shared_ptr<SshHostConnection>> SshWorld::connect(std::stop_token sto
   return res;
 }
 
+Result<std::shared_ptr<SshHostConnection>> SshWorld::connectWorkspaceFiles(std::stop_token stop) const {
+  return connect(stop);
+}
+
 Result<std::filesystem::path> SshWorld::resolveWorkspacePath(std::string_view raw_path,
                                                              bool for_write) const {
   auto rp = resolveWorldPath(raw_path, for_write);

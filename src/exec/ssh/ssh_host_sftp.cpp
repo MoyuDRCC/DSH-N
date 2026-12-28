@@ -62,6 +62,7 @@ Result<SshRemoteStat> SshHostConnection::sftpStat(std::string_view remote_path, 
     if ((attrs.flags & LIBSSH2_SFTP_ATTR_PERMISSIONS) != 0) {
       st.permissions = static_cast<uint32_t>(attrs.permissions);
       st.is_dir = LIBSSH2_SFTP_S_ISDIR(attrs.permissions);
+      st.is_regular = LIBSSH2_SFTP_S_ISREG(attrs.permissions);
       st.is_symlink = LIBSSH2_SFTP_S_ISLNK(attrs.permissions);
     }
     if ((attrs.flags & LIBSSH2_SFTP_ATTR_SIZE) != 0) st.size_bytes = static_cast<uint64_t>(attrs.filesize);
@@ -139,6 +140,73 @@ Result<std::string> SshHostConnection::sftpReadBytes(std::string_view remote_pat
       stop);
   if (!dl && dl.error().code != "SFTP_READ_CAPPED") return dl.error();
   return acc;
+}
+
+Result<std::string> SshHostConnection::sftpReadRange(std::string_view remote_path,
+                                                     uint64_t offset,
+                                                     uint64_t count,
+                                                     std::stop_token stop) {
+  if (count == 0) return std::string{};
+  const std::string path_str = resolveSftpPath(remote_path, impl_->remote_home);
+  auto fh_res = impl_->runSyncOnPump([&]() -> Result<LIBSSH2_SFTP_HANDLE*> {
+    LIBSSH2_SFTP_HANDLE* fh = nullptr;
+    const int orc = impl_->driveEagain(
+        [&]() -> int {
+          fh = libssh2_sftp_open_ex(impl_->sftp, path_str.c_str(), static_cast<unsigned int>(path_str.size()),
+                                   LIBSSH2_FXF_READ, 0, LIBSSH2_SFTP_OPENFILE);
+          if (fh == nullptr) {
+            const int err = libssh2_session_last_errno(impl_->session);
+            return err == LIBSSH2_ERROR_EAGAIN ? LIBSSH2_ERROR_EAGAIN : err;
+          }
+          libssh2_sftp_seek64(fh, offset);
+          return 0;
+        },
+        stop);
+    if (orc < 0 || fh == nullptr) {
+      return Error::make(ErrorDomain::Io, "SSH_SFTP_OPEN_FAILED",
+                         lastLibssh2ErrorText(impl_->session, "Cannot open remote file " + path_str));
+    }
+    return fh;
+  });
+  if (!fh_res) return fh_res.error();
+  LIBSSH2_SFTP_HANDLE* fh = fh_res.value();
+  auto closeHandle = [&]() {
+    (void)impl_->runSyncOnPump([&]() -> Result<void> {
+      (void)impl_->driveEagain([&]() { return libssh2_sftp_close_handle(fh); });
+      return {};
+    });
+  };
+
+  std::string out;
+  out.reserve(static_cast<size_t>(std::min<uint64_t>(count, 1024u * 1024u)));
+  std::vector<char> buf(64u * 1024u);
+  uint64_t remaining = count;
+  while (remaining > 0) {
+    if (stop.stop_requested()) {
+      closeHandle();
+      return Error::make(ErrorDomain::Cancelled, "SSH_TRANSFER_CANCELLED", "SFTP read cancelled");
+    }
+    const size_t want = static_cast<size_t>(std::min<uint64_t>(remaining, buf.size()));
+    auto chunk_res = impl_->runSyncOnPump([&]() -> Result<ssize_t> {
+      const ssize_t nr = impl_->driveEagain(
+          [&]() -> int {
+            return static_cast<int>(libssh2_sftp_read(fh, buf.data(), want));
+          },
+          stop);
+      if (nr < 0) return Error::make(ErrorDomain::Io, "SSH_SFTP_READ_FAILED", "SFTP read failed");
+      return nr;
+    });
+    if (!chunk_res) {
+      closeHandle();
+      return chunk_res.error();
+    }
+    const ssize_t nr = chunk_res.value();
+    if (nr == 0) break;
+    out.append(buf.data(), static_cast<size_t>(nr));
+    remaining -= static_cast<uint64_t>(nr);
+  }
+  closeHandle();
+  return out;
 }
 
 Result<uint64_t> SshHostConnection::sftpDownloadStream(

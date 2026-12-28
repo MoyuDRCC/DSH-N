@@ -1,12 +1,14 @@
 #include "plugin/services/host_query_service.h"
 
+#include "agent/agent_loop.h"
+#include "agent/exec_host_policy.h"
 #include "agent/surface.h"
 #include "base/crypto.h"
 #include "base/utf.h"
 #include "compat/paths.h"
+#include "compat/ssh_host_store.h"
 #include "proto/rpc/jsonrpc_peer.h"
 #include "plugin/services/host_query_internal.h"
-
 
 #include <algorithm>
 #include <chrono>
@@ -33,25 +35,52 @@
 namespace dsh::plugin::host_query {
 using namespace detail;
 
+namespace detail {
+
+bool containsNul(std::string_view s) noexcept { return s.find('\0') != std::string_view::npos; }
 
 namespace {
 
-namespace fs = std::filesystem;
-using proto::rpc::JsonRpcErrorException;
+bool isLocalAbsoluteRequest(std::string_view raw) {
+  if (raw.empty() || containsNul(raw)) return false;
+  if (raw.front() == '/') return true;
+  if (raw.size() >= 2 && raw[0] == '\\' && raw[1] == '\\') return true;
+  return raw.size() >= 3 && std::isalpha(static_cast<unsigned char>(raw[0])) && raw[1] == ':' &&
+         (raw[2] == '/' || raw[2] == '\\');
+}
 
-constexpr int kMaxReadLines = 5000;
-constexpr size_t kMaxReadPageBytes = 2u * 1024u * 1024u;
-// readBytes 的窗口与整文件上限按默认配置（maxBytes / maxFileBytes）。
-constexpr size_t kMaxReadBytes = 2u * 1024u * 1024u;
-constexpr size_t kMaxReadFileBytes = 32u * 1024u * 1024u;
-constexpr uint64_t kMaxSafeInteger = 9007199254740991ull;
-constexpr size_t kMaxListEntries = 2000;
+// 把已校验的本地绝对路径转成 fs::path；Windows 下 /foo 这类仅带根目录的写法补成当前盘符绝对路径。
+fs::path localAbsolutePath(std::string_view raw) {
+  fs::path input = pathFromUtf8(raw);
+  if (!input.is_absolute()) {
+    std::error_code ec;
+    fs::path abs = fs::absolute(input, ec);
+    if (!ec) return abs.lexically_normal();
+  }
+  return input;
+}
 
-
-// ---- Unicode 空白与大小写（JS String.prototype.trim / toLowerCase 的常用语义） ----
-
-
-// ---- 路径与工作区边界（逐分量前缀比较，跨盘符/UNC 不会因 fs::relative 返回空而误判） ----
+bool readSafeInteger(const nlohmann::json& v, uint64_t& out) {
+  if (v.is_number_unsigned()) {
+    const uint64_t u = v.get<uint64_t>();
+    if (u > kMaxSafeInteger) return false;
+    out = u;
+    return true;
+  }
+  if (v.is_number_integer()) {
+    const int64_t i = v.get<int64_t>();
+    if (i < 0 || static_cast<uint64_t>(i) > kMaxSafeInteger) return false;
+    out = static_cast<uint64_t>(i);
+    return true;
+  }
+  if (v.is_number_float()) {
+    const double d = v.get<double>();
+    if (!std::isfinite(d) || d < 0.0 || std::floor(d) != d || d > static_cast<double>(kMaxSafeInteger)) return false;
+    out = static_cast<uint64_t>(d);
+    return true;
+  }
+  return false;
+}
 
 std::string componentToUtf8(const fs::path& p) { return utf::wideToUtf8(p.wstring()); }
 
@@ -95,20 +124,6 @@ bool relativeWithinRoot(const fs::path& root, const fs::path& target, std::strin
   return true;
 }
 
-
-SessionRoot sessionRoot(const std::shared_ptr<agent::SessionManager>& sessions, const nlohmann::json& params) {
-  const std::string sid = params.is_object() && params.contains("sessionId") && params["sessionId"].is_string()
-                              ? params["sessionId"].get<std::string>()
-                              : std::string();
-  if (sid.empty()) throw JsonRpcErrorException::invalidParams("sessionId is required");
-  if (!sessions) throw JsonRpcErrorException(-32001, "SessionManager unavailable");
-  const auto header = sessions->findKnownHeader(sid);
-  if (!header || !header->cwd || header->cwd->empty()) {
-    fail("workspace-file/not-found", "session has no workspace root: " + sid, {{"sessionId", sid}});
-  }
-  return {sid, pathFromUtf8(*header->cwd)};
-}
-
 fs::path canonicalOrNormalized(const fs::path& p) {
   std::error_code ec;
   fs::path c = fs::weakly_canonical(p, ec);
@@ -118,39 +133,132 @@ fs::path canonicalOrNormalized(const fs::path& p) {
   return ec ? p.lexically_normal() : c.lexically_normal();
 }
 
-// confine=true 用于 list（confine：必须落在工作区内）；
-// stat / read / readBytes 用 locateFile 语义，允许工作区外的绝对路径（confine=false）。
-bool resolveInRoot(const fs::path& root, const std::string& raw, std::string& rel_out, fs::path& target_out,
-                   bool confine = true) {
-  fs::path input = raw.empty() ? fs::path() : pathFromUtf8(raw);
-  fs::path target;
-  if (input.empty()) {
-    target = root;
-  } else if (input.is_absolute()) {
-    target = input;
-  } else if (input.has_root_name()) {
-    // Windows 盘符相对路径（如 C:secret）：按系统语义先解析为绝对路径。
-    std::error_code aec;
-    target = fs::absolute(input, aec);
-    if (aec) target = root.root_path() / input.relative_path();
-  } else {
-    target = root / input;
+}  // namespace
+
+std::optional<WorkspaceBinding> resolveWorkspaceBinding(const WorkspaceFilesContext& ctx,
+                                                        const std::string& session_id) {
+  if (!ctx.sessions) throw JsonRpcErrorException(-32001, "SessionManager unavailable");
+
+  auto verifyRemote = [&](WorkspaceBinding binding) -> WorkspaceBinding {
+    if (!ctx.ssh_hosts || !ctx.ssh_pool || !ctx.ssh_hosts->findById(binding.host_id).has_value()) {
+      fail("workspace-file/host-unavailable",
+           "Execution host \"" + binding.host_id + "\" is unavailable: host is not registered",
+           {{"host", binding.host_id}});
+    }
+    return binding;
+  };
+
+  if (auto live = ctx.sessions->findLiveSession(session_id); live) {
+    const agent::AgentOptions opts = live->options();
+    // 当前绑定以 live 会话的 workspace_root 为准（world 可能是切换前固定的旧世界）；仅在缺省时回落世界坐标。
+    std::string root = opts.workspace_root;
+    if (root.empty() && opts.world) root = opts.world->workspaceRoot();
+    if (root.starts_with("ssh://")) {
+      if (opts.world && opts.world->isRemote() && !opts.world->executionHostId().empty() &&
+          opts.world->workspaceRoot() == root) {
+        WorkspaceBinding binding{true, opts.world->executionHostId(), opts.world->executionHostRoot()};
+        if (binding.root.empty()) {
+          fail("workspace-file/host-unavailable", "Session execution host could not be verified");
+        }
+        return verifyRemote(std::move(binding));
+      }
+      auto parsed = agent::exec_host_policy::parseWorkspaceHost(root);
+      if (!parsed) fail("workspace-file/host-unavailable", "Session execution host could not be verified");
+      return verifyRemote(WorkspaceBinding{true, parsed->first, parsed->second});
+    }
+    if (!root.empty()) return WorkspaceBinding{false, {}, root};
   }
-  const fs::path root_c = canonicalOrNormalized(root);
-  const fs::path target_c = canonicalOrNormalized(target);
-  target_out = target_c;
-  std::string rel;
-  if (relativeWithinRoot(root_c, target_c, rel)) {
-    rel_out = rel;
-    return true;
+
+  const auto header = ctx.sessions->findKnownHeader(session_id);
+  if (!header) return std::nullopt;
+  if (!header->cwd || header->cwd->empty()) {
+    fail("workspace-file/host-unavailable", "Session execution host could not be verified");
   }
-  if (confine) {
-    fail("workspace-file/outside-workspace", "path is outside the session workspace: " + raw, {{"path", raw}});
+  const std::string& persisted_cwd = *header->cwd;
+  if (persisted_cwd.starts_with("ssh://")) {
+    // 冷 SSH 会话没有活动的执行世界可验证当前绑定，按 fail-closed 拒绝。
+    fail("workspace-file/host-unavailable", "Session execution host could not be verified");
   }
-  rel_out.clear();
-  return true;
+
+  // 冷本地会话读取整段日志确认最后一次 workspace-root/change 仍指向本地；失败或最后为主机事件则拒绝。
+  auto events = ctx.sessions->readKnownSessionEventsChecked(session_id);
+  if (!events) fail("workspace-file/host-unavailable", "Session execution host could not be verified");
+  std::string root = persisted_cwd;
+  bool last_host_remote = false;
+  for (const auto& ev : events.value()) {
+    if (ev.type != "workspace-root/change" || !ev.data.is_object()) continue;
+    last_host_remote = ev.data.contains("host") && ev.data["host"].is_object();
+    if (ev.data.contains("cwd") && ev.data["cwd"].is_string() &&
+        !ev.data["cwd"].get_ref<const std::string&>().empty()) {
+      root = ev.data["cwd"].get<std::string>();
+    }
+  }
+  if (last_host_remote || root.starts_with("ssh://")) {
+    fail("workspace-file/host-unavailable", "Session execution host could not be verified");
+  }
+  return WorkspaceBinding{false, {}, root};
 }
 
+WorkspaceLocation parseWorkspaceLocation(const nlohmann::json& params) {
+  if (!params.contains("location") || !params["location"].is_object()) {
+    fail("gateway/bad-request", "location must be an object");
+  }
+  const nlohmann::json& loc = params["location"];
+  if (!loc.contains("path") || !loc["path"].is_string()) {
+    fail("gateway/bad-request", "location.path must be a string");
+  }
+  WorkspaceLocation out;
+  out.path = loc["path"].get<std::string>();
+  if (loc.contains("hostId")) {
+    if (!loc["hostId"].is_string()) {
+      fail("gateway/bad-request", "hostId must be a non-empty string when provided");
+    }
+    std::string hid = loc["hostId"].get<std::string>();
+    if (hid.empty() || containsNul(hid)) {
+      fail("gateway/bad-request", "hostId must be a non-empty string when provided");
+    }
+    out.host_id = std::move(hid);
+  }
+  return out;
+}
+
+void authorizeLocationHost(const WorkspaceBinding& binding, const std::optional<std::string>& host_id) {
+  if (!host_id.has_value()) {
+    if (!binding.remote) return;
+    fail("workspace-file/host-not-authorized", "Local host is not authorized for this Session");
+  }
+  if (binding.remote && binding.host_id == *host_id) return;
+  fail("workspace-file/host-not-authorized",
+       "Execution host \"" + *host_id + "\" is not authorized for this Session", {{"host", *host_id}});
+}
+
+void assertAbsoluteRequestPath(const WorkspaceBinding& binding, std::string_view path, const char* path_field) {
+  bool ok = false;
+  if (binding.remote) {
+    // SSH 绑定的路径语法是纯 POSIX：只接受 '/' 开头，Windows 盘符/UNC/反斜杠相对写法均拒绝。
+    ok = !path.empty() && path.front() == '/' && !containsNul(path);
+  } else {
+    ok = isLocalAbsoluteRequest(path);
+  }
+  if (!ok) fail("gateway/bad-request", std::string(path_field) + " must be an absolute path");
+}
+
+LocalDirectoryAuth authorizeLocalDirectory(const WorkspaceBinding& binding, const std::string& raw_path) {
+  const fs::path input = localAbsolutePath(raw_path);
+  const fs::path root_input = localAbsolutePath(binding.root);
+  const fs::path root_c = canonicalOrNormalized(root_input);
+  const fs::path target_c = canonicalOrNormalized(input);
+  LocalDirectoryAuth out;
+  out.target = target_c;
+  if (relativeWithinRoot(root_c, target_c, out.workspace_path)) return out;
+  fail("workspace-file/outside-workspace", "\"" + raw_path + "\" is outside the workspace", {{"path", raw_path}});
+}
+
+}  // namespace detail
+
+namespace {
+
+using proto::rpc::JsonRpcErrorException;
 
 std::string versionToken(const fs::path& p) {
   std::error_code sec;
@@ -163,9 +271,7 @@ std::string versionToken(const fs::path& p) {
 nlohmann::json statJson(const fs::path& target) {
   std::error_code ec;
   const fs::file_status st = fs::status(target, ec);
-  if (ec || !fs::exists(st)) {
-    fail("workspace-file/not-found", "no entry exists at path: " + pathToUtf8(target));
-  }
+  if (ec || !fs::exists(st)) fail("workspace-file/not-found", "no entry exists at path: " + pathToUtf8(target));
   nlohmann::json out = {{"absolutePath", pathToUtf8(target)}, {"version", versionToken(target)}};
   if (fs::is_regular_file(st)) {
     const auto sz = fs::file_size(target, ec);
@@ -174,31 +280,37 @@ nlohmann::json statJson(const fs::path& target) {
   return out;
 }
 
-nlohmann::json actionScope(const SessionRoot& scope) {
-  return {{"sessionId", scope.session_id}, {"workspaceRoot", pathToUtf8(scope.root)}};
+// rc.1 locateFile：lstat 拒绝对不存在/非普通文件（含末端符号链接），再解析规范目标并复核常规文件。
+struct LocalLocatedFile {
+  fs::path canonical;
+};
+
+LocalLocatedFile locateLocalFile(const std::string& raw, const std::string& data_path) {
+  const fs::path input = localAbsolutePath(raw);
+  std::error_code ec;
+  const fs::file_status st = fs::status(input, ec);
+  if (ec || !fs::exists(st)) {
+    fail("workspace-file/not-found", "no entry at \"" + raw + "\"", {{"path", data_path}});
+  }
+  if (!fs::is_regular_file(st)) {
+    const char* kind = statusKind(st);
+    fail("workspace-file/not-regular-file", "\"" + raw + "\" is a " + kind, {{"path", data_path}, {"kind", kind}});
+  }
+  fs::path canon = fs::canonical(input, ec);
+  if (ec) fail("workspace-file/not-found", "no entry at \"" + raw + "\"", {{"path", data_path}});
+  return {canon};
 }
 
-nlohmann::json actionStat(const SessionRoot& scope, const nlohmann::json& params) {
-  if (!params.contains("path") || !params["path"].is_string()) fail("gateway/bad-request", "path is required");
-  const std::string raw = params["path"].get<std::string>();
-  std::string rel;
-  fs::path target;
-  resolveInRoot(scope.root, raw, rel, target, /*confine=*/false);
+nlohmann::json actionListLocal(const LocalDirectoryAuth& auth, const std::string& raw) {
+  const fs::path input = localAbsolutePath(raw);
   std::error_code ec;
-  if (!fs::exists(target, ec)) fail("workspace-file/not-found", "no entry exists at path: " + raw, {{"path", raw}});
-  return statJson(target);
-}
-
-nlohmann::json actionList(const SessionRoot& scope, const nlohmann::json& params) {
-  const std::string raw = params.contains("path") && params["path"].is_string() ? params["path"].get<std::string>() : std::string();
-  std::string rel;
-  fs::path target;
-  resolveInRoot(scope.root, raw, rel, target);
-  std::error_code ec;
-  const fs::file_status st = fs::status(target, ec);
-  if (ec || !fs::exists(st)) fail("workspace-file/not-found", "no entry exists at path: " + raw, {{"path", raw}});
+  const fs::file_status st = fs::status(input, ec);
+  if (ec || !fs::exists(st)) {
+    fail("workspace-file/not-found", "no entry at \"" + raw + "\"", {{"path", raw}});
+  }
   if (!fs::is_directory(st)) {
-    fail("workspace-file/not-directory", "path is not a directory: " + raw, {{"path", raw}, {"kind", statusKind(st)}});
+    const char* kind = statusKind(st);
+    fail("workspace-file/not-directory", "\"" + raw + "\" is a " + kind, {{"path", raw}, {"kind", kind}});
   }
   struct Entry {
     std::string name;
@@ -207,13 +319,14 @@ nlohmann::json actionList(const SessionRoot& scope, const nlohmann::json& params
   };
   std::vector<Entry> entries;
   bool truncated = false;
-  fs::directory_iterator it(target, fs::directory_options::skip_permission_denied, ec);
+  fs::directory_iterator it(auth.target, fs::directory_options::skip_permission_denied, ec);
   if (ec) fail("workspace-file/not-found", "cannot list directory: " + raw, {{"path", raw}});
   for (const auto& de : it) {
     std::error_code sec;
     const fs::file_status est = fs::status(de.path(), sec);
-    Entry item{pathToUtf8(de.path().filename()), statusKind(est), std::nullopt};
-    if (fs::is_regular_file(est)) {
+    std::string type = (sec || !fs::exists(est)) ? "other" : std::string(statusKind(est));
+    Entry item{pathToUtf8(de.path().filename()), std::move(type), std::nullopt};
+    if (item.type == "file") {
       const auto sz = fs::file_size(de.path(), sec);
       if (!sec) item.size = sz;
     }
@@ -231,23 +344,13 @@ nlohmann::json actionList(const SessionRoot& scope, const nlohmann::json& params
     if (e.size) j["size"] = *e.size;
     arr.push_back(std::move(j));
   }
-  return {{"path", rel}, {"entries", std::move(arr)}, {"truncated", truncated}};
+  return {{"path", auth.workspace_path}, {"entries", std::move(arr)}, {"truncated", truncated}};
 }
 
 // 按行范围流式读取，只有当前页参与 2 MiB 上限与 UTF-8/NUL 校验；不再对整个文件设 32 MiB 上限。
-nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params) {
-  if (!params.contains("path") || !params["path"].is_string()) fail("gateway/bad-request", "path is required");
-  const std::string raw = params["path"].get<std::string>();
-  std::string rel;
-  fs::path target;
-  resolveInRoot(scope.root, raw, rel, target, /*confine=*/false);
-  std::error_code ec;
-  const fs::file_status st = fs::status(target, ec);
-  if (ec || !fs::exists(st)) fail("workspace-file/not-found", "no entry exists at path: " + raw, {{"path", raw}});
-  if (!fs::is_regular_file(st)) {
-    fail("workspace-file/not-regular-file", "path is not a regular file: " + raw,
-         {{"path", raw}, {"kind", statusKind(st)}});
-  }
+nlohmann::json actionReadLocal(const WorkspaceLocation& location, const nlohmann::json& params) {
+  const std::string& raw = location.path;
+  LocalLocatedFile file = locateLocalFile(raw, raw);
   int offset = 1;
   if (params.contains("offset") && !params["offset"].is_null()) {
     if (!params["offset"].is_number_integer() || params["offset"].get<int64_t>() < 1) {
@@ -265,16 +368,14 @@ nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params
     }
     limit = static_cast<int>(params["limit"].get<int64_t>());
   }
-  nlohmann::json out = statJson(target);
+  nlohmann::json out = statJson(file.canonical);
   out["offset"] = offset;
-  std::ifstream in(compat::toNativeLongPath(target), std::ios::binary);
+  std::ifstream in(compat::toNativeLongPath(file.canonical), std::ios::binary);
   if (!in.is_open()) fail("workspace-file/not-found", "cannot open file: " + raw, {{"path", raw}});
 
   std::vector<std::string> lines;
   size_t page_bytes = 0;
   bool eof = false;
-  // 逐字符读一行（1=读到一行，0=EOF 且无内容）；页内字节一超 2 MiB 立即拒绝，
-  // 超长单行不会先整行读进内存（同 cutPage 的逐段 admit）。
   auto readLine = [&](std::string& out_line) -> int {
     out_line.clear();
     bool any = false;
@@ -291,7 +392,6 @@ nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params
       out_line.push_back(static_cast<char>(c));
     }
   };
-  // 页前的行只消费字符、不保留内容（cutPage：页前只计数）
   auto skipLine = [&]() -> bool {
     for (;;) {
       const int c = in.get();
@@ -325,8 +425,7 @@ nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params
     lines.push_back(line);
   }
   if (!eof) {
-    // 到页尾后只探测是否还有下一字节，不继续解析/校验页外内容。
-    int peek = in.peek();
+    const int peek = in.peek();
     eof = (peek == std::char_traits<char>::eof());
   }
   std::string text;
@@ -341,29 +440,6 @@ nlohmann::json actionRead(const SessionRoot& scope, const nlohmann::json& params
   out["lines"] = lines.size();
   out["eof"] = eof;
   return out;
-}
-
-// 读取 Number.isSafeInteger 语义的 0 起始无符号整数；NULL 由调用方先按缺省处理。
-bool readSafeInteger(const nlohmann::json& v, uint64_t& out) {
-  if (v.is_number_unsigned()) {
-    const uint64_t u = v.get<uint64_t>();
-    if (u > kMaxSafeInteger) return false;
-    out = u;
-    return true;
-  }
-  if (v.is_number_integer()) {
-    const int64_t i = v.get<int64_t>();
-    if (i < 0 || static_cast<uint64_t>(i) > kMaxSafeInteger) return false;
-    out = static_cast<uint64_t>(i);
-    return true;
-  }
-  if (v.is_number_float()) {
-    const double d = v.get<double>();
-    if (!std::isfinite(d) || d < 0.0 || std::floor(d) != d || d > static_cast<double>(kMaxSafeInteger)) return false;
-    out = static_cast<uint64_t>(d);
-    return true;
-  }
-  return false;
 }
 
 // baseFile 存在时 path 必须是相对路径：拒绝绝对路径、URL/盘符 scheme 与 NUL。
@@ -393,35 +469,22 @@ std::string readByteWindow(const fs::path& target, uint64_t offset, uint64_t cou
 }
 
 // workspaceFiles.readBytes：二进制不拒绝，data 在 JSON 线上为 base64，由 JS 封装解码为 Uint8Array。
-nlohmann::json actionReadBytes(const SessionRoot& scope, const nlohmann::json& params) {
-  if (!params.contains("path") || !params["path"].is_string() || params["path"].get_ref<const std::string&>().empty()) {
-    fail("gateway/bad-request", "path is required", {});
-  }
-  const std::string raw = params["path"].get<std::string>();
-  std::string resolved = raw;
+nlohmann::json actionReadBytesLocal(const WorkspaceLocation& location, const nlohmann::json& params) {
+  const std::string& raw = location.path;
+  fs::path target;
   if (params.contains("baseFile") && !params["baseFile"].is_null()) {
-    if (!params["baseFile"].is_string()) fail("gateway/bad-request", "baseFile must be a string", {});
-    if (!isRelativeTargetPath(raw)) fail("gateway/bad-request", "path must be relative when baseFile is provided", {});
-    std::string base_rel;
-    fs::path base_target;
-    resolveInRoot(scope.root, params["baseFile"].get<std::string>(), base_rel, base_target, /*confine=*/false);
-    std::error_code bec;
-    const fs::file_status bst = fs::status(base_target, bec);
-    if (bec || !fs::exists(bst)) {
-      fail("workspace-file/not-found", "no entry exists at path: " + params["baseFile"].get<std::string>(),
-           {{"path", params["baseFile"].get<std::string>()}});
-    }
-    if (!fs::is_regular_file(bst)) {
-      fail("workspace-file/not-regular-file", "baseFile is not a regular file",
-           {{"path", params["baseFile"].get<std::string>()}, {"kind", statusKind(bst)}});
-    }
+    const std::string base = params["baseFile"].get<std::string>();
+    LocalLocatedFile base_file = locateLocalFile(base, base);
     std::string normalized = raw;
     std::replace(normalized.begin(), normalized.end(), '\\', '/');
-    resolved = pathToUtf8(base_target.parent_path() / pathFromUtf8(normalized));
+    const fs::path resolved = (base_file.canonical.parent_path() / pathFromUtf8(normalized)).lexically_normal();
+    const std::string resolved_u8 = pathToUtf8(resolved);
+    LocalLocatedFile target_file = locateLocalFile(resolved_u8, resolved_u8);
+    target = target_file.canonical;
+  } else {
+    LocalLocatedFile target_file = locateLocalFile(raw, raw);
+    target = target_file.canonical;
   }
-  std::string rel;
-  fs::path target;
-  resolveInRoot(scope.root, resolved, rel, target, /*confine=*/false);
   std::error_code ec;
   const fs::file_status st = fs::status(target, ec);
   if (ec || !fs::exists(st)) fail("workspace-file/not-found", "no entry exists at path: " + raw, {{"path", raw}});
@@ -433,28 +496,12 @@ nlohmann::json actionReadBytes(const SessionRoot& scope, const nlohmann::json& p
   const uint64_t size = fs::file_size(target, ec);
   if (ec) fail("workspace-file/not-found", "cannot stat file: " + raw, {{"path", raw}});
 
-  const bool ranged = params.contains("range") && !params["range"].is_null();
+  const ByteWindow window = parseByteWindow(params, raw);
   uint64_t offset = 0;
-  uint64_t length = ranged ? kMaxReadBytes : size;
-  if (ranged) {
-    if (!params["range"].is_object()) fail("gateway/bad-request", "range must be an object", {});
-    const nlohmann::json& range = params["range"];
-    if (range.contains("offset") && !range["offset"].is_null() &&
-        (!readSafeInteger(range["offset"], offset))) {
-      fail("gateway/bad-request", "offset must be a safe integer of at least 0", {});
-    }
-    if (range.contains("length") && !range["length"].is_null()) {
-      if (!readSafeInteger(range["length"], length) || length < 1) {
-        fail("gateway/bad-request", "length must be a safe integer of at least 1", {});
-      }
-    }
-    if (length > kMaxReadBytes) {
-      fail("workspace-file/too-large", "requested byte window exceeds the 2 MiB byte cap: " + raw,
-           {{"path", raw}, {"limit", kMaxReadBytes}});
-    }
-    if (offset > kMaxSafeInteger - length) {
-      fail("gateway/bad-request", "offset plus length must stay a safe integer", {});
-    }
+  uint64_t length = size;
+  if (window.ranged) {
+    offset = window.offset;
+    length = window.length;
   } else if (size > kMaxReadFileBytes) {
     fail("workspace-file/too-large", "whole file exceeds the 32 MiB full-file cap: " + raw,
          {{"path", raw}, {"limit", kMaxReadFileBytes}});
@@ -466,10 +513,9 @@ nlohmann::json actionReadBytes(const SessionRoot& scope, const nlohmann::json& p
   out["offset"] = offset;
   out["data"] = crypto::toBase64(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(data.data()), data.size()));
   out["dataEncoding"] = "base64";
-  out["eof"] = ranged ? (offset + static_cast<uint64_t>(data.size()) >= size) : true;
+  out["eof"] = window.ranged ? (offset + static_cast<uint64_t>(data.size()) >= size) : true;
   return out;
 }
-
 
 std::string messageContentText(const compat::SessionEvent& ev) {
   if (ev.type != "user/message" && ev.type != "assistant/message") return {};
@@ -518,28 +564,94 @@ std::string centeredSnippet(std::string_view text, const std::string& qfolded) {
 
 }  // namespace
 
-nlohmann::json workspaceFiles(const std::shared_ptr<agent::SessionManager>& sessions,
+namespace detail {
+
+ByteWindow parseByteWindow(const nlohmann::json& params, const std::string& path_label) {
+  ByteWindow window;
+  if (!params.contains("range") || params["range"].is_null()) return window;
+  window.ranged = true;
+  if (!params["range"].is_object()) fail("gateway/bad-request", "range must be an object");
+  const nlohmann::json& range = params["range"];
+  if (range.contains("offset") && !range["offset"].is_null()) {
+    if (!readSafeInteger(range["offset"], window.offset)) {
+      fail("gateway/bad-request", "offset must be a safe integer of at least 0");
+    }
+  }
+  window.length = kMaxReadBytes;
+  if (range.contains("length") && !range["length"].is_null()) {
+    if (!readSafeInteger(range["length"], window.length) || window.length < 1) {
+      fail("gateway/bad-request", "length must be a safe integer of at least 1");
+    }
+  }
+  if (window.length > kMaxReadBytes) {
+    fail("workspace-file/too-large", "requested byte window exceeds the 2 MiB byte cap: " + path_label,
+         {{"path", path_label}, {"limit", kMaxReadBytes}});
+  }
+  if (window.offset > kMaxSafeInteger - window.length) {
+    fail("gateway/bad-request", "offset plus length must stay a safe integer");
+  }
+  return window;
+}
+
+}  // namespace detail
+
+nlohmann::json workspaceFiles(const WorkspaceFilesContext& ctx,
                               std::string_view action,
                               const nlohmann::json& params) {
   if (!params.is_object()) throw JsonRpcErrorException::invalidParams("params must be an object");
+  const std::string sid = params.contains("sessionId") && params["sessionId"].is_string()
+                              ? params["sessionId"].get<std::string>()
+                              : std::string();
+  if (sid.empty()) throw JsonRpcErrorException::invalidParams("sessionId is required");
   if (action == "scopeOf" || action == "scope_of") {
-    // scopeOf 对未知/无 cwd 的 session 返回 undefined；JSON 线上以 null 表示。
-    const std::string sid = params.contains("sessionId") && params["sessionId"].is_string()
-                                ? params["sessionId"].get<std::string>()
-                                : std::string();
-    if (sid.empty()) throw JsonRpcErrorException::invalidParams("sessionId is required");
-    if (!sessions) throw JsonRpcErrorException(-32001, "SessionManager unavailable");
-    const auto header = sessions->findKnownHeader(sid);
-    if (!header || !header->cwd || header->cwd->empty()) return nullptr;
-    return {{"sessionId", sid}, {"workspaceRoot", *header->cwd}};
+    auto binding = resolveWorkspaceBinding(ctx, sid);
+    if (!binding) return nullptr;
+    nlohmann::json host = binding->remote
+                              ? nlohmann::json{{"kind", "exec-host"}, {"id", binding->host_id}}
+                              : nlohmann::json{{"kind", "local"}};
+    nlohmann::json roots = nlohmann::json::array();
+    roots.push_back({{"host", std::move(host)}, {"rootDir", binding->root}});
+    return {{"sessionId", sid}, {"roots", std::move(roots)}};
   }
-  const SessionRoot scope = sessionRoot(sessions, params);
-  if (action == "list") return actionList(scope, params);
-  if (action == "stat") return actionStat(scope, params);
-  if (action == "read") return actionRead(scope, params);
-  if (action == "readBytes" || action == "read_bytes") return actionReadBytes(scope, params);
-  if (action == "search") return actionSearch(scope, params);
-  throw JsonRpcErrorException::methodNotFound("Unsupported workspaceFiles method: " + std::string(action));
+  if (action != "list" && action != "stat" && action != "read" && action != "readBytes" &&
+      action != "read_bytes" && action != "search") {
+    throw JsonRpcErrorException::methodNotFound("Unsupported workspaceFiles method: " + std::string(action));
+  }
+  auto binding = resolveWorkspaceBinding(ctx, sid);
+  if (!binding) fail("workspace-file/not-found", "session not found: " + sid, {{"sessionId", sid}});
+  WorkspaceLocation location = parseWorkspaceLocation(params);
+  authorizeLocationHost(*binding, location.host_id);
+
+  if (action == "list" || action == "search") {
+    assertAbsoluteRequestPath(*binding, location.path, "path");
+    if (binding->remote) return workspaceFilesRemote(ctx, *binding, action, location, params);
+    const LocalDirectoryAuth auth = authorizeLocalDirectory(*binding, location.path);
+    if (action == "list") return actionListLocal(auth, location.path);
+    return actionSearchLocal(auth.target, location.path, params);
+  }
+
+  if (action == "readBytes" || action == "read_bytes") {
+    const bool has_base = params.contains("baseFile") && !params["baseFile"].is_null();
+    if (has_base) {
+      if (!params["baseFile"].is_string()) fail("gateway/bad-request", "baseFile must be a string");
+      assertAbsoluteRequestPath(*binding, params["baseFile"].get<std::string>(), "baseFile");
+      if (!isRelativeTargetPath(location.path)) {
+        fail("gateway/bad-request", "path must be relative when baseFile is provided");
+      }
+    } else {
+      assertAbsoluteRequestPath(*binding, location.path, "path");
+    }
+    if (binding->remote) return workspaceFilesRemote(ctx, *binding, "readBytes", location, params);
+    return actionReadBytesLocal(location, params);
+  }
+
+  assertAbsoluteRequestPath(*binding, location.path, "path");
+  if (binding->remote) return workspaceFilesRemote(ctx, *binding, action, location, params);
+  if (action == "stat") {
+    const LocalLocatedFile file = locateLocalFile(location.path, location.path);
+    return statJson(file.canonical);
+  }
+  return actionReadLocal(location, params);
 }
 
 nlohmann::json searchSessions(const std::shared_ptr<agent::SessionManager>& sessions,

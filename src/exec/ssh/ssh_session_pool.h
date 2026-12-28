@@ -24,6 +24,7 @@ namespace dsh::exec::ssh {
 struct SshRemoteStat {
   bool exists = false;
   bool is_dir = false;
+  bool is_regular = false;
   bool is_symlink = false;
   uint64_t size_bytes = 0;
   int64_t mtime_sec = 0;
@@ -125,6 +126,11 @@ public:
   // ---- SFTP 原子与流式原语 ----
   Result<std::string> sftpRealpath(std::string_view remote_path);
   Result<SshRemoteStat> sftpStat(std::string_view remote_path, bool follow_symlinks = true);
+  // 从 offset 起读取至多 count 字节的窗口（短读按 EOF 实际字节数返回），不用于写操作。
+  Result<std::string> sftpReadRange(std::string_view remote_path,
+                                    uint64_t offset,
+                                    uint64_t count,
+                                    std::stop_token stop = {});
   Result<std::vector<agent::DirEntry>> sftpListDir(std::string_view remote_dir);
   Result<std::string> sftpReadBytes(std::string_view remote_path,
                                     size_t max_bytes,

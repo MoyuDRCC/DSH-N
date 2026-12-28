@@ -33,6 +33,7 @@ add_library(dsh_plugin STATIC
   services/ui_contribution_store_views.cpp
   services/host_query_service.cpp
   services/host_query_search.cpp
+  services/host_query_remote.cpp
   native_plugin_host.cpp
   script_plugin_runtime.cpp
   script_plugin_runtime_events.cpp
