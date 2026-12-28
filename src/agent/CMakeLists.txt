@@ -14,6 +14,7 @@ add_library(dsh_agent STATIC
   tool.cpp
   ptc_executor.cpp
   tool_batch.cpp
+  exec_host_policy.cpp
   context_gov.cpp
   compaction_recent_messages.cpp
   system_prompt.cpp

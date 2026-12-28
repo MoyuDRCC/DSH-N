@@ -2,6 +2,7 @@
 #include "agent/agent_loop_internal.h"
 
 #include "agent/dynamic_skill_registry.h"
+#include "agent/exec_host_policy.h"
 #include "agent/goal_state.h"
 #include "agent/latest_reminder.h"
 #include "agent/preset_registry.h"
@@ -620,30 +621,89 @@ void AgentLoop::setModelSelection(const llm::ModelSelection& sel) {
   }
 }
 
-void AgentLoop::setWorkspaceRoot(std::string workspace_root) {
-  bool changed = false;
+Result<void> AgentLoop::setWorkspaceRoot(std::string workspace_root) {
+  if (workspace_root.empty()) return Result<void>::success();
+  std::string current_root;
   std::shared_ptr<IExecutionWorld> w;
   SessionWorldResolver resolver;
+  std::function<std::optional<std::string>(std::string_view)> worktree_lookup;
   {
     std::scoped_lock lk(mu_);
-    if (!workspace_root.empty() && options_.workspace_root != workspace_root) {
+    if (options_.workspace_root == workspace_root) return Result<void>::success();
+    current_root = options_.workspace_root;
+    w = options_.world;
+    resolver = options_.world_resolver;
+    worktree_lookup = options_.active_worktree_of_session;
+  }
+  if (resolver) {
+    if (auto rw = resolver(sessionId(), workspace_root)) w = std::move(rw);
+  }
+  // 目标主机取解析后的远端世界；若世界仍被 worktree 绑定成本地，则以 ssh:// 工作区身份判定目标主机。
+  std::string host_id;
+  std::string host_root;
+  if (w && w->isRemote()) {
+    host_id = w->executionHostId();
+    host_root = w->executionHostRoot();
+  }
+  if (host_id.empty()) {
+    if (auto parsed = exec_host_policy::parseWorkspaceHost(workspace_root)) {
+      host_id = parsed->first;
+      host_root = parsed->second;
+    }
+  }
+  std::vector<exec_host_policy::ExecHost> allowed;
+  withEventsRead([&](const std::vector<compat::SessionEvent>& events) {
+    allowed = exec_host_policy::allowedForSession(events, current_root);
+  });
+  if (!host_id.empty()) {
+    if (exec_host_policy::isLocalAlias(host_id)) {
+      return Error::make(ErrorDomain::Tool, "EXEC_HOST_ALIAS_CONFLICT",
+                         exec_host_policy::aliasConflictMessage(host_id));
+    }
+    // worktree 拒绝先于 allowed 检查，与上游主机选择次序一致。
+    if (worktree_lookup) {
+      if (auto worktree = worktree_lookup(sessionId());
+          worktree.has_value() && exec_host_policy::isWithinLocalPath(*worktree, current_root)) {
+        return Error::make(ErrorDomain::Tool, "WORKTREE_HOST_UNSUPPORTED",
+                           exec_host_policy::worktreeSwitchUnsupportedMessage(host_id, *worktree));
+      }
+    }
+    if (!exec_host_policy::holdsMachine(allowed, std::string_view(host_id))) {
+      return Error::make(ErrorDomain::Tool, "HOST_NOT_ALLOWED",
+                         exec_host_policy::hostNotAllowedMessage(allowed, std::string_view(host_id)));
+    }
+  } else if (exec_host_policy::isDirectoryMove(current_root, workspace_root) &&
+             !exec_host_policy::holdsMachine(allowed, std::nullopt)) {
+    return Error::make(ErrorDomain::Tool, "HOST_NOT_ALLOWED",
+                       exec_host_policy::localMoveNotAllowedMessage(allowed));
+  }
+  bool changed = false;
+  {
+    std::scoped_lock lk(mu_);
+    if (options_.workspace_root != workspace_root) {
       options_.workspace_root = workspace_root;
       changed = true;
     }
-    w = options_.world;
-    resolver = options_.world_resolver;
   }
-  // 切换工作目录/worktree 时落盘标准 workspace-root/change 事件（远端执行主机携带 host: { id, cwd }）
+  // 切换工作目录/worktree 时落盘标准 workspace-root/change 事件（远端执行主机携带 host: { id, cwd }）。
   if (changed) {
-    if (resolver) {
-      if (auto rw = resolver(sessionId(), workspace_root)) w = std::move(rw);
-    }
     nlohmann::json ev_data = {{"cwd", workspace_root}};
-    if (w && w->isRemote()) {
-      ev_data["host"] = {{"id", w->worldId()}, {"cwd", w->workspaceRoot()}};
+    if (!host_id.empty()) {
+      ev_data["host"] = {{"id", host_id}, {"cwd", host_root}};
     }
     (void)appendDomainEvent("workspace-root/change", std::move(ev_data));
   }
+  return Result<void>::success();
+}
+
+std::optional<std::string> AgentLoop::execHostDenial(std::optional<std::string_view> host_id) const {
+  AgentOptions opts = options();
+  std::vector<exec_host_policy::ExecHost> allowed;
+  withEventsRead([&](const std::vector<compat::SessionEvent>& events) {
+    allowed = exec_host_policy::allowedForSession(events, opts.workspace_root);
+  });
+  if (exec_host_policy::holdsMachine(allowed, host_id)) return std::nullopt;
+  return exec_host_policy::hostNotAllowedMessage(allowed, host_id);
 }
 
 void AgentLoop::setListener(StreamListener listener) {

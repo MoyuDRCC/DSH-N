@@ -179,6 +179,10 @@ public:
   virtual std::string worldId() const = 0;
   virtual std::string workspaceRoot() const = 0;
   virtual bool isRemote() const noexcept { return false; }
+  // 执行主机坐标：本地世界返回空 id（executionHostRoot 默认回落到 workspaceRoot）；
+  // 远端世界返回提供方拥有的稳定 handle 与主机上的绝对根（DSH-N 私有 SSH 分别为配置 id 与远端 POSIX 根）。
+  virtual std::string executionHostId() const { return {}; }
+  virtual std::string executionHostRoot() const { return workspaceRoot(); }
   virtual SandboxMode sandboxMode() const = 0;
   virtual void setSandboxMode(SandboxMode mode) = 0;
   virtual WorldExecutionFacts executionFacts() const { return {}; }

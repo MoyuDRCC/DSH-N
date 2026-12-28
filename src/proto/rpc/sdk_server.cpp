@@ -772,6 +772,9 @@ nlohmann::json HarnessSdkServer::handleWorkingDirSet(const nlohmann::json& param
     throw JsonRpcErrorException::invalidParams("working directory does not exist: " + raw_path);
   }
   const std::string resolved_cwd = canonicalizeHostDir(target_p);
+  // 先经过 allowed hosts / worktree 门禁；失败不改变 SDK 记录、不绑定新世界。
+  auto switched = rec->loop->setWorkspaceRoot(resolved_cwd);
+  if (!switched) throw JsonRpcErrorException::internalError(switched.error().message);
   {
     std::scoped_lock lk(state_mu_);
     rec->effective_cwd = resolved_cwd;
@@ -781,7 +784,6 @@ nlohmann::json HarnessSdkServer::handleWorkingDirSet(const nlohmann::json& param
         sid, std::make_shared<exec::LocalWorld>(
                  std::filesystem::path(utf::utf8ToWide(resolved_cwd)), rec->loop->sandboxMode()));
   }
-  rec->loop->setWorkspaceRoot(resolved_cwd);
   return {{"cwd", resolved_cwd}};
 }
 

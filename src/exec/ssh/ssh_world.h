@@ -28,6 +28,8 @@ public:
 
   std::string worldId() const override { return "ssh://" + host_id_; }
   std::string workspaceRoot() const override { return workspace_uri_; }
+  std::string executionHostId() const override { return host_id_; }
+  std::string executionHostRoot() const override { return remote_root_; }
   bool isRemote() const noexcept override { return true; }
   agent::SandboxMode sandboxMode() const override { return mode_.load(std::memory_order_acquire); }
   void setSandboxMode(agent::SandboxMode mode) override { mode_.store(mode, std::memory_order_release); }

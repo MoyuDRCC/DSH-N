@@ -1,5 +1,6 @@
 #include "agent/session_manager.h"
 
+#include "agent/exec_host_policy.h"
 #include "agent/surface.h"
 #include "compat/paths.h"
 
@@ -49,6 +50,11 @@ void SessionManager::setRunningJobCheck(std::function<bool(std::string_view)> ch
 void SessionManager::setWorldResolver(SessionWorldResolver resolver) {
   std::scoped_lock lk(mu_);
   world_resolver_ = std::move(resolver);
+}
+
+void SessionManager::setActiveWorktreeLookup(ActiveWorktreeLookup lookup) {
+  std::scoped_lock lk(mu_);
+  active_worktree_lookup_ = std::move(lookup);
 }
 
 void SessionManager::setInteractionGate(IUserInteractionGate* gate) {
@@ -218,6 +224,7 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::attachForWrite(const std::fil
 
   const std::string id = hdr_sum.value().header.id;
   SessionWorldResolver resolver_copy;
+  ActiveWorktreeLookup worktree_copy;
   IUserInteractionGate* gate_copy = nullptr;
   ApprovalCallback approval_cb_copy;
   std::vector<EvictedResident> pre_evicted;
@@ -243,6 +250,7 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::attachForWrite(const std::fil
     pre_evicted.insert(pre_evicted.end(), std::make_move_iterator(evicted.begin()),
                        std::make_move_iterator(evicted.end()));
     resolver_copy = world_resolver_;
+    worktree_copy = active_worktree_lookup_;
     gate_copy = interaction_gate_;
     approval_cb_copy = default_approval_cb_;
   }
@@ -305,6 +313,9 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::attachForWrite(const std::fil
   if (!resolved_opts.interaction_gate && gate_copy) {
     resolved_opts.interaction_gate = gate_copy;
   }
+  if (!resolved_opts.active_worktree_of_session && worktree_copy) {
+    resolved_opts.active_worktree_of_session = std::move(worktree_copy);
+  }
 
   std::error_code norm_ec;
   const auto active_norm = std::filesystem::weakly_canonical(active_log_path, norm_ec);
@@ -359,18 +370,38 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::createAndAttach(
     const AgentOptions& opts,
     const std::vector<compat::SessionEvent>& seed,
     const compat::SessionCreateOptions& create_options) {
+  std::vector<compat::SessionEvent> seed_for_create = seed;
+  // 新建 SSH 工作区会话在首轮前写入上游同形单主机 allowed-hosts 记录；seed/fork 与新记录由各自继承路径负责。
+  if (!header.is_seeded && !create_options.parent_source.has_value() &&
+      !exec_host_policy::hasValidAllowedHostsRecord(seed_for_create)) {
+    const std::string workspace = header.cwd.has_value() ? *header.cwd : opts.workspace_root;
+    if (auto parsed = exec_host_policy::parseWorkspaceHost(workspace)) {
+      if (exec_host_policy::isLocalAlias(parsed->first)) {
+        return Error::make(ErrorDomain::Tool, "EXEC_HOST_ALIAS_CONFLICT",
+                           exec_host_policy::aliasConflictMessage(parsed->first));
+      }
+      const std::vector<exec_host_policy::ExecHost> hosts = {
+          exec_host_policy::ExecHost::exec(parsed->first, parsed->second)};
+      if (auto valid = exec_host_policy::validateAllowedHosts(hosts); !valid) return valid.error();
+      seed_for_create.push_back(exec_host_policy::makeAllowedHostsRecord(
+          static_cast<compat::SessionSeq>(seed_for_create.size()), header.created_at_ms,
+          hosts));
+    }
+  }
   // parentSource 路径由存储层从父已存前缀一次性发布完整历史，AgentLoop 仍以完整 seed 作为初始事件。
   auto handle = create_options.parent_source.has_value()
                     ? store_->createSession(header, {}, create_options)
-                    : store_->createSession(header, seed, create_options);
+                    : store_->createSession(header, seed_for_create, create_options);
   if (!handle) return handle.error();
 
   SessionWorldResolver resolver_copy;
+  ActiveWorktreeLookup worktree_copy;
   IUserInteractionGate* gate_copy = nullptr;
   ApprovalCallback approval_cb_copy;
   {
     std::scoped_lock lk(mu_);
     resolver_copy = world_resolver_;
+    worktree_copy = active_worktree_lookup_;
     gate_copy = interaction_gate_;
     approval_cb_copy = default_approval_cb_;
   }
@@ -382,6 +413,9 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::createAndAttach(
   if (!resolved_opts.interaction_gate && gate_copy) {
     resolved_opts.interaction_gate = gate_copy;
   }
+  if (!resolved_opts.active_worktree_of_session && worktree_copy) {
+    resolved_opts.active_worktree_of_session = std::move(worktree_copy);
+  }
 
   const auto created_path = handle.value().logPath();
   std::error_code norm_ec;
@@ -389,23 +423,23 @@ Result<std::shared_ptr<AgentLoop>> SessionManager::createAndAttach(
   const std::wstring created_flight_key = (norm_ec ? created_path : created_norm).wstring();
   if (header.is_seeded && create_options.inherited_event_count.has_value()) {
     resolved_opts.inherited_event_count = *create_options.inherited_event_count;
-  } else if (header.is_seeded && !seed.empty()) {
+  } else if (header.is_seeded && !seed_for_create.empty()) {
     // 精确扫描至最后一条 session/end-seed { inherited: true }，兼容多层嵌套分叉（fork-of-fork）并排除其后追加的重置事件
     std::optional<size_t> last_inherited;
     std::optional<size_t> last_any;
-    for (size_t i = 0; i < seed.size(); ++i) {
-      if (seed[i].type != "session/end-seed") continue;
+    for (size_t i = 0; i < seed_for_create.size(); ++i) {
+      if (seed_for_create[i].type != "session/end-seed") continue;
       last_any = i;
-      if (seed[i].data.is_object() && seed[i].data.value("inherited", false)) {
+      if (seed_for_create[i].data.is_object() && seed_for_create[i].data.value("inherited", false)) {
         last_inherited = i;
       }
     }
-    resolved_opts.inherited_event_count = last_inherited.value_or(last_any.value_or(seed.size() - 1));
+    resolved_opts.inherited_event_count = last_inherited.value_or(last_any.value_or(seed_for_create.size() - 1));
   }
   auto loop = makeTrackedAgentLoop(
       created_flight_key,
       std::move(handle.value()),
-      seed,
+      seed_for_create,
       std::move(resolved_opts));
   if (approval_cb_copy) {
     loop->setApprovalCallback(std::move(approval_cb_copy));

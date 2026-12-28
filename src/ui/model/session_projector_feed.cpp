@@ -1,5 +1,6 @@
 #include "ui/model/session_projector.h"
 
+#include "agent/exec_host_policy.h"
 #include "base/time_utils.h"
 #include "base/utf.h"
 #include "compat/session_store.h"
@@ -909,8 +910,9 @@ void SessionViewProjector::feed(const compat::SessionEvent& ev) {
     // 仅读取 host 对象，缺失时视为本机工作目录
     if (ev.data.contains("host") && ev.data["host"].is_object()) {
       const auto& host_obj = ev.data["host"];
-      environment_id_ = safeJsonStr(host_obj, "id");
-      environment_cwd_ = safeJsonStr(host_obj, "cwd");
+      // 旧 DSH-N 事件把 ssh:// 身份写进 host 坐标；投影前只在内存归一化，不回写日志。
+      environment_id_ = agent::exec_host_policy::normalizeExecutionHostId(safeJsonStr(host_obj, "id"));
+      environment_cwd_ = agent::exec_host_policy::normalizeExecutionHostCwd(safeJsonStr(host_obj, "cwd"));
     } else {
       environment_id_.clear();
       environment_cwd_.clear();

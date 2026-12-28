@@ -120,6 +120,8 @@ struct AgentOptions {
   IUserInteractionGate* interaction_gate = nullptr;
   std::shared_ptr<IExecutionWorld> world;
   SessionWorldResolver world_resolver;
+  // worktree 只读查询：由 SessionManager 注入、worktree 插件注册；切到执行主机前要求当前目录不在记录 worktree 内。
+  std::function<std::optional<std::string>(std::string_view session_id)> active_worktree_of_session;
   std::shared_ptr<WorkspaceRegistry> workspace_registry;  // 会话环境跟随来源；无注册表时旧日志保持无环境
   // 子代理无环境记录时，首步 live 查活跃创建者的日志/当前环境；不保存创建时冻结快照。
   std::weak_ptr<SessionManager> creator_session_manager;
@@ -168,7 +170,10 @@ public:
   Result<bool> selectPresetForSession(std::string preset);
   void setInteractionGate(IUserInteractionGate* gate);
   void setModelSelection(const llm::ModelSelection& sel);
-  void setWorkspaceRoot(std::string workspace_root);
+  // 切换工作目录/执行主机：先按 allowed hosts 与 worktree 记录校验，失败不改变状态且不写事件。
+  Result<void> setWorkspaceRoot(std::string workspace_root);
+  // 当前会话执行主机（nullopt=本地）不在 allowed hosts 时返回 rc.1 拒绝文本；允许时返回 nullopt。
+  std::optional<std::string> execHostDenial(std::optional<std::string_view> host_id) const;
   void setListener(StreamListener listener);
   uint64_t subscribeStream(StreamListener listener);
   void unsubscribeStream(uint64_t sub_id);

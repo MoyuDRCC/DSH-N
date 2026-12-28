@@ -60,6 +60,9 @@ struct ToolResult {
   std::vector<llm::Message> deferred_messages;    // 整批工具结算后紧邻注入的上下文消息（如 skill 正文）
   bool conclude_turn = false;                     // 置位后在完成当前步配对落盘后立即结束本轮（如 exit_plan_mode）
   std::optional<bool> next_plan_mode;             // 可选延迟 Plan 状态意图（在下一步 pre-step 边界提交）
+  // 仅内存错误身份：由预执行门禁或工具写入，最终映射到上游 tool/result.error 的 name/code，不进入 meta 或独立落盘字段。
+  std::string error_name;
+  std::string error_code;
 };
 
 // 嵌套工具调用（如 PTC 程序内调用）携带的外层执行上下文
@@ -165,6 +168,9 @@ struct ToolPreExecuteContext {
   ApprovalDecision decision = ApprovalDecision::Undecided;
   bool blocked = false;
   std::string block_reason;
+  // 仅内存错误身份：门禁拒绝时随 blocked 一并带给工具结果。
+  std::string error_name;
+  std::string error_code;
   std::string injected_reminder;
 
   // 单调升级审批决策：Deny > AskUser > Allow > Undecided

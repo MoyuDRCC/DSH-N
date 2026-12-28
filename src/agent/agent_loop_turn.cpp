@@ -1084,6 +1084,9 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     batch_env.resolve_world = [w_resolver, w_fixed, sref]() -> std::shared_ptr<IExecutionWorld> {
       return w_resolver ? w_resolver(sref.session_id, sref.workspace_uri) : w_fixed;
     };
+    batch_env.host_denial = [this](std::optional<std::string_view> host_id) {
+      return execHostDenial(host_id);
+    };
     batch_env.append_event = [this](compat::SessionEvent ev) -> Result<compat::SessionSeq> {
       auto r = appendEventBatch({std::move(ev)});
       if (!r) return r.error();

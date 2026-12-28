@@ -1,6 +1,7 @@
 #include "plugin/builtins/builtin_registrars.h"
 #include "plugin/services/worktree_service.h"
 
+#include "agent/exec_host_policy.h"
 #include "agent/workspace/workspace_registry.h"
 #include "base/crypto.h"
 #include "base/utf.h"
@@ -46,6 +47,36 @@ public:
     return snap_;
   }
 
+  // 切执行主机前的只读查询：优先活跃快照；快照未加载时按日志记录重放（含 fork 继承），不绑定世界、不改日志。
+  std::optional<std::string> activeWorktreePath(std::string_view session_id) const {
+    {
+      std::scoped_lock lk(mu_);
+      if (auto it = snap_->by_session.find(std::string(session_id));
+          it != snap_->by_session.end() && !it->second.worktree_path.empty()) {
+        return it->second.worktree_path;
+      }
+    }
+    auto sm = smgr_.lock();
+    if (!sm || session_id.empty()) return std::nullopt;
+    const auto events = sm->readKnownSessionEvents(session_id);
+    std::optional<std::string> active;
+    for (const auto& ev : events) {
+      const bool is_created = ev.type == "plugin:worktree/created" || ev.type == "plugin:worktree:created";
+      const bool is_entered = ev.type == "plugin:worktree/entered" || ev.type == "plugin:worktree:entered";
+      const bool is_exited = ev.type == "plugin:worktree/exited" || ev.type == "plugin:worktree:exited";
+      if ((is_created || is_entered) && ev.data.is_object()) {
+        const std::string path = llm::jsonStrOr(ev.data, "path");
+        if (!path.empty()) active = path;
+      } else if (is_exited) {
+        active.reset();
+      } else if (ev.type == "workspace-root/change" && ev.data.is_object()) {
+        const std::string next_cwd = llm::jsonStrOr(ev.data, "cwd");
+        if (active.has_value() && !next_cwd.empty() && !isWithinPath(*active, next_cwd)) active.reset();
+      }
+    }
+    return active;
+  }
+
   void setRetainOnArchive(bool retain) override {
     retain_on_archive_.store(retain, std::memory_order_relaxed);
   }
@@ -74,6 +105,29 @@ public:
                                                 std::stop_token stop = {}) {
     if (stop.stop_requested()) {
       return Error::make(ErrorDomain::Cancelled, "ABORTED", "enter_worktree cancelled");
+    }
+    // worktree 是本机目录：会话工具运行在执行主机时必须在任何 Git 命令/目录分配前拒绝。
+    {
+      std::string remote_host;
+      auto check_workspace = [&](std::string_view workspace) {
+        if (remote_host.empty()) {
+          if (auto parsed = agent::exec_host_policy::parseWorkspaceHost(workspace)) remote_host = parsed->first;
+        }
+      };
+      if (!session_id.empty()) {
+        if (auto sm = smgr_.lock()) {
+          if (auto loop = sm->findLiveSession(session_id)) {
+            check_workspace(loop->options().workspace_root);
+          } else if (auto header = sm->findKnownHeader(session_id); header && header->cwd) {
+            check_workspace(*header->cwd);
+          }
+        }
+      }
+      check_workspace(source_workspace);
+      if (!remote_host.empty()) {
+        return Error::make(ErrorDomain::Tool, "WORKTREE_HOST_UNSUPPORTED",
+                           agent::exec_host_policy::worktreeHostUnsupportedMessage(remote_host));
+      }
     }
     auto branch_res = validateWorktreeBranch(name);
     if (!branch_res) return branch_res.error();
@@ -198,14 +252,15 @@ public:
       }
     }
 
-    if (worlds_ && !session_id.empty()) {
-      auto isolated_world = std::make_shared<exec::LocalWorld>(wt_dir, worlds_->defaultSandboxMode());
-      worlds_->bindSessionWorld(std::string(session_id), std::move(isolated_world));
-    }
     if (!session_id.empty()) {
       if (auto sm = smgr_.lock()) {
         if (auto loop = sm->findLiveSession(session_id)) {
-          loop->setWorkspaceRoot(wt_utf8);
+          // 先经 allowed hosts 门禁切换工作区根；失败（如会话不得使用本地）时 checkout/分支已创建但保留。
+          auto switched = loop->setWorkspaceRoot(wt_utf8);
+          if (!switched) {
+            return Error::make(ErrorDomain::Tool, switched.error().code,
+                               switched.error().message + " The created checkout and branch remain in place.");
+          }
           if (!suppress_loop_event) {
             if (!already_exists) {
               (void)loop->appendPluginEvent("worktree", "created",
@@ -218,6 +273,10 @@ public:
           }
         }
       }
+    }
+    if (worlds_ && !session_id.empty()) {
+      auto isolated_world = std::make_shared<exec::LocalWorld>(wt_dir, worlds_->defaultSandboxMode());
+      worlds_->bindSessionWorld(std::string(session_id), std::move(isolated_world));
     }
 
     WorktreeBindingInfo info{
@@ -280,12 +339,16 @@ public:
       if (auto loop = sm->findLiveSession(session_id)) {
         // 退出 worktree 时确保落盘标准 workspace-root/change（若工作区根已相等则显式补记，避免重载复活）
         const bool same_root = (loop->options().workspace_root == old_info.repo_root);
-        loop->setWorkspaceRoot(old_info.repo_root);
+        auto switched = loop->setWorkspaceRoot(old_info.repo_root);
+        if (!switched) {
+          if (live_loop_updated) *live_loop_updated = false;
+          return switched.error();
+        }
         if (same_root && !old_info.repo_root.empty()) {
           nlohmann::json ev_data = {{"cwd", old_info.repo_root}};
           if (worlds_) {
             if (auto w = worlds_->resolve(session_id, old_info.repo_root); w && w->isRemote()) {
-              ev_data["host"] = {{"id", w->worldId()}, {"cwd", w->workspaceRoot()}};
+              ev_data["host"] = {{"id", w->executionHostId()}, {"cwd", w->executionHostRoot()}};
             }
           }
           (void)loop->appendDomainEvent("workspace-root/change", std::move(ev_data));
@@ -801,7 +864,12 @@ public:
     const std::string from = llm::jsonStrOr(args, "from");
     const bool has_emitter = static_cast<bool>(ctx.emit_session_event);
     auto r = svc_->enterWorktreeImpl(ctx.session_id, ctx.workspace_root, name, from, has_emitter, ctx.stop);
-    if (!r) return {r.error().message, true, std::nullopt};
+    if (!r) {
+      agent::ToolResult tr{r.error().message, true};
+      tr.error_name = "WorktreeError";
+      tr.error_code = r.error().code;
+      return tr;
+    }
 
     const auto& info = r.value();
     if (ctx.emit_session_event) {
@@ -843,12 +911,17 @@ public:
   agent::ToolResult execute(const nlohmann::json&, const agent::ToolExecutionContext& ctx) override {
     bool live_updated = false;
     auto r = svc_->exitWorktreeImpl(ctx.session_id, &live_updated);
-    if (!r) return {r.error().message, true, std::nullopt};
+    if (!r) {
+      agent::ToolResult tr{r.error().message, true};
+      tr.error_name = "WorktreeError";
+      tr.error_code = r.error().code;
+      return tr;
+    }
     const auto& info = r.value();
     if (!live_updated && ctx.emit_session_event && !info.repo_root.empty()) {
       nlohmann::json ev_data = {{"cwd", info.repo_root}};
       if (ctx.world && ctx.world->isRemote()) {
-        ev_data["host"] = {{"id", ctx.world->worldId()}, {"cwd", ctx.world->workspaceRoot()}};
+        ev_data["host"] = {{"id", ctx.world->executionHostId()}, {"cwd", ctx.world->executionHostRoot()}};
       }
       ctx.emit_session_event("workspace-root/change", std::move(ev_data));
     }
@@ -883,6 +956,13 @@ public:
     ctx.defer([svc]() { svc->shutdownAndDrain(); });
 
     ctx.provideService<WorktreeService>(svc);
+    if (auto smgr = ctx.sessionManagerPtr()) {
+      std::weak_ptr<WorktreeServiceImpl> weak = svc;
+      smgr->setActiveWorktreeLookup([weak](std::string_view sid) -> std::optional<std::string> {
+        if (auto s = weak.lock()) return s->activeWorktreePath(sid);
+        return std::nullopt;
+      });
+    }
     ctx.registerTool(std::make_shared<EnterWorktreeTool>(svc));
     ctx.registerTool(std::make_shared<ExitWorktreeTool>(svc));
 

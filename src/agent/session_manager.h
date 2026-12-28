@@ -47,6 +47,9 @@ public:
 
   void setRunningJobCheck(std::function<bool(std::string_view)> check);
   void setWorldResolver(SessionWorldResolver resolver);
+  // worktree 插件注册的只读查询：切执行主机前判断会话当前目录是否位于记录 worktree 内。
+  using ActiveWorktreeLookup = std::function<std::optional<std::string>(std::string_view)>;
+  void setActiveWorktreeLookup(ActiveWorktreeLookup lookup);
   void setInteractionGate(IUserInteractionGate* gate);
   void setDefaultApprovalCallback(ApprovalCallback cb);
   void setWakeupDriver(std::weak_ptr<ISessionWakeupDriver> driver);
@@ -128,6 +131,7 @@ private:
   std::shared_ptr<compat::AttachmentStore> attachments_;
   std::shared_ptr<EventBus> bus_;
   SessionWorldResolver world_resolver_;
+  ActiveWorktreeLookup active_worktree_lookup_;
   IUserInteractionGate* interaction_gate_ = nullptr;
   ApprovalCallback default_approval_cb_;
   std::weak_ptr<ISessionWakeupDriver> wakeup_driver_;

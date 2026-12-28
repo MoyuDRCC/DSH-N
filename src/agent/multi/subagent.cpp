@@ -1,5 +1,6 @@
 #include "agent/multi/subagent.h"
 
+#include "agent/exec_host_policy.h"
 #include "agent/session_repair.h"
 #include "base/crypto.h"
 #include "base/log.h"
@@ -14,6 +15,85 @@ int64_t nowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
              std::chrono::system_clock::now().time_since_epoch())
       .count();
+}
+
+// 父会话最近一次 workspace-root/change 的工作目录（即父当前执行主机身份），缺省回落 header.cwd/options。
+std::string latestWorkspaceOf(const std::vector<compat::SessionEvent>& events, std::string_view fallback) {
+  std::string workspace(fallback);
+  for (const auto& ev : events) {
+    if (ev.type != "workspace-root/change" || !ev.data.is_object()) continue;
+    const auto it = ev.data.find("cwd");
+    if (it != ev.data.end() && it->is_string() && !it->get_ref<const std::string&>().empty()) {
+      workspace = it->get<std::string>();
+    }
+  }
+  return workspace;
+}
+
+std::vector<compat::SessionEvent> readParentEvents(const std::shared_ptr<SessionManager>& sessions,
+                                                   std::string_view parent_id) {
+  if (!sessions || parent_id.empty()) return {};
+  if (auto live = sessions->findLiveSession(parent_id)) return live->eventsSnapshot();
+  return sessions->readKnownSessionEvents(parent_id);
+}
+
+// 判断 seed 最后一个 workspace-root/change 是否已反映目标起始主机与目录；无事件时本地默认即匹配，执行主机需补写。
+bool seedNeedsWorkspaceEvent(const std::vector<compat::SessionEvent>& seed,
+                             std::string_view child_workspace,
+                             const std::optional<std::pair<std::string, std::string>>& host) {
+  const compat::SessionEvent* last = nullptr;
+  for (const auto& ev : seed) {
+    if (ev.type == "workspace-root/change" && ev.data.is_object()) last = &ev;
+  }
+  if (host.has_value()) {
+    if (!last || !last->data.contains("host") || !last->data["host"].is_object()) return true;
+    const auto& host_obj = last->data["host"];
+    const std::string ev_id = exec_host_policy::normalizeExecutionHostId(
+        host_obj.value("id", std::string{}));
+    const std::string ev_root = exec_host_policy::normalizeExecutionHostCwd(
+        host_obj.value("cwd", std::string{}));
+    if (ev_id != host->first || ev_root != host->second) return true;
+    const std::string ev_cwd = last->data.value("cwd", std::string{});
+    if (std::string_view(ev_cwd) == child_workspace) return false;
+    if (auto parsed = exec_host_policy::parseWorkspaceHost(ev_cwd);
+        parsed && parsed->first == host->first && parsed->second == host->second) {
+      return false;
+    }
+    return true;
+  }
+  if (!last) return false;
+  if (last->data.contains("host") && last->data["host"].is_object()) return true;
+  const std::string ev_cwd = last->data.value("cwd", std::string{});
+  if (child_workspace.empty()) return false;
+  return ev_cwd.empty() || exec_host_policy::isDirectoryMove(ev_cwd, child_workspace);
+}
+
+// 子会话 seed：继承父 allowed 列表（与最后 seed 相同/默认 local 不重复写）；
+// 起始 workspace-root/change 仅在与子实际起始主机/目录不一致时补写，确保覆盖旧前缀的主机事件。
+void appendInheritedExecutionHosts(std::vector<compat::SessionEvent>& seed, int64_t ts,
+                                    const std::vector<exec_host_policy::ExecHost>& parent_allowed,
+                                    std::string_view child_workspace, bool ensure_workspace_event) {
+  const auto existing = exec_host_policy::lastAllowedHostsRecord(seed);
+  const bool default_local = parent_allowed.size() == 1 &&
+                             parent_allowed.front().kind == exec_host_policy::ExecHost::Kind::Local;
+  const bool need_record = existing.has_value() ? !exec_host_policy::sameHosts(*existing, parent_allowed)
+                                                : !default_local;
+  if (need_record) {
+    seed.push_back(exec_host_policy::makeAllowedHostsRecord(
+        static_cast<compat::SessionSeq>(seed.size()), ts, parent_allowed));
+  }
+  auto host = exec_host_policy::parseWorkspaceHost(child_workspace);
+  const bool need_workspace_event =
+      ensure_workspace_event ? seedNeedsWorkspaceEvent(seed, child_workspace, host) : host.has_value();
+  if (need_workspace_event) {
+    compat::SessionEvent ev;
+    ev.type = "workspace-root/change";
+    ev.seq = static_cast<compat::SessionSeq>(seed.size());
+    ev.time_ms = ts;
+    ev.data = {{"cwd", std::string(child_workspace)}};
+    if (host.has_value()) ev.data["host"] = {{"id", host->first}, {"cwd", host->second}};
+    seed.push_back(std::move(ev));
+  }
 }
 
 }  // namespace
@@ -49,6 +129,15 @@ Result<std::shared_ptr<AgentLoop>> SubagentCoordinator::spawnChild(
   seed.push_back({"permission/preset", 0, h.created_at_ms, {{"preset", init_preset}}});
   seed.push_back({"sandbox/mode", 1, h.created_at_ms, {{"mode", std::string(sandboxModeName(init_sandbox))}}});
   seed.push_back({"approval/policy", 2, h.created_at_ms, {{"policy", "never"}}});
+  const auto parent_events = readParentEvents(session_mgr_, parent_header.id);
+  const std::string parent_workspace = latestWorkspaceOf(
+      parent_events,
+      !child_opts.workspace_root.empty() ? child_opts.workspace_root : parent_header.cwd.value_or(""));
+  const auto parent_allowed = exec_host_policy::allowedForSession(parent_events, parent_workspace);
+  const std::string child_workspace = !child_opts.workspace_root.empty()
+                                         ? child_opts.workspace_root
+                                         : parent_header.cwd.value_or(parent_workspace);
+  appendInheritedExecutionHosts(seed, h.created_at_ms, parent_allowed, child_workspace, false);
   AgentOptions child = child_opts;
   child.creator_session_manager = session_mgr_;
   child.creator_session_id = parent_header.id;
@@ -100,6 +189,15 @@ Result<std::shared_ptr<AgentLoop>> SubagentCoordinator::forkChild(
   AgentOptions child = parent_opts;
   child.creator_session_manager = session_mgr_;
   child.creator_session_id = parent_header.id;
+  // 必须在构造 parent_source.continuation 前追加，使新记录/起始主机事件随 continuation 落盘。
+  const std::string parent_workspace = latestWorkspaceOf(
+      parent_events,
+      !parent_opts.workspace_root.empty() ? parent_opts.workspace_root : parent_header.cwd.value_or(""));
+  const auto parent_allowed = exec_host_policy::allowedForSession(parent_events, parent_workspace);
+  const std::string child_workspace = !parent_opts.workspace_root.empty()
+                                         ? parent_opts.workspace_root
+                                         : parent_header.cwd.value_or(parent_workspace);
+  appendInheritedExecutionHosts(seed, ts, parent_allowed, child_workspace, true);
   compat::SessionCreateOptions create_opts;
   create_opts.inherited_event_count = safe_prefix;
   compat::SessionForkParentSource source;

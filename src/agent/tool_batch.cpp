@@ -32,6 +32,25 @@ std::string jsonStrOr(const nlohmann::json& j, const char* k, std::string_view f
   return (it != j.end() && it->is_string()) ? it->get<std::string>() : std::string(fallback);
 }
 
+// 执行世界主机门禁：当前会话绑定的执行世界主机不在 allowed hosts 时拒绝；
+// ssh_* 跨机工具按 D3 作为独立显式主机工具，不纳入会话执行世界门禁。
+std::optional<std::string> execHostDenialFor(const BatchExecutionEnv& env, const ToolPreExecuteContext& pre) {
+  if (!env.host_denial || pre.tool_name.starts_with("ssh_")) return std::nullopt;
+  std::string host_id;
+  if (env.resolve_world) {
+    if (auto world = env.resolve_world(); world) host_id = world->executionHostId();
+  }
+  std::optional<std::string_view> host =
+      host_id.empty() ? std::nullopt : std::optional<std::string_view>(host_id);
+  return env.host_denial(host);
+}
+
+void recordExecHostDenial(ToolPreExecuteContext& pre, std::string message) {
+  pre.error_name = "HostNotAllowedError";
+  pre.error_code = "HOST_NOT_ALLOWED";
+  pre.propose(ApprovalDecision::Deny, message);
+}
+
 // 判断在当前沙箱与审批策略下，未被前置钩子裁决（Undecided）的变更工具是否由沙箱直接执行而无需人工弹窗
 bool isWorkspaceWriteAutoAllowed(const ToolPreExecuteContext& pre, const BatchExecutionEnv& env) {
   // untrusted 以及 auto（未由 auto-review 插件前置裁决时）均不自动放行变更工具，严格 fail-closed 走人工审批
@@ -354,9 +373,12 @@ Result<BatchExecutionOutcome> executeToolBatch(
     res_ev.data = {{"turn", env.turn}, {"step", env.step}, {"message", llm::messageToJson(tr_msg)}};
     if (tr.meta.has_value()) res_ev.data["meta"] = *tr.meta;
     if (tr.is_error) {
+      const std::string error_name = tr.error_name.empty() ? tc.tool_name : tr.error_name;
+      const std::string error_code =
+          tr.error_code.empty() ? (was_cancelled ? "CANCELLED" : "TOOL_ERROR") : tr.error_code;
       res_ev.data["error"] = {
-          {"name", tc.tool_name},
-          {"code", was_cancelled ? "CANCELLED" : "TOOL_ERROR"},
+          {"name", error_name},
+          {"code", error_code},
           {"reason", tr.output},
       };
     }
@@ -624,6 +646,9 @@ Result<BatchExecutionOutcome> executeToolBatch(
         if (!cs.parse_ok) {
           pre.propose(ApprovalDecision::Deny, cs.parse_err);
         }
+        if (!pre.blocked) {
+          if (auto denial = execHostDenialFor(env, pre)) recordExecHostDenial(pre, std::move(*denial));
+        }
         // Plan 模式通过双段提示词与常规沙箱/审批流约束执行边界，保留只读 Shell 探测能力
         if (!pre.blocked && env.bus) {
           env.bus->runWaterfall<ToolPreExecuteContext>(pre, [](ToolPreExecuteContext&) {});
@@ -669,6 +694,8 @@ Result<BatchExecutionOutcome> executeToolBatch(
 
         if (pre.blocked || pre.decision == ApprovalDecision::Deny) {
           cs.result = {pre.block_reason.empty() ? "Tool execution denied" : pre.block_reason, true};
+          cs.result.error_name = pre.error_name;
+          cs.result.error_code = pre.error_code;
           cs.finished = true;
           continue;
         }
@@ -863,6 +890,7 @@ std::vector<ToolResult> executeGuardedSubCallWave(
       pre.is_mutating = sp.tool->isMutating();
       pre.plan_mode = env.session.plan_mode;
       pre.stop = run_stop;
+      if (auto denial = execHostDenialFor(env, pre)) recordExecHostDenial(pre, std::move(*denial));
       // 嵌套子调用通过提示词与常规沙箱/审批流约束执行边界
       if (!pre.blocked && env.bus) {
         env.bus->runWaterfall<ToolPreExecuteContext>(pre, [](ToolPreExecuteContext&) {});
@@ -901,6 +929,8 @@ std::vector<ToolResult> executeGuardedSubCallWave(
       }
       if (pre.blocked || pre.decision == ApprovalDecision::Deny) {
         sp.immediate = {pre.block_reason.empty() ? "Tool execution denied" : pre.block_reason, true};
+        sp.immediate.error_name = pre.error_name;
+        sp.immediate.error_code = pre.error_code;
       } else {
         sp.runnable = true;
       }
@@ -1048,7 +1078,11 @@ std::vector<ToolResult> executeGuardedSubCallWave(
         };
         if (tr.meta.has_value()) disp["meta"] = *tr.meta;
         if (tr.is_error) {
-          disp["error"] = {{"name", sp.canonical_name}, {"code", "TOOL_ERROR"}, {"reason", tr.output}};
+          disp["error"] = {
+              {"name", tr.error_name.empty() ? sp.canonical_name : tr.error_name},
+              {"code", tr.error_code.empty() ? std::string("TOOL_ERROR") : tr.error_code},
+              {"reason", tr.output},
+          };
         }
         emitLogEvent("tool/ptc-dispatch", std::move(disp), (i + 1 == wave_end));
       }

@@ -17,6 +17,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -93,6 +94,8 @@ struct BatchExecutionEnv {
 
   std::function<bool(const ToolPreExecuteContext&, std::string& deny_reason)> approval_cb;
   std::function<std::shared_ptr<IExecutionWorld>()> resolve_world;
+  // 当前执行世界主机（nullopt=本地）不允许时返回 rc.1 拒绝文本；为空表示未启用门禁。
+  std::function<std::optional<std::string>(std::optional<std::string_view>)> host_denial;
   std::function<Result<compat::SessionSeq>(compat::SessionEvent)> append_event;
   std::function<void(const StreamUpdate&)> emit_stream;
 };
