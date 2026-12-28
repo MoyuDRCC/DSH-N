@@ -4,6 +4,7 @@
 #include "compat/credentials.h"
 #include "proto/mcp_oauth.h"
 #include "proto/mcp_oauth_session.h"
+#include "proto/mcp_config_importer.h"
 
 #include <atomic>
 #include <chrono>
@@ -34,6 +35,10 @@
 #  include <sys/socket.h>
 #  include <unistd.h>
 #endif
+
+#include "common/test_harness.h"
+
+namespace proto = dsh::proto;
 
 namespace {
 
@@ -869,6 +874,290 @@ void testMcpOAuthPassiveResolutionAndRefresh() {
   CHECK(kept_client.ok() && kept_client.value().has_value());
 }
 
+// -----------------------------------------------------------------------------
+// 6. Antigravity 第五来源：定位、空文件、字段白名单与类型阻断、跨源冲突与已持有跳过
+// -----------------------------------------------------------------------------
+void testMcpImporterAntigravityAndHeldSkip() {
+  using proto::McpImportSource;
+  TempDir tmp;
+  const auto ag_path = tmp.path / "antigravity_mcp_config.json";
+  const auto missing = tmp.path / "missing_config.json";
+
+  auto path_utf8 = [](const std::filesystem::path& p) {
+#if defined(_WIN32)
+    return dsh::utf::wideToUtf8(p.wstring());
+#else
+    return p.string();
+#endif
+  };
+  auto expected_ag_path = [](const std::filesystem::path& base) {
+    return std::filesystem::absolute(base / ".gemini" / "config" / "mcp_config.json").lexically_normal();
+  };
+
+  // 1) 定位：HOME 优先，其次 USERPROFILE，最后回退用户主目录；不读 Antigravity 专属变量
+  const auto home_named = tmp.path / "home_named";
+  const auto profile = tmp.path / "profile";
+  {
+    dsh::test::ScopedEnvVar home_var("HOME", path_utf8(home_named));
+    dsh::test::ScopedEnvVar up_var("USERPROFILE", path_utf8(profile));
+    dsh::test::ScopedEnvVar codex_var("CODEX_HOME", path_utf8(tmp.path / "codex"));
+    CHECK(proto::locateExternalMcpConfig(McpImportSource::Antigravity) == expected_ag_path(home_named));
+  }
+  {
+    dsh::test::ScopedEnvVar home_var("HOME", " \t");
+    dsh::test::ScopedEnvVar up_var("USERPROFILE", path_utf8(profile));
+    CHECK(proto::locateExternalMcpConfig(McpImportSource::Antigravity) == expected_ag_path(profile));
+  }
+  {
+    const auto dsh_home = tmp.path / "home_fallback_dsh";
+    dsh::test::ScopedEnvVar dsh_var("DSH_HOME", path_utf8(dsh_home));
+    dsh::test::ScopedEnvVar home_var("HOME", "");
+    dsh::test::ScopedEnvVar up_var("USERPROFILE", " ");
+    CHECK(proto::locateExternalMcpConfig(McpImportSource::Antigravity) ==
+          expected_ag_path(dsh_home.parent_path()));
+  }
+
+  auto scan_ag = [&](std::string_view text) {
+    writeTextFile(ag_path, text);
+    return proto::discoverAllExternalMcpServers({}, {}, "hmac-key", missing, missing, missing, missing, ag_path);
+  };
+  auto scan_entries = [&](std::string_view entries) {
+    return scan_ag(std::string("{\"mcpServers\":{") + std::string(entries) + "}}");
+  };
+
+  // 2) 空文件与无服务器文档合法为 0 项；非法 JSON 或非对象文档归语法错误且严格脱敏
+  for (const std::string_view text : {std::string_view(""), std::string_view(" \n\t"),
+                                      std::string_view("\xEF\xBB\xBF \n"), std::string_view("{}"),
+                                      std::string_view(R"({"plugins":{}})"),
+                                      std::string_view(R"({"mcpServers":null})"),
+                                      std::string_view(R"({"mcpServers":{}})")}) {
+    const auto scan = scan_ag(text);
+    CHECK(scan.antigravity.state == proto::McpImportFileState::Read);
+    CHECK(scan.antigravity.items.empty() && scan.antigravity.resolved.empty());
+    CHECK(scan.antigravity.held_count == 0);
+  }
+  for (const std::string_view text : {std::string_view(R"({ "mcpServers": )"), std::string_view("[]"),
+                                      std::string_view("null"), std::string_view(R"({"mcpServers":[]})"),
+                                      std::string_view(R"({"mcpServers":"x"})")}) {
+    const auto scan = scan_ag(text);
+    CHECK(scan.antigravity.state == proto::McpImportFileState::UnreadableSyntax);
+    CHECK(scan.antigravity.access_error.empty());
+    CHECK(scan.antigravity.items.empty() && scan.antigravity.resolved.empty());
+  }
+  {
+    const auto scan = scan_ag("\xEF\xBB\xBF{\"mcpServers\":{\"docs\":{\"command\":\"npx\"}}}");
+    CHECK(scan.antigravity.state == proto::McpImportFileState::Read);
+    CHECK(scan.antigravity.items.size() == 1 && scan.antigravity.items[0].importable() &&
+          scan.antigravity.items[0].transport == "stdio");
+  }
+
+  // 3) command 优先于 URL，url 优先于 serverUrl；白名单之外字段（env/headers/oauth 等）不泄露
+  const auto mixed = scan_ag(R"JSON({
+    "mcpServers": {
+      "files": {
+        "command": "npx",
+        "args": ["-y", "server-filesystem", "/tmp"],
+        "cwd": "/work/app",
+        "env": {"MODE": "fast", "API_TOKEN": "literal-token"},
+        "disabledTools": ["write_file"],
+        "timeoutSeconds": 60
+      },
+      "docs": {
+        "url": "https://docs.example/mcp",
+        "headers": {"Authorization": "Bearer abc123"},
+        "oauth": {"clientId": "client-1", "clientSecret": "s-live-secret"},
+        "authProviderType": "google_credentials"
+      },
+      "wiki": {"serverUrl": "https://wiki.example/mcp", "disabled": true},
+      "both": {"url": "https://docs.example/mcp", "serverUrl": "https://wiki.example/mcp"},
+      "cmd_both": {"command": "npx", "url": "https://docs.example/mcp", "serverUrl": "https://wiki.example/mcp"}
+    }
+  })JSON");
+  CHECK(mixed.antigravity.state == proto::McpImportFileState::Read);
+  CHECK(mixed.antigravity.items.size() == 5 && mixed.antigravity.resolved.size() == 5);
+  if (mixed.antigravity.items.size() == 5 && mixed.antigravity.resolved.size() == 5) {
+    const char* names[] = {"files", "docs", "wiki", "both", "cmd_both"};
+    for (size_t i = 0; i < 5; ++i) CHECK(mixed.antigravity.items[i].name == names[i]);
+
+    const auto& f = mixed.antigravity.resolved[0];
+    CHECK(f.preview.importable() && f.preview.source == McpImportSource::Antigravity &&
+          f.preview.transport == "stdio");
+    CHECK(f.preview.stdio_command_line == "npx -y server-filesystem /tmp");
+    CHECK(f.draft.has_value());
+    if (f.draft) {
+      CHECK(f.draft->command == "npx" && f.draft->args.size() == 3 && f.draft->args[2] == "/tmp");
+      CHECK(f.draft->cwd == "/work/app" && f.draft->auth == "none");
+    }
+    CHECK(f.server.has_value() && f.server->env.empty() && f.server->headers.empty());
+
+    const auto& d = mixed.antigravity.resolved[1];
+    CHECK(d.preview.importable() && d.preview.transport == "streamable-http");
+    CHECK(d.draft.has_value() && d.draft->url == "https://docs.example/mcp");
+    CHECK(d.server.has_value() && d.server->headers.empty() && d.server->env.empty());
+
+    CHECK(mixed.antigravity.items[2].in_source_disabled);
+    CHECK(mixed.antigravity.items[2].importable() &&
+          mixed.antigravity.resolved[2].draft.has_value() &&
+          mixed.antigravity.resolved[2].draft->url == "https://wiki.example/mcp");
+    CHECK(mixed.antigravity.resolved[3].draft.has_value() &&
+          mixed.antigravity.resolved[3].draft->url == "https://docs.example/mcp");
+    CHECK(mixed.antigravity.items[4].transport == "stdio" &&
+          mixed.antigravity.resolved[4].draft.has_value() &&
+          mixed.antigravity.resolved[4].draft->command == "npx" &&
+          mixed.antigravity.resolved[4].draft->args.empty() &&
+          mixed.antigravity.resolved[4].draft->cwd.empty());
+  }
+
+  // 4) 字段类型错误按读取顺序记录首个错误字段；blocked 条目强制未停用
+  struct BlockCase {
+    const char* entry;
+    const char* detail;
+  };
+  const BlockCase blocked_cases[] = {
+      {R"JSON("docs":{})JSON", "command"},
+      {R"JSON("docs":{"disabled":true})JSON", "command"},
+      {R"JSON("docs":{"command":["npx"]})JSON", "command"},
+      {R"JSON("docs":{"command":5,"url":"https://docs.example/mcp"})JSON", "command"},
+      {R"JSON("docs":{"url":["x"]})JSON", "url"},
+      {R"JSON("docs":{"url":5,"serverUrl":"https://docs.example/mcp"})JSON", "url"},
+      {R"JSON("docs":{"serverUrl":5})JSON", "serverUrl"},
+      {R"JSON("docs":{"url":"https://docs.example/mcp","disabled":0})JSON", "disabled"},
+      {R"JSON("docs":{"command":"npx","args":"x"})JSON", "args"},
+      {R"JSON("docs":{"command":"npx","args":["x",5]})JSON", "args"},
+      {R"JSON("docs":{"command":"npx","cwd":5})JSON", "cwd"},
+      {R"JSON("docs":{"command":"npx","disabled":"yes","args":5})JSON", "disabled"},
+      {R"JSON("docs":"npx")JSON", "mcpServers.docs"},
+      {R"JSON("docs":["npx"])JSON", "mcpServers.docs"},
+      {R"JSON("docs":null)JSON", "mcpServers.docs"},
+  };
+  for (const auto& c : blocked_cases) {
+    const auto scan = scan_entries(c.entry);
+    CHECK(scan.antigravity.state == proto::McpImportFileState::Read);
+    CHECK(scan.antigravity.items.size() == 1);
+    if (scan.antigravity.items.size() == 1) {
+      const auto& item = scan.antigravity.items[0];
+      CHECK(item.name == "docs" && !item.importable());
+      CHECK(item.blocked.has_value());
+      if (item.blocked) {
+        CHECK(item.blocked->kind == "entry");
+        CHECK(item.blocked->detail == c.detail);
+      }
+      CHECK(!item.in_source_disabled);
+    }
+  }
+
+  // 5) 未被读取的备选字段类型错误不阻断：command 优先时忽略 url/serverUrl，url 有效时忽略 serverUrl
+  struct ValidCase {
+    const char* entry;
+    const char* transport;
+    const char* url;
+  };
+  const ValidCase valid_cases[] = {
+      {R"JSON("docs":{"command":"npx","url":5})JSON", "stdio", ""},
+      {R"JSON("docs":{"command":"npx","serverUrl":5})JSON", "stdio", ""},
+      {R"JSON("docs":{"url":"https://docs.example/mcp","serverUrl":5})JSON", "streamable-http",
+       "https://docs.example/mcp"},
+      {R"JSON("docs":{"serverUrl":"https://wiki.example/mcp","disabled":false})JSON", "streamable-http",
+       "https://wiki.example/mcp"},
+  };
+  for (const auto& c : valid_cases) {
+    const auto scan = scan_entries(c.entry);
+    CHECK(scan.antigravity.items.size() == 1);
+    if (scan.antigravity.items.size() == 1) {
+      CHECK(scan.antigravity.items[0].importable() && scan.antigravity.items[0].transport == c.transport);
+      CHECK(scan.antigravity.resolved.size() == 1 && scan.antigravity.resolved[0].draft.has_value());
+      if (scan.antigravity.resolved.size() == 1 && scan.antigravity.resolved[0].draft) {
+        CHECK(scan.antigravity.resolved[0].draft->url == c.url);
+      }
+    }
+  }
+
+  // 6) 已持有跳过：同名且核心连接字段一致的可编辑行不入列表并计入 held_count；核心字段不同仍参与撞名阻断
+  writeTextFile(ag_path, R"JSON({"mcpServers":{
+    "files":{"command":"npx","args":["-y","server-filesystem","/tmp"],"cwd":"/work/app"},
+    "docs":{"url":"https://docs.example/mcp"},
+    "changed":{"command":"node"}
+  }})JSON");
+  dsh::compat::McpServerConfig held_files;
+  held_files.name = "Files";
+  held_files.transport = "stdio";
+  held_files.command = "npx";
+  held_files.args = {"-y", "server-filesystem", "/tmp"};
+  held_files.cwd = "/work/app";
+  dsh::compat::McpServerConfig held_docs;
+  held_docs.name = "docs";
+  held_docs.transport = "streamable-http";
+  held_docs.url = "https://docs.example/mcp";
+  dsh::compat::McpServerConfig changed_row;
+  changed_row.name = "changed";
+  changed_row.transport = "stdio";
+  changed_row.command = "other";
+  const auto held_scan = proto::discoverAllExternalMcpServers(
+      {held_files, held_docs, changed_row}, {}, "hmac-key", missing, missing, missing, missing, ag_path);
+  CHECK(held_scan.antigravity.state == proto::McpImportFileState::Read);
+  CHECK(held_scan.antigravity.held_count == 2);
+  CHECK(held_scan.antigravity.items.size() == 1 && held_scan.antigravity.resolved.size() == 1);
+  if (held_scan.antigravity.items.size() == 1) {
+    const auto& item = held_scan.antigravity.items[0];
+    CHECK(item.name == "changed" && !item.importable() && item.blocked.has_value());
+    if (item.blocked) {
+      CHECK(item.blocked->kind == "name-taken" && item.blocked->detail == "changed");
+    }
+  }
+
+  // 7) 跨源同名冲突与默认勾选：Codex 先占用默认项，Antigravity 同名项标冲突且不默认勾选
+  const auto codex_path = tmp.path / "codex.toml";
+  writeTextFile(codex_path,
+                "[mcp_servers.shared_srv]\n"
+                "command = \"npx\"\n"
+                "args = [\"-y\", \"@demo/srv\"]\n"
+                "[mcp_servers.codex_only]\n"
+                "command = \"node\"\n");
+  writeTextFile(ag_path, R"JSON({
+    "mcpServers": {
+      "shared_srv": {"url": "https://docs.example/mcp"},
+      "antigravity_only": {"serverUrl": "https://wiki.example/mcp"},
+      "off_srv": {"command": "node", "disabled": true},
+      "bad_srv": {"url": 5}
+    }
+  })JSON");
+  const auto all_scan = proto::discoverAllExternalMcpServers(
+      {}, {}, "hmac-key", codex_path, tmp.path / "missing_claude.json", tmp.path / "missing_kimi.json",
+      tmp.path / "missing_zcode.json", ag_path);
+  CHECK(all_scan.codex.state == proto::McpImportFileState::Read);
+  CHECK(all_scan.antigravity.state == proto::McpImportFileState::Read);
+  auto find_preview = [](const proto::McpImportSourceScan& s,
+                         std::string_view name) -> const proto::McpImportPreviewItem* {
+    for (const auto& item : s.items) {
+      if (item.name == name) return &item;
+    }
+    return nullptr;
+  };
+  const auto* cx_shared = find_preview(all_scan.codex, "shared_srv");
+  CHECK(cx_shared != nullptr);
+  if (cx_shared) CHECK(cx_shared->same_name_conflict && cx_shared->default_selected);
+  const auto* ag_shared = find_preview(all_scan.antigravity, "shared_srv");
+  CHECK(ag_shared != nullptr);
+  if (ag_shared) {
+    CHECK(ag_shared->same_name_conflict && !ag_shared->default_selected);
+    CHECK(ag_shared->source == McpImportSource::Antigravity);
+    CHECK(ag_shared->id == R"JSON(["antigravity",null,"shared_srv"])JSON");
+  }
+  CHECK(proto::mcpImportSourceName(McpImportSource::Antigravity) == "antigravity");
+  const auto* ag_only = find_preview(all_scan.antigravity, "antigravity_only");
+  CHECK(ag_only != nullptr);
+  if (ag_only) CHECK(ag_only->importable() && !ag_only->same_name_conflict && ag_only->default_selected);
+  const auto* ag_off = find_preview(all_scan.antigravity, "off_srv");
+  CHECK(ag_off != nullptr);
+  if (ag_off) CHECK(ag_off->importable() && ag_off->in_source_disabled && !ag_off->default_selected);
+  const auto* ag_bad = find_preview(all_scan.antigravity, "bad_srv");
+  CHECK(ag_bad != nullptr);
+  if (ag_bad) {
+    CHECK(!ag_bad->importable() && ag_bad->blocked.has_value() && ag_bad->blocked->detail == "url" &&
+          !ag_bad->default_selected);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -882,6 +1171,7 @@ int main() {
   testMcpOAuthMetadataDiscoveryAndClientKeyIsolation();
   testMcpOAuthInteractiveSessionStateMachine();
   testMcpOAuthPassiveResolutionAndRefresh();
+  testMcpImporterAntigravityAndHeldSkip();
 
 #if defined(_WIN32)
   WSACleanup();

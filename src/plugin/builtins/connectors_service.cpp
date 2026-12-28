@@ -466,6 +466,7 @@ Result<ConnectorsSnapshot> ConnectorsService::setServerEnabled(std::string_view 
   return res;
 }
 
+// 扫描全部 5 个外部工具配置（Codex / Claude Code / Kimi Code / ZCode / Antigravity）
 Result<proto::McpImportAllScan> ConnectorsService::scanImports() {
   auto snap_res = snapshot();
   if (!snap_res) return snap_res.error();
@@ -485,7 +486,7 @@ Result<std::vector<McpImportItemOutcome>> ConnectorsService::importServers(
       return makeRefused("custom MCP servers require ConfigStore, CredentialStore, and McpManagerService");
     }
 
-    // 锁内单次读取磁盘快照与 4 路外部配置，避免导入 K 个服务器时重复磁盘解析 K 遍（同时保留逐项 HMAC 与实时重名复核）
+    // 锁内单次读取磁盘快照与 5 路外部配置，避免导入 K 个服务器时重复磁盘解析 K 遍（同时保留逐项 HMAC 与实时重名复核）
     auto init_snap = loadSnapshotFromDiskLocked();
     if (!init_snap) {
       for (const auto& pick : picks) {
@@ -507,7 +508,8 @@ Result<std::vector<McpImportItemOutcome>> ConnectorsService::importServers(
       if (const auto* r = findIn(rescan.codex)) return r;
       if (const auto* r = findIn(rescan.claude_code)) return r;
       if (const auto* r = findIn(rescan.kimi_code)) return r;
-      return findIn(rescan.zcode);
+      if (const auto* r = findIn(rescan.zcode)) return r;
+      return findIn(rescan.antigravity);
     };
 
     // 锁内直接在内存中推进 cur_snap（由 saveServerLocked 返回最新快照），避免每项重复读盘与冗余重检官方名

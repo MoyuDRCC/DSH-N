@@ -20,6 +20,7 @@ namespace {
 
 using importer_detail::FoundRawServer;
 using importer_detail::ParseAdapterResult;
+using importer_detail::parseAntigravityJsonRaw;
 using importer_detail::parseClaudeCodeJsonRaw;
 using importer_detail::parseCodexTomlRaw;
 using importer_detail::parseKimiCodeJsonRaw;
@@ -42,12 +43,21 @@ std::string inheritedEnvUtf8(const char* name) {
 
 std::filesystem::path userHomeDir() {
 #if defined(_WIN32)
-  const std::string up = inheritedEnvUtf8("USERPROFILE");
+  const std::string up = trimAsciiWhitespace(inheritedEnvUtf8("USERPROFILE"));
   if (!up.empty()) return std::filesystem::path(utf::utf8ToWide(up));
 #endif
-  const std::string h = inheritedEnvUtf8("HOME");
+  const std::string h = trimAsciiWhitespace(inheritedEnvUtf8("HOME"));
   if (!h.empty()) return std::filesystem::path(utf::utf8ToWide(h));
   return compat::resolveDshHome().parent_path();
+}
+
+// 先取 HOME，再取 USERPROFILE，均缺省时回退用户主目录
+std::filesystem::path envUserHome() {
+  const std::string env_home = trimAsciiWhitespace(inheritedEnvUtf8("HOME"));
+  if (!env_home.empty()) return std::filesystem::path(utf::utf8ToWide(env_home));
+  const std::string env_up = trimAsciiWhitespace(inheritedEnvUtf8("USERPROFILE"));
+  if (!env_up.empty()) return std::filesystem::path(utf::utf8ToWide(env_up));
+  return userHomeDir();
 }
 
 std::filesystem::path resolveAbsolutePath(const std::filesystem::path& p) {
@@ -299,6 +309,7 @@ McpImportSourceScan scanSingleSourceFile(
     case McpImportSource::ClaudeCode: parsed = parseClaudeCodeJsonRaw(raw_text); break;
     case McpImportSource::KimiCode: parsed = parseKimiCodeJsonRaw(raw_text); break;
     case McpImportSource::ZCode: parsed = parseZCodeJsonRaw(raw_text); break;
+    case McpImportSource::Antigravity: parsed = parseAntigravityJsonRaw(raw_text); break;
   }
   if (!parsed.syntax_ok) {
     // 严格脱敏：绝不附带解析器原文片段（可能含明文凭据）
@@ -348,6 +359,7 @@ std::string_view mcpImportSourceName(McpImportSource source) noexcept {
     case McpImportSource::ClaudeCode: return "claude-code";
     case McpImportSource::KimiCode: return "kimi-code";
     case McpImportSource::ZCode: return "zcode";
+    case McpImportSource::Antigravity: return "antigravity";
   }
   return "codex";
 }
@@ -376,14 +388,11 @@ std::filesystem::path locateExternalMcpConfig(McpImportSource source) {
       return resolveAbsolutePath(userHomeDir() / L".kimi-code" / L"mcp.json");
     }
     case McpImportSource::ZCode: {
-      // 优先按 HOME，其次 USERPROFILE，最后回退系统用户主目录定位 .zcode/cli/config.json
-      const std::string env_home = trimAsciiWhitespace(inheritedEnvUtf8("HOME"));
-      const std::string env_up = trimAsciiWhitespace(inheritedEnvUtf8("USERPROFILE"));
-      const std::filesystem::path base =
-          !env_home.empty()
-              ? std::filesystem::path(utf::utf8ToWide(env_home))
-              : (!env_up.empty() ? std::filesystem::path(utf::utf8ToWide(env_up)) : userHomeDir());
-      return resolveAbsolutePath(base / L".zcode" / L"cli" / L"config.json");
+      return resolveAbsolutePath(envUserHome() / L".zcode" / L"cli" / L"config.json");
+    }
+    case McpImportSource::Antigravity: {
+      // 复用 ZCode 相同的 HOME / USERPROFILE 定位规则，没有 Antigravity 专属环境变量
+      return resolveAbsolutePath(envUserHome() / L".gemini" / L"config" / L"mcp_config.json");
     }
   }
   return resolveAbsolutePath(userHomeDir() / L".codex" / L"config.toml");
@@ -396,7 +405,8 @@ McpImportAllScan discoverAllExternalMcpServers(
     const std::filesystem::path& codex_override_path,
     const std::filesystem::path& claude_override_path,
     const std::filesystem::path& kimi_override_path,
-    const std::filesystem::path& zcode_override_path) {
+    const std::filesystem::path& zcode_override_path,
+    const std::filesystem::path& antigravity_override_path) {
   const auto taken_holders = buildTakenHolders(existing_rows, reserved_official_names);
   std::unordered_map<std::string, bool> dir_exists_cache;
 
@@ -408,6 +418,9 @@ McpImportAllScan discoverAllExternalMcpServers(
       kimi_override_path.empty() ? locateExternalMcpConfig(McpImportSource::KimiCode) : kimi_override_path;
   const std::filesystem::path zcode_path =
       zcode_override_path.empty() ? locateExternalMcpConfig(McpImportSource::ZCode) : zcode_override_path;
+  const std::filesystem::path antigravity_path = antigravity_override_path.empty()
+      ? locateExternalMcpConfig(McpImportSource::Antigravity)
+      : antigravity_override_path;
 
   McpImportAllScan result;
   result.codex = scanSingleSourceFile(McpImportSource::Codex, codex_path, existing_rows,
@@ -418,8 +431,10 @@ McpImportAllScan discoverAllExternalMcpServers(
                                           taken_holders, dir_exists_cache, hmac_key);
   result.zcode = scanSingleSourceFile(McpImportSource::ZCode, zcode_path, existing_rows,
                                       taken_holders, dir_exists_cache, hmac_key);
+  result.antigravity = scanSingleSourceFile(McpImportSource::Antigravity, antigravity_path, existing_rows,
+                                            taken_holders, dir_exists_cache, hmac_key);
 
-  // 统计跨全部 4 个来源可导入项的归一化名称频次（>= 2 标 same_name_conflict）并计算默认勾选态
+  // 统计跨全部 5 个来源可导入项的归一化名称频次（>= 2 标 same_name_conflict）并计算默认勾选态
   std::unordered_map<std::string, size_t> norm_counts;
   auto countScan = [&](const McpImportSourceScan& s) {
     for (const auto& item : s.items) {
@@ -430,6 +445,7 @@ McpImportAllScan discoverAllExternalMcpServers(
   countScan(result.claude_code);
   countScan(result.kimi_code);
   countScan(result.zcode);
+  countScan(result.antigravity);
 
   std::unordered_set<std::string> selected_norm_names;
   auto applyCrossSourceFlags = [&](McpImportSourceScan& s) {
@@ -455,6 +471,7 @@ McpImportAllScan discoverAllExternalMcpServers(
   applyCrossSourceFlags(result.claude_code);
   applyCrossSourceFlags(result.kimi_code);
   applyCrossSourceFlags(result.zcode);
+  applyCrossSourceFlags(result.antigravity);
   return result;
 }
 

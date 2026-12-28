@@ -306,7 +306,7 @@ void testMcpImporterKimiZcodeAndBom() {
       "}}}");
 
   auto scan = proto::discoverAllExternalMcpServers(
-      {}, {}, "hmac-test-key", codex_path, dir.path / "missing_claude.json", kimi_path, zcode_path);
+      {}, {}, "hmac-test-key", codex_path, dir.path / "missing_claude.json", kimi_path, zcode_path, dir.path / "missing_antigravity.json");
 
   DSH_CHECK(scan.codex.state == proto::McpImportFileState::Read);
   DSH_CHECK(scan.kimi_code.state == proto::McpImportFileState::Read);

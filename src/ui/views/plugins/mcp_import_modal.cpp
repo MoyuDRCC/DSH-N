@@ -93,8 +93,8 @@ std::string folderOfPath(std::string_view path) {
 
 template <typename Fn>
 void forEachScannedItem(const proto::McpImportAllScan& scan, Fn&& fn) {
-  const std::array<const proto::McpImportSourceScan*, 4> sources{
-      &scan.codex, &scan.claude_code, &scan.kimi_code, &scan.zcode};
+  const std::array<const proto::McpImportSourceScan*, 5> sources{
+      &scan.codex, &scan.claude_code, &scan.kimi_code, &scan.zcode, &scan.antigravity};
   for (const proto::McpImportSourceScan* s : sources) {
     if (s->state == proto::McpImportFileState::Read) {
       for (const auto& item : s->items) fn(item);
@@ -173,8 +173,8 @@ std::vector<ServerGroup> groupSourceItems(const proto::McpImportSourceScan& sour
 
 proto::McpImportSource resolveShownSource(const McpImportModalState& st) noexcept {
   if (st.active_tab.has_value()) return *st.active_tab;
-  const std::array<const proto::McpImportSourceScan*, 4> sources{
-      &st.scan.codex, &st.scan.claude_code, &st.scan.kimi_code, &st.scan.zcode};
+  const std::array<const proto::McpImportSourceScan*, 5> sources{
+      &st.scan.codex, &st.scan.claude_code, &st.scan.kimi_code, &st.scan.zcode, &st.scan.antigravity};
   for (const auto* s : sources) {
     if (s->state == proto::McpImportFileState::Read && !s->items.empty()) {
       return s->source;
@@ -781,9 +781,10 @@ void renderMcpImportModal(const std::shared_ptr<AppController>& ctrl,
                       {"claude-code", L"Claude Code", false},
                       {"kimi-code", L"Kimi Code", false},
                       {"zcode", L"ZCode", false},
+                      {"antigravity", L"Antigravity", false},
                   };
                   const std::string_view active_key = proto::mcpImportSourceName(shown);
-                  // 使 4 来源分段滑块贴齐弹窗内容区全宽，消除右侧视觉留白
+                  // 使 5 来源分段滑块贴齐弹窗内容区全宽，消除右侧视觉留白
                   const float slider_w = std::max(280.f, dialog_w - 48.f);
                   el::ui::Row(el::Mod().fillMaxWidth(), [&]() {
                     renderDshSegmentedSlider(
@@ -793,18 +794,20 @@ void renderMcpImportModal(const std::shared_ptr<AppController>& ctrl,
                           if (next_key == "claude-code") st->active_tab = proto::McpImportSource::ClaudeCode;
                           else if (next_key == "kimi-code") st->active_tab = proto::McpImportSource::KimiCode;
                           else if (next_key == "zcode") st->active_tab = proto::McpImportSource::ZCode;
+                          else if (next_key == "antigravity") st->active_tab = proto::McpImportSource::Antigravity;
                           else st->active_tab = proto::McpImportSource::Codex;
                           ctrl->requestRecompose();
                         },
                         slider_w, importing);
                   });
 
-                  // 同格叠放 4 个来源面板，切换来源时锁定最大高度杜绝弹窗跳动
+                  // 同格叠放 5 个来源面板，切换来源时锁定最大高度杜绝弹窗跳动
                   el::ui::Stack(el::Mod().fillMaxWidth(), [&]() {
                     renderSourcePanel(st->scan.codex, shown != proto::McpImportSource::Codex, open, st, ctrl, view, pal, panel_max_h);
                     renderSourcePanel(st->scan.claude_code, shown != proto::McpImportSource::ClaudeCode, open, st, ctrl, view, pal, panel_max_h);
                     renderSourcePanel(st->scan.kimi_code, shown != proto::McpImportSource::KimiCode, open, st, ctrl, view, pal, panel_max_h);
                     renderSourcePanel(st->scan.zcode, shown != proto::McpImportSource::ZCode, open, st, ctrl, view, pal, panel_max_h);
+                    renderSourcePanel(st->scan.antigravity, shown != proto::McpImportSource::Antigravity, open, st, ctrl, view, pal, panel_max_h);
                   });
                 });
               });

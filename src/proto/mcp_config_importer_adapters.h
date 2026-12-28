@@ -41,4 +41,7 @@ ParseAdapterResult parseKimiCodeJsonRaw(std::string_view raw_text);
 // 解析 ZCode config.json：白名单提取 mcp.servers，兼容 enabled/enable 与 http/remote/streamableHttp
 ParseAdapterResult parseZCodeJsonRaw(std::string_view raw_text);
 
+// 解析 Antigravity mcp_config.json：空文件视为 0 项，白名单提取 mcpServers 的 command/args/cwd、url/serverUrl 与 disabled
+ParseAdapterResult parseAntigravityJsonRaw(std::string_view raw_text);
+
 }  // namespace dsh::proto::importer_detail

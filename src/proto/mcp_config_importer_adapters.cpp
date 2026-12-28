@@ -580,8 +580,9 @@ ParseAdapterResult parseCodexTomlRaw(std::string_view raw_text) {
 }
 
 // JSON 外部配置适配器共用的安全字段读取器（仅提取白名单标量与字符串数组，显式 null/异型记入首个错误字段）
-struct JsonServerFields {
-  const nlohmann::json& entry;
+template <typename Json>
+struct JsonServerFieldsT {
+  const Json& entry;
   std::string bad;
 
   std::optional<std::string> text(const char* key) {
@@ -623,6 +624,8 @@ struct JsonServerFields {
     return out;
   }
 };
+
+using JsonServerFields = JsonServerFieldsT<nlohmann::json>;
 
 ParseAdapterResult parseClaudeCodeJsonRaw(std::string_view raw_text) {
   ParseAdapterResult out;
@@ -874,6 +877,70 @@ ParseAdapterResult parseZCodeJsonRaw(std::string_view raw_text) {
       item.blocked = McpImportBlock{"transport", *type, {}};
     }
 
+    if (item.blocked.has_value()) item.disabled = false;
+    out.servers.push_back(std::move(item));
+  }
+  return out;
+}
+
+ParseAdapterResult parseAntigravityJsonRaw(std::string_view raw_text) {
+  ParseAdapterResult out;
+  const std::string text(utf::stripUtf8Bom(raw_text));
+  // Antigravity 创建空文件；仅含空白（含 BOM）时视为合法的 0 项配置
+  if (trimAsciiWhitespace(text).empty()) return out;
+
+  nlohmann::ordered_json doc;
+  try {
+    doc = nlohmann::ordered_json::parse(text);
+  } catch (...) {
+    out.syntax_ok = false;
+    return out;
+  }
+  if (!doc.is_object()) {
+    out.syntax_ok = false;
+    return out;
+  }
+  if (!doc.contains("mcpServers") || doc["mcpServers"].is_null()) return out;
+  const auto& servers = doc["mcpServers"];
+  if (!servers.is_object()) {
+    out.syntax_ok = false;
+    return out;
+  }
+
+  // 保持文件中的条目顺序；command 优先于 URL，url 优先于 serverUrl，disabled 最先读取
+  for (const auto& [name, entry] : servers.items()) {
+    FoundRawServer item;
+    item.name = name;
+    if (!entry.is_object()) {
+      item.blocked = McpImportBlock{"entry", "mcpServers." + name, {}};
+      out.servers.push_back(std::move(item));
+      continue;
+    }
+
+    JsonServerFieldsT<nlohmann::ordered_json> fields{entry, {}};
+    item.disabled = fields.flag("disabled") == true;
+    auto command = fields.text("command");
+    if (command.has_value()) {
+      auto args = fields.list("args");
+      auto cwd = fields.text("cwd").value_or("");
+      if (!fields.bad.empty()) {
+        item.blocked = McpImportBlock{"entry", fields.bad, {}};
+      } else {
+        item.transport = "stdio";
+        item.command = std::move(*command);
+        item.args = std::move(args);
+        item.cwd = std::move(cwd);
+      }
+    } else {
+      auto url = fields.text("url");
+      if (!url.has_value()) url = fields.text("serverUrl");
+      if (!url.has_value() || !fields.bad.empty()) {
+        item.blocked = McpImportBlock{"entry", !fields.bad.empty() ? fields.bad : std::string("command"), {}};
+      } else {
+        item.transport = "streamable-http";
+        item.url = std::move(*url);
+      }
+    }
     if (item.blocked.has_value()) item.disabled = false;
     out.servers.push_back(std::move(item));
   }
