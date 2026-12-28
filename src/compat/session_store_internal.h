@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compat/session_store.h"
+#include "compat/session_flush_notifier.h"
 
 #include "base/crypto.h"
 #include "base/log.h"
@@ -13,12 +14,14 @@
 #include <array>
 #include <chrono>
 #include <fstream>
+#include <unordered_set>
 
 #if defined(_WIN32)
 #  include <malloc.h>
 #  include <windows.h>
 #else
 #  include <fcntl.h>
+#  include <sys/stat.h>
 #  include <unistd.h>
 #endif
 
@@ -129,6 +132,41 @@ inline int64_t fileTimeToMs(std::filesystem::file_time_type ft) {
   return sys.time_since_epoch().count();
 }
 
+// opaque 变更令牌：文件身份 + 大小 + 纳秒写/变更时间，仅比较、不落盘。
+inline std::string fileRevisionOpaque(const std::filesystem::path& raw_path) {
+  const auto path = toNativeLongPath(raw_path);
+#if defined(_WIN32)
+  HANDLE h = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return {};
+  BY_HANDLE_FILE_INFORMATION basic{};
+  const bool ok = GetFileInformationByHandle(h, &basic) != 0;
+  CloseHandle(h);
+  if (!ok) return {};
+  const uint64_t dev = static_cast<uint64_t>(basic.dwVolumeSerialNumber);
+  const uint64_t ino = (static_cast<uint64_t>(basic.nFileIndexHigh) << 32) | basic.nFileIndexLow;
+  const uint64_t size = (static_cast<uint64_t>(basic.nFileSizeHigh) << 32) | basic.nFileSizeLow;
+  const uint64_t mtime_ns = (static_cast<uint64_t>(basic.ftLastWriteTime.dwHighDateTime) << 32 |
+                             basic.ftLastWriteTime.dwLowDateTime) * 100ULL;
+  const uint64_t ctime_ns = (static_cast<uint64_t>(basic.ftCreationTime.dwHighDateTime) << 32 |
+                             basic.ftCreationTime.dwLowDateTime) * 100ULL;
+  return std::to_string(dev) + ":" + std::to_string(ino) + ":" + std::to_string(size) + ":" +
+         std::to_string(mtime_ns) + ":" + std::to_string(ctime_ns);
+#else
+  struct stat st{};
+  if (::stat(path.c_str(), &st) != 0) return {};
+  const uint64_t mtime_ns = static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ULL +
+                            static_cast<uint64_t>(st.st_mtim.tv_nsec);
+  const uint64_t ctime_ns = static_cast<uint64_t>(st.st_ctim.tv_sec) * 1000000000ULL +
+                            static_cast<uint64_t>(st.st_ctim.tv_nsec);
+  return std::to_string(static_cast<uint64_t>(st.st_dev)) + ":" +
+         std::to_string(static_cast<uint64_t>(st.st_ino)) + ":" +
+         std::to_string(static_cast<uint64_t>(st.st_size)) + ":" + std::to_string(mtime_ns) +
+         ":" + std::to_string(ctime_ns);
+#endif
+}
+
 struct LatestGenerationEntry {
   int version = 0;
   std::filesystem::path path;
@@ -224,3 +262,46 @@ inline Result<SessionSummary> readHeaderImpl(const std::filesystem::path& log_pa
 }
 
 }  // namespace dsh::compat::session_store_detail
+
+namespace dsh::compat {
+
+// 进程内会话写占用令牌；析构自动从共享表移除，保证删除预留与写入互斥。
+struct SessionWriteClaim {
+  std::shared_ptr<SessionStoreSharedState> shared;
+  std::string session_id;
+  ~SessionWriteClaim();
+};
+
+// 同一 SessionStore 实例共享的运行时状态：通知合并器 + 进程内写占用表，均不落盘。
+struct SessionStoreSharedState {
+  SessionFlushNotifier notifier;
+
+  std::shared_ptr<SessionWriteClaim> tryClaim(
+      const std::string& session_id, const std::shared_ptr<SessionStoreSharedState>& self) {
+    std::scoped_lock lk(claims_mu);
+    if (!active_claims.insert(session_id).second) return nullptr;
+    auto claim = std::make_shared<SessionWriteClaim>();
+    claim->shared = self;
+    claim->session_id = session_id;
+    return claim;
+  }
+
+  void releaseClaim(const std::string& session_id) {
+    std::scoped_lock lk(claims_mu);
+    active_claims.erase(session_id);
+  }
+
+  bool isClaimed(const std::string& session_id) const {
+    std::scoped_lock lk(claims_mu);
+    return active_claims.contains(session_id);
+  }
+
+  mutable std::mutex claims_mu;
+  std::unordered_set<std::string> active_claims;
+};
+
+inline SessionWriteClaim::~SessionWriteClaim() {
+  if (shared) shared->releaseClaim(session_id);
+}
+
+}  // namespace dsh::compat

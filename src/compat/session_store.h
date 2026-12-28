@@ -1,6 +1,7 @@
 #pragma once
 
 #include "base/result.h"
+#include "base/event_bus.h"
 #include "compat/locks.h"
 #include "compat/paths.h"
 #include "compat/session_types.h"
@@ -18,6 +19,9 @@
 #include <vector>
 
 namespace dsh::compat {
+
+struct SessionStoreSharedState;
+struct SessionWriteClaim;
 
 // 单轮在磁盘日志中的事件与帧边界元数据（用于自适应尾窗预算与 O(页) 精准按轮解码）
 struct LogTurnIndexEntry {
@@ -76,27 +80,35 @@ struct ScanSessionMeta {
   size_t committed_bytes = 0;
 };
 
+// 持久化快照：header 之外的 revision 为跨实例/重启可比较的 opaque 变更令牌，不落盘。
+struct SessionPersistenceSnapshot {
+  SessionHeader header;
+  std::string revision;
+  uint64_t size_bytes = 0;
+  std::filesystem::path log_path;
+};
+
 // 已持有 Protocol B 写租约的活跃会话写句柄
 class SessionWriteHandle {
 public:
   SessionWriteHandle() = default;
-  ~SessionWriteHandle() = default;
+  ~SessionWriteHandle();
   SessionWriteHandle(const SessionWriteHandle&) = delete;
   SessionWriteHandle& operator=(const SessionWriteHandle&) = delete;
-  SessionWriteHandle(SessionWriteHandle&&) noexcept = default;
-  SessionWriteHandle& operator=(SessionWriteHandle&&) noexcept = default;
+  SessionWriteHandle(SessionWriteHandle&& other) noexcept;
+  SessionWriteHandle& operator=(SessionWriteHandle&& other) noexcept;
 
   const SessionHeader& header() const noexcept { return header_; }
   const std::filesystem::path& logPath() const noexcept { return log_path_; }
   SessionSeq nextSeq() const noexcept { return next_seq_; }
-  bool valid() const noexcept { return lease_.held(); }
+  bool valid() const noexcept { return lease_.held() && claim_ != nullptr; }
 
   // 校验 seq 连续性并以多帧带校验和 Zstd 原子追加到日志
   Result<void> appendEvents(const std::vector<SessionEvent>& events);
   // 将大批量种子事件在内存中按轮次/字节预算压缩为多个独立 Zstd 帧后单次持久化刷盘，兼顾 O(页) 随机读与写盘吞吐
   Result<void> appendEventsChunked(std::span<const SessionEvent> events);
 
-  void close() noexcept { lease_.release(); }
+  void close() noexcept;
 
 private:
   friend class SessionStore;
@@ -105,6 +117,8 @@ private:
   LogCompression compression_ = LogCompression::Zstd;
   SessionWriteLease lease_;
   SessionSeq next_seq_ = 0;
+  std::shared_ptr<SessionStoreSharedState> shared_;
+  std::shared_ptr<SessionWriteClaim> claim_;
 };
 
 // $DSH_HOME/sessions 读写存储引擎（完全兼容 dsh session-persistence-jsonl）
@@ -112,8 +126,21 @@ class SessionStore {
 public:
   explicit SessionStore(std::filesystem::path sessions_root,
                         LogCompression default_compression = LogCompression::Zstd);
+  ~SessionStore();
+  SessionStore(const SessionStore&) = delete;
+  SessionStore& operator=(const SessionStore&) = delete;
 
   const std::filesystem::path& root() const noexcept { return root_; }
+
+  // 逻辑存储跨实例/重启的稳定身份：JSON 数组串 ["jsonl", 绝对根路径]，仅运行时使用。
+  std::string persistenceId() const;
+  // 订阅合并后的持久化变更通知；返回的订阅析构时自动退订。
+  dsh::Subscription subscribeFlushed(std::function<void(const std::vector<std::string>&)> listener);
+  // 立即派发合并窗口中挂起的持久化变更通知。
+  void drainFlushed();
+  // 点查/列举带 opaque revision 的持久化快照，供派生缓存比较，不打开或拥有会话。
+  Result<std::optional<SessionPersistenceSnapshot>> statSession(std::string_view session_id) const;
+  Result<std::vector<SessionPersistenceSnapshot>> listSessionSnapshots() const;
 
   // 仅读取首帧 Header 快速列举所有会话（零全文件解压）
   Result<std::vector<SessionSummary>> listSessions() const;
@@ -214,6 +241,7 @@ private:
 
   std::filesystem::path root_;
   LogCompression compression_;
+  std::shared_ptr<SessionStoreSharedState> shared_;
   mutable std::mutex memo_mu_;
   mutable std::deque<MemoEntry> cold_memo_;  // 最多保留 2 槽位（COLD_LOG_MEMO_MAX_ENTRIES）
 };

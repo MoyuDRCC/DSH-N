@@ -13,6 +13,8 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <chrono>
+#include <thread>
 
 namespace {
 
@@ -202,6 +204,87 @@ void testSessionStoreV4AndRecovery() {
   auto seed = SessionStore::buildForkSeed(after_repair.value().events, 2, 1730000000999LL);
   CHECK(seed.size() == 3);
   CHECK(seed[2].type == "session/end-seed" && seed[2].data["inherited"] == true);
+
+  // 持久化 identity / 通知合并 / revision 快照
+  {
+    SessionStore other(tmp.path / "sessions");
+    CHECK(store.persistenceId() == other.persistenceId());
+    CHECK(store.persistenceId().starts_with("[\"jsonl\","));
+    auto missing = store.statSession("does-not-exist");
+    CHECK(missing.ok() && !missing.value().has_value());
+  }
+  {
+    SessionStore ns(tmp.path / "notify-sessions");
+    std::mutex batch_mu;
+    std::vector<std::vector<std::string>> batches;
+    int good_calls = 0;
+    auto sub = ns.subscribeFlushed([&](const std::vector<std::string>& ids) {
+      std::scoped_lock lk(batch_mu);
+      batches.push_back(ids);
+    });
+    auto throwing = ns.subscribeFlushed([&](const std::vector<std::string>&) { throw std::runtime_error("boom"); });
+    auto good = ns.subscribeFlushed([&](const std::vector<std::string>&) { ++good_calls; });
+
+    SessionHeader h;
+    h.id = "sess-notify-1";
+    h.cwd = "C:\\workspace\\notify";
+    auto created = ns.createSession(h);
+    CHECK(created.ok());
+    if (created) {
+      auto handle = std::move(created.value());
+      ns.drainFlushed();  // 立即派发创建通知
+      { std::scoped_lock lk(batch_mu); CHECK(batches.size() == 1 && batches[0] == std::vector<std::string>{"sess-notify-1"}); }
+      CHECK(good_calls == 1);
+      auto snap1 = ns.statSession("sess-notify-1");
+      CHECK(snap1.ok() && snap1.value().has_value());
+      const std::string rev1 = snap1.ok() && snap1.value() ? snap1.value()->revision : std::string();
+      CHECK(!rev1.empty());
+      SessionEvent ev;
+      ev.type = "turn/start";
+      ev.seq = 0;
+      ev.time_ms = 1730000001000LL;
+      ev.data = {{"turn", 1}};
+      CHECK(handle.appendEvents({ev}).ok());
+      auto snap2 = ns.statSession("sess-notify-1");
+      CHECK(snap2.ok() && snap2.value().has_value());
+      if (snap2.ok() && snap2.value()) {
+        CHECK(snap2.value()->revision != rev1);
+        CHECK(snap2.value()->size_bytes > snap1.value()->size_bytes);
+      }
+      ns.drainFlushed();
+      { std::scoped_lock lk(batch_mu); CHECK(batches.size() == 2); }
+      // 同一 200ms 窗口内连续变更按会话去重，只派发一次
+      SessionEvent ev1 = ev; ev1.type = "turn/end"; ev1.seq = 1;
+      ev1.data = {{"turn", 1}, {"reason", {{"kind", "completed"}}}};
+      SessionEvent ev2 = ev; ev2.seq = 2; ev2.time_ms = 1730000001100LL; ev2.data = {{"turn", 2}};
+      CHECK(handle.appendEvents({ev1}).ok());
+      CHECK(handle.appendEvents({ev2}).ok());
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      { std::scoped_lock lk(batch_mu); CHECK(batches.size() == 3 && batches.back().size() == 1); }
+      handle.close();
+    }
+    good.reset();
+    throwing.reset();
+    sub.reset();
+    SessionHeader h2 = h;
+    h2.id = "sess-notify-2";
+    auto c2 = ns.createSession(h2);
+    CHECK(c2.ok());
+    if (c2) c2.value().close();
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    { std::scoped_lock lk(batch_mu); CHECK(batches.size() == 3); }  // 已退订后不再收到通知
+    auto snaps = ns.listSessionSnapshots();
+    CHECK(snaps.ok() && snaps.value().size() == 2);
+    if (snaps.ok() && snaps.value().size() == 2) {
+      bool has1 = false, has2 = false;
+      for (const auto& s : snaps.value()) {
+        if (s.header.id == "sess-notify-1") has1 = true;
+        if (s.header.id == "sess-notify-2") has2 = true;
+        CHECK(!s.revision.empty());
+      }
+      CHECK(has1 && has2);
+    }
+  }
 }
 
 void testWorkspaceStorageAndCredentials() {

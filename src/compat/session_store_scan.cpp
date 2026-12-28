@@ -666,6 +666,11 @@ Result<SessionWriteHandle> SessionStore::createSession(const SessionHeader& head
   if (header.id.empty()) {
     return Error::make(ErrorDomain::Format, "INVALID_SESSION_ID", "Session id cannot be empty");
   }
+  auto claim = shared_->tryClaim(header.id, shared_);
+  if (!claim) {
+    return Error::make(ErrorDomain::LockContention, "SESSION_ALREADY_OWNED",
+                       "Session " + header.id + " is already owned by this process");
+  }
 
   const auto dir = sessionDir(root_, header.cwd, header.id);
   auto lease = SessionWriteLease::tryAcquire(dir);
@@ -700,10 +705,14 @@ Result<SessionWriteHandle> SessionStore::createSession(const SessionHeader& head
   handle.compression_ = compression_;
   handle.lease_ = std::move(lease.value());
   handle.next_seq_ = 0;
+  handle.shared_ = shared_;
+  handle.claim_ = claim;
 
   if (!initial_events.empty()) {
     auto app = handle.appendEvents(initial_events);
     if (!app) return app.error();
+  } else {
+    shared_->notifier.notify(handle.header_.id);
   }
 
   return handle;

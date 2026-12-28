@@ -25,6 +25,38 @@ namespace dsh::compat {
 
 using namespace session_store_detail;
 
+SessionWriteHandle::~SessionWriteHandle() { close(); }
+
+SessionWriteHandle::SessionWriteHandle(SessionWriteHandle&& other) noexcept
+    : header_(std::move(other.header_)),
+      log_path_(std::move(other.log_path_)),
+      compression_(other.compression_),
+      lease_(std::move(other.lease_)),
+      next_seq_(other.next_seq_),
+      shared_(std::move(other.shared_)),
+      claim_(std::move(other.claim_)) {
+  other.next_seq_ = 0;
+}
+
+SessionWriteHandle& SessionWriteHandle::operator=(SessionWriteHandle&& other) noexcept {
+  if (this != &other) {
+    close();
+    header_ = std::move(other.header_);
+    log_path_ = std::move(other.log_path_);
+    compression_ = other.compression_;
+    lease_ = std::move(other.lease_);
+    next_seq_ = other.next_seq_;
+    shared_ = std::move(other.shared_);
+    claim_ = std::move(other.claim_);
+    other.next_seq_ = 0;
+  }
+  return *this;
+}
+
+void SessionWriteHandle::close() noexcept {
+  lease_.release();
+  claim_.reset();
+}
 
 Result<void> SessionWriteHandle::appendEvents(const std::vector<SessionEvent>& events) {
   if (!valid()) {
@@ -67,6 +99,7 @@ Result<void> SessionWriteHandle::appendEvents(const std::vector<SessionEvent>& e
   }
 
   next_seq_ = expected;
+  if (shared_) shared_->notifier.notify(header_.id);
   return Result<void>::success();
 }
 
@@ -133,11 +166,25 @@ Result<void> SessionWriteHandle::appendEventsChunked(std::span<const SessionEven
     return wr.error();
   }
   next_seq_ = expected;
+  if (shared_) shared_->notifier.notify(header_.id);
   return Result<void>::success();
 }
 
 SessionStore::SessionStore(std::filesystem::path sessions_root, LogCompression default_compression)
-    : root_(std::move(sessions_root)), compression_(default_compression) {}
+    : root_(std::move(sessions_root)),
+      compression_(default_compression),
+      shared_(std::make_shared<SessionStoreSharedState>()) {}
+
+SessionStore::~SessionStore() { shared_->notifier.shutdown(); }
+
+dsh::Subscription SessionStore::subscribeFlushed(
+    std::function<void(const std::vector<std::string>&)> listener) {
+  auto shared = shared_;
+  const uint64_t id = shared->notifier.addListener(std::move(listener));
+  return dsh::Subscription([shared, id]() { shared->notifier.removeListener(id); });
+}
+
+void SessionStore::drainFlushed() { shared_->notifier.drain(); }
 
 Result<SessionSummary> SessionStore::readHeader(const std::filesystem::path& log_path) const {
   return readHeaderImpl(log_path, 0, 0, false);
@@ -620,6 +667,11 @@ Result<SessionWriteHandle> SessionStore::openForWrite(
   const int source_version = head.value().header.version;
   const std::string session_id = head.value().header.id;
   const std::string canonical_v4_name = generationLogFilename(kSessionFormatVersion, compression_);
+  auto claim = shared_->tryClaim(session_id, shared_);
+  if (!claim) {
+    return Error::make(ErrorDomain::LockContention, "SESSION_ALREADY_OWNED",
+                       "Session " + session_id + " is already owned by this process");
+  }
 
   // 旧 DSH-N 伪 v4 的显式恢复（R3-2）：存在更早 generation 且 v4 残留旧语义时，
   // 先把现有 v4 备份为 .pre-recovery-<sha16>.bak，再从旧 generation 重迁发布并写标记。
@@ -700,6 +752,8 @@ Result<SessionWriteHandle> SessionStore::openForWrite(
       handle.compression_ = comp;
       handle.lease_ = std::move(lease.value());
       handle.next_seq_ = static_cast<SessionSeq>(meta.value().event_count);
+      handle.shared_ = shared_;
+      handle.claim_ = claim;
       DSH_LOG_DEBUG("compat", "Opened session for write id=" + handle.header_.id +
                                   " next_seq=" + std::to_string(handle.next_seq_));
       return handle;
@@ -713,6 +767,8 @@ Result<SessionWriteHandle> SessionStore::openForWrite(
     handle.log_path_ = stripNativeLongPathPrefix(v4_log);
     handle.compression_ = comp;
     handle.lease_ = std::move(lease.value());
+    handle.shared_ = shared_;
+    handle.claim_ = claim;
 
     DSH_LOG_WARN("compat", "Truncating torn session tail to committed_bytes=" +
                                std::to_string(loaded.value().committed_bytes) +
@@ -733,6 +789,7 @@ Result<SessionWriteHandle> SessionStore::openForWrite(
       auto reapp = handle.appendEvents(salvaged);
       if (!reapp) return reapp.error();
     }
+    shared_->notifier.notify(handle.header_.id);
 
     DSH_LOG_DEBUG("compat", "Opened session for write id=" + handle.header_.id +
                                 " next_seq=" + std::to_string(handle.next_seq_));
@@ -882,6 +939,9 @@ Result<SessionWriteHandle> SessionStore::openForWrite(
   handle.compression_ = compression_;
   handle.lease_ = std::move(lease.value());
   handle.next_seq_ = static_cast<SessionSeq>(migrated.value().events.size());
+  handle.shared_ = shared_;
+  handle.claim_ = claim;
+  shared_->notifier.notify(handle.header_.id);
   DSH_LOG_INFO("compat", "Migrated session v" + std::to_string(migration_source_version) + " -> v4 id=" + handle.header_.id +
                              " events=" + std::to_string(handle.next_seq_));
   return handle;
