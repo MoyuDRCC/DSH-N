@@ -128,6 +128,35 @@ Result<POINT> toCheckedClientPoint(HWND top_hwnd, HWND recipient, POINT screen_p
     return Error::make(ErrorDomain::Tool, "WINDOW_CHANGED",
                        "Failed to convert screen coordinates to client coordinates");
   }
+  // ScreenToClient 返回物理像素，PostMessage 鼠标消息使用接收窗口逻辑单位：
+  // 按接收者窗口 DPI / 其所在显示器有效 DPI 缩放（不依赖进程 DPI 感知级别）。
+  const UINT win_dpi = GetDpiForWindow(recipient);
+  if (win_dpi == 0) {
+    return Error::make(ErrorDomain::Tool, "WINDOW_CHANGED",
+                       "The mouse recipient is no longer available; re-read state");
+  }
+  UINT mon_dpi = 0;
+  HMONITOR mon = MonitorFromWindow(recipient, MONITOR_DEFAULTTONEAREST);
+  if (mon) {
+    using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    static GetDpiForMonitorFn s_get_monitor_dpi = []() -> GetDpiForMonitorFn {
+      HMODULE mod = LoadLibraryW(L"shcore.dll");
+      return mod ? reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(mod, "GetDpiForMonitor")) : nullptr;
+    }();
+    if (s_get_monitor_dpi) {
+      UINT dx = 0, dy = 0;
+      if (SUCCEEDED(s_get_monitor_dpi(mon, 0 /*MDT_EFFECTIVE_DPI*/, &dx, &dy))) mon_dpi = dx;
+    }
+  }
+  if (mon_dpi == 0) {
+    return Error::make(ErrorDomain::Tool, "WINDOW_CHANGED",
+                       "The mouse recipient's display DPI is unavailable; re-read state");
+  }
+  if (win_dpi != mon_dpi) {
+    // 与上游 Math.Round 一致采用银行家舍入（就近取偶）
+    pt.x = static_cast<LONG>(std::nearbyint(static_cast<double>(pt.x) * win_dpi / mon_dpi));
+    pt.y = static_cast<LONG>(std::nearbyint(static_cast<double>(pt.y) * win_dpi / mon_dpi));
+  }
   if (pt.x < std::numeric_limits<int16_t>::min() || pt.x > std::numeric_limits<int16_t>::max() ||
       pt.y < std::numeric_limits<int16_t>::min() || pt.y > std::numeric_limits<int16_t>::max()) {
     return Error::make(ErrorDomain::Tool, "INVALID_ARGUMENT",
