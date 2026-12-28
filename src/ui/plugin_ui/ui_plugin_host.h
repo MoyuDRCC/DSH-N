@@ -169,6 +169,16 @@ public:
   std::shared_ptr<SlotSurface> seatSurface(std::string_view slot_key);
   // 该槽位当前是否有可渲染的 React 条目（首次调用会确保 SlotBroker 已建立；按 revision 缓存）
   bool seatHasEntries(std::string_view slot_key);
+  // workspace.dialogs.directoryFlow 的 owner 回调：由工作区编辑弹窗登记，$owner: intent 白名单校验后分发。
+  struct DirectoryFlowCallbacks {
+    std::function<void(const std::string&)> on_picked;
+    std::function<void()> on_cancel;
+    std::function<void(const std::string&)> on_error;
+  };
+  // 登记当前 owner 回调（每次弹窗 compose 更新，不推送槽位快照）。
+  void setDirectoryFlowCallbacks(DirectoryFlowCallbacks callbacks);
+  // 发布 directoryFlow 的 owner props {open,busy,onPicked,onCancel,onError}；仅变化时推送快照。
+  void publishDirectoryFlowOwner(bool open, bool busy);
   // 渲染一组槽位（逗号分隔）的 React 座位：一个 WebView 渲染该组内所有有/无条目的槽位；全空则不占位。返回是否渲染。
   bool renderSeat(const DshPalette& pal, std::string_view slot_keys, float height, float width = 0.f);
 
@@ -230,6 +240,8 @@ private:
   void initExternalPluginSupport();
   void shutdownExternalPluginSupport();
   bool ensureSurfaceHost();
+  // 处理 $owner: 前缀的 owner 回调 intent（白名单校验 + 来源条目校验）；返回是否已被 owner 通道接管。
+  bool handleOwnerIntent(const nlohmann::json& intent);
   void refreshSurfaceSlots();
   void releaseExternalWebViewsForPlugin(std::string_view plugin_id);
   void appendExternalDockTabs(std::vector<PluginDockTabDescriptor>& out) const;
@@ -257,6 +269,11 @@ private:
   mutable std::unordered_set<std::string> seat_nonempty_;
   // 每个槽位当前可见条目数（与 seat_nonempty_ 同一次 revision 刷新）：renderSeat 按条目总数放大座位 WebView 高度。
   mutable std::unordered_map<std::string, uint32_t> seat_entry_counts_;
+  // $owner: 回调与 directoryFlow owner props 发布状态（owner_mu_ 保护）
+  mutable std::mutex owner_mu_;
+  DirectoryFlowCallbacks directory_flow_callbacks_;
+  std::string directory_flow_owner_signature_;
+  bool directory_flow_owner_signature_valid_ = false;
   // Surface 条目增量对账：稳定键 (slot, pluginId, id) → SlotBroker registration / 内容签名
   std::unordered_map<std::string, uint64_t> surface_registrations_;
   std::unordered_map<std::string, std::string> surface_signatures_;

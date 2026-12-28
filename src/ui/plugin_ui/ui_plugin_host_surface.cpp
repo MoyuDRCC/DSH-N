@@ -16,6 +16,8 @@ namespace {
 
 constexpr const char* kSurfacePluginPageSlot = "surface.plugin.page";
 constexpr const char* kSettingsSectionSlot = "settings.section";
+constexpr const char* kDirectoryFlowSlot = "workspace.dialogs.directoryFlow";
+constexpr std::string_view kOwnerIntentPrefix = "$owner:";
 
 // 插件可控 JSON 字段的类型校验：nlohmann::json::value() 在类型不匹配时会抛异常，
 // 贡献事件/UI 线程不得被恶意或损坏的插件字段打崩，因此统一走 is_* 检查。
@@ -82,6 +84,22 @@ std::string surfaceEntryTitle(const nlohmann::json& item, bool en) {
   return jsonString(item, "label");
 }
 
+// $owner: 回调白名单：只有声明过的 owner 槽位及其回调名允许外部插件回传。
+bool ownerCallbackAllowed(std::string_view slot, std::string_view callback) {
+  if (slot != kDirectoryFlowSlot) return false;
+  return callback == "onPicked" || callback == "onCancel" || callback == "onError";
+}
+
+// 读取合法 registration（正整数），用于校验 $owner: 发送方确实是该槽位当前条目。
+bool positiveRegistration(const nlohmann::json& obj, uint64_t& out) {
+  const auto it = obj.find("registration");
+  if (it == obj.end() || !it->is_number_integer()) return false;
+  const int64_t value = it->get<int64_t>();
+  if (value <= 0) return false;
+  out = static_cast<uint64_t>(value);
+  return true;
+}
+
 }  // namespace
 
 // React Slot Surface 宿主页：只创建一次 SlotBroker/SlotSurface；插件贡献每次从 HostApiDispatcher 增量对账同步。
@@ -137,9 +155,14 @@ bool UiPluginHost::ensureSurfaceHost() {
             entry->endpoint->runtimeStopToken());
         return;
       }
+      const std::string action = jsonString(intent, "intent");
+      if (action.starts_with(kOwnerIntentPrefix)) {
+        // owner 回调通道：$owner: 前缀由宿主校验白名单与来源条目后分发，绝不落入插件 onAction。
+        (void)handleOwnerIntent(intent);
+        return;
+      }
       const std::string plugin_id = jsonString(intent, "pluginId");
       const std::string slot = jsonString(intent, "slot");
-      const std::string action = jsonString(intent, "intent");
       if (plugin_id.empty() || action.empty()) return;
       // 组件回传的意图走 slot_action 通道，直接投递给脚本插件的 dsh.slots.onAction。
       nlohmann::json payload = jsonField(intent, "payload");
@@ -162,6 +185,11 @@ bool UiPluginHost::ensureSurfaceHost() {
   surface_ = std::move(surface);
   settings_surface_ = std::move(settings_surface);
   surface_ready_ = true;
+  {
+    std::scoped_lock olk(owner_mu_);
+    directory_flow_owner_signature_.clear();
+    directory_flow_owner_signature_valid_ = false;
+  }
   lk.unlock();
   refreshSurfaceSlots();
   return true;
@@ -192,6 +220,88 @@ bool UiPluginHost::seatHasEntries(std::string_view slot_key) {
     seat_cache_rev_ = rev;
   }
   return seat_nonempty_.contains(std::string(slot_key));
+}
+
+void UiPluginHost::setDirectoryFlowCallbacks(DirectoryFlowCallbacks callbacks) {
+  std::scoped_lock lk(owner_mu_);
+  directory_flow_callbacks_ = std::move(callbacks);
+}
+
+void UiPluginHost::publishDirectoryFlowOwner(bool open, bool busy) {
+  if (!ensureSurfaceHost()) return;
+  // on* 键以 true 占位：Surface 将其还原为回调函数并经 $owner:<name> intent 回传。
+  const nlohmann::json props = {{"open", open}, {"busy", busy}, {"onPicked", true}, {"onCancel", true}, {"onError", true}};
+  const std::string signature = props.dump();
+  {
+    std::scoped_lock lk(owner_mu_);
+    if (directory_flow_owner_signature_valid_ && directory_flow_owner_signature_ == signature) return;
+    directory_flow_owner_signature_ = signature;
+    directory_flow_owner_signature_valid_ = true;
+  }
+  std::shared_ptr<SlotBroker> broker;
+  {
+    std::scoped_lock lk(surface_mu_);
+    broker = surface_broker_;
+  }
+  if (broker) broker->setSlotOwner(kDirectoryFlowSlot, nlohmann::json{{"props", props}});
+}
+
+bool UiPluginHost::handleOwnerIntent(const nlohmann::json& intent) {
+  const std::string action = jsonString(intent, "intent");
+  if (!action.starts_with(kOwnerIntentPrefix)) return false;
+  const std::string slot = jsonString(intent, "slot");
+  const std::string plugin_id = jsonString(intent, "pluginId");
+  const std::string callback = action.substr(kOwnerIntentPrefix.size());
+  // 白名单之外的槽位/回调名直接拒收，也不转发给插件 dsh.slots.onAction。
+  if (!ownerCallbackAllowed(slot, callback)) return true;
+  if (plugin_id.empty()) return true;
+  uint64_t registration = 0;
+  if (!positiveRegistration(intent, registration)) return true;
+  // 发送方必须是该槽位当前注册条目（registration 与 pluginId 一致），防止插件伪造 owner 回调。
+  std::shared_ptr<SlotBroker> broker;
+  {
+    std::scoped_lock lk(surface_mu_);
+    broker = surface_broker_;
+  }
+  if (!broker) return true;
+  const nlohmann::json snap = broker->snapshot();
+  bool sender_ok = false;
+  const auto slots_it = snap.find("slots");
+  if (slots_it != snap.end() && slots_it->is_array()) {
+    for (const auto& sl : *slots_it) {
+      if (!sl.is_object() || jsonString(sl, "key") != slot) continue;
+      const auto entries_it = sl.find("entries");
+      if (entries_it != sl.end() && entries_it->is_array()) {
+        for (const auto& entry : *entries_it) {
+          uint64_t entry_registration = 0;
+          if (!entry.is_object() || !positiveRegistration(entry, entry_registration)) continue;
+          if (entry_registration == registration && jsonString(entry, "pluginId") == plugin_id) {
+            sender_ok = true;
+            break;
+          }
+        }
+      }
+      break;
+    }
+  }
+  if (!sender_ok) return true;
+  const nlohmann::json payload = jsonField(intent, "payload");
+  DirectoryFlowCallbacks callbacks;
+  {
+    std::scoped_lock lk(owner_mu_);
+    callbacks = directory_flow_callbacks_;
+  }
+  if (callback == "onPicked") {
+    if (callbacks.on_picked && payload.is_string()) {
+      const std::string path = payload.get<std::string>();
+      if (!path.empty()) callbacks.on_picked(path);
+    }
+  } else if (callback == "onCancel") {
+    if (callbacks.on_cancel && payload.is_null()) callbacks.on_cancel();
+  } else if (callback == "onError") {
+    if (callbacks.on_error && payload.is_string()) callbacks.on_error(payload.get<std::string>());
+  }
+  return true;
 }
 
 // 设置导航的数据源：settings.section 槽位的顶层条目（按 id 去重，标题按当前语言取 titleZh/titleEn/label/title）。

@@ -41,6 +41,8 @@ surface.html 打开时带 ?demo=1 可使用内置预览快照（与 slot_surface
 - chain：全部候选按 priority 升序（同优先级按注册顺序）进入快照，shadowed 恒为 0；Surface 逐条对 owner props 求值声明式选择器，首个命中者当选并把命中值作为 matched 注入上下文，全部未命中回退 fallback。选择器支持 true / false、prop + equals / in / exists / truthy，以及 all / any / not；注册时 select 为 null 的条目会被拒绝。
 - hoc：cell = (key 或通配, id)，同 cell 只留优先级最高者；Surface 用 entryKey 选层，命中该键的层替换同 id 的通配层；各层按 order 升序嵌套（order 小者最外，同 order 按 priority 再按注册顺序），最内层是 owner 的 content。无层时直接渲染 content。描述符中的 {type:"children"} 是包裹占位符。
 - 描述符文本支持 ${path} 绑定，读取 owner props、matched、store state 与 t 词表。
+- owner props / owner 回调：槽位的 `slots[].props` 由宿主 `setSlotOwner` 下发（SlotBroker owner_props）；`single`/`list`/`keyed` 条目与 `chain`/`hoc` 一样收到 `ctx.props`。React 组件把 owner props 展开到顶层（并提供 `owner` / `ownerProps` 与 `slot.props`），其中以 `true` 占位的 `on[A-Z]…` 键被还原为回调函数，调用时回传 `intent: "$owner:<回调名>"`（单参数作 payload，无参数为 null）。原生只接受 owner 槽位白名单（当前仅 `workspace.dialogs.directoryFlow` 的 `onPicked`/`onCancel`/`onError`），并校验 `registration` 与 `pluginId` 属于该槽位当前条目；其余 `$owner:` 直接拒收且不转发插件 `dsh.slots.onAction`。
+- `workspace.dialogs.directoryFlow` owner 契约：宿主发布 `{open, busy, onPicked, onCancel, onError}`；`open=true` 表示目录选择交互进行中，`onPicked(path)`/`onCancel()`/`onError(message)` 提交唯一结果后宿主把 `open` 置回 false；三个回调在快照中以 `true` 占位。
 
 ## Component Factory / Store seat / hooks / locale
 
@@ -77,7 +79,7 @@ window.__DSH_SURFACE__ 提供 applySnapshot / applyMessage / requestSnapshot / g
 
 - 脚本插件用 `dsh.slots.register({ name: 'surface.plugin.page', id, order, priority, locale, props }, 'panel.js')` 注册条目；第二个参数是相对插件 `ui.web_root` 的 ESM 组件模块路径（由 PluginUiGateway 的 `/plugins/<id>/<path>` 静态路由提供）。
 - `UiPluginHost` 持有唯一的 `SlotBroker` + `SlotSurface`；每次贡献变更从 `HostApiDispatcher::surfaceSlotEntries()` 全量同步到 `surface.plugin.page` list 槽位，主 UI 插件页顶栏「插槽 / Slots」按钮进入 `MainPage::PluginPage` 的 `__surface__` 页渲染。
-- Surface 页面用 import map 把 `react` / `react-dom` / `react-dom/client` / `react/jsx-runtime` 指向基于 `window.__DSH_SURFACE_MODULES__` 的 ESM shim（blob URL），再 `import()` 插件模块；组件 props 提供 `props` / `slot` / `entry` / `intent` / `t` / `locale`。
+- Surface 页面用 import map 把 `react` / `react-dom` / `react-dom/client` / `react/jsx-runtime` 指向基于 `window.__DSH_SURFACE_MODULES__` 的 ESM shim（blob URL），再 `import()` 插件模块；组件 props 提供 `props` / `slot` / `entry` / `owner` / `ownerProps` / `intent` / `t` / `locale`（owner props 的 on* 键为 `$owner:` 回调）。
 - 组件 `intent(name, payload)` 回传 `dsh.surface.intent`，原生转入 `UiPluginHost::dispatchSlotAction`，脚本侧 `dsh.slots.onAction` 收到后可用 `dsh.host.toast` 等 Host API。
 - 真实示例：`examples/react-surface-demo`（`index.js` + `web/panel.js`）。
 

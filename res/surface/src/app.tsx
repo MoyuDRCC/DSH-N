@@ -182,6 +182,24 @@ function emitIntent(slotKey: string, entry: Entry, intent: string, payload?: any
   });
 }
 
+// owner props 的 on* 键在宿主快照中以 true 占位；Surface 还原成回调函数，经 `$owner:` 前缀 intent 回传。
+function hydrateOwnerProps(owner: any, slotKey: string, entry: Entry): Record<string, any> {
+  const out: Record<string, any> = {};
+  if (!owner || typeof owner !== 'object') return out;
+  for (const key of Object.keys(owner)) {
+    const value = owner[key];
+    if (/^on[A-Z]/.test(key) && value === true) {
+      out[key] = (...args: any[]) => {
+        const payload = args.length === 0 ? null : (args.length === 1 ? args[0] : args);
+        emitIntent(slotKey, entry, '$owner:' + key, payload);
+      };
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
 function toneClass(tone?: string) { return tone ? ' tone-' + tone : ''; }
 
 function readPath(source: any, path: string): any {
@@ -315,10 +333,16 @@ function ReactModuleView({ slotKey, entry, descriptor, ctx, inner }: { slotKey: 
   if (error) return <pre className="unknown">{error}</pre>;
   if (!loaded) return <div className="text">…</div>;
   const Component = loaded.component;
+  const descriptorProps = (descriptor as any).props && typeof (descriptor as any).props === 'object' ? (descriptor as any).props : {};
+  // owner props 展开到组件顶层并还原 on* 回调；slot.props 保持为同一份可调用的 owner 视图。
+  const owner = hydrateOwnerProps(ctx?.props || {}, slotKey, entry);
   const props = {
-    ...((descriptor as any).props && typeof (descriptor as any).props === 'object' ? (descriptor as any).props : {}),
-    props: (descriptor as any).props && typeof (descriptor as any).props === 'object' ? (descriptor as any).props : {},
-    slot: { key: slotKey, props: ctx?.props || {} },
+    ...descriptorProps,
+    ...owner,
+    props: descriptorProps,
+    owner,
+    ownerProps: owner,
+    slot: { key: slotKey, props: owner },
     entry: {
       id: entry.id || '', key: entry.key || '', pluginId: entry.pluginId || '',
       registration: entry.registration, order: entry.order ?? 0, priority: entry.priority ?? 0,
@@ -485,7 +509,7 @@ function KeyedSlot({ slot }: { slot: Slot }) {
       </div>
       {entry ? (
         <EntryFrame slotKey={slot.key} entry={entry}>
-          <DescriptorView slotKey={slot.key} entry={entry} descriptor={entry.component || { type: 'text', text: '' }} />
+          <DescriptorView slotKey={slot.key} entry={entry} descriptor={entry.component || { type: 'text', text: '' }} ctx={{ props: slot.props || {} }} />
         </EntryFrame>
       ) : <EmptySlot />}
     </div>
@@ -569,7 +593,7 @@ function SlotSection({ slot, view }: { slot: Slot; view?: string }) {
         {slot.kind === 'single' ? (
           slot.entries.length ? (
             <EntryFrame slotKey={slot.key} entry={slot.entries[0]}>
-              <DescriptorView slotKey={slot.key} entry={slot.entries[0]} descriptor={slot.entries[0].component || { type: 'text', text: '' }} />
+              <DescriptorView slotKey={slot.key} entry={slot.entries[0]} descriptor={slot.entries[0].component || { type: 'text', text: '' }} ctx={{ props: slot.props || {} }} />
             </EntryFrame>
           ) : (seatView ? null : <EmptySlot />)
         ) : slot.kind === 'list' ? (
@@ -578,12 +602,12 @@ function SlotSection({ slot, view }: { slot: Slot; view?: string }) {
               <section className="settings-entry" key={stableEntryKey(entry)} data-settings-section={entry.id || ''}>
                 <h2 className="settings-entry-title">{entry.title || entry.id || entry.pluginId || ''}</h2>
                 <EntryFrame slotKey={slot.key} entry={entry}>
-                  <DescriptorView slotKey={slot.key} entry={entry} descriptor={entry.component || { type: 'text', text: '' }} />
+                  <DescriptorView slotKey={slot.key} entry={entry} descriptor={entry.component || { type: 'text', text: '' }} ctx={{ props: slot.props || {} }} />
                 </EntryFrame>
               </section>
             ) : (
               <EntryFrame key={stableEntryKey(entry)} slotKey={slot.key} entry={entry}>
-                <DescriptorView slotKey={slot.key} entry={entry} descriptor={entry.component || { type: 'text', text: '' }} />
+                <DescriptorView slotKey={slot.key} entry={entry} descriptor={entry.component || { type: 'text', text: '' }} ctx={{ props: slot.props || {} }} />
               </EntryFrame>
             )
           )) : (seatView ? null : <EmptySlot />)

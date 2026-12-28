@@ -443,6 +443,7 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
   auto ws_edit_dirs = el::ui::UseState(std::vector<std::string>{});
   auto ws_edit_unavailable = el::ui::UseState(std::vector<std::string>{});
   auto ws_edit_error = el::ui::UseState(std::wstring{});
+  auto ws_edit_flow_open = el::ui::UseState(false);
   if (sm.kind == SidebarModalKind::EditWorkspace && ws_edit_key.peek() != sm.target_key) {
     ws_edit_key.set(sm.target_key);
     ws_edit_name.set(sm.current_name);
@@ -455,8 +456,10 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
     ws_edit_dirs.set(std::move(dirs));
     ws_edit_unavailable.set(std::move(unavailable));
     ws_edit_error.set(std::wstring{});
+    ws_edit_flow_open.set(false);
   } else if (sm.kind != SidebarModalKind::EditWorkspace && !ws_edit_key.peek().empty()) {
     ws_edit_key.set(std::string{});
+    ws_edit_flow_open.set(false);
   }
 
   auto ws_folder_parts = [](const std::string& path) {
@@ -466,6 +469,37 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
     if (leaf.empty()) leaf = parent;
     return std::make_pair(std::move(leaf), std::move(parent));
   };
+  // 目录流结果统一入口：去重后追加到表单并清空错误；保存时仍由 saveWorkspaceEdit 校验目录有效性。
+  auto ws_add_folder = [ws_edit_dirs, ws_edit_error](const std::string& picked) mutable {
+    if (picked.empty()) return;
+    auto next = ws_edit_dirs.peek();
+    if (std::find(next.begin(), next.end(), picked) == next.end()) next.push_back(picked);
+    ws_edit_dirs.set(std::move(next));
+    ws_edit_error.set(std::wstring{});
+  };
+  // 插件占用 workspace.dialogs.directoryFlow 时只启用插件目录流；无插件/网关不可用时回退内建选择器。
+  const bool directory_flow_plugin =
+      sm.kind == SidebarModalKind::EditWorkspace && sm.folders_editable &&
+      ctrl->uiPluginHost().seatHasEntries("workspace.dialogs.directoryFlow");
+  if (directory_flow_plugin) {
+    ctrl->uiPluginHost().setDirectoryFlowCallbacks(UiPluginHost::DirectoryFlowCallbacks{
+        [ws_add_folder, ws_edit_flow_open, ctrl](const std::string& path) mutable {
+          ws_add_folder(path);
+          ws_edit_flow_open.set(false);
+          ctrl->requestRecompose();
+        },
+        [ws_edit_flow_open, ctrl]() mutable {
+          ws_edit_flow_open.set(false);
+          ctrl->requestRecompose();
+        },
+        [ws_edit_error, ws_edit_flow_open, ctrl](const std::string& message) mutable {
+          ws_edit_error.set(utf::utf8ToWide(message));
+          ws_edit_flow_open.set(false);
+          ctrl->requestRecompose();
+        }});
+    ctrl->uiPluginHost().publishDirectoryFlowOwner(ws_edit_flow_open.peek(), false);
+  }
+
   auto ws_save_edit = [ctrl, ws_edit_name, ws_edit_dirs, ws_edit_unavailable, ws_edit_error]() mutable {
     const auto& cur = ctrl->sidebarActionModal();
     auto res = ctrl->saveWorkspaceEdit(cur.target_id, ws_edit_name.peek(), ws_edit_dirs.peek());
@@ -604,7 +638,15 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
           if (sm.folders_editable) {
             el::ui::ButtonProps add_btn;
             add_btn.label = ctrl->tr(L"添加文件夹", L"Add folder");
-            add_btn.onClick = [ctrl, ws_edit_dirs, ws_edit_error, initial = dirs.empty() ? std::string{} : dirs.front()]() mutable {
+            add_btn.disabled = directory_flow_plugin && ws_edit_flow_open.peek();
+            add_btn.onClick = [ctrl, ws_add_folder, ws_edit_error, ws_edit_flow_open, directory_flow_plugin, initial = dirs.empty() ? std::string{} : dirs.front()]() mutable {
+              if (directory_flow_plugin) {
+                // 插件目录流接管：宿主只翻 open 并渲染座位，不再打开内建目录选择器。
+                ws_edit_flow_open.set(true);
+                ws_edit_error.set(std::wstring{});
+                ctrl->requestRecompose();
+                return;
+              }
               el::ui::FileDialogOptions opt;
               opt.mode = el::ui::FileDialogMode::OpenDirectory;
               opt.multiple = false;
@@ -612,12 +654,7 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
               if (!initial.empty()) opt.initialDir = std::filesystem::path(utf::utf8ToWide(initial));
               auto chosen = el::ui::showFileDialog(opt);
               if (chosen.empty() || chosen.front().empty()) return;
-              const std::string picked = utf::wideToUtf8(chosen.front());
-              auto next = ws_edit_dirs.peek();
-              if (std::find(next.begin(), next.end(), picked) != next.end()) return;
-              next.push_back(picked);
-              ws_edit_dirs.set(std::move(next));
-              ws_edit_error.set(std::wstring{});
+              ws_add_folder(utf::wideToUtf8(chosen.front()));
               ctrl->requestRecompose();
             };
             el::ui::Button(add_btn);
@@ -641,7 +678,7 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
             el::ui::Text(el::ui::TextProps{ws_edit_error.get(), el::Tk::kFontBase, el::Tk::kColorDanger},
                          el::Mod().fillMaxWidth());
           }
-          if (sm.folders_editable && ctrl->uiPluginHost().seatHasEntries("workspace.dialogs.directoryFlow")) {
+          if (sm.folders_editable && directory_flow_plugin && ws_edit_flow_open.peek()) {
             ctrl->uiPluginHost().renderSeat(pal, "workspace.dialogs.directoryFlow", 36.f);
           }
         });
