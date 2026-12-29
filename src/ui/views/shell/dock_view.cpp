@@ -774,7 +774,7 @@ el::ui::DockSpaceProps buildSharedDockSpaceProps(const std::shared_ptr<AppContro
     if (sid.empty()) return false;
     const auto& list = ctrl->sessions();
     const bool exists = std::any_of(list.begin(), list.end(), [&sid](const SessionListRow& r) {
-      return r.id == sid;
+      return r.id == sid && !r.archived;
     });
     if (!exists) return false;
     ctrl->selectSession(sid);

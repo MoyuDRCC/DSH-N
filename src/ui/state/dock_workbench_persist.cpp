@@ -362,10 +362,12 @@ void DockWorkbenchState::hydrateRestoredTabs(const std::string& session_id, el::
       // 瞬态审查/压缩摘要标签不跨进程持久化
       to_close.push_back(tid);
     } else if (tab->kind == L"file") {
-      // 非当前可见的文件标签延迟到首次 renderTab 物化，不预建控制器/读盘，也不进异步恢复队列
+      // 非当前可见的文件标签延迟到首次 renderTab 物化，不预建控制器/读盘，也不进异步恢复队列；
+      // 后台会话（session_id 非当前会话）整表只恢复轻量元数据，避免污染全局异步恢复队列
       const auto owner = model.ownerPaneOf(tid);
       const auto* pane = model.findPane(owner);
-      const bool visible = pane && pane->activeTab == tid && (pane->isFloat || surface_expanded);
+      const bool visible = session_id == current_session_key_ && pane && pane->activeTab == tid &&
+                           (pane->isFloat || surface_expanded);
       if (visible && materializeRestoredFileIfNeeded(tab->contentId)) {
         pending_async_restore_files_.push_back(tab->contentId);
       }
@@ -486,6 +488,8 @@ bool DockWorkbenchState::ensureTabMaterialized(const el::dock::DockTab& tab) {
       return materializeRestoredFileIfNeeded(tab.contentId);
     }
     OpenFileTab& ft = open_files_[tab.contentId];
+    // 已处于加载态但尚未发起过异步重载（如恢复队列未消费）时，由首次渲染补触发重载
+    if (ft.loading && ft.load_seq == 0 && !ft.reload_in_flight) return true;
     if (!ft.controller) ft.controller = el::ui::CodeEditorController::create();
     if (ft.preview_kind == FilePreviewKind::Html && !ft.webview_ctrl) {
       ft.webview_ctrl = el::ui::WebViewController::create();
