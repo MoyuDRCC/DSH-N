@@ -7,6 +7,7 @@
 - 分支/推送状态：`main`，未 push；最终验收时 `git status` 干净，elcpp 工作树同时干净。`docs/reports/` 被 `.gitignore` 忽略，本文仅本地交付。
 - 证据来源：共享任务板 task-1..29 描述、时间线记录、仓库 `git log`、最终验收命令与日志。保留任务板已记录验证与中间树证据，并补录最终 HEAD 实测结果；未发生的测试不虚构结果。
 - 交付方式：`docs/reports/` 被 `.gitignore` 忽略，本文仅本地交付，不入库。
+- **验收补记（2026-12-29，elcpp 升级后）**：本版验收结论仍为「带残余通过」。后续 DSH-N HEAD 更新至 `f4bbf80`（elcpp `5ba1440`），完成 sidebar 后台标签/拖放（R-17/R-19 闭环）与 Markdown 块级选区/清除 API（R-16 部分闭环）；最新验证为两仓 Release 构建 exit 0、隔离全量 ctest 25/25、el_demo 真实鼠标拖选与 drop-outside 通过。详细说明见 §7；原 §1–§6 的 HEAD、验证矩阵与残余表保留为 `098ccdc` 基线记录。
 
 ---
 
@@ -241,10 +242,10 @@
 | 编号 | 风险/差异 | 现状与证据 | 后续建议 |
 |---|---|---|---|
 | R-15 | `dsh_cua_tests` 真实桌面前台环境偶发失败/挂起 | task-23 首次 ctest 因真实桌面前台/charmap 环境失败（同轮 CUA FOREGROUND_DENIED/STALE_SNAPSHOT），关闭隔离测试窗口后单独重跑 1/1 PASS；task-25 追加证据：非活动桌面下旧断言 `FOREGROUND_REQUIRED` 失败，新语义 `SYSTEM_INPUT_APPROVED`+`FOREGROUND_DENIED`，已由 `08ebf4b` 修正 `tests/plugin/cua_tests.cpp`；task-28 全量 ctest 并行时 cua 环境失败、单跑通过；**最终 HEAD 全量 ctest 中 `dsh_cua_tests` 直接通过（7.29s，未触发单跑）** | 环境敏感残余保留；建议在干净、已解锁、无其他前台抢占的桌面再复验，必要时重复多次并记录失败日志 |
-| R-16 | Markdown 选区残余 | task-23 记录：① 用户气泡/详情全局 Text 鼠标拖选未 GUI 实测（CUA 前台被拒、子代理不能系统输入），仅模型切片断言+代码覆盖；② RichText skill token 分支未注册选区；③ CodeBlock/单图片段落/块级公式不进扁平 entry，真实 UI 无法单独划选（直接调用 rangeToMarkdown 已覆盖）；④ elcpp 内部高亮无公共清除 API，视觉高亮可能残留；⑤ 隔离桌面剪贴板无法由 shell 读取，Copy 仅通过 chip 持久化全文核对；⑥ 侧边对话按钮未 GUI 验证（隔离 config 关闭 sidechat） | 干净桌面前台人工/系统输入复验拖选、剪贴板粘贴、侧边对话；后续评估 RichText/CodeBlock 选区支持与高亮清除 API；在文档保留残余 |
-| R-17 | 侧栏后台标签页与侧栏外拖放未做（需 elcpp 跨仓库） | task-5/task-20 列为能力；task-20 明确 DSH-N 无 `TabOpenMode`/`background-lazy`/`background-eager`/`drop-outside`，新标签一律前台挂载；`dock_workbench_tabs.cpp` 立即 activate；跨仓库需改 elcpp DockModel/DockSpace；**task-29 未包含此项，最终仍明确未做** | 另立 elcpp+DSH-N 联合任务：openContent openMode/不激活插入、onDropOutside、lazy/eager 生命周期、焦点/保留策略与回归；不在本验收中声称完成 |
+| R-16 | Markdown 选区残余（2026-12-29 补记：②③④ 已闭环，①⑤⑥ 仍开放，见 §7.2） | task-23 记录：① 用户气泡/详情全局 Text 鼠标拖选未 GUI 实测（CUA 前台被拒、子代理不能系统输入），仅模型切片断言+代码覆盖；② RichText skill token 分支未注册选区；③ CodeBlock/单图片段落/块级公式不进扁平 entry，真实 UI 无法单独划选（直接调用 rangeToMarkdown 已覆盖）；④ elcpp 内部高亮无公共清除 API，视觉高亮可能残留；⑤ 隔离桌面剪贴板无法由 shell 读取，Copy 仅通过 chip 持久化全文核对；⑥ 侧边对话按钮未 GUI 验证（隔离 config 关闭 sidechat） | 干净桌面前台人工/系统输入复验拖选、剪贴板粘贴、侧边对话；后续评估 RichText/CodeBlock 选区支持与高亮清除 API；在文档保留残余 |
+| R-17 | 侧栏后台标签页与侧栏外拖放（2026-12-29 补记：已闭环，见 §7.1） | task-5/task-20 列为能力；task-20 明确 DSH-N 无 `TabOpenMode`/`background-lazy`/`background-eager`/`drop-outside`，新标签一律前台挂载；`dock_workbench_tabs.cpp` 立即 activate；跨仓库需改 elcpp DockModel/DockSpace；**task-29 未包含此项，最终仍明确未做** | 另立 elcpp+DSH-N 联合任务：openContent openMode/不激活插入、onDropOutside、lazy/eager 生命周期、焦点/保留策略与回归；不在本验收中声称完成 |
 | R-18 | task-17/task-23 隔离证据目录暂留 | `Z:\TEMP\dshn-task17-2019`、`Z:\TEMP\task23-shots`（以及 `Z:\TEMP\task27-shots`、`Z:\TEMP\task29-shots`）已在收尾时由 lead 清理 | 已闭环；历史截图不在本仓 |
-| R-19 | 未完成功能项：sidebar 后台标签页与侧栏外拖放 | 最终交付状态：task-27（`aaf39a3` + elcpp `77f12ce`）、task-29（`098ccdc`）已完成并补录；task-24/28 已交付；仅 sidebar 后台标签/拖放未做（需 elcpp，见 R-17） | 另立 elcpp+DSH-N 联合任务；本版本不声称完成 |
+| R-19 | 未完成功能项：sidebar 后台标签页与侧栏外拖放（2026-12-29 补记：已闭环，见 §7.1） | 最终交付状态：task-27（`aaf39a3` + elcpp `77f12ce`）、task-29（`098ccdc`）已完成并补录；task-24/28 已交付；仅 sidebar 后台标签/拖放未做（需 elcpp，见 R-17） | 另立 elcpp+DSH-N 联合任务；本版本不声称完成 |
 | R-24 | task-24 Antigravity UI 验证有限与收尾清理中断 | 全量构建/`dsh_connectors_tests`/`dsh_config_cred_bom_tests` 5 cases/140 checks 通过；但 Antigravity UI 分段滑块真实宽度/切换与端到端导入未充分验证；ecosystem 子代理收尾清理因 `ATTACHMENT_NOT_FOUND` 中断，提交与清理已完成（无残留进程、工作树干净）；最终验收未覆盖该 UI | 后续补真实 Antigravity UI 导入、滑块宽度/切换、MCP 合并与重启持久化；收尾避免依赖附件环境 |
 | R-25 | task-28 宿主设置路由/提示残余 | 脚本 `dsh.host.openSettings` 无 section 参数；`plugin_dev_tools` 的 hostApiMethods/预设提示未列出新路由 | 补 section 参数/文档/预设提示与工具发现测试 |
 | R-26 | task-29 插件工作区五项残余 | ① `>10` 折叠未做；② Connectors 逐条统一 section 详情未做；③ 第三方 tab 未接入；④ 选择持久化仅内存态；⑤ 搜索未折音。最终 HEAD 构建/全量 ctest 通过，但上述 UI 行为未覆盖 | 后续迭代按五项逐项补齐并做隔离 GUI 回归 |
@@ -294,7 +295,7 @@
 | QuickJS 真实插件运行 / Release UI 端到端 | Release 桌面 + 真实/探针插件加载、UI 操作与重启 | 仅分散在 task-17/25 的组件/界面探针证据；未做完整端到端 | ⏳ 未做（R-09） |
 | 真实 SSH 网络/SFTP | 真实 sshd + 隔离 home + 真实密钥/known_hosts | 环境无 sshd；仅编译/静态/单测 | ⏳ 未验证（R-02） |
 | PTC 真进程隔离 | 独立进程隔离设计/验证 | task-21 明确不做，仅进程内 QuickJS | ❌ 未做（R-04） |
-| sidebar 后台标签/拖放 | elcpp DockModel/DockSpace + DSH-N lazy/eager/openMode/dropOutside | 未实现（需跨仓库改 elcpp），task-29 不包含 | ❌ 未做（R-17/R-19） |
+| sidebar 后台标签/拖放 | elcpp DockModel/DockSpace + DSH-N lazy/eager/openMode/dropOutside | 原基线未实现；2026-12-29 补记：已实现并验证，见 §7.1 | ✅ 已闭环（原 ❌ R-17/R-19） |
 | **最终 HEAD 全量验收** | clean-first Release build + 隔离全量 ctest + compat + CLI 版本 + 上游三类互读 | 构建 exit 0；ctest 24/25（仅 R-01）；版本 `0.4.0-rc.1`；上游 workspace/schedule/session v4 全部 `UPSTREAM_READ_OK`；文档补录完成 | ✅ **带残余通过**（§6） |
 
 ---
@@ -302,6 +303,8 @@
 ## 5. 未完成事项与后续建议
 
 ### 5.1 未完成/待收敛事项
+
+> 2026-12-29 补记：sidebar 后台标签/拖放与 Markdown 块级选区/清除 API 已在后续提交闭环或部分闭环（见 §7），以下清单与残余表保留原 `098ccdc` 基线状态；其余项的最新状态以 §3/§7 为准。
 
 1. **未完成功能项**：**task-27、task-29 已完成**并补录（见 §2）；**sidebar 后台标签页与侧栏外拖放未做**（需 elcpp 跨仓库，见 R-17/R-19），是本版本唯一未完成的独立功能项。task-29 自身五项残余见 R-26（`>10` 折叠、Connectors 逐条统一 section 详情、第三方 tab 未接入、选择持久化仅内存态、搜索未折音）。task-24/28 已交付，残余见 R-24/R-25。
 2. **最终 HEAD 全量验收**：**已完成**。最终 HEAD `098ccdc` 上 clean-first Release 构建 exit 0（1,347 目标）；隔离全量 ctest 24/25（唯一失败为既有 `dsh_exec_tests` SACL 环境权限项）；compat 3/3；版本串 `0.4.0-rc.1`；上游 workspace v3/schedule v3/session v4 互读全部 `UPSTREAM_READ_OK`。历史中间树证据保留，但不替代本次结果。
@@ -350,3 +353,42 @@
 ---
 
 *本文为本地最终验收版（2026-12-29），`docs/reports/` 被 `.gitignore` 忽略，不入库；最终验收结论以 §6 与 lead 时间线记录为准。*
+
+---
+
+## 7. 验收补记（2026-12-29，elcpp 升级与 DSH-N 配套后）
+
+- 补记范围：记录 `098ccdc` 验收之后的新提交与验证。§1–§6 保留为原基线；其中「sidebar 后台标签/拖放未做」等描述以本节为准。
+- 当前 HEAD：DSH-N `f4bbf80`（`fix(ui): 后台会话恢复不再预物化文件并补发未启动的异步重载`）；elcpp `5ba1440`；两仓工作树干净、未 push。
+- 相关提交：
+  - elcpp：`b724bb2`（Markdown 拆分源登记）、`38654b1`（A 线 Dock）、`6a9940c`（B 线选区/引用）、`5ba1440`（审查修复）。
+  - DSH-N：`00d645c`（A 线配套）、`8c08fe2`（B 线配套）、`f4bbf80`（审查修复）。
+- 最新验证（详见 `docs/reports/2026-12-29-ecpp-upgrade-verify.md` 与 `docs/reports/ecpp-upgrade-evidence/`）：
+  - DSH-N 全量 Release 构建 exit 0；隔离全量 ctest **25/25 通过**（多次复跑，修复后 42.53s/56.64s；`dsh_exec_tests` 本次通过）。
+  - elcpp `el_demo` 构建成功并同步 `dist/win-x64/demo/el_demo.exe`；真实鼠标验证代码块/公式/图片整块选区与混合选区、RichText 回调与跨层互斥、drop-outside 接受(true)/拒绝(false)（修复后再次实测）。
+  - elcpp 既有目标：`framework_bench`、`ui_kit_test`、`graph_test` 通过；`agent_kit_test` 在 PDF 回退用例失败（`el_pdf` 未被本次改动触及，属既有失败，见 N-04）。
+  - 独立审查（Kimi `reviewer-r`）：无阻断项；指出的 1 项重要问题（后台会话预物化 + 全局恢复队列）与 4 项次要已修复并复核通过。
+
+### 7.1 已闭环项
+
+- **R-17 / R-19（sidebar 后台标签页与侧栏外拖放）**：已实现并验证。DockModel 不持久化 openMode；新增 `insertContent`、运行时挂载（`computeTabMounted`）、DockSpace/DockFloatOverlay 挂载、`onDropOutside`（仅根矩形外释放、bool 返回值、先于 detach/no-op）；DSH-N 侧栏「后台打开（懒加载）/后台预加载」、后台不抢焦点、元数据/重型物化分离与恢复延迟物化、drop-outside 对未归档 session tab 切主视图并保留原 tab。限制：DSH-N 桌面端隔离 GUI 的界面级入口、重启懒加载、拖出切主视图未做界面自动化（由 `/W4 /Zs`、干净构建、25 项 ctest 覆盖）；el_demo 的 drag 接受/拒绝已真实鼠标实测（见 N-01）。
+- **R-16 部分项**：② RichText 技能标签分支已注册选区站点；③ CodeBlock/MathBlock/仅图片段落整块可选（`wholeBlock=true`，`sourceStart/End` 精确覆盖源文）；④ 公共 `clearSelection(layer)` / `clearAllSelections()` 已添加并接入工具栏清除；DSH-N `quote_markdown` 支持整块源切片。
+- **R-18**：原临时证据目录已清理；本次证据归档到 `docs/reports/ecpp-upgrade-evidence/`（gitignore，仅本地）。
+
+### 7.2 部分闭环 / 仍开放项
+
+- **R-16 仍开放**：① DSH-N 聊天窗口内用户气泡/详情真实鼠标划选未做界面级自动化复测（RichText 站点已注册并由 elcpp demo 验证互斥）；⑤ 隔离桌面剪贴板回读未验证；⑥ 侧边对话按钮未 GUI 验证。另：整块选区跨越未登记块（表格/Mermaid 等）时采用连续源区间语义（首末 `sourceStart/End` 之间原文），列为待产品确认的设计取舍。
+- **N-01**：DSH-N 后台标签/懒恢复/拖出切主视图的界面级自动化（见 §7.1 限制）。
+- **N-02**：`ensureDockTabMaterialized` 在 `world_ == nullptr` 时对本地重型 loading 文件首渲染可能多触发一次 `notifyUiChanged`（极低概率，`world_` 就绪后自愈）。
+- **N-03**：`demos/demo/content/sections_ai_agent.cpp` 有效代码行约 1148（基线已 1067），超出 1000 行指导线（演示文件）。
+- **N-04**：`tools/agent_kit_bench/agent_kit_test.cpp:322` PDF 回退页数断言既有失败（未修）。
+- **R-01..R-15、R-20..R-28** 的其余残余与差异保持原登记（其中 R-01/R-15 本次运行未复现；R-20..R-23 仍为已接受差异）。
+
+### 7.3 后续方案
+
+- 剩余功能与验证项的实施方案（优先级、设计、改动点、验收、估算、决策点）见 `docs/reports/2026-12-29-dshn-rc1-remaining-features-plan.md`。
+
+---
+
+*2026-12-29 补记；本文与方案文档均位于 `docs/reports/`（被 gitignore 忽略，仅本地）。*
+
