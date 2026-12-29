@@ -816,8 +816,9 @@ void renderChatDropAndSelectionOverlays(const std::shared_ptr<AppController>& ct
                   [ctrl, quoted = quote.markdown](el::Event& ev) {
                     if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
                     ctrl->quoteTextToComposer(quoted);
-                    el::clearTextSelection();
+                    el::clearAllSelections();
                     clearChatMarkdownSelection();
+                    clearChatRichTextSelection();
                     ev.stop();
                     return true;
                   },
@@ -841,8 +842,9 @@ void renderChatDropAndSelectionOverlays(const std::shared_ptr<AppController>& ct
                     [ctrl, quoted = quote.markdown](el::Event& ev) {
                       if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
                       std::string formatted = utf::wideToUtf8(formatQuoteBlock(quoted));
-                      el::clearTextSelection();
+                      el::clearAllSelections();
                       clearChatMarkdownSelection();
+                      clearChatRichTextSelection();
                       ctrl->forkSideSession(std::move(formatted));
                       ev.stop();
                       return true;
@@ -867,8 +869,9 @@ void renderChatDropAndSelectionOverlays(const std::shared_ptr<AppController>& ct
                   [ctrl, txt = quote.markdown](el::Event& ev) {
                     if (ev.type != el::EventType::PointerDown || ev.button != 0) return false;
                     ctrl->copyToClipboard(txt);
-                    el::clearTextSelection();
+                    el::clearAllSelections();
                     clearChatMarkdownSelection();
+                    clearChatRichTextSelection();
                     ctrl->showSidebarToast(std::wstring(ctrl->tr(L"已复制为 Markdown", L"Copied as Markdown")),
                                            ToastTone::Success);
                     ev.stop();

@@ -575,6 +575,18 @@ const Block* findCodeBlockWithSelection(const std::vector<Block>& blocks, const 
   return nullptr;
 }
 
+// 整块选区源切片：MdBlock.sourceStart/End 已包含围栏代码、$$ 公式或图片语法，规范化换行与首尾空白即可引用
+QuoteMarkdownResult sourceSliceToMarkdown(std::wstring_view raw_markdown,
+                                          size_t source_start, size_t source_end, bool settled) {
+  QuoteMarkdownResult result;
+  if (source_start >= source_end || source_end > raw_markdown.size()) return result;
+  const std::wstring md = trimWs(normalizeNewlines(raw_markdown.substr(source_start, source_end - source_start)));
+  if (md.empty()) return result;
+  result.markdown = md;
+  result.has_settled_content = settled;
+  return result;
+}
+
 std::wstring fenceForCode(const std::wstring& code, const std::wstring& info) {
   size_t maxRun = 0, run = 0;
   for (wchar_t c : code) {
@@ -705,7 +717,9 @@ QuoteSelectionResult resolveChatQuoteSelection(const std::vector<QuoteSelectionS
       if (s.kind != QuoteSourceKind::AssistantProse) continue;
       if (firstTurn) { turn = s.turn_key; firstTurn = false; }
       else if (s.turn_key != turn) return result;
-      QuoteMarkdownResult one = rangeToMarkdown(s.raw_markdown, s.selected_text, true);
+      QuoteMarkdownResult one = s.whole_block
+          ? sourceSliceToMarkdown(s.raw_markdown, s.source_start, s.source_end, true)
+          : rangeToMarkdown(s.raw_markdown, s.selected_text, true);
       if (!one.markdown.empty()) parts.push_back(std::move(one.markdown));
     }
     if (parts.empty()) return result;

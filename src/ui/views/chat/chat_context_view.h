@@ -20,7 +20,7 @@ el::ui::MarkdownProps buildChatMarkdownProps(
     bool streaming,
     std::function<void(std::wstring_view, std::wstring_view)> on_image_click = {},
     std::function<void(std::wstring_view, el::Point)> on_link_context_menu = {},
-    std::function<void(std::wstring_view, el::Rect)> on_selection_change = {});
+    std::function<void(const el::ui::MarkdownSelection&)> on_selection_change = {});
 
 // 结构化上下文注入行（完整支持 instructions / catalog / snapshot / notice / relay / recall / tool-update / opaque）
 void renderContextInjectionItem(const std::shared_ptr<AppController>& ctrl,

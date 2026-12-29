@@ -2,6 +2,7 @@
 // 用户气泡与详情块保持纯文本，跨块/跨 Turn/流式/未落定选区不产生引用。
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -53,6 +54,9 @@ struct QuoteSelectionSlice {
   std::wstring selected_text; // 该块内的选区文本（AssistantProse 为渲染纯文本，其余为显示文本）
   bool streaming = false;     // 位于流式行/运行中块：不可引用
   bool settled = true;        // false 表示正文尚未落定
+  bool whole_block = false;   // true：AssistantProse 直接取 raw_markdown[source_start, source_end) 源切片
+  size_t source_start = 0;    // 源文 UTF-16 起始偏移（仅 whole_block=true 使用）
+  size_t source_end = 0;      // 源文 UTF-16 结束偏移（不含，仅 whole_block=true 使用）
 };
 
 struct QuoteSelectionResult {

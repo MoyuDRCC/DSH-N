@@ -7,6 +7,7 @@
 #include "ui/model/quote_markdown.h"
 
 #include <el/core/composer.h>
+#include <el/widgets/markdown.h>
 
 #include <algorithm>
 #include <functional>
@@ -50,6 +51,31 @@ struct ChatMarkdownSelectionState {
   std::wstring raw_markdown;
   std::wstring selected_text;
   el::Rect bounds{};
+  bool whole_block = false;
+  size_t source_start = 0;
+  size_t source_end = 0;
+};
+
+// RichText 纯文本选区站点（如带技能标签的用户气泡）：只引用选中纯文本，不做 Markdown 反推
+struct ChatRichTextSelectionSite {
+  std::wstring key;
+  QuoteSourceKind kind = QuoteSourceKind::UserBubble;
+  std::wstring turn_key;
+  std::wstring message_id;
+  bool streaming = false;
+  bool settled = true;
+};
+
+struct ChatRichTextSelectionState {
+  bool active = false;
+  std::wstring site_key;
+  QuoteSourceKind kind = QuoteSourceKind::UserBubble;
+  std::wstring turn_key;
+  std::wstring message_id;
+  bool streaming = false;
+  bool settled = true;
+  std::wstring selected_text;
+  el::Rect bounds{};
 };
 
 struct ChatMarkdownSelectionSite {
@@ -79,6 +105,11 @@ inline ChatMarkdownSelectionState& chatMarkdownSelectionState() {
   return state;
 }
 
+inline ChatRichTextSelectionState& chatRichTextSelectionState() {
+  static ChatRichTextSelectionState state;
+  return state;
+}
+
 inline void registerChatTextSelectionSite(ChatTextQuoteMeta meta, el::NodeRef node, std::wstring_view text) {
   if (!meta.enabled || node.p == nullptr) return;
   auto& sites = chatTextSelectionSites();
@@ -105,7 +136,9 @@ inline void registerChatTextSelectionSite(ChatTextQuoteMeta meta, el::NodeRef no
   sites.push_back(std::move(s));
 }
 
-inline void setChatMarkdownSelection(const ChatMarkdownSelectionSite& site, std::wstring_view text, const el::Rect& bounds) {
+inline void setChatMarkdownSelection(const ChatMarkdownSelectionSite& site, std::wstring_view text,
+                                     const el::Rect& bounds, bool whole_block = false,
+                                     size_t source_start = 0, size_t source_end = 0) {
   auto& state = chatMarkdownSelectionState();
   if (text.empty()) {
     if (state.active && state.site_key == site.key) state = ChatMarkdownSelectionState{};
@@ -121,19 +154,58 @@ inline void setChatMarkdownSelection(const ChatMarkdownSelectionSite& site, std:
   state.raw_markdown = site.raw_markdown;
   state.selected_text.assign(text);
   state.bounds = bounds;
+  state.whole_block = whole_block;
+  state.source_start = source_start;
+  state.source_end = source_end;
+  // 新 Markdown 选区生效时同步旧 RichText 选区状态失效
+  chatRichTextSelectionState() = ChatRichTextSelectionState{};
 }
 
 inline void clearChatMarkdownSelection() {
   chatMarkdownSelectionState() = ChatMarkdownSelectionState{};
 }
 
+inline void setChatRichTextSelection(const ChatRichTextSelectionSite& site, std::wstring_view text,
+                                     const el::Rect& bounds) {
+  auto& state = chatRichTextSelectionState();
+  if (text.empty()) {
+    if (state.active && state.site_key == site.key) state = ChatRichTextSelectionState{};
+    return;
+  }
+  state.active = true;
+  state.site_key = site.key;
+  state.kind = site.kind;
+  state.turn_key = site.turn_key;
+  state.message_id = site.message_id;
+  state.streaming = site.streaming;
+  state.settled = site.settled;
+  state.selected_text.assign(text);
+  state.bounds = bounds;
+  // RichText 选区建立：同步旧 Markdown 选区状态失效（elcpp 侧 Markdown 代际也已由跨层互斥递增）
+  chatMarkdownSelectionState() = ChatMarkdownSelectionState{};
+}
+
+inline void clearChatRichTextSelection() {
+  chatRichTextSelectionState() = ChatRichTextSelectionState{};
+}
+
 template <class Ctrl>
-inline std::function<void(std::wstring_view, el::Rect)> makeChatMarkdownSelectionHandler(
+inline std::function<void(const el::ui::MarkdownSelection&)> makeChatMarkdownSelectionHandler(
     const std::shared_ptr<Ctrl>& ctrl, ChatMarkdownSelectionSite site) {
   std::weak_ptr<Ctrl> weak = ctrl;
+  return [weak, site = std::move(site)](const el::ui::MarkdownSelection& sel) {
+    if (!sel.text.empty()) el::clearTextSelection();  // 仅清 Text 层；Markdown/RichText 互斥由 elcpp 保证
+    setChatMarkdownSelection(site, sel.text, sel.bounds, sel.wholeBlock, sel.sourceStart, sel.sourceEnd);
+    if (auto c = weak.lock()) c->requestRecompose();
+  };
+}
+
+template <class Ctrl>
+inline std::function<void(std::wstring_view, el::Rect)> makeChatRichTextSelectionHandler(
+    const std::shared_ptr<Ctrl>& ctrl, ChatRichTextSelectionSite site) {
+  std::weak_ptr<Ctrl> weak = ctrl;
   return [weak, site = std::move(site)](std::wstring_view text, el::Rect bounds) {
-    if (!text.empty()) el::clearTextSelection();  // Markdown 选区取代旧的普通文本选区
-    setChatMarkdownSelection(site, text, bounds);
+    setChatRichTextSelection(site, text, bounds);
     if (auto c = weak.lock()) c->requestRecompose();
   };
 }
@@ -167,6 +239,7 @@ inline ChatRuntimeQuoteCandidate resolveChatQuoteCandidate(const el::TextSelecti
   if (global_sel.active) {
     // 新的全局 Text 选区覆盖旧的 Markdown 内部选区，避免选区清空后旧引用条残留。
     if (chatMarkdownSelectionState().active) chatMarkdownSelectionState() = ChatMarkdownSelectionState{};
+    if (chatRichTextSelectionState().active) chatRichTextSelectionState() = ChatRichTextSelectionState{};
     if (global_sel.selecting || global_sel.text.empty()) return out;
     struct Hit { const ChatTextSelectionSite* site; el::Rect rect; };
     std::vector<Hit> hits;
@@ -242,6 +315,26 @@ inline ChatRuntimeQuoteCandidate resolveChatQuoteCandidate(const el::TextSelecti
     return out;
   }
 
+  // 跨层互斥保证全局 Text 不活跃时至多一层组件选区存活；优先读取后建立的 RichText 纯文本选区
+  const ChatRichTextSelectionState& rstate = chatRichTextSelectionState();
+  if (rstate.active) {
+    if (rstate.streaming || !rstate.settled) return out;
+    QuoteSelectionSlice slice;
+    slice.kind = rstate.kind;
+    slice.turn_key = rstate.turn_key;
+    slice.message_id = rstate.message_id;
+    slice.selected_text = rstate.selected_text;
+    slice.streaming = rstate.streaming;
+    slice.settled = rstate.settled;
+    QuoteSelectionResult res = resolveChatQuoteSelection({slice});
+    if (!res.valid) return out;
+    out.valid = true;
+    out.has_settled_content = res.has_settled_content;
+    out.markdown = std::move(res.markdown);
+    out.bounds = rstate.bounds;
+    return out;
+  }
+
   const ChatMarkdownSelectionState& state = chatMarkdownSelectionState();
   if (!state.active || state.streaming || !state.settled) return out;
   QuoteSelectionSlice slice;
@@ -252,6 +345,9 @@ inline ChatRuntimeQuoteCandidate resolveChatQuoteCandidate(const el::TextSelecti
   slice.selected_text = state.selected_text;
   slice.streaming = state.streaming;
   slice.settled = state.settled;
+  slice.whole_block = state.whole_block;
+  slice.source_start = state.source_start;
+  slice.source_end = state.source_end;
   QuoteSelectionResult res = resolveChatQuoteSelection({slice});
   if (!res.valid) return out;
   out.valid = true;

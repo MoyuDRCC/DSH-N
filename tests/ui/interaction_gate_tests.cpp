@@ -418,6 +418,37 @@ void testChatMarkdownSelectionRouting() {
   candidate = resolveChatQuoteCandidate(el::TextSelectionInfo{});
   DSH_CHECK(!candidate.valid);
   clearChatMarkdownSelection();
+
+  // 整块选区：whole_block=true 直接按 [source_start, source_end) 切出源 Markdown 围栏，不走平铺文本反推
+  site.key = L"assistant:block";
+  site.kind = QuoteSourceKind::AssistantProse;
+  site.streaming = false;
+  site.settled = true;
+  site.raw_markdown = L"引言段\n\n```ts\nconst x = 1;\n```\n\n收尾段";
+  const size_t s0 = site.raw_markdown.find(L"```ts");
+  const size_t s1 = site.raw_markdown.find(L"```", s0 + 3) + 3;
+  setChatMarkdownSelection(site, L"const x = 1;", el::Rect{1.f, 2.f, 30.f, 40.f}, true, s0, s1);
+  candidate = resolveChatQuoteCandidate(el::TextSelectionInfo{});
+  DSH_CHECK(candidate.valid && candidate.markdown == L"```ts\nconst x = 1;\n```");
+  setChatMarkdownSelection(site, L"const x = 1;", el::Rect{}, true, s0, site.raw_markdown.size() + 10);
+  candidate = resolveChatQuoteCandidate(el::TextSelectionInfo{});
+  DSH_CHECK(!candidate.valid);
+  clearChatMarkdownSelection();
+
+  // RichText 站点：纯文本用户气泡引用，且与 Markdown 选区状态互斥同步失效
+  ChatRichTextSelectionSite rsite;
+  rsite.key = L"user-richtext:7";
+  rsite.kind = QuoteSourceKind::UserBubble;
+  rsite.turn_key = L"1";
+  rsite.message_id = rsite.key;
+  setChatRichTextSelection(rsite, L"> 用户 > 引用与 [已隐藏]", el::Rect{5.f, 6.f, 40.f, 16.f});
+  DSH_CHECK(!chatMarkdownSelectionState().active);
+  candidate = resolveChatQuoteCandidate(el::TextSelectionInfo{});
+  DSH_CHECK(candidate.valid && candidate.markdown == L"> 用户 > 引用与 [已隐藏]");
+  setChatMarkdownSelection(site, L"bold", el::Rect{10.f, 20.f, 30.f, 15.f});
+  DSH_CHECK(!chatRichTextSelectionState().active);
+  clearChatMarkdownSelection();
+  clearChatRichTextSelection();
 }
 
 void testQuoteChipPreservesLongMarkdown() {

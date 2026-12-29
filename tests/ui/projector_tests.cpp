@@ -1309,6 +1309,18 @@ int main() {
     CHECK(!dsh::ui::resolveChatQuoteSelection({unsettledProse}).valid);
     CHECK(!dsh::ui::resolveChatQuoteSelection({}).valid);
 
+    // 整块源切片（whole_block）：保留原始 $$ 围栏与代码围栏，不依赖平铺文本反推
+    dsh::ui::QuoteSelectionSlice mathWhole;
+    mathWhole.kind = dsh::ui::QuoteSourceKind::AssistantProse;
+    mathWhole.turn_key = L"2";
+    mathWhole.raw_markdown = L"前文\n\n$$\nE = mc^2\n$$\n\n后文";
+    mathWhole.whole_block = true;
+    mathWhole.source_start = mathWhole.raw_markdown.find(L"$$");
+    mathWhole.source_end = mathWhole.raw_markdown.rfind(L"$$") + 2;
+    mathWhole.selected_text = L"E = mc^2";
+    auto mathWholeRes = dsh::ui::resolveChatQuoteSelection({mathWhole});
+    CHECK(mathWholeRes.valid && mathWholeRes.markdown == L"$$\nE = mc^2\n$$");
+
     auto detailRes = dsh::ui::resolveChatQuoteSelection({detail});
     CHECK(detailRes.valid && detailRes.markdown == L"thinking");
     dsh::ui::QuoteSelectionSlice detail2;

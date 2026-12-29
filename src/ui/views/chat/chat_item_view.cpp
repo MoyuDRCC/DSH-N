@@ -304,6 +304,15 @@ void renderUserOrSteeringItem(const std::shared_ptr<AppController>& ctrl,
                       rp.wrap = true;
                       rp.selectable = true;
                       rp.onLinkClick = [ctrl](std::wstring_view name) { ctrl->openSkillInDock(name); };
+                      rp.onSelectionChange = makeChatRichTextSelectionHandler(
+                          ctrl, ChatRichTextSelectionSite{
+                                    .key = L"user-richtext:" + std::to_wstring(item.stable_id),
+                                    .kind = QuoteSourceKind::UserBubble,
+                                    .turn_key = std::to_wstring(item.turn),
+                                    .message_id = L"user-richtext:" + std::to_wstring(item.stable_id),
+                                    .streaming = false,
+                                    .settled = true,
+                                });
                       el::ui::RichText(rp, el::Mod().maxSize(bubble_inner_max_w, el::kInfinity));
                     } else {
                       ChatTextQuoteMeta quote_meta;
