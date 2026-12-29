@@ -205,6 +205,8 @@ struct SessionDockSurface {
   bool fullscreen = false;
   std::unordered_map<uint64_t, PaneNavigatorState> pane_nav;
   std::unordered_map<std::string, SubagentTabMeta> subagent_tabs;  // 子代理 session 页签资源元数据
+  // 标签打开方式（运行期导航元数据，按 TabId.v 记录，不写入 DockModel JSON）
+  std::unordered_map<uint64_t, el::dock::OpenMode> tab_open_modes;
 };
 
 // 右侧工作台领域状态机（按会话独立布局与持久化、本地与远程 SFTP 文件树及预览、本地与 SSH 交互终端、内置浏览器）
@@ -340,7 +342,12 @@ public:
   el::dock::TabId openSessionTab(std::string_view session_id,
                                  std::wstring title,
                                  el::dock::PaneId preferred_pane = {},
-                                 SubagentTabMeta subagent_meta = {});
+                                 SubagentTabMeta subagent_meta = {},
+                                 el::dock::OpenMode open_mode = el::dock::OpenMode::Foreground);
+  // 查询当前会话标签的运行期打开方式（未记录时返回 Foreground）
+  el::dock::OpenMode tabOpenMode(el::dock::TabId tab_id) const;
+  // 首次挂载/renderTab 前确保标签重型状态物化；返回 true 表示文件仍需异步重载回填
+  bool ensureTabMaterialized(const el::dock::DockTab& tab);
   // 子代理会话优先在新窗格打开；已有页签则聚焦，无法再分屏时复用当前窗格。
   el::dock::TabId openSubagentChatTab(std::string_view session_id,
                                        std::wstring title,
@@ -464,7 +471,9 @@ private:
   void saveSessionSurfaceToDisk(std::string_view session_id, const SessionDockSurface& surf) const;
   void schedulePersistSessionLayout(std::string_view session_id) const;
   void flushPendingLayoutSaves() const;
-  void hydrateRestoredTabs(const std::string& session_id, el::dock::DockModel& model);
+  void hydrateRestoredTabs(const std::string& session_id, el::dock::DockModel& model, bool surface_expanded);
+  // 按需物化恢复的单个文件页签数据；返回 true 表示远端/重型文档需后续异步重载
+  bool materializeRestoredFileIfNeeded(const std::wstring& content_id);
 
   void spawnPtyForTerminal(TerminalTabState& st, PostUiFn post_ui);
   void closeTerminalHandles(TerminalTabState& st);

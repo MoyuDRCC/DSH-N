@@ -763,6 +763,23 @@ el::ui::DockSpaceProps buildSharedDockSpaceProps(const std::shared_ptr<AppContro
     ctrl->openSessionInDock(sid, payload.summary, target_pane);
     return true;
   };
+  dp.tabOpenMode = [ctrl](const el::dock::DockTab& tab) {
+    return ctrl->dockState().tabOpenMode(tab.id);
+  };
+  dp.onDropOutside = [ctrl](const el::dock::DockTab& tab, el::Point /*screenDip*/,
+                            bool /*outsideWindow*/) -> bool {
+    // 仅消费会话标签拖出：目标会话存在则切到该会话主视图并保留原 dock tab；其余交回默认逻辑
+    if (tab.kind != L"session") return false;
+    const std::string sid = utf::wideToUtf8(tab.contentId);
+    if (sid.empty()) return false;
+    const auto& list = ctrl->sessions();
+    const bool exists = std::any_of(list.begin(), list.end(), [&sid](const SessionListRow& r) {
+      return r.id == sid;
+    });
+    if (!exists) return false;
+    ctrl->selectSession(sid);
+    return true;
+  };
 
   dp.renderPaneActionsWithWidth = [ctrl, pal, dm, effective_fullscreen, auto_fullscreen](
                                       el::dock::PaneId pid, bool is_top_right, float pane_width) {
@@ -858,6 +875,8 @@ el::ui::DockSpaceProps buildSharedDockSpaceProps(const std::shared_ptr<AppContro
   };
 
   dp.renderTab = [ctrl, pal, dm](const el::dock::DockTab& tab, bool active) {
+    // renderTab 仅在 DockSpace 判定 mounted 后触发：懒加载标签首次可见/挂载时才物化重型状态
+    ctrl->ensureDockTabMaterialized(tab);
     const el::dock::PaneId owner_pane = dm ? dm->ownerPaneOf(tab.id) : el::dock::PaneId{};
     const auto* pane = (dm && owner_pane.valid()) ? dm->findPane(owner_pane) : nullptr;
     const bool is_floating = (pane && pane->isFloat);

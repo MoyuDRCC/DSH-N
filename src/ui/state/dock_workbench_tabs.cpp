@@ -241,7 +241,8 @@ el::dock::TabId DockWorkbenchState::openForgeReviewTab(std::wstring_view pr_url,
 el::dock::TabId DockWorkbenchState::openSessionTab(std::string_view session_id,
                                                    std::wstring title,
                                                    el::dock::PaneId preferred_pane,
-                                                   SubagentTabMeta subagent_meta) {
+                                                   SubagentTabMeta subagent_meta,
+                                                   el::dock::OpenMode open_mode) {
   if (!dock_model_ || session_id.empty()) return {};
   const std::wstring cid = utf::utf8ToWide(session_id);
   const bool has_title = !title.empty();
@@ -249,9 +250,25 @@ el::dock::TabId DockWorkbenchState::openSessionTab(std::string_view session_id,
   if (auto existing = dock_model_->findContentTab(L"session", cid); existing.valid()) {
     if (has_title) dock_model_->updateTabMeta(existing, lbl);
     rememberSubagentTabMeta(session_id, subagent_meta);
-    flashIfAlreadyVisible(*dock_model_, existing);
-    dock_model_->activateTab(existing);
+    if (open_mode == el::dock::OpenMode::Foreground) {
+      if (current_surface_) current_surface_->tab_open_modes.erase(existing.v);
+      flashIfAlreadyVisible(*dock_model_, existing);
+      dock_model_->activateTab(existing);
+    }
+    // 后台打开命中已有标签时保持原位不激活（对齐上游 background insertTab 命中语义）
     return existing;
+  }
+  if (open_mode != el::dock::OpenMode::Foreground) {
+    // 后台插入新会话页签：不替换 guide、不 activateTab；insertContent 仅在空窗格兜底选中
+    const el::dock::TabId tid = dock_model_->insertContent(
+        L"session", cid, lbl, L"message-square", true, true, preferred_pane, kBrowserIconColor);
+    if (tid.valid()) {
+      if (current_surface_) current_surface_->tab_open_modes[tid.v] = open_mode;
+      rememberSubagentTabMeta(session_id, subagent_meta);
+      syncClosableStates();
+      persistCurrentSessionLayout();
+    }
+    return tid;
   }
   const auto replace_tab = findActiveGuideInPane(preferred_pane);
   el::dock::TabId tid =
@@ -260,7 +277,10 @@ el::dock::TabId DockWorkbenchState::openSessionTab(std::string_view session_id,
                                     kBrowserIconColor, true, true)
           : dock_model_->openContent(L"session", cid, lbl, L"message-square", true, true,
                                      preferred_pane, true, kBrowserIconColor);
-  if (tid.valid()) rememberSubagentTabMeta(session_id, subagent_meta);
+  if (tid.valid()) {
+    if (current_surface_) current_surface_->tab_open_modes.erase(tid.v);
+    rememberSubagentTabMeta(session_id, subagent_meta);
+  }
   dock_model_->activateTab(tid);
   syncClosableStates();
   persistCurrentSessionLayout();

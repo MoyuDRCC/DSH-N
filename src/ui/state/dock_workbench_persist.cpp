@@ -316,10 +316,7 @@ bool DockWorkbenchState::tryLoadSessionSurfaceFromDisk(std::string_view session_
         if (vj.contains("mobile") && vj["mobile"].is_boolean()) spec.mobile = vj["mobile"].get<bool>();
         bst.viewport = plugin::normalizeBrowserViewportSpec(std::move(spec));
       }
-      bst.controller = el::ui::WebViewController::create();
-      if (bst.viewport.active() && bst.controller) {
-        bst.controller->setVirtualViewport(toElVirtualViewport(bst.viewport));
-      }
+      // 仅预填轻量元数据，WebViewController 与视口下发延迟到首次物化（ensureTabMaterialized）
       browsers_.emplace(cid, std::move(bst));
     }
   }
@@ -336,12 +333,12 @@ bool DockWorkbenchState::tryLoadSessionSurfaceFromDisk(std::string_view session_
       st->ssh_remote_dir = tj.value("sshDir", std::string{});
       st->restored_missing = true;
       st->exited = true;
-      st->model = std::make_shared<el::terminal::TerminalModel>();
+      // TerminalModel 同样延迟到首次物化，避免后台恢复标签提前分配终端缓冲
       terminals_.emplace(cid, std::move(st));
     }
   }
 
-  hydrateRestoredTabs(sid, *out_surf.model);
+  hydrateRestoredTabs(sid, *out_surf.model, out_surf.expanded);
   for (auto it = out_surf.subagent_tabs.begin(); it != out_surf.subagent_tabs.end();) {
     if (out_surf.model->findContentTab(L"session", utf::utf8ToWide(it->first)).valid()) ++it;
     else it = out_surf.subagent_tabs.erase(it);
@@ -355,7 +352,8 @@ bool DockWorkbenchState::tryLoadSessionSurfaceFromDisk(std::string_view session_
   return true;
 }
 
-void DockWorkbenchState::hydrateRestoredTabs(const std::string& session_id, el::dock::DockModel& model) {
+void DockWorkbenchState::hydrateRestoredTabs(const std::string& session_id, el::dock::DockModel& model,
+                                            bool surface_expanded) {
   std::vector<el::dock::TabId> to_close;
   for (const auto& tid : model.allTabsOrdered()) {
     const auto* tab = model.findTab(tid);
@@ -364,63 +362,12 @@ void DockWorkbenchState::hydrateRestoredTabs(const std::string& session_id, el::
       // 瞬态审查/压缩摘要标签不跨进程持久化
       to_close.push_back(tid);
     } else if (tab->kind == L"file") {
-      if (!open_files_.contains(tab->contentId)) {
-        // 远端资源键（或旧版裸 POSIX 路径）不走本地文件系统探测，先挂加载态并登记待工作区就绪后异步补拉
-        std::string restore_host;
-        std::wstring restore_path(tab->contentId);
-        const bool keyed_remote = parseRemoteFileResourceKey(tab->contentId, restore_host, restore_path);
-        if (keyed_remote || isRemotePosixPath(tab->contentId)) {
-          OpenFileTab ft = makeLoadingFileTab(restore_path, false, true);
-          ft.host_id = restore_host;
-          ft.controller = el::ui::CodeEditorController::create();
-          if (ft.preview_kind == FilePreviewKind::Html) {
-            ft.webview_ctrl = el::ui::WebViewController::create();
-          }
-          open_files_.emplace(tab->contentId, std::move(ft));
-          pending_async_restore_files_.push_back(tab->contentId);
-          continue;
-        }
-        std::filesystem::path fp(tab->contentId);
-        const bool outside_ws = !isLocalPathInsideWorkspace(fp, active_workspace_root_);
-        std::error_code ec;
-        const auto native_p = compat::toNativeLongPath(fp);
-        if (fp.is_absolute() && std::filesystem::exists(native_p, ec) && !ec) {
-          if (std::filesystem::is_regular_file(native_p, ec) && !ec) {
-            // 本地重型文档（Office / Excel / PDF）恢复会话时统一交由后台异步队列加载，避免阻塞 UI 线程
-            const FilePreviewKind restore_kind = detectFilePreviewKind(tab->contentId);
-            if (isHeavyDocumentPreviewKind(restore_kind)) {
-              OpenFileTab ft = makeLoadingFileTab(tab->contentId, outside_ws, false);
-              ft.controller = el::ui::CodeEditorController::create();
-              open_files_.emplace(tab->contentId, std::move(ft));
-              pending_async_restore_files_.push_back(tab->contentId);
-              continue;
-            }
-            if (auto loaded = loadLocalReadOnlyFileTab(fp, cache_root_); loaded) {
-              OpenFileTab ft = std::move(*loaded);
-              ft.read_only = outside_ws;
-              if (!ft.controller) ft.controller = el::ui::CodeEditorController::create();
-              if (ft.preview_kind == FilePreviewKind::Html && !ft.webview_ctrl) {
-                ft.webview_ctrl = el::ui::WebViewController::create();
-              }
-              open_files_.emplace(tab->contentId, std::move(ft));
-            } else {
-              OpenFileTab ft = makeFailedFileTab(tab->contentId, classifyFileLoadFailure(loaded.error()),
-                                                 utf::utf8ToWide(loaded.error().message), outside_ws,
-                                                 parseFileTooLargeLimitBytes(loaded.error()));
-              ft.controller = el::ui::CodeEditorController::create();
-              open_files_.emplace(tab->contentId, std::move(ft));
-            }
-          } else {
-            OpenFileTab ft = makeFailedFileTab(tab->contentId, FileLoadFailureKind::NotRegularFile, {}, outside_ws);
-            ft.controller = el::ui::CodeEditorController::create();
-            open_files_.emplace(tab->contentId, std::move(ft));
-          }
-        } else {
-          // 文件已被移动或删除时保留标签页，在右侧展示居中缺失提示而非静默关闭
-          OpenFileTab ft = makeFailedFileTab(tab->contentId, FileLoadFailureKind::NotFound, {}, outside_ws);
-          ft.controller = el::ui::CodeEditorController::create();
-          open_files_.emplace(tab->contentId, std::move(ft));
-        }
+      // 非当前可见的文件标签延迟到首次 renderTab 物化，不预建控制器/读盘，也不进异步恢复队列
+      const auto owner = model.ownerPaneOf(tid);
+      const auto* pane = model.findPane(owner);
+      const bool visible = pane && pane->activeTab == tid && (pane->isFloat || surface_expanded);
+      if (visible && materializeRestoredFileIfNeeded(tab->contentId)) {
+        pending_async_restore_files_.push_back(tab->contentId);
       }
     } else if (tab->kind == L"browser") {
       if (!browsers_.contains(tab->contentId)) {
@@ -428,7 +375,6 @@ void DockWorkbenchState::hydrateRestoredTabs(const std::string& session_id, el::
         bst.tab_key = tab->contentId;
         bst.owner_session_id = session_id;
         bst.title = tab->title.empty() ? builtinTitle(L"浏览器", L"Browser") : tab->title;
-        bst.controller = el::ui::WebViewController::create();
         browsers_.emplace(tab->contentId, std::move(bst));
       }
     } else if (tab->kind == L"terminal") {
@@ -438,7 +384,6 @@ void DockWorkbenchState::hydrateRestoredTabs(const std::string& session_id, el::
         st->shell_kind = preferred_shell_;
         st->restored_missing = true;
         st->exited = true;
-        st->model = std::make_shared<el::terminal::TerminalModel>();
         terminals_.emplace(tab->contentId, std::move(st));
       }
     }
@@ -446,6 +391,107 @@ void DockWorkbenchState::hydrateRestoredTabs(const std::string& session_id, el::
   for (el::dock::TabId tid : to_close) {
     model.closeTab(tid);
   }
+}
+
+bool DockWorkbenchState::materializeRestoredFileIfNeeded(const std::wstring& content_id) {
+  if (open_files_.contains(content_id)) return false;
+  // 远端资源键（或旧版裸 POSIX 路径）不走本地文件系统探测，先挂加载态并交由异步队列补拉
+  std::string restore_host;
+  std::wstring restore_path(content_id);
+  const bool keyed_remote = parseRemoteFileResourceKey(content_id, restore_host, restore_path);
+  if (keyed_remote || isRemotePosixPath(content_id)) {
+    OpenFileTab ft = makeLoadingFileTab(restore_path, false, true);
+    ft.host_id = restore_host;
+    ft.controller = el::ui::CodeEditorController::create();
+    if (ft.preview_kind == FilePreviewKind::Html) {
+      ft.webview_ctrl = el::ui::WebViewController::create();
+    }
+    open_files_.emplace(content_id, std::move(ft));
+    return true;
+  }
+  std::filesystem::path fp(content_id);
+  const bool outside_ws = !isLocalPathInsideWorkspace(fp, active_workspace_root_);
+  std::error_code ec;
+  const auto native_p = compat::toNativeLongPath(fp);
+  if (fp.is_absolute() && std::filesystem::exists(native_p, ec) && !ec) {
+    if (std::filesystem::is_regular_file(native_p, ec) && !ec) {
+      // 本地重型文档（Office / Excel / PDF）恢复时统一交由后台异步队列加载，避免阻塞 UI 线程
+      const FilePreviewKind restore_kind = detectFilePreviewKind(content_id);
+      if (isHeavyDocumentPreviewKind(restore_kind)) {
+        OpenFileTab ft = makeLoadingFileTab(content_id, outside_ws, false);
+        ft.controller = el::ui::CodeEditorController::create();
+        open_files_.emplace(content_id, std::move(ft));
+        return true;
+      }
+      if (auto loaded = loadLocalReadOnlyFileTab(fp, cache_root_); loaded) {
+        OpenFileTab ft = std::move(*loaded);
+        ft.read_only = outside_ws;
+        if (!ft.controller) ft.controller = el::ui::CodeEditorController::create();
+        if (ft.preview_kind == FilePreviewKind::Html && !ft.webview_ctrl) {
+          ft.webview_ctrl = el::ui::WebViewController::create();
+        }
+        open_files_.emplace(content_id, std::move(ft));
+      } else {
+        OpenFileTab ft = makeFailedFileTab(content_id, classifyFileLoadFailure(loaded.error()),
+                                           utf::utf8ToWide(loaded.error().message), outside_ws,
+                                           parseFileTooLargeLimitBytes(loaded.error()));
+        ft.controller = el::ui::CodeEditorController::create();
+        open_files_.emplace(content_id, std::move(ft));
+      }
+    } else {
+      OpenFileTab ft = makeFailedFileTab(content_id, FileLoadFailureKind::NotRegularFile, {}, outside_ws);
+      ft.controller = el::ui::CodeEditorController::create();
+      open_files_.emplace(content_id, std::move(ft));
+    }
+  } else {
+    // 文件已被移动或删除时保留标签页，在右侧展示居中缺失提示而非静默关闭
+    OpenFileTab ft = makeFailedFileTab(content_id, FileLoadFailureKind::NotFound, {}, outside_ws);
+    ft.controller = el::ui::CodeEditorController::create();
+    open_files_.emplace(content_id, std::move(ft));
+  }
+  return false;
+}
+
+bool DockWorkbenchState::ensureTabMaterialized(const el::dock::DockTab& tab) {
+  if (tab.kind == L"browser") {
+    auto it = browsers_.find(tab.contentId);
+    if (it == browsers_.end()) {
+      BrowserTabState bst;
+      bst.tab_key = tab.contentId;
+      bst.owner_session_id = current_session_key_;
+      bst.title = tab.title.empty() ? builtinTitle(L"浏览器", L"Browser") : tab.title;
+      it = browsers_.emplace(tab.contentId, std::move(bst)).first;
+    }
+    if (!it->second.controller) {
+      it->second.controller = el::ui::WebViewController::create();
+      if (it->second.viewport.active() && it->second.controller) {
+        it->second.controller->setVirtualViewport(toElVirtualViewport(it->second.viewport));
+      }
+    }
+  } else if (tab.kind == L"terminal") {
+    auto it = terminals_.find(tab.contentId);
+    if (it == terminals_.end()) {
+      auto st = std::make_unique<TerminalTabState>();
+      st->content_id = tab.contentId;
+      st->shell_kind = preferred_shell_;
+      st->restored_missing = true;
+      st->exited = true;
+      it = terminals_.emplace(tab.contentId, std::move(st)).first;
+    }
+    if (it->second && !it->second->model) {
+      it->second->model = std::make_shared<el::terminal::TerminalModel>();
+    }
+  } else if (tab.kind == L"file") {
+    if (!open_files_.contains(tab.contentId)) {
+      return materializeRestoredFileIfNeeded(tab.contentId);
+    }
+    OpenFileTab& ft = open_files_[tab.contentId];
+    if (!ft.controller) ft.controller = el::ui::CodeEditorController::create();
+    if (ft.preview_kind == FilePreviewKind::Html && !ft.webview_ctrl) {
+      ft.webview_ctrl = el::ui::WebViewController::create();
+    }
+  }
+  return false;
 }
 
 

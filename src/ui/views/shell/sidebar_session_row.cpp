@@ -179,6 +179,8 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                  is_pin = row.pinned, sess_plugin_menus](const std::wstring& cmd) {
     if (cmd == L"pin") ctrl->togglePinSession(sid);
     else if (cmd == L"open_dock") ctrl->openSessionInDock(sid, title);
+    else if (cmd == L"open_dock_bg") ctrl->openSessionInDock(sid, title, {}, el::dock::OpenMode::BackgroundLazy);
+    else if (cmd == L"open_dock_eager") ctrl->openSessionInDock(sid, title, {}, el::dock::OpenMode::BackgroundEager);
     else if (cmd == L"rename") ctrl->openRenameForSession(sid);
     else if (cmd == L"unread") ctrl->toggleSessionUnread(sid);
     else if (cmd == L"fork") ctrl->forkSessionById(sid);
@@ -212,6 +214,10 @@ void renderSessionListRow(const std::shared_ptr<AppController>& ctrl,
                             row.pinned ? DshIcon::PinFilled : DshIcon::PinOutline, false, false, {}});
     }
     row_specs->push_back({L"open_dock", std::wstring(ctrl->tr(L"在侧栏打开", L"Open in sidebar")),
+                          DshIcon::PanelRight, false, false, {}});
+    row_specs->push_back({L"open_dock_bg", std::wstring(ctrl->tr(L"后台打开（懒加载）", L"Open in background")),
+                          DshIcon::PanelRight, false, false, {}});
+    row_specs->push_back({L"open_dock_eager", std::wstring(ctrl->tr(L"后台预加载", L"Preload in background")),
                           DshIcon::PanelRight, false, false, {}});
     row_specs->push_back({L"rename", std::wstring(ctrl->tr(L"重命名", L"Rename")), DshIcon::EditPen,
                           false, false, frame_ctx.sc_rename});

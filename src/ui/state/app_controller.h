@@ -842,7 +842,10 @@ public:
                      std::vector<std::wstring> attachments = {},
                      std::function<void(bool)> on_done = {},
                      bool use_complementary = false);
-  void openSessionInDock(std::string_view session_id, std::wstring title = {}, el::dock::PaneId pane = {});
+  void openSessionInDock(std::string_view session_id, std::wstring title = {}, el::dock::PaneId pane = {},
+                         el::dock::OpenMode open_mode = el::dock::OpenMode::Foreground);
+  // 标签首次挂载/renderTab 时按需物化重型内容（文件控制器与异步加载、浏览器 WebView、终端模型）
+  void ensureDockTabMaterialized(const el::dock::DockTab& tab);
   void openChatLinkInFloat(std::wstring_view url, std::wstring_view base_dir = {});
   bool closeTopmostModal();
   bool isInspectorCrosshairActive() const noexcept { return inspector_crosshair_active_; }

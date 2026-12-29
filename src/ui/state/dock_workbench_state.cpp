@@ -172,8 +172,22 @@ void DockWorkbenchState::handleLayoutChanged() {
     current_surface_->expanded = false;
     current_surface_->fullscreen = false;
   }
+  if (current_surface_ && current_surface_->model) {
+    // 布局变更后顺带清理已关闭标签残留的运行期 openMode 记录
+    const auto& live_tabs = current_surface_->model->state().tabs;
+    for (auto it = current_surface_->tab_open_modes.begin(); it != current_surface_->tab_open_modes.end();) {
+      if (!live_tabs.count(it->first)) it = current_surface_->tab_open_modes.erase(it);
+      else ++it;
+    }
+  }
   syncClosableStates();
   persistCurrentSessionLayout();
+}
+
+el::dock::OpenMode DockWorkbenchState::tabOpenMode(el::dock::TabId tab_id) const {
+  if (!current_surface_ || !tab_id.valid()) return el::dock::OpenMode::Foreground;
+  const auto it = current_surface_->tab_open_modes.find(tab_id.v);
+  return it != current_surface_->tab_open_modes.end() ? it->second : el::dock::OpenMode::Foreground;
 }
 
 void DockWorkbenchState::triggerPaneFlash(el::dock::PaneId pane_id) {
@@ -743,6 +757,7 @@ bool DockWorkbenchState::isContentReferencedInAnySession(std::wstring_view kind,
 }
 
 void DockWorkbenchState::handleTabClosed(const el::dock::DockTab& tab) {
+  if (current_surface_) current_surface_->tab_open_modes.erase(tab.id.v);
   if (tab.kind == L"session" && current_surface_ && !tab.contentId.empty()) {
     current_surface_->subagent_tabs.erase(utf::wideToUtf8(tab.contentId));
   }

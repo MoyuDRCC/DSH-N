@@ -543,7 +543,8 @@ void AppController::openExternalPath(std::wstring_view path_or_url) {
 
 void AppController::openSessionInDock(std::string_view session_id,
                                       std::wstring title,
-                                      el::dock::PaneId pane) {
+                                      el::dock::PaneId pane,
+                                      el::dock::OpenMode open_mode) {
   if (session_id.empty()) return;
   if (title.empty()) {
     for (const auto& s : sessions_) {
@@ -553,9 +554,6 @@ void AppController::openSessionInDock(std::string_view session_id,
       }
     }
   }
-  active_page_ = MainPage::Chat;
-  dock_state_.setExpanded(true);
-  dock_focused_ = true;
   const std::string origin = resolveSessionOriginForId(session_id);
   SubagentTabMeta subagent_meta;
   const std::string sid(session_id);
@@ -607,6 +605,16 @@ void AppController::openSessionInDock(std::string_view session_id,
     }
     if (subagent_meta.mode.empty()) subagent_meta.mode = "unknown";
   }
+  if (open_mode != el::dock::OpenMode::Foreground) {
+    // 后台打开：不改变主页面与 dock 焦点、不自动分屏；先插入再展开侧栏以露出新标签（不触发 guide 兜底）
+    dock_state_.openSessionTab(session_id, std::move(title), pane, std::move(subagent_meta), open_mode);
+    dock_state_.setExpanded(true);
+    notifyUiChanged();
+    return;
+  }
+  active_page_ = MainPage::Chat;
+  dock_state_.setExpanded(true);
+  dock_focused_ = true;
   // 子代理 chats 优先新窗格；显式指定 pane 的调用方仍尊重目标窗格。
   const float dock_w = dockWidth();
   const bool room_ok = dock_w <= 1.f || dock_w >= 440.f;  // 同 dock_view Room Rule，过窄不自动分屏
@@ -616,6 +624,15 @@ void AppController::openSessionInDock(std::string_view session_id,
     dock_state_.openSessionTab(session_id, std::move(title), pane, std::move(subagent_meta));
   }
   notifyUiChanged();
+}
+
+void AppController::ensureDockTabMaterialized(const el::dock::DockTab& tab) {
+  if (!dock_state_.ensureTabMaterialized(tab)) return;
+  // 延迟恢复的远端/重型文档首次物化：走既有后台重载链路回填，不改动 DockModel 选中与焦点
+  const OpenFileTab* ft = dock_state_.findOpenFile(tab.contentId);
+  if (!ft) return;
+  if (ft->is_remote && (!world_ || !world_->isRemote())) return;
+  reloadOpenFileInDock(tab.contentId);
 }
 
 void AppController::openChatLinkInFloat(std::wstring_view url, std::wstring_view base_dir) {
