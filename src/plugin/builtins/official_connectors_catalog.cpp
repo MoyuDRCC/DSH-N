@@ -15,7 +15,7 @@ namespace {
 #ifdef DSH_APP_VERSION
 constexpr std::string_view kOfficialBundleVersion = DSH_APP_VERSION;
 #else
-constexpr std::string_view kOfficialBundleVersion = "0.4.0-rc.1";
+constexpr std::string_view kOfficialBundleVersion = "0.4.1-alpha.1";
 #endif
 constexpr int64_t kMirrorProbeTimeoutMs = 1'500;
 constexpr auto kMirrorProbeCacheTtl = std::chrono::minutes(5);

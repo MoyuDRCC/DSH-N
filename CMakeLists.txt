@@ -3,9 +3,9 @@ if (POLICY CMP0141)
   cmake_policy(SET CMP0141 NEW)
 endif()
 
-project(dsh_native VERSION 0.4.0 LANGUAGES C CXX)
+project(dsh_native VERSION 0.4.1 LANGUAGES C CXX)
 # 与原版 DSH 发布版本号保持一致（prerelease 为空时自动退化为纯三段版本号）
-set(DSH_APP_VERSION_PRERELEASE "rc.1")
+set(DSH_APP_VERSION_PRERELEASE "alpha.1")
 if (DSH_APP_VERSION_PRERELEASE)
   set(DSH_APP_VERSION "${PROJECT_VERSION}-${DSH_APP_VERSION_PRERELEASE}")
   set(DSH_DEFAULT_UPDATE_CHANNEL "develop")

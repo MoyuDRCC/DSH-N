@@ -507,6 +507,10 @@ int runDesktopMain(int argc, char** argv) {
   bool credentials_reset_notice = false;
   std::string force_theme;
   int preview_turn = 0;
+  std::string screenshot_path;
+  int screenshot_delay_ms = 800;
+  int screenshot_width = 0;
+  int screenshot_height = 0;
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg = argv[i];
     if (arg == "--smoke-exit") {
@@ -537,8 +541,20 @@ int runDesktopMain(int argc, char** argv) {
       force_theme = argv[++i];
     } else if (arg == "--preview-turn" && i + 1 < argc) {
       preview_turn = std::atoi(argv[++i]);
+    } else if (arg == "--screenshot" && i + 1 < argc) {
+      screenshot_path = argv[++i];
+    } else if (arg == "--screenshot-delay-ms" && i + 1 < argc) {
+      screenshot_delay_ms = std::max(0, std::atoi(argv[++i]));
+    } else if (arg == "--window-size" && i + 1 < argc) {
+      int w = 0;
+      int h = 0;
+      if (std::sscanf(argv[++i], "%dx%d", &w, &h) == 2 && w >= 640 && h >= 480) {
+        screenshot_width = w;
+        screenshot_height = h;
+      }
     }
   }
+  const bool screenshot_mode = !screenshot_path.empty();
 
   const std::filesystem::path dsh_home = dsh::compat::resolveDshHome(override_home);
   g_recovery_home = dsh_home;
@@ -560,7 +576,7 @@ int runDesktopMain(int argc, char** argv) {
   el::SingleInstance single(L"dsh-native-desktop-v1");
   g_single_instance = &single;
   SingleInstancePointerGuard single_pointer_guard;
-  if (!smoke_exit && !budget_mode && !override_home.has_value()) {
+  if (!smoke_exit && !budget_mode && !screenshot_mode && !override_home.has_value()) {
     const bool is_primary = single.acquire([activation_state](std::wstring_view) {
       // 二次启动（无论携带什么 dsh:// URL）都只前置已有主窗口；
       // dsh://open 精确过滤属于 open-url（macOS）路径，不能用来吞掉 Windows 二次启动的聚焦。
@@ -625,6 +641,10 @@ int runDesktopMain(int argc, char** argv) {
   el::AppConfig app_cfg;
   app_cfg.dark = ctrl->isDarkTheme();
   app_cfg.targetFps = 0;  // 跟随当前屏幕刷新率（跨屏或修改显示器刷新率时自动同步）
+#if defined(_WIN32)
+  // 离屏截图必须走 WIC 软件位图目标，硬件 D2D 表面不提供可读回像素。
+  if (screenshot_mode) app_cfg.backend = el::GraphicsBackend::D2DSoftware;
+#endif
 
   el::WindowConfig win_cfg;
   win_cfg.title = L"DeepSeek Harness";
@@ -636,6 +656,9 @@ int runDesktopMain(int argc, char** argv) {
   win_cfg.customChrome = true;
   win_cfg.chromeThemeMode = el::ChromeThemeMode::FollowTheme;
   win_cfg.placement = el::WindowPlacement::Center;
+  if (screenshot_width > 0 && screenshot_height > 0) {
+    win_cfg.size = {static_cast<float>(screenshot_width), static_cast<float>(screenshot_height)};
+  }
 #if !defined(_WIN32)
   // Linux 无 .rc 内嵌资源，显式绑定透明 PNG 作为窗口/任务栏图标
   if (const auto win_icon = resolveBundledIconPath(L"dsh-native-256.png"); !win_icon.empty()) {
@@ -682,7 +705,7 @@ int runDesktopMain(int argc, char** argv) {
         }
       }
 #endif
-      if (!smoke_exit && !budget_mode) {
+      if (!smoke_exit && !budget_mode && !screenshot_mode) {
         ctrl->startUpdateSchedule();
       }
       {
@@ -751,7 +774,7 @@ int runDesktopMain(int argc, char** argv) {
 
   // 常规桌面启动时创建常驻系统托盘，采用无角标高对比托盘专用图标
   tray_host.main_window = win;
-  if (win && !smoke_exit && !budget_mode) {
+  if (win && !smoke_exit && !budget_mode && !screenshot_mode) {
     ctrl->bindUpdateHostCallbacks(
         [&app, win]() {
           app.post(win, [win]() { activateMainWindow(win); });
@@ -775,7 +798,7 @@ int runDesktopMain(int argc, char** argv) {
     });
   }
   el::Tray* tray = nullptr;
-  if (!smoke_exit && !budget_mode && win) {
+  if (!smoke_exit && !budget_mode && !screenshot_mode && win) {
     el::TrayConfig tray_cfg;
     tray_cfg.id = "dsh-native";
     tray_cfg.tooltip = L"DeepSeek Harness (Native)";
@@ -898,6 +921,21 @@ int runDesktopMain(int argc, char** argv) {
     });
   }
 
+  bool screenshot_ok = false;
+  std::jthread screenshot_thread;
+  if (screenshot_mode && win) {
+    screenshot_thread = std::jthread([&, sleepStoppable](std::stop_token st) {
+      if (!sleepStoppable(st, std::chrono::milliseconds(screenshot_delay_ms))) return;
+      app.post(win, [&app, win, path = screenshot_path, &screenshot_ok]() {
+        screenshot_ok = app.captureWindowPng(win, path);
+        if (!screenshot_ok) {
+          std::fprintf(stderr, "[screenshot] captureWindowPng failed: %s\n", path.c_str());
+        }
+        app.quit();
+      });
+    });
+  }
+
   const int rc = app.run();
   if (tab_thread.joinable()) {
     tab_thread.request_stop();
@@ -906,6 +944,10 @@ int runDesktopMain(int argc, char** argv) {
   if (budget_thread.joinable()) {
     budget_thread.request_stop();
     budget_thread.join();
+  }
+  if (screenshot_thread.joinable()) {
+    screenshot_thread.request_stop();
+    screenshot_thread.join();
   }
   if (tray) {
     app.destroyTray(tray);
@@ -922,6 +964,7 @@ int runDesktopMain(int argc, char** argv) {
           handoff->error_file, handoff->version, lr.error().code, lr.error().message, handoff->installer_exe);
     }
   }
+  if (screenshot_mode && !screenshot_ok) return 1;
   return rc;
 }
 

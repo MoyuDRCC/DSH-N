@@ -6,16 +6,16 @@
 
 **A high-performance native C++20 desktop application & headless CLI for DeepSeek Harness**
 
-Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private RAM · `11.7 MB` Installer · Shared `$DSH_HOME` Ecosystem with DSH `0.4.0-rc.1`
+Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private RAM · `11.7 MB` Installer · Shared `$DSH_HOME` Ecosystem with DSH `0.4.1-alpha.1`
 
 [中文](README.md) | **English**
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white)](CMakeLists.txt)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20x64-2ea44f?style=flat-square)](CMakePresets.json)
-[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.4.0--rc.1-4D6BFE?style=flat-square)](src/compat)
+[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.4.1--alpha.1-4D6BFE?style=flat-square)](src/compat)
 [![GPU UI](https://img.shields.io/badge/UI%20Engine-elcpp%20(D2D%20%7C%20Vulkan%20%7C%20Cairo)-6E56CF?style=flat-square)](https://github.com/MoyuDRCC/elcpp)
-[![CTest](https://img.shields.io/badge/CTest-25%2F25%20Passing-brightgreen?style=flat-square)](tests/CMakeLists.txt)
+[![CTest](https://img.shields.io/badge/CTest-25%20Suites-brightgreen?style=flat-square)](tests/CMakeLists.txt)
 
 [Features](#features) · [Benchmarks](#benchmarks) · [Screenshots](#screenshots) · [Plugin System vs DSH](#plugin-differences) · [Connectors & MCP](#connectors) · [Architecture](#architecture) · [Quick Start](#quickstart)
 
@@ -34,7 +34,7 @@ Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private 
 <a id="features"></a>
 ## ✨ Why DSH-N?
 
-**DSH-N** is an independent, community-built native C++20 implementation of [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), shipping both a GPU-accelerated desktop application and a zero-UI headless CLI. It aligns with official DSH `0.4.0-rc.1` capabilities, UI interactions, 7 official Connectors, and the MCP ecosystem while eliminating the Electron, Chromium, and Node.js memory and disk overhead.
+**DSH-N** is an independent, community-built native C++20 implementation of [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), shipping both a GPU-accelerated desktop application and a zero-UI headless CLI. It aligns with official DSH `0.4.1-alpha.1` capabilities, UI interactions, 7 official Connectors, and the MCP ecosystem while eliminating the Electron, Chromium, and Node.js memory and disk overhead.
 
 ### Key Highlights
 
@@ -44,12 +44,14 @@ Zero Electron · Zero Node.js Runtime · `160 ms` Cold Start · `57 MB` Private 
 - **🧩 Isolated Native Plugin Architecture (`.dshn`)**: Replaces Node.js / Cordis with a topological C++20 `PluginManager` supporting **QuickJS sandboxed scripts** (`script`) and **native C++ binaries** (`native`, `sdk/dsh_plugin_sdk`) over Stdio NDJSON JSON-RPC 2.0 (a manifest without `runtime` is a declarative UI-only bundle), paired with declarative native UI slots and a built-in `PluginUiGateway` (WebView2 DirectComposition + multiplexed SSE).
 - **🔌 7 Official Connectors & Full MCP Ecosystem**: Native support for Feishu, WeCom, DingTalk, Tencent Meeting, Notion, Tencent Docs, and Linear (21 SHA-256 checksums, mirror race probing, 5-phase account management), plus custom MCP servers (`stdio` / `Streamable HTTP` / `SSE`), OAuth 2.1 (RFC 9728 / 8414 / 9207 / 7591), `on-demand` tool loading, and one-click 4-source import from **Codex / Claude Code / Kimi Code / ZCode** (with HMAC-SHA256 anti-TOCTOU verification).
 - **🖥️ Native Computer Use & Human-in-the-Loop Built-in Browser**:
-- **Computer Use (CUA)**: Runs on the local Windows desktop only — defaults to non-intrusive **Level 4 background window messages**, with on-demand secondary approval for explicit **Level 1 system input** (`scroll` uses the system pointer without a separate approval); includes WGC hardware capture (`~61 ms` P50), UIA incremental diff, lossless clipboard preservation, cobalt glow borders & physical virtual pointer, multi-window floating live cast, double-Esc emergency stop / pause, and a unified `globalThis.cua` PTC facade.
+- **Computer Use (CUA)**: Runs on the local Windows desktop only — defaults to non-intrusive **Level 4 background window messages**, with on-demand secondary approval for explicit **Level 1 system input** (`scroll` uses the system pointer without a separate approval); includes WGC hardware capture (`~61 ms` P50), UIA incremental diff, lossless clipboard preservation, cobalt glow borders & physical virtual pointer, multi-window floating live cast, double-Esc emergency stop / pause. CUA is gated by both the global switch and the active Agent preset: Agent mode (PTC) exposes `cua`, Legacy mode exposes `cua_run_code`, Chat and Minimal do not enable CUA by default, and custom presets can opt in explicitly via `cuaExposedTool`.
   - **Built-in Browser (`browser-use`)**: Zero-Node native **Edge WebView2 + CDP** right-dock browser (offscreen keep-alive, semantic snapshots, responsive & device viewport emulation) sharing CUA's motion & color kernel (cobalt/amber glow border, physical virtual pointer, click ripples, element spotlight & radar scan with zero screenshot pollution), per-session **Pause / Manual Takeover / Emergency Stop** loop, collapsed-dock floating mini status pill, and compact chat action rows with screenshot click-reticle overlays.
 - **🧠 Complete Agent Engineering Workbench**: Multi-protocol LLM routing (DeepSeek Messages, OpenAI Completions & Responses, Anthropic Messages, Google Gemini), 3-lane Trajectory Inspector, Win32 ConPTY persistent shell, QuickJS PTC orchestration runtime, multi-level Subagents & Agent Team DAGs, scheduled jobs, Git Worktree, SSH remote workspaces, Voice Input, and Read Aloud.
-- **🗂️ Workspace Environment Model & Schedule Storage v3**: Aligns with the 0.4.0-rc.1 v3 workspace store — each workspace owns one environment that may list several local folders; Sessions follow their environment through `environment/change` in the log, and additional folders become session-isolated writable roots only under `workspace-write`. An Edit workspace dialog manages the name and folders, the session panel shows the owning workspace row, and the schedule store moves to v3: new-session targets belong to a workspace by `workspaceId`, resolve from the call source, and can be picked in the UI.
+- **🗂️ Workspace Environment Model & Schedule Storage v3**: Aligns with the 0.4.1-alpha.1 v3 workspace store — each workspace owns one environment that may list several local folders; Sessions follow their environment through `environment/change` in the log, and additional folders become session-isolated writable roots only under `workspace-write`. An Edit workspace dialog manages the name and folders, the session panel shows the owning workspace row, and the schedule store moves to v3: new-session targets belong to a workspace by `workspaceId`, resolve from the call source, and can be picked in the UI. Windows installs reject adding the application installation directory or a descendant as a workspace (error code `workspace/installation-directory`, message includes the full path) and ask for explicit confirmation in the UI; existing workspaces are unaffected.
 - **🔎 Streaming Session Search & Permanent Deletion**: Sidebar session search runs on the `sessionSearch` streaming provider (NFKC + full case folding, CJK bigram candidates, UTF-16 highlight ranges, incremental indexing), and `session_search` / `session_event_search` take upstream-aligned `fields`; Sessions support permanent deletion with write-ownership reservation, atomic rename to `~deleting-`, deletion-set stop orchestration, and a confirmation dialog.
-- **🧠 Model & Context Governance for 0.4.0-rc.1**: `auxiliary-model` routes (session title, Timeline report, independent translation share or pick a model), the `pi-ai` 1.11 catalog (with Google / Claude compatibility), the `agent/request-finish` hook, and pressure compaction (defaults 0.9 / 32768 without reserving the request output cap); session forks atomically publish the parent's stored prefix and inherit completed subagent steps.
+- **🧠 Model & Context Governance for 0.4.1-alpha.1**: `auxiliary-model` routes (session title, Timeline report, independent translation share or pick a model), the `pi-ai` 1.12 catalog (44 providers / 1767 models; text-only models replace historical images with a text placeholder and reject new images before sending), the `agent/request-finish` hook, and pressure compaction (defaults 0.9 / 32768 without reserving the request output cap); session forks atomically publish the parent's stored prefix and inherit completed subagent steps, and are offered only for normally finished turns with a final assistant reply (interrupted/crashed turns stay disabled).
+- **🧭 Session Modes for 0.4.1-alpha.1**: Agent mode is the default for new tasks; Chat auto-enables on first use or when opening an imported conversation (and stays off after an explicit disable); Legacy mode lives behind Advanced settings, Minimal stays hidden, and the built-in Creator mode is removed — `cordis` acts as a Legacy alias when not declared by a custom preset and keeps its original log ID. Old default values (`standard`/`cordis`/`minimal`) migrate to Agent mode, and the compaction prompt no longer appends the two trailing checkpoint instructions.
+- **🛡️ Auto Review (auto permission, experimental)**: With the Automatic Review plugin enabled, Auto mode reviews all tool calls of one assistant reply as a batch (`run_code` counts as one call). Read-only tools and `write`/`edit`/`str_replace_editor` inside the writable workspace are skipped by default (`safeCalls` can turn the shortcut off). Any denial stops the whole batch (`AUTO_REVIEW_DENIED` for denied calls, `AUTO_REVIEW_STOPPED` for the rest), and a reviewer failure asks the user once when a human is available. A missing or disabled plugin denies the batch with `AUTO_PRESET_UNAVAILABLE`; disabling the plugin at runtime tightens active Auto sessions to workspace-write instead of ever running unreviewed with full access. DeepSeek reviewer ids use a stricter policy, other models use the standard policy, and the reviewer model follows the current conversation by default.
 
 ---
 
@@ -193,14 +195,14 @@ int main() {
 
 ### Host Version Compatibility & Exact-Version Exemptions
 
-Before installing, updating, rolling back or enabling an external plugin, DSH-N checks the DSH host version declared by the plugin using upstream semantics: `engines.dsh` takes priority and decides alone (ignoring `peerDependencies`); otherwise every `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` peer range must be satisfied; `workspace:^` / `workspace:~` / `workspace:*` resolve to the current host version. Prerelease versions participate in comparisons (for example `0.4.0-rc.1` satisfies `^0.4.0-rc.0` but not `>=0.4.0`); empty, malformed or invalid ranges are rejected.
+Before installing, updating, rolling back or enabling an external plugin, DSH-N checks the DSH host version declared by the plugin using upstream semantics: `engines.dsh` takes priority and decides alone (ignoring `peerDependencies`); otherwise every `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` peer range must be satisfied; `workspace:^` / `workspace:~` / `workspace:*` resolve to the current host version. Prerelease versions participate in comparisons (for example `0.4.1-alpha.1` satisfies `^0.4.0-rc.0` but not `>=0.4.0`); empty, malformed or invalid ranges are rejected.
 
 When an incompatible exact version must run, grant an exact-version exemption in `$DSH_HOME/profiles/desktop/compatibility.json` (same file and semantics as official DSH):
 
 ```json
 {
-  "my-plugin@1.2.3": ["0.4.0-rc.1"],
-  "@scope/some-plugin@2.0.0": ["0.2.5", "0.4.0-rc.1"]
+  "my-plugin@1.2.3": ["0.4.1-alpha.1"],
+  "@scope/some-plugin@2.0.0": ["0.2.5", "0.4.1-alpha.1"]
 }
 ```
 
@@ -210,8 +212,8 @@ When an incompatible exact version must run, grant an exact-version exemption in
 
 ```bash
 dsh_cli --plugins version-exemptions
-dsh_cli --plugins allow-version my-plugin@1.2.3 --dsh-version 0.4.0-rc.1 --accept-risk
-dsh_cli --plugins allow-version @scope/some-plugin@2.0.0 --dsh-version 0.4.0-rc.1 --accept-risk
+dsh_cli --plugins allow-version my-plugin@1.2.3 --dsh-version 0.4.1-alpha.1 --accept-risk
+dsh_cli --plugins allow-version @scope/some-plugin@2.0.0 --dsh-version 0.4.1-alpha.1 --accept-risk
 dsh_cli --plugins revoke-version @scope/some-plugin@2.0.0 --dsh-version 0.2.5
 ```
 
@@ -307,7 +309,11 @@ ctest --preset win-x64-release
 .\build\win-x64\release\src\app_desktop\dsh_desktop.exe
 .\build\win-x64\release\src\app_desktop\dsh_desktop.exe --budget
 
-# 5) Package portable ZIP & NSIS graphical installer into dist/
+# 5) Window screenshot (Windows): software rendering exports the current window to PNG; the window is shown briefly
+#    Prefer an isolated --dsh-home so captures never depend on or modify your real profile
+.\build\win-x64\release\src\app_desktop\dsh_desktop.exe --dsh-home .\tmp-home --screenshot .\shot.png --screenshot-delay-ms 3500 --window-size 1600x1000 --open-settings presets
+
+# 6) Package portable ZIP & NSIS graphical installer into dist/
 .\tools\package_release.ps1
 ```
 
@@ -360,5 +366,5 @@ DSH-N reads and writes `$DSH_HOME` (`~/.dsh` by default, or isolated via `--dsh-
 ## 📄 License & Acknowledgements
 
 - Licensed under the [Apache License 2.0](LICENSE).
-- Independent community native C++20 implementation — not an official DeepSeek release. Data formats, config schemas, and official connectors align with [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.4.0-rc.1`.
+- Independent community native C++20 implementation — not an official DeepSeek release. Data formats, config schemas, and official connectors align with [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.4.1-alpha.1`.
 - Powered by the native C++20 declarative GPU UI framework [elcpp](https://github.com/MoyuDRCC/elcpp).

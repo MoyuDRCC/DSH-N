@@ -336,7 +336,17 @@ Result<void> writeFileAtomic(const std::filesystem::path& raw_target_path,
   }
   return Result<void>::success();
 #else
-  const mode_t mode = owner_only_0600 ? 0600 : 0644;
+  // 替换既有文件时保留其 rwx 权限位；新建文件默认 0644（受宿主 umask 约束）。
+  mode_t existing_mode = 0;
+  bool preserve_mode = false;
+  {
+    struct stat target_stat {};
+    if (::stat(target_path.c_str(), &target_stat) == 0 && S_ISREG(target_stat.st_mode)) {
+      existing_mode = target_stat.st_mode & 0777;
+      preserve_mode = true;
+    }
+  }
+  const mode_t mode = preserve_mode ? existing_mode : (owner_only_0600 ? 0600 : 0644);
   // 独占创建（O_EXCL）：撞名时换新 UUID 重试，绝不截断已有文件
   int fd = -1;
   for (int attempt = 0; attempt < 4; ++attempt) {
@@ -347,7 +357,9 @@ Result<void> writeFileAtomic(const std::filesystem::path& raw_target_path,
   if (fd < 0) {
     return Error::make(ErrorDomain::Io, "TMP_OPEN_FAILED", "Failed to open temp file for atomic write");
   }
-  if (owner_only_0600) {
+  if (preserve_mode) {
+    (void)::fchmod(fd, existing_mode);
+  } else if (owner_only_0600) {
     (void)::fchmod(fd, 0600);
   }
   size_t written_total = 0;

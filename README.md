@@ -6,16 +6,16 @@
 
 **基于现代 C++20 与自研 GPU 桌面引擎打造的高性能 DeepSeek Harness 原生桌面端 & 无头 CLI**
 
-零 Electron · 零 Node.js 运行时 · `160 ms` 冷启动 · `57 MB` 私有内存 · `11.7 MB` 安装包 · 与原版 DSH `0.4.0-rc.1` 共享 `$DSH_HOME` 数据生态
+零 Electron · 零 Node.js 运行时 · `160 ms` 冷启动 · `57 MB` 私有内存 · `11.7 MB` 安装包 · 与原版 DSH `0.4.1-alpha.1` 共享 `$DSH_HOME` 数据生态
 
 **中文** | [English](README.en.md)
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white)](CMakeLists.txt)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20x64-2ea44f?style=flat-square)](CMakePresets.json)
-[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.4.0--rc.1-4D6BFE?style=flat-square)](src/compat)
+[![DSH Compat](https://img.shields.io/badge/DSH%20Compat-0.4.1--alpha.1-4D6BFE?style=flat-square)](src/compat)
 [![GPU UI](https://img.shields.io/badge/UI%20Engine-elcpp%20(D2D%20%7C%20Vulkan%20%7C%20Cairo)-6E56CF?style=flat-square)](https://github.com/MoyuDRCC/elcpp)
-[![CTest](https://img.shields.io/badge/CTest-25%2F25%20Passing-brightgreen?style=flat-square)](tests/CMakeLists.txt)
+[![CTest](https://img.shields.io/badge/CTest-25%20Suites-brightgreen?style=flat-square)](tests/CMakeLists.txt)
 
 [核心特性](#features) · [性能与体积实测](#benchmarks) · [界面展示](#screenshots) · [插件系统与原版差异](#plugin-differences) · [官方连接器与 MCP](#connectors) · [架构设计](#architecture) · [构建与使用](#quickstart)
 
@@ -34,7 +34,7 @@
 <a id="features"></a>
 ## ✨ 为什么选择 DSH-N？
 
-**DSH-N** 是 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的社区独立原生 C++20 实现（含桌面端与无头 CLI）。它在完整对齐原版 `0.4.0-rc.1` 核心功能、交互细节、7 大官方连接器与 MCP 生态的同时，以原生系统级工程彻底移除了 Electron / Chromium / Node.js 带来的体积与内存负担。
+**DSH-N** 是 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的社区独立原生 C++20 实现（含桌面端与无头 CLI）。它在完整对齐原版 `0.4.1-alpha.1` 核心功能、交互细节、7 大官方连接器与 MCP 生态的同时，以原生系统级工程彻底移除了 Electron / Chromium / Node.js 带来的体积与内存负担。
 
 ### 核心特点
 
@@ -44,12 +44,14 @@
 - **🧩 原生隔离插件系统（`.dshn`）**：以拓扑 C++ 插件管理器替代 Node/Cordis，支持 **QuickJS 沙盒脚本（`script`）/ C++ Native 二进制 SDK（`native`）** 两种插件运行时（无 `runtime` 字段为声明式原生界面包）、声明式原生 UI 槽位与内置 `PluginUiGateway`（WebView2 DirectComposition 合成 + SSE 复用），插件崩溃不拖垮宿主。
 - **🔌 官方 7 大连接器与完整 MCP 生态**：内置飞书、企业微信、钉钉、腾讯会议、Notion、腾讯文档、Linear 7 大官方连接器（镜像竞速 + 21 组 SHA-256 校验 + 5 态账号管理），完整支持自定义 MCP（`stdio` / `Streamable HTTP` / `SSE`）、OAuth 2.1（RFC 9728 / 8414 / 9207 / 7591）、`on-demand` 按需工具加载与 **Codex / Claude Code / Kimi Code / ZCode** 4 来源一键导入（防 TOCTOU HMAC 验签）。
 - **🖥️ 原生 Computer Use 与内置浏览器人机协同**：
-- **Computer Use（CUA）**：仅在本机 Windows 执行，默认采用 **Level 4 后台窗口消息**（不抢占宿主机物理键鼠），显式请求时经二次审批启用 **Level 1 系统键鼠**（`scroll` 使用系统指针且不单独申请审批）；具备 WGC 硬件截屏（P50 `~61 ms`）、UIA 增量 Diff、剪贴板无损保护、原生钴蓝流光边框与物理虚拟指针、多窗口本机悬浮投屏、双击 Esc 急停 / 暂停，并在 PTC 中暴露 `globalThis.cua` 统一门面。
+- **Computer Use（CUA）**：仅在本机 Windows 执行，默认采用 **Level 4 后台窗口消息**（不抢占宿主机物理键鼠），显式请求时经二次审批启用 **Level 1 系统键鼠**（`scroll` 使用系统指针且不单独申请审批）；具备 WGC 硬件截屏（P50 `~61 ms`）、UIA 增量 Diff、剪贴板无损保护、原生钴蓝流光边框与物理虚拟指针、多窗口本机悬浮投屏、双击 Esc 急停 / 暂停，CUA 同时受全局开关与 Agent 预设约束：智能体模式（PTC）暴露 `cua`，传统模式暴露 `cua_run_code`，聊天与极简模式默认不启用，自定义预设可显式声明 `cuaExposedTool`。
   - **内置浏览器（`browser-use`）**：免 Node.js 原生 **Edge WebView2 + CDP** 右侧浏览器（支持离屏保活、语义快照与多端设备视口仿真），与 CUA 共用物理与色彩视觉内核（钴蓝/暖琥珀边框、物理虚拟指针、点击涟漪、元素高亮与雷达扫描，零截屏污染、零 DOM 侵入），内置每会话**暂停 / 人工接管 / 急停**闭环、侧栏折叠迷你状态胶囊，以及聊天流紧凑动作行与截图点击准星回显。
 - **🧠 全功能 Agent 工程工作台**：覆盖多协议 LLM 路由（DeepSeek Messages / OpenAI Completions & Responses / Anthropic / Gemini）、三泳道轨迹分析器、Win32 ConPTY 常驻终端、QuickJS PTC 编排运行时、多层级子智能体与 Agent Team DAG、定时任务、Git Worktree、SSH 远程工作区、语音输入与语音朗读（Read Aloud）。
-- **🗂️ 工作区环境模型与日程存储 v3**：对齐 0.4.0-rc.1 的 workspace 存储 v3——每个工作区拥有一个环境，可列出多个本地目录；会话在日志中通过 `environment/change` 跟随环境，附加目录仅在 `workspace-write` 下按会话隔离授权为可写根。「编辑工作区」弹窗管理名称与文件夹，会话面板显示所属工作区行；日程存储升为 v3，新会话目标按 `workspaceId` 归属工作区，可按调用来源解析并在界面选择工作区。
+- **🗂️ 工作区环境模型与日程存储 v3**：对齐 0.4.1-alpha.1 的 workspace 存储 v3——每个工作区拥有一个环境，可列出多个本地目录；会话在日志中通过 `environment/change` 跟随环境，附加目录仅在 `workspace-write` 下按会话隔离授权为可写根。「编辑工作区」弹窗管理名称与文件夹，会话面板显示所属工作区行；日程存储升为 v3，新会话目标按 `workspaceId` 归属工作区，可按调用来源解析并在界面选择工作区。Windows 安装版拒绝把应用安装目录或其子目录加入工作区（错误码 `workspace/installation-directory`，消息包含完整路径），界面会就风险确认一次；已有工作区不受影响。
 - **🔎 流式会话搜索与永久删除**：侧栏会话搜索改走 `sessionSearch` 流式检索 provider（NFKC + 完整 case folding、CJK 二元候选、UTF-16 高亮区间与增量索引），`session_search` / `session_event_search` 参数与上游 `fields` 对齐；支持会话永久删除——写占用预留、目录原子改名为 `~deleting-`、删除集停止编排与确认弹窗。
-- **🧠 模型与上下文治理对齐 0.4.0-rc.1**：接入 `auxiliary-model` 辅助模型路由（会话标题、Timeline 报告、独立翻译共享或固定选择）、`pi-ai` 1.11 模型目录（含 Google / Claude 兼容）、`agent/request-finish` 钩子与上下文压力触发（默认 0.9 / 32768，不预扣请求输出上限）；会话分叉按父日志已存前缀原子发布并继承子代理已完成步骤。
+- **🧠 模型与上下文治理对齐 0.4.1-alpha.1**：接入 `auxiliary-model` 辅助模型路由（会话标题、Timeline 报告、独立翻译共享或固定选择）、`pi-ai` 1.12 模型目录（44 家 provider / 1767 个模型；纯文本模型将历史图片替换为文本占位，新图片由发送前校验拒绝）、`agent/request-finish` 钩子与上下文压力触发（默认 0.9 / 32768，不预扣请求输出上限）；会话分叉按父日志已存前缀原子发布并继承子代理已完成步骤，仅对已正常结束且含最终正文的回复开放（中断/崩溃轮禁用）。
+- **🧭 会话模式对齐 0.4.1-alpha.1**：新任务默认「智能体模式」；聊天模式首次使用或导入对话时自动启用（手动关闭后保持关闭）；传统模式收在「高级设置」之后，极简模式隐藏；内置创造模式移除，未自定义声明时 `cordis` 作为传统模式别名运行并保留旧会话日志 ID；配置中的旧默认 `standard`/`cordis`/`minimal` 迁移为智能体模式；压缩摘要提示词不再追加末尾两条 checkpoint 指令。
+- **🛡️ 自动审查（Auto 权限，实验性）**：开启「自动授权审查」插件后，Auto 模式按一条助手回复整批审查，`run_code` 整体作为一个调用；只读工具与工作区可写内的 `write`/`edit`/`str_replace_editor` 默认跳过，可用 `safeCalls` 关闭。任一调用被拒则整批不执行（被拒 `AUTO_REVIEW_DENIED`、其余 `AUTO_REVIEW_STOPPED`），审查失败时有人值守整批只询问一次；插件缺失/停用时以 `AUTO_PRESET_UNAVAILABLE` 拒绝，运行时停用会把活跃 Auto 会话收紧到工作区可写，绝不以未审查的完全访问执行。DeepSeek 审查模型使用更严格策略，其余模型使用标准策略，模型默认跟随当前对话。
 
 ---
 
@@ -197,14 +199,14 @@ int main() {
 
 ### 宿主版本兼容与精确版本豁免
 
-安装、更新、回滚或启用外部插件前，DSH-N 按上游语义校验插件声明的 DSH 宿主版本：`engines.dsh` 优先且单独决定（忽略 `peerDependencies`）；未声明时逐个校验 `@deepseek-ai/dsh` 与 `@deepseek-ai/dsh-*` peer 范围；`workspace:^` / `workspace:~` / `workspace:*` 等同当前宿主版本。预发布版本参与比较（例如 `0.4.0-rc.1` 满足 `^0.4.0-rc.0`，不满足 `>=0.4.0`），空区间、非法区间与格式错误的声明一律拒绝。
+安装、更新、回滚或启用外部插件前，DSH-N 按上游语义校验插件声明的 DSH 宿主版本：`engines.dsh` 优先且单独决定（忽略 `peerDependencies`）；未声明时逐个校验 `@deepseek-ai/dsh` 与 `@deepseek-ai/dsh-*` peer 范围；`workspace:^` / `workspace:~` / `workspace:*` 等同当前宿主版本。预发布版本参与比较（例如 `0.4.1-alpha.1` 满足 `^0.4.0-rc.0`，不满足 `>=0.4.0`），空区间、非法区间与格式错误的声明一律拒绝。
 
 确需运行不兼容的精确版本时，可在 `$DSH_HOME/profiles/desktop/compatibility.json` 写入精确版本豁免（与上游同文件、同语义）：
 
 ```json
 {
-  "my-plugin@1.2.3": ["0.4.0-rc.1"],
-  "@scope/some-plugin@2.0.0": ["0.2.5", "0.4.0-rc.1"]
+  "my-plugin@1.2.3": ["0.4.1-alpha.1"],
+  "@scope/some-plugin@2.0.0": ["0.2.5", "0.4.1-alpha.1"]
 }
 ```
 
@@ -214,8 +216,8 @@ int main() {
 
 ```bash
 dsh_cli --plugins version-exemptions
-dsh_cli --plugins allow-version my-plugin@1.2.3 --dsh-version 0.4.0-rc.1 --accept-risk
-dsh_cli --plugins allow-version @scope/some-plugin@2.0.0 --dsh-version 0.4.0-rc.1 --accept-risk
+dsh_cli --plugins allow-version my-plugin@1.2.3 --dsh-version 0.4.1-alpha.1 --accept-risk
+dsh_cli --plugins allow-version @scope/some-plugin@2.0.0 --dsh-version 0.4.1-alpha.1 --accept-risk
 dsh_cli --plugins revoke-version @scope/some-plugin@2.0.0 --dsh-version 0.2.5
 ```
 
@@ -336,7 +338,10 @@ ctest --preset win-x64-release
 .\build\win-x64\release\src\app_desktop\dsh_desktop.exe
 .\build\win-x64\release\src\app_desktop\dsh_desktop.exe --budget
 
-# 5) 一键打包便携 ZIP 与 NSIS 图形安装程序（输出至 dist/）
+# 5) 离屏截图（Windows）：软件渲染把当前窗口导出为 PNG；窗口会短暂显示，建议配合隔离的 --dsh-home
+.\build\win-x64\release\src\app_desktop\dsh_desktop.exe --dsh-home .\tmp-home --screenshot .\shot.png --screenshot-delay-ms 3500 --window-size 1600x1000 --open-settings presets
+
+# 6) 一键打包便携 ZIP 与 NSIS 图形安装程序（输出至 dist/）
 .\tools\package_release.ps1
 ```
 
@@ -405,5 +410,5 @@ DSH-N 默认读写 `$DSH_HOME`（通常为 `~/.dsh`，亦可通过 `--dsh-home <
 ## 📄 开源协议与致谢
 
 - 本项目基于 [Apache License 2.0](LICENSE) 开源。
-- 本项目为社区独立发起的原生 C++20 重构实现，并非 DeepSeek 官方发行版；数据格式、配置规范与官方连接器生态对齐 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.4.0-rc.1`。
+- 本项目为社区独立发起的原生 C++20 重构实现，并非 DeepSeek 官方发行版；数据格式、配置规范与官方连接器生态对齐 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) `0.4.1-alpha.1`。
 - 桌面端图形渲染、布局与硬件加速由原生 C++20 声明式 UI 引擎 [elcpp](https://github.com/MoyuDRCC/elcpp) 提供支持。
