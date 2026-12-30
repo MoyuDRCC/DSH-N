@@ -17,6 +17,7 @@
 - R-02/R-03/R-05：多主机/PTC 路由、host 作用域提权边界、真实 SSH/SFTP E2E 均做；SSH 使用本机隔离环境（WSL2 Ubuntu 或 Docker，仅 127.0.0.1 高端口；验收时探测可用性）。
 - 测试文件政策：沿用仓库约定，不新增测试文件/CTest 项，只扩展现有测试函数/断言；新 harness/脚本放仓库外并清理。
 - 构建/提交：DSH-N 与 elcpp 分开提交、只 add 各自线文件、核对 staged 清单、不 push；新增源文件由 lead 统一登记到模块 CMakeLists。
+- **用户红线（2026-12-30 追加）**：绝不改动/读写真实 `~/.dsh` 中的配置与数据；必须与原版 DSH 正常运行兼容（共用 `$DSH_HOME`）。共享文件（session v4、workspace v3、schedule v3、credentials、profiles/cordis.patch、MCP/插件配置等）只允许上游可忽略的增量化改动，不改名/移动/删除/改含义/改 schema；新字段需核对上游解析器容忍度。DSH-N 专属缓存/索引放 DSH-N 专属目录或名称（如 `dsh-native/cache/session-search/`、`storages/ui_chat_state.json` 若确认上游不读），不得覆盖上游索引；不自动迁移/重写用户既有数据；所有验证仅使用隔离 `--dsh-home`/`DSH_HOME` 与仓库外 TEMP。
 
 ## 0. 范围与总原则
 
