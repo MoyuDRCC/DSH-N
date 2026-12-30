@@ -31,6 +31,34 @@ inline void renderDottedLinkText(std::wstring_view text,
   renderToolDottedLinkText(text, font_size, line_h, color_tok, line_col, std::move(on_click), max_w);
 }
 
+// Auto 审查未执行的调用：按批处理层写入的结果正文识别语义并给出本地化短标签
+std::wstring autoReviewErrorLabel(const AppController& ctrl, const std::wstring& summary) {
+  if (summary.starts_with(L"The auto-permission reviewer rejected call ")) {
+    return std::wstring(ctrl.tr(L"自动审核已拦截", L"Denied by auto-review"));
+  }
+  if (summary.starts_with(L"The auto-permission reviewer allowed call ")) {
+    return std::wstring(ctrl.tr(L"已停止：同回复其他调用被拒", L"Stopped: another call was denied"));
+  }
+  if (summary.starts_with(L"The user rejected call ")) {
+    return std::wstring(ctrl.tr(L"用户已拒绝", L"Rejected by user"));
+  }
+  if (summary.starts_with(L"The auto-permission reviewer couldn't review call ")) {
+    return std::wstring(ctrl.tr(L"审查失败", L"Auto review failed"));
+  }
+  if (summary.starts_with(L"Auto mode is not available, so this call was not executed.")) {
+    return std::wstring(ctrl.tr(L"自动审核不可用", L"Auto review unavailable"));
+  }
+  return summary;
+}
+
+bool isAutoReviewErrorSummary(const std::wstring& summary) {
+  return summary.starts_with(L"The auto-permission reviewer rejected call ") ||
+         summary.starts_with(L"The auto-permission reviewer allowed call ") ||
+         summary.starts_with(L"The user rejected call ") ||
+         summary.starts_with(L"The auto-permission reviewer couldn't review call ") ||
+         summary.starts_with(L"Auto mode is not available, so this call was not executed.");
+}
+
 // read/read_image/web/search 与文件改写行的展开态不展示入参 JSON，只保留 OUT 文本
 bool isOutputOnlyVariant(ToolVariant v) noexcept {
   return v == ToolVariant::Read || v == ToolVariant::Write || v == ToolVariant::Edit ||
@@ -452,10 +480,7 @@ void renderSingleToolRow(const std::shared_ptr<AppController>& ctrl,
                           sp.ellipsis = true;
                           el::ui::Text(sp);
                         } else if (has_error_summary) {
-                          std::wstring err_sum = item.tool_error_summary;
-                          if (err_sum.find(L"AutoReviewDeniedError") != std::wstring::npos) {
-                            err_sum = std::wstring(ctrl->tr(L"自动审核已拦截", L"Denied by auto-review"));
-                          }
+                          const std::wstring err_sum = autoReviewErrorLabel(*ctrl, item.tool_error_summary);
                           el::FontSpec sf = el::Tok::font(el::Tk::kFontBase);
                           sf.size = secondary_fs;
                           sf.weight = 400;
@@ -648,8 +673,7 @@ void renderProgramCallItem(const std::shared_ptr<AppController>& ctrl,
       ChatPresentationPolicy::forMode(ctrl->config().step_display_mode).program_calls_open;
   const bool running = !item.tool_done && !item.interrupted && ctrl->isAgentRunning();
 
-  const bool denied =
-      item.is_error && item.tool_error_summary.find(L"AutoReviewDeniedError") != std::wstring::npos;
+  const bool denied = item.is_error && isAutoReviewErrorSummary(item.tool_error_summary);
   const std::wstring description =
       denied ? std::wstring{} : (!item.tool_description.empty() ? item.tool_description : item.tool_summary);
 
@@ -673,8 +697,9 @@ void renderProgramCallItem(const std::shared_ptr<AppController>& ctrl,
     header_title = std::wstring(ctrl->tr(L"工具调用", L"Tool call"));
   }
 
+  const std::wstring state_label = denied ? autoReviewErrorLabel(*ctrl, item.tool_error_summary) : std::wstring{};
   const std::wstring_view state_detail =
-      item.is_error ? (denied ? ctrl->tr(L"自动审核已拦截", L"Denied by auto-review") : ctrl->tr(L"失败", L"Failed"))
+      item.is_error ? (denied ? std::wstring_view(state_label) : ctrl->tr(L"失败", L"Failed"))
                     : (item.interrupted ? ctrl->tr(L"已停止", L"Stopped") : std::wstring_view{});
   const el::TokenId state_tok = item.is_error ? el::Tk::kColorDanger : warnLabelToken();
 

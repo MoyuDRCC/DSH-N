@@ -734,7 +734,8 @@ void testLiveAgentE2E(const std::filesystem::path& save_shot_path) {
   dsh::agent::AgentOptions opts;
   opts.selection = {provider, model, "off", 4096};
   opts.workspace_root = ws;
-  opts.approval_policy = "auto";
+  // 本用例验证 CUA 自身授权弹窗闭环（非自动审查）：工具审批交由 CUA 同意门禁负责
+  opts.approval_policy = "never";
   opts.max_steps_per_turn = 16;
 
   auto loop_res = h.session_mgr->createAndAttach(hdr, opts);

@@ -1,4 +1,5 @@
 #include "agent/tool_batch.h"
+#include "agent/tool_batch_auto_review.h"
 
 #include "agent/agent_loop.h"
 #include "agent/ptc_executor.h"
@@ -61,8 +62,8 @@ void recordExecHostDenial(ToolPreExecuteContext& pre, std::string message) {
 // 判断在当前沙箱与审批策略下，未被前置钩子裁决（Undecided）的变更工具是否由沙箱直接执行而无需人工弹窗
 bool isWorkspaceWriteAutoAllowed(const ToolPreExecuteContext& pre, const BatchExecutionEnv& env,
                                  SandboxMode effective_mode) {
-  // untrusted 以及 auto（未由 auto-review 插件前置裁决时）均不自动放行变更工具，严格 fail-closed 走人工审批
-  if (env.approval_policy == "untrusted" || env.approval_policy == "auto") return false;
+  // untrusted 以及 auto（未由批级自动审查放行时）均不自动放行变更工具，严格 fail-closed 走人工审批
+  if (env.approval_policy == "untrusted" || env.approval_policy == "auto" || env.auto_session) return false;
   if (effective_mode == SandboxMode::DangerFullAccess) {
     return true;
   }
@@ -106,7 +107,8 @@ bool needsHumanApproval(const ToolPreExecuteContext& pre, const BatchExecutionEn
   const bool wider_escalation =
       isStrictlyWiderSandboxRequest(jsonStrOr(pre.parsed_args, "sandbox_permissions"), effective_mode);
   if (wider_escalation && pre.decision != ApprovalDecision::Allow) return true;
-  return pre.decision == ApprovalDecision::Undecided && pre.is_mutating &&
+  // 外层 Auto 回复整批已获准：程序内子调用由该次审查覆盖，不再重复人工弹窗
+  return !env.auto_reviewed && pre.decision == ApprovalDecision::Undecided && pre.is_mutating &&
          !isWorkspaceWriteAutoAllowed(pre, env, effective_mode);
 }
 
@@ -310,6 +312,15 @@ Result<BatchExecutionOutcome> executeToolBatch(
     std::scoped_lock lk(custom_ev_mu);
     return env.append_event(std::move(ev));
   };
+  // Auto 权限模式：整批调用共用一次回复级审查；集成不可用时整批安全拒绝。
+  bool batch_auto_reviewed = false, batch_auto_allowed = false;
+  std::vector<ToolBatchVerdict> batch_verdicts;
+  // 会话记录为 auto（含 pin_approval_never 的委派子代理）都必须经过批级自动审查或安全拒绝
+  if (env.auto_session || env.approval_policy == "auto") {
+    auto review = detail::runBatchAutoReview(env, tool_calls);
+    batch_auto_reviewed = review.reviewed; batch_auto_allowed = review.allowed;
+    batch_verdicts = std::move(review.verdicts);
+  }
 
   auto settleOneSlot = [&](CallSlot& cs) -> Result<void> {
     const auto& tc = *cs.raw;
@@ -417,6 +428,8 @@ Result<BatchExecutionOutcome> executeToolBatch(
     if (is_run_code) {
       // run_code 由 PtcToolExecutor 独占解析 timeoutMs 并挂接看门狗，避免与外层看门狗撞车混淆取消与超时
       BatchExecutionEnv run_env = env;
+      // 外层批级审查已放行时，程序内子调用不再重复审查或弹人工审批（仍保留其他权限钩子）
+      run_env.auto_reviewed = env.auto_reviewed || batch_auto_allowed;
       run_env.loaded_mcp_tools = cs.loaded_mcp_snapshot;
       std::shared_ptr<IExecutionWorld> program_world = cs.target_world ? cs.target_world
           : (env.resolve_world ? env.resolve_world() : nullptr);
@@ -486,7 +499,10 @@ Result<BatchExecutionOutcome> executeToolBatch(
                                        : (env.resolve_world ? env.resolve_world() : nullptr);
       exec_ctx.attachments = env.attachments;
       exec_ctx.interaction = env.interaction;
-      exec_ctx.batch_env = const_cast<BatchExecutionEnv*>(&env);
+      // 工具自身再起 PTC 程序（如 cua_run_code）时继承外层批级放行标记，内层子调用不再审查或弹人工审批
+      BatchExecutionEnv call_env = env;
+      call_env.auto_reviewed = env.auto_reviewed || batch_auto_allowed;
+      exec_ctx.batch_env = &call_env;
       exec_ctx.emit_session_event = [&](std::string_view ev_type, nlohmann::json ev_data) {
         if (!canEmitCustomSessionEvent(ev_type)) return;
         compat::SessionEvent ev{std::string(ev_type), 0, nowMs(), std::move(ev_data)};
@@ -622,6 +638,12 @@ Result<BatchExecutionOutcome> executeToolBatch(
           cs.finished = true;
           continue;
         }
+        // 批级裁决优先于工具可见性/预检：被拒批次内所有调用都不执行，但仍按调用顺序落盘错误结果
+        if (batch_auto_reviewed &&
+            detail::applyBatchVerdict(batch_verdicts[cs.index], cs.result, outcome.aborted)) {
+          cs.finished = true;
+          continue;
+        }
         if (is_ptc_mode && !is_run_code) {
           cs.result = {"UNKNOWN_TOOL_IN_PTC: Tool '" + tc.tool_name +
                            "' is an SDK binding and cannot be called directly in PTC mode. Invoke `tools." +
@@ -655,6 +677,10 @@ Result<BatchExecutionOutcome> executeToolBatch(
         if (env.turn_stop.stop_requested()) {
           outcome.aborted = true;
           pre.propose(ApprovalDecision::Deny, "Tool execution cancelled by user");
+        }
+        // 批级审查已放行：仅在逐调用权限钩子均未收紧时提供 Allow；其他钩子的 AskUser/Deny 单调保留
+        if (batch_auto_allowed && !pre.blocked && pre.decision == ApprovalDecision::Undecided) {
+          pre.propose(ApprovalDecision::Allow, "Auto review approved the batch");
         }
 
         const bool need_human_approval = needsHumanApproval(pre, env, effective_mode);

@@ -85,6 +85,34 @@ struct ToolPostExecuteContext {
   ToolResult result;
 };
 
+// 钩子 3b：助手回复级工具批审查（Waterfall，一次回复内全部调用共用一次裁决）
+struct ToolBatchVerdict {
+  enum class Kind : uint8_t { Allow, Deny, Stopped, Failed, Cancel };
+  Kind kind = Kind::Allow;
+  std::string message;     // 写入工具结果正文的完整说明
+  std::string error_name;  // tool/result.error.name
+  std::string error_code;  // tool/result.error.code
+  std::string failure;     // Failed 时的技术原因（由批处理层整批询问用户一次）
+};
+
+struct ToolBatchPreExecuteContext {
+  SessionRef session;
+  int turn = 0;
+  int step = 0;
+  struct Call {
+    std::string call_id;
+    std::string tool_name;
+    std::string raw_arguments;
+    nlohmann::json parsed_args = nlohmann::json::object();
+    bool is_mutating = false;
+  };
+  std::vector<Call> calls;
+  std::vector<ToolBatchVerdict> verdicts;  // 与 calls 等长；Allow 由批处理层按同批拒绝转换为 Stopped
+  bool reviewed = false;                    // Auto 审查集成已完成整批裁决
+  std::shared_ptr<IExecutionWorld> world;   // 当前会话执行世界（安全调用工作区判定）
+  std::stop_token stop;                     // 当前轮次取消令牌
+};
+
 // 钩子 4b：轮次自然收尾前检查点（Waterfall，允许插件注入后续引导消息继续进入 step + 1）
 struct TurnStoppingContext {
   SessionRef session;

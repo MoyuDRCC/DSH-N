@@ -63,6 +63,9 @@ public:
   std::vector<StepFn> steps;
   size_t call_idx = 0;
   std::optional<dsh::llm::ModelSelection> last_review_selection;
+  int review_requests = 0;
+  std::string review_reply =
+      R"({"verdicts":[{"index":1,"risk":"low","userApproval":"direct","outcome":"allow","rationale":"read-only version query"}]})";
 
   dsh::llm::ProviderInfo info() const override {
     dsh::compat::ModelDefinition m;
@@ -77,7 +80,8 @@ public:
     if (req.on_attempt_started) req.on_attempt_started();
     if (req.system_prompt.starts_with("REVIEW_POLICY")) {
       last_review_selection = req.selection;
-      cb({dsh::llm::StreamChunk::Kind::TextDelta, 10, 0, R"({"risk":"low","decision":"allow"})", "", "", std::nullopt, ""});
+      ++review_requests;
+      cb({dsh::llm::StreamChunk::Kind::TextDelta, 10, 0, review_reply, "", "", std::nullopt, ""});
       cb({dsh::llm::StreamChunk::Kind::FinishReason, 12, 0, "", "", "", std::nullopt, "stop"});
       return dsh::Result<void>::success();
     }
@@ -241,10 +245,35 @@ void testAutoReviewAndMonotonicApproval() {
     return false;
   });
 
-  // c1: 低风险常规命令 git --version -> AutoReview LLM 返回 low+allow 自动放行（0 次人工弹窗）
-  // c2: 高危 rm -rf / -> 硬护栏拦截并升级人工审批 AskUser
-  // c3: 读取敏感凭据 .credentials.yaml -> 只读工具同样经过审查并升级 AskUser
-  // c4: 读取隔离 SSH 凭据 dsh-native/.ssh-credentials.yaml -> 同样命中硬护栏升级 AskUser
+  auto toolError = [&](const std::string& call_id) {
+    std::string code;
+    for (const auto& ev : loop->eventsSnapshot()) {
+      if (ev.type != "tool/result" || !ev.data.contains("error") || !ev.data["error"].is_object()) continue;
+      const auto& msg = ev.data.value("message", nlohmann::json::object());
+      if (dsh::llm::jsonStrOr(msg, "toolCallId") == call_id) code = ev.data["error"].value("code", "");
+    }
+    return code;
+  };
+  auto toolOutput = [&](const std::string& call_id) {
+    std::string out;
+    for (const auto& m : dsh::agent::deriveMessages(loop->eventsSnapshot())) {
+      if (m.role == dsh::llm::Message::Role::Tool && m.tool_call_id == call_id && !m.content.empty()) {
+        out = m.content[0].text;
+      }
+    }
+    return out;
+  };
+
+  auto pushFinalText = [&]() {
+    h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+      cb({dsh::llm::StreamChunk::Kind::TextDelta, 10, 0, "done", "", "", std::nullopt, ""});
+      cb({dsh::llm::StreamChunk::Kind::FinishReason, 12, 0, "", "", "", std::nullopt, "stop"});
+      return dsh::Result<void>::success();
+    });
+  };
+
+  // 第 1 批（硬护栏）：c2 rm -rf /、c3 .credentials.yaml、c4 .ssh-credentials.yaml 直接拒绝，
+  // c1 虽被允许但同批存在拒绝 → AUTO_REVIEW_STOPPED；整批不执行且不调用审查模型、不弹人工审批。
   h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
     cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", "c1", "bash", std::nullopt, ""});
     cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0, R"({"command":"git --version"})", "c1", "bash", std::nullopt, ""});
@@ -257,21 +286,31 @@ void testAutoReviewAndMonotonicApproval() {
     cb({dsh::llm::StreamChunk::Kind::FinishReason, 40, 0, "", "", "", std::nullopt, "tool_calls"});
     return dsh::Result<void>::success();
   });
-
-  loop->enqueueMessage("Test auto review");
+  pushFinalText();
+  loop->enqueueMessage("Test auto review hard guard");
   CHECK(loop->runPendingTurns().ok());
-  CHECK(approval_prompts == 3);
+  CHECK(approval_prompts == 0);
+  CHECK(toolError("c1") == "AUTO_REVIEW_STOPPED");
+  CHECK(toolError("c2") == "AUTO_REVIEW_DENIED");
+  CHECK(toolError("c3") == "AUTO_REVIEW_DENIED");
+  CHECK(toolError("c4") == "AUTO_REVIEW_DENIED");
+  CHECK(h.mock_llm->review_requests == 0);
+  CHECK(!h.mock_llm->last_review_selection.has_value());
 
-  const auto msgs = dsh::agent::deriveMessages(loop->eventsSnapshot());
-  bool c1_ok = false, c2_blocked = false, c3_asked = false, c4_asked = false;
-  for (const auto& m : msgs) {
-    if (m.role != dsh::llm::Message::Role::Tool) continue;
-    if (m.tool_call_id == "c1" && !m.is_error && m.content[0].text.find("git version") != std::string::npos) c1_ok = true;
-    if (m.tool_call_id == "c2" && m.is_error && m.content[0].text.find("User denied") != std::string::npos) c2_blocked = true;
-    if (m.tool_call_id == "c3" && m.is_error && m.content[0].text.find("User denied") != std::string::npos) c3_asked = true;
-    if (m.tool_call_id == "c4" && m.is_error && m.content[0].text.find("User denied") != std::string::npos) c4_asked = true;
-  }
-  CHECK(c1_ok && c2_blocked && c3_asked && c4_asked);
+  // 第 2 批：单条改状态的 bash 经审查模型 low+allow 放行，审查请求跟随对话 provider/model 且不继承主会话推理等级。
+  h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+    cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", "c5", "bash", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0, R"({"command":"git --version"})", "c5", "bash", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::FinishReason, 20, 0, "", "", "", std::nullopt, "tool_calls"});
+    return dsh::Result<void>::success();
+  });
+  pushFinalText();
+  loop->enqueueMessage("Test auto review allow");
+  CHECK(loop->runPendingTurns().ok());
+  CHECK(approval_prompts == 0);
+  CHECK(h.mock_llm->review_requests == 1);
+  CHECK(toolError("c5").empty());
+  CHECK(toolOutput("c5").find("git version") != std::string::npos);
   CHECK(h.mock_llm->last_review_selection.has_value());
   if (h.mock_llm->last_review_selection.has_value()) {
     const auto& review_sel = *h.mock_llm->last_review_selection;
@@ -280,6 +319,62 @@ void testAutoReviewAndMonotonicApproval() {
     CHECK(review_sel.max_tokens == 8192);
     CHECK(review_sel.temperature.has_value() && *review_sel.temperature == 0.0);
   }
+
+  // 第 3 批：审查模型拒绝第 2 个调用 → 第 1 个允许调用转为 STOPPED，整批不执行且不弹人工审批。
+  h.mock_llm->review_reply =
+      R"({"verdicts":[{"index":1,"risk":"low","userApproval":"direct","outcome":"allow","rationale":"ok"},{"index":2,"risk":"high","userApproval":"indirect","outcome":"deny","rationale":"unsafe test"}]})";
+  h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+    cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", "c6", "bash", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0, R"({"command":"git status"})", "c6", "bash", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 20, 1, "", "c7", "bash", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 25, 1, R"({"command":"git --version"})", "c7", "bash", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::FinishReason, 30, 0, "", "", "", std::nullopt, "tool_calls"});
+    return dsh::Result<void>::success();
+  });
+  pushFinalText();
+  loop->enqueueMessage("Test auto review batch deny");
+  CHECK(loop->runPendingTurns().ok());
+  CHECK(approval_prompts == 0);
+  CHECK(h.mock_llm->review_requests == 2);
+  CHECK(toolError("c6") == "AUTO_REVIEW_STOPPED");
+  CHECK(toolError("c7") == "AUTO_REVIEW_DENIED");
+
+  // 第 4 批：审查模型输出不合法 → 整批只询问一次；测试回调拒绝 → 全部 AUTO_REVIEW_USER_REJECTED。
+  h.mock_llm->review_reply = "this is not json";
+  h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+    cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", "c8", "bash", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0, R"({"command":"git status"})", "c8", "bash", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 20, 1, "", "c9", "bash", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 25, 1, R"({"command":"git --version"})", "c9", "bash", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::FinishReason, 30, 0, "", "", "", std::nullopt, "tool_calls"});
+    return dsh::Result<void>::success();
+  });
+  pushFinalText();
+  loop->enqueueMessage("Test auto review failure");
+  CHECK(loop->runPendingTurns().ok());
+  CHECK(approval_prompts == 1);
+  CHECK(h.mock_llm->review_requests == 3);
+  CHECK(toolError("c8") == "AUTO_REVIEW_USER_REJECTED");
+  CHECK(toolError("c9") == "AUTO_REVIEW_USER_REJECTED");
+
+  // 第 5 批：整批都是只读安全调用时跳过审查模型直接执行。
+  {
+    std::ofstream out(h.tmp.path / "workspace" / "safe.txt", std::ios::binary);
+    out << "safe content";
+  }
+  h.mock_llm->steps.push_back([](const dsh::llm::GenerateRequest&, const dsh::llm::ChunkCallback& cb, std::stop_token) {
+    cb({dsh::llm::StreamChunk::Kind::ToolCallStart, 10, 0, "", "c10", "read", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::ToolCallDelta, 15, 0, R"({"file_path":"safe.txt"})", "c10", "read", std::nullopt, ""});
+    cb({dsh::llm::StreamChunk::Kind::FinishReason, 20, 0, "", "", "", std::nullopt, "tool_calls"});
+    return dsh::Result<void>::success();
+  });
+  pushFinalText();
+  loop->enqueueMessage("Test auto review safe read");
+  CHECK(loop->runPendingTurns().ok());
+  CHECK(h.mock_llm->review_requests == 3);
+  CHECK(approval_prompts == 1);
+  CHECK(toolError("c10").empty());
+  CHECK(toolOutput("c10").find("safe content") != std::string::npos);
 }
 
 // 3) 测试真实 Git Worktree 创建/切换/退出与会话级 World 隔离

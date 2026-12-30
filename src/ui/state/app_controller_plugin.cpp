@@ -631,17 +631,18 @@ void AppController::setPluginEnabledUi(std::string_view plugin_id, bool enabled)
     }
     // 停用自动审查插件后，清理默认配置、草稿态、待落盘覆盖与当前会话中残留的 "auto"（不经 activeSessionPermissionMode 折叠判断）
     if (!plugin_mgr_->isActive("auto-review")) {
+      // 停用 Auto 审查后，默认模式与残留的 auto 选择迁移到 Workspace write（无法收紧的会话已由插件回退完全访问）
       if (config_.default_permission_mode == "auto") {
-        setDefaultPermissionMode("danger-full-access");
+        setDefaultPermissionMode("workspace-write");
       }
       if (staged_permission_mode_.has_value() && *staged_permission_mode_ == "auto") {
-        staged_permission_mode_ = "danger-full-access";
+        staged_permission_mode_ = "workspace-write";
       }
       for (auto& [_, ov] : pending_session_permission_overrides_) {
-        if (ov == "auto") ov = "danger-full-access";
+        if (ov == "auto") ov = "workspace-write";
       }
       if (active_session_permission_mode_ == "auto") {
-        active_session_permission_mode_ = "danger-full-access";
+        active_session_permission_mode_ = "workspace-write";
       }
       resolveActiveWorld();
     }

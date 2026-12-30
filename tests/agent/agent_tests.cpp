@@ -1196,40 +1196,56 @@ void testFeedbackPersistenceAndAutoApprovalPolicy() {
     ++approval_asks;
     return true;
   });
+  auto collectToolErrorCodes = [&](size_t from) {
+    std::vector<std::string> codes;
+    const auto evs = loop.eventsSnapshot();
+    for (size_t i = from; i < evs.size(); ++i) {
+      if (evs[i].type == "tool/result" && evs[i].data.contains("error") && evs[i].data["error"].is_object()) {
+        codes.push_back(evs[i].data["error"].value("code", ""));
+      }
+    }
+    return codes;
+  };
 
-  // 1) auto 模式未挂载 auto-review 插件时严格 fail-closed，普通命令也必须走人工审批
+  // 1) auto 模式未挂载 auto-review 插件时严格 fail-closed：整批拒绝且不退回人工审批
+  size_t mark = loop.eventsSnapshot().size();
   loop.enqueueMessage("run safe");
   CHECK(loop.runPendingTurns().ok());
-  CHECK(approval_asks == 1);
+  CHECK(approval_asks == 0);
+  CHECK((collectToolErrorCodes(mark) == std::vector<std::string>{"AUTO_PRESET_UNAVAILABLE"}));
 
-  // 2) auto 模式下高危删除命令同样触发人工审批
+  // 2) auto 模式下高危删除命令同样以 AUTO_PRESET_UNAVAILABLE 拒绝
+  mark = loop.eventsSnapshot().size();
   loop.enqueueMessage("run danger");
   CHECK(loop.runPendingTurns().ok());
-  CHECK(approval_asks == 2);
+  CHECK(approval_asks == 0);
+  CHECK((collectToolErrorCodes(mark) == std::vector<std::string>{"AUTO_PRESET_UNAVAILABLE"}));
 
   // 3) WorkspaceWrite + on-request 下普通沙箱命令不弹窗，仅显式提权 sandbox_permissions 才弹窗
   loop.setApprovalPolicy("on-request");
   loop.enqueueMessage("run safe sandboxed on-request");
   CHECK(loop.runPendingTurns().ok());
-  CHECK(approval_asks == 2);
+  CHECK(approval_asks == 0);
 
   loop.enqueueMessage("run escalated on-request");
   CHECK(loop.runPendingTurns().ok());
-  CHECK(approval_asks == 3);
+  CHECK(approval_asks == 1);
 
-  // 4) ReadOnly 模式下即使 approval_policy=auto 也必须 fail-closed 拦截并人工审批
+  // 4) ReadOnly 模式下 approval_policy=auto 且无审查插件仍整批 AUTO_PRESET_UNAVAILABLE，不执行也不人工审批
   loop.setSandboxMode(agent::SandboxMode::ReadOnly);
   loop.setApprovalPolicy("auto");
+  mark = loop.eventsSnapshot().size();
   loop.enqueueMessage("run safe readonly");
   CHECK(loop.runPendingTurns().ok());
-  CHECK(approval_asks == 4);
+  CHECK(approval_asks == 1);
+  CHECK((collectToolErrorCodes(mark) == std::vector<std::string>{"AUTO_PRESET_UNAVAILABLE"}));
 
   // 5) DangerFullAccess 下即使显式带 sandbox_permissions="danger-full-access" 也无需人工审批直接放行
   loop.setSandboxMode(agent::SandboxMode::DangerFullAccess);
   loop.setApprovalPolicy("on-request");
   loop.enqueueMessage("run danger full-access");
   CHECK(loop.runPendingTurns().ok());
-  CHECK(approval_asks == 4);
+  CHECK(approval_asks == 1);
 
   // 6) 验证 recordMessageFeedback 原子写入 category/note 及撤回事件结构
   CHECK(loop.recordMessageFeedback("asst-fb-1", -1, {"task-result"}, "missing detail").ok());

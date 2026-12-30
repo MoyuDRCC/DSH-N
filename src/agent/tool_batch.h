@@ -83,6 +83,7 @@ struct BatchExecutionEnv {
   std::unordered_set<std::string> loaded_mcp_tools;
   SandboxMode sandbox_mode = SandboxMode::WorkspaceWrite;
   std::string approval_policy = "on-request";
+  bool auto_session = false;  // 会话权限预设为 auto（含委派子代理 pin_approval_never 场景）
   bool pin_approval_never = false;  // 子代理或无头后台显式锁死零弹窗审批
   std::filesystem::path dsh_home;
   size_t max_parallel = defaultMaxParallelToolCalls();
@@ -92,6 +93,8 @@ struct BatchExecutionEnv {
   // PTC 常驻环境 owner（Agent 身份 token）与本次 run_code 外层是否已获批提权（临时环境 + 子调用继承）
   std::string ptc_state_owner;
   bool ptc_escalated = false;
+  // Auto 权限模式外层回复批已整批审查放行：内部 PTC 子调用不再审查、不再逐调用弹人工审批
+  bool auto_reviewed = false;
 
   ToolRegistry* tools = nullptr;
   IPtcRuntime* ptc_runtime = nullptr;

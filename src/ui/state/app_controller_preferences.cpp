@@ -268,13 +268,13 @@ std::string AppController::activeSessionPermissionMode() const {
   if (active_session_id_.empty()) {
     std::string norm = agent::normalizePermissionPreset(
         staged_permission_mode_.value_or(config_.default_permission_mode));
-    if (norm == "auto" && !auto_on) norm = "danger-full-access";
+    if (norm == "auto" && !auto_on) norm = "workspace-write";
     return norm;
   }
   if (auto it = pending_session_permission_overrides_.find(active_session_id_);
       it != pending_session_permission_overrides_.end()) {
     std::string norm = agent::normalizePermissionPreset(it->second);
-    if (norm == "auto" && !auto_on) norm = "danger-full-access";
+    if (norm == "auto" && !auto_on) norm = "workspace-write";
     return norm;
   }
   if (auto live = findLiveAgentFor(active_session_id_)) {
@@ -283,7 +283,7 @@ std::string AppController::activeSessionPermissionMode() const {
   if (!active_session_permission_mode_.empty()) {
     if (active_session_permission_mode_ == "custom") return "custom";
     std::string norm = agent::normalizePermissionPreset(active_session_permission_mode_);
-    if (norm == "auto" && !auto_on) norm = "danger-full-access";
+    if (norm == "auto" && !auto_on) norm = "workspace-write";
     return norm;
   }
   // 已有历史会话在异步投影完成前或无权限事件时回退组合基线 workspace-write，不套用设置页全局默认权限
@@ -299,7 +299,7 @@ std::string AppController::permissionModeForSession(std::string_view session_id)
   if (auto it = pending_session_permission_overrides_.find(sid);
       it != pending_session_permission_overrides_.end()) {
     std::string norm = agent::normalizePermissionPreset(it->second);
-    if (norm == "auto" && !auto_on) norm = "danger-full-access";
+    if (norm == "auto" && !auto_on) norm = "workspace-write";
     return norm;
   }
   if (auto live = findLiveAgentFor(sid)) {
@@ -309,7 +309,7 @@ std::string AppController::permissionModeForSession(std::string_view session_id)
     if (entry.session_id == sid && !entry.view.permission_preset.empty()) {
       if (entry.view.permission_preset == "custom") return "custom";
       std::string norm = agent::normalizePermissionPreset(entry.view.permission_preset);
-      if (norm == "auto" && !auto_on) norm = "danger-full-access";
+      if (norm == "auto" && !auto_on) norm = "workspace-write";
       return norm;
     }
   }

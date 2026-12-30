@@ -1081,6 +1081,7 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     batch_env.loaded_mcp_tools = act_ctx.loaded_mcp_tools;
     batch_env.sandbox_mode = opts_snap.sandbox_mode;
     batch_env.approval_policy = opts_snap.approval_policy;
+    batch_env.auto_session = (permissionPreset() == "auto");
     batch_env.pin_approval_never = opts_snap.pin_approval_never;
     batch_env.dsh_home = dsh_home;
     bool has_pending_user_steer = false;
