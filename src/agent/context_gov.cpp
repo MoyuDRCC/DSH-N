@@ -159,9 +159,7 @@ inline constexpr const char* kCompactionInstruction =
     "- Important context, constraints, or user preferences\n"
     "- What remains to be done (clear next steps)\n"
     "- Any critical data, examples, or references needed to continue\n\n"
-    "Be concise, structured, and focused on helping the next LLM seamlessly continue the work.\n\n"
-    "- Output only the checkpoint text: do not call any tool.\n"
-    "- If the conversation contains an earlier <compacted-summary> block, preserve facts that are still true and merge newer information into this summary instead of copying it forward.\n";
+    "Be concise, structured, and focused on helping the next LLM seamlessly continue the work.\n";
 
 // O(N) 差分前缀和预计算切分平衡掩码：
 // mask[cut_idx] == true 当且仅当没有任何一对 (assistant tool_call, tool_result) 跨越 cut_idx 两侧。

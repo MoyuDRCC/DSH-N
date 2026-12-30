@@ -227,7 +227,7 @@ private:
   dsh::agent::ToolRegistry* reg_ = nullptr;
 };
 
-// 1. 验证四类内置预设、配置持久化、cordis 兼容、自定义预设基类继承、损坏预设隔离及极简模式策略
+// 1. 验证四类内置预设（ptc/chat/standard/minimal）、模式可见性、配置迁移、cordis 兼容与自定义预设继承
 void testAgentPresetsAndConfigSuite() {
   std::cout << "[Suite 1] AgentPresetRegistry, ConfigStore, Custom Inheritance & Minimal Isolation...\n";
   TempDir tmp;
@@ -239,41 +239,76 @@ void testAgentPresetsAndConfigSuite() {
   auto& reg = dsh::agent::AgentPresetRegistry::shared();
   reg.reloadUserPresets(dsh_home);
 
-  // 校验五类内置预设顺序与元数据（含 0.3.0 新增 chat 对话模式：standard -> chat -> ptc -> minimal -> cordis）
+  // 校验内置顺序与元数据：ptc 为默认智能体模式，standard 为高级设置后的传统模式，minimal 隐藏，内置创造模式已移除
   const auto all_coding = reg.listAll(true);
-  CHECK(all_coding.size() == 5);
-  if (all_coding.size() == 5) {
-    CHECK(all_coding[0].id == "standard");
+  CHECK(all_coding.size() == 4);
+  if (all_coding.size() == 4) {
+    CHECK(all_coding[0].id == "ptc");
+    CHECK(all_coding[0].execution_mode == dsh::agent::ToolExecutionMode::Ptc);
+    CHECK(all_coding[0].requires_coding_tools);
+    CHECK(all_coding[0].availability == dsh::agent::PresetAvailability::Visible);
+    CHECK(all_coding[0].cua_exposed_tool == "cua");
     CHECK(all_coding[1].id == "chat");
     CHECK(all_coding[1].complete_persona);
     CHECK(!all_coding[1].include_runtime_context);
     CHECK(all_coding[1].enable_latest_reminder);
-    CHECK(all_coding[2].id == "ptc");
-    CHECK(all_coding[2].execution_mode == dsh::agent::ToolExecutionMode::Ptc);
-    CHECK(all_coding[2].requires_coding_tools);
+    CHECK(all_coding[1].cua_exposed_tool.empty());
+    CHECK(all_coding[2].id == "standard");
+    CHECK(all_coding[2].execution_mode == dsh::agent::ToolExecutionMode::Native);
+    CHECK(all_coding[2].availability == dsh::agent::PresetAvailability::Legacy);
+    CHECK(all_coding[2].cua_exposed_tool == "cua_run_code");
     CHECK(all_coding[3].id == "minimal");
+    CHECK(all_coding[3].availability == dsh::agent::PresetAvailability::Hidden);
+    CHECK(all_coding[3].cua_exposed_tool.empty());
     CHECK(!all_coding[3].allow_plan_mode);
     CHECK(!all_coding[3].load_agents_md);
     CHECK(!all_coding[3].load_skills);
-    CHECK(all_coding[4].id == "cordis");
   }
 
-  // 关闭代码视图时隐藏 ptc 与 minimal，保留 standard / cordis / chat，并将默认回退到 standard
+  // 选择器：默认只有智能体模式；打开传统模式后出现 traditional；Chat 仅在启用/作默认时出现；minimal 永不出现
+  {
+    const auto default_offered = reg.listOffered(true, false, false, false);
+    CHECK(default_offered.size() == 1 && default_offered[0].id == "ptc");
+    const auto legacy_offered = reg.listOffered(true, true, false, false);
+    CHECK(legacy_offered.size() == 2 && legacy_offered[0].id == "ptc" && legacy_offered[1].id == "standard");
+    const auto chat_offered = reg.listOffered(true, true, true, false);
+    CHECK(chat_offered.size() == 3 && chat_offered[1].id == "chat");
+    CHECK(chat_offered[2].id == "standard");
+    CHECK(reg.isOffered("chat", true, true, false, true));
+    CHECK(!reg.isOffered("minimal", true, true, true, false));
+    CHECK(!reg.isOffered("cordis", true, true, true, false));
+    CHECK(reg.find("cordis").has_value() && reg.find("cordis")->id == "standard");
+    CHECK(reg.find("cordis")->availability == dsh::agent::PresetAvailability::Legacy);
+  }
+  // 无自定义 cordis 声明时为 standard 别名；旧会话恢复保留日志原始 ID 但按传统模式执行
+  CHECK(reg.resolveForSession("cordis", "deepseek-chat").id == "standard");
+  CHECK(reg.resolveForSession("standard", "deepseek-chat").execution_mode == dsh::agent::ToolExecutionMode::Native);
+  CHECK(reg.cuaExposedTool("ptc") == "cua");
+  CHECK(reg.cuaExposedTool("standard") == "cua_run_code");
+  CHECK(reg.cuaExposedTool("chat").empty());
+  CHECK(reg.cuaExposedTool("minimal").empty());
+  CHECK(reg.cuaExposedTool("") == "cua_run_code");
+  CHECK(reg.cuaExposedTool("cua-mcp") == "cua_run_code");
+  // 关闭代码视图时 ptc 与 minimal 不可选，默认回退到仍可选的传统模式
   const auto non_coding = reg.listAll(false);
-  CHECK(non_coding.size() == 3);
+  CHECK(non_coding.size() == 2);
   CHECK(reg.resolveEffectiveDefault("ptc", false) == "standard");
   CHECK(reg.resolveEffectiveDefault("minimal", false) == "standard");
   CHECK(reg.resolveEffectiveDefault("ptc", true) == "ptc");
+  CHECK(reg.resolveEffectiveDefault("standard", true) == "ptc");
+  CHECK(reg.resolveEffectiveDefault("standard", true, true) == "standard");
+  CHECK(reg.resolveEffectiveDefault("minimal", true, true) == "ptc");
+  CHECK(reg.resolveEffectiveDefault("chat", true, false) == "chat");
   CHECK(reg.normalizePresetId("cordis") == "cordis");
   CHECK(reg.normalizePresetId("creator") == "cordis");
 
-  // 验证 cordis.patch.yml 兼容读取与 dsh-native/config.json 持久化
+  // 旧版 cordis.patch.yml 的 standard/cordis/minimal 默认迁移为 ptc；显式 legacyEnabled 后保留传统默认
   writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
             "- id: agent-preset-registry\n  config:\n    selectedDefault: cordis\n");
   dsh::compat::ConfigStore cfg_store(dsh_home);
   auto loaded1 = cfg_store.load();
   CHECK(loaded1.ok());
-  CHECK(loaded1.value().default_agent_preset == "cordis");
+  CHECK(loaded1.value().default_agent_preset == "ptc");
 
   writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
             "- id: agent-preset-registry\n  config:\n    selectedDefault: ptc\n");
@@ -281,12 +316,23 @@ void testAgentPresetsAndConfigSuite() {
   CHECK(loaded2.ok());
   CHECK(loaded2.value().default_agent_preset == "ptc");
 
+  writeText(dsh_home / "profiles" / "desktop" / "cordis.patch.yml",
+            "- id: agent-preset-registry\n  config:\n    selectedDefault: standard\n    legacyEnabled: true\n");
+  auto loaded_legacy = cfg_store.load();
+  CHECK(loaded_legacy.ok());
+  CHECK(loaded_legacy.value().default_agent_preset == "standard");
+  CHECK(loaded_legacy.value().legacy_enabled == std::optional<bool>(true));
+
   auto patch_cfg = loaded2.value();
-  patch_cfg.default_agent_preset = "ptc";
+  patch_cfg.default_agent_preset = "standard";
+  patch_cfg.legacy_enabled = true;
+  patch_cfg.chat_enabled = true;
   CHECK(cfg_store.save(patch_cfg).ok());
   auto loaded3 = cfg_store.load();
   CHECK(loaded3.ok());
-  CHECK(loaded3.value().default_agent_preset == "ptc");
+  CHECK(loaded3.value().default_agent_preset == "standard");
+  CHECK(loaded3.value().legacy_enabled == std::optional<bool>(true));
+  CHECK(loaded3.value().chat_enabled == std::optional<bool>(true));
 
   // 验证用户自定义预设继承 base=ptc、损坏预设保留诊断且绝不覆盖内置 standard
   writeText(dsh_home / "presets" / "audit-ptc.json", R"JSON({
@@ -296,6 +342,7 @@ void testAgentPresetsAndConfigSuite() {
     "description": "Read-only PTC audit preset",
     "allow_tools": ["read", "glob"],
     "deny_tools": ["bash"],
+    "cuaExposedTool": "cua",
     "excluded_skills": ["legacy-skill"]
   })JSON");
   writeText(dsh_home / "presets" / "standard.json", "{ broken json syntax ");
@@ -303,8 +350,9 @@ void testAgentPresetsAndConfigSuite() {
 
   reg.reloadUserPresets(dsh_home);
   const auto with_customs = reg.listAll(true);
-  // 内置 5 个（standard 未被损坏的 standard.json 覆盖） + 自定义 3 个（audit-ptc + 2 个 broken）
-  CHECK(with_customs.size() == 8);
+  // 内置 4 个（损坏的 standard.json 不覆盖内置项） + 自定义 3 个（audit-ptc + 2 个 broken）
+  CHECK(with_customs.size() == 7);
+  CHECK(reg.find("standard").has_value() && reg.find("standard")->source == dsh::agent::PresetSource::BuiltIn);
 
   auto resolved_std = reg.resolveForSession("standard", "deepseek-chat");
   CHECK(resolved_std.id == "standard");
@@ -316,6 +364,18 @@ void testAgentPresetsAndConfigSuite() {
   CHECK(resolved_audit.tool_filter.accepts("read", "audit-ptc"));
   CHECK(!resolved_audit.tool_filter.accepts("bash", "audit-ptc"));
   CHECK(resolved_audit.excluded_skills.contains("legacy-skill"));
+  CHECK(reg.cuaExposedTool("audit-ptc") == "cua");
+
+  // 存在自定义 cordis 声明时按声明解析（不再别名到 standard），未声明 CUA 工具则默认 cua_run_code
+  writeText(dsh_home / "presets" / "cordis.json", R"JSON({"id":"cordis","base":"ptc","name":"Custom Cordis"})JSON");
+  reg.reloadUserPresets(dsh_home);
+  CHECK(reg.find("cordis").has_value() && reg.find("cordis")->source == dsh::agent::PresetSource::UserFile);
+  CHECK(reg.find("cordis")->execution_mode == dsh::agent::ToolExecutionMode::Ptc);
+  CHECK(reg.cuaExposedTool("cordis") == "cua_run_code");
+  CHECK(reg.resolveForSession("cordis", "deepseek-chat").id == "cordis");
+  std::filesystem::remove(dsh_home / "presets" / "cordis.json");
+  reg.reloadUserPresets(dsh_home);
+  CHECK(reg.find("cordis")->source == dsh::agent::PresetSource::BuiltIn);
 
   // PluginBundle 动态注册与卸载预设
   reg.registerBundlePreset("demo-plugin", {{"id", "bundle-ptc"}, {"base", "ptc"}, {"name", "Bundle PTC"}});

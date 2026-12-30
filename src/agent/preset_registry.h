@@ -16,11 +16,17 @@ namespace dsh::agent {
 
 enum class PresetSource : uint8_t { BuiltIn = 0, UserFile = 1, PluginBundle = 2 };
 
+// 预设在新任务选择器中的可见性：标准模式默认隐藏于「高级设置」之后，极简模式始终隐藏
+enum class PresetAvailability : uint8_t { Visible = 0, Legacy = 1, Hidden = 2 };
+
 struct AgentPresetDescriptor {
   std::string id;
   PresetSource source = PresetSource::BuiltIn;
   std::string owner_plugin_id;
   int order = 100;
+  PresetAvailability availability = PresetAvailability::Visible;
+  // 当前预设显式启用的 CUA 工具名（"cua" | "cua_run_code"；空表示不启用）
+  std::string cua_exposed_tool;
 
   std::string name_zh;
   std::string name_en;
@@ -54,7 +60,7 @@ struct AgentPresetDescriptor {
 };
 
 struct ResolvedSessionPreset {
-  std::string id = "standard";
+  std::string id = "ptc";
   std::string system_prompt;
   ToolExecutionMode execution_mode = ToolExecutionMode::Native;
   ScopedToolFilter tool_filter;
@@ -84,13 +90,28 @@ public:
   void registerBundlePreset(std::string plugin_id, const nlohmann::json& spec);
   void unregisterBundlePresets(std::string_view plugin_id);
 
-  // 获取完整预设列表（先内置后自定义，按 order 与 id 稳定排序）
+  // 获取完整预设列表（先内置后自定义，按 order 与 id 稳定排序；包含隐藏与旧版预设）
   std::vector<AgentPresetDescriptor> listAll(bool include_coding_only = true) const;
+  // 选择器与设置页可见列表：按可用性与 Chat/传统模式开关统一裁剪
+  std::vector<AgentPresetDescriptor> listOffered(bool coding_tools_enabled,
+                                                 bool legacy_enabled,
+                                                 bool chat_enabled,
+                                                 bool chat_is_default) const;
+  bool isOffered(std::string_view raw_id,
+                 bool coding_tools_enabled,
+                 bool legacy_enabled,
+                 bool chat_enabled,
+                 bool chat_is_default) const;
   std::optional<AgentPresetDescriptor> find(std::string_view id) const;
   bool isHealthySelectable(std::string_view id, bool coding_tools_enabled = true) const;
+  // 当前预设允许暴露的 CUA 工具名；无预设或未知自定义预设沿用 cua_run_code
+  std::string cuaExposedTool(std::string_view raw_id) const;
 
-  // 解析有效的新任务默认预设（若所选默认项已缺失、损坏或随代码工具关闭而隐藏，安全回退至 standard）
-  std::string resolveEffectiveDefault(std::string_view configured_default, bool coding_tools_enabled = true) const;
+  // 解析有效的新任务默认预设：selectedDefault → 部署默认 → ptc，均不可见时取首个可见健康项
+  std::string resolveEffectiveDefault(std::string_view configured_default,
+                                      bool coding_tools_enabled = true,
+                                      bool legacy_enabled = false,
+                                      std::string_view deployment_default = {}) const;
 
   // 解析会话绑定预设的人设提示词（替换 {{model}}）、工具过滤器与上下文开关
   ResolvedSessionPreset resolveForSession(std::string_view preset_id, std::string_view model_name) const;

@@ -324,7 +324,7 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
             << "  --provider <id>               Override provider route\n"
             << "  --model <id>                  Override model id\n"
             << "  --effort <level>              Override reasoning effort\n"
-            << "  --preset <id>                 Select agent preset (e.g. standard, chat, ptc, cordis, minimal)\n"
+    << "  --preset <id>                 Select agent preset (e.g. ptc, chat, standard, minimal)\n"
             << "  --max-steps <n>               Override max steps per turn\n"
             << "  --patch <file>                Apply JSON/YAML config override file for this run\n"
             << "  --dump-config                 Print resolved effective configuration as JSON and exit\n"
@@ -725,7 +725,8 @@ int cmdHeadlessRun(int start_idx, int argc, char** argv) {
   } else if (!session_id_opt.has_value()) {
     // 新建无头会话尊重配置的默认 Agent 预设
     opts.preset = agent::AgentPresetRegistry::shared().resolveEffectiveDefault(
-        rt.cfg.default_agent_preset, /*coding_tools_visible=*/true);
+        rt.cfg.default_agent_preset, /*coding_tools_visible=*/true, rt.cfg.legacy_enabled.value_or(false),
+        rt.cfg.deployment_agent_preset);
   }
   if (max_steps_override > 0) {
     opts.max_steps_per_turn = max_steps_override;

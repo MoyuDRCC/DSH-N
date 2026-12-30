@@ -632,6 +632,8 @@ public:
   void closeSidebarActionModal();
   void reloadAgentPresets();
   void setDefaultAgentPreset(std::string preset_id);
+  void setLegacyPresetsEnabled(bool enabled);
+  void setChatModeEnabled(bool enabled);
   void stageNextSessionPreset(std::string preset_id);
   void selectActiveSessionPreset(std::string preset_id);
   void dismissComposerPresetNotice();

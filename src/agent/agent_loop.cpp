@@ -586,7 +586,7 @@ void AgentLoop::setPermissionPreset(std::string preset, bool force_persist) {
 }
 
 void AgentLoop::setPreset(std::string preset) {
-  if (preset.empty()) preset = "standard";
+  if (preset.empty()) preset = "ptc";
   const auto pstate = withEventsRead([&](const std::vector<compat::SessionEvent>& evs) {
     return compat::resolveSessionPresetState(sessionHeader(), evs);
   });

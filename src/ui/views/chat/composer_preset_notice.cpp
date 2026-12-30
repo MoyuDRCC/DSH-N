@@ -75,25 +75,21 @@ void renderComposerPresetSeat(const std::shared_ptr<AppController>& ctrl,
   const bool narrow_notice = (max_w <= 460.f);
 
   std::vector<agent::AgentPresetDescriptor> selectable;
-  bool has_standard = false;
-  bool has_chat = false;
-  for (auto& d : agent::AgentPresetRegistry::shared().listAll(coding_tools)) {
-    if (!d.isBroken()) {
-      if (d.id == "standard") has_standard = true;
-      if (d.id == "chat") has_chat = true;
-      selectable.push_back(std::move(d));
-    }
+  const bool legacy_enabled = ctrl->config().legacy_enabled.value_or(false);
+  const bool chat_enabled = ctrl->config().chat_enabled.value_or(false) || ctrl->defaultAgentPreset() == "chat";
+  for (auto& d : agent::AgentPresetRegistry::shared().listOffered(
+           coding_tools, legacy_enabled, chat_enabled, ctrl->defaultAgentPreset() == "chat")) {
+    if (!d.isBroken()) selectable.push_back(std::move(d));
   }
-  if (selectable.empty()) return;
-  // 引导文案同时介绍「标准模式」与「聊天模式」，仅当二者皆可用时弹出
-  const bool names_offered_presets = has_standard && has_chat;
+  // 只有一个可选模式时不显示选择器与引导气泡
+  if (selectable.size() <= 1) return;
 
   el::ui::Key(0xD515u, [&]() {
     auto seat_open = el::ui::UseState(false);
     auto hide_pop = el::ui::UseState(std::make_shared<std::function<void()>>());
     auto notice_open_state = el::ui::UseState(false);
 
-    const bool want_notice = names_offered_presets && ctrl->shouldShowComposerPresetNotice() && !seat_open.get();
+    const bool want_notice = ctrl->shouldShowComposerPresetNotice() && !seat_open.get();
     notice_open_state.mutate() = want_notice;
 
     auto renderChipTrigger = [&]() {
@@ -307,8 +303,8 @@ void renderComposerPresetSeat(const std::shared_ptr<AppController>& ctrl,
                 bf.weight = 400;
                 bf.lineHeight = 18.f;
                 el::ui::TextProps bp{
-                    ctrl->tr(L"会话模式会影响工具调用、工作方式等，执行任务可选用「标准模式」，聊天和日常搜索可用「聊天模式」。",
-                             L"The mode sets the agent's tools and how it works. Use Standard mode to carry out tasks, or Chat mode for conversation and everyday search."),
+                    ctrl->tr(L"会话模式会影响工具调用、工作方式等，执行任务可选用「智能体模式」，聊天和日常搜索可用「聊天模式」。",
+                             L"The mode sets the agent's tools and how it works. Use Agent Mode to carry out tasks, or Chat mode for conversation and everyday search."),
                     el::Tk::kFontBase, el::Tk::kColorTextSecondary};
                 bp.fontSpec = &bf;
                 bp.wrap = true;

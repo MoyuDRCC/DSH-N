@@ -87,7 +87,9 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
       (cfg.default_provider != baseline.default_provider ||
        cfg.default_model != baseline.default_model ||
        cfg.default_reasoning_effort != baseline.default_reasoning_effort);
-  const bool dirty_preset = (cfg.default_agent_preset != baseline.default_agent_preset);
+  const bool dirty_preset =
+      (cfg.default_agent_preset != baseline.default_agent_preset || cfg.legacy_enabled != baseline.legacy_enabled);
+  const bool dirty_chat = (cfg.chat_enabled != baseline.chat_enabled);
   const bool dirty_permission = (cfg.default_permission_mode != baseline.default_permission_mode);
   const bool dirty_deepseek =
       (cfg.deepseek_base_url != baseline.deepseek_base_url ||
@@ -146,7 +148,14 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
       std::clamp<int64_t>(cuaSharedInt64(cfg, "approval_timeout_ms", 30'000), 0, 2'147'483'647);
   // cua-windows 共享字段：UI 内部旧 snake 键与 camelCase 键归一后参与 dirty 判定
   const nlohmann::json cua_require_sys = cuaCfgJson(cfg, "requireSystemInputApproval", nullptr, true);
-  const nlohmann::json cua_agent_preset = cuaCfgJson(cfg, "agentPreset", nullptr, "ptc");
+  // 旧 agentPreset 字符串已迁移为预设显式映射；仅保留 false 的全量原始工具开关
+  auto cuaAgentPresetAll = [](const NativeUiConfig& c) {
+    const auto* st = findPluginState(c, "computer-use");
+    if (!st || !st->config.is_object()) return false;
+    auto it = st->config.find("agentPreset");
+    return it != st->config.end() && it->is_boolean() && !it->get<bool>();
+  };
+  const bool cua_agent_preset_all = cuaAgentPresetAll(cfg);
   const nlohmann::json cua_recent_activity = cuaCfgJson(cfg, "recentActivityWindowMs", nullptr, 30'000);
   const nlohmann::json cua_max_app_matches = cuaCfgJson(cfg, "maxAppMatches", "max_app_matches", 20);
   const nlohmann::json cua_timeout = cuaCfgJson(cfg, "timeoutMs", "timeout_ms", 60'000);
@@ -173,7 +182,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
        cua_approval_timeout_ms !=
            std::clamp<int64_t>(cuaSharedInt64(baseline, "approval_timeout_ms", 30'000), 0, 2'147'483'647) ||
        cuaValChanged("requireSystemInputApproval", nullptr, true) ||
-       cuaValChanged("agentPreset", nullptr, "ptc") ||
+       cua_agent_preset_all != cuaAgentPresetAll(baseline) ||
        cuaValChanged("recentActivityWindowMs", nullptr, 30'000) ||
        cuaValChanged("maxAppMatches", "max_app_matches", 20) ||
        cuaValChanged("timeoutMs", "timeout_ms", 60'000) ||
@@ -190,7 +199,7 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
   const bool any_dirty =
       dirty_ui_settings || dirty_prompt_include || dirty_agent_team ||
       dirty_ui_chat || dirty_ui_theme || dirty_ui_conv || dirty_locale ||
-      dirty_action_cards || dirty_session_log || dirty_default_model || dirty_preset ||
+      dirty_action_cards || dirty_session_log || dirty_default_model || dirty_preset || dirty_chat ||
       dirty_permission || dirty_deepseek || dirty_providers ||
       dirty_subagent || dirty_web || dirty_cot || dirty_market ||
       dirty_agent_loop || dirty_shell || dirty_timeline || dirty_auxiliary || dirty_compaction || dirty_ui_cua ||
@@ -317,10 +326,21 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
     }});
   }
   if (dirty_preset) {
-    // 设置页仅改写易失字段 selectedDefault，避免修改 default 触发配置重载
-    any_changed |= yaml::patchSectionInPlace(lines, {"agent-preset-registry", "@deepseek-ai/dsh-agent-preset-registry", {
-        {"selectedDefault", cfg.default_agent_preset, cfg.default_agent_preset == "standard", false, false},
-    }});
+    // 设置页仅改写易失字段 selectedDefault 与传统模式开关，避免修改 default 触发配置重载
+    std::vector<yaml::SyncKv> preset_entries = {
+        {"selectedDefault", cfg.default_agent_preset, cfg.default_agent_preset == "ptc", false, false},
+        // 显式选择写入该开关，标记为新格式配置并停止旧默认迁移
+        {"legacyEnabled", cfg.legacy_enabled.value_or(false) ? "true" : "false", false, false, false},
+    };
+    any_changed |= yaml::patchSectionInPlace(
+        lines, {"agent-preset-registry", "@deepseek-ai/dsh-agent-preset-registry", std::move(preset_entries)});
+  }
+  if (dirty_chat && cfg.chat_enabled.has_value()) {
+    // 聊天模式开关：显式关闭后不再自动启用
+    any_changed |= yaml::patchSectionInPlace(
+        lines, {"ui-agent-preset", "@deepseek-ai/dsh-client-ui-agent-preset", {
+            {"chatEnabled", *cfg.chat_enabled ? "true" : "false", false, false, false},
+        }});
   }
   if (dirty_permission && cfg.default_permission_mode != "auto") {
     // Cordis 配置按段整块替换 config，当段不存在或现有 config: 尚未包含 presets: 时补齐内置 3 档 presets
@@ -818,7 +838,15 @@ Result<bool> syncSharedSettingsToCordisPatch(const std::filesystem::path& deskto
       entries.push_back(std::move(kv));
     };
     pushJsonScalar("requireSystemInputApproval", cua_require_sys, true);
-    pushJsonScalar("agentPreset", cua_agent_preset, "ptc");
+    {
+      yaml::SyncKv agent_kv;
+      agent_kv.key = "agentPreset";
+      agent_kv.value = "false";
+      agent_kv.raw_literal = true;
+      agent_kv.is_default = !cua_agent_preset_all;
+      agent_kv.remove_when_default = true;
+      entries.push_back(std::move(agent_kv));
+    }
     pushJsonScalar("recentActivityWindowMs", cua_recent_activity, 30'000);
     pushJsonScalar("maxAppMatches", cua_max_app_matches, 20);
     pushJsonScalar("timeoutMs", cua_timeout, 60'000);

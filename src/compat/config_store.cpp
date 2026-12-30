@@ -90,6 +90,10 @@ void resetSharedFieldsToDefaults(NativeUiConfig& cfg) {
   cfg.compaction_basic_error = def.compaction_basic_error;
   cfg.default_permission_mode = def.default_permission_mode;
   cfg.default_agent_preset = def.default_agent_preset;
+  cfg.selected_agent_preset = def.selected_agent_preset;
+  cfg.deployment_agent_preset = def.deployment_agent_preset;
+  cfg.legacy_enabled = def.legacy_enabled;
+  cfg.chat_enabled = def.chat_enabled;
   cfg.deepseek_base_url.clear();
   cfg.deepseek_models_overridden = false;
   cfg.deepseek_models.clear();

@@ -87,6 +87,9 @@ std::string formatPresetDeclarationJson(const AgentPresetDescriptor& d) {
   j["name"] = {{"zh", d.name_zh}, {"en", d.name_en}};
   j["description"] = {{"zh", d.desc_zh}, {"en", d.desc_en}};
   j["executionMode"] = (d.execution_mode == ToolExecutionMode::Ptc) ? "ptc" : "native";
+  j["availability"] = d.availability == PresetAvailability::Legacy ? "legacy"
+                      : d.availability == PresetAvailability::Hidden ? "hidden" : "visible";
+  j["cuaExposedTool"] = d.cua_exposed_tool;
   j["persona"] = d.persona_template;
   j["contextPolicy"] = {
       {"loadAgentsMd", d.load_agents_md},
@@ -202,7 +205,7 @@ AgentPresetRegistry& AgentPresetRegistry::shared() {
 }
 
 std::string AgentPresetRegistry::normalizePresetId(std::string_view raw_id) {
-  if (raw_id.empty()) return "standard";
+  if (raw_id.empty()) return "ptc";
   if (raw_id == "creator") return "cordis";
   return std::string(raw_id);
 }
@@ -210,27 +213,28 @@ std::string AgentPresetRegistry::normalizePresetId(std::string_view raw_id) {
 std::vector<AgentPresetDescriptor> AgentPresetRegistry::buildBuiltInPresets() {
   std::vector<AgentPresetDescriptor> list;
 
-  // 1) 标准模式 (standard)
+  // 1) 智能体模式 (ptc)：默认任务模式，通过 run_code 批量编排工具；显式暴露原始 cua 工具
   {
     AgentPresetDescriptor p;
-    p.id = "standard";
+    p.id = "ptc";
     p.source = PresetSource::BuiltIn;
     p.order = 1;
-    p.name_zh = "标准模式";
-    p.name_en = "Standard mode";
-    p.desc_zh = "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。";
-    p.desc_en = "Work with code, files, and information. Suitable for most tasks, with search, editing, terminal commands, and other tools available as needed.";
+    p.cua_exposed_tool = "cua";
+    p.name_zh = "智能体模式";
+    p.name_en = "Agent mode";
+    p.desc_zh = "编写代码、撰写文档、分析数据。开启「自动电脑操作」后，智能体还可以操作你授权的应用。";
+    p.desc_en = "Write code, draft documents, and analyze data. With Computer Use enabled, the agent can work in apps you authorize.";
     p.persona_template = "You are a coding agent powered by the {{model}} model.";
+    p.execution_mode = ToolExecutionMode::Ptc;
     p.load_agents_md = true;
     p.load_skills = true;
     p.allow_plan_mode = true;
-    p.requires_coding_tools = false;
-    p.enable_progress_updates = true;
+    p.requires_coding_tools = true;
     p.raw_declaration = formatPresetDeclarationJson(p);
     list.push_back(std::move(p));
   }
 
-  // 2) 聊天模式 (chat)（独占 DeepSeek 人设 + latest-reminder + 仅联网搜索/读链接）
+  // 2) 聊天模式 (chat)：独占 DeepSeek 人设 + latest-reminder + 仅联网搜索/读链接
   {
     AgentPresetDescriptor p;
     p.id = "chat";
@@ -253,32 +257,35 @@ std::vector<AgentPresetDescriptor> AgentPresetRegistry::buildBuiltInPresets() {
     list.push_back(std::move(p));
   }
 
-  // 3) PTC 模式 (ptc)（通过 run_code 编写 TypeScript 程序批量编排工具并在进上下文前本地聚合过滤）
+  // 3) 传统模式 (standard)：原标准模式，默认收在「高级设置」之后
   {
     AgentPresetDescriptor p;
-    p.id = "ptc";
+    p.id = "standard";
     p.source = PresetSource::BuiltIn;
     p.order = 3;
-    p.name_zh = "PTC 模式";
-    p.name_en = "PTC mode";
-    p.desc_zh = "包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。";
-    p.desc_en = "Includes all Standard mode capabilities. Better suited to tasks that call tools in batches and then filter, organize, deduplicate, count, or summarize the results.";
+    p.availability = PresetAvailability::Legacy;
+    p.cua_exposed_tool = "cua_run_code";
+    p.name_zh = "传统模式";
+    p.name_en = "Legacy mode";
+    p.desc_zh = "Agent 直接调用工具来检索资料、编辑文件和运行命令，适用于依赖直接调用工具的工作流。";
+    p.desc_en = "The agent calls tools directly to search, edit files, and run commands. Use this mode for workflows that depend on direct tool calls.";
     p.persona_template = "You are a coding agent powered by the {{model}} model.";
-    p.execution_mode = ToolExecutionMode::Ptc;
     p.load_agents_md = true;
     p.load_skills = true;
     p.allow_plan_mode = true;
-    p.requires_coding_tools = true;
+    p.requires_coding_tools = false;
+    p.enable_progress_updates = true;
     p.raw_declaration = formatPresetDeclarationJson(p);
     list.push_back(std::move(p));
   }
 
-  // 4) 极简模式 (minimal)（仅终端 pwsh/bash + read_image，不注入 AGENTS.md / Skills / Plan）
+  // 4) 极简模式 (minimal)：仅终端 pwsh/bash + read_image，始终隐藏
   {
     AgentPresetDescriptor p;
     p.id = "minimal";
     p.source = PresetSource::BuiltIn;
     p.order = 4;
+    p.availability = PresetAvailability::Hidden;
     p.name_zh = "极简模式";
     p.name_en = "Minimal mode";
     p.desc_zh = "Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。";
@@ -290,38 +297,6 @@ std::vector<AgentPresetDescriptor> AgentPresetRegistry::buildBuiltInPresets() {
     p.requires_coding_tools = true;
     p.complete_persona = true;
     p.allow_tools = {"pwsh", "bash", "read_image"};
-    p.raw_declaration = formatPresetDeclarationJson(p);
-    list.push_back(std::move(p));
-  }
-
-  // 5) 创造模式 (cordis)：通过对话为 DSH 创建插件包、技能与自定义预设模式
-  {
-    AgentPresetDescriptor p;
-    p.id = "cordis";
-    p.source = PresetSource::BuiltIn;
-    p.order = 5;
-    p.name_zh = "创造模式";
-    p.name_en = "Creator mode";
-    p.desc_zh = "用对话定制 DSH：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。";
-    p.desc_en = "Customize DSH through conversation. Let the agent write plugins that add features or UI, or combine tools and prompts to create your own mode.";
-    p.persona_template =
-        "You are a coding agent powered by the {{model}} model in DSH-N Creator Mode. "
-        "You help the user customize DSH-N itself by authoring custom agent presets, skills, zero-compile QuickJS script plugins (`runtime.type = \"script\"`), "
-        "and pure native C++20 `.dshn` plugins (`runtime.type = \"native\"`). Zero Node.js/npm/Electron. "
-        "Always load the `dsh-doc` skill via the `skill` tool and call `dshn_plugin_inspect` first to confirm the exact runtime capabilities, Host APIs, and native UI slots. "
-        "Prefer `runtime.type = \"script\"` (built-in QuickJS sandbox with instant hot-reload) for sidebar extensions, header tabs, corner overlays, menus, dynamic commands, "
-        "Agent hooks, and WebView dashboards; choose `runtime.type = \"native\"` (C++20 SDK) only when heavy compute, native OS APIs, or large `.jsonl.zstd` log scanning is needed. "
-        "Choose the UI surface by the feature's actual needs: lightweight native contributions (menus, header bars, badges, workspace marks, overlays, actions) use script + declarative native slots "
-        "(`dsh.slots.register` / `dsh.slots.contribute`); a plugin-owned full web page or dashboard uses `ui.nav_pages` / overlays with `web/*.html` over the PluginUiGateway `window.dsh` bridge. "
-        "For real React component UI, use the React Slot Surface (React 19.3.1 over WebView2): call `dsh.slots.register({ name: '<slot>', id, order?, props? }, 'panel.js')` — the second argument is a plain ESM `.js` module (no JSX syntax: use React.createElement or the shared `react/jsx-runtime` jsx/jsxs) relative to `ui.web_root` (default `web`); it may import the shared `react`, `react-dom/client`, `react/jsx-runtime`. `surface.plugin.page` renders in Plugin page → Slots (插槽); `settings.section` adds a named navigation row in Settings (title from `titleZh`/`titleEn`/`label`, page renders just that entry). Every other declared React slot (151 of them: conversation.*, sidebar.*, settings.*, plugins.*, forge.*, tool.*, deliverables.*, conversation.session.panel.*, contextMenu.* ...) renders in its corresponding main-UI seat — call `dshn_plugin_inspect` (field `reactSlots`) or `dsh.host.listDeclaredSlots()` for authoritative names/kinds/scope. Always-visible examples: conversation.input.right, conversation.input.overlay, conversation.composer.dock, conversation.hero.options, sidebar.settings, sidebar.footer.action, conversation.session.header.utilities, conversation.session.header.actions, conversation.session.header.corner, conversation.chat.turnTail, settings.general.item, plugins.item, conversation.input.model. Slots sharing a view render top-to-bottom in one seat; the seat height grows with entry count. Component click handlers call `props.intent('action.name', payload)`, handled by `dsh.slots.onAction(slot, action, payload)`. "
-        "Use `dshn_plugin_dev` (`validate` -> `install_or_reload` -> `logs`) to test and hot-reload plugins in-place, and `dsh_cli --plugins pack` when exporting a shareable `.dshn` package. "
-        "Never write to original DSH files (`storages/workspace.json`, `profiles/desktop/cordis.patch.yml`, or `$DSH_HOME/plugin-data/`).";
-    p.load_agents_md = true;
-    p.load_skills = true;
-    p.allow_plan_mode = true;
-    p.requires_coding_tools = false;
-    // 创造模式排除行动卡推荐技能，避免引导切出创造流程
-    p.excluded_skills = {"official-plugins", "personalized-pages"};
     p.raw_declaration = formatPresetDeclarationJson(p);
     list.push_back(std::move(p));
   }
@@ -357,14 +332,19 @@ AgentPresetDescriptor AgentPresetRegistry::parseCustomSpec(
     return out;
   }
 
-  // 解析基类继承（默认继承 standard）
-  const std::string base_id = normalizePresetId(safeJsonStr(j, "base", "standard"));
+  // 解析基类继承（默认继承 standard；无同名声明时 cordis 作为 standard 别名）
+  std::string base_id = normalizePresetId(safeJsonStr(j, "base", "standard"));
+  if (base_id == "cordis") {
+    const bool declared = std::any_of(builtins.begin(), builtins.end(),
+                                      [](const AgentPresetDescriptor& b) { return b.id == "cordis"; });
+    if (!declared) base_id = "standard";
+  }
   auto bit = std::find_if(builtins.begin(), builtins.end(),
                           [&](const AgentPresetDescriptor& b) { return b.id == base_id; });
   if (bit == builtins.end()) {
     readLocalizedField(j, "name_zh", "name_en", "name", out.name_zh, out.name_en, out.id);
     readLocalizedField(j, "desc_zh", "desc_en", "description", out.desc_zh, out.desc_en);
-    out.broken_reason = "Unknown base preset '" + base_id + "' (expected 'standard', 'ptc', 'cordis', or 'minimal').";
+    out.broken_reason = "Unknown base preset '" + base_id + "' (expected 'standard', 'ptc', 'chat', or 'minimal').";
     return out;
   }
 
@@ -383,11 +363,38 @@ AgentPresetDescriptor AgentPresetRegistry::parseCustomSpec(
   out.deny_tools = bit->deny_tools;
   out.excluded_skills = bit->excluded_skills;
   out.tool_order = bit->tool_order;
+  // 自定义预设默认显式启用 cua_run_code；声明可用 cuaExposedTool 覆盖或关闭
+  out.availability = PresetAvailability::Visible;
+  out.cua_exposed_tool = "cua_run_code";
 
   out.order = safeJsonInt(j, "order", 100);
   readLocalizedField(j, "name_zh", "name_en", "name", out.name_zh, out.name_en, out.id);
   readLocalizedField(j, "desc_zh", "desc_en", "description", out.desc_zh, out.desc_en);
   out.base_preset_id = base_id;
+
+  const std::string availability = safeJsonStr(j, "availability");
+  if (!availability.empty()) {
+    if (availability == "visible") out.availability = PresetAvailability::Visible;
+    else if (availability == "legacy") out.availability = PresetAvailability::Legacy;
+    else if (availability == "hidden") out.availability = PresetAvailability::Hidden;
+    else {
+      out.broken_reason = "Invalid 'availability' '" + availability + "' (expected 'visible', 'legacy', or 'hidden').";
+      return out;
+    }
+  }
+  if (auto cit = j.find("cuaExposedTool"); cit != j.end()) {
+    if (cit->is_boolean() && !cit->get<bool>()) {
+      out.cua_exposed_tool.clear();
+    } else if (cit->is_string()) {
+      const std::string tool = cit->get<std::string>();
+      if (tool == "cua" || tool == "cua_run_code") out.cua_exposed_tool = tool;
+      else if (tool.empty() || tool == "none" || tool == "off") out.cua_exposed_tool.clear();
+      else {
+        out.broken_reason = "Invalid 'cuaExposedTool' '" + tool + "' (expected 'cua', 'cua_run_code', or 'none').";
+        return out;
+      }
+    }
+  }
 
   if (auto sit = j.find("system_prompt"); sit != j.end() && sit->is_string()) {
     out.persona_template = sit->get<std::string>();
@@ -594,6 +601,11 @@ std::optional<AgentPresetDescriptor> AgentPresetRegistry::find(std::string_view 
   const auto all = listAll(true);
   auto it = std::find_if(all.begin(), all.end(), [&](const AgentPresetDescriptor& d) { return d.id == id; });
   if (it != all.end()) return *it;
+  // 无自定义 cordis 声明时，cordis 作为 standard 别名解析
+  if (id == "cordis") {
+    auto standard = std::find_if(all.begin(), all.end(), [&](const AgentPresetDescriptor& d) { return d.id == "standard"; });
+    if (standard != all.end()) return *standard;
+  }
   return std::nullopt;
 }
 
@@ -604,16 +616,70 @@ bool AgentPresetRegistry::isHealthySelectable(std::string_view raw_id, bool codi
   return true;
 }
 
+bool AgentPresetRegistry::isOffered(std::string_view raw_id,
+                                    bool coding_tools_enabled,
+                                    bool legacy_enabled,
+                                    bool chat_enabled,
+                                    bool chat_is_default) const {
+  // 别名不是可选项：只有显式声明的 cordis 才参与可见性；无声明时保留给解析与恢复
+  const std::string id = normalizePresetId(raw_id);
+  const auto all = listAll(true);
+  auto it = std::find_if(all.begin(), all.end(), [&](const AgentPresetDescriptor& d) { return d.id == id; });
+  if (it == all.end()) return false;
+  if (!coding_tools_enabled && it->requires_coding_tools) return false;
+  if (it->availability == PresetAvailability::Hidden) return false;
+  if (it->availability == PresetAvailability::Legacy && !legacy_enabled) return false;
+  // 内置聊天模式默认隐藏，进入默认或首次使用/显式开启后显示
+  if (it->isBuiltIn() && it->id == "chat" && !chat_enabled && !chat_is_default) return false;
+  return true;
+}
+
+std::vector<AgentPresetDescriptor> AgentPresetRegistry::listOffered(bool coding_tools_enabled,
+                                                                    bool legacy_enabled,
+                                                                    bool chat_enabled,
+                                                                    bool chat_is_default) const {
+  std::vector<AgentPresetDescriptor> out;
+  for (auto& d : listAll(coding_tools_enabled)) {
+    if (d.availability == PresetAvailability::Hidden) continue;
+    if (d.availability == PresetAvailability::Legacy && !legacy_enabled) continue;
+    if (d.isBuiltIn() && d.id == "chat" && !chat_enabled && !chat_is_default) continue;
+    out.push_back(std::move(d));
+  }
+  return out;
+}
+
+std::string AgentPresetRegistry::cuaExposedTool(std::string_view raw_id) const {
+  // 无预设的 Agent 保持原有 cua_run_code 入口
+  if (raw_id.empty()) return "cua_run_code";
+  if (auto d = find(raw_id); d.has_value()) {
+    if (!d->isBroken()) return d->cua_exposed_tool;
+    return {};
+  }
+  // 未知自定义预设（含历史 cua-mcp）沿用自定义预设默认
+  return "cua_run_code";
+}
+
 std::string AgentPresetRegistry::resolveEffectiveDefault(std::string_view configured_default,
-                                                         bool coding_tools_enabled) const {
-  const std::string norm = normalizePresetId(configured_default);
-  if (isHealthySelectable(norm, coding_tools_enabled)) return norm;
-  if (isHealthySelectable("standard", coding_tools_enabled)) return "standard";
+                                                         bool coding_tools_enabled,
+                                                         bool legacy_enabled,
+                                                         std::string_view deployment_default) const {
+  // 依次尝试已保存默认、部署默认与智能体模式；聊天模式作为候选自身视为默认而可见
+  for (const std::string_view candidate : {configured_default, deployment_default, std::string_view{"ptc"}}) {
+    if (candidate.empty()) continue;
+    auto d = find(candidate);
+    if (!d.has_value() || d->isBroken()) continue;
+    if (isOffered(d->id, coding_tools_enabled, legacy_enabled, /*chat_enabled=*/false, d->id == "chat")) return d->id;
+  }
   const auto avail = listAll(coding_tools_enabled);
   for (const auto& d : avail) {
-    if (!d.isBroken()) return d.id;
+    if (!d.isBroken() && d.availability == PresetAvailability::Visible && !(d.isBuiltIn() && d.id == "chat")) {
+      return d.id;
+    }
   }
-  return "standard";
+  // 关闭代码工具且传统模式未开启时，可见候选为空：回退仍健康可选的传统模式，再回退智能体模式
+  if (isHealthySelectable("standard", coding_tools_enabled)) return "standard";
+  if (isHealthySelectable("ptc", coding_tools_enabled)) return "ptc";
+  return "ptc";
 }
 
 ResolvedSessionPreset AgentPresetRegistry::resolveForSession(std::string_view preset_id,
@@ -653,7 +719,7 @@ std::string AgentPresetRegistry::displayName(std::string_view preset_id, bool en
   if (auto d = find(norm)) {
     return english ? d->name_en : d->name_zh;
   }
-  return std::string(preset_id.empty() ? (english ? "Standard mode" : "标准模式") : preset_id);
+  return std::string(preset_id.empty() ? (english ? "Agent mode" : "智能体模式") : preset_id);
 }
 
 std::string AgentPresetRegistry::displayDescription(std::string_view preset_id, bool english) const {
@@ -792,7 +858,7 @@ std::string AgentPresetRegistry::builtinDshDocSkillMarkdown(const std::filesyste
       << "3. Inspect archive: `<dsh_cli> --plugins inspect <output.dshn>`\n"
       << "4. Install via CLI: `<dsh_cli> --plugins install <output.dshn>`\n\n"
       << "## 7. Creating or Overriding an Agent Preset\n"
-      << "Write a UTF-8 JSON file at `" << home_u8 << "/presets/<id>.json` with `id`, `name_zh`, `name_en`, `desc_zh`, `desc_en`, `base` (`standard` | `ptc` | `cordis` | `minimal`), `system_prompt`, optional `allow_tools` / `deny_tools`, `load_agents_md`, `load_skills`, `allow_plan_mode`.\n";
+      << "Write a UTF-8 JSON file at `" << home_u8 << "/presets/<id>.json` with `id`, `name_zh`, `name_en`, `desc_zh`, `desc_en`, `base` (`standard` | `ptc` | `chat` | `minimal`), `system_prompt`, optional `allow_tools` / `deny_tools`, `load_agents_md`, `load_skills`, `allow_plan_mode`, `availability`, `cuaExposedTool`.\n";
   return doc.str();
 }
 

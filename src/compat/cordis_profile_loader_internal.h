@@ -104,7 +104,7 @@ inline void sortReasoningEfforts(std::vector<std::pair<std::string, std::string>
 // 固定行集合：仅这些 id 会被映射到 DSH-N 配置；其余按未知段诊断。
 inline bool isMappedRowId(std::string_view id) {
   static constexpr std::string_view kIds[] = {
-      "progress-updates", "agent-default-model", "permission", "sandbox-policy", "agent-preset-registry",
+      "progress-updates", "agent-default-model", "permission", "sandbox-policy", "agent-preset-registry", "ui-agent-preset",
       "ui-settings", "ui-conversation", "locale", "ui-locale", "ui-chat", "ui-theme", "action-cards",
       "session-log-deepseek", "subagent", "subagent-model-selection-settings", "web", "web-deepseek-api",
       "web-search-deepseek", "agent-loop", "pwsh-sandbox", "bash-sandbox", "timeline-experimental",
@@ -133,7 +133,9 @@ inline bool isConsumedConfigKey(const std::string& rid, std::string_view k) {
   if (rid == "agent-team") return k == "defaultEnabled" || k == "maxTasks";
   if (rid == "agent-default-model") return k == "provider" || k == "model" || k == "reasoningEffort";
   if (rid == "permission" || rid == "sandbox-policy") return k == "defaultPreset" || k == "mode";
-  if (rid == "agent-preset-registry") return k == "selectedDefault" || k == "default" || k == "defaultPreset";
+  if (rid == "agent-preset-registry")
+    return k == "selectedDefault" || k == "default" || k == "defaultPreset" || k == "legacyEnabled";
+  if (rid == "ui-agent-preset") return k == "chatEnabled";
   if (rid == "ui-settings" || rid == "action-cards" || rid == "session-log-deepseek") return k == "enabled";
   if (rid == "ui-conversation") return k == "busyEnter";
   if (rid == "locale" || rid == "ui-locale") return k == "preference";

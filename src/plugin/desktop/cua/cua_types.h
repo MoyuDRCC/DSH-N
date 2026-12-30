@@ -76,9 +76,8 @@ struct CuaConfig {
   bool progressive_disclosure = true;    // 默认把 CUA API 参考与平台规则移入 computer-use 技能，系统提示只留短指引
   size_t max_clipboard_bytes = 32u * 1024u * 1024u;  // maxClipboardBytes：paste 载荷与宿主机剪贴板快照的字节上限
   std::optional<CuaScreenshotTargetConfig> screenshot_target;  // screenshotTarget：显式固定截图的目标长边与编码字节上限
-  // agentPreset：false 表示所有 Agent 都直接暴露 cua；字符串限定哪个 Agent preset 用 raw cua
+  // agentPreset：false 表示所有 Agent 都直接暴露 cua；其余按 Agent 预设的显式 CUA 映射挂载
   bool agent_preset_all = false;
-  std::string agent_preset = "ptc";
   CuaStandaloneRunCodeConfig standalone_run_code;
   bool block_preview = false;     // 显式屏蔽实时画面推流浮窗（对应配置键 ui-cua.blockPreview）
   bool block_animations = false;  // 以静态或减动模式呈现操作反馈（对应配置键 ui-cua.blockAnimations）

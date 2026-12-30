@@ -89,8 +89,8 @@ void renderCuaGuidanceAndPreferencesSection(
                                L"Currently running with standard user privileges. Apps running with higher privileges (such as administrator) may not be controllable."),
                       13.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth(), false, false);
     }
-    emitSectionText(ctrl->tr(L"建议配合 PTC 模式使用，让智能体在同一段代码中完成应用操作并调用其他工具。可在“设置 → Agent 预设”中将其设为默认。",
-                             L"We recommend using PTC mode so the agent can operate apps and call other tools in the same program. You can set it as the default in Settings → Agent presets."),
+    emitSectionText(ctrl->tr(L"智能体模式直接使用 cua，传统模式使用 cua_run_code；聊天与极简模式默认不启用，自定义预设可通过 cuaExposedTool 声明。可在“设置 → Agent 预设”中切换模式。",
+                             L"Agent mode exposes cua and Legacy mode exposes cua_run_code; Chat and Minimal do not enable CUA by default, and custom presets can opt in with cuaExposedTool. Switch modes in Settings → Agent presets."),
                     13.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth(), false, false);
   });
 

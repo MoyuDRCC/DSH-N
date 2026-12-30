@@ -347,23 +347,54 @@ void ConfigMapper::applyConfig(const ConfigFragment& frag) {
           }
         };
     scanRetiredToolRefs(obj, rid);
+    const bool has_legacy_key = obj.contains("legacyEnabled");
     for (auto it = obj.begin(); it != obj.end(); ++it) {
       const std::string& k = it.key();
-      if (k != "selectedDefault" && k != "default" && k != "defaultPreset") unknownField(src, rid + "." + k);
-    }
-    // 同一片段内 selectedDefault 优先；否则回退到旧键 default / defaultPreset
-    if (obj.contains("selectedDefault") && !obj["selectedDefault"].is_null()) {
-      const std::string s = scalarText(obj["selectedDefault"]);
-      cfg_.default_agent_preset = (s == "creator") ? "cordis" : s;
-      put(rid + ".selectedDefault");
-    } else {
-      for (const char* key : {"default", "defaultPreset"}) {
-        if (obj.contains(key) && !obj[key].is_null()) {
-          const std::string s = scalarText(obj[key]);
-          cfg_.default_agent_preset = (s == "creator") ? "cordis" : s;
-          put(rid + "." + key);
-          break;
+      if (k == "legacyEnabled") {
+        if (const auto b = asBool(it.value()); b.has_value()) {
+          cfg_.legacy_enabled = *b;
+          put(rid + "." + k);
+        } else {
+          diag(kConfigDiagInvalidValue, rid + "." + k, rid + ".legacyEnabled must be a boolean");
         }
+      } else if (k != "selectedDefault" && k != "default" && k != "defaultPreset") {
+        unknownField(src, rid + "." + k);
+      }
+    }
+    // 旧配置（未声明 legacyEnabled）中 standard/cordis/minimal 默认迁移为智能体模式；creator 先归一为 cordis
+    const bool legacy_declared = has_legacy_key || cfg_.legacy_enabled.has_value();
+    auto migrateDefault = [&](std::string s) {
+      if (s == "creator") s = "cordis";
+      if (!legacy_declared && (s == "standard" || s == "cordis" || s == "minimal")) return std::string("ptc");
+      return s;
+    };
+    for (const char* key : {"default", "defaultPreset"}) {
+      if (obj.contains(key) && !obj[key].is_null()) {
+        cfg_.deployment_agent_preset = migrateDefault(scalarText(obj[key]));
+        put(rid + "." + key);
+      }
+    }
+    if (obj.contains("selectedDefault") && !obj["selectedDefault"].is_null()) {
+      cfg_.selected_agent_preset = migrateDefault(scalarText(obj["selectedDefault"]));
+      put(rid + ".selectedDefault");
+    }
+    cfg_.default_agent_preset = cfg_.selected_agent_preset.value_or(
+        cfg_.deployment_agent_preset.empty() ? std::string("ptc") : cfg_.deployment_agent_preset);
+    return;
+  }
+
+  if (rid == "ui-agent-preset") {
+    for (auto it = obj.begin(); it != obj.end(); ++it) {
+      const std::string& k = it.key();
+      if (k == "chatEnabled") {
+        if (const auto b = asBool(it.value()); b.has_value()) {
+          cfg_.chat_enabled = *b;
+          put(rid + "." + k);
+        } else {
+          diag(kConfigDiagInvalidValue, rid + "." + k, rid + ".chatEnabled must be a boolean");
+        }
+      } else {
+        unknownField(src, rid + "." + k);
       }
     }
     return;

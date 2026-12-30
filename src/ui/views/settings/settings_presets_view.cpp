@@ -5,6 +5,7 @@
 #include "ui/widgets/view_common.h"
 
 #include <memory>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -50,21 +51,21 @@ const BuiltInGuideCopy* findBuiltInGuide(std::string_view id) {
   static const std::vector<BuiltInGuideCopy> kGuides = {
       {
           "standard",
-          L"标准模式",
-          L"Standard mode",
-          L"新建任务时选择「标准模式」，说明要完成什么、相关文件在哪里，以及怎样判断任务完成。",
-          L"Choose Standard mode when starting a new task. Describe what to accomplish, relevant files, and how to verify the result.",
+          L"传统模式",
+          L"Legacy mode",
+          L"新建任务时可在「高级设置」中开启传统模式，Agent 直接调用工具读写文件、执行命令。",
+          L"Enable Legacy mode in Advanced settings to let the agent call tools directly for files and commands.",
           L"### 工作方式\n\n"
           L"Agent 直接调用工具来读写文件、检索资料、导航代码符号（LSP）并执行三级容错终端命令（PowerShell 7 → 5.1 → cmd）。"
           L"包含保序并发工具批次调度、Skills 技能按需加载、Plan 实施计划评审、长周期 Goal 自动续航、异步子智能体团队与自动上下文压缩。\n\n"
           L"对于 DSH 定制问题以及你要求的插件或预设工作，内置 `dsh-doc` 技能引导 Agent 按原生规范生成配置；仅在与任务相关时按需加载。\n\n"
           L"### 什么时候选\n\n"
-          L"日常编程、文件处理、代码审查与资料整理都可以从这里开始。标准模式同样能够编写脚本、并行读取分析并批量处理文件。",
+          L"日常编程、文件处理、代码审查与资料整理都可以从这里开始。传统模式同样能够编写脚本、并行读取分析并批量处理文件。",
           L"### How it works\n\n"
           L"The agent directly invokes tools to read/edit files, search, query LSP symbols, and run shell commands with automatic bounded read-only parallelism. "
           L"Includes Skills, Plan mode review, autonomous multi-round Goals, async subagent teams, and context compaction.\n\n"
           L"### When to choose it\n\n"
-          L"Start here for everyday coding, debugging, file processing, and research.",
+          L"Use Legacy mode for workflows that depend on direct tool calls, including everyday coding and file processing.",
           {
               {
                   L"修复一个问题",
@@ -86,18 +87,18 @@ const BuiltInGuideCopy* findBuiltInGuide(std::string_view id) {
       },
       {
           "ptc",
-          L"PTC 模式",
-          L"PTC mode",
-          L"新建任务时选择「PTC 模式」，说明输入文件范围、处理规则和输出格式。编排程序由 Agent 自动编写。",
-          L"Choose PTC mode when starting a new task. Specify input files, processing rules, and output format; the agent writes the program.",
+          L"智能体模式",
+          L"Agent mode",
+          L"新建任务时默认使用「智能体模式」，说明输入文件范围、处理规则和输出格式。编排程序由 Agent 自动编写。",
+          L"Agent mode is the default for new tasks. Specify input files, processing rules, and output format; the agent writes the program.",
           L"### 怎样调用工具\n\n"
-          L"PTC 是 Programmatic Tool Calling（程序化工具调用）。在此模式下，Agent 通过 `run_code` 编写沙箱化的可擦除 TypeScript 程序，"
+          L"智能体模式基于 Programmatic Tool Calling：Agent 通过 `run_code` 编写沙箱化的可擦除 TypeScript 程序，"
           L"通过 `await tools.*` 调用生成的 SDK 发起操作。程序内可直接组织循环、条件判断、`try/catch` 容错，以及通过 `Promise.all` 发起最高 10 路只读并发调用。\n\n"
           L"### 哪些结果交给模型\n\n"
           L"工具返回的结构化数据先进入本地沙箱内存完成筛选、统计或合并，**仅将传给 `inspect(...)` 的最终摘要或图片返回给大模型**。"
           L"程序中的每一次嵌套工具调用仍完整写入轨迹日志，也严格受沙箱策略与工具审批约束。\n\n"
-          L"### 与标准模式的区别\n\n"
-          L"标准模式直接向模型暴露各个独立工具，适合常规交互式研发；PTC 让模型用一段程序在单轮内批量编排上百次工具调用并隔离海量中间数据，大幅节省多轮推理往返与上下文 Token。",
+          L"### 与传统模式的区别\n\n"
+          L"传统模式直接向模型暴露各个独立工具，适合常规交互式研发；PTC 让模型用一段程序在单轮内批量编排上百次工具调用并隔离海量中间数据，大幅节省多轮推理往返与上下文 Token。",
           L"### How tools are called\n\n"
           L"PTC stands for Programmatic Tool Calling. The agent writes sandboxed erasable TypeScript programs in `run_code` calling the generated `tools.*` SDK "
           L"with `await`, loops, conditionals, `try/catch`, and `Promise.all` concurrent read-only batches.\n\n"
@@ -146,8 +147,8 @@ const BuiltInGuideCopy* findBuiltInGuide(std::string_view id) {
                   L"Compare baseline bug-fix performance",
                   L"运行这个项目的测试，找出失败原因，做最小修复，再运行相关测试并报告结果。",
                   L"Run the tests for this project, find the cause of the failure, make the smallest fix, and re-run the tests.",
-                  L"分别用标准模式和极简模式从相同工作区状态执行该任务，对比完成情况、终端调用次数和最终修改。",
-                  L"Run the same task in Standard and Minimal modes from the same starting state to compare tool usage and outcomes.",
+                  L"分别用传统模式和极简模式从相同工作区状态执行该任务，对比完成情况、终端调用次数和最终修改。",
+                  L"Run the same task in Legacy and Minimal modes from the same starting state to compare tool usage and outcomes.",
               },
           },
       },
@@ -181,44 +182,6 @@ const BuiltInGuideCopy* findBuiltInGuide(std::string_view id) {
                   L"Polish these release notes to be crisp and professional, grouped into New Features, Improvements, and Fixes.",
                   L"预期产出：可直接发布的清晰中英文更新说明。",
                   L"Expected output: publication-ready release notes.",
-              },
-          },
-      },
-      {
-          "cordis",
-          L"创造模式",
-          L"Creator mode",
-          L"新建任务时选择「创造模式」，说明希望增加什么能力、从哪里使用，以及怎样验证效果。",
-          L"Choose Creator mode for a new task. Describe the capability you want, where it appears, and how to verify it.",
-          L"### 可以创造什么\n\n"
-          L"创造模式专注于通过对话定制扩展 DSH-N。它共享完整文件研发工具与内置 `dsh-doc` 定制规范指南。"
-          L"Agent 可以编译并打包纯原生 C++20 `.dshn` 插件（零 Node.js，支持 MCP 工具、侧边栏/工作台 Web UI 页面、实时会话事件订阅与配置表单），也可以创建自定义预设模式（自由组合工具白名单与系统人设提示词）。\n\n"
-          L"### 插件与模式的关系\n\n"
-          L"原生插件（`.dshn` 归档，安装至 `$DSH_HOME/plugins/<id>/`）为 DSH-N 增加新工具、侧边栏页面或原生后台服务；"
-          L"预设模式（`$DSH_HOME/presets/<id>.json`）用来选择新任务启用的工具组合并约定 Agent 的工作方式。自定义模式中也可以使用插件提供的工具。\n\n"
-          L"### 怎样让成果生效\n\n"
-          L"新建的预设模式会在「设置 → Agent 预设 → 自定义」及新任务选择器中立即可选；原生插件经 `dsh_cli --plugins pack / inspect / install` 校验安装后可在插件中心随时启停与使用。",
-          L"### What you can create\n\n"
-          L"Creator mode focuses on customizing DSH-N via conversation using the built-in `dsh-doc` specification. "
-          L"The agent can build pure native C++20 `.dshn` plugins (zero Node.js, supporting MCP tools, sidebar/workbench Web UI pages, live session events, and settings schemas) or author custom presets (`$DSH_HOME/presets/<id>.json`).\n\n"
-          L"### How results take effect\n\n"
-          L"Newly written presets are hot-discovered immediately for new tasks; native `.dshn` plugins packed and installed via `dsh_cli --plugins` can be toggled and opened directly in the Plugins center.",
-          {
-              {
-                  L"创建自己的模式",
-                  L"Create my own mode",
-                  L"基于标准模式创建「代码审查」预设模式：优先检查潜在缺陷、并发竞态和测试缺口，指出精确文件路径与行号，修改文件前先向我提问确认。保存为可选择的预设。",
-                  L"Create a 'Code Review' preset based on Standard mode that prioritizes bugs, concurrency races, and test gaps with file:line citations, asking before modifying files.",
-                  L"预期产出：写入 `$DSH_HOME/presets/code-review.json`，立即可在「自定义」分组与新建对话菜单中选用。",
-                  L"Expected output: a selectable custom preset saved to `$DSH_HOME/presets/code-review.json`.",
-              },
-              {
-                  L"创建一个原生 .dshn 插件",
-                  L"Create a native .dshn plugin",
-                  L"帮我用 C++20 插件 SDK 创建一个原生 `.dshn` 插件，在左侧栏新增一个「会话统计」页面并提供查询 MCP 工具，完成编译、Stdio JSON-RPC 冒烟测试、打包并安装到 DSH-N。",
-                  L"Build a native C++20 `.dshn` plugin using the DSH-N Plugin SDK with a sidebar 'Session Stats' UI page and an MCP query tool, then compile, verify via Stdio JSON-RPC, pack, and install it.",
-                  L"预期产出：通过 `dsh_cli --plugins inspect` 校验并安装至 `$DSH_HOME/plugins/` 的原生 `.dshn` 插件，可在插件中心启停并在左侧栏直接打开。",
-                  L"Expected output: a verified native `.dshn` plugin installed under `$DSH_HOME/plugins/`, ready to toggle in Plugins and open from the sidebar.",
               },
           },
       },
@@ -464,7 +427,11 @@ void renderSettingsPresetsSection(const std::shared_ptr<AppController>& ctrl, co
   const bool en = ctrl->isEnglish();
   const bool coding_tools = ctrl->config().show_code_work_view;
   const std::string effective_default = ctrl->defaultAgentPreset();
-  const auto all_rows = agent::AgentPresetRegistry::shared().listAll(coding_tools);
+  const bool legacy_enabled = ctrl->config().legacy_enabled.value_or(false);
+  const bool chat_is_default = effective_default == "chat";
+  const bool chat_visible = ctrl->config().chat_enabled.value_or(false) || chat_is_default;
+  const auto all_rows = agent::AgentPresetRegistry::shared().listOffered(
+      coding_tools, legacy_enabled, chat_visible, chat_is_default);
 
   std::vector<agent::AgentPresetDescriptor> builtin_rows;
   std::vector<agent::AgentPresetDescriptor> custom_rows;
@@ -477,6 +444,7 @@ void renderSettingsPresetsSection(const std::shared_ptr<AppController>& ctrl, co
   auto guide_tab = el::ui::UseState(std::wstring{L"explanation"});
   auto viewed_preset_id = el::ui::UseState(std::string{});
   auto creator_btn_hover = el::ui::UseState(false);
+  auto advanced_open = el::ui::UseState(false);
 
   el::ui::Column(el::Mod().fillMaxWidth().gapSize(22.f), [&]() {
     // 1) 分区头部（标题 + 导语）
@@ -491,8 +459,8 @@ void renderSettingsPresetsSection(const std::shared_ptr<AppController>& ctrl, co
       el::FontSpec inf = el::Tok::font(el::Tk::kFontBase);
       inf.size = 14.f;
       el::ui::TextProps ip{
-          ctrl->tr(L"选择 Agent 的工具和工作方式。日常任务用「标准模式」，扩展 DSH 的能力用「创造模式」。",
-                   L"Choose the agent's tools and how it works. Use Standard mode for everyday tasks, or Creator mode to add capabilities to DSH."),
+          ctrl->tr(L"选择 Agent 的工具和工作方式。日常任务用「智能体模式」，聊天和日常搜索用「聊天模式」，也可让 Agent 帮你创建自定义模式。",
+                   L"Choose the agent's tools and how it works. Use Agent Mode for everyday tasks, Chat mode for conversation and search, or let the agent help you create a custom mode."),
           el::Tk::kFontBase,
           el::Tk::kColorTextSecondary};
       ip.fontSpec = &inf;
@@ -502,12 +470,67 @@ void renderSettingsPresetsSection(const std::shared_ptr<AppController>& ctrl, co
     // 2) 「内置」分组
     if (!builtin_rows.empty()) {
       el::ui::Column(el::Mod().fillMaxWidth().gapSize(10.f), [&]() {
-        el::FontSpec gf = el::Tok::font(el::Tk::kFontBase);
-        gf.size = 12.f;
-        gf.weight = 500;
-        el::ui::TextProps gp{ctrl->tr(L"内置", L"Built-in"), el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
-        gp.fontSpec = &gf;
-        el::ui::Text(gp);
+        el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+          el::FontSpec gf = el::Tok::font(el::Tk::kFontBase);
+          gf.size = 12.f;
+          gf.weight = 500;
+          el::ui::TextProps gp{ctrl->tr(L"内置", L"Built-in"), el::Tk::kFontBase, el::Tk::kColorTextPlaceholder};
+          gp.fontSpec = &gf;
+          el::ui::Text(gp);
+          el::ui::Box(el::Mod().growWeight(1.f));
+          el::ui::ButtonProps adv_btn;
+          adv_btn.label = ctrl->tr(L"高级设置", L"Advanced settings");
+          adv_btn.type = el::ui::ButtonType::Text;
+          adv_btn.size = el::ControlSize::Sm;
+          adv_btn.onClick = [advanced_open]() mutable { advanced_open.set(!advanced_open.get()); };
+          el::ui::Button(adv_btn);
+        });
+
+        if (advanced_open.get()) {
+          const bool chat_on = chat_visible;
+          el::ui::Column(
+              el::Mod().fillMaxWidth().background(pal.bg_surface).border(pal.border_hairline, 0.5f).radius(12.f).gapSize(0.f),
+              [&]() {
+                auto renderSwitchRow = [&](std::wstring_view title, std::wstring_view hint, bool checked,
+                                           std::function<void(bool)> on_change) {
+                  el::ui::Row(el::Mod().fillMaxWidth().padding(14.f, 10.f).gapSize(12.f).alignItems(el::Align::Center),
+                              [&]() {
+                                el::ui::Column(el::Mod().growWeight(1.f).gapSize(3.f), [&]() {
+                                  el::FontSpec hf = el::Tok::font(el::Tk::kFontBase);
+                                  hf.size = 13.f;
+                                  hf.weight = 500;
+                                  el::ui::TextProps tp{title, el::Tk::kFontBase, el::Tk::kColorTextPrimary};
+                                  tp.fontSpec = &hf;
+                                  el::ui::Text(tp);
+                                  el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
+                                  df.size = 12.f;
+                                  el::ui::TextProps dp{hint, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+                                  dp.fontSpec = &df;
+                                  dp.wrap = true;
+                                  el::ui::Text(dp, el::Mod().fillMaxWidth());
+                                });
+                                el::ui::SwitchProps sw;
+                                sw.checked = checked;
+                                sw.onChange = std::move(on_change);
+                                el::ui::Switch(sw);
+                              });
+                };
+                renderSwitchRow(
+                    ctrl->tr(L"启用聊天模式", L"Enable Chat mode"),
+                    ctrl->tr(L"聊天和日常搜索使用的模式，首次使用或打开导入对话时自动启用。",
+                             L"The mode for conversation and everyday search. Turns on at first use or when an imported conversation opens."),
+                    chat_on, [ctrl, chat_is_default](bool next) {
+                      if (chat_is_default && !next) return;
+                      ctrl->setChatModeEnabled(next);
+                    });
+                el::ui::Box(el::Mod().fillMaxWidth().fixedHeight(0.5f).background(pal.border_hairline), []() {});
+                renderSwitchRow(
+                    ctrl->tr(L"启用传统模式（原标准模式）", L"Enable Legacy mode"),
+                    ctrl->tr(L"Agent 直接调用工具的旧模式，适用于依赖直接调用工具的工作流。",
+                             L"The previous mode where the agent calls tools directly, for workflows that depend on direct tool calls."),
+                    legacy_enabled, [ctrl](bool next) { ctrl->setLegacyPresetsEnabled(next); });
+              });
+        }
 
         renderPresetGrid(ctrl, builtin_rows, effective_default, pal,
                          guide_preset_id, guide_tab, viewed_preset_id);
@@ -515,7 +538,7 @@ void renderSettingsPresetsSection(const std::shared_ptr<AppController>& ctrl, co
     }
 
     // 3) 「自定义」分组（有自定义预设或存在可用创造模式时显示）
-    const bool has_creator = agent::AgentPresetRegistry::shared().isHealthySelectable("cordis", coding_tools);
+    const bool has_creator = agent::AgentPresetRegistry::shared().isHealthySelectable("ptc", coding_tools);
     if (!custom_rows.empty() || has_creator) {
       el::ui::Column(el::Mod().fillMaxWidth().padding(0.f, 4.f, 0.f, 0.f).gapSize(10.f), [&]() {
         el::FontSpec gf = el::Tok::font(el::Tk::kFontBase);
@@ -794,10 +817,16 @@ void renderHeroPresetSeat(const std::shared_ptr<AppController>& ctrl,
   }
 
   std::vector<agent::AgentPresetDescriptor> selectable;
-  for (auto& d : agent::AgentPresetRegistry::shared().listAll(coding_tools)) {
+  const bool legacy_enabled = ctrl->config().legacy_enabled.value_or(false);
+  const std::string effective_default = ctrl->defaultAgentPreset();
+  const bool chat_is_default = effective_default == "chat";
+  const bool chat_visible = ctrl->config().chat_enabled.value_or(false) || chat_is_default;
+  for (auto& d : agent::AgentPresetRegistry::shared().listOffered(
+           coding_tools, legacy_enabled, chat_visible, chat_is_default)) {
     if (!d.isBroken()) selectable.push_back(std::move(d));
   }
-  if (selectable.empty()) return;
+  // 仅一个可选模式时隐藏选择器，只显示当前模式的文字标签即可
+  if (selectable.size() <= 1) return;
 
   el::ui::PopoverProps pp;
   pp.placement = el::Placement::BelowStart;

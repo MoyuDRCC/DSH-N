@@ -525,7 +525,8 @@ bool AppController::isPlanModeAllowedForSession(std::string_view session_id) con
 
 std::string AppController::defaultAgentPreset() const {
   return agent::AgentPresetRegistry::shared().resolveEffectiveDefault(
-      config_.default_agent_preset, config_.show_code_work_view);
+      config_.default_agent_preset, config_.show_code_work_view, config_.legacy_enabled.value_or(false),
+      config_.deployment_agent_preset);
 }
 
 std::string AppController::heroSelectedPreset() const {
@@ -564,6 +565,7 @@ void AppController::setDefaultAgentPreset(std::string preset_id) {
     return;
   }
   config_.default_agent_preset = desc->id;
+  if (desc->id == "chat" && !config_.chat_enabled.has_value()) config_.chat_enabled = true;
   // 仅同步尚未发消息的空白新会话；已开始对话保留其自身锁定预设以保护 KV Cache
   if (active_session_id_.empty()) {
     staged_preset_id_.reset();
@@ -571,6 +573,20 @@ void AppController::setDefaultAgentPreset(std::string preset_id) {
     active_session_preset_id_ = desc->id;
     if (!desc->allow_plan_mode) plan_mode_ = false;
   }
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setLegacyPresetsEnabled(bool enabled) {
+  if (config_.legacy_enabled.has_value() && *config_.legacy_enabled == enabled) return;
+  config_.legacy_enabled = enabled;
+  notifyUiChanged();
+  persistConfigAsync();
+}
+
+void AppController::setChatModeEnabled(bool enabled) {
+  if (config_.chat_enabled.has_value() && *config_.chat_enabled == enabled) return;
+  config_.chat_enabled = enabled;
   notifyUiChanged();
   persistConfigAsync();
 }
@@ -592,6 +608,10 @@ void AppController::stageNextSessionPreset(std::string preset_id) {
     return;
   }
   staged_preset_id_ = desc->id;
+  if (desc->id == "chat" && !config_.chat_enabled.has_value()) {
+    config_.chat_enabled = true;
+    persistConfigAsync();
+  }
   staged_preset_introduce_ = false;
   if (!desc->allow_plan_mode) plan_mode_ = false;
   notifyUiChanged();
@@ -659,6 +679,10 @@ void AppController::selectActiveSessionPreset(std::string preset_id) {
   }
 
   const std::string chosen = desc->id;
+  if (chosen == "chat" && !config_.chat_enabled.has_value()) {
+    config_.chat_enabled = true;
+    persistConfigAsync();
+  }
   const std::string sid = active_session_id_;
   const std::filesystem::path log_path = active_log_path_;
   active_session_preset_id_ = chosen;
@@ -690,8 +714,8 @@ void AppController::selectActiveSessionPreset(std::string preset_id) {
 
 void AppController::startCreatorDraft() {
   reloadAgentPresets();
-  if (!agent::AgentPresetRegistry::shared().isHealthySelectable("cordis", config_.show_code_work_view)) {
-    showSidebarToast(std::wstring(tr(L"当前配置未提供创造模式", L"Creator mode is not available in this configuration")),
+  if (!agent::AgentPresetRegistry::shared().isHealthySelectable("ptc", config_.show_code_work_view)) {
+    showSidebarToast(std::wstring(tr(L"当前配置未提供智能体模式", L"Agent Mode is not available in this configuration")),
                      ToastTone::Warning);
     notifyUiChanged();
     return;
@@ -703,17 +727,17 @@ void AppController::startCreatorDraft() {
   }
   composer_draft_ = saved_draft;
   active_page_ = MainPage::Chat;
-  staged_preset_id_ = "cordis";
+  staged_preset_id_ = "ptc";
   staged_preset_introduce_ = true;
   showSidebarToast(
-      std::wstring(tr(L"已进入创造模式新任务（不改变全局默认预设）", L"Staged Creator mode for this new task")),
+      std::wstring(tr(L"已进入智能体模式新任务（不改变全局默认预设）", L"Staged Agent Mode for this new task")),
       ToastTone::Neutral);
   notifyUiChanged();
 }
 
 void AppController::startCreatePluginDraft() {
   startCreatorDraft();
-  if (staged_preset_id_.value_or("") == "cordis" && composer_draft_.empty()) {
+  if (staged_preset_id_.value_or("") == "ptc" && composer_draft_.empty()) {
     composer_draft_ = std::wstring(tr(
         L"创建一个带左侧栏入口的 DSH 插件。",
         L"Create a DSH plugin with a left sidebar entry."));

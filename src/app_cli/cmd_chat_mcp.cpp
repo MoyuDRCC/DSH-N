@@ -261,7 +261,8 @@ int cmdChat(int argc, char** argv) {
   CliRuntimeGuard runtime_guard{schedule_svc, turn_pump, cli_pool, plugin_mgr, hdr.id};
   if (preset.empty()) {
     preset = dsh::agent::AgentPresetRegistry::shared().resolveEffectiveDefault(
-        cfg.default_agent_preset, cfg.show_code_work_view);
+        cfg.default_agent_preset, cfg.show_code_work_view, cfg.legacy_enabled.value_or(false),
+        cfg.deployment_agent_preset);
   } else {
     auto found_preset = dsh::agent::AgentPresetRegistry::shared().find(preset);
     if (!found_preset.has_value() || found_preset->isBroken()) {

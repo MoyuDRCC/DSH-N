@@ -655,9 +655,10 @@ void AppController::setShowCodeWorkView(bool show) {
         staged_preset_introduce_ = false;
       }
     }
+    // 关闭代码工具视图不改变新任务默认；有效默认会按可用性回退到传统模式
     if (auto def_d = reg.find(config_.default_agent_preset);
         def_d && def_d->isBuiltIn() && def_d->requires_coding_tools) {
-      config_.default_agent_preset = "standard";
+      config_.default_agent_preset = "ptc";
     }
   }
   notifyUiChanged();

@@ -173,7 +173,7 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
     def_opts.context_gov.auto_compact_trigger_tokens = config_.auto_compact_tokens;
     agent::applyCompactionBasicConfig(def_opts.context_gov, config_.compaction_basic, config_.compaction_basic_valid,
                                       config_.compaction_basic_error);
-    def_opts.preset = config_.default_agent_preset;
+    def_opts.preset = defaultAgentPreset();
     def_opts.permission_preset = agent::normalizePermissionPreset(config_.default_permission_mode);
     def_opts.sandbox_mode = init_sandbox;
     def_opts.approval_policy = agent::approvalPolicyForPermissionPreset(def_opts.permission_preset);

@@ -65,11 +65,9 @@ void ConfigMapper::applyCuaWindows(const OJson& obj, const ConfigSource& src) {
         put(rid + "." + k);
       }
     } else if (k == "agentPreset") {
+      // 旧的单预设字符串已迁移为内置预设显式映射（ptc 默认启用）；仅保留 false 的全量原始工具开关
       if (v.is_boolean() && !v.get<bool>()) {
         ccfg["agentPreset"] = false;
-        put(rid + "." + k);
-      } else if (v.is_string() && !v.get_ref<const std::string&>().empty()) {
-        ccfg["agentPreset"] = v.get<std::string>();
         put(rid + "." + k);
       }
     } else if (k == "recentActivityWindowMs") {

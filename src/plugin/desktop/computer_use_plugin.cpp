@@ -9,6 +9,7 @@
 
 #ifdef _WIN32
 #  include "agent/dynamic_skill_registry.h"
+#  include "agent/preset_registry.h"
 #  include "agent/tool.h"
 #  include "llm/types.h"
 #  include "plugin/desktop/cua/cua_guidance.h"
@@ -146,11 +147,8 @@ CuaConfig parseCuaConfig(const nlohmann::json& cfg) {
     out.screenshot_target = target;
   }
   if (auto it = cfg.find("agentPreset"); it != cfg.end()) {
-    if (it->is_boolean() && !it->get<bool>()) {
-      out.agent_preset_all = true;
-    } else if (it->is_string() && !it->get_ref<const std::string&>().empty()) {
-      out.agent_preset = it->get<std::string>();
-    }
+    // 仅保留 false 的全量原始工具开关；旧字符串选择器不再参与筛选
+    if (it->is_boolean() && !it->get<bool>()) out.agent_preset_all = true;
   }
   if (auto it = cfg.find("standaloneRunCode"); it != cfg.end() && it->is_object()) {
     const auto& sc = *it;
@@ -605,7 +603,10 @@ public:
   bool isEnabled(const agent::ToolActivationContext& ctx) const noexcept override {
     const auto cfg = hub_->config();
     if (cfg.agent_preset_all) return true;
-    return ctx.preset == cfg.agent_preset || ctx.caller_tool == "cua_run_code";
+    if (ctx.caller_tool == "cua_run_code") return true;
+    // 仅显式映射为 cua 的预设（内置 ptc）在原生工具列表中暴露 raw cua
+    if (ctx.preset.empty()) return false;
+    return agent::AgentPresetRegistry::shared().cuaExposedTool(ctx.preset) == "cua";
   }
 
   bool isMutating() const noexcept override { return true; }
@@ -726,7 +727,9 @@ public:
     const auto cfg = hub_->config();
     if (cfg.agent_preset_all) return false;
     if (ctx.caller_tool == "cua_run_code") return false;
-    return cfg.agent_preset.empty() || ctx.preset != cfg.agent_preset;
+    // 无预设的 Agent 保持原入口；其余按预设显式映射决定是否暴露 cua_run_code
+    if (ctx.preset.empty()) return true;
+    return agent::AgentPresetRegistry::shared().cuaExposedTool(ctx.preset) == "cua_run_code";
   }
 
   bool isMutating() const noexcept override { return true; }
@@ -896,8 +899,7 @@ public:
     const CuaConfig prev_cfg = hub_->config();
     const CuaConfig parsed = parseCuaConfig(new_cfg);
     hub_->applyConfig(parsed);
-    if (program_host_ && (prev_cfg.agent_preset != parsed.agent_preset ||
-                          prev_cfg.agent_preset_all != parsed.agent_preset_all)) {
+    if (program_host_ && prev_cfg.agent_preset_all != parsed.agent_preset_all) {
       program_host_->requestReleaseAll();
     }
     if (dyn_skills_ && (parsed.offer_skill != prev_cfg.offer_skill ||

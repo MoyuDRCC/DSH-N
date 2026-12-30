@@ -565,6 +565,8 @@ void renderChatImportModalDialog(const std::shared_ptr<ChatImportModalState>& st
                   if (!ws_u8.empty() && ws_u8 != ctrl->activeWorkspaceUtf8()) {
                     ctrl->switchActiveWorkspace(ws_u8);
                   }
+                  // 打开导入对话时自动启用聊天模式，除非用户已显式关闭
+                  if (!ctrl->config().chat_enabled.has_value()) ctrl->setChatModeEnabled(true);
                   ctrl->startInitialLoad(first_id);
                 },
                 el::ui::ButtonType::Primary, false);

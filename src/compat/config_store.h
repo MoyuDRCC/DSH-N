@@ -300,7 +300,12 @@ struct NativeUiConfig {
   bool compaction_basic_valid = true;
   std::string compaction_basic_error;
   std::string default_permission_mode = "workspace-write";
-  std::string default_agent_preset = "standard";
+  // 新任务默认 Agent 预设：优先用户选择（selectedDefault），其次部署默认，最终回退智能体模式
+  std::string default_agent_preset = "ptc";
+  std::optional<std::string> selected_agent_preset;  // agent-preset-registry.selectedDefault
+  std::string deployment_agent_preset;   // agent-preset-registry.default / defaultPreset
+  std::optional<bool> legacy_enabled;    // agent-preset-registry.legacyEnabled（nullopt 表示旧配置未声明）
+  std::optional<bool> chat_enabled;      // ui-agent-preset.chatEnabled（nullopt 表示尚未选择）
   std::string deepseek_base_url;
   bool deepseek_models_overridden = false;
   std::vector<ModelDefinition> deepseek_models;

@@ -35,7 +35,7 @@ constexpr std::string_view kCurrentDshVersion =
 #ifdef DSH_APP_VERSION
     DSH_APP_VERSION;
 #else
-    "0.4.0-rc.1";
+    "0.4.1-alpha.1";
 #endif
 
 int64_t steadyNowMs() noexcept {
@@ -820,12 +820,12 @@ public:
   bool isConcurrencySafe(const nlohmann::json&) const noexcept override { return true; }
 
   bool isEnabled(const agent::ToolActivationContext& act) const noexcept override {
-    if (act.preset == "cordis" || act.preset == "creator") return true;
-    if (act.preset.empty()) return false;
     try {
+      // 插件任务由智能体模式承载；自定义预设继承 ptc 时同样开放插件市场浏览
+      if (act.preset.empty()) return false;
+      if (agent::AgentPresetRegistry::normalizePresetId(act.preset) == "ptc") return true;
       if (auto desc = agent::AgentPresetRegistry::shared().find(act.preset);
-          desc.has_value() && !desc->isBroken() &&
-          (desc->base_preset_id == "cordis" || desc->base_preset_id == "creator")) {
+          desc.has_value() && !desc->isBroken() && desc->base_preset_id == "ptc") {
         return true;
       }
     } catch (...) {

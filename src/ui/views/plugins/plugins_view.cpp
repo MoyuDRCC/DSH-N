@@ -953,8 +953,7 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
         hp.show_connectors_tab = show_connectors_tab; hp.show_market_tab = show_market_tab;
         hp.third_party_tabs = third_party_tabs; hp.refreshing = ctrl->isRefreshingPlugins();
         hp.has_active_install_task = (conn && conn->isInstallPending()) || ctrl->isExternalPluginInstalling();
-        hp.creator_available = agent::AgentPresetRegistry::shared().isHealthySelectable("cordis", ctrl->config().show_code_work_view) ||
-                               agent::AgentPresetRegistry::shared().isHealthySelectable("creator", ctrl->config().show_code_work_view);
+    hp.creator_available = agent::AgentPresetRegistry::shared().isHealthySelectable("ptc", ctrl->config().show_code_work_view);
         hp.on_tab_change = [active_tab, route, header_scroll_y, selected_key](const std::string& next_tab) mutable {
           active_tab.set(next_tab);
           header_scroll_y.set(0.f);
