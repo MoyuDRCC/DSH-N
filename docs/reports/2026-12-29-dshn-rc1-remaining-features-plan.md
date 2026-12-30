@@ -5,6 +5,19 @@
 - 依据：`docs/reports/2026-12-28-dshn-040-rc1-final-acceptance.md`（§3 残余 R-01..R-28、§5.1、§7 补记）与 `docs/reports/2026-12-29-ecpp-upgrade-verify.md`。
 - 约束沿用仓库规范：核心逻辑中文注释；单文件有效代码尽量 ≤1000 行；禁止 v1/v2 兼容层与过程性注释；不新增测试文件/CTest 项须经用户同意（既有测试文件内可扩展断言）；所有验证使用隔离 `--dsh-home`/`DSH_HOME` 与仓库外 TEMP，不触真实 `~/.dsh`、Documents；临时产物结束清理；提交按仓库分开、不 push。
 
+## 0.1 决策锁定（2026-12-30，用户确认「按推荐全部对齐」）
+
+- 范围：F1–F15 全部实施（含 P0/P1/P2），不再保留仅登记不做的功能项；已闭环的 R-17/R-19 与 R-16 ②③④ 不重做。
+- R-04 PTC：做真进程隔离（独立 worker 进程 + IPC），最终代码只保留 worker 路径，不留进程内旧实现或版本兼容层。
+- R-08 RPC：按上游 session-controller 契约实现队列恢复 RPC（先评估 DSH-N JsonRpcPeer/现有分发面；无现成会话 RPC 面时做最小新增，保持本地桌面按钮行为不变）。
+- R-16 整块选区：选 A（把 Table/Mermaid 等顶层块登记为整块 entry）+ 残余未登记块间隔回退（有非空间隔则 wholeBlock=false）。
+- R-20..R-23 凭据：全部对齐（严格校验全路径并迁移旧测试夹具、欢迎页持久提示、POSIX relaunch、生命周期/多实例）。
+- R-26：task-29 五项全部实现（>10 折叠、Connectors 统一详情、第三方 tab、选择持久化、搜索折音）。
+- R-11/R-12：引入持久化 search 索引 provider；优先评估 vendor SQLite（对齐上游可选 SQLite provider），不可行再选自研文件索引；本地排序按上游 local tier 对齐。
+- R-02/R-03/R-05：多主机/PTC 路由、host 作用域提权边界、真实 SSH/SFTP E2E 均做；SSH 使用本机隔离环境（WSL2 Ubuntu 或 Docker，仅 127.0.0.1 高端口；验收时探测可用性）。
+- 测试文件政策：沿用仓库约定，不新增测试文件/CTest 项，只扩展现有测试函数/断言；新 harness/脚本放仓库外并清理。
+- 构建/提交：DSH-N 与 elcpp 分开提交、只 add 各自线文件、核对 staged 清单、不 push；新增源文件由 lead 统一登记到模块 CMakeLists。
+
 ## 0. 范围与总原则
 
 1. 已闭环的 R-17/R-19（sidebar 后台标签/拖放）与 R-16 的 ②③④ 不重做；剩余工作分为三类：**界面/端到端验证**、**功能补齐**、**架构级对齐或产品取舍**。
