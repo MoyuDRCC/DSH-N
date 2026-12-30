@@ -1,27 +1,20 @@
-// 由 tools/pi_ai_catalog/generate_provider_catalog.py 从锁定的 @earendil-works/pi-ai@1.11.0 快照生成。
+// 由 tools/pi_ai_catalog/generate_provider_catalog.py 从锁定的 @earendil-works/pi-ai@1.12.0 快照生成。
 // 数据行格式见 llm/provider_catalog.cpp 的 parseCatalogTable；请勿手工编辑。
 #include "llm/provider_catalog_internal.h"
 
 namespace dsh::llm::detail {
 
 extern const char* const kCatalogTablePart1 = R"DSHCAT(
-amazon-bedrock	Amazon Bedrock	bedrock-converse-stream		AWS_BEARER_TOKEN_BEDROCK,AWS_PROFILE,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,AWS_CONTAINER_CREDENTIALS_RELATIVE_URI,AWS_CONTAINER_CREDENTIALS_FULL_URI,AWS_WEB_IDENTITY_TOKEN_FILE	AWS_REGION,AWS_DEFAULT_REGION	aws-bedrock	AWS_BEARER_TOKEN_BEDROCK,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,AWS_SESSION_TOKEN	215
-bedrock-converse-stream	amazon.nova-2-lite-v1:0	Nova 2 Lite	1000000	65535	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
+amazon-bedrock	Amazon Bedrock	bedrock-converse-stream		AWS_BEARER_TOKEN_BEDROCK,AWS_PROFILE,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,AWS_CONTAINER_CREDENTIALS_RELATIVE_URI,AWS_CONTAINER_CREDENTIALS_FULL_URI,AWS_WEB_IDENTITY_TOKEN_FILE	AWS_REGION,AWS_DEFAULT_REGION	aws-bedrock	AWS_BEARER_TOKEN_BEDROCK,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,AWS_SESSION_TOKEN	209
 bedrock-converse-stream	amazon.nova-lite-v1:0	Nova Lite	300000	10000	text,image		https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	amazon.nova-micro-v1:0	Nova Micro	128000	10000	text		https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	amazon.nova-pro-v1:0	Nova Pro	300000	10000	text,image		https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	anthropic.claude-fable-5	Claude Fable 5	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
-bedrock-converse-stream	anthropic.claude-fable-5-1	Claude Fable 5.1	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
-bedrock-converse-stream	anthropic.claude-fable-5-2	Claude Fable 5.2	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
-bedrock-converse-stream	anthropic.claude-haiku-4-5-20251001-v1:0	Claude Haiku 4.5	200000	64000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	anthropic.claude-haiku-5-5	Claude Haiku 5.5	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
-bedrock-converse-stream	anthropic.claude-opus-4-1-20250805-v1:0	Claude Opus 4.1	200000	32000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
-bedrock-converse-stream	anthropic.claude-opus-4-5-20251101-v1:0	Claude Opus 4.5	200000	64000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	anthropic.claude-opus-4-6-v1	Claude Opus 4.6	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	anthropic.claude-opus-4-7	Claude Opus 4.7	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	anthropic.claude-opus-4-8	Claude Opus 4.8	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	anthropic.claude-opus-5-5	Claude Opus 5.5	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
-bedrock-converse-stream	anthropic.claude-sonnet-4-5-20250929-v1:0	Claude Sonnet 4.5	200000	64000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	anthropic.claude-sonnet-4-6	Claude Sonnet 4.6	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	anthropic.claude-sonnet-5	Claude Sonnet 5	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	anthropic.claude-sonnet-5-5	Claude Sonnet 5.5	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
@@ -48,6 +41,7 @@ bedrock-converse-stream	eu.amazon.nova-2-lite-v1:0	Nova 2 Lite (EU)	1000000	6553
 bedrock-converse-stream	eu.amazon.nova-lite-v1:0	Nova Lite (EU)	300000	10000	text,image		https://bedrock-runtime.eu-central-1.amazonaws.com						1		
 bedrock-converse-stream	eu.amazon.nova-micro-v1:0	Nova Micro (EU)	128000	10000	text		https://bedrock-runtime.eu-central-1.amazonaws.com						1		
 bedrock-converse-stream	eu.amazon.nova-pro-v1:0	Nova Pro (EU)	300000	10000	text,image		https://bedrock-runtime.eu-central-1.amazonaws.com						1		
+bedrock-converse-stream	eu.anthropic.claude-fable-5-2	Claude Fable 5.2 (EU)	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.eu-central-1.amazonaws.com						1		
 bedrock-converse-stream	eu.anthropic.claude-haiku-4-5-20251001-v1:0	Claude Haiku 4.5 (EU)	200000	64000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.eu-central-1.amazonaws.com						1		
 bedrock-converse-stream	eu.anthropic.claude-haiku-5-5	Claude Haiku 5.5 (EU)	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.eu-central-1.amazonaws.com						1		
 bedrock-converse-stream	eu.anthropic.claude-opus-4-5-20251101-v1:0	Claude Opus 4.5 (EU)	200000	64000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.eu-central-1.amazonaws.com						1		
@@ -74,10 +68,12 @@ bedrock-converse-stream	global.anthropic.claude-opus-4-7	Claude Opus 4.7 (Global
 bedrock-converse-stream	global.anthropic.claude-opus-4-8	Claude Opus 4.8 (Global)	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	global.anthropic.claude-opus-5	Claude Opus 5 (Global)	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	global.anthropic.claude-opus-5-5	Claude Opus 5.5 (Global)	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
+bedrock-converse-stream	global.anthropic.claude-opus-5-6	Claude Opus 5.6 (Global)	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	global.anthropic.claude-sonnet-4-5-20250929-v1:0	Claude Sonnet 4.5 (Global)	200000	64000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	global.anthropic.claude-sonnet-4-6	Claude Sonnet 4.6 (Global)	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	global.anthropic.claude-sonnet-5	Claude Sonnet 5 (Global)	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	global.anthropic.claude-sonnet-5-5	Claude Sonnet 5.5 (Global)	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
+bedrock-converse-stream	global.anthropic.claude-sonnet-5-6	Claude Sonnet 5.6 (Global)	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	global.moonshotai.kimi-k3	Kimi K3 (Global)	1048576	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	global.moonshotai.kimi-k3.1	Kimi K3.1 Pro Highspeed (Global)	1048576	1048576	text,image	off=none,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	global.openai.gpt-5.6-luna	GPT-5.6 Luna (Global)	1050000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh	https://bedrock-runtime.us-east-1.amazonaws.com						1		
@@ -102,6 +98,7 @@ bedrock-converse-stream	in.anthropic.claude-haiku-4-5-20251001-v1:0	Claude Haiku
 bedrock-converse-stream	in.anthropic.claude-haiku-5-5	Claude Haiku 5.5 (India)	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	in.anthropic.claude-opus-5	Claude Opus 5 (India)	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	in.anthropic.claude-sonnet-5	Claude Sonnet 5 (India)	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
+bedrock-converse-stream	in.anthropic.claude-sonnet-5-6	Claude Sonnet 5.6 (India)	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	in.moonshotai.kimi-k3	Kimi K3 (India)	1048576	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	in.moonshotai.kimi-k3.1	Kimi K3.1 Pro Highspeed (India)	1048576	1048576	text,image	off=none,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	in.openai.gpt-5.6-luna	GPT-5.6 Luna (India)	1050000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh	https://bedrock-runtime.us-east-1.amazonaws.com						1		
@@ -118,8 +115,6 @@ bedrock-converse-stream	jp.anthropic.claude-sonnet-5-5	Claude Sonnet 5.5 (JP)	10
 bedrock-converse-stream	meta.llama3-1-70b-instruct-v1:0	Llama 3.1 70B Instruct	128000	4096	text		https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	meta.llama3-1-8b-instruct-v1:0	Llama 3.1 8B Instruct	128000	4096	text		https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	meta.llama3-3-70b-instruct-v1:0	Llama 3.3 70B Instruct	128000	4096	text		https://bedrock-runtime.us-east-1.amazonaws.com						1		
-bedrock-converse-stream	meta.llama4-maverick-17b-instruct-v1:0	Llama 4 Maverick 17B Instruct	1000000	8192	text,image		https://bedrock-runtime.us-east-1.amazonaws.com						1		
-bedrock-converse-stream	meta.llama4-scout-17b-instruct-v1:0	Llama 4 Scout 17B Instruct	10000000	8192	text,image		https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	minimax.minimax-m2	MiniMax-M2	204608	128000	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	minimax.minimax-m2.1	MiniMax-M2.1	196608	131072	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	minimax.minimax-m2.5	MiniMax-M2.5	196608	98304	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
@@ -129,7 +124,6 @@ bedrock-converse-stream	mistral.ministral-3-14b-instruct	Ministral 14B 3.0	12800
 bedrock-converse-stream	mistral.ministral-3-3b-instruct	Ministral 3 3B	256000	8192	text,image		https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	mistral.ministral-3-8b-instruct	Ministral 3 8B	128000	4096	text,image		https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	mistral.mistral-large-3-675b-instruct	Mistral Large 3	262144	8192	text,image		https://bedrock-runtime.us-east-1.amazonaws.com						1		
-bedrock-converse-stream	mistral.pixtral-large-2502-v1:0	Pixtral Large (25.02)	128000	8192	text,image		https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	mistral.voxtral-mini-3b-2507	Voxtral Mini 3B 2507	32768	4096	text		https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	mistral.voxtral-small-24b-2507	Voxtral Small 24B 2507	32768	8192	text		https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	moonshot.kimi-k2-thinking	Kimi K2 Thinking	262144	16000	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
@@ -183,10 +177,12 @@ bedrock-converse-stream	us.anthropic.claude-opus-4-7	Claude Opus 4.7 (US)	100000
 bedrock-converse-stream	us.anthropic.claude-opus-4-8	Claude Opus 4.8 (US)	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	us.anthropic.claude-opus-5	Claude Opus 5 (US)	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	us.anthropic.claude-opus-5-5	Claude Opus 5.5 (US)	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
+bedrock-converse-stream	us.anthropic.claude-opus-5-6	Claude Opus 5.6 (US)	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	us.anthropic.claude-sonnet-4-5-20250929-v1:0	Claude Sonnet 4.5 (US)	200000	64000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	us.anthropic.claude-sonnet-4-6	Claude Sonnet 4.6 (US)	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	us.anthropic.claude-sonnet-5	Claude Sonnet 5 (US)	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	us.anthropic.claude-sonnet-5-5	Claude Sonnet 5.5 (US)	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
+bedrock-converse-stream	us.anthropic.claude-sonnet-5-6	Claude Sonnet 5.6 (US)	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	us.meta.llama3-1-70b-instruct-v1:0	Llama 3.1 70B Instruct (US)	128000	4096	text		https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	us.meta.llama3-1-8b-instruct-v1:0	Llama 3.1 8B Instruct (US)	128000	4096	text		https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	us.meta.llama3-3-70b-instruct-v1:0	Llama 3.3 70B Instruct (US)	128000	4096	text		https://bedrock-runtime.us-east-1.amazonaws.com						1		
@@ -214,8 +210,6 @@ bedrock-converse-stream	us.xai.grok-4.6	Grok 4.6 (US)	500000	500000	text,image	o
 bedrock-converse-stream	us.xai.grok-4.7	Grok 4.7 (US)	524288	524288	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	us.zai.glm-5.3	GLM-5.3 (US)	1000000	128000	text	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	us.zai.glm-5.4	GLM-5.4 (US)	1000000	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
-bedrock-converse-stream	writer.palmyra-x4-v1:0	Palmyra X4	122880	8192	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
-bedrock-converse-stream	writer.palmyra-x5-v1:0	Palmyra X5	1040000	8192	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	xai.grok-4.3	Grok 4.3	1000000	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	xai.grok-4.6	Grok 4.6	500000	500000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
 bedrock-converse-stream	zai.glm-4.7	GLM-4.7	202752	131072	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://bedrock-runtime.us-east-1.amazonaws.com						1		
@@ -308,7 +302,7 @@ cerebras	Cerebras	openai-completions	https://api.cerebras.ai/v1	CEREBRAS_API_KEY
 openai-completions	gpt-oss-120b	GPT OSS 120B	131072	40960	text	low=low,medium=medium,high=high	https://api.cerebras.ai/v1						1		
 openai-completions	inkling-2-small	Inkling 2 Small	262144	40960	text,image	off=none,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://api.cerebras.ai/v1						1		
 openai-completions	qwen-3.8-27b	Qwen3.8 27B	131072	40960	text,image	off=none,low=low,medium=medium,high=high	https://api.cerebras.ai/v1						1		
-cloudflare-ai-gateway	Cloudflare AI Gateway	openai-responses		CLOUDFLARE_API_KEY,CLOUDFLARE_ACCOUNT_ID,CLOUDFLARE_GATEWAY_ID	CLOUDFLARE_ACCOUNT_ID,CLOUDFLARE_GATEWAY_ID	cloudflare-gateway	CLOUDFLARE_API_KEY	50
+cloudflare-ai-gateway	Cloudflare AI Gateway	openai-responses		CLOUDFLARE_API_KEY,CLOUDFLARE_ACCOUNT_ID,CLOUDFLARE_GATEWAY_ID	CLOUDFLARE_ACCOUNT_ID,CLOUDFLARE_GATEWAY_ID	cloudflare-gateway	CLOUDFLARE_API_KEY	52
 anthropic-messages	claude-fable-5	Claude Fable 5	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic						1		
 anthropic-messages	claude-fable-5-1	Claude Fable 5.1	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic						1		
 anthropic-messages	claude-fable-5-2	Claude Fable 5.2	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic						1		
@@ -320,9 +314,11 @@ anthropic-messages	claude-opus-4-7	Claude Opus 4.7	1000000	128000	text,image	off
 anthropic-messages	claude-opus-4-8	Claude Opus 4.8	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic						1		
 anthropic-messages	claude-opus-5	Claude Opus 5	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic						1		
 anthropic-messages	claude-opus-5-5	Claude Opus 5.5	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic						1		
+anthropic-messages	claude-opus-5-6	Claude Opus 5.6	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic						1		
 anthropic-messages	claude-sonnet-4-6	Claude Sonnet 4.6	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,max=max	https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic						1		
 anthropic-messages	claude-sonnet-5	Claude Sonnet 5	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic						1		
 anthropic-messages	claude-sonnet-5-5	Claude Sonnet 5.5	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic						1		
+anthropic-messages	claude-sonnet-5-6	Claude Sonnet 5.6	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic						1		
 openai-completions	workers-ai/@cf/daily-co/phonellm-mini-alpha-2	PhoneLLM Mini Alpha 2	262140	262140	text		https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/compat						0		
 openai-completions	workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017	DeepSeek V4.1 Flash 1017	1048576	384000	text,image	off=,high=high,max=max	https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/compat	deepseek					0		
 openai-completions	workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1214	DeepSeek V4.1 Flash 1214	1048576	384000	text,image	off=,high=high,max=max	https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/compat	deepseek					0		
@@ -377,12 +373,13 @@ openai-completions	@cf/zai-org/glm-5.3	Glm 5.3	1048576	1048576	text	low=low,high
 deepseek	DeepSeek	openai-completions	https://api.deepseek.com	DEEPSEEK_API_KEY		by-protocol	DEEPSEEK_API_KEY	2
 openai-completions	deepseek-flash	DeepSeek V4.1 Flash	1000000	384000	text,image	off=,low=low,high=high,max=max	https://api.deepseek.com	deepseek					1		
 openai-completions	deepseek-v4-pro	DeepSeek V4 Pro	1000000	384000	text	off=,high=high,max=max	https://api.deepseek.com	deepseek					1		
-fireworks	Fireworks	anthropic-messages	https://api.fireworks.ai/inference	FIREWORKS_API_KEY		by-protocol	FIREWORKS_API_KEY	73
+fireworks	Fireworks	anthropic-messages	https://api.fireworks.ai/inference	FIREWORKS_API_KEY		by-protocol	FIREWORKS_API_KEY	75
 anthropic-messages	accounts/fireworks/models/deepseek-v4p1-flash	DeepSeek V4.1 Flash	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/models/deepseek-v4p1-flash-1017	DeepSeek V4.1 Flash 1017	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/models/deepseek-v4p1-flash-1214	DeepSeek V4.1 Flash 1214	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/models/ember-1	Ember-1	1048576	131072	text,image	off=none,low=low,medium=medium,high=high,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/models/hy4-flash	Hy4 flash	524288	65536	text,image	off=none,high=high	https://api.fireworks.ai/inference						0		
+anthropic-messages	accounts/fireworks/models/hy4p1-flash	Hy4.1 flash	524283	65536	text,image	off=none,high=high	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/models/inkling-2-mini	Inkling 2 Mini	1048576	65536	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/models/inkling-2-small	Inkling 2 Small	1048576	262144	text,image	off=none,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/models/minimax-m3	MiniMax-M3	512000	512000	text,image	low=low,medium=medium,high=high	https://api.fireworks.ai/inference						0		
@@ -393,14 +390,14 @@ anthropic-messages	accounts/fireworks/models/nemotron-3-ultra-nvfp4	Nemotron 3 U
 anthropic-messages	accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b	Nemotron 3.5 Lightning 30B A3B	262144	262144	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/models/qwen3p8-2p4t-a95b	Qwen3.8 2.4T A95B	262144	131072	text	off=none,low=low,medium=medium,xhigh=xhigh	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/models/qwen3p8-max	Qwen3.8 Max	262144	131072	text,image	off=none,low=low,medium=medium,xhigh=xhigh	https://api.fireworks.ai/inference						0		
-anthropic-messages	accounts/fireworks/models/qwen4-max	Qwen4 Max	262144	262144	text,image	off=none,low=low,high=high,xhigh=xhigh	https://api.fireworks.ai/inference						0		
+anthropic-messages	accounts/fireworks/models/qwen4-max	Qwen4 Max	1048573	262144	text,image	off=none,low=low,high=high,xhigh=xhigh	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/models/ultramarine-1-flash	Ultramarine 1 Flash	1048576	131072	text,image	low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/models/ultramarine-1-flash-us	Ultramarine 1 Flash (legacy -us ID)	1048576	131072	text,image	low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
-anthropic-messages	accounts/fireworks/routers/deepseek-flash-latest	DeepSeek Flash Latest	1000000	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
+anthropic-messages	accounts/fireworks/routers/deepseek-flash-latest	DeepSeek Flash Latest	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-1017-flex	DeepSeek V4.1 Flash 1017 Flex	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-1017-flex-spot	DeepSeek V4.1 Flash 1017 Flex Spot	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
-anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-1017-spot	DeepSeek V4.1 Flash 1017 Spot	1000000	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
-anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast	DeepSeek V4.1 Flash 1017 Ultra-fast	1000000	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
+anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-1017-spot	DeepSeek V4.1 Flash 1017 Spot	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
+anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast	DeepSeek V4.1 Flash 1017 Ultra-fast	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-1017-us	DeepSeek V4.1 Flash 1017 (US)	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-1017-us-spot	DeepSeek V4.1 Flash 1017 Spot (US)	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex	DeepSeek V4.1 Flash 1214 Flex	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
@@ -409,7 +406,7 @@ anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-1214-spot	Deep
 anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast	DeepSeek V4.1 Flash 1214 Ultra-fast	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-1214-us	DeepSeek V4.1 Flash 1214 (US)	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot	DeepSeek V4.1 Flash 1214 Spot (US)	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
-anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-spot	DeepSeek V4.1 Flash Spot	1000000	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
+anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-spot	DeepSeek V4.1 Flash Spot	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-us	DeepSeek V4.1 Flash (US)	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/routers/deepseek-v4p1-flash-us-spot	DeepSeek V4.1 Flash Spot (US)	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/routers/ember-1-spot	Ember-1 Spot	1048576	131072	text,image	off=none,low=low,medium=medium,high=high,max=max	https://api.fireworks.ai/inference						0		
@@ -423,9 +420,10 @@ anthropic-messages	accounts/fireworks/routers/muse-spark-open-spot	Muse Spark Op
 anthropic-messages	accounts/fireworks/routers/nemotron-3-ultra-nvfp4-spot	Nemotron 3 Ultra 550B A55B Spot	262144	128000	text	off=none,medium=medium,high=high	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/routers/nemotron-lightning-3p5-30b-a3b-spot	Nemotron 3.5 Lightning 30B A3B Spot	262144	262144	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://api.fireworks.ai/inference						0		
 anthropic-messages	accounts/fireworks/routers/qwen-max-latest	Qwen Max Latest (Qwen3.8 Max)	262144	131072	text,image	off=none,low=low,medium=medium,xhigh=xhigh	https://api.fireworks.ai/inference						0		
-anthropic-messages	accounts/fireworks/routers/qwen4-max-spot	Qwen4 Max Spot	262144	262144	text,image	off=none,low=low,high=high,xhigh=xhigh	https://api.fireworks.ai/inference						0		
+anthropic-messages	accounts/fireworks/routers/qwen4-max-spot	Qwen4 Max Spot	1048573	262144	text,image	off=none,low=low,high=high,xhigh=xhigh	https://api.fireworks.ai/inference						0		
 openai-completions	accounts/fireworks/models/glm-5p3	GLM 5.3	1048573	262144	text	low=low,high=high,max=max	https://api.fireworks.ai/inference/v1						0		
 openai-completions	accounts/fireworks/models/glm-5p3-flash	GLM 5.3 Flash	1048573	131072	text,image	low=low,high=high,max=max	https://api.fireworks.ai/inference/v1						0		
+openai-completions	accounts/fireworks/models/glm-5p4	GLM-5.4	1048573	131072	text,image	low=low,high=high,max=max	https://api.fireworks.ai/inference/v1						0		
 openai-completions	accounts/fireworks/models/kimi-k3	Kimi K3	1048576	1048576	text,image	low=low,high=high,max=max	https://api.fireworks.ai/inference/v1						0		
 openai-completions	accounts/fireworks/models/kimi-k3p1-pro	Kimi K3.1 Pro	1048576	1048576	text,image	low=low,high=high,max=max	https://api.fireworks.ai/inference/v1						0		
 openai-completions	accounts/fireworks/routers/glm-5p3-fast	GLM 5.3 Fast	1048572	262144	text	low=low,high=high,max=max	https://api.fireworks.ai/inference/v1						0		
@@ -451,16 +449,18 @@ openai-completions	accounts/fireworks/routers/kimi-k3p1-pro-spot	Kimi K3.1 Pro S
 openai-completions	accounts/fireworks/routers/kimi-k3p1-pro-ultrafast	Kimi K3.1 Pro Ultra-fast	1048576	1048576	text,image	low=low,high=high,max=max	https://api.fireworks.ai/inference/v1						0		
 openai-completions	accounts/fireworks/routers/kimi-k3p1-pro-us	Kimi K3.1 Pro (US)	1048576	1048576	text,image	low=low,high=high,max=max	https://api.fireworks.ai/inference/v1						0		
 openai-completions	accounts/fireworks/routers/kimi-k3p1-pro-us-spot	Kimi K3.1 Pro Spot (US)	1048576	1048576	text,image	low=low,high=high,max=max	https://api.fireworks.ai/inference/v1						0		
-github-copilot	GitHub Copilot	openai-responses	https://api.individual.githubcopilot.com	COPILOT_GITHUB_TOKEN		by-protocol	COPILOT_GITHUB_TOKEN	30
+github-copilot	GitHub Copilot	openai-responses	https://api.individual.githubcopilot.com	COPILOT_GITHUB_TOKEN		by-protocol	COPILOT_GITHUB_TOKEN	32
 anthropic-messages	claude-fable-5.1	Claude Fable 5.1	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://api.individual.githubcopilot.com					User-Agent: GitHubCopilotChat/0.35.0|Editor-Version: vscode/1.107.0|Editor-Plugin-Version: copilot-chat/0.35.0|Copilot-Integration-Id: vscode-chat	1		
 anthropic-messages	claude-fable-5.2	Claude Fable 5.2	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://api.individual.githubcopilot.com					User-Agent: GitHubCopilotChat/0.35.0|Editor-Version: vscode/1.107.0|Editor-Plugin-Version: copilot-chat/0.35.0|Copilot-Integration-Id: vscode-chat	1		
 anthropic-messages	claude-haiku-4.5	Claude Haiku 4.5 (latest)	200000	64000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://api.individual.githubcopilot.com					User-Agent: GitHubCopilotChat/0.35.0|Editor-Version: vscode/1.107.0|Editor-Plugin-Version: copilot-chat/0.35.0|Copilot-Integration-Id: vscode-chat	1		
 anthropic-messages	claude-haiku-5.5	Claude Haiku 5.5	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://api.individual.githubcopilot.com					User-Agent: GitHubCopilotChat/0.35.0|Editor-Version: vscode/1.107.0|Editor-Plugin-Version: copilot-chat/0.35.0|Copilot-Integration-Id: vscode-chat	1		
 anthropic-messages	claude-opus-4.8	Claude Opus 4.8	1000000	64000	text,image	off=,minimal=low,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://api.individual.githubcopilot.com					User-Agent: GitHubCopilotChat/0.35.0|Editor-Version: vscode/1.107.0|Editor-Plugin-Version: copilot-chat/0.35.0|Copilot-Integration-Id: vscode-chat	1		
 anthropic-messages	claude-opus-5.5	Claude Opus 5.5	1000000	128000	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://api.individual.githubcopilot.com					User-Agent: GitHubCopilotChat/0.35.0|Editor-Version: vscode/1.107.0|Editor-Plugin-Version: copilot-chat/0.35.0|Copilot-Integration-Id: vscode-chat	1		
+anthropic-messages	claude-opus-5.6	Claude Opus 5.6	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://api.individual.githubcopilot.com					User-Agent: GitHubCopilotChat/0.35.0|Editor-Version: vscode/1.107.0|Editor-Plugin-Version: copilot-chat/0.35.0|Copilot-Integration-Id: vscode-chat	1		
 anthropic-messages	claude-sonnet-4.6	Claude Sonnet 4.6	1000000	32000	text,image	off=,minimal=low,low=low,medium=medium,high=high,max=max	https://api.individual.githubcopilot.com					User-Agent: GitHubCopilotChat/0.35.0|Editor-Version: vscode/1.107.0|Editor-Plugin-Version: copilot-chat/0.35.0|Copilot-Integration-Id: vscode-chat	1		
 anthropic-messages	claude-sonnet-5	Claude Sonnet 5	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://api.individual.githubcopilot.com					User-Agent: GitHubCopilotChat/0.35.0|Editor-Version: vscode/1.107.0|Editor-Plugin-Version: copilot-chat/0.35.0|Copilot-Integration-Id: vscode-chat	1		
 anthropic-messages	claude-sonnet-5.5	Claude Sonnet 5.5	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://api.individual.githubcopilot.com					User-Agent: GitHubCopilotChat/0.35.0|Editor-Version: vscode/1.107.0|Editor-Plugin-Version: copilot-chat/0.35.0|Copilot-Integration-Id: vscode-chat	1		
+anthropic-messages	claude-sonnet-5.6	Claude Sonnet 5.6	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://api.individual.githubcopilot.com					User-Agent: GitHubCopilotChat/0.35.0|Editor-Version: vscode/1.107.0|Editor-Plugin-Version: copilot-chat/0.35.0|Copilot-Integration-Id: vscode-chat	1		
 openai-completions	gemini-4-carbon	Gemini 4 Carbon	1048576	65536	text,image	low=low,medium=medium,high=high	https://api.individual.githubcopilot.com					User-Agent: GitHubCopilotChat/0.35.0|Editor-Version: vscode/1.107.0|Editor-Plugin-Version: copilot-chat/0.35.0|Copilot-Integration-Id: vscode-chat	1		
 openai-completions	gemini-4-hydrogen	Gemini 4 Hydrogen	1048576	65536	text,image	low=low,medium=medium,high=high,xhigh=xhigh	https://api.individual.githubcopilot.com					User-Agent: GitHubCopilotChat/0.35.0|Editor-Version: vscode/1.107.0|Editor-Plugin-Version: copilot-chat/0.35.0|Copilot-Integration-Id: vscode-chat	1		
 openai-completions	gemini-4-neon	Gemini 4 Neon	1048576	65536	text,image	low=low,medium=medium,high=high,xhigh=xhigh	https://api.individual.githubcopilot.com					User-Agent: GitHubCopilotChat/0.35.0|Editor-Version: vscode/1.107.0|Editor-Plugin-Version: copilot-chat/0.35.0|Copilot-Integration-Id: vscode-chat	1		
@@ -497,8 +497,8 @@ google-generative-ai	gemini-3.5-flash-lite	Gemini 3.5 Flash Lite	1048576	65536	t
 google-generative-ai	gemini-3.6-flash	Gemini 3.6 Flash	1048576	65536	text,image	minimal=minimal,low=low,medium=medium,high=high	https://generativelanguage.googleapis.com/v1beta						1	level	1
 google-generative-ai	gemini-3.7-flash	Gemini 3.7 Flash	1048576	65536	text,image	low=low,medium=medium,high=high	https://generativelanguage.googleapis.com/v1beta						1	level	1
 google-generative-ai	gemini-3.8-flash	Gemini 3.8 Flash	1048576	65536	text,image	low=low,medium=medium,high=high	https://generativelanguage.googleapis.com/v1beta						1	level	1
-google-generative-ai	gemini-4-argon	Gemini 4 Argon	1048576	32768	text,image	low=low,medium=medium,high=high	https://generativelanguage.googleapis.com/v1beta						1	level	1
-google-generative-ai	gemini-4-carbon	Gemini 4 Carbon	1048576	32768	text,image	low=low,medium=medium,high=high	https://generativelanguage.googleapis.com/v1beta						1	level	1
+google-generative-ai	gemini-4-argon	Gemini 4 Argon	1048576	65536	text,image	low=low,medium=medium,high=high	https://generativelanguage.googleapis.com/v1beta						1	level	1
+google-generative-ai	gemini-4-carbon	Gemini 4 Carbon	1048576	65536	text,image	low=low,medium=medium,high=high	https://generativelanguage.googleapis.com/v1beta						1	level	1
 google-generative-ai	gemini-4-hydrogen	Gemini 4 Hydrogen	1048576	65536	text,image	low=low,medium=medium,high=high,xhigh=xhigh	https://generativelanguage.googleapis.com/v1beta						1	level	1
 google-generative-ai	gemini-4-neon	Gemini 4 Neon	1048576	65536	text,image	low=low,medium=medium,high=high,xhigh=xhigh	https://generativelanguage.googleapis.com/v1beta						1	level	1
 google-generative-ai	gemini-flash-latest	Gemini Flash Latest	1048576	65536	text,image	low=low,medium=medium,high=high	https://generativelanguage.googleapis.com/v1beta						1	level	1
@@ -528,7 +528,7 @@ openai-completions	openai/gpt-oss-120b	GPT OSS 120B	131072	65536	text	low=low,me
 openai-completions	openai/gpt-oss-20b	GPT OSS 20B	131072	65536	text	low=low,medium=medium,high=high	https://api.groq.com/openai/v1						1		
 openai-completions	openai/gpt-oss-safeguard-20b	Safety GPT OSS 20B	131072	65536	text	low=low,medium=medium,high=high	https://api.groq.com/openai/v1						1		
 openai-completions	qwen/qwen3.8-27b	Qwen3.8 27B	131072	16384	text,image	off=none,low=low,medium=medium,high=high	https://api.groq.com/openai/v1						1		
-huggingface	Hugging Face	openai-completions	https://router.huggingface.co/v1	HF_TOKEN		by-protocol	HF_TOKEN	94
+huggingface	Hugging Face	openai-completions	https://router.huggingface.co/v1	HF_TOKEN		by-protocol	HF_TOKEN	95
 openai-completions	Amazon-FMR/Ergo	Ergo 1.0	1048576	131072	text	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://router.huggingface.co/v1						1		
 openai-completions	CohereLabs/c4ai-command-a-03-2025	Command A	256000	8192	text		https://router.huggingface.co/v1						1		
 openai-completions	CohereLabs/c4ai-command-r-08-2024	Command R	128000	4000	text		https://router.huggingface.co/v1						1		
@@ -573,7 +573,7 @@ openai-completions	moonshotai/Kimi-K2.6	Kimi-K2.6	262144	262144	text,image	off=,
 openai-completions	moonshotai/Kimi-K2.7-Code	Kimi K2.7 Code	262144	262144	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://router.huggingface.co/v1						1		
 openai-completions	moonshotai/Kimi-K3	Kimi K3	1048576	1048576	text,image	low=low,high=high,max=max	https://router.huggingface.co/v1						1		
 openai-completions	moonshotai/Kimi-K3.1-Pro	Kimi K3.1 Pro	1048576	1048576	text,image	low=low,high=high,max=max	https://router.huggingface.co/v1						1		
-openai-completions	nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16	Nemotron 3 Nano 30B A3B	262144	262144	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://router.huggingface.co/v1						1		
+openai-completions	Motif-Technologies/Motif-3	Motif 3	262144	262144	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://router.huggingface.co/v1						1		
 openai-completions	nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-FP8	Nemotron 3 Super 120B A12B	262144	262144	text	off=none,low=low,medium=medium	https://router.huggingface.co/v1						1		
 openai-completions	nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16	Nemotron 3 Ultra 550B A55B	262144	128000	text	off=none,medium=medium,high=high	https://router.huggingface.co/v1						1		
 openai-completions	nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16	Nemotron 3.5 Lightning 30B A3B	262144	262144	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://router.huggingface.co/v1						1		
@@ -602,17 +602,17 @@ openai-completions	Qwen/Qwen3.5-9B	Qwen3.5 9B	262144	65536	text,image	off=,minim
 openai-completions	Qwen/Qwen3.6-27B	Qwen3.6 27B	262144	65536	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://router.huggingface.co/v1						1		
 openai-completions	Qwen/Qwen3.6-35B-A3B	Qwen3.6 35B-A3B	262144	65536	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://router.huggingface.co/v1						1		
 openai-completions	Qwen/Qwen3.8-2.4T-A95B	Qwen3.8 2.4T A95B	1000000	131072	text	low=low,medium=medium,xhigh=xhigh	https://router.huggingface.co/v1						1		
-openai-completions	Qwen/Qwen3.8-27B	Qwen3.8 27B	1000000	131072	text,image	off=none,low=low,medium=medium,xhigh=xhigh	https://router.huggingface.co/v1						1		
+openai-completions	Qwen/Qwen3.8-27B	Qwen3.8 27B	262144	131072	text,image	off=none,low=low,medium=medium,xhigh=xhigh	https://router.huggingface.co/v1						1		
 openai-completions	Qwen/Qwen4-35B-A3B	Qwen4 35B-A3B	1048576	262144	text,image	off=none,low=low,high=high,xhigh=xhigh	https://router.huggingface.co/v1						1		
 openai-completions	RadixArk/DaisyRose-27B	DaisyRose-27B	262144	262144	text,image	off=none,low=low,medium=medium,xhigh=xhigh	https://router.huggingface.co/v1						1		
 openai-completions	reflection/Beam-1.0-501B-A23B	Beam 1.0 501B A23B	1048576	131072	text	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://router.huggingface.co/v1						1		
 openai-completions	RekaAI/reka-edge-2603	Reka Edge	16384	14745	text,image		https://router.huggingface.co/v1						1		
 openai-completions	tencent/Hy4	Hy4	1048576	65536	text,image	off=none,high=high	https://router.huggingface.co/v1						1		
 openai-completions	tencent/Hy4-flash	Hy4 flash	1048576	65536	text,image	off=none,high=high	https://router.huggingface.co/v1						1		
+openai-completions	tencent/Hy4.1-flash	Hy4.1 flash	1048576	65536	text,image	off=none,high=high	https://router.huggingface.co/v1						1		
 openai-completions	thinkingmachines/Inkling	Inkling	1048576	1048576	text,image	off=none,minimal=minimal,low=low,medium=medium,high=high,max=max	https://router.huggingface.co/v1						1		
 openai-completions	thinkingmachines/Inkling-2-Mini	Inkling 2 Mini	1048576	65536	text,image	off=none,minimal=minimal,low=low,medium=medium,high=high,max=max	https://router.huggingface.co/v1						1		
 openai-completions	thinkingmachines/Inkling-2-Small	Inkling 2 Small	1048576	262144	text,image	minimal=minimal,low=low,medium=medium,high=high,max=max	https://router.huggingface.co/v1						1		
-openai-completions	thinkingmachines/Inkling-Small	Inkling Small	524288	524288	text,image	off=none,minimal=minimal,low=low,medium=medium,high=high,max=max	https://router.huggingface.co/v1						1		
 openai-completions	XiaomiMiMo/MiMo-V2.6-Flash-MOPD	MiMo-V2.6-Flash-MOPD	1048576	131072	text	off=none,low=low,medium=medium,high=high,xhigh=xhigh	https://router.huggingface.co/v1						1		
 openai-completions	XiaomiMiMo/MiMo-V2.6-Flash-RL	MiMo-V2.6-Flash	1048576	131072	text,image	off=none,low=low,medium=medium,high=high,xhigh=xhigh	https://router.huggingface.co/v1						1		
 openai-completions	XiaomiMiMo/MiMo-V2.6-Pro-RL	MiMo-V2.6-Pro	1048576	131072	text,image	off=none,low=low,medium=medium,high=high,xhigh=xhigh	https://router.huggingface.co/v1						1		
@@ -623,11 +623,13 @@ openai-completions	zai-org/GLM-5	GLM-5	202752	131072	text	off=,minimal=minimal,l
 openai-completions	zai-org/GLM-5.2	GLM-5.2	1048576	131072	text	off=none,high=high,xhigh=xhigh	https://router.huggingface.co/v1						1		
 openai-completions	zai-org/GLM-5.3	GLM-5.3	1048576	131072	text	low=low,high=high,max=max	https://router.huggingface.co/v1						1		
 openai-completions	zai-org/GLM-5.3-Flash	GLM-5.3-Flash	1048576	131072	text,image	low=low,high=high,max=max	https://router.huggingface.co/v1						1		
-kimi-coding	Kimi For Coding	openai-completions	https://api.kimi.com/coding/v1	KIMI_API_KEY		by-protocol	KIMI_API_KEY	6
+openai-completions	zai-org/GLM-5.4	GLM-5.4	1048576	131072	text	low=low,high=high,max=max	https://router.huggingface.co/v1						1		
+kimi-coding	Kimi For Coding	openai-completions	https://api.kimi.com/coding/v1	KIMI_API_KEY		by-protocol	KIMI_API_KEY	7
 openai-completions	k3	Kimi K3	1048576	1048576	text,image	low=low,high=high,max=max	https://api.kimi.com/coding/v1						1		
 openai-completions	k3-256k	Kimi K3-256K	262144	262144	text,image	low=low,high=high,max=max	https://api.kimi.com/coding/v1						1		
 openai-completions	k3.1-pro	Kimi K3.1 Pro	1048576	1048576	text,image	low=low,high=high,max=max	https://api.kimi.com/coding/v1						1		
 openai-completions	k3.1-pro-highspeed	Kimi K3.1 Pro Highspeed	1048576	1048576	text,image	low=low,high=high,max=max	https://api.kimi.com/coding/v1						1		
+openai-completions	k3.2-flash	Kimi K3.2 Flash	1048576	1048576	text,image	low=low,high=high,max=max	https://api.kimi.com/coding/v1						1		
 openai-completions	kimi-for-coding	Kimi K2.8 Preview	1048576	32768	text,image	low=low,high=high,max=max	https://api.kimi.com/coding/v1						1		
 openai-completions	kimi-for-coding-highspeed	Kimi For Coding HighSpeed	262144	32768	text,image	minimal=minimal,low=low,medium=medium,high=high	https://api.kimi.com/coding/v1	deepseek					1		
 meta	Meta	openai-responses	https://api.meta.ai/v1	META_API_KEY		by-protocol	META_API_KEY	6
@@ -758,7 +760,7 @@ openai-codex-responses	gpt-6.1-terra	GPT-6.1 Terra	500000	128000	text,image	off=
 openai-codex-responses	gpt-6.2-astra	GPT-6.2 Astra	272000	128000	text,image	minimal=low,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://chatgpt.com/backend-api						1		
 openai-codex-responses	gpt-6.2-sol	GPT-6.2 Sol	500000	128000	text,image	minimal=low,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://chatgpt.com/backend-api						1		
 openai-codex-responses	gpt-6.3-astra	GPT-6.3 Astra	272000	128000	text,image	minimal=low,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://chatgpt.com/backend-api						1		
-opencode	OpenCode Zen	openai-responses		OPENCODE_API_KEY		by-protocol	OPENCODE_API_KEY	94
+opencode	OpenCode Zen	openai-responses		OPENCODE_API_KEY		by-protocol	OPENCODE_API_KEY	95
 anthropic-messages	claude-fable-5	Claude Fable 5	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://opencode.ai/inference/anthropic						1		
 anthropic-messages	claude-fable-5-1	Claude Fable 5.1	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://opencode.ai/inference/anthropic						1		
 anthropic-messages	claude-fable-5-2	Claude Fable 5.2	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://opencode.ai/inference/anthropic						1		
@@ -800,7 +802,7 @@ openai-completions	glm-5.3	GLM-5.3	1000000	131072	text	low=low,high=high,max=max
 openai-completions	glm-5.3-fast	GLM-5.3 Fast	1000000	131072	text	low=low,high=high,max=max	https://opencode.ai/inference/openai/v1						1		
 openai-completions	glm-5.3-flash	GLM-5.3-Flash	1000000	131072	text,image	low=low,high=high,max=max	https://opencode.ai/inference/openai/v1						1		
 openai-completions	hy4	Hy4	1048576	65536	text,image	off=none,high=high	https://opencode.ai/inference/openai/v1						1		
-openai-completions	hy4-flash-free	Hy4 flash Free	1048576	65536	text,image	off=none,high=high	https://opencode.ai/inference/openai/v1						1		
+openai-completions	hy4-flash-free	Hy4.1 flash Free	1048576	65536	text,image	off=none,high=high	https://opencode.ai/inference/openai/v1						1		
 openai-completions	iceman-free	Iceman Free	262144	131072	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://opencode.ai/inference/openai/v1						1		
 openai-completions	kimi-k3	Kimi K3	1048576	1048576	text,image	low=low,high=high,max=max	https://opencode.ai/inference/openai/v1						1		
 openai-completions	kimi-k3.1-pro	Kimi K3.1 Pro	1048576	1048576	text,image	low=low,high=high,max=max	https://opencode.ai/inference/openai/v1						1		
@@ -813,7 +815,7 @@ openai-completions	minimax-m3.1-flash	MiniMax M3.1 Flash	1000000	524288	text,ima
 openai-completions	mistral-large-4	Mistral Large 4	524288	262144	text,image	off=none,high=high	https://opencode.ai/inference/openai/v1						1		
 openai-completions	nemotron-3.5-lightning-free	Nemotron 3.5 Lightning Free	262144	262144	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://opencode.ai/inference/openai/v1						1		
 openai-completions	nemotron-3.5-super-vl	Nemotron 3.5 Super VL	262144	262144	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://opencode.ai/inference/openai/v1						1		
-openai-completions	nemotron-3.5-super-vl-free	Nemotron 3.5 Super VL Free	1048576	131072	text,image	off=none,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh	https://opencode.ai/inference/openai/v1						1		
+openai-completions	nemotron-3.5-super-vl-free	Nemotron 3.5 Super VL Free	1048576	131072	text	off=none,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh	https://opencode.ai/inference/openai/v1						1		
 openai-completions	qwen3.8-max	Qwen3.8 Max	262144	131072	text,image	low=low,medium=medium,xhigh=xhigh	https://opencode.ai/inference/openai/v1						1		
 openai-completions	qwen3.8-omni-flash	Qwen3.8 Omni Flash	1000000	131072	text,image	off=none,low=low,medium=medium,xhigh=xhigh	https://opencode.ai/inference/openai/v1						1		
 openai-responses	gpt-5	GPT-5	400000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high	https://opencode.ai/inference/openai/v1						1		
@@ -852,8 +854,9 @@ openai-responses	muse-ember-1.1-free	Muse Ember 1.1 Free	1048576	270000	text,ima
 openai-responses	muse-spark-1.2	Muse Spark 1.2	1048576	131072	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh	https://opencode.ai/inference/openai/v1						1		
 openai-responses	muse-spark-1.3	Muse Spark 1.3	1048576	131072	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh	https://opencode.ai/inference/openai/v1						1		
 openai-responses	muse-wonder-1.0	Muse Wonder	1048576	131072	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://opencode.ai/inference/openai/v1						1		
-openai-responses	subq-savant-1.4-free	SubQ Savant 1.4 Free	4194304	4194304	text,image	low=low,high=high,max=max	https://opencode.ai/inference/openai/v1						1		
-opencode-go	OpenCode Go	openai-completions		OPENCODE_API_KEY		by-protocol	OPENCODE_API_KEY	32
+openai-responses	subq-savant-1.4	SubQ Savant 1.4	4194304	4194304	text,image	low=low,high=high,max=max	https://opencode.ai/inference/openai/v1						1		
+openai-responses	subq-savant-1.5	SubQ Savant 1.5	4194304	4194304	text,image	low=low,high=high,max=max	https://opencode.ai/inference/openai/v1						1		
+opencode-go	OpenCode Go	openai-completions		OPENCODE_API_KEY		by-protocol	OPENCODE_API_KEY	34
 anthropic-messages	claude-haiku-5-5	Claude Haiku 5.5	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://opencode.ai/inference/go/anthropic						1		
 anthropic-messages	minimax-m3	MiniMax-M3	1000000	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://opencode.ai/inference/go/anthropic						1		
 anthropic-messages	minimax-m4	MiniMax M4	1000000	262144	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://opencode.ai/inference/go/anthropic						1		
@@ -871,11 +874,12 @@ openai-completions	glm-5.3-fast	GLM-5.3 Fast	1000000	131072	text	low=low,high=hi
 openai-completions	glm-5.3-flash	GLM-5.3-Flash	1000000	131072	text,image	low=low,high=high,max=max	https://opencode.ai/inference/go/openai/v1						1		
 openai-completions	glm-5.4	GLM-5.4	1000000	131072	text,image	low=low,high=high,max=max	https://opencode.ai/inference/go/openai/v1						1		
 openai-completions	hy4	Hy4	1048576	65536	text,image	off=none,high=high	https://opencode.ai/inference/go/openai/v1						1		
-openai-completions	hy4-flash	Hy4 flash	1048576	65536	text,image	off=none,high=high	https://opencode.ai/inference/go/openai/v1						1		
+openai-completions	hy4-flash	Hy4.1 flash	1048576	65536	text,image	off=none,high=high	https://opencode.ai/inference/go/openai/v1						1		
 openai-completions	iceman-contributor-free	Iceman Contributor Free	1048576	131072	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://opencode.ai/inference/go/openai/v1						1		
 openai-completions	kimi-k3	Kimi K3	1048576	1048576	text,image	max=max	https://opencode.ai/inference/go/openai/v1						1		
 openai-completions	kimi-k3.1-pro	Kimi K3.1 Pro	1048576	1048576	text,image	low=low,high=high,max=max	https://opencode.ai/inference/go/openai/v1						1		
 openai-completions	kimi-k3.1-pro-fast	Kimi K3.1 Pro Fast	1048576	1048576	text,image	low=low,high=high,max=max	https://opencode.ai/inference/go/openai/v1						1		
+openai-completions	kimi-k3.2-flash	Kimi K3.2 Flash	1048576	1048576	text,image	low=low,high=high,max=max	https://opencode.ai/inference/go/openai/v1						1		
 openai-completions	longcat-2.5	LongCat-2.5	1000000	262144	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://opencode.ai/inference/go/openai/v1						1		
 openai-completions	mimo-v2.6-flash	MiMo-V2.6-Flash	1048576	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://opencode.ai/inference/go/openai/v1						1		
 openai-completions	mimo-v2.6-pro	MiMo-V2.6-Pro	1048576	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://opencode.ai/inference/go/openai/v1						1		
@@ -885,8 +889,9 @@ openai-responses	gpt-5.6-luna	GPT-5.6 Luna	1050000	128000	text,image	low=low,med
 openai-responses	gpt-6-luna	GPT-6 Luna	1050000	128000	text,image	off=none,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://opencode.ai/inference/go/openai/v1						1		
 openai-responses	grok-4.7	Grok 4.7	500000	500000	text,image	low=low,medium=medium,high=high,xhigh=xhigh	https://opencode.ai/inference/go/openai/v1						1		
 openai-responses	muse-ember-1.1	Muse Ember 1.1	1048576	270000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://opencode.ai/inference/go/openai/v1						1		
-openai-responses	subq-savant-1.4-free	SubQ Savant 1.4 Free	4194304	4194304	text,image	low=low,high=high,max=max	https://opencode.ai/inference/go/openai/v1						1		
-openrouter	OpenRouter	openai-completions	https://openrouter.ai/api/v1	OPENROUTER_API_KEY		by-protocol	OPENROUTER_API_KEY	432
+openai-responses	subq-savant-1.4	SubQ Savant 1.4	4194304	4194304	text,image	low=low,high=high,max=max	https://opencode.ai/inference/go/openai/v1						1		
+openai-responses	subq-savant-1.5	SubQ Savant 1.5	4194304	4194304	text,image	low=low,high=high,max=max	https://opencode.ai/inference/go/openai/v1						1		
+openrouter	OpenRouter	openai-completions	https://openrouter.ai/api/v1	OPENROUTER_API_KEY		by-protocol	OPENROUTER_API_KEY	435
 anthropic-messages	~anthropic/claude-fable-latest	Anthropic: Claude Fable Latest	1000000	128000	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api						1		
 anthropic-messages	~anthropic/claude-haiku-latest	Anthropic: Claude Haiku Latest	1000000	128000	text,image	off=none,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api						1		
 anthropic-messages	~anthropic/claude-opus-latest	Anthropic: Claude Opus Latest	1000000	128000	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api						1		
@@ -913,7 +918,7 @@ anthropic-messages	anthropic/claude-sonnet-5	Anthropic: Claude Sonnet 5	1000000	
 anthropic-messages	anthropic/claude-sonnet-5.5	Anthropic: Claude Sonnet 5.5	1000000	128000	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api						1		
 anthropic-messages	anthropic/claude-sonnet-5.6	Anthropic: Claude Sonnet 5.6	1000000	128000	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api						1		
 openai-completions	~deepseek/deepseek-flash-latest	DeepSeek: DeepSeek Flash Latest	1048576	943718	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	~deepseek/deepseek-flash-latest:tee	DeepSeek: DeepSeek Flash Latest (TEE)	1048576	393216	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	~deepseek/deepseek-flash-latest:tee	DeepSeek: DeepSeek Flash Latest (TEE)	1048576	65536	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	~deepseek/deepseek-pro-latest	DeepSeek: DeepSeek Pro Latest	1048576	393216	text	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	~deepseek/deepseek-v4-flash-latest	DeepSeek: DeepSeek V4 Flash Latest	1048576	384000	text	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	~google/gemini-carbon-latest	Google: Gemini Carbon Latest	1048576	943718	text,image	low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
@@ -961,9 +966,11 @@ openai-completions	anthropic/claude-opus-4.7:batch	Anthropic: Claude Opus 4.7 (b
 openai-completions	anthropic/claude-opus-4.8:batch	Anthropic: Claude Opus 4.8 (batch)	1000000	128000	text,image	off=none,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	anthropic/claude-opus-5:batch	Anthropic: Claude Opus 5 (batch)	1000000	128000	text,image	off=none,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	anthropic/claude-opus-5.5:batch	Anthropic: Claude Opus 5.5 (batch)	1000000	128000	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	anthropic/claude-opus-5.6:batch	Anthropic: Claude Opus 5.6 (batch)	1000000	128000	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	anthropic/claude-sonnet-4.6:batch	Anthropic: Claude Sonnet 4.6 (batch)	1000000	128000	text,image	off=none,low=low,medium=medium,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	anthropic/claude-sonnet-5:batch	Anthropic: Claude Sonnet 5 (batch)	1000000	128000	text,image	off=none,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	anthropic/claude-sonnet-5.5:batch	Anthropic: Claude Sonnet 5.5 (batch)	1000000	128000	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	anthropic/claude-sonnet-5.6:batch	Anthropic: Claude Sonnet 5.6 (batch)	1000000	128000	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	auto	Auto	2000000	30000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	baidu/ernie-5.5-flash-preview	Baidu: ERNIE-5.5-Flash-Preview	1024000	921600	text	off=none,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	baidu/ernie-light-dt-1.0-intl	Baidu: ERNIE-Light-DT-1.0	1024000	131072	text	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
@@ -989,12 +996,12 @@ openai-completions	deepseek/deepseek-v4-flash-vision-exp	DeepSeek: DeepSeek V4 F
 openai-completions	deepseek/deepseek-v4-pro	DeepSeek: DeepSeek V4 Pro 0423	1048576	393216	text	off=none,high=high,xhigh=xhigh	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	deepseek/deepseek-v4-pro-0813	DeepSeek: DeepSeek V4 Pro 0813	1048576	393216	text	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	deepseek/deepseek-v4.1-flash	DeepSeek: DeepSeek V4.1 Flash	1048576	943718	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	deepseek/deepseek-v4.1-flash-1017	DeepSeek: DeepSeek V4.1 Flash 1017	1048576	393216	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	deepseek/deepseek-v4.1-flash-1017	DeepSeek: DeepSeek V4.1 Flash 1017	1048576	943718	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	deepseek/deepseek-v4.1-flash-1017:batch	DeepSeek: DeepSeek V4.1 Flash 1017 (batch)	1048576	943718	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	deepseek/deepseek-v4.1-flash-1017:tee	DeepSeek: DeepSeek V4.1 Flash 1017 (TEE)	1048576	943718	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	deepseek/deepseek-v4.1-flash-1017:tee	DeepSeek: DeepSeek V4.1 Flash 1017 (TEE)	1048576	65536	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	deepseek/deepseek-v4.1-flash-1214	DeepSeek: DeepSeek V4.1 Flash 1214	1048576	943718	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	deepseek/deepseek-v4.1-flash-1214:batch	DeepSeek: DeepSeek V4.1 Flash 1214 (batch)	1048576	943718	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	deepseek/deepseek-v4.1-flash-1214:tee	DeepSeek: DeepSeek V4.1 Flash 1214 (TEE)	1048576	393216	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	deepseek/deepseek-v4.1-flash-1214:tee	DeepSeek: DeepSeek V4.1 Flash 1214 (TEE)	1048576	65536	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	deepseek/deepseek-v4.1-flash:batch	DeepSeek: DeepSeek V4.1 Flash (batch)	1048576	384000	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	elorian/glimpse	Elorian: Glimpse	262144	256000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	fireworks/ember-1	Fireworks: Ember-1	1048576	943718	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
@@ -1032,6 +1039,7 @@ openai-completions	google/gemini-helium:batch	Google: Gemini Helium (batch)	1048
 openai-completions	google/gemini-nano-banana-2.1	Google: Nano Banana 2.1	65536	58982	text,image	off=none,minimal=minimal,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	google/gemini-nano-banana-2.1:batch	Google: Nano Banana 2.1 (batch)	65536	58982	text,image	off=none,minimal=minimal,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	google/gemini-nano-banana-3	Google: Nano Banana 3	131072	65536	text,image	off=none,minimal=minimal,high=high	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	google/gemini-nano-banana-3:batch	Google: Nano Banana 3 (batch)	131072	65536	text,image	off=none,minimal=minimal,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	google/gemma-3-12b-it	Google: Gemma 3 12B	131072	16384	text,image		https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	google/gemma-3-27b-it	Google: Gemma 3 27B	131072	16384	text,image		https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	google/gemma-4-26b-a4b-it	Google: Gemma 4 26B A4B 	262144	235929	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
@@ -1041,7 +1049,6 @@ openai-completions	google/gemma-4-31b-it	Google: Gemma 4 31B	262144	16384	text,i
 openai-completions	google/gemma-4-31b-it:free	Google: Gemma 4 31B (free)	262144	32768	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	google/gemma-4-31b-it:tee	Google: Gemma 4 31B (TEE)	262144	235929	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	ibm-granite/granite-4.2-8b	IBM: Granite 4.2 8B	131072	117964	text	off=none,low=low,high=high	https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	inclusionai/ling-3.0-flash	inclusionAI: Ling 3.0 Flash	262144	32768	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	inclusionai/ling-3.1-flash	inclusionAI: Ling 3.1 Flash	1048576	262144	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	inclusionai/ling-3.2-air	inclusionAI: Ling 3.2 Air	262144	32768	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	inclusionai/ling-3.2-flash	inclusionAI: Ling 3.2 Flash	262144	235929	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
@@ -1051,7 +1058,7 @@ openai-completions	liquid/lfm-2.5-24b-a2b	LiquidAI: LFM2.5-24B-A2B	128000	8192	t
 openai-completions	liquid/lfm-3-1.7b	LiquidAI: LFM3-1.7B	262144	8192	text	minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	liquid/lfm-3-1.7b:free	LiquidAI: LFM3-1.7B (free)	262144	8192	text	minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	meta-llama/llama-3.1-70b-instruct	Meta: Llama 3.1 70B Instruct	131072	8192	text		https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	meta-llama/llama-3.1-8b-instruct	Meta: Llama 3.1 8B Instruct	131072	117964	text		https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	meta-llama/llama-3.1-8b-instruct	Meta: Llama 3.1 8B Instruct	131072	16384	text		https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	meta-llama/llama-3.3-70b-instruct	Meta: Llama 3.3 70B Instruct	131072	32768	text		https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	meta-llama/llama-4-maverick	Meta: Llama 4 Maverick	524288	32768	text,image		https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	meta-llama/llama-4-scout	Meta: Llama 4 Scout	327680	16384	text,image		https://openrouter.ai/api/v1	openrouter					1		
@@ -1063,14 +1070,14 @@ openai-completions	meta/muse-glimmer-30b:batch	Meta: Muse Glimmer 30B (batch)	13
 openai-completions	meta/muse-spark-1.1	Meta: Muse Spark 1.1	1048576	943718	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	meta/muse-spark-1.2	Meta: Muse Spark 1.2	1048576	943718	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	meta/muse-spark-1.3	Meta: Muse Spark 1.3	1048576	943718	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	meta/muse-spark-open	Meta: Muse Spark Open	1048576	943718	text,image	low=low,medium=medium,high=high,xhigh=xhigh	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	meta/muse-spark-open	Meta: Muse Spark Open	1000000	262144	text,image	low=low,medium=medium,high=high,xhigh=xhigh	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	meta/muse-wonder	Meta: Muse Wonder	1048576	943718	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	minimax/minimax-m2.5	MiniMax: MiniMax M2.5	65536	58982	text	minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	minimax/minimax-m2.7	MiniMax: MiniMax M2.7	196608	131072	text	minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	minimax/minimax-m3	MiniMax: MiniMax M3	524288	512000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	minimax/minimax-m3:batch	MiniMax: MiniMax M3 (batch)	524288	512000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	minimax/minimax-m3.1-flash	MiniMax: MiniMax M3.1 Flash	1048576	524288	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	minimax/minimax-m4	MiniMax: MiniMax M4	1048576	943718	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	minimax/minimax-m4	MiniMax: MiniMax M4	1000000	524288	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	mistralai/codestral-2508	Mistral: Codestral 2508	256000	204800	text		https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	mistralai/codestral-2508:batch	Mistral: Codestral 2508 (batch)	256000	204800	text		https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	mistralai/ministral-14b-2512	Mistral: Ministral 3 14B 2512	262144	209715	text,image		https://openrouter.ai/api/v1	openrouter					1		
@@ -1099,9 +1106,9 @@ openai-completions	moonshotai/kimi-k3:tee	MoonshotAI: Kimi K3 (TEE)	1048576	6553
 openai-completions	moonshotai/kimi-k3.1-pro	MoonshotAI: Kimi K3.1 Pro	1048576	131072	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	moonshotai/kimi-k3.1-pro:batch	MoonshotAI: Kimi K3.1 Pro (batch)	1048576	131072	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	moonshotai/kimi-k3.1-pro:tee	MoonshotAI: Kimi K3.1 Pro (TEE)	1048576	131072	text,image	off=none,low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	moonshotai/kimi-k3.2-flash	MoonshotAI: Kimi K3.2 Flash	1048576	131072	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	motif-technologies/motif-3	Motif Technologies: Motif 3	262144	235929	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	nex-agi/nex-ic	Nex AGI: Nex-IC	262144	235929	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	nvidia/nemotron-3-nano-30b-a3b	NVIDIA: Nemotron 3 Nano 30B A3B	262144	235929	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free	NVIDIA: Nemotron 3 Nano Omni (free)	256000	65536	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	nvidia/nemotron-3-super-120b-a12b	NVIDIA: Nemotron 3 Super	262144	16384	text	off=none,low=low,medium=medium	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	nvidia/nemotron-3-ultra-550b-a55b	NVIDIA: Nemotron 3 Ultra	262144	235929	text	off=none,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
@@ -1208,6 +1215,7 @@ openai-completions	openrouter/free	Free Models Router	200000	4096	text,image	off
 openai-completions	openrouter/fusion	OpenRouter: Fusion	1000000	30000	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	openrouter/pareto-code	Pareto Code Router	2000000	4096	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	particle-ai/particle-1	Particle AI: Particle-1	1048576	943718	text,image	off=none,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	particle-ai/particle-1:free	Particle AI: Particle-1 (free)	1048576	943718	text,image	off=none,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	perceptron/perceptron-mk1.5	Perceptron: Perceptron Mk1.5	36864	8192	text,image	off=none,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	prime-intellect/intellect-4	Prime Intellect: INTELLECT-4	1048576	131072	text	low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	prime-intellect/intellect-4:free	Prime Intellect: INTELLECT-4 (free)	1048576	131072	text	low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
@@ -1224,14 +1232,14 @@ openai-completions	qwen/qwen3-coder	Qwen: Qwen3 Coder 480B A35B	262144	65536	tex
 openai-completions	qwen/qwen3-coder-30b-a3b-instruct	Qwen: Qwen3 Coder 30B A3B Instruct	262144	235929	text		https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3-coder-flash	Qwen: Qwen3 Coder Flash	1000000	65536	text		https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3-coder-next	Qwen: Qwen3 Coder Next	262144	235929	text		https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	qwen/qwen3-next-80b-a3b-instruct	Qwen: Qwen3 Next 80B A3B Instruct	262144	235929	text		https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	qwen/qwen3-next-80b-a3b-instruct	Qwen: Qwen3 Next 80B A3B Instruct	262144	16384	text		https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3-vl-235b-a22b-instruct	Qwen: Qwen3 VL 235B A22B Instruct	262144	235929	text,image		https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3-vl-30b-a3b-instruct	Qwen: Qwen3 VL 30B A3B Instruct	262144	16384	text,image		https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3-vl-8b-instruct	Qwen: Qwen3 VL 8B Instruct	262144	235929	text,image		https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.5-122b-a10b	Qwen: Qwen3.5-122B-A10B	262144	65536	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.5-27b	Qwen: Qwen3.5-27B	262144	81920	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.5-27b:tee	Qwen: Qwen3.5-27B (TEE)	262144	235929	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	qwen/qwen3.5-35b-a3b	Qwen: Qwen3.5-35B-A3B	262144	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	qwen/qwen3.5-35b-a3b	Qwen: Qwen3.5-35B-A3B	262144	81920	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.5-397b-a17b	Qwen: Qwen3.5 397B A17B	262144	81920	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.5-9b	Qwen: Qwen3.5-9B	262144	40960	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.5-flash-02-23	Qwen: Qwen3.5-Flash	1000000	65536	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
@@ -1242,14 +1250,14 @@ openai-completions	qwen/qwen3.6-27b:tee	Qwen: Qwen3.6 27B (TEE)	262144	65536	tex
 openai-completions	qwen/qwen3.6-35b-a3b	Qwen: Qwen3.6 35B A3B	262144	65536	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.6-flash	Qwen: Qwen3.6 Flash	1000000	65536	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.6-plus	Qwen: Qwen3.6 Plus	1000000	65536	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	qwen/qwen3.7-flash	Qwen: Qwen3.7 Flash	1000000	65536	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	qwen/qwen3.7-flash	Qwen: Qwen3.7 Flash	1000000	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.7-max	Qwen: Qwen3.7 Max	1000000	131072	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.7-plus	Qwen: Qwen3.7 Plus	1000000	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.7-plus:batch	Qwen: Qwen3.7 Plus (batch)	262144	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.8-2.4t-a95b	Qwen: Qwen3.8 2.4T A95B	1000000	900000	text	low=low,medium=medium,xhigh=xhigh	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.8-27b	Qwen: Qwen3.8 27B	262144	235929	text,image	off=none,low=low,medium=medium,xhigh=xhigh	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.8-27b:batch	Qwen: Qwen3.8 27B (batch)	262144	235929	text,image	off=none,low=low,medium=medium,xhigh=xhigh	https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	qwen/qwen3.8-27b:tee	Qwen: Qwen3.8 27B (TEE)	262144	65536	text,image	off=none,low=low,medium=medium,xhigh=xhigh	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	qwen/qwen3.8-27b:tee	Qwen: Qwen3.8 27B (TEE)	262144	235929	text,image	off=none,low=low,medium=medium,xhigh=xhigh	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.8-flash	Qwen: Qwen3.8 Flash	1000000	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.8-max-0902	Qwen: Qwen3.8 Max (0902)	1000000	131072	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	qwen/qwen3.8-max-0902:batch	Qwen: Qwen3.8 Max (0902) (batch)	262144	131072	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh	https://openrouter.ai/api/v1	openrouter					1		
@@ -1268,19 +1276,19 @@ openai-completions	sakana/fugu-max	Sakana: Fugu Max	1000000	128000	text,image	hi
 openai-completions	sakana/fugu-ultra	Sakana: Fugu Ultra	1000000	128000	text,image	high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	sakana/fugu-ultra-v2	Sakana: Fugu Ultra v2	1000000	128000	text,image	high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	sakana/sakana-namazu	Sakana: Sakana Namazu	262144	65536	text,image	off=none,high=high	https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	scaledown/toolcall-fast:free	ScaleDown: Toolcall Fast (free)	100000	90000	text		https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	scaledown/toolcall-fast	ScaleDown: Toolcall Fast	100000	90000	text		https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	scaledown/toolcall:free	ScaleDown: Toolcall (free)	1000000	900000	text		https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	stepfun/step-3.7-flash	StepFun: Step 3.7 Flash	256000	230400	text,image	low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	stepfun/step-5	StepFun: Step 5	1000000	64000	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	subquadratic/subq-savant-1.5	Subquadratic: SubQ Savant 1.5	4194304	32768	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	tencent/hy4	Tencent: Hy4	1048576	65536	text,image	off=none,low=low,high=high	https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	tencent/hy4-flash	Tencent: Hy4 flash	1048576	65536	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	tencent/hy4-flash	Tencent: Hy4 flash	524288	471859	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
+openai-completions	tencent/hy4.1-flash	Tencent: Hy4.1 flash	1048576	65536	text,image	off=none,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	thinkingmachines/inkling	Thinking Machines: Inkling	1048576	262144	text,image	off=none,minimal=minimal,low=low,medium=medium,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	thinkingmachines/inkling-2-mini	Thinking Machines: Inkling 2 Mini	1048576	65536	text,image	off=none,minimal=minimal,low=low,medium=medium,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	thinkingmachines/inkling-2-mini:tee	Thinking Machines: Inkling 2 Mini (TEE)	262144	65536	text,image	off=none,minimal=minimal,low=low,medium=medium,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	thinkingmachines/inkling-2-small	Thinking Machines: Inkling 2 Small	1048576	943718	text,image	minimal=minimal,low=low,medium=medium,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	thinkingmachines/inkling-2-small:tee	Thinking Machines: Inkling 2 Small (TEE)	524288	471859	text,image	minimal=minimal,low=low,medium=medium,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
-openai-completions	thinkingmachines/inkling-small	Thinking Machines: Inkling Small	524288	262144	text,image	off=none,minimal=minimal,low=low,medium=medium,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	thinkingmachines/inkling-small:batch	Thinking Machines: Inkling Small (batch)	524288	262144	text,image	off=none,minimal=minimal,low=low,medium=medium,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	typesafe/jev-router	TypeSafe: Jev Router	1000000	65536	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	upstage/solar-mini-4-5	Upstage: Solar Mini 4.5	524288	131072	text	off=none,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://openrouter.ai/api/v1	openrouter					1		
@@ -1319,7 +1327,7 @@ openai-completions	z-ai/glm-5.3:free	Z.ai: GLM 5.3 (free)	1048576	943718	text	lo
 openai-completions	z-ai/glm-5.3:tee	Z.ai: GLM 5.3 (TEE)	1048576	943718	text	low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	z-ai/glm-5.4	Z.ai: GLM 5.4	1048576	943718	text,image	low=low,high=high,max=max	https://openrouter.ai/api/v1	openrouter					1		
 openai-completions	z-ai/glm-5v-turbo	Z.ai: GLM 5V Turbo	202752	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://openrouter.ai/api/v1	openrouter					1		
-qwen-token-plan	Qwen Token Plan Team	openai-completions	https://token-plan.maas.qwencloudapi.com/compatible-mode/v1	QWEN_TOKEN_PLAN_TEAM_API_KEY,QWEN_TOKEN_PLAN_API_KEY		by-protocol	QWEN_TOKEN_PLAN_TEAM_API_KEY,QWEN_TOKEN_PLAN_API_KEY	20
+qwen-token-plan	Qwen Token Plan Team	openai-completions	https://token-plan.maas.qwencloudapi.com/compatible-mode/v1	QWEN_TOKEN_PLAN_TEAM_API_KEY,QWEN_TOKEN_PLAN_API_KEY		by-protocol	QWEN_TOKEN_PLAN_TEAM_API_KEY,QWEN_TOKEN_PLAN_API_KEY	21
 openai-completions	deepseek-v4-flash-0731	DeepSeek V4 Flash 0731	1000000	384000	text	off=,low=low,high=high,max=max	https://token-plan.maas.qwencloudapi.com/compatible-mode/v1	qwen					1		
 openai-completions	deepseek-v4-pro	DeepSeek V4 Pro	1000000	384000	text	off=,high=high,max=max	https://token-plan.maas.qwencloudapi.com/compatible-mode/v1	qwen					1		
 openai-completions	deepseek-v4-pro-0813	DeepSeek V4 Pro 0813	1000000	384000	text	off=,low=low,high=high,max=max	https://token-plan.maas.qwencloudapi.com/compatible-mode/v1	qwen					1		
@@ -1339,8 +1347,9 @@ openai-completions	qwen3.7-max	Qwen3.7 Max	1000000	131072	text	off=,minimal=mini
 openai-completions	qwen3.7-plus	Qwen3.7 Plus	1000000	65536	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://token-plan.maas.qwencloudapi.com/compatible-mode/v1	qwen					1		
 openai-completions	qwen3.8-flash	Qwen3.8 Flash	1000000	131072	text,image	off=,low=low,medium=medium,xhigh=xhigh	https://token-plan.maas.qwencloudapi.com/compatible-mode/v1	qwen					1		
 openai-completions	qwen3.8-max	Qwen3.8 Max	1000000	131072	text,image	off=,low=low,medium=medium,xhigh=xhigh	https://token-plan.maas.qwencloudapi.com/compatible-mode/v1	qwen					1		
+openai-completions	qwen4-35b-a3b	Qwen4 35B-A3B	1000000	262144	text,image	off=none,low=low,high=high,xhigh=xhigh	https://token-plan.maas.qwencloudapi.com/compatible-mode/v1	qwen					1		
 openai-completions	qwen4-max	Qwen4 Max	1000000	262144	text,image	off=none,low=low,high=high,xhigh=xhigh	https://token-plan.maas.qwencloudapi.com/compatible-mode/v1	qwen					1		
-qwen-token-plan-cn	Qwen Token Plan Team CN	openai-completions	https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1	QWEN_TOKEN_PLAN_TEAM_CN_API_KEY,QWEN_TOKEN_PLAN_CN_API_KEY		by-protocol	QWEN_TOKEN_PLAN_TEAM_CN_API_KEY,QWEN_TOKEN_PLAN_CN_API_KEY	20
+qwen-token-plan-cn	Qwen Token Plan Team CN	openai-completions	https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1	QWEN_TOKEN_PLAN_TEAM_CN_API_KEY,QWEN_TOKEN_PLAN_CN_API_KEY		by-protocol	QWEN_TOKEN_PLAN_TEAM_CN_API_KEY,QWEN_TOKEN_PLAN_CN_API_KEY	21
 openai-completions	deepseek-v4-flash-0731	DeepSeek V4 Flash 0731	1000000	384000	text	off=,low=low,high=high,max=max	https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1	qwen					1		
 openai-completions	deepseek-v4-pro	DeepSeek V4 Pro	1000000	384000	text	off=,high=high,max=max	https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1	qwen					1		
 openai-completions	deepseek-v4-pro-0813	DeepSeek V4 Pro 0813	1000000	384000	text	off=,low=low,high=high,max=max	https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1	qwen					1		
@@ -1360,6 +1369,7 @@ openai-completions	qwen3.7-max	Qwen3.7 Max	1000000	131072	text	off=,minimal=mini
 openai-completions	qwen3.7-plus	Qwen3.7 Plus	1000000	65536	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1	qwen					1		
 openai-completions	qwen3.8-flash	Qwen3.8 Flash	1000000	131072	text,image	off=,low=low,medium=medium,xhigh=xhigh	https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1	qwen					1		
 openai-completions	qwen3.8-max	Qwen3.8 Max	1000000	131072	text,image	off=,low=low,medium=medium,xhigh=xhigh	https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1	qwen					1		
+openai-completions	qwen4-35b-a3b	Qwen4 35B-A3B	1000000	262144	text,image	off=none,low=low,high=high,xhigh=xhigh	https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1	qwen					1		
 openai-completions	qwen4-max	Qwen4 Max	1000000	262144	text,image	off=none,low=low,high=high,xhigh=xhigh	https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1	qwen					1		
 qwen-token-plan-individual	Qwen Token Plan Individual	openai-completions	https://token-plan.maas.qwencloudapi.com/compatible-mode/v1	QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY,QWEN_TOKEN_PLAN_API_KEY		by-protocol	QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY,QWEN_TOKEN_PLAN_API_KEY	13
 openai-completions	deepseek-v4-flash-0731	DeepSeek V4 Flash 0731	1000000	384000	text	off=,low=low,high=high,max=max	https://token-plan.maas.qwencloudapi.com/compatible-mode/v1	qwen					1		
@@ -1389,7 +1399,7 @@ openai-completions	qwen3.7-plus	Qwen3.7 Plus	1000000	65536	text,image	off=,minim
 openai-completions	qwen3.8-flash	Qwen3.8 Flash	1000000	131072	text,image	off=,low=low,medium=medium,xhigh=xhigh	https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1	qwen					1		
 openai-completions	qwen3.8-max	Qwen3.8 Max	1000000	131072	text,image	off=,low=low,medium=medium,xhigh=xhigh	https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1	qwen					1		
 openai-completions	qwen4-max	Qwen4 Max	1000000	262144	text,image	off=none,low=low,high=high,xhigh=xhigh	https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1	qwen					1		
-radius	Radius	pi-messages	https://radius.pi.dev/v1	RADIUS_API_KEY		by-protocol	RADIUS_API_KEY	41
+radius	Radius	pi-messages	https://radius.pi.dev/v1	RADIUS_API_KEY		by-protocol	RADIUS_API_KEY	43
 pi-messages	claude-fable-5	Claude Fable 5	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://radius.pi.dev/v1						1		
 pi-messages	claude-fable-5-1	Claude Fable 5.1	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://radius.pi.dev/v1						1		
 pi-messages	claude-fable-5-2	Claude Fable 5.2	1000000	128000	text,image	minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://radius.pi.dev/v1						1		
@@ -1398,8 +1408,10 @@ pi-messages	claude-haiku-5-5	Claude Haiku 5.5	1000000	128000	text,image	off=,low
 pi-messages	claude-opus-4-8	Claude Opus 4.8	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://radius.pi.dev/v1						1		
 pi-messages	claude-opus-5	Claude Opus 5	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://radius.pi.dev/v1						1		
 pi-messages	claude-opus-5-5	Claude Opus 5.5	1000000	128000	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://radius.pi.dev/v1						1		
+pi-messages	claude-opus-5-6	Claude Opus 5.6	1000000	128000	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://radius.pi.dev/v1						1		
 pi-messages	claude-sonnet-5	Claude Sonnet 5	1000000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://radius.pi.dev/v1						1		
 pi-messages	claude-sonnet-5-5	Claude Sonnet 5.5	1000000	128000	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://radius.pi.dev/v1						1		
+pi-messages	claude-sonnet-5-6	Claude Sonnet 5.6	1000000	128000	text,image	low=low,medium=medium,high=high,xhigh=xhigh,max=max	https://radius.pi.dev/v1						1		
 pi-messages	deepseek-v4.1-flash	DeepSeek V4.1 Flash	1000000	131072	text,image	off=none,low=low,high=high,max=max	https://radius.pi.dev/v1						1		
 pi-messages	deepseek-v4.1-flash-1214	DeepSeek V4.1 Flash 1214	1048576	393216	text,image	off=none,low=low,high=high,max=max	https://radius.pi.dev/v1						1		
 pi-messages	gemini-3.8-flash	Gemini 3.8 Flash	1048576	65536	text,image	low=low,medium=medium,high=high	https://radius.pi.dev/v1						1		
@@ -1455,7 +1467,7 @@ openai-completions	zai-org/GLM-5.2	GLM-5.2	1048575	164000	text	off=,high=high	ht
 openai-completions	zai-org/GLM-5.3	GLM-5.3	1048575	262144	text	off=,high=high	https://api.together.ai/v1						0		
 openai-completions	zai-org/GLM-5.3-Flash	GLM-5.3-Flash	1048575	400000	text,image	off=,high=high	https://api.together.ai/v1						0		
 typesafe	TypeSafe	typesafe-system-one		TYPESAFE_API_KEY		by-protocol	TYPESAFE_API_KEY	0
-vercel-ai-gateway	Vercel AI Gateway	anthropic-messages	https://ai-gateway.vercel.sh	AI_GATEWAY_API_KEY		by-protocol	AI_GATEWAY_API_KEY	310
+vercel-ai-gateway	Vercel AI Gateway	anthropic-messages	https://ai-gateway.vercel.sh	AI_GATEWAY_API_KEY		by-protocol	AI_GATEWAY_API_KEY	313
 anthropic-messages	alibaba/qwen-3-14b	Qwen3-14B	40960	16384	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	alibaba/qwen-3-30b	Qwen3-30B-A3B	40960	16384	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	alibaba/qwen-3-32b	Qwen 3 32B	128000	8192	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
@@ -1597,7 +1609,7 @@ anthropic-messages	minimax/minimax-m2.1	MiniMax M2.1	204800	131072	text	off=,min
 anthropic-messages	minimax/minimax-m2.5	MiniMax M2.5	1000000	8192	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	minimax/minimax-m3	MiniMax M3	1000000	1000000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	minimax/minimax-m3.1-flash	MiniMax-M3.1-Flash	1000000	524288	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
-anthropic-messages	minimax/minimax-m4	MiniMax M4	1000000	262144	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
+anthropic-messages	minimax/minimax-m4	MiniMax M4	1048576	1048576	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	mistral/codestral	Mistral Codestral	128000	4000	text		https://ai-gateway.vercel.sh						1		
 anthropic-messages	mistral/ministral-14b	Ministral 14B	262144	256000	text,image		https://ai-gateway.vercel.sh						1		
 anthropic-messages	mistral/ministral-3b	Ministral 3B	131072	4000	text,image		https://ai-gateway.vercel.sh						1		
@@ -1611,13 +1623,12 @@ anthropic-messages	mistral/mistral-nemo	Mistral Nemo 12B	131072	131072	text		htt
 anthropic-messages	mistral/mistral-small	Mistral Small	262144	4000	text,image		https://ai-gateway.vercel.sh						1		
 anthropic-messages	mixedbread/toast-1	Toast 1	131000	4000	text		https://ai-gateway.vercel.sh						1		
 anthropic-messages	moonshotai/kimi-k2.5	Kimi K2.5	256000	256000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
-anthropic-messages	moonshotai/kimi-k2.6	Kimi K2.6	262000	262000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
-anthropic-messages	moonshotai/kimi-k2.7-code	Kimi K2.7 Code	256000	32768	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
-anthropic-messages	moonshotai/kimi-k2.7-code-highspeed	Kimi K2.7 Code High Speed	262144	32768	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
+anthropic-messages	moonshotai/kimi-k2.6	Kimi K2.6	262144	262144	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	moonshotai/kimi-k3	Kimi K3	1000000	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	moonshotai/kimi-k3-fast	Kimi K3 Fast	1000000	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	moonshotai/kimi-k3.1-pro	Kimi K3.1 Pro	1000000	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	moonshotai/kimi-k3.1-pro-highspeed	Kimi K3.1 Pro Highspeed	1048576	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
+anthropic-messages	moonshotai/kimi-k3.2-flash	Kimi K3.2 Flash	1048576	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	nvidia/nemotron-3-super-120b-a12b	NVIDIA Nemotron 3 Super 120B A12B	256000	32000	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	nvidia/nemotron-3-ultra-550b-a55b	Nemotron 3 Ultra	1000000	65000	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	nvidia/nemotron-3.5-lightning	Nemotron 3.5 Lightning 30B	262144	131072	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
@@ -1738,12 +1749,16 @@ anthropic-messages	stepfun/step-5-preview	Step 5 Preview	1000000	1000000	text,im
 anthropic-messages	subquadratic/subq-savant-1.4	SubQ Savant 1.4	4194304	4194304	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	subquadratic/subq-savant-1.5	SubQ Savant 1.5	4194304	4194304	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	tencent/hy3	Tencent Hy3	262144	262144	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
-anthropic-messages	tencent/hy4	Tencent Hy4	1024000	64000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
-anthropic-messages	tencent/hy4-flash	Hy4 Flash	1024000	64000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
+anthropic-messages	tencent/hy4	Tencent Hy4	1048576	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
+anthropic-messages	tencent/hy4-flash	Hy4 Flash	262144	64000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	tencent/hy4-preview	Tencent Hy4 Preview	1024000	64000	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
+anthropic-messages	tencent/hy4.1-flash	Tencent Hy4.1 Flash	1024000	64000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	thinkingmachines/inkling-2-mini	Inkling 2 Mini	1048576	1000000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	thinkingmachines/inkling-2-small	Inkling 2 Small	1048576	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	thinkingmachines/inkling-small	Inkling Small	1000000	1000000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
+anthropic-messages	upstage/solar-mini-4.5	Solar Mini 4.5	524288	131072	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
+anthropic-messages	upstage/solar-pro-4	Solar Pro 4	524288	131072	text	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
+anthropic-messages	vercel/auto	Auto	872000	128000	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	xiaomi/mimo-v2.6-flash	MiMo V2.6 Flash	1048576	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	xiaomi/mimo-v2.6-pro	MiMo V2.6 Pro	1048576	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		
 anthropic-messages	xiaomi/mimo-v2.6-pro-ultraspeed	MiMo V2.6 Pro UltraSpeed	1048576	131072	text,image	off=,minimal=minimal,low=low,medium=medium,high=high	https://ai-gateway.vercel.sh						1		

@@ -92,6 +92,21 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
       }
     }
     const compat::ModelDefinition* mdef = has_matched_model ? &matched_model : nullptr;
+    // 纯文本模型：历史图片按上游替换为稳定文本占位，只改请求副本，不改动持久会话。
+    if (mdef != nullptr && !mdef->input_modalities.empty() &&
+        std::none_of(mdef->input_modalities.begin(), mdef->input_modalities.end(),
+                     [](const std::string& modality) { return modality == "image"; })) {
+      for (auto& msg : effective_req.messages) {
+        for (auto& block : msg.content) {
+          if (block.type != ContentBlock::Type::Image) continue;
+          const std::string digest = bareSha256Hex(block.image_hash).substr(0, 8);
+          ContentBlock placeholder;
+          placeholder.type = ContentBlock::Type::Text;
+          placeholder.text = "[image omitted because this model accepts text only; attachment sha256:" + digest + "]";
+          block = std::move(placeholder);
+        }
+      }
+    }
     const bool model_disables_reasoning =
         (mdef != nullptr && mdef->reasoning_efforts_specified && !mdef->has_reasoning_efforts);
     if (mdef != nullptr && mdef->max_tokens > 0 && effective_req.selection.max_tokens > mdef->max_tokens) {
@@ -709,7 +724,7 @@ Result<void> HttpLlmProvider::generateStream(const GenerateRequest& req,
       if (!profile_.cache_retention.empty() && (wire_protocol == "google-generative-ai" || is_vertex_proto)) {
         warnOnce("cache-google-" + profile_.provider_id,
                  "Provider=" + profile_.provider_id +
-                     ": cacheRetention is not applicable to google-generative-ai (pi-ai 1.11.0) and has no effect");
+                     ": cacheRetention is not applicable to google-generative-ai (pi-ai 1.12.0) and has no effect");
       }
       // cacheRetention 消费：none 抑制缓存字段；long 仅在模型支持时下发 24h 保留；Anthropic 路由按显式 short/long 附加 cache_control 断点。
       if (profile_.cache_retention == "none" && body_json.is_object()) {

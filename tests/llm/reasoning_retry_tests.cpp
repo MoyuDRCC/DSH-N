@@ -232,13 +232,13 @@ void testRouteHelpers() {
             body["messages"][3]["content"][0].contains("cache_control"));
 }
 
-// 5) pi-ai 1.11 目录：Google compat 声明、删除/新增模型、modelOverrides 诊断与 Gemini/Claude 线缆行为
-void testPiAi111CatalogAndCompat() {
+// 5) pi-ai 1.12 目录：Google compat 声明、删除/新增模型、modelOverrides 诊断与 Gemini/Claude 线缆行为
+void testPiAi112CatalogAndCompat() {
   const auto& catalog = builtinProviderCatalog();
   size_t model_total = 0;
   for (const auto& provider : catalog) model_total += provider.models.size();
   DSH_CHECK(catalog.size() == 44);
-  DSH_CHECK(model_total == 1752);
+  DSH_CHECK(model_total == 1767);
 
   const CatalogProviderSpec* google = findBuiltinProviderSpec("google");
   DSH_CHECK(google != nullptr);
@@ -271,6 +271,18 @@ void testPiAi111CatalogAndCompat() {
   if (baseten != nullptr) {
     const CatalogModelSpec* gpt_oss = findBuiltinModelSpec(*baseten, "openai/gpt-oss-120b");
     DSH_CHECK(gpt_oss != nullptr && gpt_oss->context_window == 131072);
+  }
+  // 1.12：容量下降与纯文本模型按新目录生效；被移除的 ID 不再可选。
+  const CatalogProviderSpec* huggingface = findBuiltinProviderSpec("huggingface");
+  if (huggingface != nullptr) {
+    const CatalogModelSpec* qwen = findBuiltinModelSpec(*huggingface, "Qwen/Qwen3.8-27B");
+    DSH_CHECK(qwen != nullptr && qwen->context_window == 262144);
+    DSH_CHECK(findBuiltinModelSpec(*huggingface, "deepseek-ai/DeepSeek-R1-0528") == nullptr);
+  }
+  const CatalogProviderSpec* opencode = findBuiltinProviderSpec("opencode");
+  if (opencode != nullptr) {
+    const CatalogModelSpec* nemotron = findBuiltinModelSpec(*opencode, "nemotron-3.5-super-vl-free");
+    DSH_CHECK(nemotron != nullptr && nemotron->input_text && !nemotron->input_image);
   }
 
   // 已保存的失效覆盖只产生诊断并保留配置：既不应用、也不会被当成新模型加入。
@@ -327,7 +339,7 @@ void testPiAi111CatalogAndCompat() {
     level_opts.uses_thinking_level = true;
     const auto level_body = detail::serializeGeminiBodyEx(makeSimpleReq("gemini-pro-latest", "high"), high, level_opts);
     DSH_CHECK(level_body["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "HIGH");
-    // 旧入口按 pi-ai 1.11 的 ID 回退：Gemini 3 仍走 thinkingLevel；2.5-pro 关闭走 budget 0。
+    // 旧入口按 pi-ai 1.12 的 ID 回退：Gemini 3 仍走 thinkingLevel；2.5-pro 关闭走 budget 0。
     const auto legacy_level = ProviderRegistry::serializeGeminiBody(makeSimpleReq("gemini-3.1-pro-preview", "high"), "high", true);
     DSH_CHECK(legacy_level["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "HIGH");
     const auto off = detail::makeLegacyReasoningSpec("off", "0", true);
@@ -1514,7 +1526,7 @@ int main() {
   DSH_RUN_CASE("Five protocol reasoning serializers", testFiveProtocolSerializers);
   DSH_RUN_CASE("Unified RetryPolicy::shouldRetry", testUnifiedRetryPolicy);
   DSH_RUN_CASE("Official DeepSeek URL & OpenRouter cache control", testRouteHelpers);
-  DSH_RUN_CASE("pi-ai 1.11 catalog, Gemini compat, schema retry", testPiAi111CatalogAndCompat);
+  DSH_RUN_CASE("pi-ai 1.12 catalog, Gemini compat, schema retry", testPiAi112CatalogAndCompat);
   DSH_RUN_CASE("Auxiliary model selector, preview, effort and config", testAuxiliaryModelSelectionAndConfig);
   DSH_RUN_CASE("HTTP fitted output cap & finish maxTokens across protocols", testHttpFittedOutputCapAcrossProtocols);
   return dsh::test::finishAndReturn("dsh_llm_reasoning_retry_tests");

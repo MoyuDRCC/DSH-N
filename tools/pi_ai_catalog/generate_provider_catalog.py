@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""从锁定的 @earendil-works/pi-ai@1.11.0 输入生成 DSH-N provider 目录表与变更清单。"""
+"""从锁定的 @earendil-works/pi-ai@1.12.0 输入生成 DSH-N provider 目录表与变更清单。"""
 
 from __future__ import annotations
 
@@ -13,13 +13,13 @@ from pathlib import Path
 TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parent.parent
 INPUT_DIR = TOOLS_DIR / 'inputs'
-PI_AI_DIR = INPUT_DIR / 'pi-ai-1.11.0'
+PI_AI_DIR = INPUT_DIR / 'pi-ai-1.12.0'
 PROVIDERS_DIR = PI_AI_DIR / 'providers-data'
 PROFILES_PATH = INPUT_DIR / 'provider-profiles.json'
 BASELINE_PATH = INPUT_DIR / 'dshn-pi-ai-1.9.0-baseline.json'
 TABLE_PATH = REPO_ROOT / 'src/llm/provider_catalog_table.cpp'
-CHANGES_JSON_PATH = TOOLS_DIR / 'pi-ai-1.11.0-changes.json'
-CHANGES_MD_PATH = TOOLS_DIR / 'pi-ai-1.11.0-changes.md'
+CHANGES_JSON_PATH = TOOLS_DIR / 'pi-ai-1.12.0-changes.json'
+CHANGES_MD_PATH = TOOLS_DIR / 'pi-ai-1.12.0-changes.md'
 
 THINKING_FORMATS_KEPT = {'deepseek', 'zai', 'qwen', 'qwen-chat-template', 'openrouter'}
 BASE_EFFORT_LEVELS = [('off', ''), ('minimal', 'minimal'), ('low', 'low'), ('medium', 'medium'), ('high', 'high')]
@@ -34,8 +34,8 @@ def fail(message: str) -> None:
 
 
 def verify_inputs(manifest: dict) -> None:
-    if manifest.get('package') != '@earendil-works/pi-ai' or manifest.get('version') != '1.11.0':
-        fail('manifest package/version must be @earendil-works/pi-ai@1.11.0')
+    if manifest.get('package') != '@earendil-works/pi-ai' or manifest.get('version') != '1.12.0':
+        fail('manifest package/version must be @earendil-works/pi-ai@1.12.0')
     if sha256_file(PI_AI_DIR / 'provider-data.generated.ts') != manifest['provider_data_generated_sha256']:
         fail('provider-data.generated.ts checksum mismatch')
     manifest_file = PROVIDERS_DIR / '.manifest.json'
@@ -210,7 +210,7 @@ def render_table(catalog: list[dict]) -> str:
         if ')DSHCAT' in part:
             fail('table payload contains raw string delimiter')
     return (
-        '// 由 tools/pi_ai_catalog/generate_provider_catalog.py 从锁定的 @earendil-works/pi-ai@1.11.0 快照生成。\n'
+        '// 由 tools/pi_ai_catalog/generate_provider_catalog.py 从锁定的 @earendil-works/pi-ai@1.12.0 快照生成。\n'
         '// 数据行格式见 llm/provider_catalog.cpp 的 parseCatalogTable；请勿手工编辑。\n'
         '#include "llm/provider_catalog_internal.h"\n'
         '\n'
@@ -344,7 +344,7 @@ def compute_changes(catalog: list[dict], baseline: list[dict]) -> dict:
         },
         'to': {
             'package': '@earendil-works/pi-ai',
-            'version': '1.11.0',
+            'version': '1.12.0',
             'providers': len(catalog),
             'models': sum(len(p['models']) for p in catalog),
         },
@@ -391,16 +391,16 @@ def render_changes_md(changes: dict) -> str:
     new = changes['to']
     summary = changes['summary']
     lines = [
-        '# pi-ai 1.11.0 目录变更（DSH-N 1.9.0 快照 → 1.11.0）',
+        '# pi-ai 1.12.0 目录变更（DSH-N 1.9.0 快照 → 1.12.0）',
         '',
-        '数据来源：`tools/pi_ai_catalog/inputs/pi-ai-1.11.0/`（`@earendil-works/pi-ai@1.11.0`，校验与版本见该目录 `manifest.json`）。',
+        '数据来源：`tools/pi_ai_catalog/inputs/pi-ai-1.12.0/`（`@earendil-works/pi-ai@1.12.0`，校验与版本见该目录 `manifest.json`）。',
         f"模型总数：{old['models']} → {new['models']}（{new['models'] - old['models']:+d}）；provider 数：{old['providers']} → {new['providers']}。",
         '',
-        '机器可读的完整差异见同目录 `pi-ai-1.11.0-changes.json`：`changed` 列出全部发生变化的模型字段（含未进入目录表的 `cost` / `inputLimits` / compat 元数据）；本文件为摘要。',
+        '机器可读的完整差异见同目录 `pi-ai-1.12.0-changes.json`：`changed` 列出全部发生变化的模型字段（含未进入目录表的 `cost` / `inputLimits` / compat 元数据）；本文件为摘要。',
         '',
         '## Provider 模型数',
         '',
-        '| Provider | 1.9.0 | 1.11.0 | 删除 | 新增 |',
+        '| Provider | 1.9.0 | 1.12.0 | 删除 | 新增 |',
         '|---|---:|---:|---:|---:|',
     ]
     for p in changes['providers']:
@@ -483,7 +483,7 @@ def render_changes_md(changes: dict) -> str:
     lines.append(f"- `compat.supportsStrictMode`: {summary['supports_strict_mode_changed']} 个模型")
     lines.append(f"- `compat.thinkingTokenBudgetField`: {summary['thinking_token_budget_field_changed']} 个模型")
     lines += ['', '## 新增的 Google compat 声明', '']
-    lines += ['pi-ai 1.11.0 的 Google 协议模型在目录中显式声明 `thinkingConfig` 与 `requiresToolCallId`。DSH-N 将这两列保存进目录表并用于 Gemini 请求序列化。', '']
+    lines += ['pi-ai 1.12.0 目录中的 Google 协议模型显式声明 `thinkingConfig` 与 `requiresToolCallId`。DSH-N 将这两列保存进目录表并用于 Gemini 请求序列化。', '']
     lines.append(f"- thinkingConfig: budget={summary['google_thinking_config'].get('budget', 0)}, level={summary['google_thinking_config'].get('level', 0)}")
     lines.append(f"- requiresToolCallId: true={summary['google_requires_tool_call_id'].get('true', 0)}, false={summary['google_requires_tool_call_id'].get('false', 0)}")
     lines += ['', f"共 {len(changes['google_compat'])} 条模型级声明，逐条见 JSON `google_compat`。", '']

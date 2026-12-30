@@ -194,7 +194,7 @@ int geminiMajorVersion(std::string_view lower_id) {
 
 }  // namespace
 
-// 无目录 compat.thinkingConfig 时的回退，与 pi-ai 1.11 的 usesThinkingLevelById 一致：
+// 无目录 compat.thinkingConfig 时的回退，与 pi-ai 1.12 的 usesThinkingLevelById 一致：
 // Gemini 3 Pro/Flash、Gemini 4+、flash-latest、Gemma 4 用离散 thinkingLevel，其余走 thinkingBudget。
 bool usesGeminiThinkingLevel(std::string_view model_id) {
   std::string id(model_id);
@@ -221,7 +221,7 @@ bool usesGeminiThinkingLevel(std::string_view model_id) {
   return false;
 }
 
-// 无目录 compat.requiresToolCallId 时的回退，与 pi-ai 1.11 的 requiresToolCallId 一致。
+// 无目录 compat.requiresToolCallId 时的回退，与 pi-ai 1.12 的 requiresToolCallId 一致。
 bool geminiRequiresToolCallId(std::string_view model_id) {
   std::string id(model_id);
   for (char& c : id) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
