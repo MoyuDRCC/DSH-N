@@ -85,6 +85,7 @@ private:
   nlohmann::json handleSessionPrompt(const nlohmann::json& params, std::stop_token stop);
   nlohmann::json handleSessionQuery(const nlohmann::json& params, std::stop_token stop);
   nlohmann::json handleSessionResume(const nlohmann::json& params);
+  nlohmann::json handleSessionResumeQueue(const nlohmann::json& params);
   nlohmann::json handleSessionWait(const nlohmann::json& params, std::stop_token stop);
   nlohmann::json handleWorkingDirGet(const nlohmann::json& params);
   nlohmann::json handleWorkingDirSet(const nlohmann::json& params);

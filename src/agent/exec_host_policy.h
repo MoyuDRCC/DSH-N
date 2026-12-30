@@ -4,6 +4,7 @@
 #include "compat/session_types.h"
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -37,6 +38,14 @@ std::optional<std::pair<std::string, std::string>> parseWorkspaceHost(std::strin
 // 读取旧 DSH-N 事件时仅内存归一化 host 坐标（id 从 ssh://<profile> 取 profile，cwd 从 ssh:// URI 取远端 POSIX 路径）。
 std::string normalizeExecutionHostId(std::string_view host_id);
 std::string normalizeExecutionHostCwd(std::string_view host_cwd);
+// 折叠各执行主机最后一次 workspace-root/change.host.cwd（兼容旧 ssh:// 事件内存归一化）。
+std::map<std::string, std::string> foldHostCwds(const std::vector<compat::SessionEvent>& events);
+// 折叠最后一条 workspace-root/change 选中的远端主机（id, cwd）；最后选择本地或无记录时回退 current_workspace 解析。
+std::optional<std::pair<std::string, std::string>> selectedHostFromEvents(
+    const std::vector<compat::SessionEvent>& events, std::string_view current_workspace);
+// 会话最近记录的本地工作目录（最后一条非 ssh:// 的 workspace-root/change.cwd；无则回退非 ssh:// 的 current_workspace）。
+std::string lastLocalWorkspaceCwd(const std::vector<compat::SessionEvent>& events,
+                                  std::string_view current_workspace);
 bool isLocalAlias(std::string_view host_id);
 bool isAliasConflictHost(const ExecHost& host);
 std::string aliasConflictMessage(std::string_view host_id);

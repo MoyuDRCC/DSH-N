@@ -405,6 +405,165 @@ void testActionCardFenceExtractionAndService() {
   CHECK(!svc.consumePendingModelStatusNotice("sess-1").has_value());
 }
 
+void testSdkSessionResumeQueueRpc() {
+  using namespace dsh::proto::rpc;
+
+  ScopedTempDir tmp;
+  const std::string cwd_utf8 = dsh::utf::wideToUtf8(tmp.dir.wstring());
+  auto store = std::make_shared<dsh::compat::SessionStore>(tmp.dir / "sessions");
+  auto att_store = std::make_shared<dsh::compat::AttachmentStore>(tmp.dir / "attachments");
+  auto bus = std::make_shared<dsh::EventBus>();
+  auto providers = std::make_shared<dsh::llm::ProviderRegistry>(nullptr, nullptr);
+  providers->registerProvider(std::make_shared<DummyProvider>(), true);
+  auto tools = std::make_shared<dsh::agent::ToolRegistry>();
+  auto mgr = std::make_shared<dsh::agent::SessionManager>(store, providers, tools, att_store, bus, 8);
+
+  dsh::ThreadPool pool(2);
+  auto ch = std::make_shared<StdioFrameChannel>([](std::string_view) { return true; });
+  JsonRpcPeer dummy_peer(ch, pool);
+
+  SdkServerDeps deps;
+  deps.dsh_home = tmp.dir;
+  deps.session_store = store;
+  deps.attachment_store = att_store;
+  deps.providers = providers;
+  deps.session_mgr = mgr;
+  deps.default_provider = "deepseek";
+  deps.default_model = "deepseek-chat";
+  deps.turn_pool = &pool;
+
+  HarnessSdkServer sdk(std::move(deps), dummy_peer);
+  (void)sdk.handleRequest(
+      "initialize",
+      {{"cwd", cwd_utf8}, {"provider", "deepseek"}, {"model", "deepseek-chat"}},
+      {});
+
+  auto make_agent_opts = [&]() {
+    dsh::agent::AgentOptions opts;
+    opts.selection = {"deepseek", "deepseek-chat", "off", 1024, std::nullopt};
+    opts.workspace_root = cwd_utf8;
+    opts.preset = "standard";
+    return opts;
+  };
+  auto make_header = [&](const std::string& id) {
+    dsh::compat::SessionHeader hdr;
+    hdr.id = id;
+    hdr.created_at_ms = 1700000000000;
+    hdr.cwd = cwd_utf8;
+    return hdr;
+  };
+
+  // 参数校验：缺 sessionId / 空 sessionId / 未知字段均为 -32602
+  int invalid_param_cases = 0;
+  const nlohmann::json bad_params[] = {
+      nlohmann::json::object(),
+      nlohmann::json{{"sessionId", ""}},
+      nlohmann::json{{"sessionId", 42}},
+      nlohmann::json{{"sessionId", "x", "extra", true}},
+  };
+  for (const auto& bp : bad_params) {
+    try {
+      (void)sdk.handleRequest("session/resumeQueue", bp, {});
+    } catch (const JsonRpcErrorException& ex) {
+      if (ex.code() == -32602) ++invalid_param_cases;
+    }
+  }
+  CHECK(invalid_param_cases == 4);
+
+  // 不存在的会话返回 data.code="session/not-found"，且绝不隐式创建新会话
+  bool not_found_ok = false;
+  try {
+    (void)sdk.handleRequest("session/resumeQueue", {{"sessionId", "missing-rq-session"}}, {});
+  } catch (const JsonRpcErrorException& ex) {
+    not_found_ok = ex.code() == -32002 && ex.data().is_object() &&
+                   ex.data().value("code", "") == "session/not-found";
+  }
+  CHECK(not_found_ok);
+  CHECK(mgr->findLiveSession("missing-rq-session") == nullptr);
+  CHECK(!store->findSessionById("missing-rq-session").has_value());
+
+  // 在线普通会话（空 inbox）幂等返回 {accepted:true}，不报错
+  auto ord = mgr->createAndAttach(make_header("rq-ordinary"), make_agent_opts());
+  CHECK(ord.ok());
+  const auto rq_empty = sdk.handleRequest("session/resumeQueue", {{"sessionId", "rq-ordinary"}}, {});
+  const auto rq_empty_again = sdk.handleRequest("session/resumeQueue", {{"sessionId", "rq-ordinary"}}, {});
+  CHECK(rq_empty.value("accepted", false) && rq_empty_again.value("accepted", false));
+
+  // 普通会话有 pending 队列时恢复消费并幂等接受；DummyProvider 立即返回错误使后台轮次迅速收尾
+  auto ord_loop = mgr->findLiveSession("rq-ordinary");
+  CHECK(ord_loop != nullptr);
+  if (ord_loop) {
+    ord_loop->enqueueMessage("queued while stopped");
+    const auto rq_pending = sdk.handleRequest("session/resumeQueue", {{"sessionId", "rq-ordinary"}}, {});
+    CHECK(rq_pending.value("accepted", false));
+  }
+
+  // 普通父会话 + one-shot / continuable 子会话的所有权 fence
+  auto parent = mgr->createAndAttach(make_header("rq-parent"), make_agent_opts());
+  CHECK(parent.ok());
+  auto parent_loop = parent.ok() ? parent.value() : nullptr;
+
+  auto one_hdr = make_header("rq-one-shot");
+  one_hdr.origin = "subagent";
+  one_hdr.delegation_depth = 1;
+  one_hdr.parent_session = "rq-parent";
+  auto one_child = mgr->createAndAttach(one_hdr, make_agent_opts());
+  CHECK(one_child.ok());
+  if (parent_loop) {
+    CHECK(parent_loop->appendDomainEvent("subagent/spawn",
+                                         {{"childSessionId", "rq-one-shot"}, {"mode", "one-shot"}}).ok());
+  }
+  bool one_shot_blocked = false;
+  try {
+    (void)sdk.handleRequest("session/resumeQueue", {{"sessionId", "rq-one-shot"}}, {});
+  } catch (const JsonRpcErrorException& ex) {
+    one_shot_blocked = ex.code() == -32002 && ex.data().value("code", "") == "session/agent-busy";
+  }
+  CHECK(one_shot_blocked);
+
+  auto cont_hdr = make_header("rq-cont-child");
+  cont_hdr.origin = "subagent";
+  cont_hdr.delegation_depth = 1;
+  cont_hdr.parent_session = "rq-parent";
+  auto cont_child = mgr->createAndAttach(cont_hdr, make_agent_opts());
+  CHECK(cont_child.ok());
+  if (parent_loop) {
+    CHECK(parent_loop->appendDomainEvent("subagent/spawn",
+                                         {{"childSessionId", "rq-cont-child"}, {"mode", "continuable"}}).ok());
+  }
+  const auto rq_cont = sdk.handleRequest("session/resumeQueue", {{"sessionId", "rq-cont-child"}}, {});
+  CHECK(rq_cont.value("accepted", false));
+
+  // 冷子会话（另一 SessionManager 只从磁盘读 header、不持有 live loop）同样拒绝为 session/agent-busy
+  auto cold_mgr = std::make_shared<dsh::agent::SessionManager>(store, providers, tools, att_store, bus, 8);
+  auto cold_deps = SdkServerDeps{};
+  cold_deps.dsh_home = tmp.dir;
+  cold_deps.session_store = store;
+  cold_deps.attachment_store = att_store;
+  cold_deps.providers = providers;
+  cold_deps.session_mgr = cold_mgr;
+  cold_deps.default_provider = "deepseek";
+  cold_deps.default_model = "deepseek-chat";
+  cold_deps.turn_pool = &pool;
+  HarnessSdkServer cold_sdk(std::move(cold_deps), dummy_peer);
+  (void)cold_sdk.handleRequest(
+      "initialize",
+      {{"cwd", cwd_utf8}, {"provider", "deepseek"}, {"model", "deepseek-chat"}},
+      {});
+  bool cold_sub_blocked = false;
+  try {
+    (void)cold_sdk.handleRequest("session/resumeQueue", {{"sessionId", "rq-cont-child"}}, {});
+  } catch (const JsonRpcErrorException& ex) {
+    cold_sub_blocked = ex.code() == -32002 && ex.data().value("code", "") == "session/agent-busy";
+  }
+  CHECK(cold_sub_blocked);
+  cold_sdk.shutdown();
+
+  sdk.shutdown();
+  dummy_peer.close();
+  pool.shutdown();
+}
+
 }  // namespace
 
 int main() {
@@ -412,6 +571,7 @@ int main() {
   testJsonRpcPeerDuplexCallbackAndCancel();
   testAcpCodecAndSdkAttachmentHexValidation();
   testActionCardFenceExtractionAndService();
+  testSdkSessionResumeQueueRpc();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All RPC protocol & action cards tests passed!\n";

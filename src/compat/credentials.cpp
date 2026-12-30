@@ -71,6 +71,24 @@ Result<std::optional<std::string>> readTextFileChecked(const std::filesystem::pa
   return std::optional<std::string>{ss.str()};
 }
 
+// 读取与分类统一出口：不存在返回空文本；内容被本版本拒绝时只携带分类原因，不携带文档原文。
+struct CheckedCredentialsText {
+  std::optional<std::string> text;
+  std::optional<CredentialsDocumentIssue> issue;
+};
+
+Result<CheckedCredentialsText> readAndClassifyCredentialsFile(const std::filesystem::path& path) {
+  auto text_res = readTextFileChecked(path);
+  if (!text_res) return text_res.error();
+  CheckedCredentialsText out;
+  if (!text_res.value().has_value()) return out;
+  std::string document = std::move(*text_res.value());
+  utf::stripUtf8BomInPlace(document);
+  out.issue = cred_doc::classifyDocument(document);
+  if (!out.issue.has_value()) out.text = std::move(document);
+  return out;
+}
+
 // 把顶层 flow 写法 `refs: {A: "1", B: "2"}` 展开成块写法，避免 setRef 再追加一个重复的顶层 refs 键
 void expandFlowRefsSection(std::vector<std::string>& lines) {
   for (size_t i = 0; i < lines.size(); ++i) {
@@ -213,20 +231,28 @@ Result<std::optional<CredentialsDocumentFailure>> CredentialStore::inspectDocume
   CredentialStore store = CredentialStore::managedFileOnly(file_path);
   auto perm = store.assertOwnerOnly();
   if (!perm) return perm.error();
-  auto text_res = readTextFileChecked(file_path);
-  if (!text_res) return text_res.error();
-  if (!text_res.value().has_value()) {
-    return std::optional<CredentialsDocumentFailure>{std::nullopt};
-  }
-  std::string document = *text_res.value();
-  utf::stripUtf8BomInPlace(document);
-  if (auto issue = cred_doc::classifyDocument(document)) {
+  auto checked = readAndClassifyCredentialsFile(file_path);
+  if (!checked) return checked.error();
+  if (checked.value().issue.has_value()) {
     CredentialsDocumentFailure failure;
     failure.path = file_path;
-    failure.issue = std::move(*issue);
+    failure.issue = std::move(*checked.value().issue);
     return std::optional<CredentialsDocumentFailure>{std::move(failure)};
   }
   return std::optional<CredentialsDocumentFailure>{std::nullopt};
+}
+
+Result<std::optional<std::string>> CredentialStore::readValidatedDocument() const {
+  auto perm = assertOwnerOnly();
+  if (!perm) return perm.error();
+  auto checked = readAndClassifyCredentialsFile(file_path_);
+  if (!checked) return checked.error();
+  if (checked.value().issue.has_value()) {
+    CredentialsDocumentFailure failure{file_path_, *checked.value().issue};
+    return Error::make(ErrorDomain::Credential, "CREDENTIALS_DOCUMENT_INVALID",
+                       describeDocumentFailure(failure));
+  }
+  return checked.value().text;
 }
 
 Result<std::optional<std::filesystem::path>> CredentialStore::resetDocument(
@@ -332,7 +358,7 @@ Result<std::unordered_map<std::string, std::string>> CredentialStore::readManage
   if (!perm) return perm.error();
 
   std::unordered_map<std::string, std::string> refs;
-  auto text_res = readTextFileChecked(file_path_);
+  auto text_res = readValidatedDocument();
   if (!text_res) return text_res.error();
   if (!text_res.value().has_value()) return refs;
   const std::string& text = *text_res.value();
@@ -544,7 +570,7 @@ Result<void> CredentialStore::setRef(std::string_view ref, std::string_view secr
   if (!lock) return lock.error();
 
   const std::string encoded_key = cred_yaml::formatYamlRefKey(ref);
-  auto existing_res = readTextFileChecked(file_path_);
+  auto existing_res = readValidatedDocument();
   if (!existing_res) return existing_res.error();
   auto existing = std::move(existing_res.value());
   if (!existing.has_value()) {
@@ -629,7 +655,7 @@ Result<void> CredentialStore::unsetRef(std::string_view ref) {
   auto lock = FileLock::acquire(file_path_, 30'000);
   if (!lock) return lock.error();
 
-  auto existing_res = readTextFileChecked(file_path_);
+  auto existing_res = readValidatedDocument();
   if (!existing_res) return existing_res.error();
   auto existing = std::move(existing_res.value());
   if (!existing.has_value()) return Result<void>::success();
@@ -703,7 +729,7 @@ Result<std::optional<nlohmann::json>> CredentialStore::readGrantJsonRecord(std::
   auto perm = assertOwnerOnly();
   if (!perm) return perm.error();
 
-  auto text_res = readTextFileChecked(file_path_);
+  auto text_res = readValidatedDocument();
   if (!text_res) return text_res.error();
   if (!text_res.value().has_value()) return std::optional<nlohmann::json>{std::nullopt};
   return cred_yaml::parseGrantJsonRecordFromText(*text_res.value(), key);
@@ -741,7 +767,7 @@ Result<void> CredentialStore::writeGrantJsonRecord(std::string_view key, const n
   auto lock = FileLock::acquire(file_path_, 30'000);
   if (!lock) return lock.error();
 
-  auto existing_res = readTextFileChecked(file_path_);
+  auto existing_res = readValidatedDocument();
   if (!existing_res) return existing_res.error();
   const std::string next_doc =
       cred_yaml::patchRecordsSection(std::move(existing_res.value()), key, &payload);
@@ -767,7 +793,7 @@ Result<void> CredentialStore::modifyGrantJsonRecord(
   auto lock = FileLock::acquire(file_path_, 30'000);
   if (!lock) return lock.error();
 
-  auto existing_res = readTextFileChecked(file_path_);
+  auto existing_res = readValidatedDocument();
   if (!existing_res) return existing_res.error();
   auto existing = std::move(existing_res.value());
   std::optional<nlohmann::json> current;
@@ -807,7 +833,7 @@ Result<void> CredentialStore::deleteRecord(std::string_view key) {
   auto lock = FileLock::acquire(file_path_, 30'000);
   if (!lock) return lock.error();
 
-  auto existing_res = readTextFileChecked(file_path_);
+  auto existing_res = readValidatedDocument();
   if (!existing_res) return existing_res.error();
   auto existing = std::move(existing_res.value());
   if (!existing.has_value()) return Result<void>::success();
@@ -823,7 +849,7 @@ Result<std::optional<std::string>> CredentialStore::readApiKeyRecord(std::string
   auto perm = assertOwnerOnly();
   if (!perm) return perm.error();
 
-  auto text_res = readTextFileChecked(file_path_);
+  auto text_res = readValidatedDocument();
   if (!text_res) return text_res.error();
   if (!text_res.value().has_value()) return std::optional<std::string>{std::nullopt};
   return cred_yaml::parseApiKeyRecordFromText(*text_res.value(), key);
@@ -834,7 +860,7 @@ Result<CredentialStore::ApiKeyEnvMap> CredentialStore::readApiKeyRecordEnv(std::
   auto perm = assertOwnerOnly();
   if (!perm) return perm.error();
 
-  auto text_res = readTextFileChecked(file_path_);
+  auto text_res = readValidatedDocument();
   if (!text_res) return text_res.error();
   if (!text_res.value().has_value()) return ApiKeyEnvMap{};
   auto fields = cred_yaml::parseApiKeyRecordFields(*text_res.value(), key);
@@ -848,7 +874,7 @@ Result<std::optional<CredentialStore::ApiKeyRecordView>> CredentialStore::readAp
   auto perm = assertOwnerOnly();
   if (!perm) return perm.error();
 
-  auto text_res = readTextFileChecked(file_path_);
+  auto text_res = readValidatedDocument();
   if (!text_res) return text_res.error();
   if (!text_res.value().has_value()) return std::optional<ApiKeyRecordView>{std::nullopt};
   auto fields = cred_yaml::parseApiKeyRecordFields(*text_res.value(), key);
@@ -875,7 +901,7 @@ Result<void> CredentialStore::writeApiKeyRecordFields(std::string_view key, std:
   auto lock = FileLock::acquire(file_path_, 30'000);
   if (!lock) return lock.error();
 
-  auto existing_res = readTextFileChecked(file_path_);
+  auto existing_res = readValidatedDocument();
   if (!existing_res) return existing_res.error();
   std::optional<std::string_view> secret_view;
   if (secret.has_value()) secret_view = std::string_view(*secret);

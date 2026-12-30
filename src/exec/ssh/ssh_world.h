@@ -33,6 +33,8 @@ public:
   bool isRemote() const noexcept override { return true; }
   agent::SandboxMode sandboxMode() const override { return mode_.load(std::memory_order_acquire); }
   void setSandboxMode(agent::SandboxMode mode) override { mode_.store(mode, std::memory_order_release); }
+  // 按获批提权目标模式克隆独立远端执行世界（共享连接池与主机根，复制 bwrap 探测缓存，不污染原会话世界）。
+  std::shared_ptr<agent::IExecutionWorld> cloneForSandboxMode(agent::SandboxMode new_mode) const override;
 
   const std::string& hostId() const noexcept { return host_id_; }
   const std::string& remoteRootPath() const noexcept { return remote_root_; }

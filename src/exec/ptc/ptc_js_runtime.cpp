@@ -1,779 +1,613 @@
 #include "exec/ptc/ptc_js_runtime.h"
 
-#include "exec/ptc/qjs_ts_compiler.h"
-#include "exec/ptc/qjs_value_bridge.h"
-#include "quickjs.h"
+#include "base/utf.h"
+#include "exec/ptc/ptc_ipc_protocol.h"
+#include "exec/ptc/ptc_worker_client.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <filesystem>
+#include <limits>
+#include <memory>
 #include <mutex>
-#include <string>
-#include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace dsh::exec {
 
 namespace {
 
-constexpr size_t kPtcMemoryLimitBytes = 64u * 1024u * 1024u;
-constexpr size_t kPtcStackLimitBytes = 2u * 1024u * 1024u;
-constexpr size_t kPtcGcThresholdBytes = 4u * 1024u * 1024u;
 constexpr size_t kMaxSessionEnvs = 16;
-constexpr size_t kMaxPendingWaveCalls = 256;
+constexpr size_t kMaxTotalWorkers = 32;
+constexpr int kCancelGraceMs = 500;
+constexpr size_t kMaxRetainedIdleToEvictScan = 64;
 
-std::atomic<size_t> g_live_ptc_runtime_bytes{0};
+std::atomic<uint64_t> g_live_worker_vm_bytes{0};
 
-struct PendingToolCall {
-  std::string tool_name;
-  nlohmann::json args = nlohmann::json::object();
-  JSValue resolve_fn = JS_UNDEFINED;
-  JSValue reject_fn = JS_UNDEFINED;
+// 全局活跃 worker 配额令牌：随 WorkerEntry 最后引用销毁自动释放名额并唤醒等待者
+struct WorkerBudgetState {
+  std::mutex mu;
+  std::condition_variable cv;
+  size_t active = 0;
 };
 
-struct PtcRunContext {
-  agent::IPtcHostBridge* bridge = nullptr;
-  std::stop_token stop;
-  std::chrono::steady_clock::time_point deadline;
-  std::vector<PendingToolCall> pending_calls;
-  std::string latched_abort_code;
-  std::string latched_abort_msg;
-  bool oom_tripped = false;
-
-  const char* pollAbort() {
-    if (!latched_abort_msg.empty()) return latched_abort_msg.c_str();
-    if (stop.stop_requested()) {
-      latched_abort_code = "ABORTED";
-      latched_abort_msg = "Error: tool call aborted";
-      return latched_abort_msg.c_str();
+struct WorkerLease {
+  explicit WorkerLease(std::shared_ptr<WorkerBudgetState> b) : budget(std::move(b)) {}
+  ~WorkerLease() {
+    {
+      std::scoped_lock lk(budget->mu);
+      if (budget->active > 0) --budget->active;
     }
-    if (std::chrono::steady_clock::now() > deadline) {
-      latched_abort_code = "CODE_RUN_TIMEOUT";
-      latched_abort_msg = "CODE_RUN_TIMEOUT: run_code exceeded its execution timeout";
-      return latched_abort_msg.c_str();
-    }
-    if (bridge) {
-      std::string br = bridge->abortReason();
-      if (!br.empty()) {
-        if (br.starts_with("ABORTED")) latched_abort_code = "ABORTED";
-        else if (br.starts_with("CODE_RUN_TIMEOUT")) latched_abort_code = "CODE_RUN_TIMEOUT";
-        else latched_abort_code = "CODE_RUN_FAILED";
-        latched_abort_msg = std::move(br);
-        return latched_abort_msg.c_str();
-      }
-    }
-    return nullptr;
+    budget->cv.notify_all();
   }
-
-  void freePendingCallbacks(JSContext* ctx) {
-    for (auto& c : pending_calls) {
-      JS_FreeValue(ctx, c.resolve_fn);
-      JS_FreeValue(ctx, c.reject_fn);
-    }
-    pending_calls.clear();
-  }
+  std::shared_ptr<WorkerBudgetState> budget;
 };
 
-// QuickJS 字节码回边硬中断回调：返回非零触发不可被 JS try/catch 捕获的 InternalError
-int onPtcJsInterrupt(JSContext* /*ctx*/, void* opaque) {
-  auto* run_ctx = static_cast<PtcRunContext*>(opaque);
-  if (!run_ctx) return 0;
-  return run_ctx->pollAbort() != nullptr ? 1 : 0;
-}
-
-JSValue hostInvokeJs(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
-  auto* run_ctx = static_cast<PtcRunContext*>(JS_GetContextOpaque(ctx));
-  if (!run_ctx || !run_ctx->bridge) {
-    return JS_ThrowInternalError(ctx, "PTC host context unavailable");
-  }
-  if (const char* ab = run_ctx->pollAbort(); ab != nullptr) {
-    return JS_ThrowInternalError(ctx, "%s", ab);
-  }
-  if (argc < 1 || !JS_IsString(argv[0])) {
-    return JS_ThrowTypeError(ctx, "tools.<name> requires a tool name");
-  }
-  if (run_ctx->pending_calls.size() >= kMaxPendingWaveCalls) {
-    run_ctx->latched_abort_code = "CODE_RUN_FAILED";
-    run_ctx->latched_abort_msg =
-        "CODE_RUN_FAILED: too many unawaited pending tool calls in a single tick (" +
-        std::to_string(kMaxPendingWaveCalls) + " limit)";
-    return JS_ThrowInternalError(ctx, "%s", run_ctx->latched_abort_msg.c_str());
-  }
-
-  const std::string tool_name = jsToStdString(ctx, argv[0]);
-  nlohmann::json args_json = nlohmann::json::object();
-  std::string arg_err;
-  bool arg_ok = true;
-  if (argc >= 2 && !JS_IsUndefined(argv[1])) {
-    if (!JS_IsObject(argv[1]) || JS_IsArray(argv[1]) || JS_IsFunction(ctx, argv[1])) {
-      arg_ok = false;
-      arg_err = "tool arguments must be a plain JSON object (e.g. `{}`)";
-    } else {
-      arg_ok = jsToJson(ctx, argv[1], args_json, arg_err, /*strict_lossless=*/true);
-    }
-  }
-
-  JSValue resolving[2] = {JS_UNDEFINED, JS_UNDEFINED};
-  JSValue promise = JS_NewPromiseCapability(ctx, resolving);
-  if (JS_IsException(promise)) return promise;
-
-  if (!arg_ok) {
-    JSValue err_obj = makeJsToolCallError(ctx, tool_name, "Invalid arguments: " + arg_err);
-    const bool settled = settleJsPromise(ctx, resolving[1], err_obj, run_ctx->oom_tripped);
-    JS_FreeValue(ctx, resolving[0]);
-    JS_FreeValue(ctx, resolving[1]);
-    if (!settled) {
-      JS_FreeValue(ctx, promise);
-      return JS_ThrowInternalError(ctx, "Failed to reject tool promise");
-    }
-    return promise;
-  }
-
-  run_ctx->pending_calls.push_back(PendingToolCall{
-      tool_name,
-      std::move(args_json),
-      resolving[0],
-      resolving[1],
-  });
-  return promise;
-}
-
-JSValue hostInspectTextJs(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
-  auto* run_ctx = static_cast<PtcRunContext*>(JS_GetContextOpaque(ctx));
-  if (!run_ctx || !run_ctx->bridge || argc < 1) return JS_UNDEFINED;
-  const std::string text = jsToStdString(ctx, argv[0]);
-  run_ctx->bridge->recordInspectText(text);
-  return JS_UNDEFINED;
-}
-
-JSValue hostInspectImageJs(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
-  auto* run_ctx = static_cast<PtcRunContext*>(JS_GetContextOpaque(ctx));
-  if (!run_ctx || !run_ctx->bridge || argc < 1) return JS_UNDEFINED;
-  const std::string id = jsToStdString(ctx, argv[0]);
-  const std::string mime = (argc >= 2 && JS_IsString(argv[1])) ? jsToStdString(ctx, argv[1]) : "image/png";
-  if (!id.empty()) run_ctx->bridge->recordInspectImage(id, mime);
-  return JS_UNDEFINED;
-}
-
-JSValue hostPrintJs(JSContext* ctx, JSValueConst /*this_val*/, int argc, JSValueConst* argv) {
-  auto* run_ctx = static_cast<PtcRunContext*>(JS_GetContextOpaque(ctx));
-  if (!run_ctx || !run_ctx->bridge || argc < 1) return JS_UNDEFINED;
-  const std::string text = jsToStdString(ctx, argv[0]);
-  run_ctx->bridge->recordPrintOutput(text);
-  return JS_UNDEFINED;
-}
-
-// 单个 Agent owner 专属的常驻 QuickJS 环境（每个常驻环境独立 JSRuntime，避免跨 owner 锁竞争）
-struct SessionJsEnv {
-  std::string session_id;   // 所属会话（state-lost 通知按会话 id 投递）
-  std::string owner_key;    // 常驻环境键：Agent owner token
-  JSRuntime* rt = nullptr;
-  JSContext* ctx = nullptr;
-  std::vector<std::pair<std::string, std::string>> bindings;  // (name, kind)
-  std::unordered_set<std::string> installed_facades;
-  // 当前会话可见的宿主 ES 模块；QuickJS 只从该白名单解析动态 import，不访问文件系统
-  std::unordered_map<std::string, std::string> host_modules;
-  uint64_t lru_tick = 0;
-  size_t last_malloc_bytes = 0;
-  bool busy = false;
-  bool pending_dispose = false;
-  bool pending_dispose_silent = false;
-  bool has_state = false;
-
-  ~SessionJsEnv() {
-    if (last_malloc_bytes > 0) {
-      g_live_ptc_runtime_bytes.fetch_sub(
-          std::min(last_malloc_bytes, g_live_ptc_runtime_bytes.load(std::memory_order_relaxed)),
-          std::memory_order_relaxed);
-      last_malloc_bytes = 0;
-    }
-    if (rt) JS_UpdateStackTop(rt);
-    if (ctx) {
-      JS_FreeContext(ctx);
-      ctx = nullptr;
-    }
-    if (rt) {
-      JS_FreeRuntime(rt);
-      rt = nullptr;
-    }
-  }
-
-  void refreshMemoryMetric() {
-    if (!rt) return;
-    JSMemoryUsage usage{};
-    JS_ComputeMemoryUsage(rt, &usage);
-    const size_t cur = usage.malloc_size > 0 ? static_cast<size_t>(usage.malloc_size) : 0u;
-    if (cur >= last_malloc_bytes) {
-      g_live_ptc_runtime_bytes.fetch_add(cur - last_malloc_bytes, std::memory_order_relaxed);
-    } else {
-      const size_t diff = last_malloc_bytes - cur;
-      g_live_ptc_runtime_bytes.fetch_sub(
-          std::min(diff, g_live_ptc_runtime_bytes.load(std::memory_order_relaxed)),
-          std::memory_order_relaxed);
-    }
-    last_malloc_bytes = cur;
-  }
-};
-
-// 宿主模块只按完整 specifier 精确匹配；不做路径归一化，也不允许读取任意文件
-char* normalizePtcHostModule(JSContext* ctx, const char* /*base*/, const char* module_name, void* /*opaque*/) {
-  return js_strdup(ctx, module_name ? module_name : "");
-}
-
-JSModuleDef* loadPtcHostModule(JSContext* ctx, const char* module_name, void* opaque) {
-  auto* env = static_cast<SessionJsEnv*>(opaque);
-  if (!env) {
-    JS_ThrowReferenceError(ctx, "could not load module '%s'", module_name ? module_name : "");
-    return nullptr;
-  }
-  const auto it = env->host_modules.find(module_name ? module_name : "");
-  if (it == env->host_modules.end()) {
-    JS_ThrowReferenceError(ctx, "could not load module '%s'", module_name ? module_name : "");
-    return nullptr;
-  }
-  JSValue module = JS_Eval(ctx, it->second.c_str(), it->second.size(), module_name,
-                           JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
-  if (JS_IsException(module)) return nullptr;
-  auto* def = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(module));
-  JS_FreeValue(ctx, module);
-  return def;
-}
-
-std::shared_ptr<SessionJsEnv> createFreshSessionEnv(std::string& err_out) {
-  auto env = std::make_shared<SessionJsEnv>();
-  env->rt = JS_NewRuntime();
-  if (!env->rt) {
-    err_out = "Failed to create QuickJS runtime";
-    return nullptr;
-  }
-  JS_SetMemoryLimit(env->rt, kPtcMemoryLimitBytes);
-  JS_SetMaxStackSize(env->rt, kPtcStackLimitBytes);
-  JS_UpdateStackTop(env->rt);
-
-  env->ctx = JS_NewContext(env->rt);
-  if (!env->ctx) {
-    err_out = "Failed to create QuickJS context";
-    return nullptr;
-  }
-  JS_SetModuleLoaderFunc(env->rt, &normalizePtcHostModule, &loadPtcHostModule, env.get());
-
-  JSValue global = JS_GetGlobalObject(env->ctx);
-  JSValue host_obj = JS_NewObject(env->ctx);
-  JS_SetPropertyStr(env->ctx, host_obj, "invoke", JS_NewCFunction(env->ctx, &hostInvokeJs, "invoke", 2));
-  JS_SetPropertyStr(env->ctx, host_obj, "inspectText", JS_NewCFunction(env->ctx, &hostInspectTextJs, "inspectText", 1));
-  JS_SetPropertyStr(env->ctx, host_obj, "inspectImage", JS_NewCFunction(env->ctx, &hostInspectImageJs, "inspectImage", 2));
-  JS_SetPropertyStr(env->ctx, host_obj, "print", JS_NewCFunction(env->ctx, &hostPrintJs, "print", 1));
-  JS_SetPropertyStr(env->ctx, global, "__ptc_host", host_obj);
-  JS_FreeValue(env->ctx, global);
-
-  if (!installPtcJsBootstrap(env->ctx)) {
-    JSValue exc = JS_GetException(env->ctx);
-    err_out = "Failed to initialize PTC JS bootstrap: " + formatJsException(env->ctx, exc);
-    JS_FreeValue(env->ctx, exc);
-    return nullptr;
-  }
-  env->refreshMemoryMetric();
-  return env;
-}
-
-// 执行结束后将 capture 数组中已完成初始化的顶层变量回写至 __ptc_vars 并立即释放当次闭包
-void harvestScopedReplBindings(JSContext* ctx,
-                               JSValueConst capture_arr,
-                               std::vector<std::pair<std::string, std::string>>& bindings) {
-  JSValue global = JS_GetGlobalObject(ctx);
-  JSValue vars_obj = JS_GetPropertyStr(ctx, global, "__ptc_vars");
-  JS_FreeValue(ctx, global);
-  if (!JS_IsObject(vars_obj)) {
-    JS_FreeValue(ctx, vars_obj);
+void updateEntryHeapBytesDelta(uint64_t old_bytes, uint64_t new_bytes) {
+  if (old_bytes == new_bytes) return;
+  if (new_bytes > old_bytes) {
+    g_live_worker_vm_bytes.fetch_add(new_bytes - old_bytes, std::memory_order_relaxed);
     return;
   }
-
-  std::unordered_map<std::string, std::string> prev_kinds;
-  for (const auto& [k, v] : bindings) prev_kinds[k] = v;
-
-  JSValue len_v = JS_GetPropertyStr(ctx, capture_arr, "length");
-  int64_t len = 0;
-  const bool ok_len = !JS_IsException(len_v) && JS_ToInt64(ctx, &len, len_v) == 0 && len > 0;
-  JS_FreeValue(ctx, len_v);
-
-  std::vector<std::pair<std::string, std::string>> next_bindings;
-  std::unordered_set<std::string> seen;
-
-  if (ok_len) {
-    next_bindings.reserve(static_cast<size_t>(len));
-    for (int64_t i = 0; i < len; ++i) {
-      JSValue entry = JS_GetPropertyUint32(ctx, capture_arr, static_cast<uint32_t>(i));
-      if (!JS_IsArray(entry)) {
-        JS_FreeValue(ctx, entry);
-        continue;
-      }
-      JSValue name_v = JS_GetPropertyUint32(ctx, entry, 0);
-      JSValue kind_v = JS_GetPropertyUint32(ctx, entry, 1);
-      JSValue getter_v = JS_GetPropertyUint32(ctx, entry, 2);
-      const std::string name = jsToStdString(ctx, name_v);
-      const std::string kind = jsToStdString(ctx, kind_v);
-      JS_FreeValue(ctx, name_v);
-      JS_FreeValue(ctx, kind_v);
-
-      if (!name.empty() && JS_IsFunction(ctx, getter_v)) {
-        JSValue val = JS_Call(ctx, getter_v, JS_UNDEFINED, 0, nullptr);
-        if (!JS_IsException(val)) {
-          // JS_SetPropertyStr 接管 val 所有权
-          (void)JS_SetPropertyStr(ctx, vars_obj, name.c_str(), val);
-          if (seen.insert(name).second) {
-            next_bindings.emplace_back(name, kind.empty() ? "let" : kind);
-          }
-        } else {
-          // 尚未初始化（TDZ）的新声明不覆盖旧值；若旧值已存在则予以保留
-          JSValue exc = JS_GetException(ctx);
-          JS_FreeValue(ctx, exc);
-          if (auto pit = prev_kinds.find(name); pit != prev_kinds.end() && seen.insert(name).second) {
-            next_bindings.emplace_back(name, pit->second);
-          }
-        }
-      }
-      JS_FreeValue(ctx, getter_v);
-      JS_FreeValue(ctx, entry);
-    }
-  }
-
-  // 保留此前已存在于 __ptc_vars 且本次未覆盖的变量记录
-  for (const auto& [k, v] : bindings) {
-    if (seen.insert(k).second) next_bindings.emplace_back(k, v);
-  }
-  bindings = std::move(next_bindings);
-
-  // 立刻清空 capture_arr，断开对当次函数词法环境的闭包引用，防止大对象滞留
-  (void)JS_SetPropertyStr(ctx, capture_arr, "length", JS_NewInt32(ctx, 0));
-  JS_FreeValue(ctx, vars_obj);
+  uint64_t cur = g_live_worker_vm_bytes.load(std::memory_order_relaxed);
+  const uint64_t diff = old_bytes - new_bytes;
+  while (!g_live_worker_vm_bytes.compare_exchange_weak(
+      cur, cur > diff ? cur - diff : 0, std::memory_order_relaxed)) {}
 }
 
-class QuickJsPtcRuntime final : public agent::IPtcRuntime {
+struct WorkerEntry {
+  ~WorkerEntry() { updateEntryHeapBytesDelta(vm_heap_bytes, 0); }
+  std::shared_ptr<PtcWorkerClient> client;
+  std::shared_ptr<WorkerLease> lease;
+  std::string session_id;
+  std::string owner_key;
+  uint64_t lru_tick = 0;
+  bool busy = false;
+  bool has_state = false;
+  uint64_t vm_heap_bytes = 0;
+};
+
+bool isRegularFile(const std::filesystem::path& p) {
+  std::error_code ec;
+  return std::filesystem::is_regular_file(p, ec);
+}
+
+#ifdef _WIN32
+std::filesystem::path readEnvPath(const wchar_t* name) {
+  wchar_t buf[32768] = {};
+  const DWORD n = GetEnvironmentVariableW(name, buf, 32768);
+  if (n == 0 || n >= 32768) return {};
+  return std::filesystem::path(std::wstring(buf, n));
+}
+
+std::filesystem::path currentExeDir() {
+  std::vector<wchar_t> buf(32768, 0);
+  const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+  if (n == 0 || n >= buf.size()) return {};
+  return std::filesystem::path(std::wstring(buf.data(), n)).parent_path();
+}
+
+std::string findWorkerExecutableUtf8() {
+  const auto override_path = readEnvPath(L"DSH_PTC_WORKER_EXE");
+  if (!override_path.empty() && isRegularFile(override_path)) {
+    return utf::wideToUtf8(override_path.lexically_normal().wstring());
+  }
+  const auto dir = currentExeDir();
+  if (dir.empty()) return {};
+  const auto c1 = dir / L"dsh_ptc_worker.exe";
+  const auto c2 = (dir / L".." / L"src" / L"exec" / L"dsh_ptc_worker.exe").lexically_normal();
+  const auto c3 = (dir / L".." / L"exec" / L"dsh_ptc_worker.exe").lexically_normal();
+  for (const auto& candidate : {c1, c2, c3}) {
+    if (isRegularFile(candidate)) return utf::wideToUtf8(candidate.wstring());
+  }
+  return {};
+}
+#else
+std::string findWorkerExecutableUtf8() {
+  if (const char* env = std::getenv("DSH_PTC_WORKER_EXE"); env && *env && isRegularFile(env)) {
+    return std::filesystem::path(env).lexically_normal().string();
+  }
+  char buf[4096] = {};
+  const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+  if (n <= 0) return {};
+  const auto dir = std::filesystem::path(std::string(buf, static_cast<size_t>(n))).parent_path();
+  const auto c1 = dir / "dsh_ptc_worker";
+  const auto c2 = (dir / ".." / "src" / "exec" / "dsh_ptc_worker").lexically_normal();
+  const auto c3 = (dir / ".." / "exec" / "dsh_ptc_worker").lexically_normal();
+  for (const auto& candidate : {c1, c2, c3}) {
+    if (isRegularFile(candidate)) return candidate.string();
+  }
+  return {};
+}
+#endif
+
+std::string abortCodeOf(std::string_view text) {
+  if (text.starts_with("CODE_RUN_TIMEOUT")) return "CODE_RUN_TIMEOUT";
+  if (text.starts_with("ABORTED")) return "ABORTED";
+  if (text.starts_with("CODE_RUN_FAILED")) return "CODE_RUN_FAILED";
+  return "ABORTED";
+}
+
+std::shared_ptr<PtcWorkerClient> makeAndLaunchClient(const std::string& exe_utf8,
+                                                     const std::string& session_id,
+                                                     const std::string& owner_key,
+                                                     bool ephemeral,
+                                                     std::string& err) {
+  auto client = std::make_shared<PtcWorkerClient>();
+  PtcWorkerLaunchConfig cfg;
+  cfg.executable_utf8 = exe_utf8;
+  cfg.session_id = session_id;
+  cfg.owner_key = owner_key;
+  cfg.ephemeral = ephemeral;
+  if (!client->launch(cfg, err)) return nullptr;
+  return client;
+}
+
+class WorkerPtcRuntime final : public agent::IPtcRuntime {
 public:
+  ~WorkerPtcRuntime() override {
+    std::unordered_map<std::string, std::shared_ptr<WorkerEntry>> snapshot;
+    {
+      std::scoped_lock lk(mu_);
+      snapshot.swap(sessions_);
+    }
+    for (auto& [_, entry] : snapshot) {
+      if (entry && entry->client) entry->client->terminate();
+    }
+    snapshot.clear();
+  }
+
   std::string_view language() const noexcept override { return "typescript"; }
 
   void setStateLostCallback(std::function<void(std::string_view session_id)> cb) override {
-    std::scoped_lock lk(state_mu_);
+    std::scoped_lock lk(state_lost_mu_);
     on_state_lost_ = std::move(cb);
   }
 
   bool consumeStateLost(std::string_view session_id) override {
     if (session_id.empty()) return false;
-    std::scoped_lock lk(state_mu_);
+    std::scoped_lock lk(state_lost_mu_);
     return state_lost_sessions_.erase(std::string(session_id)) > 0;
   }
 
   void disposeSession(std::string_view session_id) override {
-    std::vector<std::string> keys;
+    std::vector<std::shared_ptr<WorkerEntry>> to_close;
     {
-      std::scoped_lock lk(state_mu_);
-      for (const auto& [key, env] : sessions_) {
-        if (env && env->session_id == session_id) keys.push_back(key);
+      std::scoped_lock lk(mu_);
+      for (auto it = sessions_.begin(); it != sessions_.end();) {
+        if (it->second && it->second->session_id == session_id) {
+          if (it->second->has_state) markStateLostLocked(it->second->session_id);
+          to_close.push_back(std::move(it->second));
+          it = sessions_.erase(it);
+        } else {
+          ++it;
+        }
       }
     }
-    for (const auto& key : keys) disposeOwnerInternal(key, true);
+    for (auto& entry : to_close) {
+      if (entry && entry->client) entry->client->terminate();
+    }
+    flushStateLostCallbacks();
   }
 
-  void releaseOwner(std::string_view owner_key) override {
-    if (owner_key.empty()) return;
-    disposeOwnerInternal(owner_key, true);
+  void releaseOwner(std::string_view owner) override {
+    if (owner.empty()) return;
+    std::shared_ptr<WorkerEntry> closed;
+    {
+      std::scoped_lock lk(mu_);
+      const auto it = sessions_.find(std::string(owner));
+      if (it != sessions_.end()) {
+        closed = std::move(it->second);
+        sessions_.erase(it);
+        if (closed && closed->has_state) markStateLostLocked(closed->session_id);
+      }
+    }
+    if (closed && closed->client) closed->client->terminate();
+    flushStateLostCallbacks();
   }
 
   agent::PtcProgramResult runProgram(const agent::PtcProgramRequest& req,
                                      agent::IPtcHostBridge& bridge,
                                      std::stop_token stop) override {
     const std::string owner_key = req.state_owner.empty() ? req.session_id : req.state_owner;
-    if (req.reset_session_state && !owner_key.empty()) {
-      disposeOwnerInternal(owner_key, false);
-    }
+    if (req.reset_session_state && !owner_key.empty()) disposeOwnerSilent(owner_key);
 
-    // 1) 获取会话独占环境（VM 构造移至锁外执行）；空 session_id 或同会话嵌套重入时改用一次性临时环境，避免死锁
-    std::shared_ptr<SessionJsEnv> env;
+    struct FlushOnExit {
+      WorkerPtcRuntime* self;
+      ~FlushOnExit() { self->flushStateLostCallbacks(); }
+    } flush_guard{this};
+
     bool ephemeral = req.session_id.empty() || owner_key.empty() || req.ephemeral;
-    std::string init_err;
-    if (!ephemeral) {
-      std::scoped_lock lk(state_mu_);
-      auto it = sessions_.find(owner_key);
-      if (it != sessions_.end()) {
-        if (it->second->busy) {
-          ephemeral = true;
-        } else {
-          env = it->second;
-          env->busy = true;
-          env->lru_tick = ++lru_clock_;
+    std::shared_ptr<WorkerEntry> entry;
+    std::shared_ptr<WorkerLease> lease;
+    std::shared_ptr<WorkerEntry> stale_entry;
+
+    // 1) 优先查找常驻 owner 环境；busy（同会话重入）或超限时回退一次性临时环境
+    {
+      std::scoped_lock lk(mu_);
+      if (!ephemeral) {
+        auto it = sessions_.find(owner_key);
+        if (it != sessions_.end()) {
+          if (!it->second || !it->second->client->isProcessAlive()) {
+            stale_entry = std::move(it->second);
+            if (stale_entry && stale_entry->has_state) markStateLostLocked(stale_entry->session_id);
+            sessions_.erase(it);
+          } else if (it->second->busy) {
+            ephemeral = true;
+          } else {
+            entry = it->second;
+            entry->busy = true;
+            entry->lru_tick = ++lru_clock_;
+            entry->session_id = req.session_id;
+          }
         }
       }
-    }
-    if (!env) {
-      auto fresh = createFreshSessionEnv(init_err);
-      if (!fresh) {
-        return {false, "CODE_RUN_FAILED", "CODE_RUN_FAILED: " + init_err};
+      if (!entry && !ephemeral) {
+        evictIdleForPoolLocked();
+        if (sessions_.size() >= kMaxSessionEnvs) ephemeral = true;
       }
+    }
+    if (stale_entry && stale_entry->client) stale_entry->client->terminate();
+
+    stale_entry.reset();
+    const std::string worker_exe = entry ? std::string{} : findWorkerExecutableUtf8();
+    if (!entry && worker_exe.empty()) {
+      return {false, "CODE_RUN_UNAVAILABLE",
+              "CODE_RUN_UNAVAILABLE: PTC worker executable (dsh_ptc_worker.exe) not found"};
+    }
+
+    // 配额令牌：全局 worker 数不超过 32；获取失败时短暂等待其它运行释放
+    auto budget = budget_;
+    if (!entry) {
+      std::unique_lock blk(budget->mu);
+      if (budget->active >= kMaxTotalWorkers) {
+        budget->cv.wait_for(blk, std::chrono::milliseconds(3000), [&]() {
+          return budget->active < kMaxTotalWorkers;
+        });
+      }
+      if (budget->active >= kMaxTotalWorkers) {
+        return {false, "CODE_RUN_BUSY",
+                "CODE_RUN_FAILED: PTC worker concurrency limit reached (32 workers active)"};
+      }
+      lease = std::make_shared<WorkerLease>(budget);
+      // 在检查配额的同一把锁下登记新进程，复用时沿用原令牌。
+      ++budget->active;
+    }
+
+    if (!entry) {
+      std::string launch_err;
+      auto client = makeAndLaunchClient(worker_exe, req.session_id, owner_key, ephemeral, launch_err);
+      if (!client) {
+        return {false, "CODE_RUN_UNAVAILABLE",
+                "CODE_RUN_UNAVAILABLE: failed to launch PTC worker: " + launch_err};
+      }
+      auto fresh = std::make_shared<WorkerEntry>();
+      fresh->client = std::move(client);
+      fresh->lease = lease;
+      fresh->session_id = req.session_id;
+      fresh->owner_key = owner_key;
+      fresh->busy = true;
+
       if (!ephemeral) {
-        std::shared_ptr<SessionJsEnv> discarded;
+        std::shared_ptr<WorkerEntry> reused;
         {
-          std::scoped_lock lk(state_mu_);
-          fresh->session_id = req.session_id;
-          fresh->owner_key = owner_key;
-          auto [it, inserted] = sessions_.emplace(owner_key, fresh);
-          if (inserted) {
-            env = fresh;
-            env->busy = true;
-            env->lru_tick = ++lru_clock_;
+          std::scoped_lock lk(mu_);
+          const auto it = sessions_.find(owner_key);
+          if (it == sessions_.end()) {
+            fresh->lru_tick = ++lru_clock_;
+            sessions_.emplace(owner_key, fresh);
+            entry = fresh;
           } else if (!it->second->busy) {
-            env = it->second;
-            env->busy = true;
-            env->lru_tick = ++lru_clock_;
-            discarded = std::move(fresh);
+            reused = it->second;
+            reused->busy = true;
+            reused->lru_tick = ++lru_clock_;
           } else {
             ephemeral = true;
-            env = std::move(fresh);
+            entry = fresh;
           }
         }
-        discarded.reset();
-      } else {
-        env = std::move(fresh);
-      }
-    }
-
-    // 2) 编译 TypeScript 为 Scoped REPL JS 包装函数（不污染会话环境）
-    // 会话 JS 环境会被复用：host_modules 必须按本次请求重建白名单，不能让旧请求/已卸载工具的模块残留。
-    env->host_modules.clear();
-    for (const auto& m : req.host_modules) {
-      if (!m.specifier.empty() && !m.source.empty()) env->host_modules[m.specifier] = m.source;
-    }
-    const TsCompileResult compiled =
-        QjsTsCompiler::instance().compilePtcScopedRepl(req.code, env->bindings);
-    if (!compiled.ok) {
-      releaseEnvAfterRun(owner_key, env, ephemeral, /*invalidate=*/false);
-      return {false, "CODE_RUN_FAILED", "CODE_RUN_FAILED:\n" + compiled.error};
-    }
-
-    // 3) 刷新当前工作线程栈基址并挂载中断句柄与运行上下文
-    JSRuntime* rt = env->rt;
-    JSContext* ctx = env->ctx;
-    JS_UpdateStackTop(rt);
-
-    PtcRunContext run_ctx;
-    run_ctx.bridge = &bridge;
-    run_ctx.stop = stop;
-    run_ctx.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(req.timeout_ms);
-
-    JS_SetContextOpaque(ctx, &run_ctx);
-    JS_SetInterruptHandler(rt, &onPtcJsInterrupt, &run_ctx);
-
-    agent::PtcProgramResult res;
-    bool hard_aborted = false;
-    bool invalidate_env = false;
-
-    JSValue factory = JS_UNDEFINED;
-    JSValue async_fn = JS_UNDEFINED;
-    JSValue main_promise = JS_UNDEFINED;
-    JSValue capture_arr = JS_UNDEFINED;
-
-    auto classifyException = [&](JSValueConst exc) {
-      if (run_ctx.oom_tripped || isJsOomException(ctx, exc)) {
-        run_ctx.oom_tripped = true;
-        res.ok = false;
-        res.error_code = "CODE_RUN_MEMORY_LIMIT";
-        res.error_detail = "CODE_RUN_MEMORY_LIMIT: run_code exceeded the 64 MB VM memory limit. "
-                           "Filter or stream smaller batches instead of holding raw files in RAM.";
-        invalidate_env = true;
-        return;
-      }
-      if (!run_ctx.latched_abort_msg.empty()) {
-        res.ok = false;
-        res.error_code = run_ctx.latched_abort_code;
-        res.error_detail = run_ctx.latched_abort_msg;
-        hard_aborted = true;
-        return;
-      }
-      if (const char* ab = run_ctx.pollAbort(); ab != nullptr) {
-        res.ok = false;
-        res.error_code = run_ctx.latched_abort_code;
-        res.error_detail = run_ctx.latched_abort_msg;
-        hard_aborted = true;
-        return;
-      }
-      res.ok = false;
-      res.error_code = "CODE_RUN_FAILED";
-      res.error_detail = "CODE_RUN_FAILED:\n" + formatJsException(ctx, exc, /*line_offset=*/1);
-    };
-
-    // 按需一次性安装活跃工具声明的 PTC JS 门面（如 globalThis.cua）
-    for (const auto& [fname, fjs] : req.facade_bootstraps) {
-      if (fname.empty() || fjs.empty() || env->installed_facades.contains(fname)) continue;
-      const std::string tag = "<facade:" + fname + ">";
-      JSValue rv = JS_Eval(ctx, fjs.data(), fjs.size(), tag.c_str(), JS_EVAL_TYPE_GLOBAL);
-      if (JS_IsException(rv)) {
-        JSValue exc = JS_GetException(ctx);
-        JS_FreeValue(ctx, exc);
-      } else {
-        JS_FreeValue(ctx, rv);
-        env->installed_facades.insert(fname);
-      }
-    }
-
-    factory = JS_Eval(ctx, compiled.code.data(), compiled.code.size(), "<run_code>", JS_EVAL_TYPE_GLOBAL);
-    if (JS_IsException(factory)) {
-      JSValue exc = JS_GetException(ctx);
-      classifyException(exc);
-      JS_FreeValue(ctx, exc);
-    } else {
-      JSValue global = JS_GetGlobalObject(ctx);
-      JSValue vars_obj = JS_GetPropertyStr(ctx, global, "__ptc_vars");
-      JS_FreeValue(ctx, global);
-      capture_arr = JS_NewArray(ctx);
-      if (JS_IsException(vars_obj) || JS_IsException(capture_arr)) {
-        JSValue exc = JS_GetException(ctx);
-        classifyException(exc);
-        JS_FreeValue(ctx, exc);
-        JS_FreeValue(ctx, vars_obj);
-      } else {
-        JSValue fargs[2] = {vars_obj, capture_arr};
-        async_fn = JS_Call(ctx, factory, JS_UNDEFINED, 2, fargs);
-        JS_FreeValue(ctx, vars_obj);
-
-        if (JS_IsException(async_fn) || !JS_IsFunction(ctx, async_fn)) {
-          JSValue exc = JS_GetException(ctx);
-          classifyException(exc);
-          JS_FreeValue(ctx, exc);
-        } else {
-          main_promise = JS_Call(ctx, async_fn, JS_UNDEFINED, 0, nullptr);
-          if (JS_IsException(main_promise)) {
-            JSValue exc = JS_GetException(ctx);
-            classifyException(exc);
-            JS_FreeValue(ctx, exc);
-          } else {
-            // 4) 异步微任务 + 同 tick 工具并发波次事件循环
-            while (JS_PromiseState(ctx, main_promise) == JS_PROMISE_PENDING) {
-              if (!drainPendingJsJobs(rt, ctx, [&]() { return run_ctx.pollAbort() != nullptr; }, run_ctx.oom_tripped)) {
-                hard_aborted = true;
-                break;
-              }
-              if (JS_PromiseState(ctx, main_promise) != JS_PROMISE_PENDING) {
-                break;
-              }
-              if (!run_ctx.pending_calls.empty()) {
-                auto wave = std::move(run_ctx.pending_calls);
-                run_ctx.pending_calls.clear();
-
-                std::vector<agent::PtcSubCallSpec> specs;
-                specs.reserve(wave.size());
-                for (const auto& item : wave) {
-                  specs.push_back({item.tool_name, item.args});
-                }
-
-                // 在不持有任何会话锁的情况下派发给受控并发波次调度器
-                auto outcomes = bridge.invokeParallel(specs);
-
-                // 配额熔断、取消或超时立即硬跳出，绝不通过 reject 恢复 JS catch 分支
-                if (run_ctx.pollAbort() != nullptr) {
-                  for (auto& item : wave) {
-                    JS_FreeValue(ctx, item.resolve_fn);
-                    JS_FreeValue(ctx, item.reject_fn);
-                  }
-                  hard_aborted = true;
-                  break;
-                }
-
-                for (size_t i = 0; i < wave.size(); ++i) {
-                  auto& item = wave[i];
-                  if (!hard_aborted && !run_ctx.oom_tripped) {
-                    const bool has_out = i < outcomes.size();
-                    if (has_out && outcomes[i].ok) {
-                      JSValue wrapped = wrapPtcToolSuccessValue(ctx, outcomes[i]);
-                      if (!settleJsPromise(ctx, item.resolve_fn, wrapped, run_ctx.oom_tripped)) {
-                        hard_aborted = true;
-                      }
-                    } else {
-                      const std::string err_msg = has_out ? outcomes[i].output : "Subcall returned no outcome";
-                      JSValue err_obj = makeJsToolCallError(ctx, item.tool_name, err_msg);
-                      if (!settleJsPromise(ctx, item.reject_fn, err_obj, run_ctx.oom_tripped)) {
-                        hard_aborted = true;
-                      }
-                    }
-                  }
-                  JS_FreeValue(ctx, item.resolve_fn);
-                  JS_FreeValue(ctx, item.reject_fn);
-                }
-                if (hard_aborted || run_ctx.oom_tripped) break;
-                continue;
-              }
-
-              // 微任务与待办工具调用均为空但顶层 Promise 仍挂起，说明存在永不兑现的 Promise
-              res.ok = false;
-              res.error_code = "CODE_RUN_FAILED";
-              res.error_detail =
-                  "CODE_RUN_FAILED: Top-level program did not settle (dangling unresolved Promise)";
-              invalidate_env = true;
-              break;
-            }
-
-            if (hard_aborted || run_ctx.oom_tripped) {
-              if (run_ctx.oom_tripped) {
-                res.ok = false;
-                res.error_code = "CODE_RUN_MEMORY_LIMIT";
-                res.error_detail = "CODE_RUN_MEMORY_LIMIT: run_code exceeded the 64 MB VM memory limit. "
-                                   "Filter or stream smaller batches instead of holding raw files in RAM.";
-              } else {
-                (void)run_ctx.pollAbort();
-                res.ok = false;
-                res.error_code = run_ctx.latched_abort_code.empty() ? "CODE_RUN_FAILED" : run_ctx.latched_abort_code;
-                res.error_detail = run_ctx.latched_abort_msg.empty() ? "Program aborted" : run_ctx.latched_abort_msg;
-              }
-              invalidate_env = true;
-            } else if (!invalidate_env) {
-              const JSPromiseStateEnum st = JS_PromiseState(ctx, main_promise);
-              if (st == JS_PROMISE_FULFILLED) {
-                res.ok = true;
-              } else if (st == JS_PROMISE_REJECTED) {
-                JSValue reason = JS_PromiseResult(ctx, main_promise);
-                classifyException(reason);
-                JS_FreeValue(ctx, reason);
-              }
-            }
-          }
+        if (reused) {
+          // 另一个并发线程已建好同 owner 环境：丢弃刚拉起的 fresh worker，复用现有条目
+          entry = reused;
         }
+      } else {
+        entry = fresh;
       }
     }
 
-    // 5) 清理未结算回调、回写顶层变量并释放当次执行对象
-    run_ctx.freePendingCallbacks(ctx);
-    if (!hard_aborted && !run_ctx.oom_tripped && !invalidate_env && JS_IsArray(capture_arr)) {
-      harvestScopedReplBindings(ctx, capture_arr, env->bindings);
-      if (!env->bindings.empty()) env->has_state = true;
-    }
+    // 2) 驱动跨进程 IPC 循环：转发 inspect/print、调用宿主桥执行工具波次、响应取消/超时
+    PtcProgramResultHolder holder;
+    runOneOnEntry(*entry, run_id_for(entry.get()), req, bridge, stop, ephemeral, holder);
 
-    JS_FreeValue(ctx, main_promise);
-    JS_FreeValue(ctx, async_fn);
-    JS_FreeValue(ctx, capture_arr);
-    JS_FreeValue(ctx, factory);
-
-    JS_SetInterruptHandler(rt, nullptr, nullptr);
-    JS_SetContextOpaque(ctx, nullptr);
-
-    if (!invalidate_env && !ephemeral) {
-      JSMemoryUsage usage{};
-      JS_ComputeMemoryUsage(rt, &usage);
-      if (usage.malloc_size > static_cast<int64_t>(kPtcGcThresholdBytes)) {
-        JS_RunGC(rt);
+    // 3) 收尾：更新池条目忙状态/堆指标，必要时摘除失效 worker 并触发临时 worker 回收
+    bool session_still_has_state = false;
+    {
+      std::scoped_lock lk(mu_);
+      const auto it = sessions_.find(owner_key);
+      const bool still_registered = !ephemeral && it != sessions_.end() && it->second == entry;
+      if (holder.remove_from_pool && still_registered) {
+        sessions_.erase(it);
       }
-      env->refreshMemoryMetric();
+      entry->busy = false;
+      entry->lru_tick = ++lru_clock_;
+      session_still_has_state = !ephemeral && entry->has_state && !holder.remove_from_pool;
     }
+    if (ephemeral || holder.remove_from_pool) {
+      entry->client->terminate();
+      if (ephemeral) entry->client->dispose(300);
+    }
+    (void)session_still_has_state;
+    flushStateLostCallbacks();
 
-    releaseEnvAfterRun(owner_key, env, ephemeral, invalidate_env || hard_aborted || run_ctx.oom_tripped);
-    res.ephemeral = ephemeral;
-    return res;
+    agent::PtcProgramResult out = std::move(holder.result);
+    out.ephemeral = ephemeral;
+    return out;
   }
 
 private:
-  void releaseEnvAfterRun(const std::string& owner_key,
-                          const std::shared_ptr<SessionJsEnv>& env,
-                          bool ephemeral,
-                          bool invalidate) {
-    if (ephemeral) return;
+  struct PtcProgramResultHolder {
+    agent::PtcProgramResult result;
+    bool remove_from_pool = false;
+  };
 
-    std::vector<std::shared_ptr<SessionJsEnv>> to_destroy;
-    std::vector<std::string> lost_ids;
+  std::string run_id_for(WorkerEntry*) {
+    return "run-" + std::to_string(next_run_seq_.fetch_add(1, std::memory_order_relaxed));
+  }
+
+  // 以下方法在 mu_ 已持有时调用，只记录到待通知列表，回调在锁外统一触发
+  void markStateLostLocked(const std::string& sid) {
+    if (sid.empty()) return;
+    bool newly_inserted = false;
+    {
+      std::scoped_lock lk(state_lost_mu_);
+      newly_inserted = state_lost_sessions_.insert(sid).second;
+    }
+    if (newly_inserted) pending_state_lost_notifications_.push_back(sid);
+  }
+
+  void flushStateLostCallbacks() {
+    std::vector<std::string> to_notify;
     std::function<void(std::string_view)> cb;
     {
-      std::scoped_lock lk(state_mu_);
-      env->busy = false;
+      std::scoped_lock lk(state_lost_mu_);
+      to_notify.swap(pending_state_lost_notifications_);
       cb = on_state_lost_;
+    }
+    if (cb) {
+      for (const auto& sid : to_notify) cb(sid);
+    }
+  }
 
-      if (invalidate || env->pending_dispose) {
-        auto it = sessions_.find(owner_key);
-        if (it != sessions_.end() && it->second == env) {
-          const bool notify_loss = env->has_state && !env->pending_dispose_silent;
-          to_destroy.push_back(std::move(it->second));
-          sessions_.erase(it);
-          if (notify_loss) {
-            state_lost_sessions_.insert(env->session_id);
-            lost_ids.push_back(env->session_id);
-          }
+  void evictIdleForPoolLocked() {
+    size_t guard = 0;
+    while (sessions_.size() >= kMaxSessionEnvs && guard++ < kMaxRetainedIdleToEvictScan) {
+      auto oldest = sessions_.end();
+      for (auto it = sessions_.begin(); it != sessions_.end(); ++it) {
+        if (!it->second || it->second->busy) continue;
+        if (oldest == sessions_.end() || it->second->lru_tick < oldest->second->lru_tick) oldest = it;
+      }
+      if (oldest == sessions_.end()) break;
+      auto evicted = std::move(oldest->second);
+      sessions_.erase(oldest);
+      if (evicted->has_state) markStateLostLocked(evicted->session_id);
+      // 先 terminate 再释放引用，使后台销毁无需等待 grace
+      if (evicted->client) evicted->client->terminate();
+    }
+  }
+
+  void disposeOwnerSilent(const std::string& owner_key) {
+    std::shared_ptr<WorkerEntry> closed;
+    {
+      std::scoped_lock lk(mu_);
+      const auto it = sessions_.find(owner_key);
+      if (it != sessions_.end()) {
+        closed = std::move(it->second);
+        sessions_.erase(it);
+      }
+    }
+    if (closed && closed->client) closed->client->terminate();
+  }
+
+  // 单轮程序执行主循环：任何未触发 worker 回包的路径均带停止/进程退出检查，保证看门狗准时生效
+  void runOneOnEntry(WorkerEntry& entry,
+                     const std::string& run_id,
+                     const agent::PtcProgramRequest& req,
+                     agent::IPtcHostBridge& bridge,
+                     std::stop_token stop,
+                     bool ephemeral,
+                     PtcProgramResultHolder& holder) {
+    auto res = &holder.result;
+    res->ephemeral = ephemeral;
+    if (stop.stop_requested() || !bridge.abortReason().empty()) {
+      const std::string ab = bridge.abortReason();
+      res->ok = false;
+      res->error_code = ab.empty() ? "ABORTED" : abortCodeOf(ab);
+      res->error_detail = ab.empty() ? "ABORTED: tool call aborted" : ab;
+      holder.remove_from_pool = !ephemeral;
+      return;
+    }
+    if (!entry.client->send(ptcwire::makeRunMessage(run_id, req))) {
+      res->ok = false;
+      res->error_code = "CODE_RUN_FAILED";
+      res->error_detail = "CODE_RUN_FAILED: failed to send program to PTC worker";
+      holder.remove_from_pool = true;
+      return;
+    }
+
+    bool cancel_sent = false;
+    std::string cancel_code, cancel_detail;
+    std::chrono::steady_clock::time_point cancel_at;
+
+    auto sendCancel = [&](std::string detail_text) {
+      if (cancel_sent) return;
+      if (detail_text.empty()) detail_text = "ABORTED: tool call aborted";
+      cancel_code = abortCodeOf(detail_text);
+      cancel_detail = detail_text;
+      cancel_at = std::chrono::steady_clock::now();
+      cancel_sent = true;
+      (void)entry.client->send(ptcwire::makeCancelMessage(run_id, cancel_code, cancel_detail));
+    };
+
+    for (;;) {
+      std::string ab = bridge.abortReason();
+      if (ab.empty() && stop.stop_requested()) ab = "ABORTED: tool call aborted";
+      if (!ab.empty()) sendCancel(ab);
+
+      auto msg = entry.client->popMessage(std::chrono::milliseconds(50));
+      if (!msg.has_value()) {
+        if (cancel_sent && std::chrono::steady_clock::now() - cancel_at >=
+                                std::chrono::milliseconds(kCancelGraceMs)) {
+          entry.client->terminate();
+          holder.remove_from_pool = true;
+          res->ok = false;
+          res->error_code = cancel_code;
+          res->error_detail = cancel_detail;
+          return;
         }
-      } else {
-        state_lost_sessions_.erase(env->session_id);
-        // LRU 淘汰超出上限的空闲会话，防止常驻内存无限增长
-        while (sessions_.size() > kMaxSessionEnvs) {
-          auto oldest = sessions_.end();
-          for (auto it = sessions_.begin(); it != sessions_.end(); ++it) {
-            if (it->second->busy) continue;
-            if (oldest == sessions_.end() || it->second->lru_tick < oldest->second->lru_tick) {
-              oldest = it;
+        if (entry.client->readerClosed() || !entry.client->isProcessAlive()) {
+          holder.remove_from_pool = true;
+          const std::string late_ab = bridge.abortReason();
+          res->ok = false;
+          if (cancel_sent || !late_ab.empty()) {
+            const std::string text = !late_ab.empty() ? late_ab : cancel_detail;
+            res->error_code = abortCodeOf(text);
+            res->error_detail = text;
+          } else {
+            res->error_code = "CODE_RUN_FAILED";
+            res->error_detail = "CODE_RUN_FAILED: PTC worker process exited unexpectedly";
+            if (entry.has_state) {
+              std::scoped_lock lk(mu_);
+              markStateLostLocked(entry.session_id);
             }
           }
-          if (oldest == sessions_.end()) break;
-          if (oldest->second->has_state) {
-            state_lost_sessions_.insert(oldest->second->session_id);
-            lost_ids.push_back(oldest->second->session_id);
-          }
-          to_destroy.push_back(std::move(oldest->second));
-          sessions_.erase(oldest);
+          return;
         }
+        continue;
       }
-    }
 
-    // 在锁外释放 JSRuntime 与触发外部回调，杜绝锁序反转
-    to_destroy.clear();
-    if (cb) {
-      for (const auto& sid : lost_ids) cb(sid);
-    }
-  }
-
-  void disposeOwnerInternal(std::string_view owner_key, bool mark_state_lost) {
-    if (owner_key.empty()) return;
-    std::shared_ptr<SessionJsEnv> to_destroy;
-    std::function<void(std::string_view)> cb;
-    bool notify = false;
-    std::string lost_session;
-    {
-      std::scoped_lock lk(state_mu_);
-      const std::string key(owner_key);
-      auto it = sessions_.find(key);
-      if (it != sessions_.end()) {
-        lost_session = it->second->session_id;
-        if (it->second->busy) {
-          it->second->pending_dispose = true;
-          it->second->pending_dispose_silent = !mark_state_lost;
+      const std::string type = ptcwire::strOr(*msg, "type");
+      if (type == "event") {
+        const std::string kind = ptcwire::strOr(*msg, "kind");
+        if (kind == "inspectText") bridge.recordInspectText(ptcwire::strOr(*msg, "text"));
+        else if (kind == "print") bridge.recordPrintOutput(ptcwire::strOr(*msg, "text"));
+        else if (kind == "inspectImage") {
+          bridge.recordInspectImage(ptcwire::strOr(*msg, "hash"),
+                                    ptcwire::strOr(*msg, "mediaType", "image/png"));
         } else {
-          const bool had_state = it->second->has_state;
-          to_destroy = std::move(it->second);
-          sessions_.erase(it);
-          if (mark_state_lost && had_state) {
-            state_lost_sessions_.insert(lost_session);
-            cb = on_state_lost_;
-            notify = true;
+          entry.client->terminate();
+          holder.remove_from_pool = true;
+          res->ok = false;
+          res->error_code = "CODE_RUN_FAILED";
+          res->error_detail = "CODE_RUN_FAILED: unknown PTC worker event kind: " + kind;
+          return;
+        }
+      } else if (type == "toolBatch") {
+        std::vector<agent::PtcSubCallSpec> specs;
+        const uint64_t call_id = ptcwire::uintOr(*msg, "callId");
+        if (call_id == 0 || !msg->contains("specs") ||
+            !ptcwire::specsFromJson((*msg)["specs"], specs)) {
+          entry.client->terminate();
+          holder.remove_from_pool = true;
+          res->ok = false;
+          res->error_code = "CODE_RUN_FAILED";
+          res->error_detail = "CODE_RUN_FAILED: malformed PTC worker toolBatch frame";
+          return;
+        }
+        const std::string pre_ab = bridge.abortReason();
+        if (!pre_ab.empty()) {
+          sendCancel(pre_ab);
+          continue;
+        }
+        // 工具波次在宿主桥内完成预检、审批、权限剥离与 IExecutionWorld 路由
+        auto outcomes = bridge.invokeParallel(specs);
+        const std::string post_ab = bridge.abortReason();
+        if (!post_ab.empty()) {
+          // 配额熔断/超时/取消不可通过 toolResult 恢复 JS catch，直接发 cancel 硬中止 worker
+          sendCancel(post_ab);
+        } else if (!entry.client->send(ptcwire::makeToolResultMessage(run_id, call_id, outcomes))) {
+          holder.remove_from_pool = true;
+          res->ok = false;
+          res->error_code = "CODE_RUN_FAILED";
+          res->error_detail = "CODE_RUN_FAILED: lost IPC connection to PTC worker";
+          return;
+        }
+      } else if (type == "runResult") {
+        if (ptcwire::strOr(*msg, "runId") != run_id) {
+          entry.client->terminate();
+          holder.remove_from_pool = true;
+          res->ok = false;
+          res->error_code = "CODE_RUN_FAILED";
+          res->error_detail = "CODE_RUN_FAILED: mismatched runId from PTC worker";
+          return;
+        }
+        {
+          std::scoped_lock lk(mu_);
+          entry.has_state = ptcwire::boolOr(*msg, "hasState");
+          const uint64_t new_heap = ptcwire::uintOr(*msg, "vmHeapBytes");
+          updateEntryHeapBytesDelta(entry.vm_heap_bytes, new_heap);
+          entry.vm_heap_bytes = new_heap;
+          if (ptcwire::boolOr(*msg, "stateInvalidated")) {
+            markStateLostLocked(entry.session_id);
+          } else {
+            std::scoped_lock lk2(state_lost_mu_);
+            state_lost_sessions_.erase(entry.session_id);
           }
         }
-      }
-      if (!mark_state_lost) {
-        state_lost_sessions_.erase(lost_session);
+        res->ok = ptcwire::boolOr(*msg, "ok");
+        res->error_code = ptcwire::strOr(*msg, "errorCode");
+        res->error_detail = ptcwire::strOr(*msg, "errorDetail");
+        return;
+      } else {
+        entry.client->terminate();
+        holder.remove_from_pool = true;
+        res->ok = false;
+        res->error_code = "CODE_RUN_FAILED";
+        res->error_detail = "CODE_RUN_FAILED: unexpected PTC worker frame type: " + type;
+        return;
       }
     }
-    to_destroy.reset();
-    if (notify && cb) cb(lost_session);
   }
 
-  std::mutex state_mu_;
+  mutable std::mutex mu_;
   uint64_t lru_clock_ = 0;
-  std::unordered_map<std::string, std::shared_ptr<SessionJsEnv>> sessions_;
+  std::unordered_map<std::string, std::shared_ptr<WorkerEntry>> sessions_;
+  std::shared_ptr<WorkerBudgetState> budget_ = std::make_shared<WorkerBudgetState>();
+  std::atomic<uint64_t> next_run_seq_{1};
+
+  std::mutex state_lost_mu_;
   std::unordered_set<std::string> state_lost_sessions_;
+  std::vector<std::string> pending_state_lost_notifications_;
   std::function<void(std::string_view)> on_state_lost_;
 };
 
 }  // namespace
 
 std::shared_ptr<agent::IPtcRuntime> makeQuickJsPtcRuntime() {
-  return std::make_shared<QuickJsPtcRuntime>();
+  return std::make_shared<WorkerPtcRuntime>();
 }
 
 size_t quickJsPtcTotalMemoryBytes() {
-  return g_live_ptc_runtime_bytes.load(std::memory_order_relaxed);
+  // 汇总所有仍存活的 WorkerPtcRuntime 常驻会话最近一次上报的 VM 堆字节数（供压测核对无泄漏）
+  const uint64_t total = g_live_worker_vm_bytes.load(std::memory_order_relaxed);
+  return static_cast<size_t>(std::min<uint64_t>(total, std::numeric_limits<size_t>::max()));
 }
 
 }  // namespace dsh::exec

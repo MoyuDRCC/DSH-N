@@ -1,11 +1,16 @@
 #include "compat/session_search_service.h"
 
+#include "compat/session_search_persist.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
 #include <limits>
 #include <set>
 #include <unordered_set>
+#include <thread>
 
 namespace dsh::compat {
 
@@ -18,97 +23,6 @@ Error searchError(SessionSearchErrorCode code, std::string message) {
 }
 
 bool isObject(const nlohmann::json& value) { return value.is_object(); }
-
-const nlohmann::json* member(const nlohmann::json& object, const char* key) {
-  if (!object.is_object()) return nullptr;
-  const auto it = object.find(key);
-  return it == object.end() ? nullptr : &*it;
-}
-
-std::string stringMember(const nlohmann::json& object, const char* key) {
-  const nlohmann::json* value = member(object, key);
-  return value && value->is_string() ? value->get<std::string>() : std::string{};
-}
-
-std::vector<std::string> textBlocks(const nlohmann::json* content, const char* kind) {
-  std::vector<std::string> out;
-  if (!content || !content->is_array()) return out;
-  for (const auto& block : *content) {
-    if (!block.is_object()) continue;
-    const nlohmann::json* type = member(block, "type");
-    const nlohmann::json* text = member(block, "text");
-    if (!type || !type->is_string() || type->get_ref<const std::string&>() != kind) continue;
-    if (!text || !text->is_string()) continue;
-    std::string trimmed = trimSessionSearchUtf8(text->get_ref<const std::string&>());
-    if (!trimmed.empty()) out.push_back(std::move(trimmed));
-  }
-  return out;
-}
-
-std::string joinLines(const std::vector<std::string>& parts) {
-  std::string out;
-  for (size_t i = 0; i < parts.size(); ++i) {
-    if (i > 0) out.push_back('\n');
-    out += parts[i];
-  }
-  return out;
-}
-
-void appendStoredField(std::vector<std::pair<SessionSearchField, std::u16string>>& out,
-                       SessionSearchField field, const std::string& raw, size_t max_bytes) {
-  const std::string bounded = truncateSessionSearchUtf8(raw, max_bytes);
-  std::u16string text = cleanSessionSearchText(bounded);
-  if (!text.empty()) out.emplace_back(field, std::move(text));
-}
-
-std::vector<std::pair<SessionSearchField, std::u16string>> extractEventFields(
-    const SessionEvent& event, const SessionSearchExtractionConfig& config) {
-  std::vector<std::pair<SessionSearchField, std::u16string>> out;
-  if (!event.data.is_object()) return out;
-  const nlohmann::json& data = event.data;
-  if (event.type == "session/title") {
-    appendStoredField(out, SessionSearchField::Title, stringMember(data, "title"), 0);
-  } else if (event.type == "user/message") {
-    const nlohmann::json* source = member(data, "source");
-    if (!source || !source->is_object() || stringMember(*source, "kind") != "user") return out;
-    appendStoredField(out, SessionSearchField::Prompt,
-                      joinLines(textBlocks(member(data, "content"), "text")), config.max_message_bytes);
-  } else if (event.type == "assistant/message") {
-    const nlohmann::json* message = member(data, "message");
-    const nlohmann::json* content = message ? member(*message, "content") : nullptr;
-    appendStoredField(out, SessionSearchField::Response,
-                      joinLines(textBlocks(content, "text")), config.max_message_bytes);
-    if (config.index_thinking) {
-      appendStoredField(out, SessionSearchField::Thinking,
-                        joinLines(textBlocks(content, "reasoning")), config.max_message_bytes);
-    }
-  } else if (event.type == "tool/call") {
-    std::vector<std::string> parts;
-    const std::string name = trimSessionSearchUtf8(stringMember(data, "name"));
-    if (!name.empty()) parts.push_back(name);
-    const nlohmann::json* args_value = member(data, "arguments");
-    if (args_value && args_value->is_string()) {
-      const std::string args = truncateSessionSearchUtf8(
-          trimSessionSearchUtf8(args_value->get_ref<const std::string&>()), config.max_tool_call_bytes);
-      if (!args.empty()) parts.push_back(args);
-    }
-    if (!parts.empty()) appendStoredField(out, SessionSearchField::ToolCall, joinLines(parts), 0);
-  } else if (event.type == "tool/result") {
-    if (!config.index_tool_results) return out;
-    const nlohmann::json* message = member(data, "message");
-    const nlohmann::json* content = message ? member(*message, "content") : nullptr;
-    std::vector<std::string> parts = textBlocks(content, "text");
-    const nlohmann::json* error = member(data, "error");
-    if (error && error->is_object()) {
-      for (const char* key : {"code", "reason"}) {
-        const std::string value = trimSessionSearchUtf8(stringMember(*error, key));
-        if (!value.empty()) parts.push_back(value);
-      }
-    }
-    appendStoredField(out, SessionSearchField::ToolResult, joinLines(parts), config.max_tool_result_bytes);
-  }
-  return out;
-}
 
 std::vector<std::string> dedupeStrings(const std::vector<std::string>& input) {
   std::vector<std::string> out;
@@ -206,6 +120,10 @@ struct SessionSearchService::Impl {
     size_t latest_title_idx = std::numeric_limits<size_t>::max();
     bool has_title = false;
     std::u16string title_text;
+    uint64_t event_count = 0;
+    uint64_t last_event_seq = 0;
+    bool in_db = false;        // 当前 revision 已持久化到 SQLite，可由 DB 扫描命中
+    bool docs_loaded = true;   // false 表示文档尚未载入内存，由 DB 扫描或按需加载提供
   };
   struct ResolvedCross {
     std::string query;
@@ -245,7 +163,31 @@ struct SessionSearchService::Impl {
   };
 
   Impl(std::shared_ptr<SessionStore> store_in, SessionSearchServiceConfig config_in)
-      : store(std::move(store_in)), config(std::move(config_in)) { normalizeConfig(); }
+      : store(std::move(store_in)), config(std::move(config_in)) {
+    normalizeConfig();
+    if (config_valid && config.persist_index && store_in) {
+      options_key = std::string("think=") + (config.extraction.index_thinking ? "1" : "0") +
+          ";tr=" + (config.extraction.index_tool_results ? "1" : "0") +
+          ";mcb=" + std::to_string(config.extraction.max_tool_call_bytes) +
+          ";mrb=" + std::to_string(config.extraction.max_tool_result_bytes) +
+          ";mmb=" + std::to_string(config.extraction.max_message_bytes);
+      persist = SessionSearchPersist::open(
+          sessionSearchIndexPath(store_in->root(), store_in->persistenceId(), options_key, config.persist_path),
+          store_in->persistenceId(), options_key);
+    }
+    if (config_valid && config.preheat_on_start) {
+      preheat_thread = std::jthread([this](std::stop_token stop) { runPreheat(std::move(stop)); });
+    }
+  }
+
+  ~Impl() { close(); }
+
+  std::string options_key;
+  std::shared_ptr<SessionSearchPersist> persist;
+  bool persist_disabled = false;
+  std::jthread preheat_thread;
+  std::mutex preheat_mu;
+  std::condition_variable preheat_cv;
 
   std::weak_ptr<SessionStore> store;
   SessionSearchServiceConfig config;
@@ -407,6 +349,30 @@ struct SessionSearchService::Impl {
     return false;
   }
 
+  static std::vector<IndexedDoc> makeIndexedDocs(const std::vector<SessionSearchStoredDoc>& stored,
+                                                 size_t& latest_title, std::u16string& title_text, bool& has_title) {
+    std::vector<IndexedDoc> out;
+    out.reserve(stored.size());
+    latest_title = std::numeric_limits<size_t>::max();
+    title_text.clear();
+    has_title = false;
+    for (const auto& d : stored) {
+      IndexedDoc doc;
+      doc.field = d.field;
+      doc.seq = d.seq;
+      doc.time_ms = d.time_ms;
+      doc.folded = d.folded;
+      doc.text = d.text;
+      if (d.field == SessionSearchField::Title) {
+        latest_title = out.size();
+        title_text = d.text;
+        has_title = true;
+      }
+      out.push_back(std::move(doc));
+    }
+    return out;
+  }
+
   Error refreshList(const std::shared_ptr<SessionStore>& store_ptr) {
     auto listed_res = store_ptr->listSessionSnapshots();
     if (!listed_res) {
@@ -417,9 +383,23 @@ struct SessionSearchService::Impl {
     std::unordered_set<std::string> present;
     present.reserve(snapshots.size());
     for (const auto& snapshot : snapshots) present.insert(snapshot.header.id);
+    std::vector<std::string> removed;
     for (auto it = sessions.begin(); it != sessions.end();) {
-      if (!present.contains(it->first)) it = sessions.erase(it);
-      else ++it;
+      if (!present.contains(it->first)) {
+        removed.push_back(it->first);
+        it = sessions.erase(it);
+      } else ++it;
+    }
+    std::unordered_map<std::string, SessionSearchStoredMeta> db_meta;
+    if (persist && !persist_disabled) {
+      if (!removed.empty()) (void)persist->deleteSessions(removed);
+      // 按首次落盘顺序恢复同分同时间的排序键，不受快照枚举顺序影响。
+      for (const auto& m : persist->listSessionMetas()) {
+        if (!present.contains(m.session_id)) continue;
+        auto& entry = sessions[m.session_id];
+        if (!entry.key) entry.key = next_key++;
+        db_meta.emplace(m.session_id, m);
+      }
     }
     for (const auto& snapshot : snapshots) {
       const std::string& id = snapshot.header.id;
@@ -427,10 +407,7 @@ struct SessionSearchService::Impl {
       if (it == sessions.end()) {
         SessionEntry entry;
         entry.snapshot = snapshot;
-        entry.pending = true;
-        entry.pending_revision = snapshot.revision;
-        sessions.emplace(id, std::move(entry));
-        continue;
+        it = sessions.emplace(id, std::move(entry)).first;
       }
       SessionEntry& entry = it->second;
       entry.snapshot = snapshot;
@@ -441,9 +418,29 @@ struct SessionSearchService::Impl {
         entry.pending = false; continue;
       }
       if (entry.pending && entry.pending_revision == snapshot.revision) continue;
+      const auto dm = db_meta.find(id);
+      if (dm != db_meta.end() && dm->second.revision == snapshot.revision && persist) {
+        SessionEntry hydrated = entry;
+        hydrated.snapshot = snapshot;
+        hydrated.indexed = true;
+        hydrated.pending = false;
+        hydrated.in_db = true;
+        hydrated.indexed_revision = snapshot.revision;
+        hydrated.event_count = dm->second.event_count;
+        hydrated.last_event_seq = dm->second.last_event_seq;
+        hydrated.title_text = sessionSearchUtf8ToUtf16(dm->second.title_text);
+        hydrated.has_title = dm->second.latest_title_seq >= 0;
+        hydrated.docs_loaded = false;
+        hydrated.docs.clear();
+        hydrated.latest_title_idx = std::numeric_limits<size_t>::max();
+        hydrated.key = entry.key != 0 ? entry.key : next_key++;
+        entry = std::move(hydrated);
+        continue;
+      }
       entry.pending = true;
       entry.pending_revision = snapshot.revision;
       entry.indexed = false;
+      entry.in_db = false;
       entry.failed = false;
     }
     listed = true;
@@ -470,41 +467,143 @@ struct SessionSearchService::Impl {
       }
       return true;
     }
-    std::vector<IndexedDoc> docs;
-    size_t latest_title = std::numeric_limits<size_t>::max();
-    std::u16string title_text;
-    bool has_title = false;
-    for (const auto& event : loaded.value().events) {
-      if (stop.stop_requested()) {
-        err = searchError(SessionSearchErrorCode::Aborted, "session search was cancelled");
-        return false;
-      }
-      auto fields = extractEventFields(event, config.extraction);
-      for (auto& [field, text] : fields) {
-        IndexedDoc doc;
-        doc.field = field;
-        doc.seq = event.seq;
-        doc.time_ms = event.time_ms;
-        doc.folded = foldSessionSearchText(text);
-        doc.text = std::move(text);
-        if (field == SessionSearchField::Title) {
-          latest_title = docs.size();
-          title_text = doc.text;
-          has_title = true;
-        }
-        docs.push_back(std::move(doc));
-      }
+    std::vector<SessionSearchStoredDoc> stored;
+    if (!extractSessionSearchStoredDocs(loaded.value().events, config.extraction, stop, stored)) {
+      err = searchError(SessionSearchErrorCode::Aborted, "session search was cancelled");
+      return false;
     }
-    entry.docs = std::move(docs);
-    entry.latest_title_idx = latest_title;
-    entry.has_title = has_title;
-    entry.title_text = std::move(title_text);
+    entry.docs = makeIndexedDocs(stored, entry.latest_title_idx, entry.title_text, entry.has_title);
+    entry.event_count = loaded.value().events.size();
+    entry.last_event_seq = loaded.value().events.empty() ? 0 : loaded.value().events.back().seq;
     entry.indexed = true;
     entry.pending = false;
     entry.failed = false;
+    entry.docs_loaded = true;
     entry.indexed_revision = entry.snapshot.revision;
     if (entry.key == 0) entry.key = next_key++;
     return true;
+  }
+
+  // 单会话写入 SQLite：事件数严格增加且已有旧行时按 seq 追加增量，否则整会话替换（事务保证原子）。
+  bool persistStored(const SessionEntry& entry, const std::vector<SessionSearchStoredDoc>& stored) {
+    if (!persist || persist_disabled) return false;
+    SessionSearchStoredMeta meta;
+    meta.session_id = entry.snapshot.header.id;
+    meta.revision = entry.indexed_revision;
+    meta.title_text = entry.has_title ? sessionSearchUtf16ToUtf8(entry.title_text) : std::string{};
+    meta.event_count = entry.event_count;
+    meta.last_event_seq = entry.last_event_seq;
+    meta.latest_title_seq = -1;
+    for (const auto& d : stored) {
+      if (d.field == SessionSearchField::Title) meta.latest_title_seq = static_cast<int64_t>(d.seq);
+    }
+    std::optional<uint64_t> expected_events, append_min_seq;
+    if (meta.event_count > 0) {
+      if (auto prev = persist->loadSessionMeta(meta.session_id)) {
+        if (prev->event_count < meta.event_count && prev->revision != meta.revision) {
+          expected_events = prev->event_count;
+          append_min_seq = prev->last_event_seq + 1;
+        }
+      }
+    }
+    if (persist->upsertSession(meta, stored, expected_events, append_min_seq)) return true;
+    // 单次落盘失败（如外部写锁超时）不影响本次内存结果；仅记录后由后续预热或内存切片重试。
+    return false;
+  }
+
+  std::vector<SessionSearchStoredDoc> storedFromDocs(const SessionEntry& entry) {
+    std::vector<SessionSearchStoredDoc> out;
+    out.reserve(entry.docs.size());
+    for (const auto& d : entry.docs) {
+      SessionSearchStoredDoc s;
+      s.session_id = entry.snapshot.header.id;
+      s.field = d.field;
+      s.seq = d.seq;
+      s.time_ms = d.time_ms;
+      s.text = d.text;
+      s.folded = d.folded;
+      out.push_back(std::move(s));
+    }
+    return out;
+  }
+
+  void ensureDocsInMemory(SessionEntry& entry, const std::shared_ptr<SessionStore>& store_ptr,
+                          const std::stop_token& stop) {
+    if (entry.docs_loaded) return;
+    if (entry.event_count == 0) { entry.docs_loaded = true; return; }
+    if (persist) {
+      auto stored = persist->loadSessionDocs(entry.snapshot.header.id);
+      if (!stored.empty()) {
+        entry.docs = makeIndexedDocs(stored, entry.latest_title_idx, entry.title_text, entry.has_title);
+        entry.docs_loaded = true;
+        return;
+      }
+    }
+    Error ignored;
+    (void)buildSession(entry, store_ptr, stop, true, ignored);
+  }
+
+  // 后台预热：逐批在锁外读盘与提取文档，随后落盘并接入 in_db 标记；已预热完成的会话不驻留全文。
+  void runPreheat(std::stop_token stop) {
+    std::vector<SessionSearchStoredDoc> stored;
+    while (!stop.stop_requested()) {
+      std::vector<SessionPersistenceSnapshot> batch;
+      std::shared_ptr<SessionStore> store_ptr;
+      {
+        std::lock_guard<std::mutex> lock(mu);
+        if (closed || stop.stop_requested()) return;
+        store_ptr = store.lock();
+        if (!store_ptr) return;
+        if (!listed) (void)refreshList(store_ptr);
+        if (listed) {
+          std::vector<SessionEntry*> pending;
+          for (auto& [id, entry] : sessions) if (entry.pending) pending.push_back(&entry);
+          std::sort(pending.begin(), pending.end(), [](const SessionEntry* a, const SessionEntry* b) {
+            if (a->snapshot.header.created_at_ms != b->snapshot.header.created_at_ms)
+              return a->snapshot.header.created_at_ms > b->snapshot.header.created_at_ms;
+            return a->snapshot.header.id > b->snapshot.header.id;
+          });
+          for (size_t i = 0; i < pending.size() && i < config.preheat_batch; ++i) {
+            batch.push_back(pending[i]->snapshot);
+          }
+        }
+      }
+      if (batch.empty()) {
+        std::unique_lock<std::mutex> lk(preheat_mu);
+        preheat_cv.wait_for(lk, std::chrono::milliseconds(400), [&] { return stop.stop_requested(); });
+        continue;
+      }
+      for (const auto& snap : batch) {
+        if (stop.stop_requested()) return;
+        auto loaded = store_ptr->readSession(snap.log_path);
+        if (!loaded) continue;
+        if (!extractSessionSearchStoredDocs(loaded.value().events, config.extraction, stop, stored)) return;
+        std::lock_guard<std::mutex> lock(mu);
+        if (closed) return;
+        auto it = sessions.find(snap.header.id);
+        if (it == sessions.end() || !it->second.pending || it->second.pending_revision != snap.revision) continue;
+        SessionEntry& entry = it->second;
+        entry.event_count = loaded.value().events.size();
+        entry.last_event_seq = loaded.value().events.empty() ? 0 : loaded.value().events.back().seq;
+        entry.indexed_revision = snap.revision;
+        std::vector<IndexedDoc> tmp_docs = makeIndexedDocs(stored, entry.latest_title_idx, entry.title_text, entry.has_title);
+        entry.docs_loaded = false;
+        if (persistStored(entry, stored)) {
+          entry.docs.clear();
+          entry.in_db = true;
+        } else {
+          // DB 落盘失败时保留内存文档索引供本次检索使用。
+          entry.docs = std::move(tmp_docs);
+          entry.docs_loaded = true;
+          entry.in_db = false;
+        }
+        entry.indexed = true;
+        entry.pending = false;
+        entry.failed = false;
+        if (entry.key == 0) entry.key = next_key++;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
   }
 
   Error advanceSlice(const std::shared_ptr<SessionStore>& store_ptr, const std::stop_token& stop) {
@@ -526,6 +625,11 @@ struct SessionSearchService::Impl {
       }
       Error err;
       if (!buildSession(*entry, store_ptr, stop, true, err)) return err;
+      if (entry->indexed && persistStored(*entry, storedFromDocs(*entry))) {
+        entry->in_db = true;
+        entry->docs.clear();
+        entry->docs_loaded = false;
+      }
       ++processed;
     }
     return Error{};
@@ -624,42 +728,95 @@ struct SessionSearchService::Impl {
     }
     err = advanceSlice(store_ptr, options.stop);
     if (!err.code.empty()) return err;
+    auto inTimeSeqRange = [&](int64_t time_ms, uint64_t seq) {
+      if (spec.event_time) {
+        if (spec.event_time->from && time_ms < *spec.event_time->from) return false;
+        if (spec.event_time->to && time_ms > *spec.event_time->to) return false;
+      }
+      if (spec.event_seq) {
+        const int64_t s = static_cast<int64_t>(seq);
+        if (spec.event_seq->from && s < *spec.event_seq->from) return false;
+        if (spec.event_seq->to && s > *spec.event_seq->to) return false;
+      }
+      return true;
+    };
+    auto scoreDoc = [&](const IndexedDoc& doc, std::optional<MatchRow>& best, std::optional<MatchRow>& content) {
+      const bool is_title = doc.field == SessionSearchField::Title;
+      if (is_title) {
+        if (!spec.search_title) return;
+      } else {
+        if (std::find(spec.event_fields.begin(), spec.event_fields.end(), doc.field) == spec.event_fields.end()) return;
+        if (!sessionSearchCandidatesMatch(doc.folded, *compiled)) return;
+      }
+      if (!inTimeSeqRange(doc.time_ms, doc.seq)) return;
+      const auto analysis = analyzeSessionSearchText(doc.folded, compiled->terms);
+      if (!analysis.has_value()) return;
+      MatchRow row;
+      row.doc = &doc;
+      row.time = doc.time_ms;
+      row.field = doc.field;
+      row.score = sessionSearchMatchScore(analysis->match) * weightOf(doc.field);
+      if (!best.has_value() || betterRow(row, *best)) best = row;
+      if (options.prefer_content_excerpt && best.has_value() && best->field == SessionSearchField::Title && !is_title &&
+          (!content.has_value() || betterRow(row, *content))) content = row;
+    };
+
+    // 候选行借用文档地址，排序和生成摘要期间必须保持文档存活。
+    std::deque<IndexedDoc> db_arena;
     std::vector<SessionCandidate> candidates;
+    // DB 承载的会话使用 SQLite（优先 FTS5 trigram 候选，短词自动回退扫描关系表）候选扫描。
+    if (persist && !persist_disabled) {
+      struct DbHit { const SessionEntry* entry; std::optional<MatchRow> best, content; };
+      std::unordered_map<std::string, DbHit> db_hits;
+      std::string fts_match = persist->hasFts5Trigram() ? sessionSearchBuildFtsMatch(compiled->trigram_candidates)
+                                                        : std::string{};
+      const bool scan_ok = persist->scanCandidates(
+          spec.search_title, spec.event_fields, fts_match, [&](const SessionSearchStoredDoc& row) {
+            auto it = sessions.find(row.session_id);
+            if (it == sessions.end() || !it->second.in_db || it->second.docs_loaded) return true;
+            if (!sessionAllowed(it->second, spec)) return true;
+            IndexedDoc doc;
+            doc.field = row.field;
+            doc.seq = row.seq;
+            doc.time_ms = row.time_ms;
+            doc.text = row.text;
+            doc.folded = row.folded;
+            const IndexedDoc& ref = (db_arena.push_back(std::move(doc)), db_arena.back());
+            auto& hit = db_hits[row.session_id];
+            hit.entry = &it->second;
+            scoreDoc(ref, hit.best, hit.content);
+            return true;
+          });
+      if (!scan_ok) {
+        // DB 扫描异常时退回把 DB 会话物化进内存走原内存路径，结果契约不变。
+        persist_disabled = true;
+        for (auto& [id, entry] : sessions) {
+          (void)id;
+          if (entry.in_db && !entry.docs_loaded) {
+            Error ignored;
+            (void)buildSession(entry, store_ptr, options.stop, true, ignored);
+          }
+        }
+      } else {
+        for (auto& [id, hit] : db_hits) {
+          (void)id;
+          if (hit.best.has_value() && hit.entry) candidates.push_back({hit.entry, *hit.best, hit.content});
+        }
+      }
+    }
+
     for (auto& [id, entry] : sessions) {
       (void)id;
-      if (entry.docs.empty() || !sessionAllowed(entry, spec)) continue;
+      if (!entry.indexed || (entry.in_db && !entry.docs_loaded) || entry.docs.empty() ||
+          !sessionAllowed(entry, spec)) continue;
       std::optional<MatchRow> best;
       std::optional<MatchRow> content;
       if (spec.search_title && entry.has_title && entry.latest_title_idx < entry.docs.size()) {
-        const IndexedDoc& title_doc = entry.docs[entry.latest_title_idx];
-        if (docInRange(title_doc, spec.event_time, spec.event_seq)) {
-          const auto analysis = analyzeSessionSearchText(title_doc.folded, compiled->terms);
-          if (analysis.has_value()) {
-            MatchRow row;
-            row.doc = &title_doc;
-            row.time = title_doc.time_ms;
-            row.field = SessionSearchField::Title;
-            row.score = sessionSearchMatchScore(analysis->match) * weightOf(SessionSearchField::Title);
-            best = row;
-          }
-        }
+        scoreDoc(entry.docs[entry.latest_title_idx], best, content);
       }
       if (!spec.event_fields.empty()) {
         for (const auto& doc : entry.docs) {
-          if (doc.field == SessionSearchField::Title) continue;
-          if (std::find(spec.event_fields.begin(), spec.event_fields.end(), doc.field) == spec.event_fields.end()) continue;
-          if (!docInRange(doc, spec.event_time, spec.event_seq)) continue;
-          if (!sessionSearchCandidatesMatch(doc.folded, *compiled)) continue;
-          const auto analysis = analyzeSessionSearchText(doc.folded, compiled->terms);
-          if (!analysis.has_value()) continue;
-          MatchRow row;
-          row.doc = &doc;
-          row.time = doc.time_ms;
-          row.field = doc.field;
-          row.score = sessionSearchMatchScore(analysis->match) * weightOf(doc.field);
-          if (!best.has_value() || betterRow(row, *best)) best = row;
-          if (options.prefer_content_excerpt && best->field == SessionSearchField::Title &&
-              (!content.has_value() || betterRow(row, *content))) content = row;
+          if (doc.field != SessionSearchField::Title) scoreDoc(doc, best, content);
         }
       }
       if (best.has_value()) candidates.push_back({&entry, *best, content});
@@ -762,7 +919,9 @@ struct SessionSearchService::Impl {
       entry.failed = false;
       Error build_err;
       if (!buildSession(entry, store_ptr, options.stop, false, build_err)) return build_err;
+      (void)persistStored(entry, storedFromDocs(entry));
     }
+    ensureDocsInMemory(entry, store_ptr, options.stop);
     if (!entry.indexed) {
       return searchError(SessionSearchErrorCode::IndexFailed, "session search could not index stored Session");
     }
@@ -819,9 +978,30 @@ struct SessionSearchService::Impl {
   }
 
   void close() {
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      closed = true;
+    }
+    preheat_cv.notify_all();
+    if (preheat_thread.joinable()) {
+      preheat_thread.request_stop();
+      preheat_cv.notify_all();
+      preheat_thread.join();
+    }
     std::lock_guard<std::mutex> lock(mu);
-    closed = true;
     sessions.clear();
+  }
+
+  SessionSearchStorageInfo storageInfo() const {
+    std::lock_guard<std::mutex> lock(mu);
+    SessionSearchStorageInfo info;
+    info.persist_enabled = config_valid && persist != nullptr && !persist_disabled;
+    if (persist) {
+      info.has_fts5_trigram = persist->hasFts5Trigram();
+      info.sqlite_version = persist->sqliteVersion();
+      info.db_path = persist->dbPath();
+    }
+    return info;
   }
 };
 
@@ -843,6 +1023,7 @@ Result<SessionSearchWithinResult> SessionSearchService::searchSession(const Sess
   return impl_->searchSession(query, options);
 }
 void SessionSearchService::close() { impl_->close(); }
+SessionSearchStorageInfo SessionSearchService::storageInfo() const { return impl_->storageInfo(); }
 
 namespace {
 struct SharedServiceEntry {

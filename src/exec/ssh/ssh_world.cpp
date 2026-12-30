@@ -185,6 +185,17 @@ SshWorld::SshWorld(std::shared_ptr<SshSessionPool> pool,
       default_gate_(default_gate),
       cached_remote_home_(pool_ ? pool_->cachedRemoteHome(host_id_) : std::string{}) {}
 
+std::shared_ptr<agent::IExecutionWorld> SshWorld::cloneForSandboxMode(agent::SandboxMode new_mode) const {
+  auto cloned = std::make_shared<SshWorld>(pool_, host_id_, remote_root_, new_mode, default_gate_);
+  {
+    std::scoped_lock lk(home_mu_);
+    cloned->cached_remote_home_ = cached_remote_home_;
+  }
+  cloned->bwrap_probe_state_.store(bwrap_probe_state_.load(std::memory_order_acquire),
+                                    std::memory_order_release);
+  return cloned;
+}
+
 uint64_t SshWorld::computeFnv1a64(std::string_view bytes) noexcept {
   uint64_t h = 14695981039346656037ull;
   for (unsigned char b : bytes) {

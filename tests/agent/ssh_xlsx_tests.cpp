@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <iostream>
 #include <string>
 #include <utility>
@@ -196,25 +197,23 @@ void testSshHostStoreConfigMergeAndWorldBounds() {
     CHECK(r_hit.ok() && r_hit->has_value() && (*r_hit)->secret.expose() == "isolated-secret");
   }
 
-  // 验证 CredentialStore 强制 POSIX refs 键名校验、复杂值无损往返以及对历史非法键的读取/清理兼容
+  // 验证 CredentialStore 严格全路径校验：合法文档可读并支持复杂值无损往返，非法文档整体拒绝
   {
     ScopedTempDir cred_tmp;
-    {
-      std::ofstream raw_yaml(cred_tmp.dir / ".credentials.yaml", std::ios::binary | std::ios::trunc);
-      raw_yaml << "version: 1\n"
-                  "refs: # inline header comment\n"
-                  "  PLAIN_KEY: sk-plain-123 # trailing comment\n"
-                  "  QUOTED_KEY: \"val#not-comment\" # trailing after quote\n"
-                  "  EMPTY_COMMENTED: # empty scalar\n"
-                  "  \"ssh:legacy-prod\": \"legacy-val\"\n";
-    }
+    const auto doc_path = cred_tmp.dir / ".credentials.yaml";
+    const auto writeDoc = [&](const std::string& text) {
+      std::ofstream raw_yaml(doc_path, std::ios::binary | std::ios::trunc);
+      raw_yaml << text;
+    };
+    writeDoc("version: 1\n"
+             "refs: # inline header comment\n"
+             "  PLAIN_KEY: sk-plain-123 # trailing comment\n"
+             "  QUOTED_KEY: \"val#not-comment\" # trailing after quote\n");
     dsh::compat::CredentialStore cstore(cred_tmp.dir);
     auto p1 = cstore.resolve("PLAIN_KEY");
     CHECK(p1.ok() && p1->has_value() && (*p1)->secret.expose() == "sk-plain-123");
     auto p2 = cstore.resolve("QUOTED_KEY");
     CHECK(p2.ok() && p2->has_value() && (*p2)->secret.expose() == "val#not-comment");
-    auto p3 = cstore.resolve("EMPTY_COMMENTED");
-    CHECK(p3.ok() && !p3->has_value());
 
     // 写入端必须拒绝不符合 ^[A-Za-z_][A-Za-z0-9_]*$ 的键名，避免破坏 DSH 解析
     CHECK(!cstore.setRef("ssh:legacy-prod", "val").ok());
@@ -229,14 +228,30 @@ void testSshHostStoreConfigMergeAndWorldBounds() {
     auto c2 = cstore.resolve("CUSTOM_KEY_1");
     CHECK(c2.ok() && c2->has_value() && (*c2)->secret.expose() == "line1\t\"quoted\"\nline2");
 
-    // 历史遗留的非 POSIX 键仍支持读取与删除清理
-    auto leg = cstore.resolve("ssh:legacy-prod");
-    CHECK(leg.ok() && leg->has_value() && (*leg)->secret.expose() == "legacy-val");
-    CHECK(cstore.unsetRef("ssh:legacy-prod").ok());
-    auto leg_after = cstore.resolve("ssh:legacy-prod");
-    CHECK(leg_after.ok() && !leg_after->has_value());
-    auto p1_still = cstore.resolve("PLAIN_KEY");
-    CHECK(p1_still.ok() && p1_still->has_value() && (*p1_still)->secret.expose() == "sk-plain-123");
+    // 历史遗留的非 POSIX 键与空值条目：读取入口统一返回严格错误码，不再宽松跳过；写入也不得改动原文件
+    const std::string invalid_doc = "version: 1\nrefs:\n  PLAIN_KEY: sk-plain-123\n  \"ssh:legacy-prod\": \"legacy-val\"\n";
+    writeDoc(invalid_doc);
+    auto strict = cstore.resolve("PLAIN_KEY");
+    CHECK(!strict.ok() && strict.error().code == "CREDENTIALS_DOCUMENT_INVALID");
+    CHECK(!strict.ok() && strict.error().message.find("legacy-val") == std::string::npos);
+    auto listed = cstore.listManagedRefs();
+    CHECK(!listed.ok() && listed.error().code == "CREDENTIALS_DOCUMENT_INVALID");
+    CHECK(!cstore.setRef("NEW_KEY", "v").ok());
+    CHECK(!cstore.unsetRef("PLAIN_KEY").ok());
+    {
+      std::ifstream in(doc_path, std::ios::binary);
+      std::string unchanged((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      CHECK(unchanged == invalid_doc);
+    }
+
+    writeDoc("version: 1\nrefs:\n  PLAIN_KEY: sk-plain-123\n  EMPTY_COMMENTED: # empty scalar\n");
+    auto empty_val = cstore.resolve("PLAIN_KEY");
+    CHECK(!empty_val.ok() && empty_val.error().code == "CREDENTIALS_DOCUMENT_INVALID");
+
+    // 恢复合法文档后读写重新可用，证明拒绝来自内容校验而非状态污染
+    writeDoc("version: 1\nrefs:\n  PLAIN_KEY: sk-plain-123\n");
+    auto restored = cstore.resolve("PLAIN_KEY");
+    CHECK(restored.ok() && restored->has_value() && (*restored)->secret.expose() == "sk-plain-123");
   }
 
   // 验证 SshWorld 词法工作区边界与只读沙箱拦截

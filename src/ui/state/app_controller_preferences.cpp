@@ -682,6 +682,50 @@ void AppController::confirmAppQuit() {
   if (cb) cb();
 }
 
+void AppController::setPluginWorkspaceTab(std::string tab) {
+  if (plugin_workspace_tab_ == tab) return;
+  plugin_workspace_tab_ = std::move(tab);
+  persistUiPrefsJsonAsync();
+}
+
+void AppController::setPluginWorkspaceSelection(std::string key) {
+  if (plugin_workspace_selection_ == key) return;
+  plugin_workspace_selection_ = std::move(key);
+  persistUiPrefsJsonAsync();
+}
+
+// 凭据重置提示在确认前跨重启保留；重复的 --credentials-reset 或单实例转发不会叠加多条。
+void AppController::announceCredentialsReset() {
+  const std::string notice = "credentials-reset";
+  if (welcome_notice_ == notice) return;
+  welcome_notice_ = notice;
+  notifyUiChanged();
+  persistUiPrefsJsonAsync();
+}
+
+void AppController::acknowledgeWelcomeNotice() {
+  if (welcome_notice_.empty()) return;
+  welcome_notice_.clear();
+  notifyUiChanged();
+  persistUiPrefsJsonAsync();
+}
+
+std::wstring AppController::welcomeNoticeMessage() const {
+  std::string primary;
+  for (const char ch : config_.language) {
+    if (ch == '-' || ch == '_') break;
+    primary.push_back(static_cast<char>((ch >= 'A' && ch <= 'Z') ? ch - 'A' + 'a' : ch));
+  }
+  if (primary == "zh") return L"凭据已重置，请重新登录或添加 API Key";
+  if (primary == "ja") return L"認証情報をリセットしました。ログインするかAPIキーを追加してください。";
+  if (primary == "es") return L"Las credenciales se restablecieron. Inicie sesión o agregue una clave API para continuar.";
+  if (primary == "fr") return L"Les identifiants ont été réinitialisés. Connectez-vous ou ajoutez une clé API pour continuer.";
+  if (primary == "de") return L"Die Anmeldedaten wurden zurückgesetzt. Melden Sie sich an oder fügen Sie einen API-Schlüssel hinzu, um fortzufahren.";
+  if (primary == "ru") return L"Учетные данные сброшены. Войдите или добавьте ключ API, чтобы продолжить.";
+  if (primary == "pt") return L"As credenciais foram redefinidas. Faça login ou adicione uma chave API para continuar.";
+  return L"Credentials were reset. Sign in or add an API key to continue.";
+}
+
 void AppController::loadPersistedUiState() {
   const auto path = dsh_home_ / "storages" / "ui_chat_state.json";
   std::error_code ec;
@@ -705,6 +749,17 @@ void AppController::loadPersistedUiState() {
     }
     if (j.contains("voiceOnboardingSeen") && j["voiceOnboardingSeen"].is_boolean()) {
       voice_onboarding_seen_ = j["voiceOnboardingSeen"].get<bool>();
+    }
+    if (j.contains("welcomeNotice") && j["welcomeNotice"].is_string()) {
+      const auto notice = j["welcomeNotice"].get<std::string>();
+      welcome_notice_ = (notice == "credentials-reset") ? notice : std::string();
+    }
+    if (j.contains("pluginWorkspace") && j["pluginWorkspace"].is_object()) {
+      const auto& pw = j["pluginWorkspace"];
+      if (pw.contains("tab") && pw["tab"].is_string()) plugin_workspace_tab_ = pw["tab"].get<std::string>();
+      if (pw.contains("selection") && pw["selection"].is_string()) {
+        plugin_workspace_selection_ = pw["selection"].get<std::string>();
+      }
     }
     if (j.contains("drafts") && j["drafts"].is_object()) {
       for (const auto& [k, v] : j["drafts"].items()) {
@@ -740,6 +795,8 @@ void AppController::persistUiPrefsJsonAsync() {
   root["sessionPanelOrder"] = session_panel_section_order_;
   root["actionCardNoticeDismissed"] = action_card_notice_dismissed_;
   root["voiceOnboardingSeen"] = voice_onboarding_seen_;
+  root["welcomeNotice"] = welcome_notice_;
+  root["pluginWorkspace"] = {{"tab", plugin_workspace_tab_}, {"selection", plugin_workspace_selection_}};
   nlohmann::json drafts = nlohmann::json::object();
   for (const auto& [k, st] : session_drafts_) {
     nlohmann::json d = nlohmann::json::object();

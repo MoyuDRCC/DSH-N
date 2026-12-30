@@ -235,6 +235,15 @@ std::vector<llm::ToolSchema> ToolRegistry::schemasFor(const ToolActivationContex
   return out;
 }
 
+std::vector<std::string> ToolRegistry::registeredToolNames() const {
+  std::shared_lock lk(mu_);
+  std::vector<std::string> names;
+  names.reserve(tools_.size());
+  for (const auto& [name, tool] : tools_) names.push_back(name);
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
 std::optional<ToolPresentation> ToolRegistry::presentToolCall(std::string_view name,
                                                               const nlohmann::json& args,
                                                               std::string_view workspace_root) const {

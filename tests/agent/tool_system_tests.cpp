@@ -1,4 +1,7 @@
 #include "agent/agent_loop.h"
+#include "agent/exec_host_policy.h"
+#include "exec/ssh/ssh_session_pool.h"
+#include "exec/ssh/ssh_world.h"
 #include "agent/multi/team_service.h"
 #include "agent/multi/async_agents.h"
 #include "agent/goal_state.h"
@@ -297,6 +300,290 @@ void testToolBatchParallelismAndInvariants() {
   CHECK(tool_res_cnt == 3);
   CHECK(first_deferred_user_idx == SIZE_MAX);
   CHECK(mres.value().deferred_messages.size() == 1);
+
+  // ---- 扩展：远端世界克隆提权、host 作用域审批边界、change_host/list_host 与继承折叠 ----
+  {
+    using dsh::agent::exec_host_policy::ExecHost;
+    namespace ehp = dsh::agent::exec_host_policy;
+    const int64_t base_ts = 5000;
+
+    // 1) allowed 列表 schema 校验、损坏记录跳过、主机 cwd/当前选择折叠与旧坐标归一化
+    CHECK(!ehp::validateAllowedHosts({}).ok());
+    CHECK((!ehp::validateAllowedHosts({ExecHost::exec("A", "/srv/a"), ExecHost::exec("A", "/srv/b")}).ok()));
+    CHECK((!ehp::validateAllowedHosts({ExecHost::exec("", "/srv/a")}).ok()));
+    const std::vector<ExecHost> allow_ab = {ExecHost::local(), ExecHost::exec("A", "/srv/a"), ExecHost::exec("B", "/srv/b")};
+    std::vector<dsh::compat::SessionEvent> policy_evs;
+    policy_evs.push_back(ehp::makeAllowedHostsRecord(0, base_ts, allow_ab));
+    dsh::compat::SessionEvent bad_ev;
+    bad_ev.type = "plugin:exec-host-policy/allowed-hosts";
+    bad_ev.seq = 1;
+    bad_ev.time_ms = base_ts;
+    bad_ev.ignorable = true;
+    bad_ev.data = nlohmann::json::parse(R"({"hosts":[{"kind":"exec-host","id":"HACK","cwd":"/","extra":true}]})");
+    policy_evs.push_back(std::move(bad_ev));
+    const auto folded_ok = ehp::allowedForSession(policy_evs, tmp.path.string());
+    CHECK(ehp::sameHosts(folded_ok, allow_ab));
+    CHECK(ehp::holdsMachine(folded_ok, "A") && !ehp::holdsMachine(folded_ok, "HACK"));
+
+    dsh::compat::SessionEvent wr_ev;
+    wr_ev.type = "workspace-root/change";
+    wr_ev.data = {{"cwd", tmp.path.string()}, {"host", {{"id", "ssh://A"}, {"cwd", "ssh://A/srv/a/work"}}}};
+    policy_evs.push_back(wr_ev);
+    auto sel = ehp::selectedHostFromEvents(policy_evs, tmp.path.string());
+    CHECK(sel.has_value() && sel->first == "A" && sel->second == "/srv/a/work");
+    CHECK(ehp::foldHostCwds(policy_evs).at("A") == "/srv/a/work");
+    CHECK(ehp::lastLocalWorkspaceCwd(policy_evs, "ssh://A/") == tmp.path.string());
+    std::vector<dsh::compat::SessionEvent> before_switch(policy_evs.begin(), policy_evs.end() - 1);
+    CHECK(!ehp::selectedHostFromEvents(before_switch, tmp.path.string()).has_value());
+
+    // 2) SshWorld::cloneForSandboxMode（无网络构造，验证克隆不改原世界）
+    {
+      auto pool = std::make_shared<dsh::exec::ssh::SshSessionPool>(nullptr);
+      dsh::exec::ssh::SshWorld remote_w(pool, "hostA", "/srv/app", dsh::agent::SandboxMode::WorkspaceWrite);
+      auto cloned = remote_w.cloneForSandboxMode(dsh::agent::SandboxMode::DangerFullAccess);
+      CHECK(cloned != nullptr && cloned.get() != &remote_w);
+      CHECK(cloned->sandboxMode() == dsh::agent::SandboxMode::DangerFullAccess);
+      CHECK(remote_w.sandboxMode() == dsh::agent::SandboxMode::WorkspaceWrite);
+      CHECK(cloned->executionHostId() == "hostA" && cloned->executionHostRoot() == "/srv/app");
+      CHECK(cloned->isRemote());
+    }
+
+    // 3) 测试专用远端执行世界：记录 writeFile 调用时的 (host, mode)
+    struct FakeWrites {
+      std::mutex mu;
+      std::vector<std::pair<std::string, std::string>> log;
+    };
+    class FakeRemoteWorld final : public dsh::agent::IExecutionWorld {
+    public:
+      FakeRemoteWorld(std::string host, dsh::agent::SandboxMode m, std::shared_ptr<FakeWrites> ws)
+          : host_(std::move(host)), mode_(m), ws_(std::move(ws)) {}
+      std::string worldId() const override { return "ssh://" + host_; }
+      std::string workspaceRoot() const override { return "ssh://" + host_ + "/srv/" + host_; }
+      bool isRemote() const noexcept override { return true; }
+      std::string executionHostId() const override { return host_; }
+      std::string executionHostRoot() const override { return "/srv/" + host_; }
+      dsh::agent::SandboxMode sandboxMode() const override { return mode_; }
+      void setSandboxMode(dsh::agent::SandboxMode m) override { mode_ = m; }
+      std::shared_ptr<dsh::agent::IExecutionWorld> cloneForSandboxMode(dsh::agent::SandboxMode m) const override {
+        return std::make_shared<FakeRemoteWorld>(host_, m, ws_);
+      }
+      dsh::Result<std::string> resolveWorldPath(std::string_view raw, bool) const override {
+        return std::string(raw);
+      }
+      dsh::Result<std::filesystem::path> resolveWorkspacePath(std::string_view raw, bool) const override {
+        return std::filesystem::path(raw);
+      }
+      dsh::Result<dsh::agent::WorldFileStamp> statFile(std::string_view) override {
+        dsh::agent::WorldFileStamp st;
+        st.exists = true;
+        st.is_dir = true;
+        return st;
+      }
+      dsh::Result<dsh::agent::FsReadResult> readFile(const dsh::agent::FsReadRequest&) override { return dsh::agent::FsReadResult{}; }
+      dsh::Result<std::string> writeFile(const dsh::agent::FsWriteRequest&) override {
+        const std::string mode_name(dsh::agent::sandboxModeName(mode_));
+        std::scoped_lock lk(ws_->mu);
+        ws_->log.push_back({host_, mode_name});
+        return host_ + ":" + mode_name;
+      }
+      dsh::Result<dsh::agent::FsEditResult> editFile(const dsh::agent::FsEditRequest&) override { return dsh::agent::FsEditResult{}; }
+      dsh::Result<std::vector<dsh::agent::DirEntry>> listDir(std::string_view) override { return std::vector<dsh::agent::DirEntry>{}; }
+      dsh::Result<std::vector<dsh::agent::SearchMatch>> searchFiles(const dsh::agent::SearchRequest&, std::stop_token) override { return std::vector<dsh::agent::SearchMatch>{}; }
+      dsh::Result<dsh::agent::ProcessResult> runCommand(const dsh::agent::ProcessRequest&, std::stop_token) override { return dsh::agent::ProcessResult{}; }
+      dsh::Result<std::string> gitDiff(std::string_view, std::stop_token) override { return std::string{}; }
+    private:
+      std::string host_;
+      dsh::agent::SandboxMode mode_;
+      std::shared_ptr<FakeWrites> ws_;
+    };
+    class ProbeWriteTool final : public dsh::agent::ITool {
+    public:
+      dsh::llm::ToolSchema schema() const override {
+        return {"probe_write", "Write via current execution world", {{"type", "object"}}};
+      }
+      bool isMutating() const noexcept override { return true; }
+      dsh::agent::ToolResult execute(const nlohmann::json&, const dsh::agent::ToolExecutionContext& ctx) override {
+        if (!ctx.world) return {"no world", true};
+        dsh::agent::FsWriteRequest req;
+        req.path = "probe.txt";
+        req.content = "x";
+        auto r = ctx.world->writeFile(req);
+        return {r.ok() ? r.value() : r.error().message, !r.ok()};
+      }
+    };
+
+    auto ws_writes = std::make_shared<FakeWrites>();
+    auto worldA = std::make_shared<FakeRemoteWorld>("A", dsh::agent::SandboxMode::WorkspaceWrite, ws_writes);
+    auto worldB = std::make_shared<FakeRemoteWorld>("B", dsh::agent::SandboxMode::WorkspaceWrite, ws_writes);
+    auto local_w = std::make_shared<dsh::exec::LocalWorld>(tmp.path, dsh::agent::SandboxMode::WorkspaceWrite);
+    std::shared_ptr<dsh::agent::IExecutionWorld> bound = worldA;
+
+    auto store2 = std::make_shared<dsh::compat::SessionStore>(tmp.path / "mh_sessions");
+    auto att2 = std::make_shared<dsh::compat::AttachmentStore>(tmp.path / "mh_att");
+    auto creds2 = std::make_shared<dsh::compat::CredentialStore>(tmp.path);
+    auto http2 = std::shared_ptr<dsh::net::IHttpTransport>(dsh::net::createDefaultHttpTransport());
+    auto prov2 = std::make_shared<dsh::llm::ProviderRegistry>(http2, creds2);
+    auto smgr2 = std::make_shared<dsh::agent::SessionManager>(store2, prov2, nullptr, att2, bus, 4);
+    smgr2->setWorldResolver([&bound](std::string_view, std::string_view) { return bound; });
+    dsh::compat::SessionHeader hdr2;
+    hdr2.id = "mh-sess";
+    hdr2.created_at_ms = base_ts;
+    hdr2.cwd = tmp.path.string();
+    dsh::agent::AgentOptions opts2;
+    opts2.workspace_root = tmp.path.string();
+    opts2.world = worldA;
+    opts2.sandbox_mode = dsh::agent::SandboxMode::WorkspaceWrite;
+    opts2.approval_policy = "on-request";
+    auto live2 = smgr2->createAndAttach(hdr2, opts2).value();
+    const std::string local_root_str = tmp.path.string();
+    const auto writeAllowed = [&](std::vector<ExecHost> hosts) {
+      nlohmann::json arr = nlohmann::json::array();
+      for (const auto& h : hosts) {
+        if (h.kind == ExecHost::Kind::Local) arr.push_back({{"kind", "local"}});
+        else arr.push_back({{"kind", "exec-host"}, {"id", h.id}, {"cwd", h.cwd}});
+      }
+      live2->appendPluginEvent("exec-host-policy", "allowed-hosts", {{"hosts", std::move(arr)}});
+    };
+    writeAllowed(allow_ab);
+
+    auto multi_tools = std::make_shared<dsh::agent::ToolRegistry>();
+    dsh::exec::registerBuiltinTools(*multi_tools, local_w, http2, nullptr, smgr2);
+    multi_tools->registerTool(std::make_shared<ProbeWriteTool>());
+    const dsh::agent::ToolActivationContext act_mh{"standard", 0, false, false, false, {}, "mh-sess"};
+    CHECK(multi_tools->find("list_host")->isEnabled(act_mh));
+    CHECK(multi_tools->find("change_host")->isEnabled(act_mh));
+
+    dsh::agent::ToolExecutionContext direct_ctx;
+    direct_ctx.session_id = "mh-sess";
+    direct_ctx.workspace_root = local_root_str;
+    direct_ctx.world = worldA;
+    auto list_res = multi_tools->find("list_host")->execute(nlohmann::json::object(), direct_ctx);
+    CHECK(!list_res.is_error && list_res.output.find("\"local\"") != std::string::npos &&
+          list_res.output.find("\"A\"") != std::string::npos);
+
+    const size_t ev_before = live2->eventCount();
+    CHECK((multi_tools->find("change_host")->execute({{"host", "UNKNOWN"}}, direct_ctx).is_error));
+    CHECK((multi_tools->find("change_host")->execute({{"host", "local"}, {"cwd", "/x"}}, direct_ctx).is_error));
+    CHECK(live2->eventCount() == ev_before);
+
+    std::vector<dsh::compat::SessionEvent> menv_logged;
+    dsh::agent::BatchExecutionEnv menv;
+    menv.session = {"mh-sess", local_root_str, 0, false};
+    menv.execution_mode = dsh::agent::ToolExecutionMode::Native;
+    menv.ptc_runtime = multi_tools->ptcRuntime().get();
+    menv.tools = multi_tools.get();
+    menv.bus = bus.get();
+    menv.sandbox_mode = dsh::agent::SandboxMode::WorkspaceWrite;
+    menv.approval_policy = "on-request";
+    int approvals = 0;
+    menv.approval_cb = [&approvals](const dsh::agent::ToolPreExecuteContext&, std::string&) {
+      ++approvals;
+      return true;
+    };
+    menv.resolve_world = [&]() -> std::shared_ptr<dsh::agent::IExecutionWorld> { return bound; };
+    menv.resolve_host_world = [worldA, worldB, local_w](std::optional<std::string_view> hid, std::string_view)
+        -> std::shared_ptr<dsh::agent::IExecutionWorld> {
+      if (!hid.has_value() || *hid == "local") return local_w;
+      if (*hid == "A") return worldA;
+      if (*hid == "B") return worldB;
+      return nullptr;
+    };
+    menv.bind_host_world = [&bound, tmp_path = tmp.path, ws_writes](std::optional<std::string_view> hid, std::string_view)
+        -> dsh::Result<std::shared_ptr<dsh::agent::IExecutionWorld>> {
+      if (!hid.has_value() || *hid == "local") {
+        bound = std::make_shared<dsh::exec::LocalWorld>(tmp_path, dsh::agent::SandboxMode::WorkspaceWrite);
+      } else {
+        bound = std::make_shared<FakeRemoteWorld>(std::string(*hid), dsh::agent::SandboxMode::WorkspaceWrite, ws_writes);
+      }
+      return bound;
+    };
+    menv.host_denial = [live2, local_root_str](std::optional<std::string_view> hid) -> std::optional<std::string> {
+      std::vector<ExecHost> allowed;
+      live2->withEventsRead([&](const auto& evs) { allowed = ehp::allowedForSession(evs, local_root_str); });
+      if (ehp::holdsMachine(allowed, hid)) return std::nullopt;
+      return ehp::hostNotAllowedMessage(allowed, hid, allowed.size() > 1 ? "Select one with change_host." : "");
+    };
+    menv.append_event = [live2, &menv_logged](dsh::compat::SessionEvent ev) -> dsh::Result<dsh::compat::SessionSeq> {
+      if (ev.type == "workspace-root/change") {
+        auto r = live2->appendDomainEvent("workspace-root/change", ev.data);
+        if (!r) return r.error();
+        return live2->nextSeq();
+      }
+      ev.seq = static_cast<dsh::compat::SessionSeq>(100000 + menv_logged.size());
+      menv_logged.push_back(std::move(ev));
+      return menv_logged.back().seq;
+    };
+
+    const auto lastResultFor = [&menv_logged](std::string_view call_id) -> const dsh::compat::SessionEvent* {
+      for (auto it = menv_logged.rbegin(); it != menv_logged.rend(); ++it) {
+        if (it->type == "tool/result" && it->data.value("message", nlohmann::json::object()).value("toolCallId", std::string{}) == call_id) return &*it;
+      }
+      return nullptr;
+    };
+    const auto runBatchCall = [&](std::string_view call_id, std::string_view tool_name, nlohmann::json args, dsh::agent::ToolExecutionMode mode) -> bool {
+      dsh::llm::ContentBlock blk;
+      blk.type = dsh::llm::ContentBlock::Type::ToolCall;
+      blk.tool_call_id = std::string(call_id);
+      blk.tool_name = std::string(tool_name);
+      blk.tool_arguments = args.dump();
+      menv.execution_mode = mode;
+      auto r = dsh::agent::executeToolBatch({blk}, menv);
+      return r.ok();
+    };
+
+    // 4a) allowed 列表移除当前主机 A：调用立即 HOST_NOT_ALLOWED、审批 0、无写副作用
+    writeAllowed({ExecHost::local()});
+    bound = worldA;
+    size_t log_size_before = ws_writes->log.size();
+    CHECK(runBatchCall("mh_deny", "probe_write", nlohmann::json::object(), dsh::agent::ToolExecutionMode::Native));
+    if (const auto* ev = lastResultFor("mh_deny")) {
+      CHECK(ev->data.value("error", nlohmann::json::object()).value("code", std::string{}) == "HOST_NOT_ALLOWED");
+    } else {
+      CHECK(false);
+    }
+    CHECK(approvals == 0 && ws_writes->log.size() == log_size_before);
+
+    // 4b) 恢复 allowed=[local,A,B]：A 上的 run_code 提权被克隆到远端世界 A，内层写不额外审批，原会话世界不变
+    writeAllowed(allow_ab);
+    CHECK(runBatchCall("mh_rc1", "run_code",
+                       nlohmann::json({{"code", "inspect(await tools.probe_write({}));"},
+                        {"description", "escalated remote A"},
+                        {"sandbox_permissions", "danger-full-access"},
+                        {"justification", "exercise remote clone"}}),
+                       dsh::agent::ToolExecutionMode::Ptc));
+    CHECK(ws_writes->log.size() == log_size_before + 1);
+    CHECK(!ws_writes->log.empty() && ws_writes->log.back().first == "A" && ws_writes->log.back().second == "danger-full-access");
+    CHECK(worldA->sandboxMode() == dsh::agent::SandboxMode::WorkspaceWrite);
+    CHECK(approvals == 1);
+
+    // 4c) 程序内 change_host("B") deferred：持久选择与事件记录到 B，当前程序内写仍在 A 的提权克隆上执行；
+    //     下一次根调用切到 B，模式为 B 自身的 WorkspaceWrite 并重新走审批（A 的一次性提权绝不外溢到 B）。
+    CHECK(runBatchCall("mh_rc2", "run_code",
+                       nlohmann::json({{"code", "await tools.change_host({host: 'B'}); inspect(await tools.probe_write({}));"},
+                        {"description", "change host deferred"},
+                        {"sandbox_permissions", "danger-full-access"},
+                        {"justification", "exercise deferred change_host"}}),
+                       dsh::agent::ToolExecutionMode::Ptc));
+    CHECK(bound->executionHostId() == "B");
+    CHECK(!ws_writes->log.empty() && ws_writes->log.back().first == "A" && ws_writes->log.back().second == "danger-full-access");
+    CHECK(approvals == 2);  // 第二次外层 run_code 自身获批一次
+    CHECK(runBatchCall("mh_root_b", "probe_write", nlohmann::json::object(), dsh::agent::ToolExecutionMode::Native));
+    CHECK(!ws_writes->log.empty() && ws_writes->log.back().first == "B" && ws_writes->log.back().second == "workspace-write");
+    CHECK(approvals == 3);  // B 上的写工具重新独立审批
+
+    // 4d) 当前主机不在 allowed 且 allowed>1 时拒绝文本带 change_host 提示；切回 local 后恢复本地世界
+    writeAllowed({ExecHost::local()});
+    CHECK(runBatchCall("mh_deny_b", "probe_write", nlohmann::json::object(), dsh::agent::ToolExecutionMode::Native));
+    if (const auto* ev = lastResultFor("mh_deny_b")) {
+      CHECK(ev->data.value("error", nlohmann::json::object()).value("code", std::string{}) == "HOST_NOT_ALLOWED");
+    } else {
+      CHECK(false);
+    }
+    writeAllowed(allow_ab);
+    CHECK(runBatchCall("mh_back_local", "change_host", {{"host", "local"}}, dsh::agent::ToolExecutionMode::Native));
+    CHECK(bound->executionHostId().empty());
+    CHECK(!ehp::selectedHostFromEvents(live2->eventsSnapshot(), local_root_str).has_value());
+  }
 }
 
 // 3) 验证 ObservedFileTracker CAS、CRLF 多行编辑保真、超长单行读取、apply_patch 两阶段原子性与增强 Glob/Grep/.gitignore

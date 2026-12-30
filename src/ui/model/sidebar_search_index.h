@@ -10,7 +10,7 @@ namespace dsh::ui {
 
 constexpr size_t kSidebarSearchResultLimit = 50;
 
-// 侧栏搜索单条命中项（本地 4 档模糊评分或异步全文摘要命中）
+// 侧栏搜索单条命中项（本地元数据层级命中或异步全文 provider 命中）
 struct SidebarSearchHit {
   size_t session_index = 0;
   double score = 0.0;
@@ -23,14 +23,16 @@ struct SidebarSearchResultSet {
   bool has_more = false;
 };
 
-// 归一化搜索宽字符串（Unicode 大小写折叠 + 全角转半角，跨本地模糊与全文检索共享）
+// 归一化搜索宽字符串（供搜索输入清理等既有调用方复用）
 std::wstring normalizeSearchTextWide(std::wstring_view sv);
 
-// 空白分词并归一化，用于多词 AND 匹配
+// 空白分词并归一化
 std::vector<std::wstring> tokenizeSearchQueryWide(std::wstring_view query);
 
-// 按多词 AND 语义执行 4 档本地评分（前缀 > 子串 > 词首模糊 > Session ID 子串），
-// 去重合并异步全文检索命中并按 limit 截断。
+// 按上游 tree.ts local tier 规则排序：
+// 1) TextSearchIndex 全词 AND 召回（fuzzy title/label 4/3/2+bonus，substring id 1）后分 literal(phrases→words)/partial/fuzzy；
+// 2) 合并顺序为 local literal → 远程 provider 序命中 → local partial → local fuzzy，按会话 id 去重并截断 limit；
+// 3) hasMore = remote_has_more || 去重后候选数 > limit。
 SidebarSearchResultSet rankSidebarSearchMatches(
     const std::vector<SessionListRow>& sessions,
     std::wstring_view query,

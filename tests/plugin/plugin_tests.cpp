@@ -488,6 +488,7 @@ void testAllRemainingPluginsAndBundleLoader() {
   CHECK(tl_svc->snapshot()->by_session.at("sess-cold-restored").overall_percent == 100);
 
   // 子智能体审批策略固定为 never，越权 require_escalated 确定性拒绝且绝不触发父级交互审批弹窗
+  h.worlds->setDefaultSandboxMode(dsh::agent::SandboxMode::WorkspaceWrite);
   int inherited_approvals = 0;
   loop->setApprovalCallback([&](const dsh::agent::ToolPreExecuteContext&, std::string&) {
     ++inherited_approvals;
@@ -538,6 +539,7 @@ void testAllRemainingPluginsAndBundleLoader() {
   CHECK(loop->runPendingTurns().ok() && saw_denied_notice);
   CHECK(inherited_approvals == 0);
   CHECK(!std::filesystem::exists(h.tmp.path / "workspace" / "child_wrote.txt"));
+  h.worlds->setDefaultSandboxMode(dsh::agent::SandboxMode::DangerFullAccess);
 
   // 4c) 测试持久终端跨命令保持工作目录及会话销毁自动回收
   const auto sub_dir = h.tmp.path / "workspace" / "nested_dir";
@@ -824,7 +826,10 @@ void testSessionSearchTextAndServiceContract() {
     add("s3", outside, 3000, std::move(s3));
   };
   seed(store, ws, other);
-  SessionSearchService service(store);
+  SessionSearchServiceConfig memory_cfg;
+  memory_cfg.persist_index = false;
+  memory_cfg.preheat_on_start = false;
+  SessionSearchService service(store, memory_cfg);
   const auto caps = service.capabilities();
   CHECK(caps.enabled && caps.max_limit == 100 && caps.indexed_fields.size() == 5);
   SessionSearchQuery query;
@@ -1020,6 +1025,189 @@ void testSessionSearchTextAndServiceContract() {
   }
 }
 
+// 8) sessionSearch 持久化索引（R-11）与深层长路径会话创建（R-28）。
+void testSessionSearchPersistenceAndLongPaths() {
+  using namespace dsh::compat;
+  TempDir tmp;
+  auto store = std::make_shared<SessionStore>(tmp.path / "sessions");
+  const std::string ws = dsh::utf::wideToUtf8((tmp.path / "ws").wstring());
+  auto mk = [](const char* type, uint64_t seq, int64_t time_ms, nlohmann::json data) {
+    SessionEvent ev; ev.type = type; ev.seq = seq; ev.time_ms = time_ms; ev.data = std::move(data); ev.surface_op = true; return ev;
+  };
+  auto promptEv = [&](uint64_t seq, const std::string& text) {
+    return mk("user/message", seq, 1000 + static_cast<int64_t>(seq),
+              {{"source", {{"kind", "user"}}}, {"content", nlohmann::json::array({{{"type", "text"}, {"text", text}}})}});
+  };
+  auto addSession = [&](const std::string& id, const std::vector<SessionEvent>& evs, std::optional<std::string> parent = std::nullopt) {
+    SessionHeader hdr; hdr.id = id; hdr.cwd = ws; hdr.created_at_ms = 1000; hdr.parent_session = std::move(parent);
+    auto res = store->createSession(hdr, evs);
+    CHECK(res.ok());
+    if (res) res.value().close();
+  };
+  addSession("p1", {mk("session/title", 0, 900, {{"title", "Zephyr 会话搜索指南"}}), promptEv(1, "alpha zephyr 会话搜索 guide")});
+  addSession("p2", {mk("session/title", 0, 901, {{"title", "Beta notes"}}), promptEv(1, "beta quasar content")});
+  addSession("p3", {mk("session/title", 0, 902, {{"title", "Gamma notes"}}), promptEv(1, "gamma ordinary content")});
+
+  SessionSearchServiceConfig mem_cfg;
+  mem_cfg.persist_index = false;
+  mem_cfg.preheat_on_start = false;
+  SessionSearchService mem_service(store, mem_cfg);
+
+  SessionSearchServiceConfig persist_cfg;
+  persist_cfg.persist_index = true;
+  persist_cfg.preheat_on_start = false;
+  persist_cfg.build_sessions = 1;  // 每次切片 1 个：重启后首次即 complete 可证明命中了 SQLite 而非新算切片。
+  SessionSearchQuery q; q.query = "zephyr";
+  SessionSearchQuery app_q; app_q.query = "uniqueAppendedToken";
+
+  {
+    SessionSearchService svc(store, persist_cfg);
+    const auto info = svc.storageInfo();
+    CHECK(info.persist_enabled && info.has_fts5_trigram && info.sqlite_version >= 3034000);
+    CHECK(info.db_path.parent_path() == tmp.path / "dsh-native" / "cache" / "session-search");
+
+    SessionSearchResult res;
+    SessionSearchOptions opt;
+    bool cont = false;
+    for (int guard = 0; guard < 20; ++guard) {
+      opt.continuation = cont;
+      auto r = svc.search(q, opt);
+      CHECK(r.ok());
+      if (!r) return;
+      res = r.value();
+      if (res.complete) break;
+      CHECK(res.progress.has_value() && res.progress->state == SessionSearchProgress::State::Indexing);
+      cont = true;
+    }
+    CHECK(res.complete);
+    auto mem_ref = mem_service.search(q);
+    SessionSearchOptions next;
+    next.continuation = true;
+    for (int i = 0; i < 3 && mem_ref && !mem_ref.value().complete; ++i) {
+      mem_ref = mem_service.search(q, next);
+    }
+    CHECK(mem_ref.ok() && mem_ref.value().complete && res.items.size() == mem_ref.value().items.size());
+
+    SessionSearchQuery cjk_q; cjk_q.query = "会话";
+    auto cjk = svc.search(cjk_q);
+    CHECK(cjk.ok() && cjk.value().items.size() == 1 && cjk.value().items[0].session_id == "p1");
+    SessionSearchQuery short_q; short_q.query = "ze";
+    auto short_res = svc.search(short_q);
+    CHECK(short_res.ok() && short_res.value().items.size() == 1 && short_res.value().items[0].session_id == "p1");
+
+    auto snap1 = store->statSession("p1");
+    CHECK(snap1.ok() && snap1.value().has_value());
+    if (snap1 && snap1.value().has_value()) {
+      auto w = store->openForWrite((*snap1.value()).log_path);
+      CHECK(w.ok());
+      if (w) { CHECK(w.value().appendEvents({promptEv(2, "uniqueAppendedToken here")}).ok()); w.value().close(); }
+    }
+    auto app_res = svc.search(app_q);
+    CHECK(app_res.ok() && app_res.value().items.size() == 1 && app_res.value().items[0].session_id == "p1");
+    auto full1 = store->readSessionById(ws, "p1");
+    CHECK(full1.ok());
+    if (full1) {
+      addSession("p1-fork", full1.value().events, "p1");
+      auto fork_res = svc.search(app_q);
+      CHECK(fork_res.ok() && fork_res.value().items.size() == 2);
+    }
+    auto resv = store->reserveDeletion("p2");
+    CHECK(resv.ok());
+    if (resv) CHECK(resv.value().deleteHistory().ok());
+    SessionSearchQuery del_q; del_q.query = "quasar";
+    auto del_res = svc.search(del_q);
+    CHECK(del_res.ok() && del_res.value().items.empty());
+    svc.close();
+  }
+
+  // 重启后：revision 与 SQLite 一致的全部会话直接命中持久化索引，首次非续片查询即 complete。
+  auto store2 = std::make_shared<SessionStore>(tmp.path / "sessions");
+  std::filesystem::path db_file;
+  {
+    SessionSearchService svc2(store2, persist_cfg);
+    db_file = svc2.storageInfo().db_path;
+    CHECK(std::filesystem::exists(db_file));
+    auto warm = svc2.search(app_q);
+    CHECK(warm.ok() && warm.value().complete && warm.value().items.size() == 2);
+    auto warm_z = svc2.search(q);
+    CHECK(warm_z.ok() && warm_z.value().complete && warm_z.value().items.size() == 2);  // p1 与 fork 子会话 p1-fork
+    svc2.close();
+  }
+
+  // 损坏索引文件：打开时自动删除重建，搜索仍返回完整正确结果。
+  {
+    CHECK(!db_file.empty() && std::filesystem::exists(db_file));
+    std::ofstream out(db_file, std::ios::binary | std::ios::trunc);
+    const std::string junk(2048, 'X');
+    out.write(junk.data(), static_cast<std::streamsize>(junk.size()));
+    out.close();
+    auto reopened = std::make_shared<SessionStore>(tmp.path / "sessions");
+    SessionSearchService svc3(reopened, persist_cfg);
+    CHECK(svc3.storageInfo().persist_enabled);
+    SessionSearchOptions opt;
+    SessionSearchResult res;
+    bool cont = false;
+    for (int guard = 0; guard < 20; ++guard) {
+      opt.continuation = cont;
+      auto r = svc3.search(app_q, opt);
+      CHECK(r.ok());
+      if (!r) break;
+      res = r.value();
+      if (res.complete) break;
+      cont = true;
+    }
+    CHECK(res.complete && res.items.size() == 2);
+    svc3.close();
+  }
+
+  // 后台预热：不主动续片驱动，预热线程落盘后非续片查询转 complete。
+  {
+    SessionSearchServiceConfig pre_cfg;
+    pre_cfg.persist_index = true;
+    pre_cfg.preheat_on_start = true;
+    pre_cfg.preheat_batch = 8;
+    auto reopened = std::make_shared<SessionStore>(tmp.path / "sessions");
+    SessionSearchService svc4(reopened, pre_cfg);
+    bool settled = false;
+    for (int i = 0; i < 60 && !settled; ++i) {
+      auto r = svc4.search(q);
+      CHECK(r.ok());
+      if (r && r.value().complete) settled = true;
+      else std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    CHECK(settled);
+    svc4.close();
+  }
+
+  // R-28：深层 TEMP（会话日志全路径 >260）下创建/追加/检索会话不报错。
+  {
+    std::filesystem::path deep = std::filesystem::temp_directory_path() / "dsh_r28_plugin_session";
+    while (deep.wstring().size() < 195) deep /= std::filesystem::path(std::wstring(32, L'd'));
+    std::error_code ec;
+    std::filesystem::create_directories(dsh::compat::toNativeLongPath(deep), ec);
+    CHECK(!ec);
+    {
+      SessionStore deep_store(deep / "sessions");
+      SessionHeader hdr; hdr.id = "deep-temp-session"; hdr.cwd = ws; hdr.created_at_ms = 5000;
+      auto created = deep_store.createSession(hdr, {promptEv(0, "deepPathSearchNeedle")});
+      CHECK(created.ok());
+      if (created) {
+        CHECK(created.value().logPath().wstring().size() >= 260);
+        created.value().close();
+      }
+      auto shared_deep = std::make_shared<SessionStore>(deep / "sessions");
+      SessionSearchServiceConfig deep_cfg;
+      deep_cfg.persist_index = false; deep_cfg.preheat_on_start = false;
+      SessionSearchService deep_svc(shared_deep, deep_cfg);
+      SessionSearchQuery dq; dq.query = "deepPathSearchNeedle";
+      auto dr = deep_svc.search(dq);
+      CHECK(dr.ok() && dr.value().items.size() == 1 && dr.value().items[0].session_id == "deep-temp-session");
+      deep_svc.close();
+    }
+    std::filesystem::remove_all(dsh::compat::toNativeLongPath(std::filesystem::temp_directory_path() / "dsh_r28_plugin_session"), ec);
+  }
+}
+
 // 设置导航宿主 API：按 section 转发到宿主设置入口，并沿设置入口的 host_ui 能力门鉴权。
 class StubHostSettingsActions final : public dsh::plugin::ExternalPluginHostActions {
 public:
@@ -1090,6 +1278,8 @@ int main() {
     testRetiredFieldsOnlyBlockActivePlugins();
     std::cout << "[6/6] testSessionSearchTextAndServiceContract..." << std::endl;
     testSessionSearchTextAndServiceContract();
+    std::cout << "[6b/6] testSessionSearchPersistenceAndLongPaths..." << std::endl;
+    testSessionSearchPersistenceAndLongPaths();
     std::cout << "[7/7] testHostSettingsOpenApiAndGate..." << std::endl;
     testHostSettingsOpenApiAndGate();
   } catch (const std::exception& ex) {

@@ -25,10 +25,11 @@ set(DSH_EXEC_SOURCES
   runtime/job_manager.cpp
   runtime/persistent_shell.cpp
   ptc/qjs_value_bridge.cpp
-  ptc/qjs_ts_compiler.cpp
   ptc/ptc_js_runtime.cpp
-  "${PTC_COMPILER_EMBEDDED_CPP}"
+  ptc/ptc_ipc_channel.cpp
+  ptc/ptc_worker_client.cpp
   tools/builtin_tools.cpp
+  tools/host_tools.cpp
   tools/fs_search_tools.cpp
   tools/shell_job_tools.cpp
   tools/web_fetch_tool.cpp
@@ -80,3 +81,15 @@ target_link_libraries(dsh_exec
 if (WIN32)
   target_link_libraries(dsh_exec PRIVATE advapi32 gdi32)
 endif()
+
+# PTC 独立 worker 进程（仅 QuickJS + JSON，不链接 agent/UI；随 dsh_exec 依赖一起构建）
+add_executable(dsh_ptc_worker
+  ptc/worker/ptc_worker_main.cpp
+  ptc/worker/ptc_worker_session.cpp
+  ptc/ptc_ipc_channel.cpp
+  ptc/qjs_value_bridge.cpp
+  ptc/qjs_ts_compiler.cpp
+  "${PTC_COMPILER_EMBEDDED_CPP}")
+target_include_directories(dsh_ptc_worker PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_link_libraries(dsh_ptc_worker PRIVATE dsh::quickjs dsh::json dsh_compile_flags)
+add_dependencies(dsh_exec dsh_ptc_worker)

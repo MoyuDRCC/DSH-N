@@ -600,26 +600,13 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
   const bool show_connectors_tab = ctrl->pluginManager().isActive("connectors");
   const bool show_market_tab = ctrl->pluginManager().isActive("plugin-market");
 
-  // 依据已保存的选择键恢复初始子路由（选择键跨页面保留；失效选择在下面按当前清单校验回退）。
-  auto initial_route_for_selection = [](std::string_view key) -> PluginViewRoute {
-    PluginViewRoute r;
-    if (key.starts_with(kPluginWorkspaceSelectionPackagePrefix)) {
-      r.kind = PluginViewRoute::Kind::PackageDetail;
-      r.target_id = pluginWorkspaceKeyTarget(key, kPluginWorkspaceSelectionPackagePrefix);
-    } else if (key.starts_with(kPluginWorkspaceSelectionConnectorPrefix)) {
-      r.kind = PluginViewRoute::Kind::ConnectorPreview;
-      r.target_id = pluginWorkspaceKeyTarget(key, kPluginWorkspaceSelectionConnectorPrefix);
-      r.return_tab = "connectors";
-    } else if (key.starts_with(kPluginWorkspaceSelectionCustomPrefix)) {
-      r.kind = PluginViewRoute::Kind::CustomServerDetail;
-      r.target_id = pluginWorkspaceKeyTarget(key, kPluginWorkspaceSelectionCustomPrefix);
-      r.return_tab = "connectors";
-    }
-    return r;
-  };
 
-  auto route = el::ui::UseState(initial_route_for_selection(ctrl->pluginWorkspaceSelection()));
-  auto active_tab = el::ui::UseState(resolvePluginWorkspaceTab(ctrl->pluginWorkspaceTab(), show_market_tab));
+  const auto third_party_tabs = collectPluginsContributedTabItems(ctrl->isEnglish());
+  std::vector<std::string> third_party_tab_keys;
+  for (const auto& t : third_party_tabs) third_party_tab_keys.push_back(t.first);
+  auto route = el::ui::UseState(initialPluginWorkspaceRouteForSelection(ctrl->pluginWorkspaceSelection()));
+  auto active_tab = el::ui::UseState(resolvePluginWorkspaceTab(ctrl->pluginWorkspaceTab(), show_market_tab, third_party_tab_keys));
+  auto expanded_groups = el::ui::UseState(std::vector<std::string>{});
   auto selected_key = el::ui::UseState(ctrl->pluginWorkspaceSelection());
   auto workspace_search = el::ui::UseState(ctrl->pluginWorkspaceSearch());
   auto header_scroll_y = el::ui::UseState<float>(0.f);
@@ -672,15 +659,9 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
       const auto info = ctrl->pluginManager().getPluginInfo(focus_id);
       if (info.has_value() && !info->manifest.hidden_from_manager) {
         if (info->manifest.official_connector && !info->installed) {
-          if (show_connectors_tab) {
-            active_tab.set("installed");
-            selected_key.set(pluginWorkspaceConnectorSelectionKey(focus_id));
-            route.set({PluginViewRoute::Kind::ConnectorPreview, focus_id, false, "connectors"});
-          } else {
-            active_tab.set("installed");
-            selected_key.set("");
-            route.set({PluginViewRoute::Kind::List, {}, false, {}});
-          }
+          active_tab.set("installed");
+          selected_key.set(show_connectors_tab ? pluginWorkspaceConnectorSelectionKey(focus_id) : std::string{});
+          route.set({PluginViewRoute::Kind::List, {}, false, {}});
         } else {
           active_tab.set("installed");
           openPackageDetail(focus_id, false, {});
@@ -720,27 +701,23 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
   }
 
   // 标签页停用或旧「连接器」页返回：连接器并入已安装工作区后，回退到已安装标签并恢复 Connectors 分区；发现停用回退已安装。
-  if (!show_market_tab && active_tab.peek() == "discover") {
+  if (active_tab.peek() == "connectors") {
     active_tab.set("installed");
     header_scroll_y.set(0.f);
-    if (route.peek().kind == PluginViewRoute::Kind::MarketDetail) route.set({PluginViewRoute::Kind::List, {}, false, {}});
-    selected_key.set("");
-  }
-  if (show_connectors_tab && active_tab.peek() == "connectors") {
-    active_tab.set("installed");
-    header_scroll_y.set(0.f);
+    selected_key.set(show_connectors_tab ? pluginWorkspaceConnectorsSectionKey() : std::string{});
     const auto k = route.peek().kind;
     if (k == PluginViewRoute::Kind::ConnectorPreview || k == PluginViewRoute::Kind::CustomServerDetail) {
       route.set({PluginViewRoute::Kind::List, {}, false, {}});
     }
-    selected_key.set(pluginWorkspaceConnectorsSectionKey());
-  } else if (!show_connectors_tab && active_tab.peek() == "connectors") {
-    active_tab.set("installed");
-    header_scroll_y.set(0.f);
-    selected_key.set("");
-    const auto k = route.peek().kind;
-    if (k == PluginViewRoute::Kind::ConnectorPreview || k == PluginViewRoute::Kind::CustomServerDetail) {
-      route.set({PluginViewRoute::Kind::List, {}, false, {}});
+  } else {
+    const std::string resolved_tab = resolvePluginWorkspaceTab(active_tab.peek(), show_market_tab, third_party_tab_keys);
+    if (resolved_tab != active_tab.peek()) {
+      active_tab.set(resolved_tab);
+      header_scroll_y.set(0.f);
+      const auto k = route.peek().kind;
+      if (k == PluginViewRoute::Kind::MarketDetail || k == PluginViewRoute::Kind::ConnectorPreview) {
+        route.set({PluginViewRoute::Kind::List, {}, false, {}});
+      }
     }
   }
 
@@ -761,12 +738,21 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
     if (cur_route.kind == PluginViewRoute::Kind::PackageDetail || cur_route.kind == PluginViewRoute::Kind::RowDetail) {
       // 从「更多」进入的未固定可选插件不在左侧分组中，不强制选中；返回时由 More 路由清理选择。
       if (cur_route.kind == PluginViewRoute::Kind::PackageDetail && cur_route.from_more) selected_key.set("");
+      else if (show_connectors_tab && open_pkg && open_pkg->manifest.official_connector) selected_key.set(pluginWorkspaceConnectorSelectionKey(cur_route.target_id));
       else selected_key.set(pluginWorkspacePackageSelectionKey(cur_route.target_id));
     } else if (cur_route.kind == PluginViewRoute::Kind::ConnectorPreview) {
       selected_key.set(pluginWorkspaceConnectorSelectionKey(cur_route.target_id));
     } else if (cur_route.kind == PluginViewRoute::Kind::CustomServerDetail && !cur_route.target_id.empty()) {
       selected_key.set(pluginWorkspaceCustomSelectionKey(cur_route.target_id));
-    } else if (cur_route.kind == PluginViewRoute::Kind::List && !pluginWorkspaceSelectionIsSection(selected_key.peek())) { selected_key.set("");
+    } else if (cur_route.kind == PluginViewRoute::Kind::List) {
+      std::string sel = selected_key.peek();
+      // 官方连接器从完整配置详情返回时规范回连接器分区详情键
+      if (show_connectors_tab && sel.starts_with(kPluginWorkspaceSelectionPackagePrefix)) {
+        const auto info = ctrl->pluginManager().getPluginInfo(pluginWorkspaceKeyTarget(sel, kPluginWorkspaceSelectionPackagePrefix));
+        if (info.has_value() && info->manifest.official_connector) sel = pluginWorkspaceConnectorSelectionKey(info->manifest.id);
+      }
+      if (!pluginWorkspaceSelectionIsSection(sel) && !pluginWorkspaceSelectionIsConnectorDetail(sel)) sel.clear();
+      selected_key.set(std::move(sel));
     } else if (cur_route.kind == PluginViewRoute::Kind::More) {
       selected_key.set("");
     }
@@ -796,34 +782,34 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
                     });
 
   // 离开含预览图页面时立即释放 2× PNG 缓存，保护 ImageStore 32 MiB 共享预算
-  const bool preview_route_active =
-      (cur_route.kind == PluginViewRoute::Kind::ConnectorPreview ||
-       (cur_route.kind == PluginViewRoute::Kind::PackageDetail && open_pkg && hasConnectorPreviewImage(open_pkg->manifest.id)));
+  const bool conn_detail_preview = on_installed && selected_key.get().starts_with(kPluginWorkspaceSelectionConnectorPrefix) &&
+      hasConnectorPreviewImage(pluginWorkspaceKeyTarget(selected_key.get(), kPluginWorkspaceSelectionConnectorPrefix));
+  const bool preview_route_active = (cur_route.kind == PluginViewRoute::Kind::ConnectorPreview || conn_detail_preview ||
+      (cur_route.kind == PluginViewRoute::Kind::PackageDetail && open_pkg && hasConnectorPreviewImage(open_pkg->manifest.id)));
   el::ui::UseEffect(preview_route_active ? 1u : 0u, [preview_route_active]() {
     if (!preview_route_active) releaseAllConnectorPreviewImages();
   });
 
   auto backToConnectorsList = [route, active_tab, selected_key, show_connectors_tab]() mutable {
-    if (!active_tab.valid() || !route.valid()) return;
-    active_tab.set("installed");
+    if (active_tab.valid()) active_tab.set("installed");
     selected_key.set(show_connectors_tab ? pluginWorkspaceConnectorsSectionKey() : std::string{});
-    route.set({PluginViewRoute::Kind::List, {}, false, {}});
+    if (route.valid()) route.set({PluginViewRoute::Kind::List, {}, false, {}});
+  };
+  auto select_overview_key = [route, selected_key](const std::string& key) mutable {
+    selected_key.set(key); route.set({PluginViewRoute::Kind::List, {}, false, {}});
+  };
+  auto select_connector_overview = [select_overview_key](const std::string& id) mutable {
+    select_overview_key(pluginWorkspaceConnectorSelectionKey(id));
   };
 
   PluginWorkspaceNavCallbacks nav_callbacks;
-  nav_callbacks.on_select = [openPackageDetail, route, selected_key, show_connectors_tab](const PluginWorkspaceEntry& entry) mutable {
-    const bool from_connectors = entry.kind == PluginWorkspaceEntryKind::OfficialConnector && show_connectors_tab;
-    if (entry.key.starts_with(kPluginWorkspaceSelectionPackagePrefix)) {
-      openPackageDetail(pluginWorkspaceKeyTarget(entry.key, kPluginWorkspaceSelectionPackagePrefix), false,
-                        from_connectors ? std::string{"connectors"} : std::string{});
-    } else if (entry.key.starts_with(kPluginWorkspaceSelectionConnectorPrefix)) {
+  nav_callbacks.on_select = [openPackageDetail, route, selected_key](const PluginWorkspaceEntry& entry) mutable {
+    // Connectors 分区条目点击进入右侧统一 section 详情；其余已安装包进入原插件详情页
+    if (pluginWorkspaceSelectionIsConnectorDetail(entry.key)) {
       selected_key.set(entry.key);
-      route.set({PluginViewRoute::Kind::ConnectorPreview,
-                 pluginWorkspaceKeyTarget(entry.key, kPluginWorkspaceSelectionConnectorPrefix), false, "connectors"});
-    } else if (entry.key.starts_with(kPluginWorkspaceSelectionCustomPrefix)) {
-      const std::string row_id = pluginWorkspaceKeyTarget(entry.key, kPluginWorkspaceSelectionCustomPrefix);
-      selected_key.set(row_id.empty() ? std::string{} : entry.key);
-      route.set({PluginViewRoute::Kind::CustomServerDetail, row_id, false, "connectors"});
+      route.set({PluginViewRoute::Kind::List, {}, false, {}});
+    } else if (entry.key.starts_with(kPluginWorkspaceSelectionPackagePrefix)) {
+      openPackageDetail(pluginWorkspaceKeyTarget(entry.key, kPluginWorkspaceSelectionPackagePrefix), false, {});
     }
   };
   nav_callbacks.on_open_more = [route, selected_key]() mutable {
@@ -835,6 +821,14 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
     route.set({PluginViewRoute::Kind::CustomServerDetail, {}, false, "connectors"});
   };
   nav_callbacks.on_import_connectors = [ctrl]() { ctrl->setMcpImportModalOpen(true); };
+  // 分组展开态仅存视图内存，不写配置或磁盘
+  nav_callbacks.is_group_expanded = [expanded_groups](const std::string& gid) {
+    const auto& v = expanded_groups.peek(); return std::find(v.begin(), v.end(), gid) != v.end();
+  };
+  nav_callbacks.on_toggle_group = [expanded_groups](const std::string& gid) mutable {
+    auto v = expanded_groups.peek(); const auto it = std::find(v.begin(), v.end(), gid);
+    if (it == v.end()) v.push_back(gid); else v.erase(it); expanded_groups.set(std::move(v));
+  };
 
   auto render_routed_content = [&]() {
     // 发现标签页（含市场条目详情）优先于暂存的已安装视图；切回已安装时保留原选择/路由。
@@ -886,7 +880,11 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
     }
     if (cur_route.kind == PluginViewRoute::Kind::CustomServerDetail) {
       el::ui::Key(fnv1a64("plugins_route:custom_mcp_detail"), [&]() {
-        renderCustomMcpServerDetailPage(ctrl, conn, cur_route.target_id, pal, backToConnectorsList);
+        renderCustomMcpServerDetailPage(ctrl, conn, cur_route.target_id, pal, [backToConnectorsList, route, selected_key, tid = cur_route.target_id]() mutable {
+          backToConnectorsList();
+          if (!tid.empty()) selected_key.set(pluginWorkspaceCustomSelectionKey(tid));
+          route.set({PluginViewRoute::Kind::List, {}, false, {}});
+        });
       });
       return;
     }
@@ -906,18 +904,25 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
       });
       return;
     }
+    if (on_installed && pluginWorkspaceSelectionIsConnectorDetail(selected_key.get())) {
+      el::ui::Key(fnv1a64("plugins_route:conn_section_detail"), [&]() {
+        renderConnectorWorkspaceDetail(
+            ctrl, conn, selected_key.get(), pal,
+            [openPackageDetail](const std::string& id) mutable { openPackageDetail(id, false, {}); },
+            [route, selected_key](const std::string& row_id) mutable {
+              selected_key.set(pluginWorkspaceCustomSelectionKey(row_id));
+              route.set({PluginViewRoute::Kind::CustomServerDetail, row_id, false, {}});
+            }, backToConnectorsList);
+      });
+      return;
+    }
     if (on_installed && show_connectors_tab && pluginWorkspaceSelectionIsSection(selected_key.get())) {
       el::ui::Key(fnv1a64("plugins_route:connectors"), [&]() {
         renderConnectorsTabView(
             ctrl, conn, pal,
-            [openPackageDetail](const std::string& id) mutable { openPackageDetail(id, false, "connectors"); },
-            [route, selected_key](const std::string& id) mutable {
-              selected_key.set(pluginWorkspaceConnectorSelectionKey(id));
-              route.set({PluginViewRoute::Kind::ConnectorPreview, id, false, "connectors"});
-            },
-            [route, selected_key](const std::string& row_id) mutable {
-              selected_key.set(row_id.empty() ? std::string{} : pluginWorkspaceCustomSelectionKey(row_id));
-              route.set({PluginViewRoute::Kind::CustomServerDetail, row_id, false, "connectors"});
+            select_connector_overview, select_connector_overview,
+            [select_overview_key](const std::string& row_id) mutable {
+              select_overview_key(pluginWorkspaceCustomSelectionKey(row_id));
             },
             [route, selected_key]() mutable {
               selected_key.set("");
@@ -941,30 +946,23 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
     if (show_header) {
       el::ui::Key(fnv1a64("plugins_route:header"), [&]() {
         PluginsHeaderBarProps hp;
-        hp.title = ctrl->tr(L"插件", L"Plugins");
+        hp.title = ctrl->tr(L"插件", L"Plugins"); hp.active_tab = cur_tab;
         hp.intro = ctrl->tr(L"安装、启用和配置插件", L"Install, enable, and configure plugins");
-        hp.intro_tooltip = ctrl->tr(L"在这里配置官方插件，安装、管理和配置其他插件。",
-                                    L"Configure official plugins, and install, manage, and configure other plugins.");
+        hp.intro_tooltip = ctrl->tr(L"在这里配置官方插件，安装、管理和配置其他插件。", L"Configure official plugins, and install, manage, and configure other plugins.");
         hp.scroll_y = header_scroll_y.get();
-        hp.show_connectors_tab = show_connectors_tab;
-        hp.show_market_tab = show_market_tab;
-        hp.active_tab = cur_tab;
-        hp.refreshing = ctrl->isRefreshingPlugins();
+        hp.show_connectors_tab = show_connectors_tab; hp.show_market_tab = show_market_tab;
+        hp.third_party_tabs = third_party_tabs; hp.refreshing = ctrl->isRefreshingPlugins();
         hp.has_active_install_task = (conn && conn->isInstallPending()) || ctrl->isExternalPluginInstalling();
-        hp.creator_available =
-            agent::AgentPresetRegistry::shared().isHealthySelectable("cordis", ctrl->config().show_code_work_view) ||
-            agent::AgentPresetRegistry::shared().isHealthySelectable("creator", ctrl->config().show_code_work_view);
-        hp.on_tab_change = [active_tab, route, header_scroll_y, selected_key, initial_route_for_selection, show_connectors_tab, ctrl](const std::string& next_tab) mutable {
+        hp.creator_available = agent::AgentPresetRegistry::shared().isHealthySelectable("cordis", ctrl->config().show_code_work_view) ||
+                               agent::AgentPresetRegistry::shared().isHealthySelectable("creator", ctrl->config().show_code_work_view);
+        hp.on_tab_change = [active_tab, route, header_scroll_y, selected_key](const std::string& next_tab) mutable {
           active_tab.set(next_tab);
           header_scroll_y.set(0.f);
-          // 从市场条目详情切回已安装时恢复已记住的已安装选择；其余情况保留当前已安装路由。
-          if (next_tab == "installed" && route.peek().kind == PluginViewRoute::Kind::MarketDetail) {
-            PluginViewRoute restored = initial_route_for_selection(selected_key.peek());
-            if (restored.kind == PluginViewRoute::Kind::PackageDetail && show_connectors_tab) {
-              const auto info = ctrl->pluginManager().getPluginInfo(restored.target_id);
-              if (info.has_value() && info->manifest.official_connector) restored.return_tab = "connectors";
-            }
-            route.set(restored);
+          // 第三方标签独立于已安装子路由；从市场详情切回已安装时恢复已记住的已安装选择。
+          if (next_tab != "installed" && next_tab != "discover" && route.peek().kind != PluginViewRoute::Kind::MarketDetail) {
+            route.set({PluginViewRoute::Kind::List, {}, false, {}});
+          } else if (next_tab == "installed" && route.peek().kind == PluginViewRoute::Kind::MarketDetail) {
+            route.set(initialPluginWorkspaceRouteForSelection(selected_key.peek()));
           }
         };
         hp.on_refresh = [ctrl]() { ctrl->refreshPluginsUi(); };
@@ -995,7 +993,11 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
       });
     }
 
-    if (workspace_mode) {
+    if (!on_installed && cur_tab != "discover") {
+      el::ui::Key(pluginWorkspaceHash("plugins_third_party_tab:" + cur_tab), [&]() {
+        renderPluginWorkspaceThirdPartyTab(ctrl, pluginWorkspaceThirdPartyTabId(cur_tab), pal);
+      });
+    } else if (workspace_mode) {
       const float right_pane_w = std::max(1.f, resolveCenterPaneWidth(ctrl) - kPluginWorkspaceSidebarWidth - 0.5f);
       const float hpad = right_pane_w < 560.f ? 20.f : kPluginWorkspaceDetailPaddingX;
       const float content_w = std::min(kPluginWorkspaceContentMaxWidth, std::max(120.f, right_pane_w - 2.f * hpad));
@@ -1084,8 +1086,8 @@ void renderPluginsCenter(const std::shared_ptr<AppController>& ctrl, el::State<d
           [openPackageDetail, active_tab](const std::string& pid) mutable { openPackageDetail(pid, false, active_tab.peek()); });
     });
 
-    // React 座位：插件列表条目、条目控件与标签页槽位（无条目时不占位）
-    ctrl->uiPluginHost().renderSeat(pal, "plugins.item,plugins.item.control,plugins.tab", 36.f);
+    // React 座位：插件列表条目与条目控件（plugins.tab 已接入顶部分段标签，不在底部重复渲染）
+    if (cur_tab == "installed") ctrl->uiPluginHost().renderSeat(pal, "plugins.item,plugins.item.control", 36.f);
   });
 }
 

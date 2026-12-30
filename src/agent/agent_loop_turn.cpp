@@ -480,9 +480,29 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     act_ctx.loaded_skills = std::move(loaded_skills);
     act_ctx.session_id = step_ctx.session.session_id;
     act_ctx.loaded_mcp_tools = std::move(loaded_mcp_tools);
-    step_ctx.tool_schemas = (resolved_preset.execution_mode == ToolExecutionMode::Ptc)
-                                ? std::vector<llm::ToolSchema>{PtcToolExecutor::runCodeSchema()}
-                                : (tools_ ? tools_->schemasFor(act_ctx, &merged_filter) : std::vector<llm::ToolSchema>{});
+    auto visible_schemas = (resolved_preset.execution_mode == ToolExecutionMode::Ptc)
+                               ? std::vector<llm::ToolSchema>{PtcToolExecutor::runCodeSchema()}
+                               : (tools_ ? tools_->schemasFor(act_ctx, &merged_filter) : std::vector<llm::ToolSchema>{});
+    // toolOrder 每次组装实时读取：预设级显式配置优先，否则读全局 PromptLiveSettings（含失败保留上次有效顺序）
+    const auto effective_tool_order =
+        resolved_preset.tool_order.has_value()
+            ? resolved_preset.tool_order
+            : (opts_snap.prompt_live_settings ? opts_snap.prompt_live_settings->currentToolOrder()
+                                              : std::optional<std::vector<std::string>>{});
+    std::vector<std::string> known_tool_names =
+        tools_ ? tools_->registeredToolNames() : std::vector<std::string>{};
+    // PTC 根声明 run_code（由模型直接可见），Native 根不声明它
+    if (resolved_preset.execution_mode == ToolExecutionMode::Ptc) {
+      known_tool_names.push_back("run_code");
+    }
+    auto ordered_schemas = orderToolSchemas(visible_schemas, effective_tool_order, known_tool_names);
+    if (!ordered_schemas) {
+      // 未注册工具等组装错误在 step/start 前阻断本轮，不发送 LLM 请求，写入 turn/end(error)
+      end_kind = "error";
+      end_error = ordered_schemas.error();
+      break;
+    }
+    step_ctx.tool_schemas = std::move(*ordered_schemas);
     if (resolved_preset.execution_mode == ToolExecutionMode::Ptc && tools_) {
       if (auto ptc_rt = tools_->ptcRuntime(); ptc_rt && ptc_rt->consumeStateLost(sessionId())) {
         step_ctx.tail_reminders.push_back(
@@ -1097,6 +1117,9 @@ Result<bool> AgentLoop::runSingleTurn(std::vector<llm::Message> claimed_inputs,
     };
     batch_env.host_denial = [this](std::optional<std::string_view> host_id) {
       return execHostDenial(host_id);
+    };
+    batch_env.read_session_events = [this]() -> std::vector<compat::SessionEvent> {
+      return eventsSnapshot();
     };
     batch_env.append_event = [this](compat::SessionEvent ev) -> Result<compat::SessionSeq> {
       auto r = appendEventBatch({std::move(ev)});

@@ -2,6 +2,7 @@
 
 #include "base/log.h"
 #include "base/utf.h"
+#include "compat/credentials_document_internal.h"
 #include "compat/paths.h"
 #include "el/ui.h"
 #include "ui/theme/dsh_theme.h"
@@ -32,6 +33,11 @@
 #  include <windows.h>
 #  include <shellapi.h>
 #  pragma comment(lib, "shell32.lib")
+#else
+#  include <cerrno>
+#  include <cstring>
+#  include <sys/types.h>
+#  include <unistd.h>
 #endif
 
 namespace dsh::app {
@@ -507,9 +513,34 @@ void relaunchProcess(const FatalRecoveryOptions& options, bool credentials_reset
   CloseHandle(process.hThread);
   CloseHandle(process.hProcess);
 #else
-  (void)options;
-  (void)credentials_reset_notice;
-  throw std::runtime_error("restarting the application is not supported on this platform");
+  // POSIX：按平台命令行规则还原参数并 fork/exec 新进程；父进程继续退出恢复面板。
+  const std::wstring command_line =
+      dsh::compat::CredentialStore::relaunchCommandLine(options.command_line, credentials_reset_notice);
+  const std::vector<std::wstring> tokens = dsh::compat::cred_doc::splitCommandLine(command_line);
+  if (tokens.empty() || tokens.front().empty()) {
+    throw std::runtime_error("no command line available to restart");
+  }
+  std::vector<std::string> argv;
+  argv.reserve(tokens.size() + 1);
+  for (const auto& token : tokens) argv.push_back(dsh::utf::wideToUtf8(token));
+  // fork 前完成全部转换；子进程只做异步信号安全的最小系统调用。
+  const std::string working_directory =
+      options.working_directory.empty() ? std::string() : dsh::utf::wideToUtf8(options.working_directory);
+  const pid_t pid = ::fork();
+  if (pid < 0) {
+    throw std::runtime_error("could not restart the application (fork failed: " + std::string(std::strerror(errno)) +
+                             ")");
+  }
+  if (pid == 0) {
+    (void)::setsid();
+    if (!working_directory.empty() && ::chdir(working_directory.c_str()) != 0) ::_exit(127);
+    std::vector<char*> raw;
+    raw.reserve(argv.size() + 1);
+    for (auto& arg : argv) raw.push_back(arg.data());
+    raw.push_back(nullptr);
+    ::execvp(raw[0], raw.data());
+    ::_exit(127);
+  }
 #endif
 }
 

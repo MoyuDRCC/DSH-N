@@ -129,6 +129,21 @@ AgentLoop::AgentLoop(compat::SessionWriteHandle write_handle,
       !write_handle_.header().cwd->empty()) {
     options_.workspace_root = *write_handle_.header().cwd;
   }
+  // 恢复日志最后一次 workspace-root/change 的主机/目录选择（change_host 切主机不改 header.cwd），
+  // 使重开进程或重新挂载后 resolve_world 仍解析到最后选中的执行主机世界；allowed 门禁仍在调用前校验。
+  for (auto it = events_.rbegin(); it != events_.rend(); ++it) {
+    if (it->type != "workspace-root/change" || !it->data.is_object()) continue;
+    const auto hit = it->data.find("host");
+    if (hit == it->data.end() || !hit->is_object()) continue;
+    const std::string id = exec_host_policy::normalizeExecutionHostId(hit->value("id", std::string{}));
+    std::string host_cwd = exec_host_policy::normalizeExecutionHostCwd(
+        hit->value("cwd", std::string{}));
+    if (!id.empty()) {
+      if (host_cwd.empty() || host_cwd.front() != '/') host_cwd = "/" + host_cwd;
+      options_.workspace_root = "ssh://" + id + (host_cwd == "/" ? std::string{} : host_cwd);
+    }
+    break;
+  }
   // 按 SessionHeader + agent-preset/selected 折叠还原真实生效预设，绝不单读不可变首行头
   const auto init_preset_state = compat::resolveSessionPresetState(write_handle_.header(), events_);
   if (!init_preset_state.recorded_preset.empty()) {
@@ -714,7 +729,8 @@ std::optional<std::string> AgentLoop::execHostDenial(std::optional<std::string_v
     allowed = exec_host_policy::allowedForSession(events, opts.workspace_root);
   });
   if (exec_host_policy::holdsMachine(allowed, host_id)) return std::nullopt;
-  return exec_host_policy::hostNotAllowedMessage(allowed, host_id);
+  const std::string next = allowed.size() > 1 ? "Select one with change_host." : "";
+  return exec_host_policy::hostNotAllowedMessage(allowed, host_id, next);
 }
 
 void AgentLoop::setListener(StreamListener listener) {

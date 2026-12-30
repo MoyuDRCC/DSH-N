@@ -88,6 +88,10 @@ void AppController::syncLiveProjectionPrefs() {
                                                           std::memory_order_release);
     prompt_live_settings_->include_runtime_context.store(config_.include_runtime_context,
                                                          std::memory_order_release);
+    // 非字符串数组等类型形状错误在解析层已忽略；数组内的重复/缺 rest 由 updateToolOrder 保留上次有效值
+    if (!config_.tool_order_shape_invalid) {
+      (void)prompt_live_settings_->updateToolOrder(config_.tool_order);
+    }
   }
   LiveProjectionPrefs next;
   next.step_display_mode = config_.step_display_mode;

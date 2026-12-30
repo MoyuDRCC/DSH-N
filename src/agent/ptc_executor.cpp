@@ -841,7 +841,7 @@ std::string PtcToolExecutor::buildSystemSdkPrompt(const ToolRegistry& tools,
      << "`require`, or `import`; perform all workspace and shell I/O through `tools.*`). Top-level variables, functions, and "
      << "classes persist across `run_code` calls within the same Agent session, and each call may redeclare previous names "
      << "cleanly. A run that uses a temporary environment (an escalated outer run or a re-entrant nested run) does not retain "
-     << "variables. The embedded QuickJS runtime is not a separate OS process.\n\n"
+     << "variables. Programs run in a separate OS worker process; tools.* calls execute back in the host under its sandbox policy.\n\n"
      << "Program-only SDK bindings:\n\n"
      << "```ts\n"
      << "type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };\n\n"

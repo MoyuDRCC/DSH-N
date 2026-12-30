@@ -21,6 +21,10 @@ void registerGoalAndScheduleTools(agent::ToolRegistry& registry,
 void registerPresentTool(agent::ToolRegistry& registry,
                          std::shared_ptr<agent::IExecutionWorld> default_world);
 
+void registerHostTools(agent::ToolRegistry& registry,
+                       std::shared_ptr<WorldRegistry> worlds,
+                       std::weak_ptr<agent::SessionManager> sessions);
+
 void registerOfficeTools(agent::ToolRegistry& registry,
                          std::shared_ptr<agent::IExecutionWorld> default_world);
 

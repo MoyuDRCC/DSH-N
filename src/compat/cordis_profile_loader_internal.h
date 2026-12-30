@@ -129,7 +129,7 @@ inline bool isHandledElsewhereRowId(std::string_view id) {
 // 会被 DSH-N 消费的行配置顶层键：用于在应用前检测被消费字段子树中的 !!js。
 inline bool isConsumedConfigKey(const std::string& rid, std::string_view k) {
   if (rid == "compaction-basic") return true;
-  if (rid == "system-prompt") return k == "includeHarnessIdentity" || k == "includeRuntimeContext";
+  if (rid == "system-prompt") return k == "includeHarnessIdentity" || k == "includeRuntimeContext" || k == "toolOrder";
   if (rid == "agent-team") return k == "defaultEnabled" || k == "maxTasks";
   if (rid == "agent-default-model") return k == "provider" || k == "model" || k == "reasoningEffort";
   if (rid == "permission" || rid == "sandbox-policy") return k == "defaultPreset" || k == "mode";

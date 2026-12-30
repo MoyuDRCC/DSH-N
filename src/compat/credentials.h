@@ -120,6 +120,7 @@ public:
 
   // 检查凭据文档：不存在、空文档或合法文档返回 nullopt；内容被本版本拒绝时返回失败身份。
   // 内容问题使用 CREDENTIALS_DOCUMENT_INVALID；文件读取或 POSIX 权限问题返回既有读取错误。
+  // 所有读写入口都先经过同一严格分类器，损坏文档不会再被宽松解析或静默覆盖。
   static Result<std::optional<CredentialsDocumentFailure>> inspectDocument(
       const std::filesystem::path& file_path);
 
@@ -139,6 +140,8 @@ private:
   CredentialStore(ManagedOnlyTag, std::filesystem::path file_path);
 
   Result<void> assertOwnerOnly() const;
+  // 读取并严格校验托管文档：返回去除 BOM 的文本；内容被拒绝时返回 CREDENTIALS_DOCUMENT_INVALID。
+  Result<std::optional<std::string>> readValidatedDocument() const;
   Result<std::unordered_map<std::string, std::string>> readManagedRefs() const;
   std::optional<ResolvedCredential> resolveFromEnvLayers(std::string_view ref) const;
 

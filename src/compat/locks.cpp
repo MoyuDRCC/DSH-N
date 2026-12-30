@@ -208,8 +208,17 @@ void FileLock::release() noexcept {
 
 namespace {
 
-// 原子写的临时文件名是 `<目标名>.tmp-<uuid>`；上次崩溃可能遗留，写前清理超过 5 分钟未修改的。
+// 原子写的临时文件名是 `<目标名>.tmp-<16hex>`；上次崩溃可能遗留，写前清理超过 5 分钟未修改的。
+// 清理时同时识别旧版 36 位 UUID 后缀，避免升级前崩溃遗留物永久残留。
 constexpr std::chrono::minutes kStaleTempAge{5};
+
+bool isLowerHexName(std::wstring_view s) noexcept {
+  if (s.empty()) return false;
+  for (const wchar_t c : s) {
+    if (!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f'))) return false;
+  }
+  return true;
+}
 
 bool isUuidName(std::wstring_view s) noexcept {
   if (s.size() != 36) return false;
@@ -233,13 +242,28 @@ void removeStaleAtomicTemps(const std::filesystem::path& target_path) {
     std::error_code file_ec;
     if (!it->is_regular_file(file_ec)) continue;
     const auto name = it->path().filename().wstring();
-    if (name.size() != prefix.size() + 36 || name.compare(0, prefix.size(), prefix) != 0 ||
-        !isUuidName(std::wstring_view(name).substr(prefix.size()))) {
+    if (name.size() <= prefix.size() || name.compare(0, prefix.size(), prefix) != 0) continue;
+    const std::wstring_view suffix(name.data() + prefix.size(), name.size() - prefix.size());
+    if (!((suffix.size() == 16 && isLowerHexName(suffix)) ||
+          (suffix.size() == 36 && isUuidName(suffix)))) {
       continue;
     }
     const auto mtime = it->last_write_time(file_ec);
     if (!file_ec && now - mtime > kStaleTempAge) std::filesystem::remove(it->path(), file_ec);
   }
+}
+
+// 临时名在原始目标路径上拼接后再统一转长路径：否则目标长度 <220 未加 \\?\ 前缀时，
+// 追加 ".tmp-" 后缀会使无 System32 长路径前缀的临时文件全路径越过 MAX_PATH。
+std::filesystem::path makeAtomicTempPath(const std::filesystem::path& raw_target_path) {
+  std::string hex;
+  hex.reserve(16);
+  for (const char c : crypto::randomUuidV4()) {
+    if (c != '-' && hex.size() < 16) hex.push_back(c);
+  }
+  auto tmp = raw_target_path;
+  tmp += ".tmp-" + hex;
+  return toNativeLongPath(tmp);
 }
 
 }  // namespace
@@ -259,21 +283,23 @@ Result<void> writeFileAtomic(const std::filesystem::path& raw_target_path,
 
   removeStaleAtomicTemps(target_path);
 
-  auto tmp_path = target_path;
-  tmp_path += ".tmp-" + crypto::randomUuidV4();
+  auto tmp_path = makeAtomicTempPath(raw_target_path);
 
 #if defined(_WIN32)
   (void)owner_only_0600;
-  // 独占创建（CREATE_NEW）：撞名时换新 UUID 重试，绝不截断已有文件
+  // 独占创建（CREATE_NEW）：撞名时换新随机后缀重试，绝不截断已有文件
   HANDLE h = INVALID_HANDLE_VALUE;
+  DWORD last_open_err = 0;
   for (int attempt = 0; attempt < 4; ++attempt) {
     h = CreateFileW(tmp_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h != INVALID_HANDLE_VALUE) break;
-    tmp_path = target_path;
-    tmp_path += ".tmp-" + crypto::randomUuidV4();
+    last_open_err = GetLastError();
+    tmp_path = makeAtomicTempPath(raw_target_path);
   }
   if (h == INVALID_HANDLE_VALUE) {
-    return Error::make(ErrorDomain::Io, "TMP_OPEN_FAILED", "Failed to create temp file for atomic write");
+    return Error::make(ErrorDomain::Io, "TMP_OPEN_FAILED",
+                       "Failed to create temp file for atomic write (win32=" +
+                           std::to_string(last_open_err) + ")");
   }
   size_t written_total = 0;
   while (written_total < bytes.size()) {
@@ -316,8 +342,7 @@ Result<void> writeFileAtomic(const std::filesystem::path& raw_target_path,
   for (int attempt = 0; attempt < 4; ++attempt) {
     fd = ::open(tmp_path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, mode);
     if (fd >= 0 || errno != EEXIST) break;
-    tmp_path = target_path;
-    tmp_path += ".tmp-" + crypto::randomUuidV4();
+    tmp_path = makeAtomicTempPath(raw_target_path);
   }
   if (fd < 0) {
     return Error::make(ErrorDomain::Io, "TMP_OPEN_FAILED", "Failed to open temp file for atomic write");

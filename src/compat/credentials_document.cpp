@@ -412,7 +412,8 @@ std::optional<CredentialsDocumentIssue> classifyDocument(std::string_view text) 
   return std::nullopt;
 }
 
-// 按 Windows 命令行引号规则切出参数，保留各参数原样拼写。
+// 按当前平台命令行引号规则切出参数，保留各参数原样拼写。
+#if defined(_WIN32)
 std::vector<std::wstring> splitCommandLine(std::wstring_view cmd) {
   std::vector<std::wstring> out;
   size_t i = 0;
@@ -444,5 +445,39 @@ std::vector<std::wstring> splitCommandLine(std::wstring_view cmd) {
   }
   return out;
 }
+#else
+std::vector<std::wstring> splitCommandLine(std::wstring_view cmd) {
+  std::vector<std::wstring> out;
+  const auto isSpace = [](wchar_t c) { return c == L' ' || c == L'\t' || c == L'\n' || c == L'\r'; };
+  size_t i = 0;
+  while (i < cmd.size()) {
+    while (i < cmd.size() && isSpace(cmd[i])) ++i;
+    if (i >= cmd.size()) break;
+    const size_t start = i;
+    while (i < cmd.size()) {
+      const wchar_t c = cmd[i];
+      if (isSpace(c)) break;
+      if (c == L'\\') {
+        i += (i + 1 < cmd.size()) ? 2 : 1;
+      } else if (c == L'\'') {
+        ++i;
+        while (i < cmd.size() && cmd[i] != L'\'') ++i;
+        if (i < cmd.size()) ++i;
+      } else if (c == L'"') {
+        ++i;
+        while (i < cmd.size() && cmd[i] != L'"') {
+          if (cmd[i] == L'\\' && i + 1 < cmd.size()) ++i;
+          ++i;
+        }
+        if (i < cmd.size()) ++i;
+      } else {
+        ++i;
+      }
+    }
+    out.push_back(std::wstring(cmd.substr(start, i - start)));
+  }
+  return out;
+}
+#endif
 
 }  // namespace dsh::compat::cred_doc

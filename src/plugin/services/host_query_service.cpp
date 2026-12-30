@@ -150,23 +150,28 @@ std::optional<WorkspaceBinding> resolveWorkspaceBinding(const WorkspaceFilesCont
 
   if (auto live = ctx.sessions->findLiveSession(session_id); live) {
     const agent::AgentOptions opts = live->options();
-    // 当前绑定以 live 会话的 workspace_root 为准（world 可能是切换前固定的旧世界）；仅在缺省时回落世界坐标。
-    std::string root = opts.workspace_root;
-    if (root.empty() && opts.world) root = opts.world->workspaceRoot();
-    if (root.starts_with("ssh://")) {
-      if (opts.world && opts.world->isRemote() && !opts.world->executionHostId().empty() &&
-          opts.world->workspaceRoot() == root) {
-        WorkspaceBinding binding{true, opts.world->executionHostId(), opts.world->executionHostRoot()};
-        if (binding.root.empty()) {
-          fail("workspace-file/host-unavailable", "Session execution host could not be verified");
-        }
-        return verifyRemote(std::move(binding));
+    const auto events = live->eventsSnapshot();
+    // 以会话选中的执行主机为准（含 change_host 记录到 workspace-root/change.host 的选择，此时 header/workspace_root 仍为本地目录）。
+    if (auto selected = agent::exec_host_policy::selectedHostFromEvents(events, opts.workspace_root);
+        selected.has_value()) {
+      std::string host_root = selected->second;
+      if (host_root.empty() && opts.world && opts.world->isRemote() &&
+          opts.world->executionHostId() == selected->first) {
+        host_root = opts.world->executionHostRoot();
       }
-      auto parsed = agent::exec_host_policy::parseWorkspaceHost(root);
-      if (!parsed) fail("workspace-file/host-unavailable", "Session execution host could not be verified");
-      return verifyRemote(WorkspaceBinding{true, parsed->first, parsed->second});
+      if (host_root.empty()) {
+        fail("workspace-file/host-unavailable", "Session execution host could not be verified");
+      }
+      return verifyRemote(WorkspaceBinding{true, selected->first, std::move(host_root)});
     }
-    if (!root.empty()) return WorkspaceBinding{false, {}, root};
+    std::string local_root = agent::exec_host_policy::lastLocalWorkspaceCwd(events, opts.workspace_root);
+    if (local_root.empty() && opts.workspace_root.empty() && opts.world && !opts.world->isRemote()) {
+      local_root = opts.world->workspaceRoot();
+    }
+    if (!local_root.empty() && !local_root.starts_with("ssh://")) {
+      return WorkspaceBinding{false, {}, std::move(local_root)};
+    }
+    fail("workspace-file/host-unavailable", "Session local workspace root could not be verified");
   }
 
   const auto header = ctx.sessions->findKnownHeader(session_id);
@@ -612,6 +617,18 @@ nlohmann::json workspaceFiles(const WorkspaceFilesContext& ctx,
     nlohmann::json roots = nlohmann::json::array();
     roots.push_back({{"host", std::move(host)}, {"rootDir", binding->root}});
     return {{"sessionId", sid}, {"roots", std::move(roots)}};
+  }
+  if (action == "changes" || action == "watch") {
+    auto binding = resolveWorkspaceBinding(ctx, sid);
+    if (!binding) fail("workspace-file/not-found", "session not found: " + sid, {{"sessionId", sid}});
+    WorkspaceLocation location = parseWorkspaceLocation(params);
+    // 先校验主机授权与绝对路径：未授权 hostId 报 host-not-authorized、相对路径报 bad-request、冷未验证报 host-unavailable。
+    authorizeLocationHost(*binding, location.host_id);
+    assertAbsoluteRequestPath(*binding, location.path, "path");
+    if (!binding->remote) {
+      throw JsonRpcErrorException::methodNotFound("Unsupported workspaceFiles method: " + std::string(action));
+    }
+    return workspaceFilesRemote(ctx, *binding, "watch", location, params);
   }
   if (action != "list" && action != "stat" && action != "read" && action != "readBytes" &&
       action != "read_bytes" && action != "search") {

@@ -17,7 +17,8 @@ param(
   [string]$Channel = "",
   [string]$BuildDir = "",
   [string]$VcVarsPath = "",
-  [string]$MakeNsisPath = ""
+  [string]$MakeNsisPath = "",
+  [string]$DistRoot = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,7 +29,11 @@ if ([string]::IsNullOrWhiteSpace($BuildDir)) {
   $PresetBuildDir = Join-Path $RepoRoot "build\win-x64\release"
   $BuildDir = if (Test-Path (Join-Path $PresetBuildDir "CMakeCache.txt")) { $PresetBuildDir } else { Join-Path $RepoRoot "build" }
 }
-$DistRoot = Join-Path $RepoRoot "dist"
+if ([string]::IsNullOrWhiteSpace($DistRoot)) {
+  $DistRoot = Join-Path $RepoRoot "dist"
+} else {
+  $DistRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DistRoot)
+}
 $Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
@@ -177,11 +182,12 @@ if (-not $SkipBuild) {
 
 $AppExe = Join-Path $BuildDir "src\app_desktop\dsh_desktop.exe"
 $CliExe = Join-Path $BuildDir "src\app_cli\dsh_cli.exe"
+$WorkerExe = Join-Path $BuildDir "src\exec\dsh_ptc_worker.exe"
 $TrayIco = Join-Path $RepoRoot "res\icons\dsh-native-tray.ico"
 $AppIco = Join-Path $RepoRoot "res\icons\dsh-native.ico"
 $NsiScript = Join-Path $RepoRoot "tools\installer\dsh_setup.nsi"
 
- foreach ($req in @($AppExe, $CliExe, $TrayIco, $AppIco)) {
+ foreach ($req in @($AppExe, $CliExe, $WorkerExe, $TrayIco, $AppIco)) {
   if (-not (Test-Path $req)) { throw "缺少打包必需文件: $req" }
 }
 
@@ -193,6 +199,7 @@ New-Item -ItemType Directory -Path (Join-Path $StageDir "icons") -Force | Out-Nu
 
 Copy-Item $AppExe -Destination (Join-Path $StageDir "dsh_desktop.exe")
 Copy-Item $CliExe -Destination (Join-Path $StageDir "dsh_cli.exe")
+Copy-Item $WorkerExe -Destination (Join-Path $StageDir "dsh_ptc_worker.exe")
 Copy-Item $TrayIco -Destination (Join-Path $StageDir "icons\dsh-native-tray.ico")
 Write-Utf8NoBom (Join-Path $StageDir "dsh.cmd") "@echo off`r`n`"%~dp0dsh_cli.exe`" %*`r`n"
 
@@ -203,6 +210,7 @@ DeepSeek Harness Native (DSH-N) $Version — Windows x64
 文件清单：
 - dsh_desktop.exe        主桌面端程序（原生 C++20，零 Electron/Node 依赖）
 - dsh_cli.exe / dsh.cmd  无头 CLI、SDK/ACP 服务与原生插件打包工具
+- dsh_ptc_worker.exe     run_code 独立执行进程
 - icons\                 系统托盘多 DPI 图标资源
 
 快速说明：
@@ -215,7 +223,7 @@ Write-Utf8NoBom (Join-Path $StageDir "README.txt") $readme
 
 # 生成无 BOM UTF-8 SHA-256 校验清单（兼容 sha256sum -c）
 $hashLines = @()
- foreach ($rel in @("dsh_desktop.exe", "dsh_cli.exe", "dsh.cmd", "icons\dsh-native-tray.ico", "README.txt")) {
+ foreach ($rel in @("dsh_desktop.exe", "dsh_cli.exe", "dsh_ptc_worker.exe", "dsh.cmd", "icons\dsh-native-tray.ico", "README.txt")) {
   $fp = Join-Path $StageDir $rel
   $h = (Get-FileHash -Path $fp -Algorithm SHA256).Hash.ToLowerInvariant()
   $hashLines += "$h  $($rel -replace '\\','/')"

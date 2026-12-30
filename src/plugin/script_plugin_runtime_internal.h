@@ -77,7 +77,9 @@ inline constexpr const char* kScriptBootstrapJs = R"JS(
   h.listDeclaredSlots = () => c('dsh/host/slots/declarations');
   h.getTheme = () => c('dsh/host/ui/get_theme');
   h.getLocale = () => c('dsh/host/ui/get_locale');
-  h.openSettings = () => c('dsh/host/ui/open_settings');
+  h.openSettings = (section) => (section === undefined || section === null)
+    ? c('dsh/host/ui/open_settings', {})
+    : c('dsh/host/ui/open_settings', { section: section });
   h.searchSessions = (query) => c('dsh/host/session/search', { query });
   h.clipboard = {
     readText: () => c('dsh/host/clipboard/read_text').then((r) => r.text),

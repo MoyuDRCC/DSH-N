@@ -4356,6 +4356,114 @@ void testWorkspaceSessionDeletion() {
   CHECK(!unsupported.ok() && unsupported.error().code == "WORKSPACE_SESSION_DELETE_UNSUPPORTED");
 }
 
+std::vector<std::string> schemaNames(const std::vector<dsh::llm::ToolSchema>& schemas) {
+  std::vector<std::string> names;
+  for (const auto& s : schemas) names.push_back(s.name);
+  return names;
+}
+
+std::vector<dsh::llm::ToolSchema> makeSchemas(std::initializer_list<std::string> names) {
+  std::vector<dsh::llm::ToolSchema> out;
+  for (const auto& n : names) {
+    dsh::llm::ToolSchema s;
+    s.name = n;
+    out.push_back(std::move(s));
+  }
+  return out;
+}
+
+void testToolOrderContract() {
+  using namespace dsh::agent;
+  const std::string rest = std::string(kToolOrderRest);
+  CHECK(kToolOrderRest == "<unlisted-tools>");
+
+  const std::vector<std::string> known = {"alpha", "bash", "gamma", "hidden_tool", "zulu"};
+  const auto available = makeSchemas({"zulu", "alpha", "gamma"});
+
+  // 未配置：按工具名字典序输出，与注册顺序无关
+  auto lex = orderToolSchemas(available, std::nullopt, known);
+  CHECK(lex.ok() && schemaNames(lex.value()) == std::vector<std::string>({"alpha", "gamma", "zulu"}));
+
+  // 配置顺序 + rest 处插入未列出可见工具字典序；被限制隐藏的已知工具自然缺席
+  auto custom = orderToolSchemas(
+      available, std::vector<std::string>{"zulu", rest, "hidden_tool"}, known);
+  CHECK(custom.ok() && schemaNames(custom.value()) ==
+          std::vector<std::string>({"zulu", "alpha", "gamma"}));
+
+  auto rest_end = orderToolSchemas(available, std::vector<std::string>{"gamma", rest}, known);
+  CHECK(rest_end.ok() && schemaNames(rest_end.value()) ==
+          std::vector<std::string>({"gamma", "alpha", "zulu"}));
+
+  // 重复工具名、重复 rest、缺少 rest 均为形状错误
+  auto dup = validateToolOrder(std::vector<std::string>{"alpha", "alpha", rest});
+  CHECK(!dup && dup.error().message.find("more than once") != std::string::npos);
+  auto dup_rest = validateToolOrder(std::vector<std::string>{rest, rest});
+  CHECK(!dup_rest && dup_rest.error().message.find("more than once") != std::string::npos);
+  auto no_rest = validateToolOrder(std::vector<std::string>{"alpha"});
+  CHECK(!no_rest && no_rest.error().message.find("rest entry") != std::string::npos);
+  auto empty_arr = validateToolOrder(std::vector<std::string>{});
+  CHECK(!empty_arr && empty_arr.error().message.find("rest entry") != std::string::npos);
+
+  // provider 返回保留名：无论是否配置 toolOrder 都拒绝
+  auto reserved = orderToolSchemas(makeSchemas({rest, "alpha"}), std::nullopt, known);
+  CHECK(!reserved && reserved.error().message.find("reserved tool name") != std::string::npos);
+  auto reserved_cfg = orderToolSchemas(makeSchemas({rest, "alpha"}),
+                                       std::vector<std::string>{rest}, known);
+  CHECK(!reserved_cfg && reserved_cfg.error().message.find("reserved tool name") != std::string::npos);
+
+  // 未知工具：单复数与 known tools 字典序（含被限制但已注册的 hidden_tool）与 (none) 空集文案
+  auto unk_multi = orderToolSchemas(available, std::vector<std::string>{"wraith", rest, "ghost"}, known);
+  CHECK(!unk_multi && unk_multi.error().message ==
+      "toolOrder lists unregistered tools \"wraith\", \"ghost\"; known tools: alpha, bash, gamma, hidden_tool, zulu");
+  auto unk_single = orderToolSchemas(available, std::vector<std::string>{"ghost", rest}, known);
+  CHECK(!unk_single && unk_single.error().message ==
+      "toolOrder lists unregistered tool \"ghost\"; known tools: alpha, bash, gamma, hidden_tool, zulu");
+  auto unk_none = orderToolSchemas(std::vector<dsh::llm::ToolSchema>{},
+                                   std::vector<std::string>{"ghost", rest}, {});
+  CHECK(!unk_none && unk_none.error().message ==
+      "toolOrder lists unregistered tool \"ghost\"; known tools: (none)");
+
+  // PromptLiveSettings 热更新：非法更新告警并保留上次有效顺序，null 恢复字典序
+  PromptLiveSettings live;
+  CHECK(live.updateToolOrder(std::vector<std::string>{"beta", rest}));
+  CHECK(live.currentToolOrder() == std::vector<std::string>({"beta", rest}));
+  CHECK(!live.updateToolOrder(std::vector<std::string>{"gamma"}));
+  CHECK(live.currentToolOrder() == std::vector<std::string>({"beta", rest}));
+  CHECK(!live.updateToolOrder(std::vector<std::string>{"gamma", "gamma", rest}));
+  CHECK(live.currentToolOrder() == std::vector<std::string>({"beta", rest}));
+  CHECK(live.updateToolOrder(std::vector<std::string>{"gamma", rest}));
+  CHECK(live.currentToolOrder() == std::vector<std::string>({"gamma", rest}));
+  CHECK(live.updateToolOrder(std::nullopt));
+  CHECK(!live.currentToolOrder().has_value());
+
+  // 自定义预设 JSON 的 toolOrder：合法写入 ResolvedSessionPreset，非法沿用 broken 预设路径
+  auto& presets = AgentPresetRegistry::shared();
+  const std::string owner = "test-tool-order-bundle";
+  presets.unregisterBundlePresets(owner);
+  presets.registerBundlePreset(owner, {
+      {"id", "tool-order-custom"},
+      {"name", "Tool Order Custom"},
+      {"base", "standard"},
+      {"toolOrder", nlohmann::json::array({"zulu", "<unlisted-tools>"})},
+  });
+  auto healthy_desc = presets.find("tool-order-custom");
+  CHECK(healthy_desc.has_value() && !healthy_desc->isBroken());
+  auto resolved = presets.resolveForSession("tool-order-custom", "mock-model");
+  CHECK(resolved.tool_order == std::vector<std::string>({"zulu", "<unlisted-tools>"}));
+
+  presets.registerBundlePreset(owner, {
+      {"id", "tool-order-bad"},
+      {"name", "Tool Order Bad"},
+      {"base", "standard"},
+      {"toolOrder", nlohmann::json::array({"alpha"})},
+  });
+  auto broken_desc = presets.find("tool-order-bad");
+  CHECK(broken_desc.has_value() && broken_desc->isBroken() &&
+        broken_desc->broken_reason.find("rest entry") != std::string::npos);
+  presets.unregisterBundlePresets(owner);
+  CHECK(!presets.find("tool-order-custom").has_value());
+}
+
 }  // namespace
 
 int main() {
@@ -4377,6 +4485,7 @@ int main() {
   testSessionCreatedNoticeCreatorWorkspace();
   testEnvironmentChangeFollowAndDirectoryAuthorization();
   testSubagentCreatorEnvironmentIsLive();
+  testToolOrderContract();
 
   if (g_failures == 0) {
     std::cout << "[PASS] All M2 dsh_llm & dsh_agent tests passed!\n";

@@ -159,6 +159,53 @@ std::string normalizeExecutionHostCwd(std::string_view host_cwd) {
 
 bool isLocalAlias(std::string_view host_id) { return host_id == kLocalAlias; }
 
+std::map<std::string, std::string> foldHostCwds(const std::vector<compat::SessionEvent>& events) {
+  std::map<std::string, std::string> cwds;
+  for (const auto& ev : events) {
+    if (ev.type != "workspace-root/change" || !ev.data.is_object()) continue;
+    const auto hit = ev.data.find("host");
+    if (hit != ev.data.end() && hit->is_object()) {
+      const std::string id = normalizeExecutionHostId(hit->value("id", std::string{}));
+      std::string cwd = normalizeExecutionHostCwd(hit->value("cwd", std::string{}));
+      if (cwd.empty()) {
+        if (auto from_cwd = parseWorkspaceHost(ev.data.value("cwd", std::string{}));
+            from_cwd && from_cwd->first == id) cwd = from_cwd->second;
+      }
+      if (!id.empty() && !isLocalAlias(id)) cwds[id] = std::move(cwd);
+    } else if (auto from_cwd = parseWorkspaceHost(ev.data.value("cwd", std::string{})); from_cwd) {
+      cwds[from_cwd->first] = from_cwd->second;
+    }
+  }
+  return cwds;
+}
+
+std::optional<std::pair<std::string, std::string>> selectedHostFromEvents(
+    const std::vector<compat::SessionEvent>& events, std::string_view current_workspace) {
+  for (auto it = events.rbegin(); it != events.rend(); ++it) {
+    if (it->type != "workspace-root/change" || !it->data.is_object()) continue;
+    const auto hit = it->data.find("host");
+    if (hit != it->data.end() && hit->is_object()) {
+      const std::string id = normalizeExecutionHostId(hit->value("id", std::string{}));
+      const std::string cwd = normalizeExecutionHostCwd(hit->value("cwd", std::string{}));
+      if (!id.empty() && !isLocalAlias(id)) return std::make_pair(id, cwd);
+    }
+    if (auto from_cwd = parseWorkspaceHost(it->data.value("cwd", std::string{})); from_cwd) return *from_cwd;
+    return std::nullopt;
+  }
+  return parseWorkspaceHost(current_workspace);
+}
+
+std::string lastLocalWorkspaceCwd(const std::vector<compat::SessionEvent>& events,
+                                  std::string_view current_workspace) {
+  for (auto it = events.rbegin(); it != events.rend(); ++it) {
+    if (it->type != "workspace-root/change" || !it->data.is_object()) continue;
+    const std::string cwd = it->data.value("cwd", std::string{});
+    if (!cwd.empty() && !cwd.starts_with("ssh://")) return cwd;
+  }
+  if (!current_workspace.starts_with("ssh://")) return std::string(current_workspace);
+  return {};
+}
+
 bool isAliasConflictHost(const ExecHost& host) {
   return host.kind == ExecHost::Kind::Exec && std::string_view(host.id) == kLocalAlias;
 }

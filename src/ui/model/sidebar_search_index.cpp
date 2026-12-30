@@ -1,5 +1,7 @@
 #include "ui/model/sidebar_search_index.h"
 
+#include "base/utf.h"
+#include "compat/session_search_text.h"
 #include "compat/session_store.h"
 
 #include <algorithm>
@@ -8,6 +10,8 @@
 #include <cwctype>
 #include <limits>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #ifdef _WIN32
@@ -21,67 +25,60 @@ namespace dsh::ui {
 
 namespace {
 
-bool isCjkOrIdeograph(wchar_t ch) noexcept {
+using compat::foldSessionSearchMetadataText;
+using compat::sessionSearchIsMetadataWordChar;
+using compat::sessionSearchIsWhitespace;
+using compat::sessionSearchUtf8ToUtf16;
+using compat::stripSessionSearchMetadataText;
+
+constexpr size_t kPhraseGap = 3;
+
+bool isCjkOrIdeograph(char16_t ch) noexcept {
   const uint32_t c = static_cast<uint32_t>(ch);
-  return (c >= 0x2E80u && c <= 0x9FFFu) ||
-         (c >= 0x3040u && c <= 0x30FFu) ||
-         (c >= 0xAC00u && c <= 0xD7AFu) ||
-         (c >= 0xF900u && c <= 0xFAFFu);
+  return (c >= 0x2E80u && c <= 0x9FFFu) || (c >= 0x3040u && c <= 0x30FFu) ||
+         (c >= 0xAC00u && c <= 0xD7AFu) || (c >= 0xF900u && c <= 0xFAFFu);
 }
 
-bool isWordSeparator(wchar_t ch) noexcept {
+bool isWordSeparator(char16_t ch) noexcept {
   if (isCjkOrIdeograph(ch)) return false;
   const uint32_t c = static_cast<uint32_t>(ch);
-  if (c < 0x80u) {
-    return !std::isalnum(static_cast<unsigned char>(c));
-  }
-  // 常见全角/Unicode 空白与标点作为分隔符；其余非 ASCII 字母在 C locale 下视为单词字符避免误切
-  if (std::iswspace(ch)) return true;
-  if ((c >= 0x2000u && c <= 0x206Fu) || (c >= 0x3000u && c <= 0x303Fu) || (c >= 0xFF00u && c <= 0xFF0Fu) ||
-      (c >= 0xFF1Au && c <= 0xFF20u) || (c >= 0xFF3Bu && c <= 0xFF40u) || (c >= 0xFF5Bu && c <= 0xFF65u)) {
-    return true;
-  }
-  return false;
+  if (c < 0x80u) return !std::isalnum(static_cast<unsigned char>(ch));
+  if (std::iswspace(static_cast<wchar_t>(ch))) return true;
+  return (c >= 0x2000u && c <= 0x206Fu) || (c >= 0x3000u && c <= 0x303Fu) ||
+         (c >= 0xFF00u && c <= 0xFF0Fu) || (c >= 0xFF1Au && c <= 0xFF20u) ||
+         (c >= 0xFF3Bu && c <= 0xFF40u) || (c >= 0xFF5Bu && c <= 0xFF65u);
 }
 
-// 判断原始字符串下标 i 是否为词首：首字符、分隔符后、驼峰大写边界或 CJK 字符本身
-bool isWordStartAt(std::wstring_view raw, size_t i) noexcept {
+// 词首判定：串首、分隔符后、驼峰大写边界、数字字母交界或 CJK 字符。
+bool isWordStartAt(std::u16string_view raw, size_t i) noexcept {
   if (i >= raw.size()) return false;
   if (i == 0) return true;
-  const wchar_t cur = raw[i];
-  const wchar_t prev = raw[i - 1];
-  if (isCjkOrIdeograph(cur)) return true;
-  if (isWordSeparator(prev) && !isWordSeparator(cur)) return true;
+  const wchar_t cur = static_cast<wchar_t>(raw[i]);
+  const wchar_t prev = static_cast<wchar_t>(raw[i - 1]);
+  if (isCjkOrIdeograph(raw[i])) return true;
+  if (isWordSeparator(raw[i - 1]) && !isWordSeparator(raw[i])) return true;
   if (std::iswlower(prev) && std::iswupper(cur)) return true;
-  if (std::iswdigit(prev) != std::iswdigit(cur) && !isWordSeparator(cur)) return true;
+  if (std::iswdigit(prev) != std::iswdigit(cur) && !isWordSeparator(raw[i])) return true;
   return false;
 }
 
-// 词首起跳模糊子序列评分：返回 [0.0, 0.99] 附加分，未命中返回 -1.0
-// 预先逆序计算每个 token 字符的最右可行位点 rightmost[ti]，防止优先跳词首导致后续字符无法匹配
-double scoreFuzzyWordStart(std::wstring_view raw,
-                           std::wstring_view low,
-                           std::wstring_view token) noexcept {
+// 词首起跳的模糊子序列附加分 [0, 0.99]：优先连续字符与后续词首，未命中返回 -1。
+double scoreFuzzyWordStart(std::u16string_view raw, std::u16string_view low,
+                           std::u16string_view token) noexcept {
   if (token.empty() || low.size() < token.size()) return -1.0;
-  constexpr size_t kMaxStackToken = 64;
-  if (token.size() > kMaxStackToken) return -1.0;
-  const std::wstring_view boundary_src = (raw.size() == low.size()) ? raw : low;
+  constexpr size_t kMaxToken = 64;
+  if (token.size() > kMaxToken) return -1.0;
+  const std::u16string_view boundary_src = (raw.size() == low.size()) ? raw : low;
   const size_t m = token.size();
   const size_t n = low.size();
 
-  // 逆序求最右匹配界：栈上数组零堆分配，若整个子序列不存在则立即早退
-  std::array<size_t, kMaxStackToken> rightmost{};
+  std::array<size_t, kMaxToken> rightmost{};
   size_t scan = n;
   for (size_t k = m; k > 0; --k) {
-    const wchar_t want = token[k - 1];
     bool found = false;
     while (scan > 0) {
       --scan;
-      if (low[scan] == want) {
-        rightmost[k - 1] = scan;
-        found = true;
-        break;
-      }
+      if (low[scan] == token[k - 1]) { rightmost[k - 1] = scan; found = true; break; }
     }
     if (!found) return -1.0;
   }
@@ -89,92 +86,138 @@ double scoreFuzzyWordStart(std::wstring_view raw,
   double best_bonus = -1.0;
   for (size_t start = 0; start <= rightmost[0]; ++start) {
     if (low[start] != token[0] || !isWordStartAt(boundary_src, start)) continue;
-
     size_t prev = start;
     size_t contiguous = 0;
     size_t word_starts = 1;
     bool ok = true;
-
     for (size_t ti = 1; ti < m; ++ti) {
-      const wchar_t want = token[ti];
       const size_t limit_pos = rightmost[ti];
-      if (prev >= limit_pos) {
-        ok = false;
-        break;
-      }
-      // 优先紧邻连续字符，其次在可行上界内跳至后续词首，最后回退到普通子序列匹配
-      if (prev + 1 <= limit_pos && low[prev + 1] == want) {
+      if (prev >= limit_pos) { ok = false; break; }
+      if (prev + 1 <= limit_pos && low[prev + 1] == token[ti]) {
         ++prev;
         ++contiguous;
         if (isWordStartAt(boundary_src, prev)) ++word_starts;
         continue;
       }
-
-      size_t ws_pos = std::wstring_view::npos;
-      size_t any_pos = std::wstring_view::npos;
+      size_t ws_pos = std::u16string_view::npos;
+      size_t any_pos = std::u16string_view::npos;
       for (size_t j = prev + 1; j <= limit_pos; ++j) {
-        if (low[j] != want) continue;
-        if (any_pos == std::wstring_view::npos) any_pos = j;
-        if (isWordStartAt(boundary_src, j)) {
-          ws_pos = j;
-          break;
-        }
+        if (low[j] != token[ti]) continue;
+        if (any_pos == std::u16string_view::npos) any_pos = j;
+        if (isWordStartAt(boundary_src, j)) { ws_pos = j; break; }
       }
-      if (ws_pos != std::wstring_view::npos) {
-        prev = ws_pos;
-        ++word_starts;
-      } else if (any_pos != std::wstring_view::npos) {
-        prev = any_pos;
-      } else {
-        ok = false;
-        break;
-      }
+      if (ws_pos != std::u16string_view::npos) { prev = ws_pos; ++word_starts; }
+      else if (any_pos != std::u16string_view::npos) prev = any_pos;
+      else { ok = false; break; }
     }
-
     if (!ok) continue;
-    const size_t span = prev - start + 1;
-    const double compactness = static_cast<double>(m) / static_cast<double>(span);
-    const double contig_ratio = (m > 1)
-                                    ? (static_cast<double>(contiguous) / static_cast<double>(m - 1))
-                                    : 1.0;
-    const double ws_ratio = static_cast<double>(word_starts) / static_cast<double>(m);
+    const double m_d = static_cast<double>(m);
+    const double compactness = m_d / static_cast<double>(prev - start + 1);
+    const double contig_ratio = m > 1 ? static_cast<double>(contiguous) / static_cast<double>(m - 1) : 1.0;
+    const double ws_ratio = static_cast<double>(word_starts) / m_d;
     const double bonus = std::clamp(0.45 * contig_ratio + 0.35 * compactness + 0.20 * ws_ratio, 0.0, 0.99);
     if (bonus > best_bonus) best_bonus = bonus;
   }
   return best_bonus;
 }
 
-// 对单个候选文本键按 Tier 4/3/2 评分（未命中返回 0.0）
-double scoreTextField(std::wstring_view raw,
-                      std::wstring_view low,
-                      std::wstring_view token) noexcept {
-  if (low.empty() || token.empty()) return 0.0;
-  if (low.starts_with(token)) return 4.0;
-  if (low.find(token) != std::wstring_view::npos) return 3.0;
-  const double fuzzy_bonus = scoreFuzzyWordStart(raw, low, token);
-  if (fuzzy_bonus >= 0.0) return 2.0 + fuzzy_bonus;
-  return 0.0;
+struct FuzzyKey {
+  std::u16string stripped;
+  std::u16string folded;
+};
+
+struct ItemKeys {
+  size_t row_index = 0;
+  FuzzyKey title;
+  FuzzyKey label;
+  std::u16string id_folded;
+};
+
+FuzzyKey makeFuzzyKey(const std::u16string& raw) {
+  if (raw.empty()) return {};
+  FuzzyKey key;
+  key.stripped = stripSessionSearchMetadataText(raw);
+  key.folded = foldSessionSearchMetadataText(raw);
+  return key;
 }
 
-// ASCII Session ID 大小写无关子串匹配（Tier 1）
-bool containsAsciiCi(std::string_view id, std::wstring_view token_low) noexcept {
-  if (id.empty() || token_low.empty() || id.size() < token_low.size()) return false;
-  for (wchar_t ch : token_low) {
-    if (ch > 0x7Fu) return false;
-  }
-  const size_t m = token_low.size();
-  for (size_t i = 0; i + m <= id.size(); ++i) {
-    bool match = true;
-    for (size_t j = 0; j < m; ++j) {
-      const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(id[i + j])));
-      if (c != static_cast<char>(token_low[j])) {
-        match = false;
-        break;
-      }
-    }
-    if (match) return true;
+double fuzzyKeyScore(const FuzzyKey& key, const std::u16string& term_folded) noexcept {
+  if (key.folded.empty()) return 0.0;
+  const size_t at = key.folded.find(term_folded);
+  if (at == 0) return 4.0;
+  if (at != std::u16string::npos) return 3.0;
+  const double bonus = scoreFuzzyWordStart(key.stripped, key.folded, term_folded);
+  return bonus >= 0.0 ? 2.0 + std::min(bonus, 0.99) : 0.0;
+}
+
+bool wordAt(std::u16string_view key, ptrdiff_t pos) noexcept {
+  return pos >= 0 && static_cast<size_t>(pos) < key.size() &&
+         sessionSearchIsMetadataWordChar(key[static_cast<size_t>(pos)]);
+}
+
+bool startsWithAt(std::u16string_view key, size_t pos, std::u16string_view term) noexcept {
+  return pos <= key.size() && key.compare(pos, term.size(), term) == 0;
+}
+
+// 上游 wholeWord：term 至少出现一次且该次首尾均不落在更长单词内部。
+bool wholeWord(std::u16string_view key, std::u16string_view term) noexcept {
+  if (term.empty()) return false;
+  for (size_t at = key.find(term); at != std::u16string_view::npos; at = key.find(term, at + 1)) {
+    const bool opens = !sessionSearchIsMetadataWordChar(term.front()) ||
+                       !wordAt(key, static_cast<ptrdiff_t>(at) - 1);
+    const bool closes = !sessionSearchIsMetadataWordChar(term.back()) ||
+                        !wordAt(key, static_cast<ptrdiff_t>(at + term.size()));
+    if (opens && closes) return true;
   }
   return false;
+}
+
+// 上游 phrase：多词按顺序出现在同一 key 内，相邻词间隔不超过 3 个非词字符。
+bool phrase(std::u16string_view key, const std::vector<std::u16string>& terms) {
+  if (terms.empty()) return false;
+  const std::u16string& first = terms[0];
+  for (size_t at = key.find(first); at != std::u16string_view::npos; at = key.find(first, at + 1)) {
+    size_t end = at + first.size();
+    bool joined = true;
+    for (size_t ti = 1; ti < terms.size(); ++ti) {
+      const std::u16string& term = terms[ti];
+      bool term_ok = false;
+      for (size_t gap = 0; gap <= kPhraseGap; ++gap) {
+        if (gap > 0 && wordAt(key, static_cast<ptrdiff_t>(end + gap - 1))) { term_ok = false; break; }
+        if (startsWithAt(key, end + gap, term)) { end += gap + term.size(); term_ok = true; break; }
+      }
+      if (!term_ok) { joined = false; break; }
+    }
+    if (joined) return true;
+  }
+  return false;
+}
+
+bool isVisibleRow(const SessionListRow& row, SessionFilterMode filter_mode) {
+  if (compat::isHiddenChildOrigin(row.origin) || row.blank) return false;
+  if (filter_mode == SessionFilterMode::Active && row.archived) return false;
+  if (filter_mode == SessionFilterMode::Archived && !row.archived) return false;
+  return true;
+}
+
+std::vector<std::u16string> splitTermsU16(std::wstring_view query, bool fold) {
+  std::vector<std::u16string> out;
+  const std::u16string u16 = sessionSearchUtf8ToUtf16(utf::wideToUtf8(std::wstring(query)));
+  size_t i = 0;
+  while (i < u16.size()) {
+    while (i < u16.size()) {
+      uint32_t cp = u16[i];
+      if (!sessionSearchIsWhitespace(cp)) break;
+      ++i;
+    }
+    if (i >= u16.size()) break;
+    const size_t start = i;
+    while (i < u16.size() && !sessionSearchIsWhitespace(static_cast<uint32_t>(u16[i]))) ++i;
+    std::u16string token = u16.substr(start, i - start);
+    if (fold) token = foldSessionSearchMetadataText(token);
+    if (!token.empty()) out.push_back(std::move(token));
+  }
+  return out;
 }
 
 }  // namespace
@@ -182,7 +225,6 @@ bool containsAsciiCi(std::string_view id, std::wstring_view token_low) noexcept 
 std::wstring normalizeSearchTextWide(std::wstring_view sv) {
   if (sv.empty()) return {};
 #ifdef _WIN32
-  // Windows 使用 Invariant Locale 执行 Unicode 大小写折叠与全角转半角，规避 C locale 非 ASCII 失配
   const int src_len = static_cast<int>(sv.size());
   constexpr DWORD kFlags = LCMAP_LOWERCASE | LCMAP_HALFWIDTH;
   const int need = LCMapStringEx(LOCALE_NAME_INVARIANT, kFlags, sv.data(), src_len, nullptr, 0,
@@ -199,9 +241,7 @@ std::wstring normalizeSearchTextWide(std::wstring_view sv) {
 #endif
   std::wstring out;
   out.reserve(sv.size());
-  for (wchar_t ch : sv) {
-    out.push_back(static_cast<wchar_t>(std::towlower(ch)));
-  }
+  for (wchar_t ch : sv) out.push_back(static_cast<wchar_t>(std::towlower(ch)));
   return out;
 }
 
@@ -226,89 +266,121 @@ SidebarSearchResultSet rankSidebarSearchMatches(
     bool remote_has_more,
     size_t limit) {
   SidebarSearchResultSet out;
-  const auto tokens = tokenizeSearchQueryWide(query);
-  if (tokens.empty() || limit == 0) return out;
+  const std::vector<std::u16string> term_folded = splitTermsU16(query, true);
+  if (limit == 0) { out.has_more = remote_has_more; return out; }
 
-  std::vector<SidebarSearchHit> local_hits;
-  std::vector<size_t> remote_only_indices;
-
+  // TextSearchIndex 的 build 列表按 updatedAt 降序、id 升序（orderByRecency）。
+  std::vector<size_t> visible_indices;
   for (size_t i = 0; i < sessions.size(); ++i) {
-    const auto& row = sessions[i];
-    if (compat::isHiddenChildOrigin(row.origin) || row.blank) continue;
-    if (filter_mode == SessionFilterMode::Active && row.archived) continue;
-    if (filter_mode == SessionFilterMode::Archived && !row.archived) continue;
+    if (isVisibleRow(sessions[i], filter_mode)) visible_indices.push_back(i);
+  }
+  std::sort(visible_indices.begin(), visible_indices.end(), [&](size_t a, size_t b) {
+    if (sessions[a].modified_ms != sessions[b].modified_ms) return sessions[a].modified_ms > sessions[b].modified_ms;
+    return sessions[a].id < sessions[b].id;
+  });
 
-    const std::wstring title_low = normalizeSearchTextWide(row.title);
-    const std::wstring ws_low = normalizeSearchTextWide(row.workspace_label);
-
-    double total_score = 0.0;
-    bool all_matched = true;
-    for (const auto& tok : tokens) {
-      double tok_score = std::max(
-          scoreTextField(row.title, title_low, tok),
-          scoreTextField(row.workspace_label, ws_low, tok));
-      if (tok_score <= 0.0 && containsAsciiCi(row.id, tok)) {
-        tok_score = 1.0;
-      }
-      if (tok_score <= 0.0) {
-        all_matched = false;
-        break;
-      }
-      total_score += tok_score;
-    }
-
-    if (all_matched) {
-      local_hits.push_back({i, total_score, true});
-    } else if (!row.search_snippet.empty()) {
-      remote_only_indices.push_back(i);
-    }
+  std::vector<ItemKeys> items(visible_indices.size());
+  for (size_t k = 0; k < visible_indices.size(); ++k) {
+    const auto& row = sessions[visible_indices[k]];
+    items[k].row_index = visible_indices[k];
+    items[k].title = makeFuzzyKey(sessionSearchUtf8ToUtf16(utf::wideToUtf8(row.title)));
+    items[k].label = makeFuzzyKey(sessionSearchUtf8ToUtf16(utf::wideToUtf8(row.workspace_label)));
+    items[k].id_folded = foldSessionSearchMetadataText(sessionSearchUtf8ToUtf16(row.id));
   }
 
-  auto local_cmp = [&](const SidebarSearchHit& a, const SidebarSearchHit& b) {
-    if (a.score != b.score) return a.score > b.score;
-    const auto& ra = sessions[a.session_index];
-    const auto& rb = sessions[b.session_index];
-    if (ra.modified_ms != rb.modified_ms) return ra.modified_ms > rb.modified_ms;
-    return ra.id < rb.id;
+  // 先按 TextSearchIndex 的全词 AND 与 termScore 求和排序（平分保持 build 列表序），再分 tier。
+  std::vector<std::pair<double, size_t>> scored;
+  for (size_t k = 0; k < items.size(); ++k) {
+    double total = 0.0;
+    bool all_hit = true;
+    for (const auto& tf : term_folded) {
+      const double s = std::max({fuzzyKeyScore(items[k].title, tf),
+                                 fuzzyKeyScore(items[k].label, tf),
+                                 items[k].id_folded.find(tf) != std::u16string::npos ? 1.0 : 0.0});
+      if (s <= 0.0) { all_hit = false; break; }
+      total += s;
+    }
+    if (all_hit) scored.emplace_back(total, k);
+  }
+  std::stable_sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) {
+    return a.first > b.first;
+  });
+
+  std::vector<size_t> phrases, words, partial, fuzzy;
+  for (const auto& [score, k] : scored) {
+    (void)score;
+    const ItemKeys& it = items[k];
+    const std::array<std::u16string, 3> keys = {it.title.folded, it.label.folded, it.id_folded};
+    const bool all_substring = term_folded.empty() || std::all_of(term_folded.begin(), term_folded.end(),
+        [&](const std::u16string& tf) {
+          return std::any_of(keys.begin(), keys.end(), [&](const std::u16string& key) {
+            return key.find(tf) != std::u16string::npos;
+          });
+        });
+    if (term_folded.empty() || !all_substring) {
+      fuzzy.push_back(it.row_index);
+      continue;
+    }
+    const bool is_phrase = term_folded.size() > 1 &&
+        std::any_of(keys.begin(), keys.end(), [&](const std::u16string& key) { return phrase(key, term_folded); });
+    if (is_phrase) { phrases.push_back(it.row_index); continue; }
+    const bool is_words = std::all_of(term_folded.begin(), term_folded.end(), [&](const std::u16string& tf) {
+      return std::any_of(keys.begin(), keys.end(), [&](const std::u16string& key) { return wholeWord(key, tf); });
+    });
+    if (is_words) words.push_back(it.row_index);
+    else partial.push_back(it.row_index);
+  }
+
+  // deriveSearchResults：literal(phrases→words) → remote(content 到达序) → partial → fuzzy；Map 去重保首次位置。
+  std::vector<size_t> literal = phrases;
+  literal.insert(literal.end(), words.begin(), words.end());
+  std::vector<size_t> tail = partial;
+  tail.insert(tail.end(), fuzzy.begin(), fuzzy.end());
+
+  std::vector<size_t> ordered;
+  std::unordered_map<std::string, size_t> pos_of;
+  auto orderedSet = [&](size_t idx) {
+    const std::string& id = sessions[idx].id;
+    auto it = pos_of.find(id);
+    if (it != pos_of.end()) { ordered[it->second] = idx; return; }
+    pos_of.emplace(id, ordered.size());
+    ordered.push_back(idx);
   };
-  if (local_hits.size() > limit) {
-    std::partial_sort(local_hits.begin(), local_hits.begin() + static_cast<std::ptrdiff_t>(limit),
-                      local_hits.end(), local_cmp);
-  } else {
-    std::sort(local_hits.begin(), local_hits.end(), local_cmp);
+
+  for (size_t idx : literal) {
+    orderedSet(idx);
+    if (ordered.size() > limit) break;
   }
 
-  const size_t total_count = local_hits.size() + remote_only_indices.size();
-  out.has_more = (total_count > limit) || remote_has_more;
-  out.items.reserve(std::min(total_count, limit));
-
-  const size_t local_take = std::min(local_hits.size(), limit);
-  for (size_t i = 0; i < local_take; ++i) {
-    out.items.push_back(local_hits[i]);
+  std::vector<size_t> remote_rows;
+  for (size_t idx : visible_indices) {
+    if (sessions[idx].search_rank >= 0 || !sessions[idx].search_snippet.empty()) remote_rows.push_back(idx);
+  }
+  std::sort(remote_rows.begin(), remote_rows.end(), [&](size_t a, size_t b) {
+    const int ra = sessions[a].search_rank >= 0 ? sessions[a].search_rank : std::numeric_limits<int>::max();
+    const int rb = sessions[b].search_rank >= 0 ? sessions[b].search_rank : std::numeric_limits<int>::max();
+    if (ra != rb) return ra < rb;
+    if (sessions[a].modified_ms != sessions[b].modified_ms) return sessions[a].modified_ms > sessions[b].modified_ms;
+    return sessions[a].id < sessions[b].id;
+  });
+  std::unordered_set<std::string> content_ids;
+  for (size_t idx : remote_rows) {
+    if (content_ids.contains(sessions[idx].id)) continue;
+    content_ids.insert(sessions[idx].id);
+    if (ordered.size() <= limit) orderedSet(idx);
   }
 
-  if (out.items.size() < limit && !remote_only_indices.empty()) {
-    const size_t rem_need = limit - out.items.size();
-    auto remote_cmp = [&](size_t ia, size_t ib) {
-      const auto& ra = sessions[ia];
-      const auto& rb = sessions[ib];
-      const int rank_a = ra.search_rank >= 0 ? ra.search_rank : std::numeric_limits<int>::max();
-      const int rank_b = rb.search_rank >= 0 ? rb.search_rank : std::numeric_limits<int>::max();
-      if (rank_a != rank_b) return rank_a < rank_b;
-      if (ra.modified_ms != rb.modified_ms) return ra.modified_ms > rb.modified_ms;
-      return ra.id < rb.id;
-    };
-    if (remote_only_indices.size() > rem_need) {
-      std::partial_sort(remote_only_indices.begin(),
-                        remote_only_indices.begin() + static_cast<std::ptrdiff_t>(rem_need),
-                        remote_only_indices.end(), remote_cmp);
-    } else {
-      std::sort(remote_only_indices.begin(), remote_only_indices.end(), remote_cmp);
-    }
-    const size_t rem_take = std::min(remote_only_indices.size(), rem_need);
-    for (size_t i = 0; i < rem_take; ++i) {
-      out.items.push_back({remote_only_indices[i], 0.0, false});
-    }
+  for (size_t idx : tail) {
+    if (ordered.size() > limit) break;
+    orderedSet(idx);
+  }
+
+  out.has_more = remote_has_more || ordered.size() > limit;
+  const size_t take = std::min(ordered.size(), limit);
+  out.items.reserve(take);
+  for (size_t i = 0; i < take; ++i) {
+    const size_t idx = ordered[i];
+    out.items.push_back({idx, 0.0, !content_ids.contains(sessions[idx].id)});
   }
   return out;
 }

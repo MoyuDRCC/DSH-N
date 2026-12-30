@@ -13,19 +13,31 @@ class SessionManager;
 
 namespace dsh::exec {
 
+class WorldRegistry;
+
 struct BuiltinToolDeps {
   std::shared_ptr<agent::IExecutionWorld> default_world;
   std::shared_ptr<net::IHttpTransport> http_transport;
   std::shared_ptr<agent::ScheduleService> schedule_service;
   std::shared_ptr<agent::SessionManager> session_manager;
+  std::shared_ptr<WorldRegistry> world_registry;
 };
 
 // 向 ToolRegistry 注册核心内置工具集及 QuickJS-NG PTC 运行时
 void registerBuiltinTools(agent::ToolRegistry& registry,
                           std::shared_ptr<agent::IExecutionWorld> world,
                           std::shared_ptr<net::IHttpTransport> http_transport,
-                          std::shared_ptr<agent::ScheduleService> schedule_service = nullptr,
-                          std::shared_ptr<agent::SessionManager> session_manager = nullptr);
+                           std::shared_ptr<agent::ScheduleService> schedule_service,
+                           std::shared_ptr<agent::SessionManager> session_manager,
+                           std::shared_ptr<WorldRegistry> world_registry);
+void registerBuiltinTools(agent::ToolRegistry& registry,
+                          std::shared_ptr<agent::IExecutionWorld> world,
+                          std::shared_ptr<net::IHttpTransport> http_transport,
+                          std::shared_ptr<agent::ScheduleService> schedule_service,
+                          std::shared_ptr<agent::SessionManager> session_manager);
+void registerBuiltinTools(agent::ToolRegistry& registry,
+                          std::shared_ptr<agent::IExecutionWorld> world,
+                          std::shared_ptr<net::IHttpTransport> http_transport);
 
 void registerBuiltinTools(agent::ToolRegistry& registry, const BuiltinToolDeps& deps);
 

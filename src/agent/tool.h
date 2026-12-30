@@ -225,6 +225,8 @@ public:
   std::vector<llm::ToolSchema> schemas() const;
   std::vector<llm::ToolSchema> schemasFor(const ToolActivationContext& ctx,
                                           const ScopedToolFilter* filter = nullptr) const;
+  // 返回注册表内全部工具名（字典序，不受 isEnabled 或预设/权限过滤影响），供 toolOrder 校验已知全集
+  std::vector<std::string> registeredToolNames() const;
   std::optional<ToolPresentation> presentToolCall(std::string_view name,
                                                   const nlohmann::json& args,
                                                   std::string_view workspace_root) const;

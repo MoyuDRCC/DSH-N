@@ -461,6 +461,46 @@ void renderWelcomeHero(const std::shared_ptr<AppController>& ctrl, const DshPale
                 ctrl->uiPluginHost().renderSeat(pal, "conversation.hero.frame", 36.f);
                 renderHeroHeadline(ctrl, pal);
 
+                // 凭据重置提示：确认前跨重启保留在欢迎页，确认后清除并持久化。
+                if (ctrl->welcomeNoticePending()) {
+                  el::ui::Row(
+                      el::Mod()
+                          .fillMaxWidth()
+                          .margin(el::Edges(0.f, 0.f, 0.f, 8.f))
+                          .background(pal.bg_elevated)
+                          .border(pal.border_hairline, 1.f)
+                          .radius(16.f)
+                          .padding(14.f, 10.f)
+                          .gapSize(10.f)
+                          .alignItems(el::Align::Center),
+                      [](el::Event& ev) {
+                        if (ev.type == el::EventType::PointerDown && ev.button == 0) {
+                          ev.stop();
+                          return true;
+                        }
+                        return false;
+                      },
+                      [&]() {
+                        renderDshIcon(DshIcon::InfoCircle, 15.f, pal.accent);
+                        el::FontSpec nf = el::Tok::font(el::Tk::kFontBase);
+                        nf.size = 12.5f;
+                        el::ui::TextProps notice{
+                            ctrl->welcomeNoticeMessage(),
+                            el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+                        notice.fontSpec = &nf;
+                        notice.maxLines = 2;
+                        notice.ellipsis = true;
+                        el::ui::Text(notice, el::Mod().growWeight(1.f));
+
+                        el::ui::ButtonProps ok_btn;
+                        ok_btn.label = ctrl->tr(L"知道了", L"Got it");
+                        ok_btn.type = el::ui::ButtonType::Primary;
+                        ok_btn.size = el::ControlSize::Sm;
+                        ok_btn.onClick = [ctrl]() { ctrl->acknowledgeWelcomeNotice(); };
+                        el::ui::Button(ok_btn);
+                      });
+                }
+
                 // 外层列已承担 16px 侧边距，此处相对卡片仅左缩进 4px（文件夹图标落于卡片内 12px）
                 const float hero_card_w =
                     std::min(card_max_w, std::max(280.f, resolveCenterPaneWidth(ctrl) - 32.f));

@@ -62,6 +62,11 @@ ToolDeadlineWatchdog& sharedToolDeadlineWatchdog();
 void setDefaultMaxParallelToolCalls(size_t limit) noexcept;
 size_t defaultMaxParallelToolCalls() noexcept;
 
+struct ExecHostCatalogEntry {
+  std::string id;
+  std::string display_name;
+};
+
 struct BatchExecutionEnv {
   SessionRef session;
   std::string preset = "standard";
@@ -97,6 +102,16 @@ struct BatchExecutionEnv {
 
   std::function<bool(const ToolPreExecuteContext&, std::string& deny_reason)> approval_cb;
   std::function<std::shared_ptr<IExecutionWorld>()> resolve_world;
+  // 按指定主机解析独立执行世界（host_id 为空=本地机器；host_cwd 为该主机绝对目录），不改变会话绑定。
+  std::function<std::shared_ptr<IExecutionWorld>(std::optional<std::string_view> host_id,
+                                                 std::string_view host_cwd)> resolve_host_world;
+  // 绑定指定主机世界为会话当前执行世界（不释放当前 PTC owner、不写事件；事件由 change_host 写入）。
+  std::function<Result<std::shared_ptr<IExecutionWorld>>(std::optional<std::string_view> host_id,
+                                                         std::string_view host_cwd)> bind_host_world;
+  // 读取当前会话事件快照（供 change_host/list_host 折叠 allowed 与各主机目录）；为空时回退默认 local。
+  std::function<std::vector<compat::SessionEvent>()> read_session_events;
+  // 已注册执行主机目录（供 list_host 过滤与别名冲突检查）；为空时以 allowed 列表项作为候选。
+  std::function<std::vector<ExecHostCatalogEntry>()> host_catalog;
   // 当前执行世界主机（nullopt=本地）不允许时返回 rc.1 拒绝文本；为空表示未启用门禁。
   std::function<std::optional<std::string>(std::optional<std::string_view>)> host_denial;
   std::function<Result<compat::SessionSeq>(compat::SessionEvent)> append_event;

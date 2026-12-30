@@ -3,6 +3,9 @@
 #include "base/utf.h"
 #include "compat/config_store.h"
 #include "compat/credentials.h"
+#include "compat/locks.h"
+#include "compat/paths.h"
+#include "compat/session_store.h"
 #include "proto/mcp_config_importer.h"
 
 #include <fstream>
@@ -504,7 +507,179 @@ void testCredentialsDocumentRecovery() {
             base + L" --flag");
   DSH_CHECK(CredentialStore::relaunchCommandLine(L"x --credentials-reset --credentials-reset", true) ==
             L"x --credentials-reset");
+
+  // 严格全路径：损坏文档在解析、枚举、记录读取与所有写入入口都被拒绝，不静默跳过也不回退环境变量
+  {
+    ScopedTempDir strict_home("dsh_cred_strict_");
+    strict_home.writeText(".env", "GOOD_REF=env-fallback\n");
+    const auto strict_doc = strict_home.path / ".credentials.yaml";
+    const std::string invalid_text =
+        "version: 1\nrefs:\n  GOOD_REF: sk-secret\n  \"sk-BAD-NAME-DO-NOT-LEAK\": v\n";
+    strict_home.writeText(".credentials.yaml", invalid_text);
+    compat::CredentialStore strict_store(strict_home.path);
+    const auto expect_invalid = [](const dsh::Error& error) {
+      DSH_CHECK(error.code == "CREDENTIALS_DOCUMENT_INVALID");
+      DSH_CHECK(error.message.find("invalid document at") != std::string::npos);
+      DSH_CHECK(error.message.find("sk-BAD-NAME-DO-NOT-LEAK") == std::string::npos);
+      DSH_CHECK(error.message.find("sk-secret") == std::string::npos);
+    };
+
+    auto resolved = strict_store.resolve("GOOD_REF");
+    DSH_CHECK(!resolved.ok());
+    if (!resolved.ok()) expect_invalid(resolved.error());
+    auto described = strict_store.describe("GOOD_REF");
+    DSH_CHECK(!described.ok());
+    if (!described.ok()) expect_invalid(described.error());
+    auto refs = strict_store.listManagedRefs();
+    DSH_CHECK(!refs.ok());
+    if (!refs.ok()) expect_invalid(refs.error());
+    auto grant = strict_store.readGrantRecord("acme/good");
+    DSH_CHECK(!grant.ok());
+    if (!grant.ok()) expect_invalid(grant.error());
+    auto grant_json = strict_store.readGrantJsonRecord("acme/good");
+    DSH_CHECK(!grant_json.ok());
+    if (!grant_json.ok()) expect_invalid(grant_json.error());
+    auto api_key = strict_store.readApiKeyRecord("acme/good");
+    DSH_CHECK(!api_key.ok());
+    if (!api_key.ok()) expect_invalid(api_key.error());
+    auto api_env = strict_store.readApiKeyRecordEnv("acme/good");
+    DSH_CHECK(!api_env.ok());
+    if (!api_env.ok()) expect_invalid(api_env.error());
+    auto api_fields = strict_store.readApiKeyRecordFields("acme/good");
+    DSH_CHECK(!api_fields.ok());
+    if (!api_fields.ok()) expect_invalid(api_fields.error());
+
+    // 写入入口同样拒绝损坏文档，且不得调用回调或改动原文件
+    auto set_ref = strict_store.setRef("NEW_REF", "v");
+    DSH_CHECK(!set_ref.ok());
+    if (!set_ref.ok()) expect_invalid(set_ref.error());
+    auto unset_ref = strict_store.unsetRef("GOOD_REF");
+    DSH_CHECK(!unset_ref.ok());
+    if (!unset_ref.ok()) expect_invalid(unset_ref.error());
+    auto write_grant = strict_store.writeGrantJsonRecord("acme/new", nlohmann::json::object());
+    DSH_CHECK(!write_grant.ok());
+    if (!write_grant.ok()) expect_invalid(write_grant.error());
+    bool callback_called = false;
+    auto modify_grant = strict_store.modifyGrantJsonRecord(
+        "acme/new", [&callback_called](const std::optional<nlohmann::json>&) {
+          callback_called = true;
+          return Result<std::optional<nlohmann::json>>{std::optional<nlohmann::json>{nlohmann::json::object()}};
+        });
+    DSH_CHECK(!modify_grant.ok() && !callback_called);
+    if (!modify_grant.ok()) expect_invalid(modify_grant.error());
+    auto deleted = strict_store.deleteRecord("acme/good");
+    DSH_CHECK(!deleted.ok());
+    if (!deleted.ok()) expect_invalid(deleted.error());
+    auto write_api = strict_store.writeApiKeyRecord("acme/new", "k");
+    DSH_CHECK(!write_api.ok());
+    if (!write_api.ok()) expect_invalid(write_api.error());
+    DSH_CHECK(readWholeFile(strict_doc) == invalid_text);
+
+    // 修复为合法文档后所有读取恢复；BOM 仍被统一剥离后校验
+    const std::string valid_text =
+        "\xEF\xBB\xBF" "version: 1\nrefs:\n  GOOD_REF: managed-secret\nrecords:\n"
+        "  acme/good:\n    kind: grant\n    payload:\n      version: 1\n      token: tok\n"
+        "  acme/api:\n    kind: api-key\n    key: k\n    env:\n      ACME_REGION: us\n";
+    strict_home.writeText(".credentials.yaml", valid_text);
+    auto fixed_ref = strict_store.resolve("GOOD_REF");
+    DSH_CHECK(fixed_ref.ok() && fixed_ref.value().has_value());
+    if (fixed_ref.ok() && fixed_ref.value().has_value()) {
+      DSH_CHECK(fixed_ref.value()->source == compat::CredentialSource::ManagedFile);
+      DSH_CHECK(fixed_ref.value()->secret.expose() == "managed-secret");
+    }
+    auto fixed_grant = strict_store.readGrantRecord("acme/good");
+    DSH_CHECK(fixed_grant.ok() && fixed_grant.value().has_value());
+    if (fixed_grant.ok() && fixed_grant.value().has_value()) {
+      DSH_CHECK(fixed_grant.value()->at("token") == "tok");
+    }
+    auto fixed_api = strict_store.readApiKeyRecordFields("acme/api");
+    DSH_CHECK(fixed_api.ok() && fixed_api.value().has_value());
+    if (fixed_api.ok() && fixed_api.value().has_value()) {
+      DSH_CHECK(fixed_api.value()->key == std::optional<std::string>("k"));
+      DSH_CHECK(fixed_api.value()->env.size() == 1 && fixed_api.value()->env[0].first == "ACME_REGION" &&
+                fixed_api.value()->env[0].second == "us");
+    }
+  }
 }
+
+// 原子写长路径回归：覆盖 219（旧实现无 \\?\ 前缀但临时名恰好达 260）与 >=260 全路径，以及深层会话日志创建。
+void testAtomicWriteLongPaths() {
+#if defined(_WIN32)
+  using namespace dsh::compat;
+  ScopedTempDir tmp("dsh_long_atomic_");
+  auto makeTargetOfLength = [&](size_t exact_len, const std::wstring& leaf) {
+    std::filesystem::path dir = tmp.path;
+    std::error_code ec;
+    while (true) {
+      const size_t cur = dir.wstring().size();
+      // 预留叶子名与一个分隔符后，末级目录段需 >= 8 且 <= 180，避免单段超长。
+      const size_t remain = exact_len - leaf.size() - cur - 2;
+      if (remain >= 8 && remain <= 180) break;
+      dir /= std::wstring(40, L'd');
+    }
+    const size_t last_seg = exact_len - leaf.size() - dir.wstring().size() - 2;
+    dir /= std::wstring(last_seg, L'e');
+    std::filesystem::create_directories(toNativeLongPath(dir), ec);
+    DSH_CHECK(!ec);
+    const auto target = dir / leaf;
+    DSH_CHECK(target.wstring().size() == exact_len);
+    return target;
+  };
+
+  for (const size_t len : {size_t{219}, size_t{276}}) {
+    const auto target = makeTargetOfLength(len, L"s.jsonl");
+    auto first = writeFileAtomic(target, "alpha-payload", false);
+    DSH_CHECK(first.ok());
+    auto second = writeFileAtomic(target, "beta-replaced-payload", false);
+    DSH_CHECK(second.ok());
+    const auto native = toNativeLongPath(target);
+    DSH_CHECK(stripNativeLongPathPrefix(native) == target);
+    DSH_CHECK((native != target) == (len >= 220));
+    std::ifstream in(native, std::ios::binary);
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    DSH_CHECK(ss.str() == "beta-replaced-payload");
+
+    size_t entry_count = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(native.parent_path())) {
+      (void)entry;
+      ++entry_count;
+    }
+    DSH_CHECK(entry_count == 1);  // 无临时文件残留
+  }
+
+  // 深层 TEMP 下的 SessionStore 创建/追加/冷读：日志全路径 >260。
+  auto deep_sessions = makeTargetOfLength(232, L"sessions");
+  std::error_code ec;
+  std::filesystem::create_directories(toNativeLongPath(deep_sessions), ec);
+  DSH_CHECK(!ec);
+  SessionStore store(deep_sessions);
+  SessionHeader header;
+  header.id = "long-path-session";
+  header.created_at_ms = 1000;
+  header.is_seeded = false;
+  auto created = store.createSession(header, {});
+  DSH_CHECK(created.ok());
+  if (created) {
+    const auto log_path = created.value().logPath();
+    DSH_CHECK(log_path.wstring().size() >= 260);
+    SessionEvent ev;
+    ev.type = "user/message";
+    ev.seq = 0;
+    ev.time_ms = 1100;
+    ev.surface_op = true;
+    ev.data = nlohmann::json{{"content", nlohmann::json::array({{{"type", "text"}, {"text", "deep"}}})}};
+    auto appended = created.value().appendEvents({ev});
+    DSH_CHECK(appended.ok());
+    created.value().close();
+    auto loaded = store.readSession(log_path);
+    DSH_CHECK(loaded.ok() && loaded.value().events.size() == 1);
+  }
+#else
+  DSH_CHECK(true);
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -514,5 +689,6 @@ int main() {
   DSH_RUN_CASE("upsertProviderProfile preserves reasoningEfforts: false", testUpsertProviderPreservesReasoningEffortsFalse);
   DSH_RUN_CASE("MCP importer Kimi Code / ZCode / BOM / type:null", testMcpImporterKimiZcodeAndBom);
   DSH_RUN_CASE("credentials document recovery", testCredentialsDocumentRecovery);
+  DSH_RUN_CASE("atomic write long paths", testAtomicWriteLongPaths);
   return dsh::test::finishAndReturn("dsh_config_cred_bom_tests");
 }

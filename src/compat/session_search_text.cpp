@@ -225,6 +225,75 @@ std::u16string foldSessionSearchText(std::u16string_view text) {
   return out;
 }
 
+std::u16string stripSessionSearchMetadataText(std::u16string_view text) {
+  bool printable_ascii = true;
+  for (const char16_t ch : text) {
+    if (ch < 0x20u || ch > 0x7Eu) { printable_ascii = false; break; }
+  }
+  if (printable_ascii) return std::u16string(text);
+
+  std::vector<uint32_t> input;
+  input.reserve(text.size());
+  for (size_t i = 0; i < text.size();) {
+    uint32_t cp = 0;
+    const size_t units = decodeUtf16CodePoint(text, i, cp);
+    input.push_back(units == 1 && cp >= 0xD800u && cp <= 0xDFFFu ? 0xFFFDu : cp);
+    i += units;
+  }
+  std::vector<uint32_t> decomposed;
+  if (!normalizeCodePoints(input, UNICODE_NFKD, decomposed)) return std::u16string(text);
+  std::vector<uint32_t> stripped;
+  stripped.reserve(decomposed.size());
+  for (const uint32_t cp : decomposed) {
+    if (cp >= 0x300u && cp <= 0x36Fu) continue;
+    stripped.push_back(cp);
+  }
+  std::vector<uint32_t> normalized;
+  if (!normalizeCodePoints(stripped, UNICODE_NFKC, normalized)) normalized = std::move(stripped);
+  std::u16string out;
+  out.reserve(normalized.size());
+  for (const uint32_t cp : normalized) {
+    uint32_t mapped = cp;
+    switch (cp) {
+      case 0x00F8u: mapped = u'o'; break;  case 0x00D8u: mapped = u'O'; break;
+      case 0x0142u: mapped = u'l'; break;  case 0x0141u: mapped = u'L'; break;
+      case 0x0111u: mapped = u'd'; break;  case 0x0110u: mapped = u'D'; break;
+      case 0x00F0u: mapped = u'd'; break;  case 0x00D0u: mapped = u'D'; break;
+      case 0x0131u: mapped = u'i'; break;
+      case 0x0127u: mapped = u'h'; break;  case 0x0126u: mapped = u'H'; break;
+      case 0x0167u: mapped = u't'; break;  case 0x0166u: mapped = u'T'; break;
+      default: break;
+    }
+    appendUtf16(out, mapped);
+  }
+  return out;
+}
+
+std::u16string foldSessionSearchMetadataText(std::u16string_view text) {
+  const std::u16string stripped = stripSessionSearchMetadataText(text);
+  std::u16string out;
+  out.reserve(stripped.size());
+  for (size_t i = 0; i < stripped.size();) {
+    uint32_t cp = 0;
+    const size_t units = decodeUtf16CodePoint(stripped, i, cp);
+    i += units;
+    if (cp >= u'A' && cp <= u'Z') {
+      out.push_back(static_cast<char16_t>(cp + 32));
+      continue;
+    }
+    if (cp < 0x80u) { out.push_back(static_cast<char16_t>(cp)); continue; }
+    size_t len = 0;
+    const uint32_t* mapped = lookupCaseFold(cp, len);
+    // 上游 JS toLowerCase 不做多码点展开：ß 保持 ß 而非 ss。
+    appendUtf16(out, (mapped && len == 1) ? mapped[0] : cp);
+  }
+  return out;
+}
+
+bool sessionSearchIsMetadataWordChar(char16_t ch) {
+  return inRanges(static_cast<uint32_t>(ch), kWordCharRanges,
+                  sizeof(kWordCharRanges) / sizeof(kWordCharRanges[0]));
+}
 SessionSearchFoldedText foldSessionSearchTextWithOffsets(std::u16string_view text) {
   SessionSearchFoldedText out;
   out.folded.reserve(text.size());

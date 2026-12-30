@@ -3,6 +3,7 @@
 #include "agent/team_state.h"
 #include "agent/ptc_executor.h"
 #include "agent/surface.h"
+#include "base/log.h"
 #include "base/utf.h"
 
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <ctime>
 #include <map>
 #include <set>
+#include <sstream>
 
 namespace dsh::agent {
 
@@ -188,6 +190,118 @@ std::string interpolatePromptVariables(
     pos = close + 2;
   }
   return out;
+}
+
+Result<void> validateToolOrder(const std::optional<std::vector<std::string>>& tool_order) {
+  if (!tool_order.has_value()) return Result<void>::success();
+  std::set<std::string> seen;
+  for (const auto& name : *tool_order) {
+    // 同名出现两次即违反契约（含重复 rest 占位），报错文案与上游逐字一致
+    if (!seen.insert(name).second) {
+      return Error::make(ErrorDomain::Format, "INVALID_TOOL_ORDER",
+                         "toolOrder lists \"" + name + "\" more than once");
+    }
+  }
+  if (!seen.contains(std::string(kToolOrderRest))) {
+    return Error::make(ErrorDomain::Format, "INVALID_TOOL_ORDER",
+                       "toolOrder must contain the \"" + std::string(kToolOrderRest) +
+                           "\" rest entry (where unlisted tools are inserted)");
+  }
+  return Result<void>::success();
+}
+
+Result<std::vector<llm::ToolSchema>> orderToolSchemas(
+    const std::vector<llm::ToolSchema>& schemas,
+    const std::optional<std::vector<std::string>>& tool_order,
+    const std::vector<std::string>& known_names) {
+  // 保留名无论是否配置了 toolOrder 都不允许作为 provider 工具名暴露给模型
+  for (const auto& sc : schemas) {
+    if (sc.name == kToolOrderRest) {
+      return Error::make(ErrorDomain::Format, "INVALID_TOOL_ORDER",
+                         "tool provider returned reserved tool name \"" + std::string(kToolOrderRest) +
+                             "\" (reserved for toolOrder's rest entry)");
+    }
+  }
+  if (!tool_order.has_value()) {
+    auto sorted = schemas;
+    std::sort(sorted.begin(), sorted.end(),
+              [](const llm::ToolSchema& a, const llm::ToolSchema& b) { return a.name < b.name; });
+    return sorted;
+  }
+  if (auto valid = validateToolOrder(tool_order); !valid) return valid.error();
+
+  const std::set<std::string> known_set(known_names.begin(), known_names.end());
+  std::vector<std::string> unknown;
+  for (const auto& name : *tool_order) {
+    if (name != kToolOrderRest && !known_set.contains(name)) unknown.push_back(name);
+  }
+  if (!unknown.empty()) {
+    // 未知工具名单按配置顺序加引号列出，已知工具全集按字典序列出，与上游诊断一致
+    std::ostringstream msg;
+    msg << "toolOrder lists unregistered tool" << (unknown.size() > 1 ? "s " : " ");
+    for (size_t i = 0; i < unknown.size(); ++i) {
+      if (i > 0) msg << ", ";
+      msg << '\"' << unknown[i] << '\"';
+    }
+    msg << "; known tools: ";
+    if (known_set.empty()) {
+      msg << "(none)";
+    } else {
+      bool first = true;
+      for (const auto& name : known_set) {
+        if (!first) msg << ", ";
+        msg << name;
+        first = false;
+      }
+    }
+    return Error::make(ErrorDomain::Format, "INVALID_TOOL_ORDER", msg.str());
+  }
+
+  std::set<std::string> listed(tool_order->begin(), tool_order->end());
+  std::vector<llm::ToolSchema> rest;
+  for (const auto& sc : schemas) {
+    if (!listed.contains(sc.name)) rest.push_back(sc);
+  }
+  std::sort(rest.begin(), rest.end(),
+            [](const llm::ToolSchema& a, const llm::ToolSchema& b) { return a.name < b.name; });
+
+  std::vector<llm::ToolSchema> out;
+  out.reserve(schemas.size());
+  for (const auto& name : *tool_order) {
+    if (name == kToolOrderRest) {
+      out.insert(out.end(), rest.begin(), rest.end());
+    } else {
+      // 已知但被限制/未激活的工具不在 schemas 中，按契约自然缺席
+      for (const auto& sc : schemas) {
+        if (sc.name == name) out.push_back(sc);
+      }
+    }
+  }
+  return out;
+}
+
+bool PromptLiveSettings::updateToolOrder(const std::optional<std::vector<std::string>>& configured) {
+  std::scoped_lock lk(tool_order_mu_);
+  if (has_seen_tool_order_ && last_seen_tool_order_ == configured) {
+    return last_seen_tool_order_valid_;
+  }
+  // 仅当引用值变化时才重新校验；非法更新只告警一次并锁存上次有效顺序
+  auto valid = validateToolOrder(configured);
+  last_seen_tool_order_ = configured;
+  has_seen_tool_order_ = true;
+  if (!valid) {
+    last_seen_tool_order_valid_ = false;
+    log::warn("system-prompt", "toolOrder update ignored, the running order stays: " + valid.error().message);
+    return false;
+  }
+  last_seen_tool_order_valid_ = true;
+  accepted_tool_order_ = configured;
+  return true;
+}
+
+std::optional<std::vector<std::string>> PromptLiveSettings::currentToolOrder() const {
+  std::scoped_lock lk(tool_order_mu_);
+  return accepted_tool_order_;
 }
 
 std::vector<PromptSectionSpec> collectActivePromptSections(const SystemPromptAssemblyInput& input) {

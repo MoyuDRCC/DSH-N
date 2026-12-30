@@ -27,6 +27,8 @@ struct PluginWorkspaceNavCallbacks {
   std::function<void()> on_open_more;
   std::function<void()> on_add_custom_server;
   std::function<void()> on_import_connectors;
+  std::function<bool(const std::string&)> is_group_expanded;
+  std::function<void(const std::string&)> on_toggle_group;
 };
 
 inline uint64_t pluginWorkspaceHash(std::string_view s) noexcept {
@@ -81,6 +83,8 @@ inline PluginWorkspaceEntry makePluginWorkspaceEntry(const plugin::PluginRuntime
   add_title(p.manifest.name_en);
   add_title(p.manifest.id);
   add_title(p.manifest.package_name);
+  add_title(p.manifest.desc_zh);
+  add_title(p.manifest.desc_en);
   return entry;
 }
 
@@ -273,8 +277,31 @@ inline void renderPluginWorkspaceSidebar(const std::shared_ptr<AppController>& c
                   });
                 }
               });
-              for (const auto& entry : group.entries) {
+              const bool searching = !pluginWorkspaceSearchFold(query).empty();
+              const bool expanded = !searching && callbacks.is_group_expanded && callbacks.is_group_expanded(group.id);
+              const auto visible_entries = pluginWorkspaceVisibleGroupEntries(group, expanded, searching, selected_key);
+              for (const auto& entry : visible_entries) {
                 renderPluginWorkspaceEntryRow(entry, selected_key, pal, callbacks);
+              }
+              if (pluginWorkspaceGroupToggleVisible(group, searching)) {
+                el::ui::Key(pluginWorkspaceHash("workspace_fold:" + group.id), [&]() {
+                  const size_t hidden_n = group.entries.size() - kPluginWorkspaceCollapsedVisibleCount;
+                  const std::wstring label = expanded
+                      ? std::wstring(ctrl->tr(L"收起", L"Show less"))
+                      : (std::wstring(ctrl->tr(L"展开全部", L"Show all")) + L" (" + std::to_wstring(hidden_n) + L")");
+                  const std::string gid = group.id;
+                  renderHoverSurface(
+                      el::LayoutKind::Row,
+                      el::Mod().fillMaxWidth().fixedHeight(kPluginWorkspaceRowHeight).padding(6.f, 5.f)
+                          .gapSize(4.f).alignItems(el::Align::Center).cursorShape(el::CursorShape::Hand),
+                      el::Color(0u), pal.bg_hover, 8.f, el::Color(0u), 0.f,
+                      el::ui::makeActivatableHandler([callbacks, gid]() { if (callbacks.on_toggle_group) callbacks.on_toggle_group(gid); }),
+                      [&]() {
+                        renderPluginWorkspaceText(label, 12.5f, 400, el::Tk::kColorTextSecondary, el::Mod().growWeight(1.f), true);
+                        renderDshIcon(expanded ? DshIcon::ChevronUp : DshIcon::ChevronDown, 13.f, pal.text_tertiary);
+                      },
+                      pal.bg_active, true);
+                });
               }
               if (group.has_more && pluginWorkspaceSearchFold(query).empty()) {
                 el::ui::Key(pluginWorkspaceHash("workspace_more:" + group.id), [&]() {
@@ -297,6 +324,38 @@ inline void renderPluginWorkspaceSidebar(const std::shared_ptr<AppController>& c
         }
       });
     });
+  });
+}
+
+// 由工作区选择键恢复初始子路由：官方连接器/自定义 MCP/分区选择统一走 List 路由由 selected_key 渲染右侧详情。
+inline PluginViewRoute initialPluginWorkspaceRouteForSelection(std::string_view key) {
+  PluginViewRoute r;
+  if (key.starts_with(kPluginWorkspaceSelectionPackagePrefix)) {
+    r.kind = PluginViewRoute::Kind::PackageDetail;
+    r.target_id = pluginWorkspaceKeyTarget(key, kPluginWorkspaceSelectionPackagePrefix);
+  }
+  return r;
+}
+
+// 第三方 plugins.tab 标签正文：按 plugins.tab#<entry_id> 视图嵌入该条目的 React Surface（不占左侧导航，不显示座位头）
+inline void renderPluginWorkspaceThirdPartyTab(const std::shared_ptr<AppController>& ctrl,
+                                               std::string_view entry_id, const DshPalette& pal) {
+  el::ui::Column(el::Mod().fillMaxWidth().fillMaxHeight().growWeight(1.f).background(pal.bg_canvas).clipContent(), [&]() {
+    if (!ctrl || entry_id.empty()) return;
+    auto surface = ctrl->uiPluginHost().seatSurface("plugins.tab#" + std::string(entry_id));
+    if (!surface) {
+      renderPluginWorkspaceText(ctrl->tr(L"插件界面不可用", L"Plugin surface unavailable"), 13.f, 400,
+                                el::Tk::kColorTextSecondary, el::Mod().padding(24.f), true);
+      return;
+    }
+    surface->bindToCurrentWindow();
+    el::ui::NativeWebViewProps wp;
+    wp.controller = surface->controller();
+    wp.visible = !ctrl->isModalObscuringWebView();
+    wp.showToolbar = false;
+    wp.devTools = true;
+    wp.airspaceAutoHide = true;
+    el::ui::NativeWebView(wp, el::Mod().fillMaxWidth().growWeight(1.f));
   });
 }
 

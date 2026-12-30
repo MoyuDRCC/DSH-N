@@ -65,7 +65,7 @@ Result<void> HeadlessRuntimeContext::boot(const std::filesystem::path& initial_c
   schedule_svc->bindWakeupDriver(turn_pump);
 
   auto default_world = std::make_shared<exec::LocalWorld>(initial_cwd, initial_sandbox);
-  exec::registerBuiltinTools(*tools, default_world, http, schedule_svc, session_mgr);
+  exec::registerBuiltinTools(*tools, default_world, http, schedule_svc, session_mgr, worlds);
 
   plugin::PluginHostServices phost;
   phost.dsh_home = home;

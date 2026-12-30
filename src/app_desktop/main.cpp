@@ -422,6 +422,42 @@ void showCrashRecoveryPanel(const char* message, const wchar_t* report_path) {
 #endif
 }
 
+#if !defined(_WIN32)
+// 用 POSIX 单引号规则重建重启命令行，并剔除上一进程的一次性凭据提示参数。
+std::wstring buildPosixRelaunchCommandLine(int argc, char** argv) {
+  std::wstring out;
+  for (int i = 0; i < argc; ++i) {
+    const std::string_view arg(argv[i] != nullptr ? argv[i] : "");
+    if (i > 0 && arg == "--credentials-reset") continue;
+    std::wstring token;
+    bool needs_quote = arg.empty();
+    for (const char ch : arg) {
+      if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\'' || ch == '"' || ch == '\\' ||
+          ch == '$' || ch == '`' || ch == '*' || ch == '?' || ch == '(' || ch == ')' || ch == '&' || ch == '|' ||
+          ch == ';' || ch == '<' || ch == '>' || ch == '#' || ch == '~' || ch == '!' || ch == '{' || ch == '}' ||
+          ch == '[' || ch == ']') {
+        needs_quote = true;
+        break;
+      }
+    }
+    const std::wstring wide = dsh::utf::utf8ToWide(arg);
+    if (needs_quote) {
+      token.push_back(L'\'');
+      for (const wchar_t ch : wide) {
+        if (ch == L'\'') token += L"'\\''";
+        else token.push_back(ch);
+      }
+      token.push_back(L'\'');
+    } else {
+      token = wide;
+    }
+    if (!out.empty()) out.push_back(L' ');
+    out += token;
+  }
+  return out;
+}
+#endif
+
 }  // namespace
 
 // 会话主体：正常启动、ui 事件循环与清理都在这里；致命异常交给文件末尾的 main 包装进入恢复面板。
@@ -447,6 +483,13 @@ int runDesktopMain(int argc, char** argv) {
     std::error_code cwd_ec;
     const std::filesystem::path startup_cwd = std::filesystem::current_path(cwd_ec);
     if (!cwd_ec) g_recovery_working_directory = startup_cwd.wstring();  // 重启时显式沿用最初工作目录
+  }
+#else
+  g_recovery_command_line = buildPosixRelaunchCommandLine(argc, argv);
+  {
+    std::error_code cwd_ec;
+    const std::filesystem::path startup_cwd = std::filesystem::current_path(cwd_ec);
+    if (!cwd_ec) g_recovery_working_directory = dsh::utf::utf8ToWide(startup_cwd.string());
   }
 #endif
 

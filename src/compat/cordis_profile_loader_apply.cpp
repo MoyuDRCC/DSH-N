@@ -97,6 +97,49 @@ void ConfigMapper::applyConfig(const ConfigFragment& frag) {
         }
       } else if (k == "personaPrefix" || k == "personaSuffix") {
         // 部署人设由 DSH-N 预设体系提供；这些字段已被预设映射消费，不再作为独立配置项。
+      } else if (k == "toolOrder") {
+        if (it.value().is_null()) {
+          cfg_.tool_order.reset();
+          cfg_.tool_order_shape_invalid = false;
+          put(rid + "." + k);
+        } else if (it.value().is_array()) {
+          std::vector<std::string> order;
+          bool all_strings = true;
+          for (const auto& item : it.value()) {
+            if (!item.is_string()) {
+              all_strings = false;
+              break;
+            }
+            order.push_back(item.get<std::string>());
+          }
+          if (!all_strings) {
+            cfg_.tool_order_shape_invalid = true;
+            invalidValue(src, rid + "." + k, "system-prompt.toolOrder must be null or an array of strings");
+          } else {
+            // 数组形状合法但含重复/缺 rest：给出配置诊断，同时保留原值交给实时层锁存上次有效顺序（compat 不反向依赖 agent 库）
+            std::unordered_set<std::string> seen;
+            std::string shape_error;
+            for (const auto& name : order) {
+              if (!seen.insert(name).second) {
+                shape_error = "toolOrder lists \"" + name + "\" more than once";
+                break;
+              }
+            }
+            if (shape_error.empty() && !seen.contains("<unlisted-tools>")) {
+              shape_error = "toolOrder must contain the \"<unlisted-tools>\" rest entry (where unlisted tools are inserted)";
+            }
+            cfg_.tool_order_shape_invalid = false;
+            if (!shape_error.empty()) {
+              invalidValue(src, rid + "." + k, shape_error);
+            } else {
+              put(rid + "." + k);
+            }
+            cfg_.tool_order = std::move(order);
+          }
+        } else {
+          cfg_.tool_order_shape_invalid = true;
+          invalidValue(src, rid + "." + k, "system-prompt.toolOrder must be null or an array of strings");
+        }
       } else {
         unknownField(src, rid + "." + k);
       }

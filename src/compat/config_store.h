@@ -254,6 +254,8 @@ struct NativeUiConfig {
   bool progress_updates_disabled = false;   // cordis.patch.yml 中 progress-updates 的 disabled 覆盖开关
   bool include_harness_identity = true;     // system-prompt.includeHarnessIdentity（实时读取）
   bool include_runtime_context = true;      // system-prompt.includeRuntimeContext（实时读取）
+  std::optional<std::vector<std::string>> tool_order;  // system-prompt.toolOrder（实时读取；nullopt=字典序）
+  bool tool_order_shape_invalid = false;    // 本次 toolOrder 非 null/字符串数组（保留上次有效顺序）
   bool agent_team_default_enabled = false;  // agent-team.defaultEnabled（新根会话 Team 默认值）
   bool tray_notice_shown = false;           // 首次最小化至托盘的系统通知是否已展示
   bool composer_preset_notice_dismissed = false;  // 未记录预设会话的底部模式切换引导气泡是否已关闭

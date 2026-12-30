@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <atomic>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -100,10 +101,26 @@ struct RuntimeContextEntry {
   bool required = false;
 };
 
+// 上游 system-prompt 的保留占位名：toolOrder 在此处插入未列出的其余工具
+inline constexpr std::string_view kToolOrderRest = "<unlisted-tools>";
+
 // 系统提示实时开关：Agent 每个步骤通过共享快照读取，配置热更新无需重建会话
 struct PromptLiveSettings {
   std::atomic<bool> include_harness_identity{true};
   std::atomic<bool> include_runtime_context{true};
+
+  // 每次更新 toolOrder 配置时调用：重复或缺少 rest 占位时记录警告并保留上次有效顺序；
+  // nullopt（未配置或 null）恢复字典序。返回 true 表示本次配置被接受。
+  bool updateToolOrder(const std::optional<std::vector<std::string>>& configured);
+  // 读取当前生效的 toolOrder（nullopt 表示按工具名字典序）
+  std::optional<std::vector<std::string>> currentToolOrder() const;
+
+private:
+  mutable std::mutex tool_order_mu_;
+  std::optional<std::vector<std::string>> last_seen_tool_order_;
+  std::optional<std::vector<std::string>> accepted_tool_order_;
+  bool has_seen_tool_order_ = false;
+  bool last_seen_tool_order_valid_ = true;
 };
 
 struct SystemPromptAssemblyInput {
@@ -129,6 +146,20 @@ struct SystemPromptAssemblyInput {
 std::string interpolatePromptVariables(
     std::string_view raw,
     const std::unordered_map<std::string, std::string>& vars);
+
+// 校验 toolOrder 配置形状：无重复项且必须包含一个 kToolOrderRest 占位。
+// 错误消息与上游契约一致（ErrorDomain::Format，code="INVALID_TOOL_ORDER"）。
+Result<void> validateToolOrder(const std::optional<std::vector<std::string>>& tool_order);
+
+// 按 toolOrder 排序面向模型的工具 schema：
+// - tool_order 为 nullopt 时按工具名字典序；
+// - 列出的工具按声明顺序输出，在 kToolOrderRest 处插入未列出的可见工具（字典序）；
+// - known_names 是排序前已知工具全集（含被限制/未激活的工具），列表中已知但未提供的名字视为正常缺席；
+// - schemas 含保留名或 tool_order 引用未知工具时返回错误（code="INVALID_TOOL_ORDER"）。
+Result<std::vector<llm::ToolSchema>> orderToolSchemas(
+    const std::vector<llm::ToolSchema>& schemas,
+    const std::optional<std::vector<std::string>>& tool_order,
+    const std::vector<std::string>& known_names);
 
 // 组装当前步骤全部有序活跃系统提示词段落
 std::vector<PromptSectionSpec> collectActivePromptSections(const SystemPromptAssemblyInput& input);

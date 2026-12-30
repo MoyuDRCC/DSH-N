@@ -182,11 +182,11 @@ public:
   // 当前选中的 settings.section 条目 id（设置导航的插件/内置 React 分区）。
   const std::string& activePluginSettingsSection() const noexcept { return settings_plugin_section_; }
   void setPluginSettingsSection(std::string section_id) { settings_plugin_section_ = std::move(section_id); }
-  // 插件工作区跨页面保留的标签页、选中条目键与搜索词（仅内存态，离开插件页不重置）。
+  // 插件工作区跨页面保留的标签页、选中条目键与搜索词；标签页与选中键增量持久化于 DSH-N 专属 ui_chat_state.json。
   const std::string& pluginWorkspaceTab() const noexcept { return plugin_workspace_tab_; }
-  void setPluginWorkspaceTab(std::string tab) { plugin_workspace_tab_ = std::move(tab); }
+  void setPluginWorkspaceTab(std::string tab);
   const std::string& pluginWorkspaceSelection() const noexcept { return plugin_workspace_selection_; }
-  void setPluginWorkspaceSelection(std::string key) { plugin_workspace_selection_ = std::move(key); }
+  void setPluginWorkspaceSelection(std::string key);
   const std::wstring& pluginWorkspaceSearch() const noexcept { return plugin_workspace_search_; }
   void setPluginWorkspaceSearch(std::wstring search) { plugin_workspace_search_ = std::move(search); }
   SessionFilterMode sessionFilterMode() const noexcept { return session_filter_mode_; }
@@ -590,8 +590,11 @@ public:
     const int scaled = static_cast<int>(text_len * 80u);
     return scaled < 3000 ? 3000 : scaled;
   }
-  // 凭据文档在恢复流程中被重置后，本次启动在主窗口提示一次（不持久化，不随重启保留）。
+  // 凭据文档被重置后记录一条待确认的欢迎页提示；状态持久化到 ui_chat_state.json，用户确认后清除。
   void announceCredentialsReset();
+  bool welcomeNoticePending() const noexcept { return welcome_notice_ == "credentials-reset"; }
+  void acknowledgeWelcomeNotice();
+  std::wstring welcomeNoticeMessage() const;
   void showSidebarToast(std::wstring message,
                         ToastTone tone = ToastTone::Neutral,
                         std::string undo_archive_session_id = {},

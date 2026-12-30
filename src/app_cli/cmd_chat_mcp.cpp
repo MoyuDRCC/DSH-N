@@ -197,7 +197,7 @@ int cmdChat(int argc, char** argv) {
 
   if (with_tools) {
     auto world = std::make_shared<dsh::exec::LocalWorld>(cwd, sandbox_mode);
-    dsh::exec::registerBuiltinTools(*tools, world, http, schedule_svc, session_mgr);
+    dsh::exec::registerBuiltinTools(*tools, world, http, schedule_svc, session_mgr, worlds);
   }
 
   dsh::plugin::PluginHostServices phost;

@@ -5,6 +5,7 @@
 #include "compat/session_store.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -159,9 +160,21 @@ struct SessionSearchServiceConfig {
   int64_t build_slice_ms = 50;
   SessionSearchExtractionConfig extraction;
   SessionSearchWeights weights;
+  // 持久化派生索引：开启时写入 DSH-N 专属缓存目录（或 persist_path 指定路径），不可用时自动回退内存索引。
+  bool persist_index = true;
+  std::filesystem::path persist_path;
+  bool preheat_on_start = true;
+  size_t preheat_batch = 4;
 };
 
-// 基于 SessionStore 的派生内存检索服务：按文件 revision 增量刷新，不落盘索引（SQLite 落盘列为 P2）。
+struct SessionSearchStorageInfo {
+  bool persist_enabled = false;
+  bool has_fts5_trigram = false;
+  int sqlite_version = 0;
+  std::filesystem::path db_path;
+};
+
+// 基于 SessionStore 的派生检索服务：SQLite 持久化索引 + 后台预热，未完成部分降级内存切片并上报 progress。
 class SessionSearchService {
 public:
   explicit SessionSearchService(std::shared_ptr<SessionStore> store, SessionSearchServiceConfig config = {});
@@ -177,6 +190,7 @@ public:
   Result<SessionSearchWithinResult> searchSession(const SessionSearchWithinQuery& query,
                                                   const SessionSearchOptions& options = {});
   void close();
+  SessionSearchStorageInfo storageInfo() const;
 
 private:
   struct Impl;

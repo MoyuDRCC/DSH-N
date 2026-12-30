@@ -567,6 +567,11 @@ namespace detail {
 nlohmann::json workspaceFilesRemote(const WorkspaceFilesContext& ctx, const WorkspaceBinding& binding,
                                     std::string_view action, const WorkspaceLocation& location,
                                     const nlohmann::json& params) {
+  if (action == "watch") {
+    // 远端执行主机不支持文件监听：在建立 SFTP 连接前拒绝，且不触碰远端文件。
+    fail("workspace-file/watch-unsupported", "Watching files is not supported on execution hosts",
+         {{"host", binding.host_id}, {"path", location.path}});
+  }
   if (action == "stat") return remoteStat(ctx, binding, location);
   if (action == "read") return remoteRead(ctx, binding, location, params);
   if (action == "readBytes" || action == "read_bytes") return remoteReadBytes(ctx, binding, location, params);

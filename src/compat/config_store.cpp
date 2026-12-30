@@ -70,6 +70,8 @@ void resetSharedFieldsToDefaults(NativeUiConfig& cfg) {
   cfg.progress_updates_disabled = def.progress_updates_disabled;
   cfg.include_harness_identity = def.include_harness_identity;
   cfg.include_runtime_context = def.include_runtime_context;
+  cfg.tool_order = def.tool_order;
+  cfg.tool_order_shape_invalid = def.tool_order_shape_invalid;
   cfg.agent_team_default_enabled = def.agent_team_default_enabled;
   cfg.session_log_upload_enabled = def.session_log_upload_enabled;
   cfg.max_subagent_depth = def.max_subagent_depth;
@@ -887,6 +889,8 @@ Result<void> ConfigStore::save(const NativeUiConfig& cfg) const {
     last_resolution_.config.compaction_basic_error = compaction_error;
     last_resolution_.config.include_harness_identity = cfg.include_harness_identity;
     last_resolution_.config.include_runtime_context = cfg.include_runtime_context;
+    last_resolution_.config.tool_order = cfg.tool_order;
+    last_resolution_.config.tool_order_shape_invalid = cfg.tool_order_shape_invalid;
     last_resolution_.config.agent_team_default_enabled = cfg.agent_team_default_enabled;
   }
 

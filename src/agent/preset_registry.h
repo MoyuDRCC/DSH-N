@@ -43,6 +43,9 @@ struct AgentPresetDescriptor {
   std::unordered_set<std::string> deny_tools;
   std::unordered_set<std::string> excluded_skills;
 
+  // 预设级 toolOrder：nullopt 表示未配置或显式 null（不覆盖全局 system-prompt.toolOrder）
+  std::optional<std::vector<std::string>> tool_order;
+
   std::string raw_declaration;
   std::string broken_reason;
 
@@ -62,6 +65,7 @@ struct ResolvedSessionPreset {
   bool include_runtime_context = true;
   bool enable_latest_reminder = false;
   bool enable_progress_updates = false;
+  std::optional<std::vector<std::string>> tool_order;
   std::unordered_set<std::string> excluded_skills;
 };
 

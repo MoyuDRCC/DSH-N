@@ -1227,6 +1227,63 @@ int main() {
     CHECK(local_first.items.size() == 1 && local_first.items[0].session_index == 0 && local_first.items[0].from_local);
   }
 
+  {
+    // 上游 local tier 规则表：phrases/words（literal）→ provider 序 content → partial → fuzzy，去重并保 hasMore 语义。
+    auto rowOf = [](const std::string& id, const std::wstring& title, int64_t ms) {
+      dsh::ui::SessionListRow row;
+      row.id = id; row.title = title; row.modified_ms = ms;
+      return row;
+    };
+    auto idsOf = [](const dsh::ui::SidebarSearchResultSet& rs, const std::vector<dsh::ui::SessionListRow>& src) {
+      std::vector<std::string> out;
+      for (const auto& h : rs.items) out.push_back(src[h.session_index].id);
+      return out;
+    };
+    const std::vector<std::string> want4 = {"phrase", "words", "body", "inside"};
+    const std::vector<std::string> want2 = {"phrase", "words"};
+    {
+      std::vector<dsh::ui::SessionListRow> meta_rows = {
+          rowOf("inside", L"missingDescription field", 10),
+          rowOf("phrase", L"Missing script: desktop:dev", 20),
+          rowOf("words", L"script that was missing", 30),
+          rowOf("body", L"Startup error", 40)};
+      meta_rows[3].search_snippet = L"ERR_PNPM_NO_SCRIPT Missing script"; meta_rows[3].search_rank = 0;
+      auto rs = dsh::ui::rankSidebarSearchMatches(meta_rows, L"missing script", dsh::ui::SessionFilterMode::All, false, 10);
+      CHECK(idsOf(rs, meta_rows) == want4 && !rs.has_more);
+      auto capped = dsh::ui::rankSidebarSearchMatches(meta_rows, L"missing script", dsh::ui::SessionFilterMode::All, false, 2);
+      CHECK(idsOf(capped, meta_rows) == want2 && capped.has_more);
+    }
+    {
+      std::vector<dsh::ui::SessionListRow> fetch_rows = {
+          rowOf("inside", L"Prefetch scripts", 10), rowOf("word", L"Fetch retry", 20), rowOf("body", L"Startup error", 30)};
+      fetch_rows[2].search_snippet = L"fetch failed"; fetch_rows[2].search_rank = 0;
+      const std::vector<std::string> want_fetch = {"word", "body", "inside"};
+      CHECK(idsOf(dsh::ui::rankSidebarSearchMatches(fetch_rows, L"fetch", dsh::ui::SessionFilterMode::All, false, 10), fetch_rows) == want_fetch);
+    }
+    {
+      std::vector<dsh::ui::SessionListRow> cjk_rows = {
+          rowOf("scattered", L"搜索无命中时侧栏显示结果", 10),
+          rowOf("adjacent", L"会话搜索结果排序方式", 20),
+          rowOf("single", L"搜索设置", 30)};
+      const std::vector<std::string> want_cjk = {"adjacent", "scattered"};
+      CHECK(idsOf(dsh::ui::rankSidebarSearchMatches(cjk_rows, L"搜索 结果", dsh::ui::SessionFilterMode::All, false, 10), cjk_rows) == want_cjk);
+    }
+    {
+      std::vector<dsh::ui::SessionListRow> fold_rows = {
+          rowOf("accented", L"Café notes", 10), rowOf("wide", L"abc report", 20), rowOf("body", L"Startup error", 30)};
+      fold_rows[2].search_snippet = L"cafe notes abc"; fold_rows[2].search_rank = 0;
+      const std::vector<std::string> want_cafe = {"accented", "body"};
+      const std::vector<std::string> want_wide = {"wide", "body"};
+      CHECK(idsOf(dsh::ui::rankSidebarSearchMatches(fold_rows, L"cafe notes", dsh::ui::SessionFilterMode::All, false, 10), fold_rows) == want_cafe);
+      CHECK(idsOf(dsh::ui::rankSidebarSearchMatches(fold_rows, L"ＡＢＣ", dsh::ui::SessionFilterMode::All, false, 10), fold_rows) == want_wide);
+    }
+    {
+      std::vector<dsh::ui::SessionListRow> mark_rows = {rowOf("title", L"Notes", 10), rowOf("body", L"body", 20)};
+      mark_rows[1].search_snippet = L"notes"; mark_rows[1].search_rank = 0;
+      const std::vector<std::string> want_mark = {"body", "title"};
+      CHECK(idsOf(dsh::ui::rankSidebarSearchMatches(mark_rows, L"\x0301", dsh::ui::SessionFilterMode::All, false, 10), mark_rows) == want_mark);
+    }
+  }
 
   {
     // 选区转 Markdown：保留 GFM/TeX 语义，用户气泡与详情块退化为纯文本。

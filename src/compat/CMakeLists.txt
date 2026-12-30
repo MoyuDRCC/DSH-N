@@ -12,6 +12,7 @@ add_library(dsh_compat STATIC
   session_search_text.cpp
   session_search_match.cpp
   session_search_service.cpp
+  session_search_persist.cpp
   session_migration_v1_v2.cpp
   session_migration_v2_v3.cpp
   session_migration_v3_v4.cpp

@@ -1,5 +1,7 @@
 #include "ui/views/plugins/plugins_header_bar.h"
 
+#include "base/utf.h"
+#include "plugin/host_api_dispatcher.h"
 #include "ui/theme/dsh_icons.h"
 #include "ui/theme/motion_primitives.h"
 #include "ui/views/plugins/plugins_workspace_model.h"
@@ -9,6 +11,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <unordered_set>
 #include <vector>
 
 namespace dsh::ui {
@@ -176,11 +179,51 @@ void renderInstalledToolbar(const std::shared_ptr<AppController>& ctrl,
 
 }  // namespace
 
+std::vector<std::pair<std::string, std::wstring>> collectPluginsContributedTabItems(bool english) {
+  std::vector<std::pair<double, std::pair<std::string, std::wstring>>> ranked;
+  std::unordered_set<std::string> seen_ids;
+  const auto json_str = [](const nlohmann::json& obj, const char* key) -> std::string {
+    if (!obj.is_object()) return {};
+    const auto it = obj.find(key);
+    return (it != obj.end() && it->is_string()) ? it->get<std::string>() : std::string{};
+  };
+  const nlohmann::json entries = plugin::HostApiDispatcher::surfaceSlotEntries();
+  if (entries.is_array()) {
+    for (const auto& e : entries) {
+      if (json_str(e, "slot") != "plugins.tab") continue;
+      const std::string id = json_str(e, "id");
+      // surface 视图键以逗号与 # 分隔槽位和条目 id，含分隔符的 id 无法单独定位
+      if (id.empty() || id.find_first_of("#,") != std::string::npos || !seen_ids.insert(id).second) continue;
+      const auto item_it = e.find("item");
+      const nlohmann::json item = (item_it != e.end() && item_it->is_object()) ? *item_it : e.value("fields", nlohmann::json::object());
+      std::string label = json_str(item, english ? "labelEn" : "labelZh");
+      if (label.empty()) label = json_str(item, "label");
+      if (label.empty()) label = json_str(item, english ? "titleEn" : "titleZh");
+      if (label.empty()) label = json_str(item, "title");
+      if (label.empty()) label = id;
+      double order = 0.0;
+      if (const auto oit = e.find("order"); oit != e.end() && oit->is_number()) order = oit->get<double>();
+      ranked.push_back({order, {"surface:" + id, utf::utf8ToWide(label)}});
+    }
+  }
+  std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::vector<std::pair<std::string, std::wstring>> out;
+  out.reserve(ranked.size());
+  for (auto& r : ranked) out.push_back(std::move(r.second));
+  return out;
+}
+
 void renderPluginsHeaderBar(const std::shared_ptr<AppController>& ctrl,
                             const PluginsHeaderBarProps& props,
                             const DshPalette& pal) {
-  // 仅「发现」作为额外标签；接入插件市场后有 2 个标签（显示标签列表），否则 1 个标签时显示标题。
-  const bool has_tabs = props.show_market_tab;
+  // 标签顺序：已安装 → 第三方 plugins.tab 标签 → 发现（仅 1 个标签时显示页面标题）
+  std::vector<SegmentedSliderItem> tab_items;
+  tab_items.push_back({"installed", std::wstring(ctrl->tr(L"已安装", L"Installed")), false});
+  for (const auto& extra : props.third_party_tabs) tab_items.push_back({extra.first, extra.second, false});
+  if (props.show_market_tab) {
+    tab_items.push_back({"discover", std::wstring(ctrl->tr(L"发现", L"Discover")), false});
+  }
+  const bool has_tabs = (tab_items.size() >= 2);
   const bool on_installed = (props.active_tab == "installed");
   const float pane_w = resolveCenterPaneWidth(ctrl);
   const bool compact_icons_only = (pane_w < 600.f);
@@ -202,10 +245,8 @@ void renderPluginsHeaderBar(const std::shared_ptr<AppController>& ctrl,
                 [&]() {
       el::ui::Row(el::Mod().growWeight(1.f).alignItems(el::Align::Center).clipContent(), [&]() {
         if (has_tabs) {
-          std::vector<SegmentedSliderItem> tab_items;
-          tab_items.push_back({"installed", std::wstring(ctrl->tr(L"已安装", L"Installed")), false});
-          tab_items.push_back({"discover", std::wstring(ctrl->tr(L"发现", L"Discover")), false});
-          const float tabs_max_w = std::clamp(pane_w - 300.f, 220.f, 360.f);
+          const float max_cap = tab_items.size() > 3 ? 520.f : 360.f;
+          const float tabs_max_w = std::clamp(pane_w - 300.f, 220.f, max_cap);
           renderDshSegmentedSlider(SegmentedSliderPreset::TabsSm, tab_items, props.active_tab, pal,
                                    props.on_tab_change, tabs_max_w);
         } else {

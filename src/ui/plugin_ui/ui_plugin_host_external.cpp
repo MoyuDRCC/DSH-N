@@ -388,8 +388,40 @@ public:
 
   Result<void> openSettingsSection(std::string_view section) override {
     const std::string target(section);
-    if (!postCtrl([target](AppController& c) { c.openSettingsById(target); })) {
+    // 省略或空串保持打开默认通用设置；非空 section 在 UI 线程同步校验后再跳转，未知 id 绝不改变当前页面
+    if (target.empty()) {
+      if (!postCtrl([](AppController& c) { c.openSettings(SettingsSection::General); })) {
+        return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
+      }
+      return Result<void>::success();
+    }
+
+    bool opened = false;
+    bool host_ready = false;
+    const bool ran = runCtrlSync([&](AppController& c) {
+      host_ready = true;
+      const bool builtin = target == "account" || target == "models" || target == "presets" ||
+                           target == "ssh" || target == "general";
+      bool known = builtin;
+      if (!known && ui_host_ != nullptr) {
+        // settings.section 账本只读查询不依赖 WebView 物化，与 openSettingsById 使用同一来源
+        for (const auto& entry : ui_host_->settingsSectionEntries()) {
+          if (entry.id == target) {
+            known = true;
+            break;
+          }
+        }
+      }
+      if (!known) return;
+      c.openSettingsById(target);
+      opened = true;
+    });
+    if (!ran || !host_ready) {
       return Error::make(ErrorDomain::Internal, "HOST_UNAVAILABLE", "Desktop UI host is shutting down");
+    }
+    if (!opened) {
+      return Error::make(ErrorDomain::Format, "settings/section-not-found",
+                         "Unknown settings section: \"" + target + "\"");
     }
     return Result<void>::success();
   }

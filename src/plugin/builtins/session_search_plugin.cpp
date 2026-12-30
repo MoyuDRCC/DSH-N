@@ -932,7 +932,7 @@ public:
         if (std::chrono::steady_clock::now() > deadline) return fail("session_search timed out");
         compat::SessionSearchOptions options;
         options.stop = ctx.stop;
-        // 内存 provider 无后台构建线程：按 upstream 客户端方式以 continuation 继续切片直到覆盖 settled/failed。
+        // 冷启动切片未完成时 done.progress 为 Indexing：按契约以 continuation 续片直到 settled/failed。
         compat::SessionSearchResult final_result;
         bool continuation = false;
         for (;;) {

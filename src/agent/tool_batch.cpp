@@ -32,14 +32,21 @@ std::string jsonStrOr(const nlohmann::json& j, const char* k, std::string_view f
   return (it != j.end() && it->is_string()) ? it->get<std::string>() : std::string(fallback);
 }
 
-// 执行世界主机门禁：当前会话绑定的执行世界主机不在 allowed hosts 时拒绝；
-// ssh_* 跨机工具按 D3 作为独立显式主机工具，不纳入会话执行世界门禁。
-std::optional<std::string> execHostDenialFor(const BatchExecutionEnv& env, const ToolPreExecuteContext& pre) {
-  if (!env.host_denial || pre.tool_name.starts_with("ssh_")) return std::nullopt;
-  std::string host_id;
-  if (env.resolve_world) {
-    if (auto world = env.resolve_world(); world) host_id = world->executionHostId();
-  }
+// 独立于会话执行世界门禁的工具：ssh_* 跨机工具（D3）、list_host（independent）、change_host（explicit）。
+// 执行世界主机门禁：目标执行世界主机不在 allowed hosts 时拒绝。
+bool isIndependentOfSessionHost(std::string_view tool_name) {
+  return tool_name.starts_with("ssh_") || tool_name == "list_host" || tool_name == "change_host";
+}
+
+std::shared_ptr<IExecutionWorld> resolveCallWorld(const BatchExecutionEnv& env, std::string_view tool_name) {
+  if (isIndependentOfSessionHost(tool_name)) return nullptr;
+  return env.resolve_world ? env.resolve_world() : nullptr;
+}
+
+std::optional<std::string> execHostDenialFor(const BatchExecutionEnv& env, const ToolPreExecuteContext& pre,
+                                             const std::shared_ptr<IExecutionWorld>& target_world) {
+  if (!env.host_denial || isIndependentOfSessionHost(pre.tool_name)) return std::nullopt;
+  const std::string host_id = target_world ? target_world->executionHostId() : std::string{};
   std::optional<std::string_view> host =
       host_id.empty() ? std::nullopt : std::optional<std::string_view>(host_id);
   return env.host_denial(host);
@@ -52,18 +59,20 @@ void recordExecHostDenial(ToolPreExecuteContext& pre, std::string message) {
 }
 
 // 判断在当前沙箱与审批策略下，未被前置钩子裁决（Undecided）的变更工具是否由沙箱直接执行而无需人工弹窗
-bool isWorkspaceWriteAutoAllowed(const ToolPreExecuteContext& pre, const BatchExecutionEnv& env) {
+bool isWorkspaceWriteAutoAllowed(const ToolPreExecuteContext& pre, const BatchExecutionEnv& env,
+                                 SandboxMode effective_mode) {
   // untrusted 以及 auto（未由 auto-review 插件前置裁决时）均不自动放行变更工具，严格 fail-closed 走人工审批
   if (env.approval_policy == "untrusted" || env.approval_policy == "auto") return false;
-  if (env.sandbox_mode == SandboxMode::DangerFullAccess) {
+  if (effective_mode == SandboxMode::DangerFullAccess) {
     return true;
   }
-  if (isStrictlyWiderSandboxRequest(jsonStrOr(pre.parsed_args, "sandbox_permissions"), env.sandbox_mode)) {
+  if (isStrictlyWiderSandboxRequest(jsonStrOr(pre.parsed_args, "sandbox_permissions"), effective_mode)) {
     return false;
   }
 
   // 会话内部编排/计划/目标/定时/作业控制工具仅操作当前会话状态，无需沙箱人工审批弹窗
-  if (pre.tool_name == "todo_write" || pre.tool_name == "create_goal" || pre.tool_name == "update_goal" ||
+  if (pre.tool_name == "todo_write" || pre.tool_name == "change_host" ||
+      pre.tool_name == "create_goal" || pre.tool_name == "update_goal" ||
       pre.tool_name == "job_kill" || pre.tool_name == "interrupt_agent" ||
       pre.tool_name.starts_with("timeline_") || pre.tool_name.starts_with("team_task_") ||
       pre.tool_name.starts_with("schedule_") || pre.tool_name.starts_with("terminal_")) {
@@ -90,14 +99,15 @@ bool isWorkspaceWriteAutoAllowed(const ToolPreExecuteContext& pre, const BatchEx
 }
 
 // 标准模式与 PTC 嵌套子调用共用的人工审批门控判定，消除双路径漂移
-bool needsHumanApproval(const ToolPreExecuteContext& pre, const BatchExecutionEnv& env) {
+bool needsHumanApproval(const ToolPreExecuteContext& pre, const BatchExecutionEnv& env,
+                        SandboxMode effective_mode) {
   if (pre.blocked || pre.decision == ApprovalDecision::Deny) return false;
   if (pre.decision == ApprovalDecision::AskUser) return true;
   const bool wider_escalation =
-      isStrictlyWiderSandboxRequest(jsonStrOr(pre.parsed_args, "sandbox_permissions"), env.sandbox_mode);
+      isStrictlyWiderSandboxRequest(jsonStrOr(pre.parsed_args, "sandbox_permissions"), effective_mode);
   if (wider_escalation && pre.decision != ApprovalDecision::Allow) return true;
   return pre.decision == ApprovalDecision::Undecided && pre.is_mutating &&
-         !isWorkspaceWriteAutoAllowed(pre, env);
+         !isWorkspaceWriteAutoAllowed(pre, env, effective_mode);
 }
 
 int64_t extractExplicitTimeoutMs(const nlohmann::json& args, int64_t max_timeout_ms) noexcept {
@@ -248,6 +258,7 @@ Result<BatchExecutionOutcome> executeToolBatch(
     std::string parse_err;
     compat::SessionSeq call_seq = 0;
     ToolPreExecuteContext pre;
+    std::shared_ptr<IExecutionWorld> target_world;
     int64_t effective_timeout_ms = 0;
     std::unordered_set<std::string> loaded_mcp_snapshot;
     bool runnable = false;
@@ -407,24 +418,24 @@ Result<BatchExecutionOutcome> executeToolBatch(
       // run_code 由 PtcToolExecutor 独占解析 timeoutMs 并挂接看门狗，避免与外层看门狗撞车混淆取消与超时
       BatchExecutionEnv run_env = env;
       run_env.loaded_mcp_tools = cs.loaded_mcp_snapshot;
-      // 外层 run_code 一次获批的提权向内层工具继承：本地执行世界按获批模式克隆；远端世界保持会话策略；
-      // 提权执行改用临时 PTC 环境，不保留变量。
+      std::shared_ptr<IExecutionWorld> program_world = cs.target_world ? cs.target_world
+          : (env.resolve_world ? env.resolve_world() : nullptr);
+      std::shared_ptr<IExecutionWorld> call_world = program_world;
+      // run_code 程序内工具固定继承外层目标世界快照；获批提权只作用于同主机世界克隆，
+      // 内层审批按各目标世界 sandboxMode 判定，提权不外溢到其他主机；提权运行使用临时 PTC 环境。
       const std::string outer_sp = jsonStrOr(cs.pre.parsed_args, "sandbox_permissions");
-      if (!outer_sp.empty() && isStrictlyWiderSandboxRequest(outer_sp, env.sandbox_mode)) {
-        auto base_world = run_env.resolve_world ? run_env.resolve_world() : nullptr;
-        std::shared_ptr<IExecutionWorld> widened;
-        if (base_world) {
-          const SandboxMode target_mode = sandboxModeForRequest(outer_sp, base_world->sandboxMode());
-          if (target_mode != base_world->sandboxMode()) {
-            widened = base_world->cloneForSandboxMode(target_mode);
+      const SandboxMode base_mode = program_world ? program_world->sandboxMode() : env.sandbox_mode;
+      if (program_world && !outer_sp.empty() && isStrictlyWiderSandboxRequest(outer_sp, base_mode)) {
+        const SandboxMode target_mode = sandboxModeForRequest(outer_sp, base_mode);
+        if (target_mode != base_mode) {
+          auto widened = program_world->cloneForSandboxMode(target_mode);
+          if (widened) {
+            call_world = std::move(widened);
+            run_env.ptc_escalated = true;
           }
         }
-        if (widened && widened != base_world) {
-          run_env.sandbox_mode = widened->sandboxMode();
-          run_env.resolve_world = [widened]() { return widened; };
-          run_env.ptc_escalated = true;
-        }
       }
+      run_env.resolve_world = [call_world]() -> std::shared_ptr<IExecutionWorld> { return call_world; };
       try {
         tr = PtcToolExecutor::executeRunCode(tc.tool_call_id, cs.pre.parsed_args, run_env, env.turn_stop);
       } catch (const std::exception& ex) {
@@ -459,7 +470,8 @@ Result<BatchExecutionOutcome> executeToolBatch(
     try {
       ToolExecutionContext exec_ctx;
       exec_ctx.session_id = env.session.session_id;
-      exec_ctx.workspace_root = env.session.workspace_uri;
+      exec_ctx.workspace_root = cs.target_world && cs.target_world->isRemote()
+                                    ? cs.target_world->workspaceRoot() : env.session.workspace_uri;
       exec_ctx.call_id = tc.tool_call_id;
       exec_ctx.preset = env.preset;
       exec_ctx.delegation_depth = env.session.delegation_depth;
@@ -470,7 +482,8 @@ Result<BatchExecutionOutcome> executeToolBatch(
       exec_ctx.dsh_home = env.dsh_home;
       exec_ctx.stop = timeout_state->stop_src.get_token();
       exec_ctx.steer_stop = env.steer_stop;
-      exec_ctx.world = env.resolve_world ? env.resolve_world() : nullptr;
+      exec_ctx.world = cs.target_world ? cs.target_world
+                                       : (env.resolve_world ? env.resolve_world() : nullptr);
       exec_ctx.attachments = env.attachments;
       exec_ctx.interaction = env.interaction;
       exec_ctx.batch_env = const_cast<BatchExecutionEnv*>(&env);
@@ -595,6 +608,9 @@ Result<BatchExecutionOutcome> executeToolBatch(
         pre.plan_mode = env.session.plan_mode;
         pre.stop = env.turn_stop;
         pre.parsed_args = cs.parsed_args;
+        cs.target_world = resolveCallWorld(env, tc.tool_name);
+        if (cs.target_world && cs.target_world->isRemote()) pre.workspace_root = cs.target_world->workspaceRoot();
+        const SandboxMode effective_mode = cs.target_world ? cs.target_world->sandboxMode() : env.sandbox_mode;
 
         if (cancelled_now) {
           cs.result = {"Tool execution cancelled by user", true};
@@ -624,7 +640,9 @@ Result<BatchExecutionOutcome> executeToolBatch(
           pre.propose(ApprovalDecision::Deny, cs.parse_err);
         }
         if (!pre.blocked) {
-          if (auto denial = execHostDenialFor(env, pre)) recordExecHostDenial(pre, std::move(*denial));
+          if (auto denial = execHostDenialFor(env, pre, cs.target_world)) {
+            recordExecHostDenial(pre, std::move(*denial));
+          }
         }
         // Plan 模式通过双段提示词与常规沙箱/审批流约束执行边界，保留只读 Shell 探测能力
         if (!pre.blocked && env.bus) {
@@ -639,7 +657,7 @@ Result<BatchExecutionOutcome> executeToolBatch(
           pre.propose(ApprovalDecision::Deny, "Tool execution cancelled by user");
         }
 
-        const bool need_human_approval = needsHumanApproval(pre, env);
+        const bool need_human_approval = needsHumanApproval(pre, env, effective_mode);
 
         if (need_human_approval) {
           const std::string approval_id = crypto::randomUuidV4();
@@ -772,6 +790,7 @@ std::vector<ToolResult> executeGuardedSubCallWave(
     bool concurrency_safe = false;
     bool started = false;  // 精确绑定 tool/ptc-dispatch-start 与 tool/ptc-dispatch 1:1 配对
     bool runnable = false;
+    std::shared_ptr<IExecutionWorld> target_world;
     ToolPreExecuteContext pre;
     ToolResult immediate;
   };
@@ -868,7 +887,10 @@ std::vector<ToolResult> executeGuardedSubCallWave(
       pre.is_mutating = sp.tool->isMutating();
       pre.plan_mode = env.session.plan_mode;
       pre.stop = run_stop;
-      if (auto denial = execHostDenialFor(env, pre)) recordExecHostDenial(pre, std::move(*denial));
+      sp.target_world = resolveCallWorld(env, sp.canonical_name);
+      if (sp.target_world && sp.target_world->isRemote()) pre.workspace_root = sp.target_world->workspaceRoot();
+      const SandboxMode effective_mode = sp.target_world ? sp.target_world->sandboxMode() : env.sandbox_mode;
+      if (auto denial = execHostDenialFor(env, pre, sp.target_world)) recordExecHostDenial(pre, std::move(*denial));
       // 嵌套子调用通过提示词与常规沙箱/审批流约束执行边界
       if (!pre.blocked && env.bus) {
         env.bus->runWaterfall<ToolPreExecuteContext>(pre, [](ToolPreExecuteContext&) {});
@@ -879,7 +901,7 @@ std::vector<ToolResult> executeGuardedSubCallWave(
       if (run_stop.stop_requested()) {
         pre.propose(ApprovalDecision::Deny, "Subcall aborted");
       }
-      const bool need_approval = needsHumanApproval(pre, env);
+      const bool need_approval = needsHumanApproval(pre, env, effective_mode);
       if (need_approval) {
         const std::string approval_id = crypto::randomUuidV4();
         emitLogEvent("approval/asked",
@@ -924,7 +946,8 @@ std::vector<ToolResult> executeGuardedSubCallWave(
       auto& sp = prep[idx];
       ToolExecutionContext exec_ctx;
       exec_ctx.session_id = env.session.session_id;
-      exec_ctx.workspace_root = env.session.workspace_uri;
+      exec_ctx.workspace_root = sp.target_world && sp.target_world->isRemote()
+                                    ? sp.target_world->workspaceRoot() : env.session.workspace_uri;
       exec_ctx.call_id = items[idx].sub_call_id;
       exec_ctx.preset = env.preset;
       exec_ctx.delegation_depth = env.session.delegation_depth;
@@ -936,7 +959,8 @@ std::vector<ToolResult> executeGuardedSubCallWave(
       exec_ctx.dsh_home = env.dsh_home;
       exec_ctx.stop = run_stop;
       exec_ctx.steer_stop = env.steer_stop;
-      exec_ctx.world = env.resolve_world ? env.resolve_world() : nullptr;
+      exec_ctx.world = sp.target_world ? sp.target_world
+                                       : (env.resolve_world ? env.resolve_world() : nullptr);
       exec_ctx.parent = ToolCallParent{
           root_call_id,
           exec_ctx.world ? exec_ctx.world->worldId() : std::string{"local"},

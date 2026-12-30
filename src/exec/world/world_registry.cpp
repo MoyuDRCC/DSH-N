@@ -2,6 +2,8 @@
 
 #include "base/utf.h"
 #include "exec/world/local_world.h"
+#include "exec/ssh/ssh_config.h"
+#include "base/utf.h"
 
 #include <filesystem>
 #include <mutex>
@@ -72,6 +74,44 @@ void WorldRegistry::bindSessionWorld(std::string session_id, std::shared_ptr<age
   std::unique_lock lk(mu_);
   eraseSessionLocalWorlds(session_local_worlds_, session_id);
   session_worlds_[std::move(session_id)] = std::move(world);
+}
+
+std::shared_ptr<agent::IExecutionWorld> WorldRegistry::createHostWorld(
+    std::optional<std::string_view> host_id, std::string_view cwd, std::string_view local_root,
+    agent::SandboxMode mode) const {
+  if (!host_id.has_value() || host_id->empty()) {
+    if (cwd.empty() && (local_root.empty() || local_root.starts_with("ssh://"))) {
+      auto local = std::make_shared<LocalWorld>(std::filesystem::current_path(), mode);
+      std::shared_lock lk(mu_);
+      for (const auto& extra : additional_writable_roots_) local->addWritableRoot(extra);
+      return local;
+    }
+    const std::filesystem::path root = cwd.empty()
+        ? std::filesystem::path(utf::utf8ToWide(std::string(local_root)))
+        : std::filesystem::path(utf::utf8ToWide(std::string(cwd)));
+    auto local = std::make_shared<LocalWorld>(root, mode);
+    std::shared_lock lk(mu_);
+    for (const auto& extra : additional_writable_roots_) local->addWritableRoot(extra);
+    return local;
+  }
+  const std::string norm = ssh::normalizeRemotePosixPath(cwd.empty() ? "/" : cwd, "/");
+  const std::string uri = ssh::formatSshWorkspaceUri(*host_id, norm);
+  WorldProvider provider;
+  {
+    std::shared_lock lk(mu_);
+    if (auto it = providers_.find("ssh"); it != providers_.end()) provider = it->second;
+  }
+  if (!provider) return nullptr;
+  auto res = provider(uri, mode);
+  return res && res.value() ? res.value() : nullptr;
+}
+
+std::shared_ptr<agent::IExecutionWorld> WorldRegistry::bindHostWorld(
+    std::string_view session_id, std::optional<std::string_view> host_id, std::string_view cwd,
+    std::string_view local_root, agent::SandboxMode mode) {
+  auto world = createHostWorld(host_id, cwd, local_root, mode);
+  if (world) bindSessionWorld(std::string(session_id), world);
+  return world;
 }
 
 void WorldRegistry::unbindSessionWorld(std::string_view session_id) {

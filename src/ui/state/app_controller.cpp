@@ -197,7 +197,7 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
         std::lock_guard<std::mutex> lk(arch->mu);
         return arch->ids.contains(std::string(sid));
       });
-  exec::registerBuiltinTools(*tools_, init_local_world, http_, schedule_service_, session_mgr_);
+  exec::registerBuiltinTools(*tools_, init_local_world, http_, schedule_service_, session_mgr_, world_registry_);
 
   exec::BackgroundJobManager::shared().setCompletionNotifier(
       [this, pump = std::weak_ptr<agent::SessionTurnPump>(turn_pump_)](const exec::JobView& job) {

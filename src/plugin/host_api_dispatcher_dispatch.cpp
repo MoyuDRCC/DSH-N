@@ -353,17 +353,34 @@ nlohmann::json HostApiDispatcher::dispatchRequest(const Context& ctx,
   }
   if (method == "dsh/host/ui/open_settings") {
     requireAnyCap(ctx.capabilities, {"host_ui"}, "host_ui");
-    auto r = host_actions->openSettings();
-    if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    // 无参或 section 为 null 时打开 General；显式传入非字符串参数按参数错误拒绝
+    Result<void> r = Result<void>::success();
+    std::string section;
+    if (params.is_object() && params.contains("section") && !params["section"].is_null()) {
+      if (!params["section"].is_string()) {
+        throw JsonRpcErrorException::invalidParams("openSettings section must be a string");
+      }
+      section = params["section"].get<std::string>();
+      r = host_actions->openSettingsSection(section);
+    } else {
+      r = host_actions->openSettings();
+    }
+    if (!r) {
+      throw JsonRpcErrorException(-32002, r.error().message,
+                                  nlohmann::json{{"code", r.error().code}, {"section", section}});
+    }
     return {{"ok", true}};
   }
-  // 设置导航服务：按 settings.section id 打开，省略或未知 id 由宿主打开默认分区。
+  // 设置导航服务：按 settings.section id 打开，省略时由宿主打开默认分区，未知非空 id 返回结构化错误。
   // DSH-N 没有上游的 settings/describe Remote 权限，设置导航沿用设置入口的 host_ui 能力门。
   if (method == "dsh/host/settings/open") {
     requireAnyCap(ctx.capabilities, {"host_ui"}, "host_ui");
     const std::string section = strParam(params, "section");
     auto r = host_actions->openSettingsSection(section);
-    if (!r) throw JsonRpcErrorException::internalError(r.error().message);
+    if (!r) {
+      throw JsonRpcErrorException(-32002, r.error().message,
+                                  nlohmann::json{{"code", r.error().code}, {"section", section}});
+    }
     return {{"ok", true}};
   }
   if (method == "dsh/host/clipboard/read_text") {

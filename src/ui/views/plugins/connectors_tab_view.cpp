@@ -7,6 +7,7 @@
 #include "ui/views/plugins/connector_preview_image.h"
 #include "ui/views/plugins/custom_mcp_views.h"
 #include "ui/views/plugins/plugins_views.h"
+#include "ui/views/plugins/risk_confirm_modal.h"
 #include "ui/widgets/dsh_tooltip.h"
 #include "ui/widgets/form_controls.h"
 #include "ui/widgets/view_common.h"
@@ -390,6 +391,204 @@ void renderConnectorPreviewPage(
   });
 }
 
+void renderConnectorWorkspaceDetail(
+    const std::shared_ptr<AppController>& ctrl,
+    const std::shared_ptr<ConnectorsController>& conn,
+    const std::string& selection_key,
+    const DshPalette& pal,
+    std::function<void(const std::string& id)> on_open_package_detail,
+    std::function<void(const std::string& row_id)> on_open_custom_edit,
+    std::function<void()> on_back) {
+  auto pending_stdio = el::ui::UseState(std::optional<compat::McpServerConfig>{});
+  if (!ctrl) return;
+  const bool en = ctrl->isEnglish();
+
+  const bool is_custom = pluginWorkspaceKeyHasPrefix(selection_key, kPluginWorkspaceSelectionCustomPrefix);
+  const std::string target_id = is_custom
+      ? pluginWorkspaceKeyTarget(selection_key, kPluginWorkspaceSelectionCustomPrefix)
+      : pluginWorkspaceKeyTarget(selection_key, kPluginWorkspaceSelectionConnectorPrefix);
+  const plugin::OfficialConnectorSpec* spec = is_custom ? nullptr : plugin::findOfficialConnectorById(target_id);
+
+  std::optional<compat::McpServerConfig> custom_row;
+  if (is_custom && conn) {
+    const auto snap = conn->cachedSnapshot();
+    for (const auto& row : snap.rows) {
+      const std::string row_key = !row.cordis_row_id.empty() ? row.cordis_row_id : row.name;
+      if (row_key == target_id) { custom_row = row; break; }
+    }
+  }
+
+  el::ui::Key(fnv1a64("conn_ws_detail:" + selection_key), [&]() {
+    el::ui::Column(el::Mod().fillMaxWidth().gapSize(22.f), [&]() {
+      el::ui::Row(el::Mod().fillMaxWidth().alignItems(el::Align::Start), [&]() {
+        renderPluginBreadcrumbBar(ctrl->tr(L"连接器", L"Connectors"), pal, on_back);
+      });
+
+      if (!spec && !custom_row.has_value()) {
+        renderPluginDetailText(ctrl->tr(L"未找到该连接器或服务器。", L"Connector or server not found."), 14.f, 400,
+                               el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth());
+        return;
+      }
+
+      std::wstring title_w, desc_w;
+      std::string art_id, icon_name;
+      bool installed = true, enabled = false, busy = false, supported = true, uneditable = false;
+      std::wstring custom_transport, custom_endpoint, official_pkg, official_kind;
+
+      if (spec) {
+        const auto info = ctrl->pluginManager().getPluginInfo(spec->id);
+        installed = info.has_value() && info->installed;
+        enabled = installed && info->enabled_intent;
+        busy = conn && conn->isOfficialConnectorBusy(spec->id);
+        supported = spec->supported_on_current_platform();
+        title_w = utf::utf8ToWide(en ? spec->title_en : spec->title_zh);
+        if (title_w.empty()) title_w = utf::utf8ToWide(spec->id);
+        desc_w = utf::utf8ToWide(en ? spec->desc_en : spec->desc_zh);
+        art_id = spec->id;
+        icon_name = spec->id;
+        official_pkg = utf::utf8ToWide(spec->package_name);
+        official_kind = spec->kind == plugin::OfficialConnectorKind::Cli
+            ? std::wstring(ctrl->tr(L"本地 CLI 连接器", L"Local CLI connector"))
+            : std::wstring(ctrl->tr(L"远程 MCP（OAuth）", L"Remote MCP (OAuth)"));
+      } else {
+        const auto& row = *custom_row;
+        installed = true;
+        enabled = !row.disabled;
+        uneditable = row.uneditable;
+        busy = conn && conn->isCustomServerBusy(row.cordis_row_id);
+        const std::string row_key = !row.cordis_row_id.empty() ? row.cordis_row_id : row.name;
+        title_w = utf::utf8ToWide(!row.name.empty() ? row.name : row_key);
+        desc_w = uneditable ? std::wstring(ctrl->tr(L"无法识别的自定义条目，请在配置文件中修改。", L"Unrecognized custom entry; edit it in the config file."))
+                            : (row.transport == "stdio" ? utf::utf8ToWide(row.command) : utf::utf8ToWide(row.url));
+        art_id = "__custom_mcp__";
+        custom_transport = utf::utf8ToWide(row.transport);
+        custom_endpoint = utf::utf8ToWide(row.transport == "stdio" ? row.command : row.url);
+      }
+
+      const ConnectorWorkspaceStatusTone st = resolveConnectorWorkspaceStatus(
+          is_custom, installed, enabled, supported, uneditable);
+      std::wstring status_text;
+      PluginTagTone status_tag_tone = PluginTagTone::Neutral;
+      switch (st) {
+        case ConnectorWorkspaceStatusTone::NotInstalled:
+          status_text = ctrl->tr(L"未安装", L"Not installed"); status_tag_tone = PluginTagTone::Outline; break;
+        case ConnectorWorkspaceStatusTone::Enabled:
+          status_text = ctrl->tr(L"已启用", L"Enabled"); status_tag_tone = PluginTagTone::Success; break;
+        case ConnectorWorkspaceStatusTone::Disabled:
+          status_text = ctrl->tr(L"已停用", L"Disabled"); status_tag_tone = PluginTagTone::Neutral; break;
+        case ConnectorWorkspaceStatusTone::Unsupported:
+          status_text = ctrl->tr(L"当前系统不支持", L"Unsupported on this OS"); status_tag_tone = PluginTagTone::Warning; break;
+        case ConnectorWorkspaceStatusTone::Unrecognized:
+          status_text = ctrl->tr(L"无法识别", L"Unrecognized"); status_tag_tone = PluginTagTone::Danger; break;
+      }
+
+      // 1) 统一 Hero：48px 图标 + 标题 + 状态 badge + 描述（所有连接器类型同一布局）
+      el::ui::Row(el::Mod().fillMaxWidth().gapSize(14.f).alignItems(el::Align::Center), [&]() {
+        renderPluginArtworkTile(art_id, icon_name, pal, 48.f, 36.f, 16.f);
+        el::ui::Row(el::Mod().growWeight(1.f).gapSize(8.f).alignItems(el::Align::Center).wrapItems(true), [&]() {
+          renderPluginDetailText(title_w, 20.f, 500, el::Tk::kColorTextPrimary);
+          renderPluginStatusTag(status_text, status_tag_tone, pal);
+        });
+      });
+      if (!desc_w.empty()) {
+        renderPluginDetailText(desc_w, 14.f, 400, el::Tk::kColorTextSecondary, el::Mod().fillMaxWidth());
+      }
+
+      // 开关失败提示（官方连接器）
+      if (spec && conn && !conn->lastConnectorSwitchFailedId().empty() &&
+          conn->lastConnectorSwitchFailedId() == spec->id) {
+        el::ui::Row(el::Mod().fillMaxWidth().gapSize(8.f).alignItems(el::Align::Center).wrapItems(true), [&]() {
+          renderPluginDetailText(en ? (L"Couldn’t switch " + title_w + L" on or off.") : (L"无法开启或关闭 " + title_w),
+                                 13.f, 400, el::Tk::kColorDanger, el::Mod().growWeight(1.f));
+          emitPluginDetailBtn(ctrl->tr(L"关闭", L"Dismiss"), [conn]() { conn->clearConnectorSwitchFailed(); },
+                              el::ui::ButtonType::Default, el::ControlSize::Sm);
+        });
+      }
+
+      // 2) 统一操作区：独立整行并允许换行，窄右栏下按钮不被截断
+      el::ui::Row(el::Mod().fillMaxWidth().gapSize(12.f).alignItems(el::Align::Center).wrapItems(true), [&]() {
+        if (spec) {
+          if (!installed) {
+            emitPluginDetailBtn(ctrl->tr(L"安装", L"Install"),
+                                [conn, cid = spec->id]() { if (conn) conn->startOfficialConnectorInstall(cid); },
+                                el::ui::ButtonType::Primary, el::ControlSize::Md, busy || !supported);
+          } else {
+            el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+              renderMonochromeSwitch(pal, enabled, busy, [conn, cid = spec->id](bool next_on) {
+                if (conn) conn->setOfficialConnectorEnabledAsync(cid, next_on, /*trigger_activation=*/false);
+              });
+              renderPluginDetailText(ctrl->tr(L"启用", L"Enabled"), 13.f, 400, el::Tk::kColorTextPrimary);
+            });
+            emitPluginDetailBtn(ctrl->tr(L"配置与账号", L"Settings & account"),
+                                [on_open_package_detail, cid = spec->id]() mutable { if (on_open_package_detail) on_open_package_detail(cid); },
+                                el::ui::ButtonType::Default, el::ControlSize::Md);
+          }
+          if (!supported && !installed) {
+            renderPluginDetailText(ctrl->tr(L"此连接器暂不支持当前操作系统", L"This connector is not supported on this platform"),
+                                   12.5f, 400, el::Tk::kColorTextPlaceholder);
+          }
+        } else {
+          const auto row = *custom_row;
+          const auto snap = conn ? conn->cachedSnapshot() : plugin::ConnectorsSnapshot{};
+          el::ui::Row(el::Mod().gapSize(8.f).alignItems(el::Align::Center), [&]() {
+            renderMonochromeSwitch(pal, !row.disabled, uneditable || busy,
+                                   [conn, row, rev = snap.revision, pending_stdio](bool next_on) mutable {
+                                     if (!conn) return;
+                                     if (next_on && row.transport == "stdio") { pending_stdio.set(row); return; }
+                                     conn->setCustomServerEnabledAsync(row.cordis_row_id, next_on, rev);
+                                   });
+            renderPluginDetailText(ctrl->tr(L"启用", L"Enabled"), 13.f, 400, el::Tk::kColorTextPrimary);
+          });
+          emitPluginDetailBtn(ctrl->tr(L"编辑配置", L"Edit settings"),
+                              [on_open_custom_edit, rid = row.cordis_row_id]() mutable { if (on_open_custom_edit) on_open_custom_edit(rid); },
+                              el::ui::ButtonType::Default, el::ControlSize::Md, uneditable);
+        }
+      });
+
+      // 3) 信息块与功能预览（同一布局骨架）
+      el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
+        renderPluginDetailSectionTitle(ctrl->tr(L"信息", L"Information"));
+        if (spec) {
+          renderPluginFactRow(ctrl->tr(L"类型", L"Type"), official_kind, false, pal, true);
+          renderPluginFactRow(ctrl->tr(L"包名", L"Package"), official_pkg, true, pal, true);
+        } else {
+          renderPluginFactRow(ctrl->tr(L"连接方式", L"Transport"), custom_transport, false, pal, true);
+          renderPluginFactRow(ctrl->tr(L"命令 / 地址", L"Command / URL"), custom_endpoint, false, pal, false);
+        }
+      });
+      if (spec && hasConnectorPreviewImage(spec->id)) {
+        el::ui::Column(el::Mod().fillMaxWidth(), [&]() {
+          renderPluginDetailSectionTitle(ctrl->tr(L"功能预览", L"Preview"));
+          renderConnectorPreviewImage(spec->id, en, pal, 640.f);
+        });
+      }
+    });
+  });
+
+  // 自定义 stdio 开启前风险二次确认
+  const auto pending = pending_stdio.get();
+  if (is_custom) {
+    const bool en_flag = ctrl->isEnglish();
+    const std::wstring cmd = pending.has_value() ? utf::utf8ToWide(pending->command) : std::wstring{};
+    RiskConfirmModalProps rp;
+    rp.open = pending.has_value();
+    rp.busy = conn && pending.has_value() && conn->isCustomServerBusy(pending->cordis_row_id);
+    rp.title = ctrl->tr(L"运行本地命令？", L"Run a local command?");
+    rp.body = en_flag ? (L"After you enable it, DSH runs “" + cmd + L"” on this computer with your user permissions, outside the sandbox. Enable only commands you trust.")
+                      : (L"启用后，DSH 会以你的用户权限在本机运行“" + cmd + L"”，不经过沙箱。只启用你信任的命令。");
+    rp.acknowledge_label = ctrl->tr(L"我了解这个命令会以我的权限运行", L"I understand this command runs with my permissions");
+    rp.cancel_label = ctrl->tr(L"取消", L"Cancel");
+    rp.confirm_label = ctrl->tr(L"启用并运行", L"Enable and run");
+    rp.on_cancel = [pending_stdio]() mutable { pending_stdio.set(std::nullopt); };
+    rp.on_confirm = [conn, pending_stdio, row_id = pending.has_value() ? pending->cordis_row_id : std::string{},
+                     rev = conn ? conn->cachedSnapshot().revision : std::string{}]() mutable {
+      pending_stdio.set(std::nullopt);
+      if (conn && !row_id.empty()) conn->setCustomServerEnabledAsync(row_id, true, rev);
+    };
+    renderRiskConfirmModal(rp, pal);
+  }
+}
+
 std::vector<PluginWorkspaceEntry> collectConnectorsWorkspaceEntries(
     const std::shared_ptr<AppController>& ctrl,
     const std::shared_ptr<ConnectorsController>& conn) {
@@ -404,14 +603,13 @@ std::vector<PluginWorkspaceEntry> collectConnectorsWorkspaceEntries(
     }
   };
 
-  // 1) 官方连接器目录固定顺序；已安装条目以 pkg: 键复用插件详情，未安装条目以 connector: 键打开预览。
+  // 1) 官方连接器目录固定顺序：安装与否统一用 connector: 键进入逐条统一 section 详情，安装状态翻转时选择键不变。
   for (const auto& spec : plugin::officialConnectorsCatalog()) {
     const auto info = ctrl->pluginManager().getPluginInfo(spec.id);
     const bool installed = info.has_value() && info->installed;
     PluginWorkspaceEntry entry;
     entry.kind = PluginWorkspaceEntryKind::OfficialConnector;
-    entry.key = installed ? pluginWorkspacePackageSelectionKey(spec.id)
-                          : pluginWorkspaceConnectorSelectionKey(spec.id);
+    entry.key = pluginWorkspaceConnectorSelectionKey(spec.id);
     entry.label = utf::utf8ToWide(en ? spec.title_en : spec.title_zh);
     if (entry.label.empty()) entry.label = utf::utf8ToWide(spec.id);
     entry.icon = spec.id;
@@ -420,6 +618,8 @@ std::vector<PluginWorkspaceEntry> collectConnectorsWorkspaceEntries(
     add_search_title(entry, spec.title_en);
     add_search_title(entry, spec.id);
     add_search_title(entry, spec.package_name);
+    add_search_title(entry, spec.desc_zh);
+    add_search_title(entry, spec.desc_en);
     out.push_back(std::move(entry));
   }
 

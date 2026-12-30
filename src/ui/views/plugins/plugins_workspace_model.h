@@ -3,6 +3,8 @@
 // 插件工作区（Installed 双栏）纯规则：搜索、分组顺序、选择回退与尺寸常量。
 // 仅依赖标准库，供原生视图与 headless 测试共用。
 
+#include "compat/session_search_text.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <cwctype>
@@ -29,6 +31,9 @@ inline constexpr std::string_view kPluginWorkspaceSelectionPackagePrefix = "pkg:
 inline constexpr std::string_view kPluginWorkspaceSelectionConnectorPrefix = "connector:";
 inline constexpr std::string_view kPluginWorkspaceSelectionCustomPrefix = "custom:";
 inline constexpr std::string_view kPluginWorkspaceConnectorsSectionKey = "section:connectors";
+inline constexpr std::string_view kPluginWorkspaceThirdPartyTabPrefix = "tab:";
+// 分组超过该条数时折叠，仅保留前 N 个槽位（被选中项可占末位槽位）
+inline constexpr size_t kPluginWorkspaceCollapsedVisibleCount = 10;
 
 enum class PluginWorkspaceEntryKind : uint8_t {
   InstalledPackage = 0,
@@ -96,16 +101,109 @@ inline std::vector<PluginWorkspaceGroup> sortPluginWorkspaceGroups(std::vector<P
   return groups;
 }
 
-// 折叠大小写与空白，供中英展示名、包名与声明语言标题的统一搜索使用
-inline std::wstring pluginWorkspaceSearchFold(std::wstring_view text) {
-  std::wstring out;
+// 组合变音符区间（casefold 后保留的组合重音统一剥离，使 e/é 等互相命中）
+inline bool pluginWorkspaceIsCombiningMark(uint32_t cp) noexcept {
+  return (cp >= 0x0300u && cp <= 0x036Fu) || (cp >= 0x0483u && cp <= 0x0489u) ||
+         (cp >= 0x0591u && cp <= 0x05BDu) || cp == 0x05BFu ||
+         (cp >= 0x05C1u && cp <= 0x05C2u) || (cp >= 0x05C4u && cp <= 0x05C5u) || cp == 0x05C7u ||
+         (cp >= 0x0610u && cp <= 0x061Au) || (cp >= 0x064Bu && cp <= 0x065Fu) || cp == 0x0670u ||
+         (cp >= 0x06D6u && cp <= 0x06DCu) || (cp >= 0x06DFu && cp <= 0x06E4u) ||
+         (cp >= 0x06E7u && cp <= 0x06E8u) || (cp >= 0x06EAu && cp <= 0x06EDu) ||
+         (cp >= 0x1AB0u && cp <= 0x1AFFu) || (cp >= 0x1DC0u && cp <= 0x1DFFu) ||
+         (cp >= 0x20D0u && cp <= 0x20FFu) || (cp >= 0xFE20u && cp <= 0xFE2Fu);
+}
+
+// NFKC 不会把 é/ñ/ö 等预组合拉丁字符拆成基字母+组合符，这里映射到基字母 ASCII 序列
+inline std::string_view pluginWorkspaceLatinBaseLetters(uint32_t cp) noexcept {
+  switch (cp) {
+    case 0x00E0u: case 0x00E1u: case 0x00E2u: case 0x00E3u: case 0x00E4u: case 0x00E5u: return "a";
+    case 0x00E6u: return "ae";
+    case 0x00E7u: return "c";
+    case 0x00E8u: case 0x00E9u: case 0x00EAu: case 0x00EBu: return "e";
+    case 0x00ECu: case 0x00EDu: case 0x00EEu: case 0x00EFu: return "i";
+    case 0x00F0u: return "d";
+    case 0x00F1u: return "n";
+    case 0x00F2u: case 0x00F3u: case 0x00F4u: case 0x00F5u: case 0x00F6u: case 0x00F8u: return "o";
+    case 0x00F9u: case 0x00FAu: case 0x00FBu: case 0x00FCu: return "u";
+    case 0x00FDu: case 0x00FFu: return "y";
+    case 0x00FEu: return "th";
+    case 0x0101u: case 0x0103u: case 0x0105u: return "a";
+    case 0x0107u: case 0x0109u: case 0x010Bu: case 0x010Du: return "c";
+    case 0x010Fu: case 0x0111u: return "d";
+    case 0x0113u: case 0x0115u: case 0x0117u: case 0x0119u: case 0x011Bu: return "e";
+    case 0x011Du: case 0x011Fu: case 0x0121u: case 0x0123u: return "g";
+    case 0x0125u: case 0x0127u: return "h";
+    case 0x0129u: case 0x012Bu: case 0x012Du: case 0x012Fu: case 0x0131u: return "i";
+    case 0x0133u: return "ij";
+    case 0x0135u: return "j";
+    case 0x0137u: case 0x0138u: return "k";
+    case 0x013Au: case 0x013Cu: case 0x013Eu: case 0x0140u: case 0x0142u: return "l";
+    case 0x0144u: case 0x0146u: case 0x0148u: case 0x0149u: case 0x014Bu: return "n";
+    case 0x014Du: case 0x014Fu: case 0x0151u: return "o";
+    case 0x0153u: return "oe";
+    case 0x0155u: case 0x0157u: case 0x0159u: return "r";
+    case 0x015Bu: case 0x015Du: case 0x015Fu: case 0x0161u: return "s";
+    case 0x0163u: case 0x0165u: case 0x0167u: return "t";
+    case 0x0169u: case 0x016Bu: case 0x016Du: case 0x016Fu: case 0x0171u: case 0x0173u: return "u";
+    case 0x0175u: return "w";
+    case 0x0177u: return "y";
+    case 0x017Au: case 0x017Cu: case 0x017Eu: return "z";
+    default: return {};
+  }
+}
+
+inline std::u16string pluginWorkspaceToUtf16(std::wstring_view text) {
+  std::u16string out;
   out.reserve(text.size());
-  for (wchar_t ch : text) {
+  for (wchar_t wc : text) {
+    const uint32_t cp = static_cast<uint32_t>(wc);
+    if (cp > 0xFFFFu) {
+      const uint32_t v = cp - 0x10000u;
+      out.push_back(static_cast<char16_t>(0xD800u + (v >> 10)));
+      out.push_back(static_cast<char16_t>(0xDC00u + (v & 0x3FFu)));
+    } else {
+      out.push_back(static_cast<char16_t>(cp));
+    }
+  }
+  return out;
+}
+
+// 搜索归一化：复用 sessionSearch 的 NFKC + 完整 Unicode casefold（只读），再做去变音符与空白折叠；原文显示不变
+inline std::wstring pluginWorkspaceSearchFold(std::wstring_view text) {
+  const std::u16string folded = compat::foldSessionSearchText(pluginWorkspaceToUtf16(text));
+  std::wstring deaccented;
+  deaccented.reserve(folded.size());
+  for (size_t i = 0; i < folded.size();) {
+    const uint16_t first = static_cast<uint16_t>(folded[i]);
+    uint32_t cp = first;
+    size_t units = 1;
+    if (first >= 0xD800u && first <= 0xDBFFu && i + 1 < folded.size()) {
+      const uint16_t second = static_cast<uint16_t>(folded[i + 1]);
+      if (second >= 0xDC00u && second <= 0xDFFFu) {
+        cp = 0x10000u + ((static_cast<uint32_t>(first) - 0xD800u) << 10) + (second - 0xDC00u);
+        units = 2;
+      }
+    }
+    if (pluginWorkspaceIsCombiningMark(cp)) {
+      i += units;
+      continue;
+    }
+    if (const std::string_view base = pluginWorkspaceLatinBaseLetters(cp); !base.empty()) {
+      for (char c : base) deaccented.push_back(static_cast<wchar_t>(c));
+    } else {
+      for (size_t k = 0; k < units; ++k) deaccented.push_back(static_cast<wchar_t>(folded[i + k]));
+    }
+    i += units;
+  }
+
+  std::wstring out;
+  out.reserve(deaccented.size());
+  for (wchar_t ch : deaccented) {
     if (std::iswspace(ch)) {
       if (!out.empty() && out.back() != L' ') out.push_back(L' ');
       continue;
     }
-    out.push_back(static_cast<wchar_t>(std::towlower(ch)));
+    out.push_back(ch);
   }
   while (!out.empty() && out.back() == L' ') out.pop_back();
   return out;
@@ -167,6 +265,38 @@ inline std::string resolvePluginWorkspaceTab(std::string_view stored, bool show_
   return "installed";
 }
 
+inline std::string resolvePluginWorkspaceTab(std::string_view stored, bool show_market_tab,
+                                             const std::vector<std::string>& third_party_keys) {
+  if (stored.starts_with(kPluginWorkspaceThirdPartyTabPrefix) &&
+      std::find(third_party_keys.begin(), third_party_keys.end(), stored) != third_party_keys.end()) {
+    return std::string(stored);
+  }
+  return resolvePluginWorkspaceTab(stored, show_market_tab);
+}
+
+inline std::string pluginWorkspaceThirdPartyTabId(std::string_view key) {
+  return key.starts_with(kPluginWorkspaceThirdPartyTabPrefix)
+      ? std::string(key.substr(kPluginWorkspaceThirdPartyTabPrefix.size())) : std::string{};
+}
+
+inline const std::vector<PluginWorkspaceEntry>& pluginWorkspaceVisibleGroupEntries(
+    const PluginWorkspaceGroup& group, bool expanded, bool searching, std::string_view selected_key) {
+  if (expanded || searching || group.entries.size() <= kPluginWorkspaceCollapsedVisibleCount) return group.entries;
+  static thread_local std::vector<PluginWorkspaceEntry> visible;
+  visible.clear();
+  const size_t count = kPluginWorkspaceCollapsedVisibleCount;
+  visible.insert(visible.end(), group.entries.begin(), group.entries.begin() + count);
+  auto it = std::find_if(group.entries.begin() + count, group.entries.end(),
+                         [&](const auto& e) { return e.key == selected_key; });
+  if (it != group.entries.end() && std::find_if(visible.begin(), visible.end(),
+      [&](const auto& e) { return e.key == selected_key; }) == visible.end()) visible.back() = *it;
+  return visible;
+}
+
+inline bool pluginWorkspaceGroupToggleVisible(const PluginWorkspaceGroup& group, bool searching) {
+  return !searching && group.entries.size() > kPluginWorkspaceCollapsedVisibleCount;
+}
+
 // 选择回退：选中条目被移除/不可用时清空并回到欢迎态；连接器区块仅在连接器可用时成立
 inline std::string resolvePluginWorkspaceSelection(std::string_view stored,
                                                    const std::vector<std::string>& available_keys,
@@ -183,6 +313,30 @@ inline std::string resolvePluginWorkspaceSelection(std::string_view stored,
 
 inline bool pluginWorkspaceSelectionIsSection(std::string_view key) noexcept {
   return key == kPluginWorkspaceConnectorsSectionKey;
+}
+
+// 连接器分区内的逐条目详情选择键（官方连接器 connector:* 与自定义 MCP custom:*）
+inline bool pluginWorkspaceSelectionIsConnectorDetail(std::string_view key) noexcept {
+  return key.starts_with(kPluginWorkspaceSelectionConnectorPrefix) ||
+         key.starts_with(kPluginWorkspaceSelectionCustomPrefix);
+}
+
+// Connectors 分区逐条详情标题旁的状态标签（纯枚举，视图层负责本地化与配色）
+enum class ConnectorWorkspaceStatusTone : uint8_t {
+  NotInstalled = 0,
+  Enabled = 1,
+  Disabled = 2,
+  Unsupported = 3,
+  Unrecognized = 4,
+};
+
+inline ConnectorWorkspaceStatusTone resolveConnectorWorkspaceStatus(
+    bool is_custom, bool installed, bool enabled, bool supported, bool uneditable) noexcept {
+  if (is_custom && uneditable) return ConnectorWorkspaceStatusTone::Unrecognized;
+  if (!is_custom && (!supported || !installed)) {
+    return !supported ? ConnectorWorkspaceStatusTone::Unsupported : ConnectorWorkspaceStatusTone::NotInstalled;
+  }
+  return enabled ? ConnectorWorkspaceStatusTone::Enabled : ConnectorWorkspaceStatusTone::Disabled;
 }
 
 inline bool pluginWorkspaceWelcomeVisible(std::string_view selection_key) noexcept {

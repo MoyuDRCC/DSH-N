@@ -72,6 +72,7 @@ bool seedNeedsWorkspaceEvent(const std::vector<compat::SessionEvent>& seed,
 // 起始 workspace-root/change 仅在与子实际起始主机/目录不一致时补写，确保覆盖旧前缀的主机事件。
 void appendInheritedExecutionHosts(std::vector<compat::SessionEvent>& seed, int64_t ts,
                                     const std::vector<exec_host_policy::ExecHost>& parent_allowed,
+                                    const std::optional<std::pair<std::string, std::string>>& parent_host,
                                     std::string_view child_workspace, bool ensure_workspace_event) {
   const auto existing = exec_host_policy::lastAllowedHostsRecord(seed);
   const bool default_local = parent_allowed.size() == 1 &&
@@ -82,7 +83,7 @@ void appendInheritedExecutionHosts(std::vector<compat::SessionEvent>& seed, int6
     seed.push_back(exec_host_policy::makeAllowedHostsRecord(
         static_cast<compat::SessionSeq>(seed.size()), ts, parent_allowed));
   }
-  auto host = exec_host_policy::parseWorkspaceHost(child_workspace);
+  auto host = parent_host.has_value() ? parent_host : exec_host_policy::parseWorkspaceHost(child_workspace);
   const bool need_workspace_event =
       ensure_workspace_event ? seedNeedsWorkspaceEvent(seed, child_workspace, host) : host.has_value();
   if (need_workspace_event) {
@@ -134,10 +135,11 @@ Result<std::shared_ptr<AgentLoop>> SubagentCoordinator::spawnChild(
       parent_events,
       !child_opts.workspace_root.empty() ? child_opts.workspace_root : parent_header.cwd.value_or(""));
   const auto parent_allowed = exec_host_policy::allowedForSession(parent_events, parent_workspace);
+  const auto parent_host = exec_host_policy::selectedHostFromEvents(parent_events, parent_workspace);
   const std::string child_workspace = !child_opts.workspace_root.empty()
                                          ? child_opts.workspace_root
                                          : parent_header.cwd.value_or(parent_workspace);
-  appendInheritedExecutionHosts(seed, h.created_at_ms, parent_allowed, child_workspace, false);
+  appendInheritedExecutionHosts(seed, h.created_at_ms, parent_allowed, parent_host, child_workspace, false);
   AgentOptions child = child_opts;
   child.creator_session_manager = session_mgr_;
   child.creator_session_id = parent_header.id;
@@ -194,10 +196,11 @@ Result<std::shared_ptr<AgentLoop>> SubagentCoordinator::forkChild(
       parent_events,
       !parent_opts.workspace_root.empty() ? parent_opts.workspace_root : parent_header.cwd.value_or(""));
   const auto parent_allowed = exec_host_policy::allowedForSession(parent_events, parent_workspace);
+  const auto parent_host = exec_host_policy::selectedHostFromEvents(parent_events, parent_workspace);
   const std::string child_workspace = !parent_opts.workspace_root.empty()
                                          ? parent_opts.workspace_root
                                          : parent_header.cwd.value_or(parent_workspace);
-  appendInheritedExecutionHosts(seed, ts, parent_allowed, child_workspace, true);
+  appendInheritedExecutionHosts(seed, ts, parent_allowed, parent_host, child_workspace, true);
   compat::SessionCreateOptions create_opts;
   create_opts.inherited_event_count = safe_prefix;
   compat::SessionForkParentSource source;

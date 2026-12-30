@@ -918,6 +918,8 @@ private:
   bool action_card_notice_dismissed_ = false;
   bool voice_onboarding_seen_ = false;
   bool voice_onboarding_modal_open_ = false;
+  // 等待用户在欢迎页确认的凭据重置提示；空串表示无待确认提示。
+  std::string welcome_notice_;
   bool live_reasoning_open_ = false;
   std::wstring active_session_load_error_;
   std::unordered_map<std::string, QuestionWizardDraft> question_wizard_drafts_;

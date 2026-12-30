@@ -1,4 +1,5 @@
 #include "agent/preset_registry.h"
+#include "agent/system_prompt.h"
 
 #include "base/utf.h"
 #include "compat/paths.h"
@@ -381,6 +382,7 @@ AgentPresetDescriptor AgentPresetRegistry::parseCustomSpec(
   out.allow_tools = bit->allow_tools;
   out.deny_tools = bit->deny_tools;
   out.excluded_skills = bit->excluded_skills;
+  out.tool_order = bit->tool_order;
 
   out.order = safeJsonInt(j, "order", 100);
   readLocalizedField(j, "name_zh", "name_en", "name", out.name_zh, out.name_en, out.id);
@@ -434,6 +436,34 @@ AgentPresetDescriptor AgentPresetRegistry::parseCustomSpec(
   if (deny_key != nullptr && j[deny_key].is_array()) {
     for (const auto& t : j[deny_key]) {
       if (t.is_string()) out.deny_tools.insert(t.get<std::string>());
+    }
+  }
+  if (j.contains("toolOrder")) {
+    const auto& to = j["toolOrder"];
+    if (to.is_null()) {
+      out.tool_order.reset();
+    } else if (to.is_array()) {
+      std::vector<std::string> order;
+      bool all_strings = true;
+      for (const auto& item : to) {
+        if (!item.is_string()) {
+          all_strings = false;
+          break;
+        }
+        order.push_back(item.get<std::string>());
+      }
+      if (!all_strings) {
+        out.broken_reason = "'toolOrder' must be null or an array of tool name strings.";
+        return out;
+      }
+      out.tool_order = std::move(order);
+      if (auto valid = validateToolOrder(out.tool_order); !valid) {
+        out.broken_reason = valid.error().message;
+        return out;
+      }
+    } else {
+      out.broken_reason = "'toolOrder' must be null or an array of tool name strings.";
+      return out;
     }
   }
   if (j.contains("excluded_skills") && j["excluded_skills"].is_array()) {
@@ -613,6 +643,7 @@ ResolvedSessionPreset AgentPresetRegistry::resolveForSession(std::string_view pr
   res.include_runtime_context = desc->include_runtime_context;
   res.enable_latest_reminder = desc->enable_latest_reminder;
   res.enable_progress_updates = desc->enable_progress_updates;
+  res.tool_order = desc->tool_order;
   res.excluded_skills = desc->excluded_skills;
   return res;
 }
@@ -724,7 +755,7 @@ std::string AgentPresetRegistry::builtinDshDocSkillMarkdown(const std::filesyste
       << "  5. `sessionBadges`: `{ [sessionId]: [{ icon, color, tooltip }] }` (up to 2 per row).\n"
       << "  6. `actions`: dynamic `composer` / `message` toolbar buttons (`actionId` -> `slot_action`, `active`, `disabled`).\n"
       << "- **React Slot Surface**: all 153 declared React slots accept a component module as the 2nd argument of `dsh.slots.register` (`ui_contributions` required; toast/host UI actions need `host_ui`). `surface.plugin.page` renders in Plugin page → Slots, `settings.section` as its own navigation row in Settings (titled by the entry's title/label), and the other 151 slots render in main-UI seats named after their slot (e.g. `conversation.input.right` in the composer, `conversation.chat.turnTail` in the chat area, `settings.general.item` in Settings → General, `plugins.item` in the plugin manager). The module is plain ESM `.js` — no JSX syntax, use `React.createElement` or `jsx` from `react/jsx-runtime`; list authoritative names via `dshn_plugin_inspect` (`reactSlots`) or `dsh.host.listDeclaredSlots()`. `dsh.host.toast` works in `dsh.slots.onAction`.\n"
-      << "- **Additional Host APIs (use `dshn_plugin_inspect` for exact methods/return shapes)**: `dsh.host.getSessionEvents(sessionId, { afterSeq?, limit? })`, `getHostEventSnapshot(topic)`, `listDeclaredSlots()`, `searchSessions(query)`, `getTheme()`, `getLocale()`, `openSettings()`, `clipboard.readText()/writeText(text)`. `workspaceFiles` requires `host_workspaces`; theme/locale/openSettings/clipboard require `host_ui`.\n"
+      << "- **Additional Host APIs (use `dshn_plugin_inspect` for exact methods/return shapes)**: `dsh.host.getSessionEvents(sessionId, { afterSeq?, limit? })`, `getHostEventSnapshot(topic)`, `listDeclaredSlots()`, `searchSessions(query)`, `getTheme()`, `getLocale()`, `openSettings(section?)` (no arg opens General; built-in ids `account`/`models`/`presets`/`ssh`/`general` or a registered `settings.section` id; an unknown id rejects with a structured `settings/section-not-found` error without changing the page), `clipboard.readText()/writeText(text)`. `workspaceFiles` requires `host_workspaces`; theme/locale/openSettings/clipboard require `host_ui`.\n"
       << "  - `workspaceFiles.scopeOf(sessionId, signal?)` returns `{ sessionId, roots }` where `roots` are the Session authorized `{ host, rootDir }` bindings (`host` is `{ kind: \"local\" }` or `{ kind: \"exec-host\", id }`).\n"
       << "  - `workspaceFiles.list(sessionId, location, signal?)`, `stat(sessionId, location, signal?)`, `read(sessionId, location, range, signal?)`, `readBytes(sessionId, location, options, signal?)`, `search(sessionId, location, request, signal?)`: `location` is `{ path, hostId? }` (absolute path on the Session host or named exec host); `range` is `{ offset?, limit? }`; `options` is `{ range?, baseFile? }`; `request` carries `{ query, ... }` search filters.\n"
       << "- **Host Events (`dsh.on('host_event', (topic, payload) => ...)`, auto-replayed on boot/reload for subscribed topics)**:\n"

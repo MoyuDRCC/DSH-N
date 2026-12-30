@@ -627,6 +627,8 @@ void AppController::openSessionInDock(std::string_view session_id,
 }
 
 void AppController::ensureDockTabMaterialized(const el::dock::DockTab& tab) {
+  // 执行世界未就绪前不做重型物化，避免本地文件提前进入 loading 并重复触发 notify；world_ 就绪后由后续渲染补物化。
+  if (!world_) return;
   if (!dock_state_.ensureTabMaterialized(tab)) return;
   // 延迟恢复的远端/重型文档首次物化：走既有后台重载链路回填，不改动 DockModel 选中与焦点
   const OpenFileTab* ft = dock_state_.findOpenFile(tab.contentId);

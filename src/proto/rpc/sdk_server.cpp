@@ -42,6 +42,42 @@ nlohmann::json serializeQuestionItem(const agent::UserQuestionItem& item, size_t
   return q;
 }
 
+// 上游队列归属 fence：只有在线、continuable 且 spawn/catalog 记录位于父会话自身非 seed 后缀的子会话可直接恢复队列。
+// 冷子会话、one-shot/external 子会话或已收到 subagent/end 的子会话返回 false，由调用方映射 session/agent-busy。
+bool isOwnContinuableLiveChild(const compat::SessionHeader& header,
+                               const std::shared_ptr<agent::AgentLoop>& child_loop,
+                               const std::shared_ptr<agent::SessionManager>& mgr) {
+  if (!child_loop || !mgr || !header.parent_session.has_value() || header.parent_session->empty()) {
+    return false;
+  }
+  const std::string parent_id = *header.parent_session;
+  if (mgr->findLiveSession(parent_id) == nullptr) return false;
+
+  const std::string child_id = header.id;
+  bool allowed = false;
+  for (const auto& ev : mgr->readKnownSessionEvents(parent_id)) {
+    if (!ev.data.is_object()) continue;
+    if (ev.type == "session/end-seed" && ev.data.value("inherited", false)) {
+      allowed = false;
+      continue;
+    }
+    if (ev.type == "subagent/catalog" || ev.type == "subagent/spawn") {
+      const std::string cid = ev.data.value("childId", ev.data.value("childSessionId", std::string{}));
+      if (cid != child_id) continue;
+      // subagent/spawn 历史格式缺省 mode 视为 continuable；catalog 必须显式声明 continuable
+      if (ev.type == "subagent/spawn") {
+        allowed = ev.data.value("mode", std::string("continuable")) == "continuable";
+      } else {
+        allowed = ev.data.value("mode", std::string{}) == "continuable";
+      }
+    } else if (ev.type == "subagent/end") {
+      const std::string cid = ev.data.value("childId", ev.data.value("childSessionId", std::string{}));
+      if (cid == child_id) allowed = false;
+    }
+  }
+  return allowed;
+}
+
 }  // namespace
 
 // 反向桥接 ask_user_question 至 SDK 宿主的 user-question/ask 请求与取消通知
@@ -296,6 +332,7 @@ nlohmann::json HarnessSdkServer::handleRequest(std::string_view method,
   if (method == "session/prompt") return handleSessionPrompt(params, stop);
   if (method == "session/query") return handleSessionQuery(params, stop);
   if (method == "session/resume") return handleSessionResume(params);
+  if (method == "session/resumeQueue") return handleSessionResumeQueue(params);
   if (method == "session/wait") return handleSessionWait(params, stop);
   if (method == "session/working-directory/get") return handleWorkingDirGet(params);
   if (method == "session/working-directory/set") return handleWorkingDirSet(params);
@@ -684,6 +721,85 @@ nlohmann::json HarnessSdkServer::handleSessionResume(const nlohmann::json& param
   }
   (void)openOrResumeSession(sid, true, perm_mode);
   return nlohmann::json::object();
+}
+
+nlohmann::json HarnessSdkServer::handleSessionResumeQueue(const nlohmann::json& params) {
+  {
+    std::scoped_lock lk(state_mu_);
+    if (!initialized_) throw JsonRpcErrorException::internalError("SDK server is not initialized");
+    if (shutting_down_) throw JsonRpcErrorException::internalError("SDK server is shutting down");
+  }
+  if (!params.is_object() || !params.contains("sessionId") || !params["sessionId"].is_string() ||
+      params["sessionId"].get<std::string>().empty()) {
+    throw JsonRpcErrorException::invalidParams("session/resumeQueue requires a non-empty sessionId string");
+  }
+  for (const auto& [k, _] : params.items()) {
+    if (k != "sessionId") {
+      throw JsonRpcErrorException::invalidParams("unknown session/resumeQueue parameter: " + k);
+    }
+  }
+
+  const std::string sid = params["sessionId"].get<std::string>();
+  const auto fail_domain = [&sid](const std::string& code, const std::string& message,
+                                  const std::string& reason = std::string{}) {
+    nlohmann::json data = {{"code", code}, {"sessionId", sid}};
+    if (!reason.empty()) data["reason"] = reason;
+    throw JsonRpcErrorException(-32002, message, std::move(data));
+  };
+
+  std::shared_ptr<OwnedSessionRecord> rec;
+  {
+    std::scoped_lock lk(state_mu_);
+    if (auto it = sessions_.find(sid); it != sessions_.end()) rec = it->second;
+  }
+  std::shared_ptr<agent::AgentLoop> live_loop = rec ? rec->loop : nullptr;
+  if (!live_loop && deps_.session_mgr) live_loop = deps_.session_mgr->findLiveSession(sid);
+
+  compat::SessionHeader header;
+  if (live_loop) {
+    header = live_loop->sessionHeader();
+  } else {
+    if (deps_.session_mgr) (void)deps_.session_mgr->refreshSummaries();
+    const auto known_hdr = deps_.session_mgr ? deps_.session_mgr->findKnownHeader(sid) : std::nullopt;
+    if (!known_hdr.has_value()) {
+      fail_domain("session/not-found", "session \"" + sid + "\" not found (not attached)");
+    }
+    header = *known_hdr;
+  }
+
+  const bool is_subagent =
+      (header.origin.has_value() && *header.origin == "subagent") || header.delegation_depth > 0;
+  if (is_subagent) {
+    // 冷子会话或非 continuable/外来子会话不允许跨所有权直接拉起；活 continuable child 只唤醒其既有循环
+    if (!isOwnContinuableLiveChild(header, live_loop, deps_.session_mgr)) {
+      fail_domain("session/agent-busy", "session \"" + sid + "\" is owned by subagent routing",
+                  "use subagent delivery for this child session");
+    }
+    live_loop->wake();
+    return {{"accepted", true}};
+  }
+
+  // 冷普通会话先恢复挂载；已在线但未归入 SDK sessions_ 的普通会话直接复用既有 loop，绝不新建同名会话
+  if (!rec) {
+    if (!live_loop) {
+      (void)deps_.session_mgr->refreshSummaries();
+      rec = getOrCreateSession(sid);
+    } else {
+      auto wrapped = std::make_shared<OwnedSessionRecord>();
+      wrapped->session_id = sid;
+      wrapped->loop = std::move(live_loop);
+      bindSessionCallbacks(wrapped);
+      {
+        std::scoped_lock lk(state_mu_);
+        const auto [it, inserted] = sessions_.emplace(sid, wrapped);
+        rec = inserted ? wrapped : it->second;
+      }
+    }
+  }
+  rec->loop->wake();
+  if (rec->loop->hasPendingTurnWork()) scheduleTurnExecution(rec);
+  // 空 inbox 或已在运行均幂等返回 accepted:true（上游 f87c140b28 已移除 session/queue-empty）
+  return {{"accepted", true}};
 }
 
 nlohmann::json HarnessSdkServer::handleSessionWait(const nlohmann::json& params,

@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
@@ -31,6 +32,17 @@ public:
 
   // 为指定会话绑定/解绑覆盖执行世界（如进入或退出 Git Worktree）
   void bindSessionWorld(std::string session_id, std::shared_ptr<agent::IExecutionWorld> world);
+  // 构造目标执行主机独立世界（绕过 session_worlds_ 缓存，供 change_host 目录校验）；host_id 为空时构造 local_root 的 LocalWorld。
+  std::shared_ptr<agent::IExecutionWorld> createHostWorld(std::optional<std::string_view> host_id,
+                                                          std::string_view cwd,
+                                                          std::string_view local_root,
+                                                          agent::SandboxMode mode) const;
+  // 构造并绑定目标执行主机世界为会话当前执行世界；失败返回 nullptr，不覆盖既有绑定。
+  std::shared_ptr<agent::IExecutionWorld> bindHostWorld(std::string_view session_id,
+                                                        std::optional<std::string_view> host_id,
+                                                        std::string_view cwd,
+                                                        std::string_view local_root,
+                                                        agent::SandboxMode mode);
   void unbindSessionWorld(std::string_view session_id);
   std::shared_ptr<agent::IExecutionWorld> findSessionWorld(std::string_view session_id) const;
 

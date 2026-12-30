@@ -169,24 +169,6 @@ void AppController::setSidebarPanelPinned(std::string panel_id, bool pinned) {
   persistConfigAsync();
 }
 
-void AppController::announceCredentialsReset() {
-  // 文案与上游欢迎页一致（8 语种），只在带 --credentials-reset 启动的这一进程出现一次。
-  std::string primary;
-  for (const char ch : config_.language) {
-    if (ch == '-' || ch == '_') break;
-    primary.push_back(static_cast<char>((ch >= 'A' && ch <= 'Z') ? ch - 'A' + 'a' : ch));
-  }
-  const wchar_t* text = L"Credentials were reset. Sign in or add an API key to continue.";
-  if (primary == "zh") text = L"凭据已重置，请重新登录或添加 API Key";
-  else if (primary == "ja") text = L"認証情報をリセットしました。ログインするかAPIキーを追加してください。";
-  else if (primary == "es") text = L"Las credenciales se restablecieron. Inicie sesión o agregue una clave API para continuar.";
-  else if (primary == "fr") text = L"Les identifiants ont été réinitialisés. Connectez-vous ou ajoutez une clé API pour continuer.";
-  else if (primary == "de") text = L"Die Anmeldedaten wurden zurückgesetzt. Melden Sie sich an oder fügen Sie einen API-Schlüssel hinzu, um fortzufahren.";
-  else if (primary == "ru") text = L"Учетные данные сброшены. Войдите или добавьте ключ API, чтобы продолжить.";
-  else if (primary == "pt") text = L"As credenciais foram redefinidas. Faça login ou adicione uma chave API para continuar.";
-  showSidebarToast(std::wstring(text), ToastTone::Neutral, {}, false, 8000);
-}
-
 void AppController::showSidebarToast(std::wstring message,
                                      ToastTone tone,
                                      std::string undo_archive_session_id,
