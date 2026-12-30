@@ -252,7 +252,10 @@ Result<nlohmann::json> AppController::updateWorkspaceEnvironment(const nlohmann:
       } else return Error::make(ErrorDomain::Format, "environment-resources-invalid", "invalid directory resource item");
     }
   }
-  auto updated = workspace_registry_->updateEnvironment(env_id, std::move(resources));
+  const bool accept_installation_directory =
+      params.contains("acceptInstallationDirectory") && params["acceptInstallationDirectory"].is_boolean() &&
+      params["acceptInstallationDirectory"].get<bool>();
+  auto updated = workspace_registry_->updateEnvironment(env_id, std::move(resources), accept_installation_directory);
   if (!updated) return updated.error();
   refreshWorkspaceStateFromRegistry();
   nlohmann::json res = nlohmann::json::array();
@@ -302,7 +305,8 @@ Result<nlohmann::json> AppController::checkWorkspaceResources(const nlohmann::js
   if (!checked) return checked.error();
   nlohmann::json items = nlohmann::json::array();
   for (const auto& item : checked.value().items) items.push_back({{"path", item.path}, {"local", item.local}, {"available", item.available}});
-  return nlohmann::json{{"ok", true}, {"items", std::move(items)}, {"unavailable", checked.value().unavailable}};
+  return nlohmann::json{{"ok", true}, {"items", std::move(items)}, {"unavailable", checked.value().unavailable},
+                        {"insideInstallationDirectory", checked.value().inside_installation_directory}};
 }
 
 nlohmann::json AppController::buildWorkspacesJsonSnapshot() const {
@@ -449,6 +453,17 @@ nlohmann::json AppController::pickAndAddWorkspaceFolderForGroup(std::string mode
   pending_add_target_mode_ = std::move(mode_id);
   pending_add_target_group_ = std::move(group_id);
   const std::string path = utf::wideToUtf8(chosen.front());
+  if (needsInstallationConfirmation(path)) {
+    SidebarActionModal modal;
+    modal.kind = SidebarModalKind::ConfirmInstallationDirectory;
+    modal.target_path = path;
+    modal.target_id = pending_add_target_mode_;
+    modal.target_key = pending_add_target_group_;
+    modal.detail = formatAbbreviatedPath(path);
+    sidebar_action_modal_ = std::move(modal);
+    notifyUiChanged();
+    return nlohmann::json{{"ok", false}, {"cancelled", false}, {"pendingConfirmation", true}};
+  }
   auto added = addWorkspaceFolderChecked(path);
   if (!added) return nlohmann::json{{"ok", false}, {"cancelled", false}, {"error", added.error().message}};
   const std::string ws_id = added.value();

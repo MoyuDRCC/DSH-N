@@ -53,8 +53,12 @@ struct ResourceCheckItem { std::string path; bool local = true; bool available =
 struct ResourceCheck {
   std::vector<ResourceCheckItem> items;
   std::vector<std::string> unavailable;
+  std::vector<std::string> inside_installation_directory;
   bool allAvailable() const { return unavailable.empty(); }
 };
+
+// 安装目录判断：按 Windows 路径规则比较（大小写不敏感、按路径分段、不读文件系统也不解析链接）
+bool insideInstallationDirectory(std::string_view path, std::string_view installation_directory);
 
 struct DomainChange {
   std::string kind;       // workspace / environment / sessions
@@ -68,7 +72,8 @@ struct DomainChange {
 // Host 级 workspace v3 唯一修改入口；所有写串行化，保存成功后才发布快照并递增 revision。
 class WorkspaceRegistry {
  public:
-  explicit WorkspaceRegistry(std::filesystem::path dsh_home, std::filesystem::path storages_root = {});
+  explicit WorkspaceRegistry(std::filesystem::path dsh_home, std::filesystem::path storages_root = {},
+                             std::optional<std::string> installation_directory = std::nullopt);
 
   Result<void> open();
   Result<void> start() { return open(); }
@@ -81,7 +86,8 @@ class WorkspaceRegistry {
 
   // 上游首启语义：工作区、归档与持久化/活跃会话均为空时创建默认工作区（nullopt 用平台默认目录）
   Result<std::optional<Workspace>> initializeDefault(std::optional<std::string> directory = std::nullopt);
-  Result<Workspace> create(std::string path, std::optional<std::string> title = std::nullopt);
+  Result<Workspace> create(std::string path, std::optional<std::string> title = std::nullopt,
+                           bool accept_installation_directory = false);
   Result<void> rename(std::string workspace_id, std::string title);
   Result<void> remove(std::string workspace_id);
   Result<void> reorder(std::string workspace_id, std::optional<std::string> before_id);
@@ -93,8 +99,11 @@ class WorkspaceRegistry {
   Result<void> detachSession(std::string workspace_id, std::string session_id);
   Result<void> setSessionsArchived(const std::vector<std::string>& session_ids, bool archived);
   Result<void> setSessionPinned(std::string session_id, bool pinned);
-  Result<Environment> updateEnvironment(std::string env_id, std::vector<DirectoryResource> resources);
+  Result<Environment> updateEnvironment(std::string env_id, std::vector<DirectoryResource> resources,
+                                         bool accept_installation_directory = false);
   Result<ResourceCheck> checkResources(const std::vector<DirectoryResource>& resources);
+  // 配置应用更新会整体替换的安装目录；空串表示未配置（非 Windows 安装版 / 开发构建）
+  void setInstallationDirectory(std::string directory);
 
   // 绑定会话运行时（会话存储、会话管理器、事件总线），供永久删除编排使用。
   void bindSessionRuntime(std::shared_ptr<compat::SessionStore> store,
@@ -128,6 +137,7 @@ class WorkspaceRegistry {
   std::shared_ptr<const WorkspaceRegistrySnapshot> snap_;
   mutable std::shared_ptr<const WorkspaceRegistrySnapshot> projected_snap_;
   mutable bool projected_dirty_ = true;
+  std::string installation_directory_;
   // 会话 header 索引：open 时载入既有会话，attach 时登记新会话；快照按此过滤已删除 sessionId。
   std::unordered_set<std::string> known_session_ids_;
   uint64_t next_subscription_id_ = 1;

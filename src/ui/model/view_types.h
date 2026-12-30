@@ -34,6 +34,7 @@ enum class SidebarModalKind : uint8_t {
   DeleteWorkspace = 2,
   ConfirmStopArchive = 3,
   ConfirmDeleteSession = 4,
+  ConfirmInstallationDirectory = 5,
 };
 
 struct SidebarDirectoryEntry {
@@ -61,6 +62,7 @@ struct SidebarActionModal {
   SidebarModalKind kind = SidebarModalKind::None;
   std::string target_id;      // workspace_id 或 session_id
   std::string target_key;     // workspace 归一化路径键
+  std::string target_path;    // 待确认的安装目录内路径
   std::wstring current_name;  // 当前标题/名称
   std::wstring detail;        // 辅助说明或完整路径
   std::string environment_id;

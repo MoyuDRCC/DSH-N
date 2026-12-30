@@ -10,6 +10,7 @@
 #include "ui/theme/motion_primitives.h"
 #include "ui/theme/shortcut_catalog.h"
 #include "ui/views/inspect/inspect_views.h"
+#include "ui/widgets/dsh_tooltip.h"
 #include "ui/widgets/view_common.h"
 
 #include <functional>
@@ -652,6 +653,7 @@ void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
   mixMenu(std::hash<std::wstring>{}(formatShortcutDisplay(ctrl->config(), "session.archive")));
   const auto hdr_menu = el::ui::UseMemo<std::shared_ptr<SessionHeaderMenuData>>(
       menu_key, [&]() { return std::make_shared<SessionHeaderMenuData>(buildSessionHeaderMenu(ctrl, cur_meta)); });
+  auto preset_tip_open = el::ui::UseState(false);
   const bool show_code_work_view = ctrl->config().show_code_work_view;
   const bool stats_tab_enabled = ctrl->isPluginActive("session-inspector");
   const bool show_tabs = show_code_work_view || stats_tab_enabled;
@@ -686,20 +688,21 @@ void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
                 el::ui::Key(0xD507u, [&]() {
                   const std::wstring sess_preset_lbl = ctrl->presetDisplayLabel(sess_preset);
                   const std::wstring sess_preset_desc = ctrl->presetDisplayDescription(sess_preset);
-                  const std::wstring tip_text =
-                      compact_preset
-                          ? (sess_preset_desc.empty()
-                                 ? sess_preset_lbl
-                                 : (sess_preset_lbl + L" · " + sess_preset_desc))
-                          : (sess_preset_desc.empty()
-                                 ? std::wstring(ctrl->tr(L"本任务的 Agent 预设，在任务开始时确定",
-                                                         L"The agent preset chosen when this task started"))
-                                 : sess_preset_desc);
-                  renderDshTooltip(
-                      tip_text,
-                      el::Placement::BelowStart,
-                      [&]() {
-                        // 预设标签：窄于 460px 时收拢为纯图标并保留 Tooltip
+                  const std::wstring tip_text = sess_preset_lbl + L"\n" +
+                      (sess_preset_desc.empty()
+                           ? std::wstring(ctrl->tr(L"本任务的 Agent 预设，在任务开始时确定",
+                                                   L"The agent preset chosen when this task started"))
+                           : sess_preset_desc);
+                  // 窄标题行保留图标；提示展示名称与说明，且点击/点按可固定（触屏无悬停）。
+                  DshRichTooltipOpts tip_opts;
+                  tip_opts.placement = el::Placement::BelowStart;
+                  tip_opts.delay_ms = 500;
+                  tip_opts.open_on_click = true;
+                  tip_opts.on_open_change = [preset_tip_open](bool open) mutable {
+                    if (preset_tip_open.valid() && preset_tip_open.peek() != open) preset_tip_open.set(open);
+                  };
+                  renderDshRichTooltip(
+                      tip_text, tip_opts, [&]() {
                         el::ui::Row(
                             el::Mod()
                                 .fixedHeight(22.f)
@@ -720,8 +723,7 @@ void renderChatSessionHeader(const std::shared_ptr<AppController>& ctrl,
                                 el::ui::Text(pp, el::Mod().maxSize(156.f, 22.f));
                               }
                             });
-                      },
-                      {}, 400);
+                      });
                 });
               }
             });

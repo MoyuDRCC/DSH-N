@@ -555,6 +555,19 @@ UpdateInstallMode detectInstallMode(const std::filesystem::path& exe_path) {
 #endif
 }
 
+std::filesystem::path currentInstallationDirectory() {
+#if defined(_WIN32)
+  // 安装版由桌面入口显式传入（与上游同名环境变量），隔离验证可据此注入；开发构建默认不启用守卫。
+  if (const char* explicit_dir = std::getenv("DSH_DESKTOP_INSTALLATION_DIRECTORY"); explicit_dir && *explicit_dir)
+    return pathFromUtf8(explicit_dir);
+  const auto exe = currentExecutablePath();
+  if (exe.empty() || detectInstallMode(exe) == UpdateInstallMode::DevBuild) return {};
+  return exe.parent_path();
+#else
+  return {};
+#endif
+}
+
 Result<std::string> computeFileSha256(const std::filesystem::path& file_path) {
   std::ifstream ifs(compat::toNativeLongPath(file_path), std::ios::binary);
   if (!ifs) {

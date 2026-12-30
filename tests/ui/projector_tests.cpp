@@ -470,6 +470,25 @@ void testV4HeaderCompactionArrayPositionalShadowAndToolCards() {
     }
     CHECK(!tail_turn2->deliverables.empty() && tail_turn2->deliverables[0].filename == L"架构说明文档");
   }
+  // W6：正常收到 turn/end 且正文已结束时即使有 trailing 工具也允许分叉；interrupted 结束轮禁用。
+  CHECK(tail_turn2 != nullptr && tail_turn2->can_fork_turn);
+  {
+    std::vector<dsh::compat::SessionEvent> interrupted_events;
+    interrupted_events.push_back(parseLine(
+        R"({"seq":1,"type":"turn/start","time":1700000010000,"data":{"turn":1}})"));
+    interrupted_events.push_back(parseLine(
+        R"({"seq":2,"type":"user/message","time":1700000010100,"surfaceOp":"append","data":{"role":"user","content":[{"type":"text","text":"x"}]}})"));
+    interrupted_events.push_back(parseLine(
+        R"({"seq":3,"type":"assistant/message","time":1700000010200,"surfaceOp":"append","data":{"turn":1,"message":{"role":"assistant","content":[{"type":"text","text":"partial"}]}}})"));
+    interrupted_events.push_back(parseLine(
+        R"({"seq":4,"type":"turn/end","time":1700000010300,"data":{"turn":1,"reason":{"kind":"interrupted"}}})"));
+    const auto interrupted_view = dsh::ui::SessionViewProjector::projectEvents(interrupted_events, opts);
+    const dsh::ui::ChatDisplayItem* interrupted_tail = nullptr;
+    for (const auto& it : interrupted_view.items) {
+      if (it.kind == dsh::ui::ChatDisplayItem::Kind::TurnTail && it.turn == 1) interrupted_tail = &it;
+    }
+    CHECK(interrupted_tail != nullptr && !interrupted_tail->can_fork_turn);
+  }
   CHECK(comp_item != nullptr);
   if (comp_item) {
     CHECK(comp_item->shadowed_event_count == 4);  // seq 2, 5, 7, 8 按活跃位置切片精确遮蔽且保护 seq 0 system/message

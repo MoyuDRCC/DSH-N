@@ -825,9 +825,8 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
       }
 
       case ChatDisplayItem::Kind::TurnError: {
-        // 10px 槽位居中 6px 红点 + 红 600 标题 + 次级灰 400 正文 + 右对齐等宽错误码
+        // 10px 槽位居中 6px 红点 + 红 600 标题 + 次级灰 400 正文（错误码不再作为 chip 挤占行宽）
         const float line_h = 20.f + (secondary_fs - 13.f);
-        const bool show_code = !item.error_code.empty() && item.error_code != L"INTERRUPTED";
 
         el::FontSpec title_f = el::Tok::font(el::Tk::kFontBase);
         title_f.size = secondary_fs;
@@ -835,16 +834,11 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
         el::FontSpec body_f = el::Tok::font(el::Tk::kFontBase);
         body_f.size = secondary_fs;
         body_f.weight = 400;
-        el::FontSpec code_f = el::Tok::font(el::Tk::kFontMono);
-        code_f.size = 11.f;
-        code_f.weight = 400;
 
         const float title_w = std::ceil(el::shaper().measure(item.title, title_f, el::kInfinity, false).width);
         const float body_w =
             item.body.empty() ? 0.f : std::ceil(el::shaper().measure(item.body, body_f, el::kInfinity, false).width);
-        const float code_w =
-            show_code ? std::ceil(el::shaper().measure(item.error_code, code_f, el::kInfinity, false).width) : 0.f;
-        const float avail_w = std::max(120.f, content_w - 10.f - 8.f - (show_code ? (code_w + 10.f) : 0.f));
+        const float avail_w = std::max(120.f, content_w - 10.f - 8.f);
         const bool inline_single_line = !item.body.empty() &&
                                         item.body.find(L'\n') == std::wstring::npos &&
                                         (title_w + 6.f + body_w + 8.f <= avail_w);
@@ -871,10 +865,6 @@ void renderChatItem(const std::shared_ptr<AppController>& ctrl,
                   } else {
                     emitChatText(item.title, secondary_fs, el::Tk::kColorDanger, 600, false, false, true,
                                  el::Mod().growWeight(1.f), line_h);
-                  }
-                  if (show_code) {
-                    emitChatText(item.error_code, 11.f, el::Tk::kColorTextPlaceholder, 400, true, true, false,
-                                 el::Mod().padding(2.f, 0.f, 0.f, 0.f), line_h);
                   }
                 });
                 if (!inline_single_line && !item.body.empty()) {

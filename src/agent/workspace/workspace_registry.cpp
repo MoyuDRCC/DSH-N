@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cwctype>
 #include <limits>
 #include <thread>
 #include <unordered_set>
@@ -91,12 +92,57 @@ void emitHandlers(const std::vector<std::function<void(const DomainChange&)>>& h
                   const DomainChange& change) {
   for (const auto& h : handlers) { try { if (h) h(change); } catch (...) {} }
 }
+// Windows 路径键：根（盘符或 UNC 共享）加归一化分段。安装目录比较只读字符串，不解析文件系统链接。
+struct WinPathKey {
+  std::wstring root;
+  std::vector<std::wstring> parts;
+};
+bool parseWinPathKey(std::string_view raw, WinPathKey& out) {
+  if (raw.empty()) return false;
+  std::wstring s = utf::utf8ToWide(raw);
+  for (auto& ch : s) ch = (ch == L'/') ? L'\\' : static_cast<wchar_t>(std::towlower(ch));
+  size_t pos = 0; bool unc = false;
+  if (s.size() >= 3 && s[1] == L':' && s[2] == L'\\' && std::iswalpha(s[0])) {
+    out.root.assign(s, 0, 3); pos = 3;
+  } else if (s.size() >= 2 && s[0] == L'\\' && s[1] == L'\\') {
+    unc = true; pos = 2;
+  } else return false;
+  std::vector<std::wstring> segments;
+  while (pos < s.size()) {
+    while (pos < s.size() && s[pos] == L'\\') ++pos;
+    if (pos >= s.size()) break;
+    size_t end = s.find(L'\\', pos);
+    if (end == std::wstring::npos) end = s.size();
+    segments.emplace_back(s, pos, end - pos);
+    pos = end;
+  }
+  if (unc) {
+    if (segments.size() < 2) return false;
+    out.root = L"\\\\" + segments[0] + L"\\" + segments[1] + L"\\";
+    segments.erase(segments.begin(), segments.begin() + 2);
+  }
+  for (auto& segment : segments) {
+    if (segment == L".") continue;
+    if (segment == L"..") { if (!out.parts.empty()) out.parts.pop_back(); continue; }
+    out.parts.push_back(std::move(segment));
+  }
+  return true;
+}
 }  // namespace
 
-WorkspaceRegistry::WorkspaceRegistry(std::filesystem::path dsh_home, std::filesystem::path storages_root)
+bool insideInstallationDirectory(std::string_view path, std::string_view installation_directory) {
+  WinPathKey target, base;
+  if (!parseWinPathKey(path, target) || !parseWinPathKey(installation_directory, base)) return false;
+  if (target.root != base.root || target.parts.size() < base.parts.size()) return false;
+  return std::equal(base.parts.begin(), base.parts.end(), target.parts.begin());
+}
+
+WorkspaceRegistry::WorkspaceRegistry(std::filesystem::path dsh_home, std::filesystem::path storages_root,
+                                     std::optional<std::string> installation_directory)
     : sessions_root_(dsh_home / "sessions"),
       store_(storages_root.empty() ? dsh_home / "storages" : storages_root),
-      snap_(std::make_shared<WorkspaceRegistrySnapshot>()) {}
+      snap_(std::make_shared<WorkspaceRegistrySnapshot>()),
+      installation_directory_(installation_directory.value_or(std::string{})) {}
 
 Workspace to_workspace(const compat::WorkspaceRecord& w) {
   Workspace out; out.id = w.id; out.title = w.title; out.default_environment_id = w.default_environment_id;
@@ -474,7 +520,8 @@ Result<std::optional<Workspace>> WorkspaceRegistry::initializeDefault(std::optio
   return std::optional<Workspace>{w};
 }
 
-Result<Workspace> WorkspaceRegistry::create(std::string path, std::optional<std::string> title) {
+Result<Workspace> WorkspaceRegistry::create(std::string path, std::optional<std::string> title,
+                                            bool accept_installation_directory) {
   std::unique_lock<std::mutex> lk(mu_);
   if (!opened_) return regError("WORKSPACE_REGISTRY_NOT_OPENED", "workspace registry is not opened");
   std::string canonical;
@@ -488,6 +535,11 @@ Result<Workspace> WorkspaceRegistry::create(std::string path, std::optional<std:
   // rc.1：同主目录已有工作区时直接返回注册表顺序中的首个，不写盘也不改标题。
   auto existing = startingInLocked(canonical);
   if (!existing.empty()) return existing.front();
+  if (!accept_installation_directory && !installation_directory_.empty() &&
+      insideInstallationDirectory(canonical, installation_directory_)) {
+    return regError("workspace/installation-directory",
+                    "\"" + canonical + "\" is inside the installation directory, which an application update replaces");
+  }
   auto next = fromSnapshot(*snap_);
   Workspace w; w.id = "ws-" + crypto::randomUuidV4();
   w.title = title.has_value() ? *title : defaultTitle(canonical);
@@ -614,7 +666,8 @@ Result<void> WorkspaceRegistry::attachSession(std::string workspace_id, std::str
   lk.unlock(); emitHandlers(handlers, change); return Result<void>::success();
 }
 
-Result<Environment> WorkspaceRegistry::updateEnvironment(std::string env_id, std::vector<DirectoryResource> resources) {
+Result<Environment> WorkspaceRegistry::updateEnvironment(std::string env_id, std::vector<DirectoryResource> resources,
+                                                        bool accept_installation_directory) {
   std::unique_lock<std::mutex> lk(mu_);
   if (!opened_) return regError("WORKSPACE_REGISTRY_NOT_OPENED", "workspace registry is not opened");
   auto next = fromSnapshot(*snap_);
@@ -624,7 +677,15 @@ Result<Environment> WorkspaceRegistry::updateEnvironment(std::string env_id, std
   for (const auto& existing : it->second.resources) if (startsWith(existing.path, "ssh://"))
     return regError("environment-resources-invalid", "UNSUPPORTED: SSH workspace resource editing is not supported");
   std::unordered_set<std::string> existingPaths;
-  for (const auto& existing : it->second.resources) existingPaths.insert(existing.path);
+  for (const auto& existing : it->second.resources) {
+    existingPaths.insert(existing.path);
+    // 既有资源按规范化路径登记，避免以别名/相对写法重复传入已有目录时被误判为新增。
+    if (!startsWith(existing.path, "ssh://")) {
+      bool ok = false;
+      const std::string canonical = canonicalDirOrError(existing.path, ok);
+      if (ok) existingPaths.insert(canonical);
+    }
+  }
   std::vector<compat::DirectoryResource> resolved;
   std::unordered_set<std::string> seen;
   for (const auto& req : resources) {
@@ -636,6 +697,11 @@ Result<Environment> WorkspaceRegistry::updateEnvironment(std::string env_id, std
     if (!existingPaths.contains(req.path)) {
       bool ok = false; resolvedPath = canonicalDirOrError(req.path, ok);
       if (!ok) return regError("environment-resources-invalid", "new environment directory does not resolve to an existing directory: '" + req.path + "'");
+    }
+    if (!existingPaths.contains(resolvedPath) && !accept_installation_directory &&
+        !installation_directory_.empty() && insideInstallationDirectory(resolvedPath, installation_directory_)) {
+      return regError("workspace/installation-directory",
+                      "\"" + resolvedPath + "\" is inside the installation directory, which an application update replaces");
     }
     if (!seen.insert(resolvedPath).second)
       return regError("environment-resources-invalid", "environment resources repeat directory '" + resolvedPath + "'");
@@ -652,9 +718,12 @@ Result<Environment> WorkspaceRegistry::updateEnvironment(std::string env_id, std
 }
 
 Result<ResourceCheck> WorkspaceRegistry::checkResources(const std::vector<DirectoryResource>& resources) {
+  std::lock_guard<std::mutex> lk(mu_);
   ResourceCheck out;
   for (const auto& res : resources) {
     ResourceCheckItem item; item.path = res.path;
+    if (!installation_directory_.empty() && insideInstallationDirectory(res.path, installation_directory_))
+      out.inside_installation_directory.push_back(res.path);
     if (startsWith(res.path, "ssh://")) { item.local = false; item.available = true; out.items.push_back(item); continue; }
     bool available = false; std::error_code ec;
     if (res.kind == "dir" && !res.path.empty()) {
@@ -668,6 +737,11 @@ Result<ResourceCheck> WorkspaceRegistry::checkResources(const std::vector<Direct
     if (!available) out.unavailable.push_back(res.path);
   }
   return out;
+}
+
+void WorkspaceRegistry::setInstallationDirectory(std::string directory) {
+  std::lock_guard<std::mutex> lk(mu_);
+  installation_directory_ = std::move(directory);
 }
 
 compat::WorkspaceSnapshot WorkspaceRegistry::compatSnapshot() const {

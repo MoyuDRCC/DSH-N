@@ -4205,6 +4205,48 @@ void testWorkspaceV3StorageAndRegistry() {
     auto retried = reg.initializeDefault(u8(occupied));
     CHECK(retried.ok() && retried.value().has_value());
   }
+  // W7a：Windows 安装版拒绝把安装目录（含其后代与经 .. 折回的路径）作为工作区或新增环境资源，确认后放行。
+  {
+    CHECK(!agent::insideInstallationDirectory("D:\\other\\dir", "C:\\Program Files\\DeepSeek Harness"));
+    CHECK(agent::insideInstallationDirectory(
+        "c:\\program files\\deepseek harness\\resources\\app", "C:\\Program Files\\DeepSeek Harness"));
+    CHECK(!agent::insideInstallationDirectory(
+        "C:\\Program Files\\DeepSeek Harness_backup\\app", "C:\\Program Files\\DeepSeek Harness"));
+#ifdef _WIN32
+    TempDir h;
+    const auto install = h.path / "install";
+    const auto nested = install / "resources";
+    const auto nested2 = install / "other";
+    const auto outside = h.path / "outside";
+    std::filesystem::create_directories(nested);
+    std::filesystem::create_directories(nested2);
+    std::filesystem::create_directories(outside);
+    agent::WorkspaceRegistry reg(h.path, {}, u8(install));
+    CHECK(reg.open().ok());
+    auto denied = reg.create(u8(nested));
+    CHECK(!denied.ok() && denied.error().code == "workspace/installation-directory");
+    CHECK(denied.error().message.find(u8(nested)) != std::string::npos);
+    CHECK(reg.snapshot()->ordered_workspace_ids.empty());
+    auto traversal = reg.create(u8(outside) + "\\..\\install\\resources");
+    CHECK(!traversal.ok() && traversal.error().code == "workspace/installation-directory");
+    auto accepted = reg.create(u8(nested), std::nullopt, true);
+    CHECK(accepted.ok());
+    CHECK(accepted.ok() && reg.create(u8(nested)).ok());  // 已存在的工作区不受守卫影响
+    auto check = reg.checkResources({{agent::DirectoryResource{"dir", u8(nested)}}});
+    CHECK(check.ok() && check.value().inside_installation_directory.size() == 1);
+    auto outside_ws = reg.create(u8(outside));
+    CHECK(outside_ws.ok());
+    if (accepted.ok()) {
+      const auto env_id = accepted.value().default_environment_id;
+      std::vector<agent::DirectoryResource> resources{{agent::DirectoryResource{"dir", u8(nested)}}} ;
+      resources.push_back(agent::DirectoryResource{"dir", u8(nested2)});
+      auto add_denied = reg.updateEnvironment(env_id, resources);
+      CHECK(!add_denied.ok() && add_denied.error().code == "workspace/installation-directory");
+      auto add_ok = reg.updateEnvironment(env_id, resources, true);
+      CHECK(add_ok.ok() && add_ok.value().resources.size() == 2);
+    }
+#endif
+  }
 }
 
 

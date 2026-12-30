@@ -165,6 +165,7 @@ private:
     bool has_post_prose_block = false;
     bool tail_emitted = false;
     bool hit_max_tokens = false;
+    bool end_interrupted = false;  // turn/end 原因为 interrupted（崩溃/强制中断）时禁用分支
     int feedback = 0;
     std::string last_assistant_msg_id;
     std::string prompt_preview;

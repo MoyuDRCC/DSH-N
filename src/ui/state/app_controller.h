@@ -621,7 +621,7 @@ public:
   nlohmann::json buildActivePageJson() const;
   void openSshWorkspaceModalForGroup(std::string mode_id, std::string group_id);
   nlohmann::json pickAndAddWorkspaceFolderForGroup(std::string mode_id, std::string group_id);
-  Result<std::string> addWorkspaceFolderChecked(std::string path);
+  Result<std::string> addWorkspaceFolderChecked(std::string path, bool accept_installation_directory = false);
   Result<void> renameWorkspaceDirect(const std::string& key_or_id, std::wstring new_name);
   Result<void> removeWorkspaceDirect(const std::string& key_or_id);
   Result<nlohmann::json> updateWorkspaceEnvironment(const nlohmann::json& params);
@@ -758,10 +758,14 @@ public:
 
   // 工作区与会话生命周期
   void pickAndAddWorkspaceFolder();
-  void addWorkspaceFolder(std::string path);
+  void addWorkspaceFolder(std::string path, bool accept_installation_directory = false);
+  bool needsInstallationConfirmation(const std::string& path) const;
+  void confirmInstallationDirectory();
+  void chooseAgainInstallationDirectory();
   void openEditWorkspaceModal(const std::string& workspace_ref);
   Result<void> saveWorkspaceEdit(const std::string& workspace_id, std::wstring new_name,
-                                 const std::vector<std::string>& folder_paths);
+                                 const std::vector<std::string>& folder_paths,
+                                 bool accept_installation_directory = false);
   std::vector<std::string> unavailableWorkspaceFolders(const std::vector<std::string>& folder_paths) const;
   void revealWorkspaceInExplorer(const std::string& workspace_path);
   struct DirectoryAppEntry {

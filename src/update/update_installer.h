@@ -39,6 +39,9 @@ std::filesystem::path currentExecutablePath();
 // 检测当前运行实例的安装形态（NSIS 安装版 / 便携 ZIP / Linux tar.gz / 开发构建）
 UpdateInstallMode detectInstallMode(const std::filesystem::path& exe_path);
 
+// 应用更新会整体替换的安装目录（Windows 安装版/便携包，或显式 DSH_DESKTOP_INSTALLATION_DIRECTORY；开发构建与其他平台默认空）
+std::filesystem::path currentInstallationDirectory();
+
 // 流式计算本地文件的 64 位小写 SHA-256（复用 dsh::crypto::Sha256）
 Result<std::string> computeFileSha256(const std::filesystem::path& file_path);
 

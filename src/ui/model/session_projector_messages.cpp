@@ -786,6 +786,7 @@ void SessionViewProjector::handleTurnEndEvent(const compat::SessionEvent& ev) {
     } else if (rkind == "interrupted") {
       // interrupted 与 aborted 同归为「任务已停止 / Task stopped」
       tf.aborted = true;
+      turns_[t].end_interrupted = true;
       turns_[t].has_post_prose_block = true;
       flushPendingAttemptAsInterrupted(t, ev.seq);
       ChatDisplayItem err;

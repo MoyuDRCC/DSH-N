@@ -444,6 +444,7 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
   auto ws_edit_unavailable = el::ui::UseState(std::vector<std::string>{});
   auto ws_edit_error = el::ui::UseState(std::wstring{});
   auto ws_edit_flow_open = el::ui::UseState(false);
+  auto ws_edit_install_confirm = el::ui::UseState(false);
   if (sm.kind == SidebarModalKind::EditWorkspace && ws_edit_key.peek() != sm.target_key) {
     ws_edit_key.set(sm.target_key);
     ws_edit_name.set(sm.current_name);
@@ -457,9 +458,11 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
     ws_edit_unavailable.set(std::move(unavailable));
     ws_edit_error.set(std::wstring{});
     ws_edit_flow_open.set(false);
+    ws_edit_install_confirm.set(false);
   } else if (sm.kind != SidebarModalKind::EditWorkspace && !ws_edit_key.peek().empty()) {
     ws_edit_key.set(std::string{});
     ws_edit_flow_open.set(false);
+    ws_edit_install_confirm.set(false);
   }
 
   auto ws_folder_parts = [](const std::string& path) {
@@ -500,14 +503,23 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
     ctrl->uiPluginHost().publishDirectoryFlowOwner(ws_edit_flow_open.peek(), false);
   }
 
-  auto ws_save_edit = [ctrl, ws_edit_name, ws_edit_dirs, ws_edit_unavailable, ws_edit_error]() mutable {
+  auto ws_save_edit_impl = [ctrl, ws_edit_name, ws_edit_dirs, ws_edit_unavailable, ws_edit_error,
+                            ws_edit_install_confirm](bool accept_install) mutable {
     const auto& cur = ctrl->sidebarActionModal();
-    auto res = ctrl->saveWorkspaceEdit(cur.target_id, ws_edit_name.peek(), ws_edit_dirs.peek());
+    auto res = ctrl->saveWorkspaceEdit(cur.target_id, ws_edit_name.peek(), ws_edit_dirs.peek(), accept_install);
     if (res) {
+      ws_edit_install_confirm.set(false);
       ctrl->closeSidebarActionModal();
       return;
     }
     const std::string& code = res.error().code;
+    // 新加入的文件夹在安装目录内：先弹确认，带 acceptInstallationDirectory 重试才写入。
+    if (code == "workspace/installation-directory" && !accept_install) {
+      ws_edit_install_confirm.set(true);
+      ws_edit_error.set(std::wstring{});
+      ctrl->requestRecompose();
+      return;
+    }
     std::wstring msg;
     if (code == "environment-resources-invalid") {
       const auto& dirs = ws_edit_dirs.peek();
@@ -531,6 +543,7 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
     ws_edit_error.set(std::move(msg));
     ctrl->requestRecompose();
   };
+  auto ws_save_edit = [ws_save_edit_impl]() mutable { ws_save_edit_impl(false); };
 
   el::ui::DialogProps wep;
   wep.title = ctrl->tr(L"编辑工作区", L"Edit workspace");
@@ -696,6 +709,44 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
           ok.type = el::ui::ButtonType::Primary;
           ok.onClick = [ws_save_edit]() mutable { ws_save_edit(); };
           el::ui::Button(ok);
+        });
+      });
+
+  // 编辑工作区保存被安装目录守卫拒绝时确认；仅“仍要添加”带接受标记重试，取消不增写任何文件夹。
+  el::ui::DialogProps wicp;
+  wicp.title = ctrl->tr(L"建议添加其他位置的文件夹", L"Consider a folder in another location");
+  wicp.width = 440.f;
+  wicp.titleWeight = 500;
+  wicp.onClose = [ws_edit_install_confirm]() { ws_edit_install_confirm.set(false); };
+  el::ui::Dialog(
+      wicp,
+      [&]() {
+        el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
+          el::ui::Text(
+              el::ui::TextProps{ctrl->tr(
+                  L"所选文件夹位于 DSH 安装目录内。更新 DSH 时会替换整个安装目录，保存在其中的文件可能会丢失。",
+                  L"The selected folder is inside the DSH installation directory. Updating DSH replaces the whole installation directory, so files saved here may be lost."),
+                  el::Tk::kFontBase, el::Tk::kColorTextPrimary},
+              el::Mod().fillMaxWidth());
+        });
+      },
+      sm.kind == SidebarModalKind::EditWorkspace && ws_edit_install_confirm.get(),
+      [&]() {
+        el::ui::Row(el::Mod().gapSize(8.f), [&]() {
+          el::ui::ButtonProps back;
+          back.label = ctrl->tr(L"取消", L"Cancel");
+          back.type = el::ui::ButtonType::Default;
+          back.onClick = [ws_edit_install_confirm]() { ws_edit_install_confirm.set(false); };
+          el::ui::Button(back);
+
+          el::ui::ButtonProps add;
+          add.label = ctrl->tr(L"仍要添加", L"Add anyway");
+          add.type = el::ui::ButtonType::Primary;
+          add.onClick = [ws_edit_install_confirm, ws_save_edit_impl]() mutable {
+            ws_edit_install_confirm.set(false);
+            ws_save_edit_impl(true);
+          };
+          el::ui::Button(add);
         });
       });
 
@@ -912,6 +963,50 @@ void renderAuxModals(const std::shared_ptr<AppController>& ctrl) {
           del.type = el::ui::ButtonType::Danger;
           del.onClick = [ctrl]() { ctrl->confirmDeleteSession(); };
           el::ui::Button(del);
+        });
+      });
+
+  // 8.1) 新增工作区所选目录位于安装目录内：确认后带接受标记重试，重新选择则重开目录流。
+  el::ui::DialogProps idp;
+  idp.title = ctrl->tr(L"建议在其他位置添加工作区", L"Consider another location for this workspace");
+  idp.width = 440.f;
+  idp.titleWeight = 500;
+  idp.onClose = [ctrl]() { ctrl->closeSidebarActionModal(); };
+  el::ui::Dialog(
+      idp,
+      [&]() {
+        el::ui::Column(el::Mod().fillMaxWidth().gapSize(8.f), [&]() {
+          el::ui::Text(
+              el::ui::TextProps{ctrl->tr(
+                  L"所选文件夹位于 DSH 安装目录内。更新 DSH 时会替换整个安装目录，保存在其中的文件可能会丢失。",
+                  L"The selected folder is inside the DSH installation directory. Updating DSH replaces the whole installation directory, so files saved here may be lost."),
+                  el::Tk::kFontBase, el::Tk::kColorTextPrimary},
+              el::Mod().fillMaxWidth());
+          if (!sm.detail.empty()) {
+            el::FontSpec df = el::Tok::font(el::Tk::kFontBase);
+            df.size = 12.f;
+            el::ui::TextProps dp{sm.detail, el::Tk::kFontBase, el::Tk::kColorTextSecondary};
+            dp.fontSpec = &df;
+            dp.maxLines = 2;
+            dp.ellipsis = true;
+            el::ui::Text(dp, el::Mod().fillMaxWidth());
+          }
+        });
+      },
+      sm.kind == SidebarModalKind::ConfirmInstallationDirectory,
+      [&]() {
+        el::ui::Row(el::Mod().gapSize(8.f), [&]() {
+          el::ui::ButtonProps again;
+          again.label = ctrl->tr(L"重新选择", L"Choose again");
+          again.type = el::ui::ButtonType::Default;
+          again.onClick = [ctrl]() { ctrl->chooseAgainInstallationDirectory(); };
+          el::ui::Button(again);
+
+          el::ui::ButtonProps add;
+          add.label = ctrl->tr(L"仍要添加", L"Add anyway");
+          add.type = el::ui::ButtonType::Primary;
+          add.onClick = [ctrl]() { ctrl->confirmInstallationDirectory(); };
+          el::ui::Button(add);
         });
       });
 

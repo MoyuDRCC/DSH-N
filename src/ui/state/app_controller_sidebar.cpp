@@ -214,6 +214,11 @@ void AppController::dismissSidebarToast() {
 
 void AppController::closeSidebarActionModal() {
   if (sidebar_action_modal_.kind == SidebarModalKind::None) return;
+  // 取消安装目录确认时丢弃待加入的分组上下文，避免下次普通添加误触发分组通知。
+  if (sidebar_action_modal_.kind == SidebarModalKind::ConfirmInstallationDirectory) {
+    pending_add_target_mode_.clear();
+    pending_add_target_group_.clear();
+  }
   sidebar_action_modal_ = {};
   notifyUiChanged();
 }
@@ -554,7 +559,8 @@ void AppController::openEditWorkspaceModal(const std::string& workspace_ref) {
 }
 
 Result<void> AppController::saveWorkspaceEdit(const std::string& workspace_id, std::wstring new_name,
-                                              const std::vector<std::string>& folder_paths) {
+                                              const std::vector<std::string>& folder_paths,
+                                              bool accept_installation_directory) {
   while (!new_name.empty() && std::iswspace(new_name.front())) new_name.erase(new_name.begin());
   while (!new_name.empty() && std::iswspace(new_name.back())) new_name.pop_back();
   if (!workspace_registry_ || !workspace_registry_->isOpen())
@@ -565,11 +571,7 @@ Result<void> AppController::saveWorkspaceEdit(const std::string& workspace_id, s
   auto wit = snap->workspaces.find(workspace_id);
   if (wit == snap->workspaces.end())
     return Error::make(ErrorDomain::Format, "workspace-not-found", "workspace '" + workspace_id + "' not found");
-  const std::string title_utf8 = utf::wideToUtf8(new_name);
-  if (title_utf8 != wit->second.title) {
-    auto renamed = workspace_registry_->rename(workspace_id, title_utf8);
-    if (!renamed) return renamed.error();
-  }
+  // 先校验并写入目录列表：安装目录守卫拒绝时，工作区名称与目录均保持原样。
   if (!folder_paths.empty()) {
     bool same = false;
     auto eit = snap->environments.find(wit->second.default_environment_id);
@@ -582,9 +584,15 @@ Result<void> AppController::saveWorkspaceEdit(const std::string& workspace_id, s
       std::vector<agent::DirectoryResource> resources;
       resources.reserve(folder_paths.size());
       for (const auto& path : folder_paths) resources.push_back(agent::DirectoryResource{"dir", path});
-      auto updated = workspace_registry_->updateEnvironment(wit->second.default_environment_id, std::move(resources));
+      auto updated = workspace_registry_->updateEnvironment(wit->second.default_environment_id, std::move(resources),
+                                                           accept_installation_directory);
       if (!updated) return updated.error();
     }
+  }
+  const std::string title_utf8 = utf::wideToUtf8(new_name);
+  if (title_utf8 != wit->second.title) {
+    auto renamed = workspace_registry_->rename(workspace_id, title_utf8);
+    if (!renamed) return renamed.error();
   }
   refreshWorkspaceStateFromRegistry();
   bumpSidebarSearchRev();
@@ -717,15 +725,56 @@ void AppController::placeForkedSessionInManualOrders(const std::string& child_id
 }
 
 void AppController::pickAndAddWorkspaceFolder() {
+  // 普通添加不携带分组上下文，避免残留的分组目标误触发插件通知。
+  pending_add_target_mode_.clear();
+  pending_add_target_group_.clear();
   el::ui::FileDialogOptions opt;
   opt.mode = el::ui::FileDialogMode::OpenDirectory;
   opt.multiple = false;
   opt.title = L"添加工作区文件夹";
   opt.initialDir = active_workspace_w_;
   auto chosen = el::ui::showFileDialog(opt);
-  if (!chosen.empty()) {
-    addWorkspaceFolder(utf::wideToUtf8(chosen.front()));
+  if (chosen.empty()) return;
+  const std::string path = utf::wideToUtf8(chosen.front());
+  if (needsInstallationConfirmation(path)) {
+    SidebarActionModal modal;
+    modal.kind = SidebarModalKind::ConfirmInstallationDirectory;
+    modal.target_path = path;
+    modal.detail = formatAbbreviatedPath(path);
+    sidebar_action_modal_ = std::move(modal);
+    notifyUiChanged();
+    return;
   }
+  addWorkspaceFolder(path);
+}
+
+bool AppController::needsInstallationConfirmation(const std::string& path) const {
+  if (path.empty() || !workspace_registry_ || !workspace_registry_->isOpen()) return false;
+  auto checked = workspace_registry_->checkResources({agent::DirectoryResource{"dir", path}});
+  return checked && !checked.value().inside_installation_directory.empty();
+}
+
+void AppController::confirmInstallationDirectory() {
+  const std::string path = sidebar_action_modal_.target_path;
+  const std::string mode_id = sidebar_action_modal_.target_id;
+  const std::string group_id = sidebar_action_modal_.target_key;
+  sidebar_action_modal_ = {};
+  if (path.empty()) { notifyUiChanged(); return; }
+  if (!mode_id.empty()) {
+    pending_add_target_mode_ = mode_id;
+    pending_add_target_group_ = group_id;
+  }
+  auto added = addWorkspaceFolderChecked(path, true);
+  if (!added) { showSidebarToast(utf::utf8ToWide(added.error().message), ToastTone::Warning); notifyUiChanged(); return; }
+  createNewSessionInWorkspaceById(added.value());
+}
+
+void AppController::chooseAgainInstallationDirectory() {
+  const std::string mode_id = sidebar_action_modal_.target_id;
+  const std::string group_id = sidebar_action_modal_.target_key;
+  sidebar_action_modal_ = {};
+  if (!mode_id.empty()) (void)pickAndAddWorkspaceFolderForGroup(mode_id, group_id);
+  else pickAndAddWorkspaceFolder();
 }
 
 void AppController::switchActiveWorkspace(const std::string& path) {
@@ -761,9 +810,9 @@ void AppController::attachSessionToWorkspace(const std::string& session_id,
   attachSessionToWorkspaceById(session_id, id.value(), insert_before_session_id);
 }
 
-Result<std::string> AppController::addWorkspaceFolderChecked(std::string path) {
+Result<std::string> AppController::addWorkspaceFolderChecked(std::string path, bool accept_installation_directory) {
   if (path.empty()) return Error::make(ErrorDomain::Format, "workspace/invalid-path", "workspace path is empty");
-  auto created = workspace_registry_->create(path);
+  auto created = workspace_registry_->create(path, std::nullopt, accept_installation_directory);
   if (!created) return created.error();
   const std::string ws_id = created.value().id;
   const std::string main_path = mainDirectoryOf(*workspace_registry_->environment(created.value().default_environment_id));
@@ -777,8 +826,8 @@ Result<std::string> AppController::addWorkspaceFolderChecked(std::string path) {
   return ws_id;
 }
 
-void AppController::addWorkspaceFolder(std::string path) {
-  auto added = addWorkspaceFolderChecked(path);
+void AppController::addWorkspaceFolder(std::string path, bool accept_installation_directory) {
+  auto added = addWorkspaceFolderChecked(std::move(path), accept_installation_directory);
   if (!added) { showSidebarToast(utf::utf8ToWide(added.error().message), ToastTone::Warning); return; }
   createNewSessionInWorkspaceById(added.value());
 }

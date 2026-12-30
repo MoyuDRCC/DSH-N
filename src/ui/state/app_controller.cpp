@@ -36,6 +36,7 @@
 #include "ui/state/session_log_ops.h"
 #include "ui/theme/dsh_theme.h"
 #include "ui/theme/shortcut_catalog.h"
+#include "update/update_installer.h"
 
 #include <algorithm>
 #include <cctype>
@@ -104,6 +105,9 @@ AppController::AppController(std::optional<std::filesystem::path> override_home)
     DSH_LOG_ERROR("workspace", "Workspace registry open failed; UI startup rejected: " + ws_open.error().message);
     return;
   }
+  // 仅 Windows 安装版/便携桌面进程注入安装目录；开发构建不设守卫，避免误伤构建目录内的工作区。
+  if (const auto install_dir = update::currentInstallationDirectory(); !install_dir.empty())
+    workspace_registry_->setInstallationDirectory(utf::wideToUtf8(install_dir.wstring()));
   if (auto loaded_cfg = config_store_->load(); loaded_cfg) {
     config_ = std::move(loaded_cfg.value());
   } else {

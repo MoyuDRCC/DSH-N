@@ -298,8 +298,9 @@ void SessionViewProjector::emitTurnTailIfNeeded(int turn_num, uint64_t end_seq, 
   tail.assistant_msg_id = ta.last_assistant_msg_id;
   tail.feedback = ta.feedback;
   tail.has_asst_reply = ta.has_asst_reply;
-  // 仅当本轮已收到正式 turn/end 且以非空助手正文收尾（无后续工具/重试/错误/插话）时允许分支；max-tokens 不阻断分支
-  tail.can_fork_turn = ta.turn_end_seq.has_value() && ta.has_asst_reply && !ta.has_post_prose_block;
+  // 已收到正式 turn/end（持久关闭）且存在最终助手正文即可分支；后续工具/重试/错误等 trailing work 不阻断，
+  // interrupted 结束与缺失 turn/end 的崩溃中断轮仍禁用。
+  tail.can_fork_turn = ta.turn_end_seq.has_value() && ta.has_asst_reply && !ta.end_interrupted;
   tail.ends_with_response = ta.has_asst_reply && !ta.has_post_prose_block && !ta.hit_max_tokens;
   tail.timestamp_label = formatTimestampLabel(ta.end_ms > 0 ? ta.end_ms : ta.start_ms, opts_.english);
   tail.changed_files.reserve(ta.changed_files.size());
