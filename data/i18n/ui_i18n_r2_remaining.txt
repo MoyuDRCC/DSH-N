@@ -780,3 +780,154 @@
 1	包名	Package name	ui/views/plugins/plugins_detail_view
 1	查看插件注册的 React 组件页面	View React component pages registered by plugins	ui/views/plugins/plugins_header_bar
 1	已达到最大轮次，无法恢复	Maximum rounds reached; cannot resume	ui/views/chat/composer_dock_view
+1	智能推荐动作卡片	Action Cards	ui/views/plugins/action-cards
+1	在回答下方渲染可一键启用插件或创建个性化扩展视图的交互式动作卡片	Interactive recommendation cards below answers for one-click plugin activation and custom pages	ui/views/plugins/action-cards
+1	浏览器操控	Browser automation	ui/views/plugins/browser-use
+1	免 Node 零依赖操控右侧内置浏览器，支持语义快照、真实点击输入与截屏；收起侧栏或切换会话均不受影响	Zero-Node automation of the built-in right-dock WebView2 browser with session isolation and background keep-alive	ui/views/plugins/browser-use
+1	连接器运行时底座	Connector Runtime	ui/views/plugins/connector-runtime
+1	提供连接器账号注册表、CLI 账号运行时、上游技能托管、MCP 管理器与自定义 MCP 事务服务	Provides connector account registry, CLI account runtime, upstream skills, MCP manager, and custom MCP transaction service	ui/views/plugins/connector-runtime
+1	在“插件”页新增“连接器”标签，可查看、安装和打开官方连接器。	Add a Connectors tab to Plugins to view, install, and open official connectors.	ui/views/plugins/connectors
+1	工作区指令与技能发现	Workspace Rules & Skills	ui/views/plugins/runtime-context
+1	新会话首轮自动发现并注入多层级 AGENTS.md 规范与 SKILL.md 技能目录	Automatically discover and inject AGENTS.md instructions and SKILL.md catalogs	ui/views/plugins/runtime-context
+1	LSP 语言服务	LSP Language Server	ui/views/plugins/lsp-bridge
+1	按语言按需启动本地 Stdio LSP（支持自定义 lspServers 覆盖），提供符号定义、引用、实现与悬停查询	On-demand Stdio LSP code navigation with custom lspServers configuration support	ui/views/plugins/lsp-bridge
+1	用于排查问题：在「会话数据诊断」中查看原始会话事件、Surface 活跃状态与可折叠 JSON 树，在「统计」对话页签查看每轮/每步的上下文、耗时、缓存命中与工具调用明细。	For troubleshooting: inspect raw session events, active Surface retention, and a collapsible JSON tree in Session log, and analyze per-turn and per-step context, latency, cache hits, and tool calls in the Statistics tab.	ui/views/plugins/session-inspector
+1	插件开发与自省工具	Plugin Dev & Introspection Tools	ui/views/plugins/plugin-dev-tools
+1	为创造模式提供运行时契约自省、插件包校验、热重载与日志诊断工具。	Provides runtime contract introspection, bundle validation, hot-reload, and log tools for Creator Mode.	ui/views/plugins/plugin-dev-tools
+1	跨会话协作与外部子代理	Session Messaging & External Subagents	ui/views/plugins/session-messaging
+1	提供 list_workspace / list_session / session_send_message 与 subagent_acp / subagent_dsh_sdk 桥接工具	Provides cross-session discovery/messaging tools and ACP / DSH-SDK subagent bridges	ui/views/plugins/session-messaging
+1	SSH 远程工作区与跨机工具	SSH Remote Workspaces & Tools	ui/views/plugins/ssh
+1	零远端部署连接远程 Linux/POSIX 服务器：支持直接打开远程 SSH 工作区，并在常规本地会话中通过 ssh_* 工具访问已授权主机	Zero-footprint SSH remote workspaces (SFTP + Exec + PTY) and cross-host ssh_* tools for local sessions	ui/views/plugins/ssh
+1	反馈遥测上报 (OTLP)	Feedback Telemetry (OTLP)	ui/views/plugins/telemetry-otel
+1	仅在主动提交反馈时，对本会话磁盘规范日志脱敏后经 OTLP/HTTP Gzip 异步上报。	Asynchronously uploads redacted canonical session logs via OTLP/HTTP Gzip only upon explicit feedback.	ui/views/plugins/telemetry-otel
+1	Git 工作树运行时	Git Worktrees Runtime	ui/views/plugins/worktree
+1	为变更请求与工作树套件提供 .agents/worktrees 隔离分支检出与归档清理服务。	Internal Git worktree isolation and archive reclamation runtime for the Forge bundle.	ui/views/plugins/worktree
+1	支持 DeepSeek 云端语音识别（账号或 API Key 开箱即用）以及自定义本地 OpenAI 兼容 ASR 端点。	Dictate with DeepSeek cloud speech recognition (ready with an account or API key) or a custom OpenAI-compatible ASR endpoint.	ui/views/plugins/voice-input
+1	自动权限模式	Auto permission mode	ui/views/plugins/auto-review
+1	提供自动模式，在操作执行前由模型自动判断是否危险。	Adds Auto mode, which uses a model to automatically judge whether the agent’s actions are dangerous before they run.	ui/views/plugins/auto-review
+1	DeepSeek 会话导入	DeepSeek chat import	ui/views/plugins/deepseek-chat-import
+1	在“设置 → 通用设置”中从已登录的 DeepSeek 账号导入聊天记录，或上传 DeepSeek 官网导出的 ZIP 文件，每段对话都会成为所选工作区中的一个会话。	Import your chats in Settings → General, from your signed-in DeepSeek account or a chat export ZIP from the DeepSeek website; each conversation becomes a session in the workspace you choose.	ui/views/plugins/deepseek-chat-import
+1	Codex 子智能体	Codex subagent	ui/views/plugins/subagent-codex
+1	使用 Codex 原生认证和设置委派单个任务。	Delegate one task to Codex using its native authentication and settings.	ui/views/plugins/subagent-codex
+1	Claude Code 子智能体	Claude Code subagent	ui/views/plugins/subagent-claude-code
+1	使用 Claude Code 原生认证和设置委派单个任务。	Delegate one task to Claude Code using its native authentication and settings.	ui/views/plugins/subagent-claude-code
+1	变更请求与工作树	Change requests & worktrees	ui/views/plugins/forge
+1	在会话侧栏集中跟踪关联的代码变更请求，支持 GitHub PR 以及 GitLab MR：查看检查状态、评审意见与代码差异，并把修改建议交给智能体继续处理。也可查看本地改动，用独立工作树隔离任务。GitHub 功能需要本机安装 gh 并登录。GitLab 合并请求需要本机安装 glab 并登录。	Keep linked change requests beside your conversation, both GitHub pull requests and GitLab merge requests: follow checks and reviews, inspect diffs, and send feedback to the agent. Review local changes and use a separate worktree to isolate each task. GitHub features require the gh CLI installed and signed in on the host. GitLab merge requests require the glab CLI signed in on the host.	ui/views/plugins/forge
+1	在长程任务中替代待办工具。智能体主动维护任务树，你可以通过实时进度条和定时报告跟踪进展。	Replace Todo in long-running sessions. The agent keeps a task tree up to date. Follow progress with a live progress bar and timed reports.	ui/views/plugins/timeline
+1	思考过程机器翻译	Machine translation of reasoning	ui/views/plugins/cot-translation
+1	智能体输出时，把展开的“思考”行翻译成你选择的语言，点击“查看原文”可切换回原文。	Translates expanded Think rows into your chosen language as the agent writes them, and View original switches back.	ui/views/plugins/cot-translation
+1	自定义插件索引	Custom plugin indexes	ui/views/plugins/plugin-market
+1	在插件页添加“发现”标签页，从你添加的插件索引中浏览和安装插件。	Adds a Discover tab to Plugins, where you browse and install plugins from plugin indexes you add.	ui/views/plugins/plugin-market
+1	会话续跑	Session auto-resume	ui/views/plugins/session-auto-resume
+1	重启后，继续退出前智能体仍在工作的会话。每个会话各开始一个新回合，会产生模型调用，因此退出并不会终止这些工作。如果上次启动后很快就退出，右上角会先弹出卡片，询问要继续哪些会话。	After a restart, continues the sessions whose agents were still working when the app quit. Each one starts a new turn, which uses model calls, so quitting does not stop the work. If the app quit soon after starting, a card at the top right first asks which ones to continue.	ui/views/plugins/session-auto-resume
+1	会话搜索	Session search	ui/views/plugins/session-search
+1	询问以往的工作，例如“上周我们是怎么修好连接池泄漏的？”，智能体会搜索同一工作区的历史会话来回答。	Ask about earlier work, such as “How did we fix the pool leak last week?”, and the agent searches your earlier sessions in the same workspace to answer.	ui/views/plugins/session-search
+1	随对话更新的标题	Conversation-following titles	ui/views/plugins/session-titles
+1	根据你的所有消息生成会话标题，并在主要任务变化时更新，而不是只根据第一条消息生成。	Writes a session's title from all of your messages and updates it when the main task changes, instead of only from the first message.	ui/views/plugins/session-titles
+1	DSH 徽章技能	DSH badge skill	ui/views/plugins/badge-skill
+1	让 Agent 为文档、PR 等产出添加「powered by dsh」徽章。	Let agents add a “powered by dsh” badge to documents, pull requests, and other outputs.	ui/views/plugins/badge-skill
+1	从当前对话位置创建分支对话，并在右侧栏中继续。	Branch the conversation at its current point and continue it in the right sidebar.	ui/views/plugins/sidechat
+1	持久终端	Persistent terminals	ui/views/plugins/terminal-tools
+1	为智能体提供以侧栏标签页打开的终端，你可以旁观，也可以直接在其中键入来接管。进程在多次工具调用之间持续运行，因此它可以启动开发服务器或 REPL，稍后再读取输出；它也能读取你自己打开的终端。	Gives the agent terminals that open as sidebar tabs you can watch and take over by typing in them. Processes keep running between tool calls, so it can start a dev server or REPL and come back later to read output; it can also read terminals you open yourself.	ui/views/plugins/terminal-tools
+1	语音朗读	Read aloud	ui/views/plugins/read-aloud
+1	登录 DeepSeek 账号或配置 API Key 后，朗读助手回复。使用 DeepSeek 云端语音合成，按字符计费。	Read assistant replies aloud with DeepSeek cloud speech synthesis through a DeepSeek account or API key. Synthesis is billed per character.	ui/views/plugins/read-aloud
+1	语音输入	Voice input	ui/views/plugins/voice-input
+1	安全调用无需审查	Allow safe calls without review	ui/views/plugins/auto-review
+1	当一次回复中的所有调用都是安全调用时跳过审查，例如读取文件，或编辑工作区写入权限允许的文件。	Skip the review when every call in a response is safe, such as reading files or editing files that workspace write access allows.	ui/views/plugins/auto-review
+1	首次打开时自动展开右侧栏	Auto-open right dock	ui/views/plugins/browser-use
+1	当前会话首次打开浏览器页签时自动展开右侧工作台；手动收起侧栏后不会反复弹出。	Automatically open the right dock when creating the first browser tab in the active session.	ui/views/plugins/browser-use
+1	操控视觉特效与虚拟指针	Automation visual effects & pointer	ui/views/plugins/browser-use
+1	在内置浏览器中展示与电脑操作一致的钴蓝流光边框、物理虚拟指针、点击涟漪、元素高亮与快捷键提示（遵循系统减动设置，绝不污染截图）。	Show cobalt glow border, physical virtual pointer, click ripples, element spotlight, and key HUD in the built-in browser (respects reduced motion and never pollutes screenshots).	ui/views/plugins/browser-use
+1	新建页签默认视口尺寸	Default viewport for new tabs	ui/views/plugins/browser-use
+1	Agent 新建内置浏览器页签时采用的默认视口预设；已有页签或用户手动切换的尺寸不会被覆盖。	Default viewport preset when the agent opens a new browser tab; existing or manually changed tabs are preserved.	ui/views/plugins/browser-use
+1	自适应（跟随右侧栏）	Responsive (fit dock)	ui/views/plugins/browser-use
+1	桌面标准（1280×800）	Desktop (1280×800)	ui/views/plugins/browser-use
+1	桌面宽屏（1440×900）	Wide desktop (1440×900)	ui/views/plugins/browser-use
+1	平板（768×1024）	Tablet (768×1024)	ui/views/plugins/browser-use
+1	手机（390×844）	Mobile (390×844)	ui/views/plugins/browser-use
+1	允许访问的域名白名单	Allowed domains	ui/views/plugins/browser-use
+1	可选，用逗号分隔允许访问的域名（如 github.com, example.com）；留空表示不限制。	Optional comma-separated domain allowlist; leave empty to allow all http(s) hosts.	ui/views/plugins/browser-use
+1	操作超时时间（毫秒）	Operation timeout (ms)	ui/views/plugins/browser-use
+1	页面导航、脚本执行与 CDP 交互的单次等待上限（5000–120000 毫秒）。	Maximum wait duration for navigation, scripts, and CDP calls (5000–120000 ms).	ui/views/plugins/browser-use
+1	单次最大导入会话数	Max sessions per import	ui/views/plugins/deepseek-chat-import
+1	每次上传导出包最多导入的最近更新会话数量	Maximum most-recently-updated conversations imported from one archive	ui/views/plugins/deepseek-chat-import
+1	指定模型（可选）	Model override (optional)	ui/views/plugins/subagent-codex
+1	留空则沿用本机 Codex 自身的默认模型设置。	Leave empty to use your native Codex default model configuration.	ui/views/plugins/subagent-codex
+1	非交互权限策略	Permission mode	ui/views/plugins/subagent-codex
+1	控制被委派的 Codex app-server 线程权限与沙箱策略。	Control non-interactive approval and sandbox behavior for Codex app-server threads.	ui/views/plugins/subagent-codex
+1	静默执行且不询问 (never)	Never request approval (approvalPolicy=never)	ui/views/plugins/subagent-codex
+1	自动审查模式 (approve-for-me)	Auto-review in workspace-write sandbox (approvalPolicy=on-request, approvalsReviewer=auto_review, sandbox=workspace-write)	ui/views/plugins/subagent-codex
+1	跳过全部审批与沙箱 (dangerously-bypass-approvals-and-sandbox)	Bypass approvals and sandbox (approvalPolicy=never, sandbox=danger-full-access)	ui/views/plugins/subagent-codex
+1	额外环境变量（可选）	Extra environment variables (optional)	ui/views/plugins/subagent-codex
+1	每行一个 KEY=VALUE，在剥离敏感父进程环境变量后额外注入给子进程。	One KEY=VALUE per line, overlaid onto the scrubbed child environment.	ui/views/plugins/subagent-codex
+1	终止等待时长（毫秒）	Termination grace period (ms)	ui/views/plugins/subagent-codex
+1	取消或超时终止子进程后的回收等待时长（默认 3000，范围 500–30000）。	Wait time in milliseconds after terminating the child process on cancel or timeout (default 3000, range 500–30000).	ui/views/plugins/subagent-codex
+1	留空则沿用本机 Claude Code 自身的默认模型设置。	Leave empty to use your native Claude Code default model configuration.	ui/views/plugins/subagent-claude-code
+1	对应 Claude Code 原生 --permission-mode 参数。	Maps to Claude Code's native --permission-mode setting.	ui/views/plugins/subagent-claude-code
+1	拒绝未授权提示 (dontAsk)	Deny unapproved actions (dontAsk)	ui/views/plugins/subagent-claude-code
+1	自动接受文件编辑 (acceptEdits)	Auto-accept file edits (acceptEdits)	ui/views/plugins/subagent-claude-code
+1	自动权限审查模式 (auto)	Automatic permission classifier (auto)	ui/views/plugins/subagent-claude-code
+1	只读规划模式 (plan)	Read-only plan mode (plan)	ui/views/plugins/subagent-claude-code
+1	跳过全部权限检查 (bypassPermissions)	Bypass permission checks (bypassPermissions)	ui/views/plugins/subagent-claude-code
+1	自动加载工作区 AGENTS.md	Auto-load AGENTS.md	ui/views/plugins/runtime-context
+1	扫描工作区目录注入项目研发规范	Inject AGENTS.md instructions on session start	ui/views/plugins/runtime-context
+1	自动挂载本地 Skills 目录	Auto-discover Skills	ui/views/plugins/runtime-context
+1	扫描 ~/.dsh/skills 与 .agents/skills	Discover SKILL.md directories	ui/views/plugins/runtime-context
+1	附加全局补充规范	Global Instructions	ui/views/plugins/runtime-context
+1	向所有新会话统一追加的自定义系统提醒	Additional instructions injected into every new session	ui/views/plugins/runtime-context
+1	归档会话时保留工作树	Keep worktrees when archiving sessions	ui/views/plugins/forge
+1	开启后归档会话时不自动清理其创建的干净工作树检出目录	Keep clean worktree checkouts created by a session when archiving it	ui/views/plugins/forge
+1	GitHub 自建主机列表	GitHub Enterprise hosts	ui/views/plugins/forge
+1	自定义 GitHub Enterprise 域名列表（如 github.company.com），用于识别企业仓远端	Custom GitHub Enterprise hostnames (e.g. github.company.com) for remote routing	ui/views/plugins/forge
+1	GitLab 自建主机列表	Self-hosted GitLab hosts	ui/views/plugins/forge
+1	自定义 GitLab 域名列表（如 git.company.com），命中时优先按 GitLab 处理	Custom GitLab hostnames (e.g. git.company.com) routed to GitLab with top priority	ui/views/plugins/forge
+1	插件索引地址	Plugin Index URLs	ui/views/plugins/plugin-market
+1	输入一个或多个 HTTP(S) JSON 或 git+https:// 仓库索引地址（以逗号分隔）	One or more HTTP(S) JSON or git+https:// repository index URLs (comma-separated)	ui/views/plugins/plugin-market
+1	稳定退出后恢复策略	Policy after settled run	ui/views/plugins/session-auto-resume
+1	上一次进程平稳运行满稳定期后退出时，对中断会话的处理方式。	What to do with interrupted sessions after a previous run that settled.	ui/views/plugins/session-auto-resume
+1	自动继续	Resume automatically	ui/views/plugins/session-auto-resume
+1	弹出询问	Ask in card	ui/views/plugins/session-auto-resume
+1	短时退出后恢复策略	Policy after unsettled run	ui/views/plugins/session-auto-resume
+1	上一次进程未满稳定期即退出时（防崩溃循环），对中断会话的处理方式。	What to do with interrupted sessions after a previous run that stopped before settling.	ui/views/plugins/session-auto-resume
+1	稳定期时长（毫秒）	Settle window (ms)	ui/views/plugins/session-auto-resume
+1	进程启动或最近一次恢复后平稳运行满此时长（默认 60000ms）视为稳定；提前退出将触发短时退出策略。	Duration (default 60000ms) after startup or latest restoration before marking a run settled.	ui/views/plugins/session-auto-resume
+1	最大并发恢复数	Restoration concurrency	ui/views/plugins/session-auto-resume
+1	同时恢复中断会话的最大并行数量（默认 2，范围 1–16）。	Maximum number of interrupted sessions restored concurrently (default 2, range 1–16).	ui/views/plugins/session-auto-resume
+1	逐条勾选上限	Per-session selection limit	ui/views/plugins/session-auto-resume
+1	待确认会话数不超过此上限（默认 10）时支持逐条勾选，超出后切换为全部继续或全部忽略模式。	Maximum awaiting sessions listed individually (default 10); above this only all/none is shown.	ui/views/plugins/session-auto-resume
+1	单次最大返回命中数	Max Search Results	ui/views/plugins/session-search
+1	单次搜索返回的最大授权命中条数	Maximum authorized hits returned per search call	ui/views/plugins/session-search
+1	搜索超时上限 (毫秒)	Search Timeout (ms)	ui/views/plugins/session-search
+1	全文检索的协作超时时间上限	Cooperative full-text search deadline in milliseconds	ui/views/plugins/session-search
+1	标题最大字节长度	Max Title Bytes	ui/views/plugins/session-titles
+1	生成会话标题的 UTF-8 字节上限	Maximum UTF-8 byte length for generated titles	ui/views/plugins/session-titles
+1	遥测模式	Telemetry Mode	ui/views/plugins/telemetry-otel
+1	默认仅在提交反馈时上报；设为 DISABLED 可关闭（环境变量优先）。	Defaults to FEEDBACK_ONLY; set DISABLED to turn off (environment variables take precedence).	ui/views/plugins/telemetry-otel
+1	仅反馈时上报 (FEEDBACK_ONLY)	Feedback only (FEEDBACK_ONLY)	ui/views/plugins/telemetry-otel
+1	关闭 (DISABLED)	Disabled (DISABLED)	ui/views/plugins/telemetry-otel
+1	OTLP 上报端点	OTLP Endpoint URL	ui/views/plugins/telemetry-otel
+1	仅允许 http:// 或 https:// 协议（可被 DSH_TELEMETRY_OTLP_URL 覆盖）。	Must use http:// or https:// (overridden by DSH_TELEMETRY_OTLP_URL).	ui/views/plugins/telemetry-otel
+1	## 功能说明\n\n启用本插件后，会话访问模式选择器将新增 **自动** 模式，由模型在操作执行前自动判断是否危险。\n\n- **安全调用跳过**：开启「安全调用无需审查」后，只读操作以及工作区内的文件编辑等安全调用会直接执行，其余操作交给模型审查。\n- **整批裁决**：同一条助手回复中的多个操作共用一次裁决；只要有一项被判断为危险，整批都不会执行。\n- **失败时询问**：审查模型不可用或无法给出有效判断时，会向你确认一次，由你决定是否继续。\n\n在插件页面的配置中可以关闭「安全调用无需审查」，让每一条包含操作的回复都经过审查。\n	## Overview\n\nEnabling this plugin adds the **Auto** access mode to the session permission selector, where a model judges whether the agent’s actions are dangerous before they run.\n\n- **Safe calls skip review**: with "Allow safe calls without review" on, safe calls such as reading files or editing files inside the workspace run directly, while other actions go to the reviewer.\n- **One decision per response**: all tool calls in an assistant response share one review; if any call is judged dangerous, none of them run.\n- **Ask on failure**: if the reviewer is unavailable or cannot reach a valid decision, you are asked once whether to continue.\n\nTurn off "Allow safe calls without review" in the plugin settings to review every response with tool calls.\n	ui/views/plugins/auto-review
+1	## 功能说明\n\n免 Node.js、零外部进程，直接通过原生 **Edge WebView2 + CDP** 操控右侧工作台内置浏览器：\n\n- **自动展开且后台无感保活**：当前活跃会话首次导航时自动展开右侧栏实时呈现；即使手动收起右侧栏或切换至其他会话，原会话的浏览器实例仍在独立离屏视口中稳定运行，互不干扰。\n- **语义快照与真实键鼠交互**：提供 `browser_navigate`、`browser_set_viewport`、`browser_snapshot`、`browser_click`、`browser_type`、`browser_press_key`、`browser_scroll`、`browser_screenshot`、`browser_wait`、`browser_eval` 与 `browser_tabs` 全套能力，支持真实 `isTrusted` 键鼠输入、设备视口仿真与多模态截屏。\n- **人机协同接管**：遇到登录或验证码时可直接在右侧浏览器手动操作，共享当前浏览器会话状态。\n	## Overview\n\nZero-Node, built-in browser automation powered directly by native **Edge WebView2 + CDP** in the right dock:\n\n- **Auto-open & background keep-alive**: Automatically expands the right dock on the first navigation in the active session; collapsing the right dock or switching to another chat session keeps each session's browser instance alive in its own offscreen viewport without interference.\n- **Semantic snapshots & trusted input**: Exposes `browser_navigate`, `browser_set_viewport`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_press_key`, `browser_scroll`, `browser_screenshot`, `browser_wait`, `browser_eval`, and `browser_tabs` with real `isTrusted` input events, device viewport emulation, and multimodal PNG screenshots.\n	ui/views/plugins/browser-use
+1	支持从 DeepSeek 账号一键导出拉取或上传本地 `deepseek_data-*.zip`（支持最大 5 GiB ZIP64 归档），保留时间戳、深度思考、图片附件及搜索步骤。	Supports direct DeepSeek account export or local `deepseek_data-*.zip` upload (up to 5 GiB ZIP64), preserving timestamps, reasoning, images, and search steps.	ui/views/plugins/deepseek-chat-import
+1	在“插件”页新增“连接器”标签，可查看、安装和打开官方连接器，并管理或导入自定义 MCP 服务器。	Add a Connectors tab to Plugins to view, install, and open official connectors, as well as manage or import custom MCP servers.	ui/views/plugins/connectors
+1	## 功能说明\n\n集中提供 **代码变更请求（GitHub PR / GitLab MR）** 侧栏跟踪与 **隔离 Git 工作树（Worktree）** 任务管理：\n\n- **GitHub PR 与 GitLab MR 协同**：自动关联当前分支的变更请求，实时展示草稿/可合并状态、CI 流水线检查、代码评审讨论串与远程 Unified Diff，并支持 Merge/Squash/Rebase 合并、关闭/重开、自动合并及重跑失败检查。\n- **独立工作树隔离**：提供 `enter_worktree` 与 `exit_worktree` 工具，在仓库 `.agents/worktrees/<branch>` 下创建独立分支检出并写入 `.git/info/exclude`。\n- **归档自动回收**：归档会话时默认自动清理其创建的干净未引用工作树（可在配置中保留）。\n\n> GitHub 功能需在本机安装 `gh` 并执行 `gh auth login`；GitLab 功能需在本机安装 `glab` 并执行 `glab auth login`。\n	## Overview\n\nCombines **GitHub PR / GitLab MR change request tracking** with **isolated Git worktrees**:\n\n- **GitHub PRs & GitLab MRs**: Follow CI check runs, pipelines, mergeability, remote unified diffs, and review discussions beside your conversation, or merge (Merge/Squash/Rebase), close/reopen, toggle auto-merge, and rerun failed checks.\n- **Isolated Git worktrees**: Provides `enter_worktree` and `exit_worktree` tools backed by `<repo>/.agents/worktrees/<branch>` (excluded via `.git/info/exclude`).\n- **Archive cleanup**: Clean, unreferenced worktrees created by a session are reclaimed on archive unless retention is enabled.\n\n> GitHub features require `gh` (`gh auth login`). GitLab features require `glab` (`glab auth login`).\n	ui/views/plugins/forge
+1	## 时间线 (Timeline)\n\n替代 Todo 并按权重计算多级父子任务进度，在右侧时间线面板展示任务树与定时阶段报告，并支持 `/timeline @plan.timeline.json` 检查点导入。	## Timeline\n\nReplaces Todo with weighted hierarchical task trees, live progress bars, milestone reports, and `/timeline @plan.timeline.json` checkpoint imports.	ui/views/plugins/timeline
+1	## 开发者工具 (`@deepseek-ai/dsh-experimental-inspector-profile`)\n\n在右侧「会话数据诊断」面板查看完整事件帧、Surface 活跃留存状态与可折叠 JSON 树 / 原始文本详情，并在会话顶栏开启「统计」页签定位每轮、每步及工具调用的 Token、缓存命中与耗时。	## Developer tools (`@deepseek-ai/dsh-experimental-inspector-profile`)\n\nInspect complete session event frames, active Surface retention, and a collapsible JSON tree / raw text viewer in Session log, and unlock the Statistics conversation tab for per-turn, per-step, and per-tool token, cache hit, and latency breakdowns.	ui/views/plugins/session-inspector
+1	## 思考过程机器翻译\n\n自动将展开的「思考」块翻译为目标语言并以 Markdown 呈现，支持「查看原文 / 查看译文」切换并持久化保存至会话日志。	## Machine translation of reasoning\n\nAutomatically translates expanded reasoning blocks with Markdown formatting and a View original / View translation toggle, persisted in the session log.	ui/views/plugins/cot-translation
+1	## 功能说明\n\n启用后在 **插件** 页面顶部新增 **发现（Discover）** 标签页，用于浏览并安装来自自定义索引源的扩展插件：\n\n- **空索引纯净初始态**：默认不预置任何虚构或第三方目录，仅加载你在下方配置的索引源。\n- **多源协议支持**：支持标准 `http(s)://.../index.json` 地址，以及 `git+https://github.com/<owner>/<repo>[.git][#<ref>][?path=index.json]` 与 `git+https://gitlab.com/...` 仓库索引地址。\n- **标准 MarketIndex 格式**：完整解析 `format: 1` 多版本元数据结构（分类、标签、发布时间、版本列表）与扁平 JSON 插件清单，并在 Creator 模式下提供只读检索工具 `plugin_market`。\n	## Overview\n\nAdds a **Discover** tab to the **Plugins** page so you can browse and install bundles from custom plugin indexes you configure:\n\n- **Clean empty state**: Starts with zero pre-populated entries until you add one or more index URLs.\n- **HTTP(S) & Git index sources**: Supports direct `http(s)://` JSON URLs as well as `git+https://github.com/<owner>/<repo>[.git][#<ref>][?path=index.json]` and `git+https://gitlab.com/...` repository sources.\n- **MarketIndex v1 & Creator tool**: Parses both `format: 1` `MarketIndex` manifests (`versions[]`, `category`, `labels`, `publishTimestamp`) and flat `plugins[]` arrays, and exposes the read-only `plugin_market` tool in Creator sessions.\n	ui/views/plugins/plugin-market
+1	## 会话搜索 (`@deepseek-ai/dsh-experimental-session-search`)\n\n严格在同一工作区授权边界内检索历史对话、工具调用/结果与已被压缩遮蔽的事件帧，支持血缘追踪 (`session_trace`) 与完整事件读取 (`session_event_read`)。	## Session search (`@deepseek-ai/dsh-experimental-session-search`)\n\nWorkspace-scoped full-text search across prior sessions and shadowed events with `session_search`, `session_event_search`, `session_trace`, `session_event_trace`, and `session_event_read`.	ui/views/plugins/session-search
+1	## 随对话更新的标题\n\n后台异步汇总会话中的全部真实用户消息提炼标题：追问保持现有标题稳定，仅在主要任务变化时更新，绝不覆盖用户手动重命名的标题。	## Conversation-following titles\n\nSummarizes all human messages asynchronously: keeps `currentTitle` verbatim on follow-ups, updates only when the main task changes, and never overwrites user-renamed titles.	ui/views/plugins/session-titles
+1	## DSH 徽章技能\n\n提供官方 `dsh-badge` 技能与标准 Shields.io 徽章代码，用于 README、PR/MR 描述及其他交付物署名。	## DSH badge skill\n\nProvides the official `dsh-badge` skill with linked and unlinked Shields.io Markdown snippets for READMEs, PR/MRs, and deliverables.	ui/views/plugins/badge-skill
+1	## 侧边对话 (`@deepseek-ai/dsh-client-ui-sidechat`)\n\n新增 `/side` 命令、右侧栏开始页的「侧边对话」入口卡片、消息选区悬浮胶囊的「侧边对话」操作以及 `Ctrl+Alt+S` 快捷键，在当前对话最新事件处分叉出独立侧栏子对话并在右侧栏中继续探讨。	## Side conversations (`@deepseek-ai/dsh-client-ui-sidechat`)\n\nAdds the `/side` command, the right-sidebar Start card, the message-selection pill action, and `Ctrl+Alt+S` to branch the current conversation into a side conversation tab in the right sidebar.	ui/views/plugins/sidechat
+1	## 持久终端 (`@deepseek-ai/dsh-experimental-terminal-bundle`)\n\n- **跨调用持久进程**：通过 `terminal_open`、`terminal_send`、`terminal_read`、`terminal_signal`、`terminal_close`、`terminal_list` 管理常驻 Shell / REPL / 开发服务器。\n- **读取用户侧栏终端**：通过只读安全的 `user_terminal_list` 与 `user_terminal_read` 查看你在右侧工作台打开的终端屏幕输出（如编译报错或服务日志）。	## Persistent terminals (`@deepseek-ai/dsh-experimental-terminal-bundle`)\n\n- **Stateful agent PTYs**: Manage persistent shell, dev-server, and REPL processes across turns via `terminal_open`, `terminal_send`, `terminal_read`, `terminal_signal`, `terminal_close`, and `terminal_list`.\n- **Read user terminals**: Inspect terminals you opened in the side panel via read-only `user_terminal_list` and `user_terminal_read`.	ui/views/plugins/terminal-tools
+1	### 当前版本说明（DSH-N 原生实现）\n\n当前版本基于原生 Windows C++20 实现，不依赖外部 Node/Electron 辅助进程：\n\n- **模型工具**：原始 `cua` 协议通过 UI Automation、窗口截图、后台窗口消息与按需系统键鼠输入操作桌面；其他预设还可使用独立的 `cua_run_code` 持久 TypeScript 环境。\n- **本机防抢占（默认）**：优先使用 `IUIAutomation2` 语义树与 WGC 窗口捕获在后台操控应用，配合目标窗口光晕边框、虚拟指针、剪贴板快照恢复、物理键鼠自动礼让、最近活动观察与实时预览浮窗。\n- **权限与安全**：支持按应用显式授权（本次会话允许 / 始终允许 / 拒绝 / 始终拒绝）、子代理继承、按会话持久授权及自身窗口保护。\n	### Current Version Notes (DSH-N Native)\n\nThis build uses a pure native Windows C++20 implementation with no external helper runtime:\n\n- **Model tools**: The raw `cua` protocol drives the desktop through UI Automation, window capture, background window messages, and opt-in system input. Other presets can use the persistent TypeScript `cua_run_code` environment.\n- **Local Anti-Contention Mode (Default)**: Uses `IUIAutomation2` and WGC window capture in the background with target window glow, smooth virtual pointer, clipboard snapshot restoration, physical input yield guard, recent-activity monitoring, and floating live preview.\n- **Permissions & Safety**: Per-application consent (allow for this session / always allow / deny / always deny), delegated subagent inheritance, session grants, and self-window protection.\n	ui/views/plugins/computer-use
+1	## 功能说明\n\n在助手回复下方操作栏提供原生语音朗读按钮，使用 **DeepSeek 云端语音合成（24kHz PCM 流式）** 将回复逐段朗读，按字符计费：\n\n- **开箱即用凭据**：已登录 DeepSeek 账号或配置 `DEEPSEEK_API_KEY` 即可直接使用，优先使用账号登录态。\n- **智能清洗与按需分段**：自动过滤代码块、表格、块级公式、图片与 HTML，按约 30 秒语速分句分段，仅在待播缓冲低于 15 秒时拉取下一段，中途停止绝不继续请求后续段落。\n- **断点续播与音色试听**：遇到临时限流或超时后再次点击可从中断段续播；支持在设置中切换并试听 **海星（女声）** 与 **暗潮（男声）**。\n	## Overview\n\nAdds a native Read Aloud action to assistant replies, streaming 24 kHz mono PCM from **DeepSeek Cloud Speech Synthesis** (billed per character):\n\n- **Account & API key ready**: Works automatically with a DeepSeek account sign-in (preferred) or `DEEPSEEK_API_KEY`.\n- **Markdown cleanup & paced streaming**: Strips fenced code blocks, tables, block math, images, and HTML; segments prose into ~30-second chunks and fetches the next segment only when less than 15 seconds of buffered audio remain.\n- **Resume & voice audition**: Automatically resumes from the failed segment after transient rate-limit or timeout errors, and supports auditioning **Stella (Female)** and **Tide (Male)** voices.\n	ui/views/plugins/read-aloud
+1	## 功能说明\n\n在对话输入框右侧提供原生麦克风语音输入按钮，支持 **DeepSeek 云端语音识别**（已登录 DeepSeek 账号或配置 `DEEPSEEK_API_KEY` 即可开箱即用）以及自定义本地 OpenAI 兼容 ASR 端点（如 `whisper.cpp`、`sherpa-onnx`、`SenseVoice` HTTP 服务）：\n\n- **长达 120 秒连续录音与试麦电平**：采用 Windows 原生 16kHz 单声道 PCM 采集，支持输入设备选择、设置页实时试麦电平预览、中途取消及到达 120 秒自动提交转写。\n- **双引擎灵活切换**：默认使用 DeepSeek 云端识别，无需手动部署服务；也可切换为自定义 `/v1/audio/transcriptions` 端点并配置模型名与凭据引用。\n	## Overview\n\nAdds a native microphone dictation button to the composer, supporting **DeepSeek Cloud ASR** (ready out of the box with a DeepSeek account sign-in or `DEEPSEEK_API_KEY`) as well as custom local OpenAI-compatible `/v1/audio/transcriptions` endpoints (such as `whisper.cpp`, `sherpa-onnx`, or SenseVoice HTTP servers):\n\n- **Up to 120s recording & live mic test**: Captures 16kHz mono PCM via native Windows WinMM with device selection, real-time RMS level preview, cancellation, and automatic submission when reaching the 120s cap.\n- **Dual recognition providers**: Defaults to DeepSeek cloud speech recognition with zero server setup, with an optional switch to a custom OpenAI-compatible ASR endpoint.\n	ui/views/plugins/voice-input
+1	未分配	Unassigned	ui/model/session_activity_hub
+1	任务板失败：{message}	Board failure: {message}	ui/model/session_activity_hub
+1	已被用户取消	Cancelled by user	ui/model/session_activity_hub
+1	SSH 任务	SSH job	ui/model/session_activity_hub
+1	终端任务	Terminal job	ui/model/session_activity_hub
+1	子智能体任务	Subagent job	ui/model/session_activity_hub
+1	退出码 {code}	Exit code {code}	ui/views/chat/session_panel_row
